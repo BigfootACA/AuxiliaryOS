@@ -1,0 +1,12 @@
+name: test-role-ipc-ptrace
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, ptrace, /run/role-ipc-ptrace]
+      user: root

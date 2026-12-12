@@ -322,19 +322,35 @@ static const char *ipc_role_name(void)
 	return name;
 }
 
-/* The end of an ipc probe: what this process is, and what CoreReady says to it. */
-static int ipc_final(const char *out)
+/* The end of an ipc probe: what this process is, and what CoreReady and the session scopes say to it. */
+static int ipc_final(const char *variant, const char *out)
 {
 	ipcbus_result reply = {0};
-	int bus = ipcbus_create(), call = -1, status = 0, fd;
+	ipcbus_value *args;
+	int bus, call = -1, status = 0, sessions = 0, fd;
 	uid_t ruid, euid, suid;
-	char report[224];
+	char report[256];
 	int n;
 
+	/* What a worker that is admin keeps when it serves a user, and when it serves root. */
+	if (!strcmp(variant, "drop") && aux_drop_admin_for_user(2000))
+		return 1;
+	if (!strcmp(variant, "keep") && aux_drop_admin_for_user(0))
+		return 1;
+	bus = ipcbus_create();
 	if (bus >= 0) {
 		call = ipcbus_call_method(bus, "/kernel/boot", "CoreReady", NULL, &reply);
 		status = call < 0 ? -errno : reply.status;
 		ipcbus_result_release(bus, &reply);
+		/* A scope no one has: a full root admin is let in and finds none, anyone else is refused. */
+		args = ipcbus_value_map();
+		if (args && !ipcbus_value_set(args, "scope", ipcbus_value_int(999999))) {
+			reply = (ipcbus_result){0};
+			sessions = ipcbus_call_method(bus, "/system/esysmgr/sessions", "State", args, &reply);
+			sessions = sessions < 0 ? -errno : reply.status;
+			ipcbus_result_release(bus, &reply);
+		}
+		ipcbus_value_free(args);
 		ipcbus_destroy(bus);
 	} else {
 		status = -errno;
@@ -345,9 +361,9 @@ static int ipc_final(const char *out)
 	if (fd < 0)
 		return 1;
 	n = snprintf(report, sizeof(report),
-		"AuxRole:\t%s\nUid:\t%u\t%u\t%u\nCoreReady:\t%d\nDumpable:\t%d\nCall:\t%d\n",
+		"AuxRole:\t%s\nUid:\t%u\t%u\t%u\nCoreReady:\t%d\nDumpable:\t%d\nSessions:\t%d\nCall:\t%d\n",
 		ipc_role_name(), ruid, euid, suid, status,
-		prctl(PR_SET_DUMPABLE, 1UL, 0UL, 0UL, 0UL), call);
+		prctl(PR_SET_DUMPABLE, 1UL, 0UL, 0UL, 0UL), sessions, call);
 	n = n > 0 && write(fd, report, (size_t)n) == n ? 0 : 1;
 	close(fd);
 	return n;
@@ -379,6 +395,8 @@ static int ipc_start(const char *variant, const char *out)
 	if (!strcmp(variant, "euid") && setresuid(0, 2000, 0))
 		return 1;
 	if (!strcmp(variant, "nocap") && prctl(PR_CAPBSET_DROP, 21, 0, 0, 0))
+		return 1;
+	if (!strcmp(variant, "ptrace") && prctl(PR_CAPBSET_DROP, 19, 0, 0, 0))
 		return 1;
 	if (!strcmp(variant, "userns") && unshare(CLONE_NEWUSER) < 0) {
 		fd = open(out, O_WRONLY | O_TRUNC);
@@ -689,7 +707,7 @@ static int role_probe(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "--ipc"))
 		return ipc_start(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--ipc-final"))
-		return ipc_final(argv[3]);
+		return ipc_final(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--login-getty"))
 		return login_start((unsigned)strtoul(argv[2], NULL, 10), argv[3]);
 	if (argc == 4 && !strcmp(argv[1], "--priv"))

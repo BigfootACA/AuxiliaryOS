@@ -1,0 +1,12 @@
+name: test-role-ipc-keep
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, keep, /run/role-ipc-keep]
+      user: root

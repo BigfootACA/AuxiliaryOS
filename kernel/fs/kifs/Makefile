@@ -34,9 +34,11 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-role-pending-service-egid test-role-pending-accessibility-egid \
 	test-role-missing-user test-usbd-caller \
 	test-role-ipc-admin test-role-ipc-none test-role-ipc-ruid \
-	test-role-ipc-euid test-role-ipc-nocap test-role-ipc-fork \
+	test-role-ipc-euid test-role-ipc-nocap test-role-ipc-ptrace \
+	test-role-ipc-fork \
 	test-role-ipc-userns test-role-ipc-service test-role-ipc-service-fork \
 	test-role-ipc-service-ids test-role-name-spoof \
+	test-role-ipc-drop test-role-ipc-keep \
 	test-role-grant-root test-role-grant-nogrant test-role-grant-groups \
 	test-role-grant-user test-role-grant-dropped \
 	test-role-priv-suid-user test-role-priv-drop-exec \
