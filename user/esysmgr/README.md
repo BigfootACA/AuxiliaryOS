@@ -109,8 +109,14 @@ kernel under `/kifs/bin`, `/kifs/lib` and `/kifs/etc`. Writable root directories
 contain links preserving `/usr/bin`, `/usr/lib`, `/bin`, `/lib` and `/etc`.
 A root login on the console, over ssh or through `adb root` opens a full root
 shell: user and group id 0, every capability and the admin role, which no role
-gate refuses. Giving up the root ids, `no_new_privs` and SECBIT_NOROOT end the role,
-an exec never gives it, and a shell that is not root never has it. `getty` hands
+gate refuses. Giving up the root ids, `no_new_privs` and SECBIT_NOROOT end the role.
+A task is made admin only by a request for its next exec that a process made which
+holds the admin role or the admin grant of a service, as `getty` and the sshd
+worker do for the shell they start: an exec of its own, a setuid one included,
+never makes a task admin, and a shell that is not root never has it.
+`/proc/PID/status` shows `AuxRole` and `AuxGrant`, whether the task holds the
+admin grant (`admin` or `none`); any process that may read the status file sees
+who holds one, so the grant is no secret. `getty` hands
 the role over inside the login it runs itself; with `-l` it executes the login
 program the unit names, the role does not cross that exec, and so a root login
 through such a program is a shell with no role. Run it in process when a console
