@@ -476,29 +476,49 @@ static int preauth(sshconn*c,int64_t deadline,int sock){
 	return finish(c,sock)?1:0;
 }
 
-/* The socket is the worker's alone from here: the child and whatever it started in its group go. */
-void ssh_stop_child(pid_t child){
+/*
+ * The socket is the worker's alone from here: the child and whatever it started
+ * go, all that is in its scope, or in its process group when there is no scope.
+ * A process that left the group with setsid is still in the scope.
+ */
+void ssh_stop_child(pid_t child,sshgroup*group){
+	if(group)(void)ssh_group_signal(group,SIGKILL);
 	kill(-child,SIGKILL);
 	kill(child,SIGKILL);
 	while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	if(group)ssh_group_free(group);
 }
 
+/*
+ * The child waits for the worker to put it in a scope of its own, before it reads
+ * a byte or starts a process: what it starts from then on is in the scope. Where
+ * there is no service manager to make one, the process group is all there is.
+ */
 static int authenticate(sshconn*c,int64_t deadline){
 	struct timeval timeout={.tv_sec=c->config->grace};
-	int pair[2],r;
+	sshgroup group={0};
+	int pair[2],go[2],r=-1;
 	pid_t child;
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)<0)return -1;
-	if((child=fork())<0){close(pair[0]);close(pair[1]);return -1;}
+	if(pipe2(go,O_CLOEXEC)<0){close(pair[0]);close(pair[1]);return -1;}
+	if((child=fork())<0){close(pair[0]);close(pair[1]);close(go[0]);close(go[1]);return -1;}
 	if(!child){
-		close(pair[0]);
-		if(setpgid(0,0)<0)_exit(1);
+		uint8_t start=0;
+		close(pair[0]);close(go[1]);
+		if(setpgid(0,0)<0||ssh_io(go[0],&start,1,false)||start!='g')_exit(1);
+		close(go[0]);
 		_exit(preauth(c,deadline,pair[1]));
 	}
 	(void)setpgid(child,child);
-	close(pair[1]);
-	r=setsockopt(pair[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0?-1:ssh_monitor(c,pair[0],deadline+2000);
-	close(pair[0]);
-	ssh_stop_child(child);
+	close(pair[1]);close(go[0]);
+	if(!ssh_group_create(&group,c->config->pre_uid)){
+		uint8_t start='g';
+		if(!group.scoped)group.pgid=child;
+		if(!ssh_group_attach(&group,child)&&!ssh_io(go[1],&start,1,true))
+			r=setsockopt(pair[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0?-1:ssh_monitor(c,pair[0],deadline+2000);
+	}
+	close(go[1]);close(pair[0]);
+	ssh_stop_child(child,&group);
 	return r;
 }
 
@@ -569,12 +589,15 @@ int sshd_main(int argc,char**argv){
 	int listener=-1,bus=-1,r=1;
 	bool keys_loaded=false;
 	/* The test init runs its program with --test. */
-	bool test=argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")||!strcmp(argv[1],"--selftest-child"));
+	bool test=argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")||!strcmp(argv[1],"--selftest-child")||
+		!strcmp(argv[1],"--selftest-scope"));
 	if(argc==3&&!strcmp(argv[1],"-f"))file=argv[2];
 	else if(argc!=1&&!test){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
 	/* The self tests write files as root: they are root's, and anyone else is refused before one is touched. */
 	if(geteuid()){fprintf(stderr,"sshd: root privileges are required\n");return 1;}
-	if(test)return !strcmp(argv[1],"--selftest-child")?ssh_selftest_child():ssh_selftest();
+	if(test&&!strcmp(argv[1],"--selftest-child"))return ssh_selftest_child();
+	if(test&&!strcmp(argv[1],"--selftest-scope"))return ssh_selftest_scope();
+	if(test)return ssh_selftest();
 	umask(0077);
 	struct rlimit core={0},files;
 	struct rlimit login[2];

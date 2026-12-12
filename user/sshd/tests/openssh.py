@@ -448,6 +448,9 @@ try:
                 break
         check(status == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
+        text = ssh("/bin/sshd --selftest-scope 2>&1; true").decode(errors="replace")
+        check("0 failures" in text and "FAIL" not in text,
+              "what the pre-authentication child starts outside its process group ends with its scope: " + text)
         ssh("chown -R 1001:1001 /home/tester")
         check(ssh("/sshd-session-test credentials", user="tester").splitlines()[0]
               == b"1001 1001 1001 1001 2 1001 2000", "service SSH runs as uid 1001")
@@ -473,6 +476,10 @@ try:
             check(not any(p[b"AuxRole"].startswith(b"admin") for p in main + readers
                           + [p for p in procs if p[b"Pid"] in workers]),
                   "no sshd process holds admin while it serves a peer")
+            reader_cgroup = ssh("cat /proc/" + readers[0][b"Pid"].decode() + "/cgroup") if len(readers) == 1 else b""
+            check(re.search(rb"/sessions/\d+", reader_cgroup) is not None,
+                  "the child that reads an unauthenticated peer runs in a session scope of its own: "
+                  + repr(reader_cgroup))
         for account, uid in (("root", 0), ("tester", 1001)):
             client = connect(user=account, key="ed25519")
             try:

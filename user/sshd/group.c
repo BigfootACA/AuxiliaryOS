@@ -180,17 +180,27 @@ int ssh_group_create(sshgroup*g,uid_t user){
 	return 0;
 }
 
-int ssh_group_join(sshgroup*g){
+/* Puts pid, or the caller when it is 0, into the scope. */
+static int group_attach(sshgroup*g,pid_t pid){
 	ipcbus_value*args;
 	ipcbus_result result={0};
 	int bus=-1,r=-1;
 	if(!g||!g->scoped)return 0;
 	if(group_value(&args))return -1;
 	ipcbus_value_set(args,"scope",ipcbus_value_int((int64_t)g->scope));
+	if(pid)ipcbus_value_set(args,"pid",ipcbus_value_int(pid));
 	if(!group_call(SESSIONS_BUS,"Join",args,&result,&bus,NULL))r=0;
 	ipcbus_value_free(args);
 	group_result_release(&result,&bus);
 	return r;
+}
+
+int ssh_group_join(sshgroup*g){
+	return group_attach(g,0);
+}
+
+int ssh_group_attach(sshgroup*g,pid_t pid){
+	return pid>0?group_attach(g,pid):-1;
 }
 
 int ssh_group_signal(sshgroup*g,int sig){

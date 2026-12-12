@@ -566,13 +566,93 @@ static void group_kill(void){
 	close(hold[1]);
 	(void)setpgid(child,child);
 	if(child>0&&read(hold[0],&byte,1)==1){
-		ssh_stop_child(child);
+		ssh_stop_child(child,NULL);
 		fds=(struct pollfd){.fd=hold[0],.events=POLLIN};
 		gone=poll(&fds,1,3000)==1&&read(hold[0],&byte,1)==0;
 	}
 	check(gone,"ending the child ends what it started in its group too");
 	if(child>0)kill(-child,SIGKILL);
 	close(hold[0]);
+}
+
+/*
+ * A child that waits to be put in its scope, as the child that reads the peer does,
+ * and then starts a process that leaves the process group and the session. That
+ * process says its pid and holds the write end of a pipe, which closes with it.
+ */
+static pid_t escape_child(int*hold,int*go){
+	int up[2],start[2];
+	pid_t child;
+	if(pipe(up)<0)return -1;
+	if(pipe(start)<0){close(up[0]);close(up[1]);return -1;}
+	if(!(child=fork())){
+		uint8_t byte;
+		close(up[0]);close(start[1]);
+		if(setpgid(0,0)<0||ssh_io(start[0],&byte,1,false))_exit(1);
+		if(!fork()){
+			pid_t self=getpid();
+			if(setsid()<0||write(up[1],&self,sizeof(self))!=(ssize_t)sizeof(self))_exit(2);
+			for(;;)pause();
+		}
+		close(up[1]);
+		for(;;)pause();
+	}
+	close(up[1]);close(start[0]);
+	if(child<0){close(up[0]);close(start[1]);return -1;}
+	(void)setpgid(child,child);
+	*hold=up[0];*go=start[1];
+	return child;
+}
+
+/* Whether the process that holds the write end is gone: the pipe says end of file, within wait milliseconds. */
+static bool hold_closed(int hold,int wait){
+	struct pollfd fds={.fd=hold,.events=POLLIN};
+	char byte;
+	return poll(&fds,1,wait)==1&&read(hold,&byte,1)==0;
+}
+
+/* The pid the process that left the group says, once it has: 0 when it never did. */
+static pid_t escaped_pid(int hold){
+	struct pollfd fds={.fd=hold,.events=POLLIN};
+	pid_t pid=0;
+	if(poll(&fds,1,5000)!=1||read(hold,&pid,sizeof(pid))!=(ssize_t)sizeof(pid))return 0;
+	return pid;
+}
+
+/*
+ * What the service manager's scope adds to the process group of the child that
+ * reads the peer: a process that left the group with setsid is still in the scope,
+ * and ends with it. The same without a scope shows that the process does leave.
+ */
+void ssh_selftest_scope_checks(void){
+	sshconfig cfg={0};
+	sshgroup group={0},plain={0};
+	int hold=-1,go=-1;
+	pid_t child,escaped;
+	char start='g';
+	if(ssh_pre_account(&cfg)){check(false,"the sshd account that the child that reads the peer runs as");return;}
+	if(ssh_group_create(&group,cfg.pre_uid)||!group.scoped){
+		check(false,"a service manager makes a scope for the child that reads the peer");
+		ssh_group_free(&group);
+		return;
+	}
+	if((child=escape_child(&hold,&go))<0){check(false,"a child that starts a process outside its group");return;}
+	check(!ssh_group_attach(&group,child),"the child is put in its scope before it starts anything");
+	escaped=write(go,&start,1)==1?escaped_pid(hold):0;
+	check(escaped>0&&getpgid(escaped)==escaped&&getpgid(escaped)!=child,
+		"the process the child started has left the process group of the child");
+	ssh_stop_child(child,&group);
+	check(hold_closed(hold,3000),"a process that left the group of the child ends with its scope");
+	if(escaped>0)kill(escaped,SIGKILL);
+	close(hold);close(go);
+	if((child=escape_child(&hold,&go))<0){check(false,"a child that starts a process outside its group");return;}
+	plain.pgid=child;
+	escaped=write(go,&start,1)==1?escaped_pid(hold):0;
+	ssh_stop_child(child,&plain);
+	check(escaped>0&&!hold_closed(hold,500),"without a scope, the process that left the group outlives the child");
+	if(escaped>0)kill(escaped,SIGKILL);
+	check(hold_closed(hold,3000),"and that process is the one that held the pipe");
+	close(hold);close(go);
 }
 
 /* What the tests refuse to trust, and do not write through, below the directory they use. */

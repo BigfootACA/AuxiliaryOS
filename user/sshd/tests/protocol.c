@@ -378,3 +378,10 @@ int ssh_selftest_child(void){
 	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }
+
+/* The checks that need the service manager that makes session scopes, which only a service has. */
+int ssh_selftest_scope(void){
+	ssh_selftest_scope_checks();
+	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
+	return failures?1:0;
+}
