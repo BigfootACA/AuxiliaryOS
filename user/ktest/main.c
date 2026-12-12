@@ -6161,6 +6161,21 @@ static void test_procfs_network(void){
 		int route_result=ioctl(ipv6_route_fd,SIOCADDRT,&ipv6_test_route);
 		ipv6_route_added=!route_result||errno==EEXIST;
 	}
+	if(host_route_fd>=0&&if_nametoindex("eth0")){
+		struct ifreq request={0};
+		struct sockaddr_in*address=(struct sockaddr_in*)&request.ifr_addr;
+		strlcpy(request.ifr_name,"eth0",sizeof(request.ifr_name));
+		if(!ioctl(host_route_fd,SIOCGIFFLAGS,&request)){
+			request.ifr_flags|=IFF_UP;
+			(void)ioctl(host_route_fd,SIOCSIFFLAGS,&request);
+		}
+		memzero(&request,sizeof(request));
+		strlcpy(request.ifr_name,"eth0",sizeof(request.ifr_name));
+		address=(struct sockaddr_in*)&request.ifr_addr;
+		address->sin_family=AF_INET;
+		address->sin_addr.s_addr=htonl(UINT32_C(0x0a00020f));
+		(void)ioctl(host_route_fd,SIOCSIFADDR,&request);
+	}
 	for(size_t i=0;i<sizeof(ipv6_test_route.rtmsg_dst);i++)
 		snprintf(&ipv6_route_destination[i*2],3,"%02x",ipv6_test_route.rtmsg_dst.s6_addr[i]);
 	if(tcp4>=0&&getsockname(
@@ -6180,7 +6195,7 @@ static void test_procfs_network(void){
 				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
 				.tot_len=htons(sizeof(packet)),.id=htons(0x534e),
 				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0xc6336407)),
+				.saddr=htonl(UINT32_C(0x0a000263)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
 			packet.tcp=(struct tcphdr){
@@ -6215,7 +6230,7 @@ static void test_procfs_network(void){
 				.version=IPVERSION,.ihl=sizeof(packet.ip)/4,
 				.tot_len=htons(sizeof(packet)),.id=htons(0x534f),
 				.ttl=IPDEFTTL,.protocol=IPPROTO_TCP,
-				.saddr=htonl(UINT32_C(0xc6336407)),
+				.saddr=htonl(UINT32_C(0x0a000263)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
 			packet.tcp=(struct tcphdr){
