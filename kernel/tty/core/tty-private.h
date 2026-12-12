@@ -13,7 +13,7 @@
 #include<termios.h>
 
 extern void tty_console_requested(char*requested,size_t size);
-extern device*tty_console_choose(device*selected,device*boot,device*physical,device*first);
+extern device*tty_console_choose(device*selected,device*boot,device*stdout_port,device*physical,device*first);
 
 typedef struct tty_port{
 	list node;

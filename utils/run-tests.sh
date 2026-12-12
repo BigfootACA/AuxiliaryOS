@@ -1977,7 +1977,7 @@ run_backtrace_case(){
 
 run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
-	local args="loglevel=6 panic=1 panic_early_test"
+	local args="loglevel=6 panic=1 panic_early_test bootserial=serial0"
 	local boot_args
 	register_case "early-panic"
 	group_runs_case "early-panic"||return 0
@@ -2045,7 +2045,7 @@ run_kexec_unusable_panic_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	boot_args=$(gadget_cmdline "loglevel=6 panic=1")||{
+	boot_args=$(gadget_cmdline "loglevel=6 panic=1 bootserial=serial0")||{
 		echo "FAIL $name: cannot assemble a boot command line"
 		FAILURES=$((FAILURES+1))
 		return 1

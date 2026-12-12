@@ -321,6 +321,22 @@ static bool scan_serial_sources(list_ext**lst){
 	return false;
 }
 
+/*
+ * As Linux: a UART is an early console only when the command line asks for
+ * one (bootserial=, or earlycon with or without a value; console= naming a
+ * node is handled above); a bare stdout-path or console= naming a tty is
+ * not enough. The early console writes its registers before
+ * any driver turns on its clocks and interconnect votes, which holds only if
+ * the bootloader left it running: after a kexec the previous OS may have
+ * shut it down, and the first access hangs or resets the SoC. Without one,
+ * the port becomes the console once its driver has probed.
+ */
+bool boot_serial_early_requested(void){
+	char value[256];
+	if(cmdline_get_value(value,sizeof(value),"bootserial")&&value[0])return true;
+	return cmdline_lookup("earlycon")>=0;
+}
+
 static bool do_scan_serial(list_ext**lst){
 	struct serial_match match={.node.off=-1};
 	char console[256];
@@ -337,6 +353,7 @@ static bool do_scan_serial(list_ext**lst){
 		match.node.off=serial_path_node(fdt_address,console);
 	}
 	if(match.node.off<0){
+		if(!boot_serial_early_requested())return false;
 		error=boot_serial_find_console(fdt_address,bootserial,earlycon,&match.node.off);
 		if(error)return false;
 	}

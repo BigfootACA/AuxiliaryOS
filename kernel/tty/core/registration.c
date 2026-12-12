@@ -143,8 +143,21 @@ void tty_console_requested(char*requested,size_t size){
 	}
 }
 
-device*tty_console_choose(device*selected,device*boot,device*physical,device*first){
-	return selected?:boot?:physical?:first;
+/*
+ * console= first, then the early boot console, then the port stdout-path
+ * names (as Linux, when no early console was asked for), then any console
+ * port, then any serial port.
+ */
+device*tty_console_choose(device*selected,device*boot,device*stdout_port,device*physical,device*first){
+	return selected?:boot?:stdout_port?:physical?:first;
+}
+
+/* Whether dev is the port stdout-path (or serial0) names. */
+static bool tty_stdout_port(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int node;
+	if(!tree||dev->of.node<0)return false;
+	return !boot_serial_find_console(tree,NULL,NULL,&node)&&node==dev->of.node;
 }
 
 int tty_populate_backend(device*backend){
@@ -164,6 +177,7 @@ int tty_populate(void){
 	device*first=NULL;
 	device*physical=NULL;
 	device*boot=NULL;
+	device*stdout_port=NULL;
 	device*console;
 	device*selected=NULL;
 	char requested[64]={0};
@@ -174,6 +188,7 @@ int tty_populate(void){
 		if(!first)first=dev;
 		if(!physical&&dev->features.console)physical=dev;
 		if(!boot&&dev->features.console&&dev->features.early)boot=dev;
+		if(!stdout_port&&dev->features.console&&tty_stdout_port(dev))stdout_port=dev;
 		if(unlikely((r=tty_register_backend(
 			dev,classes,&class_count,ARRAYLEN(classes),&registered,requested,&selected
 		))!=0))RET(r);
@@ -182,7 +197,7 @@ int tty_populate(void){
 		if(registered)log_info("registered %u additional tty devices",registered);
 		return 0;
 	}
-	console=tty_console_choose(selected,boot,physical,first);
+	console=tty_console_choose(selected,boot,stdout_port,physical,first);
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
 	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);
@@ -195,6 +210,18 @@ int tty_populate(void){
 	return 0;
 }
 
+/*
+ * With no early console there may be no serial port yet: the console is
+ * then chosen by tty_populate() once the drivers have probed, which still
+ * fails without one.
+ */
 int tty_init(void){
-	return tty_is_initialized()?0:tty_populate();
+	int r;
+	if(tty_is_initialized())return 0;
+	r=tty_populate();
+	if(r==ENODEV&&!boot_serial_early_requested()){
+		log_debug("no serial port yet: the console waits for the driver probe");
+		return 0;
+	}
+	return r;
 }

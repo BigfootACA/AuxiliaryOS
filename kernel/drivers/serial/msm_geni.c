@@ -497,9 +497,11 @@ static int geni_probe(device*dev){
 	port->se.dev=dev;
 	port->se.base=(uint8_t*)(uintptr_t)dev->res->base;
 	port->rfr_open=desc->rfr_open;
+	bool serdev_port=!dev->features.early&&!desc->console&&!desc->debug&&
+		(serdev_controller_has_children(dev)||qca_serdev_has_controller(dev));
 	port->early_configured=dev->features.early;
 	dev->features.console=dev->features.console||dev->features.early||
-		desc->console||desc->debug;
+		desc->console||desc->debug||!serdev_port;
 	dev->features.logger=dev->features.console;
 	port->dma_capable=msm_geni_uart_dma_enabled(
 		desc,dev->features.early,dev->features.console);
@@ -510,8 +512,6 @@ static int geni_probe(device*dev){
 	 * client's chip is in whatever state the previous OS left, and starting
 	 * RX on it at probe reset the SoC in some boots.
 	 */
-	bool serdev_port=!dev->features.early&&!desc->console&&!desc->debug&&
-		(serdev_controller_has_children(dev)||qca_serdev_has_controller(dev));
 	if(dev->features.early)r=geni_setup(port);
 	else if(serdev_port)r=0;
 	else r=geni_late_setup(port);

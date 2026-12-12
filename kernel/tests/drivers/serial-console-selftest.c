@@ -12,6 +12,7 @@
 #include<kernel/tty/serial.h>
 #include<kernel/tty/tty.h>
 #include<kernel/tty/tty-stream.h>
+#include"../../drivers/serial/msm-geni-private.h"
 
 static unsigned passed,failed;
 static fdt source_tree;
@@ -91,6 +92,56 @@ static void test_selection(fdt tree){
 	free(other);
 }
 
+struct generic_geni_fixture{
+	uint64_t storage[512];
+	fdt tree;
+	geni_port port;
+	device dev;
+	device_mem mem;
+	uint32_t regs[0x2000/sizeof(uint32_t)];
+};
+
+static void test_generic_geni_late(void){
+	static char saved[8192];
+	struct generic_geni_fixture*f=zalloc(sizeof(*f));
+	const driver*drv;
+	of_match*match=NULL;
+	int aliases,chosen,uart,r;
+	if(!f){check(false,"allocate a late generic GENI fixture");return;}
+	f->tree=f->storage;
+	chosen=uart=-1;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage))||
+	   (chosen=fdt_add_subnode(f->tree,0,"chosen"))<0||
+	   (uart=fdt_add_subnode(f->tree,0,"uart"))<0||
+	   (aliases=fdt_add_subnode(f->tree,0,"aliases"))<0||
+	   fdt_setprop_string(f->tree,aliases,"serial0","/uart")||
+	   fdt_setprop_string(f->tree,chosen,"stdout-path","/uart")){
+		check(false,"build a late generic GENI console tree");goto out;
+	}
+	uart=fdt_path_offset(f->tree,"/uart");
+	drv=driver_find_by_compatible("qcom,geni-uart",strlen("qcom,geni-uart"),&match);
+	if(!drv||!match||!drv->probe){check(false,"find the production generic GENI UART driver");goto out;}
+	f->dev=(device){
+		.driver=drv,.data=&f->port,.res=&f->mem,
+		.of={.fdt=&f->tree,.node=uart,.match=match},
+	};
+	strlcpy(f->dev.id,"serial-generic-geni-late",sizeof(f->dev.id));
+	f->mem=(device_mem){.base=(uint64_t)(uintptr_t)f->regs,.real=(uint64_t)(uintptr_t)f->regs,.length=sizeof(f->regs)};
+	f->port.runtime_ready=true;
+	cmdline_copy(saved,sizeof(saved));
+	cmdline_set("loglevel=6",0);
+	r=drv->probe(&f->dev);
+	cmdline_set(saved,0);
+	check(!r&&f->dev.features.logger&&f->dev.features.console,
+		"a late generic GENI UART preserves its console logger capability");
+	cmdline_set("loglevel=6",0);
+	check(!r&&boot_serial_console_selected(&f->dev),
+		"the probed generic GENI UART remains selected for late replay");
+	cmdline_set(saved,0);
+out:
+	free(f);
+}
+
 static int serial_console_selftest(void){
 	static char saved[8192];
 	fdt tree=calloc(1,4096);
@@ -104,6 +155,7 @@ static int serial_console_selftest(void){
 	bool handoff=false;
 	int nodes[2],aliases,chosen,reserved,node;
 	passed=failed=0;
+	test_generic_geni_late();
 	cmdline_copy(saved,sizeof(saved));
 	check(!tty_inventory_snapshot(NULL,0,&written,&tty_before),"snapshot the initial TTY inventory");
 	unrelated.tty=(serial_tty){.name_prefix="ttyIsolationProbe",.major=241,.count=1};
