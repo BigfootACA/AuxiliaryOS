@@ -104,8 +104,8 @@ void sh_complete_line(
 			size_t record_length=entry->reclen;
 			size_t name_limit,name_length;
 			size_t prefix=*position-leaf;
-			if(record_length<sizeof(*entry)+1||record_length>(size_t)got-(size_t)offset)break;
-			name_limit=record_length-sizeof(*entry);
+			if(record_length<offsetof(struct sh_dirent64,name)+1||record_length>(size_t)got-(size_t)offset)break;
+			name_limit=record_length-offsetof(struct sh_dirent64,name);
 			name_length=strnlen(entry->name,name_limit);
 			offset+=(ssize_t)record_length;
 			if(name_length>=name_limit)continue;

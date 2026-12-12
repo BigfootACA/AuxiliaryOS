@@ -496,6 +496,119 @@ static void arithmetic_tests(void){
 	);
 }
 
+static const char*const glob_dirs[]={
+	"/tmp/sh-glob-test/d/sub","/tmp/sh-glob-test/d","/tmp/sh-glob-test",
+};
+static const char*const glob_files[]={
+	"1","22","abc",".hidden","]x","st*r","d/x.txt","d/y.txt","d/sub/z",
+};
+
+static void glob_cleanup(void){
+	char path[128];
+	size_t i;
+
+	for(i=0;i<SH_ARRAY_SIZE(glob_files);i++){
+		snprintf(path,sizeof(path),"/tmp/sh-glob-test/%s",glob_files[i]);
+		unlink(path);
+	}
+	for(i=0;i<SH_ARRAY_SIZE(glob_dirs);i++)rmdir(glob_dirs[i]);
+}
+
+static void dirent_record_test(void){
+	union{
+		char bytes[24];
+		uint64_t align;
+	}record={{0}};
+	const char*name=NULL;
+	size_t length=0;
+	ssize_t offset=0;
+	uint16_t reclen=24;
+
+	/* a minimal Linux record: d_name starts at 19, padded to 24 */
+	memcpy(record.bytes+16,&reclen,sizeof(reclen));
+	record.bytes[19]='a';
+	check(sh_dirent_name(record.bytes,sizeof(record.bytes),&offset,&name,&length)&&
+		offset==24&&length==1&&!strcmp(name,"a"),
+		"a 24 byte directory record with a one character name is accepted",NULL);
+	offset=0;
+	reclen=8;
+	memcpy(record.bytes+16,&reclen,sizeof(reclen));
+	check(!sh_dirent_name(record.bytes,sizeof(record.bytes),&offset,&name,&length)&&
+		offset==0,"a truncated directory record is rejected",NULL);
+}
+
+static void glob_tests(void){
+	char path[128];
+	size_t i;
+	int fd;
+
+	glob_cleanup();
+	mkdir(glob_dirs[2],0755);
+	mkdir(glob_dirs[1],0755);
+	mkdir(glob_dirs[0],0755);
+	for(i=0;i<SH_ARRAY_SIZE(glob_files);i++){
+		snprintf(path,sizeof(path),"/tmp/sh-glob-test/%s",glob_files[i]);
+		fd=open(path,O_WRONLY|O_CREAT,0644);
+		if(fd>=0)close(fd);
+	}
+	expect_script("star expands to sorted visible names",
+		"cd /tmp/sh-glob-test; echo *\n","1 22 ]x abc d st*r\n",0);
+	expect_script("bracket range matches one character",
+		"cd /tmp/sh-glob-test; echo [0-9]* ?? ?\n","1 22 22 ]x 1 d\n",0);
+	expect_script("negated bracket and character class",
+		"cd /tmp/sh-glob-test; echo [!0-9]* [^0-9]b* [[:digit:]]*\n",
+		"]x abc d st*r abc 1 22\n",0);
+	expect_script("a closing bracket first in a bracket is literal",
+		"cd /tmp/sh-glob-test; echo []]x [!]]* \n","]x 1 22 abc d st*r\n",0);
+	expect_script("a leading dot is matched only explicitly",
+		"cd /tmp/sh-glob-test; echo .* .h* \\.hid* *hidden [.]hidden\n",
+		". .. .hidden .hidden .hidden *hidden [.]hidden\n",0);
+	expect_script("slashes are matched per path component",
+		"cd /tmp/sh-glob-test; echo d/* d/*/z */*.txt */ d/s*/*\n",
+		"d/sub d/x.txt d/y.txt d/sub/z d/x.txt d/y.txt d/ d/sub/z\n",0);
+	expect_script("absolute patterns keep their prefix",
+		"echo /tmp/sh-glob-test/[0-9]*\n",
+		"/tmp/sh-glob-test/1 /tmp/sh-glob-test/22\n",0);
+	expect_script("a pattern without matches stays literal",
+		"cd /tmp/sh-glob-test; echo nomatch* d/none/* [z]\n",
+		"nomatch* d/none/* [z]\n",0);
+	expect_script("quoted and escaped pattern characters are literal",
+		"cd /tmp/sh-glob-test; echo \"*\" '*' \\* \"[0-9]\"* st\\*r* \"st*\"* a\"*\"\n",
+		"* * * [0-9]* st*r st*r a*\n",0);
+	expect_script("quoted star in a larger word still anchors",
+		"cd /tmp/sh-glob-test; echo \"a\"* \"ab\"? \"1\"[0-9]\n","abc abc 1[0-9]\n",0);
+	expect_script("unquoted parameter results are expanded",
+		"cd /tmp/sh-glob-test; p='[0-9]*'; echo $p; echo \"$p\"; echo ${p}\n",
+		"1 22\n[0-9]*\n1 22\n",0);
+	expect_script("field splitting happens before pathname expansion",
+		"cd /tmp/sh-glob-test; v='2* abc z*'; for f in $v; do echo \"<$f>\"; done\n",
+		"<22>\n<abc>\n<z*>\n",0);
+	expect_script("command substitution output is expanded",
+		"cd /tmp/sh-glob-test; echo $(echo '[0-9]*') \"$(echo '[0-9]*')\"\n",
+		"1 22 [0-9]*\n",0);
+	expect_script("for loops iterate over matches",
+		"cd /tmp/sh-glob-test; for f in [0-9]*; do echo \"<$f>\"; done\n",
+		"<1>\n<22>\n",0);
+	expect_script("set -f disables pathname expansion",
+		"cd /tmp/sh-glob-test; set -f; echo [0-9]*; set +f; echo [0-9]*; "
+		"set -o noglob; echo 2*; set +o noglob; echo 2*\n",
+		"[0-9]*\n1 22\n2*\n22\n",0);
+	expect_script("a backslash quotes the next character",
+		"echo a\\ b\\\\c \\q \"x\\ty\"\n","a b\\c q x\\ty\n",0);
+	expect_script("case patterns honor quoting",
+		"case a in \"*\") echo star;; a) echo a;; esac; "
+		"case '*' in \"*\") echo star;; esac; "
+		"case x in \\*) echo no;; *) echo other;; esac; "
+		"case ab in a\"*\") echo no;; a?) echo ab;; esac\n",
+		"a\nstar\nother\nab\n",0);
+	expect_script("a quoted bang in a bracket expression is literal",
+		"case b in [\\!a]) echo in;; *) echo out;; esac; "
+		"case '!' in [\\!a]) echo in;; esac; case a in [\\!a]) echo in;; esac\n",
+		"out\nin\nin\n",0);
+	dirent_record_test();
+	glob_cleanup();
+}
+
 static void process_group_tests(void){
 	char command[256];
 	char expected[32];
@@ -800,6 +913,7 @@ int main(int argc,char**argv){
 	}
 	break_continue_tests();
 	arithmetic_tests();
+	glob_tests();
 	expect_login_shell();
 	process_group_tests();
 	multiple_wait_tests();

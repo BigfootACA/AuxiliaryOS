@@ -9,6 +9,7 @@ sh-core := \
 	$(O)/user/sh/expand.c.o \
 	$(O)/user/sh/interactive.c.o \
 	$(O)/user/sh/io.c.o \
+	$(O)/user/sh/glob.c.o \
 	$(O)/user/sh/jobs.c.o \
 	$(O)/user/sh/lexer.c.o \
 	$(O)/user/sh/parser.c.o \

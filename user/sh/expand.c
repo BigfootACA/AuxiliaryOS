@@ -6,12 +6,16 @@
 /* Shell word, parameter and command substitution. */
 #include"sh.h"
 
+#define MARK_SPLIT 1
+#define MARK_LITERAL 2
+
 typedef struct output{
 	char*text;
 	unsigned char*split;
 	size_t length;
 	size_t capacity;
 	bool quoted;
+	bool literal;
 	bool failed;
 }output;
 
@@ -38,8 +42,10 @@ static bool append(output*out,const char*text,size_t length,bool split){
 	if(out->failed)return false;
 	if(!length)return true;
 	if(!reserve(out,out->length+length+1))return false;
-	if(split)memset(out->split+out->length,1,length);
-	else memzero(out->split+out->length,length);
+	memset(
+		out->split+out->length,
+		(split?MARK_SPLIT:0)|(out->literal?MARK_LITERAL:0),length
+	);
 	memcpy(out->text+out->length,text,length);
 	out->length+=length;
 	out->text[out->length]=0;
@@ -328,6 +334,7 @@ static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
 static void expand_double(output*out,const char*raw,size_t*offset){
 	(*offset)++;
 	out->quoted=true;
+	out->literal=true;
 	while(raw[*offset]&&raw[*offset]!='"'&&!out->failed){
 		char c=raw[*offset];
 		if(c=='\\'&&raw[*offset+1]){
@@ -355,6 +362,7 @@ static void expand_double(output*out,const char*raw,size_t*offset){
 		append(out,&c,1,false);
 		(*offset)++;
 	}
+	out->literal=false;
 }
 
 static char*expand_word(const char*raw,unsigned char**split,bool*quoted){
@@ -362,16 +370,20 @@ static char*expand_word(const char*raw,unsigned char**split,bool*quoted){
 	size_t i=0;
 	if(raw[0]=='~'&&(raw[1]==0||raw[1]=='/')){
 		const char*home=sh_get_var("HOME");
+		out.literal=true;
 		append(&out,home,strlen(home),false);
+		out.literal=false;
 		i=1;
 	}
 	for(;raw[i]&&!out.failed;i++){
 		char c=raw[i];
 		if(c=='\''){
 			out.quoted=true;
+			out.literal=true;
 			while(raw[++i]&&raw[i]!='\''&&!out.failed){
 				append(&out,raw+i,1,false);
 			}
+			out.literal=false;
 			continue;
 		}
 		if(c=='"'){
@@ -381,11 +393,13 @@ static char*expand_word(const char*raw,unsigned char**split,bool*quoted){
 		if(c=='\\'&&raw[i+1]){
 			char next=raw[i+1];
 			if(next=='\n')i++;
-			else if(strchr("$`\"\\",next)){
+			else{
+				out.literal=true;
 				append(&out,&next,1,false);
+				out.literal=false;
 				out.quoted=true;
 				i++;
-			}else append(&out,&c,1,false);
+			}
 			continue;
 		}
 		if(c=='`'){
@@ -419,6 +433,95 @@ char*sh_expand_parameter(const char*raw,size_t*offset){
 		return NULL;
 	}
 	return out.text?:strdup("");
+}
+
+/*
+ * Build an fnmatch pattern from a slice of an expanded word: characters
+ * that came from quotes or backslashes lose their special meaning.
+ */
+static char*build_pattern(
+	const char*text,const unsigned char*marks,size_t start,size_t end,
+	bool*magic
+){
+	char*pattern=malloc((end-start)*2+1);
+	size_t i,length=0;
+	if(!pattern)return NULL;
+	if(magic)*magic=false;
+	for(i=start;i<end;i++){
+		char c=text[i];
+		if(marks[i]&MARK_LITERAL){
+			if(strchr("*?[]\\",c))pattern[length++]='\\';
+			pattern[length++]=c;
+			continue;
+		}
+		if(c=='['){
+			size_t at=i+1,k;
+			bool negated=false;
+			if(at<end&&(text[at]=='!'||text[at]=='^')&&
+			   !(marks[at]&MARK_LITERAL)){
+				negated=true;
+				at++;
+			}
+			k=at;
+			if(at<end&&text[at]==']'&&!(marks[at]&MARK_LITERAL))at++;
+			while(at<end&&(text[at]!=']'||(marks[at]&MARK_LITERAL)))at++;
+			if(at<end){
+				size_t front=0,tail=0,body=0;
+				char*part=malloc((at-i)*3+1);
+				char*head=part,*middle,*last;
+				if(!part){
+					free(pattern);
+					return NULL;
+				}
+				/*
+				 * Quoted members become plain ones: the characters that
+				 * would be special at their place are moved aside.
+				 */
+				middle=head+(at-i);
+				last=middle+(at-i);
+				for(;k<at;k++){
+					bool lit=marks[k]&MARK_LITERAL;
+					if(lit&&text[k]==']')head[front++]=']';
+					else if(lit&&strchr("-[",text[k]))last[tail++]=text[k];
+					else if(lit&&body==0&&strchr("!^",text[k]))
+						last[tail++]=text[k];
+					else middle[body++]=text[k];
+				}
+				if(magic)*magic=true;
+				if(!front&&!body&&tail==1&&!negated)
+					pattern[length++]='\\';
+				else pattern[length++]='[';
+				if(front||body||tail>1||negated){
+					if(negated)pattern[length++]='!';
+					memcpy(pattern+length,head,front);
+					length+=front;
+					memcpy(pattern+length,middle,body);
+					length+=body;
+					memcpy(pattern+length,last,tail);
+					length+=tail;
+					pattern[length++]=']';
+				}else pattern[length++]=last[0];
+				free(part);
+				i=at;
+				continue;
+			}
+		}else if(c=='*'||c=='?'){
+			if(magic)*magic=true;
+		}
+		pattern[length++]=c;
+	}
+	pattern[length]=0;
+	return pattern;
+}
+
+char*sh_expand_pattern(const char*raw){
+	unsigned char*marks=NULL;
+	char*text=expand_word(raw,&marks,NULL),*pattern;
+	if(!text)return NULL;
+	pattern=build_pattern(text,marks,0,strlen(text),NULL);
+	free(text);
+	free(marks);
+	return pattern;
 }
 
 char*sh_expand_word(const char*raw){
@@ -480,6 +583,43 @@ static int add_field(char***fields,size_t*count,size_t*capacity,
 	return 0;
 }
 
+// add one split field, replacing it with its pathname matches if any
+static int add_slice(
+	char***fields,size_t*count,size_t*capacity,
+	const char*text,const unsigned char*marks,size_t start,size_t end
+){
+	char*pattern;
+	char**matches=NULL;
+	size_t found=0,i;
+	bool magic=false;
+	int status;
+	if(sh_noglob||start==end)
+		return add_field(fields,count,capacity,text+start,end-start);
+	if(!(pattern=build_pattern(text,marks,start,end,&magic)))return -1;
+	if(!magic){
+		free(pattern);
+		return add_field(fields,count,capacity,text+start,end-start);
+	}
+	status=sh_glob(pattern,&matches,&found);
+	free(pattern);
+	if(status<0)return -1;
+	if(!found)
+		return add_field(fields,count,capacity,text+start,end-start);
+	for(i=0;i<found;i++){
+		char**items=sh_grow_array(*fields,capacity,*count+2,sizeof(*items));
+		if(!items){
+			while(i<found)free(matches[i++]);
+			free(matches);
+			return -1;
+		}
+		*fields=items;
+		items[(*count)++]=matches[i];
+		items[*count]=NULL;
+	}
+	free(matches);
+	return 0;
+}
+
 static bool ifs_white(const char*ifs,char c){
 	return strchr(ifs,c)&&(c==' '||c=='\t'||c=='\n');
 }
@@ -498,7 +638,8 @@ char**sh_expand_fields(const char*raw,size_t*count){
 	length=strlen(text);
 	if(!*ifs){
 		if(length||quoted)
-			if(add_field(&fields,count,&capacity,text,length)<0)goto fail;
+			if(add_slice(&fields,count,&capacity,text,split,0,length)<0)
+				goto fail;
 		goto done;
 	}
 	if(!length){
@@ -507,21 +648,21 @@ char**sh_expand_fields(const char*raw,size_t*count){
 	}
 	while(i<length){
 		size_t start,end;
-		while(i<length&&split[i]&&ifs_white(ifs,text[i]))
+		while(i<length&&(split[i]&MARK_SPLIT)&&ifs_white(ifs,text[i]))
 			i++;
 		if(i==length)break;
 		start=i;
-		while(i<length&&!(split[i]&&strchr(ifs,text[i])))i++;
+		while(i<length&&!((split[i]&MARK_SPLIT)&&strchr(ifs,text[i])))i++;
 		end=i;
-		while(end>start&&split[end-1]&&ifs_white(ifs,text[end-1]))end--;
-		if(add_field(&fields,count,&capacity,text+start,end-start)<0)
+		while(end>start&&(split[end-1]&MARK_SPLIT)&&ifs_white(ifs,text[end-1]))end--;
+		if(add_slice(&fields,count,&capacity,text,split,start,end)<0)
 			goto fail;
 		if(i==length)break;
-		while(i<length&&split[i]&&ifs_white(ifs,text[i]))
+		while(i<length&&(split[i]&MARK_SPLIT)&&ifs_white(ifs,text[i]))
 			i++;
-		if(i<length&&split[i]&&strchr(ifs,text[i])){
+		if(i<length&&(split[i]&MARK_SPLIT)&&strchr(ifs,text[i])){
 			i++;
-			while(i<length&&split[i]&&ifs_white(ifs,text[i]))i++;
+			while(i<length&&(split[i]&MARK_SPLIT)&&ifs_white(ifs,text[i]))i++;
 		}
 	}
 	done:

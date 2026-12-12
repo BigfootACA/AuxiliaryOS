@@ -142,6 +142,7 @@ extern int sh_argc;
 extern bool sh_in_subshell;
 extern bool sh_should_exit;
 extern int sh_exit_status;
+extern bool sh_noglob;
 extern bool sh_subst_ran;
 extern int sh_subst_status;
 extern sh_flow_kind sh_flow;
@@ -177,6 +178,13 @@ node*sh_clone_node(const node*command);
 void sh_free_node(node*command);
 
 char*sh_expand_word(const char*raw);
+// the word as an fnmatch pattern: quoted and escaped characters are literal
+char*sh_expand_pattern(const char*raw);
+// pathname expansion of an fnmatch pattern: 0 and a sorted list, or none
+// parse one linux_dirent64 record, advancing *offset past it
+bool sh_dirent_name(const char*data,ssize_t got,ssize_t*offset,
+	const char**name,size_t*length);
+int sh_glob(const char*pattern,char***matches,size_t*count);
 char**sh_expand_fields(const char*raw,size_t*count);
 char*sh_expand_heredoc(const char*raw);
 int sh_arith_eval(const char*expression,long long*value,char*error,size_t size);

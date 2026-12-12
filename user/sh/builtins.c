@@ -96,6 +96,16 @@ static int builtin_set(int argc,char**argv){
 	if(argc>=2&&!strcmp(argv[1],"--"))
 		return sh_set_positional(argc-2,argv+2)<0?1:0;
 	if(argc>1){
+		/* only the noglob option is supported besides -- */
+		if(argc==2&&(!strcmp(argv[1],"-f")||!strcmp(argv[1],"+f"))){
+			sh_noglob=argv[1][0]=='-';
+			return 0;
+		}
+		if(argc==3&&!strcmp(argv[2],"noglob")&&
+		   (!strcmp(argv[1],"-o")||!strcmp(argv[1],"+o"))){
+			sh_noglob=argv[1][0]=='-';
+			return 0;
+		}
 		sh_fdprintf(2,"sh: set: only set -- is supported\n");
 		return 2;
 	}

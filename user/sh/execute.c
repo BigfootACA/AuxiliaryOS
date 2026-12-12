@@ -330,7 +330,7 @@ static int execute_case(node*command){
 		node*item=command->items[i];
 		bool matched=false;
 		for(j=0;j<item->word_count;j++){
-			char*pattern=sh_expand_word(item->words[j]);
+			char*pattern=sh_expand_pattern(item->words[j]);
 			if(!pattern){
 				status=1;
 				goto done;
