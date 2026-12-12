@@ -80,9 +80,11 @@ transport packet.
 The worker checks the request that succeeded again with the account's own
 credentials, and only for the session id that is the hash it made and signed for
 that connection and a login that was not confirmed before. The ciphers the child
-hands over must be the two it named when it had the hash signed. Once the login
-is confirmed the socket is the worker's alone: the child's whole process group is
-killed, and a second confirm is refused. A session of a user other than root
+hands over must be the two it named when it had the hash signed, and the packet
+counters and the key epoch of that state at least what a login has: the worker
+cannot see the packets, so it holds the child to those floors and no further.
+Once the login is confirmed the socket is the worker's alone: the child's whole
+process group is killed, and a second confirm is refused. A session of a user other than root
 runs after the worker has dropped the admin grant; a root session keeps it for
 the connection, since each shell asks for admin again.
 

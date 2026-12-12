@@ -377,12 +377,19 @@ static int confirm(sshconn*c,int sock,sshwatch*w){
 	return ssh_io(sock,&status,sizeof(status),true)||status?-1:0;
 }
 
-/* The state of the finished login: only the ciphers the child named when it had the hash signed, in a state that is a login's. */
+/*
+ * The state of the finished login: only the ciphers the child named when it had
+ * the hash signed, in a state that is a login's. A login that went through a key
+ * exchange, a service request and the request that proved the account has taken
+ * and sent two packets under the new keys at the least; a state that says fewer,
+ * or a packet counter that is behind the last packet, is a state rewound.
+ */
 static int take(sshconn*c,int sock,const sshwatch*w){
 	sshstate s;
 	const uint8_t*established=(const uint8_t*)&s.established,*strict=(const uint8_t*)&s.strict;
 	if(ssh_io(sock,&s,sizeof(s),false))return -1;
-	if(*established!=1||*strict!=1||s.in.kind!=w->in_kind||s.out.kind!=w->out_kind){
+	if(*established!=1||*strict!=1||s.in.kind!=w->in_kind||s.out.kind!=w->out_kind||s.in.seq<2||s.out.seq<2||s.epoch<1||
+		s.received>s.in.seq){
 		explicit_bzero(&s,sizeof(s));return -1;
 	}
 	c->in=s.in;c->out=s.out;c->received=s.received;c->epoch=s.epoch;
