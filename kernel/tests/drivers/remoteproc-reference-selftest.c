@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/remoteproc/remoteproc.h>
 #include<string.h>
+#include<stdlib.h>
 #include<kernel/core/driver.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
