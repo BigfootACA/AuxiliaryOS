@@ -101,6 +101,32 @@ static int role_ptrace_selftest(void){
 		"a nondumpable target rejects an ANR trace");
 	VERIFY(!task_find_vpid_get(999999),
 		"a PID outside the active namespace is not visible");
+	{
+		uid_t uid=caller->uid,euid=caller->euid;
+		task_aux_role_install(subject,AUX_ROLE_SERVICE,"ptrace-test",0);
+		subject->uid=subject->euid=subject->suid=1000;
+		subject->gid=subject->egid=subject->sgid=1000;
+		caller->uid=caller->euid=0;
+		caller->aux_role=AUX_ROLE_ADMIN;
+		VERIFY(task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
+			"admin root with CAP_SYS_PTRACE reaches another uid's service");
+		caller->cap_effective=NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_PTRACE);
+		VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
+			"admin without CAP_SYS_PTRACE is refused");
+		caller->cap_effective=NS_CAP_FULL;
+		caller->aux_role=AUX_ROLE_NONE;
+		caller->uid=caller->euid=2000;
+		caller->cap_effective=0;
+		VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
+			"an ordinary shell is refused");
+		caller->cap_effective=NS_CAP_FULL;
+		caller->uid=caller->euid=0;
+		caller->aux_role=AUX_ROLE_SERVICE;
+		strlcpy(caller->aux_role_unit,"different-unit",sizeof(caller->aux_role_unit));
+		VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
+			"another service is refused despite root and capabilities");
+		caller->uid=uid;caller->euid=euid;
+	}
 #undef VERIFY
 	caller->aux_role=role;
 	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
