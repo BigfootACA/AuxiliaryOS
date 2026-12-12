@@ -507,8 +507,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"VmRSS:\t%8llu kB\nRssAnon:\t%8llu kB\n"
 				"RssFile:\t%8llu kB\nRssShmem:\t%8llu kB\nVmData:\t%8llu kB\n"
 				"VmStk:\t%8llu kB\nVmExe:\t%8llu kB\nVmLib:\t%8llu kB\n"
-				"VmPTE:\t%8llu kB\nVmSwap:\t%8llu kB\n"
-				"HugetlbPages:\t0 kB\n",
+				"VmPTE:\t%8llu kB\nVmSwap:\t%8llu kB\n",
 				(unsigned long long)(mmstats.hiwater_vm_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vsize_pages*PAGE_SIZE/1024U),
 				(unsigned long long)(mmstats.vm_lck_pages*PAGE_SIZE/1024U),
@@ -525,7 +524,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)0,
 				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
 			if(!r&&t->mm)r=text_printf(b,
-				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n");
+				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0x0\n");
 			if(!r)r=text_printf(b,
 				"Threads:\t%u\nSigQ:\t%u/%llu\n"
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"

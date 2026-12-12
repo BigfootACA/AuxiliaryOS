@@ -6933,6 +6933,7 @@ static void test_procfs(void){
 		strstr(text,"Cpus_allowed:\t")&&
 		strstr(text,"VmPeak:\t")&&!strstr(text,"VmPeak:\t0 kB")&&
 		strstr(text,"VmPeak:\t ")&&
+		strstr(text,"untag_mask:\t0x0\n")&&
 		strstr(text,"RssAnon:\t")&&strstr(text,"VmData:\t")&&
 		strstr(text,"voluntary_ctxt_switches:\t")&&
 		strstr(text,"\nNStgid:")&&strstr(text,"\nNSpid:")&&
