@@ -89,6 +89,44 @@ def run(s):
     finally:
         t.close()
 
+    # A client that asks for the key exchange again after its service request has one packet to send under the
+    # new keys, its signed request, and the server one to answer with: the worker takes that login all the same.
+    for algorithm, key_class, key_file in (("ssh-ed25519", paramiko.Ed25519Key, "ed25519"),
+                                           ("rsa-sha2-256", paramiko.RSAKey, "rsa"),
+                                           ("rsa-sha2-512", paramiko.RSAKey, "rsa")):
+        t = paramiko.Transport(("127.0.0.1", port))
+        seen = []
+        try:
+            t.start_client(timeout=10)
+            for kind in (6, 51, 52):
+                t._handler_table[kind] = lambda m, kind=kind: seen.append(kind)
+            message(t, 5, "ssh-userauth")
+            check(wait(lambda: 6 in seen), f"service accepted before the {algorithm} rekey")
+            t.renegotiate_keys()
+            key = key_class.from_private_key_file(str(s["WORK"] / key_file))
+            body = paramiko.Message()
+            body.add_byte(bytes([50]))
+            for field in ("tester", "ssh-connection", "publickey"):
+                body.add_string(field)
+            body.add_boolean(True)
+            body.add_string(algorithm)
+            body.add_string(key.asbytes())
+            data = paramiko.Message()
+            data.add_string(t.session_id)
+            data.add_bytes(body.asbytes())
+            signature = key.sign_ssh_data(data.asbytes(), algorithm)
+            message(t, 50, "tester", "ssh-connection", "publickey", True, algorithm, key.asbytes(), signature.asbytes())
+            check(wait(lambda: 52 in seen) and 51 not in seen, f"{algorithm} request after a mid-auth rekey is accepted")
+            try:
+                ch = t.open_session()
+                ch.exec_command("echo MID_AUTH_OK")
+                check(ch.makefile("rb").read().strip() == b"MID_AUTH_OK",
+                      f"the worker serves a {algorithm} login whose rekey came after its service request")
+            except (paramiko.SSHException, EOFError, OSError):
+                check(False, f"the worker serves a {algorithm} login whose rekey came after its service request")
+        finally:
+            t.close()
+
     for name in ("tester", "no-such-user"):
         start = time.monotonic()
         try:

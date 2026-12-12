@@ -295,16 +295,22 @@ static void send_confirm(int fd,const uint8_t session[32],const sshbuf*r){
 	(void)!ssh_io(fd,&size,sizeof(size),true);(void)!ssh_io(fd,r->d,size,true);
 }
 
-/* The state of a finished login: the counters of one that took two packets and sent two, or, with rewind, one that says less. */
-enum{REWIND_NONE,REWIND_IN,REWIND_OUT,REWIND_EPOCH,REWIND_RECEIVED,REWIND_COUNT};
+/*
+ * The state of a finished login: the counters of one that took two packets and sent
+ * two, or, with rewind, one that says less. A client that asks for the key exchange
+ * again after its service request has the counters start from 0 under the new keys:
+ * its request is the one packet taken, the answer the one sent.
+ */
+enum{REWIND_NONE,REWIND_IN,REWIND_OUT,REWIND_EPOCH,REWIND_RECEIVED,REWIND_COUNT,REWIND_ONE};
 
 static void send_done(int fd,uint8_t in_kind,uint8_t out_kind,bool established,unsigned rewind){
 	uint8_t op=MONITOR_DONE;
 	sshstate s;
 	memset(&s,0,sizeof(s));
 	s.in.kind=in_kind;s.out.kind=out_kind;s.established=established;s.strict=true;
-	s.in.seq=rewind==REWIND_IN?1:2;s.out.seq=rewind==REWIND_OUT?1:2;s.epoch=rewind==REWIND_EPOCH?0:1;
-	s.received=rewind==REWIND_RECEIVED?3:1;
+	s.in.seq=rewind==REWIND_IN?0:rewind==REWIND_ONE?1:2;s.out.seq=rewind==REWIND_OUT?0:rewind==REWIND_ONE?1:2;
+	s.epoch=rewind==REWIND_EPOCH?0:1;
+	s.received=rewind==REWIND_RECEIVED?3:rewind==REWIND_ONE?0:1;
 	(void)!ssh_io(fd,&op,1,true);(void)!ssh_io(fd,&s,sizeof(s),true);
 }
 
@@ -490,8 +496,8 @@ static void monitor_rules(void){
 	steps[2]=done_step(1,2,false);
 	check(session(c,steps,3)!=0&&!c->authenticated,"a state of a login that was never established is refused");
 	for(unsigned rewind=REWIND_IN;rewind<REWIND_COUNT;rewind++){
-		static const char*const names[]={"","a state that took fewer than two packets under its keys is refused",
-			"a state that sent fewer than two packets under its keys is refused",
+		static const char*const names[]={"","a state that took no packet under its keys is refused",
+			"a state that sent no packet under its keys is refused",
 			"a state of keys that no key exchange made, in epoch 0, is refused",
 			"a state whose last received packet is past its packet counter is refused"};
 		steps[2]=rewound_step(rewind);
@@ -517,6 +523,13 @@ static void monitor_rules(void){
 	steps[3]=confirm_step(hash,&good);
 	steps[4]=done_step(1,2,true);
 	check(session(c,steps,5)!=0&&reserved==0&&!c->authenticated,"a third signature asked for is refused");
+	/* A client that asks for the key exchange after its service request leaves the counters at one of each. */
+	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[1]=confirm_step(hash,&good);
+	steps[2]=rewound_step(REWIND_ONE);
+	check(session(c,steps,3)==0&&reserved==1&&c->authenticated,
+		"a state that took the request and sent the answer under the keys of a late exchange, one packet each, is taken");
+	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));c->authenticated=false;
 
 	/*
 	 * A peer signed a root login for the session id of another server, whose

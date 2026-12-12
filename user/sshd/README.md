@@ -81,8 +81,11 @@ The worker checks the request that succeeded again with the account's own
 credentials, and only for the session id that is the hash it made and signed for
 that connection and a login that was not confirmed before. The ciphers the child
 hands over must be the two it named when it had the hash signed, and the packet
-counters and the key epoch of that state at least what a login has: the worker
-cannot see the packets, so it holds the child to those floors and no further.
+counters and the key epoch of that state at least what a login has, one packet
+taken and one sent under the keys of the last exchange (the counters start from 0
+at every exchange, so a client that asks for one after its service request has
+exactly that): the worker cannot see the packets, so it holds the child to those
+floors and no further.
 Once the login is confirmed the socket is the worker's alone: the child's whole
 process group, or scope, is killed, and a second confirm is refused. A session of
 a user other than root runs after the worker has dropped the admin grant (its
