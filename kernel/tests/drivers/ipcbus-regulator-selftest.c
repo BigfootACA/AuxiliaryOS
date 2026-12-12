@@ -272,7 +272,7 @@ static int regulator_selftest(void){
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/microvolts",
 		tested_id);
 	tested->supply=NULL;
-	check(read_text(expected,text,sizeof(text),&done)==EPROBE_DEFER,
+	check(regulator_rdev_voltage(tested)==EPROBE_DEFER,
 		"bypassed voltage defers when the rail has no supply");
 	tested->supply=&bypass_supply;
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==1200000,
