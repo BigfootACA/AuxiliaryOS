@@ -184,9 +184,12 @@ static wait_queue core_wait=wait_queue_initiator("core-ready");
 
 static int kernel_core_ready(ipcbus_kcall*call,void*priv){
 	(void)priv;
-	if(ipcbus_kcall_role(call)!=AUX_ROLE_MANAGER&&
-		!ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN))return -EPERM;
-	__atomic_store_n(&core_ready,true,__ATOMIC_RELEASE);
+	if(ipcbus_kcall_role(call)!=AUX_ROLE_MANAGER){
+		/* Full root admin may repeat a report, never make it: only init says core is ready. */
+		if(!ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN))return -EPERM;
+		return __atomic_load_n(&core_ready,__ATOMIC_ACQUIRE)?0:-EBUSY;
+	}
+	if(__atomic_exchange_n(&core_ready,true,__ATOMIC_ACQ_REL))return 0;
 	wait_queue_wake_all(&core_wait);
 	return 0;
 }

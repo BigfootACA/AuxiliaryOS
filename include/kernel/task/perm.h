@@ -45,6 +45,8 @@ extern "C"{
 typedef struct perm_cred{
 	struct security_identity security;
 	uint32_t uid;
+	/* Real uid, which only the full root test looks at. */
+	uint32_t ruid;
 	uint32_t gid;
 	uint64_t caps;
 	uint32_t ngroups;

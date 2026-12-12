@@ -715,6 +715,7 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->pid=t->pid;
 	who->tgid=t->tgid;
 	who->sid=t->sid;
+	who->ruid=t->uid;
 	who->uid=t->euid;
 	who->gid=t->egid;
 	who->ngroups=MIN(t->ngroups,(uint32_t)IPCBUS_MAX_GROUPS);

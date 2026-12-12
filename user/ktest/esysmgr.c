@@ -2666,7 +2666,7 @@ static void test_gate(void){
 		ipcbus_view_int(res.value,&stamp)&&stamp>0,"boot completion has a monotonic timestamp");
 	ipcbus_result_release(bus,&res);
 	check(!ipcbus_call_method(bus,"/kernel/boot","CoreReady",NULL,&res)&&res.status==-EPERM,
-		"only PID 1 may report core-ready");
+		"core-ready is refused to ordinary root, only init and full root admin may report it");
 	ipcbus_result_release(bus,&res);
 	mkdir("/run/esysmgr",0755);
 	mkdir("/run/esysmgr/units",0755);

@@ -19,6 +19,7 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
+#include"../ipc/role-creds.h"
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -1071,25 +1072,35 @@ out:
 	}
 }
 
-static bool inject_as(uint8_t role,const char*unit,uid_t uid,uint64_t caps){
-	ipcbus_kcall fake={.who={.pid=7,.uid=uid,.caps=caps,.role=role}};
-	if(unit)strlcpy(fake.who.role_unit,unit,sizeof(fake.who.role_unit));
+static bool inject_current(void){
+	ipcbus_kcall fake={0};
+	ipcbus_sender_current(&fake.who,NULL);
+	fake.who.pid=fake.who.pid?:7;
 	return input_inject_authorized(&fake);
 }
 
 static void inject_authority_tests(void){
-	uint64_t no_admin=NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_ADMIN);
-	check(inject_as(AUX_ROLE_ADMIN,NULL,0,NS_CAP_FULL),
-		"admin root with CAP_SYS_ADMIN may inject");
-	check(!inject_as(AUX_ROLE_NONE,NULL,2000,0),
-		"an ordinary shell may not inject");
-	check(!inject_as(AUX_ROLE_SERVICE,"other-service",0,NS_CAP_FULL),
-		"another system service may not inject");
-	check(!inject_as(AUX_ROLE_ADMIN,NULL,0,no_admin),
-		"admin without CAP_SYS_ADMIN may not inject");
-	check(inject_as(AUX_ROLE_SERVICE,"emulated-input",0,0)&&
-		inject_as(AUX_ROLE_SERVICE,"apphost-input-test",0,0),
-		"the input services keep injecting");
+	static const bool allowed[ROLE_CREDS_KINDS]={true,false,false,false,false,false,false};
+	static const char*const text[ROLE_CREDS_KINDS]={
+		"admin root with CAP_SYS_ADMIN may inject",
+		"root without the admin role may not inject",
+		"admin with a non-root real uid may not inject",
+		"admin with a non-root effective uid may not inject",
+		"an ordinary shell may not inject",
+		"another system service may not inject",
+		"admin without CAP_SYS_ADMIN may not inject"};
+	role_creds_saved saved;
+	for(unsigned kind=0;kind<ROLE_CREDS_KINDS;kind++){
+		role_creds_enter_kind(&saved,kind,NS_CAP_SYS_ADMIN);
+		check(inject_current()==allowed[kind],text[kind]);
+		role_creds_leave(&saved);
+	}
+	role_creds_enter(&saved,AUX_ROLE_SERVICE,"emulated-input",0,0,0);
+	check(inject_current(),"emulated-input keeps injecting");
+	role_creds_leave(&saved);
+	role_creds_enter(&saved,AUX_ROLE_SERVICE,"apphost-input-test",0,0,0);
+	check(inject_current(),"apphost-input-test keeps injecting");
+	role_creds_leave(&saved);
 }
 
 static int ipcbus_input_selftest(void){

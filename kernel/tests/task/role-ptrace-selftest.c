@@ -12,6 +12,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/syscall.h>
 #include<kernel/tests/selftest.h>
+#include"../ipc/role-creds.h"
 
 static int role_ptrace_selftest(void){
 	task*caller=task_current(),*subject=zalloc(sizeof(*subject));

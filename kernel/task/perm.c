@@ -25,6 +25,7 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	security_subject_capture(t,&cred->security);
 	if(!t)return;
 	cred->uid=t->euid;
+	cred->ruid=t->uid;
 	cred->gid=t->egid;
 	cred->mm=t->mm;
 	cred->role=t->aux_role;

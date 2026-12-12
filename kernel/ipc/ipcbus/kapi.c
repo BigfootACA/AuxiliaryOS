@@ -789,7 +789,7 @@ uint8_t ipcbus_kcall_role(const ipcbus_kcall*call){
 
 bool ipcbus_kcall_full_admin(const ipcbus_kcall*call,unsigned cap){
 	if(!call)return false;
-	task_ptrace_creds who={.uid=call->who.uid,.euid=call->who.uid,
+	task_ptrace_creds who={.uid=call->who.ruid,.euid=call->who.uid,
 		.effective=call->who.caps,.role=call->who.role,.valid=true};
 	return cred_is_full_admin(&who,cap);
 }

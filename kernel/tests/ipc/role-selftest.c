@@ -1,4 +1,7 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
+#include"role-creds.h"
+#include"../../drivers/usb/gadget/adb/adb.h"
+#include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
 
 static int sender_role_selftest(void){
@@ -15,41 +18,104 @@ static int sender_role_selftest(void){
 	log_info("sender role snapshot self test: %s",manager&&ordinary?"PASS":"FAIL");
 	return manager&&ordinary?0:EIO;
 }
-static bool method_allows_as(uint8_t role,const char*unit,uid_t uid,uint64_t caps){
-	ipcbus_perm perm;
-	perm_cred cred={.uid=uid,.caps=caps,.role=role};
-	ipcbus_perm_init(&perm,NULL,0777);
-	strlcpy(perm.service,"owner-service",sizeof(perm.service));
-	if(unit)strlcpy(cred.unit,unit,sizeof(cred.unit));
-	return ipcbus_perm_allows_locked(&perm,&cred,PERM_WRITE);
+#define ROLE_TEST_PATH "/kernel/role-test"
+
+static int role_test_method(ipcbus_kcall*call,void*priv){
+	(void)call;(void)priv;
+	return 0;
 }
 
-static bool kcall_admin_as(uint8_t role,uid_t uid,uint64_t caps){
-	ipcbus_kcall call={.who={.pid=7,.uid=uid,.caps=caps,.role=role}};
-	return ipcbus_kcall_full_admin(&call,NS_CAP_SYS_ADMIN);
+/* A service-restricted method looked up by the current task, as a call would. */
+static bool method_allows_current(void){
+	ipcbus_method*method=NULL;
+	perm_cred cred;
+	perm_cred_current(&cred);
+	int r=ipcbus_call_lookup(ROLE_TEST_PATH,"Owned",&cred,&method);
+	if(method)ipcbus_method_put(method);
+	return !r;
+}
+
+static int call_core_ready(int*status){
+	ipcbus_method*method=NULL;
+	ipcbus_kcall call={0};
+	int r=ipcbus_call_lookup("/kernel/boot","CoreReady",NULL,&method);
+	if(r)return r;
+	ipcbus_sender_current(&call.who,NULL);
+	call.who.pid=call.who.pid?:1;
+	int32_t value=0;
+	r=ipcbus_kmethod_invoke(method,&call,&value);
+	ipcbus_method_put(method);
+	*status=value;
+	return r;
 }
 
 static int method_role_selftest(void){
-	uint64_t no_admin=NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_ADMIN);
+	static const bool allowed[ROLE_CREDS_KINDS]={true,false,false,false,false,false,false};
+	static const char*const names[ROLE_CREDS_KINDS]={"admin root","none root",
+		"admin with real uid","admin with effective uid","ordinary shell",
+		"other service","admin without CAP_SYS_ADMIN"};
+	ipcbus_kmethod*owned=NULL;
+	role_creds_saved saved;
 	bool ok=true;
+	int status;
 #define VERIFY(expr,text) do{if(!(expr)){ok=false;log_error("FAIL: %s",text);}}while(0)
-	VERIFY(method_allows_as(AUX_ROLE_ADMIN,NULL,0,NS_CAP_FULL),
-		"admin root passes a service-restricted method");
-	VERIFY(!method_allows_as(AUX_ROLE_NONE,NULL,2000,0),
-		"an ordinary shell fails a service-restricted method");
-	VERIFY(!method_allows_as(AUX_ROLE_SERVICE,"other-service",0,NS_CAP_FULL),
-		"another service fails a service-restricted method");
-	VERIFY(!method_allows_as(AUX_ROLE_ADMIN,NULL,0,no_admin),
-		"admin without CAP_SYS_ADMIN fails a service-restricted method");
-	VERIFY(method_allows_as(AUX_ROLE_SERVICE,"owner-service",0,0),
-		"the owning service keeps its method");
-	VERIFY(kcall_admin_as(AUX_ROLE_ADMIN,0,NS_CAP_FULL),"kcall: admin root");
-	VERIFY(!kcall_admin_as(AUX_ROLE_NONE,2000,0),"kcall: ordinary shell");
-	VERIFY(!kcall_admin_as(AUX_ROLE_SERVICE,0,NS_CAP_FULL),"kcall: service");
-	VERIFY(!kcall_admin_as(AUX_ROLE_ADMIN,0,no_admin),"kcall: capability dropped");
+	if(ipcbus_kmethod_create_service(ROLE_TEST_PATH,"Owned","owner-service",
+		role_test_method,NULL,&owned)){log_error("FAIL: create the restricted method");return EIO;}
+	for(unsigned kind=0;kind<ROLE_CREDS_KINDS;kind++){
+		role_creds_enter_kind(&saved,kind,NS_CAP_SYS_ADMIN);
+		if(method_allows_current()!=allowed[kind])
+			{ok=false;log_error("FAIL: service-restricted method for %s",names[kind]);}
+		role_creds_leave(&saved);
+	}
+	role_creds_enter(&saved,AUX_ROLE_SERVICE,"owner-service",0,0,0);
+	VERIFY(method_allows_current(),"the owning service keeps its method");
+	role_creds_leave(&saved);
+	ipcbus_kmethod_destroy(owned);
+	/* CoreReady: not ready yet, admin may only repeat, only init may report. */
+	for(unsigned kind=0;kind<ROLE_CREDS_KINDS;kind++){
+		role_creds_enter_kind(&saved,kind,NS_CAP_SYS_ADMIN);
+		VERIFY(!call_core_ready(&status),"CoreReady is called");
+		if(allowed[kind])VERIFY(status==-EBUSY,"admin root cannot declare core ready early");
+		else VERIFY(status==-EPERM,names[kind]);
+		role_creds_leave(&saved);
+	}
+	role_creds_enter(&saved,AUX_ROLE_MANAGER,NULL,0,0,NS_CAP_FULL);
+	VERIFY(!call_core_ready(&status)&&!status,"init reports core ready");
+	VERIFY(!call_core_ready(&status)&&!status,"init may report core ready again");
+	role_creds_leave(&saved);
+	role_creds_enter_kind(&saved,ROLE_CREDS_ADMIN_ROOT,NS_CAP_SYS_ADMIN);
+	VERIFY(!call_core_ready(&status)&&!status,"admin root repeats a report once ready");
+	role_creds_leave(&saved);
 #undef VERIFY
 	log_info("method role self test: %s",ok?"PASS":"FAIL");
 	return ok?0:EIO;
 }
+static int adb_shell_role_selftest(void){
+	char*argv[]={"adb-shell","/proc/self/status","/tmp/adb-shell-role",NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	bool ok=true;
+	task*root=user_task_create_args("adb-shell","/bin/role-probe",argv,envp);
+	task*shell=user_task_create_args("adb-shell","/bin/role-probe",argv,envp);
+#define VERIFY(expr,text) do{if(!(expr)){ok=false;log_error("FAIL: %s",text);}}while(0)
+	if(!root||!shell){
+		if(root)user_task_discard(root);
+		if(shell)user_task_discard(shell);
+		log_error("FAIL: create the adb shell tasks");
+		return EIO;
+	}
+	VERIFY(!adb_shell_apply_role(root,true)&&root->aux_role==AUX_ROLE_ADMIN,
+		"the adb root shell is admin");
+	VERIFY(!adb_set_shell_identity(shell)&&!adb_shell_apply_role(shell,false)&&
+		shell->aux_role==AUX_ROLE_NONE&&shell->aux_role_pending==AUX_ROLE_NONE,
+		"the ordinary adb shell (uid 2000) keeps no role");
+	VERIFY(adb_shell_apply_role(shell,true)==EPERM&&shell->aux_role==AUX_ROLE_NONE,
+		"a shell with the shell identity cannot be made admin");
+	user_task_discard(root);
+	user_task_discard(shell);
+#undef VERIFY
+	log_info("adb shell role self test: %s",ok?"PASS":"FAIL");
+	return ok?0:EIO;
+}
+REGISTER_DRIVER_SELFTEST(adb_shell_role,"adb-shell-role","adb root shell is admin, adb shell is not",adb_shell_role_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(method_role,"method-role","admin override of role-restricted methods",method_role_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(sender_role,"sender-role","send-time role snapshots",sender_role_selftest,SELFTEST_DEFAULT);

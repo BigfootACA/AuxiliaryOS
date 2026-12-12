@@ -97,6 +97,8 @@ struct profile_peer{
 	unsigned rejected;
 };
 
+static uint64_t open_profile_caps;
+
 static int open_profile_call(struct hci_conn*conn,ipcbus_kconn*bus,
 		const char*kind,uint64_t serial,uid_t uid,uint8_t role,file**out){
 	uint64_t request[32],reply[64];
@@ -108,7 +110,7 @@ static int open_profile_call(struct hci_conn*conn,ipcbus_kconn*bus,
 	ipcbus_kcall call={0};
 	perm_cred cred={.uid=uid,.gid=0};
 	task*t=task_current();
-	ipcbus_sender who={.role=role,.uid=uid,.gid=0,.bus=bus?bus->id:0};
+	ipcbus_sender who={.role=role,.ruid=uid,.uid=uid,.caps=open_profile_caps,.gid=0,.bus=bus?bus->id:0};
 	int32_t status=0;
 	int r;
 	if(out)*out=NULL;
@@ -405,6 +407,23 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 		!duplicate,"OpenProfileChannel rejects a non-root owner");
 	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_NONE,&duplicate)==EACCES&&
 		!duplicate,"OpenProfileChannel rejects a non-service owner");
+	/* Full root admin joins the service rule; nobody else does. */
+	{
+		file*admin=NULL;
+		/* A stale serial gets past authorization to ENOTCONN, never to a channel. */
+		open_profile_caps=NS_CAP_FULL;
+		check(open_profile_call(conn,bus,"media",conn->serial+1,0,AUX_ROLE_ADMIN,&admin)==ENOTCONN&&!admin,
+			"OpenProfileChannel admits admin root with CAP_SYS_ADMIN");
+		check(open_profile_call(conn,bus,"media",conn->serial+1,0,AUX_ROLE_NONE,&admin)==EACCES&&!admin,
+			"OpenProfileChannel refuses root without the admin role");
+		open_profile_caps=NS_CAP_FULL&~(1ULL<<NS_CAP_SYS_ADMIN);
+		check(open_profile_call(conn,bus,"media",conn->serial+1,0,AUX_ROLE_ADMIN,&admin)==EACCES&&!admin,
+			"OpenProfileChannel refuses admin without CAP_SYS_ADMIN");
+		open_profile_caps=NS_CAP_FULL;
+		check(open_profile_call(conn,bus,"media",conn->serial+1,1000,AUX_ROLE_ADMIN,&admin)==EACCES&&!admin,
+			"OpenProfileChannel refuses a non-root admin shell");
+		open_profile_caps=0;
+	}
 	if(self)strlcpy(self->aux_role_unit,"not-bluetoothd",sizeof(self->aux_role_unit));
 	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EACCES&&
 		!duplicate,"OpenProfileChannel rejects a non-bluetoothd service unit");

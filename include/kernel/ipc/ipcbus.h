@@ -91,6 +91,7 @@ struct ipcbus_sender{
 	int32_t sid;
 	uint32_t ngroups;
 	uint32_t groups[IPCBUS_MAX_GROUPS];
+	uint32_t ruid;
 	uint32_t uid;
 	uint32_t gid;
 	uint64_t caps;

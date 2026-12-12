@@ -31,7 +31,8 @@ static inline int cap_capable(const struct task *task, unsigned cap)
 }
 
 /*
- * Full root: real and effective uid 0, every capability and the admin role.
+ * Full root: real and effective uid 0 (both, on every path that asks), every
+ * capability and the admin role.
  * The root shells of console, ssh, adb root and su hold it. Such a caller
  * also needs cap itself, so a dropped capability refuses it. Callers use
  * this one test to let it past a role check, never the unit or its name.
