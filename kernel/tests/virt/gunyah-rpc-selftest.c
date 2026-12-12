@@ -1309,6 +1309,8 @@ static void probe_deferral(void){
 		consumer.defer_node.node==provider&&consumer.defer_reason&&
 		!strcmp(consumer.defer_reason,"mailbox"),
 		"mailbox EPROBE_DEFER records its provider supplier for retry");
+	check(!gh_rm_probe_test_container(),
+		"a hypervisor node with a resource-manager child starts as its container");
 	check(!gh_rm_probe_test_defer_retry(),
 		"an EPROBE_DEFER result is retried instead of cached permanently");
 }

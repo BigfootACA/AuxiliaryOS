@@ -21,6 +21,8 @@ typedef struct gh_device{
 	gh_abi abi;
 	gh_hyp_status tx_status,rx_status;
 	bool attempted;
+	/* a hypervisor node whose resource-manager child is the instance */
+	bool container;
 	int probe_result;
 	uint64_t tx;
 	uint64_t rx;
@@ -209,8 +211,13 @@ static int probe_check(device*dev){
 	bool resource=gh_rm_dt_is_resource_manager(tree,dev->of.node);
 	bool hypervisor=gh_rm_dt_is_hypervisor(tree,dev->of.node);
 	if(!resource&&!hypervisor)return ENODEV;
-	/* A parent-only instance is the fallback for firmware with no RM child. */
-	if(hypervisor&&gh_rm_dt_has_child(tree,dev->of.node))return ENODEV;
+	/*
+	 * With an RM child the hypervisor node only holds it: it starts empty,
+	 * as a bus would, so the device core probes the child. A parent-only
+	 * instance is the fallback for firmware with no RM child.
+	 */
+	data->container=hypervisor&&gh_rm_dt_has_child(tree,dev->of.node);
+	if(data->container)return 0;
 	gh_rm_endpoint endpoint;
 	int discovery=gh_rm_discover_fdt(of_node_get_fdt(&dev->of),&endpoint);
 	if(discovery!=0&&discovery!=ENODEV)return discovery;
@@ -740,6 +747,35 @@ static void probe_record_result(gh_device*data,int result){
 	data->probe_result=result;
 }
 
+static int probe(device*dev);
+
+/* A hypervisor node with an RM child starts as its container; without one it does not. */
+int gh_rm_probe_test_container(void){
+	static uint8_t tree[1024] __attribute__((aligned(8)));
+	gh_device*data;
+	int result=0;
+	if(fdt_create_empty_tree(tree,sizeof(tree)))return ENOMEM;
+	int parent=fdt_add_subnode(tree,0,"hypervisor");
+	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor"))return ENOMEM;
+	int child=fdt_add_subnode(tree,parent,"qcom,resource-manager-rpc");
+	if(child<0||fdt_setprop_string(tree,child,"compatible","qcom,resource-manager"))return ENOMEM;
+	if(!(data=zalloc(sizeof(*data))))return ENOMEM;
+	fdt ptr=tree;
+	device dev={0};
+	dev.data=data;
+	dev.of=(of_node){.fdt=&ptr,.node=parent};
+	if(probe_check(&dev)||!data->container||probe(&dev)||remove_device(&dev))result=EPROTO;
+	else if(fdt_del_node(tree,fdt_subnode_offset(tree,parent,"qcom,resource-manager-rpc")))result=ENOMEM;
+	else{
+		memzero(data,sizeof(*data));
+		dev.of=(of_node){.fdt=&ptr,.node=fdt_path_offset(tree,"/hypervisor")};
+		(void)probe_check(&dev);
+		if(data->container)result=EPROTO;
+	}
+	free(data);
+	return result;
+}
+
 int gh_rm_probe_test_defer_retry(void){
 	gh_device data={.attempted=true,.probe_result=EPROBE_DEFER};
 	if(probe_cache_hit(&data))return EPROTO;
@@ -749,6 +785,7 @@ int gh_rm_probe_test_defer_retry(void){
 
 static int probe(device*dev){
 	gh_device*data=dev->data;
+	if(data->container)return 0;
 	if(probe_cache_hit(data))return data->probe_result;
 	int result;
 	log_info("identifying hypervisor for RM");
@@ -825,6 +862,7 @@ fail:
 
 static int remove_device(device*dev){
 	gh_device*data=dev->data;
+	if(data->container)return 0;
 	int result=mutex_lock(&primary_lock);
 	if(result)return result;
 	result=mutex_lock_uninterruptible(&data->rm.lock);
