@@ -272,7 +272,7 @@ static int regulator_selftest(void){
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/microvolts",
 		tested_id);
 	tested->supply=NULL;
-	check(read_text(expected,text,sizeof(text),&done)!=0,
+	check(read_text(expected,text,sizeof(text),&done)==EPROBE_DEFER,
 		"bypassed voltage defers when the rail has no supply");
 	tested->supply=&bypass_supply;
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==1200000,
@@ -348,6 +348,8 @@ static int regulator_selftest(void){
 	check(!regulator_disable(first),"drop the first consumer vote");
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==2,
 		"one repeated enable keeps the regulator user");
+	check(!recv_changed(conn,&users,&enabled)&&users==2&&enabled,
+		"a repeated enable change publishes the unchanged provider user count");
 	check(!regulator_disable(first),"drop the repeated first consumer vote");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
 		tested_id);
