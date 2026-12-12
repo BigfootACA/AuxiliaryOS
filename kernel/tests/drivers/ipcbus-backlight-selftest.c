@@ -190,6 +190,9 @@ static int backlight_selftest(void){
 			mock_value==32,"brightness accepts Linux base-zero values");
 		check(file_write(file," 32\n",4,&done)==EINVAL&&mock.brightness==32,
 			"brightness rejects Linux leading whitespace");
+		check(file_write(file,"18446744073709551616\n",
+			sizeof("18446744073709551616\n")-1,&done)==ERANGE&&
+			mock.brightness==32,"brightness reports Linux overflow");
 		check(!file_write(file,"70\n",3,&done)&&mock.brightness==70&&
 			mock_value==70,"brightness restores the reference step");
 		file_unref(file),file=NULL;
@@ -216,6 +219,12 @@ static int backlight_selftest(void){
 			"bl_power accepts Linux base-zero values");
 		check(file_write(file," 0\n",3,&done)==EINVAL&&mock.bl_power==4,
 			"bl_power rejects Linux leading whitespace");
+		check(file_write(file,"18446744073709551616\n",
+			sizeof("18446744073709551616\n")-1,&done)==ERANGE&&
+			mock.bl_power==4,"bl_power reports Linux overflow");
+		check(!file_write(file,"4294967296\n",
+			sizeof("4294967296\n")-1,&done)&&mock.bl_power==0&&
+			mock_value==70,"bl_power truncates an unsigned-long value like Linux");
 		file_unref(file),file=NULL;
 	}
 	check(!backlight_disable(&mock)&&mock.bl_power==4,

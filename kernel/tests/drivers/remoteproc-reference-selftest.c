@@ -367,25 +367,21 @@ static int remoteproc_reference_selftest(void){
 	if(backend)log_unregister_flush_cb(backend),backend=NULL;
 	check(error==ENOENT,"a missing firmware is not silently accepted");
 	check(firmware_error,"the missing firmware error names the requested image");
-	check(remoteproc_sysfs_text(&rproc,"state","failed\n"),
-	      "a missing firmware leaves the explicit failed state");
+	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
+	      "a missing firmware keeps the Linux offline state view");
 	check(bus_text("State","failed"),"ipcbus reports the failed state");
 	{
 		char path[128];
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
 			rproc.index);
 		check(sysfs_write_text(path,"stop\n")==EINVAL&&
-			remoteproc_sysfs_text(&rproc,"state","failed\n"),
+			remoteproc_sysfs_text(&rproc,"state","offline\n"),
 			"stop rejects a failed processor like Linux");
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
 			rproc.index);
-		check(sysfs_write_text(path,"corrected.mdt\n")==EBUSY&&
-			remoteproc_sysfs_text(&rproc,"firmware","unused.mdt\n"),
-			"reject firmware changes after a failed boot like Linux");
-		rproc.state=REMOTEPROC_OFFLINE;
 		check(!sysfs_write_text(path,"corrected.mdt\n")&&
 			remoteproc_sysfs_text(&rproc,"firmware","corrected.mdt\n"),
-			"accept corrective firmware after returning offline");
+			"accept corrective firmware after a failed boot");
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
 			rproc.index);
 		test_firmware_available=true;

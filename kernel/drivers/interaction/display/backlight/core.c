@@ -83,9 +83,10 @@ static int backlight_parse_value(const void*buffer,size_t size,uint64_t*value){
 	*value=strtoull(text,&end,0);
 	if(errno==ERANGE||end==text||
 		(text[size-1]=='\n'?end!=text+size-1:end!=text+size)){
+		int error=errno==ERANGE?ERANGE:EINVAL;
 		errno=0;
 		free(text);
-		return EINVAL;
+		return error;
 	}
 	free(text);
 	return 0;
@@ -174,7 +175,6 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 		uint64_t power;
 		unsigned previous;
 		if((r=backlight_parse_value(buffer,size,&power)))return r;
-		if(power>UINT_MAX)return EINVAL;
 		mutex_lock(&file->backlight->lock);
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
 		else{

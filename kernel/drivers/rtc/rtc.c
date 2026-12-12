@@ -180,7 +180,7 @@ static int rtc_sysfs_write(void*context,const void*buffer,size_t size){
 		value=strtoull(text,&end,0);
 		if(errno==ERANGE||end==text||
 			(text[size-1]=='\n'?end!=text+size-1:end!=text+size))
-			r=EINVAL;
+			r=errno==ERANGE?ERANGE:EINVAL;
 	}
 	free(text);
 	if(r)return r;

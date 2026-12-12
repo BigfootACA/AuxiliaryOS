@@ -829,8 +829,17 @@ static int thermal_bus_test(void){
 		(unsigned)(uintptr_t)cooling.private==2,
 		"sysfs cooling state accepts a valid Linux state");
 	written=0;
+	check(!file_write(sysfs_file,"+5\n",3,&written)&&written==3&&
+		(unsigned)(uintptr_t)cooling.private==5,
+		"sysfs cooling state accepts a leading plus");
+	written=0;
+	check(file_write(sysfs_file,"99999999999999999999999\n",
+		sizeof("99999999999999999999999\n")-1,&written)==ERANGE&&!written&&
+		(unsigned)(uintptr_t)cooling.private==5,
+		"sysfs cooling state reports Linux overflow");
+	written=0;
 	check(file_write(sysfs_file,"6\n",2,&written)==EINVAL&&!written&&
-		(unsigned)(uintptr_t)cooling.private==2,
+		(unsigned)(uintptr_t)cooling.private==5,
 		"sysfs cooling state rejects a value above max_state");
 	written=0;
 	check(file_write(sysfs_file,"bad\n",4,&written)==EINVAL&&!written,

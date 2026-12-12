@@ -3,6 +3,9 @@
 
 #define TAG "thermal"
 #include"thermal-core.h"
+#include<ctype.h>
+#include<errno.h>
+#include<stdlib.h>
 #include<stdio.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/task/wait-event.h>
@@ -106,11 +109,25 @@ static int thermal_sysfs_read(
 
 static int thermal_sysfs_write(void*context,const void*buffer,size_t size){
 	const thermal_sysfs_file*file=context;
+	char*text,*end;
 	uint64_t value;
 	unsigned maximum;
 	int r;
 	if(!file||file->kind!=THERMAL_SYSFS_COOLING_CUR)return EACCES;
-	if((r=sysfs_parse_u64(buffer,size,&value)))return r;
+	if(!buffer||!size||!(text=malloc(size+1)))return ENOMEM;
+	memcpy(text,buffer,size),text[size]=0;
+	if(isspace((unsigned char)text[0])||text[0]=='-')r=EINVAL;
+	else{
+		errno=0;
+		value=strtoull(text,&end,10);
+		if(errno==ERANGE)r=ERANGE;
+		else if(end==text||
+			(text[size-1]=='\n'?end!=text+size-1:end!=text+size))
+			r=EINVAL;
+		else r=0;
+	}
+	free(text);
+	if(r)return r;
 	if(value>UINT_MAX)return EINVAL;
 	if((r=thermal_cooling_get_max_state(file->cooling,&maximum)))return r;
 	if(value>maximum)return EINVAL;

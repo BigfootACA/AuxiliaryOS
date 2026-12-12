@@ -449,6 +449,9 @@ static void test_user_epoch_survives(void){
 				"RTC max_user_freq rejects zero");
 			check(file_write(opened,"4096\n",5,&done)==EINVAL,
 				"RTC max_user_freq rejects values above 4095");
+			check(file_write(opened,"18446744073709551616\n",
+				sizeof("18446744073709551616\n")-1,&done)==ERANGE,
+				"RTC max_user_freq reports Linux overflow");
 			file_unref(opened),opened=NULL;
 		}
 		check(rtc_sysfs_text(base,"max_user_freq","128\n"),

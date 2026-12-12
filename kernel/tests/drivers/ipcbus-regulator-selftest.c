@@ -76,6 +76,11 @@ static int mock_enabled_error(regulator_dev*rdev){
 	return EIO;
 }
 
+static int mock_enabled_positive(regulator_dev*rdev){
+	(void)rdev;
+	return 2;
+}
+
 static int mock_get_selector(regulator_dev*rdev){
 	return (int)((struct mock_rail*)regulator_get_drvdata(rdev))->selector;
 }
@@ -133,6 +138,11 @@ static const regulator_ops mock_unknown_ops={
 static const regulator_ops mock_error_ops={
 	.enable=mock_enable,.disable=mock_disable,
 	.is_enabled=mock_enabled_error,.get_mode=mock_get_mode,
+};
+
+static const regulator_ops mock_positive_ops={
+	.enable=mock_enable,.disable=mock_disable,
+	.is_enabled=mock_enabled_positive,.get_mode=mock_get_mode,
 };
 
 static int recv_changed(ipcbus_kconn*conn,int64_t*users,bool*enabled){
@@ -202,7 +212,8 @@ static int regulator_selftest(void){
 		.constraints=constraints};
 	regulator_config always_config={.dev=&always_dev,
 		.driver_data=&protected};
-	regulator_dev*tested=NULL,*always=NULL,*unknown=NULL,*error_state=NULL;
+	regulator_dev*tested=NULL,*always=NULL,*unknown=NULL;
+	regulator_dev*error_state=NULL,*positive_state=NULL;
 	regulator*first=NULL,*second=NULL,*third=NULL,*unused=NULL;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
@@ -437,6 +448,27 @@ static int regulator_selftest(void){
 			error_state=NULL;
 		}
 	}
+	{
+		regulator_desc positive_desc=desc;
+		regulator_config positive_config=config;
+		device positive_dev={0};
+		char positive_path[192];
+		strlcpy(positive_dev.id,"ipcbus-regulator-positive",sizeof(positive_dev.id));
+		positive_config.dev=&positive_dev;
+		positive_desc.ops=&mock_positive_ops;
+		check((positive_state=regulator_register(&positive_desc,&positive_config))!=NULL,
+			"register a regulator with a positive state reader");
+		if(positive_state){
+			snprintf(positive_path,sizeof(positive_path),
+				"/sys/class/regulator/regulator.%u/state",positive_state->id);
+			check(!read_text(positive_path,text,sizeof(text),&done)&&
+				!strcmp(text,"enabled\n"),
+				"a positive state reader renders as enabled");
+			check(!regulator_unregister(positive_state),
+				"unregister the positive-state regulator");
+			positive_state=NULL;
+		}
+	}
 	if(!check((always=regulator_register(&always_desc,&always_config))!=NULL,
 	   "register a protected always-on rail"))goto out;
 	always_id=always->id;
@@ -488,6 +520,7 @@ out:
 	if(second)regulator_put(second);
 	if(first)regulator_put(first);
 	if(error_state)regulator_unregister(error_state);
+	if(positive_state)regulator_unregister(positive_state);
 	if(tested)regulator_unregister(tested);
 	if(always){
 		mutex_lock_uninterruptible(&always->lock);

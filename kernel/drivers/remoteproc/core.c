@@ -99,7 +99,7 @@ static const char*remoteproc_state_name(remoteproc_state state){
 		case REMOTEPROC_OFFLINE:return "offline";
 		case REMOTEPROC_LOADING:return "offline";
 		case REMOTEPROC_STOPPING:return "running";
-		case REMOTEPROC_FAILED:return "failed";
+		case REMOTEPROC_FAILED:return "offline";
 		default:return "invalid";
 	}
 }
@@ -260,7 +260,8 @@ static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t
 		remoteproc_sysfs_store_hook(rproc,REMOTEPROC_SYSFS_FIRMWARE,
 			remoteproc_sysfs_store_hook_arg);
 	#endif
-	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE){
+	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE&&
+	   remoteproc_get_state(rproc)!=REMOTEPROC_FAILED){
 		mutex_unlock(&rproc->operation_lock);
 		return EBUSY;
 	}
