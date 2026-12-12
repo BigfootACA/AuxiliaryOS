@@ -2,6 +2,8 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include"../../../ipc/ipcbus/ipcbus-private.h"
+#include<kernel/ns/capable.h>
 #include<stdlib.h>
 
 static void window_accessibility_test_client_init(
@@ -19,9 +21,13 @@ static void window_accessibility_test_client_init(
 
 static int window_accessibility_action_call(
 	window_client*client,uint32_t id,uint64_t window_generation,
-	uint64_t generation,uint64_t node,uint32_t action
+	uint64_t generation,uint64_t node,uint32_t action,uint64_t caps
 ){
-	window_request request={.device=client->device,.client=client};
+	ipcbus_kcall call={.who={
+		.uid=client->owner_uid,.ruid=client->owner_uid,
+		.role=client->owner_role,.caps=caps,
+	}};
+	window_request request={.call=&call,.device=client->device,.client=client};
 	ipcbus_writer args;
 	const void*data;
 	size_t length;
@@ -44,7 +50,11 @@ static int window_accessibility_action_call(
 static int window_accessibility_read_call(
 	window_client*client,uint32_t id,uint64_t window_generation,uint64_t generation
 ){
-	window_request request={.device=client->device,.client=client};
+	ipcbus_kcall call={.who={
+		.uid=client->owner_uid,.ruid=client->owner_uid,
+		.role=client->owner_role,.caps=NS_CAP_FULL,
+	}};
+	window_request request={.call=&call,.device=client->device,.client=client};
 	ipcbus_writer args;
 	const void*data;
 	size_t length;
@@ -63,7 +73,20 @@ static int window_accessibility_read_call(
 }
 
 static int window_accessibility_claim_call(window_client*client){
-	window_request request={.device=client->device,.client=client};
+	ipcbus_kcall call={.who={
+		.uid=client->owner_uid,.ruid=client->owner_uid,
+		.role=client->owner_role,.caps=NS_CAP_FULL,
+	}};
+	window_request request={.call=&call,.device=client->device,.client=client};
+	return window_method_accessibility_claim(&request);
+}
+
+static int window_accessibility_claim_call_caps(window_client*client,uint64_t caps){
+	ipcbus_kcall call={.who={
+		.uid=client->owner_uid,.ruid=client->owner_uid,
+		.role=client->owner_role,.caps=caps,
+	}};
+	window_request request={.call=&call,.device=client->device,.client=client};
 	return window_method_accessibility_claim(&request);
 }
 
@@ -105,6 +128,29 @@ void test_window_accessibility(void){
 	assistive->owner_role=AUX_ROLE_SERVICE;
 	check(window_accessibility_claim_call(assistive)==EPERM,
 		"an unrelated service cannot claim the accessibility owner slot");
+	assistive->owner_uid=0;
+	assistive->owner_role=AUX_ROLE_NONE;
+	check(window_accessibility_claim_call(assistive)==EPERM,
+		"root without a role, as a service's exec or uid change leaves it, cannot claim the owner slot");
+	assistive->owner_role=AUX_ROLE_SERVICE;
+	check(window_accessibility_claim_call(assistive)==EPERM,
+		"a root service cannot claim the owner slot either");
+	assistive->owner_role=AUX_ROLE_ADMIN;
+	assistive->owner_uid=1002;
+	check(window_accessibility_claim_call(assistive)==EPERM,
+		"admin without a root user id cannot claim the owner slot");
+	assistive->owner_uid=0;
+	check(window_accessibility_claim_call_caps(assistive,0)==EPERM,
+		"a root admin without CAP_SYS_ADMIN cannot claim the accessibility owner slot");
+	check(window_accessibility_claim_call(assistive)==0,
+		"a root admin may claim the accessibility owner slot");
+	check(window_accessibility_action_call(
+		assistive,application->window_id,windowdev.accessibility_generation,
+		1,7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+	)==EPERM&&windowdev.accessibility_owner==NULL&&!assistive->accessibility_owner,
+		"a lost CAP_SYS_ADMIN revokes an existing accessibility lease at operation entry");
+	window_device_accessibility_release_owner(assistive);
+	assistive->owner_uid=1002;
 	assistive->owner_role=AUX_ROLE_ACCESSIBILITY;
 	assistive->has_window=false;
 	check(window_accessibility_claim_call(assistive)==0,
@@ -133,7 +179,7 @@ void test_window_accessibility(void){
 	check(window_accessibility_action_call(
 		assistive,application->window_id,windowdev.accessibility_generation,
 		application->accessibility_snapshot_generation,
-		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
 	)==EPERM,"an app owner cannot action another app's accessibility node");
 	check(window_accessibility_read_call(
 		assistive,application->window_id,windowdev.accessibility_generation,
@@ -143,7 +189,14 @@ void test_window_accessibility(void){
 	check(window_accessibility_action_call(
 		assistive,application->window_id,windowdev.accessibility_generation,
 		application->accessibility_snapshot_generation,
-		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
+	)==EPERM,"restoring the role cannot revive a revoked accessibility lease");
+	check(window_accessibility_claim_call(assistive)==0,
+		"the accessibility role can reclaim after fresh credentials");
+	check(window_accessibility_action_call(
+		assistive,application->window_id,windowdev.accessibility_generation,
+		application->accessibility_snapshot_generation,
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
 	)==0,"an accessibility service may action another app's node");
 	old_window_generation=windowdev.accessibility_generation;
 	application->has_window=false,application->closing=true;
@@ -187,14 +240,14 @@ void test_window_accessibility(void){
 		replacement->accessibility_snapshot_generation=9;
 		check(window_accessibility_action_call(
 			assistive,801,old_window_generation,9,7,
-			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
 		)==EAGAIN,
 			"a stale action is rejected after an explicit window id is reused");
 		check(window_accessibility_read_call(assistive,801,old_window_generation,9)==EAGAIN,
 			"a stale snapshot read is rejected after an explicit window id is reused");
 		check(window_accessibility_action_call(
 			assistive,801,windowdev.accessibility_generation,9,7,
-			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
 		)==0,
 			"a current action reaches the replacement window only with its generation");
 		window_device_accessibility_destroy(replacement,false);

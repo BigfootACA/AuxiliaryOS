@@ -32,6 +32,7 @@
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/ns/capable.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 
@@ -165,17 +166,27 @@ static bool accessibility_owner_locked(window_client*client){
 		client->accessibility_owner&&client->listed&&!client->closing&&!client->closed;
 }
 
-static bool accessibility_privileged(window_client*client){
-	return client&&(
-		client->owner_role==AUX_ROLE_ACCESSIBILITY ||
-		(client->owner_uid==0 && client->owner_role==AUX_ROLE_NONE)
+static bool accessibility_privileged(window_client*client,const ipcbus_kcall*call){
+	return client&&call&&(
+		ipcbus_kcall_role(call)==AUX_ROLE_ACCESSIBILITY||
+		ipcbus_kcall_full_admin(call,NS_CAP_SYS_ADMIN)
 	);
 }
 
-static bool accessibility_target_allowed(window_client*owner,window_client*target){
-	return owner&&target&&(accessibility_privileged(owner)||
+static bool accessibility_target_allowed(window_client*owner,window_client*target,
+	const ipcbus_kcall*call){
+	return owner&&target&&(accessibility_privileged(owner,call)||
 		(owner->owner_pid&&owner->owner_pid==target->owner_pid&&
 		owner->owner_uid==target->owner_uid));
+}
+
+static bool accessibility_owner_live_locked(window_client*owner,const ipcbus_kcall*call){
+	window_device*windowdev=owner?owner->device:NULL;
+	if(!accessibility_owner_locked(owner))return false;
+	if(accessibility_privileged(owner,call))return true;
+	windowdev->accessibility_owner=NULL;
+	owner->accessibility_owner=false;
+	return false;
 }
 
 static void accessibility_emit(
@@ -307,7 +318,7 @@ int window_method_accessibility_claim(window_request*request){
 	uintn_t flags;
 	int r;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(!accessibility_privileged(client))r=EPERM;
+	if(!accessibility_privileged(client,request->call))r=EPERM;
 	else if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=client)r=EBUSY;
 	else{
 		windowdev->accessibility_owner=client;
@@ -321,7 +332,11 @@ int window_method_accessibility_claim(window_request*request){
 }
 
 int window_method_accessibility_release(window_request*request){
-	if(!accessibility_owner_locked(request->client))RET(EPERM);
+	window_device*windowdev=request->device;
+	uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	bool owner=accessibility_owner_live_locked(request->client,request->call);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!owner)RET(EPERM);
 	window_device_accessibility_release_owner(request->client);
 	return 0;
 }
@@ -331,7 +346,7 @@ int window_method_accessibility_status(window_request*request){
 	uintn_t flags;
 	bool owner;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	owner=accessibility_owner_locked(request->client);
+	owner=accessibility_owner_live_locked(request->client,request->call);
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(!owner)RET(EPERM);
 	accessibility_reply_owner(request);
@@ -341,7 +356,7 @@ int window_method_accessibility_status(window_request*request){
 /* A window of the scene, held, by its id or its place, for the owner, while the generation holds. */
 static int accessibility_find_target(
 	window_client*owner,uint32_t key,uint64_t generation,
-	bool by_id,window_client**result,uint32_t*actual_index
+	bool by_id,const ipcbus_kcall*call,window_client**result,uint32_t*actual_index
 ){
 	window_device*windowdev=owner->device;
 	window_client*target=NULL;
@@ -351,7 +366,7 @@ static int accessibility_find_target(
 	*result=NULL;
 	if(actual_index)*actual_index=0;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(!accessibility_owner_locked(owner))r=EPERM;
+	if(!accessibility_owner_live_locked(owner,call))r=EPERM;
 	else if(generation&&generation!=windowdev->accessibility_generation)r=EAGAIN;
 	else for(window_client*entry=windowdev->clients;entry;entry=entry->next){
 		if(!entry->has_window||entry->closing)continue;
@@ -359,7 +374,7 @@ static int accessibility_find_target(
 		current++;
 	}
 	if(!r&&!target)r=ENOENT;
-	if(!r&&!accessibility_target_allowed(owner,target))r=EPERM;
+	if(!r&&!accessibility_target_allowed(owner,target,call))r=EPERM;
 	if(!r&&!window_client_get_locked(target))r=ENOENT,target=NULL;
 	if(actual_index)*actual_index=current;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
@@ -375,10 +390,10 @@ static int accessibility_find_named(
 	uint32_t key;
 	int r;
 	if((r=window_arg_u32(request,"id",&key))==0)
-		return accessibility_find_target(request->client,key,generation,true,result,actual_index);
+		return accessibility_find_target(request->client,key,generation,true,request->call,result,actual_index);
 	if(r!=ENOENT)return r;
 	if((r=window_arg_require(window_arg_u32(request,"index",&key))))return r;
-	return accessibility_find_target(request->client,key,generation,false,result,actual_index);
+	return accessibility_find_target(request->client,key,generation,false,request->call,result,actual_index);
 }
 
 /* Lock a window another client owns; the owner's own is locked already. */
@@ -471,8 +486,8 @@ int window_method_accessibility_action(window_request*request){
 	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
 	if(action>=WINDOW_ACCESSIBILITY_ACTION_COUNT||!window_generation||!generation||!node_id)RET(EINVAL);
 	if((r=accessibility_find_target(
-		request->client,id,window_generation,true,&target,NULL
-	))!=0)return r;
+		request->client,id,window_generation,true,request->call,&target,NULL
+		))!=0)return r;
 	if((r=accessibility_lock(request,target,&locked))==0){
 		if(generation!=target->accessibility_snapshot_generation)r=EAGAIN;
 		else{
