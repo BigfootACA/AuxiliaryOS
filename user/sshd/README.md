@@ -115,6 +115,12 @@ group. Processes that detach with `setsid` can remain running. Their owner
 must stop them; use the esysmgr service when logout must clean up descendants.
 `openssh.py --standalone` checks this lifetime boundary.
 
+The self tests, `sshd --selftest` and `--selftest-child`, are root's. They write
+the accounts and keys they test with below `/tmp/sshd-selftest`, a directory that
+only root may change (one that anyone else made, or a link, is refused), and they
+replace the files there without writing through a link. Run by anyone else they
+say so and end before they touch a file.
+
 SFTP supports versions 2 and 3, regular file and directory operations, symbolic links, attributes,
 posix-rename and fsync. Ownership and timestamp changes currently return failure.
 Copying file contents with modern scp

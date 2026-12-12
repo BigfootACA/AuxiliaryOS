@@ -569,16 +569,15 @@ int sshd_main(int argc,char**argv){
 	int listener=-1,bus=-1,r=1;
 	bool keys_loaded=false;
 	/* The test init runs its program with --test. */
-	if(argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")))
-		return ssh_selftest();
-	if(argc==2&&!strcmp(argv[1],"--selftest-child"))
-		return ssh_selftest_child();
+	bool test=argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")||!strcmp(argv[1],"--selftest-child"));
 	if(argc==3&&!strcmp(argv[1],"-f"))file=argv[2];
-	else if(argc!=1){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
+	else if(argc!=1&&!test){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
+	/* The self tests write files as root: they are root's, and anyone else is refused before one is touched. */
+	if(geteuid()){fprintf(stderr,"sshd: root privileges are required\n");return 1;}
+	if(test)return !strcmp(argv[1],"--selftest-child")?ssh_selftest_child():ssh_selftest();
 	umask(0077);
 	struct rlimit core={0},files;
 	struct rlimit login[2];
-	if(geteuid()){fprintf(stderr,"sshd: root privileges are required\n");return 1;}
 	if(getrlimit(RLIMIT_NOFILE,&files)<0||getrlimit(RLIMIT_CORE,&login[0])<0){perror("sshd: limits");return 1;}
 	login[1]=files;
 	if(files.rlim_cur>1024)files.rlim_cur=1024;

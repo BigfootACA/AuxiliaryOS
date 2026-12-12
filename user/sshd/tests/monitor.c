@@ -37,12 +37,28 @@ static void blob(sshbuf*b,const pair*p){
 	ssh_text(b,"ssh-ed25519");ssh_string(b,p->pub,32);
 }
 
+/* A file of its own: what is there is replaced, never written through, and nothing is followed to where it points. */
 static void write_file(const char*path,const char*text,mode_t mode){
-	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,mode);
+	int fd;
+	(void)unlink(path);
+	fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,mode);
 	if(fd<0)return;
 	(void)!ssh_io(fd,(void*)text,strlen(text),true);
 	(void)fchmod(fd,mode);
 	close(fd);
+}
+
+/*
+ * The tests write as root below a directory that only root may change: made here,
+ * or found so. One that a local user made first, or a link, is not trusted with
+ * files written as root. It can be searched by anyone, so that the account of the
+ * child that reads the peer reaches a file whose own mode is what keeps it out.
+ */
+static bool private_dir(const char*path){
+	struct stat st;
+	if(!mkdir(path,0700)){if(chmod(path,0711))return false;}
+	else if(errno!=EEXIST)return false;
+	return !lstat(path,&st)&&S_ISDIR(st.st_mode)&&st.st_uid==geteuid()&&!(st.st_mode&022);
 }
 
 /* A home with a .ssh that only root may change, and p as the one key it admits. */
@@ -179,7 +195,7 @@ static void confirm_negatives(void){
 	sshbuf r;
 	make_pair(&a,1);make_pair(&b,2);
 	memset(session,7,sizeof(session));memset(other,9,sizeof(other));
-	(void)mkdir(FIXTURE,0755);
+	if(!private_dir(FIXTURE)){check(false,"a directory of its own for the files of the tests");free(c);return;}
 	account_home("root",&a);account_home("tester",&a);account_home("other",&b);
 	write_file(FIXTURE"/passwd","root::0:0:root:"FIXTURE"/root:/bin/sh\n"
 		"tester::1001:1001:Tester:"FIXTURE"/tester:/bin/sh\n"
@@ -559,7 +575,33 @@ static void group_kill(void){
 	close(hold[0]);
 }
 
+/* What the tests refuse to trust, and do not write through, below the directory they use. */
+static void fixture_rules(void){
+	static const char trap[]=FIXTURE"/trap",victim[]=FIXTURE"/victim",link[]=FIXTURE"/link",other[]=FIXTURE"/other-dir";
+	char text[16]={0};
+	struct stat st;
+	ssize_t n=-1;
+	int fd;
+	if(!private_dir(FIXTURE)){check(false,"a directory of its own for the files of the tests");return;}
+	check(private_dir(FIXTURE),"the directory of the tests is root's and may not be changed by anyone else");
+	(void)unlink(trap);(void)unlink(link);(void)rmdir(other);
+	write_file(victim,"keep",0600);
+	if(symlink(victim,trap)<0){check(false,"a link planted where a test file is to be written");return;}
+	write_file(trap,"new",0600);
+	if((fd=open(victim,O_RDONLY|O_CLOEXEC))>=0){n=read(fd,text,sizeof(text)-1);close(fd);}
+	check(n==4&&!memcmp(text,"keep",4),"a test file written where a link was planted is not written through the link");
+	check(!lstat(trap,&st)&&S_ISREG(st.st_mode),"and takes the place of the link as a file of its own");
+	if(symlink(FIXTURE,link)<0){check(false,"a link planted where the directory of the tests is to be");return;}
+	check(!private_dir(link),"a link to a directory is not the directory of the tests");
+	if(mkdir(other,0700)<0||chmod(other,0777)<0){check(false,"a directory that anyone may change");return;}
+	check(!private_dir(other),"a directory that anyone may change is not the directory of the tests");
+	if(chmod(other,0700)<0||chown(other,1000,1000)<0){check(false,"a directory of another user");return;}
+	check(!private_dir(other),"a directory of another user is not the directory of the tests");
+	(void)rmdir(other);(void)unlink(link);(void)unlink(trap);(void)unlink(victim);
+}
+
 void ssh_selftest_monitor(void){
+	fixture_rules();
 	confirm_negatives();
 	monitor_rules();
 	group_kill();
@@ -605,6 +647,28 @@ static __attribute__((noinline)) void password_confirm(void){
 	c.user.groups=NULL;
 }
 
+/* A self test is root's: asked of the account that reads the peer, it says so and ends before it writes a file. */
+static void selftest_refused(const sshconfig*cfg,const char*name){
+	char text[160],line[160],*argv[]={"sshd",(char*)name,NULL};
+	int fds[2],status=-1;
+	size_t used=0;
+	pid_t pid;
+	snprintf(line,sizeof(line),"%s is refused to the account that reads the peer, before any file is written",name);
+	if(pipe(fds)<0){check(false,line);return;}
+	if(!(pid=fork())){
+		close(fds[0]);
+		if(dup2(fds[1],1)<0||dup2(fds[1],2)<0||ssh_unprivileged(cfg))_exit(10);
+		execv("/bin/sshd",argv);
+		_exit(11);
+	}
+	close(fds[1]);
+	for(long n;pid>0&&used<sizeof(text)-1&&(n=read(fds[0],text+used,sizeof(text)-1-used))>0;)used+=(size_t)n;
+	close(fds[0]);
+	text[used]=0;
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==1&&
+		strstr(text,"root privileges are required"),line);
+}
+
 /*
  * What the child that reads the peer is left with, as that child is made: the
  * keys it was handed are gone, it is no root and has none of its privilege, and
@@ -625,7 +689,7 @@ void ssh_selftest_child_context(void){
 	if(ssh_pre_account(&cfg)){check(false,"the sshd account that the child that reads the peer runs as");return;}
 	c=(sshconn){.config=&cfg,.keys=&keys};
 	make_pair(&a,1);
-	(void)mkdir(FIXTURE,0755);
+	if(!private_dir(FIXTURE)){check(false,"a directory of its own for the files of the tests");return;}
 	account_home("root",&a);
 	mbedtls_rsa_init(&keys.rsa);
 	memset(keys.ed,0x5a,sizeof(keys.ed));memset(keys.pub,0xa5,sizeof(keys.pub));
@@ -664,6 +728,8 @@ void ssh_selftest_child_context(void){
 	check(pid>0&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"the child that reads the peer is the sshd account with no key, group, capability or privilege, "
 		"and cannot write root's authorized_keys or reach confd's secrets");
+	selftest_refused(&cfg,"--selftest");
+	selftest_refused(&cfg,"--selftest-child");
 	if(stored)(void)conf_secret_delete(bus,"/test/sshd-child");
 	if(bus>=0)ipcbus_destroy(bus);
 	explicit_bzero(&keys,sizeof(keys));
