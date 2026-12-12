@@ -492,12 +492,14 @@ void test_window_seat_routing(void){
 			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN,
 			"a finger contact on a pen-capable direct touchscreen remains a touch path");
 	}
+	check(
+		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0,
+		"the baseline finger contact is released before the pen-hover case");
 	window_seat_test_reset(routed);
 	{
 		const window_seat_event*touches[2];
 		bool sent=
-			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
-			window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
 			window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
 			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
 			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,12)==0&&
