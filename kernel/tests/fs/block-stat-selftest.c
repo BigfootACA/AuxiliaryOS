@@ -608,6 +608,12 @@ typedef struct registry_growth_fixture{
 	int result;
 }registry_growth_fixture;
 
+typedef struct diskstats_replace_fixture{
+	gendisk*old;
+	gendisk*replacement;
+	unsigned calls;
+}diskstats_replace_fixture;
+
 static void add_disk_during_snapshot(void*context){
 	registry_growth_fixture*fixture=context;
 	fixture->result=ramdisk_create("ramdisk-stat-growth",makedev(240,129),
@@ -615,6 +621,23 @@ static void add_disk_during_snapshot(void*context){
 	if(!fixture->result)blk_disk_probe_stop(fixture->disk);
 }
 #endif
+
+static void replace_disk_during_snapshot(void*context){
+	diskstats_replace_fixture*fixture=context;
+	if(++fixture->calls==1){
+		blk_registry_test_set_snapshot_hook(replace_disk_during_snapshot,fixture);
+		return;
+	}
+	if(fixture->calls!=2)return;
+	if(fixture->old&&!del_disk(fixture->old)){
+		free(fixture->old);
+		fixture->old=NULL;
+	}
+	(void)ramdisk_create(
+		"ramdisk-stat-replace",makedev(240,130),BLOCK_SECTOR_SIZE,
+		&fixture->replacement
+	);
+}
 
 static int read_worker(void*arg){
 	timing_fixture*fixture=arg;
@@ -892,6 +915,9 @@ static void test_empty_partition_diskstats(gendisk*disk){
 	spinlock_lock(&part->lifetime_lock);
 	part->capacity=0;
 	spinlock_unlock(&part->lifetime_lock);
+	gendisk*lookup=blk_disk_get_by_name(name);
+	check(lookup==part,"empty partition remains available through name lookup");
+	if(lookup)blk_disk_put(lookup);
 	if(!check(!file_open(NULL,&proc,"/proc/diskstats",FILE_READ),
 		"open diskstats before removing an empty partition"))goto out;
 	check(!file_read(proc,text,DISKSTATS_SIZE-1,&done)&&
@@ -911,6 +937,43 @@ static void test_empty_partition_diskstats(gendisk*disk){
 	}
 out:
 	if(proc)file_unref(proc);
+	free(text);
+}
+
+static void test_diskstats_identity(diskstats_replace_fixture*fixture){
+	file*proc=NULL;
+	char*text=calloc(DISKSTATS_SIZE,1);
+	unsigned long long values[STAT_FIELDS]={0};
+	size_t done=0;
+	if(!check(text!=NULL,"allocate diskstats identity fixture"))return;
+	if(!check(!ramdisk_create("ramdisk-stat-replace",makedev(240,130),
+		BLOCK_SECTOR_SIZE,&fixture->old),"register diskstats identity fixture"))goto out;
+	blk_registry_test_set_snapshot_hook(replace_disk_during_snapshot,fixture);
+	check(!file_open(NULL,&proc,"/proc/diskstats",FILE_READ),
+		"open diskstats for identity replacement");
+	if(proc){
+		check(!file_read(proc,text,DISKSTATS_SIZE-1,&done)&&
+			!parse_diskstats_row(text,"ramdisk-stat-replace",values),
+			"diskstats does not mix a replacement disk into an old row");
+		file_unref(proc);
+	}
+	blk_registry_test_set_snapshot_hook(NULL,NULL);
+	if(fixture->replacement){
+		check(!del_disk(fixture->replacement),"remove replacement disk");
+		free(fixture->replacement),fixture->replacement=NULL;
+	}
+	free(text);
+	return;
+out:
+	blk_registry_test_set_snapshot_hook(NULL,NULL);
+	if(fixture->old){
+		check(!del_disk(fixture->old),"remove old identity fixture");
+		free(fixture->old),fixture->old=NULL;
+	}
+	if(fixture->replacement){
+		check(!del_disk(fixture->replacement),"remove replacement identity fixture");
+		free(fixture->replacement),fixture->replacement=NULL;
+	}
 	free(text);
 }
 
@@ -1179,6 +1242,10 @@ static __attribute__((noinline)) int selftest(void){
 #ifdef CONFIG_FULL_SELFTEST
 	test_diskstats_registry_growth();
 #endif
+	{
+		diskstats_replace_fixture fixture={0};
+		test_diskstats_identity(&fixture);
+	}
 out:
 	if(inflight_file)file_unref(inflight_file);
 	if(proc)file_unref(proc);

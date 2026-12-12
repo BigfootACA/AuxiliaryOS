@@ -91,6 +91,7 @@ typedef struct numa_topology{
 	nodemask_t online;
 	nodemask_t has_cpu;
 	nodemask_t has_memory;
+	nodemask_t has_generic_initiator;
 	cpumask_t online_cpus;
 	numa_node_t*nodes;
 	size_t nr_ranges;

@@ -473,6 +473,7 @@ static int populate_generic_initiators(
 	for(size_t i=0;i<builder->nr_generic;i++){
 		int nid=map_node(map,map_count,builder->generic[i].fw_nid);
 		if(nid<0||nid>topology->max_nid)return EINVAL;
+		nodemask_set(&topology->has_generic_initiator,(unsigned)nid);
 		topology->generic_initiators[topology->nr_generic_initiators++]=
 			(numa_generic_initiator_t){
 				.segment=builder->generic[i].segment,
@@ -537,6 +538,7 @@ static int finish_builder(numa_builder_t*builder,numa_topology_t**out){
 	nodemask_zero(&topology->online);
 	nodemask_zero(&topology->has_cpu);
 	nodemask_zero(&topology->has_memory);
+	nodemask_zero(&topology->has_generic_initiator);
 	cpumask_zero(&topology->online_cpus);
 	for(unsigned nid=0;nid<topology->nr_nodes;nid++){
 		numa_node_t*node=&topology->nodes[nid];
@@ -632,7 +634,8 @@ int numa_topology_validate(const numa_topology_t*topology){
 	for(size_t i=0;i<topology->nr_generic_initiators;i++){
 		int nid=topology->generic_initiators[i].nid;
 		if(nid<0||nid>(int)topology->max_nid||
-			!nodemask_test(&topology->possible,(unsigned)nid))return EINVAL;
+			!nodemask_test(&topology->possible,(unsigned)nid)||
+			!nodemask_test(&topology->has_generic_initiator,(unsigned)nid))return EINVAL;
 	}
 	return 0;
 }

@@ -326,7 +326,7 @@ int build_diskstats(text_buffer*b){
 			 * retaining the whole-disk row. */
 			if((records[i].parent_id||records[i].partition.number)&&
 				!records[i].capacity)continue;
-			disk=blk_disk_get_by_name(records[i].name);
+			disk=blk_disk_get_by_id(records[i].id);
 			if(!disk)continue;
 			blk_disk_stats_get(disk,&stats);
 			r=text_printf(b,

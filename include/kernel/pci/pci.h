@@ -43,7 +43,7 @@ union of_node;
 #define PCI_MAX_WINDOWS            8
 #define PCI_CFG_SPACE_SIZE         256
 #define PCI_CFG_SPACE_EXP_SIZE     4096
-#define PCI_NUMA_PATH_MAX          256U
+#define PCI_NUMA_PATH_MAX          512U
 
 #define PCI_DEVFN(slot,func)       ((((slot)&0x1f)<<3)|((func)&0x07))
 #define PCI_SLOT(devfn)            (((devfn)>>3)&0x1f)

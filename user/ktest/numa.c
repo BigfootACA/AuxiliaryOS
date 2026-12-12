@@ -570,7 +570,7 @@ static void test_views(unsigned nodes){
 	static char text[8192],cpus[8192];
 	char target[128];
 	const char*mask_names[]={"possible","online","has_cpu","has_memory",
-		"has_normal_memory"};
+		"has_normal_memory","has_generic_initiator"};
 	for(size_t index=0;index<ARRAY_SIZE(mask_names);index++){
 		char path[128];
 		snprintf(path,sizeof(path),"/sys/devices/system/node/%s",
@@ -579,18 +579,17 @@ static void test_views(unsigned nodes){
 		check(length>0&&linux_node_list(text),
 			"sysfs node masks follow Linux nodemask grammar");
 	}
-	const char*removed_names[]={"meminfo","numastat","vmstat"};
-	for(size_t index=0;index<ARRAY_SIZE(removed_names);index++){
+	const char*stat_names[]={"meminfo","numastat","vmstat"};
+	for(size_t index=0;index<ARRAY_SIZE(stat_names);index++){
 		char path[128];
 		snprintf(path,sizeof(path),"/sys/devices/system/node/node0/%s",
-			removed_names[index]);
-		int fd=open(path,O_RDONLY),error=errno;
-		if(fd>=0)close(fd);
-		check(fd<0&&error==ENOENT,"incomplete NUMA statistic views are absent");
+			stat_names[index]);
+		check(read_text(path,text,sizeof(text))>0,
+			"Linux NUMA node statistics files are readable");
 	}
 	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&
 		(nodes==1?strcmp(text,"10\n")==0:strcmp(text,"10 20\n")==0),
-		"sysfs distances use possible-node order");
+		"sysfs distances use online-node order");
 	check(readlink("/sys/devices/system/node/node0/cpu0",target,
 		sizeof(target))==strlen("../../cpu/cpu0")&&
 		!memcmp(target,"../../cpu/cpu0",strlen("../../cpu/cpu0")),
