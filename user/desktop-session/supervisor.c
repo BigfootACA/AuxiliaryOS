@@ -3,6 +3,7 @@
 #include"session.h"
 #include<gui/wm-protocol.h>
 #include<errno.h>
+#include<ipcbus.h>
 #include<signal.h>
 #include<limits.h>
 #include<stdio.h>
@@ -317,6 +318,22 @@ static bool session_images_pending(desktop_session*session,uint64_t now){
 		return now-images->spawned_at<DESKTOP_SESSION_IMAGES_WAIT_MS;
 	}
 	return false;
+}
+
+bool desktop_session_wm_ready_on_bus(int bus,const char*wm_path,pid_t pid){
+	char path[DESKTOP_SESSION_WM_PATH_MAX+16U];
+	ipcbus_result listing={0};
+	bool held=false;
+	if(snprintf(path,sizeof(path),"%s/" WM_READY_NAME,wm_path)>=(int)sizeof(path))return true;
+	if(ipcbus_list(bus,path,&listing)<0)return false;
+	if(listing.status>=0)
+		for(size_t index=0;index<ipcbus_view_count(listing.value)&&!held;index++){
+			int64_t maker;
+			held=ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(listing.value,index),
+				"pid"),&maker)&&maker==(int64_t)pid;
+		}
+	ipcbus_result_release(bus,&listing);
+	return held;
 }
 
 /*

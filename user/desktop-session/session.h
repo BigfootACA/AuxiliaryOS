@@ -191,6 +191,12 @@ extern void desktop_session_options_usage(const char*name);
 extern int desktop_session_display_add(
 	desktop_session_options*options,const char*text,unsigned display
 );
+/*
+ * Whether the manager at wm_path, the process pid, published on bus that it
+ * holds its output: an object some other process made there, or an earlier
+ * manager left, says nothing of this one. True without a path that fits to ask.
+ */
+extern bool desktop_session_wm_ready_on_bus(int bus,const char*wm_path,pid_t pid);
 /* Every output the kernel lists at /kernel/window, unless the options name some; ops NULL for the bus. */
 extern int desktop_session_discover_displays(
 	desktop_session_options*options,

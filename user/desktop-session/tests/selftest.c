@@ -2,6 +2,7 @@
 
 #include"../session.h"
 #include<errno.h>
+#include<ipcbus.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -999,6 +1000,56 @@ static void test_window_manager_gate(void){
 	stop_session();
 }
 
+/*
+ * The listing of a real bus: the ready object counts for the process that made
+ * it, and for no other, whatever the path says.
+ */
+static void test_wm_ready_on_real_bus(void){
+	ipcbus_value*word=ipcbus_value_bool(true);
+	int bus=ipcbus_create(),mine=-1;
+	int made[2]={-1,-1},release[2]={-1,-1};
+	pid_t child=-1;
+	char byte=0;
+	check(word&&bus>=0&&pipe(made)==0&&pipe(release)==0,
+		"set up a bus and a manager process to publish on it");
+	if(!word||bus<0||made[0]<0||release[0]<0)goto out;
+	child=fork();
+	if(child==0){
+		int own=ipcbus_create();
+		if(own<0||ipcbus_set_mode(own,0400)<0||
+		   ipcbus_create_property(own,"/desktop/wm/71/ready","State",
+		   IPCBUS_PROP_READONLY,word,NULL,NULL)<0)_exit(1);
+		if(write(made[1],&byte,1)!=1)_exit(2);
+		/* It holds the object until told to let go. */
+		(void)read(release[0],&byte,1);
+		_exit(0);
+	}
+	check(child>0&&read(made[0],&byte,1)==1,"the manager process publishes its ready object");
+	if(child<=0)goto out;
+	mine=ipcbus_create_property(bus,"/desktop/wm/70/ready","State",IPCBUS_PROP_READONLY,
+		word,NULL,NULL);
+	check(mine>=0,"another process publishes an object at another manager's path");
+	check(desktop_session_wm_ready_on_bus(bus,"/desktop/wm/71",child),
+		"an object the manager's own process made is its word");
+	check(!desktop_session_wm_ready_on_bus(bus,"/desktop/wm/71",getpid()),
+		"it is nobody else's word, though it is listed there");
+	check(!desktop_session_wm_ready_on_bus(bus,"/desktop/wm/70",child),
+		"an object some other process made at the path is not the manager's word");
+	check(desktop_session_wm_ready_on_bus(bus,"/desktop/wm/70",getpid()),
+		"and is its maker's, as the listing says");
+	check(!desktop_session_wm_ready_on_bus(bus,"/desktop/wm/72",child),
+		"no object at a path is no word");
+out:
+	if(release[1]>=0)(void)write(release[1],&byte,1);
+	if(child>0)(void)waitpid(child,NULL,0);
+	for(unsigned index=0;index<2;index++){
+		if(made[index]>=0)close(made[index]);
+		if(release[index]>=0)close(release[index]);
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	if(word)ipcbus_value_free(word);
+}
+
 static void test_spawn_identity(void){
 	char*forged[]={(char*)"/bin/assistive",NULL};
 	mock_reset();
@@ -1166,6 +1217,7 @@ int main(void){
 	test_output_relayout();
 	test_image_daemon();
 	test_window_manager_gate();
+	test_wm_ready_on_real_bus();
 	test_spawn_identity();
 	test_bootmenu();
 	test_bootmenu_resources();
