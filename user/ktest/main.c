@@ -6423,9 +6423,12 @@ static void test_procfs_network(void){
 	}
 	if(tcp4_client>=0&&tcp4_accepted>=0&&tcp4_timewait_endpoint[0]){
 		bool transient=false;
-		close(tcp4_client),tcp4_client=-1;
-		usleep(10000);
+		char drain;
+		(void)shutdown(tcp4_client,SHUT_WR);
+		while(recv(tcp4_accepted,&drain,1,0)<0&&errno==EINTR);
+		(void)shutdown(tcp4_accepted,SHUT_WR);
 		close(tcp4_accepted),tcp4_accepted=-1;
+		close(tcp4_client),tcp4_client=-1;
 		for(unsigned attempt=0;attempt<5000&&!transient;attempt++){
 			if(read_test_path("/proc/net/tcp",text,8192)>0)
 				transient=proc_net_tcp_transient_valid(text,tcp4_timewait_endpoint);
