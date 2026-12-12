@@ -228,6 +228,8 @@ struct block_device_operations{
 	int(*submit)(gendisk*disk,bio*bio);
 	int(*flush)(gendisk*disk);
 	bool(*open_allowed)(gendisk*disk);
+	/* Reserve an opener atomically with driver lifecycle state. */
+	int(*open_reserve)(gendisk*disk);
 	/* Optional lifecycle check before a partition rescan. */
 	int(*rescan_allowed)(gendisk*disk);
 	/* Linux-compatible device-specific ioctls, when the generic block view
@@ -516,6 +518,10 @@ extern void blk_raw_write_end_owner(
 extern bool blk_claimed(gendisk*disk);
 extern bool blk_range_claimed(gendisk*disk,sector_t start,sector_t count);
 extern int blk_rescan_partitions(gendisk*disk);
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*blk_rescan_test_hook)(gendisk*disk,void*private);
+extern void blk_rescan_test_set_hook(blk_rescan_test_hook hook,void*private);
+#endif
 extern gendisk*blk_disk_get_by_name(const char*name);
 extern gendisk*blk_disk_get_by_partlabel(const char*label);
 extern void blk_disk_put(gendisk*disk);

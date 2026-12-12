@@ -20,6 +20,15 @@
 #include"block-partition-private.h"
 #include"block-registry-private.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+static blk_rescan_test_hook rescan_test_hook;
+static void*rescan_test_private;
+
+void blk_rescan_test_set_hook(blk_rescan_test_hook hook,void*private){
+	rescan_test_hook=hook;
+	rescan_test_private=private;
+}
+#endif
 
 unsigned block_extended_minor;
 
@@ -371,6 +380,9 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 	if(r)goto unlock_partition;
 	if(disk->ops&&disk->ops->rescan_allowed&&
 		(r=disk->ops->rescan_allowed(disk)))goto unlock_partition;
+#ifdef CONFIG_FULL_SELFTEST
+	if(rescan_test_hook)rescan_test_hook(disk,rescan_test_private);
+#endif
 	if((r=mutex_lock(&disk->raw_io_lock)))goto unlock_partition;
 	spinlock_lock(&disk->claim_lock);
 	if(disk->rescan_active||(disk->partition_editor&&disk->partition_editor!=owner))r=EBUSY;

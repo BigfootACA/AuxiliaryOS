@@ -50,6 +50,7 @@ struct loop_backing_info{
 };
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
 extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
+extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void*private);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
 #include"../../kexec/linux/linux-private.h"
@@ -4767,8 +4768,8 @@ static void loop_linux_ioctl_tests(file*backing){
 		status.lo_sizelimit=(uint64_t)INT_MAX+1U;
 		check(!mm_write_user(mm,address,&status,sizeof(status))&&
 			!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
-			file_ioctl(loop,LOOP_GET_STATUS,address,mm,&result)==EOVERFLOW,
-			"legacy LOOP_GET_STATUS rejects an overflowing sizelimit");
+			!file_ioctl(loop,LOOP_GET_STATUS,address,mm,&result),
+			"legacy LOOP_GET_STATUS ignores the 64-bit sizelimit");
 	}
 	check(!file_open(NULL,&second,name,FILE_RW),
 		"open a second loop owner before CLR_FD");
@@ -4784,6 +4785,8 @@ static void loop_linux_ioctl_tests(file*backing){
 		"CLR_FD enters rundown for the last remaining opener");
 	check(file_ioctl(second,LOOP_GET_STATUS64,address,mm,&result)==ENXIO,
 		"rundown rejects status reads for the last opener");
+	check(file_open(NULL,&unbound,name,FILE_RW)==ENXIO,
+		"rundown rejects a new loop opener");
 	file_close(second),second=NULL;
 	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
 		backing_info.configured)task_msleep(1);
@@ -4851,6 +4854,8 @@ typedef struct loop_detach_rescan_race{
 	completion release_partition;
 	completion detach_started;
 	completion release_detach;
+	completion rescan_entered;
+	completion release_rescan;
 	int rescan_result;
 	int detach_result;
 }loop_detach_rescan_race;
@@ -4892,6 +4897,13 @@ static void loop_detach_window_hook(void*arg){
 	(void)wait_for_completion(&race->release_detach);
 }
 
+static void loop_rescan_gate_hook(gendisk*disk,void*arg){
+	loop_detach_rescan_race*race=arg;
+	(void)disk;
+	complete(&race->rescan_entered);
+	(void)wait_for_completion(&race->release_rescan);
+}
+
 static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	uint8_t mbr[BLOCK_SECTOR_SIZE]={0};
 	loop_detach_rescan_race race={0};
@@ -4899,7 +4911,7 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	gendisk*disk,*part;
 	task*holder=NULL,*rescan=NULL,*detach=NULL;
 	bool holder_started=false,rescan_started=false,detach_started=false;
-	bool release_sent=false;
+	bool release_sent=false,release_detach_sent=false,gate_entered=false;
 	ipcbus_writer w;
 	const void*data;
 	const char*created;
@@ -4948,6 +4960,8 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	completion_init(&race.release_partition,"loop-race-partition-release");
 	completion_init(&race.detach_started,"loop-race-detach-started");
 	completion_init(&race.release_detach,"loop-race-detach-release");
+	completion_init(&race.rescan_entered,"loop-race-rescan-entered");
+	completion_init(&race.release_rescan,"loop-race-rescan-release");
 	holder=task_create_kernel_ex("loop-race-partition-holder",
 		loop_partition_holder,&race,TASK_PRIORITY_DEFAULT,false);
 	rescan=task_create_kernel_ex("loop-race-rescan",loop_rescan_worker,
@@ -4959,6 +4973,7 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	if(!holder_started||wait_for_completion_timeout(&race.partition_held,1000))
 		goto release;
 	loop_set_detach_test_hook(loop_detach_window_hook,&race);
+	blk_rescan_test_set_hook(loop_rescan_gate_hook,&race);
 	if(!task_start(detach))detach_started=true;
 	check(detach_started,"start the loop detach");
 	task_yield();
@@ -4968,11 +4983,17 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 		"pause detach after partition removal before state teardown");
 	if(!task_start(rescan))rescan_started=true;
 	check(rescan_started,"start the partition rescan in the teardown window");
-	task_yield();
+	if(rescan_started)gate_entered=!wait_for_completion_timeout(
+		&race.rescan_entered,1000);
+	check(!gate_entered,"rescan gate rejects the post-teardown window");
+	if(gate_entered)complete(&race.release_rescan);
 	complete(&race.release_detach);
+	release_detach_sent=true;
 release:
-	if(detach_started)complete(&race.release_detach);
+	if(detach_started&&!release_detach_sent)complete(&race.release_detach);
+	complete(&race.release_rescan);
 	loop_set_detach_test_hook(NULL,NULL);
+	blk_rescan_test_set_hook(NULL,NULL);
 	if(holder_started&&!release_sent)complete(&race.release_partition);
 	if(holder_started)check(!task_join(holder,&code)&&!code,
 		"release the partition-lock holder");

@@ -111,7 +111,25 @@ static int loop_new_index_locked(void){
 bool loop_disk_open_allowed(gendisk*disk){
 	loop_device*loop=disk?disk->private:NULL;
 	if(!loop||disk->ops!=&loop_ops)return true;
-	return !loop->rundown;
+	bool allowed;
+	mutex_lock_uninterruptible(&loop_lock);
+	allowed=!loop->rundown;
+	mutex_unlock(&loop_lock);
+	return allowed;
+}
+
+static int loop_open_reserve(gendisk*disk){
+	loop_device*loop=disk?disk->private:NULL;
+	int r=0;
+	if(!loop||disk->ops!=&loop_ops)return EINVAL;
+	mutex_lock_uninterruptible(&loop_lock);
+	spinlock_lock(&disk->lifetime_lock);
+	if(!loop->used||loop->rundown||!disk->registered||disk->removing)r=ENXIO;
+	else if(disk->openers==UINT_MAX)r=EOVERFLOW;
+	else disk->openers++;
+	spinlock_unlock(&disk->lifetime_lock);
+	mutex_unlock(&loop_lock);
+	return r;
 }
 
 static int loop_rescan_allowed(gendisk*disk){
@@ -250,8 +268,8 @@ static int loop_info64_to_old(const struct loop_info64*info64,
 	old->lo_flags=(int)info64->lo_flags;
 	memcpy(old->lo_name,info64->lo_file_name,sizeof(old->lo_name));
 	if(old->lo_device!=info64->lo_device||old->lo_inode!=info64->lo_inode||
-	   old->lo_rdevice!=info64->lo_rdevice||old->lo_offset!=info64->lo_offset||
-	   info64->lo_sizelimit>INT_MAX)return EOVERFLOW;
+	   old->lo_rdevice!=info64->lo_rdevice||old->lo_offset!=info64->lo_offset)
+		return EOVERFLOW;
 	return 0;
 }
 
@@ -415,6 +433,7 @@ static const block_device_operations loop_ops={
 	.submit=loop_submit,
 	.flush=loop_flush,
 	.open_allowed=loop_disk_open_allowed,
+	.open_reserve=loop_open_reserve,
 	.rescan_allowed=loop_rescan_allowed,
 	.reset=loop_reset,
 	.release=loop_release,
