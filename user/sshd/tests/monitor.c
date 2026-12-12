@@ -1,0 +1,435 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * What the worker accepts of the child that reads an unauthenticated peer,
+ * and what that child is left able to do.
+ */
+#include"../sshd.h"
+#include<conf.h>
+#include<ipcbus.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<mbedtls/base64.h>
+#include<monocypher-ed25519.h>
+#include<poll.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define check ssh_selftest_check
+#define FIXTURE "/tmp/sshd-selftest"
+
+typedef struct pair{
+	uint8_t secret[64],pub[32];
+}pair;
+
+static void make_pair(pair*p,uint8_t fill){
+	uint8_t seed[32];
+	memset(seed,fill,sizeof(seed));
+	crypto_ed25519_key_pair(p->secret,p->pub,seed);
+}
+
+static void blob(sshbuf*b,const pair*p){
+	ssh_text(b,"ssh-ed25519");ssh_string(b,p->pub,32);
+}
+
+static void write_file(const char*path,const char*text,mode_t mode){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,mode);
+	if(fd<0)return;
+	(void)!ssh_io(fd,(void*)text,strlen(text),true);
+	(void)fchmod(fd,mode);
+	close(fd);
+}
+
+/* A home with a .ssh that only root may change, and p as the one key it admits. */
+static void account_home(const char*name,const pair*p){
+	char path[160],encoded[256],line[320];
+	sshbuf key={0};
+	size_t n=0;
+	snprintf(path,sizeof(path),FIXTURE"/%s",name);
+	(void)mkdir(path,0700);
+	snprintf(path,sizeof(path),FIXTURE"/%s/.ssh",name);
+	(void)mkdir(path,0700);
+	blob(&key,p);
+	if(mbedtls_base64_encode((unsigned char*)encoded,sizeof(encoded),&n,key.d,key.len))n=0;
+	snprintf(line,sizeof(line),"ssh-ed25519 %.*s selftest\n",(int)n,encoded);
+	snprintf(path,sizeof(path),FIXTURE"/%s/.ssh/authorized_keys",name);
+	write_file(path,line,0600);
+	ssh_free(&key);
+}
+
+/* A message of the given type as the child forwards a USERAUTH_REQUEST, signed by p for the session. */
+static void request_type(sshbuf*out,unsigned type,const char*name,const char*method,unsigned signed_request,
+	const pair*p,const uint8_t session[32]){
+	sshbuf key={0},data={0},sig={0};
+	uint8_t signature[64];
+	ssh_u8(out,type);ssh_text(out,name);ssh_text(out,"ssh-connection");ssh_text(out,method);
+	if(strcmp(method,"publickey"))return;
+	ssh_u8(out,signed_request);ssh_text(out,"ssh-ed25519");
+	blob(&key,p);ssh_string(out,key.d,key.len);
+	if(signed_request){
+		ssh_string(&data,session,32);ssh_put(&data,out->d,out->len);
+		crypto_ed25519_sign(signature,p->secret,data.d,data.len);
+		ssh_text(&sig,"ssh-ed25519");ssh_string(&sig,signature,64);
+		ssh_string(out,sig.d,sig.len);
+	}
+	ssh_free(&key);ssh_free(&data);ssh_free(&sig);
+}
+
+static void request(sshbuf*out,const char*name,const char*method,unsigned signed_request,
+	const pair*p,const uint8_t session[32]){
+	request_type(out,50,name,method,signed_request,p,session);
+}
+
+/* A password request; the change flag is what a request to set a new password carries. */
+static void password_request(sshbuf*out,const char*name,unsigned change,const char*text){
+	ssh_u8(out,50);ssh_text(out,name);ssh_text(out,"ssh-connection");ssh_text(out,"password");
+	ssh_u8(out,change);ssh_text(out,text);
+}
+
+static int confirm_request(sshconn*c,const sshbuf*r,const uint8_t session[32]){
+	memcpy(c->session,session,32);
+	return ssh_auth_confirm(c,r->d,r->len);
+}
+
+/* The checks the worker repeats on a request the child says proved the account. */
+static void confirm_negatives(void){
+	pair a,b;
+	uint8_t session[32],other[32];
+	sshconfig cfg={.password=true,.root=1};
+	sshconn*c=calloc(1,sizeof(*c));
+	sshbuf r;
+	make_pair(&a,1);make_pair(&b,2);
+	memset(session,7,sizeof(session));memset(other,9,sizeof(other));
+	(void)mkdir(FIXTURE,0755);
+	account_home("root",&a);account_home("tester",&a);account_home("other",&b);
+	write_file(FIXTURE"/passwd","root::0:0:root:"FIXTURE"/root:/bin/sh\n"
+		"tester::1001:1001:Tester:"FIXTURE"/tester:/bin/sh\n"
+		"other::1002:1002:Other:"FIXTURE"/other:/bin/sh\n",0644);
+	write_file(FIXTURE"/group","tester:x:1001:\n",0644);
+	ssh_file_passwd=FIXTURE"/passwd";ssh_file_group=FIXTURE"/group";
+	if(!c){check(false,"a connection to confirm requests on");return;}
+	c->config=&cfg;
+	r=(sshbuf){0};request(&r,"tester","publickey",1,&a,session);
+	check(confirm_request(c,&r,session)==0&&c->user.uid==1001,
+		"a request signed for this session by a key of the account is confirmed");
+	check(confirm_request(c,&r,other)!=0,"the same request is refused for another session id");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"tester","publickey",0,&a,session);
+	check(confirm_request(c,&r,session)!=0,"a probe that asks whether a key would do is no login");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"tester","none",0,&a,session);
+	check(confirm_request(c,&r,session)!=0,"the method none is no login");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"tester","publickey",1,&b,session);
+	check(confirm_request(c,&r,session)!=0,"a key that is not in the account's authorized_keys is refused");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"nobody","publickey",1,&a,session);
+	check(confirm_request(c,&r,session)!=0,"an account that does not exist is refused");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"other","publickey",1,&b,session);
+	check(confirm_request(c,&r,session)==0&&c->user.uid==1002,
+		"another account's own key is confirmed for that account");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"root","publickey",1,&a,session);
+	check(confirm_request(c,&r,session)==0&&c->user.uid==0,"root with a key is confirmed while root logins are allowed");
+	cfg.root=0;
+	check(confirm_request(c,&r,session)!=0,"root is refused under PermitRootLogin no, whatever the child says");
+	cfg.root=1;
+	ssh_free(&r);
+	r=(sshbuf){0};request_type(&r,51,"tester","publickey",1,&a,session);
+	check(confirm_request(c,&r,session)!=0,"a message that is not a USERAUTH_REQUEST is refused, signed or not");
+	ssh_free(&r);
+	r=(sshbuf){0};request(&r,"tester","publickey",1,&a,session);
+	r.len=r.len/2;
+	check(confirm_request(c,&r,session)!=0,"a truncated request is refused");
+	ssh_free(&r);
+	free(c->user.groups);explicit_bzero(c,sizeof(*c));free(c);
+}
+
+static int reserved;
+
+static int count_reserve(uid_t user){
+	(void)user;reserved++;return 0;
+}
+
+static void send_sign(int fd,unsigned alg,unsigned in_kind,unsigned out_kind,const uint8_t hash[32]){
+	uint8_t head[4]={MONITOR_SIGN,(uint8_t)alg,(uint8_t)in_kind,(uint8_t)out_kind};
+	(void)!ssh_io(fd,head,sizeof(head),true);(void)!ssh_io(fd,(void*)hash,32,true);
+}
+
+static void send_confirm(int fd,const uint8_t session[32],const sshbuf*r){
+	uint8_t op=MONITOR_CONFIRM;
+	uint32_t size=(uint32_t)r->len;
+	(void)!ssh_io(fd,&op,1,true);(void)!ssh_io(fd,(void*)session,32,true);
+	(void)!ssh_io(fd,&size,sizeof(size),true);(void)!ssh_io(fd,r->d,size,true);
+}
+
+static void send_done(int fd,uint8_t in_kind,uint8_t out_kind,bool established){
+	uint8_t op=MONITOR_DONE;
+	sshstate s;
+	memset(&s,0,sizeof(s));
+	s.in.kind=in_kind;s.out.kind=out_kind;s.established=established;s.strict=true;
+	(void)!ssh_io(fd,&op,1,true);(void)!ssh_io(fd,&s,sizeof(s),true);
+}
+
+typedef struct step{
+	enum{SIGN,CONFIRM,DONE}kind;
+	unsigned alg,in_kind,out_kind;
+	const uint8_t*hash;
+	const sshbuf*request;
+	bool established;
+}step;
+
+static step sign_step(unsigned alg,unsigned in_kind,unsigned out_kind,const uint8_t*hash){
+	return (step){.kind=SIGN,.alg=alg,.in_kind=in_kind,.out_kind=out_kind,.hash=hash};
+}
+
+static step confirm_step(const uint8_t*session,const sshbuf*r){
+	return (step){.kind=CONFIRM,.hash=session,.request=r};
+}
+
+static step done_step(unsigned in_kind,unsigned out_kind,bool established){
+	return (step){.kind=DONE,.in_kind=in_kind,.out_kind=out_kind,.established=established};
+}
+
+/* The messages of a child, queued ahead; the worker answers them as it would the socket. */
+static int session(sshconn*c,const step*steps,size_t count){
+	int fds[2];
+	int r=-1;
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -2;
+	for(size_t i=0;i<count;i++){
+		const step*s=&steps[i];
+		if(s->kind==SIGN)send_sign(fds[1],s->alg,s->in_kind,s->out_kind,s->hash);
+		else if(s->kind==CONFIRM)send_confirm(fds[1],s->hash,s->request);
+		else send_done(fds[1],(uint8_t)s->in_kind,(uint8_t)s->out_kind,s->established);
+	}
+	reserved=0;
+	r=ssh_monitor(c,fds[0],ssh_now()+5000);
+	close(fds[0]);
+	close(fds[1]);
+	return r;
+}
+
+/* A bad request to sign, ahead of a login that would be taken: refused when the worker ends at the bad one. */
+static bool sign_refused(sshconn*c,step bad,const uint8_t*hash,const sshbuf*good){
+	step steps[4]={bad,sign_step(0,1,2,hash),confirm_step(hash,good),done_step(1,2,true)};
+	bool refused=session(c,steps,4)!=0&&!c->authenticated;
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	return refused;
+}
+
+/* What the worker takes from the child: the session id it signed itself, a cipher the child named, one login. */
+static void monitor_rules(void){
+	pair a;
+	sshkeys hk={0};
+	uint8_t seed[32],hash[32],wrong[32];
+	sshconfig cfg={.password=true,.root=1};
+	sshconn*c=calloc(1,sizeof(*c));
+	sshbuf good={0},for_wrong={0};
+	step steps[4];
+	make_pair(&a,1);
+	memset(seed,3,sizeof(seed));mbedtls_rsa_init(&hk.rsa);
+	crypto_ed25519_key_pair(hk.ed,hk.pub,seed);
+	memset(hash,0x42,sizeof(hash));memset(wrong,0x24,sizeof(wrong));
+	if(!c){check(false,"a connection to monitor");return;}
+	c->config=&cfg;c->keys=&hk;
+	ssh_reserve_hook=count_reserve;
+	request(&good,"tester","publickey",1,&a,hash);
+	request(&for_wrong,"tester","publickey",1,&a,wrong);
+
+	steps[0]=sign_step(0,1,2,hash);
+	steps[1]=confirm_step(hash,&good);
+	steps[2]=done_step(1,2,true);
+	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->in.kind==1&&c->out.kind==2,
+		"a signed hash, its confirmed login and the ciphers named for it are taken");
+	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));
+	c->authenticated=false;
+
+	steps[2]=confirm_step(hash,&good);
+	check(session(c,steps,3)!=0&&reserved==1&&!c->authenticated,
+		"a second confirm is refused, and takes no second slot");
+	steps[1]=confirm_step(wrong,&for_wrong);
+	check(session(c,steps,2)!=0&&reserved==0&&!c->authenticated,
+		"a session id other than the first hash that was signed is refused");
+	steps[1]=confirm_step(wrong,&good);
+	steps[2]=done_step(1,2,true);
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"a confirm that names another session id than the first hash signed is refused, though its request is good");
+	steps[0]=confirm_step(hash,&good);
+	check(session(c,steps,1)!=0&&reserved==0,"a confirm before any hash was signed is refused");
+	check(sign_refused(c,sign_step(0,0,2,hash),hash,&good),"a signature asked for with the cipher kind 0 is refused");
+	check(sign_refused(c,sign_step(0,1,3,hash),hash,&good),"a signature asked for with an unknown cipher kind is refused");
+	check(sign_refused(c,sign_step(3,1,2,hash),hash,&good),"a signature asked for with an unknown host key algorithm is refused");
+
+	steps[0]=sign_step(0,1,2,hash);
+	steps[1]=confirm_step(hash,&good);
+	steps[2]=done_step(2,2,true);
+	check(session(c,steps,3)!=0&&!c->authenticated,"a state with a cipher other than the one named is refused");
+	steps[2]=done_step(0,0,true);
+	check(session(c,steps,3)!=0&&!c->authenticated,"a state that is not encrypted is refused");
+	steps[2]=done_step(1,2,false);
+	check(session(c,steps,3)!=0&&!c->authenticated,"a state of a login that was never established is refused");
+	steps[1]=done_step(1,2,true);
+	check(session(c,steps,2)!=0&&!c->authenticated,"a finished login before any confirm is refused");
+	steps[1]=confirm_step(hash,&good);
+	steps[2]=sign_step(0,1,2,hash);
+	check(session(c,steps,3)!=0,"a signature asked for after the confirm is refused");
+
+	for(unsigned signs=8;signs<=9;signs++){
+		step many[11];
+		for(unsigned i=0;i<signs;i++)many[i]=sign_step(0,1,2,hash);
+		many[signs]=confirm_step(hash,&good);
+		many[signs+1]=done_step(1,2,true);
+		bool taken=session(c,many,signs+2)==0;
+		check(taken==(signs==8),signs==8?"eight signatures asked for are given":"a ninth signature asked for is refused");
+		free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	}
+
+	ssh_reserve_hook=NULL;
+	ssh_free(&good);ssh_free(&for_wrong);
+	free(c->user.groups);
+	explicit_bzero(&hk,sizeof(hk));explicit_bzero(c,sizeof(*c));free(c);
+}
+
+/* What the child started in its own group is gone with it, though the child is not the one holding the pipe. */
+static void group_kill(void){
+	int hold[2];
+	pid_t child;
+	struct pollfd fds;
+	char byte;
+	bool gone=false;
+	if(pipe(hold)<0){check(false,"a pipe for the child's group");return;}
+	if(!(child=fork())){
+		close(hold[0]);
+		if(setpgid(0,0)<0)_exit(1);
+		if(!fork())for(;;)pause();
+		if(write(hold[1],"x",1)!=1)_exit(2);
+		close(hold[1]);
+		for(;;)pause();
+	}
+	close(hold[1]);
+	(void)setpgid(child,child);
+	if(child>0&&read(hold[0],&byte,1)==1){
+		ssh_stop_child(child);
+		fds=(struct pollfd){.fd=hold[0],.events=POLLIN};
+		gone=poll(&fds,1,3000)==1&&read(hold[0],&byte,1)==0;
+	}
+	check(gone,"ending the child ends what it started in its group too");
+	if(child>0)kill(-child,SIGKILL);
+	close(hold[0]);
+}
+
+void ssh_selftest_monitor(void){
+	confirm_negatives();
+	monitor_rules();
+	group_kill();
+}
+
+/* The status of this process, whole. */
+static bool own_status(char*text,size_t size){
+	size_t used=0;
+	long n;
+	int fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	while(used<size-1&&(n=(long)read(fd,text+used,size-1-used))>0)used+=(size_t)n;
+	close(fd);
+	text[used]=0;
+	return used>0;
+}
+
+/* The password path needs the secret store, in which the test that started it left the password of two accounts. */
+static __attribute__((noinline)) void password_confirm(void){
+	sshconfig cfg={.password=true,.root=1};
+	static sshconn c;
+	uint8_t session[32]={0};
+	sshbuf r={0};
+	c=(sshconn){.config=&cfg};
+	password_request(&r,"tester",0,"ssh-test-password");
+	check(confirm_request(&c,&r,session)==0&&c.user.uid==1001,"a password the store holds is confirmed");
+	ssh_free(&r);
+	password_request(&r,"tester",0,"wrong-password");
+	check(confirm_request(&c,&r,session)!=0,"a wrong password is refused");
+	ssh_free(&r);
+	password_request(&r,"tester",1,"ssh-test-password");
+	check(confirm_request(&c,&r,session)!=0,"the right password with the change flag is no login");
+	ssh_free(&r);
+	password_request(&r,"root",0,"ssh-test-password");
+	check(confirm_request(&c,&r,session)!=0,"the root password is refused unless root logins by password are allowed");
+	ssh_free(&r);
+	cfg.password=false;
+	password_request(&r,"tester",0,"ssh-test-password");
+	check(confirm_request(&c,&r,session)!=0,"no password is taken while passwords are off");
+	ssh_free(&r);
+	free(c.user.groups);
+	c.user.groups=NULL;
+}
+
+/*
+ * What the child that reads the peer is left with, as that child is made: the
+ * keys it was handed are gone, it is no root and has none of its privilege, and
+ * what only root may write or ask of confd it cannot. The same attempts by root
+ * are made first, so a refusal is the child's and not the file's or the store's.
+ */
+void ssh_selftest_child_context(void){
+	sshconfig cfg={0};
+	sshkeys keys={0};
+	static sshconn c;
+	static const uint8_t zero[sizeof(sshkeys)];
+	conf_secret_buffer out={0};
+	static const char*const files[]={FIXTURE"/root/.ssh/authorized_keys","/.ssh/authorized_keys"};
+	int bus=ipcbus_create(),status=-1;
+	bool stored=false,writable=false;
+	pid_t pid;
+	pair a;
+	if(ssh_pre_account(&cfg)){check(false,"the sshd account that the child that reads the peer runs as");return;}
+	c=(sshconn){.config=&cfg,.keys=&keys};
+	make_pair(&a,1);
+	(void)mkdir(FIXTURE,0755);
+	account_home("root",&a);
+	mbedtls_rsa_init(&keys.rsa);
+	memset(keys.ed,0x5a,sizeof(keys.ed));memset(keys.pub,0xa5,sizeof(keys.pub));
+	if(bus>=0)stored=conf_secret_set(bus,"/test/sshd-child",CONF_SECRET_OPAQUE,"secret",6)>=0;
+	if(stored)stored=conf_secret_get(bus,"/test/sshd-child",&out)>=0&&out.size==6;
+	conf_secret_free(&out);
+	check(stored,"root stores and reads a secret that only root made, to compare the child's refusals with");
+	{
+		int fd=open(files[0],O_WRONLY|O_APPEND|O_CLOEXEC);
+		writable=fd>=0;
+		if(fd>=0)close(fd);
+	}
+	check(writable,"root can write the authorized_keys that the child is tested against");
+	if(!(pid=fork())){
+		char text[2048];
+		int cbus;
+		if(ssh_child_setup(&c))_exit(10);
+		if(c.keys||!c.remote||memcmp(&keys,zero,sizeof(keys)))_exit(11);
+		if(getuid()!=cfg.pre_uid||geteuid()!=cfg.pre_uid||getgid()!=cfg.pre_gid||getegid()!=cfg.pre_gid)_exit(12);
+		if(setresuid(0,0,0)==0)_exit(13);
+		for(unsigned i=0;i<2;i++){
+			int fd=open(files[i],O_WRONLY|O_APPEND|O_NOFOLLOW|O_CLOEXEC);
+			if(fd>=0)_exit(14);
+		}
+		if((cbus=ipcbus_create())<0)_exit(15);
+		if(conf_secret_get(cbus,"/test/sshd-child",&out)>=0)_exit(16);
+		if(conf_secret_set(cbus,"/test/sshd-child-write",CONF_SECRET_OPAQUE,"x",1)>=0)_exit(17);
+		if(!own_status(text,sizeof(text)))_exit(18);
+		if(!strstr(text,"\nCapEff:\t0000000000000000\n")||!strstr(text,"\nCapPrm:\t0000000000000000\n")||
+			!strstr(text,"\nCapBnd:\t0000000000000000\n")||!strstr(text,"\nNoNewPrivs:\t1\n")||
+			!strstr(text,"\nGroups:\n")||!strstr(text,"\nAuxRole:\tnone\n"))_exit(19);
+		_exit(0);
+	}
+	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status))
+		printf("sshd selftest: the child context failed at step %d\n",WEXITSTATUS(status));
+	check(pid>0&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"the child that reads the peer is the sshd account with no key, group, capability or privilege, "
+		"and cannot write root's authorized_keys or reach confd's secrets");
+	if(stored)(void)conf_secret_delete(bus,"/test/sshd-child");
+	if(bus>=0)ipcbus_destroy(bus);
+	explicit_bzero(&keys,sizeof(keys));
+	password_confirm();
+}

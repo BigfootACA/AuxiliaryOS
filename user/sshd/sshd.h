@@ -18,6 +18,7 @@
 #define SSH_QUEUE_MAX (SSH_CHANNELS*SSH_WINDOW+SSH_MAX)
 #define SSH_QUEUE_OVERHEAD (3U*sizeof(uint32_t))
 #define SSH_GROUPS 128U
+#define SSH_HOSTKEY_MAX 1100U
 #define SSH_BUS "/system/sshd"
 
 typedef struct sshbuf{
@@ -37,6 +38,12 @@ typedef struct sshkeys{
 	uint8_t ed[64],pub[32];
 	mbedtls_rsa_context rsa;
 }sshkeys;
+
+/* What a peer is told of the host keys, so the process that talks to it needs none of the private halves. */
+typedef struct sshhost{
+	uint8_t blob[2][SSH_HOSTKEY_MAX];
+	size_t length[2];
+}sshhost;
 
 typedef struct sshgroup{
 	uint64_t scope;
@@ -59,6 +66,9 @@ typedef struct sshconfig{
 	unsigned root;
 	struct rlimit limits[2];
 	uint64_t rekey;
+	/* The account the child that reads an unauthenticated peer runs as. */
+	uid_t pre_uid;
+	gid_t pre_gid;
 }sshconfig;
 
 typedef struct sshuser{
@@ -69,9 +79,24 @@ typedef struct sshuser{
 	unsigned group_count;
 }sshuser;
 
+/* What the child that reads the peer may ask of the worker, each as the byte that opens the message. */
+enum{MONITOR_CONFIRM=1,MONITOR_DONE,MONITOR_SIGN,MONITOR_KEY,MONITOR_PASSWORD};
+
+/* What the worker takes over from the child that read the login off the wire, besides the account. */
+typedef struct sshstate{
+	sshcipher in,out;
+	uint32_t received,epoch;
+	bool established,strict;
+	char client[256];
+}sshstate;
+
 typedef struct sshconn{
 	int fd;
+	/* The private host keys: held by the worker, never by the child that reads the peer. */
 	sshkeys*keys;
+	const sshhost*host;
+	/* Whether account, key and password questions go to the worker. */
+	bool remote;
 	sshconfig*config;
 	sshcipher in,out;
 	sshbuf queued;
@@ -116,12 +141,30 @@ extern int ssh_kex(sshconn*c,sshbuf*peer);
 extern int ssh_identify(sshconn*c);
 extern int ssh_keys(sshkeys*k,const char*dir);
 extern void ssh_keys_free(sshkeys*k);
+extern int ssh_host_blobs(const sshkeys*k,sshhost*h);
+extern int ssh_keys_sign(sshkeys*k,const char*algorithm,const uint8_t*hash,sshbuf*out);
+extern int ssh_sign(sshconn*c,const char*algorithm,const uint8_t*hash,unsigned in_kind,unsigned out_kind,sshbuf*out);
 extern void ssh_mpint(sshbuf*b,const mbedtls_mpi*n);
 extern int ssh_getmpi(sshbuf*b,mbedtls_mpi*n);
 extern int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const void*data,size_t size);
 extern int ssh_auth(sshconn*c);
 extern int ssh_confirm(sshconn*c,const sshbuf*request);
 extern int ssh_auth_confirm(sshconn*c,const void*request,size_t size);
+extern int ssh_auth_key(sshconn*c,sshbuf name,sshbuf key);
+extern int ssh_auth_password(sshconn*c,sshbuf name,sshbuf pass);
+extern int ssh_monitor_key(sshconn*c,sshbuf name,sshbuf key);
+extern int ssh_monitor_password(sshconn*c,sshbuf name,sshbuf pass);
+extern int ssh_monitor(sshconn*c,int sock,int64_t limit);
+extern void ssh_stop_child(pid_t child);
+extern int ssh_pre_account(sshconfig*cfg);
+extern int ssh_unprivileged(const sshconfig*cfg);
+extern int ssh_child_setup(sshconn*c);
+extern void ssh_selftest_check(bool ok,const char*name);
+extern void ssh_selftest_monitor(void);
+extern void ssh_selftest_child_context(void);
+extern int ssh_selftest_child(void);
+extern const char*ssh_file_passwd,*ssh_file_group;
+extern int (*ssh_reserve_hook)(uid_t user);
 extern unsigned ssh_user_sessions(const sshsession*sessions,unsigned count,uid_t user);
 extern int ssh_channels(sshconn*c);
 extern int ssh_sftp(int root);

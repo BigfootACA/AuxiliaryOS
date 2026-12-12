@@ -12,6 +12,9 @@
 #include<time.h>
 #include<unistd.h>
 
+/* Where the accounts are read from: only the tests have a reason to say otherwise. */
+const char*ssh_file_passwd="/etc/passwd",*ssh_file_group="/etc/group";
+
 static bool member(const char*list,const char*name){
 	size_t length=strlen(name);
 	while(*list){
@@ -26,7 +29,7 @@ static bool member(const char*list,const char*name){
 
 static __attribute__((noinline)) bool groups(sshuser*u){
 	char line[2048];
-	FILE*f=fopen("/etc/group","r");
+	FILE*f=fopen(ssh_file_group,"r");
 	if(!f)return true;
 	while(fgets(line,sizeof(line),f)){
 		char*first=strchr(line,':'),*second=first?strchr(first+1,':'):NULL;
@@ -38,7 +41,7 @@ static __attribute__((noinline)) bool groups(sshuser*u){
 		char*end;
 		errno=0;
 		unsigned long gid=strtoul(second+1,&end,10);
-		if(!second[1]||*end||errno||gid>UINT32_MAX||
+		if(!second[1]||*end||errno||gid>=UINT32_MAX||
 			gid==u->gid||!member(third+1,u->name))continue;
 		if(u->group_count==SSH_GROUPS){fclose(f);return false;}
 		u->groups[u->group_count++]=gid;
@@ -51,7 +54,7 @@ static __attribute__((noinline)) bool account(sshbuf name,sshuser*u){
 	char line[2048],wanted[64];
 	if(!ssh_copy(name,wanted,sizeof(wanted))||!wanted[0]||
 		strspn(wanted,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(wanted))return false;
-	FILE*f=fopen("/etc/passwd","r");
+	FILE*f=fopen(ssh_file_passwd,"r");
 	if(!f)return false;
 	bool found=false;
 	while(fgets(line,sizeof(line),f)){
@@ -65,9 +68,10 @@ static __attribute__((noinline)) bool account(sshbuf name,sshuser*u){
 		if(!at||strcmp(part[0],wanted))continue;
 		char*end;
 		unsigned long uid=strtoul(part[2],&end,10);
-		if(!*part[2]||*end||uid>UINT32_MAX)break;
+		/* An id of -1 is what setres[gu]id keeps, not an account's. */
+		if(!*part[2]||*end||uid>=UINT32_MAX)break;
 		unsigned long gid=strtoul(part[3],&end,10);
-		if(!*part[3]||*end||gid>UINT32_MAX||part[5][0]!='/'||part[6][0]!='/'||
+		if(!*part[3]||*end||gid>=UINT32_MAX||part[5][0]!='/'||part[6][0]!='/'||
 			strlen(part[5])>=sizeof(u->home)||strlen(part[6])>=sizeof(u->shell)||
 			strstr(part[6],"nologin")||!strcmp(part[6],"/bin/false"))break;
 		free(u->groups);
@@ -137,14 +141,27 @@ static void dummy_password(sshbuf pass){
 	explicit_bzero(text,sizeof(text));explicit_bzero(&hash,sizeof(hash));
 }
 
+/* Whether name may log in with key, as the worker, which can read the accounts and their keys, says. */
+int ssh_auth_key(sshconn*c,sshbuf name,sshbuf key){
+	return account(name,&c->user)&&(c->user.uid||c->config->root)&&authorized(&c->user,key)?0:-1;
+}
+
+/* The same for a password; one that cannot be tried is hashed all the same, so it costs as much as one that can. */
+int ssh_auth_password(sshconn*c,sshbuf name,sshbuf pass){
+	bool allowed=c->config->password&&account(name,&c->user)&&(c->user.uid||c->config->root==2);
+	if(!allowed){dummy_password(pass);return -1;}
+	return password(&c->user,pass)?0:-1;
+}
+
 /*
  * One USERAUTH_REQUEST whose type byte is read: -1 when the peer broke the
  * protocol, else whether the account is proven, only asked about, or tried none.
+ * The child that reads the peer can read no account, key or password: it asks
+ * the worker, and what it says is checked again by ssh_auth_confirm.
  */
 static int request(sshconn*c,const sshbuf*b,sshbuf packet,sshbuf*reply,sshbuf*signed_data,
 	bool*ok,bool*probe,bool*none){
 	sshbuf name=ssh_getstring(&packet),target=ssh_getstring(&packet),method=ssh_getstring(&packet);
-	bool valid=account(name,&c->user)&&(!c->user.uid?c->config->root!=0:true);
 	if(!ssh_equal(target,"ssh-connection")||packet.bad)return -1;
 	*ok=*probe=false;
 	*none=ssh_equal(method,"none");
@@ -156,7 +173,7 @@ static int request(sshconn*c,const sshbuf*b,sshbuf packet,sshbuf*reply,sshbuf*si
 		bool supported=!strcmp(alg,"ssh-ed25519")||!strcmp(alg,"rsa-sha2-256")||!strcmp(alg,"rsa-sha2-512");
 		sshbuf keyscan=ssh_view(key.d,key.len),kind=ssh_getstring(&keyscan);
 		supported=supported&&ssh_equal(kind,!strcmp(alg,"ssh-ed25519")?"ssh-ed25519":"ssh-rsa");
-		*ok=valid&&supported&&authorized(&c->user,key);
+		*ok=supported&&!(c->remote?ssh_monitor_key(c,name,key):ssh_auth_key(c,name,key));
 		if(!signed_request){
 			if(!ssh_done(&packet))return -1;
 			*probe=true;
@@ -172,9 +189,8 @@ static int request(sshconn*c,const sshbuf*b,sshbuf packet,sshbuf*reply,sshbuf*si
 		unsigned change=ssh_get8(&packet);
 		sshbuf pass=ssh_getstring(&packet);
 		if(!ssh_done(&packet))return -1;
-		bool allowed=!change&&valid&&c->config->password&&(c->user.uid||c->config->root==2);
-		if(allowed)*ok=password(&c->user,pass);
-		else dummy_password(pass);
+		if(change)dummy_password(pass);
+		else *ok=!(c->remote?ssh_monitor_password(c,name,pass):ssh_auth_password(c,name,pass));
 	}else if(*none){if(!ssh_done(&packet))return -1;}
 	else packet.pos=packet.len;
 	return 0;

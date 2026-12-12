@@ -90,10 +90,11 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     "modemd:x:991:991:Modem service:/:/bin/false\n"
     "dnsd:x:992:992:DNS service:/:/bin/false\n"
     "dhcpd:x:993:993:DHCP service:/:/bin/false\n"
-    "ntpd:x:994:994:Network time service:/:/bin/false\n")
+    "ntpd:x:994:994:Network time service:/:/bin/false\n"
+    "sshd:x:988:988:SSH pre-authentication:/:/bin/false\n")
 (fixture / "sshd-group").write_text(
     "tester:x:1001:\nstaff:x:2000:tester\n"
-    "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
+    "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\nsshd:x:988:\n")
 (fixture / "etc").mkdir(exist_ok=True)
 shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
 shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
@@ -460,6 +461,12 @@ try:
             readers = [p for p in procs if p[b"PPid"] in workers and main and p[b"Name"] == main[0][b"Name"]]
             check(len(main) == 1 and len(workers) >= 2 and [p[b"AuxRole"] for p in readers] == [b"none"],
                   "only the child that reads an unauthenticated peer has no role")
+            check(len(readers) == 1 and all(
+                      p[b"Uid"] == b"988\t988\t988\t988" and p[b"Gid"] == b"988\t988\t988\t988" and b"Groups" not in p
+                      and p[b"CapPrm"] == p[b"CapEff"] == p[b"CapBnd"] == b"0000000000000000"
+                      and p[b"NoNewPrivs"] == b"1" for p in readers),
+                  "the child that reads an unauthenticated peer is the sshd account with no group, "
+                  "capability or new privilege: " + repr(readers))
             check(not any(p[b"AuxRole"].startswith(b"admin") for p in main + readers
                           + [p for p in procs if p[b"Pid"] in workers]),
                   "no sshd process holds admin while it serves a peer")
@@ -468,14 +475,20 @@ try:
             try:
                 scope = re.search(rb"/sessions/(\d+)", execute(client, "cat /proc/self/cgroup"))
                 check(scope is not None, f"{account} service SSH session reports its scope id")
-                for method, args in (("State", {"scope": int(scope[1])}),
-                                     ("Signal", {"scope": int(scope[1]), "signal": 9}),
-                                     ("CreateScope", {"user": uid, "leader": 0})):
-                    call = "/bin/busctl call /system/esysmgr/sessions " + method + " "
-                    out = execute(client, call + shlex.quote(json.dumps(args)) + " 2>&1; echo RC:$?")
-                    check((b"AccessDenied" in out or b"permission denied" in out.lower())
-                          and b"RC:0" not in out,
-                          f"uid {uid} SSH session is denied {method}: {out!r}")
+                # Each channel has a scope of its own that ends with it, so the call names the scope of the shell that
+                # makes it; a new scope takes a process of its own, which its end may take along.
+                for method, args in (("State", '\'{"scope":\'"$S"\'}\''),
+                                     ("Signal", '\'{"scope":\'"$S"\',"signal":18}\''),
+                                     ("CreateScope", f'\'{{"user":{uid},"leader":\'"$L"\'}}\'')):
+                    call = ('S=$(basename "$(cat /proc/self/cgroup)"); sleep 30 & L=$!; '
+                            "/bin/busctl call /system/esysmgr/sessions " + method + " ")
+                    out = execute(client, call + args + " 2>&1; echo RC:$?; kill $L 2>/dev/null; true")
+                    denied = (b"AccessDenied" in out or b"permission denied" in out.lower()) and b"RC:0" not in out
+                    if account == "root":
+                        check(not denied and b"RC:0" in out,
+                              f"the root admin SSH session may call {method}: {out!r}")
+                    else:
+                        check(denied, f"uid {uid} SSH session is denied {method}: {out!r}")
             finally:
                 client.close()
         client = connect(user="tester", key="ed25519")
@@ -529,6 +542,9 @@ try:
     shell("/bin/busctl call /system/secrets Set " + shlex.quote(json.dumps({
         "path": "/users/tester/password", "kind": 3,
         "value": {"$blob": base64.b64encode(b"ssh-test-password").decode()}})))
+    text = shell("/bin/sshd --selftest-child")
+    check("0 failures" in text and "FAIL" not in text,
+          "the child that reads an unauthenticated peer cannot reach root's files or confd's secrets: " + text)
     text = shell("/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 & echo SSHD_PID:$!")
     pid = int(re.search(r"\nSSHD_PID:(\d+)\n", text)[1])
     for _ in range(60):

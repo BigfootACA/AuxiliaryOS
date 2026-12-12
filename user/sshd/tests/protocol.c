@@ -29,6 +29,10 @@ static void check(bool ok,const char*name){
 	if(!ok)failures++;
 }
 
+void ssh_selftest_check(bool ok,const char*name){
+	check(ok,name);
+}
+
 static void fail_closed(void){
 	sshgroup group={0};
 	char ready=0;
@@ -363,6 +367,14 @@ __attribute__((noinline)) int ssh_selftest(void){
 		check(ssh_user_sessions(users,SSH_WORKERS,1001)==SSH_CHANNELS-1,
 			"an unauthenticated worker holds no slot");
 	}
+	ssh_selftest_monitor();
+	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
+	return failures?1:0;
+}
+
+/* The checks that need the secret store, which a selftest before it is up cannot make. */
+int ssh_selftest_child(void){
+	ssh_selftest_child_context();
 	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

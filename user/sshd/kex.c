@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"sshd.h"
-#include<monocypher-ed25519.h>
 #include<mbedtls/ecdh.h>
 #include<stdio.h>
 #include<string.h>
@@ -79,8 +78,8 @@ int ssh_kex(sshconn*c,sshbuf*peer){
 	sshbuf local={0},remote={0},packet={0},host={0},transcript={0},secret={0},sign={0};
 	mbedtls_ecp_group group;
 	mbedtls_ecp_point pub,client;
-	mbedtls_mpi priv,shared,num,n,e;
-	uint8_t cookie[16],server[32],raw[32],hash[32],digest[64],signature[512];
+	mbedtls_mpi priv,shared,num;
+	uint8_t cookie[16],server[32],raw[32],hash[32];
 	char hostalg[32],in[64],out[64],selected[64];
 	sshcipher incoming={0},outgoing={0};
 	int r=-1;
@@ -89,7 +88,6 @@ int ssh_kex(sshconn*c,sshbuf*peer){
 	if(!deadline)c->deadline=ssh_now()+30000;
 	mbedtls_ecp_group_init(&group);mbedtls_ecp_point_init(&pub);mbedtls_ecp_point_init(&client);
 	mbedtls_mpi_init(&priv);mbedtls_mpi_init(&shared);mbedtls_mpi_init(&num);
-	mbedtls_mpi_init(&n);mbedtls_mpi_init(&e);
 	if(ssh_random(NULL,cookie,16))goto done;
 	ssh_u8(&local,20);ssh_put(&local,cookie,16);ssh_text(&local,kexes);ssh_text(&local,hosts);
 	ssh_text(&local,ciphers);ssh_text(&local,ciphers);ssh_text(&local,"hmac-sha2-256");
@@ -144,34 +142,22 @@ int ssh_kex(sshconn*c,sshbuf*peer){
 	for(unsigned i=0;i<32;i++)nonzero|=raw[i];
 	if(!nonzero||mbedtls_mpi_read_binary(&num,raw,32))goto done;
 	ssh_mpint(&secret,&num);
-	if(!strcmp(hostalg,"ssh-ed25519")){
-		ssh_text(&host,"ssh-ed25519");ssh_string(&host,c->keys->pub,32);
-	}else{
-		if(mbedtls_rsa_export(&c->keys->rsa,&n,NULL,NULL,NULL,&e))goto done;
-		ssh_text(&host,"ssh-rsa");ssh_mpint(&host,&e);ssh_mpint(&host,&n);
-	}
+	unsigned key=!strcmp(hostalg,"ssh-ed25519")?0:1;
+	if(!c->host||!c->host->length[key])goto done;
+	ssh_put(&host,c->host->blob[key],c->host->length[key]);
 	ssh_text(&transcript,c->client);ssh_text(&transcript,version);
 	ssh_string(&transcript,remote.d,remote.len);ssh_string(&transcript,local.d,local.len);
 	ssh_string(&transcript,host.d,host.len);ssh_string(&transcript,clientkey.d,32);
 	ssh_string(&transcript,server,32);ssh_put(&transcript,secret.d,secret.len);
 	if(transcript.bad||secret.bad||host.bad||ssh_hash(transcript.d,transcript.len,hash,false))goto done;
 	if(!c->established)memcpy(c->session,hash,32);
-	ssh_text(&sign,hostalg);
-	if(!strcmp(hostalg,"ssh-ed25519")){
-		crypto_ed25519_sign(signature,c->keys->ed,hash,32);ssh_string(&sign,signature,64);
-	}else{
-		mbedtls_md_type_t md=!strcmp(hostalg,"rsa-sha2-512")?MBEDTLS_MD_SHA512:MBEDTLS_MD_SHA256;
-		int hashed=ssh_hash(hash,32,digest,md==MBEDTLS_MD_SHA512);
-		if(hashed||mbedtls_rsa_pkcs1_sign(&c->keys->rsa,ssh_random,NULL,md,
-			md==MBEDTLS_MD_SHA512?64:32,digest,signature))goto done;
-		ssh_string(&sign,signature,mbedtls_rsa_get_len(&c->keys->rsa));
-	}
+	incoming.kind=!strcmp(in,"chacha20-poly1305@openssh.com")?1:2;
+	outgoing.kind=!strcmp(out,"chacha20-poly1305@openssh.com")?1:2;
+	if(ssh_sign(c,hostalg,hash,incoming.kind,outgoing.kind,&sign))goto done;
 	r=-1;
 	ssh_reset(&packet);ssh_u8(&packet,31);ssh_string(&packet,host.d,host.len);
 	ssh_string(&packet,server,32);ssh_string(&packet,sign.d,sign.len);
 	if(ssh_send(c,&packet))goto done;
-	incoming.kind=!strcmp(in,"chacha20-poly1305@openssh.com")?1:2;
-	outgoing.kind=!strcmp(out,"chacha20-poly1305@openssh.com")?1:2;
 	if(derive(&secret,hash,c->session,'A',incoming.iv,12)||derive(&secret,hash,c->session,'B',outgoing.iv,12)||
 		derive(&secret,hash,c->session,'C',incoming.key,incoming.kind==1?64:32)||
 		derive(&secret,hash,c->session,'D',outgoing.key,outgoing.kind==1?64:32))goto done;
@@ -192,8 +178,6 @@ done:
 	ssh_free(&transcript);ssh_free(&secret);ssh_free(&sign);
 	mbedtls_ecp_group_free(&group);mbedtls_ecp_point_free(&pub);mbedtls_ecp_point_free(&client);
 	mbedtls_mpi_free(&priv);mbedtls_mpi_free(&shared);mbedtls_mpi_free(&num);
-	mbedtls_mpi_free(&n);mbedtls_mpi_free(&e);
-	explicit_bzero(raw,sizeof(raw));explicit_bzero(signature,sizeof(signature));
-	explicit_bzero(digest,sizeof(digest));explicit_bzero(&incoming,sizeof(incoming));
+	explicit_bzero(raw,sizeof(raw));explicit_bzero(&incoming,sizeof(incoming));
 	explicit_bzero(&outgoing,sizeof(outgoing));c->deadline=deadline;return r;
 }

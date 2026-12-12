@@ -98,6 +98,43 @@ void ssh_keys_free(sshkeys*k){
 	mbedtls_rsa_free(&k->rsa);explicit_bzero(k,sizeof(*k));
 }
 
+/* The public halves of the host keys in their wire form: what a peer is shown, and all it needs. */
+int ssh_host_blobs(const sshkeys*k,sshhost*h){
+	sshbuf b={0};
+	mbedtls_mpi n,e;
+	int r=-1;
+	mbedtls_mpi_init(&n);mbedtls_mpi_init(&e);
+	ssh_text(&b,"ssh-ed25519");ssh_string(&b,k->pub,32);
+	if(b.bad||b.len>sizeof(h->blob[0]))goto done;
+	memcpy(h->blob[0],b.d,b.len);h->length[0]=b.len;
+	ssh_reset(&b);
+	if(mbedtls_rsa_export(&k->rsa,&n,NULL,NULL,NULL,&e))goto done;
+	ssh_text(&b,"ssh-rsa");ssh_mpint(&b,&e);ssh_mpint(&b,&n);
+	if(b.bad||b.len>sizeof(h->blob[1]))goto done;
+	memcpy(h->blob[1],b.d,b.len);h->length[1]=b.len;
+	r=0;
+done:
+	mbedtls_mpi_free(&n);mbedtls_mpi_free(&e);ssh_free(&b);return r;
+}
+
+/* The signature of an exchange hash as the key exchange sends it: the algorithm's name, then the signature. */
+int ssh_keys_sign(sshkeys*k,const char*algorithm,const uint8_t*hash,sshbuf*out){
+	uint8_t digest[64],signature[512];
+	int r=-1;
+	ssh_text(out,algorithm);
+	if(!strcmp(algorithm,"ssh-ed25519")){
+		crypto_ed25519_sign(signature,k->ed,hash,32);ssh_string(out,signature,64);r=0;
+	}else if(!strcmp(algorithm,"rsa-sha2-512")||!strcmp(algorithm,"rsa-sha2-256")){
+		mbedtls_md_type_t md=!strcmp(algorithm,"rsa-sha2-512")?MBEDTLS_MD_SHA512:MBEDTLS_MD_SHA256;
+		if(ssh_hash(hash,32,digest,md==MBEDTLS_MD_SHA512)||mbedtls_rsa_pkcs1_sign(&k->rsa,ssh_random,NULL,md,
+			md==MBEDTLS_MD_SHA512?64:32,digest,signature))goto done;
+		ssh_string(out,signature,mbedtls_rsa_get_len(&k->rsa));r=0;
+	}
+done:
+	explicit_bzero(digest,sizeof(digest));explicit_bzero(signature,sizeof(signature));
+	return r||out->bad?-1:0;
+}
+
 int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const void*data,size_t size){
 	sshbuf type=ssh_getstring(&key),name=ssh_getstring(&signature),sig=ssh_getstring(&signature);
 	if(!ssh_done(&signature)||!ssh_equal(name,algorithm))return -1;

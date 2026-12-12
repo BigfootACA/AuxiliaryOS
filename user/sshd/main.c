@@ -10,6 +10,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/socket.h>
@@ -199,22 +200,38 @@ static bool admit(sshserver*s,uint32_t ip){
 	s->rates[index].tokens--;return true;
 }
 
-enum{MONITOR_CONFIRM=1,MONITOR_DONE};
+/* How often the child may ask the worker: the worker counts for itself what the child says it did. */
+#define SSH_MONITOR_SIGNS 8U
+#define SSH_MONITOR_KEYS 24U
+#define SSH_MONITOR_PASSWORDS 6U
 
-/* What the worker takes over from the child that read the login off the wire, besides the account. */
-typedef struct sshstate{
-	sshcipher in,out;
-	uint32_t received,epoch;
-	bool established,strict;
-	char client[256];
-}sshstate;
+/* What the worker knows of the login the child claims: the first hash it signed is the session id. */
+typedef struct sshwatch{
+	uint8_t first[32],in_kind,out_kind;
+	unsigned signs,keys,passwords;
+	bool signed_hash,confirmed;
+}sshwatch;
 
 static int monitor=-1;
+int (*ssh_reserve_hook)(uid_t user);
+
+static int put_blob(int sock,const void*data,uint32_t size){
+	return ssh_io(sock,&size,sizeof(size),true)||ssh_io(sock,(void*)data,size,true);
+}
+
+/* A size, then that many bytes, no more than max of them. */
+static int get_blob(int sock,uint32_t max,uint8_t**data,uint32_t*size){
+	*data=NULL;
+	if(ssh_io(sock,size,sizeof(*size),false)||*size>max||!(*data=malloc(*size?:1)))return -1;
+	if(ssh_io(sock,*data,*size,false)){free(*data);*data=NULL;return -1;}
+	return 0;
+}
 
 static int reserve(uid_t user){
-	int bus=ipcbus_create();
+	int bus;
 	ipcbus_value*args;
-	if(bus<0)return -1;
+	if(ssh_reserve_hook)return ssh_reserve_hook(user);
+	if((bus=ipcbus_create())<0)return -1;
 	ipcbus_result result={0};
 	args=ipcbus_value_map();
 	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(user))<0){
@@ -231,39 +248,112 @@ static int reserve(uid_t user){
 /* The child asks the worker to check the request that proved the account, and to take the slot for it. */
 int ssh_confirm(sshconn*c,const sshbuf*request){
 	uint8_t op=MONITOR_CONFIRM;
-	uint32_t size=(uint32_t)request->len;
 	int32_t status=-1;
-	if(monitor<0||request->bad||!size)return -1;
+	if(monitor<0||request->bad||!request->len)return -1;
 	if(ssh_io(monitor,&op,1,true)||ssh_io(monitor,c->session,sizeof(c->session),true)||
-		ssh_io(monitor,&size,sizeof(size),true)||ssh_io(monitor,request->d,size,true)||
+		put_blob(monitor,request->d,(uint32_t)request->len)||
 		ssh_io(monitor,&status,sizeof(status),false))return -1;
 	return status;
 }
 
-static int confirm(sshconn*c,int sock){
+/* The worker signs the exchange hash for the child, which holds no host key. */
+int ssh_sign(sshconn*c,const char*algorithm,const uint8_t*hash,unsigned in_kind,unsigned out_kind,sshbuf*out){
+	uint8_t head[4]={MONITOR_SIGN,0,(uint8_t)in_kind,(uint8_t)out_kind},*data;
 	uint32_t size;
-	uint8_t*data;
 	int32_t status=-1;
-	if(ssh_io(sock,c->session,sizeof(c->session),false)||ssh_io(sock,&size,sizeof(size),false)||
-		!size||size>SSH_MAX||!(data=malloc(size)))return -1;
-	if(!ssh_io(sock,data,size,false)&&!ssh_auth_confirm(c,data,size)&&!reserve(c->user.uid))status=0;
+	if(c->keys)return ssh_keys_sign(c->keys,algorithm,hash,out);
+	if(!strcmp(algorithm,"rsa-sha2-256"))head[1]=1;
+	else if(!strcmp(algorithm,"rsa-sha2-512"))head[1]=2;
+	else if(strcmp(algorithm,"ssh-ed25519"))return -1;
+	if(monitor<0||ssh_io(monitor,head,sizeof(head),true)||ssh_io(monitor,(void*)hash,32,true)||
+		ssh_io(monitor,&status,sizeof(status),false)||status||get_blob(monitor,SSH_HOSTKEY_MAX,&data,&size))return -1;
+	ssh_put(out,data,size);free(data);
+	return out->bad?-1:0;
+}
+
+/* The child asks the worker about an account and a key or a password: what 0 or -1 answers is the worker's. */
+static int ask(uint8_t op,sshbuf name,sshbuf secret){
+	int32_t status=-1;
+	if(monitor<0||name.bad||secret.bad||ssh_io(monitor,&op,1,true)||put_blob(monitor,name.d,(uint32_t)name.len)||
+		put_blob(monitor,secret.d,(uint32_t)secret.len)||ssh_io(monitor,&status,sizeof(status),false))return -1;
+	return status;
+}
+
+int ssh_monitor_key(sshconn*c,sshbuf name,sshbuf key){
+	(void)c;return ask(MONITOR_KEY,name,key);
+}
+
+int ssh_monitor_password(sshconn*c,sshbuf name,sshbuf pass){
+	(void)c;return ask(MONITOR_PASSWORD,name,pass);
+}
+
+static int sign(sshconn*c,int sock,sshwatch*w){
+	static const char*const names[]={"ssh-ed25519","rsa-sha2-256","rsa-sha2-512"};
+	uint8_t head[3],hash[32];
+	sshbuf out={0};
+	int32_t status=0;
+	int r=-1;
+	if(ssh_io(sock,head,sizeof(head),false)||ssh_io(sock,hash,sizeof(hash),false))return -1;
+	/* Both ciphers are named, each 1 or 2: a login that later comes back with any other state is refused. */
+	if(w->confirmed||w->signs>=SSH_MONITOR_SIGNS||!c->keys||head[0]>2||head[1]<1||head[1]>2||head[2]<1||head[2]>2||
+		ssh_keys_sign(c->keys,names[head[0]],hash,&out))goto done;
+	if(!w->signed_hash){memcpy(w->first,hash,sizeof(hash));w->signed_hash=true;}
+	w->signs++;w->in_kind=head[1];w->out_kind=head[2];
+	r=ssh_io(sock,&status,sizeof(status),true)||put_blob(sock,out.d,(uint32_t)out.len)?-1:0;
+done:
+	ssh_free(&out);return r;
+}
+
+static int query(sshconn*c,int sock,sshwatch*w,bool pass){
+	uint8_t*name,*secret=NULL;
+	uint32_t name_size,secret_size=0;
+	int32_t status=-1;
+	int r=-1;
+	if(w->confirmed||(pass?w->passwords>=SSH_MONITOR_PASSWORDS:w->keys>=SSH_MONITOR_KEYS))return -1;
+	if(get_blob(sock,256,&name,&name_size))return -1;
+	if(get_blob(sock,pass?256:8192,&secret,&secret_size))goto done;
+	if(pass)w->passwords++;else w->keys++;
+	status=(pass?ssh_auth_password(c,ssh_view(name,name_size),ssh_view(secret,secret_size)):
+		ssh_auth_key(c,ssh_view(name,name_size),ssh_view(secret,secret_size)))?-1:0;
+	r=ssh_io(sock,&status,sizeof(status),true)?-1:0;
+done:
+	free(name);
+	if(secret){explicit_bzero(secret,secret_size);free(secret);}
+	return r;
+}
+
+/* Only the session id of this connection, the first hash signed for it, can stand for the login the child proved. */
+static int confirm(sshconn*c,int sock,sshwatch*w){
+	uint8_t session[32],*data;
+	uint32_t size;
+	int32_t status=-1;
+	if(w->confirmed||!w->signed_hash||ssh_io(sock,session,sizeof(session),false)||
+		!ssh_equal_bytes(session,w->first,sizeof(session)))return -1;
+	if(get_blob(sock,SSH_MAX,&data,&size))return -1;
+	memcpy(c->session,w->first,sizeof(c->session));
+	if(size&&!ssh_auth_confirm(c,data,size)&&!reserve(c->user.uid))status=0;
 	explicit_bzero(data,size);free(data);
 	return ssh_io(sock,&status,sizeof(status),true)||status?-1:0;
 }
 
-static int take(sshconn*c,int sock){
+/* The state of the finished login: only the ciphers the child named when it had the hash signed, in a state that is a login's. */
+static int take(sshconn*c,int sock,const sshwatch*w){
 	sshstate s;
+	const uint8_t*established=(const uint8_t*)&s.established,*strict=(const uint8_t*)&s.strict;
 	if(ssh_io(sock,&s,sizeof(s),false))return -1;
+	if(*established!=1||*strict!=1||s.in.kind!=w->in_kind||s.out.kind!=w->out_kind){
+		explicit_bzero(&s,sizeof(s));return -1;
+	}
 	c->in=s.in;c->out=s.out;c->received=s.received;c->epoch=s.epoch;
-	c->established=s.established;c->strict=s.strict;
+	c->established=true;c->strict=true;
 	memcpy(c->client,s.client,sizeof(c->client));c->client[sizeof(c->client)-1]=0;
 	explicit_bzero(&s,sizeof(s));
 	c->authenticated=true;return 0;
 }
 
-/* The worker keeps the role and the account; the child only brings the state of the finished login. */
-static int serve(sshconn*c,int sock,int64_t limit){
-	bool confirmed=false;
+/* The worker keeps the role, the keys and the account; the child only brings the state of the finished login. */
+int ssh_monitor(sshconn*c,int sock,int64_t limit){
+	sshwatch w={0};
 	for(;;){
 		uint8_t op;
 		struct pollfd fds={.fd=sock,.events=POLLIN};
@@ -273,8 +363,10 @@ static int serve(sshconn*c,int sock,int64_t limit){
 		if(ready<0&&errno!=EINTR)return -1;
 		if(ready<=0)continue;
 		if(ssh_io(sock,&op,1,false))return -1;
-		if(op==MONITOR_CONFIRM){if(confirm(c,sock))return -1;confirmed=true;}
-		else if(op==MONITOR_DONE&&confirmed)return take(c,sock);
+		if(op==MONITOR_SIGN){if(sign(c,sock,&w))return -1;}
+		else if(op==MONITOR_KEY||op==MONITOR_PASSWORD){if(query(c,sock,&w,op==MONITOR_PASSWORD))return -1;}
+		else if(op==MONITOR_CONFIRM){if(confirm(c,sock,&w))return -1;w.confirmed=true;}
+		else if(op==MONITOR_DONE&&w.confirmed)return take(c,sock,&w);
 		else return -1;
 	}
 }
@@ -289,20 +381,58 @@ static int finish(sshconn*c,int sock){
 }
 
 /*
- * Everything up to the proven account runs in a child with no role: what the
- * network sends is parsed there and never by the process that holds the admin
- * grant, so a flaw in that parsing gains no admin.
+ * The child that reads the peer gives up what a flaw in that reading could
+ * use: its role, every capability, no way back to the root user, no new
+ * privilege at exec, and an account of its own with no groups. What is left
+ * is the network socket, the socket to the worker, and no key.
+ */
+int ssh_unprivileged(const sshconfig*cfg){
+	struct __user_cap_header_struct head={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct caps[2]={{0},{0}};
+	for(unsigned cap=0;prctl(PR_CAPBSET_READ,(uintn_t)cap,0UL,0UL,0UL)>=0;cap++)
+		if(prctl(PR_CAPBSET_DROP,(uintn_t)cap,0UL,0UL,0UL)<0)return -1;
+	if(prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)<0||setgroups(0,NULL)<0||
+		setresgid(cfg->pre_gid,cfg->pre_gid,cfg->pre_gid)<0||
+		setresuid(cfg->pre_uid,cfg->pre_uid,cfg->pre_uid)<0)return -1;
+	if(getuid()!=cfg->pre_uid||geteuid()!=cfg->pre_uid||getgid()!=cfg->pre_gid||getegid()!=cfg->pre_gid)return -1;
+	/* Giving up the root ids ends the capability sets; they are cleared and read back all the same. */
+	if(capset(&head,caps)<0||capget(&head,caps)<0)return -1;
+	return caps[0].effective||caps[0].permitted||caps[0].inheritable||
+		caps[1].effective||caps[1].permitted||caps[1].inheritable?-1:0;
+}
+
+/* What the child that reads the peer is made before it reads anything: no role, no key, no root. */
+int ssh_child_setup(sshconn*c){
+	if(getppid()==1||prctl(PR_AUX_SET_EXEC_ROLE,(uintn_t)AUX_ROLE_NONE,0UL,0UL,0UL)<0)return -1;
+	if(c->keys)ssh_keys_free(c->keys);
+	c->keys=NULL;c->remote=true;
+	return ssh_unprivileged(c->config);
+}
+
+/*
+ * Everything up to the proven account runs in a child that is no root and holds
+ * no key or role: what the network sends is parsed there and never by the
+ * process that holds the admin grant and the host keys. The child still parses
+ * network bytes, and so a flaw in that parsing is the child's: it gets the
+ * socket and what the worker answers it, nothing else. The worker still parses
+ * the requests the child forwards, and checks them again.
  */
 static int preauth(sshconn*c,int64_t deadline,int sock){
 	sshconfig*cfg=c->config;
 	monitor=sock;
-	if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGKILL,0UL,0UL,0UL)<0||getppid()==1||
-		prctl(PR_AUX_SET_EXEC_ROLE,(uintn_t)AUX_ROLE_NONE,0UL,0UL,0UL)<0)return 1;
+	if(ssh_child_setup(c)||prctl(PR_SET_PDEATHSIG,(uintn_t)SIGKILL,0UL,0UL,0UL)<0||getppid()==1)return 1;
 	c->deadline=ssh_now()+(cfg->grace<10?cfg->grace:10)*1000;
 	if(stopping||ssh_identify(c))return 1;
 	c->deadline=deadline;
 	if(ssh_kex(c,NULL)||ssh_auth(c)||stopping||c->queued.len||c->queued_count)return 1;
 	return finish(c,sock)?1:0;
+}
+
+/* The socket is the worker's alone from here: the child and whatever it started in its group go. */
+void ssh_stop_child(pid_t child){
+	kill(-child,SIGKILL);
+	kill(child,SIGKILL);
+	while(waitpid(child,NULL,0)<0&&errno==EINTR);
 }
 
 static int authenticate(sshconn*c,int64_t deadline){
@@ -313,20 +443,22 @@ static int authenticate(sshconn*c,int64_t deadline){
 	if((child=fork())<0){close(pair[0]);close(pair[1]);return -1;}
 	if(!child){
 		close(pair[0]);
+		if(setpgid(0,0)<0)_exit(1);
 		_exit(preauth(c,deadline,pair[1]));
 	}
+	(void)setpgid(child,child);
 	close(pair[1]);
-	r=setsockopt(pair[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0?-1:serve(c,pair[0],deadline+2000);
+	r=setsockopt(pair[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0?-1:ssh_monitor(c,pair[0],deadline+2000);
 	close(pair[0]);
-	kill(child,SIGKILL);
-	while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	ssh_stop_child(child);
 	return r;
 }
 
 static __attribute__((noinline)) int connection(int fd,sshkeys*keys,sshconfig*cfg){
 	sshconn*c=calloc(1,sizeof(*c));
-	if(!c)return 1;
-	c->fd=fd;c->keys=keys;c->config=cfg;
+	sshhost*host=calloc(1,sizeof(*host));
+	if(!c||!host){free(c);free(host);return 1;}
+	c->fd=fd;c->keys=keys;c->config=cfg;c->host=host;
 	int64_t deadline=ssh_now()+cfg->grace*1000;
 	struct timeval timeout={.tv_sec=cfg->grace};
 	worker=fd;
@@ -334,8 +466,10 @@ static __attribute__((noinline)) int connection(int fd,sshkeys*keys,sshconfig*cf
 	if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGTERM,0UL,0UL,0UL)<0||getppid()==1||setsid()<0||
 		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0||
 		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0)goto done;
-	if(stopping||authenticate(c,deadline)||stopping)goto done;
+	if(ssh_host_blobs(keys,host)||stopping||authenticate(c,deadline)||stopping)goto done;
 	c->deadline=0;
+	/* Only a root session can use the admin grant: it is ended here for anyone else, and the service stays. */
+	if(c->user.uid&&aux_drop_admin_grant()<0)goto done;
 	char path[96];
 	snprintf(path,sizeof(path),SSH_BUS"/sessions/%d",getpid());
 	ipcbus_value*name=ipcbus_value_string(c->user.name);
@@ -351,7 +485,32 @@ done:
 	if(bus>=0)ipcbus_destroy(bus);
 	free(c->user.groups);
 	ssh_free(&c->queued);
+	free(host);
 	explicit_bzero(c,sizeof(*c));free(c);return r;
+}
+
+/* The account the child that reads an unauthenticated peer runs as: the sshd entry, and neither root nor -1. */
+int ssh_pre_account(sshconfig*cfg){
+	char line[1024];
+	FILE*f=fopen(ssh_file_passwd,"r");
+	int r=-1;
+	while(f&&fgets(line,sizeof(line),f)){
+		char*at=line,*part[4],*end;
+		unsigned i;
+		for(i=0;i<4;i++){
+			part[i]=at;
+			if(!(end=strchr(at,':')))break;
+			*end=0;at=end+1;
+		}
+		if(i<4||strcmp(part[0],"sshd"))continue;
+		unsigned long uid=strtoul(part[2],&end,10),gid;
+		if(!*part[2]||*end||!uid||uid>=UINT32_MAX)break;
+		gid=strtoul(part[3],&end,10);
+		if(!*part[3]||*end||!gid||gid>=UINT32_MAX)break;
+		cfg->pre_uid=uid;cfg->pre_gid=gid;r=0;break;
+	}
+	if(f)fclose(f);
+	return r;
 }
 
 int sshd_main(int argc,char**argv){
@@ -363,6 +522,8 @@ int sshd_main(int argc,char**argv){
 	/* The test init runs its program with --test. */
 	if(argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")))
 		return ssh_selftest();
+	if(argc==2&&!strcmp(argv[1],"--selftest-child"))
+		return ssh_selftest_child();
 	if(argc==3&&!strcmp(argv[1],"-f"))file=argv[2];
 	else if(argc!=1){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
 	umask(0077);
@@ -379,6 +540,7 @@ int sshd_main(int argc,char**argv){
 		fprintf(stderr,"sshd: invalid configuration: %s\n",file);return 1;
 	}
 	memcpy(cfg.limits,login,sizeof(login));
+	if(ssh_pre_account(&cfg)){fprintf(stderr,"sshd: no unprivileged sshd account for the pre-authentication child\n");return 1;}
 	if(signal(SIGTERM,stop)==SIG_ERR||signal(SIGINT,stop)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR||
 		signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
 	if(!strcmp(cfg.keydir,"/var/lib/sshd")){
