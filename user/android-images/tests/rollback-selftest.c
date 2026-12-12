@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../android-images.h"
 #include "../io.h"
+#include "vbmeta-fixture.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -27,6 +28,9 @@ struct slot_callback_fixture {
 
 struct default_slot_fixture {
 	const char *path;
+	const uint8_t *replacement;
+	size_t replacement_size;
+	int mutation_count;
 };
 
 static int verify_ok(void *context, unsigned int slot)
@@ -96,6 +100,38 @@ static int open_file_context(void *context, unsigned int slot)
 		return -ERANGE;
 	return open(fixture->path, O_RDONLY | O_CLOEXEC);
 }
+
+#ifdef CONFIG_SELFTEST
+static int active_file_slot(void *context, unsigned int *slot)
+{
+	struct rollback_source *source = context;
+
+	if (!source || !source->slot || !source->slot->context)
+		return ERANGE;
+	*slot = 1;
+	return 0;
+}
+
+static void mutate_after_verify(struct rollback_source *source,
+				unsigned int slot)
+{
+	struct default_slot_fixture *fixture;
+	int fd;
+
+	if (!source || !source->slot || slot != 1)
+		return;
+	fixture = source->slot->context;
+	if (!fixture || !fixture->replacement)
+		return;
+	fd = open(fixture->path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	if (!image_io(fd, 0, (void *)fixture->replacement,
+		      fixture->replacement_size, 1))
+		fixture->mutation_count++;
+	close(fd);
+}
+#endif
 
 static int read_callback_context(void *context, unsigned int slot,
 				 uint32_t location, uint64_t *stored)
@@ -327,6 +363,52 @@ static int test_default_reader_verifies_fd(void)
 	return rc == ENOTSUP ? 0 : EIO;
 }
 
+#ifdef CONFIG_SELFTEST
+static int test_default_reader_snapshot(void)
+{
+	uint32_t location = 0;
+	uint64_t image = 2, stored = UINT64_MAX;
+	uint8_t unprotected = 0;
+	enum rollback_location_verdict verdict = ROLLBACK_UNKNOWN;
+	struct default_slot_fixture fixture = {
+		.path = "/tmp/android-images-default-snapshot",
+		.replacement = lower_vbmeta,
+		.replacement_size = lower_vbmeta_len,
+	};
+	struct vbmeta_slot slot = {
+		.open = open_file_context,
+		.trusted_key = original_vbmeta + 576,
+		.trusted_key_size = 520,
+		.context = &fixture,
+	};
+	struct rollback_source source;
+	struct rollback_request request = {
+		.locations = &location,
+		.image_indexes = &image,
+		.unprotected = &unprotected,
+		.count = 1,
+		.stored_indexes = &stored,
+		.verdicts = &verdict,
+	};
+	const char *source_name;
+	int rc;
+
+	rc = write_fixture(fixture.path, original_vbmeta, original_vbmeta_len);
+	if (rc)
+		return rc;
+	rc = android_rollback_source_init(&source, &slot, NULL);
+	if (!rc) {
+		source.active_slot = active_file_slot;
+		android_vbmeta_test_after_verify = mutate_after_verify;
+		rc = android_rollback_read(&source, &request, &source_name);
+		android_vbmeta_test_after_verify = NULL;
+	}
+	unlink(fixture.path);
+	return !rc && stored == 37 && verdict == ROLLBACK_REJECT &&
+		fixture.mutation_count == 1 ? 0 : EIO;
+}
+#endif
+
 static int test_trusted_key_required(void)
 {
 	uint8_t file[256] = {0};
@@ -463,6 +545,10 @@ int main(void)
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
 	failed |= check(!test_default_reader_verifies_fd(),
 			       "default rollback reader verifies its read fd");
+#ifdef CONFIG_SELFTEST
+	failed |= check(!test_default_reader_snapshot(),
+			       "default rollback reader parses its verified snapshot");
+#endif
 	failed |= check(!test_capacity_and_offset(),
 		       "capacity zero and offset reset are guarded");
 	failed |= check(android_rollback_read(&(struct rollback_source){},
@@ -598,6 +684,10 @@ int main(void)
 				verdicts[1] == ROLLBACK_PASS,
 				"active slot vbmeta lower stored index permits both locations");
 	printf("android-images rollback selftest: %d passed, %d failed\n",
-	       23 - failed, failed);
+	       23 - failed
+#ifdef CONFIG_SELFTEST
+	       + 1
+#endif
+	       , failed);
 	return !!failed;
 }

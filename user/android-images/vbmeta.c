@@ -15,6 +15,10 @@
 #define AVB_LIMIT (64 * 1024)
 #define AVB_MAX_ROLLBACK_LOCATION 32U
 
+#ifdef CONFIG_SELFTEST
+android_vbmeta_test_hook_fn android_vbmeta_test_after_verify;
+#endif
+
 static uint32_t be32(const uint8_t *p)
 {
 	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
@@ -460,6 +464,10 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 		return -fd;
 	rc = android_vbmeta(fd, AVB_VERIFY, 0, source->slot->trusted_key,
 			    source->slot->trusted_key_size, NULL);
+#ifdef CONFIG_SELFTEST
+	if (!rc && android_vbmeta_test_after_verify)
+		android_vbmeta_test_after_verify(source, slot);
+#endif
 	if (rc) {
 		close(fd);
 		return rc;
