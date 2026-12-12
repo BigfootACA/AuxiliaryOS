@@ -5998,11 +5998,11 @@ static void ipcbus_loop_object_tests(void){
 		(void)loop_object_detach(other,instance_other);
 	/* The remove/open race is the final lifecycle check in this round. */
 	loop_open_remove_state_test(race_backing);
-	loop_sysfs_remove_race_test(race_backing);
 	loop_control_remove_configure_test(race_backing);
 	check(!loop_object_get(loop_object_root,"Count",&value)&&
 		ipcbus_view_int(value,&count)&&count==count0,
 		"detaching every test loop restores the collection count");
+	loop_sysfs_remove_race_test(race_backing);
 out:
 	if(race_backing)file_unref(race_backing);
 	if(readonly)file_unref(readonly);
