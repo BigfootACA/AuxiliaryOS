@@ -272,6 +272,8 @@ static int fixture_init(bias_fixture*f){
 	if(pins_build(f->tree,"pins-late",20))return EIO;
 	bus=fdt_add_subnode(f->tree,0,"bus");
 	if(bus<0)return EIO;
+	/* An I2C bus: one address cell, no size, as the address-qualified ACPI aliases expect. */
+	if(fdt_setprop_u32(f->tree,bus,"#address-cells",1)||fdt_setprop_u32(f->tree,bus,"#size-cells",0))return EIO;
 	for(unsigned i=0;i<CHIPS;i++){
 		node=fdt_add_subnode(f->tree,bus,chip_names[i]);
 		if(node<0||fdt_setprop_string(f->tree,node,"compatible",chip_compatibles[i]))return EIO;
@@ -412,6 +414,30 @@ static void ktz8866_acpi_cases(bias_fixture*f){
 	(void)acpi_namespace_record(&ctx->namespace,bus,DSDT_SYSTEM_BUS,"I2C0");
 	ctx->services.absent=test_i2c_node_absent;
 	ctx->services.context=&f->tree;
+
+	/*
+	 * The registered drivers include the real AW99706 driver, which matches
+	 * i2c-backlight and has no ACPI ops. Dispatch must still hand each
+	 * generic backlight to the description its fixed address names.
+	 */
+	{
+		int aw=-FDT_ERR_NOTFOUND,ktz=-FDT_ERR_NOTFOUND,length=0;
+		const fdt32_t*reg;
+		if(!acpi_dt_index_build(f->tree)&&!acpi_dt_collect_owners(&ctx->owners,&ctx->owner_count)){
+			aw=acpi_dt_next_matching(ctx,&aw99706_acpi,-1);
+			ktz=acpi_dt_next_matching(ctx,&ktz8866_acpi,-1);
+		}
+		reg=aw>=0?fdt_getprop(f->tree,aw,"reg",&length):NULL;
+		check(reg&&length==(int)sizeof(*reg)&&fdt32_to_cpu(*reg)==0x76,
+			"a probe-only backlight match at 0x76 goes to the AW99706 description");
+		reg=ktz>=0?fdt_getprop(f->tree,ktz,"reg",&length):NULL;
+		check(reg&&length==(int)sizeof(*reg)&&fdt32_to_cpu(*reg)==0x11,
+			"a probe-only backlight match at 0x11 goes to the KTZ8866 description");
+		free(ctx->owners);
+		ctx->owners=NULL;
+		ctx->owner_count=0;
+		acpi_dt_index_release();
+	}
 
 	/* Both generic backlight probes are registered on the empty bus. */
 	{
