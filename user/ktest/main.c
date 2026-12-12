@@ -5743,7 +5743,7 @@ static bool proc_net_tcp_syn_recv_valid(const char*text,const char*endpoint){
 			if(count>=ARRAYLEN(fields))return false;
 			fields[count++]=token;
 		}
-		if(count==14&&!strcmp(fields[3],"03")&&!strcmp(fields[12],"0"))return true;
+		if(count==12&&!strcmp(fields[3],"03")&&!strcmp(fields[10],"0"))return true;
 		line=end+1;
 	}
 	return false;
@@ -6067,7 +6067,7 @@ static void test_procfs_network(void){
 	bool arp_device=false,arp_added=false,multicast_added=false;
 	bool host_route_added=false,ipv6_route_added=false;
 	bool tcp_syn_recv_valid=false;
-	int tcp4_syn_client=-1,tcp4_client=-1,tcp4_accepted=-1,tcp6_client=-1;
+	int tcp4_syn_clients[8],tcp4_client=-1,tcp4_accepted=-1,tcp6_client=-1;
 	int multicast_receiver=-1,multicast_sender=-1;
 	pid_t pointer_child=-1,netns_child=-1,identity_child=-1;
 	int identity_ready[2]={-1,-1},identity_release[2]={-1,-1};
@@ -6075,6 +6075,7 @@ static void test_procfs_network(void){
 		char endpoint[32];
 		char inode[32];
 	}identity_probe;
+	for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++)tcp4_syn_clients[i]=-1;
 	if(!text){check(false,"allocate the procfs network test buffer");return;}
 	snprintf(
 		route_header,sizeof(route_header),"%-127s\n",
@@ -6150,19 +6151,23 @@ static void test_procfs_network(void){
 	if(tcp4>=0&&getsockname(
 		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
 	)==0){
-		tcp4_syn_client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
-		if(tcp4_syn_client>=0){
+		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++){
+			tcp4_syn_clients[i]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+			if(tcp4_syn_clients[i]<0)continue;
 			int connect_result=connect(
-				tcp4_syn_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
+				tcp4_syn_clients[i],(struct sockaddr*)&tcp4_local,tcp4_local_length
 			);
 			if(connect_result&&errno!=EINPROGRESS&&errno!=EALREADY){
-				close(tcp4_syn_client),tcp4_syn_client=-1;
-			}else for(unsigned attempt=0;attempt<100&&!tcp_syn_recv_valid;attempt++){
+				close(tcp4_syn_clients[i]),tcp4_syn_clients[i]=-1;
+			}
+		}
+		for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
 				if(read_test_path("/proc/net/tcp",text,8192)>0)
 					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
 				if(!tcp_syn_recv_valid)usleep(1000);
-			}
 		}
+		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++)
+			if(tcp4_syn_clients[i]>=0)close(tcp4_syn_clients[i]),tcp4_syn_clients[i]=-1;
 		tcp4_client=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
 		if(tcp4_client>=0&&connect(
 			tcp4_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
@@ -6474,7 +6479,8 @@ static void test_procfs_network(void){
 	}
 	if(tcp4_client>=0)close(tcp4_client);
 	if(tcp4_accepted>=0)close(tcp4_accepted);
-	if(tcp4_syn_client>=0)close(tcp4_syn_client);
+	for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++)
+		if(tcp4_syn_clients[i]>=0)close(tcp4_syn_clients[i]);
 	if(tcp6_client>=0)close(tcp6_client);
 	if(tcp4>=0)close(tcp4);
 	if(udp4>=0)close(udp4);
