@@ -754,9 +754,14 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	 */
 	mm_inventory_write_begin();
 	bool normalized=false;
+	bool strict_failure=false;
 	int result=insert_phy_mem_locked(
 		phy_map,&phy_map_count,MEM_MAP_MAX,item,mem_map_initialized,&normalized
 	);
+	if(result){
+		phy_map_error=result;
+		strict_failure=phy_map_strict;
+	}
 	if(!result){
 		phy_map_dirty=!normalized;
 		void(*hook)(void)=__atomic_load_n(&publish_hook,__ATOMIC_ACQUIRE);
@@ -767,6 +772,9 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
+	if(result&&strict_failure)
+		PANIC_IF(true,
+			"PCI DMA not stopped: physical memory map normalization failed (%d)",result);
 	if(result)return phy_mem_capacity_failure(item);
 	if(mem_map_initialized&&update_mmu){
 		memory_map mapped;
@@ -1000,7 +1008,7 @@ static int validate_phy_mem(const memory_map*item,bool initialized,bool*fatal,co
 	else if(!item->name[0])why="missing memory name";
 	else if(item->type<=MEM_UNKNOWN||item->type>=MEM_LAST)why="invalid memory type";
 	else if(WARN_ON(item->base>PHY_ADDR_MAX))why="base exceeds physical address space";
-	else if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))
+	else if(WARN_ON(item->size-1>PHY_ADDR_MAX-item->base))
 		why="range exceeds physical address space";
 	int error=why?EINVAL:0;
 	if(fatal)*fatal=error&&item&&mm_phy_map_boot_failure_fatal(initialized,item);
