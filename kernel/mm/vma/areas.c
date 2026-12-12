@@ -1264,7 +1264,7 @@ int populate_shared_file_page_locked(
 	arch_flush_tlb_after_map(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
-	mm->mapped_pages++;
+	mm_mapped_pages_add(mm,1);
 	/* The PTE now owns the reference acquired for this mapping. */
 	p=NULL;
 	r=0;

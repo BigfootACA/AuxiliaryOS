@@ -1320,6 +1320,7 @@ static void test_time_isolation(void){
 		};
 		struct __user_cap_data_struct caps[2]={{0}};
 		struct __user_cap_data_struct sys_time[2]={{1U<<CAP_SYS_TIME,1U<<CAP_SYS_TIME,0},{0}};
+		if(unshare(CLONE_NEWTIME)!=0)_exit(64);
 		if(capset(&header,sys_time)!=0)_exit(65);
 		int opened=open("/proc/self/timens_offsets",O_WRONLY);
 		if(opened<0||capset(&header,caps)!=0)_exit(66);

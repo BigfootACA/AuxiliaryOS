@@ -629,7 +629,10 @@ int elf_setup_stack_args(
 		r=SETERR(E2BIG);goto done;
 	}
 	r=mm_write_user(mm,at,vec,words*sizeof(*vec));
-	if(r==0)*sp=at;
+	if(r==0){
+		*sp=at;
+		mm->start_stack=at;
+	}
 done:
 	free(vec),free(av),free(ev);
 	if(unlikely(r!=0))RET(r);

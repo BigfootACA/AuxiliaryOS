@@ -240,6 +240,8 @@ void test_file_reclaim(void){
 	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 1,
 	      "reclaim drops a clean private file page");
 	check(mm->mapped_pages == 0, "file reclaim updates resident accounting");
+	check(mm->hiwater_rss >= 1,
+		"file reclaim retains RSS high-water after page retirement");
 	memzero(after, sizeof(after));
 	r = mm_copy_from_user(mm, after, base, sizeof(after));
 	check(r == 0 && !memcmp(before, after, sizeof(before)),

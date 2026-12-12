@@ -96,6 +96,14 @@ extern void mm_user_page_test_set_map_hooks(completion*entered,completion*resume
 extern void mm_nofault_test_set_map_hooks(completion*entered,completion*resume);
 extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
+
+static inline void mm_mapped_pages_add(mm_struct*mm,size_t pages){
+	if(!mm||!pages)return;
+	mm->mapped_pages+=pages;
+	if(mm->mapped_pages>mm->hiwater_rss)
+		mm->hiwater_rss=mm->mapped_pages;
+}
+
 extern bool mm_object_get(mm_struct*mm);
 extern void mm_object_put(mm_struct*mm);
 extern int mm_notifier_register_locked(mm_struct*mm,mm_notifier*subscription);

@@ -145,6 +145,9 @@ int time_namespace_apply(clockid_t clock,timespec*value){
 	if(clock!=CLOCK_MONOTONIC&&clock!=CLOCK_MONOTONIC_COARSE&&
 		clock!=CLOCK_BOOTTIME&&clock!=CLOCK_BOOTTIME_ALARM)return 0;
 	if(!(ns=time_ns_current()))return 0;
+	/* Linux freezes offsets when the namespace is first observed by a
+	 * clock read.  Creation, fork and exec leave timens_offsets writable. */
+	time_ns_freeze(ns);
 	r=time_ns_offset(ns,clock,&offset);
 	ns_put(&ns->ns);
 	if(r)return r;

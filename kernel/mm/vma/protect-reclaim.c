@@ -156,7 +156,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 			page_ref_dec(p);
 			return error;
 		}
-		mm->mapped_pages++;
+		mm_mapped_pages_add(mm,1);
 		arch_flush_tlb_after_map(to+off);
 	}
 	return 0;

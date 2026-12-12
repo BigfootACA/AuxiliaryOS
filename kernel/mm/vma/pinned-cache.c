@@ -56,7 +56,7 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 	area->offset=offset;
 	area->pinned=mm_pinned_ref(region);
 	if(fresh)insert_cache_area_locked(mm,area);
-	mm->mapped_pages++;
+	mm_mapped_pages_add(mm,1);
 	arch_flush_tlb_after_map(address);
 done:
 	mm_notify_end_locked(&range);

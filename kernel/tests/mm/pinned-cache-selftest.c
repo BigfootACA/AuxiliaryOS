@@ -137,6 +137,7 @@ static int pinned_cache_selftest(void){
 	}
 	uint64_t version=0;
 	size_t free_before=mm_page_free_count();
+	size_t rss_high_water=view->hiwater_rss;
 	if(!check(mm_inventory_read_begin(&version),"capture the warmed cache's physical inventory key"))goto done;
 	bool retired=true,reused=true,protected=true,content=true,upper_retired=true,upper_reused=true;
 	for(unsigned cycle=0;cycle<32;cycle++){
@@ -175,6 +176,8 @@ static int pinned_cache_selftest(void){
 		content&=!mm_copy_to_user(view,second,&value,sizeof(value))&&words[writable/sizeof(*words)]==value;
 	}
 	check(retired,"invalidation retires every hardware leaf while retaining reusable table branches");
+	check(view->hiwater_rss>=rss_high_water,
+		"pinned-cache retirement retains RSS high-water accounting");
 	check(reused&&mm_mapped_pages(view)==3,"repeated cache generations reuse both mapped slots and preserve ordinary data");
 	check(upper_retired&&upper_reused,"upper invalidation retires and reuses owned leaves without freeing table backing");
 	check(kernel_entry&&kernel_code->value==kernel_entry,"upper cache invalidation preserves shared kernel instructions");

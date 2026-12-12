@@ -125,9 +125,8 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	mm_struct*mm;
 	size_t done=0;
 	*copied=0;
-	if(!n||!n->task||!task_ptrace_may_access(n->task,
-		TASK_PTRACE_ATTACH_FSCREDS))RET(EACCES);
-	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
+	if(!n)RET(EINVAL);
+	if(!n->mm||!mm_ref(n->mm))return 0;
 	mm=n->mm;
 	/* Copy page by page so a readable prefix is returned before a hole. */
 	while(done<count){
@@ -146,9 +145,8 @@ int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count
 	size_t done=0;
 	if(!copied||(!buffer&&count)||pos<0)RET(EINVAL);
 	*copied=0;
-	if(!n||!n->task||!task_ptrace_may_access(n->task,
-		TASK_PTRACE_ATTACH_FSCREDS))RET(EACCES);
-	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
+	if(!n)RET(EINVAL);
+	if(!n->mm||!mm_ref(n->mm))return 0;
 	mm=n->mm;
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
@@ -237,7 +235,7 @@ static void task_mm_stats_get(task*t,task_mm_stats*out){
 	out->end_code=mm->end_code;
 	out->start_data=mm->start_data;
 	out->end_data=mm->end_data;
-	out->start_stack=mm->stack_top;
+	out->start_stack=mm->start_stack;
 	out->start_brk=mm->brk_start;
 	out->end_brk=mm->brk_end;
 	out->arg_start=mm->arg_start;
@@ -443,6 +441,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t sig_qlimit=info.sigpending_limit;
 			unsigned sig_qsize=0;
 			task_mm_stats mmstats;
+			uint64_t untag_mask=0;
+#if defined(__aarch64__)
+			untag_mask=UINT64_C(0x00ffffffffffffff);
+#endif
 			task_mm_stats_get(t,&mmstats);
 			if(t->signals){
 				signal_handlers*handlers;
@@ -528,7 +530,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)0,
 				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
 			if(!r&&t->mm)r=text_printf(b,
-				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0x0\n");
+				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t%#llx\n",
+				(unsigned long long)untag_mask);
 			if(!r)r=text_printf(b,
 				"Threads:\t%u\nSigQ:\t%u/%llu\n"
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"

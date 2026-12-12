@@ -220,7 +220,7 @@ static bool proc_mem_same_uid(void){
 		long result=read(fd,&byte,1);
 		int error=errno;
 		close(fd);
-		if(!expect_result("inherited proc mem read",result<0?-error:0,-EACCES))
+		if(!expect_result("inherited proc mem read",result<0?-error:0,-EIO))
 			_exit(120);
 		snprintf(path,sizeof(path),"/proc/%d/mem",(int)getppid());
 		fd=open(path,O_RDONLY);
@@ -355,6 +355,9 @@ static bool perf_probe(bool perfmon)
 int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
 	int ready=atoi(ready_arg),stop=atoi(stop_arg);
 	char byte;
+	if(getenv("SECURITY_P0_EXEC")&&
+		!strcmp(getenv("SECURITY_P0_EXEC"),"mem")&&
+		prctl(PR_SET_DUMPABLE,0,0UL,0UL,0UL))return 122;
 	if(write(ready,"x",1)!=1)return 120;
 	return read(stop,&byte,1)==1?0:121;
 }
@@ -362,43 +365,57 @@ int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
 static bool proc_exec_probe(const char*node){
 	int ready[2],stop[2],fd=-1,fresh=-1;
 	char byte,path[64],buffer[256];
+	uintptr_t old_address=0;
+	static const unsigned marker_value=UINT32_C(0x5a17c0de);
 	bool mem_node=!strcmp(node,"mem");
 	bool ok=false;
+	if(mem_node&&!caps_only(0))return false;
 	if(pipe(ready))return false;
 	if(pipe(stop)){close(ready[0]);close(ready[1]);return false;}
 	pid_t child=fork();
 	if(child==0){
 		char ready_arg[16],stop_arg[16];
+		volatile unsigned marker=marker_value;
+		uintptr_t address=(uintptr_t)&marker;
 		close(ready[0]);close(stop[1]);
 		snprintf(ready_arg,sizeof(ready_arg),"%d",ready[1]);
 		snprintf(stop_arg,sizeof(stop_arg),"%d",stop[0]);
 		char*args[]={"/bin/ktest","--security-p0-exec-probe",ready_arg,stop_arg,NULL};
-		char*env[]={"SECURITY_P0_EXEC=new",NULL};
-		if(write(ready[1],"x",1)!=1||read(stop[0],&byte,1)!=1)_exit(120);
+		char*env[]={mem_node?"SECURITY_P0_EXEC=mem":"SECURITY_P0_EXEC=other",NULL};
+		if(write(ready[1],&address,sizeof(address))!=(ssize_t)sizeof(address)||
+			read(stop[0],&byte,1)!=1)_exit(120);
 		execve(args[0],args,env);
 		_exit(121);
 	}
 	close(ready[1]);close(stop[0]);
 	if(child<0){close(ready[0]);close(stop[1]);return false;}
-	if(read(ready[0],&byte,1)!=1)goto done;
+	if(read(ready[0],&old_address,sizeof(old_address))!=(ssize_t)sizeof(old_address))goto done;
 	snprintf(path,sizeof(path),"/proc/%d/%s",(int)child,node);
 	fd=open(path,O_RDONLY);
 	if(fd<0)goto done;
-	ssize_t initial=read(fd,buffer,sizeof(buffer));
-	int initial_error=errno;
-	if((initial<0&&!mem_node)||lseek(fd,0,SEEK_SET)<0)goto done;
-	if(write(stop[1],"x",1)!=1||read(ready[0],&byte,1)!=1)goto done;
-	ssize_t result=read(fd,buffer,sizeof(buffer));
-	int error=errno;
-	int expected=mem_node&&initial<0?-initial_error:0;
-	if(!expect_result("proc descriptor after exec",result<0?-error:0,expected))goto done;
-	fresh=open(path,O_RDONLY);
-	if(fresh<0)goto done;
-	result=read(fresh,buffer,sizeof(buffer));
-	error=errno;
 	if(mem_node){
-		if(!expect_result("fresh proc descriptor",result<0?-error:0,expected))goto done;
-	}else if(result<=0)goto done;
+		unsigned value=0;
+		if(lseek(fd,(off_t)old_address,SEEK_SET)<0||
+			read(fd,&value,sizeof(value))!=(ssize_t)sizeof(value)||
+			value!=marker_value)goto done;
+	}else{
+		if(read(fd,buffer,sizeof(buffer))<=0||lseek(fd,0,SEEK_SET)<0)goto done;
+	}
+	if(write(stop[1],"x",1)!=1||read(ready[0],&byte,1)!=1)goto done;
+	if(mem_node){
+		unsigned value=0;
+		ssize_t result;
+		if(lseek(fd,(off_t)old_address,SEEK_SET)<0)goto done;
+		result=read(fd,&value,sizeof(value));
+		if(result!=(ssize_t)sizeof(value)||value!=marker_value)goto done;
+		fresh=open(path,O_RDONLY);
+		if(!expect_result("fresh proc descriptor",fresh<0?-errno:0,-EACCES))goto done;
+	}else{
+		ssize_t result=read(fd,buffer,sizeof(buffer));
+		if(result<=0)goto done;
+		fresh=open(path,O_RDONLY);
+		if(fresh<0||read(fresh,buffer,sizeof(buffer))<=0)goto done;
+	}
 	ok=true;
 done:
 	if(fd>=0)close(fd);

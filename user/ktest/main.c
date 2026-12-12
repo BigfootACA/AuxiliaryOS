@@ -6873,12 +6873,18 @@ static void test_procfs(void){
 	char*text=malloc(KTEST_PROCFS_TEXT_SIZE);
 	char target[64],path[64],pid_line[64],tiny,*switches;
 	long long stat_fields[53]={0};
+	const char*untag_line;
 	char*stat_end,*stat_cursor,*stat_after;
 	unsigned stat_count=0;
 	bool stat_valid=false;
 	ssize_t n;
 	pid_t pid=getpid();
 	int fd;
+#if defined(__aarch64__)
+	untag_line="untag_mask:\t0xffffffffffffff\n";
+	#else
+	untag_line="untag_mask:\t0x0\n";
+	#endif
 	if(!text){check(false,"allocate the procfs test buffer");return;}
 	check(
 		statfs("/proc",&st)==0&&st.f_type==0x9fa0&&
@@ -6933,7 +6939,8 @@ static void test_procfs(void){
 		strstr(text,"Cpus_allowed:\t")&&
 		strstr(text,"VmPeak:\t")&&!strstr(text,"VmPeak:\t0 kB")&&
 		strstr(text,"VmPeak:\t ")&&
-		strstr(text,"untag_mask:\t0x0\n")&&
+		strstr(text,untag_line)&&
+		!strstr(text,"HugetlbPages:")&&
 		strstr(text,"RssAnon:\t")&&strstr(text,"VmData:\t")&&
 		strstr(text,"voluntary_ctxt_switches:\t")&&
 		strstr(text,"\nNStgid:")&&strstr(text,"\nNSpid:")&&
@@ -7085,7 +7092,12 @@ static void test_procfs(void){
 			stat_fields[20]>0&&stat_fields[39]>=0&&
 			stat_fields[18]==20&&stat_fields[22]>=0&&stat_fields[23]>0&&
 			stat_fields[24]>=0&&stat_fields[26]>0&&
-			stat_fields[27]>stat_fields[26]&&stat_fields[28]>0&&
+			stat_fields[27]>stat_fields[26]&&
+#if __SIZEOF_POINTER__ == 8
+			stat_fields[28]>0&&stat_fields[28]<UINT64_C(0x0000800000000000)&&
+#else
+			stat_fields[28]>0&&
+#endif
 			stat_fields[45]>0&&stat_fields[46]>=stat_fields[45]&&
 			stat_fields[47]>0&&stat_fields[48]>0&&stat_fields[49]>stat_fields[48]&&
 			stat_fields[50]>0&&stat_fields[51]>stat_fields[50];

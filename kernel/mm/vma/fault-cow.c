@@ -256,7 +256,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 			mm->root,va,mm_pinned_phys_at(a->pinned,a->offset+va-a->start),
 			PAGE_SIZE,prot_to_type(a->prot),prot_to_flags(a->prot)
 		);
-		if(!r)mm->mapped_pages++;
+		if(!r)mm_mapped_pages_add(mm,1);
 		return r;
 	}
 	swapped=mm_swap_contains(mm,va);
@@ -323,7 +323,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	    has_bit(a->prot, VM_WRITE))
 		p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	if(read&&read->prepared)read->page=NULL;
-	mm->mapped_pages++;
+	mm_mapped_pages_add(mm,1);
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
 		mm->swapped_pages--;
 	return 0;
@@ -444,7 +444,7 @@ static int finish_filemap_fault_locked(
 		prot_to_type(a->prot),shared?prot_to_flags(a->prot):prot_to_ro_flags(a->prot));
 	if(r){folio_put(f);return r;}
 	arch_flush_tlb_after_map(va);
-	mm->mapped_pages++;
+	mm_mapped_pages_add(mm,1);
 	if(!shared){
 		a->flags|=VM_COW;
 		if(write)r=break_cow_locked(mm,a,va);
@@ -1442,7 +1442,7 @@ static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 		RET(r);
 	}
 	page_owner_set(p,NULL,0);
-	dst->mapped_pages++;
+	mm_mapped_pages_add(dst,1);
 	return 0;
 }
 
@@ -1494,6 +1494,7 @@ mm_struct*mm_clone(mm_struct*src){
 	dst->env_start=src->env_start;
 	dst->env_end=src->env_end;
 	dst->stack_top=src->stack_top;
+	dst->start_stack=src->start_stack;
 	dst->hiwater_vm=src->hiwater_vm;
 	dst->hiwater_rss=src->hiwater_rss;
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
@@ -1608,7 +1609,7 @@ mm_struct*mm_clone(mm_struct*src){
 					break;
 				}
 				page_owner_set(p,NULL,0);
-				dst->mapped_pages++;
+				mm_mapped_pages_add(dst,1);
 			}
 			va+=PAGE_SIZE;
 		}

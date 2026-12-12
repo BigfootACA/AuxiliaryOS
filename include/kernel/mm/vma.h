@@ -194,6 +194,8 @@ struct mm_struct{
 	uintn_t env_end;
 	// where the initial stack was placed
 	uintn_t stack_top;
+	// initial user stack pointer recorded after argv/envp setup
+	uintn_t start_stack;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
 	/* High-water values are retained in pages for Linux task_mem(). */
