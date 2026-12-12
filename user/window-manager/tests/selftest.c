@@ -220,6 +220,8 @@ static int wait_operation(wm_state*state){
 
 static void test_output_event_waits(void){
 	static wm_state state={.bus=-1};
+	check(WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED!=WINDOW_EVENT_COMMIT_DONE,
+		"input capability notices use a distinct window event type");
 	wait_calls=0;
 	wait_busy_count=1;
 	wait_event_count=1;
