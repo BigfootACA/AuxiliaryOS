@@ -59,6 +59,9 @@ extern int devfs_readlink(const char*name,char*target,size_t size,size_t*used);
 extern int devfs_bind(file*fo);
 extern int devtmpfs_init(void);
 extern int memdev_init(void);
+#ifdef CONFIG_MM_SELFTEST
+extern const file_operations*memdev_test_ops(void);
+#endif
 #endif
 
 #endif

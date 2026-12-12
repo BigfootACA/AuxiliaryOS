@@ -22,6 +22,7 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/task/context.h>
@@ -157,6 +158,7 @@ static int mem_access(
 	memory_map item;
 	size_t chunk,total=0;
 	uintn_t phys,virt;
+	int err=EFAULT;
 	off_t off=file_io_offset(fo,pos);
 	if(unlikely(!fo||!buff||!done||off<0))RET(EINVAL);
 	*done=0;
@@ -166,6 +168,11 @@ static int mem_access(
 		if(unlikely(write&&!item.flags.bits.writable))break;
 		if(unlikely(!write&&!item.flags.bits.readable))break;
 		chunk=MIN(len-total,(size_t)(item.base+item.size-phys));
+		/* a page the old system keeps has no linear alias to touch */
+		if(unlikely(mm_range_marked(phys,chunk))){
+			err=EACCES;
+			break;
+		}
 		if(unlikely(chunk==0||(virt=mm_phys_to_virt(phys))==0))break;
 		if(write)memcpy((void*)virt,(const char*)buff+total,chunk);
 		else memcpy((char*)buff+total,(const void*)virt,chunk);
@@ -173,7 +180,7 @@ static int mem_access(
 	}
 	file_io_advance(fo,pos,total);
 	*done=total;
-	return total||len==0?0:EFAULT;
+	return total||len==0?0:err;
 }
 
 static int mem_read(file*fo,void*buff,size_t len,size_t*reads,off_t*pos){
@@ -221,6 +228,12 @@ static const file_operations mem_ops={
 	.positional_io=true,
 	.get_size=mem_get_size,
 };
+
+#ifdef CONFIG_MM_SELFTEST
+const file_operations*memdev_test_ops(void){
+	return &mem_ops;
+}
+#endif
 
 int memdev_init(void){
 	int r;

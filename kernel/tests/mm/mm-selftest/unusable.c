@@ -5,6 +5,7 @@
 #include<kernel/mm/unusable.h>
 #include<kernel/core/driver.h>
 #include<kernel/mm/fault.h>
+#include<kernel/fs/devtmpfs.h>
 
 static void put_be32(uint8_t*p,uint32_t v){
 	p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v;
@@ -273,6 +274,34 @@ static bool unusable_marked(uintn_t pfn){
 	return mm_unmarked_next(&at,at+PAGE_SIZE)==0;
 }
 
+/* /dev/mem on a marked page: refused, not a fault on its missing linear alias. */
+static void unusable_devmem(void){
+	memory_map item;
+	uintn_t phys=0;
+	for(size_t i=0;!phys&&mm_get_phy_map_item(&item,MEM_HEAP,i);i++)
+		for(uintn_t pfn=item.base>>PAGE_SIZE_BITS;pfn<(item.base+item.size)>>PAGE_SIZE_BITS;pfn++)
+			if(mm_page_unusable(pfn)){phys=pfn<<PAGE_SIZE_BITS;break;}
+	const file_operations*ops=memdev_test_ops();
+	if(!phys||!ops||!ops->read||!ops->write){
+		check(false,"handover: /dev/mem and a marked page of a bank to try it on");
+		return;
+	}
+	file*fo=zalloc(sizeof(*fo));
+	uint8_t byte=0;
+	size_t done=1;
+	off_t pos=(off_t)phys;
+	if(!fo){
+		check(false,"handover: allocate the /dev/mem file fixture");
+		return;
+	}
+	int rr=ops->read(fo,&byte,1,&done,&pos);
+	check(rr==EACCES&&!done&&pos==(off_t)phys,"handover: /dev/mem read of a marked page is refused");
+	done=1;
+	int wr=ops->write(fo,&byte,1,&done,&pos);
+	check(wr==EACCES&&!done&&pos==(off_t)phys,"handover: /dev/mem write of a marked page is refused");
+	free(fo);
+}
+
 static void unusable_honoured(void){
 	memory_map item;
 	size_t marked=0,mapped=0,managed=0,other=0;
@@ -319,6 +348,7 @@ static void unusable_honoured(void){
 			"handover: a late map update keeps the unmarked neighbours in the identity root");
 #endif
 	}
+	unusable_devmem();
 	unusable_device_window();
 	unusable_mmio_holes();
 	check(marked>0,"handover: the bitmap marks pages in the RAM banks");
