@@ -245,6 +245,10 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 override fun log(line: String, error: Boolean) = _state.update { st ->
                     st.boot?.let { b -> st.copy(boot = b.copy(logs = b.logs + line)) } ?: st
                 }
+
+                override suspend fun beforeJump() {
+                    saveLog()
+                }
             }
             try {
                 runner.run(plan, listener) { !cancelled }

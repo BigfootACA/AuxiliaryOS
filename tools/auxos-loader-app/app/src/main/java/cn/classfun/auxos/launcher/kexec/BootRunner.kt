@@ -7,6 +7,7 @@ import cn.classfun.auxos.launcher.root.ILoader
 import cn.classfun.auxos.launcher.root.ILogSink
 import cn.classfun.auxos.launcher.root.Root
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -19,8 +20,7 @@ import java.io.File
  *  2 load the images  ->  3 make the tree  ->  4 arm  ->  5 jump
  *
  * Steps 2 to 4 are one akl_load() call; its log moves the step on. The tree
- * is always the running kernel's. Once armed (4) there is no cancelling: only
- * the jump is left.
+ * is always the running kernel's. Any way out but the jump disarms.
  */
 class BootRunner(private val context: Context) {
     companion object {
@@ -62,6 +62,8 @@ class BootRunner(private val context: Context) {
     interface Listener {
         fun step(step: Int)
         fun log(line: String, error: Boolean)
+        /** last thing before the jump, which reboots: keep the log now */
+        suspend fun beforeJump()
     }
 
     class Failed(message: String) : Exception(message)
@@ -83,16 +85,20 @@ class BootRunner(private val context: Context) {
         currentCoroutineContext().ensureActive()
 
         val (loader, conn) = Root.bindLoader(context)
-        try {
-            val sink = object : ILogSink.Stub() {
-                override fun line(level: Int, msg: String) {
-                    listener.log(msg, level == NativeLoader.ERROR)
-                    when {
-                        msg.startsWith("bootargs") -> listener.step(STEP_TREE)
-                        msg.startsWith("Image     [") -> listener.step(STEP_ARM)
-                    }
+        val sink = object : ILogSink.Stub() {
+            override fun line(level: Int, msg: String) {
+                listener.log(msg, level == NativeLoader.ERROR)
+                when {
+                    msg.startsWith("bootargs") -> listener.step(STEP_TREE)
+                    msg.startsWith("Image     [") -> listener.step(STEP_ARM)
                 }
             }
+        }
+        var jumped = false
+        try {
+            // a plan left armed by an earlier run would refuse this one (EBUSY)
+            if (Root.sh("[ -d $MODULE_DIR ]").ok)
+                withContext(Dispatchers.IO) { loader.disarm(sink) }
 
             listener.step(STEP_MODULE)
             loadModule(loader, sink, module, plan.keepDisplay, listener)
@@ -113,26 +119,29 @@ class BootRunner(private val context: Context) {
             }
             if (r != NativeLoader.OK) throw Failed("载入失败（$r）")
             listener.step(STEP_ARM)
-            if (!canJump()) {
-                // cancelled while the call ran: drop what the module holds
-                withContext(Dispatchers.IO) { loader.disarm(sink) }
-                currentCoroutineContext().ensureActive()
-                throw Failed("已取消")
+            if (!canJump()) throw Failed("已取消")
+
+            listener.step(STEP_JUMP)
+            // full-memory mode hands AuxOS the 2 MiB blocks Android owns at the
+            // jump: write back, drop the page cache and compact first
+            if (plan.fullMem) {
+                Root.sh("sync", "echo 3 > /proc/sys/vm/drop_caches", "echo 1 > /proc/sys/vm/compact_memory")
+                listener.log("vm: synced, caches dropped, memory compacted", false)
             }
+            listener.log("reboot: framework reboot, $TRIGGER", false)
+            listener.beforeJump()
+            val jump = Root.sh(JUMP)
+            if (!jump.ok) throw Failed("跳转失败：${jump.err.joinToString(" ")}")
+            jumped = true
         } finally {
+            // failed, cancelled or refused: never leave a plan armed behind
+            if (!jumped) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { loader.disarm(sink) }
+                }
+            }
             Root.unbind(conn)
         }
-
-        listener.step(STEP_JUMP)
-        // full-memory mode hands AuxOS the 2 MiB blocks Android owns at the
-        // jump: write back, drop the page cache and compact first
-        if (plan.fullMem) {
-            Root.sh("sync", "echo 3 > /proc/sys/vm/drop_caches", "echo 1 > /proc/sys/vm/compact_memory")
-            listener.log("vm: synced, caches dropped, memory compacted", false)
-        }
-        listener.log("reboot: framework reboot, $TRIGGER", false)
-        val jump = Root.sh(JUMP)
-        if (!jump.ok) throw Failed("跳转失败：${jump.err.joinToString(" ")}")
     }
 
     /**
