@@ -6506,6 +6506,7 @@ static void test_procfs_network(void){
 	if(tcp4_client>=0&&tcp4_accepted>=0&&tcp4_timewait_endpoint[0]){
 		bool transient=false;
 		close(tcp4_client),tcp4_client=-1;
+		usleep(10000);
 		close(tcp4_accepted),tcp4_accepted=-1;
 		for(unsigned attempt=0;attempt<5000&&!transient;attempt++){
 			if(read_test_path("/proc/net/tcp",text,8192)>0)
