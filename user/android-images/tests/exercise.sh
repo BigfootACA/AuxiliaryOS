@@ -17,7 +17,7 @@ if "$tool" super "$sup" _b add persist install_b; then exit 1; fi
 cmp "$sup" "$super_before" || exit 1
 rm "$super_before" || exit 1
 fixture_script=$(dirname "$sup")/malformed-super.sh
-sh "$fixture_script" "$sup" "$tool" || exit 1
+sh "$fixture_script" "$sup" "$tool" "$6" || exit 1
 "$tool" super "$sup" _b resize root_b 524288 || exit 1
 "$tool" super "$sup" _b resize-group install_b 1048576 || exit 1
 "$tool" super "$sup" _b add scratch_b install_b || exit 1
