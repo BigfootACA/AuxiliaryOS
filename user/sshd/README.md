@@ -62,11 +62,21 @@ no_new_privs, and becomes the `sshd` account of `/etc/passwd` (an id of its own,
 neither root nor -1) with no supplementary group. The host keys are wiped from
 its memory: the worker holds them, signs the exchange hash when the child asks,
 and answers the child's questions whether an account's key is authorized or its
-password right, because the child cannot read either. A signed hash and a
-question are limited in number and in size.
+password right, because the child cannot read either. The child does not hand
+the worker a hash to sign: it tells what the exchange was made of (the client's
+version, both key exchange messages, the two public values and the shared secret)
+and the worker makes the hash itself, with the server version and the host key
+blob it holds. So the child cannot have a hash of its choosing signed, and a
+recorded login that a peer signed for another server's session, whose host key
+was another, is no session of this worker. The worker signs twice per connection
+at the most: the key exchange that comes first, whose hash is the session id the
+account's proof must be signed for, and one more for a client that asks for the
+key exchange again before it proves its account, which is no session id; a third
+is refused. A signature and a question are
+limited in number and in size.
 
 The worker checks the request that succeeded again with the account's own
-credentials, and only for the session id that is the first hash it signed for
+credentials, and only for the session id that is the hash it made and signed for
 that connection and a login that was not confirmed before. The ciphers the child
 hands over must be the two it named when it had the hash signed. Once the login
 is confirmed the socket is the worker's alone: the child's whole process group is
@@ -79,9 +89,10 @@ unprivileged user with no key; a flaw there gets that user, the socket to the
 worker and the answers the worker gives, not the grant. The worker still parses
 what the child forwards, in the requests it checks again, and its answers are
 only as good as that parsing. A child that is taken over can have the worker
-sign chosen 32-byte values with the host keys, which makes the session id the
-worker records the weak point: the proof of a login is the client's own
-signature over it, checked by the worker against the account's keys. A process
+sign the hash of an exchange it made up, with the shared secret and the peer's
+values of its choosing: that is a server's signature over a session of that
+child's own making, and the proof of a login is the client's own signature over
+the worker's hash, checked by the worker against the account's keys. A process
 that the child starts and moves out of its process group is not reached by the
 group kill; it holds no more than the child did.
 

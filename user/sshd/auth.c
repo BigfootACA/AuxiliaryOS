@@ -197,8 +197,10 @@ static int request(sshconn*c,const sshbuf*b,sshbuf packet,sshbuf*reply,sshbuf*si
 }
 
 /*
- * The monitor checks again the request the child says succeeded, so the child
- * can only name an account whose credentials it really holds.
+ * The monitor checks again the request the child says succeeded: the account
+ * must really hold the credentials, and the signature must be over the session
+ * id of this connection, which the monitor made itself with its own host key,
+ * so a request that was signed for another server's session proves nothing here.
  */
 int ssh_auth_confirm(sshconn*c,const void*data,size_t size){
 	sshbuf b=ssh_view(data,size),packet=b,reply={0},signed_data={0};

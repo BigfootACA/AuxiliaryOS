@@ -82,6 +82,22 @@ typedef struct sshuser{
 /* What the child that reads the peer may ask of the worker, each as the byte that opens the message. */
 enum{MONITOR_CONFIRM=1,MONITOR_DONE,MONITOR_SIGN,MONITOR_KEY,MONITOR_PASSWORD};
 
+/* The most the child may put in one message to the worker: a request to confirm, and what a key exchange was made of. */
+#define SSH_MONITOR_REQUEST 16384U
+#define SSH_MONITOR_KEXINIT 8192U
+#define SSH_MONITOR_CLIENT 255U
+#define SSH_MONITOR_SECRET 37U
+
+/*
+ * What the exchange hash is made of besides the host key and the server's
+ * version, which the process that signs has of its own: the child that read the
+ * peer tells the worker the rest, and the worker makes the hash it signs.
+ */
+typedef struct sshexchange{
+	sshbuf client,remote,local,secret;
+	uint8_t peer[32],server[32];
+}sshexchange;
+
 /* What the worker takes over from the child that read the login off the wire, besides the account. */
 typedef struct sshstate{
 	sshcipher in,out;
@@ -143,7 +159,9 @@ extern int ssh_keys(sshkeys*k,const char*dir);
 extern void ssh_keys_free(sshkeys*k);
 extern int ssh_host_blobs(const sshkeys*k,sshhost*h);
 extern int ssh_keys_sign(sshkeys*k,const char*algorithm,const uint8_t*hash,sshbuf*out);
-extern int ssh_sign(sshconn*c,const char*algorithm,const uint8_t*hash,unsigned in_kind,unsigned out_kind,sshbuf*out);
+extern int ssh_exchange_hash(const sshexchange*x,const uint8_t*host,size_t host_size,uint8_t*hash);
+extern int ssh_sign(sshconn*c,const char*algorithm,const sshexchange*x,const uint8_t*hash,unsigned in_kind,unsigned out_kind,
+	sshbuf*out);
 extern void ssh_mpint(sshbuf*b,const mbedtls_mpi*n);
 extern int ssh_getmpi(sshbuf*b,mbedtls_mpi*n);
 extern int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const void*data,size_t size);

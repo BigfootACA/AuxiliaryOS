@@ -157,9 +157,41 @@ static int count_reserve(uid_t user){
 	(void)user;reserved++;return 0;
 }
 
-static void send_sign(int fd,unsigned alg,unsigned in_kind,unsigned out_kind,const uint8_t hash[32]){
+/* The host key blob the worker shows, and that of another server whose session a peer once signed for. */
+static const char own_host[]="ssh-host-blob-of-this-worker";
+static const char other_host[]="ssh-host-blob-of-another-server";
+
+/* What a key exchange was made of, as the child that read it would tell the worker. */
+typedef struct sample{
+	uint8_t remote[40],local[40],secret[37];
+	sshexchange x;
+}sample;
+
+static void make_sample(sample*s,uint8_t fill){
+	memset(s->remote,fill,sizeof(s->remote));memset(s->local,fill+1,sizeof(s->local));
+	ssh_store32(s->secret,33);memset(s->secret+4,fill+2,33);s->secret[4]&=127;
+	s->x=(sshexchange){.client=ssh_view("SSH-2.0-sample",14),.remote=ssh_view(s->remote,sizeof(s->remote)),
+		.local=ssh_view(s->local,sizeof(s->local)),.secret=ssh_view(s->secret,sizeof(s->secret))};
+	memset(s->x.peer,fill+3,sizeof(s->x.peer));memset(s->x.server,fill+4,sizeof(s->x.server));
+}
+
+/* The hash of the sample's exchange as a server that showed that host key would make it. */
+static void sample_hash(const sample*s,const char*host,uint8_t hash[32]){
+	if(ssh_exchange_hash(&s->x,(const uint8_t*)host,strlen(host),hash))memset(hash,0,32);
+}
+
+static void send_blob(int fd,const void*data,size_t size){
+	uint32_t length=(uint32_t)size;
+	(void)!ssh_io(fd,&length,sizeof(length),true);(void)!ssh_io(fd,(void*)data,size,true);
+}
+
+static void send_sign(int fd,unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
 	uint8_t head[4]={MONITOR_SIGN,(uint8_t)alg,(uint8_t)in_kind,(uint8_t)out_kind};
-	(void)!ssh_io(fd,head,sizeof(head),true);(void)!ssh_io(fd,(void*)hash,32,true);
+	(void)!ssh_io(fd,head,sizeof(head),true);
+	send_blob(fd,x->client.d,x->client.len);send_blob(fd,x->remote.d,x->remote.len);
+	send_blob(fd,x->local.d,x->local.len);
+	(void)!ssh_io(fd,(void*)x->peer,sizeof(x->peer),true);(void)!ssh_io(fd,(void*)x->server,sizeof(x->server),true);
+	send_blob(fd,x->secret.d,x->secret.len);
 }
 
 static void send_confirm(int fd,const uint8_t session[32],const sshbuf*r){
@@ -180,13 +212,14 @@ static void send_done(int fd,uint8_t in_kind,uint8_t out_kind,bool established){
 typedef struct step{
 	enum{SIGN,CONFIRM,DONE}kind;
 	unsigned alg,in_kind,out_kind;
+	const sshexchange*exchange;
 	const uint8_t*hash;
 	const sshbuf*request;
 	bool established;
 }step;
 
-static step sign_step(unsigned alg,unsigned in_kind,unsigned out_kind,const uint8_t*hash){
-	return (step){.kind=SIGN,.alg=alg,.in_kind=in_kind,.out_kind=out_kind,.hash=hash};
+static step sign_step(unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
+	return (step){.kind=SIGN,.alg=alg,.in_kind=in_kind,.out_kind=out_kind,.exchange=x};
 }
 
 static step confirm_step(const uint8_t*session,const sshbuf*r){
@@ -204,7 +237,7 @@ static int session(sshconn*c,const step*steps,size_t count){
 	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -2;
 	for(size_t i=0;i<count;i++){
 		const step*s=&steps[i];
-		if(s->kind==SIGN)send_sign(fds[1],s->alg,s->in_kind,s->out_kind,s->hash);
+		if(s->kind==SIGN)send_sign(fds[1],s->alg,s->in_kind,s->out_kind,s->exchange);
 		else if(s->kind==CONFIRM)send_confirm(fds[1],s->hash,s->request);
 		else send_done(fds[1],(uint8_t)s->in_kind,(uint8_t)s->out_kind,s->established);
 	}
@@ -216,37 +249,66 @@ static int session(sshconn*c,const step*steps,size_t count){
 }
 
 /* A bad request to sign, ahead of a login that would be taken: refused when the worker ends at the bad one. */
-static bool sign_refused(sshconn*c,step bad,const uint8_t*hash,const sshbuf*good){
-	step steps[4]={bad,sign_step(0,1,2,hash),confirm_step(hash,good),done_step(1,2,true)};
+static bool sign_refused(sshconn*c,step bad,const sshexchange*x,const uint8_t*hash,const sshbuf*good){
+	step steps[4]={bad,sign_step(0,1,2,x),confirm_step(hash,good),done_step(1,2,true)};
 	bool refused=session(c,steps,4)!=0&&!c->authenticated;
 	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
 	return refused;
 }
 
-/* What the worker takes from the child: the session id it signed itself, a cipher the child named, one login. */
+/* The refusals of a signature asked for with what a key exchange cannot have been made of. */
+static void sign_fields(sshconn*c,const sample*s,const uint8_t*hash,const sshbuf*good){
+	static uint8_t big[SSH_MONITOR_KEXINIT+1],secret[SSH_MONITOR_SECRET+1];
+	sshexchange x=s->x;
+	memset(big,0x55,sizeof(big));
+	x.client=ssh_view(big,SSH_MONITOR_CLIENT+1);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a client version longer than any is refused");
+	x=s->x;x.client=ssh_view("SSH-1.99-old",12);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a client version that is not SSH-2.0 is refused");
+	x=s->x;x.remote=ssh_view(big,SSH_MONITOR_KEXINIT+1);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a key exchange of the peer above the limit is refused");
+	x=s->x;x.local=ssh_view(big,SSH_MONITOR_KEXINIT+1);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a key exchange of the server above the limit is refused");
+	memcpy(secret,s->secret,sizeof(s->secret));
+	x=s->x;x.secret=ssh_view(secret,sizeof(secret));
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret longer than a shared secret is refused");
+	x=s->x;x.secret=ssh_view(s->secret,sizeof(s->secret)-1);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret whose length is not its own is refused");
+	x=s->x;x.secret=ssh_view(s->secret,3);
+	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret too short to say its length is refused");
+}
+
+/* What the worker takes from the child: the session id it made itself, a cipher the child named, one login. */
 static void monitor_rules(void){
 	pair a;
 	sshkeys hk={0};
-	uint8_t seed[32],hash[32],wrong[32];
+	static sshhost shown;
+	static sample again;
+	sample mine;
+	uint8_t seed[32],hash[32],rehash[32],wrong[32],recorded[32];
 	sshconfig cfg={.password=true,.root=1};
 	sshconn*c=calloc(1,sizeof(*c));
-	sshbuf good={0},for_wrong={0};
-	step steps[4];
+	sshbuf good={0},for_wrong={0},replay={0},control={0},for_again={0};
+	step steps[5];
 	make_pair(&a,1);
 	memset(seed,3,sizeof(seed));mbedtls_rsa_init(&hk.rsa);
 	crypto_ed25519_key_pair(hk.ed,hk.pub,seed);
-	memset(hash,0x42,sizeof(hash));memset(wrong,0x24,sizeof(wrong));
+	make_sample(&mine,0x30);make_sample(&again,0x50);
+	memcpy(shown.blob[0],own_host,sizeof(own_host)-1);shown.length[0]=sizeof(own_host)-1;
+	sample_hash(&mine,own_host,hash);sample_hash(&mine,other_host,recorded);sample_hash(&again,own_host,rehash);
+	memset(wrong,0x24,sizeof(wrong));
 	if(!c){check(false,"a connection to monitor");return;}
-	c->config=&cfg;c->keys=&hk;
+	c->config=&cfg;c->keys=&hk;c->host=&shown;
 	ssh_reserve_hook=count_reserve;
 	request(&good,"tester","publickey",1,&a,hash);
 	request(&for_wrong,"tester","publickey",1,&a,wrong);
+	request(&for_again,"tester","publickey",1,&a,rehash);
 
-	steps[0]=sign_step(0,1,2,hash);
+	steps[0]=sign_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(hash,&good);
 	steps[2]=done_step(1,2,true);
 	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->in.kind==1&&c->out.kind==2,
-		"a signed hash, its confirmed login and the ciphers named for it are taken");
+		"a signed exchange, its confirmed login and the ciphers named for it are taken");
 	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));
 	c->authenticated=false;
 
@@ -255,18 +317,20 @@ static void monitor_rules(void){
 		"a second confirm is refused, and takes no second slot");
 	steps[1]=confirm_step(wrong,&for_wrong);
 	check(session(c,steps,2)!=0&&reserved==0&&!c->authenticated,
-		"a session id other than the first hash that was signed is refused");
+		"a session id other than the hash the worker made is refused");
 	steps[1]=confirm_step(wrong,&good);
 	steps[2]=done_step(1,2,true);
 	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
-		"a confirm that names another session id than the first hash signed is refused, though its request is good");
+		"a confirm that names another session id than the hash made is refused, though its request is good");
 	steps[0]=confirm_step(hash,&good);
 	check(session(c,steps,1)!=0&&reserved==0,"a confirm before any hash was signed is refused");
-	check(sign_refused(c,sign_step(0,0,2,hash),hash,&good),"a signature asked for with the cipher kind 0 is refused");
-	check(sign_refused(c,sign_step(0,1,3,hash),hash,&good),"a signature asked for with an unknown cipher kind is refused");
-	check(sign_refused(c,sign_step(3,1,2,hash),hash,&good),"a signature asked for with an unknown host key algorithm is refused");
+	check(sign_refused(c,sign_step(0,0,2,&mine.x),&mine.x,hash,&good),"a signature asked for with the cipher kind 0 is refused");
+	check(sign_refused(c,sign_step(0,1,3,&mine.x),&mine.x,hash,&good),"a signature asked for with an unknown cipher kind is refused");
+	check(sign_refused(c,sign_step(3,1,2,&mine.x),&mine.x,hash,&good),
+		"a signature asked for with an unknown host key algorithm is refused");
+	sign_fields(c,&mine,hash,&good);
 
-	steps[0]=sign_step(0,1,2,hash);
+	steps[0]=sign_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(hash,&good);
 	steps[2]=done_step(2,2,true);
 	check(session(c,steps,3)!=0&&!c->authenticated,"a state with a cipher other than the one named is refused");
@@ -277,21 +341,48 @@ static void monitor_rules(void){
 	steps[1]=done_step(1,2,true);
 	check(session(c,steps,2)!=0&&!c->authenticated,"a finished login before any confirm is refused");
 	steps[1]=confirm_step(hash,&good);
-	steps[2]=sign_step(0,1,2,hash);
+	steps[2]=sign_step(0,1,2,&mine.x);
 	check(session(c,steps,3)!=0,"a signature asked for after the confirm is refused");
+	/* A client may ask for the key exchange again before it proves its account: the first hash stays the session id. */
+	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[1]=sign_step(0,1,2,&again.x);
+	steps[2]=confirm_step(hash,&good);
+	steps[3]=done_step(1,2,true);
+	check(session(c,steps,4)==0&&reserved==1&&c->authenticated,
+		"a second key exchange before the login is signed, and the first hash is still the session id");
+	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));c->authenticated=false;
+	steps[2]=confirm_step(rehash,&for_again);
+	check(session(c,steps,4)!=0&&reserved==0&&!c->authenticated,
+		"the hash of the second key exchange is no session id, though its request is signed for it");
+	steps[2]=sign_step(0,1,2,&again.x);
+	steps[3]=confirm_step(hash,&good);
+	steps[4]=done_step(1,2,true);
+	check(session(c,steps,5)!=0&&reserved==0&&!c->authenticated,"a third signature asked for is refused");
 
-	for(unsigned signs=8;signs<=9;signs++){
-		step many[11];
-		for(unsigned i=0;i<signs;i++)many[i]=sign_step(0,1,2,hash);
-		many[signs]=confirm_step(hash,&good);
-		many[signs+1]=done_step(1,2,true);
-		bool taken=session(c,many,signs+2)==0;
-		check(taken==(signs==8),signs==8?"eight signatures asked for are given":"a ninth signature asked for is refused");
-		free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
-	}
+	/*
+	 * A peer signed a root login for the session id of another server, whose
+	 * host key it was shown: that id is no hash of this worker's, whatever the
+	 * child says the exchange was made of, and the signed request is refused.
+	 */
+	request(&replay,"root","publickey",1,&a,recorded);
+	request(&control,"root","publickey",1,&a,hash);
+	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[1]=confirm_step(recorded,&replay);
+	steps[2]=done_step(1,2,true);
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"the session id of another server's login, as the child claims it, is no session of this worker");
+	free(c->user.groups);c->user.groups=NULL;
+	steps[1]=confirm_step(hash,&replay);
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"a root request that was signed for another server's session is refused for the session the worker made");
+	free(c->user.groups);c->user.groups=NULL;
+	steps[1]=confirm_step(hash,&control);
+	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->user.uid==0,
+		"the same root request signed for the session the worker made is taken");
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
 
 	ssh_reserve_hook=NULL;
-	ssh_free(&good);ssh_free(&for_wrong);
+	ssh_free(&good);ssh_free(&for_wrong);ssh_free(&replay);ssh_free(&control);ssh_free(&for_again);
 	free(c->user.groups);
 	explicit_bzero(&hk,sizeof(hk));explicit_bzero(c,sizeof(*c));free(c);
 }

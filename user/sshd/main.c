@@ -201,12 +201,18 @@ static bool admit(sshserver*s,uint32_t ip){
 	s->rates[index].tokens--;return true;
 }
 
-/* How often the child may ask the worker: the worker counts for itself what the child says it did. */
-#define SSH_MONITOR_SIGNS 8U
+/*
+ * How often the child may ask the worker: the worker counts for itself what the
+ * child says it did. A login needs one signature, that of the key exchange it
+ * takes first, and may have one more for a key exchange the client asks for
+ * again before it proves the account: the first is the session id, whatever
+ * follows, and the second is no session id.
+ */
+#define SSH_MONITOR_SIGNS 2U
 #define SSH_MONITOR_KEYS 24U
 #define SSH_MONITOR_PASSWORDS 6U
 
-/* What the worker knows of the login the child claims: the first hash it signed is the session id. */
+/* What the worker knows of the login the child claims: the hash it made and signed is the session id. */
 typedef struct sshwatch{
 	uint8_t first[32],in_kind,out_kind;
 	unsigned signs,keys,passwords;
@@ -257,8 +263,13 @@ int ssh_confirm(sshconn*c,const sshbuf*request){
 	return status;
 }
 
-/* The worker signs the exchange hash for the child, which holds no host key. */
-int ssh_sign(sshconn*c,const char*algorithm,const uint8_t*hash,unsigned in_kind,unsigned out_kind,sshbuf*out){
+/*
+ * The worker signs the exchange hash for the child, which holds no host key. The
+ * child does not hand it a hash: it tells what the hash is made of, and the
+ * worker makes it with its own host key and version.
+ */
+int ssh_sign(sshconn*c,const char*algorithm,const sshexchange*x,const uint8_t*hash,unsigned in_kind,unsigned out_kind,
+	sshbuf*out){
 	uint8_t head[4]={MONITOR_SIGN,0,(uint8_t)in_kind,(uint8_t)out_kind},*data;
 	uint32_t size;
 	int32_t status=-1;
@@ -266,7 +277,12 @@ int ssh_sign(sshconn*c,const char*algorithm,const uint8_t*hash,unsigned in_kind,
 	if(!strcmp(algorithm,"rsa-sha2-256"))head[1]=1;
 	else if(!strcmp(algorithm,"rsa-sha2-512"))head[1]=2;
 	else if(strcmp(algorithm,"ssh-ed25519"))return -1;
-	if(monitor<0||ssh_io(monitor,head,sizeof(head),true)||ssh_io(monitor,(void*)hash,32,true)||
+	if(x->client.len>SSH_MONITOR_CLIENT||x->remote.len>SSH_MONITOR_KEXINIT||x->local.len>SSH_MONITOR_KEXINIT||
+		x->secret.len>SSH_MONITOR_SECRET)return -1;
+	if(monitor<0||ssh_io(monitor,head,sizeof(head),true)||put_blob(monitor,x->client.d,(uint32_t)x->client.len)||
+		put_blob(monitor,x->remote.d,(uint32_t)x->remote.len)||put_blob(monitor,x->local.d,(uint32_t)x->local.len)||
+		ssh_io(monitor,(void*)x->peer,sizeof(x->peer),true)||ssh_io(monitor,(void*)x->server,sizeof(x->server),true)||
+		put_blob(monitor,x->secret.d,(uint32_t)x->secret.len)||
 		ssh_io(monitor,&status,sizeof(status),false)||status||get_blob(monitor,SSH_HOSTKEY_MAX,&data,&size))return -1;
 	ssh_put(out,data,size);free(data);
 	return out->bad?-1:0;
@@ -288,20 +304,40 @@ int ssh_monitor_password(sshconn*c,sshbuf name,sshbuf pass){
 	(void)c;return ask(MONITOR_PASSWORD,name,pass);
 }
 
+/*
+ * The child says what an exchange was made of, and the worker makes the hash
+ * from that with its own host key: the child cannot have a hash of its choosing
+ * signed, such as the session id of a login a peer once signed for another server.
+ */
 static int sign(sshconn*c,int sock,sshwatch*w){
 	static const char*const names[]={"ssh-ed25519","rsa-sha2-256","rsa-sha2-512"};
-	uint8_t head[3],hash[32];
+	uint8_t head[3],hash[32],*client=NULL,*remote=NULL,*local=NULL,*secret=NULL;
+	uint32_t sizes[4]={0};
+	sshexchange x={0};
 	sshbuf out={0};
 	int32_t status=0;
+	unsigned key;
 	int r=-1;
-	if(ssh_io(sock,head,sizeof(head),false)||ssh_io(sock,hash,sizeof(hash),false))return -1;
+	if(ssh_io(sock,head,sizeof(head),false))return -1;
+	key=head[0]?1:0;
 	/* Both ciphers are named, each 1 or 2: a login that later comes back with any other state is refused. */
-	if(w->confirmed||w->signs>=SSH_MONITOR_SIGNS||!c->keys||head[0]>2||head[1]<1||head[1]>2||head[2]<1||head[2]>2||
+	if(w->confirmed||w->signs>=SSH_MONITOR_SIGNS||!c->keys||!c->host||head[0]>2||head[1]<1||head[1]>2||head[2]<1||
+		head[2]>2||!c->host->length[key])return -1;
+	if(get_blob(sock,SSH_MONITOR_CLIENT,&client,&sizes[0])||get_blob(sock,SSH_MONITOR_KEXINIT,&remote,&sizes[1])||
+		get_blob(sock,SSH_MONITOR_KEXINIT,&local,&sizes[2])||ssh_io(sock,x.peer,sizeof(x.peer),false)||
+		ssh_io(sock,x.server,sizeof(x.server),false)||get_blob(sock,SSH_MONITOR_SECRET,&secret,&sizes[3]))goto done;
+	/* The secret is an mpint of its own length, and the client says what a client says. */
+	if(sizes[0]<8||memcmp(client,"SSH-2.0-",8)||sizes[3]<4||ssh_load32(secret)!=sizes[3]-4)goto done;
+	x.client=ssh_view(client,sizes[0]);x.remote=ssh_view(remote,sizes[1]);x.local=ssh_view(local,sizes[2]);
+	x.secret=ssh_view(secret,sizes[3]);
+	if(ssh_exchange_hash(&x,c->host->blob[key],c->host->length[key],hash)||
 		ssh_keys_sign(c->keys,names[head[0]],hash,&out))goto done;
 	if(!w->signed_hash){memcpy(w->first,hash,sizeof(hash));w->signed_hash=true;}
 	w->signs++;w->in_kind=head[1];w->out_kind=head[2];
 	r=ssh_io(sock,&status,sizeof(status),true)||put_blob(sock,out.d,(uint32_t)out.len)?-1:0;
 done:
+	free(client);free(remote);free(local);
+	if(secret){explicit_bzero(secret,sizes[3]);free(secret);}
 	ssh_free(&out);return r;
 }
 
