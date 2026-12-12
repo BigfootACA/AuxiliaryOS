@@ -12,7 +12,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<poll.h>
-#include<sys/capability.h>
 #include<sys/eventfd.h>
 #include<sys/prctl.h>
 #include<time.h>
@@ -350,22 +349,6 @@ static int parse_request(ipcbus_view request,emulated_input_step*steps,
 	return count<0?-errno:count;
 }
 
-bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role,
-	bool admin_capable){
-	/*
-	 * Mode 0700 on the method already keeps out everyone but root. A shell has
-	 * no role, or the admin one. A service is a root process too, and may
-	 * script touch with CAP_SYS_ADMIN, as the method declares no capability of
-	 * its own. The manager and accessibility roles may not.
-	 */
-	if(uid)return false;
-	switch(role){
-		case AUX_ROLE_NONE:case AUX_ROLE_ADMIN:return true;
-		case AUX_ROLE_SERVICE:return admin_capable;
-		default:return false;
-	}
-}
-
 /* The caller of the call at hand is still there, so the gesture goes on. */
 static bool gesture_peer_alive(void*opaque){
 	const ipcbus_message*message=opaque;
@@ -389,9 +372,13 @@ static int32_t gesture_on_call(int bus,ipcbus_call*call,
 	int count,error=0;
 	(void)bus;(void)opaque;
 	if(!call)return 0;
-	/* Mode 0700 admits root alone; the role rule is applied on top of it. */
-	if(!emulated_input_gesture_caller_allowed(message->uid,message->role,
-	   ipcbus_peer_capable(message,CAP_SYS_ADMIN)))
+	/*
+	 * Mode 0700 admits root alone. Root's shell has no role or the admin one;
+	 * a service is root too, but only the units this one's file lists script
+	 * touch, whatever capabilities it holds. The manager and accessibility
+	 * roles do not: nothing of either needs it.
+	 */
+	if(!ipcbus_peer_admin_or_unit(message,EMULATED_INPUT_CALLERS_ENV))
 		return gesture_failed(call,EACCES);
 	if(!(steps=calloc(EMULATED_INPUT_STEP_MAX,sizeof(*steps))))
 		return gesture_failed(call,ENOMEM);

@@ -151,10 +151,10 @@ extern int emulated_input_gesture_run(emulated_input_client*client,
 	size_t count,bool(*alive)(void*opaque),void*opaque);
 /*
  * Who may ask the service for a gesture: root with no role or the admin role,
- * and a service with CAP_SYS_ADMIN.
+ * and the services of the units its unit file lists in this variable, as
+ * ipcbus_peer_admin_or_unit says.
  */
-extern bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role,
-	bool admin_capable);
+#define EMULATED_INPUT_CALLERS_ENV "AUX_GESTURE_CALLERS"
 /*
  * Calls show for each device that reports touch; strict wants a real
  * touchscreen (multitouch, or a single touch with BTN_TOUCH), otherwise any

@@ -81,7 +81,8 @@ typedef struct ipcbus_message{
 	gid_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers
 	uint8_t role;
-	char role_unit[64];
+	// the unit of a sender holding the service role, valid as long as the callback runs; NULL or empty for others
+	const char*role_unit;
 	// the sender's effective capabilities, captured at send time
 	uint64_t caps;
 	// IPCBUS_MSGF_*
@@ -315,6 +316,7 @@ extern void ipcbus_set_timeout(int bus,int timeout_ms);
 extern int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap);
 /* Whether the authenticated sender is root or belongs to group. */
 extern bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group);
+extern bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env);
 
 /*
  * A property owned by this bus, holding value to begin with (NULL for a

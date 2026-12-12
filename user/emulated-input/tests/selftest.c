@@ -14,7 +14,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<time.h>
 #include<unistd.h>
@@ -636,22 +635,11 @@ static int gesture_from_child(const emulated_input_gesture_request*request,
 	return WEXITSTATUS(status);
 }
 
-/* The same from a child that keeps this process's service role, with or without CAP_SYS_ADMIN. */
-static int gesture_from_service_child(const emulated_input_gesture_request*request,
-	bool keep_admin){
+/* The same from a child that keeps this process's service role, and so its unit. */
+static int gesture_from_service_child(const emulated_input_gesture_request*request){
 	int status=0;
 	pid_t child=fork();
-	if(child==0){
-		struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
-		struct __user_cap_data_struct caps[2]={{0}};
-		if(!keep_admin){
-			if(capget(&header,caps))_exit(255);
-			caps[0].effective&=~(1U<<CAP_SYS_ADMIN);
-			caps[0].permitted&=~(1U<<CAP_SYS_ADMIN);
-			if(capset(&header,caps))_exit(255);
-		}
-		_exit(gesture_child(request,false,true));
-	}
+	if(child==0)_exit(gesture_child(request,false,true));
 	if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
 }
@@ -676,20 +664,64 @@ static bool device_gone(int bus,const char*path){
 }
 
 static void test_gesture_authorization(void){
-	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_NONE,false)&&
-		emulated_input_gesture_caller_allowed(0,AUX_ROLE_ADMIN,false),
-		"a root shell, with no role or the admin role, may script touch");
-	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE,true)&&
-		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE,false),
-		"a service may with CAP_SYS_ADMIN, and not without it");
-	check(!emulated_input_gesture_caller_allowed(0,AUX_ROLE_MANAGER,true)&&
-		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_ACCESSIBILITY,true),
-		"the manager and accessibility roles may not, whatever they hold");
-	check(!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_NONE,true)&&
-		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_NONE,true)&&
-		!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_ADMIN,true)&&
-		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_SERVICE,true),
-		"no uid but root may, whatever its role or capabilities");
+	ipcbus_message root={.uid=0,.caps=~UINT64_C(0)};
+	ipcbus_message other=root;
+	const char*env=EMULATED_INPUT_CALLERS_ENV;
+	setenv(env,"apphost-input-test,emulated-input",1);
+	root.role=AUX_ROLE_NONE;
+	check(ipcbus_peer_admin_or_unit(&root,env),
+		"a root shell with no role may script touch");
+	root.role=AUX_ROLE_ADMIN;
+	check(ipcbus_peer_admin_or_unit(&root,env),
+		"a root shell with the admin role may script touch");
+	root.role=AUX_ROLE_SERVICE;
+	root.role_unit="emulated-input";
+	check(ipcbus_peer_admin_or_unit(&root,env),
+		"the service of a listed unit may script touch");
+	root.role_unit="apphost-input-test";
+	check(ipcbus_peer_admin_or_unit(&root,env),
+		"and so may another unit the list names");
+	/* Root with every capability is not what makes a service one of them. */
+	root.role_unit="confd";
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"the service of an unlisted unit may not, whatever it holds");
+	root.role_unit="emulated";
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"the start of a listed unit's name is no unit of the list");
+	root.role_unit="";
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"a service without a unit may not");
+	root.role_unit=NULL;
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"nor one whose unit the message does not carry");
+	root.role_unit="emulated-input";
+	unsetenv(env);
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"no service may when its unit file declares no list");
+	setenv(env,"",1);
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"nor when the list is empty");
+	setenv(env,"emulated-input",1);
+	other=root;
+	other.role=AUX_ROLE_MANAGER;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"the manager role may not, even under a listed unit");
+	other.role=AUX_ROLE_ACCESSIBILITY;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"nor may the accessibility role");
+	other=root;
+	other.role=AUX_ROLE_NONE;
+	other.uid=1234;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"no uid but root may as a shell");
+	other.uid=2000;
+	other.role=AUX_ROLE_ADMIN;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"not even the ADB shell uid, with the admin role");
+	other.role=AUX_ROLE_SERVICE;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"nor as a service");
+	unsetenv(env);
 }
 
 static void test_gesture(void){
@@ -846,11 +878,16 @@ static void test_gesture(void){
 		check(gesture_from_child(&tap,false)==0,
 			"the service still answers after all of them");
 	}
-	/* This process holds a service role itself, as any other service would. */
-	check(gesture_from_service_child(&tap,true)==0,
-		"a service caller holding CAP_SYS_ADMIN may script touch");
-	check(gesture_from_service_child(&tap,false)==EACCES,
-		"a service caller without CAP_SYS_ADMIN is refused");
+	/* This process is the service of its unit, as any other would be: the unit file's list decides. */
+	setenv(EMULATED_INPUT_CALLERS_ENV,"emulated-input",1);
+	check(gesture_from_service_child(&tap)==0,
+		"a service of a listed unit may script touch");
+	setenv(EMULATED_INPUT_CALLERS_ENV,"confd",1);
+	check(gesture_from_service_child(&tap)==EACCES,
+		"the same service is refused once its unit is not listed");
+	unsetenv(EMULATED_INPUT_CALLERS_ENV);
+	check(gesture_from_service_child(&tap)==EACCES,
+		"and when its unit file lists none");
 out:
 	if(subscription>=0)ipcbus_close(subscription);
 	if(reader>=0)ipcbus_destroy(reader);
@@ -981,12 +1018,19 @@ static bool service_role_active(const char*unit){
 
 /*
  * Run by esysmgr as the service of another unit, as root: a service that is
- * not the input service may neither open a device nor make a virtual one.
+ * not the input service may neither open a device nor make a virtual one, nor
+ * ask the gesture service for one, whatever else it may do as root.
  */
 static int denied_service_main(const char*unit){
 	emulated_input_client client={.bus=-1};
 	emulated_input_touch_caps caps;
-	int result=0;
+	/*
+	 * A swipe too short to be one: the service parses it before it opens any
+	 * device, so past the check it answers EINVAL, and the kernel's own refusal
+	 * of this unit to open one cannot stand for the check.
+	 */
+	emulated_input_gesture_request bad={.service=TEST_GESTURE_PATH,.swipe=true};
+	int result=0,gesture;
 	if(!unit||strcmp(unit,"emulated-input")==0||!service_role_active(unit)||
 	   getuid()){
 		printf("emulated-input selftest: the role of another service was not installed\n");
@@ -997,8 +1041,18 @@ static int denied_service_main(const char*unit){
 	if(!emulated_input_client_open_touch(&client,NULL,&caps)||errno!=EACCES)
 		result|=2;
 	emulated_input_client_close(&client);
-	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s\n",
-		unit,result&1?"admitted":"refused",result&2?"admitted":"refused");
+	/* The service answers from this process; the asker keeps its role, and so its unit. */
+	setenv(EMULATED_INPUT_CALLERS_ENV,"emulated-input",1);
+	if(emulated_input_gesture_server_start(TEST_GESTURE_PATH,-1)<0){
+		printf("emulated-input selftest: cannot serve Gesture: %s\n",strerror(errno));
+		return 64;
+	}
+	gesture=gesture_from_service_child(&bad);
+	emulated_input_gesture_server_stop();
+	if(gesture!=EACCES)result|=4;
+	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s, Gesture %s\n",
+		unit,result&1?"admitted":"refused",result&2?"admitted":"refused",
+		result&4?"admitted":"refused");
 	return result;
 }
 
