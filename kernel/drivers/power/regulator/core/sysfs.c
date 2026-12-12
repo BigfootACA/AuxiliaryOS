@@ -59,7 +59,7 @@ static int regulator_sysfs_render(
 				state="unknown";
 			else{
 				r=regulator_rdev_enabled(file->rdev);
-				state=r<0?"unknown":r?"enabled":"disabled";
+				state=r==1?"enabled":r==0?"disabled":"unknown";
 			}
 		}
 		if(!(buffer=malloc(strlen(state)+2)))return ENOMEM;
