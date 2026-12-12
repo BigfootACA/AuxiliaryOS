@@ -19,6 +19,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/mempolicy.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
@@ -426,20 +427,24 @@ static int format_cpulist(void*context,char*buffer,size_t size){
 	return (int)used;
 }
 
-static int format_cpumap(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
-	cpumask_t cpus,online;
-	numa_node_cpu_mask(nid,&cpus);
-	numa_cpu_mask(&online);
-	cpumask_and(&cpus,&cpus,&online);
+int numa_cpumap_format(
+	const cpumask_t*cpus,unsigned width,char*buffer,size_t size
+){
 	size_t used=0;
-	const unsigned groups=(CPUMASK_MAX_CPUS+31U)/32U;
+	if(!cpus||!buffer||!width||width>CPUMASK_MAX_CPUS)return EINVAL;
+	const unsigned groups=(width+31U)/32U;
+	const unsigned top_bits=width%32U?width%32U:32U;
+	const unsigned top_digits=(top_bits+3U)/4U;
 	for(unsigned group=groups;group;group--){
 		uint32_t value=0;
-		for(unsigned bit=0;bit<32;bit++)if(cpumask_test(
-			&cpus,(group-1U)*32U+bit))value|=UINT32_C(1)<<bit;
-		int written=snprintf(buffer+used,size>used?size-used:0,
-			group==groups?"%08x":",%08x",value);
+		unsigned bits=group==groups?top_bits:32U;
+		for(unsigned bit=0;bit<bits;bit++)if(cpumask_test(
+			cpus,(group-1U)*32U+bit))value|=UINT32_C(1)<<bit;
+		int written;
+		if(group==groups)written=snprintf(buffer+used,size>used?size-used:0,
+			"%0*x",top_digits,value);
+		else written=snprintf(buffer+used,size>used?size-used:0,
+			",%08x",value);
 		if(written<0||(size_t)written>=size-used)return EOVERFLOW;
 		used+=(size_t)written;
 	}
@@ -449,8 +454,23 @@ static int format_cpumap(void*context,char*buffer,size_t size){
 	return (int)used;
 }
 
-static int format_distance(void*context,char*buffer,size_t size){
+static unsigned numa_possible_cpu_bits(void){
+	unsigned width=0;
+	for(unsigned cpu=0;cpu<CPU_MAX_COUNT;cpu++)
+		if(cpus_virt_map[cpu])width=cpu+1U;
+	return width?width:1U;
+}
+
+static int format_cpumap(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
+	cpumask_t cpus,online;
+	numa_node_cpu_mask(nid,&cpus);
+	numa_cpu_mask(&online);
+	cpumask_and(&cpus,&cpus,&online);
+	return numa_cpumap_format(&cpus,numa_possible_cpu_bits(),buffer,size);
+}
+
+int numa_format_distance(int nid,char*buffer,size_t size){
 	numa_topology_t*t=numa_topology_get();
 	int used=0;
 	size_t stride=t?(size_t)t->max_nid+1U:0;
@@ -458,13 +478,20 @@ static int format_distance(void*context,char*buffer,size_t size){
 		to=nodemask_next(&t->online,(unsigned)to)){
 		int n=snprintf(buffer+used,size>(size_t)used?size-(size_t)used:0,
 			used?" %u":"%u",t->distance[(size_t)nid*stride+(size_t)to]);
-		if(n<0){numa_topology_put(t);return EINVAL;}
+		if(n<0||(size_t)n>=size-(size_t)used){
+			numa_topology_put(t);return EOVERFLOW;
+		}
 		used+=n;
 	}
 	numa_topology_put(t);
-	if((size_t)used+1<size)buffer[used++]='\n';
-	if((size_t)used<size)buffer[used]=0;
+	if((size_t)used+2>size)return EOVERFLOW;
+	buffer[used++]='\n';
+	buffer[used]=0;
 	return used;
+}
+
+static int format_distance(void*context,char*buffer,size_t size){
+	return numa_format_distance((int)(intptr_t)context,buffer,size);
 }
 
 static int append_meminfo_line(
@@ -508,8 +535,7 @@ static int format_meminfo(void*context,char*buffer,size_t size){
 	return (int)used;
 }
 
-static int format_numastat(void*context,char*buffer,size_t size){
-	int nid=(int)(intptr_t)context;
+int numa_format_numastat(int nid,char*buffer,size_t size){
 	numa_node_t node;
 	if(numa_node_get(nid,&node))return ENODEV;
 	int used=snprintf(buffer,size,
@@ -521,7 +547,11 @@ static int format_numastat(void*context,char*buffer,size_t size){
 		(unsigned long long)node.stats.interleave_hit,
 		(unsigned long long)node.stats.local_node,
 		(unsigned long long)node.stats.other_node);
-	return used<0?EINVAL:used;
+	return used<0?EINVAL:(size_t)used>=size?EOVERFLOW:used;
+}
+
+static int format_numastat(void*context,char*buffer,size_t size){
+	return numa_format_numastat((int)(intptr_t)context,buffer,size);
 }
 
 static int format_vmstat(void*context,char*buffer,size_t size){

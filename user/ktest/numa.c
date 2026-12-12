@@ -520,6 +520,44 @@ static bool linux_node_list(const char*text){
 	return false;
 }
 
+static bool linux_cpumap(const char*text,unsigned width){
+	unsigned groups=0;
+	unsigned top_bits=width%32U?width%32U:32U;
+	unsigned top_digits=(top_bits+3U)/4U;
+	const char*at=text;
+	if(!text||!width||width>256U)return false;
+	while(*at&&*at!='\n'){
+		unsigned digits=0;
+		bool first=groups==0;
+		while((*at>='0'&&*at<='9')||(*at>='a'&&*at<='f')||
+			(*at>='A'&&*at<='F'))digits++,at++;
+		if(!digits||digits>8)return false;
+		if(++groups>(width+31U)/32U)return false;
+		if((first&&digits!=top_digits)||(!first&&digits!=8))return false;
+		if(*at==','){
+			if(!at[1]||at[1]=='\n')return false;
+			at++;
+			continue;
+		}
+		break;
+	}
+	return groups==(width+31U)/32U&&*at=='\n'&&at[1]==0;
+}
+
+static unsigned linux_cpu_width(const char*text){
+	static const char prefix[]="processor\t: ";
+	const char*at=text;
+	unsigned width=0;
+	while((at=strstr(at,prefix))!=NULL){
+		unsigned cpu=0;
+		at+=sizeof(prefix)-1U;
+		if(*at<'0'||*at>'9')continue;
+		while(*at>='0'&&*at<='9')cpu=cpu*10U+(unsigned)(*at++-'0');
+		if(cpu<256U&&cpu+1U>width)width=cpu+1U;
+	}
+	return width;
+}
+
 static void test_pci_numa_node(void){
 	static const char*paths[]={
 		"/sys/devices/pci0000:00/0000:00:00.0/numa_node",
@@ -567,8 +605,9 @@ static void test_pci_numa_node(void){
 }
 
 static void test_views(unsigned nodes){
-	static char text[8192],cpus[8192];
+	static char text[32768],cpus[8192];
 	char target[128];
+	unsigned cpu_width=0;
 	const char*mask_names[]={"possible","online","has_cpu","has_memory",
 		"has_normal_memory","has_generic_initiator"};
 	for(size_t index=0;index<ARRAY_SIZE(mask_names);index++){
@@ -587,9 +626,11 @@ static void test_views(unsigned nodes){
 		check(read_text(path,text,sizeof(text))>0,
 			"Linux NUMA node statistics files are readable");
 	}
+	if(read_text("/proc/cpuinfo",text,sizeof(text))>0)
+		cpu_width=linux_cpu_width(text);
 	check(read_text("/sys/devices/system/node/node0/cpumap",text,sizeof(text))>0&&
-		strstr(text,",00000000,")&&strstr(text,"\n"),
-		"Linux NUMA cpumap uses fixed-width hexadecimal groups");
+		linux_cpumap(text,cpu_width),
+		"Linux NUMA cpumap uses runtime-width hexadecimal groups");
 	check(read_text("/sys/devices/system/node/node0/meminfo",text,sizeof(text))>0&&
 		strstr(text,"Node 0 MemTotal:       ")&&
 		strstr(text,"Node 0 Active(anon):   ")&&

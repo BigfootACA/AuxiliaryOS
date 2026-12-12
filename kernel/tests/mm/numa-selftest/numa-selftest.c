@@ -4,6 +4,7 @@
 #include<kernel/mm/nodemask.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/numa.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/fs/filesystem.h>
 #include<stdio.h>
 #include<libfdt.h>
@@ -54,6 +55,18 @@ static void test_masks(void){
 	check(cpumask_format_list(&cpus,text,sizeof(text))==1&&
 		!strcmp(text,"7"),"cpu list formatting");
 	check(cpumask_format_hex(&cpus,text,sizeof(text))&&!strcmp(text,"80"),"cpu hex formatting");
+	cpumask_zero(&cpus);
+	cpumask_set(&cpus,0),cpumask_set(&cpus,2);
+	check(numa_cpumap_format(&cpus,4,text,sizeof(text))>0&&
+		!strcmp(text,"5\n"),"cpumap trims a four-CPU top group");
+	cpumask_set(&cpus,4);
+	check(numa_cpumap_format(&cpus,5,text,sizeof(text))>0&&
+		!strcmp(text,"15\n"),"cpumap pads a partial five-CPU top group");
+	cpumask_zero(&cpus);
+	cpumask_set(&cpus,0),cpumask_set(&cpus,2);
+	cpumask_set(&cpus,32),cpumask_set(&cpus,34);
+	check(numa_cpumap_format(&cpus,35,text,sizeof(text))>0&&
+		!strcmp(text,"5,00000005\n"),"cpumap formats a partial group above 32 CPUs");
 }
 
 static bool sysfs_guard(const numa_sysfs_view*view){
@@ -184,12 +197,25 @@ static void test_sysfs_mask_grammar(void){
 			"node cpulist intersects discovered CPUs with online CPUs");
 		if(fo)file_unref(fo),fo=NULL;
 		memset(text,0,sizeof(text)),done=0;
-		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/cpumap",FILE_READ)&&
-			!file_read(fo,text,sizeof(text)-1,&done)&&
-			!strcmp(text,
-				"00000000,00000000,00000000,00000000,"
-				"00000000,00000000,00000000,00000005\n"),
-			"node cpumap uses Linux fixed-width groups and online CPUs");
+		{
+			cpumask_t expected_mask;
+			char expected[128];
+			unsigned width=0;
+			cpumask_zero(&expected_mask);
+			cpumask_set(&expected_mask,0),cpumask_set(&expected_mask,2);
+			for(unsigned cpu=0;cpu<CPU_MAX_COUNT;cpu++)
+				if(cpus_virt_map[cpu])width=cpu+1U;
+			if(!width)width=1;
+			check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/cpumap",FILE_READ)&&
+				!file_read(fo,text,sizeof(text)-1,&done)&&
+				numa_cpumap_format(&expected_mask,width,expected,sizeof(expected))>0&&
+				!strcmp(text,expected),
+				"node cpumap uses Linux runtime width and online CPUs");
+		check(numa_format_distance(0,text,2)==EOVERFLOW,
+			"node distance rejects a truncated snprintf result");
+		check(numa_format_numastat(0,text,2)==EOVERFLOW,
+			"node numastat rejects a truncated snprintf result");
+		}
 		if(fo)file_unref(fo),fo=NULL;
 		memset(text,0,sizeof(text)),done=0;
 		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/meminfo",FILE_READ)&&

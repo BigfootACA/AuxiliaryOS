@@ -20,4 +20,11 @@ extern int numa_sysfs_build(
 	size_t capacity,size_t*count
 );
 
+extern int numa_cpumap_format(
+	const cpumask_t*mask,unsigned width,char*buffer,size_t size
+);
+
+extern int numa_format_distance(int nid,char*buffer,size_t size);
+extern int numa_format_numastat(int nid,char*buffer,size_t size);
+
 #endif

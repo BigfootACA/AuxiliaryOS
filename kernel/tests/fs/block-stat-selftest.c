@@ -903,6 +903,7 @@ static void test_partition(gendisk*disk,uint8_t*buffer){
 static void test_empty_partition_diskstats(gendisk*disk){
 	gendisk*part=NULL;
 	file*proc=NULL;
+	unsigned char claim_owner=0;
 	char*text=calloc(DISKSTATS_SIZE,1);
 	char name[FILE_NAME_MAX];
 	size_t done=0;
@@ -924,6 +925,12 @@ static void test_empty_partition_diskstats(gendisk*disk){
 		!parse_diskstats_row(text,name,(unsigned long long[STAT_FIELDS]){0}),
 		"diskstats omits an empty partition row");
 	file_unref(proc),proc=NULL;
+	check(!blk_claim(disk,&claim_owner),
+		"claim the whole disk before empty partition removal");
+	removal=del_disk(part);
+	check(removal==EBUSY,
+		"whole-disk claims block empty partition removal");
+	blk_release(disk,&claim_owner);
 	removal=del_disk(part);
 	check(!removal,"diskstats read releases an empty partition pin");
 	if(removal){
