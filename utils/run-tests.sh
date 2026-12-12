@@ -1665,7 +1665,7 @@ run_case(){
 		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1,serial=AUX-UAS-OTHER"
 		qmp="$LOGDIR/uas-qmp.sock"
 	elif [ "$storage" = input ];then
-		extra="$extra -device virtio-keyboard-pci"
+		extra="$extra -device virtio-keyboard-pci -device virtio-tablet-pci"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
 	elif [ "$storage" = ufs-write ];then

@@ -27,6 +27,8 @@ extern bool emulated_input_ui_has_exit(
 #endif
 
 #define TEST_FRAME_MAX 32U
+/* The unit owns the real path, and a test serves its own. */
+#define TEST_GESTURE_PATH "/system/emulated-input-selftest"
 #define TEST_SERVICE_BINARY "/kifs/bin/emulated-input-selftest"
 
 struct fake_send{
@@ -393,6 +395,160 @@ static bool session_keys_up(int bus,const char*path){
 	return up;
 }
 
+static const emulated_input_touch_caps mt_caps={
+	.multitouch=true,.has_slot=true,.has_tracking_id=true,.has_touch_key=true,
+	.x_min=0,.x_max=1079,.y_min=0,.y_max=2399,.slot_max=1,.tracking_max=65535,
+};
+
+static const emulated_input_touch_caps st_caps={
+	.x_min=0,.x_max=32767,.y_min=0,.y_max=32767,
+};
+
+static bool events_are(const emulated_input_event*events,int count,
+	const emulated_input_event*expected,int wanted){
+	return count==wanted&&!memcmp(events,expected,(size_t)wanted*sizeof(*events));
+}
+
+static void test_gesture_expansion(void){
+	static emulated_input_step steps[EMULATED_INPUT_STEP_MAX];
+	int count;
+	int32_t x1,y1,x2,y2,x,y;
+	unsigned ms;
+	bool monotone=true,frames=true;
+	int32_t last_x,last_y;
+	count=emulated_input_expand_tap(steps,EMULATED_INPUT_STEP_MAX,100,200);
+	check(count==3&&steps[0].op==EMULATED_INPUT_OP_DOWN&&
+		steps[0].x==100&&steps[0].y==200&&
+		steps[1].op==EMULATED_INPUT_OP_WAIT&&steps[1].ms==EMULATED_INPUT_TAP_MS&&
+		steps[2].op==EMULATED_INPUT_OP_UP,
+		"a tap is a down, a short hold and an up");
+	errno=0;
+	check(emulated_input_expand_tap(steps,2,1,1)<0&&errno==E2BIG,
+		"a tap that does not fit the step buffer is refused");
+	count=emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,
+		100,1000,500,200,320);
+	check(count==42&&steps[0].op==EMULATED_INPUT_OP_DOWN&&
+		steps[0].x==100&&steps[0].y==1000&&
+		steps[count-1].op==EMULATED_INPUT_OP_UP,
+		"a 320 ms swipe is a down, twenty paced moves and an up");
+	last_x=steps[0].x;last_y=steps[0].y;
+	for(int index=1;index<count-1;index++){
+		bool wait=index%2==1;
+		if(wait){
+			frames=frames&&steps[index].op==EMULATED_INPUT_OP_WAIT&&
+				steps[index].ms==EMULATED_INPUT_FRAME_MS;
+			continue;
+		}
+		frames=frames&&steps[index].op==EMULATED_INPUT_OP_MOVE;
+		monotone=monotone&&steps[index].x>=last_x&&steps[index].y<=last_y;
+		last_x=steps[index].x;last_y=steps[index].y;
+	}
+	check(frames,"every swipe move follows one 16 ms frame wait");
+	check(monotone&&last_x==500&&last_y==200,
+		"swipe coordinates are monotone and end on the target");
+	count=emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,5,5,5,5,16);
+	check(count==4&&steps[2].op==EMULATED_INPUT_OP_MOVE&&steps[2].x==5,
+		"the shortest swipe has one move");
+	count=emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,0,0,9,9,
+		EMULATED_INPUT_SWIPE_MAX_MS);
+	check(count==(int)(2+2*(EMULATED_INPUT_SWIPE_MAX_MS/EMULATED_INPUT_FRAME_MS))&&
+		(unsigned)count<=EMULATED_INPUT_STEP_MAX,
+		"the longest swipe fits the step buffer");
+	errno=0;
+	check(emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,0,0,1,1,15)<0&&
+		errno==EINVAL&&
+		emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,0,0,1,1,
+		EMULATED_INPUT_SWIPE_MAX_MS+1)<0,
+		"a swipe outside 16..10000 ms is refused");
+	check(!emulated_input_parse_tap("100,200",&x,&y)&&x==100&&y==200,
+		"--tap parses X,Y");
+	check(emulated_input_parse_tap("100",&x,&y)<0&&
+		emulated_input_parse_tap("1,2,3",&x,&y)<0&&
+		emulated_input_parse_tap("a,b",&x,&y)<0&&
+		emulated_input_parse_tap("1,",&x,&y)<0&&
+		emulated_input_parse_tap(",2",&x,&y)<0&&
+		emulated_input_parse_tap("1,,2",&x,&y)<0&&
+		emulated_input_parse_tap("1.5,2",&x,&y)<0&&
+		emulated_input_parse_tap("1, 2",&x,&y)<0&&
+		emulated_input_parse_tap("99999999999,2",&x,&y)<0&&
+		emulated_input_parse_tap("",&x,&y)<0&&
+		emulated_input_parse_tap(NULL,&x,&y)<0,
+		"--tap refuses anything but two integers");
+	check(!emulated_input_parse_swipe("1,2,3,4",&x1,&y1,&x2,&y2,&ms)&&
+		x1==1&&y1==2&&x2==3&&y2==4&&ms==EMULATED_INPUT_SWIPE_DEFAULT_MS&&
+		!emulated_input_parse_swipe("1,2,3,4,500",&x1,&y1,&x2,&y2,&ms)&&
+		ms==500,"--swipe parses four numbers and an optional duration");
+	check(emulated_input_parse_swipe("1,2,3",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("1,2,3,4,5,6",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("1,2,3,4,0",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("1,2,3,4,10001",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("1,2,3,x",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("1,2,3,4,",&x1,&y1,&x2,&y2,&ms)<0&&
+		emulated_input_parse_swipe("",&x1,&y1,&x2,&y2,&ms)<0,
+		"--swipe refuses bad counts, numbers and durations");
+}
+
+static void test_gesture_frames(void){
+	emulated_input_touch_state state;
+	emulated_input_event events[EMULATED_INPUT_STEP_EVENTS_MAX];
+	emulated_input_step down={.op=EMULATED_INPUT_OP_DOWN,.x=540,.y=1200};
+	emulated_input_step move={.op=EMULATED_INPUT_OP_MOVE,.x=560,.y=1100};
+	emulated_input_step up={.op=EMULATED_INPUT_OP_UP};
+	emulated_input_step wait={.op=EMULATED_INPUT_OP_WAIT,.ms=16};
+	const emulated_input_event down_mt[]={
+		{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,0},
+		{EV_ABS,ABS_MT_POSITION_X,540},{EV_ABS,ABS_MT_POSITION_Y,1200},
+		{EV_KEY,BTN_TOUCH,1},{EV_SYN,SYN_REPORT,0},
+	};
+	const emulated_input_event move_mt[]={
+		{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_POSITION_X,560},{EV_ABS,ABS_MT_POSITION_Y,1100},
+		{EV_SYN,SYN_REPORT,0},
+	};
+	const emulated_input_event up_mt[]={
+		{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,-1},{EV_KEY,BTN_TOUCH,0},
+		{EV_SYN,SYN_REPORT,0},
+	};
+	const emulated_input_event down_st[]={
+		{EV_ABS,ABS_X,540},{EV_ABS,ABS_Y,1200},{EV_SYN,SYN_REPORT,0},
+	};
+	int count;
+	emulated_input_touch_state_init(&state);
+	count=emulated_input_step_events(&mt_caps,&state,&down,events,8);
+	check(events_are(events,count,down_mt,6),
+		"a multitouch down is slot, tracking id, position, BTN_TOUCH and SYN_REPORT");
+	count=emulated_input_step_events(&mt_caps,&state,&move,events,8);
+	check(events_are(events,count,move_mt,4),
+		"a multitouch move names its slot, then the position and SYN_REPORT");
+	count=emulated_input_step_events(&mt_caps,&state,&wait,events,8);
+	check(count==0,"a wait carries no events");
+	count=emulated_input_step_events(&mt_caps,&state,&up,events,8);
+	check(events_are(events,count,up_mt,4),
+		"a multitouch up lifts the tracking id and BTN_TOUCH");
+	count=emulated_input_step_events(&mt_caps,&state,&down,events,8);
+	check(count==6&&events[1].code==ABS_MT_TRACKING_ID&&events[1].value==1,
+		"the next touch gets the next tracking id");
+	errno=0;
+	check(emulated_input_step_events(&mt_caps,&state,&down,events,8)<0&&
+		errno==EINVAL,"a second down on a held slot is refused");
+	emulated_input_touch_state_init(&state);
+	errno=0;
+	check(emulated_input_step_events(&mt_caps,&state,&move,events,8)<0&&
+		errno==EINVAL&&emulated_input_step_events(&mt_caps,&state,&up,events,8)<0,
+		"a move or up without a down is refused");
+	down.x=1080;
+	errno=0;
+	check(emulated_input_step_events(&mt_caps,&state,&down,events,8)<0&&
+		errno==EINVAL,"a point outside the device's axes is refused, not clamped");
+	down.x=540;down.slot=2;
+	check(emulated_input_step_events(&mt_caps,&state,&down,events,8)<0,
+		"a slot beyond the device's slots is refused");
+	emulated_input_touch_state_init(&state);
+	down.slot=0;
+	count=emulated_input_step_events(&st_caps,&state,&down,events,8);
+	check(events_are(events,count,down_st,3),
+		"a single touch down without BTN_TOUCH is the position and SYN_REPORT");
+}
+
 static void test_rate_limit(const char*device){
 	emulated_input_event events[65];
 	char path[EMULATED_INPUT_PATH_MAX]={0};
@@ -436,6 +592,165 @@ static void test_rate_limit(const char*device){
 out:
 	if(invalid_bus>=0)ipcbus_destroy(invalid_bus);
 	ipcbus_destroy(bus);
+}
+
+struct touch_found{
+	char path[EMULATED_INPUT_PATH_MAX];
+	emulated_input_touch_caps caps;
+};
+
+static void remember_touch(void*opaque,const char*path,const char*name,
+	const emulated_input_touch_caps*caps){
+	struct touch_found*found=opaque;
+	(void)name;
+	if(found->path[0])return;
+	snprintf(found->path,sizeof(found->path),"%s",path);
+	found->caps=*caps;
+}
+
+/* What a plain root shell does: no role, a request to the service object. */
+static int gesture_child(const emulated_input_gesture_request*request,
+	bool drop_uid,bool keep_role){
+	char message[128]={0};
+	if(drop_uid){
+		if(setgroups(0,NULL)||setresgid(1234,1234,1234)||
+		   setresuid(1234,1234,1234))return 255;
+	}else if(!keep_role&&prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return 255;
+	if(!emulated_input_gesture_call(request,message,sizeof(message)))return 0;
+	return errno>0&&errno<255?errno:254;
+}
+
+/* The errno a request fails with from such a process, 0 when it works. */
+static int gesture_from_child(const emulated_input_gesture_request*request,
+	bool drop_uid){
+	int status=0;
+	pid_t child=fork();
+	if(child==0)_exit(gesture_child(request,drop_uid,false));
+	if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+struct abort_state{
+	unsigned left;
+};
+
+static bool alive_while_left(void*opaque){
+	struct abort_state*state=opaque;
+	if(!state->left)return false;
+	state->left--;
+	return true;
+}
+
+static bool device_gone(int bus,const char*path){
+	ipcbus_result result={0};
+	bool gone=ipcbus_read_property(bus,path,"Info",&result)<0||
+		result.status<0||(result.flags&IPCBUS_MSGF_ERROR);
+	ipcbus_result_release(bus,&result);
+	return gone;
+}
+
+static void test_gesture_authorization(void){
+	check(emulated_input_gesture_caller_allowed(0,AUX_ROLE_NONE)&&
+		emulated_input_gesture_caller_allowed(0,AUX_ROLE_ADMIN),
+		"a root shell, with no role or the admin role, may script touch");
+	check(!emulated_input_gesture_caller_allowed(0,AUX_ROLE_SERVICE)&&
+		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_MANAGER)&&
+		!emulated_input_gesture_caller_allowed(0,AUX_ROLE_ACCESSIBILITY),
+		"the service, manager and accessibility roles may not");
+	check(!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_NONE)&&
+		!emulated_input_gesture_caller_allowed(2000,AUX_ROLE_NONE)&&
+		!emulated_input_gesture_caller_allowed(1234,AUX_ROLE_ADMIN),
+		"no uid but root may, whatever its role");
+}
+
+static void test_gesture(void){
+	struct touch_found found={0};
+	struct recorder recorder={0};
+	emulated_input_client client={.bus=-1};
+	emulated_input_touch_caps caps;
+	static emulated_input_step steps[EMULATED_INPUT_STEP_MAX];
+	emulated_input_gesture_request tap={.service=TEST_GESTURE_PATH};
+	emulated_input_gesture_request swipe={.service=TEST_GESTURE_PATH,.swipe=true,
+		.ms=80};
+	emulated_input_gesture_request bad={.service=TEST_GESTURE_PATH,.x1=INT32_MAX};
+	char session[EMULATED_INPUT_PATH_MAX]={0};
+	struct abort_state abort_state={.left=2};
+	size_t tap_events;
+	int reader=-1,subscription=-1,count;
+	check(emulated_input_gesture_server_start(TEST_GESTURE_PATH,-1)==0,
+		"the service publishes its Gesture method");
+	(void)emulated_input_list_touch(remember_touch,&found,false);
+	check(found.path[0],"a touch capable input device is listed");
+	if(!found.path[0])goto out;
+	tap.device=swipe.device=bad.device=found.path;
+	check(emulated_input_client_open_touch(&client,found.path,&caps)==0&&
+		client.virtual_device[0]&&strcmp(client.virtual_device,found.path)&&
+		caps.x_max==found.caps.x_max&&caps.y_max==found.caps.y_max,
+		"a gesture client gets a virtual device with the real ranges");
+	if(!client.opened)goto out;
+	reader=ipcbus_create();
+	if(reader<0||open_session(reader,client.virtual_device,session,
+	   sizeof(session))<0){
+		check(false,"open a reader session on the virtual touch device");
+		goto out;
+	}
+	subscription=ipcbus_subscribe(reader,session,"Events",record_event,&recorder);
+	check(subscription>=0,"subscribe to the virtual touch device");
+	if(subscription<0)goto out;
+	/* down: [slot, id], X, Y, [BTN_TOUCH], SYN; up: [id], [BTN_TOUCH], SYN */
+	tap_events=caps.multitouch?caps.has_touch_key?9:7:caps.has_touch_key?6:4;
+	count=emulated_input_expand_tap(steps,EMULATED_INPUT_STEP_MAX,
+		caps.x_max/2,caps.y_max/2);
+	check(count==3&&!emulated_input_gesture_run(&client,&caps,steps,(size_t)count,
+		NULL,NULL)&&!wait_events(reader,&recorder,tap_events)&&
+		recorded_is(&recorder,caps.multitouch?2:0,EV_ABS,
+		caps.multitouch?ABS_MT_POSITION_X:ABS_X,caps.x_max/2)&&
+		recorded_synthetic(&recorder,0)&&
+		recorded_is(&recorder,tap_events-1,EV_SYN,SYN_REPORT,0),
+		"a tap on the virtual device reaches a reader as synthetic frames");
+	steps[0]=(emulated_input_step){.op=EMULATED_INPUT_OP_WAIT,.ms=10001};
+	errno=0;
+	check(emulated_input_gesture_run(&client,&caps,steps,1,NULL,NULL)<0&&
+		errno==EINVAL,"one wait over the cap is refused");
+	steps[0]=(emulated_input_step){.op=EMULATED_INPUT_OP_WAIT,.ms=6000};
+	steps[1]=steps[0];
+	errno=0;
+	check(emulated_input_gesture_run(&client,&caps,steps,2,NULL,NULL)<0&&
+		errno==EINVAL,"waits that add up past 10 s are refused up front");
+	/* A caller that goes away mid gesture: stop and lift at once. */
+	memset(&recorder,0,sizeof(recorder));
+	count=emulated_input_expand_swipe(steps,EMULATED_INPUT_STEP_MAX,0,0,
+		caps.x_max/2,caps.y_max/2,1000);
+	errno=0;
+	check(count>0&&emulated_input_gesture_run(&client,&caps,steps,(size_t)count,
+		alive_while_left,&abort_state)<0&&errno==ECANCELED,
+		"a gesture stops when its caller is gone");
+	emulated_input_client_close(&client);
+	/* The lift itself is seen by the kernel test's handler; a reader on a
+	 * device that is going away may not live to hear it. */
+	check(!wait_events(reader,&recorder,caps.multitouch?5:3)&&
+		recorded_synthetic(&recorder,0),
+		"the held finger's down frame reached the reader before the abort");
+	check(device_gone(reader,client.virtual_device),
+		"the virtual device is gone with its client");
+	tap.x1=found.caps.x_max/2;tap.y1=found.caps.y_max/2;
+	check(gesture_from_child(&tap,false)==0,
+		"a tap through the service method works for a root shell");
+	swipe.x2=found.caps.x_max/2;swipe.y2=found.caps.y_max/2;
+	check(gesture_from_child(&swipe,false)==0,
+		"a swipe through the service method works for a root shell");
+	check(gesture_from_child(&bad,false)==EINVAL,
+		"a point outside the device's axes is refused");
+	check(gesture_from_child(&tap,true)==EACCES,
+		"a non-root caller is refused by the method's permission");
+	/* This process holds a service role itself, as any other service would. */
+	check(gesture_child(&tap,false,true)==EACCES,
+		"a caller holding a service role is refused");
+out:
+	if(subscription>=0)ipcbus_close(subscription);
+	if(reader>=0)ipcbus_destroy(reader);
+	emulated_input_client_close(&client);
+	emulated_input_gesture_server_stop();
 }
 
 static void test_injection(void){
@@ -616,6 +931,10 @@ int main(int argc,char**argv){
 	test_model();
 	test_ui();
 	test_injection();
+	test_gesture_expansion();
+	test_gesture_frames();
+	test_gesture_authorization();
+	test_gesture();
 	if(failed){
 		printf("emulated-input selftest: %u passed, %u failed\n",passed,failed);
 		return 1;

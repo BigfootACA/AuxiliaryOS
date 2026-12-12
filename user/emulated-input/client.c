@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<ipcbus.h>
 #include<linux/input-event-codes.h>
+#include<stdint.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -56,40 +57,193 @@ static int device_name(int bus,const char*path,char*name,size_t size){
 	return 0;
 }
 
-static int find_keyboard(emulated_input_client*client){
+/* Walks the Open methods of the input devices; stops when visit returns true. */
+static int each_device(int bus,bool(*visit)(int bus,const char*path,void*opaque),
+	void*opaque){
 	ipcbus_list_cursor cursor={0};
-	char found[EMULATED_INPUT_PATH_MAX]={0};
-	for(;;){
+	bool stop=false;
+	while(!stop){
 		ipcbus_result result={0};
 		ipcbus_view rows;
-		int r=ipcbus_list_page(client->bus,EMULATED_INPUT_BUS_PATH,
-			&cursor,&result);
+		int r=ipcbus_list_page(bus,EMULATED_INPUT_BUS_PATH,&cursor,&result);
 		if(r<0)return -1;
 		rows=result.value;
-		for(size_t index=0;index<ipcbus_view_count(rows);index++){
+		for(size_t index=0;index<ipcbus_view_count(rows)&&!stop;index++){
 			ipcbus_view row=ipcbus_view_at(rows,index);
 			const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
 			const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
 			int64_t kind;
 			if(!path||!name||strcmp(name,"Open")||
 			   !ipcbus_view_int(ipcbus_view_get(row,"kind"),&kind)||
-			   kind!=IPCBUS_OBJ_METHOD||strstr(path,"/session/")||
-			   !path_is_keyboard(client->bus,path))continue;
-			snprintf(found,sizeof(found),"%s",path);
-			break;
+			   kind!=IPCBUS_OBJ_METHOD||strstr(path,"/session/"))continue;
+			stop=visit(bus,path,opaque);
 		}
-		ipcbus_result_release(client->bus,&result);
-		if(found[0]||cursor.done)break;
+		ipcbus_result_release(bus,&result);
+		if(cursor.done)break;
 	}
-	if(!found[0]){
-		errno=ENODEV;
-		return -1;
-	}
-	snprintf(client->device,sizeof(client->device),"%s",found);
 	return 0;
 }
 
-static int open_device(emulated_input_client*client){
+struct find_keyboard_state{
+	char found[EMULATED_INPUT_PATH_MAX];
+};
+
+static bool visit_keyboard(int bus,const char*path,void*opaque){
+	struct find_keyboard_state*state=opaque;
+	if(!path_is_keyboard(bus,path))return false;
+	snprintf(state->found,sizeof(state->found),"%s",path);
+	return true;
+}
+
+static int find_keyboard(emulated_input_client*client){
+	struct find_keyboard_state state={0};
+	if(each_device(client->bus,visit_keyboard,&state)<0)return -1;
+	if(!state.found[0]){
+		errno=ENODEV;
+		return -1;
+	}
+	snprintf(client->device,sizeof(client->device),"%s",state.found);
+	return 0;
+}
+
+/* The geometry the touch axes of a device report, from its Axes snapshot. */
+static int read_axes(int bus,const char*path,emulated_input_touch_caps*caps,
+	bool*has_x,bool*has_y,bool*has_mt_x,bool*has_mt_y){
+	ipcbus_value*request=ipcbus_value_map();
+	ipcbus_result result={0};
+	int r;
+	if(!request){
+		errno=ENOMEM;
+		return -1;
+	}
+	ipcbus_value_set(request,"name",ipcbus_value_string("Axes"));
+	r=ipcbus_call_method(bus,path,"Snapshot",request,&result);
+	ipcbus_value_free(request);
+	if(r<0)return -1;
+	if(result.status<0||(result.flags&IPCBUS_MSGF_ERROR)){
+		errno=result.status<0?-result.status:EIO;
+		ipcbus_result_release(bus,&result);
+		return -1;
+	}
+	for(size_t index=0;index<ipcbus_view_count(result.value);index++){
+		ipcbus_view row=ipcbus_view_at(result.value,index);
+		int64_t code,minimum,maximum;
+		if(!ipcbus_view_int(ipcbus_view_get(row,"code"),&code)||
+		   !ipcbus_view_int(ipcbus_view_get(row,"min"),&minimum)||
+		   !ipcbus_view_int(ipcbus_view_get(row,"max"),&maximum)||
+		   minimum<INT32_MIN||maximum>INT32_MAX)continue;
+		switch(code){
+		case ABS_X:
+			*has_x=true;caps->x_min=(int32_t)minimum;caps->x_max=(int32_t)maximum;
+			break;
+		case ABS_Y:
+			*has_y=true;caps->y_min=(int32_t)minimum;caps->y_max=(int32_t)maximum;
+			break;
+		case ABS_MT_POSITION_X:
+			*has_mt_x=true;caps->x_min=(int32_t)minimum;caps->x_max=(int32_t)maximum;
+			break;
+		case ABS_MT_POSITION_Y:
+			*has_mt_y=true;caps->y_min=(int32_t)minimum;caps->y_max=(int32_t)maximum;
+			break;
+		case ABS_MT_SLOT:
+			caps->has_slot=true;caps->slot_max=(int32_t)maximum;
+			break;
+		case ABS_MT_TRACKING_ID:
+			caps->has_tracking_id=true;caps->tracking_max=(int32_t)maximum;
+			break;
+		}
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
+static int probe_touch(int bus,const char*path,emulated_input_touch_caps*caps,
+	bool strict){
+	emulated_input_touch_caps found={0};
+	bool x=false,y=false,mt_x=false,mt_y=false;
+	ipcbus_result result={0};
+	char name[EMULATED_INPUT_NAME_MAX];
+	/* A virtual touchscreen of a gesture under way is not a device to drive. */
+	if(device_name(bus,path,name,sizeof(name))==0&&
+	   !strcmp(name,EMULATED_INPUT_VIRTUAL_NAME)){
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(read_axes(bus,path,&found,&x,&y,&mt_x,&mt_y)<0)return -1;
+	if(ipcbus_read_property(bus,path,"Keys",&result)>=0){
+		found.has_touch_key=key_supported(result.value,BTN_TOUCH);
+		ipcbus_result_release(bus,&result);
+	}
+	found.multitouch=mt_x&&mt_y;
+	/* Without multitouch the single-touch axes carry the position. */
+	if(!found.multitouch){
+		if(!x||!y||(strict&&!found.has_touch_key)){
+			errno=ENOTSUP;
+			return -1;
+		}
+		found.has_slot=found.has_tracking_id=false;
+	}
+	*caps=found;
+	return 0;
+}
+
+struct find_touch_state{
+	emulated_input_touch_caps*caps;
+	char found[EMULATED_INPUT_PATH_MAX];
+};
+
+static bool visit_touch(int bus,const char*path,void*opaque){
+	struct find_touch_state*state=opaque;
+	emulated_input_touch_caps caps;
+	if(probe_touch(bus,path,&caps,true)<0)return false;
+	*state->caps=caps;
+	snprintf(state->found,sizeof(state->found),"%s",path);
+	return true;
+}
+
+static int find_touch(emulated_input_client*client,emulated_input_touch_caps*caps){
+	struct find_touch_state state={.caps=caps};
+	if(each_device(client->bus,visit_touch,&state)<0)return -1;
+	if(!state.found[0]){
+		errno=ENODEV;
+		return -1;
+	}
+	snprintf(client->device,sizeof(client->device),"%s",state.found);
+	return 0;
+}
+
+struct list_touch_state{
+	emulated_input_touch_show_fn show;
+	void*opaque;
+	bool strict;
+};
+
+static bool visit_list_touch(int bus,const char*path,void*opaque){
+	struct list_touch_state*state=opaque;
+	emulated_input_touch_caps caps;
+	char name[EMULATED_INPUT_NAME_MAX];
+	if(probe_touch(bus,path,&caps,state->strict)<0)return false;
+	if(device_name(bus,path,name,sizeof(name))<0)name[0]=0;
+	state->show(state->opaque,path,name,&caps);
+	return false;
+}
+
+int emulated_input_list_touch(emulated_input_touch_show_fn show,void*opaque,
+	bool strict){
+	struct list_touch_state state={show,opaque,strict};
+	int bus,r;
+	if(!show){
+		errno=EINVAL;
+		return -1;
+	}
+	if((bus=ipcbus_create())<0)return -1;
+	ipcbus_set_timeout(bus,3000);
+	r=each_device(bus,visit_list_touch,&state);
+	ipcbus_destroy(bus);
+	return r;
+}
+
+static int open_device(emulated_input_client*client,const char*method){
 	ipcbus_value*request=ipcbus_value_map();
 	ipcbus_result result={0};
 	const char*path;
@@ -99,7 +253,7 @@ static int open_device(emulated_input_client*client){
 		errno=ENOMEM;
 		return -1;
 	}
-	r=ipcbus_call_method(client->bus,client->device,"Open",request,&result);
+	r=ipcbus_call_method(client->bus,client->device,method,request,&result);
 	ipcbus_value_free(request);
 	if(r<0)return -1;
 	if(result.status<0)error=-result.status;
@@ -116,6 +270,17 @@ static int open_device(emulated_input_client*client){
 		return -1;
 	}
 	snprintf(client->session,sizeof(client->session),"%s",path);
+	if(!strcmp(method,"CreateVirtual")){
+		const char*device=ipcbus_view_string(
+			ipcbus_view_get(result.value,"device"),NULL);
+		if(!device||strlen(device)>=sizeof(client->virtual_device)){
+			ipcbus_result_release(client->bus,&result);
+			errno=EBADMSG;
+			return -1;
+		}
+		snprintf(client->virtual_device,sizeof(client->virtual_device),"%s",
+			device);
+	}
 	ipcbus_result_release(client->bus,&result);
 	if(strncmp(client->session,EMULATED_INPUT_DEVICE_PREFIX,
 	   strlen(EMULATED_INPUT_DEVICE_PREFIX))||
@@ -126,8 +291,8 @@ static int open_device(emulated_input_client*client){
 	return 0;
 }
 
-int emulated_input_client_open(emulated_input_client*client,
-	const char*device){
+static int client_open(emulated_input_client*client,const char*device,
+	emulated_input_touch_caps*touch){
 	if(!client){
 		errno=EINVAL;
 		return -1;
@@ -139,6 +304,7 @@ int emulated_input_client_open(emulated_input_client*client,
 		client->opened=false;
 		client->device[0]=0;
 		client->session[0]=0;
+		client->virtual_device[0]=0;
 		client->name[0]=0;
 	}
 	client->error=0;
@@ -153,10 +319,14 @@ int emulated_input_client_open(emulated_input_client*client,
 			goto fail;
 		}
 		snprintf(client->device,sizeof(client->device),"%s",device);
+	}else if(touch){
+		if(find_touch(client,touch)<0)goto fail;
 	}else if(find_keyboard(client)<0)goto fail;
+	if(touch&&device&&probe_touch(client->bus,client->device,touch,false)<0)
+		goto fail;
 	if(device_name(client->bus,client->device,client->name,
 	   sizeof(client->name))<0)goto fail;
-	if(open_device(client)<0)goto fail;
+	if(open_device(client,touch?"CreateVirtual":"Open")<0)goto fail;
 	client->opened=true;
 	client->error=0;
 	return 0;
@@ -213,6 +383,20 @@ int emulated_input_client_send(void*opaque,
 	return answer_status(client->bus,&result);
 }
 
+int emulated_input_client_open(emulated_input_client*client,
+	const char*device){
+	return client_open(client,device,NULL);
+}
+
+int emulated_input_client_open_touch(emulated_input_client*client,
+	const char*device,emulated_input_touch_caps*caps){
+	if(!caps){
+		errno=EINVAL;
+		return -1;
+	}
+	return client_open(client,device,caps);
+}
+
 void emulated_input_client_close(emulated_input_client*client){
 	if(!client)return;
 	if(client->bus_open)ipcbus_destroy(client->bus);
@@ -221,5 +405,6 @@ void emulated_input_client_close(emulated_input_client*client){
 	client->opened=false;
 	client->device[0]=0;
 	client->session[0]=0;
+	client->virtual_device[0]=0;
 	client->name[0]=0;
 }

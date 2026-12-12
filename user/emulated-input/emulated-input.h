@@ -42,6 +42,8 @@ typedef struct emulated_input_client{
 	bool opened;
 	char device[EMULATED_INPUT_PATH_MAX];
 	char session[EMULATED_INPUT_PATH_MAX];
+	/* For a touch client: the virtual device the session drives. */
+	char virtual_device[EMULATED_INPUT_PATH_MAX];
 	char name[EMULATED_INPUT_NAME_MAX];
 }emulated_input_client;
 
@@ -61,5 +63,124 @@ extern int emulated_input_client_open(emulated_input_client*client,
 extern int emulated_input_client_send(void*opaque,
 	const emulated_input_event*events,size_t count);
 extern void emulated_input_client_close(emulated_input_client*client);
+
+/*
+ * Scripted touch. A gesture is a list of steps that the service turns into
+ * Linux multitouch protocol B frames on a touch device; coordinates are in
+ * the device's own axis units. The "Gesture" method of the service object
+ * is root-only (mode 0700) and is how the command line reaches it.
+ */
+#define EMULATED_INPUT_GESTURE_PATH "/system/emulated-input"
+#define EMULATED_INPUT_GESTURE_METHOD "Gesture"
+#define EMULATED_INPUT_FRAME_MS 16U
+#define EMULATED_INPUT_TAP_MS 50U
+#define EMULATED_INPUT_SWIPE_DEFAULT_MS 300U
+#define EMULATED_INPUT_SWIPE_MAX_MS 10000U
+#define EMULATED_INPUT_WAIT_MAX_MS 10000U
+/* All the waits of one gesture together; a finger is never held longer. */
+#define EMULATED_INPUT_GESTURE_MAX_MS 10000U
+#define EMULATED_INPUT_VIRTUAL_NAME "emulated-input virtual touchscreen"
+/* One down, a wait and a move per frame of the longest swipe, and the up. */
+#define EMULATED_INPUT_STEP_MAX 1300U
+#define EMULATED_INPUT_SLOT_MAX 32U
+
+enum emulated_input_op{
+	EMULATED_INPUT_OP_DOWN,
+	EMULATED_INPUT_OP_MOVE,
+	EMULATED_INPUT_OP_UP,
+	EMULATED_INPUT_OP_WAIT,
+};
+
+typedef struct emulated_input_step{
+	enum emulated_input_op op;
+	unsigned slot;
+	int32_t x,y;
+	unsigned ms;
+}emulated_input_step;
+
+typedef struct emulated_input_touch_caps{
+	bool multitouch;
+	bool has_slot;
+	bool has_tracking_id;
+	bool has_touch_key;
+	int32_t x_min,x_max,y_min,y_max;
+	int32_t slot_max;
+	int32_t tracking_max;
+}emulated_input_touch_caps;
+
+/* A tap is a down, a short hold and an up; each returns the step count or -1. */
+extern int emulated_input_expand_tap(emulated_input_step*steps,size_t capacity,
+	int32_t x,int32_t y);
+extern int emulated_input_expand_swipe(emulated_input_step*steps,
+	size_t capacity,int32_t x1,int32_t y1,int32_t x2,int32_t y2,unsigned ms);
+/* "X,Y" and "X1,Y1,X2,Y2[,MS]"; -1 with errno EINVAL on any other text. */
+extern int emulated_input_parse_tap(const char*text,int32_t*x,int32_t*y);
+extern int emulated_input_parse_swipe(const char*text,int32_t*x1,int32_t*y1,
+	int32_t*x2,int32_t*y2,unsigned*ms);
+/* What a run remembers between steps: the slot addressed, ids, fingers down. */
+typedef struct emulated_input_touch_state{
+	unsigned last_slot;
+	unsigned next_id;
+	uint32_t held;
+}emulated_input_touch_state;
+
+#define EMULATED_INPUT_STEP_EVENTS_MAX 8U
+
+extern void emulated_input_touch_state_init(emulated_input_touch_state*state);
+/*
+ * The events of one step for a device, ending in SYN_REPORT; WAIT has none.
+ * Returns the event count, or -1 with EINVAL for a point outside the
+ * device's axes or a finger that is not in the state the step expects.
+ */
+extern int emulated_input_step_events(const emulated_input_touch_caps*caps,
+	emulated_input_touch_state*state,const emulated_input_step*step,
+	emulated_input_event*events,size_t capacity);
+/*
+ * Opens a virtual touch device of the session's own, with the ranges of the
+ * real one (NULL takes the first touchscreen found), and a session on it.
+ */
+extern int emulated_input_client_open_touch(emulated_input_client*client,
+	const char*device,emulated_input_touch_caps*caps);
+/*
+ * Plays the steps. alive, if given, is asked before each step and ends the
+ * run with ECANCELED when it says no; waits longer than EMULATED_INPUT_WAIT_MAX_MS
+ * or together than EMULATED_INPUT_GESTURE_MAX_MS are refused up front.
+ */
+extern int emulated_input_gesture_run(emulated_input_client*client,
+	const emulated_input_touch_caps*caps,const emulated_input_step*steps,
+	size_t count,bool(*alive)(void*opaque),void*opaque);
+/* Who may ask the service for a gesture: root with no role or the admin role. */
+extern bool emulated_input_gesture_caller_allowed(uint32_t uid,unsigned role);
+/*
+ * Calls show for each device that reports touch; strict wants a real
+ * touchscreen (multitouch, or a single touch with BTN_TOUCH), otherwise any
+ * device with absolute positions qualifies.
+ */
+typedef void(*emulated_input_touch_show_fn)(void*opaque,const char*path,
+	const char*name,const emulated_input_touch_caps*caps);
+extern int emulated_input_list_touch(emulated_input_touch_show_fn show,
+	void*opaque,bool strict);
+
+/*
+ * The service side: a thread answering Gesture at path on bus, which is the
+ * bus esysmgr hands a unit that owns its path; a negative bus makes one.
+ */
+extern int emulated_input_gesture_server_start(const char*path,int bus);
+extern void emulated_input_gesture_server_stop(void);
+typedef struct emulated_input_gesture_request{
+	/* The service object; NULL for EMULATED_INPUT_GESTURE_PATH. */
+	const char*service;
+	const char*device;
+	bool swipe;
+	int32_t x1,y1,x2,y2;
+	unsigned ms;
+}emulated_input_gesture_request;
+
+/*
+ * The command line side: asks the running service to tap or swipe. Returns
+ * 0, else -1 with errno; message receives the service's explanation, if any.
+ */
+extern int emulated_input_gesture_call(
+	const emulated_input_gesture_request*request,char*message,size_t size);
 
 #endif

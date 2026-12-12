@@ -12,6 +12,7 @@ service:
   mode: foreground
   security:
     role: service
+  bus-own: [/system/emulated-input]
   console: log
   actions:
     start:

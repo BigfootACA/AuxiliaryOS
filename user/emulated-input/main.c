@@ -6,6 +6,9 @@
 #include<gui/shell-prefs.h>
 #include<errno.h>
 #include<getopt.h>
+#include<ipcbus.h>
+#include<limits.h>
+#include<unistd.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -25,9 +28,16 @@ static void emulated_input_usage(const char*name){
 		"Usage: %s [OPTION]...\n"
 		"Inject keyboard events through the input service.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
-		"      --device=PATH    use the input device at PATH\n"
+		"      --device=PATH    use the input device at PATH (keyboard, or touch\n"
+		"                       device for --tap and --swipe)\n"
 		"      --once           render once and exit\n"
-		"  -h, --help           display this help and exit\n",
+		"  -h, --help           display this help and exit\n\n"
+		"Drive a touchscreen through the running service (root only). Coordinates\n"
+		"are in the device's own axis units; --list-touch shows them.\n\n"
+		"      --tap=X,Y                  tap at X,Y\n"
+		"      --swipe=X1,Y1,X2,Y2[,MS]   swipe over MS milliseconds (default 300,\n"
+		"                                 16 to 10000)\n"
+		"      --list-touch               list touch devices and their ranges\n",
 		name
 	);
 }
@@ -41,6 +51,65 @@ static int emulated_input_parse_unsigned(const char*text,unsigned maximum,
 	value=strtoul(text,&end,10);
 	if(errno||end==text||*end||value>maximum)return -1;
 	*result=(unsigned)value;
+	return 0;
+}
+
+/* The bus esysmgr made for the path this unit owns, else -1. */
+static int emulated_input_service_bus(void){
+	const char*text=getenv("ESYSMGR_BUS_FD");
+	char*end;
+	long value;
+	int bus;
+	if(!text||!text[0])return -1;
+	errno=0;
+	value=strtol(text,&end,10);
+	if(errno||*end||value<0||value>INT_MAX)return -1;
+	bus=ipcbus_import((int)value);
+	if(bus>=0)close((int)value);
+	return bus;
+}
+
+static void emulated_input_show_touch(void*opaque,const char*path,
+	const char*name,const emulated_input_touch_caps*caps){
+	(void)opaque;
+	printf("%s  %s  %s  x %d..%d  y %d..%d%s\n",path,name,
+		caps->multitouch?"multitouch":"single-touch",caps->x_min,caps->x_max,
+		caps->y_min,caps->y_max,caps->has_touch_key?"  BTN_TOUCH":"");
+}
+
+/* The command line side of scripted touch; returns the exit status. */
+static int emulated_input_touch_command(const char*tap,const char*swipe,
+	bool list,const char*device){
+	emulated_input_gesture_request request={.device=device,.swipe=swipe!=NULL};
+	char message[128];
+	if(list){
+		if(emulated_input_list_touch(emulated_input_show_touch,NULL,false)<0){
+			fprintf(stderr,"emulated-input: list touch devices: %s\n",
+				strerror(errno));
+			return 1;
+		}
+		return 0;
+	}
+	if(swipe&&emulated_input_parse_swipe(swipe,&request.x1,&request.y1,
+	   &request.x2,&request.y2,&request.ms)<0){
+		fprintf(stderr,"emulated-input: --swipe wants X1,Y1,X2,Y2[,MS] with MS "
+			"from %u to %u\n",EMULATED_INPUT_FRAME_MS,EMULATED_INPUT_SWIPE_MAX_MS);
+		return 2;
+	}
+	if(tap&&emulated_input_parse_tap(tap,&request.x1,&request.y1)<0){
+		fprintf(stderr,"emulated-input: --tap wants X,Y\n");
+		return 2;
+	}
+	if(emulated_input_gesture_call(&request,message,sizeof(message))<0){
+		if(errno==ENOENT){
+			fprintf(stderr,"emulated-input: the emulated-input service is not "
+				"running; start it first with: esysctl start emulated-input\n");
+			return 1;
+		}
+		fprintf(stderr,"emulated-input: %s: %s\n",swipe?"swipe":"tap",
+			message[0]?message:strerror(errno));
+		return 1;
+	}
 	return 0;
 }
 
@@ -62,15 +131,26 @@ int main(int argc,char**argv){
 		return 0;
 	}
 #endif
-	enum{EMULATED_INPUT_OPT_DEVICE=256,EMULATED_INPUT_OPT_ONCE};
+	enum{
+		EMULATED_INPUT_OPT_DEVICE=256,
+		EMULATED_INPUT_OPT_ONCE,
+		EMULATED_INPUT_OPT_TAP,
+		EMULATED_INPUT_OPT_SWIPE,
+		EMULATED_INPUT_OPT_LIST_TOUCH,
+		EMULATED_INPUT_OPT_WAIT,
+	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"device",required_argument,NULL,EMULATED_INPUT_OPT_DEVICE},
 		{"once",no_argument,NULL,EMULATED_INPUT_OPT_ONCE},
+		{"tap",required_argument,NULL,EMULATED_INPUT_OPT_TAP},
+		{"swipe",required_argument,NULL,EMULATED_INPUT_OPT_SWIPE},
+		{"list-touch",no_argument,NULL,EMULATED_INPUT_OPT_LIST_TOUCH},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	const char*device=NULL;
+	const char*device=NULL,*tap=NULL,*swipe=NULL;
+	bool list_touch=false,display_given=false;
 	struct aux_lv_app_host host={
 		.domain="emulated-input",
 		.title=N_("Emulated Input"),
@@ -87,6 +167,7 @@ int main(int argc,char**argv){
 	int option,rc;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
+		display_given=true;
 		if(emulated_input_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,
 		   &host.output)<0){
 			emulated_input_usage(argv[0]);
@@ -94,13 +175,24 @@ int main(int argc,char**argv){
 		}
 		break;
 	case EMULATED_INPUT_OPT_DEVICE:device=optarg;break;
-	case EMULATED_INPUT_OPT_ONCE:host.once=true;break;
+	case EMULATED_INPUT_OPT_ONCE:host.once=true;display_given=true;break;
+	case EMULATED_INPUT_OPT_TAP:tap=optarg;break;
+	case EMULATED_INPUT_OPT_SWIPE:swipe=optarg;break;
+	case EMULATED_INPUT_OPT_LIST_TOUCH:list_touch=true;break;
 	case 'h':emulated_input_usage(argv[0]);return 0;
 	default:emulated_input_usage(argv[0]);return 2;
 	}
 	if(optind!=argc){
 		emulated_input_usage(argv[0]);
 		return 2;
+	}
+	if(tap||swipe||list_touch){
+		/* One touch command at a time, and none of the keyboard window's options. */
+		if(!!tap+!!swipe+list_touch!=1||display_given||(list_touch&&device)){
+			emulated_input_usage(argv[0]);
+			return 2;
+		}
+		return emulated_input_touch_command(tap,swipe,list_touch,device);
 	}
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
@@ -120,7 +212,12 @@ int main(int argc,char**argv){
 	emulated_input_ui_init(&emulated_input_window,&emulated_input_keys,
 		emulated_input_main.opened,emulated_input_main.name,
 		emulated_input_main.error);
+	if(emulated_input_gesture_server_start(EMULATED_INPUT_GESTURE_PATH,
+	   emulated_input_service_bus())<0)
+		fprintf(stderr,"emulated-input: touch scripting is off: %s\n",
+			strerror(errno));
 	rc=aux_lv_app_run(&host);
+	emulated_input_gesture_server_stop();
 	if(rc<0)fprintf(stderr,"emulated-input: %s\n",strerror(errno));
 	return rc<0?1:rc;
 }
