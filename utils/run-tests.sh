@@ -3008,7 +3008,7 @@ if group_selected wakeup;then
 fi
 
 if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_selected s2idle;then
-	S2IDLE_ARGS="loglevel=6 s2idle_backend driver_selftest=s2idle poweroff_after_test ktest_only=s2idle"
+	S2IDLE_ARGS="loglevel=6 reboot_no_action_test s2idle_backend driver_selftest=s2idle poweroff_after_test ktest_only=s2idle"
 	run_case "s2idle-smp1" 1 yes "$S2IDLE_ARGS"
 	run_case "s2idle-smp4" 4 yes "$S2IDLE_ARGS"
 	run_case "s2idle-no-backend" 1 yes "loglevel=6 poweroff_after_test ktest_only=s2idle-unsupported"
