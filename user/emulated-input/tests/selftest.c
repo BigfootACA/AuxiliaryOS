@@ -613,33 +613,76 @@ static void remember_touch(void*opaque,const char*path,const char*name,
 	found->caps=*caps;
 }
 
-/* What a plain root shell does: no role, a request to the service object. */
-static int gesture_child(const emulated_input_gesture_request*request,
-	bool drop_uid,bool keep_role){
+/* Who asks for a gesture: a root shell, root with no role, a plain user, or this process's own service. */
+enum gesture_caller{GESTURE_ADMIN,GESTURE_NONE,GESTURE_USER,GESTURE_SERVICE};
+
+/* The request to the service object as the process at hand is, and the errno it fails with. */
+static int gesture_call_status(const emulated_input_gesture_request*request){
 	char message[128]={0};
-	if(drop_uid){
-		if(setgroups(0,NULL)||setresgid(1234,1234,1234)||
-		   setresuid(1234,1234,1234))return 255;
-	}else if(!keep_role&&prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return 255;
 	if(!emulated_input_gesture_call(request,message,sizeof(message)))return 0;
 	return errno>0&&errno<255?errno:254;
 }
 
-/* The errno a request fails with from such a process, 0 when it works. */
-static int gesture_from_child(const emulated_input_gesture_request*request,
-	bool drop_uid){
-	int status=0;
-	pid_t child=fork();
-	if(child==0)_exit(gesture_child(request,drop_uid,false));
-	if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
-	return WEXITSTATUS(status);
+/*
+ * The admin role takes hold at an exec, and an admin root keeps it through
+ * the next, so a root shell is this image again, which then asks.
+ */
+static int gesture_exec_admin(const emulated_input_gesture_request*request){
+	char numbers[7][16];
+	char*args[]={
+		(char*)TEST_SERVICE_BINARY,(char*)"--gesture-caller",
+		(char*)(request->service?request->service:""),
+		(char*)(request->device?request->device:""),
+		numbers[0],numbers[1],numbers[2],numbers[3],numbers[4],numbers[5],
+		numbers[6],NULL,
+	};
+	snprintf(numbers[0],sizeof(numbers[0]),"%d",request->swipe);
+	snprintf(numbers[1],sizeof(numbers[1]),"%d",request->x1);
+	snprintf(numbers[2],sizeof(numbers[2]),"%d",request->y1);
+	snprintf(numbers[3],sizeof(numbers[3]),"%d",request->x2);
+	snprintf(numbers[4],sizeof(numbers[4]),"%d",request->y2);
+	snprintf(numbers[5],sizeof(numbers[5]),"%u",request->ms);
+	snprintf(numbers[6],sizeof(numbers[6]),"%u",request->wait_ms);
+	execv(args[0],args);
+	return 253;
 }
 
-/* The same from a child that keeps this process's service role, and so its unit. */
-static int gesture_from_service_child(const emulated_input_gesture_request*request){
+static int gesture_caller_main(char**argv){
+	emulated_input_gesture_request request={
+		.service=argv[2][0]?argv[2]:NULL,.device=argv[3][0]?argv[3]:NULL,
+		.swipe=atoi(argv[4]),.x1=atoi(argv[5]),.y1=atoi(argv[6]),
+		.x2=atoi(argv[7]),.y2=atoi(argv[8]),
+		.ms=(unsigned)strtoul(argv[9],NULL,10),
+		.wait_ms=(unsigned)strtoul(argv[10],NULL,10),
+	};
+	return gesture_call_status(&request);
+}
+
+/* The request to the service object, from a child that is who asks. */
+static int gesture_child(const emulated_input_gesture_request*request,
+	enum gesture_caller who){
+	switch(who){
+		case GESTURE_ADMIN:
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0)<0)return 255;
+			return gesture_exec_admin(request);
+		case GESTURE_NONE:
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return 255;
+			break;
+		case GESTURE_USER:
+			if(setgroups(0,NULL)||setresgid(1234,1234,1234)||
+			   setresuid(1234,1234,1234))return 255;
+			break;
+		case GESTURE_SERVICE:break;
+	}
+	return gesture_call_status(request);
+}
+
+/* The errno a request fails with from such a process, 0 when it works. */
+static int gesture_from(const emulated_input_gesture_request*request,
+	enum gesture_caller who){
 	int status=0;
 	pid_t child=fork();
-	if(child==0)_exit(gesture_child(request,false,true));
+	if(child==0)_exit(gesture_child(request,who));
 	if(child<0||waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
 }
@@ -748,14 +791,14 @@ static void test_gesture(void){
 		int waiter_status=-1;
 		patient.wait_ms=5000;
 		clock_gettime(CLOCK_MONOTONIC,&before);
-		check(gesture_from_child(&early,false)==ENOENT,
+		check(gesture_from(&early,GESTURE_ADMIN)==ENOENT,
 			"without the service a gesture fails with ENOENT at once");
 		clock_gettime(CLOCK_MONOTONIC,&after);
 		took=(long)(after.tv_sec-before.tv_sec)*1000L+
 			(after.tv_nsec-before.tv_nsec)/1000000L;
 		check(took<1000,"and does not wait when it was not asked to");
 		waiter=fork();
-		if(waiter==0)_exit(gesture_child(&patient,false,false));
+		if(waiter==0)_exit(gesture_child(&patient,GESTURE_ADMIN));
 		usleep(500000);
 		check(emulated_input_gesture_server_start(TEST_GESTURE_PATH,-1)==0,
 			"the service publishes its Gesture method");
@@ -844,14 +887,14 @@ static void test_gesture(void){
 	check(device_gone(reader,client.virtual_device),
 		"the virtual device is gone with its client");
 	tap.x1=found.caps.x_max/2;tap.y1=found.caps.y_max/2;
-	check(gesture_from_child(&tap,false)==0,
-		"a tap through the service method works for a root shell");
+	check(gesture_from(&tap,GESTURE_ADMIN)==0,
+		"a tap through the service method works for a root shell with the admin role");
 	swipe.x2=found.caps.x_max/2;swipe.y2=found.caps.y_max/2;
-	check(gesture_from_child(&swipe,false)==0,
-		"a swipe through the service method works for a root shell");
-	check(gesture_from_child(&bad,false)==EINVAL,
+	check(gesture_from(&swipe,GESTURE_ADMIN)==0,
+		"a swipe through the service method works for a root shell with the admin role");
+	check(gesture_from(&bad,GESTURE_ADMIN)==EINVAL,
 		"a point outside the device's axes is refused");
-	check(gesture_from_child(&tap,true)==EACCES,
+	check(gesture_from(&tap,GESTURE_USER)==EACCES,
 		"a non-root caller is refused by the method's permission");
 	/* A failed gesture does not end the service, and back-to-back ones all work. */
 	{
@@ -859,14 +902,14 @@ static void test_gesture(void){
 		pid_t first,second;
 		int first_status=-1,second_status=-1;
 		for(unsigned index=0;index<12;index++)
-			good+=gesture_from_child(index%4==3?&bad:&tap,false)==
+			good+=gesture_from(index%4==3?&bad:&tap,GESTURE_ADMIN)==
 				(index%4==3?EINVAL:0);
 		check(good==12,"twelve gestures in a row, some failing, are all answered");
 		/* Two callers at once are served one after the other. */
 		first=fork();
-		if(first==0)_exit(gesture_child(&swipe,false,false));
+		if(first==0)_exit(gesture_child(&swipe,GESTURE_ADMIN));
 		second=fork();
-		if(second==0)_exit(gesture_child(&tap,false,false));
+		if(second==0)_exit(gesture_child(&tap,GESTURE_ADMIN));
 		if(first>0&&waitpid(first,&first_status,0)==first&&WIFEXITED(first_status))
 			first_status=WEXITSTATUS(first_status);
 		else first_status=-1;
@@ -875,18 +918,18 @@ static void test_gesture(void){
 		else second_status=-1;
 		check(first_status==0&&second_status==0,
 			"two callers at once both get their gesture");
-		check(gesture_from_child(&tap,false)==0,
+		check(gesture_from(&tap,GESTURE_ADMIN)==0,
 			"the service still answers after all of them");
 	}
 	/* This process is the service of its unit, as any other would be: the unit file's list decides. */
 	setenv(EMULATED_INPUT_CALLERS_ENV,"emulated-input",1);
-	check(gesture_from_service_child(&tap)==0,
+	check(gesture_from(&tap,GESTURE_SERVICE)==0,
 		"a service of a listed unit may script touch");
 	setenv(EMULATED_INPUT_CALLERS_ENV,"confd",1);
-	check(gesture_from_service_child(&tap)==EACCES,
+	check(gesture_from(&tap,GESTURE_SERVICE)==EACCES,
 		"the same service is refused once its unit is not listed");
 	unsetenv(EMULATED_INPUT_CALLERS_ENV);
-	check(gesture_from_service_child(&tap)==EACCES,
+	check(gesture_from(&tap,GESTURE_SERVICE)==EACCES,
 		"and when its unit file lists none");
 out:
 	if(subscription>=0)ipcbus_close(subscription);
@@ -1047,13 +1090,13 @@ static int denied_service_main(const char*unit){
 		printf("emulated-input selftest: cannot serve Gesture: %s\n",strerror(errno));
 		return 64;
 	}
-	gesture=gesture_from_service_child(&bad);
+	gesture=gesture_from(&bad,GESTURE_SERVICE);
 	/*
 	 * The same service once it drops its role is root with none, which the
 	 * check takes for the administrator, so it is admitted: pinned, so that
 	 * the full-root rule that ends it turns this expectation with it.
 	 */
-	dropped=gesture_from_child(&bad,false);
+	dropped=gesture_from(&bad,GESTURE_NONE);
 	emulated_input_gesture_server_stop();
 	if(gesture!=EACCES)result|=4;
 	if(dropped!=EINVAL)result|=8;
@@ -1101,6 +1144,8 @@ static bool start_emulated_input_unit(void)
 int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--denied"))
 		return denied_service_main(argc>2?argv[2]:NULL);
+	if(argc==11&&!strcmp(argv[1],"--gesture-caller"))
+		return gesture_caller_main(argv);
 	if(argc>1&&!strcmp(argv[1],"--service")){
 		if(!service_role_active("emulated-input")){
 			printf("emulated-input selftest: service role was not installed\n");
@@ -1112,15 +1157,22 @@ int main(int argc,char**argv){
 			printf("emulated-input selftest: esysmgr Start failed\n");
 			return 1;
 		}
-		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"emulated-input",0,0)<0){
-			printf("emulated-input selftest: cannot request its service role: %s\n",
-				strerror(errno));
+		/*
+		 * esysmgr gave this process its role, and with it the admin grant the
+		 * callers of its root shells take their role from: asking for the
+		 * role again would end the grant, so it stays as it is.
+		 */
+		if(!service_role_active("emulated-input")){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"emulated-input",0,0)<0){
+				printf("emulated-input selftest: cannot request its service role: %s\n",
+					strerror(errno));
+				return 1;
+			}
+			execv(TEST_SERVICE_BINARY,arguments);
+			printf("emulated-input selftest: cannot execute %s: %s\n",
+				TEST_SERVICE_BINARY,strerror(errno));
 			return 1;
 		}
-		execv(TEST_SERVICE_BINARY,arguments);
-		printf("emulated-input selftest: cannot execute %s: %s\n",
-			TEST_SERVICE_BINARY,strerror(errno));
-		return 1;
 	}
 	(void)gui_i18n_set_locale("en");
 	test_model();

@@ -120,15 +120,19 @@ static void emulated_input_test_done(void*ctx,pid_t pid,int status){
 	shutdown_exit(code);
 }
 
-/* The selftest as the service of unit, with an argument of its own. */
+/*
+ * The selftest as the service of unit, with an argument of its own and the
+ * grants a unit file would give it: the one that scripts touch asks for the
+ * admin role of the root shell it plays.
+ */
 static int start_emulated_input_selftest(const char*unit,const char*mode,
-	void(*done)(void*ctx,pid_t pid,int status)){
+	unsigned long grants,void(*done)(void*ctx,pid_t pid,int status)){
 	pid_t pid=fork();
 	if(pid<0)return errno;
 	if(!pid){
 		char*argv[]={(char*)"emulated-input-selftest",(char*)mode,(char*)unit,NULL};
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
-			(unsigned long)unit,0,0)<0)_exit(127);
+			(unsigned long)unit,grants,0)<0)_exit(127);
 		execv("/kifs/bin/emulated-input-selftest",argv);
 		_exit(127);
 	}
@@ -147,11 +151,11 @@ static void emulated_input_denied_done(void*ctx,pid_t pid,int status){
 	(void)pid;
 	printf("esysmgr: the emulated input denial test ended with %d\n",code);
 	if(code||start_emulated_input_selftest("emulated-input","--test",
-	   emulated_input_test_done))shutdown_exit(code?code:1);
+	   PR_AUX_GRANT_ADMIN,emulated_input_test_done))shutdown_exit(code?code:1);
 }
 
 static int start_emulated_input_test(void){
-	return start_emulated_input_selftest("confd","--denied",
+	return start_emulated_input_selftest("confd","--denied",0,
 		emulated_input_denied_done);
 }
 
