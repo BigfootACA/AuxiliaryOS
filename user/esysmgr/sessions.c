@@ -129,7 +129,7 @@ static int32_t reply_error(ipcbus_call*call,int error,const char*message){
 
 /* Full root admin as the kernel stamped the call: uid 0, the admin role and CAP_SYS_ADMIN. */
 static bool caller_admin(const ipcbus_message*msg){
-	return !msg->uid&&msg->role==AUX_ROLE_ADMIN&&
+	return !msg->uid&&!msg->ruid&&msg->role==AUX_ROLE_ADMIN&&
 		ipcbus_peer_capable(msg,CAP_SYS_ADMIN);
 }
 

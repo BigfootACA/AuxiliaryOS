@@ -138,14 +138,18 @@ static int emulated_input_touch_command(const char*tap,const char*swipe,
 		return 2;
 	}
 	if(emulated_input_gesture_call(&request,message,sizeof(message))<0){
-		if(errno==ENOENT){
+		int error=errno;
+		if(error==ENOENT){
 			fprintf(stderr,"emulated-input: the emulated-input service is not "
 				"running; start it with: esysctl start emulated-input, "
 				"which only queues it, and retry with --wait=SECONDS\n");
 			return 1;
 		}
 		fprintf(stderr,"emulated-input: %s: %s\n",swipe?"swipe":"tap",
-			message[0]?message:strerror(errno));
+			message[0]?message:strerror(error));
+		if(error==EACCES)fprintf(stderr,"emulated-input: only root with the admin "
+			"role, which the root shells of the console, ssh and adb root hold, "
+			"may do this\n");
 		return 1;
 	}
 	return 0;

@@ -277,6 +277,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.sid=msg->who.sid;
 	hdr.uid=msg->who.uid;
 	hdr.gid=msg->who.gid;
+	hdr.ruid=msg->who.ruid;
 	hdr.ngroups=msg->who.ngroups;
 	memcpy(hdr.groups,msg->who.groups,sizeof(hdr.groups));
 	hdr.role=msg->who.role;

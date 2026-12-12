@@ -14,6 +14,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<time.h>
 #include<unistd.h>
@@ -712,11 +713,15 @@ static void test_gesture_authorization(void){
 	const char*env=EMULATED_INPUT_CALLERS_ENV;
 	setenv(env,"apphost-input-test,emulated-input",1);
 	root.role=AUX_ROLE_NONE;
-	check(ipcbus_peer_admin_or_unit(&root,env),
-		"root with no role may script touch, as a service that dropped its role does");
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"root with no role may not script touch, as a service that dropped its role may not");
 	root.role=AUX_ROLE_ADMIN;
 	check(ipcbus_peer_admin_or_unit(&root,env),
 		"a root shell with the admin role may script touch");
+	root.caps&=~(UINT64_C(1)<<CAP_SYS_ADMIN);
+	check(!ipcbus_peer_admin_or_unit(&root,env),
+		"the admin role without CAP_SYS_ADMIN may not");
+	root.caps=~UINT64_C(0);
 	root.role=AUX_ROLE_SERVICE;
 	root.role_unit="emulated-input";
 	check(ipcbus_peer_admin_or_unit(&root,env),
@@ -753,10 +758,15 @@ static void test_gesture_authorization(void){
 	check(!ipcbus_peer_admin_or_unit(&other,env),
 		"nor may the accessibility role");
 	other=root;
-	other.role=AUX_ROLE_NONE;
+	other.role=AUX_ROLE_ADMIN;
 	other.uid=1234;
 	check(!ipcbus_peer_admin_or_unit(&other,env),
 		"no uid but root may as a shell");
+	other=root;
+	other.role=AUX_ROLE_ADMIN;
+	other.ruid=1234;
+	check(!ipcbus_peer_admin_or_unit(&other,env),
+		"a non-root real uid may not retain the admin check");
 	other.uid=2000;
 	other.role=AUX_ROLE_ADMIN;
 	check(!ipcbus_peer_admin_or_unit(&other,env),
@@ -896,6 +906,8 @@ static void test_gesture(void){
 		"a point outside the device's axes is refused");
 	check(gesture_from(&tap,GESTURE_USER)==EACCES,
 		"a non-root caller is refused by the method's permission");
+	check(gesture_from(&tap,GESTURE_NONE)==EACCES,
+		"root with no role is refused by the service, as a service that dropped its role is");
 	/* A failed gesture does not end the service, and back-to-back ones all work. */
 	{
 		unsigned good=0;
@@ -1091,18 +1103,14 @@ static int denied_service_main(const char*unit){
 		return 64;
 	}
 	gesture=gesture_from(&bad,GESTURE_SERVICE);
-	/*
-	 * The same service once it drops its role is root with none, which the
-	 * check takes for the administrator, so it is admitted: pinned, so that
-	 * the full-root rule that ends it turns this expectation with it.
-	 */
+	/* The same service once it drops its role is root with none, which is no administrator either. */
 	dropped=gesture_from(&bad,GESTURE_NONE);
 	emulated_input_gesture_server_stop();
 	if(gesture!=EACCES)result|=4;
-	if(dropped!=EINVAL)result|=8;
+	if(dropped!=EACCES)result|=8;
 	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s, Gesture %s, once its role is dropped %s\n",
 		unit,result&1?"admitted":"refused",result&2?"admitted":"refused",
-		result&4?"admitted":"refused",result&8?"refused":"admitted");
+		result&4?"admitted":"refused",result&8?"admitted":"refused");
 	return result;
 }
 

@@ -3753,13 +3753,12 @@ static bool wm_screenshot_uid_authorized(const ipcbus_message*message){
 
 /*
  * Input made out of nothing, a key or a raw device event, is the
- * administrator's and the system's own: root's shell, with no role or the
- * admin one, and the services of the units the unit file of the manager's
- * session lists. Not the ADB shell uid, nor the manager or accessibility
- * roles, nor a service of another unit that keeps its role, whatever
- * capabilities it holds as root. A service that drops its role, or execs
- * another image, has none and passes as root's shell until the full-root
- * rule no longer counts a root with no role as the administrator.
+ * administrator's and the system's own: root's shell with the admin role,
+ * and the services of the units the unit file of the manager's session
+ * lists. Not a root with no role, which is what a service that drops its
+ * role, or execs another image, becomes, nor the ADB shell uid, the manager
+ * or accessibility roles, or a service of another unit, whatever
+ * capabilities it holds as root.
  */
 static bool wm_input_caller_authorized(const ipcbus_message*message){
 	return ipcbus_peer_admin_or_unit(message,WM_INPUT_CALLERS_ENV);

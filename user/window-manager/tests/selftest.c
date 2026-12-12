@@ -14,6 +14,7 @@
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
 #include<signal.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/pidfd.h>
 #include<sys/wait.h>
@@ -880,14 +881,14 @@ static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t 
 }
 
 /*
- * What the handlers of SendInput and InjectKey admit alike: root with no
- * role or the admin one, and a service of a unit the session's file lists,
- * whatever capabilities either holds. A service of another unit is refused
- * while it keeps its role; one that drops its role, or execs another image,
- * is root with none and is admitted, until the full-root rule turns that
- * branch round. A locked manager answers EBUSY to one who passes and EACCES to
- * one who does not. These are the handlers alone: the InjectKey method also
- * asks the trusted shell, which the bus-level test below covers.
+ * What the handlers of SendInput and InjectKey admit alike: root with the
+ * admin role and CAP_SYS_ADMIN, and a service of a unit the session's file
+ * lists, whatever capabilities it holds. A service of another unit is refused
+ * while it keeps its role, and so is one that drops its role, or execs
+ * another image: it is root with none, which is no administrator. A locked
+ * manager answers EBUSY to one who passes and EACCES to one who does not.
+ * These are the handlers alone: the InjectKey method also asks the trusted
+ * shell, which the bus-level test below covers.
  */
 static void test_input_caller_policy(void){
 	static wm_state probe;
@@ -899,9 +900,10 @@ static void test_input_caller_policy(void){
 		bool allowed;
 		const char*text;
 	}cases[]={
-		{0,AUX_ROLE_NONE,NULL,true,true,"root with no role, as a service that dropped its role is"},
-		{0,AUX_ROLE_NONE,NULL,false,true,"root with no role, though the file lists no unit,"},
+		{0,AUX_ROLE_NONE,NULL,true,false,"root with no role, which a service that dropped its role is,"},
+		{0,AUX_ROLE_NONE,NULL,false,false,"root with no role, whether or not the file lists a unit,"},
 		{0,AUX_ROLE_ADMIN,NULL,true,true,"a root shell with the admin role"},
+		{0,AUX_ROLE_ADMIN,NULL,false,true,"a root shell with the admin role, though the file lists no unit,"},
 		{0,AUX_ROLE_SERVICE,"desktop-session",true,true,"the service of a listed unit"},
 		{0,AUX_ROLE_SERVICE,"confd",true,false,"the service of another unit that keeps its role"},
 		{0,AUX_ROLE_SERVICE,"desktop",true,false,"the service of a unit named like the start of a listed one"},
@@ -941,6 +943,17 @@ static void test_input_caller_policy(void){
 				cases[index].allowed?"may":"may not",key?"InjectKey":"SendInput");
 			check(status==(cases[index].allowed?-EBUSY:-EACCES),text);
 		}
+	/* The admin role is the full-root one only with CAP_SYS_ADMIN in hand. */
+	for(unsigned key=0;key<2;key++){
+		ipcbus_message message={
+			.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)&~(UINT64_C(1)<<CAP_SYS_ADMIN),
+		};
+		message.value=ipcbus_view_root(data,length,NULL);
+		check((key?wm_on_inject_key(0,NULL,&message,&probe):
+			wm_on_send_input(0,NULL,&message,&probe))==-EACCES,
+			key?"the admin role without CAP_SYS_ADMIN may not InjectKey":
+			"the admin role without CAP_SYS_ADMIN may not SendInput");
+	}
 	unsetenv(WM_INPUT_CALLERS_ENV);
 	ipcbus_writer_fini(&writer);
 }
@@ -5287,11 +5300,10 @@ static void test_handheld_kiosk_input_policy(void)
 	check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
 		"an accessibility service cannot SendInput");
 	message.role=AUX_ROLE_NONE;
-	check(wm_on_send_input(0,NULL,&message,&state)==0&&
-		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
-		"a root shell without a role can SendInput");
-	mock.count=0;
+	check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
+		"a root without a role cannot SendInput");
 	message.role=AUX_ROLE_ADMIN;
+	message.caps=~UINT64_C(0);
 	check(wm_on_send_input(0,NULL,&message,&state)==0&&
 		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
 		"a full-root administrator can SendInput");

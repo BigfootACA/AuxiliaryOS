@@ -202,6 +202,8 @@ struct ipcbus_msg_hdr{
 	// the sender's effective user and group ids, 0 for the kernel
 	uint32_t uid;
 	uint32_t gid;
+	// the sender's real user id, 0 for the kernel
+	uint32_t ruid;
 	uint32_t ngroups;
 	uint32_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers

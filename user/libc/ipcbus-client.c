@@ -25,6 +25,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/ipcbus.h>
@@ -576,6 +577,28 @@ bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group){
 	for(uint32_t index=0;index<message->ngroups&&index<IPCBUS_MAX_GROUPS;index++)
 		if(message->groups[index]==group)return true;
 	return false;
+}
+
+static bool unit_listed(const char*unit,const char*list){
+	size_t length;
+	if(!unit||!unit[0]||!list)return false;
+	length=strlen(unit);
+	for(const char*item=list;*item;){
+		size_t span=strcspn(item,",");
+		if(span==length&&!memcmp(item,unit,length))return true;
+		item+=span;
+		if(*item==',')item++;
+	}
+	return false;
+}
+
+bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env){
+	if(!message||message->uid||message->ruid)return false;
+	switch(message->role){
+		case AUX_ROLE_ADMIN:return ipcbus_peer_capable(message,CAP_SYS_ADMIN);
+		case AUX_ROLE_SERVICE:return unit_listed(message->role_unit,env?getenv(env):NULL);
+		default:return false;
+	}
 }
 
 int ipcbus_set_mode(int bus,int mode){
@@ -1494,6 +1517,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->bus=h->bus;
 	msg->uid=h->uid;
 	msg->gid=h->gid;
+	msg->ruid=h->ruid;
 	msg->ngroups=h->ngroups;
 	memcpy(msg->groups,h->groups,sizeof(msg->groups));
 	msg->role=h->role;

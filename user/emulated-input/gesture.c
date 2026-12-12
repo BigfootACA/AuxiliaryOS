@@ -373,12 +373,12 @@ static int32_t gesture_on_call(int bus,ipcbus_call*call,
 	(void)bus;(void)opaque;
 	if(!call)return 0;
 	/*
-	 * Mode 0700 admits root alone. Root's shell has no role or the admin one;
-	 * a service is root too, but only the units this one's file lists script
-	 * touch while it keeps its role, whatever capabilities it holds. One that
-	 * drops its role, or execs another image, has none, and passes as root's
-	 * shell until the full-root rule ends that. The manager and accessibility
-	 * roles do not: nothing of either needs it.
+	 * Mode 0700 admits root alone, and root's shell holds the admin role. A
+	 * service is root too, but only the units this one's file lists script
+	 * touch while it keeps its role, whatever capabilities it holds. A root
+	 * with no role does not, which is what a service that drops its role, or
+	 * execs another image, becomes; nor do the manager and accessibility
+	 * roles: nothing of either needs it.
 	 */
 	if(!ipcbus_peer_admin_or_unit(message,EMULATED_INPUT_CALLERS_ENV))
 		return gesture_failed(call,EACCES);

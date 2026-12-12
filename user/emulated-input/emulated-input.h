@@ -150,8 +150,8 @@ extern int emulated_input_gesture_run(emulated_input_client*client,
 	const emulated_input_touch_caps*caps,const emulated_input_step*steps,
 	size_t count,bool(*alive)(void*opaque),void*opaque);
 /*
- * Who may ask the service for a gesture: root with no role or the admin role,
- * and the services of the units its unit file lists in this variable, as
+ * Who may ask the service for a gesture: root with the admin role, and the
+ * services of the units its unit file lists in this variable, as
  * ipcbus_peer_admin_or_unit says.
  */
 #define EMULATED_INPUT_CALLERS_ENV "AUX_GESTURE_CALLERS"

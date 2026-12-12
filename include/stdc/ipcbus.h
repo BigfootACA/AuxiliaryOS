@@ -77,6 +77,8 @@ typedef struct ipcbus_message{
 	// the sender's effective ids, 0 for the kernel
 	uid_t uid;
 	gid_t gid;
+	// the sender's real user id, 0 for the kernel
+	uid_t ruid;
 	uint32_t ngroups;
 	gid_t groups[IPCBUS_MAX_GROUPS];
 	// the sender's kernel service role, 0 for ordinary callers
@@ -316,6 +318,7 @@ extern void ipcbus_set_timeout(int bus,int timeout_ms);
 extern int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap);
 /* Whether the authenticated sender is root or belongs to group. */
 extern bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group);
+/* Root with the admin role and CAP_SYS_ADMIN, or a listed service unit. */
 extern bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env);
 
 /*

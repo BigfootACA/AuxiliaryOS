@@ -15,7 +15,7 @@ conditions:
   retry: 1
 service:
   mode: foreground
-  # the services that may ask for a gesture besides root's own shell: the units
+  # the services that may ask for a gesture besides the root admin shell: the units
   # named here, as the unit of their role, and no other service that keeps its role
   environs:
     AUX_GESTURE_CALLERS: emulated-input
