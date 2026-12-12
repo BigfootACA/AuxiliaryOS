@@ -1,0 +1,296 @@
+package cn.classfun.auxos.launcher
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import cn.classfun.auxos.launcher.data.DeviceInfo
+import cn.classfun.auxos.launcher.data.ImageKind
+import cn.classfun.auxos.launcher.data.ImageStore
+import cn.classfun.auxos.launcher.data.Prefs
+import cn.classfun.auxos.launcher.data.StoredImage
+import cn.classfun.auxos.launcher.kexec.BootRunner
+import cn.classfun.auxos.launcher.root.Root
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class RootState { None, Asking, Granted, Denied }
+enum class Page { Home, Settings, Cmdline, Log }
+enum class Section { Options, Cmdline, Images, Logs, About }
+enum class Overlay { None, KernelPicker, Confirm }
+
+data class BootUi(
+    val step: Int = 0,
+    val logs: List<String> = emptyList(),
+    val error: String? = null,
+)
+
+data class UiState(
+    val root: RootState = RootState.None,
+    val device: DeviceInfo = DeviceInfo.current(),
+    /** null: the built-in AuxOS */
+    val kernel: String? = null,
+    val initramfs: String? = null,
+    val dtb: String? = null,
+    val fullMem: Boolean = true,
+    val keepDisplay: Boolean = true,
+    val cmdline: String = Prefs.DEFAULT_CMDLINE,
+    val page: Page = Page.Home,
+    /** where the command line page returns to */
+    val cmdFrom: Page = Page.Home,
+    val section: Section = Section.Options,
+    val overlay: Overlay = Overlay.None,
+    val kernels: List<StoredImage> = emptyList(),
+    val initramfses: List<StoredImage> = emptyList(),
+    val dtbs: List<StoredImage> = emptyList(),
+    val hasBuiltin: Boolean = false,
+    val builtinVersion: String? = null,
+    val builtinReady: Boolean = false,
+    val moduleKmis: List<String> = emptyList(),
+    val boot: BootUi? = null,
+    val lastLogTime: String? = null,
+    val message: String? = null,
+) {
+    val supported: Boolean get() = device.kmi != null && device.kmi in moduleKmis
+    val kernelReady: Boolean get() = if (kernel == null) builtinReady else kernels.any { it.name == kernel }
+    val canBoot: Boolean get() = root == RootState.Granted && kernelReady && boot == null
+}
+
+class LauncherViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = Prefs(app)
+    val store = ImageStore(app, prefs)
+    private val runner = BootRunner(app)
+    private var bootJob: Job? = null
+    @Volatile
+    private var cancelled = false
+
+    private val _state = MutableStateFlow(
+        UiState(
+            kernel = prefs.kernel,
+            initramfs = prefs.initramfs,
+            dtb = prefs.dtb,
+            fullMem = prefs.fullMem,
+            keepDisplay = prefs.keepDisplay,
+            cmdline = prefs.cmdline,
+            hasBuiltin = store.hasBuiltin,
+            builtinVersion = store.builtinVersion,
+            moduleKmis = store.moduleKmis,
+        )
+    )
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    init {
+        refreshImages()
+        viewModelScope.launch {
+            val ok = runCatching { store.unpackBuiltin() }
+            _state.update {
+                it.copy(
+                    builtinReady = ok.getOrDefault(false),
+                    message = ok.exceptionOrNull()?.let { e -> "内置 AuxOS 解压失败：${e.message}" },
+                )
+            }
+        }
+        // a grant from an earlier run needs no new prompt
+        if (Root.granted() == true) requestRoot()
+    }
+
+    private fun refreshImages() {
+        val last = store.lastLog.takeIf { it.isFile }?.lastModified()?.let {
+            SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(it))
+        }
+        _state.update { s ->
+            val kernels = store.list(ImageKind.Kernel)
+            s.copy(
+                kernels = kernels,
+                initramfses = store.list(ImageKind.Initramfs),
+                dtbs = store.list(ImageKind.Dtb),
+                // a selection whose file is gone falls back to the default
+                kernel = s.kernel?.takeIf { k -> kernels.any { it.name == k } },
+                initramfs = s.initramfs?.takeIf { store.find(ImageKind.Initramfs, it) != null },
+                dtb = s.dtb?.takeIf { store.find(ImageKind.Dtb, it) != null },
+                lastLogTime = last,
+            )
+        }
+    }
+
+    fun requestRoot() {
+        if (_state.value.root == RootState.Asking) return
+        _state.update { it.copy(root = RootState.Asking) }
+        viewModelScope.launch {
+            val ok = Root.request()
+            _state.update { it.copy(root = if (ok) RootState.Granted else RootState.Denied) }
+        }
+    }
+
+    // navigation
+    fun openSettings() = _state.update { it.copy(page = Page.Settings, overlay = Overlay.None) }
+    fun goHome() = _state.update { it.copy(page = Page.Home) }
+    fun openCmdline(from: Page) =
+        _state.update { it.copy(page = Page.Cmdline, cmdFrom = from, section = Section.Cmdline) }
+    fun openCmdlineSection() =
+        _state.update { it.copy(page = Page.Settings, section = Section.Cmdline, cmdFrom = Page.Home) }
+    fun closeCmdline() = _state.update { it.copy(page = it.cmdFrom) }
+    fun pickSection(s: Section) = _state.update { it.copy(section = s, cmdFrom = Page.Settings) }
+    fun openLog() = _state.update { it.copy(page = Page.Log) }
+    fun closeLog() = _state.update { it.copy(page = Page.Settings) }
+    fun openKernelPicker() = _state.update { it.copy(overlay = Overlay.KernelPicker) }
+    fun closeOverlay() = _state.update { it.copy(overlay = Overlay.None) }
+    fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    // choices
+    fun selectKernel(name: String?) {
+        prefs.kernel = name
+        _state.update { it.copy(kernel = name) }
+    }
+
+    fun setInitramfs(name: String?) {
+        prefs.initramfs = name
+        _state.update { it.copy(initramfs = name) }
+    }
+
+    fun setDtb(name: String?) {
+        prefs.dtb = name
+        _state.update { it.copy(dtb = name) }
+    }
+
+    fun toggleFullMem() {
+        val v = !_state.value.fullMem
+        prefs.fullMem = v
+        _state.update { it.copy(fullMem = v) }
+    }
+
+    fun toggleKeepDisplay() {
+        val v = !_state.value.keepDisplay
+        prefs.keepDisplay = v
+        _state.update { it.copy(keepDisplay = v) }
+    }
+
+    fun editCmdline(v: String) = _state.update { it.copy(cmdline = v) }
+
+    fun saveCmdline(): Boolean {
+        val c = _state.value.cmdline
+        if (cmdlineError(c) != null) return false
+        prefs.cmdline = c.trim()
+        _state.update { it.copy(cmdline = c.trim()) }
+        return true
+    }
+
+    fun resetCmdline() = _state.update { it.copy(cmdline = Prefs.DEFAULT_CMDLINE) }
+
+    /** Imports a picked file, then selects it where that makes sense. */
+    fun import(kind: ImageKind, uri: Uri, select: Boolean) {
+        viewModelScope.launch {
+            val name = runCatching { store.import(kind, uri) }
+            name.exceptionOrNull()?.let { e ->
+                _state.update { it.copy(message = "导入失败：${e.message}") }
+                return@launch
+            }
+            refreshImages()
+            if (select) when (kind) {
+                ImageKind.Kernel -> selectKernel(name.getOrThrow())
+                ImageKind.Initramfs -> setInitramfs(name.getOrThrow())
+                ImageKind.Dtb -> setDtb(name.getOrThrow())
+            }
+        }
+    }
+
+    fun delete(image: StoredImage) {
+        store.delete(image.kind, image.name)
+        refreshImages()
+        prefs.kernel = _state.value.kernel
+        prefs.initramfs = _state.value.initramfs
+        prefs.dtb = _state.value.dtb
+    }
+
+    // boot
+    fun askBoot() {
+        if (_state.value.canBoot) _state.update { it.copy(overlay = Overlay.Confirm) }
+    }
+
+    fun startBoot() {
+        val s = _state.value
+        if (bootJob?.isActive == true) return
+        val kernel = if (s.kernel == null) store.builtinKernel else store.find(ImageKind.Kernel, s.kernel)
+        if (kernel == null) {
+            _state.update { it.copy(overlay = Overlay.None, message = "找不到内核镜像") }
+            return
+        }
+        val plan = BootRunner.Plan(
+            kernel = kernel,
+            initramfs = store.find(ImageKind.Initramfs, s.initramfs),
+            dtb = store.find(ImageKind.Dtb, s.dtb),
+            // one line for the kernel, whatever the text box held
+            cmdline = s.cmdline.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "),
+            fullMem = s.fullMem,
+            keepDisplay = s.keepDisplay,
+            device = s.device,
+            module = s.device.kmi?.let { store.module(it) },
+            outTree = store.lastTree,
+        )
+        cancelled = false
+        _state.update { it.copy(overlay = Overlay.None, boot = BootUi()) }
+        bootJob = viewModelScope.launch {
+            val listener = object : BootRunner.Listener {
+                override fun step(step: Int) = _state.update { st ->
+                    st.boot?.let { b -> st.copy(boot = b.copy(step = maxOf(b.step, step))) } ?: st
+                }
+
+                override fun log(line: String, error: Boolean) = _state.update { st ->
+                    st.boot?.let { b -> st.copy(boot = b.copy(logs = b.logs + line)) } ?: st
+                }
+            }
+            try {
+                runner.run(plan, listener) { !cancelled }
+            } catch (e: CancellationException) {
+                saveLog()
+                throw e
+            } catch (e: Exception) {
+                _state.update { st -> st.copy(boot = st.boot?.copy(error = e.message ?: e.toString())) }
+            }
+            saveLog()
+        }
+    }
+
+    /** Only before the module is armed (step 4); the screen hides it after. */
+    fun cancelBoot() {
+        val b = _state.value.boot ?: return
+        if (b.error != null) {
+            _state.update { it.copy(boot = null) }
+            refreshImages()
+            return
+        }
+        if (b.step >= BootRunner.STEP_ARM) return
+        cancelled = true
+        if (b.step < BootRunner.STEP_IMAGES) bootJob?.cancel()
+        _state.update { it.copy(boot = null) }
+        refreshImages()
+    }
+
+    private suspend fun saveLog() = withContext(Dispatchers.IO) {
+        val logs = _state.value.boot?.logs ?: return@withContext
+        runCatching { store.lastLog.writeText(logs.joinToString("\n", postfix = "\n")) }
+    }
+
+    fun readLastLog(): String =
+        runCatching { store.lastLog.readText() }.getOrDefault("")
+
+    companion object {
+        const val CMDLINE_MAX = 2048
+
+        fun cmdlineError(c: String): String? = when {
+            c.any { it.code !in 0x20..0x7e && it != '\n' } -> "只能使用 ASCII 字符"
+            c.length > CMDLINE_MAX -> "超过 $CMDLINE_MAX 字节"
+            else -> null
+        }
+    }
+}

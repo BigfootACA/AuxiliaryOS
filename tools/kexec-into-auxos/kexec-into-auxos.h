@@ -11,6 +11,8 @@
 #define KEXEC_INTO_AUXOS_MAX_SEGMENTS 3
 #define KEXEC_INTO_AUXOS_MAX_AVOID 128
 #define KEXEC_INTO_AUXOS_MAX_RAM 32
+#define KEXEC_INTO_AUXOS_MEM_SLOTS \
+	(KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS)
 /*
  * The tree's /chosen auxiliaryos,unusable-memory: the pages AuxOS must not
  * touch, one bit each, by System RAM range; /memory goes over as it is.
@@ -69,6 +71,8 @@ struct kexec_into_auxos_plan {
 struct kexec_into_auxos_segment {
 	__u64 len;
 	__u64 dest;		/* the start of a declared destination */
+	__u64 mem_reg;
+	__u32 mem_slots;
 	/*
 	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_FULL_MEM: the offset of its
 	 * auxiliaryos,unusable-memory data and its length; 0 in every other

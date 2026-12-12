@@ -1,0 +1,103 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# No wrapper jar is checked in: fetch the pinned Gradle distribution, verify
+# its sha256, and run it from GRADLE_USER_HOME.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+props=$here/gradle/wrapper/gradle-wrapper.properties
+home=${GRADLE_USER_HOME:-"$HOME/.gradle"}
+
+for tool in sha256sum unzip; do
+	if ! command -v "$tool" >/dev/null 2>&1; then
+		echo "gradlew: missing required command: $tool" >&2
+		exit 1
+	fi
+done
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+	echo "gradlew: missing required command: curl or wget" >&2
+	exit 1
+fi
+
+prop() {
+	sed -n "s/^$1=//p" "$props" | tail -n 1
+}
+
+url=$(prop distributionUrl | tr -d '\\')
+sha=$(prop distributionSha256Sum)
+if [ -z "$url" ] || [ -z "$sha" ]; then
+	echo "gradlew: $props lacks distributionUrl or distributionSha256Sum" >&2
+	exit 1
+fi
+case "$url" in
+	https://*) ;;
+	*) echo "gradlew: distributionUrl must use https" >&2; exit 1 ;;
+esac
+
+zip=${url##*/}
+name=${zip%.zip}
+top=${name%-bin}
+cache=$home/wrapper/dists/$name
+gradle=$cache/$top/bin/gradle
+
+verify() {
+	sum=$(sha256sum "$1") || return 1
+	[ "${sum%% *}" = "$sha" ]
+}
+
+fetch() {
+	if command -v curl >/dev/null 2>&1 &&
+	   curl -fsSL --proto '=https' --connect-timeout 20 --speed-time 60 \
+		--speed-limit 1024 --retry 3 --retry-delay 2 -o "$1" "$url"; then
+		return 0
+	fi
+	if command -v wget >/dev/null 2>&1 &&
+	   wget -q --https-only -T 60 -t 3 -O "$1" "$url"; then
+		return 0
+	fi
+	return 1
+}
+
+if [ ! -x "$gradle" ]; then
+	mkdir -p "$cache"
+	file=$cache/$zip
+	if [ ! -f "$file" ] || ! verify "$file"; then
+		tmp=$file.tmp.$$
+		trap 'rm -f "$tmp"' EXIT
+		echo "gradlew: downloading $url" >&2
+		if ! fetch "$tmp"; then
+			echo "gradlew: could not fetch $url" >&2
+			exit 1
+		fi
+		if ! verify "$tmp"; then
+			echo "gradlew: sha256 mismatch for $url" >&2
+			exit 1
+		fi
+		mv "$tmp" "$file"
+		trap - EXIT
+	fi
+	if ! verify "$file"; then
+		echo "gradlew: sha256 mismatch for $file" >&2
+		exit 1
+	fi
+	echo "gradlew: verified sha256 for $file" >&2
+	tmpdir=$cache/.unpack.$$
+	trap 'rm -rf "$tmpdir"' EXIT
+	rm -rf "$tmpdir"
+	mkdir -p "$tmpdir"
+	if ! unzip -q "$file" -d "$tmpdir"; then
+		echo "gradlew: cannot unpack $file" >&2
+		exit 1
+	fi
+	if [ ! -x "$tmpdir/$top/bin/gradle" ]; then
+		echo "gradlew: $file has no $top/bin/gradle" >&2
+		exit 1
+	fi
+	rm -rf "$cache/$top"
+	mv "$tmpdir/$top" "$cache/$top"
+	rm -rf "$tmpdir"
+	trap - EXIT
+fi
+
+exec "$gradle" "$@"

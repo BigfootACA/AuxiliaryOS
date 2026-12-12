@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+.cxx/
+local.properties
+*.iml
+.idea/
+/prebuilt/assets/
+/prebuilt/test-*/

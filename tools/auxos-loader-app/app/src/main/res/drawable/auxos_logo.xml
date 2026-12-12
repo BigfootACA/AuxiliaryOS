@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The AuxiliaryOS mark (data/icons/auxiliaryos-logo.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:name="orbit"
+        android:pathData="M77.23,41.25A30,30 0,1 1,54.75 18.77"
+        android:strokeColor="#4DA6FF"
+        android:strokeWidth="10"
+        android:strokeLineCap="round" />
+    <path
+        android:name="satellite"
+        android:fillColor="#3DD6C6"
+        android:pathData="M69.21,26.79m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0" />
+</vector>

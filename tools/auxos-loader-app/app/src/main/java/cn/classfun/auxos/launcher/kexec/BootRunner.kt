@@ -1,0 +1,170 @@
+package cn.classfun.auxos.launcher.kexec
+
+import android.content.Context
+import cn.classfun.auxos.launcher.data.DeviceInfo
+import cn.classfun.auxos.launcher.root.ILoader
+import cn.classfun.auxos.launcher.root.ILogSink
+import cn.classfun.auxos.launcher.root.Root
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * The boot, step by step. The steps are the ones the screen shows:
+ *
+ *  0 check root and the kernel  ->  1 load the kexec module
+ *  2 load the images  ->  3 make the tree  ->  4 arm  ->  5 jump
+ *
+ * Steps 2 to 4 are one akl_load() call; its log moves the step on.
+ * Once armed (4) there is no cancelling: only the jump is left.
+ */
+class BootRunner(private val context: Context) {
+    companion object {
+        const val STEPS = 6
+        const val STEP_CHECK = 0
+        const val STEP_MODULE = 1
+        const val STEP_IMAGES = 2
+        const val STEP_TREE = 3
+        const val STEP_ARM = 4
+        const val STEP_JUMP = 5
+
+        const val MODULE_NAME = "kexec_into_auxos"
+        /** present while the module is loaded; it is reached over netlink, not a device */
+        const val MODULE_DIR = "/sys/module/$MODULE_NAME"
+        /** the module's default trigger: the reboot command that jumps */
+        const val TRIGGER = "kexec-into-auxos"
+        /**
+         * A framework reboot, as the power menu's: PowerManager.reboot() runs
+         * ShutdownThread (shutdown broadcast, radios and storage off), then
+         * init stops services and calls reboot(2) with the trigger.
+         */
+        const val JUMP = "svc power reboot $TRIGGER"
+    }
+
+    data class Plan(
+        val kernel: File,
+        val initramfs: File?,
+        val dtb: File?,
+        val cmdline: String,
+        val fullMem: Boolean,
+        val keepDisplay: Boolean,
+        val device: DeviceInfo,
+        /** the module for this kernel's GKI generation, null when none ships */
+        val module: File?,
+        val outTree: File?,
+    )
+
+    interface Listener {
+        fun step(step: Int)
+        fun log(line: String, error: Boolean)
+    }
+
+    class Failed(message: String) : Exception(message)
+
+    /**
+     * Runs the steps up to the jump. [canJump] is asked once armed: false
+     * leaves the module armed-then-disarmed and returns without jumping.
+     */
+    suspend fun run(plan: Plan, listener: Listener, canJump: () -> Boolean) {
+        listener.step(STEP_CHECK)
+        val id = Root.sh("id -u")
+        if (!id.ok || id.out.firstOrNull()?.trim() != "0") throw Failed("没有 root 权限")
+        listener.log("$ id -u: 0", false)
+        listener.log("kernel ${plan.device.kernelRelease}", false)
+        val kmi = plan.device.kmi ?: throw Failed("不是 GKI 内核：${plan.device.kernelRelease}")
+        val module = plan.module?.takeIf { it.isFile } ?: throw Failed("没有适用于 $kmi 的内核模块")
+        if (!plan.kernel.isFile) throw Failed("找不到内核镜像")
+        listener.log("kmi $kmi, module ${module.name}", false)
+        currentCoroutineContext().ensureActive()
+
+        val (loader, conn) = Root.bindLoader(context)
+        try {
+            val sink = object : ILogSink.Stub() {
+                override fun line(level: Int, msg: String) {
+                    listener.log(msg, level == NativeLoader.ERROR)
+                    when {
+                        msg.startsWith("bootargs") -> listener.step(STEP_TREE)
+                        msg.startsWith("Image     [") -> listener.step(STEP_ARM)
+                    }
+                }
+            }
+
+            listener.step(STEP_MODULE)
+            loadModule(loader, sink, module, plan.keepDisplay, listener)
+            currentCoroutineContext().ensureActive()
+
+            listener.step(STEP_IMAGES)
+            val r = withContext(Dispatchers.IO) {
+                loader.load(
+                    plan.kernel.absolutePath,
+                    plan.initramfs?.absolutePath,
+                    plan.dtb?.absolutePath,
+                    plan.cmdline,
+                    plan.outTree?.absolutePath,
+                    plan.fullMem,
+                    false,
+                    sink,
+                )
+            }
+            if (r != NativeLoader.OK) throw Failed("载入失败（$r）")
+            listener.step(STEP_ARM)
+            if (!canJump()) {
+                // cancelled while the call ran: drop what the module holds
+                withContext(Dispatchers.IO) { loader.disarm(sink) }
+                currentCoroutineContext().ensureActive()
+                throw Failed("已取消")
+            }
+        } finally {
+            Root.unbind(conn)
+        }
+
+        listener.step(STEP_JUMP)
+        // full-memory mode hands AuxOS the 2 MiB blocks Android owns at the
+        // jump: write back, drop the page cache and compact first
+        if (plan.fullMem) {
+            Root.sh("sync", "echo 3 > /proc/sys/vm/drop_caches", "echo 1 > /proc/sys/vm/compact_memory")
+            listener.log("vm: synced, caches dropped, memory compacted", false)
+        }
+        listener.log("reboot: framework reboot, $TRIGGER", false)
+        val jump = Root.sh(JUMP)
+        if (!jump.ok) throw Failed("跳转失败：${jump.err.joinToString(" ")}")
+    }
+
+    /**
+     * Loads the module unless it is in with the wanted parameters already.
+     * Its parameters are read-only once loaded, so a different
+     * skip_shutdown means disarm, rmmod and load again.
+     */
+    private suspend fun loadModule(
+        loader: ILoader,
+        sink: ILogSink,
+        module: File,
+        keepDisplay: Boolean,
+        listener: Listener,
+    ) {
+        // qcom_scm's shutdown hook sets download mode NODUMP and halts the SPMI
+        // PMIC arbiter AuxOS needs; msm_drm's turns the panel off
+        val want = if (keepDisplay) "qcom_scm,msm_drm" else "qcom_scm"
+        val p = "/sys/module/$MODULE_NAME/parameters"
+        val state = Root.sh("[ -d $MODULE_DIR ] && cat $p/skip_shutdown $p/trigger")
+        val have = state.out.map { it.trim() }
+        // a module loaded for something else (another trigger) would ignore our reboot command
+        if (state.ok && have == listOf(want, TRIGGER)) {
+            listener.log("kexec-into-auxos: already loaded", false)
+            return
+        }
+        if (state.ok) {
+            listener.log("kexec-into-auxos: reloading (skip_shutdown=$want trigger=$TRIGGER)", false)
+            withContext(Dispatchers.IO) { loader.disarm(sink) }
+            val rm = Root.sh("rmmod $MODULE_NAME")
+            if (!rm.ok) throw Failed("无法卸载旧的内核模块：${rm.err.joinToString(" ")}")
+        }
+        val params = "skip_shutdown=$want"
+        val r = withContext(Dispatchers.IO) { loader.insmod(module.absolutePath, params, sink) }
+        if (r != NativeLoader.OK) throw Failed("内核模块载入失败（$r）")
+        // init_module() returns once the netlink family is registered: no node to wait for
+        if (!Root.sh("[ -d $MODULE_DIR ]").ok) throw Failed("$MODULE_NAME 没有载入")
+    }
+}
