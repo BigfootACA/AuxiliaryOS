@@ -137,7 +137,7 @@ static int loop_open_reserve(gendisk*disk){
 	if(open_test_hook)open_test_hook(open_test_private);
 #endif
 	spinlock_lock(&disk->lifetime_lock);
-	if(loop->rundown)r=ENXIO;
+	if(!disk->registered||disk->removing||loop->rundown)r=ENXIO;
 	else if(disk->openers==UINT_MAX)r=EOVERFLOW;
 	else disk->openers++;
 	spinlock_unlock(&disk->lifetime_lock);

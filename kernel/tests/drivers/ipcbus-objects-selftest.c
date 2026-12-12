@@ -4993,6 +4993,102 @@ out:
 		(void)loop_object_detach(race.path,race.instance);
 }
 
+typedef struct loop_open_remove_state_race{
+	char path[64];
+	int64_t instance;
+	gendisk*disk;
+	completion open_checked;
+	completion release_open;
+	completion opened;
+	file*opened_file;
+	int open_result;
+}loop_open_remove_state_race;
+
+static int loop_open_remove_state_worker(void*arg){
+	loop_open_remove_state_race*race=arg;
+	char dev[64];
+	snprintf(dev,sizeof(dev),"/dev/%s",
+		race->path+strlen(loop_object_root)+1);
+	race->open_result=file_open(NULL,&race->opened_file,dev,FILE_READ);
+	complete(&race->opened);
+	if(race->opened_file){
+		file_close(race->opened_file);
+		race->opened_file=NULL;
+	}
+	return 0;
+}
+
+static void loop_remove_state_hook(void*arg){
+	loop_open_remove_state_race*race=arg;
+	spinlock_lock(&race->disk->lifetime_lock);
+	race->disk->removing=true;
+	spinlock_unlock(&race->disk->lifetime_lock);
+	complete(&race->open_checked);
+	(void)wait_for_completion(&race->release_open);
+}
+
+static __attribute__((noinline)) void loop_open_remove_state_test(file*backing){
+	loop_open_remove_state_race race={0};
+	file*files[]={backing};
+	task*opener=NULL;
+	bool opener_started=false,release_open_sent=false;
+	ipcbus_writer w;
+	const void*data;
+	const char*created;
+	size_t len;
+	int64_t instance;
+	int code,r;
+	if(!backing)return;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
+		0,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+	if(!check(!r,"create a loop for the removing/open race")||r)return;
+	created=ipcbus_view_string(ipcbus_view_get(
+		ipcbus_view_root(reply,len,NULL),"path"),NULL);
+	if(!created||strlcpy(race.path,created,sizeof(race.path))>=sizeof(race.path)||
+		!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),
+		"instance"),&instance))goto out;
+	race.instance=instance;
+	race.disk=blk_disk_get_by_name(race.path+strlen(loop_object_root)+1);
+	check(race.disk!=NULL,"find the loop disk for the removing/open race");
+	if(!race.disk)goto out;
+	blk_disk_put(race.disk);
+	completion_init(&race.open_checked,"loop-remove-state-open-checked");
+	completion_init(&race.release_open,"loop-remove-state-open-release");
+	completion_init(&race.opened,"loop-remove-state-opened");
+	opener=task_create_kernel_ex("loop-remove-state-open",loop_open_remove_state_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	loop_set_open_test_hook(loop_remove_state_hook,&race);
+	if(opener&&!task_start(opener))opener_started=true;
+	check(opener_started,"start the removing/open race opener");
+	if(!opener_started||wait_for_completion_timeout(&race.open_checked,1000))goto release;
+	complete(&race.release_open),release_open_sent=true;
+	check(!wait_for_completion_timeout(&race.opened,1000),
+		"the removing/open race opener completes");
+	spinlock_lock(&race.disk->lifetime_lock);
+	race.disk->removing=false;
+	spinlock_unlock(&race.disk->lifetime_lock);
+	check(race.open_result==ENXIO,
+		"an opener rejects a loop in the removing state");
+	check(!task_join(opener,&code)&&!code,"join the removing/open race opener");
+	opener_started=false;
+release:
+	if(!release_open_sent)complete(&race.release_open),release_open_sent=true;
+	loop_set_open_test_hook(NULL,NULL);
+	if(opener_started)check(!task_join(opener,&code)&&!code,
+		"join the removing/open cleanup task");
+	if(opener&&!opener_started)task_free(opener);
+out:
+	if(race.disk){
+		spinlock_lock(&race.disk->lifetime_lock);
+		race.disk->removing=false;
+		spinlock_unlock(&race.disk->lifetime_lock);
+	}
+	if(loop_object_configured(race.path))
+		(void)loop_object_detach(race.path,race.instance);
+}
+
 typedef struct loop_detach_rescan_race{
 	gendisk*disk;
 	char path[64];
@@ -5572,6 +5668,7 @@ static void ipcbus_loop_object_tests(void){
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
 	}
+	loop_open_remove_state_test(race_backing);
 	loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
 
