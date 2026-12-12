@@ -80,23 +80,37 @@ typedef struct sshuser{
 }sshuser;
 
 /* What the child that reads the peer may ask of the worker, each as the byte that opens the message. */
-enum{MONITOR_CONFIRM=1,MONITOR_DONE,MONITOR_SIGN,MONITOR_KEY,MONITOR_PASSWORD};
+enum{MONITOR_CONFIRM=1,MONITOR_DONE,MONITOR_KEX,MONITOR_KEY,MONITOR_PASSWORD};
 
-/* The most the child may put in one message to the worker: a request to confirm, and what a key exchange was made of. */
+/* The most the child may put in one message to the worker: a request to confirm, and what the peer said in an exchange. */
 #define SSH_MONITOR_REQUEST 16384U
 #define SSH_MONITOR_KEXINIT 8192U
 #define SSH_MONITOR_CLIENT 255U
-#define SSH_MONITOR_SECRET 37U
 
 /*
- * What the exchange hash is made of besides the host key and the server's
- * version, which the process that signs has of its own: the child that read the
- * peer tells the worker the rest, and the worker makes the hash it signs.
+ * What the exchange hash is made of. The child that read the peer tells the worker
+ * what the peer said: the client's version, both key exchange messages and the
+ * peer's public value. The rest is the worker's own, made where the host keys are:
+ * the server's version, the host key blob, the server's public value and the shared
+ * secret, whose private half is drawn by the worker for every exchange and never
+ * leaves it. The child fills client, remote, local and peer; server and secret are
+ * only ever filled by the process that makes the hash.
  */
 typedef struct sshexchange{
 	sshbuf client,remote,local,secret;
 	uint8_t peer[32],server[32];
 }sshexchange;
+
+/*
+ * What the server's side of an exchange makes and the child is given: the public
+ * value the peer is shown, the hash, the signature over it and the keys of the
+ * transport. The shared secret is not in it.
+ */
+typedef struct sshreply{
+	uint8_t server[32],hash[32];
+	sshcipher in,out;
+	sshbuf sign;
+}sshreply;
 
 /* What the worker takes over from the child that read the login off the wire, besides the account. */
 typedef struct sshstate{
@@ -160,8 +174,9 @@ extern void ssh_keys_free(sshkeys*k);
 extern int ssh_host_blobs(const sshkeys*k,sshhost*h);
 extern int ssh_keys_sign(sshkeys*k,const char*algorithm,const uint8_t*hash,sshbuf*out);
 extern int ssh_exchange_hash(const sshexchange*x,const uint8_t*host,size_t host_size,uint8_t*hash);
-extern int ssh_sign(sshconn*c,const char*algorithm,const sshexchange*x,const uint8_t*hash,unsigned in_kind,unsigned out_kind,
-	sshbuf*out);
+extern int ssh_kex_server(sshkeys*keys,const sshhost*host,unsigned alg,const sshexchange*x,const uint8_t*session,unsigned in_kind,
+	unsigned out_kind,int(*rng)(void*,unsigned char*,size_t),sshreply*reply);
+extern int ssh_kex_exchange(sshconn*c,unsigned alg,const sshexchange*x,unsigned in_kind,unsigned out_kind,sshreply*reply);
 extern void ssh_mpint(sshbuf*b,const mbedtls_mpi*n);
 extern int ssh_getmpi(sshbuf*b,mbedtls_mpi*n);
 extern int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const void*data,size_t size);
@@ -186,6 +201,7 @@ extern int ssh_selftest_scope(void);
 extern void ssh_selftest_scope_checks(void);
 extern const char*ssh_file_passwd,*ssh_file_group;
 extern int (*ssh_reserve_hook)(uid_t user);
+extern int (*ssh_kex_random)(void*unused,unsigned char*out,size_t size);
 extern unsigned ssh_user_sessions(const sshsession*sessions,unsigned count,uid_t user);
 extern int ssh_channels(sshconn*c);
 extern int ssh_sftp(int root);

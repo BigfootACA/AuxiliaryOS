@@ -17,6 +17,7 @@
 #include<string.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
+#include<sys/time.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -255,23 +256,58 @@ static int count_reserve(uid_t user){
 static const char own_host[]="ssh-host-blob-of-this-worker";
 static const char other_host[]="ssh-host-blob-of-another-server";
 
-/* What a key exchange was made of, as the child that read it would tell the worker. */
+/* What the peer said in a key exchange, as the child that read it would tell the worker. */
 typedef struct sample{
-	uint8_t remote[40],local[40],secret[37];
+	uint8_t remote[40],local[40];
 	sshexchange x;
 }sample;
 
 static void make_sample(sample*s,uint8_t fill){
 	memset(s->remote,fill,sizeof(s->remote));memset(s->local,fill+1,sizeof(s->local));
-	ssh_store32(s->secret,33);memset(s->secret+4,fill+2,33);s->secret[4]&=127;
 	s->x=(sshexchange){.client=ssh_view("SSH-2.0-sample",14),.remote=ssh_view(s->remote,sizeof(s->remote)),
-		.local=ssh_view(s->local,sizeof(s->local)),.secret=ssh_view(s->secret,sizeof(s->secret))};
-	memset(s->x.peer,fill+3,sizeof(s->x.peer));memset(s->x.server,fill+4,sizeof(s->x.server));
+		.local=ssh_view(s->local,sizeof(s->local))};
+	memset(s->x.peer,fill+3,sizeof(s->x.peer));
 }
 
-/* The hash of the sample's exchange as a server that showed that host key would make it. */
-static void sample_hash(const sample*s,const char*host,uint8_t hash[32]){
-	if(ssh_exchange_hash(&s->x,(const uint8_t*)host,strlen(host),hash))memset(hash,0,32);
+/*
+ * The worker's random for the exchanges of a test: a stream a test starts again from
+ * a seed, so that the key pair the worker draws is one the test can draw too, and
+ * predict what the worker answers. Another seed is another connection.
+ */
+static uint8_t stream_seed;
+static unsigned stream_block;
+
+static void stream_start(uint8_t seed){
+	stream_seed=seed;stream_block=0;
+}
+
+static int stream(void*unused,unsigned char*out,size_t size){
+	(void)unused;
+	while(size){
+		uint8_t input[5],block[32];
+		size_t n=size<sizeof(block)?size:sizeof(block);
+		input[0]=stream_seed;ssh_store32(input+1,stream_block++);
+		if(ssh_hash(input,sizeof(input),block,false))return -1;
+		memcpy(out,block,n);out+=n;size-=n;
+	}
+	return 0;
+}
+
+static sshkeys host_keys;
+static sshhost shown;
+
+/* What the worker answers the exchange of s with the stream that starts at seed, and the second exchange of the connection when asked. */
+static bool predict(const sample*s,const sample*second,uint8_t seed,sshreply*reply,sshreply*again){
+	stream_start(seed);
+	if(ssh_kex_server(&host_keys,&shown,0,&s->x,NULL,1,2,stream,reply))return false;
+	return !second||!ssh_kex_server(&host_keys,&shown,0,&second->x,reply->hash,1,2,stream,again);
+}
+
+/* The hash of the exchange as the version before the worker drew its own value made it, from a server value and secret the child chose. */
+static void chosen_hash(const sample*s,const uint8_t server[32],const uint8_t secret[37],const char*host,uint8_t hash[32]){
+	sshexchange x=s->x;
+	memcpy(x.server,server,32);x.secret=ssh_view(secret,37);
+	if(ssh_exchange_hash(&x,(const uint8_t*)host,strlen(host),hash))memset(hash,0,32);
 }
 
 static void send_blob(int fd,const void*data,size_t size){
@@ -279,13 +315,24 @@ static void send_blob(int fd,const void*data,size_t size){
 	(void)!ssh_io(fd,&length,sizeof(length),true);(void)!ssh_io(fd,(void*)data,size,true);
 }
 
-static void send_sign(int fd,unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
-	uint8_t head[4]={MONITOR_SIGN,(uint8_t)alg,(uint8_t)in_kind,(uint8_t)out_kind};
+static void send_kex(int fd,unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
+	uint8_t head[4]={MONITOR_KEX,(uint8_t)alg,(uint8_t)in_kind,(uint8_t)out_kind};
 	(void)!ssh_io(fd,head,sizeof(head),true);
 	send_blob(fd,x->client.d,x->client.len);send_blob(fd,x->remote.d,x->remote.len);
 	send_blob(fd,x->local.d,x->local.len);
-	(void)!ssh_io(fd,(void*)x->peer,sizeof(x->peer),true);(void)!ssh_io(fd,(void*)x->server,sizeof(x->server),true);
-	send_blob(fd,x->secret.d,x->secret.len);
+	(void)!ssh_io(fd,(void*)x->peer,sizeof(x->peer),true);
+}
+
+/* The message of the version before: the child also sent a public value of the server's and the shared secret. */
+static void send_old(int fd,const sshexchange*x,const uint8_t server[32],const uint8_t secret[37]){
+	send_kex(fd,0,1,2,x);
+	(void)!ssh_io(fd,(void*)server,32,true);send_blob(fd,secret,37);
+}
+
+/* The message of the version before that: the child said the hash itself. */
+static void send_hash(int fd,const uint8_t*hash,size_t size){
+	uint8_t op=MONITOR_KEX;
+	(void)!ssh_io(fd,&op,1,true);(void)!ssh_io(fd,(void*)hash,size,true);
 }
 
 static void send_confirm(int fd,const uint8_t session[32],const sshbuf*r){
@@ -315,16 +362,27 @@ static void send_done(int fd,uint8_t in_kind,uint8_t out_kind,bool established,u
 }
 
 typedef struct step{
-	enum{SIGN,CONFIRM,DONE}kind;
+	enum{KEX,CONFIRM,DONE,OLD,HASH}kind;
 	unsigned alg,in_kind,out_kind,rewind;
 	const sshexchange*exchange;
-	const uint8_t*hash;
+	const uint8_t*hash,*secret;
 	const sshbuf*request;
+	size_t size;
 	bool established;
 }step;
 
-static step sign_step(unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
-	return (step){.kind=SIGN,.alg=alg,.in_kind=in_kind,.out_kind=out_kind,.exchange=x};
+static step kex_step(unsigned alg,unsigned in_kind,unsigned out_kind,const sshexchange*x){
+	return (step){.kind=KEX,.alg=alg,.in_kind=in_kind,.out_kind=out_kind,.exchange=x};
+}
+
+/* An exchange in the message of the version before, with a public value and a secret of the child's own. */
+static step old_step(const sshexchange*x,const uint8_t server[32],const uint8_t secret[37]){
+	return (step){.kind=OLD,.exchange=x,.hash=server,.secret=secret};
+}
+
+/* The first bytes of a message to the worker: the opening byte of an exchange and then size bytes of a hash. */
+static step hash_step(const uint8_t*hash,size_t size){
+	return (step){.kind=HASH,.hash=hash,.size=size};
 }
 
 static step confirm_step(const uint8_t*session,const sshbuf*r){
@@ -338,52 +396,122 @@ static step done_step(unsigned in_kind,unsigned out_kind,bool established){
 static step rewound_step(unsigned rewind){
 	return (step){.kind=DONE,.in_kind=1,.out_kind=2,.established=true,.rewind=rewind};
 }
+
 static void send_steps(int fd,const step*steps,size_t count){
 	for(size_t i=0;i<count;i++){
 		const step*s=&steps[i];
-		if(s->kind==SIGN)send_sign(fd,s->alg,s->in_kind,s->out_kind,s->exchange);
+		if(s->kind==KEX)send_kex(fd,s->alg,s->in_kind,s->out_kind,s->exchange);
+		else if(s->kind==OLD)send_old(fd,s->exchange,s->hash,s->secret);
+		else if(s->kind==HASH)send_hash(fd,s->hash,s->size);
 		else if(s->kind==CONFIRM)send_confirm(fd,s->hash,s->request);
 		else send_done(fd,(uint8_t)s->in_kind,(uint8_t)s->out_kind,s->established,s->rewind);
 	}
 }
 
+/* The seed of the worker's random for the next session, and what the worker wrote to the child in it. */
+static uint8_t session_seed=1;
+static uint8_t answer[2048];
+static size_t answered;
+
 /* The messages of a child, queued ahead; the worker answers them as it would the socket. */
 static int session(sshconn*c,const step*steps,size_t count){
 	int fds[2];
 	int r=-1;
+	ssize_t n;
 	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -2;
 	send_steps(fds[1],steps,count);
 	reserved=0;
+	stream_start(session_seed);
 	r=ssh_monitor(c,fds[0],ssh_now()+5000);
+	n=recv(fds[1],answer,sizeof(answer),MSG_DONTWAIT);
+	answered=n>0?(size_t)n:0;
 	close(fds[0]);
 	close(fds[1]);
 	return r;
 }
 
 /*
- * A worker of its own that is handed the steps and then the bytes of tail, and
- * nothing after, as a child that stops writing would: how it ended (0 took the
- * login, 1 refused it), -2 when it still waited for the child after wait
- * milliseconds, and so was ended by the test.
+ * The index-th answer to an exchange in what the worker wrote, or NULL: a status,
+ * the public value, the hash, the two ciphers and the signature, each answer as long
+ * as the signature in it says.
  */
-static int stalled_session(sshconn*c,const step*steps,size_t count,const void*tail,size_t size,int64_t limit,int wait){
+static const uint8_t*answer_at(unsigned index){
+	size_t at=0,body=4+32+32+2*sizeof(sshcipher);
+	for(unsigned i=0;;i++){
+		uint32_t length;
+		if(at+body+4>answered)return NULL;
+		memcpy(&length,answer+at+body,sizeof(length));
+		if(at+body+4+length>answered)return NULL;
+		if(i==index)return answer+at;
+		at+=body+4+length;
+	}
+}
+
+static const uint8_t*answer_server(unsigned index){
+	const uint8_t*p=answer_at(index);
+	return p?p+4:NULL;
+}
+
+static const uint8_t*answer_hash(unsigned index){
+	const uint8_t*p=answer_at(index);
+	return p?p+36:NULL;
+}
+
+/* The cipher of the answer, in is 0 for the one the child reads with and 1 for the one it writes with. */
+static bool answer_cipher(unsigned index,unsigned out,sshcipher*cipher){
+	const uint8_t*p=answer_at(index);
+	if(!p)return false;
+	memcpy(cipher,p+68+out*sizeof(*cipher),sizeof(*cipher));
+	return true;
+}
+
+/*
+ * What a child that stops writing does to a worker of its own, in milliseconds:
+ * limit is the time the worker has, wait how long the test waits for the worker
+ * to end, receive the timeout of the worker's socket as sshd sets it, drip a
+ * byte sent this often, term when the worker is told to end.
+ */
+typedef struct stall{
+	int64_t limit;
+	int wait,receive,drip,term;
+}stall;
+
+/*
+ * A worker of its own is handed the steps and then the bytes of tail, and
+ * nothing more than the stall says: how it ended (0 took the login, 1 refused
+ * it), -2 when it still waited for the child after the test's wait, and so was
+ * ended by the test.
+ */
+static int stalled_session(sshconn*c,const step*steps,size_t count,const void*tail,size_t size,const stall*s){
 	int fds[2],done[2],status=0,r=-3;
 	void(*pipe_signal)(int)=signal(SIGPIPE,SIG_IGN);
-	struct pollfd p;
 	pid_t pid;
 	if(socketpair(AF_UNIX,SOCK_STREAM,0,fds)<0)return -3;
 	if(pipe(done)<0){close(fds[0]);close(fds[1]);return -3;}
+	stream_start(session_seed);
 	if(!(pid=fork())){
+		struct timeval timeout={.tv_sec=s->receive/1000,.tv_usec=s->receive%1000*1000};
 		close(fds[1]);close(done[0]);
-		_exit(ssh_monitor(c,fds[0],ssh_now()+limit)?1:0);
+		if(s->term&&signal(SIGTERM,ssh_signal_stop)==SIG_ERR)_exit(2);
+		if(s->receive&&setsockopt(fds[0],SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0)_exit(2);
+		_exit(ssh_monitor(c,fds[0],ssh_now()+s->limit)?1:0);
 	}
 	close(fds[0]);close(done[1]);
 	if(pid>0){
-		bool ended;
+		struct pollfd p={.fd=done[0],.events=POLLIN};
+		int64_t started=ssh_now(),until=started+s->wait;
+		bool ended=false,terminated=false;
+		uint8_t zero=0;
 		send_steps(fds[1],steps,count);
 		if(size)(void)!ssh_io(fds[1],(void*)tail,size,true);
-		p=(struct pollfd){.fd=done[0],.events=POLLIN};
-		ended=poll(&p,1,wait)==1;
+		while(!ended&&ssh_now()<until){
+			int64_t nap=until-ssh_now();
+			if(s->drip&&nap>s->drip)nap=s->drip;
+			if(s->term&&!terminated&&started+s->term-ssh_now()<nap)nap=started+s->term-ssh_now();
+			if(poll(&p,1,nap>0?(int)nap:0)==1){ended=true;break;}
+			if(s->term&&!terminated&&ssh_now()>=started+s->term){kill(pid,SIGTERM);terminated=true;}
+			if(s->drip)(void)!ssh_io(fds[1],&zero,1,true);
+		}
 		if(!ended)kill(pid,SIGKILL);
 		r=waitpid(pid,&status,0)==pid?(ended?(WIFEXITED(status)?WEXITSTATUS(status):-4):-2):-3;
 	}
@@ -392,82 +520,113 @@ static int stalled_session(sshconn*c,const step*steps,size_t count,const void*ta
 	return r;
 }
 
-/* A bad request to sign, ahead of a login that would be taken: refused when the worker ends at the bad one. */
-static bool sign_refused(sshconn*c,step bad,const sshexchange*x,const uint8_t*hash,const sshbuf*good){
-	step steps[4]={bad,sign_step(0,1,2,x),confirm_step(hash,good),done_step(1,2,true)};
-	bool refused=session(c,steps,4)!=0&&!c->authenticated;
+/* A request for an exchange that the worker ends at, without a word to the child: nothing is answered, nothing is taken. */
+static bool kex_refused(sshconn*c,const step*steps,size_t count){
+	bool refused=session(c,steps,count)!=0&&answered==0&&!c->authenticated;
 	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
 	return refused;
 }
 
-/* The refusals of a signature asked for with what a key exchange cannot have been made of. */
-static void sign_fields(sshconn*c,const sample*s,const uint8_t*hash,const sshbuf*good){
-	static uint8_t big[SSH_MONITOR_KEXINIT+1],secret[SSH_MONITOR_SECRET+1];
+/* The refusals of an exchange asked for with what the peer cannot have said. */
+static void kex_fields(sshconn*c,const sample*s){
+	static uint8_t big[SSH_MONITOR_KEXINIT+1];
 	sshexchange x=s->x;
+	step bad;
 	memset(big,0x55,sizeof(big));
 	x.client=ssh_view(big,SSH_MONITOR_CLIENT+1);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a client version longer than any is refused");
+	bad=kex_step(0,1,2,&x);
+	check(kex_refused(c,&bad,1),"a client version longer than any is refused");
 	x=s->x;x.client=ssh_view("SSH-1.99-old",12);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a client version that is not SSH-2.0 is refused");
+	check(kex_refused(c,&bad,1),"a client version that is not SSH-2.0 is refused");
 	x=s->x;x.remote=ssh_view(big,SSH_MONITOR_KEXINIT+1);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a key exchange of the peer above the limit is refused");
+	check(kex_refused(c,&bad,1),"a key exchange of the peer above the limit is refused");
 	x=s->x;x.local=ssh_view(big,SSH_MONITOR_KEXINIT+1);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a key exchange of the server above the limit is refused");
-	memcpy(secret,s->secret,sizeof(s->secret));
-	x=s->x;x.secret=ssh_view(secret,sizeof(secret));
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret longer than a shared secret is refused");
-	x=s->x;x.secret=ssh_view(s->secret,sizeof(s->secret)-1);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret whose length is not its own is refused");
-	x=s->x;x.secret=ssh_view(s->secret,3);
-	check(sign_refused(c,sign_step(0,1,2,&x),&s->x,hash,good),"a secret too short to say its length is refused");
+	check(kex_refused(c,&bad,1),"a key exchange of the server above the limit is refused");
+	x=s->x;memset(x.peer,0,sizeof(x.peer));
+	check(kex_refused(c,&bad,1),"a public value of the peer that gives a zero shared secret is refused");
+	x=s->x;
+	bad=kex_step(0,0,2,&x);
+	check(kex_refused(c,&bad,1),"an exchange asked for with the cipher kind 0 is refused");
+	bad=kex_step(0,1,3,&x);
+	check(kex_refused(c,&bad,1),"an exchange asked for with an unknown cipher kind is refused");
+	bad=kex_step(3,1,2,&x);
+	check(kex_refused(c,&bad,1),"an exchange asked for with an unknown host key algorithm is refused");
+	bad=kex_step(1,1,2,&x);
+	check(kex_refused(c,&bad,1),"an exchange asked for with a host key the worker shows none of is refused");
 }
 
 /* The worker reads no more of one request than any request can be: it parses it with the grant. */
 static void request_limits(sshconn*c,const sample*s,const uint8_t*hash){
-	step steps[1]={sign_step(0,1,2,&s->x)};
+	step steps[1]={kex_step(0,1,2,&s->x)};
 	uint8_t tail[1+32+4]={MONITOR_CONFIRM};
 	uint32_t size=SSH_MONITOR_REQUEST+1;
 	memcpy(tail+1,hash,32);memcpy(tail+33,&size,sizeof(size));
-	check(stalled_session(c,steps,1,tail,sizeof(tail),30000,3000)==1,
+	check(stalled_session(c,steps,1,tail,sizeof(tail),&(stall){.limit=30000,.wait=3000})==1,
 		"a request above the limit is refused when its size is read, before any of its bytes");
 	size=SSH_MONITOR_REQUEST;memcpy(tail+33,&size,sizeof(size));
-	check(stalled_session(c,steps,1,tail,sizeof(tail),30000,1500)==-2,
+	check(stalled_session(c,steps,1,tail,sizeof(tail),&(stall){.limit=30000,.wait=1500})==-2,
 		"a request at the limit is waited for");
 }
 
-/* What the worker takes from the child: the session id it made itself, a cipher the child named, one login. */
+/*
+ * A child that holds the worker for as long as it is let: a byte at a time, each
+ * well inside the socket's own timeout, or nothing while the worker is told to end.
+ */
+static void slow_child(sshconn*c,const sample*s,const uint8_t*hash){
+	step steps[1]={kex_step(0,1,2,&s->x)};
+	uint8_t tail[1+32+4]={MONITOR_CONFIRM};
+	uint32_t size=SSH_MONITOR_REQUEST;
+	memcpy(tail+1,hash,32);memcpy(tail+33,&size,sizeof(size));
+	check(stalled_session(c,steps,1,tail,sizeof(tail),&(stall){.limit=1000,.wait=3500,.receive=500,.drip=100})==1,
+		"a child that sends a request one byte at a time cannot hold the worker past its time");
+	check(stalled_session(c,steps,1,tail,sizeof(tail),&(stall){.limit=30000,.wait=2500,.receive=20000,.term=300})==1,
+		"a worker that is told to end stops waiting for the child in the middle of a request");
+}
+
+/*
+ * What the worker takes from the child: the exchange it made itself, with a public
+ * value of its own, the session id that is its hash, a cipher the child named, one
+ * login. Every exchange of the tests runs with the worker's random a test can draw
+ * too, so that what the worker answers is known beforehand.
+ */
 static void monitor_rules(void){
 	pair a;
-	sshkeys hk={0};
-	static sshhost shown;
-	static sample again;
-	sample mine;
-	uint8_t seed[32],hash[32],rehash[32],wrong[32],recorded[32];
+	static sample mine,again;
+	static sshreply expect,second,fresh;
+	sshcipher cipher;
+	uint8_t seed[32],hash[32],wrong[32],recorded[32],server[32],secret[37],chosen[32];
 	sshconfig cfg={.password=true,.root=1};
 	sshconn*c=calloc(1,sizeof(*c));
-	sshbuf good={0},for_wrong={0},replay={0},control={0},for_again={0};
+	sshbuf good={0},for_wrong={0},replay={0},control={0},for_again={0},for_chosen={0},for_other={0},for_fresh={0};
 	step steps[5];
 	make_pair(&a,1);
-	memset(seed,3,sizeof(seed));mbedtls_rsa_init(&hk.rsa);
-	crypto_ed25519_key_pair(hk.ed,hk.pub,seed);
+	memset(seed,3,sizeof(seed));mbedtls_rsa_init(&host_keys.rsa);
+	crypto_ed25519_key_pair(host_keys.ed,host_keys.pub,seed);
 	make_sample(&mine,0x30);make_sample(&again,0x50);
 	memcpy(shown.blob[0],own_host,sizeof(own_host)-1);shown.length[0]=sizeof(own_host)-1;
-	sample_hash(&mine,own_host,hash);sample_hash(&mine,other_host,recorded);sample_hash(&again,own_host,rehash);
+	if(!predict(&mine,&again,1,&expect,&second)){check(false,"the exchanges that the worker is expected to make");return;}
+	memcpy(hash,expect.hash,32);
 	memset(wrong,0x24,sizeof(wrong));
 	if(!c){check(false,"a connection to monitor");return;}
-	c->config=&cfg;c->keys=&hk;c->host=&shown;
-	ssh_reserve_hook=count_reserve;
+	c->config=&cfg;c->keys=&host_keys;c->host=&shown;
+	ssh_reserve_hook=count_reserve;ssh_kex_random=stream;
 	request(&good,"tester","publickey",1,&a,hash);
 	request(&for_wrong,"tester","publickey",1,&a,wrong);
-	request(&for_again,"tester","publickey",1,&a,rehash);
+	request(&for_again,"tester","publickey",1,&a,second.hash);
 
-	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[0]=kex_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(hash,&good);
 	steps[2]=done_step(1,2,true);
 	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->in.kind==1&&c->out.kind==2,
-		"a signed exchange, its confirmed login and the ciphers named for it are taken");
+		"an exchange the worker made, its confirmed login and the ciphers named for it are taken");
 	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));
 	c->authenticated=false;
+	check(answer_hash(0)&&!memcmp(answer_hash(0),hash,32)&&answer_server(0)&&!memcmp(answer_server(0),expect.server,32),
+		"the child is told the hash and the public value that the worker made, which a test draws the same from the random");
+	check(answer_cipher(0,0,&cipher)&&cipher.kind==1&&!memcmp(cipher.key,expect.in.key,sizeof(cipher.key))&&
+		!memcmp(cipher.iv,expect.in.iv,sizeof(cipher.iv))&&!cipher.seq&&
+		answer_cipher(0,1,&cipher)&&cipher.kind==2&&!memcmp(cipher.key,expect.out.key,sizeof(cipher.key)),
+		"and the keys of the transport, which the worker derived from a secret that the child never has");
 
 	steps[2]=confirm_step(hash,&good);
 	check(session(c,steps,3)!=0&&reserved==1&&!c->authenticated,
@@ -481,13 +640,9 @@ static void monitor_rules(void){
 		"a confirm that names another session id than the hash made is refused, though its request is good");
 	steps[0]=confirm_step(hash,&good);
 	check(session(c,steps,1)!=0&&reserved==0,"a confirm before any hash was signed is refused");
-	check(sign_refused(c,sign_step(0,0,2,&mine.x),&mine.x,hash,&good),"a signature asked for with the cipher kind 0 is refused");
-	check(sign_refused(c,sign_step(0,1,3,&mine.x),&mine.x,hash,&good),"a signature asked for with an unknown cipher kind is refused");
-	check(sign_refused(c,sign_step(3,1,2,&mine.x),&mine.x,hash,&good),
-		"a signature asked for with an unknown host key algorithm is refused");
-	sign_fields(c,&mine,hash,&good);
+	kex_fields(c,&mine);
 
-	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[0]=kex_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(hash,&good);
 	steps[2]=done_step(2,2,true);
 	check(session(c,steps,3)!=0&&!c->authenticated,"a state with a cipher other than the one named is refused");
@@ -506,25 +661,32 @@ static void monitor_rules(void){
 	steps[1]=done_step(1,2,true);
 	check(session(c,steps,2)!=0&&!c->authenticated,"a finished login before any confirm is refused");
 	steps[1]=confirm_step(hash,&good);
-	steps[2]=sign_step(0,1,2,&mine.x);
-	check(session(c,steps,3)!=0,"a signature asked for after the confirm is refused");
+	steps[2]=kex_step(0,1,2,&mine.x);
+	check(session(c,steps,3)!=0,"an exchange asked for after the confirm is refused");
 	/* A client may ask for the key exchange again before it proves its account: the first hash stays the session id. */
-	steps[0]=sign_step(0,1,2,&mine.x);
-	steps[1]=sign_step(0,1,2,&again.x);
+	steps[0]=kex_step(0,1,2,&mine.x);
+	steps[1]=kex_step(0,1,2,&again.x);
 	steps[2]=confirm_step(hash,&good);
 	steps[3]=done_step(1,2,true);
 	check(session(c,steps,4)==0&&reserved==1&&c->authenticated,
 		"a second key exchange before the login is signed, and the first hash is still the session id");
 	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));c->authenticated=false;
-	steps[2]=confirm_step(rehash,&for_again);
+	check(answer_hash(1)&&!memcmp(answer_hash(1),second.hash,32)&&memcmp(answer_hash(1),hash,32)&&
+		answer_server(1)&&memcmp(answer_server(1),answer_server(0),32),
+		"the second exchange has a hash and a public value of its own, drawn again by the worker");
+	check(answer_cipher(1,0,&cipher)&&!memcmp(cipher.key,second.in.key,sizeof(cipher.key))&&
+		!memcmp(cipher.iv,second.in.iv,sizeof(cipher.iv)),
+		"and its keys are made with the session id of the first exchange");
+	steps[2]=confirm_step(second.hash,&for_again);
 	check(session(c,steps,4)!=0&&reserved==0&&!c->authenticated,
 		"the hash of the second key exchange is no session id, though its request is signed for it");
-	steps[2]=sign_step(0,1,2,&again.x);
+	steps[2]=kex_step(0,1,2,&again.x);
 	steps[3]=confirm_step(hash,&good);
 	steps[4]=done_step(1,2,true);
-	check(session(c,steps,5)!=0&&reserved==0&&!c->authenticated,"a third signature asked for is refused");
+	check(session(c,steps,5)!=0&&reserved==0&&!c->authenticated&&answer_at(1)&&!answer_at(2),
+		"a third exchange asked for is refused, and not answered");
 	/* A client that asks for the key exchange after its service request leaves the counters at one of each. */
-	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[0]=kex_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(hash,&good);
 	steps[2]=rewound_step(REWIND_ONE);
 	check(session(c,steps,3)==0&&reserved==1&&c->authenticated,
@@ -532,13 +694,37 @@ static void monitor_rules(void){
 	free(c->user.groups);c->user.groups=NULL;explicit_bzero(&c->in,sizeof(c->in));c->authenticated=false;
 
 	/*
+	 * The message of the version before: the child chose the public value of the
+	 * server and the shared secret, and so the hash, itself. What it sends of the
+	 * two is left aside, and the worker answers with what it made: another hash than
+	 * the one a request was signed for, and no login for the one the child computed.
+	 */
+	memset(server,0x77,sizeof(server));ssh_store32(secret,33);memset(secret+4,0x78,33);secret[4]&=127;
+	chosen_hash(&mine,server,secret,own_host,chosen);
+	request(&for_chosen,"root","publickey",1,&a,chosen);
+	steps[0]=old_step(&mine.x,server,secret);
+	steps[1]=confirm_step(chosen,&for_chosen);
+	steps[2]=done_step(1,2,true);
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"a hash the child made of a public value and a secret of its own chosing is no session id");
+	check(answer_hash(0)&&!memcmp(answer_hash(0),hash,32)&&memcmp(answer_hash(0),chosen,32)&&
+		answer_server(0)&&memcmp(answer_server(0),server,32),
+		"and the worker answers with its own value and hash, whatever the child sent of the two");
+	steps[0]=hash_step(hash,32);
+	check(kex_refused(c,steps,1),"a hash the child says itself, as the message of the version before that was, is refused");
+	memset(chosen,0,sizeof(chosen));chosen[1]=1;chosen[2]=2;
+	steps[0]=hash_step(chosen,32);
+	check(kex_refused(c,steps,1),"a hash that opens like an exchange is refused all the same");
+
+	/*
 	 * A peer signed a root login for the session id of another server, whose
 	 * host key it was shown: that id is no hash of this worker's, whatever the
 	 * child says the exchange was made of, and the signed request is refused.
 	 */
+	chosen_hash(&mine,server,secret,other_host,recorded);
 	request(&replay,"root","publickey",1,&a,recorded);
 	request(&control,"root","publickey",1,&a,hash);
-	steps[0]=sign_step(0,1,2,&mine.x);
+	steps[0]=kex_step(0,1,2,&mine.x);
 	steps[1]=confirm_step(recorded,&replay);
 	steps[2]=done_step(1,2,true);
 	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
@@ -552,12 +738,47 @@ static void monitor_rules(void){
 	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->user.uid==0,
 		"the same root request signed for the session the worker made is taken");
 	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
-	request_limits(c,&mine,hash);
 
-	ssh_reserve_hook=NULL;
+	/*
+	 * A whole login recorded off the wire, and sent again to the same host by a child
+	 * that says the same exchange: the client's version, the lists and its public
+	 * value, and the root request signed for the first hash. A hash that no one chose
+	 * is the worker's own public value in it, drawn again for the new connection.
+	 */
+	request(&for_other,"root","publickey",1,&a,hash);
+	steps[0]=kex_step(0,1,2,&mine.x);
+	steps[1]=confirm_step(hash,&for_other);
+	steps[2]=done_step(1,2,true);
+	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->user.uid==0,
+		"a root login on a connection of the worker is taken the first time");
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	session_seed=2;
+	check(predict(&mine,NULL,2,&fresh,NULL)&&memcmp(fresh.hash,hash,32)&&memcmp(fresh.server,expect.server,32),
+		"the worker's answer to the same fields on another connection has another public value and hash");
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"the same root login sent again on the next connection to the host, recorded whole, is refused");
+	check(answer_hash(0)&&!memcmp(answer_hash(0),fresh.hash,32)&&memcmp(answer_hash(0),hash,32),
+		"the hash the worker made for it is the new one, and so the recorded signature is over another session");
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	steps[1]=confirm_step(fresh.hash,&for_other);
+	check(session(c,steps,3)!=0&&reserved==0&&!c->authenticated,
+		"the recorded request is refused for the new hash too, the signature in it is over the old one");
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	request(&for_fresh,"root","publickey",1,&a,fresh.hash);
+	steps[1]=confirm_step(fresh.hash,&for_fresh);
+	check(session(c,steps,3)==0&&reserved==1&&c->authenticated&&c->user.uid==0,
+		"a root request signed for the new hash is taken: the refusals are the old signature's");
+	free(c->user.groups);c->user.groups=NULL;c->authenticated=false;
+	session_seed=1;
+	request_limits(c,&mine,hash);
+	slow_child(c,&mine,hash);
+
+	ssh_reserve_hook=NULL;ssh_kex_random=NULL;
 	ssh_free(&good);ssh_free(&for_wrong);ssh_free(&replay);ssh_free(&control);ssh_free(&for_again);
+	ssh_free(&for_chosen);ssh_free(&for_other);ssh_free(&for_fresh);
+	ssh_free(&expect.sign);ssh_free(&second.sign);ssh_free(&fresh.sign);
 	free(c->user.groups);
-	explicit_bzero(&hk,sizeof(hk));explicit_bzero(c,sizeof(*c));free(c);
+	explicit_bzero(&host_keys,sizeof(host_keys));explicit_bzero(c,sizeof(*c));free(c);
 }
 
 /* What the child started in its own group is gone with it, though the child is not the one holding the pipe. */

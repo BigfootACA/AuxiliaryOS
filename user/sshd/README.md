@@ -60,19 +60,35 @@ that child is left able to do is small. Before it reads a byte it gives up its
 role, clears every capability and the capability bounding set, sets
 no_new_privs, and becomes the `sshd` account of `/etc/passwd` (an id of its own,
 neither root nor -1) with no supplementary group. The host keys are wiped from
-its memory: the worker holds them, signs the exchange hash when the child asks,
+its memory: the worker holds them, makes the server's half of the key exchange,
 and answers the child's questions whether an account's key is authorized or its
 password right, because the child cannot read either. The child does not hand
-the worker a hash to sign: it tells what the exchange was made of (the client's
-version, both key exchange messages, the two public values and the shared secret)
-and the worker makes the hash itself, with the server version and the host key
-blob it holds. So the child cannot have a hash of its choosing signed, and a
-recorded login that a peer signed for another server's session, whose host key
-was another, is no session of this worker. The worker signs twice per connection
-at the most: the key exchange that comes first, whose hash is the session id the
-account's proof must be signed for, and one more for a client that asks for the
-key exchange again before it proves its account, which is no session id; a third
-is refused. A signature and a question are
+the worker a hash to sign, and it does not draw the server's key pair either: it
+tells what the peer said (the client's version, both key exchange messages and
+the client's public value), and the worker draws a key pair of its own for that
+exchange, takes the shared secret itself, makes the hash with the server version
+and the host key blob it holds, signs it and derives the keys of the transport.
+The child is given the worker's public value, the hash, the signature and the
+keys it reads and writes with, and never the secret. The worker's public value is
+in the hash and no one but the worker chooses it, so the hash is fresh for every
+connection: a login that a peer signed for the session of an earlier connection
+to this host, recorded whole and sent again by a child that says the same
+exchange, hashes to another session and is refused, and so is a recorded login
+that a peer signed for another server's session, whose host key was another. The
+worker makes two exchanges per connection at the most: the one that comes first,
+whose hash is the session id the account's proof must be signed for, and one more
+for a client that asks for the key exchange again before it proves its account,
+which is no session id; a third is refused. What a child that is taken over still
+has is an oracle of a narrower kind, not none: it chooses the client's version,
+the two lists and the client's public value, and gets the host key's signature
+over the hash of that exchange with the worker's own value in it, twice. That is
+a server's signature over a session with a client of the child's making, and the
+proof of a login is the client's own signature over the worker's hash. A child
+that relays a real client to the worker is what the protocol calls a relay: the
+client signs the session it is in, which is that client's own login, and the
+child, which carries the traffic of the connection it serves, reads it. The
+separation does not defend a connection against the child that serves it. A
+signature and a question are
 limited in number and in size; the request that proves the account is at most
 16 KiB, which is the size the worker reads and parses, not the 256 KiB of a
 transport packet.
@@ -80,7 +96,7 @@ transport packet.
 The worker checks the request that succeeded again with the account's own
 credentials, and only for the session id that is the hash it made and signed for
 that connection and a login that was not confirmed before. The ciphers the child
-hands over must be the two it named when it had the hash signed, and the packet
+hands over must be the two it named when it had the exchange made, and the packet
 counters and the key epoch of that state at least what a login has, one packet
 taken and one sent under the keys of the last exchange (the counters start from 0
 at every exchange, so a client that asks for one after its service request has
@@ -108,11 +124,8 @@ cut, changed and lengthened form of a good request and a set of malformed ones.
 A flaw in it is a flaw in the worker, with the grant: this is no full privilege
 separation, which would keep the parsing of those fields out of the process that
 holds the grant, and it is not claimed. A worker's answers are only as good as
-that parsing. A child that is taken over can have the worker
-sign the hash of an exchange it made up, with the shared secret and the peer's
-values of its choosing: that is a server's signature over a session of that
-child's own making, and the proof of a login is the client's own signature over
-the worker's hash, checked by the worker against the account's keys. Under the
+that parsing. The proof of a login is the client's own signature over the
+worker's hash, checked by the worker against the account's keys. Under the
 esysmgr service the child waits to be put in a session scope of its own before
 it reads a byte, and the whole scope is killed when the login is confirmed or
 fails, so a process that left the process group with `setsid` goes with it

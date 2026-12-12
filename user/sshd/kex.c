@@ -90,21 +90,70 @@ int ssh_exchange_hash(const sshexchange*x,const uint8_t*host,size_t host_size,ui
 	ssh_free(&transcript);return r;
 }
 
-int ssh_kex(sshconn*c,sshbuf*peer){
-	sshbuf local={0},remote={0},packet={0},host={0},secret={0},sign={0};
+/*
+ * The server's side of an exchange, made by the process that holds the host keys
+ * and nobody else. It draws a key pair of its own from rng for this exchange,
+ * takes the shared secret with the peer's public value, makes the hash with the
+ * host key blob it holds, signs it and derives the keys of the transport. What it
+ * is given is only what the peer said: the hash is fresh because of the server's
+ * public value, which the peer's side cannot choose. session is the session id of
+ * the connection, or NULL when the hash of this exchange is it. The shared secret
+ * does not leave this function.
+ */
+int ssh_kex_server(sshkeys*keys,const sshhost*host,unsigned alg,const sshexchange*x,const uint8_t*session,unsigned in_kind,
+	unsigned out_kind,int(*rng)(void*,unsigned char*,size_t),sshreply*reply){
+	static const char*const names[]={"ssh-ed25519","rsa-sha2-256","rsa-sha2-512"};
 	mbedtls_ecp_group group;
 	mbedtls_ecp_point pub,client;
 	mbedtls_mpi priv,shared,num;
-	uint8_t cookie[16],server[32],raw[32],hash[32];
+	sshbuf secret={0};
+	sshexchange made=*x;
+	uint8_t raw[32];
+	unsigned key=alg?1:0,nonzero=0;
+	int r=-1;
+	memset(reply,0,sizeof(*reply));
+	if(alg>2||in_kind<1||in_kind>2||out_kind<1||out_kind>2||!host->length[key])return -1;
+	mbedtls_ecp_group_init(&group);mbedtls_ecp_point_init(&pub);mbedtls_ecp_point_init(&client);
+	mbedtls_mpi_init(&priv);mbedtls_mpi_init(&shared);mbedtls_mpi_init(&num);
+	if(mbedtls_ecp_group_load(&group,MBEDTLS_ECP_DP_CURVE25519)||
+		mbedtls_ecdh_gen_public(&group,&priv,&pub,rng,NULL)||
+		mbedtls_mpi_write_binary_le(&pub.MBEDTLS_PRIVATE(X),reply->server,32))goto done;
+	memcpy(raw,x->peer,32);raw[31]&=127;
+	if(mbedtls_mpi_read_binary_le(&client.MBEDTLS_PRIVATE(X),raw,32)||
+		mbedtls_mpi_lset(&client.MBEDTLS_PRIVATE(Z),1)||
+		mbedtls_ecdh_compute_shared(&group,&shared,&client,&priv,rng,NULL)||
+		mbedtls_mpi_write_binary_le(&shared,raw,32))goto done;
+	for(unsigned i=0;i<32;i++)nonzero|=raw[i];
+	if(!nonzero||mbedtls_mpi_read_binary(&num,raw,32))goto done;
+	ssh_mpint(&secret,&num);
+	made.secret=ssh_view(secret.d,secret.len);memcpy(made.server,reply->server,32);
+	if(secret.bad||ssh_exchange_hash(&made,host->blob[key],host->length[key],reply->hash)||
+		ssh_keys_sign(keys,names[alg],reply->hash,&reply->sign))goto done;
+	if(!session)session=reply->hash;
+	reply->in.kind=in_kind;reply->out.kind=out_kind;
+	if(derive(&secret,reply->hash,session,'A',reply->in.iv,12)||derive(&secret,reply->hash,session,'B',reply->out.iv,12)||
+		derive(&secret,reply->hash,session,'C',reply->in.key,in_kind==1?64:32)||
+		derive(&secret,reply->hash,session,'D',reply->out.key,out_kind==1?64:32))goto done;
+	r=0;
+done:
+	ssh_free(&secret);
+	mbedtls_ecp_group_free(&group);mbedtls_ecp_point_free(&pub);mbedtls_ecp_point_free(&client);
+	mbedtls_mpi_free(&priv);mbedtls_mpi_free(&shared);mbedtls_mpi_free(&num);
+	explicit_bzero(raw,sizeof(raw));
+	if(r){ssh_free(&reply->sign);explicit_bzero(reply,sizeof(*reply));}
+	return r;
+}
+
+int ssh_kex(sshconn*c,sshbuf*peer){
+	sshbuf local={0},remote={0},packet={0},host={0};
+	uint8_t cookie[16];
 	char hostalg[32],in[64],out[64],selected[64];
-	sshcipher incoming={0},outgoing={0};
+	sshreply reply={0};
 	sshexchange x={0};
 	int r=-1;
 	bool first=!c->established;
 	int64_t deadline=c->deadline;
 	if(!deadline)c->deadline=ssh_now()+30000;
-	mbedtls_ecp_group_init(&group);mbedtls_ecp_point_init(&pub);mbedtls_ecp_point_init(&client);
-	mbedtls_mpi_init(&priv);mbedtls_mpi_init(&shared);mbedtls_mpi_init(&num);
 	if(ssh_random(NULL,cookie,16))goto done;
 	ssh_u8(&local,20);ssh_put(&local,cookie,16);ssh_text(&local,kexes);ssh_text(&local,hosts);
 	ssh_text(&local,ciphers);ssh_text(&local,ciphers);ssh_text(&local,"hmac-sha2-256");
@@ -147,41 +196,22 @@ int ssh_kex(sshconn*c,sshbuf*peer){
 	if(ssh_get8(&request)!=30)goto done;
 	sshbuf clientkey=ssh_getstring(&request);
 	if(!ssh_done(&request)||clientkey.len!=32)goto done;
-	if(mbedtls_ecp_group_load(&group,MBEDTLS_ECP_DP_CURVE25519)||
-		mbedtls_ecdh_gen_public(&group,&priv,&pub,ssh_random,NULL)||
-		mbedtls_mpi_write_binary_le(&pub.MBEDTLS_PRIVATE(X),server,32))goto done;
-	memcpy(raw,clientkey.d,32);raw[31]&=127;
-	if(mbedtls_mpi_read_binary_le(&client.MBEDTLS_PRIVATE(X),raw,32)||
-		mbedtls_mpi_lset(&client.MBEDTLS_PRIVATE(Z),1)||
-		mbedtls_ecdh_compute_shared(&group,&shared,&client,&priv,ssh_random,NULL)||
-		mbedtls_mpi_write_binary_le(&shared,raw,32))goto done;
-	unsigned nonzero=0;
-	for(unsigned i=0;i<32;i++)nonzero|=raw[i];
-	if(!nonzero||mbedtls_mpi_read_binary(&num,raw,32))goto done;
-	ssh_mpint(&secret,&num);
-	unsigned key=!strcmp(hostalg,"ssh-ed25519")?0:1;
+	unsigned alg=!strcmp(hostalg,"ssh-ed25519")?0:!strcmp(hostalg,"rsa-sha2-256")?1:2,key=alg?1:0;
 	if(!c->host||!c->host->length[key])goto done;
 	ssh_put(&host,c->host->blob[key],c->host->length[key]);
 	x.client=ssh_view(c->client,strlen(c->client));x.remote=ssh_view(remote.d,remote.len);
-	x.local=ssh_view(local.d,local.len);x.secret=ssh_view(secret.d,secret.len);
-	memcpy(x.peer,clientkey.d,32);memcpy(x.server,server,32);
-	if(secret.bad||host.bad||ssh_exchange_hash(&x,host.d,host.len,hash))goto done;
-	if(!c->established)memcpy(c->session,hash,32);
-	incoming.kind=!strcmp(in,"chacha20-poly1305@openssh.com")?1:2;
-	outgoing.kind=!strcmp(out,"chacha20-poly1305@openssh.com")?1:2;
-	if(ssh_sign(c,hostalg,&x,hash,incoming.kind,outgoing.kind,&sign))goto done;
-	r=-1;
+	x.local=ssh_view(local.d,local.len);memcpy(x.peer,clientkey.d,32);
+	if(host.bad||ssh_kex_exchange(c,alg,&x,!strcmp(in,"chacha20-poly1305@openssh.com")?1:2,
+		!strcmp(out,"chacha20-poly1305@openssh.com")?1:2,&reply))goto done;
+	if(!c->established)memcpy(c->session,reply.hash,32);
 	ssh_reset(&packet);ssh_u8(&packet,31);ssh_string(&packet,host.d,host.len);
-	ssh_string(&packet,server,32);ssh_string(&packet,sign.d,sign.len);
+	ssh_string(&packet,reply.server,32);ssh_string(&packet,reply.sign.d,reply.sign.len);
 	if(ssh_send(c,&packet))goto done;
-	if(derive(&secret,hash,c->session,'A',incoming.iv,12)||derive(&secret,hash,c->session,'B',outgoing.iv,12)||
-		derive(&secret,hash,c->session,'C',incoming.key,incoming.kind==1?64:32)||
-		derive(&secret,hash,c->session,'D',outgoing.key,outgoing.kind==1?64:32))goto done;
 	ssh_reset(&packet);ssh_u8(&packet,21);
 	if(ssh_send(c,&packet))goto done;
-	explicit_bzero(&c->out,sizeof(c->out));c->out=outgoing;
+	explicit_bzero(&c->out,sizeof(c->out));c->out=reply.out;
 	if(ssh_recv(c,&packet)||packet.len!=1||packet.d[0]!=21)goto done;
-	explicit_bzero(&c->in,sizeof(c->in));c->in=incoming;c->established=true;c->epoch++;
+	explicit_bzero(&c->in,sizeof(c->in));c->in=reply.in;c->established=true;c->epoch++;
 	if(first){
 		ssh_reset(&packet);ssh_u8(&packet,7);ssh_u32(&packet,1);
 		ssh_text(&packet,"server-sig-algs");ssh_text(&packet,hosts);
@@ -191,9 +221,6 @@ int ssh_kex(sshconn*c,sshbuf*peer){
 	r=0;
 done:
 	ssh_free(&local);ssh_free(&remote);ssh_free(&packet);ssh_free(&host);
-	ssh_free(&secret);ssh_free(&sign);
-	mbedtls_ecp_group_free(&group);mbedtls_ecp_point_free(&pub);mbedtls_ecp_point_free(&client);
-	mbedtls_mpi_free(&priv);mbedtls_mpi_free(&shared);mbedtls_mpi_free(&num);
-	explicit_bzero(raw,sizeof(raw));explicit_bzero(&incoming,sizeof(incoming));
-	explicit_bzero(&outgoing,sizeof(outgoing));c->deadline=deadline;return r;
+	ssh_free(&reply.sign);explicit_bzero(&reply,sizeof(reply));
+	c->deadline=deadline;return r;
 }

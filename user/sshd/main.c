@@ -32,7 +32,7 @@ typedef struct sshserver{
 static volatile sig_atomic_t stopping;
 static int worker=-1;
 
-static void stop(int number){
+void ssh_signal_stop(int number){
 	(void)number;stopping=1;
 	if(worker>=0)shutdown(worker,SHUT_RDWR);
 }
@@ -203,34 +203,65 @@ static bool admit(sshserver*s,uint32_t ip){
 
 /*
  * How often the child may ask the worker: the worker counts for itself what the
- * child says it did. A login needs one signature, that of the key exchange it
- * takes first, and may have one more for a key exchange the client asks for
- * again before it proves the account: the first is the session id, whatever
- * follows, and the second is no session id.
+ * child says it did. A login needs one key exchange, the one it takes first, and
+ * may have one more for a key exchange the client asks for again before it proves
+ * the account: the hash of the first is the session id, whatever follows, and the
+ * second is no session id.
  */
-#define SSH_MONITOR_SIGNS 2U
+#define SSH_MONITOR_KEXES 2U
 #define SSH_MONITOR_KEYS 24U
 #define SSH_MONITOR_PASSWORDS 6U
 
 /* What the worker knows of the login the child claims: the hash it made and signed is the session id. */
 typedef struct sshwatch{
 	uint8_t first[32],in_kind,out_kind;
-	unsigned signs,keys,passwords;
+	unsigned kexes,keys,passwords;
 	bool signed_hash,confirmed;
+	int64_t limit;
 }sshwatch;
 
 static int monitor=-1;
 int (*ssh_reserve_hook)(uid_t user);
+int (*ssh_kex_random)(void*unused,unsigned char*out,size_t size);
 
-static int put_blob(int sock,const void*data,uint32_t size){
-	return ssh_io(sock,&size,sizeof(size),true)||ssh_io(sock,(void*)data,size,true);
+/*
+ * The worker's read or write of the child is over when its time is: a child that
+ * sends one byte at a time, each in time for the socket's own timeout, gets no
+ * more time for a request than one that sends none. A signal ends it too.
+ */
+static int timed_io(int sock,void*data,size_t size,bool output,int64_t limit){
+	uint8_t*p=data;
+	while(size){
+		struct pollfd fds={.fd=sock,.events=output?POLLOUT:POLLIN};
+		int64_t left=limit-ssh_now();
+		ssize_t n;
+		int ready;
+		if(stopping||left<=0)return -1;
+		ready=poll(&fds,1,left>200?200:(int)left);
+		if(ready<0&&errno!=EINTR)return -1;
+		if(ready<=0)continue;
+		n=output?send(sock,p,size,MSG_DONTWAIT):recv(sock,p,size,MSG_DONTWAIT);
+		if(n<0&&(errno==EINTR||errno==EAGAIN))continue;
+		if(n<=0)return -1;
+		p+=n;size-=n;
+	}
+	return 0;
+}
+
+/* The child's side has the socket's own timeout and no limit of its own: 0. */
+static int io(int sock,void*data,size_t size,bool output,int64_t limit){
+	return limit?timed_io(sock,data,size,output,limit):ssh_io(sock,data,size,output);
+}
+
+static int put_blob(int sock,const void*data,uint32_t size,int64_t limit){
+	return io(sock,&size,sizeof(size),true,limit)||io(sock,(void*)data,size,true,limit);
 }
 
 /* A size, then that many bytes, no more than max of them. */
-static int get_blob(int sock,uint32_t max,uint8_t**data,uint32_t*size){
+static int get_blob(int sock,uint32_t max,uint8_t**data,uint32_t*size,int64_t limit){
 	*data=NULL;
-	if(ssh_io(sock,size,sizeof(*size),false)||*size>max||!(*data=malloc(*size?:1)))return -1;
-	if(ssh_io(sock,*data,*size,false)){free(*data);*data=NULL;return -1;}
+	if(io(sock,size,sizeof(*size),false,limit)||*size>max||!(*data=malloc(*size?:1)))return -1;
+	if(io(sock,*data,*size,false,limit)){free(*data);*data=NULL;return -1;}
 	return 0;
 }
 
@@ -258,41 +289,47 @@ int ssh_confirm(sshconn*c,const sshbuf*request){
 	int32_t status=-1;
 	if(monitor<0||request->bad||!request->len)return -1;
 	if(ssh_io(monitor,&op,1,true)||ssh_io(monitor,c->session,sizeof(c->session),true)||
-		put_blob(monitor,request->d,(uint32_t)request->len)||
+		put_blob(monitor,request->d,(uint32_t)request->len,0)||
 		ssh_io(monitor,&status,sizeof(status),false))return -1;
 	return status;
 }
 
 /*
- * The worker signs the exchange hash for the child, which holds no host key. The
- * child does not hand it a hash: it tells what the hash is made of, and the
- * worker makes it with its own host key and version.
+ * The server's half of a key exchange is made by the worker, which holds the host
+ * keys, and not by the child that reads the peer. The child says what the peer
+ * said, the version, the two lists of the exchange and the peer's public value,
+ * and the worker draws its own key pair for it, takes the shared secret itself,
+ * makes the hash, signs it and derives the keys of the transport. The child is
+ * given the worker's public value, the hash, the signature and the keys it is to
+ * read and write with, and never the secret. What makes a hash fresh is the
+ * worker's own public value, which no peer's value can stand in for.
  */
-int ssh_sign(sshconn*c,const char*algorithm,const sshexchange*x,const uint8_t*hash,unsigned in_kind,unsigned out_kind,
-	sshbuf*out){
-	uint8_t head[4]={MONITOR_SIGN,0,(uint8_t)in_kind,(uint8_t)out_kind},*data;
+int ssh_kex_exchange(sshconn*c,unsigned alg,const sshexchange*x,unsigned in_kind,unsigned out_kind,sshreply*reply){
+	uint8_t head[4]={MONITOR_KEX,(uint8_t)alg,(uint8_t)in_kind,(uint8_t)out_kind},*data;
 	uint32_t size;
 	int32_t status=-1;
-	if(c->keys)return ssh_keys_sign(c->keys,algorithm,hash,out);
-	if(!strcmp(algorithm,"rsa-sha2-256"))head[1]=1;
-	else if(!strcmp(algorithm,"rsa-sha2-512"))head[1]=2;
-	else if(strcmp(algorithm,"ssh-ed25519"))return -1;
-	if(x->client.len>SSH_MONITOR_CLIENT||x->remote.len>SSH_MONITOR_KEXINIT||x->local.len>SSH_MONITOR_KEXINIT||
-		x->secret.len>SSH_MONITOR_SECRET)return -1;
-	if(monitor<0||ssh_io(monitor,head,sizeof(head),true)||put_blob(monitor,x->client.d,(uint32_t)x->client.len)||
-		put_blob(monitor,x->remote.d,(uint32_t)x->remote.len)||put_blob(monitor,x->local.d,(uint32_t)x->local.len)||
-		ssh_io(monitor,(void*)x->peer,sizeof(x->peer),true)||ssh_io(monitor,(void*)x->server,sizeof(x->server),true)||
-		put_blob(monitor,x->secret.d,(uint32_t)x->secret.len)||
-		ssh_io(monitor,&status,sizeof(status),false)||status||get_blob(monitor,SSH_HOSTKEY_MAX,&data,&size))return -1;
-	ssh_put(out,data,size);free(data);
-	return out->bad?-1:0;
+	if(c->keys)return ssh_kex_server(c->keys,c->host,alg,x,c->established?c->session:NULL,in_kind,out_kind,ssh_random,reply);
+	memset(reply,0,sizeof(*reply));
+	if(alg>2||x->client.len>SSH_MONITOR_CLIENT||x->remote.len>SSH_MONITOR_KEXINIT||x->local.len>SSH_MONITOR_KEXINIT)return -1;
+	if(monitor<0||ssh_io(monitor,head,sizeof(head),true)||put_blob(monitor,x->client.d,(uint32_t)x->client.len,0)||
+		put_blob(monitor,x->remote.d,(uint32_t)x->remote.len,0)||put_blob(monitor,x->local.d,(uint32_t)x->local.len,0)||
+		ssh_io(monitor,(void*)x->peer,sizeof(x->peer),true)||ssh_io(monitor,&status,sizeof(status),false)||status||
+		ssh_io(monitor,reply->server,sizeof(reply->server),false)||ssh_io(monitor,reply->hash,sizeof(reply->hash),false)||
+		ssh_io(monitor,&reply->in,sizeof(reply->in),false)||ssh_io(monitor,&reply->out,sizeof(reply->out),false)||
+		get_blob(monitor,SSH_HOSTKEY_MAX,&data,&size,0))goto bad;
+	ssh_put(&reply->sign,data,size);free(data);
+	/* The ciphers are the ones asked for, and not yet used. */
+	if(reply->sign.bad||reply->in.kind!=in_kind||reply->out.kind!=out_kind||reply->in.seq||reply->out.seq)goto bad;
+	return 0;
+bad:
+	ssh_free(&reply->sign);explicit_bzero(reply,sizeof(*reply));return -1;
 }
 
 /* The child asks the worker about an account and a key or a password: what 0 or -1 answers is the worker's. */
 static int ask(uint8_t op,sshbuf name,sshbuf secret){
 	int32_t status=-1;
-	if(monitor<0||name.bad||secret.bad||ssh_io(monitor,&op,1,true)||put_blob(monitor,name.d,(uint32_t)name.len)||
-		put_blob(monitor,secret.d,(uint32_t)secret.len)||ssh_io(monitor,&status,sizeof(status),false))return -1;
+	if(monitor<0||name.bad||secret.bad||ssh_io(monitor,&op,1,true)||put_blob(monitor,name.d,(uint32_t)name.len,0)||
+		put_blob(monitor,secret.d,(uint32_t)secret.len,0)||ssh_io(monitor,&status,sizeof(status),false))return -1;
 	return status;
 }
 
@@ -305,40 +342,44 @@ int ssh_monitor_password(sshconn*c,sshbuf name,sshbuf pass){
 }
 
 /*
- * The child says what an exchange was made of, and the worker makes the hash
- * from that with its own host key: the child cannot have a hash of its choosing
- * signed, such as the session id of a login a peer once signed for another server.
+ * The child says what the peer said in an exchange, and the worker makes the rest
+ * of it: its own key pair for this exchange, drawn here, the shared secret, the
+ * hash from both halves with its own host key and version, the signature and the
+ * keys of the transport. Every exchange has a hash of its own because the worker's
+ * public value in it is, so no hash the worker signs for one connection stands for
+ * another: a login a peer once signed for the session of an earlier connection to
+ * this host is no session of this one, whatever the child sends again. What the
+ * child still chooses are the fields of the peer's half, and the worker signs a
+ * hash that has them next to a value of its own, twice at the most.
  */
-static int sign(sshconn*c,int sock,sshwatch*w){
-	static const char*const names[]={"ssh-ed25519","rsa-sha2-256","rsa-sha2-512"};
-	uint8_t head[3],hash[32],*client=NULL,*remote=NULL,*local=NULL,*secret=NULL;
-	uint32_t sizes[4]={0};
+static int kex(sshconn*c,int sock,sshwatch*w){
+	uint8_t head[3],*client=NULL,*remote=NULL,*local=NULL;
+	uint32_t sizes[3]={0};
 	sshexchange x={0};
-	sshbuf out={0};
+	sshreply reply;
 	int32_t status=0;
-	unsigned key;
 	int r=-1;
-	if(ssh_io(sock,head,sizeof(head),false))return -1;
-	key=head[0]?1:0;
+	memset(&reply,0,sizeof(reply));
+	if(io(sock,head,sizeof(head),false,w->limit))return -1;
 	/* Both ciphers are named, each 1 or 2: a login that later comes back with any other state is refused. */
-	if(w->confirmed||w->signs>=SSH_MONITOR_SIGNS||!c->keys||!c->host||head[0]>2||head[1]<1||head[1]>2||head[2]<1||
-		head[2]>2||!c->host->length[key])return -1;
-	if(get_blob(sock,SSH_MONITOR_CLIENT,&client,&sizes[0])||get_blob(sock,SSH_MONITOR_KEXINIT,&remote,&sizes[1])||
-		get_blob(sock,SSH_MONITOR_KEXINIT,&local,&sizes[2])||ssh_io(sock,x.peer,sizeof(x.peer),false)||
-		ssh_io(sock,x.server,sizeof(x.server),false)||get_blob(sock,SSH_MONITOR_SECRET,&secret,&sizes[3]))goto done;
-	/* The secret is an mpint of its own length, and the client says what a client says. */
-	if(sizes[0]<8||memcmp(client,"SSH-2.0-",8)||sizes[3]<4||ssh_load32(secret)!=sizes[3]-4)goto done;
+	if(w->confirmed||w->kexes>=SSH_MONITOR_KEXES||!c->keys||!c->host||head[0]>2||head[1]<1||head[1]>2||head[2]<1||
+		head[2]>2||!c->host->length[head[0]?1:0])return -1;
+	if(get_blob(sock,SSH_MONITOR_CLIENT,&client,&sizes[0],w->limit)||
+		get_blob(sock,SSH_MONITOR_KEXINIT,&remote,&sizes[1],w->limit)||
+		get_blob(sock,SSH_MONITOR_KEXINIT,&local,&sizes[2],w->limit)||io(sock,x.peer,sizeof(x.peer),false,w->limit))goto done;
+	/* The client says what a client says. */
+	if(sizes[0]<8||memcmp(client,"SSH-2.0-",8))goto done;
 	x.client=ssh_view(client,sizes[0]);x.remote=ssh_view(remote,sizes[1]);x.local=ssh_view(local,sizes[2]);
-	x.secret=ssh_view(secret,sizes[3]);
-	if(ssh_exchange_hash(&x,c->host->blob[key],c->host->length[key],hash)||
-		ssh_keys_sign(c->keys,names[head[0]],hash,&out))goto done;
-	if(!w->signed_hash){memcpy(w->first,hash,sizeof(hash));w->signed_hash=true;}
-	w->signs++;w->in_kind=head[1];w->out_kind=head[2];
-	r=ssh_io(sock,&status,sizeof(status),true)||put_blob(sock,out.d,(uint32_t)out.len)?-1:0;
+	if(ssh_kex_server(c->keys,c->host,head[0],&x,w->signed_hash?w->first:NULL,head[1],head[2],
+		ssh_kex_random?:ssh_random,&reply))goto done;
+	if(!w->signed_hash){memcpy(w->first,reply.hash,sizeof(reply.hash));w->signed_hash=true;}
+	w->kexes++;w->in_kind=head[1];w->out_kind=head[2];
+	r=io(sock,&status,sizeof(status),true,w->limit)||io(sock,reply.server,sizeof(reply.server),true,w->limit)||
+		io(sock,reply.hash,sizeof(reply.hash),true,w->limit)||io(sock,&reply.in,sizeof(reply.in),true,w->limit)||
+		io(sock,&reply.out,sizeof(reply.out),true,w->limit)||put_blob(sock,reply.sign.d,(uint32_t)reply.sign.len,w->limit)?-1:0;
 done:
 	free(client);free(remote);free(local);
-	if(secret){explicit_bzero(secret,sizes[3]);free(secret);}
-	ssh_free(&out);return r;
+	ssh_free(&reply.sign);explicit_bzero(&reply,sizeof(reply));return r;
 }
 
 static int query(sshconn*c,int sock,sshwatch*w,bool pass){
@@ -347,12 +388,12 @@ static int query(sshconn*c,int sock,sshwatch*w,bool pass){
 	int32_t status=-1;
 	int r=-1;
 	if(w->confirmed||(pass?w->passwords>=SSH_MONITOR_PASSWORDS:w->keys>=SSH_MONITOR_KEYS))return -1;
-	if(get_blob(sock,256,&name,&name_size))return -1;
-	if(get_blob(sock,pass?256:8192,&secret,&secret_size))goto done;
+	if(get_blob(sock,256,&name,&name_size,w->limit))return -1;
+	if(get_blob(sock,pass?256:8192,&secret,&secret_size,w->limit))goto done;
 	if(pass)w->passwords++;else w->keys++;
 	status=(pass?ssh_auth_password(c,ssh_view(name,name_size),ssh_view(secret,secret_size)):
 		ssh_auth_key(c,ssh_view(name,name_size),ssh_view(secret,secret_size)))?-1:0;
-	r=ssh_io(sock,&status,sizeof(status),true)?-1:0;
+	r=io(sock,&status,sizeof(status),true,w->limit)?-1:0;
 done:
 	free(name);
 	if(secret){explicit_bzero(secret,secret_size);free(secret);}
@@ -368,13 +409,13 @@ static int confirm(sshconn*c,int sock,sshwatch*w){
 	uint8_t session[32],*data;
 	uint32_t size;
 	int32_t status=-1;
-	if(w->confirmed||!w->signed_hash||ssh_io(sock,session,sizeof(session),false)||
+	if(w->confirmed||!w->signed_hash||io(sock,session,sizeof(session),false,w->limit)||
 		!ssh_equal_bytes(session,w->first,sizeof(session)))return -1;
-	if(get_blob(sock,SSH_MONITOR_REQUEST,&data,&size))return -1;
+	if(get_blob(sock,SSH_MONITOR_REQUEST,&data,&size,w->limit))return -1;
 	memcpy(c->session,w->first,sizeof(c->session));
 	if(size&&!ssh_auth_confirm(c,data,size)&&!reserve(c->user.uid))status=0;
 	explicit_bzero(data,size);free(data);
-	return ssh_io(sock,&status,sizeof(status),true)||status?-1:0;
+	return io(sock,&status,sizeof(status),true,w->limit)||status?-1:0;
 }
 
 /*
@@ -389,7 +430,7 @@ static int confirm(sshconn*c,int sock,sshwatch*w){
 static int take(sshconn*c,int sock,const sshwatch*w){
 	sshstate s;
 	const uint8_t*established=(const uint8_t*)&s.established,*strict=(const uint8_t*)&s.strict;
-	if(ssh_io(sock,&s,sizeof(s),false))return -1;
+	if(io(sock,&s,sizeof(s),false,w->limit))return -1;
 	if(*established!=1||*strict!=1||s.in.kind!=w->in_kind||s.out.kind!=w->out_kind||!s.in.seq||!s.out.seq||s.epoch<1||
 		s.received>s.in.seq){
 		explicit_bzero(&s,sizeof(s));return -1;
@@ -403,7 +444,7 @@ static int take(sshconn*c,int sock,const sshwatch*w){
 
 /* The worker keeps the role, the keys and the account; the child only brings the state of the finished login. */
 int ssh_monitor(sshconn*c,int sock,int64_t limit){
-	sshwatch w={0};
+	sshwatch w={.limit=limit};
 	for(;;){
 		uint8_t op;
 		struct pollfd fds={.fd=sock,.events=POLLIN};
@@ -412,8 +453,8 @@ int ssh_monitor(sshconn*c,int sock,int64_t limit){
 		int ready=poll(&fds,1,left>200?200:(int)left);
 		if(ready<0&&errno!=EINTR)return -1;
 		if(ready<=0)continue;
-		if(ssh_io(sock,&op,1,false))return -1;
-		if(op==MONITOR_SIGN){if(sign(c,sock,&w))return -1;}
+		if(io(sock,&op,1,false,limit))return -1;
+		if(op==MONITOR_KEX){if(kex(c,sock,&w))return -1;}
 		else if(op==MONITOR_KEY||op==MONITOR_PASSWORD){if(query(c,sock,&w,op==MONITOR_PASSWORD))return -1;}
 		else if(op==MONITOR_CONFIRM){if(confirm(c,sock,&w))return -1;w.confirmed=true;}
 		else if(op==MONITOR_DONE&&w.confirmed)return take(c,sock,&w);
@@ -560,7 +601,7 @@ done:
 }
 
 /* The account the child that reads an unauthenticated peer runs as: the sshd entry, and neither root nor -1. */
-__attribute__((noinline)) int ssh_pre_account(sshconfig*cfg){
+int ssh_pre_account(sshconfig*cfg){
 	char line[1024];
 	FILE*f=fopen(ssh_file_passwd,"r");
 	int r=-1;
@@ -584,12 +625,11 @@ __attribute__((noinline)) int ssh_pre_account(sshconfig*cfg){
 }
 
 int sshd_main(int argc,char**argv){
-	sshconfig*cfg=NULL;
-	sshkeys*keys=NULL;
+	sshconfig cfg;
+	sshkeys keys={0};
 	sshserver*s=NULL;
 	const char*file="/etc/sshd.conf";
 	int listener=-1,bus=-1,r=1;
-	bool keys_loaded=false;
 	/* The test init runs its program with --test. */
 	bool test=argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")||!strcmp(argv[1],"--selftest-child")||
 		!strcmp(argv[1],"--selftest-scope"));
@@ -609,41 +649,26 @@ int sshd_main(int argc,char**argv){
 	if(files.rlim_max>1024)files.rlim_max=1024;
 	if(setrlimit(RLIMIT_CORE,&core)<0||setrlimit(RLIMIT_NOFILE,&files)<0||
 		prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL)<0){perror("sshd: process limits");return 1;}
-	if(!(cfg=calloc(1,sizeof(*cfg)))||!(keys=calloc(1,sizeof(*keys)))){
-		perror("sshd");free(keys);free(cfg);return 1;
+	if(config(&cfg,file,argc==3)){
+		fprintf(stderr,"sshd: invalid configuration: %s\n",file);return 1;
 	}
-	if(config(cfg,file,argc==3)){
-		fprintf(stderr,"sshd: invalid configuration: %s\n",file);
-		free(keys);free(cfg);return 1;
+	memcpy(cfg.limits,login,sizeof(login));
+	if(ssh_pre_account(&cfg)){fprintf(stderr,"sshd: no unprivileged sshd account for the pre-authentication child\n");return 1;}
+	if(signal(SIGTERM,ssh_signal_stop)==SIG_ERR||signal(SIGINT,ssh_signal_stop)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR||
+		signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
+	if(!strcmp(cfg.keydir,"/var/lib/sshd")){
+		if((mkdir("/var",0755)<0&&errno!=EEXIST)||(mkdir("/var/lib",0755)<0&&errno!=EEXIST))return 1;
 	}
-	memcpy(cfg->limits,login,sizeof(login));
-	if(ssh_pre_account(cfg)){
-		fprintf(stderr,"sshd: no unprivileged sshd account for the pre-authentication child\n");
-		free(keys);free(cfg);return 1;
-	}
-	if(signal(SIGTERM,stop)==SIG_ERR||signal(SIGINT,stop)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR||
-		signal(SIGCHLD,SIG_DFL)==SIG_ERR){
-		free(keys);free(cfg);return 1;
-	}
-	if(!strcmp(cfg->keydir,"/var/lib/sshd")){
-		if((mkdir("/var",0755)<0&&errno!=EEXIST)||(mkdir("/var/lib",0755)<0&&errno!=EEXIST)){
-			free(keys);free(cfg);return 1;
-		}
-	}
-	if(ssh_keys(keys,cfg->keydir)){
-		fprintf(stderr,"sshd: cannot load or persist host keys\n");
-		free(keys);free(cfg);return 1;
-	}
-	keys_loaded=true;
-	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(cfg->port)};
+	if(ssh_keys(&keys,cfg.keydir)){fprintf(stderr,"sshd: cannot load or persist host keys\n");return 1;}
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(cfg.port)};
 	int yes=1;
-	if(inet_pton(AF_INET,cfg->address,&address.sin_addr)!=1||
+	if(inet_pton(AF_INET,cfg.address,&address.sin_addr)!=1||
 		(listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0||
 		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes))<0||
 		bind(listener,(void*)&address,sizeof(address))<0||listen(listener,32)<0||(bus=ipcbus_create())<0)goto done;
 	if(!(s=calloc(1,sizeof(*s))))goto done;
-	s->max_sessions=cfg->max_sessions;
-	s->max_user_sessions=cfg->max_user_sessions;
+	s->max_sessions=cfg.max_sessions;
+	s->max_user_sessions=cfg.max_user_sessions;
 	ipcbus_value*empty=ipcbus_value_array();
 	if(!empty)goto done;
 	s->property=ipcbus_create_property(bus,SSH_BUS,"Sessions",IPCBUS_PROP_READONLY,empty,NULL,NULL);
@@ -658,7 +683,7 @@ int sshd_main(int argc,char**argv){
 		unsigned fd;
 		if(count(ready,3,1023,&fd)||ssh_io(fd,"OK\n",3,true)||close(fd)<0)goto done;
 	}
-	printf("sshd: listening on %s:%u\n",cfg->address,cfg->port);fflush(stdout);r=0;
+	printf("sshd: listening on %s:%u\n",cfg.address,cfg.port);fflush(stdout);r=0;
 	while(!stopping){
 		pid_t pid;
 		if(reap(s)&&publish(s)<0){r=1;break;}
@@ -674,14 +699,14 @@ int sshd_main(int argc,char**argv){
 		if(reap(s)&&publish(s)<0){close(fd);r=1;break;}
 		unsigned index;
 		for(index=0;index<SSH_WORKERS;index++)if(!s->sessions[index].pid)break;
-		if(index==SSH_WORKERS||!startup(s,peer.sin_addr.s_addr,cfg->max_sessions)){close(fd);continue;}
+		if(index==SSH_WORKERS||!startup(s,peer.sin_addr.s_addr,cfg.max_sessions)){close(fd);continue;}
 		pid=fork();
 		if(!pid){
 			close(listener);
 			/* Forked buses retain descriptors but cannot use the client API. */
 			close(auth);close(method);close(s->property);close(bus);free(s);
-			int status=connection(fd,keys,cfg);
-			close(fd);ssh_keys_free(keys);_exit(status);
+			int status=connection(fd,&keys,&cfg);
+			close(fd);ssh_keys_free(&keys);_exit(status);
 		}
 		close(fd);
 		if(pid<0)continue;
@@ -699,6 +724,5 @@ done:
 		free(s);
 	}
 	if(bus>=0)ipcbus_destroy(bus);
-	if(keys_loaded)ssh_keys_free(keys);
-	free(keys);free(cfg);return r;
+	ssh_keys_free(&keys);return r;
 }
