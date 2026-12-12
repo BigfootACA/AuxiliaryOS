@@ -4725,6 +4725,11 @@ static void loop_linux_ioctl_tests(file*backing){
 		VM_PRIVATE|VM_ANON,NULL,0),"map loop ioctl argument memory");
 	if(!mm||mm_write_user(mm,address,&config,sizeof(config)))goto out;
 	config.fd=(uint32_t)backing_fd;
+	config.info.lo_sizelimit=UINT64_MAX;
+	check(!mm_write_user(mm,address,&config,sizeof(config))&&
+		file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result)==EOVERFLOW,
+		"LOOP_CONFIGURE rejects an overflowing size limit");
+	config.info.lo_sizelimit=0;
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
 		"LOOP_CONFIGURE binds the backing FD");
@@ -4944,17 +4949,6 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 	/* The old check-then-increment path reaches this hook after dropping
 	 * loop_lock; the fixed reservation path holds loop_lock in the hook. */
 	if(!wait_for_completion_timeout(&race.detach_started,1000)){
-		check(!wait_for_completion_timeout(&race.opened,1000),
-			"the opener completes its atomic reservation");
-		check(!task_join(detach,&code)&&!code,
-			"join the detach that observed the reserved opener");
-		detach_started=false;
-		check(race.open_result==0&&race.detach_result==EBUSY,
-			"detach cannot clear a loop with an opener reserved under loop_lock");
-		complete(&race.release_opened),release_opened_sent=true;
-		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
-		opener_started=false;
-	}else{
 		complete(&race.release_detach),release_detach_sent=true;
 		check(!task_join(detach,&code)&&!code&&race.detach_result==0,
 			"the old detach reaches teardown after the open check");
@@ -4964,6 +4958,18 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 			"the opener reaches the increment after detach");
 		check(race.open_result==ENXIO,
 			"an opener cannot pass rundown while detach samples openers");
+		complete(&race.release_opened),release_opened_sent=true;
+		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
+		opener_started=false;
+	}else{
+		complete(&race.release_open),release_open_sent=true;
+		check(!wait_for_completion_timeout(&race.opened,1000),
+			"the opener completes its atomic reservation");
+		check(!task_join(detach,&code)&&!code&&race.detach_result==ENODEV,
+			"detach waits for the opener's atomic reservation");
+		detach_started=false;
+		check(race.open_result==0,
+			"the opener succeeds before detach samples openers");
 		complete(&race.release_opened),release_opened_sent=true;
 		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
 		opener_started=false;

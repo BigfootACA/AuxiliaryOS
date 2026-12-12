@@ -137,7 +137,7 @@ static int loop_open_reserve(gendisk*disk){
 	if(open_test_hook)open_test_hook(open_test_private);
 #endif
 	spinlock_lock(&disk->lifetime_lock);
-	if(loop->rundown||!disk->registered||disk->removing)r=ENXIO;
+	if(loop->rundown)r=ENXIO;
 	else if(disk->openers==UINT_MAX)r=EOVERFLOW;
 	else disk->openers++;
 	spinlock_unlock(&disk->lifetime_lock);
@@ -367,6 +367,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		if(config.info.lo_encrypt_type!=LO_CRYPT_NONE||
 			config.info.lo_encrypt_key_size||
 			(config.info.lo_flags&~LOOP_CONFIGURE_SETTABLE_FLAGS))return EINVAL;
+		if(config.info.lo_offset>INT64_MAX||config.info.lo_sizelimit>INT64_MAX)
+			return EOVERFLOW;
 		if(config.fd>INT_MAX)return EBADF;
 		if(!(backing=fd_get((int)config.fd)))return EBADF;
 		struct loop_device_config internal={
