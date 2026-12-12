@@ -15,7 +15,9 @@
 #include<string.h>
 #include<unistd.h>
 #include<ipcbus.h>
+#include<sys/capability.h>
 #include<sys/epoll.h>
+#include<sys/prctl.h>
 #include<syscall.h>
 #include"esysmgr.h"
 
@@ -40,7 +42,7 @@ typedef struct session_scope{
 	watch*owner_watch;
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
-	bool closing;
+	bool closing,admin;
 	uint64_t close_deadline_ms;
 }session_scope;
 
@@ -63,8 +65,8 @@ static void scope_check_all(void){
 			if(!cgroup_populated(scope->cg))scope_close(scope);
 		}
 		else if(scope_task_gone(scope->owner_pidfd)||
-			service_cgroup_of_pid(scope->owner,service,sizeof(service))||
-			strcmp(service,scope->service))scope_close(scope);
+			(!scope->admin&&(service_cgroup_of_pid(scope->owner,service,sizeof(service))||
+			strcmp(service,scope->service))))scope_close(scope);
 		l=next;
 	}
 }
@@ -125,9 +127,21 @@ static int32_t reply_error(ipcbus_call*call,int error,const char*message){
 	return -error;
 }
 
+/* Full root admin as the kernel stamped the call: uid 0, the admin role and CAP_SYS_ADMIN. */
+static bool caller_admin(const ipcbus_message*msg){
+	return !msg->uid&&msg->role==AUX_ROLE_ADMIN&&
+		ipcbus_peer_capable(msg,CAP_SYS_ADMIN);
+}
+
 static bool caller_service(ipcbus_call*call,const ipcbus_message*msg,
 	char*service,size_t len){
-	int error=service_cgroup_of_pid(msg->tgid,service,len);
+	int error;
+	/* An admin is no service: it keeps no service name, and acts on every scope. */
+	if(caller_admin(msg)){
+		service[0]=0;
+		return true;
+	}
+	error=service_cgroup_of_pid(msg->tgid,service,len);
 	if(!error){
 		if(service_session_scopes(service))return true;
 		(void)reply_error(call,EACCES,"this service may not make session scopes");
@@ -275,7 +289,7 @@ static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg,
 	}
 	if(!(scope=scope_find((uint64_t)id)))
 		(void)reply_error(call,ENOENT,"no such session scope");
-	else if(strcmp(scope->service,service)){
+	else if(!caller_admin(msg)&&strcmp(scope->service,service)){
 		(void)reply_error(call,EACCES,"the scope belongs to another service");
 		scope=NULL;
 	}else if(scope->closing){
@@ -343,8 +357,8 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 			close(leader_pidfd);
 			return reply_error(call,EPERM,"the leader is not the user's");
 		}
-		if(service_cgroup_of_pid((pid_t)leader,leader_service,sizeof(leader_service))||
-		   strcmp(leader_service,service)){
+		if(!caller_admin(msg)&&(service_cgroup_of_pid((pid_t)leader,leader_service,sizeof(leader_service))||
+		   strcmp(leader_service,service))){
 			close(owner_pidfd);
 			close(leader_pidfd);
 			return reply_error(call,EACCES,"the leader belongs to another service");
@@ -368,6 +382,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		return reply_error(call,EAGAIN,"no session scope id is free");
 	}
 	scope->user=(uid_t)user;
+	scope->admin=caller_admin(msg);
 	scope->leader=(pid_t)leader;
 	scope->owner=msg->tgid;
 	scope->owner_pidfd=owner_pidfd;
@@ -419,8 +434,8 @@ static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*da
 	if(ipcbus_view_get(msg->value,"pid").at&&
 	   (!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||pid<=0||pid>INT32_MAX))
 		return reply_error(call,EINVAL,"pid is a process id");
-	if(service_cgroup_of_pid((pid_t)pid,target_service,sizeof(target_service))||
-	   strcmp(target_service,service))
+	if(!caller_admin(msg)&&(service_cgroup_of_pid((pid_t)pid,target_service,sizeof(target_service))||
+	   strcmp(target_service,service)))
 		return reply_error(call,EACCES,"the process belongs to another service");
 	if((error=cgroup_join(scope->cg,(pid_t)pid)))return reply_error(call,error,NULL);
 	scope_changed(scope);
