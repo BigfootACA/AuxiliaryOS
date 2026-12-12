@@ -358,12 +358,14 @@ static int ipc_sessions_status(void)
 	return at ? atoi(at + 10) : INT_MIN;
 }
 
-/* Refused, by the service or by the bus before the service saw the call. */
-static bool ipc_sessions_refused(void)
+/*
+ * Refused by the service, which says access denied: the caller is no full root
+ * admin and no service that may make session scopes. Not EPERM, which is the
+ * bus's own answer when it stopped the call before the service saw it.
+ */
+static bool ipc_sessions_denied(void)
 {
-	int status = ipc_sessions_status();
-
-	return status == -EACCES || status == -EPERM;
+	return ipc_sessions_status() == -EACCES;
 }
 
 static void test_role_ipc(void)
@@ -382,41 +384,46 @@ static void test_role_ipc(void)
 	check(ipc_sessions_status() == -ENOENT, "and so does it for the admin that kept admin through fork and exec");
 	status = ipc_probe_status("none", &unsupported);
 	check(status == -EPERM, "root with every capability and no admin role is refused");
-	check(ipc_sessions_refused(), "the session scope service refuses root with no admin role");
+	check(ipc_sessions_denied(), "the session scope service denies root with no admin role");
 	status = ipc_probe_status("ruid", &unsupported);
 	check(status == -EPERM, "admin whose real uid is not root is refused");
-	check(ipc_sessions_refused(),
-		"the session scope service refuses an admin whose real uid is not root");
+	check(ipc_sessions_denied(),
+		"the session scope service denies an admin whose real uid is not root");
 	status = ipc_probe_status("euid", &unsupported);
 	bool euid_denied = status == -EPERM || status == -EACCES;
 	bool euid_role_cleared = strstr(ipc_last_text, "AuxRole:\tnone") != NULL &&
 		strstr(ipc_last_text, "Uid:\t0\t2000\t2000") != NULL;
 	check(euid_denied && euid_role_cleared,
 		"admin with a non-root effective uid is refused with the role cleared");
-	check(ipc_sessions_refused(),
-		"the session scope service refuses an admin whose effective uid is not root");
+	check(ipc_sessions_denied(),
+		"the session scope service denies an admin whose effective uid is not root");
 	status = ipc_probe_status("nocap", &unsupported);
 	check(status == -EPERM, "admin with CAP_SYS_ADMIN dropped is refused");
-	check(ipc_sessions_refused(), "the session scope service refuses an admin with CAP_SYS_ADMIN dropped");
+	check(ipc_sessions_denied(), "the session scope service denies an admin with CAP_SYS_ADMIN dropped");
 	status = ipc_probe_status("ptrace", &unsupported);
 	check(status == -EPERM, "admin with CAP_SYS_PTRACE dropped is no full root and is refused");
-	check(ipc_sessions_refused(),
-		"the session scope service refuses an admin with any capability dropped, not CAP_SYS_ADMIN alone");
+	check(ipc_sessions_denied(),
+		"the session scope service denies an admin with any capability dropped, not CAP_SYS_ADMIN alone");
 	status = ipc_probe_status("service", &unsupported);
 	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
 		"root left by a service's exec is no admin: refused, with no role");
+	check(ipc_sessions_denied(), "the session scope service denies root left by a service's exec");
 	status = ipc_probe_status("service-fork", &unsupported);
 	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
 		"root left by a service's fork and exec is no admin");
+	check(ipc_sessions_denied(), "the session scope service denies root left by a service's fork and exec");
 	status = ipc_probe_status("service-ids", &unsupported);
 	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
 		"a service that changed its user ids and then execs is no admin");
+	check(ipc_sessions_denied(), "the session scope service denies a service that changed its user ids and then execs");
 	status = ipc_probe_status("drop", &unsupported);
 	check(status == -EPERM && strstr(ipc_last_text, "AuxRole:\tnone") != NULL,
 		"an admin worker that serves a user that is not root becomes none");
+	check(ipc_sessions_denied(), "the session scope service denies an admin worker that serves a user that is not root");
 	status = ipc_probe_status("keep", &unsupported);
 	check(status == 0 && strstr(ipc_last_text, "AuxRole:\tadmin") != NULL,
 		"an admin worker that serves root stays admin");
+	check(ipc_sessions_status() == -ENOENT, "and the session scope service lets it in: it finds no such scope");
 	status = ipc_probe_status("userns", &unsupported);
 	if (unsupported)
 		ktest_skip("root in a user namespace is refused: user namespaces are disabled");

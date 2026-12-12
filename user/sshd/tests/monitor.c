@@ -1171,7 +1171,9 @@ void ssh_selftest_child_context(void){
 		"the child that reads the peer is the sshd account with no key, group, capability or privilege, "
 		"and cannot write root's authorized_keys or reach confd's secrets");
 	selftest_refused(&cfg,"--selftest");
+	selftest_refused(&cfg,"--test");
 	selftest_refused(&cfg,"--selftest-child");
+	selftest_refused(&cfg,"--selftest-scope");
 	if(stored)(void)conf_secret_delete(bus,"/test/sshd-child");
 	if(bus>=0)ipcbus_destroy(bus);
 	explicit_bzero(&keys,sizeof(keys));

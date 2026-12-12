@@ -141,7 +141,8 @@ group. Processes that detach with `setsid` can remain running. Their owner
 must stop them; use the esysmgr service when logout must clean up descendants.
 `openssh.py --standalone` checks this lifetime boundary.
 
-The self tests, `sshd --selftest` and `--selftest-child`, are root's. They write
+The self tests, `sshd --selftest`, `--selftest-child` and `--selftest-scope`, are
+root's (`--test` is `--selftest`). They write
 the accounts and keys they test with below `/tmp/sshd-selftest`, a directory that
 only root may change (one that anyone else made, or a link, is refused), and they
 replace the files there without writing through a link. Run by anyone else they
