@@ -107,6 +107,15 @@ additive; they do not remove the root and system-role defaults.
 Product programs, libraries and base configuration are linked into the
 kernel under `/kifs/bin`, `/kifs/lib` and `/kifs/etc`. Writable root directories
 contain links preserving `/usr/bin`, `/usr/lib`, `/bin`, `/lib` and `/etc`.
+A root login on the console, over ssh or through `adb root` opens a full root
+shell: user and group id 0, every capability and the admin role, which no role
+gate refuses. Giving up the root ids, `no_new_privs` and SECBIT_NOROOT end the role,
+an exec never gives it, and a shell that is not root never has it. `getty` hands
+the role over inside the login it runs itself; with `-l` it executes the login
+program the unit names, the role does not cross that exec, and so a root login
+through such a program is a shell with no role. Run it in process when a console
+root login must be admin.
+
 A bare boot can start core and a console login. The desktop uses resources
 from `initramfs.cpio`; test scripts use `test-initramfs.cpio`, which also
 contains test programs and units. Test programs are never embedded in kifs.
