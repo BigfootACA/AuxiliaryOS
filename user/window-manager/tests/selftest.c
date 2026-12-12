@@ -671,8 +671,79 @@ static int wm_test_input_call(int bus,const char*path,const char*method,ipcbus_w
 	return status;
 }
 
-static void wm_test_input_caller(
-	wm_state*state,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
+/* The caller's own side of an input call: the ids it runs as, its bus, then both methods. */
+static int wm_test_input_caller_run(
+	int identity_fd,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
+	int raw_status,int key_status,const char*path,const char*phase
+){
+	ipcbus_writer args;
+	uint64_t shell_bus;
+	int bus,raw,key;
+	if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
+		printf("FAIL: input caller %u:%u credentials or bus: %s\n",uid,gid,strerror(errno));
+		fflush(stdout);
+		return 1;
+	}
+	shell_bus=ipcbus_bus_id(bus);
+	if(write(identity_fd,&shell_bus,sizeof(shell_bus))!=sizeof(shell_bus))return 1;
+	(void)close(identity_fd);
+	wm_test_raw_input_args(&args,id,kind);
+	raw=wm_test_input_call(bus,path,"SendInput",&args);
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"code",KEY_BACK);
+	wm_test_put_bool(&args,"pressed",true);
+	ipcbus_write_map_end(&args);
+	key=wm_test_input_call(bus,path,"InjectKey",&args);
+	printf("%s: WM input %s uid=%u gid=%u SendInput=%d InjectKey=%d (want %d %d)\n",
+		raw==raw_status&&key==key_status?"PASS":"FAIL",phase,uid,gid,raw,key,raw_status,key_status);
+	fflush(stdout);
+	(void)ipcbus_destroy(bus);
+	return raw!=raw_status||key!=key_status;
+}
+
+/*
+ * What a root shell is: the admin role is asked for by a service that holds the
+ * grant, and takes hold at the next exec. A service runs only images of kifs,
+ * so role-probe, which is one, asks for the role and runs this image as it:
+ * argv is this image's name, the mode, then the arguments of
+ * wm_test_input_caller_run in order.
+ */
+#define WM_TEST_SELF "/bin/window-manager-selftest"
+
+static void wm_test_input_caller_exec(
+	int identity_fd,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
+	int raw_status,int key_status,const char*path,const char*phase
+){
+	char numbers[7][16];
+	char*args[]={
+		(char*)"/bin/role-probe",(char*)"--admin-exec",(char*)WM_TEST_SELF,
+		(char*)"--input-caller",numbers[0],numbers[1],numbers[2],numbers[3],
+		numbers[4],numbers[5],numbers[6],(char*)path,(char*)phase,NULL,
+	};
+	snprintf(numbers[0],sizeof(numbers[0]),"%d",identity_fd);
+	snprintf(numbers[1],sizeof(numbers[1]),"%u",uid);
+	snprintf(numbers[2],sizeof(numbers[2]),"%u",gid);
+	snprintf(numbers[3],sizeof(numbers[3]),"%u",id);
+	snprintf(numbers[4],sizeof(numbers[4]),"%u",kind);
+	snprintf(numbers[5],sizeof(numbers[5]),"%d",raw_status);
+	snprintf(numbers[6],sizeof(numbers[6]),"%d",key_status);
+	execv(args[0],args);
+}
+
+static int wm_test_input_caller_main(char**argv){
+	return wm_test_input_caller_run(atoi(argv[2]),(uid_t)strtoul(argv[3],NULL,10),
+		(gid_t)strtoul(argv[4],NULL,10),(uint32_t)strtoul(argv[5],NULL,10),
+		(uint32_t)strtoul(argv[6],NULL,10),atoi(argv[7]),atoi(argv[8]),
+		argv[9],argv[10]);
+}
+
+/*
+ * One caller of both input methods on the real bus, as a root shell holding the
+ * admin role when admin is set, else with no role at all.
+ */
+static void wm_test_input_caller_as(
+	wm_state*state,bool admin,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
 	int raw_status,int key_status,const char*phase
 ){
 	wm_test_bus_pump pump={.bus=state->bus};
@@ -686,31 +757,23 @@ static void wm_test_input_caller(
 	}
 	pid_t child=fork();
 	if(child==0){
-		ipcbus_writer args;
-		int bus,raw,key;
 		(void)close(identity_pipe[0]);
-		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"test-role-service",0,0)<0||
-			setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
-			printf("FAIL: input caller %u:%u credentials or bus: %s\n",uid,gid,strerror(errno));
+		if(admin){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"test-role-service",
+				(unsigned long)PR_AUX_GRANT_ADMIN,0)<0){
+				printf("FAIL: input caller service grant: %s\n",strerror(errno));
+				fflush(stdout);
+				_exit(126);
+			}
+			wm_test_input_caller_exec(identity_pipe[1],uid,gid,id,kind,
+				raw_status,key_status,state->bus_path,phase);
+			printf("FAIL: input caller exec: %s\n",strerror(errno));
 			fflush(stdout);
-			_exit(1);
+			_exit(127);
 		}
-		shell_bus=ipcbus_bus_id(bus);
-		if(write(identity_pipe[1],&shell_bus,sizeof(shell_bus))!=sizeof(shell_bus))_exit(1);
-		(void)close(identity_pipe[1]);
-		wm_test_raw_input_args(&args,id,kind);
-		raw=wm_test_input_call(bus,state->bus_path,"SendInput",&args);
-		ipcbus_writer_init(&args,NULL,0);
-		ipcbus_write_map_begin(&args);
-		wm_test_put_int(&args,"code",KEY_BACK);
-		wm_test_put_bool(&args,"pressed",true);
-		ipcbus_write_map_end(&args);
-		key=wm_test_input_call(bus,state->bus_path,"InjectKey",&args);
-		printf("%s: WM input %s uid=%u gid=%u SendInput=%d InjectKey=%d (want %d %d)\n",
-			raw==raw_status&&key==key_status?"PASS":"FAIL",phase,uid,gid,raw,key,raw_status,key_status);
-		fflush(stdout);
-		(void)ipcbus_destroy(bus);
-		_exit(raw!=raw_status||key!=key_status);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)_exit(126);
+		_exit(wm_test_input_caller_run(identity_pipe[1],uid,gid,id,kind,
+			raw_status,key_status,state->bus_path,phase));
 	}
 	if(child<0){
 		(void)close(identity_pipe[0]);
@@ -747,6 +810,14 @@ static void wm_test_input_caller(
 		(void)pthread_join(thread,NULL);
 	}
 	check(!started&&passed,"WM input caller received the expected method status");
+}
+
+/* Root is the admin of a shell, anyone else holds no role. */
+static void wm_test_input_caller(
+	wm_state*state,uid_t uid,gid_t gid,uint32_t id,uint32_t kind,
+	int raw_status,int key_status,const char*phase
+){
+	wm_test_input_caller_as(state,!uid,uid,gid,id,kind,raw_status,key_status,phase);
 }
 
 static void wm_test_screenshot_caller(
@@ -5736,6 +5807,7 @@ int window_manager_activation_selftest_main(int argc,char**argv){
 }
 
 int main(int argc,char**argv){
+	if(argc==11&&!strcmp(argv[1],"--input-caller"))return wm_test_input_caller_main(argv);
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
 	if(argc==2&&!strcmp(argv[1],"--deferred-activation")){

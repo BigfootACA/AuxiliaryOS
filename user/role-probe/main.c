@@ -520,6 +520,17 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 	return 1;
 }
 
+/* What a root shell has for what it runs: the admin role asked for, taking hold at the exec. */
+static int admin_exec(char **argv)
+{
+	extern char **environ;
+
+	if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
+		return 126;
+	execve(argv[0], argv, environ);
+	return 127;
+}
+
 static int role_probe(int argc, char **argv)
 {
 	char text[512], report[640], role_line[128], ids[64] = "", groups[160] = "";
@@ -531,6 +542,9 @@ static int role_probe(int argc, char **argv)
 
 	if (argc == 4 && !strcmp(argv[1], "--usbd"))
 		return role_probe_usbd(argv[2], argv[3]);
+	if (argc >= 3 && !strcmp(argv[1], "--admin-exec"))
+		return admin_exec(argv + 2);
+
 	if (argc == 5 && !strcmp(argv[1], "--app-events"))
 		return app_events_probe(argv[2], argv[3], argv[4]);
 	if (argc == 7 && !strcmp(argv[1], "--app-events-hold"))
