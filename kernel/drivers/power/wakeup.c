@@ -780,6 +780,19 @@ bool wake_test_timer_armed(void)
 	return armed;
 }
 
+void wake_test_timer_set_running(bool running)
+{
+	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
+	if (running) {
+		if (wake_timer_active)
+			wake_timer_active->running=true;
+	} else {
+		for (unsigned i=0;i<WAKE_TIMER_SLOTS;i++)
+			wake_timer_slots[i].running=false;
+	}
+	spinlock_unlock_irqrestore(&wake_lock,flags);
+}
+
 void wake_test_set_timer_reschedule_hook(void(*hook)(void))
 {
 	wake_test_timer_reschedule_hook=hook;

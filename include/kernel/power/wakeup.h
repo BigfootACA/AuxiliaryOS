@@ -44,6 +44,7 @@ extern void wake_test_timer_fire_stale(uint64_t now, uint64_t token);
 extern uint64_t wake_test_timer_token(void);
 extern uint64_t wake_test_timer_due(void);
 extern bool wake_test_timer_armed(void);
+extern void wake_test_timer_set_running(bool running);
 extern void wake_test_set_timer_reschedule_hook(void(*hook)(void));
 extern void wake_test_set_relax_hook(void(*hook)(wake_source*));
 #endif

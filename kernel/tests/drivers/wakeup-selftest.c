@@ -174,6 +174,7 @@ static void timer_arm_race_hook(void)
 		"the timer arm race releases the pending lease");
 	check(!wake_lease_acquire(78, "timer-arm-new", 10000, &timer_arm_new),
 		"the timer arm race installs a replacement lease");
+	wake_test_timer_set_running(false);
 }
 
 static void test_timer_arm_race(void)
@@ -184,18 +185,19 @@ static void test_timer_arm_race(void)
 	wake_test_clock_clear();
 	timer_arm_keep=timer_arm_new=0;
 	timer_arm_race_active=false;
-	check(!wake_lease_acquire(78, "timer-arm-old", WAKE_LEASE_MAX_MS, &old),
+	check(!wake_lease_acquire(78, "timer-arm-old", 10000, &old),
 		"the timer arm race starts with an old lease");
 	check(!wake_lease_acquire(78, "timer-arm-keep", WAKE_LEASE_MAX_MS,
 		&timer_arm_keep),
 		"the timer arm race keeps a later lease active");
+	wake_test_timer_set_running(true);
 	wake_test_set_timer_reschedule_hook(timer_arm_race_hook);
 	check(!wake_lease_release(78, old),
 		"the timer arm race enters replacement before arming");
 	wake_test_set_timer_reschedule_hook(NULL);
 	now=timer_read_milliseconds();
 	due=wake_test_timer_due();
-	check(timer_arm_new&&due>=now&&due-now<60000,
+	check(timer_arm_new&&due>=now&&due-now<1000,
 		"a stale timer arm cannot overwrite the replacement deadline");
 	check(!wake_lease_release(78, timer_arm_new),
 		"the timer arm replacement lease is released");
