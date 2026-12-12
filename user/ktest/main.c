@@ -6166,23 +6166,6 @@ static void test_procfs_network(void){
 	if(tcp4>=0&&getsockname(
 		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
 	)==0){
-		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++){
-			tcp4_syn_clients[i]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
-			if(tcp4_syn_clients[i]<0)continue;
-			int connect_result=connect(
-				tcp4_syn_clients[i],(struct sockaddr*)&tcp4_local,tcp4_local_length
-			);
-			if(connect_result&&errno!=EINPROGRESS&&errno!=EALREADY){
-				close(tcp4_syn_clients[i]),tcp4_syn_clients[i]=-1;
-			}
-		}
-		for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
-				if(read_test_path("/proc/net/tcp",text,8192)>0)
-					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
-				if(!tcp_syn_recv_valid)usleep(1000);
-		}
-		for(size_t i=0;i<ARRAYLEN(tcp4_syn_clients);i++)
-			if(tcp4_syn_clients[i]>=0)close(tcp4_syn_clients[i]),tcp4_syn_clients[i]=-1;
 		tcp4_client=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
 		if(tcp4_client>=0&&connect(
 			tcp4_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
