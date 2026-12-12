@@ -141,6 +141,8 @@ static void test_sysfs_mask_grammar(void){
 	check(topology&&numa_possible_nodes()>=1,
 		"build a sparse topology for sysfs node-list formatting");
 	if(topology){
+		cpumask_set(&topology->nodes[0].cpus,0);
+		cpumask_set(&topology->nodes[3].cpus,1);
 		numa_sysfs_view*views=NULL;
 		size_t capacity=0,count=0;
 		check(!numa_sysfs_build(topology,NULL,0,&capacity)&&capacity==22,
@@ -183,8 +185,24 @@ static void test_sysfs_mask_grammar(void){
 		memset(text,0,sizeof(text)),done=0;
 		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/cpumap",FILE_READ)&&
 			!file_read(fo,text,sizeof(text)-1,&done)&&
-			!strcmp(text,"5\n"),
-			"node cpumap intersects discovered CPUs with online CPUs");
+			!strcmp(text,
+				"00000000,00000000,00000000,00000000,"
+				"00000000,00000000,00000000,00000005\n"),
+			"node cpumap uses Linux fixed-width groups and online CPUs");
+		if(fo)file_unref(fo),fo=NULL;
+		memset(text,0,sizeof(text)),done=0;
+		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/meminfo",FILE_READ)&&
+			!file_read(fo,text,sizeof(text)-1,&done)&&
+			strstr(text,"Node 0 MemTotal:       ")&&
+			strstr(text,"Node 0 Active(anon):   "),
+			"node meminfo uses the Linux field set and padding");
+		if(fo)file_unref(fo),fo=NULL;
+		memset(text,0,sizeof(text)),done=0;
+		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/vmstat",FILE_READ)&&
+			!file_read(fo,text,sizeof(text)-1,&done)&&
+			!strncmp(text,"nr_free_pages ",15)&&
+			strstr(text,"numa_hit ")&&strstr(text,"nr_inactive_anon "),
+			"node vmstat uses Linux zone, NUMA and node counters");
 		if(fo)file_unref(fo),fo=NULL;
 		if(old)check(!numa_replace_topology(old),
 			"restore the system topology after sysfs mask testing");

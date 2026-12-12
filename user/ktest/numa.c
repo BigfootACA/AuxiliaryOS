@@ -587,6 +587,18 @@ static void test_views(unsigned nodes){
 		check(read_text(path,text,sizeof(text))>0,
 			"Linux NUMA node statistics files are readable");
 	}
+	check(read_text("/sys/devices/system/node/node0/cpumap",text,sizeof(text))>0&&
+		strstr(text,",00000000,")&&strstr(text,"\n"),
+		"Linux NUMA cpumap uses fixed-width hexadecimal groups");
+	check(read_text("/sys/devices/system/node/node0/meminfo",text,sizeof(text))>0&&
+		strstr(text,"Node 0 MemTotal:       ")&&
+		strstr(text,"Node 0 Active(anon):   ")&&
+		strstr(text,"Node 0 GPUReclaim:     "),
+		"Linux NUMA meminfo uses the complete padded field set");
+	check(read_text("/sys/devices/system/node/node0/vmstat",text,sizeof(text))>0&&
+		!strncmp(text,"nr_free_pages ",15)&&strstr(text,"numa_hit ")&&
+		strstr(text,"nr_inactive_anon "),
+		"Linux NUMA vmstat keeps zone, NUMA and node counter sections");
 	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&
 		(nodes==1?strcmp(text,"10\n")==0:strcmp(text,"10 20\n")==0),
 		"sysfs distances use online-node order");

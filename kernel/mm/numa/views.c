@@ -432,9 +432,20 @@ static int format_cpumap(void*context,char*buffer,size_t size){
 	numa_node_cpu_mask(nid,&cpus);
 	numa_cpu_mask(&online);
 	cpumask_and(&cpus,&cpus,&online);
-	size_t used=cpumask_format_hex(&cpus,buffer,size);
-	if(used+1<size)buffer[used++]='\n';
-	if(used<size)buffer[used]=0;
+	size_t used=0;
+	const unsigned groups=(CPUMASK_MAX_CPUS+31U)/32U;
+	for(unsigned group=groups;group;group--){
+		uint32_t value=0;
+		for(unsigned bit=0;bit<32;bit++)if(cpumask_test(
+			&cpus,(group-1U)*32U+bit))value|=UINT32_C(1)<<bit;
+		int written=snprintf(buffer+used,size>used?size-used:0,
+			group==groups?"%08x":",%08x",value);
+		if(written<0||(size_t)written>=size-used)return EOVERFLOW;
+		used+=(size_t)written;
+	}
+	if(used+2>size)return EOVERFLOW;
+	buffer[used++]='\n';
+	buffer[used]=0;
 	return (int)used;
 }
 
@@ -456,19 +467,45 @@ static int format_distance(void*context,char*buffer,size_t size){
 	return used;
 }
 
+static int append_meminfo_line(
+	char*buffer,size_t size,size_t*used,int nid,const char*name,
+	uint64_t value
+){
+	int written=snprintf(buffer+*used,size>*used?size-*used:0,
+		"Node %d %-16s%8llu kB\n",nid,name,(unsigned long long)value);
+	if(written<0||written>=(int)(size-*used))return EOVERFLOW;
+	*used+=(size_t)written;
+	return 0;
+}
+
 static int format_meminfo(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
 	numa_node_t node;
 	if(numa_node_get(nid,&node))return ENODEV;
 	uint64_t total=node.managed_bytes/1024U;
 	uint64_t free=numa_node_free_bytes(nid)/1024U;
-	int used=snprintf(buffer,size,
-		"Node %d MemTotal: %llu kB\n"
-		"Node %d MemFree: %llu kB\n"
-		"Node %d MemUsed: %llu kB\n",
-		nid,(unsigned long long)total,nid,(unsigned long long)free,
-		nid,(unsigned long long)(total>free?total-free:0));
-	return used<0?EINVAL:used;
+	size_t used=0;
+	static const char*names[]={
+		"MemTotal:","MemFree:","MemUsed:","SwapCached:",
+		"Active:","Inactive:","Active(anon):","Inactive(anon):",
+		"Active(file):","Inactive(file):","Unevictable:","Mlocked:",
+		"Dirty:","Writeback:","FilePages:","Mapped:","AnonPages:",
+		"Shmem:","KernelStack:","PageTables:","SecPageTables:",
+		"NFS_Unstable:","Bounce:","WritebackTmp:","KReclaimable:",
+		"Slab:","SReclaimable:","SUnreclaim:","AnonHugePages:",
+		"ShmemHugePages:","ShmemPmdMapped:","FileHugePages:",
+		"FilePmdMapped:","Unaccepted:","Balloon:","GPUActive:",
+		"GPUReclaim:",
+	};
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		uint64_t value=0;
+		if(i==0)value=total;
+		else if(i==1)value=free;
+		else if(i==2)value=total>free?total-free:0;
+		if(append_meminfo_line(buffer,size,&used,nid,names[i],value))
+			return EOVERFLOW;
+	}
+	return (int)used;
 }
 
 static int format_numastat(void*context,char*buffer,size_t size){
@@ -490,9 +527,72 @@ static int format_numastat(void*context,char*buffer,size_t size){
 static int format_vmstat(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
 	uint64_t free=numa_node_free_bytes(nid)/PAGE_SIZE;
-	int used=snprintf(buffer,size,"nr_free_pages %llu\n",
-		(unsigned long long)free);
-	return used<0?EINVAL:used;
+	size_t used=0;
+	static const char*zone_names[]={
+		"nr_free_pages","nr_free_pages_blocks","nr_zone_inactive_anon",
+		"nr_zone_active_anon","nr_zone_inactive_file","nr_zone_active_file",
+		"nr_zone_unevictable","nr_zone_write_pending","nr_mlock",
+		"nr_free_cma",
+	};
+	static const char*numa_names[]={
+		"numa_hit","numa_miss","numa_foreign","numa_interleave",
+		"numa_local","numa_other",
+	};
+	static const char*node_names[]={
+		"nr_inactive_anon","nr_active_anon","nr_inactive_file",
+		"nr_active_file","nr_unevictable","nr_slab_reclaimable",
+		"nr_slab_unreclaimable","nr_isolated_anon","nr_isolated_file",
+		"workingset_nodes","workingset_refault_anon","workingset_refault_file",
+		"workingset_activate_anon","workingset_activate_file",
+		"workingset_restore_anon","workingset_restore_file",
+		"workingset_nodereclaim","nr_anon_pages","nr_mapped",
+		"nr_file_pages","nr_dirty","nr_writeback","nr_shmem",
+		"nr_shmem_hugepages","nr_shmem_pmdmapped","nr_file_hugepages",
+		"nr_file_pmdmapped","nr_anon_transparent_hugepages",
+		"nr_vmscan_write","nr_vmscan_immediate_reclaim","nr_dirtied",
+		"nr_written","nr_throttled_written","nr_kernel_misc_reclaimable",
+		"nr_foll_pin_acquired","nr_foll_pin_released","nr_vmalloc",
+		"nr_kernel_stack","nr_shadow_call_stack","nr_page_table_pages",
+		"nr_sec_page_table_pages","nr_iommu_pages","nr_swapcached",
+		"pgpromote_success","pgpromote_candidate","pgpromote_candidate_nrl",
+		"pgdemote_kswapd","pgdemote_direct","pgdemote_khugepaged",
+		"pgdemote_proactive","pgsteal_kswapd","pgsteal_direct",
+		"pgsteal_khugepaged","pgsteal_proactive","pgsteal_anon",
+		"pgsteal_file","pgscan_kswapd","pgscan_direct",
+		"pgscan_khugepaged","pgscan_proactive","pgscan_anon",
+		"pgscan_file","pgrotate_anon","pgrotate_file","pgrefill",
+		"nr_hugetlb","nr_balloon_pages","nr_kernel_file_pages",
+		"nr_gpu_active","nr_gpu_reclaim",
+	};
+	for(size_t i=0;i<ARRAY_SIZE(zone_names);i++){
+		uint64_t value=i==0?free:0;
+		int written=snprintf(buffer+used,size>used?size-used:0,
+			"%s %llu\n",zone_names[i],(unsigned long long)value);
+		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		used+=(size_t)written;
+	}
+	numa_node_t node;
+	if(numa_node_get(nid,&node))return ENODEV;
+	for(size_t i=0;i<ARRAY_SIZE(numa_names);i++){
+		uint64_t value=0;
+		if(i==0)value=node.stats.alloc_hit;
+		else if(i==1)value=node.stats.alloc_miss;
+		else if(i==2)value=node.stats.alloc_foreign;
+		else if(i==3)value=node.stats.interleave_hit;
+		else if(i==4)value=node.stats.local_node;
+		else if(i==5)value=node.stats.other_node;
+		int written=snprintf(buffer+used,size>used?size-used:0,
+			"%s %llu\n",numa_names[i],(unsigned long long)value);
+		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		used+=(size_t)written;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(node_names);i++){
+		int written=snprintf(buffer+used,size>used?size-used:0,
+			"%s 0\n",node_names[i]);
+		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		used+=(size_t)written;
+	}
+	return (int)used;
 }
 
 static int sysfs_read(
@@ -514,9 +614,9 @@ static int sysfs_read(
 		(void*)(intptr_t)view->nid;
 	if(!done)return EINVAL;
 	*done=0;
-	char*text=malloc(8192);
+	char*text=malloc(16384);
 	if(!text)return ENOMEM;
-	int r=format(arg,text,8192);
+	int r=format(arg,text,16384);
 	if(r<0){
 		free(text);
 		return -r;
