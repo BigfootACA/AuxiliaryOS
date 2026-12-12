@@ -1,9 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
-# Host checks for auxkexec-load's planning: run it in dry-run mode on a
+# Host checks for kexec-into-auxos-load's planning: run it in dry-run mode on a
 # fixture tree, /proc/iomem listing and CMA debugfs directory laid out like
 # a handheld's, and check what it places, reserves, refuses and writes.
-#   tests/host-test.sh [LOADER]   (default: build auxkexec-load-host here)
+#   tests/host-test.sh [LOADER]
+# (default: build kexec-into-auxos-load-host here)
 # Needs cc, dtc, fdtget and python3. Prints PASS/FAIL per check.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,8 +29,8 @@ check() {	# check NAME COMMAND...
 loader=${1:-}
 if [ -z "$loader" ]; then
 	fdt=$top/libs/libfdt/upstream/libfdt
-	loader=$work/auxkexec-load-host
-	cc -O2 -Wall -I"$fdt" -I"$here" -o "$loader" "$here/auxkexec-load.c" \
+	loader=$work/kexec-into-auxos-load-host
+	cc -O2 -Wall -I"$fdt" -I"$here" -o "$loader" "$here/kexec-into-auxos-load.c" \
 		"$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c || exit 1
 fi

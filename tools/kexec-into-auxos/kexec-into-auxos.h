@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* The /dev/auxkexec interface, shared by the module and its loader. */
-#ifndef AUXKEXEC_H
-#define AUXKEXEC_H
+/* The /dev/kexec-into-auxos interface, shared by the module and its loader. */
+#ifndef KEXEC_INTO_AUXOS_H
+#define KEXEC_INTO_AUXOS_H
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define AUXKEXEC_MAX_SEGMENTS 3
-#define AUXKEXEC_MAX_AVOID 128
-#define AUXKEXEC_MAX_RAM 32
+#define KEXEC_INTO_AUXOS_MAX_SEGMENTS 3
+#define KEXEC_INTO_AUXOS_MAX_AVOID 128
+#define KEXEC_INTO_AUXOS_MAX_RAM 32
 /*
  * The tree's /chosen auxiliaryos,unusable-memory: the pages AuxOS must not
  * touch, one bit each, by System RAM range; /memory goes over as it is.
@@ -29,25 +29,25 @@
  * once only CPU 0 is left: the tree carries a zeroed unusable-memory bitmap
  * for it (struct auxkexec_segment) and keeps its /memory.
  */
-#define AUXKEXEC_PLAN_FULL_MEM (1U << 0)
+#define KEXEC_INTO_AUXOS_PLAN_FULL_MEM (1U << 0)
 
 /*
  * Every destination, declared first: physical address (4K aligned), length.
- * AUXKEXEC_DEST_AUTO lets the module place it in free memory it claims; the
- * address it chose comes back in dest.
+ * KEXEC_INTO_AUXOS_DEST_AUTO lets the module place it in free memory it
+ * claims; the address it chose comes back in dest.
  */
-#define AUXKEXEC_DEST_AUTO (~0ULL)
-struct auxkexec_plan {
+#define KEXEC_INTO_AUXOS_DEST_AUTO (~0ULL)
+struct kexec_into_auxos_plan {
 	__u32 count;
 	__u32 avoid_count;	/* ranges a placed destination must not touch */
 	struct {
 		__u64 dest;
 		__u64 len;
-	} range[AUXKEXEC_MAX_SEGMENTS];
+	} range[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
 	struct {
 		__u64 start;
 		__u64 end;
-	} avoid[AUXKEXEC_MAX_AVOID];	/* the new tree's reservations */
+	} avoid[KEXEC_INTO_AUXOS_MAX_AVOID];	/* the new tree's reservations */
 	/*
 	 * Free RAM for AuxOS, claimed from the allocator after the
 	 * destinations are placed: only pages the running kernel can prove it
@@ -55,15 +55,15 @@ struct auxkexec_plan {
 	 */
 	__u64 ram_want;
 	__u32 ram_count;	/* out: claimed runs */
-	__u32 flags;		/* AUXKEXEC_PLAN_* */
+	__u32 flags;		/* KEXEC_INTO_AUXOS_PLAN_* */
 	struct {
 		__u64 start;
 		__u64 end;
-	} ram[AUXKEXEC_MAX_RAM];	/* out */
+	} ram[KEXEC_INTO_AUXOS_MAX_RAM];	/* out */
 };
 
 /* The bytes of one declared destination, given once. */
-struct auxkexec_segment {
+struct kexec_into_auxos_segment {
 	__u64 buf;		/* user pointer */
 	__u64 len;
 	__u64 dest;		/* the start of a declared destination */
@@ -78,7 +78,7 @@ struct auxkexec_segment {
 };
 
 /* Where to enter: the Image's first byte, and the tree (8 byte aligned). */
-struct auxkexec_arm {
+struct kexec_into_auxos_arm {
 	__u64 entry;
 	__u64 dtb;
 };
@@ -87,16 +87,16 @@ struct auxkexec_arm {
  * Where the running kernel placed a /reserved-memory node: name in, base
  * and size out (its reserved_mem record; ENOENT when it has none).
  */
-struct auxkexec_reserved {
+struct kexec_into_auxos_reserved {
 	char name[64];
 	__u64 base;
 	__u64 size;
 };
 
-#define AUXKEXEC_IOC_PLAN	_IOWR('K', 1, struct auxkexec_plan)
-#define AUXKEXEC_IOC_SEGMENT	_IOW('K', 2, struct auxkexec_segment)
-#define AUXKEXEC_IOC_ARM	_IOW('K', 3, struct auxkexec_arm)
-#define AUXKEXEC_IOC_DISARM	_IO('K', 4)
-#define AUXKEXEC_IOC_RESERVED	_IOWR('K', 5, struct auxkexec_reserved)
+#define KEXEC_INTO_AUXOS_IOC_PLAN	_IOWR('K', 1, struct kexec_into_auxos_plan)
+#define KEXEC_INTO_AUXOS_IOC_SEGMENT	_IOW('K', 2, struct kexec_into_auxos_segment)
+#define KEXEC_INTO_AUXOS_IOC_ARM	_IOW('K', 3, struct kexec_into_auxos_arm)
+#define KEXEC_INTO_AUXOS_IOC_DISARM	_IO('K', 4)
+#define KEXEC_INTO_AUXOS_IOC_RESERVED	_IOWR('K', 5, struct kexec_into_auxos_reserved)
 
 #endif

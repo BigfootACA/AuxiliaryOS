@@ -79,9 +79,10 @@ First target: a handheld on a QCS7790 SoC (evidence under
 ## 3. Pieces
 
 ```
-utils/android-kexec/
-	auxkexec.c, auxkexec.h, auxkexec-tramp.S, Kbuild   the module
-	auxkexec-load.c (+ libfdt)                          the static loader
+tools/kexec-into-auxos/
+	kexec-into-auxos-core.c, kexec-into-auxos.h,
+	kexec-into-auxos-tramp.S, Kbuild                    the module
+	kexec-into-auxos-load.c (+ libfdt)                  the static loader
 	ksym-insmod.c                                       insmod without KernelSU
 	kexec-file.c                                        kexec_file_load, for kernels with kexec
 	hello-payload.S                                     the test payload
@@ -113,11 +114,11 @@ pointers, no CFI type checks, no `kallsyms_lookup_name` at run time.
 
 ### 3.2 The module's interface
 
-`/dev/auxkexec` (misc, mode 0600):
+`/dev/kexec-into-auxos` (misc, mode 0600):
 
 | ioctl | Does |
 |---|---|
-| `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. `AUXKEXEC_DEST_AUTO` has the module place it (3.4), clear of a list of ranges the loader passes (`avoid`) and of every `/reserved-memory` placement; the address comes back in the plan |
+| `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. `KEXEC_INTO_AUXOS_DEST_AUTO` has the module place it (3.4), clear of a list of ranges the loader passes (`avoid`) and of every `/reserved-memory` placement; the address comes back in the plan |
 | `SEGMENT` | copies one declared destination's bytes into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page |
 | `ARM` | checks every destination filled, claims and checks every destination page (4.2), builds the trampoline, its identity table and an empty table, records the entry and tree addresses |
 | `DISARM` | frees everything |
@@ -138,13 +139,13 @@ Debug module parameters (revision 4), none needed for a normal jump:
 
 | Parameter | Does |
 |---|---|
-| `trigger=CMD` | the reboot command that jumps (default `auxkexec`). `qcom_dload` makes Android's dload reboot notifier keep dump mode on, so a crash in AuxOS goes through XBL's dump path (6.3) |
+| `trigger=CMD` | the reboot command that jumps (default `kexec-into-auxos`). `qcom_dload` makes Android's dload reboot notifier keep dump mode on, so a crash in AuxOS goes through XBL's dump path (6.3) |
 | `keep_watchdog=1` | the trampoline leaves the Gunyah watchdog on: a hang in AuxOS ends in a bite |
 | `skip_shutdown=DRV,...` | clears the named platform drivers' shutdown hooks before `device_shutdown()`. `qcom_scm`'s sets download mode NODUMP and halts the SPMI PMIC arbiter; `msm_drm`'s turns the display off. The module warns at load which hooks the jump will skip |
 
 ### 3.3 The loader
 
-`auxkexec-load -c CMDLINE IMAGE INITRAMFS` (as root):
+`kexec-into-auxos-load -c CMDLINE IMAGE INITRAMFS` (as root):
 
 1. Reads the live tree (`/sys/firmware/fdt`, `-l`) or `-t TREE`, which then
    gets the live tree's memory nodes, and edits a copy:
@@ -165,7 +166,7 @@ Debug module parameters (revision 4), none needed for a normal jump:
    - Every `/reserved-memory` node without `reg` gets `reg` = Android's
      placement and loses `alloc-ranges`. The placement is the running
      kernel's own `reserved_mem` record, asked of the module
-     (`AUXKEXEC_IOC_RESERVED`, `of_reserved_mem_lookup()`). Without the
+     (`KEXEC_INTO_AUXOS_IOC_RESERVED`, `of_reserved_mem_lookup()`). Without the
      module, the CMA debugfs entry `/sys/kernel/debug/cma/<node>/{base_pfn,count}`
      is used, which covers CMA pools only. CM-Q87's `dump_mem_region` is a
      plain dynamic carve-out that only the module's record places.
@@ -197,9 +198,9 @@ come from CMA (pinned), from holes in System RAM (`no-map`), or are refused.
 reservation, the CMA pin, the refusals, the `/chosen` edits and each header
 check, and `-a auto`'s dry run and its `text_offset` rule (32 checks).
 
-The jump itself is `setprop sys.powerctl reboot,auxkexec`: Android's init
+The jump itself is `setprop sys.powerctl reboot,kexec-into-auxos`: Android's init
 stops services, syncs and unmounts, then calls `reboot(RESTART2,
-"auxkexec")`.
+"kexec-into-auxos")`.
 
 ### 3.4 Placement
 
@@ -282,7 +283,7 @@ found at the jump:
   reserved pages only the old kernel's image and the memory behind its
   struct page array (found by walking its page tables) are handed over:
   `PageReserved` proves neither owner nor that no device reaches a page.
-  The decisions live in `auxkexec-classify.h`, which the host test builds.
+  The decisions live in `kexec-into-auxos-classify.h`, which the host test builds.
 - The destinations are claimed by the module and marked usable; the jump
   fails if one lies outside the bitmap's ranges. Everything else starts
   unusable, so a page of unknown state is never handed over.
@@ -320,7 +321,7 @@ found at the jump:
 ### 4.1 Where it hooks and in what order
 
 A reboot notifier at the lowest priority runs last, inside
-`kernel_restart_prepare()`. For the command `"auxkexec"` with an armed plan,
+`kernel_restart_prepare()`. For the command `"kexec-into-auxos"` with an armed plan,
 it finishes `kernel_restart_prepare()` and then does what `kernel_kexec()`
 does after it (`kernel/reboot.c:85-91`, `kernel/kexec_core.c:1272-1284`).
 It never returns:
@@ -342,7 +343,7 @@ It never returns:
 9. Install the identity table (4.3) and branch to the trampoline's physical
    address with an inline `br` (no indirect call, no CFI check).
 
-Before step 1 nothing has happened: a reboot,auxkexec without an armed plan
+Before step 1 nothing has happened: a reboot,kexec-into-auxos without an armed plan
 returns, and Android restarts normally. From step 1 on Android is shut down,
 so any failure calls `emergency_restart()` instead of returning, and
 `device_shutdown()` and `syscore_shutdown()` never run twice. The module
@@ -438,13 +439,13 @@ now hangs off the `.160` host; a `run-kexec-160.sh` port is needed first.
    (`duo-ksu-load.sh`, driving the vendor setting over adb input), or the
    module is loaded with `ksym-insmod`.
 2. The module, loader and payloads are streamed through `su` into
-   `/tmp/auxkexec`. Before anything is loaded, `stat -f -c %T` must say
+   `/tmp/kexec-into-auxos`. Before anything is loaded, `stat -f -c %T` must say
    `tmpfs`, and every file must match the host's SHA-256. Nothing is written
    to `/data`.
 3. Before the jump, and again once Android is back, record the SHA-256 of
    `boot_a`, `boot_b`, `vbmeta_a`, `vbmeta_b`, `misc` and the current slot.
    The two records must match.
-4. insmod, load, arm; `setprop sys.powerctl reboot,auxkexec`.
+4. insmod, load, arm; `setprop sys.powerctl reboot,kexec-into-auxos`.
 5. Observation without serial: the USB event times on the host. The USB
    disconnect marks `device_shutdown()`; the next enumeration's product
    tells Android (`18d1:4e11`), the bootloader or AuxOS (`1d6b:1040`).
@@ -460,9 +461,9 @@ runs (section 7) do not count for the new code.
 |---|---|---|
 | P0 | host: `tests/host-test.sh` | 32/32 (done on `45a9245ac`) |
 | P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals from the module with `-f -a`: into a pinned non-CMA dynamic node gives `EADDRINUSE`, into `linux,cma` gives `EBUSY`; a plan outside memory gives `ERANGE` | each as stated |
-| P2a | `fail_after_shutdown=1`, then reboot,auxkexec | the "emergency restart" line on the console or pstore; Android back; no jump |
+| P2a | `fail_after_shutdown=1`, then reboot,kexec-into-auxos | the "emergency restart" line on the console or pstore; Android back; no jump |
 | P2b | jump into `hello.Image` (turns the watchdog off, waits N s, PSCI reset) | the reset comes after N s, not at 30 s |
-| P3 | on the device: `auxkexec-load -n -o tree.dtb` | the pins and gaps as on the host; no refusal; `/chosen` as 3.3 |
+| P3 | on the device: `kexec-into-auxos-load -n -o tree.dtb` | the pins and gaps as on the host; no refusal; `/chosen` as 3.3 |
 | P4 | jump into AuxOS | see below |
 
 P4 must show all of the following:

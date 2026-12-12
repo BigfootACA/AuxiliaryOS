@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * auxkexec: boot AuxOS from a running Android, RAM only.
+ * kexec-into-auxos: boot AuxOS from a running Android, RAM only.
  *
  * Built out of tree against the running GKI branch and loaded with KernelSU's
  * `ksud insmod`, which resolves every symbol through kallsyms; the module
  * calls several functions GKI does not export. See
- * docs/design/android-kexec.md.
+ * docs/design/kexec-into-auxos.md.
  *
  * The loader streams the AuxOS Image, its initramfs and the device tree
- * through /dev/auxkexec, then arms it. On `reboot,auxkexec` the reboot
- * notifier shuts Android down as kexec does, powers the other CPUs off
- * through PSCI and jumps to a trampoline that turns the MMU off, copies the
- * pages to their destinations and enters the Image.
+ * through /dev/kexec-into-auxos, then arms it. On `reboot,kexec-into-auxos`
+ * the reboot notifier shuts Android down as kexec does, powers the other
+ * CPUs off through PSCI and jumps to a trampoline that turns the MMU off,
+ * copies the pages to their destinations and enters the Image.
  */
 #include <linux/crc32.h>
 #include <linux/cpu.h>
@@ -50,8 +50,8 @@
 #include <asm/sections.h>
 #include <asm/sysreg.h>
 #include <asm/tlbflush.h>
-#include "auxkexec.h"
-#include "auxkexec-classify.h"
+#include "kexec-into-auxos.h"
+#include "kexec-into-auxos-classify.h"
 
 /* Not exported by GKI; ksud resolves them through kallsyms. */
 extern void migrate_to_reboot_cpu(void);
@@ -61,25 +61,25 @@ extern bool memblock_is_region_memory(phys_addr_t base, phys_addr_t size);
 extern void emergency_restart(void);
 extern void drain_local_pages(struct zone *zone);
 
-/* The trampoline, position independent, from auxkexec-tramp.S. */
-extern const char auxkexec_tramp[], auxkexec_tramp_end[];
+/* The trampoline, position independent, from kexec-into-auxos-tramp.S. */
+extern const char kexec_into_auxos_tramp[], kexec_into_auxos_tramp_end[];
 
 /* One copy: a 4K page from src to dst. dst 0 ends the list, dst 1 chains to src. */
-struct auxkexec_entry {
+struct kexec_into_auxos_entry {
 	u64 dst;
 	u64 src;
 };
-#define ENTRIES_PER_PAGE (PAGE_SIZE / sizeof(struct auxkexec_entry))
+#define ENTRIES_PER_PAGE (PAGE_SIZE / sizeof(struct kexec_into_auxos_entry))
 #define ENTRY_END 0
 #define ENTRY_NEXT 1
 
-struct auxkexec_range {
+struct kexec_into_auxos_range {
 	u64 start, end;		/* destination, [start, end) */
 	bool filled;
 };
 
-static DEFINE_MUTEX(auxkexec_lock);
-static struct auxkexec_range ranges[AUXKEXEC_MAX_SEGMENTS];
+static DEFINE_MUTEX(kexec_into_auxos_lock);
+static struct kexec_into_auxos_range ranges[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
 static unsigned int range_count;
 static LIST_HEAD(owned_pages);		/* every page this module holds */
 static struct page *list_head_page, *list_cur_page;
@@ -89,13 +89,16 @@ static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
 
-/* AUXKEXEC_PLAN_FULL_MEM: where the tree's /memory reg lands, and its runs. */
-struct auxkexec_run {
+/*
+ * KEXEC_INTO_AUXOS_PLAN_FULL_MEM: where the tree's /memory reg lands, and
+ * its runs.
+ */
+struct kexec_into_auxos_run {
 	u64 start, end;
 };
 static bool full_mem;
 /* the new tree's reservations, from the plan: what AuxOS keeps reserved */
-static struct auxkexec_run full_mem_avoid[AUXKEXEC_MAX_AVOID];
+static struct kexec_into_auxos_run full_mem_avoid[KEXEC_INTO_AUXOS_MAX_AVOID];
 static unsigned int full_mem_avoid_n;
 /*
  * What the running kernel keeps under /reserved-memory, static or dynamic:
@@ -104,7 +107,7 @@ static unsigned int full_mem_avoid_n;
  * the tree; past the table no reserved page is handed over at all.
  */
 #define FULL_MEM_MAX_LIVE 256
-static struct auxkexec_run full_mem_live[FULL_MEM_MAX_LIVE];
+static struct kexec_into_auxos_run full_mem_live[FULL_MEM_MAX_LIVE];
 static unsigned int full_mem_live_n;
 static bool full_mem_live_full;
 /* one bit per pfn below max_pfn: a page behind a vmalloc area (full_mem_vm_mark()) */
@@ -116,7 +119,7 @@ static unsigned long *full_mem_own_bits;
 /*
  * The hotplug bitmap: a bit for every usable page, by System RAM range; the
  * pages the /memory reg keeps are cleared before it is written over its
- * staged data (auxkexec.h).
+ * staged data (kexec-into-auxos.h).
  */
 static u8 *full_mem_bitmap;
 static u64 full_mem_bitmap_reg;	/* destination address of its data */
@@ -129,7 +132,7 @@ static unsigned int bitmap_ranges;
 static u64 bitmap_bits;		/* bits the ranges take */
 static u64 bitmap_lost;		/* usable bytes past the room */
 
-static char *trigger = "auxkexec";
+static char *trigger = "kexec-into-auxos";
 module_param(trigger, charp, 0400);
 MODULE_PARM_DESC(trigger,
 		 "debug: the reboot command that jumps; \"bootloader\" has Android record a fastboot boot first, so a reset out of a hung AuxOS stops in fastboot");
@@ -150,11 +153,11 @@ MODULE_PARM_DESC(fail_after_shutdown,
 		 "test: take the failure path once Android is shut down (an emergency restart)");
 
 /* Destination pages that were not reserved, taken from the allocator. */
-struct auxkexec_claim {
+struct kexec_into_auxos_claim {
 	unsigned long pfn, nr;
 };
-#define MAX_CLAIMS (64 + AUXKEXEC_MAX_RAM)
-static struct auxkexec_claim claims[MAX_CLAIMS];
+#define MAX_CLAIMS (64 + KEXEC_INTO_AUXOS_MAX_RAM)
+static struct kexec_into_auxos_claim claims[MAX_CLAIMS];
 static unsigned int claim_count;
 
 static bool overlaps(u64 a0, u64 a1, u64 b0, u64 b1)
@@ -234,9 +237,9 @@ static void free_all(void)
 	full_mem_avoid_n = 0;
 }
 
-static struct auxkexec_entry *list_slot(void)
+static struct kexec_into_auxos_entry *list_slot(void)
 {
-	struct auxkexec_entry *slots;
+	struct kexec_into_auxos_entry *slots;
 	struct page *next;
 
 	if (!list_cur_page) {
@@ -251,7 +254,7 @@ static struct auxkexec_entry *list_slot(void)
 		next = alloc_safe_page();
 		if (!next)
 			return NULL;
-		slots[list_cur_index] = (struct auxkexec_entry){
+		slots[list_cur_index] = (struct kexec_into_auxos_entry){
 			.dst = ENTRY_NEXT, .src = page_to_phys(next),
 		};
 		list_cur_page = next;
@@ -301,7 +304,7 @@ static void full_mem_live_add(u64 start, u64 end)
 		full_mem_live_full = true;
 		return;
 	}
-	full_mem_live[full_mem_live_n++] = (struct auxkexec_run){ start, end };
+	full_mem_live[full_mem_live_n++] = (struct kexec_into_auxos_run){ start, end };
 }
 
 /* Every placement and reg under the running /reserved-memory. */
@@ -341,7 +344,7 @@ static bool overlaps_ranges(u64 start, u64 end)
  * What the new kernel's tree reserves: memory Android has given back may
  * still be reserved there, and a payload must not sit in it.
  */
-static bool overlaps_avoid(const struct auxkexec_plan *plan, u64 start, u64 end)
+static bool overlaps_avoid(const struct kexec_into_auxos_plan *plan, u64 start, u64 end)
 {
 	for (unsigned int i = 0; i < plan->avoid_count; i++)
 		if (overlaps(start, end, plan->avoid[i].start, plan->avoid[i].end))
@@ -381,7 +384,7 @@ static bool window_free(unsigned long pfn, unsigned long nr)
  * busy Android, where nearly every window holds a page nobody can move; a
  * run that is free already needs no migration.
  */
-static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
+static int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *dest)
 {
 	unsigned long nr = len >> PAGE_SHIFT, step = SZ_4M >> PAGE_SHIFT;
 	unsigned long spfn, epfn;
@@ -398,7 +401,7 @@ static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
 				continue;
 			if (alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE, GFP_KERNEL))
 				continue;
-			claims[claim_count++] = (struct auxkexec_claim){ pfn, nr };
+			claims[claim_count++] = (struct kexec_into_auxos_claim){ pfn, nr };
 			*dest = PFN_PHYS(pfn);
 			return 0;
 		}
@@ -414,7 +417,7 @@ static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
  * A free buddy page is the running kernel's to give: memory lent to the TZ or
  * another VM is never on the free lists.
  */
-static int claim_ram(struct auxkexec_plan *plan)
+static int claim_ram(struct kexec_into_auxos_plan *plan)
 {
 	static const unsigned long sizes[] = { SZ_64M, SZ_16M, SZ_4M };
 	u64 got = 0;
@@ -435,7 +438,7 @@ static int claim_ram(struct auxkexec_plan *plan)
 
 				if (got >= plan->ram_want || end > limit)
 					break;
-				if (plan->ram_count == AUXKEXEC_MAX_RAM || claim_count == MAX_CLAIMS)
+				if (plan->ram_count == KEXEC_INTO_AUXOS_MAX_RAM || claim_count == MAX_CLAIMS)
 					return got ? 0 : -E2BIG;
 				if (!window_free(pfn, nr) ||
 				    overlaps_ranges(start, end) ||
@@ -444,7 +447,7 @@ static int claim_ram(struct auxkexec_plan *plan)
 					continue;
 				if (alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE, GFP_KERNEL))
 					continue;
-				claims[claim_count++] = (struct auxkexec_claim){ pfn, nr };
+				claims[claim_count++] = (struct kexec_into_auxos_claim){ pfn, nr };
 				plan->ram[plan->ram_count].start = start;
 				plan->ram[plan->ram_count].end = end;
 				plan->ram_count++;
@@ -453,40 +456,40 @@ static int claim_ram(struct auxkexec_plan *plan)
 			cond_resched();
 		}
 	}
-	pr_info("auxkexec: claimed %llu MiB of free RAM in %u runs for AuxOS\n",
+	pr_info("kexec-into-auxos: claimed %llu MiB of free RAM in %u runs for AuxOS\n",
 		got >> 20, plan->ram_count);
 	return got ? 0 : -ENOMEM;
 }
 
 /*
  * Every destination is declared before any page is allocated; those given
- * as AUXKEXEC_DEST_AUTO are placed and claimed here, and their addresses
- * returned in the plan.
+ * as KEXEC_INTO_AUXOS_DEST_AUTO are placed and claimed here, and their
+ * addresses returned in the plan.
  */
-static int set_plan(struct auxkexec_plan *plan)
+static int set_plan(struct kexec_into_auxos_plan *plan)
 {
 	if (armed || range_count || !list_empty(&owned_pages))
 		return -EBUSY;
-	if (!plan->count || plan->count > AUXKEXEC_MAX_SEGMENTS ||
-	    plan->avoid_count > AUXKEXEC_MAX_AVOID)
+	if (!plan->count || plan->count > KEXEC_INTO_AUXOS_MAX_SEGMENTS ||
+	    plan->avoid_count > KEXEC_INTO_AUXOS_MAX_AVOID)
 		return -EINVAL;
 	/* the full map is found at the jump; claims would only shrink it */
-	if (plan->flags & ~AUXKEXEC_PLAN_FULL_MEM ||
-	    (plan->flags & AUXKEXEC_PLAN_FULL_MEM && plan->ram_want))
+	if (plan->flags & ~KEXEC_INTO_AUXOS_PLAN_FULL_MEM ||
+	    (plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM && plan->ram_want))
 		return -EINVAL;
-	full_mem = plan->flags & AUXKEXEC_PLAN_FULL_MEM;
+	full_mem = plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
 	full_mem_avoid_n = full_mem ? plan->avoid_count : 0;
 	for (unsigned int i = 0; i < full_mem_avoid_n; i++)
-		full_mem_avoid[i] = (struct auxkexec_run){ plan->avoid[i].start, plan->avoid[i].end };
+		full_mem_avoid[i] = (struct kexec_into_auxos_run){ plan->avoid[i].start, plan->avoid[i].end };
 	if (full_mem)
 		full_mem_collect_live();
 	for (unsigned int i = 0; i < plan->count; i++) {
 		u64 dest = plan->range[i].dest, len = plan->range[i].len;
 
-		if (dest == AUXKEXEC_DEST_AUTO) {
+		if (dest == KEXEC_INTO_AUXOS_DEST_AUTO) {
 			if (!len || PAGE_ALIGN(len) < len)
 				return -EINVAL;
-			ranges[i] = (struct auxkexec_range){ 0, 0 };	/* placed below */
+			ranges[i] = (struct kexec_into_auxos_range){ 0, 0 };	/* placed below */
 			range_count = i + 1;
 			continue;
 		}
@@ -497,7 +500,7 @@ static int set_plan(struct auxkexec_plan *plan)
 		for (unsigned int j = 0; j < i; j++)
 			if (overlaps(dest, dest + PAGE_ALIGN(len), ranges[j].start, ranges[j].end))
 				return -EINVAL;
-		ranges[i] = (struct auxkexec_range){
+		ranges[i] = (struct kexec_into_auxos_range){
 			.start = dest, .end = dest + PAGE_ALIGN(len),
 		};
 		range_count = i + 1;
@@ -506,15 +509,15 @@ static int set_plan(struct auxkexec_plan *plan)
 		u64 len = PAGE_ALIGN(plan->range[i].len), dest;
 		int r;
 
-		if (plan->range[i].dest != AUXKEXEC_DEST_AUTO)
+		if (plan->range[i].dest != KEXEC_INTO_AUXOS_DEST_AUTO)
 			continue;
 		r = place_auto(plan, len, &dest);
 		if (r) {
-			pr_err("auxkexec: no free run of %#llx bytes to place a destination in\n", len);
+			pr_err("kexec-into-auxos: no free run of %#llx bytes to place a destination in\n", len);
 			return r;
 		}
 		plan->range[i].dest = dest;
-		ranges[i] = (struct auxkexec_range){ .start = dest, .end = dest + len };
+		ranges[i] = (struct kexec_into_auxos_range){ .start = dest, .end = dest + len };
 	}
 	if (plan->ram_want)
 		return claim_ram(plan);
@@ -526,11 +529,11 @@ static int set_plan(struct auxkexec_plan *plan)
  * the destination (an Image's BSS and other tail past the file) is copied
  * from a zero page: nothing of Android's is left in it.
  */
-static int add_segment(const struct auxkexec_segment *seg)
+static int add_segment(const struct kexec_into_auxos_segment *seg)
 {
 	u64 len = seg->len, done = 0;
 	void __user *src = u64_to_user_ptr(seg->buf);
-	struct auxkexec_range *range = NULL;
+	struct kexec_into_auxos_range *range = NULL;
 
 	if (armed)
 		return -EBUSY;
@@ -549,7 +552,7 @@ static int add_segment(const struct auxkexec_segment *seg)
 	}
 	range->filled = true;
 	while (done < len) {
-		struct auxkexec_entry *slot;
+		struct kexec_into_auxos_entry *slot;
 		struct page *page = alloc_safe_page();
 		size_t chunk = min_t(u64, PAGE_SIZE, len - done);
 
@@ -560,20 +563,20 @@ static int add_segment(const struct auxkexec_segment *seg)
 		slot = list_slot();
 		if (!slot)
 			return -ENOMEM;
-		*slot = (struct auxkexec_entry){
+		*slot = (struct kexec_into_auxos_entry){
 			.dst = seg->dest + done, .src = page_to_phys(page),
 		};
 		done += chunk;
 	}
 	for (u64 pa = seg->dest + PAGE_ALIGN(len); pa < range->end; pa += PAGE_SIZE) {
-		struct auxkexec_entry *slot;
+		struct kexec_into_auxos_entry *slot;
 
 		if (!zero_page_src && !(zero_page_src = alloc_safe_page()))
 			return -ENOMEM;
 		slot = list_slot();
 		if (!slot)
 			return -ENOMEM;
-		*slot = (struct auxkexec_entry){ .dst = pa, .src = page_to_phys(zero_page_src) };
+		*slot = (struct kexec_into_auxos_entry){ .dst = pa, .src = page_to_phys(zero_page_src) };
 	}
 	return 0;
 }
@@ -600,7 +603,7 @@ static bool claimed(unsigned long pfn)
  * Every other reservation (CMA, carveouts, memory lent to the TZ or a VM)
  * belongs to someone who may still use it.
  */
-static struct auxkexec_claim boot_blocks[2];
+static struct kexec_into_auxos_claim boot_blocks[2];
 static unsigned int boot_block_count;
 
 static bool chosen_u64(struct device_node *chosen, const char *name, u64 *v)
@@ -622,12 +625,12 @@ static void find_boot_blocks(void)
 	boot_block_count = 0;
 	start = __pa_symbol(_text);
 	end = __pa_symbol(_end);
-	boot_blocks[boot_block_count++] = (struct auxkexec_claim){
+	boot_blocks[boot_block_count++] = (struct kexec_into_auxos_claim){
 		PHYS_PFN(start), PHYS_PFN(PAGE_ALIGN(end)) - PHYS_PFN(start),
 	};
 	if (chosen && chosen_u64(chosen, "linux,initrd-start", &start) &&
 	    chosen_u64(chosen, "linux,initrd-end", &end) && end > start)
-		boot_blocks[boot_block_count++] = (struct auxkexec_claim){
+		boot_blocks[boot_block_count++] = (struct kexec_into_auxos_claim){
 			PHYS_PFN(start), PHYS_PFN(PAGE_ALIGN(end)) - PHYS_PFN(start),
 		};
 	of_node_put(chosen);
@@ -660,7 +663,7 @@ static int check_destinations(void)
 	for (unsigned int i = 0; i < range_count; i++)
 		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE)
 			if (!destination_ok(PHYS_PFN(pa))) {
-				pr_err("auxkexec: destination page %#llx is neither claimed nor in a boot block\n", pa);
+				pr_err("kexec-into-auxos: destination page %#llx is neither claimed nor in a boot block\n", pa);
 				return -EADDRINUSE;
 			}
 	return 0;
@@ -678,7 +681,7 @@ static int claim_destinations(void)
 		unsigned long pfn = PHYS_PFN(ranges[i].start), end = PHYS_PFN(ranges[i].end);
 
 		if (in_reserved_memory(ranges[i].start, ranges[i].end)) {
-			pr_err("auxkexec: destination [%#llx, %#llx) overlaps reserved memory\n",
+			pr_err("kexec-into-auxos: destination [%#llx, %#llx) overlaps reserved memory\n",
 			       ranges[i].start, ranges[i].end);
 			return -EADDRINUSE;
 		}
@@ -694,7 +697,7 @@ static int claim_destinations(void)
 			}
 			if (PageReserved(pfn_to_page(pfn))) {
 				if (!in_boot_block(pfn)) {
-					pr_err("auxkexec: destination page %#llx is reserved outside the boot blocks\n",
+					pr_err("kexec-into-auxos: destination page %#llx is reserved outside the boot blocks\n",
 					       (u64)PFN_PHYS(pfn));
 					return -EADDRINUSE;
 				}
@@ -702,7 +705,7 @@ static int claim_destinations(void)
 				continue;
 			}
 			if (is_migrate_cma_page(pfn_to_page(pfn))) {
-				pr_err("auxkexec: destination page %#llx is in a CMA pool\n",
+				pr_err("kexec-into-auxos: destination page %#llx is in a CMA pool\n",
 				       (u64)PFN_PHYS(pfn));
 				return -EADDRINUSE;
 			}
@@ -714,12 +717,12 @@ static int claim_destinations(void)
 				return -E2BIG;
 			r = alloc_contig_range(pfn, run, MIGRATE_MOVABLE, GFP_KERNEL);
 			if (r) {
-				pr_err("auxkexec: cannot claim destination pages [%#llx, %#llx): %d\n",
+				pr_err("kexec-into-auxos: cannot claim destination pages [%#llx, %#llx): %d\n",
 				       (u64)PFN_PHYS(pfn), (u64)PFN_PHYS(run), r);
 				return r;
 			}
-			claims[claim_count++] = (struct auxkexec_claim){ pfn, run - pfn };
-			pr_debug("auxkexec: claimed [%#llx, %#llx)\n",
+			claims[claim_count++] = (struct kexec_into_auxos_claim){ pfn, run - pfn };
+			pr_debug("kexec-into-auxos: claimed [%#llx, %#llx)\n",
 				(u64)PFN_PHYS(pfn), (u64)PFN_PHYS(run));
 			pfn = run;
 		}
@@ -733,8 +736,8 @@ static int claim_destinations(void)
  */
 static int prepare_jump(void)
 {
-	size_t len = auxkexec_tramp_end - auxkexec_tramp;
-	struct auxkexec_entry *end;
+	size_t len = kexec_into_auxos_tramp_end - kexec_into_auxos_tramp;
+	struct kexec_into_auxos_entry *end;
 	u64 *pgd, pa;
 
 	if (len > PAGE_SIZE)
@@ -745,8 +748,8 @@ static int prepare_jump(void)
 	end = list_slot();
 	if (!tramp_page || !pgd_page || !empty_pgd_page || !end)
 		return -ENOMEM;
-	*end = (struct auxkexec_entry){ .dst = ENTRY_END };
-	memcpy(page_address(tramp_page), auxkexec_tramp, len);
+	*end = (struct kexec_into_auxos_entry){ .dst = ENTRY_END };
+	memcpy(page_address(tramp_page), kexec_into_auxos_tramp, len);
 	pa = page_to_phys(tramp_page);
 	pgd = page_address(pgd_page);
 	pgd[(pa >> 30) & 0x1ff] = (pa & ~(SZ_1G - 1)) | PMD_TYPE_SECT | PMD_SECT_AF |
@@ -758,7 +761,7 @@ static int prepare_jump(void)
  * The running kernel's record of where it put a reserved-memory node: the
  * only source for a dynamic node that no debugfs file describes.
  */
-static int lookup_reserved(struct auxkexec_reserved *req)
+static int lookup_reserved(struct kexec_into_auxos_reserved *req)
 {
 	struct device_node *rm = of_find_node_by_path("/reserved-memory"), *np;
 	struct reserved_mem *rmem = NULL;
@@ -783,18 +786,18 @@ static int lookup_reserved(struct auxkexec_reserved *req)
 	return 0;
 }
 
-static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static long kexec_into_auxos_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	struct auxkexec_segment seg;
-	struct auxkexec_plan *plan;
-	struct auxkexec_arm req;
-	struct auxkexec_reserved rsv;
+	struct kexec_into_auxos_segment seg;
+	struct kexec_into_auxos_plan *plan;
+	struct kexec_into_auxos_arm req;
+	struct kexec_into_auxos_reserved rsv;
 	long r = 0;
 
 	/* the device is 0600, but a passed descriptor must not leak the map */
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (cmd == AUXKEXEC_IOC_RESERVED) {
+	if (cmd == KEXEC_INTO_AUXOS_IOC_RESERVED) {
 		if (copy_from_user(&rsv, (void __user *)arg, sizeof(rsv)))
 			return -EFAULT;
 		r = lookup_reserved(&rsv);
@@ -802,9 +805,9 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			r = -EFAULT;
 		return r;
 	}
-	mutex_lock(&auxkexec_lock);
+	mutex_lock(&kexec_into_auxos_lock);
 	switch (cmd) {
-	case AUXKEXEC_IOC_PLAN:
+	case KEXEC_INTO_AUXOS_IOC_PLAN:
 		plan = kmalloc(sizeof(*plan), GFP_KERNEL);
 		if (!plan)
 			r = -ENOMEM;
@@ -818,7 +821,7 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			plan_owner = file;
 		kfree(plan);
 		break;
-	case AUXKEXEC_IOC_SEGMENT:
+	case KEXEC_INTO_AUXOS_IOC_SEGMENT:
 		if (plan_owner != file)
 			r = -EPERM;
 		else if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
@@ -826,7 +829,7 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		else
 			r = add_segment(&seg);
 		break;
-	case AUXKEXEC_IOC_ARM:
+	case KEXEC_INTO_AUXOS_IOC_ARM:
 		if (plan_owner != file) {
 			r = -EPERM;
 			break;
@@ -876,14 +879,14 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		entry_addr = req.entry;
 		dtb_addr = req.dtb;
 		armed = true;
-		pr_info("auxkexec: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
+		pr_info("kexec-into-auxos: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
 			range_count, entry_addr, dtb_addr, &(phys_addr_t){page_to_phys(tramp_page)});
 		for (unsigned int i = 0; i < range_count; i++)
-			pr_debug("auxkexec:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
+			pr_debug("kexec-into-auxos:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
 		break;
-	case AUXKEXEC_IOC_DISARM:
+	case KEXEC_INTO_AUXOS_IOC_DISARM:
 		free_all();
-		pr_info("auxkexec: disarmed\n");
+		pr_info("kexec-into-auxos: disarmed\n");
 		break;
 	default:
 		r = -ENOTTY;
@@ -893,10 +896,10 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	 * file (or a PLAN that found none) may tear it down: another opener's
 	 * bad request must not free someone else's plan.
 	 */
-	if (r && cmd != AUXKEXEC_IOC_DISARM && !armed &&
-	    (plan_owner == file || (cmd == AUXKEXEC_IOC_PLAN && !plan_owner)))
+	if (r && cmd != KEXEC_INTO_AUXOS_IOC_DISARM && !armed &&
+	    (plan_owner == file || (cmd == KEXEC_INTO_AUXOS_IOC_PLAN && !plan_owner)))
 		free_all();
-	mutex_unlock(&auxkexec_lock);
+	mutex_unlock(&kexec_into_auxos_lock);
 	return r;
 }
 
@@ -986,18 +989,18 @@ static bool retire_its(void)
 
 static void __noreturn restart_now(const char *why)
 {
-	pr_emerg("auxkexec: %s; emergency restart\n", why);
+	pr_emerg("kexec-into-auxos: %s; emergency restart\n", why);
 	emergency_restart();
 	for (;;)
 		cpu_relax();
 }
 
 /*
- * AUXKEXEC_PLAN_FULL_MEM. On Gunyah, pages Android assigned to TZ or lent to
- * another VM (secure heaps, mem-buf, guest memory pinned by a VMM) leave its
- * stage 2, and AuxOS's first clear of one is a fatal SEA. Nothing marks all
- * of them, so take a page only when its state shows this CPU used it as
- * ordinary memory and no device can still reach it: free in the buddy
+ * KEXEC_INTO_AUXOS_PLAN_FULL_MEM. On Gunyah, pages Android assigned to TZ or
+ * lent to another VM (secure heaps, mem-buf, guest memory pinned by a VMM)
+ * leave its stage 2, and AuxOS's first clear of one is a fatal SEA. Nothing
+ * marks all of them, so take a page only when its state shows this CPU used
+ * it as ordinary memory and no device can still reach it: free in the buddy
  * allocator, slab, a page table, or a file page-cache folio held by nothing
  * but its cache, mappings and private data, or a process's private folio held
  * only by its mappings. Shmem and dma-buf folios are left out: a display
@@ -1211,7 +1214,7 @@ enum { FM_OTHER_INVALID, FM_OTHER_RESERVED, FM_OTHER_SHMEM, FM_OTHER_LRU, FM_OTH
 
 /*
  * A reserved page is handed over only when it is the running kernel's own
- * (auxkexec-classify.h): its image or the memory behind its struct pages,
+ * (kexec-into-auxos-classify.h): its image or the memory behind its struct pages,
  * which full_mem_own_mark() found, and neither tree reserves it.
  */
 static bool full_mem_reserved_ours(const struct full_mem_scan *sc, unsigned long pfn)
@@ -1233,7 +1236,7 @@ static bool full_mem_reserved_ours(const struct full_mem_scan *sc, unsigned long
 static bool survey_running;
 static void full_mem_print_kinds(const struct full_mem_scan *sc);
 
-/* A folio's state, for the decisions in auxkexec-classify.h. */
+/* A folio's state, for the decisions in kexec-into-auxos-classify.h. */
 static void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st)
 {
 	*st = (struct fm_folio_state){
@@ -1328,7 +1331,6 @@ static bool full_mem_block_cma(unsigned long blk)
 	return is_migrate_cma(get_pageblock_migratetype(pfn_to_page(blk)));
 }
 
-
 /* The bitmap's bit for pfn, or -1 past its ranges. */
 static s64 bitmap_bit(unsigned long pfn)
 {
@@ -1418,7 +1420,7 @@ static int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 /* The staged copy of destination page dst: the page the trampoline copies it from. */
 static void *staged_page(u64 dst)
 {
-	struct auxkexec_entry *slots = page_address(list_head_page);
+	struct kexec_into_auxos_entry *slots = page_address(list_head_page);
 
 	for (unsigned int i = 0;; i++) {
 		if (slots[i].dst == ENTRY_END)
@@ -1544,7 +1546,7 @@ static int full_mem_rewrite(void)
 	 * (dynamic debug can allocate, a console can start I/O), and a failure
 	 * restarts instead of jumping.
 	 */
-	pr_err("auxkexec: unusable-memory bitmap: RAM %llu MiB, all %llu MiB unusable in %u ranges\n",
+	pr_err("kexec-into-auxos: unusable-memory bitmap: RAM %llu MiB, all %llu MiB unusable in %u ranges\n",
 	       sc.ram >> 20, unusable >> 20, bitmap_ranges);
 	full_mem_print_kinds(&sc);
 	return -ENOSPC;
@@ -1553,13 +1555,13 @@ static int full_mem_rewrite(void)
 /* What a scan found, by kind, and what the pages it left out are. */
 static void full_mem_print_kinds(const struct full_mem_scan *sc)
 {
-	pr_debug("auxkexec: full memory by kind (MiB): free %llu file %llu anon %llu shmem %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
+	pr_debug("kexec-into-auxos: full memory by kind (MiB): free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
 		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20, (sc->pages[FM_SHMEM] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20, (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
-	pr_debug("auxkexec: other pages (MiB): no struct page %llu, reserved %llu, held shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
+	pr_debug("kexec-into-auxos: other pages (MiB): no struct page %llu, reserved %llu, shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
 		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,
@@ -1590,14 +1592,14 @@ static int survey_set(const char *val, const struct kernel_param *kp)
 		full_mem_vm_mark(bits, sc->vm_npfn);
 		spin_unlock(&vmap_area_lock);
 	}
-	mutex_lock(&auxkexec_lock);
+	mutex_lock(&kexec_into_auxos_lock);
 	/* an armed plan's runs are the jump's; the survey only counts */
 	survey_running = true;
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), sc, full_mem_walk);
 	survey_running = false;
-	mutex_unlock(&auxkexec_lock);
+	mutex_unlock(&kexec_into_auxos_lock);
 	kvfree(bits);
-	pr_debug("auxkexec: survey: RAM %llu MiB, %llu MiB in 64 KiB blocks\n",
+	pr_debug("kexec-into-auxos: survey: RAM %llu MiB, %llu MiB in 64 KiB blocks\n",
 		 sc->ram >> 20, sc->usable >> 20);
 	full_mem_print_kinds(sc);
 	kfree(sc);
@@ -1696,7 +1698,7 @@ static int vm_selftest_set(const char *val, const struct kernel_param *kp)
 		 "%s: own pages marked %lu of 8, unlisted pages marked %lu, name errors %u (want 0, 0, 0); listed pages %lu, handed %lu (want >0)",
 		 !own_marked && !other_marked && !name_errors && handed ? "PASS" : "FAIL",
 		 own_marked, other_marked, name_errors, listed_pages, handed);
-	pr_debug("auxkexec: vm selftest %s\n", vm_selftest_result);
+	pr_debug("kexec-into-auxos: vm selftest %s\n", vm_selftest_result);
 	vfree(own_array);
 	vfree(own);
 	kfree(sc);
@@ -1741,11 +1743,11 @@ static void drop_shutdown_hooks(void)
 			continue;
 		drv = driver_find(name, &platform_bus_type);
 		if (!drv) {
-			pr_emerg("auxkexec: no platform driver %s\n", name);
+			pr_emerg("kexec-into-auxos: no platform driver %s\n", name);
 			continue;
 		}
 		to_platform_driver(drv)->shutdown = NULL;
-		pr_emerg("auxkexec: %s shutdown hook dropped\n", name);
+		pr_emerg("kexec-into-auxos: %s shutdown hook dropped\n", name);
 	}
 	kfree(list);
 }
@@ -1759,7 +1761,7 @@ static void (*pci_shutdown_orig)(struct device *dev);
  * received packets into freed pages after the jump. Do what it does on a
  * kexec, after each driver's own shutdown and before its bridge's.
  */
-static void auxkexec_pci_shutdown(struct device *dev)
+static void kexec_into_auxos_pci_shutdown(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
 
@@ -1772,7 +1774,7 @@ static void stop_pci_dma_at_shutdown(void)
 {
 	pci_shutdown_orig = pci_bus_type.shutdown;
 	if (pci_shutdown_orig)
-		pci_bus_type.shutdown = auxkexec_pci_shutdown;
+		pci_bus_type.shutdown = kexec_into_auxos_pci_shutdown;
 }
 #else
 static void stop_pci_dma_at_shutdown(void)
@@ -1780,19 +1782,19 @@ static void stop_pci_dma_at_shutdown(void)
 }
 #endif
 
-static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
+static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
 
 	if (action != SYS_RESTART || !data || !trigger || strcmp(data, trigger))
 		return NOTIFY_DONE;
-	mutex_lock(&auxkexec_lock);
+	mutex_lock(&kexec_into_auxos_lock);
 	if (!armed) {
-		mutex_unlock(&auxkexec_lock);
-		pr_emerg("auxkexec: reboot,auxkexec without a loaded image; restarting\n");
+		mutex_unlock(&kexec_into_auxos_lock);
+		pr_emerg("kexec-into-auxos: reboot,kexec-into-auxos without a loaded image; restarting\n");
 		return NOTIFY_DONE;
 	}
-	pr_emerg("auxkexec: shutting Android down\n");
+	pr_emerg("kexec-into-auxos: shutting Android down\n");
 	drop_shutdown_hooks();
 	stop_pci_dma_at_shutdown();
 	/*
@@ -1830,7 +1832,7 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	if (!retire_its())
 		restart_now("an ITS did not go quiescent");
 	/* the last message: from the scan on nothing may log or allocate */
-	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
+	pr_emerg("kexec-into-auxos: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();
 	local_daif_mask();
 	/* nothing on this CPU can change a page's state while it is classified */
@@ -1839,63 +1841,63 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	jump();
 }
 
-static struct notifier_block auxkexec_nb = {
-	.notifier_call = auxkexec_reboot,
+static struct notifier_block kexec_into_auxos_nb = {
+	.notifier_call = kexec_into_auxos_reboot,
 	.priority = INT_MIN,	/* after every other reboot notifier */
 };
 
 /* Closing the file a plan came through before arming drops that plan. */
-static int auxkexec_release(struct inode *inode, struct file *file)
+static int kexec_into_auxos_release(struct inode *inode, struct file *file)
 {
-	mutex_lock(&auxkexec_lock);
+	mutex_lock(&kexec_into_auxos_lock);
 	if (!armed && plan_owner == file)
 		free_all();
-	mutex_unlock(&auxkexec_lock);
+	mutex_unlock(&kexec_into_auxos_lock);
 	return 0;
 }
 
-static const struct file_operations auxkexec_fops = {
+static const struct file_operations kexec_into_auxos_fops = {
 	.owner = THIS_MODULE,
-	.unlocked_ioctl = auxkexec_ioctl,
-	.release = auxkexec_release,
+	.unlocked_ioctl = kexec_into_auxos_ioctl,
+	.release = kexec_into_auxos_release,
 };
 
-static struct miscdevice auxkexec_misc = {
+static struct miscdevice kexec_into_auxos_misc = {
 	.minor = MISC_DYNAMIC_MINOR,
-	.name = "auxkexec",
-	.fops = &auxkexec_fops,
+	.name = "kexec-into-auxos",
+	.fops = &kexec_into_auxos_fops,
 	.mode = 0600,
 };
 
-static int __init auxkexec_init(void)
+static int __init kexec_into_auxos_init(void)
 {
-	int r = misc_register(&auxkexec_misc);
+	int r = misc_register(&kexec_into_auxos_misc);
 
 	if (r)
 		return r;
-	r = register_reboot_notifier(&auxkexec_nb);
+	r = register_reboot_notifier(&kexec_into_auxos_nb);
 	if (r) {
-		misc_deregister(&auxkexec_misc);
+		misc_deregister(&kexec_into_auxos_misc);
 		return r;
 	}
-	pr_info("auxkexec: ready, trampoline %zu bytes\n",
-		(size_t)(auxkexec_tramp_end - auxkexec_tramp));
+	pr_info("kexec-into-auxos: ready, trampoline %zu bytes\n",
+		(size_t)(kexec_into_auxos_tramp_end - kexec_into_auxos_tramp));
 	if (skip_shutdown && *skip_shutdown)
-		pr_warn("auxkexec: debug: the jump skips the shutdown hooks of %s\n",
+		pr_warn("kexec-into-auxos: debug: the jump skips the shutdown hooks of %s\n",
 			skip_shutdown);
 	return 0;
 }
 
-static void __exit auxkexec_exit(void)
+static void __exit kexec_into_auxos_exit(void)
 {
-	unregister_reboot_notifier(&auxkexec_nb);
-	misc_deregister(&auxkexec_misc);
-	mutex_lock(&auxkexec_lock);
+	unregister_reboot_notifier(&kexec_into_auxos_nb);
+	misc_deregister(&kexec_into_auxos_misc);
+	mutex_lock(&kexec_into_auxos_lock);
 	free_all();
-	mutex_unlock(&auxkexec_lock);
+	mutex_unlock(&kexec_into_auxos_lock);
 }
 
-module_init(auxkexec_init);
-module_exit(auxkexec_exit);
+module_init(kexec_into_auxos_init);
+module_exit(kexec_into_auxos_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Boot AuxOS from a running Android");

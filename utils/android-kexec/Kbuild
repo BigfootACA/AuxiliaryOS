@@ -1,2 +1,0 @@
-obj-m := auxkexec-mod.o
-auxkexec-mod-y := auxkexec.o auxkexec-tramp.o

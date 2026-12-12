@@ -1,0 +1,2 @@
+obj-m := kexec-into-auxos.o
+kexec-into-auxos-y := kexec-into-auxos-core.o kexec-into-auxos-tramp.o

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * The auxkexec trampoline, copied into its own page and entered through an
- * identity map with interrupts masked:
+ * The kexec-into-auxos trampoline, copied into its own page and entered
+ * through an identity map with interrupts masked:
  *	x0 = the physical address of the first entry-list page
  *	x1 = the Image's physical address
  *	x2 = the tree's physical address
@@ -20,9 +20,9 @@
 
 	.section .rodata, "a"
 	.balign 16
-	.globl auxkexec_tramp
-	.globl auxkexec_tramp_end
-auxkexec_tramp:
+	.globl kexec_into_auxos_tramp
+	.globl kexec_into_auxos_tramp_end
+kexec_into_auxos_tramp:
 	mov	x20, x1			/* the Image (x19+ survive the SMCs below) */
 	mov	x21, x2			/* the tree */
 	mov	x22, x3			/* flags */
@@ -100,4 +100,4 @@ auxkexec_tramp:
 	br	x20
 9:	wfi
 	b	9b
-auxkexec_tramp_end:
+kexec_into_auxos_tramp_end:

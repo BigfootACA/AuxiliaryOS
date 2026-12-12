@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Host checks for the full-memory scan's decisions (auxkexec-classify.h). */
+/* Host checks for the full-memory scan's decisions (kexec-into-auxos-classify.h). */
 #include <stdbool.h>
 #include <stdio.h>
-#include "auxkexec-classify.h"
+#include "kexec-into-auxos-classify.h"
 
 static int failed;
 
