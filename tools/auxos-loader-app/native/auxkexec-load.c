@@ -77,7 +77,6 @@ const char *akl_version(void)
 void akl_options_init(struct akl_options *o)
 {
 	memset(o, 0, sizeof(*o));
-	o->live_tree = "/sys/firmware/fdt";
 	o->device = NULL;	/* unused: the module is reached over netlink */
 	o->cma_dir = "/sys/kernel/debug/cma";
 	o->bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
@@ -545,56 +544,18 @@ static bool boot_param(const struct akl_options *o, const char *key, char *out, 
 }
 
 /*
- * A tree other than the running one (-t) may come from a boot that described
- * memory another way, such as an EFI boot whose /memory is a placeholder and
- * whose /chosen points at that boot's EFI memory map. Memory is what the
- * running kernel was given: take its memory nodes, and drop the EFI pointers.
+ * AuxOS boots from the tree the running kernel was given, and only that one.
+ * A host test build (AKL_HOST_TEST) reads its fixture from AKL_TEST_LIVE_FDT.
  */
-static int import_memory(void *fdt, const char *live_path)
+static const char *live_tree_path(void)
 {
-	struct blob live = { 0 };
-	int node, mem, count = 0;
+#ifdef AKL_HOST_TEST
+	const char *fixture = getenv("AKL_TEST_LIVE_FDT");
 
-	if (read_blob(live_path, &live))
-		return -1;
-	if (fdt_check_header(live.data))
-		goto fail;
-	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;) {
-		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
-
-		if (type && !strcmp(type, "memory")) {
-			if (fdt_del_node(fdt, node))
-				goto fail;
-			node = fdt_next_node(fdt, -1, NULL);
-			continue;
-		}
-		node = fdt_next_node(fdt, node, NULL);
-	}
-	mem = fdt_add_subnode(fdt, 0, "memory");
-	if (mem < 0 || fdt_setprop_string(fdt, mem, "device_type", "memory") ||
-	    fdt_setprop(fdt, mem, "reg", NULL, 0))
-		goto fail;
-	for (node = fdt_next_node(live.data, -1, NULL); node >= 0;
-	     node = fdt_next_node(live.data, node, NULL)) {
-		const char *type = fdt_getprop(live.data, node, "device_type", NULL);
-		const void *reg;
-		int len;
-
-		if (!type || strcmp(type, "memory"))
-			continue;
-		reg = fdt_getprop(live.data, node, "reg", &len);
-		if (!reg || len <= 0)
-			continue;
-		mem = fdt_path_offset(fdt, "/memory");
-		if (mem < 0 || fdt_appendprop(fdt, mem, "reg", reg, len))
-			goto fail;
-		count++;
-	}
-	free(live.data);
-	return count ? 0 : -1;
-fail:
-	free(live.data);
-	return -1;
+	if (fixture && *fixture)
+		return fixture;
+#endif
+	return "/sys/firmware/fdt";
 }
 
 /*
@@ -889,7 +850,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	static const struct blob no_initrd = { NULL, 0 };
 	struct blob image = { 0 }, initrd = no_initrd, tree = { 0 };
 	struct kexec_into_auxos_plan *plan = NULL;
-	const char *tree_path = o->tree ? o->tree : o->live_tree;
+	const char *tree_path = live_tree_path();
 	uint64_t image_addr = o->image_addr, image_size = 0, initrd_addr = 0, dtb_addr = 0;
 	bool auto_place = o->auto_place, armed = false;
 	size_t mem_reg = 0, bufsize;
@@ -957,12 +918,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	/* the tree: /chosen gets this boot's command line and initramfs */
 	bufsize = tree.len + 64 * 1024;
 	fdt = calloc(1, bufsize);
-	if (!fdt || fdt_open_into(tree.data, fdt, bufsize)) {
+	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
+	    fdt_totalsize(tree.data) > tree.len || fdt_open_into(tree.data, fdt, bufsize)) {
 		err(a, "the tree is not a valid FDT");
-		goto out;
-	}
-	if (strcmp(tree_path, o->live_tree) && import_memory(fdt, o->live_tree)) {
-		err(a, "cannot take the running kernel's memory nodes");
 		goto out;
 	}
 	if (strcmp(o->bufinfo, "none") && (r = secure_buffers(o->bufinfo))) {

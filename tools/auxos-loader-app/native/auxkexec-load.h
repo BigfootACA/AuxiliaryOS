@@ -39,8 +39,6 @@ struct akl_options {
 	const char *cmdline;		/* the AuxOS command line (required) */
 	const char *image;		/* the arm64 Image (required) */
 	const char *initramfs;		/* NULL: boot without one */
-	const char *tree;		/* the tree to edit; NULL: the live tree */
-	const char *live_tree;		/* the running kernel's tree */
 	const char *out_tree;		/* write the edited tree here; NULL: don't */
 	const char *device;		/* the module's device */
 	/* inputs read from the running system; "none" skips a check */

@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-enum class ImageKind(val dir: String) { Kernel("kernel"), Initramfs("initramfs"), Dtb("dtb") }
+enum class ImageKind(val dir: String) { Kernel("kernel"), Initramfs("initramfs") }
 
 data class StoredImage(val kind: ImageKind, val name: String, val file: File)
 
@@ -21,7 +21,8 @@ data class StoredImage(val kind: ImageKind, val name: String, val file: File)
  *                                   from assets/builtin/kernel.zst
  *  - modules/<kmi>/kexec-into-auxos.ko  one kexec module per GKI generation,
  *                                   from assets/modules/<kmi>/
- *  - images/<kind>/<name>           kernels, initramfs and trees imported
+ *  - images/<kind>/<name>           kernels and initramfs imported; the tree
+ *                                   is always the running kernel's
  *  - logs/                          the last boot's log and edited tree
  */
 class ImageStore(private val context: Context, private val prefs: Prefs) {

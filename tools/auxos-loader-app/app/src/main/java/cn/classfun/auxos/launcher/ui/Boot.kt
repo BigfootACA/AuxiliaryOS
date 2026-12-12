@@ -50,7 +50,7 @@ private fun stepTitles(s: UiState) = listOf(
     "检查 Root 与内核版本",
     "载入内核模块",
     "载入镜像",
-    if (s.dtb != null) "载入设备树" else "生成设备树",
+    "生成设备树",
     "准备跳转",
     "跳转到 AuxOS",
 )

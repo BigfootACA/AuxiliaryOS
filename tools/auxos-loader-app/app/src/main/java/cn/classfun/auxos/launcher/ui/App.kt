@@ -52,8 +52,6 @@ fun LauncherApp(vm: LauncherViewModel) {
         openKernelPicker = vm::openKernelPicker,
         addInitramfs = { pick(ImageKind.Initramfs, true) },
         removeInitramfs = { vm.setInitramfs(null) },
-        addDtb = { pick(ImageKind.Dtb, true) },
-        removeDtb = { vm.setDtb(null) },
         toggleFullMem = vm::toggleFullMem,
         toggleKeepDisplay = vm::toggleKeepDisplay,
         openCmdline = {},  // set per layout below
@@ -64,6 +62,7 @@ fun LauncherApp(vm: LauncherViewModel) {
         pickSection = vm::pickSection,
         toggleFullMem = vm::toggleFullMem,
         toggleKeepDisplay = vm::toggleKeepDisplay,
+        toggleAdbKeys = vm::toggleAdbKeys,
         openCmdline = { vm.openCmdline(Page.Settings) },
         import = { kind -> pick(kind, false) },
         delete = vm::delete,
@@ -111,7 +110,7 @@ fun LauncherApp(vm: LauncherViewModel) {
             val tablet = layout != Layout.Phone
             val homeHere = HomeActions(
                 home.askRoot, home.openSettings, home.openKernelPicker,
-                home.addInitramfs, home.removeInitramfs, home.addDtb, home.removeDtb,
+                home.addInitramfs, home.removeInitramfs,
                 home.toggleFullMem, home.toggleKeepDisplay,
                 // the tablet edits the command line as a settings section
                 openCmdline = if (tablet) vm::openCmdlineSection else ({ vm.openCmdline(Page.Home) }),

@@ -2,6 +2,7 @@ package cn.classfun.auxos.launcher.kexec
 
 import android.content.Context
 import cn.classfun.auxos.launcher.data.DeviceInfo
+import cn.classfun.auxos.launcher.root.ANDROID_ADB_KEYS
 import cn.classfun.auxos.launcher.root.ILoader
 import cn.classfun.auxos.launcher.root.ILogSink
 import cn.classfun.auxos.launcher.root.Root
@@ -17,8 +18,9 @@ import java.io.File
  *  0 check root and the kernel  ->  1 load the kexec module
  *  2 load the images  ->  3 make the tree  ->  4 arm  ->  5 jump
  *
- * Steps 2 to 4 are one akl_load() call; its log moves the step on.
- * Once armed (4) there is no cancelling: only the jump is left.
+ * Steps 2 to 4 are one akl_load() call; its log moves the step on. The tree
+ * is always the running kernel's. Once armed (4) there is no cancelling: only
+ * the jump is left.
  */
 class BootRunner(private val context: Context) {
     companion object {
@@ -46,7 +48,8 @@ class BootRunner(private val context: Context) {
     data class Plan(
         val kernel: File,
         val initramfs: File?,
-        val dtb: File?,
+        /** hand Android's authorized adb hosts (ANDROID_ADB_KEYS) over to AuxOS */
+        val adbKeys: Boolean,
         val cmdline: String,
         val fullMem: Boolean,
         val keepDisplay: Boolean,
@@ -100,7 +103,7 @@ class BootRunner(private val context: Context) {
                 loader.load(
                     plan.kernel.absolutePath,
                     plan.initramfs?.absolutePath,
-                    plan.dtb?.absolutePath,
+                    if (plan.adbKeys) ANDROID_ADB_KEYS else null,
                     plan.cmdline,
                     plan.outTree?.absolutePath,
                     plan.fullMem,

@@ -24,10 +24,10 @@ class Prefs(context: Context) {
         get() = sp.getString("initramfs", null)
         set(v) = sp.edit { putString("initramfs", v) }
 
-    /** null: the running kernel's tree (the default). */
-    var dtb: String?
-        get() = sp.getString("dtb", null)
-        set(v) = sp.edit { putString("dtb", v) }
+    /** hand Android's authorized adb hosts over to AuxOS (the default) */
+    var adbKeys: Boolean
+        get() = sp.getBoolean("adb_keys", true)
+        set(v) = sp.edit { putBoolean("adb_keys", v) }
 
     var fullMem: Boolean
         get() = sp.getBoolean("full_mem", true)

@@ -41,9 +41,10 @@ data class UiState(
     /** null: the built-in AuxOS */
     val kernel: String? = null,
     val initramfs: String? = null,
-    val dtb: String? = null,
     val fullMem: Boolean = true,
     val keepDisplay: Boolean = true,
+    /** hand Android's authorized adb hosts over to AuxOS */
+    val adbKeys: Boolean = true,
     val cmdline: String = Prefs.DEFAULT_CMDLINE,
     val page: Page = Page.Home,
     /** where the command line page returns to */
@@ -52,7 +53,6 @@ data class UiState(
     val overlay: Overlay = Overlay.None,
     val kernels: List<StoredImage> = emptyList(),
     val initramfses: List<StoredImage> = emptyList(),
-    val dtbs: List<StoredImage> = emptyList(),
     val hasBuiltin: Boolean = false,
     val builtinVersion: String? = null,
     val builtinReady: Boolean = false,
@@ -78,9 +78,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         UiState(
             kernel = prefs.kernel,
             initramfs = prefs.initramfs,
-            dtb = prefs.dtb,
             fullMem = prefs.fullMem,
             keepDisplay = prefs.keepDisplay,
+            adbKeys = prefs.adbKeys,
             cmdline = prefs.cmdline,
             hasBuiltin = store.hasBuiltin,
             builtinVersion = store.builtinVersion,
@@ -113,11 +113,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(
                 kernels = kernels,
                 initramfses = store.list(ImageKind.Initramfs),
-                dtbs = store.list(ImageKind.Dtb),
                 // a selection whose file is gone falls back to the default
                 kernel = s.kernel?.takeIf { k -> kernels.any { it.name == k } },
                 initramfs = s.initramfs?.takeIf { store.find(ImageKind.Initramfs, it) != null },
-                dtb = s.dtb?.takeIf { store.find(ImageKind.Dtb, it) != null },
                 lastLogTime = last,
             )
         }
@@ -158,9 +156,10 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(initramfs = name) }
     }
 
-    fun setDtb(name: String?) {
-        prefs.dtb = name
-        _state.update { it.copy(dtb = name) }
+    fun toggleAdbKeys() {
+        val v = !_state.value.adbKeys
+        prefs.adbKeys = v
+        _state.update { it.copy(adbKeys = v) }
     }
 
     fun toggleFullMem() {
@@ -199,7 +198,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             if (select) when (kind) {
                 ImageKind.Kernel -> selectKernel(name.getOrThrow())
                 ImageKind.Initramfs -> setInitramfs(name.getOrThrow())
-                ImageKind.Dtb -> setDtb(name.getOrThrow())
             }
         }
     }
@@ -209,7 +207,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         refreshImages()
         prefs.kernel = _state.value.kernel
         prefs.initramfs = _state.value.initramfs
-        prefs.dtb = _state.value.dtb
     }
 
     // boot
@@ -228,7 +225,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val plan = BootRunner.Plan(
             kernel = kernel,
             initramfs = store.find(ImageKind.Initramfs, s.initramfs),
-            dtb = store.find(ImageKind.Dtb, s.dtb),
+            adbKeys = s.adbKeys,
             // one line for the kernel, whatever the text box held
             cmdline = s.cmdline.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "),
             fullMem = s.fullMem,

@@ -6,6 +6,9 @@ import android.os.RemoteException
 import cn.classfun.auxos.launcher.kexec.NativeLoader
 import com.topjohnwu.superuser.ipc.RootService
 
+/** Android's list of the hosts it lets in over adb, the only adb_keys handed over. */
+const val ANDROID_ADB_KEYS = "/data/misc/adb/adb_keys"
+
 /**
  * Runs as root (libsu starts it through app_process) and holds the loader:
  * libauxkexec-load.jni.so is only ever loaded in this process.
@@ -20,7 +23,7 @@ class LoaderService : RootService() {
         override fun load(
             image: String,
             initramfs: String?,
-            tree: String?,
+            adbKeys: String?,
             cmdline: String,
             outTree: String?,
             fullMem: Boolean,
@@ -29,7 +32,7 @@ class LoaderService : RootService() {
         ): Int = NativeLoader.load(
             image = image,
             initramfs = initramfs,
-            tree = tree,
+            adbKeys = adbKeys,
             cmdline = cmdline,
             outTree = outTree,
             autoPlace = true,

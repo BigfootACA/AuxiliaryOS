@@ -26,7 +26,7 @@ object NativeLoader {
     external fun load(
         image: String,
         initramfs: String?,
-        tree: String?,
+        adbKeys: String?,
         cmdline: String,
         outTree: String?,
         autoPlace: Boolean,

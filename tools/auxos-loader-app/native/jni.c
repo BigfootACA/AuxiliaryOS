@@ -92,12 +92,12 @@ static char *c_string(JNIEnv *env, jstring s)
 
 JNIEXPORT jint JNICALL
 Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
-	JNIEnv *env, jclass cls, jstring image, jstring initramfs, jstring tree, jstring cmdline,
+	JNIEnv *env, jclass cls, jstring image, jstring initramfs, jstring adb_keys, jstring cmdline,
 	jstring out_tree, jboolean auto_place, jlong image_addr, jboolean full_mem, jlong ram_mb,
 	jboolean dry_run, jobject log)
 {
 	char *s_image = c_string(env, image), *s_initramfs = c_string(env, initramfs);
-	char *s_tree = c_string(env, tree), *s_cmdline = c_string(env, cmdline);
+	char *s_keys = c_string(env, adb_keys), *s_cmdline = c_string(env, cmdline);
 	char *s_out = c_string(env, out_tree);
 	struct akl_options o;
 	struct sink k;
@@ -111,7 +111,8 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	akl_options_init(&o);
 	o.image = s_image;
 	o.initramfs = s_initramfs;
-	o.tree = s_tree;
+	/* NULL: hand AuxOS no adb keys */
+	o.adb_keys = s_keys ? s_keys : "none";
 	o.cmdline = s_cmdline;
 	o.out_tree = s_out;
 	o.auto_place = auto_place;
@@ -124,7 +125,7 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 out:
 	free(s_image);
 	free(s_initramfs);
-	free(s_tree);
+	free(s_keys);
 	free(s_cmdline);
 	free(s_out);
 	return ret;

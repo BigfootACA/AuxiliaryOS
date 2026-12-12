@@ -38,8 +38,6 @@ class HomeActions(
     val openKernelPicker: () -> Unit,
     val addInitramfs: () -> Unit,
     val removeInitramfs: () -> Unit,
-    val addDtb: () -> Unit,
-    val removeDtb: () -> Unit,
     val toggleFullMem: () -> Unit,
     val toggleKeepDisplay: () -> Unit,
     val openCmdline: () -> Unit,
@@ -75,12 +73,6 @@ fun ImagesCard(s: UiState, a: HomeActions, modifier: Modifier = Modifier) {
             "initramfs", s.initramfs ?: "未添加", s.initramfs != null,
             if (s.initramfs != null) "移除" else "添加",
             if (s.initramfs != null) a.removeInitramfs else a.addInitramfs,
-        )
-        Divider()
-        ImageRow(
-            "设备树", s.dtb ?: "未添加", s.dtb != null,
-            if (s.dtb != null) "移除" else "添加",
-            if (s.dtb != null) a.removeDtb else a.addDtb,
         )
     }
 }

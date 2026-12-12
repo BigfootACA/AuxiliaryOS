@@ -55,6 +55,7 @@ class SettingsActions(
     val pickSection: (Section) -> Unit,
     val toggleFullMem: () -> Unit,
     val toggleKeepDisplay: () -> Unit,
+    val toggleAdbKeys: () -> Unit,
     val openCmdline: () -> Unit,
     val import: (ImageKind) -> Unit,
     val delete: (StoredImage) -> Unit,
@@ -72,7 +73,6 @@ class CmdlineActions(
 private fun kindLabel(kind: ImageKind) = when (kind) {
     ImageKind.Kernel -> "内核"
     ImageKind.Initramfs -> "initramfs"
-    ImageKind.Dtb -> "设备树"
 }
 
 @Composable
@@ -82,6 +82,11 @@ private fun OptionsSection(s: UiState, a: SettingsActions, withCmdline: Boolean)
         ToggleRow("全内存模式", s.fullMem, a.toggleFullMem)
         Divider()
         ToggleRow("保持显示", s.keepDisplay, a.toggleKeepDisplay)
+        Divider()
+        ToggleRow(
+            "带入 adb 授权", s.adbKeys, a.toggleAdbKeys,
+            "把 Android 已授权的 adb 主机（/data/misc/adb/adb_keys）带进 AuxOS，这些主机可直接以 adb 连入",
+        )
         if (withCmdline) {
             Divider()
             ChevronRow("内核命令行", a.openCmdline)
@@ -102,7 +107,7 @@ private fun ImagesSection(s: UiState, a: SettingsActions, withLabel: Boolean) {
             Text("内置 AuxOS", color = C.Text, fontSize = bodySize, modifier = Modifier.weight(1f))
             Pill("默认", C.Accent, C.AccentTint)
         }
-        for (img in s.kernels + s.initramfses + s.dtbs) {
+        for (img in s.kernels + s.initramfses) {
             Divider()
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -127,8 +132,6 @@ private fun ImagesSection(s: UiState, a: SettingsActions, withLabel: Boolean) {
             TextAction("内核", { a.import(ImageKind.Kernel) })
             Spacer(Modifier.width(4.dp))
             TextAction("initramfs", { a.import(ImageKind.Initramfs) })
-            Spacer(Modifier.width(4.dp))
-            TextAction("设备树", { a.import(ImageKind.Dtb) })
         }
     }
 }

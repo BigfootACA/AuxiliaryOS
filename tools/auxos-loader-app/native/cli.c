@@ -3,10 +3,8 @@
  * auxkexec-load: the command line over libauxkexec-load.
  *
  *	auxkexec-load [options] IMAGE [INITRAMFS]
- *	  -c CMDLINE    the AuxOS command line (required)
- *	  -t TREE       the tree to edit (default: the live tree)
- *	  -l TREE       the running kernel's tree (default /sys/firmware/fdt); a
- *	                TREE other than it gets the live tree's memory nodes
+ *	  -c CMDLINE    the AuxOS command line (required); the tree is always the
+ *	                running kernel's, /sys/firmware/fdt
  *	  -a ADDR       the Image's physical address (default 0xa8200000); "auto"
  *	                lets the module place the Image, initramfs and tree in
  *	                free memory it claims when arming
@@ -64,7 +62,7 @@ static void print(void *ctx, enum akl_level level, const char *msg)
 static int usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -c CMDLINE [-t TREE] [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE [INITRAMFS]\n"
+		"usage: %s -c CMDLINE [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE [INITRAMFS]\n"
 		"       %s -d\n"
 		"       %s insmod MODULE [PARAMS]\n"
 		"       %s version\n", argv0, argv0, argv0, argv0);
@@ -87,11 +85,9 @@ int main(int argc, char **argv)
 		return AKL_OK;
 	}
 	akl_options_init(&o);
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:P:G:k:D:r:Rnfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:a:e:o:m:b:i:p:P:G:k:D:r:Rnfd")) != -1) {
 		switch (opt) {
 		case 'c': o.cmdline = optarg; break;
-		case 't': o.tree = optarg; break;
-		case 'l': o.live_tree = optarg; break;
 		case 'a':
 			if (!strcmp(optarg, "auto"))
 				o.auto_place = true;
