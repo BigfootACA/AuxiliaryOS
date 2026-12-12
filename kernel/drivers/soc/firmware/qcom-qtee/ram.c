@@ -16,6 +16,8 @@ typedef struct ram_object{
 	ram_kind kind;
 	qcom_qtee_listener listener;
 	qcom_qtee_buffer buffer;
+	bool writable;
+	size_t length; /* logical size handed to create; <= buffer.size */
 }ram_object;
 
 struct qcom_qtee_pool{
@@ -25,7 +27,8 @@ struct qcom_qtee_pool{
 	ram_object objects[QCOM_QTEE_OBJECT_LIMIT];
 };
 
-static uint32_t next_object=1;
+/* Start above low sequential IDs that a previous OS may leave in QTEE across kexec. */
+static uint32_t next_object=0x100001U;
 
 static uint32_t object_id(void){
 	uint32_t id=__atomic_load_n(&next_object,__ATOMIC_RELAXED);
@@ -79,12 +82,14 @@ int qcom_qtee_pool_destroy(qcom_qtee_pool*p){
 	return 0;
 }
 
-int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
+/* Create a RAM image object. image may be NULL for a zero-filled shared buffer
+ * (GP memref OUT); otherwise its first size bytes are preloaded. */
+static int ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id,bool writable){
 	ram_object*o;
 	int r,cleanup;
 	if(!id)return EINVAL;
 	*id=0;
-	if(!p||!image||!size||size>QCOM_QTEE_RAM_LIMIT)return EINVAL;
+	if(!p||!size||size>QCOM_QTEE_RAM_LIMIT)return EINVAL;
 	if((r=mutex_lock(&p->lock))!=0)return r;
 	o=new_object(p);
 	if(!o){r=ENOSPC;goto out;}
@@ -99,9 +104,42 @@ int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*
 		goto out;
 	}
 	memset(o->buffer.data,0,o->buffer.size);
-	memcpy(o->buffer.data,image,size);
+	if(image)memcpy(o->buffer.data,image,size);
 	o->kind=RAM_IMAGE;
+	o->length=size;
+	o->writable=writable;
 	*id=o->id;
+out:
+	mutex_unlock(&p->lock);
+	return r;
+}
+
+int qcom_qtee_ram_create(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
+	if(!image)return EINVAL;
+	return ram_create(p,image,size,id,false);
+}
+
+/* A writable object preloaded with image bytes (GP memref IN|OUT buffers). */
+int qcom_qtee_ram_create_rw(qcom_qtee_pool*p,const void*image,size_t size,uint32_t*id){
+	if(!image)return EINVAL;
+	return ram_create(p,image,size,id,true);
+}
+
+/* A zero-filled writable object (GP memref OUT). */
+int qcom_qtee_ram_create_shared(qcom_qtee_pool*p,size_t size,uint32_t*id){
+	return ram_create(p,NULL,size,id,true);
+}
+
+/* Copy out the backing bytes of a RAM/image object after QTEE has written it.
+ * length caps the copy to the meaningful prefix (e.g. a memref-output size). */
+int qcom_qtee_ram_read(qcom_qtee_pool*p,uint32_t id,void*out,size_t length){
+	ram_object*o;
+	int r;
+	if(!p||!out)return EINVAL;
+	if((r=mutex_lock(&p->lock))!=0)return r;
+	o=find_object(p,id);
+	if(!o||o->kind!=RAM_IMAGE||!o->buffer.data||length>o->length){r=EINVAL;goto out;}
+	memcpy(out,o->buffer.data,length);
 out:
 	mutex_unlock(&p->lock);
 	return r;
@@ -179,7 +217,7 @@ static int map_object(qcom_qtee_pool*p,uint32_t id,uint64_t*address,size_t*size,
 	map->kind=RAM_MAPPING,map->parent=id;
 	o->pins++;
 	*address=o->buffer.address,*size=o->buffer.size,*map_id=map->id;
-	*perms=QCOM_SCM_PERM_READ;
+	*perms=QCOM_SCM_PERM_READ|(o->writable?QCOM_SCM_PERM_WRITE:0);
 	r=0;
 out:
 	mutex_unlock(&p->lock);
