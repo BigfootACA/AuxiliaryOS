@@ -1723,30 +1723,61 @@ race_done:
 				"a refused queueing still destroys the session and its virtual device");
 		}
 		{
-			/* Neither the queue nor a task runs it: it is kept, and run when a device is asked for. */
-			ipcbus_kconn*stuck=NULL,*asking=NULL;
-			char s5[64]={0},d5[64]={0},s6[64]={0},d6[64]={0};
+			/*
+			 * Neither the queue nor a task runs it: it is kept, and asked for again
+			 * by a timer while nothing else happens. The refusals outlast the first
+			 * attempts of the timer, so what holds it is the retry, not the lack of one.
+			 */
+			ipcbus_kconn*stuck=NULL;
+			char s5[64]={0},d5[64]={0};
 			if(check(!ipcbus_kconn_create(0,&stuck),"create a bus whose destruction nothing can run")&&
 			   check(!create_virtual(stuck,path,s5,sizeof(s5),d5,sizeof(d5)),
 			   "create a device whose destruction nothing can run")){
-				input_ipcbus_test_refuse_destroy(s5,1,1);
+				input_ipcbus_test_refuse_destroy(s5,64,64);
 				ipcbus_kconn_destroy(stuck);
-				for(unsigned wait=0;wait<40&&!input_ipcbus_test_stranded();wait++)
-					task_msleep(50);
+				for(unsigned wait=0;wait<400&&!input_ipcbus_test_stranded();wait++)
+					task_msleep(5);
 				check(input_ipcbus_test_stranded()==1&&input_find_device(VIRTUAL_NAME)&&
 					ipcbus_kproperty_get(d5,"Info",reply,sizeof(reply),&reply_len,NULL)==0,
 					"a destruction nothing could run is kept, and its device with it");
+				task_msleep(700);
+				check(ipcbus_kproperty_get(d5,"Info",reply,sizeof(reply),&reply_len,NULL)==0,
+					"it is still kept after the timer's attempts were refused too");
 				input_ipcbus_test_refuse_destroy(NULL,0,0);
-				if(check(!ipcbus_kconn_create(0,&asking),"create a bus that asks for a device")&&
-				   check(!create_virtual(asking,path,s6,sizeof(s6),d6,sizeof(d6)),
-				   "ask for a device while a destruction is kept"))
-					for(unsigned wait=0;wait<40&&ipcbus_kproperty_get(d5,"Info",reply,
-					    sizeof(reply),&reply_len,NULL)!=ENOENT;wait++)
-						task_msleep(50);
+				for(unsigned wait=0;wait<200&&ipcbus_kproperty_get(d5,"Info",reply,
+				    sizeof(reply),&reply_len,NULL)!=ENOENT;wait++)
+					task_msleep(50);
 				check(!input_ipcbus_test_stranded()&&
 					ipcbus_kproperty_get(d5,"Info",reply,sizeof(reply),&reply_len,NULL)==ENOENT&&
 					ipcbus_kproperty_get(s5,"State",reply,sizeof(reply),&reply_len,NULL)==ENOENT,
-					"the kept destruction runs when another is asked for, and frees its session");
+					"with nothing asked for, the timer runs it again and frees the session");
+				for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
+					task_msleep(50);
+			}
+		}
+		{
+			/* Asking for a device runs a kept destruction at once, without waiting for the timer. */
+			ipcbus_kconn*stuck=NULL,*asking=NULL;
+			char s7[64]={0},d7[64]={0},s8[64]={0},d8[64]={0};
+			if(check(!ipcbus_kconn_create(0,&stuck),"create a bus whose destruction is kept")&&
+			   check(!create_virtual(stuck,path,s7,sizeof(s7),d7,sizeof(d7)),
+			   "create a device whose destruction is kept")){
+				input_ipcbus_test_refuse_destroy(s7,1,1);
+				ipcbus_kconn_destroy(stuck);
+				for(unsigned wait=0;wait<400&&!input_ipcbus_test_stranded();wait++)
+					task_msleep(5);
+				input_ipcbus_test_refuse_destroy(NULL,0,0);
+				if(check(!ipcbus_kconn_create(0,&asking),"create a bus that asks for a device")&&
+				   check(!create_virtual(asking,path,s8,sizeof(s8),d8,sizeof(d8)),
+				   "ask for a device while a destruction is kept"))
+					check(!input_ipcbus_test_stranded(),
+						"the kept destruction is asked for again by the request");
+				for(unsigned wait=0;wait<40&&ipcbus_kproperty_get(d7,"Info",reply,
+				    sizeof(reply),&reply_len,NULL)!=ENOENT;wait++)
+					task_msleep(50);
+				check(ipcbus_kproperty_get(d7,"Info",reply,sizeof(reply),&reply_len,NULL)==ENOENT&&
+					ipcbus_kproperty_get(s7,"State",reply,sizeof(reply),&reply_len,NULL)==ENOENT,
+					"and frees its session");
 				if(asking)ipcbus_kconn_destroy(asking);
 				for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
 					task_msleep(50);
@@ -1767,8 +1798,8 @@ race_done:
 				   !input_register_device(gone)&&!find_object(gone,gpath,sizeof(gpath))){
 					input_ipcbus_test_refuse_destroy(gpath,1,1);
 					check(!input_unregister_device(gone),"remove a device whose object release is refused");
-					for(unsigned wait=0;wait<40&&!input_ipcbus_test_stranded();wait++)
-						task_msleep(50);
+					for(unsigned wait=0;wait<400&&!input_ipcbus_test_stranded();wait++)
+						task_msleep(5);
 					check(input_ipcbus_test_stranded()==1,"an object release nothing could run is kept");
 					input_ipcbus_test_refuse_destroy(NULL,0,0);
 					if(check(!ipcbus_kconn_create(0,&asking),"create a bus that asks for a device")&&

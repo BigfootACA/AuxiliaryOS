@@ -33,6 +33,9 @@
 /* Virtual touch devices one owner may hold, and all of them together. */
 #define INPUT_VIRTUAL_PER_OWNER 4U
 #define INPUT_VIRTUAL_MAX 8U
+/* How soon a destruction nothing could run is asked for again, and the longest it waits between. */
+#define INPUT_RETRY_MIN_MS 100U
+#define INPUT_RETRY_MAX_MS 3200U
 
 struct input_object;
 
@@ -161,6 +164,10 @@ static workqueue*input_event_wq,*input_destroy_wq;
 static spinlock input_stranded_lock=spinlock_initiator;
 static struct input_stranded*input_stranded;
 static unsigned input_stranded_count;
+/* The wait before they are asked for again, in ms, and the work that waits it. */
+static unsigned input_retry_delay=INPUT_RETRY_MIN_MS;
+static void input_retry_work_fn(work_struct*work);
+static DECLARE_DELAYED_WORK(input_retry_work,input_retry_work_fn);
 /* Tests only: whose destruction is refused, and how many times in each way. */
 static spinlock input_refuse_lock=spinlock_initiator;
 static char input_refuse_path[64];
@@ -1618,8 +1625,8 @@ static int input_destroy_task(void*argument){
 
 /*
  * Runs a destruction where it may sleep: on the destroy queue, and were that
- * to refuse it, in a task of its own. A session or a device is never left
- * registered, nor in the limits it holds a place in. False when neither ran.
+ * to refuse it, in a task of its own. False when neither ran, and then the
+ * caller keeps it, to be asked for again.
  *
  * queue_work refuses a work only for no queue or function, or when it is
  * pending already. Each destruction is asked for once, and its work was not
@@ -1642,19 +1649,26 @@ static bool input_destroy_queue(work_struct*work,const char*path){
 
 /*
  * Keeps a destruction nothing could run, in the very session or object it
- * frees, and asks for it again when something else is asked for or ends. It
- * stays asked for, so no one starts it twice; the owner stays, as it would
- * have until the destruction ran, and its limits held.
+ * frees. It stays asked for, so no one starts it twice, and its owner stays,
+ * as it would have until the destruction ran, with its place in the limits
+ * held. It is asked for again when another session or object is made, or
+ * another ends, and else by a timer that backs off from INPUT_RETRY_MIN_MS to
+ * INPUT_RETRY_MAX_MS while one is kept, and is idle with none.
  */
 static void input_destroy_strand(struct input_stranded*entry,
 	void(*retry)(void*owner),void*owner){
+	unsigned delay;
 	entry->retry=retry;
 	entry->owner=owner;
 	spinlock_lock(&input_stranded_lock);
 	entry->next=input_stranded;
 	input_stranded=entry;
-	spinlock_unlock(&input_stranded_lock);
+	/* Counted under the lock the retry detaches it under, so never behind that. */
 	__atomic_add_fetch(&input_stranded_count,1,__ATOMIC_ACQ_REL);
+	delay=input_retry_delay;
+	input_retry_delay=MIN(input_retry_delay*2U,INPUT_RETRY_MAX_MS);
+	spinlock_unlock(&input_stranded_lock);
+	(void)queue_delayed_work(system_wq,&input_retry_work,delay);
 }
 
 /* Asks again for each destruction kept; one that is refused again is kept again. */
@@ -1672,6 +1686,15 @@ static void input_destroy_retry(void){
 		__atomic_sub_fetch(&input_stranded_count,1,__ATOMIC_ACQ_REL);
 		retry(owner);
 	}
+	/* Nothing refused again: the next one that is starts the backoff over. */
+	spinlock_lock(&input_stranded_lock);
+	if(!input_stranded)input_retry_delay=INPUT_RETRY_MIN_MS;
+	spinlock_unlock(&input_stranded_lock);
+}
+
+static void input_retry_work_fn(work_struct*work){
+	(void)work;
+	input_destroy_retry();
 }
 
 static void input_virtual_release_work(work_struct*work){
