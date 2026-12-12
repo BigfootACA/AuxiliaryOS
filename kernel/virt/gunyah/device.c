@@ -4,6 +4,7 @@
 #include"gunyah-private.h"
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/log.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task-api.h>
 #include<kernel/core/irq-thread.h>
@@ -204,6 +205,15 @@ bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
 	return offset!=-FDT_ERR_NOTFOUND;
 }
 
+/* A boot description the hypervisor left that this kernel cannot read: say which and why. */
+static void probe_check_refuse(device*dev,const char*property,int length,int error){
+	char path[128];
+	fdt tree=of_node_get_fdt(&dev->of);
+	if(!tree||fdt_get_path(tree,dev->of.node,path,sizeof(path)))strcpy(path,"?");
+	dev_err(dev,"%s: unreadable /%s (%d bytes): %s; the resource manager stays unbound",
+		path,property,length,strerror(error));
+}
+
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data||!dev->of.fdt)return EINVAL;
@@ -224,9 +234,23 @@ static int probe_check(device*dev){
 	if(!discovery)data->endpoint=endpoint;
 	int length;
 	const void*boot=fdt_getprop(tree,0,"qcom,gunyah-boot-info",&length);
-	if(boot){gh_rm_boot_info info;if(gh_rm_parse_boot_info(boot,length,&info))return EPROTO;}
+	if(boot){
+		gh_rm_boot_info info;
+		int parsed=gh_rm_parse_boot_info(boot,(size_t)length,&info);
+		if(parsed){
+			probe_check_refuse(dev,"qcom,gunyah-boot-info",length,parsed);
+			return EPROTO;
+		}
+	}
 	const void*dtbo=fdt_getprop(tree,0,"qcom,gunyah-rm-dtbo",&length);
-	if(dtbo){gh_rm_endpoint info;if(gh_rm_parse_boot_dtbo(dtbo,(size_t)length,&info))return EPROTO;}
+	if(dtbo){
+		gh_rm_endpoint info;
+		int parsed=gh_rm_parse_boot_dtbo(dtbo,(size_t)length,&info);
+		if(parsed){
+			probe_check_refuse(dev,"qcom,gunyah-rm-dtbo",length,parsed);
+			return EPROTO;
+		}
+	}
 	of_node selected;
 	int result=gh_rm_dt_select(&dev->of,&selected,NULL,NULL);
 	if(result)return result;
@@ -771,6 +795,44 @@ int gh_rm_probe_test_container(void){
 		dev.of=(of_node){.fdt=&ptr,.node=fdt_path_offset(tree,"/hypervisor")};
 		(void)probe_check(&dev);
 		if(data->container)result=EPROTO;
+	}
+	free(data);
+	return result;
+}
+
+static unsigned bad_boot_errors;
+
+static bool bad_boot_capture(log_level level,const char*text,size_t length,void*data){
+	(void)length,(void)data;
+	if(level<=LOG_ERROR&&text&&strstr(text,"unreadable /qcom,gunyah-boot-info (16 bytes)")&&strstr(text,"/hypervisor/rm"))
+		bad_boot_errors++;
+	return true;
+}
+
+/* A boot description the RM cannot read stops probe_check with EPROTO and one dev_err that names it. */
+int gh_rm_probe_test_bad_boot_info(void){
+	static uint8_t tree[1024] __attribute__((aligned(8)));
+	static const uint8_t bad[16]={0};
+	gh_device*data;
+	int result=0;
+	if(fdt_create_empty_tree(tree,sizeof(tree)))return ENOMEM;
+	int parent=fdt_add_subnode(tree,0,"hypervisor");
+	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor"))return ENOMEM;
+	int child=fdt_add_subnode(tree,parent,"rm");
+	if(child<0||fdt_setprop_string(tree,child,"compatible","qcom,resource-manager"))return ENOMEM;
+	if(fdt_setprop(tree,0,"qcom,gunyah-boot-info",bad,sizeof(bad)))return ENOMEM;
+	if(!(data=zalloc(sizeof(*data))))return ENOMEM;
+	fdt ptr=tree;
+	device dev={0};
+	dev.data=data;
+	dev.of=(of_node){.fdt=&ptr,.node=fdt_path_offset(tree,"/hypervisor/rm")};
+	bad_boot_errors=0;
+	log_backend*backend=log_register_flush_cb_no_replay("gunyah-boot-test",LOG_ERROR,bad_boot_capture,NULL);
+	if(!backend)result=ENOMEM;
+	else{
+		int checked=probe_check(&dev);
+		(void)log_unregister_flush_cb(backend);
+		if(checked!=EPROTO||bad_boot_errors!=1)result=EPROTO;
 	}
 	free(data);
 	return result;

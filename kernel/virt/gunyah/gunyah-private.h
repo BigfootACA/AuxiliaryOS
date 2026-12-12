@@ -336,6 +336,7 @@ extern int gh_rm_probe_test_selected_device(device*fallback,device*selected,devi
 extern int gh_rm_probe_test_mailbox_defer(device*consumer,device*selected);
 extern int gh_rm_probe_test_defer_retry(void);
 extern int gh_rm_probe_test_container(void);
+extern int gh_rm_probe_test_bad_boot_info(void);
 extern bool gh_rm_probe_test_vmid_source(device*bound,const of_node*endpoint,uint16_t vmid);
 extern const gh_rm_codec gh_rm_codec_common,gh_rm_codec_modern,gh_rm_codec_legacy;
 extern const gh_rm_codec*gh_rm_codec_for_entry(enum gh_entry entry);
