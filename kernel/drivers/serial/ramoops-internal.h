@@ -8,6 +8,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
 #include<kernel/mm/memory.h>
 
@@ -55,6 +56,9 @@ extern size_t ramoops_replay_format(
 extern void ramoops_test_begin(struct ramoops_buffer*buffer,size_t capacity);
 extern unsigned ramoops_test_end(void);
 #endif
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 
 static size_t ramoops_round_size(uint32_t value){
 	if(!value)return 0;
@@ -120,6 +124,8 @@ static int ramoops_console_layout(device*dev,size_t total,size_t*offset,
 	*zone_size=console;
 	return 0;
 }
+
+#pragma GCC diagnostic pop
 
 static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapping*out){
 	if(!out||mem_type>2U)return EINVAL;
