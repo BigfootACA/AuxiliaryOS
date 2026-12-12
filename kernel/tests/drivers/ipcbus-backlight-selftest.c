@@ -56,7 +56,7 @@ static const backlight_ops mock_ops={.set_brightness=mock_set,
 static device mock_device={.id="ipcbus-test-backlight"};
 static backlight_device mock={.name="ipcbus-test",
 	.dev=&mock_device,.ops=&mock_ops,.type=BACKLIGHT_PLATFORM,
-	.brightness=40,.max_brightness=100};
+	.brightness=40,.max_brightness=100,.scale=BACKLIGHT_SCALE_LINEAR};
 
 static int write_brightness(const char*path,int64_t value){
 	ipcbus_writer w;
@@ -167,6 +167,21 @@ static int backlight_selftest(void){
 	}
 	check(type_ok,"sysfs reports the provider backlight type");
 	if(file){file_unref(file);file=NULL;}
+	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
+		FILE_READ|FILE_WRITE),"open the Linux bl_power view");
+	if(file){
+		check(!file_write(file,"0\n",2,&done)&&!file_read(file,text,sizeof(text)-1,&done),
+			"write and read the bl_power view");
+		file_unref(file),file=NULL;
+	}
+	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/scale",FILE_READ),
+		"open the Linux scale view");
+	if(file){
+		done=0;
+		check(!file_read(file,text,sizeof(text)-1,&done)&&done==7&&
+			!memcmp(text,"linear\n",7),"scale reports the provider scale");
+		file_unref(file),file=NULL;
+	}
 	check(!backlight_device_unregister(&mock),
 		"unregister the synthetic backlight");
 	check(get(path,"Info",&value)==ENOENT,

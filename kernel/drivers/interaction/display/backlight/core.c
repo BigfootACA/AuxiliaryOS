@@ -30,6 +30,7 @@ static backlight_device*backlight_devices;
 enum backlight_sysfs_kind{
 	BACKLIGHT_SYSFS_MAX,BACKLIGHT_SYSFS_BRIGHTNESS,
 	BACKLIGHT_SYSFS_ACTUAL,BACKLIGHT_SYSFS_TYPE,
+	BACKLIGHT_SYSFS_POWER,BACKLIGHT_SYSFS_SCALE,
 };
 
 typedef struct backlight_sysfs_file{
@@ -62,6 +63,22 @@ static int backlight_sysfs_render_held(
 	unsigned value=0;
 	char*buffer;
 	int r,used;
+	if(file->kind==BACKLIGHT_SYSFS_POWER){
+		if(!(buffer=malloc(32)))return ENOMEM;
+		used=snprintf(buffer,32,"%u\n",file->backlight->bl_power);
+		goto done;
+	}
+	if(file->kind==BACKLIGHT_SYSFS_SCALE){
+		const char*scale;
+		switch(file->backlight->scale){
+			case BACKLIGHT_SCALE_LINEAR:scale="linear";break;
+			case BACKLIGHT_SCALE_NON_LINEAR:scale="non-linear";break;
+			default:scale="unknown";break;
+		}
+		if(!(buffer=malloc(strlen(scale)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(scale)+2,"%s\n",scale);
+		goto done;
+	}
 	if(file->kind==BACKLIGHT_SYSFS_TYPE){
 		const char*type;
 		switch(file->backlight->type){
@@ -119,6 +136,16 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 	const backlight_sysfs_file*file=context;
 	uint64_t value;
 	int r;
+	if(file->kind==BACKLIGHT_SYSFS_POWER){
+		uint64_t power;
+		if((r=sysfs_parse_u64(buffer,size,&power)))return r;
+		if(power>UINT_MAX)return EINVAL;
+		mutex_lock(&file->backlight->lock);
+		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
+		else file->backlight->bl_power=(unsigned)power,r=0;
+		mutex_unlock(&file->backlight->lock);
+		return r;
+	}
 	if(file->kind!=BACKLIGHT_SYSFS_BRIGHTNESS)return EACCES;
 	if((r=sysfs_parse_u64(buffer,size,&value)))return r;
 	if(value>UINT_MAX)return EINVAL;
@@ -168,10 +195,12 @@ static void backlight_sysfs_free(backlight_device*backlight){
 static int backlight_sysfs_add(backlight_device*backlight){
 	static const char*const names[]={
 		"max_brightness","brightness","actual_brightness","type",
+		"bl_power","scale",
 	};
 	static const enum backlight_sysfs_kind kinds[]={
 		BACKLIGHT_SYSFS_MAX,BACKLIGHT_SYSFS_BRIGHTNESS,
 		BACKLIGHT_SYSFS_ACTUAL,BACKLIGHT_SYSFS_TYPE,
+		BACKLIGHT_SYSFS_POWER,BACKLIGHT_SYSFS_SCALE,
 	};
 	backlight_sysfs_file**files;
 	size_t count=ARRAY_SIZE(names);
@@ -179,7 +208,8 @@ static int backlight_sysfs_add(backlight_device*backlight){
 	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
 	for(size_t i=0;i<count;i++)
 		if(!(files[i]=backlight_sysfs_create(
-			backlight,kinds[i],names[i],kinds[i]==BACKLIGHT_SYSFS_BRIGHTNESS
+			backlight,kinds[i],names[i],kinds[i]==BACKLIGHT_SYSFS_BRIGHTNESS||
+				kinds[i]==BACKLIGHT_SYSFS_POWER
 		))){
 			r=ENOMEM;
 			goto fail;

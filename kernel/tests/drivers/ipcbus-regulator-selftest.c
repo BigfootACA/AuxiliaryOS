@@ -182,6 +182,11 @@ static int regulator_selftest(void){
 		.min_uV=900000,
 		.uV_step=100000,
 	};
+	regulator_desc bypass_supply_desc={
+		.name="ipcbus-regulator-bypass-supply",
+		.n_voltages=1,.fixed_uV=1200000,
+	};
+	regulator_dev bypass_supply={.desc=&bypass_supply_desc};
 	device dev={0},always_dev={0};
 	regulator_config config={.dev=&dev,.driver_data=&rail,
 		.constraints=constraints};
@@ -205,6 +210,7 @@ static int regulator_selftest(void){
 	if(!check((tested=regulator_register(&desc,&config))!=NULL,
 	   "register a synthetic regulator"))goto out;
 	tested_id=tested->id;
+	mutex_init(&bypass_supply.lock,"regulator-bypass-supply");
 	if(kobject_bus_path(base,sizeof(base),"/kernel/power/regulator",dev.id)||
 	   snprintf(path,sizeof(path),"%s/regulator0",base)>=(int)sizeof(path)){
 		check(false,"format the regulator object path");
@@ -263,6 +269,16 @@ static int regulator_selftest(void){
 	rail.bypass=true;
 	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"enabled\n"),
 		"bypass reports the provider state");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/microvolts",
+		tested_id);
+	tested->supply=NULL;
+	check(read_text(expected,text,sizeof(text),&done)!=0,
+		"bypassed voltage defers when the rail has no supply");
+	tested->supply=&bypass_supply;
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==1200000,
+		"bypassed voltage reads the supply voltage");
+	tested->supply=NULL;
+	rail.bypass=false;
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/suspend_mem_state",
 		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"disabled\n"),

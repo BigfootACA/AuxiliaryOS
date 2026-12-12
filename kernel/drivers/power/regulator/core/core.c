@@ -103,10 +103,25 @@ bool regulator_voltage_allowed(regulator_dev*rdev,int uv){
 
 int regulator_rdev_voltage(regulator_dev*rdev){
 	const regulator_ops*ops;
+	regulator_dev*supply=NULL;
 	int selector,r;
 	if(unlikely(!rdev))return EINVAL;
 	mutex_lock_uninterruptible(&rdev->lock);
 	ops=rdev->desc->ops;
+	if(ops&&ops->get_bypass){
+		bool bypass=false;
+		r=ops->get_bypass(rdev,&bypass);
+		if(r<0)goto out;
+		if(bypass){
+			supply=rdev->supply;
+			if(!supply){
+				r=EPROBE_DEFER;
+				goto out;
+			}
+			mutex_unlock(&rdev->lock);
+			return regulator_rdev_voltage(supply);
+		}
+	}
 	if(ops&&ops->get_voltage_sel){
 		selector=ops->get_voltage_sel(rdev);
 		r=selector<0?selector:regulator_voltage_at(rdev,(unsigned)selector);
@@ -115,6 +130,7 @@ int regulator_rdev_voltage(regulator_dev*rdev){
 	else if(rdev->desc->n_voltages==1)
 		r=regulator_voltage_at(rdev,0);
 	else r=ENOTSUP;
+	out:
 	mutex_unlock(&rdev->lock);
 	return r;
 }

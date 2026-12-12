@@ -22,6 +22,12 @@ typedef enum backlight_type{
 	BACKLIGHT_FIRMWARE,
 }backlight_type;
 
+typedef enum backlight_scale{
+	BACKLIGHT_SCALE_UNKNOWN,
+	BACKLIGHT_SCALE_LINEAR,
+	BACKLIGHT_SCALE_NON_LINEAR,
+}backlight_scale;
+
 struct backlight_ops{
 	int(*set_brightness)(backlight_device*backlight,unsigned brightness);
 	int(*get_brightness)(backlight_device*backlight,unsigned*brightness);
@@ -46,6 +52,8 @@ struct backlight_device{
 	backlight_device*next;
 	bool registered;
 	bool enabled;
+	unsigned bl_power;
+	backlight_scale scale;
 	bool unregistering;
 };
 
