@@ -125,6 +125,8 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	mm_struct*mm;
 	size_t done=0;
 	*copied=0;
+	if(!n||!n->task||!task_ptrace_may_access(n->task,
+		TASK_PTRACE_ATTACH_FSCREDS))RET(EACCES);
 	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
 	mm=n->mm;
 	/* Copy page by page so a readable prefix is returned before a hole. */
@@ -144,6 +146,8 @@ int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count
 	size_t done=0;
 	if(!copied||(!buffer&&count)||pos<0)RET(EINVAL);
 	*copied=0;
+	if(!n||!n->task||!task_ptrace_may_access(n->task,
+		TASK_PTRACE_ATTACH_FSCREDS))RET(EACCES);
 	if(!n->task||!n->mm||!mm_ref(n->mm))RET(ESRCH);
 	mm=n->mm;
 	while(done<count){
