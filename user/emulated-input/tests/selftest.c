@@ -743,6 +743,31 @@ static void test_gesture(void){
 		"a point outside the device's axes is refused");
 	check(gesture_from_child(&tap,true)==EACCES,
 		"a non-root caller is refused by the method's permission");
+	/* A failed gesture does not end the service, and back-to-back ones all work. */
+	{
+		unsigned good=0;
+		pid_t first,second;
+		int first_status=-1,second_status=-1;
+		for(unsigned index=0;index<12;index++)
+			good+=gesture_from_child(index%4==3?&bad:&tap,false)==
+				(index%4==3?EINVAL:0);
+		check(good==12,"twelve gestures in a row, some failing, are all answered");
+		/* Two callers at once are served one after the other. */
+		first=fork();
+		if(first==0)_exit(gesture_child(&swipe,false,false));
+		second=fork();
+		if(second==0)_exit(gesture_child(&tap,false,false));
+		if(first>0&&waitpid(first,&first_status,0)==first&&WIFEXITED(first_status))
+			first_status=WEXITSTATUS(first_status);
+		else first_status=-1;
+		if(second>0&&waitpid(second,&second_status,0)==second&&
+		   WIFEXITED(second_status))second_status=WEXITSTATUS(second_status);
+		else second_status=-1;
+		check(first_status==0&&second_status==0,
+			"two callers at once both get their gesture");
+		check(gesture_from_child(&tap,false)==0,
+			"the service still answers after all of them");
+	}
 	/* This process holds a service role itself, as any other service would. */
 	check(gesture_child(&tap,false,true)==EACCES,
 		"a caller holding a service role is refused");

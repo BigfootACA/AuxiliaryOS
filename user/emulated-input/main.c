@@ -70,13 +70,18 @@ static int emulated_input_service_bus(void){
 }
 
 /*
- * Tells esysmgr the service is up, which is when its path is claimed: until
- * then a start has not finished, and a script that follows it must not run.
+ * Tells esysmgr the service is up: its path is claimed and its window shown.
+ * Until then a start has not finished, and a script that follows it must not
+ * run; a touch device appearing while the window is still being made would
+ * collide with the compositor and end the service.
  */
 static void emulated_input_signal_ready(void){
+	static bool sent;
 	const char*text=getenv("ESYSMGR_STARTUP_FD");
 	char*end;
 	long value;
+	if(sent)return;
+	sent=true;
 	if(!text||!text[0])return;
 	errno=0;
 	value=strtol(text,&end,10);
@@ -84,6 +89,18 @@ static void emulated_input_signal_ready(void){
 	if(write((int)value,"OK\n",3)!=3)
 		fprintf(stderr,"emulated-input: ready: %s\n",strerror(errno));
 	close((int)value);
+}
+
+static void emulated_input_presented(uint64_t frame,void*opaque){
+	(void)frame;(void)opaque;
+	emulated_input_signal_ready();
+}
+
+/* A run whose window is never mapped has no frame; the loop turn is the sign. */
+static int emulated_input_tick(void*opaque){
+	(void)opaque;
+	emulated_input_signal_ready();
+	return 0;
 }
 
 static void emulated_input_show_touch(void*opaque,const char*path,
@@ -177,6 +194,8 @@ int main(int argc,char**argv){
 		.event=emulated_input_ui_event,
 		.back=emulated_input_back,
 		.cleanup=emulated_input_cleanup,
+		.present=emulated_input_presented,
+		.tick=emulated_input_tick,
 		.opaque=&emulated_input_window,
 	};
 	gui_window_caps caps;
@@ -233,7 +252,6 @@ int main(int argc,char**argv){
 	   emulated_input_service_bus())<0)
 		fprintf(stderr,"emulated-input: touch scripting is off: %s\n",
 			strerror(errno));
-	emulated_input_signal_ready();
 	rc=aux_lv_app_run(&host);
 	emulated_input_gesture_server_stop();
 	if(rc<0)fprintf(stderr,"emulated-input: %s\n",strerror(errno));

@@ -174,10 +174,11 @@ static int probe_touch(int bus,const char*path,emulated_input_touch_caps*caps,
 		found.has_touch_key=key_supported(result.value,BTN_TOUCH);
 		ipcbus_result_release(bus,&result);
 	}
-	found.multitouch=mt_x&&mt_y;
+	/* Protocol B needs slots and tracking ids, or it is not multitouch. */
+	found.multitouch=mt_x&&mt_y&&found.has_slot&&found.has_tracking_id;
 	/* Without multitouch the single-touch axes carry the position. */
 	if(!found.multitouch){
-		if(!x||!y||(strict&&!found.has_touch_key)){
+		if(mt_x||mt_y||!x||!y||(strict&&!found.has_touch_key)){
 			errno=ENOTSUP;
 			return -1;
 		}
