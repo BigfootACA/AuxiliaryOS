@@ -12,6 +12,7 @@
  */
 extern int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root);
 /* read_only=false is explicit consent to request writable admission. */
+extern int file_probe_block_volume(fs_driver*driver,uint64_t disk_id,file**root);
 extern int file_open_block_volume_ex(
 	fs_driver*driver,uint64_t disk_id,bool read_only,uint64_t mount_flags,file**root
 );

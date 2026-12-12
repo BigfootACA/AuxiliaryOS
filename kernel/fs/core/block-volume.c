@@ -93,7 +93,7 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
 
 static int open_volume(
 	fs_driver*driver,gendisk*disk,const blk_disk_record*record,
-	bool read_only,uint64_t extra_flags,file**output
+	bool read_only,uint64_t extra_flags,bool probe,file**output
 ){
 	filesystem*candidate=NULL,*selected=NULL;
 	block_volume*entry=NULL;
@@ -114,7 +114,7 @@ static int open_volume(
 				break;
 			}
 			if(volume->generation!=record->generation)continue;
-			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)){
+			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)&&!probe){
 				r=EROFS;
 				break;
 			}
@@ -223,9 +223,24 @@ int file_open_block_volume_ex(
 		blk_disk_put(disk);
 		return EROFS;
 	}
-	return open_volume(driver,disk,&record,want_read,mount_flags,root);
+	return open_volume(driver,disk,&record,want_read,mount_flags,false,root);
 }
 
 int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){
 	return file_open_block_volume_ex(driver,disk_id,read_only,0,root);
+}
+
+int file_probe_block_volume(fs_driver*driver,uint64_t disk_id,file**root){
+	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
+	*root=NULL;
+	gendisk*disk=blk_disk_get_by_id(disk_id);
+	if(!disk)return ENODEV;
+	blk_disk_record record;
+	int r=blk_disk_record_get(disk,&record);
+	if(!r&&!record.media_present)r=ENOMEDIUM;
+	if(r){
+		blk_disk_put(disk);
+		return r;
+	}
+	return open_volume(driver,disk,&record,true,0,true,root);
 }

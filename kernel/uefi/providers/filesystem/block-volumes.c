@@ -8,7 +8,8 @@
 
 int efi_file_open_block(fs_driver*driver,uint64_t disk_id,bool probe,file**output){
 	if(!driver||!driver->fs_mount)return ENOTSUP;
-	return file_open_block_volume(driver,disk_id,probe,output);
+	return probe?file_probe_block_volume(driver,disk_id,output):
+		file_open_block_volume(driver,disk_id,false,output);
 }
 
 static bool volume_for_disk(efi_domain*domain,efi_file_state*state,const blk_disk_record*record){
