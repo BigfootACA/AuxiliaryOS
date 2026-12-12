@@ -73,7 +73,7 @@ static int mock_enabled(regulator_dev*rdev){
 
 static int mock_enabled_error(regulator_dev*rdev){
 	(void)rdev;
-	return EIO;
+	return -EIO;
 }
 
 static int mock_enabled_positive(regulator_dev*rdev){
