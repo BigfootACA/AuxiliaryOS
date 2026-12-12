@@ -2,6 +2,8 @@
 #ifndef ANDROID_LP_H
 #define ANDROID_LP_H
 #include "android-images.h"
+#include <stdlib.h>
+#include <string.h>
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error liblp disk fields require a little endian target
@@ -10,6 +12,30 @@
 #define LP_BASE 12288U
 #define LP_LIMIT (1024U * 1024U)
 #define LP_NAME 36
+#ifdef CONFIG_SELFTEST
+static inline int lp_check_disabled(const char *name)
+{
+	const char *disabled = getenv("LP_TEST_DISABLE_CHECK");
+
+	return disabled && !strcmp(disabled, name);
+}
+
+static inline void lp_reject(const char *name)
+{
+	fprintf(stderr, "lp reject: %s\n", name);
+}
+
+#define LP_FAIL(name, error) do { \
+	if (lp_check_disabled(name)) { \
+		fprintf(stderr, "lp check disabled: %s\n", name); \
+	} else { \
+		lp_reject(name); \
+		return (error); \
+	} \
+} while (0)
+#else
+#define LP_FAIL(name, error) return (error)
+#endif
 struct LP_PACKED lp_geometry {
 	uint32_t magic, size;
 	uint8_t hash[32];

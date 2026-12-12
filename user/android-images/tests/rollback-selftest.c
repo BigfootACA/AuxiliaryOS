@@ -260,6 +260,43 @@ static int test_descriptors(void)
 	return rc;
 }
 
+static int test_signed_hashtree(void)
+{
+	char output[512] = {0};
+	FILE *stream;
+	int fd, rc;
+
+	rc = write_fixture("/tmp/android-images-signed-hashtree",
+			   tag1_vbmeta, tag1_vbmeta_len);
+	if (rc)
+		return rc;
+	fd = open("/tmp/android-images-signed-hashtree", O_RDONLY);
+	if (fd < 0) {
+		unlink("/tmp/android-images-signed-hashtree");
+		return errno;
+	}
+	stream = fopen("/tmp/android-images-signed-hashtree-output", "w+");
+	if (!stream) {
+		close(fd);
+		unlink("/tmp/android-images-signed-hashtree");
+		return errno;
+	}
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, tag1_key, tag1_key_len,
+			    stream);
+	if (!rc) {
+		fflush(stream);
+		fseek(stream, 0, SEEK_SET);
+		if (!fgets(output, sizeof(output), stream) ||
+		    !strstr(output, "hashtree data"))
+			rc = EIO;
+	}
+	fclose(stream);
+	unlink("/tmp/android-images-signed-hashtree-output");
+	close(fd);
+	unlink("/tmp/android-images-signed-hashtree");
+	return rc;
+}
+
 static int test_chain_mapping(void)
 {
 	uint8_t file[256 + 128] = {0};
@@ -545,6 +582,8 @@ int main(void)
 	callback.forged_source.slot = &wrong_slot;
 
 	failed |= check(!test_descriptors(), "valid hashtree descriptor is accepted");
+	failed |= check(!test_signed_hashtree(),
+			       "signed tag-1 hashtree descriptor verifies");
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
 	failed |= check(!test_default_reader_verifies_fd(),
 			       "default rollback reader verifies its read fd");
@@ -687,7 +726,7 @@ int main(void)
 				verdicts[1] == ROLLBACK_PASS,
 				"active slot vbmeta lower stored index permits both locations");
 	printf("android-images rollback selftest: %d passed, %d failed\n",
-	       23 - failed
+	       24 - failed
 #ifdef CONFIG_SELFTEST
 	       + 1
 #endif

@@ -62,17 +62,17 @@ int lp_validate(struct lp_model *m)
 	if (d->bytes > m->medium || d->bytes % 512 || d->first > d->bytes / 512 ||
 	    d->first * 512 < LP_BASE + 2ULL * m->g.capacity * m->g.slots ||
 	    d->align % 512 || d->offset % 512 || (d->flags & ~1U) || !m->ng)
-		return EINVAL;
+		LP_FAIL("device size", EINVAL);
 	if (m->np > 4096 || m->ng > 4096)
 		return E2BIG;
 	for (unsigned int i = 0; i < m->ng; i++) {
 		const struct lp_group *g = &m->groups[i];
 
 		if (!name_ok(g->name, strnlen(g->name, LP_NAME)) || g->flags & ~1U)
-			return EINVAL;
+			LP_FAIL("group metadata", EINVAL);
 		for (unsigned int j = 0; j < i; j++)
 			if (!strncmp(g->name, m->groups[j].name, LP_NAME))
-				return EINVAL;
+				LP_FAIL("duplicate group", EINVAL);
 	}
 	for (unsigned int i = 0; i < m->np; i++) {
 		struct lp_part *p = m->parts + i;
@@ -80,10 +80,10 @@ int lp_validate(struct lp_model *m)
 
 		if (p->group >= m->ng || p->flags & ~15U ||
 		    !name_ok(p->name, strnlen(p->name, LP_NAME)))
-			return EINVAL;
+			LP_FAIL("partition metadata", EINVAL);
 		for (unsigned int j = 0; j < i; j++)
 			if (!strncmp(p->name, m->parts[j].name, LP_NAME))
-				return EINVAL;
+				LP_FAIL("duplicate partition", EINVAL);
 		/* AOSP's builder exports each partition's extents in table order. */
 		if ((p->count && p->first != cursor) || p->count > m->ne - cursor)
 			return ENOTSUP;
@@ -93,14 +93,14 @@ int lp_validate(struct lp_model *m)
 
 			if (!e.count || e.count > (UINT64_MAX - bytes) / 512 || e.type > 1 ||
 			    e.source || (e.type && e.sector))
-				return EINVAL;
+				LP_FAIL("extent metadata", EINVAL);
 			bytes += e.count * 512;
 			if (!e.type && (e.sector < d->first || e.sector > d->bytes / 512 ||
 			    e.count > d->bytes / 512 - e.sector))
-				return EINVAL;
+				LP_FAIL("extent device bounds", EINVAL);
 		}
 		if (bytes % m->g.block)
-			return EINVAL;
+			LP_FAIL("extent block alignment", EINVAL);
 	}
 	if (cursor != m->ne)
 		return EINVAL;

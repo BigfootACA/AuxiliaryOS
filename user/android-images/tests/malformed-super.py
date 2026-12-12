@@ -149,13 +149,33 @@ def write_script(path, original, variants):
 		])
 		for offset, data in changed_runs(original, mutated):
 			lines.append(
-				"printf '%s' | dd of=\"$tmp\" bs=1 "
+				"printf '%%b' '%s' | dd of=\"$tmp\" bs=1 "
 				"seek=%d conv=notrunc 2>/dev/null || exit 1" %
 				(octal_bytes(data), offset))
+		lines.append("echo 'malformed case %s expects parser rejection'" % name)
 		lines.extend([
 			"if \"$tool\" super \"$tmp\" _a list; then exit 1; fi",
 			"rm \"$tmp\" || exit 1",
 		])
+	mutated = bytearray(original)
+	variants["bad-header-hash"](mutated)
+	lines.extend([
+		"truncate -s 16777216 \"$tmp\" || exit 1",
+		"dd if=\"$sup\" of=\"$tmp\" bs=65536 count=4 conv=notrunc 2>/dev/null || exit 1",
+	])
+	for offset, data in changed_runs(original, mutated):
+		lines.append(
+			"printf '%%b' '%s' | dd of=\"$tmp\" bs=1 "
+			"seek=%d conv=notrunc 2>/dev/null || exit 1" %
+			(octal_bytes(data), offset))
+	lines.extend([
+		"echo 'malformed negative control disables metadata header checksum'",
+		"LP_TEST_DISABLE_CHECK='metadata header checksum'",
+		"export LP_TEST_DISABLE_CHECK",
+		"if \"$tool\" super \"$tmp\" _a list; then exit 1; fi",
+		"unset LP_TEST_DISABLE_CHECK",
+		"rm \"$tmp\" || exit 1",
+	])
 	lines.append("exit 0")
 	path.write_text("\n".join(lines) + "\n")
 

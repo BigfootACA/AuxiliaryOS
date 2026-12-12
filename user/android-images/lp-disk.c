@@ -38,7 +38,7 @@ static int geometry(int fd, struct lp_model *m)
 		    g.capacity % 512 || g.block < 512 || g.block > 65536 ||
 		    (g.block & (g.block - 1)) ||
 		    LP_BASE + 2ULL * g.slots * g.capacity > m->medium)
-			return EINVAL;
+			LP_FAIL("geometry bounds", EINVAL);
 		if (valid.magic && memcmp(&valid, &g, sizeof(g)))
 			return EBADMSG;
 		valid = g;
@@ -65,27 +65,36 @@ static int decode(struct lp_model *m, uint8_t *buf)
 	uint8_t hash[32], *rows[4];
 	unsigned int bytes[4];
 
-	if (h->magic != 0x414c5030 || h->major != 10 || h->minor > 2 ||
-	    h->size != (h->minor == 2 ? 256 : sizeof(*h)) ||
-	    h->bytes > m->g.capacity - h->size || checksum(buf, h->size, h->hash))
-		return EBADMSG;
+	if (h->magic != 0x414c5030)
+		LP_FAIL("metadata magic", EBADMSG);
+	if (h->major != 10 || h->minor > 2)
+		LP_FAIL("metadata version", EBADMSG);
+	if (h->size != (h->minor == 2 ? 256 : sizeof(*h)))
+		LP_FAIL("metadata header size", EBADMSG);
+	if (h->bytes > m->g.capacity - h->size)
+		LP_FAIL("metadata bytes", EBADMSG);
+	if (checksum(buf, h->size, h->hash))
+		LP_FAIL("metadata header checksum", EBADMSG);
 	if (mbedtls_sha256(buf + h->size, h->bytes, hash, 0) ||
 	    memcmp(hash, h->table_hash, 32))
-		return EBADMSG;
+		LP_FAIL("metadata table hash", EBADMSG);
 	if (h->table[3].count != 1)
-		return ENOTSUP;
+		LP_FAIL("device table count", ENOTSUP);
 	for (unsigned int i = 0; i < 4; i++) {
 		struct lp_table t = h->table[i];
 
-		if (t.stride != widths[i] || t.offset > h->bytes ||
-		    t.count > (h->bytes - t.offset) / t.stride)
-			return EINVAL;
+		if (t.stride != widths[i])
+			LP_FAIL("metadata table stride", EINVAL);
+		if (t.offset > h->bytes)
+			LP_FAIL("metadata table offset", EINVAL);
+		if (t.count > (h->bytes - t.offset) / t.stride)
+			LP_FAIL("metadata table count", EINVAL);
 		rows[i] = buf + h->size + t.offset;
 		bytes[i] = t.count * t.stride;
 		for (unsigned int j = 0; j < i; j++)
 			if (bytes[i] && bytes[j] && rows[i] < rows[j] + bytes[j] &&
 			    rows[j] < rows[i] + bytes[i])
-				return EINVAL;
+				LP_FAIL("metadata table overlap", EINVAL);
 	}
 	memcpy(m->header, buf, h->size);
 	m->np = h->table[0].count;
