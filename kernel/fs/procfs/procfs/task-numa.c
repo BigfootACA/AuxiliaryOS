@@ -94,6 +94,7 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 		mempolicy_t*policy=area->policy?:task_policy;
 		char text[128],path[FILE_PATH_MAX]="";
 		unsigned pages=0,anon=0;
+		unsigned dirty=0,mapmax=0,active=0;
 		size_t counts[NUMA_MAX_NODES]={0};
 		uintn_t cursor=area->start;
 		while(cursor<area->end){
@@ -106,6 +107,16 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 			pages++;
 			if(area->flags&VM_ANON)anon++;
 			if(nid>=0&&(unsigned)nid<NUMA_MAX_NODES)counts[nid]++;
+			{
+				uint32_t page_flags=0,mapcount=0;
+				if(!mm_mapped_page_stats(mm,address,&page_flags,&mapcount)){
+					if(page_flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)dirty++;
+					if(mapcount>mapmax)mapmax=mapcount;
+					/* AuxiliaryOS has no inactive page list; a resident mapping
+					 * is therefore active until reclaim removes it. */
+					active++;
+				}
+			}
 		}
 		numa_policy_text(text,sizeof(text),policy);
 		r=text_printf(b,"%08llx %s",(unsigned long long)area->start,text);
@@ -119,6 +130,9 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 		if(!r&&pages){
 			if(anon)r=text_printf(b," anon=%u",anon);
 			if(!r&&pages!=anon)r=text_printf(b," mapped=%u",pages);
+			if(!r&&dirty)r=text_printf(b," dirty=%u",dirty);
+			if(!r&&mapmax>1)r=text_printf(b," mapmax=%u",mapmax);
+			if(!r&&active<pages)r=text_printf(b," active=%u",active);
 			for(unsigned nid=0;!r&&nid<NUMA_MAX_NODES;nid++)
 				if(counts[nid])r=text_printf(b," N%u=%zu",nid,counts[nid]);
 		}

@@ -430,3 +430,24 @@ int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid){
 	spinlock_unlock(&mm->lock);
 	RET(ENOENT);
 }
+
+int mm_mapped_page_stats(mm_struct*mm,uintn_t address,
+	uint32_t*flags,uint32_t*mapcount){
+	uint8_t level=0;
+	table_desc*d;
+	page*p;
+	if(!mm||!flags||!mapcount)RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+	if(!d||!d->valid||level!=MMU_LAST_LEVEL||
+		!(p=phys_to_page(ADDR_FROM_PAGE(d->page)))){
+		spinlock_unlock(&mm->lock);
+		RET(ENOENT);
+	}
+	*flags=p->flags;
+	/* The mapping counter is not maintained by every legacy map path yet;
+	 * the physical reference count still records shared user mappings. */
+	*mapcount=MAX((uint32_t)1,(uint32_t)page_ref_read(p));
+	spinlock_unlock(&mm->lock);
+	return 0;
+}

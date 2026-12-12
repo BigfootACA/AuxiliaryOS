@@ -28,6 +28,7 @@ int build_interrupts(text_buffer *b)
 		cpus=NULL;
 		cpu_info.count=1;
 	}
+	cpu_info.count=MIN(cpu_info.count,(size_t)IRQ_STAT_CPU_COUNT);
 	CHKRET(text_puts(b, "            "));
 	for(size_t cpu=0;cpu<cpu_info.count;cpu++)
 		CHKRET(text_printf(b,"CPU%-8zu%s",cpu,cpu+1==cpu_info.count?"\n":""));

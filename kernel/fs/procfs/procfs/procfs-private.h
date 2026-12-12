@@ -100,6 +100,9 @@ typedef enum proc_kind{
 	PROC_PID_NS,
 	PROC_PID_NS_LINK,
 	PROC_PID_NUMA_MAPS,
+	PROC_PID_ATTR_DIR,
+	PROC_PID_ATTR_MODULE,
+	PROC_PID_ATTR_VALUE,
 }proc_kind;
 
 typedef struct proc_node{
@@ -126,7 +129,10 @@ typedef struct proc_node{
 	uid_t owner_uid;
 	gid_t owner_gid;
 	bool owner_valid;
-	bool timens_capable;
+	uint64_t lsm_id;
+	unsigned lsm_attr;
+	ns_common*timens_opener_user_ns;
+	uint64_t timens_caps;
 }proc_node;
 
 typedef struct text_buffer{

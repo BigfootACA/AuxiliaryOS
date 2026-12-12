@@ -46,7 +46,9 @@ static int cap_ptrace_access_check(const struct task *target, unsigned mode,
 	if ((target->instance == caller->instance || target->tgid == caller->tgid) &&
 		(!target->mm || target->mm->id == caller->mm_id)) return 0;
 	if (caller->effective & (1ULL << NS_CAP_SYS_PTRACE)) return 0;
-	uint64_t caps = mode == TASK_PTRACE_FSCREDS ? caller->effective : caller->permitted;
+	uint64_t caps = (mode == TASK_PTRACE_FSCREDS ||
+		mode == TASK_PTRACE_ATTACH_FSCREDS) ?
+		caller->effective : caller->permitted;
 	return target->cap_permitted & ~caps ? EACCES : 0;
 }
 

@@ -89,6 +89,36 @@ static const char*task_linux_state_text(task_state state){
 	}
 }
 
+static void task_signal_masks(task*t,uint64_t*pending,uint64_t*blocked,
+	uint64_t*ignored,uint64_t*caught,uint64_t*shared){
+	signal_handlers*handlers;
+	uintn_t flags;
+	if(pending)*pending=0;
+	if(blocked)*blocked=0;
+	if(ignored)*ignored=0;
+	if(caught)*caught=0;
+	if(shared)*shared=0;
+	if(!t||!t->signals)return;
+	flags=spinlock_lock_irqsave(&t->signals->lock);
+	if(pending)*pending=t->signals->pending;
+	if(blocked)*blocked=t->signals->blocked;
+	spinlock_unlock_irqrestore(&t->signals->lock,flags);
+	if(shared&&t->group)*shared=signal_group_pending_mask(t->group,~0ULL,0);
+	handlers=signal_state_handlers_get(t->signals);
+	if(!handlers)return;
+	spinlock_lock(&handlers->lock);
+	for(unsigned sig=1;sig<=NSIG;sig++){
+		uint64_t bit=sigmask(sig);
+		if(handlers->action[sig-1].handler==SIG_IGN){
+			if(ignored)*ignored|=bit;
+		}else if(handlers->action[sig-1].handler!=SIG_DFL){
+			if(caught)*caught|=bit;
+		}
+	}
+	spinlock_unlock(&handlers->lock);
+	signal_state_handlers_put(handlers);
+}
+
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
 	size_t done=0;
@@ -283,6 +313,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			 * zeros have to keep them where they belong.
 			 */
 			unsigned wait_status=0;
+			int64_t fields[53]={0};
+			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
@@ -291,26 +323,30 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				wait_status=info.exit_signal?
 					(unsigned)(info.exit_signal&0x7f):
 					(unsigned)(info.exit_code&0xff)<<8;
-			r=text_printf(
-				b,
-				"%d (%.*s) %c %d %d %d 0 -1 %"FMT_U64" 0 0 0 0 "
-				"%"FMT_U64" %"FMT_U64" 0 0 %d %d %u 0 "
-				"%"FMT_U64" %"FMT_U64" %"FMT_U64" %"FMT_U64" "
-				"0 0 0 0 0 0 0 0 0 0 0 0 %d %d 0 %u "
-				"0 0 0 0 0 0 0 0 0 0 %d\n",
-				(int)visible_pid,TASK_COMM_LEN-1,name,state,(int)visible_ppid,
-				(int)visible_pgid,(int)visible_sid,
-				(unsigned long long)info.flags,
-				(unsigned long long)(info.utime_ms/10U),
-				(unsigned long long)(info.stime_ms/10U),info.priority,info.nice_value,
-				(unsigned)task_thread_count(info.pid),
-				(unsigned long long)(info.start_ns/10000000ULL),
-				(unsigned long long)task_vsize_bytes(t),
-				(unsigned long long)info.rss_pages,
-				(unsigned long long)info.rss_limit,
-				info.exit_signal,info.cpu<0?0:info.cpu,info.sched_policy
-				,wait_status
-			);
+			task_signal_masks(t,&sig_pending,&sig_blocked,&sig_ignored,&sig_caught,NULL);
+			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
+			fields[9]=(int64_t)info.flags;
+			fields[14]=(int64_t)(info.utime_ms/10U);
+			fields[15]=(int64_t)(info.stime_ms/10U);
+			fields[18]=info.nice_value+20,fields[19]=info.nice_value;
+			fields[20]=task_thread_count(info.pid);
+			fields[22]=(int64_t)(info.start_ns/10000000ULL);
+			fields[23]=(int64_t)task_vsize_bytes(t);
+			fields[24]=(int64_t)info.rss_pages;
+			fields[25]=(int64_t)info.rss_limit;
+			fields[31]=(int64_t)(sig_pending&0x7fffffffU);
+			fields[32]=(int64_t)(sig_blocked&0x7fffffffU);
+			fields[33]=(int64_t)(sig_ignored&0x7fffffffU);
+			fields[34]=(int64_t)(sig_caught&0x7fffffffU);
+			fields[38]=info.exit_signal;
+			fields[39]=info.cpu<0?0:info.cpu;
+			fields[41]=info.sched_policy;
+			fields[52]=wait_status;
+			r=text_printf(b,"%d (%.*s) %c",(int)visible_pid,
+				TASK_COMM_LEN-1,name,state);
+			for(unsigned field=4;!r&&field<=52;field++)
+				r=text_printf(b," %lld",(long long)fields[field]);
+			if(!r)r=text_puts(b,"\n");
 			break;
 		case PROC_PID_STATUS:
 			{
@@ -384,13 +420,13 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			}
 			if(!r)r=text_printf(b,"Kthread:\t%u\n",
 				(info.flags&TASK_FLAG_KTHREAD)?1U:0U);
-			if(!r)r=text_printf(b,
+			if(!r&&t->mm)r=text_printf(b,
 				"\nVmPeak:\t0 kB\nVmSize:\t%"FMT_U64" kB\n"
 				"VmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t0 kB\n"
 				"VmRSS:\t%"FMT_U64" kB\nRssAnon:\t0 kB\n"
 				"RssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t0 kB\n"
 				"VmStk:\t0 kB\nVmExe:\t0 kB\nVmLib:\t0 kB\n"
-				"VmPTE:\t0 kB\nVmPMD:\t0 kB\nVmSwap:\t0 kB\n"
+				"VmPTE:\t0 kB\nVmSwap:\t0 kB\n"
 				"HugetlbPages:\t0 kB\n",
 				(unsigned long long)(task_vsize_bytes(t)/1024U),
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
@@ -423,7 +459,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				r = text_printf(b, "Seccomp:\t%u\nSeccomp_filters:\t%u\n",
 					info.seccomp_filters ? 2 : 0, info.seccomp_filters);
 			if(!r)r=text_puts(b,"Speculation_Store_Bypass:\tunknown\n"
-				"SpeculationIndirectBranch:\tunknown\n");
+				"SpeculationIndirectBranch:\tunsupported\n");
 			if(!r)r=text_printf(b,"Cpus_allowed:\t%s\nCpus_allowed_list:\t%s\n",
 				cpus_hex,cpus_list);
 			if(!r)r=text_printf(

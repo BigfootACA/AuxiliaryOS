@@ -375,6 +375,8 @@ extern int mm_migrate_user_page_to(
 extern int mm_snapshot_refs(mm_struct***out,size_t*count);
 extern int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate);
 extern int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid);
+extern int mm_mapped_page_stats(mm_struct*mm,uintn_t address,
+	uint32_t*flags,uint32_t*mapcount);
 
 #if defined(HAVE_file)
 typedef bool(*mm_file_mapping_match_fn)(const file*fo,const void*data);

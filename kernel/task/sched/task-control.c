@@ -43,9 +43,10 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 	bool privileged;
 	bool ids_ok=true;
 	if(!target||!caller||!caller->valid)return false;
-	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS)
+	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS&&
+		mode!=TASK_PTRACE_ATTACH_FSCREDS&&mode!=TASK_PTRACE_ATTACH_REALCREDS)
 		return false;
-	if(mode==TASK_PTRACE_FSCREDS){
+	if(mode==TASK_PTRACE_FSCREDS||mode==TASK_PTRACE_ATTACH_FSCREDS){
 		if(caller->invalid&(PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID))
 			ids_ok=false;
 		uid=caller->euid;

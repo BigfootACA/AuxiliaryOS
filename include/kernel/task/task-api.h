@@ -120,7 +120,9 @@ extern int task_set_nice(task*t,int nice_value);
 extern int task_get_nice(task*t,int*out);
 typedef enum task_ptrace_mode{
 	TASK_PTRACE_REALCREDS,
-	TASK_PTRACE_FSCREDS
+	TASK_PTRACE_FSCREDS,
+	TASK_PTRACE_ATTACH_REALCREDS,
+	TASK_PTRACE_ATTACH_FSCREDS
 }task_ptrace_mode;
 extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);

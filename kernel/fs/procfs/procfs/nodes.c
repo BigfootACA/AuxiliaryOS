@@ -2,6 +2,7 @@
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/time.h>
 #include <kernel/ns/capable.h>
+#include<kernel/ns/user.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/security/security.h>
@@ -11,6 +12,15 @@ typedef struct proc_named_node{
 	const char*name;
 	proc_kind kind;
 }proc_named_node;
+
+static const struct security_module*security_module_named(const char*name){
+	if(!name)return NULL;
+	for(size_t index=0;index<security_module_count();index++){
+		const struct security_module*module=security_module_at(index);
+		if(module&&!strcmp(module->name,name))return module;
+	}
+	return NULL;
+}
 
 static const proc_named_node root_entries[]={
 	{"bus",PROC_BUS},
@@ -41,6 +51,7 @@ static const proc_named_node net_entries[]={
 };
 
 static const proc_named_node pid_entries[]={
+	{"attr",PROC_PID_ATTR_DIR},
 	{"cgroup",PROC_PID_CGROUP},
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
@@ -204,7 +215,8 @@ static int ensure_pids(proc_node*n){
 file_type kind_type(proc_kind kind){
 	switch(kind){
 		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
-		case PROC_PID_DIR:case PROC_PID_NS:return FILE_FOLDER;
+		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:
+		case PROC_PID_ATTR_MODULE:return FILE_FOLDER;
 		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:case PROC_PID_NS_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
 	}
@@ -219,6 +231,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind==PROC_PID_MEM)return 0600;
 	if(kind==PROC_PID_ENVIRON)return 0400;
 	if(kind==PROC_PID_COMM)return 0644;
+	if(kind==PROC_PID_ATTR_VALUE)return 0666;
 	return 0444;
 }
 
@@ -230,13 +243,18 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 	if(!n->owner_valid&&n->pid>0&&
 		(n->kind==PROC_PID_DIR||n->kind>=PROC_PID_CMDLINE)&&
 		(owner=proc_task_get(n))!=NULL){
-		n->owner_uid=owner->scope==TASK_KERN?0:owner->euid;
-		n->owner_gid=owner->scope==TASK_KERN?0:owner->egid;
+		bool root=owner->scope==TASK_KERN||
+			(n->kind!=PROC_PID_DIR&&owner->mm&&
+			__atomic_load_n(&owner->mm->nondumpable,__ATOMIC_ACQUIRE));
+		n->owner_uid=root?0:owner->euid;
+		n->owner_gid=root?0:owner->egid;
 		n->owner_valid=true;
 		task_put(owner);
 	}
 	fo->userdata=n;
 	fo->mode=kind_mode(n->kind);
+	if(n->kind==PROC_PID_ATTR_VALUE&&n->lsm_attr==LSM_ATTR_PREV)
+		fo->mode=0444;
 	if(n->owner_valid){
 		fo->owner_uid=n->owner_uid;
 		fo->owner_gid=n->owner_gid;
@@ -246,8 +264,14 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 	if(n->kind==PROC_PCI_BUS||n->kind==PROC_PCI_CONFIG)
 		fo->ino|=(uint64_t)n->domain<<32|(uint64_t)n->bus<<8|n->devfn;
 	else fo->ino|=(uint32_t)n->pid;
-	if(n->kind==PROC_PID_TIMENS_OFFSETS)
-		n->timens_capable=task_capable(task_current(),NS_CAP_SYS_TIME);
+	if(n->kind==PROC_PID_TIMENS_OFFSETS){
+		task*current=task_current();
+		if(current){
+			struct user_namespace*user=current_user_ns();
+			n->timens_opener_user_ns=user?&user->ns:NULL;
+			n->timens_caps=current->cap_effective;
+		}
+	}
 	return fo;
 }
 
@@ -256,7 +280,9 @@ static int bind_proc_task(proc_node*n){
 	if(n->task)return 0;
 	if(!(t=proc_task_get(n)))return ESRCH;
 	n->task=t;
-	int r=task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&n->mm);
+	task_ptrace_mode mode=n->kind==PROC_PID_MEM?
+		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
+	int r=task_ptrace_mm_get(t,mode,&n->mm);
 	if(r)return r;
 	n->environment=task_environ_ref(t);
 	return 0;
@@ -389,12 +415,28 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			if(n)n->ns_type=type->index,n->ns_for_children=children;
 			break;
 		}
+		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
+			unsigned attr=security_attr_id(name);
+			const struct security_module*module=NULL;
+			if(!attr&&p->kind==PROC_PID_ATTR_DIR)module=security_module_named(name);
+			if(!attr&&!module)RET(ENOENT);
+			n=new_node(attr?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE,
+				p->pid,0,0,0,p->pid_ns);
+			if(n){
+				n->lsm_attr=attr;
+				n->lsm_id=module?module->ops->id:p->lsm_id;
+				n->task=proc_task_get(p);
+			}
+			break;
+		}
 		default:RET(ENOTDIR);
 	}
 	if(unlikely(!n))RET(ENOMEM);
 	if(unlikely(!(fo=make_child(parent,name,n)))){
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
+		if(n->timens_opener_user_ns)ns_put(n->timens_opener_user_ns);
 		free(n);
 		RET(ENOMEM);
 	}
@@ -412,6 +454,7 @@ static int proc_close(file*fo){
 		if(n->environment)task_environment_put(n->environment);
 		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
+		if(n->timens_opener_user_ns)ns_put(n->timens_opener_user_ns);
 		free(n);
 	}
 	fo->userdata=NULL;
@@ -480,6 +523,25 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
 		r=pci_user_config_read(dev,(size_t)off,buffer,count,&copy);
 	}else if(n->kind==PROC_PID_MEM)r=read_task_memory(n,off,buffer,count,&copy);
+	else if(n->kind==PROC_PID_ATTR_VALUE){
+		void*value=NULL;size_t size=0;uint64_t flags=0;
+		task*target=proc_task_get(n);
+		if(!target)r=ESRCH;
+		else if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
+			task_put(target);r=EACCES;
+		}else{
+			size=count;
+			r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags);
+			task_put(target);
+			if(!r){
+				if((uint64_t)off<size){
+					copy=MIN(size-(size_t)off,count);
+					memcpy(buffer,(uint8_t*)value+off,copy);
+				}
+				free(value);
+			}
+		}
+	}
 	else if(kind_type(n->kind)==FILE_FOLDER)r=EISDIR;
 	else if(kind_type(n->kind)==FILE_SYMLINK)r=EINVAL;
 	else r=read_text(n,off,buffer,count,&copy);
@@ -564,7 +626,13 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 		parsed=ENOENT;
 		goto out;
 	}
-	if(!n->timens_capable){
+	bool capable=false;
+	for(ns_common*user=ns->ns.owner;user;user=user->parent)
+		if(user==n->timens_opener_user_ns){
+			capable=(n->timens_caps&(UINT64_C(1)<<NS_CAP_SYS_TIME))!=0;
+			break;
+		}
+	if(!capable){
 		ns_put(&ns->ns);
 		parsed=EPERM;
 		goto out;
@@ -619,6 +687,18 @@ static int proc_write(
 		if(fo->pos)RET(EINVAL);
 		return write_timens_offsets(n,buffer,count,done);
 	}
+	if(n->kind==PROC_PID_ATTR_VALUE){
+		if(off||count>PAGE_SIZE)RET(EINVAL);
+		task*target=proc_task_get(n);
+		if(!target)RET(ESRCH);
+		if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
+			task_put(target);RET(EACCES);
+		}
+		r=security_attr_set(target,n->lsm_id,n->lsm_attr,buffer,count,0);
+		task_put(target);
+		if(!r){*done=count;file_io_advance(fo,pos,count);}
+		return r;
+	}
 	if(n->kind==PROC_PID_COMM){
 		r=write_task_comm(n,buffer,count,done,pos);
 		if(!r)file_io_advance(fo,pos,*done);
@@ -650,7 +730,7 @@ static int proc_truncate(file*fo,uint64_t size){
 	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG||
 		n->kind==PROC_PID_MEM||n->kind==PROC_PID_COMM||
-		n->kind==PROC_PID_TIMENS_OFFSETS)return 0;
+		n->kind==PROC_PID_TIMENS_OFFSETS||n->kind==PROC_PID_ATTR_VALUE)return 0;
 	RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 }
 
@@ -759,6 +839,17 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 			if(!task_exists(n->pid_ns,n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
 		case PROC_PID_NS:return ns_readdir(index,name,len);
+		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:
+			if(index<6){
+				const char*attr=security_attr_name(LSM_ATTR_CURRENT+index);
+				return strlcpy(name,attr,len)>=len?ENAMETOOLONG:0;
+			}
+			if(n->kind==PROC_PID_ATTR_MODULE)RET(ENOENT);
+			{
+				const struct security_module*module=security_module_at(index-6);
+				if(!module)RET(ENOENT);
+				return strlcpy(name,module->name,len)>=len?ENAMETOOLONG:0;
+			}
 		default:RET(ENOTDIR);
 	}
 }
@@ -794,6 +885,11 @@ static int proc_readdir_info(file*fo,size_t index,char*name,size_t len,file_dire
 			break;
 		case PROC_PID_DIR:kind=pid_entries[index].kind;pid=parent->pid;break;
 		case PROC_PID_NS:kind=PROC_PID_NS_LINK;pid=parent->pid;break;
+		case PROC_PID_ATTR_DIR:
+			kind=index<6?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE;
+			pid=parent->pid;break;
+		case PROC_PID_ATTR_MODULE:
+			kind=PROC_PID_ATTR_VALUE;pid=parent->pid;break;
 		default:return EIO;
 	}
 	info->ino=((uint64_t)kind+1)<<56;

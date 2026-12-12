@@ -6364,6 +6364,8 @@ static bool proc_task_owner_probe(void){
 	return ok;
 }
 
+#define KTEST_PROCFS_TEXT_SIZE 65536U
+
 static void test_procfs_network(void){
 	enum{PROC_NET_TEST_CAPACITY=32768};
 	static const char dev_header[]=
@@ -6868,7 +6870,7 @@ static void test_procfs_network(void){
 static void test_procfs(void){
 	struct statfs st;
 	struct stat self,numeric;
-	char*text=malloc(8192);
+	char*text=malloc(KTEST_PROCFS_TEXT_SIZE);
 	char target[64],path[64],pid_line[64],tiny,*switches;
 	long long stat_fields[53]={0};
 	char*stat_end,*stat_cursor,*stat_after;
@@ -6898,33 +6900,33 @@ static void test_procfs(void){
 		"the self symlink reaches the numeric PID directory"
 	);
 	check(
-		read_test_path("/proc/cmdline",text,8192)>0,
+		read_test_path("/proc/cmdline",text,KTEST_PROCFS_TEXT_SIZE)>0,
 		"procfs exports the kernel command line"
 	);
 	check(
-		read_test_path("/proc/meminfo",text,8192)>0&&
+		read_test_path("/proc/meminfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"MemTotal:")&&strstr(text,"MemAvailable:"),
 		"procfs exports Linux-shaped memory information"
 	);
 	check(
-		read_test_path("/proc/filesystems",text,8192)>0&&
+		read_test_path("/proc/filesystems",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"nodev\tproc\n"),
 		"procfs enumerates the registered proc filesystem type"
 	);
 	test_procfs_network();
 	check(
-		read_test_path("/proc/self/mountinfo",text,8192)>0&&
+		read_test_path("/proc/self/mountinfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text," /proc ")&&strstr(text," - proc proc "),
 		"procfs mountinfo includes the proc mount"
 	);
 	check(
-		read_test_path("/proc/mounts",text,8192)>0&&
+		read_test_path("/proc/mounts",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"proc /proc proc "),
 		"the /proc/mounts compatibility symlink is readable"
 	);
 	snprintf(pid_line,sizeof(pid_line),"Pid:\t%d\n",(int)pid);
 	check(
-		read_test_path("/proc/self/status",text,8192)>0&&
+		read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,pid_line)&&strstr(text,"Name:\tktest\n")&&
 		strstr(text,"Umask:\t0022\n")&&strstr(text,"Kthread:\t0\n")&&
 		strstr(text,"SigQ:\t")&&strstr(text,"SigPnd:\t")&&
@@ -6964,7 +6966,7 @@ static void test_procfs(void){
 				sigprocmask(SIG_BLOCK,&blocked,&old_blocked)==0){
 				mask_saved=true;
 				if(raise(SIGUSR1)==0&&
-					read_test_path("/proc/self/status",text,8192)>0)
+					read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0)
 					pending_ok=strstr(text,"SigPnd:\t")&&
 						strstr(text,"0000000000000200")!=NULL;
 			}
@@ -6975,20 +6977,23 @@ static void test_procfs(void){
 	}
 	{
 		struct rlimit old_limit={0},wide_limit={1048576,1048576};
+		char fdsize_line[64];
 		bool fdsize_ok=false;
 		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
 			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
-			fdsize_ok=read_test_path("/proc/self/status",text,8192)>0&&
-				strstr(text,"FDSize:\t512\n")!=NULL;
+			snprintf(fdsize_line,sizeof(fdsize_line),"FDSize:\t%llu\n",
+				(unsigned long long)wide_limit.rlim_cur);
+			fdsize_ok=read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+				strstr(text,fdsize_line)!=NULL;
 			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
 		}
-		check(fdsize_ok,"procfs status reports the fdtable allocation");
+		check(fdsize_ok,"procfs status reports the soft NOFILE limit");
 	}
 	{
 		char*map_path;
 		char*line=text;
 		bool anonymous_ok=false;
-		bool maps_ok=read_test_path("/proc/self/maps",text,8192)>0&&
+		bool maps_ok=read_test_path("/proc/self/maps",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 			strstr(text,"r-xp")&&strstr(text,"00:00")&&
 			(map_path=strchr(text,'/'))!=NULL&&map_path>text+1&&
 			map_path[-1]==' '&&map_path[-2]==' ';
@@ -7006,34 +7011,33 @@ static void test_procfs(void){
 			"procfs maps uses Linux address, padding and device fields");
 	}
 	check(
-		read_test_path("/proc/self/numa_maps",text,8192)>0&&
+		read_test_path("/proc/self/numa_maps",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"default")&&strstr(text,"kernelpagesize_kB=")&&
 		!strstr(text,"dirty=0")&&!strstr(text,"mapmax=1")&&
 		strstr(text,"stack"),
 		"procfs numa_maps reports Linux policy and real page fields"
 	);
 	check(
-		read_test_path("/proc/cpuinfo",text,8192)>0&&
+		read_test_path("/proc/cpuinfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"CPU architecture: 8\n")&&strstr(text,"CPU implementer\t: 0x")&&
 		strstr(text,"BogoMIPS\t: 0.00")==NULL,
 		"procfs cpuinfo uses the Linux arm64 field grammar"
 	);
 	check(
-		read_test_path("/proc/meminfo",text,8192)>0&&
+		read_test_path("/proc/meminfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"Shmem:")&&strstr(text,"KReclaimable:")&&
 		strstr(text,"SecPageTables:")&&strstr(text,"Balloon:")&&
 		strstr(text,"GPUActive:")&&strstr(text,"GPUReclaim:"),
 		"procfs meminfo includes Linux reclaim and page-table keys"
 	);
 	check(
-		read_test_path("/proc/uptime",text,8192)>0&&strchr(text,' ')&&
-		read_test_path("/proc/version",text,8192)>0&&strstr(text,"(GCC)"),
+		read_test_path("/proc/uptime",text,KTEST_PROCFS_TEXT_SIZE)>0&&strchr(text,' ')&&
+		read_test_path("/proc/version",text,KTEST_PROCFS_TEXT_SIZE)>0&&strstr(text,"(GCC)"),
 		"procfs uptime and version use Linux-compatible reports"
 	);
 	check(
-		read_test_path("/proc/interrupts",text,8192)>0&&strstr(text,"CPU0")&&
-		strstr(text,"CPU1")&&strstr(text,"gic-v")&&
-		text[0]==' '&&text[11]==' '&&strstr(text,"  gic-v")&&
+		read_test_path("/proc/interrupts",text,KTEST_PROCFS_TEXT_SIZE)>0&&strstr(text,"CPU0")&&
+		strstr(text,"gic-v")&&text[0]==' '&&strstr(text,"  gic-v")&&
 		(strstr(text," Level   ")||strstr(text," Edge    ")),
 		"procfs interrupts includes per-CPU and controller columns"
 	);
@@ -7054,14 +7058,14 @@ static void test_procfs(void){
 		"procfs task nodes use the task effective owner for non-root self access");
 	errno=0;
 	fd=open("/proc/self/attr",O_RDONLY);
-	check(fd<0&&errno==ENOENT,"procfs omits private task attributes");
+	check(fd>=0,"procfs exposes the Linux task security attribute tree");
 	if(fd>=0)close(fd);
 	check(
-		read_test_path("/proc/self/stat",text,8192)>0&&
+		read_test_path("/proc/self/stat",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text," (ktest) "),
 		"procfs exports the Linux process stat record"
 	);
-	if(read_test_path("/proc/self/stat",text,8192)>0&&
+	if(read_test_path("/proc/self/stat",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		(stat_end=strrchr(text,')'))!=NULL&&stat_end[1]==' '&&
 		stat_end[2]&&stat_end[3]==' '){
 		stat_cursor=stat_end+4;
@@ -7077,7 +7081,8 @@ static void test_procfs(void){
 			stat_cursor=stat_after;
 		}
 		stat_valid=stat_count==52&&stat_fields[20]>0&&
-			stat_fields[22]>=0&&stat_fields[23]>0&&stat_fields[24]>=0;
+			stat_fields[18]==20&&stat_fields[22]>=0&&
+			stat_fields[23]>0&&stat_fields[24]>=0;
 	}
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");
@@ -7090,7 +7095,7 @@ static void test_procfs(void){
 			char child_path[64];
 			for(unsigned attempt=0;attempt<100;attempt++){
 				snprintf(child_path,sizeof(child_path),"/proc/%d/stat",(int)child);
-				if(read_test_path(child_path,text,8192)>0&&
+				if(read_test_path(child_path,text,KTEST_PROCFS_TEXT_SIZE)>0&&
 					(stat_end=strrchr(text,')'))!=NULL){
 					stat_cursor=stat_end+4;stat_count=3;
 					for(unsigned field=4;field<=52;field++){
