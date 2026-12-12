@@ -175,6 +175,7 @@ static int irqs(adreno_platform*gpu){
 	return 0;
 }
 static int stop_irqs(adreno_platform*gpu){
+	__atomic_store_n(&gpu->exec.irq_wake,false,__ATOMIC_RELEASE);
 	irq_handler handlers[]={gpu_irq,hfi_irq,gmu_irq};
 	while(gpu->irq_count){
 		unsigned i=gpu->irq_count-1U;
@@ -236,6 +237,7 @@ static int gpu_probe(device*dev){
 	if((error=adreno_exec_init(&gpu->exec,&gpu->config)))goto fail_exec;
 	gpu->initialized=true;
 	if((error=irqs(gpu)))goto fail_irqs;
+	__atomic_store_n(&gpu->exec.irq_wake,true,__ATOMIC_RELEASE);
 	const adreno_mem*buffers[]={&gpu->config.ring,&gpu->config.memstore};
 	for(unsigned i=0;i<ARRAY_SIZE(buffers);i++){
 		dma_buffer_view*view=NULL;

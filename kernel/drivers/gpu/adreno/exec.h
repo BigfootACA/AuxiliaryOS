@@ -39,6 +39,8 @@ typedef struct adreno_exec_ops{
 	void(*report_faults)(void*context);
 	uint64_t(*now)(void*context);
 	void(*progress)(void*context);
+	/* sleep on the queue until a wake or ms passes; a waiter with no IRQ never calls it */
+	void(*sleep)(void*context,wait_queue*queue,uint64_t ms);
 	void(*read)(void*context,uint32_t reg,uint32_t value);
 	void(*written)(void*context,uint32_t reg,uint32_t value);
 	void(*published)(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced);
@@ -88,6 +90,9 @@ struct adreno_exec{
 	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
 	bool has_whereami;
+	/* the fence IRQ is wired: a waiter sleeps on fence_wait instead of polling */
+	bool irq_wake;
+	wait_queue fence_wait;
 	bool pixel_validated,render_validated;
 };
 typedef struct adreno_exec_timing{

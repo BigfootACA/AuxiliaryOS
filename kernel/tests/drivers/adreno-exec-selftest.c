@@ -29,7 +29,10 @@ typedef struct model{
 	bool reporting,latch_on_read;
 	bool allow_zap_stop;
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
-	bool dma_visibility;
+	bool dma_visibility,mute_fence_irq;
+	/* sleeping waiters: calls, spins, and what the Nth sleep delivers (1 IRQ+record, 2 record only) */
+	unsigned sleeps,spins,sleep_action,sleep_at;
+	uint32_t sleep_fence;
 	unsigned ack_mode;
 	bool dirty_2d,dirty_depth,dirty_uche,prefetch,stale_ib;
 	uint8_t source[2048],destination[2048],expected[2048];
@@ -74,8 +77,21 @@ static void report_faults(void*context){
 	m->fault_reports++;
 }
 static uint64_t now(void*context){return ((model*)context)->time;}
+static void sleep_on(void*context,wait_queue*queue,uint64_t ms){
+	model*m=context;
+	(void)queue;
+	m->sleeps++,m->time+=ms;
+	if(m->sleep_action&&m->sleeps==m->sleep_at){
+		__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,m->sleep_fence,__ATOMIC_RELEASE);
+		if(m->sleep_action==1U){
+			__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
+			(void)adreno_exec_irq(&m->exec);
+		}
+	}
+}
 static void progress(void*context){
 	model*m=context;
+	m->spins++;
 	m->time++;
 	if(m->dma_visibility&&!(m->time&63U))task_yield();
 	if(m->fault_on_progress){
@@ -216,7 +232,7 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 			if(address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||m->dirty_uche||m->prefetch)m->bad++;
 			else{
 				__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,ring[(pointer+3U)%size],__ATOMIC_RELEASE);
-				__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
+				if(!m->mute_fence_irq)__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
 			}
 		}
 		pointer=(pointer+count)%size;
@@ -284,7 +300,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	if(reg==AD_CP_WPTR&&!m->hold_ring)command_processor(m,value);
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
-	.release=release,.report_faults=report_faults,.now=now,.progress=progress,
+	.release=release,.report_faults=report_faults,.now=now,.progress=progress,.sleep=sleep_on,
 	.read=read_register,.written=written,.published=published};
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
 	mem->cpu=vmalloc(size);
@@ -785,6 +801,10 @@ static int adreno_exec_selftest(void){
 	REQUIRE(adreno_exec_nop(&m->exec,&fence)==EBUSY&&m->exec.wptr==saved&&m->exec.submitted==submitted,
 		"reject a full ring without advancing pointers or fence sequence");
 	m->hold_ring=false,m->regs[AD_CP_RPTR]=saved;
+	m->mute_fence_irq=true;
+	check(!adreno_exec_nop(&m->exec,&other)&&!adreno_exec_wait(&m->exec,other,5U),
+		"retire a fence the memstore records though its IRQ never latched");
+	m->mute_fence_irq=false;
 	m->drop_fence=true;
 	REQUIRE(!adreno_exec_nop(&m->exec,&other)&&adreno_exec_wait(&m->exec,other,5U)==ETIMEDOUT,
 		"time out an unretired fence without manufacturing completion");
@@ -812,6 +832,57 @@ static int adreno_exec_selftest(void){
 		check(!started&&m->rscc_wakes==wakes+1U,
 			"wake an RSC a previous system left asleep before booting the GMU");
 		if(!started)(void)adreno_exec_stop(&m->exec);
+	}
+	{	/* the memstore fence runs ahead of what was submitted while a waiter polls */
+		REQUIRE(!adreno_exec_start(&m->exec),"start for the bad memstore fence");
+		uint32_t imask=m->exec.config->info->backend->int_mask,bad_fence_id;
+		m->drop_fence=true;
+		REQUIRE(!adreno_exec_nop(&m->exec,&bad_fence_id),"submit a fence whose memstore record then goes bad");
+		m->regs[imask]=0xffffU,m->regs[AD_GMU_INTR_MASK]=0U,m->regs[AD_GMU_AO_MASK]=0U;
+		__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,m->exec.submitted+5U,__ATOMIC_RELEASE);
+		check(adreno_exec_wait(&m->exec,bad_fence_id,5U)==EIO&&
+			__atomic_load_n(&m->exec.irq_error,__ATOMIC_ACQUIRE)==EPROTO,
+			"fail a wait whose memstore fence is beyond submitted with a protocol error");
+		check(!m->regs[imask]&&m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&m->regs[AD_GMU_AO_MASK]==UINT32_MAX,
+			"mask every interrupt source when polling finds a fence beyond submitted");
+		check(adreno_exec_wait(&m->exec,bad_fence_id,5U)==EIO,"keep failing waits after the bad fence");
+		m->drop_fence=false;
+		REQUIRE(!adreno_exec_recover(&m->exec)&&!adreno_exec_stop(&m->exec),
+			"recover from the bad memstore fence and stop");
+	}
+	{	/* the fence IRQ is wired: waiters sleep instead of spinning a core */
+		uint32_t sf;
+		REQUIRE(!adreno_exec_start(&m->exec),"start for sleeping fence waits");
+		m->exec.irq_wake=true;
+		m->drop_fence=true;
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence that retires only after the waiter sleeps");
+		m->sleeps=m->spins=0,m->sleep_action=1U,m->sleep_at=2U,m->sleep_fence=sf;
+		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==2U&&!m->spins,
+			"sleep a fence waiter and finish it on the wake after the fence IRQ");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence whose IRQ never latches");
+		m->sleeps=m->spins=0,m->sleep_action=2U,m->sleep_at=1U,m->sleep_fence=sf;
+		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==1U&&!m->spins,
+			"catch a missed fence IRQ from the record when the sleep ends");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence whose IRQ lands as the waiter queues");
+		m->sleeps=m->spins=0,m->sleep_action=1U,m->sleep_at=1U,m->sleep_fence=sf;
+		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==1U&&!m->spins,
+			"a fence IRQ between the completion check and the enqueue still ends the first sleep");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence that retires as the budget runs out");
+		m->sleeps=m->spins=0,m->sleep_action=2U,m->sleep_at=3U,m->sleep_fence=sf;
+		check(!adreno_exec_wait(&m->exec,sf,6U)&&m->sleeps==3U&&!m->exec.irq_error,
+			"look once more after the last sleep: a fence retired at the timeout is not a hang");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence that never retires");
+		m->sleeps=m->spins=0,m->sleep_action=0U;
+		check(adreno_exec_wait(&m->exec,sf,6U)==ETIMEDOUT&&m->sleeps>=2U&&!m->spins&&
+			__atomic_load_n(&m->exec.irq_error,__ATOMIC_ACQUIRE)==ETIMEDOUT,
+			"time out a sleeping waiter by re-checking and flag the hang");
+		m->drop_fence=false;
+		REQUIRE(!adreno_exec_recover(&m->exec)&&adreno_exec_wait(&m->exec,sf,1U)==EIO,
+			"recover from the hang a sleeping waiter reported");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf)&&!adreno_exec_wait(&m->exec,sf,10U),
+			"wait on a new fence after recovering");
+		m->exec.irq_wake=false;
+		REQUIRE(!adreno_exec_stop(&m->exec),"stop after the sleeping fence waits");
 	}
 	REQUIRE(!adreno_exec_start(&m->exec),"restart the command processor for timeout retirement");
 	uint32_t timeout_words[]={adreno_pkt7(AD_CP_NOP,1U),0U};
