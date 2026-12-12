@@ -28,8 +28,9 @@
 #define INPUT_INJECT_EVENTS_MAX 64U
 #define INPUT_INJECT_RATE 256U
 #define INPUT_INJECT_BURST 512U
-/* Virtual touch devices alive at once, one per injecting session. */
-#define INPUT_VIRTUAL_MAX 4U
+/* Virtual touch devices one owner may hold, and all of them together. */
+#define INPUT_VIRTUAL_PER_OWNER 4U
+#define INPUT_VIRTUAL_MAX 8U
 
 struct input_object;
 
@@ -37,6 +38,8 @@ struct input_object;
 struct input_virtual{
 	work_struct work;
 	input_dev*dev;
+	uint64_t owner_bus;
+	struct input_virtual*next;
 };
 
 struct input_session{
@@ -140,7 +143,7 @@ static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
 static mutex input_root_lock=mutex_initiator("input-ipcbus-root");
 static struct input_object*input_objects;
 static workqueue*input_event_wq,*input_destroy_wq;
-static unsigned input_virtual_count;
+static struct input_virtual*input_virtuals;
 static ipcbus_collection input_root;
 static uint64_t next_session=1,next_object=1;
 static bool input_root_ready;
@@ -265,6 +268,11 @@ static void input_session_track_touch(struct input_session*session,unsigned code
 	mutex_unlock(&session->key_lock);
 }
 
+/*
+ * Lifts what the session holds. With the kiosk guard up the core refuses these
+ * events like any other; the window manager cancels a removed device's contacts
+ * itself, so the device goes with nothing held down all the same.
+ */
 static void input_session_release_keys(struct input_session*session,input_dev*dev){
 	uint64_t keys[INPUT_BITMAP_WORDS(KEY_MAX)];
 	uint32_t slots;
@@ -1031,6 +1039,26 @@ unlock:
 	goto out;
 }
 
+/* A virtual touch device is its owner's alone; any other session only reads. */
+static int input_session_writable(const struct input_session*session,
+	const input_dev*dev){
+	return dev->virtual_touch&&!session->virtual?EPERM:0;
+}
+
+/*
+ * A touch device is driven by its driver, or by the owner of a virtual one.
+ * No session may move its multitouch state, commit its frames or change its
+ * axes by any other way: not Inject, not SetAxis.
+ */
+static bool input_dev_is_touch(input_dev*dev){
+	return dev->virtual_touch||dev->kind==INPUT_DEVICE_TOUCHSCREEN||
+		dev->kind==INPUT_DEVICE_TOUCHPAD||dev->kind==INPUT_DEVICE_TABLET||
+		input_test_capability(dev,EV_ABS,ABS_MT_POSITION_X)||
+		input_test_capability(dev,EV_ABS,ABS_MT_SLOT)||
+		(input_test_capability(dev,EV_ABS,ABS_X)&&
+		input_test_capability(dev,EV_KEY,BTN_TOUCH));
+}
+
 static int input_arg_int(ipcbus_view request,const char*name,int64_t minimum,
 	int64_t maximum,int64_t*out){
 	ipcbus_view value=ipcbus_view_get(request,name);
@@ -1047,6 +1075,7 @@ static int input_session_grab_call(ipcbus_kcall*call,void*priv){
 	bool exclusive=false;
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
+	if((r=input_session_writable(session,dev)))goto out;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP){r=EINVAL;goto out;}
 	if(!value.at||!ipcbus_view_bool(value,&exclusive)){r=EINVAL;goto out;}
 	if(exclusive){
@@ -1082,6 +1111,9 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	int r;
 	if(!input_inject_authorized(call))return -EACCES;
 	if((r=input_session_enter(session,call,&dev)))return -r;
+	/* Touch is injected through a virtual device of one's own, nowhere else. */
+	if((r=input_session_writable(session,dev)))goto out;
+	if(!session->virtual&&input_dev_is_touch(dev)){r=EPERM;goto out;}
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
 	if(count>INPUT_INJECT_EVENTS_MAX){r=E2BIG;goto out;}
 	/* The whole batch is checked first, so a bad event applies nothing. */
@@ -1118,6 +1150,7 @@ static int input_session_repeat_call(ipcbus_kcall*call,void*priv){
 	int64_t delay,period;
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
+	if((r=input_session_writable(session,dev)))goto out;
 	if((r=input_arg_int(request,"delay_ms",0,UINT32_MAX,&delay))||
 	   (r=input_arg_int(request,"period_ms",0,UINT32_MAX,&period)))
 		goto out;
@@ -1134,6 +1167,9 @@ static int input_session_axis_call(ipcbus_kcall*call,void*priv){
 	int64_t code,value,minimum,maximum,fuzz,flat,resolution;
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
+	/* A touch device's ranges are its driver's; a virtual one's are the real one's. */
+	if((r=input_session_writable(session,dev))||
+	   (input_dev_is_touch(dev)&&(r=EPERM)))goto out;
 	if((r=input_arg_int(request,"code",0,ABS_MAX,&code))||
 	   (r=input_arg_int(request,"value",INT32_MIN,INT32_MAX,&value))||
 	   (r=input_arg_int(request,"min",INT32_MIN,INT32_MAX,&minimum))||
@@ -1143,8 +1179,7 @@ static int input_session_axis_call(ipcbus_kcall*call,void*priv){
 	   (r=input_arg_int(request,"resolution",0,INT32_MAX,&resolution)))
 		goto out;
 	if(minimum>=maximum){r=EINVAL;goto out;}
-	/* No new axis, and the ranges of a virtual device stay as they were made. */
-	if(session->virtual){r=EPERM;goto out;}
+	/* No new axis, ever. */
 	if(!input_test_capability(dev,EV_ABS,(unsigned)code)){r=EINVAL;goto out;}
 	r=input_set_abs_params(dev,(unsigned)code,(int)minimum,
 		(int)maximum,(int)fuzz,(int)flat,(int)resolution);
@@ -1169,6 +1204,7 @@ static int input_session_keycode_call(ipcbus_kcall*call,void*priv){
 	bool have_scan=scan_view.at&&!ipcbus_view_is_null(scan_view);
 	int r;
 	if((r=input_session_enter(session,call,&dev)))return -r;
+	if((r=input_session_writable(session,dev)))goto out;
 	if(have_index==have_scan){r=EINVAL;goto out;}
 	if((r=input_arg_int(request,"keycode",0,KEY_MAX,&keycode)))goto out;
 	if(have_index){
@@ -1476,20 +1512,53 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+/* Takes a place for an owner's device, within its own and the system's limits. */
+static int input_virtual_reserve(struct input_virtual*virtual,uint64_t owner){
+	unsigned total=0,mine=0;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(struct input_virtual*it=input_virtuals;it;it=it->next){
+		total++;
+		if(it->owner_bus==owner)mine++;
+	}
+	if(total>=INPUT_VIRTUAL_MAX||mine>=INPUT_VIRTUAL_PER_OWNER){
+		mutex_unlock(&input_objects_lock);
+		return EBUSY;
+	}
+	virtual->owner_bus=owner;
+	virtual->next=input_virtuals;
+	input_virtuals=virtual;
+	mutex_unlock(&input_objects_lock);
+	return 0;
+}
+
+static void input_virtual_forget(struct input_virtual*virtual){
+	struct input_virtual**link;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(link=&input_virtuals;*link&&*link!=virtual;link=&(*link)->next);
+	if(*link)*link=virtual->next;
+	mutex_unlock(&input_objects_lock);
+}
+
 static void input_virtual_release_work(work_struct*work){
 	struct input_virtual*virtual=container_of_work(work,struct input_virtual,
 		work);
 	(void)input_unregister_device(virtual->dev);
 	free(virtual->dev);
+	input_virtual_forget(virtual);
 	free(virtual);
-	__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
 }
 
-/* Unregisters and frees a virtual device from the destroy queue. */
+/*
+ * Unregisters and frees a virtual device from the destroy queue. Were it not
+ * queued, it is done here: a device must never be left registered, nor its
+ * place in the limits kept.
+ */
 static void input_virtual_release(struct input_virtual*virtual){
 	INIT_WORK(&virtual->work,input_virtual_release_work);
-	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,&virtual->work))
+	if(!queue_work(input_destroy_wq?input_destroy_wq:system_wq,&virtual->work)){
 		log_error("cannot queue virtual input device release");
+		input_virtual_release_work(&virtual->work);
+	}
 }
 
 static void input_session_destroy(struct input_session*session){
@@ -1715,6 +1784,8 @@ static int input_virtual_build(input_dev*vdev,input_dev*source){
 	vdev->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=0x7001,
 		.version=1};
 	vdev->virtual_touch=true;
+	/* Root's own node, not the input group's: it is no one else's to write. */
+	vdev->evdev_mode=0600;
 	if(slots&&(r=input_mt_init_slots(vdev,slots,INPUT_MT_DIRECT)))return r;
 	if(!slots)vdev->properties|=INPUT_PROP_DIRECT;
 	/* The very ranges of the real device, so a position lands where it would. */
@@ -1760,17 +1831,18 @@ static int input_object_create_virtual_call(ipcbus_kcall*call,void*priv){
 	if(!input_inject_authorized(call))return -EACCES;
 	if(!(source=input_endpoint_device(object->endpoint)))return -ENODEV;
 	if(source->virtual_touch){r=EPERM;goto out;}
-	if(__atomic_add_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL)>
-	   INPUT_VIRTUAL_MAX){
-		__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
-		r=EBUSY;
-		goto out;
-	}
 	virtual=zalloc(sizeof(*virtual));
 	vdev=zalloc(sizeof(*vdev));
 	if(!virtual||!vdev){
 		r=ENOMEM;
-		goto fail;
+		free(vdev);
+		free(virtual);
+		goto out;
+	}
+	if((r=input_virtual_reserve(virtual,ipcbus_kcall_bus(call)))){
+		free(vdev);
+		free(virtual);
+		goto out;
 	}
 	virtual->dev=vdev;
 	if((r=input_virtual_build(vdev,source)))goto fail;
@@ -1788,9 +1860,9 @@ static int input_object_create_virtual_call(ipcbus_kcall*call,void*priv){
 fail_registered:
 	(void)input_unregister_device(vdev);
 fail:
+	input_virtual_forget(virtual);
 	free(vdev);
 	free(virtual);
-	__atomic_sub_fetch(&input_virtual_count,1,__ATOMIC_ACQ_REL);
 out:
 	input_device_put(source);
 	return -r;

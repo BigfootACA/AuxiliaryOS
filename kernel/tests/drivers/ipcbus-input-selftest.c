@@ -892,6 +892,8 @@ static void input_tests(void){
 		"SetAxis rejects a reversed interval");
 	check(!set_axis(conn,session,ABS_Y,100,0,200),
 		"SetAxis updates geometry and current value");
+	check(set_axis(conn,session,ABS_Z,0,0,10)==EINVAL,
+		"SetAxis cannot add an axis the device never declared");
 	check(!set_repeat(conn,session,300,40),
 		"SetRepeat updates keyboard repeat timing");
 	check(!get(path,"Repeat",&value)&&
@@ -1184,6 +1186,35 @@ static int create_virtual(ipcbus_kconn*conn,const char*path,char*session,
 	return 0;
 }
 
+struct inject_race{
+	ipcbus_kconn*conn;
+	char path[64];
+	uint8_t request[512];
+	size_t length;
+	uint64_t reply[256];
+	completion start;
+	int last;
+	bool done;
+};
+
+/* Injects touch frames as fast as the limiter lets it, until it is refused. */
+static int inject_race_main(void*argument){
+	struct inject_race*race=argument;
+	(void)wait_for_completion(&race->start);
+	for(unsigned i=0;i<4000;i++){
+		int32_t status=0;
+		size_t length=0;
+		int e,r=selftest_wait_call(race->conn,race->path,"Inject",race->request,
+			race->length,race->reply,sizeof(race->reply),&length,&status,0);
+		e=r?:status<0?-status:0;
+		race->last=e;
+		if(e==EAGAIN)task_msleep(1);
+		else if(e)break;
+	}
+	race->done=true;
+	return race->last;
+}
+
 static void touch_tests(void){
 	ipcbus_kconn*owner_conn=NULL,*reader_conn=NULL,*other_conn=NULL;
 	ipcbus_kconn*creator_conn=NULL;
@@ -1220,6 +1251,10 @@ static void touch_tests(void){
 	}
 	check(!list_mode(path,"CreateVirtual",IPCBUS_OBJ_METHOD,&seen)&&
 		seen==0600,"CreateVirtual is as restricted as Open");
+	check(lookup_method(path,"CreateVirtual",1000,0)==EACCES&&
+		lookup_method(path,"CreateVirtual",2000,0)==EACCES&&
+		lookup_method(path,"Open",1000,0)==EACCES,
+		"CreateVirtual and Open are refused to uid 1000 and the shell uid");
 	if(!check(!ipcbus_kconn_create(0,&owner_conn)&&
 	   !ipcbus_kconn_create(0,&reader_conn)&&!ipcbus_kconn_create(0,&other_conn),
 	   "create touch test buses"))goto out;
@@ -1231,8 +1266,15 @@ static void touch_tests(void){
 			{EV_ABS,ABS_MT_POSITION_X,540},{EV_ABS,ABS_MT_POSITION_Y,1200},
 			{EV_SYN,SYN_REPORT,0},
 		};
-		check(inject_many(other_conn,source_session,down,5)==EINVAL,
-			"touch axes cannot be injected into the real touchscreen");
+		const struct touch_event touch_key[]={{EV_KEY,BTN_TOUCH,1}};
+		const struct touch_event sync[]={{EV_SYN,SYN_REPORT,0}};
+		check(inject_many(other_conn,source_session,down,5)==EPERM&&
+			inject_many(other_conn,source_session,touch_key,1)==EPERM&&
+			inject_many(other_conn,source_session,sync,1)==EPERM,
+			"a real touchscreen takes no injected axes, BTN_TOUCH or SYN_REPORT");
+		check(set_axis(other_conn,source_session,ABS_MT_TRACKING_ID,-1,-1,65535)==
+			EPERM&&set_axis(other_conn,source_session,ABS_MT_POSITION_X,0,0,100)==
+			EPERM,"SetAxis cannot touch a real touchscreen's multitouch axes");
 	}
 	if(!check(!create_virtual(owner_conn,path,owner,sizeof(owner),device,
 	   sizeof(device)),"CreateVirtual makes a device and its session"))goto out;
@@ -1323,6 +1365,10 @@ static void touch_tests(void){
 		const struct touch_event msc[]={{EV_MSC,MSC_SCAN,1}};
 		const struct touch_event sw[]={{EV_SW,SW_LID,1}};
 		const struct touch_event half[]={{EV_ABS,ABS_MT_POSITION_X,10}};
+		const struct touch_event again[]={
+			{EV_ABS,ABS_MT_POSITION_X,601},{EV_ABS,ABS_MT_POSITION_Y,1301},
+			{EV_SYN,SYN_REPORT,0},
+		};
 		const struct touch_event not_owner[]={{EV_ABS,ABS_MT_POSITION_X,10},
 			{EV_SYN,SYN_REPORT,0}};
 		const struct touch_event midway[]={
@@ -1351,13 +1397,17 @@ static void touch_tests(void){
 			MT_VALUE(virtual,0,ABS_MT_POSITION_X)==600&&
 			MT_VALUE(virtual,0,ABS_MT_POSITION_Y)==1300,
 			"a batch failing midway applies nothing");
-		check(inject_many(reader_conn,reader,not_owner,2)==EINVAL,
-			"a session that does not own the virtual device cannot inject touch");
+		check(inject_many(reader_conn,reader,not_owner,2)==EPERM&&
+			set_axis(reader_conn,reader,ABS_MT_POSITION_X,10,0,5000)==EPERM&&
+			grab(reader_conn,reader,true)==EPERM,
+			"a non-owner of a virtual device can neither inject, SetAxis nor Grab");
+		check(!inject_many(owner_conn,owner,again,3),
+			"the owner is not blocked by a non-owner's attempts");
 	}
 	check(set_axis(owner_conn,owner,ABS_MT_POSITION_X,10,0,5000)==EPERM,
 		"SetAxis cannot change the ranges of a virtual device");
-	check(set_axis(other_conn,source_session,ABS_X,0,0,100)==EINVAL,
-		"SetAxis cannot add an axis the device never declared");
+	check(virtual->evdev_mode==0600,
+		"the virtual device's node is root's alone");
 	{
 		const struct touch_event lift[]={
 			{EV_ABS,ABS_MT_TRACKING_ID,-1},{EV_KEY,BTN_TOUCH,0},
@@ -1433,6 +1483,104 @@ static void touch_tests(void){
 				reply,sizeof(reply),&reply_len,NULL)==ENOENT,
 				"the removed device is gone and the dead session cleans up");
 		}
+	}
+	{
+		/* Limits per owner and for the system, and nothing leaked after. */
+		ipcbus_kconn*conns[3]={NULL,NULL,NULL};
+		char ls[64],ld[64];
+		unsigned made=0;
+		bool all_conns=true;
+		for(unsigned i=0;i<3;i++)
+			all_conns=all_conns&&!ipcbus_kconn_create(0,&conns[i]);
+		if(check(all_conns,"create buses for the limit test")){
+			for(unsigned i=0;i<4;i++)made+=!create_virtual(conns[0],path,ls,sizeof(ls),
+				ld,sizeof(ld));
+			check(made==4&&create_virtual(conns[0],path,ls,sizeof(ls),ld,
+				sizeof(ld))==EBUSY,"one owner holds at most four virtual devices");
+			made=0;
+			for(unsigned i=0;i<4;i++)made+=!create_virtual(conns[1],path,ls,sizeof(ls),
+				ld,sizeof(ld));
+			check(made==4&&create_virtual(conns[2],path,ls,sizeof(ls),ld,
+				sizeof(ld))==EBUSY,"all owners together hold at most eight");
+		}
+		for(unsigned i=0;i<3;i++)if(conns[i])ipcbus_kconn_destroy(conns[i]);
+		task_msleep(100);
+		check(!input_find_device(VIRTUAL_NAME),
+			"closing the owners returns every place and removes every device");
+		if(check(!ipcbus_kconn_create(0,&creator_conn),"create a bus after the limit test"))
+			check(!create_virtual(creator_conn,path,ls,sizeof(ls),ld,sizeof(ld)),
+				"a place is free again after the owners closed");
+		if(creator_conn){
+			ipcbus_kconn_destroy(creator_conn);
+			creator_conn=NULL;
+			task_msleep(50);
+		}
+	}
+	for(unsigned scenario=0;scenario<2;scenario++){
+		/* An injector at full speed while its device is removed, or its session revoked. */
+		static struct inject_race race;
+		char rs[64]={0},rd[64]={0};
+		const struct touch_event frame[]={
+			{EV_ABS,ABS_MT_POSITION_X,100},{EV_ABS,ABS_MT_POSITION_Y,100},
+			{EV_SYN,SYN_REPORT,0},
+		};
+		task*worker;
+		int result=0;
+		memset(&race,0,sizeof(race));
+		if(!check(!ipcbus_kconn_create(0,&race.conn),"create a racing bus")||
+		   !check(!create_virtual(race.conn,path,rs,sizeof(rs),rd,sizeof(rd)),
+		   "create a device to race"))
+			goto race_done;
+		strcpy(race.path,rs);
+		{
+			const struct touch_event down[]={
+				{EV_ABS,ABS_MT_SLOT,0},{EV_ABS,ABS_MT_TRACKING_ID,1},
+				{EV_ABS,ABS_MT_POSITION_X,100},{EV_ABS,ABS_MT_POSITION_Y,100},
+				{EV_SYN,SYN_REPORT,0},
+			};
+			check(!inject_many(race.conn,rs,down,5),"hold a contact for the race");
+		}
+		{
+			ipcbus_writer w;
+			const void*data;
+			size_t length;
+			ipcbus_writer_init(&w,NULL,0);
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"events");ipcbus_write_array_begin(&w);
+			for(unsigned i=0;i<3;i++){
+				ipcbus_write_map_begin(&w);
+				ipcbus_write_key(&w,"type");ipcbus_write_int(&w,frame[i].type);
+				ipcbus_write_key(&w,"code");ipcbus_write_int(&w,frame[i].code);
+				ipcbus_write_key(&w,"value");ipcbus_write_int(&w,frame[i].value);
+				ipcbus_write_map_end(&w);
+			}
+			ipcbus_write_array_end(&w);
+			ipcbus_write_map_end(&w);
+			if(finish(&w,&data,&length)||length>sizeof(race.request)){
+				check(false,"build the racing frame");
+				goto race_done;
+			}
+			memcpy(race.request,data,length);
+			race.length=length;
+		}
+		completion_init(&race.start,"input-inject-race");
+		worker=task_create_kernel_ex("input-inject-race",inject_race_main,&race,
+			TASK_PRIORITY_DEFAULT,false);
+		if(!check(worker&&!task_start(worker),"start the injecting task"))goto race_done;
+		complete_all(&race.start);
+		if(scenario==0){
+			input_dev*racing=input_find_device(VIRTUAL_NAME);
+			if(racing)(void)input_unregister_device(racing);
+		}else (void)revoke_session(race.conn,rs);
+		(void)task_join(worker,&result);
+		check(race.done,"the injecting task ends while the device is removed or revoked");
+		if(scenario==0)check(race.last!=0,
+			"an injector racing a removal is refused, not lost");
+race_done:
+		if(race.conn)ipcbus_kconn_destroy(race.conn);
+		task_msleep(50);
+		check(!input_find_device(VIRTUAL_NAME),
+			"nothing of the raced device is left behind");
 	}
 	{
 		/* A creator that dies right away leaves no device behind. */

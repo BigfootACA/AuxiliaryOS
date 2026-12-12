@@ -371,9 +371,30 @@ static int window_input_touch_selftest(void){
 				!seat_state.active_touches,
 			"the reused contact releases cleanly"
 		);
+		/* A device that goes away with a finger down, as an injector's does. */
+		window_input_touch_reset(&state);
+		frame.num_touches=1;
+		frame.touches[0]=(struct window_input_touch){
+			.active=true,
+			.tool=MT_TOOL_FINGER,
+			.x=100,
+			.y=200,
+			.pressure=20,
+		};
+		r=window_input_touch_report(seat,input,&frame,events);
 		window_input_touch_check(
-			window_seat_remove_input(seat,input)==0,
-			"the generic input source detaches from the seat cleanly"
+			r==0&&window_seat_get_state(seat,&seat_state)==0&&
+				seat_state.active_touches==1,
+			"a contact is held while its device is removed"
+		);
+		window_input_touch_reset(&state);
+		window_input_touch_check(
+			window_seat_remove_input(seat,input)==0&&
+				window_input_touch_touches(&state)==1&&
+				state.events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
+				window_seat_get_state(seat,&seat_state)==0&&
+				!seat_state.active_touches,
+			"removing a device cancels its held contacts without any lift event"
 		);
 		seated=false;
 	}
