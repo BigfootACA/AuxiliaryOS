@@ -393,7 +393,15 @@ static int qcom_keymint_decrypt_selftest(void){
 	}
 	check(qcom_keymint_encode_operation(QCOM_KEYMINT_UPDATE,&in,0,wire,sizeof(wire),&used)==EINVAL,
 		"never invent a missing operation handle");
-	in.encrypted_size--;
+	in.encrypted_size=278U;
+	check(!qcom_keymint_encode_operation(QCOM_KEYMINT_UPDATE,&in,TEST_HANDLE,wire,sizeof(wire),&used),
+		"accept a shorter authenticated key container");
+	in.encrypted_size=sizeof(in.encrypted)+1U;
+	check(qcom_keymint_encode_operation(QCOM_KEYMINT_UPDATE,&in,TEST_HANDLE,wire,sizeof(wire),&used)==EINVAL&&!used,
+		"reject oversized encrypted input");
+	in.encrypted_size=QCOM_KEYMINT_GCM_OVERHEAD;
+	check(qcom_keymint_encode_operation(QCOM_KEYMINT_UPDATE,&in,TEST_HANDLE,wire,sizeof(wire),&used)==EINVAL&&!used,
+		"reject nonce and tag without ciphertext");
 	mock=(decrypt_mock){.session=&session,.input=&in};
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open malformed input mock");
 	check(qcom_keymint_gate(&session,77,&in)==EINVAL&&!mock.sends,"reject a truncated encrypted file before any TA command");

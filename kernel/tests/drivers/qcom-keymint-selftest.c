@@ -42,6 +42,8 @@ static int qcom_keymint_selftest(void){
 	memset(wire,0,sizeof(wire));
 	qcom_qtee_write32(wire,(uint32_t)-62);
 	check(!qcom_keymint_status(wire,8,&status)&&status==-62,"upgrade-required status keeps its sign");
+	check(!qcom_keymint_status(wire,QCOM_KEYMINT_LIMIT,&status)&&status==-62,
+		"accept a padded reply with an empty declared payload");
 	qcom_qtee_write32(wire+4,UINT32_MAX);
 	check(qcom_keymint_status(wire,8,&status)==EPROTO,"reject payload-size overflow");
 	check(qcom_keymint_status(wire,7,&status)==EPROTO&&qcom_keymint_status(wire,sizeof(wire),&status)==EPROTO,
