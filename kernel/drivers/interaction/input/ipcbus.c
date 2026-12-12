@@ -18,6 +18,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/tests/input-ipcbus.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/kiosk-guard.h>
 #include<kernel/video/seat.h>
@@ -34,6 +35,13 @@
 #define INPUT_VIRTUAL_MAX 8U
 
 struct input_object;
+
+/* A destruction no context could run, kept until another asks for it again. */
+struct input_stranded{
+	struct input_stranded*next;
+	void(*retry)(void*owner);
+	void*owner;
+};
 
 /* A touch device an injector owns; it goes away with the session that made it. */
 struct input_virtual{
@@ -68,6 +76,7 @@ struct input_session{
 	ipcbus_kmethod*revoke;
 	work_struct wake_work;
 	work_struct destroy_work;
+	struct input_stranded stranded;
 	mutex stream_lock;
 	mutex operation_lock;
 	mutex rate_lock;
@@ -122,6 +131,7 @@ struct input_object{
 	ipcbus_kmethod*create_virtual;
 	work_struct changed_work;
 	work_struct release_work;
+	struct input_stranded stranded;
 	char path[64];
 	uint64_t id;
 	uint64_t instance;
@@ -138,17 +148,23 @@ static uint64_t input_event_timestamp_ns(clockid_t clock,uint64_t timestamp_ms);
 static void input_session_masks_free(uint64_t*masks[EV_CNT]);
 static void input_session_destroy(struct input_session*session);
 static void input_objects_sync(void);
+static void input_destroy_retry(void);
 
 void input_ipcbus_guard_transition(void);
-void input_ipcbus_test_refuse_destroy(unsigned count);
 
 static mutex input_objects_lock=mutex_initiator("input-ipcbus");
 static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
 static mutex input_root_lock=mutex_initiator("input-ipcbus-root");
 static struct input_object*input_objects;
 static workqueue*input_event_wq,*input_destroy_wq;
-/* Tests only: how many queueings of a destruction are refused, as queue_work may. */
-static unsigned input_destroy_refusals;
+/* Destructions nothing could run, and the lock that keeps them. */
+static spinlock input_stranded_lock=spinlock_initiator;
+static struct input_stranded*input_stranded;
+static unsigned input_stranded_count;
+/* Tests only: whose destruction is refused, and how many times in each way. */
+static spinlock input_refuse_lock=spinlock_initiator;
+static char input_refuse_path[64];
+static unsigned input_refuse_queues,input_refuse_tasks;
 static struct input_virtual*input_virtuals;
 static ipcbus_collection input_root;
 static uint64_t next_session=1,next_object=1;
@@ -1062,7 +1078,9 @@ static bool input_dev_is_touch(input_dev*dev){
 /*
  * What a session may change on its device: a touch device is its owner's
  * alone, and a real one nobody's. Grab, Inject, SetRepeat, SetAxis and
- * SetKeycode all ask here; any other session only reads.
+ * SetKeycode all ask here; any other session only reads. This holds for touch
+ * alone: a keyboard or a gamepad is no touch device, so a session that may
+ * open one, an authorized injector among them, can still grab or remap it.
  */
 static int input_session_writable(const struct input_session*session,
 	input_dev*dev){
@@ -1529,6 +1547,8 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 static int input_virtual_reserve(struct input_virtual*virtual,uint64_t bus,
 	pid_t tgid){
 	unsigned total=0,mine=0;
+	/* A session nothing could destroy still holds a place; try that again first. */
+	input_destroy_retry();
 	mutex_lock_uninterruptible(&input_objects_lock);
 	for(struct input_virtual*it=input_virtuals;it;it=it->next){
 		total++;
@@ -1554,15 +1574,30 @@ static void input_virtual_forget(struct input_virtual*virtual){
 	mutex_unlock(&input_objects_lock);
 }
 
-void input_ipcbus_test_refuse_destroy(unsigned count){
-	__atomic_store_n(&input_destroy_refusals,count,__ATOMIC_RELEASE);
+void input_ipcbus_test_refuse_destroy(const char*path,unsigned queues,
+	unsigned tasks){
+	spinlock_lock(&input_refuse_lock);
+	strlcpy(input_refuse_path,path?path:"",sizeof(input_refuse_path));
+	input_refuse_queues=path?queues:0;
+	input_refuse_tasks=path?tasks:0;
+	spinlock_unlock(&input_refuse_lock);
 }
 
-static bool input_destroy_refused(void){
-	unsigned left=__atomic_load_n(&input_destroy_refusals,__ATOMIC_ACQUIRE);
-	while(left&&!__atomic_compare_exchange_n(&input_destroy_refusals,&left,
-	      left-1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
-	return left!=0;
+unsigned input_ipcbus_test_stranded(void){
+	return __atomic_load_n(&input_stranded_count,__ATOMIC_ACQUIRE);
+}
+
+/* Whether the test hook refuses this time the destruction of path, spending one of its count. */
+static bool input_destroy_refused(const char*path,unsigned*count){
+	bool refused=false;
+	if(!path)return false;
+	spinlock_lock(&input_refuse_lock);
+	if(*count&&!strcmp(input_refuse_path,path)){
+		(*count)--;
+		refused=true;
+	}
+	spinlock_unlock(&input_refuse_lock);
+	return refused;
 }
 
 static int input_destroy_task(void*argument){
@@ -1576,17 +1611,58 @@ static int input_destroy_task(void*argument){
  * Runs a destruction where it may sleep: on the destroy queue, and were that
  * to refuse it, in a task of its own. A session or a device is never left
  * registered, nor in the limits it holds a place in. False when neither ran.
+ *
+ * queue_work refuses a work only for no queue or function, or when it is
+ * pending already. Each destruction is asked for once, and its work was not
+ * queued before, so a refusal is none of the latter, and running the work in
+ * a task of its own cannot run it twice. path names it for the test hook; NULL
+ * is never refused.
  */
-static bool input_destroy_queue(work_struct*work){
+static bool input_destroy_queue(work_struct*work,const char*path){
 	task*worker;
-	if(!input_destroy_refused()&&
+	if(!input_destroy_refused(path,&input_refuse_queues)&&
 	   queue_work(input_destroy_wq?input_destroy_wq:system_wq,work))return true;
 	log_error("cannot queue input destruction, running it in a task");
+	if(input_destroy_refused(path,&input_refuse_tasks))return false;
 	worker=task_create_kernel_ex("input-destroy",input_destroy_task,work,
 		TASK_PRIORITY_DEFAULT,true);
 	if(worker&&!task_start(worker))return true;
 	if(worker)task_free(worker);
 	return false;
+}
+
+/*
+ * Keeps a destruction nothing could run, in the very session or object it
+ * frees, and asks for it again when something else is asked for or ends. It
+ * stays asked for, so no one starts it twice; the owner stays, as it would
+ * have until the destruction ran, and its limits held.
+ */
+static void input_destroy_strand(struct input_stranded*entry,
+	void(*retry)(void*owner),void*owner){
+	entry->retry=retry;
+	entry->owner=owner;
+	spinlock_lock(&input_stranded_lock);
+	entry->next=input_stranded;
+	input_stranded=entry;
+	spinlock_unlock(&input_stranded_lock);
+	__atomic_add_fetch(&input_stranded_count,1,__ATOMIC_ACQ_REL);
+}
+
+/* Asks again for each destruction kept; one that is refused again is kept again. */
+static void input_destroy_retry(void){
+	struct input_stranded*list;
+	spinlock_lock(&input_stranded_lock);
+	list=input_stranded;
+	input_stranded=NULL;
+	spinlock_unlock(&input_stranded_lock);
+	while(list){
+		struct input_stranded*entry=list;
+		void(*retry)(void*owner)=entry->retry;
+		void*owner=entry->owner;
+		list=entry->next;
+		__atomic_sub_fetch(&input_stranded_count,1,__ATOMIC_ACQ_REL);
+		retry(owner);
+	}
 }
 
 static void input_virtual_release_work(work_struct*work){
@@ -1605,7 +1681,7 @@ static void input_virtual_release_work(work_struct*work){
  */
 static void input_virtual_release(struct input_virtual*virtual){
 	INIT_WORK(&virtual->work,input_virtual_release_work);
-	if(!input_destroy_queue(&virtual->work)){
+	if(!input_destroy_queue(&virtual->work,NULL)){
 		log_error("cannot run virtual input device release");
 		input_virtual_release_work(&virtual->work);
 	}
@@ -1655,6 +1731,8 @@ static void input_session_destroy(struct input_session*session){
 	ipcbus_kchannel_destroy(session->events);session->events=NULL;
 	input_endpoint_put(session->endpoint);session->endpoint=NULL;
 	free(session);
+	/* One more is gone; a destruction nothing could run before may now. */
+	input_destroy_retry();
 }
 
 static void input_session_destroy_work(work_struct*work){
@@ -1662,12 +1740,23 @@ static void input_session_destroy_work(work_struct*work){
 		destroy_work));
 }
 
+/*
+ * Starts the destruction, once asked for. Where nothing can run it, the
+ * session stays kept, closed and out of its object's reach, to be tried
+ * again: a call on it is refused, so no later put_ref or close would.
+ */
+static void input_session_start_destroy(void*owner){
+	struct input_session*session=owner;
+	INIT_WORK(&session->destroy_work,input_session_destroy_work);
+	if(input_destroy_queue(&session->destroy_work,session->path))return;
+	log_error("cannot run input session destruction, keeping it to try again");
+	input_destroy_strand(&session->stranded,input_session_start_destroy,session);
+}
+
 static void input_session_queue_destroy(struct input_session*session){
 	if(!session||__atomic_exchange_n(&session->destroying,true,
 	   __ATOMIC_ACQ_REL))return;
-	INIT_WORK(&session->destroy_work,input_session_destroy_work);
-	if(!input_destroy_queue(&session->destroy_work))
-		log_error("cannot run input session destruction");
+	input_session_start_destroy(session);
 }
 
 static bool input_session_match(input_dev*dev,void*data){
@@ -1717,6 +1806,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call,
 	size_t length;
 	uint64_t instance,bus=ipcbus_kcall_bus(call);
 	int r;
+	input_destroy_retry();
 	if(!(session=zalloc(sizeof(*session))))return -ENOMEM;
 	/* From here the session owns the virtual device and releases it. */
 	if(virtual){session->virtual=*virtual;*virtual=NULL;}
@@ -1971,6 +2061,16 @@ static void input_object_release_work(work_struct*work){
 		(void)input_unregister_handler(&object->handler);
 	(void)cancel_work_sync(&object->changed_work);
 	free(object);
+	input_destroy_retry();
+}
+
+/* Starts the release of an object's handler; where nothing can run it, it is kept to try again. */
+static void input_object_start_release(void*owner){
+	struct input_object*object=owner;
+	INIT_WORK(&object->release_work,input_object_release_work);
+	if(input_destroy_queue(&object->release_work,object->path))return;
+	log_error("cannot run input object release, keeping it to try again");
+	input_destroy_strand(&object->stranded,input_object_start_release,object);
 }
 
 static void input_object_destroy(struct input_object*object){
@@ -2001,9 +2101,7 @@ static void input_object_destroy(struct input_object*object){
 	ipcbus_kproperty_destroy(object->info);object->info=NULL;
 	input_endpoint_put(object->endpoint);object->endpoint=NULL;
 	if(!deferred){free(object);return;}
-	INIT_WORK(&object->release_work,input_object_release_work);
-	if(!input_destroy_queue(&object->release_work))
-		log_error("cannot run input object release");
+	input_object_start_release(object);
 }
 
 static int input_object_create(const input_record*record){

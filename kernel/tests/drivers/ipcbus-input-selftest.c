@@ -16,12 +16,11 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/input-ipcbus.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../ipc/role-creds.h"
-
-extern void input_ipcbus_test_refuse_destroy(unsigned count);
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -1671,18 +1670,81 @@ race_done:
 		if(check(!ipcbus_kconn_create(0,&refused),"create a bus whose destruction is refused")&&
 		   check(!create_virtual(refused,path,s4,sizeof(s4),d4,sizeof(d4)),
 		   "create a device whose destruction is refused")){
-			/* The session's, then the virtual device's own release. */
-			input_ipcbus_test_refuse_destroy(2);
+			/* The session's queueing is refused; its task still runs it. */
+			input_ipcbus_test_refuse_destroy(s4,1,0);
 			ipcbus_kconn_destroy(refused);
 			for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
 				task_msleep(50);
-			input_ipcbus_test_refuse_destroy(0);
+			input_ipcbus_test_refuse_destroy(NULL,0,0);
 			check(!input_find_device(VIRTUAL_NAME)&&
 				ipcbus_kproperty_get(d4,"Info",reply,sizeof(reply),&reply_len,
 				NULL)==ENOENT&&
 				ipcbus_kproperty_get(s4,"State",reply,sizeof(reply),&reply_len,
 				NULL)==ENOENT,
 				"a refused queueing still destroys the session and its virtual device");
+		}
+		{
+			/* Neither the queue nor a task runs it: it is kept, and run when a device is asked for. */
+			ipcbus_kconn*stuck=NULL,*asking=NULL;
+			char s5[64]={0},d5[64]={0},s6[64]={0},d6[64]={0};
+			if(check(!ipcbus_kconn_create(0,&stuck),"create a bus whose destruction nothing can run")&&
+			   check(!create_virtual(stuck,path,s5,sizeof(s5),d5,sizeof(d5)),
+			   "create a device whose destruction nothing can run")){
+				input_ipcbus_test_refuse_destroy(s5,1,1);
+				ipcbus_kconn_destroy(stuck);
+				for(unsigned wait=0;wait<40&&!input_ipcbus_test_stranded();wait++)
+					task_msleep(50);
+				check(input_ipcbus_test_stranded()==1&&input_find_device(VIRTUAL_NAME)&&
+					ipcbus_kproperty_get(d5,"Info",reply,sizeof(reply),&reply_len,NULL)==0,
+					"a destruction nothing could run is kept, and its device with it");
+				input_ipcbus_test_refuse_destroy(NULL,0,0);
+				if(check(!ipcbus_kconn_create(0,&asking),"create a bus that asks for a device")&&
+				   check(!create_virtual(asking,path,s6,sizeof(s6),d6,sizeof(d6)),
+				   "ask for a device while a destruction is kept"))
+					for(unsigned wait=0;wait<40&&ipcbus_kproperty_get(d5,"Info",reply,
+					    sizeof(reply),&reply_len,NULL)!=ENOENT;wait++)
+						task_msleep(50);
+				check(!input_ipcbus_test_stranded()&&
+					ipcbus_kproperty_get(d5,"Info",reply,sizeof(reply),&reply_len,NULL)==ENOENT&&
+					ipcbus_kproperty_get(s5,"State",reply,sizeof(reply),&reply_len,NULL)==ENOENT,
+					"the kept destruction runs when another is asked for, and frees its session");
+				if(asking)ipcbus_kconn_destroy(asking);
+				for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
+					task_msleep(50);
+			}
+		}
+		{
+			/* An object whose release nothing could run is kept alike, and run again on the next ask. */
+			input_dev*gone=zalloc(sizeof(*gone));
+			char gpath[64]={0},gs[64]={0},gd[64]={0};
+			ipcbus_kconn*asking=NULL;
+			if(gone){
+				gone->name="ipcbus-touch-release";
+				gone->phys="ipcbus-touch-release/0";
+				gone->kind=INPUT_DEVICE_TOUCHSCREEN;
+				gone->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=4};
+				if(!input_set_abs_params(gone,ABS_MT_POSITION_X,0,99,0,0,0)&&
+				   !input_set_abs_params(gone,ABS_MT_POSITION_Y,0,99,0,0,0)&&
+				   !input_register_device(gone)&&!find_object(gone,gpath,sizeof(gpath))){
+					input_ipcbus_test_refuse_destroy(gpath,1,1);
+					check(!input_unregister_device(gone),"remove a device whose object release is refused");
+					for(unsigned wait=0;wait<40&&!input_ipcbus_test_stranded();wait++)
+						task_msleep(50);
+					check(input_ipcbus_test_stranded()==1,"an object release nothing could run is kept");
+					input_ipcbus_test_refuse_destroy(NULL,0,0);
+					if(check(!ipcbus_kconn_create(0,&asking),"create a bus that asks for a device")&&
+					   check(!create_virtual(asking,path,gs,sizeof(gs),gd,sizeof(gd)),
+					   "ask for a device while an object release is kept"))
+						check(!input_ipcbus_test_stranded(),
+							"the kept object release is asked for again when another is");
+					if(asking)ipcbus_kconn_destroy(asking);
+					for(unsigned wait=0;wait<40&&input_find_device(VIRTUAL_NAME);wait++)
+						task_msleep(50);
+				}
+				else check(false,"set up a touch source whose object is released");
+				if(gone->registered)(void)input_unregister_device(gone);
+				free(gone);
+			}
 		}
 		{
 			/* Its place is free again, or the system's eight are not all made. */
