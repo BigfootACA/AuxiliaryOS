@@ -6009,7 +6009,7 @@ static int proc_net_bound_socket(
 		address6.sin6_addr.s6_addr[15]=1;
 		if(bind(fd,(struct sockaddr*)&address6,sizeof(address6))<0)goto fail;
 	}else goto fail;
-	if(type==SOCK_STREAM&&listen(fd,1)<0)goto fail;
+	if(type==SOCK_STREAM&&listen(fd,16)<0)goto fail;
 	memzero(&bound,sizeof(bound));
 	if(getsockname(fd,(struct sockaddr*)&bound,&length)<0)goto fail;
 	if(family==AF_INET){
@@ -6183,11 +6183,12 @@ static void test_procfs_network(void){
 				.saddr=htonl(UINT32_C(0xe0000001)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
-			packet.tcp=(struct tcphdr){
-				.source=htons((uint16_t)(40000+(getpid()&0x1fff))),
-				.dest=tcp4_local.sin_port,.seq=htonl(UINT32_C(0x12345678)),
-				.th_off=5,.th_flags=TH_SYN,.th_win=htons(65535),
-			};
+			packet.tcp.source=htons((uint16_t)(40000+(getpid()&0x1fff)));
+			packet.tcp.dest=tcp4_local.sin_port;
+			packet.tcp.seq=htonl(UINT32_C(0x12345678));
+			packet.tcp.th_off=5;
+			packet.tcp.th_flags=TH_SYN;
+			packet.tcp.th_win=htons(65535);
 			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
 			packet.tcp.th_sum=test_tcp_checksum(
 				packet.ip.saddr,packet.ip.daddr,&packet.tcp
@@ -6218,11 +6219,12 @@ static void test_procfs_network(void){
 				.saddr=htonl(UINT32_C(0xe0000001)),
 				.daddr=htonl(INADDR_LOOPBACK),
 			};
-			packet.tcp=(struct tcphdr){
-				.source=htons((uint16_t)(45000+(getpid()&0x1fff))),
-				.dest=tcp4_local.sin_port,.seq=htonl(UINT32_C(0x23456789)),
-				.th_off=5,.th_flags=TH_SYN,.th_win=htons(65535),
-			};
+			packet.tcp.source=htons((uint16_t)(45000+(getpid()&0x1fff)));
+			packet.tcp.dest=tcp4_local.sin_port;
+			packet.tcp.seq=htonl(UINT32_C(0x23456789));
+			packet.tcp.th_off=5;
+			packet.tcp.th_flags=TH_SYN;
+			packet.tcp.th_win=htons(65535);
 			packet.ip.check=test_internet_checksum(&packet.ip,sizeof(packet.ip));
 			packet.tcp.th_sum=test_tcp_checksum(
 				packet.ip.saddr,packet.ip.daddr,&packet.tcp
