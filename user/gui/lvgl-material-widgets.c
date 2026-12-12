@@ -20,6 +20,10 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t*overflow;
 	lv_display_t*display;
 	lv_obj_t*layer;
+	lv_group_t *group;
+	lv_obj_t **hidden_focus;
+	size_t hidden_focus_count;
+	size_t hidden_focus_capacity;
 	bool handheld;
 	int prefs_watch;
 	struct aux_m3_app_bar_state*next;
@@ -66,19 +70,64 @@ static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	);
 }
 
-static void aux_m3_overflow_focus(aux_m3_app_bar_state *state, bool enabled)
-{
-	lv_group_t *group;
-
-	if (!state || !state->overflow)
-		return;
-	group = lv_group_get_default();
-	if (enabled) {
-		if (group && lv_obj_get_group(state->overflow) != group)
-			lv_group_add_obj(group, state->overflow);
-	} else if (lv_obj_get_group(state->overflow)) {
+static void aux_m3_overflow_focus(aux_m3_app_bar_state*state,bool enabled){
+	if(!state||!state->overflow)return;
+	if(enabled){
+		if(state->group&&lv_obj_get_group(state->overflow)!=state->group)
+			lv_group_add_obj(state->group,state->overflow);
+	}else if(lv_obj_get_group(state->overflow))
 		lv_group_remove_obj(state->overflow);
+}
+
+static void aux_m3_app_bar_hidden_focus(aux_m3_app_bar_state*state,lv_obj_t*object){
+	lv_obj_t**objects;
+	size_t capacity;
+
+	if(!state||!object||!state->group)return;
+	if(lv_obj_get_group(object)==state->group){
+		if(state->hidden_focus_count==state->hidden_focus_capacity){
+			capacity=state->hidden_focus_capacity?
+				state->hidden_focus_capacity*2U:16U;
+			if(capacity<state->hidden_focus_capacity||
+				capacity>SIZE_MAX/sizeof(*objects))return;
+			objects=realloc(state->hidden_focus,capacity*sizeof(*objects));
+			if(!objects)return;
+			state->hidden_focus = objects;
+			state->hidden_focus_capacity = capacity;
+		}
+		state->hidden_focus[state->hidden_focus_count++]=object;
+		lv_group_remove_obj(object);
 	}
+	for(uint32_t index=0;index<lv_obj_get_child_count(object);index++)
+		aux_m3_app_bar_hidden_focus(state,
+			lv_obj_get_child(object,(int32_t)index));
+}
+
+static void aux_m3_app_bar_restore_hidden_focus(aux_m3_app_bar_state*state){
+	if(!state||!state->group)return;
+	for(size_t index=0;index<state->hidden_focus_count;index++)
+		if(lv_obj_is_valid(state->hidden_focus[index])&&
+			lv_obj_get_group(state->hidden_focus[index])!=state->group)
+			lv_group_add_obj(state->group, state->hidden_focus[index]);
+	free(state->hidden_focus);
+	state->hidden_focus = NULL;
+	state->hidden_focus_count = 0;
+	state->hidden_focus_capacity = 0;
+}
+
+void aux_m3_app_bar_remove_focus(lv_obj_t*object){
+	aux_m3_app_bar_state*state;
+	size_t last;
+
+	if(!object)return;
+	for(state=aux_m3_app_bar_states;state;state=state->next)
+		for(size_t index=0;index<state->hidden_focus_count;index++)
+			if(state->hidden_focus[index]==object){
+				last = --state->hidden_focus_count;
+				state->hidden_focus[index] = state->hidden_focus[last];
+				break;
+			}
+	if(lv_obj_get_group(object))lv_group_remove_obj(object);
 }
 
 static void aux_m3_app_bar_deleted(lv_event_t*event){
@@ -95,6 +144,7 @@ static void aux_m3_app_bar_deleted(lv_event_t*event){
 		if(state->panel)lv_obj_delete(state->panel);
 		if(state->overflow)lv_obj_delete(state->overflow);
 	}
+	free(state->hidden_focus);
 	free(state);
 }
 
@@ -104,6 +154,10 @@ static void aux_m3_app_bar_overflow(lv_event_t*event){
 	if(lv_obj_has_flag(state->panel,LV_OBJ_FLAG_HIDDEN))
 		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 	else lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	if (lv_obj_has_flag(state->panel, LV_OBJ_FLAG_HIDDEN))
+		aux_m3_app_bar_hidden_focus(state, state->panel);
+	else
+		aux_m3_app_bar_restore_hidden_focus(state);
 }
 
 static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
@@ -134,6 +188,7 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 		aux_m3_overflow_focus(state, true);
 		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+		aux_m3_app_bar_hidden_focus(state, state->panel);
 	} else {
 		lv_obj_add_flag(state->overflow, LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
@@ -164,6 +219,7 @@ static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
 	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_add_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
 	aux_m3_overflow_focus(state, false);
+	aux_m3_app_bar_restore_hidden_focus(state);
 	state->handheld=false;
 }
 
@@ -342,6 +398,7 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	state->bar=bar,state->navigation=navigation_icon?lv_obj_get_child(bar,0):NULL,
 		state->title=label,state->actions=actions;
 	state->display=lv_obj_get_display(parent);
+	state->group = lv_group_get_default();
 	state->layer=state->display?lv_display_get_layer_top(state->display):NULL;
 	if(!state->layer){
 		free(state);

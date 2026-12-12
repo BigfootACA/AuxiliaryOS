@@ -124,6 +124,7 @@ extern lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const 
 extern lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label);
+extern void aux_m3_app_bar_remove_focus(lv_obj_t*object);
 
 /* A scrolling column that fills the rest of a flex column parent. */
 extern lv_obj_t*aux_m3_page(lv_obj_t*parent);

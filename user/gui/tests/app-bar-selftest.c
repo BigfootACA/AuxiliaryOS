@@ -119,9 +119,12 @@ static void test_handheld(window_fake*fake){
 	aux_lv_window*window;
 	lv_obj_t*parent,*bar,*title_bar,*title,*action,*navigation,*panel,*overflow=NULL,*content,*top;
 	lv_obj_t*first,*second,*third;
+	bool hidden_controls, shown_controls, desktop_controls;
 	lv_obj_t*title_overflow=NULL;
 	lv_obj_t*hit;
 	gui_window_client*client;
+	lv_group_t*group;
+	lv_group_t*other_group;
 	lv_area_t area;
 	lv_point_t point;
 	lv_display_t*display;
@@ -136,6 +139,7 @@ static void test_handheld(window_fake*fake){
 	check(window!=NULL,"handheld app-bar fixture creates its window");
 	if(!window)return;
 	client=aux_lv_window_client(window);
+	group = lv_group_get_default();
 	check(client->caps.form_factor==WINDOW_FORM_FACTOR_UNKNOWN,
 		"handheld fixture starts without a firmware form factor");
 	check(confd_child>0,"start the configuration service for live app-bar updates");
@@ -153,6 +157,7 @@ static void test_handheld(window_fake*fake){
 	lv_obj_move_to_index(third,3);
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	lv_obj_add_event_cb(action,action_clicked,LV_EVENT_CLICKED,NULL);
+	aux_m3_app_bar_remove_focus(action);
 	content=lv_obj_create(parent);
 	lv_obj_set_width(content,LV_PCT(100));
 	lv_obj_set_flex_grow(content,1);
@@ -176,6 +181,11 @@ static void test_handheld(window_fake*fake){
 		lv_obj_get_parent(lv_obj_get_parent(action))==panel&&
 		lv_obj_get_parent(panel)==top&&lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 		"handheld hides the title bar and keeps actions in overflow");
+	hidden_controls = lv_obj_get_group(navigation) != group &&
+		lv_obj_get_group(action) != group && lv_obj_get_group(first) != group &&
+		lv_obj_get_group(second) != group && lv_obj_get_group(third) != group;
+	check(hidden_controls,
+		"handheld removes hidden app-bar controls from keyboard focus");
 	check(lv_obj_get_user_data(bar)==&user_data_marker&&title&&navigation,
 		"app-bar state stays private from caller user data");
 	check(lv_obj_get_index(first)<lv_obj_get_index(second)&&
@@ -191,6 +201,17 @@ static void test_handheld(window_fake*fake){
 	check(overflow!=NULL&&lv_obj_get_parent(content)==parent,
 		"handheld app-bar overflow stays above later app content");
 	if(overflow){
+		other_group = lv_group_create();
+		check(other_group != NULL,
+			"inactive app-bar focus fixture creates a second group");
+		if(other_group){
+			lv_group_set_default(other_group);
+			(void)aux_m3_app_bar_navigation(bar);
+			check(lv_obj_get_group(overflow) == group,
+				"inactive app-bar updates keep overflow in its own focus group");
+			lv_group_set_default(group);
+			lv_group_delete(other_group);
+		}
 		lv_obj_update_layout(parent);
 		lv_obj_update_layout(top);
 		lv_obj_get_coords(overflow,&area);
@@ -200,6 +221,11 @@ static void test_handheld(window_fake*fake){
 		lv_obj_send_event(overflow,LV_EVENT_CLICKED,NULL);
 		check(!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN),
 			"handheld overflow opens the preserved action tray");
+		shown_controls = lv_obj_get_group(navigation) == group &&
+			lv_obj_get_group(action) != group && lv_obj_get_group(first) == group &&
+			lv_obj_get_group(second) == group && lv_obj_get_group(third) == group;
+		check(shown_controls,
+			"shown handheld app-bar controls rejoin their window focus group");
 		lv_obj_update_layout(panel);
 		lv_obj_get_coords(action,&area);
 		point.x=(area.x1+area.x2)/2,point.y=(area.y1+area.y2)/2;
@@ -223,6 +249,11 @@ static void test_handheld(window_fake*fake){
 	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&
 		lv_obj_get_parent(lv_obj_get_parent(action))==bar,
 		"app bars restore their controls when output mode changes to desktop");
+	desktop_controls = lv_obj_get_group(navigation) == group &&
+		lv_obj_get_group(action) != group && lv_obj_get_group(first) == group &&
+		lv_obj_get_group(second) == group && lv_obj_get_group(third) == group;
+	check(desktop_controls,
+		"desktop app-bar controls stay in their window focus group");
 	check(lv_obj_get_index(first)<lv_obj_get_index(second)&&
 		lv_obj_get_index(second)<lv_obj_get_index(third)&&
 		lv_obj_get_index(third)<lv_obj_get_index(title)&&

@@ -410,7 +410,7 @@ static lv_obj_t*files_bar_button(
 	lv_obj_t*button=aux_m3_button(
 		files_main.bar,narrow?AUX_M3_BUTTON_ICON:AUX_M3_BUTTON_TEXT,icon,narrow?NULL:label
 	);
-	lv_group_remove_obj(button);
+	aux_m3_app_bar_remove_focus(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
 	return button;
 }
@@ -779,7 +779,7 @@ static void files_content_scrolled(lv_event_t*event){
 /* The icons say nothing to a screen reader: each button is named for what it does. */
 static lv_obj_t*files_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
-	lv_group_remove_obj(button);
+	aux_m3_app_bar_remove_focus(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
 	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
@@ -801,15 +801,15 @@ void files_build(lv_obj_t*screen,void*opaque){
 	bar=aux_m3_app_bar(screen,LV_SYMBOL_LEFT,"");
 	files_main.title=aux_m3_app_bar_title(bar);
 	files_main.back=aux_m3_app_bar_navigation(bar);
-	lv_group_remove_obj(files_main.back);
+	aux_m3_app_bar_remove_focus(files_main.back);
 	lv_obj_add_event_cb(files_main.back,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_BACK);
 	files_main.forward=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_RIGHT,NULL);
 	lv_obj_move_to_index(files_main.forward,1);
-	lv_group_remove_obj(files_main.forward);
+	aux_m3_app_bar_remove_focus(files_main.forward);
 	lv_obj_add_event_cb(files_main.forward,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_FORWARD);
 	files_main.up=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_UP,NULL);
 	lv_obj_move_to_index(files_main.up,2);
-	lv_group_remove_obj(files_main.up);
+	aux_m3_app_bar_remove_focus(files_main.up);
 	lv_obj_add_event_cb(files_main.up,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_UP);
 	(void)files_bar_action(
 		bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,N_("New folder")
