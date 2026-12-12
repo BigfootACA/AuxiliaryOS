@@ -115,7 +115,7 @@ static bool bus_text(const char*name,const char*expected){
 typedef struct remoteproc_store_race{
 	completion first_entered,second_entered,first_release,second_release;
 	completion first_done,second_done;
-	bool first_seen,overlap;
+	bool first_seen,first_released,overlap;
 }remoteproc_store_race;
 
 typedef struct remoteproc_store_work{
@@ -136,7 +136,8 @@ static void remoteproc_store_hook(remoteproc*rproc,
 		complete(&race->first_entered);
 		(void)wait_for_completion(&race->first_release);
 	}else{
-		race->overlap=true;
+		if(!__atomic_load_n(&race->first_released,__ATOMIC_ACQUIRE))
+			race->overlap=true;
 		complete(&race->second_entered);
 		(void)wait_for_completion(&race->second_release);
 	}
@@ -188,6 +189,7 @@ static void test_remoteproc_store_race(remoteproc*rproc,const char*name,
 		remoteproc_store_worker,&second,TASK_PRIORITY_DEFAULT,false);
 	if(!second_task||task_start(second_task)!=0)goto out;
 	(void)wait_for_completion_timeout(&race.second_entered,20);
+	__atomic_store_n(&race.first_released,true,__ATOMIC_RELEASE);
 	complete(&race.first_release);
 	if(selftest_wait_completion(&race.first_done)!=0)goto out;
 	if(!race.overlap)(void)selftest_wait_completion(&race.second_entered);
