@@ -35,6 +35,7 @@
 #include<kernel/ns/pid.h>
 #include<kernel/usb/usb.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
+#include"../../fs/sysfs/sysfs-private.h"
 /* The loop object test has a helper with the same name as the driver's
  * publication callback, so keep this ABI query declaration local. */
 #define LOOP_LIMIT 16U
@@ -48,9 +49,23 @@ struct loop_backing_info{
 	bool direct_io;
 	unsigned logical_block_bytes;
 };
+struct loop_device_config{
+	file*backing;
+	uint64_t offset_bytes;
+	uint64_t size_limit_bytes;
+	bool read_only;
+	bool autoclear;
+	bool partscan;
+	bool direct_io;
+	unsigned logical_block_bytes;
+	char file_name[LO_NAME_SIZE];
+};
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
+extern int loop_configure_slot(unsigned index,const struct loop_device_config*config,
+	char*name,size_t name_size);
 extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
 extern void loop_set_open_test_hook(void(*hook)(void*private),void*private);
+extern void loop_set_remove_test_hook(void(*hook)(void*private),void*private);
 extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void*private);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
@@ -78,6 +93,13 @@ static unsigned passed,failed;
 static bool loop_remove_open_failed;
 static uint64_t reply[131072];
 static size_t reply_len;
+
+static int loop_test_empty_sysfs_read(void*context,uint64_t offset,
+	void*buffer,size_t length,size_t*done){
+	(void)context;(void)offset;(void)buffer;(void)length;
+	*done=0;
+	return 0;
+}
 
 static bool check(bool good,const char*message){
 	if(good)passed++;
@@ -4695,10 +4717,13 @@ static void loop_linux_ioctl_tests(file*backing){
 	int backing_fd=-1,number=-1,added=-1;
 	intn_t result=-1;
 	char name[FILE_NAME_MAX];
-	static char sysfs_path[FILE_PATH_MAX],sysfs_value[FILE_PATH_MAX],backing_path[FILE_PATH_MAX];
+	static char sysfs_path[FILE_PATH_MAX],collision_path[FILE_PATH_MAX];
+	static char sysfs_value[FILE_PATH_MAX],backing_path[FILE_PATH_MAX];
 	struct loop_config config={0};
 	struct loop_info64 status={0};
 	struct loop_backing_info backing_info;
+	sysfs_attribute collision={0};
+	bool collision_registered=false;
 	int r;
 	if(!backing)return;
 	if(current&&!current->files){
@@ -4722,6 +4747,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	check(!r,"open the loop device returned by GET_FREE");
 	if(r)goto out;
 	snprintf(sysfs_path,sizeof(sysfs_path),"/sys/block/loop%d/loop/backing_file",number);
+	snprintf(collision_path,sizeof(collision_path),"/block/loop%d/loop/backing_file",number);
 	check(file_open(NULL,&unbound,sysfs_path,FILE_READ)==ENOENT,
 		"unbound loop has no loop sysfs attributes");
 	if(unbound){file_close(unbound);unbound=NULL;}
@@ -4733,11 +4759,27 @@ static void loop_linux_ioctl_tests(file*backing){
 		VM_PRIVATE|VM_ANON,NULL,0),"map loop ioctl argument memory");
 	if(!mm||mm_write_user(mm,address,&config,sizeof(config)))goto out;
 	config.fd=(uint32_t)backing_fd;
+	config.info.lo_flags=LO_FLAGS_DIRECT_IO;
 	config.info.lo_sizelimit=UINT64_MAX;
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result)==EOVERFLOW,
 		"LOOP_CONFIGURE rejects an overflowing size limit");
 	config.info.lo_sizelimit=0;
+	collision=(sysfs_attribute){
+		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
+	r=sysfs_register_attribute(&collision);
+	check(!r,"reserve a loop sysfs path to force registration rollback");
+	collision_registered=!r;
+	check(collision_registered&&
+		!mm_write_user(mm,address,&config,sizeof(config))&&
+		file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result)==EEXIST&&
+		!loop_backing_info(name+5,&backing_info)&&!backing_info.configured,
+		"failed loop sysfs publication rolls back the complete configuration");
+	if(collision_registered){
+		check(!sysfs_unregister_attribute(&collision),
+			"release the forced loop sysfs collision");
+		collision_registered=false;
+	}
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
 		"LOOP_CONFIGURE binds the backing FD");
@@ -4745,6 +4787,12 @@ static void loop_linux_ioctl_tests(file*backing){
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
 		"LOOP_GET_STATUS64 reports the configured backing");
+	check(!(status.lo_flags&LO_FLAGS_DIRECT_IO),
+		"LOOP_CONFIGURE reports unsupported direct I/O as disabled");
+	check(file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result)==EINVAL,
+		"LOOP_SET_DIRECT_IO rejects an unsupported backing");
+	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,0,NULL,&result),
+		"LOOP_SET_DIRECT_IO can clear the effective flag");
 	{
 		static const char*const attrs[]={"offset","sizelimit","autoclear","partscan","dio"};
 		static char attr_path[FILE_PATH_MAX],expected[64];
@@ -4879,6 +4927,7 @@ static void loop_linux_ioctl_tests(file*backing){
 			"the index returned by LOOP_CTL_ADD can be removed");
 	}
 out:
+	if(collision_registered)(void)sysfs_unregister_attribute(&collision);
 	if(loop)file_close(loop);
 	if(third_open)file_close(third_open);
 	if(second)file_close(second);
@@ -4901,6 +4950,142 @@ static int loop_object_detach(const char*name,int64_t instance){
 	if(!r)r=loop_object_finish(&w,&data,&len);
 	if(!r)r=loop_object_call(name,"Detach",data,len,NULL,0,&len);
 	return r;
+}
+
+typedef struct loop_sysfs_remove_race{
+	char path[FILE_PATH_MAX];
+	int64_t instance;
+	completion done;
+	completion entered;
+	completion overlap;
+	completion held;
+	completion unregister_started;
+	completion release_read;
+	unsigned errors;
+	unsigned successes;
+	int detach_result;
+}loop_sysfs_remove_race;
+
+static void loop_sysfs_remove_hold(void*arg){
+	loop_sysfs_remove_race*race=arg;
+	complete(&race->held);
+	(void)wait_for_completion(&race->release_read);
+}
+
+static void loop_sysfs_remove_unregister(void*arg){
+	loop_sysfs_remove_race*race=arg;
+	complete(&race->unregister_started);
+}
+
+static int loop_sysfs_remove_detacher(void*arg){
+	loop_sysfs_remove_race*race=arg;
+	race->detach_result=loop_object_detach(race->path,race->instance);
+	return 0;
+}
+
+static int loop_sysfs_remove_reader(void*arg){
+	loop_sysfs_remove_race*race=arg;
+	file*fo=NULL;char value[128];size_t done=0;
+	int r=file_open(NULL,&fo,race->path,FILE_READ);
+	if(!r){
+		r=file_read(fo,value,sizeof(value),&done);
+		if(!r)race->successes++;
+		file_close(fo);
+	}
+	if(r)race->errors++;
+	complete(&race->entered);
+	(void)wait_for_completion(&race->overlap);
+	fo=NULL,done=0;
+	r=file_open(NULL,&fo,race->path,FILE_READ);
+	if(!r){
+		r=file_read(fo,value,sizeof(value),&done);
+		if(!r)race->successes++;
+		file_close(fo);
+	}
+	if(r&&r!=ENOENT&&r!=ENODEV&&r!=ENXIO)race->errors++;
+	complete(&race->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void loop_sysfs_remove_race_test(file*backing){
+	loop_sysfs_remove_race race={0};
+	file*control=NULL,*loop=NULL,*files[]={backing};
+	task*reader=NULL,*detacher=NULL;ipcbus_writer w;const void*data;const char*created;
+	size_t len;int64_t instance=0;intn_t result;int code,r,index=-1;
+	char dev[64];
+	created=NULL;
+	completion_init(&race.done,"loop-sysfs-remove-done");
+	completion_init(&race.entered,"loop-sysfs-remove-entered");
+	completion_init(&race.overlap,"loop-sysfs-remove-overlap");
+	completion_init(&race.held,"loop-sysfs-remove-held");
+	completion_init(&race.unregister_started,"loop-sysfs-remove-unregister");
+	completion_init(&race.release_read,"loop-sysfs-remove-release-read");
+	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	if(r)goto out;
+	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,0,0,0,true,false,false);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+	if(!check(!r,"create a loop for concurrent sysfs removal")||r)goto out;
+	created=ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),"path"),NULL);
+	if(!created||!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),"instance"),&instance))goto out;
+	race.instance=instance;
+	index=(int)strtoull(created+strlen(loop_object_root)+5,NULL,10);
+	snprintf(dev,sizeof(dev),"/dev/loop%d",index);
+	if(file_open(NULL,&loop,dev,FILE_RW))goto out;
+	snprintf(race.path,sizeof(race.path),"/sys/block/loop%d/loop/backing_file",index);
+	reader=task_create_kernel_ex("loop-sysfs-remove-reader",loop_sysfs_remove_reader,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	check(reader&&!task_start(reader),"start concurrent sysfs reader");
+	r=reader?wait_for_completion_timeout(&race.entered,1000):ETIMEDOUT;
+	check(!r&&race.successes,"sysfs reader completes a successful read before removal");
+	if(r||!race.successes)goto out;
+	sysfs_attribute_set_hold_test_hook(loop_sysfs_remove_hold,&race);
+	sysfs_attribute_set_unregister_test_hook(loop_sysfs_remove_unregister,&race);
+	complete(&race.overlap);
+	r=wait_for_completion_timeout(&race.held,1000);
+	check(!r,"sysfs reader holds an active callback for removal");
+	if(r)goto out;
+	file_close(loop),loop=NULL;
+	detacher=task_create_kernel_ex("loop-sysfs-remove-detacher",
+		loop_sysfs_remove_detacher,&race,TASK_PRIORITY_DEFAULT,false);
+	check(detacher&&!task_start(detacher),"start concurrent loop removal");
+	r=detacher?wait_for_completion_timeout(&race.unregister_started,1000):ETIMEDOUT;
+	check(!r,"loop removal reaches sysfs unregister while reader is active");
+	if(r)goto out;
+	complete(&race.release_read);
+	sysfs_attribute_set_hold_test_hook(NULL,NULL);
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+	selftest_wait_while(loop_object_configured(created))task_msleep(1);
+	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)index,NULL,&result),
+		"remove loop after sysfs reader race");
+	if(reader){
+		r=wait_for_completion_timeout(&race.done,1000);
+		check(!r,"sysfs reader terminates");
+		check(!r&&!task_join(reader,&code)&&!code&&!race.errors&&race.successes,
+			"sysfs reader race has a successful read and no errors");
+		reader=NULL;
+	}
+	if(detacher){
+		check(!task_join(detacher,&code)&&!code&&race.detach_result==0,
+			"loop removal completes after the active reader is released");
+		detacher=NULL;
+	}
+out:
+	complete(&race.release_read);
+	sysfs_attribute_set_hold_test_hook(NULL,NULL);
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+	if(reader)complete(&race.overlap),complete(&race.done), (void)task_join(reader,NULL);
+	if(detacher)(void)task_join(detacher,NULL);
+	if(loop){
+		(void)file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result);
+		file_close(loop),loop=NULL;
+	}
+	if(created&&loop_object_configured(created))
+		(void)loop_object_detach(created,instance);
+	selftest_wait_while(created&&loop_object_configured(created))task_msleep(1);
+	if(control&&index>=0)(void)file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)index,NULL,&result);
+	if(loop)file_close(loop);
+	if(control)file_close(control);
 }
 
 typedef struct loop_open_detach_race{
@@ -5004,40 +5189,23 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 	loop_set_detach_test_hook(loop_open_detach_window_hook,&race);
 	if(opener&&!task_start(opener))opener_started=true;
 	check(opener_started,"start the loop opener for the atomic reservation test");
-	if(!opener_started||wait_for_completion_timeout(&race.open_checked,1000))
-		goto release;
+	r=opener_started?wait_for_completion_timeout(&race.open_checked,1000):ETIMEDOUT;
+	check(!r,"the loop opener reaches its reservation handshake");
+	if(r){loop_remove_open_failed=true;goto release;}
 	if(detach&&!task_start(detach))detach_started=true;
 	check(detach_started,"start the loop detach for the atomic reservation test");
 	if(!detach_started)goto release;
-	/* The old check-then-increment path reaches this hook after dropping
-	 * loop_lock; the fixed reservation path holds loop_lock in the hook. */
-	if(!wait_for_completion_timeout(&race.detach_started,1000)){
-		complete(&race.release_detach),release_detach_sent=true;
-		check(!task_join(detach,&code)&&!code&&race.detach_result==0,
-			"the old detach reaches teardown after the open check");
-		detach_started=false;
-		complete(&race.release_open),release_open_sent=true;
-		check(!wait_for_completion_timeout(&race.opened,1000),
-			"the opener reaches the increment after detach");
-		check(race.open_result==ENXIO,
-			"an opener cannot pass rundown while detach samples openers");
-		complete(&race.release_opened),release_opened_sent=true;
-		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
-		opener_started=false;
-	}else{
-		complete(&race.release_open),release_open_sent=true;
-		check(!wait_for_completion_timeout(&race.opened,1000),
-			"the opener completes its atomic reservation");
-		complete(&race.release_detach),release_detach_sent=true;
-		check(!task_join(detach,&code)&&!code&&race.detach_result==ENODEV,
-			"detach waits for the opener's atomic reservation");
-		detach_started=false;
-		check(race.open_result==0,
-			"the opener succeeds before detach samples openers");
-		complete(&race.release_opened),release_opened_sent=true;
-		check(!task_join(opener,&code)&&!code,"join the raced loop opener");
-		opener_started=false;
-	}
+	complete(&race.release_open),release_open_sent=true;
+	r=wait_for_completion_timeout(&race.opened,1000);
+	check(!r,"the opener completes its atomic reservation");
+	if(r){loop_remove_open_failed=true;goto release;}
+	check(race.open_result==0,"the opener succeeds before detach samples openers");
+	complete(&race.release_opened),release_opened_sent=true;
+	check(!task_join(opener,&code)&&!code,"join the raced loop opener");
+	opener_started=false;
+	check(!task_join(detach,&code)&&!code&&race.detach_result==ENODEV,
+		"detach refuses the opener's live reservation");
+	detach_started=false;
 release:
 	if(sync_ready){
 		if(!release_open_sent)complete(&race.release_open),release_open_sent=true;
@@ -5058,11 +5226,11 @@ out:
 }
 typedef struct loop_open_remove_state_race{
 	char path[64];
-	int64_t instance;
-	gendisk*disk;
+	int index;
 	completion open_checked;
 	completion release_open;
 	completion opened;
+	completion release_opened;
 	file*opened_file;
 	int open_result;
 }loop_open_remove_state_race;
@@ -5070,10 +5238,10 @@ typedef struct loop_open_remove_state_race{
 static int loop_open_remove_state_worker(void*arg){
 	loop_open_remove_state_race*race=arg;
 	char dev[64];
-	snprintf(dev,sizeof(dev),"/dev/%s",
-		race->path+strlen(loop_object_root)+1);
+	strlcpy(dev,race->path,sizeof(dev));
 	race->open_result=file_open(NULL,&race->opened_file,dev,FILE_READ);
 	complete(&race->opened);
+	(void)wait_for_completion(&race->release_opened);
 	if(race->opened_file){
 		file_close(race->opened_file);
 		race->opened_file=NULL;
@@ -5083,78 +5251,147 @@ static int loop_open_remove_state_worker(void*arg){
 
 static void loop_remove_state_hook(void*arg){
 	loop_open_remove_state_race*race=arg;
-	spinlock_lock(&race->disk->lifetime_lock);
-	race->disk->removing=true;
-	spinlock_unlock(&race->disk->lifetime_lock);
 	complete(&race->open_checked);
 	(void)wait_for_completion(&race->release_open);
 }
 
 static __attribute__((noinline)) void loop_open_remove_state_test(file*backing){
 	loop_open_remove_state_race race={0};
-	file*files[]={backing};
+	file*control=NULL;
 	task*opener=NULL;
-	bool opener_started=false,release_open_sent=false;
-	ipcbus_writer w;
-	const void*data;
-	const char*created;
-	size_t len;
-	int64_t instance;
+	bool opener_started=false,release_open_sent=false,release_opened_sent=false;
+	intn_t result=-1;
 	int code,r;
-	if(!backing)return;
-	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
-		0,0,0,true,false,false);
-	if(!r)r=loop_object_finish(&w,&data,&len);
-	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
-	if(!check(!r,"create a loop for the removing/open race")||r)return;
-	created=ipcbus_view_string(ipcbus_view_get(
-		ipcbus_view_root(reply,len,NULL),"path"),NULL);
-	if(!created||strlcpy(race.path,created,sizeof(race.path))>=sizeof(race.path)||
-		!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,len,NULL),
-		"instance"),&instance))goto out;
-	race.instance=instance;
-	race.disk=blk_disk_get_by_name(race.path+strlen(loop_object_root)+1);
-	check(race.disk!=NULL,"find the loop disk for the removing/open race");
-	if(!race.disk)goto out;
-	blk_disk_put(race.disk);
+	(void)backing;
+	race.index=-1;
+	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	check(!r,"open loop-control for the removing/open race");
+	if(r)goto out;
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT,
+		"allocate an unbound loop for the removing/open race");
+	if(r||result<0||result>=LOOP_LIMIT)goto out;
+	race.index=(int)result;
+	snprintf(race.path,sizeof(race.path),"/dev/loop%d",race.index);
 	completion_init(&race.open_checked,"loop-remove-state-open-checked");
 	completion_init(&race.release_open,"loop-remove-state-open-release");
 	completion_init(&race.opened,"loop-remove-state-opened");
+	completion_init(&race.release_opened,"loop-remove-state-open-release-opened");
 	opener=task_create_kernel_ex("loop-remove-state-open",loop_open_remove_state_worker,
 		&race,TASK_PRIORITY_DEFAULT,false);
 	loop_set_open_test_hook(loop_remove_state_hook,&race);
 	if(opener&&!task_start(opener))opener_started=true;
 	check(opener_started,"start the removing/open race opener");
-	if(!opener_started||wait_for_completion_timeout(&race.open_checked,1000))goto release;
+	r=opener_started?wait_for_completion_timeout(&race.open_checked,1000):ETIMEDOUT;
+	check(!r,"the removing/open race reaches its open handshake");
+	if(r)goto release;
 	complete(&race.release_open),release_open_sent=true;
 	r=wait_for_completion_timeout(&race.opened,1000);
 	check(!r,"the removing/open race opener completes");
-	if(r)loop_remove_open_failed=true;
-	spinlock_lock(&race.disk->lifetime_lock);
-	race.disk->removing=false;
-	spinlock_unlock(&race.disk->lifetime_lock);
-	check(race.open_result==ENXIO,
-		"an opener rejects a loop in the removing state");
-	loop_remove_open_failed=race.open_result!=ENXIO;
+	if(r){loop_remove_open_failed=true;goto release;}
+	check(!race.open_result,"the opener owns the loop before control removal");
+	check(file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)race.index,NULL,&result)==EBUSY,
+		"LOOP_CTL_REMOVE refuses an open loop");
+	complete(&race.release_opened),release_opened_sent=true;
 	check(!task_join(opener,&code)&&!code,"join the removing/open race opener");
 	opener_started=false;
+	check(!file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)race.index,NULL,&result),
+		"LOOP_CTL_REMOVE unregisters the raced loop");
 release:
 	if(!release_open_sent)complete(&race.release_open),release_open_sent=true;
+	if(!release_opened_sent)complete(&race.release_opened),release_opened_sent=true;
 	loop_set_open_test_hook(NULL,NULL);
 	if(opener_started)check(!task_join(opener,&code)&&!code,
 		"join the removing/open cleanup task");
 	if(opener&&!opener_started)task_free(opener);
 out:
-	if(race.disk){
-		spinlock_lock(&race.disk->lifetime_lock);
-		race.disk->removing=false;
-		spinlock_unlock(&race.disk->lifetime_lock);
+	if(control&&race.index>=0)
+		(void)file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)race.index,NULL,&result);
+	if(control)file_close(control);
+}
+
+typedef struct loop_control_remove_configure_race{
+	char path[64];
+	int index;
+	completion remove_started;
+	completion release_remove;
+	completion done;
+	int remove_result;
+	int configure_result;
+}loop_control_remove_configure_race;
+
+static void loop_control_remove_hook(void*arg){
+	loop_control_remove_configure_race*race=arg;
+	complete(&race->remove_started);
+	(void)wait_for_completion(&race->release_remove);
+}
+
+static int loop_control_remove_worker(void*arg){
+	loop_control_remove_configure_race*race=arg;
+	file*control=NULL;
+	intn_t result=-1;
+	race->remove_result=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	if(!race->remove_result)
+		race->remove_result=file_ioctl(control,LOOP_CTL_REMOVE,
+		(uint64_t)race->index,NULL,&result);
+	if(control)file_close(control);
+	complete(&race->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void loop_control_remove_configure_test(file*backing){
+	loop_control_remove_configure_race race={.index=-1};
+	file*control=NULL;
+	task*remover=NULL;
+	bool remover_started=false,release_sent=false;
+	int64_t result;
+	struct loop_device_config config={.backing=backing,.read_only=true};
+	int code,r;
+	if(!backing)return;
+	completion_init(&race.remove_started,"loop-control-remove-started");
+	completion_init(&race.release_remove,"loop-control-remove-release");
+	completion_init(&race.done,"loop-control-remove-done");
+	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	check(!r,"open loop-control for the remove/configure race");
+	if(r)goto out;
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT,
+		"allocate an unbound loop for the remove/configure race");
+	if(r||result<0||result>=LOOP_LIMIT)goto out;
+	race.index=(int)result;
+	snprintf(race.path,sizeof(race.path),"loop%d",race.index);
+	loop_set_remove_test_hook(loop_control_remove_hook,&race);
+	remover=task_create_kernel_ex("loop-control-remove",loop_control_remove_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	remover_started=check(remover&&!task_start(remover),
+		"start LOOP_CTL_REMOVE for the remove/configure race");
+	r=remover_started?wait_for_completion_timeout(&race.remove_started,1000):ETIMEDOUT;
+	check(!r,"LOOP_CTL_REMOVE reaches its removal state handshake");
+	if(!r){
+		race.configure_result=loop_configure_slot((unsigned)race.index,
+			&config,NULL,0);
+		check(race.configure_result==EBUSY,
+			"Configure rejects a slot while LOOP_CTL_REMOVE is removing it");
 	}
-	if(loop_object_configured(race.path))
-		check(!loop_object_detach(race.path,race.instance),
-			"detach the removing/open race loop");
-	selftest_wait_while(loop_object_configured(race.path))
-		task_msleep(1);
+	complete(&race.release_remove);
+	release_sent=true;
+	loop_set_remove_test_hook(NULL,NULL);
+	if(remover_started){
+		r=wait_for_completion_timeout(&race.done,1000);
+		check(!r,"LOOP_CTL_REMOVE completes after configure is rejected");
+		check(!task_join(remover,&code)&&!code&&race.remove_result==0,
+			"LOOP_CTL_REMOVE frees the guarded loop slot");
+		remover_started=false;
+	}
+	out:
+	if(!release_sent)complete(&race.release_remove);
+	loop_set_remove_test_hook(NULL,NULL);
+	if(remover_started){
+		(void)task_join(remover,NULL);
+		remover_started=false;
+	}
+	if(remover)task_free(remover);
+	if(control)file_close(control);
 }
 
 typedef struct loop_detach_rescan_race{
@@ -5281,8 +5518,9 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 		&race,TASK_PRIORITY_DEFAULT,false);
 	if(holder&&rescan&&detach&&!task_start(holder))holder_started=true;
 	check(holder_started,"start the partition-lock holder for the teardown race");
-	if(!holder_started||wait_for_completion_timeout(&race.partition_held,1000))
-		goto release;
+	r=holder_started?wait_for_completion_timeout(&race.partition_held,1000):ETIMEDOUT;
+	check(!r,"partition-lock holder reaches the teardown race");
+	if(r)goto release;
 	loop_set_detach_test_hook(loop_detach_window_hook,&race);
 	blk_rescan_test_set_hook(loop_rescan_gate_hook,&race);
 	if(!task_start(detach))detach_started=true;
@@ -5459,6 +5697,11 @@ static void ipcbus_loop_object_tests(void){
 			ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&
 			!flag,
 			"loop defaults are read-only and autoclear");
+		r=loop_object_request(&w,instance_other,LOOP_REQ_AC|LOOP_REQ_DIO,
+			0,0,0,false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(other,"SetFlags",data,len,NULL,0,&len);
+		check(!r,"disable autoclear before deterministic cleanup");
 	}
 	if(other[0]){
 		snprintf(dev,sizeof(dev),"/dev/%s",other+strlen(loop_object_root)+1);
@@ -5516,7 +5759,7 @@ static void ipcbus_loop_object_tests(void){
 			0,0,0,false,true,true);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
-		check(r==EOPNOTSUPP,"SetFlags rejects unsupported direct I/O");
+		check(r==EINVAL,"SetFlags rejects unsupported direct I/O");
 	}
 
 	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET,
@@ -5565,7 +5808,17 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=backing;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(r==EOPNOTSUPP,"loop Create rejects unsupported direct I/O");
+	check(!r,"loop Create accepts unsupported direct I/O and clears it");
+	if(!r){
+		root=ipcbus_view_root(reply,len,NULL);
+		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+		if(created&&ipcbus_view_int(ipcbus_view_get(root,"instance"),&number)){
+			check(!loop_object_get(created,"Backing",&value)&&
+				ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&!flag,
+				"unsupported direct I/O is not reported as effective");
+			(void)loop_object_detach(created,number);
+		}
+	}
 
 	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_RO,
 		0,0,0,false,false,false);
@@ -5745,6 +5998,8 @@ static void ipcbus_loop_object_tests(void){
 		(void)loop_object_detach(other,instance_other);
 	/* The remove/open race is the final lifecycle check in this round. */
 	loop_open_remove_state_test(race_backing);
+	loop_sysfs_remove_race_test(race_backing);
+	loop_control_remove_configure_test(race_backing);
 	check(!loop_object_get(loop_object_root,"Count",&value)&&
 		ipcbus_view_int(value,&count)&&count==count0,
 		"detaching every test loop restores the collection count");
