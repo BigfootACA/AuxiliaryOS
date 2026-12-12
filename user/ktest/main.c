@@ -5876,7 +5876,7 @@ static bool proc_net_socket_row_valid(
 			continue;
 		}
 		reference=strtoul(fields[ref_index],&number_end,10);
-		if(number_end==fields[ref_index]||*number_end||reference<minimum_refcount){
+		if(number_end==fields[ref_index]||*number_end||reference!=minimum_refcount){
 			line=line_end+1;
 			continue;
 		}
@@ -6329,7 +6329,7 @@ static void test_procfs_network(void){
 		proc_net_table_valid(text,udp_header,8,127)&&udp4>=0&&
 		strstr(text,udp4_endpoint)!=NULL&&fstat(udp4,&udp_stat)==0&&
 		snprintf(udp_inode,sizeof(udp_inode),"%llu",(unsigned long long)udp_stat.st_ino)>0&&
-		proc_net_socket_row_valid(text,udp4_endpoint,13,uid,udp_inode,1)&&
+		proc_net_socket_row_valid(text,udp4_endpoint,13,uid,udp_inode,2)&&
 		proc_net_udp_drops(text,udp4_endpoint),
 		"procfs exports IPv4 UDP identity and receive drop counters"
 	);
@@ -6345,7 +6345,7 @@ static void test_procfs_network(void){
 		proc_net_table_valid(text,udp6_header,32,0)&&udp6>=0&&
 		strstr(text,udp6_endpoint)!=NULL&&fstat(udp6,&udp6_stat)==0&&
 		snprintf(udp6_inode,sizeof(udp6_inode),"%llu",(unsigned long long)udp6_stat.st_ino)>0&&
-		proc_net_socket_row_valid(text,udp6_endpoint,13,uid,udp6_inode,1)&&
+		proc_net_socket_row_valid(text,udp6_endpoint,13,uid,udp6_inode,2)&&
 		proc_net_udp_drops(text,udp6_endpoint),
 		"procfs exports IPv6 UDP identity and receive drop counters"
 	);
