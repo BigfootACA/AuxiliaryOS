@@ -809,10 +809,14 @@ static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t 
 }
 
 /*
- * Who may make input out of nothing, with SendInput and InjectKey alike:
- * root's own shell, and the services of the units the session's file lists,
- * whatever capabilities either holds. A locked manager answers EBUSY to one
- * who passes the check and EACCES to one who does not.
+ * What the handlers of SendInput and InjectKey admit alike: root with no
+ * role or the admin one, and a service of a unit the session's file lists,
+ * whatever capabilities either holds. A service of another unit is refused
+ * while it keeps its role; one that drops its role, or execs another image,
+ * is root with none and is admitted, until the full-root rule turns that
+ * branch round. A locked manager answers EBUSY to one who passes and EACCES to
+ * one who does not. These are the handlers alone: the InjectKey method also
+ * asks the trusted shell, which the bus-level test below covers.
  */
 static void test_input_caller_policy(void){
 	static wm_state probe;
@@ -824,11 +828,11 @@ static void test_input_caller_policy(void){
 		bool allowed;
 		const char*text;
 	}cases[]={
-		{0,AUX_ROLE_NONE,NULL,true,true,"a root shell with no role"},
-		{0,AUX_ROLE_NONE,NULL,false,true,"a root shell, though the file lists no unit,"},
+		{0,AUX_ROLE_NONE,NULL,true,true,"root with no role, as a service that dropped its role is"},
+		{0,AUX_ROLE_NONE,NULL,false,true,"root with no role, though the file lists no unit,"},
 		{0,AUX_ROLE_ADMIN,NULL,true,true,"a root shell with the admin role"},
 		{0,AUX_ROLE_SERVICE,"desktop-session",true,true,"the service of a listed unit"},
-		{0,AUX_ROLE_SERVICE,"confd",true,false,"the service of another unit"},
+		{0,AUX_ROLE_SERVICE,"confd",true,false,"the service of another unit that keeps its role"},
 		{0,AUX_ROLE_SERVICE,"desktop",true,false,"the service of a unit named like the start of a listed one"},
 		{0,AUX_ROLE_SERVICE,"",true,false,"a service of no unit"},
 		{0,AUX_ROLE_SERVICE,NULL,true,false,"a service whose unit the message lacks"},
