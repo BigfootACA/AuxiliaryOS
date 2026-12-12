@@ -14,6 +14,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<platform.h>
 
 typedef struct gh_device{
@@ -214,6 +215,22 @@ static void probe_check_refuse(device*dev,const char*property,int length,int err
 		path,property,length,strerror(error));
 }
 
+/* RM descriptions this kernel will not pick between: list every candidate so the conflict is visible. */
+static void probe_check_reject(device*dev,fdt tree,const char*step,int error){
+	char where[128];
+	if(fdt_get_path(tree,dev->of.node,where,sizeof(where)))strcpy(where,"?");
+	dev_err(dev,"%s: RM %s failed: %s (errno %d); the resource manager stays unbound",
+		where,step,strerror(error),error);
+	for(int node=-1;(node=fdt_next_node(tree,node,NULL))>=0;){
+		of_node candidate={.fdt=&tree,.node=node};
+		uint64_t tx,rx;
+		char path[128];
+		if(gh_rm_dt_caps(&candidate,&tx,&rx))continue;
+		if(fdt_get_path(tree,node,path,sizeof(path)))strcpy(path,"?");
+		dev_err(dev,"RM candidate %s TX=0x%llx RX=0x%llx",path,(unsigned long long)tx,(unsigned long long)rx);
+	}
+}
+
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data||!dev->of.fdt)return EINVAL;
@@ -230,7 +247,10 @@ static int probe_check(device*dev){
 	if(data->container)return 0;
 	gh_rm_endpoint endpoint;
 	int discovery=gh_rm_discover_fdt(of_node_get_fdt(&dev->of),&endpoint);
-	if(discovery!=0&&discovery!=ENODEV)return discovery;
+	if(discovery!=0&&discovery!=ENODEV){
+		if(discovery!=EPROBE_DEFER)probe_check_reject(dev,tree,"discovery",discovery);
+		return discovery;
+	}
 	if(!discovery)data->endpoint=endpoint;
 	int length;
 	const void*boot=fdt_getprop(tree,0,"qcom,gunyah-boot-info",&length);
@@ -253,7 +273,10 @@ static int probe_check(device*dev){
 	}
 	of_node selected;
 	int result=gh_rm_dt_select(&dev->of,&selected,NULL,NULL);
-	if(result)return result;
+	if(result){
+		if(result!=ENODEV&&result!=EPROBE_DEFER)probe_check_reject(dev,tree,"candidate selection",result);
+		return result;
+	}
 	if(selected.node!=dev->of.node){
 		if(data->reported_peer.node!=selected.node||of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&selected)){
 			uint64_t tx,rx;
@@ -833,6 +856,40 @@ int gh_rm_probe_test_bad_boot_info(void){
 		int checked=probe_check(&dev);
 		(void)log_unregister_flush_cb(backend);
 		if(checked!=EPROTO||bad_boot_errors!=1)result=EPROTO;
+	}
+	free(data);
+	return result;
+}
+
+static unsigned conflict_rejects,conflict_candidates;
+static char conflict_expect[96];
+
+static bool conflict_capture(log_level level,const char*text,size_t length,void*data){
+	(void)length,(void)data;
+	if(level>LOG_ERROR||!text)return true;
+	if(strstr(text,conflict_expect)&&strstr(text,"(errno "))conflict_rejects++;
+	if(strstr(text,"RM candidate /hypervisor/qcom,resource-manager-rpc@")&&strstr(text,"TX=0x"))conflict_candidates++;
+	return true;
+}
+
+/* Conflicting RM candidates stop probe_check with one dev_err and one line per candidate. */
+int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates){
+	gh_device*data=zalloc(sizeof(*data));
+	int result=0;
+	if(!data)return ENOMEM;
+	device dev={0};
+	dev.data=data;
+	dev.of=*node;
+	char path[64];
+	if(fdt_get_path(of_node_get_fdt(node),node->node,path,sizeof(path)))return EINVAL;
+	snprintf(conflict_expect,sizeof(conflict_expect),"%s: RM %s failed",path,step);
+	conflict_rejects=conflict_candidates=0;
+	log_backend*backend=log_register_flush_cb_no_replay("gunyah-conflict-test",LOG_ERROR,conflict_capture,NULL);
+	if(!backend)result=ENOMEM;
+	else{
+		int checked=probe_check(&dev);
+		(void)log_unregister_flush_cb(backend);
+		if(!checked||checked==ENODEV||conflict_rejects!=1||conflict_candidates!=candidates)result=EPROTO;
 	}
 	free(data);
 	return result;

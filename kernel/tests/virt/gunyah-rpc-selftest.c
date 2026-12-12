@@ -1537,6 +1537,8 @@ static void duplicate_nodes(void){
 	endpoint=(gh_rm_endpoint){0};
 	check(gh_rm_discover_live_endpoint(&first,&endpoint,&selected)==EPROTO&&
 		!selected.fdt,"production discovery rejects conflicting same-IRQ capability pairs before TX");
+	check(!gh_rm_probe_test_conflict(&first,"discovery",2),
+		"conflicting RM candidates stop probe_check with a dev_err listing both");
 	for(unsigned i=0;i<2;i++){
 		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
 		fdt_setprop(tree,i?second.node:first.node,"reg",reg,sizeof(reg));
@@ -1544,6 +1546,17 @@ static void duplicate_nodes(void){
 	check(!gh_rm_discover_live_endpoint(&first,&endpoint,&selected)&&selected.node==first.node&&
 		endpoint.tx_cap==caps[0][0]&&endpoint.rx_cap==caps[0][1],
 		"production discovery returns the selected live endpoint for mailbox binding");
+	{
+		/* same length, so no node moves: equal TX and RX capabilities are unreadable */
+		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][0])};
+		fdt_setprop(tree,first.node,"reg",reg,sizeof(reg));
+	}
+	check(!gh_rm_probe_test_conflict(&first,"candidate selection",1),
+		"an RM node whose own capabilities are unreadable stops selection with a dev_err");
+	{
+		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
+		fdt_setprop(tree,first.node,"reg",reg,sizeof(reg));
+	}
 	static device fallback,selected_device;
 	device*owner=NULL;
 	fallback=(device){.of=second};
