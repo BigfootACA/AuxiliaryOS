@@ -53,7 +53,7 @@ struct backlight_device{
 	backlight_device*next;
 	bool registered;
 	bool enabled;
-	unsigned bl_power;
+	int bl_power;
 	backlight_scale scale;
 	bool unregistering;
 };

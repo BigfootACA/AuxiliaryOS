@@ -100,7 +100,7 @@ static int backlight_sysfs_render_held(
 	int r,used;
 	if(file->kind==BACKLIGHT_SYSFS_POWER){
 		if(!(buffer=malloc(32)))return ENOMEM;
-		used=snprintf(buffer,32,"%u\n",file->backlight->bl_power);
+		used=snprintf(buffer,32,"%d\n",file->backlight->bl_power);
 		goto done;
 	}
 	if(file->kind==BACKLIGHT_SYSFS_SCALE){
@@ -173,13 +173,14 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 	int r;
 	if(file->kind==BACKLIGHT_SYSFS_POWER){
 		uint64_t power;
-		unsigned previous;
+		int previous;
 		if((r=backlight_parse_value(buffer,size,&power)))return r;
 		mutex_lock(&file->backlight->lock);
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
+		else if((uint64_t)(int64_t)file->backlight->bl_power==power)r=0;
 		else{
 			previous=file->backlight->bl_power;
-			file->backlight->bl_power=(unsigned)power;
+			file->backlight->bl_power=(int)power;
 			if((r=backlight_update_status_locked(file->backlight))!=0)
 				file->backlight->bl_power=previous;
 		}
@@ -460,7 +461,7 @@ int backlight_enable(backlight_device*backlight){
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled)r=0;
 	else{
-		unsigned previous_power=backlight->bl_power;
+		int previous_power=backlight->bl_power;
 		backlight->bl_power=0;
 		backlight->enabled=true;
 		r=backlight_update_status_locked(backlight);
@@ -480,7 +481,7 @@ int backlight_disable(backlight_device*backlight){
 	if(!backlight->registered)r=ENODEV;
 	else if(!backlight->enabled)r=0;
 	else{
-		unsigned previous_power=backlight->bl_power;
+		int previous_power=backlight->bl_power;
 		backlight->bl_power=4;
 		backlight->enabled=false;
 		r=backlight_update_status_locked(backlight);

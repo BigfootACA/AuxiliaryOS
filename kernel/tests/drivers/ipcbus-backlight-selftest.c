@@ -225,6 +225,24 @@ static int backlight_selftest(void){
 		check(!file_write(file,"4294967296\n",
 			sizeof("4294967296\n")-1,&done)&&mock.bl_power==0&&
 			mock_value==70,"bl_power truncates an unsigned-long value like Linux");
+		check(!file_write(file,"4294967295\n",
+			sizeof("4294967295\n")-1,&done)&&mock.bl_power==-1,
+			"bl_power stores Linux signed-int values");
+		file_unref(file),file=NULL;
+		check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
+			FILE_READ|FILE_WRITE),"reopen bl_power after signed truncation");
+		if(file){
+			done=0;
+			check(!file_read(file,text,sizeof(text)-1,&done)&&done==3&&
+				!memcmp(text,"-1\n",3),
+				"bl_power reads back as a signed Linux value");
+			check(!file_write(file,"4\n",2,&done)&&mock.bl_power==4,
+				"bl_power changes to a provider power value");
+			mock_update_fail=EIO;
+			check(!file_write(file,"4\n",2,&done)&&mock.bl_power==4,
+				"same bl_power skips a failing provider update");
+			mock_update_fail=0;
+		}
 		file_unref(file),file=NULL;
 	}
 	check(!backlight_disable(&mock)&&mock.bl_power==4,
