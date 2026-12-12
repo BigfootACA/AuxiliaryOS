@@ -1,0 +1,12 @@
+name: test-role-ipc-admin
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, admin, /run/role-ipc-admin]
+      user: root

@@ -1,0 +1,12 @@
+name: test-role-ipc-fork
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, fork, /run/role-ipc-fork]
+      user: root

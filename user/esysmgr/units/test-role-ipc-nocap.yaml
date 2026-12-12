@@ -1,0 +1,12 @@
+name: test-role-ipc-nocap
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, nocap, /run/role-ipc-nocap]
+      user: root

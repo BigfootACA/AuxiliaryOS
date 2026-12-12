@@ -1,0 +1,12 @@
+name: test-role-ipc-userns
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, userns, /run/role-ipc-userns]
+      user: root

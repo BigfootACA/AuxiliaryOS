@@ -5,6 +5,7 @@
 
 #include"toolbox.h"
 #include<limits.h>
+#include<sys/prctl.h>
 
 typedef struct getty_options{
 	bool no_prompt;
@@ -265,6 +266,8 @@ int getty_main(int argc,char**argv){
 	login_argv[1]=name[0]?name:NULL;
 	login_argv[2]=NULL;
 	free(operands);
+	/* The console login is root's: its shell is admin, and so is what it runs. */
+	(void)aux_exec_role_for_user(getuid());
 	execve(options.login,login_argv,envp);
 	{
 		int status=errno==ENOENT?127:126;

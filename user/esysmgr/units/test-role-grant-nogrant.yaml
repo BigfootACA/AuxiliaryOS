@@ -1,0 +1,11 @@
+name: test-role-grant-nogrant
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/role-probe, --grant, root, /run/role-grant-nogrant]
+      user: root

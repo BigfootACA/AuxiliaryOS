@@ -13,6 +13,7 @@ service:
   mode: foreground
   security:
     role: service
+    grants: [admin]
   console: null
   actions:
     start:

@@ -162,6 +162,14 @@ int adb_shell_service(adb_session *s)
 			goto done;
 		}
 	}
+	if (!reboot) {
+		r = adb_shell_apply_role(child, s->root);
+		if (r) {
+			(void)user_task_discard(child);
+			child = NULL;
+			goto done;
+		}
+	}
 	r = user_task_set_stdio(child, child_in, child_out, child_err);
 	if (!r && child->sid != child->pid)
 		r = task_set_sid(child);

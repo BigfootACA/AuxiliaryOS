@@ -12,6 +12,7 @@ service:
   mode: foreground
   security:
     role: service
+    grants: [admin]
   startup-pipe: true
   session-scopes: true
   console: log

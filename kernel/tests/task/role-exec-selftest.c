@@ -137,8 +137,8 @@ static bool role_exec_pending_gid_probe(void){
 static int role_exec_selftest(void){
 	unsigned int passed=0,failed=0;
 #define CHECK(expr,text) do{if(expr)passed++;else{failed++;log_error("FAIL: %s",text);}}while(0)
-	CHECK(role_exec_probe(AUX_ROLE_ADMIN,"--exec","/tmp/role-admin-exec","AuxRole:\tnone"),
-		"an admin grant ends at an implicit exec");
+	CHECK(role_exec_probe(AUX_ROLE_ADMIN,"--exec","/tmp/role-admin-exec","AuxRole:\tadmin"),
+		"a root admin shell stays admin through an implicit exec");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--exec","/tmp/role-manager-exec","AuxRole:\tmanager"),
 		"a manager can reexecute its immutable image");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--exec","/tmp/role-manager-secure","AT_SECURE:\t1"),

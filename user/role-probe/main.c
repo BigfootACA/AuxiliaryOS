@@ -282,6 +282,123 @@ static int role_ime_request(int argc,char**argv){
 	return r?1:0;
 }
 
+static const char *ipc_role_name(void)
+{
+	static char name[32];
+	char text[1024], *line;
+	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof(text) - 1);
+
+	if (fd >= 0)
+		close(fd);
+	strlcpy(name, "unknown", sizeof(name));
+	if (n <= 0)
+		return name;
+	text[n] = 0;
+	line = strstr(text, "AuxRole:");
+	if (line) {
+		line += 8;
+		while (*line == '\t' || *line == ' ')
+			line++;
+		for (n = 0; line[n] && line[n] != '\n' && n < (ssize_t)sizeof(name) - 1; n++)
+			name[n] = line[n];
+		name[n] = 0;
+	}
+	return name;
+}
+
+/* The end of an ipc probe: what this process is, and what CoreReady says to it. */
+static int ipc_final(const char *out)
+{
+	ipcbus_result reply = {0};
+	int bus = ipcbus_create(), call = -1, status = 0, fd;
+	char report[160];
+	int n;
+
+	if (bus >= 0) {
+		call = ipcbus_call_method(bus, "/kernel/boot", "CoreReady", NULL, &reply);
+		status = call < 0 ? -errno : reply.status;
+		ipcbus_result_release(bus, &reply);
+		ipcbus_destroy(bus);
+	} else {
+		status = -errno;
+	}
+	fd = open(out, O_WRONLY | O_TRUNC);
+	if (fd < 0)
+		return 1;
+	n = snprintf(report, sizeof(report), "AuxRole:\t%s\nCoreReady:\t%d\nCall:\t%d\n",
+		ipc_role_name(), status, call);
+	n = n > 0 && write(fd, report, (size_t)n) == n ? 0 : 1;
+	close(fd);
+	return n;
+}
+
+/*
+ * The first stage of an ipc probe: become a kind of caller through the real
+ * calls (prctl, fork, setresuid, exec), then run the last stage as it.
+ */
+static int ipc_start(const char *variant, const char *out)
+{
+	char *next[] = {"role-probe", "--ipc-final", (char *)variant, (char *)out, NULL};
+	extern char **environ;
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+
+	if (fd < 0 || fchmod(fd, 0666))
+		return 1;
+	close(fd);
+	if (!strcmp(variant, "none")) {
+		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
+			return 1;
+	} else if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ADMIN, 0, 0, 0))
+		return 1;
+	if (!strcmp(variant, "ruid") && setresuid(2000, 0, 0))
+		return 1;
+	if (!strcmp(variant, "euid") && setresuid(0, 2000, 0))
+		return 1;
+	if (!strcmp(variant, "nocap") && prctl(PR_CAPBSET_DROP, 21, 0, 0, 0))
+		return 1;
+	if (!strcmp(variant, "userns") && unshare(CLONE_NEWUSER) < 0) {
+		fd = open(out, O_WRONLY | O_TRUNC);
+		if (fd < 0 || errno != EINVAL)
+			return 1;
+		return write(fd, "Userns:\tunsupported\nCall:\t0\n", 28) == 28 ? 0 : 1;
+	}
+	if (!strcmp(variant, "fork")) {
+		int status;
+		pid_t child = fork();
+
+		if (child < 0)
+			return 1;
+		if (!child) {
+			execve("/bin/role-probe", next, environ);
+			_exit(127);
+		}
+		return waitpid(child, &status, 0) == child && WIFEXITED(status) ?
+			WEXITSTATUS(status) : 1;
+	}
+	execve("/bin/role-probe", next, environ);
+	return 1;
+}
+
+/* A service opens a shell for a user: root gets admin if it holds the grant. */
+static int grant_start(const char *variant, const char *out)
+{
+	char *next[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
+	extern char **environ;
+	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+
+	if (fd < 0 || fchmod(fd, 0666))
+		return 1;
+	close(fd);
+	if (!strcmp(variant, "user") && (setresuid(2000, 2000, 2000) ||
+		aux_exec_role_for_user(2000) < 0))
+		return 1;
+	if (!strcmp(variant, "root") && aux_exec_role_for_user(0) < 0)
+		return 1;
+	execve("/bin/role-probe", next, environ);
+	return 1;
+}
+
 static int role_probe(int argc, char **argv)
 {
 	char text[512], report[640], role_line[128];
@@ -297,6 +414,13 @@ static int role_probe(int argc, char **argv)
 		return app_events_probe(argv[2], argv[3], argv[4]);
 	if (argc == 7 && !strcmp(argv[1], "--app-events-hold"))
 		return app_events_hold_probe(argv[2], argv[3], argv[4], argv[5], argv[6]);
+
+	if (argc == 4 && !strcmp(argv[1], "--ipc"))
+		return ipc_start(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--ipc-final"))
+		return ipc_final(argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--grant"))
+		return grant_start(argv[2], argv[3]);
 
 	if (argc == 4 && !strcmp(argv[1], "--drop-root")) {
 		out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);

@@ -49,6 +49,16 @@
 
 #ifdef USER
 extern int prctl(int option,...);
+
+/*
+ * The exec role of a shell a service opens for the user it just became:
+ * root gets admin when the service holds the admin grant, anyone else, and
+ * root without the grant, gets none. 0 or -1 with errno.
+ */
+static inline int aux_exec_role_for_user(unsigned uid){
+	if(!uid&&!prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0))return 0;
+	return prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0);
+}
 #endif
 
 #endif

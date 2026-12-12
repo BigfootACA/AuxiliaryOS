@@ -99,6 +99,9 @@ static void exec_role_install(task *t, const exec_image *image)
 	if (t->aux_role == AUX_ROLE_ACCESSIBILITY && t->aux_role_instance &&
 		image->kifs_ino && t->aux_role_image == image->kifs_ino)
 		return;
+	/* A root shell stays admin for what it runs; giving up root ended it above. */
+	if (t->aux_role == AUX_ROLE_ADMIN && (!t->uid || !t->euid || !t->suid))
+		return;
 	t->aux_role = AUX_ROLE_NONE;
 	t->aux_role_instance = 0;
 	t->aux_role_service_uid = 0;

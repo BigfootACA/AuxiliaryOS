@@ -1,0 +1,12 @@
+name: test-role-ipc-ruid
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      execute: [/bin/role-probe, --ipc, ruid, /run/role-ipc-ruid]
+      user: root

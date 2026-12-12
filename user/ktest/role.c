@@ -6,6 +6,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<ipcbus.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -284,6 +285,100 @@ static bool role_probe_unit_uses_dedicated_binary(void)
 	return strstr(text, "command: /bin/role-probe2 ") != NULL;
 }
 
+/* Start a probe unit and wait until its report has marker in it. */
+static bool service_report(const char *unit, const char *output,
+	const char *marker, char *text, size_t size)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result reply = {0};
+	int bus = ipcbus_create();
+	bool found = false;
+
+	unlink(output);
+	text[0] = 0;
+	if (!args || bus < 0)
+		goto out;
+	ipcbus_value_set(args, "name", ipcbus_value_string(unit));
+	if (ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &reply) < 0 || reply.status < 0)
+		goto out;
+	test_wait_loop_state("role probe reports","unit=%s found=%d",unit,found) {
+		int fd = open(output, O_RDONLY | O_CLOEXEC);
+		ssize_t n = fd < 0 ? -1 : read(fd, text, size - 1);
+
+		if (fd >= 0)
+			close(fd);
+		if (n > 0) {
+			text[n] = 0;
+			found = strstr(text, marker) != NULL;
+			if (found)
+				break;
+		}
+		usleep(50000);
+	}
+out:
+	if (bus >= 0) {
+		ipcbus_result_release(bus, &reply);
+		ipcbus_destroy(bus);
+	}
+	ipcbus_value_free(args);
+	return found;
+}
+
+/* The status CoreReady gave a probe of this variant, or INT_MIN without a report. */
+static int ipc_probe_status(const char *variant, bool *unsupported)
+{
+	char unit[64], output[64], text[256];
+	const char *at;
+
+	snprintf(unit, sizeof(unit), "test-role-ipc-%s", variant);
+	snprintf(output, sizeof(output), "/run/role-ipc-%s", variant);
+	*unsupported = false;
+	if (!service_report(unit, output, "Call:", text, sizeof(text)))
+		return INT_MIN;
+	if (strstr(text, "Userns:\tunsupported")) {
+		*unsupported = true;
+		return INT_MIN;
+	}
+	at = strstr(text, "CoreReady:\t");
+	return at ? atoi(at + 11) : INT_MIN;
+}
+
+static void test_role_ipc(void)
+{
+	bool unsupported;
+	int status;
+
+	status = ipc_probe_status("admin", &unsupported);
+	check(status == 0, "a root admin shell may report core ready again");
+	status = ipc_probe_status("fork", &unsupported);
+	check(status == 0, "a root admin shell keeps admin through fork and exec");
+	status = ipc_probe_status("none", &unsupported);
+	check(status == -EPERM, "root with every capability and no admin role is refused");
+	status = ipc_probe_status("ruid", &unsupported);
+	check(status == -EPERM, "admin whose real uid is not root is refused");
+	status = ipc_probe_status("euid", &unsupported);
+	check(status == -EPERM, "admin whose effective uid is not root is refused");
+	status = ipc_probe_status("nocap", &unsupported);
+	check(status == -EPERM, "admin with CAP_SYS_ADMIN dropped is refused");
+	status = ipc_probe_status("userns", &unsupported);
+	check(unsupported || status == -EPERM, "root in a user namespace is refused");
+}
+
+static void test_role_grants(void)
+{
+	char text[256];
+
+	check(service_report("test-role-grant-root", "/run/role-grant-root",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tadmin"),
+		"a service with the grant opens a root shell as admin");
+	check(service_report("test-role-grant-nogrant", "/run/role-grant-nogrant",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
+		"a service without the grant opens a root shell with no role");
+	check(service_report("test-role-grant-user", "/run/role-grant-user",
+		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone"),
+		"a service opens a non-root user's shell with no role");
+}
+
 static void test_role_unit_paths(void)
 {
 	check(service_role_path_valid(
@@ -354,4 +449,6 @@ void test_roles(void)
 		"giving up all root user IDs clears the admin role");
 	check(service_role_probe("test-role-pending-admin-drop","/run/role-pending-admin-drop")==AUX_ROLE_NONE,
 		"giving up root before exec clears a pending admin grant");
+	test_role_ipc();
+	test_role_grants();
 }

@@ -173,6 +173,24 @@ static inline int adb_set_shell_identity(task *t)
 		ADB_SHELL_IDENTITY_FAIL_NONE);
 }
 
+/*
+ * The shell after adb root is a root shell and so belongs to admin; the
+ * ordinary shell keeps the identity above and no role. Apply before start.
+ */
+static inline int adb_shell_apply_role(task *t, bool root)
+{
+	if (!t)
+		return EINVAL;
+	if (!root)
+		return t->aux_role == AUX_ROLE_NONE ? 0 : EPERM;
+	if (t->uid || t->euid || t->suid)
+		return EPERM;
+	task_aux_role_install(t, AUX_ROLE_ADMIN, NULL, false);
+	/* An image still to be executed gets it too, and keeps it for its execs. */
+	t->aux_role_pending = AUX_ROLE_ADMIN;
+	return 0;
+}
+
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
 #define ADB_COMMAND_OPEN 0x4e45504fU
