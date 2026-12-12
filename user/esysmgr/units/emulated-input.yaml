@@ -3,10 +3,15 @@ type: service
 description: Keyboard event emulation
 after:
   - system
+  - desktop-session
 requires:
   - confd
+# its window opens only once the window manager holds the output: a window
+# made while the manager is still claiming it races the claim
 conditions:
-  bus-object: /kernel/input
+  bus-object:
+    - /kernel/input
+    - /desktop/wm/0/ready
   retry: 1
 service:
   mode: foreground

@@ -1309,6 +1309,40 @@ static void test_conditions(void){
 		"a unit whose conditions do not hold is skipped");
 }
 
+/*
+ * What a unit that waits on the window manager's ready object relies on:
+ * every listed bus object must be there, and one below a level of its own
+ * counts as one that is.
+ */
+static void test_bus_object_wait(void){
+	ipcbus_value*value=ipcbus_value_bool(true);
+	int first=-1,second=-1;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	write_file("/run/esysmgr/units/test-bus-wait.yaml",
+		"name: test-bus-wait\ntype: service\n"
+		"conditions:\n  bus-object:\n    - /test/bus-wait\n    - /test/bus-wait/0/ready\n  retry: 1\n"
+		"service:\n  mode: once\n  actions:\n    start:\n      command: /bin/true\n");
+	check(!call("DaemonReload",NULL)&&!call("Start","test-bus-wait")&&
+		field_is("test-bus-wait","status","start-waiting"),
+		"a unit whose bus objects are not there waits for them");
+	first=ipcbus_create_property(bus,"/test/bus-wait","State",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	sleep_ms(1500);
+	check(first>=0&&field_is("test-bus-wait","status","start-waiting"),
+		"one of two bus objects is not enough");
+	second=ipcbus_create_property(bus,"/test/bus-wait/0/ready","State",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	check(second>=0&&reaches("test-bus-wait","started",3000),
+		"a bus object below a level of its own releases the unit once it appears");
+	call("Stop","test-bus-wait");
+	check(reaches("test-bus-wait","stopped",3000)&&field_is("test-bus-wait","result","success"),
+		"the unit it released ends cleanly");
+	if(second>=0)ipcbus_close(second);
+	if(first>=0)ipcbus_close(first);
+	ipcbus_value_free(value);
+	unlink("/run/esysmgr/units/test-bus-wait.yaml");
+	check(!call("DaemonReload",NULL),"the temporary bus wait unit is dropped on reload");
+}
+
 static void test_whoami(void){
 	check(!call("Start","test-whoami")&&reaches("test-whoami","started",3000),
 		"a service starts as its user and group");
@@ -2890,6 +2924,7 @@ void test_esysmgr(void){
 	test_daemon();
 	test_conflicts();
 	test_conditions();
+	test_bus_object_wait();
 	test_whoami();
 	test_activation();
 	test_restart_and_reload();

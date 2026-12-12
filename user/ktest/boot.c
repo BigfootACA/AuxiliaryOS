@@ -457,6 +457,27 @@ static char*const desktop_pressure_argv[]={
 	"desktop-pressure",NULL,
 };
 
+static char*const desktop_startup_argv[]={
+	"/bin/sh","-c",
+	"echo 'desktop startup begin'; "
+	/* Asked for before any desktop exists, the keyboard service must wait for the window manager. */
+	"esysctl start emulated-input || exit 91; "
+	"esysctl status emulated-input | grep -q start-waiting || { echo DESKTOP_STARTUP_EARLY_WINDOW; exit 92; }; "
+	"echo DESKTOP_STARTUP_HELD; "
+	"esysctl start desktop-session || exit 93; "
+	"busctl --timeout 60000 wait /desktop/wm/0/ready State || { echo DESKTOP_STARTUP_NO_READY; exit 94; }; "
+	"wm_pid=$(pidof window-manager); "
+	"echo DESKTOP_STARTUP_READY; "
+	"busctl --timeout 60000 wait /system/emulated-input Gesture || { echo DESKTOP_STARTUP_NO_SERVICE; exit 95; }; "
+	"echo DESKTOP_STARTUP_SERVICE; "
+	/* Neither exits and starts again because the other showed a window while it was starting. */
+	"sleep 6; "
+	"[ \"$(pidof window-manager)\" = \"$wm_pid\" ] || { echo DESKTOP_STARTUP_WM_RESTARTED; exit 96; }; "
+	"pidof emulated-input >/dev/null || { echo DESKTOP_STARTUP_SERVICE_GONE; exit 97; }; "
+	"echo DESKTOP_STARTUP_OK",
+	"desktop-startup",NULL,
+};
+
 static char*const package_test_argv[]={
 	"/bin/sh","-c",
 	"echo 'pkgd selftest start'; "
@@ -701,6 +722,7 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--desktop-shell-input"))
 		return run("/bin/sh",desktop_shell_input_argv);
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
+	if(!strcmp(mode,"--desktop-startup"))return run("/bin/sh",desktop_startup_argv);
 	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
 	if(!strcmp(mode,"--telegram-bot-test")){
 		wait_network();

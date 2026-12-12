@@ -267,7 +267,7 @@ VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
-VALID_GROUPS="$VALID_GROUPS emulated-input"
+VALID_GROUPS="$VALID_GROUPS emulated-input desktop-startup"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
 VALID_GROUPS="$VALID_GROUPS dmabuf"
@@ -1411,7 +1411,7 @@ run_case(){
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		compress-kernel|compress-initramfs|httpd|video-memory|window-safe-area-smp4)memory=256;;
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
-		ff-handheld|ff-handheld-smoke|bootlogo-handoff)memory=512;;
+		ff-handheld|ff-handheld-smoke|bootlogo-handoff|desktop-startup)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
@@ -1646,6 +1646,9 @@ run_case(){
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
+	elif [ "$storage" = gpu-input ];then
+		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
+		extra="$extra -device virtio-keyboard-pci -device virtio-tablet-pci"
 	elif [ "$storage" = ramfb ];then
 		extra="$extra -device ramfb"
 	elif [ "$storage" = uas ];then
@@ -5524,6 +5527,21 @@ run_case "ff-service-idle-race" 1 yes \
 expect_in "ff-service-idle-race" "$LOGDIR/ff-service-idle-race.log" \
 	'ff-service-idle-race: [1-9][0-9]* checks, 0 failures' \
 	'leases keep a service alive until its idle timeout'
+
+run_case "desktop-startup" 1 yes \
+	"loglevel=6 desktop_startup_test poweroff_after_test" gpu-input
+expect_in "desktop-startup" "$LOGDIR/desktop-startup.log" \
+	'DESKTOP_STARTUP_HELD' \
+	'the keyboard service asked for before any desktop waits for the window manager'
+expect_in "desktop-startup" "$LOGDIR/desktop-startup.log" \
+	'DESKTOP_STARTUP_READY' \
+	'the window manager publishes that it holds its output'
+expect_in "desktop-startup" "$LOGDIR/desktop-startup.log" \
+	'DESKTOP_STARTUP_OK' \
+	'the window manager and the keyboard service both stay up once the service has its window'
+expect_count "desktop-startup" "$LOGDIR/desktop-startup.log" 0 \
+	'window-manager: open failed' \
+	'the window manager does not give up opening its output'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \

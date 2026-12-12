@@ -45,6 +45,7 @@ static const struct{
 	{"bootlogo_handoff_test","--bootlogo-handoff",false,true},
 	{"desktop_shell_input_test","--desktop-shell-input",false,true},
 	{"desktop_pressure_test","--desktop-pressure",false,true},
+	{"desktop_startup_test","--desktop-startup",false,true},
 	{"package_test","--package-test",false,true},
 	// telegram_bot_test=PORT:TOKEN:EXPECTED: the mock API server and the answer
 	{"telegram_bot_test","--telegram-bot-test",true,true},
