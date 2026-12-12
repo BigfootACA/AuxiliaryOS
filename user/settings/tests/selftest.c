@@ -2025,6 +2025,9 @@ static void test_window(void){
 	mock_services_open();
 	service_owner.secret_error=ENOKEY;
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
+	/* Keep this fixture desktop while exercising a short viewport. */
+	window_mock.caps.width = 800U;
+	window_mock.caps.form_factor = WINDOW_FORM_FACTOR_DESKTOP;
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	window_mock.hook=mock_panel_window;
 	check(gui_window_output_set_transport(&window_fake_ops,&window_mock)==0,
