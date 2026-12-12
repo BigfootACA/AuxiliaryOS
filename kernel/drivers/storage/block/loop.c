@@ -704,7 +704,6 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 	int free_index;
 	int r;
 	if(!config||!config->backing)return EINVAL;
-	if(config->direct_io)return EOPNOTSUPP;
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
@@ -728,7 +727,6 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size){
 	int r;
 	if(!config||!config->backing||index>=LOOP_LIMIT)return EINVAL;
-	if(config->direct_io)return EOPNOTSUPP;
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
