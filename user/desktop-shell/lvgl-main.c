@@ -402,6 +402,9 @@ typedef struct shell_state{
 	desktop_shell_network network;
 	bool network_due;
 	int battery_watch,network_watch,battery_names,network_names;
+	int output_caps_watch;
+	bool output_caps_due;
+	uint64_t output_caps_watch_retry_ms;
 	uint64_t status_watch_retry_ms;
 	bool shade_open;
 	/*
@@ -743,6 +746,14 @@ static uint64_t shell_now_ms(void);
 static uint32_t shell_lv_tick(void);
 static void shell_publish_workarea(shell_state*state,bool force);
 static void shell_rotation_lock_changed(shell_state*state);
+static int shell_build_ui(shell_state*state);
+static void shell_refresh_mobile_workspace(shell_state*state);
+static void shell_place_ime(shell_state*state);
+static int shell_present_blit(aux_lv_window*window);
+static void shell_apply_pointer_scale(shell_state*state);
+static int shell_resolve_mode(shell_state*state);
+static void shell_update_safe_area(shell_state*state);
+static void shell_resolve_dpi(shell_state*state);
 
 static int shell_ambient_draw(
 	void*opaque,lv_obj_t*screen,const gui_watch_ambient_event*event,
@@ -1354,6 +1365,36 @@ static void shell_status_watch(shell_state*state,uint64_t now){
 		if(state->network_names<0)complete=false;
 	}
 	state->status_watch_retry_ms=complete?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+}
+
+static void shell_output_caps_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	(void)bus,(void)subscription;
+	if(!state||!message)return;
+	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_LOST||
+		message->type==IPCBUS_MSG_UP)state->output_caps_due=true;
+	if(message->type==IPCBUS_MSG_HANGUP){
+		state->output_caps_watch=-1;
+		state->output_caps_watch_retry_ms=shell_now_ms()+1000U;
+		state->output_caps_due=true;
+		(void)ipcbus_close(subscription);
+	}
+}
+
+static void shell_output_caps_watch_retry(shell_state*state,uint64_t now){
+	int bus;
+	if(!state||state->output_caps_watch>=0||
+		(state->output_caps_watch_retry_ms&&now<state->output_caps_watch_retry_ms))return;
+	if((bus=gui_bus())<0){state->output_caps_watch_retry_ms=now+1000U;return;}
+	state->output_caps_watch=ipcbus_subscribe(
+		bus,"/kernel/window","OutputsChanged",shell_output_caps_event,state
+	);
+	if(state->output_caps_watch>=0){
+		state->output_caps_watch_retry_ms=0;
+		state->output_caps_due=true;
+	}else state->output_caps_watch_retry_ms=now+1000U;
 }
 
 static void shell_refresh_clock_text(void){
@@ -3273,6 +3314,69 @@ static void shell_update_safe_area(shell_state*state){
 		&prefs,state->width,state->height,state->rotation,
 		&state->status_h,&state->nav_h
 	);
+}
+
+static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps){
+	gui_display_info old_display_info;
+	uint32_t old_features,old_form_factor,old_dpi,old_ui_dpi;
+	uint32_t old_width,old_height;
+	shell_mode_kind old_ui_mode;
+	if(!state||!caps)return false;
+	old_features=state->output_features;
+	old_form_factor=state->form_factor;
+	old_dpi=state->output_dpi;
+	old_ui_dpi=state->prefs.dpi;
+	old_width=state->width;
+	old_height=state->height;
+	old_display_info=state->display_info;
+	old_ui_mode=state->ui_mode;
+	state->width=caps->width;
+	state->height=caps->height;
+	state->output_features=caps->features;
+	state->form_factor=caps->form_factor;
+	if(gui_form_factor_display_info(&state->display_info,caps)<0)
+		memset(&state->display_info,0,sizeof(state->display_info));
+	if(gui_window_caps_dpi(caps,&state->output_dpi)<0)state->output_dpi=0;
+	shell_resolve_dpi(state);
+	if(shell_resolve_mode(state)<0)return false;
+	shell_update_safe_area(state);
+	return old_features!=state->output_features||
+		old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
+		old_ui_dpi!=state->prefs.dpi||old_ui_mode!=state->ui_mode||
+		old_width!=state->width||old_height!=state->height||
+		old_display_info.width_mm!=state->display_info.width_mm||
+		old_display_info.height_mm!=state->display_info.height_mm||
+		old_display_info.firmware_form_factor!=state->display_info.firmware_form_factor||
+		old_display_info.physical_size!=state->display_info.physical_size||
+		old_display_info.touch!=state->display_info.touch||
+		old_display_info.stylus!=state->display_info.stylus||
+		old_display_info.keyboard!=state->display_info.keyboard;
+}
+
+static int shell_refresh_output_caps(shell_state*state){
+	gui_window_caps caps;
+	shell_mobile_view view;
+	size_t depth;
+	bool shade_open,old_mobile;
+	if(gui_window_output_caps(state->output,&caps)<0)return -1;
+	view=state->mobile_view;
+	depth=state->mobile_history.count;
+	shade_open=state->shade_open;
+	old_mobile=state->ui_mode==SHELL_MODE_MOBILE;
+	if(!shell_apply_output_caps(state,&caps))return 0;
+	if(!state->window)return 0;
+	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
+	if(shell_build_ui(state)<0)return -1;
+	if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
+		state->mobile_view=view;
+		state->mobile_history.count=depth;
+		shell_refresh_mobile_workspace(state);
+		shell_set_shade_open(state,shade_open);
+	}
+	shell_place_ime(state);
+	shell_apply_pointer_scale(state);
+	shell_publish_workarea(state,true);
+	return shell_present_blit(state->window);
 }
 
 static uint32_t shell_ime_height(const shell_state*state){
@@ -11524,6 +11628,7 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.network_watch=-1;
 	shell_main.battery_names=-1;
 	shell_main.network_names=-1;
+	shell_main.output_caps_watch=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
 	shell_main.handheld_watch=-1;
@@ -11801,6 +11906,7 @@ int desktop_shell_main(int argc,char**argv){
 	}
 	shell_prefs_watch_retry(&shell_main,shell_now_ms());
 	shell_status_watch(&shell_main,shell_now_ms());
+	shell_output_caps_watch_retry(&shell_main,shell_now_ms());
 	shell_main.battery_due=shell_main.network_due=true;
 	shell_main.prefs_due=true;
 	shell_wallpaper_watch(&shell_main,shell_now_ms());
@@ -11820,6 +11926,12 @@ int desktop_shell_main(int argc,char**argv){
 		shell_attach_wm(&shell_main,ms);
 		shell_prefs_watch_retry(&shell_main,ms);
 		shell_status_watch(&shell_main,ms);
+		shell_output_caps_watch_retry(&shell_main,ms);
+		if(shell_main.output_caps_due){
+			shell_main.output_caps_due=false;
+			if(shell_refresh_output_caps(&shell_main)<0)
+				fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(errno));
+		}
 		if(shell_child_event){
 			pid_t child;
 			int status;
@@ -11985,6 +12097,7 @@ close_shell:
 	if(shell_main.network_watch>=0)(void)ipcbus_close(shell_main.network_watch);
 	if(shell_main.battery_names>=0)(void)ipcbus_close(shell_main.battery_names);
 	if(shell_main.network_names>=0)(void)ipcbus_close(shell_main.network_names);
+	if(shell_main.output_caps_watch>=0)(void)ipcbus_close(shell_main.output_caps_watch);
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	if(shell_main.touchpad_wm_watching)

@@ -220,8 +220,14 @@ static int wait_operation(wm_state*state){
 
 static void test_output_event_waits(void){
 	static wm_state state={.bus=-1};
+	struct window_event capabilities={.type=WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED};
 	check(WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED!=WINDOW_EVENT_COMMIT_DONE,
 		"input capability notices use a distinct window event type");
+	state.output_check_pending=false;
+	state.output_check_ms=UINT64_MAX;
+	wm_state_note_output_event(&state,&capabilities);
+	check(state.output_check_pending&&state.output_check_ms==0,
+		"an input capability notice schedules a production output refresh");
 	wait_calls=0;
 	wait_busy_count=1;
 	wait_event_count=1;
@@ -3035,6 +3041,7 @@ static void test_output_refresh_reflow(void){
 	};
 	mock.output->caps.width=800;
 	mock.output->caps.height=600;
+	mock.output->caps.form_factor=WINDOW_FORM_FACTOR_DESKTOP;
 	mock.output->caps.output_generation=2;
 	state.output_width=1024;
 	state.output_height=768;
@@ -3113,6 +3120,7 @@ static void test_output_refresh_stale_refs(void){
 	};
 	mock.output->caps.width=800;
 	mock.output->caps.height=600;
+	mock.output->caps.form_factor=WINDOW_FORM_FACTOR_DESKTOP;
 	mock.output->caps.output_generation=2;
 	mock.stale_action_id=33;
 	mock.stale_action_error=ENOENT;

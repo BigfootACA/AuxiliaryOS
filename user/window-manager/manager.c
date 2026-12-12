@@ -6008,6 +6008,11 @@ void wm_state_note_output_event(
 		case WINDOW_EVENT_COMMIT_DONE:
 			bit=WM_OUTPUT_COMMIT_DONE;
 		break;
+		case WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED:
+			state->output_check_pending=true;
+			state->output_check_ms=0;
+			state->output_event_serial++;
+		return;
 		case WINDOW_EVENT_FIRMWARE_RETIRED:
 			bit=WM_OUTPUT_FIRMWARE_RETIRED;
 		break;
@@ -6875,6 +6880,9 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			if(event.type==WINDOW_EVENT_KEYBOARDS_CHANGED){
 				wm_set_keyboards(state,event.keyboards.count);
 				configuration_refresh=true;
+			}
+			if(event.type==WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED){
+				wm_state_note_output_event(state,&event);
 			}
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
