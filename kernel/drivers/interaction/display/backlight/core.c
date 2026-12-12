@@ -71,16 +71,18 @@ static int backlight_update_status_locked(backlight_device*backlight){
 		backlight_status_brightness(backlight));
 }
 
-static int backlight_parse_power(const void*buffer,size_t size,uint64_t*value){
-	char*text,*start,*end;
+static int backlight_parse_value(const void*buffer,size_t size,uint64_t*value){
+	char*text,*end;
 	if(!buffer||!size||!(text=malloc(size+1)))return ENOMEM;
 	memcpy(text,buffer,size),text[size]=0;
-	start=text;
-	while(*start&&isspace((unsigned char)*start))start++;
+	if(isspace((unsigned char)text[0])||text[0]=='-'){
+		free(text);
+		return EINVAL;
+	}
 	errno=0;
-	*value=strtoull(start,&end,0);
-	while(*end&&isspace((unsigned char)*end))end++;
-	if(errno==ERANGE||end==start||*end){
+	*value=strtoull(text,&end,0);
+	if(errno==ERANGE||end==text||
+		(text[size-1]=='\n'?end!=text+size-1:end!=text+size)){
 		errno=0;
 		free(text);
 		return EINVAL;
@@ -171,7 +173,7 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 	if(file->kind==BACKLIGHT_SYSFS_POWER){
 		uint64_t power;
 		unsigned previous;
-		if((r=backlight_parse_power(buffer,size,&power)))return r;
+		if((r=backlight_parse_value(buffer,size,&power)))return r;
 		if(power>UINT_MAX)return EINVAL;
 		mutex_lock(&file->backlight->lock);
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
@@ -186,7 +188,7 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 		return r;
 	}
 	if(file->kind!=BACKLIGHT_SYSFS_BRIGHTNESS)return EACCES;
-	if((r=sysfs_parse_u64(buffer,size,&value)))return r;
+	if((r=backlight_parse_value(buffer,size,&value)))return r;
 	if(value>UINT_MAX)return EINVAL;
 	return backlight_set_brightness(file->backlight,(unsigned)value);
 }

@@ -59,8 +59,7 @@ static int regulator_sysfs_render(
 				state="unknown";
 			else{
 				r=regulator_rdev_enabled(file->rdev);
-				if(r<0)return r;
-				state=r?"enabled":"disabled";
+				state=r<0?"unknown":r?"enabled":"disabled";
 			}
 		}
 		if(!(buffer=malloc(strlen(state)+2)))return ENOMEM;
@@ -75,7 +74,6 @@ static int regulator_sysfs_render(
 	}
 	if(file->kind==REGULATOR_SYSFS_OPMODE){
 		r=regulator_rdev_mode(file->rdev);
-		if(r<0)return r;
 		switch((unsigned)r){
 			case REGULATOR_MODE_FAST:mode="fast";break;
 			case REGULATOR_MODE_NORMAL:mode="normal";break;

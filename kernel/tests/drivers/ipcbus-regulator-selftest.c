@@ -71,6 +71,11 @@ static int mock_enabled(regulator_dev*rdev){
 	return ((struct mock_rail*)regulator_get_drvdata(rdev))->enabled?1:0;
 }
 
+static int mock_enabled_error(regulator_dev*rdev){
+	(void)rdev;
+	return EIO;
+}
+
 static int mock_get_selector(regulator_dev*rdev){
 	return (int)((struct mock_rail*)regulator_get_drvdata(rdev))->selector;
 }
@@ -123,6 +128,11 @@ static const regulator_ops mock_unknown_ops={
 	.enable=mock_enable,.disable=mock_disable,
 	.get_voltage_sel=mock_get_selector,.set_voltage_sel=mock_set_selector,
 	.get_mode=mock_get_mode,
+};
+
+static const regulator_ops mock_error_ops={
+	.enable=mock_enable,.disable=mock_disable,
+	.is_enabled=mock_enabled_error,.get_mode=mock_get_mode,
 };
 
 static int recv_changed(ipcbus_kconn*conn,int64_t*users,bool*enabled){
@@ -192,7 +202,7 @@ static int regulator_selftest(void){
 		.constraints=constraints};
 	regulator_config always_config={.dev=&always_dev,
 		.driver_data=&protected};
-	regulator_dev*tested=NULL,*always=NULL,*unknown=NULL;
+	regulator_dev*tested=NULL,*always=NULL,*unknown=NULL,*error_state=NULL;
 	regulator*first=NULL,*second=NULL,*third=NULL,*unused=NULL;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
@@ -387,15 +397,42 @@ static int regulator_selftest(void){
 		strlcpy(unknown_dev.id,"ipcbus-regulator-unknown",sizeof(unknown_dev.id));
 		unknown_config.dev=&unknown_dev;
 		unknown_desc.ops=&mock_unknown_ops;
+		rail.mode=REGULATOR_MODE_INVALID;
 		check((unknown=regulator_register(&unknown_desc,&unknown_config))!=NULL,
 			"register a regulator without is_enabled");
-			if(unknown){
+		if(unknown){
 			snprintf(unknown_path,sizeof(unknown_path),
 				"/sys/class/regulator/regulator.%u/state",unknown->id);
-				check(read_text(unknown_path,text,sizeof(text),&done)!=0,
-					"a regulator without is_enabled hides state");
+			check(read_text(unknown_path,text,sizeof(text),&done)!=0,
+				"a regulator without is_enabled hides state");
+			snprintf(unknown_path,sizeof(unknown_path),
+				"/sys/class/regulator/regulator.%u/opmode",unknown->id);
+			check(!read_text(unknown_path,text,sizeof(text),&done)&&
+				!strcmp(text,"unknown\n"),
+				"an invalid provider mode renders as unknown");
 			check(!regulator_unregister(unknown),"unregister the unknown-state regulator");
 			unknown=NULL;
+		}
+	}
+	{
+		regulator_desc error_desc=desc;
+		regulator_config error_config=config;
+		device error_dev={0};
+		char error_path[192];
+		strlcpy(error_dev.id,"ipcbus-regulator-error",sizeof(error_dev.id));
+		error_config.dev=&error_dev;
+		error_desc.ops=&mock_error_ops;
+		check((error_state=regulator_register(&error_desc,&error_config))!=NULL,
+			"register a regulator with a failing state reader");
+		if(error_state){
+			snprintf(error_path,sizeof(error_path),
+				"/sys/class/regulator/regulator.%u/state",error_state->id);
+			check(!read_text(error_path,text,sizeof(text),&done)&&
+				!strcmp(text,"unknown\n"),
+				"a failing state reader renders as unknown");
+			check(!regulator_unregister(error_state),
+				"unregister the failing-state regulator");
+			error_state=NULL;
 		}
 	}
 	if(!check((always=regulator_register(&always_desc,&always_config))!=NULL,
@@ -448,6 +485,7 @@ out:
 	if(third)regulator_put(third);
 	if(second)regulator_put(second);
 	if(first)regulator_put(first);
+	if(error_state)regulator_unregister(error_state);
 	if(tested)regulator_unregister(tested);
 	if(always){
 		mutex_lock_uninterruptible(&always->lock);

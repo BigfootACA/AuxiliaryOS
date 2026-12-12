@@ -10,6 +10,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<ctype.h>
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
@@ -165,6 +166,32 @@ static int rtc_sysfs_read(
 	return 0;
 }
 
+static int rtc_sysfs_write(void*context,const void*buffer,size_t size){
+	rtc_sysfs_file*file=context;
+	char*text,*end;
+	uint64_t value;
+	int r=0;
+	if(!file||file->kind!=RTC_SYSFS_MAX_USER_FREQ)return EACCES;
+	if(!buffer||!size||!(text=malloc(size+1)))return ENOMEM;
+	memcpy(text,buffer,size),text[size]=0;
+	if(isspace((unsigned char)text[0])||text[0]=='-')r=EINVAL;
+	if(!r){
+		errno=0;
+		value=strtoull(text,&end,0);
+		if(errno==ERANGE||end==text||
+			(text[size-1]=='\n'?end!=text+size-1:end!=text+size))
+			r=EINVAL;
+	}
+	free(text);
+	if(r)return r;
+	if(!value||value>4095)return EINVAL;
+	spinlock_lock(&rtc_lock);
+	if(rtc.dev!=file->dev)r=ENODEV;
+	else rtc.max_user_freq=(unsigned)value;
+	spinlock_unlock(&rtc_lock);
+	return r;
+}
+
 static rtc_sysfs_file*rtc_sysfs_create(
 	device*dev,unsigned index,enum rtc_sysfs_kind kind,const char*name
 ){
@@ -176,8 +203,10 @@ static rtc_sysfs_file*rtc_sysfs_create(
 	memcpy(file->path,path,(size_t)used+1);
 	file->dev=dev,file->kind=kind;
 	file->attribute=(sysfs_attribute){
-		.path=file->path,.mode=0444,.context=file,
+		.path=file->path,
+		.mode=kind==RTC_SYSFS_MAX_USER_FREQ?0644:0444,.context=file,
 		.read=rtc_sysfs_read,.get_size=rtc_sysfs_size,
+		.write=kind==RTC_SYSFS_MAX_USER_FREQ?rtc_sysfs_write:NULL,
 	};
 	return file;
 }

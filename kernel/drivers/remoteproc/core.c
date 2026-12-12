@@ -260,8 +260,7 @@ static int remoteproc_sysfs_write_firmware(void*context,const void*buffer,size_t
 		remoteproc_sysfs_store_hook(rproc,REMOTEPROC_SYSFS_FIRMWARE,
 			remoteproc_sysfs_store_hook_arg);
 	#endif
-	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE&&
-	   remoteproc_get_state(rproc)!=REMOTEPROC_FAILED){
+	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE){
 		mutex_unlock(&rproc->operation_lock);
 		return EBUSY;
 	}

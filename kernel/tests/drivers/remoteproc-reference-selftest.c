@@ -379,9 +379,13 @@ static int remoteproc_reference_selftest(void){
 			"stop rejects a failed processor like Linux");
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/firmware",
 			rproc.index);
+		check(sysfs_write_text(path,"corrected.mdt\n")==EBUSY&&
+			remoteproc_sysfs_text(&rproc,"firmware","unused.mdt\n"),
+			"reject firmware changes after a failed boot like Linux");
+		rproc.state=REMOTEPROC_OFFLINE;
 		check(!sysfs_write_text(path,"corrected.mdt\n")&&
 			remoteproc_sysfs_text(&rproc,"firmware","corrected.mdt\n"),
-			"accept corrective firmware after a failed boot");
+			"accept corrective firmware after returning offline");
 		snprintf(path,sizeof(path),"/sys/class/remoteproc/remoteproc%u/state",
 			rproc.index);
 		test_firmware_available=true;

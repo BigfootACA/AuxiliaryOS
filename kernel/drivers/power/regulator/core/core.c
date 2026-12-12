@@ -155,7 +155,6 @@ int regulator_rdev_mode(regulator_dev*rdev){
 	ops=rdev->desc->ops;
 	mode=ops&&ops->get_mode?ops->get_mode(rdev):REGULATOR_MODE_INVALID;
 	mutex_unlock(&rdev->lock);
-	if(!mode)return ENOTSUP;
 	if(mode>INT_MAX)return ERANGE;
 	return (int)mode;
 }

@@ -432,6 +432,28 @@ static void test_user_epoch_survives(void){
 		"RTC hctosys stays clear after a user-set clock");
 	check(rtc_sysfs_text(base,"max_user_freq","64\n"),
 		"RTC publishes Linux max_user_freq");
+	if(snprintf(path,sizeof(path),"%s/max_user_freq",base)<(int)sizeof(path)){
+		check(file_open(NULL,&opened,path,FILE_READ|FILE_WRITE)==0&&opened,
+			"RTC max_user_freq is writable");
+		if(opened){
+			check(!file_write(opened,"128\n",4,&done),
+				"RTC max_user_freq accepts a Linux value");
+			file_unref(opened),opened=NULL;
+		}
+		check(rtc_sysfs_text(base,"max_user_freq","128\n"),
+			"RTC max_user_freq reports a written value");
+		check(!file_open(NULL,&opened,path,FILE_READ|FILE_WRITE),
+			"reopen RTC max_user_freq for range checks");
+		if(opened){
+			check(file_write(opened,"0\n",2,&done)==EINVAL,
+				"RTC max_user_freq rejects zero");
+			check(file_write(opened,"4096\n",5,&done)==EINVAL,
+				"RTC max_user_freq rejects values above 4095");
+			file_unref(opened),opened=NULL;
+		}
+		check(rtc_sysfs_text(base,"max_user_freq","128\n"),
+			"RTC max_user_freq keeps its value after invalid writes");
+	}
 	if(snprintf(path,sizeof(path),"%s/since_epoch",base)<(int)sizeof(path)&&
 		!file_open(NULL,&opened,path,FILE_READ)){
 		if(!file_read(opened,text,sizeof(text)-1,&done)){

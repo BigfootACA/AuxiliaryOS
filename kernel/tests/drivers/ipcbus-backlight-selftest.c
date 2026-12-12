@@ -183,6 +183,17 @@ static int backlight_selftest(void){
 	}
 	check(type_ok,"sysfs reports the provider backlight type");
 	if(file){file_unref(file);file=NULL;}
+	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/brightness",
+		FILE_READ|FILE_WRITE),"open the Linux brightness view");
+	if(file){
+		check(!file_write(file,"0x20\n",5,&done)&&mock.brightness==32&&
+			mock_value==32,"brightness accepts Linux base-zero values");
+		check(file_write(file," 32\n",4,&done)==EINVAL&&mock.brightness==32,
+			"brightness rejects Linux leading whitespace");
+		check(!file_write(file,"70\n",3,&done)&&mock.brightness==70&&
+			mock_value==70,"brightness restores the reference step");
+		file_unref(file),file=NULL;
+	}
 	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
 		FILE_READ|FILE_WRITE),"open the Linux bl_power view");
 	if(file){
@@ -203,8 +214,8 @@ static int backlight_selftest(void){
 			mock_value==70,"clearing bl_power restores the brightness");
 		check(!file_write(file,"0x4\n",4,&done)&&mock.bl_power==4,
 			"bl_power accepts Linux base-zero values");
-		check(!file_write(file," 0\n",3,&done)&&mock.bl_power==0,
-			"bl_power accepts Linux leading whitespace");
+		check(file_write(file," 0\n",3,&done)==EINVAL&&mock.bl_power==4,
+			"bl_power rejects Linux leading whitespace");
 		file_unref(file),file=NULL;
 	}
 	check(!backlight_disable(&mock)&&mock.bl_power==4,
