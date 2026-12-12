@@ -521,12 +521,85 @@ static void test_window(void){
 	window_fake_fini(&window_mock);
 }
 
+static lv_obj_t*first_button(lv_obj_t*obj){
+	uint32_t count;
+	if(!obj)return NULL;
+	if(lv_obj_check_type(obj,&lv_button_class))return obj;
+	count=lv_obj_get_child_count(obj);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*button=first_button(lv_obj_get_child(obj,(int32_t)index));
+		if(button)return button;
+	}
+	return NULL;
+}
+
+/* System Monitor deliberately keeps its app-bar actions out of keyboard focus. */
+static void test_handheld_app_bar_focus(void){
+	struct aux_lv_window_create options={
+		.width=800,.height=600,
+		.title="System Monitor handheld app bar",
+		.ops=&window_fake_ops,
+		.ops_opaque=&window_mock,
+	};
+	system_monitor_model*model=sysmon_model();
+	aux_lv_window*window;
+	lv_display_t*display;
+	lv_obj_t*screen,*panel,*overflow,*top,*child,*pause;
+	lv_group_t*group;
+	mock_backend_fill_processes(1);
+	window_fake_init(&window_mock,800,600);
+	window_mock.caps.form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+	window_mock.caps.width_mm=160;
+	window_mock.caps.height_mm=90;
+	check(system_monitor_model_init(model,&mock_backend_ops,&backend,1000)==0&&
+		system_monitor_model_refresh(model,true)==1,
+		"handheld System Monitor app-bar fixture has a process snapshot");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"handheld System Monitor opens its window");
+	if(!window){
+		system_monitor_model_destroy(model);
+		window_fake_fini(&window_mock);
+		return;
+	}
+	screen=aux_lv_window_screen(window);
+	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
+	aux_lv_fonts_apply(lv_obj_get_display(screen));
+	sysmon_build(screen,NULL);
+	display=lv_obj_get_display(screen);
+	group=lv_group_get_default();
+	top=lv_display_get_layer_top(display);
+	panel=NULL;
+	overflow=NULL;
+	for(int32_t index=0;index<lv_obj_get_child_count(top);index++){
+		child=lv_obj_get_child(top,index);
+		if(lv_obj_has_flag(child,LV_OBJ_FLAG_HIDDEN)&&
+			!lv_obj_check_type(child,&lv_button_class)&&lv_obj_get_child_count(child))
+			panel=child;
+		if(lv_obj_check_type(child,&lv_button_class))
+			overflow=child;
+	}
+	pause=first_button(panel);
+	check(overflow&&panel&&pause&&lv_obj_get_group(pause)!=group,
+		"System Monitor app-bar actions start outside handheld focus");
+	if(overflow){
+		lv_obj_send_event(overflow,LV_EVENT_CLICKED,NULL);
+		check(!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)&&
+			lv_obj_get_group(pause)!=group,
+			"System Monitor app-bar opt-outs stay out of focus in the open tray");
+	}
+	sysmon_teardown();
+	aux_lv_window_destroy(window);
+	system_monitor_model_destroy(model);
+	window_fake_fini(&window_mock);
+}
+
 int main(void){
 	test_model_refresh_and_view();
 	test_dynamic_process_storage();
 	test_signal_confirmation();
 	test_confirmation_refresh_lifecycle();
 	test_window();
+	test_handheld_app_bar_focus();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);
 		return 1;

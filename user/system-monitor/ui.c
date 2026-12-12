@@ -615,7 +615,7 @@ static void sysmon_tick(lv_timer_t*timer){
 
 static lv_obj_t*sysmon_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
-	lv_group_remove_obj(button);
+	aux_m3_app_bar_remove_focus(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,NULL);
 	return button;
 }

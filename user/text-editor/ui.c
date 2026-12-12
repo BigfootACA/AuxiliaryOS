@@ -557,7 +557,7 @@ static void editor_scrolled(lv_event_t*event){
 /* The icons say nothing to a screen reader: each button is named for what it does. */
 static lv_obj_t*editor_bar_action(lv_obj_t*bar,const char*icon,gui_text_editor_action action,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
-	lv_group_remove_obj(button);
+	aux_m3_app_bar_remove_focus(button);
 	lv_obj_add_event_cb(button,editor_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)action);
 	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;

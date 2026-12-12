@@ -331,7 +331,7 @@ static lv_obj_t*viewer_button(lv_obj_t*parent,const char*icon,lv_event_cb_t call
 
 static lv_obj_t*viewer_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
-	lv_group_remove_obj(button);
+	aux_m3_app_bar_remove_focus(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
 	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
