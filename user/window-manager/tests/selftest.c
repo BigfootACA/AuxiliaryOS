@@ -845,11 +845,10 @@ static void test_input_production_authorization(void){
 	check(opened==0,"open the real WM input bindings");
 	if(opened<0)goto out;
 	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,0,-EPERM,"focused");
-	check(mock.count>=3&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
-		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK)&&
-		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0),
-		"root reaches the focused target through both input methods while ADB shell uses SendInput");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"focused");
+	check(mock.count==2&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
+		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK),
+		"root reaches the focused target through both input methods while ADB shell cannot SendInput");
 	mock.count=0;
 	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
 	wm_test_input_caller(&state,0,0,shell,touch,0,0,"shell without focus");
@@ -868,7 +867,7 @@ static void test_input_production_authorization(void){
 	state.locked=true;
 	state.lock_id=target;
 	wm_test_input_caller(&state,0,0,target,touch,-EBUSY,-EBUSY,"locked focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EBUSY,-EPERM,"locked focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"locked focus");
 	state.locked=false;
 	state.lock_id=0;
 	check(!mock.count,"denied callers and locked focus produce no injected events");
@@ -882,7 +881,7 @@ static void test_input_production_authorization(void){
 	if(shown<0||state.modal_id!=modal||wm_test_focused_id!=modal)goto out;
 	mock.count=0;
 	wm_test_input_caller(&state,0,0,modal,touch,-EBUSY,-EBUSY,"modal focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EBUSY,-EPERM,"modal focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EACCES,-EPERM,"modal focus");
 	check_named(!mock.count,"focused modal receives no injected events");
 	check(wm_test_modal_call(&state,owner,"HideModal",modal)==0&&
 		!state.modal_id&&wm_test_focused_id==target,
@@ -890,7 +889,7 @@ static void test_input_production_authorization(void){
 	mock.count=0;
 	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
 	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EPERM,-EPERM,"kiosk");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"kiosk");
 	check(!mock.count,"kiosk produces no injected events");
 out:
 	if(owner>=0)(void)ipcbus_destroy(owner);
@@ -5138,11 +5137,27 @@ static void test_handheld_kiosk_input_policy(void)
 		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
 		"root SendInput keeps working without owning the Desktop Shell");
 	mock.count=0;
-	message.uid=ADB_SHELL_UID;
+	for(unsigned role=AUX_ROLE_NONE;role<=AUX_ROLE_ACCESSIBILITY;role++){
+		message.uid=ADB_SHELL_UID;
+		message.role=role;
+		check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
+			"the ADB shell uid cannot SendInput under any role");
+	}
+	message.uid=0;
+	message.role=AUX_ROLE_ACCESSIBILITY;
+	check(wm_on_send_input(0,NULL,&message,&state)==-EACCES&&!mock.count,
+		"an accessibility service cannot SendInput");
+	message.role=AUX_ROLE_NONE;
 	check(wm_on_send_input(0,NULL,&message,&state)==0&&
 		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
-		"ADB shell SendInput keeps working without owning the Desktop Shell");
-	message.uid=0;
+		"a root shell without a role can SendInput");
+	mock.count=0;
+	message.role=AUX_ROLE_ADMIN;
+	check(wm_on_send_input(0,NULL,&message,&state)==0&&
+		wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,frame.client_id,0),
+		"a full-root administrator can SendInput");
+	mock.count=0;
+	message.role=AUX_ROLE_SERVICE;
 	ipcbus_writer_init(&touch_writer, NULL, 0);
 	ipcbus_write_map_begin(&touch_writer);
 	wm_test_put_int(&touch_writer, "id", WINDOW_UAPI_ID_AUTO);

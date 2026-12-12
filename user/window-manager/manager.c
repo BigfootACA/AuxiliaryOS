@@ -3750,6 +3750,15 @@ static bool wm_input_uid_authorized(const ipcbus_message*message){
 	return message->uid==0||message->uid==ADB_SHELL_UID;
 }
 
+/*
+ * Raw device input is root's: the administrator's own shell, whatever role it
+ * carries, or a service. The shell's uid is not root, and an accessibility
+ * service reads input without making it.
+ */
+static bool wm_send_input_caller_authorized(const ipcbus_message*message){
+	return message->uid==0&&message->role!=AUX_ROLE_ACCESSIBILITY;
+}
+
 static int wm_authorize_window_control(
 	wm_state*state,const ipcbus_message*message,uint32_t id
 ){
@@ -5154,7 +5163,7 @@ int32_t wm_on_send_input(
 		timestamp<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
 		sequence<0)return wm_bus_error(call,EINVAL);
-	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
+	if(!wm_send_input_caller_authorized(message))return wm_bus_error(call,EACCES);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	id=input_id==WINDOW_UAPI_ID_AUTO?0:(uint32_t)input_id;
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
@@ -5731,8 +5740,8 @@ int wm_bus_open(wm_state*state){
 	state->bus_methods=bindings;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
-		bool input=methods[index].callback==wm_on_send_input||
-			methods[index].callback==wm_on_inject_key||
+		/* SendInput is no shell command: its method is the owner's, not the shell group's. */
+		bool input=methods[index].callback==wm_on_inject_key||
 			methods[index].callback==wm_on_screenshot;
 		gid_t method_gid=input?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
