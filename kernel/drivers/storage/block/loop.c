@@ -24,6 +24,14 @@
 #define LOOP_MIN_BLOCK 512U
 #define LOOP_MAX_BLOCK 4096U
 
+typedef enum loop_state{
+	LOOP_STATE_UNBOUND,
+	LOOP_STATE_CONFIGURING,
+	LOOP_STATE_BOUND,
+	LOOP_STATE_RUNDOWN,
+	LOOP_STATE_REMOVING,
+}loop_state;
+
 typedef struct loop_device{
 	gendisk disk;
 	request_queue queue;
@@ -32,14 +40,14 @@ typedef struct loop_device{
 	uint64_t bytes;
 	uint64_t size_limit;
 	unsigned block;
-	bool used;
-	bool rundown;
+	loop_state state;
 	bool detach_active;
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
 	bool registered;
 	bool rescan_blocked;
+	bool sysfs_registered;
 	char file_name[LO_NAME_SIZE];
 	struct sysfs_attribute sysfs[6];
 	char sysfs_path[6][FILE_PATH_MAX];
@@ -47,6 +55,14 @@ typedef struct loop_device{
 }loop_device;
 
 static mutex loop_lock=mutex_initiator("loop");
+
+static loop_state loop_state_read(loop_device*loop){
+	return loop?__atomic_load_n(&loop->state,__ATOMIC_ACQUIRE):LOOP_STATE_UNBOUND;
+}
+
+static void loop_state_write(loop_device*loop,loop_state state){
+	__atomic_store_n(&loop->state,state,__ATOMIC_RELEASE);
+}
 
 static int loop_sysfs_value(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
 static int loop_sysfs_size(void*context,size_t*size);
@@ -59,9 +75,18 @@ static int loop_sysfs_format(loop_device*loop,unsigned index,char*out,size_t siz
 	char value[FILE_PATH_MAX];
 	uint64_t number=0;
 	bool flag=false;
-	mutex_lock_uninterruptible(&loop_lock);
+	if(!loop||index>=ARRAY_SIZE(loop_sysfs_names)||!out)return EINVAL;
+	if(loop_state_read(loop)!=LOOP_STATE_BOUND||mutex_trylock(&loop_lock))return ENXIO;
+	if(loop->state!=LOOP_STATE_BOUND){
+		mutex_unlock(&loop_lock);
+		return ENXIO;
+	}
 	switch(index){
-	case 0:strlcpy(value,loop->file_name,sizeof(value));break;
+	case 0:
+		if(loop->backing&&file_get_path(loop->backing,value,sizeof(value)))
+			break;
+		value[0]=0;
+		break;
 	case 1:number=loop->offset;snprintf(value,sizeof(value),"%llu",(unsigned long long)number);break;
 	case 2:number=loop->size_limit;snprintf(value,sizeof(value),"%llu",(unsigned long long)number);break;
 	case 3:flag=loop->autoclear;snprintf(value,sizeof(value),"%u",flag);break;
@@ -74,9 +99,10 @@ static int loop_sysfs_format(loop_device*loop,unsigned index,char*out,size_t siz
 
 static int loop_sysfs_size(void*context,size_t*size){
 	char value[FILE_PATH_MAX];
+	int r;
 	if(!context||!size)return EINVAL;
 	struct{struct loop_device*loop;unsigned index;}*ctx=context;
-	if(loop_sysfs_format(ctx->loop,ctx->index,value,sizeof(value)))return EOVERFLOW;
+	if((r=loop_sysfs_format(ctx->loop,ctx->index,value,sizeof(value))))return r;
 	*size=strlen(value);return 0;
 }
 
@@ -85,7 +111,9 @@ static int loop_sysfs_value(void*context,uint64_t offset,void*buffer,size_t size
 	struct{struct loop_device*loop;unsigned index;}*ctx=context;
 	loop_device*loop=ctx->loop;
 	unsigned index=ctx->index;
-	if(!buffer||!done||loop_sysfs_format(loop,index,value,sizeof(value)))return EINVAL;
+	int r;
+	if(!buffer||!done)return EINVAL;
+	if((r=loop_sysfs_format(loop,index,value,sizeof(value))))return r;
 	*done=offset<strlen(value)?MIN(size,strlen(value)-(size_t)offset):0;
 	if(*done)memcpy(buffer,value+offset,*done);
 	return 0;
@@ -128,6 +156,8 @@ static loop_detach_test_hook detach_test_hook;
 static void*detach_test_private;
 static loop_open_test_hook open_test_hook;
 static void*open_test_private;
+static loop_open_test_hook remove_test_hook;
+static void*remove_test_private;
 
 void loop_set_detach_test_hook(loop_detach_test_hook hook,void*private){
 	detach_test_hook=hook;
@@ -138,18 +168,26 @@ void loop_set_open_test_hook(loop_open_test_hook hook,void*private){
 	open_test_hook=hook;
 	open_test_private=private;
 }
+
+void loop_set_remove_test_hook(loop_open_test_hook hook,void*private){
+	remove_test_hook=hook;
+	remove_test_private=private;
+}
 #endif
 
 static loop_device*loop_find_locked(const char*name){
 	if(!name)return NULL;
 	for(unsigned i=0;i<LOOP_LIMIT;i++)
-		if(loops[i].used&&!strcmp(loops[i].disk.name,name))return loops+i;
+		if((loop_state_read(loops+i)==LOOP_STATE_BOUND||
+			loop_state_read(loops+i)==LOOP_STATE_RUNDOWN)&&
+			!strcmp(loops[i].disk.name,name))return loops+i;
 	return NULL;
 }
 
 static int loop_register_locked(loop_device*loop){
 	int r;
 	if(!loop)return EINVAL;
+	if(loop_state_read(loop)!=LOOP_STATE_UNBOUND)return EBUSY;
 	if(loop->registered)return 0;
 	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
 	/* Keep an unbound device visible with a nonzero placeholder capacity;
@@ -160,10 +198,6 @@ static int loop_register_locked(loop_device*loop){
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
 	if((r=add_disk(&loop->disk)))return r;
-	if((r=loop_sysfs_register(loop))){
-		del_disk(&loop->disk);
-		return r;
-	}
 	loop->registered=true;
 	loop->disk.capacity=0;
 	return 0;
@@ -176,7 +210,8 @@ static int loop_register_index_locked(unsigned index){
 
 static int loop_free_index_locked(bool create){
 	for(unsigned i=0;i<LOOP_LIMIT;i++){
-		if(loops[i].registered&&(!loops[i].used&&!loops[i].rundown))return (int)i;
+		if(loops[i].registered&&loop_state_read(loops+i)==LOOP_STATE_UNBOUND)
+			return (int)i;
 		if(create&&!loops[i].registered){
 			int r=loop_register_locked(loops+i);
 			if(r)return -r;
@@ -200,7 +235,8 @@ bool loop_disk_open_allowed(gendisk*disk){
 	if(!loop||disk->ops!=&loop_ops)return true;
 	bool allowed;
 	mutex_lock_uninterruptible(&loop_lock);
-	allowed=!loop->rundown;
+	allowed=loop_state_read(loop)!=LOOP_STATE_RUNDOWN&&
+		loop_state_read(loop)!=LOOP_STATE_REMOVING;
 	mutex_unlock(&loop_lock);
 #ifdef CONFIG_FULL_SELFTEST
 	if(allowed&&open_test_hook)open_test_hook(open_test_private);
@@ -217,7 +253,9 @@ static int loop_open_reserve(gendisk*disk){
 	if(open_test_hook)open_test_hook(open_test_private);
 #endif
 	spinlock_lock(&disk->lifetime_lock);
-	if(!disk->registered||disk->removing||loop->rundown)r=ENXIO;
+	if(!disk->registered||disk->removing||loop_state_read(loop)==LOOP_STATE_CONFIGURING||
+		loop_state_read(loop)==LOOP_STATE_RUNDOWN||loop_state_read(loop)==LOOP_STATE_REMOVING)
+		r=ENXIO;
 	else if(disk->openers==UINT_MAX)r=EOVERFLOW;
 	else disk->openers++;
 	spinlock_unlock(&disk->lifetime_lock);
@@ -242,7 +280,7 @@ static int loop_validate_backing(file*backing,gendisk*target){
 		if(!disk||disk->ops!=&loop_ops)break;
 		if(disk==target)return EBADF;
 		loop=disk->private;
-		if(!loop||!loop->used||loop->rundown||!loop->backing)return EINVAL;
+		if(!loop||loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)return EINVAL;
 		at=loop->backing;
 	}
 	if(at&&blk_file_disk(at)&&blk_file_disk(at)->ops==&loop_ops)return EBADF;
@@ -256,7 +294,8 @@ static int loop_set_capacity(const char*name){
 	uint64_t bytes;
 	int r;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!(loop=loop_find_locked(name))||loop->rundown||!loop->backing){
+	if(!(loop=loop_find_locked(name))||loop_state_read(loop)!=LOOP_STATE_BOUND||
+		!loop->backing){
 		mutex_unlock(&loop_lock);
 		return ENXIO;
 	}
@@ -287,7 +326,7 @@ static int loop_submit(gendisk*d,bio*b){
 	bool read_only;
 	if(unlikely(!loop||!b))RET(EINVAL);
 	mutex_lock_uninterruptible(&loop_lock);
-	if(unlikely(!loop->used||!loop->backing||loop->rundown)){
+	if(unlikely(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)){
 		mutex_unlock(&loop_lock);
 		RET(ENXIO);
 	}
@@ -330,7 +369,7 @@ static void loop_release(gendisk*d);
 static int loop_status64(loop_device*loop,struct loop_info64*info){
 	if(!loop||!info)return EINVAL;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!loop->used||loop->rundown){
+	if(loop_state_read(loop)!=LOOP_STATE_BOUND){
 		mutex_unlock(&loop_lock);
 		return ENXIO;
 	}
@@ -376,7 +415,7 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 		return EINVAL;
 	if(info->lo_offset>INT64_MAX||info->lo_sizelimit>INT64_MAX)return EOVERFLOW;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!loop->used||loop->rundown){r=ENXIO;goto out;}
+	if(loop_state_read(loop)!=LOOP_STATE_BOUND){r=ENXIO;goto out;}
 	config=(struct loop_device_config){
 		.backing=loop->backing,
 		.offset_bytes=info->lo_offset,
@@ -392,7 +431,6 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	loop->bytes=bytes;
 	loop->autoclear=config.autoclear;
 	loop->partscan=config.partscan;
-	loop->rundown=false;
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	loop->disk.logical_block_size=block;
@@ -432,6 +470,10 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 			.backing=backing,
 			.read_only=!!(config.info.lo_flags&LO_FLAGS_READ_ONLY)||
 				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
+			/* Linux promotes an O_DIRECT backing to effective DIO.  The
+			 * configure path applies the capability check and clears the
+			 * flag when the file cannot actually do DIO. */
+			.direct_io=has_bit(backing->flags,FILE_DIRECT),
 		};
 		r=loop_configure_slot((unsigned)(loop-loops),&internal,NULL,0);
 		file_unref(backing);
@@ -456,7 +498,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
 			.autoclear=!!(config.info.lo_flags&LO_FLAGS_AUTOCLEAR),
 			.partscan=!!(config.info.lo_flags&LO_FLAGS_PARTSCAN),
-			.direct_io=false,
+			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO),
 			.logical_block_bytes=config.block_size,
 		};
 		memcpy(internal.file_name,config.info.lo_file_name,
@@ -467,14 +509,14 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_CLR_FD){
 		mutex_lock_uninterruptible(&loop_lock);
-		if(!loop->used||loop->rundown)r=ENXIO;
+		if(loop_state_read(loop)!=LOOP_STATE_BOUND)r=ENXIO;
 		else{
 			unsigned openers;
 			spinlock_lock(&loop->disk.lifetime_lock);
 			openers=loop->disk.openers;
 			spinlock_unlock(&loop->disk.lifetime_lock);
 			loop->autoclear=true;
-			loop->rundown=openers<=1;
+			if(openers<=1)loop_state_write(loop,LOOP_STATE_RUNDOWN);
 			r=0;
 		}
 		mutex_unlock(&loop_lock);
@@ -516,7 +558,20 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
 		return loop_set_capacity(loop->disk.name);
 	}
-	if(action==LOOP_SET_DIRECT_IO)return EOPNOTSUPP;
+	if(action==LOOP_SET_DIRECT_IO){
+		bool enabled=value!=0;
+		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+		mutex_lock_uninterruptible(&loop_lock);
+		if(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)r=ENXIO;
+		else if(enabled&&!file_can_direct(loop->backing))r=EINVAL;
+		else{
+			loop->direct_io=enabled;
+			loop_object_changed(loop->disk.name,"Backing");
+			r=0;
+		}
+		mutex_unlock(&loop_lock);
+		return r;
+	}
 	if(action==LOOP_SET_BLOCK_SIZE||action==LOOP_CHANGE_FD)return EOPNOTSUPP;
 	return EINVAL;
 }
@@ -557,25 +612,25 @@ static int loop_geometry(file*backing,const struct loop_device_config*config,
 	return 0;
 }
 
-static int loop_configure_locked(unsigned index,
+static int loop_configure_prepare_locked(unsigned index,
 	const struct loop_device_config*config,char*name,size_t name_size){
 	loop_device*loop=loops+index;
 	unsigned block;
 	uint64_t bytes;
 	int r;
-	if(loop->used||loop->rundown)return EBUSY;
+	if(loop_state_read(loop)!=LOOP_STATE_UNBOUND)return EBUSY;
 	if((r=loop_validate_backing(config->backing,&loop->disk)))return r;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
 	if((r=loop_register_locked(loop)))return r;
+	loop_state_write(loop,LOOP_STATE_CONFIGURING);
 	loop->backing=file_ref(config->backing);
 	loop->offset=config->offset_bytes;
 	loop->bytes=bytes;
 	loop->size_limit=config->size_limit_bytes;
 	loop->block=block;
-	loop->rundown=false;
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
-	loop->direct_io=config->direct_io;
+	loop->direct_io=config->direct_io&&file_can_direct(config->backing);
 	__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
@@ -590,14 +645,57 @@ static int loop_configure_locked(unsigned index,
 		MIN(sizeof(loop->file_name),sizeof(config->file_name)));
 	if(!loop->file_name[0]&&config->backing->name[0])
 		strlcpy(loop->file_name,config->backing->name,sizeof(loop->file_name));
-	loop->used=true;
+	if(name)strlcpy(name,loop->disk.name,name_size);
+	return 0;
+}
+
+static void loop_configure_rollback_locked(loop_device*loop){
+	file*backing;
+	if(!loop)return;
+	backing=loop->backing;
+	loop->backing=NULL;
+	if(backing)file_unref(backing);
+	loop->offset=0;
+	loop->bytes=0;
+	loop->size_limit=0;
+	loop->block=BLOCK_SECTOR_SIZE;
+	loop->autoclear=false;
+	loop->partscan=false;
+	loop->direct_io=false;
+	loop->sysfs_registered=false;
+	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
+	spinlock_lock(&loop->disk.lifetime_lock);
+	loop->disk.capacity=0;
+	loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+	loop->disk.read_only=false;
+	loop->disk.no_media=true;
+	loop->disk.no_partition_scan=true;
+	spinlock_unlock(&loop->disk.lifetime_lock);
+	memset(loop->file_name,0,sizeof(loop->file_name));
+	loop_state_write(loop,LOOP_STATE_UNBOUND);
+}
+
+static int loop_configure_finish(loop_device*loop,
+	const struct loop_device_config*config,char*name,size_t name_size){
+	int r=loop_sysfs_register(loop);
+	mutex_lock_uninterruptible(&loop_lock);
+	if(r||loop_state_read(loop)!=LOOP_STATE_CONFIGURING){
+		loop_configure_rollback_locked(loop);
+		mutex_unlock(&loop_lock);
+		return r?r:EBUSY;
+	}
+	loop->sysfs_registered=true;
+	loop_state_write(loop,LOOP_STATE_BOUND);
 	blk_disk_notify_change(&loop->disk);
 	if(name)strlcpy(name,loop->disk.name,name_size);
+	loop_object_configured(loop->disk.name);
 	log_info("%s: offset %llu, %llu bytes, %u-byte sectors%s%s",
 		loop->disk.name,(unsigned long long)loop->offset,
-		(unsigned long long)loop->bytes,block,
+		(unsigned long long)loop->bytes,loop->block,
 		config->read_only?", read-only":"",
 		config->autoclear?", autoclear":"");
+	mutex_unlock(&loop_lock);
 	return 0;
 }
 
@@ -606,7 +704,6 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 	int free_index;
 	int r;
 	if(!config||!config->backing)return EINVAL;
-	if(config->direct_io)return EOPNOTSUPP;
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
@@ -617,11 +714,10 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 		return -free_index;
 	}
 	index=(unsigned)free_index;
-	r=loop_configure_locked(index,config,name,name_size);
-	if(!r){
-		loop_object_configured(loops[index].disk.name);
-	}
+	r=loop_configure_prepare_locked(index,config,name,name_size);
 	mutex_unlock(&loop_lock);
+	if(r)return r;
+	r=loop_configure_finish(loops+index,config,name,name_size);
 	if(!r&&config->partscan&&loops[index].disk.capacity)
 		(void)blk_rescan_partitions(&loops[index].disk);
 	return r;
@@ -631,7 +727,6 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size){
 	int r;
 	if(!config||!config->backing||index>=LOOP_LIMIT)return EINVAL;
-	if(config->direct_io)return EOPNOTSUPP;
 	if(config->backing->type!=FILE_NORMAL&&
 	   config->backing->type!=FILE_BLOCK)return EINVAL;
 	if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
@@ -640,11 +735,10 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 		mutex_unlock(&loop_lock);
 		return r;
 	}
-	r=loop_configure_locked(index,config,name,name_size);
-	if(!r){
-		loop_object_configured(loops[index].disk.name);
-	}
+	r=loop_configure_prepare_locked(index,config,name,name_size);
 	mutex_unlock(&loop_lock);
+	if(r)return r;
+	r=loop_configure_finish(loops+index,config,name,name_size);
 	if(!r&&config->partscan&&loops[index].disk.capacity)
 		(void)blk_rescan_partitions(&loops[index].disk);
 	return r;
@@ -652,8 +746,12 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 
 static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	int remove_error=0;
-	if(!loop||!loop->used)return ENODEV;
-	if(loop->detach_active||(!autoclear_owner&&loop->rundown))return EBUSY;
+	bool drop_sysfs=false;
+	loop_state state=loop_state_read(loop);
+	if(!loop||state==LOOP_STATE_UNBOUND)return ENODEV;
+	if(state!=LOOP_STATE_BOUND&&state!=LOOP_STATE_RUNDOWN)return EBUSY;
+	if(loop->detach_active||(!autoclear_owner&&state==LOOP_STATE_RUNDOWN))
+		return EBUSY;
 	loop->detach_active=true;
 	spinlock_lock(&loop->disk.lifetime_lock);
 	if(loop->disk.openers||loop->disk.in_flight){
@@ -669,7 +767,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	/* Mark rundown before dropping loop_lock.  Partition removal takes the
 	 * partition lock and its I/O path takes loop_lock, so holding both here
 	 * would invert the rescan lock order. */
-	loop->rundown=true;
+	if(state==LOOP_STATE_BOUND)loop_state_write(loop,LOOP_STATE_RUNDOWN);
 	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
 	mutex_unlock(&loop_lock);
 	/* Rescans publish and free partition pointers under this lock. */
@@ -690,21 +788,19 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	mutex_lock(&loop_lock);
 	if(remove_error){
 		__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
-		loop->rundown=false;
+		loop_state_write(loop,LOOP_STATE_BOUND);
 		loop->detach_active=false;
 		return remove_error;
 	}
 	file_unref(loop->backing);
 	loop->backing=NULL;
-	loop->used=false;
-	loop->rundown=false;
-	loop->detach_active=false;
 	loop->autoclear=false;
 	loop->partscan=false;
 	loop->direct_io=false;
 	loop->offset=0;
 	loop->bytes=0;
 	loop->size_limit=0;
+	drop_sysfs=loop->sysfs_registered;
 	loop->block=BLOCK_SECTOR_SIZE;
 	memset(loop->file_name,0,sizeof(loop->file_name));
 	spinlock_lock(&loop->disk.lifetime_lock);
@@ -716,6 +812,14 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	loop->disk.no_partition_scan=true;
 	spinlock_unlock(&loop->disk.lifetime_lock);
 	blk_disk_notify_change(&loop->disk);
+	if(drop_sysfs){
+		mutex_unlock(&loop_lock);
+		loop_sysfs_unregister(loop);
+		mutex_lock(&loop_lock);
+	}
+	loop->sysfs_registered=false;
+	loop_state_write(loop,LOOP_STATE_UNBOUND);
+	loop->detach_active=false;
 	return 0;
 }
 
@@ -768,11 +872,12 @@ out:
 int loop_set_flags(const char*name,bool autoclear,bool direct_io){
 	loop_device*loop;
 	int r=0;
-	if(direct_io)return EOPNOTSUPP;
 	mutex_lock_uninterruptible(&loop_lock);
-	if(!(loop=loop_find_locked(name)))r=ENODEV;
+	if(!(loop=loop_find_locked(name))||loop_state_read(loop)!=LOOP_STATE_BOUND)r=ENODEV;
+	else if(direct_io&&!file_can_direct(loop->backing))r=EINVAL;
 	else{
 		loop->autoclear=autoclear;
+		loop->direct_io=direct_io;
 		loop_object_changed(loop->disk.name,"Backing");
 	}
 	mutex_unlock(&loop_lock);
@@ -809,7 +914,8 @@ static void loop_autoclear_workfn(work_struct*work){
 	mutex_lock_uninterruptible(&loop_lock);
 	for(unsigned i=0;i<LOOP_LIMIT;i++){
 		loop_device*loop=loops+i;
-		if(!loop->used||!loop->autoclear)continue;
+		if((loop_state_read(loop)!=LOOP_STATE_BOUND&&
+			loop_state_read(loop)!=LOOP_STATE_RUNDOWN)||!loop->autoclear)continue;
 		if(loop->disk.openers||loop->disk.in_flight)continue;
 		if(blk_claimed(&loop->disk)){
 			retry=true;
@@ -880,18 +986,32 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 			mutex_unlock(&loop_lock);
 			return ENODEV;
 		}
-		if(loops[index].used||loops[index].rundown||loops[index].disk.openers){
+		spinlock_lock(&loops[index].disk.lifetime_lock);
+		bool openers=loops[index].disk.openers!=0;
+		spinlock_unlock(&loops[index].disk.lifetime_lock);
+		if(loop_state_read(loops+index)!=LOOP_STATE_UNBOUND||openers){
 			mutex_unlock(&loop_lock);
 			return EBUSY;
 		}
-		if((index=del_disk(&loops[(int)value].disk))){
+		loop_device*removed=loops+(int)value;
+		bool drop_sysfs=removed->sysfs_registered;
+		removed->sysfs_registered=false;
+		loop_state_write(removed,LOOP_STATE_REMOVING);
+		mutex_unlock(&loop_lock);
+#ifdef CONFIG_FULL_SELFTEST
+		if(remove_test_hook)remove_test_hook(remove_test_private);
+#endif
+		if(drop_sysfs)loop_sysfs_unregister(removed);
+		index=del_disk(&removed->disk);
+		mutex_lock_uninterruptible(&loop_lock);
+		if(index){
+			loop_state_write(removed,LOOP_STATE_UNBOUND);
 			mutex_unlock(&loop_lock);
 			return index;
 		}
-		loop_device*removed=loops+(int)value;
 		removed->registered=false;
+		loop_state_write(removed,LOOP_STATE_UNBOUND);
 		mutex_unlock(&loop_lock);
-		loop_sysfs_unregister(removed);
 		return 0;
 	default:
 		mutex_unlock(&loop_lock);
