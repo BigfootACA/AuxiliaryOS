@@ -34,6 +34,8 @@ struct mount_manager_ui{
 	lv_obj_t*show_all;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_error;
+	lv_obj_t*pin;
+	lv_obj_t*unlock;
 	lv_obj_t*source;
 	lv_obj_t*target;
 	lv_obj_t*type;
@@ -88,6 +90,7 @@ extern int mount_manager_ramdisk(const char*target,const char*size);
 extern void mount_manager_ui_init(mount_manager_ui*ui);
 extern void mount_manager_ui_destroy(mount_manager_ui*ui);
 extern void mount_manager_ui_build(lv_obj_t*screen,void*opaque);
+extern bool mount_manager_ui_back(mount_manager_ui*ui);
 extern int mount_manager_ui_event(const struct window_event*event,void*opaque);
 
 #endif

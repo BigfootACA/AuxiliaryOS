@@ -16,6 +16,7 @@
 #include<string.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
+#include<sys/resource.h>
 #include<sys/syscall.h>
 #include<sys/stat.h>
 #include<sys/uio.h>
@@ -600,6 +601,32 @@ static void test_real_apps(void){
 	app_e2e_backlight_cleanup();
 }
 
+/*
+ * The mount manager takes the Android PIN: started dumpable with room for a
+ * core file, it must drop both itself, whoever launches it.
+ */
+static void test_mount_manager_secret(void){
+	int status=0;
+	pid_t child=fork();
+	if(child==0){
+		struct rlimit core={0,0};
+		char*const args[]={"mount-manager",NULL};
+		/* An exec with unchanged credentials leaves it dumpable anyway; this only makes sure of it. */
+		(void)prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL);
+		/* Room for a core file where the hard limit allows one; a zero hard limit cannot be raised. */
+		if(!getrlimit(RLIMIT_CORE,&core)&&core.rlim_max){
+			core.rlim_cur=core.rlim_max;
+			if(setrlimit(RLIMIT_CORE,&core)<0)_exit(125);
+		}
+		if(setenv("AUXILIARYOS_MOUNT_MANAGER_PROBE","1",1)<0)_exit(123);
+		execv("/kifs/bin/mount-manager",args);
+		_exit(126);
+	}
+	bool ok=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	if(!ok)printf("mount-manager probe: status 0x%x\n",status);
+	check(ok,"the mount manager is not dumpable and has no core limit before it takes a PIN");
+}
+
 static bool desktop_app_e2e_requested(void){
 	static char text[4096];
 	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
@@ -623,8 +650,10 @@ int main(int argc,char**argv){
 	test_program_names();
 	test_entries();
 	test_shipped_entries();
-	if((argc==2&&!strcmp(argv[1],"--service-e2e"))||desktop_app_e2e_requested())
+	if((argc==2&&!strcmp(argv[1],"--service-e2e"))||desktop_app_e2e_requested()){
 		test_real_apps();
+		test_mount_manager_secret();
+	}
 	check(run_app(NET_ADMIN,0)==0,
 		"a granted app keeps only CAP_NET_ADMIN, as uid 989 under NO_NEW_PRIVS, across exec");
 	check(run_app(0,0)==0,"an ordinary app keeps no capability and no group across exec");

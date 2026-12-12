@@ -9,6 +9,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
 #include<ipcbus.h>
 #include<aux/permissions.h>
 
@@ -62,6 +64,10 @@ int mount_manager_service(int fd){
 	return -1;
 }
 
+static enum aux_lv_app_back_result mount_manager_back(void*opaque){
+	return mount_manager_ui_back(opaque)?AUX_LV_APP_BACK_HANDLED:AUX_LV_APP_BACK_UNHANDLED;
+}
+
 static void mount_manager_cleanup(void*opaque){
 	mount_manager_ui_destroy(opaque);
 }
@@ -92,8 +98,33 @@ static int mount_manager_parse_unsigned(
 	return 0;
 }
 
-int main(int argc,char**argv){
 #if defined(AUXILIARYOS_APP_E2E_TEST)
+/* The probe cannot rely on the state alone: a launcher may have set it already. */
+static bool secret_hardened;
+#endif
+
+/* The CE dialog takes the Android PIN: no core file, no tombstone, no ptrace by the same uid. */
+static int mount_manager_secret_process(void){
+	struct rlimit none={0};
+	if(setrlimit(RLIMIT_CORE,&none)<0||prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL)<0)return -1;
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+	secret_hardened=true;
+#endif
+	return 0;
+}
+
+int main(int argc,char**argv){
+	if(mount_manager_secret_process()<0){
+		fprintf(stderr,"mount-manager: %s\n",strerror(errno));
+		return 1;
+	}
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+	/* The selftest starts it dumpable with a core limit: report what it made of that. */
+	if(getenv("AUXILIARYOS_MOUNT_MANAGER_PROBE")){
+		struct rlimit core={RLIM_INFINITY,RLIM_INFINITY};
+		return secret_hardened&&prctl(PR_GET_DUMPABLE,0,0,0,0)==0&&!getrlimit(RLIMIT_CORE,&core)&&
+			!core.rlim_cur&&!core.rlim_max?0:3;
+	}
 	if(getenv("AUXILIARYOS_APP_E2E")){
 		mount_manager_model model={0};
 		ipcbus_value*args=ipcbus_value_map(),*real_args=ipcbus_value_map();
@@ -142,6 +173,7 @@ int main(int argc,char**argv){
 		.domain="mount-manager",
 		.title=N_("Mounts"),
 		.build=mount_manager_ui_build,
+		.back=mount_manager_back,
 		.event=mount_manager_ui_event,
 		.cleanup=mount_manager_cleanup,
 		.opaque=&mount_manager_main,
