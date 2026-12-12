@@ -493,21 +493,27 @@ void test_window_seat_routing(void){
 			"a finger contact on a pen-capable direct touchscreen remains a touch path");
 	}
 	window_seat_test_reset(routed);
-	check(
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,12)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TOOL_TYPE,MT_TOOL_FINGER)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_Y,4)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count&&routed->events[routed->count-1].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,0)==0,
-		"a finger contact remains touch while a pen is hovering");
+	{
+		const window_seat_event*touches[2];
+		bool sent=
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,12)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TOOL_TYPE,MT_TOOL_FINGER)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_POSITION_Y,4)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(sent&&window_seat_test_touches(routed,touches,2)==1&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN,
+			"a finger contact remains touch while a pen is hovering");
+		check(
+			window_seat_test_input(seat,stylus_touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+			window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,0)==0,
+			"a hovering pen contact can be released after a finger contact");
+	}
 	window_seat_test_reset(routed);
 	check(
 		window_seat_test_input(seat,stylus_touch,routed,EV_KEY,BTN_TOOL_PEN,1)==0&&
