@@ -410,6 +410,8 @@ static int regulator_selftest(void){
 			check(!read_text(unknown_path,text,sizeof(text),&done)&&
 				!strcmp(text,"unknown\n"),
 				"an invalid provider mode renders as unknown");
+			check(regulator_rdev_mode(unknown)==REGULATOR_MODE_INVALID,
+				"an invalid provider mode remains invalid at the regulator API");
 			check(!regulator_unregister(unknown),"unregister the unknown-state regulator");
 			unknown=NULL;
 		}
