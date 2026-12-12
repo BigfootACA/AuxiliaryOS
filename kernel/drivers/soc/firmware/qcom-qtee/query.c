@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-qtee"
 #include"qcom-qtee.h"
+#include"qcom-qtee-ram.h"
 #include"keymint.h"
 #include"../qcom-scm/scm-state.h"
 #include<kernel/core/cmdline.h>
@@ -77,16 +78,27 @@ static void native_publish_clear(void*data,qcom_qtee_buffer*buffer){
 	dma_sync_single_for_device(native->scm->dev,buffer->address,buffer->size,DMA_TO_DEVICE);
 }
 
+static void native_sync(void*data,qcom_qtee_buffer*buffer,bool device){
+	qcom_qtee_native*native=data;
+	if(device)dma_sync_single_for_device(native->scm->dev,buffer->address,buffer->size,DMA_BIDIRECTIONAL);
+	else dma_sync_single_for_cpu(native->scm->dev,buffer->address,buffer->size,DMA_BIDIRECTIONAL);
+}
+
 static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	qcom_qtee_native*native=data;
 	qcom_qtee_session*s=&native->session;
 	int r;
 	dma_sync_single_for_device(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 	dma_sync_single_for_device(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	if(s->pool&&(r=qcom_qtee_pool_sync(s->pool,native_sync,data,true)))return r;
 	r=qcom_scm_call_state(native->scm,desc,result,false,true);
 	if(!r||!s->refuse_listeners){
 		dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
 		dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+		if(s->pool){
+			int sync=qcom_qtee_pool_sync(s->pool,native_sync,data,false);
+			if(!r)r=sync;
+		}
 	}
 	log_debug("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
 		s->phase?:"unknown",desc->owner,desc->svc,desc->cmd,r,!r,
@@ -94,22 +106,43 @@ static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 	return r;
 }
 
+static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_free};
 static const qcom_qtee_ops native_ops={
+	.ram=&ram_ops,
 	.alloc=native_alloc,.free=native_free,.call=native_call,.publish_clear=native_publish_clear,
 };
 
 bool qcom_qtee_is_app_query(const char*query){
-	return query&&!strcmp(query,"keymint-ro-metadata");
+	return query&&(!strcmp(query,"keymint-ro-metadata")||!strcmp(query,"keymint-ro-fbe"));
 }
 
 bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk){
 	return qcom_qtee_is_app_query(query)&&disk&&qcom_ufs_readonly_ready(disk);
 }
 
+/* No live HAL or shared buffers are kept while the UI waits for a PIN. */
+int qcom_qtee_native_ce(qcom_ce_action action,void*data){
+	qcom_qtee_native*native=zalloc(sizeof(*native));
+	if(!native)return ENOMEM;
+	native->scm=qcom_scm_state_acquire(true);
+	if(!native->scm){free(native);return ENODEV;}
+	int r=qcom_qtee_session_open(&native->session,&native_ops,native);
+	if(!r)r=qcom_qtee_ce_query(&native->session,action,data);
+	int cleanup=qcom_qtee_session_close(&native->session);
+	if(native->session.in.data||native->session.out.data){
+		log_error("CE shared memory still owned by QTEE");
+		return EBUSY;
+	}
+	qcom_scm_state_release(native->scm);
+	free(native);
+	return r?:cleanup;
+}
+
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
 	bool metadata=qcom_qtee_is_app_query(query);
+	bool fbe=!strcmp(query,"keymint-ro-fbe");
 	char volatile_keymint[3];
 	int r,cleanup;
 	if(!query[0])return;
@@ -141,7 +174,16 @@ static void qcom_qtee_query_init(void){
 		return;
 	}
 	native->keymint.convert=metadata;
-	if(metadata){native->keymint.metadata=qcom_keymint_metadata_probe;native->keymint.metadata_data=&native->metadata;}
+	if(metadata){
+		native->keymint.metadata_data=&native->metadata;
+		if(fbe){
+			char ce[3];
+			/* Opt-in CE (credential) unlock: needs Weaver + fbe_conversions>=4. */
+			native->metadata.ce_probe=cmdline_get_value(ce,sizeof(ce),"qcom_qtee.ce")&&!strcmp(ce,"1");
+			native->keymint.fbe=qcom_keymint_fbe_probe;
+		}
+		else native->keymint.metadata=qcom_keymint_metadata_probe;
+	}
 	native->scm=qcom_scm_state_acquire(true);
 	if(!native->scm){
 		crypto_memzero(&native->keymint,sizeof(native->keymint));
