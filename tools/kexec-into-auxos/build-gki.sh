@@ -1,0 +1,81 @@
+#!/bin/bash
+# Build one kexec-into-auxos.ko that every kernel of a GKI KMI loads, in the
+# DDK container for that KMI (https://github.com/Ylarod/ddk, ddk-min: the GKI
+# tree with modules_prepare done and its clang).
+#   build-gki.sh OUTDIR [KMI]            build (KMI defaults to android15-6.6)
+#   build-gki.sh --check MODULE [KMI]    only check a built module
+# DDK_IMAGE names another image; the default is pinned by digest per KMI.
+# podman is used when present, else docker. The loader is userspace and
+# kernel-independent; build.sh builds it as before.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+# Per KMI: the DDK image digest and the size of struct module in that KMI.
+kmi_image() {
+	case "$1" in
+	android15-6.6) echo "ghcr.io/ylarod/ddk-min@sha256:51159bc935c75a282fc65bc87e02f16bd098d1cdf55dc558c4fdd0fcf7a132e2" ;;
+	*) return 1 ;;
+	esac
+}
+kmi_module_size() {
+	case "$1" in
+	android15-6.6) echo 0x600 ;;
+	*) return 1 ;;
+	esac
+}
+
+# check MODULE KMI: the module's struct module is the KMI's, it has a
+# __versions section (so a modversions kernel leaves the release out of the
+# vermagic compare) and its vermagic is that of the KMI's kernel line.
+check() {
+	local module=$1 kmi=$2 want size magic version
+	want=$(kmi_module_size "$kmi") || {
+		echo "build-gki.sh: no struct module size known for KMI $kmi" >&2
+		return 1
+	}
+	size=$(readelf -S -W "$module" |
+		sed -n 's/.* \.gnu\.linkonce\.this_module  *PROGBITS  *[0-9a-f]*  *[0-9a-f]*  *\([0-9a-f]*\) .*/0x\1/p')
+	if [ -z "$size" ] || [ $((size)) -ne $((want)) ]; then
+		echo "build-gki.sh: struct module is ${size:-missing}, KMI $kmi has $want" >&2
+		return 1
+	fi
+	if ! readelf -S -W "$module" | grep -q ' __versions '; then
+		echo "build-gki.sh: the module has no __versions section" >&2
+		return 1
+	fi
+	magic=$(strings -a "$module" | sed -n 's/^vermagic=//p' | head -n 1)
+	version=${kmi#android*-}
+	case "$magic" in
+	"$version".*" SMP preempt mod_unload modversions aarch64") ;;
+	*)
+		echo "build-gki.sh: vermagic '$magic' is not a $kmi modversions kernel's" >&2
+		return 1
+		;;
+	esac
+}
+
+if [ "${1:-}" = --check ]; then
+	check "${2:?module}" "${3:-android15-6.6}"
+	exit
+fi
+
+out=${1:?output dir}
+kmi=${2:-android15-6.6}
+image=${DDK_IMAGE:-$(kmi_image "$kmi")} || {
+	echo "build-gki.sh: no DDK image known for KMI $kmi; set DDK_IMAGE" >&2
+	exit 1
+}
+runtime=$(command -v podman || command -v docker) || {
+	echo "build-gki.sh: neither podman nor docker" >&2
+	exit 1
+}
+mkdir -p "$out/mod"
+cp "$here/kexec-into-auxos-core.c" "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-tramp.S" \
+	"$here/Kbuild" "$out/mod/"
+# The tree inside must be the KMI's: the image names KDIR after it.
+"$runtime" run --rm --platform linux/amd64 -e KMI="$kmi" -v "$(cd "$out/mod" && pwd)":/work:Z "$image" \
+	sh -c '[ "$(basename "$KDIR")" = "$KMI" ] || { echo "the image tree is $KDIR, not $KMI" >&2; exit 1; }
+		make -C "$KDIR" KBUILD_MODPOST_WARN=1 M=/work modules >&2'
+check "$out/mod/kexec-into-auxos.ko" "$kmi"
+cp "$out/mod/kexec-into-auxos.ko" "$out/"
+ls -l "$out/kexec-into-auxos.ko"

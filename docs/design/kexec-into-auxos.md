@@ -87,6 +87,7 @@ tools/kexec-into-auxos/
 	kexec-file.c                                        kexec_file_load, for kernels with kexec
 	hello-payload.S                                     the test payload
 	build.sh                                            builds all of them
+	build-gki.sh                                        the module once per KMI, in the DDK
 	tests/host-test.sh                                  the loader's plans, on the host
 agents/qcs7790/run-kexec-80.sh, duo-ksu-load.sh         the handheld runner
 ```
@@ -101,6 +102,19 @@ matches. The device runs 6.6.127; the branch's KMI is frozen, so `struct
 module` and the structures the module uses keep their layout. The one local
 change to that tree is `-Wno-error` in `tools/lib/bpf/Makefile` (a host
 compiler warning).
+
+One module also serves every kernel of the KMI: `build-gki.sh` builds it
+once in the DDK container for the KMI (Ylarod's `ddk-min`, pinned by digest:
+the GKI tree with `modules_prepare` done and clang-r510928), with neither the
+device's config nor its release, and refuses a module whose `struct module`
+size, `__versions` section or vermagic is not the KMI's. Its vermagic keeps
+the tree's release (`6.6.127-4k-...`), which a `MODVERSIONS` kernel leaves out
+of the compare because the module has a `__versions` section (empty: every
+symbol is bound by kallsyms); `struct module` is the KMI's
+(`.gnu.linkonce.this_module` 0x600 in `android15-6.6`). The same file loaded
+on a 6.6.56 GKI (ran the jump into AuxOS) and on a 6.6.118 GKI (loaded,
+planned a dry run, unloaded). A kernel of the KMI whose build inlined one of
+the unexported functions fails the load cleanly (P1).
 
 It is loaded with KernelSU's `ksud insmod`. ksuinit rewrites every undefined
 symbol of the module to `SHN_ABS` with its kallsyms address

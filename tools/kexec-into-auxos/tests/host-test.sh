@@ -272,6 +272,27 @@ check "a slow rtc0 read is not a reference" run rtc good -k "$work/slow" -C 1797
 check "a slow rtc0 read is named" no_ref "rtc0 read took"
 kill "$slow_writer" 2>/dev/null
 wait "$slow_writer" 2>/dev/null
+# build-gki.sh --check: only the KMI's struct module and vermagic pass
+fake_module() {	# fake_module NAME STRUCT_MODULE_SIZE VERMAGIC
+	cat > "$work/$1.c" <<EOF
+char this_module[$2] __attribute__((section(".gnu.linkonce.this_module"))) = { 1 };
+const char versions[] __attribute__((section("__versions"))) = "";
+const char modinfo[] __attribute__((section(".modinfo"))) = "vermagic=$3";
+EOF
+	cc -c -o "$work/$1.o" "$work/$1.c"
+}
+gki_magic="6.6.127-4k-g46a034eca005-dirty SMP preempt mod_unload modversions aarch64"
+fake_module gki-ok 0x600 "$gki_magic"
+fake_module gki-size 0x5c0 "$gki_magic"
+fake_module gki-line 0x600 "6.1.99-android14-11 SMP preempt mod_unload modversions aarch64"
+check "build-gki.sh --check passes the KMI's struct module and vermagic" \
+	"$here/build-gki.sh" --check "$work/gki-ok.o" android15-6.6
+check "build-gki.sh --check refuses another struct module size" \
+	fails "$here/build-gki.sh" --check "$work/gki-size.o" android15-6.6
+check "build-gki.sh --check refuses another kernel line's vermagic" \
+	fails "$here/build-gki.sh" --check "$work/gki-line.o" android15-6.6
+check "build-gki.sh --check refuses a KMI it knows no struct module size for" \
+	fails "$here/build-gki.sh" --check "$work/gki-ok.o" android14-6.1
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

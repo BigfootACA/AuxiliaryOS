@@ -2,16 +2,27 @@
 # Build kexec-into-auxos.ko and a static aarch64 kexec-into-auxos-load.
 #   KDIR=<android15-6.6 source> KOUT=<its out dir with the device's .config
 #   and modules_prepare done> KRELEASE=<the device's uname -r> build.sh OUTDIR
+# or, for one module every kernel of the KMI loads (build-gki.sh does this):
+#   KDIR=<a GKI tree with modules_prepare done, as the DDK has> build.sh OUTDIR
 # Also builds kexec-into-auxos-load-host for checking plans on the host.
 # See docs/design/kexec-into-auxos.md for where the GKI source comes from.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 out=${1:?output dir}
-: "${KDIR:?KDIR: the android15-6.6 source}" "${KOUT:?KOUT: its prepared out dir}" "${KRELEASE:?KRELEASE: the device uname -r}"
+: "${KDIR:?KDIR: the android15-6.6 source or a prepared GKI tree}"
+# Without KOUT the tree is KDIR itself; without KRELEASE the tree's release
+# stays in vermagic, which modversions kernels do not compare.
+args=()
+if [ -n "${KOUT:-}" ]; then
+	args+=(O="$KOUT")
+fi
+if [ -n "${KRELEASE:-}" ]; then
+	args+=(KERNELRELEASE="$KRELEASE")
+fi
 mkdir -p "$out/mod"
 cp "$here/kexec-into-auxos-core.c" "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-classify.h" "$here/kexec-into-auxos-tramp.S" "$here/Kbuild" "$out/mod/"
-make -C "$KDIR" O="$KOUT" ARCH=arm64 LLVM=1 KERNELRELEASE="$KRELEASE" \
+make -C "$KDIR" "${args[@]}" ARCH=arm64 LLVM=1 \
 	KBUILD_MODPOST_WARN=1 M="$out/mod" modules
 cp "$out/mod/kexec-into-auxos.ko" "$out/"
 fdt=$top/libs/libfdt/upstream/libfdt
