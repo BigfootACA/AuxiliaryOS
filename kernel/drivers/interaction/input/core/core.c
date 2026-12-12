@@ -736,6 +736,8 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 	if(!input_event_supported(dev,type,code,value))goto done;
 	flags=spinlock_lock_irqsave(&input_lock);
 	if(!dev->registered||(source&&(!source->registered||(dev->grab&&dev->grab!=source)))){
+		/* A source is told its event went nowhere; only a driver's is dropped quietly. */
+		if(source)result=!dev->registered?ENODEV:!source->registered?ESTALE:EBUSY;
 		spinlock_unlock_irqrestore(&input_lock,flags);
 		goto done;
 	}
@@ -764,7 +766,10 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 			return 0;
 		}
 	}
-	if(!input_store_event(dev,&event,&wake_repeat))goto put_handlers;
+	if(!input_store_event(dev,&event,&wake_repeat)){
+		if(source)result=ENODEV;
+		goto put_handlers;
+	}
 	if(wake_repeat)input_repeat_notify();
 	if(source&&input_event_targets_device(type)){
 		if(type==EV_FF)result=input_ff_event_owned(dev,type,code,value,ff_owner);
@@ -784,7 +789,7 @@ put_handlers:
 	for(size_t i=0;i<handler_count;i++)input_handler_put(handlers[i]);
 done:
 	input_device_put(dev);
-	return 0;
+	return result;
 }
 
 void input_event(input_dev*dev,unsigned type,unsigned code,int value){

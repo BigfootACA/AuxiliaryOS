@@ -1786,6 +1786,9 @@ static int input_virtual_build(input_dev*vdev,input_dev*source){
 	vdev->virtual_touch=true;
 	/* Root's own node, not the input group's: it is no one else's to write. */
 	vdev->evdev_mode=0600;
+	/* Multitouch protocol B has slots; positions without them are not it. */
+	if(!slots&&(input_test_capability(source,EV_ABS,ABS_MT_POSITION_X)||
+	   input_test_capability(source,EV_ABS,ABS_MT_POSITION_Y)))return EINVAL;
 	if(slots&&(r=input_mt_init_slots(vdev,slots,INPUT_MT_DIRECT)))return r;
 	if(!slots)vdev->properties|=INPUT_PROP_DIRECT;
 	/* The very ranges of the real device, so a position lands where it would. */

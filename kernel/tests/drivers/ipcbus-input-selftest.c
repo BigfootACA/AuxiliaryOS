@@ -1485,6 +1485,61 @@ static void touch_tests(void){
 		}
 	}
 	{
+		/* Positions without slots are not protocol B, and make no virtual device. */
+		input_dev*flat=zalloc(sizeof(*flat));
+		char fpath[64]={0},fs[64]={0},fd[64]={0};
+		ipcbus_kconn*fconn=NULL;
+		if(flat){
+			flat->name="ipcbus-touch-noslot";
+			flat->phys="ipcbus-touch-noslot/0";
+			flat->kind=INPUT_DEVICE_TOUCHSCREEN;
+			flat->id=(input_id){.bustype=BUS_VIRTUAL,.vendor=0x1209,.product=3};
+			if(!input_set_abs_params(flat,ABS_MT_POSITION_X,0,99,0,0,0)&&
+			   !input_set_abs_params(flat,ABS_MT_POSITION_Y,0,99,0,0,0)&&
+			   !input_register_device(flat)&&!find_object(flat,fpath,sizeof(fpath))&&
+			   !ipcbus_kconn_create(0,&fconn))
+				check(create_virtual(fconn,fpath,fs,sizeof(fs),fd,sizeof(fd))==EINVAL&&
+					!input_find_device(VIRTUAL_NAME),
+					"a source with positions but no slots gets no virtual device");
+			else check(false,"set up a slotless touch source");
+			if(fconn)ipcbus_kconn_destroy(fconn);
+			if(flat->registered)(void)input_unregister_device(flat);
+			free(flat);
+		}
+	}
+	{
+		/* An event that goes nowhere is reported to the injector, not dropped. */
+		static input_handler grabber,injector;
+		char ps[64]={0},pd[64]={0};
+		ipcbus_kconn*pconn=NULL;
+		input_dev*pdev;
+		grabber=(input_handler){.match=touch_tap_match,.event_data=touch_tap_event,
+			.data=&tap};
+		injector=grabber;
+		if(check(!ipcbus_kconn_create(0,&pconn),"create a bus for the drop test")&&
+		   check(!create_virtual(pconn,path,ps,sizeof(ps),pd,sizeof(pd)),
+		   "create a device for the drop test")&&
+		   check((pdev=input_find_device(VIRTUAL_NAME))!=NULL,"find it")){
+			tap.dev=pdev;
+			if(check(!input_register_handler(&grabber)&&
+			   !input_register_handler(&injector),"register two handlers")){
+				check(!input_grab_device(pdev,&grabber)&&
+					input_inject_event_owned(pdev,&injector,NULL,EV_SYN,SYN_REPORT,0)==
+					EBUSY,"an injection refused by another's grab is reported");
+				(void)input_release_device(pdev,&grabber);
+				check(!input_inject_event_owned(pdev,&injector,NULL,EV_SYN,
+					SYN_REPORT,0),"and accepted once the grab is gone");
+				(void)input_unregister_handler(&injector);
+				check(input_inject_event_owned(pdev,&injector,NULL,EV_SYN,
+					SYN_REPORT,0)!=0,"an unregistered source is told so");
+				(void)input_unregister_handler(&grabber);
+			}
+			tap.dev=NULL;
+		}
+		if(pconn)ipcbus_kconn_destroy(pconn);
+		task_msleep(50);
+	}
+	{
 		/* Limits per owner and for the system, and nothing leaked after. */
 		ipcbus_kconn*conns[3]={NULL,NULL,NULL};
 		char ls[64],ld[64];
