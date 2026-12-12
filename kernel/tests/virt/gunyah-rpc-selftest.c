@@ -1546,6 +1546,10 @@ static void duplicate_nodes(void){
 	check(!gh_rm_discover_live_endpoint(&first,&endpoint,&selected)&&selected.node==first.node&&
 		endpoint.tx_cap==caps[0][0]&&endpoint.rx_cap==caps[0][1],
 		"production discovery returns the selected live endpoint for mailbox binding");
+	check(!gh_rm_probe_test_lock_interrupt(&second),
+		"probe_check waits for primary lock despite a pending signal");
+	check(!gh_rm_probe_test_claim_lock_interrupt(&second),
+		"probe claim waits for primary lock despite a pending signal");
 	{
 		/* same length, so no node moves: equal TX and RX capabilities are unreadable */
 		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][0])};

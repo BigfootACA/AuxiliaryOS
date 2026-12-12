@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/signal.h>
 #include<kernel/core/irq-thread.h>
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/mm/memory.h>
@@ -894,6 +895,131 @@ int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates){
 	return result;
 }
 
+static int gh_rm_claim_primary(gh_device*data){
+	int result=mutex_lock_uninterruptible(&primary_lock);
+	if(result)return result;
+	if(primary)result=EBUSY;
+	else primary=data;
+	mutex_unlock(&primary_lock);
+	return result;
+}
+
+typedef struct gh_primary_lock_test{
+	completion entered;
+	completion probe_entered;
+	completion probe_done;
+	completion release;
+	device dev;
+	int probe_result;
+	bool claim;
+}gh_primary_lock_test;
+
+static int gh_primary_lock_test_worker(void*arg){
+	gh_primary_lock_test*test=arg;
+	if(mutex_lock_uninterruptible(&primary_lock))return EIO;
+	complete(&test->entered);
+	if(wait_for_completion_timeout(&test->release,1000)){
+		mutex_unlock(&primary_lock);
+		return ETIMEDOUT;
+	}
+	mutex_unlock(&primary_lock);
+	return 0;
+}
+
+static int gh_primary_lock_test_probe(void*arg){
+	gh_primary_lock_test*test=arg;
+	complete(&test->probe_entered);
+	test->probe_result=test->claim?gh_rm_claim_primary(test->dev.data):probe_check(&test->dev);
+	complete(&test->probe_done);
+	return 0;
+}
+
+/* The probe path must not steal a lock when an ordinary signal is pending. */
+static int gh_rm_probe_test_lock(of_node*node,bool claim){
+	gh_primary_lock_test test={.probe_result=EIO};
+	gh_device*data;
+	task*holder=NULL,*probe=NULL;
+	uintn_t flags;
+	gh_device*saved_primary;
+	int result=EIO,holder_code=EIO,probe_code=EIO;
+	int probe_wait=EIO;
+	bool holder_started=false,probe_started=false;
+	bool primary_saved=false;
+	bool probe_finished_early=false;
+	if(!node||!node->fdt)return EINVAL;
+	if(!(data=zalloc(sizeof(*data))))return ENOMEM;
+	test.dev=(device){.data=data,.of=*node};
+	test.claim=claim;
+	completion_init(&test.entered,"gunyah-primary-lock-test");
+	completion_init(&test.probe_entered,"gunyah-primary-probe-test");
+	completion_init(&test.probe_done,"gunyah-primary-probe-done");
+	completion_init(&test.release,"gunyah-primary-lock-release");
+	holder=task_create_kernel_ex("gunyah-primary-lock-test",
+		gh_primary_lock_test_worker,&test,TASK_PRIORITY_DEFAULT,false);
+	probe=task_create_kernel_ex("gunyah-primary-probe-test",
+		gh_primary_lock_test_probe,&test,TASK_PRIORITY_DEFAULT,false);
+	if(!holder||!probe){
+		result=ENOMEM;
+		goto out;
+	}
+	probe->signals=signal_state_new();
+	if(!probe->signals){
+		result=ENOMEM;
+		goto out;
+	}
+	flags=spinlock_lock_irqsave(&probe->signals->lock);
+	probe->signals->pending|=sigmask(SIGUSR1);
+	spinlock_unlock_irqrestore(&probe->signals->lock,flags);
+	if(mutex_lock_uninterruptible(&primary_lock)){
+		result=EIO;
+		goto out;
+	}
+	saved_primary=primary;
+	primary=NULL;
+	mutex_unlock(&primary_lock);
+	primary_saved=true;
+	if(task_start(holder))goto out_restore;
+	holder_started=true;
+	if(wait_for_completion_timeout(&test.entered,1000))goto out_restore;
+	if(task_start(probe))goto out_restore;
+	probe_started=true;
+	if(wait_for_completion_timeout(&test.probe_entered,1000))goto out_restore;
+	probe_wait=wait_for_completion_timeout(&test.probe_done,100);
+	probe_finished_early=probe_wait==0;
+	result=probe_finished_early?EPROTO:0;
+out_restore:
+	out:
+	if(holder_started)complete(&test.release);
+	if(holder_started&&task_join(holder,&holder_code))result=EIO;
+	if(probe_started&&task_join(probe,&probe_code))result=EIO;
+	if(holder_started&&holder_code)result=EIO;
+	if(probe_started&&probe_code)result=EIO;
+	if(!probe_started||!holder_started)result=EBUSY;
+	if(probe_started&&!probe_finished_early&&probe_wait!=ETIMEDOUT)result=EIO;
+	if(probe_started&&!probe_finished_early&&test.probe_result)result=EPROTO;
+	if(primary_saved){
+		if(mutex_lock_uninterruptible(&primary_lock))result=EIO;
+		else{
+			gh_device*expected=test.claim?data:NULL;
+			if(primary!=expected)result=EPROTO;
+			primary=saved_primary;
+			mutex_unlock(&primary_lock);
+		}
+	}
+	if(holder&&!holder_started)task_free(holder);
+	if(probe&& !probe_started)task_free(probe);
+	free(data);
+	return result;
+}
+
+int gh_rm_probe_test_lock_interrupt(of_node*node){
+	return gh_rm_probe_test_lock(node,false);
+}
+
+int gh_rm_probe_test_claim_lock_interrupt(of_node*node){
+	return gh_rm_probe_test_lock(node,true);
+}
+
 int gh_rm_probe_test_defer_retry(void){
 	gh_device data={.attempted=true,.probe_result=EPROBE_DEFER};
 	if(probe_cache_hit(&data))return EPROTO;
@@ -965,11 +1091,7 @@ static int probe(device*dev){
 		dev_err(dev,"RM RX IRQ %u request failed: %s",irq,strerror(result));
 		goto fail;
 	}
-	result=mutex_lock(&primary_lock);
-	if(result)goto fail;
-	if(primary)result=EBUSY;
-	else primary=data;
-	mutex_unlock(&primary_lock);
+	result=gh_rm_claim_primary(data);
 	if(result)goto fail;
 	log_info("hypervisor API v%u (entry=%u), RM RPC v1 available",(unsigned)(data->hyp.api&0x3fff),
 		(unsigned)data->ident.entry);
@@ -981,7 +1103,7 @@ fail:
 static int remove_device(device*dev){
 	gh_device*data=dev->data;
 	if(data->container)return 0;
-	int result=mutex_lock(&primary_lock);
+	int result=mutex_lock_uninterruptible(&primary_lock);
 	if(result)return result;
 	result=mutex_lock_uninterruptible(&data->rm.lock);
 	if(result){mutex_unlock(&primary_lock);return result;}
