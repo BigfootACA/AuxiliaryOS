@@ -168,12 +168,14 @@ def write_script(path, original, variants):
 			"printf '%%b' '%s' | dd of=\"$tmp\" bs=1 "
 			"seek=%d conv=notrunc 2>/dev/null || exit 1" %
 			(octal_bytes(data), offset))
+	lines.append("if [ \"$3\" = negative ]; then")
 	lines.extend([
 		"echo 'malformed negative control disables metadata header checksum'",
 		"LP_TEST_DISABLE_CHECK='metadata header checksum'",
 		"export LP_TEST_DISABLE_CHECK",
 		"if \"$tool\" super \"$tmp\" _a list; then exit 1; fi",
 		"unset LP_TEST_DISABLE_CHECK",
+		"fi",
 		"rm \"$tmp\" || exit 1",
 	])
 	lines.append("exit 0")

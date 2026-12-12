@@ -5,10 +5,12 @@ mountpoint=/run/android-image-fixtures
 mkdir -p "$mountpoint" || exit 1
 mount -t ext2 /dev/vda "$mountpoint" || exit 1
 status=0
+negative=
+grep -q 'lp_test_negative=1' /proc/cmdline && negative=negative
 if sh /tests/android-images/boot-roundtrip.sh /bin/abootimg "$mountpoint"; then
 	sh /tests/android-images/exercise.sh /bin/android-images \
 		"$mountpoint/super.img" "$mountpoint/signed.img" \
-		"$mountpoint/unsigned.img" "$mountpoint/key.avbpubkey" || status=$?
+		"$mountpoint/unsigned.img" "$mountpoint/key.avbpubkey" "$negative" || status=$?
 	if [ "$status" -eq 0 ]; then
 		sh /tests/android-images/fastbootd.sh "$mountpoint" || status=$?
 	fi
