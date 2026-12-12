@@ -288,8 +288,7 @@ static int probe_check(device*dev){
 		}
 		return ENODEV;
 	}
-	result=mutex_lock(&primary_lock);
-	if(result)return result;
+	mutex_lock_uninterruptible(&primary_lock);
 	if(primary&&primary->node.fdt!=dev->of.fdt){
 		/* A different live tree cannot share the one RM authority. */
 		result=ENODEV;
