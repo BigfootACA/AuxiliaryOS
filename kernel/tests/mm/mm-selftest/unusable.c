@@ -267,6 +267,26 @@ static void unusable_absent(void){
 	check(whole,"no handover: every RAM bank is one usable run");
 }
 
+/* A handover whose bitmap was refused leaves no memory range safe to map. */
+static void unusable_refused_ranges(void){
+	memory_map_flags rw={.num=MEM_FLAG_RW};
+	memory_map item;
+	uintn_t mmio=0;
+	uintn_t memory=0;
+	for(size_t i=0;!mmio&&mm_get_phy_map_item(&item,MEM_MMIO,i);i++)
+		if(item.size>=PAGE_SIZE&&!(item.base%PAGE_SIZE))mmio=item.base;
+	for(size_t i=0;!memory&&mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)
+		if(item.size>=PAGE_SIZE&&!(item.base%PAGE_SIZE))memory=item.base;
+	check(!mm_range_marked(mmio,PAGE_SIZE),"no handover: a page is not marked without a bitmap");
+	mm_unusable_test_refuse(true);
+	bool any=mm_range_marked(mmio,PAGE_SIZE)&&mm_range_marked(0,PAGE_SIZE),none=!mm_range_marked(mmio,0);
+	void*alias=memory?vmap_phys(memory,PAGE_SIZE,MEM_AVAILABLE,rw):NULL;
+	if(alias)vfree(alias);
+	mm_unusable_test_refuse(false);
+	check(any&&none,"refused handover: every non-empty range counts as marked");
+	check(memory&&!alias,"refused handover: no memory range is mapped before the fatal check");
+}
+
 /* A kexec handover boot: no marked page of a bank is mapped or in the allocator. */
 /* Whether pfn lies inside one of the bitmap's ranges and its bit is set. */
 static bool unusable_marked(uintn_t pfn){
@@ -363,6 +383,7 @@ void test_unusable(void){
 	}
 	unusable_absent();
 	unusable_format();
+	unusable_refused_ranges();
 	unusable_queries();
 	unusable_chunk_runs();
 }

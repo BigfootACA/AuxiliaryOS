@@ -182,7 +182,13 @@ int mm_map_virt_to_phy(
 	 * other request that covers a marked page is refused whole, so no
 	 * mapping ever has a hole and unmapping stays strict.
 	 */
-	if(mm_range_marked(phys,len)){
+	/*
+	 * A refused handover has no trustworthy RAM bitmap, so every non-empty
+	 * range is marked by mm_range_marked().  Device registers are different:
+	 * they are not RAM owned by the old system, and the early serial device
+	 * must remain mappable so the fatal handover error can be reported.
+	 */
+	if(type!=MEM_MMIO&&mm_range_marked(phys,len)){
 		log_warn("not mapping 0x%"FMT_HN"+0x%zx: it holds memory the old system kept",phys,len);
 		RET(EACCES);
 	}

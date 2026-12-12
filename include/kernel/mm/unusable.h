@@ -88,6 +88,8 @@ extern uint64_t mm_unusable_bytes(void);
 #ifdef CONFIG_MM_SELFTEST
 /* test: use this bitmap (NULL to drop it) as if the tree held it */
 extern int mm_unusable_test_set(const void*data,size_t len);
+/* test: act as a handover whose bitmap was refused (or not) */
+extern void mm_unusable_test_refuse(bool refused);
 #endif
 #endif
 

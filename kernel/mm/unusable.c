@@ -249,6 +249,8 @@ bool mm_unusable_same_range(uintn_t a,uintn_t b){
 
 bool mm_range_marked(uintn_t base,size_t len){
 	uintn_t at=round_down(base,PAGE_SIZE);
+	/* a refused bitmap says nothing is safe: any range may be the old system's */
+	if(unusable_refused)return len!=0;
 	if(!unusable_bits||!len)return false;
 	if(len>UINTN_MAX-base)return true;
 	uintn_t end=round_up(base+len,PAGE_SIZE);
@@ -269,6 +271,10 @@ uint64_t mm_unusable_bytes(void){
 }
 
 #ifdef CONFIG_MM_SELFTEST
+void mm_unusable_test_refuse(bool refused){
+	unusable_refused=refused;
+}
+
 int mm_unusable_test_set(const void*data,size_t len){
 	int r;
 	if(!data){
