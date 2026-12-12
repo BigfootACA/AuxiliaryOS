@@ -10,6 +10,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/security/commoncap.h>
+#include"../../drivers/usb/gadget/adb/adb.h"
 
 static bool role_exec_probe(uint8_t role,const char*operation,const char*output,const char*expected){
 	char*argv[]={"role-probe",(char*)operation,"/proc/self/status",(char*)output,NULL};
@@ -94,6 +95,35 @@ static bool role_exec_manager_probe(
 	return true;
 }
 
+static bool adb_exec_probe(bool root,const char*operation,const char*output,const char*expected){
+	char*argv[]={"role-probe",(char*)operation,"/proc/self/status",(char*)output,NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	task*child=user_task_create_args(
+		root?"adb-root":"adb-shell","/bin/role-probe",argv,envp
+	);
+	if(!child)return false;
+	int r;
+	if(root)r=adb_shell_apply_role(child,true);
+	else if(!(r=adb_set_shell_identity(child)))r=adb_shell_apply_role(child,false);
+	if(r){user_task_discard(child);return false;}
+	task*pin=task_get(child);
+	int code=-1;
+	r=task_start(child);
+	if(r){user_task_discard(child);task_put(pin);return false;}
+	r=task_join_handoff(child,&code);
+	task_put(pin);
+	if(r||code){log_error("adb role exec fixture: join=%d exit=%d",r,code);return false;}
+	if(!expected)return true;
+	file*fo=NULL;
+	char text[256]={0};
+	size_t length=0;
+	if((r=file_open(NULL,&fo,output,FILE_READ))){log_error("adb role exec fixture: open=%d",r);return false;}
+	r=file_read(fo,text,sizeof(text)-1,&length);
+	file_unref(fo);
+	if(!r)log_debug("adb role exec report: %s",text);
+	return !r&&strstr(text,expected)!=NULL;
+}
+
 static bool role_exec_pending_gid_probe(void){
 	char*argv[]={"role-probe","--exit",NULL};
 	char*envp[]={"PATH=/bin",NULL};
@@ -139,6 +169,14 @@ static int role_exec_selftest(void){
 #define CHECK(expr,text) do{if(expr)passed++;else{failed++;log_error("FAIL: %s",text);}}while(0)
 	CHECK(role_exec_probe(AUX_ROLE_ADMIN,"--exec","/tmp/role-admin-exec","AuxRole:\tadmin"),
 		"a root admin shell stays admin through an implicit exec");
+	CHECK(adb_exec_probe(true,"--exec","/tmp/role-adb-root","AuxRole:\tadmin"),
+		"the adb root shell is admin after exec");
+	CHECK(adb_exec_probe(true,"--secure","/tmp/role-adb-root-secure","AT_SECURE:\t1"),
+		"the adb root shell's pending admin makes its first exec secure");
+	CHECK(adb_exec_probe(false,"--exec","/tmp/role-adb-shell","AuxRole:\tnone"),
+		"the ordinary adb shell (uid 2000) has no role after exec");
+	CHECK(adb_exec_probe(false,"--secure","/tmp/role-adb-shell-secure","AT_SECURE:\t0"),
+		"the ordinary adb shell's first exec is not secure");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--exec","/tmp/role-manager-exec","AuxRole:\tmanager"),
 		"a manager can reexecute its immutable image");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--exec","/tmp/role-manager-secure","AT_SECURE:\t1"),
