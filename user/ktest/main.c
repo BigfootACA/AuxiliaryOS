@@ -5774,8 +5774,8 @@ static bool proc_net_ipv6_route_refcount(
 		}
 		if(count==ARRAYLEN(fields)&&!strcmp(fields[0],destination)){
 			char*number_end;
-			unsigned long value=strtoul(fields[7],&number_end,16);
-			return number_end!=fields[7]&&!*number_end&&value==expected;
+			unsigned long value=strtoul(fields[6],&number_end,16);
+			return number_end!=fields[6]&&!*number_end&&value==expected;
 		}
 		line=end+1;
 	}
