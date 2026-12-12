@@ -12,10 +12,14 @@
 #include <kernel/power/wakeup.h>
 #include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
+#include <kernel/time/timer.h>
 
 static unsigned passed;
 static unsigned failed;
 static wake_lease_id timer_race_id;
+static wake_lease_id timer_arm_keep;
+static wake_lease_id timer_arm_new;
+static bool timer_arm_race_active;
 static wake_source*relax_race_source;
 
 static bool check(bool condition, const char *message)
@@ -157,6 +161,45 @@ static void test_timer_reschedule_race(void)
 	check(!wake_lease_release(77, timer_race_id),
 		"the replacement lease is released");
 	timer_race_id=0;
+	clear_clock();
+}
+
+static void timer_arm_race_hook(void)
+{
+	if (timer_arm_race_active)
+		return;
+	timer_arm_race_active=true;
+	wake_test_set_timer_reschedule_hook(NULL);
+	check(!wake_lease_release(78, timer_arm_keep),
+		"the timer arm race releases the pending lease");
+	check(!wake_lease_acquire(78, "timer-arm-new", 10000, &timer_arm_new),
+		"the timer arm race installs a replacement lease");
+}
+
+static void test_timer_arm_race(void)
+{
+	wake_lease_id old=0;
+	uint64_t now, due;
+
+	wake_test_clock_clear();
+	timer_arm_keep=timer_arm_new=0;
+	timer_arm_race_active=false;
+	check(!wake_lease_acquire(78, "timer-arm-old", WAKE_LEASE_MAX_MS, &old),
+		"the timer arm race starts with an old lease");
+	check(!wake_lease_acquire(78, "timer-arm-keep", WAKE_LEASE_MAX_MS,
+		&timer_arm_keep),
+		"the timer arm race keeps a later lease active");
+	wake_test_set_timer_reschedule_hook(timer_arm_race_hook);
+	check(!wake_lease_release(78, old),
+		"the timer arm race enters replacement before arming");
+	wake_test_set_timer_reschedule_hook(NULL);
+	now=timer_read_milliseconds();
+	due=wake_test_timer_due();
+	check(timer_arm_new&&due>=now&&due-now<60000,
+		"a stale timer arm cannot overwrite the replacement deadline");
+	check(!wake_lease_release(78, timer_arm_new),
+		"the timer arm replacement lease is released");
+	timer_arm_keep=timer_arm_new=0;
 	clear_clock();
 }
 
@@ -335,6 +378,7 @@ static int wakeup_selftest(void)
 	test_invalid_requests();
 	test_same_tag_and_expiry();
 	test_timer_reschedule_race();
+	test_timer_arm_race();
 	test_lazy_expiry();
 	test_source_batches();
 	test_source_relax_race();
