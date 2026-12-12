@@ -69,6 +69,23 @@ static int emulated_input_service_bus(void){
 	return bus;
 }
 
+/*
+ * Tells esysmgr the service is up, which is when its path is claimed: until
+ * then a start has not finished, and a script that follows it must not run.
+ */
+static void emulated_input_signal_ready(void){
+	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	char*end;
+	long value;
+	if(!text||!text[0])return;
+	errno=0;
+	value=strtol(text,&end,10);
+	if(errno||*end||value<0||value>INT_MAX)return;
+	if(write((int)value,"OK\n",3)!=3)
+		fprintf(stderr,"emulated-input: ready: %s\n",strerror(errno));
+	close((int)value);
+}
+
 static void emulated_input_show_touch(void*opaque,const char*path,
 	const char*name,const emulated_input_touch_caps*caps){
 	(void)opaque;
@@ -216,6 +233,7 @@ int main(int argc,char**argv){
 	   emulated_input_service_bus())<0)
 		fprintf(stderr,"emulated-input: touch scripting is off: %s\n",
 			strerror(errno));
+	emulated_input_signal_ready();
 	rc=aux_lv_app_run(&host);
 	emulated_input_gesture_server_stop();
 	if(rc<0)fprintf(stderr,"emulated-input: %s\n",strerror(errno));

@@ -13,6 +13,7 @@ service:
   security:
     role: service
   bus-own: [/system/emulated-input]
+  startup-pipe: true
   console: log
   actions:
     start:
