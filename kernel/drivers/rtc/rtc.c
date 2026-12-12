@@ -39,6 +39,7 @@ typedef struct rtc_state{
 	uint64_t generation;
 	uint64_t freq;
 	uint64_t alarm_events;
+	unsigned max_user_freq;
 	bool anchored;
 }rtc_state;
 
@@ -55,7 +56,7 @@ static void*rtc_set_time_publish_hook_arg;
 #endif
 
 enum rtc_sysfs_kind{
-	RTC_SYSFS_NAME,RTC_SYSFS_DATE,RTC_SYSFS_TIME,
+	RTC_SYSFS_NAME,RTC_SYSFS_DATE,RTC_SYSFS_TIME,RTC_SYSFS_MAX_USER_FREQ,
 	RTC_SYSFS_SINCE_EPOCH,RTC_SYSFS_HCTOSYS,
 };
 
@@ -115,6 +116,13 @@ static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
 		spinlock_unlock(&rtc_lock);
 		if(!(buffer=malloc(3)))return ENOMEM;
 		used=snprintf(buffer,3,"%u\n",hctosys);
+	}else if(file->kind==RTC_SYSFS_MAX_USER_FREQ){
+		unsigned frequency;
+		spinlock_lock(&rtc_lock);
+		frequency=rtc.max_user_freq;
+		spinlock_unlock(&rtc_lock);
+		if(!(buffer=malloc(32)))return ENOMEM;
+		used=snprintf(buffer,32,"%u\n",frequency);
 	}else if(file->kind==RTC_SYSFS_DATE||file->kind==RTC_SYSFS_TIME){
 		if((r=rtc_read_time(&time))!=0)return r;
 		if(!rtc_time_calendar(time.tv_sec,&tm))return EOVERFLOW;
@@ -176,10 +184,10 @@ static rtc_sysfs_file*rtc_sysfs_create(
 
 static int rtc_sysfs_add(device*dev,unsigned index,
 	sysfs_attribute***out_files,size_t*out_count){
-	static const char*const names[]={"name","date","time","since_epoch","hctosys"};
+	static const char*const names[]={"name","date","time","since_epoch","max_user_freq","hctosys"};
 	static const enum rtc_sysfs_kind kinds[]={
 		RTC_SYSFS_NAME,RTC_SYSFS_DATE,RTC_SYSFS_TIME,
-		RTC_SYSFS_SINCE_EPOCH,RTC_SYSFS_HCTOSYS,
+		RTC_SYSFS_SINCE_EPOCH,RTC_SYSFS_MAX_USER_FREQ,RTC_SYSFS_HCTOSYS,
 	};
 	rtc_sysfs_file**files;
 	size_t count=ARRAY_SIZE(names);
@@ -258,6 +266,7 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	rtc.base=base;
 	rtc.generation=++rtc_generation;
 	rtc.freq=freq;
+	rtc.max_user_freq=64;
 	rtc.tick=before+(after-before)/2;
 	rtc.anchored=anchored;
 	handoff_base=rtc.base;

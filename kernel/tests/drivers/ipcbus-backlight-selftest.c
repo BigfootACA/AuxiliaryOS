@@ -201,8 +201,16 @@ static int backlight_selftest(void){
 	if(file){
 		check(!file_write(file,"0\n",2,&done)&&mock.bl_power==0&&
 			mock_value==70,"clearing bl_power restores the brightness");
+		check(!file_write(file,"0x4\n",4,&done)&&mock.bl_power==4,
+			"bl_power accepts Linux base-zero values");
+		check(!file_write(file," 0\n",3,&done)&&mock.bl_power==0,
+			"bl_power accepts Linux leading whitespace");
 		file_unref(file),file=NULL;
 	}
+	check(!backlight_disable(&mock)&&mock.bl_power==4,
+		"disabling a backlight publishes Linux power off");
+	check(!backlight_enable(&mock)&&mock.bl_power==0,
+		"enabling a backlight publishes Linux power on");
 	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/scale",FILE_READ),
 		"open the Linux scale view");
 	if(file){

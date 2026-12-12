@@ -297,6 +297,13 @@ static int remoteproc_reference_selftest(void){
 	      "publish the processor name on ipcbus");
 	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
 	      "an unstarted processor reports the offline state");
+	rproc.state=REMOTEPROC_LOADING;
+	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
+	      "a loading processor keeps the Linux offline state view");
+	rproc.state=REMOTEPROC_STOPPING;
+	check(remoteproc_sysfs_text(&rproc,"state","running\n"),
+	      "a stopping processor keeps the Linux running state view");
+	rproc.state=REMOTEPROC_OFFLINE;
 	check(remoteproc_sysfs_text(&rproc,"firmware","unused.mdt\n"),
 	      "publish the selected firmware name");
 	check(remoteproc_sysfs_text(&rproc,"recovery","enabled\n"),

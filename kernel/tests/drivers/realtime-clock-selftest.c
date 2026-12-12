@@ -430,6 +430,8 @@ static void test_user_epoch_survives(void){
 		"RTC time uses 24-hour hh:mm:ss");
 	check(rtc_sysfs_text(base,"hctosys","0\n"),
 		"RTC hctosys stays clear after a user-set clock");
+	check(rtc_sysfs_text(base,"max_user_freq","64\n"),
+		"RTC publishes Linux max_user_freq");
 	if(snprintf(path,sizeof(path),"%s/since_epoch",base)<(int)sizeof(path)&&
 		!file_open(NULL,&opened,path,FILE_READ)){
 		if(!file_read(opened,text,sizeof(text)-1,&done)){

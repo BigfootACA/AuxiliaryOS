@@ -97,6 +97,8 @@ static const char*remoteproc_state_name(remoteproc_state state){
 		case REMOTEPROC_RUNNING:return "running";
 		case REMOTEPROC_CRASHED:return "crashed";
 		case REMOTEPROC_OFFLINE:return "offline";
+		case REMOTEPROC_LOADING:return "offline";
+		case REMOTEPROC_STOPPING:return "running";
 		case REMOTEPROC_FAILED:return "failed";
 		default:return "invalid";
 	}

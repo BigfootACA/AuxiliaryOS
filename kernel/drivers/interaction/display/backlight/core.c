@@ -8,6 +8,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<limits.h>
+#include<ctype.h>
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
@@ -68,6 +69,24 @@ static int backlight_update_status_locked(backlight_device*backlight){
 		return backlight->ops->update_status(backlight);
 	return backlight->ops->set_brightness(backlight,
 		backlight_status_brightness(backlight));
+}
+
+static int backlight_parse_power(const void*buffer,size_t size,uint64_t*value){
+	char*text,*start,*end;
+	if(!buffer||!size||!(text=malloc(size+1)))return ENOMEM;
+	memcpy(text,buffer,size),text[size]=0;
+	start=text;
+	while(*start&&isspace((unsigned char)*start))start++;
+	errno=0;
+	*value=strtoull(start,&end,0);
+	while(*end&&isspace((unsigned char)*end))end++;
+	if(errno==ERANGE||end==start||*end){
+		errno=0;
+		free(text);
+		return EINVAL;
+	}
+	free(text);
+	return 0;
 }
 
 static int backlight_sysfs_render_held(
@@ -152,7 +171,7 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 	if(file->kind==BACKLIGHT_SYSFS_POWER){
 		uint64_t power;
 		unsigned previous;
-		if((r=sysfs_parse_u64(buffer,size,&power)))return r;
+		if((r=backlight_parse_power(buffer,size,&power)))return r;
 		if(power>UINT_MAX)return EINVAL;
 		mutex_lock(&file->backlight->lock);
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
@@ -439,9 +458,11 @@ int backlight_enable(backlight_device*backlight){
 	if(!backlight->registered||backlight->unregistering)r=ENODEV;
 	else if(backlight->enabled)r=0;
 	else{
+		unsigned previous_power=backlight->bl_power;
+		backlight->bl_power=0;
 		backlight->enabled=true;
 		r=backlight_update_status_locked(backlight);
-		if(r)backlight->enabled=false;
+		if(r)backlight->enabled=false,backlight->bl_power=previous_power;
 	}
 	mutex_unlock(&backlight->lock);
 	if(!r&&!was_enabled)backlight_ipcbus_changed(backlight);
@@ -457,8 +478,11 @@ int backlight_disable(backlight_device*backlight){
 	if(!backlight->registered)r=ENODEV;
 	else if(!backlight->enabled)r=0;
 	else{
+		unsigned previous_power=backlight->bl_power;
+		backlight->bl_power=4;
 		backlight->enabled=false;
 		r=backlight_update_status_locked(backlight);
+		if(r)backlight->bl_power=previous_power,backlight->enabled=true;
 	}
 	mutex_unlock(&backlight->lock);
 	if(!r&&was_enabled)backlight_ipcbus_changed(backlight);
