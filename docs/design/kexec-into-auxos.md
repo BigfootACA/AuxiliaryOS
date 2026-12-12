@@ -176,8 +176,8 @@ Debug module parameters (revision 4), none needed for a normal jump:
 
 `kexec-into-auxos-load -c CMDLINE IMAGE INITRAMFS` (as root):
 
-1. Reads the live tree (`/sys/firmware/fdt`, `-l`) or `-t TREE`, which then
-   gets the live tree's memory nodes, and edits a copy:
+1. Reads the running kernel's tree (`/sys/firmware/fdt`), the only tree it
+   takes, and edits a copy:
    - `/chosen`: `bootargs` = CMDLINE plus the bootloader parameters AuxOS
      reads (`androidboot.serialno`, `androidboot.slot_suffix`,
      `msm_drm.dsi_display0`, `mem`, more with `-p`), from `/proc/cmdline` or

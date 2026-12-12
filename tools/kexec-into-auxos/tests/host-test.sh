@@ -30,7 +30,9 @@ loader=${1:-}
 if [ -z "$loader" ]; then
 	fdt=$top/libs/libfdt/upstream/libfdt
 	loader=$work/kexec-into-auxos-load-host
-	cc -O2 -Wall -I"$fdt" -I"$here" -o "$loader" "$here/kexec-into-auxos-load.c" \
+	# KIA_HOST_TEST lets the fixtures stand in for /sys/firmware/fdt through
+	# KIA_TEST_LIVE_FDT; a LOADER given instead must be built the same way
+	cc -O2 -Wall -DKIA_HOST_TEST -I"$fdt" -I"$here" -o "$loader" "$here/kexec-into-auxos-load.c" \
 		"$here/kexec-into-auxos-genl.c" \
 		"$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c || exit 1
@@ -109,7 +111,7 @@ printf 'x' > "$work/initramfs"
 run() {	# run TREE IMAGE [ARGS...]: dry run, output in $work/out, tree in $work/out.dtb
 	local t=$1 i=$2
 	shift 2
-	"$loader" -n -t "$work/$t.dtb" -l "$work/$t.dtb" -m "$work/cma" -b none \
+	KIA_TEST_LIVE_FDT="$work/$t.dtb" "$loader" -n -m "$work/cma" -b none \
 		-i "$work/iomem" -o "$work/out.dtb" -c auxos "$@" \
 		"$work/$i" "$work/initramfs" >"$work/out" 2>&1
 }
@@ -158,9 +160,9 @@ check "-a auto leaves placement to the module" has "placement: by the module whe
 
 # fail closed on placements the loader cannot know
 tree plain "dyn_plain { size = <0x0 0x100000>; };"
-check "an unplaced plain dynamic node is refused" sh -c "! '$loader' -n -t '$work/plain.dtb' -l '$work/plain.dtb' -m '$work/cma' -b none -i '$work/iomem' -c auxos '$work/good' '$work/initramfs' >'$work/out' 2>&1"
+check "an unplaced plain dynamic node is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/plain.dtb' '$loader' -n -m '$work/cma' -b none -i '$work/iomem' -c auxos '$work/good' '$work/initramfs' >'$work/out' 2>&1"
 check "the refusal names the node" has "dyn_plain has no known placement"
-check "a CMA pool without its debugfs entry is refused" sh -c "! '$loader' -n -t '$work/base.dtb' -l '$work/base.dtb' -m none -b none -i '$work/iomem' -c auxos '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'linux,cma has no known placement' '$work/out'"
+check "a CMA pool without its debugfs entry is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/base.dtb' '$loader' -n -m none -b none -i '$work/iomem' -c auxos '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'linux,cma has no known placement' '$work/out'"
 
 # the Image header, field by field
 image big 0 0x400000 0x3 0
@@ -171,15 +173,15 @@ image pages64k 0 0x400000 0x6 0
 image flagbits 0 0x400000 0x12 0
 image offset 0x80000 0x400000 0x2 0
 for bad in big nosize res2 short pages64k flagbits; do
-	check "Image header '$bad' is refused" sh -c "! \"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -m '$work/cma' -b none -i '$work/iomem' -c a '$work/$bad' '$work/initramfs'" "$loader"
+	check "Image header '$bad' is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a '$work/$bad' '$work/initramfs'" "$loader"
 done
-check "text_offset 0 at a non-2 MB base is refused" sh -c "! \"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xa8080000 '$work/good' '$work/initramfs'" "$loader"
+check "text_offset 0 at a non-2 MB base is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xa8080000 '$work/good' '$work/initramfs'" "$loader"
 check "text_offset 0x80000 at 0xa8080000 is planned" run base offset -a 0xa8080000
 check "-a auto refuses a nonzero text_offset" fails run base offset -a auto
 check "-a auto names the text_offset rule" has "needs text_offset 0"
 
 # the loader's own range check, and -f leaving it to the module
-check "an Image over a reserved carve-out is refused" sh -c "! \"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xb0000000 '$work/good' '$work/initramfs'" "$loader"
+check "an Image over a reserved carve-out is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xb0000000 '$work/good' '$work/initramfs'" "$loader"
 check "-f skips the loader's range check" run base good -a 0xb0000000 -f
 check "-f says the module decides" has "the module alone decides"
 
@@ -300,6 +302,12 @@ check "build-gki.sh --check refuses another kernel line's vermagic" \
 	fails "$here/build-gki.sh" --check "$work/gki-line.o" android15-6.6
 check "build-gki.sh --check refuses a KMI it knows no struct module size for" \
 	fails "$here/build-gki.sh" --check "$work/gki-ok.o" android14-6.1
+
+# the tree is always the running kernel's: no option names another
+check "-t is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -t '$work/base.dtb' -c a '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "-l is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -l '$work/base.dtb' -c a '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+cp "$work/base.dtb" "$work/short.dtb" && truncate -s 64 "$work/short.dtb"
+check "a live tree shorter than its header says is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/short.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'not a valid FDT' '$work/out'" "$loader"
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

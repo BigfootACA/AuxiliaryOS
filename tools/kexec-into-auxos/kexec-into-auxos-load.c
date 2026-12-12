@@ -4,10 +4,8 @@
  * rooted Android.
  *
  *	kexec-into-auxos-load [options] IMAGE INITRAMFS
- *	  -c CMDLINE    the AuxOS command line (required)
- *	  -t TREE       the tree to edit (default: the live tree)
- *	  -l TREE       the running kernel's tree (default /sys/firmware/fdt); a
- *	                TREE other than it gets the live tree's memory nodes
+ *	  -c CMDLINE    the AuxOS command line (required); the tree is always the
+ *	                running kernel's, /sys/firmware/fdt
  *	  -a ADDR       the Image's physical address (default 0xa8200000); "auto"
  *	                lets the module place the Image, initramfs and tree in
  *	                free memory it claims when arming
@@ -434,51 +432,18 @@ static bool boot_param(const char *key, char *out, size_t size)
 }
 
 /*
- * A tree other than the running one (-t) may come from a boot that described
- * memory another way, such as an EFI boot whose /memory is a placeholder and
- * whose /chosen points at that boot's EFI memory map. Memory is what the
- * running kernel was given: take its memory nodes, and drop the EFI pointers.
+ * AuxOS boots from the tree the running kernel was given, and only that one.
+ * A host test build (KIA_HOST_TEST) reads its fixture from KIA_TEST_LIVE_FDT.
  */
-static int import_memory(void *fdt, const char *live_path)
+static const char *live_tree_path(void)
 {
-	struct blob live = { 0 };
-	int node, mem, count = 0;
+#ifdef KIA_HOST_TEST
+	const char *fixture = getenv("KIA_TEST_LIVE_FDT");
 
-	if (read_file(live_path, &live, 0) || fdt_check_header(live.data))
-		return -1;
-	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;) {
-		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
-
-		if (type && !strcmp(type, "memory")) {
-			if (fdt_del_node(fdt, node))
-				return -1;
-			node = fdt_next_node(fdt, -1, NULL);
-			continue;
-		}
-		node = fdt_next_node(fdt, node, NULL);
-	}
-	mem = fdt_add_subnode(fdt, 0, "memory");
-	if (mem < 0 || fdt_setprop_string(fdt, mem, "device_type", "memory") ||
-	    fdt_setprop(fdt, mem, "reg", NULL, 0))
-		return -1;
-	for (node = fdt_next_node(live.data, -1, NULL); node >= 0;
-	     node = fdt_next_node(live.data, node, NULL)) {
-		const char *type = fdt_getprop(live.data, node, "device_type", NULL);
-		const void *reg;
-		int len;
-
-		if (!type || strcmp(type, "memory"))
-			continue;
-		reg = fdt_getprop(live.data, node, "reg", &len);
-		if (!reg || len <= 0)
-			continue;
-		mem = fdt_path_offset(fdt, "/memory");
-		if (mem < 0 || fdt_appendprop(fdt, mem, "reg", reg, len))
-			return -1;
-		count++;
-	}
-	free(live.data);
-	return count ? 0 : -1;
+	if (fixture && *fixture)
+		return fixture;
+#endif
+	return "/sys/firmware/fdt";
 }
 
 /*
@@ -750,7 +715,7 @@ static int restrict_memory(void *fdt, size_t bufsize, const struct kexec_into_au
 
 int main(int argc, char **argv)
 {
-	const char *cmdline = NULL, *live_path = "/sys/firmware/fdt", *tree_path = NULL, *out_path = NULL;
+	const char *cmdline = NULL, *tree_path = live_tree_path(), *out_path = NULL;
 	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
 	const char *iomem = "/proc/iomem", *rtc_dir = "/sys/class/rtc/rtc0";
 	long long rtc_clock = -1;
@@ -769,11 +734,9 @@ int main(int argc, char **argv)
 	int opt, r, chosen, kfd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:k:C:r:Rnfds")) != -1) {
+	while ((opt = getopt(argc, argv, "c:a:e:o:m:b:i:p:k:C:r:Rnfds")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
-		case 't': tree_path = optarg; break;
-		case 'l': live_path = optarg; break;
 		case 'a':
 			if (!strcmp(optarg, "auto"))
 				auto_place = true;
@@ -819,10 +782,8 @@ int main(int argc, char **argv)
 		puts(state < 3 ? names[state] : "unknown");
 		return 0;
 	}
-	if (!tree_path)
-		tree_path = live_path;
 	if (argc - optind != 2 || !cmdline) {
-		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
+		fprintf(stderr, "usage: %s -c CMDLINE [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
 		return 2;
 	}
 	if ((r = read_file(argv[optind], &image, 0)) || (r = read_file(argv[optind + 1], &initrd, 0)) ||
@@ -864,12 +825,9 @@ int main(int argc, char **argv)
 
 	/* the tree: /chosen gets this boot's command line and initramfs */
 	fdt = calloc(1, tree.len + TREE_ROOM);
-	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + TREE_ROOM)) {
+	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
+	    fdt_totalsize(tree.data) > tree.len || fdt_open_into(tree.data, fdt, tree.len + TREE_ROOM)) {
 		fputs("the tree is not a valid FDT\n", stderr);
-		return 1;
-	}
-	if (strcmp(tree_path, live_path) && import_memory(fdt, live_path)) {
-		fputs("cannot take the running kernel's memory nodes\n", stderr);
 		return 1;
 	}
 	if (strcmp(bufinfo, "none") && secure_buffers(bufinfo)) {
