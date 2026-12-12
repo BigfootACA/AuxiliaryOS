@@ -129,14 +129,15 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 			r=text_puts(b," stack");
 		if(!r&&pages){
 			if(anon)r=text_printf(b," anon=%u",anon);
-			if(!r&&pages!=anon)r=text_printf(b," mapped=%u",pages);
 			if(!r&&dirty)r=text_printf(b," dirty=%u",dirty);
+			if(!r&&pages!=anon&&pages!=dirty)r=text_printf(b," mapped=%u",pages);
 			if(!r&&mapmax>1)r=text_printf(b," mapmax=%u",mapmax);
 			if(!r&&active<pages)r=text_printf(b," active=%u",active);
 			for(unsigned nid=0;!r&&nid<NUMA_MAX_NODES;nid++)
 				if(counts[nid])r=text_printf(b," N%u=%zu",nid,counts[nid]);
+			if(!r)r=text_printf(b," kernelpagesize_kB=%zu",PAGE_SIZE/1024U);
 		}
-		if(!r)r=text_printf(b," kernelpagesize_kB=%zu\n",PAGE_SIZE/1024U);
+		if(!r)r=text_puts(b,"\n");
 	}
 	mempolicy_put(task_policy);
 	for(size_t i=0;i<count;i++){

@@ -6931,6 +6931,8 @@ static void test_procfs(void){
 		strstr(text,"Umask:\t0022\n")&&strstr(text,"Kthread:\t0\n")&&
 		strstr(text,"SigQ:\t")&&strstr(text,"SigPnd:\t")&&
 		strstr(text,"Cpus_allowed:\t")&&
+		strstr(text,"VmPeak:\t")&&!strstr(text,"VmPeak:\t0 kB")&&
+		strstr(text,"RssAnon:\t")&&strstr(text,"VmData:\t")&&
 		strstr(text,"voluntary_ctxt_switches:\t")&&
 		strstr(text,"\nNStgid:")&&strstr(text,"\nNSpid:")&&
 		strstr(text,"\nNSpgid:")&&strstr(text,"\nNSsid:"),
@@ -7081,8 +7083,9 @@ static void test_procfs(void){
 			stat_cursor=stat_after;
 		}
 		stat_valid=stat_count==52&&stat_fields[20]>0&&
-			stat_fields[18]==20&&stat_fields[22]>=0&&
-			stat_fields[23]>0&&stat_fields[24]>=0;
+			stat_fields[18]==20&&stat_fields[22]>=0&&stat_fields[23]>0&&
+			stat_fields[24]>=0&&stat_fields[26]>0&&
+			stat_fields[27]>stat_fields[26]&&stat_fields[28]>0;
 	}
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");

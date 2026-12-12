@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<mmu.h>
 #include<kernel/ns/time.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/numa.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/fd.h>
@@ -210,19 +212,59 @@ static pid_t task_id_in_ns(pid_t pid,pid_namespace*ns){
 	return value;
 }
 
-static uint64_t task_vsize_bytes(task*t){
+typedef struct task_mm_stats{
+	uint64_t vsize_pages,rss_pages,rss_anon,rss_file,rss_shmem;
+	uint64_t vm_lck_pages,vm_pin_pages,vm_data_pages,vm_stk_pages;
+	uint64_t vm_exe_pages,vm_lib_pages,swap_pages;
+	uintn_t start_code,end_code,start_stack,start_data,end_data;
+	uintn_t start_brk,end_brk;
+}task_mm_stats;
+
+/* The mm keeps VMA bounds and resident mappings, but not Linux's separate
+ * hiwater, page-table, argument, or environment counters.  Derive every
+ * value that exists here while holding the address-space lock. */
+static void task_mm_stats_get(task*t,task_mm_stats*out){
 	mm_struct*mm;
-	uint64_t total=0;
-	if(!t||(mm=task_mm_ref(t))==NULL)return 0;
+	if(!out)return;
+	memzero(out,sizeof(*out));
+	if(!(mm=task_mm_ref(t)))return;
 	spinlock_lock(&mm->lock);
+	out->swap_pages=mm->swapped_pages;
+	out->start_stack=mm->stack_top;
+	out->start_brk=mm->brk_start;
+	out->end_brk=mm->brk_end;
 	for(list*l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(area,l,vm_area,node);
-		if(area->end>area->start&&UINT64_MAX-total>=area->end-area->start)
-			total+=area->end-area->start;
+		uint64_t pages=(area->end-area->start)/PAGE_SIZE;
+		if(!pages)continue;
+		out->vsize_pages+=pages;
+		if(has_bit(area->prot,VM_EXEC)){
+			out->vm_lib_pages+=area->backing?pages:0;
+			out->vm_exe_pages+=area->backing?0:pages;
+			if(!out->start_code||area->start<out->start_code)out->start_code=area->start;
+			if(area->end>out->end_code)out->end_code=area->end;
+		}
+		if(has_bit(area->prot,VM_WRITE)&&!has_bit(area->prot,VM_EXEC)){
+			out->vm_data_pages+=pages;
+			if(!out->start_data||area->start<out->start_data)out->start_data=area->start;
+			if(area->end>out->end_data)out->end_data=area->end;
+		}
+		if(has_bit(area->flags,VM_LOCKED))out->vm_lck_pages+=pages;
+		if(has_bit(area->flags,VM_PINNED))out->vm_pin_pages+=pages;
+		if(area->start<=mm->stack_top&&area->end>=mm->stack_top)
+			out->vm_stk_pages+=pages;
+		for(uintn_t va=area->start;va<area->end;va+=PAGE_SIZE){
+			uint8_t level=0;
+			table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
+			if(!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
+			out->rss_pages++;
+			if(has_bit(area->flags,VM_ANON))out->rss_anon++;
+			else if(area->backing&&shmem_file_is(area->backing))out->rss_shmem++;
+			else out->rss_file++;
+		}
 	}
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
-	return total;
 }
 
 static int append_task_name(text_buffer*b,const char*name,bool escape){
@@ -315,6 +357,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			unsigned wait_status=0;
 			int64_t fields[53]={0};
 			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
+			task_mm_stats mmstats;
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
@@ -324,6 +367,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					(unsigned)(info.exit_signal&0x7f):
 					(unsigned)(info.exit_code&0xff)<<8;
 			task_signal_masks(t,&sig_pending,&sig_blocked,&sig_ignored,&sig_caught,NULL);
+			task_mm_stats_get(t,&mmstats);
 			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
 			fields[9]=(int64_t)info.flags;
 			fields[14]=(int64_t)(info.utime_ms/10U);
@@ -331,16 +375,27 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[18]=info.nice_value+20,fields[19]=info.nice_value;
 			fields[20]=task_thread_count(info.pid);
 			fields[22]=(int64_t)(info.start_ns/10000000ULL);
-			fields[23]=(int64_t)task_vsize_bytes(t);
-			fields[24]=(int64_t)info.rss_pages;
+			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
+			fields[24]=(int64_t)mmstats.rss_pages;
 			fields[25]=(int64_t)info.rss_limit;
+			fields[26]=(int64_t)mmstats.start_code;
+			fields[27]=(int64_t)mmstats.end_code;
+			fields[28]=(int64_t)mmstats.start_stack;
 			fields[31]=(int64_t)(sig_pending&0x7fffffffU);
 			fields[32]=(int64_t)(sig_blocked&0x7fffffffU);
 			fields[33]=(int64_t)(sig_ignored&0x7fffffffU);
 			fields[34]=(int64_t)(sig_caught&0x7fffffffU);
 			fields[38]=info.exit_signal;
 			fields[39]=info.cpu<0?0:info.cpu;
+			/* This scheduler has no RT priority or guest-time accounting. */
+			fields[40]=0;
 			fields[41]=info.sched_policy;
+			fields[43]=0;
+			fields[45]=(int64_t)mmstats.start_data;
+			fields[46]=(int64_t)mmstats.end_data;
+			fields[47]=(int64_t)mmstats.start_brk;
+			/* Argument and environment address ranges are not retained by mm. */
+			fields[48]=fields[49]=fields[50]=fields[51]=0;
 			fields[52]=wait_status;
 			r=text_printf(b,"%d (%.*s) %c",(int)visible_pid,
 				TASK_COMM_LEN-1,name,state);
@@ -359,6 +414,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t sig_ignored=0,sig_caught=0;
 			uint64_t sig_qlimit=info.sigpending_limit;
 			unsigned sig_qsize=0;
+			task_mm_stats mmstats;
+			task_mm_stats_get(t,&mmstats);
 			if(t->signals){
 				signal_handlers*handlers;
 				uintn_t flags=spinlock_lock_irqsave(&t->signals->lock);
@@ -421,16 +478,28 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			if(!r)r=text_printf(b,"Kthread:\t%u\n",
 				(info.flags&TASK_FLAG_KTHREAD)?1U:0U);
 			if(!r&&t->mm)r=text_printf(b,
-				"\nVmPeak:\t0 kB\nVmSize:\t%"FMT_U64" kB\n"
-				"VmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t0 kB\n"
-				"VmRSS:\t%"FMT_U64" kB\nRssAnon:\t0 kB\n"
-				"RssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t0 kB\n"
-				"VmStk:\t0 kB\nVmExe:\t0 kB\nVmLib:\t0 kB\n"
-				"VmPTE:\t0 kB\nVmSwap:\t0 kB\n"
+				"VmPeak:\t%llu kB\nVmSize:\t%llu kB\n"
+				"VmLck:\t%llu kB\nVmPin:\t%llu kB\nVmHWM:\t%llu kB\n"
+				"VmRSS:\t%llu kB\nRssAnon:\t%llu kB\n"
+				"RssFile:\t%llu kB\nRssShmem:\t%llu kB\nVmData:\t%llu kB\n"
+				"VmStk:\t%llu kB\nVmExe:\t%llu kB\nVmLib:\t%llu kB\n"
+				"VmPTE:\t0 kB\nVmSwap:\t%llu kB\n"
 				"HugetlbPages:\t0 kB\n",
-				(unsigned long long)(task_vsize_bytes(t)/1024U),
-				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)));
-			if(!r)r=text_printf(b,
+				(unsigned long long)(mmstats.vsize_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vsize_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_lck_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_pin_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.rss_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.rss_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.rss_anon*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.rss_file*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.rss_shmem*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_data_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_stk_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_exe_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.vm_lib_pages*PAGE_SIZE/1024U),
+				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
+			if(!r&&t->mm)r=text_printf(b,
 				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t0\n"
 				"Threads:\t%u\nSigQ:\t%u/%llu\n"
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
