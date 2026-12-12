@@ -24,6 +24,7 @@ typedef struct model{
 	uint64_t time;
 	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears,writes;
 	unsigned zap_resumes;
+	uint32_t vrb_at_boot,log_wptr_at_boot;
 	unsigned report_reads,report_writes;
 	bool reporting,latch_on_read;
 	bool allow_zap_stop;
@@ -247,6 +248,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	m->writes++;
 	if(reg==AD_CP_WPTR&&m->watch&&m->publications!=m->expected_publications)m->bad++;
 	if(reg==AD_GMU_RESET&&!value){
+		m->vrb_at_boot=m->regs[AD_GMU_VRB],m->log_wptr_at_boot=m->regs[AD_GMU_LOG_WPTR];
 		if(!m->regs[AD_GMU_ITCM]||!m->regs[AD_GMU_QTBL_ADDR])m->bad++;
 		for(unsigned i=0;i<4U;i++)if(m->regs[0x3c03U+i]!=0x71e20U)m->bad++;
 		if(m->regs[AD_GBIF_CONFIG]!=0x20023000U||m->regs[AD_GMU_QOS]!=0x33U)m->bad++;
@@ -693,6 +695,8 @@ static int adreno_exec_selftest(void){
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
 	m->regs[AD_GBIF_HALT]=m->regs[AD_GBIF_ACK]=3U;
 	m->bus_halted=true;
+	/* what a kexec leaves: the previous driver's bank address and log index */
+	m->regs[AD_GMU_VRB]=0x60012000U,m->regs[AD_GMU_LOG_WPTR]=0xef8U;
 	m->cfg=(adreno_exec_config){.info=adreno_info_lookup(0x44050001U),.ops=&ops,.context=m,.mmio_count=1U,
 		.mmio={{.base=(void*)m->regs,.size=0xa0000U}},.firmware=fw,.firmware_size=sizeof(fw),
 		.gx_count=2U,.cx_count=2U,.gx={{0U,UINT32_MAX,0U},{1U,1U,160000U}},
@@ -713,6 +717,8 @@ static int adreno_exec_selftest(void){
 		log_error("start=%d state=%d bad=%u commands=%u",error,m->exec.state,m->bad,m->commands);
 	REQUIRE(!error&&m->exec.state==ADRENO_EXEC_RUNNING&&!m->bad&&m->commands==6U,
 		"load firmware before CM3 reset release and complete six HFI handshakes");
+	check(!m->vrb_at_boot&&!m->log_wptr_at_boot,
+		"the GMU boots with no bank address or log index the previous system left");
 	REQUIRE(m->secure_calls==1U&&m->zap_calls==1U&&m->power_votes==1U,
 		"hold power and secure firmware ownership through CP start");
 	REQUIRE(!m->rscc_wakes,"cold boot does not request a wake from an awake RSC");

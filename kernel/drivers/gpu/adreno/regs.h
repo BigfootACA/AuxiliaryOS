@@ -59,6 +59,7 @@
 #define AD_GMU_LOG_INFO 0x1f9c8U
 #define AD_GMU_LOG_WPTR 0x1f9c9U
 #define AD_GMU_CHIPID 0x1f9caU
+#define AD_GMU_VRB 0x1f9cbU
 #define AD_GMU_POWER_COUNTER 0x1fc10U
 #define AD_GMU_AO_CLR 0x23b04U
 #define AD_GMU_AO_STATUS 0x23b05U

@@ -135,6 +135,13 @@ int adreno_gen8_gmu_start(adreno_exec*exec){
 	W(AD_GMU_CONFIG,0x4052U);
 	W(AD_GMU_CHIPID,cfg->chipid);
 	W(AD_GMU_LOG_INFO,(uint32_t)cfg->log.iova|((uint32_t)(cfg->log.size/4096U)-1U));
+	/*
+	 * The general registers survive the GMU reset: after a kexec they still
+	 * hold the previous driver's virtual register bank address, which this
+	 * IOMMU does not map, and its log write index. No bank, log from 0.
+	 */
+	W(AD_GMU_VRB,0U);
+	W(AD_GMU_LOG_WPTR,0U);
 	for(unsigned i=0;i<cfg->gbif_count;i++)W(cfg->gbif[i].reg,cfg->gbif[i].value);
 	/* A retained GDSC can preserve the previous bus halt. */
 	W(AD_GBIF_HALT,cfg->gbif_halt_clear);
