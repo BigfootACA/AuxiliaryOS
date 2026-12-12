@@ -3746,17 +3746,20 @@ static int wm_require_shell_authority(
 	return 0;
 }
 
-static bool wm_input_uid_authorized(const ipcbus_message*message){
+/* A screenshot is the ADB shell's to take, as the administrator's. */
+static bool wm_screenshot_uid_authorized(const ipcbus_message*message){
 	return message->uid==0||message->uid==ADB_SHELL_UID;
 }
 
 /*
- * Raw device input is root's: the administrator's own shell, whatever role it
- * carries, or a service. The shell's uid is not root, and an accessibility
- * service reads input without making it.
+ * Input made out of nothing, a key or a raw device event, is the
+ * administrator's and the system's own: root's shell, with no role or the
+ * admin one, and the services of the units the unit file of the manager's
+ * session lists. Not the ADB shell uid, the manager or accessibility roles, or
+ * any other service, whatever capabilities it holds as root.
  */
-static bool wm_send_input_caller_authorized(const ipcbus_message*message){
-	return message->uid==0&&message->role!=AUX_ROLE_ACCESSIBILITY;
+static bool wm_input_caller_authorized(const ipcbus_message*message){
+	return ipcbus_peer_admin_or_unit(message,WM_INPUT_CALLERS_ENV);
 }
 
 static int wm_authorize_window_control(
@@ -5039,12 +5042,12 @@ static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*me
 	return wm_bus_reply(call,&writer);
 }
 
-static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t code;
 	bool pressed;
 	(void)bus;
-	if(!wm_input_uid_authorized(message))return wm_bus_error(call,EACCES);
+	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EACCES);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
@@ -5163,7 +5166,7 @@ int32_t wm_on_send_input(
 		timestamp<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
 		sequence<0)return wm_bus_error(call,EINVAL);
-	if(!wm_send_input_caller_authorized(message))return wm_bus_error(call,EACCES);
+	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EACCES);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	id=input_id==WINDOW_UAPI_ID_AUTO?0:(uint32_t)input_id;
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
@@ -5496,7 +5499,7 @@ static int32_t wm_on_screenshot(int bus,ipcbus_call*call,const ipcbus_message*me
 	wm_snapshot snapshot;
 	int32_t result;
 	(void)bus,(void)message;
-	if(!wm_input_uid_authorized(message)&&!wm_trust_shell(state,message))
+	if(!wm_screenshot_uid_authorized(message)&&!wm_trust_shell(state,message))
 		return wm_bus_error(call,EPERM);
 	if(state->locked)return wm_bus_error(call,EBUSY);
 	if(wm_screenshot_capture(userdata,&snapshot)<0)return wm_bus_error(call,errno);
@@ -5740,12 +5743,11 @@ int wm_bus_open(wm_state*state){
 	state->bus_methods=bindings;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
-		/* SendInput is no shell command: its method is the owner's, not the shell group's. */
-		bool input=methods[index].callback==wm_on_inject_key||
-			methods[index].callback==wm_on_screenshot;
-		gid_t method_gid=input?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
+		/* A screenshot is the shell's to take; SendInput and InjectKey are no shell command, and are the owner's alone. */
+		bool shell=methods[index].callback==wm_on_screenshot;
+		gid_t method_gid=shell?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
-		if(ipcbus_set_mode(state->bus,input?0550:methods[index].app?0510:0500)<0)return -1;
+		if(ipcbus_set_mode(state->bus,shell?0550:methods[index].app?0510:0500)<0)return -1;
 		if(method_gid!=gid&&setegid(method_gid)<0)return -1;
 		bindings[index]=(wm_bus_method){
 			.state=state,

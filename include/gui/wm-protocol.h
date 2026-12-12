@@ -64,6 +64,12 @@
 /* Below a manager's path, the object that says it holds its output. */
 #define WM_READY_NAME "ready"
 /*
+ * The services that may make input out of nothing with a manager, InjectKey
+ * and SendInput, besides root's own shell: the units this variable lists,
+ * comma separated, as the manager's session declares them in its unit file.
+ */
+#define WM_INPUT_CALLERS_ENV "AUX_WM_INPUT_CALLERS"
+/*
  * The most a manager spends taking its output when it starts, whatever the
  * retries of its EBUSY: it gives up then, and exits. Whoever holds clients
  * back until it holds the output waits as long, and a little more.

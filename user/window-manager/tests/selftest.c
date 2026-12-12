@@ -808,6 +808,68 @@ static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t 
 	return status;
 }
 
+/*
+ * Who may make input out of nothing, with SendInput and InjectKey alike:
+ * root's own shell, and the services of the units the session's file lists,
+ * whatever capabilities either holds. A locked manager answers EBUSY to one
+ * who passes the check and EACCES to one who does not.
+ */
+static void test_input_caller_policy(void){
+	static wm_state probe;
+	static const struct{
+		uid_t uid;
+		unsigned role;
+		const char*unit;
+		bool listed;
+		bool allowed;
+		const char*text;
+	}cases[]={
+		{0,AUX_ROLE_NONE,NULL,true,true,"a root shell with no role"},
+		{0,AUX_ROLE_NONE,NULL,false,true,"a root shell, though the file lists no unit,"},
+		{0,AUX_ROLE_ADMIN,NULL,true,true,"a root shell with the admin role"},
+		{0,AUX_ROLE_SERVICE,"desktop-session",true,true,"the service of a listed unit"},
+		{0,AUX_ROLE_SERVICE,"confd",true,false,"the service of another unit"},
+		{0,AUX_ROLE_SERVICE,"desktop",true,false,"the service of a unit named like the start of a listed one"},
+		{0,AUX_ROLE_SERVICE,"",true,false,"a service of no unit"},
+		{0,AUX_ROLE_SERVICE,NULL,true,false,"a service whose unit the message lacks"},
+		{0,AUX_ROLE_SERVICE,"desktop-session",false,false,"a service of a unit its file does not list"},
+		{0,AUX_ROLE_MANAGER,"desktop-session",true,false,"the manager role"},
+		{0,AUX_ROLE_ACCESSIBILITY,"desktop-session",true,false,"the accessibility role"},
+		{ADB_SHELL_UID,AUX_ROLE_NONE,NULL,true,false,"the ADB shell"},
+		{ADB_SHELL_UID,AUX_ROLE_ADMIN,NULL,true,false,"the ADB shell with the admin role"},
+		{ADB_SHELL_UID,AUX_ROLE_SERVICE,"desktop-session",true,false,"the ADB shell uid in a listed unit"},
+		{1234,AUX_ROLE_NONE,NULL,true,false,"another user"},
+	};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	char text[160];
+	wm_test_raw_input_args(&writer,0,WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	if(ipcbus_writer_finish(&writer,&data,&length)<0){
+		check(false,"build the input caller request");
+		return;
+	}
+	probe.locked=true;
+	for(size_t index=0;index<sizeof(cases)/sizeof(cases[0]);index++)
+		for(unsigned key=0;key<2;key++){
+			ipcbus_message message={
+				.uid=cases[index].uid,.role=cases[index].role,
+				.role_unit=cases[index].unit,.caps=~UINT64_C(0),
+			};
+			int32_t status;
+			message.value=ipcbus_view_root(data,length,NULL);
+			if(cases[index].listed)setenv(WM_INPUT_CALLERS_ENV,"desktop-session",1);
+			else unsetenv(WM_INPUT_CALLERS_ENV);
+			status=key?wm_on_inject_key(0,NULL,&message,&probe):
+				wm_on_send_input(0,NULL,&message,&probe);
+			snprintf(text,sizeof(text),"%s %s %s",cases[index].text,
+				cases[index].allowed?"may":"may not",key?"InjectKey":"SendInput");
+			check(status==(cases[index].allowed?-EBUSY:-EACCES),text);
+		}
+	unsetenv(WM_INPUT_CALLERS_ENV);
+	ipcbus_writer_fini(&writer);
+}
+
 static void test_input_production_authorization(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -845,29 +907,29 @@ static void test_input_production_authorization(void){
 	check(opened==0,"open the real WM input bindings");
 	if(opened<0)goto out;
 	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"focused");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"focused");
 	check(mock.count==2&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
 		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK),
-		"root reaches the focused target through both input methods while ADB shell cannot SendInput");
+		"root reaches the focused target through both input methods while ADB shell can neither");
 	mock.count=0;
 	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
-	wm_test_input_caller(&state,0,0,shell,touch,0,0,"shell without focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,0,-EPERM,
+	wm_test_input_caller(&state,0,0,shell,touch,0,-ENOENT,"shell without focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EACCES,
 		"shell without focus");
 	mock.count=0;
 	wm_test_focused_id=target;
 	wm_test_input_caller(&state,0,0,shell,touch,-EACCES,0,
 		"shell while app is focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EPERM,
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EACCES,
 		"shell while app is focused");
 	mock.count=0;
 	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EACCES,"session app");
 	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EACCES,"ordinary caller");
-	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"shell group only");
+	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"shell group only");
 	state.locked=true;
 	state.lock_id=target;
 	wm_test_input_caller(&state,0,0,target,touch,-EBUSY,-EBUSY,"locked focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"locked focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"locked focus");
 	state.locked=false;
 	state.lock_id=0;
 	check(!mock.count,"denied callers and locked focus produce no injected events");
@@ -881,7 +943,7 @@ static void test_input_production_authorization(void){
 	if(shown<0||state.modal_id!=modal||wm_test_focused_id!=modal)goto out;
 	mock.count=0;
 	wm_test_input_caller(&state,0,0,modal,touch,-EBUSY,-EBUSY,"modal focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EACCES,-EPERM,"modal focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EACCES,-EACCES,"modal focus");
 	check_named(!mock.count,"focused modal receives no injected events");
 	check(wm_test_modal_call(&state,owner,"HideModal",modal)==0&&
 		!state.modal_id&&wm_test_focused_id==target,
@@ -889,7 +951,7 @@ static void test_input_production_authorization(void){
 	mock.count=0;
 	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
 	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"kiosk");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"kiosk");
 	check(!mock.count,"kiosk produces no injected events");
 out:
 	if(owner>=0)(void)ipcbus_destroy(owner);
@@ -911,7 +973,7 @@ static void test_screenshot_production_authorization(void){
 	if(opened<0)goto out;
 	wm_test_screenshot_caller(&state,0,0,0,"root");
 	wm_test_screenshot_caller(
-		&state,ADB_SHELL_UID,ADB_SHELL_GID,0,"ADB shell"
+		&state,ADB_SHELL_UID,ADB_SHELL_GID,-EACCES,"ADB shell"
 	);
 	wm_test_screenshot_caller(
 		&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,-EACCES,"session app"
@@ -5051,7 +5113,8 @@ static void test_handheld_kiosk_input_policy(void)
 	static wm_action_mock mock;
 	wm_frame frame = { .client_id = 18, .client_birth = 2, .alive = true, .visible = true };
 	wm_frame *frames[] = { &frame };
-	ipcbus_message message = { .tgid = getpid(), .role = AUX_ROLE_SERVICE };
+	ipcbus_message message = { .tgid = getpid(), .role = AUX_ROLE_SERVICE,
+		.role_unit = "desktop-session" };
 	ipcbus_writer writer;
 	ipcbus_writer touch_writer;
 	const void *data;
@@ -5122,6 +5185,7 @@ static void test_handheld_kiosk_input_policy(void)
 		goto out;
 	}
 	message.value = ipcbus_view_root(data, length, NULL);
+	setenv(WM_INPUT_CALLERS_ENV,"desktop-session",1);
 	message.role = AUX_ROLE_NONE;
 	message.uid = WINDOW_SESSION_APP_UID;
 	check(wm_on_send_input(0, NULL, &message, &state) == -EACCES && !mock.count,
@@ -5746,6 +5810,7 @@ int main(int argc,char**argv){
 	test_claimed_back_progress_survives_resolve();
 	test_safe_area_geometry();
 	test_send_key_production_authorization();
+	test_input_caller_policy();
 	test_input_production_authorization();
 	test_screenshot_production_authorization();
 	if(failures){

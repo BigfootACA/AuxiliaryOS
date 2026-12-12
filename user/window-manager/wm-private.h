@@ -535,6 +535,9 @@ extern bool wm_send_input_authorized(
 extern int32_t wm_on_send_input(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 );
+extern int32_t wm_on_inject_key(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+);
 extern bool wm_is_global_chrome(const gui_window_manager_window*window);
 
 /* Validate and return an application's process group before stopping it. */

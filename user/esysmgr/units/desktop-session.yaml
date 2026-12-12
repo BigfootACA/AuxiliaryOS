@@ -26,6 +26,9 @@ service:
   session-scopes: true
   environs:
     AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
+    # the services that may inject keys and raw input through the manager
+    # besides root's own shell: the shell the session runs, as this unit's
+    AUX_WM_INPUT_CALLERS: desktop-session
   security:
     role: service
     grants: [accessibility, app-events]

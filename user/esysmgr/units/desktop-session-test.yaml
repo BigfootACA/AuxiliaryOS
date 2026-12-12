@@ -23,6 +23,7 @@ service:
   environs:
     AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
     AUX_DESKTOP_SESSION_SMOKE_FILE: /run/desktop-session-handheld
+    AUX_WM_INPUT_CALLERS: desktop-session
   security:
     role: service
     grants: [accessibility, app-events]
