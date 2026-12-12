@@ -144,7 +144,7 @@ uint64_t wake_active_locked(void)
 	return wake_active_value;
 }
 
-/* Timer arm stays outside wake_lock; disarm is lock-protected before reuse. */
+/* Timer arm and disarm stay synchronized with slot publication. */
 static void wake_timer_reschedule(void)
 {
 	wake_timer_slot *old, *next = NULL;
@@ -186,14 +186,14 @@ static void wake_timer_reschedule(void)
 			old->in_use = false;
 		}
 	}
+	if (next && !test_clock)
+		ktimer_arm(&next->timer, due);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 
 	#if defined(CONFIG_SELFTEST)
 	if (old && old != next && wake_test_timer_reschedule_hook)
 		wake_test_timer_reschedule_hook();
 	#endif
-	if (next && !test_clock)
-		ktimer_arm(&next->timer, due);
 	if (old && old != next) {
 		flags = spinlock_lock_irqsave(&wake_lock);
 		if (!old->running && wake_timer_active != old)
