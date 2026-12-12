@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * kexec-into-auxos-load: stage AuxOS for /dev/kexec-into-auxos, from a rooted
- * Android.
+ * kexec-into-auxos-load: stage AuxOS for the kexec-into-auxos module, from a
+ * rooted Android.
  *
  *	kexec-into-auxos-load [options] IMAGE INITRAMFS
  *	  -c CMDLINE    the AuxOS command line (required)
@@ -14,8 +14,8 @@
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
  *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them:
- *	                asked of /dev/kexec-into-auxos when the module is
- *	                loaded, else read from DIR/<node>/{base_pfn,count} (default
+ *	                asked of the module when it is loaded, else read
+ *	                from DIR/<node>/{base_pfn,count} (default
  *	                /sys/kernel/debug/cma when it exists; "none" to skip)
  *	  -b FILE       refuse while FILE lists a secure-heap dma-buf (default
  *	                /sys/kernel/debug/dma_buf/bufinfo when it exists)
@@ -37,7 +37,8 @@
  *	                /dev/kexec-into-auxos
  *	  -f            test only: skip the loader's own destination checks, so
  *	                the module's are what stops a bad plan
- *	  -d            disarm /dev/kexec-into-auxos and exit
+ *	  -d            disarm the module and exit
+ *	  -s            print whether the module is idle, holds a plan or is armed
  *
  * It edits the tree's /chosen (bootargs, initrd range; this boot's seeds,
  * EFI and crash-kernel pointers dropped) and gives rtc0's node this boot's
@@ -54,11 +55,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <libfdt.h>
-#include "kexec-into-auxos.h"
+#include "kexec-into-auxos-genl.h"
 #include "kexec-into-auxos-rtc.h"
 
 #define SZ_4K 0x1000ULL
@@ -210,15 +210,16 @@ static bool placement(int kfd, const char *cma_dir, const char *name, uint64_t *
 {
 	struct kexec_into_auxos_reserved req = { 0 };
 	uint64_t pfn, count;
+	uint64_t at, len;
 
 	snprintf(req.name, sizeof(req.name), "%s", name);
-	if (kfd >= 0 && !ioctl(kfd, KEXEC_INTO_AUXOS_IOC_RESERVED, &req)) {
-		if (!req.size || (req.base & (SZ_4K - 1)) || req.base + req.size < req.base) {
+	if (kfd >= 0 && !kia_reserved(req.name, &at, &len)) {
+		if (!len || (at & (SZ_4K - 1)) || at + len < at) {
 			fprintf(stderr, "the module placed %s at a range that makes no sense\n", name);
 			return false;
 		}
-		*base = req.base;
-		*size = req.size;
+		*base = at;
+		*size = len;
 		return true;
 	}
 	if (!strcmp(cma_dir, "none") ||
@@ -759,15 +760,16 @@ int main(int argc, char **argv)
 	static char full_cmdline[4096];
 	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false, skip_checks = false, auto_place = false;
+	bool show_state = false;
 	uint64_t ram_mb = 0;
 	bool full_mem = false;
 	size_t bitmap_reg = 0;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
-	int opt, r, chosen, fd, kfd;
+	int opt, r, chosen, kfd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:k:C:r:Rnfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:k:C:r:Rnfds")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -794,16 +796,27 @@ int main(int argc, char **argv)
 		case 'n': dry_run = true; break;
 		case 'f': skip_checks = true; break;
 		case 'd': disarm = true; break;
+		case 's': show_state = true; break;
 		default: return 2;
 		}
 	}
 	if (disarm) {
-		fd = open("/dev/kexec-into-auxos", O_RDWR);
-		if (fd < 0 || ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM) < 0) {
+		if (kia_open() < 0 || kia_disarm() < 0) {
 			perror("disarm");
 			return 1;
 		}
 		puts("disarmed");
+		return 0;
+	}
+	if (show_state) {
+		static const char *const names[] = { "idle", "planned", "armed" };
+		uint32_t state;
+
+		if (kia_open() < 0 || kia_state(&state) < 0) {
+			perror("state");
+			return 1;
+		}
+		puts(state < 3 ? names[state] : "unknown");
 		return 0;
 	}
 	if (!tree_path)
@@ -864,7 +877,7 @@ int main(int argc, char **argv)
 			secure_buffers(bufinfo));
 		return 1;
 	}
-	kfd = open("/dev/kexec-into-auxos", O_RDONLY);
+	kfd = kia_open();
 	if (pin_dynamic_regions(fdt, kfd, cma_dir) < 0) {
 		fputs("cannot pin the dynamic reserved-memory nodes\n", stderr);
 		return 1;
@@ -942,9 +955,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	fd = open("/dev/kexec-into-auxos", O_RDWR);
-	if (fd < 0) {
-		perror("/dev/kexec-into-auxos");
+	if (kia_open() < 0) {
+		perror("the kexec-into-auxos module");
 		return 1;
 	}
 	static struct kexec_into_auxos_plan plan;	/* large: not on the stack */
@@ -987,7 +999,7 @@ int main(int argc, char **argv)
 			plan.avoid[i].end = reserved[i].end;
 		}
 	}
-	if (ioctl(fd, KEXEC_INTO_AUXOS_IOC_PLAN, &plan) < 0) {
+	if (kia_plan(&plan) < 0) {
 		perror("plan");
 		return 1;
 	}
@@ -1000,7 +1012,7 @@ int main(int argc, char **argv)
 		why = check_image(&image, image_addr, &image_size);
 		if (why) {
 			fprintf(stderr, "the placed Image at %#" PRIx64 ": %s\n", image_addr, why);
-			ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM);
+			kia_disarm();
 			return 1;
 		}
 		chosen = fdt_path_offset(fdt, "/chosen");
@@ -1008,19 +1020,19 @@ int main(int argc, char **argv)
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
 			fputs("cannot place the initramfs in /chosen\n", stderr);
-			ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM);
+			kia_disarm();
 			return 1;
 		}
 		if (ram_mb && (restrict_memory(fdt, tree.len + TREE_ROOM, &plan) ||
 			       ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot rewrite /memory to the claimed RAM\n", stderr);
-			ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM);
+			kia_disarm();
 			return 1;
 		}
 		if (full_mem && (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg) ||
 				 ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot make room for the full memory map\n", stderr);
-			ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM);
+			kia_disarm();
 			return 1;
 		}
 		if (full_mem)
@@ -1029,7 +1041,7 @@ int main(int argc, char **argv)
 		if (check_plan(image_addr, image_size, initrd_addr, initrd.len,
 			       dtb_addr, fdt_totalsize(fdt), skip_checks) ||
 		    (out_path && write_tree(out_path, fdt))) {
-			ioctl(fd, KEXEC_INTO_AUXOS_IOC_DISARM);
+			kia_disarm();
 			return 1;
 		}
 	}
@@ -1039,14 +1051,14 @@ int main(int argc, char **argv)
 		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr,
 		  .bitmap_reg = bitmap_reg, .bitmap_len = full_mem ? full_room : 0 },
 	};
-	struct kexec_into_auxos_arm arm = { image_addr, dtb_addr };
+	const void *data[3] = { image.data, initrd.data, fdt };
 
 	for (int i = 0; i < 3; i++)
-		if (ioctl(fd, KEXEC_INTO_AUXOS_IOC_SEGMENT, &segs[i]) < 0) {
+		if (kia_segment(&segs[i], data[i]) < 0) {
 			perror("segment");
 			return 1;
 		}
-	if (ioctl(fd, KEXEC_INTO_AUXOS_IOC_ARM, &arm) < 0) {
+	if (kia_arm(image_addr, dtb_addr) < 0) {
 		perror("arm");
 		return 1;
 	}

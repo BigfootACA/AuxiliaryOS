@@ -31,6 +31,7 @@ if [ -z "$loader" ]; then
 	fdt=$top/libs/libfdt/upstream/libfdt
 	loader=$work/kexec-into-auxos-load-host
 	cc -O2 -Wall -I"$fdt" -I"$here" -o "$loader" "$here/kexec-into-auxos-load.c" \
+		"$here/kexec-into-auxos-genl.c" \
 		"$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c || exit 1
 fi
@@ -272,6 +273,12 @@ check "a slow rtc0 read is not a reference" run rtc good -k "$work/slow" -C 1797
 check "a slow rtc0 read is named" no_ref "rtc0 read took"
 kill "$slow_writer" 2>/dev/null
 wait "$slow_writer" 2>/dev/null
+# without the module the netlink family is absent: asking fails, nothing hangs
+check "-s fails when the kexec-into-auxos family is absent" \
+	fails "$loader" -s
+check "-d fails when the kexec-into-auxos family is absent" \
+	fails "$loader" -d
+
 # build-gki.sh --check: only the KMI's struct module and vermagic pass
 fake_module() {	# fake_module NAME STRUCT_MODULE_SIZE VERMAGIC
 	cat > "$work/$1.c" <<EOF

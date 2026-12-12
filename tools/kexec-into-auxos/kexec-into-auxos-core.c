@@ -7,11 +7,12 @@
  * calls several functions GKI does not export. See
  * docs/design/kexec-into-auxos.md.
  *
- * The loader streams the AuxOS Image, its initramfs and the device tree
- * through /dev/kexec-into-auxos, then arms it. On `reboot,kexec-into-auxos`
- * the reboot notifier shuts Android down as kexec does, powers the other
- * CPUs off through PSCI and jumps to a trampoline that turns the MMU off,
- * copies the pages to their destinations and enters the Image.
+ * The loader hands the AuxOS Image, its initramfs and the device tree over
+ * the kexec-auxos generic netlink family, then arms it. On
+ * `reboot,kexec-into-auxos` the reboot notifier shuts Android down as kexec
+ * does, powers the other CPUs off through PSCI and jumps to a trampoline
+ * that turns the MMU off, copies the pages to their destinations and enters
+ * the Image.
  */
 #include <linux/crc32.h>
 #include <linux/cpu.h>
@@ -21,9 +22,10 @@
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/memblock.h>
-#include <linux/miscdevice.h>
+#include <linux/file.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/netlink.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
@@ -39,6 +41,8 @@
 #include <linux/device.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <net/genetlink.h>
+#include <net/sock.h>
 #include <linux/kallsyms.h>
 #include <linux/bitmap.h>
 #include <asm/cacheflush.h>
@@ -87,7 +91,13 @@ static unsigned int list_cur_index;
 static struct page *tramp_page, *pgd_page, *empty_pgd_page, *zero_page_src;
 static u64 entry_addr, dtb_addr;
 static bool armed;
-static struct file *plan_owner;	/* the open file a plan was declared through */
+/*
+ * The socket a plan was declared through, held so the pointer cannot name
+ * another socket while it owns the plan, and its netlink port, which the
+ * release notifier gives; NULL and 0: none.
+ */
+static struct sock *plan_owner;
+static u32 plan_owner_portid;
 
 /*
  * KEXEC_INTO_AUXOS_PLAN_FULL_MEM: where the tree's /memory reg lands, and
@@ -223,7 +233,10 @@ static void free_all(void)
 	range_count = 0;
 	entry_addr = dtb_addr = 0;
 	armed = false;
+	if (plan_owner)
+		sock_put(plan_owner);
 	plan_owner = NULL;
+	WRITE_ONCE(plan_owner_portid, 0);
 	kvfree(full_mem_bitmap);
 	full_mem_bitmap = NULL;
 	kvfree(full_mem_vm_bits);
@@ -493,7 +506,8 @@ static int set_plan(struct kexec_into_auxos_plan *plan)
 			range_count = i + 1;
 			continue;
 		}
-		if (!len || !PAGE_ALIGNED(dest) || dest + PAGE_ALIGN(len) < dest)
+		if (!len || PAGE_ALIGN(len) < len || !PAGE_ALIGNED(dest) ||
+		    dest + PAGE_ALIGN(len) < dest)
 			return -EINVAL;
 		if (!memblock_is_region_memory(dest, PAGE_ALIGN(len)))
 			return -ERANGE;
@@ -525,14 +539,34 @@ static int set_plan(struct kexec_into_auxos_plan *plan)
 }
 
 /*
- * Copy one declared destination's bytes into safe pages, once. The rest of
- * the destination (an Image's BSS and other tail past the file) is copied
- * from a zero page: nothing of Android's is left in it.
+ * Read len bytes of src from *pos into buf; a file shorter than that is
+ * refused.
  */
-static int add_segment(const struct kexec_into_auxos_segment *seg)
+static int read_exact(struct file *src, loff_t *pos, void *buf, size_t len)
+{
+	while (len) {
+		ssize_t n = kernel_read(src, buf, len, pos);
+
+		if (n < 0)
+			return n;
+		if (!n)
+			return -EINVAL;
+		buf += n;
+		len -= n;
+	}
+	return 0;
+}
+
+/*
+ * Copy one declared destination's bytes, read from src at offset 0, into
+ * safe pages, once. The rest of the destination (an Image's BSS and other
+ * tail past the file) is copied from a zero page: nothing of Android's is
+ * left in it.
+ */
+static int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src)
 {
 	u64 len = seg->len, done = 0;
-	void __user *src = u64_to_user_ptr(seg->buf);
+	loff_t pos = 0;
 	struct kexec_into_auxos_range *range = NULL;
 
 	if (armed)
@@ -540,7 +574,8 @@ static int add_segment(const struct kexec_into_auxos_segment *seg)
 	for (unsigned int i = 0; i < range_count; i++)
 		if (ranges[i].start == seg->dest)
 			range = &ranges[i];
-	if (!range || range->filled || !len || PAGE_ALIGN(len) > range->end - range->start)
+	if (!range || range->filled || !len || PAGE_ALIGN(len) < len ||
+	    PAGE_ALIGN(len) > range->end - range->start)
 		return -EINVAL;
 	if (seg->bitmap_len && (!full_mem || full_mem_bitmap_len ||
 	    seg->bitmap_len > AUXKEXEC_BITMAP_BYTES || seg->bitmap_len < AUXKEXEC_BITMAP_HEADER ||
@@ -555,11 +590,13 @@ static int add_segment(const struct kexec_into_auxos_segment *seg)
 		struct kexec_into_auxos_entry *slot;
 		struct page *page = alloc_safe_page();
 		size_t chunk = min_t(u64, PAGE_SIZE, len - done);
+		int r;
 
 		if (!page)
 			return -ENOMEM;
-		if (copy_from_user(page_address(page), src + done, chunk))
-			return -EFAULT;
+		r = read_exact(src, &pos, page_address(page), chunk);
+		if (r)
+			return r;
 		slot = list_slot();
 		if (!slot)
 			return -ENOMEM;
@@ -786,122 +823,364 @@ static int lookup_reserved(struct kexec_into_auxos_reserved *req)
 	return 0;
 }
 
-static long kexec_into_auxos_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static int do_arm(const struct kexec_into_auxos_arm *req)
 {
-	struct kexec_into_auxos_segment seg;
-	struct kexec_into_auxos_plan *plan;
-	struct kexec_into_auxos_arm req;
-	struct kexec_into_auxos_reserved rsv;
-	long r = 0;
+	int r = 0;
 
-	/* the device is 0600, but a passed descriptor must not leak the map */
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
-	if (cmd == KEXEC_INTO_AUXOS_IOC_RESERVED) {
-		if (copy_from_user(&rsv, (void __user *)arg, sizeof(rsv)))
-			return -EFAULT;
-		r = lookup_reserved(&rsv);
-		if (!r && copy_to_user((void __user *)arg, &rsv, sizeof(rsv)))
-			r = -EFAULT;
-		return r;
-	}
-	mutex_lock(&kexec_into_auxos_lock);
-	switch (cmd) {
-	case KEXEC_INTO_AUXOS_IOC_PLAN:
-		plan = kmalloc(sizeof(*plan), GFP_KERNEL);
-		if (!plan)
-			r = -ENOMEM;
-		else if (copy_from_user(plan, (void __user *)arg, sizeof(*plan)))
-			r = -EFAULT;
-		else
-			r = set_plan(plan);
-		if (!r && copy_to_user((void __user *)arg, plan, sizeof(*plan)))
-			r = -EFAULT;
-		if (!r)
-			plan_owner = file;
-		kfree(plan);
-		break;
-	case KEXEC_INTO_AUXOS_IOC_SEGMENT:
-		if (plan_owner != file)
-			r = -EPERM;
-		else if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
-			r = -EFAULT;
-		else
-			r = add_segment(&seg);
-		break;
-	case KEXEC_INTO_AUXOS_IOC_ARM:
-		if (plan_owner != file) {
-			r = -EPERM;
-			break;
+	if (armed || !list_head_page || !addr_in_ranges(req->entry) ||
+	    !addr_in_ranges(req->dtb) || req->dtb & 7)
+		return -EINVAL;
+	for (unsigned int i = 0; i < range_count; i++)
+		if (!ranges[i].filled)
+			r = -ENODATA;
+	if (!r && full_mem) {
+		/* the unusable-memory bitmap must lie in the tree the jump hands over */
+		bool bitmap_in_tree = false;
+
+		for (unsigned int i = 0; i < range_count; i++) {
+			if (req->dtb < ranges[i].start || req->dtb >= ranges[i].end)
+				continue;
+			if (full_mem_bitmap_reg >= req->dtb &&
+			    full_mem_bitmap_reg + full_mem_bitmap_len <= ranges[i].end)
+				bitmap_in_tree = true;
 		}
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
-			r = -EFAULT;
-			break;
-		}
-		if (armed || !list_head_page || !addr_in_ranges(req.entry) ||
-		    !addr_in_ranges(req.dtb) || req.dtb & 7) {
+		if (!full_mem_bitmap_len || !bitmap_in_tree)
 			r = -EINVAL;
-			break;
-		}
-		for (unsigned int i = 0; i < range_count; i++)
-			if (!ranges[i].filled)
-				r = -ENODATA;
-		if (!r && full_mem) {
-			/* the unusable-memory bitmap must lie in the tree the jump hands over */
-			bool bitmap_in_tree = false;
-
-			for (unsigned int i = 0; i < range_count; i++) {
-				if (req.dtb < ranges[i].start || req.dtb >= ranges[i].end)
-					continue;
-				if (full_mem_bitmap_reg >= req.dtb &&
-				    full_mem_bitmap_reg + full_mem_bitmap_len <= ranges[i].end)
-					bitmap_in_tree = true;
-			}
-			if (!full_mem_bitmap_len || !bitmap_in_tree)
-				r = -EINVAL;
-			else if (!(full_mem_bitmap = kvzalloc(full_mem_bitmap_len, GFP_KERNEL)))
-				r = -ENOMEM;
-			/* without them vmalloc and memmap pages only stay out of the map */
-			else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
-				full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
-		}
-		if (!r) {
-			find_boot_blocks();
-			r = claim_destinations();
-		}
-		if (!r)
-			r = check_destinations();
-		if (r)
-			break;
-		r = prepare_jump();
-		if (r)
-			break;
-		entry_addr = req.entry;
-		dtb_addr = req.dtb;
-		armed = true;
-		pr_info("kexec-into-auxos: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
-			range_count, entry_addr, dtb_addr, &(phys_addr_t){page_to_phys(tramp_page)});
-		for (unsigned int i = 0; i < range_count; i++)
-			pr_debug("kexec-into-auxos:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
-		break;
-	case KEXEC_INTO_AUXOS_IOC_DISARM:
-		free_all();
-		pr_info("kexec-into-auxos: disarmed\n");
-		break;
-	default:
-		r = -ENOTTY;
+		else if (!(full_mem_bitmap = kvzalloc(full_mem_bitmap_len, GFP_KERNEL)))
+			r = -ENOMEM;
+		/* without them vmalloc and memmap pages only stay out of the map */
+		else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
+			full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
 	}
-	/*
-	 * A failed step leaves nothing half built, but only the plan's own
-	 * file (or a PLAN that found none) may tear it down: another opener's
-	 * bad request must not free someone else's plan.
-	 */
-	if (r && cmd != KEXEC_INTO_AUXOS_IOC_DISARM && !armed &&
-	    (plan_owner == file || (cmd == KEXEC_INTO_AUXOS_IOC_PLAN && !plan_owner)))
+	if (!r) {
+		find_boot_blocks();
+		r = claim_destinations();
+	}
+	if (!r)
+		r = check_destinations();
+	if (r)
+		return r;
+	r = prepare_jump();
+	if (r)
+		return r;
+	entry_addr = req->entry;
+	dtb_addr = req->dtb;
+	armed = true;
+	pr_info("kexec-into-auxos: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
+		range_count, entry_addr, dtb_addr, &(phys_addr_t){page_to_phys(tramp_page)});
+	for (unsigned int i = 0; i < range_count; i++)
+		pr_debug("kexec-into-auxos:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
+	return 0;
+}
+
+static struct genl_family kexec_into_auxos_genl;
+
+static const struct nla_policy range_policy[KEXEC_INTO_AUXOS_RANGE_MAX + 1] = {
+	[KEXEC_INTO_AUXOS_RANGE_START] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_RANGE_LEN] = { .type = NLA_U64 },
+};
+
+static const struct nla_policy attr_policy[KEXEC_INTO_AUXOS_A_MAX + 1] = {
+	[KEXEC_INTO_AUXOS_A_DEST] = NLA_POLICY_NESTED(range_policy),
+	[KEXEC_INTO_AUXOS_A_AVOID] = NLA_POLICY_NESTED(range_policy),
+	[KEXEC_INTO_AUXOS_A_RAM_WANT] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_FLAGS] = { .type = NLA_U32 },
+	[KEXEC_INTO_AUXOS_A_RAM] = { .type = NLA_REJECT },
+	[KEXEC_INTO_AUXOS_A_FD] = { .type = NLA_U32 },
+	[KEXEC_INTO_AUXOS_A_LEN] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_ADDR] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_BITMAP_REG] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_BITMAP_LEN] = { .type = NLA_U32 },
+	[KEXEC_INTO_AUXOS_A_ENTRY] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_DTB] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_NAME] = { .type = NLA_NUL_STRING, .len = 63 },
+	[KEXEC_INTO_AUXOS_A_STATE] = { .type = NLA_REJECT },
+};
+
+static u64 attr_u64(struct genl_info *info, int attr)
+{
+	return info->attrs[attr] ? nla_get_u64(info->attrs[attr]) : 0;
+}
+
+static u32 attr_u32(struct genl_info *info, int attr)
+{
+	return info->attrs[attr] ? nla_get_u32(info->attrs[attr]) : 0;
+}
+
+/* A RANGE nest: LEN is required, START is optional (*has_start says). */
+static int parse_range(const struct nlattr *nla, u64 *start, u64 *len, bool *has_start)
+{
+	struct nlattr *tb[KEXEC_INTO_AUXOS_RANGE_MAX + 1];
+	int r = nla_parse_nested(tb, KEXEC_INTO_AUXOS_RANGE_MAX, nla, range_policy, NULL);
+
+	if (r)
+		return r;
+	if (!tb[KEXEC_INTO_AUXOS_RANGE_LEN])
+		return -EINVAL;
+	*len = nla_get_u64(tb[KEXEC_INTO_AUXOS_RANGE_LEN]);
+	*has_start = tb[KEXEC_INTO_AUXOS_RANGE_START];
+	*start = *has_start ? nla_get_u64(tb[KEXEC_INTO_AUXOS_RANGE_START]) : 0;
+	return 0;
+}
+
+static int put_range(struct sk_buff *msg, int attr, u64 start, u64 len)
+{
+	struct nlattr *nest = nla_nest_start(msg, attr);
+
+	if (!nest ||
+	    nla_put_u64_64bit(msg, KEXEC_INTO_AUXOS_RANGE_START, start, KEXEC_INTO_AUXOS_RANGE_PAD) ||
+	    nla_put_u64_64bit(msg, KEXEC_INTO_AUXOS_RANGE_LEN, len, KEXEC_INTO_AUXOS_RANGE_PAD))
+		return -EMSGSIZE;
+	nla_nest_end(msg, nest);
+	return 0;
+}
+
+/* The repeated DEST and AVOID nests of a CMD_PLAN, in order. */
+static int parse_plan(struct genl_info *info, struct kexec_into_auxos_plan *plan)
+{
+	const struct nlattr *nla;
+	int rem;
+
+	plan->ram_want = attr_u64(info, KEXEC_INTO_AUXOS_A_RAM_WANT);
+	plan->flags = attr_u32(info, KEXEC_INTO_AUXOS_A_FLAGS);
+	nlmsg_for_each_attr(nla, info->nlhdr, GENL_HDRLEN, rem) {
+		u64 start, len;
+		bool has_start;
+		int r;
+
+		if (nla_type(nla) != KEXEC_INTO_AUXOS_A_DEST &&
+		    nla_type(nla) != KEXEC_INTO_AUXOS_A_AVOID)
+			continue;
+		r = parse_range(nla, &start, &len, &has_start);
+		if (r)
+			return r;
+		if (nla_type(nla) == KEXEC_INTO_AUXOS_A_DEST) {
+			if (plan->count == KEXEC_INTO_AUXOS_MAX_SEGMENTS)
+				return -EINVAL;
+			plan->range[plan->count].dest = has_start ? start : KEXEC_INTO_AUXOS_DEST_AUTO;
+			plan->range[plan->count].len = len;
+			plan->count++;
+			continue;
+		}
+		if (!has_start || plan->avoid_count == KEXEC_INTO_AUXOS_MAX_AVOID ||
+		    start + len < start)
+			return -EINVAL;
+		plan->avoid[plan->avoid_count].start = start;
+		plan->avoid[plan->avoid_count].end = start + len;
+		plan->avoid_count++;
+	}
+	return 0;
+}
+
+static int plan_reply(struct genl_info *info, const struct kexec_into_auxos_plan *plan)
+{
+	struct sk_buff *msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	void *hdr;
+
+	if (!msg)
+		return -ENOMEM;
+	hdr = genlmsg_put_reply(msg, info, &kexec_into_auxos_genl, 0, KEXEC_INTO_AUXOS_CMD_PLAN);
+	if (!hdr)
+		goto too_big;
+	for (unsigned int i = 0; i < plan->count; i++)
+		if (put_range(msg, KEXEC_INTO_AUXOS_A_DEST, plan->range[i].dest, plan->range[i].len))
+			goto too_big;
+	for (unsigned int i = 0; i < plan->ram_count; i++)
+		if (put_range(msg, KEXEC_INTO_AUXOS_A_RAM, plan->ram[i].start,
+			      plan->ram[i].end - plan->ram[i].start))
+			goto too_big;
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+too_big:
+	nlmsg_free(msg);
+	return -EMSGSIZE;
+}
+
+/*
+ * A failed step leaves nothing half built, but only the plan's own socket
+ * (or a PLAN that found none) may tear it down: another sender's bad
+ * request must not free someone else's plan. Called with the lock held.
+ */
+static int finish(int r, u8 cmd, struct sock *sender)
+{
+	if (r && !armed && (plan_owner == sender || (cmd == KEXEC_INTO_AUXOS_CMD_PLAN && !plan_owner)))
 		free_all();
 	mutex_unlock(&kexec_into_auxos_lock);
 	return r;
 }
+
+static int genl_plan(struct sk_buff *skb, struct genl_info *info)
+{
+	struct kexec_into_auxos_plan *plan = kzalloc(sizeof(*plan), GFP_KERNEL);
+	int r;
+
+	if (!plan)
+		return -ENOMEM;
+	r = parse_plan(info, plan);
+	if (r) {
+		kfree(plan);
+		return r;
+	}
+	mutex_lock(&kexec_into_auxos_lock);
+	r = set_plan(plan);
+	if (!r) {
+		sock_hold(NETLINK_CB(skb).sk);
+		plan_owner = NETLINK_CB(skb).sk;
+		WRITE_ONCE(plan_owner_portid, info->snd_portid);
+		r = plan_reply(info, plan);
+	}
+	kfree(plan);
+	return finish(r, KEXEC_INTO_AUXOS_CMD_PLAN, NETLINK_CB(skb).sk);
+}
+
+static int genl_segment(struct sk_buff *skb, struct genl_info *info)
+{
+	struct kexec_into_auxos_segment seg = {
+		.len = attr_u64(info, KEXEC_INTO_AUXOS_A_LEN),
+		.dest = attr_u64(info, KEXEC_INTO_AUXOS_A_ADDR),
+		.bitmap_reg = attr_u64(info, KEXEC_INTO_AUXOS_A_BITMAP_REG),
+		.bitmap_len = attr_u32(info, KEXEC_INTO_AUXOS_A_BITMAP_LEN),
+	};
+	struct file *src;
+	int r;
+
+	if (!info->attrs[KEXEC_INTO_AUXOS_A_FD] || !info->attrs[KEXEC_INTO_AUXOS_A_LEN] ||
+	    !info->attrs[KEXEC_INTO_AUXOS_A_ADDR])
+		return -EINVAL;
+	src = fget(nla_get_u32(info->attrs[KEXEC_INTO_AUXOS_A_FD]));
+	if (!src)
+		return -EBADF;
+	/*
+	 * Only a regular file (a memfd is one): a pipe, socket or device could
+	 * block the read forever with the lock held. kernel_read() warns on a
+	 * file that cannot be read this way.
+	 */
+	if (!S_ISREG(file_inode(src)->i_mode) ||
+	    !(src->f_mode & FMODE_READ) || !(src->f_mode & FMODE_CAN_READ) ||
+	    !src->f_op->read_iter || src->f_op->read) {
+		fput(src);
+		return -EBADF;
+	}
+	mutex_lock(&kexec_into_auxos_lock);
+	if (!plan_owner || plan_owner != NETLINK_CB(skb).sk)
+		r = -EPERM;
+	else
+		r = add_segment(&seg, src);
+	fput(src);
+	return finish(r, KEXEC_INTO_AUXOS_CMD_SEGMENT, NETLINK_CB(skb).sk);
+}
+
+static int genl_arm(struct sk_buff *skb, struct genl_info *info)
+{
+	struct kexec_into_auxos_arm req = {
+		.entry = attr_u64(info, KEXEC_INTO_AUXOS_A_ENTRY),
+		.dtb = attr_u64(info, KEXEC_INTO_AUXOS_A_DTB),
+	};
+	int r;
+
+	if (!info->attrs[KEXEC_INTO_AUXOS_A_ENTRY] || !info->attrs[KEXEC_INTO_AUXOS_A_DTB])
+		return -EINVAL;
+	mutex_lock(&kexec_into_auxos_lock);
+	if (!plan_owner || plan_owner != NETLINK_CB(skb).sk)
+		r = -EPERM;
+	else
+		r = do_arm(&req);
+	return finish(r, KEXEC_INTO_AUXOS_CMD_ARM, NETLINK_CB(skb).sk);
+}
+
+static int genl_disarm(struct sk_buff *skb, struct genl_info *info)
+{
+	mutex_lock(&kexec_into_auxos_lock);
+	free_all();
+	pr_info("kexec-into-auxos: disarmed\n");
+	mutex_unlock(&kexec_into_auxos_lock);
+	return 0;
+}
+
+static int genl_reserved(struct sk_buff *skb, struct genl_info *info)
+{
+	struct kexec_into_auxos_reserved rsv = { 0 };
+	struct sk_buff *msg;
+	void *hdr;
+	int r;
+
+	if (!info->attrs[KEXEC_INTO_AUXOS_A_NAME])
+		return -EINVAL;
+	nla_strscpy(rsv.name, info->attrs[KEXEC_INTO_AUXOS_A_NAME], sizeof(rsv.name));
+	r = lookup_reserved(&rsv);
+	if (r)
+		return r;
+	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!msg)
+		return -ENOMEM;
+	hdr = genlmsg_put_reply(msg, info, &kexec_into_auxos_genl, 0, KEXEC_INTO_AUXOS_CMD_RESERVED);
+	if (!hdr ||
+	    nla_put_u64_64bit(msg, KEXEC_INTO_AUXOS_A_ADDR, rsv.base, KEXEC_INTO_AUXOS_A_PAD) ||
+	    nla_put_u64_64bit(msg, KEXEC_INTO_AUXOS_A_LEN, rsv.size, KEXEC_INTO_AUXOS_A_PAD)) {
+		nlmsg_free(msg);
+		return -EMSGSIZE;
+	}
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+}
+
+static int genl_get(struct sk_buff *skb, struct genl_info *info)
+{
+	struct sk_buff *msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	u32 state;
+	void *hdr;
+
+	if (!msg)
+		return -ENOMEM;
+	mutex_lock(&kexec_into_auxos_lock);
+	if (armed)
+		state = KEXEC_INTO_AUXOS_STATE_ARMED;
+	else if (range_count || !list_empty(&owned_pages))
+		state = KEXEC_INTO_AUXOS_STATE_PLANNED;
+	else
+		state = KEXEC_INTO_AUXOS_STATE_IDLE;
+	mutex_unlock(&kexec_into_auxos_lock);
+	hdr = genlmsg_put_reply(msg, info, &kexec_into_auxos_genl, 0, KEXEC_INTO_AUXOS_CMD_GET);
+	if (!hdr || nla_put_u32(msg, KEXEC_INTO_AUXOS_A_STATE, state)) {
+		nlmsg_free(msg);
+		return -EMSGSIZE;
+	}
+	genlmsg_end(msg, hdr);
+	return genlmsg_reply(msg, info);
+}
+
+/* the family is init_net only; a passed socket must not leak the map */
+static int genl_pre_doit(const struct genl_split_ops *ops, struct sk_buff *skb,
+			 struct genl_info *info)
+{
+	return netlink_capable(skb, CAP_SYS_ADMIN) ? 0 : -EPERM;
+}
+
+static const struct genl_small_ops kexec_into_auxos_genl_ops[] = {
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_PLAN, .doit = genl_plan },
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_SEGMENT, .doit = genl_segment },
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_ARM, .doit = genl_arm },
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_DISARM, .doit = genl_disarm },
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_RESERVED, .doit = genl_reserved },
+	{ .cmd = KEXEC_INTO_AUXOS_CMD_GET, .doit = genl_get },
+};
+
+/*
+ * parallel_ops: a segment reads tens of MiB while the module's own lock is
+ * held; the global genetlink lock must not be held across that.
+ */
+static struct genl_family kexec_into_auxos_genl = {
+	.name = KEXEC_INTO_AUXOS_GENL_NAME,
+	.version = KEXEC_INTO_AUXOS_GENL_VERSION,
+	.maxattr = KEXEC_INTO_AUXOS_A_MAX,
+	.policy = attr_policy,
+	.parallel_ops = true,
+	.pre_doit = genl_pre_doit,
+	.small_ops = kexec_into_auxos_genl_ops,
+	.n_small_ops = ARRAY_SIZE(kexec_into_auxos_genl_ops),
+	.resv_start_op = KEXEC_INTO_AUXOS_CMD_PLAN,
+	.module = THIS_MODULE,
+};
 
 static void clean_page(struct page *page)
 {
@@ -1846,38 +2125,47 @@ static struct notifier_block kexec_into_auxos_nb = {
 	.priority = INT_MIN,	/* after every other reboot notifier */
 };
 
-/* Closing the file a plan came through before arming drops that plan. */
-static int kexec_into_auxos_release(struct inode *inode, struct file *file)
+/*
+ * Closing the socket a plan came through before arming drops that plan.
+ * netlink_release() frees the port before it notifies, so a new socket may
+ * hold the same port by now: only the owner, orphaned (SOCK_DEAD) before
+ * the notifier runs, is the one being released.
+ */
+static int kexec_into_auxos_netlink_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
+	struct netlink_notify *n = ptr;
+
+	if (event != NETLINK_URELEASE || n->protocol != NETLINK_GENERIC ||
+	    !net_eq(n->net, &init_net) || !n->portid ||
+	    READ_ONCE(plan_owner_portid) != n->portid)
+		return NOTIFY_DONE;
 	mutex_lock(&kexec_into_auxos_lock);
-	if (!armed && plan_owner == file)
+	if (!armed && plan_owner && plan_owner_portid == n->portid &&
+	    sock_flag(plan_owner, SOCK_DEAD))
 		free_all();
 	mutex_unlock(&kexec_into_auxos_lock);
-	return 0;
+	return NOTIFY_DONE;
 }
 
-static const struct file_operations kexec_into_auxos_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = kexec_into_auxos_ioctl,
-	.release = kexec_into_auxos_release,
-};
-
-static struct miscdevice kexec_into_auxos_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = "kexec-into-auxos",
-	.fops = &kexec_into_auxos_fops,
-	.mode = 0600,
+static struct notifier_block kexec_into_auxos_netlink_nb = {
+	.notifier_call = kexec_into_auxos_netlink_event,
 };
 
 static int __init kexec_into_auxos_init(void)
 {
-	int r = misc_register(&kexec_into_auxos_misc);
+	int r = netlink_register_notifier(&kexec_into_auxos_netlink_nb);
 
 	if (r)
 		return r;
+	r = genl_register_family(&kexec_into_auxos_genl);
+	if (r) {
+		netlink_unregister_notifier(&kexec_into_auxos_netlink_nb);
+		return r;
+	}
 	r = register_reboot_notifier(&kexec_into_auxos_nb);
 	if (r) {
-		misc_deregister(&kexec_into_auxos_misc);
+		genl_unregister_family(&kexec_into_auxos_genl);
+		netlink_unregister_notifier(&kexec_into_auxos_netlink_nb);
 		return r;
 	}
 	pr_info("kexec-into-auxos: ready, trampoline %zu bytes\n",
@@ -1891,7 +2179,8 @@ static int __init kexec_into_auxos_init(void)
 static void __exit kexec_into_auxos_exit(void)
 {
 	unregister_reboot_notifier(&kexec_into_auxos_nb);
-	misc_deregister(&kexec_into_auxos_misc);
+	genl_unregister_family(&kexec_into_auxos_genl);
+	netlink_unregister_notifier(&kexec_into_auxos_netlink_nb);
 	mutex_lock(&kexec_into_auxos_lock);
 	free_all();
 	mutex_unlock(&kexec_into_auxos_lock);
@@ -1901,3 +2190,5 @@ module_init(kexec_into_auxos_init);
 module_exit(kexec_into_auxos_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Boot AuxOS from a running Android");
+/* kernel_read(), for the segment files */
+MODULE_IMPORT_NS(ANDROID_GKI_VFS_EXPORT_ONLY);

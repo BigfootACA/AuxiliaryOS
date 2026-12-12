@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* The /dev/kexec-into-auxos interface, shared by the module and its loader. */
+/*
+ * The kexec-into-auxos generic netlink family, shared by the module and its
+ * loader: the commands and attributes, and the records both sides fill in.
+ */
 #ifndef KEXEC_INTO_AUXOS_H
 #define KEXEC_INTO_AUXOS_H
-#include <linux/ioctl.h>
+#include <linux/netlink.h>
 #include <linux/types.h>
 
 #define KEXEC_INTO_AUXOS_MAX_SEGMENTS 3
@@ -62,13 +65,12 @@ struct kexec_into_auxos_plan {
 	} ram[KEXEC_INTO_AUXOS_MAX_RAM];	/* out */
 };
 
-/* The bytes of one declared destination, given once. */
+/* The bytes of one declared destination, given once (CMD_SEGMENT). */
 struct kexec_into_auxos_segment {
-	__u64 buf;		/* user pointer */
 	__u64 len;
 	__u64 dest;		/* the start of a declared destination */
 	/*
-	 * The tree's segment under AUXKEXEC_PLAN_FULL_MEM: the offset of its
+	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_FULL_MEM: the offset of its
 	 * auxiliaryos,unusable-memory data and its length; 0 in every other
 	 * segment.
 	 */
@@ -93,10 +95,72 @@ struct kexec_into_auxos_reserved {
 	__u64 size;
 };
 
-#define KEXEC_INTO_AUXOS_IOC_PLAN	_IOWR('K', 1, struct kexec_into_auxos_plan)
-#define KEXEC_INTO_AUXOS_IOC_SEGMENT	_IOW('K', 2, struct kexec_into_auxos_segment)
-#define KEXEC_INTO_AUXOS_IOC_ARM	_IOW('K', 3, struct kexec_into_auxos_arm)
-#define KEXEC_INTO_AUXOS_IOC_DISARM	_IO('K', 4)
-#define KEXEC_INTO_AUXOS_IOC_RESERVED	_IOWR('K', 5, struct kexec_into_auxos_reserved)
+/*
+ * The generic netlink family. Every command needs CAP_SYS_ADMIN, both of
+ * the socket's opener and of the sender. A plan belongs to the socket that
+ * sent CMD_PLAN: only it may add segments and arm, and closing it before
+ * arming drops the plan. The jump itself is a reboot with the trigger.
+ */
+/* GENL_NAMSIZ leaves 15 characters for a family name */
+#define KEXEC_INTO_AUXOS_GENL_NAME "kexec-auxos"
+#define KEXEC_INTO_AUXOS_GENL_VERSION 1
+
+enum kexec_into_auxos_cmd {
+	KEXEC_INTO_AUXOS_CMD_UNSPEC,
+	/*
+	 * In: DEST per destination in order (no START: placed by the module),
+	 * AVOID per reservation, RAM_WANT, FLAGS. Reply: DEST per destination
+	 * with where it went, RAM per claimed run.
+	 */
+	KEXEC_INTO_AUXOS_CMD_PLAN,
+	/*
+	 * In: FD, read from offset 0; LEN; ADDR, the start of a declared
+	 * destination; MEM_REG, MEM_SLOTS, EXTRA_REG, EXTRA_SLOTS as in struct
+	 * kexec_into_auxos_segment.
+	 */
+	KEXEC_INTO_AUXOS_CMD_SEGMENT,
+	KEXEC_INTO_AUXOS_CMD_ARM,	/* in: ENTRY, DTB */
+	KEXEC_INTO_AUXOS_CMD_DISARM,
+	/* in: NAME of a /reserved-memory node; reply: ADDR, LEN */
+	KEXEC_INTO_AUXOS_CMD_RESERVED,
+	KEXEC_INTO_AUXOS_CMD_GET,	/* reply: STATE */
+	__KEXEC_INTO_AUXOS_CMD_MAX,
+};
+
+enum kexec_into_auxos_attr {
+	KEXEC_INTO_AUXOS_A_UNSPEC,
+	KEXEC_INTO_AUXOS_A_PAD,
+	KEXEC_INTO_AUXOS_A_DEST,	/* nest of KEXEC_INTO_AUXOS_RANGE_* */
+	KEXEC_INTO_AUXOS_A_AVOID,	/* nest of KEXEC_INTO_AUXOS_RANGE_* */
+	KEXEC_INTO_AUXOS_A_RAM_WANT,	/* u64 */
+	KEXEC_INTO_AUXOS_A_FLAGS,	/* u32, KEXEC_INTO_AUXOS_PLAN_* */
+	KEXEC_INTO_AUXOS_A_RAM,		/* nest of KEXEC_INTO_AUXOS_RANGE_* */
+	KEXEC_INTO_AUXOS_A_FD,		/* u32 */
+	KEXEC_INTO_AUXOS_A_LEN,		/* u64 */
+	KEXEC_INTO_AUXOS_A_ADDR,	/* u64 */
+	KEXEC_INTO_AUXOS_A_BITMAP_REG,	/* u64 */
+	KEXEC_INTO_AUXOS_A_BITMAP_LEN,	/* u32 */
+	KEXEC_INTO_AUXOS_A_ENTRY,	/* u64 */
+	KEXEC_INTO_AUXOS_A_DTB,		/* u64 */
+	KEXEC_INTO_AUXOS_A_NAME,	/* string */
+	KEXEC_INTO_AUXOS_A_STATE,	/* u32, KEXEC_INTO_AUXOS_STATE_* */
+	__KEXEC_INTO_AUXOS_A_MAX,
+};
+#define KEXEC_INTO_AUXOS_A_MAX (__KEXEC_INTO_AUXOS_A_MAX - 1)
+
+enum kexec_into_auxos_range_attr {
+	KEXEC_INTO_AUXOS_RANGE_UNSPEC,
+	KEXEC_INTO_AUXOS_RANGE_PAD,
+	KEXEC_INTO_AUXOS_RANGE_START,	/* u64 */
+	KEXEC_INTO_AUXOS_RANGE_LEN,	/* u64 */
+	__KEXEC_INTO_AUXOS_RANGE_MAX,
+};
+#define KEXEC_INTO_AUXOS_RANGE_MAX (__KEXEC_INTO_AUXOS_RANGE_MAX - 1)
+
+enum kexec_into_auxos_state {
+	KEXEC_INTO_AUXOS_STATE_IDLE,
+	KEXEC_INTO_AUXOS_STATE_PLANNED,
+	KEXEC_INTO_AUXOS_STATE_ARMED,
+};
 
 #endif

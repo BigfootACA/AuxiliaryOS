@@ -82,13 +82,15 @@ First target: a handheld on a QCS7790 SoC (evidence under
 tools/kexec-into-auxos/
 	kexec-into-auxos-core.c, kexec-into-auxos.h,
 	kexec-into-auxos-tramp.S, Kbuild                    the module
-	kexec-into-auxos-load.c (+ libfdt)                  the static loader
+	kexec-into-auxos-load.c, kexec-into-auxos-genl.c,
+	kexec-into-auxos-genl.h (+ libfdt)                  the static loader
 	ksym-insmod.c                                       insmod without KernelSU
 	kexec-file.c                                        kexec_file_load, for kernels with kexec
 	hello-payload.S                                     the test payload
 	build.sh                                            builds all of them
 	build-gki.sh                                        the module once per KMI, in the DDK
 	tests/host-test.sh                                  the loader's plans, on the host
+	tests/genl-test.c                                   the netlink family, on a device
 agents/qcs7790/run-kexec-80.sh, duo-ksu-load.sh         the handheld runner
 ```
 
@@ -128,26 +130,39 @@ pointers, no CFI type checks, no `kallsyms_lookup_name` at run time.
 
 ### 3.2 The module's interface
 
-`/dev/kexec-into-auxos` (misc, mode 0600):
+The generic netlink family `kexec-auxos` (version 1; commands and
+attributes in `kexec-into-auxos.h`; `GENL_NAMSIZ` leaves a family name 15
+characters, too few for the full name). The loader carries a small client of
+its own, so it stays static and needs no libnl.
 
-| ioctl | Does |
+| Command | Does |
 |---|---|
-| `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. `KEXEC_INTO_AUXOS_DEST_AUTO` has the module place it (3.4), clear of a list of ranges the loader passes (`avoid`) and of every `/reserved-memory` placement; the address comes back in the plan |
-| `SEGMENT` | copies one declared destination's bytes into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page |
+| `PLAN` | declares every destination (one `DEST` nest each, in order: address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. A `DEST` without `START` has the module place it (3.4), clear of the `AVOID` ranges the loader passes and of every `/reserved-memory` placement; the reply gives each destination's address and any claimed RAM |
+| `SEGMENT` | reads one declared destination's bytes from the file descriptor in `FD`, from offset 0 (the loader passes a memfd), into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page. Only a regular file is read (a memfd is one): a pipe, socket or device, which could block the read with the lock held, or a descriptor `kernel_read()` would warn about, is refused with `EBADF` |
 | `ARM` | checks every destination filled, claims and checks every destination page (4.2), builds the trampoline, its identity table and an empty table, records the entry and tree addresses |
 | `DISARM` | frees everything |
-| `RESERVED` | returns the running kernel's `reserved_mem` placement of a `/reserved-memory` node by name; the name must be terminated, the range page aligned and not wrap |
+| `RESERVED` | returns the running kernel's `reserved_mem` placement of a `/reserved-memory` node by name; the name is at most 63 bytes, the range page aligned and not wrapping |
+| `GET` | returns whether the module is idle, holds a plan or is armed (`kexec-into-auxos-load -s`) |
 
-Every ioctl needs `CAP_SYS_ADMIN`, beyond the device's mode 0600, so a
-passed descriptor does not hand out the memory map. Only the file a plan was
-declared through may send `SEGMENT` and `ARM`. Only that file's failed
-request (or a failed `PLAN` when there is no plan) frees the plan, so another
-opener's bad request cannot destroy it. Closing the file a plan was declared
-through, before `ARM`, frees that plan; an armed plan stays until `DISARM` or
-rmmod. A staging page, entry-list
-page, trampoline page or page-table page that lies inside a destination is
-set aside and another is allocated, so nothing the trampoline reads is
-overwritten before it is read; all lie below 2^39.
+Every command needs `CAP_SYS_ADMIN` of both the socket's opener and the
+sender (`netlink_capable()`), so a passed socket does not hand out the
+memory map; the family is in the initial network namespace only. Only the
+socket a plan was declared through may send `SEGMENT` and `ARM`: the module
+holds a reference to that socket and compares it, not its netlink port,
+which `netlink_release()` frees before it notifies and another socket may
+bind meanwhile. Only that socket's failed request (or a failed `PLAN` when
+there is no plan) frees the plan, so another sender's bad request cannot
+destroy it. Closing the socket a plan was declared through, before `ARM`,
+frees that plan (`NETLINK_URELEASE`, for the orphaned owner only); an armed
+plan stays until `DISARM` or rmmod. `DISARM` and `GET` are for any sender:
+the loader that armed has exited when `-d` disarms. The
+family runs its commands in parallel (`parallel_ops`) under the module's own
+lock, so reading tens of MiB in `SEGMENT` does not hold the global genetlink
+lock that other families share.
+
+A staging page, entry-list page, trampoline page or page-table page that
+lies inside a destination is set aside and another is allocated, so nothing
+the trampoline reads is overwritten before it is read; all lie below 2^39.
 
 Debug module parameters (revision 4), none needed for a normal jump:
 
@@ -180,7 +195,7 @@ Debug module parameters (revision 4), none needed for a normal jump:
    - Every `/reserved-memory` node without `reg` gets `reg` = Android's
      placement and loses `alloc-ranges`. The placement is the running
      kernel's own `reserved_mem` record, asked of the module
-     (`KEXEC_INTO_AUXOS_IOC_RESERVED`, `of_reserved_mem_lookup()`). Without the
+     (`RESERVED`, `of_reserved_mem_lookup()`). Without the
      module, the CMA debugfs entry `/sys/kernel/debug/cma/<node>/{base_pfn,count}`
      is used, which covers CMA pools only. CM-Q87's `dump_mem_region` is a
      plain dynamic carve-out that only the module's record places.

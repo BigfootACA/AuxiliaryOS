@@ -26,13 +26,17 @@ make -C "$KDIR" "${args[@]}" ARCH=arm64 LLVM=1 \
 	KBUILD_MODPOST_WARN=1 M="$out/mod" modules
 cp "$out/mod/kexec-into-auxos.ko" "$out/"
 fdt=$top/libs/libfdt/upstream/libfdt
-srcs=("$here/kexec-into-auxos-load.c" "$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
+srcs=("$here/kexec-into-auxos-load.c" "$here/kexec-into-auxos-genl.c" "$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 	"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c)
 # no RTC reference from a clock before this build's year
 floor=-DAUXKEXEC_TIME_FLOOR=$(date -u -d "$(date -u +%Y)-01-01" +%s)LL
 aarch64-linux-gnu-gcc -O2 -static -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load" "${srcs[@]}"
 cc -O2 -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load-host" "${srcs[@]}"
-ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" "$out/kexec-into-auxos-load-host"
+# the netlink family check, run on a device with the module loaded
+aarch64-linux-gnu-gcc -O2 -static -Wall -I"$here" -o "$out/kexec-into-auxos-genl-test" \
+	"$here/tests/genl-test.c" "$here/kexec-into-auxos-genl.c"
+ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" "$out/kexec-into-auxos-load-host" \
+	"$out/kexec-into-auxos-genl-test"
 # the kexec test payload: waits, then PSCI SYSTEM_RESET
 clang --target=aarch64-linux-gnu -c "$here/hello-payload.S" -o "$out/hello.o"
 ld.lld --image-base=0 -Ttext=0 --oformat=binary -e _start "$out/hello.o" -o "$out/hello.Image"
