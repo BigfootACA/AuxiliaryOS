@@ -4712,6 +4712,8 @@ static void loop_linux_ioctl_tests(file*backing){
 	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
 	check(!r&&result>=0&&result<LOOP_LIMIT,
 		"LOOP_CTL_GET_FREE returns an available index");
+	check(file_ioctl(control,0x4c99,0,NULL,&result)==ENOSYS,
+		"unknown loop-control commands return ENOSYS");
 	if(r||result<0||result>=LOOP_LIMIT)goto out;
 	number=(int)result;
 	snprintf(name,sizeof(name),"/dev/loop%d",number);
@@ -4738,6 +4740,14 @@ static void loop_linux_ioctl_tests(file*backing){
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
 		"LOOP_GET_STATUS64 reports the configured backing");
+	status.lo_file_name[0]='x';
+	check(!mm_write_user(mm,address,&status,sizeof(status))&&
+		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
+		"LOOP_SET_STATUS64 updates the backing name");
+	memzero(&status,sizeof(status));
+	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
+		!status.lo_file_name[0],"LOOP_SET_STATUS64 clears an empty backing name");
 	status.lo_flags=LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO;
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),

@@ -6,6 +6,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/fs/sysfs.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -40,9 +41,84 @@ typedef struct loop_device{
 	bool registered;
 	bool rescan_blocked;
 	char file_name[LO_NAME_SIZE];
+	struct sysfs_attribute sysfs[6];
+	char sysfs_path[6][FILE_PATH_MAX];
+	struct{struct loop_device*loop;unsigned index;} sysfs_context[6];
 }loop_device;
 
 static mutex loop_lock=mutex_initiator("loop");
+
+static int loop_sysfs_value(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
+static int loop_sysfs_size(void*context,size_t*size);
+
+static const char*const loop_sysfs_names[]={
+	"backing_file","offset","sizelimit","autoclear","partscan","dio"
+};
+
+static int loop_sysfs_format(loop_device*loop,unsigned index,char*out,size_t size){
+	char value[FILE_PATH_MAX];
+	uint64_t number=0;
+	bool flag=false;
+	mutex_lock_uninterruptible(&loop_lock);
+	switch(index){
+	case 0:strlcpy(value,loop->file_name,sizeof(value));break;
+	case 1:number=loop->offset;snprintf(value,sizeof(value),"%llu",(unsigned long long)number);break;
+	case 2:number=loop->size_limit;snprintf(value,sizeof(value),"%llu",(unsigned long long)number);break;
+	case 3:flag=loop->autoclear;snprintf(value,sizeof(value),"%u",flag);break;
+	case 4:flag=loop->partscan;snprintf(value,sizeof(value),"%u",flag);break;
+	default:flag=loop->direct_io;snprintf(value,sizeof(value),"%u",flag);break;
+	}
+	mutex_unlock(&loop_lock);
+	return snprintf(out,size,"%s\n",value)>=0?0:EOVERFLOW;
+}
+
+static int loop_sysfs_size(void*context,size_t*size){
+	char value[FILE_PATH_MAX];
+	if(!context||!size)return EINVAL;
+	struct{struct loop_device*loop;unsigned index;}*ctx=context;
+	if(loop_sysfs_format(ctx->loop,ctx->index,value,sizeof(value)))return EOVERFLOW;
+	*size=strlen(value);return 0;
+}
+
+static int loop_sysfs_value(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
+	char value[FILE_PATH_MAX];
+	struct{struct loop_device*loop;unsigned index;}*ctx=context;
+	loop_device*loop=ctx->loop;
+	unsigned index=ctx->index;
+	if(!buffer||!done||loop_sysfs_format(loop,index,value,sizeof(value)))return EINVAL;
+	*done=offset<strlen(value)?MIN(size,strlen(value)-(size_t)offset):0;
+	if(*done)memcpy(buffer,value+offset,*done);
+	return 0;
+}
+
+static int loop_sysfs_register(loop_device*loop){
+	unsigned i=0;
+	int r;
+	for(;i<ARRAY_SIZE(loop_sysfs_names);i++){
+		snprintf(loop->sysfs_path[i],sizeof(loop->sysfs_path[i]),
+			"/block/%s/loop/%s",loop->disk.name,loop_sysfs_names[i]);
+		loop->sysfs_context[i]=(typeof(loop->sysfs_context[i])){
+			.loop=loop,.index=i};
+		loop->sysfs[i]=(sysfs_attribute){
+			.path=loop->sysfs_path[i],.mode=0444,
+			.context=&loop->sysfs_context[i],.read=loop_sysfs_value,
+			.get_size=loop_sysfs_size};
+		if((r=sysfs_register_attribute(&loop->sysfs[i])))goto fail;
+	}
+	return 0;
+fail:
+	while(i--)sysfs_unregister_attribute(&loop->sysfs[i]);
+	memzero(loop->sysfs,sizeof(loop->sysfs));
+	return r;
+}
+
+static void loop_sysfs_unregister(loop_device*loop){
+	if(!loop)return;
+	for(unsigned i=0;i<ARRAY_SIZE(loop_sysfs_names);i++)
+		if(loop->sysfs[i].path)sysfs_unregister_attribute(&loop->sysfs[i]);
+	memzero(loop->sysfs,sizeof(loop->sysfs));
+}
+
 static loop_device loops[LOOP_LIMIT];
 static const block_device_operations loop_ops;
 static void loop_autoclear_workfn(work_struct*work);
@@ -84,6 +160,10 @@ static int loop_register_locked(loop_device*loop){
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
 	if((r=add_disk(&loop->disk)))return r;
+	if((r=loop_sysfs_register(loop))){
+		del_disk(&loop->disk);
+		return r;
+	}
 	loop->registered=true;
 	loop->disk.capacity=0;
 	return 0;
@@ -292,7 +372,8 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	uint64_t bytes;
 	int r;
 	if(!loop||!info)return EINVAL;
-	if(info->lo_encrypt_type!=LO_CRYPT_NONE||info->lo_encrypt_key_size)return EINVAL;
+	if(info->lo_encrypt_type!=LO_CRYPT_NONE||info->lo_encrypt_key_size>LO_KEY_SIZE)
+		return EINVAL;
 	if(info->lo_offset>INT64_MAX||info->lo_sizelimit>INT64_MAX)return EOVERFLOW;
 	mutex_lock_uninterruptible(&loop_lock);
 	if(!loop->used||loop->rundown){r=ENXIO;goto out;}
@@ -319,10 +400,8 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 	loop->disk.read_only=config.read_only;
 	loop->disk.no_partition_scan=!config.partscan;
 	spinlock_unlock(&loop->disk.lifetime_lock);
-	if(info->lo_file_name[0]){
-		memcpy(loop->file_name,info->lo_file_name,sizeof(loop->file_name));
-		loop->file_name[sizeof(loop->file_name)-1]=0;
-	}
+	memcpy(loop->file_name,info->lo_file_name,sizeof(loop->file_name));
+	loop->file_name[sizeof(loop->file_name)-1]=0;
 	blk_disk_notify_change(&loop->disk);
 	loop_object_changed(loop->disk.name,"Backing");
 	loop_object_changed(loop->disk.name,"State");
@@ -362,10 +441,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		if(!mm)return EFAULT;
 		if(value>UINTN_MAX||mm_copy_from_user(mm,&config,(uintn_t)value,
 			sizeof(config)))return EFAULT;
-		for(size_t i=0;i<ARRAY_SIZE(config.__reserved);i++)
-			if(config.__reserved[i])return EINVAL;
 		if(config.info.lo_encrypt_type!=LO_CRYPT_NONE||
-			config.info.lo_encrypt_key_size||
+			config.info.lo_encrypt_key_size>LO_KEY_SIZE||
 			(config.info.lo_flags&~LOOP_CONFIGURE_SETTABLE_FLAGS))return EINVAL;
 		if(config.info.lo_offset>INT64_MAX||config.info.lo_sizelimit>INT64_MAX)
 			return EOVERFLOW;
@@ -379,7 +456,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
 			.autoclear=!!(config.info.lo_flags&LO_FLAGS_AUTOCLEAR),
 			.partscan=!!(config.info.lo_flags&LO_FLAGS_PARTSCAN),
-			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO),
+			.direct_io=false,
 			.logical_block_bytes=config.block_size,
 		};
 		memcpy(internal.file_name,config.info.lo_file_name,
@@ -811,12 +888,13 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 			mutex_unlock(&loop_lock);
 			return index;
 		}
+		loop_sysfs_unregister(loops+(int)value);
 		loops[(int)value].registered=false;
 		mutex_unlock(&loop_lock);
 		return 0;
 	default:
 		mutex_unlock(&loop_lock);
-		return ENOTTY;
+		return ENOSYS;
 	}
 }
 
