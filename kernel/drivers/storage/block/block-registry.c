@@ -98,6 +98,13 @@ static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t va
 			case BLK_REGISTRY_DEV:matches=disk->dev==(dev_t)value;break;
 		}
 		if(!matches||!disk_available(disk))continue;
+		if(match==BLK_REGISTRY_NAME&&disk->parent){
+			bool empty;
+			spinlock_lock(&disk->lifetime_lock);
+			empty=!disk->capacity;
+			spinlock_unlock(&disk->lifetime_lock);
+			if(empty)continue;
+		}
 		if(found&&match==BLK_REGISTRY_DEV){
 			ambiguous=true;
 			break;
