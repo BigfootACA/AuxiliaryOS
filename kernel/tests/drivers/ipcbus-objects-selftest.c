@@ -4745,7 +4745,9 @@ static void loop_linux_ioctl_tests(file*backing){
 		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result),
 		"LOOP_SET_STATUS64 updates the backing name");
 	memzero(&status,sizeof(status));
-	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+	check(!mm_write_user(mm,address,&status,sizeof(status))&&
+		!file_ioctl(loop,LOOP_SET_STATUS64,address,mm,&result)&&
+		!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		!status.lo_file_name[0],"LOOP_SET_STATUS64 clears an empty backing name");
 	status.lo_flags=LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO;
