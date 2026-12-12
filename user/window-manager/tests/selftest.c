@@ -3381,6 +3381,45 @@ static void test_runtime_dpi(void){
 	aux_lv_deinit();
 }
 
+static void test_eink_window_policy(void){
+	static window_fake output;
+	static wm_state state;
+	wm_frame frame={0};
+	wm_frame*frames[1]={&frame};
+	struct aux_lv_window_create options={
+		.width=64,.height=64,.dpi=SHELL_PREFS_DPI_DEFAULT,
+		.title="Window Frame",.transparent=true,.no_keyboard_focus=true,
+		.ops=&window_fake_ops,.ops_opaque=&output,
+	};
+	aux_lv_window*window;
+	window_fake_fini(&output);
+	window_fake_init(&output,64,64);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	check(aux_lv_init()==0,"E-ink policy test initializes LVGL");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"E-ink policy test creates a frame window");
+	if(!window){window_fake_fini(&output);aux_lv_deinit();return;}
+	state.output_width=64;
+	state.output_height=64;
+	state.prefs.mode=SHELL_PREFS_MODE_DESKTOP;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state.mode_set=true;
+	state.output_mode=SHELL_PREFS_MODE_EINK;
+	state.frames=frames;
+	state.frame_count=1;
+	frame.window=window;
+	wm_state_apply_layout(&state);
+	check(output.eink.enabled,
+		"an explicit E-ink output mode applies the production frame policy");
+	state.output_mode=SHELL_PREFS_MODE_DESKTOP;
+	wm_state_apply_layout(&state);
+	check(!output.eink.enabled,
+		"switching away from E-ink removes the production frame policy");
+	aux_lv_window_destroy(window);
+	window_fake_fini(&output);
+	aux_lv_deinit();
+}
+
 static void test_font_lifecycle(void){
 	uint32_t original_dpi=shell_prefs_ui_dpi();
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
@@ -6388,6 +6427,7 @@ int main(int argc,char**argv){
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
+	test_eink_window_policy();
 	test_font_lifecycle();
 	test_cli_dpi();
 	test_visibility_rollback();
