@@ -6067,7 +6067,7 @@ static void test_procfs_network(void){
 	bool arp_device=false,arp_added=false,multicast_added=false;
 	bool host_route_added=false,ipv6_route_added=false;
 	bool tcp_syn_recv_valid=false;
-	int tcp4_client=-1,tcp4_accepted=-1,tcp6_client=-1;
+	int tcp4_syn_client=-1,tcp4_client=-1,tcp4_accepted=-1,tcp6_client=-1;
 	int multicast_receiver=-1,multicast_sender=-1;
 	pid_t pointer_child=-1,netns_child=-1,identity_child=-1;
 	int identity_ready[2]={-1,-1},identity_release[2]={-1,-1};
@@ -6150,16 +6150,24 @@ static void test_procfs_network(void){
 	if(tcp4>=0&&getsockname(
 		tcp4,(struct sockaddr*)&tcp4_local,&tcp4_local_length
 	)==0){
+		tcp4_syn_client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+		if(tcp4_syn_client>=0){
+			int connect_result=connect(
+				tcp4_syn_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
+			);
+			if(connect_result&&errno!=EINPROGRESS&&errno!=EALREADY){
+				close(tcp4_syn_client),tcp4_syn_client=-1;
+			}else for(unsigned attempt=0;attempt<100&&!tcp_syn_recv_valid;attempt++){
+				if(read_test_path("/proc/net/tcp",text,8192)>0)
+					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
+				if(!tcp_syn_recv_valid)usleep(1000);
+			}
+		}
 		tcp4_client=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
 		if(tcp4_client>=0&&connect(
 			tcp4_client,(struct sockaddr*)&tcp4_local,tcp4_local_length
 		))close(tcp4_client),tcp4_client=-1;
 		if(tcp4_client>=0){
-			for(unsigned attempt=0;attempt<100&&!tcp_syn_recv_valid;attempt++){
-				if(read_test_path("/proc/net/tcp",text,8192)>0)
-					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
-				if(!tcp_syn_recv_valid)usleep(1000);
-			}
 			tcp4_accepted=accept(tcp4,NULL,NULL);
 			if(getsockname(tcp4_client,(struct sockaddr*)&tcp4_client_local,
 				&tcp4_client_local_length)==0)
@@ -6466,6 +6474,7 @@ static void test_procfs_network(void){
 	}
 	if(tcp4_client>=0)close(tcp4_client);
 	if(tcp4_accepted>=0)close(tcp4_accepted);
+	if(tcp4_syn_client>=0)close(tcp4_syn_client);
 	if(tcp6_client>=0)close(tcp6_client);
 	if(tcp4>=0)close(tcp4);
 	if(udp4>=0)close(udp4);
