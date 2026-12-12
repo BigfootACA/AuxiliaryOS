@@ -677,8 +677,33 @@ static void test_gesture(void){
 	struct abort_state abort_state={.left=2};
 	size_t tap_events;
 	int reader=-1,subscription=-1,count;
-	check(emulated_input_gesture_server_start(TEST_GESTURE_PATH,-1)==0,
-		"the service publishes its Gesture method");
+	/* A caller that came before the service did waits for it; one that may not, does not. */
+	{
+		emulated_input_gesture_request early={.service=TEST_GESTURE_PATH,.x1=1,.y1=1};
+		emulated_input_gesture_request patient=early;
+		struct timespec before,after;
+		long took;
+		pid_t waiter;
+		int waiter_status=-1;
+		patient.wait_ms=5000;
+		clock_gettime(CLOCK_MONOTONIC,&before);
+		check(gesture_from_child(&early,false)==ENOENT,
+			"without the service a gesture fails with ENOENT at once");
+		clock_gettime(CLOCK_MONOTONIC,&after);
+		took=(long)(after.tv_sec-before.tv_sec)*1000L+
+			(after.tv_nsec-before.tv_nsec)/1000000L;
+		check(took<1000,"and does not wait when it was not asked to");
+		waiter=fork();
+		if(waiter==0)_exit(gesture_child(&patient,false,false));
+		usleep(500000);
+		check(emulated_input_gesture_server_start(TEST_GESTURE_PATH,-1)==0,
+			"the service publishes its Gesture method");
+		if(waiter>0&&waitpid(waiter,&waiter_status,0)==waiter&&
+		   WIFEXITED(waiter_status))waiter_status=WEXITSTATUS(waiter_status);
+		else waiter_status=-1;
+		check(waiter_status==0,
+			"a caller waiting with --wait is served once the service is up");
+	}
 	(void)emulated_input_list_touch(remember_touch,&found,false);
 	check(found.path[0],"a touch capable input device is listed");
 	if(!found.path[0])goto out;

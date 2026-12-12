@@ -470,7 +470,33 @@ static int write_numbers(ipcbus_writer*writer,const char*key,
 	return r;
 }
 
+static int gesture_call_once(const emulated_input_gesture_request*request,
+	char*message,size_t size);
+
+/*
+ * A start is only queued by esysctl: the object may appear a moment after the
+ * command returned. Until wait_ms is up, no object is a service still coming.
+ */
 int emulated_input_gesture_call(const emulated_input_gesture_request*request,
+	char*message,size_t size){
+	struct timespec started,now;
+	clock_gettime(CLOCK_MONOTONIC,&started);
+	for(;;){
+		long elapsed;
+		if(gesture_call_once(request,message,size)==0)return 0;
+		if(!request||errno!=ENOENT||!request->wait_ms)return -1;
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		elapsed=(long)(now.tv_sec-started.tv_sec)*1000L+
+			(now.tv_nsec-started.tv_nsec)/1000000L;
+		if(elapsed>=(long)request->wait_ms){
+			errno=ENOENT;
+			return -1;
+		}
+		sleep_ms(100);
+	}
+}
+
+static int gesture_call_once(const emulated_input_gesture_request*request,
 	char*message,size_t size){
 	ipcbus_result result={0};
 	ipcbus_writer writer;

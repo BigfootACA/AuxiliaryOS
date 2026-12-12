@@ -37,7 +37,9 @@ static void emulated_input_usage(const char*name){
 		"      --tap=X,Y                  tap at X,Y\n"
 		"      --swipe=X1,Y1,X2,Y2[,MS]   swipe over MS milliseconds (default 300,\n"
 		"                                 16 to 10000)\n"
-		"      --list-touch               list touch devices and their ranges\n",
+		"      --list-touch               list touch devices and their ranges\n"
+		"      --wait=SECONDS             wait up to SECONDS for the service, which\n"
+		"                                 `esysctl start emulated-input` only queues\n",
 		name
 	);
 }
@@ -113,8 +115,9 @@ static void emulated_input_show_touch(void*opaque,const char*path,
 
 /* The command line side of scripted touch; returns the exit status. */
 static int emulated_input_touch_command(const char*tap,const char*swipe,
-	bool list,const char*device){
-	emulated_input_gesture_request request={.device=device,.swipe=swipe!=NULL};
+	bool list,const char*device,unsigned wait_ms){
+	emulated_input_gesture_request request={.device=device,.swipe=swipe!=NULL,
+		.wait_ms=wait_ms};
 	char message[128];
 	if(list){
 		if(emulated_input_list_touch(emulated_input_show_touch,NULL,false)<0){
@@ -137,7 +140,8 @@ static int emulated_input_touch_command(const char*tap,const char*swipe,
 	if(emulated_input_gesture_call(&request,message,sizeof(message))<0){
 		if(errno==ENOENT){
 			fprintf(stderr,"emulated-input: the emulated-input service is not "
-				"running; start it first with: esysctl start emulated-input\n");
+				"running; start it with: esysctl start emulated-input, "
+				"which only queues it, and retry with --wait=SECONDS\n");
 			return 1;
 		}
 		fprintf(stderr,"emulated-input: %s: %s\n",swipe?"swipe":"tap",
@@ -180,11 +184,14 @@ int main(int argc,char**argv){
 		{"tap",required_argument,NULL,EMULATED_INPUT_OPT_TAP},
 		{"swipe",required_argument,NULL,EMULATED_INPUT_OPT_SWIPE},
 		{"list-touch",no_argument,NULL,EMULATED_INPUT_OPT_LIST_TOUCH},
+		{"wait",required_argument,NULL,EMULATED_INPUT_OPT_WAIT},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
 	const char*device=NULL,*tap=NULL,*swipe=NULL;
 	bool list_touch=false,display_given=false;
+	unsigned wait_seconds=0;
+	bool wait_given=false;
 	struct aux_lv_app_host host={
 		.domain="emulated-input",
 		.title=N_("Emulated Input"),
@@ -215,10 +222,21 @@ int main(int argc,char**argv){
 	case EMULATED_INPUT_OPT_TAP:tap=optarg;break;
 	case EMULATED_INPUT_OPT_SWIPE:swipe=optarg;break;
 	case EMULATED_INPUT_OPT_LIST_TOUCH:list_touch=true;break;
+	case EMULATED_INPUT_OPT_WAIT:
+		if(emulated_input_parse_unsigned(optarg,60,&wait_seconds)<0){
+			emulated_input_usage(argv[0]);
+			return 2;
+		}
+		wait_given=true;
+		break;
 	case 'h':emulated_input_usage(argv[0]);return 0;
 	default:emulated_input_usage(argv[0]);return 2;
 	}
 	if(optind!=argc){
+		emulated_input_usage(argv[0]);
+		return 2;
+	}
+	if(wait_given&&!tap&&!swipe){
 		emulated_input_usage(argv[0]);
 		return 2;
 	}
@@ -228,7 +246,8 @@ int main(int argc,char**argv){
 			emulated_input_usage(argv[0]);
 			return 2;
 		}
-		return emulated_input_touch_command(tap,swipe,list_touch,device);
+		return emulated_input_touch_command(tap,swipe,list_touch,device,
+			wait_seconds*1000U);
 	}
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);

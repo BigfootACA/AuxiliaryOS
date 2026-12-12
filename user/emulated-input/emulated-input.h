@@ -174,6 +174,8 @@ typedef struct emulated_input_gesture_request{
 	bool swipe;
 	int32_t x1,y1,x2,y2;
 	unsigned ms;
+	/* How long to wait for a service that is still starting, in ms. */
+	unsigned wait_ms;
 }emulated_input_gesture_request;
 
 /*
