@@ -173,6 +173,7 @@ static void unusable_chunk_runs(void){
  * must leave the marked page in the middle unmapped and map its neighbours.
  */
 static const driver unusable_wc_driver={.id="unusable-wc",.features={.write_combine=true}};
+static const driver unusable_mmio_driver={.id="unusable-mmio"};
 
 static void unusable_device_window(void){
 	memory_map item;
@@ -199,6 +200,19 @@ static void unusable_device_window(void){
 	dev->driver=&unusable_wc_driver;
 	spinlock_init(&dev->lock);
 	memory_map_flags rw={.num=MEM_FLAG_RW};
+	device*mmio_dev=zalloc(sizeof(*mmio_dev));
+	if(!mmio_dev){
+		check(false,"handover: allocate the plain MMIO fixture");
+		free(dev);
+		return;
+	}
+	strncpy(mmio_dev->id,"unusable-mmio",sizeof(mmio_dev->id)-1);
+	mmio_dev->driver=&unusable_mmio_driver;
+	spinlock_init(&mmio_dev->lock);
+	device_mem*plain_mem=device_mem_add(mmio_dev,phys,PAGE_SIZE);
+	check(!plain_mem,"handover: a plain MMIO window over a marked page is refused");
+	if(plain_mem)(void)device_mem_remove(mmio_dev,plain_mem->base);
+	free(mmio_dev);
 	/* a request that covers a marked page is refused whole: nothing of it is mapped */
 	device_mem*mem=device_mem_add(dev,phys-PAGE_SIZE,3*PAGE_SIZE);
 	check(!mem&&mm_virt_to_phys(mm_phys_to_virt(phys))!=phys,
