@@ -44,7 +44,9 @@ static int geometry(int fd, struct lp_model *m)
 		valid = g;
 	}
 	m->g = valid;
-	return valid.magic ? 0 : EBADMSG;
+	if (!valid.magic)
+		LP_FAIL("geometry", EBADMSG);
+	return 0;
 }
 
 static void release(struct lp_model *m)

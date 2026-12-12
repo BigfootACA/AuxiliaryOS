@@ -118,7 +118,7 @@ def make_variants(original):
 
 
 def octal_bytes(data):
-	return "".join("\\%03o" % value for value in data)
+	return "".join("\\0%03o" % value for value in data)
 
 
 def changed_runs(original, mutated):
