@@ -4865,7 +4865,6 @@ static int loop_object_detach(const char*name,int64_t instance){
 	return r;
 }
 
-#if 0
 typedef struct loop_open_detach_race{
 	char path[64];
 	int64_t instance;
@@ -4883,6 +4882,8 @@ typedef struct loop_open_detach_race{
 static int loop_open_worker(void*arg){
 	loop_open_detach_race*race=arg;
 	char dev[64];
+	log_info("loop open worker pid=%d race=%p",task_current()?task_current()->pid:-1,
+		(void*)race);
 	snprintf(dev,sizeof(dev),"/dev/%s",
 		race->path+strlen(loop_object_root)+1);
 	race->open_result=file_open(NULL,&race->opened_file,dev,FILE_READ);
@@ -4897,24 +4898,31 @@ static int loop_open_worker(void*arg){
 
 static int loop_open_detach_worker(void*arg){
 	loop_open_detach_race*race=arg;
+	log_info("loop detach worker pid=%d race=%p",task_current()?task_current()->pid:-1,
+		(void*)race);
 	race->detach_result=loop_object_detach(race->path,race->instance);
 	return 0;
 }
 
 static void loop_open_window_hook(void*arg){
 	loop_open_detach_race*race=arg;
+	log_info("loop open hook pid=%d release_open=%p",task_current()?task_current()->pid:-1,
+		(void*)&race->release_open);
 	complete(&race->open_checked);
 	(void)wait_for_completion(&race->release_open);
 }
 
 static void loop_open_detach_window_hook(void*arg){
 	loop_open_detach_race*race=arg;
+	log_info("loop detach hook pid=%d release_detach=%p",task_current()?task_current()->pid:-1,
+		(void*)&race->release_detach);
 	complete(&race->detach_started);
 	(void)wait_for_completion(&race->release_detach);
 }
 
 static __attribute__((noinline)) void loop_open_detach_test(file*backing){
-	loop_open_detach_race race={0};
+	static loop_open_detach_race race;
+	memzero(&race,sizeof(race));
 	file*files[]={backing};
 	task*opener=NULL,*detach=NULL;
 	bool opener_started=false,detach_started=false;
@@ -4947,6 +4955,9 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 	completion_init(&race.detach_started,"loop-open-detach-started");
 	completion_init(&race.release_detach,"loop-open-detach-release");
 	sync_ready=true;
+	log_info("loop open/detach race state=%p release_open=%p release_opened=%p release_detach=%p",
+		(void*)&race,(void*)&race.release_open,(void*)&race.release_opened,
+		(void*)&race.release_detach);
 	opener=task_create_kernel_ex("loop-open-race-opener",loop_open_worker,
 		&race,TASK_PRIORITY_DEFAULT,false);
 	detach=task_create_kernel_ex("loop-open-race-detach",loop_open_detach_worker,
@@ -5006,8 +5017,6 @@ out:
 	if(loop_object_configured(race.path))
 		(void)loop_object_detach(race.path,race.instance);
 }
-#endif
-
 typedef struct loop_open_remove_state_race{
 	char path[64];
 	int64_t instance;
@@ -5688,6 +5697,7 @@ static void ipcbus_loop_object_tests(void){
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
 	}
+	if(!loop_remove_open_failed)loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
 
 	if(path[0]&&instance>0&&loop_object_configured(path))
