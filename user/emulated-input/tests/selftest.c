@@ -670,7 +670,7 @@ static void test_gesture_authorization(void){
 	setenv(env,"apphost-input-test,emulated-input",1);
 	root.role=AUX_ROLE_NONE;
 	check(ipcbus_peer_admin_or_unit(&root,env),
-		"a root shell with no role may script touch");
+		"root with no role may script touch, as a service that dropped its role does");
 	root.role=AUX_ROLE_ADMIN;
 	check(ipcbus_peer_admin_or_unit(&root,env),
 		"a root shell with the admin role may script touch");
@@ -684,7 +684,7 @@ static void test_gesture_authorization(void){
 	/* Root with every capability is not what makes a service one of them. */
 	root.role_unit="confd";
 	check(!ipcbus_peer_admin_or_unit(&root,env),
-		"the service of an unlisted unit may not, whatever it holds");
+		"the service of an unlisted unit that keeps its role may not, whatever it holds");
 	root.role_unit="emulated";
 	check(!ipcbus_peer_admin_or_unit(&root,env),
 		"the start of a listed unit's name is no unit of the list");
@@ -1030,7 +1030,7 @@ static int denied_service_main(const char*unit){
 	 * of this unit to open one cannot stand for the check.
 	 */
 	emulated_input_gesture_request bad={.service=TEST_GESTURE_PATH,.swipe=true};
-	int result=0,gesture;
+	int result=0,gesture,dropped;
 	if(!unit||strcmp(unit,"emulated-input")==0||!service_role_active(unit)||
 	   getuid()){
 		printf("emulated-input selftest: the role of another service was not installed\n");
@@ -1048,11 +1048,18 @@ static int denied_service_main(const char*unit){
 		return 64;
 	}
 	gesture=gesture_from_service_child(&bad);
+	/*
+	 * The same service once it drops its role is root with none, which the
+	 * check takes for the administrator, so it is admitted: pinned, so that
+	 * the full-root rule that ends it turns this expectation with it.
+	 */
+	dropped=gesture_from_child(&bad,false);
 	emulated_input_gesture_server_stop();
 	if(gesture!=EACCES)result|=4;
-	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s, Gesture %s\n",
+	if(dropped!=EINVAL)result|=8;
+	printf("emulated-input selftest: service %s: open %s, CreateVirtual %s, Gesture %s, once its role is dropped %s\n",
 		unit,result&1?"admitted":"refused",result&2?"admitted":"refused",
-		result&4?"admitted":"refused");
+		result&4?"admitted":"refused",result&8?"refused":"admitted");
 	return result;
 }
 
