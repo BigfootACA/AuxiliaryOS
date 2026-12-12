@@ -1074,6 +1074,20 @@ static void test_autoboot(void){
 	server.autoboot_pending=true;
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
+	{
+		call_reply reply=call("CancelAutoboot",NULL);
+		check(reply.done&&!reply.status&&!server.autoboot_pending,
+			"the boot menu cancels the daemon's pending autoboot");
+	}
+	(void)bootmgrd_step(&server,0);
+	check(!server.child&&!server.autoboot_failed&&!autoboot_reboots,
+		"a cancelled autoboot does not start or reboot at its deadline");
+	autoboot_reboots=0;
+	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
+	server.autoboot_deadline_ms=0;
+	server.autoboot_pending=true;
+	server.autoboot_started=false;
+	server.autoboot_failed=false;
 	check(!bootmgrd_step(&server,0)&&server.autoboot_started&&server.child>0,
 		"start unattended boot from bootmgrd without a GUI");
 	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;

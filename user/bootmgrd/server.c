@@ -877,6 +877,19 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 	return result;
 }
 
+static int32_t bootmgrd_on_cancel_autoboot(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	bootmgrd*state=userdata;
+	(void)bus,(void)message;
+	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
+	state->autoboot_pending=false;
+	state->autoboot_deadline_ms=0;
+	state->autoboot_cancelled=true;
+	aux_log(AUX_LOG_NOTICE,"bootmgrd","autoboot cancelled by the boot menu");
+	return 0;
+}
+
 static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	ipcbus_writer raw;
@@ -1047,6 +1060,9 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 			state->bus,state->path,"BootLinux",bootmgrd_on_boot_linux,state
 		))<0||
 		bootmgrd_restrict_group(method,0710,BOOTMGRD_KEXEC_GID)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"CancelAutoboot",bootmgrd_on_cancel_autoboot,state
+		))<0||bootmgrd_restrict(method,0710)<0||
 		(method=ipcbus_create_method(
 			state->bus,state->path,"Rescan",bootmgrd_on_rescan,state
 		))<0||

@@ -121,12 +121,26 @@ static void bootmenu_ui_cancel_countdown(bootmenu_ui*ui){
 		bootmenu_ui_set_status(ui,NULL);
 }
 
+static void bootmenu_ui_cancel_autoboot(bootmenu_ui*ui){
+	ipcbus_result result={0};
+	int bus;
+	if(!ui||ui->app||ui->autoboot_cancelled)return;
+	if((bus=gui_bus())<0)return;
+	if(ipcbus_call_method(bus,BOOTMGR_BUS_PATH,"CancelAutoboot",NULL,&result)<0)
+		aux_log(AUX_LOG_DEBUG,"bootmenu","cancel autoboot: %s",strerror(errno));
+	else if(result.status<0)
+		aux_log(AUX_LOG_DEBUG,"bootmenu","cancel autoboot: %s",strerror(-result.status));
+	else ui->autoboot_cancelled=true;
+	ipcbus_result_release(bus,&result);
+}
+
 static void bootmenu_ui_interaction(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
 	if(!ui||ui->focus_programmatic)return;
 	ui->chosen=true;
 	ui->automatic_boot_requested=false;
 	ui->boot_error[0]=0;
+	bootmenu_ui_cancel_autoboot(ui);
 	bootmenu_ui_cancel_countdown(ui);
 }
 

@@ -27,7 +27,6 @@
 
 #define QCOM_SCM_EBUSY_WAIT_MS        30U
 #define QCOM_SCM_EBUSY_MAX_RETRIES    20U
-#define QCOM_SCM_EBUSY_MAX_BACKOFF_MS 1000U
 #define QCOM_SCM_REG_ARGS             4U
 #define QCOM_SCM_FIRST_EXT_ARG        3U
 #define QCOM_SCM_EXT_ARGS             (QCOM_SCM_MAX_ARGS-QCOM_SCM_FIRST_EXT_ARG)
@@ -135,16 +134,13 @@ static int qcom_scm_smccc_do(
 		if((int64_t)result->a0!=QCOM_SCM_V2_EBUSY)break;
 		if(no_retry)break;
 		if(retry++>=QCOM_SCM_EBUSY_MAX_RETRIES){
-			log_error("SCM call remained busy after %u retries",retry);
+			log_error("SCM call remained busy after %u retries",retry-1U);
 			break;
 		}
-		unsigned delay=QCOM_SCM_EBUSY_WAIT_MS<<MIN(retry-1U,5U);
-		if(retry>6U||delay>QCOM_SCM_EBUSY_MAX_BACKOFF_MS)
-			delay=QCOM_SCM_EBUSY_MAX_BACKOFF_MS;
 		if(transport){
 			if(!transport->sleep)return ENOTSUP;
-			transport->sleep(transport->context,delay);
-		}else msleep(delay);
+			transport->sleep(transport->context,QCOM_SCM_EBUSY_WAIT_MS);
+		}else msleep(QCOM_SCM_EBUSY_WAIT_MS);
 	}while(true);
 	return 0;
 }

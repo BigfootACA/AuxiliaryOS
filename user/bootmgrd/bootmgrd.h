@@ -119,6 +119,7 @@ typedef struct bootmgrd{
 	char autoboot_id[BOOTMENU_ID_MAX];
 	uint64_t autoboot_deadline_ms;
 	bool autoboot_pending;
+	bool autoboot_cancelled;
 	bool autoboot_started;
 	bool autoboot_failed;
 }bootmgrd;

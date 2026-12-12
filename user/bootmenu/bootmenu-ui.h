@@ -86,6 +86,8 @@ typedef struct bootmenu_ui{
 	bool entries_loaded;
 	bool countdown_armed;
 	bool next_consumed;
+	/* The startup menu told bootmgrd that a user chose to control booting. */
+	bool autoboot_cancelled;
 	/* Someone picked an entry: new entries keep it selected rather than the default. */
 	bool chosen;
 	bool focus_programmatic;
