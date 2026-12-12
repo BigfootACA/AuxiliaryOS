@@ -588,7 +588,7 @@ int numa_sysfs_build(
 		snprintf(path,sizeof(path),"%s/vmstat",base);
 		if((r=sysfs_add(&builder,11,nid,path,NULL)))break;
 		for(unsigned cpu=0;cpu<CPUMASK_MAX_CPUS&&!r;cpu++){
-			if(!cpumask_test(&t->nodes[nid].cpus,cpu))continue;
+			if(!cpumask_test(&t->nodes[i].cpus,cpu))continue;
 			char target[64];
 			snprintf(path,sizeof(path),"%s/cpu%u",base,cpu);
 			snprintf(target,sizeof(target),"../../cpu/cpu%u",cpu);
