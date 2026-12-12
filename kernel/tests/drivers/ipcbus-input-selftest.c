@@ -8,6 +8,8 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/fs/device-groups.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
@@ -18,6 +20,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
+#include"../../drivers/interaction/input/core/evdev-private.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../ipc/role-creds.h"
 
@@ -1408,6 +1411,28 @@ static void touch_tests(void){
 		"SetAxis cannot change the ranges of a virtual device");
 	check(virtual->evdev_mode==0600,
 		"the virtual device's node is root's alone");
+	{
+		/* What devfs made of it, whatever policy it applied: the node itself. */
+		evdev_device*evdev=(evdev_device*)virtual->evdev_data;
+		perm_cred user={.uid=1000,.gid=DEVICE_GID_INPUT};
+		char path[FILE_PATH_MAX];
+		file*node=NULL;
+		file_perm perm;
+		bool root_only=false,closed=false;
+		if(evdev&&snprintf(path,sizeof(path),"/dev/%s",evdev->name)<(int)sizeof(path)&&
+		   !file_open(NULL,&node,path,FILE_PATH)){
+			/* The group is the policy's to name; at 0600 it has no say. */
+			if(!file_get_perm(node,&perm)){
+				root_only=!perm.uid&&(perm.mode&0777)==0600;
+				file_perm_fini(&perm);
+			}
+			closed=file_permission_cred(node,&user,PERM_READ)==EACCES&&
+				file_permission_cred(node,&user,PERM_WRITE)==EACCES;
+			file_unref(node);
+		}
+		check(root_only,"the virtual device's /dev node is root's, mode 0600");
+		check(closed,"neither an ordinary user nor the input group can open the node");
+	}
 	{
 		const struct touch_event lift[]={
 			{EV_ABS,ABS_MT_TRACKING_ID,-1},{EV_KEY,BTN_TOUCH,0},
