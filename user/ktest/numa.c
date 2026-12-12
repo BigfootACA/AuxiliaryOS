@@ -596,7 +596,7 @@ static void test_views(unsigned nodes){
 		strstr(text,"Node 0 GPUReclaim:     "),
 		"Linux NUMA meminfo uses the complete padded field set");
 	check(read_text("/sys/devices/system/node/node0/vmstat",text,sizeof(text))>0&&
-		!strncmp(text,"nr_free_pages ",15)&&strstr(text,"numa_hit ")&&
+		!strncmp(text,"nr_free_pages ",14)&&strstr(text,"numa_hit ")&&
 		strstr(text,"nr_inactive_anon "),
 		"Linux NUMA vmstat keeps zone, NUMA and node counter sections");
 	check(read_text("/sys/devices/system/node/node0/distance",text,sizeof(text))>0&&

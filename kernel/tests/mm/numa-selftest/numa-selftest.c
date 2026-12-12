@@ -201,7 +201,7 @@ static void test_sysfs_mask_grammar(void){
 		memset(text,0,sizeof(text)),done=0;
 		check(!file_open(NULL,&fo,"/sys/devices/system/node/node0/vmstat",FILE_READ)&&
 			!file_read(fo,text,sizeof(text)-1,&done)&&
-			!strncmp(text,"nr_free_pages ",15)&&
+			!strncmp(text,"nr_free_pages ",14)&&
 			strstr(text,"numa_hit ")&&strstr(text,"nr_inactive_anon "),
 			"node vmstat uses Linux zone, NUMA and node counters");
 		if(fo)file_unref(fo),fo=NULL;
