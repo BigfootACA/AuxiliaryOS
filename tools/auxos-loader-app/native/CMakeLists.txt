@@ -21,6 +21,11 @@ else()
 endif()
 option(AKL_JNI "build libauxkexec-load.jni.so" ${AKL_DEFAULT_JNI})
 option(AKL_CLI "build the auxkexec-load command line" ON)
+# host tests only: the live tree may then come from AKL_TEST_LIVE_FDT
+option(AKL_HOST_TEST "let AKL_TEST_LIVE_FDT stand in for /sys/firmware/fdt" OFF)
+if(AKL_HOST_TEST AND ANDROID)
+	message(FATAL_ERROR "AKL_HOST_TEST is for host builds only")
+endif()
 set(AKL_VERSION "0.1.0" CACHE STRING "the version akl_version() reports")
 
 # the repo's libfdt and the kexec-into-auxos module's netlink client
@@ -40,6 +45,9 @@ add_library(auxkexec_load SHARED auxkexec-load.c insmod.c ${KIA_DIR}/kexec-into-
 target_include_directories(auxkexec_load PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${KIA_DIR})
 target_link_libraries(auxkexec_load PRIVATE akl_fdt)
 target_compile_definitions(auxkexec_load PRIVATE AKL_VERSION="${AKL_VERSION}")
+if(AKL_HOST_TEST)
+	target_compile_definitions(auxkexec_load PRIVATE AKL_HOST_TEST)
+endif()
 target_compile_options(auxkexec_load PRIVATE -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter)
 set_target_properties(auxkexec_load PROPERTIES OUTPUT_NAME auxkexec-load)
 

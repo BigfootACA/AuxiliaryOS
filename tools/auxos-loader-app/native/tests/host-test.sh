@@ -27,7 +27,9 @@ check() {	# check NAME COMMAND...
 
 loader=${1:-}
 if [ -z "$loader" ]; then
-	cmake -S "$here" -B "$work/build" -DCMAKE_BUILD_TYPE=Release >/dev/null &&
+	# a LOADER given instead must be built the same way: AKL_HOST_TEST lets
+	# fixtures stand in for what the loader reads from the running system
+	cmake -S "$here" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DAKL_HOST_TEST=ON >/dev/null &&
 		cmake --build "$work/build" >/dev/null || exit 1
 	loader=$work/build/auxkexec-load
 fi
@@ -204,6 +206,39 @@ check "slot_suffix reaches bootargs" sh -c "fdtget -t s '$work/out.dtb' /chosen 
 check "-r without -a auto is a usage error" sh -c "\"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -c a -r 64 '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "-R with -r is a usage error" sh -c "\"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -c a -a auto -R -r 64 '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "insmod of a non-ELF file is refused" sh -c "! \"\$0\" insmod '$work/good' >/dev/null 2>&1" "$loader"
+
+# insmod's ELF checks: section and string offsets that wrap or run past the file
+printf 'ffffffc080000000 T printk\n' > "$work/kallsyms"
+python3 -I - "$work" <<'EOF'
+import struct, sys
+w = sys.argv[1]
+def ehdr(shoff, shnum):
+    e = bytearray(64)
+    e[0:4] = b'\x7fELF'; e[4] = 2; e[5] = 1; e[6] = 1
+    struct.pack_into('<HHIQQQIHHHHHH', e, 16, 1, 183, 1, 0, 0, shoff, 0, 64, 0, 0, 64, shnum, 0)
+    return e
+def shdr(typ, off, size, link=0):
+    return struct.pack('<IIQQQQIIQQ', 0, typ, 0, 0, off, size, link, 0, 8, 24)
+# e_shoff so large that e_shoff + e_shnum * 64 wraps to a small number
+open(w + '/elf-shoff-wrap', 'wb').write(ehdr(0xffffffffffffffc0, 2) + bytes(64))
+# a symbol table whose sh_offset + sh_size wraps
+body = ehdr(64, 3) + shdr(0, 0, 0) + shdr(2, 0xfffffffffffffff8, 0x10, 2) + shdr(3, 0, 1)
+open(w + '/elf-sym-wrap', 'wb').write(body)
+# an undefined symbol whose st_name points past its string table
+syms = bytes(24) + struct.pack('<IBBHQQ', 0x7fffff00, 0x10, 0, 0, 0, 0)
+strtab = b'\0printk\0'
+shoff = 64
+symoff = shoff + 3 * 64
+stroff = symoff + len(syms)
+body = ehdr(shoff, 3) + shdr(0, 0, 0) + shdr(2, symoff, len(syms), 2) + shdr(3, stroff, len(strtab))
+open(w + '/elf-name-past', 'wb').write(body + syms + strtab)
+EOF
+for f in elf-shoff-wrap elf-sym-wrap elf-name-past; do
+	check "insmod refuses $f cleanly" sh -c "AKL_TEST_KALLSYMS='$work/kallsyms' \"\$0\" insmod '$work/$f' >'$work/out' 2>&1; [ \$? -eq 1 ]" "$loader"
+done
+check "a wrapped section header table is not an ELF64 module" sh -c "AKL_TEST_KALLSYMS='$work/kallsyms' \"\$0\" insmod '$work/elf-shoff-wrap' 2>&1 | grep -qF 'not an ELF64 module'" "$loader"
+check "a wrapped symbol table runs past the file" sh -c "AKL_TEST_KALLSYMS='$work/kallsyms' \"\$0\" insmod '$work/elf-sym-wrap' 2>&1 | grep -qF 'runs past the file'" "$loader"
+check "a symbol name past its string table is refused" sh -c "AKL_TEST_KALLSYMS='$work/kallsyms' \"\$0\" insmod '$work/elf-name-past' 2>&1 | grep -qF 'runs past its string table'" "$loader"
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

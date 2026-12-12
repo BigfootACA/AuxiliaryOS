@@ -12,6 +12,8 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,36 +111,58 @@ static unsigned long long lookup(const struct ksyms *s, const char *name)
 	return hit->addr;
 }
 
-/* Set kptr_restrict to "0"; old gets what it was ("" when unreadable). */
-static void lower_kptr_restrict(char *old, size_t size)
+/* kptr_restrict as it was before lower_kptr_restrict(), to be put back */
+struct kptr_saved {
+	char old[16];
+	bool lowered;
+};
+
+/*
+ * Set kptr_restrict to "0" only when its value could be read, so that
+ * restore_kptr_restrict() can always put it back.
+ */
+static void lower_kptr_restrict(struct kptr_saved *s)
 {
 	ssize_t n;
 	int fd = open(KPTR_RESTRICT, O_RDONLY | O_CLOEXEC);
 
-	old[0] = 0;
-	if (fd >= 0) {
-		n = read(fd, old, size - 1);
-		old[n > 0 ? n : 0] = 0;
-		close(fd);
-	}
+	s->old[0] = 0;
+	s->lowered = false;
+	if (fd < 0)
+		return;
+	n = read(fd, s->old, sizeof(s->old) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	s->old[n] = 0;
+	if (s->old[0] == '0')
+		return;
+	fd = open(KPTR_RESTRICT, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	s->lowered = write(fd, "0", 1) == 1;
+	close(fd);
+}
+
+/* the cleanup of a struct kptr_saved: every way out of its scope restores */
+static void restore_kptr_restrict(struct kptr_saved *s)
+{
+	int fd;
+
+	if (!s->lowered)
+		return;
+	s->lowered = false;
 	fd = open(KPTR_RESTRICT, O_WRONLY | O_CLOEXEC);
 	if (fd >= 0) {
-		(void)!write(fd, "0", 1);
+		(void)!write(fd, s->old, strlen(s->old));
 		close(fd);
 	}
 }
 
-static void restore_kptr_restrict(const char *old)
+/* [offset, offset + size) lies inside a file of len bytes, without overflow */
+static bool in_file(uint64_t offset, uint64_t size, size_t len)
 {
-	int fd;
-
-	if (!old[0] || old[0] == '0')
-		return;
-	fd = open(KPTR_RESTRICT, O_WRONLY | O_CLOEXEC);
-	if (fd >= 0) {
-		(void)!write(fd, old, strlen(old));
-		close(fd);
-	}
+	return offset <= len && size <= len - offset;
 }
 
 int akl_insmod(const char *module, const char *params, const char *kallsyms,
@@ -147,7 +171,6 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	struct ksyms syms = { 0 };
 	unsigned char *buf = NULL;
 	size_t len = 0;
-	char old[16];
 	int missing = 0, r, ret = AKL_FAIL;
 	Elf64_Ehdr *eh;
 	Elf64_Shdr *sh;
@@ -156,9 +179,17 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 		akl_logf(log, ctx, AKL_ERROR, "no module given");
 		return AKL_USAGE;
 	}
-	lower_kptr_restrict(old, sizeof(old));
-	r = load_kallsyms(kallsyms ? kallsyms : "/proc/kallsyms", &syms);
-	restore_kptr_restrict(old);
+#ifdef AKL_HOST_TEST
+	/* host tests only: a fixture stands in for /proc/kallsyms */
+	if (!kallsyms)
+		kallsyms = getenv("AKL_TEST_KALLSYMS");
+#endif
+	{
+		struct kptr_saved saved __attribute__((cleanup(restore_kptr_restrict)));
+
+		lower_kptr_restrict(&saved);
+		r = load_kallsyms(kallsyms ? kallsyms : "/proc/kallsyms", &syms);
+	}
 	if (r || !syms.n) {
 		akl_logf(log, ctx, AKL_ERROR, "cannot read /proc/kallsyms");
 		goto out;
@@ -171,7 +202,8 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	eh = (Elf64_Ehdr *)buf;
 	if (len < sizeof(*eh) || memcmp(eh->e_ident, ELFMAG, SELFMAG) ||
 	    eh->e_ident[EI_CLASS] != ELFCLASS64 ||
-	    eh->e_shoff + (size_t)eh->e_shnum * sizeof(Elf64_Shdr) > len) {
+	    !in_file(eh->e_shoff, (uint64_t)eh->e_shnum * sizeof(Elf64_Shdr), len) ||
+	    eh->e_shoff % _Alignof(Elf64_Shdr)) {
 		akl_logf(log, ctx, AKL_ERROR, "not an ELF64 module");
 		goto out;
 	}
@@ -179,24 +211,32 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	for (int i = 0; i < eh->e_shnum; i++) {
 		Elf64_Sym *sym;
 		const char *str;
-		size_t n;
+		size_t n, str_size;
 
 		if (sh[i].sh_type != SHT_SYMTAB)
 			continue;
 		if (sh[i].sh_link >= eh->e_shnum ||
-		    sh[i].sh_offset + sh[i].sh_size > len ||
-		    sh[sh[i].sh_link].sh_offset + sh[sh[i].sh_link].sh_size > len) {
+		    !in_file(sh[i].sh_offset, sh[i].sh_size, len) ||
+		    sh[i].sh_offset % _Alignof(Elf64_Sym) ||
+		    !in_file(sh[sh[i].sh_link].sh_offset, sh[sh[i].sh_link].sh_size, len)) {
 			akl_logf(log, ctx, AKL_ERROR, "a symbol table runs past the file");
 			goto out;
 		}
 		sym = (Elf64_Sym *)(buf + sh[i].sh_offset);
 		str = (const char *)(buf + sh[sh[i].sh_link].sh_offset);
+		str_size = sh[sh[i].sh_link].sh_size;
 		n = sh[i].sh_size / sizeof(*sym);
 		for (size_t k = 1; k < n; k++) {
 			unsigned long long a;
 
 			if (sym[k].st_shndx != SHN_UNDEF || !sym[k].st_name)
 				continue;
+			/* the name starts and ends inside the string table */
+			if (sym[k].st_name >= str_size ||
+			    !memchr(str + sym[k].st_name, 0, str_size - sym[k].st_name)) {
+				akl_logf(log, ctx, AKL_ERROR, "a symbol name runs past its string table");
+				goto out;
+			}
 			a = lookup(&syms, str + sym[k].st_name);
 			if (!a) {
 				akl_logf(log, ctx, AKL_ERROR, "unresolved: %s", str + sym[k].st_name);
