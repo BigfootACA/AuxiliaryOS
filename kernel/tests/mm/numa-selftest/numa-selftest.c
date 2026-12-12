@@ -130,7 +130,8 @@ static void test_sysfs_mask_grammar(void){
 	numa_builder_t*builder=numa_builder_begin(NUMA_SOURCE_OF,true);
 	numa_topology_t*topology=NULL,*old=NULL;
 	file*fo=NULL;
-	char text[128]={0};
+	static char text[4096];
+	memset(text,0,sizeof(text));
 	size_t done=0;
 	check(builder!=NULL,"start a sparse sysfs node-list fixture");
 	if(!builder)return;
