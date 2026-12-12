@@ -119,9 +119,17 @@ static int adb_shell_role_selftest(void){
 	}
 	VERIFY(!adb_shell_apply_role(root,true)&&root->aux_role==AUX_ROLE_ADMIN,
 		"the adb root shell is admin");
+	VERIFY(task_is_full_admin(root,NS_CAP_SYS_ADMIN)&&!root->suid&&!root->gid&&!root->egid&&!root->sgid,
+		"the adb root shell is full root: uid and gid 0, every capability, admin");
 	VERIFY(!adb_set_shell_identity(shell)&&!adb_shell_apply_role(shell,false)&&
 		shell->aux_role==AUX_ROLE_NONE&&shell->aux_role_pending==AUX_ROLE_NONE,
 		"the ordinary adb shell (uid 2000) keeps no role");
+	VERIFY(shell->uid==ADB_SHELL_UID&&shell->euid==ADB_SHELL_UID&&shell->suid==ADB_SHELL_UID&&
+		shell->gid==ADB_SHELL_GID&&shell->egid==ADB_SHELL_GID&&shell->sgid==ADB_SHELL_GID&&!shell->ngroups,
+		"the ordinary adb shell has the user and group ids 2000 and no supplementary group");
+	VERIFY(!shell->cap_permitted&&!shell->cap_effective&&!shell->cap_inheritable&&!shell->cap_bounding&&
+		!shell->cap_ambient&&shell->no_new_privs,"the ordinary adb shell has no capability and no new privilege");
+	VERIFY(!task_is_full_admin(shell,NS_CAP_SYS_ADMIN),"the ordinary adb shell is no full admin");
 	VERIFY(adb_shell_apply_role(shell,true)==EPERM&&shell->aux_role==AUX_ROLE_NONE,
 		"a shell with the shell identity cannot be made admin");
 	user_task_discard(root);

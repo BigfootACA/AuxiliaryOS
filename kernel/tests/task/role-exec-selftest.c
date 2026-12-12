@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<defines.h>
 #include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
@@ -115,7 +118,7 @@ static bool adb_exec_probe(bool root,const char*operation,const char*output,cons
 	if(r||code){log_error("adb role exec fixture: join=%d exit=%d",r,code);return false;}
 	if(!expected)return true;
 	file*fo=NULL;
-	char text[256]={0};
+	char text[512]={0};
 	size_t length=0;
 	if((r=file_open(NULL,&fo,output,FILE_READ))){log_error("adb role exec fixture: open=%d",r);return false;}
 	r=file_read(fo,text,sizeof(text)-1,&length);
@@ -164,17 +167,30 @@ static bool role_exec_pending_gid_probe(void){
 	return valid;
 }
 
+/* What the shell's first image runs as, the report of the probe: role, ids, groups and capabilities. */
+static void shell_status(char*out,size_t size,bool root){
+	unsigned long long caps=root?(unsigned long long)NS_CAP_FULL:0;
+	snprintf(out,size,"AuxRole:\t%s\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nGroups:\n"
+		"CapPrm:\t%016llx\nCapEff:\t%016llx\nCapBnd:\t%016llx\nNoNewPrivs:\t%d\n",root?"admin":"none",
+		root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,
+		root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,
+		caps,caps,caps,root?0:1);
+}
+
 static int role_exec_selftest(void){
 	unsigned int passed=0,failed=0;
+	char root_status[256],shell_text[256];
+	shell_status(root_status,sizeof(root_status),true);
+	shell_status(shell_text,sizeof(shell_text),false);
 #define CHECK(expr,text) do{if(expr)passed++;else{failed++;log_error("FAIL: %s",text);}}while(0)
 	CHECK(role_exec_probe(AUX_ROLE_ADMIN,"--exec","/tmp/role-admin-exec","AuxRole:\tadmin"),
 		"a root admin shell stays admin through an implicit exec");
-	CHECK(adb_exec_probe(true,"--exec","/tmp/role-adb-root","AuxRole:\tadmin"),
-		"the adb root shell is admin after exec");
+	CHECK(adb_exec_probe(true,"--exec","/tmp/role-adb-root",root_status),
+		"the adb root shell is admin with the root ids and every capability after exec");
 	CHECK(adb_exec_probe(true,"--secure","/tmp/role-adb-root-secure","AT_SECURE:\t1"),
 		"the adb root shell's pending admin makes its first exec secure");
-	CHECK(adb_exec_probe(false,"--exec","/tmp/role-adb-shell","AuxRole:\tnone"),
-		"the ordinary adb shell (uid 2000) has no role after exec");
+	CHECK(adb_exec_probe(false,"--exec","/tmp/role-adb-shell",shell_text),
+		"the ordinary adb shell is uid and gid 2000 with no role, group or capability after exec");
 	CHECK(adb_exec_probe(false,"--secure","/tmp/role-adb-shell-secure","AT_SECURE:\t0"),
 		"the ordinary adb shell's first exec is not secure");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--exec","/tmp/role-manager-exec","AuxRole:\tmanager"),

@@ -13,7 +13,6 @@
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
-#include<task-role.h>
 
 extern int role_probe_usbd(const char *result, const char *backing);
 
@@ -667,9 +666,9 @@ static int device_role_probe(void){
 
 static int role_probe(int argc, char **argv)
 {
-	char unit[64];
-	int out=-1,n,role;
-	pid_t pid;
+	char text[1024], report[640], role_line[128], ids[96] = "", groups[160] = "", caps[256] = "";
+	size_t line_length=0;
+	int fd, out = -1, n;
 	int ime;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
@@ -838,53 +837,43 @@ static int role_probe(int argc, char **argv)
 	}
 	if (argc != 3)
 		return 1;
-	char *storage=malloc(4096+256+900+1400),*status,*ids,*groups,*report;
-	ssize_t length;
-	if(!storage)return 1;
-	status=storage;
-	ids=status+4096;
-	groups=ids+256;
-	report=groups+900;
-	ids[0]=groups[0]=0;
-	int status_fd=open(argv[1],O_RDONLY|O_CLOEXEC);
-	if(status_fd<0){free(storage);return 1;}
-	length=read(status_fd,status,4095);
-	close(status_fd);
-	if(length<=0){free(storage);return 1;}
-	status[length]=0;
-	for(char*line=status;line&&*line;){
-		char*end=strchr(line,'\n');
-		if(end)*end=0;
-		if(!strncmp(line,"Uid:\t",5))snprintf(ids,256,"%s\n",line);
-		else if(!strncmp(line,"Groups:\t",8))snprintf(groups,900,"%s\n",line);
-		if(!end)break;
-		line=end+1;
-	}
-	if(!strcmp(argv[1],"/proc/self/status"))pid=getpid();
-	else if(sscanf(argv[1],"/proc/%d/status",&pid)!=1||pid<=0){free(storage);return 1;}
-	role=task_role(pid);
-	if(role<0){free(storage);return 1;}
-	if(task_role_unit(pid,unit,sizeof(unit))<0)unit[0]=0;
-	if(out<0)out=open(argv[2],O_WRONLY|O_CREAT|O_TRUNC,0600);
-	if(out<0){free(storage);return 1;}
-	const char*role_name="none";
-	switch(role){
-		case TASK_ROLE_SERVICE:role_name="service";break;
-		case TASK_ROLE_ADMIN:role_name="admin";break;
-		case TASK_ROLE_MANAGER:role_name="manager";break;
-		case TASK_ROLE_ACCESSIBILITY:role_name="accessibility";break;
-	}
-	n=snprintf(report,1400,"AuxRole:\t%s%s%s\n%s%sAT_SECURE:\t%lu\n",
-		role_name,role==TASK_ROLE_SERVICE?" ":"",role==TASK_ROLE_SERVICE?unit:"",
-		ids,groups,getauxval(23));
-	if(n<=0||(size_t)n>=1400||write(out,report,(size_t)n)!=n){
-		free(storage);
-		close(out);
+	fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		if (out >= 0)
+			close(out);
 		return 1;
 	}
-	free(storage);
-	close(out);
-	return 0;
+	while((n=read(fd,text,sizeof(text)))>0)for(int index=0;index<n;index++){
+		if(text[index]=='\n'){
+			role_line[line_length]=0;
+			if(!strncmp(role_line,"Uid:",4)||!strncmp(role_line,"Gid:",4))
+				snprintf(ids+strlen(ids),sizeof(ids)-strlen(ids),"%s\n",role_line);
+			if(!strncmp(role_line,"Groups:",7))
+				snprintf(groups,sizeof(groups),"%s\n",role_line);
+			if(!strncmp(role_line,"CapPrm:",7)||!strncmp(role_line,"CapEff:",7)||
+				!strncmp(role_line,"CapBnd:",7)||!strncmp(role_line,"NoNewPrivs:",11))
+				snprintf(caps+strlen(caps),sizeof(caps)-strlen(caps),"%s\n",role_line);
+			if(!strncmp(role_line,"AuxRole:",8)){
+				close(fd);
+			if (out < 0)
+				out = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			if (out < 0)
+				return 1;
+			n = snprintf(report, sizeof(report),
+				"%s\n%s%s%sAT_SECURE:\t%lu\n",role_line,ids,groups,caps,getauxval(23));
+			n = n > 0 && (size_t)n < sizeof(report) && write(out, report, (size_t)n) == n ? 0 : 1;
+			close(out);
+			return n;
+		}
+			line_length=0;
+		}else if(line_length<sizeof(role_line)-1)
+			role_line[line_length++]=text[index];
+		else line_length=0;
+	}
+	close(fd);
+	if (out >= 0)
+		close(out);
+	return 1;
 }
 
 int main(int argc, char **argv)
