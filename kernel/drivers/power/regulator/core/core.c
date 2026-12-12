@@ -158,6 +158,11 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 		mutex_unlock(&rdev->lock);
 		return error;
 	}
+	if(owner&&owner->enable_count>1){
+		owner->enable_count--;
+		mutex_unlock(&rdev->lock);
+		return 0;
+	}
 	if(!rdev->use_count){
 		mutex_unlock(&rdev->lock);
 		return EALREADY;
@@ -524,6 +529,7 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 		EPRET(ENOMEM);
 	}
 	reg->rdev=rdev,reg->consumer=consumer;
+	mutex_init(&reg->enable_lock,"regulator-enable");
 	mutex_lock(&rdev->lock);
 	reg->next=rdev->consumers;
 	rdev->consumers=reg;
@@ -586,13 +592,24 @@ int regulator_enable(regulator*reg){
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&reg->enable_lock))!=0)return r;
+	mutex_lock_uninterruptible(&reg->rdev->lock);
+	if(reg->enable_count){
+		reg->enable_count++;
+		mutex_unlock(&reg->rdev->lock);
+		mutex_unlock(&reg->enable_lock);
+		regulator_ipcbus_changed(reg->rdev);
+		return 0;
+	}
+	mutex_unlock(&reg->rdev->lock);
 	memzero(stack,sizeof(stack));
 	if(!(r=enable_rdev(reg->rdev,stack,0))){
 		mutex_lock_uninterruptible(&reg->rdev->lock);
-		reg->enable_count++;
+		reg->enable_count=1;
 		mutex_unlock(&reg->rdev->lock);
 		regulator_ipcbus_changed(reg->rdev);
 	}
+	mutex_unlock(&reg->enable_lock);
 	return r;
 }
 
@@ -600,9 +617,11 @@ int regulator_disable(regulator*reg){
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&reg->enable_lock))!=0)return r;
 	memzero(stack,sizeof(stack));
 	if(!(r=regulator_disable_rdev_internal(reg->rdev,stack,0,reg)))
 		regulator_ipcbus_changed(reg->rdev);
+	mutex_unlock(&reg->enable_lock);
 	return r;
 }
 

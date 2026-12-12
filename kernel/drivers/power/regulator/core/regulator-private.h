@@ -56,6 +56,7 @@ struct regulator_dev{
 struct regulator{
 	regulator_dev*rdev;
 	device*consumer;
+	mutex enable_lock;
 	int load_uA;
 	unsigned enable_count;
 	regulator*next;

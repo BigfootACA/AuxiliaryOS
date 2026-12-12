@@ -796,10 +796,18 @@ static int remoteproc_autoboot(void*argument){
 	else if (r == EPROBE_DEFER) {
 		r = ENODEV;
 		remoteproc_set_result(rproc, REMOTEPROC_FAILED, r);
-		dev_error(
+		if(mutex_lock(&rproc->operation_lock)==0){
+			const char*firmware=remoteproc_firmware_name(rproc);
+			dev_error(
+				rproc->dev,
+				"remote processor %s firmware %s unavailable after storage probe",
+				rproc->name,firmware
+			);
+			mutex_unlock(&rproc->operation_lock);
+		}else dev_error(
 			rproc->dev,
-			"remote processor %s firmware %s unavailable after storage probe",
-			rproc->name, remoteproc_firmware_name(rproc)
+			"remote processor %s firmware unavailable after storage probe",
+			rproc->name
 		);
 	} else
 		dev_error(rproc->dev, "failed to boot remote processor %s: %s",

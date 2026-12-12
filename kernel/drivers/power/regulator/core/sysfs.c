@@ -10,7 +10,8 @@ enum regulator_sysfs_kind{
 	REGULATOR_SYSFS_MICROVOLTS,REGULATOR_SYSFS_MIN,
 	REGULATOR_SYSFS_MAX,REGULATOR_SYSFS_USERS,
 	REGULATOR_SYSFS_TYPE,REGULATOR_SYSFS_MICROAMPS,
-	REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_REQUESTED,
+	REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_BYPASS,
+	REGULATOR_SYSFS_REQUESTED,
 	REGULATOR_SYSFS_MIN_UA,REGULATOR_SYSFS_MAX_UA,
 	REGULATOR_SYSFS_SUSPEND_STANDBY_STATE,
 	REGULATOR_SYSFS_SUSPEND_MEM_STATE,
@@ -84,6 +85,16 @@ static int regulator_sysfs_render(
 		}
 		if(!(buffer=malloc(strlen(mode)+2)))return ENOMEM;
 		used=snprintf(buffer,strlen(mode)+2,"%s\n",mode);
+		goto done;
+	}
+	if(file->kind==REGULATOR_SYSFS_BYPASS){
+		bool bypass=false;
+		mutex_lock_uninterruptible(&file->rdev->lock);
+		r=file->rdev->desc->ops->get_bypass(file->rdev,&bypass);
+		mutex_unlock(&file->rdev->lock);
+		state=r?"unknown":bypass?"enabled":"disabled";
+		if(!(buffer=malloc(strlen(state)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(state)+2,"%s\n",state);
 		goto done;
 	}
 	if(file->kind==REGULATOR_SYSFS_MIN||file->kind==REGULATOR_SYSFS_MAX||
@@ -207,7 +218,7 @@ void regulator_sysfs_discard(regulator_dev*rdev){
 int regulator_sysfs_add(regulator_dev*rdev){
 	static const char*const all_names[]={
 		"name","state","microvolts","min_microvolts","max_microvolts","num_users",
-		"type","microamps","opmode","requested_microamps",
+		"type","microamps","opmode","bypass","requested_microamps",
 		"min_microamps","max_microamps","suspend_standby_state",
 		"suspend_mem_state","suspend_disk_state",
 	};
@@ -216,7 +227,8 @@ int regulator_sysfs_add(regulator_dev*rdev){
 		REGULATOR_SYSFS_MICROVOLTS,REGULATOR_SYSFS_MIN,
 		REGULATOR_SYSFS_MAX,REGULATOR_SYSFS_USERS,
 		REGULATOR_SYSFS_TYPE,REGULATOR_SYSFS_MICROAMPS,
-		REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_REQUESTED,
+		REGULATOR_SYSFS_OPMODE,REGULATOR_SYSFS_BYPASS,
+		REGULATOR_SYSFS_REQUESTED,
 		REGULATOR_SYSFS_MIN_UA,REGULATOR_SYSFS_MAX_UA,
 		REGULATOR_SYSFS_SUSPEND_STANDBY_STATE,
 		REGULATOR_SYSFS_SUSPEND_MEM_STATE,
@@ -242,6 +254,8 @@ int regulator_sysfs_add(regulator_dev*rdev){
 			(!ops||!ops->get_current_limit))continue;
 		if(all_kinds[i]==REGULATOR_SYSFS_OPMODE&&
 			(!ops||!ops->get_mode))continue;
+		if(all_kinds[i]==REGULATOR_SYSFS_BYPASS&&
+			(!ops||!ops->get_bypass))continue;
 		if((all_kinds[i]==REGULATOR_SYSFS_MIN_UA||
 			all_kinds[i]==REGULATOR_SYSFS_MAX_UA)&&
 			(!ops||!ops->set_current_limit))continue;

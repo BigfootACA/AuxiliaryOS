@@ -50,6 +50,7 @@ static int read_text(const char*path,char*text,size_t size,size_t*done){
 
 struct mock_rail{
 	bool enabled;
+	bool bypass;
 	unsigned selector,sets,enables,disables,mode;
 	int current_limit,load;
 };
@@ -100,6 +101,11 @@ static unsigned mock_get_mode(regulator_dev*rdev){
 	return ((struct mock_rail*)regulator_get_drvdata(rdev))->mode;
 }
 
+static int mock_get_bypass(regulator_dev*rdev,bool*enable){
+	*enable=((struct mock_rail*)regulator_get_drvdata(rdev))->bypass;
+	return 0;
+}
+
 static const regulator_ops mock_ops={
 	.enable=mock_enable,
 	.disable=mock_disable,
@@ -110,6 +116,7 @@ static const regulator_ops mock_ops={
 	.set_current_limit=mock_set_current_limit,
 	.set_load=mock_set_load,
 	.get_mode=mock_get_mode,
+	.get_bypass=mock_get_bypass,
 };
 
 static const regulator_ops mock_unknown_ops={
@@ -249,6 +256,13 @@ static int regulator_selftest(void){
 		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done),
 		"microamps is visible with a current-limit reader");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/bypass",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"disabled\n"),
+		"bypass is visible with a bypass reader");
+	rail.bypass=true;
+	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"enabled\n"),
+		"bypass reports the provider state");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/suspend_mem_state",
 		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done)&&!strcmp(text,"disabled\n"),
@@ -274,6 +288,11 @@ static int regulator_selftest(void){
 	check(!regulator_enable(second),"enable the second consumer vote");
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==300,
 		"requested_microamps sums enabled consumer loads");
+	check(!regulator_enable(first),"repeat the first consumer enable");
+	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/num_users",
+		tested_id);
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==2,
+		"repeated enable on one handle does not add a regulator user");
 	check(!regulator_set_voltage(first,1100000,1200000),
 		"first consumer requests a voltage");
 	check(!regulator_set_voltage(second,1000000,1200000),
@@ -311,6 +330,9 @@ static int regulator_selftest(void){
 	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
 		"subscribe to regulator changes");
 	check(!regulator_disable(first),"drop the first consumer vote");
+	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==2,
+		"one repeated enable keeps the regulator user");
+	check(!regulator_disable(first),"drop the repeated first consumer vote");
 	snprintf(expected,sizeof(expected),"/sys/class/regulator/regulator.%u/requested_microamps",
 		tested_id);
 	check(!read_text(expected,text,sizeof(text),&done)&&strtol(text,NULL,10)==200,
