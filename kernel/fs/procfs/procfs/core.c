@@ -324,7 +324,8 @@ int build_diskstats(text_buffer*b){
 			blk_stat_summary stats;
 			/* Linux omits empty partition devices from diskstats while
 			 * retaining the whole-disk row. */
-			if(records[i].parent_id&&!records[i].capacity)continue;
+			if((records[i].parent_id||records[i].partition.number)&&
+				!records[i].capacity)continue;
 			disk=blk_disk_get_by_name(records[i].name);
 			if(!disk)continue;
 			blk_disk_stats_get(disk,&stats);
