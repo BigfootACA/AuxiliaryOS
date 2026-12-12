@@ -514,6 +514,23 @@ static void glob_cleanup(void){
 	for(i=0;i<SH_ARRAY_SIZE(glob_dirs);i++)rmdir(glob_dirs[i]);
 }
 
+struct dash_case{
+	const char*script;
+	const char*output;
+	int status;
+};
+
+static const struct dash_case dash_cases[]={
+#include"dash-cases.inc"
+};
+
+/* every snippet must behave exactly as /usr/bin/dash did when generated */
+static void dash_tests(void){
+	for(size_t i=0;i<SH_ARRAY_SIZE(dash_cases);i++)
+		expect_script(dash_cases[i].script,dash_cases[i].script,
+			dash_cases[i].output,dash_cases[i].status);
+}
+
 static void dirent_record_test(void){
 	union{
 		char bytes[24];
@@ -610,6 +627,7 @@ static void glob_tests(void){
 	expect_script("an unterminated brace expansion stays literal text",
 		"echo ${v#a\n","${v#a\n",0);
 	dirent_record_test();
+	dash_tests();
 	glob_cleanup();
 }
 
