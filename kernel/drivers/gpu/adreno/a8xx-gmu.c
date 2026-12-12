@@ -117,6 +117,16 @@ int adreno_gen8_gmu_start(adreno_exec*exec){
 	#define W(r,v) do{if((error=adreno_write(exec,r,v))!=0)return error;}while(0)
 	W(AD_GMU_FALNEXT,1U);
 	W(AD_GMU_FAL,1U);
+	/*
+	 * A previous system (a kexec) can leave the RSC asleep, which this
+	 * driver's own record does not know: ask the hardware. Asleep, the GMU
+	 * boots but never acknowledges its first power vote.
+	 */
+	if(!exec->sleeping){
+		uint32_t status;
+		if((error=adreno_read(exec,AD_RSCC_STATUS,&status))!=0)return error;
+		exec->sleeping=(status&BIT(16))!=0;
+	}
 	if(exec->sleeping){
 		W(AD_GMU_RSCC_REQ,BIT(1));
 		if((error=adreno_poll(exec,AD_GMU_RSCC_ACK,BIT(1),BIT(1),10U))!=0)return error;

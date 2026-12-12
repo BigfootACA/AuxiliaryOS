@@ -805,6 +805,14 @@ static int adreno_exec_selftest(void){
 	m->allow_zap_stop=false;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec)&&m->bus_clears==3U,
 		"repeat the full boot-to-stop sequence after a retained bus halt");
+	{	/* a new driver after a kexec: the RSC sleeps, its record says awake */
+		unsigned wakes=m->rscc_wakes;
+		m->exec.sleeping=false;
+		int started=adreno_exec_start(&m->exec);
+		check(!started&&m->rscc_wakes==wakes+1U,
+			"wake an RSC a previous system left asleep before booting the GMU");
+		if(!started)(void)adreno_exec_stop(&m->exec);
+	}
 	REQUIRE(!adreno_exec_start(&m->exec),"restart the command processor for timeout retirement");
 	uint32_t timeout_words[]={adreno_pkt7(AD_CP_NOP,1U),0U};
 	unsigned timeout_ends[]={ARRAY_SIZE(timeout_words)};
