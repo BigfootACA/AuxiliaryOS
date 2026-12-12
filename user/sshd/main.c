@@ -536,8 +536,8 @@ static __attribute__((noinline)) int connection(int fd,sshkeys*keys,sshconfig*cf
 		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0)goto done;
 	if(ssh_host_blobs(keys,host)||stopping||authenticate(c,deadline)||stopping)goto done;
 	c->deadline=0;
-	/* Only a root session can use the admin grant: it is ended here for anyone else, and the service stays. */
-	if(c->user.uid&&aux_drop_admin_grant()<0)goto done;
+	/* Only a root session can use what the worker holds: it ends here for anyone else. */
+	if(aux_drop_admin_for_user(c->user.uid)<0)goto done;
 	char path[96];
 	snprintf(path,sizeof(path),SSH_BUS"/sessions/%d",getpid());
 	ipcbus_value*name=ipcbus_value_string(c->user.name);

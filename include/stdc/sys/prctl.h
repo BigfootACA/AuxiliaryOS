@@ -97,6 +97,22 @@ static inline int aux_drop_admin_grant(void){
 }
 
 /*
+ * What a worker that serves a session keeps once it knows whose session it is:
+ * root keeps what it holds. For anyone else a service loses its admin grant and
+ * stays that service, and any other role, admin included, becomes none, since a
+ * worker with no service manager has no grant to lose and the role itself is
+ * what it must not keep. 0, or -1 with errno.
+ */
+static inline int aux_drop_admin_for_user(unsigned uid){
+	char role[96];
+	if(!uid)return 0;
+	if(aux_role_text(role,sizeof(role))<0)return -1;
+	if(!strncmp(role,"service ",8))return aux_drop_admin_grant();
+	if(!strcmp(role,"none"))return 0;
+	return prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0);
+}
+
+/*
  * The exec role of a shell a service opens for the user it just became:
  * root gets admin when the caller holds the admin grant or already is admin,
  * anyone else, and root without either, gets none. 0 or -1 with errno.

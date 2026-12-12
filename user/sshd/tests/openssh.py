@@ -241,6 +241,25 @@ def execute(client, command):
     return bytes(out) + bytes(err)
 
 
+def worker_status(client):
+    """The status of the sshd worker that serves a session: the process that started its shell."""
+    parent = re.search(rb"(?m)^PPid:\t(\d+)$", execute(client, "cat /proc/$$/status"))
+    check(parent is not None, "the shell of a session names its parent")
+    return ssh("cat /proc/" + parent[1].decode() + "/status")
+
+
+def check_worker_roles(expected):
+    """What each account's worker still holds while it serves that account: expected pairs an account with a pattern."""
+    for account, pattern in expected:
+        client = connect(user=account, key="ed25519")
+        try:
+            status = worker_status(client)
+        finally:
+            client.close()
+        check(re.search(rb"(?m)^" + pattern + rb"$", status) is not None,
+              f"the sshd worker of a {account} session shows {pattern.decode()}: " + repr(status[-300:]))
+
+
 def wait_listener():
     deadline = time.monotonic() + 90
     probe = None
@@ -383,6 +402,8 @@ try:
         wait_listener()
         check(b"/sessions/" not in ssh("cat /proc/self/cgroup"),
               "standalone SSH has no esysmgr scope")
+        shell("chown -R 1001:1001 /home/tester")
+        check_worker_roles([("tester", rb"AuxRole:\tnone")])
         for closing in ("transport", "channel", "exit"):
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -457,6 +478,7 @@ try:
         for account, role in (("root", b"admin"), ("tester", b"none")):
             check(re.search(rb"(?m)^AuxRole:\t" + role + rb"$", ssh("cat /proc/self/status", user=account)) is not None,
                   f"service SSH {account} shell has the role {role.decode()}")
+        check_worker_roles([("root", rb"AuxGrant:\tadmin"), ("tester", rb"AuxGrant:\tnone")])
         with socket.create_connection(("127.0.0.1", port), timeout=5) as held:
             check(held.recv(256).startswith(b"SSH-2.0-"), "an unauthenticated connection is being served")
             listing = ssh("for d in $(ls /proc); do cat /proc/$d/status; done 2>/dev/null; true")
@@ -622,6 +644,7 @@ try:
           "unprivileged UID, GID, supplementary groups and home: " + repr(credentials))
     check(ssh("cat /srv/sshd-group/readable", user="tester").strip() == b"GROUP_READ",
           "session receives supplementary group credentials")
+    check_worker_roles([("tester", rb"AuxRole:\tnone")])
     check(ssh("cat /var/lib/sshd/ed25519.seed", user="tester", expected=1) == b"",
           "unprivileged session cannot read host secrets")
     check(ssh("cat /home/other/secret", user="tester", expected=1) == b"",

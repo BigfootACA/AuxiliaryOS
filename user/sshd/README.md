@@ -84,9 +84,13 @@ hands over must be the two it named when it had the hash signed, and the packet
 counters and the key epoch of that state at least what a login has: the worker
 cannot see the packets, so it holds the child to those floors and no further.
 Once the login is confirmed the socket is the worker's alone: the child's whole
-process group is killed, and a second confirm is refused. A session of a user other than root
-runs after the worker has dropped the admin grant; a root session keeps it for
-the connection, since each shell asks for admin again.
+process group, or scope, is killed, and a second confirm is refused. A session of
+a user other than root runs after the worker has dropped the admin grant (its
+role stays `service sshd` and `/proc/PID/status` shows `AuxGrant: none`), or, in
+a worker that has a role of its own, admin or manager, because no service manager
+gave it one, has become role none (`aux_drop_admin_for_user`, which the ktest unit
+probes `test-role-ipc-drop` and `-keep` run). A root session keeps what the worker
+holds for the connection, since each shell asks for admin again.
 
 This is a narrowing, no sandbox. The child still parses network bytes, as an
 unprivileged user with no key; a flaw there gets that user, the socket to the
