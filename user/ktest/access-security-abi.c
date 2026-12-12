@@ -175,6 +175,24 @@ static void security_abi(void)
 			WIFEXITED(writer_status)&&WEXITSTATUS(writer_status)==0,
 			"LSM proc attribute rejects a different task writer");
 	}
+	{
+		pid_t opener;
+		bool dumpable=prctl(PR_SET_DUMPABLE,0,0,0,0)==0;
+		opener=dumpable?fork():-1;
+		if(opener==0){
+			char path[64];
+			snprintf(path,sizeof(path),"/proc/%d/attr/ktest/current",(int)getppid());
+			if(setresuid(1002,1002,1002)!=0)_exit(122);
+			int remote=open(path,O_WRONLY);
+			if(remote>=0){close(remote);_exit(123);}
+			_exit(errno==EACCES?0:124);
+		}
+		int opener_status=0;
+		ktest_check(dumpable&&opener>0&&waitpid(opener,&opener_status,0)==opener&&
+			WIFEXITED(opener_status)&&WEXITSTATUS(opener_status)==0,
+			"LSM proc attribute checks ptrace permission at open");
+		if(dumpable)prctl(PR_SET_DUMPABLE,1,0,0,0);
+	}
 	int fd=open("/proc/self/attr/ktest/current",O_RDWR);
 	char label[32]={0};
 	ktest_check(fd>=0&&read(fd,label,sizeof(label))==6&&!strcmp(label,"first"),"LSM ABI: proc reads syscall attribute");
