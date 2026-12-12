@@ -45,8 +45,9 @@ targets=()
 for fixture in "${fixtures[@]}";do
 	targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi")
 done
+media_probe="$BUILD_DIR/tests/linux-static/media-buffers-probe"
 cd "$TOPDIR"
-make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}"
+make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}" "$media_probe"
 O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
 source_status_after="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
 	--untracked-files=all -- . ':(exclude)agents')"
@@ -69,6 +70,9 @@ mkdir -p "$root/efi"
 cp "${targets[@]}" "$root/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$root/efi/"
 chmod 755 "$root/efi/"*.efi
+mkdir -p "$root/usr/bin"
+cp "$media_probe" "$root/usr/bin/linux-static-media-buffers"
+chmod 755 "$root/usr/bin/linux-static-media-buffers"
 mkdir -p "$root/qcom-power"
 for source in "$TOPDIR"/utils/fixtures/qcom-power/*.dts;do
 	name="${source##*/}"
