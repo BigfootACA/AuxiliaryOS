@@ -4992,7 +4992,6 @@ out:
 	if(loop_object_configured(race.path))
 		(void)loop_object_detach(race.path,race.instance);
 }
-
 typedef struct loop_open_remove_state_race{
 	char path[64];
 	int64_t instance;
@@ -5086,7 +5085,10 @@ out:
 		spinlock_unlock(&race.disk->lifetime_lock);
 	}
 	if(loop_object_configured(race.path))
-		(void)loop_object_detach(race.path,race.instance);
+		check(!loop_object_detach(race.path,race.instance),
+			"detach the removing/open race loop");
+	selftest_wait_while(loop_object_configured(race.path))
+		task_msleep(1);
 }
 
 typedef struct loop_detach_rescan_race{
@@ -5668,7 +5670,6 @@ static void ipcbus_loop_object_tests(void){
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
 	}
-	loop_open_remove_state_test(race_backing);
 	loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
 
@@ -5679,6 +5680,7 @@ static void ipcbus_loop_object_tests(void){
 	check(!loop_object_get(loop_object_root,"Count",&value)&&
 		ipcbus_view_int(value,&count)&&count==count0,
 		"detaching every test loop restores the collection count");
+	loop_open_remove_state_test(race_backing);
 out:
 	if(race_backing)file_unref(race_backing);
 	if(readonly)file_unref(readonly);
