@@ -85,6 +85,7 @@ struct serial_driver{
 #if defined(HAVE_log_level)
 extern int serial_logger_register(device*dev,log_level level);
 extern int serial_logger_register_locked(device*dev,log_level level);
+extern int serial_logger_register_replay_locked(device*dev,log_level level);
 #endif
 extern int serial_logger_unregister(device*dev);
 /* Caller pins backing; asynchronous console drains run without serial locks. */

@@ -733,7 +733,10 @@ static bool probe_one(device*dev){
 	}
 	log_verbose("probe complete %s (%s)",dev->id,dev->driver->id);
 	if(dev->driver->type==DRIVER_SERIAL){
-		if(boot_serial_console_selected(dev))
+		/* not the early boot console: replay what was logged before it came up, as Linux */
+		if(boot_serial_console_selected(dev)&&!dev->features.early)
+			serial_logger_register_replay_locked(dev,LOG_ALL);
+		else if(boot_serial_console_selected(dev))
 			serial_logger_register_locked(dev,LOG_ALL);
 	}
 	return true;

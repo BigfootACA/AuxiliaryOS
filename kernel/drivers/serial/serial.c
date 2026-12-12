@@ -156,7 +156,7 @@ static bool serial_log_async_console(device*dev){
 		(drv=(serial_driver*)dev->driver)->log_replay_slot&&drv->log_replay_wake;
 }
 
-int serial_logger_register_locked(device*dev,log_level level){
+static int serial_logger_register_mode_locked(device*dev,log_level level,bool replay){
 	serial_driver*drv;
 	log_backend*e;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
@@ -168,13 +168,24 @@ int serial_logger_register_locked(device*dev,log_level level){
 	bool async=serial_log_async_console(dev);
 	if(async)e=log_register_flush_cb_async(dev->id,level,serial_log_flush_cb,
 		serial_log_replay_wake,(void*)dev,drv->log_replay_slot(dev));
-	else if(drv->log_write&&drv->log_write_panic_safe)e=
+	else if(drv->log_write&&drv->log_write_panic_safe)e=replay?
+		log_register_flush_cb_panic_safe(dev->id,level,serial_log_flush_cb,(void*)dev):
 		log_register_flush_cb_no_replay_panic_safe(dev->id,level,serial_log_flush_cb,(void*)dev);
-	else e=log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
+	else e=replay?log_register_flush_cb(dev->id,level,serial_log_flush_cb,(void*)dev):
+		log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
 	if(e&&async)drv->log_replay_wake(dev);
 	int error=e?0:errno;
 	if(!e)dev_warn(dev,"register logger failed: %s",strerror(error));
 	RET(error);
+}
+
+int serial_logger_register_locked(device*dev,log_level level){
+	return serial_logger_register_mode_locked(dev,level,false);
+}
+
+/* A console that comes up after the boot (no early console) also gets what was logged before it. */
+int serial_logger_register_replay_locked(device*dev,log_level level){
+	return serial_logger_register_mode_locked(dev,level,true);
 }
 spinlock_lock_func(
 	serial_logger_register,int,
