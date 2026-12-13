@@ -61,7 +61,8 @@ int dsi_phy_calc_cphy_timing(qcom_dsi_phy*d){
 	t->timing_ctrl_11=0;
 	t->shared.clk_pre=(uint8_t)MIN(div_round_up_u64(262000U,cycle_ps),64U);
 	t->shared.clk_post=26;
-	t->shared.byte_intf_clk_div_2=true;
+	/* As downstream dsi_ctrl.c: a C-PHY byte_intf clock runs at the byte clock. */
+	t->shared.byte_intf_clk_div_2=false;
 	return 0;
 }
 

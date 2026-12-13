@@ -73,8 +73,9 @@ static bool qcom_dsi_phy_test_v72_strength(uint64_t rate,uint32_t clk_strength,b
 }
 
 /*
- * A C-PHY panel's timing bytes reach TIMING_CTRL as given, and lane 3 and the
- * clock lane are set as the boot firmware sets them.
+ * A C-PHY panel's timing bytes reach TIMING_CTRL as given, byte_intf runs at
+ * the byte clock, and lane 3 and the clock lane are set as the boot firmware
+ * sets them.
  */
 static bool qcom_dsi_phy_test_cphy_panel(bool panel_timing){
 	const qcom_dsi_phy_variant variant={
@@ -108,6 +109,7 @@ static bool qcom_dsi_phy_test_cphy_panel(bool panel_timing){
 		registers[(0x218+lane*0x80)/4]=0xa5;
 	}
 	good=!qcom_dsi_phy_ops.configure(&state.lane,&config)&&
+		!timing.byte_intf_clk_div_2&&
 		!dsi_phy_program_hardware(&state)&&
 		registers[0x208/4]==0x0a&&registers[0x218/4]==0x40&&
 		registers[0x388/4]==0&&registers[0x398/4]==0x06&&
