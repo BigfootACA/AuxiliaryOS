@@ -389,7 +389,7 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
     if iort:
         _check_iort(iort[0].data, checks, "acpi")
     mcfg = by_name.get("MCFG", [])
-    if features["pci_ecam"] and mcfg:
+    if mcfg:
         _check_mcfg(mcfg[0].data, checks, "acpi")
     # A root list must not contain duplicates for the singleton tables.
     for signature in ("FACP", "APIC", "GTDT", "MCFG"):
@@ -457,7 +457,7 @@ def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list
         _check_gtdt(by_name["GTDT"][0].data, checks, "static")
     if by_name.get("IORT"):
         _check_iort(by_name["IORT"][0].data, checks, "static")
-    if features["pci_ecam"] and by_name.get("MCFG"):
+    if by_name.get("MCFG"):
         _check_mcfg(by_name["MCFG"][0].data, checks, "static")
     if features["bgrt"]:
         for instance, node in enumerate(by_name.get("BGRT", []), 1):
