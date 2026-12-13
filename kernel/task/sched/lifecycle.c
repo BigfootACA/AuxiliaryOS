@@ -1362,8 +1362,8 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->switches=t->switches;
 		out->voluntary_switches=t->voluntary_switches;
 		out->involuntary_switches=t->involuntary_switches;
-		/* Linux reports files_struct->fdt->max_fds, fixed at FD_MAX here. */
-		out->fd_limit=t->files?FD_MAX:0;
+		/* This ABI exposes the task's soft descriptor limit in FDSize. */
+		out->fd_limit=t->files?t->rlimits[TASK_RLIMIT_NOFILE].cur:0;
 		out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
 		out->umask=task_get_umask(t);
 		out->flags=t->flags;

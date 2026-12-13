@@ -985,9 +985,7 @@ static int task_root_self(ipcbus_kcall*call,void*data){
 		if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||ipcbus_view_count(request))
 			return -EINVAL;
 	}
-	pid_t pid;
-	ipcbus_kcall_sender(call,&pid,NULL,NULL);
-	task*t=pid>0?task_find_get(pid):task_get(task_current());
+	task*t=task_get(task_current());
 	if(!t)return -ESRCH;
 	task_views_sync();
 	char name[16],path[IPCBUS_PATH_MAX];

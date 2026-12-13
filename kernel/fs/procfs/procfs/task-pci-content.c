@@ -47,11 +47,11 @@ int proc_check_dumpable(const proc_node*n){
 	return n->task&&n->mm?0:ESRCH;
 }
 
-static uint64_t task_start_boottime_ns(task*t,uint64_t start_ns){
+static uint64_t task_start_boottime_ns(uint64_t start_ns){
 	time_namespace*ns;
 	time_offset offset={0};
 	uint64_t delta;
-	if(!(ns=time_ns_task(t)))return start_ns;
+	if(!(ns=time_ns_current()))return start_ns;
 	(void)time_ns_offset(ns,CLOCK_BOOTTIME,&offset);
 	ns_put(&ns->ns);
 	if(offset.sec>=0){
@@ -374,11 +374,12 @@ int build_task_text(text_buffer*b,const proc_node*n){
 	char state,comm[TASK_COMM_LEN];
 	pid_t pid,visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
 	int r=0;
-	if(unlikely(!(t=proc_task_get(n))))RET(ENOENT);
+	if(unlikely(!(t=proc_task_get(n))))
+		RET(n->kind==PROC_PID_TIMENS_OFFSETS?ESRCH:ENOENT);
 	pid=task_get_pid(t);
 	if(unlikely(task_info_get(pid,&info)!=0)){
 		task_put(t);
-		RET(ENOENT);
+		RET(n->kind==PROC_PID_TIMENS_OFFSETS?ESRCH:ENOENT);
 	}
 	name=info.name;
 	strlcpy(comm,name,sizeof(comm));
@@ -418,7 +419,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					(unsigned)(info.exit_code&0xff)<<8;
 			task_signal_masks(t,&sig_pending,&sig_blocked,&sig_ignored,&sig_caught,NULL);
 			task_mm_stats_get(t,&mmstats);
-			start_ns=task_start_boottime_ns(t,info.start_ns);
+			start_ns=task_start_boottime_ns(info.start_ns);
 			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
 			fields[9]=(int64_t)info.flags;
 			fields[14]=(int64_t)(info.utime_ms/10U);
@@ -560,8 +561,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)0,
 				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
 			if(!r&&t->mm)r=text_printf(b,
-				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t%#llx\n",
-				(unsigned long long)untag_mask);
+				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t%#lx\n",
+				(unsigned long)untag_mask);
 			if(!r)r=text_printf(b,
 				"Threads:\t%u\nSigQ:\t%u/%llu\n"
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
@@ -626,7 +627,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			time_offset monotonic,boottime;
 			ns=time_ns_for_children(t);
 			if(!ns){
-				r=ENOENT;
+				r=ESRCH;
 				break;
 			}
 			r=time_ns_offset(ns,CLOCK_MONOTONIC,&monotonic);

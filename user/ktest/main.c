@@ -6965,6 +6965,27 @@ static void test_procfs(void){
 			"procfs status keeps Linux groups, namespace and signal order");
 	}
 	{
+		pid_t writer=fork();
+		bool foreign_ok=false;
+		if(writer==0){
+			char comm_path[64];
+			snprintf(comm_path,sizeof(comm_path),"/proc/%d/comm",(int)getppid());
+			int remote=open(comm_path,O_WRONLY);
+			if(remote<0)_exit(1);
+			errno=0;
+			ssize_t wrote=write(remote,"x",1);
+			int error=errno;
+			close(remote);
+			_exit(wrote<0&&error==EINVAL?0:2);
+		}
+		if(writer>0){
+			int status=0;
+			foreign_ok=waitpid(writer,&status,0)==writer&&WIFEXITED(status)&&
+				WEXITSTATUS(status)==0;
+		}
+		check(foreign_ok,"procfs comm rejects a foreign writer with EINVAL");
+	}
+	{
 		struct sigaction old_action,new_action;
 		sigset_t blocked,old_blocked;
 		bool pending_ok=false,action_saved=false,mask_saved=false;
@@ -6992,7 +7013,7 @@ static void test_procfs(void){
 		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
 			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
 			fdsize_ok=read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
-				strstr(text,"FDSize:\t512\n")!=NULL;
+				strstr(text,"FDSize:\t1048576\n")!=NULL;
 			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
 		}
 		check(fdsize_ok,"procfs status reports the fdtable allocation");

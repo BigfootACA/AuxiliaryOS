@@ -112,9 +112,7 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 				if(!mm_mapped_page_stats(mm,address,&page_flags,&mapcount)){
 					if(page_flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)dirty++;
 					if(mapcount>mapmax)mapmax=mapcount;
-					/* AuxiliaryOS has no inactive page list; a resident mapping
-					 * is therefore active until reclaim removes it. */
-					active++;
+					/* No active/inactive LRU state is tracked for user pages. */
 				}
 			}
 		}

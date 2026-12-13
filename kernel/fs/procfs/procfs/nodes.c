@@ -447,13 +447,9 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 						if(n->pid_ns)ns_put(&n->pid_ns->ns);
 						free(n);
 						return r;
-					}else if((r=task_ptrace_mm_get(n->task,
-						TASK_PTRACE_FSCREDS,&n->mm))!=0){
-						if(n->task)task_put(n->task);
-						if(n->pid_ns)ns_put(&n->pid_ns->ns);
-						free(n);
-						return r;
-					}
+					}else
+						(void)task_ptrace_mm_get(n->task,
+							TASK_PTRACE_FSCREDS,&n->mm);
 				}
 			}
 			break;
@@ -646,13 +642,13 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 		goto out;
 	}
 	if(!(target=proc_task_get(n))){
-		parsed=ENOENT;
+		parsed=ESRCH;
 		goto out;
 	}
 	ns=time_ns_for_children(target);
 	task_put(target);
 	if(!ns){
-		parsed=ENOENT;
+		parsed=ESRCH;
 		goto out;
 	}
 	bool capable=false;
@@ -681,16 +677,16 @@ static int write_task_comm(proc_node*n,const void*buffer,size_t count,
 	int r;
 	(void)pos;
 	if(!current||(target=proc_task_get(n))==NULL)RET(ESRCH);
-	if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
-		task_put(target);
-		RET(EACCES);
-	}
 	sched_lock_acquire();
 	bool same=current->tgid==target->tgid;
 	sched_lock_release();
 	if(!same){
 		task_put(target);
 		RET(EINVAL);
+	}
+	if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
+		task_put(target);
+		RET(EACCES);
 	}
 	r=task_set_comm(target,buffer,length);
 	task_put(target);

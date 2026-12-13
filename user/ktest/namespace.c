@@ -1366,6 +1366,49 @@ static void test_time_isolation(void){
 	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
 		"time: configure future offsets before fork");
 	close(fd);
+	{
+		pid_t reader=fork();
+		if(reader==0){
+			char target_path[64],target_text[256];
+			snprintf(target_path,sizeof(target_path),"/proc/%d/stat",(int)getppid());
+			if(read_file(target_path,target_text,sizeof(target_text))!=0||
+				proc_stat_field(target_text,22)<parent_start_stat+20000)_exit(68);
+			_exit(0);
+		}
+		int reader_status=0;
+		check(reader>0&&waitpid(reader,&reader_status,0)==reader&&
+			WIFEXITED(reader_status)&&WEXITSTATUS(reader_status)==0,
+			"time: stat starttime uses the reader namespace");
+	}
+	{
+		int ready[2],go[2];
+		pid_t gone=-1;
+		bool stale_errno=false;
+		if(pipe(ready)==0&&pipe(go)==0&&(gone=fork())==0){
+			char byte;
+			close(ready[0]);close(go[1]);
+			if(unshare(CLONE_NEWTIME)!=0||write(ready[1],"r",1)!=1||
+				read(go[0],&byte,1)!=1)_exit(70);
+			_exit(0);
+		}
+		if(gone>0){
+			char byte,path[64];
+			close(ready[1]);close(go[0]);
+			if(read(ready[0],&byte,1)==1){
+				snprintf(path,sizeof(path),"/proc/%d/timens_offsets",(int)gone);
+				int stale=open(path,O_RDWR);
+				if(stale>=0){
+					(void)write(go[1],"g",1);
+					(void)waitpid(gone,NULL,0);
+					errno=0;
+					stale_errno=write(stale,numeric,sizeof(numeric)-1)<0&&errno==ESRCH;
+					close(stale);
+				}
+			}
+			close(ready[0]);close(go[1]);
+		}
+		check(stale_errno,"time: stale timens offsets returns ESRCH");
+	}
 	pid=fork();
 	if(pid==0){
 		struct __user_cap_header_struct header={

@@ -184,13 +184,17 @@ static void security_abi(void)
 			snprintf(path,sizeof(path),"/proc/%d/attr/ktest/current",(int)getppid());
 			if(setresuid(1002,1002,1002)!=0)_exit(122);
 			int remote=open(path,O_WRONLY);
-			if(remote>=0){close(remote);_exit(123);}
-			_exit(errno==EACCES?0:124);
+			if(remote<0)_exit(123);
+			errno=0;
+			ssize_t wrote=write(remote,"x",1);
+			int error=errno;
+			close(remote);
+			_exit(wrote<0&&(error==EPERM||error==EACCES)?0:124);
 		}
 		int opener_status=0;
 		ktest_check(dumpable&&opener>0&&waitpid(opener,&opener_status,0)==opener&&
 			WIFEXITED(opener_status)&&WEXITSTATUS(opener_status)==0,
-			"LSM proc attribute checks ptrace permission at open");
+			"LSM proc attribute defers ptrace permission to write");
 		if(dumpable)prctl(PR_SET_DUMPABLE,1,0,0,0);
 	}
 	int fd=open("/proc/self/attr/ktest/current",O_RDWR);
