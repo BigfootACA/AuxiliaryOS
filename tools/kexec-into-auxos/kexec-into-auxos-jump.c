@@ -12,6 +12,8 @@
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/io.h>
+#include <linux/ioport.h>
+#include <linux/irqchip/arm-gic-v3.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/pci.h>
@@ -94,9 +96,7 @@ static void __noreturn jump(void)
 	unreachable();
 }
 
-#define GITS_CTLR		0x0
 #define GITS_CTLR_ENABLED	BIT(0)
-#define GITS_CTLR_QUIESCENT	BIT(31)
 
 /*
  * An ITS keeps reading its device and collection tables from Android's
@@ -130,6 +130,81 @@ static bool retire_its(void)
 		iounmap(base);
 	}
 	return ok;
+}
+
+struct kexec_into_auxos_run lpi_tables[LPI_TABLES_MAX];
+unsigned int lpi_table_count;
+
+/* A table a GICR register points to; 0 or anything outside System RAM is not handed over. */
+static void lpi_table_add(const char *reg, u64 start, u64 len)
+{
+	if (!start || region_intersects(start, len, IORESOURCE_SYSTEM_RAM, IORES_DESC_NONE) != REGION_INTERSECTS) {
+		pr_warn("kexec-into-auxos: %s points to %#llx, not System RAM: not handed over\n", reg, start);
+		return;
+	}
+	for (unsigned int i = 0; i < lpi_table_count; i++)
+		if (lpi_tables[i].start == start)
+			return;	/* the property table is shared by every redistributor */
+	if (lpi_table_count == LPI_TABLES_MAX)
+		return;
+	lpi_tables[lpi_table_count].start = start;
+	lpi_tables[lpi_table_count].end = start + len;
+	lpi_table_count++;
+}
+
+/*
+ * A redistributor with LPIs on cannot be pointed at new tables, so AuxOS
+ * reserves the property and pending tables Android gave it, 64K each, as
+ * Linux's own kexec does (gic_v3_preserve_boot_tables()). Those are pages
+ * Android allocated: the bitmap must hand them over, or AuxOS cannot map
+ * them and its ITS fails. Read them as AuxOS will, walking each
+ * redistributor region.
+ */
+static void find_lpi_tables(void)
+{
+	struct device_node *np;
+
+	lpi_table_count = 0;
+	for_each_compatible_node(np, NULL, "arm,gic-v3") {
+		u32 regions = 1;
+		u64 stride = 0;
+
+		of_property_read_u32(np, "#redistributor-regions", &regions);
+		of_property_read_u64(np, "redistributor-stride", &stride);
+		for (u32 region = 0; region < regions; region++) {
+			struct resource res;
+			void __iomem *base;
+			resource_size_t len;
+
+			if (of_address_to_resource(np, region + 1, &res))
+				break;
+			len = resource_size(&res);
+			base = ioremap(res.start, len);
+			if (!base)
+				continue;
+			for (resource_size_t off = 0; off + SZ_64K <= len;) {
+				void __iomem *rd = base + off;
+				u64 typer = readq_relaxed(rd + GICR_TYPER);
+				u64 step = stride ? stride : (typer & GICR_TYPER_VLPIS ? SZ_256K : SZ_128K);
+
+				if (readl_relaxed(rd + GICR_CTLR) & GICR_CTLR_ENABLE_LPIS) {
+					u64 prop = readq_relaxed(rd + GICR_PROPBASER);
+					u64 pend = readq_relaxed(rd + GICR_PENDBASER);
+					/* the sizes Linux gives them: LPI_PROPBASE_SZ, LPI_PENDBASE_SZ */
+					unsigned int bits = (prop & GICR_PROPBASER_IDBITS_MASK) + 1;
+					u64 prop_len = ALIGN(BIT_ULL(bits), SZ_64K);
+					u64 pend_len = ALIGN(BIT_ULL(bits) / 8, SZ_64K);
+
+					lpi_table_add("GICR_PROPBASER", prop & GENMASK_ULL(51, 12), prop_len);
+					lpi_table_add("GICR_PENDBASER", pend & GENMASK_ULL(51, 16), pend_len);
+				}
+				if ((typer & GICR_TYPER_LAST) || step > len - off)
+					break;
+				off += step;
+			}
+			iounmap(base);
+		}
+	}
 }
 
 static void __noreturn restart_now(const char *why)
@@ -294,6 +369,8 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 		restart_now("a destination is no longer ours");
 	if (!retire_its())
 		restart_now("an ITS did not go quiescent");
+	if (full_mem)
+		find_lpi_tables();
 	/* the last message: from the scan on nothing may log or allocate */
 	pr_emerg("kexec-into-auxos: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();

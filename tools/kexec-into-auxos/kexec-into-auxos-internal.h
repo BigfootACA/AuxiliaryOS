@@ -194,6 +194,11 @@ enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn
 int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg);
 void full_mem_print_kinds(const struct full_mem_scan *sc);
 
+/* kexec-into-auxos-jump.c: the LPI tables AuxOS keeps using, found before the scan */
+#define LPI_TABLES_MAX 64
+extern struct kexec_into_auxos_run lpi_tables[LPI_TABLES_MAX];
+extern unsigned int lpi_table_count;
+
 /* kexec-into-auxos-bitmap.c */
 void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn);
 void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);

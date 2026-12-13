@@ -101,6 +101,9 @@ static int full_mem_write_unusable(u64 *unusable)
 
 	for (unsigned int i = 0; i < range_count; i++)
 		bitmap_set_usable(ranges[i].start, ranges[i].end);
+	/* AuxOS reserves these itself before anything can reuse them */
+	for (unsigned int i = 0; i < lpi_table_count; i++)
+		bitmap_set_usable(lpi_tables[i].start, lpi_tables[i].end);
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */
