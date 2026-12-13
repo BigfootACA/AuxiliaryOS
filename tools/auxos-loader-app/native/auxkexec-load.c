@@ -721,7 +721,10 @@ static int write_tree(struct akl *a, const char *path, const void *fdt)
 
 /* The room a rewritten /memory may take beyond the packed tree. */
 #define RAM_TREE_SLACK ALIGN_UP((KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS) * 16 + 256, SZ_4K)
-#define FULL_TREE_SLACK ALIGN_UP(KEXEC_INTO_AUXOS_MEM_SLOTS * 16 + 256, SZ_4K)
+/* the most runs restrict_memory() writes into /memory */
+#define RESTRICT_SLOTS (KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS)
+#define UNUSABLE_PROP "auxiliaryos,unusable-memory"
+#define HANDOVER_PROP "auxiliaryos,kexec-handover"
 
 static int cmp_region(const void *a, const void *b)
 {
@@ -744,9 +747,9 @@ static int set_memory(void *fdt, const struct region *set, int merged, int slots
 	int node;
 	int mem;
 
-	if (merged > slots || slots > KEXEC_INTO_AUXOS_MEM_SLOTS)
+	if (merged > slots || slots > RESTRICT_SLOTS)
 		return -1;
-	cells = calloc(KEXEC_INTO_AUXOS_MEM_SLOTS * 4, sizeof(*cells));
+	cells = calloc(RESTRICT_SLOTS * 4, sizeof(*cells));
 	if (!cells)
 		return -1;
 	for (int i = 0; i < merged; i++) {
@@ -803,20 +806,59 @@ static int merge_regions(struct region *set, int n)
 }
 
 /*
- * The full-memory tree: a /memory reg of KEXEC_INTO_AUXOS_MEM_SLOTS entries holding
- * only the destinations; the module fills in the rest at the jump.
+ * The bitmap's room: one bit per System RAM page in iomem, plus the header,
+ * the range table and a page of slack; AUXKEXEC_BITMAP_BYTES (32 GiB)
+ * when the listing cannot be read. AuxOS takes no tree over 2 MiB.
  */
-static int full_memory(void *fdt, size_t bufsize, const struct kexec_into_auxos_plan *plan, size_t *reg_off)
+static size_t bitmap_room(const char *iomem)
 {
-	struct region set[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
-	int n = 0;
+	struct region *ram;
+	uint64_t pages = 0;
+	uint64_t room;
+	int n = -1;
 
-	if (fdt_address_cells(fdt, 0) != 2 || fdt_size_cells(fdt, 0) != 2 ||
-	    fdt_open_into(fdt, fdt, bufsize))
+	ram = calloc(MAX_REGIONS, sizeof(*ram));
+	if (ram && strcmp(iomem, "none"))
+		n = read_system_ram(iomem, ram, MAX_REGIONS);
+	for (int i = 0; i < n; i++)
+		pages += (ram[i].end - ram[i].start + 4095) / 4096;
+	free(ram);
+	if (n <= 0)
+		return AUXKEXEC_BITMAP_BYTES;
+	room = AUXKEXEC_BITMAP_HEADER + (pages + 7) / 8 + 4096;
+	if (room > AUXKEXEC_BITMAP_BYTES)
+		return AUXKEXEC_BITMAP_BYTES;
+	return ALIGN_UP(room, 4);
+}
+
+/*
+ * The full-memory tree: /memory stays as it is; /chosen gets the handover
+ * marker and a zeroed unusable-memory bitmap of room bytes the module fills
+ * in at the jump. Gives the bitmap data's offset in the packed tree.
+ */
+static int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off)
+{
+	const void *bitmap;
+	void *cells;
+	int chosen;
+
+	if (fdt_open_into(fdt, fdt, bufsize))
 		return -1;
-	for (unsigned int i = 0; i < plan->count; i++)
-		set[n++] = (struct region){ plan->range[i].dest, plan->range[i].dest + plan->range[i].len };
-	return set_memory(fdt, set, merge_regions(set, n), KEXEC_INTO_AUXOS_MEM_SLOTS, reg_off);
+	chosen = fdt_path_offset(fdt, "/chosen");
+	if (chosen < 0)
+		return -1;
+	if (fdt_setprop_empty(fdt, chosen, HANDOVER_PROP))
+		return -1;
+	if (fdt_setprop_placeholder(fdt, chosen, UNUSABLE_PROP, room, &cells))
+		return -1;
+	memset(cells, 0, room);
+	fdt_pack(fdt);
+	chosen = fdt_path_offset(fdt, "/chosen");
+	bitmap = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, UNUSABLE_PROP, NULL);
+	if (!bitmap)
+		return -1;
+	*bitmap_off = (const char *)bitmap - (const char *)fdt;
+	return 0;
 }
 
 /*
@@ -904,7 +946,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	const char *tree_path = live_tree_path();
 	uint64_t image_addr = o->image_addr, image_size = 0, initrd_addr = 0, dtb_addr = 0;
 	bool auto_place = o->auto_place, armed = false;
-	size_t mem_reg = 0, bufsize;
+	size_t bitmap_reg = 0;
+	size_t full_room = 0;
+	size_t bufsize;
 	int r, chosen, fd = -1, kfd = -1, ret = AKL_FAIL;
 	char *cmdline = NULL;
 	void *fdt = NULL;
@@ -967,7 +1011,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	}
 
 	/* the tree: /chosen gets this boot's command line and initramfs */
-	bufsize = tree.len + 64 * 1024;
+	if (o->full_mem)
+		full_room = bitmap_room(o->iomem);
+	bufsize = tree.len + 64 * 1024 + full_room;
 	fdt = calloc(1, bufsize);
 	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
 	    fdt_totalsize(tree.data) > tree.len || fdt_open_into(tree.data, fdt, bufsize)) {
@@ -1073,8 +1119,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		plan->ram_want = o->ram_mb << 20;
 	}
 	if (o->full_mem) {
-		/* room for a /memory reg of KEXEC_INTO_AUXOS_MEM_SLOTS entries */
-		plan->range[TREE_RANGE].len += FULL_TREE_SLACK;
+		/* room for the handover marker and the unusable-memory bitmap */
+		plan->range[TREE_RANGE].len += ALIGN_UP(full_room + 512, SZ_4K);
 		plan->flags |= KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
 		/* a long-running Android has no run left for the Image: place at the jump */
 		if (auto_place)
@@ -1125,14 +1171,14 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 			err(a, "cannot rewrite /memory to the claimed RAM");
 			goto out;
 		}
-		if (o->full_mem && (full_memory(fdt, bufsize, plan, &mem_reg) ||
+		if (o->full_mem && (full_memory(fdt, bufsize, full_room, &bitmap_reg) ||
 				    ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan->range[TREE_RANGE].len)) {
 			err(a, "cannot make room for the full memory map");
 			goto out;
 		}
 		if (o->full_mem)
-			info(a, "memory    filled in at the jump: %d slots at tree offset %#zx",
-			     KEXEC_INTO_AUXOS_MEM_SLOTS, mem_reg);
+			info(a, "memory    kept; unusable-memory bitmap %zu bytes at tree offset %#zx, filled in at the jump",
+			     full_room, bitmap_reg);
 		/* stand-in addresses name no memory: the module checks at the jump */
 		if ((!(plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE) &&
 		     check_plan(a, image_addr, image_size, initrd_addr, initrd.len,
@@ -1156,8 +1202,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		}
 		data[n] = fdt;
 		segs[n++] = (struct kexec_into_auxos_segment){ .len = fdt_totalsize(fdt),
-						       .dest = dtb_addr, .mem_reg = mem_reg,
-						       .mem_slots = o->full_mem ? KEXEC_INTO_AUXOS_MEM_SLOTS : 0 };
+						       .dest = dtb_addr, .bitmap_reg = bitmap_reg,
+						       .bitmap_len = o->full_mem ? full_room : 0 };
 		if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE && initrd.len) {
 			/* the jump rewrites these two values in the staged tree */
 			int ch = fdt_path_offset(fdt, "/chosen");
