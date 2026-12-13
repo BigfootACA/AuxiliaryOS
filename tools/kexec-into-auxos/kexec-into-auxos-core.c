@@ -392,10 +392,44 @@ static bool window_free(unsigned long pfn, unsigned long nr)
 }
 
 /*
+ * [pfn, pfn + nr) in one zone and clear of CMA: alloc_contig_range can
+ * migrate the pages in use there, where no run is free already.
+ */
+static bool window_movable(unsigned long pfn, unsigned long nr)
+{
+	unsigned long end = pfn + nr;
+
+	if (!pfn_valid(pfn) || !pfn_valid(end - 1) ||
+	    page_zone(pfn_to_page(pfn)) != page_zone(pfn_to_page(end - 1)))
+		return false;
+	for (unsigned int i = 0; i < claim_count; i++)
+		if (claims[i].pfn < end && pfn < claims[i].pfn + claims[i].nr)
+			return false;
+	for (; pfn < end; pfn += pageblock_nr_pages) {
+		if (!pfn_valid(pfn))
+			return false;
+		if (is_migrate_cma_page(pfn_to_page(pfn)))
+			return false;
+	}
+	return true;
+}
+
+/* Free already on the first pass, movable on the second. */
+static bool window_usable(unsigned long pfn, unsigned long nr, bool migrate)
+{
+	if (migrate)
+		return window_movable(pfn, nr);
+	return window_free(pfn, nr);
+}
+
+/*
  * Place a destination where the allocator has a free run, lowest address
  * first, and claim it. Choosing an address and then claiming it fails on a
  * busy Android, where nearly every window holds a page nobody can move; a
- * run that is free already needs no migration.
+ * run that is free already needs no migration. A long-running Android has
+ * no free run that large left, though most of its memory is page cache and
+ * anonymous pages that can move: then the windows that are movable are
+ * tried, and alloc_contig_range migrates what is in them.
  */
 static int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *dest)
 {
@@ -405,9 +439,10 @@ static int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *de
 
 	if (claim_count == MAX_CLAIMS)
 		return -E2BIG;
+	for (int migrate = 0; migrate < 2; migrate++)
 	for_each_mem_pfn_range(i, MAX_NUMNODES, &spfn, &epfn, NULL) {
 		for (unsigned long pfn = ALIGN(spfn, step); pfn + nr <= epfn; pfn += step) {
-			if (!window_free(pfn, nr) ||
+			if (!window_usable(pfn, nr, migrate) ||
 			    overlaps_ranges(PFN_PHYS(pfn), PFN_PHYS(pfn + nr)) ||
 			    overlaps_avoid(plan, PFN_PHYS(pfn), PFN_PHYS(pfn + nr)) ||
 			    in_reserved_memory(PFN_PHYS(pfn), PFN_PHYS(pfn + nr)))
@@ -428,7 +463,9 @@ static int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *de
  * first and below 4 GB first (32-bit DMA and coherent buffers need it), clear
  * of the destinations, the new tree's reservations, CMA and reserved memory.
  * A free buddy page is the running kernel's to give: memory lent to the TZ or
- * another VM is never on the free lists.
+ * another VM is never on the free lists. When the free runs fall short, the
+ * same sizes are tried again over movable windows, whose pages
+ * alloc_contig_range migrates out.
  */
 static int claim_ram(struct kexec_into_auxos_plan *plan)
 {
@@ -436,9 +473,10 @@ static int claim_ram(struct kexec_into_auxos_plan *plan)
 	u64 got = 0;
 
 	plan->ram_count = 0;
-	for (unsigned int pass = 0; pass < 2 * ARRAY_SIZE(sizes) && got < plan->ram_want; pass++) {
+	for (unsigned int pass = 0; pass < 4 * ARRAY_SIZE(sizes) && got < plan->ram_want; pass++) {
 		unsigned int s = pass % ARRAY_SIZE(sizes);
-		u64 limit = pass < ARRAY_SIZE(sizes) ? SZ_4G : U64_MAX;
+		u64 limit = pass % (2 * ARRAY_SIZE(sizes)) < ARRAY_SIZE(sizes) ? SZ_4G : U64_MAX;
+		bool migrate = pass >= 2 * ARRAY_SIZE(sizes);
 		unsigned long nr = sizes[s] >> PAGE_SHIFT;
 		unsigned long spfn;
 		unsigned long epfn;
@@ -453,7 +491,7 @@ static int claim_ram(struct kexec_into_auxos_plan *plan)
 					break;
 				if (plan->ram_count == KEXEC_INTO_AUXOS_MAX_RAM || claim_count == MAX_CLAIMS)
 					return got ? 0 : -E2BIG;
-				if (!window_free(pfn, nr) ||
+				if (!window_usable(pfn, nr, migrate) ||
 				    overlaps_ranges(start, end) ||
 				    overlaps_avoid(plan, start, end) ||
 				    in_reserved_memory(start, end))
