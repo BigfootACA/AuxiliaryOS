@@ -4,6 +4,31 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+/*
+ * YYYY.MM.DD.r<12-char SHA> of the commit being built, by its commit date so
+ * a rebuild of one commit keeps its version; null without git or a checkout.
+ */
+fun gitVersion(): String? = try {
+    val git = providers.exec {
+        workingDir = rootDir
+        commandLine("git", "log", "-1", "--date=format:%Y.%m.%d", "--format=%cd %H")
+        isIgnoreExitValue = true
+    }
+    val fields = git.standardOutput.asText.get().trim().split(" ")
+    if (git.result.get().exitValue == 0 && fields.size == 2 && fields[1].length >= 12)
+        "${fields[0]}.r${fields[1].take(12)}"
+    else
+        null
+} catch (e: Exception) {
+    null
+}
+
+// git first, then the AKL_VERSION Gradle property or environment variable, then the default.
+val aklVersion: String = gitVersion()
+    ?: providers.gradleProperty("AKL_VERSION").orNull
+    ?: providers.environmentVariable("AKL_VERSION").orNull
+    ?: "0.1.0-dev"
+
 android {
     namespace = "cn.classfun.auxos.launcher"
     compileSdk {
@@ -18,7 +43,7 @@ android {
         minSdk = 31
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1.0-dev"
+        versionName = aklVersion
 
         ndk {
             abiFilters += listOf("arm64-v8a")
