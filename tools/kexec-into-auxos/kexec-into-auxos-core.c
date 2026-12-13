@@ -379,6 +379,20 @@ static bool overlaps_avoid(const struct kexec_into_auxos_plan *plan, u64 start, 
 	return false;
 }
 
+/*
+ * The order of a free block's head (PageBuddy), or -1. Upstream keeps the
+ * order alone in page_private; some vendor kernels (piano's 6.6) add the
+ * free list's migratetype above bit 16.
+ */
+static int buddy_head_order(struct page *page)
+{
+	unsigned long v = page_private(page);
+
+	if ((v & 0xffff) > MAX_ORDER || (v >> 16) >= MIGRATE_TYPES)
+		return -1;
+	return v & 0xffff;
+}
+
 /* Every page of [pfn, pfn + nr) free in the buddy allocator, one zone. */
 static bool window_free(unsigned long pfn, unsigned long nr)
 {
@@ -389,7 +403,7 @@ static bool window_free(unsigned long pfn, unsigned long nr)
 		return false;
 	while (pfn < end) {
 		struct page *page;
-		unsigned long order;
+		int order;
 
 		if (!pfn_valid(pfn))
 			return false;
@@ -397,8 +411,8 @@ static bool window_free(unsigned long pfn, unsigned long nr)
 		/* a 4 MB aligned walk only lands on the heads of free blocks */
 		if (!PageBuddy(page) || is_migrate_cma_page(page))
 			return false;
-		order = page_private(page);
-		if (order > MAX_ORDER)
+		order = buddy_head_order(page);
+		if (order < 0)
 			return false;
 		pfn += 1UL << order;
 	}
@@ -1643,9 +1657,9 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 	}
 	page = pfn_to_page(pfn);
 	if (PageBuddy(page)) {
-		unsigned long order = page_private(page);
+		int order = buddy_head_order(page);
 
-		if (order <= MAX_ORDER)
+		if (order >= 0)
 			sc->buddy_left = (1UL << order) - 1;
 		return FM_FREE;
 	}
@@ -2153,10 +2167,11 @@ static void stop_pci_dma_at_shutdown(void)
 #endif
 
 /*
- * A page the jump may give to AuxOS: free, or a file or process folio
- * nobody else holds (Android is shut down and only this CPU runs), in a
- * pageblock neither CMA nor isolated. The module's own pages are allocated
- * and fail this. *skip is how many pages the answer covers.
+ * A page the jump may give to AuxOS: free, slab or a page table (memory only
+ * this CPU used; the trampoline overwrites it once the MMU is off), or a file
+ * or process folio nobody else holds (Android is shut down and only this CPU
+ * runs), in a pageblock neither CMA nor isolated. The module's own pages are
+ * allocated and fail this. *skip is how many pages the answer covers.
  */
 static bool late_page_fit(unsigned long pfn, unsigned long *skip)
 {
@@ -2179,8 +2194,8 @@ static bool late_page_fit(unsigned long pfn, unsigned long *skip)
 		if (!pfn_valid(head))
 			break;
 		hp = pfn_to_page(head);
-		if (PageBuddy(hp) && page_private(hp) >= order && page_private(hp) <= MAX_ORDER) {
-			*skip = head + (1UL << page_private(hp)) - pfn;
+		if (PageBuddy(hp) && buddy_head_order(hp) >= (int)order) {
+			*skip = head + (1UL << buddy_head_order(hp)) - pfn;
 			return true;
 		}
 		if (page_ref_count(page))
@@ -2189,6 +2204,10 @@ static bool late_page_fit(unsigned long pfn, unsigned long *skip)
 	if (PageReserved(page))
 		return false;
 	folio = page_folio(page);
+	if (folio_test_slab(folio))
+		return true;
+	if (PageTable(page))
+		return true;
 	return full_mem_file_quiet(folio) || full_mem_anon_quiet(folio);
 }
 
@@ -2277,6 +2296,8 @@ static int late_move_prop(u64 at, const u64 *real)
  * initramfs properties, every copy's destination, the full map's reg and
  * the entry and tree addresses from the stand-ins to those places.
  */
+static char late_why[96];
+
 static int late_place(void)
 {
 	u64 real[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
@@ -2297,16 +2318,21 @@ static int late_place(void)
 		unsigned int i = order[k];
 		u64 len = ranges[i].end - ranges[i].start;
 
-		if (!late_find(len, busy, k, &real[i]))
+		if (!late_find(len, busy, k, &real[i])) {
+			scnprintf(late_why, sizeof(late_why), "no window of %#llx bytes for range %u at the jump",
+				  len, i);
 			return -ENOSPC;
+		}
 		busy[k] = (struct kexec_into_auxos_run){ real[i], real[i] + len };
 	}
 	if (late_initrd_start) {
 		r = late_move_prop(late_initrd_start, real);
 		if (!r)
 			r = late_move_prop(late_initrd_end, real);
-		if (r)
+		if (r) {
+			scnprintf(late_why, sizeof(late_why), "initramfs properties not moved (%d)", r);
 			return r;
+		}
 	}
 	for (unsigned int i = 0;; i++) {
 		if (slots[i].dst == ENTRY_END)
@@ -2331,6 +2357,149 @@ static int late_place(void)
 	}
 	return 0;
 }
+
+/*
+ * debug: writing lengths, comma separated and largest first, runs
+ * late_place()'s search for them on the live system; reading gives where the
+ * last one fits, or which does not, and the longest run of pages the jump
+ * could take. Pages change state meanwhile, so this is an estimate.
+ */
+static char late_survey_result[400] = "not run";
+
+enum late_block {
+	LB_INVALID, LB_CMA, LB_RESERVED, LB_LRU, LB_MOVABLE, LB_VMALLOC, LB_KERNEL, LB_UNREF,
+	LB_COMPOUND, LB_KINDS
+};
+
+/* Why late_page_fit() refused a page, for the survey. */
+static enum late_block late_block_kind(unsigned long pfn, const unsigned long *vm_bits,
+				       unsigned long vm_npfn)
+{
+	struct page *page;
+	int mt;
+
+	if (!pfn_valid(pfn))
+		return LB_INVALID;
+	page = pfn_to_page(pfn);
+	mt = get_pageblock_migratetype(page);
+	if (is_migrate_cma(mt) || is_migrate_isolate(mt))
+		return LB_CMA;
+	if (PageReserved(page))
+		return LB_RESERVED;
+	if (PageCompound(page) && !folio_test_lru(page_folio(page)))
+		return LB_COMPOUND;
+	if (PageLRU(page))
+		return LB_LRU;
+	if (__PageMovable(page))
+		return LB_MOVABLE;
+	if (vm_bits && pfn < vm_npfn && test_bit(pfn, vm_bits))
+		return LB_VMALLOC;
+	if (!page_ref_count(page))
+		return LB_UNREF;
+	return LB_KERNEL;
+}
+
+static int late_survey_get(char *buffer, const struct kernel_param *kp)
+{
+	return scnprintf(buffer, PAGE_SIZE, "%s\n", late_survey_result);
+}
+
+static int late_survey_set(const char *val, const struct kernel_param *kp)
+{
+	struct kexec_into_auxos_run busy[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
+	unsigned long spfn, epfn, best = 0, best_pfn = 0;
+	unsigned long kinds[LB_KINDS] = { 0 }, blocks = 0, clean = 0;
+	unsigned long *vm_bits, vm_npfn = 0;
+	char *list, *cur, *tok;
+	unsigned int n = 0;
+	u64 len = 0, at = 0;
+	bool found = true;
+	int r = 0, i;
+
+	list = kstrdup(val, GFP_KERNEL);
+	if (!list)
+		return -ENOMEM;
+	cur = strim(list);
+	vm_bits = full_mem_vm_alloc(&vm_npfn);
+	if (vm_bits) {
+		spin_lock(&vmap_area_lock);
+		full_mem_vm_mark(vm_bits, vm_npfn);
+		spin_unlock(&vmap_area_lock);
+	}
+	mutex_lock(&kexec_into_auxos_lock);
+	while (found && (tok = strsep(&cur, ","))) {
+		r = kstrtou64(tok, 0, &len);
+		if (!r && (!len || PAGE_ALIGN(len) < len || n == ARRAY_SIZE(busy)))
+			r = -EINVAL;
+		if (r)
+			break;
+		len = PAGE_ALIGN(len);
+		found = late_find(len, busy, n, &at);
+		if (found)
+			busy[n++] = (struct kexec_into_auxos_run){ at, at + len };
+	}
+	kfree(list);
+	if (r) {
+		mutex_unlock(&kexec_into_auxos_lock);
+		kvfree(vm_bits);
+		return r;
+	}
+	for_each_mem_pfn_range(i, MAX_NUMNODES, &spfn, &epfn, NULL) {
+		unsigned long run = 0, pfn = spfn, skip, blk = -1UL;
+		bool blk_clean = false;
+
+		while (pfn < epfn) {
+			if ((pfn >> (21 - PAGE_SHIFT)) != blk) {
+				if (blk != -1UL && blk_clean)
+					clean++;
+				blk = pfn >> (21 - PAGE_SHIFT);
+				blk_clean = true;
+				blocks++;
+			}
+			if (late_page_fit(pfn, &skip)) {
+				/* stop at the 2 MB block's end so each block is counted */
+				skip = min3(skip, epfn - pfn, ((blk + 1) << (21 - PAGE_SHIFT)) - pfn);
+				run += skip;
+				if (run > best) {
+					best = run;
+					best_pfn = pfn + skip - run;
+				}
+			} else {
+				kinds[late_block_kind(pfn, vm_bits, vm_npfn)]++;
+				blk_clean = false;
+				run = 0;
+			}
+			pfn += skip;
+		}
+		if (blk != -1UL && blk_clean)
+			clean++;
+		cond_resched();
+	}
+	mutex_unlock(&kexec_into_auxos_lock);
+	kvfree(vm_bits);
+	if (found)
+		r = scnprintf(late_survey_result, sizeof(late_survey_result),
+			      "fits: %u, last %#llx bytes at %#llx", n, len, at);
+	else
+		r = scnprintf(late_survey_result, sizeof(late_survey_result),
+			      "no window of %#llx bytes after %u", len, n);
+	scnprintf(late_survey_result + r, sizeof(late_survey_result) - r,
+		  "; longest run %lu MiB at %#llx; 2 MB blocks %lu, clean %lu; refused pages:"
+		  " invalid %lu cma %lu reserved %lu lru %lu movable %lu vmalloc %lu kernel %lu unref %lu"
+		  " compound %lu",
+		  best >> (20 - PAGE_SHIFT), (u64)PFN_PHYS(best_pfn), blocks, clean,
+		  kinds[LB_INVALID], kinds[LB_CMA], kinds[LB_RESERVED], kinds[LB_LRU],
+		  kinds[LB_MOVABLE], kinds[LB_VMALLOC], kinds[LB_KERNEL], kinds[LB_UNREF],
+		  kinds[LB_COMPOUND]);
+	return 0;
+}
+
+static const struct kernel_param_ops late_survey_ops = {
+	.set = late_survey_set,
+	.get = late_survey_get,
+};
+module_param_cb(late_survey, &late_survey_ops, NULL, 0600);
+MODULE_PARM_DESC(late_survey, "debug: write a length to look for a window the jump could place it in, read the result");
 
 static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
@@ -2387,7 +2556,7 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 	local_daif_mask();
 	/* nothing on this CPU can change a page's state while it is classified */
 	if (late && late_place())
-		restart_now("no room left to place AuxOS");
+		restart_now(late_why);
 	if (full_mem && full_mem_rewrite())
 		restart_now("the full memory map could not be written");
 	jump();
