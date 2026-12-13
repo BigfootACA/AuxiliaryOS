@@ -622,6 +622,17 @@ static void glob_tests(void){
 		"case b in [\\!a]) echo in;; *) echo out;; esac; "
 		"case '!' in [\\!a]) echo in;; esac; case a in [\\!a]) echo in;; esac\n",
 		"out\nin\nin\n",0);
+	expect_script("collating and equivalence atoms can form ranges",
+		"case a in [[.a.]-c]) echo coll-a;; *) echo coll-no-a;; esac; "
+		"case d in [![.a.]-c]) echo coll-neg-d;; *) echo coll-no-d;; esac; "
+		"case a in [[=a=]-c]) echo equiv-a;; *) echo equiv-no-a;; esac; "
+		"case - in [[=a=]-c]) echo equiv-dash;; *) echo equiv-no-dash;; esac; "
+		"case d in [^[=a=]-c]) echo equiv-neg-d;; *) echo equiv-no-d;; esac; "
+		"case - in [^[=a=]-c]) echo equiv-no-neg-dash;; *) echo equiv-neg-dash;; esac; "
+		"cd /tmp/sh-glob-test; echo [[.a.]-c]* [![.a.]-c]* "
+		"[[=a=]-c]* [![=a=]-c]*\n",
+		"coll-a\ncoll-neg-d\nequiv-a\nequiv-dash\nequiv-neg-d\nequiv-neg-dash\n"
+		"abc 1 22 ]x d st*r abc 1 22 ]x d st*r\n",0);
 	expect_script("nested parameter expansions inside a removal pattern",
 		"p='a*'; v=abc; echo ${v#${p}} ${v##${p}x}\n","bc abc\n",0);
 	expect_script("an unterminated brace expansion stays literal text",

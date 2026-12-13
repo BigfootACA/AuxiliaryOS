@@ -120,6 +120,20 @@ static bool pattern_atom_match(const pattern_atom*atom,unsigned char value){
 	return false;
 }
 
+static bool pattern_atom_endpoint(
+	const pattern_atom*atom,unsigned char*value
+){
+	if(atom->kind==PATTERN_CHAR){
+		*value=atom->value;
+		return true;
+	}
+	if(atom->kind==PATTERN_COLLATING&&atom->length==1){
+		*value=(unsigned char)atom->name[0];
+		return true;
+	}
+	return false;
+}
+
 static bool pattern_class_match(
 	const char*text,const unsigned char*marks,size_t start,size_t close,
 	unsigned char value
@@ -131,19 +145,16 @@ static bool pattern_class_match(
 		negated=true;
 		at++;
 	}
-	if(at<close&&text[at]==']'&&!pattern_quoted(marks,at)){
-		if(value==']')matched=true;
-		at++;
-	}
 	while(at<close){
 		pattern_atom first,right;
+		unsigned char left_value,right_value;
 		if(!pattern_atom_at(text,marks,at,close,&first))break;
 		if(first.next<close&&text[first.next]=='-'&&
 			!pattern_quoted(marks,first.next)&&first.next+1<close&&
 			pattern_atom_at(text,marks,first.next+1,close,&right)&&
-			right.kind==PATTERN_CHAR){
-			if(first.kind==PATTERN_CHAR&&value>=first.value&&value<=right.value)
-				matched=true;
+			pattern_atom_endpoint(&first,&left_value)&&
+			pattern_atom_endpoint(&right,&right_value)){
+			if(value>=left_value&&value<=right_value)matched=true;
 			at=right.next;
 			continue;
 		}
