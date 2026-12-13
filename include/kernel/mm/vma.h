@@ -374,6 +374,7 @@ extern size_t mm_locked_pages_in_range(
 	mm_struct*mm,uintn_t start,size_t len
 );
 extern size_t mm_virtual_pages(mm_struct*mm);
+extern void mm_vma_refresh_exec_stats(mm_struct*mm);
 /* Precheck and apply MCL_FUTURE to a range mapped by a driver. */
 extern int mm_future_lock_check(mm_struct*mm,size_t len);
 extern int mm_future_lock_area(mm_struct*mm,uintn_t start,size_t len);

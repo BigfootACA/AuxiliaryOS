@@ -520,8 +520,8 @@ static int set_range_flag(
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(a->end<=start||a->start>=end)continue;
-		if(set)a->flags|=flag;
-		else a->flags&=~flag;
+		if(set)mm_area_flags_locked(mm,a,a->flags|flag);
+		else mm_area_flags_locked(mm,a,a->flags&~flag);
 	}while((l=list_next(l)));
 	spinlock_unlock(&mm->lock);
 	return 0;

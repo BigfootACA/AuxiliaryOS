@@ -1395,6 +1395,8 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
 	new->flags |= old->flags & PAGE_FLAG_PRIVATE_FILE_DIRTY;
+	if(a->backing&&!has_bit(a->flags,VM_SHARED))
+		new->flags|=PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	// as for a page filled on first touch, before another thread can fetch from it
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
@@ -1408,6 +1410,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	arch_flush_tlb_after_map(va);
 	page_owner_set(new,mm,va);
 	page_owner_set(old,NULL,0);
+	mm_mapped_pages_reclassify_cow(mm,a);
 	// one fewer sharer of the original
 	if(page_ref_dec(old)==0)free_page(old);
 done:

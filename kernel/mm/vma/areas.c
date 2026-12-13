@@ -335,7 +335,7 @@ static void unmap_run(mm_struct*mm,vm_area*a,uintn_t start,page**pages,size_t n)
 			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		}
 		if(mm->mapped_pages>mm->hiwater_rss)mm->hiwater_rss=mm->mapped_pages;
-		mm_mapped_pages_sub_area(mm,a,1);
+		mm_mapped_pages_sub_area_page(mm,a,pages[i]);
 	}
 }
 
@@ -992,8 +992,9 @@ int mm_lock_area(
 		container_val(a,l,vm_area,node);
 		if(a->end<=start||a->start>=end)continue;
 		if(lock){
-			if(area_populatable(a))a->flags|=VM_LOCKED;
-		}else a->flags&=~VM_LOCKED;
+			if(area_populatable(a))
+				mm_area_flags_locked(mm,a,a->flags|VM_LOCKED);
+		}else mm_area_flags_locked(mm,a,a->flags&~VM_LOCKED);
 	}
 	spinlock_unlock(&mm->lock);
 	if(r||!lock||!populate)return r;
@@ -1050,9 +1051,9 @@ int mm_lock_all(
 	if(current&&(l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(lock){
-			if(area_populatable(a))a->flags|=VM_LOCKED;
-		}
-		else a->flags&=~VM_LOCKED;
+			if(area_populatable(a))
+				mm_area_flags_locked(mm,a,a->flags|VM_LOCKED);
+		}else mm_area_flags_locked(mm,a,a->flags&~VM_LOCKED);
 	}while((l=list_next(l)));
 	spinlock_unlock(&mm->lock);
 	if(!current||!lock||onfault)return 0;

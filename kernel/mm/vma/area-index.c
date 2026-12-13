@@ -74,3 +74,21 @@ void remove_area_locked(mm_struct*mm,vm_area*area){
 	avl_erase(&mm->area_index,&area->index);
 	list_obj_strip(&mm->areas,&area->node);
 }
+
+void mm_vma_refresh_exec_stats(mm_struct*mm){
+	if(!mm)return;
+	spinlock_lock(&mm->lock);
+	mm->exec_vm=0;
+	mm->lib_vm=0;
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
+			!(area->flags&VM_GROWSDOWN)){
+			size_t pages=mm_area_pages(area);
+			size_t text=mm_area_text_pages(mm,area);
+			mm->exec_vm+=text;
+			mm->lib_vm+=pages-text;
+		}
+	}
+	spinlock_unlock(&mm->lock);
+}

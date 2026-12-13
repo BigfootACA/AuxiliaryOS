@@ -466,6 +466,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 	mm->end_code=end_code;
 	mm->start_data=start_data;
 	mm->end_data=end_data;
+	mm_vma_refresh_exec_stats(mm);
 	mm->brk_start=mm->brk_end=brk;
 	if(aux){
 		aux->at_phdr=at_phdr;

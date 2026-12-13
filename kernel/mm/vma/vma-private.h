@@ -109,6 +109,14 @@ static inline size_t mm_area_pages(const vm_area*area){
 	return area?(area->end-area->start)/PAGE_SIZE:0;
 }
 
+static inline size_t mm_area_text_pages(const mm_struct*mm,const vm_area*area){
+	uintn_t start,end;
+	if(!mm||!area||!mm->start_code||mm->end_code<=mm->start_code)return 0;
+	start=MAX(area->start,round_down(mm->start_code,PAGE_SIZE));
+	end=MIN(area->end,round_up(mm->end_code,PAGE_SIZE));
+	return end>start?(end-start)/PAGE_SIZE:0;
+}
+
 static inline void mm_area_account_locked(mm_struct*mm,const vm_area*area){
 	size_t pages=mm_area_pages(area);
 	if(!mm||!area||!pages)return;
@@ -121,9 +129,9 @@ static inline void mm_area_account_locked(mm_struct*mm,const vm_area*area){
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm+=pages;
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
 		!(area->flags&VM_GROWSDOWN)){
-		if(area->backing&&area->start>=mm->start_code&&
-			area->end<=mm->end_code)mm->exec_vm+=pages;
-		else mm->lib_vm+=pages;
+		size_t text=mm_area_text_pages(mm,area);
+		mm->exec_vm+=text;
+		mm->lib_vm+=pages-text;
 	}
 }
 
@@ -139,10 +147,9 @@ static inline void mm_area_unaccount_locked(mm_struct*mm,const vm_area*area){
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm-=MIN(mm->stack_vm,pages);
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
 		!(area->flags&VM_GROWSDOWN)){
-		if(area->backing&&area->start>=mm->start_code&&
-			area->end<=mm->end_code)
-			mm->exec_vm-=MIN(mm->exec_vm,pages);
-		else mm->lib_vm-=MIN(mm->lib_vm,pages);
+		size_t text=mm_area_text_pages(mm,area);
+		mm->exec_vm-=MIN(mm->exec_vm,text);
+		mm->lib_vm-=MIN(mm->lib_vm,pages-text);
 	}
 }
 
@@ -155,6 +162,14 @@ static inline void mm_area_resize_locked(mm_struct*mm,vm_area*area,
 	mm_area_account_locked(mm,area);
 }
 
+static inline void mm_area_flags_locked(mm_struct*mm,vm_area*area,
+	uint32_t flags){
+	if(!mm||!area||area->flags==flags)return;
+	mm_area_unaccount_locked(mm,area);
+	area->flags=flags;
+	mm_area_account_locked(mm,area);
+}
+
 static inline void mm_mapped_pages_add_area(mm_struct*mm,const vm_area*area,size_t pages){
 	if(!mm||!area||!pages)return;
 	mm_mapped_pages_add(mm,pages);
@@ -164,6 +179,27 @@ static inline void mm_mapped_pages_add_area(mm_struct*mm,const vm_area*area,size
 	}else if(area->backing&&shmem_file_is(area->backing))
 		mm->rss_shmem_pages+=pages;
 	else mm->rss_file_pages+=pages;
+}
+
+static inline void mm_mapped_pages_reclassify_cow(mm_struct*mm,const vm_area*area){
+	if(!mm||!area||(area->flags&VM_ANON)||!area->backing||
+		has_bit(area->flags,VM_SHARED))return;
+	if(shmem_file_is(area->backing))
+		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,(size_t)1);
+	else mm->rss_file_pages-=MIN(mm->rss_file_pages,(size_t)1);
+	mm->rss_anon_pages++;
+}
+
+static inline void mm_mapped_pages_sub_area_page(mm_struct*mm,const vm_area*area,
+	const page*p){
+	if(!mm||!area)return;
+	mm->mapped_pages-=MIN(mm->mapped_pages,(size_t)1);
+	if((area->flags&VM_ANON)||
+		(p&&(p->flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)))
+		mm->rss_anon_pages-=MIN(mm->rss_anon_pages,(size_t)1);
+	else if(area->backing&&shmem_file_is(area->backing))
+		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,(size_t)1);
+	else mm->rss_file_pages-=MIN(mm->rss_file_pages,(size_t)1);
 }
 
 static inline void mm_mapped_pages_sub_area(mm_struct*mm,const vm_area*area,size_t pages){
