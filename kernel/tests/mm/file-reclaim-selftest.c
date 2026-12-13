@@ -475,9 +475,18 @@ static bool pressure_test(void){
 		if(!mm_user_fault(&fi)||mm_write_user(mm,base+i,&value,1))break;
 	}
 	t->mm=saved;
-	ok=mm_mapped_pages(mm)==anon/PAGE_SIZE&&oom_event_count()==events&&
-		observed>=0&&counter("OomEvents")==observed;
-	if(!ok)log_error("FAIL: 150 MiB of anonymous pages faults in without OOM");
+	size_t mapped=mm_mapped_pages(mm);
+	uint64_t events_after=oom_event_count();
+	int64_t observed_after=counter("OomEvents");
+	ok=mapped==anon/PAGE_SIZE&&events_after==events&&
+		observed>=0&&observed_after==observed;
+	if(!ok){
+		log_error("FAIL: anonymous pressure mapped %zu/%llu pages",mapped,
+			(unsigned long long)(anon/PAGE_SIZE));
+		if(events_after!=events)log_error("FAIL: anonymous pressure raised an OOM event");
+		if(observed<0||observed_after!=observed)
+			log_error("FAIL: ipcbus OOM event counter changed during anonymous pressure");
+	}
 out:
 	if(mm)mm_unref(mm);
 	filemap_destroy(&m);
