@@ -5577,6 +5577,18 @@ static ssize_t read_test_path(const char*path,char*buffer,size_t capacity){
 		if(n==0)break;
 		total+=n;
 	}
+	if((size_t)total==capacity-1){
+		char extra;
+		n=read(fd,&extra,1);
+		if(n<0){close(fd);return -1;}
+		if(n>0){
+			close(fd);
+			buffer[total]=0;
+			printf("ktest: %s exceeds the %zu-byte read buffer\n",path,capacity);
+			errno=EFBIG;
+			return -EFBIG;
+		}
+	}
 	close(fd);
 	buffer[total]=0;
 	return total;
