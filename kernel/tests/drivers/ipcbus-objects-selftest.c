@@ -4709,19 +4709,23 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
+	file*change_loop=NULL,*change_backing=NULL,*change_wrong=NULL;
 	mm_struct*mm=NULL;
 	task*current=task_current();
 	fd_table*saved_files=current?current->files:NULL;
 	bool own_files=false;
 	uintn_t address=0x5c000000U;
-	int backing_fd=-1,number=-1,added=-1;
+	int backing_fd=-1,number=-1,added=-1,change_fd=-1,wrong_fd=-1;
+	int control_fd=-1;
+	int change_number=-1;
 	intn_t result=-1;
-	char name[FILE_NAME_MAX];
+	char name[FILE_NAME_MAX],change_name[FILE_NAME_MAX];
 	static char sysfs_path[FILE_PATH_MAX],collision_path[FILE_PATH_MAX];
 	static char sysfs_value[FILE_PATH_MAX],backing_path[FILE_PATH_MAX];
 	struct loop_config config={0};
 	struct loop_info64 status={0};
 	struct loop_backing_info backing_info;
+	uint8_t change_data[BLOCK_SECTOR_SIZE],change_readback[BLOCK_SECTOR_SIZE];
 	sysfs_attribute collision={0};
 	void*direct_buffer=NULL;
 	bool collision_registered=false;
@@ -4795,8 +4799,52 @@ static void loop_linux_ioctl_tests(file*backing){
 		"direct loop I/O uses an aligned backing request");
 	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result),
 		"LOOP_SET_DIRECT_IO enables supported direct I/O");
-	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,0,NULL,&result),
-		"LOOP_SET_DIRECT_IO can clear the effective flag");
+	memset(change_data,0xa5,sizeof(change_data));
+	check(!shmem_file_create("loop-change-backing",8192,
+		FILE_READ|FILE_WRITE,&change_backing)&&
+		!file_pwrite(change_backing,0,change_data,sizeof(change_data)),
+		"create a replacement loop backing");
+	if(change_backing){
+		change_fd=fd_install(file_ref(change_backing),0,0);
+		check(change_fd>=0,"install the replacement backing FD");
+	}
+	check(file_ioctl(loop,LOOP_CHANGE_FD,(uint64_t)backing_fd,NULL,&result)==EINVAL,
+		"LOOP_CHANGE_FD rejects a writable loop");
+	check(!file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result)&&
+		result>=0&&result<LOOP_LIMIT,"allocate a loop for LOOP_CHANGE_FD");
+	if(result>=0&&result<LOOP_LIMIT){
+		change_number=(int)result;
+		snprintf(change_name,sizeof(change_name),"/dev/loop%d",change_number);
+		check(!file_open(NULL,&change_loop,change_name,FILE_READ),
+			"open a read-only loop for LOOP_CHANGE_FD");
+		if(change_loop){
+			check(!file_ioctl(change_loop,LOOP_SET_FD,(uint64_t)backing_fd,
+				NULL,&result),"bind a read-only loop for LOOP_CHANGE_FD");
+			check(change_fd>=0&&
+				!file_ioctl(change_loop,LOOP_CHANGE_FD,(uint64_t)change_fd,
+				NULL,&result),"LOOP_CHANGE_FD switches equal-size backing");
+			check(!file_pread(change_loop,0,change_readback,sizeof(change_readback))&&
+				!memcmp(change_readback,change_data,sizeof(change_readback)),
+				"LOOP_CHANGE_FD exposes the replacement contents");
+			check(!shmem_file_create("loop-change-small",512,
+				FILE_READ|FILE_WRITE,&change_wrong),
+				"create a wrong-size replacement backing");
+			if(change_wrong)wrong_fd=fd_install(file_ref(change_wrong),0,0);
+			check(wrong_fd>=0&&file_ioctl(change_loop,(uint64_t)LOOP_CHANGE_FD,
+				(uint64_t)wrong_fd,NULL,&result)==EINVAL,
+				"LOOP_CHANGE_FD rejects a different-size backing");
+		control_fd=fd_install(file_ref(control),0,0);
+		check(control_fd>=0&&file_ioctl(change_loop,LOOP_CHANGE_FD,
+			(uint64_t)control_fd,
+				NULL,&result)==EINVAL,
+				"LOOP_CHANGE_FD rejects a different backing type");
+		}
+	}
+	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,0,NULL,&result)&&
+		!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
+		!(status.lo_flags&LO_FLAGS_DIRECT_IO),
+		"LOOP_SET_DIRECT_IO clears the effective flag");
 	{
 		static const char*const attrs[]={"offset","sizelimit","autoclear","partscan","dio"};
 		static char attr_path[FILE_PATH_MAX],expected[64];
@@ -4843,7 +4891,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 			!(status.lo_flags&LO_FLAGS_READ_ONLY)&&
-			(status.lo_flags&LO_FLAGS_DIRECT_IO),
+			!(status.lo_flags&LO_FLAGS_DIRECT_IO),
 			"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
 	memzero(&status,sizeof(status));
 	status.lo_sizelimit=1024;
@@ -4932,12 +4980,28 @@ static void loop_linux_ioctl_tests(file*backing){
 			"the index returned by LOOP_CTL_ADD can be removed");
 	}
 out:
+	if(change_loop){
+		(void)file_ioctl(change_loop,LOOP_CLR_FD,0,NULL,&result);
+		file_close(change_loop);
+		change_loop=NULL;
+	}
+	if(change_number>=0){
+		selftest_wait_while(!loop_backing_info(change_name+5,&backing_info)&&
+			backing_info.configured)task_msleep(1);
+		if(control)(void)file_ioctl(control,LOOP_CTL_REMOVE,
+			(uint64_t)change_number,NULL,&result);
+	}
 	if(collision_registered)(void)sysfs_unregister_attribute(&collision);
 	if(loop)file_close(loop);
 	if(third_open)file_close(third_open);
 	if(second)file_close(second);
 	if(unbound)file_close(unbound);
 	if(backing_fd>=0)fd_close(backing_fd);
+	if(change_fd>=0)fd_close(change_fd);
+	if(wrong_fd>=0)fd_close(wrong_fd);
+	if(control_fd>=0)fd_close(control_fd);
+	if(change_backing)file_close(change_backing);
+	if(change_wrong)file_close(change_wrong);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);
 	free(direct_buffer);
