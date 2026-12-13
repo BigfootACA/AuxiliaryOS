@@ -66,6 +66,7 @@ extern int loop_configure_slot(unsigned index,const struct loop_device_config*co
 extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
 extern void loop_set_open_test_hook(void(*hook)(void*private),void*private);
 extern void loop_set_remove_test_hook(void(*hook)(void*private),void*private);
+extern void loop_set_sysfs_read_test_hook(void(*hook)(void*private),void*private);
 extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void*private);
 #include"../../firmware/acpi/object-private.h"
 #if defined(__aarch64__)
@@ -5028,29 +5029,58 @@ static int loop_object_detach(const char*name,int64_t instance){
 typedef struct loop_sysfs_rollback_race{
 	char reader_path[FILE_PATH_MAX];
 	unsigned index,publishes,holds;
+	bool reader_started,callback_paused;
 	file*backing;
 	struct loop_device_config config;
 	task*reader;
 	completion entered,held,release,unregister_started,configure_done,reader_done;
+	completion callback_entered,continue_read,publish_entered,publish_continue;
 	int reader_result,configure_result;
 	int publish_wait_result;
 }loop_sysfs_rollback_race;
 
 static void loop_sysfs_rollback_hold(void*arg){
 	loop_sysfs_rollback_race*race=arg;
-	complete(&race->held);
+	complete(&race->entered);
+}
+
+static void loop_sysfs_rollback_reader_callback(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	if(__atomic_exchange_n(&race->callback_paused,true,__ATOMIC_ACQ_REL))return;
+	complete(&race->callback_entered);
+	(void)wait_for_completion(&race->continue_read);
 }
 
 static void loop_sysfs_rollback_unregister(void*arg){
 	loop_sysfs_rollback_race*race=arg;
 	complete(&race->unregister_started);
-	complete(&race->release);
+}
+
+static int loop_sysfs_rollback_reader(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	file*fo=NULL;
+	char value[128];
+	size_t done=0;
+	int r=ENOENT;
+	for(unsigned tries=0;tries<500&&r;tries++){
+		r=file_open(NULL,&fo,race->reader_path,FILE_READ);
+		if(r)task_msleep(1);
+	}
+	if(!r){
+		(void)wait_for_completion(&race->release);
+		r=file_read(fo,value,sizeof(value),&done);
+		file_close(fo);
+	}
+	race->reader_result=r;
+	complete(&race->reader_done);
+	return 0;
 }
 
 static void loop_sysfs_rollback_publish(void*arg){
 	loop_sysfs_rollback_race*race=arg;
-	if(++race->publishes!=2)return;
-	race->publish_wait_result=0;
+	race->publishes++;
+	complete(&race->publish_entered);
+	(void)wait_for_completion(&race->publish_continue);
 }
 
 static int loop_sysfs_rollback_configure(void*arg){
@@ -5063,20 +5093,27 @@ static int loop_sysfs_rollback_configure(void*arg){
 static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	file*backing,file*control
 ){
-	loop_sysfs_rollback_race race={0};
-	sysfs_attribute collision={0};
+	static loop_sysfs_rollback_race race;
+	static sysfs_attribute collision;
+	static char collision_path[FILE_PATH_MAX];
 	task*configure=NULL;
-	bool configure_started=false;
+	bool configure_started=false,reader_opened=false;
 	intn_t result=-1;
 	int code,r;
-	char loop_path[64],collision_path[FILE_PATH_MAX];
+	char loop_path[64];
 	if(!backing||!control)return;
+	memzero(&race,sizeof(race));
+	memzero(&collision,sizeof(collision));
 	completion_init(&race.entered,"loop-sysfs-rollback-entered");
 	completion_init(&race.held,"loop-sysfs-rollback-held");
 	completion_init(&race.release,"loop-sysfs-rollback-release");
 	completion_init(&race.unregister_started,"loop-sysfs-rollback-unregister");
 	completion_init(&race.configure_done,"loop-sysfs-rollback-configure");
 	completion_init(&race.reader_done,"loop-sysfs-rollback-reader-done");
+	completion_init(&race.callback_entered,"loop-sysfs-rollback-callback-entered");
+	completion_init(&race.continue_read,"loop-sysfs-rollback-continue-read");
+	completion_init(&race.publish_entered,"loop-sysfs-rollback-publish-entered");
+	completion_init(&race.publish_continue,"loop-sysfs-rollback-publish-continue");
 	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
 	check(!r&&result>=0&&result<LOOP_LIMIT,
 		"allocate a loop for the sysfs rollback deadlock test");
@@ -5097,36 +5134,59 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	sysfs_attribute_set_hold_test_hook(loop_sysfs_rollback_hold,&race);
 	sysfs_attribute_set_unregister_test_hook(loop_sysfs_rollback_unregister,&race);
 	sysfs_attribute_set_publish_test_hook(loop_sysfs_rollback_publish,&race);
+	loop_set_sysfs_read_test_hook(loop_sysfs_rollback_reader_callback,&race);
+	race.reader=task_create_kernel_ex("loop-sysfs-rollback-reader",
+		loop_sysfs_rollback_reader,&race,TASK_PRIORITY_DEFAULT,false);
+	race.reader_started=race.reader&&!task_start(race.reader);
+	check(race.reader_started,"start the sysfs rollback reader");
 	configure=task_create_kernel_ex("loop-sysfs-rollback-configure",
 		loop_sysfs_rollback_configure,&race,TASK_PRIORITY_DEFAULT,false);
 	configure_started=configure&&!task_start(configure);
 	check(configure_started,
 		"start the sysfs rollback configure worker");
-	/* The worker was started above; wait for the production rollback result. */
-	if(configure_started){
-		r=wait_for_completion_timeout(&race.configure_done,3000);
-		check(!r,"sysfs rollback completes while an earlier reader is active");
-		if(!r){
-			check(race.configure_result==EEXIST,
-				"sysfs rollback reports the later attribute collision");
-			check(!race.publish_wait_result,
-				"sysfs rollback handshake overlaps reader and publisher");
-			check(!wait_for_completion_timeout(&race.unregister_started,1000),
-				"sysfs rollback reaches unregister with the reader active");
+	if(configure_started&&race.reader_started){
+		for(unsigned step=0;step<32&&!reader_opened;step++){
+			r=wait_for_completion_timeout(&race.publish_entered,2500);
+			if(r)break;
+			complete(&race.publish_continue);
+			reader_opened=!wait_for_completion_timeout(&race.entered,100);
 		}
-		if(!r)check(!task_join(configure,&code)&&!code,
-			"join the sysfs rollback configure worker");
-		else{
+		check(reader_opened,
+			"sysfs reader enters an active attribute during publication");
+		if(reader_opened){
 			complete(&race.release);
-			(void)wait_for_completion_timeout(&race.configure_done,1000);
-			(void)task_join(configure,&code);
+			r=wait_for_completion_timeout(&race.callback_entered,2500);
+			check(!r,"sysfs reader enters its callback before rollback completes");
+			complete(&race.publish_continue);
+			r=wait_for_completion_timeout(&race.unregister_started,2500);
+			check(!r,"rollback unregister starts while the reader is active");
+			complete(&race.continue_read);
+			r=wait_for_completion_timeout(&race.configure_done,3000);
+			check(!r,"sysfs rollback completes while its active reader drains");
+			if(!r)check(race.configure_result==EEXIST,
+				"sysfs rollback reports the later attribute collision");
 		}
-		configure=NULL;
 	}
 	complete(&race.release);
+	complete(&race.publish_continue);
+	complete(&race.continue_read);
+	if(race.reader_started){
+		r=wait_for_completion_timeout(&race.reader_done,1000);
+		check(!r,"sysfs rollback reader leaves its active callback");
+		if(!r)check(race.reader_result==ENXIO,
+			"reader sees an unpublished configuring loop as unavailable");
+		check(!task_join(race.reader,&code)&&!code,
+			"join the sysfs rollback reader");
+	}
+	if(configure){
+		check(!task_join(configure,&code)&&!code,
+			"join the sysfs rollback configure worker");
+		configure=NULL;
+	}
 	sysfs_attribute_set_publish_test_hook(NULL,NULL);
 	sysfs_attribute_set_hold_test_hook(NULL,NULL);
 	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+	loop_set_sysfs_read_test_hook(NULL,NULL);
 	check(!sysfs_unregister_attribute(&collision),
 		"release the later sysfs collision after rollback");
 	for(unsigned tries=0;tries<100&&r==EBUSY;tries++){
@@ -5644,7 +5704,8 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	gendisk*disk,*part;
 	task*holder=NULL,*rescan=NULL,*detach=NULL;
 	bool holder_started=false,rescan_started=false,detach_started=false;
-	bool release_sent=false,release_detach_sent=false,gate_entered=false;
+	bool release_sent=false,release_detach_sent=false,
+		release_rescan_sent=false,gate_entered=false;
 	ipcbus_writer w;
 	const void*data;
 	const char*created;
@@ -5720,12 +5781,15 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	if(rescan_started)gate_entered=!wait_for_completion_timeout(
 		&race.rescan_entered,1000);
 	check(!gate_entered,"rescan gate rejects the post-teardown window");
-	if(gate_entered)complete(&race.release_rescan);
+	if(gate_entered){
+		complete(&race.release_rescan);
+		release_rescan_sent=true;
+	}
 	complete(&race.release_detach);
 	release_detach_sent=true;
 release:
 	if(detach_started&&!release_detach_sent)complete(&race.release_detach);
-	complete(&race.release_rescan);
+	if(!release_rescan_sent)complete(&race.release_rescan);
 	loop_set_detach_test_hook(NULL,NULL);
 	blk_rescan_test_set_hook(NULL,NULL);
 	if(holder_started&&!release_sent)complete(&race.release_partition);

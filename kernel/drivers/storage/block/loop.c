@@ -70,12 +70,20 @@ static int loop_sysfs_size(void*context,size_t*size);
 static const char*const loop_sysfs_names[]={
 	"backing_file","offset","sizelimit","autoclear","partscan","dio"
 };
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*loop_sysfs_read_test_hook)(void*private);
+static loop_sysfs_read_test_hook sysfs_read_test_hook;
+static void*sysfs_read_test_private;
+#endif
 
 static int loop_sysfs_format(loop_device*loop,unsigned index,char*out,size_t size){
 	char value[FILE_PATH_MAX];
 	uint64_t number=0;
 	bool flag=false;
 	if(!loop||index>=ARRAY_SIZE(loop_sysfs_names)||!out)return EINVAL;
+#ifdef CONFIG_FULL_SELFTEST
+	if(sysfs_read_test_hook)sysfs_read_test_hook(sysfs_read_test_private);
+#endif
 	if(loop_state_read(loop)!=LOOP_STATE_BOUND||mutex_trylock(&loop_lock))return ENXIO;
 	if(loop->state!=LOOP_STATE_BOUND){
 		mutex_unlock(&loop_lock);
@@ -172,6 +180,11 @@ void loop_set_open_test_hook(loop_open_test_hook hook,void*private){
 void loop_set_remove_test_hook(loop_open_test_hook hook,void*private){
 	remove_test_hook=hook;
 	remove_test_private=private;
+}
+
+void loop_set_sysfs_read_test_hook(loop_sysfs_read_test_hook hook,void*private){
+	sysfs_read_test_hook=hook;
+	sysfs_read_test_private=private;
 }
 #endif
 
