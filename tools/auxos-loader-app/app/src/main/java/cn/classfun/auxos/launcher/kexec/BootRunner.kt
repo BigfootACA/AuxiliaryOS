@@ -53,6 +53,11 @@ class BootRunner(private val context: Context) {
         /** up to 10 s for those processes to exit: their VM is stopped and reclaimed on the way out */
         const val WAIT_VMS = "for i in \$(seq 100); do left=; for v in \$vms; do " +
             "if [ -d /proc/\$v ]; then left=1; fi; done; if [ -z \"\$left\" ]; then break; fi; sleep 0.1; done"
+        const val TRACEFS = "/sys/kernel/tracing"
+        /** every tracing instance removed (or, if one is still open, shrunk), the top ring buffer shrunk */
+        const val DROP_TRACE = "for i in $TRACEFS/instances/*; do if [ -d \"\$i\" ]; then " +
+            "rmdir \"\$i\" 2>/dev/null || echo 1 > \"\$i/buffer_size_kb\"; fi; done; " +
+            "if [ -w $TRACEFS/buffer_size_kb ]; then echo 1 > $TRACEFS/buffer_size_kb; fi"
     }
 
     data class Plan(
@@ -137,7 +142,9 @@ class BootRunner(private val context: Context) {
             // Xiaomi kernel keeps a camera reserve pool and a reclaim page pool
             // allocated; turned off, their pages go back to the free lists. A
             // Gunyah VM keeps the memory lent to it until its VMM exits: end each
-            // VMM, so its driver stops the VM and takes that memory back.
+            // VMM, so its driver stops the VM and takes that memory back. The
+            // tracing ring buffers (vendor instances and the top one) give
+            // their pages back when removed or shrunk.
             if (plan.fullMem) {
                 Root.sh(
                     FIND_VMS,
@@ -146,10 +153,11 @@ class BootRunner(private val context: Context) {
                     "sync",
                     "if [ -w $RESERVE_POOL ]; then echo 0 > $RESERVE_POOL; fi",
                     "if [ -w $MI_RECLAIM ]; then echo 'efficiency 0' > $MI_RECLAIM; echo cleanup > $MI_RECLAIM; fi",
+                    DROP_TRACE,
                     "echo 3 > /proc/sys/vm/drop_caches",
                     "echo 1 > /proc/sys/vm/compact_memory",
                 )
-                listener.log("vm: VMs stopped, synced, vendor pools off, caches dropped, memory compacted", false)
+                listener.log("vm: VMs stopped, synced, vendor pools off, tracing dropped, caches dropped, memory compacted", false)
             }
             listener.log("reboot: framework reboot, $TRIGGER", false)
             listener.beforeJump()
