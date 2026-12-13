@@ -176,7 +176,7 @@ static int apply_maps(view_plan*plans,size_t count){
 	}
 	for(size_t i=0;i<count;i++){
 		insert_area_locked(plans[i].view->mm,plans[i].prepared[0]);
-		mm_mapped_pages_add(plans[i].view->mm,
+		mm_mapped_pages_add_area(plans[i].view->mm,plans[i].prepared[0],
 			plans[i].view->size/PAGE_SIZE);
 		plans[i].prepared[0]=NULL;
 	}

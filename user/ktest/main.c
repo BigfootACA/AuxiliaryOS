@@ -7014,7 +7014,7 @@ static void test_procfs(void){
 		if(!getrlimit(RLIMIT_NOFILE,&old_limit)&&
 			!setrlimit(RLIMIT_NOFILE,&wide_limit)){
 			fdsize_ok=read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
-				strstr(text,"FDSize:\t1048576\n")!=NULL;
+				strstr(text,"FDSize:\t512\n")!=NULL;
 			(void)setrlimit(RLIMIT_NOFILE,&old_limit);
 		}
 		check(fdsize_ok,"procfs status reports the fdtable allocation");

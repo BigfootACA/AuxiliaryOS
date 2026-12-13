@@ -42,11 +42,12 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 	gid_t gid;
 	bool privileged;
 	bool ids_ok=true;
+	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
 	if(!target||!caller||!caller->valid)return false;
-	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS&&
-		mode!=TASK_PTRACE_ATTACH_FSCREDS&&mode!=TASK_PTRACE_ATTACH_REALCREDS)
+	if(base!=TASK_PTRACE_FSCREDS&&base!=TASK_PTRACE_REALCREDS&&
+		base!=TASK_PTRACE_ATTACH_FSCREDS&&base!=TASK_PTRACE_ATTACH_REALCREDS)
 		return false;
-	if(mode==TASK_PTRACE_FSCREDS||mode==TASK_PTRACE_ATTACH_FSCREDS){
+	if(base==TASK_PTRACE_FSCREDS||base==TASK_PTRACE_ATTACH_FSCREDS){
 		if(caller->invalid&(PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID))
 			ids_ok=false;
 		uid=caller->euid;
@@ -75,8 +76,12 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 }
 
 static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
-	return ptrace_dac_as_locked(target,mode,caller)&&
-		security_ptrace_access_check(target,mode,caller)==0;
+	if(!ptrace_dac_as_locked(target,mode,caller))return false;
+	if(target&&caller&&target->tgid==caller->tgid)return true;
+	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
+	return (mode&TASK_PTRACE_NOAUDIT?
+		security_ptrace_access_check_noaudit(target,base,caller):
+		security_ptrace_access_check(target,base,caller))==0;
 }
 
 static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){

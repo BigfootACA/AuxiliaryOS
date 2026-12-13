@@ -198,6 +198,17 @@ struct mm_struct{
 	uintn_t start_stack;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+	/* O(1) virtual-memory and resident-page accounting for procfs. */
+	size_t total_vm;
+	size_t locked_vm;
+	size_t pinned_vm;
+	size_t data_vm;
+	size_t stack_vm;
+	size_t exec_vm;
+	size_t lib_vm;
+	size_t rss_anon_pages;
+	size_t rss_file_pages;
+	size_t rss_shmem_pages;
 	/* High-water values are retained in pages for Linux task_mem(). */
 	size_t hiwater_vm;
 	size_t hiwater_rss;

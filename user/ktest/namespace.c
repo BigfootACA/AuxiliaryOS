@@ -1335,6 +1335,13 @@ static void test_time_isolation(void){
 	long long parent_start_stat=-1;
 	int fd,status;
 	pid_t pid;
+	{
+		int initial=open("/proc/self/timens_offsets",O_WRONLY);
+		errno=0;
+		check(initial>=0&&write(initial,"1 0 0\n",6)<0&&errno==EACCES,
+			"time: initial namespace offsets are frozen");
+		if(initial>=0)close(initial);
+	}
 	pid=fork();
 	if(pid==0){
 		if(unshare(CLONE_NEWTIME|CLONE_NEWUTS))_exit(60);
@@ -1363,6 +1370,9 @@ static void test_time_isolation(void){
 		"time: reject unnormalized offsets");
 	check(write(fd,numeric,sizeof(numeric)-1)==(ssize_t)(sizeof(numeric)-1),
 		"time: accept numeric clock names");
+	errno=0;
+	check(pwrite(fd,numeric,sizeof(numeric)-1,1)<0&&errno==EINVAL,
+		"time: timens offsets reject nonzero pwrite offsets");
 	check(write(fd,offsets,sizeof(offsets)-1)==(ssize_t)(sizeof(offsets)-1),
 		"time: configure future offsets before fork");
 	close(fd);

@@ -832,7 +832,7 @@ static int task_root_write_generation(ipcbus_writer*w){
 
 static void task_root_write_capabilities(ipcbus_writer*w){
 	static const char*const properties[]={"Count","Generation","Capabilities"};
-	static const char*const methods[]={"ListPage","Self"};
+	static const char*const methods[]={"ListPage","Self","Lookup"};
 	static const char*const channels[]={"Changed","Events"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
@@ -1012,9 +1012,52 @@ static const kobject_bus_property task_root_properties[]={
 	RPROP("Generation",INTEGER,TASK_ROOT_PROP_GENERATION),
 	RPROP("Capabilities",MAP,TASK_ROOT_PROP_CAPABILITIES),
 };
+
+/* Resolve a PID in the caller's namespace and return its global task object. */
+static int task_root_lookup(ipcbus_kcall*call,void*data){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_kread read={0};
+	pid_namespace*ns=NULL;
+	task*t=NULL;
+	int64_t value;
+	char name[16],path[IPCBUS_PATH_MAX];
+	int r;
+	(void)data;
+	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||
+		ipcbus_view_count(request)!=1||
+		strcmp(ipcbus_view_key_at(request,0,NULL),"pid")||
+		!ipcbus_view_int(ipcbus_view_get(request,"pid"),&value)||
+		value<=0||value>INT32_MAX)return -EINVAL;
+	ipcbus_kcall_sender(call,&read.pid,&read.tgid,NULL);
+	ipcbus_kcall_creds(call,&read.uid,&read.gid);
+	read.kernel=!read.pid;
+	r=task_read_namespace(&read,&ns);
+	if(r)return -r;
+	t=task_find_ns_get(ns,(uint32_t)value,false);
+	task_namespace_put(ns);
+	if(!t||task_gone(t)){task_put(t);return -ESRCH;}
+	task_views_sync();
+	snprintf(name,sizeof(name),"%d",(int)t->pid);
+	r=kobject_bus_path(path,sizeof(path),TASK_PATH,name);
+	uint64_t start=t->start_ns,instance=t->instance;
+	task_put(t);
+	if(r)return -r;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
+	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,start);
+	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+	ipcbus_write_map_end(&w);
+	r=kobject_bus_reply(call,&w);
+	ipcbus_writer_fini(&w);
+	return r?-r:0;
+}
+
 static const kobject_bus_method task_root_methods[]={
 	{.name="ListPage",.call=task_root_list_page,.mode=0555,.group=0},
 	{.name="Self",.call=task_root_self,.mode=0555,.group=0},
+	{.name="Lookup",.call=task_root_lookup,.mode=0555,.group=0},
 };
 static const kobject_bus_desc task_root_desc={
 	.properties=task_root_properties,.nproperties=ARRAY_SIZE(task_root_properties),

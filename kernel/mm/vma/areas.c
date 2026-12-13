@@ -144,13 +144,10 @@ size_t mm_locked_pages_in_range(mm_struct*mm,uintn_t start,size_t len){
 }
 
 size_t mm_virtual_pages(mm_struct*mm){
-	size_t pages=0;
+	size_t pages;
 	if(!mm)return 0;
 	spinlock_lock(&mm->lock);
-	for(list*l=list_first(mm->areas);l;l=list_next(l)){
-		container_val(a,l,vm_area,node);
-		pages+=(a->end-a->start)/PAGE_SIZE;
-	}
+	pages=mm->total_vm;
 	spinlock_unlock(&mm->lock);
 	return pages;
 }
@@ -302,7 +299,7 @@ void mm_object_put(mm_struct*mm){
  * it passes through once a call, not once a page. A run that will not
  * go at once goes a page at a time, as it always did.
  */
-static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
+static void unmap_run(mm_struct*mm,vm_area*a,uintn_t start,page**pages,size_t n){
 	bool whole;
 	if(!n)return;
 #if defined(HAVE_mmu_clear_page_leaf_deferred)
@@ -338,7 +335,7 @@ static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
 			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		}
 		if(mm->mapped_pages>mm->hiwater_rss)mm->hiwater_rss=mm->mapped_pages;
-		if(mm->mapped_pages>0)mm->mapped_pages--;
+		mm_mapped_pages_sub_area(mm,a,1);
 	}
 }
 
@@ -355,13 +352,13 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	for(va=a->start;va<a->end;){
 		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL){
 			// a hole ends the run
-			unmap_run(mm,run_start,run,n);
+		unmap_run(mm,a,run_start,run,n);
 			n=0;
 			va=mm_walk_next(va,d,lvl,a->end);
 			continue;
 		}
 		if(n==UNMAP_RUN_MAX){
-			unmap_run(mm,run_start,run,n);
+			unmap_run(mm,a,run_start,run,n);
 			n=0;
 		}
 		if(!n)run_start=va;
@@ -369,7 +366,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 			phys_to_page(ADDR_FROM_PAGE(d->page));
 		va+=PAGE_SIZE;
 	}
-	unmap_run(mm,run_start,run,n);
+	unmap_run(mm,a,run_start,run,n);
 }
 
 void unmap_file_area_locked(
@@ -824,7 +821,7 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,
 				hole.backing=NULL;
 				unmap_area_pages(mm,&hole);
 			}
-			a->end=start;
+			mm_area_resize_locked(mm,a,a->start,start);
 			insert_area_locked(mm,tail);
 			continue;
 		}
@@ -836,10 +833,10 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,
 			else cut.start=a->start,cut.end=end;
 			unmap_area_pages(mm,&cut);
 		}
-		if(a->start<start)a->end=start;
+		if(a->start<start)mm_area_resize_locked(mm,a,a->start,start);
 		else{
 			a->offset+=(off_t)(end-a->start);
-			a->start=end;
+			mm_area_resize_locked(mm,a,end,a->end);
 		}
 	}while((l=n));
 	return 0;
@@ -1264,7 +1261,7 @@ int populate_shared_file_page_locked(
 	arch_flush_tlb_after_map(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
-	mm_mapped_pages_add(mm,1);
+	mm_mapped_pages_add_area(mm,a,1);
 	/* The PTE now owns the reference acquired for this mapping. */
 	p=NULL;
 	r=0;

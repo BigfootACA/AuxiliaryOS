@@ -23,6 +23,7 @@
 
 static time_namespace time_initial={
 	.ns={.state=NS_LIVE,.refs=1},
+	.frozen=true,
 };
 
 static int time_create(ns_common*parent,ns_common**out){

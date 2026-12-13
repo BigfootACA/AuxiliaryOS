@@ -95,6 +95,19 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 extern void security_audit_capable(const struct task *task,unsigned cap,int result);
 extern void security_audit_flush(void);
 
+/* Linux PTRACE_MODE_NOAUDIT: run the hooks without emitting a denial audit. */
+static inline int security_ptrace_access_check_noaudit(
+	const struct task*task,unsigned mode,const struct task_ptrace_creds*caller){
+	if(!security_hook_active(ptrace_access_check))return 0;
+	const struct security_hook_heads*heads=security_hooks;
+	for(unsigned i=0;i<heads->ptrace_access_check.count;i++){
+		int result=security_audit_errno(
+			heads->ptrace_access_check.hooks[i](task,mode,caller));
+		if(result)return result;
+	}
+	return 0;
+}
+
 #define SECURITY_DISPATCH_int(name, params, args) \
 	static inline int security_##name params { \
 		if (!security_hook_active(name)) return 0; \

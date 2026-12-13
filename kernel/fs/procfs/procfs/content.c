@@ -110,7 +110,8 @@ static bool refresh_text_on_rewind(proc_kind kind){
 	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
 		kind==PROC_NET_UDP6||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE||
 		kind==PROC_DISKSTATS||kind==PROC_UPTIME||kind==PROC_PID_MAPS||
-		kind==PROC_PID_ENVIRON||kind==PROC_PID_NUMA_MAPS;
+		kind==PROC_PID_ENVIRON||kind==PROC_PID_NUMA_MAPS||
+		kind==PROC_PID_STAT||kind==PROC_PID_STATUS;
 }
 
 static bool captured_mm_live(proc_node*n){
@@ -150,7 +151,9 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 		free(n->text);
 		n->text=NULL,n->text_len=0,n->text_built=true;
 		mutex_unlock(&n->text_lock);
-		return 0;
+		if(n->task&&n->task->scope==TASK_KERN&&
+			(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS))return 0;
+		return ESRCH;
 	}
 	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));
 	if(r==0&&(uint64_t)pos<n->text_len){

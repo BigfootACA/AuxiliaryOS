@@ -10,7 +10,7 @@ void mm_pinned_split_locked(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*t
 	tail->pinned=mm_pinned_ref(area->pinned);
 	tail->backing=area->backing?file_ref(area->backing):NULL;
 	tail->mempolicy=mempolicy_ref(area->mempolicy);
-	area->end=boundary;
+	mm_area_resize_locked(mm,area,area->start,boundary);
 	insert_area_locked(mm,tail);
 }
 
@@ -39,7 +39,7 @@ void mm_pinned_merge_locked(mm_struct*mm,vm_area**released){
 			node=next;
 			continue;
 		}
-		area->end=tail->end;
+	mm_area_resize_locked(mm,area,area->start,tail->end);
 		remove_area_locked(mm,tail);
 		/* Pinned, policy and page releases can wait for their last reference. */
 		defer_area_release_locked(tail,released);

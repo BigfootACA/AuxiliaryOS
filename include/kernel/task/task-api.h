@@ -123,8 +123,10 @@ typedef enum task_ptrace_mode{
 	TASK_PTRACE_REALCREDS,
 	TASK_PTRACE_FSCREDS,
 	TASK_PTRACE_ATTACH_REALCREDS,
-	TASK_PTRACE_ATTACH_FSCREDS
+	TASK_PTRACE_ATTACH_FSCREDS,
+	TASK_PTRACE_NOAUDIT=0x100
 }task_ptrace_mode;
+#define TASK_PTRACE_MODE_MASK 0xff
 extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
 extern void task_ptrace_creds_current(task_ptrace_creds*out);

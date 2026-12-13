@@ -19,7 +19,7 @@ int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	tail->pinned=mm_pinned_ref(a->pinned);
 	tail->mempolicy=mempolicy_ref(a->mempolicy);
 	tail->offset=a->offset+(off_t)(addr-a->start);
-	a->end=addr;
+	mm_area_resize_locked(mm,a,a->start,addr);
 	insert_area_locked(mm,tail);
 	return 0;
 }
@@ -156,7 +156,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 			page_ref_dec(p);
 			return error;
 		}
-		mm_mapped_pages_add(mm,1);
+		mm_mapped_pages_add_area(mm,a,1);
 		arch_flush_tlb_after_map(to+off);
 	}
 	return 0;
@@ -196,7 +196,7 @@ uintn_t mm_remap_area(
 	if(find_free_area_locked(mm,old_end,new_len-old_len)==old_end){
 		error=mm_notify_begin_locked(mm,&range,old_end,old_addr+new_len,MM_INVALIDATE_POPULATE);
 		if(error)goto done;
-		a->end=old_addr+new_len;
+		mm_area_resize_locked(mm,a,a->start,old_addr+new_len);
 		addr=old_addr;
 		goto done;
 	}
@@ -307,7 +307,7 @@ static size_t reclaim_mm_locked(
 					cgroup_memory_drop_file_cache(p,false))
 					refs=page_ref_dec(p);
 				if(refs==0)free_page(p);
-				if(mm->mapped_pages>0)mm->mapped_pages--;
+				mm_mapped_pages_sub_area(mm,a,1);
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
 				mm_notify_end_locked(&range);
 				if(refs==0)reclaimed++;

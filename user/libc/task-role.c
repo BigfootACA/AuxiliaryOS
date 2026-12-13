@@ -38,31 +38,32 @@ static int task_path(pid_t pid,char*path,size_t size){
 		free(self);
 		return 0;
 	}
-	char status_path[64];
-	if(snprintf(status_path,sizeof(status_path),"/proc/%d/status",(int)pid)<0||
-		(size_t)snprintf(status_path,sizeof(status_path),"/proc/%d/status",(int)pid)>=sizeof(status_path)){
-		errno=ENAMETOOLONG;
+	int bus=ipcbus_create();
+	if(bus<0)return -1;
+	ipcbus_writer request;
+	ipcbus_result reply={0};
+	ipcbus_writer_init(&request,NULL,0);
+	ipcbus_write_map_begin(&request);
+	ipcbus_write_key(&request,"pid");ipcbus_write_int(&request,pid);
+	ipcbus_write_map_end(&request);
+	int r=ipcbus_call_method_writer(bus,"/kernel/task","Lookup",&request,&reply);
+	ipcbus_writer_fini(&request);
+	if(r<0||reply.status<0){
+		int saved=r<0?errno:(int)-reply.status;
+		if(!r)ipcbus_result_release(bus,&reply);
+		ipcbus_destroy(bus);
+		errno=saved?:ESRCH;
 		return -1;
 	}
-	int fd=open(status_path,O_RDONLY|O_CLOEXEC);
-	if(fd<0)return -1;
-	char*text=malloc(4096);
-	if(!text){close(fd);errno=ENOMEM;return -1;}
-	ssize_t n=read(fd,text,4095);
-	close(fd);
-	if(n<=0){free(text);errno=ESRCH;return -1;}
-	text[n]=0;
-	char*line=strstr(text,"NStgid:\t");
-	if(!line){free(text);errno=ESRCH;return -1;}
-	char*end;
-	long global=strtol(line+7,&end,10);
-	if(global<=0||end==line+7){free(text);errno=ESRCH;return -1;}
-	free(text);
-	if(snprintf(path,size,"/kernel/task/%ld",global)<0||
-		(size_t)snprintf(path,size,"/kernel/task/%ld",global)>=size){
-		errno=ENAMETOOLONG;
+	const char*value=ipcbus_view_string(ipcbus_view_get(reply.value,"path"),NULL);
+	if(!value||strlcpy(path,value,size)>=size){
+		ipcbus_result_release(bus,&reply);
+		ipcbus_destroy(bus);
+		errno=value?ENAMETOOLONG:EPROTO;
 		return -1;
 	}
+	ipcbus_result_release(bus,&reply);
+	ipcbus_destroy(bus);
 	return 0;
 }
 

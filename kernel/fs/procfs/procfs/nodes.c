@@ -169,9 +169,16 @@ static proc_node*new_node(
 }
 
 task*proc_task_get(const proc_node*n){
+	task*t;
 	if(!n||!n->pid_ns||n->pid<=0)return NULL;
-	if(n->task)return task_get(n->task);
-	return task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
+	if(n->task)t=task_get(n->task);
+	else t=task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
+	if(!t)return NULL;
+	sched_lock_acquire();
+	bool dead=t->state==TASK_DEAD;
+	sched_lock_release();
+	if(dead){task_put(t);return NULL;}
+	return t;
 }
 
 static void proc_mm_release(proc_node*n){
@@ -250,9 +257,11 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 	if(!n->owner_valid&&n->pid>0&&
 		(n->kind==PROC_PID_DIR||n->kind>=PROC_PID_CMDLINE)&&
 		(owner=proc_task_get(n))!=NULL){
+		mm_struct*owner_mm=task_mm_ref(owner);
 		bool root=owner->scope==TASK_KERN||
-			(n->kind!=PROC_PID_DIR&&owner->mm&&
-			__atomic_load_n(&owner->mm->nondumpable,__ATOMIC_ACQUIRE));
+			(n->kind!=PROC_PID_DIR&&owner_mm&&
+			__atomic_load_n(&owner_mm->nondumpable,__ATOMIC_ACQUIRE));
+		if(owner_mm)mm_unref(owner_mm);
 		n->owner_uid=root?0:owner->euid;
 		n->owner_gid=root?0:owner->egid;
 		n->owner_valid=true;
@@ -290,7 +299,11 @@ static int bind_proc_task(proc_node*n){
 	task_ptrace_mode mode=n->kind==PROC_PID_MEM?
 		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
 	int r=task_ptrace_mm_get(t,mode,&n->mm);
-	if(r)return r;
+	if(r){
+		if(r==ESRCH&&t->scope==TASK_KERN&&
+			(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS))return 0;
+		return r;
+	}
 	if(!mm_object_get(n->mm)){
 		mm_unref(n->mm);
 		n->mm=NULL;
@@ -447,9 +460,16 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 						if(n->pid_ns)ns_put(&n->pid_ns->ns);
 						free(n);
 						return r;
-					}else
-						(void)task_ptrace_mm_get(n->task,
-							TASK_PTRACE_FSCREDS,&n->mm);
+					}else{
+						mm_struct*held=NULL;
+						if(!task_ptrace_mm_get(n->task,TASK_PTRACE_FSCREDS,&held)&&held){
+							if(mm_object_get(held)){
+								n->mm=held;
+								n->mm_object_hold=true;
+								mm_unref(held);
+							}else mm_unref(held);
+						}
+					}
 				}
 			}
 			break;
@@ -552,11 +572,15 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 		void*value=NULL;size_t size=0;uint64_t flags=0;
 		task*target=proc_task_get(n);
 		if(!target)r=ESRCH;
-		else if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
-			task_put(target);r=EACCES;
-		}else{
+		else if(target->state==TASK_ZOMBIE||target->state==TASK_DEAD){task_put(target);r=ESRCH;}
+		else{
 			size=count;
 			r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags);
+			if(r==E2BIG){
+				size_t full=size;
+				r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&full,&flags);
+				if(!r)size=full;
+			}
 			task_put(target);
 			if(!r){
 				if((uint64_t)off<size){
@@ -684,10 +708,6 @@ static int write_task_comm(proc_node*n,const void*buffer,size_t count,
 		task_put(target);
 		RET(EINVAL);
 	}
-	if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
-		task_put(target);
-		RET(EACCES);
-	}
 	r=task_set_comm(target,buffer,length);
 	task_put(target);
 	if(!r)*done=count;
@@ -709,23 +729,19 @@ static int proc_write(
 		return kern_sysrq_proc_write(buffer,count,done);
 	}
 	if(n->kind==PROC_PID_TIMENS_OFFSETS){
-		if(fo->pos)RET(EINVAL);
+		if(off)RET(EINVAL);
 		return write_timens_offsets(n,buffer,count,done);
 	}
 	if(n->kind==PROC_PID_ATTR_VALUE){
-		if(off||count>PAGE_SIZE)RET(EINVAL);
 		task*current=task_current();
+		if(!current||!n->mm||current->mm!=n->mm)RET(EPERM);
 		task*target=proc_task_get(n);
-		if(!target)RET(ESRCH);
-		if(!current||current->mm!=n->mm){
-			task_put(target);RET(EPERM);
-		}
+		if(!target||target->state==TASK_ZOMBIE||target->state==TASK_DEAD){if(target)task_put(target);RET(ESRCH);}
 		if(current!=target){
 			task_put(target);RET(EACCES);
 		}
-		if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
-			task_put(target);RET(EACCES);
-		}
+		if(count>PAGE_SIZE)count=PAGE_SIZE;
+		if(off){task_put(target);RET(EINVAL);}
 		r=security_attr_set(target,n->lsm_id,n->lsm_attr,buffer,count,0);
 		task_put(target);
 		if(!r){*done=count;file_io_advance(fo,pos,count);}

@@ -14,13 +14,11 @@
 #include<kernel/ns/capable.h>
 
 static int task_mems_text(
-	pid_t pid,char*hex,size_t hex_size,char*list,size_t list_size
+	task*t,char*hex,size_t hex_size,char*list,size_t list_size
 ){
 	nodemask_t mask;
-	task*t=task_find_get(pid);
-	if(!t)RET(ENOENT);
+	if(!t)RET(ESRCH);
 	int r=cgroup_task_mems_allowed(t,&mask);
-	task_put(t);
 	if(r)RET(r);
 	unsigned groups=(NUMA_MAX_NODES+31U)/32U;
 	size_t used=0;
@@ -44,6 +42,14 @@ static int task_mems_text(
 int proc_check_dumpable(const proc_node*n){
 	if(n->kind!=PROC_PID_MEM&&
 		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_NUMA_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
+	if(n->task){
+		sched_lock_acquire();
+		bool dead=n->task->state==TASK_ZOMBIE||n->task->state==TASK_DEAD;
+		sched_lock_release();
+		if(dead)return ESRCH;
+	}
+	if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS)&&n->task&&
+		n->task->scope==TASK_KERN&&!n->mm)return 0;
 	return n->task&&n->mm?0:ESRCH;
 }
 
@@ -214,7 +220,7 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 			major(area->dev),minor(area->dev),(unsigned long long)area->ino
 		);
 		if(!r&&(area->path[0]||label)){
-			while(b->len-line_start<72)r=text_append(b," ",1);
+			while(!r&&b->len-line_start<72)r=text_append(b," ",1);
 			if(!r)r=text_append(b," ",1);
 			if(!r)r=text_puts(b,area->path[0]?area->path:label);
 		}
@@ -251,7 +257,7 @@ typedef struct task_mm_stats{
 	uintn_t start_brk,end_brk,arg_start,arg_end,env_start,env_end;
 }task_mm_stats;
 
-/* Snapshot the loader bounds and live mappings while holding the mm lock. */
+/* Snapshot loader bounds and O(1) mm accounting while holding the mm lock. */
 static void task_mm_stats_get(task*t,task_mm_stats*out){
 	mm_struct*mm;
 	if(!out)return;
@@ -272,45 +278,17 @@ static void task_mm_stats_get(task*t,task_mm_stats*out){
 	out->env_end=mm->env_end;
 	out->hiwater_vm_pages=mm->hiwater_vm;
 	out->hiwater_rss_pages=mm->hiwater_rss;
-	for(list*l=list_first(mm->areas);l;l=list_next(l)){
-		container_val(area,l,vm_area,node);
-		uint64_t pages=(area->end-area->start)/PAGE_SIZE;
-		if(!pages)continue;
-		out->vsize_pages+=pages;
-		if(has_bit(area->prot,VM_EXEC)&&!has_bit(area->prot,VM_WRITE)&&
-			!has_bit(area->flags,VM_GROWSDOWN)){
-			uintn_t text_start=MAX(area->start,round_down(mm->start_code,PAGE_SIZE));
-			uintn_t text_end=MIN(area->end,round_up(mm->end_code,PAGE_SIZE));
-			uint64_t text_pages=text_end>text_start?
-				(text_end-text_start)/PAGE_SIZE:0;
-			out->vm_exe_pages+=MIN(text_pages,pages);
-			out->vm_lib_pages+=pages-MIN(text_pages,pages);
-		}
-		if(has_bit(area->prot,VM_WRITE)&&!has_bit(area->prot,VM_EXEC)&&
-			!has_bit(area->flags,VM_SHARED)&&
-			!has_bit(area->flags,VM_GROWSDOWN)){
-			out->vm_data_pages+=pages;
-		}
-		if(has_bit(area->flags,VM_LOCKED))out->vm_lck_pages+=pages;
-		if(has_bit(area->flags,VM_PINNED))out->vm_pin_pages+=pages;
-		if(has_bit(area->flags,VM_GROWSDOWN))
-			out->vm_stk_pages+=pages;
-		for(uintn_t va=area->start;va<area->end;va+=PAGE_SIZE){
-			uint8_t level=0;
-			table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
-			if(!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
-			out->rss_pages++;
-			if(has_bit(area->flags,VM_ANON))out->rss_anon++;
-			else if(area->backing&&shmem_file_is(area->backing))out->rss_shmem++;
-			else out->rss_file++;
-		}
-	}
-	if(out->vsize_pages>mm->hiwater_vm)mm->hiwater_vm=out->vsize_pages;
-	if(out->rss_pages>mm->hiwater_rss)mm->hiwater_rss=out->rss_pages;
-	if(out->vsize_pages>out->hiwater_vm_pages)
-		out->hiwater_vm_pages=out->vsize_pages;
-	if(out->rss_pages>out->hiwater_rss_pages)
-		out->hiwater_rss_pages=out->rss_pages;
+	out->vsize_pages=mm->total_vm;
+	out->rss_pages=mm->mapped_pages;
+	out->rss_anon=mm->rss_anon_pages;
+	out->rss_file=mm->rss_file_pages;
+	out->rss_shmem=mm->rss_shmem_pages;
+	out->vm_lck_pages=mm->locked_vm;
+	out->vm_pin_pages=mm->pinned_vm;
+	out->vm_data_pages=mm->data_vm;
+	out->vm_stk_pages=mm->stack_vm;
+	out->vm_exe_pages=mm->exec_vm;
+	out->vm_lib_pages=mm->lib_vm;
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
 }
@@ -374,12 +352,11 @@ int build_task_text(text_buffer*b,const proc_node*n){
 	char state,comm[TASK_COMM_LEN];
 	pid_t pid,visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
 	int r=0;
-	if(unlikely(!(t=proc_task_get(n))))
-		RET(n->kind==PROC_PID_TIMENS_OFFSETS?ESRCH:ENOENT);
+	if(unlikely(!(t=proc_task_get(n))))RET(ESRCH);
 	pid=task_get_pid(t);
 	if(unlikely(task_info_get(pid,&info)!=0)){
 		task_put(t);
-		RET(n->kind==PROC_PID_TIMENS_OFFSETS?ESRCH:ENOENT);
+		RET(ESRCH);
 	}
 	name=info.name;
 	strlcpy(comm,name,sizeof(comm));
@@ -408,7 +385,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
 			uint64_t start_ns;
 			task_mm_stats mmstats;
-			bool permitted=task_ptrace_may_access(t,TASK_PTRACE_FSCREDS);
+			bool permitted=task_ptrace_may_access(t,
+				TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT);
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
@@ -499,7 +477,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				}
 				sig_qsize=(unsigned)__builtin_popcountll(sig_pending|sig_shared);
 			}
-			r=task_mems_text(n->pid,mems_hex,sizeof(mems_hex),
+			r=task_mems_text(t,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;
 			if((r=cgroup_task_cpus_allowed(t,&cpus))!=0)break;
