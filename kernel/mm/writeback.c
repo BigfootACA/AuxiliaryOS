@@ -13,7 +13,9 @@
 static mutex settings_lock=mutex_initiator("mm-writeback-settings");
 static mutex queue_lock=mutex_initiator("mm-writeback-queue");
 static mutex global_lock=mutex_initiator("mm-writeback-global");
+static mutex domains_lock=mutex_initiator("mm-writeback-domains");
 static workqueue*writeback_queue;
+static list*domains;
 static writeback_domain global_domain;
 static bool global_ready;
 static unsigned expire_msecs=WRITEBACK_DEFAULT_EXPIRE_MSECS;
@@ -21,6 +23,15 @@ static unsigned interval_msecs=WRITEBACK_DEFAULT_INTERVAL_MSECS;
 static unsigned limit_pages=WRITEBACK_DEFAULT_LIMIT_PAGES;
 static ipcbus_kproperty*expire_property,*interval_property,*limit_property;
 static void writeback_rearm(writeback_domain*wb);
+
+static void writeback_rearm_all(void){
+	mutex_lock_uninterruptible(&domains_lock);
+	for(list*node=list_first(domains);node;node=list_next(node)){
+		writeback_domain*wb=container_of(node,writeback_domain,registry);
+		writeback_rearm(wb);
+	}
+	mutex_unlock(&domains_lock);
+}
 
 unsigned dirty_expire_msecs(void){
 	return __atomic_load_n(&expire_msecs,__ATOMIC_RELAXED);
@@ -45,7 +56,7 @@ static int setting_write(ipcbus_kproperty*property,ipcbus_view value,const ipcbu
 	(void)property;(void)sender;
 	if(!ipcbus_view_int(value,&number)||number<0||number>600000)return -EINVAL;
 	__atomic_store_n((unsigned*)private,(unsigned)number,__ATOMIC_RELEASE);
-	if(global_ready)writeback_rearm(&global_domain);
+	writeback_rearm_all();
 	return 0;
 }
 
@@ -293,6 +304,10 @@ int writeback_init(writeback_domain*wb){
 		.dirty=list_queue_initiator,.queue=writeback_queue,
 		.sync_lock=mutex_initiator("writeback-sync")};
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
+	mutex_lock_uninterruptible(&domains_lock);
+	list_obj_add(&domains,&wb->registry);
+	wb->registered=true;
+	mutex_unlock(&domains_lock);
 	return 0;
 }
 
@@ -341,11 +356,21 @@ int writeback_global_retry(writeback_entry*entry){
 
 int writeback_destroy(writeback_domain*wb){
 	if(!wb||!wb->queue)return EINVAL;
-	cancel_delayed_work_sync(&wb->work);
+	mutex_lock_uninterruptible(&domains_lock);
 	mutex_lock_uninterruptible(&wb->lock);
 	bool busy=!list_queue_empty(&wb->dirty);
 	mutex_unlock(&wb->lock);
-	return busy?EBUSY:0;
+	if(busy){
+		mutex_unlock(&domains_lock);
+		return EBUSY;
+	}
+	cancel_delayed_work_sync(&wb->work);
+	if(wb->registered){
+		list_obj_strip(&domains,&wb->registry);
+		wb->registered=false;
+	}
+	mutex_unlock(&domains_lock);
+	return 0;
 }
 
 static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,unsigned pages,

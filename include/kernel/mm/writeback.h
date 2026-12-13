@@ -34,6 +34,7 @@ typedef struct writeback_entry{
 
 /* One address space or backing device's delayed writeback domain. */
 typedef struct writeback_domain{
+	list registry;
 	mutex lock;
 	list_queue dirty;
 	unsigned dirty_pages;
@@ -45,6 +46,7 @@ typedef struct writeback_domain{
 	uint64_t armed_generation;
 	int last_error;
 	bool syncing;
+	bool registered;
 }writeback_domain;
 
 #define WRITEBACK_DEFAULT_EXPIRE_MSECS 2000U

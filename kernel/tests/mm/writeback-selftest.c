@@ -338,6 +338,34 @@ static void settings_test(void){
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+static void domain_policy_rearm_test(void){
+	writeback_domain wb={0};
+	writeback_entry entry={0};
+	unsigned value=0;
+	uint64_t deadline;
+	check(!set_property("DirtyExpireMillis",60000)&&
+		!set_property("DirtyWritebackMillis",60000)&&!writeback_init(&wb),
+		"initialize a per-domain policy rearm fixture");
+	if(!wb.queue)goto restore;
+	check(!writeback_mark_dirty(&wb,&entry,1,write_entry,&value),
+		"admit a long-delay entry to a non-global domain");
+	check(wb.work.timer.due>timer_read_milliseconds()+1000,
+		"a non-global entry starts with the long policy deadline");
+	check(!set_property("DirtyExpireMillis",1)&&
+		!set_property("DirtyWritebackMillis",1),
+		"change policy while a non-global entry is queued");
+	deadline=timer_read_milliseconds()+1000;
+	while(!value&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(value==1,
+		"policy changes rearm an already queued non-global domain");
+	if(entry.queued)(void)writeback_sync(&wb);
+	check(!writeback_destroy(&wb),
+		"destroy the per-domain policy rearm fixture");
+restore:
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
 static void delayed_test(void){
 	writeback_domain wb={0};
 	writeback_entry entry={0};
@@ -532,8 +560,6 @@ static int retry_timer_trigger(void*private){
 			write_entry,&fixture->short_writes);
 		fixture->short_due=fixture->wb->work.timer.due;
 		fixture->short_arm_ms=fixture->short_due-marked_at;
-		(void)set_property("DirtyExpireMillis",60000);
-		(void)set_property("DirtyWritebackMillis",60000);
 		fixture->trigger_done=true;
 		if(result)return result;
 	}
@@ -952,6 +978,20 @@ static void detach_post_drain_mark(void*private){
 	fixture->called=true;
 }
 
+static int detach_failure_entry(void*private){
+	post_drain_fixture*fixture=private;
+	fixture->writes++;
+	return fixture->io.writeback_error;
+}
+
+static void detach_failure_mark(void*private){
+	post_drain_fixture*fixture=private;
+	fixture->called=true;
+	fixture->io.writeback_error=EIO;
+	fixture->result=writeback_global_mark_dirty_scope(&fixture->entry,1,
+		detach_failure_entry,fixture,fixture->fs);
+}
+
 static void lazy_detach_admission_test(void){
 	file*mount=NULL;
 	post_drain_fixture fixture={0};
@@ -987,6 +1027,69 @@ static void lazy_detach_admission_test(void){
 	if(mounted)check(run_umount_bounded(mount,true,&result)&&!result,
 		"clean up the lazy-detach admission fixture");
 	if(fixture.writer)file_unref(fixture.writer);
+	if(mount)file_unref(mount);
+}
+
+static void lazy_detach_rollback_test(void){
+	file*mount=NULL;
+	filesystem*lookup=NULL;
+	post_drain_fixture fixture={0};
+	file*root;
+	unsigned baseline=writeback_global_dirty_pages();
+	int result,fs_refs,root_refs;
+	bool mounted=false;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the lazy-detach rollback fixture");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-detach-rollback",NULL,NULL)!=0){
+		check(false,"mount the lazy-detach rollback fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	fixture.fs=mount->fs;
+	root=fixture.fs->mount;
+	fs_refs=fixture.fs->refcnt;
+	root_refs=root?root->refcnt:0;
+	fixture.io.writeback_error=EIO;
+	check(!writeback_global_mark_dirty_scope(&fixture.entry,1,
+		detach_failure_entry,&fixture,fixture.fs),
+		"queue a failing entry before the first detach barrier");
+	check(run_umount_bounded(mount,true,&result),
+		"run lazy detach with a failing first scoped barrier");
+	check(result==EIO&&filesystem_lookup_mount_checked("/usr/lib",&lookup)==0&&
+		lookup==fixture.fs&&fixture.fs->mount==root&&
+		(!root||root->refcnt==root_refs),
+		"a first-barrier failure leaves the namespace mounted");
+	if(lookup)filesystem_unref(lookup),lookup=NULL;
+	check(fixture.fs->refcnt==fs_refs,
+		"a first-barrier failure balances filesystem references");
+	fixture.io.writeback_error=0;
+	check(!writeback_global_sync_scope(fixture.fs)&&
+		writeback_global_dirty_pages()==baseline,
+		"drain the first-barrier error before the detach retry");
+	filesystem_set_umount_detach_test_hook(detach_failure_mark,&fixture);
+	check(run_umount_bounded(mount,true,&result),
+		"run lazy detach with a failing second scoped barrier");
+	filesystem_set_umount_detach_test_hook(NULL,NULL);
+	check(result==EIO&&fixture.called&&fixture.result==0&&fixture.writes,
+		"the injected second scoped barrier error reaches lazy detach");
+	check(filesystem_lookup_mount_checked("/usr/lib",&lookup)==0&&
+		lookup==fixture.fs&&fixture.fs->mount==root&&
+		(!root||root->refcnt==root_refs),
+		"a failed lazy detach restores its namespace and mount root");
+	if(lookup)filesystem_unref(lookup),lookup=NULL;
+	check(fixture.fs->refcnt==fs_refs,
+		"a failed lazy detach balances its filesystem references");
+	fixture.io.writeback_error=0;
+	check(!writeback_global_sync_scope(fixture.fs)&&
+		writeback_global_dirty_pages()==baseline,
+		"drain the injected lazy-detach error before retrying");
+	check(run_umount_bounded(mount,true,&result)&&!result,
+		"retry lazy detach after restoring the namespace");
+	if(!result)mounted=false;
+	if(mounted)check(run_umount_bounded(mount,true,&result)&&!result,
+		"clean up the lazy-detach rollback fixture");
 	if(mount)file_unref(mount);
 }
 #endif
@@ -1404,6 +1507,7 @@ static void reboot_sync_test(void){
 static int writeback_selftest(void){
 	passed=failed=0;
 	settings_test();
+	domain_policy_rearm_test();
 	delayed_test();
 	limit_test();
 	redirty_test();
@@ -1419,6 +1523,7 @@ static int writeback_selftest(void){
 	write_admission_race_test();
 	unmount_pre_drain_write_test();
 	lazy_detach_admission_test();
+	lazy_detach_rollback_test();
 #endif
 	unmount_busy_test();
 	scoped_barrier_foreign_writer_test();

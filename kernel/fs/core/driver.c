@@ -952,6 +952,21 @@ static void filesystem_writeback_wait_idle(filesystem*fs){
 		task_msleep(1);
 }
 
+static void filesystem_umount_detach_restore_locked(
+	mnt_namespace*ns,mount_entry**removed,size_t removed_count
+){
+	for(size_t index=0;index<removed_count;index++){
+		mount_entry*item=removed[index];
+		if(item->detached&&item->fs&&!item->fs->mount){
+			item->fs->mount=item->detached;
+			item->detached=NULL;
+		}
+		item->unmounting=false;
+		list_obj_add(&ns->mounts,&item->list);
+	}
+	mount_generation++;
+}
+
 static bool mount_has_external_refs_locked(
 	mount_entry*entry,file*at,bool temporary,bool include_writeback,
 	mnt_namespace**namespaces,size_t namespace_count
@@ -2635,8 +2650,7 @@ int filesystem_umount2(file*at,unsigned flags){
 			for(size_t block=0;block<sync_used;block++)
 				filesystem_writeback_block(sync_fs[block],false);
 			spinlock_lock(&mount_lock);
-			for(size_t item_index=0;item_index<removed_count;item_index++)
-				removed[item_index]->unmounting=false;
+			filesystem_umount_detach_restore_locked(ns,removed,removed_count);
 			spinlock_unlock(&mount_lock);
 			goto done;
 		}
