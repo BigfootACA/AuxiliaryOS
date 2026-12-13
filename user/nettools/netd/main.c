@@ -105,6 +105,7 @@ int netd_main(int argc,char**argv){
 	n->bus=n->signal_fd=n->timer_fd=n->startup_fd=-1;
 	n->kernel_sub=n->dhcp_sub=n->dhcp_state=-1;
 	n->root_events=-1;
+	netd_validate_init(n);
 	for(size_t i=0;i<ARRAY_SIZE(n->owners);i++)n->owners[i].pidfd=-1;
 	{
 		const char*ready_fd=getenv("ESYSMGR_STARTUP_FD");
@@ -155,10 +156,13 @@ int netd_main(int argc,char**argv){
 	STAGE("loop");
 	start_deadline=net_now_ms()+8000;
 	while(!n->stop){
+		short validate_events=0;
+		int validate_fd=netd_validate_poll_fd(n,&validate_events);
 		struct pollfd fds[]={
 			{.fd=n->bus,.events=POLLIN},
 			{.fd=n->signal_fd,.events=POLLIN},
 			{.fd=n->timer_fd,.events=POLLIN},
+			{.fd=validate_fd,.events=validate_events},
 		};
 		int timeout=1000;
 		int r;
@@ -167,6 +171,7 @@ int netd_main(int argc,char**argv){
 			timeout=n->resnapshot_deadline<=now?0:
 				(int)MIN(n->resnapshot_deadline-now,1000);
 		}
+		timeout=netd_validate_poll_timeout(n,timeout);
 		r=poll(fds,ARRAY_SIZE(fds),timeout);
 		if(r<0&&errno!=EINTR){result=errno;goto done;}
 		if(fds[0].revents&POLLIN){
@@ -204,6 +209,7 @@ int netd_main(int argc,char**argv){
 			while(read(n->timer_fd,&ticks,sizeof(ticks))==(ssize_t)sizeof(ticks))
 				(void)netd_service_poll(n);
 			(void)netd_wifi_poll(n);
+			(void)netd_validate_tick(n);
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
 			(void)netd_subscribe_dhcp(n);
@@ -227,10 +233,12 @@ int netd_main(int argc,char**argv){
 				}
 			}
 		}
+		netd_validate_wake(n,validate_fd,fds[3].revents);
 		if(n->dhcp_state>=0&&n->dhcpd.ready)dhcp_state_publish(n);
 	}
 	result=0;
 done:
+	netd_validate_stop(n);
 	if(result){
 		fprintf(stderr,"netd: %s: %s",stage,strerror(result));
 		if(n->last_error[0])fprintf(stderr," (%s)",n->last_error);

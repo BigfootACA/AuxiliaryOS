@@ -16,6 +16,7 @@ target-user-nettools-selftest += $(O)/user/nettools/tests/dns-cache.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dns-scope.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dns-bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/http.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/validate.c.o
 
 target-user-nettools-selftest += $(O)/user/nettools/telnetd.c.o
 target-user-nettools-selftest += $(O)/user/nettools/common.c.o
@@ -54,6 +55,7 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/secret.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/policy.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/service.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/state.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/validate.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tether.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o $(O)/user/nettools/netd/join.c.o

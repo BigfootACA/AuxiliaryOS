@@ -65,16 +65,24 @@ cJSON*netd_root_state_json(netd*n){
 	const char*status=n->stop?"stopping":n->ready?(n->degraded?"degraded":"ready"):
 		"starting";
 	const char*default4=NULL,*default6=NULL;
+	bool validated4=false,captive=false;
 	if(!state)return NULL;
 	for(size_t i=0;i<n->nconnections;i++){
 		netd_connection*c=&n->connections[i];
 		if(strcmp(c->state,"connected"))continue;
-		if(c->default4)default4=c->id;
+		if(c->default4){
+			default4=c->id;
+			validated4=!strcmp(c->validation,"validated");
+		}
 		if(c->default6)default6=c->id;
+		if(c->default4&&!strcmp(c->validation,"captive"))captive=true;
 	}
 	cJSON_AddStringToObject(state,"state",status);
 	cJSON_AddBoolToObject(state,"online4",n->online4);
 	cJSON_AddBoolToObject(state,"online6",n->online6);
+	cJSON_AddBoolToObject(state,"validated4",validated4);
+	cJSON_AddBoolToObject(state,"validated6",false);
+	cJSON_AddBoolToObject(state,"captive",captive);
 	if(default4)cJSON_AddStringToObject(state,"default4",default4);
 	if(default6)cJSON_AddStringToObject(state,"default6",default6);
 	cJSON_AddBoolToObject(state,"dns_ready",n->dns_ready);
@@ -196,6 +204,11 @@ cJSON*netd_connection_state_json(netd*n,netd_connection*c){
 		cJSON_AddBoolToObject(state,"default4",c->default4);
 		cJSON_AddBoolToObject(state,"default6",c->default6);
 		cJSON_AddNumberToObject(state,"started_ms",(double)c->started_ms);
+		cJSON_AddStringToObject(state,"validation",
+			c->validation[0]?c->validation:"unvalidated");
+		if(c->validated_ms)
+			cJSON_AddNumberToObject(state,"validated_ms",
+				(double)c->validated_ms);
 		cJSON_AddItemToObject(state,"last_error",error_json(c->last_error));
 	return state;
 }

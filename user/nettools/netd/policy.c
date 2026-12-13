@@ -74,6 +74,7 @@ static void choose(netd*n,int family){
 		netd_link*link=netd_link_find(n,c->link);
 		unsigned metric;
 		int priority;
+		if(family==4)netd_validate_network_changed(n,c);
 		if(!connection_rank(n,c,link,family,&metric,&priority))continue;
 		if(c==best)continue;
 		if(!best||metric<best_metric||
@@ -88,6 +89,9 @@ static void choose(netd*n,int family){
 	}
 	for(size_t i=0;i<n->nconnections;i++){
 		netd_connection*c=&n->connections[i];
+		bool current=family==4?c->default4:c->default6;
+		if(family==4&&current!=(c==best))
+			netd_validate_connection_reset(n,c);
 		if(family==4)c->default4=c==best;
 		else c->default6=c==best;
 	}
@@ -171,13 +175,13 @@ static void collect_dns(netd*n,cJSON*servers,cJSON*search){
 }
 
 static void add_endpoint(cJSON*out,const char*address,const char*link,
-	uint64_t valid){
+	uint64_t valid,uint16_t port){
 	cJSON*endpoint;
 	if(!address||!*address||!out)return;
 	endpoint=cJSON_CreateObject();
 	if(!endpoint)return;
 	cJSON_AddStringToObject(endpoint,"address",address);
-	cJSON_AddNumberToObject(endpoint,"port",53);
+	cJSON_AddNumberToObject(endpoint,"port",port?:53);
 	if(link)cJSON_AddStringToObject(endpoint,"link",link);
 	if(valid)cJSON_AddNumberToObject(endpoint,"valid_until_ms",(double)valid);
 	cJSON_AddItemToArray(out,endpoint);
@@ -187,7 +191,11 @@ static void add_endpoints(cJSON*out,const cJSON*strings,const char*link,
 	uint64_t valid){
 	if(!cJSON_IsArray(strings))return;
 	for(const cJSON*item=strings->child;item;item=item->next)
-		if(cJSON_IsString(item))add_endpoint(out,item->valuestring,link,valid);
+		if(cJSON_IsString(item))
+			add_endpoint(out,item->valuestring,link,valid,53);
+		else if(cJSON_IsObject(item))
+			add_endpoint(out,net_json_string(item,"address",NULL),link,valid,
+				(uint16_t)net_json_int(item,"port",53,1,65535));
 }
 
 static void add_ra_endpoints(cJSON*out,cJSON*ra,const char*link,uint64_t now){
@@ -199,7 +207,8 @@ static void add_ra_endpoints(cJSON*out,cJSON*ra,const char*link,uint64_t now){
 		if(!unexpired(item,now))continue;
 		if(cJSON_IsNumber(until)&&until->valuedouble>0)
 			valid=(uint64_t)until->valuedouble;
-		add_endpoint(out,net_json_string(item,"address",NULL),link,valid);
+		add_endpoint(out,net_json_string(item,"address",NULL),link,valid,
+			(uint16_t)net_json_int(item,"port",53,1,65535));
 	}
 }
 
@@ -209,8 +218,8 @@ cJSON*netd_connection_dns(netd*n,netd_connection*connection){
 	cJSON*network=profile?cJSON_GetObjectItemCaseSensitive(profile->value,
 		"network"):NULL;
 	cJSON*dns=network?cJSON_GetObjectItemCaseSensitive(network,"dns"):NULL;
-	cJSON*lease_dns=connection->lease?cJSON_GetObjectItemCaseSensitive(
-		connection->lease,"dns"):NULL;
+	cJSON*lease_dns=net_json_bool(dns,"use_dhcp",true)&&connection->lease?
+		cJSON_GetObjectItemCaseSensitive(connection->lease,"dns"):NULL;
 	cJSON*lease_search=connection->lease?cJSON_GetObjectItemCaseSensitive(
 		connection->lease,"search"):NULL;
 	cJSON*record=cJSON_CreateObject(),*servers=cJSON_CreateArray(),

@@ -50,6 +50,23 @@ static bool valid_bool(const cJSON*object,const char*key,bool optional){
 	return !value?optional:cJSON_IsBool(value);
 }
 
+static int validate_validation(const cJSON*value){
+	static const char*const keys[]={"enabled","http_url","expect_status",
+		"interval_ms","retry_ms","timeout_ms"};
+	netd_probe_url url;
+	const char*http_url;
+	if(!object_keys(value,keys,ARRAY_SIZE(keys))||
+	   !valid_bool(value,"enabled",false)||
+	   !valid_string(value,"http_url",false,10,320)||
+	   !valid_int(value,"expect_status",true,100,599)||
+	   !valid_int(value,"interval_ms",false,30000,86400000)||
+	   !valid_int(value,"retry_ms",false,1000,3600000)||
+	   !valid_int(value,"timeout_ms",false,500,10000))return EINVAL;
+	http_url=net_json_string(value,"http_url","");
+	if(netd_probe_parse_url(http_url,&url))return EINVAL;
+	return 0;
+}
+
 static bool valid_hex(const char*text,size_t min,size_t max){
 	size_t length;
 	if(!text||(length=strlen(text))<min||length>max||(length&1))return false;
@@ -464,6 +481,10 @@ int netd_config_default(cJSON**out){
 		"{\"schema\":1,\"revision\":1,"
 		"\"policy\":{\"wired_metric\":100,\"wifi_metric\":600,"
 		"\"cellular_metric\":700,\"autoconnect\":true,\"airplane\":false},"
+		"\"validation\":{\"enabled\":false,"
+		"\"http_url\":\"http://connectivity-check.invalid/generate_204\","
+		"\"expect_status\":204,\"interval_ms\":120000,\"retry_ms\":30000,"
+		"\"timeout_ms\":3000},"
 		"\"profiles\":[{\"id\":\"wired-default\",\"name\":\"Wired\","
 		"\"type\":\"wired\",\"autoconnect\":true,\"priority\":0,"
 		"\"match\":{\"kind\":\"ethernet\"},"
@@ -485,7 +506,7 @@ int netd_config_default(cJSON**out){
 
 int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	static const char*const root_keys[]={"schema","revision","policy",
-		"profiles","dns","dhcp_servers"};
+		"profiles","dns","dhcp_servers","validation"};
 	static const char*const policy_keys[]={"wired_metric","wifi_metric",
 		"cellular_metric","autoconnect","airplane"};
 	static const char*const dns_keys[]={"cache_entries","cache_bytes",
@@ -503,6 +524,12 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	   !valid_int(policy,"cellular_metric",false,0,32766)||
 	   !valid_bool(policy,"autoconnect",false)||
 	   !valid_bool(policy,"airplane",false))CONFIG_FAIL("invalid policy");
+	{
+		const cJSON*validation=cJSON_GetObjectItemCaseSensitive(value,
+			"validation");
+		if(validation&&validate_validation(validation))
+			CONFIG_FAIL("invalid validation");
+	}
 	profiles=cJSON_GetObjectItemCaseSensitive(value,"profiles");
 	if(!cJSON_IsArray(profiles)||cJSON_GetArraySize(profiles)>NETD_MAX_PROFILES)
 		CONFIG_FAIL("invalid profiles");
@@ -640,6 +667,7 @@ int netd_config_load(netd*n){
 	n->config=value;
 	n->config_revision=(uint64_t)net_json_int(value,"revision",1,1,INT_MAX);
 	profiles_rebuild(n);
+	netd_validate_config_reset(n);
 	if(!n->generation)netd_generation(n);
 	if((r=config_conf_set(n,value)))snprintf(n->last_error,sizeof(n->last_error),
 		"confd: %s",strerror(r));
@@ -727,6 +755,7 @@ int netd_config_commit(netd*n,cJSON*value,bool persist,char*error,
 	cJSON_Delete(old);
 	n->config_revision=(uint64_t)net_json_int(value,"revision",1,1,INT_MAX);
 	profiles_rebuild(n);
+	netd_validate_config_reset(n);
 	netd_generation(n);
 	return 0;
 }

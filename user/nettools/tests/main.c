@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"tests.h"
+#include<stdlib.h>
 
 struct suite{
 	const char*name;
@@ -26,9 +27,12 @@ int main(void){
 		{"dns-bus",test_dns_bus},
 		{"http",test_http},
 		{"ntp-service",ntpd_selftest},
+		{"validate",test_validate},
 	};
 	unsigned passed=0,failed=0;
+	const char*only=getenv("NETTOOLS_TEST_ONLY");
 	for(size_t i=0;i<sizeof(suites)/sizeof(suites[0]);i++){
+		if(only&&strcmp(only,suites[i].name))continue;
 		int result=suites[i].run();
 		if(result<0)result=-result;
 		if(result)failed+=(unsigned)result;

@@ -9,6 +9,7 @@
 #include"../shared/network.h"
 
 typedef struct netd netd;
+typedef struct netd_connection netd_connection;
 
 typedef struct netd_kernel{
 	unsigned ifindex;
@@ -27,6 +28,53 @@ typedef struct netd_kernel{
 #define NETD_WIFI_SECRET_MAX 2048U
 #define NETD_MAX_EPHEMERAL_SECRETS 16U
 #define NETD_DNS_SOCKET_MAX 8U
+#define NETD_VALIDATE_HOST_MAX 253U
+#define NETD_VALIDATE_PATH_MAX 128U
+#define NETD_VALIDATE_PORTAL_MAX 256U
+#define NETD_VALIDATE_HEADER_MAX 2048U
+#define NETD_VALIDATE_PACKET_MAX 512U
+#define NETD_VALIDATE_STATE_MAX 24U
+
+typedef struct netd_probe_url{
+	char host[NETD_VALIDATE_HOST_MAX+1];
+	char path[NETD_VALIDATE_PATH_MAX+1];
+	uint16_t port;
+	bool numeric;
+}netd_probe_url;
+
+typedef struct netd_probe_http{
+	unsigned status;
+	char location[NETD_VALIDATE_PORTAL_MAX+1];
+	bool has_location;
+}netd_probe_http;
+
+typedef struct netd_validator{
+	int fd;
+	bool fd_valid;
+	bool active;
+#ifdef CONFIG_SELFTEST
+	bool fail_dns_socket;
+#endif
+	unsigned conn;
+	uint64_t generation;
+	unsigned resolver;
+	unsigned resolver_count;
+	int step;
+	uint64_t deadline;
+	uint64_t finish_ms;
+	netd_probe_url url;
+	uint32_t address;
+	uint32_t address6[4];
+	unsigned portal_type;
+	char portal_location[NETD_VALIDATE_PORTAL_MAX+1];
+	bool dns_ok;
+	uint16_t dns_id;
+	unsigned char tx[NETD_VALIDATE_PACKET_MAX];
+	size_t tx_len,tx_done;
+	unsigned char rx[MAX(NETD_VALIDATE_HEADER_MAX,
+		NETD_VALIDATE_PACKET_MAX)+1];
+	size_t rx_len;
+}netd_validator;
 
 typedef struct netd_dns_socket{
 	bool used;
@@ -125,11 +173,12 @@ typedef struct netd_profile{
 	int summary_prop,events;
 }netd_profile;
 
-typedef struct netd_connection{
+struct netd_connection{
 	netd*netd;
 	char id[NETD_ID_MAX];
 	char profile[NETD_ID_MAX];
 	char link[NETD_ID_MAX];
+	uint64_t generation;
 	char state[24];
 	char stage[24];
 	char reason[64];
@@ -161,7 +210,14 @@ typedef struct netd_connection{
 	int lease_mtu;
 	unsigned saved_mtu;
 	int state_prop,events;
-}netd_connection;
+	char validation[NETD_VALIDATE_STATE_MAX];
+	char portal_url[NETD_VALIDATE_PORTAL_MAX+1];
+	uint64_t validate_network_hash;
+	uint64_t validate_due_ms;
+	uint64_t validated_ms;
+};
+
+extern uint64_t netd_json_hash(const cJSON*value);
 
 typedef struct netd_service{
 	bool available;
@@ -217,6 +273,9 @@ struct netd{
 	netd_wifi wifi[NETD_MAX_WIFI];
 	size_t nwifi;
 	netd_ephemeral_secret secrets[NETD_MAX_EPHEMERAL_SECRETS];
+	netd_validator validator;
+	unsigned validate_next;
+	uint64_t validate_not_before;
 	int root_events,dhcp_events,dhcp_sub,kernel_sub;
 	int version_prop,epoch_prop,generation_prop,state_prop,cap_prop;
 	int links_items,links_events,profiles_items,profiles_events;
@@ -384,6 +443,30 @@ extern bool netd_secret_exists(netd*n,const char*profile);
 extern int netd_prepare_state(void);
 extern void netd_secret_set_path(netd*n,const char*path);
 extern void netd_secret_set_key_path(netd*n,const char*path);
+
+extern int netd_probe_parse_url(const char*text,netd_probe_url*url);
+extern int netd_probe_parse_http(const void*data,size_t size,
+	netd_probe_http*out);
+extern int netd_probe_dns_build(const char*host,uint16_t id,void*buffer,
+	size_t capacity,size_t*length);
+extern int netd_probe_dns_parse(const void*data,size_t size,uint16_t id,
+	const char*host,unsigned query_type,uint32_t*address4,uint32_t*address6);
+extern bool netd_probe_redirect_resolved(const char*location,uint32_t address4,
+	const uint32_t address6[4]);
+extern bool netd_probe_redirect_allowed(const char*location);
+extern void netd_validate_init(netd*n);
+extern void netd_validate_stop(netd*n);
+extern void netd_validate_tick(netd*n);
+extern void netd_validate_dispatch(netd*n);
+extern void netd_validate_wake(netd*n,int fd,short revents);
+extern int netd_validate_poll_fd(netd*n,short*events);
+extern int netd_validate_poll_timeout(netd*n,int maximum);
+extern void netd_validate_connection_reset(netd*n,netd_connection*c);
+extern void netd_validate_network_changed(netd*n,netd_connection*c);
+extern void netd_validate_config_reset(netd*n);
+#ifdef CONFIG_SELFTEST
+extern void netd_validate_test_fail_dns_socket(netd*n,bool fail);
+#endif
 
 extern int netd_bus_init(netd*n);
 extern int netd_call_reply(ipcbus_call*call,const cJSON*value);

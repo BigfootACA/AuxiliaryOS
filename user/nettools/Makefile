@@ -44,6 +44,7 @@ target-user-nettools += $(O)/user/nettools/netd/profile.c.o
 target-user-nettools += $(O)/user/nettools/netd/secret.c.o
 target-user-nettools += $(O)/user/nettools/netd/service.c.o
 target-user-nettools += $(O)/user/nettools/netd/state.c.o
+target-user-nettools += $(O)/user/nettools/netd/validate.c.o
 target-user-nettools += $(O)/user/nettools/netd/tether.c.o
 target-user-nettools += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools += $(O)/user/nettools/netd/wifi.c.o $(O)/user/nettools/netd/join.c.o

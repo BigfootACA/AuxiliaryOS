@@ -1096,6 +1096,10 @@ static int test_nonblocking_query(void){
 	error=loopback_alias(upstream_address,true);
 	test_check(&tests,!error,"give the blackhole test a routable upstream");
 	if(error)return 1;
+	uint16_t backup_port=0;
+	int backup=bind_ipv4(upstream_address,0,SOCK_DGRAM,&backup_port);
+	test_check(&tests,backup>=0,"bind the fallback DNS upstream");
+	if(backup<0)goto release_alias;
 	memset(&d,0,sizeof(d));
 	d.local=cJSON_CreateArray();
 	d.hosts=cJSON_CreateArray();
@@ -1106,7 +1110,12 @@ static int test_nonblocking_query(void){
 	inet_pton(AF_INET,upstream_address,d.links[0].servers[0].address);
 	strlcpy(d.links[0].servers[0].text,upstream_address,
 		sizeof(d.links[0].servers[0].text));
-	d.links[0].nservers=1;
+	d.links[0].servers[1].family=AF_INET;
+	d.links[0].servers[1].port=backup_port;
+	inet_pton(AF_INET,upstream_address,d.links[0].servers[1].address);
+	strlcpy(d.links[0].servers[1].text,upstream_address,
+		sizeof(d.links[0].servers[1].text));
+	d.links[0].nservers=2;
 	d.links[0].default_route=true;
 	d.links[0].scope=1;
 	d.timeout_ms=5000;
@@ -1117,13 +1126,24 @@ static int test_nonblocking_query(void){
 		dnsd_request request={.name="blackhole.test",.type=DNS_TYPE_A,
 			.class_=DNS_CLASS_IN,.uid=1000,.client_id=0x1234,
 			.client_flags=0x0100};
+		dnsd_test_set_socket_error(EAGAIN);
 		test_check(&tests,dnsd_query_start(&d,&request,query_done_record,
-			&blackhole,&job)==0&&job&&job->used&&job->fd>=0&&
+			&blackhole,&job)==0&&job&&job->used&&
 			blackhole.calls==0&&d.inflight==1&&
 			dnsd_test_wait_calls()==0,
-			"start a blackholed upstream query without waiting for it");
+			"start despite one socket allocation returning EAGAIN");
+		test_check(&tests,job&&job->state==DNSD_JOB_UDP&&job->server==1&&
+			job->fd>=0,
+			"immediately fail over after socket allocation EAGAIN");
 	}
 	after_ms=net_now_ms();
+	{
+		unsigned char packet[512];
+		struct pollfd pfd={.fd=backup,.events=POLLIN};
+		test_check(&tests,job&&poll(&pfd,1,200)==1&&
+			recv(backup,packet,sizeof(packet),MSG_DONTWAIT)>12&&
+			net_now_ms()<job->finish_ms,"backup receives the DNS query before expiry");
+	}
 	test_check(&tests,job&&
 		job->finish_ms>=start_ms+DNSD_JOB_TOTAL_MS&&
 		job->finish_ms<=after_ms+DNSD_JOB_TOTAL_MS,
@@ -1140,9 +1160,9 @@ static int test_nonblocking_query(void){
 			"answer another caller while a forwarded query is pending");
 		cJSON_Delete(local);
 	}
-	dnsd_job_poll(&d,job->finish_ms);
+	if(job)dnsd_job_poll(&d,job->finish_ms);
 	test_check(&tests,blackhole.calls==1&&blackhole.result==ETIMEDOUT&&
-		!job->used&&job->fd<0&&d.inflight==0,
+		job&&!job->used&&job->fd<0&&d.inflight==0,
 		"time out the blackholed query and release its job");
 	result=0x55;
 	r=dnsd_query_start(&d,&(dnsd_request){.name="x",.type=DNS_TYPE_A,
@@ -1153,6 +1173,8 @@ static int test_nonblocking_query(void){
 		"reject a non-IN class before allocating a query job");
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
+	close(backup);
+release_alias:
 	(void)loopback_alias(upstream_address,false);
 	return (int)tests.failed;
 }

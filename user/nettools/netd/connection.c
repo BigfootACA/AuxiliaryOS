@@ -303,7 +303,7 @@ static uint64_t lease_valid(netd_connection*c){
 	return c->lease_expire_ms;
 }
 
-static uint64_t json_hash(const cJSON*value){
+uint64_t netd_json_hash(const cJSON*value){
 	char*text=net_json_print(value,NULL);
 	uint64_t hash=1469598103934665603ULL;
 	if(!text)return 0;
@@ -976,6 +976,7 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 		}
 	}
 	if(c){
+		netd_validate_connection_reset(n,c);
 		/* A cached lease survives a preemption, so reapply it at once. */
 		strlcpy(c->state,"configuring",sizeof(c->state));
 		strlcpy(c->stage,"link",sizeof(c->stage));
@@ -1005,6 +1006,7 @@ int netd_start_connection(netd*n,netd_profile*profile,netd_link*link,
 		c->autoconnect=automatic;
 		c->started_ms=net_now_ms();
 		if(netd_connection_create_objects(n,c))return errno;
+		netd_validate_connection_reset(n,c);
 	}
 	link->managed=true;
 	link->inhibited=false;
@@ -1027,6 +1029,7 @@ int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 	netd_wifi*wifi=netd_wifi_by_link(n,connection->link);
 	char operation_id[NETD_PATH_MAX];
 	int r;
+	netd_validate_connection_reset(n,connection);
 	if(connection->wifi_started&&wifi&&profile&&
 	   !strcmp(profile->type,"wifi"))
 		(void)netd_wifi_disconnect(n,wifi);
@@ -1213,7 +1216,7 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 				connection->lease_expire_ms<=net_now_ms())return r;
 		}
 		if(connection->lease&&connection->lease_expire_ms>net_now_ms()){
-			uint64_t hash=json_hash(connection->lease);
+			uint64_t hash=netd_json_hash(connection->lease);
 			uint64_t acquired=net_json_i64(connection->lease,"acquired_ms",0,0,INT64_MAX);
 			uint32_t id=net_json_i64(connection->lease,"id",0,0,UINT32_MAX);
 			bool fresh=id&&(connection->lease_applied_id!=id||

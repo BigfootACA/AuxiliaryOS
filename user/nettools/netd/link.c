@@ -274,6 +274,7 @@ static bool is_loopback(const char*name,const char*kind){
 }
 
 static int parse_link(netd*n,ipcbus_view value){
+	netd_link*old_link;
 	ipcbus_view info=ipcbus_view_get(value,"info");
 	ipcbus_view kernel=ipcbus_view_get(info,"kernel");
 	ipcbus_view state=ipcbus_view_get(value,"state");
@@ -290,6 +291,11 @@ static int parse_link(netd*n,ipcbus_view value){
 		&incarnation)||ifindex<=0||ifindex>UINT_MAX||incarnation<=0||
 	   incarnation>UINT_MAX)return EINVAL;
 	netd_link*link=netd_link_find_kernel(n,(unsigned)ifindex,(unsigned)incarnation);
+	old_link=netd_link_find(n,id);
+	if(old_link!=link){
+		netd_connection*old_connection=netd_connection_by_link(n,id);
+		if(old_connection)netd_validate_connection_reset(n,old_connection);
+	}
 	if(!link){
 		if(n->nlinks>=ARRAY_SIZE(n->links))return ENOSPC;
 		link=&n->links[n->nlinks++];

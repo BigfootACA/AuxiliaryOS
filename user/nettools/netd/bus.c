@@ -802,6 +802,8 @@ int netd_bus_init(netd*n){
 		cJSON_AddItemToArray(caps,cJSON_CreateString("dhcp4-server"));
 		cJSON_AddItemToArray(caps,cJSON_CreateString("dns-resolver"));
 		cJSON_AddItemToArray(caps,cJSON_CreateString("dns-server"));
+		cJSON_AddItemToArray(caps,
+			cJSON_CreateString("connectivity-validation"));
 		if(n->cap_prop>=0){
 			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);
 			net_json_write(&w,caps);ipcbus_property_set_writer(n->cap_prop,&w);
