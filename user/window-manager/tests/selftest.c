@@ -220,7 +220,10 @@ static int wait_operation(wm_state*state){
 
 static void test_output_event_waits(void){
 	static wm_state state={.bus=-1};
-	struct window_event capabilities={.type=WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED};
+	struct window_event capabilities={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED,
+	};
 	check(WINDOW_EVENT_INPUT_CAPABILITIES_CHANGED!=WINDOW_EVENT_COMMIT_DONE,
 		"input capability notices use a distinct window event type");
 	state.output_check_pending=false;
