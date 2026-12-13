@@ -99,6 +99,8 @@ extern void block_objects_test_pause(bool pause);
 
 #include"../../fs/procfs/procfs/procfs-private.h"
 #include"usb-selftest/usb-selftest-private.h"
+#include"../../uefi/domain/domain-private.h"
+#include"../../uefi/providers/boot-media.h"
 extern void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv);
 extern void task_objects_test_set_cmdline_hook(void(*hook)(void*),void*priv);
 extern void task_objects_test_set_maps_hook(void(*hook)(void*),void*priv);
@@ -5250,6 +5252,29 @@ static int loop_ctl_remove_retry(file*control,unsigned index,intn_t*result){
 	return r;
 }
 
+/* Whether a Runtime still takes the named disk as the boot media it was created over. */
+static __attribute__((noinline)) bool boot_media_current(efi_domain*domain,const char*name){
+	blk_disk_record record;
+	gendisk*disk=blk_disk_get_by_name(name);
+	bool current=disk&&!blk_disk_record_get(disk,&record)&&efi_vm_media_current(domain,disk,&record);
+	if(disk)blk_disk_put(disk);
+	return current;
+}
+
+/* A Runtime with boot media sees that disk alone, never the host's others. */
+static __attribute__((noinline)) bool boot_media_alone(efi_domain*domain){
+	blk_disk_record records[1];
+	size_t written=0,total=0;
+	return !efi_media_snapshot(domain,records,ARRAY_SIZE(records),&written,&total)&&
+		total==1&&written==1&&records[0].id==domain->vm_boot_disk;
+}
+
+static __attribute__((noinline)) void boot_media_release(efi_domain*domain){
+	if(!domain)return;
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+}
+
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
 	file*change_loop=NULL,*change_backing=NULL,*change_odd=NULL,*change_wrong=NULL;
@@ -5492,8 +5517,8 @@ static void loop_linux_ioctl_tests(file*backing){
 		check(!file_open(NULL,&change_loop,change_name,FILE_READ),
 			"open a read-only loop for LOOP_CHANGE_FD");
 		if(change_loop){
-			check(!shmem_file_create("loop-change-odd",4097,
-				FILE_READ|FILE_WRITE,&change_odd),
+			check(!file_open(NULL,&change_odd,"/tmp/loop-change-odd.img",FILE_RW|FILE_CREATE|FILE_EXCL)&&
+				!file_truncate(change_odd,4097),
 				"create a replacement backing with one trailing byte");
 			if(change_odd)odd_fd=fd_install(file_ref(change_odd),0,0);
 			check(odd_fd>=0,
@@ -5504,10 +5529,34 @@ static void loop_linux_ioctl_tests(file*backing){
 			check(!mm_write_user(mm,address,&change_config,sizeof(change_config))&&
 				!file_ioctl(change_loop,LOOP_CONFIGURE,address,mm,&result),
 				"bind a read-only loop for LOOP_CHANGE_FD sector comparison");
+			gendisk*boot=blk_disk_get_by_name(change_name+5);
+			check(boot&&blk_readonly_ram_loop(boot),
+				"a read-only loop over a regular tmpfs file can supply boot media");
+			if(boot)blk_disk_put(boot);
+			errno=0;
+			efi_domain*refused=efi_domain_create_media(6,EFI_EXECUTION_EL0,EFI_HANDOFF_KEXEC,0,name+5);
+			check(!refused&&errno==EPERM,
+				"a kexec Runtime refuses a writable loop as boot media");
+			boot_media_release(refused);
+			efi_domain*media=efi_domain_create_media(6,EFI_EXECUTION_EL0,EFI_HANDOFF_KEXEC,0,change_name+5);
+			check(media&&boot_media_current(media,change_name+5)&&boot_media_alone(media),
+				"a kexec Runtime boots from a read-only tmpfs loop and sees it alone");
 			check(change_fd>=0&&odd_fd>=0&&
 				!file_ioctl(change_loop,LOOP_CHANGE_FD,(uint64_t)change_fd,
 				NULL,&result),
 				"LOOP_CHANGE_FD accepts 4096 and 4097 byte backings with equal sectors");
+			boot=blk_disk_get_by_name(change_name+5);
+			check(boot&&!blk_readonly_ram_loop(boot),
+				"switching away from a tmpfs file revokes boot media eligibility");
+			if(boot)blk_disk_put(boot);
+			check(media&&!boot_media_current(media,change_name+5),
+				"the kexec Runtime loses its boot media once the backing is switched");
+			boot_media_release(media);
+			errno=0;
+			refused=efi_domain_create_media(6,EFI_EXECUTION_EL0,EFI_HANDOFF_KEXEC,0,change_name+5);
+			check(!refused&&errno==EPERM,
+				"a kexec Runtime refuses a read-only loop whose backing left tmpfs");
+			boot_media_release(refused);
 			check(!file_pread(change_loop,0,change_readback,sizeof(change_readback))&&
 				!memcmp(change_readback,change_data,sizeof(change_readback)),
 				"LOOP_CHANGE_FD exposes the replacement contents");
@@ -5687,7 +5736,7 @@ out:
 	if(wrong_fd>=0)fd_close(wrong_fd);
 	if(control_fd>=0)fd_close(control_fd);
 	if(change_backing)file_close(change_backing);
-	if(change_odd)file_close(change_odd);
+	if(change_odd){(void)file_remove(change_odd);file_close(change_odd);}
 	if(change_wrong)file_close(change_wrong);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);

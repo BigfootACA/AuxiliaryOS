@@ -114,6 +114,7 @@ extern void blk_disk_notify_policy_change(gendisk*disk);
 /* Serialize media identity checks with media replacement publication. */
 extern void blk_disk_media_transaction_begin(gendisk*disk);
 extern void blk_disk_media_transaction_end(gendisk*disk);
+extern bool blk_readonly_ram_loop(gendisk*disk);
 extern bool blk_disk_read_only(gendisk*disk);
 /* True for a published block disk (isolated fixtures may set registered). */
 extern bool blk_disk_is_registered(gendisk*disk);

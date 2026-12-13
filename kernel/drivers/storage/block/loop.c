@@ -20,6 +20,7 @@
 #include<linux/loop.h>
 #include<stdio.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include"block-partition-private.h"
 #include"block-test-hook.h"
 #include"loop-private.h"
@@ -214,6 +215,27 @@ void loop_set_sysfs_read_test_hook(void(*hook)(gendisk*disk,void*private),
 	blk_test_hook_set(&sysfs_read_test_hook,hook,private);
 }
 #endif
+
+/* Pin the file while inspecting the backing filesystem outside loop_lock. */
+bool blk_readonly_ram_loop(gendisk*disk){
+	file*backing=NULL;
+	struct statfs stats={0};
+	if(!disk)return false;
+	mutex_lock_uninterruptible(&loop_lock);
+	for(unsigned i=0;i<LOOP_LIMIT;i++){
+		loop_device*loop=loops+i;
+		if(&loop->disk!=disk)continue;
+		if(loop_state_read(loop)==LOOP_STATE_BOUND&&loop->disk.read_only&&
+		   loop->backing&&loop->backing->type==FILE_NORMAL)
+			backing=file_ref(loop->backing);
+		break;
+	}
+	mutex_unlock(&loop_lock);
+	if(!backing)return false;
+	bool ok=!file_statfs(backing,&stats)&&stats.f_type==0x01021994;
+	file_unref(backing);
+	return ok;
+}
 
 static loop_device*loop_find_locked(const char*name){
 	if(!name)return NULL;
