@@ -84,20 +84,19 @@ static bool window_keyboard_focus_in(aux_lv_window*window){
 }
 
 static bool window_press(aux_lv_window*window,const char*name){
-	const struct window_accessibility_node*node=window_fake_accessibility_find(
-		&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
-	);
-	aux_lv_window*target=editor_dialog_display()?
-		aux_lv_window_for_display(editor_dialog_display()):window;
 	if(!strcmp(name,"Menu"))
 		return window_pointer_at(window,window_menu_x,window_menu_y);
 	if(editor_dialog_display()){
 		lv_display_t*display=editor_dialog_display();
+		aux_lv_window*target=aux_lv_window_for_display(display);
+		(void)aux_lv_window_poll(target,WINDOW_TEST_SETTLE_MS);
 		lv_obj_t*item=window_child_named(lv_display_get_screen_active(display),name);
-		aux_lv_window*dialog_window=item?
-			aux_lv_window_for_display(lv_obj_get_display(item)):NULL;
-		return item&&dialog_window&&window_pointer_click(dialog_window,item);
+		return item&&window_pointer_click(target,item);
 	}
+	const struct window_accessibility_node*node=window_fake_accessibility_find(
+		&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	);
+	aux_lv_window*target=window;
 	uint64_t id=!strcmp(name,"Menu")?window_menu_node:node?node->id:0;
 	if(!id)return false;
 	window_fake_accessibility_action(&window_mock,id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
