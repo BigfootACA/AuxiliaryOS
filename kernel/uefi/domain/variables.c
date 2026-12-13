@@ -249,7 +249,6 @@ efi_status efi_variables_attach_store(efi_domain*domain,const char*directory,con
 			efi_variable_store_close(domain);
 	}
 	mutex_unlock(&domain->variable_lock);
-	if(status==EFI_SUCCESS)(void)efi_domain_monotonic_init(domain);
 	return status;
 }
 
@@ -283,7 +282,11 @@ efi_status efi_variables_attach_default_store(efi_domain*domain){
 	if(dir)file_unref(dir);
 	if(root)file_unref(root);
 	if(r)return EFI_DEVICE_ERROR;
-	return efi_variables_attach_store(domain,EFI_VARIABLE_STORE_DIRECTORY,EFI_VARIABLE_STORE_BASENAME);
+	efi_status status = efi_variables_attach_store(domain,
+		EFI_VARIABLE_STORE_DIRECTORY, EFI_VARIABLE_STORE_BASENAME);
+	if (status == EFI_SUCCESS)
+		(void)efi_domain_monotonic_init(domain);
+	return status;
 }
 
 efi_status efi_variables_commit(efi_domain*domain,uint64_t generation){
