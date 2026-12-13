@@ -6969,6 +6969,7 @@ static void test_procfs(void){
 		bool foreign_ok=false;
 		if(writer==0){
 			char comm_path[64];
+			if(setresuid(1002,1002,1002)!=0)_exit(1);
 			snprintf(comm_path,sizeof(comm_path),"/proc/%d/comm",(int)getppid());
 			int remote=open(comm_path,O_WRONLY);
 			if(remote<0)_exit(1);
@@ -7044,7 +7045,7 @@ static void test_procfs(void){
 		read_test_path("/proc/self/numa_maps",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"default")&&strstr(text,"kernelpagesize_kB=")&&
 		!strstr(text,"dirty=0")&&!strstr(text,"mapmax=1")&&
-		strstr(text,"stack"),
+		strstr(text,"stack")&&strstr(text,"active=0"),
 		"procfs numa_maps reports Linux policy and real page fields"
 	);
 	check(
