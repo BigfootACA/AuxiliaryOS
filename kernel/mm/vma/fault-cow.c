@@ -278,7 +278,8 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 			RET(ENOMEM);
 		}
 		if(unlikely(!(p=mempolicy_alloc_page(
-			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
+			a->mempolicy,(va-a->start)/PAGE_SIZE,true,
+			MM_ALLOC_MOVABLE|MM_ALLOC_RECLAIM
 		))))return ENOMEM;
 		enum cgroup_memory_kind kind=a->backing?
 			CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON;
