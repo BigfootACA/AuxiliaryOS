@@ -16,7 +16,9 @@ typedef struct app_host_test{
 static window_fake app_host_fake;
 
 static void build(lv_obj_t*screen,void*opaque){
-	(void)opaque;
+	app_host_test*test=opaque;
+	if(test&&test->mode_test)
+		test->created_dpi=(uint32_t)lv_display_get_dpi(lv_obj_get_display(screen));
 	lv_label_set_text(lv_label_create(screen),"Gesture apphost");
 }
 
