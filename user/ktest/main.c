@@ -7020,6 +7020,33 @@ static void test_procfs(void){
 		check(fdsize_ok,"procfs status reports the fdtable allocation");
 	}
 	{
+		int ready[2],go[2],stale_fd=-1,stale_ok=false,status=0;
+		pid_t target=-1;
+		if(pipe(ready)==0&&pipe(go)==0&&(target=fork())==0){
+			char byte;
+			close(ready[0]);close(go[1]);
+			if(write(ready[1],"r",1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+			_exit(0);
+		}
+		if(target>0){
+			char byte,path[64];
+			close(ready[1]);close(go[0]);
+			if(read(ready[0],&byte,1)==1){
+				snprintf(path,sizeof(path),"/proc/%d/stat",(int)target);
+				stale_fd=open(path,O_RDONLY|O_CLOEXEC);
+				(void)write(go[1],"g",1);
+				if(waitpid(target,&status,0)==target&&stale_fd>=0){
+					errno=0;
+					stale_ok=read(stale_fd,text,KTEST_PROCFS_TEXT_SIZE)<0&&
+						errno==ESRCH;
+				}
+			}
+			if(stale_fd>=0)close(stale_fd);
+			close(ready[0]);close(go[1]);
+		}
+		check(stale_ok,"procfs stat returns ESRCH after its target exits");
+	}
+	{
 		char*map_path;
 		char*line=text;
 		bool anonymous_ok=false;
