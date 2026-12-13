@@ -282,9 +282,21 @@ void rtc_ipcbus_time_notify(device*dev){
 	rtc_object_put(object);
 }
 
-void rtc_ipcbus_alarm_notify_wakeup(device*dev,wake_source*source,uint64_t event){
+void rtc_ipcbus_alarm_notify_wakeup(device*dev,uint64_t generation,
+	const timespec*deadline,wake_source*source,uint64_t event){
 	struct rtc_object*object=rtc_object_get();
+	uintn_t alarm_flags;
 	if(!object){wake_source_finish_irq(source,event);return;}
+	if(!rtc_same_device(object,dev)){
+		rtc_object_put(object);
+		wake_source_finish_irq(source,event);
+		return;
+	}
+	alarm_flags=spinlock_lock_irqsave(&object->alarm_event_lock);
+	object->alarm_event_generation=generation;
+	object->alarm_event_have_time=deadline!=NULL;
+	if(deadline)object->alarm_event_unix_sec=deadline->tv_sec;
+	spinlock_unlock_irqrestore(&object->alarm_event_lock,alarm_flags);
 	uintn_t flags=spinlock_lock_irqsave(&object->ref_lock);
 	bool available=!object->removed&&object->dev==dev&&rtc_event_wq;
 	if(available&&event>object->alarm_event){

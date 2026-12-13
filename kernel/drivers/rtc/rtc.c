@@ -631,7 +631,9 @@ void rtc_alarm_notify(device*dev,const rtc_alarm_event*event){
 void rtc_alarm_notify_wakeup(device*dev,const rtc_alarm_event*event,
 	struct wake_source*source,uint64_t ticket){
 	if(!event)return;
-	rtc_ipcbus_alarm_notify_wakeup(dev,source,ticket);
+	rtc_ipcbus_alarm_notify_wakeup(dev,event->generation,
+		event->valid&&event->alarm.enabled?&event->alarm.time:NULL,
+		source,ticket);
 }
 
 uint64_t rtc_alarm_events(void){

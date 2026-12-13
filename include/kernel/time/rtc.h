@@ -70,6 +70,7 @@ extern void rtc_ipcbus_unregister(struct device*dev);
 extern void rtc_ipcbus_alarm_notify(struct device*dev,uint64_t generation,
 	const struct timespec*deadline);
 extern void rtc_ipcbus_alarm_notify_wakeup(struct device*dev,
+	uint64_t generation,const struct timespec*deadline,
 	struct wake_source*source,uint64_t event);
 extern void rtc_ipcbus_time_notify(struct device*dev);
 #ifdef CONFIG_SELFTEST
