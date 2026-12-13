@@ -217,6 +217,39 @@ void mm_early_free(void*ptr){
 	spinlock_unlock(&early_lock);
 }
 
+/* As mm_early_reserve_phys(), without the error a caller with a fallback does not want. */
+uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align){
+	size_t i;
+	memory_map item;
+	uintn_t base,end;
+	if(unlikely(size==0))return 0;
+	if(align<PAGE_SIZE)align=PAGE_SIZE;
+	size=round_up(size,PAGE_SIZE);
+	for(i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
+		uintn_t at=item.base,bank_end=item.base+item.size;
+		size_t run;
+		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
+		/* only what a kexec handover left usable (all of it otherwise) */
+		while((run=mm_usable_next(&at,bank_end))){
+			base=round_up(at,align);
+			end=at+run;
+			at=end;
+			if(base>=end||end-base<size)continue;
+			/*
+			 * Marking it MEM_KERNEL splits the available entry around it in
+			 * mm_phy_map_sort(), so the page allocator never sees it.
+			 */
+			if(mm_add_phy_mem_simple(name,MEM_KERNEL,base,size,MEM_FLAG_RW)!=0)continue;
+			log_debug(
+				"reserved %"FMT_S" bytes at 0x%"FMT_HN" for %s",
+				size,base,name
+			);
+			return base;
+		}
+	}
+	return 0;
+}
+
 /*
  * Carve a physical range out of a MEM_AVAILABLE entry and reserve it, so that
  * mm_mem_init() never turns it into heap. Used for mem_map, which is far too
@@ -297,38 +330,5 @@ uintn_t mm_early_reserve_stretch(const char*name,size_t need,size_t unit,size_t*
 		return first;
 	}
 	log_error("no RAM bank holds %"FMT_S" bytes for %s in runs of %"FMT_S" bytes",need,name,unit);
-	return 0;
-}
-
-/* As mm_early_reserve_phys(), without the error a caller with a fallback does not want. */
-uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align){
-	size_t i;
-	memory_map item;
-	uintn_t base,end;
-	if(unlikely(size==0))return 0;
-	if(align<PAGE_SIZE)align=PAGE_SIZE;
-	size=round_up(size,PAGE_SIZE);
-	for(i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
-		uintn_t at=item.base,bank_end=item.base+item.size;
-		size_t run;
-		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
-		/* only what a kexec handover left usable (all of it otherwise) */
-		while((run=mm_usable_next(&at,bank_end))){
-			base=round_up(at,align);
-			end=at+run;
-			at=end;
-			if(base>=end||end-base<size)continue;
-			/*
-			 * Marking it MEM_KERNEL splits the available entry around it in
-			 * mm_phy_map_sort(), so the page allocator never sees it.
-			 */
-			if(mm_add_phy_mem_simple(name,MEM_KERNEL,base,size,MEM_FLAG_RW)!=0)continue;
-			log_debug(
-				"reserved %"FMT_S" bytes at 0x%"FMT_HN" for %s",
-				size,base,name
-			);
-			return base;
-		}
-	}
 	return 0;
 }

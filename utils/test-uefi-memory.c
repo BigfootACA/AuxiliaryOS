@@ -21,6 +21,12 @@
 #undef TAG
 #include "../kernel/mm/early.c"
 #undef TAG
+#define crc32 crc32_production
+#include "../libc/crypt/crc32.c"
+#undef crc32
+#undef TAG
+#include "../kernel/mm/unusable.c"
+#undef TAG
 #include "../kernel/uefi/runtime/boot-map.c"
 #undef TAG
 #include UEFI_FDT_SOURCE
