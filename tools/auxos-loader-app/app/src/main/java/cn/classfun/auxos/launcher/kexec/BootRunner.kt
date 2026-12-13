@@ -43,6 +43,8 @@ class BootRunner(private val context: Context) {
          * init stops services and calls reboot(2) with the trigger.
          */
         const val JUMP = "svc power reboot $TRIGGER"
+        /** a Xiaomi kernel's camera reserve pool: 0 frees what it holds */
+        const val RESERVE_POOL = "/sys/kernel/reserve_pool/enable"
     }
 
     data class Plan(
@@ -122,11 +124,18 @@ class BootRunner(private val context: Context) {
             if (!canJump()) throw Failed("已取消")
 
             listener.step(STEP_JUMP)
-            // full-memory mode hands AuxOS the 2 MiB blocks Android owns at the
-            // jump: write back, drop the page cache and compact first
+            // full-memory mode hands AuxOS every page Android provably owns at
+            // the jump: write back, drop the page cache and compact first. A
+            // Xiaomi kernel keeps a camera reserve pool allocated; turned off,
+            // its pages go back to the free lists.
             if (plan.fullMem) {
-                Root.sh("sync", "echo 3 > /proc/sys/vm/drop_caches", "echo 1 > /proc/sys/vm/compact_memory")
-                listener.log("vm: synced, caches dropped, memory compacted", false)
+                Root.sh(
+                    "sync",
+                    "if [ -w $RESERVE_POOL ]; then echo 0 > $RESERVE_POOL; fi",
+                    "echo 3 > /proc/sys/vm/drop_caches",
+                    "echo 1 > /proc/sys/vm/compact_memory",
+                )
+                listener.log("vm: synced, reserve pool off, caches dropped, memory compacted", false)
             }
             listener.log("reboot: framework reboot, $TRIGGER", false)
             listener.beforeJump()
