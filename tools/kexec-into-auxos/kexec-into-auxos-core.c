@@ -1593,6 +1593,8 @@ struct full_mem_scan {
 	u64 fine_pages;		/* pages that qualify, page by page */
 	/* what the pages left out are: no struct page, reserved, shmem, other LRU, kernel */
 	u64 other[5];
+	/* the kernel ones by shape: compound, user-mapped, with a mapping, movable, one ref, more refs */
+	u64 kern[6];
 };
 
 enum { FM_OTHER_INVALID, FM_OTHER_RESERVED, FM_OTHER_SHMEM, FM_OTHER_LRU, FM_OTHER_KERNEL };
@@ -1639,6 +1641,23 @@ static void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st)
 		.mapcount = folio_mapcount(folio),
 		.refcount = folio_ref_count(folio),
 	};
+}
+
+/* debug counts for survey: what the kernel pages left out look like */
+static void full_mem_kern_shape(struct full_mem_scan *sc, struct page *page)
+{
+	if (PageCompound(page))
+		sc->kern[0]++;
+	if (page_mapped(page))
+		sc->kern[1]++;
+	if (page->mapping)
+		sc->kern[2]++;
+	if (__PageMovable(page))
+		sc->kern[3]++;
+	if (page_ref_count(page) == 1)
+		sc->kern[4]++;
+	if (page_ref_count(page) > 1)
+		sc->kern[5]++;
 }
 
 static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn)
@@ -1690,9 +1709,10 @@ static enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned l
 		return FM_ANON;
 	if (fm_shmem_quiet(&st))
 		return FM_SHMEM;
-	if (!folio_test_lru(folio))
+	if (!folio_test_lru(folio)) {
 		sc->other[FM_OTHER_KERNEL]++;
-	else if (folio_test_swapbacked(folio) && !folio_test_anon(folio))
+		full_mem_kern_shape(sc, page);
+} else if (folio_test_swapbacked(folio) && !folio_test_anon(folio))
 		sc->other[FM_OTHER_SHMEM]++;
 	else
 		sc->other[FM_OTHER_LRU]++;
@@ -1956,6 +1976,33 @@ static void full_mem_print_kinds(const struct full_mem_scan *sc)
 		 (sc->cma_pages << PAGE_SHIFT) >> 20);
 }
 
+/* the last survey, read back from the parameter: GKI drops pr_debug */
+static char survey_result[512] = "not run";
+
+static void survey_record(const struct full_mem_scan *sc)
+{
+	int r;
+
+	r = scnprintf(survey_result, sizeof(survey_result),
+		  "MiB: RAM %llu, 64K %llu, 4K %llu (CMA %llu); free %llu file %llu anon %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; isolated %llu; other: nopage %llu reserved %llu shmem %llu lru %llu kernel %llu",
+		  sc->ram >> 20, sc->usable >> 20,
+		  (sc->fine_pages << PAGE_SHIFT) >> 20, (sc->cma_pages << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20, (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20, (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20, (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20,
+		  (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
+		  (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
+		  (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,
+		  (sc->other[FM_OTHER_LRU] << PAGE_SHIFT) >> 20,
+		  (sc->other[FM_OTHER_KERNEL] << PAGE_SHIFT) >> 20);
+	scnprintf(survey_result + r, sizeof(survey_result) - r,
+		  "; kernel: compound %llu mapped %llu mapping %llu movable %llu ref1 %llu refN %llu",
+		  (sc->kern[0] << PAGE_SHIFT) >> 20, (sc->kern[1] << PAGE_SHIFT) >> 20,
+		  (sc->kern[2] << PAGE_SHIFT) >> 20, (sc->kern[3] << PAGE_SHIFT) >> 20,
+		  (sc->kern[4] << PAGE_SHIFT) >> 20, (sc->kern[5] << PAGE_SHIFT) >> 20);
+}
+
 /*
  * debug: writing 1 runs the jump's scan on the live system and prints what
  * it finds, so the memory AuxOS would miss can be looked at without a jump.
@@ -1987,8 +2034,14 @@ static int survey_set(const char *val, const struct kernel_param *kp)
 	pr_debug("kexec-into-auxos: survey: RAM %llu MiB, %llu MiB in 64 KiB blocks\n",
 		 sc->ram >> 20, sc->usable >> 20);
 	full_mem_print_kinds(sc);
+	survey_record(sc);
 	kfree(sc);
 	return 0;
+}
+
+static int survey_get(char *buffer, const struct kernel_param *kp)
+{
+	return scnprintf(buffer, PAGE_SIZE, "%s\n", survey_result);
 }
 
 /*
@@ -2100,8 +2153,9 @@ MODULE_PARM_DESC(vm_selftest, "debug: write 1 to check which vmalloc pages the s
 
 static const struct kernel_param_ops survey_ops = {
 	.set = survey_set,
+	.get = survey_get,
 };
-module_param_cb(survey, &survey_ops, NULL, 0200);
+module_param_cb(survey, &survey_ops, NULL, 0600);
 MODULE_PARM_DESC(survey, "debug: write 1 to print what the full-memory scan finds now");
 
 /*
