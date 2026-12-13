@@ -7,7 +7,10 @@
  */
 #include <linux/bitmap.h>
 #include <linux/crc32.h>
+#include <linux/libfdt.h>
 #include <linux/mm.h>
+#include <linux/of.h>
+#include <linux/of_fdt.h>
 #include <linux/pgtable.h>
 #include <linux/vmalloc.h>
 #include "kexec-into-auxos-internal.h"
@@ -133,6 +136,71 @@ static void bitmap_hashes_usable(void)
 	bitmap_table_usable(inode_hashtable, sizeof(*inode_hashtable) << i_hash_shift);
 }
 
+/* the boot device tree's whole pages, found before the scan: unflattened, then flattened */
+static u64 boot_tree_start;
+static u64 boot_tree_end;
+static u64 boot_fdt_start;
+static u64 boot_fdt_end;
+
+/* An object of the unflattened tree, if it lies in the memblock block of_root opens. */
+static void boot_tree_extend(const void *obj, size_t len, unsigned long *end)
+{
+	unsigned long at = (unsigned long)obj;
+
+	/* a node added at run time is slab memory */
+	if (!virt_addr_valid(obj) || !PageReserved(virt_to_page(obj)))
+		return;
+	if (at < (unsigned long)of_root)
+		return;
+	if (at + len > *end)
+		*end = at + len;
+}
+
+/*
+ * unflatten_device_tree() allocates the whole tree from memblock at once,
+ * root first, and ends it with 0xdeadbeef; the properties' names and values
+ * point into the flattened tree. Neither is read after the jump: the loader
+ * built AuxOS's tree from a copy when it armed.
+ */
+void bitmap_find_boot_tree(void)
+{
+	struct device_node *np;
+	unsigned long end;
+	phys_addr_t pa;
+	unsigned long len;
+
+	if (of_root && virt_addr_valid(of_root) && PageReserved(virt_to_page(of_root))) {
+		end = (unsigned long)of_root;
+		for (np = of_find_all_nodes(NULL); np; np = of_find_all_nodes(np)) {
+			boot_tree_extend(np, sizeof(*np) + strlen(np->full_name) + 1, &end);
+			for (struct property *pp = np->properties; pp; pp = pp->next)
+				boot_tree_extend(pp, sizeof(*pp), &end);
+		}
+		/* the marker follows the last object, at its alignment */
+		for (unsigned long at = ALIGN(end, 4); at < end + 64; at += 4) {
+			if (*(const __be32 *)at != cpu_to_be32(0xdeadbeef))
+				continue;
+			boot_tree_start = PAGE_ALIGN(__pa(of_root));
+			boot_tree_end = __pa(at) & PAGE_MASK;
+			break;
+		}
+	}
+	if (initial_boot_params &&
+	    full_mem_kva_phys((unsigned long)initial_boot_params, &pa, &len) &&
+	    pfn_valid(PHYS_PFN(pa)) && PageReserved(pfn_to_page(PHYS_PFN(pa)))) {
+		boot_fdt_start = PAGE_ALIGN(pa);
+		boot_fdt_end = (pa + fdt_totalsize(initial_boot_params)) & PAGE_MASK;
+	}
+}
+
+static void bitmap_boot_tree_usable(void)
+{
+	if (boot_tree_start < boot_tree_end)
+		bitmap_set_usable(boot_tree_start, boot_tree_end);
+	if (boot_fdt_start < boot_fdt_end)
+		bitmap_set_usable(boot_fdt_start, boot_fdt_end);
+}
+
 /* A table page the walk reached; one in the kernel image went with the image. */
 static void bitmap_table_page_usable(const void *entry)
 {
@@ -229,6 +297,7 @@ static int full_mem_write_unusable(u64 *unusable)
 	bitmap_own_usable();
 	bitmap_hashes_usable();
 	bitmap_kernel_tables_usable();
+	bitmap_boot_tree_usable();
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */

@@ -193,6 +193,7 @@ unsigned long *full_mem_vm_alloc(unsigned long *npfn);
 bool full_mem_vm_listed(const char *sym);
 bool full_mem_vm_core(unsigned long caller);
 void full_mem_own_mark(unsigned long *bits);
+bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len);
 void full_mem_vm_mark(unsigned long *bits, unsigned long npfn);
 void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st);
 enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn);
@@ -208,6 +209,7 @@ extern unsigned int lpi_table_count;
 void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn);
 void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);
 int full_mem_rewrite(void);
+void bitmap_find_boot_tree(void);
 
 /* kexec-into-auxos-late.c */
 extern char late_why[96];

@@ -369,8 +369,10 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 		restart_now("a destination is no longer ours");
 	if (!retire_its())
 		restart_now("an ITS did not go quiescent");
-	if (full_mem)
+	if (full_mem) {
 		find_lpi_tables();
+		bitmap_find_boot_tree();
+	}
 	/* the last message: from the scan on nothing may log or allocate */
 	pr_emerg("kexec-into-auxos: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();

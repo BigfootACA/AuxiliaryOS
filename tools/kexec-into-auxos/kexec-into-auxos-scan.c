@@ -134,7 +134,7 @@ bool full_mem_vm_core(unsigned long caller)
  * tables: the struct page array lives in vmemmap, which no __pa() covers.
  * *len is how far the leaf goes on from va.
  */
-static bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len)
+bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len)
 {
 	pgd_t *pgd = pgd_offset_k(va);
 	p4d_t *p4d;

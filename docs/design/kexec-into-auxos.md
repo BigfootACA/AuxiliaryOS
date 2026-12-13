@@ -328,7 +328,10 @@ found at the jump:
   inode hash tables (memblock tables only the old VFS reads; the whole pages
   inside them) and the tables of its own page tables (found by walking
   them; the linear map's PTE tables, mapped with pages, are 2 MiB per GiB)
-  are handed over:
+  and its boot device tree (the unflattened nodes and properties, found by
+  walking them and bounded by the unflatten end marker, and the flattened
+  blob the bootloader passed; the module finds both before the scan, while
+  it may still take locks) are handed over:
   `PageReserved` proves neither owner nor that no device reaches a page.
   The decisions live in `kexec-into-auxos-classify.h`, which the host test builds.
 - The destinations are claimed by the module and marked usable; the jump
