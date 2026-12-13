@@ -270,8 +270,11 @@ static int fat_sync_cb(filesystem*fs){
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
-	r=fat_fsinfo_sync(sb);
-	if(!r)r=fat_flush_media(sb);
+	if(sb->read_only)r=sync_mapping_buffers(&sb->buffers);
+	else{
+		r=fat_fsinfo_sync(sb);
+		if(!r)r=fat_flush_media(sb);
+	}
 	if(r&&r!=EIO)sb->read_only=true;
 	mutex_unlock(&sb->lock);
 	return r;
