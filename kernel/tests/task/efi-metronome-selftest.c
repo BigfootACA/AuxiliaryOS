@@ -81,7 +81,7 @@ static void metadata(void){
 				  reset_args) == EFI_INVALID_PARAMETER,
 	      "ResetNotification rejects a null unregister");
 	uintn_t unknown_callback=0;
-	check(efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,
+	check(efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_EXEC,
 					&unknown_callback)==EFI_SUCCESS,
 			      "allocate an unknown reset callback address");
 	if(unknown_callback){
