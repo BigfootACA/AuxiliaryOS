@@ -229,7 +229,7 @@ static int pressure_case(unsigned which){
 	int r=ENOMEM;
 	if(!t)return r;
 	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12)))goto out;
-	if((r=fat_test_mount_options(&t->backing,&mount,"mbuf_dirty_limit=4")))goto out;
+	if((r=fat_test_mount_open_options(&t->backing,&mount,"mbuf_dirty_limit=4")))goto out;
 	fat_super*sb=mount.fs->userdata;
 	gendisk*d=sb->disk;
 	completion_init(&t->write,"pressure-io");

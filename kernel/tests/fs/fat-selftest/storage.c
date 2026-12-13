@@ -447,10 +447,6 @@ int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
 	return fat_test_mount_open_options(td,mount,NULL);
 }
 
-int fat_test_mount_options(fat_test_disk*td,fat_test_mount*mount,const char*options){
-	return fat_test_mount_open_options(td,mount,options);
-}
-
 int fat_test_mount_close(fat_test_mount*mount){
 	int r=0,close_r;
 	if(unlikely(!mount||!mount->fs))RET(EINVAL);
