@@ -1079,7 +1079,7 @@ run_case(){
 	local extra="" limit=90 memory=256 memory_override=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK"
 	local boot_args machine=("${MACHINE[@]}")
-	local cpu_override="" progress=0 boot_rc qmp=""
+	local cpu_override="" progress=0 boot_rc qmp="" smp="$cpus"
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
 	case "$name" in
@@ -1107,6 +1107,14 @@ run_case(){
 	# A local userspace condition guard is300s; the guest cap is a backstop.
 	[ "$limit" -ge 600 ]||limit=600
 	case "$name" in
+		file-reclaim)memory=512;;
+		file-reclaim-numa)
+			memory=512
+			smp="$cpus,sockets=$cpus,cores=1,threads=1"
+			machine+=(-object memory-backend-ram,id=ram0,size=256M
+				-object memory-backend-ram,id=ram1,size=256M
+				-numa node,nodeid=0,memdev=ram0,cpus=0
+				-numa node,nodeid=1,memdev=ram1,cpus=1);;
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		ff-stopped-draw)memory=256;;
@@ -1166,7 +1174,7 @@ run_case(){
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
-	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
+	if ! make_dtb "$smp" "$dtb" "${machine[@]}";then
 		echo "FAIL $name: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -1359,13 +1367,13 @@ run_case(){
 	[ "$name" = pkgd ]&&extra="$extra -device virtio-keyboard-pci"
 	BOOT_QEMU_REASON=
 	if [ "$progress" = 1 ];then
-		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$smp" \
 			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 			-append "$boot_args" -serial "file:$log"
 		boot_rc=$?
 	else
-		boot_qemu "$log" "$limit" "$qmp" "$QEMU" "${machine[@]}" -smp "$cpus" \
+		boot_qemu "$log" "$limit" "$qmp" "$QEMU" "${machine[@]}" -smp "$smp" \
 			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 			-append "$boot_args" -serial "file:$log" \
