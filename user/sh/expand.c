@@ -5,7 +5,6 @@
 
 /* Shell word, parameter and command substitution. */
 #include"sh.h"
-#include<fnmatch.h>
 
 #define MARK_SPLIT 1
 #define MARK_LITERAL 2
@@ -141,11 +140,13 @@ static void append_trimmed(
 ){
 	char kind=spec[0];
 	bool longest=spec[1]==kind;
-	char*pattern=sh_expand_pattern(spec+(longest?2:1));
+	unsigned char*marks=NULL;
+	char*pattern=sh_expand_pattern_word(spec+(longest?2:1),&marks);
 	char*copy=pattern?strdup(value):NULL;
 	size_t length=strlen(value),start=0,end=length,at;
 	if(!copy){
 		free(pattern);
+		free(marks);
 		out->failed=true;
 		return;
 	}
@@ -154,18 +155,19 @@ static void append_trimmed(
 		if(kind=='#'){
 			char saved=copy[cut];
 			copy[cut]=0;
-			if(!fnmatch(pattern,copy,0)){
+			if(sh_pattern_match(pattern,marks,0,strlen(pattern),copy)){
 				start=cut;
 				break;
 			}
 			copy[cut]=saved;
-		}else if(!fnmatch(pattern,copy+cut,0)){
+		}else if(sh_pattern_match(pattern,marks,0,strlen(pattern),copy+cut)){
 			end=cut;
 			break;
 		}
 	}
 	append(out,value+start,end-start,split);
 	free(pattern);
+	free(marks);
 	free(copy);
 }
 
@@ -533,149 +535,8 @@ char*sh_expand_parameter(const char*raw,size_t*offset){
 	return out.text?:strdup("");
 }
 
-/*
- * Build an fnmatch pattern from a slice of an expanded word: characters
- * that came from quotes or backslashes lose their special meaning.
- */
-static char*build_pattern(
-	const char*text,const unsigned char*marks,size_t start,size_t end,
-	bool*magic
-){
-	char*pattern=malloc((end-start)*2+1);
-	size_t i,length=0;
-	if(!pattern)return NULL;
-	if(magic)*magic=false;
-	for(i=start;i<end;i++){
-		char c=text[i];
-		if(marks[i]&MARK_LITERAL){
-			if(strchr("*?[]\\",c))pattern[length++]='\\';
-			pattern[length++]=c;
-			continue;
-		}
-		if(c=='['){
-			size_t at=i+1,k,k_start;
-			bool negated=false;
-			if(at<end&&(text[at]=='!'||text[at]=='^')&&
-			   !(marks[at]&MARK_LITERAL)){
-				negated=true;
-				at++;
-			}
-			k=at;
-			if(at<end&&text[at]==']'&&!(marks[at]&MARK_LITERAL))at++;
-			k_start=at;
-			while(at<end&&(text[at]!=']'||(marks[at]&MARK_LITERAL)))at++;
-			if(at<end){
-				size_t front=0,tail=0,body=0;
-				char*part=malloc((at-i)*3+1);
-				char*head=part,*middle,*last;
-				if(!part){
-					free(pattern);
-					return NULL;
-				}
-				/*
-				 * Quoted members become plain ones: the characters that
-				 * would be special at their place are moved aside.
-				 */
-				middle=head+(at-i);
-				last=middle+(at-i);
-				for(;k<at;k++){
-					bool lit=marks[k]&MARK_LITERAL;
-					char m=text[k];
-					bool range_left=lit&&strchr("-[!^",m)&&
-						k+2<at&&text[k+1]=='-'&&
-						!(marks[k+1]&MARK_LITERAL);
-					bool range_left_close=lit&&m==']'&&
-						k+2<at&&text[k+1]=='-'&&
-						!(marks[k+1]&MARK_LITERAL);
-					bool range_right=lit&&m==']'&&k>=k_start+2&&
-						text[k-1]=='-'&&!(marks[k-1]&MARK_LITERAL);
-					if(range_left_close){
-						if(!memchr(head,']',front)){
-							memmove(head+1,head,front);
-							head[0]=']';
-							front++;
-						}
-						memcpy(last+tail,middle,body);
-						tail+=body;
-						body=0;
-						middle[body++]='-';
-					}else if(range_left){
-						/* keep quoted range endpoints in their original order */
-						if(body==0&&strchr("!^",m)){
-							head[front++]=']';
-							middle[body++]=m;
-						}
-						else if(m=='-'){
-							if(body){
-								memcpy(last+tail,middle,body);
-								tail+=body;
-								body=0;
-							}
-							head[front++]='-';
-						}else middle[body++]=m;
-					}else if(range_right){
-						/* ] terminates a class; use its predecessor in the range */
-						if(!memchr(head,']',front)){
-							memmove(head+1,head,front);
-							head[0]=']';
-							front++;
-						}
-						middle[body++]='\\';
-					}else if(lit&&m==']'){
-						if(!memchr(head,']',front)){
-							memmove(head+1,head,front);
-							head[0]=']';
-							front++;
-						}
-					}else if(lit&&(strchr("-[",m)||(body==0&&strchr("!^",m)))){
-						if(!memchr(last,m,tail))last[tail++]=m;
-					}else middle[body++]=m;
-				}
-				/* a leading ! or ^ would negate the class: put - or [ first */
-				if(!front&&!body&&!negated&&tail>1&&strchr("!^",last[0])){
-					for(size_t j=1;j<tail;j++){
-						if(strchr("!^",last[j]))continue;
-						char swap=last[0];
-						last[0]=last[j];
-						last[j]=swap;
-						break;
-					}
-				}
-				if(magic)*magic=true;
-				if(!front&&!body&&tail==1&&!negated)
-					pattern[length++]='\\';
-				else pattern[length++]='[';
-				if(front||body||tail>1||negated){
-					if(negated)pattern[length++]='!';
-					memcpy(pattern+length,head,front);
-					length+=front;
-					memcpy(pattern+length,middle,body);
-					length+=body;
-					memcpy(pattern+length,last,tail);
-					length+=tail;
-					pattern[length++]=']';
-				}else pattern[length++]=last[0];
-				free(part);
-				i=at;
-				continue;
-			}
-		}else if(c=='*'||c=='?'){
-			if(magic)*magic=true;
-		}
-		pattern[length++]=c;
-	}
-	pattern[length]=0;
-	return pattern;
-}
-
-char*sh_expand_pattern(const char*raw){
-	unsigned char*marks=NULL;
-	char*text=expand_word(raw,&marks,NULL),*pattern;
-	if(!text)return NULL;
-	pattern=build_pattern(text,marks,0,strlen(text),NULL);
-	free(text);
-	free(marks);
-	return pattern;
+char*sh_expand_pattern_word(const char*raw,unsigned char**marks){
+	return expand_word(raw,marks,NULL);
 }
 
 char*sh_expand_word(const char*raw){
@@ -742,20 +603,14 @@ static int add_slice(
 	char***fields,size_t*count,size_t*capacity,
 	const char*text,const unsigned char*marks,size_t start,size_t end
 ){
-	char*pattern;
 	char**matches=NULL;
 	size_t found=0,i;
-	bool magic=false;
 	int status;
 	if(sh_noglob||start==end)
 		return add_field(fields,count,capacity,text+start,end-start);
-	if(!(pattern=build_pattern(text,marks,start,end,&magic)))return -1;
-	if(!magic){
-		free(pattern);
+	if(!sh_pattern_has_magic(text,marks,start,end))
 		return add_field(fields,count,capacity,text+start,end-start);
-	}
-	status=sh_glob(pattern,&matches,&found);
-	free(pattern);
+	status=sh_glob(text,marks,start,end,&matches,&found);
 	if(status<0)return -1;
 	if(!found)
 		return add_field(fields,count,capacity,text+start,end-start);

@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-/* Pathname expansion of fnmatch patterns. */
+/* Pathname expansion of marked shell patterns. */
 #include"sh.h"
-#include<fnmatch.h>
 
 struct glob_dirent{
 	uint64_t ino;
@@ -67,52 +66,24 @@ bool sh_dirent_name(const char*data,ssize_t got,ssize_t*offset,
 	return *length<limit;
 }
 
-static bool has_magic(const char*component,size_t length){
-	size_t i;
-	for(i=0;i<length;i++){
-		if(component[i]=='\\'){
-			i++;
-			continue;
-		}
-		if(strchr("*?[",component[i]))return true;
-	}
-	return false;
-}
-
-// the literal text of a component without magic characters
-static char*unescape(const char*component,size_t length){
-	char*text=malloc(length+1);
-	size_t i,at=0;
-	if(!text)return NULL;
-	for(i=0;i<length;i++){
-		if(component[i]=='\\'&&i+1<length)i++;
-		text[at++]=component[i];
-	}
-	text[at]=0;
-	return text;
-}
-
 static bool is_directory(const char*path){
 	struct stat st;
 	return stat(path,&st)==0&&S_ISDIR(st.st_mode);
 }
 
 static int match_directory(
-	const char*base,const char*pattern,size_t length,bool last,
-	bool want_directory,path_list*out
+	const char*base,const char*text,const unsigned char*marks,
+	size_t start,size_t end,bool last,bool want_directory,path_list*out
 ){
-	char data[2048],*component=strndup(pattern,length);
+	char data[2048];
 	const char*directory=base[0]?base:".";
 	int fd,status=0;
 	ssize_t got;
-	if(!component)return -1;
 	if((fd=open(directory,O_RDONLY|O_DIRECTORY))<0){
-		free(component);
 		return 0;
 	}
 	// a leading dot must be matched explicitly
 	bool seen_dot=false,seen_dotdot=false;
-	int flags=component[0]=='\\'&&component[1]=='.'?0:FNM_PERIOD;
 	while(status==0&&(got=getdents64(fd,data,sizeof(data)))>0){
 		ssize_t offset;
 		for(offset=0;offset<got;){
@@ -128,7 +99,8 @@ static int match_directory(
 			}
 			if(!strcmp(name,"."))seen_dot=true;
 			if(!strcmp(name,".."))seen_dotdot=true;
-			if(fnmatch(component,name,flags))continue;
+			if(name[0]=='.'&&!sh_pattern_starts_dot(text,marks,start,end))continue;
+			if(!sh_pattern_match(text,marks,start,end,name))continue;
 			if(!(path=join_path(base,name,name_length))){
 				status=-1;
 				break;
@@ -150,7 +122,8 @@ static int match_directory(
 		const char*name=dots?"..":".";
 		char*path;
 		if(dots?seen_dotdot:seen_dot)continue;
-		if(fnmatch(component,name,flags))continue;
+		if(!sh_pattern_starts_dot(text,marks,start,end))continue;
+		if(!sh_pattern_match(text,marks,start,end,name))continue;
 		if(!(path=join_path(base,name,strlen(name)))){
 			status=-1;
 		}else if(list_add(out,path)<0){
@@ -158,7 +131,6 @@ static int match_directory(
 			status=-1;
 		}
 	}
-	free(component);
 	return status;
 }
 
@@ -166,40 +138,44 @@ static int path_compare(const void*a,const void*b){
 	return strcmp(*(char*const*)a,*(char*const*)b);
 }
 
-int sh_glob(const char*pattern,char***matches,size_t*count){
+int sh_glob(
+	const char*text,const unsigned char*marks,size_t start,size_t end,
+	char***matches,size_t*count
+){
 	path_list current={0},next={0};
-	const char*cursor=pattern;
 	bool want_directory;
-	size_t length=strlen(pattern),i;
+	size_t cursor=start,i;
 	char*root;
 	*matches=NULL;
 	*count=0;
-	want_directory=length&&pattern[length-1]=='/';
+	want_directory=end>start&&text[end-1]=='/';
 	if(!(root=strdup("")))return -1;
-	if(*cursor=='/'){
+	if(cursor<end&&text[cursor]=='/'){
 		free(root);
 		if(!(root=strdup("/")))return -1;
-		while(*cursor=='/')cursor++;
+		while(cursor<end&&text[cursor]=='/')cursor++;
 	}
 	if(list_add(&current,root)<0){
 		free(root);
 		return -1;
 	}
-	while(*cursor){
-		const char*end=strchr(cursor,'/');
-		size_t part=end?(size_t)(end-cursor):strlen(cursor);
-		const char*after=cursor+part;
+	while(cursor<end){
+		size_t part_end=cursor,part,after;
 		bool last;
-		while(*after=='/')after++;
-		last=!*after;
+		while(part_end<end&&text[part_end]!='/')part_end++;
+		part=part_end-cursor;
+		after=part_end;
+		while(after<end&&text[after]=='/')after++;
+		last=after>=end;
 		for(i=0;i<current.count;i++){
-			if(has_magic(cursor,part)){
+			if(sh_pattern_has_magic(text,marks,cursor,part_end)){
 				if(match_directory(
-					current.items[i],cursor,part,last,want_directory,&next
+					current.items[i],text,marks,cursor,part_end,last,
+					want_directory,&next
 				)<0)goto fail;
 				continue;
 			}else{
-				char*name=unescape(cursor,part);
+				char*name=strndup(text+cursor,part);
 				char*path;
 				struct stat st;
 				if(!name)goto fail;

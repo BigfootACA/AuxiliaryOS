@@ -178,13 +178,20 @@ node*sh_clone_node(const node*command);
 void sh_free_node(node*command);
 
 char*sh_expand_word(const char*raw);
-// the word as an fnmatch pattern: quoted and escaped characters are literal
-char*sh_expand_pattern(const char*raw);
-// pathname expansion of an fnmatch pattern: 0 and a sorted list, or none
+// the expanded pattern word and its quote/split marks
+char*sh_expand_pattern_word(const char*raw,unsigned char**marks);
+bool sh_pattern_match(const char*text,const unsigned char*marks,
+	size_t start,size_t end,const char*value);
+bool sh_pattern_has_magic(const char*text,const unsigned char*marks,
+	size_t start,size_t end);
+bool sh_pattern_starts_dot(const char*text,const unsigned char*marks,
+	size_t start,size_t end);
+// pathname expansion of an expanded pattern word: 0 and a sorted list
 // parse one linux_dirent64 record, advancing *offset past it
 bool sh_dirent_name(const char*data,ssize_t got,ssize_t*offset,
 	const char**name,size_t*length);
-int sh_glob(const char*pattern,char***matches,size_t*count);
+int sh_glob(const char*text,const unsigned char*marks,size_t start,size_t end,
+	char***matches,size_t*count);
 char**sh_expand_fields(const char*raw,size_t*count);
 char*sh_expand_heredoc(const char*raw);
 int sh_arith_eval(const char*expression,long long*value,char*error,size_t size);

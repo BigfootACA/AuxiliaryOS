@@ -5,7 +5,6 @@
 
 /* AST execution, process creation and pipelines. */
 #include"sh.h"
-#include<fnmatch.h>
 
 enum loop_control{
 	LOOP_CONTROL_NONE,
@@ -330,13 +329,15 @@ static int execute_case(node*command){
 		node*item=command->items[i];
 		bool matched=false;
 		for(j=0;j<item->word_count;j++){
-			char*pattern=sh_expand_pattern(item->words[j]);
+			unsigned char*marks=NULL;
+			char*pattern=sh_expand_pattern_word(item->words[j],&marks);
 			if(!pattern){
 				status=1;
 				goto done;
 			}
-			if(!fnmatch(pattern,word,0))matched=true;
+			matched=sh_pattern_match(pattern,marks,0,strlen(pattern),word);
 			free(pattern);
+			free(marks);
 			if(matched)break;
 		}
 		if(matched){
