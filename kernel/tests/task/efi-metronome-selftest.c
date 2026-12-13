@@ -262,3 +262,34 @@ static int reset_denied_selftest(void)
 
 REGISTER_DRIVER_SELFTEST(efi_reset_denied, "efi-reset-denied", "unprivileged EFI reset is denied",
 			 reset_denied_selftest, SELFTEST_EXPLICIT);
+
+static int reset_unknown_selftest(void)
+{
+	efi_domain *domain = efi_domain_create(10, EFI_EXECUTION_EL0);
+
+	if (!domain)
+		return ENOMEM;
+	if (efi_execution_tables_create(domain)) {
+		efi_domain_unref(domain);
+		return EIO;
+	}
+	efi_reset_notification_state*state =
+	    efi_provider_state(domain, EFI_PROVIDER_RESET_NOTIFICATION);
+	uintn_t callback = 0;
+	bool allocated=efi_domain_allocate_owned(
+		domain,efi_bs_data,1,VM_READ|VM_EXEC,&callback)==EFI_SUCCESS;
+	uint64_t args[] = {state ? state->backing : 0, callback};
+	efi_status result = allocated && state ?
+		efi_provider_invoke(domain, EFI_PROVIDER_RESET_NOTIFICATION,
+					     EFI_RESET_NOTIFICATION_UNREGISTER, args) :
+		EFI_INVALID_PARAMETER;
+	if (callback)
+		(void)efi_domain_free_owned(domain, callback, 1);
+	(void)efi_domain_terminate(domain);
+	efi_domain_unref(domain);
+	return result == EFI_NOT_FOUND ? 0 : EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_reset_unknown, "efi-reset-unknown",
+			 "EFI reset notification reports unknown callbacks", reset_unknown_selftest,
+			 SELFTEST_DEFAULT);
