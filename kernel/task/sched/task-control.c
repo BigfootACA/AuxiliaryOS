@@ -14,7 +14,7 @@ static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
 		.gid=caller->gid,.egid=caller->egid,.tgid=caller->tgid,
 		.instance=caller->instance,.mm_id=caller->mm?caller->mm->id:0,
 		.effective=caller->cap_effective,.permitted=caller->cap_permitted,
-		.role=caller->aux_role,.valid=true};
+		.role=caller->aux_role,.app=caller->aux_app,.valid=true};
 	strlcpy(out->unit,caller->aux_role_unit,sizeof(out->unit));
 	security_subject_capture(caller,&out->security);
 }
@@ -23,6 +23,15 @@ void task_ptrace_creds_current(task_ptrace_creds*out){
 	sched_lock_acquire();
 	ptrace_creds_locked(task_current(),out);
 	sched_lock_release();
+}
+
+static bool app_launcher(const task*target,uint8_t role,const char*unit){
+	return target->aux_app_role!=AUX_ROLE_NONE&&role==target->aux_app_role&&
+		(target->aux_app_role!=AUX_ROLE_SERVICE||!strcmp(unit,target->aux_app_unit));
+}
+
+bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*unit){
+	return !target->aux_app||app==target->aux_app||app_launcher(target,role,unit);
 }
 
 static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
@@ -45,6 +54,7 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 		(caller->role!=target->aux_role||
 		(target->aux_role==AUX_ROLE_SERVICE&&
 		strcmp(caller->unit,target->aux_role_unit))))return false;
+	if(!task_app_reaches(target,caller->app,caller->role,caller->unit))return false;
 	if(target->uid!=uid||target->euid!=uid||target->suid!=uid||
 		target->gid!=gid||target->egid!=gid||target->sgid!=gid)
 		return privileged;

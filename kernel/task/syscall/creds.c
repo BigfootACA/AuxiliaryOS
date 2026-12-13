@@ -47,6 +47,9 @@ int task_creds_copy(task*child,const task*parent){
 	child->aux_role_pending = parent->aux_role_pending;
 	child->aux_service_grants = parent->aux_service_grants;
 	child->aux_role_pending_grants = parent->aux_role_pending_grants;
+	child->aux_app = parent->aux_app;
+	child->aux_app_role = parent->aux_app_role;
+	strlcpy(child->aux_app_unit, parent->aux_app_unit, sizeof(child->aux_app_unit));
 	child->aux_role_grant_admin = parent->aux_role_grant_admin;
 	child->aux_role_grant_accessibility = parent->aux_role_grant_accessibility;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));

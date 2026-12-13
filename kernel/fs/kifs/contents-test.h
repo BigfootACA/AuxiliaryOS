@@ -35,6 +35,7 @@ KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-rol
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 KIFS_TEST_BIN(apphost_input, apphost-input, ktests)
+KIFS_TEST_BIN(desktop_shell_app_principal_selftest,desktop-shell-app-principal-selftest,ktests)
 #ifdef CONFIG_KIFS_BUILTIN
 KIFS_CAP_FILE(file_cap_probe,"/bin/file-cap-probe",OUTDIR,/user/ktests.stripped.elf,0555,8192ULL,0ULL,1)
 #endif

@@ -2,6 +2,7 @@
 
 #include"../app-principal.h"
 #include"../launcher-apps.h"
+#include"app-identity-selftest.h"
 #include<aux/efi.h>
 #include<aux/permissions.h>
 #include<aux-log.h>
@@ -172,7 +173,7 @@ static int probe(uint64_t want,uint32_t groups){
 	if(getuid()!=WINDOW_SESSION_APP_UID||effective_caps()!=want||
 		prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1||got<0||(size_t)got!=count)
 		return 1;
-	if(prctl(PR_GET_DUMPABLE,0,0,0,0)!=0)return 1;
+	if(prctl(PR_GET_DUMPABLE,0,0,0,0)!=1)return 1;
 	for(unsigned cap=0;cap<64;cap++)
 		if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,cap,0,0)>0)return 1;
 	for(size_t index=0;index<count;index++)
@@ -211,7 +212,7 @@ static bool test_app_ptrace_isolation(void){
 			fprintf(stderr,"ptrace isolation: target principal errno=%d\n",errno);
 			_exit(2);
 		}
-		if(prctl(PR_GET_DUMPABLE,0,0,0,0)!=0){
+		if(prctl(PR_SET_DUMPABLE,1,0,0,0)<0){
 			fprintf(stderr,"ptrace isolation: target dumpable errno=%d\n",errno);
 			_exit(2);
 		}
@@ -562,6 +563,7 @@ static void test_real_apps(void){
 			if(child==0){
 				char*const args[]={"desktop-shell","--test-launch",
 					(char*)apps[i].path,NULL};
+				if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"desktop-app-e2e",0,0)<0)_exit(125);
 				execv("/kifs/bin/desktop-shell",args);_exit(126);
 			}
 			check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
@@ -602,6 +604,8 @@ int main(int argc,char**argv){
 	pid_t server=-1;
 	if(argc==4&&!strcmp(argv[1],"--probe"))
 		return probe(strtoull(argv[2],NULL,10),(uint32_t)strtoul(argv[3],NULL,10));
+	if(argc==4&&!strcmp(argv[1],"--hold"))
+		return app_identity_hold(atoi(argv[2]),atoi(argv[3]));
 	self=argv[0];
 	test_program_names();
 	test_entries();
@@ -614,6 +618,7 @@ int main(int argc,char**argv){
 	check(run_app(0,BOOT_GROUP)==0,"an app granted the boot group keeps only that group across exec");
 	check(test_app_ptrace_isolation(),
 		"an installed app cannot write a granted app through process_vm_writev");
+	failures+=app_identity_selftest(self);
 	fflush(stdout);
 	/* A service that answers whether the kernel stamped CAP_NET_ADMIN on the call. */
 	if(pipe(ready)==0&&(server=fork())==0){

@@ -17583,6 +17583,7 @@ int main(int argc,char**argv){
 	if (argc == 3 && !strcmp(argv[1], "--role-probe"))
 		return role_probe_main(argc, argv);
 	if(argc==2&&!strcmp(argv[1],"--dumpable-probe"))return prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==1?0:1;
+	if(argc==2&&!strcmp(argv[1],"--nondumpable-probe"))return prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0?0:1;
 	if(argc==2&&!strcmp(argv[1],"--time-ns-probe")){
 		struct timespec monotonic;
 		const char*minimum=getenv("KTEST_TIME_NS_MIN");

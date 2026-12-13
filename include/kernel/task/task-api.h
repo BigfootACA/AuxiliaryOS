@@ -121,6 +121,7 @@ typedef enum task_ptrace_mode{
 extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
 extern void task_ptrace_creds_current(task_ptrace_creds*out);
+extern bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*unit);
 extern int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,
 	const task_ptrace_creds*caller,struct mm_struct**out);
 extern uint64_t task_runtime_milliseconds(task*t);

@@ -352,7 +352,7 @@ $(O)/user/ktests/desktop-shell-network-selftest.o:  $(O)/user/ktests/obj/user/de
 	@$(call objcopy-applet,desktop_shell_network_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-network-selftest.o
 
-$(O)/user/ktests/desktop-shell-app-principal-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/app-principal-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/app-principal.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o
+$(O)/user/ktests/desktop-shell-app-principal-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/app-principal-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/tests/app-identity-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/app-principal.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

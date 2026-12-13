@@ -267,18 +267,17 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 
 static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next){
 	struct security_cred old=security_cred_read(t);
-	bool inherited=t->mm&&t->mm!=image->mm&&
-		__atomic_load_n(&t->mm->nondumpable,__ATOMIC_ACQUIRE);
 	security_bprm_committing_creds(t);
 	security_cred_commit(t,next);
 	security_bprm_committed_creds(t);
 	struct security_cred current=security_cred_read(t);
 	bool changed=current.euid!=old.euid||current.egid!=old.egid||
 		(current.permitted&~old.permitted)!=0;
+	bool split=old.euid!=old.uid||old.egid!=old.gid;
 	bool secure=image->caps_secure||image->role_secure||
 		(current.effective&~old.effective)!=0;
 	if(changed||secure)t->pdeath_signal=0;
-	return image->nondumpable||image->mm->nondumpable||changed||inherited;
+	return image->nondumpable||image->mm->nondumpable||split||changed;
 }
 
 /*

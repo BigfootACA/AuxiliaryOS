@@ -19,8 +19,10 @@ timeout:
   starting: 300
 service:
   mode: once
+  security:
+    role: service
   console: path
   actions:
     start:
-      command: /usr/bin/desktop-shell-app-principal-selftest
+      command: /kifs/bin/desktop-shell-app-principal-selftest
       user: root

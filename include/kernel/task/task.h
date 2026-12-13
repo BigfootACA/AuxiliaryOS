@@ -439,6 +439,9 @@ struct task{
 	bool aux_role_grant_accessibility;
 	uint64_t aux_service_grants;
 	uint64_t aux_role_pending_grants;
+	uint64_t aux_app;
+	uint8_t aux_app_role;
+	char aux_app_unit[64];
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	/*

@@ -27,7 +27,8 @@ int desktop_shell_app_principal(uint64_t granted,uint32_t groups){
 	}
 	for(size_t index=0;index<count;index++)
 		list[index]=(gid_t)ids[index];
-	if(close_range(3,UINT_MAX,0)<0||setgroups(count,count?list:NULL)<0||
+	if(close_range(3,UINT_MAX,0)<0||prctl(PR_AUX_SET_APP_IDENTITY,0,0,0,0)<0||
+		setgroups(count,count?list:NULL)<0||
 		prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
 		prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
 		prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)
@@ -37,7 +38,6 @@ int desktop_shell_app_principal(uint64_t granted,uint32_t groups){
 		return -1;
 	if(setresgid(WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID,WINDOW_GUI_CLIENT_GID)<0||
 		setresuid(WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID,WINDOW_SESSION_APP_UID)<0||
-		prctl(PR_SET_DUMPABLE,0,0,0,0)<0||
 		app_capset(granted)<0)
 		return -1;
 	/* Ambient bits carry the grant across this one exec; libc clears them. */

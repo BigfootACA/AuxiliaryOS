@@ -15,6 +15,7 @@ typedef struct task_ptrace_creds{
 	uint64_t effective,permitted;
 	uint8_t role;
 	char unit[64];
+	uint64_t app;
 	bool valid;
 }task_ptrace_creds;
 #endif

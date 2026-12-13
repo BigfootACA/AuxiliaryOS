@@ -183,6 +183,26 @@ static int exec_dumpable(void){
 	return exec_mode("--dumpable-probe");
 }
 
+static int exec_dumpable_nnp(void){
+	if(prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)||prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL))return 1;
+	return exec_mode("--dumpable-probe");
+}
+
+static int exec_dumpable_ids(void){
+	if(prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))return 1;
+	return exec_mode("--dumpable-probe");
+}
+
+static int exec_dumpable_split_uid(void){
+	if(setresuid(1000,0,0)||prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL))return 1;
+	return exec_mode("--nondumpable-probe");
+}
+
+static int exec_dumpable_split_gid(void){
+	if(setresgid(1000,0,0)||prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL))return 1;
+	return exec_mode("--nondumpable-probe");
+}
+
 static int exec_name_status(void){
 	static const char path[]="/tmp/ktest-name\nGroups:\t900";
 	static const char expected[]="ktest-name\nGrou";
@@ -716,6 +736,10 @@ void test_procctl(void){
 	report(in_child_within(exec_fork_large_mapping,60000),"fork costs what is mapped, not what is reserved");
 	report(in_child_within(exec_reaped_on_sigchld,150000),"every child that ends can be reaped when its SIGCHLD comes");
 	report(in_child(exec_dumpable),"an ordinary exec resets dumpability");
+	report(in_child(exec_dumpable_nnp),"an exec resets dumpability under no new privileges too");
+	report(in_child(exec_dumpable_ids),"an exec after a change of ids leaves a dumpable process");
+	report(in_child(exec_dumpable_split_uid),"an exec with a real user id unlike the effective one leaves a nondumpable process");
+	report(in_child(exec_dumpable_split_gid),"an exec with a real group id unlike the effective one leaves a nondumpable process");
 	report(in_child(timerfd_far),"a timer set very far off stays far off");
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
 	test_pdeath_many();

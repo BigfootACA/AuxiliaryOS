@@ -49,6 +49,7 @@
 #define PR_SET_NO_NEW_PRIVS    38
 #define PR_GET_NO_NEW_PRIVS    39
 #define PR_AUX_SET_EXEC_ROLE   0x415801
+#define PR_AUX_SET_APP_IDENTITY 0x415802
 #define PR_AUX_GRANT_ADMIN     1
 #define PR_AUX_GRANT_ACCESSIBILITY 2
 #define PR_AUX_GRANT_APP_EVENTS 4
@@ -158,6 +159,18 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 	t->aux_role_pending_grants = flags & PR_AUX_GRANT_APP_EVENTS ?
 		AUX_SERVICE_GRANT_APP_EVENTS : 0;
 	strlcpy(t->aux_role_unit, unit, sizeof(t->aux_role_unit));
+	return 0;
+}
+
+static intn_t set_app_identity(task*t,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4){
+	static uint64_t serial;
+	if(t->aux_app||(t->aux_role!=AUX_ROLE_MANAGER&&t->aux_role!=AUX_ROLE_SERVICE)||
+		!task_capable(t,NS_CAP_SETUID))return -EPERM;
+	if(a1||a2||a3||a4)return -EINVAL;
+	if(!task_is_single_threaded(t))return -EBUSY;
+	strlcpy(t->aux_app_unit,t->aux_role_unit,sizeof(t->aux_app_unit));
+	t->aux_app_role=t->aux_role;
+	__atomic_store_n(&t->aux_app,__atomic_add_fetch(&serial,1,__ATOMIC_RELAXED),__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -308,6 +321,8 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			return t->no_new_privs;
 		case PR_AUX_SET_EXEC_ROLE:
 			return set_exec_role(t, a1, a2, a3);
+		case PR_AUX_SET_APP_IDENTITY:
+			return set_app_identity(t,a1,a2,a3,a4);
 		case PR_CAP_AMBIENT:{
 			uint64_t bit;
 			if(a3||a4)return -EINVAL;
