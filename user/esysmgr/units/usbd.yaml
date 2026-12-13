@@ -12,6 +12,7 @@ service:
   console: log
   security:
     role: service
+  capabilities: []
   capability-bounding-set: []
   bus-own: [/system/usb]
   bus-activate: [/system/usb]

@@ -13,6 +13,8 @@ service:
   mode: foreground
   security:
     role: service
+  capabilities: []
+  capability-bounding-set: []
   startup-pipe: true
   console: log
   bus-activate:
