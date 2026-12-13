@@ -92,8 +92,12 @@ tools/kexec-into-auxos/
 	kexec-into-auxos-internal.h                         what those files share
 	kexec-into-auxos.h, kexec-into-auxos-classify.h,
 	kexec-into-auxos-tramp.S, Kbuild                    the module's ABI, rules, trampoline
-	kexec-into-auxos-load.c, kexec-into-auxos-genl.c,
-	kexec-into-auxos-genl.h (+ libfdt)                  the static loader
+	kexec-into-auxos-load.c                             the static loader: options and steps
+	kexec-into-auxos-load-regions.c                     the tree's memory, reservations, Android's gaps
+	kexec-into-auxos-load-tree.c                        /chosen, /memory and the bitmap room
+	kexec-into-auxos-load-payload.c                     payload files, Image header, placements
+	kexec-into-auxos-load.h, kexec-into-auxos-genl.c,
+	kexec-into-auxos-genl.h (+ libfdt)                  what they share; the netlink client
 	ksym-insmod.c                                       insmod without KernelSU
 	kexec-file.c                                        kexec_file_load, for kernels with kexec
 	hello-payload.S                                     the test payload

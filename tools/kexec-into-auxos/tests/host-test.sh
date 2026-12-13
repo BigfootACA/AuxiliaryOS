@@ -33,7 +33,8 @@ if [ -z "$loader" ]; then
 	# KIA_HOST_TEST lets the fixtures stand in for /sys/firmware/fdt through
 	# KIA_TEST_LIVE_FDT; a LOADER given instead must be built the same way
 	cc -O2 -Wall -DKIA_HOST_TEST -I"$fdt" -I"$here" -o "$loader" "$here/kexec-into-auxos-load.c" \
-		"$here/kexec-into-auxos-genl.c" \
+		"$here/kexec-into-auxos-load-regions.c" "$here/kexec-into-auxos-load-tree.c" \
+		"$here/kexec-into-auxos-load-payload.c" "$here/kexec-into-auxos-genl.c" \
 		"$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c || exit 1
 fi

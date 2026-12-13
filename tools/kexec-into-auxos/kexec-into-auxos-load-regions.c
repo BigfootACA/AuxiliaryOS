@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * kexec-into-auxos-load: the tree's memory and reservations, and the places
+ * where the running Android differs from what the tree says: dynamic
+ * reserved-memory nodes it placed, memory it carved out without a node, and
+ * buffers it lent away.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <libfdt.h>
+#include "kexec-into-auxos-load.h"
+
+/* Read a reg pair list under parent's cells. */
+static int read_regs(const void *fdt, int node, int ac, int sc,
+		     struct region *out, int max)
+{
+	int len, count = 0;
+	const fdt32_t *p = fdt_getprop(fdt, node, "reg", &len);
+
+	if (!p)
+		return 0;
+	for (int i = 0; i + ac + sc <= len / 4 && count < max; i += ac + sc) {
+		uint64_t a = 0, s = 0;
+
+		for (int k = 0; k < ac; k++)
+			a = (a << 32) | fdt32_to_cpu(p[i + k]);
+		for (int k = 0; k < sc; k++)
+			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+		out[count++] = (struct region){ a, a + s };
+	}
+	return count;
+}
+
+struct region memory[MAX_REGIONS], reserved[MAX_REGIONS];
+int memory_count, reserved_count;
+
+void collect_regions(const void *fdt)
+{
+	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
+	int node, rm;
+
+	fdt_for_each_subnode(node, fdt, 0) {
+		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+		if (type && !strcmp(type, "memory"))
+			memory_count += read_regs(fdt, node, root_ac, root_sc,
+						  memory + memory_count,
+						  MAX_REGIONS - memory_count);
+	}
+	for (int i = 0; i < fdt_num_mem_rsv(fdt) && reserved_count < MAX_REGIONS; i++) {
+		uint64_t a, s;
+
+		if (!fdt_get_mem_rsv(fdt, i, &a, &s))
+			reserved[reserved_count++] = (struct region){ a, a + s };
+	}
+	rm = fdt_path_offset(fdt, "/reserved-memory");
+	if (rm >= 0) {
+		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
+
+		fdt_for_each_subnode(node, fdt, rm) {
+			const char *status = fdt_getprop(fdt, node, "status", NULL);
+
+			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+				continue;
+			reserved_count += read_regs(fdt, node, ac, sc,
+						    reserved + reserved_count,
+						    MAX_REGIONS - reserved_count);
+		}
+	}
+}
+
+const char *check_range(const char *what, uint64_t start, uint64_t end)
+{
+	bool in_memory = false;
+
+	for (int i = 0; i < memory_count; i++)
+		if (start >= memory[i].start && end <= memory[i].end)
+			in_memory = true;
+	if (!in_memory) {
+		fprintf(stderr, "%s [%#" PRIx64 ", %#" PRIx64 ") is not inside one memory range\n",
+			what, start, end);
+		return "not in memory";
+	}
+	for (int i = 0; i < reserved_count; i++)
+		if (start < reserved[i].end && reserved[i].start < end) {
+			fprintf(stderr, "%s [%#" PRIx64 ", %#" PRIx64 ") overlaps reserved [%#" PRIx64 ", %#" PRIx64 ")\n",
+				what, start, end, reserved[i].start, reserved[i].end);
+			return "reserved";
+		}
+	return NULL;
+}
+
+static bool read_u64_file(const char *dir, const char *node, const char *leaf, uint64_t *v)
+{
+	char path[512], buf[64];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return false;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+	buf[n] = 0;
+	*v = strtoull(buf, NULL, 0);
+	return true;
+}
+
+/*
+ * Where Android placed reserved-memory node NAME: the running kernel's own
+ * record through the module when it is loaded, else the CMA debugfs entry.
+ */
+static bool placement(int kfd, const char *cma_dir, const char *name, uint64_t *base, uint64_t *size)
+{
+	struct kexec_into_auxos_reserved req = { 0 };
+	uint64_t pfn, count;
+	uint64_t at, len;
+
+	snprintf(req.name, sizeof(req.name), "%s", name);
+	if (kfd >= 0 && !kia_reserved(req.name, &at, &len)) {
+		if (!len || (at & (SZ_4K - 1)) || at + len < at) {
+			fprintf(stderr, "the module placed %s at a range that makes no sense\n", name);
+			return false;
+		}
+		*base = at;
+		*size = len;
+		return true;
+	}
+	if (!strcmp(cma_dir, "none") ||
+	    !read_u64_file(cma_dir, name, "base_pfn", &pfn) ||
+	    !read_u64_file(cma_dir, name, "count", &count))
+		return false;
+	*base = pfn * SZ_4K;
+	*size = count * SZ_4K;
+	return true;
+}
+
+/*
+ * A reserved-memory node with only a size is placed by whoever boots. AuxOS
+ * would place it anew, so the pages Android's copy holds (some of them lent
+ * to the TZ or a VM, gone from this VM's stage 2) would be ordinary RAM to
+ * it. Pin each such node where Android put it.
+ */
+int pin_dynamic_regions(void *fdt, int kfd, const char *cma_dir)
+{
+	int pinned = 0;
+
+	for (;;) {
+		int rm = fdt_path_offset(fdt, "/reserved-memory"), node, changed = 0;
+		int ac, sc;
+
+		if (rm < 0)
+			return pinned;
+		ac = fdt_address_cells(fdt, rm);
+		sc = fdt_size_cells(fdt, rm);
+		fdt_for_each_subnode(node, fdt, rm) {
+			const char *name = fdt_get_name(fdt, node, NULL);
+			uint64_t base, size;
+			fdt32_t cells[4];
+			int k = 0;
+
+			if (!name || fdt_getprop(fdt, node, "reg", NULL))
+				continue;
+			if (!placement(kfd, cma_dir, name, &base, &size))
+				continue;
+			if (ac == 2)
+				cells[k++] = cpu_to_fdt32(base >> 32);
+			cells[k++] = cpu_to_fdt32((uint32_t)base);
+			if (sc == 2)
+				cells[k++] = cpu_to_fdt32(size >> 32);
+			cells[k++] = cpu_to_fdt32((uint32_t)size);
+			if (fdt_setprop(fdt, node, "reg", cells, k * sizeof(fdt32_t)))
+				return -1;
+			fdt_delprop(fdt, node, "alloc-ranges");
+			printf("pinned    %-28s [%#" PRIx64 ", %#" PRIx64 ")\n", name, base, base + size);
+			pinned++;
+			changed = 1;
+			break;	/* the edit moved later nodes: walk again */
+		}
+		if (!changed)
+			return pinned;
+	}
+}
+
+/*
+ * A dynamic reserved-memory node left without a reg here is one AuxOS
+ * would place anew. A no-map one is outside Android's System RAM, so the
+ * gaps reserve_gaps() keeps cover where Android put it. Any other (a CMA
+ * pool whose debugfs entry is missing, or a plain dynamic carve-out) could
+ * be anywhere in RAM, lent away or in use: refuse rather than guess.
+ */
+int unplaced_dynamic_regions(const void *fdt)
+{
+	int rm = fdt_path_offset(fdt, "/reserved-memory"), node, count = 0;
+
+	if (rm < 0)
+		return 0;
+	fdt_for_each_subnode(node, fdt, rm) {
+		const char *status = fdt_getprop(fdt, node, "status", NULL);
+
+		if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+			continue;
+		if (fdt_getprop(fdt, node, "reg", NULL) || fdt_getprop(fdt, node, "no-map", NULL))
+			continue;
+		fprintf(stderr, "dynamic reserved-memory node %s has no known placement\n",
+			fdt_get_name(fdt, node, NULL));
+		count++;
+	}
+	return count;
+}
+
+/* Top-level "start-end : System RAM" lines of an iomem listing. */
+int read_system_ram(const char *path, struct region *out, int max)
+{
+	FILE *f = fopen(path, "r");
+	char line[256];
+	int count = 0;
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f) && count < max) {
+		uint64_t a, b;
+
+		if (line[0] == ' ' || !strstr(line, ": System RAM"))
+			continue;
+		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &a, &b) == 2 && b > a)
+			out[count++] = (struct region){ a, b + 1 };
+	}
+	fclose(f);
+	return count;
+}
+
+static bool covered(uint64_t a, const struct region *set, int n, uint64_t *end)
+{
+	for (int i = 0; i < n; i++)
+		if (a >= set[i].start && a < set[i].end) {
+			*end = set[i].end;
+			return true;
+		}
+	return false;
+}
+
+/*
+ * Memory Android did not get as System RAM, and that no reserved-memory node
+ * with a reg covers, was carved out at boot by a dynamic no-map node. AuxOS
+ * would place that node anew and take these pages as RAM: reserve them.
+ */
+int reserve_gaps(void *fdt, const char *iomem)
+{
+	static struct region ram[MAX_REGIONS];
+	int ram_count = read_system_ram(iomem, ram, MAX_REGIONS), added = 0;
+
+	if (ram_count <= 0)
+		return ram_count;
+	for (int i = 0; i < memory_count; i++) {
+		uint64_t a = memory[i].start;
+
+		while (a < memory[i].end) {
+			uint64_t next, gap_end = memory[i].end;
+
+			if (covered(a, ram, ram_count, &next) || covered(a, reserved, reserved_count, &next)) {
+				a = next;
+				continue;
+			}
+			/* the gap runs to the next RAM or reserved start */
+			for (int k = 0; k < ram_count; k++)
+				if (ram[k].start > a && ram[k].start < gap_end)
+					gap_end = ram[k].start;
+			for (int k = 0; k < reserved_count; k++)
+				if (reserved[k].start > a && reserved[k].start < gap_end)
+					gap_end = reserved[k].start;
+			if (fdt_add_mem_rsv(fdt, a, gap_end - a))
+				return -1;
+			if (reserved_count < MAX_REGIONS)
+				reserved[reserved_count++] = (struct region){ a, gap_end };
+			printf("reserved  gap                          [%#" PRIx64 ", %#" PRIx64 ")\n", a, gap_end);
+			added++;
+			a = gap_end;
+		}
+	}
+	return added;
+}
+
+/* A secure-heap buffer is memory lent away from this VM right now. */
+int secure_buffers(const char *bufinfo)
+{
+	FILE *f = fopen(bufinfo, "r");
+	char line[512];
+	int count = 0;
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (strstr(line, "secure") && line[0] >= '0' && line[0] <= '9')
+			count++;
+	fclose(f);
+	return count;
+}
