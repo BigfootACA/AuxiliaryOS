@@ -96,6 +96,10 @@ static __attribute__((noinline)) void test_numa_path(int*failed){
 		static pci_dev deep_endpoint;
 		pci_bus*parent=&root;
 		static char deep_path[PCI_NUMA_PATH_MAX];
+		memset(buses,0,sizeof(buses));
+		memset(bridges,0,sizeof(bridges));
+		memset(&deep_endpoint,0,sizeof(deep_endpoint));
+		memset(deep_path,0,sizeof(deep_path));
 		for(unsigned i=0;i<ARRAY_SIZE(buses);i++){
 			bridges[i].bus=parent;
 			snprintf(bridges[i].name,sizeof(bridges[i].name),
