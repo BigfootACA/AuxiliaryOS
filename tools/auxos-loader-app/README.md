@@ -9,7 +9,12 @@ app/                     Android App（Kotlin + Compose）
   kexec/BootRunner.kt    启动流程：检查 → 载入内核模块 → 载入镜像 → 设备树 → 准备跳转 → 跳转
   root/LoaderService.kt  libsu RootService：在 root 进程里调用 libauxkexec-load.jni.so
 native/                  auxkexec-load，拆成三部分
-  auxkexec-load.c        libauxkexec-load.so      主体逻辑（规划、检查、写设备树、交给模块）
+  auxkexec-load.c        libauxkexec-load.so      日志、默认选项和 akl_load 的步骤（规划、交给模块）
+  adb-keys.c             libauxkexec-load.so      把 Android 的 adb_keys 追加到 initramfs
+  regions.c              libauxkexec-load.so      设备树的内存与保留区、动态放置、空洞、借出的缓冲区
+  tree.c                 libauxkexec-load.so      给 AuxOS 的设备树：命令行、/chosen、/memory、位图空间
+  payload.c              libauxkexec-load.so      读文件、检查 Image 头和各段放置
+  akl-internal.h                                  以上各部分共用的结构和声明
   insmod.c               libauxkexec-load.so      按 /proc/kallsyms 绑定符号后载入模块
   jni.c                  libauxkexec-load.jni.so  JNI 包装（App 用）
   cli.c                  auxkexec-load            命令行包装（adb / 主机测试用）

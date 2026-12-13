@@ -41,7 +41,9 @@ add_library(akl_fdt STATIC
 target_include_directories(akl_fdt PUBLIC ${FDT_DIR})
 set_target_properties(akl_fdt PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(auxkexec_load SHARED auxkexec-load.c insmod.c ${KIA_DIR}/kexec-into-auxos-genl.c)
+# the loader's parts: akl-internal.h says what each holds
+set(AKL_SRCS auxkexec-load.c adb-keys.c regions.c tree.c payload.c insmod.c ${KIA_DIR}/kexec-into-auxos-genl.c)
+add_library(auxkexec_load SHARED ${AKL_SRCS})
 target_include_directories(auxkexec_load PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${KIA_DIR})
 target_link_libraries(auxkexec_load PRIVATE akl_fdt)
 target_compile_definitions(auxkexec_load PRIVATE AKL_VERSION="${AKL_VERSION}")
@@ -70,7 +72,7 @@ if(AKL_CLI)
 		# libauxkexec-load.so could not find it next to itself: build the same
 		# sources in. It ships in the APK's lib/ (the only place an app may run
 		# a file from), where everything is named lib*.so: libauxkexec-load.cli.so
-		add_executable(auxkexec_load_cli cli.c auxkexec-load.c insmod.c ${KIA_DIR}/kexec-into-auxos-genl.c)
+		add_executable(auxkexec_load_cli cli.c ${AKL_SRCS})
 		target_link_libraries(auxkexec_load_cli PRIVATE akl_fdt)
 		target_compile_definitions(auxkexec_load_cli PRIVATE AKL_VERSION="${AKL_VERSION}")
 		set_target_properties(auxkexec_load_cli PROPERTIES
