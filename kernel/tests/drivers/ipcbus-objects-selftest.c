@@ -4707,6 +4707,8 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 	return ENOSPC;
 }
 
+static void loop_sysfs_rollback_test(file*backing,file*control);
+
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
 	file*change_loop=NULL,*change_backing=NULL,*change_wrong=NULL;
@@ -4785,6 +4787,7 @@ static void loop_linux_ioctl_tests(file*backing){
 			"release the forced loop sysfs collision");
 		collision_registered=false;
 	}
+	loop_sysfs_rollback_test(backing,control);
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
 		"LOOP_CONFIGURE binds the backing FD");
@@ -5020,6 +5023,118 @@ static int loop_object_detach(const char*name,int64_t instance){
 	if(!r)r=loop_object_finish(&w,&data,&len);
 	if(!r)r=loop_object_call(name,"Detach",data,len,NULL,0,&len);
 	return r;
+}
+
+typedef struct loop_sysfs_rollback_race{
+	char reader_path[FILE_PATH_MAX];
+	unsigned index,publishes,holds;
+	file*backing;
+	struct loop_device_config config;
+	task*reader;
+	completion entered,held,release,unregister_started,configure_done,reader_done;
+	int reader_result,configure_result;
+	int publish_wait_result;
+}loop_sysfs_rollback_race;
+
+static void loop_sysfs_rollback_hold(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	complete(&race->held);
+}
+
+static void loop_sysfs_rollback_unregister(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	complete(&race->unregister_started);
+	complete(&race->release);
+}
+
+static void loop_sysfs_rollback_publish(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	if(++race->publishes!=2)return;
+	race->publish_wait_result=0;
+}
+
+static int loop_sysfs_rollback_configure(void*arg){
+	loop_sysfs_rollback_race*race=arg;
+	race->configure_result=loop_configure_slot(race->index,&race->config,NULL,0);
+	complete(&race->configure_done);
+	return 0;
+}
+
+static __attribute__((noinline)) void loop_sysfs_rollback_test(
+	file*backing,file*control
+){
+	loop_sysfs_rollback_race race={0};
+	sysfs_attribute collision={0};
+	task*configure=NULL;
+	bool configure_started=false;
+	intn_t result=-1;
+	int code,r;
+	char loop_path[64],collision_path[FILE_PATH_MAX];
+	if(!backing||!control)return;
+	completion_init(&race.entered,"loop-sysfs-rollback-entered");
+	completion_init(&race.held,"loop-sysfs-rollback-held");
+	completion_init(&race.release,"loop-sysfs-rollback-release");
+	completion_init(&race.unregister_started,"loop-sysfs-rollback-unregister");
+	completion_init(&race.configure_done,"loop-sysfs-rollback-configure");
+	completion_init(&race.reader_done,"loop-sysfs-rollback-reader-done");
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT,
+		"allocate a loop for the sysfs rollback deadlock test");
+	if(r||result<0||result>=LOOP_LIMIT)return;
+	race.index=(unsigned)result;
+	snprintf(loop_path,sizeof(loop_path),"/sys/block/loop%u/loop/backing_file",
+		race.index);
+	strlcpy(race.reader_path,loop_path,sizeof(race.reader_path));
+	snprintf(collision_path,sizeof(collision_path),
+		"/block/loop%u/loop/offset",race.index);
+	collision=(sysfs_attribute){
+		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
+	check(!sysfs_register_attribute(&collision),
+		"reserve a later loop sysfs attribute for rollback");
+	race.backing=backing;
+	race.config=(struct loop_device_config){
+		.backing=backing,.read_only=true};
+	sysfs_attribute_set_hold_test_hook(loop_sysfs_rollback_hold,&race);
+	sysfs_attribute_set_unregister_test_hook(loop_sysfs_rollback_unregister,&race);
+	sysfs_attribute_set_publish_test_hook(loop_sysfs_rollback_publish,&race);
+	configure=task_create_kernel_ex("loop-sysfs-rollback-configure",
+		loop_sysfs_rollback_configure,&race,TASK_PRIORITY_DEFAULT,false);
+	configure_started=configure&&!task_start(configure);
+	check(configure_started,
+		"start the sysfs rollback configure worker");
+	/* The worker was started above; wait for the production rollback result. */
+	if(configure_started){
+		r=wait_for_completion_timeout(&race.configure_done,3000);
+		check(!r,"sysfs rollback completes while an earlier reader is active");
+		if(!r){
+			check(race.configure_result==EEXIST,
+				"sysfs rollback reports the later attribute collision");
+			check(!race.publish_wait_result,
+				"sysfs rollback handshake overlaps reader and publisher");
+			check(!wait_for_completion_timeout(&race.unregister_started,1000),
+				"sysfs rollback reaches unregister with the reader active");
+		}
+		if(!r)check(!task_join(configure,&code)&&!code,
+			"join the sysfs rollback configure worker");
+		else{
+			complete(&race.release);
+			(void)wait_for_completion_timeout(&race.configure_done,1000);
+			(void)task_join(configure,&code);
+		}
+		configure=NULL;
+	}
+	complete(&race.release);
+	sysfs_attribute_set_publish_test_hook(NULL,NULL);
+	sysfs_attribute_set_hold_test_hook(NULL,NULL);
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
+	check(!sysfs_unregister_attribute(&collision),
+		"release the later sysfs collision after rollback");
+	for(unsigned tries=0;tries<100&&r==EBUSY;tries++){
+		task_msleep(1);
+		r=file_ioctl(control,LOOP_CTL_REMOVE,(uint64_t)race.index,NULL,&result);
+	}
+	if(r&&r!=ENODEV)
+		log_warn("sysfs rollback cleanup remove returned %s",strerror(r));
 }
 
 typedef struct loop_sysfs_remove_race{
