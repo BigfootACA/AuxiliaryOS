@@ -5740,7 +5740,7 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 	race.disk=disk;
 	blk_disk_put(disk);
 	part=race.disk->partitions[0];
-	if(check(part!=NULL,"find the loop partition for failed detach recovery")){
+	if(check(part!=NULL,"find the loop partition for failed detach restore")){
 		spinlock_lock(&part->lifetime_lock);
 		part->openers=1;
 		spinlock_unlock(&part->lifetime_lock);
