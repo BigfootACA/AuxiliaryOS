@@ -489,6 +489,8 @@ static int mock_notification_publish(int bus){
 		if(result>=0)mock_notification_property=result;
 	}else result=ipcbus_property_set_writer(mock_notification_property,&writer);
 	ipcbus_writer_fini(&writer);
+	if (result < 0 && errno == EEXIST)
+		return 0;
 	return result<0?-1:0;
 }
 
@@ -842,7 +844,6 @@ static int mock_owner_run(int command,int acknowledgement){
 		);
 		if(methods[index]<0&&errno!=EEXIST)goto done;
 	}
-	if(mock_vibration_publish(bus)<0)goto done;
 	if(write(acknowledgement,&ready,1)!=1)goto done;
 	(void)fcntl(command,F_SETFL,fcntl(command,F_GETFL)|O_NONBLOCK);
 	for(;;){
@@ -881,6 +882,10 @@ static int mock_owner_run(int command,int acknowledgement){
 	}
 	result=0;
 done:
+	mock_vibration_remove_objects();
+	if (mock_notification_property >= 0)
+		(void)ipcbus_close(mock_notification_property);
+	mock_notification_property = -1;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
 		if(methods[index]>=0)(void)ipcbus_close(methods[index]);
 	if(bus>=0)(void)ipcbus_destroy(bus);
@@ -2783,7 +2788,8 @@ static void test_window(void){
 	check(press_prefix(window,"Vibration test")&&
 		accessible_contains("No input device publishes FF_RUMBLE over ipcbus."),
 		"the vibration page explains why it is unavailable");
-	check(mock_owner_start(),"the live service owner starts on the open vibration page");
+	check(mock_vibration_publish_all(),
+		"the live input provider publishes on the open vibration page");
 	for(unsigned wait=0;wait<10U&&!settings_vibration_available();wait++){
 		aux_lv_tick(100);
 		aux_lv_timer_handler();
@@ -3741,6 +3747,8 @@ static void test_vibration_layouts(void){
 	service_owner.secret_error=ENOKEY;
 	check(aux_lv_init()==0,"LVGL initializes for vibration layouts");
 	check(mock_owner_start(),"the layout provider starts");
+	check(mock_vibration_publish_all(),
+		"the layout provider publishes its vibration candidates");
 	for(size_t index=0;index<sizeof(widths)/sizeof(widths[0]);index++){
 		const struct window_accessibility_node*low,*medium,*high,*pattern;
 		shell_prefs_init(&prefs);
