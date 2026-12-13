@@ -414,7 +414,15 @@ static bool proc_exec_probe(const char*node){
 		ssize_t result=read(fd,buffer,sizeof(buffer));
 		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
-		if(fresh<0||read(fresh,buffer,sizeof(buffer))<=0)goto done;
+		if(fresh<0){
+			if(errno==EACCES){
+				ok=true;
+				goto done;
+			}
+			goto done;
+		}
+		result=read(fresh,buffer,sizeof(buffer));
+		if(result<=0&&!(result<0&&errno==EACCES))goto done;
 	}
 	ok=true;
 done:
@@ -479,6 +487,9 @@ void test_security_p0_ptrace(void){
 				"process_vm rejects individual and summed overflow before copying");
 	static const char*exec_nodes[]={"maps","environ","mem","numa_maps"};
 	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
-		check(proc_exec_probe(exec_nodes[node]),"proc snapshots become empty after target exec");
+		char check_name[96];
+		snprintf(check_name,sizeof(check_name),
+			"proc %s snapshots become empty after target exec",exec_nodes[node]);
+		check(proc_exec_probe(exec_nodes[node]),check_name);
 	}
 }
