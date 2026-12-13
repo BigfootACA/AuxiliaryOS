@@ -616,6 +616,10 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_CHANGE_FD){
 		uint32_t fd=(uint32_t)value;
+		file*old=NULL;
+		struct loop_device_config geometry;
+		unsigned block;
+		uint64_t old_bytes,new_bytes;
 		if(fd>INT_MAX)return EBADF;
 		if(!(backing=fd_get((int)fd)))return EBADF;
 		mutex_lock_uninterruptible(&loop_lock);
@@ -624,24 +628,33 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 			backing->type!=loop->backing->type||!(backing->flags&FILE_READ))r=EINVAL;
 		else if((r=loop_validate_backing(backing,&loop->disk)));
 		else{
-			size_t old_size,new_size;
-			if((r=file_get_size(loop->backing,&old_size))||
-				(r=file_get_size(backing,&new_size))){}
-			else if(old_size!=new_size)r=EINVAL;
-			else if((r=file_fsync(backing,0,INT64_MAX,false)));
-			else{
-				file*old=loop->backing;
+			geometry=(struct loop_device_config){
+				.backing=loop->backing,
+				.offset_bytes=loop->offset,
+				.size_limit_bytes=loop->size_limit,
+				.logical_block_bytes=loop->block,
+			};
+			r=loop_geometry(loop->backing,&geometry,&block,&old_bytes);
+			if(!r){
+				geometry.backing=backing;
+				r=loop_geometry(backing,&geometry,&block,&new_bytes);
+			}
+			if(!r&&old_bytes!=new_bytes)r=EINVAL;
+			if(!r)r=file_fsync(backing,0,INT64_MAX,false);
+			if(!r){
+				old=loop->backing;
 				loop->backing=file_ref(backing);
 				if(loop->direct_io&&!loop_dio_valid(backing,loop->offset,loop->block)){
 					loop->direct_io=false;
-					loop_set_disk_limits(loop,backing,loop->block,false);
 				}
+				loop_set_disk_limits(loop,backing,loop->block,loop->direct_io);
+				blk_disk_notify_change(&loop->disk);
 				loop_object_changed(loop->disk.name,"Backing");
-				file_unref(old);
 				r=0;
 			}
 		}
 		mutex_unlock(&loop_lock);
+		if(old)file_unref(old);
 		file_unref(backing);
 		return r;
 	}

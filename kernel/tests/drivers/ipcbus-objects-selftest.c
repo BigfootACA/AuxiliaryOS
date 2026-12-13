@@ -4726,6 +4726,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	static char sysfs_path[FILE_PATH_MAX],collision_path[FILE_PATH_MAX];
 	static char sysfs_value[FILE_PATH_MAX],backing_path[FILE_PATH_MAX];
 	struct loop_config config={0};
+	struct loop_config change_config={0};
 	struct loop_info64 status={0};
 	struct loop_backing_info backing_info;
 	uint8_t change_data[BLOCK_SECTOR_SIZE],change_readback[BLOCK_SECTOR_SIZE];
@@ -4804,7 +4805,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result),
 		"LOOP_SET_DIRECT_IO enables supported direct I/O");
 	memset(change_data,0xa5,sizeof(change_data));
-	check(!shmem_file_create("loop-change-backing",8192,
+	check(!shmem_file_create("loop-change-backing",4096,
 		FILE_READ|FILE_WRITE,&change_backing)&&
 		!file_pwrite(change_backing,0,change_data,sizeof(change_data)),
 		"create a replacement loop backing");
@@ -4822,8 +4823,12 @@ static void loop_linux_ioctl_tests(file*backing){
 		check(!file_open(NULL,&change_loop,change_name,FILE_READ),
 			"open a read-only loop for LOOP_CHANGE_FD");
 		if(change_loop){
-			check(!file_ioctl(change_loop,LOOP_SET_FD,(uint64_t)backing_fd,
-				NULL,&result),"bind a read-only loop for LOOP_CHANGE_FD");
+			change_config.fd=(uint32_t)backing_fd;
+			change_config.info.lo_flags=LO_FLAGS_READ_ONLY;
+			change_config.info.lo_sizelimit=4096;
+			check(!mm_write_user(mm,address,&change_config,sizeof(change_config))&&
+				!file_ioctl(change_loop,LOOP_CONFIGURE,address,mm,&result),
+				"bind a size-limited read-only loop for LOOP_CHANGE_FD");
 			check(change_fd>=0&&
 				!file_ioctl(change_loop,LOOP_CHANGE_FD,(uint64_t)change_fd,
 				NULL,&result),"LOOP_CHANGE_FD switches equal-size backing");
