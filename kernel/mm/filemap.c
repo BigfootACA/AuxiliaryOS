@@ -139,7 +139,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->mapping=m;
 	f->index=index;
 	f->folio_flags=1UL<<FOLIO_LOCKED;
-	f->lru_list=LRU_NONE;
+	f->lru_list=0;
 	error=xa_insert_flags(&m->i_pages,index,f,FILEMAP_ALLOC);
 	if(error){
 		if(filemap_owner_ready(m))m->owner_put(m->private);
