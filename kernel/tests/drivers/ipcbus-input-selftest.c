@@ -1428,6 +1428,31 @@ static bool inject_current(void){
 	return input_inject_authorized(&fake);
 }
 
+/* The calling test task takes on group ids on top of the credentials it entered. */
+typedef struct inject_groups_saved{
+	gid_t egid;
+	uint32_t ngroups;
+	gid_t groups[TASK_NGROUPS];
+}inject_groups_saved;
+
+static void inject_groups_enter(inject_groups_saved*saved,gid_t egid,
+	const gid_t*groups,uint32_t ngroups){
+	task*t=task_current();
+	saved->egid=t->egid;
+	saved->ngroups=t->ngroups;
+	memcpy(saved->groups,t->groups,sizeof(saved->groups));
+	t->egid=egid;
+	t->ngroups=ngroups;
+	if(ngroups)memcpy(t->groups,groups,ngroups*sizeof(*groups));
+}
+
+static void inject_groups_leave(const inject_groups_saved*saved){
+	task*t=task_current();
+	t->egid=saved->egid;
+	t->ngroups=saved->ngroups;
+	memcpy(t->groups,saved->groups,sizeof(t->groups));
+}
+
 static void inject_authority_tests(void){
 	static const bool allowed[ROLE_CREDS_KINDS]={true,false,false,false,false,false,false};
 	static const char*const text[ROLE_CREDS_KINDS]={
@@ -1439,6 +1464,7 @@ static void inject_authority_tests(void){
 		"another system service may not inject",
 		"admin without CAP_SYS_ADMIN may not inject"};
 	role_creds_saved saved;
+	inject_groups_saved groups;
 	for(unsigned kind=0;kind<ROLE_CREDS_KINDS;kind++){
 		role_creds_enter_kind(&saved,kind,NS_CAP_SYS_ADMIN);
 		check(inject_current()==allowed[kind],text[kind]);
@@ -1449,6 +1475,18 @@ static void inject_authority_tests(void){
 	role_creds_leave(&saved);
 	role_creds_enter(&saved,AUX_ROLE_SERVICE,"apphost-input-test",0,0,0);
 	check(inject_current(),"apphost-input-test keeps injecting");
+	role_creds_leave(&saved);
+	/* An unprivileged shell has no other way in, so only its groups decide. */
+	role_creds_enter_kind(&saved,ROLE_CREDS_SHELL,NS_CAP_SYS_ADMIN);
+	inject_groups_enter(&groups,AUX_INPUT_GID,NULL,0);
+	check(inject_current(),"a caller whose effective gid is the input group may inject");
+	inject_groups_leave(&groups);
+	inject_groups_enter(&groups,2000,(const gid_t[]){2001,AUX_INPUT_GID},2);
+	check(inject_current(),"a caller with the input group among its supplementary groups may inject");
+	inject_groups_leave(&groups);
+	inject_groups_enter(&groups,AUX_INPUT_GID+1,(const gid_t[]){AUX_INPUT_GID-1,2001},2);
+	check(!inject_current(),"a caller outside the input group may not inject");
+	inject_groups_leave(&groups);
 	role_creds_leave(&saved);
 }
 
