@@ -20,9 +20,9 @@ names, separators, dot components, control bytes and names outside the signed
 manifest are rejected. The mount is read-only and uses `nodev`, `nosuid` and
 `noexec`.
 
-Before opening the provider stream or trust store, `auxfs` requires real and
-effective UID/GID 2000, no supplementary groups, no capabilities, and
-`no_new_privs`. It exits if the W-I shell identity is absent.
+The root-owned auxinstall service starts the provider child. A non-root
+invocation of `auxfs` is only a provider-stream relay and does not open the
+provider or trust store.
 
 Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`;
 manifest verification does not read artifact data. A plain file without an
@@ -38,13 +38,15 @@ transaction without retrying or resuming the same artifact.
 
 Chunked artifacts use the content key unwrapped from the manifest and the
 `auxinstall` ChaCha20-Poly1305 implementation. Each requested chunk is
-authenticated before bytes are copied to the FUSE reply. The production
-mount proxy supplies the install-bound CEK wrapping key and stage2 key as
-two read-only 32-byte descriptors next to the FUSE descriptor; missing or
-malformed descriptors fail closed. The wrapping key is wiped after all
-content keys are opened, and the stage2 key is wiped when the provider exits.
-The `--cek-key-fd` and `--stage2-key-fd` options exist only in
-`AUXFS_TEST_FIXTURES` builds and are never part of the production command.
+authenticated before bytes are copied to the FUSE reply. The root service
+opens the install-bound CEK wrapping key and stage2 key from root-owned files
+and passes them as inherited descriptors 3 and 4 to the root-owned auxfs
+child. Each descriptor contains exactly 32 bytes and then EOF. Auxfs wipes the
+wrapping key after content keys are opened and wipes the stage2 key when the
+provider exits. The mount proxy relays only the FUSE descriptor and never
+exposes key material to the host or shell client. The `--cek-key-fd` and
+`--stage2-key-fd` options name those inherited descriptors for the service
+child and test fixtures.
 Once any content key has been opened, a replacement CEK wrapping key is
 rejected; key rotation requires tearing down and remounting auxfs. A read
 using an unknown, closed, or file-mismatched handle returns `EBADF`.

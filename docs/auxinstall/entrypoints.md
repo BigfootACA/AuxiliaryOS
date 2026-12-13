@@ -15,8 +15,8 @@ The non-root auxfs command obtains a provider-stream relay from the root
 auxinstall service over its `auxinstall.mount.v1` abstract Unix endpoint.
 The service starts the root-owned auxfs child that owns `/dev/fuse`; the host
 never receives that descriptor. The host keeps the auxfs stream open until the
-The host keeps the auxfs stream open until the install service reports a
-terminal result. A provider short read, EOF, timeout, disconnect, or other
+install service reports a terminal result. A provider short read, EOF, timeout,
+disconnect, or other
 transport failure makes the installation fail with `EIO` and may be retried
 under the existing resume rules. An AEAD, cipher-digest, or hash-tree
 validation failure returns `EBADMSG`; the service journals the failed
