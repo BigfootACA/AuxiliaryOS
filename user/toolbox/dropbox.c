@@ -48,6 +48,7 @@ static unsigned dropbox_test_unlink_calls;
 static bool dropbox_test_fail_rotation_sync;
 static bool dropbox_test_copy_stall;
 static bool dropbox_test_uid_set,dropbox_test_sequence_set;
+static bool dropbox_test_batch_active;
 static uint32_t dropbox_test_uid;
 static uint64_t dropbox_test_sequence;
 #endif
@@ -463,6 +464,11 @@ static int dropbox_store_report(int store,int input,const char*destination,
 	}
 
 	int saved=errno;
+#ifdef CONFIG_SELFTEST
+	if(dropbox_test_batch_active){
+		if(bugreport_close_output_nosync(&output,result<0)<0)return -1;
+	}else
+#endif
 	if(bugreport_close_output(&output,result<0)<0)return -1;
 	errno=saved;
 	return result;
@@ -477,6 +483,19 @@ static int dropbox_transaction_apply(int store,dropbox_view*view,size_t count,
 	unsigned long long sequence,uint32_t uid,const struct stat*source_stat,
 	const char*name);
 static int dropbox_index_write(int store,const dropbox_view*view);
+
+#ifdef CONFIG_SELFTEST
+static int dropbox_test_clear_store(int store){
+	static dropbox_view view;
+	if(dropbox_view_scan(store,&view)<0)return -1;
+	for(size_t index=0;index<view.used;index++)
+		if(unlinkat(store,view.records[index].name,0)<0&&errno!=ENOENT)
+			return -1;
+	memset(&view,0,sizeof(view));
+	view.limit=DROPBOX_DEFAULT_LIMIT;
+	return dropbox_index_write(store,&view);
+}
+#endif
 
 static bool dropbox_export_temp_name(const char*name)
 {
@@ -867,6 +886,31 @@ static int dropbox_add_test_source(int store,const char*type_name,
 		name,true,false,false);
 	if(close(input)<0&&result>=0)return -1;
 	if(result==DROPBOX_ADMISSION_DROPPED){errno=EFBIG;return -1;}
+	return result;
+}
+
+static int dropbox_add_test_manifest(int store,const char*type_name,
+	const char*manifest)
+{
+	static char line[DROPBOX_PATH_MAX+64],source[DROPBOX_PATH_MAX];
+	unsigned long long uid,sequence;
+	int fd,length,result=0;
+	fd=open(manifest,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	if(fd<0)return -1;
+	while((length=dropbox_read_line(line,sizeof(line),fd))>0){
+		if(sscanf(line,"%llu %llu %4095s",&uid,&sequence,source)!=3||
+		   uid>UINT32_MAX||!sequence||sequence==UINT64_MAX){
+			errno=EINVAL;
+			result=-1;
+			break;
+		}
+		result=dropbox_add_test_source(store,type_name,source,
+			(uint32_t)uid,(uint64_t)sequence);
+		if(result<0)break;
+		result=0;
+	}
+	if(length<0)result=-1;
+	if(close(fd)<0&&result==0)result=-1;
 	return result;
 }
 #endif
@@ -2221,6 +2265,9 @@ int dropbox_main(int argc,char**argv){
 		{"test-fail-unlink",required_argument,NULL,'u'},
 		{"test-fail-sync",no_argument,NULL,'F'},
 		{"test-copy-stall",no_argument,NULL,'C'},
+		{"test-add-count",required_argument,NULL,'B'},
+		{"test-add-manifest",required_argument,NULL,'M'},
+		{"test-clear",no_argument,NULL,'R'},
 		{"test-uid",required_argument,NULL,'U'},
 		{"test-sequence",required_argument,NULL,'Q'},
 #endif
@@ -2235,6 +2282,11 @@ int dropbox_main(int argc,char**argv){
 	const char*limit_value_str=NULL;
 	unsigned long long limit_value=0;
 	uint64_t sequence=0;
+#ifdef CONFIG_SELFTEST
+	unsigned test_add_count=0;
+	const char*test_add_manifest=NULL;
+	bool test_clear=false;
+#endif
 	int option,action=0,status=1,store=-1,lock=-1;
 	optind=0;
 	if(argc==2&&!strcmp(argv[1],"--test-version"))
@@ -2272,6 +2324,13 @@ int dropbox_main(int argc,char**argv){
 				break;
 			case 'F':dropbox_test_fail_rotation_sync=true;break;
 			case 'C':dropbox_test_copy_stall=true;break;
+			case 'B':
+				if(!parse_ull(optarg,&limit_value,10)||!limit_value||
+				   limit_value>DROPBOX_MAX_RECORDS){error_msg("invalid test add count");return 1;}
+				test_add_count=(unsigned)limit_value;
+				break;
+			case 'M':test_add_manifest=optarg;break;
+			case 'R':test_clear=true;action='R';break;
 			case 'U':
 				if(!parse_ull(optarg,&limit_value,10)||limit_value>UINT32_MAX)
 					{error_msg("invalid test uid");return 1;}
@@ -2330,11 +2389,48 @@ int dropbox_main(int argc,char**argv){
 		status=0;
 		goto out;
 	}
+#ifdef CONFIG_SELFTEST
+	if(action=='R'){
+		if(!test_clear||dropbox_test_clear_store(store)<0){
+			perror_msg("clear test report store");
+			goto out;
+		}
+		status=0;
+		goto out;
+	}
+#endif
 	if(action=='a'){
-		if(!source){error_msg("missing --source");goto out;}
+		if(!source
+#ifdef CONFIG_SELFTEST
+			&&!test_add_manifest
+#endif
+		){error_msg("missing --source");goto out;}
 		{
 			int add_result;
 #ifdef CONFIG_SELFTEST
+			if(test_add_manifest){
+				dropbox_test_batch_active=true;
+				status=dropbox_add_test_manifest(store,type,test_add_manifest);
+				dropbox_test_batch_active=false;
+				if(!status&&(syscall(SYS_syncfs,(uintn_t)store,0,0,0,0,0)<0||
+				   fsync(store)<0))status=1;
+				if(status){perror_msg("manifest add reports");goto out;}
+				goto out;
+			}
+			if(test_add_count){
+				status=0;
+				dropbox_test_batch_active=true;
+				for(unsigned index=0;index<test_add_count;index++){
+					add_result=dropbox_add_source(store,type,source,&sequence);
+					if(add_result<0){status=1;break;}
+				}
+				dropbox_test_batch_active=false;
+				if(syscall(SYS_syncfs,(uintn_t)store,0,0,0,0,0)<0||
+				   fsync(store)<0)status=1;
+				if(status){perror_msg("batch add report");goto out;}
+				if(printf("%llu\n",(unsigned long long)sequence)<0)goto out;
+				goto out;
+			}
 			if(type&&!strcmp(type,"tombstone")&&dropbox_test_uid_set&&
 				dropbox_test_sequence_set)
 			{

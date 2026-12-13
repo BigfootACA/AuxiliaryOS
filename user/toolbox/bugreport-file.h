@@ -17,6 +17,9 @@ int bugreport_cleanup_output(const char *path);
 #define BUGREPORT_ARCHIVE_TEMP ".aux-bugreport.pending"
 int bugreport_open_archive(const char *path, bugreport_output *out);
 int bugreport_close_output(bugreport_output*out,bool remove);
+#ifdef CONFIG_SELFTEST
+int bugreport_close_output_nosync(bugreport_output*out,bool remove);
+#endif
 int bugreport_create_default_output(char **path, bugreport_output *out, bool archive);
 
 #endif

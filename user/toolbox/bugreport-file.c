@@ -253,7 +253,8 @@ int bugreport_open_archive(const char *path, bugreport_output *out)
 	return open_path(path, out, true);
 }
 
-int bugreport_close_output(bugreport_output *out, bool discard)
+static int bugreport_close_output_mode(bugreport_output *out,
+	bool discard, bool sync)
 {
 	int saved = 0;
 	struct stat created, current;
@@ -262,7 +263,7 @@ int bugreport_close_output(bugreport_output *out, bool discard)
 	if (out->fd >= 0) {
 		bool known = fstat(out->fd, &created) == 0;
 
-		if (!known || (!discard && fsync(out->fd) < 0))
+		if (!known || (!discard && sync && fsync(out->fd) < 0))
 			saved = errno;
 		if (close(out->fd) < 0 && !saved)
 			saved = errno;
@@ -274,7 +275,7 @@ int bugreport_close_output(bugreport_output *out, bool discard)
 				saved = errno;
 			else if (!discard && !saved) {
 				published = true;
-				if (fsync(out->dirfd) < 0)
+				if (sync && fsync(out->dirfd) < 0)
 					saved = errno;
 			}
 			if ((discard || saved) && unlinkat(out->dirfd, out->name, 0) < 0 && !saved)
@@ -296,6 +297,18 @@ int bugreport_close_output(bugreport_output *out, bool discard)
 	}
 	return 0;
 }
+
+int bugreport_close_output(bugreport_output *out, bool discard)
+{
+	return bugreport_close_output_mode(out, discard, true);
+}
+
+#ifdef CONFIG_SELFTEST
+int bugreport_close_output_nosync(bugreport_output *out, bool discard)
+{
+	return bugreport_close_output_mode(out, discard, false);
+}
+#endif
 
 int bugreport_create_default_output(char **path, bugreport_output *out, bool archive)
 {
