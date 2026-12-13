@@ -35,6 +35,16 @@
  * for it (struct auxkexec_segment) and keeps its /memory.
  */
 #define KEXEC_INTO_AUXOS_PLAN_FULL_MEM (1U << 0)
+/*
+ * Place every destination at the jump instead of now (with FULL_MEM, every
+ * range KEXEC_INTO_AUXOS_DEST_AUTO, no RAM wanted): a long-running Android
+ * has no contiguous run left for an Image, the jump has, once only CPU 0 is
+ * left and each page's state is fixed. The plan gives each range a stand-in
+ * address above every physical one; segments, the tree's initramfs
+ * properties and the arm use those, and the jump moves them to the places
+ * it finds. The Image is placed 2 MB aligned (text_offset 0).
+ */
+#define KEXEC_INTO_AUXOS_PLAN_LATE (1U << 1)
 
 /*
  * Every destination, declared first: physical address (4K aligned), length.
@@ -81,6 +91,14 @@ struct kexec_into_auxos_segment {
 	__u64 bitmap_reg;
 	__u32 bitmap_len;
 	__u32 pad;
+	/*
+	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_LATE: the offsets of
+	 * the 64-bit values of /chosen linux,initrd-start and linux,initrd-end,
+	 * which the jump rewrites; 0 without an initramfs and in every other
+	 * segment.
+	 */
+	__u64 initrd_start;
+	__u64 initrd_end;
 };
 
 /* Where to enter: the Image's first byte, and the tree (8 byte aligned). */
@@ -148,6 +166,8 @@ enum kexec_into_auxos_attr {
 	KEXEC_INTO_AUXOS_A_DTB,		/* u64 */
 	KEXEC_INTO_AUXOS_A_NAME,	/* string */
 	KEXEC_INTO_AUXOS_A_STATE,	/* u32, KEXEC_INTO_AUXOS_STATE_* */
+	KEXEC_INTO_AUXOS_A_INITRD_START,	/* u64 */
+	KEXEC_INTO_AUXOS_A_INITRD_END,	/* u64 */
 	__KEXEC_INTO_AUXOS_A_MAX,
 };
 #define KEXEC_INTO_AUXOS_A_MAX (__KEXEC_INTO_AUXOS_A_MAX - 1)

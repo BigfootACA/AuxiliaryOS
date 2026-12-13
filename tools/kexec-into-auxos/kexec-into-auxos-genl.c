@@ -287,6 +287,10 @@ int kia_segment_fd(const struct kexec_into_auxos_segment *seg, int fd)
 		put_u64(&m, KEXEC_INTO_AUXOS_A_BITMAP_REG, seg->bitmap_reg);
 		put_u32(&m, KEXEC_INTO_AUXOS_A_BITMAP_LEN, seg->bitmap_len);
 	}
+	if (seg->initrd_start) {
+		put_u64(&m, KEXEC_INTO_AUXOS_A_INITRD_START, seg->initrd_start);
+		put_u64(&m, KEXEC_INTO_AUXOS_A_INITRD_END, seg->initrd_end);
+	}
 	return transact(&m, NULL, NULL);
 }
 

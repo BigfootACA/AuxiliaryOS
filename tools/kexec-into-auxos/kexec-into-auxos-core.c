@@ -92,6 +92,17 @@ static struct page *tramp_page, *pgd_page, *empty_pgd_page, *zero_page_src;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 /*
+ * KEXEC_INTO_AUXOS_PLAN_LATE: each range's stand-in start until the jump
+ * places it, and the stand-in addresses of the staged tree's initramfs
+ * property values (0: no initramfs). Stand-ins lie above every physical
+ * address, one range per stride.
+ */
+#define LATE_BASE (1ULL << 56)
+#define LATE_STRIDE (1ULL << 44)
+static bool late;
+static u64 late_start[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
+static u64 late_initrd_start, late_initrd_end;
+/*
  * The socket a plan was declared through, held so the pointer cannot name
  * another socket while it owns the plan, and its netlink port, which the
  * release notifier gives; NULL and 0: none.
@@ -248,6 +259,9 @@ static void free_all(void)
 	full_mem_bitmap_reg = 0;
 	full_mem_bitmap_len = 0;
 	full_mem_avoid_n = 0;
+	late = false;
+	late_initrd_start = 0;
+	late_initrd_end = 0;
 }
 
 static struct kexec_into_auxos_entry *list_slot(void)
@@ -525,15 +539,36 @@ static int set_plan(struct kexec_into_auxos_plan *plan)
 	    plan->avoid_count > KEXEC_INTO_AUXOS_MAX_AVOID)
 		return -EINVAL;
 	/* the full map is found at the jump; claims would only shrink it */
-	if (plan->flags & ~KEXEC_INTO_AUXOS_PLAN_FULL_MEM ||
+	if (plan->flags & ~(KEXEC_INTO_AUXOS_PLAN_FULL_MEM | KEXEC_INTO_AUXOS_PLAN_LATE) ||
 	    (plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM && plan->ram_want))
 		return -EINVAL;
+	/* the jump places only what it also maps around */
+	if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE &&
+	    !(plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM))
+		return -EINVAL;
 	full_mem = plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
+	late = plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE;
 	full_mem_avoid_n = full_mem ? plan->avoid_count : 0;
 	for (unsigned int i = 0; i < full_mem_avoid_n; i++)
 		full_mem_avoid[i] = (struct kexec_into_auxos_run){ plan->avoid[i].start, plan->avoid[i].end };
 	if (full_mem)
 		full_mem_collect_live();
+	if (late) {
+		for (unsigned int i = 0; i < plan->count; i++) {
+			u64 len = plan->range[i].len;
+
+			if (plan->range[i].dest != KEXEC_INTO_AUXOS_DEST_AUTO ||
+			    !len || PAGE_ALIGN(len) < len || PAGE_ALIGN(len) > LATE_STRIDE)
+				return -EINVAL;
+			late_start[i] = LATE_BASE + i * LATE_STRIDE;
+			ranges[i] = (struct kexec_into_auxos_range){
+				.start = late_start[i], .end = late_start[i] + PAGE_ALIGN(len),
+			};
+			plan->range[i].dest = late_start[i];
+			range_count = i + 1;
+		}
+		return 0;
+	}
 	for (unsigned int i = 0; i < plan->count; i++) {
 		u64 dest = plan->range[i].dest, len = plan->range[i].len;
 
@@ -622,6 +657,15 @@ static int add_segment(const struct kexec_into_auxos_segment *seg, struct file *
 	if (seg->bitmap_len) {
 		full_mem_bitmap_reg = seg->dest + seg->bitmap_reg;
 		full_mem_bitmap_len = seg->bitmap_len;
+	if ((seg->initrd_start || seg->initrd_end) &&
+	    (!late || late_initrd_start || !seg->initrd_start || !seg->initrd_end ||
+	     seg->initrd_start > len || len - seg->initrd_start < 8 ||
+	     seg->initrd_end > len || len - seg->initrd_end < 8))
+		return -EINVAL;
+	if (seg->initrd_start) {
+		late_initrd_start = seg->dest + seg->initrd_start;
+		late_initrd_end = seg->dest + seg->initrd_end;
+	}
 	}
 	range->filled = true;
 	while (done < len) {
@@ -735,6 +779,9 @@ static bool destination_ok(unsigned long pfn)
 
 static int check_destinations(void)
 {
+	/* stand-ins until late_place() picks pages that are fit then */
+	if (late)
+		return 0;
 	for (unsigned int i = 0; i < range_count; i++)
 		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE)
 			if (!destination_ok(PHYS_PFN(pa))) {
@@ -752,6 +799,8 @@ static int check_destinations(void)
  */
 static int claim_destinations(void)
 {
+	if (late)
+		return 0;
 	for (unsigned int i = 0; i < range_count; i++) {
 		unsigned long pfn = PHYS_PFN(ranges[i].start), end = PHYS_PFN(ranges[i].end);
 
@@ -933,6 +982,8 @@ static const struct nla_policy attr_policy[KEXEC_INTO_AUXOS_A_MAX + 1] = {
 	[KEXEC_INTO_AUXOS_A_DTB] = { .type = NLA_U64 },
 	[KEXEC_INTO_AUXOS_A_NAME] = { .type = NLA_NUL_STRING, .len = 63 },
 	[KEXEC_INTO_AUXOS_A_STATE] = { .type = NLA_REJECT },
+	[KEXEC_INTO_AUXOS_A_INITRD_START] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_INITRD_END] = { .type = NLA_U64 },
 };
 
 static u64 attr_u64(struct genl_info *info, int attr)
@@ -1078,6 +1129,8 @@ static int genl_segment(struct sk_buff *skb, struct genl_info *info)
 		.dest = attr_u64(info, KEXEC_INTO_AUXOS_A_ADDR),
 		.bitmap_reg = attr_u64(info, KEXEC_INTO_AUXOS_A_BITMAP_REG),
 		.bitmap_len = attr_u32(info, KEXEC_INTO_AUXOS_A_BITMAP_LEN),
+		.initrd_start = attr_u64(info, KEXEC_INTO_AUXOS_A_INITRD_START),
+		.initrd_end = attr_u64(info, KEXEC_INTO_AUXOS_A_INITRD_END),
 	};
 	struct file *src;
 	int r;
@@ -2099,6 +2152,186 @@ static void stop_pci_dma_at_shutdown(void)
 }
 #endif
 
+/*
+ * A page the jump may give to AuxOS: free, or a file or process folio
+ * nobody else holds (Android is shut down and only this CPU runs), in a
+ * pageblock neither CMA nor isolated. The module's own pages are allocated
+ * and fail this. *skip is how many pages the answer covers.
+ */
+static bool late_page_fit(unsigned long pfn, unsigned long *skip)
+{
+	struct folio *folio;
+	struct page *page;
+	int mt;
+
+	*skip = 1;
+	if (!pfn_valid(pfn))
+		return false;
+	page = pfn_to_page(pfn);
+	mt = get_pageblock_migratetype(page);
+	if (is_migrate_cma(mt) || is_migrate_isolate(mt))
+		return false;
+	/* a free block's head says its order; its tail pages say nothing */
+	for (unsigned int order = 0; order <= MAX_ORDER; order++) {
+		unsigned long head = pfn & ~((1UL << order) - 1);
+		struct page *hp;
+
+		if (!pfn_valid(head))
+			break;
+		hp = pfn_to_page(head);
+		if (PageBuddy(hp) && page_private(hp) >= order && page_private(hp) <= MAX_ORDER) {
+			*skip = head + (1UL << page_private(hp)) - pfn;
+			return true;
+		}
+		if (page_ref_count(page))
+			break;
+	}
+	if (PageReserved(page))
+		return false;
+	folio = page_folio(page);
+	return full_mem_file_quiet(folio) || full_mem_anon_quiet(folio);
+}
+
+/*
+ * The lowest window of len bytes, 2 MB aligned, that late_page_fit() takes
+ * page by page, clear of reserved memory, the new tree's reservations and
+ * the ranges placed so far (the n runs of busy[]).
+ */
+static bool late_find(u64 len, const struct kexec_into_auxos_run *busy, unsigned int n, u64 *out)
+{
+	unsigned long nr = len >> PAGE_SHIFT, step = SZ_2M >> PAGE_SHIFT;
+	unsigned long spfn, epfn;
+	int i;
+
+	for_each_mem_pfn_range(i, MAX_NUMNODES, &spfn, &epfn, NULL) {
+		unsigned long pfn = ALIGN(spfn, step);
+
+		while (pfn + nr <= epfn) {
+			u64 start = PFN_PHYS(pfn), end = PFN_PHYS(pfn + nr);
+			bool clash = in_reserved_memory(start, end);
+			unsigned long p = pfn, skip;
+
+			for (unsigned int j = 0; !clash && j < full_mem_avoid_n; j++)
+				clash = overlaps(start, end, full_mem_avoid[j].start, full_mem_avoid[j].end);
+			for (unsigned int j = 0; !clash && j < n; j++)
+				clash = overlaps(start, end, busy[j].start, busy[j].end);
+			if (clash) {
+				pfn += step;
+				continue;
+			}
+			while (p < pfn + nr && late_page_fit(p, &skip))
+				p += skip;
+			if (p >= pfn + nr) {
+				*out = start;
+				return true;
+			}
+			pfn = ALIGN(p + 1, step);
+		}
+	}
+	return false;
+}
+
+/* A stand-in address moved to where its range was placed; others unchanged. */
+static u64 late_move(u64 addr, const u64 *real)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		if (addr >= late_start[i] && addr - late_start[i] < LATE_STRIDE)
+			return real[i] + (addr - late_start[i]);
+	return addr;
+}
+
+static bool staged_read(u64 dst, void *buf, size_t len)
+{
+	while (len) {
+		size_t off = dst & ~PAGE_MASK, chunk = min_t(size_t, len, PAGE_SIZE - off);
+		void *page = staged_page(dst - off);
+
+		if (!page)
+			return false;
+		memcpy(buf, page + off, chunk);
+		dst += chunk;
+		buf += chunk;
+		len -= chunk;
+	}
+	return true;
+}
+
+/* Move a staged initramfs property from its stand-in to the placed address. */
+static int late_move_prop(u64 at, const u64 *real)
+{
+	__be64 cell;
+	u64 v;
+
+	if (!staged_read(at, &cell, sizeof(cell)))
+		return -EFAULT;
+	v = be64_to_cpu(cell);
+	if (late_move(v, real) == v)
+		return -EINVAL;
+	cell = cpu_to_be64(late_move(v, real));
+	return staged_write(at, &cell, sizeof(cell)) ? 0 : -EFAULT;
+}
+
+/*
+ * KEXEC_INTO_AUXOS_PLAN_LATE, at the jump: place every range, largest
+ * first, where nothing of Android's still lives; then rewrite the tree's
+ * initramfs properties, every copy's destination, the full map's reg and
+ * the entry and tree addresses from the stand-ins to those places.
+ */
+static int late_place(void)
+{
+	u64 real[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
+	unsigned int order[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
+	struct kexec_into_auxos_run busy[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
+	struct kexec_into_auxos_entry *slots = page_address(list_head_page);
+	int r;
+
+	/* per-CPU free lists hold free pages that are not PageBuddy */
+	drain_local_pages(NULL);
+	for (unsigned int i = 0; i < range_count; i++)
+		order[i] = i;
+	for (unsigned int i = 1; i < range_count; i++)
+		for (unsigned int j = i; j && ranges[order[j]].end - ranges[order[j]].start >
+		     ranges[order[j - 1]].end - ranges[order[j - 1]].start; j--)
+			swap(order[j], order[j - 1]);
+	for (unsigned int k = 0; k < range_count; k++) {
+		unsigned int i = order[k];
+		u64 len = ranges[i].end - ranges[i].start;
+
+		if (!late_find(len, busy, k, &real[i]))
+			return -ENOSPC;
+		busy[k] = (struct kexec_into_auxos_run){ real[i], real[i] + len };
+	}
+	if (late_initrd_start) {
+		r = late_move_prop(late_initrd_start, real);
+		if (!r)
+			r = late_move_prop(late_initrd_end, real);
+		if (r)
+			return r;
+	}
+	for (unsigned int i = 0;; i++) {
+		if (slots[i].dst == ENTRY_END)
+			break;
+		if (slots[i].dst == ENTRY_NEXT) {
+			slots = phys_to_virt(slots[i].src);
+			i = -1U;
+			continue;
+		}
+		slots[i].dst = late_move(slots[i].dst, real);
+	}
+	full_mem_bitmap_reg = late_move(full_mem_bitmap_reg, real);
+	entry_addr = late_move(entry_addr, real);
+	dtb_addr = late_move(dtb_addr, real);
+	for (unsigned int i = 0; i < range_count; i++) {
+		u64 len = ranges[i].end - ranges[i].start;
+
+		ranges[i] = (struct kexec_into_auxos_range){
+			.start = real[i], .end = real[i] + len, .filled = true,
+		};
+		pr_debug("kexec-into-auxos: placed [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
+	}
+	return 0;
+}
+
 static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
@@ -2153,6 +2386,8 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 	local_irq_disable();
 	local_daif_mask();
 	/* nothing on this CPU can change a page's state while it is classified */
+	if (late && late_place())
+		restart_now("no room left to place AuxOS");
 	if (full_mem && full_mem_rewrite())
 		restart_now("the full memory map could not be written");
 	jump();

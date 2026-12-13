@@ -1076,6 +1076,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		/* room for a /memory reg of KEXEC_INTO_AUXOS_MEM_SLOTS entries */
 		plan->range[TREE_RANGE].len += FULL_TREE_SLACK;
 		plan->flags |= KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
+		/* a long-running Android has no run left for the Image: place at the jump */
+		if (auto_place)
+			plan->flags |= KEXEC_INTO_AUXOS_PLAN_LATE;
 	}
 	if (auto_place) {
 		/* the module places each range clear of the new tree's reservations */
@@ -1102,7 +1105,9 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		if (initrd.len)
 			initrd_addr = plan->range[1].dest;
 		dtb_addr = plan->range[TREE_RANGE].dest;
-		why = check_image(&image, image_addr, &image_size);
+		/* stand-ins until the jump, which places the Image 2 MB aligned */
+		why = check_image(&image, plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE ? 0 : image_addr,
+				  &image_size);
 		if (why) {
 			err(a, "the placed Image at %#" PRIx64 ": %s", image_addr, why);
 			goto out;
@@ -1128,10 +1133,14 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		if (o->full_mem)
 			info(a, "memory    filled in at the jump: %d slots at tree offset %#zx",
 			     KEXEC_INTO_AUXOS_MEM_SLOTS, mem_reg);
-		if (check_plan(a, image_addr, image_size, initrd_addr, initrd.len,
-			       dtb_addr, fdt_totalsize(fdt)) ||
+		/* stand-in addresses name no memory: the module checks at the jump */
+		if ((!(plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE) &&
+		     check_plan(a, image_addr, image_size, initrd_addr, initrd.len,
+				dtb_addr, fdt_totalsize(fdt))) ||
 		    (o->out_tree && write_tree(a, o->out_tree, fdt)))
 			goto out;
+		if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE)
+			info(a, "placement at the jump: Image, initramfs and tree");
 	}
 	{
 		struct kexec_into_auxos_segment segs[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
@@ -1149,6 +1158,20 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		segs[n++] = (struct kexec_into_auxos_segment){ .len = fdt_totalsize(fdt),
 						       .dest = dtb_addr, .mem_reg = mem_reg,
 						       .mem_slots = o->full_mem ? KEXEC_INTO_AUXOS_MEM_SLOTS : 0 };
+		if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE && initrd.len) {
+			/* the jump rewrites these two values in the staged tree */
+			int ch = fdt_path_offset(fdt, "/chosen");
+			int slen = 0, elen = 0;
+			const char *s = ch < 0 ? NULL : fdt_getprop(fdt, ch, "linux,initrd-start", &slen);
+			const char *e = ch < 0 ? NULL : fdt_getprop(fdt, ch, "linux,initrd-end", &elen);
+
+			if (!s || !e || slen != 8 || elen != 8) {
+				err(a, "no initramfs properties in /chosen to place at the jump");
+				goto out;
+			}
+			segs[n - 1].initrd_start = s - (const char *)fdt;
+			segs[n - 1].initrd_end = e - (const char *)fdt;
+		}
 		for (unsigned int i = 0; i < n; i++)
 			if (kia_segment(&segs[i], data[i]) < 0) {
 				err(a, "segment: %s", strerror(errno));
