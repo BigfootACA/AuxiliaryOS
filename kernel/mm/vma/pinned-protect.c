@@ -147,7 +147,9 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 	}else for(list*l=&first->node;l;l=list_next(l)){
 		vm_area*area=container_of(l,vm_area,node);
 		if(area->start>=end)break;
+		mm_area_unaccount_locked(mm,area);
 		area->prot=(area->prot|set)&~clear;
+		mm_area_account_locked(mm,area);
 	}
 	mm_pinned_merge_locked(mm,&released);
 	if(!error&&result)*result=true;

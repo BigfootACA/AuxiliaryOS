@@ -36,6 +36,7 @@
 #include<kernel/mm/swap.h>
 #include<kernel/mm/tlb.h>
 #include<kernel/mm/filemap.h>
+#include<kernel/mm/shmem.h>
 
 static inline struct address_space*vma_file_mapping(const vm_area*a){
 	return a&&a->backing?a->backing->f_mapping:NULL;
@@ -119,7 +120,11 @@ static inline void mm_area_account_locked(mm_struct*mm,const vm_area*area){
 		!(area->flags&(VM_SHARED|VM_GROWSDOWN)))mm->data_vm+=pages;
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm+=pages;
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
-		!(area->flags&VM_GROWSDOWN))mm->exec_vm+=pages;
+		!(area->flags&VM_GROWSDOWN)){
+		if(area->backing&&area->start>=mm->start_code&&
+			area->end<=mm->end_code)mm->exec_vm+=pages;
+		else mm->lib_vm+=pages;
+	}
 }
 
 static inline void mm_area_unaccount_locked(mm_struct*mm,const vm_area*area){
@@ -133,7 +138,12 @@ static inline void mm_area_unaccount_locked(mm_struct*mm,const vm_area*area){
 		mm->data_vm-=MIN(mm->data_vm,pages);
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm-=MIN(mm->stack_vm,pages);
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
-		!(area->flags&VM_GROWSDOWN))mm->exec_vm-=MIN(mm->exec_vm,pages);
+		!(area->flags&VM_GROWSDOWN)){
+		if(area->backing&&area->start>=mm->start_code&&
+			area->end<=mm->end_code)
+			mm->exec_vm-=MIN(mm->exec_vm,pages);
+		else mm->lib_vm-=MIN(mm->lib_vm,pages);
+	}
 }
 
 static inline void mm_area_resize_locked(mm_struct*mm,vm_area*area,
@@ -151,7 +161,9 @@ static inline void mm_mapped_pages_add_area(mm_struct*mm,const vm_area*area,size
 	if(area->flags&VM_ANON){
 		if(area->flags&VM_SHARED)mm->rss_shmem_pages+=pages;
 		else mm->rss_anon_pages+=pages;
-	}else mm->rss_file_pages+=pages;
+	}else if(area->backing&&shmem_file_is(area->backing))
+		mm->rss_shmem_pages+=pages;
+	else mm->rss_file_pages+=pages;
 }
 
 static inline void mm_mapped_pages_sub_area(mm_struct*mm,const vm_area*area,size_t pages){
@@ -161,7 +173,9 @@ static inline void mm_mapped_pages_sub_area(mm_struct*mm,const vm_area*area,size
 		if(area->flags&VM_SHARED)
 			mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,pages);
 		else mm->rss_anon_pages-=MIN(mm->rss_anon_pages,pages);
-	}else mm->rss_file_pages-=MIN(mm->rss_file_pages,pages);
+	}else if(area->backing&&shmem_file_is(area->backing))
+		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,pages);
+	else mm->rss_file_pages-=MIN(mm->rss_file_pages,pages);
 }
 
 extern bool mm_object_get(mm_struct*mm);

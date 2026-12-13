@@ -818,7 +818,6 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,
 			{
 				vm_area hole=*a;
 				hole.start=start,hole.end=end;
-				hole.backing=NULL;
 				unmap_area_pages(mm,&hole);
 			}
 			mm_area_resize_locked(mm,a,a->start,start);
@@ -828,7 +827,6 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,
 		// overlaps one end, trim it back
 		{
 			vm_area cut=*a;
-			cut.backing=NULL;
 			if(a->start<start)cut.start=start,cut.end=a->end;
 			else cut.start=a->start,cut.end=end;
 			unmap_area_pages(mm,&cut);
@@ -949,7 +947,6 @@ int mm_discard_area(mm_struct*mm,uintn_t start,size_t len){
 			vm_area cut=*a;
 			cut.start=cursor;
 			cut.end=MIN(a->end,end);
-			cut.backing=NULL;
 			unmap_area_pages(mm,&cut);
 			cursor=cut.end;
 		}

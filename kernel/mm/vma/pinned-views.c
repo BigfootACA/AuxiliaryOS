@@ -198,7 +198,9 @@ static int apply_protection(view_plan*plans,size_t count){
 		for(list*l=&first->node;l;l=list_next(l)){
 			container_val(area,l,vm_area,node);
 			if(area->start>=v->address+v->size)break;
+			mm_area_unaccount_locked(v->mm,area);
 			area->prot=v->prot;
+			mm_area_account_locked(v->mm,area);
 		}
 	}
 	return 0;
