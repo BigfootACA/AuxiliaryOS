@@ -15,6 +15,7 @@
 #ifndef KEXEC_INTO_AUXOS_INTERNAL_H
 #define KEXEC_INTO_AUXOS_INTERNAL_H
 
+#include <linux/dev_printk.h>
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -188,6 +189,24 @@ extern struct hlist_bl_head *dentry_hashtable;
 extern unsigned int d_hash_shift;
 extern struct hlist_head *inode_hashtable;
 extern unsigned int i_hash_shift;
+/*
+ * printk's buffers, static in kernel/printk/printk.c. The ring header is
+ * private (printk_ringbuffer.h); its descriptor ring starts with these
+ * fields, a descriptor is a state word and two positions, and an info
+ * record is seq, timestamp, length, facility, flags, caller and device info.
+ */
+struct kia_prb_desc_ring {
+	unsigned int count_bits;
+	void *descs;
+	void *infos;
+};
+#define KIA_PRB_AVGBITS 5
+#define KIA_PRB_DESC_SIZE (3 * sizeof(long))
+#define KIA_PRB_INFO_SIZE (2 * sizeof(u64) + sizeof(u16) + 2 * sizeof(u8) + sizeof(u32) + sizeof(struct dev_printk_info))
+extern char *log_buf;
+extern u32 log_buf_len;
+extern void *prb;
+extern struct kia_prb_desc_ring printk_rb_dynamic;
 
 unsigned long *full_mem_vm_alloc(unsigned long *npfn);
 bool full_mem_vm_listed(const char *sym);

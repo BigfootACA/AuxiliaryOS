@@ -331,7 +331,10 @@ found at the jump:
   and its boot device tree (the unflattened nodes and properties, found by
   walking them and bounded by the unflatten end marker, and the flattened
   blob the bootloader passed; the module finds both before the scan, while
-  it may still take locks) are handed over:
+  it may still take locks) and the printk ring `log_buf_len=` sized at boot
+  (text, descriptors and info records; the last message goes out before the
+  scan; the descriptor ring only when its order matches the text's) are
+  handed over:
   `PageReserved` proves neither owner nor that no device reaches a page.
   The decisions live in `kexec-into-auxos-classify.h`, which the host test builds.
 - The destinations are claimed by the module and marked usable; the jump

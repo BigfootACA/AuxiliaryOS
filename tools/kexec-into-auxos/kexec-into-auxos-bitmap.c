@@ -136,6 +136,35 @@ static void bitmap_hashes_usable(void)
 	bitmap_table_usable(inode_hashtable, sizeof(*inode_hashtable) << i_hash_shift);
 }
 
+/* A table of the printk buffers, if memblock gave it (the static ones lie in the image). */
+static void bitmap_printk_table_usable(const void *table, size_t len)
+{
+	if (!table || !virt_addr_valid(table) || !PageReserved(virt_to_page(table)))
+		return;
+	bitmap_table_usable(table, len);
+}
+
+/*
+ * The printk ring log_buf_len= sized at boot: text, descriptors and info
+ * records. The last message went out before the scan, and nothing prints
+ * after it. The descriptor ring is used only while its order matches the
+ * text's, which tells that its header is laid out as declared.
+ */
+static void bitmap_log_buf_usable(void)
+{
+	struct kia_prb_desc_ring *ring = &printk_rb_dynamic;
+	unsigned long count;
+
+	if (prb != ring)
+		return;
+	bitmap_printk_table_usable(log_buf, log_buf_len);
+	if (!log_buf_len || ring->count_bits + KIA_PRB_AVGBITS != ilog2(log_buf_len))
+		return;
+	count = 1UL << ring->count_bits;
+	bitmap_printk_table_usable(ring->descs, count * KIA_PRB_DESC_SIZE);
+	bitmap_printk_table_usable(ring->infos, count * KIA_PRB_INFO_SIZE);
+}
+
 /* the boot device tree's whole pages, found before the scan: unflattened, then flattened */
 static u64 boot_tree_start;
 static u64 boot_tree_end;
@@ -298,6 +327,7 @@ static int full_mem_write_unusable(u64 *unusable)
 	bitmap_hashes_usable();
 	bitmap_kernel_tables_usable();
 	bitmap_boot_tree_usable();
+	bitmap_log_buf_usable();
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */
