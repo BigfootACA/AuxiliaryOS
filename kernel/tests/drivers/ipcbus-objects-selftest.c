@@ -5563,7 +5563,7 @@ static __attribute__((noinline)) void loop_detach_rescan_test(file*backing){
 		spinlock_lock(&part->lifetime_lock);
 		part->openers=1;
 		spinlock_unlock(&part->lifetime_lock);
-		check(loop_object_detach(race.path,race.instance)==ENODEV,
+		check(loop_object_detach(race.path,race.instance)==EBUSY,
 			"detach refuses an open loop partition");
 		spinlock_lock(&part->lifetime_lock);
 		part->openers=0;
