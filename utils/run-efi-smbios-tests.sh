@@ -30,7 +30,7 @@ for cpus in 1 4;do
 		-append "loglevel=6 driver_selftest=efi-smbios-native kernel_only_test usb_gadget_functions=adb" \
 		</dev/null > "$log" 2>&1
 	grep -q 'EFI SMBIOS native protocol probe passed' "$log"
-	grep -q 'EFI SMBIOS native protocol passed' "$log"
+	grep -q 'selftest summary: 1 passed, 0 failed' "$log"
 	if grep -Eq 'FAIL:|panic' "$log";then exit 1;fi
 	printf 'PASS: SMBIOS native SMP%s\n' "$cpus"
 done

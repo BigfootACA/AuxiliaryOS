@@ -34,7 +34,7 @@ for cpus in 1 4;do
 		grep -q 'reboot: Powering off' "$log"
 		if [ "$test" = efi-reset-denied ];then
 			grep -q 'ResetSystem denied' "$log"
-			grep -q 'unprivileged EFI reset is denied passed' "$log"
+			grep -q 'selftest summary: 1 passed, 0 failed' "$log"
 			if grep -q 'RESET CALLBACK' "$log";then exit 1;fi
 		else
 			grep -q 'RESET CALLBACK OK' "$log"
