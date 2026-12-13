@@ -58,6 +58,10 @@ class BootRunner(private val context: Context) {
         const val DROP_TRACE = "for i in $TRACEFS/instances/*; do if [ -d \"\$i\" ]; then " +
             "rmdir \"\$i\" 2>/dev/null || echo 1 > \"\$i/buffer_size_kb\"; fi; done; " +
             "if [ -w $TRACEFS/buffer_size_kb ]; then echo 1 > $TRACEFS/buffer_size_kb; fi"
+        /** every PCI function bound to a driver, bridges (class 0x0604) aside, unbound */
+        const val UNBIND_PCI = "for d in /sys/bus/pci/devices/*; do " +
+            "case \$(cat \$d/class) in 0x0604*) continue;; esac; " +
+            "if [ -e \$d/driver ]; then echo \${d##*/} > \$d/driver/unbind; fi; done"
     }
 
     data class Plan(
@@ -144,7 +148,11 @@ class BootRunner(private val context: Context) {
             // Gunyah VM keeps the memory lent to it until its VMM exits: end each
             // VMM, so its driver stops the VM and takes that memory back. The
             // tracing ring buffers (vendor instances and the top one) give
-            // their pages back when removed or shrunk.
+            // their pages back when removed or shrunk. A PCI device's driver
+            // frees the memory it lent the device (a WLAN card's firmware
+            // memory, MHI tables, rings) only when it is unbound: unbind every
+            // PCI function but the bridges. Wi-Fi is not switched off, which
+            // would stay off in Android's settings after the return.
             if (plan.fullMem) {
                 Root.sh(
                     FIND_VMS,
@@ -154,10 +162,11 @@ class BootRunner(private val context: Context) {
                     "if [ -w $RESERVE_POOL ]; then echo 0 > $RESERVE_POOL; fi",
                     "if [ -w $MI_RECLAIM ]; then echo 'efficiency 0' > $MI_RECLAIM; echo cleanup > $MI_RECLAIM; fi",
                     DROP_TRACE,
+                    UNBIND_PCI,
                     "echo 3 > /proc/sys/vm/drop_caches",
                     "echo 1 > /proc/sys/vm/compact_memory",
                 )
-                listener.log("vm: VMs stopped, synced, vendor pools off, tracing dropped, caches dropped, memory compacted", false)
+                listener.log("vm: VMs stopped, synced, vendor pools off, tracing dropped, PCI drivers unbound, caches dropped, memory compacted", false)
             }
             listener.log("reboot: framework reboot, $TRIGGER", false)
             listener.beforeJump()
