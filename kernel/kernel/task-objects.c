@@ -287,15 +287,9 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 
 static uint64_t task_vsize(task*t){
 	mm_struct*mm=task_mm_ref(t);
-	uint64_t total=0;
-	list*l;
 	if(!mm)return 0;
 	spinlock_lock(&mm->lock);
-	if((l=list_first(mm->areas)))do{
-		container_val(area,l,vm_area,node);
-		if(area->end>area->start&&UINT64_MAX-total>=area->end-area->start)
-			total+=area->end-area->start;
-	}while((l=list_next(l)));
+	uint64_t total=(uint64_t)mm->total_vm*PAGE_SIZE;
 	spinlock_unlock(&mm->lock);
 	mm_unref(mm);
 	return total;

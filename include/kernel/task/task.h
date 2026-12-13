@@ -111,6 +111,7 @@ struct task_info_snapshot{
 	uint64_t start_ns;
 	int exit_code;
 	int exit_signal;
+	int parent_exit_signal;
 	int group_exit_code;
 	int group_exit_signal;
 	bool group_exited;
@@ -283,6 +284,8 @@ struct task{
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;
 	int exit_signal;
+	/* Signal delivered to the parent when this task exits. */
+	int parent_exit_signal;
 	/*
 	 * On a process's leader: the process ended as a whole, by exit_group or
 	 * a fatal signal, which is its status whichever thread went last, as

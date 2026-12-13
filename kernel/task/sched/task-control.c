@@ -116,6 +116,26 @@ int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,const task_ptrace_cr
 	return result;
 }
 
+int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
+	mm_struct**out,task_environment**environment){
+	task_ptrace_creds caller;
+	if(!out||!environment)return EINVAL;
+	*out=NULL,*environment=NULL;
+	task_ptrace_creds_current(&caller);
+	sched_lock_acquire();
+	if(!ptrace_access_as_locked(target,mode,&caller)){
+		sched_lock_release();
+		return EACCES;
+	}
+	if(!target->mm||target->mm_releasing||!(*out=mm_ref(target->mm))){
+		sched_lock_release();
+		return ESRCH;
+	}
+	*environment=task_environment_get(target->environ);
+	sched_lock_release();
+	return 0;
+}
+
 int task_ptrace_frame_copy(task*target,mm_struct*mm,cpu_context*out){
 	int result=ENODATA;
 	if(!target||!mm||!out)return EINVAL;

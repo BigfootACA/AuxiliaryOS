@@ -298,10 +298,9 @@ static int bind_proc_task(proc_node*n){
 	n->task=t;
 	task_ptrace_mode mode=n->kind==PROC_PID_MEM?
 		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
-	int r=task_ptrace_mm_get(t,mode,&n->mm);
+	int r=task_ptrace_mm_environ_get(t,mode,&n->mm,&n->environment);
 	if(r){
-		if(r==ESRCH&&t->scope==TASK_KERN&&
-			(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS))return 0;
+		if(r==ESRCH&&(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return 0;
 		return r;
 	}
 	if(!mm_object_get(n->mm)){
@@ -311,7 +310,6 @@ static int bind_proc_task(proc_node*n){
 	}
 	mm_unref(n->mm);
 	n->mm_object_hold=true;
-	n->environment=task_environ_ref(t);
 	return 0;
 }
 
@@ -572,7 +570,6 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 		void*value=NULL;size_t size=0;uint64_t flags=0;
 		task*target=proc_task_get(n);
 		if(!target)r=ESRCH;
-		else if(target->state==TASK_ZOMBIE||target->state==TASK_DEAD){task_put(target);r=ESRCH;}
 		else{
 			size=count;
 			r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags);
@@ -736,7 +733,7 @@ static int proc_write(
 		task*current=task_current();
 		if(!current||!n->mm||current->mm!=n->mm)RET(EPERM);
 		task*target=proc_task_get(n);
-		if(!target||target->state==TASK_ZOMBIE||target->state==TASK_DEAD){if(target)task_put(target);RET(ESRCH);}
+		if(!target)RET(ESRCH);
 		if(current!=target){
 			task_put(target);RET(EACCES);
 		}

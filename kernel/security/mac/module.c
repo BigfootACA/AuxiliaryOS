@@ -13,6 +13,7 @@ const struct security_operations mac_operations={
 	.task_fix_setuid=mac_task_fix_setuid,.task_fix_setgid=mac_task_fix_setgid,
 	.task_fix_setgroups=mac_task_fix_setgroups,.capget=mac_capget,.capset=mac_capset,
 	.ptrace_access_check=mac_ptrace_access_check,.task_kill=mac_task_kill,
+	.task_getattr=mac_task_getattr,
 	.task_setnice=mac_task_setnice,.task_setpgid=mac_task_setpgid,
 	.task_setscheduler=mac_task_setscheduler,.task_setrlimit=mac_task_setrlimit,
 	.task_prlimit=mac_task_prlimit,.task_prctl=mac_task_prctl,

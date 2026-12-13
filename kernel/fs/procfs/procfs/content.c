@@ -151,12 +151,6 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 		free(n->text);
 		n->text=NULL,n->text_len=0,n->text_built=true;
 		mutex_unlock(&n->text_lock);
-		if(n->task){
-			sched_lock_acquire();
-			bool gone=n->task->state==TASK_ZOMBIE||n->task->state==TASK_DEAD;
-			sched_lock_release();
-			if(gone)return ESRCH;
-		}
 		return 0;
 	}
 	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));

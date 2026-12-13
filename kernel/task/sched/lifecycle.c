@@ -1375,6 +1375,7 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->group_exit_signal=t->group_exit_signal;
 		out->group_exited=t->group_exited;
 		out->exit_signal=t->exit_signal;
+		out->parent_exit_signal=t->parent_exit_signal;
 		out->cpu=t->oncpu?(int)t->oncpu->index:t->last_cpu;
 		out->sched_policy=t->sched_policy;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;

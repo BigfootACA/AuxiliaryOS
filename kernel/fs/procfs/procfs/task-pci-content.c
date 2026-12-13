@@ -46,11 +46,11 @@ int proc_check_dumpable(const proc_node*n){
 		sched_lock_acquire();
 		bool dead=n->task->state==TASK_ZOMBIE||n->task->state==TASK_DEAD;
 		sched_lock_release();
-		if(dead)return ESRCH;
+		if(dead)return 0;
 	}
 	if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS)&&n->task&&
 		n->task->scope==TASK_KERN&&!n->mm)return 0;
-	return n->task&&n->mm?0:ESRCH;
+	return n->task&&n->mm?0:(n->task?0:ESRCH);
 }
 
 static uint64_t task_start_boottime_ns(uint64_t start_ns){
@@ -383,6 +383,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			unsigned wait_status=0;
 			int64_t fields[53]={0};
 			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
+			uint64_t rss_limit=info.rss_limit;
 			uint64_t start_ns;
 			task_mm_stats mmstats;
 			bool permitted=task_ptrace_may_access(t,
@@ -407,7 +408,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[22]=(int64_t)(start_ns/10000000ULL);
 			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
 			fields[24]=(int64_t)mmstats.rss_pages;
-			fields[25]=(int64_t)info.rss_limit;
+			fields[25]=0;
 			fields[8]=-1;
 			fields[26]=t->mm?(permitted?(int64_t)mmstats.start_code:1):0;
 			fields[27]=t->mm?(permitted?(int64_t)mmstats.end_code:1):0;
@@ -416,7 +417,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[32]=(int64_t)(sig_blocked&0x7fffffffU);
 			fields[33]=(int64_t)(sig_ignored&0x7fffffffU);
 			fields[34]=(int64_t)(sig_caught&0x7fffffffU);
-			fields[38]=info.exit_signal;
+			fields[38]=info.parent_exit_signal;
 			fields[39]=info.cpu<0?0:info.cpu;
 			/* This scheduler has no RT priority or guest-time accounting. */
 			fields[40]=0;
@@ -435,7 +436,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			r=text_printf(b,"%d (%.*s) %c",(int)visible_pid,
 				TASK_COMM_LEN-1,name,state);
 			for(unsigned field=4;!r&&field<=52;field++)
-				r=text_printf(b," %lld",(long long)fields[field]);
+				if(field==25)r=text_printf(b," %llu",
+					(unsigned long long)rss_limit);
+				else r=text_printf(b," %lld",(long long)fields[field]);
 			if(!r)r=text_puts(b,"\n");
 			break;
 		case PROC_PID_STATUS:

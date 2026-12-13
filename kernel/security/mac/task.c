@@ -42,6 +42,10 @@ int mac_task_kill(const struct task *sender,const struct task *target,int signal
 {
 	(void)signal;return mac_check(mac_task_sid(sender),mac_task_sid(target),"process","signal");
 }
+int mac_task_getattr(const struct task *target)
+{
+	return process_check(target,"getattr");
+}
 int mac_ptrace_access_check(const struct task *target,unsigned mode,const struct task_ptrace_creds *caller)
 {
 	(void)mode;

@@ -254,7 +254,9 @@ static bool proc_stat_hides_mm(pid_t child){
 		while(*cursor==' ')cursor++;
 		if(!*cursor||*cursor=='\n')return false;
 		errno=0;
-		fields[field]=(unsigned long long)strtoll(cursor,&next,10);
+		if(field==25)
+			fields[field]=strtoull(cursor,&next,10);
+		else fields[field]=(unsigned long long)strtoll(cursor,&next,10);
 		if(errno||next==cursor)return false;
 		cursor=next;
 	}

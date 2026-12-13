@@ -266,6 +266,7 @@ static task*task_alloc(void){
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->last_cpu=-1;
+	t->parent_exit_signal=SIGCHLD;
 	// a fresh task is real and effective root, with the whole modeled set
 	t->cap_permitted=NS_CAP_FULL;
 	t->cap_effective=NS_CAP_FULL;

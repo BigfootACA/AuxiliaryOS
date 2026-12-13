@@ -530,7 +530,7 @@ pid_t fork(void){
 	pid_t pid;
 	int saved;
 	for(size_t index=count;index-->0;)if(atfork_handlers[index].prepare)atfork_handlers[index].prepare();
-	pid=(pid_t)sysret(syscall(SYS_clone,0,0,0,0,0));
+	pid=(pid_t)sysret(syscall(SYS_clone,SIGCHLD,0,0,0,0));
 	saved=errno;
 	if(!pid)__pthread_fork_child();
 	for(size_t index=0;index<count;index++){

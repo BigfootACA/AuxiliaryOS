@@ -124,8 +124,8 @@ static inline void mm_area_account_locked(mm_struct*mm,const vm_area*area){
 	if(mm->total_vm>mm->hiwater_vm)mm->hiwater_vm=mm->total_vm;
 	if(area->flags&VM_LOCKED)mm->locked_vm+=pages;
 	if(area->flags&VM_PINNED)mm->pinned_vm+=pages;
-	if((area->prot&VM_WRITE)&&!(area->prot&VM_EXEC)&&
-		!(area->flags&(VM_SHARED|VM_GROWSDOWN)))mm->data_vm+=pages;
+	if((area->prot&VM_WRITE)&&!(area->flags&(VM_SHARED|VM_GROWSDOWN)))
+		mm->data_vm+=pages;
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm+=pages;
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
 		!(area->flags&VM_GROWSDOWN)){
@@ -141,8 +141,7 @@ static inline void mm_area_unaccount_locked(mm_struct*mm,const vm_area*area){
 	mm->total_vm-=MIN(mm->total_vm,pages);
 	if(area->flags&VM_LOCKED)mm->locked_vm-=MIN(mm->locked_vm,pages);
 	if(area->flags&VM_PINNED)mm->pinned_vm-=MIN(mm->pinned_vm,pages);
-	if((area->prot&VM_WRITE)&&!(area->prot&VM_EXEC)&&
-		!(area->flags&(VM_SHARED|VM_GROWSDOWN)))
+	if((area->prot&VM_WRITE)&&!(area->flags&(VM_SHARED|VM_GROWSDOWN)))
 		mm->data_vm-=MIN(mm->data_vm,pages);
 	if(area->flags&VM_GROWSDOWN)mm->stack_vm-=MIN(mm->stack_vm,pages);
 	if((area->prot&VM_EXEC)&&!(area->prot&VM_WRITE)&&
@@ -170,48 +169,67 @@ static inline void mm_area_flags_locked(mm_struct*mm,vm_area*area,
 	mm_area_account_locked(mm,area);
 }
 
-static inline void mm_mapped_pages_add_area(mm_struct*mm,const vm_area*area,size_t pages){
-	if(!mm||!area||!pages)return;
-	mm_mapped_pages_add(mm,pages);
-	if(area->flags&VM_ANON){
-		if(area->flags&VM_SHARED)mm->rss_shmem_pages+=pages;
-		else mm->rss_anon_pages+=pages;
-	}else if(area->backing&&shmem_file_is(area->backing))
-		mm->rss_shmem_pages+=pages;
+typedef enum mm_rss_class{
+	MM_RSS_ANON,MM_RSS_FILE,MM_RSS_SHMEM,
+}mm_rss_class;
+
+static inline mm_rss_class mm_rss_classify(const vm_area*area,const page*p){
+	if(p&&has_bit(p->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY))return MM_RSS_ANON;
+	if(area&&has_bit(area->flags,VM_ANON)&&!has_bit(area->flags,VM_SHARED))
+		return MM_RSS_ANON;
+	if(area&&((has_bit(area->flags,VM_ANON)&&has_bit(area->flags,VM_SHARED))||
+		(area->backing&&shmem_file_is(area->backing))))return MM_RSS_SHMEM;
+	return MM_RSS_FILE;
+}
+
+static inline void mm_rss_add(mm_struct*mm,mm_rss_class class,size_t pages){
+	if(class==MM_RSS_ANON)mm->rss_anon_pages+=pages;
+	else if(class==MM_RSS_SHMEM)mm->rss_shmem_pages+=pages;
 	else mm->rss_file_pages+=pages;
 }
 
-static inline void mm_mapped_pages_reclassify_cow(mm_struct*mm,const vm_area*area){
-	if(!mm||!area||(area->flags&VM_ANON)||!area->backing||
-		has_bit(area->flags,VM_SHARED))return;
-	if(shmem_file_is(area->backing))
-		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,(size_t)1);
-	else mm->rss_file_pages-=MIN(mm->rss_file_pages,(size_t)1);
-	mm->rss_anon_pages++;
+static inline void mm_rss_sub(mm_struct*mm,mm_rss_class class,size_t pages){
+	if(class==MM_RSS_ANON)mm->rss_anon_pages-=MIN(mm->rss_anon_pages,pages);
+	else if(class==MM_RSS_SHMEM)mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,pages);
+	else mm->rss_file_pages-=MIN(mm->rss_file_pages,pages);
+}
+
+static inline void mm_mapped_pages_add_page(mm_struct*mm,const vm_area*area,
+	const page*p){
+	if(!mm||!area)return;
+	mm_mapped_pages_add(mm,1);
+	mm_rss_add(mm,mm_rss_classify(area,p),1);
+}
+
+static inline void mm_mapped_pages_add_area(mm_struct*mm,const vm_area*area,size_t pages){
+	if(!mm||!area||!pages)return;
+	mm_mapped_pages_add(mm,pages);
+	mm_rss_add(mm,mm_rss_classify(area,NULL),pages);
+}
+
+static inline void mm_mapped_pages_reclassify(mm_struct*mm,const vm_area*area,
+	const page*old,const page*next){
+	mm_rss_class old_class,new_class;
+	if(!mm||!area)return;
+	old_class=mm_rss_classify(area,old);
+	new_class=mm_rss_classify(area,next);
+	if(old_class!=new_class){
+		mm_rss_sub(mm,old_class,1);
+		mm_rss_add(mm,new_class,1);
+	}
 }
 
 static inline void mm_mapped_pages_sub_area_page(mm_struct*mm,const vm_area*area,
 	const page*p){
 	if(!mm||!area)return;
 	mm->mapped_pages-=MIN(mm->mapped_pages,(size_t)1);
-	if((area->flags&VM_ANON)||
-		(p&&(p->flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)))
-		mm->rss_anon_pages-=MIN(mm->rss_anon_pages,(size_t)1);
-	else if(area->backing&&shmem_file_is(area->backing))
-		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,(size_t)1);
-	else mm->rss_file_pages-=MIN(mm->rss_file_pages,(size_t)1);
+	mm_rss_sub(mm,mm_rss_classify(area,p),1);
 }
 
 static inline void mm_mapped_pages_sub_area(mm_struct*mm,const vm_area*area,size_t pages){
 	if(!mm||!area||!pages)return;
 	mm->mapped_pages-=MIN(mm->mapped_pages,pages);
-	if(area->flags&VM_ANON){
-		if(area->flags&VM_SHARED)
-			mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,pages);
-		else mm->rss_anon_pages-=MIN(mm->rss_anon_pages,pages);
-	}else if(area->backing&&shmem_file_is(area->backing))
-		mm->rss_shmem_pages-=MIN(mm->rss_shmem_pages,pages);
-	else mm->rss_file_pages-=MIN(mm->rss_file_pages,pages);
+	mm_rss_sub(mm,mm_rss_classify(area,NULL),pages);
 }
 
 extern bool mm_object_get(mm_struct*mm);

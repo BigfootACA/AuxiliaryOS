@@ -29,6 +29,7 @@ SECURITY_HOOK(int, task_fix_setgid, (struct security_cred *next, const struct se
 SECURITY_HOOK(int, task_fix_setgroups, (struct security_cred *next, const struct security_cred *old), (next, old))
 SECURITY_HOOK(int, task_setnice, (struct task *task, int nice), (task, nice))
 SECURITY_HOOK(int, task_kill, (const struct task *sender, const struct task *target, int signal), (sender, target, signal))
+SECURITY_HOOK(int, task_getattr, (const struct task *task), (task))
 SECURITY_HOOK(int, task_setpgid, (struct task *task, uint32_t pgid), (task, pgid))
 SECURITY_HOOK(int, task_setscheduler, (struct task *task, unsigned policy), (task, policy))
 SECURITY_HOOK(int, task_setrlimit, (struct task *task, unsigned resource, uint64_t soft, uint64_t hard), (task, resource, soft, hard))

@@ -205,6 +205,7 @@ intn_t task_clone(
 #endif
 	child->clear_child_tid=(flags&CLONE_CHILD_CLEARTID)?child_tid:0;
 	child->tgid=(flags&CLONE_THREAD)?parent->tgid:child->pid;
+	child->parent_exit_signal=(flags&CLONE_THREAD)?-1:(int)exit_signal;
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;

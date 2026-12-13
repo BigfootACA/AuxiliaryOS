@@ -6873,6 +6873,7 @@ static void test_procfs(void){
 	char*text=malloc(KTEST_PROCFS_TEXT_SIZE);
 	char target[64],path[64],pid_line[64],tiny,*switches;
 	long long stat_fields[53]={0};
+	uint64_t stat_rsslim=0;
 	const char*untag_line;
 	char*stat_end,*stat_cursor,*stat_after;
 	unsigned stat_count=0;
@@ -7132,7 +7133,11 @@ static void test_procfs(void){
 			while(*stat_cursor==' ')stat_cursor++;
 			if(!*stat_cursor||*stat_cursor=='\n')break;
 			errno=0;
-			stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
+			if(field==25){
+				stat_rsslim=strtoull(stat_cursor,&stat_after,10);
+				if(errno||stat_after==stat_cursor)break;
+				stat_fields[field]=0;
+			}else stat_fields[field]=strtoll(stat_cursor,&stat_after,10);
 			if(errno||stat_after==stat_cursor||
 				(*stat_after&&*stat_after!=' '&&*stat_after!='\n'))break;
 			stat_count=field;
@@ -7141,7 +7146,8 @@ static void test_procfs(void){
 		stat_valid=stat_count==52&&stat_fields[8]==-1&&
 			stat_fields[20]>0&&stat_fields[39]>=0&&
 			stat_fields[18]==20&&stat_fields[22]>=0&&stat_fields[23]>0&&
-			stat_fields[24]>=0&&stat_fields[26]>0&&
+			stat_fields[24]>=0&&stat_rsslim==UINT64_MAX&&
+			stat_fields[38]==SIGCHLD&&stat_fields[26]>0&&
 			stat_fields[27]>stat_fields[26]&&
 #if __SIZEOF_POINTER__ == 8
 			stat_fields[28]>0&&stat_fields[28]<UINT64_C(0x0000800000000000)&&
@@ -7154,6 +7160,33 @@ static void test_procfs(void){
 	}
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");
+	{
+		char rss_before[256],rss_after[256];
+		unsigned long long anon_before=0,file_before=0,shmem_before=0;
+		unsigned long long anon_after=0,file_after=0,shmem_after=0,total=0;
+		char*line;
+		bool rss_ok=false;
+		if(read_test_path("/proc/self/status",rss_before,sizeof(rss_before))>0){
+			line=strstr(rss_before,"VmRSS:");
+			if(line)sscanf(line,"VmRSS:\t%llu",&total);
+			line=strstr(rss_before,"RssAnon:");if(line)sscanf(line,"RssAnon:\t%llu",&anon_before);
+			line=strstr(rss_before,"RssFile:");if(line)sscanf(line,"RssFile:\t%llu",&file_before);
+			line=strstr(rss_before,"RssShmem:");if(line)sscanf(line,"RssShmem:\t%llu",&shmem_before);
+		}
+		void*shared=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+		if(shared!=MAP_FAILED){
+			*(volatile char*)shared=1;
+			if(read_test_path("/proc/self/status",rss_after,sizeof(rss_after))>0){
+				line=strstr(rss_after,"VmRSS:");if(line)sscanf(line,"VmRSS:\t%llu",&total);
+				line=strstr(rss_after,"RssAnon:");if(line)sscanf(line,"RssAnon:\t%llu",&anon_after);
+				line=strstr(rss_after,"RssFile:");if(line)sscanf(line,"RssFile:\t%llu",&file_after);
+				line=strstr(rss_after,"RssShmem:");if(line)sscanf(line,"RssShmem:\t%llu",&shmem_after);
+				rss_ok=total==anon_after+file_after+shmem_after&&shmem_after>=shmem_before;
+			}
+			munmap(shared,4096);
+		}
+		check(rss_ok,"procfs RSS categories sum to VmRSS after shared-anon touch");
+	}
 	{
 		pid_t child=fork();
 		bool wait_status_ok=false;

@@ -6,6 +6,7 @@
 #include <kernel/mm/memory.h>
 #include <kernel/task/task.h>
 #include <kernel/task/task-api.h>
+#include <kernel/security/security.h>
 
 const char *security_attr_name(unsigned attr)
 {
@@ -30,6 +31,10 @@ unsigned security_attr_id(const char *name)
 int security_attr_get(struct task *task,uint64_t id,unsigned attr,
 	void **value,size_t *size,uint64_t *flags)
 {
+	if(task&&task!=task_current()){
+		int access=security_task_getattr(task);
+		if(access)return access;
+	}
 	size_t capacity=*size;
 	*value=NULL;*size=0;*flags=0;
 	int error=EOPNOTSUPP;

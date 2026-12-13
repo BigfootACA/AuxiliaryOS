@@ -158,7 +158,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 			page_ref_dec(p);
 			return error;
 		}
-		mm_mapped_pages_add_area(mm,a,1);
+		mm_mapped_pages_add_page(mm,a,p);
 		arch_flush_tlb_after_map(to+off);
 	}
 	return 0;
@@ -304,12 +304,12 @@ static size_t reclaim_mm_locked(
 				}
 				arch_flush_tlb_page(va);
 				page_owner_clear(p,mm,va);
+				mm_mapped_pages_sub_area_page(mm,a,p);
 				refs=page_ref_dec(p);
 				if(mode==MM_RECLAIM_FILE&&refs==1&&
 					cgroup_memory_drop_file_cache(p,false))
 					refs=page_ref_dec(p);
 				if(refs==0)free_page(p);
-				mm_mapped_pages_sub_area(mm,a,1);
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
 				mm_notify_end_locked(&range);
 				if(refs==0)reclaimed++;

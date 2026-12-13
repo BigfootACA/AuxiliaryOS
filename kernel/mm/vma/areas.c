@@ -331,11 +331,11 @@ static void unmap_run(mm_struct*mm,vm_area*a,uintn_t start,page**pages,size_t n)
 		* itself goes when the last sharer lets go of it.
 		*/
 		if(likely(pages[i])){
+			mm_mapped_pages_sub_area_page(mm,a,pages[i]);
 			page_owner_clear(pages[i],mm,va);
 			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
-		}
+		}else mm_mapped_pages_sub_area_page(mm,a,NULL);
 		if(mm->mapped_pages>mm->hiwater_rss)mm->hiwater_rss=mm->mapped_pages;
-		mm_mapped_pages_sub_area_page(mm,a,pages[i]);
 	}
 }
 
@@ -358,7 +358,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 			continue;
 		}
 		if(n==UNMAP_RUN_MAX){
-			unmap_run(mm,a,run_start,run,n);
+				unmap_run(mm,a,run_start,run,n);
 			n=0;
 		}
 		if(!n)run_start=va;
@@ -1259,7 +1259,7 @@ int populate_shared_file_page_locked(
 	arch_flush_tlb_after_map(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
-	mm_mapped_pages_add_area(mm,a,1);
+	mm_mapped_pages_add_page(mm,a,p);
 	/* The PTE now owns the reference acquired for this mapping. */
 	p=NULL;
 	r=0;
