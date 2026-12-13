@@ -50,11 +50,15 @@ class ImageStore(private val context: Context, private val prefs: Prefs) {
     fun module(kmi: String): File = File(files, "modules/$kmi/kexec-into-auxos.ko")
 
     /**
-     * Unpacks the built-in AuxOS and the modules when this APK carries a
-     * version not unpacked yet. Safe to call on every start.
+     * Unpacks the built-in AuxOS and the modules when this install has not
+     * unpacked them yet: an update may change a module and keep the built-in
+     * version, so the install time is part of the key. Safe to call on every
+     * start.
      */
     suspend fun unpackBuiltin(): Boolean = withContext(Dispatchers.IO) {
-        val version = builtinVersion ?: return@withContext false
+        val builtin = builtinVersion ?: return@withContext false
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        val version = "$builtin@$installed"
         if (prefs.builtinUnpacked == version && builtinKernel.isFile &&
             moduleKmis.all { module(it).isFile }
         ) return@withContext true
