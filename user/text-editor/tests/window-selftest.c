@@ -147,8 +147,8 @@ static bool window_menu_pointer_action(const char*name){
 /* The LVGL window over the mock backend: its buttons, typing, undo, and a save through the prompt. */
 void text_editor_window_selftest(void){
 	struct aux_lv_window_create options={
-		.width=800,
-		.height=600,
+		.width=1024,
+		.height=768,
 		.title="Text Editor",
 		.ops=&window_fake_ops,
 		.ops_opaque=&window_mock,
