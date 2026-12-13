@@ -6037,6 +6037,7 @@ fail:
 }
 
 static void test_procfs_network(void){
+	enum{PROC_NET_TEST_CAPACITY=32768};
 	static const char dev_header[]=
 		"Inter-|   Receive                                                |  Transmit\n"
 		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
@@ -6061,7 +6062,7 @@ static void test_procfs_network(void){
 	char tcp6_endpoint[48],udp6_endpoint[48];
 	char tcp4_timewait_endpoint[32],host_destination[9],ipv6_route_destination[33];
 	char tcp_header[160],udp_header[140],route_header[130];
-	char*text=malloc(8192);
+	char*text=malloc(PROC_NET_TEST_CAPACITY);
 	int tcp4,udp4,tcp6,udp6,arp_fd=-1,route_fd=-1;
 	int host_route_fd=-1,ipv6_route_fd=-1;
 	struct stat socket_stat,udp_stat,udp6_stat;
@@ -6191,19 +6192,19 @@ static void test_procfs_network(void){
 		udp6,(struct sockaddr*)&udp6_local,&udp6_local_length
 	);
 	check(
-		read_test_path("/proc/net/dev",text,8192)>0&&
+		read_test_path("/proc/net/dev",text,PROC_NET_TEST_CAPACITY)>0&&
 		strncmp(text,dev_header,sizeof(dev_header)-1)==0,
 		"procfs exports Linux network device headers"
 	);
 	device_before_valid=proc_net_device_counters(text,"lo",device_before);
 	check(
-		read_test_path("/proc/net/route",text,8192)>0&&
+		read_test_path("/proc/net/route",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_route_rows_valid(text,route_header)&&host_route_added&&
 		proc_net_route_flags(text,host_destination,"0005"),
 		"procfs exports Linux route headers, field widths and uppercase hex"
 	);
 	check(
-		read_test_path("/proc/net/arp",text,8192)>0&&
+		read_test_path("/proc/net/arp",text,PROC_NET_TEST_CAPACITY)>0&&
 		strncmp(text,arp_header,sizeof(arp_header)-1)==0,
 		"procfs exports the Linux ARP header"
 	);
@@ -6222,7 +6223,7 @@ static void test_procfs_network(void){
 		arp_added=arp_fd>=0&&!ioctl(arp_fd,SIOCSARP,&arp_request);
 	}
 	check(
-		arp_device&&arp_added&&read_test_path("/proc/net/arp",text,8192)>0&&
+		arp_device&&arp_added&&read_test_path("/proc/net/arp",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_arp_row_valid(text,"192.0.2.1","0a:0b:0c:0d:0e:0f"),
 		"procfs ARP rows use Linux lowercase hardware addresses"
 	);
@@ -6231,7 +6232,7 @@ static void test_procfs_network(void){
 		if(arp_fd>=0)close(arp_fd),arp_fd=-1;
 	}
 	check(
-		read_test_path("/proc/net/ipv6_route",text,8192)>=0&&
+		read_test_path("/proc/net/ipv6_route",text,PROC_NET_TEST_CAPACITY)>=0&&
 		proc_net_ipv6_route_valid(text)&&ipv6_route_added&&
 		proc_net_ipv6_route_refcount(text,ipv6_route_destination,1),
 		"procfs exports Linux IPv6 route field widths and refcounts"
@@ -6281,7 +6282,7 @@ static void test_procfs_network(void){
 			}
 		}
 	}
-	device_after_valid=read_test_path("/proc/net/dev",text,8192)>0&&
+	device_after_valid=read_test_path("/proc/net/dev",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_device_counters(text,"lo",device_after);
 	check(
 		udp_echo&&device_before_valid&&device_after_valid&&
@@ -6317,7 +6318,7 @@ static void test_procfs_network(void){
 	}
 	snprintf(uid,sizeof(uid),"%u",(unsigned)getuid());
 	{
-		bool tcp_valid=read_test_path("/proc/net/tcp",text,8192)>0&&
+		bool tcp_valid=read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>0&&
 			proc_net_table_valid(text,tcp_header,8,149)&&tcp4>=0&&
 			strstr(text,tcp4_endpoint)!=NULL&&fstat(tcp4,&socket_stat)==0&&
 			snprintf(inode,sizeof(inode),"%llu",(unsigned long long)socket_stat.st_ino)>0&&
@@ -6325,7 +6326,7 @@ static void test_procfs_network(void){
 		check(tcp_valid,"procfs exports IPv4 TCP identity fields");
 	}
 	check(
-		read_test_path("/proc/net/udp",text,8192)>0&&
+		read_test_path("/proc/net/udp",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_table_valid(text,udp_header,8,127)&&udp4>=0&&
 		strstr(text,udp4_endpoint)!=NULL&&fstat(udp4,&udp_stat)==0&&
 		snprintf(udp_inode,sizeof(udp_inode),"%llu",(unsigned long long)udp_stat.st_ino)>0&&
@@ -6334,14 +6335,14 @@ static void test_procfs_network(void){
 		"procfs exports IPv4 UDP identity and receive drop counters"
 	);
 	check(
-		read_test_path("/proc/net/tcp6",text,8192)>0&&
+		read_test_path("/proc/net/tcp6",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_table_valid(text,tcp6_header,32,0)&&tcp6>=0&&
 		strstr(text,tcp6_endpoint)!=NULL&&
 		proc_net_tcp_listener_valid(text,tcp6_endpoint,&tcp6_rx)&&tcp6_rx>0,
 		"procfs exports IPv6 TCP backlog, trailer fields and Linux format"
 	);
 	check(
-		read_test_path("/proc/net/udp6",text,8192)>0&&
+		read_test_path("/proc/net/udp6",text,PROC_NET_TEST_CAPACITY)>0&&
 		proc_net_table_valid(text,udp6_header,32,0)&&udp6>=0&&
 		strstr(text,udp6_endpoint)!=NULL&&fstat(udp6,&udp6_stat)==0&&
 		snprintf(udp6_inode,sizeof(udp6_inode),"%llu",(unsigned long long)udp6_stat.st_ino)>0&&
@@ -6385,7 +6386,7 @@ static void test_procfs_network(void){
 			int status;
 			snprintf(child_uid,sizeof(child_uid),"65534");
 			check(received==(ssize_t)sizeof(identity_probe)&&
-				read_test_path("/proc/net/tcp",text,8192)>0&&
+				read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>0&&
 				proc_net_socket_row_valid(
 					text,identity_probe.endpoint,17,child_uid,
 					identity_probe.inode,2
@@ -6413,7 +6414,7 @@ static void test_procfs_network(void){
 		close(tcp4_accepted),tcp4_accepted=-1;
 		close(tcp4_client),tcp4_client=-1;
 		for(unsigned attempt=0;attempt<5000&&!transient;attempt++){
-			if(read_test_path("/proc/net/tcp",text,8192)>0)
+			if(read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>0)
 				transient=proc_net_tcp_transient_valid(text,tcp4_timewait_endpoint);
 			if(!transient)usleep(1000);
 		}
@@ -6449,7 +6450,7 @@ static void test_procfs_network(void){
 		if(raw>=0&&bind(raw,(struct sockaddr*)&address,sizeof(address))==0&&
 		   send(raw,&packet,sizeof(packet),0)==(ssize_t)sizeof(packet))
 			for(unsigned attempt=0;attempt<500&&!tcp_syn_recv_valid;attempt++){
-				if(read_test_path("/proc/net/tcp",text,8192)>0)
+				if(read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>0)
 					tcp_syn_recv_valid=proc_net_tcp_syn_recv_valid(text,tcp4_endpoint);
 				if(!tcp_syn_recv_valid)usleep(1000);
 			}
@@ -6472,7 +6473,7 @@ static void test_procfs_network(void){
 			pointer_child=fork();
 			if(pointer_child==0){
 				bool hidden=false;
-				if(setuid(65534)==0&&read_test_path("/proc/net/tcp",text,8192)>0)
+				if(setuid(65534)==0&&read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>0)
 					hidden=proc_net_pointer_zero(text,tcp4_endpoint);
 				close(result[0]);
 				_exit(hidden?0:1);
@@ -6492,7 +6493,7 @@ static void test_procfs_network(void){
 		if(netns_child==0){
 			bool isolated;
 			if(unshare(CLONE_NEWNET)<0)isolated=errno==EINVAL;
-			else isolated=read_test_path("/proc/net/tcp",text,8192)>=0&&
+			else isolated=read_test_path("/proc/net/tcp",text,PROC_NET_TEST_CAPACITY)>=0&&
 				!strstr(text,tcp4_endpoint);
 			_exit(isolated?0:1);
 		}
@@ -6505,7 +6506,7 @@ static void test_procfs_network(void){
 	}
 	errno=0;
 	check(
-		read_test_path("/proc/net/dns",text,8192)<0&&errno==ENOENT,
+		read_test_path("/proc/net/dns",text,PROC_NET_TEST_CAPACITY)<0&&errno==ENOENT,
 		"procfs does not publish the private DNS endpoint"
 	);
 	if(multicast_sender>=0)close(multicast_sender);
