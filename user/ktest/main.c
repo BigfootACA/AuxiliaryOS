@@ -6969,10 +6969,10 @@ static void test_procfs(void){
 		bool foreign_ok=false;
 		if(writer==0){
 			char comm_path[64];
-			if(setresuid(1002,1002,1002)!=0)_exit(1);
 			snprintf(comm_path,sizeof(comm_path),"/proc/%d/comm",(int)getppid());
 			int remote=open(comm_path,O_WRONLY);
 			if(remote<0)_exit(1);
+			if(setresuid(1002,1002,1002)!=0)_exit(1);
 			errno=0;
 			ssize_t wrote=write(remote,"x",1);
 			int error=errno;
