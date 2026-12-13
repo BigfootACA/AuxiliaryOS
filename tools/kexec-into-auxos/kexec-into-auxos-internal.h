@@ -183,6 +183,11 @@ enum { FM_OTHER_INVALID, FM_OTHER_RESERVED, FM_OTHER_SHMEM, FM_OTHER_LRU, FM_OTH
 
 extern struct list_head vmap_area_list;
 extern spinlock_t vmap_area_lock;
+/* static in fs/dcache.c and fs/inode.c; their kallsyms names are unique */
+extern struct hlist_bl_head *dentry_hashtable;
+extern unsigned int d_hash_shift;
+extern struct hlist_head *inode_hashtable;
+extern unsigned int i_hash_shift;
 
 unsigned long *full_mem_vm_alloc(unsigned long *npfn);
 bool full_mem_vm_listed(const char *sym);

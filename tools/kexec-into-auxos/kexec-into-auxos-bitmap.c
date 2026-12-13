@@ -105,6 +105,34 @@ static void bitmap_buffer_usable(const void *buf, size_t len)
 }
 
 /*
+ * A table the kernel allocated from memblock at boot, in the linear map and
+ * aligned only to a cache line: the pages it alone covers. A table vmalloc'd
+ * (hashdist on NUMA) is left out.
+ */
+static void bitmap_table_usable(const void *table, size_t len)
+{
+	u64 start;
+	u64 end;
+
+	if (!table || !virt_addr_valid(table))
+		return;
+	start = PAGE_ALIGN(__pa(table));
+	end = (__pa(table) + len) & PAGE_MASK;
+	if (start < end)
+		bitmap_set_usable(start, end);
+}
+
+/*
+ * The dentry and inode hash tables: the old kernel's VFS lookups are all
+ * that read them, and none runs after the jump.
+ */
+static void bitmap_hashes_usable(void)
+{
+	bitmap_table_usable(dentry_hashtable, sizeof(*dentry_hashtable) << (32 - d_hash_shift));
+	bitmap_table_usable(inode_hashtable, sizeof(*inode_hashtable) << i_hash_shift);
+}
+
+/*
  * What this module holds serves only until AuxOS starts: the staged pages,
  * the copy list, the trampoline and its tables are done with once the copy
  * is, and the scan's buffers once the bitmap is staged. AuxOS reads the
@@ -145,6 +173,7 @@ static int full_mem_write_unusable(u64 *unusable)
 	for (unsigned int i = 0; i < lpi_table_count; i++)
 		bitmap_set_usable(lpi_tables[i].start, lpi_tables[i].end);
 	bitmap_own_usable();
+	bitmap_hashes_usable();
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */

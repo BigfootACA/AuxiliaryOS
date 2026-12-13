@@ -323,8 +323,10 @@ found at the jump:
   folio (a VMM's guest memory, a device import, a GEM object's pages)
   carries extra references and stays unusable, as do pages lent to
   another VM (allocated, not free) and any isolated pageblock. Of the
-  reserved pages only the old kernel's image and the memory behind its
-  struct page array (found by walking its page tables) are handed over:
+  reserved pages only the old kernel's image, the memory behind its
+  struct page array (found by walking its page tables) and its dentry and
+  inode hash tables (memblock tables only the old VFS reads; the whole pages
+  inside them) are handed over:
   `PageReserved` proves neither owner nor that no device reaches a page.
   The decisions live in `kexec-into-auxos-classify.h`, which the host test builds.
 - The destinations are claimed by the module and marked usable; the jump
