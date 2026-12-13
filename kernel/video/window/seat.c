@@ -498,6 +498,31 @@ int window_seat_destroy(window_seat*seat){
 	return r;
 }
 
+static bool window_seat_has_kind(window_seat*seat,input_device_kind kind){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	bool found=false;
+	if(!compositor)return false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(window_seat_valid_locked(seat))
+		for(size_t index=0;index<seat->source_capacity;index++)
+			if(seat->sources[index].used&&
+				seat->sources[index].device->kind==kind){
+				found=true;
+				break;
+			}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return found;
+}
+
+bool window_seat_has_touch(window_seat*seat){
+	return window_seat_has_kind(seat,INPUT_DEVICE_TOUCHSCREEN);
+}
+
+bool window_seat_has_stylus(window_seat*seat){
+	return window_seat_has_kind(seat,INPUT_DEVICE_TABLET);
+}
+
 int window_seat_get_state(window_seat*seat,window_seat_state*state){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	uintn_t flags;
