@@ -2576,6 +2576,25 @@ static void raise_boot_cpu(void)
 	cpufreq_cpu_put(policy);
 }
 
+/*
+ * Every process is gone by now, and what they held went back to the clean
+ * page cache and to the shrinkable pools (dma-buf heaps, the GPU's): pages
+ * there are allocated, so the scan could not hand them over. Drop them while
+ * the filesystems are still up, as writing 3 to drop_caches does; the
+ * kernel exports no call for it.
+ */
+static void drop_caches(void)
+{
+	struct file *knob;
+	loff_t pos = 0;
+
+	knob = filp_open("/proc/sys/vm/drop_caches", O_WRONLY, 0);
+	if (IS_ERR(knob))
+		return;
+	kernel_write(knob, "3", 1, &pos);
+	filp_close(knob, NULL);
+}
+
 static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
@@ -2599,6 +2618,8 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 	 */
 	system_state = SYSTEM_RESTART;
 	usermodehelper_disable();
+	if (full_mem)
+		drop_caches();
 	device_shutdown();
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
