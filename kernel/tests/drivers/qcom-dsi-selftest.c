@@ -715,6 +715,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		d->downstream_mode.hdisplay==1904&&d->downstream_mode.vdisplay==3040&&
 		d->downstream_mode.clock_khz==915552&&d->format==MIPI_DSI_FMT_RGB101010,
 		"join two RGB101010 video links into the full display timing");
+	check(!r&&d->sync_dual,"broadcast panel writes to both links without broadcast-mode");
 	check(dsi_downstream_panel_owner(d),"assign panel resources to the first bonded controller");
 	dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
 	r=dsi_downstream_resolve(d);

@@ -598,7 +598,12 @@ static int dsi_downstream_join_halves(qcom_dsi*d){
 	m->clock_khz*=2U;
 	d->bonded=true;
 	d->bond_master=d->downstream_controller_index==0;
-	d->sync_dual=dsi_property_present(&d->downstream_panel,"qcom,mdss-dsi-panel-broadcast-mode");
+	/*
+	 * As downstream dsi_display.c: with two controllers every write goes to
+	 * both links (reads stay unicast). broadcast-mode is only the command
+	 * mode panels' synchronized trigger, not whether to broadcast.
+	 */
+	d->sync_dual=true;
 	/* No panel device attaches to a downstream host; both halves carry the panel's link format. */
 	d->attached=true;
 	if(d->downstream_dsc_valid){
