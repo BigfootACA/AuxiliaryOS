@@ -45,6 +45,7 @@ static unsigned test_status_updates_after_destroy;
 extern int gui_bus(void);
 #include<linux/input-event-codes.h>
 #include<stdio.h>
+#include<pthread.h>
 #include<string.h>
 
 static window_fake test_fake;
@@ -149,7 +150,30 @@ static int bootmenu_ui_test_poll(aux_lv_window*window,int timeout_ms){
 		return 0;
 	}
 	return aux_lv_window_poll(window,timeout_ms);
+	}
+
+static unsigned test_cancel_calls;
+
+typedef struct test_cancel_server{
+	int bus;
+	unsigned stop;
+}test_cancel_server;
+
+static int32_t test_cancel_autoboot(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	(void)bus,(void)call,(void)message,(void)userdata;
+	test_cancel_calls++;
+	return 0;
 }
+
+static void*test_cancel_server_run(void*opaque){
+	test_cancel_server*server=opaque;
+	while(!__atomic_load_n(&server->stop,__ATOMIC_ACQUIRE))
+		if(ipcbus_poll(server->bus,10)<0&&errno!=EINTR)break;
+	return NULL;
+}
+
 
 static void bootmenu_ui_test_publish(
 	bootmenu_ui*ui,const bootmenu_list*external
@@ -290,6 +314,37 @@ unsigned bootmenu_ui_selftest(void){
 		ui->countdown_armed=false;
 		ui->entries_error[0]=0;
 		ui->timeout=-1;
+		{
+			int bus=gui_bus(),method=-1;
+			test_cancel_server server={.bus=-1};
+			pthread_t thread;
+			bool running=false;
+			if(bus<0||(server.bus=ipcbus_create())<0||(method=ipcbus_create_method(
+				server.bus,BOOTMGR_BUS_PATH,"CancelAutoboot",test_cancel_autoboot,NULL
+			))<0||pthread_create(&thread,NULL,test_cancel_server_run,&server))failures++;
+			else{
+				running=true;
+				unsigned before=failures;
+				__atomic_store_n(&test_cancel_calls,0,__ATOMIC_RELEASE);
+				ui->autoboot_cancelled=false;
+				ui->chosen=false;
+				lv_obj_send_event(ui->page,LV_EVENT_PRESSED,NULL);
+				if(__atomic_load_n(&test_cancel_calls,__ATOMIC_ACQUIRE)!=1||
+					!ui->autoboot_cancelled||!ui->chosen)failures++;
+				if(failures==before)printf(
+					"bootmenu UI test C: interaction calls CancelAutoboot\n"
+				);
+				else printf("FAIL: bootmenu UI test C: interaction cancellation\n");
+			}
+			if(running){
+				__atomic_store_n(&server.stop,1,__ATOMIC_RELEASE);
+				pthread_join(thread,NULL);
+			}
+			if(method>=0)ipcbus_close(method);
+			if(server.bus>=0)ipcbus_destroy(server.bus);
+			ui->autoboot_cancelled=false;
+			ui->chosen=false;
+		}
 		entry=bootmenu_list_add(external);
 		if(!entry)failures++;
 		else{

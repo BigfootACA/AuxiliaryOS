@@ -1060,6 +1060,9 @@ static void test_entries(void){
 static void test_autoboot(void){
 	char entry[BOOTMENU_ID_MAX];
 	unsigned delay=0;
+	uint64_t deadline;
+	bool dropped;
+	call_reply reply;
 	check(bootmgrd_autoboot_parse(
 		"console=ttyS0 bootmgr.autoboot=windows:sda17 bootmgr.autoboot_delay=3",
 		entry,sizeof(entry),&delay)==0&&!strcmp(entry,"windows:sda17")&&delay==3,
@@ -1075,13 +1078,39 @@ static void test_autoboot(void){
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
 	{
-		call_reply reply=call("CancelAutoboot",NULL);
+		reply=call("CancelAutoboot",NULL);
 		check(reply.done&&!reply.status&&!server.autoboot_pending,
 			"the boot menu cancels the daemon's pending autoboot");
 	}
 	(void)bootmgrd_step(&server,0);
 	check(!server.child&&!server.autoboot_failed&&!autoboot_reboots,
 		"a cancelled autoboot does not start or reboot at its deadline");
+	autoboot_reboots=0;
+	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
+	deadline=UINT64_C(12345);
+	server.autoboot_deadline_ms=deadline;
+	server.autoboot_pending=true;
+	server.autoboot_cancelled=false;
+	dropped=drop_to(BOOTMGRD_BOOT_GID,true);
+	check(dropped,"drop to the boot group for the CancelAutoboot ACL test");
+	if(dropped){
+		reply=call("CancelAutoboot",NULL);
+		check(reply.done&&!reply.status&&!server.autoboot_pending&&
+			server.autoboot_cancelled,"the boot group may cancel autoboot");
+	}
+	check(restore_root(),"restore root after the allowed cancellation");
+	server.autoboot_deadline_ms=deadline;
+	server.autoboot_pending=true;
+	server.autoboot_cancelled=false;
+	dropped=drop_to(BOOTMGRD_BOOT_GID,false);
+	check(dropped,"drop outside the boot group for the CancelAutoboot ACL test");
+	if(dropped){
+		reply=call("CancelAutoboot",NULL);
+		check(reply.done&&reply.status==-EACCES&&server.autoboot_pending&&
+			server.autoboot_deadline_ms==deadline&&!server.autoboot_cancelled,
+			"an unprivileged caller is rejected and the timer remains armed");
+	}
+	check(restore_root(),"restore root after the denied cancellation");
 	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
