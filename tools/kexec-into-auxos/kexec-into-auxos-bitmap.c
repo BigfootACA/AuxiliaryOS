@@ -8,6 +8,7 @@
 #include <linux/bitmap.h>
 #include <linux/crc32.h>
 #include <linux/mm.h>
+#include <linux/pgtable.h>
 #include <linux/vmalloc.h>
 #include "kexec-into-auxos-internal.h"
 
@@ -132,6 +133,59 @@ static void bitmap_hashes_usable(void)
 	bitmap_table_usable(inode_hashtable, sizeof(*inode_hashtable) << i_hash_shift);
 }
 
+/* A table page the walk reached; one in the kernel image went with the image. */
+static void bitmap_table_page_usable(const void *entry)
+{
+	u64 pa;
+
+	if (!virt_addr_valid(entry))
+		return;
+	pa = __pa(entry) & PAGE_MASK;
+	bitmap_set_usable(pa, pa + PAGE_SIZE);
+}
+
+/*
+ * The kernel's own page tables. The linear map is mapped with pages
+ * (rodata=full), so its PTE tables alone take 2 MiB per GiB, allocated from
+ * memblock before the page allocator ran. Nothing walks them after the jump:
+ * the trampoline runs on this module's tables and copies with the MMU off,
+ * and AuxOS builds its own. Only the tables are marked, never what they map.
+ */
+static void bitmap_kernel_tables_usable(void)
+{
+	unsigned long next;
+
+	for (unsigned long addr = PAGE_OFFSET; addr; addr = next) {
+		pgd_t *pgd = pgd_offset_k(addr);
+		p4d_t *p4d;
+		pud_t *pud;
+
+		next = pgd_addr_end(addr, 0);
+		if (pgd_none(READ_ONCE(*pgd)))
+			continue;
+		p4d = p4d_offset(pgd, addr);
+		if (p4d_none(READ_ONCE(*p4d)))
+			continue;
+		pud = pud_offset(p4d, addr);
+		bitmap_table_page_usable(pud);
+		for (unsigned long pud_addr = addr, pud_next; pud_addr != next; pud_addr = pud_next, pud++) {
+			pmd_t *pmd;
+
+			pud_next = pud_addr_end(pud_addr, next);
+			if (pud_none(READ_ONCE(*pud)) || pud_leaf(READ_ONCE(*pud)))
+				continue;
+			pmd = pmd_offset(pud, pud_addr);
+			bitmap_table_page_usable(pmd);
+			for (unsigned long pmd_addr = pud_addr, pmd_next; pmd_addr != pud_next; pmd_addr = pmd_next, pmd++) {
+				pmd_next = pmd_addr_end(pmd_addr, pud_next);
+				if (pmd_none(READ_ONCE(*pmd)) || pmd_leaf(READ_ONCE(*pmd)))
+					continue;
+				bitmap_table_page_usable(pte_offset_kernel(pmd, pmd_addr));
+			}
+		}
+	}
+}
+
 /*
  * What this module holds serves only until AuxOS starts: the staged pages,
  * the copy list, the trampoline and its tables are done with once the copy
@@ -174,6 +228,7 @@ static int full_mem_write_unusable(u64 *unusable)
 		bitmap_set_usable(lpi_tables[i].start, lpi_tables[i].end);
 	bitmap_own_usable();
 	bitmap_hashes_usable();
+	bitmap_kernel_tables_usable();
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */
