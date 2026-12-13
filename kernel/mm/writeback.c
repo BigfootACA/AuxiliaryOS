@@ -20,6 +20,7 @@ static unsigned expire_msecs=WRITEBACK_DEFAULT_EXPIRE_MSECS;
 static unsigned interval_msecs=WRITEBACK_DEFAULT_INTERVAL_MSECS;
 static unsigned limit_pages=WRITEBACK_DEFAULT_LIMIT_PAGES;
 static ipcbus_kproperty*expire_property,*interval_property,*limit_property;
+static void writeback_rearm(writeback_domain*wb);
 
 unsigned dirty_expire_msecs(void){
 	return __atomic_load_n(&expire_msecs,__ATOMIC_RELAXED);
@@ -42,8 +43,9 @@ static int setting_read(ipcbus_writer*writer,const ipcbus_kread*read,void*privat
 static int setting_write(ipcbus_kproperty*property,ipcbus_view value,const ipcbus_sender*sender,void*private){
 	int64_t number;
 	(void)property;(void)sender;
-	if(!ipcbus_view_int(value,&number)||number<1||number>600000)return -EINVAL;
+	if(!ipcbus_view_int(value,&number)||number<0||number>600000)return -EINVAL;
 	__atomic_store_n((unsigned*)private,(unsigned)number,__ATOMIC_RELEASE);
+	if(global_ready)writeback_rearm(&global_domain);
 	return 0;
 }
 
@@ -126,9 +128,14 @@ static void writeback_rearm_locked(writeback_domain*wb,uint64_t generation){
 	if(generation!=wb->generation&&wb->armed_generation==wb->generation)
 		return;
 	generation=wb->generation;
+	if(!dirty_writeback_msecs()){
+		cancel_delayed_work(&wb->work);
+		wb->armed_generation=generation;
+		return;
+	}
 	delay=next_delay_locked(wb,timer_read_milliseconds());
 	pending=has_pending_locked(wb,writeback_match_all,NULL);
-	if(pending)mod_delayed_work(wb->queue,&wb->work,delay);
+	if(pending&&delay!=UINT64_MAX)mod_delayed_work(wb->queue,&wb->work,delay);
 	wb->armed_generation=generation;
 }
 
@@ -153,6 +160,7 @@ static writeback_entry*pick_entry_locked(writeback_domain*wb,uint64_t now,bool f
 }
 
 static uint64_t next_delay_locked(writeback_domain*wb,uint64_t now){
+	if(!dirty_writeback_msecs())return UINT64_MAX;
 	uint64_t delay=UINT64_MAX;
 	for(list*node=wb->dirty.head;node;node=node->next){
 		writeback_entry*entry=container_of(node,writeback_entry,node);
@@ -279,7 +287,7 @@ static int ensure_queue(void){
 
 int writeback_init(writeback_domain*wb){
 	if(!wb)return EINVAL;
-	if(!dirty_expire_msecs()||!dirty_writeback_msecs()||!dirty_limit_pages())return EINVAL;
+	if(!dirty_limit_pages())return EINVAL;
 	if(ensure_queue())return ENOMEM;
 	*wb=(writeback_domain){.lock=mutex_initiator("writeback-domain"),
 		.dirty=list_queue_initiator,.queue=writeback_queue,

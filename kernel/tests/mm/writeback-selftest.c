@@ -124,6 +124,8 @@ static int unmount_barrier_entry(void*private){
 typedef struct file_fixture{
 	int writeback_error;
 	unsigned writes,writebacks,fsyncs;
+	volatile bool block_write,write_entered,write_release;
+	volatile bool block_sync,sync_entered,sync_release;
 }file_fixture;
 
 static int fixture_write_data(file_fixture*fixture,const void*data,size_t length,
@@ -171,12 +173,22 @@ static fs_driver file_sync_driver={
 static int fixture_ops_write(file*fo,const void*data,size_t length,
 	size_t*writes,off_t*pos){
 	file_fixture*fixture=fo->private?:fo->userdata;
+	if(fixture->block_write){
+		__atomic_store_n(&fixture->write_entered,true,__ATOMIC_RELEASE);
+		while(!__atomic_load_n(&fixture->write_release,__ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
 	return fixture_write_data(fixture,data,length,writes,pos);
 }
 
 static int fixture_ops_sync(file*fo){
 	file_fixture*fixture=fo->private?:fo->userdata;
 	fixture->fsyncs++;
+	if(fixture->block_sync&&fixture->fsyncs==1){
+		__atomic_store_n(&fixture->sync_entered,true,__ATOMIC_RELEASE);
+		while(!__atomic_load_n(&fixture->sync_release,__ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
 	return fixture->writeback_error;
 }
 
@@ -202,6 +214,34 @@ static bool run_umount_bounded(file*mount,bool detach,int*result){
 	umount_worker_fixture fixture={.mount=mount,.detach=detach};
 	task*worker=task_create_kernel_ex("writeback-umount",
 		umount_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return false;
+	if(task_start(worker)){
+		task_free(worker);
+		return false;
+	}
+	selftest_task_join(worker,NULL);
+	if(result)*result=fixture.result;
+	return true;
+}
+
+typedef struct fsync_worker_fixture{
+	file*fo;
+	volatile bool started,done;
+	int result;
+}fsync_worker_fixture;
+
+static int fsync_worker(void*private){
+	fsync_worker_fixture*fixture=private;
+	__atomic_store_n(&fixture->started,true,__ATOMIC_RELEASE);
+	fixture->result=file_fsync(fixture->fo,0,INT64_MAX,false);
+	__atomic_store_n(&fixture->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool run_fsync_bounded(file*fo,int*result){
+	fsync_worker_fixture fixture={.fo=fo};
+	task*worker=task_create_kernel_ex("writeback-fsync",
+		fsync_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
 	if(!worker)return false;
 	if(task_start(worker)){
 		task_free(worker);
@@ -259,15 +299,43 @@ static int get_property(const char*name,int64_t*value){
 
 static void settings_test(void){
 	int64_t value=0;
+	writeback_entry entry={0};
+	unsigned writes=0,baseline;
+	uint64_t deadline;
 	check(!get_property("DirtyExpireMillis",&value)&&value==WRITEBACK_DEFAULT_EXPIRE_MSECS,
 		"dirty expiry is exposed with the two-second default");
 	check(!get_property("DirtyWritebackMillis",&value)&&value==WRITEBACK_DEFAULT_INTERVAL_MSECS,
 		"writeback interval is exposed with the two-second default");
 	check(!get_property("DirtyLimitPages",&value)&&value==WRITEBACK_DEFAULT_LIMIT_PAGES,
 		"dirty page limit is exposed with a finite default");
-	check(set_property("DirtyExpireMillis",0)==EINVAL&&set_property("DirtyWritebackMillis",600001)==EINVAL&&
+	check(!set_property("DirtyExpireMillis",0)&&set_property("DirtyWritebackMillis",600001)==EINVAL&&
 		set_property("DirtyLimitPages",0)==EINVAL,
-		"invalid expiry, interval and limit values are rejected");
+		"zero expiry is accepted while invalid interval and limit values are rejected");
+	check(!set_property("DirtyWritebackMillis",0)&&
+		!writeback_global_sync()&&
+		!writeback_global_mark_dirty(&entry,1,write_entry,&writes),
+		"zero writeback interval disables periodic writeback");
+	task_msleep(20);
+	check(!writes&&writeback_global_dirty_pages()==1,
+		"disabled periodic writeback leaves dirty data for explicit sync");
+	check(!writeback_global_sync()&&writes==1&&
+		!writeback_global_dirty_pages(),
+		"explicit sync still drains disabled periodic writeback");
+	(void)set_property("DirtyExpireMillis",60000);
+	(void)set_property("DirtyWritebackMillis",60000);
+	baseline=writeback_global_dirty_pages();
+	writes=0;
+	entry=(writeback_entry){0};
+	check(!writeback_global_mark_dirty(&entry,1,write_entry,&writes),
+		"admit a long-delay entry before changing the policy");
+	(void)set_property("DirtyExpireMillis",1);
+	(void)set_property("DirtyWritebackMillis",1);
+	deadline=timer_read_milliseconds()+1000;
+	while(!writes&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(writes==1&&writeback_global_dirty_pages()==baseline,
+		"policy changes rearm an already queued entry");
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void delayed_test(void){
@@ -572,7 +640,8 @@ static void production_path_test(void){
 	check(!file_write(fo,"a",1,&written)&&written==1&&
 		writeback_global_dirty_pages()==baseline+1,
 		"a VFS write enters delayed writeback");
-	check(!file_fsync(fo,0,INT64_MAX,false)&&
+	int fsync_result;
+	check(run_fsync_bounded(fo,&fsync_result)&&!fsync_result&&
 		writeback_global_dirty_pages()==0,
 		"file fsync drains the global dirty queue");
 	written=0;
@@ -606,6 +675,69 @@ done:
 	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
+static void fsync_inflight_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	file_fixture fixture={0};
+	fsync_worker_fixture second={0};
+	task*worker=NULL;
+	char data='x';
+	size_t written=0;
+	unsigned baseline=writeback_global_dirty_pages();
+	uint64_t deadline;
+	bool started=false;
+	check(!set_property("DirtyExpireMillis",1)&&
+		!set_property("DirtyWritebackMillis",1)&&
+		(fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate an in-flight fsync fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_fallback_driver;
+	fs->userdata=&fixture;
+	fo->fs=filesystem_ref(fs);
+	fo->ops=&file_fixture_ops;
+	fo->userdata=&fixture;
+	fo->flags=FILE_RW;
+	fixture.block_sync=true;
+	check(!file_write(fo,&data,1,&written)&&written==1,
+		"queue a write for an in-flight fsync fixture");
+	deadline=timer_read_milliseconds()+1000;
+	while(!__atomic_load_n(&fixture.sync_entered,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	check(__atomic_load_n(&fixture.sync_entered,__ATOMIC_ACQUIRE),
+		"periodic writeback enters its sync callback");
+	if(!__atomic_load_n(&fixture.sync_entered,__ATOMIC_ACQUIRE))goto done;
+	second.fo=fo;
+	worker=task_create_kernel_ex("writeback-inflight-fsync",
+		fsync_worker,&second,TASK_PRIORITY_DEFAULT,false);
+	if(worker)started=!task_start(worker);
+	check(started,"start fsync while writeback is in flight");
+	if(started){
+		deadline=timer_read_milliseconds()+100;
+		while(!__atomic_load_n(&second.started,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		task_msleep(20);
+		check(!__atomic_load_n(&second.done,__ATOMIC_ACQUIRE),
+			"fsync waits for an in-flight writeback callback");
+	}
+	__atomic_store_n(&fixture.sync_release,true,__ATOMIC_RELEASE);
+	if(started)check(!selftest_task_join(worker,NULL),
+		"join the in-flight fsync worker");
+	else if(worker)task_free(worker);
+	worker=NULL;
+	check(!second.result&&writeback_global_dirty_pages()==baseline,
+		"fsync completes after the in-flight callback and drains dirty data");
+done:
+	__atomic_store_n(&fixture.sync_release,true,__ATOMIC_RELEASE);
+	if(worker){
+		if(started)selftest_task_join(worker,NULL);
+		else task_free(worker);
+	}
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 typedef struct post_drain_fixture{
 	filesystem*fs;
@@ -614,16 +746,119 @@ typedef struct post_drain_fixture{
 	writeback_entry entry;
 	unsigned writes;
 	int result;
-	bool called;
+	volatile bool called,released;
 }post_drain_fixture;
+
+typedef struct pre_drain_write_fixture{
+	file*mount;
+	file*writer;
+	file_fixture io;
+	volatile bool started,completed;
+	volatile bool hook_called;
+	int result;
+	size_t written;
+}pre_drain_write_fixture;
+
+static int pre_drain_write_worker(void*private){
+	pre_drain_write_fixture*fixture=private;
+	char data='x';
+	__atomic_store_n(&fixture->started,true,__ATOMIC_RELEASE);
+	fixture->result=file_write(fixture->writer,&data,1,&fixture->written);
+	__atomic_store_n(&fixture->completed,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void release_pre_drain_write(void*private){
+	pre_drain_write_fixture*fixture=private;
+	__atomic_store_n(&fixture->hook_called,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&fixture->io.write_release,true,__ATOMIC_RELEASE);
+}
+
+static void unmount_pre_drain_write_test(void){
+	file*mount=NULL;
+	pre_drain_write_fixture fixture={0};
+	task*writer_task=NULL;
+	uint64_t deadline;
+	unsigned baseline=writeback_global_dirty_pages();
+	bool mounted=false,writer_started=false;
+	int result=0;
+	check(file_open(NULL,&mount,"/usr/lib",FILE_READ)==0,
+		"open a mount point for the pre-drain writeback race");
+	if(!mount)return;
+	if(filesystem_mount(mount,"tmpfs","writeback-pre-drain",NULL,NULL)!=0){
+		check(false,"mount the pre-drain writeback race fixture");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	fixture.mount=mount;
+	fixture.io.block_write=true;
+	make_mount_writer(mount,&fixture.writer,&fixture.io);
+	check(fixture.writer!=NULL,"open the borrowed alias writeback race handle");
+	if(!fixture.writer)goto done;
+	writer_task=task_create_kernel_ex("writeback-pre-drain-write",
+		pre_drain_write_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(writer_task)writer_started=!task_start(writer_task);
+	check(writer_started,"start the pre-drain writer");
+	if(writer_started){
+		deadline=timer_read_milliseconds()+selftest_wait_budget();
+		while(!__atomic_load_n(&fixture.io.write_entered,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+	}
+	check(__atomic_load_n(&fixture.io.write_entered,__ATOMIC_ACQUIRE),
+		"the pre-drain writer reserves before its driver write blocks");
+	if(!__atomic_load_n(&fixture.io.write_entered,__ATOMIC_ACQUIRE))goto done;
+	filesystem_set_umount_sync_test_hook(release_pre_drain_write,&fixture);
+	check(run_umount_bounded(mount,false,&result),
+		"run the pre-drain writeback race unmount");
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	if(!__atomic_load_n(&fixture.hook_called,__ATOMIC_ACQUIRE))
+		__atomic_store_n(&fixture.io.write_release,true,__ATOMIC_RELEASE);
+	if(writer_started)check(!selftest_task_join(writer_task,NULL),
+		"join the pre-drain writer after unmount releases it");
+	else if(writer_task)task_free(writer_task);
+	writer_task=NULL;
+	check(!result&&fixture.result==0&&fixture.written==1&&
+		writeback_global_dirty_pages()==baseline,
+		"unmount's second scope barrier drains a write completed after the first barrier");
+	if(writeback_global_dirty_pages()!=baseline)
+		(void)writeback_global_sync_scope(mount->fs);
+	mounted=false;
+done:
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	if(writer_task){
+		__atomic_store_n(&fixture.io.write_release,true,__ATOMIC_RELEASE);
+		if(writer_started)selftest_task_join(writer_task,NULL);
+		else task_free(writer_task);
+	}
+	if(fixture.writer)file_unref(fixture.writer);
+	if(mounted)check(run_umount_bounded(mount,false,&result)&&!result,
+		"clean up the pre-drain writeback race fixture");
+	if(mount)file_unref(mount);
+}
+
+static void post_drain_release(void*private){
+	post_drain_fixture*fixture=private;
+	filesystem*fs=fixture->fs;
+	__atomic_store_n(&fixture->released,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&fs->f_writeback_ref,false,__ATOMIC_RELEASE);
+	filesystem_unref(fs);
+}
+
+static int post_drain_entry(void*private){
+	post_drain_fixture*fixture=private;
+	fixture->writes++;
+	return 0;
+}
 
 static void post_drain_mark(void*private){
 	post_drain_fixture*fixture=private;
 	fixture->called=true;
 	filesystem_ref(fixture->fs);
 	__atomic_store_n(&fixture->fs->f_writeback_ref,true,__ATOMIC_RELEASE);
+	fixture->fs->f_writeback.release=post_drain_release;
 	fixture->result=writeback_global_mark_dirty_scope(&fixture->fs->f_writeback,
-		1,write_entry,&fixture->writes,fixture->fs);
+		1,post_drain_entry,fixture,fixture->fs);
 }
 
 static void unmount_post_drain_admission_test(void){
@@ -645,17 +880,22 @@ static void unmount_post_drain_admission_test(void){
 	int result;
 	check(run_umount_bounded(mount,false,&result),
 		"run post-drain unmount in a bounded worker");
-	check(result==EBUSY,
-		"post-drain dirtying is rejected before root release");
+	check(!result,
+		"post-drain dirtying is flushed before root release");
 	filesystem_set_umount_sync_test_hook(NULL,NULL);
 	check(fixture.called&&fixture.result==0&&
-		writeback_global_dirty_pages()==baseline+1,
-		"post-drain writeback remains queued for a retry");
+		writeback_global_dirty_pages()==baseline,
+		"post-drain writeback is covered by the second scope barrier");
+	if(writeback_global_dirty_pages()!=baseline)
+		(void)writeback_global_sync_scope(fixture.fs);
+	if(!result)mounted=false;
 	if(result==EBUSY){
 		check(!writeback_global_sync_scope(fixture.fs),
 			"drain the post-drain entry before retrying unmount");
-		__atomic_store_n(&fixture.fs->f_writeback_ref,false,__ATOMIC_RELEASE);
-		filesystem_unref(fixture.fs);
+		if(!__atomic_load_n(&fixture.released,__ATOMIC_ACQUIRE)){
+			__atomic_store_n(&fixture.fs->f_writeback_ref,false,__ATOMIC_RELEASE);
+			filesystem_unref(fixture.fs);
+		}
 		check(run_umount_bounded(mount,false,&result)&&!result,
 			"retry unmount after the post-drain entry drains");
 		mounted=false;
@@ -955,6 +1195,7 @@ static void ops_write_path_test(void){
 	char data='x';
 	size_t written=0;
 	unsigned baseline=writeback_global_dirty_pages();
+	int fsync_result;
 	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
 		"allocate an ops-backed writeback fixture");
 	if(!fs||!fo)goto done;
@@ -967,7 +1208,7 @@ static void ops_write_path_test(void){
 	check(!file_write(fo,&data,1,&written)&&written==1&&
 		writeback_global_dirty_pages()==baseline+1,
 		"an ops-backed write enters delayed writeback");
-	check(!file_fsync(fo,0,INT64_MAX,false)&&fixture.fsyncs>=2&&
+	check(run_fsync_bounded(fo,&fsync_result)&&!fsync_result&&fixture.fsyncs>=2&&
 		writeback_global_dirty_pages()==baseline,
 		"fsync drains an ops-backed writeback entry");
 done:
@@ -982,6 +1223,7 @@ static void filesystem_sync_path_test(void){
 	char data='x';
 	size_t written=0,other_written=0;
 	unsigned baseline=writeback_global_dirty_pages();
+	int fsync_result;
 	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL&&
 		(other=file_new())!=NULL,
 		"allocate a filesystem-wide sync fixture");
@@ -999,7 +1241,7 @@ static void filesystem_sync_path_test(void){
 		writeback_global_dirty_pages()==baseline+2,
 		"filesystem-wide writes share one delayed flush entry");
 	fixture.fsyncs=0;
-	check(!file_fsync(fo,0,INT64_MAX,false)&&fixture.fsyncs==2&&
+	check(run_fsync_bounded(fo,&fsync_result)&&!fsync_result&&fixture.fsyncs==2&&
 		writeback_global_dirty_pages()==baseline,
 		"fsync coalesces filesystem-wide writes before the direct sync");
 done:
@@ -1046,6 +1288,7 @@ static void file_error_path_test(void){
 	char data='x';
 	size_t written=0;
 	unsigned baseline=writeback_global_dirty_pages();
+	int fsync_result;
 	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL&&
 		(other_fs=filesystem_new())!=NULL&&(other=file_new())!=NULL,
 		"allocate a VFS writeback error fixture");
@@ -1073,7 +1316,8 @@ static void file_error_path_test(void){
 	check(!file_write(other,&data,1,&written)&&written==1&&
 		writeback_global_dirty_pages()==baseline+2,
 		"an unrelated filesystem write is admitted");
-	check(file_fsync(fo,0,INT64_MAX,false)==EIO&&fixture.fsyncs>=WRITEBACK_MAX_RETRIES,
+	check(run_fsync_bounded(fo,&fsync_result)&&fsync_result==EIO&&
+		fixture.fsyncs>=WRITEBACK_MAX_RETRIES,
 		"fsync reports an asynchronous writeback error");
 	fixture.writeback_error=0;
 	check(!writeback_global_sync_scope(fs)&&
@@ -1169,9 +1413,11 @@ static int writeback_selftest(void){
 	retry_timer_test();
 	error_test();
 	production_path_test();
+	fsync_inflight_test();
 #ifdef CONFIG_FULL_SELFTEST
 	unmount_post_drain_admission_test();
 	write_admission_race_test();
+	unmount_pre_drain_write_test();
 	lazy_detach_admission_test();
 #endif
 	unmount_busy_test();

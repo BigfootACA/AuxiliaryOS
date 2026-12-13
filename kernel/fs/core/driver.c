@@ -937,10 +937,19 @@ static bool filesystem_writeback_ref_held(filesystem*fs){
 	return __atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE);
 }
 
+static unsigned filesystem_writeback_ref_count(filesystem*fs){
+	if(!fs)return 0;
+	return (filesystem_writeback_ref_held(fs)?1:0)+
+		__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE);
+}
+
 static bool filesystem_writeback_busy(filesystem*fs){
-	if(!fs)return false;
-	return filesystem_writeback_ref_held(fs)||
-		__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE)!=0;
+	return filesystem_writeback_ref_count(fs)!=0;
+}
+
+static void filesystem_writeback_wait_idle(filesystem*fs){
+	while(fs&&__atomic_load_n(&fs->f_writeback_active,__ATOMIC_ACQUIRE))
+		task_msleep(1);
 }
 
 static bool mount_has_external_refs_locked(
@@ -956,7 +965,7 @@ static bool mount_has_external_refs_locked(
 		namespace_count,SIZE_MAX,NULL,fs->mount))expected++;
 	if(at&&at!=fs->mount&&at->fs==fs&&!at->fs_borrowed&&!mount_alias_root_seen_locked(
 		namespaces,namespace_count,SIZE_MAX,NULL,at))expected++;
-	if(include_writeback&&filesystem_writeback_busy(fs))expected++;
+	if(include_writeback)expected+=filesystem_writeback_ref_count(fs);
 	if(temporary)expected++;
 	spinlock_lock(&fs_lock);
 	busy=fs->refcnt>expected;
@@ -2393,7 +2402,9 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
-	/* Reject open handles before a barrier that can be dirtied forever. */
+	/* Stop new writeback reservations before checking handles and flushing. */
+	filesystem_writeback_block(fs,true);
+	/* Existing reservations are drained by the two scoped barriers below. */
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_id_locked(ns,id,fs);
 	if(e&&!e->mounting&&e->unmounting&&!e->alias)
@@ -2402,11 +2413,11 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	if(external_busy)e->unmounting=false;
 	spinlock_unlock(&mount_lock);
 	if(external_busy){
+		filesystem_writeback_block(fs,false);
 		filesystem_unref(fs);
 		r=EBUSY;
 		goto done;
 	}
-	filesystem_writeback_block(fs,true);
 	/* Flush only handles owned by this filesystem before its ref check. */
 	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
 		filesystem_writeback_block(fs,false);
@@ -2427,6 +2438,16 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	if(umount_sync_test_hook)umount_sync_test_hook(umount_sync_test_context);
+	filesystem_writeback_wait_idle(fs);
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
+		filesystem_writeback_block(fs,false);
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_id_locked(ns,id,fs);
+		if(e)e->unmounting=false;
+		spinlock_unlock(&mount_lock);
+		filesystem_unref(fs);
+		goto done;
+	}
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_id_locked(ns,id,fs);
 	if(unlikely(!e||e->mounting||!e->unmounting)){
@@ -2607,6 +2628,18 @@ int filesystem_umount2(file*at,unsigned flags){
 	spinlock_unlock(&mount_lock);
 	if(umount_detach_test_hook)
 		umount_detach_test_hook(umount_detach_test_context);
+	for(size_t index=0;index<sync_used;index++)
+		filesystem_writeback_wait_idle(sync_fs[index]);
+	for(size_t index=0;index<sync_used;index++)
+		if((r=writeback_global_sync_scope(sync_fs[index]))!=0){
+			for(size_t block=0;block<sync_used;block++)
+				filesystem_writeback_block(sync_fs[block],false);
+			spinlock_lock(&mount_lock);
+			for(size_t item_index=0;item_index<removed_count;item_index++)
+				removed[item_index]->unmounting=false;
+			spinlock_unlock(&mount_lock);
+			goto done;
+		}
 	for(size_t index=0;index<removed_count;index++){
 		mount_entry*item=removed[index];
 		filesystem_writeback_block(item->fs,false);
