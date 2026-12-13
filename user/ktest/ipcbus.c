@@ -2336,6 +2336,8 @@ static int perm_stranger(int locked,int shared,ipcbus_value*v){
 	if((cli=new_bus())<0)return 12;
 	if(ipcbus_call_method(cli,PERM,"Locked",NULL,&res)>=0||errno!=EACCES)return 12;
 	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,0,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
+	perm_done=false;
+	perm_status=0;
 	if(ipcbus_call_method_async(cli,PERM,"Shared",v,0,on_perm_done,NULL)<0)return 14;
 	test_wait_while(!perm_done){
 		ipcbus_poll(cli,5);
@@ -2440,7 +2442,11 @@ static int perm_child(void){
 	}
 	int result=WEXITSTATUS(status);
 	if(ipcbus_remove_policy(srv,PERM "/mine"))return 45;
+	ipcbus_close(locked);
+	ipcbus_close(shared);
+	ipcbus_close(secret);
 	ipcbus_value_free(v);
+	ipcbus_destroy(srv);
 	return result;
 }
 
