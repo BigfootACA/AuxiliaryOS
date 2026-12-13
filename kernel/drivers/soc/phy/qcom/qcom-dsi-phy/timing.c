@@ -106,6 +106,13 @@ void dsi_phy_write_old_timing(qcom_dsi_phy*d){
 
 void dsi_phy_write_modern_timing(qcom_dsi_phy*d,unsigned start){
 	qcom_dsi_dphy_timing*t=&d->timing;
+	if(d->cphy&&d->cphy_timing_valid){
+		/* As downstream dsi_phy_hw_cphy_enable: CTRL_0, then CTRL_4 to CTRL_11. */
+		phy_write(d,start,d->cphy_timing[0]);
+		for(unsigned i=4;i<QCOM_DSI_DPHY_TIMING_COUNT;i++)
+			phy_write(d,start+4U*i,d->cphy_timing[i]);
+		return;
+	}
 	if(d->cphy){
 		phy_write(d,start+0x00,0);
 		phy_write(d,start+0x10,t->hs_exit);

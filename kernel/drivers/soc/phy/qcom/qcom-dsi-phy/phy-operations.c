@@ -174,6 +174,15 @@ static int qcom_dsi_phy_configure(phy *lane, const void *options)
 		r = dsi_phy_calc_dphy_timing(d);
 	if (r)
 		goto out;
+	/*
+	 * As downstream, a C-PHY panel's timing bytes are TIMING_CTRL values
+	 * as they are; the calculated set puts the D-PHY CLK_PRE and CLK_POST
+	 * into T3_PREBEGIN and T3_POST, which the panel's two trailing bytes
+	 * then clear.
+	 */
+	d->cphy_timing_valid = d->cphy && requested.dphy_timing_valid;
+	if (d->cphy_timing_valid)
+		memcpy(d->cphy_timing, requested.dphy_timing, sizeof(d->cphy_timing));
 	if (!d->cphy && requested.dphy_timing_valid) {
 		r = dsi_phy_apply_dphy_timing(d, &requested);
 		if (r)

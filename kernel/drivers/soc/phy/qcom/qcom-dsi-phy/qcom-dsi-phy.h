@@ -137,6 +137,8 @@ struct qcom_dsi_phy{
 	spinlock lock;
 	qcom_dsi_phy_config config;
 	qcom_dsi_dphy_timing timing;
+	/* The panel's C-PHY TIMING_CTRL bytes, written as given. */
+	uint8_t cphy_timing[QCOM_DSI_DPHY_TIMING_COUNT];
 	uint64_t bit_rate;
 	uint64_t vco_rate;
 	uint64_t byte_rate;
@@ -146,6 +148,7 @@ struct qcom_dsi_phy{
 	uint8_t vreg_ctrl;
 	bool ldo_mode;
 	bool cphy;
+	bool cphy_timing_valid;
 	bool configured;
 	bool initialized;
 	bool powered;
