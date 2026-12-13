@@ -55,7 +55,35 @@ static const struct {
 	{ "__arm64_sys_swapon" },		/* swap_map and cluster info */
 	{ "pcpu_create_chunk" },		/* per-CPU areas */
 	{ "bpf_jit_alloc_exec" }, { "bpf_prog_alloc_no_stats" }, { "htab_map_alloc" },
+	{ "prealloc_init" },			/* a BPF hash map's preallocated elements */
+	{ "array_map_alloc" },			/* a BPF array map */
 };
+
+/*
+ * CPU-only users whose areas carry no page array: a per-CPU chunk maps the
+ * pages it populates one by one, a BPF ring buffer vmaps its pages (twice).
+ * Their pages are found through the kernel's tables instead.
+ */
+static const char *const full_mem_vm_walked[] = {
+	"pcpu_get_vm_areas",
+	"bpf_ringbuf_alloc",
+};
+
+static bool full_mem_vm_walk_user(unsigned long caller)
+{
+	char name[KSYM_SYMBOL_LEN];
+	size_t len;
+
+	sprint_symbol_no_offset(name, caller);
+	/* built into the kernel: no " [module]" part */
+	if (strstr(name, " ["))
+		return false;
+	len = strcspn(name, " .");
+	for (unsigned int i = 0; i < ARRAY_SIZE(full_mem_vm_walked); i++)
+		if (strlen(full_mem_vm_walked[i]) == len && !strncmp(name, full_mem_vm_walked[i], len))
+			return true;
+	return false;
+}
 
 /*
  * Whether a kallsyms name is one of the users. The function name is what
@@ -176,6 +204,28 @@ void full_mem_own_mark(unsigned long *bits)
 	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), bits, full_mem_own_range);
 }
 
+/* Mark the pages an area maps, read from the kernel's tables. */
+static void full_mem_vm_walk(const struct vm_struct *vm, unsigned long *bits, unsigned long npfn)
+{
+	unsigned long va = (unsigned long)vm->addr;
+	unsigned long end = va + get_vm_area_size(vm);
+
+	while (va < end) {
+		phys_addr_t pa;
+		unsigned long len;
+
+		if (!full_mem_kva_phys(va, &pa, &len)) {
+			va += PAGE_SIZE;
+			continue;
+		}
+		len = min(len, end - va);
+		for (unsigned long pfn = PHYS_PFN(pa); pfn < PHYS_PFN(pa + len); pfn++)
+			if (pfn < npfn)
+				__set_bit(pfn, bits);
+		va += len;
+	}
+}
+
 void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
 {
 	struct vmap_area *va;
@@ -185,7 +235,14 @@ void full_mem_vm_mark(unsigned long *bits, unsigned long npfn)
 		struct vm_struct *vm = va->vm;
 
 		/* vm_map_ram areas have no vm; an area being set up is not whole yet */
-		if (!vm || !(vm->flags & VM_ALLOC) || (vm->flags & VM_UNINITIALIZED) || !vm->pages)
+		if (!vm || (vm->flags & VM_UNINITIALIZED))
+			continue;
+		if (!vm->pages) {
+			if (full_mem_vm_walk_user((unsigned long)vm->caller))
+				full_mem_vm_walk(vm, bits, npfn);
+			continue;
+		}
+		if (!(vm->flags & VM_ALLOC))
 			continue;
 		/*
 		 * Only the CPU-only users above: any other area may be a buffer
