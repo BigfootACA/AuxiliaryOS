@@ -306,7 +306,7 @@ int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
 	if(processes){
 		struct ipcbus_call_subject subject;
 		if(!netd_process_viewer(msg)||ipcbus_call_subject_get(call,&subject)<0||!subject.role)
-			return netd_call_error(call,EACCES,"process data requires a system administrator");
+			return netd_call_error(call,EACCES,"process data requires a system role");
 	}
 	args=cJSON_CreateObject();
 	if(!args)return netd_call_error(call,ENOMEM,"sockets");

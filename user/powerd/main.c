@@ -4,7 +4,7 @@
 #include"../hwservice/service.h"
 
 #define POWER "/system/power"
-#define POWER_GROUP 3006U
+#define POWER_GROUP IPCBUS_GROUP_POWER
 
 struct source{
 	const char*root,*key,*id_prefix;
@@ -137,7 +137,7 @@ static int32_t set(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	const char*field=NULL;
 	char path[IPCBUS_PATH_MAX];
 	if(ipcbus_call_subject_group(call,POWER_GROUP,&subject)<0)return -errno;
-	if(!subject.role&&!subject.member)return -EACCES;
+	if(subject.role!=AUX_ROLE_ADMIN&&!subject.member)return -EACCES;
 	if(!strcmp(operation,"SetLevel"))src=&backlight,field="Brightness";
 	else if(!strcmp(operation,"SetChargeLimit"))src=&supply,field="Values";
 	else if(!strcmp(operation,"SetThermalPolicy"))src=&cooler;

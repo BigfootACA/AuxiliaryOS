@@ -21,7 +21,7 @@ kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storag
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
 kifs-libraries += libext4
-kifs-test-units := test-firmware-access test-link-abi role-probe test-role-service test-role-admin test-role-userns \
+kifs-test-units := test-firmware-access test-link-abi role-probe test-role-service test-role-power test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \

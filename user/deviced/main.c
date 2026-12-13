@@ -23,15 +23,21 @@ static int32_t get(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	const char*id=ipcbus_view_string(m->value,NULL);
 	char path[IPCBUS_PATH_MAX];
 	int backend=((hw_service*)ctx)->backend;
+	struct ipcbus_call_subject subject;
 	(void)bus;
 	if(!id||!*id||strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(id)||
 	   snprintf(path,sizeof(path),"/kernel/device/%s",id)>=(int)sizeof(path))return -EINVAL;
-	static const char*const fields[]={"Name","Parent","Status","StatusName","Driver","FailReason","DeferReason"};
+	if(ipcbus_call_subject_get(call,&subject)<0)return -errno;
+	static const char*const public_fields[]={"Name","Status"};
+	static const char*const system_fields[]={"Name","Parent","Status","StatusName","Driver","FailReason","DeferReason"};
+	const char*const*fields=subject.role==AUX_ROLE_NONE?public_fields:system_fields;
+	size_t nfields=subject.role==AUX_ROLE_NONE?sizeof(public_fields)/sizeof(*public_fields):
+		sizeof(system_fields)/sizeof(*system_fields);
 	ipcbus_writer w;
 	int e=0;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	for(size_t i=0;!e&&i<sizeof(fields)/sizeof(*fields);i++){
+	for(size_t i=0;!e&&i<nfields;i++){
 		ipcbus_result result={0};
 		if(ipcbus_read_property(backend,path,fields[i],&result)<0)e=errno;
 		else{

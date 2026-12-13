@@ -343,6 +343,16 @@ static void group_permissions(void){
 	}
 	kobject_bus_unregister(object);
 	(void)ipcbus_policy_remove(path);
+	static const kobject_bus_method admin_methods[]={
+		{.name="Act",.call=noop,.mode=IPCBUS_ADMIN_ONLY|0555},
+	};
+	static const kobject_bus_desc admin_desc={
+		.methods=admin_methods,.nmethods=ARRAY_SIZE(admin_methods),
+	};
+	object=NULL;
+	r=kobject_bus_register("/kernel/test/default-admin-object",&admin_desc,NULL,&object);
+	check(!r,"role flags are removed before publishing an admin method mode");
+	if(!r)kobject_bus_unregister(object);
 }
 
 static void service_permissions(void){

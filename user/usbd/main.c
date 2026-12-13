@@ -52,10 +52,15 @@ static int32_t composition(int bus,ipcbus_call*call,const ipcbus_message*m,void*
 	size_t length;
 	(void)call;
 	const char*selection=ipcbus_view_string(m->value,&length);
+	struct ipcbus_call_subject subject;
 	(void)ctx;
 	if(!selection||strlen(selection)!=length)return -EINVAL;
 	int e=hw_subject(m,"usbd");
-	if(e)return -e;
+	if(e){
+		if(ipcbus_call_subject_get(call,&subject)<0)return -errno;
+		if(subject.role!=AUX_ROLE_ADMIN)return -e;
+		e=0;
+	}
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	e=ipcbus_write_string(&w,selection);

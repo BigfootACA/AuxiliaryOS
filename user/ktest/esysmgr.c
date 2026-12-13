@@ -53,9 +53,9 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len);
 static void get_field(const char *name,const char *field,char *out,size_t len);
 static bool reaches(const char *name,const char *status,int timeout_ms);
 static char *read_file(const char *path);
-static bool status_field(pid_t pid,const char *field,char *out,size_t len);
 static bool pid1_has_periodic_switches(unsigned duration_ms,unsigned period_ms,
 	unsigned tolerance_ms,unsigned minimum);
+static bool field_is(const char*name,const char*field,const char*want);
 
 static int role_probe(void)
 {
@@ -149,6 +149,9 @@ static void test_device_service(void){
 		"ordinary device client cannot read the kernel block generation");
 	check(ran&&WEXITSTATUS(status)<3&&!(WEXITSTATUS(status)&2),
 		"ordinary device client reads the block generation through deviced");
+	check(!call("Start","test-role-power")&&reaches("test-role-power","started",3000)&&
+		field_is("test-role-power","result","success"),
+		"a service-role client cannot change power policy");
 }
 
 static void test_usb_service(void){
@@ -165,8 +168,7 @@ static void test_usb_service(void){
 		rc=ipcbus_call_method(client,"/system/usb","Functions",NULL,&res);
 		bool functions=!rc&&!res.status&&ipcbus_view_type(res.value)==IPCBUS_TYPE_STRING;
 		ipcbus_result_release(client,&res);
-		/* An unregistered name is harmless even if the policy check regresses. */
-		ipcbus_value*request=ipcbus_value_string("test-unregistered");
+		ipcbus_value*request=ipcbus_value_string("adb");
 		rc=ipcbus_call_method(client,"/system/usb","SetComposition",request,&res);
 		bool restricted=(rc<0?errno:-res.status)==EACCES;
 		ipcbus_value_free(request);

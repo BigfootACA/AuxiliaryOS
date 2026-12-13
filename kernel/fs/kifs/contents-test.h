@@ -9,6 +9,7 @@
 
 KIFS_TEST_UNIT(unit_role_probe,role-probe,role-probe)
 KIFS_TEST_UNIT(unit_test_role_service,test-role-service,test-role-service)
+KIFS_TEST_UNIT(unit_test_role_power,test-role-power,test-role-power)
 KIFS_TEST_UNIT(unit_test_role_admin,test-role-admin,test-role-admin)
 KIFS_TEST_UNIT(unit_test_role_userns,test-role-userns,test-role-userns)
 KIFS_TEST_UNIT(unit_test_role_admin_drop,test-role-admin-drop,test-role-admin-drop)

@@ -531,6 +531,34 @@ static int admin_exec(char **argv)
 	return 127;
 }
 
+static int power_policy_probe(void){
+	char*status=malloc(8192);
+	ssize_t size;
+	ipcbus_value*args;
+	ipcbus_result reply={.timeout_ms=2000};
+	int fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC),bus,error=EIO;
+	if(fd<0||!status){if(fd>=0)close(fd);free(status);return 1;}
+	size=read(fd,status,8192-1);
+	close(fd);
+	if(size<=0){free(status);return 1;}
+	status[size]=0;
+	if(!strstr(status,"AuxRole:\tservice test-role-power\n")){free(status);return 1;}
+	free(status);
+	bus=ipcbus_create();
+	args=ipcbus_value_map();
+	if(bus<0||!args)goto out;
+	if(ipcbus_value_set(args,"id",ipcbus_value_string("servicebattery"))<0||
+	   ipcbus_value_set(args,"value",ipcbus_value_int(80))<0)goto out;
+	if(ipcbus_call_method(bus,"/system/power","SetChargeLimit",args,&reply)<0)
+		error=errno;
+	else error=reply.status<0?-reply.status:0;
+out:
+	if(bus>=0)ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(args);
+	if(bus>=0)ipcbus_destroy(bus);
+	return error==EACCES?0:1;
+}
+
 static int role_probe(int argc, char **argv)
 {
 	char text[512], report[640], role_line[128], ids[64] = "", groups[160] = "";
@@ -538,6 +566,7 @@ static int role_probe(int argc, char **argv)
 	int fd, out = -1, n;
 	int ime;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
+	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
 	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
 	if (argc == 4 && !strcmp(argv[1], "--usbd"))
