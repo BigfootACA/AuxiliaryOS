@@ -9,6 +9,7 @@
 #include<kernel/firmware/acpi-input.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
+#include<aux/permissions.h>
 
 typedef enum fixture_offset{
 	FIXTURE_RSDP,
@@ -431,16 +432,37 @@ static void legacy_tests(acpi_fixture*fixture){
 static void export_tests(void){
 	ipcbus_method*read=NULL,*snapshot=NULL;
 	ipcbus_method*denied=NULL;
+	int snapshot_denied, snapshot_allowed, lookup_status;
+	bool read_published, stranger_denied, reader_allowed;
+	const char *path = "/kernel/firmware/acpi";
 	perm_cred stranger={.uid=1000,.gid=1000};
+	perm_cred reader = {.uid = 1000, .gid = AUX_ACPI_GID};
 	security_subject_capture(task_current(),&stranger.security);
-	check(!ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",NULL,&read)&&
-		read->perm.mode==0500,"publish ReadTable as a firmware-reader method");
-	check(ipcbus_call_lookup("/kernel/firmware/acpi","ReadTable",&stranger,&denied)==EACCES&&!denied,
-		"deny ReadTable to an unprivileged caller");
-	check(!ipcbus_call_lookup("/kernel/firmware/acpi","Snapshot",&stranger,&snapshot)&&snapshot,
-		"keep Snapshot public");
+	security_subject_capture(task_current(), &reader.security);
+	read_published = !ipcbus_call_lookup(path, "ReadTable", NULL, &read) && read;
+	if (read_published)
+		read_published = read->perm.mode == 0510 && read->perm.gid == AUX_ACPI_GID;
+	check(read_published,
+	      "publish ReadTable as an ACPI-group firmware-reader method");
+	lookup_status = ipcbus_call_lookup(path, "ReadTable", &stranger, &denied);
+	stranger_denied = lookup_status == EACCES && !denied;
+	check(stranger_denied,
+	      "deny ReadTable to an unprivileged caller");
+	reader_allowed = !ipcbus_call_lookup(path, "ReadTable", &reader,
+		&snapshot) && snapshot;
+	check(reader_allowed,
+	      "allow ReadTable to an ACPI-group caller");
+	if (snapshot) {
+		ipcbus_method_put(snapshot);
+		snapshot = NULL;
+	}
+	snapshot_denied = ipcbus_call_lookup(path, "Snapshot", &stranger, &snapshot);
+	check(snapshot_denied == EACCES && !snapshot, "deny Snapshot to an unprivileged caller");
+	snapshot_allowed = ipcbus_call_lookup(path, "Snapshot", &reader, &snapshot);
+	check(!snapshot_allowed && snapshot, "allow Snapshot to an ACPI-group caller");
 	ipcbus_method_put(read);
-	ipcbus_method_put(snapshot);
+	if (snapshot)
+		ipcbus_method_put(snapshot);
 }
 
 static int acpi_selftest(void){

@@ -3015,10 +3015,10 @@ static void acpi_object_tests(void){
 	}
 	{
 		unsigned mode=0;
-		check(!list_mode(path,"ReadTable",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
-			"raw ACPI table reads remain restricted to firmware readers");
-		check(!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0555,
-			"ACPI table inventory snapshots are readable metadata");
+		check(!list_mode(path, "ReadTable", IPCBUS_OBJ_METHOD, &mode) && mode == 0510,
+		      "raw ACPI table reads remain restricted to the ACPI group");
+		check(!list_mode(path, "Snapshot", IPCBUS_OBJ_METHOD, &mode) && mode == 0550,
+		      "ACPI table inventory snapshots remain restricted to the ACPI group");
 		check(!list_mode(path,"Tables",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0444,
 			"ACPI table inventory metadata is public");
 	}

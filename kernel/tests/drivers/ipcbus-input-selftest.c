@@ -773,8 +773,8 @@ static void input_tests(void){
 		"raw key state is restricted");
 	check(!list_mode(path,"Changed",IPCBUS_OBJ_CHANNEL,&mode)&&mode==0400,
 		"input change events are restricted");
-	check(!list_mode(path,"Open",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
-		"opening an input session requires Input authority");
+	check(!list_mode(path, "Open", IPCBUS_OBJ_METHOD, &mode) && mode == 0610,
+	      "opening an input session requires Input authority");
 	check(acl_denies_outside_uid(path),
 		"an input session ACL admits its named uid and refuses others");
 	if(!check(!ipcbus_kconn_create(0,&conn),"create input test bus"))goto out;
