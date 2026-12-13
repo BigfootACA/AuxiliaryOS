@@ -7,6 +7,8 @@
  */
 #include <linux/bitmap.h>
 #include <linux/crc32.h>
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
 #include "kexec-into-auxos-internal.h"
 
 static struct {
@@ -85,6 +87,44 @@ static void bitmap_set_usable(u64 start, u64 end)
 	}
 }
 
+/* A buffer of this module's, kmalloc'd or vmalloc'd, page by page. */
+static void bitmap_buffer_usable(const void *buf, size_t len)
+{
+	if (!buf)
+		return;
+	for (size_t off = 0; off < len; off += PAGE_SIZE) {
+		const void *at = buf + off;
+		struct page *page = is_vmalloc_addr(at) ? vmalloc_to_page(at) : virt_to_page(at);
+		u64 pa;
+
+		if (!page)
+			continue;
+		pa = page_to_phys(page);
+		bitmap_set_usable(pa, pa + PAGE_SIZE);
+	}
+}
+
+/*
+ * What this module holds serves only until AuxOS starts: the staged pages,
+ * the copy list, the trampoline and its tables are done with once the copy
+ * is, and the scan's buffers once the bitmap is staged. AuxOS reads the
+ * bitmap after all of that: hand them over.
+ */
+static void bitmap_own_usable(void)
+{
+	size_t vm_len = BITS_TO_LONGS(full_mem_vm_npfn) * sizeof(unsigned long);
+	struct page *page;
+
+	list_for_each_entry(page, &owned_pages, lru) {
+		u64 pa = page_to_phys(page);
+
+		bitmap_set_usable(pa, pa + PAGE_SIZE);
+	}
+	bitmap_buffer_usable(full_mem_bitmap, full_mem_bitmap_len);
+	bitmap_buffer_usable(full_mem_vm_bits, vm_len);
+	bitmap_buffer_usable(full_mem_own_bits, vm_len);
+}
+
 /*
  * The unusable-memory bitmap: the scan set a bit for every usable page; the
  * destinations are usable too. Invert, pack the header, the ranges and their
@@ -104,6 +144,7 @@ static int full_mem_write_unusable(u64 *unusable)
 	/* AuxOS reserves these itself before anything can reuse them */
 	for (unsigned int i = 0; i < lpi_table_count; i++)
 		bitmap_set_usable(lpi_tables[i].start, lpi_tables[i].end);
+	bitmap_own_usable();
 	for (size_t i = 0; i < bytes; i++) {
 		bits[i] = ~bits[i];
 		/* bits past the last range stay clear */
