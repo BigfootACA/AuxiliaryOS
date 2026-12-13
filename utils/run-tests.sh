@@ -6314,7 +6314,7 @@ expect_in "window-seat-ime" "$LOGDIR/window-seat-ime.log" \
 run_case "nanosic-keyboard" 1 yes \
 	"loglevel=6 driver_selftest=nanosic-keyboard kernel_only_test"
 expect_in "nanosic-keyboard" "$LOGDIR/nanosic-keyboard.log" \
-	'Nanosic attach debounce selftest: PASS' \
+	'nanosic attach debounce selftest: PASS' \
 	'the production vendor-report path debounces attach and detach'
 
 run_case "window-latency" 1 yes \
