@@ -297,7 +297,8 @@ void kexec_test_architecture(void){
 	uint64_t vectors=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
 	uint64_t host=arm_read_sctlr_el1().value;
 	kexec_check(
-		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.ttbr0==pending.ttbr0&&handoff->mmu.vbar==vectors&&
+		!pending.vbar&&!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.ttbr0==pending.ttbr0&&
+		handoff->mmu.vbar==vectors&&
 		arm_read_sctlr_el1().value==host,
 		"saving deferred MMU state defaults VBAR and cannot modify hardware before machine commit"
 	);
@@ -306,7 +307,17 @@ void kexec_test_architecture(void){
 		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.vbar==pending.vbar,
 		"an explicit handoff VBAR is preserved"
 	);
+	kexec_arm64_mmu supplied=pending;
+	supplied.vbar=UINT64_C(0x1234800);
+	kexec_check(
+		!kexec_arm64_set_mmu(handoff,&supplied)&&handoff->mmu.vbar==supplied.vbar,
+		"preserve a caller-provided EL1 vector base"
+	);
 	pending.vbar=0;
+	kexec_check(
+		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.vbar==vectors,
+		"an empty replacement snapshot drops the previous EL1 vector base"
+	);
 	kexec_check(
 		kexec_arm64_set_mmu(NULL,&pending)==EINVAL&&kexec_arm64_set_mmu(handoff,NULL)==EINVAL,
 		"reject incomplete architecture MMU snapshots"
