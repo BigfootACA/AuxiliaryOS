@@ -11,3 +11,4 @@ service:
   actions:
     start:
       command: /bin/link-abi
+      user: root

@@ -12,3 +12,4 @@ service:
   actions:
     start:
       command: /bin/module-commands
+      user: root
