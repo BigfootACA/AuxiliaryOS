@@ -209,6 +209,7 @@ struct display_connector{
 	const display_connector_ops*ops;
 	display_connector_type type;
 	display_connector_status status;
+	bool tv_sink;
 	bool require_modes;
 	display_encoder*encoder;
 	display_bridge*bridge;

@@ -48,6 +48,11 @@ typedef struct display_layer_geometry display_layer_geometry;
 typedef struct display_layer_view display_layer_view;
 typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
+enum display_sink_type{
+	DISPLAY_SINK_UNSPECIFIED,
+	DISPLAY_SINK_EXTERNAL,
+	DISPLAY_SINK_TELEVISION,
+};
 struct display_endpoint;
 struct display_refresh_modes;
 struct display_frame_clock;
@@ -299,6 +304,7 @@ struct display_device{
 	/* Physical size of the output in millimetres, 0 when unknown. */
 	uint32_t width_mm;
 	uint32_t height_mm;
+	enum display_sink_type sink_type;
 	struct display_safe_area safe_area;
 	/* Clockwise degrees (0, 90, 180, 270) that composed layers turn onto the scanout. */
 	uint16_t rotation;
