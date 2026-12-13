@@ -17,7 +17,9 @@ extern bool filemap_detach_folio(struct address_space*m,folio*f);
 /* Removes only the index entry. Caller holds xa_lock and owns the cache pin. */
 extern bool filemap_remove_folio_locked(struct address_space*m,folio*f);
 extern void folio_add_lru(folio*f);
+extern void folio_add_lru_locked(folio*f);
 extern bool folio_del_lru(folio*f);
+extern bool folio_del_lru_locked(folio*f);
 extern void folio_mark_accessed(folio*f);
 extern void filemap_folio_mark_dirty(folio*f);
 extern void filemap_folio_clear_dirty(folio*f);

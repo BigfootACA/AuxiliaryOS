@@ -25,16 +25,32 @@ static void lru_del(struct lruvec*lru,folio*f){
 void folio_add_lru(folio*f){
 	struct lruvec*lru=&mm_zones[f->nid].file_lru;
 	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
-	lru_add(lru,f,LRU_INACTIVE_FILE);
+	folio_add_lru_locked(f);
 	spinlock_unlock_irqrestore(&lru->lock,flags);
+}
+
+void folio_add_lru_locked(folio*f){
+	struct lruvec*lru;
+	if(!f)return;
+	lru=&mm_zones[f->nid].file_lru;
+	if(f->lru_list==LRU_NONE)lru_add(lru,f,LRU_INACTIVE_FILE);
 }
 
 bool folio_del_lru(folio*f){
 	struct lruvec*lru=&mm_zones[f->nid].file_lru;
 	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
-	bool linked=f->lru_list!=LRU_NONE;
-	if(linked)lru_del(lru,f);
+	bool linked=folio_del_lru_locked(f);
 	spinlock_unlock_irqrestore(&lru->lock,flags);
+	return linked;
+}
+
+bool folio_del_lru_locked(folio*f){
+	struct lruvec*lru;
+	bool linked;
+	if(!f)return false;
+	lru=&mm_zones[f->nid].file_lru;
+	linked=f->lru_list!=LRU_NONE;
+	if(linked)lru_del(lru,f);
 	return linked;
 }
 

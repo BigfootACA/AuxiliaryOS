@@ -78,23 +78,24 @@ static __attribute__((noinline)) void filemap_nrpages_add(size_t*nrpages){
 	__atomic_fetch_add(nrpages,1,__ATOMIC_RELAXED);
 }
 
-static __attribute__((noinline)) void filemap_nrpages_sub(size_t*nrpages){
-	__atomic_fetch_sub(nrpages,1,__ATOMIC_RELAXED);
-}
-
 static bool filemap_drop_folio(page*p,bool from_cache){
 	struct address_space*m;
-	if(!p)return false;
-	m=p->mapping;
-	if(!m)return false;
-	if(!filemap_owner_ready(m))return false;
-	if(page_ref_read(p)!=(from_cache?2:1))return false;
-	if(xa_erase_if(&m->i_pages,p->index,p)!=p)return false;
-	filemap_nrpages_sub(&m->nrpages);
-	p->mapping=NULL;
-	/* The reclaim caller owns all remaining page references. */
-	cgroup_memory_clear_file_reclaim(p);
-	return true;
+	mm_zone*zone;
+	uintn_t lru_flags,xa_flags;
+	bool removed=false;
+	if(!p||(m=p->mapping)==NULL||!filemap_owner_ready(m))return false;
+	zone=&mm_zones[p->nid];
+	lru_flags=spinlock_lock_irqsave(&zone->file_lru.lock);
+	if(!folio_del_lru_locked(p))goto out_lru;
+	xa_flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
+	if(page_ref_read(p)==(from_cache?2:1)&&
+		filemap_folio_reclaimable(p)&&
+		filemap_remove_folio_locked(m,p))removed=true;
+	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,xa_flags);
+	if(!removed)folio_add_lru_locked(p);
+out_lru:
+	spinlock_unlock_irqrestore(&zone->file_lru.lock,lru_flags);
+	return removed;
 }
 
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
@@ -130,7 +131,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 		folio_put(f);
 		return error;
 	}
-	if(filemap_owner_ready(m))m->owner_get(m->private);
+	if(filemap_owner_ready(m))filemap_owner_get(m);
 #ifdef CONFIG_FULL_SELFTEST
 	if(m->test_folio_fill)memset(page_to_virt(f),m->test_folio_fill,PAGE_SIZE);
 #endif
@@ -142,7 +143,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->lru_list=0;
 	error=xa_insert_flags(&m->i_pages,index,f,FILEMAP_ALLOC);
 	if(error){
-		if(filemap_owner_ready(m))m->owner_put(m->private);
+		if(filemap_owner_ready(m))filemap_owner_put(m);
 		folio_put(f);
 		return error;
 	}

@@ -167,6 +167,8 @@ static bool area_has_permissions(vm_area *a, uint32_t permissions)
 }
 
 #define FILE_FAULT_READ_ATTEMPTS 4
+#define FAULT_RECLAIM_PAGES 32
+#define FAULT_RECLAIM_ATTEMPTS 2
 static bool fault_remap_test;
 static task*fault_oom_test_task;
 #ifdef CONFIG_MM_SELFTEST
@@ -1154,6 +1156,7 @@ bool mm_user_fault(fault_info*fi){
 	vm_area*a;
 	file_fault_read read={0};
 	unsigned attempts=0;
+	unsigned reclaim_attempts=0;
 	int r=EFAULT;
 	bool handled=false;
 	bool prepared=false;
@@ -1313,6 +1316,15 @@ read_done:
 	}
 	file_fault_read_put(&read);
 	if(unlikely(r==ENOMEM)){
+		if(reclaim_attempts++<FAULT_RECLAIM_ATTEMPTS&&
+			mm_direct_reclaim(FAULT_RECLAIM_PAGES,MM_ALLOC_RECLAIM)){
+			cgroup_put(prepared_limit);
+			prepared_limit=NULL;
+			attempts=0;
+			prepared=false;
+			handled=false;
+			goto retry_fault;
+		}
 		bool requester_killed=false;
 		bool retry=false;
 		int victims=fault_memory_oom(
