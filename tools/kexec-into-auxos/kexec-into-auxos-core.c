@@ -16,6 +16,7 @@
  */
 #include <linux/crc32.h>
 #include <linux/cpu.h>
+#include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/gfp.h>
@@ -2501,6 +2502,26 @@ static const struct kernel_param_ops late_survey_ops = {
 module_param_cb(late_survey, &late_survey_ops, NULL, 0600);
 MODULE_PARM_DESC(late_survey, "debug: write a length to look for a window the jump could place it in, read the result");
 
+/*
+ * AuxOS starts on CPU 0 and runs at the level Android left there until its
+ * own cpufreq driver comes up: hold CPU 0's policy at its top level from
+ * here on. Every other policy keeps what Android chose.
+ */
+static void raise_boot_cpu(void)
+{
+	static struct freq_qos_request req;
+	struct cpufreq_policy *policy;
+
+	policy = cpufreq_cpu_get(0);
+	if (!policy)
+		return;
+	if (freq_qos_add_request(&policy->constraints, &req, FREQ_QOS_MIN,
+				 policy->cpuinfo.max_freq) >= 0)
+		flush_work(&policy->update);
+	cpufreq_driver_target(policy, policy->cpuinfo.max_freq, CPUFREQ_RELATION_H);
+	cpufreq_cpu_put(policy);
+}
+
 static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	unsigned int self;
@@ -2514,6 +2535,7 @@ static int kexec_into_auxos_reboot(struct notifier_block *nb, unsigned long acti
 		return NOTIFY_DONE;
 	}
 	pr_emerg("kexec-into-auxos: shutting Android down\n");
+	raise_boot_cpu();
 	drop_shutdown_hooks();
 	stop_pci_dma_at_shutdown();
 	/*
