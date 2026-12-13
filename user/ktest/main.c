@@ -6996,7 +6996,7 @@ static void test_procfs(void){
 	{
 		unsigned long long before=0,after=0;
 		bool data_ok=false;
-		void*executable=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+		void*executable=mmap(NULL,PAGE_SIZE,PROT_READ,
 			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 		if(executable!=MAP_FAILED&&
 			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
