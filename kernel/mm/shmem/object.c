@@ -26,6 +26,7 @@
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/swap.h>
+#include<kernel/storage/block.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/task-api.h>
 #include<kernel/core/cmdline.h>
@@ -477,6 +478,27 @@ static int shmem_write(
 	return r;
 }
 
+static int shmem_read_direct(
+	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
+){
+	return shmem_read(fo,buffer,length,done,pos);
+}
+
+static int shmem_write_direct(
+	file*fo,const void*buffer,size_t length,size_t*done,off_t*pos
+){
+	return shmem_write(fo,buffer,length,done,pos);
+}
+
+static size_t shmem_direct_alignment(file*fo){
+	(void)fo;
+	return BLOCK_SECTOR_SIZE;
+}
+
+static int shmem_sync(file*fo){
+	return fo?0:EINVAL;
+}
+
 static int shmem_truncate(file*fo,uint64_t size){
 	shmem_object*object=shmem_file_object(fo);
 	size_t old;
@@ -581,6 +603,10 @@ static const file_operations shmem_file_ops={
 	.close=shmem_close,
 	.read=shmem_read,
 	.write=shmem_write,
+	.read_direct=shmem_read_direct,
+	.write_direct=shmem_write_direct,
+	.direct_alignment=shmem_direct_alignment,
+	.sync=shmem_sync,
 	.positional_io=true,
 	.map=shmem_map,
 	.map_ref=shmem_map_ref,
@@ -594,6 +620,10 @@ static const file_operations shmem_uncached_ops={
 	.close=shmem_close,
 	.read=shmem_read,
 	.write=shmem_write,
+	.read_direct=shmem_read_direct,
+	.write_direct=shmem_write_direct,
+	.direct_alignment=shmem_direct_alignment,
+	.sync=shmem_sync,
 	.positional_io=true,
 	.map=shmem_map,
 	.map_ref=shmem_map_ref,

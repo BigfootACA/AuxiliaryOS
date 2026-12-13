@@ -184,6 +184,9 @@ struct file_operations{
 	 */
 	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
 	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
+	/* Direct positional I/O used by file-backed block devices. */
+	int(*read_direct)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
+	int(*write_direct)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
 	int(*read_iter)(file*fo,struct iov_iter*iter,off_t*pos);
 	int(*write_iter)(file*fo,struct iov_iter*iter,off_t*pos);
 	int(*read_user)(
@@ -831,6 +834,7 @@ extern int file_read_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_read,size_t*reads
 );
 extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
+extern int file_pread_direct(file*fo,off_t off,void*buff,size_t to_read);
 /* Refuse existing writers and block new writable opens until release. The
  * guard owns a file reference; callbacks/IO run without access-table locks. */
 extern int file_read_guard_acquire(file*fo,file_read_guard**out);
@@ -846,6 +850,7 @@ extern int file_write_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
 );
 extern int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write);
+extern int file_pwrite_direct(file*fo,off_t off,const void*buff,size_t to_write);
 extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);

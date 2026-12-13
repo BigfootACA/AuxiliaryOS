@@ -323,7 +323,10 @@ static int loop_leaf_detach_call(ipcbus_kcall*call,void*priv){
 	if((r=loop_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=loop_arg_int(request,"instance",1,INT32_MAX,&instance)))return -r;
 	if(!loop_leaf_instance_ok(leaf,instance))return -ESTALE;
-	return loop_detach(leaf->name)?-ENODEV:0;
+	{
+		int r=loop_detach(leaf->name);
+		return r?-r:0;
+	}
 }
 
 static int loop_leaf_resize_call(ipcbus_kcall*call,void*priv){

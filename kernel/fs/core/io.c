@@ -113,6 +113,34 @@ int file_pread(file*fo,off_t off,void*buff,size_t to_read){
 	return 0;
 }
 
+static int file_direct_at(file*fo,off_t off,void*buff,size_t length,
+	bool write){
+	size_t done=0;
+	int r;
+	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(unlikely(length==0))return 0;
+	if(unlikely((r=security_file_permission(fo,write?FILE_WRITE:FILE_READ))))
+		return r;
+	if(unlikely(off<0))RET(EINVAL);
+	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
+	if(unlikely(!has_bit(fo->flags,write?FILE_WRITE:FILE_READ)))RET(EACCES);
+	if(write&&fo->url_view)RET(EROFS);
+	if(unlikely(!fo->ops))RET(EINVAL);
+	if(write){
+		if(unlikely(!fo->ops->write_direct))RET(EINVAL);
+		r=fo->ops->write_direct(fo,buff,length,&done,&off);
+	}else{
+		if(unlikely(!fo->ops->read_direct))RET(EINVAL);
+		r=fo->ops->read_direct(fo,buff,length,&done,&off);
+	}
+	if(unlikely(r))return r;
+	return done==length?0:EIO;
+}
+
+int file_pread_direct(file*fo,off_t off,void*buff,size_t to_read){
+	return file_direct_at(fo,off,buff,to_read,false);
+}
+
 int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 	size_t writes=0;
 	int r;
@@ -121,6 +149,10 @@ int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 	if(unlikely((r=file_write_at(fo,off,buff,to_write,&writes))!=0))RET(r);
 	if(unlikely(writes!=to_write))RET(EIO);
 	return 0;
+}
+
+int file_pwrite_direct(file*fo,off_t off,const void*buff,size_t to_write){
+	return file_direct_at(fo,off,(void*)buff,to_write,true);
 }
 
 int file_read(file*fo,void*buff,size_t to_read,size_t*reads){

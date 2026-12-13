@@ -271,6 +271,10 @@ static int loop_rescan_allowed(gendisk*disk){
 
 static int loop_geometry(file*backing,const struct loop_device_config*config,
 	unsigned*block_out,uint64_t*bytes_out);
+static size_t loop_backing_direct_alignment(file*backing);
+static bool loop_dio_valid(file*backing,uint64_t offset,unsigned block);
+static void loop_set_disk_limits(loop_device*loop,file*backing,
+	unsigned block,bool direct);
 
 static int loop_validate_backing(file*backing,gendisk*target){
 	file*at=backing;
@@ -323,7 +327,8 @@ static int loop_submit(gendisk*d,bio*b){
 	loop_device*loop=d?d->private:NULL;
 	file*backing;
 	uint64_t base,bytes;
-	bool read_only;
+	bool read_only,direct;
+	size_t direct_alignment=0;
 	if(unlikely(!loop||!b))RET(EINVAL);
 	mutex_lock_uninterruptible(&loop_lock);
 	if(unlikely(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)){
@@ -338,16 +343,32 @@ static int loop_submit(gendisk*d,bio*b){
 	base=loop->offset;
 	bytes=loop->bytes;
 	read_only=loop->disk.read_only;
+	direct=loop->direct_io;
+	if(direct)direct_alignment=loop->disk.minimum_io_size?:BLOCK_SECTOR_SIZE;
 	mutex_unlock(&loop_lock);
-	uint64_t offset=base+b->sector*BLOCK_SECTOR_SIZE;
+	uint64_t offset;
 	int error=0;
+	if(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE||
+		base>UINT64_MAX-b->sector*BLOCK_SECTOR_SIZE){
+		file_unref(backing);
+		RET(EOVERFLOW);
+	}
+	offset=base+b->sector*BLOCK_SECTOR_SIZE;
 	if(offset>bytes||b->bytes>bytes-offset)error=EIO;
 	else if(b->op==BIO_WRITE&&read_only)error=EROFS;
+	else if(direct&&((offset%direct_alignment)||b->bytes%direct_alignment))
+		error=EINVAL;
 	for(size_t i=0;!error&&i<b->vec_count;i++){
-		if(b->op==BIO_WRITE)error=file_pwrite(backing,(off_t)offset,
-			b->vecs[i].data,b->vecs[i].len);
-		else error=file_pread(backing,(off_t)offset,b->vecs[i].data,
-			b->vecs[i].len);
+		if(direct&&((uintptr_t)b->vecs[i].data%direct_alignment||
+			b->vecs[i].len%direct_alignment))error=EINVAL;
+		else if(b->op==BIO_WRITE){
+			error=direct?file_pwrite_direct(backing,(off_t)offset,
+				b->vecs[i].data,b->vecs[i].len):
+				file_pwrite(backing,(off_t)offset,b->vecs[i].data,
+				b->vecs[i].len);
+		}else error=direct?file_pread_direct(backing,(off_t)offset,
+			b->vecs[i].data,b->vecs[i].len):file_pread(backing,
+			(off_t)offset,b->vecs[i].data,b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
 	file_unref(backing);
@@ -423,18 +444,21 @@ static int loop_apply_status(loop_device*loop,const struct loop_info64*info){
 		.read_only=loop->disk.read_only,
 		.autoclear=!!(info->lo_flags&LO_FLAGS_AUTOCLEAR),
 		.partscan=loop->partscan||!!(info->lo_flags&LO_FLAGS_PARTSCAN),
+		.direct_io=loop->direct_io,
 		.logical_block_bytes=loop->block,
 	};
 	if((r=loop_geometry(loop->backing,&config,&block,&bytes)))goto out;
+	if(config.direct_io&&!loop_dio_valid(loop->backing,config.offset_bytes,block))
+		config.direct_io=false;
 	loop->offset=config.offset_bytes;
 	loop->size_limit=config.size_limit_bytes;
 	loop->bytes=bytes;
 	loop->autoclear=config.autoclear;
 	loop->partscan=config.partscan;
+	loop->direct_io=config.direct_io;
+	loop_set_disk_limits(loop,loop->backing,block,loop->direct_io);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
-	loop->disk.logical_block_size=block;
-	loop->disk.physical_block_size=block;
 	loop->disk.read_only=config.read_only;
 	loop->disk.no_partition_scan=!config.partscan;
 	spinlock_unlock(&loop->disk.lifetime_lock);
@@ -498,7 +522,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 				!(backing->flags&FILE_WRITE)||!(fo->flags&FILE_WRITE),
 			.autoclear=!!(config.info.lo_flags&LO_FLAGS_AUTOCLEAR),
 			.partscan=!!(config.info.lo_flags&LO_FLAGS_PARTSCAN),
-			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO),
+			.direct_io=!!(config.info.lo_flags&LO_FLAGS_DIRECT_IO)||
+				has_bit(backing->flags,FILE_DIRECT),
 			.logical_block_bytes=config.block_size,
 		};
 		memcpy(internal.file_name,config.info.lo_file_name,
@@ -563,16 +588,51 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
 		mutex_lock_uninterruptible(&loop_lock);
 		if(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)r=ENXIO;
-		else if(enabled&&!file_can_direct(loop->backing))r=EINVAL;
+		else if(enabled&&!loop_dio_valid(loop->backing,loop->offset,loop->block))
+			r=EINVAL;
+		else if(enabled&&(r=file_fsync(loop->backing,0,INT64_MAX,false)));
 		else{
 			loop->direct_io=enabled;
+			loop_set_disk_limits(loop,loop->backing,loop->block,enabled);
+			blk_disk_notify_change(&loop->disk);
 			loop_object_changed(loop->disk.name,"Backing");
 			r=0;
 		}
 		mutex_unlock(&loop_lock);
 		return r;
 	}
-	if(action==LOOP_SET_BLOCK_SIZE||action==LOOP_CHANGE_FD)return EOPNOTSUPP;
+	if(action==LOOP_CHANGE_FD){
+		uint32_t fd=(uint32_t)value;
+		if(fd>INT_MAX)return EBADF;
+		if(!(backing=fd_get((int)fd)))return EBADF;
+		mutex_lock_uninterruptible(&loop_lock);
+		if(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)r=ENXIO;
+		else if(!loop->disk.read_only||
+			backing->type!=loop->backing->type||!(backing->flags&FILE_READ))r=EINVAL;
+		else if((r=loop_validate_backing(backing,&loop->disk)));
+		else{
+			size_t old_size,new_size;
+			if((r=file_get_size(loop->backing,&old_size))||
+				(r=file_get_size(backing,&new_size))){}
+			else if(old_size!=new_size)r=EINVAL;
+			else if((r=file_fsync(backing,0,INT64_MAX,false)));
+			else{
+				file*old=loop->backing;
+				loop->backing=file_ref(backing);
+				if(loop->direct_io&&!loop_dio_valid(backing,loop->offset,loop->block)){
+					loop->direct_io=false;
+					loop_set_disk_limits(loop,backing,loop->block,false);
+				}
+				loop_object_changed(loop->disk.name,"Backing");
+				file_unref(old);
+				r=0;
+			}
+		}
+		mutex_unlock(&loop_lock);
+		file_unref(backing);
+		return r;
+	}
+	if(action==LOOP_SET_BLOCK_SIZE)return EOPNOTSUPP;
 	return EINVAL;
 }
 
@@ -592,6 +652,30 @@ static bool loop_block_valid(unsigned block){
 		!(block&(block-1));
 }
 
+static size_t loop_backing_direct_alignment(file*backing){
+	if(!backing||!backing->ops||!backing->ops->direct_alignment)return 0;
+	return backing->ops->direct_alignment(backing);
+}
+
+static bool loop_dio_valid(file*backing,uint64_t offset,unsigned block){
+	size_t alignment=loop_backing_direct_alignment(backing);
+	return alignment&&file_can_direct(backing)&&!(offset%alignment)&&
+		block>=alignment&&!(block%alignment);
+}
+
+static void loop_set_disk_limits(loop_device*loop,file*backing,
+	unsigned block,bool direct){
+	gendisk*backing_disk=blk_file_disk(backing);
+	size_t alignment=loop_backing_direct_alignment(backing);
+	loop->disk.logical_block_size=block;
+	loop->disk.physical_block_size=block;
+	loop->disk.minimum_io_size=direct?(unsigned)alignment:0;
+	loop->disk.io_align=direct?(unsigned)alignment:0;
+	loop->disk.alignment_offset=0;
+	loop->disk.max_raw_io_bytes=backing_disk?
+		backing_disk->max_raw_io_bytes:0;
+}
+
 static int loop_geometry(file*backing,const struct loop_device_config*config,
 	unsigned*block_out,uint64_t*bytes_out){
 	size_t file_size;
@@ -599,6 +683,8 @@ static int loop_geometry(file*backing,const struct loop_device_config*config,
 	uint64_t bytes;
 	int r;
 	if((r=file_get_size(backing,&file_size)))return r;
+	if(!block)block=config->direct_io?
+		(unsigned)loop_backing_direct_alignment(backing):LOOP_MIN_BLOCK;
 	if(!block)block=LOOP_MIN_BLOCK;
 	if(!loop_block_valid(block))return EINVAL;
 	bytes=config->offset_bytes>=file_size?0:
@@ -621,6 +707,10 @@ static int loop_configure_prepare_locked(unsigned index,
 	if(loop_state_read(loop)!=LOOP_STATE_UNBOUND)return EBUSY;
 	if((r=loop_validate_backing(config->backing,&loop->disk)))return r;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
+	if(config->direct_io&&!loop_dio_valid(config->backing,config->offset_bytes,block))
+		return EINVAL;
+	if(config->direct_io&&
+		(r=file_fsync(config->backing,0,INT64_MAX,false)))return r;
 	if((r=loop_register_locked(loop)))return r;
 	loop_state_write(loop,LOOP_STATE_CONFIGURING);
 	loop->backing=file_ref(config->backing);
@@ -630,12 +720,11 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop->block=block;
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
-	loop->direct_io=config->direct_io&&file_can_direct(config->backing);
+	loop->direct_io=config->direct_io;
 	__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
-	loop->disk.logical_block_size=block;
-	loop->disk.physical_block_size=block;
+	loop_set_disk_limits(loop,config->backing,block,loop->direct_io);
 	loop->disk.read_only=config->read_only;
 	loop->disk.no_media=false;
 	loop->disk.no_partition_scan=!config->partscan;
@@ -666,8 +755,7 @@ static void loop_configure_rollback_locked(loop_device*loop){
 	__atomic_store_n(&loop->rescan_blocked,true,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=0;
-	loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
-	loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+	loop_set_disk_limits(loop,NULL,BLOCK_SECTOR_SIZE,false);
 	loop->disk.read_only=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
@@ -805,8 +893,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	memset(loop->file_name,0,sizeof(loop->file_name));
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=0;
-	loop->disk.logical_block_size=BLOCK_SECTOR_SIZE;
-	loop->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+	loop_set_disk_limits(loop,NULL,BLOCK_SECTOR_SIZE,false);
 	loop->disk.read_only=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
@@ -874,10 +961,14 @@ int loop_set_flags(const char*name,bool autoclear,bool direct_io){
 	int r=0;
 	mutex_lock_uninterruptible(&loop_lock);
 	if(!(loop=loop_find_locked(name))||loop_state_read(loop)!=LOOP_STATE_BOUND)r=ENODEV;
-	else if(direct_io&&!file_can_direct(loop->backing))r=EINVAL;
+	else if(direct_io&&!loop_dio_valid(loop->backing,loop->offset,loop->block))
+		r=EINVAL;
+	else if(direct_io&&(r=file_fsync(loop->backing,0,INT64_MAX,false)));
 	else{
 		loop->autoclear=autoclear;
 		loop->direct_io=direct_io;
+		loop_set_disk_limits(loop,loop->backing,loop->block,direct_io);
+		blk_disk_notify_change(&loop->disk);
 		loop_object_changed(loop->disk.name,"Backing");
 	}
 	mutex_unlock(&loop_lock);

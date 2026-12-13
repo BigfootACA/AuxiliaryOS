@@ -70,7 +70,7 @@ static int disk_get_size(file*fo,size_t*size){
 
 static int disk_io(
 	file*fo,void*buff,size_t len,size_t*done,bool write,void*holder,
-	bool unprotected,off_t*pos
+	bool unprotected,off_t*pos,bool direct
 ){
 	gendisk*d=fo?fo->private:NULL;
 	size_t disk_size, total = 0, chunk, off, max_io;
@@ -82,7 +82,8 @@ static int disk_io(
 	*done=0;
 	if(unlikely((r=disk_get_size(fo,&disk_size))!=0))RET(r);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-	if(has_bit(fo->flags,FILE_DIRECT)&&((uint64_t)start%block||len%block))RET(EINVAL);
+	if((direct||has_bit(fo->flags,FILE_DIRECT))&&
+		((uint64_t)start%block||len%block))RET(EINVAL);
 	if((size_t)start>=disk_size||len==0)return 0;
 	len=MIN(len,disk_size-(size_t)start);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
@@ -126,20 +127,34 @@ static int disk_io(
 }
 
 static int disk_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
-	return disk_io(fo,buff,len,done,false,NULL,false,pos);
+	return disk_io(fo,buff,len,done,false,NULL,false,pos,false);
 }
 
-static int disk_write(
-	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+static int disk_read_direct(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
+	return disk_io(fo,buff,len,done,false,NULL,false,pos,true);
+}
+
+static int disk_write_common(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos,bool direct
 ){
 	gendisk*d=fo?fo->private:NULL;
 	int r;
 	bool took_lock;
 	if((r=blk_raw_write_begin_owner(d,fo,fo,&took_lock)))return r;
 	r=disk_io(fo,(void*)buff,len,done,true,fo,
-		blk_raw_write_is_unprotected(d,fo),pos);
+		blk_raw_write_is_unprotected(d,fo),pos,direct);
 	blk_raw_write_end_owner(d,fo,fo,took_lock);
 	return r;
+}
+
+static int disk_write(file*fo,const void*buff,size_t len,size_t*done,off_t*pos){
+	return disk_write_common(fo,buff,len,done,pos,false);
+}
+
+static int disk_write_direct(
+	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
+){
+	return disk_write_common(fo,buff,len,done,pos,true);
 }
 
 static int disk_ioctl(
@@ -327,6 +342,8 @@ static const file_operations disk_fops={
 	.last_fd=disk_last_fd,
 	.read=disk_read,
 	.write=disk_write,
+	.read_direct=disk_read_direct,
+	.write_direct=disk_write_direct,
 	.ioctl=disk_ioctl,
 	.sync=disk_sync,
 	.direct_alignment=disk_direct_alignment,

@@ -4723,6 +4723,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	struct loop_info64 status={0};
 	struct loop_backing_info backing_info;
 	sysfs_attribute collision={0};
+	void*direct_buffer=NULL;
 	bool collision_registered=false;
 	int r;
 	if(!backing)return;
@@ -4787,10 +4788,13 @@ static void loop_linux_ioctl_tests(file*backing){
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
 		"LOOP_GET_STATUS64 reports the configured backing");
-	check(!(status.lo_flags&LO_FLAGS_DIRECT_IO),
-		"LOOP_CONFIGURE reports unsupported direct I/O as disabled");
-	check(file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result)==EINVAL,
-		"LOOP_SET_DIRECT_IO rejects an unsupported backing");
+	check(status.lo_flags&LO_FLAGS_DIRECT_IO,
+		"LOOP_CONFIGURE reports effective direct I/O");
+	direct_buffer=memalign(BLOCK_SECTOR_SIZE,BLOCK_SECTOR_SIZE);
+	check(direct_buffer&&file_pread(loop,0,direct_buffer,BLOCK_SECTOR_SIZE)==0,
+		"direct loop I/O uses an aligned backing request");
+	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result),
+		"LOOP_SET_DIRECT_IO enables supported direct I/O");
 	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,0,NULL,&result),
 		"LOOP_SET_DIRECT_IO can clear the effective flag");
 	{
@@ -4838,8 +4842,9 @@ static void loop_linux_ioctl_tests(file*backing){
 	memzero(&status,sizeof(status));
 	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
-		!(status.lo_flags&(LO_FLAGS_READ_ONLY|LO_FLAGS_DIRECT_IO)),
-		"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
+			!(status.lo_flags&LO_FLAGS_READ_ONLY)&&
+			(status.lo_flags&LO_FLAGS_DIRECT_IO),
+			"LOOP_SET_STATUS64 preserves read-only and direct-I/O state");
 	memzero(&status,sizeof(status));
 	status.lo_sizelimit=1024;
 	check(!mm_write_user(mm,address,&status,sizeof(status))&&
@@ -4935,6 +4940,7 @@ out:
 	if(backing_fd>=0)fd_close(backing_fd);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);
+	free(direct_buffer);
 	if(own_files){
 		fdtable_unref(current->files);
 		current->files=saved_files;
@@ -5203,7 +5209,7 @@ static __attribute__((noinline)) void loop_open_detach_test(file*backing){
 	complete(&race.release_opened),release_opened_sent=true;
 	check(!task_join(opener,&code)&&!code,"join the raced loop opener");
 	opener_started=false;
-	check(!task_join(detach,&code)&&!code&&race.detach_result==ENODEV,
+		check(!task_join(detach,&code)&&!code&&race.detach_result==EBUSY,
 		"detach refuses the opener's live reservation");
 	detach_started=false;
 release:
@@ -5759,7 +5765,10 @@ static void ipcbus_loop_object_tests(void){
 			0,0,0,false,true,true);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
-		check(r==EINVAL,"SetFlags rejects unsupported direct I/O");
+		check(!r,"SetFlags enables supported direct I/O");
+		check(!loop_object_get(third,"Backing",&value)&&
+			ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&flag,
+			"SetFlags reports effective direct I/O");
 	}
 
 	r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_OFFSET,
@@ -5808,14 +5817,14 @@ static void ipcbus_loop_object_tests(void){
 	files[0]=backing;
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
-	check(!r,"loop Create accepts unsupported direct I/O and clears it");
+	check(!r,"loop Create enables supported direct I/O");
 	if(!r){
 		root=ipcbus_view_root(reply,len,NULL);
 		created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
 		if(created&&ipcbus_view_int(ipcbus_view_get(root,"instance"),&number)){
 			check(!loop_object_get(created,"Backing",&value)&&
-				ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&!flag,
-				"unsupported direct I/O is not reported as effective");
+				ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&flag,
+				"direct I/O is reported as effective");
 			(void)loop_object_detach(created,number);
 		}
 	}
