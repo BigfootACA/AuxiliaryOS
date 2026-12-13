@@ -1550,6 +1550,8 @@ static void duplicate_nodes(void){
 		"probe_check waits for primary lock despite a pending signal");
 	check(!gh_rm_probe_test_claim_lock_interrupt(&second),
 		"probe claim waits for primary lock despite a pending signal");
+	check(!gh_rm_probe_test_error_logs(),
+		"probe claim and removal EBUSY paths emit named error logs");
 	{
 		/* same length, so no node moves: equal TX and RX capabilities are unreadable */
 		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][0])};

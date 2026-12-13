@@ -293,6 +293,7 @@ static int probe_check(device*dev){
 	if(primary&&primary->node.fdt!=dev->of.fdt){
 		/* A different live tree cannot share the one RM authority. */
 		result=ENODEV;
+		dev_dbg(dev,"RM candidate belongs to another live tree; skipping");
 	}else if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
 		if(of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&primary->node)||
 			data->reported_peer.node!=primary->node.node){
@@ -895,12 +896,15 @@ int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates){
 	return result;
 }
 
-static int gh_rm_claim_primary(gh_device*data){
+static int gh_rm_claim_primary(device*dev){
+	gh_device*data=dev->data;
 	int result=mutex_lock_uninterruptible(&primary_lock);
 	if(result)return result;
 	if(primary)result=EBUSY;
 	else primary=data;
 	mutex_unlock(&primary_lock);
+	if(result)dev_err(dev,"RM %s primary claim failed: %s (errno %d)",
+		dev->id,strerror(result),result);
 	return result;
 }
 
@@ -929,7 +933,7 @@ static int gh_primary_lock_test_worker(void*arg){
 static int gh_primary_lock_test_probe(void*arg){
 	gh_primary_lock_test*test=arg;
 	complete(&test->probe_entered);
-	test->probe_result=test->claim?gh_rm_claim_primary(test->dev.data):probe_check(&test->dev);
+	test->probe_result=test->claim?gh_rm_claim_primary(&test->dev):probe_check(&test->dev);
 	complete(&test->probe_done);
 	return 0;
 }
@@ -1091,7 +1095,7 @@ static int probe(device*dev){
 		dev_err(dev,"RM RX IRQ %u request failed: %s",irq,strerror(result));
 		goto fail;
 	}
-	result=gh_rm_claim_primary(data);
+	result=gh_rm_claim_primary(dev);
 	if(result)goto fail;
 	log_info("hypervisor API v%u (entry=%u), RM RPC v1 available",(unsigned)(data->hyp.api&0x3fff),
 		(unsigned)data->ident.entry);
@@ -1109,12 +1113,82 @@ static int remove_device(device*dev){
 	if(result){mutex_unlock(&primary_lock);return result;}
 	if(data->rm.vms||data->rm.poisoned||__atomic_load_n(&data->host.refs,__ATOMIC_ACQUIRE))result=EBUSY;
 	mutex_unlock(&data->rm.lock);
+	if(result)dev_err(dev,"RM %s removal refused: %s (errno %d)",
+		dev->id,strerror(result),result);
 	if(!result){
 		if(data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
 		mailbox_release(data);
 		if(primary==data)primary=NULL;
 	}
 	mutex_unlock(&primary_lock);
+	return result;
+}
+
+typedef struct gh_error_log_test{
+	bool claim;
+	bool remove;
+}gh_error_log_test;
+
+static bool gh_error_log_capture(
+	log_level level,const char*text,size_t length,void*arg
+){
+	gh_error_log_test*test=arg;
+	(void)length;
+	if(level>LOG_ERROR||!text)return true;
+	if(strstr(text,"RM gunyah-error-test primary claim failed")&&
+		strstr(text,"errno 16"))test->claim=true;
+	if(strstr(text,"RM gunyah-error-test removal refused")&&
+		strstr(text,"errno 16"))test->remove=true;
+	return true;
+}
+
+int gh_rm_probe_test_error_logs(void){
+	gh_device*data=zalloc(sizeof(*data));
+	device dev={.data=data};
+	gh_device*saved_primary;
+	gh_error_log_test test={0};
+	log_backend*backend;
+	int result=0;
+	if(!data)return ENOMEM;
+	strcpy(dev.id,"gunyah-error-test");
+	gh_rm_init(&data->rm,NULL,data);
+	backend=log_register_flush_cb_no_replay(
+		"gunyah-error-test",LOG_ERROR,gh_error_log_capture,&test
+	);
+	if(!backend){
+		free(data);
+		return ENOMEM;
+	}
+	if(mutex_lock_uninterruptible(&primary_lock))result=EIO;
+	else{
+		saved_primary=primary;
+		primary=data;
+		mutex_unlock(&primary_lock);
+		if(gh_rm_claim_primary(&dev)!=EBUSY)result=EPROTO;
+		if(mutex_lock_uninterruptible(&primary_lock))result=EIO;
+		else{
+			primary=saved_primary;
+			mutex_unlock(&primary_lock);
+		}
+	}
+	data->rm.vms=(gh_rm_vm*)1;
+	if(!result){
+		if(mutex_lock_uninterruptible(&primary_lock))result=EIO;
+		else{
+			saved_primary=primary;
+			primary=data;
+			mutex_unlock(&primary_lock);
+			if(remove_device(&dev)!=EBUSY)result=EPROTO;
+			if(mutex_lock_uninterruptible(&primary_lock))result=EIO;
+			else{
+				primary=saved_primary;
+				mutex_unlock(&primary_lock);
+			}
+		}
+	}
+	(void)log_unregister_flush_cb(backend);
+	if(!test.claim||!test.remove)result=EPROTO;
+	free(data);
 	return result;
 }
 
