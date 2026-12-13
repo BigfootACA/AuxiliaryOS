@@ -282,7 +282,6 @@ static void cgroup_file(const char*name,const char*file,char*out,size_t len){
 // Preserve the early diagnostic while the local guard bounds the transition.
 static bool reaches(const char*name,const char*status,int timeout_ms){
 	char got[32];
-	test_wait wait=test_wait_begin("unit reaches requested status",__FILE__,__LINE__);
 	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
 		get_field(name,"status",got,sizeof(got));
 		if(!strcmp(got,status))return true;
@@ -296,9 +295,8 @@ static bool reaches(const char*name,const char*status,int timeout_ms){
 			printf("  %s is %s, not %s%s%s\n",name,got,status,reason[0]?": ":"",reason);
 			// what is left of it, to tell a service still stopping from a group that did not empty
 			printf("  main-pid %s, %s pids, cgroup.events %s, cgroup.procs %s\n",main[0]?main:"-",pids[0]?pids:"0",events,procs);
-			end=UINT64_MAX;
+			return false;
 		}
-		test_wait_check(&wait,true,"unit=%s status=%s expected=%s",name,got,status);
 		sleep_ms(20);
 	}
 }
@@ -1128,6 +1126,19 @@ static void test_whoami(void){
 	check(reaches("test-whoami", "stopped", 3000) &&
 		field_is("test-whoami", "result", "success"),
 		"it ran with the user, group and privilege state it was told");
+	check(access("/tmp/esysmgr-whoami-ordinary-child",F_OK)==0,
+		"an ordinary unit exec child keeps declared permitted capabilities");
+	unlink("/tmp/esysmgr-whoami-ordinary-child");
+	check(!call("Start","test-whoami-service")&&
+		reaches("test-whoami-service","started",3000),
+		"a service role starts as its user and group");
+	call("Stop","test-whoami-service");
+	check(reaches("test-whoami-service", "stopped", 3000) &&
+		field_is("test-whoami-service", "result", "success"),
+		"a service role clears inherited and ambient capabilities");
+	check(access("/tmp/esysmgr-whoami-service-child",F_OK)==0,
+		"a service-role exec child drops permitted and ambient capabilities");
+	unlink("/tmp/esysmgr-whoami-service-child");
 }
 
 static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud);
@@ -1775,10 +1786,10 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len){
 /*
  * dhcpd, dnsd, modemd and ntpd are esysmgr units with their own accounts;
  * the manager sets who they run as and what they may do at exec, so nothing
- * in them drops privileges itself. dnsd binds no privileged port either:
- * its loopback sockets come from dnsd-socket.
+ * in them drops privileges itself. dnsd retains its declared bind-service
+ * capability; its loopback sockets come from dnsd-socket.
  */
-static bool masks_are(pid_t pid, unsigned long long want)
+static bool masks_are(pid_t pid, unsigned long long want, bool service_role)
 {
 	static const char *const names[] = {"CapInh", "CapPrm", "CapEff",
 					    "CapAmb"};
@@ -1786,10 +1797,13 @@ static bool masks_are(pid_t pid, unsigned long long want)
 	unsigned long long bounding;
 
 	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		unsigned long long expected = service_role && (i == 0 || i == 3) ?
+			0 : want;
+
 		if (!status_field(pid, names[i], value, sizeof(value)) ||
-		    strtoull(value, NULL, 16) != want) {
+		    strtoull(value, NULL, 16) != expected) {
 			printf("  %s is %s, not %016llx\n", names[i],
-			       value[0] ? value : "-", want);
+			       value[0] ? value : "-", expected);
 			return false;
 		}
 	}
@@ -1864,11 +1878,12 @@ static void test_service_accounts(void){
 		const char*unit;
 		unsigned uid;
 		unsigned long long caps;
+		bool service_role;
 	}units[]={
-		{"dhcpd",993U,1ULL<<13},
-		{"dnsd",992U,0ULL},
-		{"modemd",991U,0ULL},
-		{"ntpd",994U,1ULL<<25},
+		{"dhcpd",993U,1ULL<<13,false},
+		{"dnsd",992U,1ULL<<10,false},
+		{"modemd",991U,0ULL,false},
+		{"ntpd",994U,1ULL<<25,true},
 	};
 	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
 		const char*unit=units[i].unit;
@@ -1886,7 +1901,7 @@ static void test_service_accounts(void){
 			 strtoul(uid, NULL, 10) == units[i].uid &&
 			 strtoul(gid, NULL, 10) == units[i].uid &&
 			 strtoul(nnp, NULL, 10) == 1;
-		caps_ok = masks_are(pid, units[i].caps);
+		caps_ok = masks_are(pid, units[i].caps, units[i].service_role);
 		snprintf(want,sizeof(want),"%u",units[i].uid);
 		if (!ids_ok)
 			printf("  %s runs as uid/gid %s/%s, not %s\n", unit,
@@ -2332,7 +2347,7 @@ static void test_capability_user(void){
 	pid=main_pid("test-capability-user");
 	check(pid > 0 && status_field(pid, "Uid", uid, sizeof(uid)) &&
 		  strtoul(uid, NULL, 10) == 1000U &&
-		  masks_are(pid, (1ULL << 13) | (1ULL << 10)),
+		  masks_are(pid, (1ULL << 13) | (1ULL << 10), false),
 	      "and the unit runs as that user with exactly the declared sets");
 	check(!call("Stop","test-capability-user")&&
 		reaches("test-capability-user","stopped",3000),
@@ -2537,12 +2552,15 @@ int esysmgr_listeners(void){
 }
 
 // test-whoami: whether it runs as its unit says, as its exit status
-int esysmgr_whoami(void){
+static int esysmgr_whoami_caps(bool service_role){
 	struct rlimit l;
 	struct __user_cap_header_struct header={
 		.version=_LINUX_CAPABILITY_VERSION_3,.pid=0,
 	};
 	struct __user_cap_data_struct caps[2]={{0}};
+	const char *unit=service_role?"test-whoami-service":"test-whoami";
+	uint32_t inheritable=service_role?0:(1U<<CAP_NET_RAW);
+	int ambient=service_role?0:1;
 	char cwd[64];
 	mode_t mask=umask(0);
 	if(getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
@@ -2551,13 +2569,13 @@ int esysmgr_whoami(void){
 	if(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)return 4;
 	if(getrlimit(RLIMIT_NOFILE,&l)||l.rlim_cur!=64)return 5;
 	if(!getenv("TEST_GREETING")||strcmp(getenv("TEST_GREETING"),"hello"))return 6;
-	if(!getenv("ESYSMGR_UNIT")||strcmp(getenv("ESYSMGR_UNIT"),"test-whoami"))return 7;
-	if (role_probe() != 0)
+	if(!getenv("ESYSMGR_UNIT")||strcmp(getenv("ESYSMGR_UNIT"),unit))return 7;
+	if (role_probe() != (service_role?1:0))
 		return 8;
 	if(capget(&header,caps)<0)return 9;
 	if(caps[0].permitted!=(1U<<CAP_NET_RAW)||
 	   caps[0].effective!=(1U<<CAP_NET_RAW)||
-	   caps[0].inheritable||
+	   caps[0].inheritable!=inheritable||
 	   caps[1].permitted||caps[1].effective||caps[1].inheritable)return 10;
 	if (prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) !=
 	    (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED | SECBIT_NO_SETUID_FIXUP |
@@ -2567,11 +2585,62 @@ int esysmgr_whoami(void){
 		return 12;
 	if (prctl(PR_CAPBSET_READ, CAP_NET_ADMIN, 0, 0, 0) != 0)
 		return 13;
-	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 0)
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != ambient)
 		return 14;
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_ADMIN, 0, 0) != 0)
 		return 15;
+	{
+		pid_t child=fork();
+		int status;
+		if(child<0)return 16;
+		if(!child){
+			char*argv[]={"ktest","--esysmgr-whoami-child",
+				service_role?"service":"ordinary",NULL};
+			if(service_role){
+				struct __user_cap_header_struct zero_header={
+					.version=_LINUX_CAPABILITY_VERSION_3};
+				struct __user_cap_data_struct zero_caps[2]={{0}};
+				if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0||
+					capset(&zero_header,zero_caps)<0||
+					prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)
+					_exit(126);
+			}
+			execv(service_role?"/kifs/bin/ktests":"/bin/ktests",argv);
+			_exit(127);
+		}
+		if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||
+			WEXITSTATUS(status))return 16;
+		write_file(service_role?"/tmp/esysmgr-whoami-service-child":
+			"/tmp/esysmgr-whoami-ordinary-child","ok");
+	}
 	return 0;
+}
+
+int esysmgr_whoami_child(int argc,char**argv){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct caps[2]={{0}};
+	bool service_role;
+	if(argc!=3||(strcmp(argv[2],"service")&&strcmp(argv[2],"ordinary")))return 1;
+	service_role=!strcmp(argv[2],"service");
+	if(capget(&header,caps)<0)return 2;
+	if(service_role){
+		if(caps[0].permitted||caps[0].effective||caps[0].inheritable||
+			caps[1].permitted||caps[1].effective||caps[1].inheritable||
+			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,CAP_NET_RAW,0,0)!=0)
+			return 3;
+	}else if(caps[0].permitted!=(1U<<CAP_NET_RAW)||
+		prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,CAP_NET_RAW,0,0)!=1)
+		return 4;
+	return 0;
+}
+
+int esysmgr_whoami(void){
+	return esysmgr_whoami_caps(false);
+}
+
+int esysmgr_service_whoami(void){
+	return esysmgr_whoami_caps(true);
 }
 
 static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud){

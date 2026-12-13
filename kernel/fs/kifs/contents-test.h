@@ -24,6 +24,7 @@ KIFS_TEST_UNIT(unit_test_role_accessibility_egid,test-role-accessibility-egid,te
 KIFS_TEST_UNIT(unit_test_role_pending_service_egid,test-role-pending-service-egid,test-role-pending-service-egid)
 KIFS_TEST_UNIT(unit_test_role_pending_accessibility_egid,test-role-pending-accessibility-egid,test-role-pending-accessibility-egid)
 KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
+KIFS_TEST_UNIT(unit_test_whoami_service,test-whoami-service,test-whoami-service)
 KIFS_TEST_UNIT(unit_apphost_input_test, apphost-input-test, apphost-input-test)
 KIFS_TEST_UNIT(unit_emulated_input_test,emulated-input-test,emulated-input-test)
 KIFS_TEST_UNIT(unit_ktest_run,ktest-run,ktest-run)
@@ -38,6 +39,7 @@ KIFS_TEST_UNIT(unit_test_role_no_app_events,test-role-no-app-events,test-role-no
 KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-role-app-events-hold)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
+KIFS_TEST_BIN(ktests,ktests,ktests)
 KIFS_TEST_BIN(apphost_input, apphost-input, ktests)
 KIFS_TEST_BIN(desktop_shell_app_principal_selftest,desktop-shell-app-principal-selftest,ktests)
 #ifdef CONFIG_KIFS_BUILTIN

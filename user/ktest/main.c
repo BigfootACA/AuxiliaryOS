@@ -322,6 +322,8 @@ extern int role_probe_main(int argc, char **argv);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);
 extern int esysmgr_whoami(void);
+extern int esysmgr_service_whoami(void);
+extern int esysmgr_whoami_child(int argc,char**argv);
 extern int esysmgr_listeners(void);
 extern int esysmgr_serve(void);
 // boot.c: the test a test boot asked for
@@ -17648,6 +17650,8 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-service-whoami"))return esysmgr_service_whoami();
+	if(argc==3&&!strcmp(argv[1],"--esysmgr-whoami-child"))return esysmgr_whoami_child(argc,argv);
 	if (argc == 2 && !strcmp(argv[1], "--cap-bounding-probe"))
 		return cap_bounding_probe();
 	if (argc == 7 && !strcmp(argv[1], "--cap-exec-sets-probe"))
