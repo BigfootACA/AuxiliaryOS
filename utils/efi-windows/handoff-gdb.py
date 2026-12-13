@@ -15,7 +15,7 @@ from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 from stopped_context import read_stopped_context
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from acpi_graph import sha256, validate_capture_limits
+from acpi_graph import build_namespace_sidecar, sha256, validate_capture_limits
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -179,10 +179,20 @@ def _snapshot_graph(snapshot, domain, generation):
         entry['edges'] = edges
     provenance = 'generated' if int(snapshot['provenance']) else 'incoming'
     _graph_manifest(case_id, domain, generation, provenance, 'kernel', nodes, 0)
+    return nodes
+
+
+def _write_aml_namespace(nodes):
+    """Save the conservative namespace model for the captured AML bytes."""
+    tables = [node['data'][36:] for node in nodes
+              if node['signature'] in ('DSDT', 'SSDT')]
+    save('aml-namespace.json', build_namespace_sidecar(tables))
 
 
 def _write_acpi_checker_inputs(source):
     """Publish production checker inputs before the Windows proof arrives."""
+    if source not in ('generated', 'incoming'):
+        raise RuntimeError('ACPI source provenance is missing')
     save('acpi-case.json', {
         'schema_version': 1, 'profile': 'qemu-winpe', 'case': case_id,
         'source_expected': source,
@@ -241,6 +251,9 @@ def _efi_graph(domain, key):
         nodes.append({'kind': kind, 'signature': name, 'address': address, 'data': data, 'edges': []})
         return index
 
+    rsdt_address = _u32(rsdp, 16)
+    if rsdt_address:
+        add(rsdt_address, signature='RSDT')
     xsdt_address = _u64(rsdp, 24)
     xsdt_index = add(xsdt_address, signature='XSDT')
     nodes[0]['edges'].append({'link': 'xsdt', 'to': xsdt_index})
@@ -690,8 +703,9 @@ class AcpiMaterialization(gdb.Breakpoint):
             domain = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_domain').pointer()).dereference()
             snapshot = gdb.Value(word('x1')).cast(gdb.lookup_type('acpi_snapshot').pointer()).dereference()
             generation = word('x2')
-            _snapshot_graph(snapshot, int(domain['id']), generation)
-            source = json.loads((directory / 'acpi-kernel.json').read_text())['source']
+            nodes = _snapshot_graph(snapshot, int(domain['id']), generation)
+            _write_aml_namespace(nodes)
+            source = os.environ.get('EFI_WINDOWS_ACPI')
             _write_acpi_checker_inputs(source)
             save('acpi-kernel-observed.json', {
                 'domain_id': int(domain['id']), 'generation': generation,

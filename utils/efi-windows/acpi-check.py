@@ -110,6 +110,216 @@ def _add(checks: list[dict], layer: str, code: str, **values: Any) -> None:
     checks.append(row)
 
 
+GENERATOR_OEM_REVISION = 1
+GENERATOR_CREATOR_REVISION = 1
+
+
+EXPECTED_TABLE_REVISIONS = {
+    "XSDT": 1,
+    "FACP": 6,
+    "DSDT": 2,
+    "SSDT": 2,
+    "APIC": 5,
+    "GTDT": 3,
+    "MCFG": 1,
+    "IORT": 1,
+}
+
+
+def _printable_identity(value: bytes) -> bool:
+    return bool(value.strip()) and all(0x20 <= item <= 0x7e for item in value)
+
+
+def _check_header_contract(nodes, checks: list[dict], rsdp: bytes | None = None) -> None:
+    reference_oem = None
+    if rsdp is not None:
+        if len(rsdp) < 15 or not _printable_identity(rsdp[9:15]):
+            _add(checks, "acpi", "rsdp-oem-identity-invalid", table="RSDP", instance=1)
+        else:
+            reference_oem = rsdp[9:15]
+    for node in nodes:
+        if getattr(node, "kind", "sdt") != "sdt" or len(node.data) < 36:
+            continue
+        expected = EXPECTED_TABLE_REVISIONS.get(node.signature)
+        if expected is not None and node.data[8] != expected:
+            _add(checks, "acpi", "table-revision-invalid", table=node.signature,
+                 instance=getattr(node, "instance", 1), expected=expected,
+                 actual=node.data[8])
+        oem_id = node.data[10:16]
+        table_id = node.data[16:24]
+        oem_revision = int.from_bytes(node.data[24:28], "little")
+        creator_revision = int.from_bytes(node.data[32:36], "little")
+        if not _printable_identity(oem_id) or not _printable_identity(table_id):
+            _add(checks, "acpi", "oem-identity-invalid", table=node.signature,
+                 instance=getattr(node, "instance", 1))
+        if reference_oem is not None and oem_id != reference_oem:
+            _add(checks, "acpi", "oem-id-mismatch", table=node.signature,
+                 instance=getattr(node, "instance", 1), expected=reference_oem.decode("ascii"),
+                 actual=oem_id.decode("ascii", "replace"))
+        if oem_revision != GENERATOR_OEM_REVISION:
+            _add(checks, "acpi", "oem-revision-invalid", table=node.signature,
+                 instance=getattr(node, "instance", 1),
+                 expected=GENERATOR_OEM_REVISION, actual=oem_revision)
+        if creator_revision != GENERATOR_CREATOR_REVISION:
+            _add(checks, "acpi", "creator-revision-invalid", table=node.signature,
+                 instance=getattr(node, "instance", 1),
+                 expected=GENERATOR_CREATOR_REVISION, actual=creator_revision)
+
+
+def _madt_records(data: bytes, checks: list[dict], layer: str) -> list[tuple[int, bytes]]:
+    records = []
+    offset = 36
+    while offset < len(data):
+        if offset + 2 > len(data):
+            _add(checks, layer, "madt-record-truncated", table="APIC", instance=1)
+            break
+        length = data[offset + 1]
+        if length < 2 or offset + length > len(data):
+            _add(checks, layer, "madt-record-invalid", table="APIC", instance=1,
+                 offset=offset)
+            break
+        records.append((data[offset], data[offset:offset + length]))
+        offset += length
+    return records
+
+
+def _check_madt(data: bytes, checks: list[dict], layer: str) -> None:
+    gicc = gicd = False
+    uids = set()
+    mpidrs = set()
+    for record_type, record in _madt_records(data, checks, layer):
+        if record_type == 0x0b:
+            if len(record) < 80:
+                _add(checks, layer, "madt-gicc-invalid", table="APIC", instance=1)
+                continue
+            gicc = True
+            uid = int.from_bytes(record[8:12], "little")
+            flags = int.from_bytes(record[12:16], "little")
+            mpidr = int.from_bytes(record[68:76], "little")
+            if uid in uids:
+                _add(checks, layer, "madt-gicc-uid-duplicate", table="APIC", instance=1,
+                     actual=uid)
+            if mpidr in mpidrs:
+                _add(checks, layer, "madt-gicc-mpidr-duplicate", table="APIC", instance=1,
+                     actual=mpidr)
+            if mpidr >= 1 << 40 or flags & ~0xF:
+                _add(checks, layer, "madt-gicc-fields-invalid", table="APIC", instance=1,
+                     uid=uid, mpidr=mpidr, flags=flags)
+            uids.add(uid)
+            mpidrs.add(mpidr)
+        elif record_type == 0x0c:
+            if len(record) < 24:
+                _add(checks, layer, "madt-gicd-invalid", table="APIC", instance=1)
+                continue
+            gicd = True
+            base = int.from_bytes(record[8:16], "little")
+            version = record[20]
+            if not base or base & 0xFFF or version > 3:
+                _add(checks, layer, "madt-gicd-fields-invalid", table="APIC", instance=1,
+                     base=base, version=version)
+    if not gicc:
+        _add(checks, layer, "madt-gicc-missing", table="APIC", instance=1)
+    if not gicd:
+        _add(checks, layer, "madt-gicd-missing", table="APIC", instance=1)
+
+
+def _check_gtdt(data: bytes, checks: list[dict], layer: str) -> None:
+    if len(data) < 104:
+        _add(checks, layer, "gtdt-too-short", table="GTDT", instance=1)
+        return
+    for offset, name in ((48, "secure-el1"), (56, "non-secure-el1"),
+                         (64, "virtual"), (72, "non-secure-el2"),
+                         (100, "virtual-el2")):
+        if offset + 8 > len(data):
+            continue
+        gsiv = int.from_bytes(data[offset:offset + 4], "little")
+        flags = int.from_bytes(data[offset + 4:offset + 8], "little")
+        if flags & ~0x7:
+            _add(checks, layer, "gtdt-timer-flags-invalid", table="GTDT", instance=1,
+                 timer=name, flags=flags)
+        if name in ("non-secure-el1", "virtual") and not gsiv:
+            _add(checks, layer, "gtdt-timer-gsiv-missing", table="GTDT", instance=1,
+                 timer=name)
+    count = int.from_bytes(data[92:96], "little")
+    offset = int.from_bytes(data[96:100], "little")
+    if count and (offset < 104 or offset > len(data) or offset + count * 4 > len(data)):
+        _add(checks, layer, "gtdt-platform-timers-invalid", table="GTDT", instance=1,
+             count=count, offset=offset)
+
+
+def _check_iort(data: bytes, checks: list[dict], layer: str) -> None:
+    if len(data) < 44:
+        _add(checks, layer, "iort-too-short", table="IORT", instance=1)
+        return
+    count = int.from_bytes(data[36:40], "little")
+    offset = int.from_bytes(data[40:44], "little")
+    if not count:
+        _add(checks, layer, "iort-node-count-zero", table="IORT", instance=1)
+        return
+    if offset < 44 or offset >= len(data):
+        _add(checks, layer, "iort-node-offset-invalid", table="IORT", instance=1,
+             offset=offset)
+        return
+    node_offsets = set()
+    nodes = []
+    cursor = offset
+    for _ in range(count):
+        if cursor + 16 > len(data):
+            _add(checks, layer, "iort-node-truncated", table="IORT", instance=1,
+                 offset=cursor)
+            return
+        node_type = data[cursor]
+        length = int.from_bytes(data[cursor + 1:cursor + 3], "little")
+        mappings = int.from_bytes(data[cursor + 8:cursor + 12], "little")
+        mapping_offset = int.from_bytes(data[cursor + 12:cursor + 16], "little")
+        if node_type > 6 or length < 16 or cursor + length > len(data):
+            _add(checks, layer, "iort-node-invalid", table="IORT", instance=1,
+                 offset=cursor)
+            return
+        node_offsets.add(cursor)
+        nodes.append((cursor, length, mappings, mapping_offset))
+        cursor += length
+    for node_offset, length, mappings, mapping_offset in nodes:
+        if not mappings:
+            if mapping_offset:
+                _add(checks, layer, "iort-mapping-offset-invalid", table="IORT", instance=1,
+                     offset=node_offset)
+            continue
+        if mapping_offset < 16 or mapping_offset + mappings * 20 > length:
+            _add(checks, layer, "iort-mapping-range-invalid", table="IORT", instance=1,
+                 offset=node_offset)
+            continue
+        for index in range(mappings):
+            item = node_offset + mapping_offset + index * 20
+            output_node = int.from_bytes(data[item + 12:item + 16], "little")
+            if output_node not in node_offsets:
+                _add(checks, layer, "iort-mapping-target-invalid", table="IORT", instance=1,
+                     offset=item, actual=output_node)
+
+
+def _check_mcfg(data: bytes, checks: list[dict], layer: str) -> None:
+    if len(data) < 60 or (len(data) - 44) % 16:
+        _add(checks, layer, "mcfg-allocation-missing", table="MCFG", instance=1)
+        return
+    for offset in range(44, len(data), 16):
+        base = int.from_bytes(data[offset:offset + 8], "little")
+        first = data[offset + 10]
+        last = data[offset + 11]
+        reserved = int.from_bytes(data[offset + 12:offset + 16], "little")
+        if base & 0xFFFFF or first > last or reserved:
+            _add(checks, layer, "mcfg-allocation-invalid", table="MCFG", instance=1,
+                 offset=offset)
+
+
+def _check_aml_tables(nodes, checks: list[dict], layer: str) -> None:
+    for node in nodes:
+        if node.signature not in ("DSDT", "SSDT"):
+            continue
+        if len(node.data) <= 36:
+            _add(checks, layer, "aml-body-missing", table=node.signature,
+                 instance=getattr(node, "instance", 1))
+
+
 def _check_input_hashes(directory: Path, case: dict, checks: list[dict]) -> None:
     hashes = case.get("input_sha256", {})
     if not isinstance(hashes, dict):
@@ -132,6 +342,8 @@ def _check_input_hashes(directory: Path, case: dict, checks: list[dict]) -> None
 def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list[dict]) -> None:
     tables = graph.all_tables()
     by_name = {signature: [node for node in tables if node.signature == signature] for signature in {node.signature for node in tables}}
+    _check_header_contract(graph.nodes, checks, graph.root_node.data)
+    _check_aml_tables(tables, checks, "acpi")
     for required in ("FACP", "DSDT", "APIC", "GTDT"):
         if not by_name.get(required):
             _add(checks, "acpi", "required-table-missing", table=required, instance=1)
@@ -160,7 +372,8 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
                 _add(checks, "acpi", "hardware-reduced-flag", table="FACP", instance=1, expected=True, actual=False)
             if len(data) >= 148 and int.from_bytes(data[140:148], "little") == 0:
                 _add(checks, "acpi", "missing-x-dsdt", table="FACP", instance=1)
-            facs_address = int.from_bytes(data[132:140], "little") if len(data) >= 140 else int.from_bytes(data[36:40], "little")
+            extended_facs = int.from_bytes(data[132:140], "little") if len(data) >= 140 else 0
+            facs_address = extended_facs or int.from_bytes(data[36:40], "little")
             if flags & (1 << 21) and (not facs_address or not any(
                     node.kind == "facs" and node.address == facs_address for node in graph.nodes)):
                 _add(checks, "acpi", "low-power-s0-missing-facs", table="FACP", instance=1)
@@ -168,28 +381,16 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
                 _add(checks, "acpi", "psci-not-compliant", table="FACP", instance=1)
     madt = by_name.get("APIC", [])
     if madt:
-        gicc = gicd = False
-        data = madt[0].data
-        offset = 36
-        while offset + 2 <= len(data):
-            length = data[offset + 1]
-            if length < 2 or offset + length > len(data):
-                break
-            gicc |= data[offset] == 0x0B and length >= 80
-            gicd |= data[offset] == 0x0C and length >= 24
-            offset += length
-        if not gicc:
-            _add(checks, "acpi", "madt-gicc-missing", table="APIC", instance=1)
-        if not gicd:
-            _add(checks, "acpi", "madt-gicd-missing", table="APIC", instance=1)
+        _check_madt(madt[0].data, checks, "acpi")
     gtdt = by_name.get("GTDT", [])
-    if gtdt and len(gtdt[0].data) < 68:
-        _add(checks, "acpi", "gtdt-too-short", table="GTDT", instance=1)
+    if gtdt:
+        _check_gtdt(gtdt[0].data, checks, "acpi")
+    iort = by_name.get("IORT", [])
+    if iort:
+        _check_iort(iort[0].data, checks, "acpi")
     mcfg = by_name.get("MCFG", [])
     if features["pci_ecam"] and mcfg:
-        data = mcfg[0].data
-        if len(data) < 60 or (len(data) - 44) % 16:
-            _add(checks, "acpi", "mcfg-allocation-missing", table="MCFG", instance=1)
+        _check_mcfg(mcfg[0].data, checks, "acpi")
     # A root list must not contain duplicates for the singleton tables.
     for signature in ("FACP", "APIC", "GTDT", "MCFG"):
         if len(by_name.get(signature, [])) > 1:
@@ -218,24 +419,6 @@ def _check_table_shapes(nodes, features: dict[str, bool], checks: list[dict]) ->
         _add(checks, "static", "required-table-missing", table="IORT", instance=1)
     if features["csrt_hal"] and not by_name.get("CSRT"):
         _add(checks, "static", "required-table-missing", table="CSRT", instance=1)
-    apic = by_name.get("APIC", [])
-    if apic:
-        gicc = gicd = False
-        data = apic[0].data
-        offset = 36
-        while offset + 2 <= len(data):
-            length = data[offset + 1]
-            if length < 2 or offset + length > len(data):
-                break
-            gicc |= data[offset] == 0x0B and length >= 80
-            gicd |= data[offset] == 0x0C and length >= 24
-            offset += length
-        if not gicc:
-            _add(checks, "static", "madt-gicc-missing", table="APIC", instance=1)
-        if not gicd:
-            _add(checks, "static", "madt-gicd-missing", table="APIC", instance=1)
-    if by_name.get("GTDT") and len(by_name["GTDT"][0].data) < 68:
-        _add(checks, "static", "gtdt-too-short", table="GTDT", instance=1)
 
 
 def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list[dict]) -> None:
@@ -243,6 +426,8 @@ def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list
     by_name = {}
     for node in nodes:
         by_name.setdefault(node.signature, []).append(node)
+    _check_header_contract(nodes, checks)
+    _check_aml_tables(nodes, checks, "static")
     fadt = by_name.get("FACP", [])
     if len(fadt) == 1:
         data = fadt[0].data
@@ -263,9 +448,17 @@ def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list
                 _add(checks, "static", "high-dsdt-legacy-mirror", table="FACP", instance=1)
             elif extended <= 0xffffffff and legacy and legacy != extended:
                 _add(checks, "static", "dsdt-mirror-mismatch", table="FACP", instance=1)
-            facs = int.from_bytes(data[132:140], "little")
+            facs = int.from_bytes(data[132:140], "little") or int.from_bytes(data[36:40], "little")
             if flags & (1 << 21) and not facs:
                 _add(checks, "static", "low-power-s0-missing-facs", table="FACP", instance=1)
+    if by_name.get("APIC"):
+        _check_madt(by_name["APIC"][0].data, checks, "static")
+    if by_name.get("GTDT"):
+        _check_gtdt(by_name["GTDT"][0].data, checks, "static")
+    if by_name.get("IORT"):
+        _check_iort(by_name["IORT"][0].data, checks, "static")
+    if features["pci_ecam"] and by_name.get("MCFG"):
+        _check_mcfg(by_name["MCFG"][0].data, checks, "static")
     if features["bgrt"]:
         for instance, node in enumerate(by_name.get("BGRT", []), 1):
             data = node.data

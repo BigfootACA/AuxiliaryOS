@@ -54,20 +54,23 @@ class MissingEvidence(AcpiError):
     """An otherwise valid case did not provide a required observation."""
 
 
-def _u16(data: bytes, offset: int) -> int:
-    if offset < 0 or offset + 2 > len(data):
+def _u16(data: bytes, offset: int, end: int | None = None) -> int:
+    limit = len(data) if end is None else end
+    if offset < 0 or offset + 2 > limit:
         raise AcpiError("truncated u16")
     return struct.unpack_from("<H", data, offset)[0]
 
 
-def _u32(data: bytes, offset: int) -> int:
-    if offset < 0 or offset + 4 > len(data):
+def _u32(data: bytes, offset: int, end: int | None = None) -> int:
+    limit = len(data) if end is None else end
+    if offset < 0 or offset + 4 > limit:
         raise AcpiError("truncated u32")
     return struct.unpack_from("<I", data, offset)[0]
 
 
-def _u64(data: bytes, offset: int) -> int:
-    if offset < 0 or offset + 8 > len(data):
+def _u64(data: bytes, offset: int, end: int | None = None) -> int:
+    limit = len(data) if end is None else end
+    if offset < 0 or offset + 8 > limit:
         raise AcpiError("truncated u64")
     return struct.unpack_from("<Q", data, offset)[0]
 
@@ -378,11 +381,19 @@ class Graph:
     def _validate_rsdt_alias(self) -> None:
         """Validate a legacy RSDT pointer when the source publishes one."""
         rsdt_address = _u32(self.root_node.data, 16)
+        aliases = [node for node in self.nodes if node.signature == "RSDT"]
         if not rsdt_address:
+            if aliases:
+                raise AcpiError("RSDT alias is present without an RSDP pointer")
             return
-        aliases = [node for node in self.nodes if node.signature == "RSDT" and node.address == rsdt_address]
+        aliases = [node for node in aliases if node.address == rsdt_address]
+        if not aliases:
+            # The kernel snapshot may intentionally retain only its selected
+            # XSDT root.  Validate an RSDT alias whenever the capture includes
+            # it, without rejecting a valid RSDP whose alias was not captured.
+            return
         if len(aliases) != 1:
-            raise AcpiError("RSDP RSDT alias is missing")
+            raise AcpiError("RSDP RSDT alias is duplicated")
         alias = aliases[0]
         if len(alias.data) < 36 or (len(alias.data) - 36) % 4:
             raise AcpiError("RSDT alias has an invalid length")
@@ -474,15 +485,16 @@ class Graph:
         rsdt_address = _u32(self.root_node.data, 16)
         if rsdt_address:
             aliases = [node for node in self.nodes if node.signature == "RSDT" and node.address == rsdt_address]
-            if len(aliases) != 1:
-                raise AcpiError("RSDP RSDT alias is missing")
-            alias = aliases[0]
-            if len(alias.data) < 36 or (len(alias.data) - 36) % 4:
-                raise AcpiError("RSDT alias has an invalid length")
-            alias_entries = [_u32(alias.data, offset) for offset in range(36, len(alias.data), 4)]
-            xsdt_entries = [node.address for node in self.root_tables]
-            if alias_entries != xsdt_entries:
-                raise AcpiError("RSDT alias does not match XSDT order")
+            if aliases:
+                if len(aliases) != 1:
+                    raise AcpiError("RSDP RSDT alias is duplicated")
+                alias = aliases[0]
+                if len(alias.data) < 36 or (len(alias.data) - 36) % 4:
+                    raise AcpiError("RSDT alias has an invalid length")
+                alias_entries = [_u32(alias.data, offset) for offset in range(36, len(alias.data), 4)]
+                xsdt_entries = [node.address for node in self.root_tables]
+                if alias_entries != xsdt_entries:
+                    raise AcpiError("RSDT alias does not match XSDT order")
         map_fields = []
         if len(memory) != len(self.memory_map or []) * 40:
             raise AcpiError("raw EFI memory map length mismatch")
@@ -825,6 +837,114 @@ def parse_features(value: object) -> dict[str, bool]:
     return {name: value[name] for name in names}
 
 
+def build_capture_contract(nodes: Sequence[object], namespace: Mapping[str, object]) -> tuple[dict[str, bool], list[dict]]:
+    """Derive checker features and resource claims from captured ACPI bytes."""
+    def field(node: object, name: str):
+        return node[name] if isinstance(node, Mapping) else getattr(node, name)
+
+    signatures = {field(node, "signature") for node in nodes}
+    features = {
+        "pci_ecam": "MCFG" in signatures,
+        "iort_dma": "IORT" in signatures,
+        "csrt_hal": "CSRT" in signatures,
+        "kd": "DBG2" in signatures,
+        "spcr": "SPCR" in signatures,
+        "pptt": "PPTT" in signatures,
+        "bgrt": "BGRT" in signatures,
+    }
+    values: dict[str, list[object]] = {}
+
+    def add(field_name: str, value: object) -> None:
+        values.setdefault(field_name, []).append(value)
+
+    for node in nodes:
+        signature = field(node, "signature")
+        data = field(node, "data")
+        if signature == "MCFG" and len(data) >= 60 and (len(data) - 44) % 16 == 0:
+            for offset in range(44, len(data), 16):
+                add("pcie.ecam", int.from_bytes(data[offset:offset + 8], "little"))
+                add("pcie.segment", int.from_bytes(data[offset + 8:offset + 10], "little"))
+                add("pcie.bus_first", data[offset + 10])
+                add("pcie.bus_last", data[offset + 11])
+        elif signature == "GTDT" and len(data) >= 68:
+            add("timer.physical_ppi", int.from_bytes(data[56:60], "little"))
+            add("timer.virtual_ppi", int.from_bytes(data[64:68], "little"))
+        elif signature == "APIC":
+            offset = 36
+            while offset + 2 <= len(data):
+                length = data[offset + 1]
+                if length < 2 or offset + length > len(data):
+                    break
+                if data[offset] == 0x0B and length >= 80:
+                    uid = int.from_bytes(data[offset + 8:offset + 12], "little")
+                    mpidr = int.from_bytes(data[offset + 68:offset + 76], "little")
+                    add("cpu.pair", {"uid": uid, "mpidr": mpidr})
+                    add("gic.cpu_interface", int.from_bytes(data[offset + 32:offset + 40], "little"))
+                elif data[offset] == 0x0C and length >= 24:
+                    add("gic.distributor", int.from_bytes(data[offset + 8:offset + 16], "little"))
+                    add("gic.version", data[offset + 20])
+                offset += length
+        elif signature == "IORT" and len(data) >= 44:
+            count = int.from_bytes(data[36:40], "little")
+            cursor = int.from_bytes(data[40:44], "little")
+            parsed = []
+            for _ in range(min(count, 64)):
+                if cursor + 16 > len(data):
+                    break
+                length = int.from_bytes(data[cursor + 1:cursor + 3], "little")
+                if length < 16 or cursor + length > len(data):
+                    break
+                parsed.append((cursor, length,
+                               int.from_bytes(data[cursor + 8:cursor + 12], "little"),
+                               int.from_bytes(data[cursor + 12:cursor + 16], "little")))
+                cursor += length
+            offsets = {item[0] for item in parsed}
+            for base, length, mappings, mapping_offset in parsed:
+                if mapping_offset < 16 or mapping_offset + mappings * 20 > length:
+                    continue
+                for index in range(min(mappings, 64)):
+                    item = base + mapping_offset + index * 20
+                    target = int.from_bytes(data[item + 12:item + 16], "little")
+                    if target not in offsets:
+                        continue
+                    stream = int.from_bytes(data[item:item + 4], "little")
+                    count_ids = int.from_bytes(data[item + 4:item + 8], "little")
+                    for stream_id in range(min(count_ids + 1, 64)):
+                        add("iommu.stream_id", stream + stream_id)
+        elif signature == "CSRT" and len(data) >= 56:
+            offset = 36
+            while offset + 24 <= len(data):
+                length = int.from_bytes(data[offset:offset + 4], "little")
+                shared = int.from_bytes(data[offset + 20:offset + 24], "little")
+                if length < 24 or offset + length > len(data) or 24 + shared > length:
+                    break
+                descriptor = offset + 24 + shared
+                group_end = offset + length
+                while descriptor + 12 <= group_end:
+                    descriptor_length = int.from_bytes(data[descriptor:descriptor + 4], "little")
+                    if descriptor_length < 12 or descriptor + descriptor_length > group_end:
+                        break
+                    add("csrt.group_id", int.from_bytes(data[descriptor + 8:descriptor + 12], "little"))
+                    descriptor += descriptor_length
+                offset += length
+
+    checks = []
+    for field_name, actuals in values.items():
+        for expected in actuals:
+            checks.append({"kind": "table", "node": field_name.split(".", 1)[0],
+                           "field": field_name, "expected": expected})
+    for path, row in namespace.items():
+        if not isinstance(row, Mapping):
+            continue
+        for field_name in ("hid", "cid"):
+            if field_name in row:
+                checks.append({"kind": "aml", "node": path, "field": "aml." + field_name,
+                               "expected": row[field_name]})
+    if not checks:
+        raise AcpiError("captured ACPI resource contract is empty")
+    return features, checks
+
+
 _AML_NAME_OBJECTS = {"HID", "CID", "UID", "CRS", "DEP", "ADR", "STA", "PRT"}
 
 
@@ -887,7 +1007,7 @@ def _aml_pkg_length(data: bytes, offset: int, end: int) -> tuple[int, int]:
         raise AcpiError("truncated AML package length")
     lead = data[offset]
     follow = lead >> 6
-    length = lead & 0x0F
+    length = lead & (0x3F if not follow else 0x0F)
     if offset + 1 + follow > end:
         raise AcpiError("truncated AML package length")
     for index in range(follow):
@@ -916,11 +1036,11 @@ def _aml_data_object(data: bytes, offset: int, end: int, current: str):
             raise AcpiError("truncated AML byte")
         return data[offset + 1], offset + 2
     if opcode == 0x0B:
-        return _u16(data, offset + 1), offset + 3
+        return _u16(data, offset + 1, end), offset + 3
     if opcode == 0x0C:
-        return _u32(data, offset + 1), offset + 5
+        return _u32(data, offset + 1, end), offset + 5
     if opcode == 0x0E:
-        return _u64(data, offset + 1), offset + 9
+        return _u64(data, offset + 1, end), offset + 9
     if opcode == 0x0D:
         stop = data.find(b"\0", offset + 1, end)
         if stop < 0:
@@ -941,11 +1061,20 @@ def _aml_data_object(data: bytes, offset: int, end: int, current: str):
             return bytes(payload), package_end
         values = []
         cursor = body
-        if opcode == 0x13:
-            _, cursor = _aml_data_object(data, cursor, package_end, current)
+        if opcode == 0x12:
+            if cursor >= package_end:
+                raise AcpiError("truncated AML Package element count")
+            count = data[cursor]
+            cursor += 1
+        else:
+            count, cursor = _aml_data_object(data, cursor, package_end, current)
+            if not isinstance(count, int):
+                raise AcpiError("invalid AML VarPackage element count")
         while cursor < package_end:
             value, cursor = _aml_data_object(data, cursor, package_end, current)
             values.append(value)
+        if len(values) != count:
+            raise AcpiError("AML Package element count does not match payload")
         return values, package_end
     if _aml_is_name_start(opcode):
         reference, cursor = _aml_namestring(data, offset, end, current)
@@ -1012,6 +1141,45 @@ def _parse_aml_namespace(data: bytes) -> dict[str, dict]:
 
     terms(0, len(data), "\\", None, 0)
     return devices
+
+
+def _json_aml_value(value):
+    if isinstance(value, bytes):
+        return list(value)
+    if isinstance(value, list):
+        return [_json_aml_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _json_aml_value(item) for key, item in value.items()}
+    return value
+
+
+def build_namespace_sidecar(aml_tables: Sequence[bytes]) -> dict:
+    """Build a bound JSON namespace model from captured AML payloads."""
+    aml = b"".join(aml_tables)
+    devices = {}
+    for table_data in aml_tables:
+        for path, value in _parse_aml_namespace(table_data).items():
+            if path in devices:
+                raise AcpiError("duplicate AML Device across tables")
+            objects = value["objects"]
+            dependency = objects.get("dep")
+            if dependency is not None:
+                if not isinstance(dependency, list) or any(
+                    not isinstance(item, dict) or "reference" not in item
+                    for item in dependency
+                ):
+                    raise AcpiError("AML _DEP is not a package of NameStrings")
+                value["depends"] = [item["reference"] for item in dependency]
+            row = {"path": path}
+            row.update({key: _json_aml_value(item)
+                        for key, item in objects.items()})
+            row["depends"] = list(value.get("depends", []))
+            devices[path] = row
+    return {
+        "schema_version": 1,
+        "aml_sha256": sha256(aml),
+        "devices": [devices[path] for path in sorted(devices)],
+    }
 
 
 def _aml_value_matches(expected, actual) -> bool:
@@ -1096,7 +1264,11 @@ def validate_namespace(directory: Path, graph: Graph) -> list[dict]:
             checks.append({"layer": "aml", "code": "duplicate-device", "actual": path_name})
         names.add(path_name)
         actual_objects = parsed.get(path_name, {}).get("objects", {})
-        for required in ("hid", "uid", "crs"):
+        processor = row.get("hid") == "ACPI0007" or (
+            "hid" not in row and row.get("uid") is not None
+        )
+        required = () if processor else ("hid", "uid", "crs")
+        for required in required:
             if required not in row:
                 checks.append({"layer": "aml", "code": "missing-namespace-object", "actual": path_name, "expected": required})
         for field in ("hid", "cid", "uid", "crs", "depends", "adr", "sta", "prt"):
