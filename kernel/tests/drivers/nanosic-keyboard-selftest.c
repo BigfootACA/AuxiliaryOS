@@ -2,8 +2,8 @@
 
 #define TAG "nanosic-keyboard-selftest"
 #include<defines.h>
-#include<stdbool.h>
 #include<errno.h>
+#include<stdbool.h>
 #include<stdint.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
