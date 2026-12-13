@@ -807,7 +807,7 @@ static int merge_regions(struct region *set, int n)
 
 /*
  * The bitmap's room: one bit per System RAM page in iomem, plus the header,
- * the range table and a page of slack; AUXKEXEC_BITMAP_BYTES (32 GiB)
+ * the range table and a page of slack; KEXEC_INTO_AUXOS_BITMAP_BYTES (32 GiB)
  * when the listing cannot be read. AuxOS takes no tree over 2 MiB.
  */
 static size_t bitmap_room(const char *iomem)
@@ -824,10 +824,10 @@ static size_t bitmap_room(const char *iomem)
 		pages += (ram[i].end - ram[i].start + 4095) / 4096;
 	free(ram);
 	if (n <= 0)
-		return AUXKEXEC_BITMAP_BYTES;
-	room = AUXKEXEC_BITMAP_HEADER + (pages + 7) / 8 + 4096;
-	if (room > AUXKEXEC_BITMAP_BYTES)
-		return AUXKEXEC_BITMAP_BYTES;
+		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+	room = KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096;
+	if (room > KEXEC_INTO_AUXOS_BITMAP_BYTES)
+		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
 	return ALIGN_UP(room, 4);
 }
 

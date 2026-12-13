@@ -551,14 +551,14 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 }
 
 /* The room a rewritten /memory may take beyond the packed tree. */
-#define RAM_TREE_SLACK ALIGN_UP((AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS) * 16 + 256, SZ_4K)
-#define FULL_TREE_SLACK ALIGN_UP(AUXKEXEC_BITMAP_BYTES + 512, SZ_4K)
+#define RAM_TREE_SLACK ALIGN_UP((KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS) * 16 + 256, SZ_4K)
+#define FULL_TREE_SLACK ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_BYTES + 512, SZ_4K)
 /* The tree's working buffer: what the loader's edits may add to it. */
-#define TREE_ROOM (64 * 1024 + AUXKEXEC_BITMAP_BYTES)
+#define TREE_ROOM (64 * 1024 + KEXEC_INTO_AUXOS_BITMAP_BYTES)
 #define UNUSABLE_PROP "auxiliaryos,unusable-memory"
 #define HANDOVER_PROP "auxiliaryos,kexec-handover"
 /* the most runs restrict_memory() writes into /memory */
-#define RESTRICT_SLOTS (AUXKEXEC_MAX_RAM + AUXKEXEC_MAX_SEGMENTS)
+#define RESTRICT_SLOTS (KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS)
 
 static int cmp_region(const void *a, const void *b)
 {
@@ -635,14 +635,14 @@ static int merge_regions(struct region *set, int n)
 
 /*
  * The full-memory tree: /memory stays as it is; /chosen gets the handover
- * marker and a zeroed unusable-memory bitmap of AUXKEXEC_BITMAP_BYTES the
- * module fills in at the jump. Gives the bitmap data's offset in the packed
- * tree.
+ * marker and a zeroed unusable-memory bitmap of KEXEC_INTO_AUXOS_BITMAP_BYTES
+ * the module fills in at the jump. Gives the bitmap data's offset in the
+ * packed tree.
  */
 /*
  * The bitmap's room: one bit per System RAM page in iomem, plus the header,
- * the range table and a page of slack; AUXKEXEC_BITMAP_BYTES (32 GiB) when
- * the listing cannot be read. AuxOS takes no tree over 2 MiB.
+ * the range table and a page of slack; KEXEC_INTO_AUXOS_BITMAP_BYTES (32 GiB)
+ * when the listing cannot be read. AuxOS takes no tree over 2 MiB.
  */
 static size_t bitmap_room(const char *iomem)
 {
@@ -651,12 +651,12 @@ static size_t bitmap_room(const char *iomem)
 	uint64_t pages = 0;
 
 	if (n <= 0)
-		return AUXKEXEC_BITMAP_BYTES;
+		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
 	for (int i = 0; i < n; i++)
 		pages += (ram[i].end - ram[i].start + 4095) / 4096;
-	if (AUXKEXEC_BITMAP_HEADER + (pages + 7) / 8 + 4096 > AUXKEXEC_BITMAP_BYTES)
-		return AUXKEXEC_BITMAP_BYTES;
-	return ALIGN_UP(AUXKEXEC_BITMAP_HEADER + (pages + 7) / 8 + 4096, 4);
+	if (KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096 > KEXEC_INTO_AUXOS_BITMAP_BYTES)
+		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+	return ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096, 4);
 }
 
 static size_t full_room;
@@ -1004,9 +1004,9 @@ int main(int argc, char **argv)
 		}
 	}
 	struct kexec_into_auxos_segment segs[3] = {
-		{ (uintptr_t)image.data, image.len, image_addr },
-		{ (uintptr_t)initrd.data, initrd.len, initrd_addr },
-		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr,
+		{ image.len, image_addr },
+		{ initrd.len, initrd_addr },
+		{ fdt_totalsize(fdt), dtb_addr,
 		  .bitmap_reg = bitmap_reg, .bitmap_len = full_mem ? full_room : 0 },
 	};
 	const void *data[3] = { image.data, initrd.data, fdt };

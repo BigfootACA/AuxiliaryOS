@@ -4,8 +4,8 @@
  * so that tests/host-test.sh can build them too: the module fills a
  * fm_folio_state from a folio and asks whether it is quiet.
  */
-#ifndef AUXKEXEC_CLASSIFY_H
-#define AUXKEXEC_CLASSIFY_H
+#ifndef KEXEC_INTO_AUXOS_CLASSIFY_H
+#define KEXEC_INTO_AUXOS_CLASSIFY_H
 
 struct fm_folio_state {
 	bool lru, swapbacked, anon, swapcache, unevictable, mlocked;

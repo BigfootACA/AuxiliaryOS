@@ -137,7 +137,11 @@ else
 	fail=$((fail + 1))
 fi
 
-check "nothing logs from the memory scan to the jump" python3 "$here/tests/no-log-window.py" "$here/auxkexec.c"
+module_srcs=()
+for part in core stage place netlink jump scan bitmap late debug; do
+	module_srcs+=("$here/kexec-into-auxos-$part.c")
+done
+check "nothing logs from the memory scan to the jump" python3 "$here/tests/no-log-window.py" "${module_srcs[@]}"
 
 check "plans the handheld-like layout" run base good -a 0xa8200000
 check "Image destination covers image_size" has "Image     [0xa8200000, 0xa8600000)"

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * kexec-into-auxos: the unusable-memory bitmap (kexec-into-auxos.h). The
+ * scan sets a bit for every page AuxOS may have, System RAM range by range;
+ * at the jump the bits are inverted, packed with their ranges under a
+ * checksummed header and written over the placeholder in the staged tree.
+ */
+#include <linux/bitmap.h>
+#include <linux/crc32.h>
+#include "kexec-into-auxos-internal.h"
+
+static struct {
+	unsigned long start_pfn, end_pfn;
+	u64 first_bit;
+} bitmap_range[KEXEC_INTO_AUXOS_BITMAP_RANGES];
+static unsigned int bitmap_ranges;
+static u64 bitmap_bits;		/* bits the ranges take */
+static u64 bitmap_lost;		/* usable bytes past the room */
+static bool bitmap_overflow;	/* a System RAM range did not fit */
+
+/* The bitmap's bit for pfn, or -1 past its ranges. */
+static s64 bitmap_bit(unsigned long pfn)
+{
+	for (unsigned int i = bitmap_ranges; i-- > 0;)
+		if (pfn >= bitmap_range[i].start_pfn && pfn < bitmap_range[i].end_pfn)
+			return bitmap_range[i].first_bit + (pfn - bitmap_range[i].start_pfn);
+	return -1;
+}
+
+/* A System RAM range the walk enters: the bitmap gives it bits if it has room. */
+void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn)
+{
+	u64 room, count;
+
+	if (!full_mem_bitmap || survey_running)
+		return;
+	if (full_mem_bitmap_len < KEXEC_INTO_AUXOS_BITMAP_HEADER || end_pfn <= start_pfn) {
+		bitmap_overflow = true;
+		return;
+	}
+	room = ((u64)full_mem_bitmap_len - KEXEC_INTO_AUXOS_BITMAP_HEADER) * 8;
+	count = end_pfn - start_pfn;
+	if (bitmap_ranges && bitmap_range[bitmap_ranges - 1].end_pfn == start_pfn &&
+	    count <= room - bitmap_bits) {
+		bitmap_range[bitmap_ranges - 1].end_pfn = end_pfn;
+		bitmap_bits += count;
+		return;
+	}
+	if (bitmap_ranges == KEXEC_INTO_AUXOS_BITMAP_RANGES || count > room - bitmap_bits) {
+		bitmap_overflow = true;
+		return;
+	}
+	bitmap_range[bitmap_ranges].start_pfn = start_pfn;
+	bitmap_range[bitmap_ranges].end_pfn = end_pfn;
+	bitmap_range[bitmap_ranges].first_bit = bitmap_bits;
+	bitmap_ranges++;
+	bitmap_bits += count;
+}
+
+/* One more usable page for the bitmap. */
+void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn)
+{
+	u8 *bits = full_mem_bitmap + KEXEC_INTO_AUXOS_BITMAP_HEADER;
+	s64 bit;
+
+	if (!full_mem_bitmap || survey_running)
+		return;
+	bit = bitmap_bit(pfn);
+	if (bit < 0) {
+		bitmap_lost += PAGE_SIZE;
+		return;
+	}
+	bits[bit / 8] |= 1U << (bit % 8);
+}
+
+static void bitmap_set_usable(u64 start, u64 end)
+{
+	u8 *bits = full_mem_bitmap + KEXEC_INTO_AUXOS_BITMAP_HEADER;
+
+	for (unsigned long pfn = PHYS_PFN(start); pfn < PHYS_PFN(PAGE_ALIGN(end)); pfn++) {
+		s64 bit = bitmap_bit(pfn);
+
+		if (bit >= 0)
+			bits[bit / 8] |= 1U << (bit % 8);
+	}
+}
+
+/*
+ * The unusable-memory bitmap: the scan set a bit for every usable page; the
+ * destinations are usable too. Invert, pack the header, the ranges and their
+ * bits at the front of its room (its rest stays zero) and write it over the
+ * staged data. A page outside the ranges is unusable to AuxOS as well. Gives
+ * the bytes it marks unusable.
+ */
+static int full_mem_write_unusable(u64 *unusable)
+{
+	u8 *bits = full_mem_bitmap + KEXEC_INTO_AUXOS_BITMAP_HEADER;
+	size_t table = 24 + (size_t)bitmap_ranges * 16, bytes = (bitmap_bits + 7) / 8;
+	__be32 *head = (__be32 *)full_mem_bitmap;
+	u64 count = 0;
+
+	for (unsigned int i = 0; i < range_count; i++)
+		bitmap_set_usable(ranges[i].start, ranges[i].end);
+	for (size_t i = 0; i < bytes; i++) {
+		bits[i] = ~bits[i];
+		/* bits past the last range stay clear */
+		if (i == bytes - 1 && bitmap_bits % 8)
+			bits[i] &= (1U << (bitmap_bits % 8)) - 1;
+		count += hweight8(bits[i]);
+	}
+	/* the bits move down over the unused range table */
+	memmove(full_mem_bitmap + table, bits, bytes);
+	memset(full_mem_bitmap + table + bytes, 0, full_mem_bitmap_len - table - bytes);
+	head[0] = cpu_to_be32(KEXEC_INTO_AUXOS_UNUSABLE_MAGIC);
+	head[1] = cpu_to_be32(KEXEC_INTO_AUXOS_UNUSABLE_VERSION);
+	head[2] = cpu_to_be32(PAGE_SIZE);
+	head[3] = cpu_to_be32(bitmap_ranges);
+	head[4] = 0;
+	head[5] = 0;
+	for (unsigned int i = 0; i < bitmap_ranges; i++) {
+		__be64 *cell = (__be64 *)(full_mem_bitmap + 24 + i * 16);
+
+		cell[0] = cpu_to_be64(PFN_PHYS(bitmap_range[i].start_pfn));
+		cell[1] = cpu_to_be64(bitmap_range[i].end_pfn - bitmap_range[i].start_pfn);
+	}
+	/* AuxOS refuses a bitmap whose checksum does not match */
+	head[4] = cpu_to_be32(crc32_le(~0U, full_mem_bitmap, table + bytes) ^ ~0U);
+	*unusable = count << PAGE_SHIFT;
+	return staged_write(full_mem_bitmap_reg, full_mem_bitmap, full_mem_bitmap_len) ? 0 : -EFAULT;
+}
+
+/*
+ * Scan every System RAM page and write the unusable-memory bitmap; /memory
+ * goes to AuxOS as it is. AuxOS must find its Image, initramfs and tree inside
+ * the bitmap's ranges, or it would take them for the old system's.
+ */
+int full_mem_rewrite(void)
+{
+	struct full_mem_scan sc = {};
+	u64 unusable;
+
+	drain_local_pages(NULL);
+	bitmap_ranges = 0;
+	bitmap_bits = 0;
+	bitmap_lost = 0;
+	bitmap_overflow = false;
+	memset(full_mem_bitmap, 0, full_mem_bitmap_len);
+	/* only this CPU is left and IRQs are off: the vmap list holds still */
+	if (full_mem_vm_bits) {
+		full_mem_vm_mark(full_mem_vm_bits, full_mem_vm_npfn);
+		sc.vm_bits = full_mem_vm_bits;
+		sc.vm_npfn = full_mem_vm_npfn;
+	}
+	if (full_mem_own_bits) {
+		full_mem_own_mark(full_mem_own_bits);
+		sc.own_bits = full_mem_own_bits;
+	}
+	walk_system_ram_range(0, PHYS_PFN(1ULL << 40), &sc, full_mem_walk);
+	for (unsigned int i = 0; i < range_count; i++)
+		for (unsigned long pfn = PHYS_PFN(ranges[i].start); pfn < PHYS_PFN(PAGE_ALIGN(ranges[i].end)); pfn++)
+			if (bitmap_bit(pfn) < 0)
+				return -ENOSPC;
+	if (bitmap_overflow || bitmap_lost) {
+		pr_err("kexec-into-auxos: unusable-memory bitmap: range or room overflow in RAM %llu MiB\n",
+		       sc.ram >> 20);
+		return -ENOSPC;
+	}
+	if (full_mem_write_unusable(&unusable))
+		return -EFAULT;
+	if (unusable < sc.ram) {
+		u64 represented = bitmap_bits << PAGE_SHIFT;
+		u64 outside = sc.ram > represented ? sc.ram - represented : 0;
+
+		if (sc.ram - unusable > outside)
+			return 0;
+	}
+	/*
+	 * Only a failed scan reports: once the bitmap is final nothing may log
+	 * (dynamic debug can allocate, a console can start I/O), and a failure
+	 * restarts instead of jumping.
+	 */
+	pr_err("kexec-into-auxos: unusable-memory bitmap: RAM %llu MiB, all %llu MiB unusable in %u ranges\n",
+	       sc.ram >> 20, unusable >> 20, bitmap_ranges);
+	full_mem_print_kinds(&sc);
+	return -ENOSPC;
+}

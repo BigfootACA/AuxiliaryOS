@@ -70,8 +70,11 @@ runtime=$(command -v podman || command -v docker) || {
 	exit 1
 }
 mkdir -p "$out/mod"
-cp "$here/kexec-into-auxos-core.c" "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-tramp.S" \
-	"$here/Kbuild" "$out/mod/"
+for part in core stage place netlink jump scan bitmap late debug; do
+	cp "$here/kexec-into-auxos-$part.c" "$out/mod/"
+done
+cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" "$here/kexec-into-auxos-tramp.S" \
+	"$here/kexec-into-auxos-classify.h" "$here/Kbuild" "$out/mod/"
 # The tree inside must be the KMI's: the image names KDIR after it.
 "$runtime" run --rm --platform linux/amd64 -e KMI="$kmi" -v "$(cd "$out/mod" && pwd)":/work:Z "$image" \
 	sh -c '[ "$(basename "$KDIR")" = "$KMI" ] || { echo "the image tree is $KDIR, not $KMI" >&2; exit 1; }

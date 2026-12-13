@@ -21,16 +21,17 @@
  * could not prove free; a /memory page outside the ranges is unusable too.
  * The room holds 64 ranges and 32 GiB of RAM in 4 KiB pages.
  */
-#define AUXKEXEC_UNUSABLE_MAGIC 0x4158554dU	/* "AXUM" */
-#define AUXKEXEC_UNUSABLE_VERSION 2U
-#define AUXKEXEC_BITMAP_RANGES 64
-#define AUXKEXEC_BITMAP_HEADER (24 + AUXKEXEC_BITMAP_RANGES * 16)
-#define AUXKEXEC_BITMAP_BYTES (AUXKEXEC_BITMAP_HEADER + (32ULL << 30) / 4096 / 8)
+#define KEXEC_INTO_AUXOS_UNUSABLE_MAGIC 0x4158554dU	/* "AXUM" */
+#define KEXEC_INTO_AUXOS_UNUSABLE_VERSION 2U
+#define KEXEC_INTO_AUXOS_BITMAP_RANGES 64
+#define KEXEC_INTO_AUXOS_BITMAP_HEADER (24 + KEXEC_INTO_AUXOS_BITMAP_RANGES * 16)
+#define KEXEC_INTO_AUXOS_BITMAP_BYTES \
+	(KEXEC_INTO_AUXOS_BITMAP_HEADER + (32ULL << 30) / 4096 / 8)
 
 /*
  * Give AuxOS every page the running kernel provably owns, found at the jump
  * once only CPU 0 is left: the tree carries a zeroed unusable-memory bitmap
- * for it (struct auxkexec_segment) and keeps its /memory.
+ * for it (struct kexec_into_auxos_segment) and keeps its /memory.
  */
 #define KEXEC_INTO_AUXOS_PLAN_FULL_MEM (1U << 0)
 /*
@@ -80,8 +81,8 @@ struct kexec_into_auxos_segment {
 	__u64 len;
 	__u64 dest;		/* the start of a declared destination */
 	/*
-	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_FULL_MEM: the offset of its
-	 * auxiliaryos,unusable-memory data and its length; 0 in every other
+	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_FULL_MEM: the offset of
+	 * its auxiliaryos,unusable-memory data and its length; 0 in every other
 	 * segment.
 	 */
 	__u64 bitmap_reg;
@@ -133,7 +134,7 @@ enum kexec_into_auxos_cmd {
 	KEXEC_INTO_AUXOS_CMD_PLAN,
 	/*
 	 * In: FD, read from offset 0; LEN; ADDR, the start of a declared
-	 * destination; MEM_REG, MEM_SLOTS, EXTRA_REG, EXTRA_SLOTS as in struct
+	 * destination; BITMAP_REG, BITMAP_LEN as in struct
 	 * kexec_into_auxos_segment.
 	 */
 	KEXEC_INTO_AUXOS_CMD_SEGMENT,

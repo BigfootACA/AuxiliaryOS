@@ -80,8 +80,18 @@ First target: a handheld on a QCS7790 SoC (evidence under
 
 ```
 tools/kexec-into-auxos/
-	kexec-into-auxos-core.c, kexec-into-auxos.h,
-	kexec-into-auxos-tramp.S, Kbuild                    the module
+	kexec-into-auxos-core.c                             the module: its state, init and exit
+	kexec-into-auxos-stage.c                            staged pages, copy list, plan, segments, arming
+	kexec-into-auxos-place.c                            where destinations and claimed RAM go
+	kexec-into-auxos-netlink.c                          the generic netlink family
+	kexec-into-auxos-jump.c                             shutting Android down, entering the trampoline
+	kexec-into-auxos-scan.c                             the full-memory scan's page decisions
+	kexec-into-auxos-bitmap.c                           the unusable-memory bitmap
+	kexec-into-auxos-late.c                             placing the ranges at the jump
+	kexec-into-auxos-debug.c                            the survey parameters
+	kexec-into-auxos-internal.h                         what those files share
+	kexec-into-auxos.h, kexec-into-auxos-classify.h,
+	kexec-into-auxos-tramp.S, Kbuild                    the module's ABI, rules, trampoline
 	kexec-into-auxos-load.c, kexec-into-auxos-genl.c,
 	kexec-into-auxos-genl.h (+ libfdt)                  the static loader
 	ksym-insmod.c                                       insmod without KernelSU
@@ -286,7 +296,7 @@ it owns:
   planned with room for that.
 
 `-r` claims leave little contiguous memory below 4 GB: the tablet's 23 MB
-display scanout did not fit. With `-R` (`AUXKEXEC_PLAN_FULL_MEM`), AuxOS
+display scanout did not fit. With `-R` (`KEXEC_INTO_AUXOS_PLAN_FULL_MEM`), AuxOS
 gets Android's /memory as it is, and a list of the pages it must not touch,
 found at the jump:
 
