@@ -260,7 +260,7 @@ memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-self
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
@@ -365,6 +365,7 @@ case_groups(){
 		hive-parsing|hive)printf '%s\n' hive;;
 		registry-editor|registry)printf '%s\n' registry;;
 		window-manager|window)printf '%s\n' window;;
+		window-seat-ime)printf '%s\n' window;;
 		window-latency)printf '%s\n' timer-latency;;
 		ff-focus-buttons|ff)printf '%s\n' ff;;
 		gui-lvgl|gui-accessibility|gui-gfx2d|gui)printf '%s\n' gui;;
@@ -683,7 +684,7 @@ group_runs_case(){
 		all-smp1)group_selected drivers;;
 		video-memory)group_matches_case video;;
 		bootlogo-handoff)group_matches_case bootlogo;;
-		window-manager|window-caps)group_matches_case window;;
+		window-manager|window-caps|window-seat-ime)group_matches_case window;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
 		all-smp1)group_matches_case boot;;
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
@@ -4843,6 +4844,12 @@ run_case "window-caps" 1 yes \
 expect_in "window-caps" "$LOGDIR/window-caps.log" \
 	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
 	'repeated Caps calls retain borrowed form-factor strings without memory growth'
+
+run_case "window-seat-ime" 1 yes \
+	"loglevel=6 driver_selftest=window-seat-ime kernel_only_test"
+expect_in "window-seat-ime" "$LOGDIR/window-seat-ime.log" \
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
+	'window seat IME IPCBus role assignment checks pass'
 
 run_case "window-latency" 1 yes \
 	"loglevel=6 rdinit=/bin/window-latency poweroff_after_test" gpu
