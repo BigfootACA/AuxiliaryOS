@@ -18,3 +18,4 @@ service:
   actions:
     start:
       command: /bin/powerd
+      user: root
