@@ -8,11 +8,11 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 
-extern bool nanosic_attach_debounce_ready(
-	uint64_t now,bool*pending,bool*value,uint64_t*deadline,bool*attached
-);
 extern void nanosic_attach_debounce_queue(
 	uint64_t now,bool attached,bool*pending,bool*value,uint64_t*deadline
+);
+extern bool nanosic_attach_debounce_ready(
+	uint64_t now,bool*pending,bool*value,uint64_t*deadline,bool*attached
 );
 
 static int nanosic_keyboard_selftest(void){
