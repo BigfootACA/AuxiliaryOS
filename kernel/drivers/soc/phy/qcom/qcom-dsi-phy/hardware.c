@@ -257,7 +257,8 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 		phy_write(d,0xe4,d->timing.shared.clk_pre);
 		phy_write(d,0xe8,d->timing.shared.clk_post);
 	}
-	for(unsigned lane=0;lane<DSI_PHY_LANE_COUNT;lane++){
+	/* A C-PHY link drives three trios: lanes 0 to 2. */
+	for(unsigned lane=0;lane<(d->cphy?3U:DSI_PHY_LANE_COUNT);lane++){
 		unsigned o=lane*0x80;
 		lane_write(d,o+0x14,lane?0:3);
 		lane_write(d,o+0x10,0);
@@ -265,6 +266,17 @@ static int dsi_phy_enable_7nm(qcom_dsi_phy*d){
 		lane_write(d,o+0x04,0);
 		lane_write(d,o+0x08,lane==4?0x8a:0x0a);
 		lane_write(d,o+0x18,tx[lane]);
+	}
+	/*
+	 * As the boot firmware's C-PHY lane setup: lane 3 gets only TX_DCTRL 6
+	 * and the clock lane is not used. Configured as a D-PHY lane and clock
+	 * lane, they leave the panel black.
+	 */
+	if(d->cphy){
+		lane_write(d,3*0x80+0x08,0);
+		lane_write(d,3*0x80+0x18,0x06);
+		lane_write(d,4*0x80+0x08,0);
+		lane_write(d,4*0x80+0x18,0);
 	}
 	uint32_t clock_lane=phy_read(d,0xa4)&~(BIT(5)|BIT(6));
 	if(d->config.continuous_clock)clock_lane|=BIT(5)|BIT(6);

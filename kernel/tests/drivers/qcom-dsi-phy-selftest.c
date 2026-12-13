@@ -72,7 +72,10 @@ static bool qcom_dsi_phy_test_v72_strength(uint64_t rate,uint32_t clk_strength,b
 	return good;
 }
 
-/* A C-PHY panel's timing bytes reach TIMING_CTRL as given. */
+/*
+ * A C-PHY panel's timing bytes reach TIMING_CTRL as given, and lane 3 and the
+ * clock lane are set as the boot firmware sets them.
+ */
 static bool qcom_dsi_phy_test_cphy_panel(bool panel_timing){
 	const qcom_dsi_phy_variant variant={
 		.generation=QCOM_DSI_PHY_7NM,.supports_cphy=true,.quirks=DSI_PHY_QUIRK_V7_2,
@@ -100,8 +103,15 @@ static bool qcom_dsi_phy_test_cphy_panel(bool panel_timing){
 	state.lane.ops=&qcom_dsi_phy_ops;
 	state.lane.private=&state;
 	registers[0x140/4]=BIT(0);
+	for(unsigned lane=3;lane<5;lane++){
+		registers[(0x208+lane*0x80)/4]=0xa5;
+		registers[(0x218+lane*0x80)/4]=0xa5;
+	}
 	good=!qcom_dsi_phy_ops.configure(&state.lane,&config)&&
-		!dsi_phy_program_hardware(&state);
+		!dsi_phy_program_hardware(&state)&&
+		registers[0x208/4]==0x0a&&registers[0x218/4]==0x40&&
+		registers[0x388/4]==0&&registers[0x398/4]==0x06&&
+		registers[0x408/4]==0&&registers[0x418/4]==0;
 	if(panel_timing)
 		good=good&&registers[0xb4/4]==0&&
 			registers[0xc4/4]==0x23&&registers[0xc8/4]==0x23&&registers[0xcc/4]==0x08&&
@@ -376,7 +386,8 @@ static int qcom_dsi_phy_clock_selftest(void){
 		"de-emphasis with panel clk-strength selects STR_SWI_CAL 7");
 	check(qcom_dsi_phy_test_v72_strength(1500000001ULL,0x99,true,0,0x88),
 		"above 1.5 Gbps panel clk-strength is ignored");
-	check(qcom_dsi_phy_test_cphy_panel(true),"write a C-PHY panel's timing bytes as given");
+	check(qcom_dsi_phy_test_cphy_panel(true),"write a C-PHY panel's timing bytes and leave lane 3 and the clock lane unused");
+	check(qcom_dsi_phy_test_cphy_panel(false),"leave lane 3 and the clock lane unused with calculated C-PHY timing");
 	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",0,0),"resolve mainline PHY0 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",1,0),"resolve mainline PHY1 clock IDs 0 and 1");
 	check(qcom_dsi_phy_test_clock_ids("qcom,kalama","qcom,dsi-phy-v5.2",0,0),"resolve downstream PHY0 clock IDs 0 and 1");
