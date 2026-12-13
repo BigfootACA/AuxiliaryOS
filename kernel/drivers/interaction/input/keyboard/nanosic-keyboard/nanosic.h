@@ -214,6 +214,8 @@ extern void nanosic_attach_debounce_queue(
 extern bool nanosic_attach_debounce_ready(
 	uint64_t now,bool*pending,bool*value,uint64_t*deadline,bool*attached
 );
+extern bool nanosic_attach_report(nanosic*nano,uint8_t reported);
+extern void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned length);
 extern void nanosic_load_touchpad_edges(nanosic*nano);
 extern int nanosic_start_wake_irq(nanosic*nano);
 extern int nanosic_stop_irqs(nanosic*nano);

@@ -273,6 +273,15 @@ static void nanosic_queue_attach(nanosic*nano,bool attached){
 	spinlock_unlock_irqrestore(&nano->attach_lock,flags);
 }
 
+bool nanosic_attach_report(nanosic*nano,uint8_t reported){
+	if(!nano)return false;
+	reported&=NANOSIC_ATTACH_REPORTED;
+	if(reported==nano->attach_state)return false;
+	nano->attach_state=reported;
+	nanosic_queue_attach(nano,!!(reported&NANOSIC_ATTACH_CONNECTED));
+	return true;
+}
+
 static int nanosic_attach_thread(void*arg){
 	nanosic*nano=arg;
 	for(;;){
@@ -337,7 +346,7 @@ int nanosic_stop_attach_worker(nanosic*nano){
 	return 0;
 }
 
-static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned length){
+void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned length){
 	const uint8_t*d=report+2;
 	uint8_t attach;
 	if(length<5)return;
@@ -369,9 +378,7 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 		case 0xa2:
 			if(length<8)return;
 			attach=d[7]&NANOSIC_ATTACH_REPORTED;
-			if(attach==nano->attach_state)break;
-			nano->attach_state=attach;
-			nanosic_queue_attach(nano,!!(attach&NANOSIC_ATTACH_CONNECTED));
+			if(!nanosic_attach_report(nano,attach))break;
 			dev_debug(
 				&nano->dev,
 				"keyboard %s%s%s",

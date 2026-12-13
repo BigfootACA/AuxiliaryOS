@@ -295,6 +295,7 @@ VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
 VALID_GROUPS="$VALID_GROUPS task-ref-warn"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
+VALID_GROUPS="$VALID_GROUPS nanosic"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
@@ -321,6 +322,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES security-capability"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES nanosic-keyboard"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
@@ -6307,6 +6309,12 @@ run_case "window-seat-ime" 1 yes \
 expect_in "window-seat-ime" "$LOGDIR/window-seat-ime.log" \
 	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	'window seat IME IPCBus role assignment checks pass'
+
+run_case "nanosic-keyboard" 1 yes \
+	"loglevel=6 driver_selftest=nanosic-keyboard kernel_only_test"
+expect_in "nanosic-keyboard" "$LOGDIR/nanosic-keyboard.log" \
+	'Nanosic attach debounce selftest: PASS' \
+	'the production vendor-report path debounces attach and detach'
 
 run_case "window-latency" 1 yes \
 	"loglevel=6 rdinit=/bin/window-latency poweroff_after_test" gpu
