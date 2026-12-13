@@ -39,7 +39,7 @@ void mm_pinned_merge_locked(mm_struct*mm,vm_area**released){
 			node=next;
 			continue;
 		}
-	mm_area_resize_locked(mm,area,area->start,tail->end);
+		mm_area_resize_locked(mm,area,area->start,tail->end);
 		remove_area_locked(mm,tail);
 		/* Pinned, policy and page releases can wait for their last reference. */
 		defer_area_release_locked(tail,released);

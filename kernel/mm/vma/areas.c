@@ -352,13 +352,13 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	for(va=a->start;va<a->end;){
 		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL){
 			// a hole ends the run
-		unmap_run(mm,a,run_start,run,n);
+			unmap_run(mm,a,run_start,run,n);
 			n=0;
 			va=mm_walk_next(va,d,lvl,a->end);
 			continue;
 		}
 		if(n==UNMAP_RUN_MAX){
-				unmap_run(mm,a,run_start,run,n);
+			unmap_run(mm,a,run_start,run,n);
 			n=0;
 		}
 		if(!n)run_start=va;

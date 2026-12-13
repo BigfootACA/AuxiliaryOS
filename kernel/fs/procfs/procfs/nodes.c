@@ -300,7 +300,10 @@ static int bind_proc_task(proc_node*n){
 		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
 	int r=task_ptrace_mm_environ_get(t,mode,&n->mm,&n->environment);
 	if(r){
-		if(r==ESRCH&&(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return 0;
+		if(r==ESRCH&&(
+			(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)||
+			(t->scope==TASK_KERN&&
+			(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS))))return 0;
 		return r;
 	}
 	if(!mm_object_get(n->mm)){
