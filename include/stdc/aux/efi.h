@@ -4,6 +4,7 @@
 #define _AUX_EFI_H
 
 #include<stdint.h>
+#include<aux/permissions.h>
 #define AUX_EFI_BUS_PATH "/kernel/efi"
 #define AUX_EFI_LIST_MAX 64U
 #define AUX_EFI_PATH_MAX 1024U
@@ -12,7 +13,6 @@
 #define AUX_EFI_VM_RAM_ORDER_MAX 19U
 #define AUX_EFI_VM_BOOT_DISK_MAX 256U
 #define AUX_EFI_BOOT_GID 900U
-#define AUX_EFI_EXEC_GID 1006U
 
 typedef enum aux_efi_domain_state{
 	AUX_EFI_DOMAIN_LIVE=0,
