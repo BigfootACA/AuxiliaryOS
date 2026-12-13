@@ -359,6 +359,7 @@ case_group(){
 		of-api|of-api-*) echo of-api;;
 		bluetooth|bluetooth-backend) echo bluetooth;;
 		media-gst) echo media;;
+		nanosic-keyboard) echo nanosic;;
 		crypto-user) echo crypto;;
 		userdata-qemu-fixtures) echo userdata;;
 		gesture-seat-ownership) echo gesture;;
