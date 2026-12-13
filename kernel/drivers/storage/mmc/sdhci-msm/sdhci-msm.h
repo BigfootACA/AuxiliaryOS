@@ -341,6 +341,7 @@ struct qcom_sdhci{
 	bool mapped;
 	bool preparing;
 	bool finishing;
+	bool cancel_pending;
 	bool reset_pending;
 	bool writing;
 	bool sdio_irq_enabled;

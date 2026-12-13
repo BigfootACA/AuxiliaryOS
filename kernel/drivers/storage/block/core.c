@@ -518,12 +518,16 @@ static bool blk_request_try_merge(request*dst,request*src){
 }
 
 static void blk_plug_add(blk_plug*plug,request*r){
-	for(request*current=plug->head;current;current=current->next)
+	for(request*current=plug->head;current;current=current->next){
+		if(current->queue==r->queue&&current->barrier)break;
 		if(blk_request_try_merge(current,r))return;
+	}
 	if(plug->tail)plug->tail->next=r;
 	else plug->head=r;
 	plug->tail=r;
 }
+
+static spinlock blk_plug_owner_lock=spinlock_initiator;
 
 static void blk_plug_splice(blk_plug*from,blk_plug*to){
 	request*r,*next;
@@ -577,28 +581,49 @@ void blk_start_plug(blk_plug*plug){
 	if(!plug)return;
 	owner=task_current();
 	if(!sched_is_enabled())owner=NULL;
+	spinlock_lock(&blk_plug_owner_lock);
 	*plug=(blk_plug){.owner=owner,.parent=owner?owner->blk_plug:NULL};
 	if(owner)owner->blk_plug=plug;
+	spinlock_unlock(&blk_plug_owner_lock);
 }
 
 void blk_finish_plug(blk_plug*plug){
+	blk_plug*parent;
+	task*owner;
+	bool linked=false;
 	if(!plug)return;
-	if(plug->owner&&plug->owner->blk_plug==plug){
-		plug->owner->blk_plug=plug->parent;
-		if(plug->parent)blk_plug_splice(plug,plug->parent);
-		else blk_plug_flush(plug);
-	}else blk_plug_flush(plug);
+	spinlock_lock(&blk_plug_owner_lock);
+	parent=plug->parent;
+	owner=plug->owner;
+	if(owner&&owner->blk_plug==plug&&(!parent||parent->owner==owner)){
+		plug->owner->blk_plug=parent;
+		linked=true;
+	}
 	plug->owner=NULL,plug->parent=NULL;
+	spinlock_unlock(&blk_plug_owner_lock);
+	if(linked&&parent)blk_plug_splice(plug,parent);
+	else blk_plug_flush(plug);
 }
 
 static void blk_plug_flush_stack(blk_plug*plug){
+	blk_plug*parent;
 	if(!plug)return;
-	blk_plug_flush_stack(plug->parent);
+	spinlock_lock(&blk_plug_owner_lock);
+	parent=plug->parent;
+	plug->owner=NULL,plug->parent=NULL;
+	spinlock_unlock(&blk_plug_owner_lock);
+	blk_plug_flush_stack(parent);
 	blk_plug_flush(plug);
 }
 
 void blk_task_flush_plug(task*t){
-	if(t)blk_plug_flush_stack(t->blk_plug);
+	blk_plug*plug;
+	if(!t)return;
+	spinlock_lock(&blk_plug_owner_lock);
+	plug=t->blk_plug;
+	t->blk_plug=NULL;
+	spinlock_unlock(&blk_plug_owner_lock);
+	blk_plug_flush_stack(plug);
 }
 
 static void blk_stat_begin(bio*b){
@@ -647,15 +672,16 @@ void bio_endio(bio*b,int status){
 		request*r=b->request;
 		request_queue*q=r->queue;
 		bool sync_context=sched_is_enabled()&&sched_can_block();
-		bool finish_sync=false;
+		bool finish_sync=false,dispatching;
 		uintn_t flags=spinlock_lock_irqsave(&q->lock);
 		if(r->state==BLK_REQUEST_IN_FLIGHT){
 			r->status=status;
 			r->state=BLK_REQUEST_COMPLETED;
 			r->next=NULL;
+			dispatching=r->dispatching;
 			finish_sync=sync_context&&r->bios&&r->bios->waiter&&
-				!r->post_flush&&!r->dispatching;
-			if(!finish_sync){
+				!r->post_flush&&!dispatching;
+			if(!finish_sync&&!dispatching){
 				if(q->completed_tail)q->completed_tail->next=r;
 				else q->completed_head=r;
 				q->completed_tail=r;
@@ -665,7 +691,7 @@ void bio_endio(bio*b,int status){
 				blk_finish_request(r);
 				return;
 			}
-			if(sched_is_enabled()&&!r->dispatching)
+			if(sched_is_enabled()&&!dispatching)
 				queue_work(system_highpri_wq,&q->work);
 			return;
 		}

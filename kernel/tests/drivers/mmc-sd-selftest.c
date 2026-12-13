@@ -14,6 +14,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/signal.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/storage/block.h>
@@ -31,7 +32,9 @@ typedef struct sd_test{
 	unsigned int width, block_length, reads, largest, clock, ios_voltage;
 	unsigned switch_mode,voltage_switches,tuning_calls;
 	unsigned fail_opcode;
-	bool spec3,tuning_fail,fail_voltage;
+	mmc_request*deferred_request;
+	completion deferred_entered;
+	bool spec3,tuning_fail,fail_voltage,defer_request;
 }sd_test;
 
 static size_t passed,failed;
@@ -45,6 +48,14 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 	sd_test*test=container_of(host,sd_test,host);
 	mmc_command*command=request->cmd;
 	memzero(command->resp,sizeof(command->resp));
+	if(test->defer_request){
+		if(request->data&&(request->data->flags&MMC_DATA_READ))
+			memset(request->data->buf,0x5a,
+				request->data->blocks*request->data->blksz);
+		test->deferred_request=request;
+		complete(&test->deferred_entered);
+		return 0;
+	}
 	if(test->fail_opcode&&command->opcode==test->fail_opcode){
 		command->error=ETIMEDOUT;
 		request->done(request);
@@ -260,6 +271,77 @@ static int sd_test_detach_worker(void*context){
 	return 0;
 }
 
+typedef struct sd_wait_fixture{
+	sd_test*test;
+	completion done;
+	bool block_io;
+	uint8_t data[512];
+	int result;
+}sd_wait_fixture;
+
+static int sd_test_blocking_command(void*context){
+	sd_wait_fixture*fixture=context;
+	if(fixture->block_io)
+		fixture->result=mmc_read_blocks(fixture->test->host.card,0,1,fixture->data);
+	else{
+		mmc_command command={.opcode=13,.flags=MMC_RSP_PRESENT};
+		fixture->result=mmc_send_cmd(&fixture->test->host,&command,NULL);
+	}
+	complete(&fixture->done);
+	return 0;
+}
+
+static void sd_test_uninterruptible_request_wait(sd_test*test,bool block_io){
+	sd_wait_fixture fixture={.test=test,.result=EINPROGRESS};
+	task*worker=NULL;
+	bool started=false;
+	int code;
+	fixture.block_io=block_io;
+	completion_init(&fixture.done,"sd-request-wait-done");
+	completion_init(&test->deferred_entered,"sd-request-deferred-entered");
+	test->deferred_request=NULL,test->defer_request=true;
+	worker=task_create_kernel_ex("sd-request-wait",sd_test_blocking_command,
+		&fixture,TASK_PRIORITY_DEFAULT,false);
+	check(worker!=NULL,"create a signal-interrupted MMC request waiter");
+	if(!worker)goto out;
+	worker->signals=signal_state_new();
+	if(!worker->signals){
+		check(false,"start the MMC request waiter");
+		task_free(worker),worker=NULL;
+		goto out;
+	}
+	if(task_start(worker)){
+		check(false,"start the MMC request waiter");
+		task_free(worker),worker=NULL;
+		goto out;
+	}
+	started=true;
+	while(wait_for_completion(&test->deferred_entered)!=0)task_yield();
+	check(!signal_send(worker,SIGUSR1,SI_KERNEL,0),
+		"signal the caller while its request remains owned by the host");
+	check(wait_for_completion_timeout(&fixture.done,50)==ETIMEDOUT,
+		"an accepted MMC request cannot return on signal before completion");
+	if(test->deferred_request&&test->deferred_request->done){
+		mmc_request*request=test->deferred_request;
+		test->deferred_request=NULL;
+		request->done(request);
+	}
+	while(wait_for_completion(&fixture.done)!=0)task_yield();
+	check(!task_join(worker,&code)&&!code&&!fixture.result&&
+		(!block_io||fixture.data[0]==0x5a),
+		"MMC request storage remains live through the host callback");
+	worker=NULL,started=false;
+out:
+	if(test->deferred_request&&test->deferred_request->done){
+		mmc_request*request=test->deferred_request;
+		test->deferred_request=NULL;
+		request->done(request);
+	}
+	if(worker&&started)task_join(worker,&code);
+	else if(worker)task_free(worker);
+	test->defer_request=false;
+}
+
 static void sd_test_queue_teardown(sd_test*test){
 	uint8_t buffer[512];
 	bio_vec vec={.data=buffer,.len=sizeof(buffer)};
@@ -334,6 +416,7 @@ static int mmc_sd_selftest(void){
 	test.host.dev=&test.dev;
 	check(!(r=mmc_add_host(&test.host)),"register a native SD host");
 	if(r)goto done;
+	sd_test_uninterruptible_request_wait(&test,false);
 	check(mmc_sd_attach(&test.host)==ENOMEDIUM&&!test.host.card,
 		"an empty removable slot does not publish storage");
 	test.present=true,test.high_capacity=true;
@@ -351,6 +434,7 @@ static int mmc_sd_selftest(void){
 	test.fail_opcode=0;
 	check(!(r=mmc_sd_attach(&test.host)),"discover SDHC storage through the MMC host API");
 	if(!r){
+		sd_test_uninterruptible_request_wait(&test,true);
 		check(sd_test_stop_probe(&test),
 			"stop the SDHC block probe before direct command checks");
 		check(test.host.card->capacity==8192&&!test.host.card->byte_addressed&&test.width==4,

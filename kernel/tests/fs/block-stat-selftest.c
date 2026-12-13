@@ -509,6 +509,33 @@ static void test_request_flags(void){
 	fixture->disk.write_caching=true;
 	{
 		bio_vec vectors[2]={
+			{.data=data,.len=sizeof(data)},
+			{.data=data,.len=sizeof(data)},
+		};
+		bio bios[3]={
+			{.disk=&fixture->disk,.sector=4,.op=BIO_WRITE,.vecs=&vectors[0],
+				.vec_count=1,.bytes=sizeof(data)},
+			{.disk=&fixture->disk,.op=BIO_FLUSH,.opf=REQ_SYNC},
+			{.disk=&fixture->disk,.sector=5,.op=BIO_WRITE,.vecs=&vectors[1],
+				.vec_count=1,.bytes=sizeof(data)},
+		};
+		blk_plug plug;
+		unsigned submitted=0;
+		blk_trace_clear(fixture);
+		blk_start_plug(&plug);
+		for(unsigned i=0;i<ARRAY_SIZE(bios);i++){
+			r=submit_bio(&bios[i]);
+			if(r)break;
+			submitted++;
+		}
+		blk_finish_plug(&plug);
+		for(unsigned i=0;i<submitted;i++)
+			while(wait_for_completion(&bios[i].done)!=0)task_yield();
+		check(submitted==3&&blk_trace_matches(fixture,"WFW",REQ_SYNC),
+			"plug merge keeps writes on opposite sides of a flush barrier");
+	}
+	{
+		bio_vec vectors[2]={
 			{.data=data,.len=BLOCK_SECTOR_SIZE},
 			{.data=data,.len=BLOCK_SECTOR_SIZE},
 		};

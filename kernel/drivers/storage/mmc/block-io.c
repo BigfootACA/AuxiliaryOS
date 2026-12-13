@@ -16,16 +16,6 @@
 #define MMC_BUSY_TIMEOUT_MS 10000U
 #define MMC_BUSY_FALLBACK_SPINS 1000000U
 
-typedef struct mmc_sync_request{
-	completion done;
-	mmc_request*request;
-}mmc_sync_request;
-
-static void mmc_sync_done(mmc_request*request){
-	mmc_sync_request*sync=request?request->private:NULL;
-	if(sync)complete(&sync->done);
-}
-
 static int mmc_wait_while_busy(mmc_host*host){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+MMC_BUSY_TIMEOUT_MS:0;
 	unsigned spins=MMC_BUSY_FALLBACK_SPINS;
@@ -61,7 +51,6 @@ static int mmc_rw_blocks(
 	mmc_command cmd,stop;
 	mmc_data data;
 	mmc_request request;
-	mmc_sync_request sync;
 	uint64_t bytes;
 	int r;
 	if(unlikely(!card||!card->host||!card->block_size||!blocks||!buf))RET(EINVAL);
@@ -96,24 +85,14 @@ static int mmc_rw_blocks(
 		.opcode=12,
 		.flags=MMC_RSP_PRESENT|MMC_RSP_BUSY|MMC_RSP_CRC|MMC_RSP_OPCODE,
 	};
-	sync=(mmc_sync_request){.request=&request};
-	completion_init(&sync.done,"mmc-request");
 	request=(mmc_request){
 		.cmd=&cmd,
 		.data=&data,
 		.stop=blocks>1?&stop:NULL,
-		.done=mmc_sync_done,
-		.private=&sync,
 	};
 	if(crypto&&crypto->valid&&
 	   (r=card->host->ops->crypto_prepare(card->host,&request)))return r;
-	r=mmc_submit_request(card->host,&request);
-	if(!r){
-		wait_for_completion(&sync.done);
-		if(cmd.error)r=cmd.error;
-		else if(data.error)r=data.error;
-		else if(stop.error)r=stop.error;
-	}
+	r=mmc_wait_for_req(card->host,&request);
 	if(card->host->ops->crypto_finish)
 		card->host->ops->crypto_finish(card->host,&request,!r);
 	if(r)return r;

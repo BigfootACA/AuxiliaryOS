@@ -175,6 +175,8 @@ void qcom_sdhci_release(qcom_sdhci *sdhci)
 {
 	if (!sdhci)
 		return;
+	if (sdhci->request_wq)
+		flush_workqueue(sdhci->request_wq);
 	(void)qcom_sdhci_crypto_release(sdhci);
 	qcom_sdhci_cqe_free(sdhci);
 	qcom_sdhci_power_release(sdhci);

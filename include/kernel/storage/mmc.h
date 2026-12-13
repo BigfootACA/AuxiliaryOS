@@ -139,6 +139,8 @@ struct mmc_request{
 };
 struct mmc_host_ops{
 	int(*request)(mmc_host*host,mmc_request*mrq);
+	/* Abort an accepted request and complete it through the normal callback. */
+	int(*cancel_request)(mmc_host*host,mmc_request*mrq);
 	int(*set_ios)(mmc_host*host,unsigned clock,unsigned bus_width,bool power);
 	int(*get_cd)(mmc_host*host);
 	int(*get_ro)(mmc_host*host);

@@ -14,6 +14,14 @@
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 
+#define MMC_REQUEST_TIMEOUT_MS 30000U
+
+#ifdef CONFIG_FULL_SELFTEST
+static unsigned mmc_request_timeout_ms=MMC_REQUEST_TIMEOUT_MS;
+#else
+#define mmc_request_timeout_ms MMC_REQUEST_TIMEOUT_MS
+#endif
+
 #define MMC_OP_COND_TIMEOUT_MS 1000U
 #define MMC_OP_COND_INTERVAL_US 1000U
 #define MMC_OP_COND_SPINS 1000000U
@@ -53,21 +61,125 @@ typedef struct mmc_sync_request{
 	completion done;
 }mmc_sync_request;
 
+typedef struct mmc_async_sync_request{
+	completion done;
+	mmc_request request;
+	mmc_command cmd,stop;
+	mmc_data data;
+	void*buffer;
+	size_t bytes;
+	volatile uint32_t refs;
+}mmc_async_sync_request;
+
 static void mmc_sync_done(mmc_request*request){
 	complete(request->private);
+}
+
+static void mmc_async_sync_put(mmc_async_sync_request*sync){
+	if(__atomic_sub_fetch(&sync->refs,1,__ATOMIC_ACQ_REL))return;
+	free(sync->buffer);
+	free(sync);
+}
+
+static void mmc_async_sync_done(mmc_request*request){
+	mmc_async_sync_request*sync=request?request->private:NULL;
+	if(!sync)return;
+	complete(&sync->done);
+	mmc_async_sync_put(sync);
+}
+
+/* No-cancel hosts must not keep pointers into this caller's stack. */
+static int mmc_wait_for_req_no_cancel(mmc_host*host,mmc_request*request){
+	mmc_async_sync_request*sync;
+	int r,wait_result;
+	if(!(sync=zalloc(sizeof(*sync))))return ENOMEM;
+	completion_init(&sync->done,"mmc-async-cmd");
+	sync->cmd=*request->cmd;
+	if(request->stop)sync->stop=*request->stop;
+	if(request->data){
+		if(request->data->crypto){
+			free(sync);
+			return ENOTSUP;
+		}
+		if(request->data->blksz&&
+			request->data->blocks>SIZE_MAX/request->data->blksz){
+			free(sync);
+			return EOVERFLOW;
+		}
+		sync->bytes=request->data->blocks*request->data->blksz;
+		sync->data=*request->data;
+		if(sync->bytes){
+			if(!request->data->buf||!(sync->buffer=malloc(sync->bytes))){
+				free(sync->buffer),free(sync);
+				return request->data->buf?ENOMEM:EINVAL;
+			}
+			if(!(sync->data.flags&MMC_DATA_READ))
+				memcpy(sync->buffer,request->data->buf,sync->bytes);
+		}
+		sync->data.buf=sync->buffer;
+	}
+	sync->request=*request;
+	sync->request.cmd=&sync->cmd;
+	sync->request.stop=request->stop?&sync->stop:NULL;
+	sync->request.data=request->data?&sync->data:NULL;
+	sync->request.done=mmc_async_sync_done;
+	sync->request.private=sync;
+	__atomic_store_n(&sync->refs,2,__ATOMIC_RELEASE);
+	if((r=mmc_submit_request(host,&sync->request))){
+		mmc_async_sync_put(sync);
+		mmc_async_sync_put(sync);
+		return r;
+	}
+	wait_result=wait_for_completion_handoff_timeout(
+		&sync->done,mmc_request_timeout_ms
+	);
+	if(wait_result){
+		r=wait_result==ETIMEDOUT?ETIMEDOUT:wait_result;
+		request->cmd->error=r;
+		if(request->data)request->data->error=r;
+		if(request->stop)request->stop->error=r;
+		if(wait_result==ETIMEDOUT)
+			log_warn("MMC host %s cannot cancel timed out request",
+				host->name?:"?");
+	}else{
+		*request->cmd=sync->cmd;
+		if(request->data){
+			request->data->error=sync->data.error;
+			if(sync->bytes&&(sync->data.flags&MMC_DATA_READ))
+				memcpy(request->data->buf,sync->buffer,sync->bytes);
+		}
+		if(request->stop)*request->stop=sync->stop;
+		r=request->cmd->error;
+		if(!r&&request->data)r=request->data->error;
+		if(!r&&request->stop)r=request->stop->error;
+	}
+	mmc_async_sync_put(sync);
+	return r;
 }
 
 int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 	mmc_sync_request sync;
 	mmc_request local;
-	int r;
+	int r,wait_result;
 	if(unlikely(!host||!request||!request->cmd))return EINVAL;
+	if(!host->ops||!host->ops->cancel_request)
+		return mmc_wait_for_req_no_cancel(host,request);
 	local=*request;
 	local.done=mmc_sync_done;
 	local.private=&sync;
 	completion_init(&sync.done,"mmc-cmd");
 	if((r=mmc_submit_request(host,&local)))return r;
-	wait_for_completion(&sync.done);
+	wait_result=wait_for_completion_handoff_timeout(
+		&sync.done,MMC_REQUEST_TIMEOUT_MS
+	);
+	if(wait_result==ETIMEDOUT){
+		bool canceled=false;
+		int cancel=host->ops->cancel_request(host,&local);
+		canceled=cancel==0||cancel==EBUSY;
+		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
+		if(canceled)return ETIMEDOUT;
+	}else if(wait_result!=0)
+		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
 	if(request->cmd->error)return request->cmd->error;
 	if(request->data&&request->data->error)return request->data->error;
 	if(request->stop&&request->stop->error)return request->stop->error;

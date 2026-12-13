@@ -156,6 +156,99 @@ static void block_test_identity_lifetime(void){
 	free(child),free(parent);
 }
 
+typedef struct block_release_test{
+	gendisk disk;
+	request_queue queue;
+	completion release_entered,release_continue;
+	unsigned releases;
+	bool hold_release;
+}block_release_test;
+
+static int block_test_release_close(void*data){
+	file*opened=data;
+	file_unref(opened);
+	return 0;
+}
+
+static int block_test_release_submit(gendisk*d,bio*b){
+	(void)d;
+	bio_endio(b,0);
+	return 0;
+}
+
+static void block_test_release(gendisk*d){
+	block_release_test*test=d?d->private:NULL;
+	if(test){
+		test->releases++;
+		if(test->hold_release){
+			complete(&test->release_entered);
+			while(wait_for_completion_uninterruptible(&test->release_continue)!=0)
+				task_yield();
+		}
+	}
+}
+
+static const block_device_operations block_test_release_ops={
+	.submit=block_test_release_submit,
+	.release=block_test_release,
+};
+
+static void block_test_partition_release(void){
+	block_release_test*test=zalloc(sizeof(*test));
+	file*opened=NULL;
+	task*closer=NULL;
+	int code;
+	if(!test){
+		check(false,"allocate a partition release fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,81);
+	test->disk.capacity=32U;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_test_release_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"partition-release",sizeof(test->disk.name));
+	completion_init(&test->release_entered,"block-release-entered");
+	completion_init(&test->release_continue,"block-release-continue");
+	if(add_disk(&test->disk)||blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
+		check(false,"publish a partition release fixture");
+		if(test->disk.registry_registered)del_disk(&test->disk);
+		free(test);
+		return;
+	}
+	check(file_open(NULL,&opened,"/dev/partition-release1",FILE_READ)==0&&opened,
+		"open a partition whose parent owns the release callback");
+	if(opened)file_unref(opened);
+	check(test->releases==0,
+		"closing a partition does not invoke the parent disk release callback");
+	check(file_open(NULL,&opened,"/dev/partition-release",FILE_READ)==0&&opened,
+		"open the parent for release/removal race coverage");
+	if(opened){
+		test->hold_release=true;
+		closer=task_create_kernel_ex("block-release-close",
+			block_test_release_close,opened,TASK_PRIORITY_DEFAULT,false);
+	}
+	if(opened&&(!closer||task_start(closer))){
+		check(false,"start the final-close callback");
+		test->hold_release=false;
+		file_unref(opened);
+		opened=NULL;
+	}else if(opened){
+		while(wait_for_completion(&test->release_entered)!=0)task_yield();
+		check(del_disk(&test->disk)==EBUSY&&test->disk.registered,
+			"disk removal waits for the final-close release callback");
+		complete(&test->release_continue);
+		check(!task_join(closer,&code)&&!code,
+			"finish the final-close callback before removal retry");
+		opened=NULL;
+	}
+	test->hold_release=false;
+	check(del_disk(&test->disk)==0,"remove the partition release fixture");
+	free(test);
+}
+
 static __attribute__((noinline)) void block_test_partition_formats(void){
 	gendisk*disk=NULL;
 	uint8_t sector[BLOCK_SECTOR_SIZE]={0};
@@ -2342,6 +2435,29 @@ static void block_selftest(void){
 		check(blk_write(d,2,in,sizeof(in))==EROFS,"reject writes to a read-only disk");
 		d->read_only=false;
 		check(blk_flush(d)==0,"flush a RAM disk");
+		{
+			uint8_t data[BLOCK_SECTOR_SIZE]={0};
+			bio_vec vecs[2]={
+				{.data=data,.len=sizeof(data)},
+				{.data=data,.len=sizeof(data)},
+			};
+			bio bios[2]={
+				{.disk=d,.sector=4,.op=BIO_READ,.vecs=&vecs[0],
+					.vec_count=1,.bytes=sizeof(data)},
+				{.disk=d,.sector=5,.op=BIO_READ,.vecs=&vecs[1],
+					.vec_count=1,.bytes=sizeof(data)},
+			};
+			uintn_t flags;
+			bool empty;
+			int first=submit_bio_wait(&bios[0]);
+			int second=first?first:submit_bio_wait(&bios[1]);
+			flags=spinlock_lock_irqsave(&d->queue->lock);
+			empty=!d->queue->head&&!d->queue->completed_head&&
+				!d->queue->in_flight;
+			spinlock_unlock_irqrestore(&d->queue->lock,flags);
+			check(!first&&!second&&empty,
+				"finish idle synchronous requests without retaining queue links");
+		}
 		check(!file_open(NULL,&opened,"/dev/blk-test",FILE_READ),
 			"open a disk while testing removal");
 		check(del_disk(d)==EBUSY&&d->registered,
@@ -2358,6 +2474,7 @@ static void block_selftest(void){
 	block_test_bio_completion_order();
 	block_test_virtio_sync_completion();
 	block_test_partition_lifetime();
+	block_test_partition_release();
 	block_test_bio_durability();
 	block_test_loop_flush();
 	block_test_virtio_used_length();

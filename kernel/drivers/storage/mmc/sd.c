@@ -30,7 +30,7 @@ static int sd_command(mmc_host*host,unsigned opcode,uint32_t arg,uint32_t flags,
 	int r;
 	completion_init(&done,"sd-command");
 	if((r=mmc_submit_request(host,&request))!=0)return r;
-	wait_for_completion(&done);
+	while(wait_for_completion_uninterruptible(&done)!=0)task_yield();
 	if(command.error)return command.error;
 	if(opcode==55&&!(command.resp[0]&BIT(5)))return ENOTSUP;
 	if((flags&MMC_RSP_OPCODE)&&!(flags&MMC_RSP_136)&&opcode!=3&&opcode!=8&&
