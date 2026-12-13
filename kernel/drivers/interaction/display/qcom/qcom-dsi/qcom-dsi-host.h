@@ -413,6 +413,7 @@ extern uint32_t dsi_timing_hdisplay(const qcom_dsi *d, const display_timing *mod
  * transfer time keeps the vendor's 24bpp, byte-packed setup.
  */
 extern bool dsi_panel_rate_link(const qcom_dsi *d);
+extern uint32_t dsi_video_link_format(const qcom_dsi *d);
 extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
 extern void dsi_output_kick(qcom_dsi*d);

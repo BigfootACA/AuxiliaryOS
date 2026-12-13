@@ -356,6 +356,18 @@ static void dsi_program_timing(qcom_dsi*d,const display_timing*m){
 	}
 }
 
+/*
+ * The video engine's destination format. A panel-rate link carries the
+ * panel's own bpp, as downstream programs it (a 10-bpc DSC video link goes
+ * as RGB101010; RGB888 there overruns the lane FIFOs), except a DSC link
+ * without widebus, which downstream dsi_display.c sends as RGB888, as other
+ * DSC links are.
+ */
+uint32_t dsi_video_link_format(const qcom_dsi*d){
+	if(dsi_panel_rate_link(d)&&(!d->dsc||dsi_wide_bus_enabled(d)))return d->format;
+	return d->dsc?MIPI_DSI_FMT_RGB888:d->format;
+}
+
 static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	bool force_clock_lane_hs;
 	uint32_t format=d->dsc?MIPI_DSI_FMT_RGB888:d->format;
@@ -365,7 +377,7 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	dsi_program_timing(d,m);
 	if(d->mode_flags&MIPI_DSI_MODE_VIDEO){
 		traffic=(d->mode_flags&MIPI_DSI_MODE_VIDEO_BURST)?2U:(d->mode_flags&MIPI_DSI_MODE_VIDEO_SYNC_PULSE)?0U:1U;
-		value=(d->channel&3U)|(dsi_video_format(format)<<4)|(traffic<<8)|BIT(12)|BIT(15);
+		value=(d->channel&3U)|(dsi_video_format(dsi_video_link_format(d))<<4)|(traffic<<8)|BIT(12)|BIT(15);
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_HSE)value|=DSI_VID_PULSE_MODE_HSA_HE;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HFP)value|=DSI_VID_HFP_POWER_STOP;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HBP)value|=DSI_VID_HBP_POWER_STOP;

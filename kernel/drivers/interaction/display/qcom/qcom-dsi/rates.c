@@ -158,7 +158,9 @@ int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode){
 	uint64_t bytes;
 	uint64_t source_htotal;
 	uint64_t wire_htotal;
-	unsigned bpp=dsi_format_bpp(d->format);
+	/* A video link is clocked for the format its engine sends, as downstream sizes it by dst_format. */
+	uint32_t format=(d->mode_flags&MIPI_DSI_MODE_VIDEO)?dsi_video_link_format(d):d->format;
+	unsigned bpp=dsi_format_bpp(format);
 	if(unlikely(!mode||!bpp||!d->lanes))return EINVAL;
 	if (d->downstream && !d->cphy && !(d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	    (d->downstream_transfer_time_us || d->downstream_clockrate))

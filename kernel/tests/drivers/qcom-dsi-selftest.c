@@ -716,6 +716,47 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		d->downstream_mode.clock_khz==915552&&d->format==MIPI_DSI_FMT_RGB101010,
 		"join two RGB101010 video links into the full display timing");
 	check(!r&&d->sync_dual,"broadcast panel writes to both links without broadcast-mode");
+	{
+		/* A panel-rate link: a declared link rate and no transfer time. */
+		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		bool rate_link=!r&&timing>=0&&
+			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-clockrate",0x2d381490)&&
+			!dsi_downstream_resolve(d)&&d->dsc&&dsi_panel_rate_link(d);
+		bool was_6g=d->is_6g;
+		uint32_t was_version=d->hw_version;
+		uint32_t widebus,narrow;
+		uint32_t was_format=d->format;
+		uint64_t pixel_10bpc=0,byte_10bpc=0,pixel_8bpc=0,byte_8bpc=0;
+		int rates_10bpc=EINVAL,rates_8bpc=EINVAL;
+		d->is_6g=true;
+		d->hw_version=DSI_6G_VERSION_2_5;
+		widebus=dsi_video_link_format(d);
+		d->hw_version=DSI_6G_VERSION_2_5-0x10000U;
+		narrow=dsi_video_link_format(d);
+		/* Without widebus the link is clocked for the RGB888 it sends, whatever the panel's depth. */
+		if(rate_link){
+			rates_10bpc=dsi_calculate_rates(d,&d->downstream_mode);
+			pixel_10bpc=d->pixel_rate;
+			byte_10bpc=d->byte_rate;
+			d->format=MIPI_DSI_FMT_RGB888;
+			rates_8bpc=dsi_calculate_rates(d,&d->downstream_mode);
+			pixel_8bpc=d->pixel_rate;
+			byte_8bpc=d->byte_rate;
+			d->format=was_format;
+		}
+		d->is_6g=was_6g;
+		d->hw_version=was_version;
+		check(rate_link&&!rates_10bpc&&!rates_8bpc&&pixel_10bpc&&
+			pixel_10bpc==pixel_8bpc&&byte_10bpc==byte_8bpc,
+			"clock a panel-rate 10-bpc DSC video link without widebus for the RGB888 it sends");
+		check(rate_link&&widebus==MIPI_DSI_FMT_RGB101010,
+			"send a panel-rate 10-bpc DSC video link with widebus as RGB101010");
+		check(rate_link&&narrow==MIPI_DSI_FMT_RGB888,
+			"send a panel-rate 10-bpc DSC video link without widebus as RGB888");
+		check(timing>=0&&!fdt_delprop(tree,timing,"qcom,mdss-dsi-panel-clockrate")&&
+			!dsi_downstream_resolve(d)&&!dsi_panel_rate_link(d),
+			"restore the C-PHY fixture without a declared link rate");
+	}
 	check(dsi_downstream_panel_owner(d),"assign panel resources to the first bonded controller");
 	dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
 	r=dsi_downstream_resolve(d);
@@ -799,9 +840,10 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(!r&&d->dsc&&d->dsc->scale_increment_interval==441&&
 		d->dsc->nfl_bpg_offset==1402&&d->dsc->slice_bpg_offset==1464,
 		"DSC rate control agrees with the panel decoder setup");
+	/* No declared link rate: the DSC video engine sends RGB888, so the link is clocked for 24 bpp. */
 	r=dsi_calculate_rates(d,&d->downstream_mode);
-	check(!r&&d->pixel_rate==172992000&&d->byte_rate==108120000&&d->bit_rate==756840000,
-		"dual C-PHY DSC clocks follow the panel trios and compressed payload");
+	check(!r&&d->pixel_rate==172992000&&d->byte_rate==86496000&&d->bit_rate==605472000,
+		"dual C-PHY DSC clocks follow the panel trios and the RGB888 payload sent");
 	{
 		uint8_t pps[128];
 		r=d->dsc?display_dsc_pack_pps(d->dsc,pps):EINVAL;
