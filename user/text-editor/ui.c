@@ -528,6 +528,10 @@ lv_display_t*editor_menu_display(void){
 		aux_lv_window_display(aux_lv_dialog_window(editor_main.menu_state.dialog)):NULL;
 }
 
+lv_obj_t*editor_menu_button(void){
+	return editor_main.menu;
+}
+
 lv_display_t*editor_dialog_display(void){
 	return editor_main.dialog?
 		aux_lv_window_display(aux_lv_dialog_window(editor_main.dialog)):NULL;

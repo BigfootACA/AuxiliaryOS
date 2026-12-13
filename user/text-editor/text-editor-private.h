@@ -59,6 +59,8 @@ extern int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,
 extern int editor_open_initial(const char*path);
 /* The menu's topmost LVGL display, used by tests while the menu is open. */
 extern lv_display_t*editor_menu_display(void);
+/* The menu button, used by tests to inspect keyboard focus. */
+extern lv_obj_t*editor_menu_button(void);
 /* The prompt/confirm display, or NULL while the editor has no dialog. */
 extern lv_display_t*editor_dialog_display(void);
 /* Hides an input method still shown and releases the document. */

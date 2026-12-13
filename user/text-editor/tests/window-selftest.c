@@ -194,7 +194,7 @@ void text_editor_window_selftest(void){
 		window_menu_y=(int32_t)(menu_node->y+menu_node->height/2);
 	}
 	{
-		lv_obj_t*menu=(lv_obj_t*)(uintptr_t)window_menu_node;
+		lv_obj_t*menu=editor_menu_button();
 		lv_obj_t*document=lv_group_get_focused(lv_group_get_default());
 		(void)gui_text_edit_insert(&editor->document,"hi",2);
 		gui_text_edit_set_selection(&editor->document,0,2);
