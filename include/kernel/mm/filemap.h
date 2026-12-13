@@ -38,6 +38,9 @@ struct address_space{
 	struct vm_area*i_mmap_current;
 	bool i_mmap_walking;
 	void*private;
+	/* Both hooks are required before a cache folio is reclaimable. */
+	void(*owner_get)(void*data);
+	void(*owner_put)(void*data);
 	/* Filesystem owner used by the generic page-cache fill callback. */
 	struct file*host;
 	const struct address_space_operations*a_ops;

@@ -32,6 +32,7 @@ extern void*xa_load(struct xarray*xa,uint64_t index);
 extern int xa_insert(struct xarray*xa,uint64_t index,void*entry);
 extern int xa_store(struct xarray*xa,uint64_t index,void*entry,void**old);
 extern void*xa_erase(struct xarray*xa,uint64_t index);
+extern void*xa_erase_if(struct xarray*xa,uint64_t index,void*expected);
 extern void xa_set_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);
 extern void xa_clear_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);
 extern bool xa_get_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);

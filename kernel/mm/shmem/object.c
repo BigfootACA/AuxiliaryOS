@@ -83,7 +83,8 @@ static void shmem_object_release_owned_pages(shmem_object*object);
 static void shmem_object_destroy(shmem_object*object);
 static void shmem_object_unref(shmem_object*object);
 
-static void shmem_object_cache_ref(shmem_object*object){
+static void shmem_object_cache_ref(void*data){
+	shmem_object*object=data;
 	if(!object)return;
 	spinlock_lock(&object->refs_lock);
 	object->refs++;
@@ -763,6 +764,8 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	object->size=size;
 	filemap_init(&object->mapping,&shmem_filemap_aops,size);
 	object->mapping.private=object;
+	object->mapping.owner_get=shmem_object_cache_ref;
+	object->mapping.owner_put=shmem_object_cache_unref;
 	// a System V segment, or a memfd not asked to be, takes no seals
 	object->seals=SHMEM_SEAL_SEAL;
 	if(unlikely(!(fo=file_new()))){

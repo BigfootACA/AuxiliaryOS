@@ -371,6 +371,57 @@ static bool memory_owner_tmpfs_race_round(const char*dir,const char*path){
 	return child_ok&&unmounted&&closed&&released&&mounted;
 }
 
+static bool memory_owner_tmpfs_truncate_round(const char*dir,const char*path){
+	static const char script[]=
+		"dd if=/dev/zero of=/tmp/ktest-memory-owner-race/data "
+		"bs=4096 count=32 >/dev/null 2>&1; "
+		"echo r >&3; "
+		"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; "
+			"do : > /tmp/ktest-memory-owner-race/data; done";
+	int ready[2],status=0,fd=open(path,O_CREAT|O_RDWR|O_TRUNC,0600);
+	char current[64];
+	pid_t child;
+	if(fd<0||pipe(ready)){
+		if(fd>=0)close(fd);
+		return false;
+	}
+	child=fork();
+	if(!child){
+		char*const args[]={"/bin/sh","-c",(char*)script,NULL};
+		close(ready[0]);
+		if(write_file(MEMORY_OWNER_GROUP "/cgroup.procs","0")||
+			dup2(ready[1],3)<0)_exit(1);
+		close(ready[1]);
+		execve(args[0],args,environ);
+		_exit(127);
+	}
+	close(ready[1]);
+	if(child<0){
+		close(ready[0]);
+		close(fd);
+		return false;
+	}
+	bool started=read(ready[0],current,1)==1;
+	close(ready[0]);
+	bool reclaimed=started&&memory_owner_reclaim_close_race(fd);
+	if(!started)close(fd);
+	bool child_ok=waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status);
+	if(child_ok){
+		int reclaim_fd=open(MEMORY_OWNER_GROUP "/memory.reclaim",O_WRONLY);
+		if(reclaim_fd>=0){
+			(void)write(reclaim_fd,"131072",6);
+			close(reclaim_fd);
+		}
+	}
+	bool unmounted=umount2(dir,MNT_DETACH)==0;
+	bool released=read_file(MEMORY_OWNER_GROUP "/memory.current",
+		current,sizeof(current))>0&&strtoull(current,NULL,10)==0;
+	bool mounted=unmounted&&rmdir(dir)==0&&mkdir(dir,0755)==0&&
+		mount("tmpfs",dir,"tmpfs",0,NULL)==0;
+	return started&&reclaimed&&child_ok&&unmounted&&released&&mounted;
+}
+
 static bool memory_owner_shmem_race_round(void){
 	int fd=memfd_create("ktest-memory-owner-race",0),status=0;
 	char current[64];
@@ -411,13 +462,17 @@ static void test_memory_owner_race(void){
 	static const char dir[]="/tmp/ktest-memory-owner-race";
 	static const char path[]="/tmp/ktest-memory-owner-race/data";
 	static const unsigned rounds=32;
-	bool tmpfs_ok=true,shmem_ok=true;
+	bool tmpfs_ok=true,shmem_ok=true,truncate_ok=false;
 	(void)umount2(dir,MNT_DETACH);
 	(void)rmdir(dir);
 	(void)rmdir(MEMORY_OWNER_GROUP);
 	check(mkdir(MEMORY_OWNER_GROUP,0755)==0&&mkdir(dir,0755)==0&&
 		mount("tmpfs",dir,"tmpfs",0,NULL)==0,
 		"prepare concurrent tmpfs reclaim and last close");
+	for(unsigned attempt=0;attempt<3&&!truncate_ok;attempt++)
+		truncate_ok=memory_owner_tmpfs_truncate_round(dir,path);
+	check(truncate_ok,
+		"truncate and reclaim release every tmpfs page safely");
 	for(unsigned round=0;round<rounds;round++)
 		tmpfs_ok=memory_owner_tmpfs_race_round(dir,path)&&tmpfs_ok;
 	check(tmpfs_ok,"concurrent tmpfs reclaim and last close releases every page safely");

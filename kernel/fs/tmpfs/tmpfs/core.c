@@ -215,7 +215,8 @@ void tmpfs_node_unref(tmpfs_node*n){
 	if(free_node)node_free(n);
 }
 
-void tmpfs_node_cache_ref(tmpfs_node*n){
+void tmpfs_node_cache_ref(void*data){
+	tmpfs_node*n=data;
 	if(!n)return;
 	spinlock_lock(&n->refs_lock);
 	n->refcnt++;
@@ -264,6 +265,8 @@ tmpfs_node*tmpfs_node_new(
 	n->ino=ino;
 	filemap_init(&n->mapping,&tmpfs_filemap_aops,0);
 	n->mapping.private=n;
+	n->mapping.owner_get=tmpfs_node_cache_ref;
+	n->mapping.owner_put=tmpfs_node_cache_unref;
 	spinlock_init(&n->refs_lock);
 	n->refcnt=1;
 	tmpfs_node_touch(n,TMPFS_TIME_ALL);

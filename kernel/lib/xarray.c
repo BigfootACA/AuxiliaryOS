@@ -177,6 +177,23 @@ void*xa_erase(struct xarray*xa,uint64_t index){
 	return entry;
 }
 
+void*xa_erase_if(struct xarray*xa,uint64_t index,void*expected){
+	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
+	struct xa_node*n=xa->root;
+	rcu_read_lock();
+	void*entry=load(xa,index);
+	if(entry==expected){
+		(void)change(xa,n,index,XA_PRESENT,false);
+		if(n&&!n->present){
+			rcu_assign_pointer(xa->root,NULL);
+			call_rcu(&n->rcu,free_node);
+		}
+	}else entry=NULL;
+	rcu_read_unlock();
+	spinlock_unlock_irqrestore(&xa->xa_lock,flags);
+	return entry;
+}
+
 static void mark_entry(struct xarray*xa,uint64_t index,enum xa_mark mark,bool set){
 	if((unsigned)mark>=XA_PRESENT)return;
 	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);

@@ -4,6 +4,7 @@
 #include"../../mm/filemap-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/cgroup.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<errno.h>
@@ -11,6 +12,7 @@
 struct backing{
 	struct address_space mapping;
 	unsigned reads,passed,failed;
+	unsigned owner_gets;
 	uint64_t bad;
 };
 
@@ -29,6 +31,65 @@ static int fill(struct address_space*m,folio*f){
 }
 
 static const struct address_space_operations ops={.read_folio=fill};
+
+static void owner_probe_get(void*data){
+	struct backing*b=data;
+	if(b)b->owner_gets++;
+}
+
+static void ownerless_replacement(struct backing*b){
+	struct address_space*m=&b->mapping;
+	folio*old=NULL,*pin=NULL,*replacement=NULL;
+	int r;
+	filemap_init(m,&ops,PAGE_SIZE);
+	m->private=b;
+	m->owner_get=owner_probe_get;
+	r=filemap_add_folio(m,0,&old,NULL);
+	expect(b,!r&&old,"create an ownerless cache folio");
+	expect(b,!b->owner_gets,
+		"a partial owner hook does not pin a cache folio");
+	if(r)goto out;
+	expect(b,!cgroup_memory_file_reclaimable(old),
+		"ownerless mappings do not install an unsafe reclaim callback");
+	r=filemap_get_folio(m,0,&pin);
+	expect(b,!r&&pin==old,"pin the original folio before replacement");
+	if(r)goto out_old;
+	if(xa_erase(&m->i_pages,0)!=old){
+		expect(b,false,"remove the original folio before inserting a replacement");
+		goto out_old;
+	}
+	__atomic_sub_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
+	old->mapping=NULL;
+	folio_put(old);
+	r=filemap_add_folio(m,0,&replacement,NULL);
+	expect(b,!r&&replacement&&replacement!=old,
+		"insert a replacement folio at the reclaimed index");
+	if(!r){
+		filemap_detach_folio(m,old);
+		expect(b,xa_load(&m->i_pages,0)==replacement&&m->nrpages==1,
+			"a stale detach leaves the replacement folio installed");
+		filemap_detach_folio(m,replacement);
+		folio_unlock(replacement);
+		folio_put(replacement);
+		replacement=NULL;
+	}
+	filemap_detach_folio(m,old);
+	folio_unlock(old);
+	folio_put(old);
+	folio_put(pin);
+	expect(b,!xa_load(&m->i_pages,0),
+		"a stale detach cannot erase the replacement folio");
+	out:
+	if(replacement)folio_put(replacement);
+	filemap_destroy(m);
+	return;
+out_old:
+	if(old){
+		folio_unlock(old);
+		folio_put(old);
+	}
+	filemap_destroy(m);
+}
 
 static void published_folio_is_zeroed(struct backing*b){
 	struct address_space*m=&b->mapping;
@@ -359,6 +420,7 @@ static int shrink_pinned(struct backing*b,folio*pin){
 static int cache_test(void){
 	struct backing b={.bad=UINT64_MAX};
 	struct address_space*m=&b.mapping;
+	ownerless_replacement(&b);
 	invalidate_lock_races(&b);
 	filemap_init(m,&ops,4*PAGE_SIZE);
 	published_folio_is_zeroed(&b);

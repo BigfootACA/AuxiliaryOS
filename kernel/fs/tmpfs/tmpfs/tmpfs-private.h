@@ -113,7 +113,7 @@ typedef enum tmpfs_time_kind{
 extern void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind);
 extern tmpfs_node*tmpfs_node_ref(tmpfs_node*n);
 extern void tmpfs_node_unref(tmpfs_node*n);
-extern void tmpfs_node_cache_ref(tmpfs_node*n);
+extern void tmpfs_node_cache_ref(void*data);
 extern void tmpfs_node_cache_unref(void*data);
 extern void tmpfs_super_ref(tmpfs_super*sb);
 extern void tmpfs_super_unref(tmpfs_super*sb);

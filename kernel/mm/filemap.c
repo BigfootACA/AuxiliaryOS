@@ -22,6 +22,43 @@ static void filemap_write_test_pause(void){
 static void filemap_write_test_pause(void){ }
 #endif
 
+static void filemap_owner_put(void*data){
+	struct address_space*m=data;
+	if(m&&m->owner_put)m->owner_put(m->private);
+}
+
+static void filemap_owner_get(void*data){
+	struct address_space*m=data;
+	if(m&&m->owner_get)m->owner_get(m->private);
+}
+
+static bool filemap_owner_ready(struct address_space*m){
+	return m&&m->owner_get&&m->owner_put;
+}
+
+static __attribute__((noinline)) void filemap_nrpages_add(size_t*nrpages){
+	__atomic_fetch_add(nrpages,1,__ATOMIC_RELAXED);
+}
+
+static __attribute__((noinline)) void filemap_nrpages_sub(size_t*nrpages){
+	__atomic_fetch_sub(nrpages,1,__ATOMIC_RELAXED);
+}
+
+static bool filemap_drop_folio(page*p,bool from_cache){
+	struct address_space*m;
+	if(!p)return false;
+	m=p->mapping;
+	if(!m)return false;
+	if(!filemap_owner_ready(m))return false;
+	if(page_ref_read(p)!=(from_cache?2:1))return false;
+	if(xa_erase_if(&m->i_pages,p->index,p)!=p)return false;
+	filemap_nrpages_sub(&m->nrpages);
+	p->mapping=NULL;
+	/* The reclaim caller owns all remaining page references. */
+	cgroup_memory_clear_file_reclaim(p);
+	return true;
+}
+
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
 	*m=(struct address_space){.size=size,.a_ops=ops};
 	init_rwsem(&m->invalidate_lock);
@@ -55,6 +92,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 		folio_put(f);
 		return error;
 	}
+	if(filemap_owner_ready(m))m->owner_get(m->private);
 #ifdef CONFIG_FULL_SELFTEST
 	if(m->test_folio_fill)memset(page_to_virt(f),m->test_folio_fill,PAGE_SIZE);
 #endif
@@ -65,11 +103,17 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->folio_flags=1UL<<FOLIO_LOCKED;
 	error=xa_insert(&m->i_pages,index,f);
 	if(error){
+		if(filemap_owner_ready(m))m->owner_put(m->private);
 		folio_put(f);
 		return error;
 	}
-	__atomic_add_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
+	filemap_nrpages_add(&m->nrpages);
 	page_ref_inc(f);
+	if(filemap_owner_ready(m))
+		cgroup_memory_set_file_reclaim_ref_active(
+			f,filemap_drop_folio,m,filemap_owner_get,
+			filemap_owner_put,filemap_owner_put
+		);
 	*out=f;
 	return 0;
 }
@@ -177,9 +221,10 @@ int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 }
 
 void filemap_detach_folio(struct address_space*m,folio*f){
-	xa_erase(&m->i_pages,f->index);
-	__atomic_sub_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
+	if(!m||!f||xa_erase_if(&m->i_pages,f->index,f)!=f)return;
+	filemap_nrpages_sub(&m->nrpages);
 	f->mapping=NULL;
+	cgroup_memory_clear_file_reclaim(f);
 	folio_put(f);
 }
 
@@ -187,15 +232,30 @@ void filemap_destroy(struct address_space*m){
 	/* Final fput may run under the VMA lock. The owner is already quiescent. */
 	uint64_t index=0;
 	folio*f;
-	while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
+	while(xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT)){
+		uint64_t found=index;
+		if(filemap_get_folio(m,found,&f)){
+			if(found==UINT64_MAX)break;
+			index=found+1;
+			continue;
+		}
 		filemap_detach_folio(m,f);
+		folio_put(f);
+		if(found==UINT64_MAX)break;
+		index=found+1;
 	}
 	m->size=0;
 }
 
 static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 	folio*f;
-	while(index<=last&&(f=xa_find(&m->i_pages,&index,last,XA_PRESENT))){
+	while(index<=last&&xa_find(&m->i_pages,&index,last,XA_PRESENT)){
+		uint64_t found=index;
+		if(filemap_get_folio(m,found,&f)){
+			if(found==UINT64_MAX)break;
+			index=found+1;
+			continue;
+		}
 		int error;
 #ifdef CONFIG_FULL_SELFTEST
 		if(m->test_folio_lock_error){
@@ -204,11 +264,17 @@ static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 		}else
 #endif
 			error=folio_lock(f);
-		if(error)return error;
+		if(error){
+			folio_put(f);
+			return error;
+		}
 		page_ref_inc(f);
 		filemap_detach_folio(m,f);
 		folio_unlock(f);
 		folio_put(f);
+		folio_put(f);
+		if(found==UINT64_MAX)break;
+		index=found+1;
 	}
 	return 0;
 }
