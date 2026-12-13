@@ -62,6 +62,16 @@ size_t device_debug_yield_begin(void){
 	return count;
 }
 
+size_t device_debug_yield_mmio(device_debug_mmio*windows,size_t max){
+	size_t count=0;
+	if(!windows||!max)return 0;
+	mutex_lock_uninterruptible(&yield_lock);
+	for(device_debug_yield*hook=yield_hooks;hook&&count<max;hook=hook->next)
+		if(hook->yielded&&hook->mmio)count+=hook->mmio(hook,windows+count,max-count);
+	mutex_unlock(&yield_lock);
+	return count;
+}
+
 static void restore_from(device_debug_yield*hook){
 	if(!hook)return;
 	restore_from(hook->next);

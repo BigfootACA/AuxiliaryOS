@@ -221,6 +221,18 @@ extern int efi_configuration_console(efi_domain*domain,uint64_t*address);
 /* 0 when [base,base+size), in whole pages, lies inside one register block of
  * a debug port this Runtime's DBG2 describes; EACCES otherwise. */
 extern int efi_configuration_debug_port(efi_domain*domain,uint64_t base,uint64_t size);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+/* A DBG2 a test publishes in place of the Runtime's own; NULL uses the Runtime's. */
+extern const struct acpi_header*efi_configuration_test_dbg2;
+#endif
+#if defined(__aarch64__)
+extern int efi_domain_map_debug_windows_locked(efi_domain*domain);
+#endif
+/* Yields the debug port to a boot debugger in the image and, for a kexec
+ * Runtime, records the windows it drives; false when nothing yielded. */
+extern bool efi_domain_debug_yield_begin(efi_domain*domain);
+/* Unmaps those windows and ends the yield begun above. */
+extern void efi_domain_debug_yield_end(efi_domain*domain);
 /* Whether a DBG2 table names [base,base+size) inside one memory register
  * block, rounded out to pages; malformed tables describe nothing. */
 struct acpi_header;

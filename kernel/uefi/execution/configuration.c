@@ -352,10 +352,18 @@ bool efi_dbg2_describes(const acpi_header*table,uint64_t base,uint64_t size){
 	return false;
 }
 
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+const acpi_header*efi_configuration_test_dbg2;
+#endif
+
 int efi_configuration_debug_port(efi_domain*domain,uint64_t base,uint64_t size){
 	if(!size||base>UINT64_MAX-size)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lock);
-	bool described=efi_dbg2_describes(published_table_locked(domain,"DBG2"),base,size);
+	const acpi_header*dbg2=published_table_locked(domain,"DBG2");
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+	if(efi_configuration_test_dbg2)dbg2=efi_configuration_test_dbg2;
+#endif
+	bool described=efi_dbg2_describes(dbg2,base,size);
 	mutex_unlock(&domain->lock);
 	return described?0:EACCES;
 }

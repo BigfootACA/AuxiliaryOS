@@ -11,6 +11,11 @@
 #include<kernel/firmware/acpi.h>
 #include<kernel/mm/memory.h>
 #include<kernel/time/timer.h>
+#if defined(CONFIG_USB_DWC3)&&CONFIG_USB_DWC3
+/* dwc3_host_debug_windows() over a Qualcomm DWC3 with these registers (dwc3-debug-yield-selftest.c). */
+extern size_t dwc3_debug_test_windows(uint64_t core,uint64_t core_size,uint64_t scratch,uint64_t scratch_size,
+	device_debug_mmio*windows,size_t max);
+#endif
 
 static unsigned passed,failed;
 
@@ -311,9 +316,8 @@ static void put64(uint8_t*at,uint64_t v){put32(at,(uint32_t)v);put32(at+4,(uint3
 
 /* A DBG2 shaped like an SM8750 USB debug port: a 0xfffff register block and
  * its 4 KiB vendor block at the same base, plus an I/O-space register. */
-static void dbg2_parsing(void){
-	uint8_t table[128]={0};
-	const struct acpi_header*header=(const void*)table;
+static void dbg2_build(uint8_t table[128]){
+	memzero(table,128);
 	memcpy(table,"DBG2",4);
 	put32(table+4,36+8+22+3*12+3*4);
 	put32(table+36,44);
@@ -330,6 +334,78 @@ static void dbg2_parsing(void){
 	put32(entry+58,0xfffff);
 	put32(entry+62,0x1000);
 	put32(entry+66,0x1000);
+}
+
+/* A yielded debug controller with a core block and a glue block apart from it. */
+static unsigned yield_restores;
+
+static int yield_test_yield(device_debug_yield*hook){
+	(void)hook;
+	return 0;
+}
+
+static void yield_test_restore(device_debug_yield*hook){
+	(void)hook;
+	yield_restores++;
+}
+
+static const device_debug_mmio yield_test_mine[2]={{PORT_BASE,0xd93c},{PORT_BASE+0xf8800,0x400}};
+
+static size_t yield_test_mmio(device_debug_yield*hook,device_debug_mmio*windows,size_t max){
+	size_t n=0;
+	(void)hook;
+	for(;n<max&&n<ARRAY_SIZE(yield_test_mine);n++)windows[n]=yield_test_mine[n];
+	return n;
+}
+
+static bool yield_test_collected(efi_domain*domain){
+	unsigned found=0;
+	for(unsigned i=0;i<domain->debug_mmio_count;i++)
+		for(unsigned w=0;w<ARRAY_SIZE(yield_test_mine);w++)
+			found+=domain->debug_mmio[i].base==yield_test_mine[w].base&&domain->debug_mmio[i].size==yield_test_mine[w].size;
+	return found==ARRAY_SIZE(yield_test_mine);
+}
+
+/* A kexec Runtime without boot media, as bootmgrd creates it for a BCD
+ * debugger: the run's yield collects the controller's windows itself, the
+ * debugger's map takes them and the end of the run gives them back. */
+static void yielded_windows(void){
+	device_debug_yield hook={.name="efi-devwin-yield",.yield=yield_test_yield,
+		.restore=yield_test_restore,.mmio=yield_test_mmio};
+	static uint8_t dbg2[128];
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	yield_restores=0;
+	if(!check(domain&&!domain->vm_boot_disk&&!efi_execution_tables_create(domain)&&!efi_arm64_cpu_prepare(domain),
+		"a kexec Runtime without boot media"))goto done;
+	if(!check(!device_debug_yield_register(&hook),"register a yielding debug controller"))goto done;
+	dbg2_build(dbg2);
+	efi_configuration_test_dbg2=(const void*)dbg2;
+	bool began=efi_domain_debug_yield_begin(domain);
+	if(!check(began&&hook.yielded,"the run yields the controller to the boot debugger")){
+		if(began)efi_domain_debug_yield_end(domain);
+	}else{
+		check(yield_test_collected(domain),"the yield records the controller's windows without boot media");
+		mutex_lock_uninterruptible(&domain->lifecycle_lock);
+		int error=efi_domain_map_debug_windows_locked(domain);
+		mutex_unlock(&domain->lifecycle_lock);
+		check(!error&&device(domain,PORT_BASE)&&device(domain,PORT_BASE+0xd93b)&&device(domain,PORT_BASE+0xf8800),
+			"the boot debugger's map takes the yielded windows");
+		efi_domain_debug_yield_end(domain);
+		check(!domain->debug_mmio_count&&!device(domain,PORT_BASE)&&!device(domain,PORT_BASE+0xf8800)&&
+			!hook.yielded&&yield_restores==1,"the end of the run unmaps them and restores the controller");
+	}
+	efi_configuration_test_dbg2=NULL;
+	check(!device_debug_yield_unregister(&hook),"unregister the debug controller");
+done:
+	if(domain)(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+}
+
+static void dbg2_parsing(void){
+	uint8_t table[128];
+	const struct acpi_header*header=(const void*)table;
+	uint8_t*entry=table+44;
+	dbg2_build(table);
 	check(efi_dbg2_describes(header,PORT_BASE,PORT_SIZE)&&efi_dbg2_describes(header,PORT_BASE+0x8000,PAGE_SIZE),
 		"a DBG2 register block, in whole pages, covers its own registers");
 	check(!efi_dbg2_describes(header,PORT_BASE,2*PORT_SIZE)&&!efi_dbg2_describes(header,PORT_BASE+PORT_SIZE,PAGE_SIZE)&&
@@ -342,6 +418,35 @@ static void dbg2_parsing(void){
 	put16(entry+20,200);
 	check(!efi_dbg2_describes(header,PORT_BASE,PAGE_SIZE),"register sizes past their entry are malformed");
 }
+
+#if defined(CONFIG_USB_DWC3)&&CONFIG_USB_DWC3
+/* QSCRATCH layouts around a core that ends inside a page, as the DWC3 helper
+ * hands them to the debugger map: each must map, and unmap again whole. */
+static void dwc3_windows(efi_domain*domain){
+	static const struct{uint64_t offset,size;unsigned count;const char*what;}layouts[]={
+		{0xd800,0x400,1,"a QSCRATCH running past the DWC3 core maps with it"},
+		{0xdc00,0x200,1,"a QSCRATCH in the DWC3 core's last page maps with it"},
+		{0xf8800,0x400,2,"a QSCRATCH pages away from the DWC3 core maps beside it"},
+	};
+	const uint64_t core_size=0xd93c;
+	for(unsigned i=0;i<ARRAY_SIZE(layouts);i++){
+		uint64_t scratch=PORT_BASE+layouts[i].offset;
+		domain->debug_mmio_count=(unsigned)dwc3_debug_test_windows(PORT_BASE,core_size,scratch,layouts[i].size,
+			domain->debug_mmio,DEVICE_DEBUG_MMIO_MAX);
+		mutex_lock_uninterruptible(&domain->lifecycle_lock);
+		int error=efi_domain_map_debug_windows_locked(domain);
+		mutex_unlock(&domain->lifecycle_lock);
+		check(!error&&domain->debug_mmio_count==layouts[i].count&&device(domain,PORT_BASE)&&
+			device(domain,PORT_BASE+core_size-1)&&device(domain,scratch)&&device(domain,scratch+layouts[i].size-1),
+			layouts[i].what);
+		bool removed=true;
+		for(unsigned w=0;w<domain->debug_mmio_count;w++)
+			removed&=!efi_domain_unmap_device(domain,domain->debug_mmio[w].base,domain->debug_mmio[w].size);
+		check(removed&&!device(domain,PORT_BASE)&&!device(domain,scratch),"and every window it took is unmapped again");
+	}
+	domain->debug_mmio_count=0;
+}
+#endif
 
 /* Handing a device to firmware needs this Runtime's DBG2 to name it. */
 static void entitlement(void){
@@ -357,6 +462,36 @@ static void entitlement(void){
 			"a debug port the Runtime's DBG2 describes is mapped");
 		check(efi_domain_map_device(domain,console,64U*1024*1024)==EACCES,"but not past its register block");
 	}else log_info("no DBG2 serial port published; positive entitlement case skipped");
+	/* The positive case without a firmware DBG2: the test publishes one for the debug port. */
+	static uint8_t dbg2[128];
+	dbg2_build(dbg2);
+	efi_configuration_test_dbg2=(const void*)dbg2;
+	check(!efi_domain_map_device(domain,PORT_BASE,PAGE_SIZE)&&device(domain,PORT_BASE),
+		"registers the published DBG2 describes are mapped");
+	check(efi_domain_map_device(domain,PORT_BASE+0x100000,PAGE_SIZE)==EACCES&&!device(domain,PORT_BASE+0x100000),
+		"registers past its block still are not");
+	check(!efi_domain_unmap_device(domain,PORT_BASE,PAGE_SIZE)&&!device(domain,PORT_BASE),"and leave the translation again");
+	/* A yielded debug controller's windows, as a kexec image's boot debugger gets them. */
+	domain->debug_mmio[0]=(device_debug_mmio){PORT_BASE,PAGE_SIZE};
+	domain->debug_mmio[1]=(device_debug_mmio){PORT_BASE+0x8000,PAGE_SIZE};
+	domain->debug_mmio_count=2;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	int windows=efi_domain_map_debug_windows_locked(domain);
+	mutex_unlock(&domain->lifecycle_lock);
+	check(!windows&&device(domain,PORT_BASE)&&device(domain,PORT_BASE+0x8000),"both yielded windows are mapped");
+	check(!efi_domain_unmap_device(domain,PORT_BASE,PAGE_SIZE)&&!efi_domain_unmap_device(domain,PORT_BASE+0x8000,PAGE_SIZE)&&
+		!device(domain,PORT_BASE)&&!device(domain,PORT_BASE+0x8000),"and unmapped when the run ends");
+	domain->debug_mmio[1]=(device_debug_mmio){PORT_BASE+0x100000,PAGE_SIZE};
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	windows=efi_domain_map_debug_windows_locked(domain);
+	mutex_unlock(&domain->lifecycle_lock);
+	check(windows==EACCES&&!device(domain,PORT_BASE+0x100000),"a window DBG2 does not describe refuses the run");
+	(void)efi_domain_unmap_device(domain,PORT_BASE,PAGE_SIZE);
+	domain->debug_mmio_count=0;
+#if defined(CONFIG_USB_DWC3)&&CONFIG_USB_DWC3
+	dwc3_windows(domain);
+#endif
+	efi_configuration_test_dbg2=NULL;
 done:
 	if(domain)(void)efi_domain_destroy(domain);
 	efi_domain_unref(domain);
@@ -407,6 +542,7 @@ static int device_window_selftest(void){
 	reserved_after_map(domain);
 	refresh_during_insert(domain);
 	entitlement();
+	yielded_windows();
 	dbg2_parsing();
 done:
 	if(domain){

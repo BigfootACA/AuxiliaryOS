@@ -12,6 +12,7 @@
 #include<string.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/task/sync.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
@@ -160,6 +161,9 @@ struct efi_domain{
 	efi_domain_state state;
 	efi_execution_level execution;
 	efi_handoff_mode handoff;
+	/* Registers a boot debugger drives in a kexec image, from the yielded devices. */
+	device_debug_mmio debug_mmio[DEVICE_DEBUG_MMIO_MAX];
+	unsigned debug_mmio_count;
 	uint64_t vm_boot_disk;
 	uint64_t vm_boot_generation;
 	uint64_t vm_timeout_ms;

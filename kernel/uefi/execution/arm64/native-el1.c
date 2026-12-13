@@ -130,6 +130,7 @@ static efi_native_domain*find(efi_domain*domain){
 int efi_native_prepare(efi_domain*domain){
 	int error=0;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	if((error=efi_domain_map_debug_windows_locked(domain))!=0)goto done;
 	if(find(domain))goto done;
 	efi_native_domain*native=zalloc(sizeof(*native));
 	if(!native){

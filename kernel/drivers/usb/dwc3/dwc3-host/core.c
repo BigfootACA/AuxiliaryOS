@@ -760,11 +760,41 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
 	if(r)dev_warn(host->dev,"cannot bring DWC3 back after the boot debugger: %s",strerror(r));
 }
 
+/*
+ * The core registers, and the Qualcomm glue's QSCRATCH. The debugger's map
+ * takes whole pages and refuses windows that partly overlap, so one whose
+ * pages overlap or touch the core's widens the core window instead.
+ */
+size_t dwc3_host_debug_windows(const dwc3_host*host,device_debug_mmio*windows,size_t max){
+	uint64_t core,core_end,scratch,scratch_end;
+	if(!max||!host->base||!host->length)return 0;
+	core=(uintn_t)host->base;
+	core_end=core+host->length;
+	windows[0]=(device_debug_mmio){core,host->length};
+	if(!host->qcom||!host->qcom_binding.qscratch.base||!host->qcom_binding.qscratch.length)return 1;
+	scratch=(uintn_t)host->qcom_binding.qscratch.base;
+	scratch_end=scratch+host->qcom_binding.qscratch.length;
+	if(round_down(scratch,PAGE_SIZE)<=round_up(core_end,PAGE_SIZE)&&
+		round_down(core,PAGE_SIZE)<=round_up(scratch_end,PAGE_SIZE)){
+		core=MIN(core,scratch);
+		windows[0]=(device_debug_mmio){core,MAX(core_end,scratch_end)-core};
+		return 1;
+	}
+	if(max<2)return 1;
+	windows[1]=(device_debug_mmio){scratch,scratch_end-scratch};
+	return 2;
+}
+
+static size_t dwc3_host_debug_mmio(device_debug_yield*hook,device_debug_mmio*windows,size_t max){
+	return dwc3_host_debug_windows(container_of(hook,dwc3_host,debug_yield),windows,max);
+}
+
 int dwc3_host_debug_yield_register(dwc3_host*host){
 	host->debug_yield=(device_debug_yield){
 		.name=host->dev->id,
 		.yield=dwc3_host_debug_yield,
 		.restore=dwc3_host_debug_restore,
+		.mmio=dwc3_host_debug_mmio,
 	};
 	return device_debug_yield_register(&host->debug_yield);
 }
@@ -901,6 +931,38 @@ static int dwc3_debug_yield_selftest(void){
 	dwc3_debug_test_check(r==EIO&&state.yielded&&state.gadget_yielded,
 		"restore failure keeps DWC3 halted",&passed,&failed);
 	free(host_dma),free(gadget_dma);
+
+	/* The windows a kexec image's debugger gets: the core, and QSCRATCH apart only in pages of its own. */
+	dwc3_host*host=zalloc(sizeof(*host));
+	device_debug_mmio windows[DEVICE_DEBUG_MMIO_MAX];
+	if(!host)return ENOMEM;
+	host->base=(uint8_t*)(uintn_t)0xa600000,host->length=0xd000;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,ARRAY_SIZE(windows))==1&&
+		windows[0].base==0xa600000&&windows[0].size==0xd000,
+		"a plain DWC3 gives its core registers alone",&passed,&failed);
+	host->qcom=true;
+	host->qcom_binding.qscratch.base=(uint8_t*)(uintn_t)0xa608800;
+	host->qcom_binding.qscratch.length=0x400;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,ARRAY_SIZE(windows))==1&&
+		windows[0].base==0xa600000&&windows[0].size==0xd000,
+		"a QSCRATCH inside the core window is not given twice",&passed,&failed);
+	host->qcom_binding.qscratch.base=(uint8_t*)(uintn_t)0xa6f8800;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,ARRAY_SIZE(windows))==2&&
+		windows[1].base==0xa6f8800&&windows[1].size==0x400,
+		"a wrapper's QSCRATCH outside the core is its own window",&passed,&failed);
+	host->qcom_binding.qscratch.base=(uint8_t*)(uintn_t)0xa60ce00;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,ARRAY_SIZE(windows))==1&&
+		windows[0].base==0xa600000&&windows[0].size==0xd200,
+		"a QSCRATCH running past the core's end widens the core window",&passed,&failed);
+	host->qcom_binding.qscratch.base=(uint8_t*)(uintn_t)0xa60d000;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,ARRAY_SIZE(windows))==1&&
+		windows[0].base==0xa600000&&windows[0].size==0xd400,
+		"a QSCRATCH right after the core joins its window",&passed,&failed);
+	host->qcom_binding.qscratch.base=(uint8_t*)(uintn_t)0xa6f8800;
+	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,1)==1&&
+		windows[0].base==0xa600000&&windows[0].size==0xd000,
+		"no window past the caller's room",&passed,&failed);
+	free(host);
 	log_info("DWC3 debug yield self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

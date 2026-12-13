@@ -20,7 +20,7 @@ static void help(void){
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
-	puts("       efi run [--runtime ID] [--initrd FILE] FILE [ARG...]");
+	puts("       efi run [--runtime ID] [--initrd FILE] [--debug-yield] FILE [ARG...]");
 	puts("\nManage EFI execution domains and run native EFI applications.");
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
@@ -157,6 +157,7 @@ static int run(int fd,int argc,char**argv){
 	static const struct option options[]={
 		{"runtime",required_argument,NULL,'r'},
 		{"initrd",required_argument,NULL,'i'},
+		{"debug-yield",no_argument,NULL,'y'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
@@ -165,11 +166,15 @@ static int run(int fd,int argc,char**argv){
 	if(!request)return -1;
 	request->id=1;
 	optind=1;
-	while((option=getopt_long(argc,argv,"+r:i:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"+r:i:yh",options,NULL))!=-1){
 		if(option=='h'){
 			help();
 			result=0;
 			goto done;
+		}
+		if(option=='y'){
+			request->debug_yield=1;
+			continue;
 		}
 		if(option=='i'){
 			if(request->has_initrd){errno=EINVAL;goto done;}

@@ -165,6 +165,25 @@ int efi_arm64_cpu_unmap_device_locked(efi_domain*domain,uint64_t base,uint64_t s
 	return error;
 }
 
+/*
+ * The yielded debug controller's registers, with the lifecycle lock held:
+ * each must lie in the DBG2 aperture the image is given and pass normal MMIO
+ * validation.
+ */
+int efi_domain_map_debug_windows_locked(efi_domain*domain){
+	for(unsigned i=0;i<domain->debug_mmio_count;i++){
+		const device_debug_mmio*window=&domain->debug_mmio[i];
+		int error=efi_configuration_debug_port(domain,window->base,window->size);
+		if(!error)error=efi_arm64_cpu_map_device_locked(domain,window->base,window->size);
+		if(error){
+			log_error("boot debugger window %#llx+%#llx not mapped: %s",
+				(unsigned long long)window->base,(unsigned long long)window->size,strerror(error));
+			return error;
+		}
+	}
+	return 0;
+}
+
 int efi_domain_map_device(efi_domain*domain,uint64_t base,uint64_t size){
 	if(!domain)return EINVAL;
 	/* Only registers of a debug port this Runtime's own DBG2 hands it. */

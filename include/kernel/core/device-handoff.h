@@ -110,10 +110,18 @@ extern void device_handoff_bring_online(void);
  * boot services.
  */
 typedef struct device_debug_yield device_debug_yield;
+/* A register window a boot debugger drives once the device is yielded. */
+typedef struct device_debug_mmio{
+	uint64_t base;
+	uint64_t size;
+}device_debug_mmio;
+#define DEVICE_DEBUG_MMIO_MAX 4U
 struct device_debug_yield{
 	const char*name;
 	int(*yield)(device_debug_yield*hook);
 	void(*restore)(device_debug_yield*hook);
+	/* Optional: the windows the debugger programs, at most max of them. */
+	size_t(*mmio)(device_debug_yield*hook,device_debug_mmio*windows,size_t max);
 	device_debug_yield*next;
 	bool registered;
 	bool yielded;
@@ -125,6 +133,8 @@ extern int device_debug_yield_unregister(device_debug_yield*hook);
 /* Begins a reference-counted yield interval; one failure is logged and left alone.
  * Returns how many registered devices are held by the interval. */
 extern size_t device_debug_yield_begin(void);
+/* The register windows of every yielded device, at most max; returns how many. */
+extern size_t device_debug_yield_mmio(device_debug_mmio*windows,size_t max);
 /* Ends one interval reference and restores devices after the last one. */
 extern void device_debug_yield_end(void);
 

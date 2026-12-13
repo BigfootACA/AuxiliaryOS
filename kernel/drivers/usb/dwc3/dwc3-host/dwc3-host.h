@@ -116,6 +116,8 @@ typedef struct dwc3_host{
 
 extern const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT];
 int dwc3_device_soft_reset(device *dev, uint8_t *base, size_t length, dwc3_gadget *gadget);
+/* The register windows a boot debugger drives once the host is yielded, at most max. */
+extern size_t dwc3_host_debug_windows(const dwc3_host*host,device_debug_mmio*windows,size_t max);
 extern bool dwc3_of_bool(device*dev,const char*name);
 extern int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,qcom_dwc3_binding*binding);
 extern int dwc3_qcom_port_l2_status(

@@ -210,6 +210,24 @@ static int check_map_limit(efi_domain*domain,const char*path,uint64_t limit){
 	return E2BIG;
 }
 
+/*
+ * Lets a boot debugger in the image take the USB debug port. A kexec image's
+ * debugger reaches the controller through its own map, boot media or not.
+ */
+bool efi_domain_debug_yield_begin(efi_domain*domain){
+	if(!device_debug_yield_begin())return false;
+	if(domain->handoff==EFI_HANDOFF_KEXEC)
+		domain->debug_mmio_count=(unsigned)device_debug_yield_mmio(domain->debug_mmio,DEVICE_DEBUG_MMIO_MAX);
+	return true;
+}
+
+void efi_domain_debug_yield_end(efi_domain*domain){
+	for(unsigned i=0;i<domain->debug_mmio_count;i++)
+		(void)efi_domain_unmap_device(domain,domain->debug_mmio[i].base,domain->debug_mmio[i].size);
+	domain->debug_mmio_count=0;
+	device_debug_yield_end();
+}
+
 static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
 	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
@@ -282,7 +300,8 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		if(r){user_task_discard(child);goto done;}
 	}
 	/* A boot debugger in the image takes the USB debug port itself: let go of it first. */
-	if(debug_yield)yielded=device_debug_yield_begin()>0;
+	if(debug_yield&&!(yielded=efi_domain_debug_yield_begin(domain)))
+		log_warn("efi run %s: no debug port to yield to the boot debugger",path);
 	pin=task_get(child);
 	if(initrd.at)efi_initrd_attach(domain,&source,pin);
 	if((r=task_start(child))){user_task_discard(child);goto done;}
@@ -326,7 +345,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	r=reply_writer(call,&w);
 	ipcbus_writer_fini(&w);
 done:
-	if(yielded)device_debug_yield_end();
+	if(yielded)efi_domain_debug_yield_end(domain);
 	if(r)log_warn("efi run %s: %s",path,strerror(r));
 	efi_initrd_release(domain,&source);
 	if(pin)task_put(pin);
