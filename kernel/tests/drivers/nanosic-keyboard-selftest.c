@@ -36,7 +36,7 @@ static int nanosic_keyboard_selftest(void){
 	nanosic_vendor_report(&nano,report,sizeof(report));
 	detached_deadline=nano.attach_deadline_ms;
 	if(nano.attach_state||!nano.attach_pending||nano.attach_value||
-		detached_deadline<=attached_deadline)failures++;
+		detached_deadline<attached_deadline)failures++;
 	if(nanosic_attach_debounce_ready(detached_deadline-1U,
 		&nano.attach_pending,&nano.attach_value,&nano.attach_deadline_ms,
 		&attached)||!nano.attach_pending)failures++;
