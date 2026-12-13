@@ -215,6 +215,13 @@ static int efi_map_capture_selftest(void){
 	if(status==EFI_SUCCESS&&count<=CAPTURE_MAP_CAPACITY){
 		const efi_memory_descriptor*entry=covering(fixture.map,count,fixture.target);
 		check(entry&&entry->type==efi_conventional_memory,"the immutable captured map retains the allocation target's earlier free state");
+		const uint64_t required=EFI_MEMORY_RUNTIME|EFI_MEMORY_UC|EFI_MEMORY_XP;
+		bool valid=true;
+		for(size_t i=0;i<count;i++){
+			const efi_memory_descriptor*range=fixture.map+i;
+			if(range->type==efi_mmio&&(range->attribute&required)!=required)valid=false;
+		}
+		check(valid,"physical device windows keep runtime, uncached and non-executable attributes");
 	}
 	count=CAPTURE_MAP_CAPACITY;
 	status=efi_domain_get_memory_map(fixture.domain,fixture.map,&count,&key);
