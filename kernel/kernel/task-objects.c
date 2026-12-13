@@ -285,26 +285,14 @@ static void task_write_credentials(ipcbus_writer*w,task*t){
 	ipcbus_write_map_end(w);
 }
 
-static uint64_t task_vsize(task*t){
-	mm_struct*mm=task_mm_ref(t);
-	if(!mm)return 0;
-	spinlock_lock(&mm->lock);
-	uint64_t total=(uint64_t)mm->total_vm*PAGE_SIZE;
-	spinlock_unlock(&mm->lock);
-	mm_unref(mm);
-	return total;
-}
-
 static void task_write_state(ipcbus_writer*w,task*t){
 	task_state state;
 	int priority,nice=0,cpu=-1,exit_code=0;
-	pid_t tgid;
 	bool have_exit=false;
 	sched_lock_acquire();
 	state=t->state;
 	priority=t->priority;
 	nice=t->nice_value;
-	tgid=t->tgid;
 	if(t->oncpu)cpu=(int)t->oncpu->index;
 	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD){
 		exit_code=t->exit_code;
@@ -313,7 +301,7 @@ static void task_write_state(ipcbus_writer*w,task*t){
 	sched_lock_release();
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"state");ipcbus_write_string(w,task_state_string(state));
-	ipcbus_write_key(w,"threads");ipcbus_write_int(w,task_thread_count(tgid));
+	ipcbus_write_key(w,"threads");ipcbus_write_int(w,task_thread_count(t));
 	ipcbus_write_key(w,"priority");ipcbus_write_int(w,priority);
 	ipcbus_write_key(w,"nice");ipcbus_write_int(w,nice);
 	ipcbus_write_key(w,"cpu");
@@ -324,11 +312,14 @@ static void task_write_state(ipcbus_writer*w,task*t){
 }
 
 static void task_write_accounting(ipcbus_writer*w,task*t){
-	uint64_t rss=0;
+	uint64_t rss=0,vsize=0;
 	uint64_t runtime=task_runtime_milliseconds(t);
 	mm_struct*mm=task_mm_ref(t);
 	if(mm){
+		spinlock_lock(&mm->lock);
 		rss=(uint64_t)mm->mapped_pages*PAGE_SIZE;
+		vsize=(uint64_t)mm->total_vm*PAGE_SIZE;
+		spinlock_unlock(&mm->lock);
 		mm_unref(mm);
 	}
 	ipcbus_write_map_begin(w);
@@ -337,7 +328,7 @@ static void task_write_accounting(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"user_ns");ipcbus_write_null(w);
 	ipcbus_write_key(w,"system_ns");ipcbus_write_null(w);
 	ipcbus_write_key(w,"rss_bytes");ipcbus_write_int(w,rss);
-	ipcbus_write_key(w,"vsize_bytes");ipcbus_write_int(w,task_vsize(t));
+	ipcbus_write_key(w,"vsize_bytes");ipcbus_write_int(w,vsize);
 	ipcbus_write_key(w,"minor_faults");ipcbus_write_null(w);
 	ipcbus_write_key(w,"major_faults");ipcbus_write_null(w);
 	ipcbus_write_map_end(w);

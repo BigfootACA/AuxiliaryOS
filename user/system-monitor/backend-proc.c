@@ -12,6 +12,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<ipcbus.h>
+#include<task-role.h>
 
 #define SYSTEM_MONITOR_DIRECTORY_BUFFER 4096U
 #define SYSTEM_MONITOR_STAT_BUFFER 1024U
@@ -161,8 +162,7 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 	char state_char='?';
 	if(pid<=0||!process){errno=EINVAL;return -1;}
 	if((bus=ipcbus_create())<0)return -1;
-	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)<0||
-		(size_t)snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)>=sizeof(path)||
+	if(task_lookup_path(pid,path,sizeof(path))<0||
 		ipcbus_read_property(bus,path,"Identity",&identity)<0||
 		ipcbus_read_property(bus,path,"Comm",&comm)<0||
 		ipcbus_read_property(bus,path,"State",&state)<0||

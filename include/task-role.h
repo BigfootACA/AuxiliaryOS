@@ -15,5 +15,6 @@ enum task_role{
 
 extern int task_role(pid_t pid);
 extern int task_role_unit(pid_t pid,char*buffer,size_t size);
+extern int task_lookup_path(pid_t pid,char*buffer,size_t size);
 
 #endif

@@ -96,8 +96,11 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
 				if (p && a->backing && has_bit(a->flags, VM_PRIVATE) &&
-				    has_bit(prot, VM_WRITE))
+				    has_bit(prot, VM_WRITE)){
+					mm_rss_class old_class=mm_rss_classify(a,p);
 					p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
+					mm_rss_move(mm,old_class,mm_rss_classify(a,p));
+				}
 			if(p&&gains_exec)cache_inv_ins(page_to_virt(p),PAGE_SIZE);
 			r=mmu_map_virt_to_phy(
 				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,

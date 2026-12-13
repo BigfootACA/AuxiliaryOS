@@ -7,13 +7,26 @@
 
 static void group_member_add(task_group*group,struct task*t){
 	group->refs++;
+	group->member_count++;
 	t->group=group;
 	list_queue_push(&group->members,&t->group_node);
 }
 
 static void group_member_remove(task_group*group,struct task*t){
 	list_queue_remove(&group->members,&t->group_node);
+	if(group->member_count)group->member_count--;
 	t->group=NULL;
+}
+
+size_t task_group_member_count(const struct task*t){
+	task_group*group;
+	size_t count;
+	uintn_t flags;
+	if(!t||!(group=t->group))return 0;
+	flags=spinlock_lock_irqsave(&group->lock);
+	count=group->member_count;
+	spinlock_unlock_irqrestore(&group->lock,flags);
+	return count;
 }
 
 task_group*task_group_create(struct task*t){

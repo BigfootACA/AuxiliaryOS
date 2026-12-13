@@ -72,7 +72,7 @@ typedef void(*task_event_fn)(task_event_kind kind,task*t);
 extern void task_notify(task_event_kind kind,task*t);
 /* task/sched/lifecycle.c: the referenced address space of a pinned task. */
 extern struct mm_struct*task_mm_ref(task*t);
-extern size_t task_thread_count(pid_t tgid);
+extern size_t task_thread_count(const task*t);
 extern int task_user_frame_get(task*t,cpu_context*out);
 /* One task's mappings, with file paths, copied for text and bus views. */
 #define TASK_MAP_PATH_MAX 512

@@ -100,21 +100,18 @@ int build_task_numa_maps(text_buffer*b,const proc_node*n){
 		while(cursor<area->end){
 			uintn_t address;
 			int nid;
-			if(mm_next_mapped_page(mm,cursor,&address,&nid))break;
+			uint32_t page_flags=0,mapcount=0;
+			if(mm_next_mapped_page_stats(mm,cursor,area->end,
+				&address,&nid,&page_flags,&mapcount))break;
 			if(address>=area->end)break;
 			cursor=address+PAGE_SIZE;
 			if(address<area->start)continue;
 			pages++;
 			if(area->flags&VM_ANON)anon++;
 			if(nid>=0&&(unsigned)nid<NUMA_MAX_NODES)counts[nid]++;
-			{
-				uint32_t page_flags=0,mapcount=0;
-				if(!mm_mapped_page_stats(mm,address,&page_flags,&mapcount)){
-					if(page_flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)dirty++;
-					if(mapcount>mapmax)mapmax=mapcount;
-					/* No active/inactive LRU state is tracked for user pages. */
-				}
-			}
+			if(page_flags&PAGE_FLAG_PRIVATE_FILE_DIRTY)dirty++;
+			if(mapcount>mapmax)mapmax=mapcount;
+			/* No active/inactive LRU state is tracked for user pages. */
 		}
 		numa_policy_text(text,sizeof(text),policy);
 		r=text_printf(b,"%08llx %s",(unsigned long long)area->start,text);

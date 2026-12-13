@@ -431,6 +431,33 @@ int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid){
 	RET(ENOENT);
 }
 
+int mm_next_mapped_page_stats(mm_struct*mm,uintn_t cursor,uintn_t end,
+	uintn_t*address,int*nid,uint32_t*flags,uint32_t*mapcount){
+	uintn_t va;
+	uint8_t level;
+	if(!mm||!address||!nid||!flags||!mapcount||cursor>=end)RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	va=round_up(cursor,PAGE_SIZE);
+	while(va<end){
+		level=0;
+		table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
+		if(d&&d->valid&&level==MMU_LAST_LEVEL){
+			page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
+			if(p){
+				*address=va;
+				*nid=p->nid;
+				*flags=p->flags;
+				*mapcount=MAX((uint32_t)1,(uint32_t)page_ref_read(p));
+				spinlock_unlock(&mm->lock);
+				return 0;
+			}
+		}
+		va=mm_walk_next(va,d,level,end);
+	}
+	spinlock_unlock(&mm->lock);
+	RET(ENOENT);
+}
+
 int mm_mapped_page_stats(mm_struct*mm,uintn_t address,
 	uint32_t*flags,uint32_t*mapcount){
 	uint8_t level=0;

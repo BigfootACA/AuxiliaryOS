@@ -9,7 +9,8 @@
 #include<stdlib.h>
 #include<unistd.h>
 
-static int task_path(pid_t pid,char*path,size_t size){
+int task_lookup_path(pid_t pid,char*path,size_t size){
+	if(pid<=0||!path||!size){errno=EINVAL;return -1;}
 	if(pid==getpid()){
 		ipcbus_result*self=calloc(1,sizeof(*self));
 		if(!self){errno=ENOMEM;return -1;}
@@ -71,7 +72,7 @@ static int task_credentials(pid_t pid,ipcbus_result*result,int*bus_out){
 	char path[64];
 	int bus;
 	if(pid<=0||!result||!bus_out){errno=EINVAL;return -1;}
-	if(task_path(pid,path,sizeof(path))<0)return -1;
+	if(task_lookup_path(pid,path,sizeof(path))<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_read_property(bus,path,"Credentials",result)<0){
 		int saved=errno;

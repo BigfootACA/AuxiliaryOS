@@ -194,6 +194,13 @@ static inline void mm_rss_sub(mm_struct*mm,mm_rss_class class,size_t pages){
 	else mm->rss_file_pages-=MIN(mm->rss_file_pages,pages);
 }
 
+static inline void mm_rss_move(mm_struct*mm,mm_rss_class old_class,
+	mm_rss_class new_class){
+	if(old_class==new_class)return;
+	mm_rss_sub(mm,old_class,1);
+	mm_rss_add(mm,new_class,1);
+}
+
 static inline void mm_mapped_pages_add_page(mm_struct*mm,const vm_area*area,
 	const page*p){
 	if(!mm||!area)return;
@@ -213,10 +220,7 @@ static inline void mm_mapped_pages_reclassify(mm_struct*mm,const vm_area*area,
 	if(!mm||!area)return;
 	old_class=mm_rss_classify(area,old);
 	new_class=mm_rss_classify(area,next);
-	if(old_class!=new_class){
-		mm_rss_sub(mm,old_class,1);
-		mm_rss_add(mm,new_class,1);
-	}
+	mm_rss_move(mm,old_class,new_class);
 }
 
 static inline void mm_mapped_pages_sub_area_page(mm_struct*mm,const vm_area*area,

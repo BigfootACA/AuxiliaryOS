@@ -318,15 +318,16 @@ static int bind_proc_task(proc_node*n){
 
 static int open_named(
 	file*parent,file**out,const char*name,const proc_named_node*entries,
-	size_t count,pid_t pid,pid_namespace*pid_ns
+	size_t count,pid_t pid,pid_namespace*pid_ns,file_flag flag
 ){
 	for(size_t i=0;i<count;i++)if(strcmp(name,entries[i].name)==0){
 		proc_node*n=new_node(entries[i].kind,pid,0,0,0,pid_ns);
 		file*fo;
 		int r;
 		if(unlikely(!n))RET(ENOMEM);
-		if(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_NUMA_MAPS||entries[i].kind==PROC_PID_ENVIRON||
-			entries[i].kind==PROC_PID_MEM){
+		if(!(flag&FILE_PATH)&&
+			(entries[i].kind==PROC_PID_MAPS||entries[i].kind==PROC_PID_NUMA_MAPS||
+			entries[i].kind==PROC_PID_ENVIRON||entries[i].kind==PROC_PID_MEM)){
 			r=bind_proc_task(n);
 			if(r!=0){
 				proc_mm_release(n);
@@ -395,12 +396,11 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 	uint16_t domain;
 	uint8_t bus,devfn;
 	int r;
-	(void)flag;
 	if(unlikely(!parent||!out||!name||(p=parent->userdata)==NULL))RET(EINVAL);
 	*out=NULL;
 	switch(p->kind){
 		case PROC_ROOT:
-			r=open_named(parent,out,name,root_entries,ARRAYLEN(root_entries),0,p->pid_ns);
+			r=open_named(parent,out,name,root_entries,ARRAYLEN(root_entries),0,p->pid_ns,flag);
 			if(r!=ENOENT)return r;
 			if(!parse_decimal_pid(name,&pid)||!task_exists(p->pid_ns,pid))RET(ENOENT);
 			n=new_node(PROC_PID_DIR,pid,0,0,0,p->pid_ns);
@@ -410,7 +410,7 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			n=new_node(PROC_PCI_ROOT,0,0,0,0,p->pid_ns);
 			break;
 		case PROC_NET:
-			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0,p->pid_ns);
+			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0,p->pid_ns,flag);
 		case PROC_PCI_ROOT:
 			if(strcmp(name,"devices")==0){
 				n=new_node(PROC_PCI_DEVICES,0,0,0,0,p->pid_ns);
@@ -430,7 +430,7 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 		case PROC_PID_DIR:
 			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
 			return open_named(parent,out,name,pid_entries,ARRAYLEN(pid_entries),
-				p->pid,p->pid_ns);
+				p->pid,p->pid_ns,flag);
 		case PROC_PID_NS:{
 			bool children=false;
 			const char*lookup=name;

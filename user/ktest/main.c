@@ -6867,6 +6867,34 @@ static void test_procfs_network(void){
 	free(text);
 }
 
+static bool proc_status_kb(
+	const char*text,const char*name,unsigned long long*value
+){
+	char key[64];
+	const char*line,*cursor;
+	char*end;
+	if(!text||!name||!value)return false;
+	if(snprintf(key,sizeof(key),"%s:\t",name)<0)return false;
+	line=strstr(text,key);
+	if(!line)return false;
+	cursor=line+strlen(key);
+	while(*cursor==' '||*cursor=='\t')cursor++;
+	errno=0;
+	*value=strtoull(cursor,&end,10);
+	return !errno&&end!=cursor;
+}
+
+static bool proc_status_rss(
+	const char*text,unsigned long long*vmrss,unsigned long long*anon,
+	unsigned long long*file,unsigned long long*shmem
+){
+	return proc_status_kb(text,"VmRSS",vmrss)&&
+		proc_status_kb(text,"RssAnon",anon)&&
+		proc_status_kb(text,"RssFile",file)&&
+		proc_status_kb(text,"RssShmem",shmem)&&
+		*vmrss==*anon+*file+*shmem;
+}
+
 static void test_procfs(void){
 	struct statfs st;
 	struct stat self,numeric;
@@ -6966,6 +6994,46 @@ static void test_procfs(void){
 			"procfs status keeps Linux groups, namespace and signal order");
 	}
 	{
+		unsigned long long before=0,after=0;
+		bool data_ok=false;
+		void*executable=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(executable!=MAP_FAILED&&
+			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_kb(text,"VmData",&before)&&
+			mprotect(executable,PAGE_SIZE,PROT_READ|PROT_WRITE|PROT_EXEC)==0&&
+			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_kb(text,"VmData",&after))
+			data_ok=after==before+PAGE_SIZE/1024U;
+		if(executable!=MAP_FAILED)munmap(executable,PAGE_SIZE);
+		check(data_ok,"procfs VmData includes private writable executable VMAs");
+	}
+	{
+		unsigned long long peak=0,size=0,child_peak=0,child_size=0;
+		bool fork_peak_ok=false;
+		void*large=mmap(NULL,8U*1024U*1024U,PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		bool grew=large!=MAP_FAILED&&munmap(large,8U*1024U*1024U)==0&&
+			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_kb(text,"VmPeak",&peak)&&
+			proc_status_kb(text,"VmSize",&size)&&peak>size;
+		pid_t child=grew?fork():-1;
+		if(child==0){
+			bool valid=read_test_path("/proc/self/status",text,
+				KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_kb(text,"VmPeak",&child_peak)&&
+				proc_status_kb(text,"VmSize",&child_size)&&
+				child_peak==child_size;
+			_exit(valid?0:1);
+		}
+		if(child>0){
+			int child_status=0;
+			fork_peak_ok=waitpid(child,&child_status,0)==child&&
+				WIFEXITED(child_status)&&WEXITSTATUS(child_status)==0;
+		}
+		check(fork_peak_ok,"procfs resets VmPeak to the child's current VmSize at fork");
+	}
+	{
 		pid_t writer=fork();
 		bool foreign_ok=false;
 		if(writer==0){
@@ -7048,6 +7116,44 @@ static void test_procfs(void){
 		check(stale_ok,"procfs stat returns ESRCH after its target exits");
 	}
 	{
+		static const char*const names[]={"maps","numa_maps","environ","mem"};
+		int ready[2],go[2],fds[ARRAY_SIZE(names)];
+		int child_status=0;
+		pid_t target=-1;
+		bool opened=true,zombie_eof=false;
+		for(size_t i=0;i<ARRAY_SIZE(fds);i++)fds[i]=-1;
+		if(pipe(ready)==0&&pipe(go)==0&&(target=fork())==0){
+			char byte;
+			close(ready[0]);close(go[1]);
+			if(write(ready[1],"r",1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+			_exit(0);
+		}
+		if(target>0){
+			char byte,path[64],sample;
+			siginfo_t info={0};
+			close(ready[1]);close(go[0]);
+			if(read(ready[0],&byte,1)==1){
+				for(size_t i=0;i<ARRAY_SIZE(names);i++){
+					snprintf(path,sizeof(path),"/proc/%d/%s",(int)target,names[i]);
+					fds[i]=open(path,O_RDONLY|O_CLOEXEC);
+					if(fds[i]<0)opened=false;
+				}
+				(void)write(go[1],"g",1);
+				if(waitid(P_PID,target,&info,WEXITED|WNOWAIT)==0&&
+					info.si_pid==target&&opened){
+					zombie_eof=true;
+					for(size_t i=0;i<ARRAY_SIZE(fds);i++)
+						if(read(fds[i],&sample,1)!=0)zombie_eof=false;
+				}
+			}
+			(void)waitpid(target,&child_status,0);
+			for(size_t i=0;i<ARRAY_SIZE(fds);i++)if(fds[i]>=0)close(fds[i]);
+			close(ready[0]);close(go[1]);
+		}
+		check(opened&&zombie_eof,
+			"procfs maps, numa_maps, environ and mem descriptors return EOF for zombies");
+	}
+	{
 		char*map_path;
 		char*line=text;
 		bool anonymous_ok=false;
@@ -7115,6 +7221,28 @@ static void test_procfs(void){
 	}
 	check(proc_task_owner_probe(),
 		"procfs task nodes use the task effective owner for non-root self access");
+	{
+		bool metadata_ok=false;
+		pid_t inspector=fork();
+		if(inspector==0){
+			static const char*const views[]={"maps","numa_maps","environ","mem"};
+			char target[64];
+			struct stat info;
+			bool ok=setresuid(1002,1002,1002)==0;
+			for(size_t i=0;ok&&i<ARRAY_SIZE(views);i++){
+				snprintf(target,sizeof(target),"/proc/%d/%s",(int)getppid(),views[i]);
+				ok=stat(target,&info)==0;
+			}
+			_exit(ok?0:1);
+		}
+		if(inspector>0){
+			int status=0;
+			metadata_ok=waitpid(inspector,&status,0)==inspector&&
+				WIFEXITED(status)&&WEXITSTATUS(status)==0;
+		}
+		check(metadata_ok,
+			"procfs stat lists task memory views without opening their data");
+	}
 	errno=0;
 	fd=open("/proc/self/attr",O_RDONLY);
 	check(fd>=0,"procfs exposes the Linux task security attribute tree");
@@ -7161,31 +7289,100 @@ static void test_procfs(void){
 	check(stat_valid,
 		"procfs stat has 52 Linux fields with accounting in the documented positions");
 	{
-		char rss_before[256],rss_after[256];
-		unsigned long long anon_before=0,file_before=0,shmem_before=0;
-		unsigned long long anon_after=0,file_after=0,shmem_after=0,total=0;
-		char*line;
+		unsigned long long vm_before=0,anon_before=0,file_before=0,shmem_before=0;
+		unsigned long long vm_touched=0,anon_touched=0,file_touched=0,shmem_touched=0;
+		unsigned long long vm_after=0,anon_after=0,file_after=0,shmem_after=0;
 		bool rss_ok=false;
-		if(read_test_path("/proc/self/status",rss_before,sizeof(rss_before))>0){
-			line=strstr(rss_before,"VmRSS:");
-			if(line)sscanf(line,"VmRSS:\t%llu",&total);
-			line=strstr(rss_before,"RssAnon:");if(line)sscanf(line,"RssAnon:\t%llu",&anon_before);
-			line=strstr(rss_before,"RssFile:");if(line)sscanf(line,"RssFile:\t%llu",&file_before);
-			line=strstr(rss_before,"RssShmem:");if(line)sscanf(line,"RssShmem:\t%llu",&shmem_before);
-		}
-		void*shared=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
-		if(shared!=MAP_FAILED){
+		bool before_ok=read_test_path("/proc/self/status",text,
+			KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_rss(text,&vm_before,&anon_before,&file_before,&shmem_before);
+		void*shared=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,
+			MAP_SHARED|MAP_ANONYMOUS,-1,0);
+		if(before_ok&&shared!=MAP_FAILED){
 			*(volatile char*)shared=1;
-			if(read_test_path("/proc/self/status",rss_after,sizeof(rss_after))>0){
-				line=strstr(rss_after,"VmRSS:");if(line)sscanf(line,"VmRSS:\t%llu",&total);
-				line=strstr(rss_after,"RssAnon:");if(line)sscanf(line,"RssAnon:\t%llu",&anon_after);
-				line=strstr(rss_after,"RssFile:");if(line)sscanf(line,"RssFile:\t%llu",&file_after);
-				line=strstr(rss_after,"RssShmem:");if(line)sscanf(line,"RssShmem:\t%llu",&shmem_after);
-				rss_ok=total==anon_after+file_after+shmem_after&&shmem_after>=shmem_before;
-			}
-			munmap(shared,4096);
+			rss_ok=read_test_path("/proc/self/status",text,
+				KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_touched,&anon_touched,
+					&file_touched,&shmem_touched)&&
+				shmem_touched==shmem_before+PAGE_SIZE/1024U&&
+				anon_touched==anon_before&&file_touched==file_before&&
+				vm_touched==vm_before+PAGE_SIZE/1024U;
+			(void)munmap(shared,PAGE_SIZE);
+			rss_ok=rss_ok&&read_test_path("/proc/self/status",text,
+				KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_after,&anon_after,&file_after,&shmem_after)&&
+				vm_after==vm_before&&anon_after==anon_before&&
+				file_after==file_before&&shmem_after==shmem_before;
 		}
-		check(rss_ok,"procfs RSS categories sum to VmRSS after shared-anon touch");
+		check(rss_ok,
+			"procfs RSS counters add and remove shared-anon pages in RssShmem");
+	}
+	{
+		char path[64];
+		unsigned long long vm_before=0,anon_before=0,file_before=0,shmem_before=0;
+		unsigned long long vm_after=0,anon_after=0,file_after=0,shmem_after=0;
+		bool cow_ok=false,mprotect_ok=false;
+		int fd=-1,ready[2],go[2];
+		pid_t child=-1;
+		void*map=MAP_FAILED;
+		snprintf(path,sizeof(path),"/tmp/procfs-rss-%d",(int)pid);
+		fd=open(path,O_CREAT|O_TRUNC|O_RDWR|O_CLOEXEC,0600);
+		if(fd>=0&&ftruncate(fd,PAGE_SIZE)==0&&
+			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_rss(text,&vm_before,&anon_before,
+				&file_before,&shmem_before)&&pipe(ready)==0&&pipe(go)==0)
+			map=mmap(NULL,PAGE_SIZE,PROT_READ,MAP_PRIVATE,fd,0);
+		if(map!=MAP_FAILED){
+			volatile char seed=*(volatile char*)map;
+			(void)seed;
+			bool touched=read_test_path("/proc/self/status",text,
+				KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_before,&anon_before,
+					&file_before,&shmem_before);
+			mprotect_ok=touched&&mprotect(map,PAGE_SIZE,
+				PROT_READ|PROT_WRITE)==0&&
+				read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_after,&anon_after,&file_after,&shmem_after)&&
+				vm_after==vm_before&&anon_after==anon_before+PAGE_SIZE/1024U&&
+				file_after+shmem_after+PAGE_SIZE/1024U==file_before+shmem_before;
+			if(mprotect_ok){
+				vm_before=vm_after,anon_before=anon_after;
+				file_before=file_after,shmem_before=shmem_after;
+				*(volatile char*)map=7;
+				touched=read_test_path("/proc/self/status",text,
+					KTEST_PROCFS_TEXT_SIZE)>0&&
+					proc_status_rss(text,&vm_before,&anon_before,
+						&file_before,&shmem_before);
+			}else touched=false;
+			if(touched&&(child=fork())==0){
+				char byte;
+				close(ready[0]);close(go[1]);
+				if(write(ready[1],"r",1)!=1||read(go[0],&byte,1)!=1)_exit(2);
+				_exit(0);
+			}
+			if(child>0){
+				char byte;
+				int status=0;
+				close(ready[1]);close(go[0]);
+				if(read(ready[0],&byte,1)==1){
+					*(volatile char*)map=9;
+					cow_ok=read_test_path("/proc/self/status",text,
+						KTEST_PROCFS_TEXT_SIZE)>0&&
+						proc_status_rss(text,&vm_after,&anon_after,
+							&file_after,&shmem_after)&&
+						vm_after==vm_before&&anon_after==anon_before&&
+						file_after==file_before&&shmem_after==shmem_before;
+				}
+				(void)write(go[1],"g",1);
+				(void)waitpid(child,&status,0);
+				close(ready[0]);close(go[1]);
+			}
+			(void)munmap(map,PAGE_SIZE);
+		}
+		if(fd>=0)close(fd);
+		(void)unlink(path);
+		check(mprotect_ok&&cow_ok,
+			"procfs RSS categories track private-file mprotect and repeated COW after fork");
 	}
 	{
 		pid_t child=fork();

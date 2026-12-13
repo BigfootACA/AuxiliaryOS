@@ -404,7 +404,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			fields[14]=(int64_t)(info.utime_ms/10U);
 			fields[15]=(int64_t)(info.stime_ms/10U);
 			fields[18]=info.nice_value+20,fields[19]=info.nice_value;
-			fields[20]=task_thread_count(info.pid);
+			fields[20]=task_thread_count(t);
 			fields[22]=(int64_t)(start_ns/10000000ULL);
 			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
 			fields[24]=(int64_t)mmstats.rss_pages;
@@ -549,7 +549,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
 				"SigBlk:\t%016llx\nSigIgn:\t%016llx\n"
 				"SigCgt:\t%016llx\n",
-				(unsigned)task_thread_count(info.pid),sig_qsize,
+				(unsigned)task_thread_count(t),sig_qsize,
 				(unsigned long long)sig_qlimit,
 				(unsigned long long)sig_pending,(unsigned long long)sig_shared,
 				(unsigned long long)sig_blocked,(unsigned long long)sig_ignored,

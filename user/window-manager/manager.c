@@ -25,6 +25,7 @@
 #include<unistd.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<task-role.h>
 
 static bool wm_supervisor_lock_target(
 	wm_state*state,const ipcbus_message*message,uint32_t id,uint64_t birth,
@@ -118,10 +119,7 @@ int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime){
 	int bus;
 	int64_t value;
 	if(pid<=0||!starttime){errno=EINVAL;return -1;}
-	if(snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)<0||
-		(size_t)snprintf(path,sizeof(path),"/kernel/task/%d",(int)pid)>=sizeof(path)){
-		errno=ENAMETOOLONG;return -1;
-	}
+	if(task_lookup_path(pid,path,sizeof(path))<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_read_property(bus,path,"Identity",&result)<0){
 		int saved=errno;ipcbus_destroy(bus);errno=saved;return -1;

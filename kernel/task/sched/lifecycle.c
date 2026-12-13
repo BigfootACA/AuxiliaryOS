@@ -12,8 +12,10 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/security/seccomp.h>
 #include<kernel/task/perm.h>
+#include"../signal/signal-group.h"
 
 static unsigned task_maps_rows_live;
+#define TASK_MAP_ROWS_MAX 65536U
 
 #define TASK_PID_HASH_BITS 10U
 #define TASK_PID_HASH_SIZE (1U<<TASK_PID_HASH_BITS)
@@ -75,17 +77,8 @@ bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_cre
 	return found;
 }
 
-size_t task_thread_count(pid_t tgid){
-	list*l;
-	size_t count=0;
-	if(tgid<=0)return 0;
-	sched_lock_acquire();
-	if((l=list_first(sched_tasks)))do{
-		container_val(t,l,task,all);
-		if(t->tgid==tgid&&t->state!=TASK_DEAD)count++;
-	}while((l=list_next(l)));
-	sched_lock_release();
-	return count;
+size_t task_thread_count(const task*t){
+	return task_group_member_count(t);
 }
 
 struct mm_struct*task_mm_ref(task*t){
@@ -111,6 +104,12 @@ int task_maps_snapshot_mm(
 		size_t wanted=0;
 		spinlock_lock(&mm->lock);
 		if((l=list_first(mm->areas)))do wanted++;while((l=list_next(l)));
+		if(wanted>TASK_MAP_ROWS_MAX){
+			spinlock_unlock(&mm->lock);
+			free(rows);
+			free(files);
+			RET(E2BIG);
+		}
 		if(wanted<=capacity||!wanted){
 			n=0;
 			if((l=list_first(mm->areas)))do{
