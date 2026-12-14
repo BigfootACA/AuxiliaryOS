@@ -48,7 +48,8 @@ static int32_t devices(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx)
 		ipcbus_write_view(&writer,ipcbus_view_get(result.value,tail[i]));
 	}
 	ipcbus_write_map_end(&writer);
-	e=writer.error?-writer.error:ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	e=writer.error?-writer.error:ipcbus_reply_writer(call,
+		(int32_t)ipcbus_view_count(entries),&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);
 out:
 	ipcbus_result_release(s->backend,&result);
