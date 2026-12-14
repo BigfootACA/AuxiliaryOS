@@ -108,7 +108,23 @@ def aml_device(name: str, hid: str, uid: int, adr: int) -> bytes:
     body += aml_name("_ADR", b"\x0c" + struct.pack("<I", adr))
     body += aml_name("_STA", b"\x0a\x0f")
     body += aml_name("_CRS", b"\x11\x02\x00")
-    body += aml_name("_PRT", b"\x12\x02\x00")
+    body += aml_name("_PRT", aml_package([
+        b"\x0c" + struct.pack("<I", 0xffff),
+        b"\x0c" + struct.pack("<I", 0),
+        b"\x0c" + struct.pack("<I", 0),
+        b"\x0c" + struct.pack("<I", 29),
+    ]))
+    total = len(body) + 2
+    pkg = bytes((0x40 | (total & 0x0F), total >> 4)) if total > 0x0F else bytes((total,))
+    return b"\x5b\x82" + pkg + body
+
+
+def aml_cpu_device(name: str, uid: int, hid: str | None = "ACPI0007") -> bytes:
+    body = b"\x5c\x2e_SB_" + name.encode("ascii")
+    if hid is not None:
+        body += aml_name("_HID", b"\x0d" + hid.encode("ascii") + b"\0")
+    body += aml_name("_UID", b"\x0a" + bytes((uid,)))
+    body += aml_name("_STA", b"\x0a\x0f")
     total = len(body) + 2
     pkg = bytes((0x40 | (total & 0x0F), total >> 4)) if total > 0x0F else bytes((total,))
     return b"\x5b\x82" + pkg + body
@@ -575,6 +591,35 @@ class GraphTest(unittest.TestCase):
         manifest_path.write_text(json.dumps(raw))
         current = graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
         self.assertEqual(graph.validate_namespace(self.directory, current), [])
+
+    def test_generated_cpu_sidecar_uses_processor_identity_without_crs(self):
+        for hid in ("ACPI0007", None):
+            with self.subTest(hid=hid):
+                aml = aml_cpu_device("CPU0", 0, hid)
+                sidecar = graph.build_namespace_sidecar([aml])
+                self.assertNotIn("crs", sidecar["devices"][0])
+                (self.directory / "aml-namespace.json").write_text(
+                    json.dumps(sidecar), encoding="utf-8")
+                current = self.make_graph()
+                dsdt = table("DSDT", aml)
+                (self.directory / "acpi-kernel-03.bin").write_bytes(dsdt)
+                manifest_path = self.directory / "acpi-kernel.json"
+                raw = json.loads(manifest_path.read_text())
+                raw["nodes"][3].update({
+                    "length": len(dsdt),
+                    "sha256": hashlib.sha256(dsdt).hexdigest(),
+                })
+                manifest_path.write_text(json.dumps(raw))
+                current = graph.Graph.from_manifest(
+                    self.directory, "acpi-kernel.json")
+                self.assertEqual(
+                    graph.validate_namespace(self.directory, current), [])
+
+    def test_generated_prt_package_skips_element_count(self):
+        aml = aml_device("PC00", "PNP0A08", 0, 0)
+        sidecar = graph.build_namespace_sidecar([aml])
+        self.assertEqual(
+            sidecar["devices"][0]["prt"], [0xffff, 0, 0, 29])
 
     def test_unrecorded_rsdt_alias_is_not_required(self):
         self.make_graph()
