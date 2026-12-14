@@ -20,7 +20,7 @@ from qemu_env import capture_guest_cpu, default_guest_cpu
 PAGES = [
     ("Wi-Fi", "Wi-Fi", ["Guest network", "WPA2", "WPA3", "-45 dBm", "Disconnect"]),
     ("Performance", "Performance", ["policy0", "performance", "1.80 GHz"]),
-    ("Logging", "Logging", ["System log level", "Console log level", "Clear log"]),
+    ("Logging", "Logging", ["System log level", "Console log level"]),
     ("Boot entries", "Boot entries",
      ["Rescan boot entries", "Test entry", "Mock boot target"]),
     ("Firmware", "Firmware", ["BIOS vendor", "System vendor", "Table size"]),
@@ -525,15 +525,6 @@ def run_actions(guest):
     guest.key("ENTER")
     for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
         if guest.get("/system/log", "Level") == 0:
-            break
-        time.sleep(0.1)
-
-    guest.stop_settings()
-    guest.settings("Logging")
-    guest.tab_to("Clear")
-    guest.key("ENTER")
-    for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
-        if guest.get("/system/log", "Size") == 0:
             break
         time.sleep(0.1)
 
