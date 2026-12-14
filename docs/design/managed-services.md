@@ -16,7 +16,7 @@ kernel-captured role, unit and supplementary group membership.
 
 | Public path | Operation | Access |
 | --- | --- | --- |
-| /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; only an administrator receives serials |
+| /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; administrators and deviced receive full details, other callers receive only Id and Status; only administrators receive firmware serials |
 | /system/device | Events | Redacted hotplug event with sequence, action, device path and subsystem |
 | /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject with SYS_MODULE and method execution permission; Events invalidates a cached list |
 | /system/power | Policies, Devfreq, Backlight, Thermal, Cooling | Query arrays of devices and their current readings |
@@ -32,6 +32,11 @@ kernel-captured role, unit and supplementary group membership.
 | /system/network | RfkillList, SetRfkill | List radio switches; network administration is required to change a switch |
 | /system/network/Wifi/<radio> | Info, State, Scan, ScanResults, Join, Disconnect | Public status and regulatory information; netd owns scan and connection policy. Join takes credentials on a secret method and creates a temporary profile owned by the caller |
 | /system/network/{Dhcp,Dns,Modem}/Control | Service-specific control operations | Only the netd service can instruct the helper; each helper runs as its own unit |
+
+System-only kernel members are reachable only by an administrator or their
+mediating unit (bluetoothd, bootmgrd, deviced, netd, powerd, usbd). Other
+service units, including dhcpd, dnsd and modemd, must use the /system
+interfaces above.
 
 Power writes carry `id` and `value`. CPU and device frequency writes also
 carry `class` (`cpu` or `device`). Limits carry both `min_hz` and `max_hz`.

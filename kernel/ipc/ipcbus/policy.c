@@ -113,10 +113,25 @@ bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
 	return ipcbus_policy_may_see_path(e->key,cred);
 }
 
+/*
+ * Thermal status reads only the kernel thermal-zone namespace. Object-level
+ * role flags still decide which members it can read or subscribe to; this
+ * exception lets it discover the zone names without opening other /kernel
+ * namespaces to userspace.
+ */
+static bool thermal_status_sees_zone(const char*path,const perm_cred*cred){
+	static const char prefix[]="/kernel/thermal/zone";
+	size_t length=sizeof(prefix)-1;
+	return path&&cred&&cred->role==AUX_ROLE_SERVICE&&
+		!strcmp(cred->unit,"thermal-status")&&
+		!strncmp(path,prefix,length)&&(!path[length]||path[length]=='/');
+}
+
 bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
 	if(!cred)return true;
+	if(thermal_status_sees_zone(path,cred))return true;
 	if(!ipcbus_policy_path_allowed(path,false))return false;
 	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);

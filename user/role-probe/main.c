@@ -559,28 +559,93 @@ out:
 	return error==EACCES?0:1;
 }
 
-static int usb_policy_probe(void){
+static bool call_denied(int bus,const char*path,const char*name,const ipcbus_value*args){
 	ipcbus_result reply={0};
+	int rc=ipcbus_call_method(bus,path,name,args,&reply);
+	int error=rc<0?errno:reply.status<0?-reply.status:0;
+	ipcbus_result_release(bus,&reply);
+	return error==EACCES;
+}
+
+static bool read_denied(int bus,const char*path,const char*name){
+	ipcbus_result reply={0};
+	int rc=ipcbus_read_property(bus,path,name,&reply);
+	int error=rc<0?errno:0;
+	ipcbus_result_release(bus,&reply);
+	return error==EACCES;
+}
+
+static int usb_policy_probe(void){
 	ipcbus_value*args=ipcbus_value_map();
-	int bus=ipcbus_create(),errors=0,rc;
-	if(bus<0||!args)goto out;
+	ipcbus_value*comp=ipcbus_value_string("adb");
+	int bus=ipcbus_create(),errors=0;
+	if(bus<0||!args||!comp)goto out;
 	ipcbus_value_set(args,"id",ipcbus_value_string("0"));
 	ipcbus_value_set(args,"authorized",ipcbus_value_bool(true));
-	rc=ipcbus_call_method(bus,"/system/usb","SetDefaultAuthorized",NULL,&reply);
-	errors+=!((rc<0?errno:-reply.status)==EACCES);
-	ipcbus_result_release(bus,&reply);
-	rc=ipcbus_call_method(bus,"/system/usb","SetAuthorized",args,&reply);
-	errors+=!((rc<0?errno:-reply.status)==EACCES);
-	ipcbus_result_release(bus,&reply);
-	rc=ipcbus_call_method(bus,"/system/usb/storage","AddLun",args,&reply);
-	errors+=!((rc<0?errno:-reply.status)==EACCES);
-	ipcbus_result_release(bus,&reply);
-	rc=ipcbus_call_method(bus,"/system/usb/storage","Luns",NULL,&reply);
-	errors+=!((rc<0?errno:-reply.status)==EACCES);
-	ipcbus_result_release(bus,&reply);
+	errors+=!call_denied(bus,"/system/usb","SetDefaultAuthorized",NULL);
+	errors+=!call_denied(bus,"/system/usb","SetAuthorized",args);
+	errors+=!call_denied(bus,"/system/usb","SetComposition",comp);
+	errors+=!call_denied(bus,"/system/usb/storage","AddLun",args);
+	errors+=!call_denied(bus,"/system/usb/storage","RemoveLun",args);
+	errors+=!call_denied(bus,"/system/usb/storage","Eject",args);
+	errors+=!call_denied(bus,"/system/usb/storage","Luns",NULL);
+	errors+=!read_denied(bus,"/kernel/usb/storage","Luns");
 out:
 	ipcbus_value_free(args);
+	ipcbus_value_free(comp);
 	if(bus>=0)ipcbus_destroy(bus);
+	return errors?1:0;
+}
+
+static int device_policy_probe(int bus){
+	ipcbus_result reply={0};
+	char id[128],path[256];
+	ipcbus_value*arg=NULL;
+	bool seen_id=false,seen_status=false;
+	int errors=0,rc;
+	rc=ipcbus_call_method(bus,"/system/device","Devices",NULL,&reply);
+	if(rc<0||reply.status<0){errors++;goto out;}
+	ipcbus_view rows=ipcbus_view_get(reply.value,"entries");
+	if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||!ipcbus_view_count(rows)){errors++;goto out;}
+	ipcbus_view row=ipcbus_view_at(rows,0);
+	if(ipcbus_view_type(row)!=IPCBUS_TYPE_MAP){errors++;goto out;}
+	for(size_t i=0;i<ipcbus_view_count(row);i++){
+		const char*key=ipcbus_view_key_at(row,i,NULL);
+		if(!key||(strcmp(key,"Id")&&strcmp(key,"Status")))errors++;
+	}
+	const char*name=ipcbus_view_string(ipcbus_view_get(row,"Id"),NULL);
+	if(!name||strlcpy(id,name,sizeof(id))>=sizeof(id)||
+	   snprintf(path,sizeof(path),"/kernel/device/%s",id)>=(int)sizeof(path)){
+		errors++;goto out;
+	}
+	ipcbus_result_release(bus,&reply);
+	reply=(ipcbus_result){0};
+	if(!(arg=ipcbus_value_string(id))){errors++;goto out;}
+	rc=ipcbus_call_method(bus,"/system/device","Get",arg,&reply);
+	if(rc<0||reply.status<0){errors++;goto out;}
+	for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
+		const char*key=ipcbus_view_key_at(reply.value,i,NULL);
+		if(key&&!strcmp(key,"Id"))seen_id=true;
+		else if(key&&!strcmp(key,"Status"))seen_status=true;
+		else errors++;
+	}
+	if(!seen_id||!seen_status)errors++;
+	ipcbus_result_release(bus,&reply);
+	reply=(ipcbus_result){0};
+	errors+=!read_denied(bus,path,"Driver");
+	errors+=!read_denied(bus,"/kernel/devices","Blocks");
+out:
+	ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(arg);
+	return errors;
+}
+
+static int device_role_probe(void){
+	int bus=ipcbus_create();
+	int errors;
+	if(bus<0)return 1;
+	errors=device_policy_probe(bus);
+	ipcbus_destroy(bus);
 	return errors?1:0;
 }
 
@@ -593,6 +658,7 @@ static int role_probe(int argc, char **argv)
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
 	if(argc==2&&!strcmp(argv[1],"--usb"))return usb_policy_probe();
+	if(argc==2&&!strcmp(argv[1],"--device"))return device_role_probe();
 	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
 	if (argc == 4 && !strcmp(argv[1], "--usbd"))

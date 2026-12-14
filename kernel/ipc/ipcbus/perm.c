@@ -31,6 +31,19 @@ static bool credential_live(const ipcbus_conn*conn,const ipcbus_principal*princi
 	return true;
 }
 
+static bool system_unit_allowed(const perm_cred*cred){
+	static const char*const units[]={"bluetoothd","bootmgrd","deviced","netd","powerd","usbd"};
+	if(cred->role==AUX_ROLE_ADMIN||cred->role==AUX_ROLE_MANAGER)return true;
+	if(cred->role!=AUX_ROLE_SERVICE)return false;
+	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++)
+		if(!strcmp(cred->unit,units[i]))return true;
+	return false;
+}
+
+static bool thermal_unit_allowed(const perm_cred*cred){
+	return cred&&cred->role==AUX_ROLE_SERVICE&&!strcmp(cred->unit,"thermal-status");
+}
+
 bool ipcbus_cred_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred){
 	return credential_live(conn,principal,cred,NULL);
 }
@@ -88,7 +101,10 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 	if(!cred||!perm)return true;
 	if(!cred->kernel){
 		if((perm->role_flags&IPCBUS_ADMIN_ONLY)&&cred->role!=AUX_ROLE_ADMIN)return false;
-		if((perm->role_flags&IPCBUS_SYSTEM_ONLY)&&cred->role==AUX_ROLE_NONE)return false;
+		if((perm->role_flags&IPCBUS_SYSTEM_ONLY)&&!system_unit_allowed(cred)&&
+			!(perm->role_flags&IPCBUS_THERMAL_ONLY&&thermal_unit_allowed(cred)))return false;
+		if((perm->role_flags&IPCBUS_THERMAL_ONLY)&&!system_unit_allowed(cred)&&
+			!thermal_unit_allowed(cred))return false;
 	}
 	if(perm->device_acl){
 		uint32_t device_want=want&(PERM_READ|PERM_WRITE);

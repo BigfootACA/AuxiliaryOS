@@ -27,11 +27,10 @@ static int32_t read_storage(int bus,ipcbus_call*call,const ipcbus_message*m,void
 
 static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	ipcbus_result res={0};
-	(void)m;(void)ctx;
-	if(ipcbus_read_property(bus,STORAGE,"Luns",&res)<0)return -errno;
 	int access=usb_subject(call);
+	(void)m;(void)ctx;
 	if(access)return -access;
-	bool detail=true;
+	if(ipcbus_read_property(bus,STORAGE,"Luns",&res)<0)return -errno;
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);
@@ -40,7 +39,6 @@ static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 		ipcbus_write_map_begin(&w);
 		const char*fields[]={"lun","bytes","read_only","ejected","removable","block_size","prevent","path"};
 		for(size_t j=0;j<sizeof(fields)/sizeof(*fields);j++){
-			if(!detail&&!strcmp(fields[j],"path"))continue;
 			ipcbus_view v=ipcbus_view_get(row,fields[j]);
 			if(v.at){ipcbus_write_key(&w,fields[j]);ipcbus_write_view(&w,v);}
 		}

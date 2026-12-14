@@ -5286,7 +5286,8 @@ expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [1-9][0-9]* passed, 0 failed' \
 	"configuration calls and watches handle service lifetime and bounded waits"
 
-run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb" esysmgr
+run_case "esysmgr" 1 yes \
+	"loglevel=6 driver_selftest=thermal-status-fixture esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb" esysmgr
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'ktest esysmgr: [1-9][0-9]* passed, 0 failed' \
 	"service manager and boot gate regressions pass"

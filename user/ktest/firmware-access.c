@@ -22,7 +22,7 @@ static int exercise(const char *role, bool admin)
 {
 	ipcbus_result res = {0};
 	int bus = ipcbus_create(), errors = 0, rc;
-	int64_t seq;
+	int64_t seq = 0;
 	if (bus < 0)
 		return 1;
 	rc = ipcbus_call_method(bus, "/system/device", "Firmware", NULL, &res);
@@ -37,17 +37,19 @@ static int exercise(const char *role, bool admin)
 	rc = ipcbus_read_property(bus, SMBIOS, "Table", &res);
 	errors += expect(admin ? !rc && res.value.at : rc < 0 && errno == EACCES, role, "Table");
 	ipcbus_result_release(bus, &res);
+	rc = ipcbus_read_property(bus, JOURNAL, "Sequence", &res);
+	int seq_error = rc < 0 ? errno : 0;
+	errors += expect(!seq_error && ipcbus_view_int(res.value, &seq), role, "Sequence");
+	ipcbus_result_release(bus, &res);
 
 	ipcbus_value *args = ipcbus_value_map();
 	ipcbus_value *page = ipcbus_value_map();
 	if (!args || !page || ipcbus_value_set(args, "property", ipcbus_value_string("Table")) ||
-	    ipcbus_read_property(bus, JOURNAL, "Sequence", &res) < 0 || !ipcbus_view_int(res.value, &seq) ||
 	    ipcbus_value_set(page, "after", ipcbus_value_int(seq)) ||
 	    ipcbus_value_set(page, "limit", ipcbus_value_int(1))) {
 		errors++;
 		goto done;
 	}
-	ipcbus_result_release(bus, &res);
 	struct {
 		const char *path, *name;
 		const ipcbus_value *args;

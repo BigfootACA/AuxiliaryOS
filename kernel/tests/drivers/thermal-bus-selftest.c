@@ -239,6 +239,61 @@ static int get_temp(thermal_device*thermal,unsigned channel,int*value){
 	return 0;
 }
 
+static int thermal_status_fixture_get_temp(
+	thermal_device*thermal,unsigned channel,int*value
+){
+	(void)thermal;
+	if(channel)return ERANGE;
+	*value=90000;
+	return 0;
+}
+
+/* QEMU has no thermal provider; use the production bus to verify protected reads. */
+static int thermal_status_fixture_test(void){
+	static uint64_t tree_storage[128];
+	static fdt tree;
+	static device dev={.id="thermal-status-fixture",.driver=&thermal_test_driver};
+	static const thermal_ops ops={.get_temp=thermal_status_fixture_get_temp};
+	static thermal_device provider;
+	static thermal_zone zone;
+	static thermal_trip trip={
+		.temperature=85000,.type=THERMAL_TRIP_CRITICAL,.tripped=true,
+	};
+	static struct sensor_channel*channel;
+	static bool ready;
+	int node,r;
+	if(ready)return 0;
+	tree=(fdt)tree_storage;
+	memzero(tree_storage,sizeof(tree_storage));
+	if(fdt_create_empty_tree(tree,sizeof(tree_storage))||
+		(node=fdt_add_subnode(tree,0,"sensor"))<0||
+		fdt_setprop_string(tree,node,"compatible","auxiliaryos,thermal-status-fixture")||
+		fdt_setprop_u32(tree,node,"phandle",1)||
+		fdt_setprop_u32(tree,node,"#thermal-sensor-cells",1))return EIO;
+	dev.of=(of_node){.fdt=&tree,.node=node};
+	if((r=device_register(drv_system,&dev)))return r;
+	provider=(thermal_device){
+		.name=dev.id,.dev=&dev,.ops=&ops,.channel_base=0,.channels=1,
+	};
+	if((r=thermal_device_register(&provider)))return r;
+	if(!(channel=sensor_channel_get_device(&provider.native_sensor,0)))return errno?:ENODEV;
+	zone=(thermal_zone){
+		.tree=tree,.sensor_node=node,.name="thermal-status-fixture",
+		.native_sensor=channel,.trips=&trip,.trip_count=1,
+	};
+	mutex_init(&zone.trip_lock,"thermal-status-fixture-trip-state");
+	if((r=thermal_zone_sysfs_add(&zone)))return r;
+	ready=true;
+	log_info("thermal-status fixture published one readable zone and trip");
+	return 0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	thermal_status_fixture,"thermal-status-fixture",
+	"Thermal status protected-member integration fixture",
+	thermal_status_fixture_test,SELFTEST_EXPLICIT
+);
+
 static int cooling_max(thermal_cooling_device*cooling,unsigned*state){
 	(void)cooling;
 	*state=5;

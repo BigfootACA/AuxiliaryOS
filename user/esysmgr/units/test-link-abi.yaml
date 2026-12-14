@@ -7,6 +7,7 @@ service:
   console: path
   security:
     role: service
+    grants: [admin]
   capability-bounding-set: [net_admin, net_raw, setuid]
   actions:
     start:

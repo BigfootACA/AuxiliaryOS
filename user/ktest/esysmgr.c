@@ -152,6 +152,9 @@ static void test_device_service(void){
 	check(!call("Start","test-role-power")&&reaches("test-role-power","started",3000)&&
 		field_is("test-role-power","result","success"),
 		"a service-role client cannot change power policy");
+	check(!call("Start","test-role-device")&&reaches("test-role-device","started",3000)&&
+		field_is("test-role-device","result","success"),
+		"a service-role client receives only redacted device details and cannot read system-only kernel state");
 }
 
 static void test_usb_service(void){
@@ -182,7 +185,7 @@ static void test_usb_service(void){
 	check(ran&&!(WEXITSTATUS(status)&4),"ordinary USB client cannot select a non-ADB composition");
 	check(!call("Start","test-role-usb")&&reaches("test-role-usb","started",3000)&&
 		field_is("test-role-usb","result","success"),
-		"a service-role client cannot change USB admission or storage");
+		"a service-role client cannot use USB admission, storage, or raw USB state");
 }
 
 static void test_firmware_summary(void){
