@@ -12,8 +12,10 @@ target-flags-libs-micropython += -DUSER -DNDEBUG -fPIC -fno-lto -ffunction-secti
 	-include $(TOPDIR)/kernel/lib/math/include/math-extra.h
 $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h: \
 	$(TOPDIR)/libs/micropython/mpconfigport.h
+	$(guard-output)
 	@mkdir -p $(O)/libs/micropython
-	@cd $(TOPDIR)/libs/micropython/upstream && $(MAKE) -f ports/embed/embed.mk \
+	@cd $(TOPDIR)/libs/micropython/upstream && \
+		PYTHONDONTWRITEBYTECODE=1 $(MAKE) -f ports/embed/embed.mk \
 		MICROPYTHON_TOP=$(TOPDIR)/libs/micropython/upstream \
 		BUILD=$(O)/libs/micropython/headers PACKAGE_DIR=$(O)/libs/micropython/embed \
 		VPATH=$(TOPDIR)/libs/micropython \

@@ -11,6 +11,7 @@ target-flags-libs-quickjs += -DUSER -DNDEBUG -D__wasi__ -D__STDC_NO_ATOMICS__=1 
 target-flags-libs-quickjs += -isystem $(shell $(CC) -print-file-name=include)
 $(quickjs-src)/.stamp: $(TOPDIR)/libs/quickjs/Makefile $(TOPDIR)/libs/quickjs/compat.h \
 	$(quickjs-patches) $(wildcard $(TOPDIR)/libs/quickjs/upstream/*.[ch])
+	$(guard-output)
 	@rm -rf $(quickjs-src)
 	@mkdir -p $(quickjs-src)
 	@cp $(TOPDIR)/libs/quickjs/upstream/*.[ch] $(quickjs-src)/

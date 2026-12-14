@@ -1,4 +1,5 @@
-libzip-upstream-dir := $(TOPDIR)/libs/libzip/upstream/lib
+libzip-source-dir := libs/libzip/upstream/lib
+libzip-upstream-dir := $(TOPDIR)/$(libzip-source-dir)
 ifeq ($(ARCH),x86_64)
 target-flags-libs-libzip += -Wno-error=frame-larger-than=
 endif
@@ -11,9 +12,9 @@ libzip-exclude := \
 	zip_source_file_win32_utf16.c zip_source_file_win32_utf8.c \
 	zip_source_pkware_encode.c zip_source_winzip_aes_decode.c \
 	zip_source_winzip_aes_encode.c zip_winzip_aes.c
-libzip-sources := $(filter-out $(addprefix $(libzip-upstream-dir)/,$(libzip-exclude)),\
-	$(wildcard $(libzip-upstream-dir)/*.c))
-target-libs-libzip := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(libzip-sources))
+libzip-sources := $(filter-out $(addprefix $(libzip-source-dir)/,$(libzip-exclude)),\
+	$(wildcard $(libzip-source-dir)/*.c))
+target-libs-libzip := $(addprefix $(O)/,$(patsubst %.c,%.c.o,$(libzip-sources)))
 target-libs-libzip += $(O)/libs/libzip/zipfs-adapter.c.o
 target-libs-libzip += $(O)/libs/libzip/zipfs-check.c.o
 target-libs-libzip += $(O)/libs/libzip/zipfs-name.c.o
@@ -30,6 +31,7 @@ target-flags-libs-libzip-upstream-lib-zip_close.c.o += -fno-lto $(stack-warning-
 
 $(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake \
 	$(libzip-upstream-dir)/zip.h $(libzip-upstream-dir)/zipint.h
+	$(guard-output)
 	@mkdir -p $(@D)
 	@cd $(@D)&&cmake "-DPROJECT_SOURCE_DIR=$(TOPDIR)/libs/libzip/upstream" \
 		-P $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake
@@ -37,6 +39,7 @@ $(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZip
 .SECONDARY: $(O)/libs/libzip/zip_err_str.c
 
 $(O)/libs/libzip/zip_err_str.c.o: $(O)/libs/libzip/zip_err_str.c
+	$(guard-output)
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) \
 		$(target-flags-libs-libzip) -include $(TOPDIR)/libs/libzip/zip-err-str.h \

@@ -111,13 +111,13 @@ $(O)/ksymtab.bin: $(O)/kernel.thin.elf $(O)/utils/gen-symtab
 		$(O)/ksymtab.bin
 
 kernel.kern: $(O)/kernel.kern
-	$(LINK_OUTPUT)
+	$(output-link)
 
 kernel.elf: $(O)/kernel.elf
-	$(LINK_OUTPUT)
+	$(output-link)
 
 kernel.gz: $(O)/kernel.gz
-	@[ -f "$@" ]||ln -sfn $< $@
+	$(output-link)
 
 kernel: $(O)/kernel.kern
 

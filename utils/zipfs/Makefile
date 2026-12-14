@@ -19,6 +19,7 @@ zipfs-host-libzip-objects += $(O)/utils/zipfs/host-libs-libzip-zipfs-time.c.o
 
 $(O)/utils/zipfs/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake \
 	$(zipfs-host-libzip-dir)/zip.h $(zipfs-host-libzip-dir)/zipint.h
+	$(guard-output)
 	@mkdir -p $(@D)
 	@cd $(@D)&&cmake "-DPROJECT_SOURCE_DIR=$(TOPDIR)/libs/libzip/upstream" \
 		-P $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake

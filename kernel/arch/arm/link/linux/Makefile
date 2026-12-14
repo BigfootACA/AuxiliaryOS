@@ -23,7 +23,7 @@ $(O)/device.dtb: .FORCE
 	@rm -f "$@.raw"
 
 device.dtb: $(O)/device.dtb
-	@[ -f "$@" ]||ln -s "$<" "$@"
+	$(output-link)
 
 $(O)/kernel.itb: $(O)/kernel.its $(DTB) $(O)/kernel.gz
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -40,7 +40,7 @@ $(O)/kernel.its: $(TOPDIR)/kernel/arch/arm/link/linux/kernel.its.in
 		< "$<" > "$@"
 
 kernel.itb: $(O)/kernel.itb
-	@[ -f "$@" ]||ln -s $< $@
+	$(output-link)
 
 target-kernel-arch-arm-link-linux += $(O)/kernel/arch/arm/link/linux/header.S.o
 $(O)/kernel/arch/arm/link/linux/builtin.a: $(target-kernel-arch-arm-link-linux)

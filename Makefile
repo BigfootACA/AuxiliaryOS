@@ -5,8 +5,11 @@ build-dir-real  := $(shell realpath -m -- "$(O)")
 ifneq ($(filter $(source-dir-real) $(source-dir-real)/%,$(build-dir-real)),)
 $(error refusing to write build outputs into the source tree ($(O)); set O to a separate build directory)
 endif
-override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$(abspath $<)" ];};then :;else ln -sfn "$(abspath $<)" "$@";fi
-TOPDIR         = $(CURDIR)
+TOPDIR         := $(CURDIR)
+output-link    = @:
+MAKEFLAGS      += -r
+guard-output   = @out=$$(realpath -m -- "$@");case "$$out" in "$(build-dir-real)"/*) ;; *) echo "refusing output outside O: $@" >&2; exit 1;; esac
+.DELETE_ON_ERROR:
 top-makefile   := $(lastword $(MAKEFILE_LIST))
 ARCH          ?= arm64
 OPTIMIZE      ?= 2
@@ -247,7 +250,8 @@ compiler-policy: $(toolchain-stamp)
 	@printf 'POLICY_SHA256=%s\n' \
 		'$(shell sha256sum $(TOPDIR)/scripts/Makefile.warn | cut -d" " -f1)'
 
-all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
+all: $(O)/kernel.kern.gz $(O)/kernel.kern $(O)/initramfs.cpio \
+	$(O)/test-initramfs.cpio $(O)/compile_commands.json
 
 .PHONY: test-libgpt
 test-libgpt:
@@ -269,6 +273,8 @@ include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
 	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
+declared-archives := $(sort $(filter $(O)/%.a,\
+	$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name)))))
 # Load every compiler depfile, including objects from direct target rules that
 # are not listed in build-object-targets.  Stale files are withheld until the
 # source stamp has changed and the corresponding objects have been rebuilt.
@@ -413,6 +419,7 @@ $(build-info-header): $(TOPDIR)/utils/gen-build-info-h.sh $(build-version-stamp)
 	@$(TOPDIR)/utils/gen-build-info-h.sh $@
 
 $(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -422,6 +429,7 @@ $(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -431,6 +439,7 @@ $(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -440,6 +449,7 @@ $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-st
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.s.o: %.s $(build-options-stamp)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  AS      $${DST}";\
@@ -447,6 +457,7 @@ $(O)/%.s.o: %.s $(build-options-stamp)
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
@@ -454,14 +465,19 @@ $(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-option
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.a: $(KCONFIG_AUTOCONFIG) $(toolchain-stamp) $(build-options-stamp)
+	$(guard-output)
+	@[ -n "$(filter %.o %.a,$^)" ]||case " $(declared-archives) " in *" $@ "*) ;; *) echo "refusing empty archive: $@" >&2; exit 1;; esac
 	@mkdir -p $(dir $@)
 	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@
 	@$(AR) $(archive-plugin-flags) cDPrST $@ $(filter %.o %.a,$^)
 	@$(RANLIB) $(ranlib-plugin-flags) $@
-	@(for i in $(filter %.o %.a,$^);do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$@.d
+	@tmp=$$(mktemp "$@.d.XXXXXX")||exit; trap 'rm -f "$$tmp"' EXIT; \
+		(for i in $(filter %.o %.a,$^);do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$$tmp; \
+		chmod 644 $$tmp; mv -f $$tmp $@.d
 
 $(O)/%.dtb: %.dts
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
@@ -472,6 +488,7 @@ $(O)/%.dtb: %.dts
 
 $(O)/%.dtb.o: $(O)/%.dtb $(O)/include/config.h $(build-options-stamp) \
 		$(TOPDIR)/$(top-makefile)
+	$(guard-output)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	NAME=_binary_$(subst -,_,$(notdir $*))_dtb;\
@@ -495,22 +512,27 @@ $(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh \
 	$(TOPDIR)/utils/gen-config-h.sh $(O)/include/config.h
 
 %.gz: %
+	$(guard-output)
 	@echo "  GZIP    $$(realpath --relative-to=$(O) $@)"
 	@gzip -c < $^ > $@
 
 %.xz: %
+	$(guard-output)
 	@echo "  XZ      $$(realpath --relative-to=$(O) $@)"
 	@xz -z -c -C crc32 < $^ > $@
 
 %.zst: %
+	$(guard-output)
 	@echo "  ZSTD    $$(realpath --relative-to=$(O) $@)"
 	@zstd -c < $^ > $@
 
 %.lz4: %
+	$(guard-output)
 	@echo "  LZ4     $$(realpath --relative-to=$(O) $@)"
 	@lz4 -z -c < $^ > $@
 
 %.cpio: %
+	$(guard-output)
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@find $^ | sort | cpio --create --quiet --format=newc > $@
 
@@ -518,11 +540,11 @@ $(O)/commands.lst: $(O)/kernel.a
 
 $(O)/compile_commands.json: $(O)/commands.lst
 	@echo "  GEN     $$(realpath --relative-to=$(O) $@)";\
-	python3 $(TOPDIR)/utils/gen-compile-commands.py "$(PWD)" "$<" > $@.new;\
+	python3 $(TOPDIR)/utils/gen-compile-commands.py "$(CURDIR)" "$<" > $@.new;\
 	mv $@.new $@
 
 compile_commands.json: $(O)/compile_commands.json
-	$(LINK_OUTPUT)
+	$(output-link)
 
 clean:
 	@rm -f $(O)/qcom-remoteproc-fixtures/.stamp
@@ -551,4 +573,4 @@ cloc:
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio
-	$(LINK_OUTPUT)
+	$(output-link)

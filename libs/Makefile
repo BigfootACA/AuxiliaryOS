@@ -27,13 +27,28 @@ include $(TOPDIR)/libs/tinycc/Makefile
 include $(TOPDIR)/libs/wamr/Makefile
 include $(TOPDIR)/libs/libzip/Makefile
 include $(TOPDIR)/libs/acpica/Makefile
+libs-output-vars := target-libs $(filter target-libs-%,$(.VARIABLES)) \
+	$(filter %-objects,$(.VARIABLES))
+libs-output-targets := $(sort $(foreach var,$(libs-output-vars),$($(var))))
+libs-generated-targets := $(filter %.o %.a %.d %.so,$(libs-output-targets))
+libs-normalized-targets := $(if $(libs-generated-targets),$(shell realpath -m -- $(libs-generated-targets)))
+libs-stray-targets := $(filter-out $(build-dir-real)/%,$(libs-normalized-targets))
+ifneq ($(libs-stray-targets),)
+$(error libs: generated targets must stay under O: $(libs-stray-targets))
+endif
+libs-object-targets := $(filter $(O)/libs/%.o,$(libs-generated-targets))
+.PRECIOUS: $(libs-object-targets)
+$(TOPDIR)/libs/%.o libs/%.o: $(O)/libs/%.o ;
+$(TOPDIR)/libs/%.a libs/%.a: $(O)/libs/%.a ;
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a
 
-.PHONY: libs-selftest
-libs-selftest: mbedtls-config-selftest libfdt-selftest
+.PHONY: libs-selftest out-of-tree-selftest
+libs-selftest: mbedtls-config-selftest libfdt-selftest out-of-tree-selftest
 	@sh $(TOPDIR)/utils/test-libs-pins.sh
+out-of-tree-selftest:
+	@$(TOPDIR)/utils/test-out-of-tree-build.sh
 ifeq ($(ARCH),arm)
 libs-selftest: softfloat-selftest
 endif

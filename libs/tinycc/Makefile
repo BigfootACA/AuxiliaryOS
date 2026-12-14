@@ -20,6 +20,7 @@ target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
 $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
 	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \
 	$(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])
+	$(guard-output)
 	@rm -rf $(tinycc-src)
 	@mkdir -p $(tinycc-src)/upstream
 	@if [ ! -f $(TOPDIR)/libs/tinycc/upstream/tccgen.c ];then \

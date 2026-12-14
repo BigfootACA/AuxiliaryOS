@@ -1,18 +1,18 @@
 acpica-components := \
 	tables namespace parser dispatcher executer events hardware resources utilities
 ifeq ($(toolchain-only-goal),)
-ifeq ($(wildcard $(TOPDIR)/libs/acpica/upstream/source/components/tables/tbinstal.c),)
+ifeq ($(wildcard libs/acpica/upstream/source/components/tables/tbinstal.c),)
 $(error ACPICA submodule is not initialized; run git submodule update --init libs/acpica/upstream)
 endif
 endif
 acpica-sources := $(foreach component,$(acpica-components), \
-	$(wildcard $(TOPDIR)/libs/acpica/upstream/source/components/$(component)/*.c))
+	$(wildcard libs/acpica/upstream/source/components/$(component)/*.c))
 acpica-sources := $(filter-out \
-	$(TOPDIR)/libs/acpica/upstream/source/components/resources/rsdump.c \
-	$(TOPDIR)/libs/acpica/upstream/source/components/resources/rsdumpinfo.c, \
+	libs/acpica/upstream/source/components/resources/rsdump.c \
+	libs/acpica/upstream/source/components/resources/rsdumpinfo.c, \
 	$(acpica-sources))
 target-libs-acpica := \
-	$(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(acpica-sources)) \
+	$(addprefix $(O)/,$(patsubst %.c,%.c.o,$(acpica-sources))) \
 	$(addprefix $(O)/libs/acpica/,$(addsuffix .c.o, \
 		osl-memory osl-sync osl-work osl-time osl-irq osl-io osl-root osl-log))
 
