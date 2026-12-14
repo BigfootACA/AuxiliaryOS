@@ -22,16 +22,18 @@ GENERATOR_OEM_REVISION = 1
 GENERATOR_CREATOR_REVISION = 1
 
 
-def table(signature: str, payload: bytes = b"") -> bytes:
+def table(signature: str, payload: bytes = b"", *,
+          oem_revision: int = GENERATOR_OEM_REVISION,
+          creator_revision: int = GENERATOR_CREATOR_REVISION) -> bytes:
     revisions = {"XSDT": 1, "FACP": 6, "DSDT": 2, "SSDT": 2,
                  "APIC": 5, "GTDT": 3, "MCFG": 1, "IORT": 1}
     data = bytearray(signature.encode("ascii") + b"\0\0\0\0" +
                      bytes((revisions.get(signature, 2), 0)))
     data.extend(b"AUXOS ")
     data.extend(b"AUXOS   ")
-    data.extend(struct.pack("<I", GENERATOR_OEM_REVISION))
+    data.extend(struct.pack("<I", oem_revision))
     data.extend(b"AUX ")
-    data.extend(struct.pack("<I", GENERATOR_CREATOR_REVISION))
+    data.extend(struct.pack("<I", creator_revision))
     data.extend(payload)
     struct.pack_into("<I", data, 4, len(data))
     data[9] = (-sum(data)) & 0xFF
@@ -109,10 +111,12 @@ def aml_device(name: str, hid: str, uid: int, adr: int) -> bytes:
     body += aml_name("_STA", b"\x0a\x0f")
     body += aml_name("_CRS", b"\x11\x02\x00")
     body += aml_name("_PRT", aml_package([
-        b"\x0c" + struct.pack("<I", 0xffff),
-        b"\x0c" + struct.pack("<I", 0),
-        b"\x0c" + struct.pack("<I", 0),
-        b"\x0c" + struct.pack("<I", 29),
+        aml_package([
+            b"\x0c" + struct.pack("<I", 0xffff),
+            b"\x0c" + struct.pack("<I", 0),
+            b"\x0c" + struct.pack("<I", 0),
+            b"\x0c" + struct.pack("<I", 29),
+        ]),
     ]))
     total = len(body) + 2
     pkg = bytes((0x40 | (total & 0x0F), total >> 4)) if total > 0x0F else bytes((total,))
@@ -227,6 +231,15 @@ def acpi_ebs_record(directory: Path, graph: graph.Graph, memory: bytes) -> None:
 
 def manifest(directory: Path, prefix: str, case: str, nodes: list[dict], root: int = 0, source: str = "generated") -> None:
     payload = {"schema_version": 1, "case": case, "domain_id": 4, "generation": 7, "source": source, "root": root, "nodes": nodes}
+    if source == "generated":
+        for node in nodes:
+            if node["kind"] == "sdt":
+                data = (directory / node["file"]).read_bytes()
+                payload["header_contract"] = {
+                    "oem_revision": int.from_bytes(data[24:28], "little"),
+                    "creator_revision": int.from_bytes(data[32:36], "little"),
+                }
+                break
     if prefix == "efi":
         payload.update({"system_pa": 0x1000, "config_pa": 0x2000, "ebs_key": 9, "memory_map": []})
     (directory / f"acpi-{prefix}.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -365,15 +378,8 @@ class GraphTest(unittest.TestCase):
         }), encoding="utf-8")
 
     def make_static_bgrt_case(self, payload: bytes):
-        features = {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}
-        features["bgrt"] = True
-        (self.directory / "acpi-case.json").write_text(json.dumps({
-            "schema_version": 1, "profile": "dt-static", "case": self.case,
-            "source_expected": "generated", "features": features, "input_sha256": {},
-        }), encoding="utf-8")
-        (self.directory / "acpi-resources.json").write_text(
-            json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
         rows = []
+        static_nodes = []
         tables = ("FACP", "DSDT", "APIC", "GTDT", "BGRT")
         for index, signature in enumerate(tables, 1):
             name = f"acpi-static-{index:02d}.bin"
@@ -381,8 +387,17 @@ class GraphTest(unittest.TestCase):
                 fadt(0x3000) if signature == "FACP" else semantic_table(signature))
             (self.directory / name).write_bytes(data)
             rows.append({"signature": signature, "instance": 1, "file": name})
+            static_nodes.append(type("StaticNode", (), {"signature": signature, "data": data})())
         (self.directory / "acpi-static.json").write_text(
             json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+        features, resource_checks = graph.build_capture_contract(static_nodes, {})
+        (self.directory / "acpi-resources.json").write_text(
+            json.dumps({"schema_version": 1, "source": "captured", "checks": resource_checks}),
+            encoding="utf-8")
+        (self.directory / "acpi-case.json").write_text(json.dumps({
+            "schema_version": 1, "profile": "dt-static", "case": self.case,
+            "source_expected": "generated", "features": features, "input_sha256": {},
+        }), encoding="utf-8")
 
     def add_graph_bgrt(self, status: int, version: int = 1, image: int = 0):
         self.make_graph()
@@ -619,7 +634,16 @@ class GraphTest(unittest.TestCase):
         aml = aml_device("PC00", "PNP0A08", 0, 0)
         sidecar = graph.build_namespace_sidecar([aml])
         self.assertEqual(
-            sidecar["devices"][0]["prt"], [0xffff, 0, 0, 29])
+            sidecar["devices"][0]["prt"], [[0xffff, 0, 0, 29]])
+
+    def test_generated_prt_package_rejects_payload_overrun(self):
+        aml = bytearray(aml_device("PC00", "PNP0A08", 0, 0))
+        package = aml.index(b"\x08_PRT") + 5
+        inner = aml.index(b"\x12", package + 1)
+        self.assertEqual(aml[inner], 0x12)
+        aml[inner + 1] -= 1
+        with self.assertRaisesRegex(graph.AcpiError, "truncated u32"):
+            graph.build_namespace_sidecar([bytes(aml)])
 
     def test_unrecorded_rsdt_alias_is_not_required(self):
         self.make_graph()
@@ -754,6 +778,79 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(checker._check_resource_values([Node("MCFG", bytes(mcfg))], self.directory, checks))
         self.assertEqual(checks[0]["code"], "value-mismatch")
 
+    def test_captured_contract_contains_features_and_live_values(self):
+        self.make_qemu_case()
+        current = graph.Graph.from_manifest(self.directory, "acpi-efi.json")
+        sidecar = json.loads((self.directory / "aml-namespace.json").read_text())
+        namespace = {row["path"]: row for row in sidecar["devices"]}
+        features, checks = graph.build_capture_contract(current.all_tables(), namespace)
+        self.assertTrue(features["pci_ecam"])
+        self.assertIn({"kind": "table", "node": "pcie", "field": "pcie.ecam",
+                       "expected": 0x10000000}, checks)
+        self.assertIn({"kind": "table", "node": "cpu", "field": "cpu.pair",
+                       "expected": {"uid": 0, "mpidr": 0x1000}}, checks)
+        self.assertTrue(any(row["field"] == "aml.hid" for row in checks))
+        self.assertTrue(checks)
+
+    def test_empty_captured_contract_is_incomplete(self):
+        self.make_qemu_case()
+        (self.directory / "acpi-resources.json").write_text(json.dumps({
+            "schema_version": 1, "source": "captured", "checks": [],
+        }), encoding="utf-8")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_empty_contract", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        report = checker.check(self.directory)
+        self.assertEqual(report["verdict"], "incomplete")
+        self.assertIn("resource-contract-empty", {row["code"] for row in report["checks"]})
+
+    def test_incoming_header_identity_and_revision_are_data_driven(self):
+        class Node:
+            kind = "sdt"
+            signature = "FACP"
+            instance = 1
+
+            def __init__(self):
+                self.data = bytearray(table("FACP", b"\0" * 112,
+                                            oem_revision=0x8750,
+                                            creator_revision=0x20180810))
+                self.data[8] = 7
+                self.data[10:16] = b"OTHER!"
+                self.data[16:24] = b"INCOMING"
+                self.data[28:32] = b"TEST"
+                self.data[9] = 0
+                self.data[9] = (-sum(self.data)) & 0xff
+                self.data = bytes(self.data)
+
+        checks = []
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_headers", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        checker._check_header_contract([Node()], checks, rsdp(0x2000), "incoming")
+        self.assertEqual(checks, [])
+
+    def test_zero_table_revision_is_invalid(self):
+        class Node:
+            kind = "sdt"
+            signature = "FACP"
+            instance = 1
+            data = table("FACP", b"\0" * 112)
+
+        checks = []
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_revision", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        data = bytearray(Node.data)
+        data[8] = 0
+        data[9] = 0
+        data[9] = (-sum(data)) & 0xff
+        Node.data = bytes(data)
+        checker._check_header_contract([Node()], checks)
+        self.assertIn("table-revision-invalid", {row["code"] for row in checks})
+
     def test_gic_version_and_distributor_are_read_from_gicd(self):
         class Node:
             def __init__(self, signature, data):
@@ -819,7 +916,10 @@ class GraphTest(unittest.TestCase):
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
         rows = [{"signature": "DSDT", "instance": 1, "file": "acpi-static-00.bin"} for _ in range(73)]
-        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
+        (self.directory / "acpi-resources.json").write_text(json.dumps({
+            "schema_version": 1, "checks": [{"kind": "cpu", "node": "cpu0",
+                                                "field": "cpu.pair", "expected": [0, 0]}],
+        }), encoding="utf-8")
         (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
         with self.assertRaisesRegex(checker.AcpiError, "count limit"):
             checker._static_case(self.directory, {"features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}, "input_sha256": {}})
@@ -839,19 +939,26 @@ class GraphTest(unittest.TestCase):
                        "expected": 0x10000000}, checks)
         self.assertTrue(any(row["field"] == "aml.hid" for row in checks))
 
-    def test_incoming_header_revision_fields_are_checked(self):
+    def test_generated_header_revisions_follow_captured_identity(self):
         class Node:
             kind = "sdt"
             signature = "FACP"
             instance = 1
 
-            def __init__(self):
-                self.data = table("FACP", b"\0" * 112)
+            def __init__(self, oem_revision=0x8750, creator_revision=0x20180810):
+                self.data = table("FACP", b"\0" * 112,
+                                  oem_revision=oem_revision,
+                                  creator_revision=creator_revision)
 
         checker_path = Path(__file__).with_name("acpi-check.py")
-        spec = importlib.util.spec_from_file_location("acpi_checker_header_fields", checker_path)
+        spec = importlib.util.spec_from_file_location("acpi_checker_generated_headers", checker_path)
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
+        expected = {"oem_revision": 0x8750, "creator_revision": 0x20180810}
+        checks = []
+        checker._check_header_contract([Node(), Node()], checks, source="generated",
+                                       expected_revisions=expected)
+        self.assertEqual(checks, [])
         for offset, code in ((24, "oem-revision-invalid"), (32, "creator-revision-invalid")):
             node = Node()
             data = bytearray(node.data)
@@ -860,8 +967,27 @@ class GraphTest(unittest.TestCase):
             data[9] = (-sum(data)) & 0xff
             node.data = bytes(data)
             checks = []
-            checker._check_header_contract([node], checks)
+            checker._check_header_contract([Node(), node], checks, source="generated",
+                                           expected_revisions=expected)
             self.assertEqual({row["code"] for row in checks}, {code})
+
+    def test_malformed_generated_header_contract_fails_closed(self):
+        class Node:
+            kind = "sdt"
+            signature = "FACP"
+            instance = 1
+            data = table("FACP", b"\0" * 112)
+
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_bad_header_contract", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        checks = []
+        checker._check_header_contract(
+            [Node()], checks, source="generated",
+            expected_revisions={"oem_revision": 0x8750})
+        self.assertEqual({row["code"] for row in checks},
+                         {"generated-header-contract-invalid"})
 
     def test_generated_qemu_contract_requires_mcfg(self):
         self.make_qemu_case()
@@ -1172,23 +1298,22 @@ exit 0
         self.assertEqual(parsed.records_for("DSDT"), [dsdt])
 
     def test_dt_static_case_reports_static_pass(self):
-        case = {
-            "schema_version": 1,
-            "profile": "dt-static",
-            "case": self.case,
-            "source_expected": "generated",
-            "features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")},
-            "input_sha256": {},
-        }
-        (self.directory / "acpi-case.json").write_text(json.dumps(case), encoding="utf-8")
-        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
         rows = []
+        static_nodes = []
         for index, signature in enumerate(("FACP", "DSDT", "APIC", "GTDT"), 1):
             name = f"acpi-static-{index:02d}.bin"
             payload = fadt(0x3000) if signature == "FACP" else semantic_table(signature)
             (self.directory / name).write_bytes(payload)
             rows.append({"signature": signature, "instance": 1, "file": name})
+            static_nodes.append(type("StaticNode", (), {"signature": signature, "data": payload})())
         (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+        features, resource_checks = graph.build_capture_contract(static_nodes, {})
+        (self.directory / "acpi-case.json").write_text(json.dumps({
+            "schema_version": 1, "profile": "dt-static", "case": self.case,
+            "source_expected": "generated", "features": features, "input_sha256": {},
+        }), encoding="utf-8")
+        (self.directory / "acpi-resources.json").write_text(
+            json.dumps({"schema_version": 1, "checks": resource_checks}), encoding="utf-8")
         checker_path = Path(__file__).with_name("acpi-check.py")
         spec = importlib.util.spec_from_file_location("acpi_checker_static", checker_path)
         checker = importlib.util.module_from_spec(spec)

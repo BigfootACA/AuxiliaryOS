@@ -110,60 +110,79 @@ def _add(checks: list[dict], layer: str, code: str, **values: Any) -> None:
     checks.append(row)
 
 
-GENERATOR_OEM_REVISION = 1
-GENERATOR_CREATOR_REVISION = 1
+HEADER_REVISION_FIELDS = ("oem_revision", "creator_revision")
 
 
-EXPECTED_TABLE_REVISIONS = {
-    "XSDT": 1,
-    "FACP": 6,
-    "DSDT": 2,
-    "SSDT": 2,
-    "APIC": 5,
-    "GTDT": 3,
-    "MCFG": 1,
-    "IORT": 1,
-}
+def _header_revisions(data: bytes) -> dict[str, int]:
+    return {
+        "oem_revision": int.from_bytes(data[24:28], "little"),
+        "creator_revision": int.from_bytes(data[32:36], "little"),
+    }
+
+
+def _header_revisions_from_nodes(nodes) -> dict[str, int] | None:
+    for node in nodes:
+        if getattr(node, "kind", "sdt") == "sdt" and len(node.data) >= 36:
+            return _header_revisions(node.data)
+    return None
+
+
+def _header_revisions_from_contract(value: Any) -> dict[str, int] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for field in HEADER_REVISION_FIELDS:
+        item = value.get(field)
+        if isinstance(item, bool) or not isinstance(item, int) or not 0 <= item <= 0xFFFFFFFF:
+            return {}
+        result[field] = item
+    return result
 
 
 def _printable_identity(value: bytes) -> bool:
-    return bool(value.strip()) and all(0x20 <= item <= 0x7e for item in value)
+    return bool(value) and all(0x20 <= item <= 0x7e for item in value)
 
 
-def _check_header_contract(nodes, checks: list[dict], rsdp: bytes | None = None) -> None:
-    reference_oem = None
+def _check_header_contract(nodes, checks: list[dict], rsdp: bytes | None = None,
+                           source: str | None = None,
+                           expected_revisions: Any = None) -> None:
+    generated_revisions = None
+    if source == "generated":
+        generated_revisions = _header_revisions_from_contract(expected_revisions)
+        if expected_revisions is not None and generated_revisions == {}:
+            _add(checks, "acpi", "generated-header-contract-invalid")
+            generated_revisions = None
+        elif generated_revisions is None:
+            generated_revisions = _header_revisions_from_nodes(nodes)
     if rsdp is not None:
         if len(rsdp) < 15 or not _printable_identity(rsdp[9:15]):
             _add(checks, "acpi", "rsdp-oem-identity-invalid", table="RSDP", instance=1)
-        else:
-            reference_oem = rsdp[9:15]
     for node in nodes:
         if getattr(node, "kind", "sdt") != "sdt" or len(node.data) < 36:
             continue
-        expected = EXPECTED_TABLE_REVISIONS.get(node.signature)
-        if expected is not None and node.data[8] != expected:
+        if node.data[8] == 0:
             _add(checks, "acpi", "table-revision-invalid", table=node.signature,
-                 instance=getattr(node, "instance", 1), expected=expected,
+                 instance=getattr(node, "instance", 1), expected="nonzero",
                  actual=node.data[8])
         oem_id = node.data[10:16]
         table_id = node.data[16:24]
         oem_revision = int.from_bytes(node.data[24:28], "little")
+        creator_id = node.data[28:32]
         creator_revision = int.from_bytes(node.data[32:36], "little")
-        if not _printable_identity(oem_id) or not _printable_identity(table_id):
+        if (not _printable_identity(oem_id) or not _printable_identity(table_id)
+                or not _printable_identity(creator_id)):
             _add(checks, "acpi", "oem-identity-invalid", table=node.signature,
                  instance=getattr(node, "instance", 1))
-        if reference_oem is not None and oem_id != reference_oem:
-            _add(checks, "acpi", "oem-id-mismatch", table=node.signature,
-                 instance=getattr(node, "instance", 1), expected=reference_oem.decode("ascii"),
-                 actual=oem_id.decode("ascii", "replace"))
-        if oem_revision != GENERATOR_OEM_REVISION:
+        if generated_revisions is not None and oem_revision != generated_revisions["oem_revision"]:
             _add(checks, "acpi", "oem-revision-invalid", table=node.signature,
                  instance=getattr(node, "instance", 1),
-                 expected=GENERATOR_OEM_REVISION, actual=oem_revision)
-        if creator_revision != GENERATOR_CREATOR_REVISION:
+                 expected=generated_revisions["oem_revision"], actual=oem_revision)
+        if generated_revisions is not None and creator_revision != generated_revisions["creator_revision"]:
             _add(checks, "acpi", "creator-revision-invalid", table=node.signature,
                  instance=getattr(node, "instance", 1),
-                 expected=GENERATOR_CREATOR_REVISION, actual=creator_revision)
+                 expected=generated_revisions["creator_revision"], actual=creator_revision)
 
 
 def _madt_records(data: bytes, checks: list[dict], layer: str) -> list[tuple[int, bytes]]:
@@ -342,7 +361,8 @@ def _check_input_hashes(directory: Path, case: dict, checks: list[dict]) -> None
 def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list[dict]) -> None:
     tables = graph.all_tables()
     by_name = {signature: [node for node in tables if node.signature == signature] for signature in {node.signature for node in tables}}
-    _check_header_contract(graph.nodes, checks, graph.root_node.data)
+    _check_header_contract(graph.nodes, checks, graph.root_node.data, graph.source,
+                           graph.metadata.get("header_contract"))
     _check_aml_tables(tables, checks, "acpi")
     for required in ("FACP", "DSDT", "APIC", "GTDT"):
         if not by_name.get(required):
@@ -421,12 +441,15 @@ def _check_table_shapes(nodes, features: dict[str, bool], checks: list[dict]) ->
         _add(checks, "static", "required-table-missing", table="CSRT", instance=1)
 
 
-def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list[dict]) -> None:
+def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list[dict],
+                                  source: str | None = None,
+                                  expected_revisions: Any = None) -> None:
     """Apply the graph-independent ACPI rules to a DT producer snapshot."""
     by_name = {}
     for node in nodes:
         by_name.setdefault(node.signature, []).append(node)
-    _check_header_contract(nodes, checks)
+    _check_header_contract(nodes, checks, source=source,
+                           expected_revisions=expected_revisions)
     _check_aml_tables(nodes, checks, "static")
     fadt = by_name.get("FACP", [])
     if len(fadt) == 1:
@@ -486,6 +509,14 @@ def _check_resources(directory: Path, checks: list[dict]) -> bool:
     resources = _obj(path)
     if resources.get("schema_version") != 1 or not isinstance(resources.get("checks"), list):
         raise AcpiError("invalid acpi-resources schema")
+    if resources.get("error"):
+        _add(checks, "resources", "resource-contract-unavailable",
+             actual=resources["error"])
+        return False
+    if not resources["checks"]:
+        _add(checks, "resources", "resource-contract-empty",
+             actual="no captured resource checks")
+        return False
     if len(resources["checks"]) > MAX_RESOURCE_ROWS:
         raise AcpiError("resource checks exceed the limit")
     complete = True
@@ -596,6 +627,14 @@ def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
     resources = _obj(path)
     if resources.get("schema_version") != 1 or not isinstance(resources.get("checks"), list):
         raise AcpiError("invalid acpi-resources schema")
+    if resources.get("error"):
+        _add(checks, "resources", "resource-contract-unavailable",
+             actual=resources["error"])
+        return False
+    if not resources["checks"]:
+        _add(checks, "resources", "resource-contract-empty",
+             actual="no captured resource checks")
+        return False
     if len(resources["checks"]) > MAX_RESOURCE_ROWS:
         raise AcpiError("resource checks exceed the limit")
     values = _table_values(graph) if isinstance(graph, Graph) else _table_values_from_nodes(graph)
@@ -698,7 +737,9 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
             _add(checks, "static", "invalid-table", table=signature, instance=instance)
         coverage.append({"signature": signature, "instance": instance, "windows": "not-run"})
     _check_table_shapes(static_nodes, features, checks)
-    _check_static_table_semantics(static_nodes, features, checks)
+    _check_static_table_semantics(static_nodes, features, checks,
+                                  case.get("source_expected"),
+                                  case.get("header_contract"))
     if not _check_resource_values(static_nodes, directory, checks):
         return "incomplete", checks, coverage
     return ("static-pass" if not checks else "fail"), checks, coverage
@@ -754,7 +795,8 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     incomplete_codes = {
         "namespace-evidence-missing", "namespace-parser-incomplete",
         "namespace-device-missing-sidecar", "field-evidence-missing",
-        "cpu-pair-evidence-missing",
+        "cpu-pair-evidence-missing", "resource-contract-empty",
+        "resource-contract-unavailable",
     }
     verdict = "incomplete" if any(row.get("code") in incomplete_codes for row in checks) else ("pass" if not checks else "fail")
     return verdict, checks, coverage

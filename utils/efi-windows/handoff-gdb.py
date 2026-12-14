@@ -15,7 +15,13 @@ from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 from stopped_context import read_stopped_context
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from acpi_graph import build_namespace_sidecar, sha256, validate_capture_limits
+from acpi_graph import (
+    AcpiError,
+    build_capture_contract,
+    build_namespace_sidecar,
+    sha256,
+    validate_capture_limits,
+)
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -93,6 +99,17 @@ def _signature(data):
         return data[:4].decode('ascii')
     except UnicodeDecodeError as error:
         raise RuntimeError('ACPI signature is not ASCII') from error
+
+
+def _header_contract(nodes):
+    for node in nodes:
+        if node['kind'] == 'sdt' and len(node['data']) >= 36:
+            data = node['data']
+            return {
+                'oem_revision': int.from_bytes(data[24:28], 'little'),
+                'creator_revision': int.from_bytes(data[32:36], 'little'),
+            }
+    raise RuntimeError('ACPI header contract has no SDT')
 
 
 def _graph_manifest(case, domain, generation, source, role, nodes, root, **metadata):
@@ -178,7 +195,8 @@ def _snapshot_graph(snapshot, domain, generation):
                     edges.append({'link': 'entry', 'to': target})
         entry['edges'] = edges
     provenance = 'generated' if int(snapshot['provenance']) else 'incoming'
-    _graph_manifest(case_id, domain, generation, provenance, 'kernel', nodes, 0)
+    _graph_manifest(case_id, domain, generation, provenance, 'kernel', nodes, 0,
+                    header_contract=_header_contract(nodes))
     return nodes
 
 
@@ -186,21 +204,42 @@ def _write_aml_namespace(nodes):
     """Save the conservative namespace model for the captured AML bytes."""
     tables = [node['data'][36:] for node in nodes
               if node['signature'] in ('DSDT', 'SSDT')]
-    save('aml-namespace.json', build_namespace_sidecar(tables))
+    sidecar = build_namespace_sidecar(tables)
+    save('aml-namespace.json', sidecar)
+    return sidecar
 
 
-def _write_acpi_checker_inputs(source):
+def _write_acpi_checker_inputs(source, nodes, sidecar):
     """Publish production checker inputs before the Windows proof arrives."""
     if source not in ('generated', 'incoming'):
         raise RuntimeError('ACPI source provenance is missing')
-    save('acpi-case.json', {
-        'schema_version': 1, 'profile': 'qemu-winpe', 'case': case_id,
-        'source_expected': source,
-        'features': {'pci_ecam': False, 'iort_dma': False, 'csrt_hal': False,
-                     'kd': False, 'spcr': False, 'pptt': False, 'bgrt': False},
-        'input_sha256': {},
-    })
-    save('acpi-resources.json', {'schema_version': 1, 'checks': []})
+    devices = {row['path']: row for row in sidecar.get('devices', [])}
+    try:
+        features, checks = build_capture_contract(nodes, devices)
+        resources = {'schema_version': 1, 'source': 'captured', 'checks': checks}
+        case = {
+            'schema_version': 1, 'profile': 'qemu-winpe', 'case': case_id,
+            'source_expected': source, 'features': features,
+            'input_sha256': {}, 'resource_contract': 'captured',
+        }
+        if source == 'generated':
+            case['header_contract'] = _header_contract(nodes)
+    except (AcpiError, KeyError, TypeError, ValueError) as error:
+        reason = str(error)
+        resources = {
+            'schema_version': 1, 'source': 'captured', 'checks': [],
+            'error': reason,
+        }
+        case = {
+            'schema_version': 1, 'profile': 'qemu-winpe', 'case': case_id,
+            'source_expected': source,
+            'features': {'pci_ecam': False, 'iort_dma': False, 'csrt_hal': False,
+                         'kd': False, 'spcr': False, 'pptt': False, 'bgrt': False},
+            'input_sha256': {}, 'resource_contract': 'unavailable',
+            'resource_contract_error': reason,
+        }
+    save('acpi-case.json', case)
+    save('acpi-resources.json', resources)
 
 
 def _efi_acpi_address(domain):
@@ -315,12 +354,14 @@ def _efi_graph(domain, key):
         'descriptor_count': len(descriptors),
         'memory_map_sha256': sha256(memory_data),
     })
-    source = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))['source']
+    kernel_manifest = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))
+    source = kernel_manifest['source']
     _graph_manifest(case_id, int(domain['id']), int(domain['generation']), source, 'efi', nodes, 0,
                     system_pa=tables_pa + system_offset, config_pa=tables_pa + config_offset,
                     ebs_key=key, memory_map=descriptors, memory_map_key=key,
                     memory_map_file='acpi-efi-memory.bin',
-                    ebs_record_file='acpi-efi-ebs.json')
+                    ebs_record_file='acpi-efi-ebs.json',
+                    header_contract=kernel_manifest.get('header_contract'))
 
 
 def trace_snapshot(storage, counter, capacity):
@@ -704,9 +745,9 @@ class AcpiMaterialization(gdb.Breakpoint):
             snapshot = gdb.Value(word('x1')).cast(gdb.lookup_type('acpi_snapshot').pointer()).dereference()
             generation = word('x2')
             nodes = _snapshot_graph(snapshot, int(domain['id']), generation)
-            _write_aml_namespace(nodes)
+            sidecar = _write_aml_namespace(nodes)
             source = os.environ.get('EFI_WINDOWS_ACPI')
-            _write_acpi_checker_inputs(source)
+            _write_acpi_checker_inputs(source, nodes, sidecar)
             save('acpi-kernel-observed.json', {
                 'domain_id': int(domain['id']), 'generation': generation,
                 'source': json.loads((directory / 'acpi-kernel.json').read_text())['source'],
