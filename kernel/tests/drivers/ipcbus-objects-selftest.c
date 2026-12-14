@@ -4734,15 +4734,22 @@ static void loop_generic_block_ioctl_view(file*disk,mm_struct*mm,
 		!read_only,
 		partition?"BLKROGET works on a loop partition":
 		"BLKROGET works on a loop device");
-	check(!mm_write_user(mm,address,&setting,sizeof(setting))&&
-		!file_ioctl(disk,BLKROSET,address,mm,&result)&&
-		!file_ioctl(disk,BLKROGET,address,mm,&result)&&
-		!mm_copy_from_user(mm,&read_only,address,sizeof(read_only))&&
-		read_only&&
-		!mm_write_user(mm,address,&reset,sizeof(reset))&&
-		!file_ioctl(disk,BLKROSET,address,mm,&result),
-		partition?"BLKROSET and BLKROGET work on a loop partition":
-		"BLKROSET and BLKROGET work on a loop device");
+	{
+		intn_t r=EACCES;
+		check(!mm_write_user(mm,address,&setting,sizeof(setting))&&
+			(r=file_ioctl(disk,BLKROSET,address,mm,&result))==EACCES,
+			partition?"BLKROSET without CAP_SYS_ADMIN returns EACCES on a loop partition":
+			"BLKROSET without CAP_SYS_ADMIN returns EACCES on a loop device");
+		if(r!=EACCES){
+			(void)mm_write_user(mm,address,&reset,sizeof(reset));
+			(void)file_ioctl(disk,BLKROSET,address,mm,&result);
+		}
+		check(!file_ioctl(disk,BLKROGET,address,mm,&result)&&
+			!mm_copy_from_user(mm,&read_only,address,sizeof(read_only))&&
+			!read_only,
+			partition?"BLKROSET denial leaves a loop partition read-write":
+			"BLKROSET denial leaves a loop device read-write");
+	}
 	check(!mm_write_user(mm,address,range,sizeof(range))&&
 		((discard_r=file_ioctl(disk,BLKDISCARD,address,mm,&result))==0||
 			discard_r==EACCES||discard_r==ENOTSUP),
@@ -4952,6 +4959,23 @@ static void loop_linux_ioctl_tests(file*backing){
 		file_ioctl(unbound,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)==EPERM,
 		"LOOP_SET_BLOCK_SIZE rejects a read-only opener without capability");
 	if(unbound){file_close(unbound);unbound=NULL;}
+	{
+		install_block_claim claim={.offset=0,.length=BLOCK_SECTOR_SIZE};
+		file*claim_file=NULL;
+		bool claimed=false;
+		if(!file_open(NULL,&claim_file,name,FILE_RW)&&
+			!mm_write_user(mm,address,&claim,sizeof(claim))&&
+			!file_ioctl(claim_file,INSTALL_BLOCK_CLAIM,address,mm,&result))
+			claimed=true;
+		check(claimed,"hold a block claim for LOOP_SET_BLOCK_SIZE");
+		if(claimed){
+			check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result)==EBUSY,
+				"LOOP_SET_BLOCK_SIZE rejects an equal-size change while claimed");
+			check(!file_ioctl(claim_file,INSTALL_BLOCK_RELEASE,0,mm,&result),
+				"release the block claim for LOOP_SET_BLOCK_SIZE");
+		}
+		if(claim_file)file_close(claim_file);
+	}
 	check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,513,NULL,&result)==EINVAL,
 		"LOOP_SET_BLOCK_SIZE rejects a non-power-of-two block size");
 	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)&&

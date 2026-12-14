@@ -174,6 +174,7 @@ static int disk_ioctl(
 			setting=blk_disk_read_only(d);
 			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKROSET:
+			if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))RET(EACCES);
 			if(unlikely(blk_claimed(d)))RET(EBUSY);
 			if(mm_copy_from_user(mm,&setting,value,sizeof(setting))!=0)RET(EFAULT);
 			return blk_disk_set_read_only(d,setting!=0);

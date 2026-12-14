@@ -662,26 +662,23 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 	}
 	if(action==LOOP_SET_BLOCK_SIZE){
 		unsigned block=(unsigned)value;
-		bool claimed=false;
 		if(!(fo->flags&FILE_WRITE)&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))
 			return EPERM;
+		if((r=blk_claim(&loop->disk,fo))!=0)return r;
 		mutex_lock_uninterruptible(&loop_lock);
 		if(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)r=ENXIO;
 		else if(value>UINT_MAX||!loop_block_valid(block))r=EINVAL;
 		else if(loop->block==block)r=0;
-		else if((r=blk_claim(&loop->disk,fo))==0){
-			claimed=true;
-			if((r=file_fsync(loop->backing,0,INT64_MAX,false))==0){
-				loop->block=block;
-				if(loop->direct_io&&!loop_dio_valid(loop->backing,loop->offset,block))
-					loop->direct_io=false;
-				loop_set_disk_limits(loop,loop->backing,block,loop->direct_io);
-				blk_disk_notify_change(&loop->disk);
-				loop_object_changed(loop->disk.name,"Backing");
-			}
+		else if((r=file_fsync(loop->backing,0,INT64_MAX,false))==0){
+			loop->block=block;
+			if(loop->direct_io&&!loop_dio_valid(loop->backing,loop->offset,block))
+				loop->direct_io=false;
+			loop_set_disk_limits(loop,loop->backing,block,loop->direct_io);
+			blk_disk_notify_change(&loop->disk);
+			loop_object_changed(loop->disk.name,"Backing");
 		}
-		if(claimed)blk_release(&loop->disk,fo);
 		mutex_unlock(&loop_lock);
+		blk_release(&loop->disk,fo);
 		return r;
 	}
 	return ENOTTY;
