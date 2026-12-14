@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../../fs/f2fs/resize.h"
+#include "../../fs/f2fs/shrink-guard.h"
 #include "../../fs/f2fs/writer-private.h"
 #include <kernel/core/cmdline.h>
 #include <kernel/fs/f2fs.h>
@@ -23,6 +24,15 @@ static int f2fs_shrink_selftest(void){
 	#define check(condition,message) do{ \
 		if(condition)passed++;else{failed++;log_error("FAIL: %s",message);} \
 	}while(0)
+	{
+		static uint8_t page[F2FS_BLOCK_SIZE];
+		for(unsigned i=0;i<sizeof(page);i++)page[i]=(uint8_t)(i*37U+11U);
+		check(shrink_page_crc(page)==0x65e317eaU,
+			"F2FS shrink journal fixed-page checksum");
+		page[F2FS_CP_CHECKSUM]^=0xffU;
+		check(shrink_page_crc(page)==0x65e317eaU,
+			"F2FS shrink journal checksum excludes the stored word");
+	}
 	checkpoint[F2FS_CP_RESERVED_SEGS]=1;
 	checkpoint[F2FS_CP_OVERPROVISION_SEGS]=2;
 	check(!f2fs_resize_layout_plan(&volume,8192,3,0,&layout)&&

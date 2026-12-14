@@ -245,6 +245,7 @@ VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
 VALID_GROUPS="$VALID_GROUPS review-sched"
 VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
+VALID_GROUPS="$VALID_GROUPS klib"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
 kexec-unusable-smp1 kexec-unusable-marker kexec-unusable-badcrc
@@ -276,6 +277,7 @@ of-api-high-auto-smp4 of-api-high-index-smp1 of-api-high-index-smp4
 of-api-high-fallback-smp1 of-api-high-fallback-smp4 of-api-high-blob-smp1
 of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
 arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -4123,6 +4125,18 @@ expect_in "auxslot" "$LOGDIR/auxslot.log" \
 	"slot attributes, manifest binding, journal recovery and rollback pass"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
+run_case "klib-crc32c" 1 yes "loglevel=6 driver_selftest=crc32c kernel_only_test"
+run_case "klib-lzo" 1 yes "loglevel=6 driver_selftest=lzo kernel_only_test"
+run_case "klib-xxhash" 1 yes "loglevel=6 driver_selftest=xxhash kernel_only_test"
+expect_in "klib-crc32c" "$LOGDIR/klib-crc32c.log" \
+	'crc32c self test done: [1-9][0-9]* passed, 0 failed' \
+	"CRC32C generic and arm64 CE paths match Linux vectors"
+expect_in "klib-lzo" "$LOGDIR/klib-lzo.log" \
+	'lzo self test done: [1-9][0-9]* passed, 0 failed' \
+	"LZO1X compress, decompress and corrupted-input bounds pass"
+expect_in "klib-xxhash" "$LOGDIR/klib-xxhash.log" \
+	'xxhash self test done: [1-9][0-9]* passed, 0 failed' \
+	"xxHash32/64 vectors and streaming pass"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
 	'compress self test: [1-9][0-9]* passed, 0 failed' \
 	"kernel gzip, zlib and raw deflate decoders enforce limits and checksums"
