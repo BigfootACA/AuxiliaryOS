@@ -691,8 +691,10 @@ int blk_reset(gendisk*d,bool extended_verify){
 }
 
 static int blk_claim_locked(gendisk*d,void*holder){
-	if(d->rescan_active||d->range_claims||d->partition_editor)return EBUSY;
-	if(!d->claim_holder&&!d->shared_claim_count)d->claim_holder=holder,d->claim_count=1;
+	if(d->rescan_active||d->partition_editor||d->shared_claim_count)return EBUSY;
+	for(blk_range_claim*claim=d->range_claims;claim;claim=claim->next)
+		if(claim->holder!=holder||claim->shared)return EBUSY;
+	if(!d->claim_holder)d->claim_holder=holder,d->claim_count=1;
 	else if(d->claim_holder==holder)d->claim_count++;
 	else return EBUSY;
 	return 0;

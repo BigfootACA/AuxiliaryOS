@@ -72,7 +72,7 @@ static const char*const loop_sysfs_names[]={
 	"backing_file","offset","sizelimit","autoclear","partscan","dio"
 };
 #ifdef CONFIG_FULL_SELFTEST
-typedef void(*loop_sysfs_read_test_hook)(void*private);
+typedef void(*loop_sysfs_read_test_hook)(gendisk*disk,void*private);
 static loop_sysfs_read_test_hook sysfs_read_test_hook;
 static void*sysfs_read_test_private;
 #endif
@@ -83,7 +83,7 @@ static int loop_sysfs_format(loop_device*loop,unsigned index,char*out,size_t siz
 	bool flag=false;
 	if(!loop||index>=ARRAY_SIZE(loop_sysfs_names)||!out)return EINVAL;
 #ifdef CONFIG_FULL_SELFTEST
-	if(sysfs_read_test_hook)sysfs_read_test_hook(sysfs_read_test_private);
+	if(sysfs_read_test_hook)sysfs_read_test_hook(&loop->disk,sysfs_read_test_private);
 #endif
 	if(loop_state_read(loop)!=LOOP_STATE_BOUND||mutex_trylock(&loop_lock))return ENXIO;
 	if(loop->state!=LOOP_STATE_BOUND){
@@ -253,7 +253,7 @@ bool loop_disk_open_allowed(gendisk*disk){
 		loop_state_read(loop)!=LOOP_STATE_REMOVING;
 	mutex_unlock(&loop_lock);
 #ifdef CONFIG_FULL_SELFTEST
-	if(allowed&&open_test_hook)open_test_hook(open_test_private);
+	if(allowed&&open_test_hook)open_test_hook(disk,open_test_private);
 #endif
 	return allowed;
 }
@@ -264,7 +264,7 @@ static int loop_open_reserve(gendisk*disk){
 	if(!loop||disk->ops!=&loop_ops)return EINVAL;
 	mutex_lock_uninterruptible(&loop_lock);
 #ifdef CONFIG_FULL_SELFTEST
-	if(open_test_hook)open_test_hook(open_test_private);
+	if(open_test_hook)open_test_hook(disk,open_test_private);
 #endif
 	spinlock_lock(&disk->lifetime_lock);
 	if(!disk->registered||disk->removing||loop_state_read(loop)==LOOP_STATE_CONFIGURING||
@@ -920,7 +920,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 		mutex_unlock(&loop->disk.partition_lock);
 	}
 #ifdef CONFIG_FULL_SELFTEST
-	if(detach_test_hook)detach_test_hook(detach_test_private);
+	if(detach_test_hook)detach_test_hook(&loop->disk,detach_test_private);
 #endif
 	mutex_lock(&loop_lock);
 	if(remove_error){
@@ -1139,7 +1139,7 @@ static int control_ioctl(file*fo,uint64_t command,uint64_t value,mm_struct*mm,
 		loop_state_write(removed,LOOP_STATE_REMOVING);
 		mutex_unlock(&loop_lock);
 #ifdef CONFIG_FULL_SELFTEST
-		if(remove_test_hook)remove_test_hook(remove_test_private);
+		if(remove_test_hook)remove_test_hook(&removed->disk,remove_test_private);
 #endif
 		if(drop_sysfs)loop_sysfs_unregister(removed);
 		index=del_disk(&removed->disk);
