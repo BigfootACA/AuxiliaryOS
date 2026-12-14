@@ -19,6 +19,7 @@
 #include<kernel/tests/input-ipcbus.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
+#include<aux/permissions.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../ipc/role-creds.h"
 
@@ -32,6 +33,90 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
+typedef struct input_test_user{
+	ipcbus_kconn*conn;
+	uid_t uid;
+	gid_t gid;
+	gid_t groups[4];
+	uint32_t ngroups;
+	pid_t pid;
+}input_test_user;
+
+static input_test_user test_users[4];
+static unsigned test_user_count;
+
+static input_test_user*test_user_create(uid_t uid,gid_t gid,
+	const gid_t*groups,uint32_t ngroups){
+	input_test_user*user;
+	if(test_user_count>=ARRAY_SIZE(test_users)||
+	   ngroups>ARRAY_SIZE(test_users[0].groups))return NULL;
+	user=&test_users[test_user_count];
+	memset(user,0,sizeof(*user));
+	user->uid=uid;user->gid=gid;user->pid=6000+(pid_t)test_user_count;
+	user->ngroups=ngroups;
+	if(ngroups)memcpy(user->groups,groups,ngroups*sizeof(user->groups[0]));
+	if(ipcbus_kconn_create(0,&user->conn)<0){user->conn=NULL;return NULL;}
+	test_user_count++;
+	return user;
+}
+
+static const input_test_user*test_user_for(const ipcbus_kconn*conn){
+	for(unsigned i=0;i<test_user_count;i++)
+		if(test_users[i].conn==conn)return &test_users[i];
+	return NULL;
+}
+
+static void test_users_destroy(void){
+	for(unsigned i=0;i<test_user_count;i++)
+		ipcbus_kconn_destroy(test_users[i].conn);
+	memset(test_users,0,sizeof(test_users));
+	test_user_count=0;
+}
+
+static __attribute__((noinline)) int user_call(
+	const input_test_user*user,const char*path,const char*name,
+	const void*request,size_t request_len,size_t*out_len){
+	uint64_t bus=user->conn->id;
+	pid_t pid=user->pid;
+	perm_cred cred;
+	ipcbus_kread read;
+	ipcbus_kcall call;
+	ipcbus_method*method=NULL;
+	int32_t status=0;
+	int r;
+	perm_cred_current(&cred);
+	cred.uid=user->uid;cred.gid=user->gid;cred.ngroups=user->ngroups;
+	if(user->ngroups)memcpy(cred.groups,user->groups,
+		user->ngroups*sizeof(cred.groups[0]));
+	cred.caps=0;cred.bus=bus;cred.role=AUX_ROLE_NONE;
+	cred.unit[0]=0;cred.role_unit[0]=0;
+	read=(ipcbus_kread){.uid=user->uid,.gid=user->gid,.pid=pid,.tgid=pid,
+		.ngroups=user->ngroups,.bus=bus,.kernel=false};
+	if(user->ngroups)memcpy(read.groups,user->groups,
+		user->ngroups*sizeof(read.groups[0]));
+	if((r=ipcbus_call_lookup(path,name,&cred,&method)))return r;
+	call=(ipcbus_kcall){
+		.req=request,.req_len=request_len,
+		.who={.bus=bus,.uid=user->uid,.gid=user->gid,.pid=pid,.tgid=pid,
+			.ngroups=user->ngroups},
+		.kreply=reply,.cap=sizeof(reply),.caller=user->conn,
+		.cred=&cred,.read=&read,
+	};
+	if(user->ngroups)memcpy(call.who.groups,user->groups,
+		user->ngroups*sizeof(call.who.groups[0]));
+	r=ipcbus_kmethod_invoke(method,&call,&status);
+	if(call.stage==IPCBUS_REPLY_STAGED)ipcbus_kcall_reply_discard(&call);
+	if(call.reply_nfiles){
+		ipcbus_files_put(call.reply_files,call.reply_nfiles);
+		call.reply_nfiles=0;
+	}
+	ipcbus_method_put(method);
+	reply_len=call.reply_len;
+	if(out_len)*out_len=call.reply_len;
+	if(r)return r;
+	return status<0?-status:0;
+}
+
 static int lookup_method(const char*path,const char*name,uid_t uid,uint64_t caps){
 	ipcbus_method*m=NULL;
 	perm_cred cred={.uid=uid,.caps=caps};
@@ -41,10 +126,14 @@ static int lookup_method(const char*path,const char*name,uid_t uid,uint64_t caps
 	return r;
 }
 
-static int call(ipcbus_kconn*conn,const char*path,const char*name,
+static __attribute__((noinline)) int call(ipcbus_kconn*conn,const char*path,
+	const char*name,
 	const void*request,size_t request_len,size_t*out_len){
+	const input_test_user*user=test_user_for(conn);
 	int32_t status=0;
-	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+	int r;
+	if(user)return user_call(user,path,name,request,request_len,out_len);
+	r=selftest_wait_call(conn,path,name,request,request_len,reply,
 		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
@@ -116,7 +205,7 @@ static int list_mode(const char*path,const char*name,unsigned kind,
 	return ENOENT;
 }
 
-static bool acl_denies_outside_uid(const char*path){
+static __attribute__((noinline)) bool acl_denies_outside_uid(const char*path){
 	struct{
 		struct posix_acl_xattr_header header;
 		struct posix_acl_xattr_entry entries[5];
@@ -130,17 +219,29 @@ static bool acl_denies_outside_uid(const char*path){
 			{ACL_OTHER,0,ACL_UNDEFINED_ID},
 		},
 	};
+	ipcbus_perm original;
+	uint8_t saved_acl[sizeof(struct posix_acl_xattr_header)+
+		PERM_ACL_MAX*sizeof(struct posix_acl_xattr_entry)];
+	size_t saved_acl_len=0;
 	ipcbus_method*method=NULL;
 	bool allowed,denied;
 	int restore;
 	int r=ipcbus_call_lookup(path,"Open",NULL,&method);
 	if(r)return false;
+	ipcbus_perm_copy(method->entry,&method->perm,&original);
+	if(original.acl){
+		saved_acl_len=perm_acl_size(original.acl);
+		perm_acl_write(original.acl,&original.mode,saved_acl);
+	}
 	r=ipcbus_perm_change(method->entry,&method->perm,NULL,IPCBUS_PERM_ACL,
 		0,0,0,&acl,sizeof(acl));
 	allowed=!r&&!lookup_method(path,"Open",1234,0);
 	denied=lookup_method(path,"Open",1235,0)==EACCES;
 	restore=ipcbus_perm_change(method->entry,&method->perm,NULL,
-		IPCBUS_PERM_ACL|IPCBUS_PERM_MODE,0,0,0600,NULL,0);
+		IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_ACL|IPCBUS_PERM_MODE,
+		original.uid,original.gid,original.mode,
+		saved_acl_len?saved_acl:NULL,saved_acl_len);
+	ipcbus_perm_fini(&original);
 	ipcbus_method_put(method);
 	return allowed&&denied&&!restore&&
 		!lookup_method(path,"Open",0,1ULL<<NS_CAP_IPC_OWNER);
@@ -696,6 +797,79 @@ static void kiosk_input_behavior_test(ipcbus_kconn*owner,input_dev*dev,
 	if(subscription)ipcbus_ksub_destroy(subscription);
 }
 
+static __attribute__((noinline)) void input_authorization_tests(
+	const char*path,input_dev*dev){
+	static const gid_t haptics_groups[]={AUX_HAPTICS_GID};
+	static const gid_t control_groups[]={AUX_INPUT_GID};
+	input_test_user*haptics=NULL,*control=NULL,*outside=NULL;
+	char haptics_session[64]={0},control_session[64]={0},outside_session[64]={0};
+	int64_t haptics_effect=-1;
+	ipcbus_view value;
+	unsigned uploads,plays,erases;
+	haptics=test_user_create(1000,1000,haptics_groups,
+		ARRAY_SIZE(haptics_groups));
+	control=test_user_create(1001,1001,control_groups,
+		ARRAY_SIZE(control_groups));
+	outside=test_user_create(1002,1002,NULL,0);
+	check(haptics&&control&&outside,
+		"create input authorization test callers");
+	if(outside)check(open_session(outside->conn,path,outside_session,
+		sizeof(outside_session))==EACCES,
+		"a caller outside input groups cannot open a session");
+	if(haptics&&check(open_session(haptics->conn,path,haptics_session,
+		sizeof(haptics_session))==0,
+		"a haptics caller opens an FF-only session")){
+		uploads=ff_uploads;plays=ff_plays;erases=ff_erases;
+		check(upload_rumble(haptics->conn,haptics_session,1000,500,120,0,
+			true,&haptics_effect)==0&&haptics_effect>=0&&
+			haptics_effect<(int64_t)dev->ff->max_effects&&
+			ff_uploads==uploads+1,
+			"a haptics session uploads a force-feedback effect");
+		if(haptics_effect>=0)check(play_effect(haptics->conn,
+			haptics_session,haptics_effect,1)==0&&ff_plays==plays+1,
+			"a force-feedback-only session can play an effect");
+		check(grab(haptics->conn,haptics_session,true)==EACCES,
+			"a force-feedback-only session rejects Grab");
+		check(inject(haptics->conn,haptics_session,EV_KEY,KEY_A,1)==EACCES,
+			"a force-feedback-only session rejects Inject");
+		check(set_keycode(haptics->conn,haptics_session,0,0x1e,false,true,
+			KEY_1)==EACCES,
+			"a force-feedback-only session rejects SetKeycode");
+		check(set_axis(haptics->conn,haptics_session,ABS_Y,100,0,200)==EACCES,
+			"a force-feedback-only session rejects SetAxis");
+		check(set_repeat(haptics->conn,haptics_session,300,40)==EACCES,
+			"a force-feedback-only session rejects SetRepeat");
+		check(resync(haptics->conn,haptics_session)==EACCES,
+			"a force-feedback-only session rejects Resync");
+		check(revoke_session(haptics->conn,haptics_session)==EACCES,
+			"a force-feedback-only session rejects Revoke");
+		check(get(haptics_session,"State",&value)==EACCES,
+			"a force-feedback-only session rejects State reads");
+		check(get(haptics_session,"Configuration",&value)==EACCES,
+			"a force-feedback-only session rejects Configuration reads");
+		check(configuration(haptics_session,"monotonic",0,0,false)==EACCES,
+			"a force-feedback-only session rejects Configuration writes");
+		if(haptics_effect>=0)check(erase_effect(haptics->conn,
+			haptics_session,haptics_effect)==0&&ff_erases==erases+1,
+			"a force-feedback-only session erases its effect");
+	}
+	if(control&&check(open_session(control->conn,path,control_session,
+		sizeof(control_session))==0,
+		"an input-control caller opens a full session")){
+		check(grab(control->conn,control_session,true)==0&&
+			grab(control->conn,control_session,false)==0&&
+			inject(control->conn,control_session,EV_KEY,KEY_1,1)==0&&
+			inject(control->conn,control_session,EV_SYN,SYN_REPORT,0)==0&&
+			set_keycode(control->conn,control_session,0,0x1e,false,true,
+			KEY_A)==0&&
+			set_axis(control->conn,control_session,ABS_Y,100,0,200)==0&&
+			set_repeat(control->conn,control_session,300,40)==0&&
+			resync(control->conn,control_session)==0,
+			"input-control sessions retain Grab, Inject, SetKeycode and other controls");
+	}
+	test_users_destroy();
+}
+
 static void input_tests(void){
 	ipcbus_kconn*conn=NULL,*second_conn=NULL,*third_conn=NULL;
 	ipcbus_kconn*early_conn=NULL;
@@ -1079,6 +1253,7 @@ static void input_tests(void){
 	}
 	ff_play_error=0;
 	ff_erase_error=0;
+	input_authorization_tests(path,dev);
 	kiosk_input_behavior_test(conn,dev,path);
 	kiosk_channel_revoke_behavior_test();
 	check(!input_unregister_device(dev),"remove synthetic input device");

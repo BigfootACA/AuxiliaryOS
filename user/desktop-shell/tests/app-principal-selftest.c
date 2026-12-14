@@ -38,6 +38,7 @@
 #define LOG_VIEWER_CONFIG_GROUP (UINT32_C(1)<<13)
 #define TERMINAL_CONFIG_GROUP (UINT32_C(1)<<14)
 #define KEXEC_GROUP (UINT32_C(1)<<15)
+#define HAPTICS_GROUP (UINT32_C(1)<<16)
 #define PROBE_PATH "/test/desktop-shell-principal"
 
 static unsigned failures;
@@ -423,7 +424,7 @@ static void test_shipped_entries(void){
 		uint32_t groups;
 	} expected[]={
 		{"settings",NET_ADMIN,
-			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP},
+			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP|HAPTICS_GROUP},
 		{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP},
 		{"clipboard",0,CLIPBOARD_CONFIG_GROUP},
 		{"bootmenu",0,UINT32_C(1)},
