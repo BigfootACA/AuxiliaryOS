@@ -84,7 +84,14 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
 
         def receive(marker, since=0):
             wait = Wait(f"{name} reports {marker!r}")
-            while marker not in data[since:]:
+            while True:
+                output = KERNEL_LOG.sub(b'', data[since:])
+                if hasattr(marker, 'search'):
+                    found = marker.search(output)
+                else:
+                    found = marker in data[since:] or marker in output
+                if found:
+                    return
                 wait.check({"pid":guest.pid,"returncode":guest.poll(),
                             "console_tail":bytes(data[-1024:]).decode(errors='replace')})
                 if select.select([guest.stdout], [], [], .2)[0]:
@@ -96,9 +103,6 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     log.flush()
                     if b'PANIC' in data or b'Unhandled CPU Exception' in data:
                         raise RuntimeError(f'{name}: kernel failure; see {log.name}')
-                    output = KERNEL_LOG.sub(b'', data[since:])
-                    if marker in output:
-                        return
                 elif not guest_running(guest):
                     raise RuntimeError(f'{name}: exited before {marker!r}; last console={bytes(data[-1024:])!r}')
 
@@ -182,8 +186,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     file_start = len(data)
                     send(command + f"; printf 'F%s_%s\\n' {index} \"$?\"")
                     prefix = f'F{index}_'.encode()
-                    receive(prefix, since=file_start)
-                    receive(b'\n', since=data.index(prefix, file_start))
+                    receive(re.compile(rb'(?m)^' + re.escape(prefix) + rb'[0-9]+\r?\n'),
+                            since=file_start)
                     result = re.search(
                         prefix + rb'([0-9]+)\r?\n',
                         KERNEL_LOG.sub(b'', data[file_start:]))
