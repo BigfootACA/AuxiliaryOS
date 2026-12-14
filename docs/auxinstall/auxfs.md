@@ -25,8 +25,8 @@ invocation of `auxfs` is only a provider-stream relay and does not open the
 provider or trust store.
 
 Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`;
-manifest verification does not read artifact data. A plain file without an
-`AUXHTREE1` reference must be at most 1 MiB and is read and hashed
+manifest verification does not read non-manifest artifact data. A plain file
+without an `AUXHTREE1` reference must be at most 1 MiB and is read and hashed
 completely on its first actual data read. A hash-tree file is loaded and
 checked on its first data read, then only the affected complete leaves are
 fetched and authenticated. Chunked artifacts authenticate only the requested

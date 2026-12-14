@@ -131,9 +131,9 @@ compares it to the signed root. A tree or leaf validation failure returns
 transport failures return `EIO`. For reads, auxfs fetches and verifies each
 full leaf before exposing the requested bytes. A
 read that crosses leaf boundaries verifies each affected leaf, including a
-short final leaf. A plain file without a tree is limited to 1 MiB and is
-hashed in full on its first data read. Chunked files authenticate each
-requested chunk as it is read.
+short final leaf. A plain file without a tree is limited to 1 MiB and its
+signed plaintext chunk is checked before bytes are returned. Chunked files
+authenticate each requested chunk as it is read.
 
 ## Example frames
 

@@ -995,6 +995,8 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 
 	if (!provider || provider->started != 1 || !lookup)
 		return -EINVAL;
+	if (provider->catalog.enforcing == 1)
+		return -EBUSY;
 	manifest_file = auxfs_catalog_find(&provider->catalog,
 		AUX_PROVIDER_MANIFEST_NAME, strlen(AUX_PROVIDER_MANIFEST_NAME));
 	if (!manifest_file || manifest_file->kind != AUXFS_FILE_PLAIN ||

@@ -94,6 +94,26 @@ static void usage(const char *name)
 	fputs("       [--stage2-key-fd FD]\n", stderr);
 }
 
+static int open_metadata_directory(void)
+{
+	int root_fd, parent_fd, metadata_fd, error;
+
+	root_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (root_fd < 0)
+		return -errno;
+	parent_fd = openat(root_fd, "auxos_meta",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	error = parent_fd < 0 ? -errno : 0;
+	close(root_fd);
+	if (error)
+		return error;
+	metadata_fd = openat(parent_fd, "auxinstall",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	error = metadata_fd < 0 ? -errno : metadata_fd;
+	close(parent_fd);
+	return error;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct option options[] = {
@@ -206,11 +226,10 @@ int main(int argc, char **argv)
 		}
 	}
 	{
-		int metadata_fd = open(AUX_INSTALL_META_PATH,
-			O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+		int metadata_fd = open_metadata_directory();
 
 		if (metadata_fd < 0)
-			result = -errno;
+			result = metadata_fd;
 		else {
 			result = aux_install_meta_check_durable(metadata_fd);
 			if (!result)

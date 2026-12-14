@@ -588,6 +588,9 @@ static void test_manifest_defers_artifact_reads(void)
 		(void *)v_manifest_public) == 0);
 	assert(fake.input_offset == frame_size);
 	assert(fake.request_count == 3);
+	assert(auxfs_provider_verify_manifest(provider, 0, vector_lookup,
+		(void *)v_manifest_public) == -EBUSY);
+	assert(fake.request_count == 3);
 	provider_cleanup(provider, &fake);
 	free(provider);
 	free(frames);

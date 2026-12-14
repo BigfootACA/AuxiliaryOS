@@ -5315,7 +5315,7 @@ expect_in "android-images-selftest" "$LOGDIR/android-images-selftest.log" \
 run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest poweroff_after_test"
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
-		"native media source and sink adapters complete a codec round trip"
+	"native media source and sink adapters complete a codec round trip"
 run_case "auxfs-provider" 1 yes "loglevel=6 rdinit=/bin/auxfs-provider-selftest poweroff_after_test"
 expect_in "auxfs-provider" "$LOGDIR/auxfs-provider.log" \
 	'auxfs provider: 20 regression groups passed' \
