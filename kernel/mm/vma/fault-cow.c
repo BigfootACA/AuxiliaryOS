@@ -1436,9 +1436,14 @@ static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 
 #ifdef CONFIG_MM_SELFTEST
 static void(*mm_clone_test_hook)(mm_struct*);
+static void(*mm_clone_pre_publish_test_hook)(mm_struct*);
 
 void mm_clone_test_set_hook(void(*hook)(mm_struct*)){
 	mm_clone_test_hook=hook;
+}
+
+void mm_clone_test_set_pre_publish_hook(void(*hook)(mm_struct*)){
+	mm_clone_pre_publish_test_hook=hook;
 }
 #endif
 
@@ -1607,6 +1612,7 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 #ifdef CONFIG_MM_SELFTEST
 	if(mm_clone_test_hook)mm_clone_test_hook(dst);
+	if(mm_clone_pre_publish_test_hook)mm_clone_pre_publish_test_hook(dst);
 #endif
 	mm_publish(dst);
 	return dst;
