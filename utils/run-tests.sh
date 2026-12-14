@@ -302,7 +302,7 @@ irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
 efi-wifi-smp1 efi-wifi-smp4 virt-clients-alone-smp1 virt-clients-after-bus-smp1
 ktz8866-smp1
 video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
-compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
+compress-user image-user compress-kernel compress-initramfs adb-reboot adb-usb kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
 gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend regedit
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
@@ -315,6 +315,7 @@ anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES security-capability"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
 qcom-dpu-large-smp1 qcom-dpu-animation-smp1
