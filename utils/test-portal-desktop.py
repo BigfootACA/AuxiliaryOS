@@ -75,6 +75,16 @@ class Guest(desktop.Desktop):
                 {"type": "key", "data": {"down": pressed, "key": {"type": "qcode", "data": code}}}]})
             self.command("true")
 
+    def click(self, x, y):
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // 1023}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}},
+            {"type": "btn", "data": {"down": True, "button": "left"}}]})
+        time.sleep(0.1)
+        self.control("input-send-event", {"events": [
+            {"type": "btn", "data": {"down": False, "button": "left"}}]})
+        time.sleep(0.5)
+
     def approval(self, remember=False):
         if remember:
             self.press("shift", True)
