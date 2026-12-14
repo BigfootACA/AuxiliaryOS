@@ -160,8 +160,8 @@ static bool overlaps_avoid(const struct kexec_into_auxos_plan *plan, u64 start, 
 
 /*
  * The order of a free block's head (PageBuddy), or -1. Upstream keeps the
- * order alone in page_private; some vendor kernels (piano's 6.6) add the
- * free list's migratetype above bit 16.
+ * order alone in page_private; some vendor 6.6 kernels add the free list's
+ * migratetype above bit 16.
  */
 int buddy_head_order(struct page *page)
 {
