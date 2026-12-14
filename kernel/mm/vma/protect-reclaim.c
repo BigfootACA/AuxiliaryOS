@@ -31,7 +31,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	table_desc*d;
 	page*p;
 	int r=0;
-	bool found=false,gains_exec;
+	bool found=false,gains_exec,gains_write;
 	mm_invalidation range={0};
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
@@ -85,6 +85,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 		found=true;
 		// what was written to a page while it could not be run has to reach the I-cache before it can be
 		gains_exec=has_bit(prot,VM_EXEC)&&!has_bit(a->prot,VM_EXEC);
+		gains_write=has_bit(prot,VM_WRITE)&&!has_bit(a->prot,VM_WRITE);
 		mm_area_unaccount_locked(mm,a);
 		a->prot=prot;
 		mm_area_account_locked(mm,a);
@@ -95,12 +96,17 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
-				if (p && a->backing && has_bit(a->flags, VM_PRIVATE) &&
-				    has_bit(prot, VM_WRITE)){
-					mm_rss_class old_class=mm_rss_classify(a,p);
-					p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
-					mm_rss_move(mm,old_class,mm_rss_classify(a,p));
-				}
+			/*
+			 * A non-COW private file mapping is installed writable, so
+			 * track it as private dirty even while a transient read pin
+			 * holds another frame reference.
+			 */
+			if(p&&gains_write&&a->backing&&has_bit(a->flags,VM_PRIVATE)&&
+				!has_bit(a->flags,VM_COW)){
+				mm_rss_class old_class=mm_rss_classify(a,p);
+				p->flags|=PAGE_FLAG_PRIVATE_FILE_DIRTY;
+				mm_rss_move(mm,old_class,mm_rss_classify(a,p));
+			}
 			if(p&&gains_exec)cache_inv_ins(page_to_virt(p),PAGE_SIZE);
 			r=mmu_map_virt_to_phy(
 				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,

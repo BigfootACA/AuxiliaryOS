@@ -11,6 +11,8 @@
 #include<sys/wait.h>
 #include<sys/uio.h>
 #include<sys/prctl.h>
+#include<sys/stat.h>
+#include<signal.h>
 #include<unistd.h>
 #include<ipcbus.h>
 #define CAP_VERSION 0x20080522U
@@ -18,9 +20,16 @@
 #define CAP_NET_ADMIN 12
 #define CAP_PERFMON 38
 #define PTRACE_ATTACH 16
+#define CLONE_SIGHAND 0x00000800UL
 #define PERF_ATTR_DISABLED (1ULL<<0)
 #define PERF_ATTR_EXCLUDE_KERNEL (1ULL<<5)
 #define PERF_SAMPLE_IP (1ULL<<0)
+#define CLONE_VM 0x00000100UL
+
+extern int __clone(
+	int(*entry)(void*),void*stack,int flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid
+);
 
 extern void ktest_check(bool ok,const char*what);
 extern void ktest_skip(const char*what);
@@ -233,6 +242,84 @@ static bool proc_mem_same_uid(void){
 	return child_ok(child);
 }
 
+static bool prepare_setuid_probe(char*path,size_t size){
+	int in=-1,out=-1;
+	ssize_t got;
+	char buffer[4096];
+	bool ok=false;
+	if(!path||size<32)return false;
+	if(snprintf(path,size,"/tmp/ktest-setuid-%d",(int)getpid())>=(int)size)
+		return false;
+	(void)unlink(path);
+	in=open("/bin/ktest",O_RDONLY);
+	if(in<0)return false;
+	out=open(path,O_WRONLY|O_CREAT|O_TRUNC,0755);
+	if(out<0)goto out;
+	while((got=read(in,buffer,sizeof(buffer)))>0){
+		ssize_t off=0;
+		while(off<got){
+			ssize_t wrote=write(out,buffer+off,(size_t)(got-off));
+			if(wrote<=0)goto out;
+			off+=wrote;
+		}
+	}
+	if(got<0)goto out;
+	if(close(out)!=0){out=-1;goto out;}
+	out=-1;
+	if(chmod(path,04755)!=0)goto out;
+	ok=true;
+out:
+	if(in>=0)close(in);
+	if(out>=0)close(out);
+	if(!ok)unlink(path);
+	return ok;
+}
+
+static bool proc_mem_same_uid_setuid_exec(void){
+	int ready[2],stop[2],fd=-1,status=0;
+	char path[64],probe_path[64]={0},ready_arg[16],stop_arg[16];
+	char byte;
+	pid_t child=-1;
+	bool ok=false;
+	if(pipe(ready)||pipe(stop))return false;
+	if(!prepare_setuid_probe(probe_path,sizeof(probe_path))){
+		close(ready[0]);close(ready[1]);close(stop[0]);close(stop[1]);
+		return false;
+	}
+	child=fork();
+	if(child==0){
+		char*args[]={"/bin/ktest","--security-p0-exec-probe",ready_arg,stop_arg,NULL};
+		char*env[]={"SECURITY_P0_EXEC=setuid",NULL};
+		close(ready[0]);close(stop[1]);
+		if(setresgid(1001,1001,1001)||setresuid(1001,1001,1001)||
+			!caps_only(0)||
+			snprintf(ready_arg,sizeof(ready_arg),"%d",ready[1])<0||
+			snprintf(stop_arg,sizeof(stop_arg),"%d",stop[0])<0||
+			execve(probe_path,args,env))_exit(120);
+	}
+	close(ready[1]);close(stop[0]);
+	if(child<0||setresgid(1001,1001,1001)||setresuid(1001,1001,1001)||
+		!caps_only(0))goto reap;
+	if(read(ready[0],&byte,1)!=1)goto reap;
+	snprintf(path,sizeof(path),"/proc/%d/mem",(int)child);
+	fd=open(path,O_RDONLY);
+	if(fd>=0){close(fd);fd=-1;goto reap;}
+	if(errno!=EACCES)goto reap;
+	if(write(stop[1],"x",1)!=1)goto reap;
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))
+		goto done;
+	ok=true;
+	goto done;
+reap:
+	(void)write(stop[1],"x",1);
+	if(child>0)(void)waitpid(child,&status,0);
+done:
+	if(fd>=0)close(fd);
+	close(ready[0]);close(stop[1]);
+	if(probe_path[0])unlink(probe_path);
+	return ok;
+}
+
 static bool proc_stat_hides_mm(pid_t child){
 	char path[64],buffer[4096];
 	unsigned long long fields[53]={0};
@@ -357,10 +444,16 @@ static bool perf_probe(bool perfmon)
 int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
 	int ready=atoi(ready_arg),stop=atoi(stop_arg);
 	char byte;
-	if(getenv("SECURITY_P0_EXEC")&&
-		!strcmp(getenv("SECURITY_P0_EXEC"),"mem")&&
-		prctl(PR_SET_DUMPABLE,0,0UL,0UL,0UL))return 122;
-	if(write(ready,"x",1)!=1)return 120;
+	const char*mode=getenv("SECURITY_P0_EXEC");
+	bool setuid_mode=mode&&!strcmp(mode,"setuid");
+	bool memaddr_mode=mode&&!strcmp(mode,"memaddr");
+	if(!setuid_mode&&
+		prctl(PR_SET_DUMPABLE,1,0UL,0UL,0UL))return 122;
+	if(memaddr_mode){
+		volatile unsigned marker=UINT32_C(0x5a17c0de);
+		uintptr_t address=(uintptr_t)&marker;
+		if(write(ready,&address,sizeof(address))!=(ssize_t)sizeof(address))return 120;
+	}else if(write(ready,"x",1)!=1)return 120;
 	return read(stop,&byte,1)==1?0:121;
 }
 
@@ -371,7 +464,6 @@ static bool proc_exec_probe(const char*node){
 	static const unsigned marker_value=UINT32_C(0x5a17c0de);
 	bool mem_node=!strcmp(node,"mem");
 	bool ok=false;
-	if(mem_node&&!caps_only(0))return false;
 	if(pipe(ready))return false;
 	if(pipe(stop)){close(ready[0]);close(ready[1]);return false;}
 	pid_t child=fork();
@@ -412,20 +504,17 @@ static bool proc_exec_probe(const char*node){
 		result=read(fd,&value,sizeof(value));
 		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
-		if(!expect_result("fresh proc descriptor",fresh<0?-errno:0,-EACCES))goto done;
+		if(fresh<0)goto done;
 	}else{
 		ssize_t result=read(fd,buffer,sizeof(buffer));
 		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
-		if(fresh<0){
-			if(errno==EACCES){
-				ok=true;
-				goto done;
-			}
-			goto done;
-		}
+		if(fresh<0)goto done;
 		result=read(fresh,buffer,sizeof(buffer));
-		if(result<=0&&!(result<0&&errno==EACCES))goto done;
+		if(!strcmp(node,"environ")){
+			static const char expected[]="SECURITY_P0_EXEC=other";
+			if(result!=(ssize_t)sizeof(expected)||memcmp(buffer,expected,sizeof(expected)))goto done;
+		}else if(result<=0)goto done;
 	}
 	ok=true;
 done:
@@ -434,6 +523,107 @@ done:
 	write(stop[1],"x",1);
 	close(stop[1]);close(ready[0]);
 	return child_ok(child)&&ok;
+}
+
+typedef struct proc_exec_shared_probe{
+	int ready[2],stop[2];
+	bool mem_node;
+}proc_exec_shared_probe;
+
+static int proc_exec_shared_child(void*argument){
+	proc_exec_shared_probe*p=argument;
+	volatile unsigned marker=UINT32_C(0x5a17c0de);
+	uintptr_t address=(uintptr_t)&marker;
+	char ready_arg[16],stop_arg[16],byte;
+	char*args[]={"/bin/ktest","--security-p0-exec-probe",ready_arg,stop_arg,NULL};
+	char*env[]={p->mem_node?"SECURITY_P0_EXEC=memaddr":"SECURITY_P0_EXEC=other",NULL};
+	close(p->ready[0]);close(p->stop[1]);
+	if(snprintf(ready_arg,sizeof(ready_arg),"%d",p->ready[1])<0||
+		snprintf(stop_arg,sizeof(stop_arg),"%d",p->stop[0])<0||
+		prctl(PR_SET_DUMPABLE,1,0UL,0UL,0UL)||
+		write(p->ready[1],&address,sizeof(address))!=(ssize_t)sizeof(address)||
+		read(p->stop[0],&byte,1)!=1)_exit(120);
+	execve(args[0],args,env);
+	_exit(121);
+}
+
+static bool proc_exec_shared_mm_probe(const char*node,bool write_node){
+	static uint8_t stack[65536];
+	proc_exec_shared_probe probe={.ready={-1,-1},.stop={-1,-1},
+		.mem_node=!strcmp(node,"mem")};
+	char byte,path[64],buffer[256];
+	uintptr_t old_address=0,new_address=0;
+	int fd=-1,fresh=-1,status=0;
+	pid_t child=-1;
+	bool ok=false;
+	if(write_node&&!probe.mem_node)return false;
+	if(probe.mem_node&&!caps_only(0))return false;
+	if(pipe(probe.ready)||pipe(probe.stop))goto done;
+	child=__clone(proc_exec_shared_child,stack+sizeof(stack),
+		CLONE_VM|CLONE_SIGHAND|SIGCHLD,&probe,NULL,NULL,NULL);
+	if(child<0)goto done;
+	close(probe.ready[1]);close(probe.stop[0]);
+	if(read(probe.ready[0],&old_address,sizeof(old_address))!=(ssize_t)sizeof(old_address))goto reap;
+	snprintf(path,sizeof(path),"/proc/%d/%s",(int)child,node);
+	fd=open(path,write_node?O_RDWR:O_RDONLY);
+	if(fd<0)goto reap;
+	if(probe.mem_node){
+		unsigned value=0;
+		if(lseek(fd,(off_t)old_address,SEEK_SET)<0||
+			read(fd,&value,sizeof(value))!=(ssize_t)sizeof(value)||
+			value!=UINT32_C(0x5a17c0de))goto reap;
+		if(write_node&&
+			(lseek(fd,(off_t)old_address,SEEK_SET)<0||
+			write(fd,&value,sizeof(value))!=(ssize_t)sizeof(value)))goto reap;
+	}else if(read(fd,buffer,sizeof(buffer))<=0||lseek(fd,0,SEEK_SET)<0)goto reap;
+	if(write(probe.stop[1],"x",1)!=1)goto reap;
+	if(probe.mem_node){
+		if(read(probe.ready[0],&new_address,sizeof(new_address))!=(ssize_t)sizeof(new_address))goto reap;
+	}else if(read(probe.ready[0],&byte,1)!=1)goto reap;
+	if(lseek(fd,probe.mem_node?(off_t)old_address:0,SEEK_SET)<0)goto reap;
+	if(probe.mem_node){
+		uint32_t value=0;
+		if(read(fd,&value,sizeof(value))!=0)goto reap;
+		if(write_node){
+			uint32_t stale=UINT32_C(0x5a17c0de);
+			if(lseek(fd,(off_t)old_address,SEEK_SET)<0||
+				write(fd,&stale,sizeof(stale))!=0)goto reap;
+		}
+	}else if(read(fd,buffer,sizeof(buffer))!=0)goto reap;
+	fresh=open(path,write_node?O_RDWR:O_RDONLY);
+	if(fresh<0)goto reap;
+	if(probe.mem_node){
+		uint32_t value=0;
+		if(lseek(fresh,(off_t)new_address,SEEK_SET)<0||
+			read(fresh,&value,sizeof(value))!=(ssize_t)sizeof(value)||
+			value!=UINT32_C(0x5a17c0de))goto reap;
+		if(write_node){
+			uint32_t updated=UINT32_C(0xa5e13f21);
+			if(lseek(fresh,(off_t)new_address,SEEK_SET)<0||
+				write(fresh,&updated,sizeof(updated))!=(ssize_t)sizeof(updated))goto reap;
+			if(lseek(fresh,(off_t)new_address,SEEK_SET)<0||
+				read(fresh,&value,sizeof(value))!=(ssize_t)sizeof(value)||
+				value!=updated)goto reap;
+		}
+	}else if(!strcmp(node,"environ")){
+		static const char expected[]="SECURITY_P0_EXEC=other";
+		ssize_t got=read(fresh,buffer,sizeof(buffer));
+		if(got!=(ssize_t)sizeof(expected)||memcmp(buffer,expected,sizeof(expected)))goto reap;
+	}else if(read(fresh,buffer,sizeof(buffer))<=0)goto reap;
+	ok=true;
+reap:
+	if(child>0){
+		(void)write(probe.stop[1],"x",1);
+		if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))ok=false;
+	}
+done:
+	if(fd>=0)close(fd);
+	if(fresh>=0)close(fresh);
+	for(unsigned i=0;i<2;i++){
+		if(probe.ready[i]>=0)close(probe.ready[i]);
+		if(probe.stop[i]>=0)close(probe.stop[i]);
+	}
+	return ok;
 }
 
 void test_security_p0_ptrace(void){
@@ -474,6 +664,10 @@ void test_security_p0_ptrace(void){
 	if(child==0)_exit(proc_mem_same_uid()?0:120);
 	check(child_ok(child),"proc mem checks nondumpability at open and inherited fd read");
 	child=fork();
+	if(child==0)_exit(proc_mem_same_uid_setuid_exec()?0:120);
+	check(child_ok(child),
+		"no-caps same-uid nondumpable proc mem survives setuid exec");
+	child=fork();
 	if(child==0)_exit(ptrace_probe()?0:120);
 	check(child_ok(child),"ptrace attach to pid 1 requires access");
 	child = fork();
@@ -491,8 +685,27 @@ void test_security_p0_ptrace(void){
 	static const char*exec_nodes[]={"maps","environ","mem","numa_maps"};
 	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
 		char check_name[96];
+		child=fork();
+		if(child==0)_exit(proc_exec_probe(exec_nodes[node])?0:120);
 		snprintf(check_name,sizeof(check_name),
 			"proc %s snapshots become empty after target exec",exec_nodes[node]);
-		check(proc_exec_probe(exec_nodes[node]),check_name);
+		check(child_ok(child),check_name);
+	}
+	static const char*shared_nodes[]={"maps","environ","mem","numa_maps"};
+	for(unsigned node=0;node<sizeof(shared_nodes)/sizeof(*shared_nodes);node++){
+		bool write_node=!strcmp(shared_nodes[node],"mem");
+		char check_name[112];
+		child=fork();
+		if(child==0)_exit(proc_exec_shared_mm_probe(shared_nodes[node],false)?0:120);
+		snprintf(check_name,sizeof(check_name),
+			"proc %s rejects a stale fd after CLONE_VM child exec",
+			shared_nodes[node]);
+		check(child_ok(child),check_name);
+		if(write_node){
+			child=fork();
+			if(child==0)_exit(proc_exec_shared_mm_probe(shared_nodes[node],true)?0:120);
+			check(child_ok(child),
+				"proc mem write rejects a stale fd after CLONE_VM child exec");
+		}
 	}
 }

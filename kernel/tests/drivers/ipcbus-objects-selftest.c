@@ -3008,6 +3008,26 @@ static void task_object_tests(void){
 			check(task_maps_rows_outstanding()==before,
 				"ESTALE Maps read releases its snapshot rows");
 		}
+		{
+			proc_node bound={
+				.pid=self->pid,.pid_ns=pid_ns_initial(),.task=self,.mm=probe,
+			};
+			mm_struct*held;
+			held=proc_mm_ref_current(&bound);
+			check(held==probe,
+				"procfs accepts a captured mm while the task still uses it");
+			if(held)mm_unref(held);
+			sched_lock_acquire();
+			self->mm=privileged;
+			sched_lock_release();
+			held=proc_mm_ref_current(&bound);
+			check(!held,
+				"procfs rejects a captured mm after the task mm is replaced");
+			if(held)mm_unref(held);
+			sched_lock_acquire();
+			self->mm=probe;
+			sched_lock_release();
+		}
 		mm_write_user(probe,address+PAGE_SIZE-8,"ABCDEFGH",8);
 		uintn_t blob_address=address+PAGE_SIZE-8;
 		ipcbus_writer_init(&w,NULL,0);

@@ -241,6 +241,7 @@ extern void mm_object_put(mm_struct*mm);
 extern int mm_notifier_register_locked(mm_struct*mm,mm_notifier*subscription);
 extern int mm_notify_begin_locked(mm_struct*mm,mm_invalidation*range,uintn_t start,uintn_t end,mm_invalidation_event event);
 extern void mm_notify_end_locked(mm_invalidation*range);
+extern int mm_break_cow_locked(mm_struct*mm,vm_area*area,uintn_t addr);
 extern int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,vm_area**released);
 extern void unmap_file_area_locked(mm_struct*mm,vm_area*a,uintn_t start,
 	uintn_t end,bool even_cows);

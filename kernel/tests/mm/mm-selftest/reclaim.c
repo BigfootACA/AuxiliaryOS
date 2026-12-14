@@ -7,10 +7,37 @@
 #include <kernel/mm/writeback.h>
 #include <kernel/task/handoff.h>
 #include <kernel/task/sync.h>
+#include <kernel/mm/user-pages.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
 static volatile bool reclaim_workers_started[3]={false,false,false};
 static volatile bool reclaim_workers_release=false;
+
+typedef struct protect_balance_probe{
+	unsigned starts;
+	unsigned ends;
+}protect_balance_probe;
+
+static int protect_balance_start(
+	mm_notifier*subscription,const mm_invalidation*range
+){
+	protect_balance_probe*probe=subscription->private;
+	(void)range;
+	probe->starts++;
+	return 0;
+}
+
+static void protect_balance_end(
+	mm_notifier*subscription,const mm_invalidation*range
+){
+	protect_balance_probe*probe=subscription->private;
+	(void)range;
+	probe->ends++;
+}
+
+static const mm_notifier_ops protect_balance_ops={
+	.start=protect_balance_start,.end=protect_balance_end,
+};
 
 static int mm_reclaim_test_worker(void*arg){
 	unsigned bit=(unsigned)(uintptr_t)arg;
@@ -213,8 +240,219 @@ void test_swap_remap_and_rollback(void){
 	check(mm_swap_used()==used_before,"swap rollback test releases every slot");
 }
 
+typedef struct private_external_file{
+	page*source;
+	size_t size;
+}private_external_file;
+
+static int private_external_read(
+	file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos
+){
+	private_external_file*storage=fo->private;
+	size_t count;
+	if(!storage||!storage->source||!pos||*pos<0||(size_t)*pos>=storage->size){
+		if(reads)*reads=0;
+		return 0;
+	}
+	count=MIN(to_read,storage->size-(size_t)*pos);
+	memcpy(buff,(uint8_t*)page_to_virt(storage->source)+(size_t)*pos,count);
+	*pos+=(off_t)count;
+	if(reads)*reads=count;
+	return 0;
+}
+
+static int private_external_size(file*fo,size_t*size){
+	private_external_file*storage=fo->private;
+	if(!storage||!storage->source)return EINVAL;
+	*size=storage->size;
+	return 0;
+}
+
+static int private_external_close(file*fo){
+	(void)fo;
+	return 0;
+}
+
+static const file_operations private_external_ops={
+	.read=private_external_read,
+	.get_size=private_external_size,
+	.close=private_external_close,
+};
+
+void test_private_external_file_reclaim(void){
+	private_external_file storage={0};
+	file*fo=NULL;
+	mm_struct*mm=NULL,*pin_mm=NULL;
+	mm_user_pages*pin=NULL;
+	uintn_t base=0x3a200000;
+	uintn_t pin_base=0x3a240000;
+	uint8_t initial=0x5a,updated=0xa5,readback=0;
+	uint8_t level=0;
+	table_desc*entry;
+	page*resident;
+	storage.source=alloc_page();
+	fo=file_new();
+	mm=mm_new();
+	if(!storage.source||!fo||!mm){
+		check(false,"create a private map-less file reclaim fixture");
+		goto out;
+	}
+	memset(page_to_virt(storage.source),0,PAGE_SIZE);
+	*(uint8_t*)page_to_virt(storage.source)=initial;
+	storage.size=PAGE_SIZE;
+	fo->type=FILE_CHAR,fo->flags=FILE_RW,fo->ops=&private_external_ops,
+		fo->private=&storage;
+	check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0),
+		"map a private file without f_mapping");
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==initial,
+		"fault the map-less private file page from its read callback");
+	entry=mmu_lookup_map_in(mm->root,base,&level);
+	resident=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+		phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+	check(resident&&page_ref_read(resident)==1&&
+		!has_bit(resident->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		mm->rss_file_pages==1&&mm->rss_anon_pages==0,
+		"a clean private map-less file page starts as file RSS");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE),
+		"mprotect grants write to a map-less private file page");
+	check(resident&&has_bit(resident->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		mm->rss_file_pages==0&&mm->rss_anon_pages==1,
+		"mprotect write marks a sole-owner map-less private page dirty");
+	check(!mm_write_user(mm,base,&updated,sizeof(updated)),
+		"write the map-less private file page without a fault");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,VM_READ),
+		"protect the map-less private file page read-only");
+	check(mm_reclaim_address_space(mm,1,MM_RECLAIM_FILE)==0,
+		"reclaim retains a dirty map-less private file page");
+	readback=0;
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==updated,
+		"map-less private file data survives reclaim");
+	pin_mm=mm_new();
+	if(!pin_mm){
+		check(false,"create a read-pinned map-less private file fixture");
+		goto out;
+	}
+	check(!mm_map_area(pin_mm,pin_base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0),
+		"map a private file page for the read pin");
+	readback=0;
+	check(!mm_copy_from_user(pin_mm,&readback,pin_base,sizeof(readback))&&
+		readback==initial,
+		"fault the read-pinned map-less private file page");
+	entry=mmu_lookup_map_in(pin_mm->root,pin_base,&level);
+	resident=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+		phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+	check(resident&&page_ref_read(resident)==1&&
+		!has_bit(resident->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		pin_mm->rss_file_pages==1&&pin_mm->rss_anon_pages==0,
+		"read-pinned map-less file page starts clean as file RSS");
+	pin=mm_user_pages_pin(pin_mm,pin_base,PAGE_SIZE,MM_PIN_READ);
+	check(pin!=NULL,"pin the map-less private file page for read");
+	check(resident&&page_ref_read(resident)==2,
+		"a read pin adds a second reference to the map-less file page");
+	check(!mm_protect_area(pin_mm,pin_base,PAGE_SIZE,VM_READ|VM_WRITE),
+		"mprotect grants write while a read pin holds the page");
+	check(resident&&has_bit(resident->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		pin_mm->rss_file_pages==0&&pin_mm->rss_anon_pages==1,
+		"mprotect write marks a read-pinned map-less file page dirty");
+	if(pin){mm_user_pages_unref(pin);pin=NULL;}
+	check(resident&&page_ref_read(resident)==1,
+		"releasing the read pin leaves the mapping owning the page");
+	check(!mm_write_user(pin_mm,pin_base,&updated,sizeof(updated)),
+		"write the read-pinned map-less private file page");
+	check(!mm_protect_area(pin_mm,pin_base,PAGE_SIZE,VM_READ),
+		"protect the written read-pinned page read-only");
+	check(mm_reclaim_address_space(pin_mm,1,MM_RECLAIM_FILE)==0,
+		"reclaim retains the read-pinned map-less private file page");
+	readback=0;
+	check(!mm_copy_from_user(pin_mm,&readback,pin_base,sizeof(readback))&&
+		readback==updated&&pin_mm->rss_anon_pages==1&&
+		pin_mm->rss_file_pages==0,
+		"read-pinned map-less private file data and RSS survive reclaim");
+out:
+	if(pin)mm_user_pages_unref(pin);
+	if(pin_mm)mm_unref(pin_mm);
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	if(storage.source)free_page(storage.source);
+}
+
+void test_sole_owner_cow_write(void){
+	private_external_file storage={0};
+	file*fo=NULL;
+	mm_struct*mm=NULL,*clone=NULL;
+	uintn_t base=0x3a300000;
+	uint8_t initial=0x33,updated=0xcc,readback=0;
+	uint8_t level=0;
+	table_desc*entry;
+	page*before_page,*after_page;
+	storage.source=alloc_page();
+	fo=file_new();
+	mm=mm_new();
+	if(!storage.source||!fo||!mm){
+		check(false,"create a sole-owner copy-on-write fixture");
+		goto out;
+	}
+	memset(page_to_virt(storage.source),0,PAGE_SIZE);
+	*(uint8_t*)page_to_virt(storage.source)=initial;
+	storage.size=PAGE_SIZE;
+	fo->type=FILE_CHAR,fo->flags=FILE_RW,fo->ops=&private_external_ops,
+		fo->private=&storage;
+	check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0),
+		"map a private file without f_mapping for sole-owner write");
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==initial,
+		"populate a clean private file page before cloning");
+	entry=mmu_lookup_map_in(mm->root,base,&level);
+	before_page=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+		phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+	check(before_page&&page_ref_read(before_page)==1,
+		"private file page starts with a single reference");
+	clone=mm_clone(mm);
+	check(clone!=NULL,"clone the private file mapping for copy-on-write");
+	if(clone){
+		mm_unref(clone);
+		clone=NULL;
+	}
+	entry=mmu_lookup_map_in(mm->root,base,&level);
+	before_page=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+		phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+	check(before_page&&page_ref_read(before_page)==1&&
+		!mmu_leaf_writable(entry)&&
+		!has_bit(before_page->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY),
+		"after the clone is gone the private page is sole-owned and clean");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE),
+		"make the sole-owner copy-on-write mapping writable");
+	check(before_page&&!has_bit(before_page->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		mm->rss_file_pages==1&&mm->rss_anon_pages==0,
+		"write permission defers copy-on-write classification to the fault");
+	check(!mm_write_user(mm,base,&updated,sizeof(updated)),
+		"write the sole-owner copy-on-write page");
+	entry=mmu_lookup_map_in(mm->root,base,&level);
+	after_page=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+		phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+	check(after_page&&after_page==before_page&&mmu_leaf_writable(entry)&&
+		has_bit(after_page->flags,PAGE_FLAG_PRIVATE_FILE_DIRTY)&&
+		mm->rss_anon_pages==1&&mm->rss_file_pages==0,
+		"sole-owner write restores write access and moves RSS to anon");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,VM_READ),
+		"protect the sole-owner written page read-only");
+	check(mm_reclaim_address_space(mm,1,MM_RECLAIM_FILE)==0,
+		"reclaim retains a sole-owner written private file page");
+	readback=0;
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==updated,
+		"sole-owner copy-on-write data survives reclaim");
+out:
+	if(clone)mm_unref(clone);
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	if(storage.source)free_page(storage.source);
+}
+
 void test_file_reclaim(void){
-	mm_struct*mm=NULL;
+	mm_struct*mm=NULL,*clone=NULL;
 	file*fo=NULL;
 	uintn_t base=0x3a000000;
 	unsigned char before[32],after[32];
@@ -250,6 +488,43 @@ void test_file_reclaim(void){
 	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 0,
 	      "reclaim skips an mlocked mapping");
 	check(!mm_lock_area(mm, base, PAGE_SIZE, false, false), "unlock the page");
+	check(mm_reclaim_address_space(mm, 1, MM_RECLAIM_FILE) == 1,
+		"reclaim drops the unlocked clean file page");
+	memzero(after, sizeof(after));
+	r = mm_copy_from_user(mm, after, base, sizeof(after));
+	check(r == 0 && !memcmp(before, after, sizeof(before)),
+		"unlocked clean private file data refaults intact");
+	{
+		protect_balance_probe probe={0};
+		mm_notifier notifier={
+			.ops=&protect_balance_ops,.private=&probe,
+			.start=base,.end=base+PAGE_SIZE,
+		};
+		clone=mm_clone(mm);
+		check(clone!=NULL,
+			"share a resident private file page before mprotect");
+		if(clone){
+			uint8_t level=0;
+			table_desc*entry=mmu_lookup_map_in(mm->root,base,&level);
+			page*before_page=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+				phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+			check(before_page&&page_ref_read(before_page)>1,
+				"private file page stays shared before mprotect");
+			int notify_error=mm_notifier_register(mm,&notifier);
+			check(!notify_error,"register a private-file protection observer");
+			if(!notify_error){
+				int protect_error=mm_protect_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE);
+				entry=mmu_lookup_map_in(mm->root,base,&level);
+				page*after_page=entry&&entry->valid&&level==MMU_LAST_LEVEL?
+					phys_to_page(ADDR_FROM_PAGE(entry->page)):NULL;
+				check(!protect_error&&probe.starts==1&&probe.ends==1&&
+					after_page&&after_page==before_page&&page_ref_read(after_page)>1,
+					"private-file mprotect balances invalidation and keeps the page shared");
+				mm_notifier_unregister(&notifier);
+			}
+		}
+		if(clone){mm_unref(clone);clone=NULL;}
+	}
 	dirty = before[0] ^ 0xff;
 	check(!mm_protect_area(mm, base, PAGE_SIZE, VM_READ | VM_WRITE),
 	      "enable writes to the private file page");

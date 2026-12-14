@@ -7,7 +7,6 @@
 #include<kernel/task/exec.h>
 #include<kernel/core/cmdline.h>
 
-static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 #ifdef CONFIG_MM_SELFTEST
 static completion*clone_mapping_entered;
 static completion*clone_mapping_release;
@@ -435,7 +434,7 @@ static int finish_filemap_fault_locked(
 	bool present=table_desc_present(d)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
 	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
 	if(present&&(!write||mmu_leaf_writable(d)))return 0;
-	if(present)return break_cow_locked(mm,a,va);
+	if(present)return mm_break_cow_locked(mm,a,va);
 	if(!f||f->mapping!=m)
 		return ENXIO;
 	bool shared=has_bit(a->flags,VM_SHARED);
@@ -447,7 +446,7 @@ static int finish_filemap_fault_locked(
 	mm_mapped_pages_add_area(mm,a,1);
 	if(!shared){
 		a->flags|=VM_COW;
-		if(write)r=break_cow_locked(mm,a,va);
+		if(write)r=mm_break_cow_locked(mm,a,va);
 	}
 	return r;
 }
@@ -780,7 +779,7 @@ void*user_page_kaddr_locked(
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&table_desc_present(d)&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
-			int error=break_cow_locked(mm,a,va);
+			int error=mm_break_cow_locked(mm,a,va);
 			if(error)EPRET(error);
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d))
 				return NULL;
@@ -1292,7 +1291,7 @@ bool mm_user_fault(fault_info*fi){
 					}
 				}
 				if(!has_bit(a->flags,VM_COW))break;
-				r=break_cow_locked(mm,a,fi->addr);
+				r=mm_break_cow_locked(mm,a,fi->addr);
 				handled=r==0||r==ENOMEM;
 				break;
 			default:break;
@@ -1358,7 +1357,7 @@ size_t mm_mapped_pages(mm_struct*mm){
  * address space. When we are the last user there is nobody to be private
  * from, so the mapping is simply made writable again instead of copying.
  */
-static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+int mm_break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
 	uint8_t lvl;
 	table_desc*d;
@@ -1379,6 +1378,10 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		if(unlikely(r!=0))goto done;
 		arch_flush_tlb_after_map(va);
 		page_owner_set(old,mm,va);
+		mm_rss_class old_class=mm_rss_classify(a,old);
+		if(a->backing&&!has_bit(a->flags,VM_SHARED))
+			old->flags|=PAGE_FLAG_PRIVATE_FILE_DIRTY;
+		mm_rss_move(mm,old_class,mm_rss_classify(a,old));
 		goto done;
 	}
 	if(unlikely(!(new=mempolicy_alloc_page(
@@ -1426,7 +1429,7 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||current!=a))r=EINVAL;
-	else r=break_cow_locked(mm,current,va);
+	else r=mm_break_cow_locked(mm,current,va);
 	spinlock_unlock(&mm->lock);
 	return r;
 }

@@ -7343,16 +7343,23 @@ static void test_procfs(void){
 				PROT_READ|PROT_WRITE)==0&&
 				read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 				proc_status_rss(text,&vm_after,&anon_after,&file_after,&shmem_after)&&
-				vm_after==vm_before&&anon_after==anon_before+PAGE_SIZE/1024U&&
-				file_after+shmem_after+PAGE_SIZE/1024U==file_before+shmem_before;
+				vm_after==vm_before&&anon_after==anon_before&&
+				file_after==file_before&&shmem_after==shmem_before;
 			if(mprotect_ok){
 				vm_before=vm_after,anon_before=anon_after;
 				file_before=file_after,shmem_before=shmem_after;
 				*(volatile char*)map=7;
 				touched=read_test_path("/proc/self/status",text,
 					KTEST_PROCFS_TEXT_SIZE)>0&&
-					proc_status_rss(text,&vm_before,&anon_before,
-						&file_before,&shmem_before);
+					proc_status_rss(text,&vm_after,&anon_after,
+						&file_after,&shmem_after)&&
+					vm_after==vm_before&&
+					anon_after==anon_before+PAGE_SIZE/1024U&&
+					file_after+shmem_after+PAGE_SIZE/1024U==file_before+shmem_before;
+				if(touched){
+					vm_before=vm_after,anon_before=anon_after;
+					file_before=file_after,shmem_before=shmem_after;
+				}
 			}else touched=false;
 			if(touched&&(child=fork())==0){
 				char byte;
@@ -7383,6 +7390,59 @@ static void test_procfs(void){
 		(void)unlink(path);
 		check(mprotect_ok&&cow_ok,
 			"procfs RSS categories track private-file mprotect and repeated COW after fork");
+	}
+	{
+		char rss_path[64];
+		unsigned long long vm_before=0,anon_before=0,file_before=0,shmem_before=0;
+		unsigned long long vm_child=0,anon_child=0,file_child=0,shmem_child=0;
+		unsigned long long vm_after=0,anon_after=0,file_after=0,shmem_after=0;
+		int fd=-1,ready[2]={-1,-1},go[2]={-1,-1},status=0;
+		pid_t child=-1;
+		void*map=MAP_FAILED;
+		bool parent_ok=false,unmap_ok=false;
+		snprintf(rss_path,sizeof(rss_path),"/tmp/procfs-rss-fork-%d",(int)pid);
+		fd=open(rss_path,O_CREAT|O_TRUNC|O_RDWR|O_CLOEXEC,0600);
+		if(fd>=0&&ftruncate(fd,PAGE_SIZE)==0&&pipe(ready)==0&&pipe(go)==0)
+			map=mmap(NULL,PAGE_SIZE,PROT_READ,MAP_PRIVATE,fd,0);
+		if(map!=MAP_FAILED&&
+			*(volatile char*)map==0&&
+			read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+			proc_status_rss(text,&vm_before,&anon_before,&file_before,&shmem_before)&&
+			(child=fork())==0){
+			char byte;
+			close(ready[0]);close(go[1]);
+			if(mprotect(map,PAGE_SIZE,PROT_READ|PROT_WRITE)!=0)_exit(1);
+			if(write(ready[1],"r",1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+			*(volatile char*)map=1;
+			_exit(0);
+		}
+		if(child>0){
+			char byte;
+			close(ready[1]);close(go[0]);
+			if(read(ready[0],&byte,1)==1&&
+				read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_child,&anon_child,&file_child,&shmem_child))
+				parent_ok=vm_child==vm_before&&anon_child==anon_before&&
+					file_child==file_before&&shmem_child==shmem_before;
+			if(munmap(map,PAGE_SIZE)==0&&
+				read_test_path("/proc/self/status",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+				proc_status_rss(text,&vm_after,&anon_after,&file_after,&shmem_after))
+				unmap_ok=vm_after+PAGE_SIZE/1024U==vm_before&&
+				anon_after==anon_before&&file_after+PAGE_SIZE/1024U==file_before&&
+				shmem_after==shmem_before;
+			(void)write(go[1],"g",1);
+			(void)waitpid(child,&status,0);
+			close(ready[0]);close(go[1]);
+		}
+		if(map!=MAP_FAILED&&child<=0)munmap(map,PAGE_SIZE);
+		if(fd>=0)close(fd);
+		(void)unlink(rss_path);
+		for(unsigned i=0;i<2;i++){
+			if(ready[i]>=0)close(ready[i]);
+			if(go[i]>=0)close(go[i]);
+		}
+		check(parent_ok&&unmap_ok,
+			"procfs RSS categories remain per-mm across fork then mprotect");
 	}
 	{
 		pid_t child=fork();

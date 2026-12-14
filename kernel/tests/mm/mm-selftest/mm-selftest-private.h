@@ -68,6 +68,8 @@ extern void test_direct_write_publication_race(void);
 extern void test_tmpfs_write_from_mapping(void);
 extern void test_shared_write_map_policy(void);
 extern void test_file_reclaim(void);
+extern void test_private_external_file_reclaim(void);
+extern void test_sole_owner_cow_write(void);
 extern void test_private_file_fault_recovery(void);
 extern void test_free_null(void);
 extern void test_hashmap(void);

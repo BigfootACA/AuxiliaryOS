@@ -41,6 +41,8 @@ static int mm_self_test(void){
 	}
 	if(cmdline_lookup("mm_filemap_only")>=0){
 		test_file_reclaim();
+		test_private_external_file_reclaim();
+		test_sole_owner_cow_write();
 		test_shared_file_mapping();
 		test_shared_backend_size_sleep();
 		test_user_access_unmap_race();
@@ -90,6 +92,8 @@ static int mm_self_test(void){
 	test_swap_reclaim();
 	test_swap_remap_and_rollback();
 	test_file_reclaim();
+	test_private_external_file_reclaim();
+	test_sole_owner_cow_write();
 	test_shared_file_mapping();
 	test_external_file_mapping();
 	test_shared_backend_size_sleep();
