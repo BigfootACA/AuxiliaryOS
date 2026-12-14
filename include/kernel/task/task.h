@@ -237,6 +237,7 @@ struct task{
 	void*stack;
 	size_t stack_len;
 	struct blk_plug*blk_plug;
+	unsigned blk_dispatch_depth;
 	task_scope scope;
 	task_state state;
 	void*entrypoint;

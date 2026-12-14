@@ -292,6 +292,7 @@ struct request_queue{
 	bio_op batch_op;
 	unsigned batch_remaining;
 	bool barrier_active;
+	bool dispatch_active;
 	queue_limits limits;
 	work_struct work;
 	work_struct progress_work,complete_work;
