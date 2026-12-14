@@ -53,14 +53,22 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit){
 	arm64_stage1_level level=exit->target.level==KEXEC_LEVEL_EL2?ARM64_STAGE1_EL2:ARM64_STAGE1_EL1;
 	uint64_t state=mm_pinned_phys(exit->runtime->runtime->data);
 	uint64_t page=exit->mmu.vbar&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
+	uint64_t wrappers=exit->runtime->runtime->state->wrappers;
+	uint64_t dispatch=exit->runtime->runtime->state->dispatch_state;
 	uint64_t stubs=exit->runtime->domain->stubs;
 	for(;;){
 		if(efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_EXEC)||
 			efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_WRITE)==0||
+			efi_arm64_cpu_probe_level(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_READ|VM_EXEC)||
+			efi_arm64_cpu_probe_level(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_WRITE)==0||
+			efi_arm64_cpu_probe_level(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_READ|VM_WRITE)||
+			efi_arm64_cpu_probe_level(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_EXEC)==0||
 			efi_arm64_cpu_probe_level(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,VM_READ|VM_WRITE)||
 			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_READ|VM_EXEC)||
 			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_WRITE)==0||
 			!retained_identity(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_READ)||
+			!retained_identity(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,ARM64_STAGE1_READ)||
+			!retained_identity(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,ARM64_STAGE1_WRITE)||
 			!retained_identity(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,ARM64_STAGE1_READ)||
 			!retained_identity(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,ARM64_STAGE1_WRITE))
 			return false;

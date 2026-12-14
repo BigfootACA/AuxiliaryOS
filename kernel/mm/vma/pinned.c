@@ -6,6 +6,8 @@
 struct mm_pinned_region{
 	page*pages;
 	page**scattered;
+	struct mm_pinned_region*parent;
+	size_t offset;
 	size_t npages;
 	void*vmap;
 	unsigned order;
@@ -81,6 +83,18 @@ mm_pinned_region*mm_pinned_alloc(unsigned order){
 	return region;
 }
 
+mm_pinned_region*mm_pinned_slice(mm_pinned_region*region,size_t offset,size_t size){
+	mm_pinned_region*slice;
+	if(!region||!size||(offset|size)%PAGE_SIZE||offset>mm_pinned_size(region)||
+		size>mm_pinned_size(region)-offset||!mm_pinned_phys(region))EPRET(EINVAL);
+	if(!(slice=zalloc(sizeof(*slice))))EPRET(ENOMEM);
+	slice->parent=mm_pinned_ref(region);
+	slice->offset=offset;
+	slice->npages=size/PAGE_SIZE;
+	slice->refs=1;
+	return slice;
+}
+
 mm_pinned_region*mm_pinned_alloc_scattered(size_t pages){
 	mm_pinned_region*region;
 	size_t i;
@@ -114,7 +128,8 @@ void mm_pinned_unref(mm_pinned_region*region){
 	/* A test hook may take a fresh reference to keep the region mapped. */
 	if(__atomic_load_n(&region->refs,__ATOMIC_ACQUIRE))return;
 #endif
-	if(region->range)mm_page_range_unref(region->range);
+	if(region->parent)mm_pinned_unref(region->parent);
+	else if(region->range)mm_page_range_unref(region->range);
 	else if(region->scattered)free_scattered(region);
 	else free_pages(region->pages,region->order);
 	free(region);
@@ -122,24 +137,28 @@ void mm_pinned_unref(mm_pinned_region*region){
 
 uintn_t mm_pinned_phys(const mm_pinned_region*region){
 	if(!region)return 0;
+	if(region->parent)return mm_pinned_phys(region->parent)+region->offset;
 	if(region->scattered)return 0;
 	return region->range?mm_page_range_phys(region->range):page_to_phys(region->pages);
 }
 
 uintn_t mm_pinned_phys_at(const mm_pinned_region*region,size_t offset){
 	if(!region||offset>=mm_pinned_size(region))return 0;
+	if(region->parent)return mm_pinned_phys_at(region->parent,region->offset+offset);
 	if(region->scattered)return page_to_phys(region->scattered[offset/PAGE_SIZE])+offset%PAGE_SIZE;
 	return mm_pinned_phys(region)+offset;
 }
 
 void*mm_pinned_data(const mm_pinned_region*region){
 	if(!region)return NULL;
+	if(region->parent)return (uint8_t*)mm_pinned_data(region->parent)+region->offset;
 	if(region->scattered)return region->vmap;
 	return (void*)mm_phys_to_virt(mm_pinned_phys(region));
 }
 
 size_t mm_pinned_size(const mm_pinned_region*region){
 	if(!region)return 0;
+	if(region->parent)return region->npages*PAGE_SIZE;
 	if(region->range)return mm_page_range_pages(region->range)*PAGE_SIZE;
 	if(region->scattered)return region->npages*PAGE_SIZE;
 	return (size_t)PAGE_SIZE<<region->order;

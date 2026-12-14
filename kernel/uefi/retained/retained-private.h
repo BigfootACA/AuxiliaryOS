@@ -8,7 +8,9 @@
 #include<kernel/firmware/efi-domain.h>
 
 typedef struct efi_retained_runtime{
+	mm_pinned_region*image;
 	mm_pinned_region*code;
+	mm_pinned_region*dispatch;
 	mm_pinned_region*thunks;
 	mm_pinned_region*data;
 	void*code_alias;

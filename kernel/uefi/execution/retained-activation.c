@@ -56,7 +56,11 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 		!runtime_span(state,mm_pinned_phys(binding->runtime->data),sizeof(*state),true,false)||
 		!runtime_span(state,state->code,state->code_bytes,false,true)||
 		runtime_span(state,state->code,state->code_bytes,true,false)||
-		!runtime_span(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)
+		!runtime_span(state,state->dispatch,state->dispatch_bytes,true,false)||
+		runtime_span(state,state->dispatch,state->dispatch_bytes,false,true)||
+		!runtime_span(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,false,true)||
+		!runtime_span(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,true,false)||
+		runtime_span(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,false,true)
 	)return EFI_NO_MAPPING;
 	uintn_t*functions=(void*)((uint8_t*)&runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++)if((functions[i]&3)||!runtime_span(state,functions[i],4,false,true))return EFI_NO_MAPPING;

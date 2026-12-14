@@ -122,11 +122,22 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 static bool validate_pointers(efi_retained_state*state){
 	if(
 		!span_mapped(state,(uintn_t)state,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
+		!span_mapped(state,state->dispatch,state->dispatch_bytes,true,false)||
+		span_mapped(state,state->dispatch,state->dispatch_bytes,false,true)||
 		!span_mapped(state,state->runtime,sizeof(efi_runtime_services),true,false)||
 		!span_mapped(state,state->system,sizeof(efi_system_table),true,false)||
-		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)||
+		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,false,true)||
+		!span_mapped(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,true,false)||
 		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
+	)return false;
+	uintn_t code_virtual,dispatch_virtual;
+	if(
+		state->dispatch_state<state->dispatch||state->dispatch_state-state->dispatch>
+			state->dispatch_bytes-EFI_RETAINED_DISPATCH_STATE_BYTES||
+		!translate(state,state->code,&code_virtual)||!translate(state,state->dispatch_state,&dispatch_virtual)||
+		dispatch_virtual!=code_virtual+(state->dispatch_state-state->code)||
+		!translate(state,*(uintn_t*)(uintn_t)state->dispatch_state,&code_virtual)
 	)return false;
 	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,false,true))return false;
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
@@ -165,17 +176,6 @@ static void update_crc(efi_table_header*header){
 	header->crc32=~checksum;
 }
 
-static void sync_code(uintn_t start,size_t size){
-	uint64_t ctr;
-	__asm__ __volatile__("mrs %0,ctr_el0":"=r"(ctr));
-	uintn_t data_line=(uintn_t)4<<((ctr>>16)&15),instruction_line=(uintn_t)4<<(ctr&15);
-	uintn_t end=start+size;
-	for(uintn_t at=start&~(data_line-1);at<end;at+=data_line)__asm__ __volatile__("dc cvau,%0"::"r"(at):"memory");
-	__asm__ __volatile__("dsb ish":::"memory");
-	for(uintn_t at=start&~(instruction_line-1);at<end;at+=instruction_line)__asm__ __volatile__("ic ivau,%0"::"r"(at):"memory");
-	__asm__ __volatile__("dsb ish\nisb":::"memory");
-}
-
 static void convert_tables(efi_retained_state*state){
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
@@ -184,21 +184,17 @@ static void convert_tables(efi_retained_state*state){
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER)continue;
 		/* Existing physical stubs still jump to the physical wrapper. New
-		 * virtual calls enter the converted wrapper directly. */
+		 * virtual calls enter the converted immutable wrapper directly. */
 		if(functions[i]&&translate(state,runtime_entry(state,functions[i]),&converted))functions[i]=converted;
-		uint8_t*wrapper=(void*)(uintn_t)(state->wrappers+i*EFI_RETAINED_WRAPPER_SIZE);
-		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
-		uint64_t*entry=(void*)(wrapper+EFI_RETAINED_ENTRY_OFFSET);
-		if(translate(state,*context,&converted))*context=converted;
-		if(translate(state,*entry,&converted))*entry=converted;
 	}
+	uintn_t*context=(void*)(uintn_t)state->dispatch_state;
+	if(translate(state,*context,&converted))*context=converted;
 	if(system->firmware_vendor&&translate(state,(uintn_t)system->firmware_vendor,&converted))system->firmware_vendor=(void*)converted;
 	if(system->cfg_table&&translate(state,(uintn_t)system->cfg_table,&converted))system->cfg_table=(void*)converted;
 	if(translate(state,(uintn_t)system->runtime_services,&converted))system->runtime_services=(void*)converted;
 	update_crc(&runtime->header);
 	update_crc(&system->header);
 	__asm__ __volatile__("dsb sy":::"memory");
-	sync_code(state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE);
 }
 
 efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,uintn_t stride,uint32_t version,const void*map){

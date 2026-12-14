@@ -19,9 +19,12 @@ static const efi_retained_image_header*image_header(void){
 	size_t bytes=efi_retained_blob_end-efi_retained_blob_start;
 	if(
 		bytes<sizeof(*header)||header->signature!=EFI_RETAINED_IMAGE_SIGNATURE||header->bytes!=bytes||
-		header->methods!=EFI_RETAINED_METHOD_COUNT||bytes>65536||header->wrappers>bytes||
-		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>bytes-header->wrappers||
-		EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_PAGE_SIZE>bytes
+		header->methods!=EFI_RETAINED_METHOD_COUNT||bytes>65536||bytes%PAGE_SIZE||header->code_bytes%PAGE_SIZE||
+		header->code_bytes>bytes||header->wrappers<sizeof(*header)||header->wrappers>header->code_bytes||
+		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>header->code_bytes-header->wrappers||
+		EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_PAGE_SIZE>header->code_bytes||
+		header->dispatch_state!=header->code_bytes||header->dispatch_state>bytes-EFI_RETAINED_DISPATCH_STATE_BYTES||
+		header->dispatcher>=header->code_bytes||(header->dispatcher&3)
 	)return NULL;
 	return header;
 }
@@ -31,38 +34,36 @@ efi_retained_runtime*efi_retained_create(void){
 	if(!header)EPRET(ENOEXEC);
 	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
 	if(!runtime)return NULL;
-	unsigned code_order=0;
-	while(code_order<MAX_ORDER&&((size_t)PAGE_SIZE<<code_order)<header->bytes)code_order++;
-	if(code_order<MAX_ORDER)runtime->code=mm_pinned_alloc(code_order);
+	unsigned image_order=0;
+	while(image_order<MAX_ORDER&&((size_t)PAGE_SIZE<<image_order)<header->bytes)image_order++;
+	if(image_order<MAX_ORDER)runtime->image=mm_pinned_alloc(image_order);
+	if(runtime->image){
+		runtime->code=mm_pinned_slice(runtime->image,0,header->code_bytes);
+		runtime->dispatch=mm_pinned_slice(
+			runtime->image,header->code_bytes,mm_pinned_size(runtime->image)-header->code_bytes
+		);
+	}
 	runtime->thunks=mm_pinned_alloc(0);
 	unsigned order=0;
 	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
 	if(order<MAX_ORDER)runtime->data=mm_pinned_alloc(order);
-	if(!runtime->code||!runtime->thunks||!runtime->data)goto fail;
+	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->thunks||!runtime->data)goto fail;
 	runtime->state=mm_pinned_data(runtime->data);
 	runtime->state->code=mm_pinned_phys(runtime->code);
 	runtime->state->code_bytes=mm_pinned_size(runtime->code);
-	runtime->state->wrappers=mm_pinned_phys(runtime->thunks);
+	runtime->state->dispatch=mm_pinned_phys(runtime->dispatch);
+	runtime->state->dispatch_bytes=mm_pinned_size(runtime->dispatch);
+	runtime->state->dispatch_state=mm_pinned_phys(runtime->image)+header->dispatch_state;
+	runtime->state->wrappers=mm_pinned_phys(runtime->code)+header->wrappers;
 	runtime->state->stub_stride=16;
 	runtime->state->stub_runtime_offset=8;
-	memcpy(mm_pinned_data(runtime->code),efi_retained_blob_start,header->bytes);
-	uint64_t*vector_state=mm_pinned_data(runtime->code)+EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_STATE_OFFSET;
+	runtime->dispatcher=header->dispatcher;
+	memcpy(mm_pinned_data(runtime->image),efi_retained_blob_start,header->bytes);
+	uint64_t*vector_state=(void*)(mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_STATE_OFFSET);
 	*vector_state=mm_pinned_phys(runtime->data);
-	memcpy(
-		mm_pinned_data(runtime->thunks),efi_retained_blob_start+header->wrappers,
-		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE
-	);
-	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		uint8_t*wrapper=mm_pinned_data(runtime->thunks)+i*EFI_RETAINED_WRAPPER_SIZE;
-		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
-		uint64_t*entry=(void*)(wrapper+EFI_RETAINED_ENTRY_OFFSET);
-		if(*entry>=header->bytes)goto fail;
-		if(!i)runtime->dispatcher=*entry;
-		else if(runtime->dispatcher!=*entry)goto fail;
-		*context=mm_pinned_phys(runtime->data);
-		*entry+=mm_pinned_phys(runtime->code);
-	}
-	cache_wb_data(mm_pinned_data(runtime->code),mm_pinned_size(runtime->code));
+	uint64_t*dispatch_state=(void*)(mm_pinned_data(runtime->image)+header->dispatch_state);
+	*dispatch_state=mm_pinned_phys(runtime->data);
+	cache_wb_data(mm_pinned_data(runtime->image),mm_pinned_size(runtime->image));
 	cache_wb_data(mm_pinned_data(runtime->thunks),mm_pinned_size(runtime->thunks));
 	memory_map_flags flags={.num=MEM_FLAG_ROX};
 	runtime->code_alias=vmap_phys(mm_pinned_phys(runtime->code),mm_pinned_size(runtime->code),MEM_KERNEL,flags);
@@ -79,7 +80,9 @@ void efi_retained_destroy(efi_retained_runtime*runtime){
 	if(runtime->code_alias)vfree(runtime->code_alias);
 	mm_pinned_unref(runtime->data);
 	mm_pinned_unref(runtime->thunks);
+	mm_pinned_unref(runtime->dispatch);
 	mm_pinned_unref(runtime->code);
+	mm_pinned_unref(runtime->image);
 	free(runtime);
 }
 

@@ -10,27 +10,28 @@ efi_retained_image_start:
 	.quad __efi_retained_image_size
 	.quad efi_retained_wrappers
 	.quad (efi_retained_wrappers_end-efi_retained_wrappers)/EFI_RETAINED_WRAPPER_SIZE
+	.quad __efi_retained_image_code_size
+	.quad efi_retained_dispatch_state
+	.quad efi_retained_dispatch
 
+.balign EFI_RETAINED_WRAPPER_SIZE
 .global efi_retained_wrappers
 efi_retained_wrappers:
 .set .Lmethod_count,0
 .irp method,get_time,set_time,get_wakeup_time,set_wakeup_time,set_va_map,convert_pointer,get_var, \
 	get_next_var_name,set_var,get_next_high_mono_count,reset_system,update_capsule,query_capsule_caps,query_var_info
 	mov x6, #.Lmethod_count
-	ldr x7, .Lcontext_\method
-	ldr x16, .Lentry_\method
+	adr x7, efi_retained_dispatch_state
+	ldr x7, [x7]
+	adr x16, efi_retained_dispatch
 	br x16
-.Lcontext_\method:
-	.quad 0
-.Lentry_\method:
-	.quad efi_retained_dispatch
+	.space EFI_RETAINED_WRAPPER_SIZE-20
 .set .Lmethod_count,.Lmethod_count+1
 .endr
 efi_retained_wrappers_end:
 
-/* Keep the exception image in the retained service body. The method thunks
- * above remain writable because SetVirtualAddressMap patches their literals;
- * this page is copied into the already ROX retained code allocation. */
+/* Keep vectors and the fault recorder in the RX retained service image. The
+ * SetVirtualAddressMap context lives in a separate page-aligned RW data area. */
 .balign EFI_RETAINED_PAGE_SIZE
 efi_retained_code_vectors_page:
 .Lrt_state_pa:
@@ -212,5 +213,12 @@ RT_VECTOR 13
 RT_VECTOR 14
 RT_VECTOR 15
 .balign EFI_RETAINED_PAGE_SIZE
+
+.section .retained.data,"aw",@progbits
+.balign EFI_RETAINED_PAGE_SIZE
+.global efi_retained_dispatch_state
+efi_retained_dispatch_state:
+	.quad 0
+.space EFI_RETAINED_PAGE_SIZE-8
 
 .section .note.GNU-stack,"",@progbits

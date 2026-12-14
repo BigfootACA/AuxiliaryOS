@@ -16,7 +16,7 @@ static bool check(bool condition,const char*description){
 }
 
 typedef struct binding_map_check{
-	uintn_t addresses[3];
+	uintn_t addresses[4];
 	unsigned found;
 }binding_map_check;
 
@@ -27,16 +27,20 @@ static int check_descriptor(const efi_memory_descriptor*descriptor,size_t index,
 		uintn_t start=descriptor->physical_start.uintn;
 		if(map->addresses[i]<start||map->addresses[i]-start>=descriptor->pages*PAGE_SIZE)continue;
 		bool valid=(descriptor->attribute&EFI_MEMORY_RUNTIME)!=0;
-		if(i==0)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_RO)&&!(descriptor->attribute&EFI_MEMORY_XP);
-		if(i==1)valid=valid&&descriptor->type==efi_rs_code&&!(descriptor->attribute&(EFI_MEMORY_RO|EFI_MEMORY_XP));
-		if(i==2)valid=valid&&descriptor->type==efi_rs_data&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
+		if(i==0||i==2)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_RO)&&!(descriptor->attribute&EFI_MEMORY_XP);
+		if(i==1||i==3)valid=valid&&descriptor->type==efi_rs_data&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
 		if(valid)map->found|=BIT(i);
 	}
 	return 0;
 }
 
-static uint64_t descriptor_offset(const efi_memory_descriptor*descriptor){
-	if(descriptor->type==efi_rs_code)return descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
+static uint64_t descriptor_offset(const efi_retained_state*state,const efi_memory_descriptor*descriptor){
+	uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
+	if(descriptor->type==efi_rs_code)
+		return state->code>=start&&state->code-start<bytes?UINT64_C(0x100000000):UINT64_C(0x200000000);
+	if(state->dispatch_state>=descriptor->physical_start.uintn&&
+		state->dispatch_state-descriptor->physical_start.uintn<descriptor->pages*PAGE_SIZE)
+		return UINT64_C(0x100000000);
 	return UINT64_C(0x300000000);
 }
 
@@ -45,7 +49,7 @@ static bool offset_for(const efi_retained_state*state,uintn_t address,uint64_t*o
 		const efi_memory_descriptor*descriptor=state->memory+i;
 		if(address>=descriptor->physical_start.uintn&&
 			address-descriptor->physical_start.uintn<descriptor->pages*EFI_RETAINED_PAGE_SIZE){
-			*offset=descriptor_offset(descriptor);
+			*offset=descriptor_offset(state,descriptor);
 			return true;
 		}
 	}
@@ -56,7 +60,8 @@ static efi_memory_descriptor*virtual_map_create(const efi_retained_state*state){
 	efi_memory_descriptor*map=calloc(state->memory_count,sizeof(*map));
 	if(!map)return NULL;
 	memcpy(map,state->memory,state->memory_count*sizeof(*map));
-	for(size_t i=0;i<state->memory_count;i++)map[i].virtual_start.uintn=map[i].physical_start.uintn;
+	for(size_t i=0;i<state->memory_count;i++)
+		map[i].virtual_start.uintn=map[i].physical_start.uintn+descriptor_offset(state,map+i);
 	return map;
 }
 
@@ -70,7 +75,7 @@ static void test_pointer_conversion(efi_retained_runtime*runtime){
 	efi_retained_state*state=runtime->state;
 	memcpy(state->proposed,state->memory,state->memory_count*sizeof(*state->proposed));
 	for(size_t i=0;i<state->memory_count;i++)
-		state->proposed[i].virtual_start.uintn=state->proposed[i].physical_start.uintn+descriptor_offset(state->proposed+i);
+		state->proposed[i].virtual_start.uintn=state->proposed[i].physical_start.uintn+descriptor_offset(state,state->proposed+i);
 	uint64_t offset=0;
 	bool mapped=offset_for(state,state->runtime,&offset);
 	void*address=(void*)(uintn_t)state->runtime;
@@ -197,12 +202,15 @@ static int binding_selftest(void){
 	check(!efi_execution_retained_activate(binding),"activation refuses a transaction without its final snapshot");
 	check(efi_domain_free_pool(domain,mm_pinned_phys(binding->runtime->data))==EFI_INVALID_PARAMETER,"FreePool cannot release object-owned Runtime state");
 	check(efi_domain_free_pages(domain,mm_pinned_phys(binding->runtime->code),1)==EFI_NOT_FOUND,"FreePages cannot release object-owned Runtime code");
-	binding_map_check map={.addresses={mm_pinned_phys(binding->runtime->code),mm_pinned_phys(binding->runtime->thunks),mm_pinned_phys(binding->runtime->data)}};
+	binding_map_check map={.addresses={
+		mm_pinned_phys(binding->runtime->code),mm_pinned_phys(binding->runtime->dispatch),
+		mm_pinned_phys(binding->runtime->thunks),mm_pinned_phys(binding->runtime->data),
+	}};
 	size_t count=0;
 	uintn_t key=0;
 	check(
-		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(3),
-		"the physical map exports RX code, writable method thunks and non-executable state"
+		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(4),
+		"the physical map exports RX code and stubs, non-executable RW dispatch data and state"
 	);
 	check(
 		efi_execution_retained_arm(binding,(kexec_execution_level)0,&key)==EFI_INVALID_PARAMETER,
@@ -215,12 +223,17 @@ static int binding_selftest(void){
 	check(binding->runtime->state->phase==EFI_RETAINED_EXITING,
 		"a successful arm enters the EXITING phase");
 	uintn_t vector_page=efi_execution_retained_vectors(binding)&~(uintn_t)(EFI_RETAINED_PAGE_SIZE-1);
+	uintn_t wrapper_page=binding->runtime->state->wrappers&~(uintn_t)(PAGE_SIZE-1);
+	uint64_t dispatch_value=*(uint64_t*)((uint8_t*)mm_pinned_data(binding->runtime->image)+
+		(binding->runtime->state->dispatch_state-mm_pinned_phys(binding->runtime->image)));
 	check(
 		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_STATE_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
 		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_HANDLER_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
 		mm_copy_to_user(domain->physical_mm,vector_page+EFI_RETAINED_VECTOR_TABLE_OFFSET,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
+		mm_copy_to_user(domain->physical_mm,wrapper_page,&(uint32_t){0},sizeof(uint32_t))==EFAULT&&
+		!mm_copy_to_user(domain->physical_mm,binding->runtime->state->dispatch_state,&dispatch_value,sizeof(dispatch_value))&&
 		mm_copy_to_user(domain->physical_mm,original_stub,&(uint32_t){0},sizeof(uint32_t))==EFAULT,
-		"the Runtime physical view denies writes to the vector page, fault handler and service stubs"
+		"the Runtime physical view denies writes to vectors, wrappers and stubs but permits dispatch-data updates"
 	);
 	check(binding->runtime->state->clock.counter_source==EFI_CLOCK_VIRTUAL_COUNTER,"EL1 handoff retains its existing virtual counter domain");
 	check(

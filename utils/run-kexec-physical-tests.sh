@@ -264,7 +264,7 @@ for attributes in $attribute_list;do
 	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
 	grep -aq 'retained RS verified' "$case_dir/serial.log"
 	grep -aq 'RX code and independent virtual mappings verified' "$case_dir/serial.log"
-	grep -aq 'notification/hook/cached stub verified' "$case_dir/serial.log"
+	grep -aq 'notification/cached Runtime entries verified' "$case_dir/serial.log"
 	grep -aq 'production RS activation verified' "$case_dir/serial.log"
 	grep -aq 'cacheability rejection verified' "$case_dir/serial.log"
 	grep -aq 'platform register x18 preserved' "$case_dir/serial.log"

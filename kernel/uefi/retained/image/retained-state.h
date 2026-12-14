@@ -5,13 +5,12 @@
 
 #define EFI_RETAINED_IMAGE_SIGNATURE 0x3153524946455855
 #define EFI_RETAINED_WRAPPER_SIZE 32
-#define EFI_RETAINED_CONTEXT_OFFSET 16
-#define EFI_RETAINED_ENTRY_OFFSET 24
 #define EFI_RETAINED_PAGE_SIZE 4096
 #define EFI_RETAINED_CODE_VECTORS_OFFSET EFI_RETAINED_PAGE_SIZE
 #define EFI_RETAINED_VECTOR_STATE_OFFSET 0
 #define EFI_RETAINED_VECTOR_HANDLER_OFFSET 0x200
 #define EFI_RETAINED_VECTOR_TABLE_OFFSET 0x800
+#define EFI_RETAINED_DISPATCH_STATE_BYTES sizeof(uint64_t)
 #define EFI_RETAINED_FAULT_MAGIC_OFFSET 0
 #define EFI_RETAINED_FAULT_COUNT_OFFSET 8
 #define EFI_RETAINED_FAULT_SLOT_OFFSET 16
@@ -141,6 +140,9 @@ typedef struct efi_retained_image_header{
 	uint64_t bytes;
 	uint64_t wrappers;
 	uint64_t methods;
+	uint64_t code_bytes;
+	uint64_t dispatch_state;
+	uint64_t dispatcher;
 }efi_retained_image_header;
 
 typedef struct efi_retained_state{
@@ -156,6 +158,9 @@ typedef struct efi_retained_state{
 	uint64_t warm_argument;
 	uint64_t code;
 	uint64_t code_bytes;
+	uint64_t dispatch;
+	uint64_t dispatch_bytes;
+	uint64_t dispatch_state;
 	uint64_t wrappers;
 	uint64_t stubs;
 	uint32_t stub_stride;
@@ -174,7 +179,7 @@ typedef struct efi_retained_state{
 	uint8_t variables[EFI_RETAINED_VARIABLE_BYTES];
 }efi_retained_state;
 
-static_assert(sizeof(efi_retained_image_header)==EFI_RETAINED_WRAPPER_SIZE,"runtime image header ABI");
+static_assert(sizeof(efi_retained_image_header)==56,"runtime image header ABI");
 static_assert(sizeof(efi_retained_variable)%sizeof(uint64_t)==0,"runtime variable record alignment");
 static_assert(offsetof(efi_retained_fault,magic)==0,"runtime fault magic ABI");
 static_assert(offsetof(efi_retained_fault,count)==8,"runtime fault count ABI");

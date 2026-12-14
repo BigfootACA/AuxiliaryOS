@@ -198,18 +198,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	efi_runtime_services*services=&tables->runtime;
 	state->stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
 	uintn_t*functions=(void*)((uint8_t*)services+sizeof(efi_table_header));
-	/* A caller-owned GetTime hook must survive table conversion; its literal
-	 * models a runtime image relocation rather than a default service slot. */
-	uint8_t*hook=mm_pinned_data(runtime->thunks)+KEXEC_PROBE_RUNTIME_HOOK_OFFSET;
-	((uint32_t*)hook)[0]=UINT32_C(0x58000050);
-	((uint32_t*)hook)[1]=UINT32_C(0xd61f0200);
-	*(uint64_t*)(hook+8)=functions[EFI_RETAINED_GET_TIME];
-	uintn_t hook_address=mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_HOOK_OFFSET;
-	state->fixup_count=1;
-	state->fixups[0]=(efi_retained_fixup){.address=hook_address+8,.original=functions[EFI_RETAINED_GET_TIME]};
-	functions[EFI_RETAINED_GET_TIME]=hook_address;
 	size_t notification_size=kexec_runtime_notify_end-kexec_runtime_notify_start;
-	if(notification_size>PAGE_SIZE-KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET)goto fail;
+	if(notification_size>mm_pinned_size(runtime->thunks)-KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET)goto fail;
 	memcpy(mm_pinned_data(runtime->thunks)+KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET,kexec_runtime_notify_start,notification_size);
 	size_t notification_offset=round_up(sizeof(*state),16);
 	kexec_runtime_notification*notification=mm_pinned_data(runtime->data)+notification_offset;
@@ -242,7 +232,9 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	for(size_t i=0;i<probe->runtime_count;i++){
 		efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t offset=UINT64_C(0x300000000);
+		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
 		if(descriptor->type==efi_rs_code)offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
+		else if(state->dispatch_state>=start&&state->dispatch_state-start<bytes)offset=UINT64_C(0x100000000);
 		descriptor->virtual_start.uintn=descriptor->physical_start.uintn+offset;
 		for(size_t n=0;n<ARRAY_SIZE(image_addresses);n++){
 			uintn_t address=image_addresses[n];

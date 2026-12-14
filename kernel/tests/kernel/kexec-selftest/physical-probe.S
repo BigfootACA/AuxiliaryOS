@@ -542,7 +542,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "BSP/AP HVC NOT_SUPPORTED and registers verified, "
 #endif
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
-	.ascii "notification/hook/cached stub verified, production RS activation verified, "
+	.ascii "notification/cached Runtime entries verified, production RS activation verified, "
 	.ascii "cacheability rejection verified, "
 	.ascii "platform register x18 preserved, "
 	.ascii "kernel image code/data/rodata retained, "
