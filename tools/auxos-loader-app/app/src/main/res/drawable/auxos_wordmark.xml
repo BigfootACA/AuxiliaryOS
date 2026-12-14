@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0 -->
 <!-- "AuxiliaryOS" in Manrope Bold as outlines (SIL OFL 1.1), from data/icons/auxiliaryos-wordmark.svg -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="370.71dp" android:height="96dp"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 [versions]
 # AGP 9 compiles Kotlin itself; the Compose compiler plugin is pinned to the
 # Kotlin version AGP carries.

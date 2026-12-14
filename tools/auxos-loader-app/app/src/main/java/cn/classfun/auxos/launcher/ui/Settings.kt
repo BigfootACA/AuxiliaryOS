@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.ui
 
 import androidx.compose.foundation.background

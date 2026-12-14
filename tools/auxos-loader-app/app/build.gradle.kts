@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 plugins {
     alias(libs.plugins.android.application)
     // AGP 9 compiles Kotlin out of the box; only the Compose compiler plugin is applied.

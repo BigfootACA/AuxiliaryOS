@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0 -->
 <resources>
     <!-- Compose draws everything; the window only needs the dark ground. -->
     <style name="Theme.AuxOSLauncher" parent="android:Theme.Material.NoActionBar">

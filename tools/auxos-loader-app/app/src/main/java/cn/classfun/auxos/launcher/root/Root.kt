@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 package cn.classfun.auxos.launcher.root
 
 import android.content.ComponentName
