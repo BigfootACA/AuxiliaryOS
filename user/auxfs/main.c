@@ -147,9 +147,14 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (geteuid() != 0) {
-		result = auxfs_mount_proxy_relay();
-		if (result < 0)
-			fprintf(stderr, "auxfs: provider relay failed: %s\n", strerror(-result));
+		result = auxfs_mount_proxy_relay(first_install);
+		if (result < 0) {
+			if (result == -EPIPE)
+				fputs("auxfs: mount helper rejected or closed the relay\n", stderr);
+			else
+				fprintf(stderr, "auxfs: provider relay failed: %s\n",
+					strerror(-result));
+		}
 		return result < 0 ? 1 : 0;
 	}
 	result = auxfs_provider_start(&fuse.provider, STDIN_FILENO, STDOUT_FILENO);
@@ -187,12 +192,40 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	result = auxfs_read_floor(&floor);
-	if (!result)
-		result = auxfs_provider_verify_manifest(&fuse.provider, floor,
-			trust_lookup, &trust_store);
+	{
+		int metadata_fd = open(AUX_INSTALL_META_PATH,
+			O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+
+		if (metadata_fd < 0)
+			result = -errno;
+		else {
+			result = aux_install_meta_check_durable(metadata_fd);
+			if (!result)
+				result = aux_install_meta_read_floor(metadata_fd, &floor);
+			if (result == -ENOENT && first_install) {
+				result = aux_install_meta_is_pristine(metadata_fd);
+				if (!result)
+					floor = 0;
+			}
+			close(metadata_fd);
+		}
+		if (result > 0)
+			result = -result;
+		if (result) {
+			if (result == -ENOENT)
+				fputs("auxfs: version floor is missing\n", stderr);
+			else
+				fprintf(stderr, "auxfs: version floor unavailable (error %d)\n",
+					-result);
+			auxfs_provider_destroy(&fuse.provider);
+			return 1;
+		}
+	}
+	result = auxfs_provider_verify_manifest(&fuse.provider, floor,
+		trust_lookup, &trust_store);
 	if (result < 0) {
-		fprintf(stderr, "auxfs: manifest verification failed\n");
+		fprintf(stderr, "auxfs: manifest verification failed (error %d)\n",
+			-result);
 		auxfs_provider_destroy(&fuse.provider);
 		return 1;
 	}

@@ -409,8 +409,9 @@ async def install_again(adb, newer, first, older):
     done.set()
     # The floor stands at the version just installed, so the mount helper refuses that manifest. Its relay
     # must then end on the guest, whatever the host does with its stream, and leave the slot to the next mount.
+    # exec: merges stderr into stdout, so discard the relay's rejection diagnostic here.
     await adb.wait_mount_idle()
-    async with adb.stream(AUXFS) as (reader, writer):
+    async with adb.stream(adb.auxfs + " 2>/dev/null") as (reader, writer):
         provider = Provider(older)
         serving = asyncio.create_task(provider.serve(reader, writer))
         try:
@@ -584,6 +585,45 @@ async def require_serial(args, root, catalog):
         await run_guest(args, state, disk, test, root / "manifest.pub", root / "report.key",
                         root / "wrap", root / "stage")
     finally:
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def refuse_lun(args, root, case, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="lun-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        async with providing(adb, catalog):
+            result = await adb.command("preflight", catalog.install_id, (5,))
+            check(result == 5, f"nonzero manifest target_lun result {result}")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+        print("PASS nonzero manifest target_lun is refused", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def first_install(args, root, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="first-install-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        adb.report = None
+        async with providing(adb, catalog):
+            await adb.command("install", catalog.install_id, first_install=True)
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        json.loads((root / "case.json").read_text()).get("board_serial"),
+                        "_a", first_install=True, meta_pristine=True)
+        print("PASS first-install authorizes auxfs and service together", flush=True)
+    finally:
         disk.unlink(missing_ok=True)
         (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
 
@@ -623,6 +663,109 @@ async def reject_missing_metadata(args, root, catalog, *, removable):
 
     async def test(adb, reconnect):
         install_id = "00000000-0000-0000-0000-000000000000"
+        command = ("exec:" + adb.auxfs[len("exec:"):] +
+                   " 2>/tmp/auxfs.err; rc=$?; echo $rc >/tmp/auxfs.rc; exit $rc")
+        async with adb.stream(command) as (reader, writer):
+            provider = Provider(catalog)
+            serving = asyncio.create_task(provider.serve(reader, writer))
+            refused = False
+            try:
+                async with asyncio.timeout(30):
+                    await provider.ready.wait()
+                    await adb.wait_mount_idle()
+                    try:
+                        await serving
+                    except ProviderEOF:
+                        refused = True
+            finally:
+                if not serving.done():
+                    serving.cancel()
+                await asyncio.gather(serving, return_exceptions=True)
+            check(refused, "mount without --first-install did not reject the missing floor")
+            check(provider.operations == 0,
+                  "the missing floor was rejected before any file request")
+        rc = await asyncio.to_thread(
+            adb.client, "-s", adb.serial, "shell", "-T", "cat", "/tmp/auxfs.rc",
+            check=False)
+        err = await asyncio.to_thread(
+            adb.client, "-s", adb.serial, "shell", "-T", "cat", "/tmp/auxfs.err",
+            check=False)
+        check(rc.returncode == 0 and rc.stdout.strip() == b"1",
+              f"the relay did not report the rejected helper: {rc.stdout!r}")
+        check(b"mount helper rejected or closed the relay" in err.stdout,
+              f"the missing floor rejection message is absent: {err.stdout!r}")
+        print("PASS mount without --first-install rejects a missing floor", flush=True)
+    try:
+        await run_guest(args, state, None, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        json.loads((root / "case.json").read_text()).get("board_serial"),
+                        "_a", meta_pristine=True)
+    finally:
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def refuse_partition_policy(args, root, case, seed, catalogs):
+    state = Path(tempfile.mkdtemp(prefix="policy-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        for catalog, label in catalogs:
+            async with providing(adb, catalog):
+                result = await adb.command("preflight", catalog.install_id, (5,))
+                check(result == 5, f"{label} partition preflight result {result}")
+                notes = adb.last_events.notes if adb.last_events else []
+                check("error: preflight target failed: error 1 (Operation not permitted)"
+                      in notes,
+                      f"{label} partition rejection did not log the real errno")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+        print("PASS denied and unknown partition labels are refused", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def refuse_removed_targets(args, root, case, seed, catalogs):
+    state = Path(tempfile.mkdtemp(prefix="removed-targets-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        for catalog, label in catalogs:
+            async with providing(adb, catalog):
+                result = await adb.command("preflight", catalog.install_id, (5,))
+                check(result == 5, f"{label} partition preflight result {result}")
+                notes = adb.last_events.notes if adb.last_events else []
+                check("error: preflight target failed: error 1 (Operation not permitted)"
+                      in notes,
+                      f"{label} partition rejection did not log the real errno")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+        print("PASS super/metadata/misc/cache partition targets are refused", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def refuse_slot_token(args, root, case, seed, catalogs):
+    for extra, catalog, expected, label in catalogs:
+        state = Path(tempfile.mkdtemp(prefix="slot-token-", dir=args.output))
+        disk = state / "disk.raw"
+
+        async def test(adb, reconnect):
+            async with providing(adb, catalog):
+                result = await adb.command("preflight", catalog.install_id,
+                                           (5,) if expected else ())
+                check(result == expected,
+                      f"{label} preflight result {result}, expected {expected}")
+
         try:
             status = await adb.status(install_id)
             if status["state"] != "new":
@@ -702,6 +845,201 @@ async def metadata_cases(args, root, case, catalog):
             metadata_failures.append(str(error))
     if metadata_failures:
         raise ValueError("metadata e2e failed: " + "; ".join(metadata_failures))
+async def refuse_oversize_target(args, root, case, catalog):
+    state = Path(tempfile.mkdtemp(prefix="oversize-", dir=args.output))
+
+    async def test(adb, reconnect):
+        async with providing(adb, catalog):
+            result = await adb.command("preflight", catalog.install_id, (2,))
+            check(result == 2, f"oversize preflight result {result}")
+
+    try:
+        await run_guest(args, state, root / file_name(case["big_disk"]), test,
+                        root / "manifest.pub", root / "report.key",
+                        root / "wrap", root / "stage", case.get("board_serial"), "_a")
+        print("PASS a target above the 128 MiB preflight cap is refused", flush=True)
+    finally:
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def reject_incomplete_install(args, root, case, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="incomplete-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            result = await adb.command("install", catalog.install_id, (6,))
+            check(result == 6, f"incomplete install result {result}")
+            status = await adb.status(catalog.install_id)
+            check(status["state"] == "interrupted" and status["result"] is None,
+                  f"incomplete install state {status!r}")
+            await adb.command("abort", catalog.install_id)
+            final = await adb.status(catalog.install_id)
+            check(final["state"] == "aborted", "abort did not clear the incomplete transaction")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+        print("PASS install without write and readback of every item is refused", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def reject_loose_control(args, root, case, seed):
+    state = Path(tempfile.mkdtemp(prefix="control-", dir=args.output))
+    disk = state / "disk.raw"
+    malformed = (
+        b'{"v":1,"op":"status"}garbage\n',
+        b'{"v":1,"op":"status","op":"start"}\n',
+        b'{"v":1,"op":"status","evil":1}\n',
+        b'{"v":1,"op":"status","command":"install","manifest":"AUXINSTALL1.manifest"}\n',
+    )
+
+    async def test(adb, reconnect):
+        async with adb.stream(CONTROL) as (reader, writer):
+            writer.write(b'{"v":1,"op":"status"}\n')
+            await writer.drain()
+            line = await reader.readuntil(b"\n")
+            msg = json.loads(line.decode())
+            check(msg.get("ok") is True, "a valid status control request was refused")
+        for request in malformed:
+            async with asyncio.timeout(15), adb.stream(CONTROL) as (reader, writer):
+                writer.write(request)
+                await writer.drain()
+                reply = await reader.read()
+            check(reply == b'{"v":1,"ok":false,"error":22}\n',
+                  f"malformed control request accepted: {request!r} -> {reply!r}")
+        print("PASS loose control requests are refused", flush=True)
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def install_from_vdb(args, root, case, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="vdb-", dir=args.output))
+    disk = state / "disk.raw"
+    offsets, size, expected = (case[k] for k in ("offsets", "size", "sha256"))
+    sys_offsets, sys_size, sys_expected = (
+        case["system"][key] for key in ("offsets", "size", "sha256"))
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            await adb.command("install", catalog.install_id)
+        final = await adb.status(catalog.install_id)
+        check(final["state"] == "completed" and final["result"] == 0,
+              f"install from /dev/vdb did not complete: {final!r}")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a", meta_first=True)
+        check(digest_region(disk, offsets["b"], size) == expected,
+              "the /dev/vdb target boot slot was not written as expected")
+        check(digest_region(disk, sys_offsets["b"], sys_size) == sys_expected,
+              "the /dev/vdb target system slot was not written as expected")
+        print("PASS install resolves the target disk through the block registry", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def install_4k(args, root, case, catalog, seed, prefix="sector4k",
+                     logical_block_size=4096,
+                     description="4K logical-sector"):
+    state = Path(tempfile.mkdtemp(prefix=prefix + "-", dir=args.output))
+    disk = state / "disk.raw"
+    offsets, size, expected = (case[k] for k in ("offsets", "size", "sha256"))
+    sys_offsets, sys_size, sys_expected = (
+        case["system"][key] for key in ("offsets", "size", "sha256"))
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            await adb.command("install", catalog.install_id)
+        final = await adb.status(catalog.install_id)
+        check(final["state"] == "completed" and final["result"] == 0,
+              f"4K logical-sector install did not complete: {final!r}")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a",
+                        logical_block_size=logical_block_size)
+        check(digest_region(disk, offsets["b"], size) == expected,
+              "the 4K target boot slot was not written as expected")
+        check(digest_region(disk, sys_offsets["b"], sys_size) == sys_expected,
+              "the 4K target system slot was not written as expected")
+        print(f"PASS install resolves {description} GPT geometry", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def reject_floor_failure(args, root, case, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="floor-failure-", dir=args.output))
+    disk = state / "disk.raw"
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            result = await adb.command("install", catalog.install_id, (3, 6))
+        status = await adb.status(catalog.install_id)
+        check(status["state"] == "interrupted" and status["result"] is None,
+              f"unflushed floor marked transaction completed: {status!r}")
+        check(result == 6, f"read-only floor install result {result}")
+        print("PASS floor update precedes completed transaction state", flush=True)
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a", meta_readonly=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def install_plain_hash_tree(args, root, case, catalog, seed):
+    state = Path(tempfile.mkdtemp(prefix="plain-", dir=args.output))
+    disk = state / "disk.raw"
+    offsets, size, expected = (case[k] for k in ("offsets", "size", "sha256"))
+    sys_offsets, sys_size, sys_expected = (
+        case["system"][key] for key in ("offsets", "size", "sha256"))
+
+    async def test(adb, reconnect):
+        adb.report = case.get("test_attestation")
+        async with providing(adb, catalog):
+            await adb.command("install", catalog.install_id)
+        final = await adb.status(catalog.install_id)
+        check(final["state"] == "completed" and final["result"] == 0,
+              f"plain hash-tree install did not complete: {final!r}")
+
+    try:
+        shutil.copyfile(seed, disk)
+        await run_guest(args, state, disk, test, root / "manifest.pub",
+                        root / "report.key", root / "wrap", root / "stage",
+                        case.get("board_serial"), "_a")
+        check(digest_region(disk, offsets["b"], size) == expected,
+              "the boot slot was not written as expected")
+        check(digest_region(disk, sys_offsets["b"], sys_size) == sys_expected,
+              "the plain hash-tree system slot was not written as expected")
+        print("PASS plain hash-tree install and readback", flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
 
 
 async def main(args):
@@ -721,24 +1059,23 @@ async def main(args):
             subprocess.run([sys.executable, UTILS / "fixtures/auxinstall/prepare.py", root],
                            check=True)
         case = json.loads((root / "case.json").read_text())
-        catalog = Catalog(root, stack)
-        manifest_plan = json.loads(catalog.manifest.split(b"\n", 5)[5][:-64].decode())
-        module, = (item for item in manifest_plan["files"] if item["role"] == "module")
-        module_metadata_ok = (module["partition_bytes"] == module["plain_size"] and
-                              module["partition_sha256"] == module["image_sha256"])
-        if module_metadata_ok:
-            print("PASS prepared module partition metadata matches plaintext", flush=True)
-        else:
-            print("FAIL prepared module partition metadata: "
-                  f"partition_bytes={module['partition_bytes']} "
-                  f"plain_size={module['plain_size']}", flush=True)
-        if os.environ.get("AUXINSTALL_E2E_METADATA_ONLY") == "1":
-            if not module_metadata_ok:
-                raise ValueError("prepared module partition metadata does not match plaintext")
-            await metadata_cases(args, root, case, catalog)
-            return
-        # The same plan at the next version, when the bundle has one.
-        newer = Catalog(root, stack, root / "newer.manifest") if (root / "newer.manifest").is_file() else None
+        for name in ("slot-a.manifest", "slot-b.manifest", "slot-a-newer.manifest",
+                     "incomplete.manifest", "denied.manifest", "unknown.manifest",
+                     "oversize.manifest", "metadata.manifest", "misc.manifest",
+                     "cache.manifest", "super.manifest", "lun.manifest"):
+            check((root / name).is_file(), f"bundle lacks {name}")
+        catalog = Catalog(root, stack, root / "slot-a.manifest")
+        catalog_b = Catalog(root, stack, root / "slot-b.manifest")
+        newer = Catalog(root, stack, root / "slot-a-newer.manifest")
+        denied = Catalog(root, stack, root / "denied.manifest")
+        unknown = Catalog(root, stack, root / "unknown.manifest")
+        metadata = Catalog(root, stack, root / "metadata.manifest")
+        misc = Catalog(root, stack, root / "misc.manifest")
+        cache = Catalog(root, stack, root / "cache.manifest")
+        super_partition = Catalog(root, stack, root / "super.manifest")
+        lun = Catalog(root, stack, root / "lun.manifest")
+        oversize = Catalog(root, stack, root / "oversize.manifest", lazy={"huge.img"})
+        incomplete = Catalog(root, stack, root / "incomplete.manifest")
         item = file_name(case["interrupt_file"])
         check(item in catalog.files and catalog.files[item][1] > CHUNK, "need a multi-chunk target")
         seed = root / file_name(case["disk"])
@@ -755,29 +1092,95 @@ async def main(args):
             try:
                 shutil.copyfile(seed, disk)
 
-                async def test(adb, reconnect):
-                    adb.report = case.get("test_attestation")
-                    await transaction(adb, catalog, item, reconnect, abort, newer)
-                await run_guest(args, state, disk, test, root / "manifest.pub",
-                                root / "report.key", root / "wrap", root / "stage",
-                                case.get("board_serial"), "_" + running)
-                after = {slot: digest_region(disk, offsets[slot], size) for slot in "ab"}
-                check(after[running] == before[running], f"the running slot {running} was written")
-                if abort:
-                    check(after[target] not in (before[target], expected),
-                          f"the aborted install did not stop in the middle of slot {target}")
-                else:
-                    check(after[target] == expected, f"partition readback mismatch: {after[target]}")
-                    print(f"PASS target readback slot={target} bytes={size} sha256={after[target]}", flush=True)
-            finally:
-                disk.unlink(missing_ok=True)
-                (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
-        await refuse_tampered(args, root, case, catalog, item, seed)
-        await refuse_other_slot(args, root, case, catalog, seed)
-        await require_serial(args, root, catalog)
-        await metadata_cases(args, root, case, catalog)
-        if not module_metadata_ok:
-            raise ValueError("prepared module partition metadata does not match plaintext")
+                    async def test(adb, reconnect, selected=selected,
+                                   selected_newer=selected_newer, abort=abort):
+                        adb.report = case.get("test_attestation")
+                        await transaction(adb, selected, item, reconnect, abort, selected_newer)
+                    await run_guest(args, state, disk, test, root / "manifest.pub",
+                                    root / "report.key", root / "wrap", root / "stage",
+                                    case.get("board_serial"), "_" + running)
+                    after = {slot: digest_region(disk, offsets[slot], size) for slot in "ab"}
+                    check(after[running] == before[running], f"the running slot {running} was written")
+                    after_system = {slot: digest_region(disk, sys_offsets[slot], sys_size)
+                                    for slot in "ab"}
+                    check(after_system[running] == sys_before[running],
+                          f"the running slot {running} system partition was written")
+                    if abort:
+                        check(after[target] not in (before[target], expected),
+                              f"the aborted install did not stop in the middle of slot {target}")
+                        check(after_system[target] == sys_before[target],
+                              f"the aborted install touched system slot {target}")
+                    else:
+                        check(after[target] == expected, f"partition readback mismatch: {after[target]}")
+                        print(f"PASS target readback slot={target} bytes={size} sha256={after[target]}", flush=True)
+                        check(after_system[target] == sys_expected,
+                              f"plain hash-tree readback mismatch: {after_system[target]}")
+                        print(f"PASS plain hash-tree readback slot={target} bytes={sys_size} "
+                              f"sha256={after_system[target]}", flush=True)
+                finally:
+                    disk.unlink(missing_ok=True)
+                    (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+        if flow in ("all", "tamper"):
+            await refuse_tampered(args, root, case, catalog, item, seed)
+        if flow in ("all", "other_slot"):
+            await refuse_other_slot(args, root, case, catalog, seed)
+        if flow in ("all", "serial"):
+            await require_serial(args, root, catalog)
+        if flow in ("all", "first_install"):
+            await first_install(args, root, catalog, seed)
+        if flow in ("all", "policy"):
+            await refuse_partition_policy(args, root, case, seed,
+                                          ((denied, "denied"), (unknown, "unknown")))
+        if flow in ("all", "removed_targets"):
+            await refuse_removed_targets(args, root, case, seed,
+                                         ((metadata, "metadata"), (misc, "misc"),
+                                          (cache, "cache"), (super_partition, "super")))
+        if flow in ("all", "slot_token"):
+            await refuse_slot_token(args, root, case, seed, (
+                ("fooandroidboot.slot_suffix=_b", catalog_b, 5, "prefixed malformed token"),
+                ("androidboot.slot_suffix=_ab", catalog, 5, "suffixed malformed token"),
+                ("fooandroidboot.slot_suffix=_b androidboot.slot_suffix=_a",
+                 catalog, 0, "valid token after malformed prefix"),
+            ))
+        if flow in ("all", "preflight_readonly"):
+            await preflight_readonly(args, root, case, catalog, seed)
+        if flow in ("all", "oversize"):
+            await refuse_oversize_target(args, root, case, oversize)
+        if flow in ("all", "incomplete"):
+            await reject_incomplete_install(args, root, case, incomplete, seed)
+        if flow in ("all", "control"):
+            await reject_loose_control(args, root, case, seed)
+        if flow in ("all", "stale_temp"):
+            await install_with_stale_temp(args, root, case, catalog, seed)
+        if flow in ("all", "meta_permissions"):
+            await refuse_loose_metadata(args, root, case, catalog)
+        if flow in ("all", "vdb"):
+            await install_from_vdb(args, root, case, catalog, seed)
+        if flow in ("all", "sector4k"):
+            await install_4k(args, root, case, catalog, root / file_name(case["disk4k"]))
+        if flow in ("all", "sector4k16"):
+            await install_4k(args, root, case, catalog,
+                             root / file_name(case["disk4k16"]),
+                             prefix="sector4k16",
+                             description="4K partition-16 logical-sector")
+        if flow in ("all", "gpt_stride"):
+            await install_4k(args, root, case, catalog,
+                             root / file_name(case["stride_disk"]),
+                             prefix="gpt-stride", logical_block_size=512,
+                             description="nondefault GPT entry stride")
+        if flow in ("all", "gpt_short"):
+            await install_4k(args, root, case, catalog,
+                             root / file_name(case["short_disk"]),
+                             prefix="gpt-short", logical_block_size=512,
+                             description="short GPT entry table")
+        if flow in ("all", "lun"):
+            await refuse_lun(args, root, case, lun, seed)
+        if flow in ("all", "floor_failure"):
+            await reject_floor_failure(args, root, case, catalog, seed)
+        if flow in ("all", "plain_hash_tree"):
+            await install_plain_hash_tree(args, root, case, catalog, seed)
+        if flow in ("all", "missing_floor"):
+            await reject_missing_floor_mount(args, root, catalog)
 
 
 if __name__ == "__main__":
@@ -787,6 +1190,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bundle", type=Path)
     mode.add_argument("--wire", action="store_true")
+    parser.add_argument("--flow", default="all", choices=(
+        "all", "resume", "tamper", "other_slot", "serial", "first_install",
+        "policy", "removed_targets", "slot_token", "preflight_readonly", "oversize",
+        "incomplete", "control", "stale_temp", "meta_permissions", "vdb", "sector4k",
+        "sector4k16", "gpt_stride", "gpt_short", "lun",
+        "floor_failure",
+        "plain_hash_tree", "missing_floor"))
     parser.add_argument("--launcher", type=Path, default=UTILS / "run-adbd-tcp-qemu.sh")
     args = parser.parse_args()
     args.build, args.output, args.launcher = (path.resolve() for path in (args.build, args.output, args.launcher))

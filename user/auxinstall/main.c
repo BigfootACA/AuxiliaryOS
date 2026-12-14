@@ -44,6 +44,21 @@ struct auxinstall_session_fds {
 	const struct auxinstall_mount_proxy *proxy;
 };
 
+static void close_session_fds(const struct auxinstall_session_fds *fds)
+{
+	if (!fds)
+		return;
+	for (unsigned index = 0; index < 3; index++)
+		if (fds->listeners[index] >= 0)
+			close(fds->listeners[index]);
+	if (!fds->proxy)
+		return;
+	if (fds->proxy->lease_fd >= 0)
+		close(fds->proxy->lease_fd);
+	if (fds->proxy->fuse_fd >= 0)
+		close(fds->proxy->fuse_fd);
+}
+
 static int exit_code_for(int error)
 {
 	if (!error)
@@ -388,9 +403,13 @@ static int run_auxfs_relay(int client)
 		goto done;
 	}
 	if (!child) {
+		if (client > STDERR_FILENO)
+			close(client);
 		if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0 ||
 			(keys[0] >= 0 && dup2(keys[0], 3) < 0) ||
-			(keys[1] >= 0 && dup2(keys[1], 4) < 0))
+			(keys[1] >= 0 && dup2(keys[1], 4) < 0) ||
+			(keys[0] >= 0 && fcntl(3, F_SETFD, 0) < 0) ||
+			(keys[1] >= 0 && fcntl(4, F_SETFD, 0) < 0))
 			_exit(126);
 		if (pair[0] > STDERR_FILENO)
 			close(pair[0]);
@@ -456,6 +475,7 @@ static void reap_children(struct auxinstall_children *children)
 }
 
 static int accept_mount_client(struct auxinstall_mount_proxy *proxy, int listener,
+	const struct auxinstall_session_fds *fds,
 	const struct auxinstall_mount_ops *ops, struct auxinstall_children *children)
 {
 	struct ucred peer;
@@ -488,6 +508,7 @@ static int accept_mount_client(struct auxinstall_mount_proxy *proxy, int listene
 			return error;
 		}
 		if (!children->relay) {
+			close_session_fds(fds);
 			int error = run_auxfs_relay(client);
 
 			close(client);
@@ -699,12 +720,7 @@ static void spawn_session(const struct auxinstall_session_fds *fds, int client,
 		return;
 	}
 	if (!child) {
-		for (unsigned index = 0; index < 3; index++)
-			close(fds->listeners[index]);
-		if (fds->proxy->lease_fd >= 0)
-			close(fds->proxy->lease_fd);
-		if (fds->proxy->fuse_fd >= 0)
-			close(fds->proxy->fuse_fd);
+		close_session_fds(fds);
 		_exit(serve(client) ? 1 : 0);
 	}
 	auxinstall_sessions_add(&children->sessions, child, shell);
@@ -770,7 +786,7 @@ static __attribute__((noinline)) int control_client(
 	return result;
 }
 
-static __attribute__((noinline)) int status_daemon(void)
+__attribute__((noinline)) int auxinstall_status_daemon(void)
 {
 	struct auxinstall_mount_proxy mount_proxy;
 	struct auxinstall_children children = {.relay = -1};
@@ -832,8 +848,8 @@ static __attribute__((noinline)) int status_daemon(void)
 		if (lease_index >= 0 && events[lease_index].revents)
 			(void)auxinstall_mount_proxy_poll(&mount_proxy, mount_ops);
 		if (events[1].revents & POLLIN)
-			(void)accept_mount_client(&mount_proxy, mount_listener, mount_ops,
-				&children);
+			(void)accept_mount_client(&mount_proxy, mount_listener,
+				&session_fds, mount_ops, &children);
 		if (events[2].revents & POLLIN) {
 			int client = accept4(control_listener, NULL, NULL, SOCK_CLOEXEC);
 
@@ -881,7 +897,7 @@ int main(int argc, char **argv)
 	int error;
 
 	if (argc == 2 && !strcmp(argv[1], "--status-daemon"))
-		return exit_code_for(status_daemon());
+		return exit_code_for(auxinstall_status_daemon());
 	error = command_parse(argc, argv, &request);
 	if (error)
 		return emit_usage_error();

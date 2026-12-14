@@ -39,8 +39,12 @@ target-user-auxfs-fuse-selftest += $(O)/user/auxfs/reply.c.o
 $(O)/user/auxfs-fuse-selftest.elf: $(target-user-auxfs-fuse-selftest) \
 	$(O)/user/libc.so
 
+auxfs-mount-proxy-test-flags := \
+	-DAUXINSTALL_MOUNT_ENDPOINT=\"auxfs.mount-proxy.selftest\"
+target-flags-user-auxfs-tests-mount-proxy.c.o += $(auxfs-mount-proxy-test-flags)
+target-flags-user-auxfs-tests-mount-proxy-impl.c.o += $(auxfs-mount-proxy-test-flags)
 target-user-auxfs-mount-proxy-selftest += \
 	$(O)/user/auxfs/tests/mount-proxy.c.o
-target-user-auxfs-mount-proxy-selftest += $(O)/user/auxfs/mount-proxy.c.o
+target-user-auxfs-mount-proxy-selftest += $(O)/user/auxfs/tests/mount-proxy-impl.c.o
 $(O)/user/auxfs-mount-proxy-selftest.elf: \
 	$(target-user-auxfs-mount-proxy-selftest) $(O)/user/libc.so
