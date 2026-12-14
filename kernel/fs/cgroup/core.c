@@ -128,12 +128,13 @@ void cgroup_forked_release(cgroup_forked*seen){
 void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	cgroup*old=NULL,*to,*was=seen->cg?:&cgroup_root;
 	// what a parent killed meanwhile made goes with it, as if the fork had failed
-	bool kill=kill_pending(parent),changed=false;
+	bool kill=kill_pending(parent),changed=false,moved=false;
 	spinlock_lock(&cgroup_lock);
 	// a thread goes where the rest of its process went while it was made
 	if(parent&&child->tgid==parent->tgid&&child->cgroup_live&&(to=of_locked(parent))!=of_locked(child)){
 		changed|=account_locked(of_locked(child),-1);
 		changed|=account_locked(to,1);
+		moved=true;
 		old=child->cgroup;
 		child->cgroup=to==&cgroup_root?NULL:cgroup_get_locked(to);
 	}
@@ -151,7 +152,7 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	cgroup_put(old);
 	cgroup_put(seen->cg);
 	seen->cg=NULL;
-	if(changed){
+	if(changed||moved){
 		wait_queue_wake_all(&cgroup_events_wait);
 		cgroup_ipcbus_events();
 	}
