@@ -436,6 +436,8 @@ struct filesystem{
 	bool f_writeback_ref;
 	bool f_writeback_blocked;
 	unsigned f_writeback_active;
+	/* The source is a disposable kernel-owned RAM media copy. */
+	bool volatile_media;
 	/* Immutable mount source/options supplied by filesystem_mount(). */
 	void*source;
 	/* Optional owner release for source objects held by anonymous filesystems. */

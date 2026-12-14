@@ -134,11 +134,22 @@ FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 SOURCE_STATUS_BEFORE="$LOGDIR/source-status.before"
 SOURCE_STATUS_TRACKED=0
+: >"$SOURCE_STATUS_BEFORE"
 if git -C "$TOPDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1;then
 	SOURCE_STATUS_TRACKED=1
 	git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
 		-- . ':(exclude)agents' >"$SOURCE_STATUS_BEFORE"
 fi
+RUN_HEAD=$(git rev-parse HEAD 2>/dev/null||echo unknown)
+RUN_TREE=$(git rev-parse HEAD^{tree} 2>/dev/null||echo unknown)
+{
+	echo "HEAD=$RUN_HEAD"
+	echo "TREE=$RUN_TREE"
+	echo "STATUS_BEGIN"
+	cat "$SOURCE_STATUS_BEFORE"
+	echo "STATUS_END"
+} >"$LOGDIR/source-identity.log"
+echo "source HEAD=$RUN_HEAD TREE=$RUN_TREE"
 check_source_tree_clean(){
 	local after="$LOGDIR/source-status.after"
 	[ "$SOURCE_STATUS_TRACKED" = 1 ]||return 0

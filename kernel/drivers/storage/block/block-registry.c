@@ -177,6 +177,21 @@ bool blk_disk_read_only(gendisk*disk){
 	return false;
 }
 
+bool blk_disk_is_registered(gendisk*disk){
+	bool found=false;
+	if(!disk)return false;
+	spinlock_lock(&block_disks_lock);
+	for(list*entry=list_first(block_disks);entry;entry=list_next(entry)){
+		gendisk*current=container_of(entry,gendisk,registry_node);
+		if(current==disk){
+			found=disk_available(current);
+			break;
+		}
+	}
+	spinlock_unlock(&block_disks_lock);
+	return found;
+}
+
 bool blk_disk_private_copy(gendisk*disk){
 	if(!disk)return false;
 	for(gendisk*at=disk;at;at=at->parent){

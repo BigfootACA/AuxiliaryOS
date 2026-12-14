@@ -62,6 +62,8 @@ static_assert(sizeof(struct statfs)==120,"AArch64 statfs ABI size mismatch");
 #define ST_NODIRATIME  0x0800
 #define ST_RELATIME    0x1000
 #define ST_NOSYMFOLLOW 0x2000
+/* The filesystem is a disposable kernel-owned RAM media copy. */
+#define ST_VOLATILE    0x4000
 
 #ifdef USER
 extern int statfs(const char*path,struct statfs*buf);

@@ -58,6 +58,7 @@ typedef struct loop_device{
 	bool private_copy;
 	size_t private_bytes;
 	uint8_t*private_data;
+	file_read_guard*private_guard;
 	bool registered;
 	bool rescan_blocked;
 	bool sysfs_registered;
@@ -460,21 +461,22 @@ static bool loop_private_source_stable(file*backing){
 }
 
 static int loop_make_private_copy(const struct loop_device_config*config,
-	uint64_t bytes,uint8_t**data_out,size_t*reserved_out){
+	uint64_t bytes,uint8_t**data_out,size_t*reserved_out,
+	file_read_guard**guard_out){
 	file_read_guard*guard=NULL;
 	uint8_t*data=NULL,*scratch=NULL;
 	size_t source_size;
 	size_t reserved=(size_t)bytes;
 	int r=0;
-	if(!config||!config->backing||!data_out||!reserved_out)return EINVAL;
-	*data_out=NULL,*reserved_out=0;
-	if(!loop_private_source_stable(config->backing))return EACCES;
-	if(file_get_size(config->backing,&source_size))return EIO;
-	if(source_size%LOOP_MIN_BLOCK||source_size!=bytes)return EINVAL;
+	if(!config||!config->backing||!data_out||!reserved_out||!guard_out)return EINVAL;
+	*data_out=NULL,*reserved_out=0,*guard_out=NULL;
+	if((r=file_read_guard_acquire(config->backing,&guard)))return r;
+	if(!loop_private_source_stable(config->backing)){r=EACCES;goto out;}
+	if(file_get_size(config->backing,&source_size)){r=EIO;goto out;}
+	if(source_size%LOOP_MIN_BLOCK||source_size!=bytes){r=EINVAL;goto out;}
 	if(config->offset_bytes||config->size_limit_bytes||config->direct_io||
 		(config->logical_block_bytes&&config->logical_block_bytes!=LOOP_MIN_BLOCK)||
-		!bytes||bytes>LOOP_PRIVATE_COPY_MAX||bytes>SIZE_MAX)return EINVAL;
-	if((r=file_read_guard_acquire(config->backing,&guard)))return r;
+		!bytes||bytes>LOOP_PRIVATE_COPY_MAX||bytes>SIZE_MAX){r=EINVAL;goto out;}
 	if((r=loop_private_reserve(reserved)))goto out;
 	if(!(data=vmalloc(reserved))){
 		r=ENOMEM;
@@ -497,13 +499,15 @@ static int loop_make_private_copy(const struct loop_device_config*config,
 	if(r){
 		vfree(data),data=NULL;
 		loop_private_release(reserved);
-	}else *data_out=data,*reserved_out=reserved;
+	}else *data_out=data,*reserved_out=reserved,*guard_out=guard,guard=NULL;
 out:
 	if(guard)file_read_guard_release(guard);
 	return r;
 }
 
 static int loop_flush(gendisk*d){
+	/* private_copy is a volatile RAM store: fsync orders the guest view but
+	 * detach or power loss intentionally discards it. */
 	(void)d;
 	return 0;
 }
@@ -868,6 +872,7 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop_device*loop=loops+index;
 	uint8_t*private_data=NULL;
 	size_t private_bytes=0;
+	file_read_guard*private_guard=NULL;
 	unsigned block;
 	uint64_t bytes;
 	bool direct_io=config->direct_io;
@@ -876,7 +881,8 @@ static int loop_configure_prepare_locked(unsigned index,
 	if((r=loop_validate_backing(config->backing,&loop->disk)))return r;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
 	if(config->private_copy&&
-		(r=loop_make_private_copy(config,bytes,&private_data,&private_bytes)))
+		(r=loop_make_private_copy(config,bytes,&private_data,&private_bytes,
+			&private_guard)))
 		return r;
 	if(direct_io&&!loop_dio_valid(config->backing,config->offset_bytes,block))
 		direct_io=false;
@@ -897,6 +903,7 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop->private_copy=config->private_copy;
 	loop->private_data=private_data;
 	loop->private_bytes=private_bytes;
+	loop->private_guard=private_guard;
 	__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
@@ -920,6 +927,7 @@ fail_private:
 		vfree(private_data);
 		loop_private_release(private_bytes);
 	}
+	if(private_guard)file_read_guard_release(private_guard);
 	return r;
 }
 
@@ -932,6 +940,8 @@ static file*loop_configure_rollback_locked(loop_device*loop){
 	loop_private_release(loop->private_bytes);
 	loop->private_data=NULL,loop->private_bytes=0;
 	loop->private_copy=false;
+	file_read_guard_release(loop->private_guard);
+	loop->private_guard=NULL;
 	loop->offset=0;
 	loop->bytes=0;
 	loop->size_limit=0;
@@ -1108,6 +1118,8 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	loop_private_release(loop->private_bytes);
 	loop->private_data=NULL,loop->private_bytes=0;
 	loop->private_copy=false;
+	file_read_guard_release(loop->private_guard);
+	loop->private_guard=NULL;
 	loop->partscan=false;
 	loop->direct_io=false;
 	loop->offset=0;

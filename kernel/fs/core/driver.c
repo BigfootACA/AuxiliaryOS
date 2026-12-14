@@ -2259,9 +2259,16 @@ static int filesystem_mount_ex_ns(
 	fs->userdata=NULL;
 	fs->mount_flags=flags;
 	fs->request_flags=flags&~(uint64_t)MS_REMOUNT;
+	fs->volatile_media=userdata&&blk_disk_is_registered(userdata)&&
+		blk_disk_private_copy(userdata);
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
 	strlcpy(fs->source_name,name?:driver,sizeof(fs->source_name));
 	if(options)strlcpy(fs->mount_options,options,sizeof(fs->mount_options));
+	if(fs->volatile_media){
+		if(fs->mount_options[0])strlcat(fs->mount_options,",volatile",
+			sizeof(fs->mount_options));
+		else strlcpy(fs->mount_options,"volatile",sizeof(fs->mount_options));
+	}
 	if((r=security_sb_set_mnt_opts(fs,options))){filesystem_unref(fs);free(e);return r;}
 	e->fs=fs,e->mounting=true,e->owner=true;
 	e->flags=flags;

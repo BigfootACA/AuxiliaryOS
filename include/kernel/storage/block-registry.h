@@ -112,6 +112,8 @@ extern void blk_disk_notify_policy_change(gendisk*disk);
 extern void blk_disk_media_transaction_begin(gendisk*disk);
 extern void blk_disk_media_transaction_end(gendisk*disk);
 extern bool blk_disk_read_only(gendisk*disk);
+/* True for a published block disk (isolated fixtures may set registered). */
+extern bool blk_disk_is_registered(gendisk*disk);
 /* True only for a disk backed by a kernel-owned volatile media copy. */
 extern bool blk_disk_private_copy(gendisk*disk);
 extern bool blk_disk_media_present(gendisk*disk);

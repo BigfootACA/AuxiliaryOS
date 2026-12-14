@@ -81,6 +81,7 @@ int file_statfs(file*fo,struct statfs*st){
 	if(flags&MS_NODIRATIME)st->f_flags|=ST_NODIRATIME;
 	if(flags&MS_RELATIME)st->f_flags|=ST_RELATIME;
 	if(flags&MS_NOSYMFOLLOW)st->f_flags|=ST_NOSYMFOLLOW;
+	if(fs->volatile_media)st->f_flags|=ST_VOLATILE;
 	st->f_fsid.__val[0]=(int32_t)(uint32_t)fs->dev;
 	st->f_fsid.__val[1]=(int32_t)(uint32_t)(fs->dev>>32);
 	st->f_flags|=ST_VALID;
