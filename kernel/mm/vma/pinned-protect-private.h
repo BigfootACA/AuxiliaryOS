@@ -7,6 +7,6 @@
 
 extern void mm_pinned_split_locked(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*tail);
 extern int mm_pinned_remap_locked(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot);
-extern void mm_pinned_merge_locked(mm_struct*mm);
+extern void mm_pinned_merge_locked(mm_struct*mm,vm_area**released);
 
 #endif

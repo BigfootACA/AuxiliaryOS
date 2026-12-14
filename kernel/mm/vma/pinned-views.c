@@ -18,6 +18,7 @@ typedef struct view_mm{
 	uintn_t end;
 	bool changed;
 	mm_invalidation invalidation;
+	vm_area*released;
 }view_mm;
 
 static int validate_arguments(const mm_pinned_view*views,size_t count,mm_pinned_view_operation operation){
@@ -246,7 +247,7 @@ int mm_pinned_views_apply(const mm_pinned_view*views,size_t count,mm_pinned_view
 		case MM_PINNED_VIEWS_MAP:error=apply_maps(plans,count);break;
 		case MM_PINNED_VIEWS_PROTECT:
 			error=apply_protection(plans,count);
-			for(size_t i=0;i<total;i++)mm_pinned_merge_locked(mms[i].mm);
+			for(size_t i=0;i<total;i++)mm_pinned_merge_locked(mms[i].mm,&mms[i].released);
 			break;
 		case MM_PINNED_VIEWS_UNMAP:
 			/* Complete populated coverage and every necessary boundary object
@@ -265,6 +266,7 @@ done:
 	for(size_t i=total;i;i--)mm_notify_end_locked(&mms[i-1].invalidation);
 	for(size_t i=total;i;i--)spinlock_unlock(&mms[i-1].mm->lock);
 	mm_inventory_update_end();
+	for(size_t i=0;i<total;i++)release_deferred_areas(mms[i].released);
 	for(size_t i=0;i<count;i++)release_deferred_areas(plans[i].released);
 	for(size_t i=0;i<count;i++)for(unsigned j=0;j<ARRAY_SIZE(plans[i].prepared);j++){
 		vm_area*area=plans[i].prepared[j];

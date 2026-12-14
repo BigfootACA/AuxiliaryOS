@@ -13,6 +13,18 @@ struct mm_pinned_region{
 	mm_page_range*range;
 };
 
+#ifdef CONFIG_MM_SELFTEST
+static void(*mm_pinned_test_release_hook)(mm_pinned_region*);
+
+void mm_pinned_test_set_refs(mm_pinned_region*region,unsigned refs){
+	if(region)__atomic_store_n(&region->refs,refs,__ATOMIC_RELEASE);
+}
+
+void mm_pinned_test_set_release_hook(void(*hook)(mm_pinned_region*)){
+	mm_pinned_test_release_hook=hook;
+}
+#endif
+
 static void free_scattered(mm_pinned_region*region){
 	if(region->vmap)vfree(region->vmap);
 	if(region->scattered){
@@ -97,6 +109,11 @@ mm_pinned_region*mm_pinned_ref(mm_pinned_region*region){
 
 void mm_pinned_unref(mm_pinned_region*region){
 	if(!region||__atomic_sub_fetch(&region->refs,1,__ATOMIC_ACQ_REL))return;
+#ifdef CONFIG_MM_SELFTEST
+	if(mm_pinned_test_release_hook)mm_pinned_test_release_hook(region);
+	/* A test hook may take a fresh reference to keep the region mapped. */
+	if(__atomic_load_n(&region->refs,__ATOMIC_ACQUIRE))return;
+#endif
 	if(region->range)mm_page_range_unref(region->range);
 	else if(region->scattered)free_scattered(region);
 	else free_pages(region->pages,region->order);

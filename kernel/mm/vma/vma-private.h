@@ -77,6 +77,7 @@ extern bool cache_areas_need_room(mm_struct*mm);
 extern list**grow_cache_areas_locked(mm_struct*mm,list**fresh);
 extern bool cache_areas_overlap_locked(mm_struct*mm,uintn_t start,uintn_t end);
 extern int populate_shared_file_page_locked(mm_struct*mm,vm_area*a,uintn_t va);
+extern void defer_area_release_locked(vm_area*a,vm_area**released);
 extern void*user_page_kaddr_locked(mm_struct*mm,vm_area*area,uintn_t address,bool write);
 /* Resolve one user page, returning with mm->lock held on success. */
 extern int mm_user_page_kaddr(mm_struct*mm,uintn_t address,bool write,void**out);

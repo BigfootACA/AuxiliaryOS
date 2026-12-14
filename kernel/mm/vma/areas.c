@@ -387,13 +387,17 @@ void unmap_file_area_locked(
 	}
 }
 
-static void retire_area_locked(mm_struct*mm,vm_area*a,vm_area**released){
-	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
-	unmap_area_pages(mm,a);
+void defer_area_release_locked(vm_area*a,vm_area**released){
 	a->node.prev=NULL;
 	a->node.next=*released?&(*released)->node:NULL;
 	if(*released)(*released)->node.prev=&a->node;
 	*released=a;
+}
+
+static void retire_area_locked(mm_struct*mm,vm_area*a,vm_area**released){
+	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
+	unmap_area_pages(mm,a);
+	defer_area_release_locked(a,released);
 }
 
 void release_deferred_areas(vm_area*areas){

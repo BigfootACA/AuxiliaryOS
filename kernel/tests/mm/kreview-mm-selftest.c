@@ -20,6 +20,9 @@
 #include<kernel/tests/selftest.h>
 
 extern void mm_clone_test_set_hook(void(*hook)(mm_struct*));
+extern void mm_pinned_test_set_refs(mm_pinned_region*region,unsigned refs);
+extern void mm_pinned_test_set_release_hook(void(*hook)(mm_pinned_region*));
+extern int mm_pinned_merge_test_locked(mm_struct*mm,mm_pinned_region*region,uintn_t base);
 
 static unsigned passed,failed;
 
@@ -74,6 +77,54 @@ out:
 	release_test_mm=NULL;
 	if(mm)mm_unref(mm);
 	(void)mapped;
+}
+
+static mm_struct*pinned_merge_release_mm;
+static bool pinned_merge_released;
+static bool pinned_merge_release_locked;
+
+static void pinned_merge_release_hook(mm_pinned_region*region){
+	pinned_merge_released=true;
+	pinned_merge_release_locked=pinned_merge_release_mm&&spinlock_locked(&pinned_merge_release_mm->lock);
+	/* Keep the pages alive until the test unmaps the surviving VMA. */
+	mm_pinned_ref(region);
+}
+
+static void test_pinned_merge_final_release(void){
+	mm_struct*mm=NULL;
+	mm_pinned_region*memory=NULL;
+	const uintn_t base=0x31500000;
+	int error;
+	pinned_merge_release_mm=NULL;
+	pinned_merge_released=false;
+	pinned_merge_release_locked=false;
+	if(!check((mm=mm_new())!=NULL&&(memory=mm_pinned_alloc(0))!=NULL,
+		"create adjacent pinned regions for merge release"))goto out;
+	/* Model a merge tail whose shared reference is the last one left. */
+	mm_pinned_test_set_refs(memory,1);
+	pinned_merge_release_mm=mm;
+	mm_pinned_test_set_release_hook(pinned_merge_release_hook);
+	error=mm_pinned_merge_test_locked(mm,memory,base);
+	mm_pinned_test_set_release_hook(NULL);
+	pinned_merge_release_mm=NULL;
+	check(!error,
+		"merge adjacent pinned VMAs under mm->lock");
+	check(pinned_merge_released,
+		"pinned merge releases the tail region reference");
+	check(!pinned_merge_release_locked,
+		"pinned merge defers its final region release until mm->lock is dropped");
+	if(!error){
+		vm_area*area;
+		spinlock_lock(&mm->lock);
+		area=mm_find_area_locked(mm,base);
+		if(area)area->pinned=NULL;
+		spinlock_unlock(&mm->lock);
+	}
+out:
+	mm_pinned_test_set_release_hook(NULL);
+	pinned_merge_release_mm=NULL;
+	if(mm)mm_unref(mm);
+	if(memory)mm_pinned_unref(memory);
 }
 
 static bool clone_hook_ran;
@@ -253,6 +304,7 @@ static int kreview_mm_selftest(void){
 	passed=failed=0;
 	log_info("=== kreview mm regression self test start ===");
 	test_deferred_vma_release();
+	test_pinned_merge_final_release();
 	test_clone_registry_publication();
 	test_page_nid_after_unlock();
 	test_get_mempolicy_after_unlock();

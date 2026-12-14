@@ -24,7 +24,7 @@ int mm_pinned_remap_locked(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
 	return 0;
 }
 
-void mm_pinned_merge_locked(mm_struct*mm){
+void mm_pinned_merge_locked(mm_struct*mm,vm_area**released){
 	for(list*node=list_first(mm->areas);node;){
 		vm_area*area=container_of(node,vm_area,node);
 		list*next=list_next(node);
@@ -41,11 +41,38 @@ void mm_pinned_merge_locked(mm_struct*mm){
 		}
 		area->end=tail->end;
 		remove_area_locked(mm,tail);
-		mm_pinned_unref(tail->pinned);
-		mempolicy_put(tail->mempolicy);
-		free(tail);
+		/* Pinned, policy and page releases can wait for their last reference. */
+		defer_area_release_locked(tail,released);
 	}
 }
+
+#ifdef CONFIG_MM_SELFTEST
+int mm_pinned_merge_test_locked(mm_struct*mm,mm_pinned_region*region,uintn_t base){
+	vm_area*first,*tail;
+	vm_area*released=NULL;
+	if(!mm||!region||base%PAGE_SIZE)return EINVAL;
+	if(!(first=alloc_area_locked())||!(tail=alloc_area_locked())){
+		free(first);
+		free(tail);
+		return ENOMEM;
+	}
+	*first=(vm_area){
+		.start=base,.end=base+PAGE_SIZE,.prot=VM_READ,
+		.flags=VM_SHARED|VM_PINNED,.pinned=region,
+	};
+	*tail=(vm_area){
+		.start=base+PAGE_SIZE,.end=base+2*PAGE_SIZE,.prot=VM_READ,
+		.flags=VM_SHARED|VM_PINNED,.offset=PAGE_SIZE,.pinned=region,
+	};
+	spinlock_lock(&mm->lock);
+	insert_area_locked(mm,first);
+	insert_area_locked(mm,tail);
+	mm_pinned_merge_locked(mm,&released);
+	spinlock_unlock(&mm->lock);
+	release_deferred_areas(released);
+	return 0;
+}
+#endif
 
 static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_t clear,bool masked,bool*result){
 	vm_area*prepared[2]={0};
@@ -54,6 +81,7 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 	unsigned splits=0;
 	bool changed=false;
 	mm_invalidation range={0};
+	vm_area*released=NULL;
 	if(result)*result=false;
 	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address||(set|clear)&~(VM_READ|VM_WRITE|VM_EXEC)||set&clear)return EINVAL;
 	end=address+size;
@@ -121,11 +149,12 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 		if(area->start>=end)break;
 		area->prot=(area->prot|set)&~clear;
 	}
-	mm_pinned_merge_locked(mm);
+	mm_pinned_merge_locked(mm,&released);
 	if(!error&&result)*result=true;
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
+	release_deferred_areas(released);
 	for(unsigned i=0;i<ARRAY_SIZE(prepared);i++)free(prepared[i]);
 	return error;
 }
