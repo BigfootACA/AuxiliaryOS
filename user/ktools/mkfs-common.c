@@ -21,6 +21,7 @@ int mkfs_run(int argc,char**argv,mkfs_operation op,bool blocks){
 	struct stat st;
 	uint64_t count=0,start=0,size=0;
 	const char*device=NULL;
+	char error[160]={0};
 	int operands=0;
 	int r=0;
 	for(int index=1;index<argc&&strcmp(argv[index],"--");index++){
@@ -60,9 +61,9 @@ int mkfs_run(int argc,char**argv,mkfs_operation op,bool blocks){
 	else if(disk.bytes>INT64_MAX||disk.sector<512||disk.sector>4096||
 	        (disk.sector&(disk.sector-1))||disk.bytes%disk.sector)r=EINVAL;
 	else if(count>disk.bytes/4096)r=ERANGE;
-	else r=op(&disk,count,start,size);
+	else r=op(&disk,count,start,size,error,sizeof(error));
 	if(!r&&fsync(disk.fd)<0)r=errno;
 	if(close(disk.fd)<0&&!r)r=errno;
-	if(r)ktool_error("%s: %s",device,strerror(r));
+	if(r)ktool_error("%s: %s",device,error[0]?error:strerror(r));
 	return !!r;
 }
