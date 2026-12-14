@@ -117,6 +117,11 @@ class Groups(unittest.TestCase):
         self.run_shell('RUN_GROUP_LIST=(of-api); group_runs_case of-api-smp1 && '
                        '! group_runs_case all-smp1')
 
+    def test_ext_selection_does_not_pull_smp_producers(self):
+        self.run_shell('RUN_TEST_GROUPS=ext; select_groups; '
+                       'group_runs_case ext && ! group_runs_case all-smp1 && '
+                       '! group_runs_case all-kernel-smp1')
+
     def test_prefix_case_selection(self):
         for group, case in [('boot', 'boot-config'),
                             ('window', 'window-manager'),

@@ -62,7 +62,7 @@ def journal_block(extents, logical):
     raise RuntimeError(f"journal block {logical} is not mapped")
 
 
-def choose_free_block(data, block_size, blocks_count, journal_blocks):
+def choose_free_block(data, block_size, blocks_count, journal_blocks, skip=()):
     first_data = u32(data, 1024 + 20)
     desc = (first_data + 1) * block_size
     incompat = u32(data, 1024 + 96)
@@ -74,7 +74,7 @@ def choose_free_block(data, block_size, blocks_count, journal_blocks):
         if bitmap_raw[bit // 8] & (1 << (bit % 8)):
             continue
         block = first_data + bit
-        if block not in journal_blocks:
+        if block not in journal_blocks and block not in skip:
             return block
     raise RuntimeError("no free data block for revoke fixture")
 
@@ -85,7 +85,15 @@ def write_header(raw, kind, sequence):
     put_be32(raw, 8, sequence)
 
 
-def write_descriptor(image, extents, logical, home, payload, sequence, block_size):
+def write_commit(image, extents, logical, sequence, block_size):
+    commit = bytearray(block_size)
+    write_header(commit, COMMIT, sequence)
+    image[journal_block(extents, logical) * block_size:
+          (journal_block(extents, logical) + 1) * block_size] = commit
+    return logical + 1
+
+
+def write_descriptor(image, extents, logical, home, payload, sequence, block_size, commit=True):
     raw = bytearray(block_size)
     write_header(raw, DESCRIPTOR, sequence)
     put_be32(raw, 12, home)
@@ -94,23 +102,23 @@ def write_descriptor(image, extents, logical, home, payload, sequence, block_siz
           (journal_block(extents, logical) + 1) * block_size] = raw
     image[journal_block(extents, logical + 1) * block_size:
           (journal_block(extents, logical + 1) + 1) * block_size] = payload
-    commit = bytearray(block_size)
-    write_header(commit, COMMIT, sequence)
-    image[journal_block(extents, logical + 2) * block_size:
-          (journal_block(extents, logical + 2) + 1) * block_size] = commit
+    logical += 2
+    if commit:
+        return write_commit(image, extents, logical, sequence, block_size)
+    return logical
 
 
-def write_revoke(image, extents, logical, home, sequence, block_size):
+def write_revoke(image, extents, logical, home, sequence, block_size, commit=True):
     revoke = bytearray(block_size)
     write_header(revoke, REVOKE, sequence)
     put_be32(revoke, 12, 20)
     put_be32(revoke, 16, home)
     image[journal_block(extents, logical) * block_size:
           (journal_block(extents, logical) + 1) * block_size] = revoke
-    commit = bytearray(block_size)
-    write_header(commit, COMMIT, sequence)
-    image[journal_block(extents, logical + 1) * block_size:
-          (journal_block(extents, logical + 1) + 1) * block_size] = commit
+    logical += 1
+    if commit:
+        return write_commit(image, extents, logical, sequence, block_size)
+    return logical
 
 
 def set_recovery(superblock):
@@ -137,6 +145,7 @@ def main():
         for block in range(physical, physical + last - first + 1)
     }
     home = choose_free_block(data, block_size, blocks_count, journal_blocks)
+    home2 = choose_free_block(data, block_size, blocks_count, journal_blocks, {home})
     journal0 = data[
         journal_block(extents, 0) * block_size:
         (journal_block(extents, 0) + 1) * block_size
@@ -144,13 +153,21 @@ def main():
     sequence = 0xffffffff
     sequence_b = 1
     sequence_c = 2
+    sequence_d = 3
     marker_a = bytearray(block_size)
     marker_c = bytearray(block_size)
+    marker_d = bytearray(block_size)
     marker_a[0:16] = b"REVOKE-A-OLDER!!"
     marker_c[0:16] = b"REVOKE-C-LATEST!"
-    write_descriptor(data, extents, 1, home, marker_a, sequence, block_size)
-    write_revoke(data, extents, 4, home, sequence_b, block_size)
-    write_descriptor(data, extents, 6, home, marker_c, sequence_c, block_size)
+    marker_d[0:16] = b"REVOKE-D-SAME!!!"
+    logical = write_descriptor(data, extents, 1, home, marker_a, sequence, block_size)
+    logical = write_revoke(data, extents, logical, home, sequence_b, block_size)
+    logical = write_descriptor(data, extents, logical, home, marker_c, sequence_c, block_size)
+    logical = write_descriptor(data, extents, logical, home2, marker_d,
+                               sequence_d, block_size, commit=False)
+    logical = write_revoke(data, extents, logical, home2, sequence_d,
+                           block_size, commit=False)
+    write_commit(data, extents, logical, sequence_d, block_size)
     put_be32(journal0, 24, sequence)
     put_be32(journal0, 28, 1)
     data[journal_block(extents, 0) * block_size:

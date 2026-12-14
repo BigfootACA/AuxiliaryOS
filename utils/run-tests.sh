@@ -3052,16 +3052,17 @@ fi
 
 case ",${RUN_TEST_GROUPS:-all}," in
 	*,ext,*)
-		if ! group_runs_case all-smp1;then
-			run_case "ext" 1 yes \
-				"loglevel=6 poweroff_after_test ktest_only=ext" ext-copy
-			expect_in "ext" "$LOGDIR/ext.log" \
-				'ktest: [1-9][0-9]* passed, 0 failed' \
-				"focused ext filesystem checks pass"
-			expect_in "ext" "$LOGDIR/ext.log" \
-				'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
-				"the ext write, checksum and journal regression passes"
-		fi
+		run_case "ext" 1 yes \
+			"loglevel=6 poweroff_after_test driver_selftest=ext4-journal ktest_only=ext" ext-copy
+		expect_in "ext" "$LOGDIR/ext.log" \
+			'ktest: [1-9][0-9]* passed, 0 failed' \
+			"focused ext filesystem checks pass"
+		expect_in "ext" "$LOGDIR/ext.log" \
+			'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
+			"the ext write, checksum and journal regression passes"
+		expect_in "ext" "$LOGDIR/ext.log" \
+			'=== ext4 journal self test: [1-9][0-9]* passed, 0 failed ===' \
+			"the ext journal barrier and fault-injection selftest passes"
 		;;
 esac
 
@@ -3411,7 +3412,7 @@ fi
 # topology, root-filesystem, debug and memtest variations.  This keeps the
 # same kernel matrix without multiplying one userspace result by every row.
 KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
-FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after_test"
+FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu,ext4-journal poweroff_after_test"
 
 if group_runs_case irq-route;then
 	run_case "irq-route" 4 yes "loglevel=6 driver_selftest=irq,efi-native-transition kernel_only_test"
@@ -6416,11 +6417,6 @@ if group_selected all||group_selected all-smp1;then
 	expect_in "fat" "$LOGDIR/all-smp1.log" \
 		'FAT integration: [1-9][0-9]* passed, 0 failed' \
 		"host-created FAT images round-trip through AuxiliaryOS"
-	if group_runs_case all-smp1;then
-		expect_in "ext" "$LOGDIR/all-smp1.log" \
-			'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
-			"the partitioned ext2/ext3/ext4 userspace regression passes"
-	fi
 fi
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \

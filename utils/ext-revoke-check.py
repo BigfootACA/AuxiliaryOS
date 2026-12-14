@@ -10,6 +10,7 @@ MAGIC = 0xC03B3998
 REVOKE = 5
 LATEST = b"REVOKE-C-LATEST!"
 OLDER = b"REVOKE-A-OLDER!!"
+SAME = b"REVOKE-D-SAME!!!"
 
 
 def u32(data, offset):
@@ -49,21 +50,23 @@ def main():
     data = open(image, "rb").read()
     block_size = 1024 << u32(data, 1024 + 24)
     extents = journal_extents(image)
-    home = None
+    revokes = {}
     for first, last, _ in extents:
         for logical in range(first, last + 1):
             raw = data[journal_block(extents, logical) * block_size:
                        (journal_block(extents, logical) + 1) * block_size]
             if be32(raw, 0) == MAGIC and be32(raw, 4) == REVOKE:
-                home = be32(raw, 16)
-                break
-        if home is not None:
-            break
-    if home is None:
-        raise SystemExit("journal has no revoke record")
+                revokes[be32(raw, 8)] = be32(raw, 16)
+    if 1 not in revokes or 3 not in revokes:
+        raise SystemExit("journal is missing its revoke records")
+    home = revokes[1]
     payload = data[home * block_size:(home + 1) * block_size]
     if not payload.startswith(LATEST) or payload.startswith(OLDER):
         raise SystemExit("revoke replay did not apply the later block reuse")
+    same_home = revokes[3]
+    same_payload = data[same_home * block_size:(same_home + 1) * block_size]
+    if same_payload.startswith(SAME):
+        raise SystemExit("same-sequence revoke record was ignored")
 
 
 if __name__ == "__main__":

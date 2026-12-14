@@ -28,6 +28,7 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-context-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-software-selftest.c.o
 target-kernel-tests-fs += $(if $(CONFIG_EXT4_FS),$(O)/kernel/tests/fs/ext4-fscrypt-selftest.c.o)
+target-kernel-tests-fs += $(if $(CONFIG_EXT4_FS),$(O)/kernel/tests/fs/ext4-write-selftest.c.o)
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-read-cache-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-readonly-firmware-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-firmware-parity-selftest.c.o

@@ -23,7 +23,8 @@ PROJECT_PARTITION_START=559104
 OWNED_PARTITION_START=591872
 CASEFOLD_PARTITION_START=624640
 CASEFOLD_SECTORS=131072
-DISK_SECTORS=756224
+ORPHAN_RECOVERY_PARTITION_START=755712
+DISK_SECTORS=788992
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -94,7 +95,7 @@ create_casefold_image(){
 
 create_disk(){
 	local disk="$1" work cleanup payload acl long_target image index type mkfs_type features block blocksize sectors
-	local capdir
+	local capdir tail_count tail_i htree_i orphan_a orphan_b
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
@@ -136,7 +137,8 @@ with open(sys.argv[1], "wb") as acl_file:
 		'526336,32768,linux' \
 		'559104,32768,linux' \
 		'591872,32768,linux' \
-		'624640,131072,linux' | sfdisk --quiet "$disk"
+		'624640,131072,linux' \
+		'755712,32768,linux' | sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
@@ -163,6 +165,21 @@ with open(sys.argv[1], "wb") as acl_file:
 		fi
 		debugfs -w -R "write $payload fixture.txt" "$image" >/dev/null 2>&1
 		if [ "$type" = ext4 ];then
+			blocksize=$(dumpe2fs -h "$image" 2>/dev/null|awk '/^Block size:/ {print $3}')
+			[ -n "$blocksize" ]
+			debugfs -w -R 'mkdir /htree' "$image" >/dev/null 2>&1
+			debugfs -w -R "write $payload /htree/entry-000" "$image" >/dev/null 2>&1
+			: >"$work/htree.cmd"
+			htree_i=1
+			while [ "$htree_i" -lt 300 ];do
+				printf 'write /dev/null /htree/entry-%03d\n' "$htree_i" >>"$work/htree.cmd"
+				htree_i=$((htree_i+1))
+			done
+			debugfs -w -f "$work/htree.cmd" "$image" >/dev/null 2>&1
+			e2fsck -fyD "$image" >/dev/null 2>&1||:
+			e2fsck -fn "$image" >/dev/null
+			debugfs -R 'htree_dump /htree' "$image" 2>/dev/null|\
+				grep -q 'Number of entries (count):'
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
 				debugfs -w -R "write $O/user/ktests.stripped.elf caps-exec" "$image" >/dev/null 2>&1
 				debugfs -w -R 'sif caps-exec mode 0100755' "$image" >/dev/null 2>&1
@@ -238,6 +255,25 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -w -R "symlink long-target $long_target" "$image" >/dev/null 2>&1
 			debugfs -R 'stat long-target' "$image" 2>/dev/null |
 				grep -q 'Size: 4000'
+			debugfs -w -R "write $payload caps-remove" "$image" >/dev/null 2>&1
+			debugfs -w -R "ea_set -f $work/capability caps-remove security.capability" "$image" >/dev/null 2>&1
+			tail_count=$(((blocksize-12)/12-2))
+			debugfs -w -R 'mkdir /tail' "$image" >/dev/null 2>&1
+			: >"$work/tail.cmd"
+			tail_i=0
+			while [ "$tail_i" -lt "$tail_count" ];do
+				printf 'write /dev/null /tail/a%03d\n' "$tail_i" >>"$work/tail.cmd"
+				tail_i=$((tail_i+1))
+			done
+			debugfs -w -f "$work/tail.cmd" "$image" >/dev/null 2>&1
+			[ "$(debugfs -R 'stat /tail' "$image" 2>/dev/null|awk '/Size:/ {print $NF;exit}')" = "$blocksize" ]
+			head -c $((8*blocksize)) /dev/zero|tr '\0' Z >"$work/fragmented"
+			debugfs -w -R "write $payload /freeblock" "$image" >/dev/null 2>&1
+			debugfs -w -R "write $work/fragmented /fragmented" "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 1 2' "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 5 6' "$image" >/dev/null 2>&1
+			debugfs -w -R 'rm /freeblock' "$image" >/dev/null 2>&1
+			e2fsck -fn "$image" >/dev/null
 		fi
 		if [ "$type" = ext4-journal ];then
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
@@ -323,6 +359,23 @@ with open(sys.argv[1], "wb") as acl_file:
 	create_casefold_image "$image" "$payload"
 	dd if="$image" of="$disk" bs=512 \
 		seek="$CASEFOLD_PARTITION_START" conv=notrunc status=none
+	image="$work/orphan-recovery.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,^metadata_csum' "$image"
+	debugfs -w -R "write $payload /orphan-a" "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /orphan-b" "$image" >/dev/null 2>&1
+	orphan_a=$(debugfs -R 'stat /orphan-a' "$image" 2>/dev/null|awk '/Inode:/{print $2;exit}')
+	orphan_b=$(debugfs -R 'stat /orphan-b' "$image" 2>/dev/null|awk '/Inode:/{print $2;exit}')
+	[ -n "$orphan_a" ]&&[ -n "$orphan_b" ]
+	debugfs -w -R 'unlink /orphan-a' "$image" >/dev/null 2>&1
+	debugfs -w -R 'unlink /orphan-b' "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_a> links_count 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_b> links_count 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_a> dtime $orphan_b" "$image" >/dev/null 2>&1
+	debugfs -w -R "set_super_value last_orphan $orphan_a" "$image" >/dev/null 2>&1
+	[ "$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^First orphan inode: *//p')" = "$orphan_a" ]
+	dd if="$image" of="$disk" bs=512 \
+		seek="$ORPHAN_RECOVERY_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -394,6 +447,20 @@ verify_disk(){
 		fi
 		if [ "$type" = ext4 ]&&! verify_resize_inode "$image";then
 			status=1
+		fi
+		if [ "$type" = ext4 ];then
+			for entry in /htree/created /htree/entry-000 /tail/last;do
+				if ! debugfs -R "stat $entry" "$image" 2>/dev/null|\
+					grep -q '^Inode:';then
+					echo "ext4 regression fixture $entry is missing" >&2
+					status=1
+				fi
+			done
+			if debugfs -R 'ea_list caps-remove' "$image" 2>/dev/null|\
+				grep -q 'security.capability';then
+				echo "ext4 removexattr fixture still has a capability" >&2
+				status=1
+			fi
 		fi
 		if [ "$index" -le 2 ];then
 			if ! debugfs -R "dump /work/renamed $actual" "$image" >/dev/null 2>&1||
@@ -516,6 +583,32 @@ verify_disk(){
 		status=1
 	fi
 	unlink "$actual" 2>/dev/null||true
+	image="$work/orphan-recovery.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$ORPHAN_RECOVERY_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "orphan recovery image verification failed" >&2
+		status=1
+	fi
+	for entry in /orphan-a /orphan-b;do
+		if debugfs -R "stat $entry" "$image" 2>/dev/null|grep -q '^Inode:';then
+			echo "orphan recovery left $entry allocated" >&2
+			status=1
+		fi
+	done
+	orphan_head=$(dumpe2fs -h "$image" 2>/dev/null|\
+		sed -n 's/^First orphan inode: *//p')
+	if [ -n "$orphan_head" ]&&[ "$orphan_head" != 0 ];then
+		echo "orphan recovery left superblock orphan $orphan_head" >&2
+		status=1
+	fi
+	for entry in /probe /probe2;do
+		if ! debugfs -R "stat $entry" "$image" 2>/dev/null|grep -q '^Inode:';then
+			echo "orphan recovery did not keep the filesystem writable" >&2
+			status=1
+		fi
+	done
 	return "$status"
 }
 
