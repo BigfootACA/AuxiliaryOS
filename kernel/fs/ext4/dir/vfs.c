@@ -5,14 +5,19 @@
 static int ext_close_cb(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	int r=0;
+	bool tx=false;
+	int r=0,ur;
 	if(unlikely(!fo))RET(EINVAL);
 	fo->userdata=NULL;
 	if(!node)return 0;
-	if(sb)mutex_lock(&sb->lock);
-	if(sb&&!sb->read_only)r=ext_txn_begin(sb);
-	ext_node_unref_locked(node);
+	if(sb)mutex_lock_uninterruptible(&sb->lock);
 	if(sb&&!sb->read_only){
+		r=ext_txn_begin(sb);
+		tx=!r;
+	}
+	ur=ext_node_unref_locked(node);
+	if(!r&&ur)r=ur;
+	if(tx){
 		if(!r)r=ext_txn_commit(sb);
 		else ext_txn_abort(sb,r);
 	}
@@ -87,11 +92,15 @@ static int ext_remove_cb(file*fo){
 		if(ext_node_is_dir(node))node->links=0;
 		else if(node->links)node->links--;
 		node->unlinked=!node->links;
-		r=ext_inode_sync(node);
-		if(r)sb->read_only=true;
+		if(node->unlinked)r=ext_orphan_add(node);
+		else{
+			ext_inode_times_touch(node,false,true);
+			r=ext_inode_sync(node);
+		}
 	}
-	if(!r&&ext_node_is_dir(node)){
-		if(dir->links)dir->links--;
+	if(!r){
+		if(ext_node_is_dir(node)&&dir->links)dir->links--;
+		ext_inode_times_touch(dir,true,true);
 		r=ext_inode_sync(dir);
 	}
 	put_dir:
@@ -145,15 +154,22 @@ static int ext_exchange(ext_node*node,ext_node*victim,ext_node*old_dir,ext_node*
 	if(cross&&delta){
 		old_dir->links+=delta;
 		new_dir->links-=delta;
-		if((r=ext_inode_sync(old_dir))||(r=ext_inode_sync(new_dir)))goto failed;
 	}
 	node->parent_ino=new_dir->ino,victim->parent_ino=old_dir->ino;
 	strlcpy(node->name,name,sizeof(node->name));
 	strlcpy(victim->name,old_name,sizeof(victim->name));
+	ext_inode_times_touch(node,false,true);
+	if((r=ext_inode_sync(node)))goto failed;
+	ext_inode_times_touch(victim,false,true);
+	if((r=ext_inode_sync(victim)))goto failed;
+	ext_inode_times_touch(old_dir,true,true);
+	if((r=ext_inode_sync(old_dir)))goto failed;
+	if(new_dir!=old_dir){
+		ext_inode_times_touch(new_dir,true,true);
+		if((r=ext_inode_sync(new_dir)))goto failed;
+	}
 	return 0;
 failed:
-	/* The driver does not have a journal for rolling back a partial write. */
-	node->sb->read_only=true;
 	return r;
 }
 
@@ -243,7 +259,12 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 			if(ext_node_is_dir(victim))victim->links=0;
 			else if(victim->links)victim->links--;
 			victim->unlinked=!victim->links;
-			if(unlikely((r=ext_inode_sync(victim))!=0))goto corrupt;
+			if(victim->unlinked)r=ext_orphan_add(victim);
+			else{
+				ext_inode_times_touch(victim,false,true);
+				r=ext_inode_sync(victim);
+			}
+			if(unlikely(r!=0))goto corrupt;
 		}
 	}else if(r==ENOENT){
 		if(flags&FILE_RENAME_EXCHANGE)goto out;
@@ -257,11 +278,17 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(unlikely(r))goto out;
 	if(cross&&ext_node_is_dir(node)&&unlikely((r=ext_dir_set_parent(node,new_dir->ino))!=0))goto corrupt;
 	if(unlikely((r=ext_dir_delete(old_dir,&src))!=0))goto corrupt;
-	if(ext_node_is_dir(node)&&(cross||victim)){
+	if(ext_node_is_dir(node)){
 		if(old_dir->links)old_dir->links--;
 		if(cross&&!victim)new_dir->links++;
-		if(unlikely((r=ext_inode_sync(old_dir))!=0))goto corrupt;
-		if(cross&&unlikely((r=ext_inode_sync(new_dir))!=0))goto corrupt;
+	}
+	ext_inode_times_touch(node,false,true);
+	if(unlikely((r=ext_inode_sync(node))!=0))goto corrupt;
+	ext_inode_times_touch(old_dir,true,true);
+	if(unlikely((r=ext_inode_sync(old_dir))!=0))goto corrupt;
+	if(cross){
+		ext_inode_times_touch(new_dir,true,true);
+		if(unlikely((r=ext_inode_sync(new_dir))!=0))goto corrupt;
 	}
 	node->parent_ino=new_dir->ino;
 	strlcpy(node->name,name,sizeof(node->name));
@@ -275,7 +302,6 @@ success:
 corrupt:
 	if(published){
 		log_error("rename of inode %u was only partially committed",node->ino);
-		sb->read_only=true;
 	}
 out:
 	if(victim){
@@ -303,6 +329,9 @@ static int ext_move_cb(file*fo,file*folder){
 static int ext_link_cb(file*source,file*parent,const char*name){
 	ext_node*node=ext_file_node(source),*dir=ext_file_node(parent);
 	ext_super*sb=ext_file_super(parent);
+	uint32_t old_ctime_nsec=0;
+	int64_t old_ctime=0;
+	bool tx=false;
 	int r=0;
 	if(!node||!dir||!sb||node->sb!=sb)return EXDEV;
 	mutex_lock(&sb->lock);
@@ -312,13 +341,26 @@ static int ext_link_cb(file*source,file*parent,const char*name){
 	else if((node->flags&EXT_ENCRYPT_FL)&&
 		!fscrypt_keyring_contains(&sb->keys,node->crypt.policy.key_reference))r=ENOKEY;
 	else if(!(r=ext_crypt_check_child(dir,node))){
+		if((r=ext_txn_begin(sb))!=0)goto out;
+		tx=true;
+		old_ctime=node->ctime,old_ctime_nsec=node->ctime_nsec;
+		r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL);
+		if(r)goto out;
 		node->links++;
+		ext_inode_times_touch(node,false,true);
 		r=ext_inode_sync(node);
-		if(!r)r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL);
 		if(r){
 			node->links--;
-			if(!sb->read_only&&ext_inode_sync(node))sb->read_only=true;
+			node->ctime=old_ctime,node->ctime_nsec=old_ctime_nsec;
+			goto out;
 		}
+		ext_inode_times_touch(dir,true,true);
+		r=ext_inode_sync(dir);
+	}
+out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	return r;

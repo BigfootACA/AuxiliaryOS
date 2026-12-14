@@ -350,6 +350,8 @@ int ext_file_write(
 	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	if(!len)goto out;
+	if(unlikely((r=ext_quota_check_ids(sb,node->uid,node->gid,
+		node->projid))!=0))goto out;
 	offset=(uint64_t)start;
 	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
@@ -419,6 +421,7 @@ int ext_file_write(
 	}
 	if(total){
 		if(offset>node->size)node->size=offset;
+		ext_inode_times_touch(node,true,true);
 		sync_r=ext_inode_sync(node);
 		if(!r&&sync_r)r=sync_r;
 	}
@@ -487,19 +490,23 @@ int ext_file_truncate(file*fo,uint64_t size){
 		r=ENOTSUP;
 		goto out;
 	}
-	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
-	tx=true;
 	old=node->size;
 	old_map_blocks=node->map_blocks,old_sectors=node->sectors;
 	memcpy(old_block,node->block,sizeof(old_block));
 	if(size==old)goto out;
+	if(unlikely((r=ext_quota_check_ids(sb,node->uid,node->gid,
+		node->projid))!=0))goto out;
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
 	if(size&&(uint64_t)(size-1)/sb->block_size>UINT32_MAX){
 		r=EFBIG;
 		goto out;
 	}
 	if(size>old){
 		if((r=ext_zero_eof_gap(node,key,size)))goto out;
-		node->size=size,r=ext_inode_sync(node);
+		node->size=size;
+		ext_inode_times_touch(node,true,true);
+		r=ext_inode_sync(node);
 		goto out;
 	}
 	tail=size/sb->block_size+(size%sb->block_size!=0);
@@ -530,6 +537,7 @@ int ext_file_truncate(file*fo,uint64_t size){
 	}
 	/* Persist the safe short size before detaching and releasing blocks. */
 	node->size=size;
+	ext_inode_times_touch(node,true,true);
 	if(unlikely((r=ext_inode_sync(node))!=0)){
 		node->size=old;
 		goto out;

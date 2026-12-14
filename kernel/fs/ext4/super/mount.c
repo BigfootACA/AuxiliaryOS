@@ -282,8 +282,15 @@ static int ext_mount_initial(filesystem*fs,file*root){
 			}
 		}
 	}
-	if(unlikely((r=ext_quota_open(sb))!=0))goto fail;
 	if(!sb->read_only&&sb->has_journal)sb->journal_active=true;
+	if(unlikely((r=ext_quota_open(sb))!=0))goto fail;
+	if(!sb->read_only&&!has_bit(ext_get_le16(sb->raw_super+58),EXT_ERROR_FS)&&
+		ext_get_le32(sb->raw_super+232)){
+		if(unlikely((r=ext_orphan_cleanup(sb))!=0)){
+			log_error("cannot clean ext orphan inodes: %s",strerror(r));
+			goto fail;
+		}
+	}
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(sb->intrinsic_read_only)fs->fixed_flags|=MS_RDONLY;
 	if(unlikely((r=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"",&sb->root))))goto fail;
@@ -373,8 +380,31 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 		r=sync_mapping_buffers(&sb->buffers);
 	}else r=ext_flush_media(sb);
 	if(!r&&!sb->read_only){
-		sb->buffers.closing=true;
-		r=ext_super_sync(sb,true);
+		ext_node*n;
+		bool unlinked=false;
+		for(n=sb->nodes;n;n=n->next)
+			if(n->unlinked){unlinked=true;break;}
+		if(unlinked){
+			r=ext_txn_begin(sb);
+			if(!r){
+				for(n=sb->nodes;n;n=n->next)if(n->unlinked){
+					r=ext_inode_release(n);
+					if(r){
+						log_error("ext4: cannot release inode %u during unmount: %s",
+							n->ino,strerror(r));
+						break;
+					}
+					n->unlinked=false;
+					if(S_ISREG(n->mode))filemap_destroy(&n->mapping);
+				}
+			}
+			if(!r)r=ext_txn_commit(sb);
+			else ext_txn_abort(sb,r);
+		}
+		if(!r){
+			sb->buffers.closing=true;
+			r=ext_super_sync(sb,true);
+		}
 		if(!r)r=ext_flush_media(sb);
 	}
 	r=buffer_shutdown_result(&sb->buffers,r,finished);

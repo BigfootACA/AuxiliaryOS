@@ -243,6 +243,10 @@ int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
 	uid_t uid,old_uid;
 	gid_t gid,old_gid;
 	mode_t mode,old_mode;
+	uint16_t old_mode_disk;
+	uint32_t old_ctime_nsec;
+	int64_t old_ctime;
+	bool tx=false;
 	int r=0;
 	if(!node||!sb||!perm)return EINVAL;
 	if(what&FILE_PERM_ACL)return EOPNOTSUPP;
@@ -250,7 +254,8 @@ int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
 	if(sb->read_only){r=EROFS;goto out;}
 	old_uid=uid=node->uid;
 	old_gid=gid=node->gid;
-	old_mode=mode=node->mode;
+	old_mode_disk=node->mode,old_mode=fo->mode;
+	mode=node->mode;
 	if(what&FILE_PERM_OWNER)uid=perm->uid;
 	if(what&FILE_PERM_GROUP)gid=perm->gid;
 	if(what&FILE_PERM_MODE){
@@ -262,16 +267,37 @@ int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
 		r=EOVERFLOW;
 		goto out;
 	}
+	if(sb->has_quota&&(what&(FILE_PERM_OWNER|FILE_PERM_GROUP))){
+		if(unlikely((r=ext_quota_check_ids(sb,old_uid,old_gid,
+			node->projid))!=0))goto out;
+		if(unlikely((r=ext_quota_check_ids(sb,uid,gid,node->projid))!=0))goto out;
+	}
+	if((r=ext_txn_begin(sb))!=0)goto out;
+	tx=true;
+	old_ctime=node->ctime,old_ctime_nsec=node->ctime_nsec;
 	node->uid=uid;
 	node->gid=gid;
 	node->mode=(uint16_t)mode;
+	if(unlikely((r=ext_quota_transfer(node,old_uid,old_gid))!=0)){
+		node->uid=old_uid;
+		node->gid=old_gid;
+		node->mode=old_mode_disk;
+		goto out;
+	}
+	ext_inode_times_touch(node,false,true);
 	r=ext_inode_sync(node);
 	if(r){
 		node->uid=old_uid;
 		node->gid=old_gid;
-		node->mode=(uint16_t)old_mode;
+		node->mode=old_mode_disk;
+		node->ctime=old_ctime,node->ctime_nsec=old_ctime_nsec;
+		fo->mode=old_mode;
 	}else fo->mode=mode&07777;
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb,r);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -331,11 +357,17 @@ int ext_file_removexattr(file *fo,const char *name){
 	uint64_t offset,old_block,new_block=0;
 	uint32_t refs=0;
 	size_t first,used=0;
+	bool tx=false;
 	int in_inode=ENODATA,in_block=ENODATA,r;
+	if(!name)return EINVAL;
 	if(strcmp(name,"security.capability"))return EOPNOTSUPP;
 	if(!node||!sb)return EINVAL;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->read_only){r=EROFS;goto out;}
+	if(unlikely((r=ext_quota_check_ids(sb,node->uid,node->gid,
+		node->projid))!=0))goto out;
+	if((r=ext_txn_begin(sb))!=0)goto out;
+	tx=true;
 	inode=malloc(sb->inode_size);
 	if(!inode){r=ENOMEM;goto out;}
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
@@ -369,8 +401,12 @@ int ext_file_removexattr(file *fo,const char *name){
 	if(!in_inode&&!in_block){r=EIO;goto out;}
 	if(!in_inode){
 		r=ext_remove_cap_entry(inode,sb->inode_size,first+4,first+4);
-		if(!r)r=ext_meta_write(sb,offset,inode,sb->inode_size);
-		if(r)sb->read_only=true;
+		if(!r){
+			node->csum_seed=ext_inode_csum_seed(sb,node->ino,
+				ext_get_le32(inode+100));
+			ext_inode_csum_set(node,inode);
+			r=ext_meta_write(sb,offset,inode,sb->inode_size);
+		}
 		goto out;
 	}
 	if(in_block){r=ENODATA;goto out;}
@@ -396,7 +432,6 @@ int ext_file_removexattr(file *fo,const char *name){
 	}else{
 		ext_xattr_csum_set(sb,old_block,block);
 		r=ext_block_write(sb,old_block,block);
-		if(r)sb->read_only=true;
 		goto out;
 	}
 	if(refs>1){
@@ -407,8 +442,11 @@ int ext_file_removexattr(file *fo,const char *name){
 			r=ext_block_write(sb,old_block,block);
 		}
 	}else r=ext_block_free(sb,old_block);
-	if(r)sb->read_only=true;
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb,r);
+	}
 	free(block);
 	free(inode);
 	mutex_unlock(&sb->lock);
@@ -475,6 +513,49 @@ static void encode_time(ext_super*sb,uint8_t*raw,unsigned base,unsigned extra,in
 	uint32_t epoch=(uint32_t)((seconds-(int32_t)seconds)>>32)&3;
 	ext_put_le32(raw+base,(uint32_t)seconds);
 	if(field_fits(sb,raw,extra))ext_put_le32(raw+extra,epoch|((uint32_t)nanoseconds<<2));
+}
+
+int ext_inode_times_load(ext_node*node,const uint8_t*raw){
+	ext_super*sb=node?node->sb:NULL;
+	uint64_t nanoseconds;
+	int r;
+	if(unlikely(!sb||!raw))RET(EINVAL);
+	if((r=decode_time(sb,raw,EXT_INODE_ATIME,EXT_INODE_ATIME_EXTRA,
+		&node->atime,&nanoseconds))!=0)RET(r);
+	node->atime_nsec=(uint32_t)nanoseconds;
+	if((r=decode_time(sb,raw,EXT_INODE_MTIME,EXT_INODE_MTIME_EXTRA,
+		&node->mtime,&nanoseconds))!=0)RET(r);
+	node->mtime_nsec=(uint32_t)nanoseconds;
+	if((r=decode_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,
+		&node->ctime,&nanoseconds))!=0)RET(r);
+	node->ctime_nsec=(uint32_t)nanoseconds;
+	node->has_btime=field_fits(sb,raw,EXT_INODE_BTIME);
+	if(!node->has_btime)return 0;
+	if((r=decode_time(sb,raw,EXT_INODE_BTIME,EXT_INODE_BTIME_EXTRA,
+		&node->btime,&nanoseconds))!=0)RET(r);
+	node->btime_nsec=(uint32_t)nanoseconds;
+	return 0;
+}
+
+void ext_inode_times_store(const ext_node*node,uint8_t*raw){
+	ext_super*sb=node?node->sb:NULL;
+	if(!sb||!raw)return;
+	encode_time(sb,raw,EXT_INODE_ATIME,EXT_INODE_ATIME_EXTRA,
+		node->atime,node->atime_nsec);
+	encode_time(sb,raw,EXT_INODE_MTIME,EXT_INODE_MTIME_EXTRA,
+		node->mtime,node->mtime_nsec);
+	encode_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,
+		node->ctime,node->ctime_nsec);
+	if(node->has_btime&&field_fits(sb,raw,EXT_INODE_BTIME))
+		encode_time(sb,raw,EXT_INODE_BTIME,EXT_INODE_BTIME_EXTRA,
+			node->btime,node->btime_nsec);
+}
+
+void ext_inode_times_touch(ext_node*node,bool modify,bool change){
+	timespec now;
+	if(!node||kernel_clock_gettime(CLOCK_REALTIME,&now)!=0)return;
+	if(modify)node->mtime=now.tv_sec,node->mtime_nsec=(uint32_t)now.tv_nsec;
+	if(change)node->ctime=now.tv_sec,node->ctime_nsec=(uint32_t)now.tv_nsec;
 }
 
 static int check_request(ext_super*sb,const uint8_t*raw,const file_metadata*metadata){
@@ -589,8 +670,12 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 	ext_super*sb=ext_file_super(fo);
 	uint8_t*raw;
 	uint64_t offset;
-	mode_t mode;
+	mode_t mode,old_mode;
+	uint16_t old_mode_disk;
 	timespec now;
+	int64_t old_atime,old_mtime,old_ctime,old_btime;
+	uint32_t old_atime_nsec,old_mtime_nsec,old_ctime_nsec,old_btime_nsec;
+	bool old_has_btime;
 	bool tx=false;
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
@@ -605,22 +690,41 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 		goto free_raw;
 	if((r=ext_txn_begin(sb))!=0)goto free_raw;
 	tx=true;
-	ext_put_le16(raw,(uint16_t)mode);
-	if(metadata->fields&FILE_METADATA_ACCESS)
-		encode_time(sb,raw,EXT_INODE_ATIME,EXT_INODE_ATIME_EXTRA,metadata->times.access,metadata->times.access_nsec);
-	if(metadata->fields&FILE_METADATA_MODIFY)
-		encode_time(sb,raw,EXT_INODE_MTIME,EXT_INODE_MTIME_EXTRA,metadata->times.modify,metadata->times.modify_nsec);
-	if(metadata->fields&FILE_METADATA_BIRTH)
-		encode_time(sb,raw,EXT_INODE_BTIME,EXT_INODE_BTIME_EXTRA,metadata->birth,metadata->birth_nsec);
-	if(kernel_clock_gettime(CLOCK_REALTIME,&now)==0){
-		if((r=check_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec)))goto free_raw;
-		encode_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec,(uint64_t)now.tv_nsec);
+	old_mode_disk=node->mode,old_mode=fo->mode;
+	old_atime=node->atime,old_mtime=node->mtime;
+	old_ctime=node->ctime,old_btime=node->btime;
+	old_atime_nsec=node->atime_nsec,old_mtime_nsec=node->mtime_nsec;
+	old_ctime_nsec=node->ctime_nsec,old_btime_nsec=node->btime_nsec;
+	old_has_btime=node->has_btime;
+	if(metadata->fields&FILE_METADATA_ACCESS){
+		node->atime=metadata->times.access;
+		node->atime_nsec=(uint32_t)metadata->times.access_nsec;
 	}
-	node->csum_seed=ext_inode_csum_seed(sb,node->ino,ext_get_le32(raw+100));
-	ext_inode_csum_set(node,raw);
-	r=ext_meta_write(sb,offset,raw,sb->inode_size);
-	if(r)sb->read_only=true;
-	else node->mode=(uint16_t)mode,fo->mode=mode&07777;
+	if(metadata->fields&FILE_METADATA_MODIFY){
+		node->mtime=metadata->times.modify;
+		node->mtime_nsec=(uint32_t)metadata->times.modify_nsec;
+	}
+	if(metadata->fields&FILE_METADATA_BIRTH){
+		node->btime=metadata->birth;
+		node->btime_nsec=(uint32_t)metadata->birth_nsec;
+		node->has_btime=true;
+	}
+	if(kernel_clock_gettime(CLOCK_REALTIME,&now)==0){
+		if((r=check_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,
+			now.tv_sec)))goto restore;
+		node->ctime=now.tv_sec,node->ctime_nsec=(uint32_t)now.tv_nsec;
+	}
+	node->mode=(uint16_t)mode;
+	if((r=ext_inode_sync(node))!=0)goto restore;
+	fo->mode=mode&07777;
+	goto free_raw;
+restore:
+	node->mode=old_mode_disk,fo->mode=old_mode;
+	node->atime=old_atime,node->mtime=old_mtime;
+	node->ctime=old_ctime,node->btime=old_btime;
+	node->atime_nsec=old_atime_nsec,node->mtime_nsec=old_mtime_nsec;
+	node->ctime_nsec=old_ctime_nsec,node->btime_nsec=old_btime_nsec;
+	node->has_btime=old_has_btime;
 free_raw:
 	free(raw);
 out:

@@ -230,7 +230,7 @@ static bool replay_revoked(const replay_state*state,uint64_t block,
 uint32_t sequence){
 	for(size_t i=0;i<state->revoke_count;i++)
 		if(state->revoked[i].block==block&&
-			(int32_t)(state->revoked[i].sequence-sequence)>0)
+			(int32_t)(state->revoked[i].sequence-sequence)>=0)
 			return true;
 	return false;
 }
@@ -406,6 +406,7 @@ static int journal_commit(ext_super*sb){
 			if(r)goto out;
 		}
 	}
+	if((r=ext_flush_media(sb))!=0)goto out;
 	memzero(raw,sb->block_size);
 	ext_put_be32(raw,JBD2_MAGIC_NUMBER);
 	ext_put_be32(raw+4,JBD2_COMMIT_BLOCK);
@@ -466,10 +467,12 @@ static bool ext_txn_fatal(int error){
 
 void ext_txn_abort(ext_super*sb,int error){
 	if(unlikely(!sb||!sb->txn_depth))return;
-	if(ext_txn_fatal(error)){
+	if(ext_txn_fatal(error)||sb->tx_count){
 		sb->txn_failed=true;
 		sb->read_only=true;
-		sb->read_only_reason="transaction aborted after an I/O error";
+		sb->read_only_reason=ext_txn_fatal(error)?
+			"transaction aborted after an I/O error":
+			"transaction aborted after a partial metadata update";
 	}
 	if(!--sb->txn_depth){
 		ext_txn_clear(sb);
