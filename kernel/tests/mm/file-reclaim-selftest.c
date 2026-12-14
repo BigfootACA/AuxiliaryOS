@@ -39,9 +39,18 @@ static void reclaim_owner_put(void*data){
 	might_sleep();
 }
 
+static void reclaim_owner_get_ref(void*data){
+	(void)data;
+}
+
+static void reclaim_owner_put_ref(void*data){
+	struct address_space*m=data;
+	if(m&&m->owner_put)m->owner_put(m->private);
+}
+
 static bool owner_release_after_lru_unlock(void){
 	struct address_space m;
-	struct reclaim_owner_probe owner={.refs=1};
+	struct reclaim_owner_probe owner={.refs=2};
 	folio*f=NULL;
 	unsigned warnings=might_sleep_warning_count();
 	filemap_init(&m,&ops,PAGE_SIZE);
@@ -50,6 +59,16 @@ static bool owner_release_after_lru_unlock(void){
 	m.owner_put=reclaim_owner_put;
 	if(filemap_add_folio(&m,0,&f,NULL))return false;
 	folio_unlock(f);
+	/* The kernel test task has no process cgroup; charge its folio explicitly. */
+	if(cgroup_memory_charge_page_to(f,CGROUP_MEMORY_FILE,&cgroup_root)){
+		filemap_destroy(&m);
+		folio_put(f);
+		return false;
+	}
+	cgroup_memory_set_file_reclaim_ref_active(
+		f,filemap_drop_folio,&m,reclaim_owner_get_ref,
+		reclaim_owner_put_ref,reclaim_owner_put_ref
+	);
 	bool removed=cgroup_memory_drop_file_cache(f,true);
 	bool clean=!m.nrpages&&!m.i_pages.root&&!owner.refs&&owner.final_puts==1&&
 		might_sleep_warning_count()==warnings;

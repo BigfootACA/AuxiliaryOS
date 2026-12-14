@@ -85,7 +85,7 @@ static __attribute__((noinline)) void filemap_nrpages_add(size_t*nrpages){
 	__atomic_fetch_add(nrpages,1,__ATOMIC_RELAXED);
 }
 
-static bool filemap_drop_folio(page*p,bool from_cache){
+bool filemap_drop_folio(page*p,bool from_cache){
 	struct address_space*m;
 	mm_zone*zone;
 	uintn_t lru_flags,xa_flags;

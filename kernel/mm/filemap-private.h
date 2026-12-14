@@ -26,6 +26,7 @@ extern bool filemap_detach_folio(struct address_space*m,folio*f);
 /* Caller holds xa_lock and runs the captured owner put after all locks. */
 extern bool filemap_remove_folio_locked(struct address_space*m,folio*f,
 	struct filemap_owner_release*release);
+extern bool filemap_drop_folio(page*p,bool from_cache);
 extern void folio_add_lru(folio*f);
 extern void folio_add_lru_locked(folio*f);
 extern bool folio_del_lru(folio*f);
