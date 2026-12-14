@@ -19,11 +19,11 @@ int storage_bot_begin(storage_bot*bot,storage_command*cmd,const void*data,size_t
 	storage_scsi_begin(cmd,p[13],p+15,p[14]);
 	bot->status=cmd->status?1:0;
 	if(!cmd->length){
-		if(bot->direction!=STORAGE_NONE){
+		if(bot->direction!=STORAGE_NONE&&!cmd->status){
 			bot->status=2;
 			bot->recovery=true;
-			bot->drain=bot->direction==STORAGE_OUT;
 		}
+		bot->drain=bot->direction==STORAGE_OUT;
 		return 0;
 	}
 	if(bot->direction!=cmd->direction||host<cmd->length){

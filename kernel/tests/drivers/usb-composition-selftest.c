@@ -1102,6 +1102,82 @@ static bool bot_status(composition_model*m,usb_function*f,uint32_t residue){
 		finish_transfer(m,ep,NULL,13);
 }
 
+static bool config_has_adb_interface(composition_model*m,unsigned*interfaces){
+	uint8_t buffer[256];
+	size_t length=0;
+	unsigned bulk_in=0,bulk_out=0,found=0;
+	bool adb=false;
+	usb_ctrlrequest request={
+		.bRequestType=USB_DIR_IN,.bRequest=USB_REQ_GET_DESCRIPTOR,
+		.wValue=usb_cpu_to_le16(USB_DT_CONFIG<<8),
+		.wLength=usb_cpu_to_le16(sizeof(buffer)),
+	};
+	if(!model_control(m,request,buffer,sizeof(buffer),&length)||length<9)return false;
+	*interfaces=buffer[4];
+	for(size_t pos=0;pos<length;){
+		if(length-pos<2||buffer[pos]<2||buffer[pos]>length-pos)return false;
+		if(buffer[pos+1]==USB_DT_INTERFACE){
+			if(length-pos<9)return false;
+			adb=buffer[pos+5]==USB_CLASS_VENDOR_SPEC&&
+				buffer[pos+6]==0x42&&buffer[pos+7]==0x01;
+			if(adb){
+				found++;
+				if(buffer[pos+2]||buffer[pos+4]!=2)return false;
+			}
+		}else if(buffer[pos+1]==USB_DT_ENDPOINT&&adb){
+			if(length-pos<7)return false;
+			if((buffer[pos+3]&USB_ENDPOINT_XFERTYPE_MASK)==USB_ENDPOINT_XFER_BULK){
+				if(buffer[pos+2]&USB_DIR_IN)bulk_in++;
+				else bulk_out++;
+			}
+		}
+		pos+=buffer[pos];
+	}
+	return found==1&&bulk_in==1&&bulk_out==1;
+}
+
+static bool test_linux_ums_probe_failure(composition_model*m,usb_function*f){
+	uint8_t cdb[10]={0x5a,0x08,0x0a,0x05,0,0,0,0x10,0,0};
+	uint8_t sense[6]={0x03,0,0,0,18,0};
+	storage_port*port=f?f->private:NULL;
+	dwc3_ep*ep=f?dwc3_ep_from_usb(f->endpoints[0]):NULL;
+	dwc3_request*request;
+	bool good;
+	if(!port||!ep||!bot_submit(m,f,cdb,sizeof(cdb),4096)){
+		check(false,"prepare the Linux MODE SENSE(10) probe command");
+		return false;
+	}
+	request=wait_transfer(m,ep);
+	good=request&&request->request.length==0&&request->request.zero&&
+		finish_transfer(m,ep,NULL,0);
+	check(good,"a failed UMS probe command ends its IN data phase with a ZLP");
+	if(!good)return false;
+	request=wait_transfer(m,ep);
+	good=request&&request->request.length==13&&
+		usb_get_le32(request->request.buf)==0x53425355&&
+		usb_get_le32(request->request.buf+4)==0x31415926&&
+		usb_get_le32(request->request.buf+8)==4096&&
+		((uint8_t*)request->request.buf)[12]==1;
+	if(request)good=finish_transfer(m,ep,NULL,13)&&good;
+	check(good,"a failed UMS probe command reports BOT FAILED, not PHASE ERROR");
+	good=!port->bot.recovery&&!f->endpoints[0]->wedged&&!f->endpoints[1]->wedged&&good;
+	check(good,"a failed UMS probe command does not wedge the UMS endpoints");
+	if(!good)return false;
+	if(!bot_submit(m,f,sense,sizeof(sense),18))return false;
+	request=wait_transfer(m,ep);
+	good=request&&request->request.length==18&&finish_transfer(m,ep,NULL,18);
+	if(good){
+		request=wait_transfer(m,ep);
+		good=request&&request->request.length==13&&
+			usb_get_le32(request->request.buf)==0x53425355&&
+			usb_get_le32(request->request.buf+4)==0x31415926&&
+			!usb_get_le32(request->request.buf+8)&&((uint8_t*)request->request.buf)[12]==0&&
+			finish_transfer(m,ep,NULL,13);
+	}
+	check(good,"UMS accepts REQUEST SENSE after a failed probe command");
+	return good;
+}
+
 static bool uas_submit(composition_model*m,usb_function*f,const uint8_t*cdb,unsigned tag){
 	uint8_t iu[32]={1};
 	dwc3_ep*ep=dwc3_ep_from_usb(f->endpoints[3]);
@@ -1886,6 +1962,7 @@ static void test_lun_fd_control(composition_model*m,ipcbus_kconn*conn){
 
 static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	usb_function*f;
+	unsigned interfaces=0;
 	storage_command command;
 	uint8_t sense[6]={3,0,0,0,18,0};
 	bool added=false;
@@ -1906,6 +1983,9 @@ static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	added=true;
 	storage_scsi_begin(&command,0,sense,6);storage_scsi_end(&command);
 	if(usb_composite_set_functions("ums,adb")||!enumerate(m,2)||!(f=model_function(m,"ums")))goto fail;
+	check(config_has_adb_interface(m,&interfaces)&&interfaces==2,
+		"mixed composition exposes the ADB interface and UMS descriptor to the host");
+	if(!test_linux_ums_probe_failure(m,f))goto fail;
 	test_adb_cnxn(m,0);
 	for(unsigned sixteen=0;sixteen<2;sixteen++)for(unsigned size=1;size<=16;size*=16){
 		bool good=large_read(m,f,size*1024U*1024U,sixteen,false,false);
