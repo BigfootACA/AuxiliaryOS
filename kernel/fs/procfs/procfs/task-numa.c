@@ -43,7 +43,7 @@ static void numa_policy_text(char*buffer,size_t size,mempolicy_t*policy){
 }
 
 static int snapshot_mm(const proc_node*n,mm_struct**out,proc_numa_area**areas,size_t*count){
-	mm_struct*mm=n->mm?mm_ref(n->mm):NULL;
+	mm_struct*mm=proc_mm_ref_current(n);
 	if(!mm)return 0;
 	size_t capacity=0,used=0;
 	proc_numa_area*items=NULL;

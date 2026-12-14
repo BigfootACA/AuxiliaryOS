@@ -157,6 +157,7 @@ extern int build_version(text_buffer*b);
 extern int build_interrupts(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
 extern struct task*proc_task_get(const proc_node*n);
+extern struct mm_struct*proc_mm_ref_current(const proc_node*n);
 extern int build_task_numa_maps(text_buffer*b,const proc_node*n);
 extern int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count,size_t*copied);

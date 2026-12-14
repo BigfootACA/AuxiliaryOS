@@ -384,7 +384,8 @@ static bool proc_exec_probe(const char*node){
 		snprintf(stop_arg,sizeof(stop_arg),"%d",stop[0]);
 		char*args[]={"/bin/ktest","--security-p0-exec-probe",ready_arg,stop_arg,NULL};
 		char*env[]={mem_node?"SECURITY_P0_EXEC=mem":"SECURITY_P0_EXEC=other",NULL};
-		if(write(ready[1],&address,sizeof(address))!=(ssize_t)sizeof(address)||
+		if(prctl(PR_SET_DUMPABLE,1,0UL,0UL,0UL)||
+			write(ready[1],&address,sizeof(address))!=(ssize_t)sizeof(address)||
 			read(stop[0],&byte,1)!=1)_exit(120);
 		execve(args[0],args,env);
 		_exit(121);

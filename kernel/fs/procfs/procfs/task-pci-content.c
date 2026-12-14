@@ -152,8 +152,7 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	size_t done=0;
 	*copied=0;
 	if(!n)RET(EINVAL);
-	if(!n->mm||!mm_ref(n->mm))return 0;
-	mm=n->mm;
+	if(!(mm=proc_mm_ref_current(n)))return 0;
 	/* Copy page by page so a readable prefix is returned before a hole. */
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
@@ -172,8 +171,7 @@ int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count
 	if(!copied||(!buffer&&count)||pos<0)RET(EINVAL);
 	*copied=0;
 	if(!n)RET(EINVAL);
-	if(!n->mm||!mm_ref(n->mm))return 0;
-	mm=n->mm;
+	if(!(mm=proc_mm_ref_current(n)))return 0;
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
 		size_t chunk=MIN(count-done,PAGE_SIZE-(address&(PAGE_SIZE-1)));
@@ -197,7 +195,7 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	mm_struct*mm;
 	int r=0;
 	if(!t)RET(ENOENT);
-	if(!(mm=n->mm)||!mm_ref(mm))return 0;
+	if(!(mm=proc_mm_ref_current(n)))return 0;
 	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
 	mm_unref(mm);
 	if(r)RET(r);
@@ -232,9 +230,10 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 }
 
 static int build_task_environment(text_buffer*b,const proc_node*n,task*t){
+	mm_struct*mm;
 	(void)t;
-	if(!n||!n->environment||!n->mm||!mm_ref(n->mm))return 0;
-	mm_unref(n->mm);
+	if(!n||!n->environment||!(mm=proc_mm_ref_current(n)))return 0;
+	mm_unref(mm);
 	CHKRET(text_append(b,n->environment->data,n->environment->length));
 	return 0;
 }

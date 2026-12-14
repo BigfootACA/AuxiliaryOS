@@ -116,9 +116,7 @@ static bool refresh_text_on_rewind(proc_kind kind){
 
 static bool captured_mm_live(proc_node*n){
 	mm_struct*mm;
-	if(!n||!n->mm)return false;
-	mm=n->mm;
-	if(!mm_ref(mm))return false;
+	if(!(mm=proc_mm_ref_current(n)))return false;
 	mm_unref(mm);
 	return true;
 }

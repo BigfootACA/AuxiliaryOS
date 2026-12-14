@@ -181,6 +181,17 @@ task*proc_task_get(const proc_node*n){
 	return t;
 }
 
+struct mm_struct*proc_mm_ref_current(const proc_node*n){
+	task*t;
+	mm_struct*mm=NULL;
+	if(!n||!n->mm||(t=proc_task_get(n))==NULL)return NULL;
+	sched_lock_acquire();
+	if(t->mm==n->mm&&!t->mm_releasing)mm=mm_ref(t->mm);
+	sched_lock_release();
+	task_put(t);
+	return mm;
+}
+
 static void proc_mm_release(proc_node*n){
 	if(!n||!n->mm)return;
 	if(n->mm_object_hold)mm_object_put(n->mm);
