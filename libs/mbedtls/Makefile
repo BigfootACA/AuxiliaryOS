@@ -78,6 +78,7 @@ mbedtls-library-sources := $(addprefix \
 target-libs-mbedtls := \
 	$(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(mbedtls-library-sources)) \
 	$(O)/libs/mbedtls/auxiliaryos.c.o
+$(target-libs-mbedtls): $(mbedtls-config-file)
 
 target-flags-libs-mbedtls += \
 	-DUSER \
@@ -101,7 +102,7 @@ $(mbedtls-config-selftest): $(TOPDIR)/libs/mbedtls/tests/config-selftest.c \
 	$(mbedtls-config-file)
 	@mkdir -p $(@D)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
-	@FLAGS='$(mbedtls-user-flags)';CMD="$(HOSTCC) -std=c11 -Wall -Wextra -Werror $${FLAGS} -MMD -MF $@.d -c $< -o $@";$$CMD
+	@FLAGS='$(mbedtls-user-flags)';CMD="$(HOSTCC) -std=c11 -Wall -Wextra -Werror $${FLAGS} -MD -MF $@.d -c $< -o $@";$$CMD
 	@grep -Fq '$(mbedtls-config-file)' $@.d
 .PHONY: mbedtls-config-selftest
 mbedtls-config-selftest: $(mbedtls-config-selftest)
