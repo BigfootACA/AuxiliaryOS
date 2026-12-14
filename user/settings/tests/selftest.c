@@ -35,20 +35,6 @@
 #include<unistd.h>
 #include"widgets/textarea/lv_textarea_private.h"
 
-#ifdef SETTINGS_VIBRATION_TEST
-extern void settings_vibration_test_fail_timer(bool fail);
-extern bool settings_vibration_test_timer_running(void);
-extern void settings_vibration_test_fail_list(int error);
-extern void settings_vibration_test_list_status(int error);
-extern void settings_vibration_test_unavailable(int error);
-extern void settings_vibration_test_fail_effects(int transport,int status);
-extern void settings_vibration_test_malformed(bool malformed);
-extern void settings_vibration_test_list_fail_after_found(bool fail);
-extern void settings_vibration_test_after_upload(void(*callback)(void));
-extern void settings_vibration_test_before_open(void(*callback)(void));
-extern void settings_vibration_test_after_open(void(*callback)(void));
-#endif
-
 /* Tall enough that every row of the home page is in view. */
 #define MOCK_WIDTH 480U
 #define MOCK_HEIGHT 600U
@@ -489,8 +475,6 @@ static int mock_notification_publish(int bus){
 		if(result>=0)mock_notification_property=result;
 	}else result=ipcbus_property_set_writer(mock_notification_property,&writer);
 	ipcbus_writer_fini(&writer);
-	if (result < 0 && errno == EEXIST)
-		return 0;
 	return result<0?-1:0;
 }
 
@@ -827,6 +811,7 @@ static int mock_owner_run(int command,int acknowledgement){
 		mock_notification_set_dnd,mock_notification_set_channel,
 	};
 	int bus=-1,methods[5]={-1,-1,-1,-1,-1},result=1;
+	bool parent_services=mock_notification_property>=0;
 	char ready='1';
 	mock_notification_policy_reset();
 	if((bus=ipcbus_create())<0)goto done;
@@ -834,15 +819,16 @@ static int mock_owner_run(int command,int acknowledgement){
 	   ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Devfreq",mock_policies,(void*)1)<0||
 	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0||
 	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Firmware",mock_firmware,NULL)<0)goto done;
-	if(mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
+	if(!parent_services&&mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
+		if(parent_services&&(index==2U||index==3U||index==4U))continue;
 		methods[index] = index == 2 ? ipcbus_create_method_ex(
 			bus, paths[index], names[index], IPCBUS_REG_SECRET,
 			callbacks[index], NULL
 		) : ipcbus_create_method(
 			bus, paths[index], names[index], callbacks[index], NULL
 		);
-		if(methods[index]<0&&errno!=EEXIST)goto done;
+		if(methods[index]<0)goto done;
 	}
 	if(write(acknowledgement,&ready,1)!=1)goto done;
 	(void)fcntl(command,F_SETFL,fcntl(command,F_GETFL)|O_NONBLOCK);
@@ -861,20 +847,20 @@ static int mock_owner_run(int command,int acknowledgement){
 			   next.kind==MOCK_OWNER_VIBRATION_ALLOW){
 				mock_vibration_set_mode(
 					next.kind==MOCK_OWNER_VIBRATION_DENY?0:0777U);
-				}else if(next.kind==MOCK_OWNER_VIBRATION_SWITCH){
-					mock_vibration_remove_objects();
-					if(mock_vibration_publish_second(bus)<0)break;
-				}else if(next.kind==MOCK_OWNER_VIBRATION_MANY){
-					mock_vibration_remove_objects();
-					if(mock_vibration_publish_many(bus)<0)break;
-				}else if(next.kind==MOCK_OWNER_VIBRATION_DENY_EFFECTS||
-				   next.kind==MOCK_OWNER_VIBRATION_ALLOW_EFFECTS){
-					mock_vibration_set_effects_owner(
-						next.kind==MOCK_OWNER_VIBRATION_ALLOW_EFFECTS
-					);
-				}else if(next.kind==MOCK_OWNER_VIBRATION_PUBLISH){
-					mock_vibration_remove_objects();
-					if(mock_vibration_publish(bus)<0)break;
+			}else if(next.kind==MOCK_OWNER_VIBRATION_SWITCH){
+				mock_vibration_remove_objects();
+				if(mock_vibration_publish_second(bus)<0)break;
+			}else if(next.kind==MOCK_OWNER_VIBRATION_MANY){
+				mock_vibration_remove_objects();
+				if(mock_vibration_publish_many(bus)<0)break;
+			}else if(next.kind==MOCK_OWNER_VIBRATION_DENY_EFFECTS||
+			   next.kind==MOCK_OWNER_VIBRATION_ALLOW_EFFECTS){
+				mock_vibration_set_effects_owner(
+					next.kind==MOCK_OWNER_VIBRATION_ALLOW_EFFECTS
+				);
+			}else if(next.kind==MOCK_OWNER_VIBRATION_PUBLISH){
+				mock_vibration_remove_objects();
+				if(mock_vibration_publish(bus)<0)break;
 			}
 			if(write(acknowledgement,&ready,1)!=1)break;
 		}else if(length==0||(length<0&&errno!=EAGAIN))break;
@@ -2026,6 +2012,12 @@ static void test_locales(void){
 			"an unknown error keeps its numeric code without English strerror");
 	}
 	gui_i18n_set_locale("en");
+	{
+		char message[192];
+		settings_error_message(message,sizeof(message),"Vibration",E2BIG);
+		check(strstr(message,strerror(E2BIG))!=NULL,
+			"an unknown status error falls back to strerror");
+	}
 }
 
 static void test_preferences_commit(void){
@@ -2861,8 +2853,7 @@ static void test_window(void){
 	check(press_prefix(window,"Vibration test")&&accessible_contains("Mock haptic")&&
 		accessible_contains("Single test")&&accessible_contains("Pattern test")&&
 		accessible_contains("Medium")&&settings_vibration_available()&&
-		settings_vibration_active()&&settings_vibration_error()==0&&
-		accessible_contains("Layout support")&&accessible_contains("#184"),
+		settings_vibration_active()&&settings_vibration_error()==0,
 		"the vibration page discovers the FF_RUMBLE input device over ipcbus");
 	check(vibration_mock&&vibration_mock->opens==1&&
 		vibration_mock->opens_first==1&&vibration_mock->opened==1,
@@ -2874,6 +2865,20 @@ static void test_window(void){
 		settings_vibration_set_intensity(UINT_MAX)<0&&errno==EINVAL&&
 		settings_vibration_intensity()==SETTINGS_VIBRATION_INTENSITY_DEFAULT,
 		"an authorized setter still rejects zero, 101 and UINT_MAX without changing the value");
+	check(press(window,"Low")&&settings_vibration_intensity()==30U,
+		"the vibration page selects the 30 percent intensity");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	check(press(window,"Single test")&&vibration_mock->uploads==1&&
+		vibration_mock->plays==1&&vibration_mock->strong==19660&&
+		vibration_mock->weak==19660,
+		"a 30 percent test uses a scaled FF_RUMBLE magnitude");
+	check(press(window,"Medium")&&settings_vibration_intensity()==60U,
+		"the vibration page selects the 60 percent intensity");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	check(press(window,"Single test")&&vibration_mock->uploads==1&&
+		vibration_mock->plays==1&&vibration_mock->strong==39321&&
+		vibration_mock->weak==39321,
+		"a 60 percent test uses a scaled FF_RUMBLE magnitude");
 	check(press(window,"High")&&settings_vibration_intensity()==100U,
 		"the vibration page selects the requested intensity");
 	memset(vibration_mock,0,sizeof(*vibration_mock));
@@ -3659,6 +3664,8 @@ static void test_window(void){
 	mock_owner_stop();
 	mock_services_close();
 	(void)gui_window_output_set_transport(NULL,NULL);
+	if(vibration_mock)munmap(vibration_mock,sizeof(*vibration_mock));
+	vibration_mock=NULL;
 }
 
 static void test_backlight(void){
@@ -3709,8 +3716,6 @@ static void test_pref_steps(void){
 	check(settings_preferences_step_pointer_speed(100,true)==110,"pointer speed steps up by ten");
 	check(settings_preferences_step_pointer_speed(200,true)==200,"pointer speed clamps at the maximum");
 	check(settings_preferences_step_pointer_speed(20,false)==20,"pointer speed clamps at the minimum");
-	if(vibration_mock)munmap(vibration_mock,sizeof(*vibration_mock));
-	vibration_mock=NULL;
 }
 
 static void test_vibration_layouts(void){

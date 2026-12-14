@@ -927,21 +927,9 @@ msgstr "震動無法使用"
 msgid "Retry"
 msgstr "重試"
 
-#: user/settings/ui.c
-msgid "Layout support"
-msgstr "版面支援"
-
-#: user/settings/ui.c
-msgid "Compact/expanded and basic D-pad only; full desktop/TV safe-area support depends on #184."
-msgstr "僅支援緊湊/擴展版面與基本方向鍵；完整桌面/電視安全區域支援依賴 #184。"
-
 #: user/settings/errors.c
 msgid "%s failed: %s"
 msgstr "%s 失敗：%s"
-
-#: user/settings/errors.c
-msgid "%s failed: error %d"
-msgstr "%s 失敗：錯誤 %d"
 
 #: user/settings/errors.c
 msgid "Permission denied"

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"errors.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<stdio.h>
-#include<gui/i18n.h>
+#include<string.h>
 
 const char*settings_error_reason(int error){
 	switch(error){
@@ -36,5 +37,5 @@ void settings_error_message(char*out,size_t size,const char*operation,int error)
 	const char*reason=settings_error_reason(error);
 	if(!size)return;
 	if(reason)snprintf(out,size,_("%s failed: %s"),operation,reason);
-	else snprintf(out,size,_("%s failed: error %d"),operation,error?:EIO);
+	else snprintf(out,size,"%s failed: %s",operation,strerror(error?:EIO));
 }

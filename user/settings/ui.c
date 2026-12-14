@@ -7,13 +7,14 @@
 #include"backlight.h"
 #include"services.h"
 #include"bluetooth.h"
+#include"errors.h"
 #include"../notification/protocol.h"
 #include"vibration.h"
+#include<gui/form-factor.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/bus.h>
-#include"errors.h"
-#include<gui/lvgl-window.h>
 #include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<gui/i18n.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
@@ -280,7 +281,6 @@ static void settings_refresh_page(settings_view_id page){
 	case SETTINGS_VIEW_NOTIFICATION_CHANNEL:
 		settings_services_refresh_notifications();
 		break;
-	case SETTINGS_VIEW_VIBRATION:(void)settings_vibration_refresh();break;
 	default:break;
 	}
 }
@@ -1217,7 +1217,6 @@ static void settings_page_home(lv_obj_t*root){
 	int32_t minutes;
 	lv_obj_t*page=settings_page_begin(root,_("Settings"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list;
-	(void)settings_vibration_refresh();
 	(void)aux_m3_section(page,_("Display"));
 	list=aux_m3_list(page);
 	(void)settings_link(
@@ -1647,31 +1646,24 @@ static const char*settings_vibration_level(unsigned intensity){
 	return _("High");
 }
 
-typedef enum settings_vibration_size{
-	SETTINGS_VIBRATION_COMPACT,
-	SETTINGS_VIBRATION_MEDIUM,
-	SETTINGS_VIBRATION_EXPANDED,
-}settings_vibration_size;
-
-static unsigned settings_vibration_width_dp(void){
-	uint32_t dpi=settings_effective_dpi();
-	uint32_t width=0;
+static gui_size_class settings_vibration_size_class(void){
+	gui_layout_metrics metrics;
+	uint32_t width=0,height=0;
 	if(settings_main.screen){
 		aux_lv_window*window=lv_display_get_user_data(
 			lv_obj_get_display(settings_main.screen));
 		gui_window_client*client=window?aux_lv_window_client(window):NULL;
 		gui_window_info info;
-		if(client&&gui_window_client_get_info(client,&info)==0)width=info.width;
+		if(client&&gui_window_client_get_info(client,&info)==0){
+			width=info.width;
+			height=info.height;
+		}
 		if(!width)width=(uint32_t)lv_obj_get_width(settings_main.screen);
+		if(!height)height=(uint32_t)lv_obj_get_height(settings_main.screen);
 	}
-	return dpi?(unsigned)((uint64_t)width*160U/dpi):width;
-}
-
-static settings_vibration_size settings_vibration_size_class(void){
-	unsigned width=settings_vibration_width_dp();
-	if(width>=840U)return SETTINGS_VIBRATION_EXPANDED;
-	if(width>=600U)return SETTINGS_VIBRATION_MEDIUM;
-	return SETTINGS_VIBRATION_COMPACT;
+	if(gui_layout_measure(width,height,settings_effective_dpi(),&metrics)<0)
+		return GUI_SIZE_CLASS_COMPACT;
+	return metrics.width_class;
 }
 
 static bool settings_window_foreground(void){
@@ -1696,20 +1688,14 @@ static lv_obj_t*settings_vibration_group(lv_obj_t*parent,const char*title){
 	return aux_m3_list(card);
 }
 
-static void settings_vibration_layout_note(lv_obj_t*parent){
-	lv_obj_t*list=aux_m3_list(parent);
-	(void)settings_static_item(list,LV_SYMBOL_SETTINGS,_("Layout support"),
-		_("Compact/expanded and basic D-pad only; full desktop/TV safe-area support depends on #184."));
-}
-
 static void settings_page_vibration(lv_obj_t*root){
 	static const unsigned intensities[]={30,60,100};
 	const unsigned current=settings_vibration_intensity();
-	settings_vibration_size size=settings_vibration_size_class();
+	gui_size_class size=settings_vibration_size_class();
 	lv_obj_t*page=settings_page_begin(root,_("Vibration test"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list,*columns=NULL,*controls;
-	unsigned inset=size==SETTINGS_VIBRATION_EXPANDED?32U:
-		size==SETTINGS_VIBRATION_MEDIUM?24U:16U;
+	unsigned inset=size==GUI_SIZE_CLASS_EXPANDED?32U:
+		size==GUI_SIZE_CLASS_MEDIUM?24U:16U;
 	lv_obj_set_style_pad_hor(page,aux_m3_dp(16U+inset),0);
 	lv_obj_set_style_pad_top(page,aux_m3_dp(inset),0);
 	lv_obj_set_style_pad_bottom(page,aux_m3_dp(16U+inset),0);
@@ -1717,7 +1703,6 @@ static void settings_page_vibration(lv_obj_t*root){
 		list=aux_m3_list(page);
 		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Unavailable"),
 			_("Vibration test requires the foreground window."));
-		settings_vibration_layout_note(page);
 		return;
 	}
 	if(!settings_vibration_active()){
@@ -1740,7 +1725,6 @@ static void settings_page_vibration(lv_obj_t*root){
 				_("Open a fresh foreground session."),_("Retry"),
 				settings_vibration_retry_clicked,NULL
 			);
-			settings_vibration_layout_note(page);
 			return;
 		}
 		if(!available)detail=!failed||!error?
@@ -1752,10 +1736,9 @@ static void settings_page_vibration(lv_obj_t*root){
 			list,LV_SYMBOL_REFRESH,_("Vibration unavailable"),detail,
 			_("Retry"),settings_vibration_retry_clicked,NULL
 		);
-		settings_vibration_layout_note(page);
 		return;
 	}
-	if(size!=SETTINGS_VIBRATION_COMPACT){
+	if(size!=GUI_SIZE_CLASS_COMPACT){
 		columns=aux_m3_card(page,AUX_M3_CARD_FILLED);
 		lv_obj_set_flex_flow(columns,LV_FLEX_FLOW_ROW);
 		lv_obj_set_style_pad_column(columns,aux_m3_dp(16),0);
@@ -1791,7 +1774,6 @@ static void settings_page_vibration(lv_obj_t*root){
 	(void)settings_action_item(list,LV_SYMBOL_LOOP,_("Pulse pattern"),
 		_("Three pulses with a pause between them."),_("Pattern test"),
 		settings_vibration_pattern_clicked,NULL);
-	settings_vibration_layout_note(page);
 }
 
 static void settings_page_network(lv_obj_t*root){

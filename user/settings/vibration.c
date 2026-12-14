@@ -2,11 +2,11 @@
 
 #include"vibration.h"
 #include<errno.h>
+#include<ipcbus.h>
 #include<linux/input.h>
 #include<stdio.h>
 #include<string.h>
 #include<time.h>
-#include<ipcbus.h>
 
 #ifndef SETTINGS_VIBRATION_ROOT
 #define SETTINGS_VIBRATION_ROOT "/kernel/input"

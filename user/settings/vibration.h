@@ -51,6 +51,8 @@ extern void settings_vibration_test_unavailable(int error);
 extern void settings_vibration_test_fail_effects(int transport,int status);
 extern void settings_vibration_test_malformed(bool malformed);
 extern void settings_vibration_test_list_fail_after_found(bool fail);
+extern void settings_vibration_test_fail_timer(bool fail);
+extern bool settings_vibration_test_timer_running(void);
 #endif
 
 #endif
