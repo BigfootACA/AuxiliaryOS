@@ -2389,7 +2389,6 @@ static bool masks_are(pid_t pid, unsigned long long want, bool service_role)
 	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
 		unsigned long long expected = service_role && (i == 0 || i == 3) ?
 			0 : want;
-
 		if (!status_field(pid, names[i], value, sizeof(value)) ||
 		    strtoull(value, NULL, 16) != expected) {
 			printf("  %s is %s, not %016llx\n", names[i],
@@ -2525,9 +2524,9 @@ static void test_service_accounts(void){
 		unsigned long long caps;
 		bool service_role;
 	}units[]={
-		{"dhcpd",993U,1ULL<<13,false},
-		{"dnsd",992U,1ULL<<10,false},
-		{"modemd",991U,0ULL,false},
+		{"dhcpd",993U,1ULL<<13,true},
+		{"dnsd",992U,1ULL<<10,true},
+		{"modemd",991U,0ULL,true},
 		{"ntpd",994U,1ULL<<25,true},
 	};
 	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
