@@ -35,6 +35,7 @@ static int pl01x_configuration_read(struct pl01x_port*port,uint64_t rate,serial_
 		actual.baud_rate=rate/(16U*(divisor+1));
 	}
 	if(!actual.baud_rate)return ENODATA;
+	port->baud_rate=actual.baud_rate;
 	actual.data_bits=5+((lcr&UART01X_LCRH_WLEN)>>UART01X_LCRH_WLEN_SHIFT);
 	actual.stop_bits=lcr&UART01X_LCRH_STP2?SERIAL_STOP_TWO:SERIAL_STOP_ONE;
 	actual.parity=SERIAL_PARITY_NONE;
@@ -81,6 +82,16 @@ int pl01x_get_configuration(device*dev,serial_configuration*configuration){
 	r=pl01x_configuration_read(port,rate,configuration);
 	pl01x_control_end(port,&guard);
 	return r;
+}
+
+int pl01x_initialize_baud(device*dev){
+	struct pl01x_port*port=dev?dev->data:NULL;
+	serial_configuration configuration;
+	uint64_t rate;
+	int r;
+	if(!port||!dev)return EINVAL;
+	if((r=uart_control_clock_rate(dev,"uartclk",true,&rate)))return r;
+	return pl01x_configuration_read(port,rate,&configuration);
 }
 
 static int pl01x_line_configuration(struct pl01x_port*port,const serial_configuration*requested,uint32_t*lcr){

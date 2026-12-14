@@ -5,6 +5,7 @@
 
 #include<assert.h>
 #include<kernel/tty/serial.h>
+#include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/task/sync.h>
@@ -88,6 +89,7 @@
 #define PL010_LCRL_MASK     0xffU
 #define PL01X_FIFO_OLD      16U
 #define PL01X_FIFO_NEW      32U
+#define PL01X_MIN_BAUD      300U
 #define PL01X_PID_REV_SHIFT 4U
 #define PL01X_FIFO_NEW_REV  3U
 
@@ -95,6 +97,8 @@ struct pl01x_port{
 	uintn_t base;
 	device*dev;
 	size_t length;
+	uint32_t baud_rate;
+	uint64_t log_dropped;
 	uint32_t fifo_depth;
 	bool mem32;
 	bool pl011;
@@ -126,6 +130,9 @@ static inline void pl01x_write(struct pl01x_port*port,size_t offset,uint32_t val
 }
 
 extern int pl01x_get_configuration(device*dev,serial_configuration*configuration);
+extern uint64_t pl01x_counter_frequency_from(uint64_t arch_frequency,fdt tree);
+extern uint64_t pl01x_counter_frequency(void);
+extern int pl01x_initialize_baud(device*dev);
 extern int pl01x_set_configuration(device*dev,const serial_configuration*requested,serial_configuration*actual);
 extern int pl01x_get_control(device*dev,uint32_t*control);
 extern int pl01x_set_control(device*dev,uint32_t control);

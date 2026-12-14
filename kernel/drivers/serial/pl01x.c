@@ -21,6 +21,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/task.h>
@@ -29,10 +30,12 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
 #include<kernel/firmware/acpi-input.h>
 #include"pl01x-private.h"
+#include"uart-control.h"
 
 static const char*uart_pl010="ARM PrimeCell PL010 UART";
 static const char*uart_pl011="ARM PrimeCell PL011 UART";
@@ -123,6 +126,83 @@ static void pl01x_write_char(struct pl01x_port*port,uint8_t c){
 	pl01x_write(port,UART01X_DR,c);
 }
 
+#define PL01X_FRAME_BITS 10U
+#define PL01X_TX_TIMEOUT_MS 20U
+#define PL01X_TX_LOCK_TIMEOUT_MS 250U
+
+static uint64_t pl01x_timer_dt_frequency(fdt tree){
+	int node;
+	uint32_t frequency=0;
+	if(unlikely(!tree))return 0;
+	node=fdt_node_offset_by_compatible(tree,-1,"arm,armv8-timer");
+	if(node<0)node=fdt_node_offset_by_compatible(
+		tree,-1,"arm,armv7-timer"
+	);
+	if(node<0||!fdt_is_enabled(tree,node))return 0;
+	if(fdt_getprop_u32(tree,node,"clock-frequency",0,&frequency)!=0)
+		return 0;
+	return frequency;
+}
+
+uint64_t pl01x_counter_frequency_from(uint64_t arch_frequency,fdt tree){
+	if(arch_frequency)return arch_frequency;
+	uint64_t frequency=pl01x_timer_dt_frequency(tree);
+	if(frequency)return frequency;
+	if(kern_panic_in_progress())return 0;
+	return timer_read_freq();
+}
+
+uint64_t pl01x_counter_frequency(void){
+#if defined(__aarch64__)
+	return pl01x_counter_frequency_from(arm_read_cntfrq(),fdt_address);
+#else
+	return pl01x_counter_frequency_from(0,fdt_address);
+#endif
+}
+
+static uint64_t pl01x_counter_read(void){
+#if defined(__aarch64__)
+	return arm_read_cntpct();
+#else
+	return timer_read_tick();
+#endif
+}
+
+static uint64_t pl01x_tx_timeout_ticks(struct pl01x_port*port,size_t length){
+	uint64_t baud=port->baud_rate?:UART_DEFAULT_BAUD;
+	uint64_t frequency=pl01x_counter_frequency();
+	uint64_t wire_ms=((uint64_t)length*PL01X_FRAME_BITS*1000U+baud-1U)/baud;
+	uint64_t timeout_ms=PL01X_TX_TIMEOUT_MS+wire_ms;
+	if(!frequency||timeout_ms>(UINT64_MAX-999U)/frequency)return 0;
+	return (frequency*timeout_ms+999U)/1000U;
+}
+
+static uint64_t pl01x_tx_lock_timeout_ticks(void){
+	uint64_t frequency=pl01x_counter_frequency();
+	if(!frequency)return 0;
+	return (frequency*PL01X_TX_LOCK_TIMEOUT_MS+999U)/1000U;
+}
+
+static bool pl01x_tx_timed_out(uint64_t start,uint64_t timeout,unsigned*spins){
+	if(kern_panic_in_progress())return true;
+	if(timeout)return pl01x_counter_read()-start>=timeout;
+	return !(*spins)--;
+}
+
+static bool pl01x_tx_wait_ready(struct pl01x_port*port,uint32_t mask,
+	uint64_t start,uint64_t timeout,unsigned*spins){
+	while(pl01x_read(port,UART01X_FR)&mask){
+		if(pl01x_tx_timed_out(start,timeout,spins))return false;
+		cpu_relax();
+	}
+	return true;
+}
+
+static uint64_t pl01x_log_dropped(device*dev){
+	struct pl01x_port*port=dev?dev->data:NULL;
+	return port?__atomic_load_n(&port->log_dropped,__ATOMIC_RELAXED):0;
+}
+
 static void pl01x_rx_service(struct pl01x_port*port){
 	bool received=false;
 	uintn_t flags=spinlock_lock_irqsave(&port->rx_lock);
@@ -163,16 +243,25 @@ static bool pl01x_tx_start(struct pl01x_port*port,uint8_t c){
 	return queued;
 }
 
-static void pl01x_tx_poll(struct pl01x_port*port,uint8_t c){
+static bool pl01x_tx_poll(struct pl01x_port*port,uint8_t c){
 	uint16_t value;
 	uintn_t flags=spinlock_lock_irqsave(&port->tx_lock);
+	uint64_t start=pl01x_counter_read(),timeout=pl01x_tx_timeout_ticks(port,SERIAL_RING_SIZE+1U);
+	unsigned spins=PL01X_TX_TIMEOUT_MS*100000U;
 	while(serial_ring_get(&port->tx,&value)){
-		while(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)cpu_relax();
+		if(!pl01x_tx_wait_ready(port,UART01X_FR_TXFF,start,timeout,&spins)){
+			spinlock_unlock_irqrestore(&port->tx_lock,flags);
+			return false;
+		}
 		pl01x_write_char(port,value);
 	}
-	while(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)cpu_relax();
+	if(!pl01x_tx_wait_ready(port,UART01X_FR_TXFF,start,timeout,&spins)){
+		spinlock_unlock_irqrestore(&port->tx_lock,flags);
+		return false;
+	}
 	pl01x_write_char(port,c);
 	spinlock_unlock_irqrestore(&port->tx_lock,flags);
+	return true;
 }
 
 static bool pl01x_irq_handler(unsigned irq,void*arg){
@@ -213,12 +302,17 @@ static bool pl01x_irq_handler(unsigned irq,void*arg){
 
 static int pl01x_tx_wait(device*dev,bool nonblock){
 	struct pl01x_port*port;
+	uint64_t start,timeout;
+	unsigned spins=PL01X_TX_TIMEOUT_MS*100000U;
 	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
+	start=pl01x_counter_read(),timeout=pl01x_tx_timeout_ticks(port,SERIAL_RING_SIZE);
 	if(pl01x_irq_can_run(port))while(!serial_ring_has_space(&port->tx)){
 		if(nonblock)RET(EAGAIN);
+		if(pl01x_tx_timed_out(start,timeout,&spins))RET(ETIMEDOUT);
 		cpu_relax();
 	}else while(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF){
 		if(nonblock)RET(EAGAIN);
+		if(pl01x_tx_timed_out(start,timeout,&spins))RET(ETIMEDOUT);
 		cpu_relax();
 	}
 	RET(0);
@@ -230,12 +324,20 @@ static int pl01x_tx_drain(device*dev){
 	uintn_t flags;
 	if(unlikely(!dev||!(port=dev->data)||!port->base))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&port->tx_lock);
+	uint64_t start=pl01x_counter_read(),timeout=pl01x_tx_timeout_ticks(port,SERIAL_RING_SIZE);
+	unsigned spins=PL01X_TX_TIMEOUT_MS*100000U;
 	while(serial_ring_get(&port->tx,&value)){
-		while(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)cpu_relax();
+		if(!pl01x_tx_wait_ready(port,UART01X_FR_TXFF,start,timeout,&spins)){
+			spinlock_unlock_irqrestore(&port->tx_lock,flags);
+			RET(ETIMEDOUT);
+		}
 		pl01x_write_char(port,value);
 	}
 	pl01x_tx_irq(port,false);
-	while(pl01x_read(port,UART01X_FR)&UART01X_FR_BUSY)cpu_relax();
+	if(!pl01x_tx_wait_ready(port,UART01X_FR_BUSY,start,timeout,&spins)){
+		spinlock_unlock_irqrestore(&port->tx_lock,flags);
+		RET(ETIMEDOUT);
+	}
 	spinlock_unlock_irqrestore(&port->tx_lock,flags);
 	return 0;
 }
@@ -299,7 +401,7 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 		if(unlikely(!pl01x_tx_start(port,c)))ERET(EAGAIN);
 	}else{
 		if(unlikely(nonblock&&(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)))ERET(EAGAIN);
-		pl01x_tx_poll(port,c);
+		if(unlikely(!pl01x_tx_poll(port,c)))ERET(ETIMEDOUT);
 	}
 	errno=0;
 	return 1;
@@ -308,7 +410,41 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 static ssize_t pl01x_log_write(device*dev,const char*str,size_t len){
 	struct pl01x_port*port=dev?dev->data:NULL;
 	size_t done=0;
+	uintn_t flags;
+	bool panic=kern_panic_in_progress();
 	if(unlikely(!port||!port->base||!str))return -EINVAL;
+	if(!panic){
+		uint64_t lock_start=pl01x_counter_read();
+		uint64_t lock_timeout=pl01x_tx_lock_timeout_ticks();
+		unsigned lock_spins=PL01X_TX_TIMEOUT_MS*100000U;
+		flags=irq_save();
+		while(spinlock_trylock(&port->tx_lock)!=0){
+			if(pl01x_tx_timed_out(lock_start,lock_timeout,&lock_spins)){
+				irq_restore(flags);
+				__atomic_add_fetch(&port->log_dropped,len,__ATOMIC_RELAXED);
+				return 0;
+			}
+			cpu_relax();
+		}
+		uint64_t start=pl01x_counter_read();
+		uint64_t timeout=pl01x_tx_timeout_ticks(port,len);
+		unsigned spins=PL01X_TX_TIMEOUT_MS*100000U;
+		while(done<len){
+			if(!pl01x_tx_wait_ready(port,UART01X_FR_TXFF,start,timeout,&spins))goto lost;
+			pl01x_write_char(port,(uint8_t)str[done++]);
+		}
+		if(!pl01x_tx_wait_ready(port,UART01X_FR_BUSY,start,timeout,&spins)){
+			__atomic_add_fetch(&port->log_dropped,len,__ATOMIC_RELAXED);
+			spinlock_unlock_irqrestore(&port->tx_lock,flags);
+			return -ETIMEDOUT;
+		}
+		spinlock_unlock_irqrestore(&port->tx_lock,flags);
+		return (ssize_t)done;
+	lost:
+		if(done<len)__atomic_add_fetch(&port->log_dropped,len-done,__ATOMIC_RELAXED);
+		spinlock_unlock_irqrestore(&port->tx_lock,flags);
+		return (ssize_t)done;
+	}
 	if(spinlock_trylock(&port->tx_lock)!=0)return -EAGAIN;
 	while(done<len){
 		if(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)break;
@@ -354,6 +490,7 @@ static int pl01x_probe(device*dev){
 	port->base=dev->res->base;
 	port->dev=dev;
 	port->length=dev->res->length;
+	port->baud_rate=PL01X_MIN_BAUD;
 	if(dev->acpi){
 		const struct acpi_serial_info*info=dev->acpi->data;
 		if(unlikely(!info||!info->valid))RET(EINVAL);
@@ -380,6 +517,8 @@ static int pl01x_probe(device*dev){
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
 	mutex_init(&port->configuration_lock,"pl01x-configuration");
+	(void)pl01x_initialize_baud(dev);
+	device_defer_supplier(dev,NULL,NULL);
 	port->rx_event=(wait_queue)wait_queue_initiator("pl01x-rx");
 	port->irq=IRQ_SPURIOUS;
 	dev_info(
@@ -424,6 +563,7 @@ static serial_driver pl01x={
 	.putc = pl01x_putc,
 	.log_write = pl01x_log_write,
 	.log_write_panic_safe = true,
+	.log_dropped = pl01x_log_dropped,
 	.getc = pl01x_getc,
 	.tx_wait = pl01x_tx_wait,
 	.tx_drain = pl01x_tx_drain,
