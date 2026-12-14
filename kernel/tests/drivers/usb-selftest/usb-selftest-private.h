@@ -79,6 +79,7 @@ extern void test_usb_ncm_lifecycle(void);
 extern void test_usb_cdc_tx(void);
 extern void test_dwc3_reset_setup_transfer(void);
 extern void test_dwc3_qcom_glue(void);
+extern void test_dwc3_usb2_lpm_create(void);
 extern void test_dwc3_command_recovery(void);
 extern void test_dwc3_ep0_zlp(void);
 extern void test_dwc3_setup_watch(void);

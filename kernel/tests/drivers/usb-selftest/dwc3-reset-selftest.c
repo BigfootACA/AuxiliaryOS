@@ -147,6 +147,77 @@ void test_dwc3_qcom_glue(void){
 	check(!dwc3_gadget_qcom_glue(&dev),"a plain DWC3 node is not Qualcomm glue");
 }
 
+#define DWC3_LPM_TEST_REG_BYTES 0xe000U
+
+static bool dwc3_lpm_case(
+	const char*wrapper_compat,const char*node_compat,
+	bool disable_gadget,bool disable_host,bool expected
+){
+	static uint32_t registers[DWC3_LPM_TEST_REG_BYTES/sizeof(uint32_t)];
+	uint8_t*storage=zalloc(2048);
+	struct device*dev=zalloc(sizeof(*dev));
+	fdt tree=storage;
+	dwc3_gadget*gadget=NULL;
+	int node,child=-1;
+	bool good=false;
+	if(!storage||!dev){
+		check(false,"allocate DWC3 LPM create fixture");
+		free(dev);
+		free(storage);
+		return false;
+	}
+	memset(registers,0,sizeof(registers));
+	registers[DWC3_GSNPSID/4]=0x33313130U;
+	registers[DWC3_GHWPARAMS0/4]=(64U<<24U)|DWC3_GHWPARAMS0_MODE_GADGET;
+	registers[DWC3_GHWPARAMS3/4]=(32U<<12U)|(16U<<18U);
+	snprintf(dev->id,sizeof(dev->id),"dwc3-lpm-test");
+	if(fdt_create_empty_tree(tree,2048))goto out;
+	if(wrapper_compat){
+		node=fdt_add_subnode(tree,0,"usb");
+		if(node<0||fdt_setprop_string(tree,node,"compatible",wrapper_compat))goto out;
+		child=fdt_add_subnode(tree,node,"dwc3");
+		if(child<0||fdt_setprop_string(tree,child,"compatible",node_compat))goto out;
+		node=child;
+	}else{
+		node=fdt_add_subnode(tree,0,"usb");
+		if(node<0||fdt_setprop_string(tree,node,"compatible",node_compat))goto out;
+	}
+	if(disable_gadget&&fdt_setprop(tree,node,"snps,usb2-gadget-lpm-disable",NULL,0))goto out;
+	if(disable_host&&fdt_setprop(tree,node,"snps,usb2-lpm-disable",NULL,0))goto out;
+	dev->of=(of_node){.fdt=&tree,.node=node};
+	if(dma_set_mask_and_coherent(dev,UINT64_MAX))goto out;
+	gadget=dwc3_gadget_create(dev,registers,sizeof(registers));
+	if(!gadget)goto out;
+	dwc3_program_dcfg_locked(gadget);
+	good=gadget->usb2_lpm_disabled==expected&&
+		gadget->gadget.lpm_capable==!expected&&
+		!!(dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_LPM_CAP)==!expected;
+	if(dwc3_gadget_destroy(gadget))good=false;
+	gadget=NULL;
+out:
+	if(gadget)(void)dwc3_gadget_destroy(gadget);
+	free(dev);
+	free(storage);
+	return good;
+}
+
+void test_dwc3_usb2_lpm_create(void){
+	check(dwc3_lpm_case(NULL,"snps,dwc3",false,false,false),
+		"plain DWC3 keeps USB2 gadget LPM");
+	check(dwc3_lpm_case(NULL,"snps,dwc3",true,false,true),
+		"snps,usb2-gadget-lpm-disable disables USB2 gadget LPM");
+	check(dwc3_lpm_case(NULL,"snps,dwc3",false,true,false),
+		"snps,usb2-lpm-disable leaves gadget LPM enabled");
+	check(dwc3_lpm_case("qcom,dwc-usb3-msm","snps,dwc3",false,false,true),
+		"downstream Qualcomm wrapper disables USB2 gadget LPM");
+	check(dwc3_lpm_case("qcom,dwc3","snps,dwc3",false,false,false),
+		"other Qualcomm glue keeps USB2 gadget LPM DT-driven");
+	check(dwc3_lpm_case(NULL,"qcom,snps-dwc3",false,false,false),
+		"flat Qualcomm DWC3 keeps USB2 gadget LPM without the property");
+	check(dwc3_lpm_case(NULL,"qcom,snps-dwc3",true,false,true),
+		"flat Qualcomm DWC3 honors the gadget LPM property");
+}
+
 void test_dwc3_reset_setup_transfer(void){
 	test_dwc3_maximum_speed();
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));

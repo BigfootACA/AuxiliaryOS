@@ -63,6 +63,34 @@ void dwc3_gadget_core_clock(dwc3_gadget*g,unsigned state){
 		dev_dbg(g->dev,"core clock for link state %u: %s",state,strerror(r));
 }
 
+struct dwc3_usb2_lpm_quirk{
+	const char*compatible;
+	bool disable;
+};
+
+static const struct dwc3_usb2_lpm_quirk dwc3_usb2_lpm_quirks[]={
+	/*
+	 * The qcom,dwc-usb3-msm wrapper is a downstream binding: its snps,dwc3
+	 * child omits snps,usb2-gadget-lpm-disable, which mainline Qualcomm
+	 * DTs set on their DWC3 nodes. Plain and mainline nodes stay governed
+	 * by their device tree property.
+	 */
+	{"qcom,dwc-usb3-msm",true},
+};
+
+bool dwc3_gadget_usb2_lpm_quirk(device*dev){
+	fdt tree;
+	int parent;
+	if(!dev||!(tree=of_node_get_fdt(&dev->of))||dev->of.node<0)return false;
+	if((parent=fdt_parent_offset(tree,dev->of.node))<0)return false;
+	for(size_t i=0;i<ARRAYLEN(dwc3_usb2_lpm_quirks);i++){
+		const struct dwc3_usb2_lpm_quirk*quirk=&dwc3_usb2_lpm_quirks[i];
+		if(!fdt_node_check_compatible(tree,parent,quirk->compatible))
+			return quirk->disable;
+	}
+	return false;
+}
+
 bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size){
 	uint64_t end,limit;
 	if(!size||dma==UINT64_MAX||dma>UINT64_MAX-(uint64_t)(size-1U))return false;

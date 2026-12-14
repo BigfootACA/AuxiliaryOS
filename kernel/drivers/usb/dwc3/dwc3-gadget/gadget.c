@@ -981,8 +981,8 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		dwc3_gadget_of_bool(dev,"snps,dis_u1_entry_quirk");
 	g->dis_u2_entry=dwc3_gadget_of_bool(dev,"snps,dis-u2-entry-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_u2_entry_quirk");
-	g->usb2_lpm_disabled = dwc3_gadget_of_bool(dev, "snps,usb2-gadget-lpm-disable") ||
-			      dwc3_gadget_of_bool(dev, "snps,usb2-lpm-disable");
+	g->usb2_lpm_disabled=dwc3_gadget_of_bool(dev,"snps,usb2-gadget-lpm-disable")||
+		dwc3_gadget_usb2_lpm_quirk(dev);
 	g->dis_metastability=dwc3_gadget_of_bool(dev,"snps,dis-metastability-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_metastability_quirk");
 	/*
