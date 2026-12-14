@@ -2483,6 +2483,8 @@ void test_ipcbus_permissions(void){
 		check(false,"create a bus for the IPCBUS permission tests");
 		return;
 	}
+	check(!ipcbus_set_policy(bus,"/ktest/perm/mine",STRANGER,-1),
+		"grant the permission fixture its private creation prefix");
 	test_perm(bus);
 	ipcbus_destroy(bus);
 }
