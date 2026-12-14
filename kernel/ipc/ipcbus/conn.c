@@ -82,6 +82,9 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->rq=wait_queue_initiator("ipcbus-recv");
 	conn->queue=list_queue_initiator;
 	conn->watches=list_queue_initiator;
+	conn->shutdown_trash=list_queue_initiator;
+	conn->shutdown_calls=list_queue_initiator;
+	conn->shutdown_watches=list_queue_initiator;
 	conn->anchors=list_queue_initiator;
 	conn->reservations=list_queue_initiator;
 	conn->leases=list_queue_initiator;
@@ -402,24 +405,23 @@ static void fire_watches(ipcbus_conn*conn,list_queue*watches){
 	}
 }
 
-void ipcbus_conn_shutdown(ipcbus_conn*conn){
-	list_queue trash=list_queue_initiator,calls=list_queue_initiator,watches;
+bool ipcbus_conn_shutdown_begin(ipcbus_conn*conn){
 	list*l;
 	spinlock_lock(&conn->lock);
 	if(conn->closed){
 		spinlock_unlock(&conn->lock);
-		return;
+		return false;
 	}
 	__atomic_store_n(&conn->closed,true,__ATOMIC_RELEASE);
 	// the list's reference goes with each watch to fire_watches
-	watches=conn->watches;
+	conn->shutdown_watches=conn->watches;
 	conn->watches=list_queue_initiator;
-	for(l=watches.head;l;l=list_next(l))
+	for(l=conn->shutdown_watches.head;l;l=list_next(l))
 		container_of(l,ipcbus_kwatch,node)->listed=false;
 	while((l=conn->queue.head)){
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
-		if(q->kind==IPCBUS_Q_DESC)ipcbus_conn_discard_locked(conn,container_of(q,ipcbus_desc,q),&trash);
-		else ipcbus_conn_discard_ctl_locked(conn,q,&trash);
+		if(q->kind==IPCBUS_Q_DESC)ipcbus_conn_discard_locked(conn,container_of(q,ipcbus_desc,q),&conn->shutdown_trash);
+		else ipcbus_conn_discard_ctl_locked(conn,q,&conn->shutdown_trash);
 	}
 	// every call still waiting for this bus to answer it fails
 	for(size_t i=0;i<conn->calls.nbuckets;i++){
@@ -427,7 +429,7 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 			list*next=list_next(l);
 			ipcbus_pending*p=container_of(l,ipcbus_pending,snode);
 			p->in_server=false;
-			list_queue_push(&calls,&p->snode);
+			list_queue_push(&conn->shutdown_calls,&p->snode);
 			l=next;
 		}
 		conn->calls.buckets[i]=NULL;
@@ -435,12 +437,23 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 	conn->calls.count=0;
 	conn->ncalls=0;
 	spinlock_unlock(&conn->lock);
+	return true;
+}
+
+void ipcbus_conn_shutdown_finish(ipcbus_conn*conn){
+	list*l;
+	ipcbus_conn*owner=conn;
 	ipcbus_path_disconnect(conn);
 	wait_queue_wake(&conn->rq);
-	ipcbus_conn_flush(conn,&trash);
-	while((l=list_queue_pop(&calls)))
+	ipcbus_conn_flush(conn,&conn->shutdown_trash);
+	while((l=list_queue_pop(&conn->shutdown_calls)))
 		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
-	fire_watches(conn,&watches);
+	fire_watches(owner,&conn->shutdown_watches);
+}
+
+void ipcbus_conn_shutdown(ipcbus_conn*conn){
+	if(!ipcbus_conn_shutdown_begin(conn))return;
+	ipcbus_conn_shutdown_finish(conn);
 }
 
 static void emit(struct ipcbus_recv_ent*ent,uint32_t type,uint64_t cookie,int64_t arg){

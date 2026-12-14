@@ -293,6 +293,10 @@ struct ipcbus_conn{
 	unsigned ncalls;
 	// kernel code told when it closes, ipcbus_kwatch, under lock
 	list_queue watches;
+	// shutdown work stolen by ipcbus_conn_shutdown_begin, outside conn->lock
+	list_queue shutdown_trash;
+	list_queue shutdown_calls;
+	list_queue shutdown_watches;
 	list_queue anchors;
 	list_queue reservations;
 	list_queue leases;
@@ -827,6 +831,8 @@ extern ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error);
 extern ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn);
 extern void ipcbus_kwatch_put(ipcbus_kwatch*w);
 extern void ipcbus_conn_put(ipcbus_conn*conn);
+extern bool ipcbus_conn_shutdown_begin(ipcbus_conn*conn);
+extern void ipcbus_conn_shutdown_finish(ipcbus_conn*conn);
 extern void ipcbus_conn_shutdown(ipcbus_conn*conn);
 extern ipcbus_conn*ipcbus_conn_from_file(file*fo);
 extern int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out);
