@@ -498,6 +498,11 @@ static int shmem_truncate(file*fo,uint64_t size){
 	shmem_drop_tail(object,size);
 	object->size=size;
 	spinlock_unlock(&object->lock);
+	/*
+	 * Direct mappings of this object are invalidated by filemap_truncate_locked().
+	 * Views onto it are sealed against shrinking (ipcbus windows) or map the
+	 * backing file itself (audio, media), so no view walk is needed here.
+	 */
 	r=filemap_truncate_locked(&object->mapping,size);
 	filemap_truncate_unlock(&object->mapping);
 	fo->mapping_truncate_done=true;

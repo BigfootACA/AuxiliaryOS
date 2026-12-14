@@ -13,9 +13,11 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/signal.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
@@ -185,6 +187,91 @@ out:
 	mm_unref(parent);
 }
 
+static bool shared_eof_raises_sigbus(mm_struct*mm,uintn_t address){
+	task*current=task_current();
+	mm_struct*saved_mm;
+	signal_state*saved_signals,*test_signals;
+	fault_info fi={.addr=address,.kind=FAULT_TRANSLATION,.user=true};
+	bool handled,bus_signal;
+	uintn_t flags;
+	if(!current||!(test_signals=signal_state_new()))return false;
+	spinlock_lock(&test_signals->lock);
+	test_signals->blocked|=sigmask(SIGBUS);
+	spinlock_unlock(&test_signals->lock);
+	saved_mm=current->mm;
+	saved_signals=current->signals;
+	current->mm=mm_ref(mm);
+	current->signals=test_signals;
+	handled=mm_user_fault(&fi);
+	flags=spinlock_lock_irqsave(&test_signals->lock);
+	bus_signal=(test_signals->pending&sigmask(SIGBUS))&&
+		test_signals->info[SIGBUS-1].si_signo==SIGBUS&&
+		test_signals->info[SIGBUS-1].si_code==BUS_ADRERR&&
+		test_signals->info[SIGBUS-1].fault.si_addr==address;
+	spinlock_unlock_irqrestore(&test_signals->lock,flags);
+	current->signals=saved_signals;
+	current->mm=saved_mm;
+	mm_unref(mm);
+	signal_state_free(test_signals);
+	return handled&&bus_signal;
+}
+
+static void test_shmem_shared_truncate_range(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	const uintn_t base=0x32600000;
+	uint8_t first=0x41,second=0x42,readback=0;
+	if(!check((mm=mm_new())!=NULL,
+		"create an address space for shared truncate range"))return;
+	if(!check(!shmem_file_create(
+		"shared-truncate-range",2*PAGE_SIZE,FILE_READ|FILE_WRITE,&fo
+	)&&!mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)&&
+		!mm_write_user(mm,base,&first,sizeof(first))&&
+		!mm_write_user(mm,base+PAGE_SIZE,&second,sizeof(second)),
+		"map and populate a two-page shared file"))goto out;
+	if(!check(!file_truncate(fo,PAGE_SIZE),
+		"truncate the shared file at a page boundary"))goto out;
+	check(mm_mapped_pages(mm)==1,
+		"shared truncate keeps resident pages below the boundary mapped");
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&readback==first,
+		"shared mapping retains pages before the truncate boundary");
+	check(shared_eof_raises_sigbus(mm,base+PAGE_SIZE),
+		"shared mapping raises SIGBUS beyond the truncated EOF");
+out:
+	mm_unref(mm);
+	if(fo)file_unref(fo);
+}
+
+static void test_tmpfs_shared_truncate_range(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	const uintn_t base=0x32640000;
+	uint8_t first=0x51,second=0x52,readback=0;
+	if(!check((mm=mm_new())!=NULL,
+		"create an address space for shared tmpfs truncate"))return;
+	if(!check(!file_open(
+		NULL,&fo,"/dev/kreview-shared-truncate",FILE_RW|FILE_CREATE|FILE_EXCL
+	)&&!file_truncate(fo,2*PAGE_SIZE)&&
+		!mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)&&
+		!mm_write_user(mm,base,&first,sizeof(first))&&
+		!mm_write_user(mm,base+PAGE_SIZE,&second,sizeof(second)),
+		"map and populate a two-page shared tmpfs file"))goto out;
+	if(!check(!file_truncate(fo,PAGE_SIZE),
+		"truncate the shared tmpfs file at a page boundary"))goto out;
+	check(mm_mapped_pages(mm)==1,
+		"shared tmpfs truncate keeps resident pages below the boundary mapped");
+	check(!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&readback==first,
+		"shared tmpfs mapping retains pages before the truncate boundary");
+	check(shared_eof_raises_sigbus(mm,base+PAGE_SIZE),
+		"shared tmpfs mapping raises SIGBUS beyond the truncated EOF");
+out:
+	mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
 static uintn_t mempolicy_fault_address;
 static mm_struct*mempolicy_fault_mm;
 static bool mempolicy_hook_ran;
@@ -320,6 +407,8 @@ static int kreview_mm_selftest(void){
 	test_pinned_merge_final_release();
 	test_shmem_kmap_first_failure();
 	test_clone_registry_publication();
+	test_shmem_shared_truncate_range();
+	test_tmpfs_shared_truncate_range();
 	test_page_nid_after_unlock();
 	test_get_mempolicy_after_unlock();
 	test_get_mempolicy_error_release();
