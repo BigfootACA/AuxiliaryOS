@@ -342,8 +342,9 @@ int window_method_caps(window_request*request){
 	screen_info output_info;
 	uint32_t rotation=0;
 	size_t logical_width=0,logical_height=0;
-	display_device*display=windowdev->display->data;
+	display_device*display=display_from_device(windowdev->display);
 	int r;
+	if(unlikely(!display))return ENODEV;
 	if((r=display_get_geometry_snapshot(windowdev->display,&snapshot))!=0)return r;
 	safe_area=snapshot.safe_area,mode=snapshot.mode,output_info=snapshot.scanout;
 	width_mm=snapshot.width_mm,height_mm=snapshot.height_mm;
