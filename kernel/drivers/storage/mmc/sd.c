@@ -19,18 +19,11 @@
 #define SD_R1 (MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE)
 #define SD_R2 (MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_136)
 
-static void sd_command_done(mmc_request*request){
-	complete(request->private);
-}
-
 static int sd_command(mmc_host*host,unsigned opcode,uint32_t arg,uint32_t flags,uint32_t*response){
-	completion done;
 	mmc_command command={.opcode=opcode,.arg=arg,.flags=flags};
-	mmc_request request={.cmd=&command,.done=sd_command_done,.private=&done};
+	mmc_request request={.cmd=&command};
 	int r;
-	completion_init(&done,"sd-command");
-	if((r=mmc_submit_request(host,&request))!=0)return r;
-	while(wait_for_completion_uninterruptible(&done)!=0)task_yield();
+	if((r=mmc_wait_for_req(host,&request))!=0)return r;
 	if(command.error)return command.error;
 	if(opcode==55&&!(command.resp[0]&BIT(5)))return ENOTSUP;
 	if((flags&MMC_RSP_OPCODE)&&!(flags&MMC_RSP_136)&&opcode!=3&&opcode!=8&&
