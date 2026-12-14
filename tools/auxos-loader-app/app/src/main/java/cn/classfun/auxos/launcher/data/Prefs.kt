@@ -30,10 +30,6 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("adb_keys", true)
         set(v) = sp.edit { putBoolean("adb_keys", v) }
 
-    var fullMem: Boolean
-        get() = sp.getBoolean("full_mem", true)
-        set(v) = sp.edit { putBoolean("full_mem", v) }
-
     var keepDisplay: Boolean
         get() = sp.getBoolean("keep_display", true)
         set(v) = sp.edit { putBoolean("keep_display", v) }

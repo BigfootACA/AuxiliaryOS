@@ -50,7 +50,7 @@ Gradle 编出来的 `auxkexec-load` 和 `libauxkexec-load.so` 在
 
 ```sh
 adb push auxkexec-load libauxkexec-load.so /data/local/tmp/akl/
-adb shell su -c '/data/local/tmp/akl/auxkexec-load -n -a auto -c "loglevel=6" /data/local/tmp/kernel'
+adb shell su -c '/data/local/tmp/akl/auxkexec-load -n -a auto -R -c "loglevel=6" /data/local/tmp/kernel'
 ```
 
 `-n` 只规划不动内核模块。不给 INITRAMFS 参数就是不带 initramfs 启动。

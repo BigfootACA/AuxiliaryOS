@@ -39,7 +39,6 @@ class HomeActions(
     val openKernelPicker: () -> Unit,
     val addInitramfs: () -> Unit,
     val removeInitramfs: () -> Unit,
-    val toggleFullMem: () -> Unit,
     val toggleKeepDisplay: () -> Unit,
     val openCmdline: () -> Unit,
     val boot: () -> Unit,
@@ -82,8 +81,6 @@ fun ImagesCard(s: UiState, a: HomeActions, modifier: Modifier = Modifier) {
 fun OptionsCard(s: UiState, a: HomeActions, modifier: Modifier = Modifier) {
     Card(modifier) {
         CardLabel("启动选项")
-        ToggleRow("全内存模式", s.fullMem, a.toggleFullMem, "把 Android 空出的内存都交给 AuxOS")
-        Divider()
         ToggleRow("保持显示", s.keepDisplay, a.toggleKeepDisplay, "跳转时不关屏，AuxOS 直接接管")
         Divider()
         ChevronRow("内核命令行", a.openCmdline)

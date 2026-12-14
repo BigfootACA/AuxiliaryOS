@@ -160,7 +160,7 @@ done
 check "initrd-start points at the new initramfs" sh -c "[ \"\$(fdtget -t x '$work/out.dtb' /chosen linux,initrd-start)\" = '0 b7fff000' ]"
 
 # -a auto: the module places all three when arming; a dry run only sizes them
-check "-a auto plans without addresses" run base good -a auto
+check "-a auto plans without addresses" run base good -a auto -R
 check "-a auto leaves placement to the module" has "placement: by the module when arming"
 
 # fail closed on placements the loader cannot know
@@ -182,7 +182,7 @@ for bad in big nosize res2 short pages64k flagbits; do
 done
 check "text_offset 0 at a non-2 MB base is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xa8080000 '$work/good' '$work/initramfs'" "$loader"
 check "text_offset 0x80000 at 0xa8080000 is planned" run base offset -a 0xa8080000
-check "-a auto refuses a nonzero text_offset" fails run base offset -a auto
+check "-a auto refuses a nonzero text_offset" fails run base offset -a auto -R
 check "-a auto names the text_offset rule" has "needs text_offset 0"
 
 # the loader's own range check, and -f leaving it to the module
@@ -311,6 +311,12 @@ check "build-gki.sh --check refuses a KMI it knows no struct module size for" \
 # the tree is always the running kernel's: no option names another
 check "-t is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -t '$work/base.dtb' -c a '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "-l is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -l '$work/base.dtb' -c a '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "-r without -a auto is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -r 64 '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "-R with -r is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a auto -R -r 64 '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "-a auto without -r or -R is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a auto '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "loglevel above 6 is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c 'console=tty0 loglevel=7' '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "an invalid loglevel is a usage error" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c 'loglevel=-1' '$work/good' '$work/initramfs' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "loglevel 6 is accepted" sh -c "KIA_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c 'loglevel=6' '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'bootargs  loglevel=6' '$work/out'" "$loader"
 cp "$work/base.dtb" "$work/short.dtb" && truncate -s 64 "$work/short.dtb"
 check "a live tree shorter than its header says is refused" sh -c "! KIA_TEST_LIVE_FDT='$work/short.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'not a valid FDT' '$work/out'" "$loader"
 

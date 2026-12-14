@@ -45,6 +45,7 @@
  *
  * The parts of the work are listed in kexec-into-auxos-load.h.
  */
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +54,38 @@
 #include <libfdt.h>
 #include "kexec-into-auxos-load.h"
 #include "kexec-into-auxos-rtc.h"
+
+static bool bad_loglevel(const char *cmdline)
+{
+	const char *cur = cmdline;
+
+	while (*cur) {
+		const char *end, *value;
+		char *stop;
+		unsigned long number;
+
+		while (*cur == ' ' || *cur == '\t' || *cur == '\n')
+			cur++;
+		if (!*cur)
+			break;
+		end = cur;
+		while (*end && *end != ' ' && *end != '\t' && *end != '\n')
+			end++;
+		if ((size_t)(end - cur) > strlen("loglevel=") &&
+		    !strncmp(cur, "loglevel=", strlen("loglevel="))) {
+			value = cur + strlen("loglevel=");
+			for (const char *scan = value; scan < end; scan++)
+				if (*scan < '0' || *scan > '9')
+					return true;
+			errno = 0;
+			number = strtoul(value, &stop, 10);
+			if (errno || stop != end || number > 6)
+				return true;
+		}
+		cur = end;
+	}
+	return false;
+}
 
 int main(int argc, char **argv)
 {
@@ -127,6 +160,18 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: %s -c CMDLINE [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
 		return 2;
 	}
+	if (ram_mb && !auto_place) {
+		fputs("-r needs -a auto\n", stderr);
+		return 2;
+	}
+	if (full_mem && ram_mb) {
+		fputs("-R needs -a auto and no -r\n", stderr);
+		return 2;
+	}
+	if (auto_place && !ram_mb && !full_mem) {
+		fputs("-a auto needs -r or -R\n", stderr);
+		return 2;
+	}
 	if ((r = read_file(argv[optind], &image, 0)) || (r = read_file(argv[optind + 1], &initrd, 0)) ||
 	    (r = read_file(tree_path, &tree, 0))) {
 		fprintf(stderr, "read: %s\n", strerror(-r));
@@ -148,6 +193,10 @@ int main(int argc, char **argv)
 		strcat(full_cmdline, param);
 	}
 	cmdline = full_cmdline;
+	if (bad_loglevel(cmdline)) {
+		fputs("loglevel must be between 0 and 6\n", stderr);
+		return 2;
+	}
 
 	{
 		/*
@@ -268,16 +317,12 @@ int main(int argc, char **argv)
 	plan.range[2].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : dtb_addr;
 	plan.range[2].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K);
 	if (ram_mb) {
-		if (!auto_place) {
-			fputs("-r needs -a auto\n", stderr);
-			return 2;
-		}
 		/* room for the rewritten /memory */
 		plan.range[2].len += RAM_TREE_SLACK;
 		plan.ram_want = ram_mb << 20;
 	}
 	if (full_mem) {
-		if (!auto_place || ram_mb) {
+		if (!auto_place) {
 			fputs("-R needs -a auto and no -r\n", stderr);
 			return 2;
 		}

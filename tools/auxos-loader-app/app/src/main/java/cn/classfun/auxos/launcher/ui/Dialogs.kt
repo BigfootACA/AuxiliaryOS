@@ -222,7 +222,6 @@ fun ConfirmDialog(s: UiState, sheetWidth: Boolean, onCancel: () -> Unit, onBoot:
             ) {
                 SummaryRow("内核", s.kernelName())
                 SummaryRow("initramfs", s.initramfs ?: "未添加")
-                SummaryRow("全内存模式", if (s.fullMem) "开" else "关")
                 SummaryRow("带入 adb 授权", if (s.adbKeys) "开" else "关")
                 SummaryRow("保持显示", if (s.keepDisplay) "开" else "关")
             }

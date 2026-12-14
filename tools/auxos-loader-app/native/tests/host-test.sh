@@ -167,7 +167,7 @@ cp "$work/base.dtb" "$work/short.dtb" && truncate -s 64 "$work/short.dtb"
 check "a live tree shorter than its header says is refused" sh -c "! AKL_TEST_LIVE_FDT='$work/short.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'not a valid FDT' '$work/out'" "$loader"
 
 # -a auto: the module places all three when arming; a dry run only sizes them
-check "-a auto plans without addresses" run base good -a auto
+check "-a auto plans without addresses" run base good -a auto -R
 check "-a auto leaves placement to the module" has "placement: by the module when arming"
 
 # fail closed on placements the loader cannot know
@@ -189,7 +189,7 @@ for bad in big nosize res2 short pages64k flagbits; do
 done
 check "text_offset 0 at a non-2 MB base is refused" sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xa8080000 '$work/good' '$work/initramfs'" "$loader"
 check "text_offset 0x80000 at 0xa8080000 is planned" run base offset -a 0xa8080000
-check "-a auto refuses a nonzero text_offset" fails run base offset -a auto
+check "-a auto refuses a nonzero text_offset" fails run base offset -a auto -R
 check "-a auto names the text_offset rule" has "needs text_offset 0"
 
 # the loader's own range check, and -f leaving it to the module
@@ -204,7 +204,7 @@ check "the tree sits below the initramfs limit" has "tree      [0xb7e00000"
 for p in linux,initrd-start linux,initrd-end; do
 	check "/chosen $p from Android is dropped" sh -c "! fdtget '$work/out.dtb' /chosen $p"
 done
-check "-a auto plans without an initramfs" run_bare base good -a auto
+check "-a auto plans without an initramfs" run_bare base good -a auto -R
 check "-a auto sizes no initramfs" has "initramfs none"
 printf '' > "$work/empty"
 check "an empty initramfs file is refused" sh -c "! AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -c a '$work/good' '$work/empty' >'$work/out' 2>&1 && grep -qF 'the initramfs is empty' '$work/out'" "$loader"
@@ -220,6 +220,12 @@ check "slot_suffix reaches bootargs" sh -c "fdtget -t s '$work/out.dtb' /chosen 
 # options that do not go together
 check "-r without -a auto is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -c a -r 64 '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "-R with -r is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -c a -a auto -R -r 64 '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "-a auto without -r or -R is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -P none -G none -c a -a auto '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "loglevel above 6 is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -P none -G none -c 'console=tty0 loglevel=7' '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "an invalid loglevel is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -P none -G none -c 'loglevel=-1' '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
+check "loglevel 6 is accepted" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -m '$work/cma' -b none -i '$work/iomem' -P none -G none -o '$work/out.dtb' -c 'loglevel=6' '$work/good' '$work/initramfs' >'$work/out' 2>&1 && grep -qF 'bootargs  loglevel=6' '$work/out'" "$loader"
+printf 'loglevel=7\n' > "$work/cmdline7"
+check "a bootloader loglevel above 6 is a usage error" sh -c "AKL_TEST_LIVE_FDT='$work/base.dtb' \"\$0\" -n -P '$work/cmdline7' -G none -p loglevel -c auxos '$work/good' >/dev/null 2>&1; [ \$? -eq 2 ]" "$loader"
 check "insmod of a non-ELF file is refused" sh -c "! \"\$0\" insmod '$work/good' >/dev/null 2>&1" "$loader"
 
 # insmod's ELF checks: section and string offsets that wrap or run past the file

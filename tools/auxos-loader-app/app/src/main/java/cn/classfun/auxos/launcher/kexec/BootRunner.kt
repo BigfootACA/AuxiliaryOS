@@ -44,9 +44,9 @@ class BootRunner(private val context: Context) {
          * init stops services and calls reboot(2) with the trigger.
          */
         const val JUMP = "svc power reboot $TRIGGER"
-        /** a Xiaomi kernel's camera reserve pool: 0 frees what it holds */
+        /** a vendor kernel's camera reserve pool: 0 frees what it holds */
         const val RESERVE_POOL = "/sys/kernel/reserve_pool/enable"
-        /** a Xiaomi kernel's reclaim page pool: efficiency 0 stops refills, cleanup frees it */
+        /** a vendor kernel's reclaim page pool: efficiency 0 stops refills, cleanup frees it */
         const val MI_RECLAIM = "/sys/kernel/mi_reclaim/info"
         /** the pids of every process holding a Gunyah VM open (a VMM such as qcrosvm) */
         const val FIND_VMS = "vms=; for p in /proc/[0-9]*; do " +
@@ -144,7 +144,7 @@ class BootRunner(private val context: Context) {
             listener.step(STEP_JUMP)
             // full-memory mode hands AuxOS every page Android provably owns at
             // the jump: write back, drop the page cache and compact first. A
-            // Xiaomi kernel keeps a camera reserve pool and a reclaim page pool
+            // vendor kernel keeps a camera reserve pool and a reclaim page pool
             // allocated; turned off, their pages go back to the free lists. A
             // Gunyah VM keeps the memory lent to it until its VMM exits: end each
             // VMM, so its driver stops the VM and takes that memory back. The

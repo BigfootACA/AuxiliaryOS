@@ -78,6 +78,38 @@ int akl_disarm(const char *device, akl_log_fn log, void *ctx)
 	return AKL_OK;
 }
 
+static bool bad_loglevel(const char *cmdline)
+{
+	const char *cur = cmdline;
+
+	while (*cur) {
+		const char *end, *value;
+		char *stop;
+		unsigned long number;
+
+		while (*cur == ' ' || *cur == '\t' || *cur == '\n')
+			cur++;
+		if (!*cur)
+			break;
+		end = cur;
+		while (*end && *end != ' ' && *end != '\t' && *end != '\n')
+			end++;
+		if ((size_t)(end - cur) > strlen("loglevel=") &&
+		    !strncmp(cur, "loglevel=", strlen("loglevel="))) {
+			value = cur + strlen("loglevel=");
+			for (const char *scan = value; scan < end; scan++)
+				if (*scan < '0' || *scan > '9')
+					return true;
+			errno = 0;
+			number = strtoul(value, &stop, 10);
+			if (errno || stop != end || number > 6)
+				return true;
+		}
+		cur = end;
+	}
+	return false;
+}
+
 int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 {
 	static const struct blob no_initrd = { NULL, 0 };
@@ -117,6 +149,11 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		ret = AKL_USAGE;
 		goto out;
 	}
+	if (auto_place && !o->ram_mb && !o->full_mem) {
+		err(a, "-a auto needs -r or -R");
+		ret = AKL_USAGE;
+		goto out;
+	}
 	if ((r = read_blob(o->image, &image)) ||
 	    (o->initramfs && (r = read_blob(o->initramfs, &initrd))) ||
 	    (r = read_blob(tree_path, &tree))) {
@@ -134,6 +171,11 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	cmdline = calloc(1, 4096);
 	if (!cmdline || build_cmdline(a, cmdline, 4096))
 		goto out;
+	if (bad_loglevel(cmdline)) {
+		err(a, "loglevel must be between 0 and 6");
+		ret = AKL_USAGE;
+		goto out;
+	}
 
 	{
 		/*

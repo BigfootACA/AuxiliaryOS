@@ -42,7 +42,6 @@ data class UiState(
     /** null: the built-in AuxOS */
     val kernel: String? = null,
     val initramfs: String? = null,
-    val fullMem: Boolean = true,
     val keepDisplay: Boolean = true,
     /** hand Android's authorized adb hosts over to AuxOS */
     val adbKeys: Boolean = true,
@@ -79,7 +78,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         UiState(
             kernel = prefs.kernel,
             initramfs = prefs.initramfs,
-            fullMem = prefs.fullMem,
             keepDisplay = prefs.keepDisplay,
             adbKeys = prefs.adbKeys,
             cmdline = prefs.cmdline,
@@ -163,12 +161,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(adbKeys = v) }
     }
 
-    fun toggleFullMem() {
-        val v = !_state.value.fullMem
-        prefs.fullMem = v
-        _state.update { it.copy(fullMem = v) }
-    }
-
     fun toggleKeepDisplay() {
         val v = !_state.value.keepDisplay
         prefs.keepDisplay = v
@@ -223,13 +215,19 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(overlay = Overlay.None, message = "找不到内核镜像") }
             return
         }
+        // one line for the kernel, whatever the text box held
+        val cmdline = s.cmdline.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        val problem = cmdlineError(cmdline)
+        if (problem != null) {
+            _state.update { it.copy(overlay = Overlay.None, message = "命令行无效：$problem") }
+            return
+        }
         val plan = BootRunner.Plan(
             kernel = kernel,
             initramfs = store.find(ImageKind.Initramfs, s.initramfs),
             adbKeys = s.adbKeys,
-            // one line for the kernel, whatever the text box held
-            cmdline = s.cmdline.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "),
-            fullMem = s.fullMem,
+            cmdline = cmdline,
+            fullMem = true,
             keepDisplay = s.keepDisplay,
             device = s.device,
             module = s.device.kmi?.let { store.module(it) },
@@ -289,10 +287,20 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val CMDLINE_MAX = 2048
 
+        private fun loglevelError(c: String): String? {
+            for (token in c.split(Regex("\\s+"))) {
+                if (!token.startsWith("loglevel=")) continue
+                val raw = token.substringAfter("loglevel=")
+                val v = if (raw.isNotEmpty() && raw.all { it in '0'..'9' }) raw.toIntOrNull() else null
+                if (v == null || v !in 0..6) return "loglevel 必须是 0–6"
+            }
+            return null
+        }
+
         fun cmdlineError(c: String): String? = when {
             c.any { it.code !in 0x20..0x7e && it != '\n' } -> "只能使用 ASCII 字符"
             c.length > CMDLINE_MAX -> "超过 $CMDLINE_MAX 字节"
-            else -> null
+            else -> loglevelError(c)
         }
     }
 }

@@ -54,7 +54,6 @@ import cn.classfun.auxos.launcher.data.StoredImage
 class SettingsActions(
     val back: () -> Unit,
     val pickSection: (Section) -> Unit,
-    val toggleFullMem: () -> Unit,
     val toggleKeepDisplay: () -> Unit,
     val toggleAdbKeys: () -> Unit,
     val openCmdline: () -> Unit,
@@ -80,8 +79,6 @@ private fun kindLabel(kind: ImageKind) = when (kind) {
 private fun OptionsSection(s: UiState, a: SettingsActions, withCmdline: Boolean) {
     Card(Modifier.widthIn(max = 640.dp)) {
         if (withCmdline) CardLabel("默认启动选项")
-        ToggleRow("全内存模式", s.fullMem, a.toggleFullMem)
-        Divider()
         ToggleRow("保持显示", s.keepDisplay, a.toggleKeepDisplay)
         Divider()
         ToggleRow(
@@ -254,7 +251,7 @@ fun SettingsTablet(s: UiState, a: SettingsActions, c: CmdlineActions, navWidth: 
 }
 
 val CMDLINE_PRESETS = listOf(
-    "loglevel=7", "panic=0", "bootlogo=0", "qcom_ufs.readonly=1", "usb_gadget_functions=adb", "keep_bootcon",
+    "loglevel=6", "panic=0", "bootlogo=0", "qcom_ufs.readonly=1", "usb_gadget_functions=adb", "keep_bootcon",
 )
 
 /** Adds or removes [p]; adding replaces another value of the same key. */
