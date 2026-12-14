@@ -437,6 +437,79 @@ static int dir_capacity(fat_node*dir,uint32_t*slots,uint32_t*clusters){
 	return 0;
 }
 
+static int clean_lfn_slots(fat_node*dir,const uint32_t*slots,size_t count){
+	uint8_t raw[32];
+	int r;
+	for(size_t i=0;i<count;i++){
+		if((r=fat_dir_slot_read(dir->sb,dir,slots[i],raw))!=0)return r;
+		if(raw[0]==0||raw[0]==0xe5)continue;
+		raw[0]=0xe5;
+		if((r=fat_dir_slot_write(dir->sb,dir,slots[i],raw))!=0)return r;
+	}
+	return 0;
+}
+
+int fat_dir_clean_orphans(fat_node*dir){
+	fat_super*sb=dir?dir->sb:NULL;
+	uint32_t slots=0,clusters=0,index,pending[20];
+	uint16_t lfn[260],piece[13];
+	uint8_t raw[32],checksum=0,expected=0;
+	size_t pending_count=0,count=0,pos;
+	bool have=false,valid=false;
+	int r;
+	if(unlikely(!sb||!dir||!dir->directory))RET(EINVAL);
+	if(unlikely((r=dir_capacity(dir,&slots,&clusters)))!=0)RET(r);
+	for(index=0;index<slots;index++){
+		r=fat_dir_slot_read(sb,dir,index,raw);
+		if(r==ENOENT)break;
+		if(r)return r;
+		if(raw[0]==0)break;
+		if(raw[0]==0xe5){
+			if(pending_count&&(r=clean_lfn_slots(dir,pending,pending_count)))return r;
+			pending_count=0,have=false,valid=false,expected=0,count=0;
+			continue;
+		}
+		if(raw[11]==FAT_ATTR_LFN){
+			uint8_t ordinal=raw[0]&0x1f;
+			if((raw[0]&FAT_LFN_LAST)&&ordinal&&ordinal<=20){
+				if(pending_count&&(r=clean_lfn_slots(dir,pending,pending_count)))return r;
+				memset(lfn,0xff,sizeof(lfn));
+				pending_count=0;
+				have=true,valid=!raw[12]&&!fat_get_le16(raw+26);
+				expected=ordinal,checksum=raw[13],count=0;
+			}else if(
+				!have||!valid||!ordinal||ordinal!=expected||
+				raw[12]||fat_get_le16(raw+26)||raw[13]!=checksum
+			){
+				have=false,valid=false;
+			}
+			if(pending_count==ARRAYLEN(pending)){
+				if((r=clean_lfn_slots(dir,pending,pending_count)))return r;
+				pending_count=0,have=false,valid=false,expected=0,count=0;
+			}
+			pending[pending_count++]=index;
+			if(valid){
+				lfn_piece(raw,piece);
+				pos=(size_t)(ordinal-1)*13;
+				if(pos+13>ARRAYLEN(lfn))have=false,valid=false;
+				else memcpy(lfn+pos,piece,sizeof(piece));
+				if(valid)expected--,count++;
+			}
+			continue;
+		}
+		if(pending_count){
+			bool keep=have&&valid&&!expected&&!(raw[11]&FAT_ATTR_VOLUME)&&
+				checksum==short_checksum(raw)&&
+				lfn_terminated(lfn,count*13);
+			if(!keep&&(r=clean_lfn_slots(dir,pending,pending_count)))return r;
+			pending_count=0;
+		}
+		have=false,valid=false,expected=0,count=0;
+	}
+	if(pending_count&&(r=clean_lfn_slots(dir,pending,pending_count)))return r;
+	return 0;
+}
+
 static int find_slots(
 	fat_node*dir,uint32_t needed,uint32_t*first,uint32_t*end,uint32_t*limit
 ){

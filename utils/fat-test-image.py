@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import argparse
+import errno
 import os
 import shutil
 import struct
@@ -98,9 +99,42 @@ HOST_PATTERN_SIZE = 65537
 GUEST_PATTERN_SIZE = 131073
 FRAGMENT_SIZE = 262144
 
+CRASH_COMMITTED_SIZE = 512
+CRASH_GROW_SIZE = 512
+CRASH_TRUNC_SIZE = 3000
+CRASH_TRUNC_NEW = 600
+CRASH_RENAME_SIZE = 1024
+CRASH_GROW_NAME = "GROW.BIN"
+CRASH_TRUNC_NAME = "TRUNC.BIN"
+CRASH_COMMITTED_NAME = "COMMITTED.BIN"
+CRASH_RENAME_SRC = "multi-slot-rename-source-file-one-with-extra-characters.dat"
+CRASH_RENAME_DST = "multi-slot-rename-destination-file-two-with-extra-characters.dat"
+CRASH_TYPES = {
+    12: {
+        "sectors": 2048,
+        "mkfs": ("-F", "12", "-S", "512", "-s", "1", "-r", "224"),
+    },
+    16: {
+        "sectors": 8192,
+        "mkfs": ("-F", "16", "-S", "512", "-s", "1"),
+    },
+    32: {
+        "sectors": 73728,
+        "mkfs": ("-F", "32", "-S", "512", "-s", "1"),
+    },
+}
+CRASH_DISKS = (
+    {"suffix": "a", "types": (12, 16), "ops": (("g", 8), ("r", 19))},
+    {"suffix": "b", "types": (32,), "ops": (("g", 9), ("r", 20), ("t", 14))},
+)
+
 
 def pattern(size, salt=0):
     return bytes((i * 37 + (i >> 8) * 11 + salt) & 255 for i in range(size))
+
+
+def crash_pattern(size, multiplier, addend):
+    return bytes((i * multiplier + addend) & 255 for i in range(size))
 
 
 def run(command, **kwargs):
@@ -623,10 +657,317 @@ def verify_disk(disk):
     print(f"verified {disk}: host fsck, FAT mirrors, FSInfo and content")
 
 
+def sparse_copy_range(src_fd, src_start, src_end, dst_fd, dst_offset):
+    pos = src_start
+    while pos < src_end:
+        try:
+            data_start = os.lseek(src_fd, pos, os.SEEK_DATA)
+        except OSError as error:
+            if error.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+                break
+            if error.errno == errno.ENXIO:
+                return
+            raise
+        if data_start >= src_end:
+            return
+        hole = os.lseek(src_fd, data_start, os.SEEK_HOLE)
+        data_end = min(hole, src_end)
+        data = os.pread(src_fd, data_end - data_start, data_start)
+        if b"\0" * len(data) != data:
+            os.pwrite(dst_fd, data, dst_offset + data_start - src_start)
+        pos = hole
+    if pos >= src_end:
+        return
+    while pos < src_end:
+        chunk = os.pread(src_fd, min(1 << 20, src_end - pos), pos)
+        if not chunk:
+            break
+        if chunk.strip(b"\0"):
+            os.pwrite(dst_fd, chunk, dst_offset + pos - src_start)
+        pos += len(chunk)
+
+
+def copy_sparse_file(src, dst, offset, size):
+    with src.open("rb") as source, dst.open("r+b") as target:
+        sparse_copy_range(source.fileno(), 0, size, target.fileno(), offset)
+
+
+def crash_base_image(work, kind):
+    info = CRASH_TYPES[kind]
+    root = work / f"root-{kind}"
+    (root / "SRC").mkdir(parents=True)
+    (root / "DST").mkdir()
+    (root / CRASH_GROW_NAME).write_bytes(crash_pattern(CRASH_GROW_SIZE, 37, 11))
+    (root / CRASH_TRUNC_NAME).write_bytes(crash_pattern(CRASH_TRUNC_SIZE, 17, 29))
+    (root / "SRC" / CRASH_RENAME_SRC).write_bytes(
+        crash_pattern(CRASH_RENAME_SIZE, 31, 3)
+    )
+    for number in range(14):
+        (root / "DST" / f"F{number:02d}.TXT").write_text("fill\n")
+    image = work / f"base-{kind}.img"
+    image.touch()
+    run(["truncate", "-s", str(info["sectors"] * 512), str(image)])
+    run(
+        [
+            "mkfs.fat",
+            *info["mkfs"],
+            "-n",
+            f"FC{kind}BASE",
+            str(image),
+        ],
+        stdout=subprocess.DEVNULL,
+    )
+    sources = [str(path) for path in sorted(root.iterdir())]
+    run(["mcopy", "-s", "-i", str(image), *sources, "::/"])
+    return image
+
+
+def crash_matrix_disks(prefix):
+    disks = []
+    for plan in CRASH_DISKS:
+        partitions = []
+        start = 2048
+        for kind in plan["types"]:
+            sectors = CRASH_TYPES[kind]["sectors"]
+            for op, maximum in plan["ops"]:
+                for point in range(maximum + 1):
+                    partition = {
+                        "label": f"fc-{kind}-{op}-{point:02d}",
+                        "kind": kind,
+                        "op": op,
+                        "point": point,
+                        "start": start,
+                        "sectors": sectors,
+                        "bps": 512,
+                        "spc": 1,
+                    }
+                    partitions.append(partition)
+                    start += sectors
+        disks.append(
+            {
+                "path": prefix.with_name(f"{prefix.name}-{plan['suffix']}.img"),
+                "partitions": partitions,
+                "sectors": start + 2048,
+            }
+        )
+    return disks
+
+
+def create_crash_matrix(prefix):
+    prefix = prefix.resolve()
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    disks = crash_matrix_disks(prefix)
+    total = sum(len(disk["partitions"]) for disk in disks)
+    with tempfile.TemporaryDirectory(prefix="fat-matrix-", dir=prefix.parent) as temporary:
+        work = Path(temporary)
+        bases = {kind: crash_base_image(work, kind) for kind in CRASH_TYPES}
+        for disk in disks:
+            path = disk["path"]
+            with path.open("wb") as stream:
+                stream.truncate(disk["sectors"] * 512)
+            table = ["label: gpt", "unit: sectors", ""]
+            for part in disk["partitions"]:
+                table.append(
+                    f"start={part['start']}, size={part['sectors']}, "
+                    f'name="{part["label"]}"'
+                )
+            run(["sfdisk", "--quiet", str(path)], input="\n".join(table) + "\n", text=True)
+            for part in disk["partitions"]:
+                base = bases[part["kind"]]
+                copy_sparse_file(base, path, part["start"] * 512, part["sectors"] * 512)
+            print(f"created {path}: {len(disk['partitions'])} crash partitions")
+    print(f"matrix partitions={total}")
+
+
+def fsck_clean(image):
+    result = subprocess.run(
+        ["fsck.fat", "-n", str(image)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
+    if result.returncode:
+        raise AssertionError(f"{image.name}: fsck.fat failed:\n{result.stdout}")
+    lower = result.stdout.lower()
+    for marker in (
+        "differ",
+        "dirty bit",
+        "wrong",
+        "orphaned",
+        "reclaimed",
+        "truncat",
+        "contains errors",
+        "bad cluster",
+    ):
+        if marker in lower:
+            raise AssertionError(f"{image.name}: fsck.fat reported {marker}:\n{result.stdout}")
+
+
+def check_crash_partition(image, part, work):
+    fsck_clean(image)
+    data = image.read_bytes()
+    layout = bpb(image)
+    bps = layout["bps"]
+    kind = part["kind"]
+    state_offset = 65 if kind == 32 else 37
+    signature_offset = 66 if kind == 32 else 38
+    if data[signature_offset] not in (0x28, 0x29):
+        raise AssertionError(f"{part['label']}: missing extended boot signature")
+    if data[state_offset] & 1:
+        raise AssertionError(f"{part['label']}: dirty boot state is still set")
+    if kind == 32:
+        backup = struct.unpack_from("<H", data, 50)[0]
+        if backup and backup < layout["reserved"]:
+            start = backup * bps
+            if data[start : start + bps] != data[:bps]:
+                raise AssertionError(
+                    f"{part['label']}: boot sector and backup boot sector differ"
+                )
+    fats = []
+    for copy in range(layout["fats"]):
+        offset = (layout["reserved"] + copy * layout["spf"]) * bps
+        fats.append(data[offset : offset + layout["spf"] * bps])
+    if any(fat != fats[0] for fat in fats[1:]):
+        raise AssertionError(f"{part['label']}: FAT copies differ")
+    fat = fats[0]
+    if kind == 12:
+        if fat_entry(fat, 12, 1) != 0x0FFF:
+            raise AssertionError(f"{part['label']}: reserved FAT[1] changed")
+    else:
+        clean = {16: 0x8000, 32: 0x08000000}[kind]
+        if not fat_entry(fat, kind, 1) & clean:
+            raise AssertionError(f"{part['label']}: FAT[1] clean bit is clear")
+    if kind == 32:
+        fsinfo = struct.unpack_from("<H", layout["boot"], 48)[0]
+        offset = fsinfo * bps
+        info = data[offset : offset + 512]
+        if (
+            struct.unpack_from("<I", info, 0)[0] != 0x41615252
+            or struct.unpack_from("<I", info, 484)[0] != 0x61417272
+            or struct.unpack_from("<I", info, 508)[0] != 0xAA550000
+        ):
+            raise AssertionError(f"{part['label']}: invalid FSInfo signatures")
+        declared = struct.unpack_from("<I", info, 488)[0]
+        actual_free = sum(
+            1
+            for cluster in range(2, layout["clusters"] + 2)
+            if fat_entry(fat, 32, cluster) == 0
+        )
+        if declared not in (actual_free, 0xFFFFFFFF):
+            raise AssertionError(
+                f"{part['label']}: FSInfo free count {declared} != {actual_free}"
+            )
+        hint = struct.unpack_from("<I", info, 492)[0]
+        if not 2 <= hint <= layout["clusters"] + 1:
+            raise AssertionError(f"{part['label']}: invalid FSInfo hint {hint}")
+    extract = work / part["label"]
+    extract.mkdir()
+
+    def take(remote, destination):
+        result = subprocess.run(
+            ["mcopy", "-i", str(image), f"::{remote}", str(destination)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        return result.returncode == 0
+
+    committed = extract / CRASH_COMMITTED_NAME
+    if not take(f"/{CRASH_COMMITTED_NAME}", committed):
+        raise AssertionError(f"{part['label']}: COMMITTED.BIN is missing")
+    if committed.read_bytes() != crash_pattern(CRASH_COMMITTED_SIZE, 19, 5):
+        raise AssertionError(f"{part['label']}: fsync'd COMMITTED.BIN changed")
+    if part["op"] == "g":
+        target = extract / CRASH_GROW_NAME
+        if not take(f"/{CRASH_GROW_NAME}", target):
+            raise AssertionError(f"{part['label']}: GROW.BIN is missing")
+        actual = target.read_bytes()
+        old = crash_pattern(CRASH_GROW_SIZE, 37, 11)
+        new = old + crash_pattern(CRASH_GROW_SIZE, 53, 7)
+        if actual not in (old, new):
+            raise AssertionError(f"{part['label']}: GROW.BIN has partial data ({len(actual)} bytes)")
+    elif part["op"] == "t":
+        target = extract / CRASH_TRUNC_NAME
+        if not take(f"/{CRASH_TRUNC_NAME}", target):
+            raise AssertionError(f"{part['label']}: TRUNC.BIN is missing")
+        actual = target.read_bytes()
+        old = crash_pattern(CRASH_TRUNC_SIZE, 17, 29)
+        if actual not in (old, old[:CRASH_TRUNC_NEW]):
+            raise AssertionError(f"{part['label']}: TRUNC.BIN has unexpected data ({len(actual)} bytes)")
+    elif part["op"] == "r":
+        for name in ("SRC", "DST"):
+            destination = extract / name
+            result = subprocess.run(
+                ["mcopy", "-s", "-i", str(image), f"::/{name}", str(destination)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if result.returncode:
+                raise AssertionError(f"{part['label']}: cannot extract {name}:\n{result.stdout}")
+        old = extract / "SRC" / CRASH_RENAME_SRC
+        new = extract / "DST" / CRASH_RENAME_DST
+        if old.exists() == new.exists():
+            raise AssertionError(
+                f"{part['label']}: rename left {int(old.exists()) + int(new.exists())} owners"
+            )
+        expected = crash_pattern(CRASH_RENAME_SIZE, 31, 3)
+        actual = (new if new.exists() else old).read_bytes()
+        if actual != expected:
+            raise AssertionError(f"{part['label']}: renamed file data changed")
+        for number in range(14):
+            if not (extract / "DST" / f"F{number:02d}.TXT").exists():
+                raise AssertionError(f"{part['label']}: destination filler was lost")
+    print(f"{part['label']}: fsck clean and data verified")
+
+
+def verify_crash_matrix(prefix):
+    prefix = prefix.resolve()
+    disks = crash_matrix_disks(prefix)
+    verified = 0
+    with tempfile.TemporaryDirectory(prefix="fat-matrix-verify-", dir=prefix.parent) as temporary:
+        work = Path(temporary)
+        for disk in disks:
+            path = disk["path"]
+            if not path.is_file():
+                raise AssertionError(f"missing crash matrix disk: {path}")
+            with path.open("rb") as source:
+                src_fd = source.fileno()
+                for index, part in enumerate(disk["partitions"]):
+                    image = work / f"{index:03d}-{part['label']}.img"
+                    size = part["sectors"] * 512
+                    with image.open("wb") as target:
+                        target.truncate(size)
+                    with image.open("r+b") as target:
+                        sparse_copy_range(
+                            src_fd,
+                            part["start"] * 512,
+                            (part["start"] + part["sectors"]) * 512,
+                            target.fileno(),
+                            0,
+                        )
+                    check_crash_partition(image, part, work)
+                    image.unlink()
+                    extract = work / part["label"]
+                    if extract.exists():
+                        shutil.rmtree(extract)
+                    verified += 1
+    print(f"verified {verified} crash matrix partitions")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("create", "verify", "verify-crash", "verify-recovered")
+        "action",
+        choices=(
+            "create",
+            "verify",
+            "verify-crash",
+            "verify-recovered",
+            "create-crash-matrix",
+            "verify-crash-matrix",
+        ),
     )
     parser.add_argument("disk", type=Path)
     arguments = parser.parse_args()
@@ -637,8 +978,12 @@ def main():
         verify_disk(arguments.disk)
     elif arguments.action == "verify-crash":
         verify_crash(arguments.disk)
-    else:
+    elif arguments.action == "verify-recovered":
         verify_recovered(arguments.disk)
+    elif arguments.action == "create-crash-matrix":
+        create_crash_matrix(arguments.disk)
+    else:
+        verify_crash_matrix(arguments.disk)
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	uint8_t boot[512];
 	uint64_t disk_bytes,fat_bytes,entries;
 	uint32_t total,spf,root_secs,data_secs,clusters,root_cluster=0,usable_max;
-	uint32_t state=0,clean=0;
+	uint32_t state=0;
 	uint16_t bps,reserved,root_entries,fsinfo=0,ext_flags=0;
 	uint8_t spc,fats;
 	fat_super*sb;
@@ -146,7 +146,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	int r;
 	if(unlikely(!fs||!root))RET(EINVAL);
 	if((sb=fs->userdata)){
-		mutex_lock(&sb->lock);
+		if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 		fat_attach(root,sb->root);
 		mutex_unlock(&sb->lock);
 		return 0;
@@ -253,7 +253,6 @@ int fat_mount_cb(filesystem*fs,file*root){
 		}
 		total=present;
 	}
-	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	sb->mirror_fats=sb->kind!=FAT_KIND_32||!(ext_flags&0x0080);
 	sb->active_fat=sb->mirror_fats?0:(uint8_t)(ext_flags&0x000f);
 	if(unlikely(sb->active_fat>=fats)){
@@ -271,6 +270,29 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->max_cluster=usable_max,sb->data_clusters=usable_max-1;
 	sb->root_cluster=root_cluster,sb->free_hint=2,sb->fsinfo_sector=fsinfo;
 	sb->volume_bytes=(uint64_t)total*bps;
+	if(sb->kind==FAT_KIND_32){
+		uint16_t backup=fat_get_le16(boot+50);
+		if(backup&&backup<reserved&&backup!=fsinfo)sb->backup_boot=backup;
+	}
+	sb->boot_state_valid=fat_boot_state_valid(boot,sb->kind);
+	if(sb->kind==FAT_KIND_12&&!sb->boot_state_valid){
+		sb->read_only=true;
+		fs->fixed_flags|=MS_RDONLY;
+	}else if(sb->kind==FAT_KIND_12&&fats<2&&!sb->read_only){
+		sb->read_only=true;
+		fs->fixed_flags|=MS_RDONLY;
+		log_warn(
+			"single-FAT FAT12 volume cannot publish split entries "
+			"safely; mounting read-only"
+		);
+		if(!sb->shared_claim){
+			if(unlikely((r=blk_convert_range(
+				disk,sb,sb->claim_start,sb->claim_count,true
+			))!=0))goto fail;
+			sb->shared_claim=true;
+		}
+	}
+	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(sb->kind==FAT_KIND_32&&fsinfo&&fsinfo<reserved){
 		uint8_t info[512];
 		if(
@@ -282,10 +304,20 @@ int fat_mount_cb(filesystem*fs,file*root){
 			if(fat_cluster_valid(sb,hint))sb->free_hint=hint;
 		}
 	}
+	{
+		unsigned off=fat_boot_state_offset(sb->kind);
+		bool boot_dirty=sb->boot_state_valid&&(boot[off]&1);
+		if(sb->kind==FAT_KIND_32&&sb->backup_boot){
+			uint8_t backup[BLOCK_SECTOR_SIZE];
+			if(unlikely((r=fat_raw_read(sb,(uint64_t)sb->backup_boot*bps,backup,sizeof(backup)))!=0))goto fail;
+			if(fat_boot_state_valid(backup,sb->kind)&&(backup[off]&1))boot_dirty=true;
+		}
+		sb->was_dirty=boot_dirty;
+	}
 	if(sb->kind!=FAT_KIND_12){
-		clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
+		uint32_t clean=sb->kind==FAT_KIND_16?0x8000U:0x08000000U;
 		if(unlikely((r=fat_entry_get(sb,1,&state))!=0))goto fail;
-		sb->was_dirty=!(state&clean);
+		if(!(state&clean))sb->was_dirty=true;
 	}
 	if(has_bit(fs->mount_flags,FAT_MOUNT_NO_RECOVERY)){
 		if(sb->was_dirty){r=EUCLEAN;goto fail;}
@@ -307,17 +339,6 @@ int fat_mount_cb(filesystem*fs,file*root){
 			if(r)goto fail;
 		}
 	}
-	if(clean&&!sb->read_only){
-		if(unlikely((r=fat_entry_set(sb,1,state&~clean))!=0))goto fail;
-		sb->dirty=true;
-		if(unlikely((r=fat_flush_media(sb))!=0))goto fail;
-	}
-	if(sb->kind==FAT_KIND_32){
-		/* The on-disk count may be stale; statfs recounts it lazily. */
-	}
-	if(sb->was_dirty&&!sb->read_only&&sb->kind!=FAT_KIND_12){
-		if(unlikely((r=fat_mirror_repair(sb))!=0))goto fail;
-	}
 	if(unlikely(!(sb->root=zalloc(sizeof(*sb->root))))){
 		r=ENOMEM;
 		goto fail;
@@ -327,9 +348,19 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->root->ino=1,sb->next_ino=1ULL<<63;
 	sb->root->start=root_cluster;
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
-	if(sb->was_dirty&&!sb->read_only&&
-		unlikely((r=fat_recover_dirty(sb))!=0))goto fail_nodes;
-	mutex_lock(&sb->lock);
+	if(!sb->read_only){
+		if(unlikely((r=fat_state_mark(sb,true))!=0))goto fail_nodes;
+		sb->dirty=true;
+		if(unlikely((r=fat_flush_media(sb))!=0)){
+			sb->read_only=true,sb->failed=true;
+			goto fail_nodes;
+		}
+		if(sb->was_dirty){
+			if(unlikely((r=fat_mirror_repair(sb))!=0))goto fail_nodes;
+			if(unlikely((r=fat_recover_dirty(sb))!=0))goto fail_nodes;
+		}
+	}
+	mutex_lock_uninterruptible(&sb->lock);
 	fat_attach(root,sb->root);
 	mutex_unlock(&sb->lock);
 	sb->buffers.synchronous=false;
@@ -355,25 +386,17 @@ fail:
 }
 
 static int fat_mark_clean(fat_super*sb){
-	int r=0,flush;
-	if(sb->dirty&&sb->kind!=FAT_KIND_12){
-		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
-		if((r=fat_entry_get(sb,1,&state))==0)
-			r=fat_entry_set(sb,1,state|clean);
-		if(!r&&(flush=fat_flush_media(sb))!=0)r=flush;
+	int r=0;
+	if(sb->dirty){
+		r=fat_state_mark(sb,false);
+		if(!r)r=fat_flush_media(sb);
 	}
 	return r;
 }
 
 static int fat_mark_dirty(fat_super*sb){
-	int r=0,flush;
-	if(sb->kind!=FAT_KIND_12){
-		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
-		if((r=fat_entry_get(sb,1,&state))==0&&(state&clean)){
-			r=fat_entry_set(sb,1,state&~clean);
-			if(!r&&(flush=fat_flush_media(sb))!=0)r=flush;
-		}
-	}
+	int r=fat_state_mark(sb,true);
+	if(!r)r=fat_flush_media(sb);
 	return r;
 }
 

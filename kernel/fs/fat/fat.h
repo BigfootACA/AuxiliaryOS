@@ -127,10 +127,13 @@ struct fat_super{
 	bool no_recovery;
 	bool free_count_valid;
 	bool free_count_recounted;
+	bool boot_state_valid;
 	uint8_t rename_crash_stage;
 	uint8_t write_crash_stage;
 	uint32_t free_clusters;
 	bool dirty;
+	bool failed;
+	bool crashed;
 	bool shared_claim;
 	sector_t claim_start;
 	sector_t claim_count;
@@ -141,6 +144,7 @@ struct fat_super{
 	uint8_t fat_count;
 	uint16_t reserved_sectors;
 	uint16_t root_entries;
+	uint16_t backup_boot;
 	uint32_t total_sectors;
 	uint32_t sectors_per_fat;
 	uint32_t root_dir_sectors;
@@ -209,6 +213,15 @@ header_func void fat_put_le32(void*p,uint32_t v){
 	b[2]=(uint8_t)(v>>16),b[3]=(uint8_t)(v>>24);
 }
 
+header_func unsigned fat_boot_state_offset(fat_kind kind){
+	return kind==FAT_KIND_32?65U:37U;
+}
+
+header_func bool fat_boot_state_valid(const uint8_t boot[512],fat_kind kind){
+	unsigned signature=fat_boot_state_offset(kind)+1U;
+	return boot[signature]==0x28U||boot[signature]==0x29U;
+}
+
 header_func fat_super*fat_file_super(file*fo){
 	return fo&&fo->fs?fo->fs->userdata:NULL;
 }
@@ -230,6 +243,7 @@ extern int fat_meta_read(fat_super*sb,uint64_t off,void*data,size_t len);
 extern int fat_meta_write(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_raw_write_recovery(fat_super*sb,uint64_t off,const void*data,size_t len);
+extern int fat_state_mark(fat_super*sb,bool dirty);
 extern int fat_check_media(fat_super*sb);
 extern void fat_nodes_destroy(fat_super*sb);
 extern void*fat_inode_get(file*fo);
@@ -266,8 +280,8 @@ extern int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent
 extern int fat_dir_delete(fat_node*dir,const fat_dirent*de);
 extern int fat_dir_update(fat_node*node);
 extern int fat_dir_empty(fat_node*dir);
+extern int fat_dir_clean_orphans(fat_node*dir);
 extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace);
-extern int fat_dir_exchange(fat_node*a,fat_node*b);
 extern int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out);
 
 extern int fat_file_read(

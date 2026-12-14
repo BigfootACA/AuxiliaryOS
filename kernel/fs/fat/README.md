@@ -1,23 +1,30 @@
 # FAT crash consistency
 
-Writable FAT mounts set the volume dirty bit before any metadata or data
-write. A clean unmount clears it. A growing write selects free clusters
-without publishing them, writes the gap and payload data first, then writes
-FAT copy 1, the other FAT copies, and finally the directory entry. A rename
-publishes the new directory entry before removing the old one; an overwrite
-publishes the new source entry and only then removes the victim. The new
-short entry temporarily carries the reserved attribute bit 0x40 as a
-transaction marker.
+Writable FAT12/16/32 mounts use the Linux boot-sector dirty state and, for
+FAT16/32, the FAT[1] clean bit. The volume is marked dirty and flushed before
+any metadata or data write; a clean unmount clears both only after syncing
+FSInfo (FAT32) and flushing the media. FAT12 images without an extended boot
+signature remain read-only because they have no dirty marker.
+
+A growing write selects free clusters without publishing them, writes the gap
+and payload data first, then writes the FAT chain and finally the directory
+entry. A shrinking truncate publishes the shorter size before zeroing the
+tail and releasing clusters. A rename publishes the new directory entry
+before removing the old one; an overwrite publishes the new source entry and
+only then removes the victim. The new short entry temporarily carries the
+reserved attribute bit 0x40 as a transaction marker.
 
 On a dirty read-write mount, the driver treats FAT copy 1 as authoritative,
 repairs the other FAT copies, resolves duplicate references in favour of a
 marked rename entry, removes unmarked duplicates, clears published
-zero-length chains, repairs the `..` entry of retained moved directories,
-reclaims clusters that no directory entry references, recounts free space,
-and refreshes FSInfo. A same-name marker with an unmarked victim is treated
-as an aborted overwrite and the victim is retained. The volume remains dirty
-while it is mounted and is marked clean only after a successful clean
-unmount.
+zero-length chains, trims chains longer than the published file size, repairs
+the `..` entry of retained moved directories, removes orphaned LFN slot
+groups, reclaims clusters that no directory entry references, recounts free
+space, and refreshes FSInfo. A same-name marker with an unmarked victim is
+treated as an aborted overwrite and the victim is retained. The volume
+remains dirty while it is mounted and is marked clean only after a successful
+clean unmount. A failed media write stops further writes, poisons the mount
+so `fsync` reports the error, and leaves the volume dirty for recovery.
 
 The `norecovery` mount option refuses a writable mount of a dirty volume with
 `EUCLEAN` before anything is written, so that nothing is repaired unasked. A
@@ -27,7 +34,8 @@ This gives the following recovery contract:
 
 - After AuxOS mounts and cleanly unmounts a dirty volume, `fsck.fat -n` must
   report no structural errors.
-- Without the AuxOS recovery mount, `fsck.fat -a` may only perform benign
+- Without the AuxOS recovery mount, `fsck.fat -n` may report dirtiness or
+  mirror divergence, and `fsck.fat -a` may only perform benign
   repairs (synchronising FAT copies and reclaiming unreferenced clusters).
   Data and directory entries whose `fsync()` completed before the power cut
   must remain present.

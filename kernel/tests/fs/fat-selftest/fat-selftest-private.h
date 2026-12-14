@@ -24,7 +24,10 @@ struct fat_test_disk{
 	unsigned submits;
 	unsigned flushes;
 	unsigned reads;
+	unsigned writes;
+	unsigned crash_after;
 	unsigned failed_writes;
+	bool crashed;
 	bool fail_write;
 	bool fail_write_once;
 	bool fail_write_partial_once;
@@ -57,6 +60,7 @@ extern int fat_test_mount_open_options(
 	fat_test_disk*td,fat_test_mount*mount,const char*options
 );
 extern int fat_test_mount_open_flags(fat_test_disk*td,fat_test_mount*mount,uint64_t flags);
+extern int fat_test_mount_disk(gendisk*disk,fat_test_mount*mount,uint64_t flags);
 extern int fat_test_mount_close(fat_test_mount*mount);
 extern int fat_test_create(file*root,const char*name,file**out);
 extern uint8_t fat_test_pattern(size_t i);

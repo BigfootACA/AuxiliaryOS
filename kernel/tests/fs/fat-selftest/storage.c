@@ -82,6 +82,7 @@ static int fat_test_submit(gendisk*disk,bio*b){
 	int r;
 	if(unlikely(!td||!b))RET(EINVAL);
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE))RET(EINVAL);
+	if(td->crashed&&b->op==BIO_WRITE)RET(ECANCELED);
 	if(b->op==BIO_READ)td->reads++;
 	__atomic_add_fetch(&td->submits,1,__ATOMIC_RELAXED);
 	if(b->op==BIO_WRITE&&td->fail_write&&b->sector<=td->fail_write_sector&&
@@ -111,6 +112,13 @@ static int fat_test_submit(gendisk*disk,bio*b){
 		off+=b->vecs[i].len;
 	}
 	if(partial_error)RET(EIO);
+	if(b->op==BIO_WRITE){
+		td->writes++;
+		if(td->crash_after&&td->writes>=td->crash_after){
+			td->crashed=true;
+			RET(ECANCELED);
+		}
+	}
 	bio_endio(b,0);
 	return 0;
 }
@@ -310,10 +318,22 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 		fat_put_le16(boot+40,0);
 		fat_put_le32(boot+44,2);
 		fat_put_le16(boot+48,1);
+		fat_put_le16(boot+50,6);
+		boot[64]=0x80,boot[65]=0,boot[66]=0x29;
+		memcpy(boot+71,"FAT32TEST  ",11);
+		memcpy(boot+82,"FAT32   ",8);
+	}
+	if(kind!=FAT_KIND_32){
+		boot[36]=0x80,boot[37]=0,boot[38]=0x29;
+		memcpy(boot+43,"FAT12TEST  ",11);
+		memcpy(boot+54,kind==FAT_KIND_12?"FAT12   ":"FAT16   ",8);
 	}
 	boot[510]=0x55,boot[511]=0xaa;
 	if(unlikely((r=fat_test_image_io(td,0,boot,sizeof(boot),true))!=0))RET(r);
 	if(kind==FAT_KIND_32){
+		if(unlikely((r=fat_test_image_io(
+			td,6U*BLOCK_SECTOR_SIZE,boot,sizeof(boot),true
+		))!=0))RET(r);
 		memzero(info,sizeof(info));
 		fat_put_le32(info,0x41615252);
 		fat_put_le32(info+484,0x61417272);
@@ -322,6 +342,9 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 		fat_put_le32(info+508,0xaa550000);
 		if(unlikely((r=fat_test_image_io(
 			td,BLOCK_SECTOR_SIZE,info,sizeof(info),true
+		))!=0))RET(r);
+		if(unlikely((r=fat_test_image_io(
+			td,7U*BLOCK_SECTOR_SIZE,info,sizeof(info),true
 		))!=0))RET(r);
 	}
 	if(kind==FAT_KIND_12){
@@ -417,17 +440,16 @@ static void fat_test_mount_cleanup(fat_test_mount*mount){
 	}
 }
 
-static int fat_test_mount_open_internal(
-	fat_test_disk*td,fat_test_mount*mount,uint64_t flags,const char*options
+static int fat_test_mount_backing(
+	gendisk*disk,fat_test_mount*mount,uint64_t flags,const char*options
 ){
 	int r;
-	if(unlikely(!td||!mount))RET(EINVAL);
+	if(unlikely(!disk||!mount))RET(EINVAL);
 	memzero(mount,sizeof(*mount));
 	if(unlikely(!(mount->fs=filesystem_new())))RET(ENOMEM);
-	if(options)strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
-	mount->fs->drv=&fat_driver,mount->fs->source=&td->disk;
+	mount->fs->drv=&fat_driver,mount->fs->source=disk;
 	mount->fs->mount_flags=flags;
-	strlcpy(mount->fs->name,td->disk.name,sizeof(mount->fs->name));
+	strlcpy(mount->fs->name,disk->name,sizeof(mount->fs->name));
 	if(options)
 		strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
 	if(unlikely(!(mount->root=file_new()))){
@@ -441,6 +463,17 @@ static int fat_test_mount_open_internal(
 		return r;
 	}
 	return 0;
+}
+
+static int fat_test_mount_open_internal(
+	fat_test_disk*td,fat_test_mount*mount,uint64_t flags,const char*options
+){
+	if(unlikely(!td))RET(EINVAL);
+	return fat_test_mount_backing(&td->disk,mount,flags,options);
+}
+
+int fat_test_mount_disk(gendisk*disk,fat_test_mount*mount,uint64_t flags){
+	return fat_test_mount_backing(disk,mount,flags,NULL);
 }
 
 int fat_test_mount_open_flags(fat_test_disk*td,fat_test_mount*mount,uint64_t flags){

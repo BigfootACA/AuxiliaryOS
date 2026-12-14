@@ -60,7 +60,7 @@ int fat_get_label(filesystem*fs,char*label,size_t capacity){
 	size_t length=11;
 	int r;
 	if(unlikely(!sb||!label||!capacity))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if((r=find_label(sb,&index,&vacant,entry)))goto out;
 	if(index==UINT32_MAX){
 		if((r=fat_raw_read(sb,0,boot,sizeof(boot))))goto out;
@@ -102,7 +102,15 @@ int fat_set_label(filesystem*fs,const char*label){
 		encoded[i]=ch;
 	}
 	if(length&&label[length-1]==' ')RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
+	if(sb->crashed){
+		r=ECANCELED;
+		goto out;
+	}
+	if(sb->failed){
+		r=EIO;
+		goto out;
+	}
 	if(sb->read_only){
 		r=EROFS;
 		goto out;
@@ -154,8 +162,7 @@ rollback:
 	if(primary)fat_raw_write_recovery(sb,0,old_boot,sizeof(old_boot));
 	if(secondary)fat_raw_write_recovery(sb,(uint64_t)backup_sector*sb->bytes_per_sector,old_backup,sizeof(old_backup));
 	sb->recovery_depth--;
-	fat_flush_media(sb);
-	sb->read_only=true;
+	sb->read_only=true,sb->failed=true;
 out:
 	mutex_unlock(&sb->lock);
 	return r;

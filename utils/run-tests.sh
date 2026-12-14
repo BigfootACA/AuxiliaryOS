@@ -326,6 +326,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio-media-session"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES fat-crash-matrix"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc"
@@ -1233,6 +1234,8 @@ EROFS_DISK="$LOGDIR/fsbench-erofs.img"
 	UFS_FULL2_DISK="$LOGDIR/ufs-full2.img"
 	UFS_FULL2_CONF="$LOGDIR/ufs-full2.conf"
 FAT_DISK="$LOGDIR/fat-regression.img"
+FAT_CRASH_PREFIX="$LOGDIR/fat-crash-matrix"
+FAT_CRASH_COUNT=""
 KLOG_DISK="$LOGDIR/klog-logfs.img"
 KLOG_DIR_DISK="$LOGDIR/klog-logfs-dir.img"
 KLOG_BAD_DISK="$LOGDIR/klog-logfs-bad.img"
@@ -1517,7 +1520,7 @@ run_case(){
 		adb-usb)memory=768;;
 		esysmgr|fork-stress|pdeath-many|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
-		fat-write-crash)memory=512;;
+		fat-write-crash|fat-crash-matrix)memory=512;;
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
 		desktop-shell-network|desktop-shell-principal)memory=384;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
@@ -1662,6 +1665,12 @@ run_case(){
 	if [ "$storage" = fat ]||[ "$storage" = ext-rofs-fat ]||[ "$storage" = fat-pad ];then
 		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=fatdisk"
 		extra="$extra -device virtio-blk-pci,drive=fatdisk"
+	fi
+	if [ "$storage" = fat-matrix ];then
+		extra="$extra -drive if=none,file=$FAT_CRASH_PREFIX-a.img,format=raw,id=fatmatrixta"
+		extra="$extra -device virtio-blk-pci,drive=fatmatrixta"
+		extra="$extra -drive if=none,file=$FAT_CRASH_PREFIX-b.img,format=raw,id=fatmatrixtb"
+		extra="$extra -device virtio-blk-pci,drive=fatmatrixtb"
 	fi
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$rofs_disk,format=raw,readonly=on,id=rofsdisk"
@@ -2050,6 +2059,36 @@ run_fat_crash_case(){
 		tail -20 "$LOGDIR/fat-recover-fsck.log"
 		FAILURES=$((FAILURES+1))
 	fi
+}
+
+run_fat_crash_matrix_case(){
+	local log="$LOGDIR/fat-crash-matrix.log"
+	register_case "fat-crash-matrix"
+	group_selected fat||group_selected fat-crash-matrix||return 0
+	[ "${CONFIG_FULL_SELFTEST:-n}" = y ]||return 0
+	if [ -z "$FAT_CRASH_COUNT" ];then
+		echo "FAIL fat-crash-matrix: crash matrix image was not created"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	run_case "fat-crash-matrix" 1 yes \
+		"loglevel=6 driver_selftest=fat-crash-matrix kernel_only_test fat_crash_count=$FAT_CRASH_COUNT" \
+		fat-matrix
+	TESTS=$((TESTS+1))
+	if ! grep -aqF "FAT crash matrix: $FAT_CRASH_COUNT partitions, 0 failed" "$log";then
+		echo "FAIL fat-crash-matrix: guest did not complete every crash partition"
+		tail -20 "$log" 2>/dev/null|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! python3 "$TOPDIR/utils/fat-test-image.py" verify-crash-matrix \
+		"$FAT_CRASH_PREFIX" >"$LOGDIR/fat-crash-matrix-fsck.log" 2>&1;then
+		echo "FAIL fat-crash-matrix: host fsck or data verification failed"
+		tail -30 "$LOGDIR/fat-crash-matrix-fsck.log"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   fat-crash-matrix: $FAT_CRASH_COUNT partitions recovered with clean fsck"
 }
 
 run_backtrace_case(){
@@ -3189,6 +3228,22 @@ if group_selected fat||group_selected toolbox||group_selected fsbench||
 		>"$LOGDIR/fat-image.log" 2>&1;then
 		echo "FAIL: create FAT regression disk"
 		tail -30 "$LOGDIR/fat-image.log"
+		exit 1
+	fi
+fi
+if { group_selected fat||group_selected fat-crash-matrix; }&&
+	[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
+	if ! python3 "$TOPDIR/utils/fat-test-image.py" create-crash-matrix \
+		"$FAT_CRASH_PREFIX" >"$LOGDIR/fat-crash-matrix-image.log" 2>&1;then
+		echo "FAIL: create FAT crash matrix disks"
+		tail -30 "$LOGDIR/fat-crash-matrix-image.log"
+		exit 1
+	fi
+	FAT_CRASH_COUNT=$(sed -n 's/^matrix partitions=\([0-9][0-9]*\)$/\1/p' \
+		"$LOGDIR/fat-crash-matrix-image.log"|tail -1)
+	if [ -z "$FAT_CRASH_COUNT" ];then
+		echo "FAIL: FAT crash matrix image count is missing"
+		tail -30 "$LOGDIR/fat-crash-matrix-image.log"
 		exit 1
 	fi
 fi
@@ -6751,6 +6806,7 @@ expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 	'filemap self test done: [1-9][0-9]* passed, 0 failed' \
 	'buffered reads, faults and truncate share indexed folios'
 run_fat_crash_case
+run_fat_crash_matrix_case
 
 ext_verify_disk(){
 	TESTS=$((TESTS+1))

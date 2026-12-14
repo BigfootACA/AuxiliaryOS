@@ -58,7 +58,10 @@ int fat_check_media(fat_super*sb){
 int fat_flush_media(fat_super*sb){
 	int r;
 	if((r=fat_check_media(sb)))return r;
+	if(sb->crashed)RET(ECANCELED);
+	if(sb->failed)RET(EIO);
 	if((r=sync_mapping_buffers(&sb->buffers)))return r;
+	if(sb->read_only)return 0;
 	return blk_flush(sb->disk);
 }
 
@@ -120,19 +123,30 @@ static int fat_raw_write_inner(
 	uint8_t*old=NULL;
 	bool attempted=false;
 	int r,restore=0;
+	if(unlikely(sb&&sb->crashed))RET(ECANCELED);
 	if(unlikely(sb&&sb->read_only&&!recovery&&!sb->recovery_depth))RET(EROFS);
 	if(!len)return 0;
 	if(unlikely(!(old=malloc(len)))){
-		if(sb)sb->read_only=true;
+		if(sb)sb->read_only=true,sb->failed=true;
 		RET(ENOMEM);
 	}
 	if((r=raw_io(sb,off,old,len,false))==0){
 		attempted=true;
 		r=raw_io(sb,off,(void*)data,len,true);
+		if(r==ECANCELED){
+			if(sb)sb->read_only=true,sb->crashed=true;
+			free(old);
+			RET(r);
+		}
 	}
 	if(r){
+		if(r==ECANCELED){
+			if(sb)sb->read_only=true,sb->crashed=true;
+			free(old);
+			RET(r);
+		}
 		if(attempted)restore=raw_io(sb,off,old,len,true);
-		if(sb)sb->read_only=true;
+		if(sb)sb->read_only=true,sb->failed=true;
 		if(restore)log_error("FAT raw write rollback failed at offset %llu",(unsigned long long)off);
 	}else if(sb){
 		sb->dir_window_valid=false;
@@ -173,6 +187,16 @@ static uint64_t entry_offset(fat_super*sb,uint32_t cluster){
 	return (uint64_t)cluster*4;
 }
 
+static unsigned fat_io_block_size(fat_super*sb){
+	unsigned block=sb&&sb->disk?sb->disk->logical_block_size:0;
+	return block>=BLOCK_SECTOR_SIZE?block:BLOCK_SECTOR_SIZE;
+}
+
+static bool fat_split_at(fat_super*sb,uint64_t off){
+	unsigned block=fat_io_block_size(sb);
+	return (off%block)==block-1U;
+}
+
 int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value){
 	uint8_t raw[4]={0};
 	uint64_t off;
@@ -202,6 +226,7 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 	bool rollback_failed=false;
 	int r;
 	if(unlikely(!sb||cluster>sb->max_cluster))RET(EINVAL);
+	if(unlikely(sb->crashed))RET(ECANCELED);
 	if(unlikely(sb->read_only&&!sb->recovery_depth))RET(EROFS);
 	rel=entry_offset(sb,cluster);
 	len=sb->kind==FAT_KIND_32?4:2;
@@ -222,8 +247,29 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 			old=fat_get_le32(raw);
 			fat_put_le32(raw,(old&0xf0000000)|(value&0x0fffffff));
 		}
+		if(sb->kind==FAT_KIND_12&&fat_split_at(sb,off)){
+			r=fat_raw_write(sb,off,raw,1);
+			if(!r)r=fat_raw_write(sb,off+1,raw+1,1);
+			if(unlikely(r)){
+				if(r==ECANCELED){
+					sb->read_only=true;
+					sb->crashed=true;
+					RET(r);
+				}
+				sb->read_only=true;
+				sb->failed=true;
+				RET(r);
+			}
+			continue;
+		}
 		touched[touched_count++]=copy;
-		if(unlikely((r=fat_meta_write(sb,off,raw,len))!=0))goto rollback;
+		if(unlikely((r=fat_meta_write(sb,off,raw,len))!=0)){
+			if(r==ECANCELED){
+				sb->read_only=true,sb->crashed=true;
+				RET(r);
+			}
+			goto rollback;
+		}
 	}
 	sb->chains++;
 	return 0;
@@ -236,10 +282,135 @@ rollback:
 	}
 	if(rollback_failed){
 		sb->error_seen=true;
+		sb->read_only=true,sb->failed=true;
+	}else{
 		sb->read_only=true;
-	}else if(r!=EIO)sb->read_only=true;
+		if(r!=EIO)sb->failed=true;
+	}
 	if(rollback_failed)log_error("FAT mirror rollback failed for cluster %u",cluster);
 	RET(r);
+}
+
+static uint32_t fat_clean_bit(fat_super*sb){
+	if(sb->kind==FAT_KIND_16)return 0x8000U;
+	if(sb->kind==FAT_KIND_32)return 0x08000000U;
+	return 0;
+}
+
+int fat_state_mark(fat_super*sb,bool dirty){
+	uint8_t boot[BLOCK_SECTOR_SIZE],backup[BLOCK_SECTOR_SIZE];
+	unsigned off;
+	uint32_t clean;
+	uint64_t backup_off;
+	bool primary,secondary=false;
+	int r;
+	if(unlikely(!sb))RET(EINVAL);
+	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))RET(r);
+	off=fat_boot_state_offset(sb->kind);
+	primary=fat_boot_state_valid(boot,sb->kind);
+	if(sb->kind==FAT_KIND_32&&sb->backup_boot){
+		backup_off=(uint64_t)sb->backup_boot*sb->bytes_per_sector;
+		if((r=fat_raw_read(sb,backup_off,backup,sizeof(backup)))!=0)return r;
+		secondary=fat_boot_state_valid(backup,sb->kind);
+	}
+	clean=fat_clean_bit(sb);
+	if(dirty){
+		if(primary){
+			boot[off]|=1;
+			if((r=fat_raw_write(sb,0,boot,sizeof(boot)))!=0)return r;
+		}
+		if(secondary){
+			backup[off]|=1;
+			if((r=fat_raw_write(sb,backup_off,backup,sizeof(backup)))!=0)return r;
+		}
+		if(clean){
+			uint32_t value,want;
+			if((r=fat_entry_get(sb,1,&value))!=0)return r;
+			want=value&~clean;
+			if(want!=value&&(r=fat_entry_set(sb,1,want))!=0)return r;
+		}
+		return 0;
+	}
+	if(clean){
+		uint32_t value,want;
+		if((r=fat_entry_get(sb,1,&value))!=0)return r;
+		want=value|clean;
+		if(want!=value&&(r=fat_entry_set(sb,1,want))!=0)return r;
+	}
+	if(secondary){
+		backup[off]&=(uint8_t)~1;
+		if((r=fat_raw_write(sb,backup_off,backup,sizeof(backup)))!=0)return r;
+	}
+	if(primary){
+		boot[off]&=(uint8_t)~1;
+		if((r=fat_raw_write(sb,0,boot,sizeof(boot)))!=0)return r;
+	}
+	return 0;
+}
+
+/*
+ * A FAT12 entry at a block boundary is published low byte first.  If the
+ * first sector write lands but the second does not, the active copy has a
+ * plausible in-range link while the untouched mirror still holds the old
+ * value.  Reconcile that split entry before the chunk mirror copy overwrites
+ * the intact copy, rolling back when only the low byte differs and otherwise
+ * trusting the completed active copy.
+ */
+static int fat_mirror_reconcile_split(fat_super*sb){
+	uint8_t raw[4][2],want[2];
+	uint64_t active_base,rel,off;
+	unsigned active=sb->active_fat,copy,source;
+	bool low_only,match,same;
+	uint32_t cluster;
+	int r=0;
+	if(sb->kind!=FAT_KIND_12||sb->fat_count<2)return 0;
+	active_base=((uint64_t)sb->first_fat_sector+
+		(uint64_t)active*sb->sectors_per_fat)*sb->bytes_per_sector;
+	for(cluster=2;cluster<=sb->max_cluster;cluster++){
+		rel=entry_offset(sb,cluster);
+		off=active_base+rel;
+		if(!fat_split_at(sb,off))continue;
+		for(copy=0;copy<sb->fat_count;copy++){
+			uint64_t copy_off=((uint64_t)sb->first_fat_sector+
+				(uint64_t)copy*sb->sectors_per_fat)*
+				sb->bytes_per_sector+rel;
+			if((r=fat_raw_read(sb,copy_off,raw[copy],2))!=0)return r;
+		}
+		same=true;
+		for(copy=0;copy<sb->fat_count;copy++)if(
+			memcmp(raw[copy],raw[active],2)!=0
+		){
+			same=false;
+			break;
+		}
+		if(same)continue;
+		match=false;
+		low_only=true;
+		for(copy=0;copy<sb->fat_count;copy++){
+			if(copy==active||!memcmp(raw[copy],raw[active],2))continue;
+			if(
+				raw[copy][1]!=raw[active][1]||
+				raw[copy][0]==raw[active][0]
+			)low_only=false;
+		}
+		for(copy=0;copy<sb->fat_count;copy++)
+			if(copy!=active&&!memcmp(raw[copy],raw[active],2))match=true;
+		source=active?0:1;
+		if(!match&&low_only)memcpy(want,raw[source],2);
+		else memcpy(want,raw[active],2);
+		for(copy=0;copy<sb->fat_count;copy++){
+			uint64_t copy_off;
+			if(!memcmp(raw[copy],want,2))continue;
+			copy_off=((uint64_t)sb->first_fat_sector+
+				(uint64_t)copy*sb->sectors_per_fat)*
+				sb->bytes_per_sector+rel;
+			if(want[0]!=raw[copy][0]&&
+				(r=fat_raw_write(sb,copy_off,want,1))!=0)return r;
+			if(want[1]!=raw[copy][1]&&
+				(r=fat_raw_write(sb,copy_off+1,want+1,1))!=0)return r;
+		}
+	}
+	return 0;
 }
 
 static int fat_mirror_check(fat_super*sb,bool repair){
@@ -256,6 +427,10 @@ static int fat_mirror_check(fat_super*sb,bool repair){
 	if(unlikely(!(buffer=malloc(repair?chunk:2U*chunk))))RET(ENOMEM);
 	active=((uint64_t)sb->first_fat_sector+
 		(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
+	if(repair&&(r=fat_mirror_reconcile_split(sb))!=0){
+		free(buffer);
+		return r;
+	}
 	for(copy=0;copy<sb->fat_count&&!r;copy++){
 		if(copy==sb->active_fat)continue;
 		off=((uint64_t)sb->first_fat_sector+
@@ -336,10 +511,36 @@ int fat_recount_free(fat_super*sb,uint32_t*free_count){
 	int r=0;
 	if(unlikely(!sb||!free_count))RET(EINVAL);
 	if(sb->kind!=FAT_KIND_32){
+		uint8_t*cache=malloc(16384);
+		uint64_t table_start=((uint64_t)sb->first_fat_sector+
+			(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
+		uint64_t table_size=(uint64_t)sb->sectors_per_fat*sb->bytes_per_sector;
+		uint64_t cache_base=0;
+		size_t cache_len=0;
+		bool cache_valid=false;
+		if(!cache)RET(ENOMEM);
 		for(cluster=2;cluster<=sb->max_cluster;cluster++){
-			if(unlikely((r=fat_entry_get(sb,cluster,&value))!=0))return r;
+			uint64_t rel=entry_offset(sb,cluster);
+			uint8_t raw[2];
+			if(unlikely(rel+2U>table_size)){r=EIO;break;}
+			if(!cache_valid||rel<cache_base||rel+2U>cache_base+cache_len){
+				cache_base=(rel/16384U)*16384U;
+				cache_len=MIN((uint64_t)16384U,table_size-cache_base);
+				if((r=fat_raw_read(sb,table_start+cache_base,cache,cache_len)))break;
+				cache_valid=true;
+			}
+			if(rel+2U<=cache_base+cache_len){
+				memcpy(raw,cache+rel-cache_base,2);
+				if(sb->kind==FAT_KIND_16)value=fat_get_le16(raw);
+				else{
+					uint32_t packed=fat_get_le16(raw);
+					value=(cluster&1)?packed>>4:packed&0x0fff;
+				}
+			}else if((r=fat_entry_get(sb,cluster,&value))!=0)break;
 			if(!value)count++;
 		}
+		free(cache);
+		if(r)return r;
 		*free_count=count;
 		return 0;
 	}
@@ -368,6 +569,7 @@ int fat_cluster_alloc(fat_super*sb,uint32_t*cluster){
 	uint32_t cur,start,value;
 	int r;
 	if(unlikely(!sb||!cluster))RET(EINVAL);
+	if(unlikely(sb->crashed))RET(ECANCELED);
 	if(unlikely(sb->read_only&&!sb->recovery_depth))RET(EROFS);
 	start=fat_cluster_valid(sb,sb->free_hint)?sb->free_hint:2;
 	cur=start;
@@ -383,7 +585,7 @@ int fat_cluster_alloc(fat_super*sb,uint32_t*cluster){
 			}
 			sb->free_hint=cur==sb->max_cluster?2:cur+1;
 			if(sb->free_count_valid&&sb->free_clusters)sb->free_clusters--;
-			fat_fsinfo_sync(sb);
+			if((r=fat_fsinfo_sync(sb))!=0)return r;
 			*cluster=cur;
 			return 0;
 		}
@@ -425,7 +627,7 @@ int fat_chain_free(fat_super*sb,uint32_t start){
 		if(UINT32_MAX-sb->free_clusters<freed)sb->free_clusters=UINT32_MAX;
 		else sb->free_clusters+=freed;
 	}
-	fat_fsinfo_sync(sb);
+	if(!first)first=fat_fsinfo_sync(sb);
 	return first;
 }
 

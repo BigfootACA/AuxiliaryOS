@@ -25,11 +25,11 @@ static int fat_open_cb(file*parent,file**out,const char*name,file_flag flag){
 	int r;
 	(void)flag;
 	if(unlikely(!parent||!out||!name||!sb||!dir))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if(unlikely((r=fat_dir_find(dir,name,&de))!=0))goto done;
 	if((has_bit(de.attr,FAT_ATTR_DIRECTORY)||de.size)&&unlikely(!fat_cluster_valid(sb,de.start))){
 		r=EIO;
-		sb->read_only=true;
+		sb->read_only=true,sb->failed=true;
 		goto done;
 	}
 	if(unlikely(!(node=open_node_locked(dir,&de)))){
@@ -58,7 +58,15 @@ static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mo
 	int r;
 	(void)mode;
 	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
+	if(unlikely(sb->crashed)){
+		r=ECANCELED;
+		goto done;
+	}
+	if(unlikely(sb->failed)){
+		r=EIO;
+		goto done;
+	}
 	if(unlikely(dir->unlinked)){
 		r=ENOENT;
 		goto done;
@@ -70,20 +78,20 @@ static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mo
 	}
 	if(unlikely((r=fat_dir_create(dir,name,directory,&de))!=0))goto done;
 	if(unlikely(!(node=open_node_locked(dir,&de)))){
-		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true;
+		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true,sb->failed=true;
 		if(de.start){
 			sb->recovery_depth++;
-			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true;
+			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true,sb->failed=true;
 			sb->recovery_depth--;
 		}
 		r=ENOMEM;
 		goto done;
 	}
 	if(unlikely(!(fo=file_new_child(parent,name,directory?FILE_FOLDER:FILE_NORMAL)))){
-		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true;
+		if(fat_dir_delete(dir,&de)!=0)sb->read_only=true,sb->failed=true;
 		if(de.start){
 			sb->recovery_depth++;
-			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true;
+			if(fat_chain_free(sb,de.start)!=0)sb->read_only=true,sb->failed=true;
 			sb->recovery_depth--;
 		}
 		node->unlinked=true;
@@ -105,7 +113,7 @@ static int fat_close_cb(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
 	fo->userdata=NULL;
 	if(!node)return 0;
-	if(sb)mutex_lock(&sb->lock);
+	if(sb)mutex_lock_uninterruptible(&sb->lock);
 	fat_node_unref_locked(node);
 	if(sb)mutex_unlock(&sb->lock);
 	return 0;
@@ -117,7 +125,7 @@ static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 	fat_dirent de;
 	int r;
 	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	r=fat_dir_nth(dir,index,&de);
 	if(!r){
 		strlcpy(name,de.name,len);
@@ -147,9 +155,17 @@ static int fat_remove_cb(file*fo){
 	fat_dirent de;
 	int r;
 	if(unlikely(!fo||!sb||!node||node->root))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if(unlikely(node->unlinked)){
 		r=ENOENT;
+		goto out;
+	}
+	if(unlikely(sb->crashed)){
+		r=ECANCELED;
+		goto out;
+	}
+	if(unlikely(sb->failed)){
+		r=EIO;
 		goto out;
 	}
 	if(unlikely(sb->read_only)){
@@ -159,7 +175,7 @@ static int fat_remove_cb(file*fo){
 	if(node->directory&&unlikely((r=fat_dir_empty(node))!=0))goto out;
 	fake_parent(node,&parent),node_dirent(node,&de);
 	if(unlikely((r=fat_dir_delete(&parent,&de))!=0)){
-		sb->read_only=true;
+		sb->read_only=true,sb->failed=true;
 		goto out;
 	}
 	node->unlinked=true;
@@ -201,7 +217,17 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	bool replace=false;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	(void)target;
+	if(unlikely(flags&FILE_RENAME_EXCHANGE))RET(ENOTSUP);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
+	if(unlikely(sb->crashed)){
+		r=ECANCELED;
+		goto out;
+	}
+	if(unlikely(sb->failed)){
+		r=EIO;
+		goto out;
+	}
 	if(unlikely(sb->read_only)){
 		r=EROFS;
 		goto out;
@@ -213,14 +239,6 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(unlikely((r=directory_cycle(node,dir))!=0))goto out;
 	r=fat_dir_find(dir,name,&existing);
 	if(!r&&(flags&FILE_RENAME_NOREPLACE)){r=EEXIST;goto out;}
-	if(flags&FILE_RENAME_EXCHANGE){
-		fat_node*parent=fo->parent?fat_file_node(fo->parent):NULL;
-		if(r)goto out;
-		if(!(victim=open_node_locked(dir,&existing))){r=ENOMEM;goto out;}
-		if(!target||victim!=fat_file_node(target)||!parent){r=ENOENT;goto out;}
-		if(victim!=node&&((r=directory_cycle(victim,parent))||(r=fat_dir_exchange(node,victim))))goto out;
-		goto success;
-	}
 	if(!r&&existing.parent_cluster==node->parent_cluster&&existing.index==node->dir_index){
 		if(!strcmp(existing.name,name)){
 			r=0;
@@ -255,7 +273,7 @@ success:
 	r=0;
 out:
 	if(victim)fat_node_unref_locked(victim);
-	if((r==EIO||r==ELOOP)&&sb)sb->read_only=true;
+	if((r==EIO||r==ELOOP)&&sb)sb->read_only=true,sb->failed=true;
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -270,12 +288,14 @@ static int fat_sync_cb(filesystem*fs){
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
-	if(sb->read_only)r=sync_mapping_buffers(&sb->buffers);
+	if(unlikely(sb->crashed))r=ECANCELED;
+	else if(unlikely(sb->failed))r=EIO;
+	else if(sb->read_only)r=sync_mapping_buffers(&sb->buffers);
 	else{
 		r=fat_fsinfo_sync(sb);
 		if(!r)r=fat_flush_media(sb);
+		if(r)sb->read_only=true,sb->failed=true;
 	}
-	if(r&&r!=EIO)sb->read_only=true;
 	mutex_unlock(&sb->lock);
 	return r;
 }

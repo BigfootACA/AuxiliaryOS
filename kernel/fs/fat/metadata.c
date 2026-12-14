@@ -134,7 +134,7 @@ int fat_file_get_short_name(file*fo,uint8_t out[11]){
 	uint8_t raw[32];
 	int r;
 	if(!node||!sb||!out)return EINVAL;
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	r=entry_snapshot(node,&parent,raw);
 	if(!r)memcpy(out,raw,11);
 	mutex_unlock(&sb->lock);
@@ -145,6 +145,8 @@ static int check_request(fat_node*node,const file_metadata*metadata){
 	uint16_t date,time;
 	uint8_t fraction;
 	int r;
+	if(node->sb->crashed)RET(ECANCELED);
+	if(node->sb->failed)RET(EIO);
 	if(node->sb->read_only)RET(EROFS);
 	if(node->root)RET(ENOTSUP);
 	if(node->unlinked)RET(ESTALE);
@@ -170,7 +172,7 @@ int fat_file_get_metadata(file*fo,file_metadata*metadata){
 	uint8_t raw[32];
 	int r=0;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	memzero(metadata,sizeof(*metadata));
 	metadata->fields=FILE_METADATA_MODE|FILE_METADATA_ATTRIBUTES|FILE_METADATA_ALLOCATION;
 	if((r=node_allocation(node,&metadata->allocated_size)))goto out;
@@ -209,7 +211,7 @@ int fat_file_check_metadata(file*fo,const file_metadata*metadata){
 	fat_super*sb=fat_file_super(fo);
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	r=check_request(node,metadata);
 	mutex_unlock(&sb->lock);
 	return r;
@@ -222,7 +224,7 @@ int fat_file_set_metadata(file*fo,const file_metadata*metadata){
 	uint16_t date,time;
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if((r=check_request(node,metadata)))goto out;
 	if((r=entry_snapshot(node,&parent,raw)))goto out;
 	attr=node->attr;
@@ -250,7 +252,7 @@ int fat_file_set_metadata(file*fo,const file_metadata*metadata){
 		raw[FAT_DIRENT_BIRTH_CENTISECONDS]=fraction;
 	}
 	r=fat_dir_slot_write(sb,&parent,node->dir_index,raw);
-	if(r)sb->read_only=true;
+	if(r)sb->read_only=true,sb->failed=true;
 	else node->attr=attr,fo->mode=fat_node_mode(node);
 out:
 	mutex_unlock(&sb->lock);
