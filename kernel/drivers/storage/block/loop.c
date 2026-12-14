@@ -14,6 +14,7 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/task/fd.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/ns/capable.h>
 #include<linux/loop.h>
@@ -405,7 +406,7 @@ static int loop_submit(gendisk*d,bio*b){
 		RET(EOVERFLOW);
 	}
 	offset=base+b->sector*BLOCK_SECTOR_SIZE;
-	if(offset>bytes||b->bytes>bytes-offset)error=EIO;
+	if(!b->bytes||offset>bytes||b->bytes>bytes-offset)error=EIO;
 	else if(b->op==BIO_WRITE&&read_only)error=EROFS;
 	else if(direct&&((offset%direct_alignment)||b->bytes%direct_alignment))
 		error=EINVAL;
@@ -475,14 +476,14 @@ static int loop_make_private_copy(const struct loop_device_config*config,
 		!bytes||bytes>LOOP_PRIVATE_COPY_MAX||bytes>SIZE_MAX)return EINVAL;
 	if((r=file_read_guard_acquire(config->backing,&guard)))return r;
 	if((r=loop_private_reserve(reserved)))goto out;
-	if(!(data=malloc(reserved))){
+	if(!(data=vmalloc(reserved))){
 		r=ENOMEM;
 		loop_private_release(reserved);
 		goto out;
 	}
 	if(!(scratch=malloc(MIN((size_t)LOOP_COPY_CHUNK,reserved)))){
 		r=ENOMEM;
-		free(data),data=NULL;
+		vfree(data),data=NULL;
 		loop_private_release(reserved);
 		goto out;
 	}
@@ -494,7 +495,7 @@ static int loop_make_private_copy(const struct loop_device_config*config,
 	}
 	free(scratch);
 	if(r){
-		free(data),data=NULL;
+		vfree(data),data=NULL;
 		loop_private_release(reserved);
 	}else *data_out=data,*reserved_out=reserved;
 out:
@@ -916,7 +917,7 @@ static int loop_configure_prepare_locked(unsigned index,
 
 fail_private:
 	if(private_data){
-		free(private_data);
+		vfree(private_data);
 		loop_private_release(private_bytes);
 	}
 	return r;
@@ -927,7 +928,7 @@ static file*loop_configure_rollback_locked(loop_device*loop){
 	if(!loop)return NULL;
 	backing=loop->backing;
 	loop->backing=NULL;
-	free(loop->private_data);
+	vfree(loop->private_data);
 	loop_private_release(loop->private_bytes);
 	loop->private_data=NULL,loop->private_bytes=0;
 	loop->private_copy=false;
@@ -1103,7 +1104,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	loop_flag_write(&loop->autoclear,false);
 	loop_flag_write(&loop->autoclear_pending,false);
 	loop_flag_write(&loop->opened_once,false);
-	free(loop->private_data);
+	vfree(loop->private_data);
 	loop_private_release(loop->private_bytes);
 	loop->private_data=NULL,loop->private_bytes=0;
 	loop->private_copy=false;

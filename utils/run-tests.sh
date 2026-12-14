@@ -1492,7 +1492,7 @@ run_case(){
 		extra="$extra -device virtio-blk-pci,drive=fatdisk"
 	fi
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
-		extra="$extra -drive if=none,file=$rofs_disk,format=raw,id=rofsdisk"
+		extra="$extra -drive if=none,file=$rofs_disk,format=raw,readonly=on,id=rofsdisk"
 		extra="$extra -device virtio-blk-pci,drive=rofsdisk"
 	fi
 	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
@@ -2709,6 +2709,9 @@ if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp
 		echo "FAIL: prepare read-only filesystem regression disk"
 		exit 1
 	fi
+fi
+if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
+	sha256sum "$ROFS_DISK" >"$LOGDIR/rofs-source.sha256.before"
 fi
 
 if group_selected ufs-write;then
@@ -5632,6 +5635,20 @@ elif "$TOPDIR/utils/rofs-test-image.sh" verify "$ROFS_DISK" \
 else
 	echo "FAIL rofs: a guest mounted image changed or is inconsistent"
 	tail -30 "$LOGDIR/rofs-fsck.log"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if ! group_selected rofs&&
+	! group_runs_case all-smp1&&
+	! group_runs_case all-kernel-smp1;then
+	TESTS=$((TESTS-1))
+elif sha256sum -c "$LOGDIR/rofs-source.sha256.before" \
+	>"$LOGDIR/rofs-source.sha256.after" 2>&1;then
+	say "  ok   rofs source image SHA-256 is unchanged"
+else
+	echo "FAIL rofs: source image changed during the guest test"
+	cat "$LOGDIR/rofs-source.sha256.after"
 	FAILURES=$((FAILURES+1))
 fi
 
