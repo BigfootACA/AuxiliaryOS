@@ -108,6 +108,7 @@ static int pack(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc){
 	}
 	memcpy(v->cp,tx->cp,v->cp_size);
 	v->cp_start=target;v->cp_flags=flags;v->cp_pack_total=total;v->cp_pack_start=summaries;
+	v->cp_version=optical_le64(v->cp);
 	v->valid_block_count=optical_le64(v->cp+16);
 	v->valid_node_count=optical_le32(v->cp+144);v->valid_inode_count=optical_le32(v->cp+148);
 	free(v->orphans);v->orphans=tx->orphans;v->orphan_count=tx->orphan_count;tx->orphans=NULL;

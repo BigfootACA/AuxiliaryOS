@@ -239,10 +239,6 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 	if(!super->label[0])strlcpy(super->label,"f2fs",sizeof(super->label));
 	if((r=f2fs_load_checkpoint(super)))goto fail;
 	if(super->exclusive){
-		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
-			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
-		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
-			volume->cp_pack_start!=volume->cp_payload+1){r=EUCLEAN;goto fail;}
 		uint64_t blocks=volume->user_block_count+
 			(uint64_t)optical_le32(volume->cp+28)*F2FS_BLOCKS_PER_SEG;
 		if(different||blocks!=(uint64_t)volume->segment_count_main*F2FS_BLOCKS_PER_SEG){
@@ -250,6 +246,11 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 			r=f2fs_shrink_replay(super,raw,primary?NULL:raw,secondary?NULL:second,raw);
 			if(r||(r=f2fs_parse_super(super,raw,volume)))goto fail;
 		}
+		if(!volume->shrink_recovery&&(r=f2fs_recover_mount(super)))goto fail;
+		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
+			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
+		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
+			volume->cp_pack_start!=volume->cp_payload+1){r=EUCLEAN;goto fail;}
 		volume->write_claim=true;
 		volume->root_reserved=MIN(volume->root_reserved,volume->user_block_count>>3);
 		f2fs_tx*tx;

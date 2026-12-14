@@ -7,11 +7,72 @@ static bool current(f2fs_tx*tx,uint32_t seg){
 	return false;
 }
 
+static bool reserved(const f2fs_tx*tx,uint32_t seg){
+	return tx->reserved_segments&&seg<tx->v->segment_count_main&&
+		(tx->reserved_segments[seg/8U]&(1U<<(seg%8U)))!=0;
+}
+
+int f2fs_tx_reserve_block(f2fs_tx*tx,uint32_t block){
+	f2fs_volume*v;
+	uint32_t seg;
+	if(!tx||!(v=tx->v))return EINVAL;
+	if(block<v->main_blkaddr||block>=v->block_count)return EINVAL;
+	seg=(block-v->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
+	if(seg>=v->segment_count_main)return EINVAL;
+	if(!tx->reserved_segments){
+		size_t bytes=(v->segment_count_main+7U)/8U;
+		if(!(tx->reserved_segments=zalloc(bytes)))return ENOMEM;
+	}
+	tx->reserved_segments[seg/8U]|=1U<<(seg%8U);
+	return 0;
+}
+
+static int load_summary(f2fs_tx*tx,uint32_t block,f2fs_log*log,bool node){
+	int r=f2fs_tx_read_block(tx,block,log->summary);
+	if(r)return r;
+	return log->summary[F2FS_SUM_TYPE]==(node?1U:0U)?0:EUCLEAN;
+}
+
+static int load_node_summary(f2fs_tx*tx,f2fs_log*log,unsigned type){
+	f2fs_volume*v=tx->v;
+	f2fs_sit_entry sit;
+	uint8_t*raw;
+	unsigned valid;
+	int r;
+	if((r=f2fs_sit_lookup(tx->super,log->segno,&sit)))return r;
+	valid=sit.vblocks&F2FS_SIT_VBLOCKS_MASK;
+	if(valid&&(sit.vblocks>>10)!=type)return EUCLEAN;
+	memzero(log->summary,F2FS_BLOCK_SIZE);
+	log->summary[F2FS_SUM_TYPE]=1;
+	if(!valid)return 0;
+	if(!(raw=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
+	for(unsigned off=0;off<F2FS_BLOCKS_PER_SEG&&!r;off++){
+		uint32_t nid;
+		if(!f2fs_test_bit(off,sit.valid))continue;
+		r=f2fs_tx_read_block(tx,v->main_blkaddr+log->segno*F2FS_BLOCKS_PER_SEG+off,raw);
+		if(r)break;
+		nid=optical_le32(raw+F2FS_NODE_FOOTER_OFFSET);
+		if(!nid||nid>=v->max_nid){r=EUCLEAN;break;}
+		uint8_t*sum=log->summary+off*F2FS_SUMMARY_SIZE;
+		f2fs_put32(sum,nid);sum[4]=0;f2fs_put16(sum+5,0);
+	}
+	f2fs_free(raw,F2FS_BLOCK_SIZE);
+	return r;
+}
+
 int f2fs_tx_load_logs(f2fs_tx*tx){
 	f2fs_volume*v=tx->v;
-	uint32_t start=v->cp_start+v->cp_pack_start,end=v->cp_start+v->cp_pack_total-1;
+	uint32_t start=v->cp_start+v->cp_pack_start;
+	uint32_t footer=v->cp_start+v->cp_pack_total-1;
 	bool compact=v->cp_flags&F2FS_CP_COMPACT_SUM;
-	if(!(v->cp_flags&F2FS_CP_UMOUNT)||end-start<(compact?4U:6U))return EUCLEAN;
+	bool nodes=v->cp_flags&(F2FS_CP_UMOUNT|F2FS_CP_FASTBOOT);
+	uint32_t data_end;
+	int r;
+	if(!tx->recovery&&!(v->cp_flags&F2FS_CP_UMOUNT))return EUCLEAN;
+	if(v->cp_pack_total<=2U||v->cp_pack_total>F2FS_BLOCKS_PER_SEG||
+		v->cp_pack_start>=v->cp_pack_total-1U)return EUCLEAN;
+	data_end=footer-(nodes?3U:0U);
+	if(data_end<=start)return EUCLEAN;
 	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
 		bool node=i>=F2FS_HOT_NODE;
 		unsigned idx=i%3;
@@ -21,31 +82,42 @@ int f2fs_tx_load_logs(f2fs_tx*tx){
 		if(tx->cp[176+i]>1)return ENOTSUP;
 		if(log->segno>=v->segment_count_main||log->next>F2FS_BLOCKS_PER_SEG)return EUCLEAN;
 		for(unsigned j=0;j<i;j++)if(log->segno==tx->logs[j].segno)return EUCLEAN;
-		if(compact&&!node)continue;
-		int r=f2fs_tx_read_block(tx,end-6+i,log->summary);
-		if(r)return r;
-		if(log->summary[F2FS_SUM_TYPE]!=(unsigned)node)return EUCLEAN;
+		log->summary[F2FS_SUM_TYPE]=node;
 	}
-	if(!compact)return end-start==6?0:EUCLEAN;
-	uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
-	if(!buf)return ENOMEM;
-	int r=f2fs_tx_read_block(tx,start,buf);
-	unsigned at=2*F2FS_SUM_JOURNAL_SIZE;
-	for(unsigned i=0;!r&&i<3;i++){
-		f2fs_log*log=&tx->logs[i];
-		unsigned entries=tx->cp[176+i]?F2FS_BLOCKS_PER_SEG:log->next;
-		for(unsigned j=0;j<entries;j++){
-			if(at+F2FS_SUMMARY_SIZE>F2FS_SUM_TYPE){
-				at=0;
-				if(++start>=end-3){r=EUCLEAN;break;}
-				if((r=f2fs_tx_read_block(tx,start,buf)))break;
+	if(!compact){
+		if(data_end-start!=3U)return EUCLEAN;
+		for(unsigned i=0;i<3;i++)
+			if((r=load_summary(tx,start+i,&tx->logs[i],false)))return r;
+	}else{
+		uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
+		uint32_t page=start;
+		unsigned at=2U*F2FS_SUM_JOURNAL_SIZE;
+		if(!buf)return ENOMEM;
+		r=f2fs_tx_read_block(tx,page,buf);
+		for(unsigned i=0;!r&&i<3;i++){
+			f2fs_log*log=&tx->logs[i];
+			unsigned entries=tx->cp[176+i]?F2FS_BLOCKS_PER_SEG:log->next;
+			for(unsigned j=0;j<entries;j++){
+				if(at+F2FS_SUMMARY_SIZE>F2FS_SUM_TYPE){
+					at=0;
+					if(++page>=data_end){r=EUCLEAN;break;}
+					if((r=f2fs_tx_read_block(tx,page,buf)))break;
+				}
+				memcpy(log->summary+j*F2FS_SUMMARY_SIZE,buf+at,F2FS_SUMMARY_SIZE);
+				at+=F2FS_SUMMARY_SIZE;
 			}
-			memcpy(log->summary+j*F2FS_SUMMARY_SIZE,buf+at,F2FS_SUMMARY_SIZE);
-			at+=F2FS_SUMMARY_SIZE;
 		}
+		f2fs_free(buf,F2FS_BLOCK_SIZE);
+		if(r)return r;
 	}
-	f2fs_free(buf,F2FS_BLOCK_SIZE);
-	return r;
+	if(nodes){
+		for(unsigned i=3;i<F2FS_LOG_COUNT;i++)
+			if((r=load_summary(tx,footer-6+i,&tx->logs[i],true)))return r;
+	}else{
+		for(unsigned i=3;i<F2FS_LOG_COUNT;i++)
+			if((r=load_node_summary(tx,&tx->logs[i],i)))return r;
+	}
+	return 0;
 }
 
 static int rotate(f2fs_tx*tx,unsigned type){
@@ -53,7 +125,7 @@ static int rotate(f2fs_tx*tx,unsigned type){
 	f2fs_volume*v=tx->v;
 	uint32_t max=(tx->limit-v->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
 	for(uint32_t seg=0;seg<max;seg++){
-		if(current(tx,seg))continue;
+		if(current(tx,seg)||reserved(tx,seg))continue;
 		f2fs_sit_entry live,stable;
 		int r=f2fs_tx_get_sit(tx,seg,&live);
 		if(r)return r;
@@ -98,6 +170,18 @@ int f2fs_tx_rotate_logs(f2fs_tx*tx){
 	return 0;
 }
 
+int f2fs_tx_rotate_recovery(f2fs_tx*tx){
+	if(!tx)return EINVAL;
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		f2fs_log*log=&tx->logs[i];
+		if(reserved(tx,log->segno)||tx->cp[176+i]||log->next==F2FS_BLOCKS_PER_SEG){
+			int r=rotate(tx,i);
+			if(r)return r;
+		}
+	}
+	return 0;
+}
+
 int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	f2fs_volume*v=tx->v;
 	unsigned type=owner->log;
@@ -112,7 +196,7 @@ int f2fs_tx_allocate(f2fs_tx*tx,const f2fs_block_owner*owner,uint32_t*address){
 	int r;
 	while(log->next<F2FS_BLOCKS_PER_SEG&&f2fs_guard_old_live(tx->super,v->main_blkaddr+log->segno*F2FS_BLOCKS_PER_SEG+log->next))
 		log->next++;
-	if(log->segno>=max||log->next==F2FS_BLOCKS_PER_SEG)
+	if(log->segno>=max||log->next==F2FS_BLOCKS_PER_SEG||reserved(tx,log->segno))
 		if((r=rotate(tx,type)))return r;
 	f2fs_sit_entry entry;
 	if((r=f2fs_tx_get_sit(tx,log->segno,&entry)))return r;

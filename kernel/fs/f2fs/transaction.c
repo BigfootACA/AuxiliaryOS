@@ -42,7 +42,7 @@ f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool cr
 	return p;
 }
 
-int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
+static int tx_begin(optical_super*super,uint32_t block_limit,bool recovery,f2fs_tx**out){
 	f2fs_volume*v=f2fs_volume_of(super);
 	if(!super||!out)return EINVAL;
 	*out=NULL;
@@ -57,10 +57,10 @@ int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
 	if(block_limit<=v->main_blkaddr||block_limit>end){r=EINVAL;goto unlock;}
 	f2fs_tx*tx=zalloc(sizeof(*tx));
 	if(!tx){r=ENOMEM;goto unlock;}
-	tx->v=v;tx->super=super;tx->limit=block_limit;
+	tx->v=v;tx->super=super;tx->limit=block_limit;tx->recovery=recovery;
 	if(!(tx->cp=malloc(v->cp_size))){r=ENOMEM;goto fail;}
 	memcpy(tx->cp,v->cp,v->cp_size);
-	if(v->orphan_count){
+	if(!recovery&&v->orphan_count){
 		tx->orphans=malloc(v->orphan_count*sizeof(*tx->orphans));
 		if(!tx->orphans){r=ENOMEM;goto fail;}
 		memcpy(tx->orphans,v->orphans,v->orphan_count*sizeof(*tx->orphans));
@@ -77,6 +77,14 @@ unlock:
 	return r;
 }
 
+int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
+	return tx_begin(super,block_limit,false,out);
+}
+
+int f2fs_tx_begin_recovery(optical_super*super,f2fs_tx**out){
+	return tx_begin(super,0,true,out);
+}
+
 void f2fs_tx_abort(f2fs_tx*tx){
 	if(!tx)return;
 	f2fs_volume*v=tx->v;
@@ -86,6 +94,7 @@ void f2fs_tx_abort(f2fs_tx*tx){
 		f2fs_free(p,sizeof(*p));
 	}
 	free(tx->orphans);
+	free(tx->reserved_segments);
 	f2fs_free(tx->cp,v->cp_size);
 	f2fs_free(tx,sizeof(*tx));
 	mutex_unlock(&v->write_lock);

@@ -44,6 +44,24 @@ int f2fs_tx_new_node(f2fs_tx*tx,uint32_t ino,uint32_t noffset,
 	return ENOSPC;
 }
 
+int f2fs_tx_new_inode_at(f2fs_tx*tx,uint32_t ino,uint8_t**raw){
+	if(!tx||!raw||ino<=tx->v->root_ino||ino>=tx->v->max_nid)return EINVAL;
+	if(f2fs_tx_page(tx,F2FS_TX_NODE,ino,false))return EEXIST;
+	f2fs_nat_entry entry;
+	int r=f2fs_tx_get_nat(tx,ino,&entry);
+	if(r)return r;
+	if(entry.block)return EEXIST;
+	f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_NODE,ino,true);
+	if(!p)return ENOMEM;
+	p->new_node=true;p->ino=ino;
+	f2fs_put32(p->raw+F2FS_NODE_FOOTER_OFFSET,ino);
+	f2fs_put32(p->raw+F2FS_NODE_FOOTER_OFFSET+4,ino);
+	f2fs_put32(p->raw+F2FS_NODE_FOOTER_OFFSET+8,0);
+	f2fs_put64(p->raw+24,1);
+	*raw=p->raw;
+	return 0;
+}
+
 int f2fs_tx_drop_node(f2fs_tx*tx,uint32_t nid){
 	uint8_t*raw;
 	if(!tx||nid==tx->v->root_ino)return EINVAL;
@@ -57,6 +75,16 @@ static int change_count(uint8_t*p,int delta){
 	if((delta<0&&!count)||(delta>0&&count==UINT32_MAX))return EUCLEAN;
 	f2fs_put32(p,count+delta);
 	return 0;
+}
+
+static uint64_t node_cp_version(const f2fs_tx*tx){
+	uint64_t version=optical_le64(tx->cp);
+	if(optical_le32(tx->cp+132)&F2FS_CP_CRC_RECOVERY){
+		uint32_t offset=optical_le32(tx->cp+164);
+		if(offset>=F2FS_CP_MIN_CHECKSUM&&offset<=F2FS_CP_CHECKSUM)
+			version|=(uint64_t)optical_le32(tx->cp+offset)<<32;
+	}
+	return version;
 }
 
 static int place_node(f2fs_tx*tx,f2fs_write_page*p){
@@ -79,11 +107,12 @@ static int place_node(f2fs_tx*tx,f2fs_write_page*p){
 	}
 	if(p->removed){nat.block=0;nat.ino=0;nat.version++;}
 	else{
-		f2fs_block_owner owner={.nid=nid,.log=inode?F2FS_HOT_NODE:F2FS_COLD_NODE};
+		f2fs_block_owner owner={.nid=nid,.version=nat.version,
+			.log=inode?F2FS_HOT_NODE:F2FS_COLD_NODE};
 		if((r=f2fs_tx_allocate(tx,&owner,&p->address)))return r;
 		nat.ino=p->ino;nat.block=p->address;
 		f2fs_put32(footer+8,optical_le32(footer+8)&~6U); /* no fsync/dentry mark */
-		f2fs_put64(footer+12,optical_le64(tx->cp));
+		f2fs_put64(footer+12,node_cp_version(tx));
 		f2fs_put32(footer+20,F2FS_NULL_ADDR);
 		if(inode&&(tx->v->feature&F2FS_FEATURE_INODE_CHKSUM)){
 			if(!(p->raw[3]&F2FS_EXTRA_ATTR)||optical_le16(p->raw+360)<12)return EUCLEAN;

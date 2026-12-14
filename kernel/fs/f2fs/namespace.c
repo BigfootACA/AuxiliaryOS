@@ -2746,3 +2746,64 @@ int f2fs_ns_sync(const f2fs_ns_store*store){
 	if(store->tx)return EBUSY;
 	return f2fs_writer_sync(store->super);
 }
+
+int f2fs_ns_recover_dentry(struct optical_super*super,struct f2fs_tx*tx,
+	uint32_t parent,const uint8_t*name,size_t length,uint32_t ino,mode_t mode,
+	uint32_t*victim){
+	f2fs_ns_store store={0};
+	f2fs_ns_store_ops ops={0};
+	f2fs_ns_name prepared;
+	f2fs_ns_entry entry;
+	f2fs_ns_dir_info info;
+	f2fs_ns_inode inode,parent_inode;
+	f2fs_volume*volume;
+	uint8_t folded[F2FS_NS_NAME_MAX];
+	size_t folded_length=0;
+	uint32_t hash;
+	bool casefolded;
+	uint8_t*raw;
+	int r;
+	if(victim)*victim=0;
+	if(!super||!tx||!name||!length||length>F2FS_NS_NAME_MAX||!ino)return EINVAL;
+	if((r=f2fs_ns_store_bind(&store,super,&ops)))return r;
+	store.tx=tx;
+	if((r=f2fs_tx_node(tx,ino,&raw)))return r;
+	if((r=ops.inode_get(ops.ctx,parent,&parent_inode)))return r;
+	if(!S_ISDIR(parent_inode.mode))return ENOTDIR;
+	if((length==1U&&name[0]=='.')||(length==2U&&name[0]=='.'&&name[1]=='.'))
+		return EINVAL;
+	volume=f2fs_volume_of(super);
+	casefolded=(parent_inode.flags&F2FS_CASEFOLD_FL)!=0;
+	if(casefolded&&(!volume||!(volume->feature&F2FS_FEATURE_CASEFOLD)||
+		volume->encoding!=F2FS_ENCODING_UTF8_12_1))return ENOTSUP;
+	if(casefolded&&parent_inode.encrypted){
+		if(length+sizeof(uint32_t)>F2FS_NS_NAME_MAX)return EINVAL;
+		hash=ns_le32(name+length);
+	}else if(casefolded){
+		if((r=f2fs_ns_casefold_name(&volume->encoding_map,name,length,
+			(volume->encoding_flags&F2FS_SB_ENCODING_STRICT_MODE)!=0,
+			folded,&folded_length)))return r;
+		if((r=f2fs_ns_hash_name(folded,folded_length,&hash)))return r;
+	}else if((r=f2fs_ns_hash_name(name,length,&hash)))return r;
+	memset(&prepared,0,sizeof(prepared));
+	memcpy(prepared.bytes,name,length);
+	prepared.length=length;
+	prepared.hash=hash;
+	prepared.encrypted=parent_inode.encrypted;
+	r=ns_dir_find_prepared(&ops,parent,&prepared,&entry);
+	if(!r){
+		if(entry.ino==ino)return 0;
+		if(victim)*victim=entry.ino;
+		if((r=ns_dir_remove_name(&ops,parent,&prepared,NULL)))return r;
+	}else if(r!=ENOENT)return r;
+	if((r=ops.dir_info(ops.ctx,parent,&info)))return r;
+	if((r=ns_dir_write_new(&ops,parent,&info,&prepared,ino,ns_file_type(mode))))
+		return r;
+	if((r=ops.inode_get(ops.ctx,parent,&inode)))return r;
+	if(S_ISDIR(mode)){
+		if(inode.links==UINT32_MAX)return EMLINK;
+		inode.links++;
+	}
+	ns_touch(&inode,false,true,true);
+	return ops.inode_write(ops.ctx,&inode);
+}

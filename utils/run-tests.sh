@@ -198,6 +198,7 @@ VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
 VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
+VALID_GROUPS="$VALID_GROUPS f2fs-recovery"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
@@ -6834,6 +6835,21 @@ if group_selected maxcpus;then
 		say "  ok   maxcpus: initial bring-up respects zero, one and multiple CPU limits"
 	else
 		echo "FAIL maxcpus: initial CPU bring-up limit"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+
+if group_selected f2fs-recovery;then
+	record_group_check f2fs-recovery
+	TESTS=$((TESTS+1))
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		python3 "$TOPDIR/utils/tests/f2fs-recovery.py" \
+		"$BUILD_DIR" "$LOGDIR/f2fs-recovery" \
+		>"$LOGDIR/f2fs-recovery.log" 2>&1;then
+		say "  ok   f2fs-recovery: roll-forward and orphan recovery"
+	else
+		echo "FAIL f2fs-recovery"
+		tail -30 "$LOGDIR/f2fs-recovery.log"
 		FAILURES=$((FAILURES+1))
 	fi
 fi
