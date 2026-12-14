@@ -51,6 +51,7 @@
 #define KEXEC_PROBE_FAULT_MODE_OFFSET (KEXEC_PROBE_RUNTIME_STATE_OFFSET+8)
 #define KEXEC_PROBE_FAULT_START_OFFSET (KEXEC_PROBE_FAULT_MODE_OFFSET+8)
 #define KEXEC_PROBE_FAULT_END_OFFSET (KEXEC_PROBE_FAULT_START_OFFSET+8)
+#define KEXEC_PROBE_MONOTONIC_BASE_OFFSET (KEXEC_PROBE_FAULT_END_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
@@ -129,6 +130,7 @@ typedef struct kexec_physical_probe{
 	uint64_t fault_mode;
 	uint64_t fault_start;
 	uint64_t fault_end;
+	uint64_t monotonic_base;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -149,6 +151,7 @@ static_assert(offsetof(kexec_physical_probe,get_time)==KEXEC_PROBE_RS_TIME_OFFSE
 static_assert(offsetof(kexec_physical_probe,time)==KEXEC_PROBE_TIME_OUTPUT_OFFSET,"physical RTC output ABI");
 static_assert(offsetof(kexec_physical_probe,variable_size)==KEXEC_PROBE_VARIABLE_SIZE_OFFSET,"physical variable size ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_map)==KEXEC_PROBE_RUNTIME_MAP_OFFSET,"physical virtual-map ABI");
+static_assert(offsetof(kexec_physical_probe,monotonic_base)==KEXEC_PROBE_MONOTONIC_BASE_OFFSET,"physical monotonic base ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_count)==KEXEC_PROBE_RUNTIME_COUNT_OFFSET,"runtime descriptor count ABI");
 static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");

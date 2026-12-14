@@ -62,6 +62,7 @@ mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'Physical kexec logs: %s\n' "$LOGDIR"
+GDB_SOCKET="$BUILD_DIR/.kexec-physical-gdb.sock"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	if ! env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO="${LTO:-0}" -j"$BUILD_JOBS" \
@@ -73,7 +74,7 @@ fi
 capture_failure(){
 	local directory="$1"
 	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" -ex 'set pagination off' \
-		-ex "target remote $directory/gdb.sock" -ex 'info threads' -ex 'thread apply all info registers' \
+		-ex "target remote $GDB_SOCKET" -ex 'info threads' -ex 'thread apply all info registers' \
 		-ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach >"$directory/failure.gdb.log" 2>&1 || true
 }
 
@@ -93,7 +94,7 @@ capture_fault(){
 	fi
 	dump="$directory/fault.gdb.log"
 	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
-		-ex 'set pagination off' -ex "target remote $directory/gdb.sock" \
+		-ex 'set pagination off' -ex "target remote $GDB_SOCKET" \
 		-ex "monitor xp /2gx $state" -ex "monitor xp /1gx $((state+32))" \
 		-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
 		-ex "monitor xp /1gx $((state+24))" -ex "monitor xp /1gx $((state+272))" \
@@ -170,9 +171,10 @@ for mode in $mode_list;do
 for attributes in $attribute_list;do
 	case_dir="$LOGDIR/smp$cpus-$mode-$attributes"
 	mkdir -p "$case_dir"
+	rm -f "$GDB_SOCKET"
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
-	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
+	debugger=(-gdb "unix:$GDB_SOCKET,server=on,wait=off")
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
 	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test usb_gadget_functions=adb'
 	monitor=(-monitor none)

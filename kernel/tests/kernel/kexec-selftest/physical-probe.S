@@ -314,8 +314,8 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
-	cmp w1, #1
-	b.ne .Lprobe_fail
+	cbz w1, .Lprobe_fail
+	str w1, [x19, #KEXEC_PROBE_MONOTONIC_BASE_OFFSET]
 	/* Install new page tables after proving the physical MMU-off ABI. Both
 	 * aliases of the independent service body are now read-only executable. */
 	ldr x1, [x19, #KEXEC_PROBE_TRANSLATION_ROOT_OFFSET]
@@ -396,7 +396,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
-	cmp w1, #2
+	ldr w2, [x19, #KEXEC_PROBE_MONOTONIC_BASE_OFFSET]
+	add w2, w2, #1
+	cmp w1, w2
 	b.ne .Lprobe_fail
 	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
 	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
@@ -424,7 +426,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
-	cmp w1, #3
+	ldr w2, [x19, #KEXEC_PROBE_MONOTONIC_BASE_OFFSET]
+	add w2, w2, #2
+	cmp w1, w2
 	b.ne .Lprobe_fail
 	/* The original host image must survive the new OS's virtual map too.
 	 * Execute a self-contained .text function, deny writes to .text/.rodata,
