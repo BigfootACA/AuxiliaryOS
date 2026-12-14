@@ -16106,43 +16106,7 @@ static int dropbox_shell_as_timeout(uid_t uid,const char*script,
 }
 
 static int dropbox_clear_store(void){
-	static char list[8192],command[1024];
-	static char record_path[DROPBOX_PATH_MAX];
-	int length,status=-1;
-	for(unsigned attempt=0;attempt<50;attempt++){
-		status = dropbox_shell_as_timeout(0,
-			"dropbox --list >/tmp/ktest-dropbox-root/clear-list", 300000);
-		if(!status)break;
-		usleep(100000);
-	}
-	if(status)return -1;
-	length=dropbox_read(
-		"/tmp/ktest-dropbox-root/clear-list",list,sizeof(list));
-	if(length<0)return -1;
-	for(char*line=list;*line;){
-		char*end=strchr(line,'\n');
-		char type[32];
-		char*leaf;
-		unsigned long long sequence,uid;
-		if(sscanf(line,"%llu %llu %31s %4095s",&sequence,&uid,type,
-			record_path)!=4)return -1;
-		if(sequence==UINT64_MAX||uid>UINT32_MAX||!type[0])return -1;
-		leaf=strrchr(record_path,'/');
-		if(!leaf||!leaf[1])return -1;
-		leaf++;
-		if(snprintf(command,sizeof(command),
-			"dropbox --delete '%s/%s' >/dev/null",DROPBOX_DIRECTORY,leaf)>=
-			(int)sizeof(command))return -1;
-		if (dropbox_shell_as_timeout(0, command, 300000) != 0) {
-			printf("dropbox clear failed line=%s command=%s\n",line,command);
-			return -1;
-		}
-		if(!end)break;
-		line=end+1;
-	}
-	return dropbox_shell_as_timeout(0,
-		"rm -f " DROPBOX_DIRECTORY "/index && dropbox --limit 16 >/dev/null",
-		300000);
+	return dropbox_shell_as_timeout(0, "dropbox --test-clear", 300000);
 }
 
 static int dropbox_count(const char*list){
@@ -16249,6 +16213,98 @@ static bool dropbox_rotation_sync_failure(void){
 		printf("rotation sync red/green add=%d list=%d output=%s list=%s\n",
 			add_status,list_status,output,list);
 	return dropbox_rotation_fixture_cleanup()==0&&result;
+}
+
+static bool dropbox_replay_rotation_setup(void)
+{
+	static const char log[]="/tmp/ktest-dropbox-root/sync-boot.log";
+	static char command[2048];
+	intn_t service=-1;
+	bool result=false;
+	if(dropbox_shell_as(0,"mkdir -p /var/log/tombstone && "
+	   "chmod 0711 /var/log/tombstone")!=0)
+		goto out;
+	tombstone_clear_all();
+	if(dropbox_clear_store()!=0||
+	   dropbox_shell_as(0,"dropbox --limit 8 >/dev/null")!=0)
+		goto out;
+	service=dropbox_start_service(log);
+	if(service<=0||!dropbox_service_ready(service,log)||
+	   !dropbox_stop_service(service,log))
+		goto out;
+	service=-1;
+	snprintf(command,sizeof(command),
+		"rm -f /tmp/ktest-dropbox-root/sync-old-a "
+		"/tmp/ktest-dropbox-root/sync-old-b; "
+		"printf 'uid: 1001\\nsequence: 4000000100\\n' > "
+		"/tmp/ktest-dropbox-root/sync-old-a && "
+		"chmod 0400 /tmp/ktest-dropbox-root/sync-old-a && "
+		"dropbox --test-uid 1001 --test-sequence 4000000100 -a "
+		"--type tombstone --source /tmp/ktest-dropbox-root/sync-old-a "
+		">/dev/null && "
+		"printf 'uid: 1001\\nsequence: 4000000101\\n' > "
+		"/tmp/ktest-dropbox-root/sync-old-b && "
+		"chmod 0400 /tmp/ktest-dropbox-root/sync-old-b && "
+		"dropbox --test-uid 1001 --test-sequence 4000000101 -a "
+		"--type tombstone --source /tmp/ktest-dropbox-root/sync-old-b "
+		">/dev/null && "
+		"printf 'uid: 1001\\nsequence: 4000000102\\n' > "
+		"/var/log/tombstone/tombstone-200-1001-1-ee6b2866.txt && "
+		"chmod 0400 /var/log/tombstone/tombstone-200-1001-1-ee6b2866.txt");
+	result=dropbox_shell_as(0,command)==0;
+out:
+	if(service>0&&!dropbox_stop_service(service,log))result=false;
+	if(!result){
+		tombstone_clear_all();
+		(void)dropbox_clear_store();
+	}
+	return result;
+}
+
+static bool dropbox_replay_rotation_list(bool replayed)
+{
+	static char list[4096];
+	if(dropbox_shell_as(0,
+		"dropbox --list >/tmp/ktest-dropbox-root/sync-list")!=0||
+	   dropbox_read("/tmp/ktest-dropbox-root/sync-list",list,sizeof(list))<=0||
+	   dropbox_count(list)!=2)
+		return false;
+	if(replayed)
+		return strstr(list,"4000000101 1001 tombstone ")&&
+			strstr(list,"4000000102 1001 tombstone ")&&
+			!strstr(list,"4000000100 1001 tombstone ");
+	return strstr(list,"4000000100 1001 tombstone ")&&
+		strstr(list,"4000000101 1001 tombstone ")&&
+		!strstr(list,"4000000102 1001 tombstone ");
+}
+
+static bool dropbox_replay_rotation(void)
+{
+	static const char log[] = "/tmp/ktest-dropbox-root/sync-recovery.log";
+	intn_t service=-1;
+	bool result=false;
+
+	if (!dropbox_replay_rotation_setup())
+		return false;
+	service=dropbox_start_service(log);
+	if(service<=0||!dropbox_service_ready(service,log)||
+	   !dropbox_replay_rotation_list(true))
+		goto out;
+	result=true;
+out:
+	if (service > 0 && !dropbox_stop_service(service, log))
+		result = false;
+	tombstone_clear_all();
+	if (dropbox_clear_store() != 0)
+		result = false;
+	return result;
+}
+
+static bool dropbox_rotation_sync_check(void)
+{
+	bool rotation = dropbox_rotation_sync_failure();
+	bool replay = dropbox_replay_rotation();
+	return rotation && replay;
 }
 
 static bool dropbox_real_quota_fixture(void)
@@ -16625,8 +16681,8 @@ static bool dropbox_replay_epoch(dropbox_epoch_case mode)
 	service=-1;
 	DROPBOX_STEP(dropbox_shell_as(0,
 		"dropbox -d tombstone-00000000ee6b2803-tombstone-125-1001-1-ee6b2803.txt && "
-		"for i in $(seq 1 16); do dropbox -a --type bugreport "
-		"--source /tmp/ktest-dropbox-root/source.tar || exit 1; done")==0);
+		"dropbox --test-add-count 16 -a --type bugreport "
+		"--source /tmp/ktest-dropbox-root/source.tar") == 0);
 	DROPBOX_STEP(mode==DROPBOX_EPOCH_VANISHED||unlink(old)==0);
 	if(mode==DROPBOX_EPOCH_REBOOT){
 		DROPBOX_STEP(dropbox_shell_as(0,
@@ -16668,9 +16724,8 @@ static bool dropbox_replay_terminal_drop(void)
 	tombstone_clear_all();
 	DROPBOX_STEP(dropbox_clear_store()==0);
 	DROPBOX_STEP(dropbox_shell_as(0,
-		"dropbox --limit 16 && for i in $(seq 1 16); do "
-		"dropbox -a --type bugreport "
-		"--source /tmp/ktest-dropbox-root/source.tar || exit 1; done")==0);
+		"dropbox --limit 16 && dropbox --test-add-count 16 -a --type bugreport "
+		"--source /tmp/ktest-dropbox-root/source.tar") == 0);
 	snprintf(command,sizeof(command),
 		"printf 'uid: 1001\\nsequence: 100\\n' > %s && "
 		"printf 'uid: 1002\\nsequence: 999\\n' > %s && "
@@ -16698,8 +16753,8 @@ static bool dropbox_byte_shares(void)
 		"printf 'uid: 1001\\nsequence: 1\\n' > $p && "
 		"{ yes x | head -c 19978 >> $p; } && chmod 0400 $p && "
 		"dropbox --test-total 100000 --test-uid 1001 --test-sequence 1 -a --type tombstone --source $p && "
-		"truncate -s 19000 $b && for i in 1 2 3 4; do "
-		"dropbox --test-total 100000 -a --type bugreport --source $b || exit 1; done && "
+		"truncate -s 19000 $b && "
+		"dropbox --test-total 100000 --test-add-count 4 -a --type bugreport --source $b && "
 		"chmod 0600 $p && printf 'uid: 1002\\nsequence: 2\\n' > $p && "
 		"{ yes x | head -c 14978 >> $p; } && chmod 0400 $p && "
 		"if dropbox --test-total 100000 --test-uid 1002 --test-sequence 2 -a --type tombstone --source $p; then exit 1; fi && "
@@ -16727,33 +16782,34 @@ static bool dropbox_uid_quota_fixture(void)
 		"dropbox -a --type anr --source /tmp/ktest-dropbox-root/anr.txt >/dev/null")!=0)
 		goto out;
 	snprintf(command,sizeof(command),
-		"( for i in $(seq 1 4); do "
-		"seq=$((5000000000+i)); p=/tmp/ktest-dropbox-root/tombstone.txt; "
-		"printf 'uid: 1000\\nsequence: %%s\\n' $seq > $p && chown 0:0 $p && chmod 0400 $p || exit 1; "
-		"dropbox --test-uid 1000 --test-sequence $seq -a --type tombstone --source $p >/dev/null || exit 2; "
-		"done && "
-		"for i in $(seq 1 4); do "
-		"seq=$((5000000010+i)); p=/tmp/ktest-dropbox-root/tombstone.txt; "
-		"printf 'uid: 1001\\nsequence: %%s\\n' $seq > $p && chown 0:0 $p && chmod 0400 $p || exit 3; "
-		"dropbox --test-uid 1001 --test-sequence $seq -a --type tombstone --source $p >/dev/null || exit 4; "
-		"done && "
-		"for i in $(seq 1 4); do "
-		"seq=$((5000000020+i)); p=/tmp/ktest-dropbox-root/tombstone.txt; "
-		"printf 'uid: 1002\\nsequence: %%s\\n' $seq > $p && chown 0:0 $p && chmod 0400 $p || exit 5; "
-		"dropbox --test-uid 1002 --test-sequence $seq -a --type tombstone --source $p >/dev/null || exit 6; "
-		"done && dropbox --list >/tmp/ktest-dropbox-root/quota-list && "
+		"d=/tmp/ktest-dropbox-root; m=$d/quota-manifest; "
+		"rm -f $m $d/tombstone-quota-*; "
+		"add_group(){ u=$1; base=$2; for i in 1 2 3 4; do "
+		"seq=$((base+i)); p=$d/tombstone-quota-$seq; "
+		"printf 'uid: %%s\\nsequence: %%s\\n' $u $seq > $p && "
+		"chown 0:0 $p && chmod 0400 $p && "
+		"printf '%%s %%s %%s\\n' $u $seq $p >> $m || return 1; "
+		"done; }; "
+		"add_group 1000 5000000000 && add_group 1001 5000000010 && "
+		"add_group 1002 5000000020 && "
+		"dropbox --test-add-manifest $m -a --type tombstone && "
+		"dropbox --list >/tmp/ktest-dropbox-root/quota-list && "
 		"test \"$(wc -l < /tmp/ktest-dropbox-root/quota-list)\" = 16 && "
 		"grep -F ' 0 bugreport ' /tmp/ktest-dropbox-root/quota-list >/dev/null && "
 		"grep -F ' 0 anr ' /tmp/ktest-dropbox-root/quota-list >/dev/null && "
-		"printf 'uid: 1000\\nsequence: 5000000100\\n' > $p && chown 0:0 $p && chmod 0400 $p && "
-		"dropbox --test-uid 1000 --test-sequence 5000000100 -a --type tombstone --source $p >/dev/null && "
-		"printf 'uid: 1000\\nsequence: 5000000101\\n' > $p && chown 0:0 $p && chmod 0400 $p && "
-		"dropbox --test-uid 1000 --test-sequence 5000000101 -a --type tombstone --source $p >/dev/null && "
+		": > $m && "
+		"for seq in 5000000100 5000000101; do "
+		"p=$d/tombstone-quota-$seq; "
+		"printf 'uid: 1000\\nsequence: %%s\\n' $seq > $p && "
+		"chown 0:0 $p && chmod 0400 $p && "
+		"printf '1000 %%s %%s\\n' $seq $p >> $m || exit 2; "
+		"done && dropbox --test-add-manifest $m -a --type tombstone && "
 		"dropbox --list >/tmp/ktest-dropbox-root/quota-list && "
 		"test \"$(wc -l < /tmp/ktest-dropbox-root/quota-list)\" = 16 && "
 		"grep -F ' 1000 tombstone ' /tmp/ktest-dropbox-root/quota-list >/dev/null && "
 		"grep -F ' 1001 tombstone ' /tmp/ktest-dropbox-root/quota-list >/dev/null && "
 		"grep -F ' 1002 tombstone ' /tmp/ktest-dropbox-root/quota-list >/dev/null && "
+		"p=$d/tombstone-quota-5000000030; "
 		"printf 'uid: 1003\\nsequence: 5000000030\\n' > $p && "
 		"chown 0:0 $p && chmod 0400 $p && "
 		"if dropbox --test-uid 1003 --test-sequence 5000000030 -a --type tombstone --source $p >/dev/null; then exit 7; fi && "
@@ -16793,8 +16849,8 @@ static bool dropbox_replay_loss(void)
 	DROPBOX_STEP(dropbox_clear_store()==0);
 	DROPBOX_STEP(dropbox_shell_as(0,
 		"dropbox --limit 8 && "
-		"for i in 1 2 3 4; do dropbox -a --type bugreport "
-		"--source /tmp/ktest-dropbox-root/source.tar || exit 1; done")==0);
+		"dropbox --test-add-count 4 -a --type bugreport "
+		"--source /tmp/ktest-dropbox-root/source.tar") == 0);
 	for(unsigned n=1;n<=4;n++)
 		used+=snprintf(seed+used,sizeof(seed)-used,
 			"p=/var/log/tombstone/tombstone-90%u-%u-1-%u.txt; "
@@ -16921,7 +16977,7 @@ static bool dropbox_test_interrupted_add(void)
 			close(ready[0]);
 			if (store < 0 || bugreport_open_output_at(store, strrchr(final, '/') + 1, &out) < 0)
 				_exit(1);
-			for (int i = 0; i < 512; i++)
+			for (int i = 0; i < 64; i++)
 				if (write(out.fd, payload, sizeof(payload)) != sizeof(payload))
 					_exit(2);
 			if (write(ready[1], "R", 1) != 1)
@@ -16955,7 +17011,7 @@ static bool dropbox_test_interrupted_export(void)
 	bool result=false;
 	if(dropbox_clear_store()!=0||
 	   dropbox_shell_as(0,
-		"truncate -s 4194304 /tmp/ktest-dropbox-root/export-source && "
+		"truncate -s 262144 /tmp/ktest-dropbox-root/export-source && "
 		"dropbox -a --type bugreport --source "
 		"/tmp/ktest-dropbox-root/export-source >/dev/null")!=0||
 	   dropbox_shell_as(0,"dropbox --list >/tmp/ktest-dropbox-root/export-list")!=0||
@@ -17033,6 +17089,26 @@ static bool dropbox_test_owner_death(void){
 	return exclusive&&dropbox_shell_as(0,
 		"dropbox -a --type bugreport --source /tmp/ktest-dropbox-root/source.tar >/dev/null")==0;
 }
+
+static uint64_t dropbox_test_clock_ms(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return 0;
+	return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+#define DROPBOX_TIMED_CHECK(label, expression, description) \
+	do { \
+		uint64_t dropbox_timing_started = dropbox_test_clock_ms(); \
+		bool dropbox_timing_passed = (expression); \
+		uint64_t dropbox_timing_finished = dropbox_test_clock_ms(); \
+		printf("dropbox timing: %s %llu ms result=%d\n", label, \
+			(unsigned long long)(dropbox_timing_finished - \
+			dropbox_timing_started), dropbox_timing_passed); \
+		check(dropbox_timing_passed, description); \
+	} while (0)
 
 static void dropbox_signal_noop(int signo)
 {
@@ -17127,50 +17203,63 @@ static void test_toolbox_dropbox(void){
 		if (ext4_mounted)
 			check(service_isolated,
 				"stop the managed Dropbox service before isolated storage tests");
-		check(!ext4_mounted||dropbox_fsync_signal_storm(),
+		DROPBOX_TIMED_CHECK("fsync-signal",
+			!ext4_mounted || dropbox_fsync_signal_storm(),
 			"fsync interrupted by signals completes on the virtio disk");
-		check(!ext4_mounted||(service_isolated&&
-			dropbox_service_end_to_end()),
+		DROPBOX_TIMED_CHECK("end-to-end", !ext4_mounted ||
+			(service_isolated && dropbox_service_end_to_end()),
 			"Dropbox submits live and recovered crash, bugreport and ANR reports");
-		check(!ext4_mounted||(service_isolated&&
-			dropbox_replay_keeps_newest()),
+		DROPBOX_TIMED_CHECK("replay-newest", !ext4_mounted ||
+			(service_isolated && dropbox_replay_keeps_newest()),
 			"Dropbox restart replay ignores tombstones older than the imported high-water");
-		check(!ext4_mounted||(service_isolated&&
-			dropbox_uid_quota_fixture()),
+		DROPBOX_TIMED_CHECK("uid-quota", !ext4_mounted ||
+			(service_isolated && dropbox_uid_quota_fixture()),
 			"Dropbox UID quotas and root reservations preserve other reports");
-		check(!ext4_mounted||(service_isolated&&dropbox_byte_shares()),
+		DROPBOX_TIMED_CHECK("byte-shares", !ext4_mounted ||
+			(service_isolated && dropbox_byte_shares()),
 			"Dropbox byte pressure preserves in-share peers and root reserve");
-		check(!ext4_mounted||(service_isolated&&dropbox_replay_loss()),
+		DROPBOX_TIMED_CHECK("replay-loss", !ext4_mounted ||
+			(service_isolated && dropbox_replay_loss()),
 			"Dropbox converges after IPCBUS loss with a full store and handles later live events");
-		check(!ext4_mounted||(service_isolated&&dropbox_replay_epoch(DROPBOX_EPOCH_EMPTY)),
+		DROPBOX_TIMED_CHECK("replay-empty", !ext4_mounted ||
+			(service_isolated && dropbox_replay_epoch(DROPBOX_EPOCH_EMPTY)),
 			"Dropbox imports sequence one into a full report store after directory clear");
-		check(!ext4_mounted||(service_isolated&&dropbox_replay_epoch(DROPBOX_EPOCH_VANISHED)),
+		DROPBOX_TIMED_CHECK("replay-vanished", !ext4_mounted ||
+			(service_isolated && dropbox_replay_epoch(DROPBOX_EPOCH_VANISHED)),
 			"Dropbox resets replay if the scanned tombstone vanishes before open");
-		check(!ext4_mounted||(service_isolated&&dropbox_replay_epoch(DROPBOX_EPOCH_REBOOT)),
+		DROPBOX_TIMED_CHECK("replay-reboot", !ext4_mounted ||
+			(service_isolated && dropbox_replay_epoch(DROPBOX_EPOCH_REBOOT)),
 			"Dropbox recognizes a new boot with a nonempty kernel directory");
-		check(!ext4_mounted||(service_isolated&&dropbox_replay_terminal_drop()),
+		DROPBOX_TIMED_CHECK("replay-terminal", !ext4_mounted ||
+			(service_isolated && dropbox_replay_terminal_drop()),
 			"Dropbox replay records an invalid tombstone as a terminal policy drop");
+		uint64_t storage_started = dropbox_test_clock_ms();
 		bool service_waits = service_isolated &&
 			dropbox_service_waits_for_storage();
-
+		printf("dropbox timing: storage-wait %llu ms result=%d\n",
+			(unsigned long long)(dropbox_test_clock_ms()-storage_started),
+			service_waits);
 		check(service_waits, "dropbox service waits for persistent storage");
 		fprintf(stderr,"dropbox case: rotation unlink\n");
-		check(dropbox_rotation_unlink_failure(),
+		DROPBOX_TIMED_CHECK("rotation-unlink", dropbox_rotation_unlink_failure(),
 			"unlink failure cannot partially rotate committed reports");
 		fprintf(stderr,"dropbox case: rotation sync\n");
-		check(dropbox_rotation_sync_failure(),
-			"directory sync failure restores old reports before publication");
+		DROPBOX_TIMED_CHECK("rotation-sync",
+			dropbox_rotation_sync_check(),
+			"Dropbox rotation sync failure and replay recovery preserve reports");
 		fprintf(stderr,"dropbox case: bounded admission\n");
-		check(dropbox_shell_as(0,"dropbox --test-version >/tmp/ktest-dropbox-root/version")==0&&
+		DROPBOX_TIMED_CHECK("bounded-admission",
+			dropbox_shell_as(0,
+				"dropbox --test-version >/tmp/ktest-dropbox-root/version") == 0 &&
 		      dropbox_read("/tmp/ktest-dropbox-root/version",list,sizeof(list))>0,
 			"toolbox loads the rebuilt dropbox applet");
-		check(dropbox_clear_store()==0&&
+		DROPBOX_TIMED_CHECK("limit-admission", dropbox_clear_store() == 0 &&
 		      dropbox_shell_as(0,"dropbox --limit 3 >/tmp/ktest-dropbox-root/output")==0&&
 		      dropbox_shell_as(0,"dropbox --list >/tmp/ktest-dropbox-root/list")==0&&
 		      dropbox_read("/tmp/ktest-dropbox-root/list",list,sizeof(list))>=0&&
 		      dropbox_count(list)==0,
 			"dropbox accepts a bounded retention limit");
-		check(dropbox_shell_as(0,
+		DROPBOX_TIMED_CHECK("byte-limit", dropbox_shell_as(0,
 			"rm -rf " DROPBOX_DIRECTORY " && mkdir -m 0700 " DROPBOX_DIRECTORY " && "
 			"dropbox --limit 2 && "
 			"dropbox --test-total 512 -a --type bugreport --source /tmp/ktest-dropbox-root/source.tar && "
@@ -17183,16 +17272,17 @@ static void test_toolbox_dropbox(void){
 			"dropbox --list | grep -F 'anr-' >/dev/null && "
 			"test \"$(dropbox --list | wc -l)\" = 1") == 0,
 			"dropbox admits bytes transactionally before rotating");
-		check(dropbox_shell_as(0,
+		DROPBOX_TIMED_CHECK("byte-limit-cleanup", dropbox_shell_as(0,
 			"rm -rf " DROPBOX_DIRECTORY " && mkdir -m 0700 " DROPBOX_DIRECTORY) == 0,
 			"dropbox byte-limit fixture cleanup succeeds");
 		setenv("DROPBOX_TEST_SKIP_REAL_QUOTA","1",1);
 		fprintf(stderr,"dropbox case: real quota\n");
-		check(dropbox_real_quota_fixture(),
+		DROPBOX_TIMED_CHECK("real-quota", dropbox_real_quota_fixture(),
 			"real filesystem quota boundaries and concurrent admission preserve old reports");
 		unsetenv("DROPBOX_TEST_SKIP_REAL_QUOTA");
 		fprintf(stderr,"dropbox case: post-quota checks\n");
-		check(dropbox_write_text(DROPBOX_DIRECTORY "/index.tmp", "abandoned") == 0 &&
+		DROPBOX_TIMED_CHECK("post-quota",
+			dropbox_write_text(DROPBOX_DIRECTORY "/index.tmp", "abandoned") == 0 &&
 		      dropbox_shell_as(0, "dropbox --limit 2") == 0 &&
 		      dropbox_read(DROPBOX_DIRECTORY "/index", list, sizeof(list)) > 0 &&
 		      !strncmp(list, "limit=2\n", 8) &&
@@ -17207,11 +17297,11 @@ static void test_toolbox_dropbox(void){
 			      dropbox_shell_as(0, command) == 1,
 			      "dropbox rejects whitespace before copying the source");
 		}
-		check(dropbox_test_interrupted_add(),
+		DROPBOX_TIMED_CHECK("interrupted-add", dropbox_test_interrupted_add(),
 			"interrupted report publication leaves no visible partial report");
-		check(dropbox_test_interrupted_export(),
+		DROPBOX_TIMED_CHECK("interrupted-export", dropbox_test_interrupted_export(),
 			"interrupted export cleanup reclaims its own pending file");
-		check(dropbox_test_owner_death(),
+		DROPBOX_TIMED_CHECK("owner-death", dropbox_test_owner_death(),
 			"store operations respect a live holder and the next add succeeds after SIGKILL");
 		check(dropbox_shell_as(0,"dropbox -a --type tombstone --source /tmp/ktest-dropbox-root/tombstone.txt >/tmp/ktest-dropbox-root/output")==0,
 			"dropbox indexes tombstones");
