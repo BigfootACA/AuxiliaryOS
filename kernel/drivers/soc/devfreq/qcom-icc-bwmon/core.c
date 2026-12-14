@@ -46,6 +46,7 @@
 #define BWMON_V5_IRQ_ENABLE               0x00cU
 #define BWMON_IRQ_ENABLE_MASK             (BIT(1)|BIT(3))
 #define BWMON_IRQ_STATUS_MASK             0x0fU
+#define BWMON_IRQ_ENABLE_FIELD            0x0fU
 
 #define BWMON_V4_ENABLE                   0x2a0U
 #define BWMON_V5_ENABLE                   0x010U
@@ -189,7 +190,8 @@ static void bwmon_global_update(
 /* Keep the monitor, local IRQ and global IRQ writes ordered across regions. */
 static void bwmon_disable_hw(qcom_bwmon*bwmon){
 	const qcom_bwmon_layout*layout=bwmon->data->layout;
-	uint32_t irq_mask=BWMON_IRQ_ENABLE_MASK<<layout->irq_shift;
+	/* Stop every zone, including any a previous system enabled. */
+	uint32_t irq_mask=BWMON_IRQ_ENABLE_FIELD<<layout->irq_shift;
 	if(bwmon->data->has_global_irq){
 		bwmon_global_update(bwmon,bwmon->data->global_irq_enable,BIT(0),0);
 		mem_barrier();

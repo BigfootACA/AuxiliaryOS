@@ -35,14 +35,24 @@ static int qcom_bwmon_probe(device*dev){
 	bwmon->dev=dev;
 	spinlock_init(&bwmon->state_lock);
 	if((r=bwmon_validate_resources(bwmon))!=0)return r;
-	if((r=bwmon_parse_min_bw(bwmon,&minimum))!=0)return r;
+
+	/* Quiesce inherited firmware state before installing the handler. */
+	bwmon_stop(bwmon);
+	/*
+	 * A vendor tree's monitor has no operating points. Nothing here uses
+	 * it then, and it stays stopped for the next system.
+	 */
+	r=bwmon_parse_min_bw(bwmon,&minimum);
+	if(r==ENOENT){
+		dev_debug(dev,"no operating points; monitor left stopped");
+		return 0;
+	}
+	if(r!=0)return r;
 	threshold=((uint64_t)(minimum/bwmon->data->count_unit_kb)*
 		bwmon->data->sample_ms)/BWMON_MSEC_PER_SEC;
 	if(threshold>BWMON_THRESHOLD_MASK)return ERANGE;
 	bwmon->threshold=(uint32_t)threshold;
 
-	/* Quiesce inherited firmware state before installing the handler. */
-	bwmon_stop(bwmon);
 	if((r=of_irq_get(&dev->of,0,&bwmon->irq,&bwmon->irq_type))!=0)return r;
 	if((r=irq_register(bwmon->irq,bwmon_irq,bwmon,"qcom-icc-bwmon"))!=0)
 		return r;
@@ -100,6 +110,8 @@ static of_match qcom_bwmon_of_match[]={
 	{"qcom,sc7280-cpu-bwmon",&sdm845_cpu_bwmon_data},
 	{"qcom,sc8280xp-cpu-bwmon",&sdm845_cpu_bwmon_data},
 	{"qcom,sm8550-cpu-bwmon",&sdm845_cpu_bwmon_data},
+	/* Vendor trees: a v4 monitor with its global registers apart. */
+	{"qcom,bwmon4",&msm8998_bwmon_data},
 	{NULL,NULL},
 };
 
