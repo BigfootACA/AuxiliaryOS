@@ -1,26 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "shrink-guard.h"
 #include "writer-private.h"
+#include<kernel/crc32.h>
 
 #define SHRINK_JOURNAL_MAGIC 0x314c4e4a53463246ULL
 #define SHRINK_RECORD_MAGIC 0x31474f4c53463246ULL
 #define SHRINK_RECORD_START 24U
 #define SHRINK_RECORD_BYTES 48U
 
-static uint32_t page_crc(const uint8_t*page){
-	static const uint32_t table[16]={
-		0x00000000,0x105ec76f,0x20bd8ede,0x30e349b1,
-		0x417b1dbc,0x5125dad3,0x61c69362,0x7198540d,
-		0x82f63b78,0x92a8fc17,0xa24bb5a6,0xb21572c9,
-		0xc38d26c4,0xd3d3e1ab,0xe330a81a,0xf36e6f75,
-	};
-	uint32_t crc=UINT32_MAX;
-	for(unsigned i=0;i<F2FS_CP_CHECKSUM;i++){
-		crc^=page[i];
-		crc=table[crc&15]^(crc>>4);
-		crc=table[crc&15]^(crc>>4);
-	}
-	return ~crc;
+uint32_t shrink_page_crc(const uint8_t*page){
+	return ~crc32c(UINT32_MAX,page,F2FS_CP_CHECKSUM);
 }
 
 int shrink_hash(const void*data,size_t size,uint8_t*digest){
@@ -104,7 +93,7 @@ static void encode_header(const shrink_log*log,uint8_t*p,unsigned copy){
 	f2fs_put32(p+156,copy);
 	for(unsigned i=0;i<log->backup_count+2*log->log_count;i++)
 		f2fs_put32(p+SHRINK_HEADER_LIST+4*i,log->segments[i]);
-	f2fs_put32(p+F2FS_CP_CHECKSUM,page_crc(p));
+	f2fs_put32(p+F2FS_CP_CHECKSUM,shrink_page_crc(p));
 }
 
 static int decode_header(shrink_log*log,const uint8_t*p,uint32_t at){
@@ -113,7 +102,7 @@ static int decode_header(shrink_log*log,const uint8_t*p,uint32_t at){
 		memcmp(p+56,id->disk_guid,16)||optical_le64(p+72)!=id->old_blocks||
 		optical_le64(p+80)!=id->new_blocks||memcmp(p+88,id->primary_sha256,32))return ENOENT;
 	if(optical_le32(p+8)!=1||optical_le32(p+12)!=SHRINK_HEADER_LIST||
-		optical_le32(p+F2FS_CP_CHECKSUM)!=page_crc(p))return EUCLEAN;
+		optical_le32(p+F2FS_CP_CHECKSUM)!=shrink_page_crc(p))return EUCLEAN;
 	log->generation=optical_le64(p+16);
 	log->metadata_blocks=optical_le32(p+120);
 	log->backup_count=optical_le32(p+124);
@@ -144,7 +133,7 @@ static int record_page_read(shrink_log*log,unsigned copy,uint32_t index,uint8_t*
 	uint32_t count=optical_le32(page+16),first=index*SHRINK_LOG_ENTRIES;
 	if(optical_le64(page)!=SHRINK_RECORD_MAGIC||optical_le64(page+8)!=first+1U||
 		count<MIN(log->records-first,SHRINK_LOG_ENTRIES)||count>SHRINK_LOG_ENTRIES||
-		optical_le32(page+F2FS_CP_CHECKSUM)!=page_crc(page))return EUCLEAN;
+		optical_le32(page+F2FS_CP_CHECKSUM)!=shrink_page_crc(page))return EUCLEAN;
 	return 0;
 }
 
@@ -231,7 +220,7 @@ static int append(shrink_log*log,unsigned kind,uint32_t block,uint16_t length,co
 	if(digest)memcpy(p+16,digest,32);
 	else memzero(p+16,32);
 	f2fs_put32(log->page+16,slot+1);
-	f2fs_put32(log->page+F2FS_CP_CHECKSUM,page_crc(log->page));
+	f2fs_put32(log->page+F2FS_CP_CHECKSUM,shrink_page_crc(log->page));
 	/* Publish a complete new generation on one copy before touching the other. */
 	uint8_t*header=durable?malloc(F2FS_BLOCK_SIZE):NULL;
 	if(durable&&!header)return ENOMEM;

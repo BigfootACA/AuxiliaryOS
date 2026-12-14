@@ -49,6 +49,7 @@ typedef int(*shrink_record_fn)(shrink_log*log,uint32_t index,unsigned kind,uint3
 	uint16_t length,const uint8_t*digest,void*data);
 
 extern uint32_t shrink_backup_at(const shrink_log*log,uint32_t block);
+extern uint32_t shrink_page_crc(const uint8_t*page);
 extern int shrink_raw_io(shrink_log*log,uint32_t block,void*buffer,size_t bytes,bool write);
 extern int shrink_log_scan(shrink_log*log,shrink_record_fn visit,void*data);
 extern int shrink_log_create(shrink_log*log);
