@@ -36,6 +36,9 @@ unsigned ipcbus_alive_properties;
 unsigned ipcbus_alive_values;
 static workqueue*read_wq;
 static void property_read_work(work_struct*work);
+#ifdef CONFIG_FULL_SELFTEST
+void(*ipcbus_property_read_path_test_hook)(ipcbus_entry*,ipcbus_property*);
+#endif
 
 static bool same_read(const ipcbus_kread*a,const ipcbus_kread*b){
 	return a->uid==b->uid&&a->gid==b->gid&&a->pid==b->pid&&a->tgid==b->tgid&&
@@ -623,9 +626,9 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	if(((want&PERM_READ)||value)&&(r=security_ipcbus_property_read(cred,e))){ipcbus_entry_put(e);return r;}
 	spinlock_lock(&e->lock);
 	if(!e->prop)r=ENOENT;
+	else if(want&&!property_allows(e->prop,cred,want))r=EACCES;
 	else if(e->prop->conn&&
 		__atomic_load_n(&e->prop->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
-	else if(want&&!property_allows(e->prop,cred,want))r=EACCES;
 	else{
 		found=ipcbus_property_get(e->prop);
 		if(value)*value=ipcbus_pvalue_get(found->value);
@@ -636,9 +639,9 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	if(!r&&found){
 		spinlock_lock(&e->lock);
 		if(!e->prop||e->prop!=found)r=ENOENT;
+		else if(cred&&!property_allows(found,cred,want))r=EACCES;
 		else if(found->conn&&
 			__atomic_load_n(&found->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
-		else if(cred&&!property_allows(found,cred,want))r=EACCES;
 		spinlock_unlock(&e->lock);
 	}
 	if(r&&value){ipcbus_pvalue_put(*value);*value=NULL;}
@@ -776,17 +779,43 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_
 		if((r=security_ipcbus_property_read(cred,found[i])))break;
 		spinlock_lock(&found[i]->lock);
 		prop=found[i]->prop;
+		bool closed=prop&&prop->conn&&
+			__atomic_load_n(&prop->conn->closed,__ATOMIC_ACQUIRE);
 		// one the caller may not read is not there for it
-		values[i]=prop&&!prop->scoped&&ipcbus_perm_allows_locked(&prop->perm,cred,PERM_READ)?ipcbus_pvalue_get(prop->value):NULL;
+		values[i]=prop&&!closed&&!prop->scoped&&
+			ipcbus_perm_allows_locked(&prop->perm,cred,PERM_READ)?
+			ipcbus_pvalue_get(prop->value):NULL;
 		if(values[i])props[i]=ipcbus_property_get(prop);
 		spinlock_unlock(&found[i]->lock);
 	}
 	unlock_all(found,locked);
-	for(size_t i=0;i<kept&&!r;i++)if(props[i])r=ipcbus_property_refresh(props[i],&values[i],read);
+	for(size_t i=0;i<kept&&!r;i++)if(props[i]){
+		r=ipcbus_property_refresh(props[i],&values[i],read);
+		if(r==ECONNRESET){
+#ifdef CONFIG_FULL_SELFTEST
+			void(*test_hook)(ipcbus_entry*,ipcbus_property*)=
+				ipcbus_property_read_path_test_hook;
+			if(test_hook)test_hook(found[i],props[i]);
+#endif
+			spinlock_lock(&found[i]->lock);
+			bool absent=found[i]->prop!=props[i]||
+				(props[i]->conn&&__atomic_load_n(&props[i]->conn->closed,
+				__ATOMIC_ACQUIRE));
+			spinlock_unlock(&found[i]->lock);
+			if(absent){
+				ipcbus_pvalue_put(values[i]);
+				values[i]=NULL;
+				r=0;
+			}
+		}
+	}
 	// one taken away while its value was made is not given out
 	for(size_t i=0;i<kept&&!r;i++)if(props[i]){
 		spinlock_lock(&found[i]->lock);
-		if(found[i]->prop!=props[i]||!ipcbus_perm_allows_locked(&props[i]->perm,cred,PERM_READ)){
+		bool closed=props[i]->conn&&
+			__atomic_load_n(&props[i]->conn->closed,__ATOMIC_ACQUIRE);
+		if(found[i]->prop!=props[i]||closed||
+			!ipcbus_perm_allows_locked(&props[i]->perm,cred,PERM_READ)){
 			ipcbus_pvalue_put(values[i]);
 			values[i]=NULL;
 		}
@@ -847,10 +876,10 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,co
 	if(owner)return store(prop,value,false,version);
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;
-	else if(prop->conn&&
-		__atomic_load_n(&prop->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
 	else if(prop->flags&IPCBUS_PROP_READONLY)r=EACCES;
 	else if(!ipcbus_perm_allows_locked(&prop->perm,cred,PERM_WRITE))r=EACCES;
+	else if(prop->conn&&
+		__atomic_load_n(&prop->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
 	// nobody is left to review it
 	else if((prop->flags&IPCBUS_PROP_REVIEW)&&prop->orphaned)r=ECONNRESET;
 	else if(prop->flags&IPCBUS_PROP_REVIEW)m=ipcbus_method_get(prop->review);

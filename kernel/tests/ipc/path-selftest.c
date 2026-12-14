@@ -61,6 +61,23 @@ typedef struct path_release_race{
 }path_release_race;
 
 static path_release_race*release_race_state;
+static ipcbus_property*path_read_remove_property;
+static unsigned path_read_remove_calls;
+
+static int path_read_reset(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	(void)w;
+	(void)read;
+	(void)priv;
+	return ECONNRESET;
+}
+
+static void path_read_remove_closed_entry(ipcbus_entry*entry,ipcbus_property*prop){
+	(void)entry;
+	if(prop!=path_read_remove_property)return;
+	path_read_remove_calls++;
+	path_read_remove_property=NULL;
+	ipcbus_property_destroy(prop);
+}
 
 static void path_revoke_pause(void){
 	path_release_race*r=release_race_state;
@@ -316,6 +333,120 @@ static int path_close_worker(void*data){
 	ipcbus_conn_shutdown(wait->lease);
 	complete(&wait->done);
 	return 0;
+}
+
+static int path_property_review(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,void*priv){
+	unsigned*calls=priv;
+	(void)prop;
+	(void)value;
+	(void)sender;
+	(*calls)++;
+	return 0;
+}
+
+static int path_property_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	(void)read;
+	(void)priv;
+	return ipcbus_write_int(w,7);
+}
+
+typedef struct path_refresh_close{
+	ipcbus_conn*owner;
+	unsigned calls;
+}path_refresh_close;
+
+static void path_refresh_close_wait(int error,void*data){
+	path_refresh_close*state=data;
+	if(error||state->calls++)return;
+	ipcbus_conn_shutdown(state->owner);
+}
+
+static int path_property_new(ipcbus_conn*owner,const char*path,const char*name,
+	uint32_t flags,uint32_t mode,int64_t number,ipcbus_kproperty_review_fn review,
+	void*priv,ipcbus_property**out){
+	ipcbus_pvalue*value=NULL;
+	int r=path_test_value(number,&value);
+	if(!r)r=ipcbus_property_create(owner,NULL,path,name,0,flags,mode,value,review,priv,out);
+	else ipcbus_pvalue_put(value);
+	return r;
+}
+
+static void path_property_closed_case(void){
+	const char*path="/system/test-path-property-closed";
+	task*caller=task_current();
+	int error=0;
+	int32_t status=0;
+	uint64_t version=0;
+	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
+	ipcbus_property*refresh_prop=NULL,*many_prop=NULL,*reviewed_prop=NULL,*readonly_prop=NULL;
+	ipcbus_property*found_prop=NULL;
+	ipcbus_pvalue*found_value=NULL,*value=NULL;
+	path_refresh_close refresh={.owner=owner};
+	unsigned reviews=0;
+	perm_cred denied={.uid=caller->euid+1,.gid=caller->egid+1};
+	if(!check(owner!=NULL,"create property closed test owner"))return;
+	if(!check(!path_property_new(owner,path,"RefreshClose",0,0600,1,NULL,NULL,&refresh_prop),
+		"create refresh-close property"))refresh_prop=NULL;
+	check(!path_property_new(owner,path,"ManyClosed",0,0600,1,NULL,NULL,&many_prop),
+		"create closed multi-write property");
+	check(!path_property_new(owner,path,"ReviewedClosed",IPCBUS_PROP_REVIEW,0600,1,
+		path_property_review,&reviews,&reviewed_prop),"create closed reviewed property");
+	check(!path_property_new(owner,path,"ReadonlyClosed",IPCBUS_PROP_READONLY,0444,1,
+		NULL,NULL,&readonly_prop),"create closed read-only property");
+	if(refresh_prop){
+		refresh_prop->read=path_property_read;
+		refresh_prop->read_priv=NULL;
+		refresh_prop->value_ready=false;
+		refresh_prop->test_read_wait=path_refresh_close_wait;
+		refresh_prop->test_read_data=&refresh;
+		int lookup=ipcbus_property_lookup_read(path,"RefreshClose",NULL,0,NULL,
+			&found_prop,&found_value);
+		check(lookup==ECONNRESET&&!found_prop&&!found_value&&refresh.calls==1,
+			"a lookup observes the owner closing during refresh");
+		if(found_prop)ipcbus_property_put(found_prop);
+		if(found_value)ipcbus_pvalue_put(found_value);
+	}
+	ipcbus_conn_shutdown(owner);
+	if(many_prop){
+		int result=EIO;
+		if(!path_test_value(2,&value))
+			result=ipcbus_property_write_many(&many_prop,&value,NULL,1);
+		else ipcbus_pvalue_put(value);
+		value=NULL;
+		check(result==ECONNRESET,"closing an owner rejects multi-write");
+	}
+	if(reviewed_prop){
+		int result=EIO;
+		if(!path_test_value(2,&value))
+			result=ipcbus_property_write(reviewed_prop,value,false,NULL,NULL,0,&status,&version);
+		else ipcbus_pvalue_put(value);
+		value=NULL;
+		check(result==ECONNRESET&&!reviews,
+			"closing an owner rejects a non-owner write without review");
+		result=EIO;
+		status=0;
+		if(!path_test_value(3,&value))
+			result=ipcbus_property_write(reviewed_prop,value,false,&denied,NULL,0,&status,&version);
+		else ipcbus_pvalue_put(value);
+		value=NULL;
+		check(result==EACCES&&!reviews,
+			"non-owner write checks permission before the closed owner");
+	}
+	if(readonly_prop){
+		int result=EIO;
+		if(!path_test_value(4,&value))
+			result=ipcbus_property_write(readonly_prop,value,false,NULL,NULL,0,&status,&version);
+		else ipcbus_pvalue_put(value);
+		value=NULL;
+		check(result==EACCES,"non-owner write checks read-only before the closed owner");
+	}
+	ipcbus_property_destroy(refresh_prop);
+	ipcbus_property_destroy(many_prop);
+	ipcbus_property_destroy(reviewed_prop);
+	ipcbus_property_destroy(readonly_prop);
+	ipcbus_conn_shutdown(owner);
+	ipcbus_conn_put(owner);
 }
 
 typedef struct path_disconnect_race{
@@ -688,7 +819,7 @@ static int path_selftest(void){
 		int value_result=path_test_value(1,&lease_first_value);
 		int property_result=value_result;
 		if(!property_result)property_result=ipcbus_property_create(lease_first_owner,
-			NULL,lease_first_path,"LeaseFirst",0,0,IPCBUS_MODE_DEFAULT,
+			NULL,lease_first_path,"LeaseFirst",0,0,0600,
 			lease_first_value,NULL,NULL,&lease_first_property);
 		lease_first_value=NULL;
 		check(!property_result&&lease_first_property,
@@ -749,6 +880,25 @@ static int path_selftest(void){
 		check(ipcbus_property_lookup(lease_first_path,"LeaseFirst",NULL,0,&found,NULL)==ECONNRESET,
 			"closing a lease first revokes an existing property");
 		ipcbus_property_put(found);
+		perm_cred denied={.uid=caller->euid+1,.gid=caller->egid+1};
+		check(ipcbus_property_lookup(lease_first_path,"LeaseFirst",&denied,
+			PERM_READ,&found,NULL)==EACCES&&!found,
+			"property permissions are checked before the closed owner");
+		ipcbus_writer path_writer;
+		const void*path_data=NULL;
+		size_t path_length=0;
+		int path_count=0;
+		int path_result;
+		ipcbus_writer_init(&path_writer,NULL,0);
+		ipcbus_write_map_begin(&path_writer);
+		path_result=ipcbus_property_read_path(lease_first_path,NULL,NULL,
+			&path_writer,&path_count);
+		if(!path_result)ipcbus_write_map_end(&path_writer);
+		if(!path_result)path_result=ipcbus_writer_finish(&path_writer,
+			&path_data,&path_length);
+		ipcbus_writer_fini(&path_writer);
+		check(!path_result&&!path_count,
+			"closed owner properties are absent from a path read");
 		ipcbus_pvalue*write_value=NULL;
 		value_result=path_test_value(2,&write_value);
 		int32_t status=0;
@@ -773,8 +923,33 @@ static int path_selftest(void){
 			"lease-first teardown removes the reservation");
 		ipcbus_entry_put(lease_first_entry);
 	}else check(false,"find lease-first teardown path");
+	ipcbus_kproperty*read_race_property=NULL;
+	path_read_remove_calls=0;
+	check(!ipcbus_kproperty_create_lazy("/system/test-path-read-race",
+		"Reset",0,0444,NULL,path_read_reset,NULL,&read_race_property),
+		"create a reset getter for path-read replacement");
+	path_read_remove_property=(ipcbus_property*)read_race_property;
+	ipcbus_property_read_path_test_hook=path_read_remove_closed_entry;
+	ipcbus_writer race_writer;
+	const void*race_data=NULL;
+	size_t race_length=0;
+	int race_count=0;
+	int race_result;
+	ipcbus_writer_init(&race_writer,NULL,0);
+	ipcbus_write_map_begin(&race_writer);
+	race_result=ipcbus_property_read_path("/system/test-path-read-race",
+		NULL,NULL,&race_writer,&race_count);
+	if(!race_result)ipcbus_write_map_end(&race_writer);
+	if(!race_result)race_result=ipcbus_writer_finish(&race_writer,
+		&race_data,&race_length);
+	ipcbus_writer_fini(&race_writer);
+	ipcbus_property_read_path_test_hook=NULL;
+	check(!race_result&&!race_count&&path_read_remove_calls==1&&
+		!path_read_remove_property,
+		"a replaced property is absent after its getter returns ECONNRESET");
 	ipcbus_conn_shutdown(manager);
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
+	path_property_closed_case();
 	path_disconnect_race_case();
 out:
 	caller->aux_role=original;

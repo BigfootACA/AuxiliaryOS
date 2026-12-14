@@ -1100,6 +1100,7 @@ extern mutex ipcbus_publication_lock;
 #ifdef CONFIG_FULL_SELFTEST
 extern void(*ipcbus_path_revoke_test_hook)(void);
 extern void(*ipcbus_path_disconnect_test_hook)(ipcbus_conn*);
+extern void(*ipcbus_property_read_path_test_hook)(ipcbus_entry*,ipcbus_property*);
 #endif
 extern void ipcbus_method_evict_locked(ipcbus_entry*entry,list_queue*retired);
 extern void ipcbus_method_revoke(ipcbus_method*method);
