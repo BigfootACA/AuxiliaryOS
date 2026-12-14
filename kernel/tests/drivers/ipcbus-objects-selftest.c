@@ -4712,13 +4712,13 @@ static void loop_sysfs_rollback_test(file*backing,file*control);
 
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
-	file*change_loop=NULL,*change_backing=NULL,*change_wrong=NULL;
+	file*change_loop=NULL,*change_backing=NULL,*change_odd=NULL,*change_wrong=NULL;
 	mm_struct*mm=NULL;
 	task*current=task_current();
 	fd_table*saved_files=current?current->files:NULL;
 	bool own_files=false;
 	uintn_t address=0x5c000000U;
-	int backing_fd=-1,number=-1,added=-1,change_fd=-1,wrong_fd=-1;
+	int backing_fd=-1,number=-1,added=-1,change_fd=-1,odd_fd=-1,wrong_fd=-1;
 	int control_fd=-1;
 	int change_number=-1;
 	intn_t result=-1;
@@ -4790,6 +4790,25 @@ static void loop_linux_ioctl_tests(file*backing){
 		collision_registered=false;
 	}
 	loop_sysfs_rollback_test(backing,control);
+	config.info.lo_offset=1;
+	check(!mm_write_user(mm,address,&config,sizeof(config))&&
+		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
+		"unaligned LOOP_CONFIGURE falls back to buffered I/O");
+	memzero(&status,sizeof(status));
+	check(!file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
+		!(status.lo_flags&LO_FLAGS_DIRECT_IO),
+		"LOOP_GET_STATUS64 reports the downgraded direct-I/O flag");
+	check(!file_ioctl(loop,LOOP_CLR_FD,0,NULL,&result),
+		"clear the loop after checking direct-I/O fallback");
+	file_close(loop),loop=NULL;
+	selftest_wait_while(!loop_backing_info(name+5,&backing_info)&&
+		backing_info.configured)task_msleep(1);
+	check(!file_open(NULL,&loop,name,FILE_RW),
+		"reopen the loop after direct-I/O fallback");
+	memzero(&config,sizeof(config));
+	config.fd=(uint32_t)backing_fd;
+	config.info.lo_flags=LO_FLAGS_DIRECT_IO;
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
 		"LOOP_CONFIGURE binds the backing FD");
@@ -4804,6 +4823,16 @@ static void loop_linux_ioctl_tests(file*backing){
 		"direct loop I/O uses an aligned backing request");
 	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result),
 		"LOOP_SET_DIRECT_IO enables supported direct I/O");
+	check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,513,NULL,&result)==EINVAL,
+		"LOOP_SET_BLOCK_SIZE rejects a non-power-of-two block size");
+	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)&&
+		!loop_backing_info(name+5,&backing_info)&&
+		backing_info.logical_block_bytes==4096,
+		"LOOP_SET_BLOCK_SIZE updates the reported logical block size");
+	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result)&&
+		!loop_backing_info(name+5,&backing_info)&&
+		backing_info.logical_block_bytes==BLOCK_SECTOR_SIZE,
+		"LOOP_SET_BLOCK_SIZE restores the sector block size");
 	memset(change_data,0xa5,sizeof(change_data));
 	check(!shmem_file_create("loop-change-backing",4096,
 		FILE_READ|FILE_WRITE,&change_backing)&&
@@ -4823,15 +4852,22 @@ static void loop_linux_ioctl_tests(file*backing){
 		check(!file_open(NULL,&change_loop,change_name,FILE_READ),
 			"open a read-only loop for LOOP_CHANGE_FD");
 		if(change_loop){
-			change_config.fd=(uint32_t)backing_fd;
+			check(!shmem_file_create("loop-change-odd",4097,
+				FILE_READ|FILE_WRITE,&change_odd),
+				"create a replacement backing with one trailing byte");
+			if(change_odd)odd_fd=fd_install(file_ref(change_odd),0,0);
+			check(odd_fd>=0,
+				"install the 4097-byte loop backing FD");
+			change_config.fd=(uint32_t)odd_fd;
 			change_config.info.lo_flags=LO_FLAGS_READ_ONLY;
-			change_config.info.lo_sizelimit=4096;
+			change_config.info.lo_sizelimit=0;
 			check(!mm_write_user(mm,address,&change_config,sizeof(change_config))&&
 				!file_ioctl(change_loop,LOOP_CONFIGURE,address,mm,&result),
-				"bind a size-limited read-only loop for LOOP_CHANGE_FD");
-			check(change_fd>=0&&
+				"bind a read-only loop for LOOP_CHANGE_FD sector comparison");
+			check(change_fd>=0&&odd_fd>=0&&
 				!file_ioctl(change_loop,LOOP_CHANGE_FD,(uint64_t)change_fd,
-				NULL,&result),"LOOP_CHANGE_FD switches equal-size backing");
+				NULL,&result),
+				"LOOP_CHANGE_FD accepts 4096 and 4097 byte backings with equal sectors");
 			check(!file_pread(change_loop,0,change_readback,sizeof(change_readback))&&
 				!memcmp(change_readback,change_data,sizeof(change_readback)),
 				"LOOP_CHANGE_FD exposes the replacement contents");
@@ -5007,9 +5043,11 @@ out:
 	if(unbound)file_close(unbound);
 	if(backing_fd>=0)fd_close(backing_fd);
 	if(change_fd>=0)fd_close(change_fd);
+	if(odd_fd>=0)fd_close(odd_fd);
 	if(wrong_fd>=0)fd_close(wrong_fd);
 	if(control_fd>=0)fd_close(control_fd);
 	if(change_backing)file_close(change_backing);
+	if(change_odd)file_close(change_odd);
 	if(change_wrong)file_close(change_wrong);
 	if(mm)mm_unref(mm);
 	if(control)file_close(control);

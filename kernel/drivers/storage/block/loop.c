@@ -66,6 +66,7 @@ static void loop_state_write(loop_device*loop,loop_state state){
 
 static int loop_sysfs_value(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
 static int loop_sysfs_size(void*context,size_t*size);
+static bool loop_block_valid(unsigned block);
 
 static const char*const loop_sysfs_names[]={
 	"backing_file","offset","sizelimit","autoclear","partscan","dio"
@@ -639,7 +640,8 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 				geometry.backing=backing;
 				r=loop_geometry(backing,&geometry,&block,&new_bytes);
 			}
-			if(!r&&old_bytes!=new_bytes)r=EINVAL;
+			if(!r&&old_bytes/BLOCK_SECTOR_SIZE!=new_bytes/BLOCK_SECTOR_SIZE)
+				r=EINVAL;
 			if(!r)r=file_fsync(backing,0,INT64_MAX,false);
 			if(!r){
 				old=loop->backing;
@@ -658,7 +660,23 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 		file_unref(backing);
 		return r;
 	}
-	if(action==LOOP_SET_BLOCK_SIZE)return EOPNOTSUPP;
+	if(action==LOOP_SET_BLOCK_SIZE){
+		unsigned block=(unsigned)value;
+		mutex_lock_uninterruptible(&loop_lock);
+		if(loop_state_read(loop)!=LOOP_STATE_BOUND||!loop->backing)r=ENXIO;
+		else if(value>UINT_MAX||!loop_block_valid(block))r=EINVAL;
+		else if(loop->block==block)r=0;
+		else if((r=file_fsync(loop->backing,0,INT64_MAX,false))==0){
+			loop->block=block;
+			if(loop->direct_io&&!loop_dio_valid(loop->backing,loop->offset,block))
+				loop->direct_io=false;
+			loop_set_disk_limits(loop,loop->backing,block,loop->direct_io);
+			blk_disk_notify_change(&loop->disk);
+			loop_object_changed(loop->disk.name,"Backing");
+		}
+		mutex_unlock(&loop_lock);
+		return r;
+	}
 	return EINVAL;
 }
 
@@ -729,13 +747,14 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop_device*loop=loops+index;
 	unsigned block;
 	uint64_t bytes;
+	bool direct_io=config->direct_io;
 	int r;
 	if(loop_state_read(loop)!=LOOP_STATE_UNBOUND)return EBUSY;
 	if((r=loop_validate_backing(config->backing,&loop->disk)))return r;
 	if((r=loop_geometry(config->backing,config,&block,&bytes)))return r;
-	if(config->direct_io&&!loop_dio_valid(config->backing,config->offset_bytes,block))
-		return EINVAL;
-	if(config->direct_io&&
+	if(direct_io&&!loop_dio_valid(config->backing,config->offset_bytes,block))
+		direct_io=false;
+	if(direct_io&&
 		(r=file_fsync(config->backing,0,INT64_MAX,false)))return r;
 	if((r=loop_register_locked(loop)))return r;
 	loop_state_write(loop,LOOP_STATE_CONFIGURING);
@@ -746,7 +765,7 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop->block=block;
 	loop->autoclear=config->autoclear;
 	loop->partscan=config->partscan;
-	loop->direct_io=config->direct_io;
+	loop->direct_io=direct_io;
 	__atomic_store_n(&loop->rescan_blocked,false,__ATOMIC_RELEASE);
 	spinlock_lock(&loop->disk.lifetime_lock);
 	loop->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
