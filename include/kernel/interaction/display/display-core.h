@@ -378,6 +378,12 @@ extern int display_safe_area_content_rect(
 extern int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y);
 /* Remove firmware framebuffers before a native driver takes over the scanout hardware. */
 extern int display_remove_firmware_framebuffers(device*native);
+/*
+ * Release the boot clock protection of firmware display consumers before a
+ * cold takeover reprograms the shared display clocks. The framebuffers stay
+ * registered until the native output completes a frame or fails.
+ */
+extern void display_firmware_framebuffers_release_boot_handoff(void);
 /* True once a native driver has retired the firmware framebuffers; none may probe again. */
 extern bool display_firmware_framebuffers_retired(void);
 #ifdef CONFIG_FULL_SELFTEST

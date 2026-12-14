@@ -297,3 +297,21 @@ void clk_boot_handoff_cancel(device *consumer)
 	}
 	mutex_unlock(&handoff_lock);
 }
+
+void clk_boot_handoff_cancel_type(driver_type type)
+{
+	struct clk_boot_consumer **at, *entry;
+
+	(void)mutex_lock_uninterruptible(&handoff_lock);
+	for (at = &boot_consumers; *at;) {
+		entry = *at;
+		if (!entry->consumer || !entry->consumer->driver ||
+			entry->consumer->driver->type != type) {
+			at = &entry->next;
+			continue;
+		}
+		*at = entry->next;
+		clk_boot_consumer_free(entry);
+	}
+	mutex_unlock(&handoff_lock);
+}

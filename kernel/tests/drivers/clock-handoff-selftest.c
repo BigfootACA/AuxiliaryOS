@@ -15,6 +15,7 @@
 struct clock_handoff_test {
 	fdt tree;
 	device consumer;
+	device other;
 	device supplier;
 	clk_hw source;
 	clk_hw leaf;
@@ -25,6 +26,9 @@ struct clock_handoff_test {
 	uint64_t rate;
 	unsigned int registered;
 };
+
+static const driver display_driver = { .type = DRIVER_DISPLAY };
+static const driver generic_driver = { .type = DRIVER_GENERIC };
 
 static uint64_t handoff_test_source_rate(clk_hw *hw, uint64_t parent_rate)
 {
@@ -82,7 +86,7 @@ static int clock_handoff_selftest(void)
 	clk_hw *hws[2];
 	clk borrowed;
 	fdt32_t spec[] = { cpu_to_fdt32(1), cpu_to_fdt32(0) };
-	int supplier, consumer, r = EIO, cleanup;
+	int supplier, consumer, other, r = EIO, cleanup;
 
 	test = zalloc(sizeof(*test));
 	if (!test)
@@ -99,6 +103,10 @@ static int clock_handoff_selftest(void)
 	} \
 } while (0)
 	check(!fdt_create_empty_tree(test->tree, 2048));
+	other = fdt_add_subnode(test->tree, 0, "other");
+	check(other >= 0);
+	check(!fdt_setprop(test->tree, other, "test,clocks", spec, sizeof(spec)));
+	check(!fdt_setprop_string(test->tree, other, "compatible", "test,clock-handoff"));
 	supplier = fdt_add_subnode(test->tree, 0, "clock-provider");
 	check(supplier >= 0);
 	check(!fdt_setprop_u32(test->tree, supplier, "#clock-cells", 1));
@@ -112,7 +120,8 @@ static int clock_handoff_selftest(void)
 	r = EIO;
 	supplier = fdt_path_offset(test->tree, "/clock-provider");
 	consumer = fdt_path_offset(test->tree, "/console");
-	check(supplier >= 0 && consumer >= 0);
+	other = fdt_path_offset(test->tree, "/other");
+	check(supplier >= 0 && consumer >= 0 && other >= 0);
 	strlcpy(test->supplier.id, "clock-handoff-supplier",
 		sizeof(test->supplier.id));
 	test->supplier.status = DEVICE_STARTED;
@@ -157,6 +166,7 @@ static int clock_handoff_selftest(void)
 	check(test->handle);
 	check(clk_boot_handoff_complete(&test->consumer) == EBUSY);
 	check(clk_set_rate(test->handle, 12000000) == EBUSY);
+	check(clk_set_parent(test->handle, &test->source) == EBUSY);
 	check(!clk_set_rate(test->handle, 6000000));
 	check(!clk_prepare_enable(test->handle));
 	check(!clk_boot_handoff_complete(&test->consumer));
@@ -175,9 +185,27 @@ static int clock_handoff_selftest(void)
 	check(!clk_boot_handoff_complete(&test->consumer));
 	check(!clk_set_rate(test->handle, 6000000));
 	clk_disable_unprepare(test->handle);
+
+	test->consumer.driver = &display_driver;
+	test->other.status = DEVICE_STARTED;
+	test->other.features.early = true;
+	test->other.features.console = true;
+	test->other.of = (of_node) { .fdt = &test->tree, .node = other };
+	test->other.driver = &generic_driver;
+	check(!clk_boot_handoff_register(&test->consumer));
+	check(!clk_boot_handoff_register(&test->other));
+	check(!clk_provider_boot_handoff(&test->provider));
+	check(clk_hw_boot_protected(&test->leaf));
+	clk_boot_handoff_cancel_type(DRIVER_DISPLAY);
+	check(clk_hw_boot_protected(&test->leaf));
+	check(clk_set_rate(test->handle, 12000000) == EBUSY);
+	clk_boot_handoff_cancel(&test->other);
+	check(!clk_hw_boot_protected(&test->leaf));
+	check(!clk_set_rate(test->handle, 12000000));
 	r = 0;
 out:
 	clk_boot_handoff_cancel(&test->consumer);
+	clk_boot_handoff_cancel(&test->other);
 	for (unsigned int i = test->registered; i > 0; i--) {
 		borrowed = (clk){ .hw = hws[i - 1] };
 		while (borrowed.hw->enable_count)

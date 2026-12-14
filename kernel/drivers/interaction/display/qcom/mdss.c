@@ -454,6 +454,7 @@ static int mdss_reset_firmware(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
 	if(!mdss->firmware_scanout)return 0;
+	display_firmware_framebuffers_release_boot_handoff();
 	if (mdss->reset) {
 		r = reset_control_assert(mdss->reset);
 		if (r)
@@ -1214,36 +1215,25 @@ static void mdss_firmware_test_fb_dispose(mdss_firmware_fb_test *test)
 	test->fb = NULL;
 }
 
-static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
-				       bool dpu_unbind, bool mdss_unbind)
+static int mdss_firmware_test_setup(mdss_firmware_fb_test *test)
 {
-	static const display_timing mode = {
-		.clock_khz = 10000,
-		.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
-		.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
-	};
-	mdss_firmware_fb_test *test = zalloc(sizeof(*test));
 	qcom_dpu_pipe *pipe;
-	int r = EIO;
+	int r;
 
-	if (!test)
-		return ENOMEM;
 	display_firmware_framebuffers_test_reset();
 	strlcpy(test->mdss_dev.id, "mdss-fallback-selftest", sizeof(test->mdss_dev.id));
 	spinlock_init(&test->mdss_dev.lock);
 	r = mdss_firmware_test_fb_register(test);
 	if (r)
-		goto out;
+		return r;
 	test->mdss.dev = &test->mdss_dev;
 	test->mdss.firmware_scanout = BIT(0);
 	mutex_init(&test->mdss.firmware_lock, "mdss-fallback-test");
 	INIT_DELAYED_WORK(&test->mdss.firmware_retire_work, mdss_firmware_retire_work);
 	spinlock_init(&test->mdss.firmware_retire_lock);
 	test->mdss.firmware_wq = alloc_ordered_workqueue("mdss-fallback-test", 0);
-	if (!test->mdss.firmware_wq) {
-		r = errno ?: ENOMEM;
-		goto out;
-	}
+	if (!test->mdss.firmware_wq)
+		return errno ?: ENOMEM;
 	test->reset = (reset_controller) {
 		.ops = &mdss_firmware_test_reset_ops,
 		.count = 1,
@@ -1252,18 +1242,14 @@ static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
 	test->reset_control = (reset_control) { .controller = &test->reset };
 	test->mdss.reset = &test->reset_control;
 	test->dpu = zalloc(sizeof(*test->dpu));
-	if (!test->dpu) {
-		r = ENOMEM;
-		goto out;
-	}
+	if (!test->dpu)
+		return ENOMEM;
 	test->dpu->variant = &dpu_v4_0_sdm845;
 	test->dpu->mdss = &test->mdss;
 	test->dpu->dev = &test->mdss_dev;
 	test->dpu_base = zalloc(test->dpu->variant->maximum_offset + 4U);
-	if (!test->dpu_base) {
-		r = ENOMEM;
-		goto out;
-	}
+	if (!test->dpu_base)
+		return ENOMEM;
 	test->dpu->base = test->dpu_base;
 	spinlock_init(&test->dpu->irq_lock);
 	for (unsigned int i = 0; i < test->dpu->variant->pipe_count; i++)
@@ -1276,9 +1262,46 @@ static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
 	pipe->crtc.private = pipe;
 	pipe->crtc.ops = &dpu_crtc_ops;
 	completion_init(&pipe->frame_done, "mdss-fallback-frame");
-	r = qcom_mdss_register_dpu(&test->mdss, test->dpu);
+	return qcom_mdss_register_dpu(&test->mdss, test->dpu);
+}
+
+static void mdss_firmware_test_cleanup(mdss_firmware_fb_test *test)
+{
+	if (test->dpu) {
+		for (unsigned int i = 0; i < test->dpu->variant->pipe_count; i++) {
+			test->dpu->pipes[i].mode_on = false;
+			test->dpu->pipes[i].frame_pending = false;
+			test->dpu->pipes[i].staged_valid = false;
+		}
+		(void)qcom_dpu_destroy_embedded(test->dpu);
+	}
+	if (test->mdss.firmware_wq)
+		(void)mdss_release_resources(&test->mdss);
+	if (test->fb && test->fb->parent)
+		(void)display_remove_firmware_framebuffers(&test->mdss_dev);
+	mdss_firmware_test_fb_dispose(test);
+	free(test->dpu_base);
+	free(test);
+}
+
+static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
+					bool dpu_unbind, bool mdss_unbind)
+{
+	static const display_timing mode = {
+		.clock_khz = 10000,
+		.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
+		.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
+	};
+	mdss_firmware_fb_test *test = zalloc(sizeof(*test));
+	qcom_dpu_pipe *pipe;
+	int r;
+
+	if (!test)
+		return ENOMEM;
+	r = mdss_firmware_test_setup(test);
 	if (r)
 		goto out;
+	pipe = &test->dpu->pipes[0];
 	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, false);
 	if (r)
 		goto out;
@@ -1335,21 +1358,7 @@ static int mdss_firmware_fallback_test(bool fail_enable, bool fail_flush,
 	}
 	r = 0;
 out:
-	if (test->dpu) {
-		for (unsigned int i = 0; i < test->dpu->variant->pipe_count; i++) {
-			test->dpu->pipes[i].mode_on = false;
-			test->dpu->pipes[i].frame_pending = false;
-			test->dpu->pipes[i].staged_valid = false;
-		}
-		(void)qcom_dpu_destroy_embedded(test->dpu);
-	}
-	if (test->mdss.firmware_wq)
-		(void)mdss_release_resources(&test->mdss);
-	if (test->fb && test->fb->parent)
-		(void)display_remove_firmware_framebuffers(&test->mdss_dev);
-	mdss_firmware_test_fb_dispose(test);
-	free(test->dpu_base);
-	free(test);
+	mdss_firmware_test_cleanup(test);
 	return r;
 }
 
@@ -1371,6 +1380,254 @@ int qcom_mdss_firmware_fallback_unbind_selftest(void)
 int qcom_mdss_firmware_fallback_mdss_unbind_selftest(void)
 {
 	return mdss_firmware_fallback_test(false, false, false, true);
+}
+
+struct mdss_clock_fixture {
+	device supplier;
+	clk_hw source;
+	clk_hw leaf;
+	clk_hw *parent;
+	clk_hw *slot;
+	clk_provider provider;
+	uint64_t rate;
+	unsigned int registered;
+};
+
+static fdt *mdss_clock_fixture_tree;
+static int mdss_clock_fixture_fb = -1;
+static int mdss_clock_fixture_provider = -1;
+
+static int mdss_clock_fixture_count(of_node *node)
+{
+	if (!mdss_clock_fixture_tree || !node ||
+		node->fdt != mdss_clock_fixture_tree ||
+		node->node != mdss_clock_fixture_fb)
+		return -ENOENT;
+	return 1;
+}
+
+static int mdss_clock_fixture_resolve(of_node *node, const char *name,
+					unsigned int index, of_phandle_args *args)
+{
+	if (!node || node->fdt != mdss_clock_fixture_tree ||
+		node->node != mdss_clock_fixture_fb || name || index)
+		return ENOENT;
+	*args = (of_phandle_args) {
+		.node = {
+			.fdt = mdss_clock_fixture_tree,
+			.node = mdss_clock_fixture_provider,
+		},
+		.args_count = 1,
+		.args = { 0 },
+	};
+	return 0;
+}
+
+static struct clk_firmware_binding mdss_clock_fixture_binding = {
+	.count = mdss_clock_fixture_count,
+	.resolve = mdss_clock_fixture_resolve,
+};
+
+static uint64_t mdss_clock_source_rate(clk_hw *hw, uint64_t parent_rate)
+{
+	(void)hw;
+	(void)parent_rate;
+	return 24000000;
+}
+
+static uint64_t mdss_clock_leaf_rate(clk_hw *hw, uint64_t parent_rate)
+{
+	struct mdss_clock_fixture *fixture = hw->private;
+
+	(void)parent_rate;
+	return fixture->rate;
+}
+
+static int mdss_clock_leaf_set_rate(clk_hw *hw, uint64_t rate,
+					uint64_t parent_rate)
+{
+	struct mdss_clock_fixture *fixture = hw->private;
+
+	(void)parent_rate;
+	fixture->rate = rate;
+	return 0;
+}
+
+static const clk_ops mdss_clock_source_ops = {
+	.recalc_rate = mdss_clock_source_rate,
+};
+
+static const clk_ops mdss_clock_leaf_ops = {
+	.recalc_rate = mdss_clock_leaf_rate,
+	.set_rate = mdss_clock_leaf_set_rate,
+};
+
+static clk_hw *mdss_clock_reset_leaf;
+
+static int mdss_clock_reset_assert(reset_controller *controller, uint32_t id)
+{
+	(void)controller;
+	(void)id;
+	return mdss_clock_reset_leaf &&
+		clk_hw_boot_protected(mdss_clock_reset_leaf) ? EBUSY : 0;
+}
+
+static const reset_controller_ops mdss_clock_reset_ops = {
+	.assert_reset = mdss_clock_reset_assert,
+	.deassert_reset = mdss_firmware_test_reset,
+};
+
+int qcom_mdss_firmware_clock_handoff_selftest(void)
+{
+	static const display_timing mode = {
+		.clock_khz = 10000,
+		.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
+		.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
+	};
+	mdss_firmware_fb_test *test;
+	struct mdss_clock_fixture *fixture;
+	clk_hw *hws[2];
+	qcom_dpu_pipe *pipe;
+	clk rate;
+	int provider, r;
+
+	test = zalloc(sizeof(*test));
+	fixture = zalloc(sizeof(*fixture));
+	if (!test || !fixture) {
+		free(test);
+		free(fixture);
+		return ENOMEM;
+	}
+	hws[0] = &fixture->source;
+	hws[1] = &fixture->leaf;
+	r = mdss_firmware_test_setup(test);
+	if (r)
+		goto out;
+	provider = fdt_add_subnode(test->tree, 0, "clock-provider");
+	if (provider < 0 ||
+		fdt_setprop_u32(test->tree, provider, "#clock-cells", 1)) {
+		r = EIO;
+		goto out;
+	}
+	mdss_clock_fixture_tree = &test->tree;
+	mdss_clock_fixture_fb = test->fb->of.node;
+	mdss_clock_fixture_provider = provider;
+	r = clk_firmware_binding_register(&mdss_clock_fixture_binding);
+	if (r && r != EEXIST)
+		goto out;
+	fixture->rate = 6000000;
+	fixture->parent = &fixture->source;
+	fixture->slot = &fixture->leaf;
+	fixture->source = (clk_hw) {
+		.name = "mdss-handoff-test-source",
+		.ops = &mdss_clock_source_ops,
+	};
+	fixture->leaf = (clk_hw) {
+		.name = "mdss-handoff-test-leaf",
+		.ops = &mdss_clock_leaf_ops,
+		.parents = &fixture->parent,
+		.num_parents = 1,
+		.private = fixture,
+	};
+	r = clk_hw_register(hws[0]);
+	if (r)
+		goto out;
+	fixture->registered = 1;
+	r = clk_hw_register(hws[1]);
+	if (r)
+		goto out;
+	fixture->registered = 2;
+	strlcpy(fixture->supplier.id, "mdss-clock-selftest",
+		sizeof(fixture->supplier.id));
+	fixture->supplier.status = DEVICE_STARTED;
+	fixture->supplier.of = (of_node) {
+		.fdt = &test->tree, .node = provider,
+	};
+	test->fb->features.early = true;
+	test->fb->features.console = true;
+	r = clk_boot_handoff_register(test->fb);
+	if (r)
+		goto out;
+	fixture->provider = (clk_provider) {
+		.dev = &fixture->supplier,
+		.of_fdt = test->tree,
+		.of_node = provider,
+		.of_node_valid = true,
+		.clocks = &fixture->slot,
+		.num_clocks = 1,
+		.clock_cells = 1,
+	};
+	r = clk_provider_register(&fixture->provider);
+	if (r)
+		goto out;
+	rate = (clk) { .hw = &fixture->leaf };
+	if (!clk_hw_boot_protected(&fixture->leaf) ||
+		clk_set_rate(&rate, 12000000) != EBUSY) {
+		r = EIO;
+		goto out;
+	}
+	pipe = &test->dpu->pipes[0];
+	test->mdss.firmware_scanout = 0;
+	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, false);
+	if (r)
+		goto out;
+	if (clk_hw_boot_protected(&fixture->leaf) ||
+		device_find_by_driver_id("simplefb") != test->fb) {
+		r = EIO;
+		goto out;
+	}
+	test->mdss.firmware_scanout = BIT(0);
+	r = clk_boot_handoff_register(test->fb);
+	if (!r)
+		r = clk_provider_boot_handoff(&fixture->provider);
+	if (r)
+		goto out;
+	if (!clk_hw_boot_protected(&fixture->leaf)) {
+		r = EIO;
+		goto out;
+	}
+	test->reset.ops = &mdss_clock_reset_ops;
+	mdss_clock_reset_leaf = &fixture->leaf;
+	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, false);
+	mdss_clock_reset_leaf = NULL;
+	if (r)
+		goto out;
+	test->mdss.reset = NULL;
+	if (!pipe->firmware_fallback || !test->mdss.firmware_quiesced ||
+		clk_hw_boot_protected(&fixture->leaf) ||
+		device_find_by_driver_id("simplefb") != test->fb ||
+		display_firmware_framebuffers_retired() ||
+		clk_set_rate(&rate, 12000000) || fixture->rate != 12000000) {
+		r = EIO;
+		goto out;
+	}
+	r = qcom_dpu_queue_firmware_fallback_retire(test->dpu);
+	if (!r)
+		r = mdss_drain_firmware_retire(&test->mdss);
+	if (r)
+		goto out;
+	if (device_find_by_driver_id("simplefb") ||
+		!display_firmware_framebuffers_retired() ||
+		test->mdss.firmware_scanout || pipe->firmware_fallback) {
+		r = EIO;
+		goto out;
+	}
+	r = 0;
+out:
+	mdss_clock_reset_leaf = NULL;
+	mdss_clock_fixture_tree = NULL;
+	mdss_clock_fixture_fb = -1;
+	mdss_clock_fixture_provider = -1;
+	if (test && test->fb)
+		clk_boot_handoff_cancel(test->fb);
+	if (fixture->provider.registered)
+		(void)clk_provider_unregister(&fixture->provider);
+	if (fixture->registered)
+		(void)clk_hw_bulk_unregister(hws, fixture->registered);
+	if (test)
+		mdss_firmware_test_cleanup(test);
+	free(fixture);
+	return r;
 }
 #endif
 

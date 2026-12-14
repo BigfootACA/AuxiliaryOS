@@ -221,6 +221,7 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 		return 0;
 	}
 	if (!qcom_mdss_firmware_owned(dpu->mdss)) {
+		display_firmware_framebuffers_release_boot_handoff();
 		pipe->firmware_adopted = false;
 		pipe->firmware_video_compat = false;
 		pipe->firmware_completed = false;

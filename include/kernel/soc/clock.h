@@ -157,6 +157,8 @@ extern uint64_t clk_hw_get_rate(clk_hw*hw);
 extern int clk_boot_handoff_register(device *consumer);
 extern int clk_boot_handoff_complete(device *consumer);
 extern void clk_boot_handoff_cancel(device *consumer);
+/* Release boot clock protection held by an earlier driver class. */
+extern void clk_boot_handoff_cancel_type(driver_type type);
 extern int clk_provider_boot_handoff(clk_provider *provider);
 extern void clk_provider_boot_handoff_abort(clk_provider *provider);
 extern bool clk_hw_boot_protected(const clk_hw *hw);

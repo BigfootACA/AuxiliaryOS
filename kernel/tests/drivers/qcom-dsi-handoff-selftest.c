@@ -587,6 +587,9 @@ static int handoff_selftest(void)
 	check(!retire, "remove simplefb when a cold-fallback DPU is unbound");
 	retire = qcom_mdss_firmware_fallback_mdss_unbind_selftest();
 	check(!retire, "remove simplefb when MDSS is unbound during cold fallback");
+	retire = qcom_mdss_firmware_clock_handoff_selftest();
+	check(!retire,
+		"release the boot display clock handoff before cold fallback");
 	retire = qcom_dsi_firmware_fallback_failure_selftest();
 	check(!retire, "DSI power-on failure retires cold fallback before retry");
 	retire = qcom_mdss_firmware_retire_selftest();

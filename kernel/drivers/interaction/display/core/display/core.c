@@ -11,6 +11,7 @@
 #include<kernel/interaction/display/display-present.h>
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/soc/clock.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
 #include<kernel/video/kiosk-guard.h>
@@ -2274,6 +2275,11 @@ void display_firmware_framebuffers_test_reset(void)
 	__atomic_store_n(&firmware_framebuffers_retired, false, __ATOMIC_RELEASE);
 }
 #endif
+
+void display_firmware_framebuffers_release_boot_handoff(void)
+{
+	clk_boot_handoff_cancel_type(DRIVER_DISPLAY);
+}
 
 int display_remove_firmware_framebuffers(device*native){
 	device*dev;
