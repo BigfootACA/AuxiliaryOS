@@ -28,6 +28,7 @@
 #include<kernel/storage/mtd.h>
 #include<kernel/task/fd.h>
 #include<linux/loop.h>
+#include<install/block-target.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
@@ -61,6 +62,7 @@ struct loop_device_config{
 	char file_name[LO_NAME_SIZE];
 };
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
+extern int loop_detach(const char*name);
 extern int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size);
 extern void loop_set_detach_test_hook(void(*hook)(void*private),void*private);
@@ -4710,6 +4712,123 @@ static int loop_object_free_leaf(char*out,size_t size,int64_t*instance){
 
 static void loop_sysfs_rollback_test(file*backing,file*control);
 
+static void loop_generic_block_ioctl_view(file*disk,mm_struct*mm,
+	uintn_t address,uint64_t expected_size,bool partition){
+	install_block_target_info info={0};
+	install_block_claim claim={.offset=0,.length=BLOCK_SECTOR_SIZE};
+	uint64_t size=0,range[]={0,BLOCK_SECTOR_SIZE};
+	int block=0,read_only=0,setting=1,reset=0,discard_r;
+	intn_t result=-1;
+	check(!file_ioctl(disk,BLKGETSIZE64,address,mm,&result)&&
+		!mm_copy_from_user(mm,&size,address,sizeof(size))&&
+		size==expected_size,
+		partition?"BLKGETSIZE64 works on a loop partition":
+		"BLKGETSIZE64 works on a loop device");
+	check(!file_ioctl(disk,BLKSSZGET,address,mm,&result)&&
+		!mm_copy_from_user(mm,&block,address,sizeof(block))&&
+		block==BLOCK_SECTOR_SIZE,
+		partition?"BLKSSZGET works on a loop partition":
+		"BLKSSZGET works on a loop device");
+	check(!file_ioctl(disk,BLKROGET,address,mm,&result)&&
+		!mm_copy_from_user(mm,&read_only,address,sizeof(read_only))&&
+		!read_only,
+		partition?"BLKROGET works on a loop partition":
+		"BLKROGET works on a loop device");
+	check(!mm_write_user(mm,address,&setting,sizeof(setting))&&
+		!file_ioctl(disk,BLKROSET,address,mm,&result)&&
+		!file_ioctl(disk,BLKROGET,address,mm,&result)&&
+		!mm_copy_from_user(mm,&read_only,address,sizeof(read_only))&&
+		read_only&&
+		!mm_write_user(mm,address,&reset,sizeof(reset))&&
+		!file_ioctl(disk,BLKROSET,address,mm,&result),
+		partition?"BLKROSET and BLKROGET work on a loop partition":
+		"BLKROSET and BLKROGET work on a loop device");
+	check(!mm_write_user(mm,address,range,sizeof(range))&&
+		((discard_r=file_ioctl(disk,BLKDISCARD,address,mm,&result))==0||
+			discard_r==EACCES||discard_r==ENOTSUP),
+		partition?"BLKDISCARD reaches the generic block layer on a loop partition":
+		"BLKDISCARD reaches the generic block layer on a loop device");
+	check(!file_ioctl(disk,INSTALL_BLOCK_QUERY,address,mm,&result)&&
+		!mm_copy_from_user(mm,&info,address,sizeof(info))&&
+		info.version==INSTALL_BLOCK_QUERY_VERSION&&
+		info.capacity_bytes==expected_size&&
+		info.number==(partition?1U:0U),
+		partition?"INSTALL_BLOCK_QUERY works on a loop partition":
+		"INSTALL_BLOCK_QUERY works on a loop device");
+	check(!mm_write_user(mm,address,&claim,sizeof(claim))&&
+		!file_ioctl(disk,INSTALL_BLOCK_CLAIM,address,mm,&result)&&
+		!file_ioctl(disk,INSTALL_BLOCK_RELEASE,0,mm,&result),
+		partition?"INSTALL_BLOCK_CLAIM/RELEASE work on a loop partition":
+		"INSTALL_BLOCK_CLAIM/RELEASE work on a loop device");
+}
+
+static void loop_generic_block_ioctl_tests(mm_struct*mm,uintn_t address){
+	uint8_t mbr[BLOCK_SECTOR_SIZE]={0};
+	struct loop_config config={0};
+	file*control=NULL,*backing=NULL,*whole=NULL,*partition=NULL;
+	int fd=-1,number=-1,r;
+	intn_t result=-1;
+	char name[FILE_NAME_MAX],part_name[FILE_NAME_MAX];
+	if(!mm)return;
+	r=shmem_file_create("loop-generic-ioctl",32U*BLOCK_SECTOR_SIZE,
+		FILE_READ|FILE_WRITE,&backing);
+	check(!r,"create a backing for generic loop ioctls");
+	if(r)goto out;
+	mbr[446U+4U]=0x83U;
+	mbr[446U+8U]=1U;
+	mbr[446U+12U]=8U;
+	mbr[510U]=0x55U,mbr[511U]=0xaaU;
+	check(!file_pwrite(backing,0,mbr,sizeof(mbr)),
+		"write a partition table for generic loop ioctls");
+	r=file_open(NULL,&control,"/dev/loop-control",FILE_RW);
+	check(!r,"open loop-control for generic loop ioctls");
+	if(r)goto out;
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT,
+		"allocate a loop for generic block ioctls");
+	if(r||result<0||result>=LOOP_LIMIT)goto out;
+	number=(int)result;
+	snprintf(name,sizeof(name),"/dev/loop%d",number);
+	snprintf(part_name,sizeof(part_name),"%s1",name);
+	fd=fd_install(file_ref(backing),0,0);
+	check(fd>=0,"install the generic loop backing FD");
+	if(fd<0)goto out;
+	r=file_open(NULL,&whole,name,FILE_RW);
+	check(!r,"open the loop device for generic block ioctls");
+	if(r)goto out;
+	config.fd=(uint32_t)fd;
+	config.info.lo_flags=LO_FLAGS_PARTSCAN;
+	r=mm_write_user(mm,address,&config,sizeof(config));
+	if(!r)r=file_ioctl(whole,LOOP_CONFIGURE,address,mm,&result);
+	check(!r,
+		"configure a partitioned loop for generic block ioctls");
+	if(r)goto out;
+	loop_generic_block_ioctl_view(whole,mm,address,32U*BLOCK_SECTOR_SIZE,false);
+	file_close(whole);
+	whole=NULL;
+	check(!file_open(NULL,&partition,part_name,FILE_RW),
+		"open the loop partition for generic block ioctls");
+	if(!partition)goto out;
+	loop_generic_block_ioctl_view(partition,mm,address,8U*BLOCK_SECTOR_SIZE,true);
+out:
+	if(partition)file_close(partition);
+	if(whole){
+		file_close(whole);
+	}
+	if(number>=0){
+		int detach_result=loop_detach(name+5);
+		for(unsigned retry=0;detach_result==EBUSY&&retry<100;retry++){
+			task_msleep(10);
+			detach_result=loop_detach(name+5);
+		}
+		check(!detach_result,
+			"detach the generic loop after closing its views");
+	}
+	if(fd>=0)fd_close(fd);
+	if(control)file_close(control);
+	if(backing)file_close(backing);
+}
+
 static void loop_linux_ioctl_tests(file*backing){
 	file*control=NULL,*loop=NULL,*second=NULL,*third_open=NULL,*unbound=NULL;
 	file*change_loop=NULL,*change_backing=NULL,*change_odd=NULL,*change_wrong=NULL;
@@ -4767,6 +4886,12 @@ static void loop_linux_ioctl_tests(file*backing){
 	check(mm&&!mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE,
 		VM_PRIVATE|VM_ANON,NULL,0),"map loop ioctl argument memory");
 	if(!mm||mm_write_user(mm,address,&config,sizeof(config)))goto out;
+	file_close(loop);
+	loop=NULL;
+	loop_generic_block_ioctl_tests(mm,address);
+	r=file_open(NULL,&loop,name,FILE_RW);
+	check(!r,"reopen the loop after generic block ioctl tests");
+	if(r)goto out;
 	config.fd=(uint32_t)backing_fd;
 	config.info.lo_flags=LO_FLAGS_DIRECT_IO;
 	config.info.lo_sizelimit=UINT64_MAX;
@@ -4823,6 +4948,10 @@ static void loop_linux_ioctl_tests(file*backing){
 		"direct loop I/O uses an aligned backing request");
 	check(!file_ioctl(loop,LOOP_SET_DIRECT_IO,1,NULL,&result),
 		"LOOP_SET_DIRECT_IO enables supported direct I/O");
+	check(!file_open(NULL,&unbound,name,FILE_READ)&&
+		file_ioctl(unbound,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)==EPERM,
+		"LOOP_SET_BLOCK_SIZE rejects a read-only opener without capability");
+	if(unbound){file_close(unbound);unbound=NULL;}
 	check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,513,NULL,&result)==EINVAL,
 		"LOOP_SET_BLOCK_SIZE rejects a non-power-of-two block size");
 	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)&&
@@ -4949,8 +5078,8 @@ static void loop_linux_ioctl_tests(file*backing){
 		!mm_copy_from_user(mm,&status,address,sizeof(status))&&
 		status.lo_sizelimit==1024,
 		"LOOP_SET_CAPACITY preserves the size limit");
-	check(file_ioctl(loop,0x4c99,0,NULL,&result)==EINVAL,
-		"unknown loop ioctl returns EINVAL");
+	check(file_ioctl(loop,0x4c99,address,mm,&result)==ENOTTY,
+		"unknown loop ioctl falls through to the generic block layer");
 	{
 		struct loop_info old={0};
 		old.lo_offset=-1;
