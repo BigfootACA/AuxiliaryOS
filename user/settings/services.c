@@ -165,7 +165,7 @@ void settings_services_init(void){
 	memset(&services,0,sizeof(services));
 	services.bus=-1;
 	if(service_root_configured){
-		if(service_path(services.wireless_root,sizeof(services.wireless_root),"/wireless")<0||
+		if(service_path(services.wireless_root,sizeof(services.wireless_root),"/wifi")<0||
 			service_path(services.cpufreq_root,sizeof(services.cpufreq_root),"/cpufreq")<0||
 			service_path(services.devfreq_root,sizeof(services.devfreq_root),"/devfreq")<0||
 			service_path(services.devices_root,sizeof(services.devices_root),"/devices")<0){

@@ -695,7 +695,7 @@ static int mock_owner_run(int command,int acknowledgement){
 	char ready='1';
 	mock_notification_policy_reset();
 	if((bus=ipcbus_create())<0)goto done;
-	if(mock_notification_publish(bus)<0)goto done;
+	if(mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		methods[index] = index == 2 ? ipcbus_create_method_ex(
 			bus, paths[index], names[index], IPCBUS_REG_SECRET,
