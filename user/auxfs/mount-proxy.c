@@ -202,6 +202,7 @@ static int relay_set_nonblock(int fd)
 static int relay_copy(int control_fd)
 {
 	struct relay_buffer to_control = {0}, to_stdout = {0};
+	bool stdin_eof = false, helper_eof = false;
 	int result;
 
 	to_control.data = malloc(65536);
@@ -220,7 +221,7 @@ static int relay_copy(int control_fd)
 		goto done;
 	while (!to_control.eof || to_control.length ||
 		!to_stdout.eof || to_stdout.length) {
-		struct pollfd events[3];
+		struct pollfd events[4];
 		nfds_t count = 0;
 		int input_index = -1, control_index = -1, output_index = -1;
 		int ready;
@@ -240,6 +241,10 @@ static int relay_copy(int control_fd)
 			events[count++] = (struct pollfd){.fd = control_fd,
 				.events = POLLOUT | POLLERR | POLLNVAL};
 		}
+		if (to_stdout.length) {
+			events[count++] = (struct pollfd){.fd = STDOUT_FILENO,
+				.events = POLLOUT | POLLERR | POLLNVAL};
+		}
 		if (!count)
 			break;
 		do {
@@ -256,11 +261,18 @@ static int relay_copy(int control_fd)
 
 			if (received > 0)
 				to_control.length += (size_t)received;
-			else if (!received || (received < 0 && errno != EINTR &&
-				errno != EAGAIN && errno != EWOULDBLOCK)) {
+			else if (!received) {
+				stdin_eof = true;
 				to_control.eof = 1;
 				if (!to_control.length)
 					(void)shutdown(control_fd, SHUT_WR);
+			} else if (errno != EINTR && errno != EAGAIN &&
+				errno != EWOULDBLOCK) {
+				result = -errno;
+				to_control.eof = 1;
+				to_control.offset = 0;
+				to_control.length = 0;
+				(void)shutdown(control_fd, SHUT_WR);
 			}
 		}
 		if (control_index >= 0 && events[control_index].revents) {
@@ -270,11 +282,26 @@ static int relay_copy(int control_fd)
 
 			if (received > 0)
 				to_stdout.length += (size_t)received;
-			else if (!received || (received < 0 && errno != EINTR &&
-				errno != EAGAIN && errno != EWOULDBLOCK))
+			else if (!received) {
+				helper_eof = true;
 				to_stdout.eof = 1;
+				to_control.eof = 1;
+				if (!result && (to_control.length || !stdin_eof))
+					result = -EPIPE;
+				to_control.offset = 0;
+				to_control.length = 0;
+			} else if (errno != EINTR && errno != EAGAIN &&
+				errno != EWOULDBLOCK) {
+				result = -errno;
+				helper_eof = true;
+				to_stdout.eof = 1;
+				to_control.eof = 1;
+				to_control.offset = 0;
+				to_control.length = 0;
+			}
 		}
-		if (output_index >= 0 && events[output_index].revents) {
+		if (!helper_eof && output_index >= 0 &&
+			events[output_index].revents) {
 			ssize_t written = write(control_fd,
 				to_control.data + to_control.offset, to_control.length);
 
@@ -286,10 +313,15 @@ static int relay_copy(int control_fd)
 					if (to_control.eof)
 						(void)shutdown(control_fd, SHUT_WR);
 				}
+			} else if (!written) {
+				result = -EIO;
+				break;
 			} else if (written < 0 && errno != EINTR && errno != EAGAIN &&
 				errno != EWOULDBLOCK) {
 				result = -errno;
-				break;
+				to_control.eof = 1;
+				to_control.offset = 0;
+				to_control.length = 0;
 			}
 		}
 		if (to_stdout.length) {
@@ -301,6 +333,9 @@ static int relay_copy(int control_fd)
 				to_stdout.length -= (size_t)written;
 				if (!to_stdout.length)
 					to_stdout.offset = 0;
+			} else if (!written) {
+				result = -EIO;
+				break;
 			} else if (written < 0 && errno != EINTR && errno != EAGAIN &&
 				errno != EWOULDBLOCK) {
 				result = -errno;
