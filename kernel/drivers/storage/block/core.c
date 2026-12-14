@@ -860,7 +860,6 @@ static void blk_dispatch_request(request*r){
 	bio*b=&r->dispatch;
 	uint64_t stat_start_tick=b->stat_start_tick;
 	bool stat_active=b->stat_active;
-	bool sync_context=sched_is_enabled()&&sched_can_block();
 	unsigned opf=r->opf&~REQ_PREFLUSH;
 	int status=0;
 	if(unlikely(!source)){
@@ -906,15 +905,14 @@ static void blk_dispatch_request(request*r){
 	if(r->op==BIO_FLUSH||r->op==BIO_RESET||status)bio_endio(b,status);
 	dispatch_flags=spinlock_lock_irqsave(&r->queue->lock);
 	r->dispatching=false;
-	bool finish_sync=r->state==BLK_REQUEST_COMPLETED&&r->bios&&
-		r->bios->waiter&&sync_context;
-	bool queue_done=r->state==BLK_REQUEST_COMPLETED&&!finish_sync;
-	spinlock_unlock_irqrestore(&r->queue->lock,dispatch_flags);
-	if(finish_sync)blk_finish_request(r);
-	else if(queue_done){
-		if(sched_is_enabled())queue_work(system_highpri_wq,&r->queue->work);
-		else blk_finish_request(r);
+	if(r->state==BLK_REQUEST_COMPLETED){
+		r->next=NULL;
+		if(r->queue->completed_tail)
+			r->queue->completed_tail->next=r;
+		else r->queue->completed_head=r;
+		r->queue->completed_tail=r;
 	}
+	spinlock_unlock_irqrestore(&r->queue->lock,dispatch_flags);
 }
 
 static void blk_queue_work(work_struct*work){

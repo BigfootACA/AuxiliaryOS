@@ -218,6 +218,8 @@ static void block_test_partition_release(void){
 		free(test);
 		return;
 	}
+	/* Keep metadata link probes from adding a concurrent opener to the race. */
+	blk_disk_probe_stop(&test->disk);
 	check(file_open(NULL,&opened,"/dev/partition-release1",FILE_READ)==0&&opened,
 		"open a partition whose parent owns the release callback");
 	if(opened)file_unref(opened);
@@ -575,7 +577,6 @@ typedef struct block_probe_test{
 static int block_test_probe_submit(gendisk*disk,bio*b){
 	block_probe_test*test=disk->private;
 	size_t offset=(size_t)b->sector*BLOCK_SECTOR_SIZE;
-	bool probe_active=false;
 	if(b->op!=BIO_READ)return EINVAL;
 	if(test->hold){
 		if(!test->entered_ms){
@@ -583,11 +584,6 @@ static int block_test_probe_submit(gendisk*disk,bio*b){
 			test->holder_pid=task_current()->pid;
 			strlcpy(test->holder_name,task_current()->name,sizeof(test->holder_name));
 		}
-		spinlock_lock(&disk->lifetime_lock);
-		probe_active=disk->probe_users!=0;
-		spinlock_unlock(&disk->lifetime_lock);
-	}
-	if(probe_active){
 		complete(&test->entered);
 		while(wait_for_completion(&test->release))task_yield();
 	}
