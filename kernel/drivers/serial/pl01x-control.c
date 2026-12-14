@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/firmware/acpi-input.h>
 #include"pl01x-private.h"
 #include"uart-control.h"
 
@@ -87,10 +88,14 @@ int pl01x_get_configuration(device*dev,serial_configuration*configuration){
 int pl01x_initialize_baud(device*dev){
 	struct pl01x_port*port=dev?dev->data:NULL;
 	serial_configuration configuration;
-	uint64_t rate;
+	uint64_t rate=0;
 	int r;
 	if(!port||!dev)return EINVAL;
-	if((r=uart_control_clock_rate(dev,"uartclk",true,&rate)))return r;
+	if(dev->acpi){
+		const struct acpi_serial_info*info=dev->acpi->data;
+		if(info&&info->valid&&info->uart_clock)rate=info->uart_clock;
+	}
+	if(!rate&&(r=uart_control_clock_rate(dev,"uartclk",true,&rate)))return r;
 	return pl01x_configuration_read(port,rate,&configuration);
 }
 

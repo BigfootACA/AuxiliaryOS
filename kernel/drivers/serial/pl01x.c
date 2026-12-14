@@ -169,12 +169,23 @@ static uint64_t pl01x_counter_read(void){
 }
 
 static uint64_t pl01x_tx_timeout_ticks(struct pl01x_port*port,size_t length){
-	uint64_t baud=port->baud_rate?:UART_DEFAULT_BAUD;
+	uint64_t baud=port->baud_rate?:PL01X_MIN_BAUD;
 	uint64_t frequency=pl01x_counter_frequency();
 	uint64_t wire_ms=((uint64_t)length*PL01X_FRAME_BITS*1000U+baud-1U)/baud;
 	uint64_t timeout_ms=PL01X_TX_TIMEOUT_MS+wire_ms;
 	if(!frequency||timeout_ms>(UINT64_MAX-999U)/frequency)return 0;
 	return (frequency*timeout_ms+999U)/1000U;
+}
+
+static bool pl01x_tx_control_enabled(struct pl01x_port*port,uint32_t cr){
+	if(!(cr&UART01X_CR_UARTEN))return false;
+	return !port->pl011||(cr&UART011_CR_TXE)!=0;
+}
+
+static bool pl01x_tx_enabled(struct pl01x_port*port){
+	if(port->pl011&&!port->mem32)return true;
+	uint32_t cr=pl01x_read(port,port->pl011?UART011_CR:UART010_CR);
+	return pl01x_tx_control_enabled(port,cr);
 }
 
 static uint64_t pl01x_tx_lock_timeout_ticks(void){
@@ -429,17 +440,19 @@ static ssize_t pl01x_log_write(device*dev,const char*str,size_t len){
 		uint64_t start=pl01x_counter_read();
 		uint64_t timeout=pl01x_tx_timeout_ticks(port,len);
 		unsigned spins=PL01X_TX_TIMEOUT_MS*100000U;
+		if(!pl01x_tx_enabled(port))goto not_sent;
 		while(done<len){
 			if(!pl01x_tx_wait_ready(port,UART01X_FR_TXFF,start,timeout,&spins))goto lost;
 			pl01x_write_char(port,(uint8_t)str[done++]);
 		}
-		if(!pl01x_tx_wait_ready(port,UART01X_FR_BUSY,start,timeout,&spins)){
-			__atomic_add_fetch(&port->log_dropped,len,__ATOMIC_RELAXED);
-			spinlock_unlock_irqrestore(&port->tx_lock,flags);
-			return -ETIMEDOUT;
-		}
+		if(!pl01x_tx_wait_ready(port,UART01X_FR_BUSY,start,timeout,&spins)||
+			!pl01x_tx_enabled(port))goto not_sent;
 		spinlock_unlock_irqrestore(&port->tx_lock,flags);
 		return (ssize_t)done;
+	not_sent:
+		__atomic_add_fetch(&port->log_dropped,len,__ATOMIC_RELAXED);
+		spinlock_unlock_irqrestore(&port->tx_lock,flags);
+		return 0;
 	lost:
 		if(done<len)__atomic_add_fetch(&port->log_dropped,len-done,__ATOMIC_RELAXED);
 		spinlock_unlock_irqrestore(&port->tx_lock,flags);
@@ -494,11 +507,14 @@ static int pl01x_probe(device*dev){
 	if(dev->acpi){
 		const struct acpi_serial_info*info=dev->acpi->data;
 		if(unlikely(!info||!info->valid))RET(EINVAL);
+		if(info->baud)port->baud_rate=info->baud;
 		port->pl011=true;
 		val=info->size;
 		name=uart_pl011;
 	}else{
+		uint32_t baud=0;
 		of_read_u32(&dev->of,"fifo-size",&port->fifo_depth);
+		if(!of_read_u32(&dev->of,"current-speed",&baud)&&baud)port->baud_rate=baud;
 		if(unlikely(
 			dev->of.match->data!=&uart_pl010&&
 			dev->of.match->data!=&uart_pl011
