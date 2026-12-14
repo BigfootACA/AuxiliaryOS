@@ -310,6 +310,11 @@ int ipcbus_path_observe(ipcbus_conn*connection,const char*path){
 
 void ipcbus_path_disconnect(ipcbus_conn*connection){
 	ipcbus_path_unregister(connection);
+	/*
+	 * Owner-side detach does not take the publication lock: its anchor is
+	 * selected and removed under ns_lock.  Lease-side detach takes the
+	 * publication lock before revoking the owner.
+	 */
 	bool publication_locked=false;
 	for(;;){
 		ipcbus_conn*owner=NULL,*lease=NULL;

@@ -137,6 +137,7 @@ typedef struct path_release_worker{
 	const char*unit;
 	uint64_t generation;
 	completion started;
+	completion* done;
 	int result;
 }path_release_worker;
 
@@ -176,6 +177,7 @@ static int run_path_release_worker(void*data){
 	worker->result=ipcbus_path_release(worker->manager,worker->path,
 		worker->unit,worker->generation);
 	caller->aux_role=role;
+	if(worker->done)complete(worker->done);
 	return 0;
 }
 
@@ -561,6 +563,89 @@ out:
 	if(manager)ipcbus_conn_put(manager);
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
+}
+
+static void path_publication_lock_case(void){
+	const char*release_path="/system/test-path-lock-release";
+	const char*disconnect_path="/system/test-path-lock-disconnect";
+	task*caller=task_current();
+	uint8_t original=caller->aux_role;
+	int error=0;
+	uint64_t generation=0;
+	ipcbus_conn*release_manager=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*disconnect_manager=ipcbus_conn_new(0,true,&error);
+	completion release_done=completion_initiator("ipcbus-release-lock-done");
+	path_release_worker release={
+		.manager=release_manager,
+		.path=release_path,
+		.unit="path-test",
+		.started=completion_initiator("ipcbus-release-lock-started"),
+		.done=&release_done,
+		.result=EINTR,
+	};
+	path_close_wait close={
+		.lease=disconnect_manager,
+		.entered=completion_initiator("ipcbus-disconnect-lock-entered"),
+		.done=completion_initiator("ipcbus-disconnect-lock-done"),
+	};
+	task*worker=NULL;
+	int wait_result=EINVAL;
+	if(!check(release_manager&&disconnect_manager,
+		"create publication lock test managers"))goto out;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	if(check(!ipcbus_path_reserve(release_manager,release_path,
+		"path-test",&generation),"reserve path for release lock test")){
+		release.generation=generation;
+		(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+		worker=start_path_worker("ipcbus-release-lock",
+			run_path_release_worker,&release);
+		if(check(worker!=NULL,"start publication lock release worker")){
+			check(!selftest_wait_completion(&release.started),
+				"publication lock release worker starts");
+			wait_result=wait_for_completion_timeout(&release_done,1000);
+		}
+		mutex_unlock(&ipcbus_publication_lock);
+		if(worker){
+			if(wait_result!=0)selftest_wait_completion(&release_done);
+			selftest_task_join(worker,NULL);
+			worker=NULL;
+		}
+		check(wait_result==ETIMEDOUT&&release.result==0&&
+			!path_bound_generation(release_path,&generation),
+			"path release waits for the publication lock");
+	}
+	wait_result=EINVAL;
+	if(check(!ipcbus_path_reserve(disconnect_manager,disconnect_path,
+		"path-test",&generation),"reserve path for disconnect lock test")){
+		(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+		worker=start_path_worker("ipcbus-disconnect-lock",
+			path_close_worker,&close);
+		if(check(worker!=NULL,"start publication lock disconnect worker")){
+			check(!selftest_wait_completion(&close.entered),
+				"publication lock disconnect worker starts");
+			wait_result=wait_for_completion_timeout(&close.done,1000);
+		}
+		mutex_unlock(&ipcbus_publication_lock);
+		if(worker){
+			if(wait_result!=0)selftest_wait_completion(&close.done);
+			selftest_task_join(worker,NULL);
+			worker=NULL;
+		}
+		check(wait_result==ETIMEDOUT&&disconnect_manager->closed&&
+			!path_bound_generation(disconnect_path,&generation),
+			"manager disconnect waits for the publication lock");
+	}
+out:
+	if(worker)selftest_task_join(worker,NULL);
+	if(release_manager){
+		ipcbus_conn_shutdown(release_manager);
+		ipcbus_conn_put(release_manager);
+	}
+	if(disconnect_manager){
+		ipcbus_conn_shutdown(disconnect_manager);
+		ipcbus_conn_put(disconnect_manager);
+	}
+	caller->aux_role=original;
 }
 
 static int path_selftest(void){
@@ -951,6 +1036,7 @@ static int path_selftest(void){
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
 	path_property_closed_case();
 	path_disconnect_race_case();
+	path_publication_lock_case();
 out:
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
