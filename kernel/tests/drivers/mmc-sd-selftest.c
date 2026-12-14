@@ -15,6 +15,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/storage/block.h>
@@ -163,6 +164,7 @@ static int sd_test_detach(sd_test*test){
 	bool registered,removing;
 	int r;
 	if(disk){
+		blk_disk_probe_stop(disk);
 		spinlock_lock(&disk->lifetime_lock);
 		openers=disk->openers,in_flight=disk->in_flight;
 		spinlock_unlock(&disk->lifetime_lock);
@@ -384,6 +386,8 @@ release:
 			"join the SD detach caller with an active request");
 		worker=NULL;
 	}
+	if (state.disk->queue && state.disk->queue->work.wq)
+		flush_work(&state.disk->queue->work);
 	state.detach_result=sd_test_detach(test);
 	check(!state.detach_result&&!test->host.card,
 		"detach succeeds after the request callback drains");
@@ -434,9 +438,9 @@ static int mmc_sd_selftest(void){
 	test.fail_opcode=0;
 	check(!(r=mmc_sd_attach(&test.host)),"discover SDHC storage through the MMC host API");
 	if(!r){
-		sd_test_uninterruptible_request_wait(&test,true);
 		check(sd_test_stop_probe(&test),
 			"stop the SDHC block probe before direct command checks");
+		sd_test_uninterruptible_request_wait(&test, true);
 		check(test.host.card->capacity==8192&&!test.host.card->byte_addressed&&test.width==4,
 			"decode SDHC capacity and select the supported bus width");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer)&&test.last_arg==2,
