@@ -23,6 +23,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/power/suspend.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/rtc.h>
@@ -653,7 +654,10 @@ void rtc_alarm_notify(device*dev,const rtc_alarm_event*event){
 
 void rtc_alarm_notify_wakeup(device*dev,const rtc_alarm_event*event,
 	struct wake_source*source,uint64_t ticket){
-	if(!event)return;
+	if(!event){
+		wake_source_finish_irq(source,ticket);
+		return;
+	}
 	rtc_ipcbus_alarm_notify_wakeup(dev,event->generation,
 		event->valid&&event->alarm.enabled?&event->alarm.time:NULL,
 		source,ticket);

@@ -10,6 +10,7 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/power/suspend.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -368,6 +369,48 @@ out:
 	(void)rtc_set_alarm_tagged(&off,0,NULL);
 }
 
+static void test_wake_notification(device*dev,ipcbus_kconn*conn){
+	wake_source*source=NULL;
+	rtc_alarm_event event={0};
+	uint64_t baseline=0,ticket=0;
+	bool registered=false;
+	if(!check(!wake_source_register("rtc-ipcbus-wake",&source)&&source,
+	   "register an RTC wake source"))return;
+	registered=true;
+	baseline=wake_active_count();
+	wake_source_set_irq(source,true);
+	wake_source_arm_irq(source,true);
+	ticket=wake_source_signal_irq(source);
+	if(check(ticket&&wake_active_count()==baseline+1,
+	   "signal an RTC wake IRQ ticket")){
+		rtc_alarm_notify_wakeup(dev,NULL,source,ticket);
+		check(wake_active_count()==baseline,
+			"a NULL alarm event finishes the RTC wake IRQ ticket");
+		if(wake_active_count()!=baseline)
+			wake_source_finish_irq(source,ticket);
+	}
+	wake_source_arm_irq(source,true);
+	ticket=wake_source_signal_irq(source);
+	event.generation=0x52544357414b4501ULL;
+	event.valid=true;
+	event.alarm.enabled=true;
+	event.alarm.time.tv_sec=1700000100;
+	if(check(ticket&&wake_active_count()==baseline+1,
+	   "signal a second RTC wake IRQ ticket")){
+		rtc_alarm_notify_wakeup(dev,&event,source,ticket);
+		rtc_ipcbus_test_flush_alarm();
+		check(wake_active_count()==baseline,
+			"a non-NULL alarm event finishes the RTC wake IRQ ticket");
+		if(wake_active_count()!=baseline)
+			wake_source_finish_irq(source,ticket);
+		drain_alarm_events(conn);
+	}
+	if(registered){
+		wake_source_set_irq(source,false);
+		(void)wake_source_unregister(source);
+	}
+}
+
 typedef struct rtc_worker{
 	device*dev;
 	completion done;
@@ -485,6 +528,7 @@ static int rtc_selftest(void){
 	test_set_time_notification(conn,path,epoch);
 	test_ipcbus_alarm_generation(conn,dev);
 	test_pl031_alarm_generation(dev);
+	test_wake_notification(dev,conn);
 	{
 		rtc_publish_race race;
 		rtc_worker notify={.dev=dev},remove={.dev=dev};
