@@ -59,7 +59,7 @@ static bool field_is(const char*name,const char*field,const char*want);
 
 static int role_probe(void)
 {
-	char text[512] = {0};
+	char text[8192] = {0};
 	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
 	ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
 
