@@ -68,6 +68,7 @@ int file_set_metadata(file*fo,const file_metadata*metadata){
 		goto out;
 	}
 	r=fo->fs->drv->fs_set_metadata(fo,metadata);
+	if(r)filesystem_write_failed(fo->fs,r);
 out:
 	if(mount_write)file_mount_writer_put(fo);
 	return r;
@@ -81,8 +82,16 @@ int filesystem_get_label(filesystem*fs,char*label,size_t capacity){
 }
 
 int filesystem_set_label(filesystem*fs,const char*label){
+	int r;
 	if(unlikely(!fs||!fs->drv||!label))RET(EINVAL);
-	if(unlikely(fs->mount_flags&MS_RDONLY))RET(EROFS);
-	if(fs->drv->fs_set_label)return fs->drv->fs_set_label(fs,label);
+	if(unlikely(fs->mount_flags&MS_RDONLY||fs->fixed_flags&MS_RDONLY||
+		__atomic_load_n(&fs->fs_readonly,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&fs->write_stopped,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)))RET(EROFS);
+	if(fs->drv->fs_set_label){
+		r=fs->drv->fs_set_label(fs,label);
+		if(r)filesystem_write_failed(fs,r);
+		return r;
+	}
 	RET(ENOTSUP);
 }

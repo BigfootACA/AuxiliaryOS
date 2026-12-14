@@ -289,7 +289,10 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 				r=file_cap_decode(buf,size,&caps);
 				if(!r&&fo->type!=FILE_NORMAL)r=EINVAL;
 			}
-			if(!r)r=drv->fs_setxattr(fo,name,buf,size,(int)flags);
+			if(!r){
+				r=drv->fs_setxattr(fo,name,buf,size,(int)flags);
+				if(r)filesystem_write_failed(fo->fs,r);
+			}
 			if(change)file_perm_change_end(change);
 			file_read_guard_release(guard);
 		}else{
@@ -396,7 +399,10 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 		file_perm_change*change=NULL;
 		if(!drv||!drv->fs_removexattr)r=EOPNOTSUPP;
 		else if(!(change=file_perm_change_begin(fo)))r=ENOMEM;
-		else r=drv->fs_removexattr(fo,name);
+		else{
+			r=drv->fs_removexattr(fo,name);
+			if(r)filesystem_write_failed(fo->fs,r);
+		}
 		if(change)file_perm_change_end(change);
 	}
 	else{

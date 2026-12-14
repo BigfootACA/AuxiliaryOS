@@ -254,6 +254,7 @@ int file_write_at(
 			}
 			r=drv->fs_write(fo,buff,to_write,&vwrites,&off);
 			if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);
+			if(r)filesystem_write_failed(fo->fs,r);
 		}
 		file_perm_change_end(change);
 	}
@@ -434,6 +435,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		size_locked=true;
 	}
 	ret=drv->fs_write(fo,buff,to_write,&vwrites,NULL);
+	if(ret)filesystem_write_failed(fo->fs,ret);
 done:
 	if(locked)mutex_unlock(&fo->pos_lock);
 	if(size_locked)mutex_unlock(&fo->f_mapping->size_lock);

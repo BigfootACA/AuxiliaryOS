@@ -52,9 +52,11 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 			*root=file_ref(volume->active_root);
 			return 0;
 		}
-		/* A VM boot disk stays read-only for EFI probes. */
-		return efi_file_open_block(volume->driver,volume->disk_id,
-			domain->handoff==EFI_HANDOFF_VM,root);
+		/* A VM boot disk and ungated formats stay read-only; gated
+		 * block filesystems admit writes through the core gate. */
+		bool read_only=domain->handoff==EFI_HANDOFF_VM||
+			!fs_driver_writable(volume->driver);
+		return efi_file_open_block(volume->driver,volume->disk_id,read_only,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;

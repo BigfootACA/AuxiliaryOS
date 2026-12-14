@@ -106,6 +106,7 @@ int file_remove_caps_locked(file*fo){
 	if(r)return r;
 	if(!drv->fs_removexattr)return EOPNOTSUPP;
 	r=drv->fs_removexattr(fo,FILE_CAP_XATTR);
+	if(r&&r!=ENODATA)filesystem_write_failed(fo->fs,r);
 	return r==ENODATA?0:r;
 }
 
@@ -124,6 +125,7 @@ static int file_set_mode_locked(file*fo,fs_driver*drv,mode_t mode){
 		r=drv->fs_check_metadata?drv->fs_check_metadata(fo,&metadata):0;
 		if(!r)r=drv->fs_set_metadata(fo,&metadata);
 	}else return 0;
+	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r)fo->mode=mode;
 	return r;
 }
@@ -203,6 +205,7 @@ int file_chmod(file*fo,mode_t mode){
 			file_metadata metadata={.fields=FILE_METADATA_MODE,.mode=mode};
 			r=file_set_metadata(fo,&metadata);
 		}
+		if(r)filesystem_write_failed(fo->fs,r);
 		if(!r)fo->mode=mode;
 	}
 out:
@@ -254,6 +257,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		// a program given away no longer runs as its old owner
 		if(fo->type!=FILE_FOLDER)perm.mode&=~(S_ISUID|drop_sgid(&cred,cur.gid,cur.mode));
 		r=drv->fs_set_perm(fo,FILE_PERM_OWNER|FILE_PERM_GROUP|FILE_PERM_MODE,&perm);
+		if(r)filesystem_write_failed(fo->fs,r);
 		if(!r)fo->mode=perm.mode;
 	}
 out:
@@ -335,7 +339,10 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 		// only a folder has one, and removing what is not there is no error
 		if(fo->type!=FILE_FOLDER)r=acl?EACCES:0;
 		else if(!drv->fs_set_default_acl)r=ENOTSUP;
-		else r=drv->fs_set_default_acl(fo,acl);
+		else{
+			r=drv->fs_set_default_acl(fo,acl);
+			if(r)filesystem_write_failed(fo->fs,r);
+		}
 	}else if(!drv->fs_set_perm)r=ENOTSUP;
 	else{
 		unsigned what=FILE_PERM_ACL;
@@ -345,7 +352,9 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 			what|=FILE_PERM_MODE;
 			if(!perm_acl_minimal(acl))perm.acl=acl;
 		}
-		if(!(r=drv->fs_set_perm(fo,what,&perm))&&(what&FILE_PERM_MODE))fo->mode=perm.mode;
+		r=drv->fs_set_perm(fo,what,&perm);
+		if(r)filesystem_write_failed(fo->fs,r);
+		else if(what&FILE_PERM_MODE)fo->mode=perm.mode;
 	}
 out:
 	if(change)file_perm_change_end(change);
@@ -420,8 +429,13 @@ void file_create_end(file*fo,file_create_perm*fn){
 		if(what||fn->dflt){
 			file_perm_change*change=file_perm_change_begin(fo);
 			if(change){
-				if(what&&drv->fs_set_perm)(void)drv->fs_set_perm(fo,what,&fn->perm);
-				if(fn->dflt&&drv->fs_set_default_acl)(void)drv->fs_set_default_acl(fo,fn->dflt);
+				int r=0;
+				if(what&&drv->fs_set_perm)r=drv->fs_set_perm(fo,what,&fn->perm);
+				if(fn->dflt&&drv->fs_set_default_acl){
+					int fr=drv->fs_set_default_acl(fo,fn->dflt);
+					if(fr&&!r)r=fr;
+				}
+				if(r)filesystem_write_failed(fo->fs,r);
 				file_perm_change_end(change);
 			}
 		}

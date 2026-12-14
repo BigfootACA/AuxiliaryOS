@@ -220,11 +220,13 @@ static int file_lookup_mode(
 		if(drv->fs_create_with_perm){
 			fn.perm.mode|=fn.setid;
 			r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);
+			if(r)filesystem_write_failed(parent->fs,r);
 			if(file_create_failed_test)
 				file_create_failed_test(file_create_failed_test_context,fo);
 			file_create_end(NULL,&fn);
 		}else{
 			r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+			if(r)filesystem_write_failed(parent->fs,r);
 			if(file_create_failed_test)
 				file_create_failed_test(file_create_failed_test_context,fo);
 			file_create_end(r?NULL:fo,&fn);

@@ -31,6 +31,11 @@ static bool mapping_matches_mount(const file*fo,const void*data){
 	return fo&&fo->fs==match->fs&&fo->mount_id==match->mount_id;
 }
 
+static bool mapping_matches_fs(const file*fo,const void*data){
+	const file_mapping_mount*match=data;
+	return fo&&fo->fs==match->fs;
+}
+
 static bool mapping_matches_policy(
 	const file*fo,const vm_area*area,const void*data
 ){
@@ -55,6 +60,17 @@ void file_mapping_invalidate_mount(
 	);
 	(void)mm_invalidate_private_file_mappings_after_if(
 		mapping_matches_mount,mapping_matches_policy,&match,0
+	);
+}
+
+void file_mapping_invalidate_fs(filesystem*fs,uint64_t flags){
+	file_mapping_mount match={.fs=fs,.revoke_flags=flags&MS_RDONLY};
+	if(!fs||!match.revoke_flags)return;
+	(void)mm_invalidate_file_mappings_if(
+		mapping_matches_fs,mapping_matches_policy,&match
+	);
+	(void)mm_invalidate_private_file_mappings_after_if(
+		mapping_matches_fs,mapping_matches_policy,&match,0
 	);
 }
 

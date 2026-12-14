@@ -68,6 +68,23 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,file**output){
 	gendisk*disk=fs->source;
 	if(!r&&!blk_disk_media_present(disk))r=ENOMEDIUM;
 	if(!r&&blk_disk_media_generation(disk)!=record->generation)r=ESTALE;
+	if(!r&&!(fs->request_flags&MS_RDONLY)&&!(fs->mount_flags&MS_RDONLY)){
+		r=filesystem_write_gate_check(fs);
+		if(r){
+			const fs_write_gate*gate=fs->drv->write_gate;
+			if(gate&&gate->fallback&&!fs->explicit_rw){
+				int fallback=gate->fallback(fs);
+				if(fallback)r=fallback;
+				else{
+					filesystem_write_fallback(fs);
+					r=0;
+				}
+			}
+		}
+	}else if(!r&&!(fs->request_flags&MS_RDONLY)&&(fs->mount_flags&MS_RDONLY)){
+		fs->fixed_flags|=MS_RDONLY;
+	}
+	if(!r)root->flags=fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
 	if(r){
 		file_unref(root);
 		return r;
@@ -100,6 +117,11 @@ static int open_volume(
 			}
 			if(volume->generation!=record->generation)continue;
 			if(read_only&&!(volume->fs->mount_flags&MS_RDONLY)){
+				r=EROFS;
+				break;
+			}
+			if(!read_only&&(volume->fs->mount_flags&MS_RDONLY)&&
+			   (volume->fs->fixed_flags&MS_RDONLY)){
 				r=EROFS;
 				break;
 			}
@@ -151,6 +173,7 @@ static int open_volume(
 		candidate->dev=record->dev;
 		candidate->mount_flags=wanted_flags;
 		candidate->request_flags=wanted_flags;
+		candidate->write_gate_required=fs_driver_writable(driver);
 		strlcpy(candidate->name,record->name,sizeof(candidate->name));
 		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));
 		entry->fs=candidate;
@@ -193,7 +216,12 @@ int file_open_block_volume_ex(
 		blk_disk_put(disk);
 		return r;
 	}
-	return open_volume(driver,disk,&record,read_only||record.read_only,mount_flags,root);
+	bool want_read=read_only||(mount_flags&MS_RDONLY)||record.read_only;
+	if(!want_read&&!fs_driver_writable(driver)){
+		blk_disk_put(disk);
+		return EROFS;
+	}
+	return open_volume(driver,disk,&record,want_read,mount_flags,root);
 }
 
 int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file**root){

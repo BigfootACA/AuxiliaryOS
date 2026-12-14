@@ -271,6 +271,25 @@ typedef struct fs_volume_metadata{
 	char label[FILE_NAME_MAX];
 }fs_volume_metadata;
 
+#define FS_WRITE_FEATURE_WORDS 4U
+
+typedef struct fs_write_features{
+	uint32_t word[FS_WRITE_FEATURE_WORDS];
+}fs_write_features;
+
+typedef struct fs_write_gate{
+	/* On-disk feature sets this driver has been verified to write safely. */
+	fs_write_features writable;
+	/* Snapshot the mounted volume's active feature sets. */
+	int(*snapshot)(filesystem*fs,fs_write_features*out);
+	/* Validate recovery state: 0 writable, EROFS fallback, else refuse. */
+	int(*check)(filesystem*fs);
+	/* True while the driver holds an exclusive whole-device range claim. */
+	bool(*exclusive_claim)(filesystem*fs);
+	/* Drop writer state when an unforced mount falls back to read-only. */
+	int(*fallback)(filesystem*fs);
+}fs_write_gate;
+
 struct fs_driver{
 	void *(*fs_get_security)(file *file);
 	int (*fs_set_security)(file *file, void *blob);
@@ -286,6 +305,8 @@ struct fs_driver{
 	bool is_pipe;
 	bool buffered_direct_io;
 	bool supports_acl;
+	/* Independent filesystem write gate; NULL keeps block mounts read-only. */
+	const fs_write_gate*write_gate;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Mount a file URL source using a borrowed, access-checked backing file. */
@@ -404,6 +425,14 @@ struct fs_driver{
 };
 #define HAVE_fs_driver
 
+header_func bool fs_driver_writable(const fs_driver*drv){
+	if(!drv||!drv->write_gate||!drv->write_gate->snapshot||
+	   !drv->write_gate->check||!drv->write_gate->exclusive_claim)return false;
+	for(unsigned i=0;i<FS_WRITE_FEATURE_WORDS;i++)
+		if(drv->write_gate->writable.word[i])return true;
+	return false;
+}
+
 struct filesystem{
 	int refcnt;
 	void *security;
@@ -423,6 +452,16 @@ struct filesystem{
 	bool fs_readonly;
 	/* Writable descriptions across every mount of this filesystem. */
 	unsigned fs_writers;
+	/* This mount passed the filesystem write gate with an exclusive claim. */
+	bool write_admitted;
+	/* The core mounted this block volume through the write gate. */
+	bool write_gate_required;
+	/* Mount options explicitly requested read-write. */
+	bool explicit_rw;
+	/* Writes stopped after a read-only fallback or driver write error. */
+	bool write_stopped;
+	/* An unrecoverable write error poisoned this superblock. */
+	bool poisoned;
 	// the folder this filesystem is mounted at, holds a reference
 	file*mount;
 	char name[FILE_NAME_MAX];
@@ -509,10 +548,17 @@ struct file{
 
 extern uint64_t file_mount_flags(const file*fo);
 extern uint64_t filesystem_mount_flags(file*fo);
+extern bool filesystem_mount_has_option(const filesystem*fs,const char*option);
+extern bool filesystem_write_requested(const filesystem*fs);
+extern bool filesystem_write_required(const filesystem*fs);
+extern int filesystem_write_gate_check(filesystem*fs);
+extern void filesystem_write_fallback(filesystem*fs);
+extern void filesystem_write_failed(filesystem*fs,int error);
 extern int file_mapping_policy(file*fo,file_flag access);
 extern void file_mapping_invalidate_mount(
 	filesystem*fs,uint64_t mount_id,uint64_t old_flags,uint64_t new_flags
 );
+extern void file_mapping_invalidate_fs(filesystem*fs,uint64_t flags);
 /* Hold a mount writer slot across a check and its filesystem mutation. */
 extern int file_mount_writer_get(file *fo);
 extern void file_mount_writer_put(file *fo);

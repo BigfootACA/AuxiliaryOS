@@ -169,20 +169,123 @@ uint64_t file_mount_id(const mount_entry*e){
 	return e?e->id:0;
 }
 
+static uint64_t filesystem_policy_flags(const filesystem*fs){
+	uint64_t flags;
+	if(unlikely(!fs))return 0;
+	flags=fs->fixed_flags;
+	if(fs->mount_readonly||__atomic_load_n(&fs->fs_readonly,__ATOMIC_RELAXED)||
+	   __atomic_load_n(&fs->write_stopped,__ATOMIC_ACQUIRE)||
+	   __atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE))flags|=MS_RDONLY;
+	return flags;
+}
+
 uint64_t file_mount_flags(const file*fo){
 	if(!fo||!fo->fs)return 0;
-	if(!fo->mount)return fo->fs->mount_flags|
-		(fo->fs->mount_readonly?MS_RDONLY:0)|fo->fs->fixed_flags|
-		(__atomic_load_n(&fo->fs->fs_readonly,__ATOMIC_RELAXED)?MS_RDONLY:0);
+	if(!fo->mount)return fo->fs->mount_flags|filesystem_policy_flags(fo->fs);
 	return __atomic_load_n(&fo->mount->flags,__ATOMIC_RELAXED)|
-		(fo->fs->mount_readonly?MS_RDONLY:0)|
-		fo->fs->fixed_flags|
-		(__atomic_load_n(&fo->fs->fs_readonly,__ATOMIC_RELAXED)?MS_RDONLY:0);
+		filesystem_policy_flags(fo->fs);
 }
 
 uint64_t filesystem_mount_flags(file*fo){
 	if(!fo||!fo->fs)return 0;
 	return file_mount_flags(fo);
+}
+
+static bool filesystem_options_has(const char*options,const char*name){
+	size_t length;
+	const char*at=options;
+	if(!options||!name||!name[0])return false;
+	length=strlen(name);
+	while(at&&*at){
+		const char*end=strchr(at,',');
+		size_t current=end?(size_t)(end-at):strlen(at);
+		if(current==length&&!memcmp(at,name,length))return true;
+		at=end?end+1:NULL;
+	}
+	return false;
+}
+
+bool filesystem_mount_has_option(const filesystem*fs,const char*option){
+	return fs&&filesystem_options_has(fs->mount_options,option);
+}
+
+bool filesystem_write_requested(const filesystem*fs){
+	if(unlikely(!fs||!fs->drv))return false;
+	if(fs->mount_flags&MS_RDONLY||fs->request_flags&MS_RDONLY||
+	   fs->fixed_flags&MS_RDONLY||
+	   __atomic_load_n(&fs->fs_readonly,__ATOMIC_RELAXED)||
+	   __atomic_load_n(&fs->write_stopped,__ATOMIC_ACQUIRE)||
+	   __atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE))return false;
+	if(filesystem_mount_has_option(fs,"ro"))return false;
+	return true;
+}
+
+bool filesystem_write_required(const filesystem*fs){
+	return fs&&(fs->explicit_rw||filesystem_mount_has_option(fs,"rw"));
+}
+
+int filesystem_write_gate_check(filesystem*fs){
+	const fs_write_gate*gate;
+	fs_write_features actual;
+	fs_driver*drv;
+	gendisk*disk;
+	int r;
+	if(unlikely(!fs||!(drv=fs->drv)))RET(EINVAL);
+	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
+	if(!filesystem_write_requested(fs))RET(EROFS);
+	if(unlikely(!(gate=drv->write_gate)||!fs_driver_writable(drv)))RET(EROFS);
+	if(drv->requires_device){
+		if(unlikely(!(disk=fs->source)))RET(ENODEV);
+		if(blk_disk_read_only(disk))RET(EROFS);
+		if(!gate->exclusive_claim(fs))RET(EROFS);
+	}
+	memzero(&actual,sizeof(actual));
+	if((r=gate->snapshot(fs,&actual)))RET(r);
+	for(unsigned i=0;i<FS_WRITE_FEATURE_WORDS;i++)
+		if(actual.word[i]&~gate->writable.word[i])RET(EROFS);
+	if((r=gate->check(fs)))RET(r);
+	__atomic_store_n(&fs->write_admitted,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+void filesystem_write_fallback(filesystem*fs){
+	if(unlikely(!fs))return;
+	fs->mount_flags|=MS_RDONLY;
+	fs->request_flags|=MS_RDONLY;
+	fs->fixed_flags|=MS_RDONLY;
+	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
+}
+
+static bool filesystem_write_fatal(int error){
+	return error==EIO||error==EUCLEAN||error==EBADMSG||
+		error==ENOTRECOVERABLE||error==ESTALE;
+}
+
+void filesystem_write_failed(filesystem*fs,int error){
+	bool first;
+	if(unlikely(!fs||!error))return;
+	if(error==EROFS){
+		__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
+		fs->mount_flags|=MS_RDONLY;
+		return;
+	}
+	if(!filesystem_write_fatal(error))return;
+	first=!__atomic_exchange_n(&fs->poisoned,true,__ATOMIC_ACQ_REL);
+	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
+	fs->fixed_flags|=MS_RDONLY;
+	fs->mount_flags|=MS_RDONLY;
+	if(first){
+		const fs_write_gate*gate=fs->drv?fs->drv->write_gate:NULL;
+		if(gate&&gate->fallback)(void)gate->fallback(fs);
+		file_mapping_invalidate_fs(fs,MS_RDONLY);
+		log_error("filesystem %s poisoned after write error %s",
+			fs->name[0]?fs->name:"?",strerror(error));
+	}
 }
 
 static spinlock mount_lock=spinlock_initiator;
@@ -1381,6 +1484,7 @@ int filesystem_sync_all(void){
 		else r=0;
 #endif
 		if(r){
+			filesystem_write_failed(mounted[i],r);
 			log_warn("filesystem sync failed for %s: %s",
 				mounted[i]->name,strerror(r));
 			if(!first)first=r;
@@ -2120,39 +2224,39 @@ int filesystem_remount(file*at,uint64_t flags){
 	else if((fixed=e->fs?e->fs->fixed_flags:0)&
 		~(flags&~(uint64_t)MS_REMOUNT))r=EROFS;
 	else{
-		old_policy=e->flags;
-		if(e->fs){
-			old_policy|=e->fs->fixed_flags;
-			if(e->fs->mount_readonly||__atomic_load_n(
-				&e->fs->fs_readonly,__ATOMIC_RELAXED))old_policy|=MS_RDONLY;
-		}
+		old_policy=e->flags|filesystem_policy_flags(e->fs);
 		if(flags&MS_BIND){
 			if((flags&MS_RDONLY)&&e->writers)r=EBUSY;
 			else{
 				uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
 				if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
+				if(!(new_flags&MS_RDONLY)&&e->fs->drv&&e->fs->drv->write_gate&&
+				   !__atomic_load_n(&e->fs->write_admitted,__ATOMIC_ACQUIRE))r=EROFS;
+				else{
+					__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
+					new_policy=new_flags|filesystem_policy_flags(e->fs);
+					fs=e->fs?filesystem_ref(e->fs):NULL;
+					mount_id=e->id;
+					mount_generation++;
+					r=0;
+				}
+			}
+		}else if((flags&MS_RDONLY)&&e->fs->fs_writers)r=EBUSY;
+		else{
+			uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
+			if(!(new_flags&MS_RDONLY)&&e->fs->drv&&e->fs->drv->write_gate&&
+			   !__atomic_load_n(&e->fs->write_admitted,__ATOMIC_ACQUIRE))r=EROFS;
+			else{
+				if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
 				__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
-				new_policy=new_flags|e->fs->fixed_flags;
-				if(e->fs->mount_readonly||__atomic_load_n(
-					&e->fs->fs_readonly,__ATOMIC_RELAXED))new_policy|=MS_RDONLY;
+				__atomic_store_n(&e->fs->fs_readonly,
+					!!(new_flags&MS_RDONLY),__ATOMIC_RELAXED);
+				new_policy=new_flags|filesystem_policy_flags(e->fs);
 				fs=e->fs?filesystem_ref(e->fs):NULL;
 				mount_id=e->id;
 				mount_generation++;
 				r=0;
 			}
-		}else if((flags&MS_RDONLY)&&e->fs->fs_writers)r=EBUSY;
-		else{
-			uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
-			__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
-			__atomic_store_n(&e->fs->fs_readonly,
-				!!(new_flags&MS_RDONLY),__ATOMIC_RELAXED);
-			new_policy=new_flags|e->fs->fixed_flags;
-			if(e->fs->mount_readonly||__atomic_load_n(
-				&e->fs->fs_readonly,__ATOMIC_RELAXED))new_policy|=MS_RDONLY;
-			fs=e->fs?filesystem_ref(e->fs):NULL;
-			mount_id=e->id;
-			mount_generation++;
-			r=0;
 		}
 	}
 	spinlock_unlock(&mount_lock);
@@ -2228,9 +2332,20 @@ static int filesystem_mount_ex_ns(
 	uint64_t old_mount_id;
 	fs_driver*drv;
 	mount_entry*e;
+	bool explicit_rw,explicit_ro,block_backed,requested_write,readonly_fixed=false;
 	if(unlikely(!ns||!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=fs_driver_lookup(driver))))RET(ENODEV);
+	explicit_rw=filesystem_options_has(options,"rw");
+	explicit_ro=(flags&MS_RDONLY)||filesystem_options_has(options,"ro");
+	if(explicit_rw&&explicit_ro)RET(EROFS);
+	block_backed=drv->requires_device&&userdata!=NULL;
+	if(block_backed&&!fs_driver_writable(drv)){
+		if(explicit_rw)RET(EROFS);
+		flags|=MS_RDONLY;
+		readonly_fixed=true;
+	}else if(explicit_ro)flags|=MS_RDONLY;
+	requested_write=!(flags&MS_RDONLY);
 	if(unlikely(!(e=mount_entry_new())))RET(ENOMEM);
 	if(unlikely(!file_get_path(at,e->path,sizeof(e->path)))){
 		file_mount_put(e);
@@ -2259,6 +2374,9 @@ static int filesystem_mount_ex_ns(
 	fs->userdata=NULL;
 	fs->mount_flags=flags;
 	fs->request_flags=flags&~(uint64_t)MS_REMOUNT;
+	fs->explicit_rw=explicit_rw;
+	fs->write_gate_required=block_backed&&fs_driver_writable(drv);
+	if(readonly_fixed)fs->fixed_flags|=MS_RDONLY;
 	fs->volatile_media=userdata&&blk_disk_is_registered(userdata)&&
 		blk_disk_private_copy(userdata);
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
@@ -2317,7 +2435,29 @@ static int filesystem_mount_ex_ns(
 	at->fs=fs;
 	at->mount_id=e->id;
 	at->userdata=NULL;
-	if(drv->fs_mount&&unlikely((r=drv->fs_mount(fs,at))!=0)){
+	r=drv->fs_mount?drv->fs_mount(fs,at):0;
+	if(!r&&block_backed){
+		if(!requested_write){
+			if(!(fs->mount_flags&MS_RDONLY))fs->mount_flags|=MS_RDONLY;
+		}else if(fs->mount_flags&MS_RDONLY){
+			if(explicit_rw)r=EROFS;
+			else filesystem_write_fallback(fs);
+		}else{
+			r=filesystem_write_gate_check(fs);
+			if(r){
+				const fs_write_gate*gate=drv->write_gate;
+				if(!explicit_rw&&gate&&gate->fallback){
+					int fallback=gate->fallback(fs);
+					if(fallback)r=fallback;
+					else{
+						filesystem_write_fallback(fs);
+						r=0;
+					}
+				}
+			}
+		}
+	}
+	if(unlikely(r!=0)){
 		at->fs=old;
 		at->mount_id=old_mount_id;
 		at->userdata=old_data;
@@ -2452,6 +2592,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+		filesystem_write_failed(fs,r);
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);

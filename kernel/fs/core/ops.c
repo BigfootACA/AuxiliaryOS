@@ -112,6 +112,7 @@ int file_fsync(file*fo,off_t start,off_t end,bool datasync){
 	if(drv->fs_fsync)r=drv->fs_fsync(fo,start,end,datasync);
 	else if(unlikely(!drv->fs_sync))r=0;
 	else r=drv->fs_sync(fo->fs);
+	if(r)filesystem_write_failed(fo->fs,r);
 	return first?first:r;
 }
 
@@ -125,7 +126,9 @@ int file_writeback(file*fo,off_t start,off_t end,unsigned int flags){
 	if(fo->ops)return 0;
 	drv=file_driver(fo);
 	if(unlikely(!drv))RET(EBADF);
-	return drv->fs_writeback?drv->fs_writeback(fo,start,end,flags):0;
+	int r=drv->fs_writeback?drv->fs_writeback(fo,start,end,flags):0;
+	if(r)filesystem_write_failed(fo->fs,r);
+	return r;
 }
 
 static bool is_mount_root(file*fo);
@@ -152,6 +155,7 @@ done:
 	filesystem_mount_path_end();
 	if(r)return r;
 	r=drv->fs_remove(fo);
+	if(r)filesystem_write_failed(fo->fs,r);
 	filesystem_mount_path_remove_end(remove_slot);
 	return r;
 }
@@ -166,7 +170,9 @@ int file_remove_kernel(file*fo){
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)))RET(EBUSY);
 	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
-	return drv->fs_remove(fo);
+	int r=drv->fs_remove(fo);
+	if(r)filesystem_write_failed(fo->fs,r);
+	return r;
 }
 
 int file_remove_name_kernel(file*parent,const char*name){
@@ -289,6 +295,7 @@ int file_move(file*fo,file*folder){
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan))!=0)goto done;
 	r=drv->fs_move(fo,folder);
+	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
 	if(r)filesystem_mount_move_cancel(plan);
@@ -344,6 +351,7 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	if(rename_target_test_hook)
 		rename_target_test_hook(rename_target_test_context);
 	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
+	if(r)filesystem_write_failed(fo->fs,r);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
 	if(r)filesystem_mount_move_cancel(plan);
@@ -440,6 +448,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		file_create_run_failed_test(fo);
 		file_create_end(r?NULL:fo,&fn);
 	}
+	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0)){
 		if(fo)file_unref(fo);
 		RET(r);
@@ -490,6 +499,7 @@ int file_create_owner(
 		r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&perm);
 	else r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,mode);
 	if(r){
+		filesystem_write_failed(parent->fs,r);
 		if(fo)file_unref(fo);
 		RET(r);
 	}
@@ -506,6 +516,7 @@ int file_create_owner(
 		r=drv->fs_set_perm(fo,what,&perm);
 		file_perm_change_end(change);
 		if(unlikely(r!=0)){
+			filesystem_write_failed(parent->fs,r);
 			(void)drv->fs_remove(fo);
 			file_unref(fo);
 			RET(r);
@@ -550,6 +561,7 @@ int file_mknod(
 	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;
 	r=drv->fs_mknod(parent,&fo,name,type,fn.perm.mode,rdev);
 	file_create_end(r?NULL:fo,&fn);
+	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
@@ -586,6 +598,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 		r=drv->fs_symlink(parent,&fo,name,target);
 		file_create_end(r?NULL:fo,&fn);
 	}
+	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
@@ -609,7 +622,7 @@ int file_link(file*source,file*parent,const char*name){
 	if(source->type==FILE_FOLDER)return EPERM;
 	if(!parent->fs)return EBADF;
 	if(source->fs!=parent->fs)return EXDEV;
-	if(source->url_view||parent->url_view||(parent->fs->mount_flags&MS_RDONLY))return EROFS;
+	if(source->url_view||parent->url_view||(file_mount_flags(parent)&MS_RDONLY))return EROFS;
 	drv=file_driver(parent);
 	if(!drv||!drv->fs_link)return ENOSYS;
 	if((r=file_permission(parent,PERM_WRITE|PERM_EXEC)))return r;
@@ -622,7 +635,9 @@ int file_link(file*source,file*parent,const char*name){
 		!((perm.mode&S_ISGID)&&(perm.mode&S_IXGRP));
 	file_perm_fini(&perm);
 	if(!owner&&(!ordinary||file_permission(source,PERM_READ|PERM_WRITE)))return EPERM;
-	return drv->fs_link(source,parent,name);
+	r=drv->fs_link(source,parent,name);
+	if(r)filesystem_write_failed(parent->fs,r);
+	return r;
 }
 
 int file_readlink(file*fo,char*target,size_t len,size_t*used){
@@ -684,6 +699,7 @@ int file_truncate(file*fo,uint64_t size){
 	if(!r)r=drv->fs_truncate(fo,size);
 	if(!r&&fo->f_mapping&&!fo->mapping_truncate_done)
 		r=filemap_truncate(fo->f_mapping,size);
+	if(r)filesystem_write_failed(fo->fs,r);
 	if(fo->f_mapping)mutex_unlock(&fo->f_mapping->size_lock);
 	fo->mapping_truncate_done=false;
 	file_perm_change_end(change);
