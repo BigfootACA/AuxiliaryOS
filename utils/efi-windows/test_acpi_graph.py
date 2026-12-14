@@ -824,6 +824,10 @@ class GraphTest(unittest.TestCase):
         with self.assertRaisesRegex(checker.AcpiError, "count limit"):
             checker._static_case(self.directory, {"features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}, "input_sha256": {}})
 
+    def test_generated_package_length_uses_aml_six_bit_form(self):
+        devices = graph.build_namespace_sidecar([generated_dsdt()])["devices"]
+        self.assertEqual({row["path"] for row in devices}, {"\\_SB.CPU0", "\\_SB.PCI0"})
+
     def test_generated_qemu_contract_contains_mcfg_and_dsdt(self):
         self.make_qemu_case()
         current = graph.Graph.from_manifest(self.directory, "acpi-efi.json")
