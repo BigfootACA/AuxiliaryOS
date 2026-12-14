@@ -1906,6 +1906,7 @@ static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	added=true;
 	storage_scsi_begin(&command,0,sense,6);storage_scsi_end(&command);
 	if(usb_composite_set_functions("ums,adb")||!enumerate(m,2)||!(f=model_function(m,"ums")))goto fail;
+	test_adb_cnxn(m,0);
 	for(unsigned sixteen=0;sixteen<2;sixteen++)for(unsigned size=1;size<=16;size*=16){
 		bool good=large_read(m,f,size*1024U*1024U,sixteen,false,false);
 		check(good,sixteen?"BOT single READ(16) completes with correct data and CSW":"BOT single READ(10) completes with correct data and CSW");
