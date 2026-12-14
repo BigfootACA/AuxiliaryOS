@@ -6,6 +6,7 @@
 #include"fbe.h"
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/storage/ufs-readonly.h>
+#include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/storage/block.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/fs/f2fs-ns-store.h>
@@ -96,6 +97,16 @@ static int capture_wrapped(void*data,const uint8_t*wrapped,size_t size){
 	return 0;
 }
 
+/* With qcom_ufs.key_handoff=1, keep a copy of each converted wrapped key for the next OS. A failure
+ * there only loses the handoff, never the AuxOS view. */
+static void handoff_key(const char*label,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]){
+	uint32_t role=!strcmp(label,"de-system")?UFS_KEY_ROLE_DE_SYSTEM:!strcmp(label,"de-user0")?UFS_KEY_ROLE_DE_USER0:
+		!strcmp(label,"ce-user0")?UFS_KEY_ROLE_CE_USER0:0;
+	if(!role||!qcom_ufs_key_handoff_enabled())return;
+	int r=qcom_ufs_key_handoff_add(role,wrapped,size,key_id);
+	if(r)log_warn("key handoff %s r=%d",label,r);
+}
+
 /* Common tail once the 100-byte ephemeral wrapped FBE key is in hand (from the
  * DE/metadata Keystore path or the CE software path): derive the software
  * secret, program an ICE content slot for the view, and add the hardware-wrapped
@@ -103,11 +114,15 @@ static int capture_wrapped(void*data,const uint8_t*wrapped,size_t size){
 static int install_fbe_wrapped(qcom_keymint_metadata*m,blk_crypto_readonly*v,
 	struct optical_super*super,const uint8_t*fbe_wrapped,size_t fbe_len,const char*label){
 	uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]={0};
+	uint8_t key_id[16]={0};
 	const blk_crypto_key*blk_key=NULL;
 	unsigned idx=0;
 	int r;
 	r=blk_crypto_derive_sw_secret(m->disk->queue->crypto_profile,fbe_wrapped,fbe_len,sw_secret);
 	if(r){log_error("FBE %s derive_sw_secret r=%d",label,r);goto out;}
+	r=fscrypt_key_identifier(sw_secret,sizeof(sw_secret),key_id);
+	if(r)goto out;
+	handoff_key(label,fbe_wrapped,fbe_len,key_id);
 	r=blk_crypto_readonly_init_fbe_key(v,fbe_wrapped,fbe_len,&idx,&blk_key);
 	if(!r)r=qcom_ufs_readonly_bind_fbe(m->disk,blk_key);
 	if(!r)r=blk_crypto_readonly_start_fbe_key(v,idx);
@@ -115,6 +130,7 @@ static int install_fbe_wrapped(qcom_keymint_metadata*m,blk_crypto_readonly*v,
 	if(!r)r=f2fs_fscrypt_key_add_hw_wrapped(super,sw_secret,sizeof(sw_secret),blk_key,NULL,NULL);
 out:
 	crypto_memzero(sw_secret,sizeof(sw_secret));
+	crypto_memzero(key_id,sizeof(key_id));
 	return r;
 }
 
@@ -525,6 +541,11 @@ int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint
 	file*root=NULL;
 	bool bound=false;
 	int r=view_start(m,wrapped,size,&v,&bound);
+	if(!r&&qcom_ufs_key_handoff_enabled()){
+		int h=qcom_ufs_key_handoff_disk(m->disk);
+		if(!h)h=qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,wrapped,size,NULL);
+		if(h)log_warn("key handoff metadata r=%d",h);
+	}
 	if(!r&&m->ce_probe){
 		r=publish_userdata(s,hal,m,v);
 		if(!r)return 0;
