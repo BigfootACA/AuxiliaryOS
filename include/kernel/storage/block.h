@@ -305,6 +305,8 @@ struct gendisk{
 	bool removable;
 	bool no_media;
 	bool write_caching;
+	/* This disk is a kernel-owned volatile copy, never its source media. */
+	bool private_copy;
 	bool protection_valid;
 	bool write_protected;
 	bool boot_lun_valid;

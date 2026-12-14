@@ -45,6 +45,8 @@ typedef struct blk_disk_record{
 	bool removable;
 	bool media_present;
 	bool write_caching;
+	/* This disk is a kernel-owned volatile copy, never its source media. */
+	bool private_copy;
 	bool protection_valid;
 	bool write_protected;
 	bool boot_lun_valid;
@@ -110,6 +112,8 @@ extern void blk_disk_notify_policy_change(gendisk*disk);
 extern void blk_disk_media_transaction_begin(gendisk*disk);
 extern void blk_disk_media_transaction_end(gendisk*disk);
 extern bool blk_disk_read_only(gendisk*disk);
+/* True only for a disk backed by a kernel-owned volatile media copy. */
+extern bool blk_disk_private_copy(gendisk*disk);
 extern bool blk_disk_media_present(gendisk*disk);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 extern uint64_t blk_disk_media_generation(gendisk*disk);

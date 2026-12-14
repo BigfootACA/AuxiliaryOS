@@ -177,6 +177,18 @@ bool blk_disk_read_only(gendisk*disk){
 	return false;
 }
 
+bool blk_disk_private_copy(gendisk*disk){
+	if(!disk)return false;
+	for(gendisk*at=disk;at;at=at->parent){
+		bool private_copy;
+		spinlock_lock(&at->lifetime_lock);
+		private_copy=at->private_copy;
+		spinlock_unlock(&at->lifetime_lock);
+		if(private_copy)return true;
+	}
+	return false;
+}
+
 bool blk_disk_media_present(gendisk*disk){
 	if(!disk)return false;
 	for(gendisk*at=disk;at;at=at->parent){
@@ -279,6 +291,7 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->diskseq=blk_disk_sequence(disk);
 	record->generation=blk_disk_media_generation(disk);
 	record->read_only=blk_disk_read_only(disk);
+	record->private_copy=blk_disk_private_copy(disk);
 	record->media_present=blk_disk_media_present(disk);
 	if(record->read_only)record->capabilities&=~BLK_DISK_CAP_WRITE;
 }

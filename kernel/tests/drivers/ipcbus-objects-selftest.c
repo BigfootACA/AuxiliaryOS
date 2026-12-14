@@ -4884,6 +4884,7 @@ REGISTER_DRIVER_SELFTEST(ipcbus_i2c_objects,"ipcbus-i2c",
 #define LOOP_REQ_RO      (1U<<4)
 #define LOOP_REQ_AC      (1U<<5)
 #define LOOP_REQ_DIO     (1U<<6)
+#define LOOP_REQ_PRIVATE (1U<<7)
 
 static const char*const loop_object_root="/kernel/block/loop";
 
@@ -4956,6 +4957,9 @@ static int loop_object_request(ipcbus_writer*w,int64_t instance,
 	}
 	if(mask&LOOP_REQ_DIO){
 		ipcbus_write_key(w,"direct_io");ipcbus_write_bool(w,direct_io);
+	}
+	if(mask&LOOP_REQ_PRIVATE){
+		ipcbus_write_key(w,"private_copy");ipcbus_write_bool(w,true);
 	}
 	ipcbus_write_map_end(w);
 	return w->error;
@@ -7739,22 +7743,23 @@ out:
 }
 
 static void ipcbus_loop_object_tests(void){
-	static uint8_t pattern[8192];
-	uint8_t readback[512];
-	file*backing=NULL,*readonly=NULL,*race_backing=NULL,*opened=NULL;
+	static uint8_t pattern[8192],readback[512];
+	file*backing=NULL,*readonly=NULL,*race_backing=NULL,*private_source=NULL;
+	file*unaligned_source=NULL,*opened=NULL;
 	file*files[1];
 	ipcbus_writer w;
 	ipcbus_view root,value,info;
 	const void*data;
 	const char*created;
-	char path[64],other[64],third[64],fourth[64],cycle_a[64],cycle_b[64],dev[32];
+	char path[64],other[64],third[64],fourth[64],private_path[64],dev[32];
 	int64_t count0,count,number,instance,instance_other,instance_third;
-	int64_t cycle_a_instance=0,cycle_b_instance=0;
+	int64_t cycle_a_instance=0,cycle_b_instance=0,private_instance=0;
 	bool flag;
 	size_t len;
 	int r;
 
 	third[0] = 0;
+	private_path[0] = 0;
 	instance_third = 0;
 	for(size_t i=0;i<sizeof(pattern);i++)pattern[i]=(uint8_t)(i*7u+3u);
 	r=shmem_file_create("loop-object-backing",sizeof(pattern),
@@ -7771,6 +7776,30 @@ static void ipcbus_loop_object_tests(void){
 	check(!file_pwrite(backing,0,pattern,sizeof(pattern)),
 		"fill the loop backing file");
 	loop_linux_ioctl_tests(backing);
+	check(!shmem_file_create("loop-private-source",sizeof(pattern),
+		FILE_READ|FILE_WRITE,&private_source),
+		"create an independent source for the private loop copy");
+	if(private_source){
+		check(!file_pwrite(private_source,0,pattern,sizeof(pattern)),
+			"fill the private loop source");
+		shmem_allow_sealing(private_source);
+		check(!shmem_add_seals(private_source,
+			SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL),
+			"seal the private loop source against resizing");
+		private_source->flags=FILE_READ;
+	}
+	check(!shmem_file_create("loop-private-unaligned-source",
+		sizeof(pattern)+1,FILE_READ|FILE_WRITE,&unaligned_source),
+		"create an unaligned source for the failed private-copy attempt");
+	if(unaligned_source){
+		check(!file_pwrite(unaligned_source,0,pattern,sizeof(pattern)),
+			"fill the unaligned private-loop source");
+		shmem_allow_sealing(unaligned_source);
+		check(!shmem_add_seals(unaligned_source,
+			SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL),
+			"seal the unaligned source against resizing");
+		unaligned_source->flags=FILE_READ;
+	}
 	check(!loop_object_get(loop_object_root,"Count",&value)&&
 		ipcbus_view_int(value,&count0),
 		"loop root reports its configured count");
@@ -8049,6 +8078,7 @@ static void ipcbus_loop_object_tests(void){
 		opened=NULL;
 	}
 	{
+		char cycle_a[64]={0},cycle_b[64]={0};
 		char cycle_a_dev[32],cycle_b_dev[32];
 		bool made_a=false,made_b=false;
 		for(unsigned cycle=0;cycle<2;cycle++){
@@ -8114,9 +8144,9 @@ static void ipcbus_loop_object_tests(void){
 				check(r==EBADF,"Configure rejects the loop backing cycle");
 			}
 		}
-		if(loop_object_configured(cycle_a))
+		if(cycle_a[0]&&loop_object_configured(cycle_a))
 			(void)loop_object_detach_retry(cycle_a,cycle_a_instance);
-		if(loop_object_configured(cycle_b))
+		if(cycle_b[0]&&loop_object_configured(cycle_b))
 			(void)loop_object_detach_retry(cycle_b,cycle_b_instance);
 	}
 
@@ -8172,6 +8202,62 @@ static void ipcbus_loop_object_tests(void){
 	if(!loop_remove_open_failed)loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
 
+	if(unaligned_source){
+		files[0]=unaligned_source;
+		r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_PRIVATE,
+			0,0,0,false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+			&len);
+		check(r==EINVAL,"reject an unaligned private-copy source");
+		unaligned_source->flags=FILE_READ|FILE_WRITE;
+		check(!file_pwrite(unaligned_source,0,pattern,sizeof(pattern)),
+			"rejected private-copy setup releases the source write guard");
+		unaligned_source->flags=FILE_READ;
+	}
+
+	if(private_source){
+		files[0]=private_source;
+		r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_PRIVATE,
+			0,0,0,false,false,false);
+		if(!r)r=loop_object_finish(&w,&data,&len);
+		if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
+			&len);
+		check(!r,"create a loop over a sealed private RAM copy");
+		if(!r){
+			root=ipcbus_view_root(reply,len,NULL);
+			created=ipcbus_view_string(ipcbus_view_get(root,"path"),NULL);
+			if(created)strlcpy(private_path,created,sizeof(private_path));
+			ipcbus_view_int(ipcbus_view_get(root,"instance"),&private_instance);
+			check(created&&private_instance>0,"private loop returns its identity");
+			check(!loop_object_get(private_path,"Backing",&value)&&
+				ipcbus_view_bool(ipcbus_view_get(value,"private_copy"),&flag)&&flag&&
+				ipcbus_view_int(ipcbus_view_get(value,"offset_bytes"),&number)&&!number&&
+				ipcbus_view_int(ipcbus_view_get(value,"size_limit_bytes"),&number)&&!number,
+				"private loop publishes fixed full-volume backing geometry");
+			if(created&&strlcpy(dev,private_path+strlen(loop_object_root)+1,
+				sizeof(dev))<sizeof(dev)){
+				char block_path[64];
+				snprintf(block_path,sizeof(block_path),"/dev/%s",dev);
+				check(!file_open(NULL,&opened,block_path,FILE_RW),
+					"private loop accepts writes on its RAM media");
+				if(opened){
+					uint8_t changed[512],source_read[512];
+					memset(changed,0xa5,sizeof(changed));
+					check(!file_pwrite(opened,0,changed,sizeof(changed)),
+						"write one sector to the private loop");
+					file_close(opened),opened=NULL;
+					check(!file_pread(private_source,0,source_read,sizeof(source_read))&&
+						!memcmp(source_read,pattern,sizeof(source_read)),
+						"private loop writes never reach the source file");
+				}
+			}
+		}
+		if(private_path[0]&&private_instance>0)
+			check(!loop_object_detach(private_path,private_instance),
+				"detach the private loop copy");
+	}
+
 	if(path[0]&&instance>0&&loop_object_configured(path))
 		(void)loop_object_detach_retry(path,instance);
 	if(other[0]&&instance_other>0&&loop_object_configured(other))
@@ -8186,6 +8272,8 @@ static void ipcbus_loop_object_tests(void){
 out:
 	if(race_backing)file_unref(race_backing);
 	if(readonly)file_unref(readonly);
+	if(private_source)file_unref(private_source);
+	if(unaligned_source)file_unref(unaligned_source);
 	if(backing)file_unref(backing);
 }
 

@@ -14,6 +14,7 @@ typedef struct gendisk gendisk;
 #define LOOP_MAJOR 7U
 #define LOOP_LIMIT 16U
 #define LOOP_OBJECT_PATH "/kernel/block/loop"
+#define LOOP_MIN_BLOCK 512U
 
 struct loop_device_config{
 	file*backing;
@@ -23,6 +24,7 @@ struct loop_device_config{
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
+	bool private_copy;
 	unsigned logical_block_bytes;
 	char file_name[LO_NAME_SIZE];
 };
@@ -35,6 +37,7 @@ struct loop_backing_info{
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
+	bool private_copy;
 	unsigned logical_block_bytes;
 };
 

@@ -15,6 +15,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
+#include<kernel/storage/block-registry.h>
 
 typedef struct fs_driver_entry{
 	list list;

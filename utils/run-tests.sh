@@ -194,7 +194,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload 
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
-VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
+VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs"
 VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
@@ -4429,6 +4429,10 @@ run_case "mremap" 1 yes "loglevel=6 poweroff_after_test ktest_only=mremap"
 expect_in "mremap" "$LOGDIR/mremap.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"mremap rejects unsupported fixed and dontunmap flags"
+run_case "rwfs" 1 yes "loglevel=6 driver_selftest=ipcbus-loop kernel_only_test"
+expect_in "rwfs" "$LOGDIR/rwfs.log" \
+	'IPCBUS loop object self test done: [1-9][0-9]* passed, 0 failed' \
+	"private loop copies isolate writable RAM media from their source files"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \

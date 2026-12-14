@@ -154,6 +154,7 @@ static int loop_leaf_backing_read(ipcbus_writer*w,const ipcbus_kread*read,
 	ipcbus_write_key(w,"autoclear");ipcbus_write_bool(w,info.autoclear);
 	ipcbus_write_key(w,"partscan");ipcbus_write_bool(w,info.partscan);
 	ipcbus_write_key(w,"direct_io");ipcbus_write_bool(w,info.direct_io);
+	ipcbus_write_key(w,"private_copy");ipcbus_write_bool(w,info.private_copy);
 	ipcbus_write_key(w,"logical_block_bytes");
 	ipcbus_write_int(w,info.logical_block_bytes);
 	ipcbus_write_map_end(w);
@@ -214,15 +215,16 @@ static int loop_parse_config(ipcbus_kcall*call,const char*leaf_name,
 	bool configure,struct loop_device_config*config,struct file**backing_out){
 	static const char*const create_keys[]={"backing","offset_bytes",
 		"size_limit_bytes","read_only","autoclear","partscan","direct_io",
-		"logical_block_bytes"};
+		"private_copy","logical_block_bytes"};
 	static const char*const configure_keys[]={"instance","backing",
 		"offset_bytes","size_limit_bytes","read_only","autoclear","partscan",
-		"direct_io","logical_block_bytes"};
+		"direct_io","private_copy","logical_block_bytes"};
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_view value;
 	struct loop_leaf*leaf=leaf_name?loop_leaf_find(leaf_name):NULL;
 	int64_t number;
 	bool present;
+	bool private_present=false;
 	int r;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return EINVAL;
 	if((r=loop_check_keys(request,configure?configure_keys:create_keys,
@@ -252,6 +254,9 @@ static int loop_parse_config(ipcbus_kcall*call,const char*leaf_name,
 	if((r=loop_arg_bool(request,"direct_io",&config->direct_io,&present)))
 		return r;
 	if(!present)config->direct_io=false;
+	if((r=loop_arg_bool(request,"private_copy",&config->private_copy,
+		&private_present)))return r;
+	if(!private_present)config->private_copy=false;
 	if(ipcbus_view_get(request,"offset_bytes").at){
 		if((r=loop_arg_int(request,"offset_bytes",0,INT64_MAX,&number)))
 			return r;
@@ -266,6 +271,21 @@ static int loop_parse_config(ipcbus_kcall*call,const char*leaf_name,
 		if((r=loop_arg_int(request,"logical_block_bytes",0,4096,
 		   &number)))return r;
 		config->logical_block_bytes=(unsigned)number;
+	}
+	if(config->private_copy){
+		for(size_t i=0;i<ipcbus_view_count(request);i++){
+			const char*key=ipcbus_view_key_at(request,i,NULL);
+			bool allowed=key&&(!strcmp(key,"backing")||
+				!strcmp(key,"private_copy")||
+				(configure&&!strcmp(key,"instance")));
+			if(!allowed)return EINVAL;
+		}
+		config->read_only=false;
+		config->autoclear=false;
+		config->direct_io=false;
+		config->offset_bytes=0;
+		config->size_limit_bytes=0;
+		config->logical_block_bytes=LOOP_MIN_BLOCK;
 	}
 	return 0;
 }
@@ -470,6 +490,10 @@ void loop_object_configured(const char*name){
 	struct loop_leaf*leaf;
 	if(loop_objects_init())return;
 	if(!(leaf=loop_leaf_find(name)))return;
+	if(__atomic_load_n(&leaf->generation,__ATOMIC_ACQUIRE)>2){
+		uint32_t instance=__atomic_add_fetch(&leaf->instance,1,__ATOMIC_ACQ_REL);
+		if(!instance)__atomic_store_n(&leaf->instance,1,__ATOMIC_RELEASE);
+	}
 	__atomic_store_n(&leaf->configured,true,__ATOMIC_RELEASE);
 	__atomic_add_fetch(&leaf->generation,1,__ATOMIC_ACQ_REL);
 	(void)ipcbus_collection_add(&loop_root,leaf->path,leaf->instance);

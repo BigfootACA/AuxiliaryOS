@@ -272,6 +272,8 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	spinlock_init(&td->disk.lifetime_lock);
 	snprintf(td->disk.name,sizeof(td->disk.name),"fat%u-selftest",(unsigned)kind);
 	td->disk.capacity=total;
+	/* This fixture is already a kernel-owned volatile media copy. */
+	td->disk.private_copy=true;
 	td->disk.logical_block_size=BLOCK_SECTOR_SIZE;
 	td->disk.queue=&td->queue,td->disk.ops=&fat_test_disk_ops;
 	td->disk.private=td;
