@@ -355,6 +355,12 @@ class Guest(GuestWaitMixin):
 
     def wait_settings_focus(self):
         for _ in Wait('Settings window focused').poll(self.wait_diagnostics):
+            live = self.command(
+                f"if kill -0 {self.settings_pid} 2>/dev/null; then echo SETTINGS_LIVE; fi"
+            )
+            if not any(line.strip() == "SETTINGS_LIVE" for line in live.splitlines()):
+                details = self.command("cat /settings.log 2>/dev/null || true")
+                raise RuntimeError(f"Settings exited before focus: {details}")
             if any(window.get("flags", 0) & WINDOW_STATE_FOCUSED
                    for window in self.settings_windows(self.settings_pid)):
                 return
@@ -372,7 +378,9 @@ class Guest(GuestWaitMixin):
         try:
             self.wait_settings_focus()
             if wait_for_focus:
-                self.wait_focus(start)
+                snapshot = self.dump()
+                if not re.search(r' focused(?: [a-z]+)* "', snapshot):
+                    self.wait_focus(start)
         except TimeoutError:
             self.screenshot("settings-start-fail")
             print(self.command("cat /settings.log 2>/dev/null; "
