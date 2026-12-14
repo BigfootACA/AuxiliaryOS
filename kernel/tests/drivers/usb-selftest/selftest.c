@@ -319,6 +319,58 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 	);
 	check(race.release_result==0,"concurrent usbfs release returns success");
 }
+
+struct usb_admission_race{
+	usb_device*udev;
+	task*worker;
+	completion entered;
+	completion release;
+	int result;
+	bool armed;
+};
+
+static void usb_admission_pause(usb_device*udev,void*private){
+	struct usb_admission_race*race=private;
+	(void)udev;
+	if(!__atomic_exchange_n(&race->armed,false,__ATOMIC_ACQ_REL))return;
+	complete(&race->entered);
+	(void)wait_for_completion_timeout(&race->release,1000);
+}
+
+static int usb_admission_worker(void*private){
+	struct usb_admission_race*race=private;
+	race->result=usb_set_authorized(race->udev,false);
+	return 0;
+}
+
+static void test_usb_admission_race(usb_device*udev){
+	struct usb_admission_race race={.udev=udev,.result=-1,.armed=true};
+	unsigned saved_probes[2]={probes[0],probes[1]};
+	unsigned saved_disconnects[2]={disconnects[0],disconnects[1]};
+	completion_init(&race.entered,"usb-admission-entered");
+	completion_init(&race.release,"usb-admission-release");
+	check(!usb_set_authorized(udev,true),"authorize the device before the admission race");
+	race.worker=task_create_kernel_ex("usb-admission-race",usb_admission_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	check(race.worker!=NULL,"create the USB admission race worker");
+	if(race.worker){
+		usb_set_configuration_test_hook(usb_admission_pause,&race);
+		bool started=!task_start(race.worker);
+		check(started,"start the USB admission race worker");
+		if(started){
+			bool entered=!wait_for_completion_timeout(&race.entered,1000);
+			check(entered,"the admission race worker reaches the configuration guard");
+			if(entered)check(!usb_set_authorized(udev,false),"block the device while a duplicate block is pending");
+			usb_set_configuration_test_hook(NULL,NULL);
+			complete(&race.release);
+			check(!task_join(race.worker,NULL),"join the USB admission race worker");
+			check(race.result==0,"a duplicate block completes without reconfiguring");
+			check(udev->admission_blocked,"a concurrent block leaves the device blocked");
+			check(!usb_set_authorized(udev,true)&&!udev->admission_blocked,"authorization clears the admission block");
+		}else usb_set_configuration_test_hook(NULL,NULL);
+	}
+	probes[0]=saved_probes[0];probes[1]=saved_probes[1];
+	disconnects[0]=saved_disconnects[0];disconnects[1]=saved_disconnects[1];
+}
 #endif
 
 static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_device*udev){
@@ -875,6 +927,9 @@ static int usb_selftest(void){
 	check(usb_bulk_msg(udev,0x81,rx,sizeof(rx),NULL)==EIO&&!mutex_is_locked(&state.hcd.io_lock),"release the host lock after an injected transfer error");
 	check(usb_unregister_driver(&hid_driver)==0&&hid->driver==NULL&&disconnects[1]==2,"disconnect interfaces when a driver is removed");
 	check(usb_register_driver(&hid_driver)==0&&hid->driver==&hid_driver&&probes[1]==3,"rebind an interface after driver re-registration");
+#ifdef CONFIG_FULL_SELFTEST
+	test_usb_admission_race(udev);
+#endif
 	cleanup:r=usb_unregister_hcd(&state.hcd),udev=NULL;
 	check(
 		r==0&&!state.hcd.bus.registered&&state.stops==1&&

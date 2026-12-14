@@ -70,6 +70,8 @@ typedef void(*usbdev_claim_test_hook)(usb_device*udev,void*private);
 extern void usbdev_set_claim_test_hook(usbdev_claim_test_hook hook,void*private);
 extern bool usbdev_test_global_lock_available(void);
 extern bool usbdev_test_claim_lock_available(void*private);
+typedef void(*usb_configuration_test_hook)(usb_device*udev,void*private);
+extern void usb_set_configuration_test_hook(usb_configuration_test_hook hook,void*private);
 #endif
 extern int usb_device_disconnect_configuration(usb_device*udev);
 

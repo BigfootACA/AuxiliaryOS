@@ -23,6 +23,16 @@
 #include"usb-internal.h"
 #include"core/core-registration.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+static usb_configuration_test_hook configuration_test_hook;
+static void*configuration_test_private;
+
+void usb_set_configuration_test_hook(usb_configuration_test_hook hook,void*private){
+	configuration_test_hook=hook;
+	configuration_test_private=private;
+}
+#endif
+
 int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,void*data,size_t len,size_t*actual){
 	return usb_control_msg(udev,USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,USB_REQ_GET_DESCRIPTOR,(uint16_t)((uint16_t)type<<8|index),0,data,len,actual);
 }
@@ -91,6 +101,9 @@ static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration,
 	bool blocked=false;
 	int r=0;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
+#ifdef CONFIG_FULL_SELFTEST
+	if(configuration_test_hook)configuration_test_hook(udev,configuration_test_private);
+#endif
 	if(unlikely((r=(require_unclaimed?
 		usb_device_begin_unclaimed_configuration(udev):
 		usb_device_begin_configuration(udev,NULL)))!=0))return r;
