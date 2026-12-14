@@ -257,13 +257,16 @@ static int unlock_de(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metadata*m,
 	return r;
 }
 
-/* One boot-time userdata view. The mount pins the source until its last
- * handle closes. No PIN or active HAL is stored between requests. */
+static void userdata_release(void*source);
+/* One boot-time userdata view. When CE unlock is required, FBE_ROOT stays unmounted
+ * until it succeeds; a wrong PIN leaves it unmounted in an explicit error state.
+ * No PIN or active HAL is stored between requests. */
 static struct {
 	fs_driver driver;
 	fs_driver*f2fs;
 	qcom_keymint_metadata metadata;
 	blk_crypto_readonly*view;
+	file*internal_root;
 	qcom_qtee_session*boot_session;
 	uint32_t boot_hal;
 	void*root_node;
@@ -272,10 +275,72 @@ static struct {
 	ipcbus_kproperty*error_prop;
 	ipcbus_kmethod*unlock_method;
 	int last_error;
+	bool driver_registered;
+	bool mounted;
 	bool unlocked;
 	bool stopped;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	gendisk*test_disk;
+#endif
 } userdata;
 static mutex ce_lock=mutex_initiator("userdata-ce");
+
+static void publish_view(blk_crypto_readonly*v){
+	int r=blk_crypto_readonly_publish(v,"userdata-view");
+	if(r)log_warn("userdata view not published r=%d",r);
+	else log_info("userdata view published as %s (%llu sectors)",v->published.name,(unsigned long long)v->published.capacity);
+}
+
+static int userdata_mount(filesystem*fs,file*root){
+	if(fs->userdata)return userdata.f2fs->fs_mount(fs,root);
+	/* Only the boot probe or CE unlock may supply this private source. */
+	if(fs->source!=&userdata)return EPERM;
+	if(!userdata.boot_session&&!userdata.internal_root)return EPERM;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	fs->source=userdata.test_disk?userdata.test_disk:&userdata.view->disk;
+#else
+	fs->source=&userdata.view->disk;
+#endif
+	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
+	int r=userdata.f2fs->fs_mount(fs,root);
+	if(r)return r;
+	if(userdata.boot_session){
+		r=unlock_de(userdata.boot_session,userdata.boot_hal,&userdata.metadata,userdata.view,root);
+		if(r){
+			userdata.f2fs->fs_close(root);
+			return r;
+		}
+	}
+	userdata.root_node=root->userdata;
+	return 0;
+}
+
+static int mount_userdata_root_locked(void){
+	file*target=NULL;
+	filesystem*fs=NULL;
+	if(userdata.mounted)return 0;
+	int r=file_mkdir(filesystem_get_root(),&target,FBE_ROOT+1,0700);
+	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,FBE_ROOT+1,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
+	if(r)return r;
+	r=filesystem_mount_ex(target,"android_data","userdata",&userdata,
+		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted,disk_owners",&fs);
+	/* Only a finished mount owns the view: a failed one is released here, under
+	 * ce_lock, and must leave the view to its caller. */
+	if(!r)fs->source_release=userdata_release;
+	file_close(target);
+	if(!r){
+		userdata.root=fs->mount;
+		userdata.mounted=true;
+		/* Each mount has its own keyring: the staged one hands its keys over and goes. */
+		if(userdata.internal_root){
+			(void)f2fs_fscrypt_keys_move(fs->userdata,userdata.internal_root->fs->userdata);
+			file_close(userdata.internal_root);
+			userdata.internal_root=NULL;
+		}
+		if(userdata.view)publish_view(userdata.view);
+	}
+	return r;
+}
 
 typedef struct ce_request{
 	file*root;
@@ -291,10 +356,6 @@ static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
 		req->root->fs->userdata,"misc/vold/user_keys/ce/0/current","ce-user0",
 		disk_key,sizeof(disk_key));
 	crypto_memzero(disk_key,sizeof(disk_key));
-	if(!r){
-		__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
-		log_info("user 0 CE unlocked on read-only %s",FBE_ROOT);
-	}
 	if(s->stopped||s->poisoned||!qcom_keymint_conversion_available(s))userdata.stopped=true;
 	return r;
 }
@@ -305,7 +366,7 @@ static int unlock_ce(qcom_qtee_session*s,uint32_t hal,void*data){
  * desktop app with only that group). The PIN never reaches a log.
  */
 const char*qcom_fbe_state(void){
-	if(!userdata.root)return "uninitialized";
+	if(!userdata.internal_root&&!userdata.mounted)return "uninitialized";
 	if(__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return "unlocked";
 	if(userdata.stopped)return "stopped";
 	return __atomic_load_n(&userdata.last_error,__ATOMIC_ACQUIRE)?"error":"locked";
@@ -327,7 +388,7 @@ void(*qcom_fbe_test_unlock_enter)(void);
 
 /* With ce_lock held, on a kernel worker. */
 static int fbe_unlock_locked(const char*pin){
-	ce_request req={.root=userdata.root};
+	ce_request req={.root=userdata.internal_root};
 	size_t n=strnlen(pin,FBE_PIN_MAX);
 	int r=0;
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
@@ -336,18 +397,29 @@ static int fbe_unlock_locked(const char*pin){
 	if(!n||n==FBE_PIN_MAX)return EINVAL;
 	for(size_t i=0;i<n;i++)if(pin[i]<'0'||pin[i]>'9')return EINVAL;
 	if(__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EALREADY;
-	if(userdata.stopped)return EIO;
-	if(!userdata.root)return ENODEV;
+	if(userdata.stopped){
+		__atomic_store_n(&userdata.last_error,EIO,__ATOMIC_RELEASE);
+		return EIO;
+	}
+	if(!userdata.internal_root)return ENODEV;
 	memcpy(req.pin,pin,n);
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
-	if(qcom_fbe_test_unlock){
-		r=qcom_fbe_test_unlock(req.pin);
-		if(!r)__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
-	}else
+	if(qcom_fbe_test_unlock)r=qcom_fbe_test_unlock(req.pin);
+	else
 #endif
 	r=qcom_qtee_native_ce(unlock_ce,&req);
 	crypto_memzero(&req,sizeof(req));
 	if(r==EBUSY)userdata.stopped=true;
+	if(!r){
+		r=mount_userdata_root_locked();
+		if(!r){
+			__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
+			__atomic_store_n(&userdata.last_error,0,__ATOMIC_RELEASE);
+			log_info("user 0 CE unlocked and mounted read-only on %s",FBE_ROOT);
+			return 0;
+		}
+	}
+	/* Wrong PIN or mount failure: nothing is mounted, in an explicit error state. */
 	__atomic_store_n(&userdata.last_error,r,__ATOMIC_RELEASE);
 	return r;
 }
@@ -443,14 +515,15 @@ static void userdata_unregister_bus(void){
 int qcom_fbe_test_bus(bool publish){
 	int r=0;
 	mutex_lock_uninterruptible(&ce_lock);
-	if(publish&&userdata.root)r=EBUSY;	/* a real userdata owns the interface */
+	if(publish&&(userdata.root||userdata.internal_root))r=EBUSY;	/* a real userdata owns the interface */
 	else if(publish)r=userdata_register_bus();
-	else if(!userdata.root)userdata_unregister_bus();
+	else if(!userdata.root&&!userdata.internal_root)userdata_unregister_bus();
 	mutex_unlock(&ce_lock);
 	return r;
 }
 #endif
 
+/* The mount and UFS firewall stay strictly read-only; writes are always refused with EROFS. */
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
 	if(want&PERM_WRITE)return EROFS;
 	if(want&PERM_RUN)return EACCES;
@@ -474,71 +547,150 @@ static void userdata_release(void*source){
 	(void)source;
 	mutex_lock_uninterruptible(&ce_lock);
 	userdata_unregister_bus();
+	if(userdata.internal_root){
+		file_close(userdata.internal_root);
+		userdata.internal_root=NULL;
+	}
 	userdata.root=NULL;
+	userdata.mounted=false;
 	mutex_unlock(&ce_lock);
-	int r=view_finish(&userdata.metadata,userdata.view,true,0);
-	if(!userdata.metadata.retained)blk_disk_put(userdata.metadata.disk);
+	int r=userdata.view?view_finish(&userdata.metadata,userdata.view,true,0):0;
+	if(userdata.metadata.disk&&!userdata.metadata.retained)blk_disk_put(userdata.metadata.disk);
 	log_debug("userdata view released r=%d",r);
 }
 
-static int userdata_mount(filesystem*fs,file*root){
-	if(fs->userdata)return userdata.f2fs->fs_mount(fs,root);
-	/* Only the boot probe can supply this private source. */
-	if(fs->source!=&userdata||!userdata.boot_session)return EPERM;
-	fs->source=&userdata.view->disk;
-	fs->fixed_flags=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
-	int r=userdata.f2fs->fs_mount(fs,root);
-	if(r)return r;
-	r=unlock_de(userdata.boot_session,userdata.boot_hal,&userdata.metadata,userdata.view,root);
-	if(r){
-		userdata.f2fs->fs_close(root);
-		return r;
-	}
-	userdata.root_node=root->userdata;
-	userdata.root=root;
-	fs->source_release=userdata_release;
-	return 0;
-}
-
+/* Stage Android userdata: when CE unlock is required (m->ce_probe), nothing is
+ * mounted until it succeeds via /system/storage/AndroidData. In DE-only mode
+ * (!m->ce_probe), mount at once, for root alone: CE is never unlocked. */
 static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metadata*m,
-	blk_crypto_readonly*v){
-	file*target=NULL;
-	if(!qcom_keymint_conversion_available(s))return EALREADY;
+	blk_crypto_readonly*v,bool bound){
+	if(m->ce_probe&&!qcom_keymint_conversion_available(s))return EALREADY;
+	if(bound){
+		int r=qcom_ufs_readonly_retain(m->disk,&v->key);
+		if(r)return r;
+	}
 	userdata.f2fs=fs_driver_lookup("f2fs");
 	if(!userdata.f2fs)return ENODEV;
-	userdata.driver=*userdata.f2fs;
-	strlcpy(userdata.driver.name,"android-data",sizeof(userdata.driver.name));
-	userdata.driver.fs_probe=NULL;
-	userdata.driver.fs_mount=userdata_mount;
-	userdata.driver.fs_permission=userdata_permission;
-	int r=fs_driver_register(&userdata.driver);
-	if(r)return r;
-	r=file_mkdir(filesystem_get_root(),&target,FBE_ROOT+1,0700);
-	if(r)return r;
+	if(!userdata.driver_registered){
+		userdata.driver=*userdata.f2fs;
+		strlcpy(userdata.driver.name,"android_data",sizeof(userdata.driver.name));
+		userdata.driver.fs_probe=NULL;
+		userdata.driver.fs_mount=userdata_mount;
+		userdata.driver.fs_permission=userdata_permission;
+		int r=fs_driver_register(&userdata.driver);
+		if(r)return r;
+		userdata.driver_registered=true;
+	}
 	userdata.view=v;
 	userdata.metadata=*m;
+	userdata.unlocked=false;
+	userdata.mounted=false;
+	userdata.stopped=!m->ce_probe;
+	__atomic_store_n(&userdata.last_error,0,__ATOMIC_RELEASE);
+	if(m->ce_probe){
+		file*iroot=NULL;
+		int r=f2fs_mount_readonly(&v->disk,&iroot);
+		if(!r)r=unlock_de(s,hal,&userdata.metadata,v,iroot);
+		if(r){
+			if(iroot)file_close(iroot);
+			__atomic_store_n(&userdata.last_error,r,__ATOMIC_RELEASE);
+			return r;
+		}
+		userdata.internal_root=iroot;
+		r=userdata_register_bus();
+		if(r){
+			file_close(userdata.internal_root);
+			userdata.internal_root=NULL;
+			__atomic_store_n(&userdata.last_error,r,__ATOMIC_RELEASE);
+			return r;
+		}
+		m->disk=NULL;
+		log_info("CE locked: %s kept unmounted until unlock via %s",FBE_ROOT,FBE_IPCBUS_PATH);
+		return 0;
+	}
 	userdata.boot_session=s;
 	userdata.boot_hal=hal;
-	r=filesystem_mount_ex(target,"android-data","userdata",&userdata,
-		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted,disk_owners",NULL);
+	int r=mount_userdata_root_locked();
 	userdata.boot_session=NULL;
 	userdata.boot_hal=0;
 	if(!r){
 		/* Transfer the disk reference to the mount. */
 		m->disk=NULL;
-		r=userdata_register_bus();
-		if(r)log_warn("CE unlock interface %s not published: %s",FBE_IPCBUS_PATH,strerror(r));
-		else log_info("DE ready on %s; CE unlock through %s",FBE_ROOT,FBE_IPCBUS_PATH);
-		r=0;
+		(void)userdata_register_bus();
+		log_info("DE ready on %s",FBE_ROOT);
+	}else{
+		__atomic_store_n(&userdata.last_error,r,__ATOMIC_RELEASE);
 	}
-	file_close(target);
 	return r;
 }
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+int qcom_fbe_test_stage(gendisk*disk,int(*unlock_fn)(const char*pin)){
+	mutex_lock_uninterruptible(&ce_lock);
+	if(!disk||!unlock_fn){mutex_unlock(&ce_lock);return EINVAL;}
+	userdata.f2fs=fs_driver_lookup("f2fs");
+	if(!userdata.f2fs){mutex_unlock(&ce_lock);return ENODEV;}
+	if(!userdata.driver_registered){
+		userdata.driver=*userdata.f2fs;
+		strlcpy(userdata.driver.name,"android_data",sizeof(userdata.driver.name));
+		userdata.driver.fs_probe=NULL;
+		userdata.driver.fs_mount=userdata_mount;
+		userdata.driver.fs_permission=userdata_permission;
+		int r=fs_driver_register(&userdata.driver);
+		if(r){mutex_unlock(&ce_lock);return r;}
+		userdata.driver_registered=true;
+	}
+	if(userdata.internal_root){file_close(userdata.internal_root);userdata.internal_root=NULL;}
+	userdata.test_disk=disk;
+	userdata.view=NULL;
+	userdata.boot_session=NULL;
+	userdata.unlocked=false;
+	userdata.mounted=false;
+	userdata.stopped=false;
+	__atomic_store_n(&userdata.last_error,0,__ATOMIC_RELEASE);
+	userdata.metadata.ce_probe=true;
+	qcom_fbe_test_unlock=unlock_fn;
+	int r=f2fs_mount_readonly(disk,&userdata.internal_root);
+	if(!r)r=userdata_register_bus();
+	if(r){
+		if(userdata.internal_root){file_close(userdata.internal_root);userdata.internal_root=NULL;}
+		userdata.test_disk=NULL;
+		qcom_fbe_test_unlock=NULL;
+	}
+	mutex_unlock(&ce_lock);
+	return r;
+}
+
+void qcom_fbe_test_reset(void){
+	mutex_lock_uninterruptible(&ce_lock);
+	bool was_mounted=userdata.mounted;
+	userdata_unregister_bus();
+	mutex_unlock(&ce_lock);
+	if(was_mounted){
+		file*target=NULL;
+		if(!file_open(filesystem_get_root(),&target,FBE_ROOT+1,FILE_READ|FILE_DIR|FILE_NOFOLLOW)){
+			(void)filesystem_umount(target);
+			(void)file_remove(target);
+			file_close(target);
+		}
+	}
+	mutex_lock_uninterruptible(&ce_lock);
+	userdata_unregister_bus();
+	if(userdata.internal_root){file_close(userdata.internal_root);userdata.internal_root=NULL;}
+	qcom_fbe_test_unlock=NULL;
+	userdata.test_disk=NULL;
+	userdata.root=NULL;
+	userdata.unlocked=false;
+	userdata.mounted=false;
+	userdata.stopped=false;
+	__atomic_store_n(&userdata.last_error,0,__ATOMIC_RELEASE);
+	mutex_unlock(&ce_lock);
+}
+#endif
 
 int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint8_t*wrapped,size_t size){
 	qcom_keymint_metadata*m=data;
 	blk_crypto_readonly*v=NULL;
-	file*root=NULL;
 	bool bound=false;
 	int r=view_start(m,wrapped,size,&v,&bound);
 	if(!r&&qcom_ufs_key_handoff_enabled()){
@@ -546,13 +698,9 @@ int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint
 		if(!h)h=qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,wrapped,size,NULL);
 		if(h)log_warn("key handoff metadata r=%d",h);
 	}
-	if(!r&&m->ce_probe){
-		r=publish_userdata(s,hal,m,v);
+	if(!r){
+		r=publish_userdata(s,hal,m,v,bound);
 		if(!r)return 0;
-	}else if(!r){
-		r=f2fs_mount_readonly(&v->disk,&root);
-		if(!r)r=unlock_de(s,hal,m,v,root);
-		if(root)file_close(root);
 	}
 	r=view_finish(m,v,bound,r);
 	log_debug("fbe read-only continuation r=%d",r);

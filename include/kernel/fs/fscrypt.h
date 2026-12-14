@@ -102,6 +102,8 @@ extern int fscrypt_keyring_add_hw_wrapped(fscrypt_keyring*ring,const void*raw,si
 extern bool fscrypt_keyring_contains(const fscrypt_keyring*ring,
 	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 extern int fscrypt_keyring_remove(fscrypt_keyring*ring,const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+/* Move every key of from into to; they share no key. */
+extern void fscrypt_keyring_move(fscrypt_keyring*to,fscrypt_keyring*from);
 extern void fscrypt_keyring_destroy(fscrypt_keyring*ring);
 extern int fscrypt_key_identifier(const void*raw,size_t raw_size,
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);

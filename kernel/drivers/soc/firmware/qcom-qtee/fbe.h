@@ -18,5 +18,8 @@ extern int(*qcom_fbe_test_unlock)(const char*pin);
 extern void(*qcom_fbe_test_unlock_enter)(void);
 /* Publish or withdraw the ipcbus interface without a userdata mount; EBUSY when one owns it. */
 extern int qcom_fbe_test_bus(bool publish);
+struct gendisk;
+extern int qcom_fbe_test_stage(struct gendisk*disk,int(*unlock_fn)(const char*pin));
+extern void qcom_fbe_test_reset(void);
 #endif
 #endif

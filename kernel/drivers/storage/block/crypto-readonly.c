@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/core/log.h>
 
 static const blk_crypto_key*find_fbe_key(const blk_crypto_readonly*v,const blk_crypto_key*key){
 	if(!v||!key)return NULL;
@@ -17,14 +18,28 @@ static bool valid_fbe_dun(const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]){
 	return true;
 }
 
+/* Refusals stop the UFS firewall of the source LUN: the published disk has no policy of its own. */
 static int submit(gendisk*disk,bio*b){
 	blk_crypto_readonly*v=disk->private;
 	bio child;
 	const blk_crypto_key*key=&v->key;
 	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={b->sector/8U};
 	int r;
-	if(b->op!=BIO_READ||b->crypt_keyslot||!v->started||!b->bytes||b->sector%8U||b->bytes%4096U){
-		r=blk_readonly_refuse(v->disk.readonly_policy);
+	/* A flush has nothing to write back here, and a read that is not whole 4 KiB data units (a file system
+	 * probe of a newly published view reads 512-byte sectors) cannot be decrypted: neither may stop the
+	 * shared read-only firewall, which would end all UFS I/O. Every other non-read still stops it. */
+	if(b->op==BIO_FLUSH&&!b->bytes){
+		bio_endio(b,0);
+		return 0;
+	}
+	if(b->op==BIO_READ&&!b->crypt_keyslot&&(!b->bytes||b->sector%8U||b->bytes%4096U)){
+		bio_endio(b,EINVAL);
+		return 0;
+	}
+	if(b->op!=BIO_READ||b->crypt_keyslot||!v->started){
+		log_warn("crypto view refused op=%d sector=%llu bytes=%zu",(int)b->op,(unsigned long long)b->sector,
+			(size_t)b->bytes);
+		r=blk_readonly_refuse(v->source->parent->readonly_policy);
 		bio_endio(b,r?:EROFS);
 		return 0;
 	}
@@ -33,7 +48,7 @@ static int submit(gendisk*disk,bio*b){
 	if(b->crypt_ctx){
 		key=find_fbe_key(v,b->crypt_ctx->bc_key);
 		if(!key||!valid_fbe_dun(b->crypt_ctx->bc_dun)){
-			r=blk_readonly_refuse(v->disk.readonly_policy);
+			r=blk_readonly_refuse(v->source->parent->readonly_policy);
 			bio_endio(b,r?:EROFS);
 			return 0;
 		}
@@ -43,7 +58,7 @@ static int submit(gendisk*disk,bio*b){
 	r=bio_crypt_set_ctx(&child,key,dun);
 	if(!r)r=submit_bio_wait(&child);
 	bio_crypt_free_ctx(&child);
-	if(r)blk_readonly_refuse(v->disk.readonly_policy);
+	if(r)blk_readonly_refuse(v->source->parent->readonly_policy);
 	bio_endio(b,r);
 	return 0;
 }
@@ -116,9 +131,30 @@ int blk_crypto_readonly_start_fbe_key(blk_crypto_readonly*v,unsigned index){
 	return blk_crypto_get_keyslot(v->source->queue->crypto_profile,&v->fbe_keys[index],&v->fbe_slots[index]);
 }
 
+/*
+ * The filesystem already holds v->disk, and add_disk() starts a disk's use
+ * counts over, so a disk of its own is registered. It carries no policy: the
+ * block core would refuse even the flush a new disk gets, and submit() decides
+ * for every request.
+ */
+int blk_crypto_readonly_publish(blk_crypto_readonly*v,const char*name){
+	gendisk*d;
+	if(!v||!v->started||!name)return EINVAL;
+	d=&v->published;
+	if(d->registry_registered)return EALREADY;
+	memzero(d,sizeof(*d));
+	strlcpy(d->name,name,sizeof(d->name));
+	d->dev=blk_alloc_extended_dev();
+	d->capacity=v->disk.capacity,d->logical_block_size=v->disk.logical_block_size;
+	d->read_only=true,d->hardware_read_only=true,d->no_partition_scan=true;
+	d->queue=&v->queue,d->ops=&ops,d->private=v;
+	return add_disk(d);
+}
+
 int blk_crypto_readonly_destroy(blk_crypto_readonly*v){
 	int r=0;
 	if(!v||!v->source)return EINVAL;
+	if(v->published.registry_registered&&(r=del_disk(&v->published)))return r;
 	spinlock_lock(&v->disk.lifetime_lock);
 	if(v->disk.in_flight||v->disk.openers||v->disk.shared_claim_count)r=EBUSY;
 	else v->disk.removing=true,v->disk.registered=false;

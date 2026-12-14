@@ -27,6 +27,7 @@ type logd_exec_t, object_type;
 type toolbox_exec_t, object_type;
 type adb_guard_exec_t, object_type;
 type user_file_t, object_type;
+type android_data_t, object_type;
 type device_t, object_type;
 type null_device_t, object_type;
 type tty_device_t, object_type;
@@ -92,6 +93,10 @@ allow user_t confd_exec_t:file { open read getattr execute execute_no_trans };
 allow user_t file_t:dir { open read getattr search };
 allow user_t exec_t:dir { open read getattr search };
 allow user_t user_file_t:file *;
+# the decrypted Android userdata: read only, and only what its owners and modes allow once CE is unlocked
+allow user_t android_data_t:file { open read getattr };
+allow user_t android_data_t:dir { open read getattr search };
+allow user_t android_data_t:lnk_file { open read getattr };
 allow user_t null_device_t:chr_file { open read write getattr ioctl };
 allow user_t self:process { fork signal getattr setexec };
 allow user_t self:tcp_socket *;
@@ -140,6 +145,7 @@ genfs kifs "/bin/confd" system_u:object_r:confd_exec_t:s0
 genfs kifs "/bin/storaged" system_u:object_r:storaged_exec_t:s0
 genfs proc "/" system_u:object_r:proc_t:s0
 genfs sysfs "/" system_u:object_r:sysfs_t:s0
+genfs android_data "/" system_u:object_r:android_data_t:s0
 fs_use_xattr tmpfs system_u:object_r:file_t:s0
 fs_use_xattr ext4 system_u:object_r:file_t:s0
 file_context "/bin" system_u:object_r:exec_t:s0

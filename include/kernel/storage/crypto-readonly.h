@@ -10,6 +10,7 @@
 
 typedef struct blk_crypto_readonly{
 	gendisk disk;
+	gendisk published;	/* the registered twin of disk, while the view is published */
 	request_queue queue;
 	blk_crypto_profile passthrough_profile;
 	gendisk*source;
@@ -31,5 +32,8 @@ extern int blk_crypto_readonly_start(blk_crypto_readonly*view);
 extern int blk_crypto_readonly_init_fbe_key(blk_crypto_readonly*view,const uint8_t*key,size_t size,
 	unsigned*index_out,const blk_crypto_key**key_out);
 extern int blk_crypto_readonly_start_fbe_key(blk_crypto_readonly*view,unsigned index);
+/* Register a read-only block device over the started view; destroy removes it. */
+extern int blk_crypto_readonly_publish(blk_crypto_readonly*view,const char*name);
+/* EBUSY while the view, or the published disk, is in use. */
 extern int blk_crypto_readonly_destroy(blk_crypto_readonly*view);
 #endif

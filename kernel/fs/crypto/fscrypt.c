@@ -117,6 +117,15 @@ int fscrypt_keyring_remove(fscrypt_keyring*ring,const uint8_t identifier[16]){
 	return ENOKEY;
 }
 
+void fscrypt_keyring_move(fscrypt_keyring*to,fscrypt_keyring*from){
+	fscrypt_master_key**end;
+	if(!to||!from||to==from)return;
+	for(end=&from->keys;*end;end=&(*end)->next);
+	*end=to->keys;
+	to->keys=from->keys;
+	from->keys=NULL;
+}
+
 void fscrypt_keyring_destroy(fscrypt_keyring*ring){
 	while(ring&&ring->keys){
 		fscrypt_master_key*key=ring->keys;

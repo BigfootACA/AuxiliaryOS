@@ -32,6 +32,8 @@ extern int f2fs_fscrypt_key_add_hw_wrapped(struct optical_super*super,const void
 	size_t raw_size,const struct blk_crypto_key*hw_key,
 	const uint8_t expected[FSCRYPT_KEY_IDENTIFIER_SIZE],
 	uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
+/* Move every key to another mount of the same volume. */
+extern int f2fs_fscrypt_keys_move(struct optical_super*to,struct optical_super*from);
 extern int f2fs_fscrypt_key_remove(struct optical_super*super,
 	const uint8_t identifier[FSCRYPT_KEY_IDENTIFIER_SIZE]);
 
