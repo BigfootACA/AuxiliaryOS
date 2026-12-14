@@ -19,7 +19,7 @@ forced to read-only because casefold name hashing is not implemented.
 | 64-bit block numbers (`64bit`) | yes | yes | 64-byte descriptors |
 | `flex_bg` | yes | yes | block placement is not optimised |
 | `large_file`, `huge_file` | yes | yes | existing flag semantics preserved |
-| `dir_index` | yes | yes | indexed lookup is linear; mutation clears the index flag |
+| `dir_index` | yes | yes | htree lookup, readdir and leaf insertion are supported; mutation converts non-overflowed directories to linear format |
 | `dir_nlink` | yes | yes | subdirectory count still saturates at 16 bits |
 | `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging |
 | `resize_inode` | yes | yes | reserved GDT blocks and inode 7 are protected; online resize is not implemented |
@@ -38,11 +38,15 @@ forced to read-only because casefold name hashing is not implemented.
 | `verity` | read-only | no | feature is accepted for read-only access; per-file verity data is not authenticated |
 | `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
 
-`dir_index` mutation converts the directory to the linear format before the
-first change. This is valid on disk but can make a large directory slower.
-Project quota and non-root inode ownership are refused for writes. Ext2
-volumes marked unclean and without a journal remain read-only because the
-driver cannot replay them.
+`dir_index` lookup and readdir traverse the htree leaves. The first mutation
+that cannot fit in an indexed leaf rewrites a non-overflowed directory into a
+valid linear layout before changing it, so large directories can become slower
+after a write. The rewrite is one journal transaction and is limited by
+`EXT_TX_MAX_BLOCKS` (2048 blocks, including inode metadata) and the 64 MiB
+linearization allocation cap; a directory beyond either limit returns `ENOSPC`
+or `E2BIG` before it is changed. Project quota and non-root inode ownership
+are refused for writes. Ext2 volumes marked unclean and without a journal
+remain read-only because the driver cannot replay them.
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,
@@ -81,7 +85,8 @@ The write path is a small, synchronous subset for automatic installation:
 allocation, file and directory creation/removal, sparse writes, truncation,
 rename, timestamps and clean journaling. It does not implement online resize,
 indexed extent insertion, delayed allocation, quota accounting for non-root
-ids, extended-attribute mutation or external journals.
+ids, extended-attribute mutation or external journals. Htree leaf insertion is
+supported while a leaf has room; a full leaf uses the linearization limit above.
 
 ## Automatic-install profile API
 

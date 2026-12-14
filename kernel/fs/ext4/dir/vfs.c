@@ -2,6 +2,11 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 
+static int ext_quota_check_node(ext_node*node){
+	if(!node||!node->sb)return 0;
+	return ext_quota_check_ids(node->sb,node->uid,node->gid,node->projid);
+}
+
 static int ext_close_cb(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
@@ -68,10 +73,6 @@ static int ext_remove_cb(file*fo){
 		r=ENOTSUP;
 		goto out;
 	}
-	if(unlikely(ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
-		r=ENOTSUP;
-		goto out;
-	}
 	if(unlikely(node->unlinked)){
 		r=ENOENT;
 		goto out;
@@ -83,6 +84,11 @@ static int ext_remove_cb(file*fo){
 		r=EIO;
 		goto put_dir;
 	}
+	if(unlikely((r=ext_dir_check_mutable(dir))!=0))goto put_dir;
+	if(unlikely((r=ext_quota_check_ids(sb,node->uid,node->gid,
+		node->projid))!=0))goto put_dir;
+	if(unlikely((r=ext_quota_check_ids(sb,dir->uid,dir->gid,
+		dir->projid))!=0))goto put_dir;
 	r=ext_dir_find(dir,fo->name,&loc);
 	if(!r&&loc.ino!=node->ino)r=ENOENT;
 	if(!r&&ext_node_is_dir(node))r=ext_dir_empty(node);
@@ -99,12 +105,15 @@ static int ext_remove_cb(file*fo){
 		}
 	}
 	if(!r){
-		if(ext_node_is_dir(node)&&dir->links)dir->links--;
+		if(ext_node_is_dir(node))ext_dir_link_dec(dir);
 		ext_inode_times_touch(dir,true,true);
 		r=ext_inode_sync(dir);
 	}
 	put_dir:
-	ext_node_unref_locked(dir);
+	if(dir){
+		int ur=ext_node_unref_locked(dir);
+		if(!r&&ur)r=ur;
+	}
 out:
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
@@ -143,8 +152,10 @@ static int ext_exchange(ext_node*node,ext_node*victim,ext_node*old_dir,ext_node*
 	int r;
 	if((r=ext_directory_cycle(victim,old_dir)))return r;
 	if(cross&&delta){
-		if((delta>0&&!new_dir->links)||(delta<0&&!old_dir->links))return EIO;
-		if((delta>0&&old_dir->links==UINT16_MAX)||(delta<0&&new_dir->links==UINT16_MAX))return EMLINK;
+		ext_node*gain=delta>0?old_dir:new_dir;
+		ext_node*lose=delta>0?new_dir:old_dir;
+		if(unlikely(!lose->links))return EIO;
+		if(unlikely(!ext_dir_link_inc_allowed(gain)))return EMLINK;
 	}
 	r=ext_dir_replace(old_dir,src,victim->ino,ext_node_file_type(victim));
 	if(r)return r;
@@ -152,8 +163,13 @@ static int ext_exchange(ext_node*node,ext_node*victim,ext_node*old_dir,ext_node*
 	if(cross&&src_dir&&(r=ext_dir_set_parent(node,new_dir->ino)))goto failed;
 	if(cross&&dst_dir&&(r=ext_dir_set_parent(victim,old_dir->ino)))goto failed;
 	if(cross&&delta){
-		old_dir->links+=delta;
-		new_dir->links-=delta;
+		if(delta>0){
+			ext_dir_link_inc(old_dir);
+			ext_dir_link_dec(new_dir);
+		}else{
+			ext_dir_link_dec(old_dir);
+			ext_dir_link_inc(new_dir);
+		}
 	}
 	node->parent_ino=new_dir->ino,victim->parent_ino=old_dir->ino;
 	strlcpy(node->name,name,sizeof(node->name));
@@ -197,11 +213,6 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		r=ENOTSUP;
 		goto out;
 	}
-	if(unlikely(ext_node_deep_extent(new_dir)||
-		ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
-		r=ENOTSUP;
-		goto out;
-	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
 	if(unlikely((r=ext_directory_cycle(node,new_dir))!=0))goto out;
@@ -210,6 +221,14 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		r=EIO;
 		goto out;
 	}
+	cross=old_dir->ino!=new_dir->ino;
+	if(unlikely((r=ext_dir_check_mutable(old_dir))!=0))goto out;
+	if(unlikely((r=ext_dir_check_mutable(new_dir))!=0))goto out;
+	if(cross&&ext_node_is_dir(node)&&
+		unlikely((r=ext_dir_check_mutable(node))!=0))goto out;
+	if(unlikely((r=ext_quota_check_node(node))!=0))goto out;
+	if(unlikely((r=ext_quota_check_node(old_dir))!=0))goto out;
+	if(unlikely((r=ext_quota_check_node(new_dir))!=0))goto out;
 	if(((old_dir->flags&EXT_ENCRYPT_FL)&&
 		!fscrypt_keyring_contains(&sb->keys,old_dir->crypt.policy.key_reference))||
 		((new_dir->flags&EXT_ENCRYPT_FL)&&
@@ -222,13 +241,13 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		if(!r)r=ENOENT;
 		goto out;
 	}
-	cross=old_dir->ino!=new_dir->ino;
 	r=ext_dir_find(new_dir,name,&dst);
 	if(!r){
 		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto out;}
 		if((flags&FILE_RENAME_EXCHANGE)&&(!target||dst.ino!=target->ino)){r=ENOENT;goto out;}
 		if(dst.ino==node->ino)goto out;
 		if((r=ext_node_get(sb,dst.ino,new_dir->ino,name,&victim)))goto out;
+		if(unlikely((r=ext_quota_check_node(victim))!=0))goto out;
 		{
 			perm_cred cred;
 			perm_cred_current(&cred);
@@ -236,6 +255,8 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 				&cred,new_dir->uid,new_dir->mode,victim->uid))!=0)goto out;
 		}
 		if(flags&FILE_RENAME_EXCHANGE){
+			if(cross&&ext_node_is_dir(victim)&&
+				unlikely((r=ext_dir_check_mutable(victim))!=0))goto out;
 			r=ext_exchange(node,victim,old_dir,new_dir,&src,&dst,fo->name,name);
 			if(r)goto out;
 			goto success;
@@ -268,7 +289,8 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		}
 	}else if(r==ENOENT){
 		if(flags&FILE_RENAME_EXCHANGE)goto out;
-		if(unlikely(ext_node_is_dir(node)&&cross&&(!old_dir->links||new_dir->links==UINT16_MAX))){
+		if(unlikely(ext_node_is_dir(node)&&cross&&
+			(!old_dir->links||!ext_dir_link_inc_allowed(new_dir)))){
 			r=!old_dir->links?EIO:EMLINK;
 			goto out;
 		}
@@ -279,8 +301,8 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(cross&&ext_node_is_dir(node)&&unlikely((r=ext_dir_set_parent(node,new_dir->ino))!=0))goto corrupt;
 	if(unlikely((r=ext_dir_delete(old_dir,&src))!=0))goto corrupt;
 	if(ext_node_is_dir(node)){
-		if(old_dir->links)old_dir->links--;
-		if(cross&&!victim)new_dir->links++;
+		ext_dir_link_dec(old_dir);
+		if(cross&&!victim)ext_dir_link_inc(new_dir);
 	}
 	ext_inode_times_touch(node,false,true);
 	if(unlikely((r=ext_inode_sync(node))!=0))goto corrupt;
@@ -334,13 +356,15 @@ static int ext_link_cb(file*source,file*parent,const char*name){
 	bool tx=false;
 	int r=0;
 	if(!node||!dir||!sb||node->sb!=sb)return EXDEV;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->read_only)r=EROFS;
 	else if(!node->links||node->unlinked)r=ENOENT;
 	else if(node->links==UINT16_MAX)r=EMLINK;
 	else if((node->flags&EXT_ENCRYPT_FL)&&
 		!fscrypt_keyring_contains(&sb->keys,node->crypt.policy.key_reference))r=ENOKEY;
 	else if(!(r=ext_crypt_check_child(dir,node))){
+		if((r=ext_dir_check_mutable(dir))!=0)goto out;
+		if((r=ext_quota_check_node(dir))!=0)goto out;
 		if((r=ext_txn_begin(sb))!=0)goto out;
 		tx=true;
 		old_ctime=node->ctime,old_ctime_nsec=node->ctime_nsec;

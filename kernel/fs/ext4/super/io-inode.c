@@ -413,6 +413,7 @@ int ext_node_unref_locked(ext_node*node){
 			log_error("ext4: cannot release inode %u: %s",node->ino,strerror(r));
 	}
 	ext_node_unlist(node);
+	ext_dir_cursor_destroy(node);
 	if(S_ISREG(node->mode))filemap_destroy(&node->mapping);
 	free(node);
 	return r;

@@ -187,6 +187,41 @@ void ext_dir_csum_set(ext_node*dir,uint8_t*raw){
 		sb->block_size-EXT_DIR_TAIL_SIZE));
 }
 
+static uint32_t dir_rec_decode(ext_super*sb,uint16_t raw){
+	if(sb->block_size<65536)return raw;
+	if(raw==0xffff||raw==0)return 65536;
+	return (raw&0xfffcU)|((uint32_t)(raw&3U)<<16);
+}
+
+static uint32_t dx_count_offset(ext_super*sb,const uint8_t*raw){
+	uint32_t rec=dir_rec_decode(sb,ext_get_le16(raw+4));
+	if(rec==sb->block_size)return 8;
+	if(rec!=12||dir_rec_decode(sb,ext_get_le16(raw+16))!=sb->block_size-12)
+		return UINT32_MAX;
+	if(ext_get_le32(raw+24)||raw[29]!=8)return UINT32_MAX;
+	return 32;
+}
+
+int ext_dir_dx_csum_verify(ext_node*dir,const uint8_t*raw){
+	ext_super*sb=dir?dir->sb:NULL;
+	uint8_t zero[4]={0};
+	uint32_t offset,limit,count,size,calculated;
+	if(unlikely(!sb||!raw))RET(EINVAL);
+	if(!has_metadata_csum(sb))return 0;
+	if(unlikely((offset=dx_count_offset(sb,raw))==UINT32_MAX||
+		offset+4U>sb->block_size))RET(EIO);
+	limit=ext_get_le16(raw+offset);
+	count=ext_get_le16(raw+offset+2);
+	if(unlikely(!limit||!count||count>limit))RET(EIO);
+	if(unlikely((uint64_t)offset+(uint64_t)limit*8U!=
+		sb->block_size-8U))RET(EIO);
+	size=offset+count*8U;
+	calculated=ext_crc32c(dir->csum_seed,raw,size);
+	calculated=ext_crc32c(calculated,raw+sb->block_size-8U,4);
+	calculated=ext_crc32c(calculated,zero,sizeof(zero));
+	return ext_get_le32(raw+sb->block_size-4U)==calculated?0:EIO;
+}
+
 void ext_super_csum_set(ext_super*sb){
 	if(!sb||!has_metadata_csum(sb))return;
 	ext_put_le32(sb->raw_super+EXT_SUPER_CSUM_OFF,
@@ -198,6 +233,14 @@ uint16_t ext_group_csum(ext_super*sb,uint32_t group,const uint8_t*raw){
 	uint16_t dummy=0;
 	uint8_t value[4];
 	if(!sb||!raw)return 0;
+	if(has_metadata_csum(sb)){
+		ext_put_le32(value,group);
+		csum=ext_crc32c(sb->csum_seed,value,sizeof(value));
+		csum=ext_crc32c(csum,raw,30);
+		csum=ext_crc32c(csum,&dummy,sizeof(dummy));
+		if(sb->desc_size>32)csum=ext_crc32c(csum,raw+32,sb->desc_size-32);
+		return (uint16_t)csum;
+	}
 	if(sb->ro_compat&EXT_RO_GDT_CSUM){
 		uint16_t crc;
 		ext_put_le32(value,group);
@@ -208,13 +251,7 @@ uint16_t ext_group_csum(ext_super*sb,uint32_t group,const uint8_t*raw){
 			crc=ext_crc16(crc,raw+32,sb->desc_size-32);
 		return crc;
 	}
-	if(!has_metadata_csum(sb))return 0;
-	ext_put_le32(value,group);
-	csum=ext_crc32c(sb->csum_seed,value,sizeof(value));
-	csum=ext_crc32c(csum,raw,30);
-	csum=ext_crc32c(csum,&dummy,sizeof(dummy));
-	if(sb->desc_size>32)csum=ext_crc32c(csum,raw+32,sb->desc_size-32);
-	return (uint16_t)csum;
+	return 0;
 }
 
 int ext_checksum_init(ext_super*sb){

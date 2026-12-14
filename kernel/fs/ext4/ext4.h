@@ -65,6 +65,7 @@
 #define EXT_RO_PROJECT            0x2000U
 #define EXT_RO_VERITY             0x8000U
 #define EXT_RO_ORPHAN_PRESENT     0x10000U
+#define EXT_LINK_MAX              65000U
 
 #define EXT_INCOMPAT_COMPRESSION  0x0001U
 #define EXT_INCOMPAT_FILETYPE     0x0002U
@@ -128,6 +129,7 @@ typedef struct ext_super ext_super;
 typedef struct ext_node ext_node;
 typedef struct ext_group ext_group;
 typedef struct ext_dirloc ext_dirloc;
+typedef struct ext_dir_cursor ext_dir_cursor;
 typedef struct ext_tx_block ext_tx_block;
 
 struct ext_group{
@@ -170,6 +172,8 @@ struct ext_node{
 	uint32_t projid;
 	uint32_t csum_seed;
 	uint32_t dtime;
+	uint64_t dir_version;
+	ext_dir_cursor*dir_cursor;
 	uint32_t atime_nsec;
 	uint32_t mtime_nsec;
 	uint32_t ctime_nsec;
@@ -433,6 +437,7 @@ extern void ext_journal_release(ext_super*sb);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb,int error);
+extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
 extern int ext_quota_open(ext_super*sb);
 extern void ext_quota_release(ext_super*sb);
 extern int ext_quota_check_ids(ext_super*sb,uid_t uid,gid_t gid,uint32_t projid);
@@ -446,6 +451,10 @@ extern int ext_write_mapped(ext_node*node,uint32_t logical,size_t offset,const v
 extern int ext_block_free(ext_super*sb,uint64_t block);
 extern bool ext_data_block(ext_super*sb,uint64_t block);
 extern void ext_node_del_sector(ext_node*node);
+extern bool ext_dir_link_inc_allowed(ext_node*dir);
+extern void ext_dir_link_inc(ext_node*dir);
+extern void ext_dir_link_dec(ext_node*dir);
+extern int ext_dir_check_mutable(ext_node*dir);
 extern int ext_extent_header(const uint8_t*raw,size_t bytes,unsigned expected,uint16_t*entries,uint16_t*depth);
 extern void ext_extent_root_load(ext_node*node,uint8_t raw[60]);
 extern void ext_extent_root_store(ext_node*node,const uint8_t raw[60]);
@@ -482,6 +491,7 @@ extern void ext_inode_initialize_times(ext_super*sb,uint8_t*raw);
 
 extern int ext_dir_find(ext_node*dir,const char*name,ext_dirloc*out);
 extern int ext_dir_nth(ext_node*dir,size_t index,ext_dirloc*out);
+extern void ext_dir_cursor_destroy(ext_node*node);
 extern int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirloc*out);
 extern int ext_dir_delete(ext_node*dir,const ext_dirloc*loc);
 extern int ext_dir_replace(ext_node*dir,const ext_dirloc*loc,uint32_t ino,uint8_t type);
