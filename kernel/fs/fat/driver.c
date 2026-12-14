@@ -303,12 +303,65 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	return r;
 }
 
+#define FAT_WRITE_FEATURE_12 0x1U
+#define FAT_WRITE_FEATURE_16 0x2U
+#define FAT_WRITE_FEATURE_32 0x4U
+
+static int fat_write_snapshot(filesystem*fs,fs_write_features*out){
+	fat_super*sb=fs?fs->userdata:NULL;
+	if(!sb||!out)return EINVAL;
+	switch(sb->kind){
+		case FAT_KIND_12:out->word[0]|=FAT_WRITE_FEATURE_12;break;
+		case FAT_KIND_16:out->word[0]|=FAT_WRITE_FEATURE_16;break;
+		case FAT_KIND_32:out->word[0]|=FAT_WRITE_FEATURE_32;break;
+		default:return EUCLEAN;
+	}
+	return 0;
+}
+
+static int fat_write_check(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	if(!sb||sb->read_only)RET(EROFS);
+	if(sb->kind==FAT_KIND_12)RET(EROFS);
+	if(has_bit(fs->mount_flags,FAT_MOUNT_NO_RECOVERY)&&sb->was_dirty)RET(EUCLEAN);
+	return 0;
+}
+
+static bool fat_write_exclusive(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	return sb&&sb->claimed&&!sb->shared_claim&&sb->disk&&
+		sb->claim_start==0&&sb->claim_count==sb->disk->capacity;
+}
+
+static int fat_write_fallback(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	if(!sb)RET(EINVAL);
+	if(sb->claimed&&!sb->shared_claim){
+		int r=blk_convert_range(sb->disk,sb,sb->claim_start,sb->claim_count,true);
+		if(r)return r;
+		sb->shared_claim=true;
+	}
+	sb->read_only=true;
+	fs->mount_flags|=MS_RDONLY;
+	fs->fixed_flags|=MS_RDONLY;
+	return 0;
+}
+
+static const fs_write_gate fat_write_gate={
+	.writable={{FAT_WRITE_FEATURE_16|FAT_WRITE_FEATURE_32,0,0,0}},
+	.snapshot=fat_write_snapshot,
+	.check=fat_write_check,
+	.exclusive_claim=fat_write_exclusive,
+	.fallback=fat_write_fallback,
+};
+
 #define FAT_DRIVER(_name) { \
 	.name=_name, \
 	.sign=0x4d44, \
 	.requires_device=true, \
 	.accepts_options=true, \
 	.case_insensitive=true, \
+	.write_gate=&fat_write_gate, \
 	.fs_probe=fat_probe, \
 	.fs_probe_metadata=fat_probe_metadata, \
 	.fs_mount=fat_super_mount, \

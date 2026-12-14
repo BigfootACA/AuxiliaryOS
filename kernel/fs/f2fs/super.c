@@ -162,6 +162,18 @@ static int writer_options(const char*options,uint32_t*reserve){
 	return r;
 }
 
+#define F2FS_WRITABLE_FEATURES (F2FS_FEATURE_ENCRYPT|F2FS_FEATURE_EXTRA_ATTR|\
+	F2FS_FEATURE_INODE_CHKSUM|F2FS_FEATURE_FLEXIBLE_INLINE_XATTR|\
+	F2FS_FEATURE_INODE_CRTIME|F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM|\
+	F2FS_FEATURE_LOST_FOUND)
+/*
+ * f2fs-tools clean images use TRIMMED and NOCRC_RECOVERY. CRC recovery
+ * needs a roll-forward replay that writer admission does not implement.
+ */
+#define F2FS_WRITABLE_CP_FLAGS (F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|\
+	F2FS_CP_NAT_BITS|F2FS_CP_LARGE_NAT_BITMAP|\
+	F2FS_CP_TRIMMED|F2FS_CP_NOCRC_RECOVERY)
+
 static void f2fs_keyring_destroy(f2fs_volume*volume){
 	if(!volume)return;
 	mutex_lock_uninterruptible(&volume->fscrypt_lock);
@@ -210,9 +222,7 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 	if(super->exclusive){
 		if((r=writer_options(super->mount_options,&volume->root_reserved)))goto fail;
 		/* Software fscrypt is linked unconditionally by kernel/fs/Makefile. */
-		uint32_t allowed=F2FS_FEATURE_ENCRYPT|F2FS_FEATURE_EXTRA_ATTR|F2FS_FEATURE_INODE_CHKSUM|
-			F2FS_FEATURE_FLEXIBLE_INLINE_XATTR|F2FS_FEATURE_INODE_CRTIME|
-			F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM|0x0200U; /* lost+found */
+		uint32_t allowed=F2FS_WRITABLE_FEATURES;
 		if((volume->feature&~allowed)||blk_disk_read_only(super->disk)){
 			r=EROFS;goto fail;
 		}
@@ -337,9 +347,54 @@ static int f2fs_mount(filesystem*fs,file*root){
 	return optical_mount(fs,root,&f2fs_format);
 }
 
+static int f2fs_write_snapshot(filesystem*fs,fs_write_features*out){
+	optical_super*super=fs?fs->userdata:NULL;
+	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
+	if(!volume||!out)RET(EINVAL);
+	out->word[0]=volume->feature;
+	out->word[1]=volume->cp_flags;
+	return 0;
+}
+
+static int f2fs_write_check(filesystem*fs){
+	optical_super*super=fs?fs->userdata:NULL;
+	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
+	if(!super||!volume)RET(EINVAL);
+	if(!super->exclusive||!volume->write_claim||volume->write_poisoned)RET(EROFS);
+	if(volume->shrink_recovery)RET(EROFS);
+	if(volume->cp_pack_start!=volume->cp_payload+1)RET(EROFS);
+	if(blk_disk_read_only(super->disk))RET(EROFS);
+	return 0;
+}
+
+static bool f2fs_write_exclusive(filesystem*fs){
+	optical_super*super=fs?fs->userdata:NULL;
+	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
+	return super&&volume&&super->exclusive&&volume->write_claim;
+}
+
+static int f2fs_write_fallback(filesystem*fs){
+	optical_super*super=fs?fs->userdata:NULL;
+	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
+	if(!super||!volume)RET(EINVAL);
+	volume->write_claim=false;
+	fs->mount_flags|=MS_RDONLY;
+	fs->fixed_flags|=MS_RDONLY;
+	return 0;
+}
+
+static const fs_write_gate f2fs_write_gate={
+	.writable={{F2FS_WRITABLE_FEATURES,F2FS_WRITABLE_CP_FLAGS,0,0}},
+	.snapshot=f2fs_write_snapshot,
+	.check=f2fs_write_check,
+	.exclusive_claim=f2fs_write_exclusive,
+	.fallback=f2fs_write_fallback,
+};
+
 static fs_driver f2fs_driver={
 	.name="f2fs",.sign=F2FS_MAGIC,.supports_acl=true,
 	.requires_device=true,.accepts_options=true,
+	.write_gate=&f2fs_write_gate,
 	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
 	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
 	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,

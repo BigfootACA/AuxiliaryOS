@@ -316,10 +316,63 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	return 0;
 }
 
+#define EXT_WRITABLE_INCOMPAT (EXT_INCOMPAT_FILETYPE|EXT_INCOMPAT_EXTENTS|\
+	EXT_INCOMPAT_64BIT|EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_ENCRYPT)
+#define EXT_WRITABLE_RO_COMPAT (EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|\
+	EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_EXTRA_ISIZE)
+/* Compat features are safe to ignore while writing; orphan_file is not. */
+#define EXT_WRITABLE_COMPAT (~(uint32_t)EXT_COMPAT_ORPHAN_FILE)
+
+static int ext_write_snapshot(filesystem*fs,fs_write_features*out){
+	ext_super*sb=fs?fs->userdata:NULL;
+	if(!sb||!out)RET(EINVAL);
+	out->word[0]=sb->incompat;
+	out->word[1]=sb->ro_compat;
+	out->word[2]=sb->compat;
+	return 0;
+}
+
+static int ext_write_check(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	if(!sb||sb->read_only||sb->mounted_dirty)RET(EROFS);
+	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)RET(EROFS);
+	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))RET(EROFS);
+	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|EXT_RO_QUOTA|
+		EXT_RO_BIGALLOC|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
+		EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))RET(EROFS);
+	if(blk_disk_read_only(sb->disk))RET(EROFS);
+	return 0;
+}
+
+static bool ext_write_exclusive(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	return sb&&sb->claimed&&!sb->shared_claim&&sb->disk&&
+		sb->claim_start==0&&sb->claim_count==sb->disk->capacity;
+}
+
+static int ext_write_fallback(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	if(!sb)RET(EINVAL);
+	sb->read_only=true;
+	fs->mount_flags|=MS_RDONLY;
+	fs->fixed_flags|=MS_RDONLY;
+	return 0;
+}
+
+static const fs_write_gate ext_write_gate={
+	.writable={{EXT_WRITABLE_INCOMPAT,EXT_WRITABLE_RO_COMPAT,
+		EXT_WRITABLE_COMPAT,0}},
+	.snapshot=ext_write_snapshot,
+	.check=ext_write_check,
+	.exclusive_claim=ext_write_exclusive,
+	.fallback=ext_write_fallback,
+};
+
 #define EXT_DRIVER(_name,_getxattr,_listxattr,_removexattr) { \
 	.name=_name, \
 	.sign=EXT_MAGIC, \
 	.requires_device=true, \
+	.write_gate=&ext_write_gate, \
 	.fs_probe=ext_probe, \
 	.fs_probe_metadata=ext_probe_metadata, \
 	.fs_mount=ext_super_mount, \

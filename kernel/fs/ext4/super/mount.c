@@ -130,6 +130,20 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	fs->userdata=sb;
 	ext_attach(root,sb->root);
 	root->type=FILE_FOLDER;
+	if(!sb->read_only&&fs->write_gate_required){
+		int gate=filesystem_write_gate_check(fs);
+		if(gate){
+			if(gate==EROFS&&!filesystem_write_required(fs)){
+				sb->read_only=true;
+				sb->intrinsic_read_only=true;
+				fs->mount_flags|=MS_RDONLY;
+				fs->fixed_flags|=MS_RDONLY;
+			}else{
+				r=gate;
+				goto attached_fail;
+			}
+		}
+	}
 	if(!sb->read_only){
 		if(unlikely((r=ext_super_sync(sb,false))!=0))goto attached_fail;
 		if(unlikely((r=ext_flush_media(sb))!=0))goto attached_fail;
