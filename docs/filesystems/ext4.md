@@ -19,25 +19,30 @@ forced to read-only because casefold name hashing is not implemented.
 | 64-bit block numbers (`64bit`) | yes | yes | 64-byte descriptors |
 | `flex_bg` | yes | yes | block placement is not optimised |
 | `large_file`, `huge_file` | yes | yes | existing flag semantics preserved |
+<<<<<<< HEAD
 | `dir_index` | yes | yes | htree lookup, readdir and leaf insertion are supported; mutation converts non-overflowed directories to linear format |
+=======
+| `dir_index` | yes | yes | htree lookup, readdir and leaf insertion are supported; mutation converts non-overflowed directories to linear format |
+>>>>>>> 6d83e1a922 (docs: document ext4 r3 write support behavior)
 | `dir_nlink` | yes | yes | subdirectory count still saturates at 16 bits |
-| `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging |
+| `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging with pre/post-commit flushes |
 | `resize_inode` | yes | yes | reserved GDT blocks and inode 7 are protected; online resize is not implemented |
 | JBD2 64-bit blocks and revoke records | yes | no | replay accepts them; new records do not use them |
-| `metadata_csum` | yes | yes | super, group, bitmap, inode, directory and extent-root checksums |
+| `metadata_csum` | yes | yes | super, group, bitmap, inode, dirent-tail, htree dx, xattr and extent-root checksums |
 | `metadata_csum_seed` | yes | yes | explicit seed is honoured |
 | old `uninit_bg`/`gdt_csum` | yes | yes | CRC16 descriptors and lazy group initialization |
 | `orphan_file` | yes | no | orphan-file recovery is not implemented |
 | `inline_data` | no | no | inode data is not decoded |
 | `bigalloc` | no | no | cluster allocation is not implemented |
 | `meta_bg` | no | no | descriptor layout differs |
-| `quota` (user/group) | yes | yes | root entries are accounted; non-root ownership fails closed |
+| `quota` (user/group) | yes | yes | root entries are accounted; a non-root operation returns `EOPNOTSUPP` without remounting the filesystem read-only |
 | `project` quota | read | no | project quota updates are not implemented |
 | `casefold` | read-only | no | filesystem feature is accepted for Android userdata; casefold-flagged directories return `EOPNOTSUPP` from lookup and readdir until Unicode name hashing is implemented |
 | `encrypt` | no | no | encrypted names and data are provided by the fscrypt integration, not this driver |
 | `verity` | read-only | no | feature is accepted for read-only access; per-file verity data is not authenticated |
 | `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
 
+<<<<<<< HEAD
 `dir_index` lookup and readdir traverse the htree leaves. The first mutation
 that cannot fit in an indexed leaf rewrites a non-overflowed directory into a
 valid linear layout before changing it, so large directories can become slower
@@ -47,14 +52,35 @@ linearization allocation cap; a directory beyond either limit returns `ENOSPC`
 or `E2BIG` before it is changed. Project quota and non-root inode ownership
 are refused for writes. Ext2 volumes marked unclean and without a journal
 remain read-only because the driver cannot replay them.
+=======
+`dir_index` lookup and readdir traverse the htree leaves, verify the dx root
+and index checksums when `metadata_csum` is enabled, and reject malformed
+trees. The first mutation that cannot fit in an indexed leaf rewrites a
+non-overflowed directory into a valid linear layout before changing it, so
+large directories can become slower after a write. The rewrite is one journal
+transaction and is limited by `EXT_TX_MAX_BLOCKS` (2048 blocks, including inode
+metadata) and the 64 MiB linearization allocation cap; a directory beyond
+either limit returns `ENOSPC` or `E2BIG` before it is changed.
+Project quota and non-root inode ownership are refused for writes without
+changing the mount state for unrelated operations. Ext2 volumes marked
+unclean and without a journal remain read-only because the driver cannot
+replay them.
+
+The driver maintains the standard `s_last_orphan`/`i_dtime` orphan chain for
+unlinked inodes that remain open. A writable mount walks and frees a clean
+filesystem's orphan chain before attaching the root, and unmount releases any
+remaining unlinked inodes. A filesystem already marked with `ERROR_FS` is not
+used for orphan recovery.
+>>>>>>> 6d83e1a922 (docs: document ext4 r3 write support behavior)
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,
 `extra_isize` and `dir_nlink` are ordinary read metadata. `uninit_bg`
-(`GDT_CSUM`) descriptors are checksum-verified. `quota` and `project`
-metadata are not updated, `verity` data is not authenticated, and
-`orphan_present` is ignored because this driver never attempts recovery;
-none of those features is allowed to enable a write path.
+ (`GDT_CSUM`) descriptors are checksum-verified. `project` quota is not
+ updated, `quota` accounting covers root ids only, `verity` data is not authenticated, and
+`orphan_present` and `orphan_file` keep the volume read-only because their
+recovery formats are not implemented. Standard `s_last_orphan` cleanup is
+limited to clean writable mounts.
 
 ## Journal behaviour
 
@@ -62,9 +88,12 @@ On a writable mount the driver replays a non-empty internal journal before
 attaching the root inode. It then sets `RECOVER`, performs ordered metadata
 transactions, checkpoints each committed transaction, and clears `RECOVER`
 on clean unmount. A transaction writes its metadata to the journal, flushes
-the commit record, writes the home blocks, and only then advances the journal
+the descriptor and data records before writing the commit block, flushes the
+commit block before touching home blocks, and only then advances the journal
 tail. File data is flushed before metadata commit, so a crash cannot publish
-metadata that points at unwritten file data.
+metadata that points at unwritten file data. Journal replay preserves an
+existing `ERROR_FS` flag, and a revoke record revokes matching entries from
+the same sequence and all earlier sequences.
 
 Replay accepts JBD2 descriptor, commit and revoke blocks. Journal checksum
 features, async commit and fast commit are not implemented; volumes carrying
@@ -74,19 +103,28 @@ those journal features mount read-only.
 
 All checksums use CRC32C. The superblock seed is either the recorded
 `s_checksum_seed` or CRC32C of the filesystem UUID. The driver updates the
-superblock checksum, group descriptor checksum, block and inode bitmap
-checksums, inode checksum, directory-block checksums, and the checksum of
-extent roots stored in the inode. Checksum mismatches are reported as
-`EIO`, never silently repaired.
+superblock checksum, group descriptor checksum (with `metadata_csum` taking
+priority over legacy `gdt_csum`), block and inode bitmap checksums, inode
+checksum, dirent-tail checksums, htree dx root/node checksums, external xattr
+block checksums, and the checksum of extent roots stored in the inode.
+Checksum mismatches are reported as `EIO`, never silently repaired.
 
 ## Deliberate limits
 
 The write path is a small, synchronous subset for automatic installation:
 allocation, file and directory creation/removal, sparse writes, truncation,
-rename, timestamps and clean journaling. It does not implement online resize,
+rename, mtime/ctime updates, `security.capability` removal inside a
+transaction, and clean journaling. It does not implement online resize,
 indexed extent insertion, delayed allocation, quota accounting for non-root
+<<<<<<< HEAD
 ids, extended-attribute mutation or external journals. Htree leaf insertion is
 supported while a leaf has room; a full leaf uses the linearization limit above.
+=======
+ids, general extended-attribute mutation or external journals. Htree leaf
+insertion is supported while a leaf has room; a full leaf uses the
+linearization limit above. Reserved-block accounting, per-group allocation hints, and
+free-then-allocate reuse within one transaction remain follow-up work.
+>>>>>>> 6d83e1a922 (docs: document ext4 r3 write support behavior)
 
 ## Automatic-install profile API
 
