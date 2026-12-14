@@ -151,8 +151,8 @@ static uint16_t pl01x_read_char(struct pl01x_port*port){
 static void pl01x_write_char(struct pl01x_port*port,uint8_t c){
 #ifdef CONFIG_FULL_SELFTEST
 	if(__atomic_exchange_n(&pl01x_test_fault_tx,false,__ATOMIC_ACQ_REL)){
-		(void)c;
-		panic("PL01x fatal TX selftest");
+		void*bad=(void*)(uintptr_t)(port->base^UINTN_MAX);
+		mmio_write32(bad,c);
 	}
 #endif
 	pl01x_write(port,UART01X_DR,c);
@@ -161,6 +161,9 @@ static void pl01x_write_char(struct pl01x_port*port,uint8_t c){
 		port->test_tx_bytes[port->test_tx_length++]=c;
 	if(port->test_fake_tx)
 		pl01x_write(port,UART01X_FR,UART01X_FR_BUSY);
+	if(port->test_tx_stall_after&&
+		port->test_tx_length>=port->test_tx_stall_after)
+		pl01x_write(port,UART01X_FR,UART01X_FR_TXFF);
 #endif
 }
 

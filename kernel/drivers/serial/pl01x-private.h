@@ -115,6 +115,7 @@ struct pl01x_port{
 	bool test_fake_tx;
 	bool test_counter_unavailable;
 	bool test_tx_capture;
+	unsigned test_tx_stall_after;
 	uint64_t test_tx_lock_spin_ticks;
 	volatile bool test_tx_lock_waiting;
 	volatile bool test_tx_abort_seen;
