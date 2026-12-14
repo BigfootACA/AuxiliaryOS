@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -78,3 +79,38 @@ with tempfile.TemporaryDirectory(prefix='mkfs-format-small-', dir=test_mkfs.OUTP
                     [(f'{args.tool} /dev/vda1 {"api-" if args.api else ""}autoinstall', 1)])
     assert hashlib.sha256(image.read_bytes()).digest() == before
     print('small device: rejected without modification', flush=True)
+
+
+def test_block_list_paging(args):
+    with tempfile.TemporaryDirectory(prefix='mkfs-block-pages-', dir=test_mkfs.OUTPUT) as temporary:
+        directory = Path(temporary)
+        image = directory / 'disk.img'
+        sector = args.sector
+        count = 80
+        start = test_mkfs.MIB // sector
+        part_sectors = 16 * test_mkfs.MIB // sector
+        total = (start + count * part_sectors + test_mkfs.MIB // sector) * sector
+        with image.open('w+b') as stream:
+            stream.truncate(total)
+        script = 'label: gpt\nunit: sectors\n\n' + ''.join(
+            f'{start + index * part_sectors},{part_sectors},linux\n'
+            for index in range(count))
+        subprocess.run(['sfdisk', '--quiet', '--sector-size', str(sector), str(image)],
+                       input=script, text=True, check=True)
+        table = json.loads(subprocess.run(['sfdisk', '--json', str(image)], check=True,
+                                          capture_output=True, text=True).stdout)
+        target = table['partitiontable']['partitions'][count - 1]
+        target_start = int(target['start']) * sector
+        target_size = int(target['size']) * sector
+        test_mkfs.guest(directory, image, sector,
+                        [(f'{args.tool} /dev/vda{count} api-autoinstall', 0)])
+        with image.open('rb') as stream:
+            stream.seek(target_start + 1024 + 56)
+            assert stream.read(2) == b'\x53\xef'
+        mountpoint = directory / 'mount'
+        mountpoint.mkdir()
+        with test_mkfs.loop_bytes(image, sector, target_start, target_size) as device:
+            test_mkfs.check_partition(device, 'ext4', mountpoint)
+        print(f'{count} partitions: target beyond first block-list page passed', flush=True)
+
+test_block_list_paging(args)

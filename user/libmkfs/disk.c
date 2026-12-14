@@ -54,50 +54,78 @@ int mkfs_uuid(uint8_t uuid[16]){
 }
 
 int mkfs_target_range(int fd,uint64_t*start,uint64_t*size){
-	ipcbus_result*result=calloc(1,sizeof(*result));
-	ipcbus_view entries,item,parent;
+	ipcbus_writer query={0};
+	ipcbus_result result={0};
+	ipcbus_view entries,next,item,parent;
 	struct stat st;
 	int64_t view_start,view_size,view_partition;
 	int64_t view_major,view_minor;
-	bool found=false;
+	bool found=false,more,rescan;
 	int bus,error=0;
 	if(!start||!size)return EINVAL;
-	if(!result)return ENOMEM;
 	if(fstat(fd,&st)<0)return errno;
 	if(!S_ISBLK(st.st_mode))return ENOTBLK;
-	if((bus=ipcbus_create())<0){free(result);return errno;}
-	if(ipcbus_call_method(bus,"/kernel/block","BlockListPage",NULL,result)<0){
-		error=errno;
-		goto done;
+	if((bus=ipcbus_create())<0)return errno;
+	ipcbus_writer_init(&query,NULL,0);
+	for(unsigned int attempt=0;attempt<8&&!found;attempt++){
+		rescan=false;
+		for(;;){
+			int r=query.len?
+				ipcbus_call_method_writer(bus,"/kernel/block","BlockListPage",&query,&result):
+				ipcbus_call_method(bus,"/kernel/block","BlockListPage",NULL,&result);
+			if(r<0||result.status<0){
+				error=r<0?errno:-result.status;
+				if(error==EAGAIN){
+					ipcbus_result_release(bus,&result);
+					error=0,rescan=true;
+					break;
+				}
+				goto done;
+			}
+			entries=ipcbus_view_get(result.value,"entries");
+			next=ipcbus_view_get(result.value,"next");
+			if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||!next.at){
+				error=EPROTO;
+				goto done;
+			}
+			for(size_t i=0;i<ipcbus_view_count(entries);i++){
+				item=ipcbus_view_at(entries,i);
+				parent=ipcbus_view_get(item,"parent");
+				if(!ipcbus_view_string(parent,NULL)||
+				   !ipcbus_view_int(ipcbus_view_get(item,"major"),&view_major)||
+				   !ipcbus_view_int(ipcbus_view_get(item,"minor"),&view_minor)||
+				   !ipcbus_view_int(ipcbus_view_get(item,"partition"),&view_partition)||
+				   !ipcbus_view_int(ipcbus_view_get(item,"start_bytes"),&view_start)||
+				   !ipcbus_view_int(ipcbus_view_get(item,"size_bytes"),&view_size))continue;
+				if(view_major!=(int64_t)major(st.st_rdev)||
+				   view_minor!=(int64_t)minor(st.st_rdev)||view_partition<=0||
+				   view_start<0||view_size<=0)continue;
+				*start=(uint64_t)view_start;
+				*size=(uint64_t)view_size;
+				found=true;
+				break;
+			}
+			more=!ipcbus_view_is_null(next);
+			ipcbus_writer_reset(&query);
+			if(more&&!found){
+				ipcbus_write_map_begin(&query);
+				ipcbus_write_key(&query,"cursor");
+				ipcbus_write_view(&query,next);
+				ipcbus_write_map_end(&query);
+				if(query.error)error=query.error;
+			}
+			ipcbus_result_release(bus,&result);
+			if(found||!more||error)break;
+		}
+		if(error||!rescan)break;
+		if(attempt+1U==8U){error=EAGAIN;break;}
+		ipcbus_writer_reset(&query);
 	}
-	if(result->status<0){
-		error=-result->status;
-		goto done;
-	}
-	entries=ipcbus_view_get(result->value,"entries");
-	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY){error=EPROTO;goto done;}
-	for(size_t i=0;i<ipcbus_view_count(entries);i++){
-		item=ipcbus_view_at(entries,i);
-		parent=ipcbus_view_get(item,"parent");
-		if(!ipcbus_view_string(parent,NULL)||
-		   !ipcbus_view_int(ipcbus_view_get(item,"major"),&view_major)||
-		   !ipcbus_view_int(ipcbus_view_get(item,"minor"),&view_minor)||
-		   !ipcbus_view_int(ipcbus_view_get(item,"partition"),&view_partition)||
-		   !ipcbus_view_int(ipcbus_view_get(item,"start_bytes"),&view_start)||
-		   !ipcbus_view_int(ipcbus_view_get(item,"size_bytes"),&view_size))continue;
-		if(view_major!=(int64_t)major(st.st_rdev)||
-		   view_minor!=(int64_t)minor(st.st_rdev)||view_partition<=0||
-		   view_start<0||view_size<=0)continue;
-		*start=(uint64_t)view_start;
-		*size=(uint64_t)view_size;
-		found=true;
-		break;
-	}
-	if(!found)error=ENODEV;
+	if(!found&&!error)error=ENODEV;
 done:
-	ipcbus_result_release(bus,result);
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&query);
 	ipcbus_destroy(bus);
-	free(result);
 	return error;
 }
 
