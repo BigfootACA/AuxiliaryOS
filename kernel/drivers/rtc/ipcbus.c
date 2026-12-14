@@ -166,13 +166,13 @@ static int rtc_alarm_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)read;
 	if(!rtc_same_device(object,rtc_device_get()))return ENODEV;
 	r=rtc_read_alarm(&alarm);
+	if(r)return r;
 	ipcbus_write_map_begin(w);
-	ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,!r&&alarm.enabled);
-	ipcbus_write_key(w,"pending");ipcbus_write_bool(w,!r&&alarm.pending);
+	ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,alarm.enabled);
+	ipcbus_write_key(w,"pending");ipcbus_write_bool(w,alarm.pending);
 	ipcbus_write_key(w,"unix_sec");
-	if(!r)ipcbus_write_int(w,MIN((int64_t)alarm.time.tv_sec,
+	ipcbus_write_int(w,MIN((int64_t)alarm.time.tv_sec,
 		(int64_t)INT64_MAX));
-	else ipcbus_write_null(w);
 	ipcbus_write_map_end(w);
 	return w->error;
 }
@@ -382,11 +382,8 @@ static int rtc_set_time_call(ipcbus_kcall*call,void*priv){
 	if((int64_t)time.tv_sec!=sec)return -ERANGE;
 	if(!rtc_same_device(object,rtc_device_get()))return -ENODEV;
 	if(!rtc_info_get(&info)&&!info.can_set_time)return -EOPNOTSUPP;
-	if(!(r=rtc_set_time(&time))){
-		rtc_notify(object,"time");
-		return rtc_reply_empty(call);
-	}
-	return -r;
+	r=rtc_set_time(&time);
+	return r?-r:rtc_reply_empty(call);
 }
 
 static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){

@@ -75,7 +75,9 @@ extern void rtc_ipcbus_alarm_notify_wakeup(struct device*dev,
 extern void rtc_ipcbus_time_notify(struct device*dev);
 #ifdef CONFIG_SELFTEST
 extern int rtc_test_inject_set_time_error(int error);
+extern int rtc_test_inject_read_alarm_error(int error);
 extern void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv);
+extern void rtc_alarm_test_set_locked_hook(void(*hook)(void*),void*priv);
 extern bool rtc_test_last_alarm_event(uint64_t*generation,
 	bool*have_deadline,struct timespec*deadline);
 extern void rtc_test_reset_alarm_calls(void);

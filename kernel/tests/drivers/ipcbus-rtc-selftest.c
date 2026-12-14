@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
@@ -181,6 +182,63 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*sequence){
 		if(!r)return 0;
 	}
 	return EAGAIN;
+}
+
+static void test_alarm_read_error(const char*path){
+	ipcbus_view value;
+	check(!rtc_test_inject_read_alarm_error(EIO),
+		"inject an RTC alarm read failure");
+	check(get(path,"Alarm",&value)==EIO,
+		"Alarm read propagates the RTC driver error");
+}
+
+typedef struct rtc_lock_probe{
+	bool called,masked;
+}rtc_lock_probe;
+
+static void rtc_lock_probe_hook(void*priv){
+	rtc_lock_probe*probe=priv;
+	probe->called=true;
+	probe->masked=!irq_enabled();
+}
+
+static void test_alarm_lock_notify(device*dev,ipcbus_kconn*conn){
+	rtc_lock_probe probe={0};
+	rtc_alarm_event event={0};
+	event.generation=0x5254434c4f434b01ULL;
+	event.valid=true;
+	event.alarm.enabled=true;
+	event.alarm.time.tv_sec=1700000000;
+	rtc_alarm_test_set_locked_hook(rtc_lock_probe_hook,&probe);
+	rtc_alarm_notify(dev,&event);
+	rtc_alarm_test_set_locked_hook(NULL,NULL);
+	rtc_ipcbus_test_flush_alarm();
+	drain_alarm_events(conn);
+	check(probe.called&&probe.masked&&irq_enabled(),
+		"RTC alarm capture masks interrupts while holding rtc_lock");
+}
+
+static void test_set_time_notification(ipcbus_kconn*conn,const char*path,
+	int64_t epoch){
+	ipcbus_kconn*time_conn=NULL;
+	ipcbus_ksub*time_subscription=NULL;
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	int64_t sequence=0;
+	if(!check(!ipcbus_kconn_create(0,&time_conn)&&time_conn&&
+	   !ipcbus_kconn_subscribe(time_conn,path,"Changed",0,
+	   &time_subscription),
+	   "subscribe a dedicated RTC time-change connection"))goto out;
+	check(!set_time(conn,path,epoch),
+		"SetTime updates the RTC for notification accounting");
+	check(!recv_changed(time_conn,&sequence)&&sequence>0,
+		"SetTime publishes one RTC time change");
+	check(!ipcbus_kconn_recv(time_conn,NULL,0,&ent,1,50,&got)&&!got,
+		"SetTime publishes no duplicate RTC time change");
+out:
+	if(time_subscription)ipcbus_ksub_destroy(time_subscription);
+	if(time_conn)ipcbus_kconn_destroy(time_conn);
+	drain_alarm_events(conn);
 }
 
 typedef struct rtc_publish_race{
@@ -367,6 +425,7 @@ static int rtc_selftest(void){
 	if(!check(!get(path,"Alarm",&value),"read RTC Alarm"))goto out;
 	check(ipcbus_view_get(value,"enabled").at&&
 		ipcbus_view_get(value,"pending").at,"Alarm reports its state");
+	test_alarm_read_error(path);
 	conn=ipcbus_kconn_create(0,&conn)?NULL:conn;
 	if(!check(conn,"create a bus connection"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,path,"AlarmEvents",0,&subscription),
@@ -422,6 +481,8 @@ static int rtc_selftest(void){
 		rtc_ipcbus_test_flush_alarm();
 		drain_alarm_events(conn);
 	}
+	test_alarm_lock_notify(dev,conn);
+	test_set_time_notification(conn,path,epoch);
 	test_ipcbus_alarm_generation(conn,dev);
 	test_pl031_alarm_generation(dev);
 	{

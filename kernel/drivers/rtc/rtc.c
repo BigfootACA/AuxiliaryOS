@@ -54,8 +54,11 @@ static uint64_t rtc_generation;
 static unsigned next_rtc_index;
 #ifdef CONFIG_SELFTEST
 static int rtc_test_set_time_error;
+static int rtc_test_read_alarm_error;
 static void(*rtc_alarm_test_notify_hook)(void*);
 static void*rtc_alarm_test_notify_priv;
+static void(*rtc_alarm_test_locked_hook)(void*);
+static void*rtc_alarm_test_locked_priv;
 static uint64_t rtc_test_last_alarm_generation;
 static bool rtc_test_last_alarm_have_deadline;
 static timespec rtc_test_last_alarm_deadline;
@@ -68,9 +71,20 @@ int rtc_test_inject_set_time_error(int error){
 	return 0;
 }
 
+int rtc_test_inject_read_alarm_error(int error){
+	if(error<=0)return EINVAL;
+	__atomic_store_n(&rtc_test_read_alarm_error,error,__ATOMIC_RELEASE);
+	return 0;
+}
+
 void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv){
 	rtc_alarm_test_notify_hook=hook;
 	rtc_alarm_test_notify_priv=priv;
+}
+
+void rtc_alarm_test_set_locked_hook(void(*hook)(void*),void*priv){
+	rtc_alarm_test_locked_hook=hook;
+	rtc_alarm_test_locked_priv=priv;
 }
 
 bool rtc_test_last_alarm_event(uint64_t*generation,bool*have_deadline,
@@ -528,12 +542,19 @@ void rtc_test_set_time_publish_hook(
 
 int rtc_read_alarm(rtc_alarm*alarm){
 	rtc_state state;
+#ifdef CONFIG_SELFTEST
+	int r;
+#endif
 	if(unlikely(!alarm))RET(EINVAL);
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.read_alarm)RET(ENOTSUP);
+#ifdef CONFIG_SELFTEST
+	if((r=__atomic_exchange_n(&rtc_test_read_alarm_error,0,__ATOMIC_ACQ_REL)))
+		return r;
+#endif
 	return state.ops.read_alarm(state.dev,alarm);
 }
 
@@ -618,6 +639,8 @@ void rtc_alarm_notify(device*dev,const rtc_alarm_event*event){
 #endif
 #ifdef CONFIG_SELFTEST
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
+	if(rtc_alarm_test_locked_hook)
+		rtc_alarm_test_locked_hook(rtc_alarm_test_locked_priv);
 	rtc_test_last_alarm_generation=event->generation;
 	rtc_test_last_alarm_have_deadline=event->valid&&event->alarm.enabled;
 	if(rtc_test_last_alarm_have_deadline)
