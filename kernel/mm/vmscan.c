@@ -67,19 +67,23 @@ void folio_mark_accessed(folio*f){
 }
 
 /* LRU membership protects the mapping; all other removals unlink it first. */
-static bool remove_mapping(struct lruvec*lru,folio*f){
+static bool remove_mapping(folio*f,struct filemap_owner_release*release){
 	struct address_space*m=f->mapping;
+	struct lruvec*lru=&mm_zones[f->nid].file_lru;
+	uintn_t lru_flags,xa_flags;
 	bool removed=false;
-	spinlock_lock(&m->i_pages.xa_lock);
+	if(!m||!filemap_folio_reclaimable(f))return false;
+	lru_flags=spinlock_lock_irqsave(&lru->lock);
+	xa_flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
 	/* The index and the scanner own the only pins. Check state after pins. */
 	if(page_ref_read(f)==2&&page_user_mapping_count(f)==0&&
-		filemap_folio_reclaimable(f)){
-		if(filemap_remove_folio_locked(m,f)){
-			lru_del(lru,f);
-			removed=true;
-		}
+		filemap_folio_clean(f)&&
+		filemap_remove_folio_locked(m,f,release)){
+		folio_del_lru_locked(f);
+		removed=true;
 	}
-	spinlock_unlock(&m->i_pages.xa_lock);
+	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,xa_flags);
+	spinlock_unlock_irqrestore(&lru->lock,lru_flags);
 	return removed;
 }
 
@@ -93,14 +97,17 @@ static size_t shrink_folio_list(struct lruvec*lru,enum lru_list which,size_t tar
 		lru_add(lru,f,LRU_INACTIVE_FILE);
 		if(which==LRU_ACTIVE_FILE)
 			__atomic_fetch_and(&f->folio_flags,~(1UL<<FOLIO_REFERENCED),__ATOMIC_RELAXED);
-		bool locked=folio_trylock(f),removed=false;
-		if(locked){
-			folio_try_get(f);
-			removed=remove_mapping(lru,f);
-		}
-		spinlock_unlock_irqrestore(&lru->lock,flags);
-		if(locked){
+		bool locked=folio_trylock(f),pinned=locked&&folio_try_get(f);
+		if(!pinned){
+			if(locked)folio_unlock(f);
+			spinlock_unlock_irqrestore(&lru->lock,flags);
+		}else{
+			struct filemap_owner_release release={};
+			bool removed;
+			spinlock_unlock_irqrestore(&lru->lock,flags);
+			removed=remove_mapping(f,&release);
 			folio_unlock(f);
+			filemap_owner_release(&release);
 			if(removed){
 				folio_put(f);
 				reclaimed++;

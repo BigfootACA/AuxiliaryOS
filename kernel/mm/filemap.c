@@ -37,6 +37,13 @@ bool filemap_folio_writeback(folio*f){
 }
 
 bool filemap_folio_reclaimable(folio*f){
+	struct address_space*m=f?f->mapping:NULL;
+	return filemap_folio_clean(f)&&
+		(!m||!m->a_ops||!m->a_ops->release_folio||
+		 m->a_ops->release_folio(f));
+}
+
+bool filemap_folio_clean(folio*f){
 	return !filemap_folio_dirty(f)&&!filemap_folio_writeback(f);
 }
 
@@ -82,20 +89,28 @@ static bool filemap_drop_folio(page*p,bool from_cache){
 	struct address_space*m;
 	mm_zone*zone;
 	uintn_t lru_flags,xa_flags;
+	struct filemap_owner_release release={};
 	bool removed=false;
 	if(!p||(m=p->mapping)==NULL||!filemap_owner_ready(m))return false;
+	if(!folio_trylock(p))return false;
+	if(!filemap_folio_reclaimable(p))goto out_folio;
 	zone=&mm_zones[p->nid];
 	lru_flags=spinlock_lock_irqsave(&zone->file_lru.lock);
 	if(!folio_del_lru_locked(p))goto out_lru;
 	xa_flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
 	if(page_ref_read(p)==(from_cache?2:1)&&
-		filemap_folio_reclaimable(p)&&
-		filemap_remove_folio_locked(m,p))removed=true;
+		filemap_folio_clean(p)&&
+		filemap_remove_folio_locked(m,p,&release))removed=true;
 	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,xa_flags);
 	if(!removed)folio_add_lru_locked(p);
 out_lru:
 	spinlock_unlock_irqrestore(&zone->file_lru.lock,lru_flags);
+	folio_unlock(p);
+	filemap_owner_release(&release);
 	return removed;
+out_folio:
+	folio_unlock(p);
+	return false;
 }
 
 void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size){
@@ -263,24 +278,29 @@ int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	return 0;
 }
 
-bool filemap_remove_folio_locked(struct address_space*m,folio*f){
-	if(!m||!f||f->mapping!=m||xa_load_locked(&m->i_pages,f->index)!=f)
+bool filemap_remove_folio_locked(struct address_space*m,folio*f,
+	struct filemap_owner_release*release){
+	if(!m||!f||!release||f->mapping!=m||
+		xa_load_locked(&m->i_pages,f->index)!=f)
 		return false;
 	xa_erase_locked(&m->i_pages,f->index);
 	__atomic_sub_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
 	f->mapping=NULL;
-	cgroup_memory_clear_file_reclaim(f);
+	cgroup_memory_clear_file_reclaim_deferred(
+		f,&release->put,&release->data);
 	return true;
 }
 
 bool filemap_detach_folio(struct address_space*m,folio*f){
 	uintn_t flags;
 	bool removed;
+	struct filemap_owner_release release={};
 	if(!m||!f)return false;
 	(void)folio_del_lru(f);
 	flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
-	removed=filemap_remove_folio_locked(m,f);
+	removed=filemap_remove_folio_locked(m,f,&release);
 	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,flags);
+	filemap_owner_release(&release);
 	if(removed)folio_put(f);
 	return removed;
 }
@@ -321,6 +341,11 @@ static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 		if(error){
 			folio_put(f);
 			return error;
+		}
+		if(!filemap_folio_reclaimable(f)){
+			folio_unlock(f);
+			folio_put(f);
+			return EBUSY;
 		}
 		filemap_detach_folio(m,f);
 		folio_unlock(f);

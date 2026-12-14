@@ -24,6 +24,8 @@ struct address_space_operations{
 	int(*read_folio)(struct address_space*m,folio*f);
 	/* Return the number of complete leading folios, including a short EOF page. */
 	unsigned(*readahead)(struct address_space*m,folio**batch,unsigned count);
+	/* Release private folio state before the folio leaves the page cache. */
+	bool(*release_folio)(folio*f);
 };
 
 struct address_space{

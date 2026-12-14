@@ -7,6 +7,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/vma.h>
+#include<kernel/task/cgroup.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
@@ -21,6 +22,46 @@ static int fill(struct address_space*m,folio*f){
 }
 
 static const struct address_space_operations ops={.read_folio=fill};
+
+struct reclaim_owner_probe{
+	unsigned refs,final_puts;
+};
+
+static void reclaim_owner_get_final_probe(void*data){
+	(void)data;
+}
+
+static void reclaim_owner_put(void*data){
+	struct reclaim_owner_probe*probe=data;
+	if(!probe||!probe->refs)return;
+	if(--probe->refs)return;
+	probe->final_puts++;
+	might_sleep();
+}
+
+static bool owner_release_after_lru_unlock(void){
+	struct address_space m;
+	struct reclaim_owner_probe owner={.refs=1};
+	folio*f=NULL;
+	unsigned warnings=might_sleep_warning_count();
+	filemap_init(&m,&ops,PAGE_SIZE);
+	m.private=&owner;
+	m.owner_get=reclaim_owner_get_final_probe;
+	m.owner_put=reclaim_owner_put;
+	if(filemap_add_folio(&m,0,&f,NULL))return false;
+	folio_unlock(f);
+	bool removed=cgroup_memory_drop_file_cache(f,true);
+	bool clean=!m.nrpages&&!m.i_pages.root&&!owner.refs&&owner.final_puts==1&&
+		might_sleep_warning_count()==warnings;
+	if(removed){
+		folio_put(f);
+		folio_put(f);
+	}else{
+		filemap_destroy(&m);
+		folio_put(f);
+	}
+	return removed&&clean;
+}
 
 static bool read_page(struct address_space*m,uint64_t index){
 	folio*f;
@@ -495,15 +536,16 @@ out:
 
 static int reclaim_test(void){
 	bool scan=scan_test();
+	bool owner=owner_release_after_lru_unlock();
 	bool background=background_test();
 	bool pressure=pressure_test();
 	bool lifetime=lifetime_test();
 	bool mapped=mapped_test();
 	bool truncate=truncate_race_test();
 	bool exit=exit_race_test();
-	unsigned passed=scan+background+pressure+lifetime+mapped+truncate+exit;
-	log_info("file reclaim self test done: %u passed, %u failed",passed,7-passed);
-	return passed==7?0:EIO;
+	unsigned passed=scan+owner+background+pressure+lifetime+mapped+truncate+exit;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,8-passed);
+	return passed==8?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",
