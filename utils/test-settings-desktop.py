@@ -57,7 +57,7 @@ def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
         if match:
             window, count, text_length = map(int, match.groups())
             summaries[window] = (count, text_length)
-    received = {window: max(len(nodes.get(window, [])), summaries.get(window, (0, 0))[0])
+    received = {window: summaries[window][0] if window in summaries else len(nodes.get(window, []))
                 for window in windows}
     state = {"claimed_windows": claim, "headers": windows,
              "received_nodes": received, "read_summaries": summaries,
