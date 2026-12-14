@@ -2,6 +2,7 @@
 #include"../../fs/ext4/ext4.h"
 #include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
+#include<sys/statfs.h>
 
 #define BLOCK 4096U
 #define BLOCKS 64U
@@ -13,12 +14,14 @@ typedef struct test_disk{
 	request_queue queue;
 	uint8_t*data;
 	unsigned flushes;
+	bool fail_write;
 }test_disk;
 
 static int submit(gendisk*disk,bio*bio){
 	test_disk*test=disk->private;
 	size_t offset=bio->sector*512U;
 	if(bio->op!=BIO_READ&&bio->op!=BIO_WRITE)return EINVAL;
+	if(bio->op==BIO_WRITE&&test->fail_write)return EIO;
 	for(size_t i=0;i<bio->vec_count;i++){
 		const bio_vec*vec=bio->vecs+i;
 		if(offset>BLOCKS*BLOCK||vec->len>BLOCKS*BLOCK-offset)return EIO;
@@ -189,3 +192,183 @@ out:
 }
 REGISTER_DRIVER_SELFTEST(ext4_fscrypt,"ext4-fscrypt",
 	"Ext4 fscrypt encrypted namespace and durable data",fscrypt_ext4_selftest,SELFTEST_DEFAULT);
+
+static bool ext_gate_check(bool ok,const char*what){
+	if(!ok)log_error("ext4 write gate: FAIL: %s",what);
+	return ok;
+}
+
+static test_disk*ext_gate_disk(void){
+	test_disk*test=zalloc(sizeof(*test));
+	if(!test)return NULL;
+	if(!(test->data=zalloc(BLOCKS*BLOCK))){free(test);return NULL;}
+	blk_queue_init(&test->queue);
+	test->disk=(gendisk){.capacity=BLOCKS*BLOCK/512U,.logical_block_size=512,
+		.registered=true,.queue=&test->queue,.ops=&disk_ops,.private=test};
+	spinlock_init(&test->disk.claim_lock);
+	spinlock_init(&test->disk.lifetime_lock);
+	format(test);
+	return test;
+}
+
+static void ext_gate_disk_free(test_disk*test){
+	if(!test)return;
+	free(test->data);
+	free(test);
+}
+
+static int ext_gate_mount(
+	test_disk*test,const char*name,const char*options,
+	file**folder_out,filesystem**fs_out
+){
+	file*folder=NULL;
+	int r=file_mkdir(filesystem_get_root(),&folder,name,0755);
+	if(r)return r;
+	r=filesystem_mount_ex(folder,"ext4",name,&test->disk,0,options,fs_out);
+	if(r){
+		file_unref(folder);
+		return r;
+	}
+	*folder_out=folder;
+	return 0;
+}
+
+static int ext_gate_readonly_fallback(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	ext_put_le16(test->data+1024+58,0);
+	r=ext_gate_mount(test,"ext-gate-dirty",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+		"dirty ext4 falls back to read-only");
+	ok&=ext_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
+		"dirty ext4 statfs reports read-only");
+	ok&=ext_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"dirty ext4 fallback cannot be remounted writable");
+	ok&=ext_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
+		"dirty ext4 refuses creation");
+	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount dirty ext4");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
+	r=ext_gate_mount(test,"ext-gate-csum",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+		"metadata_csum ext4 falls back to read-only");
+	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount metadata_csum ext4");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+100,EXT_RO_PROJECT);
+	r=ext_gate_mount(test,"ext-gate-project",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+		"project-quota ext4 falls back to read-only through the gate");
+	ok&=ext_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"project-quota ext4 fallback cannot be remounted writable");
+	ok&=ext_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
+		"project-quota ext4 refuses creation");
+	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount project-quota ext4");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	ext_gate_disk_free(test);
+	return r;
+}
+
+static int ext_gate_forced_write(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	ext_put_le16(test->data+1024+58,0);
+	r=ext_gate_mount(test,"ext-gate-rw-dirty","rw,force",&folder,&fs);
+	ok&=ext_gate_check(r==EROFS&&!fs,
+		"ext4 force cannot mount a dirty volume writable");
+	ok&=ext_gate_check(!blk_claimed(&test->disk),
+		"failed ext4 writable mount releases its claim");
+	if(folder)file_unref(folder),folder=NULL;
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
+	r=ext_gate_mount(test,"ext-gate-rw-csum","rw",&folder,&fs);
+	ok&=ext_gate_check(r==EROFS&&!fs,
+		"metadata_csum ext4 rejects a writable mount");
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+100,EXT_RO_PROJECT);
+	r=ext_gate_mount(test,"ext-gate-rw-project","rw,force",&folder,&fs);
+	ok&=ext_gate_check(r==EROFS&&!fs,
+		"project-quota ext4 rejects a writable mount through the gate");
+	ok&=ext_gate_check(!blk_claimed(&test->disk),
+		"failed project-quota mount releases its claim");
+	r=ok?0:EIO;
+	if(folder)file_unref(folder);
+	ext_gate_disk_free(test);
+	return r;
+}
+
+static int ext_gate_poison(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL,*fo=NULL,*second=NULL;
+	filesystem*fs=NULL;
+	bool ok=true;
+	size_t done=0;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	r=ext_gate_mount(test,"ext-gate-poison",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
+		"clean ext4 mounts writable through the gate");
+	ok&=ext_gate_check(!file_create(folder,&fo,"alive",FILE_RW,0600),
+		"clean ext4 creates a file before the injected failure");
+	test->fail_write=true;
+	ok&=ext_gate_check(file_write_at(fo,0,"x",1,&done)==EIO,
+		"injected ext4 write failure returns EIO");
+	ok&=ext_gate_check(fs->poisoned&&fs->write_stopped&&
+		(filesystem_mount_flags(folder)&MS_RDONLY),
+		"unrecoverable ext4 write error poisons the mount");
+	ok&=ext_gate_check(file_create(folder,&second,"later",FILE_RW,0600)==EROFS,
+		"poisoned ext4 refuses later writes");
+	if(fo)file_unref(fo),fo=NULL;
+	if(second)file_unref(second),second=NULL;
+	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount poisoned ext4");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(second)file_unref(second);
+	if(folder)file_unref(folder);
+	ext_gate_disk_free(test);
+	return r;
+}
+
+static int ext_gate_selftest(void){
+	int r=0,e;
+	if((e=ext_gate_readonly_fallback())&&!r)r=e;
+	if((e=ext_gate_forced_write())&&!r)r=e;
+	if((e=ext_gate_poison())&&!r)r=e;
+	log_info("ext4 write gate self test: %s",r?"failed":"passed");
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(ext4_gate,"ext4-gate",
+	"ext4 read-only fallback, forced-write rejection and write poisoning",
+	ext_gate_selftest,SELFTEST_DEFAULT);

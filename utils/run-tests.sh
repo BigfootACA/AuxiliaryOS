@@ -4443,10 +4443,22 @@ run_case "mremap" 1 yes "loglevel=6 poweroff_after_test ktest_only=mremap"
 expect_in "mremap" "$LOGDIR/mremap.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"mremap rejects unsupported fixed and dontunmap flags"
-run_case "rwfs" 1 yes "loglevel=6 driver_selftest=ipcbus-loop kernel_only_test"
+run_case "rwfs" 1 yes "loglevel=6 driver_selftest=ipcbus-loop,fat-gate,f2fs-gate,ext4-gate kernel_only_test"
 expect_in "rwfs" "$LOGDIR/rwfs.log" \
 	'IPCBUS loop object self test done: [1-9][0-9]* passed, 0 failed' \
 	"private loop copies isolate writable RAM media from their source files"
+expect_in "rwfs" "$LOGDIR/rwfs.log" \
+	'FAT write gate self test: passed' \
+	"FAT write gate covers fallback, forced rejection and poisoning"
+expect_in "rwfs" "$LOGDIR/rwfs.log" \
+	'F2FS write gate self test: passed' \
+	"F2FS write gate covers fallback, forced rejection and poisoning"
+expect_in "rwfs" "$LOGDIR/rwfs.log" \
+	'ext4 write gate self test: passed' \
+	"ext4 write gate covers fallback, forced rejection and poisoning"
+expect_in "rwfs" "$LOGDIR/rwfs.log" \
+	'selftest summary: 4 passed, 0 failed' \
+	"all rwfs gate selftests pass"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \

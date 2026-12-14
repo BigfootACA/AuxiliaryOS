@@ -418,6 +418,20 @@ def verify(disk, item, index, temporary):
             else struct.unpack_from("<I", layout["boot"], 44)[0],
         )
         guest = find_entry(root, b"GUEST      ")
+        if item["kind"] == 12:
+            if guest:
+                raise AssertionError(f"{name}: FAT12 guest directory was written")
+            copy("/readme.txt")
+            if (extract / "readme.txt").read_text() != "host fat fixture\n":
+                raise AssertionError(f"{name}: host readme changed")
+            copy("/host-pattern.bin")
+            if (extract / "host-pattern.bin").read_bytes() != pattern(HOST_PATTERN_SIZE):
+                raise AssertionError(f"{name}: host pattern changed")
+            copy("/deep/Ünicode 檔案.txt")
+            if (extract / "deep/Ünicode 檔案.txt").read_text() != "unicode host fixture\n":
+                raise AssertionError(f"{name}: host Unicode name/content changed")
+            print(f"{name}: fsck clean, read-only host image preserved")
+            return
         if not guest:
             raise AssertionError(f"{name}: guest directory is missing")
         guest_entries = directory_entries(

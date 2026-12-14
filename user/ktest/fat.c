@@ -687,6 +687,20 @@ void test_fat_filesystems(void){
 	fat_stale_fsinfo_test();
 	for(size_t i=0;i<sizeof(disks)/sizeof(disks[0]);i++){
 		if(!fat_mount_disk(&disks[i]))continue;
+		if(disks[i].index==0){
+			struct statfs stats;
+			char path[160];
+			int fd;
+			check(statfs(disks[i].target,&stats)==0&&(stats.f_flags&ST_RDONLY),
+				"FAT12 mounts read-only by default");
+			snprintf(path,sizeof(path),"%s/blocked.txt",disks[i].target);
+			errno=0;
+			fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			check(fd<0&&errno==EROFS,"FAT12 refuses writes");
+			if(fd>=0)close(fd);
+			check(umount(disks[i].target)==0,"unmount read-only FAT12");
+			continue;
+		}
 		fat_test_common(&disks[i]);
 		if(umount(disks[i].target)!=0){
 			check(false,"cleanly unmount a FAT partition before remount");

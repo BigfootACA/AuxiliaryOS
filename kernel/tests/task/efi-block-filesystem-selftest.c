@@ -266,7 +266,7 @@ done:
 void efi_block_filesystem_tests(void){
 	fat_test_disk*disk=zalloc(sizeof(*disk));
 	efi_domain*domain=NULL;
-	if(!efi_block_test_check(disk&&!fat_test_disk_init(disk,FAT_KIND_12),"create an actual sparse FAT12 disk image"))goto done;
+	if(!efi_block_test_check(disk&&!fat_test_disk_init(disk,FAT_KIND_16),"create an actual sparse FAT16 disk image"))goto done;
 	disk->disk.private_copy=true;
 	disk->disk.registered=false;
 	strlcpy(disk->disk.name,"efi-fat-media",sizeof(disk->disk.name));

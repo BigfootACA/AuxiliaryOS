@@ -4,6 +4,9 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<stdio.h>
+#include<sys/statfs.h>
+
+#include"../../fs/f2fs/writer-private.h"
 
 #ifndef F2FS_FEATURE_PRJQUOTA
 #define F2FS_FEATURE_PRJQUOTA 0x00000010U
@@ -325,3 +328,278 @@ static int f2fs_readonly_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(f2fs_readonly,"f2fs-readonly","Strict clean checkpoint metadata probe",f2fs_readonly_selftest,SELFTEST_DEFAULT);
+
+#define F2FS_GATE_CP_BLK 512U
+#define F2FS_GATE_SIT_BLK 1536U
+#define F2FS_GATE_NAT_BLK 2560U
+#define F2FS_GATE_SSA_BLK 3584U
+#define F2FS_GATE_MAIN_BLK 4096U
+#define F2FS_GATE_BLOCKS 7168U
+#define F2FS_GATE_MAIN_SEGS 6U
+
+typedef struct f2fs_gate_disk{
+	gendisk disk;
+	request_queue queue;
+	uint8_t super[2][4096];
+	uint8_t cp[2][4096];
+	uint8_t summaries[6][4096];
+	uint8_t sit[4096];
+	uint8_t nat[4096];
+	uint8_t zero[4096];
+	uint8_t root[4096];
+	unsigned reads,writes;
+	bool fail_writes;
+}f2fs_gate_disk;
+
+static void f2fs_gate_summary(uint8_t*block,bool node){
+	memzero(block,F2FS_BLOCK_SIZE);
+	block[F2FS_SUM_TYPE]=node?1:0;
+}
+
+static void f2fs_gate_sit(uint8_t*block){
+	memzero(block,F2FS_BLOCK_SIZE);
+	le16(block,1);
+	block[2]=0x80;
+}
+
+static void f2fs_gate_nat(uint8_t*block){
+	unsigned offset=3U*F2FS_NAT_ENTRY_SIZE;
+	memzero(block,F2FS_BLOCK_SIZE);
+	block[offset]=0;
+	le32(block+offset+1,3);
+	le32(block+offset+5,F2FS_GATE_MAIN_BLK);
+}
+
+static int f2fs_gate_submit(gendisk*disk,bio*b){
+	f2fs_gate_disk*g=disk->private;
+	if(!g||!b)return EINVAL;
+	if(b->op==BIO_WRITE){
+		g->writes++;
+		bio_endio(b,g->fail_writes?EIO:0);
+		return 0;
+	}
+	if(b->op!=BIO_READ)return EINVAL;
+	g->reads++;
+	uint64_t offset=b->sector*512U;
+	for(size_t i=0;i<b->vec_count;i++){
+		uint8_t*dst=b->vecs[i].data;
+		size_t done=0;
+		while(done<b->vecs[i].len){
+			uint64_t block=offset/F2FS_BLOCK_SIZE;
+			size_t inside=(size_t)(offset%F2FS_BLOCK_SIZE);
+			size_t chunk=MIN(b->vecs[i].len-done,
+				(size_t)F2FS_BLOCK_SIZE-inside);
+			const uint8_t*data=g->zero;
+			if(block<2)data=g->super[block];
+			else if(block==F2FS_GATE_CP_BLK||
+				block==F2FS_GATE_CP_BLK+7)data=g->cp[0];
+			else if(block==F2FS_GATE_CP_BLK+512U||
+				block==F2FS_GATE_CP_BLK+512U+7)data=g->cp[1];
+			else if(block>=F2FS_GATE_CP_BLK+1U&&
+				block<=F2FS_GATE_CP_BLK+6U)
+				data=g->summaries[block-F2FS_GATE_CP_BLK-1U];
+			else if(block>=F2FS_GATE_CP_BLK+512U+1U&&
+				block<=F2FS_GATE_CP_BLK+512U+6U)
+				data=g->summaries[block-F2FS_GATE_CP_BLK-512U-1U];
+			else if(block==F2FS_GATE_SIT_BLK)data=g->sit;
+			else if(block==F2FS_GATE_NAT_BLK)data=g->nat;
+			else if(block==F2FS_GATE_MAIN_BLK)data=g->root;
+			memcpy(dst+done,data+inside,chunk);
+			offset+=chunk,done+=chunk;
+		}
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static int f2fs_gate_flush(gendisk*disk){
+	(void)disk;
+	return 0;
+}
+
+static const block_device_operations f2fs_gate_ops={
+	.submit=f2fs_gate_submit,
+	.flush=f2fs_gate_flush,
+};
+
+static void f2fs_gate_checkpoint(uint8_t*block,uint64_t version,uint32_t flags){
+	memzero(block,F2FS_BLOCK_SIZE);
+	le64(block+0,version);
+	le64(block+8,512);
+	le64(block+16,1);
+	le32(block+28,5);
+	le32(block+132,flags);
+	le32(block+136,8);
+	le32(block+140,1);
+	le32(block+144,1);
+	le32(block+148,1);
+	le32(block+156,64);
+	le32(block+160,64);
+	le32(block+164,F2FS_CP_CHECKSUM);
+	for(unsigned i=0;i<F2FS_LOG_COUNT;i++){
+		bool node=i>=F2FS_HOT_NODE;
+		le32(block+(node?36:84)+4*(i%3),i);
+		le16(block+(node?68:116)+2*(i%3),0);
+	}
+	le32(block+F2FS_CP_CHECKSUM,f2fs_crc32(F2FS_MAGIC,block,F2FS_CP_CHECKSUM));
+}
+
+static void f2fs_gate_fixture(f2fs_gate_disk*g,uint32_t cp_flags,uint32_t feature){
+	memzero(g,sizeof(*g));
+	uint8_t*s=g->super[0]+F2FS_SUPER_OFFSET;
+	le32(s+0,F2FS_MAGIC);
+	le32(s+8,9);le32(s+12,3);le32(s+16,12);le32(s+20,9);
+	le32(s+24,1);le32(s+28,1);le64(s+36,F2FS_GATE_BLOCKS);
+	le32(s+44,F2FS_GATE_MAIN_SEGS);le32(s+48,13);le32(s+52,2);
+	le32(s+56,2);le32(s+60,2);le32(s+64,1);le32(s+68,F2FS_GATE_MAIN_SEGS);
+	le32(s+72,F2FS_GATE_CP_BLK);le32(s+76,F2FS_GATE_CP_BLK);
+	le32(s+80,F2FS_GATE_SIT_BLK);le32(s+84,F2FS_GATE_NAT_BLK);
+	le32(s+88,F2FS_GATE_SSA_BLK);le32(s+92,F2FS_GATE_MAIN_BLK);
+	le32(s+96,3);le32(s+100,1);le32(s+104,2);
+	le32(s+2180,feature);s[2184]=0;
+	memset(s+2762,0,F2FS_MAX_STOP_REASON+F2FS_MAX_ERRORS);
+	le32(s+32,F2FS_SUPER_CRC_OFFSET);
+	le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,F2FS_SUPER_CRC_OFFSET));
+	memcpy(g->super[1],g->super[0],F2FS_BLOCK_SIZE);
+	f2fs_gate_checkpoint(g->cp[0],1,cp_flags);
+	f2fs_gate_checkpoint(g->cp[1],2,cp_flags);
+	for(unsigned i=0;i<6U;i++)f2fs_gate_summary(g->summaries[i],i>=3U);
+	f2fs_gate_sit(g->sit);
+	f2fs_gate_nat(g->nat);
+	le16(g->root,S_IFDIR|0700);g->root[3]=F2FS_INLINE_DENTRY;
+	le64(g->root+16,F2FS_BLOCK_SIZE);le64(g->root+24,1);
+	le32(g->root+F2FS_NODE_FOOTER_OFFSET,3);
+	le32(g->root+F2FS_NODE_FOOTER_OFFSET+4,3);
+	blk_queue_init(&g->queue);
+	g->disk=(gendisk){
+		.capacity=(uint64_t)F2FS_GATE_BLOCKS*(F2FS_BLOCK_SIZE/512U),
+		.logical_block_size=F2FS_BLOCK_SIZE,.registered=true,
+		.queue=&g->queue,.ops=&f2fs_gate_ops,.private=g,
+	};
+	spinlock_init(&g->disk.claim_lock);
+	spinlock_init(&g->disk.lifetime_lock);
+	g->fail_writes=true;
+}
+
+static bool f2fs_gate_check(bool ok,const char*what){
+	if(!ok)log_error("F2FS write gate: FAIL: %s",what);
+	return ok;
+}
+
+static int f2fs_gate_mount(
+	f2fs_gate_disk*g,const char*name,const char*options,
+	file**folder_out,filesystem**fs_out
+){
+	file*folder=NULL;
+	int r=file_mkdir(filesystem_get_root(),&folder,name,0755);
+	if(r)return r;
+	r=filesystem_mount_ex(folder,"f2fs",name,&g->disk,0,options,fs_out);
+	if(r){
+		file_unref(folder);
+		return r;
+	}
+	*folder_out=folder;
+	return 0;
+}
+
+static int f2fs_gate_readonly_fallback(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY,
+		F2FS_FEATURE_SB_CHKSUM);
+	r=f2fs_gate_mount(g,"f2fs-gate-ro",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=f2fs_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+		"recovery checkpoint falls back to read-only");
+	ok&=f2fs_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
+		"F2FS fallback statfs reports read-only");
+	ok&=f2fs_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"F2FS fallback cannot be remounted writable");
+	ok&=f2fs_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
+		"F2FS fallback refuses creation");
+	ok&=f2fs_gate_check(!g->writes,"F2FS read-only fallback never writes media");
+	ok&=f2fs_gate_check(filesystem_umount(folder)==0,"unmount read-only F2FS");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	free(g);
+	return r;
+}
+
+static int f2fs_gate_forced_write(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY,
+		F2FS_FEATURE_SB_CHKSUM);
+	r=f2fs_gate_mount(g,"f2fs-gate-rw","rw",&folder,&fs);
+	ok&=f2fs_gate_check(r==EROFS&&!fs,
+		"F2FS rejects writable mount of a recovery checkpoint");
+	ok&=f2fs_gate_check(!g->writes&&!blk_claimed(&g->disk),
+		"F2FS forced rejection leaves no writes or claim");
+	if(folder)file_unref(folder),folder=NULL;
+	r=f2fs_gate_mount(g,"f2fs-gate-force","rw,force",&folder,&fs);
+	ok&=f2fs_gate_check(r!=0&&!fs,
+		"F2FS force option cannot bypass the write gate");
+	r=ok?0:EIO;
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	free(g);
+	return r;
+}
+
+static int f2fs_gate_poison(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	r=f2fs_gate_mount(g,"f2fs-gate-poison",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=f2fs_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
+		"clean F2FS mounts writable through the gate");
+	r=file_create(folder,&fo,"broken",FILE_RW,0600);
+	ok&=f2fs_gate_check(r==EIO,"injected F2FS write failure returns EIO");
+	ok&=f2fs_gate_check(fs->poisoned&&fs->write_stopped&&
+		(filesystem_mount_flags(folder)&MS_RDONLY),
+		"unrecoverable F2FS write error poisons the mount");
+	ok&=f2fs_gate_check(file_create(folder,&fo,"later",FILE_RW,0600)==EROFS,
+		"poisoned F2FS refuses later writes");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=f2fs_gate_check(filesystem_umount(folder)==0,"unmount poisoned F2FS");
+	if(folder)file_unref(folder);
+	folder=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	free(g);
+	return r;
+}
+
+static int f2fs_gate_selftest(void){
+	int r=0,e;
+	if((e=f2fs_gate_readonly_fallback())&&!r)r=e;
+	if((e=f2fs_gate_forced_write())&&!r)r=e;
+	if((e=f2fs_gate_poison())&&!r)r=e;
+	log_info("F2FS write gate self test: %s",r?"failed":"passed");
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(f2fs_gate,"f2fs-gate",
+	"F2FS read-only fallback, forced-write rejection and write poisoning",
+	f2fs_gate_selftest,SELFTEST_DEFAULT);
