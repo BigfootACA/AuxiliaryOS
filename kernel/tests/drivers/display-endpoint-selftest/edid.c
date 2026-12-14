@@ -155,7 +155,39 @@ static void timing_test(void){
 		"base EDID timing parsing requires the standard header");
 }
 
+static void television_test(void){
+	uint8_t block[DISPLAY_EDID_BLOCK_SIZE]={0x70,0x20,0,3,0};
+	block[5]=(uint8_t)-(block[1]+block[3]);
+	checksum(block);
+	display_endpoint_test_check(display_edid_is_television(block),
+		"DisplayID 2.0 declares a TV sink");
+	block[127]^=1;
+	display_endpoint_test_check(!display_edid_is_television(block),
+		"invalid EDID checksum cannot declare a TV");
+	block[127]^=1;
+	block[1]=0x13,block[3]=4,block[5]=(uint8_t)-(block[1]+block[3]);
+	checksum(block);
+	display_endpoint_test_check(display_edid_is_television(block),
+		"DisplayID 1.3 declares a TV sink");
+	block[1]=0x20,block[5]=(uint8_t)-(block[1]+block[3]);
+	checksum(block);
+	display_endpoint_test_check(!display_edid_is_television(block),
+		"2.0 desktop productivity is not a TV");
+	block[3]=3;
+	checksum(block);
+	display_endpoint_test_check(!display_edid_is_television(block),
+		"outer checksum cannot repair a corrupt DisplayID section");
+	block[2]=122;
+	block[5]=0;
+	checksum(block);
+	display_endpoint_test_check(!display_edid_is_television(block),
+		"DisplayID section cannot include the EDID checksum");
+	display_endpoint_test_check(!display_edid_is_television(NULL),
+		"missing EDID block cannot declare a TV");
+}
+
 void display_endpoint_test_edid(void){
+	television_test();
 	range_test();
 	timing_test();
 	display_endpoint_fixture*fixture=display_endpoint_test_create("display-edid");

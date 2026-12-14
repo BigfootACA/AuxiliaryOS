@@ -2446,6 +2446,7 @@ static int display_device_init_common(
 ){
 	size_t i,j,required;
 	uint32_t width_mm,height_mm,rotation;
+	enum display_sink_type sink_type;
 	uint16_t rotation_default,rotation_setting;
 	display_safe_area safe_area;
 	device*dma_dev;
@@ -2463,6 +2464,7 @@ static int display_device_init_common(
 	}
 	/* Clients open the device as soon as it is published, so its size must already be there. */
 	width_mm=display->width_mm,height_mm=display->height_mm,rotation=display->rotation;
+	sink_type=display->sink_type;
 	memcpy(connector_key,display->connector_key,sizeof(connector_key));
 	endpoint_role=display->endpoint_role,endpoint_scanout=display->endpoint_scanout;
 	safe_area=display->safe_area;
@@ -2478,6 +2480,7 @@ static int display_device_init_common(
 	display->panel_brightness=panel_brightness;
 	display->panel_power=panel_power;
 	display->width_mm=width_mm,display->height_mm=height_mm,display->rotation=rotation;
+	display->sink_type=sink_type;
 	display->safe_area=safe_area;
 	display->dma_dev=dma_dev;
 	memcpy(display->connector_key,connector_key,sizeof(display->connector_key));

@@ -39,5 +39,6 @@ extern void display_endpoint_test_destroy(display_endpoint_fixture*fixture);
 extern void display_endpoint_test_lifetime(void);
 extern void display_endpoint_test_edid(void);
 extern void display_endpoint_test_bridge_edid(void);
+extern void display_endpoint_test_qcom_dp_edid(void);
 
 #endif

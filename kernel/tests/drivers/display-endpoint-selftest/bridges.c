@@ -47,6 +47,26 @@ static const uint8_t real_edid[2*DISPLAY_EDID_BLOCK_SIZE]={
 	0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xa1,
 };
 
+static void bridge_edid_checksum(uint8_t*block){
+	uint8_t sum=0;
+	block[DISPLAY_EDID_BLOCK_SIZE-1]=0;
+	for(size_t i=0;i<DISPLAY_EDID_BLOCK_SIZE;i++)sum+=block[i];
+	block[DISPLAY_EDID_BLOCK_SIZE-1]=(uint8_t)-sum;
+}
+
+static void bridge_make_tv_edid(uint8_t edid[2*DISPLAY_EDID_BLOCK_SIZE],bool television){
+	uint8_t*extension=edid+DISPLAY_EDID_BLOCK_SIZE;
+	memcpy(edid,real_edid,sizeof(real_edid));
+	memset(extension,0,DISPLAY_EDID_BLOCK_SIZE);
+	extension[0]=0x70;
+	extension[1]=0x20;
+	extension[2]=0;
+	extension[3]=television?3:4;
+	extension[4]=0;
+	extension[5]=(uint8_t)-(extension[1]+extension[3]);
+	bridge_edid_checksum(extension);
+}
+
 typedef struct bridge_edid_bus{
 	const uint8_t*data;
 	size_t size;
@@ -197,6 +217,29 @@ static void bridge_check_modes(
 	display_endpoint_test_check(count==18,description);
 }
 
+static void bridge_check_television(
+	bridge_edid_fixture*fixture,
+	int(*get_modes)(display_connector*,display_timing*,size_t),
+	display_connector*connector,display_timing*modes,const char*name
+){
+	uint8_t tv_edid[2*DISPLAY_EDID_BLOCK_SIZE];
+	char description[160];
+	int r;
+	bridge_make_tv_edid(tv_edid,true);
+	fixture->bus.data=tv_edid;
+	fixture->bus.size=sizeof(tv_edid);
+	fixture->bus.segment=fixture->bus.offset=0;
+	memzero(modes,32*sizeof(*modes));
+	connector->tv_sink=false;
+	r=get_modes(connector,modes,32);
+	snprintf(description,sizeof(description),
+		"%s reads a DisplayID TV declaration from EDID",name);
+	display_endpoint_test_check(r>0&&connector->tv_sink,description);
+	fixture->bus.data=real_edid;
+	fixture->bus.size=sizeof(real_edid);
+	fixture->bus.segment=fixture->bus.offset=0;
+}
+
 static void bridge_test_analogix(bridge_edid_fixture*fixture){
 	analogix_dp dp={
 		.data={
@@ -226,6 +269,7 @@ static void bridge_test_analogix(bridge_edid_fixture*fixture){
 	))return;
 	r=ax_connector_ops.get_modes(&connector,modes,ARRAY_SIZE(modes));
 	bridge_check_modes(modes,r>0?(size_t)r:0,"Analogix-DP");
+	bridge_check_television(fixture,ax_connector_ops.get_modes,&connector,modes,"Analogix-DP");
 	display_endpoint_test_check(
 		!display_dp_aux_unregister(&dp.aux)&&!fixture->lane.power_count,
 		"release the Analogix EDID test bus and PHY power"
@@ -258,6 +302,7 @@ static void bridge_test_dw_dp(bridge_edid_fixture*fixture){
 	))return;
 	r=dw_dp_connector_ops.get_modes(&connector,modes,ARRAY_SIZE(modes));
 	bridge_check_modes(modes,r>0?(size_t)r:0,"DW-DP");
+	bridge_check_television(fixture,dw_dp_connector_ops.get_modes,&connector,modes,"DW-DP");
 	display_endpoint_test_check(
 		!display_dp_aux_unregister(&dp.aux)&&!fixture->lane.power_count,
 		"release the DW-DP EDID test bus and PHY power"
@@ -286,6 +331,7 @@ static void bridge_test_dw_hdmi_qp(bridge_edid_fixture*fixture){
 	))return;
 	r=qp_get_modes(&connector,modes,ARRAY_SIZE(modes));
 	bridge_check_modes(modes,r>0?(size_t)r:0,"DW-HDMI-QP");
+	bridge_check_television(fixture,qp_get_modes,&connector,modes,"DW-HDMI-QP");
 	display_endpoint_test_check(
 		!i2c_del_adapter(&hdmi.ddc),
 		"release the DW-HDMI-QP DDC test bus"

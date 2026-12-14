@@ -246,6 +246,7 @@ static int endpoint_selftest(void){
 	display_endpoint_test_lifetime();
 	display_endpoint_test_edid();
 	display_endpoint_test_bridge_edid();
+	display_endpoint_test_qcom_dp_edid();
 	log_info("display endpoint self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

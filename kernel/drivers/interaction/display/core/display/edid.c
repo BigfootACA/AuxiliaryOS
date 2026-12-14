@@ -156,6 +156,17 @@ static bool block_checksum(const uint8_t*block){
 	return checksum==0;
 }
 
+bool display_edid_is_television(const uint8_t block[DISPLAY_EDID_BLOCK_SIZE]){
+	uint8_t sum=0;
+	if(!block||!block_checksum(block))return false;
+	if(block[0]!=0x70||block[2]>121)return false;
+	/* DisplayID has its own checksum after the four-byte section header and payload. */
+	for(unsigned i=1;i<=5U+block[2];i++)sum+=block[i];
+	if(sum)return false;
+	if(block[1]==0x20)return block[3]==3; /* Primary use: television. */
+	return block[1]>=0x10&&block[1]<=0x13&&block[3]==4; /* Product type: television. */
+}
+
 static int parse_block(
 	const uint8_t block[DISPLAY_EDID_BLOCK_SIZE],bool base,
 	display_timing*timings,size_t capacity,size_t*count,size_t*required

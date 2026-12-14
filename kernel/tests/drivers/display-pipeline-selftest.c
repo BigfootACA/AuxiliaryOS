@@ -20,6 +20,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-edid.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
 #include <kernel/interaction/display/display-endpoint.h>
@@ -1983,6 +1984,154 @@ out:
 	return error;
 }
 
+static uint8_t edid_tv_test_data[2*DISPLAY_EDID_BLOCK_SIZE];
+
+static void edid_tv_test_checksum(uint8_t*block){
+	uint8_t sum=0;
+	block[DISPLAY_EDID_BLOCK_SIZE-1]=0;
+	for(size_t i=0;i<DISPLAY_EDID_BLOCK_SIZE;i++)sum+=block[i];
+	block[DISPLAY_EDID_BLOCK_SIZE-1]=(uint8_t)-sum;
+}
+
+static void edid_tv_test_dtd(
+	uint8_t*d,uint16_t clock_10khz,uint16_t hactive,uint16_t hblank,
+	uint16_t vactive,uint16_t vblank,uint8_t hoff,uint8_t hwidth,
+	uint8_t voff,uint8_t vwidth,uint8_t flags
+){
+	d[0]=(uint8_t)clock_10khz;
+	d[1]=(uint8_t)(clock_10khz>>8);
+	d[2]=(uint8_t)hactive;
+	d[3]=(uint8_t)hblank;
+	d[4]=(uint8_t)((hactive>>8)<<4|(hblank>>8));
+	d[5]=(uint8_t)vactive;
+	d[6]=(uint8_t)vblank;
+	d[7]=(uint8_t)((vactive>>8)<<4|(vblank>>8));
+	d[8]=hoff;
+	d[9]=hwidth;
+	d[10]=(uint8_t)(voff<<4|(vwidth&0xfU));
+	d[11]=(uint8_t)(((hoff>>2)&0xc0U)|((hwidth>>4)&0x30U)|
+		((voff>>2)&0x0cU)|((vwidth>>4)&0x03U));
+	d[17]=flags;
+}
+
+static void edid_tv_test_build(bool television){
+	static const uint8_t header[8]={0,255,255,255,255,255,255,0};
+	uint8_t*base=edid_tv_test_data;
+	uint8_t*extension=edid_tv_test_data+DISPLAY_EDID_BLOCK_SIZE;
+	memzero(edid_tv_test_data,sizeof(edid_tv_test_data));
+	memcpy(base,header,sizeof(header));
+	base[18]=1;
+	base[19]=4;
+	base[126]=1;
+	edid_tv_test_dtd(base+54,2517,640,160,480,45,16,96,10,2,0x18);
+	edid_tv_test_checksum(base);
+	extension[0]=0x70;
+	extension[1]=0x20;
+	extension[2]=0;
+	extension[3]=television?3:4;
+	extension[4]=0;
+	extension[5]=(uint8_t)-(extension[1]+extension[3]);
+	edid_tv_test_checksum(extension);
+}
+
+static int edid_tv_test_get_modes(
+	display_connector*connector,display_timing*modes,size_t capacity
+){
+	size_t count=0;
+	int r=display_edid_append_timings(edid_tv_test_data,true,modes,capacity,&count);
+	if(r&&r!=ENOSPC)return r;
+	if(connector&&display_edid_is_television(edid_tv_test_data))
+		connector->tv_sink=true;
+	unsigned extensions=MIN((unsigned)edid_tv_test_data[126],8U);
+	for(unsigned block=1;block<=extensions;block++){
+		uint8_t*data=edid_tv_test_data+block*DISPLAY_EDID_BLOCK_SIZE;
+		int result=display_edid_append_timings(data,false,modes,capacity,&count);
+		if(result&&result!=ENOSPC&&!r)r=result;
+		if(connector&&display_edid_is_television(data))
+			connector->tv_sink=true;
+	}
+	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
+	return r?r:(int)count;
+}
+
+static const display_connector_ops edid_tv_test_connector_ops={
+	.detect=connector_detect,
+	.get_modes=edid_tv_test_get_modes,
+	.mode_valid=hotplug_mode_valid,
+};
+
+static int edid_tv_test_caps(display_output*output,uint32_t*features){
+	window_device windowdev={.display=output->dev};
+	window_request request={.device=&windowdev};
+	const void*data;
+	size_t length;
+	ipcbus_view value;
+	int64_t value_int;
+	int r=window_method_caps(&request);
+	if(!r&&request.replying){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&data,&length);
+		if(!r){
+			value=ipcbus_view_root(data,length,NULL);
+			r=ipcbus_view_int(ipcbus_view_get(value,"features"),&value_int)?0:EINVAL;
+			if(!r)*features=(uint32_t)value_int;
+		}
+		ipcbus_writer_fini(&request.reply);
+	}
+	return r;
+}
+
+static int test_edid_television_caps(display_output*output){
+	struct link_update_test test={.output=output};
+	const display_connector_ops*old_ops=output->connector->ops;
+	bool require_modes=output->connector->require_modes;
+	uint32_t features=0;
+	int error=EFAULT;
+	state.connector_status[1]=DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	hotplug_max_width=0;
+	output->connector->require_modes=true;
+	output->connector->ops=&edid_tv_test_connector_ops;
+	edid_tv_test_build(true);
+	if(display_output_refresh_link(output,test_link_quiesced,&test)||
+		!output->active||!output->display.registered||
+		output->mode_count!=1||!output->connector->tv_sink||
+		output->display.sink_type!=DISPLAY_SINK_TELEVISION){
+		log_error("EDID TV producer: refresh did not publish a television sink");
+		goto out;
+	}
+	if(edid_tv_test_caps(output,&features)||
+		!(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||
+		!(features&WINDOW_FEATURE_TV_SINK)){
+		log_error("EDID TV producer: Caps did not advertise a television sink");
+		goto out;
+	}
+	edid_tv_test_build(false);
+	if(display_output_refresh_link(output,test_link_quiesced,&test)||
+		!output->active||output->connector->tv_sink||
+		output->display.sink_type!=DISPLAY_SINK_EXTERNAL){
+		log_error("EDID TV producer: non-TV refresh did not reset the sink");
+		goto out;
+	}
+	features=0;
+	if(edid_tv_test_caps(output,&features)||
+		!(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||
+		(features&WINDOW_FEATURE_TV_SINK)){
+		log_error("EDID TV producer: non-TV Caps kept the television sink");
+		goto out;
+	}
+	state.connector_status[1]=DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	if(display_output_refresh_link(output,test_link_quiesced,&test)||
+		output->active||output->display.registered){
+		log_error("EDID TV producer: disconnect did not release the output");
+		goto out;
+	}
+	error=0;
+out:
+	output->connector->require_modes=require_modes;
+	output->connector->ops=old_ops;
+	return error;
+}
+
 static display_refresh_modes custom_refresh_modes;
 
 static int custom_refresh_get(display_connector *connector,
@@ -2265,6 +2414,7 @@ static int test_mode_commit(void){
 	CHKRET(test_link_updates(&test_output[1]));
 	CHKRET(test_checked_stops(&test_output[1]));
 	CHKRET(test_mode_catalogues(&test_output[1]));
+	CHKRET(test_edid_television_caps(&test_output[1]));
 	CHKRET(test_custom_timing_link_check(&test_output[1]));
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));

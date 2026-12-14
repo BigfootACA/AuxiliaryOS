@@ -109,7 +109,7 @@ static int stream_connector_get_modes(display_connector *connector, display_timi
 			return -r;
 		stream->port_powered = true;
 	}
-	return qcom_dp_read_modes(dp, stream->mst_port, modes, capacity);
+	return qcom_dp_read_modes(dp, stream->mst_port, connector, modes, capacity);
 }
 
 static int stream_connector_mode_valid(display_connector *connector,

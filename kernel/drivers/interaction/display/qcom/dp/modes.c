@@ -68,10 +68,11 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 		if (r)
 			return -r;
 	}
-	return qcom_dp_read_modes(dp, dp->mst_port, modes, capacity);
+	return qcom_dp_read_modes(dp, dp->mst_port, connector, modes, capacity);
 }
 
-int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes, size_t capacity)
+int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_connector *connector,
+		       display_timing *modes, size_t capacity)
 {
 	uint8_t data[128];
 	size_t count = 0;
@@ -82,12 +83,14 @@ int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes, size_t 
 		dev_dbg(dp->dev, "DP EDID block 0: %s", strerror(r));
 	if (r)
 		return dp->mst_only ? -r : 0;
+	if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 	r=display_edid_append_timings(data,true,modes,capacity,&count);
 	if (r&&r!=ENOSPC)
 		return dp->mst_only ? -EBADMSG : 0;
 	unsigned extensions=MIN((unsigned)data[126],8U);
 	for(unsigned block=1;block<=extensions;block++){
 		if (dp_edid_read_block(dp, port, block, data))continue;
+		if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 		(void)display_edid_append_timings(data,false,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;

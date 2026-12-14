@@ -145,6 +145,7 @@ static int dp_get_modes(display_connector*connector,display_timing*modes,size_t 
 	if((r=dp_power_on(dp))!=0)return r;
 	if(!dp->link_probed&&(r=dp_probe_sink(dp))!=0)goto out;
 	if((r=dp_edid_read_block(dp,0,data))!=0)goto out;
+	if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 	r=display_edid_append_timings(data,true,modes,capacity,&count);
 	if(r&&r!=ENOSPC){r=0;goto out;}
 	for(
@@ -152,6 +153,7 @@ static int dp_get_modes(display_connector*connector,display_timing*modes,size_t 
 		block<=extensions;block++
 	){
 		if(dp_edid_read_block(dp,block,data)!=0)continue;
+		if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 		(void)display_edid_append_timings(data,false,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;

@@ -497,8 +497,8 @@ extern int qcom_dp_mst_stream_stop(qcom_dp *dp, unsigned int index);
 extern void qcom_dp_mst_streams_lost(qcom_dp *dp);
 extern void qcom_dp_mst_link_lost(qcom_dp *dp);
 extern bool qcom_dp_mst_port_plugged(qcom_dp *dp, uint8_t port);
-extern int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes,
-			      size_t capacity);
+extern int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_connector *connector,
+			      display_timing *modes, size_t capacity);
 extern int qcom_dp_streams_register(qcom_dp *dp);
 extern int qcom_dp_mst_connector_key(qcom_dp *dp, uint8_t port,
 	char *key, size_t capacity);

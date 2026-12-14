@@ -144,6 +144,20 @@ int display_output_timing_check(const display_timing*mode){
 	return 0;
 }
 
+/* Publish what the sink is along with its size; only external links can be televisions. */
+static void display_output_set_sink(display_output*output){
+	display_connector*connector=output->connector;
+	display_device_set_physical_size(&output->display,connector->width_mm,connector->height_mm);
+	switch(connector->type){
+	case DISPLAY_CONNECTOR_VGA:case DISPLAY_CONNECTOR_DVII:
+	case DISPLAY_CONNECTOR_DVID:case DISPLAY_CONNECTOR_HDMIA:
+	case DISPLAY_CONNECTOR_HDMIB:case DISPLAY_CONNECTOR_DISPLAYPORT:
+		output->display.sink_type=connector->tv_sink?DISPLAY_SINK_TELEVISION:DISPLAY_SINK_EXTERNAL;
+		break;
+	default:output->display.sink_type=DISPLAY_SINK_UNSPECIFIED;break;
+	}
+}
+
 static int display_output_detect_timings(
 	display_connector*connector,display_timing**timings,size_t*count
 ){
@@ -151,6 +165,7 @@ static int display_output_detect_timings(
 	size_t capacity=DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY,required;
 	int r;
 	if(unlikely(!connector||!timings||!count))RET(EINVAL);
+	connector->tv_sink=false;
 	*timings=NULL,*count=0;
 	if(!connector->ops||!connector->ops->get_modes)return 0;
 	for(;;){
@@ -1388,8 +1403,7 @@ int display_output_refresh_link(display_output *output,
 	}
 	display_link_modes_free(output->dma_dev, &old);
 	if (!error && next.count) {
-		display_device_set_physical_size(&output->display, output->connector->width_mm,
-						 output->connector->height_mm);
+		display_output_set_sink(output);
 		display_device_set_safe_area(&output->display, &output->connector->safe_area);
 		(void)display_device_set_rotation(&output->display, output->connector->rotation);
 		error = display_device_init(&output->display, dev, next.scanout,
@@ -1981,8 +1995,7 @@ route:
 		if(r)goto fail_output;
 	}
 	if (count) {
-		display_device_set_physical_size(&output->display, connector->width_mm,
-						 connector->height_mm);
+		display_output_set_sink(output);
 		display_device_set_safe_area(&output->display, &connector->safe_area);
 		(void)display_device_set_rotation(&output->display, connector->rotation);
 		r = display_device_init(&output->display, dev, output->scanout,

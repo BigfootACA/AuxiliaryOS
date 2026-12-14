@@ -180,11 +180,13 @@ int qp_get_modes(display_connector*connector,display_timing*modes,size_t capacit
 	if(unlikely(!hdmi||!modes||!capacity))RET(EINVAL);
 	if(!hdmi->data.no_hpd&&hdmi->data.read_hpd&&hdmi->data.read_hpd(hdmi->data.private)==DISPLAY_CONNECTOR_STATUS_DISCONNECTED)RET(ENODEV);
 	if(qp_ddc_read_block(hdmi,0,data)!=0)return 0;
+	if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 	r=display_edid_append_timings(data,true,modes,capacity,&count);
 	if(r&&r!=ENOSPC)return 0;
 	unsigned extensions=MIN((unsigned)data[126],8U);
 	for(unsigned block=1;block<=extensions;block++){
 		if(qp_ddc_read_block(hdmi,block,data)!=0)continue;
+		if(connector&&display_edid_is_television(data))connector->tv_sink=true;
 		(void)display_edid_append_timings(data,false,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
