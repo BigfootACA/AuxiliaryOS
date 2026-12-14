@@ -20,6 +20,7 @@
 #include<kernel/tests/selftest.h>
 
 extern void mm_clone_test_set_hook(void(*hook)(mm_struct*));
+extern void shmem_test_fail_next_page(void);
 extern void mm_pinned_test_set_refs(mm_pinned_region*region,unsigned refs);
 extern void mm_pinned_test_set_release_hook(void(*hook)(mm_pinned_region*));
 extern int mm_pinned_merge_test_locked(mm_struct*mm,mm_pinned_region*region,uintn_t base);
@@ -125,6 +126,18 @@ out:
 	pinned_merge_release_mm=NULL;
 	if(mm)mm_unref(mm);
 	if(memory)mm_pinned_unref(memory);
+}
+
+static void test_shmem_kmap_first_failure(void){
+	file*fo=NULL;
+	shmem_kmapping*map=NULL;
+	void*address=NULL;
+	if(!check(!shmem_file_create("kmap-failure",PAGE_SIZE,FILE_READ|FILE_WRITE,&fo),
+		"create a one-page shmem object"))return;
+	shmem_test_fail_next_page();
+	check(shmem_kmap(fo,0,PAGE_SIZE,false,&map,&address)==ENOMEM&&!map&&!address,
+		"shmem kmap rolls back cleanly when its first page allocation fails");
+	file_unref(fo);
 }
 
 static bool clone_hook_ran;
@@ -305,6 +318,7 @@ static int kreview_mm_selftest(void){
 	log_info("=== kreview mm regression self test start ===");
 	test_deferred_vma_release();
 	test_pinned_merge_final_release();
+	test_shmem_kmap_first_failure();
 	test_clone_registry_publication();
 	test_page_nid_after_unlock();
 	test_get_mempolicy_after_unlock();

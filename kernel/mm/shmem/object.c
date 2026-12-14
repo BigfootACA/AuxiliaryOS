@@ -168,6 +168,14 @@ static void shmem_object_release_owned_pages(shmem_object*object){
 	mm_file_cache_discard_owner(object);
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static bool shmem_test_fail_page;
+
+void shmem_test_fail_next_page(void){
+	__atomic_store_n(&shmem_test_fail_page,true,__ATOMIC_RELEASE);
+}
+#endif
+
 static int shmem_offset_to_size(uint64_t offset,size_t*size){
 	size_t narrowed;
 	if(offset>=SHMEM_SIZE_MAX)return EFBIG;
@@ -661,6 +669,10 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	size_t held=0;
 	for(i=0;i<n&&!r;i++){
 		page*p=NULL;
+#ifdef CONFIG_MM_SELFTEST
+		if(unlikely(__atomic_exchange_n(&shmem_test_fail_page,false,__ATOMIC_ACQ_REL)))r=ENOMEM;
+		else{
+#endif
 #ifdef CONFIG_SELFTEST
 		bool test_range=false;
 #endif
@@ -677,6 +689,9 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 		else if(!(p=shmem_page(object,(first+i)*PAGE_SIZE,true)))r=ENOMEM;
 		else if(page_ref_inc(p)<=0)r=EFAULT;
 		spinlock_unlock(&object->lock);
+#ifdef CONFIG_MM_SELFTEST
+		}
+#endif
 		if(!r)m->pages[held++]=p;
 	}
 	if(r){
