@@ -3944,7 +3944,7 @@ run_case "security-user" 1 yes \
 	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode,audit-security" none
 expect_in "security-user" "$LOGDIR/security-user.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "security veto reaches userspace"
-run_case "security-capability" 1 yes \
+run_case "security-capability" 4 yes \
 	"loglevel=6 poweroff_after_test ktest_only=security-p0,security-p0-ptrace,security-p0-net,creds,role" none
 expect_in "security-capability" "$LOGDIR/security-capability.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "capability and credential regressions"
