@@ -125,7 +125,7 @@ def run():
                     if b"EFI_RUNTIME_VECTOR_FAULT_RANGE:" in handoff_output:
                         runtime_range_seen = True
                     if runtime_range_seen and re.search(
-                            rb"EFI Runtime: retained (?:EL1|EL2) vectors=0x[0-9a-fA-F]+",
+                            rb"EFI Runtime: retained (?:EL1|EL2) vectors=0x[0-9a-fA-F]+ state=0x[0-9a-fA-F]+\r?\n",
                             handoff_output):
                         runtime_checkpoint_seen = True
                     if runtime_checkpoint_seen and not args.runtime_reset:
@@ -188,17 +188,21 @@ def run():
                 f"monitor xp /1gx {state + 40:#x}", f"monitor xp /1gx {state + 48:#x}",
                 f"monitor xp /1gx {state + 104:#x}", "info registers pc", "detach",
             ]
-            try:
-                with open(fault_log, "w") as capture:
-                    subprocess.run(["gdb", "-batch", "-nx", "-q", args.kernel_elf] +
-                                   sum((["-ex", command] for command in commands), []),
-                                   stdout=capture, stderr=subprocess.STDOUT,
-                                   timeout=10, check=False)
-            except subprocess.TimeoutExpired:
-                raise RuntimeError("production retained-vector GDB capture timed out")
-            text = open(fault_log, errors="replace").read()
-            if "0x544c465452585541" not in text or "0x0000000000000001" not in text:
-                raise RuntimeError("post-EBS fault was not recorded in retained state")
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    with open(fault_log, "w") as capture:
+                        subprocess.run(["gdb", "-batch", "-nx", "-q", args.kernel_elf] +
+                                       sum((["-ex", command] for command in commands), []),
+                                       stdout=capture, stderr=subprocess.STDOUT,
+                                       timeout=10, check=False)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError("production retained-vector GDB capture timed out")
+                text = open(fault_log, errors="replace").read()
+                if "0x544c465452585541" in text and "0x0000000000000001" in text:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("post-EBS fault was not recorded in retained state")
             def word_at(address):
                 match = re.search(rf"^(?:0x)?{address:016x}:\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
                 return int(match[1], 16) if match else None
