@@ -1118,8 +1118,9 @@ static void block_test_bio_durability(void){
 	while(wait_for_completion(&test->done))task_yield();
 	r=task_join(worker,&code);
 	worker=NULL;
-	check(!r&&!code&&!test->result&&test->submit_task==test->caller,
-		"dispatch synchronous I/O directly when its queue is idle");
+	check(!r && !code && !test->result && test->submit_task &&
+		test->submit_task != test->caller,
+		"complete synchronous I/O through the queue worker");
 out:
 	if(worker)task_join(worker,&code);
 	if(test->disk.registry_registered&&block_test_remove_disk(&test->disk)){

@@ -412,26 +412,6 @@ static request*blk_queue_pick_locked(request_queue*q){
 }
 
 static void blk_stat_begin(bio*b);
-static void blk_dispatch_request(request*r);
-
-static bool blk_queue_dispatch_sync(request*r){
-	request_queue*q=r->queue;
-	bio*b=r->bios;
-	uintn_t flags;
-	if(!b||!b->waiter)return false;
-	flags=spinlock_lock_irqsave(&q->lock);
-	if(q->scheduler!=BLK_SCHED_NONE||q->head||q->completed_head||
-		q->in_flight||q->barrier_active){
-		spinlock_unlock_irqrestore(&q->lock,flags);
-		return false;
-	}
-	r->state=BLK_REQUEST_IN_FLIGHT;
-	q->in_flight++;
-	if(r->barrier)q->barrier_active=true;
-	spinlock_unlock_irqrestore(&q->lock,flags);
-	blk_dispatch_request(r);
-	return true;
-}
 
 static void blk_enqueue_request(request*r){
 	request_queue*q=r->queue;
@@ -439,7 +419,6 @@ static void blk_enqueue_request(request*r){
 	r->dispatch=(bio){.disk=b->disk,.op=r->op,.bytes=r->bytes};
 	r->queued_at=timer_read_tick();
 	blk_stat_begin(&r->dispatch);
-	if(sched_is_enabled()&&sched_can_block()&&blk_queue_dispatch_sync(r))return;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->tail)q->tail->next=r;
 	else q->head=r;
