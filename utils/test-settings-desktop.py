@@ -24,7 +24,7 @@ PAGES = [
     ("Boot entries", "Boot entries",
      ["Rescan boot entries", "Test entry", "Mock boot target"]),
     ("Firmware", "Firmware", ["BIOS vendor", "System vendor", "Table size"]),
-    ("Security", "Security", ["Lock screen", "Secret service", "Locked"]),
+    ("Security", "Security", ["Lock screen", "Secret service", "Ready"]),
     ("Storage", "Storage", ["Block device generation"]),
 ]
 
