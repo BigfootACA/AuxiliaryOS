@@ -18,10 +18,12 @@ static uint32_t pl01x_fifo_depth(struct pl01x_port*port){
 }
 
 static int pl01x_configuration_read(struct pl01x_port*port,uint64_t rate,serial_configuration*configuration){
+	if(port->pl011&&(!port->cr_valid||!port->mem32))return ENOTSUP;
 	serial_configuration actual={0};
 	uint32_t cr=pl01x_read(port,port->pl011?UART011_CR:UART010_CR);
 	uint32_t lcr=pl01x_read(port,port->pl011?UART011_LCRH:UART010_LCRH);
 	uint32_t divisor;
+	uint64_t baud;
 	if(!(cr&UART01X_CR_UARTEN))return ENODATA;
 	if(port->pl011){
 		if(!port->mem32)return ENOTSUP;
@@ -30,13 +32,14 @@ static int pl01x_configuration_read(struct pl01x_port*port,uint64_t rate,serial_
 		if(!integer)return ENODATA;
 		if(rate>UINT64_MAX/4)return ERANGE;
 		divisor=(integer<<6)|fraction;
-		actual.baud_rate=rate*4/divisor;
+		baud=rate*4/divisor;
 	}else{
 		divisor=((pl01x_read(port,UART010_LCRM)&PL010_LCRM_MASK)<<8)|(pl01x_read(port,UART010_LCRL)&PL010_LCRL_MASK);
-		actual.baud_rate=rate/(16U*(divisor+1));
+		baud=rate/(16ULL*(divisor+1U));
 	}
-	if(!actual.baud_rate)return ENODATA;
-	port->baud_rate=actual.baud_rate;
+	if(!baud)return ENODATA;
+	if(baud>UINT32_MAX)return ERANGE;
+	actual.baud_rate=baud;
 	actual.data_bits=5+((lcr&UART01X_LCRH_WLEN)>>UART01X_LCRH_WLEN_SHIFT);
 	actual.stop_bits=lcr&UART01X_LCRH_STP2?SERIAL_STOP_TWO:SERIAL_STOP_ONE;
 	actual.parity=SERIAL_PARITY_NONE;
@@ -91,12 +94,19 @@ int pl01x_initialize_baud(device*dev){
 	uint64_t rate=0;
 	int r;
 	if(!port||!dev)return EINVAL;
+	if((r=mutex_lock(&port->configuration_lock)))return r;
+	if(!__atomic_load_n(&port->counter_frequency,__ATOMIC_ACQUIRE))
+		__atomic_store_n(&port->counter_frequency,pl01x_counter_frequency(),__ATOMIC_RELEASE);
 	if(dev->acpi){
 		const struct acpi_serial_info*info=dev->acpi->data;
 		if(info&&info->valid&&info->uart_clock)rate=info->uart_clock;
 	}
-	if(!rate&&(r=uart_control_clock_rate(dev,"uartclk",true,&rate)))return r;
-	return pl01x_configuration_read(port,rate,&configuration);
+	if(!rate&&(r=uart_control_clock_rate(dev,"uartclk",true,&rate)))goto out;
+	r=pl01x_configuration_read(port,rate,&configuration);
+	if(!r)__atomic_store_n(&port->baud_rate,(uint32_t)configuration.baud_rate,__ATOMIC_RELEASE);
+	out:
+	mutex_unlock(&port->configuration_lock);
+	return r;
 }
 
 static int pl01x_line_configuration(struct pl01x_port*port,const serial_configuration*requested,uint32_t*lcr){
@@ -141,9 +151,9 @@ static int pl01x_configuration_write(struct pl01x_port*port,uint64_t rate,const 
 	uint64_t divisor;
 	uint32_t lcr,cr;
 	int r;
-	if(port->pl011&&!port->mem32)return ENOTSUP;
+	if(port->pl011&&(!port->cr_valid||!port->mem32))return ENOTSUP;
 	if((r=pl01x_line_configuration(port,requested,&lcr)))return r;
-	if(baud>rate/16)return ERANGE;
+	if(!baud||baud>rate/16)return ERANGE;
 	if(port->pl011){
 		if(rate>UINT64_MAX/4)return ERANGE;
 		divisor=uart_control_divide_round(rate*4,baud);
@@ -207,7 +217,9 @@ int pl01x_set_configuration(device*dev,const serial_configuration*requested,seri
 	int r;
 	if(!requested||!actual)return EINVAL;
 	if((r=pl01x_control_begin(dev,&port,&guard,&rate)))return r;
-	if(!(r=pl01x_configuration_write(port,rate,requested)))r=pl01x_configuration_read(port,rate,actual);
+	r=pl01x_configuration_write(port,rate,requested);
+	if(!r)r=pl01x_configuration_read(port,rate,actual);
+	if(!r)__atomic_store_n(&port->baud_rate,(uint32_t)actual->baud_rate,__ATOMIC_RELEASE);
 	pl01x_control_end(port,&guard);
 	return r;
 }

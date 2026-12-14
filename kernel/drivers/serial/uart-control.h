@@ -9,6 +9,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/of.h>
 #include<kernel/soc/clock.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
 
 #define UART_DEFAULT_BAUD 115200U
@@ -44,6 +45,15 @@ static inline int uart_control_clock_rate(device*dev,const char*name,bool index_
 }
 
 /* Serial output takes dev->lock before dev->tx_lock; never wait behind either. */
+static inline void uart_control_tx_owner_set(spinlock*lock){
+	cpu*c=cpu_get_current();
+	__atomic_store_n(&lock->cpu,c?c->index:UINTN_MAX,__ATOMIC_RELEASE);
+}
+
+static inline void uart_control_tx_owner_clear(spinlock*lock){
+	__atomic_store_n(&lock->cpu,UINTN_MAX,__ATOMIC_RELEASE);
+}
+
 static inline int uart_control_trylock(uart_control_guard*guard,device*dev,spinlock*tx,spinlock*rx,spinlock*control){
 	if(spinlock_trylock(&dev->lock))return EBUSY;
 	if(dev->status!=DEVICE_STARTED){
@@ -56,6 +66,7 @@ static inline int uart_control_trylock(uart_control_guard*guard,device*dev,spinl
 	}
 	uintn_t flags=irq_save();
 	if(spinlock_trylock(tx))goto busy;
+	uart_control_tx_owner_set(tx);
 	if(spinlock_trylock(rx))goto busy_tx;
 	if(spinlock_trylock(control))goto busy_rx;
 	*guard=(uart_control_guard){.dev=dev,.tx=tx,.rx=rx,.control=control,.flags=flags};
@@ -63,6 +74,7 @@ static inline int uart_control_trylock(uart_control_guard*guard,device*dev,spinl
 	busy_rx:
 	spinlock_unlock(rx);
 	busy_tx:
+	uart_control_tx_owner_clear(tx);
 	spinlock_unlock(tx);
 	busy:
 	spinlock_unlock(&dev->tx_lock);
@@ -74,6 +86,7 @@ static inline int uart_control_trylock(uart_control_guard*guard,device*dev,spinl
 static inline void uart_control_unlock(uart_control_guard*guard){
 	spinlock_unlock(guard->control);
 	spinlock_unlock(guard->rx);
+	uart_control_tx_owner_clear(guard->tx);
 	spinlock_unlock(guard->tx);
 	spinlock_unlock(&guard->dev->tx_lock);
 	spinlock_unlock(&guard->dev->lock);
