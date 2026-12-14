@@ -18,22 +18,22 @@ typedef struct ext4_grow_group{
 	uint32_t blocks,descriptor_blocks,inode_table_blocks;
 }ext4_grow_group;
 
-int mkfs_ext4_growth_geometry(mkfs_disk*disk,ext4_grow_geometry*geometry);
-int mkfs_ext4_growth_invalidate(mkfs_disk*disk,
+extern int mkfs_ext4_growth_geometry(mkfs_disk*disk,ext4_grow_geometry*geometry);
+extern int mkfs_ext4_growth_invalidate(mkfs_disk*disk,
 	const ext4_grow_geometry*geometry);
-bool mkfs_ext4_growth_has_super(const ext4_grow_geometry*geometry,uint32_t group);
-int mkfs_ext4_growth_group(const ext4_grow_geometry*geometry,uint32_t group,
+extern bool mkfs_ext4_growth_has_super(const ext4_grow_geometry*geometry,uint32_t group);
+extern int mkfs_ext4_growth_group(const ext4_grow_geometry*geometry,uint32_t group,
 	ext4_grow_group*layout);
-int mkfs_ext4_growth_read_descriptors(mkfs_disk*disk,
+extern int mkfs_ext4_growth_read_descriptors(mkfs_disk*disk,
 	const ext4_grow_geometry*geometry,uint8_t**descriptors);
-int mkfs_ext4_growth_extend_last(mkfs_disk*disk,const ext4_grow_geometry*geometry,
+extern int mkfs_ext4_growth_extend_last(mkfs_disk*disk,const ext4_grow_geometry*geometry,
 	uint8_t*descriptors,uint32_t*added_blocks,bool write_changes);
-int mkfs_ext4_growth_init_group(mkfs_disk*disk,const ext4_grow_geometry*geometry,
+extern int mkfs_ext4_growth_init_group(mkfs_disk*disk,const ext4_grow_geometry*geometry,
 	uint32_t group,uint8_t*descriptor);
-int mkfs_ext4_growth_publish(mkfs_disk*disk,const ext4_grow_geometry*geometry,
+extern int mkfs_ext4_growth_publish(mkfs_disk*disk,const ext4_grow_geometry*geometry,
 	const uint8_t*descriptors,const uint8_t*superblock);
-int mkfs_ext4_growth_resize_inode(mkfs_disk*disk,const ext4_grow_geometry*geometry,
+extern int mkfs_ext4_growth_resize_inode(mkfs_disk*disk,const ext4_grow_geometry*geometry,
 	const uint8_t*descriptors,bool write_changes);
-int mkfs_ext4_grow(mkfs_disk*disk);
+extern int mkfs_ext4_grow(mkfs_disk*disk);
 
 #endif

@@ -18,15 +18,68 @@ typedef struct ext4_format_state{
 	bool metadata,quota;
 }ext4_format_state;
 
-int mkfs_ext4_format_invalidate(mkfs_disk*disk,bool sparse){
-	return mkfs_invalidate_ext4(disk,EXT4_FORMAT_BLOCK,EXT4_FORMAT_GROUP,
-		sparse);
+static const ext4_write_profile*format_profile(enum mkfs_fs_profile requested){
+	switch(requested){
+		case MKFS_FS_PROFILE_EXT4_AUTOINSTALL:return ext4_install_profile();
+		case MKFS_FS_PROFILE_ANDROID_STOCK:return ext4_android_profile(EXT4_ANDROID_STOCK);
+		case MKFS_FS_PROFILE_ANDROID_METADATA_CSUM:
+			return ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);
+		default:return NULL;
+	}
+}
+
+static int format_geometry(ext4_grow_geometry*geometry,uint64_t blocks,
+const ext4_write_profile*profile){
+	ext4_grow_group layout;
+	uint32_t bpg;
+	if(!geometry||!profile||!blocks)return EINVAL;
+	geometry->compat=profile->compat;
+	geometry->incompat=profile->incompat;
+	geometry->ro_compat=profile->ro_compat;
+	geometry->new_blocks=blocks;
+	geometry->inode_size=EXT4_FORMAT_INODE_SIZE;
+	geometry->inodes_per_group=EXT4_FORMAT_INODES;
+	geometry->desc_size=(profile->incompat&EXT4_PROFILE_INCOMPAT_64BIT)?64:32;
+	geometry->old_groups=0;
+	for(bpg=EXT4_FORMAT_GROUP;bpg>=8U;bpg-=8U){
+		uint64_t groups=div_up(blocks,bpg);
+		uint32_t desc_blocks,reserved=0;
+		int error;
+		if(groups>UINT32_MAX||groups>UINT32_MAX/EXT4_FORMAT_INODES)return EFBIG;
+		desc_blocks=(uint32_t)div_up(groups,EXT4_FORMAT_BLOCK/geometry->desc_size);
+		if(profile->compat&EXT4_PROFILE_COMPAT_RESIZE_INODE){
+			reserved=ext4_profile_reserved_gdt_blocks(EXT4_FORMAT_BLOCK,
+				geometry->desc_size,bpg,0,blocks);
+			if(!reserved)return EOPNOTSUPP;
+		}
+		geometry->blocks_per_group=bpg;
+		geometry->new_groups=(uint32_t)groups;
+		geometry->old_desc_blocks=desc_blocks;
+		geometry->new_desc_blocks=desc_blocks;
+		geometry->reserved_gdt=(uint16_t)reserved;
+		error=mkfs_ext4_growth_group(geometry,(uint32_t)(groups-1U),&layout);
+		if(error==EOPNOTSUPP)continue;
+		if(error)return error;
+		return 0;
+	}
+	return EOPNOTSUPP;
+}
+
+int mkfs_ext4_format_invalidate(mkfs_disk*disk,enum mkfs_fs_profile requested){
+	ext4_grow_geometry geometry={0};
+	const ext4_write_profile*profile=format_profile(requested);
+	int error;
+	if(!disk||!profile||disk->bytes%EXT4_FORMAT_BLOCK)return EINVAL;
+	error=format_geometry(&geometry,disk->bytes/EXT4_FORMAT_BLOCK,profile);
+	if(error)return error;
+	return mkfs_invalidate_ext4(disk,EXT4_FORMAT_BLOCK,geometry.blocks_per_group,
+		!!(profile->ro_compat&EXT4_PROFILE_RO_SPARSE_SUPER));
 }
 
 static void format_descriptor_count(uint8_t*descriptor,uint16_t size,size_t offset,
 uint32_t value){
 	put16(descriptor+offset,value);
-	if(size>=64)put16(descriptor+offset+32,value>>16);
+	if(size>=64)put16(descriptor+(offset==28?50:offset+32),value>>16);
 }
 
 static uint32_t format_bitmap_checksum(ext4_format_state*state,const uint8_t*bitmap,
@@ -229,47 +282,27 @@ int mkfs_ext4_format(mkfs_disk*disk,enum mkfs_fs_profile requested){
 	ext4_format_state state={.disk=disk};
 	ext4_grow_geometry*geometry=&state.geometry;
 	ext4_grow_group first,layout;
-	const ext4_write_profile*profile;
+	const ext4_write_profile*profile=format_profile(requested);
 	uint8_t*super=geometry->superblock;
 	uint64_t groups,blocks=disk->bytes/EXT4_FORMAT_BLOCK,free_blocks=0,inodes;
 	uint32_t extra_blocks;
 	int error;
-	switch(requested){
-		case MKFS_FS_PROFILE_EXT4_AUTOINSTALL:profile=ext4_install_profile();break;
-		case MKFS_FS_PROFILE_ANDROID_STOCK:profile=ext4_android_profile(EXT4_ANDROID_STOCK);break;
-		case MKFS_FS_PROFILE_ANDROID_METADATA_CSUM:
-			profile=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);break;
-		default:return EOPNOTSUPP;
-	}
+	if(!profile)return EOPNOTSUPP;
 	if(disk->bytes%EXT4_FORMAT_BLOCK)return EINVAL;
 	if(blocks<2048)return ENOSPC;
 	if(blocks>UINT32_MAX)return EFBIG;
-	groups=div_up(blocks,EXT4_FORMAT_GROUP);
+	error=format_geometry(geometry,blocks,profile);
+	if(error)return error;
+	groups=geometry->new_groups;
 	inodes=groups*EXT4_FORMAT_INODES;
-	if(groups>UINT32_MAX||inodes>UINT32_MAX)return EFBIG;
-	geometry->compat=profile->compat;
-	geometry->incompat=profile->incompat;
-	geometry->ro_compat=profile->ro_compat;
-	geometry->new_blocks=blocks;
-	geometry->blocks_per_group=EXT4_FORMAT_GROUP;
-	geometry->inodes_per_group=EXT4_FORMAT_INODES;
-	geometry->inode_size=EXT4_FORMAT_INODE_SIZE;
-	geometry->desc_size=(profile->incompat&EXT4_PROFILE_INCOMPAT_64BIT)?64:32;
-	geometry->new_groups=groups;
-	geometry->new_desc_blocks=div_up(groups,EXT4_FORMAT_BLOCK/geometry->desc_size);
-	geometry->old_desc_blocks=geometry->new_desc_blocks;
-	if(profile->compat&EXT4_PROFILE_COMPAT_RESIZE_INODE){
-		geometry->reserved_gdt=ext4_profile_reserved_gdt_blocks(EXT4_FORMAT_BLOCK,
-			geometry->desc_size,geometry->blocks_per_group,0,blocks);
-		if(!geometry->reserved_gdt)return EOPNOTSUPP;
-	}
 	state.metadata=!!(profile->ro_compat&EXT4_PROFILE_RO_METADATA_CSUM);
 	state.quota=!!(profile->ro_compat&EXT4_PROFILE_RO_QUOTA);
 	state.timestamp=(uint32_t)time(NULL);
 	put32(super,inodes);put32(super+4,blocks);put32(super+8,blocks/20);
 	put32(super+20,0);put32(super+24,2);put32(super+28,2);
 	put32(super+32,geometry->blocks_per_group);put32(super+36,geometry->blocks_per_group);
-	put32(super+40,geometry->inodes_per_group);put32(super+44,state.timestamp);
+	put32(super+40,geometry->inodes_per_group);put32(super+44,0);
+	put32(super+48,state.timestamp);
 	put16(super+54,0xffff);put16(super+56,0xef53);put16(super+58,1);put16(super+60,1);
 	put32(super+76,1);put32(super+84,11);put16(super+88,geometry->inode_size);
 	put32(super+92,profile->compat);put32(super+96,profile->incompat);
@@ -279,6 +312,7 @@ int mkfs_ext4_format(mkfs_disk*disk,enum mkfs_fs_profile requested){
 	put16(super+206,geometry->reserved_gdt);
 	put32(super+224,8);
 	put16(super+254,geometry->desc_size);
+	put32(super+0x108,state.timestamp);
 	put16(super+0x15c,32);put16(super+0x15e,32);
 	if(profile->incompat&EXT4_PROFILE_INCOMPAT_FLEX_BG)super[0x174]=4;
 	if(state.metadata)super[0x175]=1;

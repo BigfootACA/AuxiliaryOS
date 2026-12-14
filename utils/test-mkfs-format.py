@@ -41,12 +41,20 @@ for profile in args.profile or profiles:
         with image.open('rb') as stream:
             stream.seek(start + 1024 + 92)
             assert struct.unpack('<III', stream.read(12)) == profiles[profile]
+            stream.seek(start + 1024 + 32)
+            blocks_per_group, = struct.unpack('<I', stream.read(4))
+            assert blocks_per_group and blocks_per_group % 8 == 0 and blocks_per_group <= 32768
             stream.seek(start + 1024 + 206)
             reserved_gdt, = struct.unpack('<H', stream.read(2))
+            stream.seek(start + 1024 + 44)
+            mtime, wtime = struct.unpack('<II', stream.read(8))
+            stream.seek(start + 1024 + 0x108)
+            mkfs_time, = struct.unpack('<I', stream.read(4))
+            assert mtime == 0 and wtime and wtime == mkfs_time
             blocks = args.size_mib * test_mkfs.MIB // 4096
-            groups = (blocks + 32767) // 32768
+            groups = (blocks + blocks_per_group - 1) // blocks_per_group
             max_blocks = min(0xffffffff, blocks * 1024)
-            reserved_groups = (max_blocks + 32767) // 32768
+            reserved_groups = (max_blocks + blocks_per_group - 1) // blocks_per_group
             expected_gdt = min(1024, (reserved_groups + 63) // 64 - (groups + 63) // 64)
             assert reserved_gdt == (expected_gdt if profile == 'autoinstall' else 0), profile
         mountpoint = directory / 'mount'
@@ -113,4 +121,55 @@ def test_block_list_paging(args):
             test_mkfs.check_partition(device, 'ext4', mountpoint)
         print(f'{count} partitions: target beyond first block-list page passed', flush=True)
 
+
+def test_last_group_boundary(args):
+    with tempfile.TemporaryDirectory(prefix='mkfs-boundary-', dir=test_mkfs.OUTPUT) as temporary:
+        directory = Path(temporary)
+        image = directory / 'disk.img'
+        align = test_mkfs.MIB
+        boundary = 32769 * 4096
+        full_group = 32768 * 4096
+        parts = [
+            (align, boundary),
+            (align + boundary, boundary),
+            (align + 2 * boundary, boundary),
+            (align + 3 * boundary, full_group),
+        ]
+        total = parts[-1][0] + parts[-1][1] + align
+        mbr = bytearray(512)
+        mbr[510:] = b'\x55\xaa'
+        for index, (start, size) in enumerate(parts):
+            struct.pack_into('<B3xII', mbr, 450 + index * 16, 0x83,
+                             start // args.sector, size // args.sector)
+        with image.open('wb') as stream:
+            stream.write(mbr)
+            stream.truncate(total)
+        names = ('autoinstall', 'android-stock', 'android-metadata-csum', 'autoinstall')
+        commands = [(f'{args.tool} /dev/vda{index + 1} api-{name}', 0)
+                    for index, name in enumerate(names)]
+        test_mkfs.guest(directory, image, args.sector, commands)
+        with image.open('rb') as stream:
+            for index in range(3):
+                stream.seek(parts[index][0] + 1024)
+                superblock = stream.read(1024)
+                blocks, = struct.unpack_from('<I', superblock, 4)
+                blocks_per_group, = struct.unpack_from('<I', superblock, 32)
+                assert blocks == 32769
+                assert 0 < blocks_per_group < 32768 and blocks_per_group % 8 == 0
+                assert struct.unpack_from('<III', superblock, 92) == profiles[names[index]]
+            stream.seek(parts[3][0] + 1024)
+            superblock = stream.read(1024)
+            blocks, = struct.unpack_from('<I', superblock, 4)
+            blocks_per_group, = struct.unpack_from('<I', superblock, 32)
+            assert blocks == 32768 and blocks_per_group == 32768
+            assert struct.unpack_from('<III', superblock, 92) == profiles['autoinstall']
+        mountpoint = directory / 'mount'
+        mountpoint.mkdir()
+        for start, size in parts:
+            with test_mkfs.loop_bytes(image, args.sector, start, size) as device:
+                test_mkfs.check_partition(device, 'ext4', mountpoint)
+        print('group boundary: adjusted partial group and exact full group passed', flush=True)
+
+
 test_block_list_paging(args)
+test_last_group_boundary(args)

@@ -46,11 +46,11 @@ typedef struct mkfs_format_info{
 /* UNSPECIFIED queries the profile mask; capabilities apply to a selected profile.
  * struct_size must include supported_profiles. Only complete fields within the
  * caller's buffer are written; absent fields are left untouched. */
-int mkfs_query(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
+extern int mkfs_query(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 	mkfs_format_info*info);
 
 /* Returned strings have static lifetime; the caller must specify a profile. */
-int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
+extern int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 	const char**mount_type,const char**mount_options);
 
 /* size_bytes is block-aligned, or zero to use the whole target partition.
@@ -62,11 +62,11 @@ int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
  * A caller retains fd ownership; these functions never mount or close it.
  * On failure they return negative errno and optionally write a message to
  * error_buffer. */
-int mkfs_format_fd(int fd,const mkfs_format_options*options,
+extern int mkfs_format_fd(int fd,const mkfs_format_options*options,
 	char*error_buffer,size_t error_buffer_size);
 /* The caller must ensure that the filesystem is clean and unmounted, and
  * keep the device exclusively held for the duration of the operation. */
-int mkfs_grow_fd(int fd,const mkfs_format_options*options,
+extern int mkfs_grow_fd(int fd,const mkfs_format_options*options,
 	char*error_buffer,size_t error_buffer_size);
 
 #endif

@@ -133,14 +133,11 @@ int mkfs_format_fd(int fd,const mkfs_format_options*options,
 char*error_buffer,size_t error_buffer_size){
 	mkfs_disk disk={0};
 	mkfs_format_options normalized;
-	const ext4_write_profile*format_profile=NULL;
 	bool opened=false;
 	int error=validate_options(options,&normalized);
 	options=&normalized;
 	if(!error)error=open_disk(fd,options,&disk);
 	if(!error)opened=true;
-	if(!error&&options->filesystem==MKFS_FS_EXT4)
-		format_profile=ext4_profile(options->profile);
 	if(!error){
 		switch(options->filesystem){
 			case MKFS_FS_EXT4:error=mkfs_ext4_format(&disk,options->profile);break;
@@ -152,11 +149,9 @@ char*error_buffer,size_t error_buffer_size){
 	if(!error&&fsync(fd)<0)error=errno;
 	if(error&&opened&&disk.dirty){
 		int cleanup;
-		if(options->filesystem==MKFS_FS_EXT4){
-			if(format_profile)cleanup=mkfs_ext4_format_invalidate(&disk,
-				!!(format_profile->ro_compat&EXT4_PROFILE_RO_SPARSE_SUPER));
-			else cleanup=EINVAL;
-		}else cleanup=mkfs_invalidate(&disk,options->filesystem);
+		if(options->filesystem==MKFS_FS_EXT4)
+			cleanup=mkfs_ext4_format_invalidate(&disk,options->profile);
+		else cleanup=mkfs_invalidate(&disk,options->filesystem);
 		if(cleanup)return report_cleanup_error("format",error,cleanup,
 			error_buffer,error_buffer_size);
 	}
