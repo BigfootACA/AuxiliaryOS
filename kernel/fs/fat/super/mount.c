@@ -331,6 +331,18 @@ static int fat_mark_clean(fat_super*sb){
 	return r;
 }
 
+static int fat_mark_dirty(fat_super*sb){
+	int r=0,flush;
+	if(sb->kind!=FAT_KIND_12){
+		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
+		if((r=fat_entry_get(sb,1,&state))==0&&(state&clean)){
+			r=fat_entry_set(sb,1,state&~clean);
+			if(!r&&(flush=fat_flush_media(sb))!=0)r=flush;
+		}
+	}
+	return r;
+}
+
 static int fat_close_write_session(fat_super*sb){
 	int r=0;
 	if(!sb||sb->read_only)return 0;
@@ -368,20 +380,28 @@ static int fat_umount_cb(filesystem*fs){
 
 int fat_remount_readonly(filesystem*fs){
 	fat_super*sb=fs?fs->userdata:NULL;
+	bool dirty;
 	int r;
 	if(!sb)RET(EINVAL);
 	mutex_lock(&sb->lock);
-	if(sb->read_only)r=0;
-	else{
-		r=fat_fsinfo_sync(sb);
-		if(!r)r=fat_flush_media(sb);
-	}
+	dirty=sb->dirty&&!sb->read_only;
+	r=fat_close_write_session(sb);
 	if(!r&&sb->claimed&&!sb->shared_claim){
 		r=blk_convert_range(sb->disk,sb,sb->claim_start,sb->claim_count,true);
 		if(!r)sb->shared_claim=true;
 	}
-	if(!r&&!sb->read_only)r=fat_mark_clean(sb);
-	if(!r){
+	if(r){
+		int close_error=r;
+		if(dirty){
+			sb->dirty=true;
+			int restore_error=fat_mark_dirty(sb);
+			if(restore_error)close_error=restore_error;
+		}
+		sb->read_only=true;
+		fs->mount_flags|=MS_RDONLY;
+		fs->fixed_flags|=MS_RDONLY;
+		r=close_error;
+	}else{
 		sb->dirty=false;
 		sb->read_only=true;
 		fs->mount_flags|=MS_RDONLY;
