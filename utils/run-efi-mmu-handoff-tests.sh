@@ -5,7 +5,9 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 HEAD="$(git rev-parse HEAD)"
 TREE="$(git rev-parse "HEAD^{tree}")"
+RUN_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf 'HEAD=%s TREE=%s\n' "$HEAD" "$TREE"
+printf 'RUN_UTC=%s\n' "$RUN_UTC"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
@@ -82,7 +84,8 @@ print_case_evidence(){
 	local name="$1" serial="$2" errors
 	errors="$(grep -acE 'WARN|ERROR' "$serial" 2>/dev/null || true)"
 	errors="${errors:-0}"
-	printf 'CASE=%s HEAD=%s TREE=%s WARN_ERROR=%s\n' "$name" "$HEAD" "$TREE" "$errors"
+	printf 'CASE=%s HEAD=%s TREE=%s RUN_UTC=%s WARN_ERROR=%s\n' \
+		"$name" "$HEAD" "$TREE" "$RUN_UTC" "$errors"
 	grep -aE 'WARN|ERROR' "$serial" 2>/dev/null || printf 'WARN|ERROR: none\n'
 }
 runtime_fault_target=()
@@ -135,6 +138,7 @@ if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 1 -m 256M
 		-display none -monitor none -nic none)
 	if [ "$EFI_RUNTIME_RESET" = 0 ];then machine+=(-no-reboot);fi
+	if [ "$EFI_RUNTIME_RESET" = 1 ];then machine+=(-S);fi
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then
 		machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
 	fi
@@ -147,7 +151,8 @@ if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 		--gdb-socket "$case_dir/gdb.sock" -- \
 		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" \
 		-initrd "$LOGDIR/initramfs.cpio" -append "$boot_commandline" -serial stdio \
-		-gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
+		-gdb "unix:$case_dir/gdb.sock,server=on,wait=off" \
+		-qmp "unix:$case_dir/qmp.sock,server=on,wait=off"
 	print_case_evidence "runtime-vector-reset${EFI_RUNTIME_RESET}" "$case_dir/serial.log"
 	printf 'PASS: production EBS retained-vector fault path\n'
 	exit

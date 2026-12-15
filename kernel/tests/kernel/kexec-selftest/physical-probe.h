@@ -52,6 +52,11 @@
 #define KEXEC_PROBE_FAULT_START_OFFSET (KEXEC_PROBE_FAULT_MODE_OFFSET+8)
 #define KEXEC_PROBE_FAULT_END_OFFSET (KEXEC_PROBE_FAULT_START_OFFSET+8)
 #define KEXEC_PROBE_MONOTONIC_BASE_OFFSET (KEXEC_PROBE_FAULT_END_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_CODE_OFFSET (KEXEC_PROBE_MONOTONIC_BASE_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET (KEXEC_PROBE_EXPECTED_CODE_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET (KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET 2048
@@ -65,6 +70,10 @@
 #define KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET 72
 #define KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET 96
 #define KEXEC_PROBE_RS_TABLE_RESET_OFFSET 104
+#define KEXEC_PROBE_RS_TABLE_VIRTUAL_MAP_OFFSET 56
+#define KEXEC_PROBE_RUNTIME_PHYSICAL_OFFSET 8
+#define KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET 16
+#define KEXEC_PROBE_RUNTIME_PAGES_OFFSET 24
 #define KEXEC_PROBE_PSCI_AFFINITY_INFO 0xc4000004
 #define KEXEC_PROBE_PSCI_CPU_ON 0xc4000003
 #define KEXEC_PROBE_PSCI_CPU_OFF 0x84000002
@@ -130,6 +139,11 @@ typedef struct kexec_physical_probe{
 	uint64_t fault_start;
 	uint64_t fault_end;
 	uint64_t monotonic_base;
+	uint64_t expected_code;
+	uint64_t expected_dispatch;
+	uint64_t expected_code_virtual;
+	uint64_t expected_dispatch_virtual;
+	uint64_t runtime_map_slot;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -151,6 +165,11 @@ static_assert(offsetof(kexec_physical_probe,time)==KEXEC_PROBE_TIME_OUTPUT_OFFSE
 static_assert(offsetof(kexec_physical_probe,variable_size)==KEXEC_PROBE_VARIABLE_SIZE_OFFSET,"physical variable size ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_map)==KEXEC_PROBE_RUNTIME_MAP_OFFSET,"physical virtual-map ABI");
 static_assert(offsetof(kexec_physical_probe,monotonic_base)==KEXEC_PROBE_MONOTONIC_BASE_OFFSET,"physical monotonic base ABI");
+static_assert(offsetof(kexec_physical_probe,expected_code)==KEXEC_PROBE_EXPECTED_CODE_OFFSET,"physical expected code ABI");
+static_assert(offsetof(kexec_physical_probe,expected_dispatch)==KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET,"physical expected dispatch ABI");
+static_assert(offsetof(kexec_physical_probe,expected_code_virtual)==KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET,"physical expected code virtual ABI");
+static_assert(offsetof(kexec_physical_probe,expected_dispatch_virtual)==KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET,"physical expected dispatch virtual ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_map_slot)==KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET,"physical runtime map slot ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_count)==KEXEC_PROBE_RUNTIME_COUNT_OFFSET,"runtime descriptor count ABI");
 static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");
@@ -181,6 +200,10 @@ static_assert(offsetof(efi_runtime_services,get_time)==KEXEC_PROBE_RS_TABLE_TIME
 static_assert(offsetof(efi_runtime_services,get_var)==KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET,"virtual GetVariable ABI");
 static_assert(offsetof(efi_runtime_services,get_next_high_mono_count)==KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET,"virtual monotonic ABI");
 static_assert(offsetof(efi_runtime_services,reset_system)==KEXEC_PROBE_RS_TABLE_RESET_OFFSET,"virtual ResetSystem ABI");
+static_assert(offsetof(efi_runtime_services,set_va_map)==KEXEC_PROBE_RS_TABLE_VIRTUAL_MAP_OFFSET,"virtual SetVirtualAddressMap ABI");
+static_assert(offsetof(efi_memory_descriptor,physical_start)==KEXEC_PROBE_RUNTIME_PHYSICAL_OFFSET,"runtime map physical ABI");
+static_assert(offsetof(efi_memory_descriptor,virtual_start)==KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET,"runtime map virtual ABI");
+static_assert(offsetof(efi_memory_descriptor,pages)==KEXEC_PROBE_RUNTIME_PAGES_OFFSET,"runtime map pages ABI");
 static_assert(RESET_SHUTDOWN==KEXEC_PROBE_EFI_RESET_SHUTDOWN,"physical ResetSystem ABI");
 
 extern const uint8_t kexec_physical_probe_start[],kexec_physical_probe_end[];

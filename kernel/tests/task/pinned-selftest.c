@@ -192,6 +192,82 @@ static void scattered_tests(void){
 	mm_pinned_unref(region);
 }
 
+static bool slice_rejected(mm_pinned_region*region,size_t offset,size_t size){
+	mm_pinned_region*slice;
+	errno=0;
+	slice=mm_pinned_slice(region,offset,size);
+	if(slice)mm_pinned_unref(slice);
+	return !slice&&errno==EINVAL;
+}
+
+static void slice_tests(void){
+	mm_pinned_region*parent=mm_pinned_alloc(2),*slice=NULL;
+	mm_struct*mm=NULL;
+	uintn_t base=0,address=0;
+	uint8_t*data;
+	uint32_t value=0x51c3a701,readback=0;
+	check(parent!=NULL,"allocate a parent pinned region for slice tests");
+	if(!parent)return;
+	base=mm_pinned_phys(parent);
+	data=mm_pinned_data(parent);
+	slice=mm_pinned_slice(parent,PAGE_SIZE,2*PAGE_SIZE);
+	check(
+		slice&&mm_pinned_phys(slice)==base+PAGE_SIZE&&
+		mm_pinned_phys_at(slice,0)==base+PAGE_SIZE&&
+		mm_pinned_phys_at(slice,2*PAGE_SIZE-1)==base+3*PAGE_SIZE-1&&
+		mm_pinned_data(slice)==data+PAGE_SIZE&&
+		mm_pinned_size(slice)==2*PAGE_SIZE,
+		"a pinned slice exposes its aligned subrange physical, kernel and size views"
+	);
+	check(
+		slice_rejected(NULL,0,PAGE_SIZE)&&
+		slice_rejected(parent,0,0)&&
+		slice_rejected(parent,1,PAGE_SIZE)&&
+		slice_rejected(parent,PAGE_SIZE,PAGE_SIZE+1)&&
+		slice_rejected(parent,4*PAGE_SIZE,PAGE_SIZE)&&
+		slice_rejected(parent,PAGE_SIZE,4*PAGE_SIZE),
+		"pinned slices reject null, zero, unaligned and out-of-range requests"
+	);
+	if(slice){
+		memcpy(mm_pinned_data(slice),&value,sizeof(value));
+		memcpy(&readback,data+PAGE_SIZE,sizeof(readback));
+		check(readback==value,"a pinned slice aliases its parent backing");
+		mm_pinned_unref(parent);
+		parent=NULL;
+		check(
+			mm_pinned_phys(slice)==base+PAGE_SIZE&&
+			mm_pinned_data(slice)==data+PAGE_SIZE,
+			"a pinned slice keeps its parent backing alive after the parent reference drops"
+		);
+		mm=mm_new();
+		address=VIRT_USER_MMAP_BASE+64*PAGE_SIZE;
+		check(
+			mm&&!mm_map_pinned(mm,address,slice,0,2*PAGE_SIZE,VM_READ|VM_WRITE),
+			"map a pinned slice into user space"
+		);
+		if(mm){
+			readback=0;
+			check(
+				mapping_phys(mm,address)==base+PAGE_SIZE&&
+				mapping_phys(mm,address+PAGE_SIZE)==base+2*PAGE_SIZE&&
+				!mm_copy_from_user(mm,&readback,address,sizeof(readback))&&
+				readback==0x51c3a701,
+				"a mapped slice reads and translates to its parent pages"
+			);
+			value=0x6b2d9c11;
+			check(
+				!mm_copy_to_user(mm,address+PAGE_SIZE+sizeof(uint32_t),&value,sizeof(value))&&
+				!memcmp(mm_pinned_data(slice)+PAGE_SIZE+sizeof(uint32_t),&value,sizeof(value)),
+				"writes through a mapped slice reach the parent backing"
+			);
+			check(!mm_unmap_pinned(mm,address,2*PAGE_SIZE),"release the mapped slice view");
+		}
+	}
+	mm_unref(mm);
+	mm_pinned_unref(slice);
+	mm_pinned_unref(parent);
+}
+
 static int pinned_selftest(void){
 	mm_pinned_region*region=mm_pinned_alloc(2);
 	mm_struct*mm=mm_new(),*child=NULL;
@@ -201,6 +277,7 @@ static int pinned_selftest(void){
 	lookup_lifetime_tests();
 	scattered_tests();
 	resident_protnone_pin_test();
+	slice_tests();
 	check(region&&mm,"create pinned physical backing and an address space");
 	if(!region||!mm)goto done;
 	base=mm_pinned_phys(region);

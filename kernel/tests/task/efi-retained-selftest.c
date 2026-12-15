@@ -246,6 +246,22 @@ static int retained_selftest(void){
 		check(efi_retained_vectors(runtime)==mm_pinned_phys(runtime->code)+
 			EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_TABLE_OFFSET&&
 			!(efi_retained_vectors(runtime)&0x7ff),"fault vectors use the aligned retained code page");
+		runtime->state->fault.reset=EFI_RETAINED_RESET_SMC;
+		runtime->state->fault.cold_reset=UINT64_C(0x84000009);
+		runtime->state->fault.park=1;
+		efi_retained_fault_sync(runtime);
+		uint8_t*policy=(uint8_t*)mm_pinned_data(runtime->image)+
+			EFI_RETAINED_CODE_VECTORS_OFFSET;
+		check(
+			*(uint64_t*)(policy+EFI_RETAINED_VECTOR_RESET_OFFSET)==EFI_RETAINED_RESET_SMC&&
+			*(uint64_t*)(policy+EFI_RETAINED_VECTOR_COLD_RESET_OFFSET)==UINT64_C(0x84000009)&&
+			*(uint64_t*)(policy+EFI_RETAINED_VECTOR_PARK_OFFSET)==1,
+			"retained vector-page policy literals mirror the fault configuration"
+		);
+		runtime->state->fault.reset=EFI_RETAINED_RESET_UNAVAILABLE;
+		runtime->state->fault.cold_reset=0;
+		runtime->state->fault.park=0;
+		efi_retained_fault_sync(runtime);
 	}
 	efi_guid guid={.data1=UINT32_C(0x7abe5310)};
 	const char16 runtime_name[]=L"runtime",boot_name[]=L"boot";
@@ -270,6 +286,29 @@ static int retained_selftest(void){
 		"ResetSystem cannot escape from a pre-Runtime phase"
 	);
 	runtime->state->phase=EFI_RETAINED_PHYSICAL;
+	efi_time disabled_time={0};
+	runtime->state->disabled=1;
+	runtime->state->lock=1;
+	check(
+		efi_retained_invoke(
+			runtime,EFI_RETAINED_GET_TIME,(uintn_t)&disabled_time,0,0,0,0
+		)==EFI_NOT_READY&&runtime->state->lock==1,
+		"a disabled Runtime does not spin on a held state lock"
+	);
+	runtime->state->lock=0;
+	check(
+		efi_retained_invoke(
+			runtime,EFI_RETAINED_GET_TIME,(uintn_t)&disabled_time,0,0,0,0
+		)==EFI_NOT_READY,
+		"a disabled retained Runtime rejects service calls even with a free lock"
+	);
+	runtime->state->disabled=0;
+	check(
+		efi_retained_invoke(
+			runtime,EFI_RETAINED_GET_TIME,(uintn_t)&disabled_time,0,0,0,0
+		)==EFI_SUCCESS,
+		"clearing the disabled flag restores retained Runtime calls"
+	);
 	check(efi_variable_set(domain,runtime_name,&guid,attributes,0,NULL)==EFI_SUCCESS,"remove the original variable after taking its snapshot");
 	uintn_t size=0;
 	uint32_t read_attributes=0,read_value=0;

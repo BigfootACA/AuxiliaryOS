@@ -2800,7 +2800,7 @@ else
 	[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 	BUILD_TARGETS="all test-initramfs-concat.cpio"
 	if group_selected efi-runtime;then
-		BUILD_TARGETS="$BUILD_TARGETS $BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi"
+		BUILD_TARGETS="$BUILD_TARGETS $BUILD_DIR/utils/dump-log $BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi"
 	fi
 	AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
 	AUXINSTALL_GOAL_DIR="$(realpath -ms "$BUILD_DIR")/user"
@@ -6565,7 +6565,7 @@ if group_selected efi-runtime;then
 	runtime_log="$LOGDIR/efi-runtime-vectors.log"
 	: >"$runtime_log"
 	runtime_ok=1
-	for runtime_mode in before after recursive thunk reset;do
+	for runtime_mode in before after recursive thunk reset nested mismatch badreset overlap;do
 		if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" \
 			QEMU_ACCEL="${QEMU_ACCEL:-kvm}" KEXEC_RUNTIME_FAULT="$runtime_mode" \
 			bash "$TOPDIR/utils/run-kexec-physical-tests.sh" >>"$runtime_log" 2>&1;then
@@ -6575,13 +6575,20 @@ if group_selected efi-runtime;then
 	done
 	# The hypervisor level has no hardware here; run it under TCG.
 	runtime_el2_log="$LOGDIR/efi-runtime-el2.log"
-	if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" QEMU_ACCEL=tcg \
-		KEXEC_TARGET_LEVEL=el2 KEXEC_RUNTIME_FAULT=before \
-		bash "$TOPDIR/utils/run-kexec-physical-tests.sh" >"$runtime_el2_log" 2>&1||
-		! grep -aq 'KEXEC_RUNTIME_FAULT_PASS: mode=before ' "$runtime_el2_log";then
-		runtime_ok=0
-		cat "$runtime_el2_log" >>"$runtime_log"
-	fi
+	: >"$runtime_el2_log"
+	for runtime_mode in before recursive reset badreset overlap;do
+		runtime_el2_case_log="$LOGDIR/efi-runtime-el2-$runtime_mode.log"
+		if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" \
+			QEMU_ACCEL=tcg KEXEC_TARGET_LEVEL=el2 \
+			KEXEC_RUNTIME_FAULT="$runtime_mode" \
+			bash "$TOPDIR/utils/run-kexec-physical-tests.sh" \
+			>"$runtime_el2_case_log" 2>&1;then
+			runtime_ok=0
+		fi
+		grep -aq "KEXEC_RUNTIME_FAULT_PASS: mode=$runtime_mode " \
+			"$runtime_el2_case_log"||runtime_ok=0
+		cat "$runtime_el2_case_log" >>"$runtime_el2_log"
+	done
 	for runtime_reset in 0 1;do
 		if ! env -u QEMU_CPU O="$BUILD_DIR" SKIP_BUILD=1 QEMU="$QEMU" \
 			QEMU_ACCEL="${QEMU_ACCEL:-kvm}" EFI_RUNTIME_VECTOR_ONLY=1 \
@@ -6592,7 +6599,7 @@ if group_selected efi-runtime;then
 	done
 	if [ "$runtime_ok" = 1 ]&&grep -aq 'PASS: production EBS switch installed retained vectors and recorded a post-EBS fault' "$runtime_log"&&
 		grep -aq 'PASS: production EBS retained-vector reset path' "$runtime_log";then
-		say "  ok   efi-runtime: retained vectors, write fault, EL2 and reset conduits"
+		say "  ok   efi-runtime: retained vectors, nested faults, EL2 recursive/reset"
 	else
 		echo "FAIL efi-runtime: retained vector production and fault probes"
 		tail -80 "$runtime_log"

@@ -388,15 +388,6 @@ $(O)/utils/efi-fixtures/memory-growth-probe.c.o: $(TOPDIR)/utils/efi-fixtures/me
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/memory-growth-probe.elf: $(O)/utils/efi-fixtures/memory-growth-probe.c.o \
-	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
-		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
-		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
-
-$(O)/utils/efi-fixtures/memory-growth-probe.efi: $(O)/utils/efi-fixtures/memory-growth-probe.elf $(efi-basetools-stamp)
-	"$(efi-basetools)/bin/GenFw" -e UEFI_APPLICATION -o $@ $<
-
 $(O)/utils/efi-fixtures/pmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/pmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_PMU_IRQ_FAULT -Wno-unused-function -c $< -o $@

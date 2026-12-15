@@ -5,7 +5,11 @@
 #include<kernel/core/log.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/pinned-views.h>
 #include"../../uefi/execution/retained-binding-private.h"
+#include"../../uefi/execution/arm64/cpu-state.h"
+#include"../../uefi/execution/boot-exit-private.h"
+#include"../../uefi/domain/domain-private.h"
 
 static unsigned passed,failed;
 
@@ -176,6 +180,80 @@ done:
 	runtime_fixture_release(&fixture[1]);
 }
 
+static bool retained_test_protect(efi_domain*domain,uintn_t address,uint32_t prot){
+	const mm_pinned_view views[2]={
+		{.mm=domain->mm,.address=address,.size=PAGE_SIZE,.prot=prot},
+		{.mm=domain->physical_mm,.address=address,.size=PAGE_SIZE,.prot=prot},
+	};
+	mutex_lock_uninterruptible(&domain->lock);
+	int error=domain->state==EFI_DOMAIN_LIVE?
+		mm_pinned_views_apply(views,ARRAY_SIZE(views),MM_PINNED_VIEWS_PROTECT):EINVAL;
+	if(!error)efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_UPDATED);
+	mutex_unlock(&domain->lock);
+	return !error;
+}
+
+static void test_retained_verification(efi_domain*domain,efi_retained_binding*binding){
+	efi_retained_state*state=binding->runtime->state;
+	efi_execution*image=zalloc(sizeof(*image));
+	if(image)image->domain=domain;
+	if(!check(image&&!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_bind(image),
+		"prepare an active EL1 translation for retained span verification")){
+		free(image);
+		return;
+	}
+	efi_boot_exit exit={
+		.image=image,
+		.runtime=binding,
+		.target={.level=KEXEC_LEVEL_EL1},
+		.mmu={.vbar=efi_execution_retained_vectors(binding)},
+	};
+	const char*reason=NULL;
+	check(
+		efi_boot_exit_verify_retained(&exit,&reason)&&!reason,
+		"retained verification checks complete RX code, RW NX dispatch and RW NX state spans"
+	);
+	uint64_t state_phys=mm_pinned_phys(binding->runtime->data);
+	uint64_t interior=state_phys+(((sizeof(*state)/2)/PAGE_SIZE)*PAGE_SIZE);
+	if(interior==state_phys)interior+=PAGE_SIZE;
+	check(retained_test_protect(domain,state_phys,VM_READ|VM_WRITE|VM_EXEC),
+		"make the retained state span executable for the NX rejection check");
+	check(efi_arm64_cpu_probe_level(image,ARM64_STAGE1_EL1,state_phys,PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC)==0,
+		"the executable retained state page appears in the active EL1 tables");
+	reason=NULL;
+	check(!efi_boot_exit_verify_retained(&exit,&reason)&&reason&&strstr(reason,"executable"),
+		"retained verification rejects an executable state span");
+	check(retained_test_protect(domain,state_phys,VM_READ|VM_WRITE),
+		"restore the retained state span NX permissions");
+	reason=NULL;
+	check(efi_boot_exit_verify_retained(&exit,&reason),
+		"the restored retained state span verifies again");
+	check(retained_test_protect(domain,interior,0),
+		"remove an interior retained state page for the span check");
+	reason=NULL;
+	check(!efi_boot_exit_verify_retained(&exit,&reason)&&reason&&strstr(reason,"state"),
+		"retained verification rejects a missing interior state page");
+	check(retained_test_protect(domain,interior,VM_READ|VM_WRITE),
+		"restore the interior retained state page");
+	reason=NULL;
+	check(efi_boot_exit_verify_retained(&exit,&reason),
+		"the restored interior page verifies again");
+	if(check(state->code_bytes>2*PAGE_SIZE,"retained code spans multiple interior pages")){
+		uint64_t code_interior=state->code+2*PAGE_SIZE;
+		check(retained_test_protect(domain,code_interior,0),
+			"remove an interior retained code page for the span check");
+		reason=NULL;
+		check(!efi_boot_exit_verify_retained(&exit,&reason)&&reason&&strstr(reason,"code"),
+			"retained verification rejects a missing interior code page");
+		check(retained_test_protect(domain,code_interior,VM_READ|VM_EXEC),
+			"restore the interior retained code page");
+		reason=NULL;
+		check(efi_boot_exit_verify_retained(&exit,&reason),
+			"the restored interior code page verifies again");
+	}
+	free(image);
+}
+
 static int binding_selftest(void){
 	passed=failed=0;
 	test_parallel_runtimes();
@@ -216,14 +294,30 @@ static int binding_selftest(void){
 		efi_execution_retained_arm(binding,(kexec_execution_level)0,&key)==EFI_INVALID_PARAMETER,
 		"an invalid destination level cannot arm or mutate retained service state"
 	);
+	binding->runtime->state->disabled=1;
+	binding->runtime->state->reason=EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET;
+	binding->runtime->state->diagnostic.reason=EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET;
+	binding->runtime->state->diagnostic.attempts=7;
 	check(
-		efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,
-		"capture real tables and retained variables without replacing live service entries"
+		efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS&&
+		binding->runtime->state->disabled==0&&
+		binding->runtime->state->reason==EFI_RETAINED_REASON_NONE&&
+		binding->runtime->state->diagnostic.reason==EFI_RETAINED_REASON_NONE&&
+		binding->runtime->state->diagnostic.attempts==0,
+		"arming clears retained disable/reason/diagnostic state and captures real tables"
 	);
 	check(binding->runtime->state->phase==EFI_RETAINED_EXITING,
 		"a successful arm enters the EXITING phase");
 	uintn_t vector_page=efi_execution_retained_vectors(binding)&~(uintn_t)(EFI_RETAINED_PAGE_SIZE-1);
 	uintn_t wrapper_page=binding->runtime->state->wrappers&~(uintn_t)(PAGE_SIZE-1);
+	uint8_t*policy=(uint8_t*)mm_pinned_data(binding->runtime->image)+
+		EFI_RETAINED_CODE_VECTORS_OFFSET;
+	check(
+		*(uint64_t*)(policy+EFI_RETAINED_VECTOR_RESET_OFFSET)==binding->runtime->state->fault.reset&&
+		*(uint64_t*)(policy+EFI_RETAINED_VECTOR_COLD_RESET_OFFSET)==binding->runtime->state->fault.cold_reset&&
+		*(uint64_t*)(policy+EFI_RETAINED_VECTOR_PARK_OFFSET)==binding->runtime->state->fault.park,
+		"the retained vector page mirrors the configured fault reset and park policy"
+	);
 	uint64_t dispatch_value=*(uint64_t*)((uint8_t*)mm_pinned_data(binding->runtime->image)+
 		(binding->runtime->state->dispatch_state-mm_pinned_phys(binding->runtime->image)));
 	check(
@@ -282,6 +376,7 @@ static int binding_selftest(void){
 		)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"an incomplete virtual map cannot publish a partial conversion"
 	);
+	uint64_t saved_second_virtual=virtual_map[1].virtual_start.uintn;
 	virtual_map[1].virtual_start.uintn=virtual_map[0].virtual_start.uintn;
 	check(
 		efi_retained_invoke(
@@ -290,7 +385,7 @@ static int binding_selftest(void){
 		state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"overlapping virtual ranges are rejected without changing the table"
 	);
-	virtual_map[1].virtual_start.uintn=virtual_map[1].physical_start.uintn;
+	virtual_map[1].virtual_start.uintn=saved_second_virtual;
 	virtual_map[0].attribute^=EFI_MEMORY_WB|EFI_MEMORY_UC;
 	check(
 		efi_retained_invoke(
@@ -299,6 +394,50 @@ static int binding_selftest(void){
 		state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"a map proposal cannot change firmware cacheability"
 	);
+	virtual_map[0].attribute^=EFI_MEMORY_WB|EFI_MEMORY_UC;
+	uint64_t code_virtual=0,dispatch_virtual=0;
+	size_t dispatch_index=state->memory_count;
+	for(size_t i=0;i<state->memory_count;i++){
+		const efi_memory_descriptor*d=virtual_map+i;
+		uint64_t start=d->physical_start.uintn,bytes=d->pages*PAGE_SIZE;
+		if(state->code>=start&&state->code-start<bytes)
+			code_virtual=d->virtual_start.uintn+(state->code-start);
+		if(state->dispatch_state>=start&&state->dispatch_state-start<bytes){
+			dispatch_index=i;
+			dispatch_virtual=d->virtual_start.uintn+(state->dispatch_state-start);
+		}
+	}
+	if(check(dispatch_index<state->memory_count&&code_virtual&&dispatch_virtual,
+		"locate the retained code and dispatch descriptors in the virtual map")){
+		uint64_t saved_virtual=virtual_map[dispatch_index].virtual_start.uintn;
+		uint64_t dispatch_start=virtual_map[dispatch_index].physical_start.uintn;
+		virtual_map[dispatch_index].virtual_start.uintn=dispatch_start+UINT64_C(0x400000000);
+		uint64_t mismatch_dispatch=virtual_map[dispatch_index].virtual_start.uintn+
+			(state->dispatch_state-dispatch_start);
+		check(
+			efi_retained_invoke(
+				binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+			)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
+			state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
+			state->diagnostic.reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
+			state->diagnostic.attempts==1&&state->diagnostic.code==state->code&&
+			state->diagnostic.dispatch==state->dispatch_state&&
+			state->diagnostic.code_virtual==code_virtual&&
+			state->diagnostic.dispatch_virtual==mismatch_dispatch,
+			"an RtCode/RtData offset mismatch latches a diagnostic without publishing conversion"
+		);
+		check(
+			efi_retained_invoke(
+				binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+			)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
+			state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
+			state->diagnostic.attempts==2&&state->diagnostic.code_virtual==code_virtual&&
+			state->diagnostic.dispatch_virtual==mismatch_dispatch,
+			"a failed SVAM retry keeps the latched offset diagnostic and physical table"
+		);
+		virtual_map[dispatch_index].virtual_start.uintn=saved_virtual;
+	}
+	test_retained_verification(domain,binding);
 	free(virtual_map);
 	virtual_map=calloc(state->memory_count+1,sizeof(*virtual_map));
 	if(!check(virtual_map!=NULL,"build a virtual map with a runtime MMIO window"))goto done;

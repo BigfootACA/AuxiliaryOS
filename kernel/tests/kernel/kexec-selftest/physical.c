@@ -18,6 +18,7 @@
 #include<platform.h>
 #include"../../../uefi/execution/retained-binding-private.h"
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/mm/cache.h>
 #include"../../../kexec/arm64/handoff-private.h"
 
 typedef struct physical_backend_context{
@@ -141,11 +142,11 @@ static void physical_commit(kexec_plan*plan,void*context){
 	physical_backend_context*backend=context;
 	int error=device_handoff_stop(backend->devices);
 	PANIC_IF(error,"physical probe device DMA stop failed: %d",error);
-	log_debug("confirmed %zu device shutdown participants stopped",device_handoff_count(backend->devices));
+	log_info("confirmed %zu device shutdown participants stopped",device_handoff_count(backend->devices));
 	PANIC_IF(sched_handoff_commit(backend->scheduler),"physical probe scheduler stop failed");
 	error=cpu_shutdown_execute(backend->cpus,1000);
 	PANIC_IF(error,"physical probe CPU_OFF confirmation failed: %d",error);
-	log_debug("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
+	log_info("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
 	arm_disable_exceptions();
 	PANIC_IF(irq_retirement_stop(&backend->interrupts),"physical probe interrupt controller retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(backend->runtime),"production Runtime activation failed after machine shutdown");
@@ -184,12 +185,43 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(runtime_fault_mode){
 		state->fault.park=1;
 		state->fault.reset=EFI_RETAINED_RESET_UNAVAILABLE;
-		if(runtime_fault_mode==4){
+		state->fault.cold_reset=state->cold_reset;
+		if(runtime_fault_mode==4||runtime_fault_mode==6){
 			/* Exercise the production PSCI conduit after the retained fault. */
 			state->fault.park=0;
 			state->fault.reset=state->reset;
 			log_info("KEXEC_RUNTIME_PSCI_EXPECTED: x0=%#llx x1=0",
 				(unsigned long long)state->cold_reset);
+		}
+		if(runtime_fault_mode==8){
+			/* Make the reset instruction itself fault at the active EL. */
+			state->fault.park=0;
+			state->fault.reset=state->reset;
+			uint8_t*page=(uint8_t*)mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET;
+			uint32_t target=state->reset==EFI_RETAINED_RESET_SMC?UINT32_C(0xd4000003):UINT32_C(0xd4000002);
+			bool patched=false;
+			for(size_t offset=EFI_RETAINED_VECTOR_HANDLER_OFFSET;offset+sizeof(uint32_t)<=EFI_RETAINED_VECTOR_TABLE_OFFSET;offset+=sizeof(uint32_t)){
+				if(*(uint32_t*)(page+offset)!=target)continue;
+				*(uint32_t*)(page+offset)=0;
+				patched=true;
+				break;
+			}
+			if(!patched)goto fail;
+			cache_wb_data(page,EFI_RETAINED_PAGE_SIZE);
+			cache_inv_ins(page,EFI_RETAINED_PAGE_SIZE);
+			log_info("KEXEC_RUNTIME_FAULT_BADRESET: reset=%llu fault_insn=0x00000000",
+				(unsigned long long)state->fault.reset);
+		}
+		if(runtime_fault_mode==9){
+			/* Let a losing fault reach the valid PSCI reset if it falls through. */
+			state->fault.park=0;
+			state->fault.reset=state->reset;
+		}
+		if(runtime_fault_mode==6){
+			/* The handler's first RtData access must take a nested fault. */
+			uint8_t*page=(uint8_t*)mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET;
+			*(uint64_t*)(page+EFI_RETAINED_VECTOR_STATE_OFFSET)=UINT64_C(0xdead00000000);
+			cache_wb_data(page,EFI_RETAINED_PAGE_SIZE);
 		}
 	}
 	efi_retained_reset_conduit conduit=physical_el2||physical_smc?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
@@ -242,6 +274,29 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 				*image_outputs[n]=address+offset;
 		}
 	}
+	if(runtime_fault_mode==7){
+		for(size_t i=0;i<probe->runtime_count;i++){
+			efi_memory_descriptor*descriptor=probe->runtime_map+i;
+			if(
+				state->dispatch_state>=descriptor->physical_start.uintn&&
+				state->dispatch_state-descriptor->physical_start.uintn<
+					descriptor->pages*PAGE_SIZE
+			)descriptor->virtual_start.uintn=descriptor->physical_start.uintn+
+				UINT64_C(0x300000000);
+		}
+	}
+	probe->expected_code=state->code;
+	probe->expected_dispatch=state->dispatch_state;
+	probe->runtime_map_slot=state->runtime+offsetof(efi_runtime_services,set_va_map);
+	for(size_t i=0;i<probe->runtime_count;i++){
+		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
+		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE,offset;
+		if(state->code>=start&&(offset=state->code-start)<bytes)
+			probe->expected_code_virtual=descriptor->virtual_start.uintn+offset;
+		if(state->dispatch_state>=start&&(offset=state->dispatch_state-start)<bytes)
+			probe->expected_dispatch_virtual=descriptor->virtual_start.uintn+offset;
+	}
+	if(!probe->expected_code_virtual||!probe->expected_dispatch_virtual)goto fail;
 	if(!probe->image_function||!probe->image_rodata||!probe->image_data)goto fail;
 	probe->virtual_runtime=state->runtime+UINT64_C(0x300000000);
 	return binding;
@@ -268,6 +323,10 @@ static int kexec_physical_selftest(void){
 		else if(!strcmp(fault,"recursive"))runtime_fault_mode=3;
 		else if(!strcmp(fault,"reset"))runtime_fault_mode=4;
 		else if(!strcmp(fault,"thunk"))runtime_fault_mode=5;
+		else if(!strcmp(fault,"nested"))runtime_fault_mode=6;
+		else if(!strcmp(fault,"mismatch"))runtime_fault_mode=7;
+		else if(!strcmp(fault,"badreset"))runtime_fault_mode=8;
+		else if(!strcmp(fault,"overlap"))runtime_fault_mode=9;
 	}
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
@@ -413,6 +472,10 @@ static int kexec_physical_selftest(void){
 	}
 	if((error=kexec_plan_quiesce(plan)))goto done;
 	if(runtime_fault_mode==3)runtime->runtime->state->fault.count=1;
+	if(runtime_fault_mode==9){
+		runtime->runtime->state->fault.magic=0;
+		runtime->runtime->state->fault.count=EFI_RETAINED_FAULT_CLAIM_BASE;
+	}
 	log_debug("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);
 done:

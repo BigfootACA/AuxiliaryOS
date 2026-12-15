@@ -4,6 +4,7 @@
 #include<kernel/core/asm.h>
 #include"physical-probe.h"
 #include"../../../kexec/arm64/handoff-private.h"
+#include"../../../uefi/retained/image/retained-state.h"
 
 #if defined(KEXEC_PROBE_EL2)
 #define kexec_physical_probe_start kexec_physical_el2_probe_start
@@ -361,6 +362,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cmp w0, #KEXEC_PROBE_EFI_NOT_FOUND
 	b.ne .Lprobe_fail
 	str x27, [x26, #KEXEC_PROBE_RUNTIME_ATTRIBUTE_OFFSET]
+	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
+	cmp x1, #7
+	b.eq .Lprobe_runtime_mismatch
 	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
 	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
 	mul x0, x0, x1
@@ -371,6 +375,12 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cbnz x0, .Lprobe_fail
 	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
 	cmp x1, #2
+	b.eq .Lprobe_runtime_fault
+	cmp x1, #6
+	b.eq .Lprobe_runtime_fault
+	cmp x1, #8
+	b.eq .Lprobe_runtime_fault
+	cmp x1, #9
 	b.eq .Lprobe_runtime_fault
 	/* Use the converted public table, not the former host's dispatcher.
 	 * Thunks, code and state have distinct virtual displacements. */
@@ -463,11 +473,182 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b.ne .Lprobe_fail
 	adr x20, .Lprobe_success
 	b .Lprobe_output
+.Lprobe_runtime_mismatch:
+	/* A generic validation failure followed by an RtCode/RtData offset
+	 * mismatch must promote the diagnostic, then a corrected map must
+	 * succeed without losing the latched offset details. */
+	ldr x25, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
+	add x20, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x27, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET]
+.Lprobe_mismatch_find:
+	cbz x25, .Lprobe_fail
+	ldr x1, [x20, #KEXEC_PROBE_RUNTIME_PHYSICAL_OFFSET]
+	ldr x2, [x20, #KEXEC_PROBE_RUNTIME_PAGES_OFFSET]
+	lsl x2, x2, #12
+	sub x3, x27, x1
+	cmp x3, x2
+	b.lo .Lprobe_mismatch_found
+	add x20, x20, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	sub x25, x25, #1
+	b .Lprobe_mismatch_find
+.Lprobe_mismatch_found:
+	ldr x21, [x20, #KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET]
+	ldr x22, [x19, #KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET]
+	ldr x1, [x19, #KEXEC_PROBE_EXPECTED_CODE_OFFSET]
+	sub x1, x27, x1
+	add x22, x22, x1
+	/* Corrupt the physical GetTime entry so the first SVAM fails pointer
+	 * validation (MAP_INVALID) with an otherwise correct map. */
+	ldr x23, [x19, #KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET]
+	sub x23, x23, #(KEXEC_PROBE_RS_TABLE_VIRTUAL_MAP_OFFSET-KEXEC_PROBE_RS_TABLE_TIME_OFFSET)
+	ldr x24, [x23]
+	movz x1, #0xdead
+	movk x1, #0xbeef, lsl #16
+	movk x1, #0xdead, lsl #32
+	movk x1, #0xbeef, lsl #48
+	str x1, [x23]
+	str x22, [x20, #KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET]
+	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
+	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mul x0, x0, x1
+	mov x2, #1
+	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	probe_runtime_call
+	movz x2, #0x0011
+	movk x2, #0x8000, lsl #48
+	cmp x0, x2
+	b.ne .Lprobe_fail
+	str x24, [x23]
+	ldr x26, [x19, #KEXEC_PROBE_RUNTIME_STATE_OFFSET]
+	ldr w3, [x26, #EFI_RETAINED_STATE_PHASE_OFFSET]
+	cmp w3, #2 /* EFI_RETAINED_PHYSICAL */
+	b.ne .Lprobe_fail
+	ldr w3, [x26, #EFI_RETAINED_STATE_REASON_OFFSET]
+	cmp w3, #1 /* EFI_RETAINED_REASON_MAP_INVALID */
+	b.ne .Lprobe_fail
+	add x27, x26, #EFI_RETAINED_STATE_DIAGNOSTIC_OFFSET
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_REASON_OFFSET]
+	cmp w3, #1
+	b.ne .Lprobe_fail
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_ATTEMPTS_OFFSET]
+	cmp w3, #1
+	b.ne .Lprobe_fail
+	/* Retry with the wrong displacement: the offset failure must promote
+	 * the diagnostic even though the generic reason latched first. */
+	str x21, [x20, #KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET]
+	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
+	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mul x0, x0, x1
+	mov x2, #1
+	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	probe_runtime_call
+	movz x2, #0x0011
+	movk x2, #0x8000, lsl #48
+	cmp x0, x2
+	b.ne .Lprobe_fail
+	ldr x26, [x19, #KEXEC_PROBE_RUNTIME_STATE_OFFSET]
+	ldr w3, [x26, #EFI_RETAINED_STATE_REASON_OFFSET]
+	cmp w3, #2
+	b.ne .Lprobe_fail
+	ldr w3, [x26, #EFI_RETAINED_STATE_PHASE_OFFSET]
+	cmp w3, #2 /* EFI_RETAINED_PHYSICAL */
+	b.ne .Lprobe_fail
+	ldr w3, [x26, #EFI_RETAINED_STATE_DISABLED_OFFSET]
+	cbnz w3, .Lprobe_fail
+	add x27, x26, #EFI_RETAINED_STATE_DIAGNOSTIC_OFFSET
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_REASON_OFFSET]
+	cmp w3, #2
+	b.ne .Lprobe_fail
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_ATTEMPTS_OFFSET]
+	cmp w3, #2
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_CODE_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_CODE_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_DISPATCH_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_CODE_VIRTUAL_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_DISPATCH_VIRTUAL_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	/* The public SetVirtualAddressMap entry must still be the physical wrapper. */
+	ldr x4, [x19, #KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET]
+	ldr x5, [x4]
+	ldr x6, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	cmp x5, x6
+	b.ne .Lprobe_fail
+	/* Runtime calls remain usable while conversion stays unpublished. */
+	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
+	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_TIME_OFFSET]
+	probe_runtime_call
+	cbnz x0, .Lprobe_fail
+	/* The corrected map must succeed and retain the offset diagnostic
+	 * after the transient state reason is cleared. */
+	str x22, [x20, #KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET]
+	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
+	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mul x0, x0, x1
+	mov x2, #1
+	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	probe_runtime_call
+	cbnz x0, .Lprobe_fail
+	ldr x26, [x19, #KEXEC_PROBE_RUNTIME_STATE_OFFSET]
+	ldr w3, [x26, #EFI_RETAINED_STATE_PHASE_OFFSET]
+	cmp w3, #4 /* EFI_RETAINED_VIRTUAL */
+	b.ne .Lprobe_fail
+	ldr w3, [x26, #EFI_RETAINED_STATE_REASON_OFFSET]
+	cbnz w3, .Lprobe_fail
+	add x27, x26, #EFI_RETAINED_STATE_DIAGNOSTIC_OFFSET
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_REASON_OFFSET]
+	cmp w3, #2
+	b.ne .Lprobe_fail
+	ldr w3, [x27, #EFI_RETAINED_DIAGNOSTIC_ATTEMPTS_OFFSET]
+	cmp w3, #2
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_CODE_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_CODE_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_DISPATCH_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_CODE_VIRTUAL_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	ldr x4, [x27, #EFI_RETAINED_DIAGNOSTIC_DISPATCH_VIRTUAL_OFFSET]
+	ldr x5, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET]
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	adr x20, .Lprobe_mismatch_message
+	b .Lprobe_output
 .Lprobe_runtime_fault:
 	/* The retained vector park mode records the fault and keeps this probe
 	 * stopped for an external dump. A return means the injection failed. */
 	DECL_ASM_FUNC(kexec_physical_probe_fault_start)
 	mov x15,#0x1515
+	/* Distinct x17 and TPIDRRO_EL0 markers for vector-entry preservation. */
+	movz x17, #0x1717
+	movk x17, #0x1717, lsl #16
+	movk x17, #0x1717, lsl #32
+	movk x17, #0x1717, lsl #48
+	movz x4, #0xace0
+	movk x4, #0x2468, lsl #16
+	movk x4, #0x9bdf, lsl #32
+	movk x4, #0x1357, lsl #48
+	msr tpidrro_el0, x4
 	ldr x1,[x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
 	cmp x1,#5
 	b.ne .Lprobe_runtime_fault_unmapped
@@ -496,6 +677,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	str w22, [x21]
 	b .Lprobe_string
 .Lprobe_off:
+	adr x1, .Lprobe_mismatch_message_end
+	cmp x20, x1
+	b.eq .Lprobe_park
 	dsb sy
 	mov x0, #KEXEC_PROBE_EFI_RESET_SHUTDOWN
 	mov x1, #0
@@ -549,6 +733,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
+.Lprobe_mismatch_message:
+	.asciz "KEXEC_RUNTIME_SVAM_MIXED_PASS reason=2 attempts=2 phase=4\r\n"
+.Lprobe_mismatch_message_end:
 .balign 16
 END_ASM_FUNC(kexec_physical_probe_start)
 DECL_ASM_VAR(kexec_physical_probe_end)
