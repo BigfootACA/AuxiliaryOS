@@ -159,6 +159,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_REGULATOR_AXP),$(O)/kernel/tests/dr
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hwmon-sensor-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-gen3-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-tm-gen3-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_ADC_QCOM),$(O)/kernel/tests/drivers/qcom-adc-acpi-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-pon-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-rtc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-temp-selftest.c.o

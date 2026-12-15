@@ -63,6 +63,8 @@ extern bool acpi_dt_find_reserved_region(
 	const void*fdt,const char*name,const char*compatible,struct acpi_dt_reserved_region*region
 );
 extern bool acpi_dt_is_mmio(const void*fdt,int node);
+extern bool acpi_dt_address_alias(const void*fdt,int node,const char*name,const char*aliases,int length);
+extern int acpi_dt_interrupt_entry(const void*fdt,int node,size_t index,int*controller,const uint32_t**cells,int*count);
 extern int acpi_dt_get_interrupt(const void*fdt,int node,size_t index,uint32_t*gsi,uint32_t*flags);
 extern int acpi_dt_resolve_interrupt(const void*fdt,int controller,const uint32_t*cells,int count,uint32_t*gsi,uint32_t*flags);
 extern size_t acpi_dt_interrupt_count(const void*fdt,int node);

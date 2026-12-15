@@ -102,7 +102,7 @@ void acpi_dt_context_destroy(acpi_dt_context*context){
 	acpi_dt_index_release();
 }
 
-static const driver_acpi_ops*driver_in(const char*list,int length,const acpi_dt_owner*owners,size_t count,bool*found){
+static const driver_acpi_ops*driver_in(const char*list,int length,const acpi_dt_owner*owners,size_t count,const char**found){
 	for(unsigned only=0;only<2;only++)for(int used=0;used<length;used+=(int)strlen(list+used)+1){
 		const char*compatible=list+used;
 		for(size_t i=0;i<count;i++){
@@ -110,10 +110,10 @@ static const driver_acpi_ops*driver_in(const char*list,int length,const acpi_dt_
 			if(!owner->matches||owner->describe_only!=(bool)only)continue;
 			for(const of_match*match=owner->matches;match->compatible;match++){
 				if(strcmp(match->compatible,compatible))continue;
-				*found=true;
+				if(found)*found=compatible;
 				for(const driver_acpi_ops*ops=owner->ops;ops;ops=ops->dt_next)
 					if(ops->dt_describe||ops->dt_end)return ops;
-				return NULL;
+				if(found)return NULL;
 			}
 		}
 	}
@@ -123,11 +123,13 @@ static const driver_acpi_ops*driver_in(const char*list,int length,const acpi_dt_
 /* Real drivers take precedence over description-only fallbacks. */
 static const driver_acpi_ops*driver_for(const void*fdt,int node,const acpi_dt_owner*owners,size_t count){
 	int own,length;
-	bool found=false;
+	const char*found=NULL;
 	const char*list=acpi_dt_compatible(fdt,node,&length);
 	if(!list)return NULL;
 	if(!fdt_getprop(fdt,node,"compatible",&own)||own<0||own>length)own=length;
 	const driver_acpi_ops*ops=driver_in(list,own,owners,count,&found);
+	if(!ops&&found&&own<length&&acpi_dt_address_alias(fdt,node,found,list+own,length-own))
+		return driver_in(list+own,length-own,owners,count,NULL);
 	return found?ops:driver_in(list+own,length-own,owners,count,&found);
 }
 

@@ -235,6 +235,49 @@ def amplifier(source, output):
     return cases.run()
 
 
+def haptics(source, output):
+    cases = Cases(source, output, AMPLIFIER)
+    left = f"{AMPLIFIER_BUS}/amplifier@34"
+    right = f"{AMPLIFIER_BUS}/amplifier@37"
+
+    def pair(dtb):
+        fdtput(dtb, "-t", "s", left, "compatible", "awinic,haptic_hv_l")
+        fdtput(dtb, "-t", "s", right, "compatible", "awinic,haptic_hv_r")
+        controller = str(phandle(dtb, "/soc/pinctrl@f100000"))
+        fdtput(dtb, "-t", "u", left, "irq-gpio", controller, "96", "0")
+        fdtput(dtb, "-t", "u", right, "irq-gpio", controller, "163", "0")
+
+    def explicit_irq(dtb):
+        pair(dtb)
+        controller = str(phandle(dtb, "/soc/pinctrl@f100000"))
+        fdtput(dtb, "-t", "u", left, "interrupt-parent", controller)
+        fdtput(dtb, "-t", "u", left, "interrupts", "96", "1")
+        fdtput(dtb, "-d", right, "irq-gpio")
+        fdtput(dtb, "-t", "u", right, "interrupts-extended", controller, "163", "8")
+
+    def missing_irq(dtb):
+        pair(dtb)
+        fdtput(dtb, "-d", right, "irq-gpio")
+
+    def disabled(dtb):
+        pair(dtb)
+        fdtput(dtb, "-t", "s", left, "status", "disabled")
+        fdtput(dtb, "-t", "s", right, "status", "disabled")
+
+    cases.add("haptics-pair", pair, {"HAPT._HID": "CLFN000B", "HAPT._STA": 15},
+              resources={"HAPT": (r'I2cSerialBusV2 \(0x0034,(?s:.*?)I2cSerialBusV2 \(0x0037,'
+                                  r'(?s:.*?)GpioIo \((?s:.*?)0x0078(?s:.*?)GpioIo \((?s:.*?)0x0080'
+                                  r'(?s:.*?)GpioInt \(Edge, ActiveLow,(?s:.*?)0x0060'
+                                  r'(?s:.*?)GpioInt \(Edge, ActiveLow,(?s:.*?)0x00A3',)})
+    cases.add("haptics-explicit", explicit_irq, {"HAPT._HID": "CLFN000B"},
+              resources={"HAPT": (r'GpioInt \(Edge, ActiveHigh,(?s:.*?)0x0060'
+                                  r'(?s:.*?)GpioInt \(Level, ActiveLow,(?s:.*?)0x00A3',)})
+    cases.add("haptics-disabled", disabled, {"HAPT._HID": None})
+    cases.add("haptics-missing-irq", missing_irq, {"HAPT._HID": None},
+              warnings=("has no usable interrupt GPIO", "HAPT is not published"))
+    return cases.run()
+
+
 def dispatch(source, output):
     directory = output / "dispatch"
     directory.mkdir(parents=True, exist_ok=True)
@@ -273,7 +316,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier):
+    for group in (dispatch, touchscreen, backlight, amplifier, haptics):
         failed, run = group(source, output)
         failures += failed
         checks += run

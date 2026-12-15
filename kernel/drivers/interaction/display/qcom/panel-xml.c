@@ -2,8 +2,8 @@
 /* The display driver's panel XML, written from a downstream DSI panel node. */
 
 #define TAG "panel-xml"
+#include<defines.h>
 #include<kernel/firmware/acpi-dt.h>
-#include<kernel/core/log.h>
 #include"panel-dsc.h"
 #include"panels.h"
 #include"../../../connections/pinctrl/qcom/qcom-msm/acpi.h"
@@ -203,7 +203,7 @@ static size_t panel_rates(const void*fdt,int panel,const panel_timing*timings,si
 				 * the display driver returns to at that rate. */
 				if(at<count&&rates[at].timing->rate==rate){
 					if(rates[at].vfp!=vfp)
-						log_debug("calibrated %u Hz VFP %u ignored for native VFP %u",rate,vfp,rates[at].vfp);
+						acpi_dt_info("calibrated %u Hz VFP %u ignored for native VFP %u",rate,vfp,rates[at].vfp);
 					break;
 				}
 				rates[at]=(panel_rate){rate,vfp,vbp,hfp,timings+t};

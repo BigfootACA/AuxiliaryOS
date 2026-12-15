@@ -314,7 +314,7 @@ static int interrupt_cells(const void*fdt,int controller){
 	return (int)fdt32_to_cpu(*cells);
 }
 
-static int interrupt_entry(const void*fdt,int node,size_t index,int*controller,const uint32_t**cells,int*count){
+int acpi_dt_interrupt_entry(const void*fdt,int node,size_t index,int*controller,const uint32_t**cells,int*count){
 	int length;
 	const uint32_t*list=fdt_getprop(fdt,node,"interrupts-extended",&length);
 	if(list){
@@ -387,7 +387,7 @@ int acpi_dt_resolve_interrupt(const void*fdt,int controller,const uint32_t*cells
 int acpi_dt_get_interrupt(const void*fdt,int node,size_t index,uint32_t*gsi,uint32_t*flags){
 	const uint32_t*cells;
 	int controller,count;
-	int error=interrupt_entry(fdt,node,index,&controller,&cells,&count);
+	int error=acpi_dt_interrupt_entry(fdt,node,index,&controller,&cells,&count);
 	return error?error:acpi_dt_resolve_interrupt(fdt,controller,cells,count,gsi,flags);
 }
 
@@ -395,7 +395,7 @@ size_t acpi_dt_interrupt_count(const void*fdt,int node){
 	const uint32_t*cells;
 	int controller,count;
 	size_t entries=0;
-	while(!interrupt_entry(fdt,node,entries,&controller,&cells,&count))entries++;
+	while(!acpi_dt_interrupt_entry(fdt,node,entries,&controller,&cells,&count))entries++;
 	return entries;
 }
 

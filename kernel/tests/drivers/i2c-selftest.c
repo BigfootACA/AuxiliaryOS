@@ -672,6 +672,26 @@ static int test_i2c_bind_order_and_absent(void){
 		}
 	}
 
+	/* An address mismatch is not a probe result. An actual ENOTSUP still
+	 * counts as an inconclusive result, as checked in both orders above. */
+	{
+		i2c_client mixed={
+			.adapter=&dummy_adapter,
+			.addr=0x2e,
+			.name="mixed-client",
+			.of_node={.fdt=&tree,.node=fdt_path_offset(tree,"/bus/mixed@2e")},
+		};
+		mixed_notsup_drv.probe_addr=0x2f;
+		if(i2c_register_driver(&mixed_absent_drv)||i2c_register_driver(&mixed_notsup_drv))failed++;
+		else if(i2c_register_client(&mixed))failed++;
+		else{
+			if(mixed.driver||!i2c_of_node_absent(&mixed.of_node))failed++;
+			if(i2c_unregister_client(&mixed))failed++;
+		}
+		if(mixed_notsup_drv.registered&&i2c_unregister_driver(&mixed_notsup_drv))failed++;
+		if(mixed_absent_drv.registered&&i2c_unregister_driver(&mixed_absent_drv))failed++;
+	}
+
 	/* More than 32 matching drivers: every match must still be tried. */
 	{
 		enum { MANY_DECLINING = 34 };

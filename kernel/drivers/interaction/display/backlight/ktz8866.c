@@ -575,7 +575,6 @@ static int ktz_presence_probe(i2c_client*client,const i2c_device_id*id){
 	int r;
 	(void)id;
 	if(unlikely(!client))return EINVAL;
-	if(client->addr!=KTZ_GENERIC_ADDRESS)return ENOTSUP;
 	r=i2c_smbus_read_byte_data(client,KTZ_DEVICE_ID,&chip_id);
 	log_debug("presence probe 0x%02x: %s (id 0x%02x)",client->addr,strerror(r),r?0:chip_id);
 	if(r==ENXIO||r==EREMOTEIO)return ENODEV;
@@ -592,6 +591,7 @@ static const i2c_device_id ktz_presence_ids[]={
 
 static i2c_driver ktz_presence_driver={
 	.name="ktz8866-presence",
+	.probe_addr=KTZ_GENERIC_ADDRESS,
 	.id_table=ktz_presence_ids,
 	.of_match_table=ktz_presence_matches,
 	.probe=ktz_presence_probe,

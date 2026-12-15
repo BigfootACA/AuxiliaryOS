@@ -29,6 +29,18 @@
 #define MCA_MAX_GAUGES 2
 #define MCA_DEFAULT_SPEED 100000
 #define PMGK_MAX_DEPS 8
+#define UCSI_GLINK_COMPATIBLE "qcom,ucsi-glink"
+#define ALTMODE_GLINK_COMPATIBLE "qcom,altmode-glink"
+#define ALTMODE_DEVICE_NAME "UCS0"
+#define ALTMODE_PATH "\\_SB.UCS0"
+#define ALTMODE_HID "CLFN000C"
+#define ALTMODE_BUFFER "PANB"
+#define ALTMODE_BUFFER_PATH "\\_SB.UCS0.PANB"
+#define ALTMODE_BUFFER_SIZE 16
+#define ALTMODE_NOTIFY_METHOD "UPAN"
+#define ALTMODE_READ_METHOD "GPAN"
+#define ALTMODE_ACK_METHOD "PACK"
+#define ALTMODE_CHANGED 0x80
 #define GAUGE_HID "CLFN0007"
 #define GAUGE_DEVICE_PREFIX "BAT"
 #define GAUGE_STA 0x1f
@@ -197,7 +209,14 @@ static void ucsi_add_transfer_method(aml_bytes*device,const char*name,bool write
 	aml_bytes_free(&body);
 }
 
-static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
+static bool ucsi_reserve_mailbox(acpi_dt_context*context,uint64_t*mailbox){
+	int error=context->services.reserve_page?context->services.reserve_page(context->services.context,mailbox):ENOSYS;
+	if(!error&&*mailbox>UINT32_MAX)error=ERANGE;
+	if(error)acpi_dt_warn("no mailbox page for %s: %d",UCSI_DEVICE_NAME,error);
+	return !error;
+}
+
+static void ucsi_add(aml_bytes*scope,uint64_t mailbox){
 	static const aml_dsm_function functions[]={
 		{.function=0,.kind=AML_DSM_RETURN_BUFFER,.bytes=ucsi_dsm_functions,.size=sizeof(ucsi_dsm_functions)},
 		{.function=1,.kind=AML_DSM_RETURN_METHOD,.method=UCSI_WRITE_METHOD},
@@ -206,13 +225,6 @@ static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
 		{.function=4,.kind=AML_DSM_RETURN_INTEGER,.value=1},
 	};
 	aml_bytes device,connector,resources;
-	uint64_t mailbox;
-	int error=context->services.reserve_page?context->services.reserve_page(context->services.context,&mailbox):ENOSYS;
-	if(!error&&mailbox>UINT32_MAX)error=ERANGE;
-	if(error){
-		acpi_dt_warn("no mailbox page for %s: %d",UCSI_DEVICE_NAME,error);
-		return;
-	}
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",UCSI_HID);
 	aml_gen_name_string8(&device,"_CID",UCSI_CID);
@@ -324,12 +336,13 @@ static void pmic_glink_add_ports(aml_bytes*device){
 	aml_bytes_free(&body);
 }
 
-static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter){
-	aml_bytes body,arg,link,battery,check,zero;
+static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter,const char*second){
+	aml_bytes body,arg,link,battery,other,check,zero;
 	aml_bytes_init(&body);
 	aml_bytes_init(&arg);
 	aml_bytes_init(&link);
 	aml_bytes_init(&battery);
+	aml_bytes_init(&other);
 	aml_bytes_init(&check);
 	aml_bytes_init(&zero);
 	aml_gen_arg(&arg,0);
@@ -339,6 +352,11 @@ static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter){
 	aml_gen_integer(&zero,0);
 	aml_gen_store(&body,&arg,&link);
 	aml_gen_notify(&body,&battery,&check);
+	if(second){
+		aml_gen_name_ref(&other,second);
+		aml_gen_notify(&body,&other,&check);
+	}
+	aml_bytes_free(&other);
 	aml_gen_return(&body,&zero);
 	aml_gen_method(device,PMGK_LINK_METHOD,1,false,&body);
 	aml_bytes_free(&zero);
@@ -350,6 +368,76 @@ static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter){
 }
 
 static int pmic_glink_node;
+
+static bool pmic_glink_has_child(const void*fdt,int node,const char*compatible){
+	int child;
+	fdt_for_each_subnode(child,fdt,node)
+		if(acpi_dt_is_compatible(fdt,child,compatible)&&acpi_dt_is_enabled(fdt,child))return true;
+	return false;
+}
+
+/* PMGK hands each pin assignment notification to UCS0, which reads it back and acknowledges through PMGK. */
+static void altmode_add_pmic_glink_part(aml_bytes*device){
+	aml_bytes body,source,target,value;
+	aml_bytes_init(&body);
+	aml_bytes_init(&source);
+	aml_bytes_init(&target);
+	aml_gen_arg(&source,0);
+	aml_gen_name_ref(&target,ALTMODE_BUFFER_PATH);
+	aml_gen_store(&body,&source,&target);
+	aml_bytes_free(&target);
+	aml_bytes_free(&source);
+	aml_bytes_init(&target);
+	aml_bytes_init(&value);
+	aml_gen_name_ref(&target,ALTMODE_PATH);
+	aml_gen_integer(&value,ALTMODE_CHANGED);
+	aml_gen_notify(&body,&target,&value);
+	aml_bytes_free(&value);
+	aml_bytes_free(&target);
+	aml_bytes_init(&value);
+	aml_gen_integer(&value,0);
+	aml_gen_return(&body,&value);
+	aml_bytes_free(&value);
+	aml_gen_method(device,ALTMODE_NOTIFY_METHOD,1,false,&body);
+	aml_bytes_free(&body);
+}
+
+static void altmode_add(aml_bytes*scope){
+	aml_bytes device,body,value,target;
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",ALTMODE_HID);
+	aml_gen_name_integer(&device,"_UID",0);
+	aml_gen_name_integer(&device,"_STA",0x0f);
+	dsdt_add_dependency(&device,UCSI_DEPENDENCY);
+	aml_bytes_init(&value);
+	aml_gen_sized_buffer(&value,ALTMODE_BUFFER_SIZE);
+	aml_gen_name_bytes(&device,ALTMODE_BUFFER,&value);
+	aml_bytes_free(&value);
+	aml_bytes_init(&body);
+	aml_bytes_init(&value);
+	aml_gen_name_ref(&value,ALTMODE_BUFFER);
+	aml_gen_return(&body,&value);
+	aml_bytes_free(&value);
+	aml_gen_method(&device,ALTMODE_READ_METHOD,0,false,&body);
+	aml_bytes_free(&body);
+	aml_bytes_init(&body);
+	aml_bytes_init(&target);
+	aml_bytes_init(&value);
+	aml_gen_name_ref(&target,UCSI_DEPENDENCY);
+	aml_gen_arg(&value,0);
+	aml_gen_notify(&body,&target,&value);
+	aml_bytes_free(&value);
+	aml_bytes_init(&value);
+	aml_gen_integer(&value,0);
+	aml_gen_return(&body,&value);
+	aml_bytes_free(&value);
+	aml_bytes_free(&target);
+	aml_gen_method(&device,ALTMODE_ACK_METHOD,1,false,&body);
+	aml_bytes_free(&body);
+	aml_gen_device(scope,ALTMODE_DEVICE_NAME,&device);
+	aml_bytes_free(&device);
+	acpi_dt_info("%s is %s",ALTMODE_DEVICE_NAME,ALTMODE_HID);
+}
 
 static void pmic_glink_begin(aml_bytes*scope,acpi_dt_context*context){
 	pmic_glink_node=-1;
@@ -364,9 +452,12 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	aml_bytes device,resources;
 	const char*dependencies[PMGK_MAX_DEPS];
 	size_t count;
-	bool gauges=false;
+	bool gauges=false,ucsi,altmode;
+	uint64_t mailbox=0;
 	int node=pmic_glink_node;
 	if(node<0)return;
+	ucsi=pmic_glink_has_child(context->fdt,node,UCSI_GLINK_COMPATIBLE);
+	altmode=pmic_glink_has_child(context->fdt,node,ALTMODE_GLINK_COMPATIBLE);
 	for(count=0;count<ARRAY_SIZE(pmgk_dependencies);count++)dependencies[count]=pmgk_dependencies[count];
 	aml_bytes_init(&resources);
 	if(acpi_dt_is_compatible(context->fdt,node,MCA_COMPATIBLE)){
@@ -383,8 +474,10 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
 	pmic_glink_add_ports(&device);
-	pmic_glink_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH);
-	if(gauges)ucsi_add_pmic_glink_part(&device);
+	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);
+	pmic_glink_add_link_state(&device,gauges&&ucsi?UCSI_PATH:PMBM_PATH,!gauges&&ucsi?UCSI_PATH:NULL);
+	if(ucsi)ucsi_add_pmic_glink_part(&device);
+	if(altmode)altmode_add_pmic_glink_part(&device);
 	dsdt_add_tree_compatible_id(&device);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,PMGK_DEVICE_NAME,&device);
@@ -400,10 +493,9 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	else pmic_glink_add_link_gated_status(&device,PMBM_LOADED_PATH);
 	aml_gen_device(scope,PMBM_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
-	if(gauges){
-		pmic_glink_add_gauges(scope,context);
-		ucsi_add(scope,context);
-	}
+	if(gauges)pmic_glink_add_gauges(scope,context);
+	if(ucsi)ucsi_add(scope,mailbox);
+	if(altmode)altmode_add(scope);
 	acpi_dt_info(
 		"%s is %s, %s is %s (%s)",PMGK_DEVICE_NAME,PMGK_HID,PMBM_DEVICE_NAME,PMBM_HID,
 		fdt_get_name(context->fdt,node,NULL)

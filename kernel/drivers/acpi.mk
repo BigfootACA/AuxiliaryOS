@@ -14,6 +14,7 @@ driver-acpi-sources := \
 	kernel/drivers/interaction/input/fingerprint/goodix-gf3656.c \
 	kernel/drivers/sound/codecs/fs19xx.c \
 	kernel/drivers/sound/codecs/aw882xx.c \
+	kernel/drivers/interaction/input/aw8693x-acpi.c \
 	kernel/drivers/soc/dma/qcom-gpi/acpi.c \
 	kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi-gpio.c \
 	kernel/drivers/interaction/display/qcom/acpi.c \
@@ -113,6 +114,7 @@ driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/remoteproc/fastrpc.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/interaction/input/fingerprint/goodix-gf3656.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/sound/codecs/fs19xx.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/sound/codecs/aw882xx.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/interaction/input/aw8693x-acpi.c
 driver-acpi-$(CONFIG_DMA_QCOM) += kernel/drivers/soc/dma/qcom-gpi/acpi.c
 driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi-gpio.c
 driver-acpi-$(CONFIG_DISPLAY_MSM) += kernel/drivers/interaction/display/qcom/acpi.c

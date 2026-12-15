@@ -125,6 +125,8 @@ struct i2c_driver{
 	i2c_remove_fn remove;
 	i2c_driver*next;
 	bool registered;
+	/* Optional fixed client address. Zero leaves ID and OF matching unrestricted. */
+	unsigned int probe_addr;
 };
 #define HAVE_i2c_driver
 #endif

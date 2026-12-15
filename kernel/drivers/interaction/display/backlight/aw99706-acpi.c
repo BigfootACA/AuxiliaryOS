@@ -47,6 +47,7 @@ static void aw99706_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	bool published=false;
 	if(!claimed)return;
 	for(int node=acpi_dt_next_owned(context,&aw99706_acpi,-1);node>=0;node=acpi_dt_next_owned(context,&aw99706_acpi,node)){
+		if(context->services.absent&&context->services.absent(context->services.context,node))continue;
 		if(published)
 			acpi_dt_warn("%s is a second %s; not published",fdt_get_name(context->fdt,node,NULL),AW99706_HID);
 		else published=aw99706_add(scope,context,node);

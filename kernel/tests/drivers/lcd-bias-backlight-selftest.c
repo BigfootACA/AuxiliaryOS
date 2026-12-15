@@ -61,6 +61,7 @@ typedef struct bias_fixture{
 	pinctrl_dev*pins;
 	i2c_client clients[CHIPS];
 	i2c_client absent_bl;
+	i2c_client absent_aw;
 	i2c_client late;
 	i2c_client probing;
 	uint8_t regs[CHIPS][256];
@@ -290,6 +291,9 @@ static int fixture_init(bias_fixture*f){
 	node=fdt_add_subnode(f->tree,bus,"absent-bl@11");
 	if(node<0||fdt_setprop_string(f->tree,node,"compatible","i2c-backlight"))return EIO;
 	if(fdt_setprop_u32(f->tree,node,"reg",0x11))return EIO;
+	node=fdt_add_subnode(f->tree,bus,"absent-bl@76");
+	if(node<0||fdt_setprop_string(f->tree,node,"compatible","i2c-backlight"))return EIO;
+	if(fdt_setprop_u32(f->tree,node,"reg",0x76))return EIO;
 	r=dsi_fixture_build(f->tree);
 	if(r)return r;
 	f->regs[BIAS][0x04]=0x01;
@@ -329,6 +333,12 @@ static int fixture_init(bias_fixture*f){
 	f->absent_bl.of_node=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/absent-bl@11")};
 	strlcpy(f->absent_bl.name,"lcd-bias-model-absent-bl",sizeof(f->absent_bl.name));
 	r=i2c_register_client(&f->absent_bl);
+	if(r)return r;
+	f->absent_aw.adapter=&f->empty_adapter;
+	f->absent_aw.addr=0x76;
+	f->absent_aw.of_node=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/bus/absent-bl@76")};
+	strlcpy(f->absent_aw.name,"lcd-bias-model-absent-aw",sizeof(f->absent_aw.name));
+	r=i2c_register_client(&f->absent_aw);
 	if(r)return r;
 	return 0;
 }
@@ -389,6 +399,7 @@ static bool aml_contains(const aml_bytes*aml,const char*needle){
 
 static void ktz8866_acpi_cases(bias_fixture*f){
 	extern const driver_acpi_ops ktz8866_acpi;
+	extern const driver_acpi_ops aw99706_acpi;
 	acpi_dt_context*ctx=zalloc(sizeof(*ctx));
 	int bus=fdt_path_offset(f->tree,"/bus");
 	if(!ctx||bus<0){
@@ -401,6 +412,20 @@ static void ktz8866_acpi_cases(bias_fixture*f){
 	(void)acpi_namespace_record(&ctx->namespace,bus,DSDT_SYSTEM_BUS,"I2C0");
 	ctx->services.absent=test_i2c_node_absent;
 	ctx->services.context=&f->tree;
+
+	/* Both generic backlight probes are registered on the empty bus. */
+	{
+		acpi_dt_claim claim={.node=f->absent_aw.of_node.node,.ops=&aw99706_acpi};
+		aml_bytes scope;
+		check(!f->absent_aw.driver&&i2c_of_node_absent(&f->absent_aw.of_node),
+			"an unrelated presence probe does not mask a NACK at 0x76");
+		aml_bytes_init(&scope);
+		ctx->claims=&claim;
+		ctx->claim_count=1;
+		aw99706_acpi.dt_end(&scope,ctx,1);
+		check(!scope.size&&!aml_contains(&scope,"CLFN0008"),"absent 0x76 has no ACPI device");
+		aml_bytes_free(&scope);
+	}
 
 	/* Absent generic backlight at 0x11: ktz8866_acpi.dt_end must omit CLFN0006. */
 	{
@@ -596,6 +621,10 @@ static int unregister_or_keep(bias_fixture*f,i2c_client*client,bool always_on){
 
 static int fixture_cleanup(bias_fixture*f){
 	int r;
+	if(f->absent_aw.registered){
+		r=i2c_unregister_client(&f->absent_aw);
+		if(r)return r;
+	}
 	if(f->absent_bl.registered){
 		r=i2c_unregister_client(&f->absent_bl);
 		if(r)return r;

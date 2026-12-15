@@ -5,6 +5,23 @@
 	#address-cells = <1>;
 	#size-cells = <1>;
 
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+
+	pmic-glink {
+		compatible = "qcom,pmic-glink";
+		ucsi { compatible = "qcom,ucsi-glink"; };
+		altmode { compatible = "qcom,altmode-glink"; };
+	};
+
 	bus {
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -12,6 +29,21 @@
 		lent@11 {
 			compatible = "i2c-backlight";
 			reg = <0x11>;
+		};
+
+		lent-more@76 {
+			compatible = "i2c-backlight", "vendor,other";
+			reg = <0x76>;
+		};
+
+		bt@2a {
+			compatible = "qcom,peach-bt";
+			reg = <0x2a>;
+		};
+
+		lent@76 {
+			compatible = "i2c-backlight";
+			reg = <0x76>;
 		};
 
 		own@20 {

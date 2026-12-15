@@ -221,6 +221,19 @@ static int bus_address(const void*fdt,int node,uint32_t*address){
 	return 0;
 }
 
+/* Only an address-qualified alias can supply the descriptor for a
+ * probe-only owner. Leave ordinary compatible precedence unchanged. */
+bool acpi_dt_address_alias(const void*fdt,int node,const char*name,const char*list,int length){
+	uint32_t address;
+	if(bus_address(fdt,node,&address))return false;
+	for(size_t i=0;i<ARRAY_SIZE(aliases);i++){
+		const downstream_alias*alias=aliases+i;
+		if(alias->address&&alias->address==address&&!strcmp(name,alias->compatible)&&
+			lists(list,length,alias->upstream))return true;
+	}
+	return false;
+}
+
 size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int length,const char**upstream,size_t max){
 	size_t count=0;
 	const char*addressed=NULL;

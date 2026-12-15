@@ -89,6 +89,7 @@ static const of_match*match_of(i2c_driver*drv,i2c_client*client){
 }
 
 static bool client_matches(i2c_driver*drv,i2c_client*client,const i2c_device_id**id,const of_match**of){
+	if(drv->probe_addr&&drv->probe_addr!=client->addr)return false;
 	*of=match_of(drv,client);
 	*id=match_id(drv,client);
 	return *of||*id;

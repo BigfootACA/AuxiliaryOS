@@ -3,6 +3,7 @@
 
 #include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
+#include"adc-acpi.h"
 
 #define ADC_DEVICE_PREFIX "ADC"
 #define ADC_DEVICE_SHORT "AD"
@@ -20,6 +21,7 @@
 #define ADC_FULLSCALE_CODE 0x70E4
 #define ADC_FULLSCALE_UV 1875000
 #define ADC_FULLRATIOMETRIC_CODE 0x4000
+#define ADC_GEN4_FULLRATIOMETRIC_CODE 0xFFFF
 #define ADC_READ_TIMEOUT_US 500000
 #define ADC_LDO_SETTLING_US 67
 #define ADC_PMIC_INDEX 0
@@ -170,8 +172,9 @@ static void adc_gen_integers(aml_bytes*package,const uint64_t*values,size_t coun
 	aml_bytes_free(&members);
 }
 
-static bool adc_gen_channel(aml_bytes*channels,const void*fdt,int child){
+bool qcom_adc_acpi_gen_channel(aml_bytes*channels,const void*fdt,int child){
 	aml_bytes members;
+	bool gen4;
 	const char*label;
 	uint32_t reg,channel,value,numerator=1,denominator=1;
 	uint32_t settle=0,average=0,decimation=ADC_DECIMATION_MEDIUM;
@@ -216,7 +219,9 @@ static bool adc_gen_channel(aml_bytes*channels,const void*fdt,int child){
 	aml_gen_integer(&members,(reg>>ADC_SID_SHIFT)&ADC_SID_MASK);
 	aml_gen_integer(&members,pull_up);
 	aml_gen_string(&members,table);
-	aml_gen_package(channels,12,&members);
+	gen4=calibration==ADC_CAL_RATIOMETRIC&&fdt_getprop(fdt,child,"qcom,adc5-gen4",NULL);
+	if(gen4)aml_gen_integer(&members,ADC_GEN4_FULLRATIOMETRIC_CODE);
+	aml_gen_package(channels,gen4?13:12,&members);
 	aml_bytes_free(&members);
 	acpi_dt_info(
 		"%s sid %u ch 0x%x scale %u/%u method %u",
@@ -267,7 +272,7 @@ static size_t adc_gen_config(aml_bytes*config,const void*fdt,int node,bool uses_
 	aml_bytes_init(&channels);
 	fdt_for_each_subnode(child,fdt,node){
 		if(channel_count>=ADC_MAX_CHANNELS)break;
-		if(adc_gen_channel(&channels,fdt,child))channel_count++;
+		if(qcom_adc_acpi_gen_channel(&channels,fdt,child))channel_count++;
 	}
 	if(!channel_count){
 		aml_bytes_free(&channels);
