@@ -307,6 +307,58 @@ out:
 	return r;
 }
 
+static int fat_gate_remount_claim_failure(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	fat_super*sb;
+	uint64_t claim_start;
+	uint32_t state=0;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
+	r=fat_gate_mount(td,"fat-gate-claim-failure","rw",0,&folder,&fs);
+	if(r)goto out;
+	sb=fs->userdata;
+	ok&=fat_gate_check(sb&&sb->dirty,
+		"writable FAT marks the volume dirty before remount");
+	if(!sb)goto failed;
+	r=fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+	if(r)goto out;
+	claim_start=sb->claim_start;
+	sb->claim_start++;
+	r=fs->drv->write_gate->remount_readonly(fs);
+	ok&=fat_gate_check(r==EINVAL,
+		"FAT remount reports a failed range-claim conversion");
+	r=fat_test_image_entry_get(td,FAT_KIND_16,0,1,&state);
+	ok&=fat_gate_check(!r&&sb->dirty&&!(state&0x8000U),
+		"failed FAT claim conversion leaves the on-media dirty marker set");
+	sb->claim_start=claim_start;
+	filesystem_write_fallback(fs);
+	r=fs->drv->write_gate->fallback(fs);
+	ok&=fat_gate_check(!r&&sb->shared_claim&&sb->read_only,
+		"restore read-only cleanup after the failed conversion");
+	ok&=fat_gate_check(!filesystem_umount(folder),
+		"unmount FAT after failed claim conversion");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+	goto out;
+failed:
+	r=EIO;
+out:
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int fat_gate_selftest(void){
 	int r=0,e;
 	if((e=fat_gate_readonly_fallback())&&!r)r=e;
@@ -314,6 +366,7 @@ static int fat_gate_selftest(void){
 	if((e=fat_gate_dirty_volume(FAT_KIND_16,"fat-gate-dirty16"))&&!r)r=e;
 	if((e=fat_gate_dirty_volume(FAT_KIND_32,"fat-gate-dirty32"))&&!r)r=e;
 	if((e=fat_gate_remount_readonly())&&!r)r=e;
+	if((e=fat_gate_remount_claim_failure())&&!r)r=e;
 	if((e=fat_gate_poison())&&!r)r=e;
 	if((e=fat_gate_nongated())&&!r)r=e;
 	log_info("FAT write gate self test: %s",r?"failed":"passed");
