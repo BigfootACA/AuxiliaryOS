@@ -57,13 +57,13 @@ def main():
                        (journal_block(extents, logical) + 1) * block_size]
             if be32(raw, 0) == MAGIC and be32(raw, 4) == REVOKE:
                 revokes[be32(raw, 8)] = be32(raw, 16)
-    if 1 not in revokes or 3 not in revokes:
+    if 0 not in revokes or 2 not in revokes:
         raise SystemExit("journal is missing its revoke records")
-    home = revokes[1]
+    home = revokes[0]
     payload = data[home * block_size:(home + 1) * block_size]
     if not payload.startswith(LATEST) or payload.startswith(OLDER):
         raise SystemExit("revoke replay did not apply the later block reuse")
-    same_home = revokes[3]
+    same_home = revokes[2]
     same_payload = data[same_home * block_size:(same_home + 1) * block_size]
     if same_payload.startswith(SAME):
         raise SystemExit("same-sequence revoke record was ignored")

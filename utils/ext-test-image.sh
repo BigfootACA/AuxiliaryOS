@@ -11,20 +11,25 @@ set -eu
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 SECTORS_PER_IMAGE=32768
-PARTITION_STARTS=(2048 34816 67584 100352)
-CRASH_PARTITION_START=133120
-ORPHAN_PARTITION_START=165888
-ANDROID_STARTS=(198656 329728)
+EXT4_SECTORS=49152
+EXT4_EXTRA_SECTORS=$((EXT4_SECTORS-SECTORS_PER_IMAGE))
+PARTITION_STARTS=(2048 34816 67584 116736)
+CRASH_PARTITION_START=149504
+ORPHAN_PARTITION_START=182272
+ANDROID_STARTS=(215040 346112)
 ANDROID_SECTORS=131072
-CORRUPT_BLOCK_PARTITION_START=460800
-CORRUPT_INODE_PARTITION_START=493568
-REVOKE_PARTITION_START=526336
-PROJECT_PARTITION_START=559104
-OWNED_PARTITION_START=591872
-CASEFOLD_PARTITION_START=624640
+CORRUPT_BLOCK_PARTITION_START=477184
+CORRUPT_INODE_PARTITION_START=509952
+REVOKE_PARTITION_START=542720
+PROJECT_PARTITION_START=575488
+OWNED_PARTITION_START=608256
+CASEFOLD_PARTITION_START=641024
 CASEFOLD_SECTORS=131072
-ORPHAN_RECOVERY_PARTITION_START=755712
-DISK_SECTORS=788992
+ORPHAN_RECOVERY_PARTITION_START=772096
+INODE128_PARTITION_START=804864
+UUID_PARTITION_START=837632
+NOLARGE_PARTITION_START=870400
+DISK_SECTORS=903680
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -41,10 +46,10 @@ need(){
 }
 
 extract_partition(){
-	local disk="$1" index="$2" output="$3"
-	dd if="$disk" of="$output" bs=1M iflag=skip_bytes,count_bytes \
-		skip="$((PARTITION_STARTS[$index]*512))" \
-		count="$((SECTORS_PER_IMAGE*512))" \
+	local disk="$1" index="$2" output="$3" sectors="$SECTORS_PER_IMAGE"
+	[ "$index" != 2 ]||sectors="$EXT4_SECTORS"
+	dd if="$disk" of="$output" bs=512 \
+		skip="${PARTITION_STARTS[$index]}" count="$sectors" \
 		status=none
 }
 
@@ -77,7 +82,9 @@ create_casefold_image(){
 	# read-only; leaving them out keeps this fixture's rw rejection
 	# attributable to the casefold feature alone.
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
-		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^resize_inode,^metadata_csum,casefold,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^resize_inode,'\
+'^metadata_csum,casefold,sparse_super,large_file,filetype,dir_index,'\
+'ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
 		"$image"
 	debugfs -w -R 'mkdir /normal' "$image" >/dev/null 2>&1
 	debugfs -w -R 'mkdir /casefold' "$image" >/dev/null 2>&1
@@ -94,7 +101,7 @@ create_casefold_image(){
 }
 
 create_disk(){
-	local disk="$1" work cleanup payload acl long_target image index type mkfs_type features block blocksize sectors
+	local disk="$1" work cleanup payload acl long_target image index type mkfs_type features block blocksize sectors image_sectors
 	local capdir tail_count tail_i htree_i orphan_a orphan_b
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
@@ -124,27 +131,33 @@ with open(sys.argv[1], "wb") as acl_file:
 		'label: gpt' \
 		'unit: sectors' \
 		'' \
-		'2048,32768,linux' \
-		'34816,32768,linux' \
-		'67584,32768,linux' \
-		'100352,32768,linux' \
-		'133120,32768,linux' \
-		'165888,32768,linux' \
-		'198656,131072,linux' \
-		'329728,131072,linux' \
-		'460800,32768,linux' \
-		'493568,32768,linux' \
-		'526336,32768,linux' \
-		'559104,32768,linux' \
-		'591872,32768,linux' \
-		'624640,131072,linux' \
-		'755712,32768,linux' | sfdisk --quiet "$disk"
+		"${PARTITION_STARTS[0]},$SECTORS_PER_IMAGE,linux" \
+		"${PARTITION_STARTS[1]},$SECTORS_PER_IMAGE,linux" \
+		"${PARTITION_STARTS[2]},$EXT4_SECTORS,linux" \
+		"${PARTITION_STARTS[3]},$SECTORS_PER_IMAGE,linux" \
+		"$CRASH_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$ORPHAN_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"${ANDROID_STARTS[0]},$ANDROID_SECTORS,linux" \
+		"${ANDROID_STARTS[1]},$ANDROID_SECTORS,linux" \
+		"$CORRUPT_BLOCK_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$CORRUPT_INODE_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$REVOKE_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$PROJECT_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$OWNED_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$CASEFOLD_PARTITION_START,$CASEFOLD_SECTORS,linux" \
+		"$ORPHAN_RECOVERY_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$INODE128_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$UUID_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$NOLARGE_PARTITION_START,$SECTORS_PER_IMAGE,linux" | \
+		sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
 		mkfs_type="$type"
 		image="$work/$type.img"
-		truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+		image_sectors="$SECTORS_PER_IMAGE"
+		[ "$type" != ext4 ]||image_sectors="$EXT4_SECTORS"
+		truncate -s "$((image_sectors*512))" "$image"
 		features='^dir_index'
 		if [ "$type" = ext4 ];then
 			# Exercise the normal ext4 feature set: checksums and their
@@ -152,34 +165,38 @@ with open(sys.argv[1], "wb") as acl_file:
 			# internal journal. Orphan-file recovery is outside this driver.
 			features='^orphan_file,resize_inode'
 		fi
-		if [ "$type" = ext4-journal ];then
+		if [ "$type" = ext4 ];then
+			# Keep enough inodes for a directory index with an indirect level.
+			mke2fs -q -F -t "$type" -b 4096 -N 12000 -O "$features" "$image"
+		elif [ "$type" = ext4-journal ];then
 			mkfs_type=ext4
 			features='^dir_index,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink'
-		fi
-		if [ "$type" = ext4 ];then
-			mke2fs -q -F -t "$mkfs_type" -b 4096 -O "$features" "$image"
-		elif [ -n "$features" ];then
 			mke2fs -q -F -t "$mkfs_type" -O "$features" "$image"
 		else
-			mke2fs -q -F -t "$mkfs_type" "$image"
+			mke2fs -q -F -t "$type" -O "$features" "$image"
 		fi
 		debugfs -w -R "write $payload fixture.txt" "$image" >/dev/null 2>&1
 		if [ "$type" = ext4 ];then
 			blocksize=$(dumpe2fs -h "$image" 2>/dev/null|awk '/^Block size:/ {print $3}')
 			[ -n "$blocksize" ]
 			debugfs -w -R 'mkdir /htree' "$image" >/dev/null 2>&1
-			debugfs -w -R "write $payload /htree/entry-000" "$image" >/dev/null 2>&1
 			: >"$work/htree.cmd"
-			htree_i=1
-			while [ "$htree_i" -lt 300 ];do
-				printf 'write /dev/null /htree/entry-%03d\n' "$htree_i" >>"$work/htree.cmd"
+			htree_i=0
+			while [ "$htree_i" -lt 9000 ];do
+			if [ "$htree_i" = 0 ]||[ "$htree_i" = 519 ]||[ "$htree_i" = 8999 ];then
+					printf 'write %s /htree/htree-%03d-%0220d\n' \
+						"$payload" "$htree_i" "$htree_i" >>"$work/htree.cmd"
+				else
+					printf 'write /dev/null /htree/htree-%03d-%0220d\n' \
+						"$htree_i" "$htree_i" >>"$work/htree.cmd"
+				fi
 				htree_i=$((htree_i+1))
 			done
 			debugfs -w -f "$work/htree.cmd" "$image" >/dev/null 2>&1
 			e2fsck -fyD "$image" >/dev/null 2>&1||:
 			e2fsck -fn "$image" >/dev/null
 			debugfs -R 'htree_dump /htree' "$image" 2>/dev/null|\
-				grep -q 'Number of entries (count):'
+				grep -q 'Indirect levels: 1'
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
 				debugfs -w -R "write $O/user/ktests.stripped.elf caps-exec" "$image" >/dev/null 2>&1
 				debugfs -w -R 'sif caps-exec mode 0100755' "$image" >/dev/null 2>&1
@@ -268,11 +285,11 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -w -f "$work/tail.cmd" "$image" >/dev/null 2>&1
 			[ "$(debugfs -R 'stat /tail' "$image" 2>/dev/null|awk '/Size:/ {print $NF;exit}')" = "$blocksize" ]
 			head -c $((8*blocksize)) /dev/zero|tr '\0' Z >"$work/fragmented"
-			debugfs -w -R "write $payload /freeblock" "$image" >/dev/null 2>&1
 			debugfs -w -R "write $work/fragmented /fragmented" "$image" >/dev/null 2>&1
-			debugfs -w -R 'punch /fragmented 1 2' "$image" >/dev/null 2>&1
-			debugfs -w -R 'punch /fragmented 5 6' "$image" >/dev/null 2>&1
-			debugfs -w -R 'rm /freeblock' "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 0 0' "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 2 2' "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 4 4' "$image" >/dev/null 2>&1
+			debugfs -w -R 'punch /fragmented 6 6' "$image" >/dev/null 2>&1
 			e2fsck -fn "$image" >/dev/null
 		fi
 		if [ "$type" = ext4-journal ];then
@@ -305,7 +322,9 @@ with open(sys.argv[1], "wb") as acl_file:
 	image="$work/android-stock.img"
 	truncate -s "$((ANDROID_SECTORS*512))" "$image"
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
-		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,'\
+'^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,'\
+'has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
 		"$image"
 	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
 	fill_android_groups "$image"
@@ -314,7 +333,9 @@ with open(sys.argv[1], "wb") as acl_file:
 	image="$work/android-meta.img"
 	truncate -s "$((ANDROID_SECTORS*512))" "$image"
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
-		-O '^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,^uninit_bg,metadata_csum,64bit,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,quota' \
+		-O '^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,'\
+'^uninit_bg,metadata_csum,64bit,sparse_super,large_file,filetype,'\
+'dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,quota' \
 		"$image"
 	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
 	fill_android_groups "$image"
@@ -347,7 +368,9 @@ with open(sys.argv[1], "wb") as acl_file:
 	image="$work/owned.img"
 	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
-		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,'\
+'^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,'\
+'has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
 		"$image"
 	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
 	debugfs -w -R "write $payload /owned" "$image" >/dev/null 2>&1
@@ -376,6 +399,31 @@ with open(sys.argv[1], "wb") as acl_file:
 	[ "$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^First orphan inode: *//p')" = "$orphan_a" ]
 	dd if="$image" of="$disk" bs=512 \
 		seek="$ORPHAN_RECOVERY_PARTITION_START" conv=notrunc status=none
+	image="$work/inode128.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -I 128 \
+		-O '^orphan_file,^metadata_csum_seed,^dir_nlink,^extra_isize' \
+		"$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /owned128" "$image" >/dev/null 2>&1
+	e2fsck -fn "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$INODE128_PARTITION_START" conv=notrunc status=none
+	image="$work/uuid.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,resize_inode' "$image"
+	debugfs -w -R "write $payload /before-uuid" "$image" >/dev/null 2>&1
+	e2fsck -fn "$image" >/dev/null
+	tune2fs -U random "$image" >/dev/null 2>&1
+	e2fsck -fn "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$UUID_PARTITION_START" conv=notrunc status=none
+	image="$work/nolarge.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,^large_file,resize_inode' "$image"
+	debugfs -w -R "write $payload /small" "$image" >/dev/null 2>&1
+	e2fsck -fn "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$NOLARGE_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -449,7 +497,10 @@ verify_disk(){
 			status=1
 		fi
 		if [ "$type" = ext4 ];then
-			for entry in /htree/created /htree/entry-000 /tail/last;do
+			htree_first="$(printf 'htree-000-%0220d' 0)"
+			htree_last="$(printf 'htree-8999-%0220d' 8999)"
+			for entry in /htree/created "/htree/$htree_first" \
+				"/htree/$htree_last" /tail/last;do
 				if ! debugfs -R "stat $entry" "$image" 2>/dev/null|\
 					grep -q '^Inode:';then
 					echo "ext4 regression fixture $entry is missing" >&2
@@ -609,6 +660,46 @@ verify_disk(){
 			status=1
 		fi
 	done
+	image="$work/inode128.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$INODE128_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "128-byte inode image verification failed" >&2
+		status=1
+	fi
+	if [ "$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Inode size: *//p')" != 128 ];then
+		echo "128-byte inode fixture lost its inode size" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned128' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "128-byte inode fixture is missing /owned128" >&2
+		status=1
+	fi
+	image="$work/uuid.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$UUID_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "tune2fs UUID image verification failed" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /before-uuid' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "UUID fixture is missing /before-uuid" >&2
+		status=1
+	fi
+	image="$work/nolarge.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$NOLARGE_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "no-large-file image verification failed" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /small' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "no-large-file fixture is missing /small" >&2
+		status=1
+	fi
 	return "$status"
 }
 

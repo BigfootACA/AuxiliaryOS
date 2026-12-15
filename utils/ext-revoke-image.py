@@ -151,9 +151,9 @@ def main():
         (journal_block(extents, 0) + 1) * block_size
     ]
     sequence = 0xffffffff
-    sequence_b = 1
-    sequence_c = 2
-    sequence_d = 3
+    sequence_b = 0
+    sequence_c = 1
+    sequence_d = 2
     marker_a = bytearray(block_size)
     marker_c = bytearray(block_size)
     marker_d = bytearray(block_size)

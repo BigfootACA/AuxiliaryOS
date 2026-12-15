@@ -73,6 +73,25 @@ def journal_block(extents, logical):
     raise RuntimeError(f"journal block {logical} is not mapped")
 
 
+def crash_inode(image):
+    result = subprocess.run(
+        ["debugfs", "-R", "stat /crash.txt", image],
+        check=True, text=True, capture_output=True,
+    )
+    match = re.search(r"Inode:\s*(\d+)", result.stdout)
+    if not match:
+        raise RuntimeError("cannot parse the crash fixture inode")
+    return int(match.group(1))
+
+
+def update_super_csum(data):
+    superblock = bytearray(data[1024:2048])
+    if u32(superblock, 100) & 0x400:
+        struct.pack_into("<I", superblock, 1020,
+                         crc32c(0xFFFFFFFF, superblock[:1020]))
+    data[1024:2048] = superblock
+
+
 def changed_blocks(before, after, block_size, blocks_count):
     changed = []
     for block in range(blocks_count):
@@ -158,22 +177,23 @@ def main():
             ["debugfs", "-w", "-R", f"write {payload} /crash.txt", after],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        orphan = crash_inode(after)
         before_data = open(image, "rb").read()
-        after_data = open(after, "rb").read()
+        after_data = bytearray(open(after, "rb").read())
+        struct.pack_into("<I", after_data, 1024 + 232, orphan)
+        update_super_csum(after_data)
+        after_bytes = bytes(after_data)
         block_size = 1024 << u32(before_data, 1024 + 24)
         blocks_count = u32(before_data, 1024 + 4)
         if u32(before_data, 1024 + 96) & 0x80:
             blocks_count |= u32(before_data, 1024 + 336) << 32
         extents = journal_extents(after)
-        changed = changed_blocks(before_data, after_data, block_size,
+        changed = changed_blocks(before_data, after_bytes, block_size,
                                  blocks_count)
         if not changed:
             raise RuntimeError("debugfs changed no metadata")
         crash = bytearray(before_data)
-        build_transaction(crash, after_data, extents, changed, block_size)
-        super_block = 1024 // block_size
-        first = super_block * block_size
-        crash[first:first + block_size] = after_data[first:first + block_size]
+        build_transaction(crash, after_bytes, extents, changed, block_size)
         superblock = bytearray(crash[1024:2048])
         set_recovery(superblock)
         crash[1024:2048] = superblock
