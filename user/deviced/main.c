@@ -10,8 +10,49 @@ extern int32_t deviced_firmware(int,ipcbus_call*,const ipcbus_message*,void*);
 
 static int32_t devices(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	hw_service*s=ctx;
+	ipcbus_result result={0};
+	struct ipcbus_call_subject subject;
+	bool detail=false;
+	ipcbus_writer writer;
+	ipcbus_writer request;
+	int rc,e;
 	(void)bus;
-	return hw_call(s->backend,call,m,"/kernel/device","ListPage",m->value);
+	if(ipcbus_call_subject_get(call,&subject)<0)return -errno;
+	detail=subject.role==AUX_ROLE_ADMIN||
+		(subject.role==AUX_ROLE_SERVICE&&!strcmp(subject.unit,"deviced"));
+	ipcbus_writer_init(&request,NULL,0);
+	if(m->value.at)ipcbus_write_view(&request,m->value);
+	else ipcbus_write_null(&request);
+	rc=request.error?-1:ipcbus_call_method_writer(s->backend,"/kernel/device","ListPage",&request,&result);
+	ipcbus_writer_fini(&request);
+	if(rc<0)return -errno;
+	if(result.status<0){e=-result.status;goto out;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
+	ipcbus_view entries=ipcbus_view_get(result.value,"entries");
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view row=ipcbus_view_at(entries,i);
+		ipcbus_write_map_begin(&writer);
+		for(size_t j=0;j<ipcbus_view_count(row);j++){
+			const char*key=ipcbus_view_key_at(row,j,NULL);
+			if(!detail&&strcmp(key,"Id")&&strcmp(key,"Status"))continue;
+			ipcbus_write_key(&writer,key);ipcbus_write_view(&writer,ipcbus_view_get(row,key));
+		}
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	static const char*const tail[]={"generation","next",NULL};
+	for(size_t i=0;tail[i];i++){
+		ipcbus_write_key(&writer,tail[i]);
+		ipcbus_write_view(&writer,ipcbus_view_get(result.value,tail[i]));
+	}
+	ipcbus_write_map_end(&writer);
+	e=writer.error?-writer.error:ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+out:
+	ipcbus_result_release(s->backend,&result);
+	return -e;
 }
 
 static int32_t blocks(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
@@ -30,9 +71,11 @@ static int32_t get(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	if(ipcbus_call_subject_get(call,&subject)<0)return -errno;
 	static const char*const public_fields[]={"Name","Status"};
 	static const char*const system_fields[]={"Name","Parent","Status","StatusName","Driver","FailReason","DeferReason"};
-	const char*const*fields=subject.role==AUX_ROLE_NONE?public_fields:system_fields;
-	size_t nfields=subject.role==AUX_ROLE_NONE?sizeof(public_fields)/sizeof(*public_fields):
-		sizeof(system_fields)/sizeof(*system_fields);
+	bool detail=subject.role==AUX_ROLE_ADMIN||
+		(subject.role==AUX_ROLE_SERVICE&&!strcmp(subject.unit,"deviced"));
+	const char*const*fields=detail?system_fields:public_fields;
+	size_t nfields=detail?sizeof(system_fields)/sizeof(*system_fields):
+		sizeof(public_fields)/sizeof(*public_fields);
 	ipcbus_writer w;
 	int e=0;
 	ipcbus_writer_init(&w,NULL,0);
