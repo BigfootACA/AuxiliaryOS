@@ -558,6 +558,11 @@ static int loop_flush(gendisk*d){
 	return file_sync(loop->backing);
 }
 
+static bool loop_flush_supported(gendisk*d){
+	loop_device*loop=d?d->private:NULL;
+	return loop&&!loop->private_copy&&loop->backing;
+}
+
 static int loop_reset(gendisk*d,bool extended_verify){
 	(void)extended_verify;
 	return d&&d->private?0:EINVAL;
@@ -854,6 +859,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 static const block_device_operations loop_ops={
 	.submit=loop_submit,
 	.flush=loop_flush,
+	.flush_supported=loop_flush_supported,
 	.open_allowed=loop_disk_open_allowed,
 	.open_reserve=loop_open_reserve,
 	.close_release=loop_close_release,
@@ -1012,6 +1018,7 @@ static void loop_configure_rollback_locked(loop_device*loop,
 	loop_set_disk_limits(loop,NULL,BLOCK_SECTOR_SIZE,false);
 	loop->disk.read_only=false;
 	loop->disk.private_copy=false;
+	loop->disk.write_caching=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
 	spinlock_unlock(&loop->disk.lifetime_lock);
@@ -1191,6 +1198,7 @@ static int loop_detach_locked(loop_device*loop,bool autoclear_owner){
 	loop_set_disk_limits(loop,NULL,BLOCK_SECTOR_SIZE,false);
 	loop->disk.read_only=false;
 	loop->disk.private_copy=false;
+	loop->disk.write_caching=false;
 	loop->disk.no_media=true;
 	loop->disk.no_partition_scan=true;
 	spinlock_unlock(&loop->disk.lifetime_lock);

@@ -300,7 +300,7 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(unlikely(r))goto out;
 	if(cross&&ext_node_is_dir(node)&&unlikely((r=ext_dir_set_parent(node,new_dir->ino))!=0))goto corrupt;
 	if(unlikely((r=ext_dir_delete(old_dir,&src))!=0))goto corrupt;
-	if(ext_node_is_dir(node)){
+	if(ext_node_is_dir(node)&&(cross||victim)){
 		ext_dir_link_dec(old_dir);
 		if(cross&&!victim)ext_dir_link_inc(new_dir);
 	}

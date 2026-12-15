@@ -50,6 +50,7 @@
 #define EXT_COMPAT_SPARSE_SUPER2  0x0200U
 #define EXT_COMPAT_STABLE_INODES  0x0800U
 #define EXT_COMPAT_ORPHAN_FILE    0x1000U
+#define EXT_TX_MAX_BLOCKS         2048U
 
 #define EXT_RO_SPARSE_SUPER       0x0001U
 #define EXT_RO_LARGE_FILE         0x0002U
@@ -193,6 +194,11 @@ struct ext_tx_block{
 	uint8_t*data;
 };
 
+typedef struct ext_block_range{
+	uint64_t start;
+	uint64_t count;
+}ext_block_range;
+
 struct ext_super{
 	struct buffer_writeback buffers;
 	gendisk*disk;
@@ -217,6 +223,7 @@ struct ext_super{
 	bool mounted_dirty;
 	bool recovering;
 	bool txn_failed;
+	bool error_pending;
 	uint32_t csum_seed;
 	uint32_t block_size;
 	uint32_t inode_size;
@@ -255,6 +262,10 @@ struct ext_super{
 	uint32_t journal_start;
 	uint32_t journal_features;
 	uint32_t journal_block_size;
+	uint32_t journal_errno;
+	ext_block_range*journal_ranges;
+	size_t journal_range_count;
+	size_t journal_range_capacity;
 	unsigned txn_depth;
 	ext_tx_block*tx_blocks;
 	size_t tx_count;
@@ -414,8 +425,6 @@ extern int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*nam
 extern ext_node*ext_node_ref(ext_node*node);
 extern int ext_node_unref_locked(ext_node*node);
 extern void ext_attach(file*fo,ext_node*node);
-extern int ext_get_perm(file*fo,file_perm*perm);
-extern int ext_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern const struct address_space_operations ext_filemap_aops;
 extern int ext_super_mount(filesystem*fs,file*root);
 extern int ext_super_shutdown(filesystem*fs,bool*finished);
@@ -434,10 +443,12 @@ extern void ext_crypt_clear_nonces(ext_super*sb);
 extern int ext_journal_open(ext_super*sb,uint32_t inum);
 extern int ext_journal_replay(ext_super*sb);
 extern void ext_journal_release(ext_super*sb);
+extern bool ext_journal_block(ext_super*sb,uint64_t block);
+extern int ext_journal_clear_errno(ext_super*sb);
+extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb,int error);
-extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
 extern int ext_quota_open(ext_super*sb);
 extern void ext_quota_release(ext_super*sb);
 extern int ext_quota_check_ids(ext_super*sb,uid_t uid,gid_t gid,uint32_t projid);
@@ -467,6 +478,8 @@ header_func bool ext_node_deep_extent(ext_node*node){
 extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
 extern int ext_classic_drop_all(ext_node*node);
 extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);
+extern int ext_map_preflight(ext_node*node,uint64_t first,uint64_t count,
+	uint64_t*allocated,uint64_t*metadata);
 extern int ext_map_file_block(ext_node*node,uint32_t logical,fscrypt_inode_info*key,uint64_t*physical,bool*unwritten);
 extern int ext_publish_file_block(ext_node*node,uint32_t logical,uint64_t physical);
 extern int ext_crypt_block(ext_node*node,fscrypt_inode_info*key,uint32_t logical,void*data,bool encrypt);

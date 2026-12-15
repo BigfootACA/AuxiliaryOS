@@ -170,7 +170,7 @@ static int file_block_io(ext_node*node,fscrypt_inode_info*key,uint32_t logical,
 	if(write){
 		memcpy(bounce+inside,data,length);
 		r=ext_crypt_block(node,key,logical,bounce,true);
-		if(!r)r=ext_block_write(sb,physical,bounce);
+		if(!r)r=ext_raw_write(sb,physical_off,bounce,sb->block_size);
 	}else memcpy(data,bounce+inside,length);
 out:
 	crypto_memzero(bounce,sb->block_size);
@@ -198,6 +198,27 @@ static int publish_encrypted_runs(ext_node*node,
 			if((r=ext_publish_file_block(node,
 				runs[run].logical+(uint32_t)i,runs[run].physical+i)))return r;
 	return ext_flush_media(sb);
+}
+
+static int file_zero_block_tail(ext_node*node,fscrypt_inode_info*key,
+	uint32_t logical,uint64_t physical,size_t inside){
+	ext_super*sb=node->sb;
+	uint8_t*raw;
+	int r;
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	if((r=ext_block_read(sb,physical,raw))!=0)goto out;
+	if(key){
+		if((r=ext_crypt_block(node,key,logical,raw,false))!=0)goto out;
+		memzero(raw+inside,sb->block_size-inside);
+		if((r=ext_crypt_block(node,key,logical,raw,true))!=0)goto out;
+	}else memzero(raw+inside,sb->block_size-inside);
+	if(!sb->journal_active||!sb->txn_depth)
+		r=ext_raw_write(sb,physical*sb->block_size,raw,sb->block_size);
+	else r=ext_block_write(sb,physical,raw);
+out:
+	if(raw)crypto_memzero(raw,sb->block_size);
+	free(raw);
+	return r;
 }
 
 static int ext_read_folio(struct address_space*m,folio*f){
@@ -323,7 +344,7 @@ int ext_file_write(
 	uint64_t pending_physical=0,pending_count=0;
 	uint32_t pending_logical=0;
 	unsigned run_count=0;
-	uint64_t old_size,old_map_blocks,old_sectors;
+	uint64_t old_size,old_map_blocks,old_sectors,old_quota_sectors;
 	uint32_t old_block[EXT_N_BLOCKS];
 	bool unwritten;
 	bool pending=false;
@@ -359,17 +380,29 @@ int ext_file_write(
 	}
 	end=offset+len;
 	{
-		uint64_t need=(end+sb->block_size-1)/sb->block_size-
-			offset/sb->block_size;
-		if(unlikely(need+2>sb->free_blocks)){
+		uint64_t first=offset/sb->block_size;
+		uint64_t last=(end-1U)/sb->block_size;
+		uint64_t allocated=0,metadata=0;
+		if(unlikely(first>UINT32_MAX||last>UINT32_MAX||last<first)){
+			r=EFBIG;
+			goto out;
+		}
+		if(unlikely((r=ext_map_preflight(node,first,last-first+1U,
+			&allocated,&metadata))!=0)){
+			if(r==EIO||r==ESTALE||r==ENOMEDIUM)sb->read_only=true;
+			goto out;
+		}
+		if(unlikely(allocated&&allocated+2U>sb->free_blocks)){
 			r=ENOSPC;
 			goto out;
 		}
+		if(allocated&&sb->has_quota&&node->quota_counted)metadata+=2U;
+		if(unlikely((r=ext_txn_preflight(sb,metadata))!=0))goto out;
 	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
 	old_size=node->size,old_map_blocks=node->map_blocks;
-	old_sectors=node->sectors;
+	old_sectors=node->sectors,old_quota_sectors=node->quota_sectors;
 	memcpy(old_block,node->block,sizeof(old_block));
 	if(unlikely((r=ext_zero_eof_gap(node,key,offset))!=0))goto out;
 	while(total<len){
@@ -439,6 +472,7 @@ out:
 		node->size=old_size;
 		node->map_blocks=old_map_blocks;
 		node->sectors=old_sectors;
+		node->quota_sectors=old_quota_sectors;
 		memcpy(node->block,old_block,sizeof(old_block));
 	}
 	fscrypt_inode_destroy(key);
@@ -465,10 +499,9 @@ int ext_file_truncate(file*fo,uint64_t size){
 	ext_node*node=ext_file_node(fo);
 	fscrypt_inode_info*key=NULL;
 	uint64_t physical,first,old,tail;
-	uint64_t old_map_blocks,old_sectors;
+	uint64_t old_map_blocks,old_sectors,old_quota_sectors;
 	uint32_t old_block[EXT_N_BLOCKS];
-	size_t inside,zero_len;
-	uint8_t*zero=NULL;
+	size_t inside;
 	bool unwritten;
 	bool tx=false,tx_failed=false;
 	int r=0;
@@ -491,28 +524,29 @@ int ext_file_truncate(file*fo,uint64_t size){
 		goto out;
 	}
 	old=node->size;
-	old_map_blocks=node->map_blocks,old_sectors=node->sectors;
-	memcpy(old_block,node->block,sizeof(old_block));
 	if(size==old)goto out;
 	if(unlikely((r=ext_quota_check_ids(sb,node->uid,node->gid,
 		node->projid))!=0))goto out;
-	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
-	tx=true;
 	if(size&&(uint64_t)(size-1)/sb->block_size>UINT32_MAX){
 		r=EFBIG;
 		goto out;
 	}
+	tail=size/sb->block_size+(size%sb->block_size!=0);
+	if(size&&size<old&&tail<node->map_blocks&&(node->flags&EXT_EXTENTS_FL)&&
+		(node->block[1]>>16)){
+		r=ENOTSUP;
+		goto out;
+	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
+	old_map_blocks=node->map_blocks,old_sectors=node->sectors;
+	old_quota_sectors=node->quota_sectors;
+	memcpy(old_block,node->block,sizeof(old_block));
 	if(size>old){
 		if((r=ext_zero_eof_gap(node,key,size)))goto out;
 		node->size=size;
 		ext_inode_times_touch(node,true,true);
 		r=ext_inode_sync(node);
-		goto out;
-	}
-	tail=size/sb->block_size+(size%sb->block_size!=0);
-	if(size&&tail<node->map_blocks&&(node->flags&EXT_EXTENTS_FL)&&
-		(node->block[1]>>16)){
-		r=ENOTSUP;
 		goto out;
 	}
 	inside=size%sb->block_size;
@@ -524,16 +558,8 @@ int ext_file_truncate(file*fo,uint64_t size){
 		}
 		r=ext_map_block(node,(uint32_t)first,false,&physical,&unwritten);
 		if(r)goto out;
-		if(physical&&!unwritten){
-			zero_len=sb->block_size-inside;
-			if(unlikely(!(zero=zalloc(zero_len)))){
-				r=ENOMEM;
-				goto out;
-			}
-			r=file_block_io(node,key,(uint32_t)first,physical,inside,zero,zero_len,true);
-			free(zero),zero=NULL;
-			if(r)goto out;
-		}
+		if(physical&&!unwritten&&unlikely((r=file_zero_block_tail(node,key,
+			(uint32_t)first,physical,inside))!=0))goto out;
 	}
 	/* Persist the safe short size before detaching and releasing blocks. */
 	node->size=size;
@@ -557,10 +583,10 @@ out:
 		node->size=old;
 		node->map_blocks=old_map_blocks;
 		node->sectors=old_sectors;
+		node->quota_sectors=old_quota_sectors;
 		memcpy(node->block,old_block,sizeof(old_block));
 	}
 	fscrypt_inode_destroy(key);
-	free(zero);
 	if(fo->f_mapping){
 		int map_error=filemap_truncate_locked(fo->f_mapping,node->size);
 		if(tx_failed)

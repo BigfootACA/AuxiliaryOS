@@ -271,7 +271,7 @@ int ext_read_groups(ext_super*sb){
 	}
 	free(raw);
 	if(!r&&unlikely(total_free_blocks!=sb->free_blocks||total_free_inodes!=sb->free_inodes)){
-		if(!sb->read_only&&!sb->recovering)r=EINVAL;
+		if(!sb->read_only&&!sb->recovering)r=EIO;
 		else sb->free_blocks=total_free_blocks,sb->free_inodes=(uint32_t)total_free_inodes;
 	}
 	return r;

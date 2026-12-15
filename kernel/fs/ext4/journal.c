@@ -38,6 +38,12 @@ typedef struct replay_revoke{
 	uint32_t sequence;
 }replay_revoke;
 
+typedef struct replay_revoke_slot{
+	uint64_t block;
+	uint32_t sequence;
+	bool used;
+}replay_revoke_slot;
+
 typedef struct replay_state{
 	replay_entry*entries;
 	size_t entry_count;
@@ -45,6 +51,8 @@ typedef struct replay_state{
 	replay_revoke*revoked;
 	size_t revoke_count;
 	size_t revoke_capacity;
+	replay_revoke_slot*table;
+	size_t table_size;
 }replay_state;
 
 static uint32_t ext_be32(const void*p){
@@ -90,6 +98,51 @@ static int ext_journal_map(ext_super*sb,uint32_t logical,uint64_t*physical){
 	return 0;
 }
 
+bool ext_journal_block(ext_super*sb,uint64_t block){
+	if(!sb||!sb->journal_ranges)return false;
+	for(size_t i=0;i<sb->journal_range_count;i++){
+		ext_block_range*range=&sb->journal_ranges[i];
+		if(block>=range->start&&block-range->start<range->count)return true;
+	}
+	return false;
+}
+
+static int journal_range_add(ext_super*sb,uint64_t physical){
+	ext_block_range*last;
+	if(sb->journal_range_count){
+		last=&sb->journal_ranges[sb->journal_range_count-1];
+		if(physical==last->start+last->count){
+			last->count++;
+			return 0;
+		}
+	}
+	if(sb->journal_range_count>=sb->journal_range_capacity){
+		size_t capacity=sb->journal_range_capacity?
+			sb->journal_range_capacity*2U:16U;
+		ext_block_range*ranges;
+		if(capacity>sb->journal_maxlen)capacity=sb->journal_maxlen;
+		if(capacity<=sb->journal_range_count)RET(ENOMEM);
+		if(unlikely(!(ranges=realloc(sb->journal_ranges,
+			capacity*sizeof(*ranges)))))RET(ENOMEM);
+		sb->journal_ranges=ranges;
+		sb->journal_range_capacity=capacity;
+	}
+	sb->journal_ranges[sb->journal_range_count++]=(ext_block_range){
+		.start=physical,.count=1,
+	};
+	return 0;
+}
+
+static int ext_journal_cache_ranges(ext_super*sb){
+	uint64_t physical;
+	int r;
+	for(uint32_t logical=0;logical<sb->journal_maxlen;logical++){
+		if(unlikely((r=ext_journal_map(sb,logical,&physical))!=0))return r;
+		if(unlikely((r=journal_range_add(sb,physical))!=0))return r;
+	}
+	return 0;
+}
+
 static int ext_journal_read(ext_super*sb,uint32_t logical,void*data){
 	uint64_t physical;
 	int r;
@@ -118,6 +171,21 @@ static int ext_journal_super_write(ext_super*sb,uint32_t start,uint32_t sequence
 		r=ext_journal_write(sb,0,raw);
 	}
 	free(raw);
+	return r;
+}
+
+int ext_journal_clear_errno(ext_super*sb){
+	uint8_t*raw;
+	int r;
+	if(unlikely(!sb||!sb->has_journal))RET(EINVAL);
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	if((r=ext_journal_read(sb,0,raw))==0){
+		ext_put_be32(raw+32,0);
+		r=ext_journal_write(sb,0,raw);
+	}
+	if(!r)r=ext_flush_media(sb);
+	free(raw);
+	if(!r)sb->journal_errno=0;
 	return r;
 }
 
@@ -156,6 +224,7 @@ int ext_journal_open(ext_super*sb,uint32_t inum){
 	sb->journal_first=ext_be32(raw+20);
 	sb->journal_sequence=ext_be32(raw+24);
 	sb->journal_start=ext_be32(raw+28);
+	sb->journal_errno=ext_be32(raw+32);
 	sb->journal_features=type==JBD2_SUPERBLOCK_V2?ext_be32(raw+40):0;
 	if(unlikely(sb->journal_block_size!=sb->block_size||
 		!sb->journal_maxlen||sb->journal_maxlen>
@@ -180,11 +249,9 @@ int ext_journal_open(ext_super*sb,uint32_t inum){
 		goto fail;
 	}
 	if(type==JBD2_SUPERBLOCK_V2&&ext_be32(raw+64)&&
-		memcmp(raw+48,sb->raw_super+104,16)){
-		log_error("journal UUID does not match the filesystem");
-		r=EINVAL;
-		goto fail;
-	}
+		memcmp(raw+48,sb->raw_super+104,16))
+		log_debug("ext4: journal UUID differs from the filesystem UUID");
+	if(unlikely((r=ext_journal_cache_ranges(sb))!=0))goto fail;
 	sb->journal_inum=inum;
 	sb->has_journal=true;
 	free(raw);
@@ -226,12 +293,53 @@ static int replay_add_revoke(replay_state*state,uint64_t block,uint32_t sequence
 	return 0;
 }
 
+static size_t replay_revoke_hash(uint64_t block){
+	block^=block>>33;
+	block*=0xff51afd7ed558ccdULL;
+	block^=block>>33;
+	return (size_t)block;
+}
+
+static int replay_build_revokes(replay_state*state){
+	size_t size=16;
+	if(!state->revoke_count)return 0;
+	if(state->revoke_count>SIZE_MAX/2U)RET(ENOMEM);
+	while(size<state->revoke_count*2U){
+		if(size>SIZE_MAX/2U)RET(ENOMEM);
+		size<<=1;
+	}
+	if(unlikely(size>SIZE_MAX/sizeof(*state->table)))RET(ENOMEM);
+	if(unlikely(!(state->table=zalloc(size*sizeof(*state->table)))))RET(ENOMEM);
+	state->table_size=size;
+	for(size_t i=0;i<state->revoke_count;i++){
+		replay_revoke*revoked=&state->revoked[i];
+		size_t slot=replay_revoke_hash(revoked->block)&(size-1U);
+		while(state->table[slot].used&&
+			state->table[slot].block!=revoked->block)
+			slot=(slot+1U)&(size-1U);
+		if(!state->table[slot].used){
+			state->table[slot]=(replay_revoke_slot){
+				.block=revoked->block,
+				.sequence=revoked->sequence,
+				.used=true,
+			};
+		}else if((int32_t)(revoked->sequence-
+			state->table[slot].sequence)>0)
+			state->table[slot].sequence=revoked->sequence;
+	}
+	return 0;
+}
+
 static bool replay_revoked(const replay_state*state,uint64_t block,
 uint32_t sequence){
-	for(size_t i=0;i<state->revoke_count;i++)
-		if(state->revoked[i].block==block&&
-			(int32_t)(state->revoked[i].sequence-sequence)>=0)
-			return true;
+	size_t mask;
+	if(!state->table||!state->table_size)return false;
+	mask=state->table_size-1U;
+	for(size_t slot=replay_revoke_hash(block)&mask;state->table[slot].used;
+		slot=(slot+1U)&mask){
+		if(state->table[slot].block==block)
+			return (int32_t)(state->table[slot].sequence-sequence)>=0;
+	}
 	return false;
 }
 
@@ -286,20 +394,91 @@ static int replay_revokes(ext_super*sb,const uint8_t*raw,replay_state*state){
 	return 0;
 }
 
+static bool replay_is_super_home(ext_super*sb,uint64_t home){
+	return home==(uint64_t)1024/sb->block_size;
+}
+
+static int replay_mark_super_error(ext_super*sb,uint8_t*raw,uint64_t home){
+	uint64_t sboff=1024;
+	size_t inside=(size_t)(sboff%sb->block_size);
+	uint32_t ro_compat;
+	uint16_t state;
+	uint8_t*super;
+	if(!replay_is_super_home(sb,home))return 0;
+	if(unlikely(inside+1024U>sb->block_size))RET(EIO);
+	super=raw+inside;
+	if(unlikely(ext_get_le16(super+56)!=EXT_MAGIC))RET(EIO);
+	ro_compat=ext_get_le32(super+100);
+	if(ro_compat&EXT_RO_METADATA_CSUM){
+		if(unlikely(super[EXT_SUPER_CSUM_TYPE_OFF]!=EXT_CSUM_TYPE_CRC32C))
+			RET(ENOTSUP);
+		if(unlikely(ext_get_le32(super+EXT_SUPER_CSUM_OFF)!=
+			ext_crc32c(~0U,super,EXT_SUPER_CSUM_OFF)))RET(EIO);
+	}
+	state=ext_get_le16(super+58);
+	if(state&EXT_ERROR_FS)return 0;
+	state|=EXT_ERROR_FS;
+	ext_put_le16(super+58,state);
+	if(ro_compat&EXT_RO_METADATA_CSUM)
+		ext_put_le32(super+EXT_SUPER_CSUM_OFF,
+			ext_crc32c(~0U,super,EXT_SUPER_CSUM_OFF));
+	return 0;
+}
+
 static int replay_apply(ext_super*sb,replay_state*state){
 	uint8_t*raw=NULL;
 	int r=0;
+	if(unlikely((r=replay_build_revokes(state))!=0))return r;
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	for(size_t i=0;i<state->entry_count;i++){
+		replay_entry*entry=&state->entries[i];
+		if(replay_revoked(state,entry->home,entry->sequence))continue;
+		if(unlikely(ext_journal_block(sb,entry->home))){r=EIO;goto out;}
+		if(sb->error_pending&&replay_is_super_home(sb,entry->home)){
+			if(unlikely((r=ext_journal_read(sb,entry->log,raw))!=0))goto out;
+			if(unlikely((r=replay_mark_super_error(sb,raw,entry->home))!=0))
+				goto out;
+		}
+	}
 	for(size_t i=0;i<state->entry_count;i++){
 		replay_entry*entry=&state->entries[i];
 		if(replay_revoked(state,entry->home,entry->sequence))continue;
 		if(unlikely((r=ext_journal_read(sb,entry->log,raw))!=0))break;
 		if(entry->flags&JBD2_FLAG_ESCAPE)ext_put_be32(raw,JBD2_MAGIC_NUMBER);
+		if(sb->error_pending&&(r=replay_mark_super_error(sb,raw,
+			entry->home))!=0)break;
 		if(unlikely((r=ext_block_write_direct(sb,entry->home,raw))!=0))break;
 	}
 	if(!r)r=ext_flush_media(sb);
+out:
 	free(raw);
 	return r;
+}
+
+static int replay_preserve_error(ext_super*sb){
+	uint8_t*raw=sb->raw_super;
+	uint32_t ro_compat;
+	uint16_t state;
+	int r;
+	if(unlikely((r=ext_raw_read(sb,1024,raw,sizeof(sb->raw_super)))!=0))
+		return r;
+	ro_compat=ext_get_le32(raw+100);
+	if(ro_compat&EXT_RO_METADATA_CSUM){
+		if(unlikely(raw[EXT_SUPER_CSUM_TYPE_OFF]!=EXT_CSUM_TYPE_CRC32C))
+			RET(ENOTSUP);
+		if(unlikely(ext_get_le32(raw+EXT_SUPER_CSUM_OFF)!=
+			ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF)))RET(EIO);
+	}
+	state=ext_get_le16(raw+58);
+	if(state&EXT_ERROR_FS)return 0;
+	state|=EXT_ERROR_FS;
+	ext_put_le16(raw+58,state);
+	if(ro_compat&EXT_RO_METADATA_CSUM)
+		ext_put_le32(raw+EXT_SUPER_CSUM_OFF,
+			ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF));
+	if(unlikely((r=ext_raw_write(sb,1024,raw,sizeof(sb->raw_super)))!=0))
+		return r;
+	return ext_flush_media(sb);
 }
 
 int ext_journal_replay(ext_super*sb){
@@ -338,8 +517,7 @@ int ext_journal_replay(ext_super*sb){
 		if(type==JBD2_COMMIT_BLOCK){
 			committed_entries=state.entry_count;
 			committed_revokes=state.revoke_count;
-			if(sequence==UINT32_MAX)sequence=1;
-			else sequence++;
+			sequence++;
 			next_sequence=sequence;
 			continue;
 		}
@@ -348,6 +526,7 @@ int ext_journal_replay(ext_super*sb){
 	if(state.entry_count>committed_entries)state.entry_count=committed_entries;
 	if(state.revoke_count>committed_revokes)state.revoke_count=committed_revokes;
 	if(state.entry_count&&(r=replay_apply(sb,&state))!=0)goto out;
+	if(sb->error_pending&&(r=replay_preserve_error(sb))!=0)goto out;
 	sb->journal_sequence=next_sequence;
 	sb->journal_start=0;
 	r=ext_journal_super_write(sb,0,next_sequence);
@@ -355,6 +534,7 @@ int ext_journal_replay(ext_super*sb){
 out:
 	free(state.entries);
 	free(state.revoked);
+	free(state.table);
 	free(raw);
 	return r;
 }
@@ -373,7 +553,12 @@ static int journal_commit(ext_super*sb){
 	int r;
 	if(unlikely(!sb->tx_count))return 0;
 	if(!per_block)RET(EINVAL);
+	if(unlikely(!blk_flush_supported(sb->disk)))RET(EOPNOTSUPP);
 	if(need>sb->journal_maxlen-sb->journal_first)RET(ENOSPC);
+	if(unlikely(tag_size==8)){
+		for(size_t i=0;i<sb->tx_count;i++)
+			if(unlikely(sb->tx_blocks[i].block>UINT32_MAX))RET(EFBIG);
+	}
 	if((r=ext_flush_media(sb))!=0)return r;
 	if((r=ext_journal_super_write(sb,sb->journal_first,sequence))!=0)return r;
 	if((r=ext_flush_media(sb))!=0)return r;
@@ -417,8 +602,7 @@ static int journal_commit(ext_super*sb){
 		if((r=ext_block_write_direct(sb,sb->tx_blocks[i].block,
 			sb->tx_blocks[i].data))!=0)goto out;
 	if((r=ext_flush_media(sb))!=0)goto out;
-	if(sequence==UINT32_MAX)sequence=1;
-	else sequence++;
+	sequence++;
 	if((r=ext_journal_super_write(sb,0,sequence))!=0)goto out;
 	r=ext_flush_media(sb);
 	sb->journal_sequence=sequence,sb->journal_start=0;
@@ -435,6 +619,22 @@ static void ext_txn_clear(ext_super*sb){
 	sb->tx_blocks=NULL;
 	sb->tx_count=0;
 	sb->tx_capacity=0;
+}
+
+int ext_txn_preflight(ext_super*sb,uint64_t blocks){
+	uint64_t total;
+	uint32_t tag_size,per_block,descriptors;
+	if(unlikely(!sb))RET(EINVAL);
+	if(!sb->journal_active)return 0;
+	total=blocks+sb->tx_count;
+	if(unlikely(total>EXT_TX_MAX_BLOCKS))RET(ENOSPC);
+	tag_size=sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT?12U:8U;
+	per_block=(sb->block_size-12U)/tag_size;
+	if(unlikely(!per_block))RET(EINVAL);
+	descriptors=(uint32_t)((total+per_block-1U)/per_block);
+	if(unlikely((uint64_t)descriptors+total+1U>sb->journal_maxlen-sb->journal_first))
+		RET(ENOSPC);
+	return 0;
 }
 
 int ext_txn_begin(ext_super*sb){
@@ -480,7 +680,13 @@ void ext_txn_abort(ext_super*sb,int error){
 }
 
 void ext_journal_release(ext_super*sb){
-	if(!sb||!sb->journal)return;
+	if(!sb)return;
+	free(sb->journal_ranges);
+	sb->journal_ranges=NULL;
+	sb->journal_range_count=0;
+	sb->journal_range_capacity=0;
+	sb->journal_errno=0;
+	if(!sb->journal)return;
 	ext_node_unref_locked(sb->journal);
 	sb->journal=NULL;
 	sb->has_journal=false;

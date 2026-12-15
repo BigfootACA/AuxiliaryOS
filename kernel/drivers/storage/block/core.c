@@ -1614,6 +1614,13 @@ int blk_flush(gendisk*d){
 	return submit_bio_wait(&b);
 }
 
+bool blk_flush_supported(gendisk*d){
+	if(!d||!d->ops)return false;
+	if(d->ops->flush_supported)return d->ops->flush_supported(d);
+	if(!d->write_caching)return true;
+	return d->ops->flush!=NULL;
+}
+
 int blk_reset(gendisk*d,bool extended_verify){
 	bio b={
 		.disk=d,.opf=REQ_SYNC,

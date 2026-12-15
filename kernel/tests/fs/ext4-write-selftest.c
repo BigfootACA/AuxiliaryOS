@@ -124,6 +124,13 @@ static int test_flush(gendisk*disk){
 
 static const block_device_operations test_ops={.submit=test_submit,.flush=test_flush};
 static const block_device_operations test_noflush_ops={.submit=test_submit};
+static bool test_flush_unsupported(gendisk*disk){
+	(void)disk;
+	return false;
+}
+static const block_device_operations test_explicit_noflush_ops={
+	.submit=test_submit,.flush_supported=test_flush_unsupported,
+};
 
 static uint8_t*inode_bytes(test_disk*test,uint32_t ino){
 	return test->data+4*BLOCK+(size_t)(ino-1)*INODE_BYTES;
@@ -866,6 +873,10 @@ static int ext4_journal_selftest(void){
 				"transaction preflight accepts the journal capacity");
 			check(ext_txn_preflight(sb,10)==ENOSPC,
 				"transaction preflight rejects an oversized journal transaction");
+			sb->journal_maxlen=sb->journal_first+EXT_TX_MAX_BLOCKS*2U;
+			check(ext_txn_preflight(sb,EXT_TX_MAX_BLOCKS)==0&&
+				ext_txn_preflight(sb,EXT_TX_MAX_BLOCKS+1)==ENOSPC,
+				"directory-sized transactions accept the limit and reject one block over");
 			sb->journal_maxlen=saved_maxlen;
 			sb->journal_maxlen=sb->journal_first;
 			r=file_write_at(created,BLOCK,"x",1,&done);
@@ -912,6 +923,13 @@ static int ext4_journal_selftest(void){
 			check(unmount_test_disk(&fs,&root)==0,
 				"unmount the write-through no-flush filesystem");
 		}
+		check(blk_flush_supported(&test->disk),
+			"write-through without a flush callback is supported");
+		test->disk.ops=&test_explicit_noflush_ops;
+		test->disk.write_caching=false;
+		check(!blk_flush_supported(&test->disk),
+			"explicit stack capability is honored before write-through defaults");
+		test->disk.ops=&test_noflush_ops;
 		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);

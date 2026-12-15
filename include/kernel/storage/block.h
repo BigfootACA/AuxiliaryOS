@@ -304,6 +304,8 @@ struct request_queue{
 struct block_device_operations{
 	int(*submit)(gendisk*disk,bio*bio);
 	int(*flush)(gendisk*disk);
+	/* Stacked devices report whether every lower layer guarantees flush. */
+	bool(*flush_supported)(gendisk*disk);
 	bool(*open_allowed)(gendisk*disk);
 	/* Reserve an opener atomically with driver lifecycle state. */
 	int(*open_reserve)(gendisk*disk);
@@ -598,6 +600,7 @@ extern int blk_write_owner_flags(
 	unsigned opf,void*holder
 );
 extern int blk_flush(gendisk*disk);
+extern bool blk_flush_supported(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);
 extern void blk_release(gendisk*disk,void*holder);

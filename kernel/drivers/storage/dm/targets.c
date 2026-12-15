@@ -109,6 +109,10 @@ static int linear_flush(dm_target*target){
 	return blk_flush(target->device);
 }
 
+static bool linear_flush_supported(dm_target*target){
+	return target->device&&blk_flush_supported(target->device);
+}
+
 static int linear_release(dm_target*target){
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
@@ -119,6 +123,7 @@ const dm_target_type dm_linear_target={
 	.name="linear",
 	.io=linear_io,
 	.flush=linear_flush,
+	.flush_supported=linear_flush_supported,
 	.release=linear_release,
 };
 
@@ -130,9 +135,15 @@ static int zero_io(dm_target*target,bio*parent,sector_t sector,void*data,size_t 
 	return parent->op==BIO_READ||parent->op==BIO_WRITE?0:EINVAL;
 }
 
+static bool zero_flush_supported(dm_target*target){
+	(void)target;
+	return true;
+}
+
 const dm_target_type dm_zero_target={
 	.name="zero",
 	.io=zero_io,
+	.flush_supported=zero_flush_supported,
 };
 
 static bool dm_power_of_two(unsigned value){
@@ -329,6 +340,10 @@ static int default_key_flush(dm_target*target){
 	return blk_flush(target->device);
 }
 
+static bool default_key_flush_supported(dm_target*target){
+	return target->device&&blk_flush_supported(target->device);
+}
+
 static int default_key_evict(dm_target*target){
 	if(!target->crypto_profile||!target->crypto_key||!target->default_key.wrapped_key)return 0;
 	return blk_crypto_evict_key_sync(target->crypto_profile,target->crypto_key);
@@ -376,6 +391,7 @@ const dm_target_type dm_default_key_target={
 	.name="default-key",
 	.io=default_key_io,
 	.flush=default_key_flush,
+	.flush_supported=default_key_flush_supported,
 	.prepare_release=default_key_prepare_release,
 	.release=default_key_release,
 };

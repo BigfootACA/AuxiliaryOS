@@ -150,6 +150,17 @@ static int dm_flush(gendisk*disk){
 	return dm?dm_flush_targets(dm):EINVAL;
 }
 
+static bool dm_flush_supported(gendisk*disk){
+	dm_device*dm=disk?disk->private:NULL;
+	if(!dm)return false;
+	for(size_t index=0;index<dm->count;index++){
+		dm_target*target=&dm->targets[index];
+		if(!target->type->flush_supported||!target->type->flush_supported(target))
+			return false;
+	}
+	return true;
+}
+
 static int dm_reset(gendisk*disk,bool extended_verify){
 	(void)extended_verify;
 	return disk&&disk->private?0:EINVAL;
@@ -158,6 +169,7 @@ static int dm_reset(gendisk*disk,bool extended_verify){
 static const block_device_operations dm_ops={
 	.submit=dm_submit,
 	.flush=dm_flush,
+	.flush_supported=dm_flush_supported,
 	.reset=dm_reset,
 };
 
@@ -287,6 +299,9 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	dm->disk.logical_block_size=block;
 	dm->disk.physical_block_size=block;
 	dm->disk.read_only=read_only;
+	for(index=0;index<count;index++)
+		if(dm->targets[index].device&&dm->targets[index].device->write_caching)
+			dm->disk.write_caching=true;
 	/* As Linux dm, a mapped device is not scanned for a partition table. */
 	dm->disk.no_partition_scan=true;
 	dm->disk.queue=&dm->queue;

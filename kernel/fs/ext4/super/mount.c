@@ -37,6 +37,14 @@ static void ext_release_claim(ext_super*sb,filesystem*fs){
 	sb->claimed=false;
 }
 
+static int ext_convert_claim(ext_super*sb,bool shared){
+	int r;
+	if(!sb||!sb->claimed||sb->shared_claim==shared)return 0;
+	r=blk_convert_range(sb->disk,sb,sb->claim_start,sb->claim_count,shared);
+	if(!r)sb->shared_claim=shared;
+	return r;
+}
+
 static int ext_validate_super(ext_super*sb){
 	uint64_t disk_bytes,fs_bytes,gdt_off,gdt_bytes;
 	uint64_t data_blocks,groups_by_blocks,groups_by_inodes;
@@ -106,6 +114,7 @@ static int ext_validate_super(ext_super*sb){
 	 */
 	if((sb->incompat&EXT_INCOMPAT_CASEFOLD)&&!sb->read_only){
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="casefold requires a read-only mount";
 	}
 	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC)){
@@ -188,7 +197,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	unsigned dirty_limit;
 	uint16_t state;
 	uint32_t journal_inum;
-	bool journal_dirty;
+	bool journal_dirty,no_flush=false;
+	bool home_error;
 	int rw_option;
 	int r;
 	if(unlikely(!fs||!root||!disk))RET(EINVAL);
@@ -219,16 +229,17 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		sb->read_only=true;
 		sb->read_only_reason="only data=ordered is supported";
 	}
-	sb->shared_claim=sb->read_only;
+	/* Probe under a shared claim; make it exclusive only after validation. */
+	sb->shared_claim=true;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
 	mutex_init(&sb->lock,"ext4");
-	r=sb->shared_claim?blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count):
-		blk_claim_range(disk,sb,sb->claim_start,sb->claim_count);
+	r=blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count);
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
+	if(unlikely((r=ext_convert_claim(sb,sb->read_only))!=0))goto fail;
 	if(unlikely((r=ext_checksum_init(sb))!=0))goto fail;
 	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,
 		sb->media_generation,dirty_limit)))goto fail;
@@ -237,8 +248,20 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->buffers.release_event=ext_release_retry_event;
 	sb->buffers.release_context=fs;
 	state=ext_get_le16(sb->raw_super+58);
-	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
+	home_error=has_bit(state,EXT_ERROR_FS);
+	sb->mounted_dirty=!(state&EXT_VALID_FS)||home_error;
+	sb->error_pending=home_error;
+	if(home_error)log_warn("ext4: filesystem has recorded errors");
 	journal_dirty=sb->mounted_dirty||has_bit(sb->incompat,EXT_INCOMPAT_RECOVER);
+	if(!sb->read_only&&sb->write_requested&&
+		(sb->compat&EXT_COMPAT_HAS_JOURNAL)&&
+		!blk_flush_supported(disk)){
+		log_warn("ext4: block device stack lacks flush support; mounting read-only");
+		sb->read_only=true;
+		sb->read_only_reason="block device cannot flush the journal";
+			if(unlikely((r=ext_convert_claim(sb,true))!=0))goto fail;
+		no_flush=true;
+	}
 	if(sb->mounted_dirty&&(!sb->write_requested||
 		!(sb->compat&EXT_COMPAT_HAS_JOURNAL))){
 		sb->read_only=true;
@@ -262,9 +285,27 @@ static int ext_mount_initial(filesystem*fs,file*root){
 				"journal metadata is invalid";
 			r=0;
 		}else{
+			if(sb->journal_errno){
+				log_warn("ext4: journal recorded error %u",sb->journal_errno);
+				sb->error_pending=true;
+			}
+			if(sb->error_pending&&!sb->read_only&&
+				!has_bit(ext_get_le16(sb->raw_super+58),EXT_ERROR_FS)){
+				uint16_t error_state=ext_get_le16(sb->raw_super+58)|EXT_ERROR_FS;
+				ext_put_le16(sb->raw_super+58,error_state);
+				ext_super_csum_set(sb);
+				if(unlikely((r=ext_raw_write(sb,1024,sb->raw_super,
+					sizeof(sb->raw_super)))!=0))goto fail;
+				if(unlikely((r=ext_flush_media(sb))!=0))goto fail;
+			}
 			if(journal_dirty&&!sb->read_only){
 				if(unlikely((r=ext_journal_replay(sb))!=0))goto fail;
 				log_info("ext4 journal replay complete");
+				if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,
+					sizeof(sb->raw_super)))!=0))goto fail;
+				if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
+					if(unlikely((r=ext_convert_claim(sb,sb->read_only))!=0))goto fail;
+				if(unlikely((r=ext_checksum_init(sb))!=0))goto fail;
 				sb->mounted_dirty=false;
 				free(sb->groups);
 				sb->groups=NULL;
@@ -277,18 +318,62 @@ static int ext_mount_initial(filesystem*fs,file*root){
 					goto fail;
 				}
 			}else if(journal_dirty){
-				log_warn("ext4 journal needs replay; mounting read-only");
-				sb->read_only_reason="journal needs replay";
+				if(!no_flush){
+					log_warn("ext4 journal needs replay; mounting read-only");
+					sb->read_only_reason="journal needs replay";
+				}
 			}
 		}
 	}
+	if(sb->error_pending){
+		if(!sb->read_only){
+			if(!has_bit(ext_get_le16(sb->raw_super+58),EXT_ERROR_FS)){
+				uint16_t error_state=ext_get_le16(sb->raw_super+58)|EXT_ERROR_FS;
+				ext_put_le16(sb->raw_super+58,error_state);
+				ext_super_csum_set(sb);
+				if(unlikely((r=ext_raw_write(sb,1024,sb->raw_super,
+					sizeof(sb->raw_super)))!=0))goto fail;
+				if(unlikely((r=ext_flush_media(sb))!=0))goto fail;
+			}
+			if(sb->has_journal&&sb->journal_errno&&
+				unlikely((r=ext_journal_clear_errno(sb))!=0))goto fail;
+			sb->read_only=true;
+			sb->intrinsic_read_only=true;
+			sb->read_only_reason="filesystem has recorded errors";
+			if(unlikely((r=ext_convert_claim(sb,true))!=0))goto fail;
+		}
+		sb->mounted_dirty=true;
+	}
+	if(unlikely((r=ext_convert_claim(sb,sb->read_only))!=0))goto fail;
 	if(!sb->read_only&&sb->has_journal)sb->journal_active=true;
 	if(unlikely((r=ext_quota_open(sb))!=0))goto fail;
 	if(!sb->read_only&&!has_bit(ext_get_le16(sb->raw_super+58),EXT_ERROR_FS)&&
 		ext_get_le32(sb->raw_super+232)){
 		if(unlikely((r=ext_orphan_cleanup(sb))!=0)){
-			log_error("cannot clean ext orphan inodes: %s",strerror(r));
-			goto fail;
+			log_warn("cannot clean ext orphan inodes: %s; mounting read-only",
+				strerror(r));
+			sb->read_only=true;
+			sb->read_only_reason="orphan cleanup failed";
+				if(unlikely((r=ext_convert_claim(sb,true))!=0))goto fail;
+			sb->journal_active=false;
+			sb->txn_failed=false;
+			if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,
+				sizeof(sb->raw_super)))!=0)||
+				unlikely((r=ext_validate_super(sb))!=0)||
+				unlikely((r=ext_checksum_init(sb))!=0))goto fail;
+			free(sb->groups);
+			sb->groups=NULL;
+			sb->recovering=true;
+			r=ext_read_groups(sb);
+			sb->recovering=false;
+			if(unlikely(r!=0)){
+				log_error("cannot reload groups after orphan cleanup failure: %s",
+					strerror(r));
+				goto fail;
+			}
+			sb->read_only=true;
+			sb->read_only_reason="orphan cleanup failed";
+			r=0;
 		}
 	}
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;

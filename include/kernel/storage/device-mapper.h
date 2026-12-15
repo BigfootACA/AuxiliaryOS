@@ -45,6 +45,7 @@ struct dm_target_type{
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
 	int(*io)(dm_target*target,bio*bio,sector_t sector,void*data,size_t bytes,size_t bio_offset);
 	int(*flush)(dm_target*target);
+	bool(*flush_supported)(dm_target*target);
 	/*
 	 * Complete every operation that may fail before the disk is unregistered.
 	 * A poisoned wrapped profile keeps the mapping registered and queryable;

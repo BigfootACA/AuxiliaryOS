@@ -402,6 +402,8 @@ int ext_file_removexattr(file *fo,const char *name){
 	if(!in_inode){
 		r=ext_remove_cap_entry(inode,sb->inode_size,first+4,first+4);
 		if(!r){
+			ext_inode_times_touch(node,false,true);
+			ext_inode_times_store(node,inode);
 			node->csum_seed=ext_inode_csum_seed(sb,node->ino,
 				ext_get_le32(inode+100));
 			ext_inode_csum_set(node,inode);
@@ -412,6 +414,7 @@ int ext_file_removexattr(file *fo,const char *name){
 	if(in_block){r=ENODATA;goto out;}
 	r=ext_remove_cap_entry(block,sb->block_size,32,0);
 	if(r)goto out;
+	ext_inode_times_touch(node,false,true);
 	if(!ext_get_le32(block+32)){
 		uint64_t old_sectors=node->sectors;
 		node->file_acl=0;
@@ -432,6 +435,7 @@ int ext_file_removexattr(file *fo,const char *name){
 	}else{
 		ext_xattr_csum_set(sb,old_block,block);
 		r=ext_block_write(sb,old_block,block);
+		if(!r)r=ext_inode_sync(node);
 		goto out;
 	}
 	if(refs>1){

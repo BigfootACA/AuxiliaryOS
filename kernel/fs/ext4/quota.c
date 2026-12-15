@@ -100,12 +100,20 @@ static int quota_update(ext_node*node,uint32_t id,int64_t inodes,int64_t bytes){
 	if(unlikely((r=quota_node_io(node,offset,raw,sizeof(raw),false))!=0))
 		return r;
 	value=ext_get_le64(raw+24);
-	if(inodes<0&&value<(uint64_t)-inodes)return EIO;
-	value=(uint64_t)((int64_t)value+inodes);
+	if(inodes<0){
+		uint64_t amount=(uint64_t)(-(inodes+1))+1U;
+		if(value<amount)return EIO;
+		value-=amount;
+	}else if((uint64_t)inodes>UINT64_MAX-value)return EOVERFLOW;
+	else value+=(uint64_t)inodes;
 	ext_put_le64(raw+24,value);
 	value=ext_get_le64(raw+48);
-	if(bytes<0&&value<(uint64_t)-bytes)return EIO;
-	value=(uint64_t)((int64_t)value+bytes);
+	if(bytes<0){
+		uint64_t amount=(uint64_t)(-(bytes+1))+1U;
+		if(value<amount)return EIO;
+		value-=amount;
+	}else if((uint64_t)bytes>UINT64_MAX-value)return EOVERFLOW;
+	else value+=(uint64_t)bytes;
 	ext_put_le64(raw+48,value);
 	return quota_node_io(node,offset,raw,sizeof(raw),true);
 }

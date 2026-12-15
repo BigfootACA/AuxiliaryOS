@@ -306,7 +306,7 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->errors=disk->errors;
 	if(disk->identity)record->identity=*disk->identity;
 	if(disk->ops&&disk->ops->submit)record->capabilities|=BLK_DISK_CAP_READ|BLK_DISK_CAP_WRITE;
-	if(disk->ops&&disk->ops->flush)record->capabilities|=BLK_DISK_CAP_FLUSH;
+	if(blk_flush_supported(disk))record->capabilities|=BLK_DISK_CAP_FLUSH;
 	if(disk->ops&&disk->ops->reset)record->capabilities|=BLK_DISK_CAP_RESET;
 	if(disk->physical_block_size)record->capabilities|=BLK_DISK_CAP_PHYSICAL_GEOMETRY;
 	if(disk->max_discard_sectors)record->capabilities|=BLK_DISK_CAP_DISCARD;
