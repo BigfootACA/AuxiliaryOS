@@ -35,6 +35,24 @@ static int adreno_a840_selftest(void){
 		binding.gmu_regs.size==0x68000U,"decode SM8850 two-cell GPU and GMU resource windows");
 	if(error)goto out;
 	check(!adreno_dt_gmu_check(&binding.gmu),"SM8850 GMU validates its gen8.2 GPU owner");
+	static const char downstream_compat[]="qcom,adreno-gpu-gen8-2-1\0qcom,kgsl-3d0";
+	error=fdt_setprop_string(tree,gpu.node,"compatible","qcom,kgsl-3d0");
+	if(!error)error=adreno_dt_parse(&gpu,&binding);
+	check(!error&&binding.downstream&&binding.info==info,
+		"generic qcom,kgsl-3d0 compatible remains a downstream GPU fallback");
+	error=fdt_setprop(tree,gpu.node,"compatible",downstream_compat,sizeof(downstream_compat));
+	if(!error)error=adreno_dt_parse(&gpu,&binding);
+	check(!error&&binding.downstream&&binding.info==info,
+		"restore the captured SM8850 downstream compatible list");
+	int orphan_node=fdt_add_subnode(tree,0,"orphan-gmu");
+	of_node orphan={.fdt=&tree,.node=orphan_node};
+	check(orphan_node>=0&&!fdt_setprop_string(tree,orphan_node,"compatible","qcom,adreno-gmu")&&
+		adreno_dt_gmu_check(&orphan)==ENODEV,
+		"an unpaired GMU reports an unsupported device");
+	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
+	error=adreno_dt_parse(&gpu,&binding);
+	check(!error,"refresh the SM8850 binding after changing the fixture tree");
+	if(error)goto out;
 	const driver*drv=driver_find_by_node(tree,gpu.node,NULL);
 	check(drv&&!strcmp(drv->id,"adreno"),"SM8850 GPU matches the Adreno platform driver");
 	adreno_dt_level levels[31];

@@ -657,25 +657,32 @@ static int retirement_caches(model*m){
 	int error=0;
 	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
 		m->cfg.info=adreno_info_lookup(chips[i]);
-		unsigned count=0;
+		m->dirty_2d=false,m->dirty_depth=false,m->dirty_uche=false,m->prefetch=false;
+		m->stale_ib=false;
+		unsigned begin=0;
 		if(m->cfg.info->backend->begin)
-			count=m->cfg.info->backend->begin(&m->exec,words);
-		unsigned tail=m->cfg.info->backend->fence(&m->exec,words+count,m->exec.submitted);
-		if(!tail||count+tail>ADRENO_BEGIN_WORDS+ADRENO_FENCE_WORDS){error=E2BIG;break;}
-		count+=tail;
-		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true,m->prefetch=true;
+			begin=m->cfg.info->backend->begin(&m->exec,words);
+		if(begin>ADRENO_BEGIN_WORDS){error=E2BIG;break;}
 		unsigned start=m->bad;
-		uint32_t end=packets(m,words,0U,count,count+1U,0U);
+		uint32_t end=packets(m,words,0U,begin,begin+1U,0U);
+		if(m->bad!=start||m->stale_ib||end!=begin){error=EIO;break;}
+		unsigned tail=m->cfg.info->backend->fence(&m->exec,words+begin,m->exec.submitted);
+		if(!tail||begin+tail>ADRENO_BEGIN_WORDS+ADRENO_FENCE_WORDS){error=E2BIG;break;}
+		unsigned count=begin+tail;
+		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true,m->prefetch=true,m->stale_ib=true;
+		start=m->bad;
+		end=packets(m,words,begin,count,count+1U,0U);
 		if(m->bad!=start||m->dirty_2d||m->dirty_depth||m->dirty_uche||m->prefetch||
-			end!=count){error=EIO;break;}
+			m->stale_ib||end!=count){error=EIO;break;}
 		bool gen6=m->cfg.info->backend->paint_isa==6U;
 		uint32_t marker=gen6?0x80000004U:0x88000031U;
 		uint32_t other=gen6?0x88000031U:0x80000004U;
 		uint32_t alias=(marker&~255U)|(other&255U);
 		for(unsigned bad_marker=0;bad_marker<2U;bad_marker++){
 			words[count-4U]=bad_marker?alias:other;
+			m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true,m->prefetch=true,m->stale_ib=true;
 			m->bad=start;
-			(void)packets(m,words,0U,count,count+1U,0U);
+			(void)packets(m,words,begin,count,count+1U,0U);
 			if(m->bad==start){error=EIO;break;}
 		}
 		m->bad=start;
