@@ -105,7 +105,7 @@ def test_block_list_paging(args):
             for index in range(count))
         subprocess.run(['sfdisk', '--quiet', '--sector-size', str(sector), str(image)],
                        input=script, text=True, check=True)
-        table = json.loads(subprocess.run(['sfdisk', '--json', str(image)], check=True,
+        table = json.loads(subprocess.run(['sfdisk', '--json', '--sector-size', str(sector), str(image)], check=True,
                                           capture_output=True, text=True).stdout)
         target = table['partitiontable']['partitions'][count - 1]
         target_start = int(target['start']) * sector
