@@ -134,6 +134,17 @@ static int f2fs_inode_checksum(optical_super*super,const uint8_t*raw){
 	return checksum==optical_le32(raw+368)?0:EIO;
 }
 
+int f2fs_inode_verify_checksum(optical_super*super,const uint8_t*raw){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	uint16_t extra_bytes=0;
+	if(!volume||!(volume->feature&F2FS_FEATURE_INODE_CHKSUM))return 0;
+	if(!(raw[3]&F2FS_EXTRA_ATTR))return 0;
+	extra_bytes=optical_le16(raw+F2FS_INODE_ADDR_OFFSET);
+	if(extra_bytes<4U||extra_bytes>36U||(extra_bytes&3U))return EUCLEAN;
+	if(extra_bytes>=12U&&f2fs_inode_checksum(super,raw))return EUCLEAN;
+	return 0;
+}
+
 static int f2fs_inode_parse(optical_super*super,uint32_t nid,const uint8_t*raw,f2fs_inode*inode){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	uint32_t extra_words=0,xattr=0,direct;
@@ -392,9 +403,14 @@ int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
 		if((r=f2fs_map_block(inode,logical,&block)))return r;
 		if(!block)memzero(bytes,part);
 		else{
-			if(block==F2FS_NEW_ADDR||block==F2FS_COMPRESS_ADDR)return EIO;
-			if((r=f2fs_valid_block(inode->super,block)))return r;
-			if((r=optical_read(inode->super,(uint64_t)block*F2FS_BLOCK_SIZE+inside,bytes,part)))return r;
+			if(block==F2FS_NEW_ADDR){
+				memzero(bytes,part);
+			}else{
+				if(block==F2FS_COMPRESS_ADDR)return EIO;
+				if((r=f2fs_valid_block(inode->super,block)))return r;
+				if((r=optical_read(inode->super,
+					(uint64_t)block*F2FS_BLOCK_SIZE+inside,bytes,part)))return r;
+			}
 		}
 		bytes+=part;
 		offset+=part;

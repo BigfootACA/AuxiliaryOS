@@ -93,7 +93,7 @@ def definitions():
              'of_case_baseline', 'validate_of_selection',
              'validate_group_registry', 'select_groups', 'case_is_selectable',
              'register_case', 'group_selected', 'group_matches_case',
-             'group_runs_case', 'expected_log',
+             'group_runs_case', 'f2fs_recovery_skip_reason', 'expected_log',
              'record_case_log', 'record_group_case', 'record_group_check',
              'expect_in', 'fat_check_host_image')
     return groups + '\n' + known + '\n' + '\n'.join(
@@ -391,6 +391,13 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                        'name=${pair%%:*}; log=${pair#*:}; '
                        '[ -s "$log" ] || exit 1; done', ok=False)
 
+    def test_f2fs_recovery_skip_conditions(self):
+        self.run_shell('ARCH=riscv64; '
+                       '[ "$(f2fs_recovery_skip_reason)" = "arm64 guest architecture" ]')
+        self.run_shell('ARCH=arm64 PATH=/nonexistent QEMU=qemu-f2fs-missing '
+                       'CC=aarch64-gcc-missing; '
+                       '[ "$(f2fs_recovery_skip_reason)" = "mkfs.f2fs" ]')
+
     def test_mainline_coverage_groups(self):
         groups = ' '.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
         cases = {
@@ -399,6 +406,8 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                           'run_case "wallpaper-shell"'),
             'settings': ('gui-shell-prefs', 'run_case "gui-shell-prefs"'),
             'adb': ('adb', 'test-adb-service-creds.py'),
+            'f2fs-recovery': ('f2fs-recovery',
+                             'utils/tests/f2fs-recovery.py'),
         }
         for group, required in cases.items():
             with self.subTest(group=group):

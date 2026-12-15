@@ -2749,29 +2749,34 @@ int f2fs_ns_sync(const f2fs_ns_store*store){
 
 int f2fs_ns_recover_dentry(struct optical_super*super,struct f2fs_tx*tx,
 	uint32_t parent,const uint8_t*name,size_t length,uint32_t ino,mode_t mode,
-	uint32_t*victim){
+	uint32_t*victim,bool*victim_directory){
 	f2fs_ns_store store={0};
 	f2fs_ns_store_ops ops={0};
 	f2fs_ns_name prepared;
 	f2fs_ns_entry entry;
 	f2fs_ns_dir_info info;
 	f2fs_ns_inode inode,parent_inode;
+	f2fs_ns_inode victim_inode;
 	f2fs_volume*volume;
 	uint8_t folded[F2FS_NS_NAME_MAX];
 	size_t folded_length=0;
 	uint32_t hash;
-	bool casefolded;
+	bool casefolded,victim_is_directory=false;
 	uint8_t*raw;
 	int r;
 	if(victim)*victim=0;
+	if(victim_directory)*victim_directory=false;
 	if(!super||!tx||!name||!length||length>F2FS_NS_NAME_MAX||!ino)return EINVAL;
 	if((r=f2fs_ns_store_bind(&store,super,&ops)))return r;
 	store.tx=tx;
 	if((r=f2fs_tx_node(tx,ino,&raw)))return r;
 	if((r=ops.inode_get(ops.ctx,parent,&parent_inode)))return r;
 	if(!S_ISDIR(parent_inode.mode))return ENOTDIR;
-	if((length==1U&&name[0]=='.')||(length==2U&&name[0]=='.'&&name[1]=='.'))
-		return EINVAL;
+	if(!parent_inode.encrypted){
+		if(memchr(name,'/',length)||memchr(name,0,length))return EUCLEAN;
+		if((length==1U&&name[0]=='.')||(length==2U&&name[0]=='.'&&name[1]=='.'))
+			return EINVAL;
+	}
 	volume=f2fs_volume_of(super);
 	casefolded=(parent_inode.flags&F2FS_CASEFOLD_FL)!=0;
 	if(casefolded&&(!volume||!(volume->feature&F2FS_FEATURE_CASEFOLD)||
@@ -2794,12 +2799,24 @@ int f2fs_ns_recover_dentry(struct optical_super*super,struct f2fs_tx*tx,
 	if(!r){
 		if(entry.ino==ino)return 0;
 		if(victim)*victim=entry.ino;
+		if((r=ops.inode_get(ops.ctx,entry.ino,&victim_inode)))return r;
+		if(S_ISDIR(victim_inode.mode)){
+			bool empty=false;
+			if((r=ns_dir_empty_store(&ops,entry.ino,&empty)))return r;
+			if(!empty)return ENOTSUP;
+			victim_is_directory=true;
+			if(victim_directory)*victim_directory=true;
+		}
 		if((r=ns_dir_remove_name(&ops,parent,&prepared,NULL)))return r;
 	}else if(r!=ENOENT)return r;
 	if((r=ops.dir_info(ops.ctx,parent,&info)))return r;
 	if((r=ns_dir_write_new(&ops,parent,&info,&prepared,ino,ns_file_type(mode))))
 		return r;
 	if((r=ops.inode_get(ops.ctx,parent,&inode)))return r;
+	if(victim_is_directory){
+		if(!inode.links)return EUCLEAN;
+		inode.links--;
+	}
 	if(S_ISDIR(mode)){
 		if(inode.links==UINT32_MAX)return EMLINK;
 		inode.links++;

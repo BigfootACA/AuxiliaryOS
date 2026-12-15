@@ -8,6 +8,8 @@
 #include<kernel/crypt/crypto.h>
 #include<kernel/storage/block.h>
 
+#define F2FS_RECOVERY_FALLBACK_FLAG 0x40000000U
+
 static void f2fs_hex(const uint8_t*data,size_t size,char*out,size_t capacity){
 	static const char digits[]="0123456789abcdef";
 	size_t at=0;
@@ -246,7 +248,15 @@ static int f2fs_probe_mode(optical_super*super,bool recovery){
 			r=f2fs_shrink_replay(super,raw,primary?NULL:raw,secondary?NULL:second,raw);
 			if(r||(r=f2fs_parse_super(super,raw,volume)))goto fail;
 		}
-		if(!volume->shrink_recovery&&(r=f2fs_recover_mount(super)))goto fail;
+		if(!volume->shrink_recovery){
+			uint64_t checkpoint_version=volume->cp_version;
+			if((r=f2fs_recover_mount(super))){
+				if(!volume->write_poisoned&&volume->cp_version==checkpoint_version&&
+					(r==ENOSPC||r==ENOTSUP||r==EUCLEAN))
+					r=(int)(F2FS_RECOVERY_FALLBACK_FLAG|(uint32_t)r);
+				goto fail;
+			}
+		}
 		uint32_t known=F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
 			F2FS_CP_LARGE_NAT_BITMAP|0x340U; /* recovery CRC, trimmed, no-CRC */
 		if(!(volume->cp_flags&F2FS_CP_UMOUNT)||(volume->cp_flags&~known)||
@@ -344,7 +354,13 @@ static int f2fs_mount(filesystem*fs,file*root){
 	if(rw&&(fs->mount_flags&MS_RDONLY))return EROFS;
 	if(!(fs->mount_flags&MS_RDONLY)&&!optical_option(fs->mount_options,"ro")){
 		int r=optical_mount_mode(fs,root,&f2fs_format,true);
-		if(!r||rw||(r!=EROFS&&r!=EUCLEAN&&r!=ENOTSUP))return r;
+		if(!r)return 0;
+		if((uint32_t)r&F2FS_RECOVERY_FALLBACK_FLAG){
+			int recovery_error=(int)((uint32_t)r&~F2FS_RECOVERY_FALLBACK_FLAG);
+			if(rw)return recovery_error;
+			return optical_mount(fs,root,&f2fs_format);
+		}
+		if(rw||r!=EROFS)return r;
 	}
 	return optical_mount(fs,root,&f2fs_format);
 }

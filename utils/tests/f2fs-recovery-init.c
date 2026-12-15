@@ -19,6 +19,7 @@
 
 static bool mounted;
 static void verify_original(void);
+static void read_at(int fd,off_t offset,uint8_t*buffer,size_t size);
 
 static void stop_guest(int status){
 	if(mounted){
@@ -118,8 +119,212 @@ static void verify_plain(void){
 	free(buffer);
 }
 
-static void verify_fresh(void){
+static void verify_reserved_hole(void){
+	uint8_t buffer[8192];
+	struct stat st;
+	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=8192)
+		fail("reserved fixture size");
+	read_exact(MOUNTPOINT "/plain",buffer,sizeof(buffer));
+	for(size_t i=0;i<4096;i++)if(buffer[i]!=(uint8_t)(i*19+7)){
+		errno=EIO;
+		fail("reserved fixture data block");
+	}
+	for(size_t i=4096;i<sizeof(buffer);i++)if(buffer[i]){
+		errno=EIO;
+		fail("reserved address was materialized");
+	}
+}
+
+static void verify_reserved_write(void){
+	uint8_t buffer[8192];
+	int fd=open(MOUNTPOINT "/plain",O_RDWR);
+	if(fd<0)fail("open reserved file for partial write");
+	if(lseek(fd,4096,SEEK_SET)!=4096){
+		close(fd);
+		fail("seek reserved file");
+	}
+	uint8_t value=0x5a;
+	if(write(fd,&value,1)!=1||fsync(fd)!=0){
+		close(fd);
+		fail("write reserved file");
+	}
+	close(fd);
+	read_exact(MOUNTPOINT "/plain",buffer,sizeof(buffer));
+	for(size_t i=0;i<4096;i++)if(buffer[i]!=(uint8_t)(i*19+7)){
+		errno=EIO;
+		fail("reserved partial-write first block");
+	}
+	if(buffer[4096]!=value){
+		errno=EIO;
+		fail("reserved partial-write value");
+	}
+	for(size_t i=4097;i<sizeof(buffer);i++)if(buffer[i]){
+		errno=EIO;
+		fail("reserved partial-write tail");
+	}
+}
+
+static void verify_reserved_truncate(void){
+	struct stat st;
+	int fd=open(MOUNTPOINT "/plain",O_RDWR);
+	if(fd<0)fail("open reserved file for truncate");
+	if(ftruncate(fd,4096)!=0||fsync(fd)!=0){
+		close(fd);
+		fail("truncate reserved file");
+	}
+	close(fd);
+	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=4096)
+		fail("reserved truncate size");
+	check_pattern(MOUNTPOINT "/plain",4096,19,7);
+}
+
+static void verify_reserved_replay(void){
+	uint8_t buffer[8192];
+	read_exact(MOUNTPOINT "/plain",buffer,sizeof(buffer));
+	for(size_t i=0;i<4096;i++)if(buffer[i]!=(uint8_t)(i*19+7)){
+		errno=EIO;
+		fail("reserved replay first block");
+	}
+	for(size_t i=4096;i<sizeof(buffer);i++)if(buffer[i]!=(uint8_t)(i*47+13)){
+		errno=EIO;
+		fail("reserved replay second block");
+	}
+}
+
+static void verify_reserved_replay_hole(void){
+	uint8_t buffer[8192];
+	struct stat st;
+	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=8192)
+		fail("reserved replay hole size");
+	read_exact(MOUNTPOINT "/plain",buffer,sizeof(buffer));
+	for(size_t i=0;i<4096;i++)if(buffer[i]!=(uint8_t)(i*19+7)){
+		errno=EIO;
+		fail("reserved replay hole first block");
+	}
+	for(size_t i=4096;i<sizeof(buffer);i++)if(buffer[i]){
+		errno=EIO;
+		fail("reserved replay hole data");
+	}
+}
+
+static void verify_orphan_reserved_removed(void){
+	struct stat st;
+	errno=0;
+	if(stat(MOUNTPOINT "/plain",&st)==0||errno!=ENOENT)
+		fail("orphan reserved inode survived recovery");
+}
+
+static void verify_no_fresh(void){
+	struct stat st;
+	errno=0;
+	if(stat(MOUNTPOINT "/fresh",&st)==0||errno!=ENOENT)
+		fail("unmarked dent was recovered");
 	verify_original();
+}
+
+static void verify_fsync_rounds(void){
+	struct stat first,latest;
+	uint8_t buffer[4096];
+	int fd;
+	if(stat(MOUNTPOINT "/round1",&first)==0||errno!=ENOENT)
+		fail("stale fsync-round dentry survived");
+	if(stat(MOUNTPOINT "/round2",&latest)!=0||latest.st_size!=8192)
+		fail("latest fsync-round inode missing");
+	fd=open(MOUNTPOINT "/round2",O_RDONLY);
+	if(fd<0)fail("open latest fsync-round inode");
+	read_at(fd,0,buffer,sizeof(buffer));
+	for(size_t i=0;i<sizeof(buffer);i++)if(buffer[i]!=(uint8_t)(i*19+7)){
+		close(fd);
+		errno=EIO;
+		fail("first fsync-round data mismatch");
+	}
+	read_at(fd,4096,buffer,sizeof(buffer));
+	close(fd);
+	for(size_t i=0;i<sizeof(buffer);i++)if(buffer[i]!=(uint8_t)(i*37+11)){
+		errno=EIO;
+		fail("latest fsync-round data mismatch");
+	}
+}
+
+static void verify_replaced_dir(void){
+	struct stat st;
+	if(stat(MOUNTPOINT "/victim",&st)!=0||!S_ISREG(st.st_mode)||st.st_size!=4096)
+		fail("replacement file stat");
+	check_pattern(MOUNTPOINT "/victim",4096,73,19);
+}
+
+static void verify_multi_inode_xattr(void){
+	struct stat first,second;
+	if(stat(MOUNTPOINT "/freshA",&first)!=0||first.st_size!=4096)
+		fail("first claimed inode");
+	if(stat(MOUNTPOINT "/freshB",&second)!=0||second.st_size!=4096)
+		fail("second claimed inode");
+	check_pattern(MOUNTPOINT "/freshA",4096,73,19);
+	check_pattern(MOUNTPOINT "/freshB",4096,47,13);
+}
+
+static void verify_two_replacements(void){
+	struct stat plain,stale,second,alias;
+	if(stat(MOUNTPOINT "/plain",&plain)||stat(MOUNTPOINT "/stale",&stale)||
+		stat(MOUNTPOINT "/second",&second)||stat(MOUNTPOINT "/alias",&alias))
+		fail("two-victim replacement names");
+	if(stale.st_ino!=plain.st_ino||alias.st_ino!=second.st_ino)
+		fail("two-victim replacements point at wrong inodes");
+}
+
+static void verify_rename_links(void){
+	struct stat plain,stale,alias;
+	uint8_t buffer[4096];
+	int fd;
+	if(stat(MOUNTPOINT "/plain",&plain)!=0||stat(MOUNTPOINT "/stale",&stale)!=0||
+		stat(MOUNTPOINT "/alias",&alias)!=0)
+		fail("rename hard-link names");
+	if(plain.st_ino!=stale.st_ino||alias.st_ino==plain.st_ino||alias.st_nlink!=1)
+		fail("rename hard-link ownership");
+	fd=open(MOUNTPOINT "/alias",O_RDONLY);
+	if(fd<0)fail("open remaining hard link");
+	read_at(fd,0,buffer,sizeof(buffer));
+	close(fd);
+	for(size_t i=0;i<sizeof(buffer);i++)if(buffer[i]){
+		errno=EIO;
+		fail("remaining hard-link contents changed");
+	}
+}
+
+static void verify_fallback_readonly(void){
+	int fd;
+	verify_original();
+	errno=0;
+	fd=open(MOUNTPOINT "/plain",O_WRONLY);
+	if(fd>=0){
+		close(fd);
+		errno=EIO;
+		fail("fallback mount accepted a write open");
+	}
+	if(errno!=EROFS)fail("fallback write-open errno");
+}
+
+static void verify_fallback_orphan(void){
+	struct stat st;
+	int fd;
+	errno=0;
+	if(stat(MOUNTPOINT "/plain",&st)==0||errno!=ENOENT)
+		fail("fallback orphan checkpoint state");
+	errno=0;
+	fd=open(MOUNTPOINT "/probe",O_WRONLY|O_CREAT|O_EXCL,0644);
+	if(fd>=0){
+		close(fd);
+		errno=EIO;
+		fail("orphan fallback mount accepted a create");
+	}
+	if(errno!=EROFS)fail("orphan fallback create errno");
+}
+
+static void verify_fresh(void){
+	struct stat st;
+	verify_original();
+	if(stat(MOUNTPOINT "/fresh",&st)!=0||st.st_nlink!=1)
+		fail("recovered new inode link count");
 	check_pattern(MOUNTPOINT "/fresh",4096,73,19);
 }
 
@@ -164,6 +369,28 @@ static void verify_dnode(void){
 		close(fd);
 		errno=EIO;
 		fail("dnode fixture head changed");
+	}
+	close(fd);
+}
+
+static void verify_dnode_keep_size(void){
+	uint8_t buffer[8192];
+	struct stat st;
+	const off_t logical=870;
+	int fd;
+	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=8192)
+		fail("keep-size dnode changed inode size");
+	verify_original();
+	fd=open(MOUNTPOINT "/plain",O_RDONLY);
+	if(fd<0)fail("open keep-size dnode fixture");
+	if(lseek(fd,logical*4096,SEEK_SET)!=logical*4096){
+		close(fd);
+		fail("seek keep-size dnode fixture");
+	}
+	if(read(fd,buffer,1)!=0){
+		close(fd);
+		errno=EIO;
+		fail("keep-size dnode became visible past EOF");
 	}
 	close(fd);
 }
@@ -272,15 +499,34 @@ static void write_marker(void){
 	check_pattern(MOUNTPOINT "/marker",sizeof(buffer),61,9);
 }
 
+static void link_stage(void){
+	int fd;
+	if(link(MOUNTPOINT "/stale",MOUNTPOINT "/alias"))fail("create hard-link fixture");
+	fd=open(MOUNTPOINT "/alias",O_RDWR);
+	if(fd<0)fail("open hard-link fixture");
+	if(fsync(fd)){
+		close(fd);
+		fail("sync hard-link fixture");
+	}
+	close(fd);
+}
+
 static void verify_newdir(void){
 	struct stat dir,dot,dotdot;
-	if(stat(MOUNTPOINT "/newdir",&dir)!=0||!S_ISDIR(dir.st_mode)||dir.st_ino!=5)
+	if(stat(MOUNTPOINT "/newdir",&dir)!=0||!S_ISDIR(dir.st_mode)||
+		dir.st_ino!=5||dir.st_nlink!=2)
 		fail("newdir fixture");
 	if(stat(MOUNTPOINT "/newdir/.",&dot)!=0||dot.st_ino!=5)
 		fail("newdir dot");
 	if(stat(MOUNTPOINT "/newdir/..",&dotdot)!=0||dotdot.st_ino!=3)
 		fail("newdir dotdot");
 	verify_original();
+}
+
+static void verify_truncate_keep_size_reserve(void){
+	struct stat st;
+	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=4096)
+		fail("truncate-keep-size-reserve size");
 }
 
 static void verify_original(void){
@@ -318,9 +564,8 @@ static void orphan_check(void){
 
 int main(void){
 	char mode[64];
-	char options[64]="rw";
+	char options[64]="";
 	unsigned long mount_flags=0;
-	bool expect_fail=false;
 	struct stat st;
 	if(mkdir("/proc",0555)&&errno!=EEXIST)fail("create /proc");
 	if(mkdir("/sys",0555)&&errno!=EEXIST)fail("create /sys");
@@ -338,7 +583,7 @@ int main(void){
 	if(!cmdline_value("f2fs_recovery_mode",mode,sizeof(mode)))
 		fail("missing f2fs_recovery_mode");
 	(void)cmdline_value("f2fs_recovery_options",options,sizeof(options));
-	expect_fail=!strcmp(mode,"expect-cycle")||!strcmp(mode,"expect-bad-orphan");
+	if(!strcmp(mode,"expect-rw-unsupported"))strcpy(options,"rw,unsupported_f2fs_option");
 	if(!strcmp(mode,"ro")){
 		strcpy(options,"ro");
 		mount_flags=MS_RDONLY;
@@ -350,32 +595,51 @@ int main(void){
 	if(stat("/dev/vda",&st)!=0)fail("wait for fixture disk");
 	if(mkdir(MOUNTPOINT,0755)&&errno!=EEXIST)fail("create mountpoint");
 	if(mount("/dev/vda",MOUNTPOINT,"f2fs",mount_flags,options)){
-		if(expect_fail&&errno==EUCLEAN){
+		if(!strcmp(mode,"expect-rw-unsupported")&&errno==ENOTSUP){
 			printf("F2FS-RECOVERY-PASS: %s\n",mode);
 			fflush(stdout);
 			stop_guest(0);
 		}
 		fail("mount f2fs");
 	}
-	if(expect_fail){
+	if(!strcmp(mode,"expect-rw-unsupported")){
 		errno=EIO;
-		fail("corrupt recovery mount succeeded");
+		fail("explicit rw mount silently fell back to read-only");
 	}
 	mounted=true;
 	if(!strcmp(mode,"fsync")||!strcmp(mode,"fsync-dirty"))verify_plain();
+	else if(!strcmp(mode,"fsync-rounds"))verify_fsync_rounds();
+	else if(!strcmp(mode,"reserve-hole"))verify_reserved_hole();
+	else if(!strcmp(mode,"reserve-write"))verify_reserved_write();
+	else if(!strcmp(mode,"reserve-truncate"))verify_reserved_truncate();
+	else if(!strcmp(mode,"reserve-replay"))verify_reserved_replay();
+	else if(!strcmp(mode,"reserve-replay-hole"))verify_reserved_replay_hole();
+	else if(!strcmp(mode,"orphan-reserve-check"))verify_orphan_reserved_removed();
+	else if(!strcmp(mode,"no-fresh"))verify_no_fresh();
 	else if(!strcmp(mode,"dentry"))verify_fresh();
 	else if(!strcmp(mode,"truncate"))verify_truncated();
 	else if(!strcmp(mode,"dnode"))verify_dnode();
+	else if(!strcmp(mode,"dnode-keep"))verify_dnode_keep_size();
 	else if(!strcmp(mode,"after-mark"))verify_after_mark();
 	else if(!strcmp(mode,"dind"))verify_dind();
 	else if(!strcmp(mode,"same-name"))verify_same_name();
 	else if(!strcmp(mode,"encrypted"))verify_encrypted();
+	else if(!strcmp(mode,"fallback-ro"))verify_fallback_readonly();
+	else if(!strcmp(mode,"fallback-orphan"))verify_fallback_orphan();
 	else if(!strcmp(mode,"rename"))verify_renamed();
+	else if(!strcmp(mode,"rename-links"))verify_rename_links();
+	else if(!strcmp(mode,"replace-dir"))verify_replaced_dir();
+	else if(!strcmp(mode,"multi-inode-xattr"))verify_multi_inode_xattr();
+	else if(!strcmp(mode,"two-replacements"))verify_two_replacements();
+	else if(!strcmp(mode,"link-stage"))link_stage();
 	else if(!strcmp(mode,"write-marker"))write_marker();
 	else if(!strcmp(mode,"dir"))verify_newdir();
+	else if(!strcmp(mode,"truncate-keep-size-reserve"))verify_truncate_keep_size_reserve();
 	else if(!strcmp(mode,"mount-only")||!strcmp(mode,"ro"))verify_original();
 	else if(!strcmp(mode,"orphan-stage")){
 		if(unlink(MOUNTPOINT "/plain"))fail("unlink orphan fixture");
+	}else if(!strcmp(mode,"orphan-reserve-stage")){
+		if(unlink(MOUNTPOINT "/plain"))fail("unlink reserved orphan fixture");
 	}else if(!strcmp(mode,"orphan-check"))orphan_check();
 	else{
 		errno=EINVAL;

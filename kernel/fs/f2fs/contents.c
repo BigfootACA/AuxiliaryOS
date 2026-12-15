@@ -43,8 +43,9 @@ int f2fs_crypt_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){
 		bio_crypt_ctx ctx;
 		if(logical>UINT32_MAX){r=EFBIG;break;}
 		if((r=f2fs_map_block(inode,logical,&block)))break;
-		if(!block)memzero(data,n);
+		if(!block||block==F2FS_NEW_ADDR)memzero(data,n);
 		else{
+			if(block==F2FS_COMPRESS_ADDR){r=EIO;break;}
 			if((r=f2fs_valid_block(inode->super,block))||
 				(r=f2fs_contents_ctx(ref->info,&key,logical,&ctx))||
 				(r=f2fs_contents_io(inode->super,BIO_READ,block,page,&ctx)))break;

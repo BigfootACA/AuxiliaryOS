@@ -83,6 +83,7 @@ extern int f2fs_tx_data_block(f2fs_tx*tx,uint32_t ino,uint32_t logical,uint32_t*
 extern void f2fs_tx_refresh_inode_checksum(f2fs_tx*tx,uint8_t*raw);
 extern int f2fs_tx_write_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,const void*page);
 extern int f2fs_tx_punch_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
+extern int f2fs_tx_reserve_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical);
 extern int f2fs_tx_pack(f2fs_tx*tx);
 extern int f2fs_tx_pack_shrink(f2fs_tx*tx,const uint8_t*sb,uint32_t old_crc);
 extern int f2fs_tx_resize_pack(f2fs_tx*tx);

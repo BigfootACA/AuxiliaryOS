@@ -288,6 +288,7 @@ extern int f2fs_file_perm(file*fo,file_perm*perm);
 extern int f2fs_file_readdir(file*fo,size_t index,char*name,size_t size,file_dirent_info*info);
 extern int f2fs_file_statfs(filesystem*fs,struct statfs*st);
 extern int f2fs_sync_volume(filesystem*fs);
+extern int f2fs_inode_verify_checksum(optical_super*super,const uint8_t*raw);
 extern int f2fs_recover_mount(optical_super*super);
 
 #endif

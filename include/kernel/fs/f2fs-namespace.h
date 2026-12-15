@@ -166,7 +166,7 @@ extern int f2fs_ns_store_bind(struct f2fs_ns_store*store,
  * on-disk byte string and the directory hash is derived from its parent. */
 extern int f2fs_ns_recover_dentry(struct optical_super*super,struct f2fs_tx*tx,
 	uint32_t parent,const uint8_t*name,size_t length,uint32_t ino,mode_t mode,
-	uint32_t*victim);
+	uint32_t*victim,bool*victim_directory);
 
 /* Namespace operations.  All names are userspace names; prepare_name is the
  * only place where fscrypt filename encryption and directory hashing enter. */

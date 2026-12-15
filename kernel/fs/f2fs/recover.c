@@ -7,12 +7,14 @@
 
 #define F2FS_NODE_FSYNC 0x2U
 #define F2FS_NODE_DENT 0x4U
+#define F2FS_FADVISE_KEEP_SIZE 0x10U
 #define F2FS_XATTR_OFFSET (UINT32_MAX>>3)
 
 typedef struct recovery_intent{
 	struct recovery_intent*next;
 	uint32_t logical;
 	uint32_t dest;
+	uint64_t position;
 }recovery_intent;
 
 typedef struct recovery_inode{
@@ -20,11 +22,11 @@ typedef struct recovery_inode{
 	struct recovery_inode*hash_next;
 	uint32_t ino;
 	uint32_t block,dentry_block,xattr_block;
-	uint64_t last_marked,dentry_pos;
+	uint64_t last_marked,dentry_pos,inode_pos;
 	uint32_t extra,xattrs,direct;
 	uint32_t old_extra,old_direct;
 	uint64_t old_size,new_size;
-	bool has_fsync,exists,old_inline,inline_data,orphan,skip,dentry;
+	bool has_fsync,exists,old_inline,inline_data,orphan,skip,dentry,claimed,keep_size;
 	uint8_t*cur_raw,*fs_raw,*dentry_raw,*tx_raw;
 	recovery_intent*intent_head,*intent_tail;
 }recovery_inode;
@@ -33,6 +35,7 @@ typedef struct recovery_dnode{
 	struct recovery_dnode*next;
 	struct recovery_dnode*hash_next;
 	uint32_t ino,noffset,block;
+	uint64_t position;
 }recovery_dnode;
 
 typedef struct recovery_plan{
@@ -52,6 +55,8 @@ typedef struct recovery_plan{
 	size_t node_count,intent_count;
 	uint32_t chain_start;
 	uint64_t chain_length,max_last_marked,version;
+	uint64_t allocation_estimate;
+	uint32_t failed_ino,failed_block;
 }recovery_plan;
 
 static int recovery_footer(const uint8_t*raw,uint32_t nid,uint32_t ino,
@@ -251,7 +256,7 @@ static int recovery_dnode_map_grow(recovery_plan*plan){
 }
 
 static int recovery_dnode_set(recovery_plan*plan,uint32_t ino,uint32_t noffset,
-	uint32_t block){
+	uint32_t block,uint64_t position){
 	recovery_dnode*dnode;
 	int r;
 	if(!plan->dnode_map||plan->dnode_count*2U>=plan->dnode_buckets)
@@ -259,11 +264,12 @@ static int recovery_dnode_set(recovery_plan*plan,uint32_t ino,uint32_t noffset,
 	size_t bucket=recovery_hash(ino,noffset,plan->dnode_buckets);
 	for(dnode=plan->dnode_map[bucket];dnode;dnode=dnode->hash_next)
 		if(dnode->ino==ino&&dnode->noffset==noffset){
-			dnode->block=block;
+			dnode->block=block;dnode->position=position;
 			return 0;
 		}
 	if(!(dnode=malloc(sizeof(*dnode))))return ENOMEM;
-	*dnode=(recovery_dnode){.next=plan->dnodes,.ino=ino,.noffset=noffset,.block=block};
+	*dnode=(recovery_dnode){.next=plan->dnodes,.ino=ino,.noffset=noffset,
+		.block=block,.position=position};
 	plan->dnodes=dnode;
 	dnode->hash_next=plan->dnode_map[bucket];
 	plan->dnode_map[bucket]=dnode;
@@ -272,17 +278,24 @@ static int recovery_dnode_set(recovery_plan*plan,uint32_t ino,uint32_t noffset,
 }
 
 static int recovery_intent_add(recovery_plan*plan,recovery_inode*inode,
-	uint32_t logical,uint32_t dest){
+	uint32_t logical,uint32_t dest,uint64_t position){
 	recovery_intent*intent;
 	int r;
 	if(dest&&dest!=F2FS_NEW_ADDR&&(r=recovery_reserve_block(plan,dest)))return r;
 	if(!(intent=malloc(sizeof(*intent))))return ENOMEM;
-	*intent=(recovery_intent){.logical=logical,.dest=dest};
+	*intent=(recovery_intent){.logical=logical,.dest=dest,.position=position};
 	if(inode->intent_tail)inode->intent_tail->next=intent;
 	else inode->intent_head=intent;
 	inode->intent_tail=intent;
 	plan->intent_count++;
 	return 0;
+}
+
+static bool recovery_tail_protected(const recovery_inode*inode,uint32_t logical){
+	for(const recovery_intent*intent=inode->intent_head;intent;intent=intent->next)
+		if(intent->logical==logical&&intent->position>=inode->inode_pos)
+			return true;
+	return false;
 }
 
 static bool recovery_is_orphan(recovery_plan*plan,uint32_t ino){
@@ -335,6 +348,8 @@ static int recovery_load_orphans(recovery_plan*plan){
 	if(!(buf=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	for(uint32_t i=0;i<blocks;i++){
 		uint32_t entries;
+		plan->failed_ino=0;
+		plan->failed_block=start+i;
 		if((r=optical_read(plan->super,(uint64_t)(start+i)*F2FS_BLOCK_SIZE,buf,
 			F2FS_BLOCK_SIZE)))goto out;
 		if(optical_le16(buf+4084U)!=i+1U||optical_le16(buf+4086U)!=blocks){
@@ -351,6 +366,7 @@ static int recovery_load_orphans(recovery_plan*plan){
 		}
 		for(uint32_t j=0;j<entries;j++){
 			uint32_t ino=optical_le32(buf+j*4U);
+			plan->failed_ino=ino;
 			if(ino<=v->root_ino||ino>=v->max_nid){r=EUCLEAN;goto out;}
 			orphans[count++]=ino;
 		}
@@ -373,11 +389,17 @@ static bool recovery_node_ok(const f2fs_volume*v,uint64_t version,const uint8_t*
 	return version==actual;
 }
 
+static uint64_t recovery_main_end(const f2fs_volume*v){
+	return (uint64_t)v->main_blkaddr+
+		(uint64_t)v->segment_count_main*F2FS_BLOCKS_PER_SEG;
+}
+
 static int recovery_check_cycle(recovery_plan*plan,uint32_t target,
 	uint32_t*fast,bool*detecting,uint8_t*raw,uint64_t version){
 	if(!*detecting)return 0;
 	for(unsigned i=0;i<2U;i++){
-		if(*fast<plan->v->main_blkaddr||*fast>=plan->v->block_count){
+		if(*fast<plan->v->main_blkaddr||
+			(uint64_t)*fast>=recovery_main_end(plan->v)){
 			*detecting=false;
 			return 0;
 		}
@@ -402,6 +424,7 @@ static int recovery_find_fsync(recovery_plan*plan){
 	uint32_t block,fast;
 	uint8_t*raw=NULL,*fraw=NULL;
 	bool detecting=true;
+	uint64_t main_end=recovery_main_end(v);
 	int r=0;
 	if(segment>=v->segment_count_main||offset>=F2FS_BLOCKS_PER_SEG)return 0;
 	if(!(raw=malloc(F2FS_BLOCK_SIZE))||!(fraw=malloc(F2FS_BLOCK_SIZE))){
@@ -410,9 +433,10 @@ static int recovery_find_fsync(recovery_plan*plan){
 	}
 	block=v->main_blkaddr+segment*F2FS_BLOCKS_PER_SEG+offset;
 	fast=block;
-	while(block>=v->main_blkaddr&&block<v->block_count){
+	while(block>=v->main_blkaddr&&(uint64_t)block<main_end){
 		uint32_t nid,ino,flags,ofs,next;
 		uint64_t cpver;
+		plan->failed_block=block;
 		if(position>=max_chain){r=EUCLEAN;break;}
 		if((r=recovery_read(plan->super,block,raw)))break;
 		if(!recovery_node_ok(v,version,raw)){r=0;break;}
@@ -424,6 +448,7 @@ static int recovery_find_fsync(recovery_plan*plan){
 		next=optical_le32(raw+F2FS_NODE_FOOTER_OFFSET+20U);
 		if(!nid&&!ino&&!flags&&!cpver){r=0;break;}
 		if(!nid||nid>=v->max_nid||!ino||ino>=v->max_nid){r=EUCLEAN;break;}
+		plan->failed_ino=ino;
 		position++;
 		if((r=recovery_reserve_block(plan,block)))break;
 		if(flags&F2FS_NODE_FSYNC){
@@ -439,7 +464,7 @@ static int recovery_find_fsync(recovery_plan*plan){
 			if((r=recovery_inode_mark(plan,ino,position)))break;
 			if(position>max_marked)max_marked=position;
 		}
-		if(next<v->main_blkaddr||next>=v->block_count)break;
+		if(next<v->main_blkaddr||(uint64_t)next>=main_end)break;
 		if(detecting){
 			r=recovery_check_cycle(plan,next,&fast,&detecting,fraw,version);
 			if(r)break;
@@ -462,6 +487,7 @@ static int recovery_replay_chain(recovery_plan*plan){
 	f2fs_volume*v=plan->v;
 	uint32_t block=plan->chain_start;
 	uint64_t position=0,version=plan->version;
+	uint64_t main_end=recovery_main_end(v);
 	uint8_t*raw=NULL;
 	int r=0;
 	if(!plan->max_last_marked)return 0;
@@ -469,7 +495,8 @@ static int recovery_replay_chain(recovery_plan*plan){
 	while(position<plan->max_last_marked){
 		uint32_t nid,ino,flags,ofs,next;
 		recovery_inode*inode;
-		if(block<v->main_blkaddr||block>=v->block_count){r=EUCLEAN;break;}
+		plan->failed_block=block;
+		if(block<v->main_blkaddr||(uint64_t)block>=main_end){r=EUCLEAN;break;}
 		if((r=recovery_read(plan->super,block,raw)))break;
 		if(!recovery_node_ok(v,version,raw)){r=EUCLEAN;break;}
 		nid=optical_le32(raw+F2FS_NODE_FOOTER_OFFSET);
@@ -478,13 +505,18 @@ static int recovery_replay_chain(recovery_plan*plan){
 		ofs=flags>>3;
 		next=optical_le32(raw+F2FS_NODE_FOOTER_OFFSET+20U);
 		if(!nid||nid>=v->max_nid||!ino||ino>=v->max_nid){r=EUCLEAN;break;}
+		plan->failed_ino=ino;
 		position++;
 		inode=recovery_inode_find(plan,ino);
 		if(inode&&position<=inode->last_marked){
 			if(!ofs){
 				if(nid!=ino){r=EUCLEAN;break;}
 				inode->block=block;
-				if(flags&F2FS_NODE_DENT){
+				inode->inode_pos=position;
+				inode->new_size=optical_le64(raw+16U);
+				inode->keep_size=(raw[2]&F2FS_FADVISE_KEEP_SIZE)!=0;
+				if((flags&(F2FS_NODE_FSYNC|F2FS_NODE_DENT))==
+					(F2FS_NODE_FSYNC|F2FS_NODE_DENT)){
 					inode->dentry_block=block;
 					inode->dentry_pos=position;
 					inode->dentry=true;
@@ -492,7 +524,7 @@ static int recovery_replay_chain(recovery_plan*plan){
 			}else if(ofs==F2FS_XATTR_OFFSET){
 				inode->xattr_block=block;
 			}else if(recovery_direct_noffset(ofs)){
-				if((r=recovery_dnode_set(plan,ino,ofs,block)))break;
+				if((r=recovery_dnode_set(plan,ino,ofs,block,position)))break;
 			}else if(recovery_indirect_noffset(ofs)){
 				/* Indirect node pages carry no direct data addresses. */
 			}else{
@@ -597,17 +629,20 @@ static int recovery_plan_inode(recovery_plan*plan,recovery_inode*inode){
 		inode->cur_raw=cur;cur=NULL;
 	}
 	if(!inode->block){
-		if(!inode->exists||cur_inline||
+		if(!inode->exists||(cur_inline&&!inode->xattr_block)||
 			(optical_le32(inode->cur_raw+80U)&F2FS_COMPR_FL)){
 			inode->skip=true;goto out;
 		}
 		inode->extra=cextra;inode->xattrs=cxattrs;inode->direct=cdirect;
+		inode->new_size=csize;inode->inline_data=cur_inline;
+		inode->keep_size=(inode->cur_raw[2]&F2FS_FADVISE_KEEP_SIZE)!=0;
 		inode->dentry=false;inode->dentry_block=0;
 		goto out;
 	}
 	if(!(fs=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
 	if((r=recovery_read(plan->super,inode->block,fs)))goto out;
 	if((r=recovery_footer(fs,inode->ino,inode->ino,0)))goto out;
+	if((r=f2fs_inode_verify_checksum(plan->super,fs)))goto out;
 	uint16_t fs_mode=optical_le16(fs);
 	if(!recovery_supported_mode(fs_mode)||(fs[3]&F2FS_INLINE_DENTRY)||
 		(S_ISDIR(fs_mode)&&(fs[3]&F2FS_INLINE_DATA))){r=ENOTSUP;goto out;}
@@ -620,6 +655,7 @@ static int recovery_plan_inode(recovery_plan*plan,recovery_inode*inode){
 		if(!(dentry=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
 		if((r=recovery_read(plan->super,inode->dentry_block,dentry)))goto out;
 		if((r=recovery_footer(dentry,inode->ino,inode->ino,0)))goto out;
+		if((r=f2fs_inode_verify_checksum(plan->super,dentry)))goto out;
 		uint16_t dentry_mode=optical_le16(dentry);
 		if(!recovery_supported_mode(dentry_mode)||(dentry[3]&F2FS_INLINE_DENTRY)){
 			r=ENOTSUP;goto out;
@@ -643,6 +679,7 @@ static int recovery_plan_inode(recovery_plan*plan,recovery_inode*inode){
 		}
 		inode->extra=fextra;inode->xattrs=fxattrs;inode->direct=fdirect;
 		inode->new_size=optical_le64(fs+16U);
+		inode->keep_size=(fs[2]&F2FS_FADVISE_KEEP_SIZE)!=0;
 		inode->inline_data=(fs[3]&F2FS_INLINE_DATA)!=0;
 		if(inode->inline_data&&
 			inode->new_size>(uint64_t)(fdirect-1U)*sizeof(uint32_t)){
@@ -657,9 +694,14 @@ static int recovery_plan_inode(recovery_plan*plan,recovery_inode*inode){
 				if(inode->exists&&!cur_inline)
 					previous=optical_le32(inode->cur_raw+F2FS_INODE_ADDR_OFFSET+
 						cextra+slot*sizeof(uint32_t));
-				if(dest==previous)continue;
+				if(dest==previous){
+					if(dest==F2FS_NEW_ADDR&&
+						(r=recovery_intent_add(plan,inode,slot,dest,inode->inode_pos)))
+						goto out;
+					continue;
+				}
 				if((r=recovery_dest_check(v,dest)))goto out;
-				if((r=recovery_intent_add(plan,inode,slot,dest)))goto out;
+				if((r=recovery_intent_add(plan,inode,slot,dest,inode->inode_pos)))goto out;
 			}
 		}
 	}
@@ -677,6 +719,8 @@ static int recovery_plan_dnodes(recovery_plan*plan){
 		uint8_t*raw=NULL,*current=NULL;
 		uint32_t start;
 		int r;
+		plan->failed_ino=dnode->ino;
+		plan->failed_block=dnode->block;
 		if(!inode||inode->skip||inode->orphan||inode->inline_data)continue;
 		if(!recovery_direct_noffset(dnode->noffset))return ENOTSUP;
 		if((r=recovery_logical_start(dnode->noffset,inode->direct,&start)))return r;
@@ -691,10 +735,21 @@ static int recovery_plan_dnodes(recovery_plan*plan){
 		for(unsigned i=0;i<F2FS_ADDRS_PER_BLOCK;i++){
 			uint32_t dest=optical_le32(raw+i*sizeof(uint32_t));
 			uint32_t previous=current?optical_le32(current+i*sizeof(uint32_t)):0;
-			if(dest==previous)continue;
+			if(dest==previous){
+				if(dest==F2FS_NEW_ADDR&&dnode->position>=inode->inode_pos){
+					if(start>UINT32_MAX-i){r=EFBIG;goto out;}
+					if((r=recovery_intent_add(plan,inode,start+i,dest,dnode->position)))
+						goto out;
+				}
+				continue;
+			}
 			if((r=recovery_dest_check(v,dest)))goto out;
 			if(start>UINT32_MAX-i){r=EFBIG;goto out;}
-			if((r=recovery_intent_add(plan,inode,start+i,dest)))goto out;
+			if(dest&&dnode->position>inode->inode_pos&&!inode->keep_size){
+				uint64_t size=((uint64_t)start+i+1U)*F2FS_BLOCK_SIZE;
+				if(size>inode->new_size)inode->new_size=size;
+			}
+			if((r=recovery_intent_add(plan,inode,start+i,dest,dnode->position)))goto out;
 		}
 out:
 		f2fs_free(raw,F2FS_BLOCK_SIZE);f2fs_free(current,F2FS_BLOCK_SIZE);
@@ -709,9 +764,10 @@ static int recovery_tail_direct(recovery_plan*plan,recovery_inode*inode,
 		uint32_t addr=optical_le32(raw+i*sizeof(uint32_t));
 		uint64_t logical=base+i;
 		if(!addr||logical<first)continue;
-		if(addr==F2FS_NEW_ADDR||addr==F2FS_COMPRESS_ADDR)return ENOTSUP;
+		if(addr==F2FS_COMPRESS_ADDR)return ENOTSUP;
 		if(logical>UINT32_MAX)return EFBIG;
-		int r=recovery_intent_add(plan,inode,(uint32_t)logical,0);
+		if(recovery_tail_protected(inode,(uint32_t)logical))continue;
+		int r=recovery_intent_add(plan,inode,(uint32_t)logical,0,0);
 		if(r)return r;
 	}
 	return 0;
@@ -737,8 +793,9 @@ static int recovery_tail_punches(recovery_plan*plan,recovery_inode*inode,
 		uint32_t addr=optical_le32(inode_raw+F2FS_INODE_ADDR_OFFSET+
 			inode->old_extra+slot*sizeof(uint32_t));
 		if(!addr)continue;
-		if(addr==F2FS_NEW_ADDR||addr==F2FS_COMPRESS_ADDR)return ENOTSUP;
-		if((r=recovery_intent_add(plan,inode,slot,0)))return r;
+		if(addr==F2FS_COMPRESS_ADDR)return ENOTSUP;
+		if(recovery_tail_protected(inode,slot))continue;
+		if((r=recovery_intent_add(plan,inode,slot,0,0)))return r;
 	}
 	for(unsigned i=0;i<5;i++)entries[i]=optical_le32(inode_raw+
 		F2FS_INODE_NID_OFFSET+i*sizeof(uint32_t));
@@ -794,6 +851,8 @@ static int recovery_plan_tail(recovery_plan*plan){
 	for(recovery_inode*inode=plan->inodes;inode;inode=inode->next){
 		uint64_t first;
 		int r;
+		plan->failed_ino=inode->ino;
+		plan->failed_block=inode->block;
 		if(inode->skip||inode->orphan||!inode->has_fsync||inode->inline_data||
 			!inode->exists||inode->old_inline||inode->new_size>=inode->old_size)continue;
 		first=(inode->new_size+F2FS_BLOCK_SIZE-1U)/F2FS_BLOCK_SIZE;
@@ -845,11 +904,59 @@ static int recovery_plan_dentry_order(recovery_plan*plan){
 
 static int recovery_plan_data(recovery_plan*plan){
 	int r;
-	for(recovery_inode*inode=plan->inodes;inode;inode=inode->next)
+	for(recovery_inode*inode=plan->inodes;inode;inode=inode->next){
+		plan->failed_ino=inode->ino;
+		plan->failed_block=inode->block;
 		if((r=recovery_plan_inode(plan,inode)))return r;
+	}
+	plan->failed_ino=0;
+	plan->failed_block=0;
 	if((r=recovery_plan_dnodes(plan)))return r;
 	if((r=recovery_plan_tail(plan)))return r;
 	return recovery_plan_dentry_order(plan);
+}
+
+static int recovery_estimate_add(uint64_t*total,uint64_t add){
+	if(add>UINT64_MAX-*total)return EOVERFLOW;
+	*total+=add;
+	return 0;
+}
+
+static int recovery_estimate_blocks(recovery_plan*plan){
+	f2fs_volume*v=plan->v;
+	uint64_t needed=0,usable=v->user_block_count;
+	int r;
+	for(recovery_inode*inode=plan->inodes;inode;inode=inode->next){
+		if(inode->skip||inode->orphan)continue;
+		plan->failed_ino=inode->ino;
+		plan->failed_block=inode->block;
+		if(inode->exists||inode->fs_raw)
+			if((r=recovery_estimate_add(&needed,1U)))return r;
+		if(inode->xattr_block)
+			if((r=recovery_estimate_add(&needed,1U)))return r;
+		for(recovery_intent*intent=inode->intent_head;intent;intent=intent->next)
+			if(intent->dest)
+				if((r=recovery_estimate_add(&needed,1U)))return r;
+	}
+	for(recovery_dnode*dnode=plan->dnodes;dnode;dnode=dnode->next){
+		plan->failed_ino=dnode->ino;
+		plan->failed_block=dnode->block;
+		if((r=recovery_estimate_add(&needed,4U)))return r;
+	}
+	if(plan->dentry_count){
+		if(plan->dentry_order){
+			plan->failed_ino=plan->dentry_order[0]->ino;
+			plan->failed_block=plan->dentry_order[0]->dentry_block;
+		}
+		if(plan->dentry_count>UINT64_MAX/5U)return EOVERFLOW;
+		if((r=recovery_estimate_add(&needed,plan->dentry_count*5U)))return r;
+	}
+	if(v->root_reserved&&task_current()&&task_current()->euid)
+		usable-=MIN(usable,v->root_reserved);
+	uint64_t available=usable>v->valid_block_count?
+		usable-v->valid_block_count:0;
+	plan->allocation_estimate=needed;
+	return needed>available?ENOSPC:0;
 }
 
 static int recovery_tx_node(f2fs_tx*tx,uint32_t nid,uint32_t ino,uint32_t noffset,
@@ -863,7 +970,14 @@ static int recovery_tx_node(f2fs_tx*tx,uint32_t nid,uint32_t ino,uint32_t noffse
 static int recovery_release_block(f2fs_tx*tx,uint32_t ino,uint32_t block,
 	bool compressed,bool check_owner){
 	f2fs_volume*v=tx->v;
-	if(!block||block==F2FS_NEW_ADDR||block==F2FS_COMPRESS_ADDR)return 0;
+	if(!block)return 0;
+	if(block==F2FS_NEW_ADDR){
+		uint64_t valid=optical_le64(tx->cp+16U);
+		if(!valid)return EUCLEAN;
+		f2fs_put64(tx->cp+16U,valid-1U);
+		return 0;
+	}
+	if(block==F2FS_COMPRESS_ADDR)return 0;
 	if(block<v->main_blkaddr||block>=v->block_count)return EUCLEAN;
 	if(check_owner&&!compressed){
 		f2fs_block_owner owner;
@@ -944,7 +1058,7 @@ static int recovery_remove_inode(f2fs_tx*tx,uint32_t ino){
 	f2fs_write_page*page=f2fs_tx_page(tx,F2FS_TX_NODE,ino,false);
 	bool check_owner=!(page&&page->new_node);
 	compressed=(optical_le32(raw+80U)&F2FS_COMPR_FL)!=0;
-	inline_data=(raw[3]&F2FS_INLINE_DATA)!=0;
+	inline_data=(raw[3]&(F2FS_INLINE_DATA|F2FS_INLINE_DENTRY))!=0;
 	if((r=recovery_release_tree(tx,ino,raw,compressed,inline_data,check_owner)))return r;
 	xnid=optical_le32(raw+76U);
 	if(xnid){
@@ -981,11 +1095,32 @@ static int recovery_drop_xattr(f2fs_tx*tx,uint32_t ino,uint32_t xnid){
 	return f2fs_tx_drop_node(tx,xnid);
 }
 
+static int recovery_claim_inode(f2fs_tx*tx,recovery_inode*inode){
+	uint8_t*raw;
+	int r;
+	if(inode->skip||inode->orphan||inode->exists)return 0;
+	if(inode->claimed)return 0;
+	if(!inode->fs_raw)return EUCLEAN;
+	if((r=f2fs_tx_new_inode_at(tx,inode->ino,&raw)))return r;
+	memzero(raw,F2FS_NODE_FOOTER_OFFSET);
+	f2fs_put64(raw+24U,1);
+	memcpy(raw,inode->fs_raw,4);
+	if(inode->extra)memcpy(raw+360,inode->fs_raw+360,inode->extra);
+	if(inode->inline_data)raw[3]=inode->fs_raw[3];
+	else raw[3]=inode->fs_raw[3]&~(F2FS_INLINE_DATA|F2FS_DATA_EXIST|F2FS_INLINE_DENTRY);
+	inode->tx_raw=raw;
+	inode->claimed=true;
+	return 0;
+}
+
 static int recovery_prepare_xattr(f2fs_tx*tx,recovery_inode*inode){
 	uint8_t*raw=inode->tx_raw,*source=NULL,*xraw;
-	uint32_t old_nid=optical_le32(raw+76U),target_nid=optical_le32(inode->fs_raw+76U);
+	const uint8_t*baseline=inode->fs_raw?inode->fs_raw:inode->cur_raw;
+	uint32_t old_nid=optical_le32(raw+76U),target_nid;
 	uint32_t xattr_block=inode->xattr_block;
 	int r=0;
+	if(!baseline)return EUCLEAN;
+	target_nid=optical_le32(baseline+76U);
 	if(xattr_block){
 		uint32_t source_nid;
 		if(!(source=malloc(F2FS_BLOCK_SIZE))){r=ENOMEM;goto out;}
@@ -1018,14 +1153,17 @@ static int recovery_prepare_inode(f2fs_tx*tx,recovery_inode*inode){
 	int r;
 	if(inode->skip||inode->orphan)return 0;
 	if(!inode->exists){
-		if(!inode->fs_raw)return EUCLEAN;
-		if((r=f2fs_tx_new_inode_at(tx,inode->ino,&raw)))return r;
-		memzero(raw,F2FS_NODE_FOOTER_OFFSET);
-		f2fs_put64(raw+24U,1);
-		memcpy(raw,inode->fs_raw,4);
-		if(inode->extra)memcpy(raw+360,inode->fs_raw+360,inode->extra);
-		if(inode->inline_data)raw[3]=inode->fs_raw[3];
-		else raw[3]=inode->fs_raw[3]&~(F2FS_INLINE_DATA|F2FS_DATA_EXIST|F2FS_INLINE_DENTRY);
+		if(inode->claimed)raw=inode->tx_raw;
+		else{
+			if(!inode->fs_raw)return EUCLEAN;
+			if((r=f2fs_tx_new_inode_at(tx,inode->ino,&raw)))return r;
+			memzero(raw,F2FS_NODE_FOOTER_OFFSET);
+			f2fs_put64(raw+24U,1);
+			memcpy(raw,inode->fs_raw,4);
+			if(inode->extra)memcpy(raw+360,inode->fs_raw+360,inode->extra);
+			if(inode->inline_data)raw[3]=inode->fs_raw[3];
+			else raw[3]=inode->fs_raw[3]&~(F2FS_INLINE_DATA|F2FS_DATA_EXIST|F2FS_INLINE_DENTRY);
+		}
 	}else{
 		if((r=f2fs_tx_node(tx,inode->ino,&raw)))return r;
 		if(inode->fs_raw){
@@ -1048,9 +1186,9 @@ static int recovery_prepare_inode(f2fs_tx*tx,recovery_inode*inode){
 		}
 	}
 	inode->tx_raw=raw;
-	if(inode->fs_raw){
+	if(inode->fs_raw||inode->xattr_block){
 		if((r=recovery_prepare_xattr(tx,inode)))return r;
-		if(inode->xattrs){
+		if(inode->fs_raw&&inode->xattrs){
 			size_t offset=F2FS_INODE_ADDR_OFFSET+
 				(F2FS_DEF_ADDRS_PER_INODE-inode->xattrs)*sizeof(uint32_t);
 			size_t bytes=(size_t)inode->xattrs*sizeof(uint32_t);
@@ -1065,8 +1203,11 @@ static void recovery_copy_metadata(recovery_inode*inode){
 	uint8_t*dst=inode->tx_raw;
 	const uint8_t*src=inode->fs_raw;
 	uint32_t xattr_nid=optical_le32(dst+76U);
+	uint64_t size=inode->new_size;
 	uint8_t inline_flags=src[3]&~(F2FS_INLINE_DATA|F2FS_DATA_EXIST|F2FS_INLINE_DENTRY);
 	memcpy(dst,src,348);
+	if(!inode->exists)f2fs_put32(dst+12U,S_ISDIR(optical_le16(src))?2U:1U);
+	f2fs_put64(dst+16U,size);
 	memzero(dst+348,12);
 	if(inode->extra)memcpy(dst+360,src+360,inode->extra);
 	if(inode->xattrs){
@@ -1097,9 +1238,10 @@ static int recovery_apply_intents(f2fs_tx*tx,recovery_inode*inode){
 		if(dest==current)continue;
 		if(!dest){
 			r=f2fs_tx_punch_raw_data(tx,inode->ino,logical);
+		}else if(dest==F2FS_NEW_ADDR){
+			r=f2fs_tx_reserve_raw_data(tx,inode->ino,logical);
 		}else{
-			if(dest==F2FS_NEW_ADDR)memzero(page,F2FS_BLOCK_SIZE);
-			else if((r=f2fs_tx_read_block(tx,dest,page)))break;
+			if((r=f2fs_tx_read_block(tx,dest,page)))break;
 			r=f2fs_tx_write_raw_data(tx,inode->ino,logical,page);
 		}
 		if(r)break;
@@ -1173,24 +1315,47 @@ static int recovery_apply_dentries(f2fs_tx*tx,recovery_plan*plan){
 	for(size_t i=0;i<plan->dentry_count;i++){
 		recovery_inode*inode=plan->dentry_order[i];
 		uint32_t parent,name_length,victim=0;
+		bool victim_directory=false;
 		int r;
 		if(!inode->dentry_raw||inode->skip||inode->orphan)continue;
+		plan->failed_ino=inode->ino;
+		plan->failed_block=inode->dentry_block;
 		parent=optical_le32(inode->dentry_raw+84U);
 		name_length=optical_le32(inode->dentry_raw+88U);
 		if(!parent||parent>=tx->v->max_nid||!name_length||
 			name_length>F2FS_NAME_MAX)return EUCLEAN;
-		if((r=f2fs_ns_recover_dentry(tx->super,tx,parent,inode->dentry_raw+92U,
-			name_length,inode->ino,optical_le16(inode->dentry_raw),&victim)))return r;
+		r=f2fs_ns_recover_dentry(tx->super,tx,parent,inode->dentry_raw+92U,
+			name_length,inode->ino,optical_le16(inode->dentry_raw),&victim,
+			&victim_directory);
+		if(r){
+			if(victim){
+				f2fs_nat_entry nat;
+				plan->failed_ino=victim;
+				if(!f2fs_nat_lookup(tx->super,victim,&nat))plan->failed_block=nat.block;
+			}
+			return r;
+		}
 		if(victim){
 			uint8_t*victim_raw=NULL;
 			uint32_t links;
+			f2fs_nat_entry victim_nat;
+			plan->failed_ino=victim;
+			if(!f2fs_nat_lookup(tx->super,victim,&victim_nat))
+				plan->failed_block=victim_nat.block;
 			if(victim==inode->ino)return EUCLEAN;
 			if((r=f2fs_tx_node(tx,victim,&victim_raw)))return r;
-			if(S_ISDIR(optical_le16(victim_raw)))return EUCLEAN;
 			links=optical_le32(victim_raw+12U);
 			if(!links)return EUCLEAN;
-			f2fs_put32(victim_raw+12U,links-1U);
-			if(links==1U&&(r=recovery_remove_inode(tx,victim)))return r;
+			if(victim_directory){
+				if(!S_ISDIR(optical_le16(victim_raw))||links<2U)return EUCLEAN;
+				f2fs_put32(victim_raw+12U,0);
+				if((r=recovery_remove_inode(tx,victim)))return r;
+			}else{
+				if(S_ISDIR(optical_le16(victim_raw)))return EUCLEAN;
+				f2fs_put32(victim_raw+12U,links-1U);
+				f2fs_tx_refresh_inode_checksum(tx,victim_raw);
+				if(links==1U&&(r=recovery_remove_inode(tx,victim)))return r;
+			}
 		}
 	}
 	return 0;
@@ -1240,6 +1405,8 @@ int f2fs_recover_mount(optical_super*super){
 	if((r=recovery_replay_chain(&plan)))goto fail;
 	stage="plan_data";
 	if((r=recovery_plan_data(&plan)))goto fail;
+	stage="estimate_blocks";
+	if((r=recovery_estimate_blocks(&plan)))goto fail;
 	if(!recovery_needed(&plan))goto out;
 	v->write_claim=true;
 	stage="tx_begin";
@@ -1247,17 +1414,32 @@ int f2fs_recover_mount(optical_super*super){
 	stage="reserve_sources";
 	if((r=recovery_reserve_sources(tx,&plan)))goto fail;
 	stage="remove_orphans";
-	for(size_t i=0;i<plan.orphan_count;i++)
+	for(size_t i=0;i<plan.orphan_count;i++){
+		plan.failed_ino=plan.orphans[i];
+		plan.failed_block=0;
 		if((r=recovery_remove_inode(tx,plan.orphans[i])))goto fail;
+	}
+	stage="claim_inodes";
+	for(recovery_inode*inode=plan.inodes;inode;inode=inode->next){
+		plan.failed_ino=inode->ino;
+		plan.failed_block=inode->block;
+		if((r=recovery_claim_inode(tx,inode)))goto fail;
+	}
 	stage="prepare_inodes";
-	for(recovery_inode*inode=plan.inodes;inode;inode=inode->next)
+	for(recovery_inode*inode=plan.inodes;inode;inode=inode->next){
+		plan.failed_ino=inode->ino;
+		plan.failed_block=inode->block;
 		if((r=recovery_prepare_inode(tx,inode)))goto fail;
+	}
 	for(recovery_inode*inode=plan.inodes;inode;inode=inode->next){
 		if(inode->skip||inode->orphan||!inode->tx_raw)continue;
+		plan.failed_ino=inode->ino;
+		plan.failed_block=inode->block;
 		stage="apply_intents";
 		if((r=recovery_apply_intents(tx,inode)))goto fail;
 		stage="copy_metadata";
 		if(inode->fs_raw)recovery_copy_metadata(inode);
+		f2fs_put64(inode->tx_raw+16U,inode->new_size);
 		stage="recount_blocks";
 		if((r=recovery_recount_blocks(tx,inode)))goto fail;
 	}
@@ -1273,11 +1455,14 @@ out:
 	recovery_plan_free(&plan);
 	return r;
 fail:
-	if(r==ENOSPC)
-		log_error("recovery needs free space for copy-based replay (stage=%s)",stage);
-	else
-		log_error("recovery failed stage=%s r=%d",stage,r);
 	if(tx)f2fs_tx_abort(tx);
 	v->write_claim=false;
+	if(r==ENOSPC||r==ENOTSUP||r==EUCLEAN)
+		log_warn("recovery fallback ro ino=%u blkaddr=%u stage=%s r=%d "
+			"estimated_blocks=%"FMT_U64,plan.failed_ino,plan.failed_block,stage,r,
+			plan.allocation_estimate);
+	else
+		log_error("recovery failed ino=%u blkaddr=%u stage=%s r=%d",plan.failed_ino,
+			plan.failed_block,stage,r);
 	goto out;
 }

@@ -731,6 +731,21 @@ group_matches_case(){
 	return 1
 }
 
+f2fs_recovery_skip_reason(){
+	if [ "${ARCH:-arm64}" != arm64 ];then
+		printf '%s\n' "arm64 guest architecture"
+		return 0
+	fi
+	for tool in mkfs.f2fs sload.f2fs fsck.f2fs "${QEMU:-qemu-system-aarch64}" \
+		"${CC:-aarch64-linux-gnu-gcc}";do
+		if ! command -v "$tool" >/dev/null 2>&1;then
+			printf '%s\n' "$tool"
+			return 0
+		fi
+	done
+	return 1
+}
+
 expected_atomic_sleep_warnings(){
 	python3 "$TOPDIR/utils/atomic-warning-check.py" "$1" "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}"
 }
@@ -6841,16 +6856,22 @@ fi
 
 if group_selected f2fs-recovery;then
 	record_group_check f2fs-recovery
-	TESTS=$((TESTS+1))
-	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
-		python3 "$TOPDIR/utils/tests/f2fs-recovery.py" \
-		"$BUILD_DIR" "$LOGDIR/f2fs-recovery" \
-		>"$LOGDIR/f2fs-recovery.log" 2>&1;then
-		say "  ok   f2fs-recovery: roll-forward and orphan recovery"
+	missing_tool=$(f2fs_recovery_skip_reason || true)
+	if [ -n "$missing_tool" ];then
+		say "  skip f2fs-recovery: missing $missing_tool"
 	else
-		echo "FAIL f2fs-recovery"
-		tail -30 "$LOGDIR/f2fs-recovery.log"
-		FAILURES=$((FAILURES+1))
+		TESTS=$((TESTS+1))
+		if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			CC="${CC:-aarch64-linux-gnu-gcc}" \
+			python3 "$TOPDIR/utils/tests/f2fs-recovery.py" \
+			"$BUILD_DIR" "$LOGDIR/f2fs-recovery" \
+			>"$LOGDIR/f2fs-recovery.log" 2>&1;then
+			say "  ok   f2fs-recovery: roll-forward and orphan recovery"
+		else
+			echo "FAIL f2fs-recovery"
+			tail -30 "$LOGDIR/f2fs-recovery.log"
+			FAILURES=$((FAILURES+1))
+		fi
 	fi
 fi
 

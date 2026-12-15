@@ -236,6 +236,40 @@ int f2fs_tx_punch_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
 	return tx->error;
 }
 
+int f2fs_tx_reserve_raw_data(f2fs_tx*tx,uint32_t ino,uint32_t logical){
+	data_slot slot;
+	int r;
+	if(!tx)return EINVAL;
+	if(tx->error)return tx->error;
+	if((r=data_path(tx,ino,logical,true,&slot)))return tx->error=r;
+	if(!slot.addr)return tx->error=EUCLEAN;
+	uint32_t old=optical_le32(slot.addr);
+	if(old==F2FS_NEW_ADDR)return 0;
+	if(old==F2FS_COMPRESS_ADDR)return tx->error=ENOTSUP;
+	if(old){
+		f2fs_write_page*page=f2fs_tx_page(tx,F2FS_TX_DATA,old,false);
+		if(!page){
+			f2fs_block_owner owner;
+			if((r=f2fs_tx_owner(tx,old,&owner)))return tx->error=r;
+			if(owner.log>=F2FS_HOT_NODE||owner.ino!=ino||owner.nid!=slot.nid||
+				owner.slot!=slot.slot||owner.logical!=logical)return tx->error=EUCLEAN;
+		}else if(page->removed)return tx->error=EUCLEAN;
+		if((r=f2fs_tx_invalidate(tx,old)))return tx->error=r;
+		if(page)page->removed=true;
+	}else{
+		if((r=inode_blocks(slot.inode,1)))return tx->error=r;
+	}
+	uint64_t count=optical_le64(tx->cp+16),usable=optical_le64(tx->cp+8);
+	if(tx->v->root_reserved&&task_current()&&task_current()->euid)
+		usable-=MIN(usable,tx->v->root_reserved);
+	if(count>=usable||count==UINT64_MAX)return tx->error=ENOSPC;
+	f2fs_put64(tx->cp+16,count+1U);
+	f2fs_put32(slot.addr,F2FS_NEW_ADDR);
+	memzero(slot.inode+348,12);
+	f2fs_tx_refresh_inode_checksum(tx,slot.inode);
+	return 0;
+}
+
 /* Relocation runs on the decrypted block-device view. File data is already
  * ciphertext there, so copy it without constructing a file crypto context. */
 int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
