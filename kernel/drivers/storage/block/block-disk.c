@@ -10,6 +10,7 @@
 
 #define TAG "block"
 #include<kernel/storage/block.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/device-groups.h>
@@ -17,6 +18,7 @@
 #include<kernel/ns/capable.h>
 #include"block-registry-private.h"
 #include"block-partition-private.h"
+#include"block-test-hook.h"
 #include<install/block-target.h>
 
 typedef struct disk_claim{
@@ -26,9 +28,25 @@ typedef struct disk_claim{
 
 #ifdef CONFIG_FULL_SELFTEST
 static int block_test_add_disk_error;
+static blk_test_hook disk_post_reserve_test_hook;
+static blk_test_hook disk_close_test_hook;
+
+static void blk_disk_test_hooks_init(void){
+	blk_test_hook_init(&disk_post_reserve_test_hook);
+	blk_test_hook_init(&disk_close_test_hook);
+}
+KERNEL_CONSTRUCTOR(blk_disk_test_hooks_init);
 
 void blk_disk_test_fail_add_disk(int error){
 	__atomic_store_n(&block_test_add_disk_error,error,__ATOMIC_RELEASE);
+}
+
+void blk_disk_test_set_post_reserve_hook(blk_disk_test_hook hook,void*private){
+	blk_test_hook_set(&disk_post_reserve_test_hook,hook,private);
+}
+
+void blk_disk_test_set_close_hook(blk_disk_test_hook hook,void*private){
+	blk_test_hook_set(&disk_close_test_hook,hook,private);
 }
 #endif
 
@@ -40,16 +58,19 @@ static int disk_open(file*fo,void*data){
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
 	if(d->ops&&d->ops->open_reserve){
 		if((r=d->ops->open_reserve(d)))return r;
-	}else if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))
-		RET(ENXIO);
-	spinlock_lock(&d->lifetime_lock);
-	if(!d->ops||!d->ops->open_reserve){
+#ifdef CONFIG_FULL_SELFTEST
+		blk_test_hook_call(&disk_post_reserve_test_hook,d);
+#endif
+	}else{
+		if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))
+			RET(ENXIO);
+		spinlock_lock(&d->lifetime_lock);
 		if(unlikely(!d->registered||d->removing))r=ENODEV;
-		else if(unlikely(d->openers==UINT_MAX))r=EOVERFLOW;
-		else d->openers++;
+		else if(unlikely(d->openers==UINT_MAX||d->file_openers==UINT_MAX))r=EOVERFLOW;
+		else d->openers++,d->file_openers++;
+		spinlock_unlock(&d->lifetime_lock);
+		if(unlikely(r))return r;
 	}
-	spinlock_unlock(&d->lifetime_lock);
-	if(unlikely(r))return r;
 	fo->private=d;
 	fo->block_claim = NULL;
 	fo->pos=0;
@@ -309,15 +330,37 @@ static int disk_close(file*fo){
 	if(d){
 		transaction_r=blk_transaction_end_wait(d,fo);
 		if(!d->parent)(void)blk_partition_edit(fo,false);
-		spinlock_lock(&d->lifetime_lock);
-		WARN_ON(!d->openers);
-		if(d->openers){
-			d->openers--;
-			last=!d->openers;
+		if(d->ops&&d->ops->close_release){
+#ifdef CONFIG_FULL_SELFTEST
+			blk_test_hook_call(&disk_close_test_hook,d);
+#endif
+			d->ops->close_release(d);
+		}else{
+			void(*release)(gendisk*disk)=NULL;
+			spinlock_lock(&d->lifetime_lock);
+			WARN_ON(!d->file_openers);
+			if(d->file_openers){
+				d->file_openers--;
+				last=!d->file_openers;
+			}
+			if(last&&d->ops)release=d->ops->release;
+			if(!release){
+				WARN_ON(!d->openers);
+				if(d->openers)d->openers--;
+			}
+			spinlock_unlock(&d->lifetime_lock);
+			if(release){
+#ifdef CONFIG_FULL_SELFTEST
+				blk_test_hook_call(&disk_close_test_hook,d);
+#endif
+				release(d);
+				spinlock_lock(&d->lifetime_lock);
+				WARN_ON(!d->openers);
+				if(d->openers)d->openers--;
+				spinlock_unlock(&d->lifetime_lock);
+			}
 		}
-		spinlock_unlock(&d->lifetime_lock);
 	}
-	if(last&&d->ops&&d->ops->release)d->ops->release(d);
 	if(fo)fo->private=NULL;
 	return transaction_r;
 }
@@ -391,7 +434,7 @@ int blk_prepare_disk(gendisk*d){
 	d->probe_users=0,d->probe_stopped=false;
 	completion_init(&d->probe_idle,"block-probe-idle");
 	d->hardware_read_only|=d->read_only;
-	d->openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
+	d->openers=0,d->file_openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
 	return 0;
 }
 

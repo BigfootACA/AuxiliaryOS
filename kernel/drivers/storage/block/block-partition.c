@@ -18,15 +18,19 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
 #include"block-partition-private.h"
+#include"block-test-hook.h"
 #include"block-registry-private.h"
 
 #ifdef CONFIG_FULL_SELFTEST
-static blk_rescan_test_hook rescan_test_hook;
-static void*rescan_test_private;
+static blk_test_hook rescan_test_hook;
+
+static void blk_rescan_test_hook_init(void){
+	blk_test_hook_init(&rescan_test_hook);
+}
+KERNEL_CONSTRUCTOR(blk_rescan_test_hook_init);
 
 void blk_rescan_test_set_hook(blk_rescan_test_hook hook,void*private){
-	rescan_test_hook=hook;
-	rescan_test_private=private;
+	blk_test_hook_set(&rescan_test_hook,hook,private);
 }
 #endif
 
@@ -381,7 +385,7 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 	if(disk->ops&&disk->ops->rescan_allowed&&
 		(r=disk->ops->rescan_allowed(disk)))goto unlock_partition;
 #ifdef CONFIG_FULL_SELFTEST
-	if(rescan_test_hook)rescan_test_hook(disk,rescan_test_private);
+	blk_test_hook_call(&rescan_test_hook,disk);
 #endif
 	if((r=mutex_lock(&disk->raw_io_lock)))goto unlock_partition;
 	spinlock_lock(&disk->claim_lock);

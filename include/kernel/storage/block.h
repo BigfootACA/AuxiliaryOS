@@ -230,6 +230,8 @@ struct block_device_operations{
 	bool(*open_allowed)(gendisk*disk);
 	/* Reserve an opener atomically with driver lifecycle state. */
 	int(*open_reserve)(gendisk*disk);
+	/* Release an open_reserve() reservation atomically with driver lifecycle state. */
+	void(*close_release)(gendisk*disk);
 	/* Optional lifecycle check before a partition rescan. */
 	int(*rescan_allowed)(gendisk*disk);
 	/* Linux-compatible device-specific ioctls, when the generic block view
@@ -355,6 +357,7 @@ struct gendisk{
 	/* Protects publication and open/request users during hot removal. */
 	spinlock lifetime_lock;
 	unsigned openers;
+	unsigned file_openers;
 	unsigned probe_users;
 	completion probe_idle;
 	bool probe_stopped;
@@ -521,6 +524,9 @@ extern int blk_rescan_partitions(gendisk*disk);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*blk_rescan_test_hook)(gendisk*disk,void*private);
 extern void blk_rescan_test_set_hook(blk_rescan_test_hook hook,void*private);
+typedef void(*blk_disk_test_hook)(gendisk*disk,void*private);
+extern void blk_disk_test_set_post_reserve_hook(blk_disk_test_hook hook,void*private);
+extern void blk_disk_test_set_close_hook(blk_disk_test_hook hook,void*private);
 #endif
 extern gendisk*blk_disk_get_by_name(const char*name);
 extern gendisk*blk_disk_get_by_partlabel(const char*label);

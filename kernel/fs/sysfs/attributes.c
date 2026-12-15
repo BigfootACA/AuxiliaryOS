@@ -24,6 +24,10 @@ struct sysfs_attribute_entry{
 
 static spinlock attributes_lock=spinlock_initiator;
 static sysfs_attribute_entry*attributes;
+static mutex publish_test_lock=mutex_initiator("sysfs-publish-hook");
+static mutex unregister_test_lock=mutex_initiator("sysfs-unregister-hook");
+static mutex hold_test_lock=mutex_initiator("sysfs-hold-hook");
+static bool publish_test_active,unregister_test_active,hold_test_active;
 static sysfs_attribute_publish_test_hook publish_test_hook;
 static void*publish_test_context;
 static sysfs_attribute_unregister_test_hook unregister_test_hook;
@@ -32,18 +36,48 @@ static sysfs_attribute_hold_test_hook hold_test_hook;
 static void*hold_test_context;
 
 void sysfs_attribute_set_publish_test_hook(sysfs_attribute_publish_test_hook hook,void*context){
+	mutex_lock_uninterruptible(&publish_test_lock);
 	publish_test_hook=hook;
 	publish_test_context=context;
+	__atomic_store_n(&publish_test_active,hook!=NULL,__ATOMIC_RELEASE);
+	mutex_unlock(&publish_test_lock);
 }
 
 void sysfs_attribute_set_unregister_test_hook(sysfs_attribute_unregister_test_hook hook,void*context){
+	mutex_lock_uninterruptible(&unregister_test_lock);
 	unregister_test_hook=hook;
 	unregister_test_context=context;
+	__atomic_store_n(&unregister_test_active,hook!=NULL,__ATOMIC_RELEASE);
+	mutex_unlock(&unregister_test_lock);
 }
 
 void sysfs_attribute_set_hold_test_hook(sysfs_attribute_hold_test_hook hook,void*context){
+	mutex_lock_uninterruptible(&hold_test_lock);
 	hold_test_hook=hook;
 	hold_test_context=context;
+	__atomic_store_n(&hold_test_active,hook!=NULL,__ATOMIC_RELEASE);
+	mutex_unlock(&hold_test_lock);
+}
+
+static void sysfs_publish_test_call(void){
+	if(!__atomic_load_n(&publish_test_active,__ATOMIC_ACQUIRE))return;
+	mutex_lock_uninterruptible(&publish_test_lock);
+	if(publish_test_hook)publish_test_hook(publish_test_context);
+	mutex_unlock(&publish_test_lock);
+}
+
+static void sysfs_unregister_test_call(void){
+	if(!__atomic_load_n(&unregister_test_active,__ATOMIC_ACQUIRE))return;
+	mutex_lock_uninterruptible(&unregister_test_lock);
+	if(unregister_test_hook)unregister_test_hook(unregister_test_context);
+	mutex_unlock(&unregister_test_lock);
+}
+
+static void sysfs_hold_test_call(void){
+	if(!__atomic_load_n(&hold_test_active,__ATOMIC_ACQUIRE))return;
+	mutex_lock_uninterruptible(&hold_test_lock);
+	if(hold_test_hook)hold_test_hook(hold_test_context);
+	mutex_unlock(&hold_test_lock);
 }
 
 static int sysfs_parse_number(
@@ -107,7 +141,7 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	entry->attribute=*attribute;
 	entry->owner=attribute;
 	completion_init(&entry->idle,"sysfs-attribute");
-	if(publish_test_hook)publish_test_hook(publish_test_context);
+	sysfs_publish_test_call();
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
@@ -153,7 +187,7 @@ int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 		}else if(!removed->pins)free_now=true;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
-	if(removed&&unregister_test_hook)unregister_test_hook(unregister_test_context);
+	if(removed)sysfs_unregister_test_call();
 	if(wait){
 		(void)wait_for_completion_uninterruptible(&removed->idle);
 		flags=spinlock_lock_irqsave(&attributes_lock);
@@ -177,7 +211,7 @@ int sysfs_attribute_hold(sysfs_attribute_entry*entry,const sysfs_attribute**attr
 		error=0;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
-	if(!error&&hold_test_hook)hold_test_hook(hold_test_context);
+	if(!error)sysfs_hold_test_call();
 	return error;
 }
 

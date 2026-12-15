@@ -255,7 +255,7 @@ static int retire_worker(void*context){
 }
 
 static void publish_retire_overlap_checks(void){
-	publish_barrier barrier={0};
+	static publish_barrier barrier;
 	sysfs_attribute original={
 		.path="/kernel/selftest_publish_overlap",.read=empty_read,
 	};
@@ -278,7 +278,6 @@ static void publish_retire_overlap_checks(void){
 	if(retire_started)
 		check(!selftest_wait_completion(&barrier.retire_entered),
 		      "retirement reaches the deterministic unlink barrier");
-	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
 	sysfs_attribute_set_publish_test_hook(publish_barrier_enter,&barrier);
 	publish_task=task_create_kernel_ex(
 		"sysfs-publish-barrier",publish_worker,&publish,TASK_PRIORITY_DEFAULT,false
@@ -292,6 +291,7 @@ static void publish_retire_overlap_checks(void){
 	if(retire_started)
 		check(!task_join(retire_task,&retire_code)&&!retire_code&&!retire.result,
 		      "retirement completes while publish is paused");
+	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
 	if(publish_started)
 		complete(&barrier.publish_release);
 	if(publish_started)
@@ -330,8 +330,8 @@ static int callback_worker(void*context){
 }
 
 static void stale_metadata_checks(void){
-	publish_barrier barrier={0};
-	copy_context old_context,new_context;
+	static publish_barrier barrier;
+	static copy_context old_context,new_context;
 	init_copy_context(&old_context,"old-copy");
 	init_copy_context(&new_context,"new-copy");
 	sysfs_attribute attribute={

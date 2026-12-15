@@ -872,7 +872,8 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 	end=start+count;
 	if(unlikely(!(claim=malloc(sizeof(*claim)))))RET(ENOMEM);
 	spinlock_lock(&root->claim_lock);
-	if(root->rescan_active||root->claim_holder||
+	if(root->rescan_active||
+	   (root->claim_holder&&(shared||root->claim_holder!=holder))||
 	   (!shared&&root->shared_claim_count))r=EBUSY;
 	if(!r)for(blk_range_claim*cur=root->range_claims;cur;cur=cur->next)
 		if(start<cur->end&&end>cur->start&&cur->holder!=holder&&!(shared&&cur->shared)){
