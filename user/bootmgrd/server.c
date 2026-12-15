@@ -324,32 +324,35 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 	const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
-	linux_boot_config config;
+	linux_boot_config*config;
 	char error[LINUX_BOOT_ERROR_MAX];
 	int files[3]={-1,-1,-1};
 	ipcbus_view value=message->value;
 	const char*kernel,*initrd,*dtb,*commandline;
+	int32_t result=0;
 	if(ipcbus_call_authorized(call)<0||
 		!ipcbus_peer_in_group(message,BOOTMGRD_KEXEC_GID))
 		return bootmgrd_reply_error(call,EACCES);
 	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	if(!(config=malloc(sizeof(*config))))return bootmgrd_reply_error(call,errno);
 	kernel=ipcbus_view_string(ipcbus_view_get(value,"kernel"),NULL);
 	initrd=ipcbus_view_string(ipcbus_view_get(value,"initrd"),NULL);
 	dtb=ipcbus_view_string(ipcbus_view_get(value,"dtb"),NULL);
 	commandline=ipcbus_view_string(ipcbus_view_get(value,"commandline"),NULL);
-	linux_boot_config_init(&config);
+	linux_boot_config_init(config);
 	if(!kernel||!initrd||!dtb||!commandline||
-		!ipcbus_view_bool(ipcbus_view_get(value,"use_initrd"),&config.use_initrd)||
-		!ipcbus_view_bool(ipcbus_view_get(value,"use_dtb"),&config.use_dtb)||
-		linux_boot_set_paths(&config,kernel,initrd,error,sizeof(error))<0||
-		linux_boot_set_dtb(&config,dtb,error,sizeof(error))<0||
-		linux_boot_set_commandline(&config,commandline,error,sizeof(error))<0||
-		linux_boot_validate(&config,error,sizeof(error))<0||
-		bootmgrd_open_client_files(message,&config,files)<0||
-		linux_boot_run_fds(&config,files[0],files[1],files[2],error,sizeof(error))<0)
-		return bootmgrd_reply_error(call,errno?:EINVAL);
+		!ipcbus_view_bool(ipcbus_view_get(value,"use_initrd"),&config->use_initrd)||
+		!ipcbus_view_bool(ipcbus_view_get(value,"use_dtb"),&config->use_dtb)||
+		linux_boot_set_paths(config,kernel,initrd,error,sizeof(error))<0||
+		linux_boot_set_dtb(config,dtb,error,sizeof(error))<0||
+		linux_boot_set_commandline(config,commandline,error,sizeof(error))<0||
+		linux_boot_validate(config,error,sizeof(error))<0||
+		bootmgrd_open_client_files(message,config,files)<0||
+		linux_boot_run_fds(config,files[0],files[1],files[2],error,sizeof(error))<0)
+		result=bootmgrd_reply_error(call,errno?:EINVAL);
+	free(config);
 	(void)bus;
-	return 0;
+	return result;
 }
 
 static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){

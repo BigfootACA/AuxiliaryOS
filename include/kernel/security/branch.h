@@ -32,7 +32,7 @@
 		SECURITY_ASM_ALIGN "1: " SECURITY_ASM_NOP \
 		".pushsection .data.security_branch,\"aw\"\n.balign 8\n" \
 		"2: " SECURITY_ASM_PTR "1b, %l[active], %c[count]\n.popsection\n" \
-		".pushsection .init.data,\"a\"\n.balign 8\n" \
+		".pushsection .init.data,\"aw\"\n.balign 8\n" \
 			SECURITY_ASM_PTR "%c[type], 2b\n.popsection\n" \
 			: : [count] "i" (&security_hook_table.name.count), \
 			  [type] "i" (INITDATA_SECURITY_BRANCH) : : active); \

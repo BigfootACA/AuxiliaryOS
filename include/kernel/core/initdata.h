@@ -106,7 +106,7 @@ extern initdata_item*initdata_get_item(size_t index);
 	((_loop).data=initdata_get_item((_loop).i));(_loop).i++\
 )if((_loop).data->type==(_type))
 #if defined(cdecl_attr)&&defined(HAVE_initdata_item)
-#define INITDATA(_name,_type,_value) const cdecl_attr(section(".init.data"),used) \
+#define INITDATA(_name,_type,_value) cdecl_attr(section(".init.data"),used) \
 	initdata_item _initdata_##_name={.type=_type,.value=(void*)(_value)}
 #define KERNEL_CONSTRUCTOR(_func) INITDATA(_func,INITDATA_FUNC_CONSTRUCTOR,_func)
 #define REGISTER_TASK_INIT(_func) INITDATA(_func,INITDATA_TASK_INIT,_func)

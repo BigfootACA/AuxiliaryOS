@@ -811,14 +811,14 @@ out:
 
 static int check_copy(const gpt*t,unsigned i,const gpt_copy*c,uint8_t*scratch){
 	gpt_region header,entries;
-	gpt_regions(t,i,&header,&entries);
+	if(gpt_regions(t,i,&header,&entries)<0)return -1;
 	if(compare(t->fd,scratch,c->header,header)<0)return -1;
 	return compare(t->fd,scratch,c->entries,entries);
 }
 
 static int write_copy(const gpt*t,unsigned i,const gpt_copy*c,uint8_t*scratch){
 	gpt_region header,entries;
-	gpt_regions(t,i,&header,&entries);
+	if(gpt_regions(t,i,&header,&entries)<0)return -1;
 	if(transfer(t->fd,c->entries,entries.size,entries.offset,true)<0||
 		transfer(t->fd,c->header,header.size,header.offset,true)<0||
 		fsync(t->fd)<0)return -1;
