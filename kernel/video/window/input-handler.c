@@ -160,6 +160,24 @@ static window_input_source*window_input_create_source_locked(input_dev*device){
 	return available;
 }
 
+bool window_input_device_targets_output(
+	input_dev*device,unsigned output_index,unsigned default_index
+){
+	window_input_source*source;
+	uintn_t flags;
+	bool target=false;
+	if(!device||output_index==WINDOW_INPUT_OUTPUT_NONE)return false;
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	if((source=window_input_find_source_locked(device))){
+		unsigned index=source->preferred_index;
+		if(index==WINDOW_INPUT_OUTPUT_NONE&&!source->explicit_binding)
+			index=default_index;
+		target=index==output_index;
+	}else target=output_index==default_index;
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	return target;
+}
+
 static int window_input_add_source(input_dev*device){
 	window_input_source*replacement=NULL,*retired=NULL;
 	size_t replacement_capacity=0;

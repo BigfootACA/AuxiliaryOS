@@ -332,6 +332,9 @@ extern int window_seat_unassign_input_role_locked(
 );
 extern int window_seat_assign_input_locked(window_seat*seat,input_dev*device);
 extern int window_seat_unassign_input_locked(window_seat*seat,input_dev*device);
+extern bool window_input_device_targets_output(
+	input_dev*device,unsigned output_index,unsigned default_index
+);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
 );

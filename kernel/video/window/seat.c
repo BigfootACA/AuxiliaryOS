@@ -19,6 +19,7 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
+#include"device-private.h"
 #include"window-private.h"
 #include"seat-private.h"
 
@@ -498,16 +499,39 @@ int window_seat_destroy(window_seat*seat){
 	return r;
 }
 
-static bool window_seat_has_kind(window_seat*seat,input_device_kind kind){
+static bool window_seat_device_has_touch(input_dev*device){
+	return device&&(device->kind==INPUT_DEVICE_TOUCHSCREEN||
+		(device->properties&INPUT_PROP_DIRECT));
+}
+
+static bool window_seat_device_has_stylus(input_dev*device){
+	return device&&(input_test_capability(device,EV_KEY,BTN_TOOL_PEN)||
+		input_test_capability(device,EV_KEY,BTN_TOOL_RUBBER)||
+		input_test_capability(device,EV_KEY,BTN_STYLUS));
+}
+
+static bool window_seat_has_capability(
+	window_seat*seat,unsigned output_index,
+	bool(*matches)(input_dev*device)
+){
 	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_device*first;
+	unsigned default_index=UINT_MAX;
 	uintn_t flags;
 	bool found=false;
 	if(!compositor)return false;
+	if((first=window_device_acquire_first_output())){
+		default_index=first->index;
+		window_device_release_output(first);
+	}
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(window_seat_valid_locked(seat))
 		for(size_t index=0;index<seat->source_capacity;index++)
 			if(seat->sources[index].used&&
-				seat->sources[index].device->kind==kind){
+				matches(seat->sources[index].device)&&
+				window_input_device_targets_output(
+					seat->sources[index].device,output_index,default_index
+				)){
 				found=true;
 				break;
 			}
@@ -515,12 +539,16 @@ static bool window_seat_has_kind(window_seat*seat,input_device_kind kind){
 	return found;
 }
 
-bool window_seat_has_touch(window_seat*seat){
-	return window_seat_has_kind(seat,INPUT_DEVICE_TOUCHSCREEN);
+bool window_seat_has_touch(window_seat*seat,unsigned output_index){
+	return window_seat_has_capability(
+		seat,output_index,window_seat_device_has_touch
+	);
 }
 
-bool window_seat_has_stylus(window_seat*seat){
-	return window_seat_has_kind(seat,INPUT_DEVICE_TABLET);
+bool window_seat_has_stylus(window_seat*seat,unsigned output_index){
+	return window_seat_has_capability(
+		seat,output_index,window_seat_device_has_stylus
+	);
 }
 
 int window_seat_get_state(window_seat*seat,window_seat_state*state){

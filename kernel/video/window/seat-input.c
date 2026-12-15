@@ -512,30 +512,6 @@ static bool window_seat_stylus_contact(const window_seat_source*source){
 		source->touches[source->current_slot].tool_type!=MT_TOOL_FINGER);
 }
 
-static bool window_seat_capability(window_seat*seat,bool stylus){
-	window_compositor*compositor=seat?seat->compositor:NULL;
-	bool found=false;
-	uintn_t flags;
-	if(unlikely(!compositor))return false;
-	flags=spinlock_lock_irqsave(&compositor->lock);
-	for(size_t index=0;index<seat->source_capacity&&!found;index++){
-		const window_seat_source*source=&seat->sources[index];
-		if(!source->used)continue;
-		if(stylus)found=window_seat_device_has_stylus(source->device);
-		else found=source->direct||source->device->kind==INPUT_DEVICE_TOUCHSCREEN;
-	}
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	return found;
-}
-
-bool window_seat_has_touch(window_seat*seat){
-	return window_seat_capability(seat,false);
-}
-
-bool window_seat_has_stylus(window_seat*seat){
-	return window_seat_capability(seat,true);
-}
-
 static void window_seat_source_init(
 	window_seat*seat,window_seat_source*source,input_dev*device
 ){

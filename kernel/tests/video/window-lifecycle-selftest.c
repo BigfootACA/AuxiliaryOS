@@ -629,6 +629,159 @@ static void check_eink_capability_snapshot(window_lifecycle_fixture*f){
 	ipcbus_writer_fini(&args);
 }
 
+static void check_tv_capability_snapshot(window_lifecycle_fixture*f){
+	window_request request={.device=&f->windowdev};
+	const void*data;
+	size_t length;
+	ipcbus_view value;
+	int64_t features;
+	enum display_sink_type previous=f->display.sink_type;
+	f->display.sink_type=DISPLAY_SINK_TELEVISION;
+	check_named(window_method_caps(&request)==0&&request.replying,
+		"TV sink Caps request reaches the production window path");
+	if(request.replying){
+		ipcbus_write_map_end(&request.reply);
+		check_named(ipcbus_writer_finish(&request.reply,&data,&length)==0,
+			"TV sink Caps reply is complete");
+		value=ipcbus_view_root(data,length,NULL);
+		check_named(ipcbus_view_int(ipcbus_view_get(value,"features"),&features)&&
+			(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)&&
+			(features&WINDOW_FEATURE_TV_SINK),
+			"TV sink capability is advertised to GUI clients");
+		ipcbus_writer_fini(&request.reply);
+	}
+	f->display.sink_type=previous;
+}
+
+typedef struct window_cap_output{
+	display_device display;
+	display_mode mode;
+	device dev;
+	window_device*windowdev;
+	uint8_t pixels[4*4*4];
+}window_cap_output;
+
+typedef struct window_cap_inputs{
+	input_dev touch;
+	input_dev stylus;
+	bool touch_registered;
+	bool stylus_registered;
+}window_cap_inputs;
+
+static int window_cap_output_init(
+	window_cap_output*output,const char*id,const char*key
+){
+	int r;
+	memzero(output,sizeof(*output));
+	output->mode=(display_mode){
+		.id=0,.width=4,.height=4,.stride=16,
+		.buffer_length=sizeof(output->pixels),.format=FORMAT_BGRA8888,
+	};
+	output->dev=(device){0};
+	strlcpy(output->dev.id,id,sizeof(output->dev.id));
+	output->dev.driver=&window_lifecycle_driver.driver;
+	output->dev.data=&output->display;
+	output->dev.status=DEVICE_STARTED;
+	r=display_device_set_identity(&output->display,key,
+		DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+	if(!r)r=display_device_init(&output->display,&output->dev,
+		output->pixels,sizeof(output->pixels),&output->mode,1,0);
+	if(!r)output->windowdev=window_device_find(&output->dev);
+	if(r)return r;
+	return output->windowdev?0:ENODEV;
+}
+
+static void window_cap_output_destroy(window_cap_output*output){
+	if(output->display.registered)(void)display_device_unregister(&output->display);
+	output->windowdev=NULL;
+}
+
+static bool window_cap_features(window_device*windowdev,uint32_t*features){
+	window_request request={.device=windowdev};
+	const void*data;
+	size_t length;
+	ipcbus_view value;
+	int64_t feature;
+	int r=window_method_caps(&request);
+	if(!r&&request.replying){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&data,&length);
+		if(!r){
+			value=ipcbus_view_root(data,length,NULL);
+			if(ipcbus_view_int(ipcbus_view_get(value,"features"),&feature))
+				*features=(uint32_t)feature;
+			else r=EINVAL;
+		}
+		ipcbus_writer_fini(&request.reply);
+	}
+	return r==0;
+}
+
+static void test_output_input_capabilities(void){
+	window_cap_output*left=zalloc(sizeof(*left));
+	window_cap_output*right=zalloc(sizeof(*right));
+	static window_cap_inputs inputs;
+	uint32_t left_features=0,right_features=0;
+	int r=0;
+	memzero(&inputs,sizeof(inputs));
+	if(!left||!right){
+		check(false,"allocate per-output capability fixtures");
+		free(left);free(right);
+		return;
+	}
+	r=window_cap_output_init(left,"window-cap-left","cap:left");
+	if(!r)r=window_cap_output_init(right,"window-cap-right","cap:right");
+	if(!r){
+		inputs.touch=(input_dev){
+			.name="window-cap-touch",.kind=INPUT_DEVICE_TOUCHSCREEN,
+		};
+		inputs.stylus=(input_dev){
+			.name="window-cap-stylus",.kind=INPUT_DEVICE_TABLET,
+		};
+		r=input_set_capability(&inputs.stylus,EV_KEY,BTN_TOOL_PEN);
+		if(!r)r=input_register_device(&inputs.touch);
+		inputs.touch_registered=!r;
+		if(!r){
+			r=input_register_device(&inputs.stylus);
+			inputs.stylus_registered=!r;
+		}
+	}
+	if(!r)r=window_input_bind_output(&inputs.touch,left->windowdev->index);
+	if(!r)r=window_input_bind_output(&inputs.stylus,left->windowdev->index);
+	if(!r)check_named(
+		window_cap_features(left->windowdev,&left_features)&&
+		window_cap_features(right->windowdev,&right_features)&&
+		(left_features&WINDOW_FEATURE_TOUCH_INPUT)&&
+		(left_features&WINDOW_FEATURE_STYLUS_INPUT)&&
+		!(right_features&WINDOW_FEATURE_TOUCH_INPUT)&&
+		!(right_features&WINDOW_FEATURE_STYLUS_INPUT),
+		"bound touch and stylus capabilities belong only to their output");
+	if(!r){
+		r=window_input_bind_output(&inputs.touch,right->windowdev->index);
+		if(!r)check_named(
+			window_cap_features(left->windowdev,&left_features)&&
+			window_cap_features(right->windowdev,&right_features)&&
+			!(left_features&WINDOW_FEATURE_TOUCH_INPUT)&&
+			(right_features&WINDOW_FEATURE_TOUCH_INPUT)&&
+			(left_features&WINDOW_FEATURE_STYLUS_INPUT)&&
+			!(right_features&WINDOW_FEATURE_STYLUS_INPUT),
+			"rebinding touch moves its output capability");
+	}
+	if(inputs.touch_registered)(void)input_unregister_device(&inputs.touch);
+	if(inputs.stylus_registered)(void)input_unregister_device(&inputs.stylus);
+	window_cap_output_destroy(left);
+	window_cap_output_destroy(right);
+	free(left);free(right);
+}
+
+static void test_invalid_display_caps(void){
+	device invalid={0};
+	window_device windowdev={.display=&invalid};
+	window_request request={.device=&windowdev};
+	check_named(window_method_caps(&request)==ENODEV,
+		"Caps rejects a device that is not a registered display");
+}
+
 static void clear_failed_claim(window_client*client){
 	window_device*wd=client->device;
 	uintn_t flags=spinlock_lock_irqsave(&wd->clients_lock);
@@ -866,6 +1019,9 @@ static int window_lifecycle_selftest(void){
 	f->windowdev.eink_refresh_hz=1;
 	f->windowdev.eink_update_ms=120;
 	check_eink_capability_snapshot(f);
+	check_tv_capability_snapshot(f);
+	test_output_input_capabilities();
+	test_invalid_display_caps();
 	f->windowdev.eink_capable=false;
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#ifdef CONFIG_FULL_SELFTEST
