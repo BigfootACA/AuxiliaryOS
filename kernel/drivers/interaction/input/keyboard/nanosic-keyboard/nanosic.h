@@ -222,5 +222,6 @@ extern int nanosic_stop_irqs(nanosic*nano);
 extern int nanosic_leds_send_locked(nanosic*nano);
 extern int nanosic_leds_apply(nanosic*nano);
 extern int nanosic_refresh_thread(void*arg);
+extern int nanosic_irq_thread(void*arg);
 
 #endif

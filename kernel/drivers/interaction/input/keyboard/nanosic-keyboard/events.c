@@ -259,10 +259,12 @@ bool nanosic_attach_debounce_ready(
 static void nanosic_apply_attach(nanosic*nano,bool attached){
 	input_set_attached(&nano->keyboard,attached);
 	input_set_attached(&nano->touchpad,attached);
+	mutex_lock_uninterruptible(&nano->io_lock);
 	input_report_switch(&nano->status,SW_DOCK,attached);
 	input_sync(&nano->status);
+	if(!attached)nanosic_release_inputs(nano);
+	mutex_unlock(&nano->io_lock);
 	if(attached)(void)nanosic_leds_apply(nano);
-	else nanosic_release_inputs(nano);
 }
 
 static void nanosic_queue_attach(nanosic*nano,bool attached){
@@ -294,17 +296,23 @@ static int nanosic_attach_thread(void*arg){
 				return 0;
 			}
 			if(!nano->attach_pending){
-				r=sched_handoff_wait(&nano->attach_wait,
+				r=sched_handoff_wait_uninterruptible(&nano->attach_wait,
 					&nano->attach_lock,&flags,0);
-				if(r)continue;
+				if(r){
+					spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+					return r;
+				}
 				continue;
 			}
 			now=timer_read_milliseconds();
 			if(now<nano->attach_deadline_ms){
 				delay=nano->attach_deadline_ms-now;
-				r=sched_handoff_wait(&nano->attach_wait,
+				r=sched_handoff_wait_uninterruptible(&nano->attach_wait,
 					&nano->attach_lock,&flags,delay);
-				if(r)continue;
+				if(r&&r!=ETIMEDOUT){
+					spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+					return r;
+				}
 				continue;
 			}
 			bool attached;
@@ -352,11 +360,8 @@ void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned length){
 	if(length<5)return;
 	length-=2;
 	if(d[1]!=0x80)return;
-	if(mutex_lock(&nano->state_lock)==0){
-		nano->last_reply_device=d[0],nano->last_reply_command=d[2];
-		nano->command_replies++;
-		mutex_unlock(&nano->state_lock);
-	}
+	nano->last_reply_device=d[0],nano->last_reply_command=d[2];
+	nano->command_replies++;
 	if(d[0]==NANOSIC_DEV_HOST&&d[2]==NANOSIC_CMD_VERSION){
 		if(length>=25)dev_info(&nano->dev,"host MCU version %.20s",d+5);
 		return;
@@ -461,7 +466,7 @@ static bool nanosic_wake_irq_handler(unsigned irq,void*arg){
 	return true;
 }
 
-static int nanosic_irq_thread(void*arg){
+int nanosic_irq_thread(void*arg){
 	nanosic*nano=arg;
 	for(;;){
 		int r;
@@ -478,12 +483,13 @@ static int nanosic_irq_thread(void*arg){
 		}
 		nano->irq_pending=false;
 		spinlock_unlock_irqrestore(&nano->irq_lock,flags);
-		if((r=mutex_lock(&nano->io_lock))==0){
+		if((r=mutex_lock_uninterruptible(&nano->io_lock))==0){
 			r=nanosic_read_locked(nano,NANOSIC_CHAN_APP,nano->rx,sizeof(nano->rx));
+			if(!r&&__atomic_load_n(&nano->ready,__ATOMIC_ACQUIRE))
+				nanosic_parse_frame(nano,nano->rx);
 			mutex_unlock(&nano->io_lock);
 		}
-		if(!r&&__atomic_load_n(&nano->ready,__ATOMIC_ACQUIRE))nanosic_parse_frame(nano,nano->rx);
-		else if(r)dev_dbg(&nano->dev,"report read failed: %s",strerror(r));
+		if(r)dev_dbg(&nano->dev,"report read failed: %s",strerror(r));
 		flags=spinlock_lock_irqsave(&nano->irq_lock);
 		if(nano->irq_claimed&&!nano->irq_stopping)irq_enable(nano->irq);
 		spinlock_unlock_irqrestore(&nano->irq_lock,flags);
