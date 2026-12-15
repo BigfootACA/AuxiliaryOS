@@ -3,6 +3,7 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include"arm-smmu.h"
+#include<kernel/mm/unusable.h>
 #include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
 #include<kernel/soc/dma.h>
@@ -861,6 +862,41 @@ static void smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot)
 	}
 }
 
+/*
+ * A previous GPU driver can leave disabled stage-one banks with its
+ * cache and shareability settings after detaching its streams. Such a
+ * bank never entered the live-context set. Normalize only that inactive
+ * configuration. Leave firmware, nested and still routed banks alone.
+ */
+static void smmu_handoff_idle_gpu_bank(arm_smmu_hw *hw, unsigned int cb)
+{
+	uint32_t gr1 = smmu_gr1_base(hw);
+	uint32_t base = smmu_context_base(hw, cb);
+	uint32_t attr = SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS |
+			SMMU_CBAR_S1_MEMATTR_WB | SMMU_CBAR_S1_BPSHCFG_NSH;
+
+	if (!mm_unusable_active() || !hw->dev || hw->skip_init || !hw->stream_match ||
+	    !of_is_compatible(&hw->dev->of, "qcom,adreno-smmu") ||
+	    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
+		return;
+	if (smmu_check(hw, base + SMMU_CB_SCTLR, sizeof(uint32_t)) ||
+	    smmu_check(hw, gr1 + SMMU_GR1_CBAR(cb), sizeof(uint32_t)) ||
+	    smmu_check(hw, gr1 + SMMU_GR1_CBA2R(cb), sizeof(uint32_t)))
+		return;
+	if (smmu_read(hw, base + SMMU_CB_SCTLR) ||
+	    smmu_read(hw, gr1 + SMMU_GR1_CBA2R(cb)) != SMMU_CBA2R_VA64 ||
+	    smmu_read(hw, gr1 + SMMU_GR1_CBAR(cb)) != attr)
+		return;
+	for (unsigned int i = 0; i < hw->num_mapping_groups; i++) {
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
+		bool valid = hw->extended_ids ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
+			     (smmu_read(hw, SMMU_GR0_SMR(i)) & SMMU_SMR_VALID) != 0;
+		if (valid && !(s2cr & SMMU_S2CR_TYPE_MASK) && (s2cr & SMMU_S2CR_CBNDX_MASK) == cb)
+			return;
+	}
+	smmu_write(hw, gr1 + SMMU_GR1_CBAR(cb), SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+}
+
 static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 {
 	bool kept[SMMU_MAX_CONTEXTS] = {0};
@@ -883,6 +919,8 @@ static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 	     cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
 		uint32_t base = smmu_context_base(hw, cb);
 
+		if (!hw->context_programmed[cb] && !kept[cb])
+			smmu_handoff_idle_gpu_bank(hw, cb);
 		if (!hw->context_programmed[cb] || kept[cb] ||
 		    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
 			continue;

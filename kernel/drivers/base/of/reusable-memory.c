@@ -156,6 +156,12 @@ static bool pool_give_back(int pool){
 static bool pool_in_use(fdt tree,int pool,uint32_t phandle){
 	int node;
 	int len;
+	memory_map item;
+	bool transferred=mm_unusable_active()&&
+		!fdt_node_check_compatible(tree,pool,"shared-dma-pool")&&
+		!mm_fdt_reserved_map(tree,pool,0,&item)&&item.size&&
+		!mm_range_has_unusable(item.base,item.size)&&
+		mm_fdt_reserved_map(tree,pool,1,&item)==-FDT_ERR_NOTFOUND;
 	if(pool_claimed(pool))return true;
 	for(node=fdt_next_node(tree,-1,NULL);phandle&&node>=0;node=fdt_next_node(tree,node,NULL)){
 		const fdt32_t*cells=fdt_getprop(tree,node,"memory-region",&len);
@@ -168,7 +174,16 @@ static bool pool_in_use(fdt tree,int pool,uint32_t phandle){
 		dev=device_find_by_node(tree,node);
 		if(dev&&dev->driver&&dev->status==DEVICE_STARTED)continue;
 		if(dev&&dev->status==DEVICE_FAILED)continue;
-		if((dev&&dev->driver)||driver_find_by_node(tree,node,&match))return true;
+		/*
+		 * scan_driver registers unmatched nodes with a describe-only
+		 * placeholder. It cannot probe or claim memory. For a transferred
+		 * CMA pool, given_ram() also checks every page against the old
+		 * kernel's handoff map. Keep the cold boot reservation in the
+		 * absence of that ownership information.
+		 */
+		if(dev&&dev->driver&&!(transferred&&dev->bus_unmatched&&
+			dev->bus_unbound&&dev->driver->features.describe_only))return true;
+		if(driver_find_by_node(tree,node,&match))return true;
 	}
 	return false;
 }

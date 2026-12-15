@@ -263,7 +263,16 @@ bool mm_range_has_unusable(uintn_t base,size_t len){
 	if(unusable_refused)return len!=0;
 	if(!unusable_bits||!len)return false;
 	if(len>UINTN_MAX-base)return true;
-	return mm_usable_next(&at,base+len)<len||at!=round_up(base,PAGE_SIZE);
+	/* One usable run ends at its bank boundary. Require exact coverage
+	 * through the next bank instead of allowing a gap or a marked page. */
+	uintn_t end=base+len;
+	while(at<end){
+		uintn_t expected=at;
+		size_t run=mm_usable_next(&at,end);
+		if(!run||at!=expected)return true;
+		at+=run;
+	}
+	return false;
 }
 
 uint64_t mm_unusable_bytes(void){

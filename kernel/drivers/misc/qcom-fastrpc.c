@@ -18,6 +18,8 @@
 #include <sys/stat.h>
 #include <libfdt.h>
 #include <kernel/core/driver.h>
+#include <kernel/core/fdt.h>
+#include <kernel/core/sections.h>
 #include <kernel/core/initdata.h>
 #include <kernel/core/log.h>
 #include <kernel/core/of.h>
@@ -509,6 +511,34 @@ static int fastrpc_config_vmids_parse(const of_node *node,
 		return EINVAL;
 	return 0;
 }
+
+/*
+ * RPMsg may announce its channel after the one-shot reusable-memory
+ * scan. Claim the region while the DT is available, before that scan.
+ * The transport still validates the provider when it binds.
+ */
+static void fastrpc_claim_boot_regions(void)
+{
+	fdt tree = fdt_address;
+	int node = -1;
+
+	if (!tree)
+		return;
+	while ((node = fdt_next_node(tree, node, NULL)) >= 0) {
+		of_node provider = { .fdt = &tree, .node = node };
+		of_phandle_args args;
+
+		if (fdt_node_check_compatible(tree, node, "qcom,msm-adsprpc-mem-region") &&
+		    fdt_node_check_compatible(tree, node, "qcom,fastrpc"))
+			continue;
+		if (!fdt_is_enabled(tree, node) ||
+		    of_parse_phandle_with_fixed_args(&provider, "memory-region", 0, 0, &args))
+			continue;
+		if (of_reserved_memory_claim(&args.node))
+			log_warn("FastRPC failed to reserve the boot memory pool");
+	}
+}
+REGISTER_TASK_INIT(fastrpc_claim_boot_regions);
 
 static int fastrpc_config_region_parse(const of_node *node,
 				       fastrpc_direct_config *config)

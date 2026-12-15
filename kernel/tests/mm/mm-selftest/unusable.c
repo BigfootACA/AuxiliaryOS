@@ -131,6 +131,19 @@ static void unusable_queries(void){
 	check(mm_unusable_same_range(PG(FIX_BASE0,2),PG(FIX_BASE0,19))&&!mm_unusable_same_range(PG(FIX_BASE0,2),FIX_BASE1),
 		"unusable bitmap: pages of different ranges are told apart");
 	mm_unusable_test_set(NULL,0);
+	/* A bank split does not make an otherwise covered page unusable. */
+	put_be64(buf+MM_UNUSABLE_HEADER+16,PG(FIX_BASE0,20));
+	buf[MM_UNUSABLE_HEADER+2*16+2]=0x40;
+	unusable_seal(buf);
+	if(mm_unusable_test_set(buf,len)){
+		check(false,"unusable bitmap: adjacent ranges are accepted");
+		return;
+	}
+	check(!mm_range_has_unusable(PG(FIX_BASE0,19),3*PAGE_SIZE),
+		"unusable bitmap: a covered run may cross adjacent banks");
+	check(mm_range_has_unusable(PG(FIX_BASE0,19),4*PAGE_SIZE),
+		"unusable bitmap: a set bit in the next bank still excludes the range");
+	mm_unusable_test_set(NULL,0);
 }
 
 /*
