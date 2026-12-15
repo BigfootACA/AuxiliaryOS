@@ -1,0 +1,11 @@
+name: test-role-service-egid
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      user: root
+      execute: [/bin/role-probe, --egid-drop, /proc/self/status, /run/role-service-egid]

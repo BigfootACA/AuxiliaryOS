@@ -313,6 +313,18 @@ void test_roles(void)
 	check(service_role_probe("test-role-accessibility-other",
 		"/run/role-accessibility-other") == AUX_ROLE_NONE,
 		"the stamped accessibility service loses its role on other-image exec");
+	check(service_role_probe("test-role-service-egid",
+		"/run/role-service-egid")==AUX_ROLE_SERVICE,
+		"an active service keeps its role across an effective-group change");
+	check(service_role_probe("test-role-accessibility-egid",
+		"/run/role-accessibility-egid")==AUX_ROLE_NONE,
+		"an accessibility role is cleared by an effective-group change");
+	check(service_role_probe("test-role-pending-service-egid",
+		"/run/role-pending-service-egid")==AUX_ROLE_NONE,
+		"an effective-group change clears a pending service transition");
+	check(service_role_probe("test-role-pending-accessibility-egid",
+		"/run/role-pending-accessibility-egid")==AUX_ROLE_NONE,
+		"an effective-group change clears a pending accessibility transition");
 	check(service_role_probe("test-role-service", "/run/role-exec") == AUX_ROLE_NONE,
 		"ordinary exec clears a service role");
 	check(service_role_probe("test-role-admin", "/run/role-admin") == AUX_ROLE_ADMIN,

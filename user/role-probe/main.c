@@ -306,6 +306,29 @@ static int role_probe(int argc, char **argv)
 	} else if (argc == 4) {
 		char *exec_argv[] = {"role-probe", argv[2], argv[3], NULL, NULL};
 		extern char **environ;
+		if(!strcmp(argv[1],"--egid-drop")){
+			char*probe_argv[]={argv[0],argv[2],argv[3],NULL};
+			if(setegid(1)<0)return 1;
+			return role_probe(3,probe_argv);
+		}
+		if(!strcmp(argv[1],"--pending-service-egid")){
+			char*probe_argv[]={argv[0],argv[2],argv[3],NULL};
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
+				"test-role-pending-service-egid",0,0)<0||setegid(1)<0)return 1;
+			return role_probe(3,probe_argv);
+		}
+		if(!strcmp(argv[1],"--pending-accessibility-egid")){
+			char*probe_argv[]={argv[0],argv[2],argv[3],NULL};
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0||
+				setegid(1)<0)return 1;
+			return role_probe(3,probe_argv);
+		}
+		if(!strcmp(argv[1],"--accessibility-egid")){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)return 1;
+			exec_argv[1]="--egid-drop";
+			exec_argv[2]=argv[2];
+			exec_argv[3]=argv[3];
+		}
 
 		if (!strcmp(argv[1], "--accessibility") ||
 			!strcmp(argv[1], "--accessibility-other")) {
@@ -359,6 +382,7 @@ static int role_probe(int argc, char **argv)
 				return 1;
 			return role_probe(3, exec_argv);
 		} else if (strcmp(argv[1], "--exec") &&
+			strcmp(argv[1], "--accessibility-egid") &&
 			strcmp(argv[1], "--accessibility")) {
 			return 1;
 		}

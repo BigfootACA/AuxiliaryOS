@@ -161,6 +161,8 @@ ID_GETTER(getegid,egid)
  */
 static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	uint32_t old_suid,uint32_t old_egid,int r){
+	bool service_egid_change=t->aux_role==AUX_ROLE_SERVICE&&
+		t->aux_role_pending==AUX_ROLE_NONE;
 	if(t->euid!=old_euid||t->egid!=old_egid)t->pdeath_signal=0;
 	if(r)return -r;
 	if(t->uid&&t->euid&&t->suid){
@@ -172,9 +174,11 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 		t->aux_service_grants=0;
 		t->aux_role_pending_grants=0;
 	}
+	/* An active service may temporarily change only its effective group. */
 	if(t->aux_role_service_uid!=t->uid||t->aux_role_service_uid!=t->euid||
 		t->aux_role_service_uid!=t->suid||t->aux_role_service_gid!=t->gid||
-		t->aux_role_service_gid!=t->egid||t->aux_role_service_gid!=t->sgid){
+		(!service_egid_change&&t->aux_role_service_gid!=t->egid)||
+		t->aux_role_service_gid!=t->sgid){
 		if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY){
 			t->aux_role=AUX_ROLE_NONE;
 			t->aux_role_instance=0;

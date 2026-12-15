@@ -1,0 +1,12 @@
+name: test-role-pending-accessibility-egid
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [accessibility]
+  actions:
+    start:
+      user: root
+      execute: [/bin/role-probe, --pending-accessibility-egid, /proc/self/status, /run/role-pending-accessibility-egid]

@@ -1,0 +1,11 @@
+name: test-role-pending-service-egid
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      user: root
+      execute: [/bin/role-probe, --pending-service-egid, /proc/self/status, /run/role-pending-service-egid]
