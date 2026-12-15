@@ -94,9 +94,9 @@ def boot(qemu, kernel, disk, phase, log):
             "-device", "virtio-blk-pci,drive=fixture", "-append",
             f"loglevel=6 kernel_only_test usb_gadget_functions=adb driver_selftest=f2fs-resize,{phase}",
             stdout=output, stderr=subprocess.STDOUT)
-    expected = {"f2fs-resize-grow": "Grow F2FS fixture", "f2fs-resize-shrink": "Shrink F2FS fixture"}
     output = log.read_text(errors="replace")
-    if "F2FS tail resize geometry passed" not in output or expected[phase] + " passed" not in output:
+    if f"driver_selftest=f2fs-resize,{phase}" not in output or \
+            "selftest summary: 2 passed, 0 failed" not in output:
         raise RuntimeError(f"guest check failed, see {log}")
 
 
@@ -131,6 +131,12 @@ def main():
                  args.logs / f"f2fs-resize-{phase}.log")
             check_image(work, disk, blocks, expected_hash,
                         args.logs / f"f2fs-resize-{phase}-fsck.log")
+        # Recover a guest with the smaller, already committed filesystem.
+        sectors = SHRUNK_BLOCKS * (BLOCK_SIZE // 512)
+        run("sfdisk", "--quiet", "-N", "1", disk, input=f"start={PARTITION_START}, size={sectors}\n",
+            text=True)
+        boot(args.qemu, args.kernel.resolve(), disk, "f2fs-resize-verify",
+             args.logs / "f2fs-resize-verify.log")
 
 
 if __name__ == "__main__":
