@@ -34,8 +34,7 @@ if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
 GUEST_QEMU_CPU="$QEMU_CPU"
 unset QEMU_CPU
 fault_timeout=30
-fault_settle=3
-if [ "$QEMU_ACCEL" = tcg ];then fault_timeout=240;fault_settle=10;fi
+if [ "$QEMU_ACCEL" = tcg ];then fault_timeout=240;fi
 fault_timeout="${KEXEC_FAULT_TIMEOUT:-$fault_timeout}"
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
@@ -79,7 +78,7 @@ capture_failure(){
 }
 
 capture_fault(){
-	local directory="$1" mode="$2" state vectors probe_start probe_end dump page pc esr elr far current x15 magic count
+	local directory="$1" mode="$2" state vectors probe_start probe_end dump page pc esr elr far current x15 magic count poll_deadline
 	state="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=\(0x[0-9a-fA-F]*\) vectors=.*/\1/p' "$directory/serial.log" | tail -1)"
 	vectors="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]* vectors=\(0x[0-9a-fA-F]*\).*/\1/p' "$directory/serial.log" | tail -1)"
 	probe_start="$(sed -n 's/.*KEXEC_RUNTIME_FAULT .* probe=\(0x[0-9a-fA-F]*\)-.*/\1/p' "$directory/serial.log" | tail -1)"
@@ -93,13 +92,41 @@ capture_fault(){
 		return 1
 	fi
 	dump="$directory/fault.gdb.log"
-	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
-		-ex 'set pagination off' -ex "target remote $GDB_SOCKET" \
-		-ex "monitor xp /2gx $state" -ex "monitor xp /1gx $((state+32))" \
-		-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
-		-ex "monitor xp /1gx $((state+24))" -ex "monitor xp /1gx $((state+272))" \
-		-ex "monitor xp /2gx $((state+400))" \
-		-ex 'info registers pc' -ex 'info registers elr_el1' -ex detach >"$dump" 2>&1 || true
+	poll_deadline=$((SECONDS+fault_timeout))
+	while :;do
+		timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
+			-ex 'set pagination off' -ex "target remote $GDB_SOCKET" \
+			-ex "monitor xp /2gx $state" -ex "monitor xp /1gx $((state+32))" \
+			-ex "monitor xp /1gx $((state+40))" -ex "monitor xp /1gx $((state+48))" \
+			-ex "monitor xp /1gx $((state+24))" -ex "monitor xp /1gx $((state+272))" \
+			-ex "monitor xp /2gx $((state+400))" \
+			-ex 'info registers pc' -ex 'info registers elr_el1' -ex detach >"$dump" 2>&1 || true
+		if [ "$mode" = recursive ];then
+			magic="$(awk -v a="$(printf '%016x' "$state")" '$1 ~ a":" {print $2}' "$dump" | tail -1)"
+			count="$(awk -v a="$(printf '%016x' "$state")" '$1 ~ a":" {print $3}' "$dump" | tail -1)"
+			magic="${magic//$'\r'/}"
+			count="${count//$'\r'/}"
+			page=$((vectors&~0xfff))
+			pc="$(awk '/^pc[[:space:]]/ {print $2}' "$dump" | tail -1)"
+			pc="${pc//$'\r'/}"
+			if [ "${magic:-}" = 0x0000000000000000 ]&&[ "${count:-}" = 0x0000000000000001 ]&&
+				[ -n "$pc" ]&&[ $((pc)) -ge "$page" ]&&[ $((pc)) -lt $((page+0x1000)) ];then
+				break
+			fi
+		elif grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001' "$dump";then
+			break
+		fi
+		if [ "$SECONDS" -ge "$poll_deadline" ];then
+			if [ "$mode" = recursive ];then
+				printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=recursive expected magic=0 count=1 in vector page (magic=%s count=%s)\n' \
+					"${magic:-missing}" "${count:-missing}"
+			else
+				printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing recorded magic/count\n' "$mode"
+			fi
+			return 1
+		fi
+		sleep 0.2
+	done
 	if [ "$mode" != recursive ]&& ! grep -aEq '0x544c465452585541[[:space:]]+0x0000000000000001' "$dump";then
 		printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=%s missing recorded magic/count\n' "$mode"
 		return 1
@@ -145,6 +172,7 @@ capture_fault(){
 		fi
 		page=$((vectors&~0xfff))
 		pc="$(awk '/^pc[[:space:]]/ {print $2}' "$dump" | tail -1)"
+		pc="${pc//$'\r'/}"
 		if [ -z "$pc" ]||[ $((pc)) -lt "$page" ]||[ $((pc)) -ge $((page+0x1000)) ];then
 			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=recursive vector page not parked\n'
 			return 1
@@ -235,7 +263,6 @@ for attributes in $attribute_list;do
 			wait "$vm_pid" 2>/dev/null || true
 			continue
 		fi
-		sleep "$fault_settle"
 		capture_fault "$case_dir" "$KEXEC_RUNTIME_FAULT"
 		kill "$vm_pid" 2>/dev/null || true
 		wait "$vm_pid" 2>/dev/null || true
