@@ -1057,8 +1057,7 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 	}
 	service->bus=ipcbus_create();
 	if(service->bus<0)goto fail;
-	if(ipcbus_set_mode(service->bus,0555)<0||
-	   ipcbus_set_policy(service->bus,service->path,0,-1)<0)goto fail;
+	if(ipcbus_set_mode(service->bus,0555)<0)goto fail;
 	{
 		ipcbus_writer state={0};
 		ipcbus_writer_init(&state,NULL,0);
