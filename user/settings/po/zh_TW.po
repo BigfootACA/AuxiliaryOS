@@ -904,6 +904,14 @@ msgid "No input device publishes FF_RUMBLE over ipcbus."
 msgstr "沒有輸入裝置透過 ipcbus 發佈 FF_RUMBLE。"
 
 #: user/settings/ui.c
+msgid "Checking"
+msgstr "正在檢查"
+
+#: user/settings/ui.c
+msgid "Searching for compatible vibration devices."
+msgstr "正在尋找相容的震動裝置。"
+
+#: user/settings/ui.c
 msgid "Vibration test requires the foreground window."
 msgstr "震動測試需要前景視窗。"
 

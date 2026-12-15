@@ -128,6 +128,7 @@ typedef struct settings_ctx{
 	bool render_pending;
 	bool log_console_level;
 	bool vibration_page_foreground;
+	bool vibration_scanning;
 	settings_bluetooth bluetooth;
 	struct{
 		const char*method;
@@ -148,14 +149,7 @@ typedef struct settings_ctx{
 }settings_ctx;
 
 static settings_ctx settings_main;
-
-#ifdef SETTINGS_VIBRATION_TEST
-static bool vibration_test_fail_timer;
-
-void settings_vibration_test_fail_timer(bool fail){
-	vibration_test_fail_timer=fail;
-}
-#endif
+static bool vibration_foreground_cached;
 
 static int settings_save(void*opaque,const shell_prefs*prefs){
 	shell_prefs saved=*prefs;
@@ -182,6 +176,13 @@ static int settings_save_notify(const shell_prefs*previous){
 }
 
 static void settings_status_error(const char*operation,int error){
+	snprintf(
+		settings_main.status,sizeof(settings_main.status),"%s failed: %s",
+		operation,strerror(error?:EIO)
+	);
+}
+
+static void settings_vibration_status_error(const char*operation,int error){
 	settings_error_message(
 		settings_main.status,sizeof(settings_main.status),operation,error
 	);
@@ -190,6 +191,10 @@ static void settings_status_error(const char*operation,int error){
 static void settings_vibration_update(lv_timer_t*timer);
 static bool settings_window_foreground(void);
 static bool settings_vibration_foreground(void);
+
+static bool settings_vibration_worker_foreground(void){
+	return __atomic_load_n(&vibration_foreground_cached,__ATOMIC_ACQUIRE);
+}
 
 static bool settings_vibration_intensity_allowed(void*opaque,unsigned intensity){
 	(void)opaque;(void)intensity;
@@ -214,11 +219,18 @@ static void settings_vibration_stop_page(void){
 static int settings_vibration_start_page(void){
 	if(!settings_vibration_foreground()){errno=EAGAIN;return -1;}
 	if(settings_vibration_activate()<0){
-		settings_status_error(_("Vibration"),errno);
+		settings_vibration_status_error(_("Vibration"),errno);
 		return -1;
 	}
 	settings_main.status[0]=0;
 	return 0;
+}
+
+static int settings_vibration_timer_start(void){
+	if(settings_main.vibration_timer)return 0;
+	errno=0;
+	settings_main.vibration_timer=lv_timer_create(settings_vibration_update,20,NULL);
+	return settings_main.vibration_timer?0:(errno?:ENOMEM);
 }
 
 static void settings_sync_ime(void){
@@ -302,6 +314,8 @@ static void settings_open(settings_view_id page){
 		settings_vibration_stop_page();
 	settings_main.page=page;
 	settings_main.back=settings_parent_page(page);
+	if(page!=SETTINGS_VIEW_VIBRATION)
+		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	if(settings_main.window)(void)aux_lv_window_set_secure_input(
 		settings_main.window,page==SETTINGS_VIEW_WIFI_PASSWORD||
 		page==SETTINGS_VIEW_PIN);
@@ -311,8 +325,11 @@ static void settings_open(settings_view_id page){
 	   settings_vibration_foreground())
 		(void)settings_vibration_start_page();
 	if(page==SETTINGS_VIEW_VIBRATION&&!settings_vibration_active()&&
+	   !settings_vibration_scanning()&&
 	   settings_main.vibration_timer)
 		settings_vibration_stop_page();
+	settings_main.vibration_scanning=page==SETTINGS_VIEW_VIBRATION&&
+		settings_vibration_scanning();
 	if(settings_main.render_pending)return;
 	settings_refresh_page(page);
 	settings_main.render_pending=true;
@@ -957,7 +974,7 @@ static void settings_boot_rescan_clicked(lv_event_t*event){
 static void settings_choose_vibration_intensity(uintptr_t value){
 	settings_main.status[0]=0;
 	if(settings_vibration_set_intensity((unsigned)value)<0)
-		settings_status_error(_("Set vibration intensity"),errno);
+		settings_vibration_status_error(_("Set vibration intensity"),errno);
 	settings_open(SETTINGS_VIEW_VIBRATION);
 }
 
@@ -973,14 +990,15 @@ static void settings_vibration_single_clicked(lv_event_t*event){
 	}
 	settings_main.status[0]=0;
 	if((result=settings_vibration_play_single())<0){
-		settings_status_error(_("Vibration"),errno);
+		if(errno==EAGAIN)return;
+		settings_vibration_status_error(_("Vibration"),errno);
 		settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}else if(had_status)settings_open(SETTINGS_VIEW_VIBRATION);
 }
 
 static void settings_vibration_pattern_clicked(lv_event_t*event){
-	int result,error;
+	int result,timer_error;
 	bool had_status=settings_main.status[0]!=0;
 	(void)event;
 	if(!settings_vibration_foreground()){
@@ -991,25 +1009,13 @@ static void settings_vibration_pattern_clicked(lv_event_t*event){
 	}
 	settings_main.status[0]=0;
 	if((result=settings_vibration_play_pattern(settings_vibration_now_ms()))<0){
-		settings_status_error(_("Vibration"),errno);
+		settings_vibration_status_error(_("Vibration"),errno);
 		settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
-	}else if(result>0&&!settings_main.vibration_timer){
-		errno=0;
-#ifdef SETTINGS_VIBRATION_TEST
-		if(vibration_test_fail_timer){
-			settings_main.vibration_timer=NULL;
-			errno=ENOMEM;
-		}else
-#endif
-		settings_main.vibration_timer=lv_timer_create(settings_vibration_update,20,NULL);
-		if(!settings_main.vibration_timer){
-			error=errno?:ENOMEM;
-			settings_vibration_stop_page();
-			settings_status_error(_("Vibration"),error);
-			errno=error;
-			settings_open(SETTINGS_VIEW_VIBRATION);
-		}
+	}else if(result>0&&(timer_error=settings_vibration_timer_start())!=0){
+		settings_vibration_stop_page();
+		settings_vibration_status_error(_("Vibration"),timer_error);
+		settings_open(SETTINGS_VIEW_VIBRATION);
 	}else if(had_status)settings_open(SETTINGS_VIEW_VIBRATION);
 }
 
@@ -1027,9 +1033,12 @@ static void settings_vibration_retry_clicked(lv_event_t*event){
 }
 
 static void settings_vibration_update(lv_timer_t*timer){
-	int saved;
-	int result;
+	int result,saved;
 	if(settings_main.page!=SETTINGS_VIEW_VIBRATION){
+		settings_vibration_timer_stop();
+		return;
+	}
+	if(settings_vibration_scanning()||!settings_vibration_active()){
 		settings_vibration_timer_stop();
 		return;
 	}
@@ -1042,7 +1051,7 @@ static void settings_vibration_update(lv_timer_t*timer){
 	if(result<0){
 		saved=errno;
 		settings_vibration_stop_page();
-		settings_status_error(_("Vibration"),saved);
+		settings_vibration_status_error(_("Vibration"),saved);
 		settings_open(SETTINGS_VIEW_VIBRATION);
 		errno=saved;
 	}else if(!result)settings_vibration_timer_stop();
@@ -1427,7 +1436,7 @@ static unsigned settings_page_dirty_mask(settings_view_id page){
 
 static void settings_service_update(lv_timer_t*timer){
 	int changed,vibration_changed;
-	bool foreground;
+	bool foreground,scanning;
 	(void)timer;
 	if(!settings_main.screen||settings_main.render_pending)return;
 	foreground=settings_main.page==SETTINGS_VIEW_VIBRATION&&
@@ -1438,7 +1447,16 @@ static void settings_service_update(lv_timer_t*timer){
 		if(!foreground)settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}
-	vibration_changed=settings_vibration_poll();
+	scanning=settings_vibration_scanning();
+	if(settings_main.page==SETTINGS_VIEW_VIBRATION&&
+	   scanning!=settings_main.vibration_scanning){
+		settings_main.vibration_scanning=scanning;
+		settings_open(SETTINGS_VIEW_VIBRATION);
+	}
+	vibration_changed=0;
+	if(settings_main.page==SETTINGS_VIEW_HOME||
+	   settings_main.page==SETTINGS_VIEW_VIBRATION)
+		vibration_changed=settings_vibration_poll();
 	if(vibration_changed>0&&(settings_main.page==SETTINGS_VIEW_HOME||
 	   settings_main.page==SETTINGS_VIEW_VIBRATION))
 		settings_open(settings_main.page);
@@ -1678,8 +1696,10 @@ static bool settings_window_foreground(void){
 }
 
 static bool settings_vibration_foreground(void){
-	return settings_main.page==SETTINGS_VIEW_VIBRATION&&
+	bool foreground=settings_main.page==SETTINGS_VIEW_VIBRATION&&
 		settings_main.focused&&settings_window_foreground();
+	__atomic_store_n(&vibration_foreground_cached,foreground,__ATOMIC_RELEASE);
+	return foreground;
 }
 
 static lv_obj_t*settings_vibration_group(lv_obj_t*parent,const char*title){
@@ -1703,6 +1723,12 @@ static void settings_page_vibration(lv_obj_t*root){
 		list=aux_m3_list(page);
 		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Unavailable"),
 			_("Vibration test requires the foreground window."));
+		return;
+	}
+	if(settings_vibration_scanning()){
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_REFRESH,_("Checking"),
+			_("Searching for compatible vibration devices."));
 		return;
 	}
 	if(!settings_vibration_active()){
@@ -2665,6 +2691,7 @@ int settings_event(const struct window_event*event,void*opaque){
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		settings_main.focused=false;
+		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 		settings_main.vibration_page_foreground=false;
 		settings_vibration_stop_page();
 		if(settings_main.page==SETTINGS_VIEW_VIBRATION)
@@ -2682,6 +2709,7 @@ int settings_event(const struct window_event*event,void*opaque){
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_DESTROYED:
 		settings_main.focused=false;
+		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 		settings_main.vibration_page_foreground=false;
 		settings_vibration_stop_page();
 		settings_pin_entry_cancel(&settings_main.pin);
@@ -2713,6 +2741,7 @@ enum aux_lv_app_back_result settings_back_step(void*opaque){
 
 int settings_ui_init(const settings_ui_config*config){
 	if(!config||!config->backend){errno=EINVAL;return -1;}
+	__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	memset(&settings_main,0,sizeof(settings_main));
 	settings_main.bluetooth.bus=-1;
 	settings_main.preferences=config->preferences?config->preferences:&settings_preferences;
@@ -2752,7 +2781,7 @@ int settings_ui_init(const settings_ui_config*config){
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();
 	settings_vibration_init();
-	settings_vibration_set_foreground_check(settings_vibration_foreground);
+	settings_vibration_set_foreground_check(settings_vibration_worker_foreground);
 	settings_vibration_set_intensity_policy(
 		settings_vibration_intensity_allowed,NULL
 	);
@@ -2760,7 +2789,11 @@ int settings_ui_init(const settings_ui_config*config){
 }
 
 void settings_ui_destroy(void){
+	__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	settings_vibration_stop_page();
+	settings_vibration_destroy();
+	settings_vibration_set_foreground_check(NULL);
+	settings_vibration_set_intensity_policy(NULL,NULL);
 	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
 	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
 	if(settings_main.ime_visible){
@@ -2782,16 +2815,7 @@ void settings_ui_destroy(void){
 	settings_row_menu_destroy(&settings_main.menu);
 	settings_live_information_destroy(&settings_main.information);
 	settings_services_destroy();
-	settings_vibration_set_foreground_check(NULL);
-	settings_vibration_set_intensity_policy(NULL,NULL);
-	settings_vibration_destroy();
 }
-
-#ifdef SETTINGS_VIBRATION_TEST
-bool settings_vibration_test_timer_running(void){
-	return settings_main.vibration_timer!=NULL;
-}
-#endif
 
 const shell_prefs*settings_ui_prefs(void){
 	return &settings_main.prefs;

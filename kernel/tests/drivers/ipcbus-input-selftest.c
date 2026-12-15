@@ -854,8 +854,10 @@ static __attribute__((noinline)) void input_authorization_tests(
 	char haptics_sessions[INPUT_TEST_FF_SESSION_LIMIT][64]={{0}};
 	char control_session[64]={0},outside_session[64]={0},other_session[64]={0};
 	int64_t haptics_effect=-1;
+	int64_t fractional_effect=-1;
 	ipcbus_view value={0},properties={0},methods={0},channels={0},writable={0};
-	unsigned uploads,plays,erases,mode;
+	unsigned uploads,plays,erases,mode,fractional_accepts=0;
+	bool fractional_calls_ok=true;
 	int r;
 	haptics=test_user_create(1000,1000,haptics_groups,
 		ARRAY_SIZE(haptics_groups));
@@ -932,6 +934,30 @@ static __attribute__((noinline)) void input_authorization_tests(
 				ff_plays==stop_plays+1U&&ff_last_value==0,
 				"count=0 stops an effect after the token burst is exhausted");
 		}
+		check(open_session(haptics->conn,path,haptics_sessions[1],
+			sizeof(haptics_sessions[1]))==0,
+			"a fresh FF session starts with an independent rate bucket");
+		check(upload_rumble(haptics->conn,haptics_sessions[1],1000,500,120,0,
+			true,&fractional_effect)==0&&
+			play_effect(haptics->conn,haptics_sessions[1],fractional_effect,1)==0&&
+			play_effect(haptics->conn,haptics_sessions[1],fractional_effect,1)==0&&
+			play_effect(haptics->conn,haptics_sessions[1],fractional_effect,1)==0&&
+			play_effect(haptics->conn,haptics_sessions[1],fractional_effect,1)==EAGAIN,
+			"a fresh FF bucket exhausts its upload and playback burst");
+		for(unsigned attempt=0;attempt<10U;attempt++){
+			int result;
+			task_msleep(20);
+			result=play_effect(haptics->conn,haptics_sessions[1],
+				fractional_effect,1);
+			if(!result)fractional_accepts++;
+			else if(result!=EAGAIN)fractional_calls_ok=false;
+		}
+		check(fractional_calls_ok&&fractional_accepts>=1U,
+			"force-feedback rate limiting carries fractional credit across short gaps");
+		if(fractional_effect>=0)check(!erase_effect(haptics->conn,
+			haptics_sessions[1],fractional_effect),
+			"erase the fractional-credit test effect");
+		erases=ff_erases;
 		check(grab(haptics->conn,haptics_sessions[0],true)==EACCES,
 			"a force-feedback-only session rejects Grab");
 		check(inject(haptics->conn,haptics_sessions[0],EV_KEY,KEY_A,1)==EACCES,
@@ -959,6 +985,7 @@ static __attribute__((noinline)) void input_authorization_tests(
 		{
 			int64_t flush_effect=-1;
 			unsigned flush_erases=ff_erases;
+			input_ff_rate_refill();
 			check(upload_rumble(haptics->conn,haptics_sessions[1],1000,500,
 				120,0,true,&flush_effect)==0&&
 				play_effect(haptics->conn,haptics_sessions[1],flush_effect,1)==0,

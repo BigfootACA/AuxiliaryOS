@@ -10,6 +10,27 @@ typedef struct listing_page{
 	uint64_t data[2][IPCBUS_LIST_PAGE_BYTES/8];
 }listing_page;
 
+#ifdef CONFIG_FULL_SELFTEST
+static mutex list_page_test_lock;
+static pid_t list_page_test_tgid;
+static char list_page_test_prefix[IPCBUS_PATH_MAX];
+
+static int list_page_test_fail_next(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*prefix=ipcbus_view_string(ipcbus_view_get(request,"prefix"),NULL);
+	pid_t tgid=0;
+	(void)priv;
+	if(!prefix||ipcbus_check_path(prefix))return -EINVAL;
+	ipcbus_kcall_sender(call,NULL,&tgid,NULL);
+	if(!tgid)return -EPERM;
+	mutex_lock_uninterruptible(&list_page_test_lock);
+	strlcpy(list_page_test_prefix,prefix,sizeof(list_page_test_prefix));
+	list_page_test_tgid=tgid;
+	mutex_unlock(&list_page_test_lock);
+	return 0;
+}
+#endif
+
 static int list_page(ipcbus_kcall*call,void*priv){
 	ipcbus_view req=ipcbus_kcall_request(call),cursor=ipcbus_view_get(req,"cursor");
 	const char*prefix="/",*path=NULL,*name=NULL;
@@ -21,6 +42,22 @@ static int list_page(ipcbus_kcall*call,void*priv){
 		if(value.at&&!(prefix=ipcbus_view_string(value,NULL)))return -EINVAL;
 	}
 	if(ipcbus_check_path(prefix))return -EINVAL;
+#ifdef CONFIG_FULL_SELFTEST
+	{
+		pid_t tgid=0;
+		bool fail=false;
+		ipcbus_kcall_sender(call,NULL,&tgid,NULL);
+		mutex_lock_uninterruptible(&list_page_test_lock);
+		if(tgid&&tgid==list_page_test_tgid&&
+		   !strcmp(prefix,list_page_test_prefix)){
+			list_page_test_tgid=0;
+			list_page_test_prefix[0]=0;
+			fail=true;
+		}
+		mutex_unlock(&list_page_test_lock);
+		if(fail)return -EIO;
+	}
+#endif
 	if(cursor.at&&!ipcbus_view_is_null(cursor)){
 		if(ipcbus_view_type(cursor)!=IPCBUS_TYPE_MAP)return -EINVAL;
 		path=ipcbus_view_string(ipcbus_view_get(cursor,"path"),NULL);
@@ -88,7 +125,15 @@ done:
 
 static void listing_init(void){
 	ipcbus_kmethod*method;
+	#ifdef CONFIG_FULL_SELFTEST
+	mutex_init(&list_page_test_lock,"ipcbus-list-page-test");
+	#endif
 	int r=ipcbus_kmethod_create_group("/bus","ListPage",0,0,0555,list_page,NULL,&method);
 	if(r)log_error("register ListPage failed: %s",strerror(r));
+#ifdef CONFIG_FULL_SELFTEST
+	r=ipcbus_kmethod_create_mode("/kernel/tests/ipcbus",
+		"FailNextListPage",0,0600,list_page_test_fail_next,NULL,&method);
+	if(r)log_error("register ListPage test fault failed: %s",strerror(r));
+#endif
 }
 REGISTER_TASK_INIT(listing_init);
