@@ -513,7 +513,7 @@ out:
 }
 
 int f2fs_resize_apply(gendisk*disk,uint64_t target,const f2fs_resize_info*expected,
-	bool check_only){
+	bool check_only,f2fs_resize_provision_fn provision,void*data){
 	filesystem*fs=NULL;
 	file*root=NULL;
 	int error=ENOMEM;
@@ -533,8 +533,9 @@ int f2fs_resize_apply(gendisk*disk,uint64_t target,const f2fs_resize_info*expect
 		super->bytes/F2FS_BLOCK_SIZE!=expected->mapped_blocks||
 		optical_le64(volume->cp)!=expected->checkpoint||
 		memcmp(volume->uuid,expected->uuid,sizeof(volume->uuid)))error=ESTALE;
-	else if(check_only)error=f2fs_resize_check(super,target);
-	else error=f2fs_resize_commit_target(super,target);
+	else if(!provision||!(error=provision(super,data)))
+		error=check_only?f2fs_resize_check(super,target):
+			f2fs_resize_commit_target(super,target);
 	optical_close(root);
 	int close_error=optical_umount(fs);
 	if(!error&&close_error)error=EUCLEAN;
@@ -566,7 +567,7 @@ static int f2fs_resize_apply_framework(gendisk*disk,uint64_t target,
 		.checkpoint=expected->generation,.section_blocks=expected->granularity,
 	};
 	memcpy(info.uuid,expected->identity,sizeof(info.uuid));
-	return f2fs_resize_apply(disk,target,&info,check_only);
+	return f2fs_resize_apply(disk,target,&info,check_only,NULL,NULL);
 }
 
 int f2fs_readonly_probe(gendisk*disk){

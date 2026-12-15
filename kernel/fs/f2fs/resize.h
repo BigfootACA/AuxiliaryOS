@@ -38,8 +38,10 @@ extern int f2fs_resize_commit(optical_super*super,uint32_t sections,
 extern int f2fs_resize_check(optical_super*super,uint64_t target_blocks);
 extern int f2fs_resize_commit_target(optical_super*super,uint64_t target_blocks);
 extern int f2fs_resize_probe(gendisk*disk,uint64_t target,f2fs_resize_info*info);
+typedef int(*f2fs_resize_provision_fn)(optical_super*super,void*data);
 extern int f2fs_resize_apply(gendisk*disk,uint64_t target,
-	const f2fs_resize_info*expected,bool check_only);
+	const f2fs_resize_info*expected,bool check_only,
+	f2fs_resize_provision_fn provision,void*data);
 extern int f2fs_shrink_replay(optical_super*super,const uint8_t*old,
 	const uint8_t*primary,const uint8_t*secondary,uint8_t*result);
 extern int f2fs_write_super(optical_super*super,const uint8_t*raw,unsigned copy);

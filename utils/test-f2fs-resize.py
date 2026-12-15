@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 
@@ -19,6 +20,8 @@ OLD_BLOCKS = 32768
 GROWN_BLOCKS = 49152
 SHRUNK_BLOCKS = 20480
 FS_IOC_FIEMAP = 0xC020660B
+FS_IOC_ADD_ENCRYPTION_KEY = 0xC0506617
+FS_IOC_SET_ENCRYPTION_POLICY = 0x800C6613
 
 
 def run(*args, **kwargs):
@@ -34,6 +37,29 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def fixture_key(mountpoint, create):
+    key = bytes(range(64))
+    args = bytearray(struct.pack("<II32sIII7I", 2, 0, bytes(32), len(key), 0, 0, *([0] * 7)) + key)
+    fd = os.open(mountpoint, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.ioctl(fd, FS_IOC_ADD_ENCRYPTION_KEY, args, True)
+    finally:
+        os.close(fd)
+    if create:
+        vault = mountpoint / "vault"
+        vault.mkdir(mode=0o755)
+        fd = os.open(vault, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            policy = struct.pack("<BBBB4x16s", 2, 1, 4, 8, args[8:24])
+            fcntl.ioctl(fd, FS_IOC_SET_ENCRYPTION_POLICY, policy)
+        finally:
+            os.close(fd)
+
+
+def install_fixture_key(mountpoint, create=False):
+    root("python3", Path(__file__).resolve(), "--fixture-key", mountpoint, "create" if create else "load")
+
+
 def tail_extent(payload):
     count = 1024
     extent = bytearray(struct.pack("=QQIIII", 0, (1 << 64) - 1, 1, 0, count, 0) + bytes(56 * count))
@@ -47,11 +73,12 @@ def tail_extent(payload):
     raise RuntimeError("fixture payload has no mapped block past the shrink boundary")
 
 
-def make_image(work):
+def make_image(work, encrypted=False):
     image = work / "initial.img"
     image.touch()
     os.truncate(image, OLD_BLOCKS * BLOCK_SIZE)
-    run("mkfs.f2fs", "-f", "-q", image)
+    features = ["-O", "encrypt,extra_attr,flexible_inline_xattr"] if encrypted else []
+    run("mkfs.f2fs", "-f", "-q", *features, image)
     mountpoint = work / "mnt"
     mountpoint.mkdir()
     seed = work / "seed"
@@ -61,7 +88,9 @@ def make_image(work):
             output.write(pattern)
     root("mount", "-t", "f2fs", "-o", "loop,noatime", image, mountpoint)
     try:
-        payload = mountpoint / "payload"
+        if encrypted:
+            install_fixture_key(mountpoint, create=True)
+        payload = mountpoint / ("vault/payload" if encrypted else "payload")
         root("cp", "--reflink=never", "--sparse=never", seed, payload)
         retained = tail_extent(payload)
         if retained > 0:
@@ -100,37 +129,49 @@ def boot(qemu, kernel, disk, phase, log):
         raise RuntimeError(f"guest check failed, see {log}")
 
 
-def check_image(work, disk, blocks, expected_hash, log):
+def check_image(work, disk, blocks, expected_hash, log, encrypted):
     image = work / "result.img"
     run("dd", f"if={disk}", f"of={image}", "bs=1M", "skip=1",
         f"count={blocks * BLOCK_SIZE // (1 << 20)}", "conv=sparse", "status=none")
-    dump = work / f"dump-{blocks}"
-    dump.mkdir()
     with log.open("wb") as output:
         run("fsck.f2fs", "--dry-run", "-f", image, stdout=output, stderr=subprocess.STDOUT)
-        run("dump.f2fs", "-r", "-f", "-o", dump, image, stdout=output, stderr=subprocess.STDOUT)
-    payloads = list(dump.rglob("payload"))
-    if len(payloads) != 1 or digest(payloads[0]) != expected_hash:
+    report = log.read_text(errors="replace")
+    if "[Fail" in report or "[ASSERT" in report:
+        raise RuntimeError(f"fsck reported an inconsistent image, see {log}")
+    mountpoint = work / "mnt"
+    root("mount", "-t", "f2fs", "-o", "loop,ro,norecovery", image, mountpoint)
+    try:
+        if encrypted:
+            install_fixture_key(mountpoint)
+        payload = mountpoint / ("vault/payload" if encrypted else "payload")
+        actual = digest(payload)
+    finally:
+        root("umount", mountpoint)
+    if actual != expected_hash:
         raise RuntimeError(f"payload digest changed after resize to {blocks} blocks")
     print(f"{blocks} blocks, payload SHA-256 {expected_hash}", flush=True)
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--fixture-key":
+        fixture_key(Path(sys.argv[2]), sys.argv[3] == "create")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--logs", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-aarch64")
+    parser.add_argument("--encrypted", action="store_true")
     args = parser.parse_args()
     args.logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="f2fs-", dir=args.scratch.resolve()) as scratch:
         work = Path(scratch)
-        disk, expected_hash = make_image(work)
+        disk, expected_hash = make_image(work, args.encrypted)
         for phase, blocks in (("grow", GROWN_BLOCKS), ("shrink", SHRUNK_BLOCKS)):
             boot(args.qemu, args.kernel.resolve(), disk, f"f2fs-resize-{phase}",
                  args.logs / f"f2fs-resize-{phase}.log")
             check_image(work, disk, blocks, expected_hash,
-                        args.logs / f"f2fs-resize-{phase}-fsck.log")
+                        args.logs / f"f2fs-resize-{phase}-fsck.log", args.encrypted)
         # Recover a guest with the smaller, already committed filesystem.
         sectors = SHRUNK_BLOCKS * (BLOCK_SIZE // 512)
         run("sfdisk", "--quiet", "-N", "1", disk, input=f"start={PARTITION_START}, size={sectors}\n",
