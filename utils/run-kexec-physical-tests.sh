@@ -5,7 +5,9 @@
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
-printf 'HEAD=%s TREE=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+HEAD="$(git rev-parse HEAD)"
+TREE="$(git rev-parse "HEAD^{tree}")"
+printf 'HEAD=%s TREE=%s\n' "$HEAD" "$TREE"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
@@ -189,6 +191,14 @@ capture_fault(){
 	fi
 }
 
+print_case_evidence(){
+	local name="$1" serial="$2" errors
+	errors="$(grep -acE 'WARN|ERROR' "$serial" 2>/dev/null || true)"
+	errors="${errors:-0}"
+	printf 'CASE=%s HEAD=%s TREE=%s WARN_ERROR=%s\n' "$name" "$HEAD" "$TREE" "$errors"
+	grep -aE 'WARN|ERROR' "$serial" 2>/dev/null || printf 'WARN|ERROR: none\n'
+}
+
 if [ -n "$KEXEC_RUNTIME_FAULT" ];then
 	cpus_list='1'
 	mode_list='forward'
@@ -261,11 +271,13 @@ for attributes in $attribute_list;do
 			printf 'KEXEC_RUNTIME_FAULT_PASS: mode=reset vectors=%s state=%s rebooted=1 psci=0x84000009\n' "$vectors" "$state"
 			kill "$vm_pid" 2>/dev/null || true
 			wait "$vm_pid" 2>/dev/null || true
+			print_case_evidence "kexec-${KEXEC_TARGET_LEVEL}-smp${cpus}-reset" "$case_dir/serial.log"
 			continue
 		fi
 		capture_fault "$case_dir" "$KEXEC_RUNTIME_FAULT"
 		kill "$vm_pid" 2>/dev/null || true
 		wait "$vm_pid" 2>/dev/null || true
+		print_case_evidence "kexec-${KEXEC_TARGET_LEVEL}-smp${cpus}-${KEXEC_RUNTIME_FAULT}" "$case_dir/serial.log"
 		continue
 	fi
 	while ! grep -aFq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log";do
@@ -317,6 +329,7 @@ for attributes in $attribute_list;do
 		kill "$vm_pid" 2>/dev/null || true
 		wait "$vm_pid" 2>/dev/null || true
 	fi
+	print_case_evidence "kexec-${KEXEC_TARGET_LEVEL}-smp${cpus}-${mode}-${attributes}" "$case_dir/serial.log"
 	printf 'PASS: %s physical %s continuation, %s vCPUs, %s relocation, %s runtime attributes\n' "$QEMU_ACCEL" "$KEXEC_TARGET_LEVEL" "$cpus" "$mode" "$attributes"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 	if [ "$KEXEC_ONE_CASE" = 1 ];then exit 0;fi

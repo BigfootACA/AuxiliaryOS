@@ -3,7 +3,9 @@
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
-printf 'HEAD=%s TREE=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+HEAD="$(git rev-parse HEAD)"
+TREE="$(git rev-parse "HEAD^{tree}")"
+printf 'HEAD=%s TREE=%s\n' "$HEAD" "$TREE"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
@@ -76,6 +78,13 @@ esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-mmu-handoff.XXXXXX")"
 printf 'EFI MMU handoff logs: %s\n' "$LOGDIR"
+print_case_evidence(){
+	local name="$1" serial="$2" errors
+	errors="$(grep -acE 'WARN|ERROR' "$serial" 2>/dev/null || true)"
+	errors="${errors:-0}"
+	printf 'CASE=%s HEAD=%s TREE=%s WARN_ERROR=%s\n' "$name" "$HEAD" "$TREE" "$errors"
+	grep -aE 'WARN|ERROR' "$serial" 2>/dev/null || printf 'WARN|ERROR: none\n'
+}
 runtime_fault_target=()
 if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 	runtime_fault_target=("$BUILD_DIR/utils/efi-fixtures/runtime-fault-handoff.efi")
@@ -123,7 +132,7 @@ fi
 if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 	case_dir="$LOGDIR/runtime-vector"
 	mkdir -p "$case_dir"
-	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 1 -m 256M
+	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 1 -m 256M
 		-display none -monitor none -nic none)
 	if [ "$EFI_RUNTIME_RESET" = 0 ];then machine+=(-no-reboot);fi
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then
@@ -139,6 +148,7 @@ if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" \
 		-initrd "$LOGDIR/initramfs.cpio" -append "$boot_commandline" -serial stdio \
 		-gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
+	print_case_evidence "runtime-vector-reset${EFI_RUNTIME_RESET}" "$case_dir/serial.log"
 	printf 'PASS: production EBS retained-vector fault path\n'
 	exit
 fi
@@ -166,6 +176,7 @@ for mmu in on off;do
 		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
 		-append "$boot_commandline" -serial stdio -gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
 	grep -aq "EFI_ARM64_CPUS_OFF_PASS: $((cpus-1))" "$case_dir/serial.log"
+	print_case_evidence "$case_name" "$case_dir/serial.log"
 	printf 'PASS: pending MMU %s, GIC%s and%s vCPUs\n' "$mmu" "$version" "$cpus"
 done
 done

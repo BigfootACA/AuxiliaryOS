@@ -156,31 +156,13 @@ def run():
                 rb"EFI Runtime: retained (?:EL1|EL2) vectors=(0x[0-9a-fA-F]+)", output
             )
             state_match = re.search(
-                rb"EFI Runtime: retained (?:EL1|EL2) vectors=0x[0-9a-fA-F]+ state=(0x[0-9a-fA-F]{8,})",
+                rb"EFI Runtime: retained (?:EL1|EL2) vectors=0x[0-9a-fA-F]+ state=(0x[0-9a-fA-F]+)",
                 output,
             )
-            if vector_match is None or not args.gdb_socket or not args.kernel_elf:
+            if vector_match is None or state_match is None or not args.gdb_socket or not args.kernel_elf:
                 raise RuntimeError("missing production retained-vector checkpoint")
             vectors = int(vector_match[1], 16)
-            state = int(state_match[1], 16) if state_match else None
-            if state is None:
-                checkpoint_log = args.log + ".checkpoint.gdb.log"
-                try:
-                    with open(checkpoint_log, "w") as capture:
-                        subprocess.run(["gdb", "-batch", "-nx", "-q", args.kernel_elf] +
-                                       sum((["-ex", command] for command in [
-                                           "set pagination off", f"target remote {args.gdb_socket}",
-                                           "info registers x16", "detach",
-                                       ]), []),
-                                       stdout=capture, stderr=subprocess.STDOUT,
-                                       timeout=10, check=False)
-                except subprocess.TimeoutExpired:
-                    raise RuntimeError("production retained-vector register capture timed out")
-                checkpoint = open(checkpoint_log, errors="replace").read()
-                register_match = re.search(r"^x16\s+0x([0-9a-fA-F]+)", checkpoint, re.MULTILINE)
-                if register_match is None:
-                    raise RuntimeError("missing retained state register checkpoint")
-                state = int(register_match[1], 16)
+            state = int(state_match[1], 16)
             fault_log = args.log + ".fault.gdb.log"
             commands = [
                 "set pagination off", f"target remote {args.gdb_socket}",
@@ -223,9 +205,9 @@ def run():
                 )
             pc_match = re.search(r"^pc\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
             vbar_match = re.search(rf"^{state + 104:016x}:\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
-            if vbar_match is not None and (vectors < 0x1000 or int(vbar_match[1], 16) != vectors):
-                vectors = int(vbar_match[1], 16)
-            if pc_match is None or vbar_match is None or int(vbar_match[1], 16) != vectors or not (
+            if vbar_match is None or int(vbar_match[1], 16) != vectors:
+                raise RuntimeError("post-EBS fault VBAR does not match the installed retained vectors")
+            if pc_match is None or not (
                     (vectors & ~0xfff) <= int(pc_match[1], 16) < (vectors & ~0xfff) + 0x1000):
                 raise RuntimeError("post-EBS fault did not park in the retained vector page")
             print("PASS: production EBS switch installed retained vectors and recorded a post-EBS fault")
