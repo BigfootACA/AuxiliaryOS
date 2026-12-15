@@ -9,6 +9,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/security/commoncap.h>
 
 static bool role_exec_probe(uint8_t role,const char*operation,const char*output,const char*expected){
 	char*argv[]={"role-probe",(char*)operation,"/proc/self/status",(char*)output,NULL};
@@ -38,6 +39,46 @@ static bool role_exec_probe(uint8_t role,const char*operation,const char*output,
 	return !r&&strstr(text,expected)!=NULL;
 }
 
+static bool role_exec_pending_gid_probe(void){
+	char*argv[]={"role-probe","--exit",NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	task*child=user_task_create_args(
+		"role-exec-pending-gid","/kifs/bin/role-probe",argv,envp
+	);
+	if(!child)return false;
+	struct security_cred old=security_cred_read(child),cred=old;
+	if(security_cred_duplicate(&cred,&old)){
+		user_task_discard(child);
+		return false;
+	}
+	cred.gid=1234;
+	cred.egid=0;
+	cred.sgid=1234;
+	security_cred_commit(child,&cred);
+	task_aux_role_install(child,AUX_ROLE_SERVICE,"role-probe",false);
+	child->aux_role_pending=AUX_ROLE_SERVICE;
+	task*pin=task_get(child);
+	int code=-1,r=task_start(child);
+	if(r){user_task_discard(child);task_put(pin);return false;}
+	r=task_join_handoff(child,&code);
+	if(r){
+		log_error("pending GID role fixture: join=%d exit=%d",r,code);
+		task_put(pin);
+		return false;
+	}
+	if(code)log_debug("pending GID role fixture: probe exited %d after exec",code);
+	struct security_cred result=security_cred_read(pin);
+	sched_lock_acquire();
+	uint8_t role=pin->aux_role,pending=pin->aux_role_pending;
+	sched_lock_release();
+	bool valid=result.gid==1234&&result.egid==0&&result.sgid==0&&
+		role==AUX_ROLE_NONE&&pending==AUX_ROLE_NONE;
+	if(!valid)log_error("pending GID role fixture: gid=%u egid=%u sgid=%u role=%u pending=%u",
+		result.gid,result.egid,result.sgid,role,pending);
+	task_put(pin);
+	return valid;
+}
+
 static int role_exec_selftest(void){
 	unsigned int passed=0,failed=0;
 #define CHECK(expr,text) do{if(expr)passed++;else{failed++;log_error("FAIL: %s",text);}}while(0)
@@ -55,6 +96,8 @@ static int role_exec_selftest(void){
 		"accessibility role survives reexec of the same immutable image");
 	CHECK(role_exec_probe(AUX_ROLE_ACCESSIBILITY,"--accessibility-other","/tmp/role-accessibility-other","AuxRole:\tnone"),
 		"accessibility role is cleared before another immutable image");
+	CHECK(role_exec_pending_gid_probe(),
+		"exec clears a service role when the real GID differs from its authorized identity");
 #undef CHECK
 	log_info("role exec self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

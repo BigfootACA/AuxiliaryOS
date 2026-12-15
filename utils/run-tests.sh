@@ -205,6 +205,7 @@ VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS ipcbus"
 VALID_GROUPS="$VALID_GROUPS security"
+VALID_GROUPS="$VALID_GROUPS role-exec"
 VALID_GROUPS="$VALID_GROUPS sensor grant"
 VALID_GROUPS="$VALID_GROUPS ktools-sensor-native sensor-credential-drop"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
@@ -262,7 +263,7 @@ bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-s
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
@@ -309,6 +310,7 @@ case_group(){
 		wallpaperd|wallpaper-shell) echo wallpaper;;
 		gui-shell-prefs) echo settings;;
 		pkgd) echo grant;;
+		role-exec) echo security;;
 		ktools-sensor-native|sensor-credential-drop) echo sensor;;
 		*) echo "$name";;
 	esac
@@ -3235,6 +3237,11 @@ run_case "security-capability" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=security-p0,security-p0-ptrace,security-p0-net,creds,role" none
 expect_in "security-capability" "$LOGDIR/security-capability.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "capability and credential regressions"
+run_case "role-exec" 1 yes \
+	"loglevel=6 driver_selftest=role-exec kernel_only_test"
+expect_in "role-exec" "$LOGDIR/role-exec.log" \
+	'role exec self test: [1-9][0-9]* passed, 0 failed' \
+	"service roles are cleared when exec changes their authorized IDs"
 if group_selected security;then
 	TESTS=$((TESTS+1))
 	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \

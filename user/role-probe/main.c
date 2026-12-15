@@ -285,6 +285,7 @@ static int role_probe(int argc, char **argv)
 	char text[512], report[640], *line, *next;
 	int fd, out = -1, n;
 	int ime;
+	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
 	if (argc == 5 && !strcmp(argv[1], "--app-events"))

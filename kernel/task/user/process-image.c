@@ -17,6 +17,31 @@ static int exec_role_validate(task *t, const exec_image *image)
 	return 0;
 }
 
+static void exec_role_clear(task *t)
+{
+	t->aux_role = AUX_ROLE_NONE;
+	t->aux_role_pending = AUX_ROLE_NONE;
+	t->aux_role_instance = 0;
+	t->aux_role_service_uid = 0;
+	t->aux_role_service_gid = 0;
+	t->aux_role_image = 0;
+	t->aux_role_unit[0] = 0;
+	t->aux_role_grant_admin = false;
+	t->aux_role_grant_accessibility = false;
+	t->aux_service_grants = 0;
+	t->aux_role_pending_grants = 0;
+}
+
+static bool exec_role_credentials_valid(const task *t)
+{
+	return t->uid == t->aux_role_service_uid &&
+		t->euid == t->aux_role_service_uid &&
+		t->suid == t->aux_role_service_uid &&
+		t->gid == t->aux_role_service_gid &&
+		t->egid == t->aux_role_service_gid &&
+		t->sgid == t->aux_role_service_gid;
+}
+
 static void exec_role_install(task *t, const exec_image *image)
 {
 	uint8_t role;
@@ -34,17 +59,12 @@ static void exec_role_install(task *t, const exec_image *image)
 		if (role == AUX_ROLE_ACCESSIBILITY &&
 			(!image->kifs_ino || !t->aux_role_image ||
 			 image->kifs_ino != t->aux_role_image)) {
-			t->aux_role = AUX_ROLE_NONE;
-			t->aux_role_pending = AUX_ROLE_NONE;
-			t->aux_role_instance = 0;
-			t->aux_role_service_uid = 0;
-			t->aux_role_service_gid = 0;
-			t->aux_role_image = 0;
-			t->aux_role_unit[0] = 0;
-			t->aux_role_grant_admin = false;
-			t->aux_role_grant_accessibility = false;
-			t->aux_service_grants = 0;
-			t->aux_role_pending_grants = 0;
+			exec_role_clear(t);
+			return;
+		}
+		if ((role == AUX_ROLE_SERVICE || role == AUX_ROLE_ACCESSIBILITY) &&
+			!exec_role_credentials_valid(t)) {
+			exec_role_clear(t);
 			return;
 		}
 		t->aux_role = role;
