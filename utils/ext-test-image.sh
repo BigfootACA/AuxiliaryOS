@@ -305,6 +305,9 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -w -R 'punch /fragmented 4 4' "$image" >/dev/null 2>&1
 			debugfs -w -R 'punch /fragmented 6 6' "$image" >/dev/null 2>&1
 			e2fsck -fn "$image" >/dev/null
+			debugfs -w -R "symlink long-target $long_target" "$image" >/dev/null 2>&1
+			debugfs -R 'stat long-target' "$image" 2>/dev/null |
+				grep -q 'Size: 4000'
 		fi
 		if [ "$type" = ext4-journal ];then
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then

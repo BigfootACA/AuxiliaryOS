@@ -13,9 +13,7 @@
 #include<sys/utsname.h>
 #include<poll.h>
 
-#ifndef PATH_MAX
-#define PATH_MAX 1024U
-#endif
+#define BUGREPORT_PATH_MAX 1024U
 #define BUGREPORT_LIMIT (16U*1024U*1024U)
 #define BUGREPORT_TOTAL (64U*1024U*1024U)
 #define BUGREPORT_MANIFEST_LIMIT (1024U*1024U)
@@ -463,8 +461,7 @@ static void result_text(const run_result*result,char*text,size_t size){
 
 static __attribute__((noinline)) int capture_add_file(const char*directory,int dirfd,
 	const char*name,char*const argv[],tar_writer*tar,manifest*log,budget*space,int timeout){
-	static char path[PATH_MAX];
-	char status[32];
+	char path[BUGREPORT_PATH_MAX],status[32];
 	uint64_t cap=budget_cap(space,BUGREPORT_LIMIT),bytes=0;
 	run_result result={0};
 	int fd;
@@ -624,8 +621,7 @@ out:
 
 static __attribute__((noinline)) int collect_bus_properties(const char*directory,int dirfd,
 	tar_writer*tar,manifest*log,budget*space,int timeout){
-	static char path[PATH_MAX];
-	char status[32];
+	char path[BUGREPORT_PATH_MAX],status[32];
 	uint64_t cap=budget_cap(space,BUGREPORT_LIMIT),bytes=0;
 	run_result result={0};
 	int fd;
@@ -673,8 +669,7 @@ static int copy_worker(void*opaque){
 static __attribute__((noinline)) int copy_add_file(const char*directory,int dirfd,
 	const char*name,const char*archive,const char*source,tar_writer*tar,manifest*log,
 	budget*space,int timeout){
-	static char path[PATH_MAX];
-	char status[32];
+	char path[BUGREPORT_PATH_MAX],status[32];
 	uint64_t cap=budget_cap(space,BUGREPORT_LIMIT),bytes=0;
 	run_result result={0};
 	int code,fd;
@@ -701,8 +696,7 @@ static __attribute__((noinline)) int copy_add_file(const char*directory,int dirf
 static __attribute__((noinline)) int write_text(const char*directory,int dirfd,
 	const char*name,const char*archive,tar_writer*tar,manifest*log,budget*space,
 	const char*format,...){
-	char text[512];
-	static char path[PATH_MAX];
+	char text[512],path[BUGREPORT_PATH_MAX];
 	uint64_t cap=budget_cap(space,BUGREPORT_LIMIT),bytes=0;
 	va_list ap;
 	int fd,length;
@@ -797,8 +791,7 @@ static int pstore_worker(void*opaque){
 
 static __attribute__((noinline)) int collect_pstore(const char*directory,int dirfd,
 	tar_writer*tar,manifest*log,budget*space,int timeout){
-	char entries[2048];
-	static char path[PATH_MAX];
+	char entries[2048],path[BUGREPORT_PATH_MAX];
 	struct stat st;
 	run_result result={0};
 	uint64_t bytes=0;
@@ -902,7 +895,7 @@ int bugreport_main(int argc,char**argv){
 #endif
 	const char*requested=NULL;
 	char directory[]="/tmp/bugreport.XXXXXX";
-	static char path[PATH_MAX];
+	char path[BUGREPORT_PATH_MAX];
 	char*output=NULL;
 	unsigned long long total=BUGREPORT_TOTAL,timeout=BUGREPORT_TIMEOUT;
 	struct utsname name;

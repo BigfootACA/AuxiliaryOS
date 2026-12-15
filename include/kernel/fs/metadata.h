@@ -45,6 +45,8 @@ struct file_metadata{
 };
 
 extern int file_get_metadata(file*fo,file_metadata*metadata);
+/* Internal stat paths may reuse metadata without running the LSM hook twice. */
+extern int file_get_metadata_raw(file*fo,file_metadata*metadata);
 extern int file_check_metadata(file*fo,const file_metadata*metadata);
 extern int file_set_metadata(file*fo,const file_metadata*metadata);
 extern int filesystem_get_label(filesystem*fs,char*label,size_t capacity);

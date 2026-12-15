@@ -56,7 +56,7 @@ int syscall_file_stat(file*fo,struct stat*status){
 	status->st_blksize=PAGE_SIZE;
 	{
 		uint64_t blocks=(uint64_t)size/512U+!!((uint64_t)size%512U);
-		if(file_get_metadata(fo,&metadata)==0&&
+		if(file_get_metadata_raw(fo,&metadata)==0&&
 		   metadata.fields&FILE_METADATA_ALLOCATION)
 			blocks=metadata.allocated_size/512U+
 				!!(metadata.allocated_size%512U);

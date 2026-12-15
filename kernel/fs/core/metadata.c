@@ -3,9 +3,7 @@
 #include"fs.h"
 #include<kernel/fs/metadata.h>
 
-int file_get_metadata(file*fo,file_metadata*metadata){
-	int error=security_inode_getattr(fo);
-	if(error)return error;
+int file_get_metadata_raw(file*fo,file_metadata*metadata){
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo||!metadata))RET(EINVAL);
@@ -22,6 +20,12 @@ int file_get_metadata(file*fo,file_metadata*metadata){
 	if(file_get_times(fo,&metadata->times)==0)
 		metadata->fields|=FILE_METADATA_ACCESS|FILE_METADATA_MODIFY;
 	return 0;
+}
+
+int file_get_metadata(file*fo,file_metadata*metadata){
+	int error=security_inode_getattr(fo);
+	if(error)return error;
+	return file_get_metadata_raw(fo,metadata);
 }
 
 int file_check_metadata(file*fo,const file_metadata*metadata){
