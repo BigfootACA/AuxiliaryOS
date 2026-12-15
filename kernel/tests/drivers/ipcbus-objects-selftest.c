@@ -60,6 +60,7 @@ struct loop_device_config{
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
+	bool private_copy;
 	unsigned logical_block_bytes;
 	char file_name[LO_NAME_SIZE];
 };
@@ -4900,6 +4901,34 @@ static void loop_test_stop_block_probe(const char*object_path){
 	blk_disk_put(disk);
 }
 
+static void loop_test_log_block_busy(const char*object_path,const char*operation){
+	file*device=NULL;
+	gendisk*disk;
+	char path[64];
+	const char*name;
+	unsigned openers,in_flight,probe_users;
+	int r;
+	if(!object_path||!(name=strrchr(object_path,'/'))||!name[1])return;
+	if(snprintf(path,sizeof(path),"/dev/%s",name+1)<0)return;
+	if((r=file_open(NULL,&device,path,FILE_READ))){
+		log_error("%s: loop state inspection failed: %d",operation,r);
+		return;
+	}
+	disk=blk_file_disk(device);
+	if(disk){
+		spinlock_lock(&disk->lifetime_lock);
+		openers=disk->openers;
+		in_flight=disk->in_flight;
+		probe_users=disk->probe_users;
+		spinlock_unlock(&disk->lifetime_lock);
+		if(openers)openers--;
+		log_error("%s: loop state openers=%u in_flight=%u probes=%u claimed=%u",
+			operation,openers,in_flight,probe_users,
+			(unsigned)blk_claimed(disk));
+	}
+	file_close(device);
+}
+
 static int loop_object_call(const char*path,const char*name,
 	const void*request,size_t request_len,file*const*files,size_t nfiles,
 	size_t*out_len){
@@ -5277,6 +5306,10 @@ static void loop_linux_ioctl_tests(file*backing){
 	r=file_open(NULL,&loop,name,FILE_RW);
 	check(!r,"reopen the loop after generic block ioctl tests");
 	if(r)goto out;
+	r=file_open(NULL,&unbound,sysfs_path,FILE_READ);
+	check(r==ENOENT,
+		"generic loop detach removes sysfs attributes before slot reuse");
+	if(unbound){file_close(unbound);unbound=NULL;}
 	config.fd=(uint32_t)backing_fd;
 	config.info.lo_flags=LO_FLAGS_DIRECT_IO;
 	config.info.lo_sizelimit=UINT64_MAX;
@@ -5287,8 +5320,11 @@ static void loop_linux_ioctl_tests(file*backing){
 	collision=(sysfs_attribute){
 		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
 	r=sysfs_register_attribute(&collision);
+	if(r)log_error("loop sysfs collision registration returned %d for %s",
+		r,collision_path);
 	check(!r,"reserve a loop sysfs path to force registration rollback");
 	collision_registered=!r;
+	if(r)goto out;
 	check(collision_registered&&
 		!mm_write_user(mm,address,&config,sizeof(config))&&
 		file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result)==EEXIST&&
@@ -5789,7 +5825,7 @@ typedef struct loop_sysfs_rollback_race{
 	bool reader_started,callback_paused;
 	file*backing;
 	struct loop_device_config config;
-	task*reader;
+	task*reader,*configure_task;
 	completion entered,held,release,unregister_started,configure_done,reader_done;
 	completion callback_entered,continue_read,publish_entered,publish_continue;
 	int reader_result,configure_result;
@@ -5811,6 +5847,9 @@ static void loop_sysfs_rollback_reader_callback(gendisk*disk,void*arg){
 
 static void loop_sysfs_rollback_unregister(void*arg){
 	loop_sysfs_rollback_race*race=arg;
+	task*current=task_current();
+	if(current!=race->configure_task&&(!current||
+		strcmp(current->name,"loop-sysfs-rollback-configure")))return;
 	complete(&race->unregister_started);
 }
 
@@ -5836,7 +5875,10 @@ static int loop_sysfs_rollback_reader(void*arg){
 
 static void loop_sysfs_rollback_publish(void*arg){
 	loop_sysfs_rollback_race*race=arg;
-	race->publishes++;
+	task*current=task_current();
+	if(current!=race->configure_task&&(!current||
+		strcmp(current->name,"loop-sysfs-rollback-configure")))return;
+	if(race->publishes++)return;
 	complete(&race->publish_entered);
 	(void)wait_for_completion(&race->publish_continue);
 }
@@ -5956,15 +5998,15 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		check(race.reader_started,"start the sysfs rollback reader");
 		configure=task_create_kernel_ex("loop-sysfs-rollback-configure",
 			loop_sysfs_rollback_configure,&race,TASK_PRIORITY_DEFAULT,false);
+		race.configure_task=configure;
 		configure_started=configure&&!task_start(configure);
 		check(configure_started,
 			"start the sysfs rollback configure worker");
 		if(configure_started&&race.reader_started){
-			for(unsigned step=0;step<32&&!reader_opened;step++){
-				r=wait_for_completion_timeout(&race.publish_entered,2500);
-				if(r)break;
+			r=wait_for_completion_timeout(&race.publish_entered,2500);
+			if(!r){
 				complete(&race.publish_continue);
-				reader_opened=!wait_for_completion_timeout(&race.entered,100);
+				reader_opened=!wait_for_completion_timeout(&race.entered,2500);
 			}
 			check(reader_opened,
 				"sysfs reader enters an active attribute during publication");
@@ -8138,11 +8180,13 @@ static void ipcbus_loop_object_tests(void){
 		0,0,0,true,false,false);
 	if(!r)r=loop_object_finish(&w,&data,&len);
 	if(!r)r=file_open(NULL,&opened,dev,FILE_READ);
+	if(r)log_error("open non-self loop backing returned %d",r);
 	files[0]=opened;
-	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
-		&len);
+	if(!r){
+		r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+		if(r)log_error("non-self loop Create method returned %d",r);
+	}
 	if(opened){file_close(opened);opened=NULL;}
-	if(r)log_error("non-self loop Create returned %d",r);
 	check(!r,"loop Create permits a non-self loop backing chain");
 	if(!r){
 		root=ipcbus_view_root(reply,len,NULL);
@@ -8204,11 +8248,13 @@ static void ipcbus_loop_object_tests(void){
 				0,0,0,true,false,false);
 			if(!r)r=loop_object_finish(&w,&data,&len);
 			if(!r)r=file_open(NULL,&opened,cycle_b_dev,FILE_READ);
+			if(r)log_error("open unbound loop backing returned %d",r);
 			files[0]=opened;
-			if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
-				&len);
+			if(!r){
+				r=loop_object_call(loop_object_root,"Create",data,len,files,1,&len);
+				if(r)log_error("unbound loop Create method returned %d",r);
+			}
 			if(opened){file_close(opened);opened=NULL;}
-			if(r)log_error("unbound loop backing Create returned %d",r);
 			check(r==EINVAL,"Create rejects an unbound loop backing before a cycle");
 			if(!r){
 				root=ipcbus_view_root(reply,len,NULL);
@@ -8366,7 +8412,11 @@ static void ipcbus_loop_object_tests(void){
 		}
 		if(private_path[0]&&private_instance>0){
 			r=loop_object_detach(private_path,private_instance);
-			if(r)log_error("private loop detach returned %d",r);
+			if(r){
+				log_error("private loop detach returned %d",r);
+				loop_test_log_block_busy(private_path,
+					"private loop detach");
+			}
 			check(!r,"detach the private loop copy");
 		}
 	}
