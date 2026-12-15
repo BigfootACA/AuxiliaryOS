@@ -19,6 +19,7 @@ typedef struct block_volume{
 	filesystem*fs;
 	uint64_t disk_id;
 	uint64_t generation;
+	uint64_t extra_flags; /* Caller flags, excluding driver-added policy flags. */
 	block_volume_state state;
 }block_volume;
 
@@ -113,7 +114,7 @@ static int open_volume(
 			container_val(volume,l,block_volume,node);
 			if(volume->disk_id!=record->id||volume->fs->drv->fs_mount!=driver->fs_mount||
 			   volume->fs->drv->fs_umount!=driver->fs_umount||
-			   (volume->fs->mount_flags&~MS_RDONLY)!=extra_flags)continue;
+			   volume->extra_flags!=extra_flags)continue;
 			if(volume->state==BLOCK_VOLUME_CLOSING){
 				waiting=true;
 				break;
@@ -182,6 +183,7 @@ static int open_volume(
 		entry->fs=candidate;
 		entry->disk_id=record->id;
 		entry->generation=record->generation;
+		entry->extra_flags=extra_flags;
 		entry->state=BLOCK_VOLUME_BUILDING;
 		list_obj_add(&volumes,&entry->node);
 		selected=candidate;
