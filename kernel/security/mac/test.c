@@ -189,9 +189,11 @@ static int creation_label(struct file *file,const char *name,void *value,size_t 
 static __attribute__((noinline)) int storage_label_test(uint32_t object)
 {
 	static fs_driver driver={.name="tmpfs",.fs_getxattr=creation_label};
-	struct filesystem filesystem={.drv=&driver};
-	file parent={.fs=&filesystem,.type=FILE_FOLDER,.name="parent"};
-	file child={.fs=&filesystem,.type=FILE_NORMAL,.name="child",.parent=&parent};
+	struct filesystem *filesystem=calloc(1,sizeof(*filesystem));
+	if(!filesystem)return ENOMEM;
+	filesystem->drv=&driver;
+	file parent={.fs=filesystem,.type=FILE_FOLDER,.name="parent"};
+	file child={.fs=filesystem,.type=FILE_NORMAL,.name="child",.parent=&parent};
 	struct mac_cred *cred=mac_task_cred(task_current());
 	uint32_t saved=cred->fscreate;
 	int error=0;
@@ -200,24 +202,28 @@ static __attribute__((noinline)) int storage_label_test(uint32_t object)
 		if(security_inode_init_security(&child,&parent)!=EOPNOTSUPP)error=EIO;
 	}
 	cred->fscreate=saved;
+	free(filesystem);
 	return error;
 }
 
 static __attribute__((noinline)) int native_creation_label_test(void)
 {
 	static fs_driver driver={.name="devtmpfs"};
-	struct filesystem filesystem={.drv=&driver};
-	file parent={.fs=&filesystem,.type=FILE_FOLDER,.name="parent"};
-	file child={.fs=&filesystem,.name="child",.parent=&parent};
-	for(unsigned i=0;i<2;i++){
+	struct filesystem *filesystem=calloc(1,sizeof(*filesystem));
+	if(!filesystem)return ENOMEM;
+	filesystem->drv=&driver;
+	file parent={.fs=filesystem,.type=FILE_FOLDER,.name="parent"};
+	file child={.fs=filesystem,.name="child",.parent=&parent};
+	int error=0;
+	for(unsigned i=0;i<2&&!error;i++){
 		child.type=i?FILE_BLOCK:FILE_CHAR;
-		int error=security_inode_init_security(&child,&parent);
+		error=security_inode_init_security(&child,&parent);
 		uint32_t sid;
 		if(!error)error=mac_file_sid(&child,&sid);
-		if(error)return error;
-		if(sid!=MAC_SID_DEVICE)return EIO;
+		if(!error&&sid!=MAC_SID_DEVICE)error=EIO;
 	}
-	return 0;
+	free(filesystem);
+	return error;
 }
 
 static int entrypoint_test(uint32_t denied)
