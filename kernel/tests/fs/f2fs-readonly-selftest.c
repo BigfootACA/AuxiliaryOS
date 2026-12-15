@@ -619,6 +619,12 @@ static int f2fs_gate_forced_write(void){
 	r=f2fs_gate_mount(g,"f2fs-gate-force","rw,force",&folder,&fs);
 	ok&=f2fs_gate_check(r!=0&&!fs,
 		"F2FS force option cannot bypass the write gate");
+	r=f2fs_gate_mount(g,"f2fs-gate-user-volatile","volatile",
+		&folder,&fs);
+	ok&=f2fs_gate_check(r==EINVAL&&!fs,
+		"F2FS rejects user volatile on non-private media");
+	ok&=f2fs_gate_check(!blk_claimed(&g->disk),
+		"rejected F2FS volatile option takes no block claim");
 	r=ok?0:EIO;
 	if(fo)file_unref(fo);
 	if(folder){

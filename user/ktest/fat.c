@@ -527,7 +527,7 @@ static uint64_t fat_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
-static bool fat_mount_disk(const fat_disk*disk){
+static bool fat_mount_disk(const fat_disk*disk,const char*options){
 	uint64_t started=fat_now_ms(),elapsed;
 	int r;
 	check(
@@ -537,7 +537,7 @@ static bool fat_mount_disk(const fat_disk*disk){
 	chmod(disk->target,0700);
 	for(unsigned attempt=0;;attempt++){
 		errno=0;
-		r=mount(disk->device,disk->target,disk->type,0,NULL);
+		r=mount(disk->device,disk->target,disk->type,0,options);
 		if(r==0){
 			elapsed=fat_now_ms()-started;
 			printf("FAT mount %s: %llu ms\n",disk->device,
@@ -662,7 +662,7 @@ static void fat_stale_fsinfo_test(void){
 		"/dev/vdc9","/tmp/ktest-fat32-stale","fat",4,512
 	};
 	char path[160];
-	if(!fat_mount_disk(&disk))return;
+	if(!fat_mount_disk(&disk,NULL))return;
 	snprintf(path,sizeof(path),"%s/stale.txt",disk.target);
 	check(fat_write_data(path,"stale fsinfo\n",13)==0,
 		"write to a clean volume with stale FSInfo free space");
@@ -686,7 +686,7 @@ void test_fat_filesystems(void){
 	}
 	fat_stale_fsinfo_test();
 	for(size_t i=0;i<sizeof(disks)/sizeof(disks[0]);i++){
-		if(!fat_mount_disk(&disks[i]))continue;
+		if(!fat_mount_disk(&disks[i],NULL))continue;
 		if(disks[i].index==0){
 			struct statfs stats;
 			char path[160];
@@ -707,7 +707,7 @@ void test_fat_filesystems(void){
 			continue;
 		}
 		check(true,"cleanly unmount a FAT partition before remount");
-		if(!fat_mount_disk(&disks[i]))continue;
+		if(!fat_mount_disk(&disks[i],NULL))continue;
 		fat_verify_common(&disks[i]);
 		if(umount(disks[i].target)!=0)
 			check(false,"cleanly unmount the remounted FAT partition");
@@ -730,7 +730,7 @@ void test_fat_crash_write(void){
 	char path[128];
 	uint8_t*buffer=malloc(4096);
 	int fd;
-	if(!fat_mount_disk(&fat_crash_disk)){
+	if(!fat_mount_disk(&fat_crash_disk,NULL)){
 		write(STDOUT_FILENO,ready,sizeof(ready)-1);
 		for(;;)usleep(100000);
 	}
@@ -764,7 +764,8 @@ void test_fat_recover(void){
 	struct stat st;
 	uint8_t*data=malloc(4096);
 	size_t done=0;
-	if(!fat_mount_disk(&fat_crash_disk)){
+	/* Dirty recovery requires the caller's explicit writable consent. */
+	if(!fat_mount_disk(&fat_crash_disk,"rw")){
 		printf("FAT crash recovery: 0 passed, 1 failed\n");
 		return;
 	}
@@ -798,7 +799,7 @@ void test_fat_mount_recover(void){
 	/* Dirty recovery is a full filesystem scan, not the clean mount path. */
 	bool mounted;
 	fat_mount_timing_enabled=false;
-	mounted=fat_mount_disk(&disk);
+	mounted=fat_mount_disk(&disk,"rw");
 	fat_mount_timing_enabled=true;
 	if(!mounted){
 		printf("FAT dirty mount recovery: 0 passed, 1 failed\n");
@@ -816,7 +817,7 @@ void test_fat_mount_timing(void){
 	static const fat_disk disk={
 		"/dev/vdc3","/tmp/ktest-fat32","fat",2,512
 	};
-	if(!fat_mount_disk(&disk))return;
+	if(!fat_mount_disk(&disk,NULL))return;
 	check(umount(disk.target)==0,"unmount the FAT32 timing fixture");
 	printf("FAT mount timing: complete\n");
 }

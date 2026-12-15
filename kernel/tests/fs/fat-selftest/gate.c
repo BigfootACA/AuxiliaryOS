@@ -78,7 +78,8 @@ static int fat_gate_forced_write(void){
 	r=fat_test_disk_init(td,FAT_KIND_12);
 	if(r)goto out;
 	r=fat_gate_mount(td,"fat-gate-rw","rw,force",0,&folder,&fs);
-	ok&=fat_gate_check(r==EROFS&&!fs,"FAT12 rejects an explicit writable mount");
+	ok&=fat_gate_check(r==EROFS&&!fs,
+		"FAT12 stays EROFS until its writer is implemented");
 	ok&=fat_gate_check(!blk_claimed(&td->disk),
 		"failed writable mount releases its block claim");
 	if(folder){
