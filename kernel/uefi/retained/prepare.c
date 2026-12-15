@@ -8,6 +8,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/fault.h>
+#include<kernel/core/log.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -29,6 +30,15 @@ static const efi_retained_image_header*image_header(void){
 	return header;
 }
 
+void efi_retained_fault_sync(efi_retained_runtime*runtime){
+	if(!runtime||!runtime->image||!runtime->state)return;
+	uint8_t*page=(uint8_t*)mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET;
+	*(uint64_t*)(page+EFI_RETAINED_VECTOR_RESET_OFFSET)=runtime->state->fault.reset;
+	*(uint64_t*)(page+EFI_RETAINED_VECTOR_COLD_RESET_OFFSET)=runtime->state->fault.cold_reset;
+	*(uint64_t*)(page+EFI_RETAINED_VECTOR_PARK_OFFSET)=runtime->state->fault.park;
+	cache_wb_data(page,EFI_RETAINED_PAGE_SIZE);
+}
+
 efi_retained_runtime*efi_retained_create(void){
 	const efi_retained_image_header*header=image_header();
 	if(!header)EPRET(ENOEXEC);
@@ -43,12 +53,18 @@ efi_retained_runtime*efi_retained_create(void){
 			runtime->image,header->code_bytes,mm_pinned_size(runtime->image)-header->code_bytes
 		);
 	}
+#if defined(CONFIG_SELFTEST)
 	runtime->thunks=mm_pinned_alloc(0);
+#endif
 	unsigned order=0;
 	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
 	if(order<MAX_ORDER)runtime->data=mm_pinned_alloc(order);
-	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->thunks||!runtime->data)goto fail;
+	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->data)goto fail;
+#if defined(CONFIG_SELFTEST)
+	if(!runtime->thunks)goto fail;
+#endif
 	runtime->state=mm_pinned_data(runtime->data);
+	runtime->state->physical=mm_pinned_phys(runtime->data);
 	runtime->state->code=mm_pinned_phys(runtime->code);
 	runtime->state->code_bytes=mm_pinned_size(runtime->code);
 	runtime->state->dispatch=mm_pinned_phys(runtime->dispatch);
@@ -59,12 +75,15 @@ efi_retained_runtime*efi_retained_create(void){
 	runtime->state->stub_runtime_offset=8;
 	runtime->dispatcher=header->dispatcher;
 	memcpy(mm_pinned_data(runtime->image),efi_retained_blob_start,header->bytes);
-	uint64_t*vector_state=(void*)(mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_STATE_OFFSET);
+	uint64_t*vector_state=(void*)(mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET+
+		EFI_RETAINED_VECTOR_STATE_OFFSET);
 	*vector_state=mm_pinned_phys(runtime->data);
 	uint64_t*dispatch_state=(void*)(mm_pinned_data(runtime->image)+header->dispatch_state);
 	*dispatch_state=mm_pinned_phys(runtime->data);
 	cache_wb_data(mm_pinned_data(runtime->image),mm_pinned_size(runtime->image));
+#if defined(CONFIG_SELFTEST)
 	cache_wb_data(mm_pinned_data(runtime->thunks),mm_pinned_size(runtime->thunks));
+#endif
 	memory_map_flags flags={.num=MEM_FLAG_ROX};
 	runtime->code_alias=vmap_phys(mm_pinned_phys(runtime->code),mm_pinned_size(runtime->code),MEM_KERNEL,flags);
 	if(!runtime->code_alias)goto fail;
@@ -79,7 +98,9 @@ void efi_retained_destroy(efi_retained_runtime*runtime){
 	if(!runtime)return;
 	if(runtime->code_alias)vfree(runtime->code_alias);
 	mm_pinned_unref(runtime->data);
+#if defined(CONFIG_SELFTEST)
 	mm_pinned_unref(runtime->thunks);
+#endif
 	mm_pinned_unref(runtime->dispatch);
 	mm_pinned_unref(runtime->code);
 	mm_pinned_unref(runtime->image);
@@ -161,5 +182,16 @@ efi_status efi_retained_invoke(
 ){
 	if(!runtime||!runtime->code_alias)return EFI_INVALID_PARAMETER;
 	typeof(efi_retained_dispatch)*entry=runtime->code_alias+runtime->dispatcher;
-	return entry(a0,a1,a2,a3,a4,0,method,runtime->state);
+	efi_status status=entry(a0,a1,a2,a3,a4,0,method,runtime->state);
+	if(
+		method==EFI_RETAINED_SET_VIRTUAL_MAP&&status==EFI_NO_MAPPING&&
+		runtime->state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET
+	)log_warn(
+		"EFI retained Runtime: RtCode/RtData virtual offset mismatch (code=%#llx dispatch=%#llx proposed_code=%#llx proposed_dispatch=%#llx)",
+		(unsigned long long)runtime->state->code,
+		(unsigned long long)runtime->state->dispatch_state,
+		(unsigned long long)runtime->state->diagnostic.code_virtual,
+		(unsigned long long)runtime->state->diagnostic.dispatch_virtual
+	);
+	return status;
 }

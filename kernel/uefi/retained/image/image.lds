@@ -9,6 +9,15 @@ PHDRS{
 	data PT_LOAD FLAGS(6);
 }
 
+/* Fixed layout ABI constants. GNU ld cannot include C/assembly headers, so
+ * retained-state.h/wrappers.S independently define the same values and the
+ * assertions below verify the exported assembly symbols against them. */
+EFI_RETAINED_PAGE_SIZE = 0x1000;
+EFI_RETAINED_CODE_VECTORS_OFFSET = EFI_RETAINED_PAGE_SIZE;
+EFI_RETAINED_VECTOR_TABLE_OFFSET = 0x800;
+EFI_RETAINED_VECTOR_STRIDE = 0x80;
+EFI_RETAINED_VECTOR_COUNT = 16;
+
 SECTIONS{
 	. = 0;
 	.text : {
@@ -27,6 +36,21 @@ SECTIONS{
 	ASSERT(__efi_retained_image_code_size<=65536,"retained runtime code exceeds its allocation")
 	ASSERT(__efi_retained_image_size<=65536,"retained runtime image exceeds its allocation")
 	ASSERT(SIZEOF(.retained_data)==4096,"retained dispatch data must occupy one page")
-	ASSERT(efi_retained_code_vectors_page - efi_retained_image_start == 0x1000,"retained vector page must stay at EFI_RETAINED_CODE_VECTORS_OFFSET")
+	ASSERT(
+		efi_retained_code_vectors_page - efi_retained_image_start == EFI_RETAINED_CODE_VECTORS_OFFSET,
+		"retained vector page must stay at EFI_RETAINED_CODE_VECTORS_OFFSET"
+	)
+	ASSERT(
+		efi_retained_vectors - efi_retained_code_vectors_page == EFI_RETAINED_VECTOR_TABLE_OFFSET,
+		"retained vector table must stay at EFI_RETAINED_VECTOR_TABLE_OFFSET"
+	)
+	ASSERT(
+		efi_retained_vectors_end - efi_retained_vectors == EFI_RETAINED_VECTOR_COUNT*EFI_RETAINED_VECTOR_STRIDE,
+		"retained vector table must occupy the page tail"
+	)
+	ASSERT(
+		efi_retained_vectors_end - efi_retained_code_vectors_page == EFI_RETAINED_PAGE_SIZE,
+		"retained vector page must end at EFI_RETAINED_PAGE_SIZE"
+	)
 	/DISCARD/ : { *(.note.* .comment .eh_frame .eh_frame_hdr .gnu.hash .hash) }
 }

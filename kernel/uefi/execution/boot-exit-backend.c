@@ -78,7 +78,12 @@ static int quiesce(kexec_plan*plan,void*context){
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_ARM_RUNTIME,status,0,exit->key);
 	if(status!=EFI_SUCCESS)return EIO;
 	if(key!=exit->key||!efi_domain_map_key_current(domain,exit->key))return ESTALE;
-	if(!efi_boot_exit_verify_retained(exit))return EFAULT;
+	const char*reason=NULL;
+	if(!efi_boot_exit_verify_retained(exit,&reason)){
+		log_warn("EFI handoff retained Runtime verification failed (%s): %s",
+			exit->target.level==KEXEC_LEVEL_EL2?"EL2":"EL1",reason?reason:"unknown");
+		return EFAULT;
+	}
 	return 0;
 }
 

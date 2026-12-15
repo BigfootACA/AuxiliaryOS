@@ -3,7 +3,7 @@
 #include"retained-state.h"
 
 efi_status efi_retained_reset(efi_retained_state*state,efi_reset_type type){
-	efi_retained_lock(state);
+	if(!efi_retained_lock(state))return EFI_NOT_READY;
 	uint64_t function=0,argument=0;
 	efi_retained_reset_conduit conduit=state->reset;
 	if(state->phase<EFI_RETAINED_PHYSICAL){

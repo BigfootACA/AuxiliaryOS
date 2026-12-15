@@ -10,6 +10,36 @@ static bool range_valid(const efi_memory_descriptor*descriptor){
 	return !(descriptor->physical_start.uintn%EFI_RETAINED_PAGE_SIZE)&&!(descriptor->virtual_start.uintn%EFI_RETAINED_PAGE_SIZE);
 }
 
+static void flush_diagnostic(efi_retained_state*state){
+	uint64_t ctr;
+	__asm__ __volatile__("mrs %0,ctr_el0":"=r"(ctr));
+	uintn_t line=(uintn_t)4<<((ctr>>16)&0xf);
+	uintn_t start=(uintn_t)&state->diagnostic&~(line-1);
+	uintn_t end=(uintn_t)&state->diagnostic+sizeof(state->diagnostic);
+	for(uintn_t address=start;address<end;address+=line)
+		__asm__ __volatile__("dc cvac, %0"::"r"(address):"memory");
+	__asm__ __volatile__("dsb sy":::"memory");
+}
+
+static bool validation_failure(efi_retained_state*state,efi_retained_reason reason,uintn_t code_virtual,uintn_t dispatch_virtual){
+	state->reason=reason;
+	if(state->diagnostic.attempts!=UINT32_MAX)state->diagnostic.attempts++;
+	/* Keep the first failure, except that an offset mismatch carries the
+	 * addresses needed to diagnose a generic map failure that latched first. */
+	if(state->diagnostic.reason==EFI_RETAINED_REASON_NONE||(
+		reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
+		state->diagnostic.reason!=EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET
+	)){
+		state->diagnostic.reason=reason;
+		state->diagnostic.code=state->code;
+		state->diagnostic.dispatch=state->dispatch_state;
+		state->diagnostic.code_virtual=code_virtual;
+		state->diagnostic.dispatch_virtual=dispatch_virtual;
+	}
+	flush_diagnostic(state);
+	return false;
+}
+
 static bool translate(efi_retained_state*state,uintn_t physical,uintn_t*virtual){
 	for(size_t i=0;i<state->memory_count;i++){
 		const efi_memory_descriptor*descriptor=state->proposed+i;
@@ -121,7 +151,7 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 
 static bool validate_pointers(efi_retained_state*state){
 	if(
-		!span_mapped(state,(uintn_t)state,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
+		!span_mapped(state,state->physical,sizeof(*state),true,false)||!span_mapped(state,state->code,state->code_bytes,false,true)||
 		!span_mapped(state,state->dispatch,state->dispatch_bytes,true,false)||
 		span_mapped(state,state->dispatch,state->dispatch_bytes,false,true)||
 		!span_mapped(state,state->runtime,sizeof(efi_runtime_services),true,false)||
@@ -130,38 +160,67 @@ static bool validate_pointers(efi_retained_state*state){
 		!span_mapped(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,true,false)||
 		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
-	)return false;
-	uintn_t code_virtual,dispatch_virtual;
+	){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,0,0);
+	}
+	uintn_t code_virtual,dispatch_virtual,entry_virtual;
 	if(
 		state->dispatch_state<state->dispatch||state->dispatch_state-state->dispatch>
-			state->dispatch_bytes-EFI_RETAINED_DISPATCH_STATE_BYTES||
-		!translate(state,state->code,&code_virtual)||!translate(state,state->dispatch_state,&dispatch_virtual)||
-		dispatch_virtual!=code_virtual+(state->dispatch_state-state->code)||
-		!translate(state,*(uintn_t*)(uintn_t)state->dispatch_state,&code_virtual)
-	)return false;
-	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,false,true))return false;
+			state->dispatch_bytes-EFI_RETAINED_DISPATCH_STATE_BYTES
+	){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,0,0);
+	}
+	if(!translate(state,state->code,&code_virtual)||!translate(state,state->dispatch_state,&dispatch_virtual)){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,0,0);
+	}
+	if(dispatch_virtual!=code_virtual+(state->dispatch_state-state->code)){
+		return validation_failure(state,EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET,code_virtual,dispatch_virtual);
+	}
+	if(!translate(state,*(uintn_t*)(uintn_t)state->dispatch_state,&entry_virtual)){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
+	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,false,true)){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
-	if(runtime->header.header_size!=sizeof(*runtime)||system->header.header_size!=sizeof(*system))return false;
+	if(runtime->header.header_size!=sizeof(*runtime)||system->header.header_size!=sizeof(*system)){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
 	uintn_t target;
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER||!functions[i])continue;
-		if(!translate(state,runtime_entry(state,functions[i]),&target))return false;
+		if(!translate(state,runtime_entry(state,functions[i]),&target)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
 	}
-	if(system->firmware_vendor&&!translate(state,(uintn_t)system->firmware_vendor,&target))return false;
-	if(system->cfg_table&&!translate(state,(uintn_t)system->cfg_table,&target))return false;
-	if(!translate(state,(uintn_t)system->runtime_services,&target))return false;
+	if(
+		(system->firmware_vendor&&!translate(state,(uintn_t)system->firmware_vendor,&target))||
+		(system->cfg_table&&!translate(state,(uintn_t)system->cfg_table,&target))||
+		!translate(state,(uintn_t)system->runtime_services,&target)
+	){
+		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
 	for(size_t i=0;i<state->event_count;i++){
 		efi_retained_event*event=state->events+i;
-		if(!event->function||!translate(state,event->function,&target))return false;
-		if(event->context&&!translate(state,event->context,&target))return false;
+		if(!event->function||!translate(state,event->function,&target)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
+		if(event->context&&!translate(state,event->context,&target)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
 	}
 	for(size_t i=0;i<state->fixup_count;i++){
 		efi_retained_fixup*fixup=state->fixups+i;
-		if(!span_mapped(state,fixup->address,sizeof(uintn_t),true,false))return false;
-		if(fixup->original&&!translate(state,fixup->original,&target))return false;
+		if(!span_mapped(state,fixup->address,sizeof(uintn_t),true,false)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
+		if(fixup->original&&!translate(state,fixup->original,&target)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
 	}
+	state->reason=EFI_RETAINED_REASON_NONE;
 	return true;
 }
 
@@ -198,7 +257,8 @@ static void convert_tables(efi_retained_state*state){
 }
 
 efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,uintn_t stride,uint32_t version,const void*map){
-	efi_retained_lock(state);
+	if(!efi_retained_lock(state))return EFI_NOT_READY;
+	state->reason=EFI_RETAINED_REASON_NONE;
 	if(state->phase!=EFI_RETAINED_PHYSICAL){
 		efi_retained_unlock(state);
 		return EFI_UNSUPPORTED;
@@ -218,7 +278,7 @@ efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,u
 		efi_event_notify notify=(void*)event->function;
 		notify((efi_event)event->handle,(void*)event->context);
 	}
-	efi_retained_lock(state);
+	if(!efi_retained_lock(state))return EFI_NOT_READY;
 	/* A notification is guest code.  Revalidate its reachable physical
 	 * pointers before publishing any converted value, so a bad callback cannot
 	 * leave a partly converted table. */

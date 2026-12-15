@@ -3,13 +3,21 @@
 #ifndef KERNEL_UEFI_RETAINED_STATE_H
 #define KERNEL_UEFI_RETAINED_STATE_H
 
+#include<efi/retained-diagnostic.h>
+
 #define EFI_RETAINED_IMAGE_SIGNATURE 0x3153524946455855
 #define EFI_RETAINED_WRAPPER_SIZE 32
 #define EFI_RETAINED_PAGE_SIZE 4096
 #define EFI_RETAINED_CODE_VECTORS_OFFSET EFI_RETAINED_PAGE_SIZE
 #define EFI_RETAINED_VECTOR_STATE_OFFSET 0
+#define EFI_RETAINED_VECTOR_RESET_OFFSET 8
+#define EFI_RETAINED_VECTOR_COLD_RESET_OFFSET 16
+#define EFI_RETAINED_VECTOR_PARK_OFFSET 24
+#define EFI_RETAINED_VECTOR_POLICY_BYTES 32
 #define EFI_RETAINED_VECTOR_HANDLER_OFFSET 0x200
 #define EFI_RETAINED_VECTOR_TABLE_OFFSET 0x800
+#define EFI_RETAINED_VECTOR_STRIDE 0x80
+#define EFI_RETAINED_VECTOR_COUNT 16
 #define EFI_RETAINED_DISPATCH_STATE_BYTES sizeof(uint64_t)
 #define EFI_RETAINED_FAULT_MAGIC_OFFSET 0
 #define EFI_RETAINED_FAULT_COUNT_OFFSET 8
@@ -34,6 +42,9 @@
 #define EFI_RETAINED_FAULT_CALL_X0_OFFSET 400
 #define EFI_RETAINED_FAULT_CALL_X1_OFFSET 408
 #define EFI_RETAINED_FAULT_BYTES 416
+#define EFI_RETAINED_FAULT_CLAIM_BASE 2
+#define EFI_RETAINED_FAULT_PUBLISHED_COUNT 1
+#define EFI_RETAINED_FAULT_FLUSH_BYTES (EFI_RETAINED_STATE_DISABLED_OFFSET+4)
 
 #ifndef _ASM_FILE
 #include<efi/efi_spec.h>
@@ -121,6 +132,7 @@ typedef struct efi_retained_fault{
 	uint64_t mair;
 	uint64_t vbar;
 	uint64_t sp;
+	/* Original TPIDRRO_EL0; the vector entry uses SP_EL0 to hold x17. */
 	uint64_t tpidrro;
 	uint64_t reset;
 	uint64_t cold_reset;
@@ -148,7 +160,11 @@ typedef struct efi_retained_image_header{
 typedef struct efi_retained_state{
 	efi_retained_fault fault;
 	uint32_t lock;
+	uint32_t disabled;
+	efi_retained_reason reason;
 	efi_retained_phase phase;
+	efi_retained_diagnostic diagnostic;
+	uint64_t physical;
 	efi_retained_clock clock;
 	uint32_t high_monotonic;
 	efi_retained_reset_conduit reset;
@@ -189,11 +205,23 @@ static_assert(offsetof(efi_retained_fault,x)==152,"runtime fault registers ABI")
 static_assert(offsetof(efi_retained_fault,call_x0)==400,"runtime reset call x0 ABI");
 static_assert(offsetof(efi_retained_fault,call_x1)==408,"runtime reset call x1 ABI");
 static_assert(sizeof(efi_retained_fault)==EFI_RETAINED_FAULT_BYTES,"runtime fault record size ABI");
+static_assert(EFI_RETAINED_STATE_LOCK_OFFSET==EFI_RETAINED_FAULT_BYTES,"runtime lock offset ABI");
+static_assert(offsetof(efi_retained_state,lock)==EFI_RETAINED_STATE_LOCK_OFFSET,"runtime lock ABI");
+static_assert(offsetof(efi_retained_state,disabled)==EFI_RETAINED_STATE_DISABLED_OFFSET,"runtime disabled flag ABI");
+static_assert(offsetof(efi_retained_state,reason)==EFI_RETAINED_STATE_REASON_OFFSET,"runtime failure reason ABI");
+static_assert(offsetof(efi_retained_state,phase)==EFI_RETAINED_STATE_PHASE_OFFSET,"runtime phase ABI");
+static_assert(offsetof(efi_retained_state,diagnostic)==EFI_RETAINED_STATE_DIAGNOSTIC_OFFSET,"runtime diagnostic ABI");
+static_assert(offsetof(efi_retained_state,physical)==EFI_RETAINED_STATE_HEAD_BYTES,"runtime state physical ABI");
+static_assert(EFI_RETAINED_FAULT_CLAIM_BASE>EFI_RETAINED_FAULT_PUBLISHED_COUNT,"runtime fault claim marker is distinct from completion");
+static_assert(EFI_RETAINED_VECTOR_POLICY_BYTES<=EFI_RETAINED_VECTOR_HANDLER_OFFSET,"runtime vector policy fits before the handler");
+static_assert(EFI_RETAINED_VECTOR_HANDLER_OFFSET<EFI_RETAINED_VECTOR_TABLE_OFFSET,"runtime vector handler precedes the table");
+static_assert(EFI_RETAINED_VECTOR_TABLE_OFFSET<EFI_RETAINED_PAGE_SIZE,"runtime vector table fits below the page end");
+static_assert(EFI_RETAINED_PAGE_SIZE-EFI_RETAINED_VECTOR_TABLE_OFFSET==EFI_RETAINED_VECTOR_COUNT*EFI_RETAINED_VECTOR_STRIDE,"runtime vector table stride ABI");
 
 extern efi_status efi_retained_dispatch(
 	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t unused,efi_retained_method method,efi_retained_state*state
 );
-extern void efi_retained_lock(efi_retained_state*state);
+extern bool efi_retained_lock(efi_retained_state*state);
 extern void efi_retained_unlock(efi_retained_state*state);
 extern efi_status efi_retained_now(const efi_retained_clock*clock,uint64_t counter,efi_time*value);
 extern efi_status efi_retained_get_time(efi_retained_state*state,efi_time*value,efi_time_capabilities*caps);

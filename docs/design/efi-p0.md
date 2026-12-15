@@ -21,6 +21,40 @@ RuntimeServicesData pages with EFI_MEMORY_RUNTIME. Their physical pointers
 remain stable after ExitBootServices. This contract does not promise virtual
 conversion of the nested debug image pointers.
 
+The retained service image accepts SetVirtualAddressMap only when the RtCode
+and RtData regions keep the same relative virtual offset used by the
+PC-relative dispatch literal. An offset mismatch returns EFI_NO_MAPPING without
+publishing partial conversion, records `EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET`
+for the attempt, and latches the first failure with the physical and proposed
+virtual RtCode/RtData addresses in retained memory. The latch and its attempt
+count survive later map attempts and host teardown; an offset mismatch takes
+priority over an earlier generic validation diagnostic so its addresses are
+still reported after a later successful map. After teardown the retained
+image cannot call discarded host logging text; `utils/dump-log --retained
+<state-address> --base <dump-base> -m <memory-dump>` reads the latched diagnostic
+from a memory dump and emits the RtCode/RtData offset-mismatch warning. In-process
+callers also log the mismatch through the host invocation path. Before commit,
+the retained code, dispatch data and complete state spans are verified through
+active translations for RX/RW, NX and identity mappings on every page. The retained
+vector page also mirrors the reset conduit, cold-reset FID and park policy so a
+nested fault can reset without dereferencing RtData. A recorded fault sets the
+readable `disabled` flag; concurrent Runtime callers return EFI_NOT_READY instead
+of spinning on the retained state lock, and a racing fault that loses the atomic
+claim parks while the recorder owns reset. A fault from the reset decision block
+(for example an HVC/SMC undefined at the active EL) parks in the DAIF-masked loop
+without retrying the reset or overwriting the first record. The vector entry
+keeps interrupted x17 in SP_EL0 so the record's TPIDRRO_EL0 field is the original
+interrupted value.
+
+Runtime handoff cmdline switches:
+
+- `efi_runtime_fault_park=1`: on the first retained Runtime fault, record it
+  and park in the retained vector page. The default (unset or not `1`) records
+  the fault and then invokes the captured PSCI reset conduit.
+- `efi_nt_errata=0`: disable the one-time Windows loader errata patch applied
+  when ExitBootServices is called from a recognized Windows loader. The patch
+  remains enabled by default.
+
 Memory attributes are refreshed before GetMemoryMap and before the retained
 runtime is armed. One domain lock covers the snapshot, generation check,
 compaction and publication. The descriptor array includes adopted runtime

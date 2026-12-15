@@ -48,33 +48,129 @@ static bool retained_identity(efi_execution*image,arm64_stage1_level level,uint6
 	return true;
 }
 
-bool efi_boot_exit_verify_retained(efi_boot_exit*exit){
-	if(!exit||!exit->image||!exit->runtime||!exit->mmu.vbar)return false;
+static bool retained_denied(efi_execution*image,arm64_stage1_level level,uint64_t address,size_t size,uint32_t permissions){
+	if(!image||!image->domain||!size||address>UINT64_MAX-size)return false;
+	uint64_t first=address&~(uint64_t)(PAGE_SIZE-1),end=address+size;
+	if(end>UINT64_MAX-(PAGE_SIZE-1))return false;
+	end=(end+PAGE_SIZE-1)&~(uint64_t)(PAGE_SIZE-1);
+	for(uint64_t page=first;page<end;page+=PAGE_SIZE){
+		if(efi_arm64_cpu_probe_level(image,level,page,PAGE_SIZE,permissions)==0)return false;
+		if(page>UINT64_MAX-PAGE_SIZE)break;
+	}
+	return true;
+}
+
+bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
+	const char*failure="retained binding, runtime, or vector base is missing";
+	if(!exit||!exit->image||!exit->runtime||!exit->mmu.vbar)goto fail;
 	arm64_stage1_level level=exit->target.level==KEXEC_LEVEL_EL2?ARM64_STAGE1_EL2:ARM64_STAGE1_EL1;
+	efi_retained_state*retained=exit->runtime->runtime->state;
 	uint64_t state=mm_pinned_phys(exit->runtime->runtime->data);
+	size_t state_bytes=sizeof(*retained);
+	uint64_t code=retained->code;
+	size_t code_bytes=retained->code_bytes;
+	uint64_t dispatch=retained->dispatch;
+	size_t dispatch_bytes=retained->dispatch_bytes;
+	uint64_t dispatch_state=retained->dispatch_state;
 	uint64_t page=exit->mmu.vbar&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
 	uint64_t wrappers=exit->runtime->runtime->state->wrappers;
-	uint64_t dispatch=exit->runtime->runtime->state->dispatch_state;
 	uint64_t stubs=exit->runtime->domain->stubs;
 	for(;;){
-		if(efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_EXEC)||
-			efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_WRITE)==0||
-			efi_arm64_cpu_probe_level(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_READ|VM_EXEC)||
-			efi_arm64_cpu_probe_level(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_WRITE)==0||
-			efi_arm64_cpu_probe_level(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_READ|VM_WRITE)||
-			efi_arm64_cpu_probe_level(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_EXEC)==0||
-			efi_arm64_cpu_probe_level(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,VM_READ|VM_WRITE)||
-			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_READ|VM_EXEC)||
-			efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_WRITE)==0||
-			!retained_identity(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_READ)||
-			!retained_identity(exit->image,level,wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,ARM64_STAGE1_READ)||
-			!retained_identity(exit->image,level,dispatch,EFI_RETAINED_DISPATCH_STATE_BYTES,ARM64_STAGE1_WRITE)||
-			!retained_identity(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,ARM64_STAGE1_READ)||
-			!retained_identity(exit->image,level,state,EFI_RETAINED_FAULT_BYTES,ARM64_STAGE1_WRITE))
-			return false;
-		if(level==ARM64_STAGE1_EL1)return true;
+		if(efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_EXEC)){
+			failure="retained vector page is not RX";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_WRITE)){
+			failure="retained vector page is writable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,wrappers,
+			EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_READ|VM_EXEC)){
+			failure="retained wrappers are not RX";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,wrappers,
+			EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,VM_WRITE)){
+			failure="retained wrappers are writable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,code,code_bytes,VM_READ|VM_EXEC)){
+			failure="retained code is not RX";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,code,code_bytes,VM_WRITE)){
+			failure="retained code is writable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,dispatch,dispatch_bytes,VM_READ|VM_WRITE)){
+			failure="retained dispatch data is not RW";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,dispatch,dispatch_bytes,VM_EXEC)){
+			failure="retained dispatch data is executable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_READ|VM_WRITE)){
+			failure="retained dispatch state is not RW";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,VM_EXEC)){
+			failure="retained dispatch state is executable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,state,state_bytes,VM_READ|VM_WRITE)){
+			failure="retained state is not RW";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,state,state_bytes,VM_EXEC)){
+			failure="retained state is executable";
+			goto fail;
+		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_READ|VM_EXEC)){
+			failure="retained stubs are not RX";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,VM_WRITE)){
+			failure="retained stubs are writable";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_READ)){
+			failure="retained vector page is not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,wrappers,
+			EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,ARM64_STAGE1_READ)){
+			failure="retained wrappers are not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,code,code_bytes,ARM64_STAGE1_READ)){
+			failure="retained code is not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,dispatch,dispatch_bytes,ARM64_STAGE1_WRITE)){
+			failure="retained dispatch data is not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,ARM64_STAGE1_WRITE)){
+			failure="retained dispatch state is not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,ARM64_STAGE1_READ)){
+			failure="retained stubs are not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,state,state_bytes,ARM64_STAGE1_WRITE)){
+			failure="retained state is not identity mapped";
+			goto fail;
+		}
+		if(level==ARM64_STAGE1_EL1)break;
 		level=ARM64_STAGE1_EL1;
 	}
+	if(reason)*reason=NULL;
+	return true;
+fail:
+	if(reason)*reason=failure;
+	return false;
 }
 
 void efi_boot_exit_release(efi_execution*image){

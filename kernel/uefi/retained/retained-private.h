@@ -11,7 +11,9 @@ typedef struct efi_retained_runtime{
 	mm_pinned_region*image;
 	mm_pinned_region*code;
 	mm_pinned_region*dispatch;
+#if defined(CONFIG_SELFTEST)
 	mm_pinned_region*thunks;
+#endif
 	mm_pinned_region*data;
 	void*code_alias;
 	efi_retained_state*state;
@@ -23,6 +25,7 @@ typedef struct efi_retained_runtime{
  * adapter must publish and retain all three independently mapped resources. */
 extern efi_retained_runtime*efi_retained_create(void);
 extern void efi_retained_destroy(efi_retained_runtime*runtime);
+extern void efi_retained_fault_sync(efi_retained_runtime*runtime);
 extern efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,efi_clock_counter source);
 extern uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method);
 /* Overwrite a snapshotted variable's data in place, same size, without allocating. */

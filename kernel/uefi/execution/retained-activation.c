@@ -116,6 +116,10 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	if(status!=EFI_SUCCESS)goto done;
 	state->fault.magic=0;
 	state->fault.count=0;
+	state->disabled=0;
+	state->reason=EFI_RETAINED_REASON_NONE;
+	state->diagnostic=(efi_retained_diagnostic){0};
+	efi_retained_fault_sync(binding->runtime);
 	status=efi_configuration_refresh_memory_attributes(domain);
 	if(status!=EFI_SUCCESS)goto done;
 	state->memory_count=0;
@@ -152,6 +156,7 @@ bool efi_execution_retained_activate(efi_retained_binding*binding){
 	if(!binding||binding->phase!=EFI_RETAINED_BINDING_ARMED||!binding->held)return false;
 	efi_retained_state*state=binding->runtime->state;
 	if(state->phase!=EFI_RETAINED_EXITING)return false;
+	efi_retained_fault_sync(binding->runtime);
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		uint8_t*stub=binding->stubs_alias+i*EFI_STUB_SIZE;
 		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */

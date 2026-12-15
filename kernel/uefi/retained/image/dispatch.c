@@ -9,7 +9,7 @@ efi_status efi_retained_dispatch(
 	if(!state||method>=EFI_RETAINED_METHOD_COUNT)return EFI_INVALID_PARAMETER;
 	if(method==EFI_RETAINED_SET_VIRTUAL_MAP)return efi_retained_set_virtual_map(state,a0,a1,a2,(const void*)a3);
 	if(method==EFI_RETAINED_RESET_SYSTEM)return efi_retained_reset(state,(efi_reset_type)a0);
-	efi_retained_lock(state);
+	if(!efi_retained_lock(state))return EFI_NOT_READY;
 	efi_status status=EFI_UNSUPPORTED;
 	if (state->phase < EFI_RETAINED_PHYSICAL)
 		goto done;

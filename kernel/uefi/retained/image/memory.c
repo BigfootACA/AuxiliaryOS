@@ -28,8 +28,19 @@ EFI_RETAINED_USED int memcmp(const void*left,const void*right,size_t bytes){
 	return 0;
 }
 
-void efi_retained_lock(efi_retained_state*state){
-	while(__atomic_exchange_n(&state->lock,1,__ATOMIC_ACQUIRE))__asm__ __volatile__("yield":::"memory");
+bool efi_retained_lock(efi_retained_state*state){
+	if(!state)return false;
+	for(;;){
+		if(__atomic_load_n(&state->disabled,__ATOMIC_ACQUIRE))return false;
+		if(!__atomic_exchange_n(&state->lock,1,__ATOMIC_ACQUIRE)){
+			if(__atomic_load_n(&state->disabled,__ATOMIC_ACQUIRE)){
+				__atomic_store_n(&state->lock,0,__ATOMIC_RELEASE);
+				return false;
+			}
+			return true;
+		}
+		__asm__ __volatile__("yield":::"memory");
+	}
 }
 
 void efi_retained_unlock(efi_retained_state*state){

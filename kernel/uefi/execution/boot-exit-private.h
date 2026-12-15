@@ -43,7 +43,7 @@ typedef struct efi_boot_exit{
 	bool vm;
 }efi_boot_exit;
 
-extern bool efi_boot_exit_verify_retained(efi_boot_exit*exit);
+extern bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason);
 
 extern const kexec_backend_ops efi_boot_exit_backend;
 extern void efi_boot_exit_release(efi_execution*image);

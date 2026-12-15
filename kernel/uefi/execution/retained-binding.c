@@ -67,11 +67,20 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		state->warm_argument=0;
 	}
 	configure_fault(binding->runtime->state);
-	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->dispatch,binding->runtime->thunks,binding->runtime->data};
+	efi_retained_fault_sync(binding->runtime);
+#if defined(CONFIG_SELFTEST)
+	mm_pinned_region*memory[]={
+		binding->runtime->code,binding->runtime->dispatch,binding->runtime->thunks,binding->runtime->data
+	};
 	const efi_memory_type types[]={efi_rs_code,efi_rs_data,efi_rs_code,efi_rs_data};
 	/* Wrapper instructions and vectors are RX; SetVirtualMap updates the
 	 * wrapper's context in the adjacent RW dispatch table. */
 	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE,VM_READ|VM_EXEC,VM_READ|VM_WRITE};
+#else
+	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->dispatch,binding->runtime->data};
+	const efi_memory_type types[]={efi_rs_code,efi_rs_data,efi_rs_data};
+	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE,VM_READ|VM_WRITE};
+#endif
 	for(size_t i=0;i<ARRAY_SIZE(memory);i++){
 		status=efi_domain_adopt_region(domain,memory[i],types[i],protections[i],&binding->regions[i]);
 		if(status!=EFI_SUCCESS)goto fail;

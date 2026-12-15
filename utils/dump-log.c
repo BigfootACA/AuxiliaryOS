@@ -13,6 +13,7 @@
 #include<sys/stat.h>
 #include<inttypes.h>
 #include<elf.h>
+#include<efi/retained-diagnostic.h>
 
 #define PAGE_SIZE_BITS 12
 #define HAVE_uintn_t
@@ -72,6 +73,9 @@ static struct kernel_info{
 }kern;
 static struct file_info elf={NULL,-1,0,{NULL}};
 static struct file_info dump={NULL,-1,0,{NULL}};
+static uint64_t dump_base;
+static uint64_t retained_state_address;
+static bool have_retained_state;
 const char*size_units_ib[]={"B","KiB","MiB","GiB","TiB","PiB","EiB","ZiB","YiB",NULL};
 #define readable_int(buf,val) readable_int_units(buf,sizeof(buff),val,size_units_ib,1024)
 
@@ -109,6 +113,45 @@ static void load_file(const char*file,struct file_info*info){
 		"Loaded file %s size %zu bytes (%s)\n",
 		info->file,info->size,readable_int(buff,info->size)
 	);
+}
+
+static bool read_phys(uint64_t address,void*output,size_t length){
+	if(address<dump_base)return false;
+	uint64_t offset=address-dump_base;
+	if(offset>dump.size||length>dump.size-offset)return false;
+	memcpy(output,dump.mem+offset,length);
+	return true;
+}
+
+static void parse_retained(void){
+	uint8_t head[EFI_RETAINED_STATE_HEAD_BYTES];
+	if(!read_phys(retained_state_address,head,sizeof(head)))
+		errx(3,"retained EFI state 0x%"PRIx64" is outside memory dump %s",
+			retained_state_address,dump.file);
+	uint32_t disabled=0,reason=0,phase=0;
+	efi_retained_diagnostic diagnostic;
+	memcpy(&disabled,head+EFI_RETAINED_STATE_DISABLED_OFFSET,sizeof(disabled));
+	memcpy(&reason,head+EFI_RETAINED_STATE_REASON_OFFSET,sizeof(reason));
+	memcpy(&phase,head+EFI_RETAINED_STATE_PHASE_OFFSET,sizeof(phase));
+	memcpy(&diagnostic,head+EFI_RETAINED_STATE_DIAGNOSTIC_OFFSET,sizeof(diagnostic));
+	printf(
+		"Retained EFI state at 0x%"PRIx64": phase=%u disabled=%u reason=%u attempts=%u\n",
+		retained_state_address,phase,disabled,reason,diagnostic.attempts
+	);
+	if(diagnostic.reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET)
+		printf(
+			"WARN: EFI retained Runtime: RtCode/RtData virtual offset mismatch "
+			"(code=0x%"PRIx64" dispatch=0x%"PRIx64" proposed_code=0x%"PRIx64" "
+			"proposed_dispatch=0x%"PRIx64" attempts=%u)\n",
+			diagnostic.code,diagnostic.dispatch,diagnostic.code_virtual,
+			diagnostic.dispatch_virtual,diagnostic.attempts
+		);
+	else if(reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET)
+		printf("WARN: EFI retained Runtime: RtCode/RtData virtual offset mismatch (attempts=%u)\n",
+			diagnostic.attempts);
+	else if(diagnostic.reason==EFI_RETAINED_REASON_MAP_INVALID)
+		printf("WARN: EFI retained Runtime: virtual map validation failed (attempts=%u)\n",
+			diagnostic.attempts);
 }
 
 static void clean_up(void){
@@ -585,6 +628,8 @@ static int usage(int err){
 		"\t-e, --elf <ELF>        Kernel ELF with debugging info and symbol table\n"
 		"\t-m, --memory <MEM>     Memory dump file from target device\n"
 		"\t-o, --offset <OFFSET>  Kernel load address offset to dump file (Default: 0)\n"
+		"\t-r, --retained <ADDR>  Retained EFI state physical address in the dump\n"
+		"\t-b, --base <ADDR>      Physical address of dump byte 0 (Default: 0)\n"
 		"\t-c, --core <CORE>      Convert memory dump to core file\n"
 		"\t-h, --help             Show this help\n"
 		"Example:\n"
@@ -601,6 +646,8 @@ static struct option lopts[]={
 	{"elf",    required_argument, NULL, 'e'},
 	{"memory", required_argument, NULL, 'm'},
 	{"offset", required_argument, NULL, 'o'},
+	{"retained", required_argument, NULL, 'r'},
+	{"base",   required_argument, NULL, 'b'},
 	{"core",   required_argument, NULL, 'c'},
 	{"help",   no_argument,       NULL, 'h'},
 	{NULL, 0, NULL, 0}
@@ -610,8 +657,10 @@ int main(int argc,char**argv){
 	int o;
 	char*end=NULL;
 	const char*file_elf=NULL,*file_mem=NULL,*file_core=NULL;
+	uint64_t retained_address=0,base_address=0;
+	bool retained_given=false,base_given=false;
 	memset(&kern,0,sizeof(kern));
-	while((o=getopt_long(argc,argv,"e:m:o:c:h",lopts,NULL))>0)switch(o){
+	while((o=getopt_long(argc,argv,"e:m:o:r:b:c:h",lopts,NULL))>0)switch(o){
 		case 'e':
 			if(file_elf)goto conflicts;
 			else file_elf=optarg;
@@ -629,17 +678,38 @@ int main(int argc,char**argv){
 			kern.load_offset=strtoll(optarg,&end,0);
 			if(errno!=0||end==optarg||*end)return usage(1);
 		break;
+		case 'r':
+			if(retained_given)goto conflicts;
+			end=NULL,errno=0;
+			retained_address=strtoull(optarg,&end,0);
+			if(errno!=0||end==optarg||*end)return usage(1);
+			retained_given=true;
+		break;
+		case 'b':
+			if(base_given)goto conflicts;
+			end=NULL,errno=0;
+			base_address=strtoull(optarg,&end,0);
+			if(errno!=0||end==optarg||*end)return usage(1);
+			base_given=true;
+		break;
 		case 'h':return usage(0);
 		default:return usage(1);
 	}
-	if(!file_elf||!file_mem)return usage(1);
+	if(!file_mem||(!file_elf&&!retained_given))return usage(1);
+	if(file_core&&!file_elf)return usage(1);
 	atexit(clean_up);
-	load_file(file_elf,&elf);
 	load_file(file_mem,&dump);
-	parse_elf();
-	parse_dump();
-	parse_items();
-	parse_crash();
+	dump_base=base_address;
+	retained_state_address=retained_address;
+	have_retained_state=retained_given;
+	if(file_elf){
+		load_file(file_elf,&elf);
+		parse_elf();
+		parse_dump();
+		parse_items();
+		parse_crash();
+	}
+	if(have_retained_state)parse_retained();
 	if(file_core)write_core(file_core);
 	(void)file_core;
 	(void)write_core;
