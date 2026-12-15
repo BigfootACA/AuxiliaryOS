@@ -39,6 +39,13 @@ mediating unit (bluetoothd, bootmgrd, deviced, netd, powerd, usbd). Other
 service units, including dhcpd, dnsd and modemd, must use the /system
 interfaces above.
 
+`/system/power` belongs to powerd. Its bus defaults to 0444 so Battery and
+Charger remain read-only properties; the read-only query operations remain
+methods because each call returns a fresh snapshot of native provider state.
+`hw_method()` masks that default by selecting 0555 for each method, and
+`publish()` restores 0444 afterwards. thermal-status publishes only the child
+`/system/power/thermal`.
+
 Power writes carry `id` and `value`. CPU and device frequency writes also
 carry `class` (`cpu` or `device`). Limits carry both `min_hz` and `max_hz`.
 The client supplies a logical identifier, not a backend path. Authorizing

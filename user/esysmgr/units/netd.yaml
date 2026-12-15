@@ -14,6 +14,12 @@ service:
   mode: foreground
   security:
     role: service
+  # Bounded root capabilities; identity-changing capabilities stay dropped.
+  # chown/fowner: hand /var/lib/netd/dhcp to the DHCP account, then fchmod it.
+  # dac_override: reconcile state files and /etc/resolv.conf despite modes.
+  # ipc_owner: keep IPCBUS owner overrides for the network bus and the
+  #   mediated kernel network objects netd manages.
+  # net_admin: kernel network policy and wireless methods require it.
   capability-bounding-set: [chown, dac_override, fowner, ipc_owner, net_admin]
   bus-own: [/system/network]
   startup-pipe: true

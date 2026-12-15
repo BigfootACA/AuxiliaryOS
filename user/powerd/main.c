@@ -168,6 +168,9 @@ static int publish(hw_service*s){
 	const struct source*const sources[]={&cpu,&dev,&backlight,&thermal,&cooler,&supply};
 	const char*const methods[]={"Policies","Devfreq","Backlight","Thermal","Cooling"};
 	const char*const setters[]={"SetGovernor","SetLimits","SetLevel","SetChargeLimit","SetThermalPolicy"};
+	/* Read-only state stays a method so every call takes a fresh native
+	 * snapshot. The bus defaults to 0444; hw_method masks that default
+	 * with 0555 for each method, and the final call restores 0444. */
 	if(ipcbus_set_mode(s->bus,0444)<0||(changed=ipcbus_create_channel(s->bus,POWER,"Changed"))<0)return errno;
 	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++){
 		const struct source*src=sources[i];
