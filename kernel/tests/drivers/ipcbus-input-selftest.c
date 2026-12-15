@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "ipcbus-input-test"
+#define INPUT_TEST_FF_SESSION_LIMIT 4U
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -44,6 +45,42 @@ typedef struct input_test_user{
 
 static input_test_user test_users[4];
 static unsigned test_user_count;
+static input_handler input_handler_pressure[64];
+static unsigned input_handler_pressure_count;
+
+static bool input_handler_pressure_match(input_dev*dev,void*opaque){
+	(void)dev;(void)opaque;
+	return false;
+}
+
+static void input_handler_pressure_event(input_dev*dev,unsigned type,
+	unsigned code,int value,void*opaque){
+	(void)dev;(void)type;(void)code;(void)value;(void)opaque;
+}
+
+static int input_handler_pressure_fill(void){
+	while(input_handler_pressure_count<ARRAY_SIZE(input_handler_pressure)){
+		input_handler*handler=&input_handler_pressure[input_handler_pressure_count];
+		*handler=(input_handler){
+			.match=input_handler_pressure_match,
+			.event=input_handler_pressure_event,
+		};
+		int r=input_register_handler(handler);
+		if(r==ENOSPC)return 0;
+		if(r)return r;
+		input_handler_pressure_count++;
+	}
+	return 0;
+}
+
+static void input_handler_pressure_clear(void){
+	while(input_handler_pressure_count){
+		input_handler*handler=
+			&input_handler_pressure[--input_handler_pressure_count];
+		(void)input_unregister_handler(handler);
+		memset(handler,0,sizeof(*handler));
+	}
+}
 
 static input_test_user*test_user_create(uid_t uid,gid_t gid,
 	const gid_t*groups,uint32_t ngroups){
@@ -68,7 +105,7 @@ static const input_test_user*test_user_for(const ipcbus_kconn*conn){
 
 static void test_users_destroy(void){
 	for(unsigned i=0;i<test_user_count;i++)
-		ipcbus_kconn_destroy(test_users[i].conn);
+		if(test_users[i].conn)ipcbus_kconn_destroy(test_users[i].conn);
 	memset(test_users,0,sizeof(test_users));
 	test_user_count=0;
 }
@@ -426,6 +463,14 @@ static bool array_has(ipcbus_view array,int64_t wanted){
 		int64_t value;
 		if(ipcbus_view_int(ipcbus_view_at(array,i),&value)&&value==wanted)
 			return true;
+	}
+	return false;
+}
+
+static bool string_array_has(ipcbus_view array,const char*wanted){
+	for(size_t i=0;i<ipcbus_view_count(array);i++){
+		const char*value=ipcbus_view_string(ipcbus_view_at(array,i),NULL);
+		if(value&&!strcmp(value,wanted))return true;
 	}
 	return false;
 }
@@ -797,62 +842,134 @@ static void kiosk_input_behavior_test(ipcbus_kconn*owner,input_dev*dev,
 	if(subscription)ipcbus_ksub_destroy(subscription);
 }
 
+static void input_ff_rate_refill(void){
+	task_msleep(500);
+}
+
 static __attribute__((noinline)) void input_authorization_tests(
 	const char*path,input_dev*dev){
 	static const gid_t haptics_groups[]={AUX_HAPTICS_GID};
 	static const gid_t control_groups[]={AUX_INPUT_GID};
-	input_test_user*haptics=NULL,*control=NULL,*outside=NULL;
-	char haptics_session[64]={0},control_session[64]={0},outside_session[64]={0};
+	input_test_user*haptics=NULL,*control=NULL,*outside=NULL,*other=NULL;
+	char haptics_sessions[INPUT_TEST_FF_SESSION_LIMIT][64]={{0}};
+	char control_session[64]={0},outside_session[64]={0},other_session[64]={0};
 	int64_t haptics_effect=-1;
-	ipcbus_view value;
-	unsigned uploads,plays,erases;
+	ipcbus_view value={0},properties={0},methods={0},channels={0},writable={0};
+	unsigned uploads,plays,erases,mode;
+	int r;
 	haptics=test_user_create(1000,1000,haptics_groups,
 		ARRAY_SIZE(haptics_groups));
 	control=test_user_create(1001,1001,control_groups,
 		ARRAY_SIZE(control_groups));
 	outside=test_user_create(1002,1002,NULL,0);
-	check(haptics&&control&&outside,
+	other=test_user_create(1003,1003,haptics_groups,
+		ARRAY_SIZE(haptics_groups));
+	check(haptics&&control&&outside&&other,
 		"create input authorization test callers");
 	if(outside)check(open_session(outside->conn,path,outside_session,
 		sizeof(outside_session))==EACCES,
 		"a caller outside input groups cannot open a session");
-	if(haptics&&check(open_session(haptics->conn,path,haptics_session,
-		sizeof(haptics_session))==0,
-		"a haptics caller opens an FF-only session")){
+	r=input_handler_pressure_fill();
+	check(!r,
+		"fill the input handler table for FF-only session creation");
+	if(haptics&&check(open_session(haptics->conn,path,haptics_sessions[0],
+		sizeof(haptics_sessions[0]))==0,
+		"a haptics caller opens an FF-only session without an input handler")){
+		bool capabilities_ok=!get(haptics_sessions[0],"Capabilities",&value);
+		properties=ipcbus_view_get(value,"properties");
+		methods=ipcbus_view_get(value,"methods");
+		channels=ipcbus_view_get(value,"channels");
+		writable=ipcbus_view_get(value,"writable");
+		check(capabilities_ok&&
+			ipcbus_view_count(properties)==2&&
+			string_array_has(properties,"OwnerBus")&&
+			string_array_has(properties,"Capabilities")&&
+			ipcbus_view_count(methods)==3&&
+			string_array_has(methods,"UploadEffect")&&
+			string_array_has(methods,"PlayEffect")&&
+			string_array_has(methods,"EraseEffect")&&
+			ipcbus_view_count(channels)==0&&
+			ipcbus_view_count(writable)==0,
+			"FF-only Capabilities expose only force-feedback methods and properties");
+		check(list_mode(haptics_sessions[0],"Events",IPCBUS_KIND_CHANNEL,
+			&mode)==ENOENT,
+			"an FF-only session creates no Events channel");
+		for(unsigned i=1;i<INPUT_TEST_FF_SESSION_LIMIT;i++)
+			check(open_session(haptics->conn,path,haptics_sessions[i],
+				sizeof(haptics_sessions[i]))==0,
+				"a haptics owner may open up to four FF-only sessions");
+		{
+			char extra[64]={0};
+			check(open_session(haptics->conn,path,extra,sizeof(extra))==EBUSY,
+				"a haptics owner cannot exceed four FF-only sessions");
+		}
+		check(other&&open_session(other->conn,path,other_session,
+			sizeof(other_session))==0,
+			"a second owner bus has an independent FF-only session cap");
+		ipcbus_kconn_destroy(haptics->conn);
+		haptics->conn=NULL;
+		check(!ipcbus_kconn_create(0,&haptics->conn),
+			"recreate the first owner bus after closing its sessions");
+		check(open_session(haptics->conn,path,haptics_sessions[0],
+			sizeof(haptics_sessions[0]))==0,
+			"closing an FF-only session frees its per-bus slot");
 		uploads=ff_uploads;plays=ff_plays;erases=ff_erases;
-		check(upload_rumble(haptics->conn,haptics_session,1000,500,120,0,
+		check(upload_rumble(haptics->conn,haptics_sessions[0],1000,500,120,0,
 			true,&haptics_effect)==0&&haptics_effect>=0&&
 			haptics_effect<(int64_t)dev->ff->max_effects&&
 			ff_uploads==uploads+1,
 			"a haptics session uploads a force-feedback effect");
 		if(haptics_effect>=0)check(play_effect(haptics->conn,
-			haptics_session,haptics_effect,1)==0&&ff_plays==plays+1,
+			haptics_sessions[0],haptics_effect,1)==0&&ff_plays==plays+1,
 			"a force-feedback-only session can play an effect");
-		check(grab(haptics->conn,haptics_session,true)==EACCES,
+		check(play_effect(haptics->conn,haptics_sessions[0],haptics_effect,1)==0&&
+			play_effect(haptics->conn,haptics_sessions[0],haptics_effect,1)==0&&
+			play_effect(haptics->conn,haptics_sessions[0],haptics_effect,1)==EAGAIN,
+			"force-feedback playback uses a per-session token bucket");
+		{
+			unsigned stop_plays=ff_plays;
+			check(play_effect(haptics->conn,haptics_sessions[0],haptics_effect,0)==0&&
+				ff_plays==stop_plays+1U&&ff_last_value==0,
+				"count=0 stops an effect after the token burst is exhausted");
+		}
+		check(grab(haptics->conn,haptics_sessions[0],true)==EACCES,
 			"a force-feedback-only session rejects Grab");
-		check(inject(haptics->conn,haptics_session,EV_KEY,KEY_A,1)==EACCES,
+		check(inject(haptics->conn,haptics_sessions[0],EV_KEY,KEY_A,1)==EACCES,
 			"a force-feedback-only session rejects Inject");
-		check(set_keycode(haptics->conn,haptics_session,0,0x1e,false,true,
+		check(set_keycode(haptics->conn,haptics_sessions[0],0,0x1e,false,true,
 			KEY_1)==EACCES,
 			"a force-feedback-only session rejects SetKeycode");
-		check(set_axis(haptics->conn,haptics_session,ABS_Y,100,0,200)==EACCES,
+		check(set_axis(haptics->conn,haptics_sessions[0],ABS_Y,100,0,200)==EACCES,
 			"a force-feedback-only session rejects SetAxis");
-		check(set_repeat(haptics->conn,haptics_session,300,40)==EACCES,
+		check(set_repeat(haptics->conn,haptics_sessions[0],300,40)==EACCES,
 			"a force-feedback-only session rejects SetRepeat");
-		check(resync(haptics->conn,haptics_session)==EACCES,
+		check(resync(haptics->conn,haptics_sessions[0])==EACCES,
 			"a force-feedback-only session rejects Resync");
-		check(revoke_session(haptics->conn,haptics_session)==EACCES,
+		check(revoke_session(haptics->conn,haptics_sessions[0])==EACCES,
 			"a force-feedback-only session rejects Revoke");
-		check(get(haptics_session,"State",&value)==EACCES,
+		check(get(haptics_sessions[0],"State",&value)==EACCES,
 			"a force-feedback-only session rejects State reads");
-		check(get(haptics_session,"Configuration",&value)==EACCES,
+		check(get(haptics_sessions[0],"Configuration",&value)==EACCES,
 			"a force-feedback-only session rejects Configuration reads");
-		check(configuration(haptics_session,"monotonic",0,0,false)==EACCES,
+		check(configuration(haptics_sessions[0],"monotonic",0,0,false)==EACCES,
 			"a force-feedback-only session rejects Configuration writes");
 		if(haptics_effect>=0)check(erase_effect(haptics->conn,
-			haptics_session,haptics_effect)==0&&ff_erases==erases+1,
+			haptics_sessions[0],haptics_effect)==0&&ff_erases==erases+1,
 			"a force-feedback-only session erases its effect");
+		{
+			int64_t flush_effect=-1;
+			unsigned flush_erases=ff_erases;
+			check(upload_rumble(haptics->conn,haptics_sessions[1],1000,500,
+				120,0,true,&flush_effect)==0&&
+				play_effect(haptics->conn,haptics_sessions[1],flush_effect,1)==0,
+				"an FF-only session owns an effect before bus destruction");
+			ipcbus_kconn_destroy(haptics->conn);
+			haptics->conn=NULL;
+			check(ff_erases==flush_erases+1,
+				"bus destruction flushes the FF-only session's effect");
+		}
 	}
+	input_handler_pressure_clear();
 	if(control&&check(open_session(control->conn,path,control_session,
 		sizeof(control_session))==0,
 		"an input-control caller opens a full session")){
@@ -1129,6 +1246,7 @@ static void input_tests(void){
 		}
 		{
 			int64_t endpoint=-1;
+			input_ff_rate_refill();
 			bool uploaded=check(!upload_rumble(
 				conn,session,0,UINT16_MAX,0,UINT16_MAX,true,&endpoint
 			)&&endpoint>=0&&endpoint<(int64_t)dev->ff->max_effects&&
@@ -1151,6 +1269,7 @@ static void input_tests(void){
 	}
 	{
 		int64_t failed_id=-1;
+		input_ff_rate_refill();
 		ff_upload_error=EIO;
 		check(upload_rumble(conn,session,800,400,100,0,true,&failed_id)==EIO&&
 			failed_id==-1,
@@ -1160,6 +1279,7 @@ static void input_tests(void){
 	{
 		int64_t cleanup_id=-1;
 		unsigned plays_before,erases_before;
+		input_ff_rate_refill();
 		bool uploaded=check(!upload_rumble(
 			conn,session,800,400,100,0,true,&cleanup_id
 		),"upload an effect for erase-error cleanup");
@@ -1181,6 +1301,7 @@ static void input_tests(void){
 	{
 		int64_t flush_id=-1;
 		unsigned plays_before,erases_before;
+		input_ff_rate_refill();
 		bool uploaded=check(!upload_rumble(
 			conn,session,700,300,90,0,true,&flush_id
 		),"upload an effect for flush-error cleanup");

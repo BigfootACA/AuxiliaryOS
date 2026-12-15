@@ -37,6 +37,9 @@
 /* How soon a destruction nothing could run is asked for again, and the longest it waits between. */
 #define INPUT_RETRY_MIN_MS 100U
 #define INPUT_RETRY_MAX_MS 3200U
+#define INPUT_FF_RATE 8U
+#define INPUT_FF_BURST 4U
+#define INPUT_FF_SESSIONS_PER_BUS 4U
 
 static const struct{
 	struct posix_acl_xattr_header header;
@@ -113,6 +116,9 @@ struct input_session{
 	uint32_t types;
 	uint64_t rate_tokens;
 	uint64_t rate_last_ms;
+	uint64_t ff_rate_tokens;
+	uint64_t ff_rate_last_ms;
+	uint64_t ff_rate_remainder;
 	unsigned refs;
 	bool grabbed;
 	bool closed;
@@ -120,8 +126,11 @@ struct input_session{
 	bool mask_active;
 	bool destroying;
 	bool rate_ready;
+	bool ff_rate_ready;
 	bool ff_only;
+	bool ff_tracked;
 	struct input_session*next;
+	struct input_session*ff_next;
 };
 
 struct input_object{
@@ -175,6 +184,7 @@ static mutex input_objects_lock=mutex_initiator("input-ipcbus");
 static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
 static mutex input_root_lock=mutex_initiator("input-ipcbus-root");
 static struct input_object*input_objects;
+static struct input_session*input_ff_sessions;
 static workqueue*input_event_wq,*input_destroy_wq;
 /* Destructions nothing could run, and the lock that keeps them. */
 static spinlock input_stranded_lock=spinlock_initiator;
@@ -266,6 +276,65 @@ static int input_session_rate_take(struct input_session*session,size_t count){
 	if(tokens>=count)session->rate_tokens=tokens-count;
 	mutex_unlock(&session->rate_lock);
 	return tokens>=count?0:EAGAIN;
+}
+
+static int input_session_ff_rate_take(struct input_session*session){
+	uint64_t now,elapsed,tokens;
+	mutex_lock_uninterruptible(&session->rate_lock);
+	now=timer_read_milliseconds();
+	if(!session->ff_rate_ready){
+		session->ff_rate_tokens=INPUT_FF_BURST;
+		session->ff_rate_last_ms=now;
+		session->ff_rate_ready=true;
+	}else{
+		elapsed=now-session->ff_rate_last_ms;
+		session->ff_rate_last_ms=now;
+		if(elapsed>=(uint64_t)INPUT_FF_BURST*1000U/INPUT_FF_RATE)
+			session->ff_rate_tokens=INPUT_FF_BURST,
+			session->ff_rate_remainder=0;
+		else{
+			uint64_t credit=elapsed*(uint64_t)INPUT_FF_RATE+
+				session->ff_rate_remainder;
+			uint64_t add=credit/1000U;
+			session->ff_rate_remainder=credit%1000U;
+			if(add>=INPUT_FF_BURST-session->ff_rate_tokens){
+				session->ff_rate_tokens=INPUT_FF_BURST;
+				session->ff_rate_remainder=0;
+			}else session->ff_rate_tokens+=add;
+		}
+	}
+	tokens=session->ff_rate_tokens;
+	if(tokens)session->ff_rate_tokens=tokens-1U;
+	mutex_unlock(&session->rate_lock);
+	return tokens?0:EAGAIN;
+}
+
+static int input_session_ff_track(struct input_session*session){
+	unsigned count=0;
+	int r=0;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(struct input_session*at=input_ff_sessions;at;at=at->ff_next)
+		if(at->owner_bus==session->owner_bus)count++;
+	if(count>=INPUT_FF_SESSIONS_PER_BUS)r=EBUSY;
+	else{
+		session->ff_next=input_ff_sessions;
+		input_ff_sessions=session;
+		session->ff_tracked=true;
+	}
+	mutex_unlock(&input_objects_lock);
+	return r;
+}
+
+static void input_session_ff_untrack(struct input_session*session){
+	struct input_session**link;
+	if(!session->ff_tracked)return;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(link=&input_ff_sessions;*link&&*link!=session;
+	    link=&(*link)->ff_next);
+	if(*link)*link=session->ff_next;
+	session->ff_next=NULL;
+	session->ff_tracked=false;
+	mutex_unlock(&input_objects_lock);
 }
 
 static void input_session_track_key(struct input_session*session,unsigned code,
@@ -1542,6 +1611,7 @@ static int input_session_upload_effect_call(ipcbus_kcall*call,void*priv){
 			break;
 		default:r=EOPNOTSUPP;goto out;
 	}
+	if((r=input_session_ff_rate_take(session)))goto out;
 	r=input_ff_upload(dev,&effect,session);
 	if(!r){
 		ipcbus_writer_init(&w,NULL,0);
@@ -1581,6 +1651,7 @@ static int input_session_play_effect_call(ipcbus_kcall*call,void*priv){
 	if((r=input_session_enter(session,call,true,&dev)))return -r;
 	if((r=input_arg_int(request,"id",0,INT16_MAX,&id))||
 	   (r=input_arg_int(request,"count",0,INT32_MAX,&count)))goto out;
+	if(count&&(r=input_session_ff_rate_take(session)))goto out;
 	r=input_ff_play(dev,(int)id,(int)count,session);
 out:
 	input_session_leave(session,dev);
@@ -1763,6 +1834,7 @@ static void input_virtual_release(struct input_virtual*virtual){
 }
 
 static void input_session_destroy(struct input_session*session){
+	input_session_ff_untrack(session);
 	ipcbus_kwatch_cancel(session->watch);
 	session->watch=NULL;
 	__atomic_store_n(&session->stopping,true,__ATOMIC_RELEASE);
@@ -1898,6 +1970,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call,
 	session->clock=CLOCK_MONOTONIC;
 	session->owner_bus=bus;
 	session->ff_only=force_feedback;
+	if(force_feedback&&(r=input_session_ff_track(session)))goto fail;
 	session->endpoint=input_endpoint_ref(object->endpoint);
 	if(!session->endpoint){r=ENODEV;goto fail;}
 	do{
@@ -1915,7 +1988,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call,
 		.event=input_session_handler_event,
 		.data=session,
 	};
-	if((r=input_register_handler(&session->handler)))goto fail;
+	if(!force_feedback&&(r=input_register_handler(&session->handler)))goto fail;
 	if(!force_feedback&&(r=ipcbus_kchannel_create_mode_bus(session->path,
 	   "Events",0400,bus,&session->events)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"OwnerBus",
