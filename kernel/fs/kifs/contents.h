@@ -272,7 +272,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
-	"widgets:x:995:995:Widget activities:/:/bin/false\n"
+	"widgets:x:988:988:Widget activities:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"
 	"dnsd:x:992:992:DNS service:/:/bin/false\n"
 	"dhcpd:x:993:993:DHCP service:/:/bin/false\n"
@@ -302,7 +302,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"
-	"widgets:x:995:\n"
+	"widgets:x:988:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")
 KIFS_TEXT(profile,"/etc/profile","PATH=/usr/bin\nHOME=/\nTERM=linux\n")
