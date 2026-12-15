@@ -25,6 +25,7 @@
 #include<kernel/connections/i2c.h>
 #include<linux/i2c-dev.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/storage/mtd.h>
 #include<kernel/task/fd.h>
 #include<linux/loop.h>
@@ -4888,13 +4889,35 @@ REGISTER_DRIVER_SELFTEST(ipcbus_i2c_objects,"ipcbus-i2c",
 
 static const char*const loop_object_root="/kernel/block/loop";
 
+static void loop_test_stop_block_probe(const char*object_path){
+	gendisk*disk;
+	const char*name;
+	if(!object_path||!(name=strrchr(object_path,'/'))||!name[1])return;
+	disk=blk_disk_get_by_name(name+1);
+	if(!disk)return;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
+}
+
 static int loop_object_call(const char*path,const char*name,
 	const void*request,size_t request_len,file*const*files,size_t nfiles,
 	size_t*out_len){
 	int32_t status=0;
 	int r=ipcbus_kconn_call_files(NULL,path,name,request,request_len,files,
 		nfiles,reply,sizeof(reply),out_len,&status,0);
-	if(out_len)reply_len=*out_len;
+	if(out_len){
+		reply_len=*out_len;
+		if(!r&&!status){
+			const char*loop_path=NULL;
+			if(!strcmp(name,"Configure"))loop_path=path;
+			else if(!strcmp(name,"Create")){
+				ipcbus_view result=ipcbus_view_root(reply,*out_len,NULL);
+				loop_path=ipcbus_view_string(
+					ipcbus_view_get(result,"path"),NULL);
+			}
+			if(loop_path)loop_test_stop_block_probe(loop_path);
+		}
+	}
 	return r?:status<0?-status:0;
 }
 
@@ -5111,6 +5134,7 @@ static void loop_generic_block_ioctl_tests(mm_struct*mm,uintn_t address){
 	uint8_t mbr[BLOCK_SECTOR_SIZE]={0};
 	struct loop_config config={0};
 	file*control=NULL,*backing=NULL,*whole=NULL,*partition=NULL;
+	gendisk*disk;
 	int fd=-1,number=-1,r;
 	intn_t result=-1;
 	char name[FILE_NAME_MAX],part_name[FILE_NAME_MAX];
@@ -5148,6 +5172,7 @@ static void loop_generic_block_ioctl_tests(mm_struct*mm,uintn_t address){
 	check(!r,
 		"configure a partitioned loop for generic block ioctls");
 	if(r)goto out;
+	if((disk=blk_file_disk(whole)))blk_disk_probe_stop(disk);
 	loop_generic_block_ioctl_view(whole,mm,address,32U*BLOCK_SECTOR_SIZE,false);
 	file_close(whole);
 	whole=NULL;
@@ -5293,6 +5318,7 @@ static void loop_linux_ioctl_tests(file*backing){
 	check(!mm_write_user(mm,address,&config,sizeof(config))&&
 		!file_ioctl(loop,LOOP_CONFIGURE,address,mm,&result),
 		"LOOP_CONFIGURE binds the backing FD");
+	if(gendisk*disk=blk_file_disk(loop))blk_disk_probe_stop(disk);
 	if(file_ioctl(loop,LOOP_GET_STATUS64,address,mm,&result)||
 		mm_copy_from_user(mm,&status,address,sizeof(status)))goto out;
 	check(status.lo_number==(uint32_t)number&&status.lo_inode==backing->ino,
@@ -5327,13 +5353,19 @@ static void loop_linux_ioctl_tests(file*backing){
 				"LOOP_SET_BLOCK_SIZE rejects an equal-size change while claimed");
 			check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)==EBUSY,
 				"LOOP_SET_BLOCK_SIZE rejects a different size while claimed");
-			check(!file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result),
+			r=file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result);
+			if(r)log_error("LOOP_SET_BLOCK_SIZE holder same-size returned %d",r);
+			check(!r,
 				"LOOP_SET_BLOCK_SIZE allows the block claim holder at the same size");
-			check(!file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)&&
+			r=file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,4096,NULL,&result);
+			if(r)log_error("LOOP_SET_BLOCK_SIZE holder 4096 returned %d",r);
+			check(!r&&
 				!loop_backing_info(name+5,&backing_info)&&
 				backing_info.logical_block_bytes==4096,
 				"LOOP_SET_BLOCK_SIZE allows the block claim holder to change size");
-			check(!file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result)&&
+			r=file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result);
+			if(r)log_error("LOOP_SET_BLOCK_SIZE holder restore returned %d",r);
+			check(!r&&
 				!loop_backing_info(name+5,&backing_info)&&
 				backing_info.logical_block_bytes==BLOCK_SECTOR_SIZE,
 				"LOOP_SET_BLOCK_SIZE restores the block claim holder's size");
@@ -8077,6 +8109,7 @@ static void ipcbus_loop_object_tests(void){
 	if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 		&len);
 	if(opened){file_close(opened);opened=NULL;}
+	if(r)log_error("non-self loop Create returned %d",r);
 	check(!r,"loop Create permits a non-self loop backing chain");
 	if(!r){
 		root=ipcbus_view_root(reply,len,NULL);
@@ -8142,6 +8175,7 @@ static void ipcbus_loop_object_tests(void){
 			if(!r)r=loop_object_call(loop_object_root,"Create",data,len,files,1,
 				&len);
 			if(opened){file_close(opened);opened=NULL;}
+			if(r)log_error("unbound loop backing Create returned %d",r);
 			check(r==EINVAL,"Create rejects an unbound loop backing before a cycle");
 			if(!r){
 				root=ipcbus_view_root(reply,len,NULL);
@@ -8286,6 +8320,8 @@ static void ipcbus_loop_object_tests(void){
 					memset(changed,0xa5,sizeof(changed));
 					check(!file_pwrite(opened,0,changed,sizeof(changed)),
 						"write one sector to the private loop");
+					check(!file_fsync(opened,0,INT64_MAX,false),
+						"flush a private loop write before closing its handle");
 					file_close(opened),opened=NULL;
 					check(!file_pread(private_source,0,source_read,sizeof(source_read))&&
 						!memcmp(source_read,pattern,sizeof(source_read)),
@@ -8295,9 +8331,11 @@ static void ipcbus_loop_object_tests(void){
 			loop_test_log_block_lifetime(private_path,
 				"private loop after write handle close");
 		}
-		if(private_path[0]&&private_instance>0)
-			check(!loop_object_detach(private_path,private_instance),
-				"detach the private loop copy");
+		if(private_path[0]&&private_instance>0){
+			r=loop_object_detach(private_path,private_instance);
+			if(r)log_error("private loop detach returned %d",r);
+			check(!r,"detach the private loop copy");
+		}
 	}
 
 	if(path[0]&&instance>0&&loop_object_configured(path))
