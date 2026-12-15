@@ -49,6 +49,7 @@ struct loop_backing_info{
 	bool autoclear;
 	bool partscan;
 	bool direct_io;
+	bool private_copy;
 	unsigned logical_block_bytes;
 };
 struct loop_device_config{
@@ -5855,7 +5856,8 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	static char collision_path[FILE_PATH_MAX];
 	task*configure=NULL;
 	task*aux_task=NULL;
-	bool configure_started=false,reader_opened=false;
+	gendisk*disk;
+	bool configure_started=false,reader_opened=false,collision_registered=false;
 	bool aux_started=false,aux_filter_ok=true;
 	loop_aux_io aux_read={0};
 	intn_t result=-1;
@@ -5881,6 +5883,11 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	if(r||result<0||result>=LOOP_LIMIT)return;
 	race.index=(unsigned)result;
 	snprintf(race.disk_name,sizeof(race.disk_name),"loop%u",race.index);
+	disk=blk_disk_get_by_name(race.disk_name);
+	check(disk!=NULL,"pin the loop disk before the sysfs rollback test");
+	if(!disk)return;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
 	snprintf(loop_path,sizeof(loop_path),"/sys/block/loop%u/loop/backing_file",
 		race.index);
 	strlcpy(race.reader_path,loop_path,sizeof(race.reader_path));
@@ -5888,8 +5895,13 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		"/block/loop%u/loop/offset",race.index);
 	collision=(sysfs_attribute){
 		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
-	check(!sysfs_register_attribute(&collision),
-		"reserve a later loop sysfs attribute for rollback");
+	r=sysfs_register_attribute(&collision);
+	if(r)log_error("later loop sysfs collision registration returned %d for %s",
+		r,collision_path);
+	check(!r,"reserve a later loop sysfs attribute for rollback");
+	if(r)return;
+	/* Release this collision only after successful registration. */
+	collision_registered=true;
 	r=file_ioctl(control,LOOP_CTL_ADD,UINT64_MAX,NULL,&result);
 	check(!r&&result>=0&&result<LOOP_LIMIT,
 		"add an unrelated loop for the sysfs read hook filter");
@@ -5995,7 +6007,7 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	sysfs_attribute_set_hold_test_hook(NULL,NULL);
 	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
 	loop_set_sysfs_read_test_hook(NULL,NULL);
-	check(!sysfs_unregister_attribute(&collision),
+	if(collision_registered)check(!sysfs_unregister_attribute(&collision),
 		"release the later sysfs collision after rollback");
 	for(unsigned tries=0;tries<100&&r==EBUSY;tries++){
 		task_msleep(1);

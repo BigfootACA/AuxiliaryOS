@@ -1003,8 +1003,6 @@ int loop_configure(const struct loop_device_config*config,char*name,size_t name_
 		if(config->backing->type!=FILE_NORMAL&&
 		   config->backing->type!=FILE_BLOCK)return EINVAL;
 		if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
-		if(config->backing->type==FILE_BLOCK&&
-		   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	}
 	mutex_lock_uninterruptible(&loop_lock);
 	free_index=loop_free_index_locked(true);
@@ -1032,8 +1030,6 @@ int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 		if(config->backing->type!=FILE_NORMAL&&
 		   config->backing->type!=FILE_BLOCK)return EINVAL;
 		if(!config->read_only&&!(config->backing->flags&FILE_WRITE))return EACCES;
-		if(config->backing->type==FILE_BLOCK&&
-		   major(config->backing->rdev)==LOOP_MAJOR)return ELOOP;
 	}
 	mutex_lock_uninterruptible(&loop_lock);
 	if(!loops[index].registered&&(r=loop_register_locked(loops+index))){
