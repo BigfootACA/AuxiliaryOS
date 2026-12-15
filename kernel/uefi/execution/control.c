@@ -12,6 +12,7 @@
 #include<kernel/task/file-url.h>
 #include<kernel/ns/capable.h>
 #include<aux/efi.h>
+#include<efi/efi_string.h>
 
 #define EFI_BUS_PATH "/kernel/efi"
 #define EFI_CONTROL_PATH_MAX 1024U
@@ -192,6 +193,29 @@ static int parse_dma_handoff(ipcbus_view value,device_dma_handoff_mode*out){
 	return 0;
 }
 
+/*
+ * A loader keeps the map in a pool of its own: past it, a Windows boot
+ * library fails to start while it already holds the screen and CPU0, and the
+ * machine hangs. Refuse such an image before it runs.
+ */
+static int check_map_limit(efi_domain*domain,const char*path,uint64_t limit){
+	size_t count=0;
+	uintn_t key=0;
+	efi_status status;
+	if(!limit)return 0;
+	int ready=efi_execution_tables_create(domain);
+	if(ready)return ready;
+	status=efi_domain_walk_memory_map(domain,NULL,NULL,&count,&key);
+	if(status!=EFI_SUCCESS){
+		log_error("efi run %s: cannot read the memory map: %s",path,efi_status_to_string(status));
+		return EIO;
+	}
+	if(count<=limit)return 0;
+	log_error("efi run %s: the memory map has %zu descriptors, more than the %llu the loader takes",
+		path,count,(unsigned long long)limit);
+	return E2BIG;
+}
+
 static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
 	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
@@ -202,6 +226,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	char*argv[65]={0};
 	char*envp[]={"PATH=/bin:/sbin","TERM=linux",NULL};
 	uint64_t id,generation;
+	uint64_t map_limit=0;
 	size_t length=0,bytes=0,argc=ipcbus_view_count(arguments);
 	const char*path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
 	efi_domain*domain=NULL;
@@ -214,6 +239,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
+	if(!integer(request,"memory_map_limit",0,&map_limit))return -EINVAL;
 	if(dma.at&&(r=parse_dma_handoff(dma,&mode)))return -r;
 	if(yield.at&&!ipcbus_view_bool(yield,&debug_yield))return -EINVAL;
 	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
@@ -236,6 +262,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	}
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
+	if((r=check_map_limit(domain,path,map_limit)))goto done;
 	child=user_task_create_format_args_with_flags(
 		"efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),
 		domain_context_release,file_path_is_url(path)?FILE_URL:0,mode

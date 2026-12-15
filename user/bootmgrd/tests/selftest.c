@@ -448,6 +448,13 @@ static void test_kernel_dma_handoff(void){
 		"root can select unmapped DMA handoff");
 }
 
+static void test_kernel_map_limit(void){
+	aux_efi_run_request request={.id=1,.path="/no-such-map-limit-test.efi",.memory_map_limit=1};
+	check(aux_efi_run(client,&request)<0&&errno==E2BIG,"an EFI run past the memory map limit is refused");
+	request.memory_map_limit=UINT32_MAX;
+	check(aux_efi_run(client,&request)<0&&errno==ENOENT,"an EFI run within the memory map limit goes on");
+}
+
 static bool group_identity(bool primary,bool supplementary){
 	gid_t group=BOOTMGRD_BOOT_GID;
 	return !setgroups(supplementary?1U:0U,&group)&&
@@ -1803,6 +1810,7 @@ int main(void){
 		return 1;
 	}
 	test_kernel_dma_handoff();
+	test_kernel_map_limit();
 	efi_changed=ipcbus_create_channel(client,TEST_EFI,"Changed");
 	if(efi_changed<0)printf("FAIL: create the kernel's EFI channel: %s\n",strerror(errno));
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));

@@ -16,6 +16,8 @@
 /* Pool pages of a runtime an OS loader runs in. */
 #define BOOTMGRD_EFI_LOADER_ORDER 12U
 #define BOOTMGRD_EFI_RESET_LIMIT 8U
+/* The descriptors a Windows boot library keeps room for before it has a heap. */
+#define BOOTMGRD_EFI_MAP_LIMIT 512U
 
 /*
  * Every entry starts an OS, whose loader exits boot services and leaves the
@@ -88,6 +90,7 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	request->arguments_size=(uint32_t)entry->arguments_size;
 	request->dma_handoff=bootmgrd_windows_dma_handoff(&bootmgrd_default_ops,request->path);
 	request->debug_yield=bootmgrd_windows_debug_yield(request->path);
+	request->memory_map_limit=BOOTMGRD_EFI_MAP_LIMIT;
 	for(;;){
 		owned=bootmgrd_efi_create(fd,&domain);
 		request->id=owned?domain.info.id:BOOTMGRD_EFI_RUNTIME;

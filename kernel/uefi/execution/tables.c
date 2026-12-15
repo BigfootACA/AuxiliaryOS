@@ -93,6 +93,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	}else for(size_t i=0;i<2;i++)
 		efi_protocol_remove_handle(domain,data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]));
 done:
+	if(r)domain->deferred_ram=NULL;
 	mutex_unlock(&domain->lock);
 	if(r){
 		for(size_t i=0;i<ARRAY_SIZE(copies);i++)if(copies[i]&&i!=EFI_CONFIG_COPY_MEMORY_ATTRIBUTES)

@@ -7,6 +7,8 @@
 #include<efi/guids/memory_attributes.h>
 #include<efi/guids/debug_image_info.h>
 #include<libfdt.h>
+#include<kernel/mm/unusable.h>
+#include<kernel/core/log.h>
 #if defined(__aarch64__)
 #include"vm-handoff.h"
 #endif
@@ -184,6 +186,40 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 	return 0;
 }
 
+static uint8_t table_sum(const void*ptr,size_t length){
+	const uint8_t*bytes=ptr;
+	uint8_t sum=0;
+	while(length--)sum+=*bytes++;
+	return sum;
+}
+
+/* Extend the published XSDT without modifying the snapshot or its tables. */
+static int append_deferred_ram(efi_domain*domain,acpi_region*region,size_t offset){
+	acpi_rsdp*root=region->data;
+	if(offset<sizeof(*root)||root->revision<2||root->length!=sizeof(*root)||root->xsdt<region->physical)return EINVAL;
+	size_t at=root->xsdt-region->physical;
+	if(at>offset-sizeof(acpi_header))return EINVAL;
+	acpi_header*src=(void*)((uint8_t*)region->data+at);
+	if(memcmp(src->signature,"XSDT",4)||src->length<sizeof(*src)||src->length>offset-at||
+		src->length>PAGE_SIZE-sizeof(uint64_t)||(src->length-sizeof(*src))%sizeof(uint64_t))return EINVAL;
+	acpi_header*xsdt=(void*)((uint8_t*)region->data+offset);
+	memcpy(xsdt,src,src->length);
+	uint64_t address=region->physical+offset+PAGE_SIZE;
+	memcpy((uint8_t*)xsdt+xsdt->length,&address,sizeof(address));
+	xsdt->length+=sizeof(address);
+	xsdt->checksum-=table_sum(xsdt,xsdt->length);
+	root->xsdt=region->physical+offset;
+	root->extended_checksum-=table_sum(root,root->length);
+	axrm_table*table=(void*)((uint8_t*)xsdt+PAGE_SIZE);
+	memset(table,0,sizeof(*table));
+	acpi_header header={.signature={'A','X','R','M'},.length=sizeof(*table),.revision=1,
+		.oem_id={'C','L','S','F','U','N'},.oem_table_id={'A','U','X','O','S','R','A','M'},.oem_revision=1,.creator_id={'A','X','O','S'},.creator_revision=1};
+	header.checksum=0-table_sum(&header,sizeof(header));
+	memcpy(table->header,&header,sizeof(header));
+	domain->deferred_ram=table;
+	return 0;
+}
+
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	uint64_t generation = 0;
 	acpi_snapshot*source;
@@ -200,12 +236,17 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	}
 	if(!source)return 0;
 	acpi_region regions[ACPI_REGION_COUNT]={0};
+	size_t extra_at=0;
 	int error=0;
 	for(unsigned kind=0;kind<ACPI_REGION_COUNT;kind++){
 		size_t size=acpi_snapshot_size(source,kind);
 		if(!size)continue;
 		unsigned index=EFI_CONFIG_COPY_ACPI_RECLAIM+kind;
 		pages[index]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+		if(kind==ACPI_REGION_RECLAIM&&domain->handoff!=EFI_HANDOFF_VM&&mm_unusable_active()){
+			extra_at=pages[index]*PAGE_SIZE;
+			pages[index]+=1+round_up(sizeof(axrm_table),PAGE_SIZE)/PAGE_SIZE;
+		}
 		efi_memory_type type=kind==ACPI_REGION_NVS?efi_acpi_memory_nvs:efi_acpi_reclaim_memory;
 		/* Windows resume reads the 32-bit FIRMWARE_CTRL even on ACPI 6.
 		 * Prefer low NVS so both FADT pointers can name the same FACS.
@@ -231,6 +272,10 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	if (!error)
 		efi_acpi_test_observe(domain, source, generation, regions);
 #endif
+	if(!error&&extra_at&&append_deferred_ram(domain,&regions[ACPI_REGION_RECLAIM],extra_at)){
+		domain->deferred_ram=NULL;
+		log_warn("ACPI root cannot be extended, skipping AXRM");
+	}
 done:
 	acpi_snapshot_unref(source);
 	return error;

@@ -76,6 +76,8 @@ typedef struct aux_efi_run_request{
 	aux_efi_dma_handoff dma_handoff;
 	/* The image carries a boot debugger that drives the USB debug port itself. */
 	uint32_t debug_yield;
+	/* Refuse to start the image when the memory map has more descriptors; 0 for no limit. */
+	uint32_t memory_map_limit;
 	uint64_t id;
 	uint64_t generation;
 	uint64_t status;

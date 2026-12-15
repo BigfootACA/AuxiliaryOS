@@ -2,6 +2,7 @@
 
 #include"domain-private.h"
 #include"physical-map-private.h"
+#include<kernel/mm/unusable.h>
 #include<kernel/mm/page.h>
 
 mutex efi_map_snapshot_lock=mutex_initiator("efi-physical-map");
@@ -110,6 +111,9 @@ int efi_map_capture(efi_domain*viewer,size_t*ranges){
 		if(range->type!=MEM_HEAP&&range->type!=MEM_KERNEL)continue;
 		if(range->base%PAGE_SIZE||range->size%PAGE_SIZE||range->base>UINTN_MAX-range->size)return EINVAL;
 		efi_map_capture_cursor first=cursor;
+		/* Early metadata can span bitmap holes inside one MEM_KERNEL
+		 * stretch. Only the unmarked runs belong to this kernel. */
+		uintn_t usable=range->base,usable_end=range->base;
 		uintn_t execute_end=range->base;
 		bool executable=false;
 		for(uintn_t address=range->base;address<range->base+range->size;){
@@ -123,6 +127,15 @@ int efi_map_capture(efi_domain*viewer,size_t*ranges){
 				pages[page]=(efi_map_page_snapshot){.use=use};
 				if(range->type==MEM_KERNEL){
 					uintn_t physical=address+page*PAGE_SIZE;
+					if(physical>=usable_end){
+						usable=physical;
+						size_t length=mm_unmarked_next(&usable,range->base+range->size);
+						usable_end=usable+length;
+					}
+					if(physical<usable){
+						pages[page].use=MM_PHYSICAL_UNMANAGED;
+						continue;
+					}
 					if(physical>=execute_end){
 						size_t span=mm_inventory_kernel_execute_span_locked(physical,range->base+range->size-physical,&executable);
 						if(!span||span%PAGE_SIZE||span>range->base+range->size-physical)return EINVAL;

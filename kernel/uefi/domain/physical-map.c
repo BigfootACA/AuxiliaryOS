@@ -4,7 +4,9 @@
 #include"physical-map-private.h"
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/core/kexec.h>
 #include<kernel/firmware/efi-rt.h>
 
@@ -18,7 +20,23 @@
  */
 #define EFI_MAP_HOST_BLOCK (UINT64_C(2)*0x100000)
 
+/*
+ * A kexec bitmap can split RAM into thousands of runs. Keep room for
+ * loader allocations in a 512-entry bootstrap map. Scratch is protected
+ * by efi_map_snapshot_lock. The private types never reach the cache.
+ */
+#define EFI_MAP_TARGET 464U
+/* Leave most descriptors for reservations, images and host data. */
+#define EFI_MAP_FREE_RUNS 24U
+#define EFI_MAP_HOST_DATA ((efi_memory_type)(efi_max_memory_type+1))
+static efi_memory_descriptor compact_map[EFI_MAP_TARGET+1];
+
 typedef struct map_builder{
+	bool compact;
+	size_t buffered;
+	uint64_t withheld;
+	uint64_t conventional,largest_free;
+	axrm_table*deferred;
 	efi_memory_map_emit emit;
 	void*data;
 	/* The run being collected, and the descriptor output grows. */
@@ -68,21 +86,106 @@ static void merge(map_builder*builder,const efi_memory_descriptor*descriptor){
 	builder->merged=*descriptor;
 }
 
+static void publish(map_builder*builder,efi_memory_descriptor entry){
+	if(entry.type==EFI_MAP_HOST_DATA)entry.type=efi_bs_data;
+	if(entry.type==EFI_MAP_HOST_FREE){
+		builder->conventional+=entry.pages;
+		builder->largest_free=MAX(builder->largest_free,entry.pages);
+		entry.type=efi_conventional_memory;
+	}
+	merge(builder,&entry);
+}
+
+static void drain(map_builder*builder){
+	for(size_t i=0;i<builder->buffered;i++)publish(builder,compact_map[i]);
+	builder->buffered=0;
+}
+
+/*
+ * On fragmented boots even the largest free run may be below 256 MiB.
+ * Folding every such run into BootServicesData leaves the loader with
+ * very little conventional memory before ExitBootServices. Keep a
+ * bounded set of the largest runs while we can defer small host islands.
+ * Never reclassify an EFI allocation or span an address hole.
+ */
+static bool neighbours(const efi_memory_descriptor*left,const efi_memory_descriptor*right){
+	return left->attribute==right->attribute&&
+		left->physical_start.uintn+left->pages*PAGE_SIZE==right->physical_start.uintn;
+}
+
+static bool compact_one(map_builder*builder){
+	size_t block=0,island=0,block_sides=0,free_runs=0;
+	for(size_t i=1;i+1<builder->buffered;i++){
+		efi_memory_descriptor*entry=compact_map+i;
+		bool free_run=entry->type==EFI_MAP_HOST_FREE;
+		if(!free_run&&entry->type!=EFI_MAP_HOST_DATA)continue;
+		if(free_run)free_runs++;
+		if(free_run&&entry->pages>=128*(EFI_MAP_HOST_BLOCK/PAGE_SIZE))continue;
+		size_t candidate=free_run?block:island;
+		if(candidate&&entry->pages>=compact_map[candidate].pages)continue;
+		efi_memory_type side=free_run?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
+		bool left=entry[-1].type==side&&neighbours(entry-1,entry);
+		bool right=entry[1].type==side&&neighbours(entry,entry+1);
+		if(free_run&&(left||right)){
+			block=i;
+			block_sides=left+right;
+		}else if(!free_run&&left&&right&&builder->deferred&&builder->deferred->count<AXRM_RUNS){
+			uintn_t base=entry->physical_start.uintn;
+			size_t bytes=entry->pages*PAGE_SIZE;
+			if(!mm_range_has_unusable(base,bytes)&&!kexec_physical_reserved_range(base,bytes))
+				island=i;
+		}
+	}
+	bool fold=block&&(!island||free_runs>EFI_MAP_FREE_RUNS);
+	size_t best=fold?block:island,remove=fold?block_sides:2;
+	if(!best)return false;
+	efi_memory_descriptor*entry=compact_map+best;
+	if(!fold){
+		axrm_table*table=builder->deferred;
+		uintn_t base=entry->physical_start.uintn;
+		table->runs[table->count++]=(axrm_run){base,entry->pages};
+		builder->withheld+=entry->pages;
+	}
+	entry->type=fold?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
+	if(extends(entry-1,entry))entry--;
+	for(size_t i=1;i<=remove;i++)entry->pages+=entry[i].pages;
+	builder->buffered-=remove;
+	memmove(entry+1,entry+1+remove,(builder->buffered-(entry-compact_map)-1)*sizeof(*entry));
+	return true;
+}
+
+static void offer(map_builder*builder,const efi_memory_descriptor*entry){
+	if(!builder->compact){
+		publish(builder,*entry);
+		return;
+	}
+	if(builder->buffered&&extends(compact_map+builder->buffered-1,entry)){
+		compact_map[builder->buffered-1].pages+=entry->pages;
+		return;
+	}
+	compact_map[builder->buffered++]=*entry;
+	if(builder->buffered>EFI_MAP_TARGET&&!compact_one(builder)){
+		/* No legal reduction. Return the full remaining map to the caller. */
+		drain(builder);
+		builder->compact=false;
+	}
+}
+
 static void flush_pending(map_builder*builder){
 	const efi_memory_descriptor*run=&builder->pending;
 	if(run->type!=EFI_MAP_HOST_FREE){
-		merge(builder,run);
+		offer(builder,run);
 		return;
 	}
 	uint64_t start=run->physical_start.uintn,end=start+run->pages*PAGE_SIZE;
 	uint64_t first=round_up(start,EFI_MAP_HOST_BLOCK),last=end&~(EFI_MAP_HOST_BLOCK-1);
 	if(first>=last)first=last=end;
 	const efi_memory_descriptor parts[]={
-		{.type=efi_bs_data,.physical_start.uintn=start,.pages=(first-start)/PAGE_SIZE,.attribute=run->attribute},
-		{.type=efi_conventional_memory,.physical_start.uintn=first,.pages=(last-first)/PAGE_SIZE,.attribute=run->attribute},
-		{.type=efi_bs_data,.physical_start.uintn=last,.pages=(end-last)/PAGE_SIZE,.attribute=run->attribute},
+		{.type=EFI_MAP_HOST_DATA,.physical_start.uintn=start,.pages=(first-start)/PAGE_SIZE,.attribute=run->attribute},
+		{.type=EFI_MAP_HOST_FREE,.physical_start.uintn=first,.pages=(last-first)/PAGE_SIZE,.attribute=run->attribute},
+		{.type=EFI_MAP_HOST_DATA,.physical_start.uintn=last,.pages=(end-last)/PAGE_SIZE,.attribute=run->attribute},
 	};
-	for(size_t i=0;i<ARRAY_SIZE(parts);i++)if(parts[i].pages)merge(builder,&parts[i]);
+	for(size_t i=0;i<ARRAY_SIZE(parts);i++)if(parts[i].pages)offer(builder,&parts[i]);
 }
 
 static void append(map_builder*builder,const efi_memory_descriptor*descriptor){
@@ -98,6 +201,7 @@ static void append(map_builder*builder,const efi_memory_descriptor*descriptor){
 
 static void finish(map_builder*builder){
 	if(!builder->error&&builder->pending.pages)flush_pending(builder);
+	if(!builder->error)drain(builder);
 	if(!builder->error&&builder->merged.pages)flush_merged(builder);
 }
 
@@ -147,10 +251,10 @@ static void owned_page(efi_memory_descriptor*descriptor,efi_memory_type type,uin
 static efi_memory_type host_page(const memory_map*range,mm_physical_use use,bool reserved){
 	if(reserved)return efi_reserved_memory_type;
 	if(range->type==MEM_HEAP&&use==MM_PHYSICAL_FREE)return EFI_MAP_HOST_FREE;
-	if(range->type==MEM_HEAP&&use==MM_PHYSICAL_UNMANAGED)return efi_reserved_memory_type;
+	if(use==MM_PHYSICAL_UNMANAGED)return efi_reserved_memory_type;
 	/* Host pages are all reclaimed at ExitBootServices. One type keeps the
 	 * map short: a boot library may hold only a few hundred descriptors. */
-	return efi_bs_data;
+	return EFI_MAP_HOST_DATA;
 }
 
 static void scan_range(map_builder*builder,const memory_map*range,efi_map_capture_cursor*cursor){
@@ -295,11 +399,27 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			break;
 		}
 		/* Formatting and output may change memory. This map and key describe the locked capture. */
-		map_builder builder={.emit=emit,.data=data};
+		axrm_table*table=domain->deferred_ram;
+		map_builder builder={.emit=emit,.data=data,.compact=table!=NULL,.deferred=table};
+		if(table){
+			table->count=0;
+			memset(table->runs,0,sizeof(table->runs));
+		}
 		if((builder.kept=malloc(64*sizeof(*builder.kept))))builder.kept_capacity=64;
 		efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
 		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);
 		finish(&builder);
+		if(table){
+			if(builder.error)table->count=0;
+			uint8_t sum=0;
+			for(size_t k=0;k<sizeof(*table);k++)sum+=((uint8_t*)table)[k];
+			table->header[9]-=sum;
+		}
+		if(!builder.error&&!domain->map_cache&&builder.withheld)
+			log_info("EFI handover map: %zu descriptors, %llu KiB withheld for fragmentation, %llu KiB host free, largest %llu KiB",
+				builder.count,(unsigned long long)(builder.withheld*(PAGE_SIZE/1024)),
+				(unsigned long long)(builder.conventional*(PAGE_SIZE/1024)),
+				(unsigned long long)(builder.largest_free*(PAGE_SIZE/1024)));
 		if(builder.error){
 			free(builder.kept);
 			status=EFI_INVALID_PARAMETER;

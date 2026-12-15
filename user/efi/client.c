@@ -158,6 +158,7 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 		ipcbus_write_key(&w,"debug_yield");
 		ipcbus_write_bool(&w,true);
 	}
+	if(request->memory_map_limit)write_integer(&w,"memory_map_limit",request->memory_map_limit);
 	ipcbus_write_key(&w,"stdio");
 	ipcbus_write_array_begin(&w);
 	for(int fd=0;fd<3;fd++){

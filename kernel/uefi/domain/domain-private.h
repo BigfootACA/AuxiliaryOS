@@ -139,7 +139,19 @@ typedef struct efi_protocol_notify_entry{
 	uint64_t cursor;
 }efi_protocol_notify_entry;
 
+#define AXRM_RUNS 8192U
+typedef struct axrm_run{
+	uint64_t base,pages;
+}axrm_run;
+
+typedef struct axrm_table{
+	uint8_t header[36];
+	uint32_t count;
+	axrm_run runs[AXRM_RUNS];
+}axrm_table;
+
 struct efi_domain{
+	axrm_table*deferred_ram;
 	list registry;
 	list inventory;
 	unsigned refs;
