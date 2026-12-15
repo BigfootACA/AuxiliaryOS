@@ -5598,6 +5598,23 @@ out:
 	}
 }
 
+static void loop_test_log_block_lifetime(const char*object_path,const char*stage){
+	gendisk*disk;
+	const char*name;
+	unsigned openers,in_flight,probe_users;
+	if(!object_path||!(name=strrchr(object_path,'/'))||!name[1])return;
+	disk=blk_disk_get_by_name(name+1);
+	if(!disk)return;
+	spinlock_lock(&disk->lifetime_lock);
+	openers=disk->openers;
+	in_flight=disk->in_flight;
+	probe_users=disk->probe_users;
+	spinlock_unlock(&disk->lifetime_lock);
+	log_info("%s: loop lifetime openers=%u in_flight=%u probes=%u",
+		stage,openers,in_flight,probe_users);
+	blk_disk_put(disk);
+}
+
 static int loop_object_detach(const char*name,int64_t instance){
 	ipcbus_writer w;
 	const void*data;
@@ -8230,6 +8247,8 @@ static void ipcbus_loop_object_tests(void){
 			if(created)strlcpy(private_path,created,sizeof(private_path));
 			ipcbus_view_int(ipcbus_view_get(root,"instance"),&private_instance);
 			check(created&&private_instance>0,"private loop returns its identity");
+			loop_test_log_block_lifetime(private_path,
+				"private loop after create");
 			check(!loop_object_get(private_path,"Backing",&value)&&
 				ipcbus_view_bool(ipcbus_view_get(value,"private_copy"),&flag)&&flag&&
 				ipcbus_view_int(ipcbus_view_get(value,"offset_bytes"),&number)&&!number&&
@@ -8252,6 +8271,8 @@ static void ipcbus_loop_object_tests(void){
 						"private loop writes never reach the source file");
 				}
 			}
+			loop_test_log_block_lifetime(private_path,
+				"private loop after write handle close");
 		}
 		if(private_path[0]&&private_instance>0)
 			check(!loop_object_detach(private_path,private_instance),
