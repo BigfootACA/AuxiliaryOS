@@ -559,6 +559,31 @@ out:
 	return error==EACCES?0:1;
 }
 
+static int usb_policy_probe(void){
+	ipcbus_result reply={0};
+	ipcbus_value*args=ipcbus_value_map();
+	int bus=ipcbus_create(),errors=0,rc;
+	if(bus<0||!args)goto out;
+	ipcbus_value_set(args,"id",ipcbus_value_string("0"));
+	ipcbus_value_set(args,"authorized",ipcbus_value_bool(true));
+	rc=ipcbus_call_method(bus,"/system/usb","SetDefaultAuthorized",NULL,&reply);
+	errors+=!((rc<0?errno:-reply.status)==EACCES);
+	ipcbus_result_release(bus,&reply);
+	rc=ipcbus_call_method(bus,"/system/usb","SetAuthorized",args,&reply);
+	errors+=!((rc<0?errno:-reply.status)==EACCES);
+	ipcbus_result_release(bus,&reply);
+	rc=ipcbus_call_method(bus,"/system/usb/storage","AddLun",args,&reply);
+	errors+=!((rc<0?errno:-reply.status)==EACCES);
+	ipcbus_result_release(bus,&reply);
+	rc=ipcbus_call_method(bus,"/system/usb/storage","Luns",NULL,&reply);
+	errors+=!((rc<0?errno:-reply.status)==EACCES);
+	ipcbus_result_release(bus,&reply);
+out:
+	ipcbus_value_free(args);
+	if(bus>=0)ipcbus_destroy(bus);
+	return errors?1:0;
+}
+
 static int role_probe(int argc, char **argv)
 {
 	char text[512], report[640], role_line[128], ids[64] = "", groups[160] = "";
@@ -567,6 +592,7 @@ static int role_probe(int argc, char **argv)
 	int ime;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
+	if(argc==2&&!strcmp(argv[1],"--usb"))return usb_policy_probe();
 	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
 	if (argc == 4 && !strcmp(argv[1], "--usbd"))

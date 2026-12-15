@@ -1,0 +1,11 @@
+name: test-role-usb
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+  actions:
+    start:
+      execute: [/bin/role-probe, --usb]
+      user: root

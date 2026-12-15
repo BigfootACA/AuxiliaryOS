@@ -180,6 +180,9 @@ static void test_usb_service(void){
 	check(ran&&!(WEXITSTATUS(status)&1),"ordinary USB client cannot read kernel composition");
 	check(ran&&!(WEXITSTATUS(status)&2),"ordinary USB client reads composition through usbd");
 	check(ran&&!(WEXITSTATUS(status)&4),"ordinary USB client cannot select a non-ADB composition");
+	check(!call("Start","test-role-usb")&&reaches("test-role-usb","started",3000)&&
+		field_is("test-role-usb","result","success"),
+		"a service-role client cannot change USB admission or storage");
 }
 
 static void test_firmware_summary(void){

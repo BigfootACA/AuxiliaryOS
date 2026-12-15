@@ -23,9 +23,9 @@ kernel-captured role, unit and supplementary group membership.
 | /system/power | Battery, Charger | Read-only arrays updated from native power supply events |
 | /system/power | SetChargeLimit | Set a provider's charge stop threshold (0–100 percent); requires a system role or the power group |
 | /system/power | SetGovernor, SetLimits, SetLevel, SetThermalPolicy | System subject or power group; the last operation casts a cooling vote and cannot lower a kernel trip |
-| /system/usb | Devices, Functions, SetComposition | Page host devices, inspect gadget functions or select adb; other compositions require a system subject |
-| /system/usb | Ports, SetAuthorized, SetDefaultAuthorized | Ports returns topology and admission state. A system administrator may change admission for a device or for future devices |
-| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Backing paths and changes are restricted; ordinary clients can inspect redacted state |
+| /system/usb | Devices, Functions, SetComposition | Page host devices, inspect gadget functions or select adb; composition changes require an administrator |
+| /system/usb | Ports, SetAuthorized, SetDefaultAuthorized | Ports returns topology and admission state. Administrators, usbd, or portald may change admission |
+| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Administrators, usbd, or portald may inspect backing paths or change storage |
 | /system/usb/adb | Ports, Pending, Authorize | Only portald can inspect challenges or answer them; usbd alone calls the native ADB methods |
 | /system/network | SocketSnapshot, DhcpState | netd derives the client identity and manages network policy |
 | /system/network | HelperStatus | Reports which managed helpers have answered netd's control ping |
