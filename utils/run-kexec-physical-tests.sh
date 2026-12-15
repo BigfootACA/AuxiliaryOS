@@ -79,7 +79,7 @@ capture_failure(){
 }
 
 capture_fault(){
-	local directory="$1" mode="$2" state vectors probe_start probe_end dump page pc esr elr far current x15
+	local directory="$1" mode="$2" state vectors probe_start probe_end dump page pc esr elr far current x15 magic count
 	state="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=\(0x[0-9a-fA-F]*\) vectors=.*/\1/p' "$directory/serial.log" | tail -1)"
 	vectors="$(sed -n 's/.*KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]* vectors=\(0x[0-9a-fA-F]*\).*/\1/p' "$directory/serial.log" | tail -1)"
 	probe_start="$(sed -n 's/.*KEXEC_RUNTIME_FAULT .* probe=\(0x[0-9a-fA-F]*\)-.*/\1/p' "$directory/serial.log" | tail -1)"
@@ -134,6 +134,15 @@ capture_fault(){
 		return 1
 	fi
 	if [ "$mode" = recursive ];then
+		magic="$(awk -v a="$(printf '%016x' "$state")" '$1 ~ a":" {print $2}' "$dump" | tail -1)"
+		count="$(awk -v a="$(printf '%016x' "$state")" '$1 ~ a":" {print $3}' "$dump" | tail -1)"
+		magic="${magic//$'\r'/}"
+		count="${count//$'\r'/}"
+		if [ "$magic" != 0x0000000000000000 ]||[ "$count" != 0x0000000000000001 ];then
+			printf 'KEXEC_RUNTIME_FAULT_FAIL: mode=recursive expected magic=0 count=1 (magic=%s count=%s)\n' \
+				"$magic" "$count"
+			return 1
+		fi
 		page=$((vectors&~0xfff))
 		pc="$(awk '/^pc[[:space:]]/ {print $2}' "$dump" | tail -1)"
 		if [ -z "$pc" ]||[ $((pc)) -lt "$page" ]||[ $((pc)) -ge $((page+0x1000)) ];then
@@ -142,7 +151,7 @@ capture_fault(){
 		fi
 	fi
 	if [ "$mode" = recursive ];then
-		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=recursive vectors=%s state=%s recorded=guarded\n' "$vectors" "$state"
+		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=recursive vectors=%s state=%s count=1 magic=0 parked=1\n' "$vectors" "$state"
 	elif [ "$mode" = thunk ];then
 		printf 'KEXEC_RUNTIME_FAULT_PASS: mode=thunk vectors=%s state=%s vectors_write=1\n' "$vectors" "$state"
 	elif [ "$mode" = reset ];then

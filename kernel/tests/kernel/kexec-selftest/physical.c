@@ -325,9 +325,6 @@ static int kexec_physical_selftest(void){
 		error=errno?:ENOMEM;
 		goto done;
 	}
-	if(runtime_fault_mode==3){
-		runtime->runtime->state->fault.count=1;
-	}
 	backend.runtime=runtime;
 	backend.probe=probe;
 	if(!(translations=kexec_probe_runtime_map(probe,physical_el2))){
@@ -415,6 +412,7 @@ static int kexec_physical_selftest(void){
 		probe->el2_vbar=upper.vbar;
 	}
 	if((error=kexec_plan_quiesce(plan)))goto done;
+	if(runtime_fault_mode==3)runtime->runtime->state->fault.count=1;
 	log_debug("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);
 done:
