@@ -259,12 +259,14 @@ void filesystem_write_fallback(filesystem*fs){
 
 static bool filesystem_write_fatal(int error){
 	return error==EIO||error==EUCLEAN||error==EBADMSG||
-		error==ENOTRECOVERABLE||error==ESTALE;
+		error==ENOTRECOVERABLE;
 }
 
 void filesystem_write_failed(filesystem*fs,int error){
 	bool first;
 	if(unlikely(!fs||!error))return;
+	/* Only mounts admitted through the block write gate track fatal errors. */
+	if(!fs->write_gate_required)return;
 	if(error==EROFS){
 		__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
 		__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);

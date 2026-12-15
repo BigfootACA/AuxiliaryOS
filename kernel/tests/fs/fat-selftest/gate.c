@@ -102,6 +102,9 @@ static int fat_gate_poison(void){
 	if(r)goto out;
 	ok&=fat_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean FAT16 mounts writable");
+	filesystem_write_failed(fs,ESTALE);
+	ok&=fat_gate_check(!fs->poisoned&&!(fs->mount_flags&MS_RDONLY)&&
+		fs->write_admitted,"stale media handles do not poison a mounted filesystem");
 	ok&=fat_gate_check(!file_create(folder,&fo,"alive",FILE_RW,0600)&&
 		!file_write_at(fo,0,"ok",2,&done)&&done==2,
 		"clean FAT16 writes before the injected failure");
@@ -136,11 +139,39 @@ out:
 	return r;
 }
 
+static int fat_gate_nongated(void){
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	size_t done=0;
+	bool ok=true;
+	int r=ENOMEM;
+	r=file_mkdir(filesystem_get_root(),&folder,"fat-gate-nongated",0755);
+	if(r)goto out;
+	r=filesystem_mount(folder,"tmpfs","fat-gate-nongated",NULL,&fs);
+	if(r)goto out;
+	filesystem_write_failed(fs,EIO);
+	ok&=fat_gate_check(!fs->poisoned&&!fs->write_stopped&&
+		!(fs->mount_flags&MS_RDONLY)&&!(fs->fixed_flags&MS_RDONLY),
+		"driver write errors do not poison non-gated mounts");
+	ok&=fat_gate_check(!file_create(folder,&fo,"alive",FILE_RW,0600)&&
+		!file_write_at(fo,0,"ok",2,&done)&&done==2,
+		"non-gated mounts keep accepting writes");
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs&&filesystem_umount(folder))ok=false;
+		file_unref(folder);
+	}
+	return r;
+}
+
 static int fat_gate_selftest(void){
 	int r=0,e;
 	if((e=fat_gate_readonly_fallback())&&!r)r=e;
 	if((e=fat_gate_forced_write())&&!r)r=e;
 	if((e=fat_gate_poison())&&!r)r=e;
+	if((e=fat_gate_nongated())&&!r)r=e;
 	log_info("FAT write gate self test: %s",r?"failed":"passed");
 	return r;
 }
