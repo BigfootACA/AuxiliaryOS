@@ -160,6 +160,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	/* The options are read before the media is touched at all. */
 	if(unlikely((r=fat_parse_options(sb,mount_options))!=0))goto fail;
 	sb->disk=disk;
+	sb->test_crash=has_bit(fs->mount_flags,FAT_MOUNT_TEST_CRASH);
 	sb->media_generation=blk_disk_media_generation(disk);
 	bool media_read_only=blk_disk_read_only(disk);
 	sb->intrinsic_read_only=media_read_only||has_bit(fs->request_flags,MS_RDONLY);
@@ -270,14 +271,34 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->max_cluster=usable_max,sb->data_clusters=usable_max-1;
 	sb->root_cluster=root_cluster,sb->free_hint=2,sb->fsinfo_sector=fsinfo;
 	sb->volume_bytes=(uint64_t)total*bps;
+	bool backup_dirty=false;
 	if(sb->kind==FAT_KIND_32){
 		uint16_t backup=fat_get_le16(boot+50);
-		if(backup&&backup<reserved&&backup!=fsinfo)sb->backup_boot=backup;
+		if(backup&&backup<reserved&&backup!=fsinfo){
+			uint8_t saved[BLOCK_SECTOR_SIZE];
+			if(unlikely((r=fat_raw_read(
+				sb,(uint64_t)backup*bps,saved,sizeof(saved)
+			))!=0))goto fail;
+			if(
+				saved[510]==0x55&&saved[511]==0xaa&&
+				fat_boot_state_valid(saved,sb->kind)
+			){
+				sb->backup_boot=backup;
+				backup_dirty=!!(saved[fat_boot_state_offset(sb->kind)]&1);
+			}
+		}
 	}
 	sb->boot_state_valid=fat_boot_state_valid(boot,sb->kind);
 	if(sb->kind==FAT_KIND_12&&!sb->boot_state_valid){
 		sb->read_only=true;
 		fs->fixed_flags|=MS_RDONLY;
+		log_warn("FAT12 volume has no dirty marker; mounting read-only");
+		if(!sb->shared_claim){
+			if(unlikely((r=blk_convert_range(
+				disk,sb,sb->claim_start,sb->claim_count,true
+			))!=0))goto fail;
+			sb->shared_claim=true;
+		}
 	}else if(sb->kind==FAT_KIND_12&&fats<2&&!sb->read_only){
 		sb->read_only=true;
 		fs->fixed_flags|=MS_RDONLY;
@@ -306,13 +327,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	}
 	{
 		unsigned off=fat_boot_state_offset(sb->kind);
-		bool boot_dirty=sb->boot_state_valid&&(boot[off]&1);
-		if(sb->kind==FAT_KIND_32&&sb->backup_boot){
-			uint8_t backup[BLOCK_SECTOR_SIZE];
-			if(unlikely((r=fat_raw_read(sb,(uint64_t)sb->backup_boot*bps,backup,sizeof(backup)))!=0))goto fail;
-			if(fat_boot_state_valid(backup,sb->kind)&&(backup[off]&1))boot_dirty=true;
-		}
-		sb->was_dirty=boot_dirty;
+		sb->was_dirty=(sb->boot_state_valid&&(boot[off]&1))||backup_dirty;
 	}
 	if(sb->kind!=FAT_KIND_12){
 		uint32_t clean=sb->kind==FAT_KIND_16?0x8000U:0x08000000U;
@@ -352,12 +367,18 @@ int fat_mount_cb(filesystem*fs,file*root){
 		if(unlikely((r=fat_state_mark(sb,true))!=0))goto fail_nodes;
 		sb->dirty=true;
 		if(unlikely((r=fat_flush_media(sb))!=0)){
-			sb->read_only=true,sb->failed=true;
+			fat_io_error(sb,r);
 			goto fail_nodes;
 		}
 		if(sb->was_dirty){
-			if(unlikely((r=fat_mirror_repair(sb))!=0))goto fail_nodes;
-			if(unlikely((r=fat_recover_dirty(sb))!=0))goto fail_nodes;
+			if(unlikely((r=fat_mirror_repair(sb))!=0)){
+				log_warn("FAT mirror repair refused: %s",strerror(r));
+				goto fail_nodes;
+			}
+			if(unlikely((r=fat_recover_dirty(sb))!=0)){
+				log_warn("FAT dirty recovery refused: %s",strerror(r));
+				goto fail_nodes;
+			}
 		}
 	}
 	mutex_lock_uninterruptible(&sb->lock);
@@ -415,6 +436,16 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	bool retry_clean,was_read_only;
 	int r=0;
 	mutex_lock_uninterruptible(&sb->lock);
+	if(sb->crashed)
+		log_warn(
+			"unmounting crashed FAT volume (%s); volume remains dirty",
+			strerror(sb->last_error?:ECANCELED)
+		);
+	else if(sb->failed)
+		log_warn(
+			"unmounting failed FAT volume (%s); volume remains dirty",
+			strerror(sb->last_error?:EIO)
+		);
 	if(sb->buffers.shutdown){
 		*finished=true;
 		goto out;
@@ -439,12 +470,11 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 		if(!r)r=fat_flush_media(sb);
 	}
 	if(!r&&sb->dirty&&!sb->read_only){
-		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
 		sb->buffers.closing=true;
-		if(!(r=fat_entry_get(sb,1,&state)))r=fat_entry_set(sb,1,state|clean);
-		if(!r)r=fat_flush_media(sb);
+		r=fat_mark_clean(sb);
 	}
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
+	if(r)fat_io_error(sb,r);
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
 	/* A transient I/O error may recover; earlier read-only state is damage. */
 	if(r==EIO&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)

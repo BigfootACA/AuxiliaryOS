@@ -1236,6 +1236,7 @@ EROFS_DISK="$LOGDIR/fsbench-erofs.img"
 FAT_DISK="$LOGDIR/fat-regression.img"
 FAT_CRASH_PREFIX="$LOGDIR/fat-crash-matrix"
 FAT_CRASH_COUNT=""
+FAT_CRASH_SKIP=""
 KLOG_DISK="$LOGDIR/klog-logfs.img"
 KLOG_DIR_DISK="$LOGDIR/klog-logfs-dir.img"
 KLOG_BAD_DISK="$LOGDIR/klog-logfs-bad.img"
@@ -1482,6 +1483,9 @@ run_case(){
 		*driver_selftest*)limit=240;;
 		*esysmgr_test*)limit=${RUN_TESTS_ESYSMGR_LIMIT:-300};;
 	esac
+	case "$name" in
+		fat-crash-matrix)limit=1800;;
+	esac
 	# A local userspace condition guard is300s; the guest cap is a backstop.
 	[ "$limit" -ge 600 ]||limit=600
 	case "$name" in
@@ -1671,6 +1675,8 @@ run_case(){
 		extra="$extra -device virtio-blk-pci,drive=fatmatrixta"
 		extra="$extra -drive if=none,file=$FAT_CRASH_PREFIX-b.img,format=raw,id=fatmatrixtb"
 		extra="$extra -device virtio-blk-pci,drive=fatmatrixtb"
+		extra="$extra -drive if=none,file=$FAT_CRASH_PREFIX-c.img,format=raw,id=fatmatrixtc"
+		extra="$extra -device virtio-blk-pci,drive=fatmatrixtc"
 	fi
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$rofs_disk,format=raw,readonly=on,id=rofsdisk"
@@ -2066,6 +2072,11 @@ run_fat_crash_matrix_case(){
 	register_case "fat-crash-matrix"
 	group_selected fat||group_selected fat-crash-matrix||return 0
 	[ "${CONFIG_FULL_SELFTEST:-n}" = y ]||return 0
+	if [ -n "$FAT_CRASH_SKIP" ];then
+		record_group_case "fat-crash-matrix"
+		say "  skip fat-crash-matrix: sfdisk is not installed"
+		return 0
+	fi
 	if [ -z "$FAT_CRASH_COUNT" ];then
 		echo "FAIL fat-crash-matrix: crash matrix image was not created"
 		FAILURES=$((FAILURES+1))
@@ -3233,18 +3244,22 @@ if group_selected fat||group_selected toolbox||group_selected fsbench||
 fi
 if { group_selected fat||group_selected fat-crash-matrix; }&&
 	[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
-	if ! python3 "$TOPDIR/utils/fat-test-image.py" create-crash-matrix \
+	if ! command -v sfdisk >/dev/null 2>&1;then
+		FAT_CRASH_SKIP=1
+	elif ! python3 "$TOPDIR/utils/fat-test-image.py" create-crash-matrix \
 		"$FAT_CRASH_PREFIX" >"$LOGDIR/fat-crash-matrix-image.log" 2>&1;then
 		echo "FAIL: create FAT crash matrix disks"
 		tail -30 "$LOGDIR/fat-crash-matrix-image.log"
 		exit 1
 	fi
-	FAT_CRASH_COUNT=$(sed -n 's/^matrix partitions=\([0-9][0-9]*\)$/\1/p' \
-		"$LOGDIR/fat-crash-matrix-image.log"|tail -1)
-	if [ -z "$FAT_CRASH_COUNT" ];then
-		echo "FAIL: FAT crash matrix image count is missing"
-		tail -30 "$LOGDIR/fat-crash-matrix-image.log"
-		exit 1
+	if [ -z "$FAT_CRASH_SKIP" ];then
+		FAT_CRASH_COUNT=$(sed -n 's/^matrix partitions=\([0-9][0-9]*\)$/\1/p' \
+			"$LOGDIR/fat-crash-matrix-image.log"|tail -1)
+		if [ -z "$FAT_CRASH_COUNT" ];then
+			echo "FAIL: FAT crash matrix image count is missing"
+			tail -30 "$LOGDIR/fat-crash-matrix-image.log"
+			exit 1
+		fi
 	fi
 fi
 if group_selected klog||group_selected all;then

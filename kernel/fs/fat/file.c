@@ -19,7 +19,7 @@ static uint32_t file_eoc(fat_super*sb){
 
 static int file_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
 	int r=fat_chain_nth(node->sb,node->start,ordinal,cluster);
-	if(r==EIO||r==ELOOP)node->sb->read_only=true,node->sb->failed=true;
+	if(r==EIO||r==ELOOP)fat_io_error(node->sb,r);
 	return r;
 }
 
@@ -28,7 +28,7 @@ static int next_cluster(fat_super*sb,uint32_t current,uint32_t*next){
 	int r=fat_entry_get(sb,current,next);
 	if(r)return r;
 	if(unlikely(fat_value_eoc(sb,*next)||fat_value_bad(sb,*next)||fat_value_reserved(sb,*next)||!fat_cluster_valid(sb,*next))){
-		sb->read_only=true,sb->failed=true;
+		fat_io_error(sb,EIO);
 		RET(EIO);
 	}
 	return 0;
@@ -47,7 +47,7 @@ static int seek_cluster(fat_node*node,uint32_t ordinal){
 	while(node->read_index<ordinal){
 		uint32_t next;
 		if(unlikely(node->read_index>=sb->data_clusters)){
-			sb->read_only=true,sb->failed=true;
+			fat_io_error(sb,ELOOP);
 			RET(ELOOP);
 		}
 		int r=next_cluster(sb,node->read_cluster,&next);
@@ -78,7 +78,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	bytes=cluster_bytes(sb);
 	if(unlikely(!node->start)){
 		r=EIO;
-		sb->read_only=true,sb->failed=true;
+		fat_io_error(sb,r);
 		goto out;
 	}
 	ordinal=(uint32_t)(off/bytes);
@@ -90,7 +90,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 		uint32_t last=cluster,next=0;
 		while(count<left&&count<FAT_WRITABLE_BATCH_BYTES){
 			if(unlikely(ordinal>=sb->data_clusters)){
-				sb->read_only=true,sb->failed=true;
+				fat_io_error(sb,ELOOP);
 				r=ELOOP;
 				break;
 			}
@@ -101,7 +101,10 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 			count+=MIN(left-count,bytes);
 		}
 		if(r)break;
-		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,count))!=0))break;
+		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,count))!=0)){
+			if(r==EIO||r==ELOOP)fat_io_error(sb,r);
+			break;
+		}
 		off+=count,total+=count,left-=count;
 		if(!left)break;
 		if(!next&&(r=next_cluster(sb,last,&next)))break;
@@ -284,12 +287,13 @@ static int write_growth(
 		}else node->start=want[0];
 	}
 	if(unlikely(sb->write_crash_stage==1)){
-		r=EIO;
+		fat_mark_crashed(sb);
+		r=ECANCELED;
 		goto fail;
 	}
 	node->size=new_size;
 	if((r=fat_dir_update(node))!=0){
-		if(r!=ECANCELED)node->size=old_size;
+		if(!(r==ECANCELED&&sb->test_crash))node->size=old_size;
 		goto fail;
 	}
 	if(new_clusters_count){
@@ -298,15 +302,11 @@ static int write_growth(
 		if(sb->free_count_valid&&sb->free_clusters>=new_clusters_count)
 			sb->free_clusters-=new_clusters_count;
 	}
-	if((r=fat_fsinfo_sync(sb))!=0)goto fail;
 	free(want);
 	if(done)*done=len;
 	return 0;
 fail:
-	if(r){
-		sb->read_only=true;
-		if(r!=ECANCELED)sb->failed=true;
-	}
+	fat_io_error(sb,r);
 	free(want);
 	return r?:EIO;
 }
@@ -380,7 +380,10 @@ int fat_file_write(
 	*done=written;
 	goto out;
 rollback:
-	if(changed&&restore_extent(node,old_start,old_size)!=0)sb->read_only=true,sb->failed=true;
+	if(changed){
+		int restore=restore_extent(node,old_start,old_size);
+		if(restore)fat_io_error(sb,restore);
+	}
 	written=0;
 out:
 	mutex_unlock(&sb->lock);
@@ -421,9 +424,8 @@ int fat_file_truncate(file*fo,uint64_t requested){
 	node->size=size;
 	if(!size)node->start=0;
 	if(unlikely((r=fat_dir_update(node))!=0)){
-		if(r!=ECANCELED)node->size=old_size,node->start=old_start;
-		sb->read_only=true;
-		if(r!=ECANCELED)sb->failed=true;
+		if(!(r==ECANCELED&&sb->test_crash))node->size=old_size,node->start=old_start;
+		fat_io_error(sb,r);
 		goto out;
 	}
 	/* Tail bytes are beyond EOF now, and a crash after this point still
@@ -432,17 +434,13 @@ int fat_file_truncate(file*fo,uint64_t requested){
 		uint32_t clear=(uint32_t)(bytes-size%bytes);
 		if(unlikely((r=write_allocated(node,size,NULL,clear,&written))!=0)||written!=clear){
 			if(!r)r=EIO;
-			sb->read_only=true;
-			if(r!=ECANCELED)sb->failed=true;
+			fat_io_error(sb,r);
 			goto out;
 		}
 	}
 	if(!size)r=fat_chain_free(sb,old_start);
 	else r=fat_chain_resize(node,(uint32_t)(((uint64_t)size+bytes-1)/bytes));
-	if(unlikely(r)){
-		sb->read_only=true;
-		if(r!=ECANCELED)sb->failed=true;
-	}
+	if(unlikely(r))fat_io_error(sb,r);
 	goto out;
 out:
 	mutex_unlock(&sb->lock);

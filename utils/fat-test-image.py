@@ -101,17 +101,25 @@ FRAGMENT_SIZE = 262144
 
 CRASH_COMMITTED_SIZE = 512
 CRASH_GROW_SIZE = 512
-CRASH_TRUNC_SIZE = 3000
-CRASH_TRUNC_NEW = 600
+CRASH_GROW_APPEND = 512
+CRASH_TRUNC_SIZE = 9 * 512
+CRASH_TRUNC_NEW = 2 * 512
 CRASH_RENAME_SIZE = 1024
+CRASH_CREATE_SIZE = 700
+CRASH_UNLINK_SIZE = 1024
 CRASH_GROW_NAME = "GROW.BIN"
 CRASH_TRUNC_NAME = "TRUNC.BIN"
 CRASH_COMMITTED_NAME = "COMMITTED.BIN"
+CRASH_CREATE_NAME = "CREATED.BIN"
+CRASH_UNLINK_NAME = "UNLINK.BIN"
+CRASH_MKDIR_NAME = "NEWDIR"
 CRASH_RENAME_SRC = "multi-slot-rename-source-file-one-with-extra-characters.dat"
 CRASH_RENAME_DST = "multi-slot-rename-destination-file-two-with-extra-characters.dat"
 CRASH_TYPES = {
     12: {
-        "sectors": 2048,
+        # More than 4011 data clusters: FAT[682] spans bytes 1023 and
+        # 1024, and cluster 4011 is in range to expose a torn link.
+        "sectors": 4096,
         "mkfs": ("-F", "12", "-S", "512", "-s", "1", "-r", "224"),
     },
     16: {
@@ -123,9 +131,17 @@ CRASH_TYPES = {
         "mkfs": ("-F", "32", "-S", "512", "-s", "1"),
     },
 }
+CRASH_OPS = ("g", "r", "t", "c", "u", "m")
+CRASH_MODES = ("w", "f", "r")
+CRASH_MAX_POINTS = {
+    12: {"g": 8, "r": 21, "t": 23, "c": 13, "u": 5, "m": 7},
+    16: {"g": 8, "r": 19, "t": 17, "c": 13, "u": 5, "m": 7},
+    32: {"g": 8, "r": 19, "t": 17, "c": 13, "u": 5, "m": 7},
+}
 CRASH_DISKS = (
-    {"suffix": "a", "types": (12, 16), "ops": (("g", 8), ("r", 19))},
-    {"suffix": "b", "types": (32,), "ops": (("g", 9), ("r", 20), ("t", 14))},
+    {"suffix": "a", "types": (12,)},
+    {"suffix": "b", "types": (16,)},
+    {"suffix": "c", "types": (32,)},
 )
 
 
@@ -697,8 +713,14 @@ def crash_base_image(work, kind):
     root = work / f"root-{kind}"
     (root / "SRC").mkdir(parents=True)
     (root / "DST").mkdir()
+    (root / CRASH_COMMITTED_NAME).write_bytes(
+        crash_pattern(CRASH_COMMITTED_SIZE, 19, 5)
+    )
     (root / CRASH_GROW_NAME).write_bytes(crash_pattern(CRASH_GROW_SIZE, 37, 11))
     (root / CRASH_TRUNC_NAME).write_bytes(crash_pattern(CRASH_TRUNC_SIZE, 17, 29))
+    (root / CRASH_UNLINK_NAME).write_bytes(
+        crash_pattern(CRASH_UNLINK_SIZE, 23, 9)
+    )
     (root / "SRC" / CRASH_RENAME_SRC).write_bytes(
         crash_pattern(CRASH_RENAME_SIZE, 31, 3)
     )
@@ -719,7 +741,95 @@ def crash_base_image(work, kind):
     )
     sources = [str(path) for path in sorted(root.iterdir())]
     run(["mcopy", "-s", "-i", str(image), *sources, "::/"])
+    if kind == 12:
+        relocate_fat12_trunc(image)
     return image
+
+
+def fat12_set_entry(fat, cluster, value):
+    offset = cluster + cluster // 2
+    packed = struct.unpack_from("<H", fat, offset)[0]
+    if cluster & 1:
+        packed = (packed & 0x000F) | ((value & 0x0FFF) << 4)
+    else:
+        packed = (packed & 0xF000) | (value & 0x0FFF)
+    struct.pack_into("<H", fat, offset, packed)
+
+
+def relocate_fat12_trunc(image):
+    data = bytearray(image.read_bytes())
+    layout = bpb(image)
+    bps = layout["bps"]
+    cluster_bytes = bps * layout["spc"]
+    fat_size = layout["spf"] * bps
+    fat_offset = layout["reserved"] * bps
+    fat = bytearray(data[fat_offset : fat_offset + fat_size])
+    new_chain = [340, 341, 342, 1365, 1366, 1367, 4011, 4012, 4013]
+    if new_chain[-1] + 1 > layout["clusters"] + 2:
+        raise AssertionError(
+            f"FAT12 image has too few clusters for cross-sector fixture: "
+            f"{layout['clusters']} clusters"
+        )
+    root_offset = (layout["first_data"] - layout["root_sectors"]) * bps
+    root_size = layout["root_sectors"] * bps
+    entries = {}
+    for offset in range(root_offset, root_offset + root_size, 32):
+        short = bytes(data[offset : offset + 11])
+        if short in (b"DST        ", b"TRUNC   BIN"):
+            entries[short] = offset
+    if b"TRUNC   BIN" not in entries or b"DST        " not in entries:
+        raise AssertionError("FAT12 base image is missing DST or TRUNC.BIN")
+    entry_offset = entries[b"TRUNC   BIN"]
+    dst_offset = entries[b"DST        "]
+    dst_start = struct.unpack_from("<H", data, dst_offset + 26)[0]
+    dst_chain = fat_chain(fat, 12, dst_start)
+    if len(dst_chain) != 1:
+        raise AssertionError(
+            f"FAT12 DST directory has {len(dst_chain)} clusters"
+        )
+    if fat_entry(fat, 12, 682) != 0:
+        raise AssertionError("FAT12 split-link directory cluster is not free")
+    dst_data = data[
+        (layout["first_data"] + (dst_start - 2) * layout["spc"]) * bps :
+        (layout["first_data"] + (dst_start - 2) * layout["spc"]) * bps
+        + cluster_bytes
+    ]
+    if dst_data[:11] != b".          " or dst_data[11] != 0x10:
+        raise AssertionError("FAT12 DST directory lacks its dot entry")
+    dst_data = bytearray(dst_data)
+    struct.pack_into("<H", dst_data, 26, 682)
+    fat12_set_entry(fat, dst_chain[0], 0)
+    fat12_set_entry(fat, 682, 0x0FFF)
+    struct.pack_into("<H", data, dst_offset + 20, 0)
+    struct.pack_into("<H", data, dst_offset + 26, 682)
+    dst_data_offset = (
+        layout["first_data"] + (682 - 2) * layout["spc"]
+    ) * bps
+    data[dst_data_offset : dst_data_offset + cluster_bytes] = dst_data
+    old_start = struct.unpack_from("<H", data, entry_offset + 26)[0]
+    old_chain = fat_chain(fat, 12, old_start)
+    if len(old_chain) != CRASH_TRUNC_SIZE // cluster_bytes:
+        raise AssertionError(
+            f"FAT12 TRUNC.BIN chain has {len(old_chain)} clusters"
+        )
+    if any(fat_entry(fat, 12, cluster) != 0 for cluster in new_chain):
+        raise AssertionError("FAT12 cross-sector fixture clusters are not free")
+    for cluster in old_chain:
+        fat12_set_entry(fat, cluster, 0)
+    for index, cluster in enumerate(new_chain):
+        next_cluster = new_chain[index + 1] if index + 1 < len(new_chain) else 0x0FFF
+        fat12_set_entry(fat, cluster, next_cluster)
+    for copy in range(layout["fats"]):
+        offset = fat_offset + copy * fat_size
+        data[offset : offset + fat_size] = fat
+    pattern = crash_pattern(CRASH_TRUNC_SIZE, 17, 29)
+    for index, cluster in enumerate(new_chain):
+        offset = (layout["first_data"] + (cluster - 2) * layout["spc"]) * bps
+        chunk = pattern[index * cluster_bytes : (index + 1) * cluster_bytes]
+        data[offset : offset + len(chunk)] = chunk
+    struct.pack_into("<H", data, entry_offset + 20, 0)
+    struct.pack_into("<H", data, entry_offset + 26, new_chain[0])
+    image.write_bytes(data)
 
 
 def crash_matrix_disks(prefix):
@@ -729,20 +839,28 @@ def crash_matrix_disks(prefix):
         start = 2048
         for kind in plan["types"]:
             sectors = CRASH_TYPES[kind]["sectors"]
-            for op, maximum in plan["ops"]:
-                for point in range(maximum + 1):
-                    partition = {
-                        "label": f"fc-{kind}-{op}-{point:02d}",
-                        "kind": kind,
-                        "op": op,
-                        "point": point,
-                        "start": start,
-                        "sectors": sectors,
-                        "bps": 512,
-                        "spc": 1,
-                    }
-                    partitions.append(partition)
-                    start += sectors
+            for mode in CRASH_MODES:
+                for op in CRASH_OPS:
+                    if mode == "w":
+                        points = range(CRASH_MAX_POINTS[kind][op] + 1)
+                    elif mode == "f":
+                        points = (0, 1, 99)
+                    else:
+                        points = (0, 91, 95, 99)
+                    for point in points:
+                        partition = {
+                            "label": f"fc-{kind}-{mode}-{op}-{point:02d}",
+                            "kind": kind,
+                            "mode": mode,
+                            "op": op,
+                            "point": point,
+                            "start": start,
+                            "sectors": sectors,
+                            "bps": 512,
+                            "spc": 1,
+                        }
+                        partitions.append(partition)
+                        start += sectors
         disks.append(
             {
                 "path": prefix.with_name(f"{prefix.name}-{plan['suffix']}.img"),
@@ -804,6 +922,34 @@ def fsck_clean(image):
             raise AssertionError(f"{image.name}: fsck.fat reported {marker}:\n{result.stdout}")
 
 
+def crash_expect(part):
+    if part["mode"] == "f" and part["point"] == 1:
+        return "old"
+    if part["mode"] in ("w", "f") and part["point"] == 0:
+        return "new"
+    if part["mode"] == "f" and part["point"] == 99:
+        return "new"
+    return "either"
+
+
+def check_state(part, state):
+    expected = crash_expect(part)
+    if expected == "either":
+        return
+    if state != expected:
+        raise AssertionError(
+            f"{part['label']}: expected {expected} state, got {state}"
+        )
+
+
+def image_root_entries(data, layout, kind, fat):
+    if kind == 32:
+        start = struct.unpack_from("<I", layout["boot"], 44)[0] & 0x0FFFFFFF
+    else:
+        start = 0
+    return directory_entries(data, layout, kind, fat, start)
+
+
 def check_crash_partition(image, part, work):
     fsck_clean(image)
     data = image.read_bytes()
@@ -838,6 +984,7 @@ def check_crash_partition(image, part, work):
         clean = {16: 0x8000, 32: 0x08000000}[kind]
         if not fat_entry(fat, kind, 1) & clean:
             raise AssertionError(f"{part['label']}: FAT[1] clean bit is clear")
+    recovered = not (part["mode"] in ("w", "f") and part["point"] == 0)
     if kind == 32:
         fsinfo = struct.unpack_from("<H", layout["boot"], 48)[0]
         offset = fsinfo * bps
@@ -854,7 +1001,13 @@ def check_crash_partition(image, part, work):
             for cluster in range(2, layout["clusters"] + 2)
             if fat_entry(fat, 32, cluster) == 0
         )
-        if declared not in (actual_free, 0xFFFFFFFF):
+        if recovered:
+            if declared != actual_free:
+                raise AssertionError(
+                    f"{part['label']}: recovered FSInfo free count {declared} "
+                    f"!= {actual_free}"
+                )
+        elif declared not in (actual_free, 0xFFFFFFFF):
             raise AssertionError(
                 f"{part['label']}: FSInfo free count {declared} != {actual_free}"
             )
@@ -878,24 +1031,32 @@ def check_crash_partition(image, part, work):
         raise AssertionError(f"{part['label']}: COMMITTED.BIN is missing")
     if committed.read_bytes() != crash_pattern(CRASH_COMMITTED_SIZE, 19, 5):
         raise AssertionError(f"{part['label']}: fsync'd COMMITTED.BIN changed")
-    if part["op"] == "g":
+    op = part["op"]
+    if op == "g":
         target = extract / CRASH_GROW_NAME
         if not take(f"/{CRASH_GROW_NAME}", target):
             raise AssertionError(f"{part['label']}: GROW.BIN is missing")
         actual = target.read_bytes()
         old = crash_pattern(CRASH_GROW_SIZE, 37, 11)
-        new = old + crash_pattern(CRASH_GROW_SIZE, 53, 7)
+        new = old + crash_pattern(CRASH_GROW_APPEND, 53, 7)
         if actual not in (old, new):
-            raise AssertionError(f"{part['label']}: GROW.BIN has partial data ({len(actual)} bytes)")
-    elif part["op"] == "t":
+            raise AssertionError(
+                f"{part['label']}: GROW.BIN has partial data ({len(actual)} bytes)"
+            )
+        check_state(part, "new" if actual == new else "old")
+    elif op == "t":
         target = extract / CRASH_TRUNC_NAME
         if not take(f"/{CRASH_TRUNC_NAME}", target):
             raise AssertionError(f"{part['label']}: TRUNC.BIN is missing")
         actual = target.read_bytes()
         old = crash_pattern(CRASH_TRUNC_SIZE, 17, 29)
-        if actual not in (old, old[:CRASH_TRUNC_NEW]):
-            raise AssertionError(f"{part['label']}: TRUNC.BIN has unexpected data ({len(actual)} bytes)")
-    elif part["op"] == "r":
+        new = old[:CRASH_TRUNC_NEW]
+        if actual not in (old, new):
+            raise AssertionError(
+                f"{part['label']}: TRUNC.BIN has unexpected data ({len(actual)} bytes)"
+            )
+        check_state(part, "old" if actual == old else "new")
+    elif op == "r":
         for name in ("SRC", "DST"):
             destination = extract / name
             result = subprocess.run(
@@ -905,20 +1066,83 @@ def check_crash_partition(image, part, work):
                 text=True,
             )
             if result.returncode:
-                raise AssertionError(f"{part['label']}: cannot extract {name}:\n{result.stdout}")
+                raise AssertionError(
+                    f"{part['label']}: cannot extract {name}:\n{result.stdout}"
+                )
         old = extract / "SRC" / CRASH_RENAME_SRC
         new = extract / "DST" / CRASH_RENAME_DST
         if old.exists() == new.exists():
             raise AssertionError(
-                f"{part['label']}: rename left {int(old.exists()) + int(new.exists())} owners"
+                f"{part['label']}: rename left "
+                f"{int(old.exists()) + int(new.exists())} owners"
             )
         expected = crash_pattern(CRASH_RENAME_SIZE, 31, 3)
         actual = (new if new.exists() else old).read_bytes()
         if actual != expected:
             raise AssertionError(f"{part['label']}: renamed file data changed")
+        check_state(part, "new" if new.exists() else "old")
         for number in range(14):
             if not (extract / "DST" / f"F{number:02d}.TXT").exists():
-                raise AssertionError(f"{part['label']}: destination filler was lost")
+                raise AssertionError(
+                    f"{part['label']}: destination filler was lost"
+                )
+        root = image_root_entries(data, layout, kind, fat)
+        dst = find_entry(root, b"DST        ")
+        if dst is None:
+            raise AssertionError(f"{part['label']}: DST directory is missing")
+        chain = fat_chain(fat, kind, dst["cluster"])
+        if new.exists() and len(chain) < 2:
+            raise AssertionError(
+                f"{part['label']}: rename did not grow the full DST directory"
+            )
+        if kind == 12:
+            if 4011 in chain:
+                raise AssertionError(
+                    f"{part['label']}: DST adopted TRUNC.BIN's 4011 cluster"
+                )
+            trunc = find_entry(root, b"TRUNC   BIN")
+            if trunc is None or 4011 not in fat_chain(fat, 12, trunc["cluster"]):
+                raise AssertionError(
+                    f"{part['label']}: TRUNC.BIN lost its 4011 owner"
+                )
+    elif op == "c":
+        target = extract / CRASH_CREATE_NAME
+        if not take(f"/{CRASH_CREATE_NAME}", target):
+            check_state(part, "old")
+        else:
+            actual = target.read_bytes()
+            expected = crash_pattern(CRASH_CREATE_SIZE, 41, 13)
+            if len(actual) == 0:
+                check_state(part, "partial")
+            elif actual == expected:
+                check_state(part, "new")
+            else:
+                raise AssertionError(
+                    f"{part['label']}: CREATED.BIN has unexpected data "
+                    f"({len(actual)} bytes)"
+                )
+    elif op == "u":
+        target = extract / CRASH_UNLINK_NAME
+        if not take(f"/{CRASH_UNLINK_NAME}", target):
+            check_state(part, "new")
+        else:
+            actual = target.read_bytes()
+            if actual != crash_pattern(CRASH_UNLINK_SIZE, 23, 9):
+                raise AssertionError(
+                    f"{part['label']}: UNLINK.BIN changed ({len(actual)} bytes)"
+                )
+            check_state(part, "old")
+    elif op == "m":
+        entries = image_root_entries(data, layout, kind, fat)
+        entry = find_entry(entries, b"NEWDIR" + b" " * 5)
+        if entry is None:
+            check_state(part, "old")
+        else:
+            if not entry["attr"] & 0x10:
+                raise AssertionError(f"{part['label']}: NEWDIR is not a directory")
+            check_state(part, "new")
+    else:
+        raise AssertionError(f"{part['label']}: unknown op {op}")
     print(f"{part['label']}: fsck clean and data verified")
 
 

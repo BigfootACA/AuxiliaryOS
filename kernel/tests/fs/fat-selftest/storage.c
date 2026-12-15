@@ -97,7 +97,8 @@ static int fat_test_submit(gendisk*disk,bio*b){
 		}
 	}
 	if(b->op==BIO_READ&&td->fail_read&&b->sector<=td->fail_read_sector&&
-		td->fail_read_sector-b->sector<b->bytes/BLOCK_SECTOR_SIZE)RET(EIO);
+		td->fail_read_sector-b->sector<b->bytes/BLOCK_SECTOR_SIZE)
+		RET(td->fail_read_enomem?ENOMEM:EIO);
 	fail_from=__atomic_load_n(&td->fail_write_from,__ATOMIC_RELAXED);
 	if(b->op==BIO_WRITE&&fail_from!=(sector_t)-1&&b->sector>=fail_from){
 		td->failed_writes++;
@@ -114,6 +115,20 @@ static int fat_test_submit(gendisk*disk,bio*b){
 	if(partial_error)RET(EIO);
 	if(b->op==BIO_WRITE){
 		td->writes++;
+			if(
+				td->crash_write_sector==b->sector&&
+				td->crash_write_count
+			){
+				if(!--td->crash_write_count){
+					td->crash_write_sector=(sector_t)-1;
+					td->crashed=true;
+					RET(ECANCELED);
+				}
+			}
+		if(td->cancel_write_once){
+			td->cancel_write_once=false;
+			RET(ECANCELED);
+		}
 		if(td->crash_after&&td->writes>=td->crash_after){
 			td->crashed=true;
 			RET(ECANCELED);
@@ -265,30 +280,18 @@ int fat_test_image_fsinfo_set(fat_test_disk*td,uint32_t value){
 	return fat_test_image_io(td,BLOCK_SECTOR_SIZE+488,&value,4,true);
 }
 
-int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
+int fat_test_disk_init_geometry(
+	fat_test_disk*td,fat_kind kind,uint32_t total,uint32_t spf,
+	uint16_t reserved,uint16_t root_entries,uint8_t fats
+){
 	uint8_t boot[BLOCK_SECTOR_SIZE],info[BLOCK_SECTOR_SIZE];
-	uint32_t total,spf;
-	uint16_t reserved,root_entries;
-	uint8_t fats=2;
 	int r;
 	if(unlikely(!td))RET(EINVAL);
 	memzero(td,sizeof(*td));
 	td->fail_write_sector=(sector_t)-1;
 	td->fail_read_sector=(sector_t)-1;
 	td->fail_write_from=(sector_t)-1;
-	switch(kind){
-		case FAT_KIND_12:
-			total=1024,spf=3,reserved=1,root_entries=32;
-			break;
-		case FAT_KIND_16:
-			total=8192,spf=32,reserved=1,root_entries=512;
-			break;
-		case FAT_KIND_32:
-			/* 65,528 data clusters: just over the FAT32 threshold. */
-			total=66600,spf=520,reserved=32,root_entries=0;
-			break;
-		default:RET(EINVAL);
-	}
+	td->crash_write_sector=(sector_t)-1;
 	blk_queue_init(&td->queue);
 	spinlock_init(&td->disk.claim_lock);
 	spinlock_init(&td->disk.lifetime_lock);
@@ -375,6 +378,25 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	return 0;
 }
 
+int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
+	switch(kind){
+		case FAT_KIND_12:
+			return fat_test_disk_init_geometry(
+				td,kind,1024,3,1,32,2
+			);
+		case FAT_KIND_16:
+			return fat_test_disk_init_geometry(
+				td,kind,8192,32,1,512,2
+			);
+		case FAT_KIND_32:
+			/* 65,528 data clusters: just over the FAT32 threshold. */
+			return fat_test_disk_init_geometry(
+				td,kind,66600,520,32,0,2
+			);
+		default:RET(EINVAL);
+	}
+}
+
 /* Wrap the sparse FAT fixture in a GPT with one logfs partition. */
 int fat_test_disk_logfs(fat_test_disk*td){
 	const uint32_t first=34,entries_bytes=128U*128U;
@@ -448,6 +470,7 @@ static int fat_test_mount_backing(
 	memzero(mount,sizeof(*mount));
 	if(unlikely(!(mount->fs=filesystem_new())))RET(ENOMEM);
 	mount->fs->drv=&fat_driver,mount->fs->source=disk;
+	mount->fs->request_flags=flags;
 	mount->fs->mount_flags=flags;
 	strlcpy(mount->fs->name,disk->name,sizeof(mount->fs->name));
 	if(options)
@@ -492,9 +515,14 @@ int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
 
 int fat_test_mount_close(fat_test_mount*mount){
 	int r=0,close_r;
+	fat_super*sb;
+	bool poisoned;
 	if(unlikely(!mount||!mount->fs))RET(EINVAL);
+	sb=mount->fs->userdata;
+	poisoned=sb&&(sb->crashed||sb->failed);
 	if(mount->fs->userdata)
 		r=writeback_global_sync_scope(mount->fs);
+	if(poisoned)r=0;
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
 	if(mount->fs->userdata){
 		dcache_invalidate(mount->fs);
@@ -641,6 +669,390 @@ int fat_test_lfn(file*root){
 out:
 	if(again)file_unref(again);
 	if(fo)file_unref(fo);
+	return r;
+}
+
+static int fat_test_alias_expect(
+	file*dir,const char*name,const char*short_name,
+	bool need_lfn,const char*what
+){
+	file*fo=NULL;
+	fat_node*node;
+	bool ok;
+	int r=file_create(dir,&fo,name,FILE_RW,0600);
+	if(r)return r;
+	node=fat_file_node(fo);
+	ok=node&&!memcmp(node->short_name,short_name,11)&&
+		(need_lfn?node->lfn_count>0:node->lfn_count==0);
+	if(!fat_test_check(ok,what))r=EIO;
+	file_unref(fo);
+	if(r)return r;
+	fo=NULL;
+	r=file_lookup(dir,&fo,name,FILE_READ);
+	if(!r)file_unref(fo);
+	return r;
+}
+
+static int fat_test_rename_cycle(
+	file*dir,const char*first,const char*second,const char*what
+){
+	file*fo=NULL;
+	fat_dirent de;
+	fat_node*node;
+	uint8_t payload[128];
+	size_t done=0,owners=0;
+	uint32_t start=0;
+	int r;
+	for(size_t i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(i*31U+9U);
+	r=file_create(dir,&fo,first,FILE_RW,0600);
+	if(!r)r=file_write(fo,payload,sizeof(payload),&done);
+	if(!r&&done!=sizeof(payload))r=EIO;
+	if(!r){
+		node=fat_file_node(fo);
+		start=node?node->start:0;
+		if(!start)r=EIO;
+	}
+	if(!r)r=file_rename(fo,dir,second);
+	if(!r&&(
+		strcmp(fo->name,second)||
+		fat_dir_find(fat_file_node(dir),second,&de)!=0||
+		strcmp(de.name,second)
+	))r=EIO;
+	if(r){
+		fat_test_check(false,what);
+		goto out;
+	}
+	for(size_t i=0;;i++){
+		int nr=fat_dir_nth(fat_file_node(dir),i,&de);
+		if(nr==ENOENT)break;
+		if(nr){r=nr;goto out;}
+		if(de.start==start)owners++;
+	}
+	if(!fat_test_check(owners==1,"case-only rename keeps one owner")){
+		r=EIO;
+		goto out;
+	}
+	r=file_rename(fo,dir,first);
+	if(!r&&(
+		strcmp(fo->name,first)||
+		fat_dir_find(fat_file_node(dir),first,&de)!=0||
+		strcmp(de.name,first)
+	))r=EIO;
+	if(r){
+		fat_test_check(false,what);
+		goto out;
+	}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int fat_test_write_named(
+	file*dir,const char*name,const char*data,file**out
+){
+	file*fo=NULL;
+	size_t done=0,len=strlen(data);
+	int r=file_create(dir,&fo,name,FILE_RW,0600);
+	if(!r)r=file_write(fo,data,len,&done);
+	if(!r&&done!=len)r=EIO;
+	if(r){
+		if(fo)file_unref(fo);
+		return r;
+	}
+	*out=fo;
+	return 0;
+}
+
+static int fat_test_read_named(
+	file*dir,const char*name,char*data,size_t capacity
+){
+	file*fo=NULL;
+	size_t done=0;
+	int r=file_lookup(dir,&fo,name,FILE_READ);
+	if(!r)r=file_read(fo,data,capacity-1,&done);
+	if(!r){
+		if(done>=capacity)r=EIO;
+		else data[done]=0;
+	}
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int fat_test_rename_replace(file*dir){
+	static const char source_data[]="source payload";
+	static const char victim_data[]="victim payload";
+	static const char cross_data[]="cross-directory payload";
+	file*src=NULL,*victim=NULL,*first=NULL,*second=NULL,*other=NULL;
+	file*keep=NULL,*nope=NULL,*suba=NULL,*subb=NULL;
+	fat_dirent de;
+	uint8_t victim_short[11];
+	char data[64];
+	size_t done=0,owners=0;
+	uint32_t src_start=0;
+	uint64_t src_ino=0,first_ino=0,second_ino=0;
+	int r=0;
+	if((r=fat_test_write_named(
+		dir,"SRC.TXT",source_data,&src
+	)))goto out;
+	if((r=fat_test_write_named(
+		dir,"DST.TXT",victim_data,&victim
+	)))goto out;
+	src_start=fat_file_node(src)->start;
+	src_ino=src->ino;
+	if(!fat_test_check(
+		file_rename(src,dir,"DST.TXT")==0,
+		"rename replaces an existing 8.3 destination"
+	)){r=EIO;goto out;}
+	if(!fat_test_check(
+		file_lookup(dir,&other,"SRC.TXT",FILE_READ)==ENOENT&&
+		fat_test_read_named(dir,"DST.TXT",data,sizeof(data))==0&&
+		!strcmp(data,source_data)&&
+		fat_file_node(src)->start==src_start&&
+		src->ino==src_ino,
+		"replacement keeps the source data and inode at the destination"
+	)){r=EIO;goto out;}
+	if(other)file_unref(other),other=NULL;
+	if(victim)file_unref(victim),victim=NULL;
+	file_unref(src),src=NULL;
+	if((r=fat_test_write_named(
+		dir,"src-low.txt","lower source",&src
+	)))goto out;
+	if((r=fat_test_write_named(
+		dir,"dst-low.txt","lower victim",&victim
+	)))goto out;
+	memcpy(victim_short,fat_file_node(victim)->short_name,11);
+	if(!fat_test_check(
+		file_rename(src,dir,"dst-low.txt")==0&&
+		file_lookup(dir,&other,"src-low.txt",FILE_READ)==ENOENT&&
+		fat_test_read_named(
+			dir,"dst-low.txt",data,sizeof(data)
+		)==0&&!strcmp(data,"lower source")&&
+		!memcmp(fat_file_node(src)->short_name,victim_short,11),
+		"lowercase replacement reuses the victim 8.3 alias"
+	)){r=EIO;goto out;}
+	if(other)file_unref(other),other=NULL;
+	file_unref(victim),victim=NULL;
+	file_unref(src),src=NULL;
+	if((r=fat_test_write_named(
+		dir,"keep.txt","keep data",&keep
+	)))goto out;
+	if((r=fat_test_write_named(
+		dir,"nope.txt","nope data",&nope
+	)))goto out;
+	if(!fat_test_check(
+		file_rename_flags(
+			nope,dir,"keep.txt",FILE_RENAME_NOREPLACE
+		)==EEXIST&&
+		fat_test_read_named(dir,"keep.txt",data,sizeof(data))==0&&
+		!strcmp(data,"keep data")&&
+		fat_test_read_named(dir,"nope.txt",data,sizeof(data))==0&&
+		!strcmp(data,"nope data"),
+		"NOREPLACE keeps both rename destinations intact"
+	)){r=EIO;goto out;}
+	file_unref(keep),keep=NULL;
+	file_unref(nope),nope=NULL;
+	if((r=fat_test_write_named(
+		dir,"EXCH-A.TXT","exchange a",&first
+	)))goto out;
+	if((r=fat_test_write_named(
+		dir,"EXCH-B.TXT","exchange b",&second
+	)))goto out;
+	first_ino=first->ino;
+	second_ino=second->ino;
+	if(!fat_test_check(
+		file_rename_flags(
+			first,dir,"EXCH-B.TXT",FILE_RENAME_EXCHANGE
+		)==ENOTSUP&&
+		fat_test_read_named(dir,"EXCH-A.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"exchange a")&&
+		fat_test_read_named(dir,"EXCH-B.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"exchange b"),
+		"FILE_RENAME_EXCHANGE is refused before mutation"
+	)){r=EIO;goto out;}
+	memzero(data,sizeof(data));
+	owners=0;
+	if(!fat_test_check(
+		file_set_pos(first,0)==0&&
+		file_read(first,data,sizeof(data),&owners)==0&&
+		owners==strlen("exchange a")&&
+		!strcmp(data,"exchange a"),
+		"refused exchange leaves live handles readable"
+	)){r=EIO;goto out;}
+	memzero(data,sizeof(data));
+	done=0;
+	if(!fat_test_check(
+		file_set_pos(second,0)==0&&
+		file_read(second,data,sizeof(data),&done)==0&&
+		done==strlen("exchange b")&&
+		!strcmp(data,"exchange b")&&
+		first->ino==first_ino&&second->ino==second_ino,
+		"refused exchange keeps both live inode identities"
+	)){r=EIO;goto out;}
+	if(!fat_test_check(
+		fat_file_node(first)->start!=fat_file_node(second)->start,
+		"exchange keeps separate allocation chains"
+	)){r=EIO;goto out;}
+	owners=0;
+	file_unref(first),first=NULL;
+	file_unref(second),second=NULL;
+	if((r=file_create(
+		dir,&suba,"R1",FILE_RW|FILE_DIR,0700
+	)))goto out;
+	if((r=file_create(
+		dir,&subb,"R2",FILE_RW|FILE_DIR,0700
+	)))goto out;
+	if((r=fat_test_write_named(
+		suba,"CROSS.TXT",cross_data,&src
+	)))goto out;
+	if((r=fat_test_write_named(
+		subb,"CROSS.TXT",victim_data,&victim
+	)))goto out;
+	memcpy(victim_short,fat_file_node(victim)->short_name,11);
+	if(!fat_test_check(
+		file_rename(src,subb,"CROSS.TXT")==0&&
+		fat_test_read_named(
+			subb,"CROSS.TXT",data,sizeof(data)
+		)==0&&!strcmp(data,cross_data)&&
+		!memcmp(fat_file_node(src)->short_name,victim_short,11),
+		"cross-directory replacement keeps the victim alias and data"
+	)){r=EIO;goto out;}
+	file_unref(victim),victim=NULL;
+	file_unref(src),src=NULL;
+	for(size_t i=0;;i++){
+		int nr=fat_dir_nth(fat_file_node(dir),i,&de);
+		if(nr==ENOENT)break;
+		if(nr){r=nr;goto out;}
+		if(!memcmp(de.short_name,"DST     TXT",11))owners++;
+	}
+	for(size_t i=0;;i++){
+		int nr=fat_dir_nth(fat_file_node(subb),i,&de);
+		if(nr==ENOENT)break;
+		if(nr){r=nr;goto out;}
+		if(!memcmp(de.short_name,"CROSS   TXT",11))owners++;
+	}
+	if(!fat_test_check(
+		owners==2,
+		"replacement leaves exactly one short-name owner per destination"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(nope)file_unref(nope);
+	if(keep)file_unref(keep);
+	if(subb)file_unref(subb);
+	if(suba)file_unref(suba);
+	if(victim)file_unref(victim);
+	if(src)file_unref(src);
+	if(first)file_unref(first);
+	if(second)file_unref(second);
+	if(other)file_unref(other);
+	return r;
+}
+
+int fat_test_aliases(file*root){
+	static const char cjk_name[]="\xe6\xaa\x94" "\xe6\xa1\x88.txt";
+	file*dir=NULL,*renames=NULL,*fo=NULL;
+	uint8_t seen[11][11];
+	size_t seen_count=0;
+	int r=0;
+	r=file_create(root,&dir,"ALIASES",FILE_RW|FILE_DIR,0700);
+	if(r)return r;
+	if((r=fat_test_alias_expect(
+		dir,"UPPER.TXT","UPPER   TXT",false,
+		"an upper-case 8.3 name uses no LFN or tail"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,"lower.txt","LOWER   TXT",true,
+		"a lower-case 8.3 name is not forced to a numeric tail"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,"MiXeD.TxT","MIXED   TXT",true,
+		"a mixed-case 8.3 name keeps an LFN without a numeric tail"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,"a b.txt","AB~1    TXT",true,
+		"spaces are skipped before the Linux numeric tail"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,"a[b.txt","A_B~1   TXT",true,
+		"replaced characters start a Linux numeric tail"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,"a]b.txt","A_B~2   TXT",true,
+		"numeric tails increment after the base"
+	)))goto out;
+	if((r=fat_test_alias_expect(
+		dir,cjk_name,"__~1    TXT",true,
+		"non-ASCII characters map once per codepoint"
+	)))goto out;
+	for(unsigned i=0;i<11U;i++){
+		char name[64];
+		snprintf(name,sizeof(name),"collision-name-%02u.txt",i);
+		if((r=file_create(dir,&fo,name,FILE_RW,0600)))goto out;
+		fat_node*node=fat_file_node(fo);
+		if(i<9U){
+			char expected[12];
+			memset(expected,' ',11);
+			memcpy(expected,"COLLIS~",7);
+			expected[7]=(char)('1'+i);
+			memcpy(expected+8,"TXT",3);
+			if(!fat_test_check(
+				node&&!memcmp(node->short_name,expected,11)&&
+				node->lfn_count>0,
+				"colliding long names allocate the next Linux ~N alias"
+			)){r=EIO;goto out;}
+		}else{
+			bool hex=node!=NULL,ok;
+			for(unsigned k=2;hex&&k<6U;k++){
+				uint8_t c=node->short_name[k];
+				if(!(
+					(c>='0'&&c<='9')||(c>='A'&&c<='F')
+				))hex=false;
+			}
+			ok=node&&hex&&node->short_name[0]=='C'&&
+				node->short_name[1]=='O'&&node->short_name[6]=='~'&&
+				node->short_name[7]>='1'&&node->short_name[7]<='8'&&
+				!memcmp(node->short_name+8,"TXT",3)&&node->lfn_count>0;
+			if(!fat_test_check(
+				ok,
+				"after nine aliases the Linux four-hex fallback is used"
+			)){r=EIO;goto out;}
+		}
+		for(size_t k=0;k<seen_count;k++)if(
+			!memcmp(seen[k],node->short_name,11)
+		){
+			fat_test_check(false,"long-name aliases stay unique");
+			r=EIO;
+			goto out;
+		}
+		memcpy(seen[seen_count++],node->short_name,11);
+		file_unref(fo),fo=NULL;
+		if((r=file_lookup(dir,&fo,name,FILE_READ)))goto out;
+		file_unref(fo),fo=NULL;
+	}
+	if((r=file_create(dir,&renames,"RENAMES",FILE_RW|FILE_DIR,0700)))goto out;
+	if((r=fat_test_rename_cycle(
+		renames,"foo.txt","FOO.TXT",
+		"case-only rename foo.txt <-> FOO.TXT"
+	)))goto out;
+	if((r=fat_test_rename_cycle(
+		renames,"a.b","A.B",
+		"case-only rename a.b <-> A.B"
+	)))goto out;
+	if((r=fat_test_rename_cycle(
+		renames,".foo",".FOO",
+		"leading-dot case-only rename .foo <-> .FOO"
+	)))goto out;
+	if((r=fat_test_rename_cycle(
+		renames,"a.verylongext","A.VERYLONGEXT",
+		"long-extension case-only rename"
+	)))goto out;
+	if((r=fat_test_rename_replace(renames)))goto out;
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(renames)file_unref(renames);
+	if(dir)file_unref(dir);
 	return r;
 }
 

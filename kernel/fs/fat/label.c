@@ -7,7 +7,6 @@ typedef enum fat_label_offset{
 	FAT_LABEL_EXT_SIGNATURE_32=66,
 	FAT_LABEL_BPB_16=43,
 	FAT_LABEL_BPB_32=71,
-	FAT_LABEL_BACKUP_BOOT=50,
 }fat_label_offset;
 
 static int find_label(fat_super*sb,uint32_t*index,uint32_t*vacant,uint8_t entry[32]){
@@ -131,15 +130,11 @@ int fat_set_label(filesystem*fs,const char*label){
 		primary=true;
 	}
 	if(sb->kind==FAT_KIND_32){
-		backup_sector=fat_get_le16(boot+FAT_LABEL_BACKUP_BOOT);
-		if(backup_sector&&backup_sector!=UINT16_MAX){
-			if(backup_sector>=sb->reserved_sectors){
-				r=EIO;
-				goto out;
-			}
+		backup_sector=sb->backup_boot;
+		if(backup_sector){
 			if((r=fat_raw_read(sb,(uint64_t)backup_sector*sb->bytes_per_sector,backup,sizeof(backup))))goto out;
 			memcpy(old_backup,backup,sizeof(backup));
-			if(backup[signature]==0x29){
+			if(backup[510]==0x55&&backup[511]==0xaa&&backup[signature]==0x29){
 				memcpy(backup+offset,length?encoded:(const uint8_t*)"NO NAME    ",11);
 				secondary=true;
 			}
@@ -162,7 +157,7 @@ rollback:
 	if(primary)fat_raw_write_recovery(sb,0,old_boot,sizeof(old_boot));
 	if(secondary)fat_raw_write_recovery(sb,(uint64_t)backup_sector*sb->bytes_per_sector,old_backup,sizeof(old_backup));
 	sb->recovery_depth--;
-	sb->read_only=true,sb->failed=true;
+	fat_io_error(sb,r);
 out:
 	mutex_unlock(&sb->lock);
 	return r;

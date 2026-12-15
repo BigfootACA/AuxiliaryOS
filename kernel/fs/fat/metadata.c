@@ -252,7 +252,7 @@ int fat_file_set_metadata(file*fo,const file_metadata*metadata){
 		raw[FAT_DIRENT_BIRTH_CENTISECONDS]=fraction;
 	}
 	r=fat_dir_slot_write(sb,&parent,node->dir_index,raw);
-	if(r)sb->read_only=true,sb->failed=true;
+	if(r)fat_io_error(sb,r);
 	else node->attr=attr,fo->mode=fat_node_mode(node);
 out:
 	mutex_unlock(&sb->lock);

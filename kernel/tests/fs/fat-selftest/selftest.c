@@ -369,6 +369,7 @@ static int fat_test_fat12_suite(unsigned fail_after){
 	if(unlikely((r=fat_test_cross_cluster(mount->root))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_sparse(mount->root))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_lfn(mount->root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_aliases(mount->root))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_unlink_open(mount->root))!=0))goto mounted_out;
 	if(unlikely((r=fat_test_rename(mount->root))!=0))goto mounted_out;
 	flushes=td->flushes;

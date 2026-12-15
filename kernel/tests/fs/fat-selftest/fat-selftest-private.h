@@ -31,10 +31,14 @@ struct fat_test_disk{
 	bool fail_write;
 	bool fail_write_once;
 	bool fail_write_partial_once;
+	bool cancel_write_once;
 	bool fail_read;
+	bool fail_read_enomem;
 	sector_t fail_write_sector;
 	sector_t fail_read_sector;
 	sector_t fail_write_from;
+	sector_t crash_write_sector;
+	unsigned crash_write_count;
 };
 
 struct fat_test_mount{
@@ -47,6 +51,10 @@ extern size_t fat_test_failed;
 extern bool fat_test_check(bool ok,const char*what);
 extern void fat_test_disk_destroy(fat_test_disk*td);
 extern int fat_test_disk_init(fat_test_disk*td,fat_kind kind);
+extern int fat_test_disk_init_geometry(
+	fat_test_disk*td,fat_kind kind,uint32_t total,uint32_t spf,
+	uint16_t reserved,uint16_t root_entries,uint8_t fats
+);
 extern int fat_test_disk_logfs(fat_test_disk*td);
 extern int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_t value);
 extern int fat_test_image_entry_get(fat_test_disk*td,fat_kind kind,unsigned copy,uint32_t cluster,uint32_t*value);
@@ -69,6 +77,7 @@ extern int fat_test_fat12_entries(fat_test_mount*mount);
 extern int fat_test_cross_cluster(file*root);
 extern int fat_test_sparse(file*root);
 extern int fat_test_lfn(file*root);
+extern int fat_test_aliases(file*root);
 extern int fat_test_unlink_open(file*root);
 extern int fat_selftest(void);
 extern int fat_test_truncated(void);

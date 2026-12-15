@@ -12,19 +12,50 @@ entry. A shrinking truncate publishes the shorter size before zeroing the
 tail and releasing clusters. A rename publishes the new directory entry
 before removing the old one; an overwrite publishes the new source entry and
 only then removes the victim. The new short entry temporarily carries the
-reserved attribute bit 0x40 as a transaction marker.
+reserved attribute bit 0x40 as a transaction marker. A zero-length move also
+records its source directory slot in that marked entry, since no cluster chain
+ties the two names together.
 
-On a dirty read-write mount, the driver treats FAT copy 1 as authoritative,
-repairs the other FAT copies, resolves duplicate references in favour of a
-marked rename entry, removes unmarked duplicates, clears published
-zero-length chains, trims chains longer than the published file size, repairs
-the `..` entry of retained moved directories, removes orphaned LFN slot
-groups, reclaims clusters that no directory entry references, recounts free
-space, and refreshes FSInfo. A same-name marker with an unmarked victim is
-treated as an aborted overwrite and the victim is retained. The volume
-remains dirty while it is mounted and is marked clean only after a successful
-clean unmount. A failed media write stops further writes, poisons the mount
-so `fsync` reports the error, and leaves the volume dirty for recovery.
+That ordering currently relies on synchronous block completion of each write.
+Explicit data-to-FAT and FAT-to-directory PREFLUSH/FUA barriers require the
+block layer work in `land3/blockplug`; until it lands, hardware with a
+reordering write cache is not covered by this crash-safety contract.
+
+On a dirty read-write mount, the driver first reconciles FAT12 split entries
+(12-bit entries straddling a storage block) before treating the active FAT as
+authoritative and repairing the other copies. Split entries are published low
+byte first: when the active copy differs from a mirror only in that first
+byte, recovery rolls the active entry back to the mirror value; otherwise it
+keeps the completed active entry and repairs the mirrors. A single-FAT FAT12
+volume cannot recover a torn publication without a mirror, so it mounts
+read-only. The driver then repairs the remaining FAT copies and runs recovery
+in three passes. The first pass walks the directory tree with an explicit heap
+stack and records each entry, including zero-length owners, as a compact name
+hash plus directory and slot indices, clearing published zero-length chains as
+it goes. The second pass resolves conflicts: duplicate short names drop a
+marked entry when an unmarked owner exists; duplicate cluster chains keep the
+marked entry; a marked long name removes unmarked duplicates when the names
+match; and a zero-length transaction entry removes its recorded unmarked
+source. Surviving transaction markers are cleared, and a zero-length marker
+restores the entry's zero start and size. The third pass rolls forward: it trims
+chains longer than the published file size, repairs a torn last entry in a
+directory chain by writing end-of-chain, repairs the `..` entry of moved
+directories, removes orphaned LFN slot groups, reclaims clusters that no
+retained directory entry references, and recounts free space. A same-name
+marker whose short alias collides with an unmarked owner is rolled back by
+dropping the marker, so a case-only rename or same-alias overwrite keeps the
+old owner. When the short aliases differ, the marked long name rolls forward
+and the unmarked duplicate is removed. The commit point is removal of the
+old source entry (and the victim for a replacement); a crash before that
+point may roll back the marked destination. The volume remains dirty while it
+is mounted and is marked clean only after a successful clean unmount. A
+failed media write
+stops further writes, poisons the mount so `fsync` reports the error, logs
+the first transition to read-only/failed state (and an unmount of that
+volume), and leaves the volume dirty for recovery.
+
+Recovery does not rewrite FSInfo. It recounts free space in memory and
+publishes that count only when the filesystem is synced or cleanly unmounted.
 
 The `norecovery` mount option refuses a writable mount of a dirty volume with
 `EUCLEAN` before anything is written, so that nothing is repaired unasked. A
@@ -39,6 +70,11 @@ This gives the following recovery contract:
   repairs (synchronising FAT copies and reclaiming unreferenced clusters).
   Data and directory entries whose `fsync()` completed before the power cut
   must remain present.
+- Recovery is bounded to 128 nested directory levels and a node limit that
+  scales with the volume (directory slots in its data clusters plus the
+  FAT12/16 root entries, with a floor of 65536); a dirty volume beyond
+  either limit is refused with `EIO`, logs the reason, and is left dirty
+  rather than overrunning kernel memory or the stack.
 - A raw `fsck.fat -n` run before the AuxOS recovery mount may report
   `FATs differ`, lost clusters, or duplicate references. That is the expected
   pre-recovery state of a two-FAT volume interrupted between updates.

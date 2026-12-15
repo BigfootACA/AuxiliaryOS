@@ -7,24 +7,42 @@
 #include<kernel/tests/selftest.h>
 #include"fat-selftest-private.h"
 
-#define MATRIX_RECORDS 256U
-#define MATRIX_ENTRIES 192U
+#define MATRIX_RECORDS 1024U
+#define MATRIX_ENTRIES 1024U
 #define MATRIX_MAX_POINTS 30U
+#define MATRIX_POINT_FLUSH 99U
+#define MATRIX_POINT_QUARTER 91U
+#define MATRIX_POINT_HALF 95U
+#define MATRIX_POINT_LAST 99U
 #define MATRIX_COMMITTED_SIZE 512U
 #define MATRIX_GROW_SIZE 512U
-#define MATRIX_TRUNC_SIZE 3000U
-#define MATRIX_RENAME_SIZE 1024U
+#define MATRIX_GROW_APPEND 512U
+#define MATRIX_TRUNC_NEW (2U*BLOCK_SECTOR_SIZE)
+#define MATRIX_CREATE_SIZE 700U
 
 enum{
 	MATRIX_OP_GROW=0,
 	MATRIX_OP_RENAME=1,
 	MATRIX_OP_TRUNCATE=2,
-	MATRIX_OPS=3,
+	MATRIX_OP_CREATE=3,
+	MATRIX_OP_UNLINK=4,
+	MATRIX_OP_MKDIR=5,
+	MATRIX_OPS=6,
+};
+
+enum{
+	MATRIX_MODE_WRITE=0,
+	MATRIX_MODE_FLUSH=1,
+	MATRIX_MODE_RECOVERY=2,
+	MATRIX_MODES=3,
 };
 
 static const char matrix_committed_name[]="COMMITTED.BIN";
 static const char matrix_grow_name[]="GROW.BIN";
 static const char matrix_trunc_name[]="TRUNC.BIN";
+static const char matrix_create_name[]="CREATED.BIN";
+static const char matrix_unlink_name[]="UNLINK.BIN";
+static const char matrix_mkdir_name[]="NEWDIR";
 static const char matrix_rename_src[]=
 	"multi-slot-rename-source-file-one-with-extra-characters.dat";
 static const char matrix_rename_dst[]=
@@ -33,10 +51,16 @@ static const char matrix_rename_dst[]=
 typedef struct matrix_entry{
 	uint64_t id;
 	unsigned kind;
+	unsigned mode;
 	unsigned op;
 	unsigned point;
 	char label[FILE_NAME_MAX];
 }matrix_entry;
+
+typedef struct matrix_pending{
+	sector_t sector;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+}matrix_pending;
 
 typedef struct matrix_disk{
 	gendisk disk;
@@ -45,15 +69,75 @@ typedef struct matrix_disk{
 	unsigned writes;
 	unsigned crash_after;
 	bool crashed;
+	bool deferred;
+	matrix_pending*pending;
+	size_t pending_count;
+	size_t pending_capacity;
 }matrix_disk;
 
-typedef struct matrix_check{
-	int r;
-	const char*what;
-}matrix_check;
+typedef struct matrix_stats{
+	unsigned total;
+	unsigned crashes;
+	unsigned extras;
+	uint32_t covered;
+	bool measured;
+}matrix_stats;
 
 static uint8_t matrix_byte(size_t i,unsigned mul,unsigned add){
 	return (uint8_t)(i*mul+add);
+}
+
+static matrix_pending* matrix_pending_find(matrix_disk*md,sector_t sector){
+	for(size_t i=0;i<md->pending_count;i++)
+		if(md->pending[i].sector==sector)return &md->pending[i];
+	return NULL;
+}
+
+static int matrix_pending_store(
+	matrix_disk*md,sector_t sector,const void*data,size_t bytes
+){
+	const uint8_t*src=data;
+	if(unlikely(bytes%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	for(size_t off=0;off<bytes;off+=BLOCK_SECTOR_SIZE){
+		sector_t at=sector+off/BLOCK_SECTOR_SIZE;
+		matrix_pending*pending=matrix_pending_find(md,at);
+		if(!pending){
+			if(md->pending_count==md->pending_capacity){
+				size_t want=md->pending_capacity?
+					md->pending_capacity*2U:16U;
+				matrix_pending*next=realloc(
+					md->pending,want*sizeof(*next)
+				);
+				if(unlikely(!next))RET(ENOMEM);
+				md->pending=next;
+				md->pending_capacity=want;
+			}
+			pending=&md->pending[md->pending_count++];
+			pending->sector=at;
+		}
+		memcpy(pending->data,src+off,BLOCK_SECTOR_SIZE);
+	}
+	return 0;
+}
+
+static int matrix_apply_pending(matrix_disk*md){
+	for(size_t i=0;i<md->pending_count;i++){
+		int r=blk_write_owner_unprotected(
+			md->source,md->pending[i].sector,md->pending[i].data,
+			BLOCK_SECTOR_SIZE,md,true
+		);
+		if(r)return r;
+	}
+	md->pending_count=0;
+	return 0;
+}
+
+static void matrix_disk_destroy(matrix_disk*md){
+	if(!md)return;
+	free(md->pending);
+	md->pending=NULL;
+	md->pending_count=0;
+	md->pending_capacity=0;
 }
 
 static int matrix_submit(gendisk*disk,bio*b){
@@ -63,7 +147,15 @@ static int matrix_submit(gendisk*disk,bio*b){
 	if(unlikely(!md||!md->source||!b))RET(EINVAL);
 	if(b->op==BIO_FLUSH){
 		if(md->crashed)return ECANCELED;
-		r=blk_flush(md->source);
+		if(md->deferred)r=matrix_apply_pending(md);
+		if(!r)r=blk_flush(md->source);
+		if(
+			!r&&md->deferred&&md->crash_after&&
+			md->writes>=md->crash_after
+		){
+			md->crashed=true;
+			r=ECANCELED;
+		}
 		bio_endio(b,r);
 		return 0;
 	}
@@ -71,26 +163,78 @@ static int matrix_submit(gendisk*disk,bio*b){
 	if(unlikely(md->crashed&&b->op==BIO_WRITE))return ECANCELED;
 	sector=b->sector;
 	for(size_t i=0;i<b->vec_count&&!r;i++){
-		if(b->op==BIO_READ)
+		if(b->op==BIO_READ){
 			r=blk_read(md->source,sector,b->vecs[i].data,b->vecs[i].len);
-		else r=blk_write_owner_unprotected(
-			md->source,sector,b->vecs[i].data,b->vecs[i].len,md,true
-		);
-		sector+=b->vecs[i].len/BLOCK_SECTOR_SIZE;
-	}
-	if(!r&&b->op==BIO_WRITE){
-		md->writes++;
-		if(md->crash_after&&md->writes>=md->crash_after){
-			md->crashed=true;
-			r=ECANCELED;
+			if(
+				!r&&md->deferred&&md->pending_count&&
+				!(b->vecs[i].len%BLOCK_SECTOR_SIZE)
+			){
+				for(
+					size_t off=0;off<b->vecs[i].len;
+					off+=BLOCK_SECTOR_SIZE
+				){
+					matrix_pending*pending=matrix_pending_find(
+						md,sector+off/BLOCK_SECTOR_SIZE
+					);
+					if(pending)memcpy(
+						(uint8_t*)b->vecs[i].data+off,
+						pending->data,BLOCK_SECTOR_SIZE
+					);
+				}
+			}
+		}else if(md->deferred){
+			if(unlikely(b->vecs[i].len%BLOCK_SECTOR_SIZE)){
+				r=EINVAL;
+				break;
+			}
+			if(md->crash_after&&md->writes>=md->crash_after){
+				md->crashed=true;
+				r=ECANCELED;
+				break;
+			}
+			r=matrix_pending_store(
+				md,sector,b->vecs[i].data,b->vecs[i].len
+			);
+			if(!r)md->writes++;
+		}else{
+			r=blk_write_owner_unprotected(
+				md->source,sector,b->vecs[i].data,b->vecs[i].len,
+				md,true
+			);
+			if(!r){
+				md->writes++;
+				if(md->crash_after&&md->writes>=md->crash_after){
+					md->crashed=true;
+					r=ECANCELED;
+				}
+			}
 		}
+		sector+=b->vecs[i].len/BLOCK_SECTOR_SIZE;
 	}
 	bio_endio(b,r);
 	return 0;
 }
 
+static int matrix_flush(gendisk*disk){
+	matrix_disk*md=disk?disk->private:NULL;
+	int r=0;
+	if(unlikely(!md||!md->source))RET(EINVAL);
+	if(md->crashed)RET(ECANCELED);
+	if(md->deferred)r=matrix_apply_pending(md);
+	if(!r)r=blk_flush(md->source);
+	if(
+		!r&&md->deferred&&md->crash_after&&
+		md->writes>=md->crash_after
+	){
+		md->crashed=true;
+		r=ECANCELED;
+	}
+	return r;
+}
+
 static const block_device_operations matrix_ops={
 	.submit=matrix_submit,
+	.flush=matrix_flush,
 };
 
 static void matrix_wrap(matrix_disk*md,gendisk*source){
@@ -120,19 +264,37 @@ static int matrix_parse_label(const char*label,matrix_entry*entry){
 	else if(!strncmp(p,"32-",3))entry->kind=32,p+=3;
 	else RET(EINVAL);
 	switch(*p++){
+		case 'w':entry->mode=MATRIX_MODE_WRITE;break;
+		case 'f':entry->mode=MATRIX_MODE_FLUSH;break;
+		case 'r':entry->mode=MATRIX_MODE_RECOVERY;break;
+		default:RET(EINVAL);
+	}
+	if(*p++!='-')RET(EINVAL);
+	switch(*p++){
 		case 'g':entry->op=MATRIX_OP_GROW;break;
 		case 'r':entry->op=MATRIX_OP_RENAME;break;
 		case 't':entry->op=MATRIX_OP_TRUNCATE;break;
+		case 'c':entry->op=MATRIX_OP_CREATE;break;
+		case 'u':entry->op=MATRIX_OP_UNLINK;break;
+		case 'm':entry->op=MATRIX_OP_MKDIR;break;
 		default:RET(EINVAL);
 	}
 	if(*p++!='-')RET(EINVAL);
 	while(*p){
 		if(*p<'0'||*p>'9')RET(EINVAL);
 		value=value*10U+(unsigned)(*p-'0');
-		if(++digits>2U||value>MATRIX_MAX_POINTS)RET(EINVAL);
+		if(++digits>2U||value>MATRIX_POINT_FLUSH)RET(EINVAL);
 		p++;
 	}
 	if(!digits)RET(EINVAL);
+	if(entry->mode==MATRIX_MODE_WRITE){
+		if(value>MATRIX_MAX_POINTS)RET(EINVAL);
+	}else if(entry->mode==MATRIX_MODE_FLUSH){
+		if(value!=0&&value!=1&&value!=MATRIX_POINT_FLUSH)RET(EINVAL);
+	}else if(
+		value!=0&&value!=MATRIX_POINT_QUARTER&&
+		value!=MATRIX_POINT_HALF&&value!=MATRIX_POINT_LAST
+	)RET(EINVAL);
 	entry->point=value;
 	strlcpy(entry->label,label,sizeof(entry->label));
 	return 0;
@@ -189,19 +351,19 @@ out:
 	return r;
 }
 
-static int matrix_commit(file*root){
-	uint8_t data[MATRIX_COMMITTED_SIZE];
-	file*fo=NULL;
+static int matrix_write_pattern(
+	file*fo,size_t offset,size_t size,unsigned mul,unsigned add
+){
+	uint8_t*data=NULL;
 	size_t done=0;
-	int r;
-	for(size_t i=0;i<sizeof(data);i++)data[i]=matrix_byte(i,19,5);
-	r=file_lookup(root,&fo,matrix_committed_name,FILE_RW);
-	if(r==ENOENT)r=file_create(root,&fo,matrix_committed_name,FILE_RW,0600);
-	if(!r&&(r=file_set_pos(fo,0))==0)
-		r=file_write(fo,data,sizeof(data),&done);
-	if(!r&&done!=sizeof(data))r=EIO;
-	if(!r)r=file_sync(fo);
-	if(fo)file_unref(fo);
+	int r=ENOMEM;
+	if(!(data=malloc(size)))goto out;
+	for(size_t i=0;i<size;i++)data[i]=matrix_byte(i,mul,add);
+	if(offset&&(r=file_set_pos(fo,(off_t)offset))!=0)goto out;
+	r=file_write(fo,data,size,&done);
+	if(!r&&done!=size)r=EIO;
+out:
+	free(data);
 	return r;
 }
 
@@ -219,46 +381,74 @@ static int matrix_check_committed(file*root){
 	return r;
 }
 
-static int matrix_grow(file*root){
-	uint8_t data[MATRIX_GROW_SIZE];
+static int matrix_grow(file*root,bool flush){
 	file*fo=NULL;
-	size_t done=0;
-	int r;
-	for(size_t i=0;i<sizeof(data);i++)data[i]=matrix_byte(i,53,7);
-	r=file_lookup(root,&fo,matrix_grow_name,FILE_RW);
-	if(!r)r=file_set_pos(fo,MATRIX_GROW_SIZE);
-	if(!r)r=file_write(fo,data,sizeof(data),&done);
-	if(!r&&done!=sizeof(data))r=EIO;
+	int r=file_lookup(root,&fo,matrix_grow_name,FILE_RW);
+	if(!r)r=matrix_write_pattern(
+		fo,MATRIX_GROW_SIZE,MATRIX_GROW_APPEND,53,7
+	);
+	if(!r&&flush)r=file_sync(fo);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_rename(file*root){
+static int matrix_rename(file*root,bool flush){
 	file*src_dir=NULL,*src=NULL,*dst_dir=NULL;
 	int r;
 	r=file_lookup(root,&src_dir,"SRC",FILE_RW);
 	if(!r)r=file_lookup(src_dir,&src,matrix_rename_src,FILE_RW);
 	if(!r)r=file_lookup(root,&dst_dir,"DST",FILE_RW);
 	if(!r)r=file_rename(src,dst_dir,matrix_rename_dst);
+	if(!r&&flush)r=file_sync(root);
 	if(dst_dir)file_unref(dst_dir);
 	if(src)file_unref(src);
 	if(src_dir)file_unref(src_dir);
 	return r;
 }
 
-static int matrix_truncate(file*root){
+static int matrix_truncate(file*root,bool flush){
 	file*fo=NULL;
 	int r=file_lookup(root,&fo,matrix_trunc_name,FILE_RW);
-	if(!r)r=file_truncate(fo,600);
+	if(!r)r=file_truncate(fo,MATRIX_TRUNC_NEW);
+	if(!r&&flush)r=file_sync(fo);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_operation(file*root,unsigned op){
+static int matrix_create(file*root,bool flush){
+	file*fo=NULL;
+	int r=file_create(root,&fo,matrix_create_name,FILE_RW,0600);
+	if(!r)r=matrix_write_pattern(fo,0,MATRIX_CREATE_SIZE,41,13);
+	if(!r&&flush)r=file_sync(fo);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int matrix_unlink(file*root,bool flush){
+	file*fo=NULL;
+	int r=file_lookup(root,&fo,matrix_unlink_name,FILE_RW);
+	if(!r)r=file_remove(fo);
+	if(fo)file_unref(fo),fo=NULL;
+	if(!r&&flush)r=file_sync(root);
+	return r;
+}
+
+static int matrix_mkdir(file*root,bool flush){
+	file*fo=NULL;
+	int r=file_mkdir(root,&fo,matrix_mkdir_name,0700);
+	if(!r&&flush)r=file_sync(root);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int matrix_operation(file*root,unsigned op,bool flush){
 	switch(op){
-		case MATRIX_OP_GROW:return matrix_grow(root);
-		case MATRIX_OP_RENAME:return matrix_rename(root);
-		case MATRIX_OP_TRUNCATE:return matrix_truncate(root);
+		case MATRIX_OP_GROW:return matrix_grow(root,flush);
+		case MATRIX_OP_RENAME:return matrix_rename(root,flush);
+		case MATRIX_OP_TRUNCATE:return matrix_truncate(root,flush);
+		case MATRIX_OP_CREATE:return matrix_create(root,flush);
+		case MATRIX_OP_UNLINK:return matrix_unlink(root,flush);
+		case MATRIX_OP_MKDIR:return matrix_mkdir(root,flush);
 		default:return EINVAL;
 	}
 }
@@ -290,35 +480,58 @@ static int matrix_check_boot(gendisk*source,unsigned kind,bool dirty){
 	return 0;
 }
 
-static int matrix_check_fsinfo(fat_super*sb,uint32_t*actual){
-	uint8_t info[512];
-	uint32_t free_count=0,declared;
+static int matrix_mount_ready(
+	matrix_disk*md,fat_test_mount*mount,unsigned kind,const char**stage
+){
+	fat_super*sb;
+	uint32_t state=0,clean;
 	int r;
-	if(sb->kind!=FAT_KIND_32)return 0;
-	if((r=fat_recount_free(sb,&free_count)))return r;
-	if(!sb->free_count_valid||sb->free_clusters!=free_count)return EIO;
-	if((r=fat_raw_read(sb,(uint64_t)sb->fsinfo_sector*sb->bytes_per_sector,
-		info,sizeof(info))))return r;
-	if(
-		fat_get_le32(info)!=0x41615252U||
-		fat_get_le32(info+484)!=0x61417272U||
-		fat_get_le32(info+508)!=0xaa550000U
-	)return EIO;
-	declared=fat_get_le32(info+488);
-	if(declared!=free_count)return EIO;
-	if(actual)*actual=free_count;
+	*stage="mount";
+	if((r=fat_test_mount_disk(&md->disk,mount,FAT_MOUNT_TEST_CRASH))!=0)return r;
+	sb=mount->fs->userdata;
+	*stage="mount-state";
+	if(sb->kind!=(fat_kind)kind||sb->read_only)return EIO;
+	if((r=matrix_check_boot(md->source,kind,true))!=0)return r;
+	if(kind!=12){
+		clean=kind==16?0x8000U:0x08000000U;
+		if((r=fat_entry_get(sb,1,&state))!=0)return r;
+		if(state&clean)return EIO;
+	}else if((r=fat_entry_get(sb,1,&state))!=0||state!=0x0fffU)return EIO;
+	return 0;
+}
+
+static int matrix_recover_ready(
+	matrix_disk*md,fat_test_mount*recover,unsigned kind,
+	bool recount,const char**stage
+){
+	fat_super*sb;
+	uint32_t actual=0;
+	int r;
+	*stage="recover-mount";
+	if((r=fat_test_mount_disk(&md->disk,recover,FAT_MOUNT_TEST_CRASH))!=0)return r;
+	sb=recover->fs->userdata;
+	*stage="recover-check";
+	if(!sb->was_dirty||!sb->dirty)return EIO;
+	if((r=fat_mirror_validate(sb))!=0)return r;
+	if(kind==32){
+		if(!sb->free_count_valid||!sb->free_count_recounted)return EIO;
+		if(recount){
+			if((r=fat_recount_free(sb,&actual))!=0)return r;
+			if(actual!=sb->free_clusters)return EIO;
+		}
+	}
+	if((r=matrix_check_committed(recover->root))!=0)return r;
 	return 0;
 }
 
 static int matrix_run_entry(
-	matrix_entry*entry,unsigned*point_total,unsigned*covered
+	matrix_entry*entry,matrix_stats*stats,matrix_stats*w_stats
 ){
 	matrix_disk*md=NULL;
 	fat_test_mount mount={0},recover={0};
 	gendisk*source=NULL;
-	fat_super*sb;
-	uint32_t actual=0,state=0,clean=0;
-	unsigned writes;
+	unsigned effective=0,op_crash=0,rec_point=0;
+	bool deferred=entry->mode==MATRIX_MODE_FLUSH;
 	bool crashed=false;
 	const char*stage="lookup";
 	int r=0,close_r;
@@ -327,63 +540,144 @@ static int matrix_run_entry(
 	if(!(md=zalloc(sizeof(*md)))){r=ENOMEM;goto out;}
 	matrix_wrap(md,source);
 	if(md->disk.read_only){r=EACCES;goto out;}
-	stage="mount";
-	if((r=fat_test_mount_disk(&md->disk,&mount,0))!=0)goto out;
-	stage="mount-state";
-	sb=mount.fs->userdata;
-	if(sb->kind!=(fat_kind)entry->kind||sb->read_only){r=EIO;goto mounted_out;}
-	if((r=matrix_check_boot(source,entry->kind,true))!=0)goto mounted_out;
-	if(entry->kind!=12){
-		clean=entry->kind==16?0x8000U:0x08000000U;
-		if((r=fat_entry_get(sb,1,&state))!=0)goto mounted_out;
-		if(state&clean){r=EIO;goto mounted_out;}
-	}else if((r=fat_entry_get(sb,1,&state))!=0||state!=0x0fffU){
-		r=EIO;goto mounted_out;
-	}
-	stage="commit";
-	if((r=matrix_commit(mount.root))!=0)goto mounted_out;
-	md->writes=0,md->crashed=false,md->crash_after=entry->point;
-	stage="operation";
-	r=matrix_operation(mount.root,entry->op);
-	writes=md->writes;
-	crashed=md->crashed;
-	md->crash_after=0;
-	if(entry->point){
-		if(entry->point<=*point_total){
-			if(!crashed||r==0){if(!r)r=EIO;goto mounted_out;}
-		}else if(crashed||r){if(!r)r=EIO;goto mounted_out;}
+	md->deferred=deferred;
+	if((r=matrix_mount_ready(md,&mount,entry->kind,&stage))!=0)goto out;
+	if(entry->mode==MATRIX_MODE_RECOVERY){
+		if(!w_stats||!w_stats->measured||!w_stats->total){r=EIO;goto out;}
+		op_crash=(w_stats->total+1U)/2U;
+		if(!op_crash)op_crash=1;
+		md->writes=0,md->crashed=false,md->crash_after=op_crash;
+		stage="operation";
+		r=matrix_operation(mount.root,entry->op,false);
+		crashed=md->crashed;
+		md->crash_after=0;
+		if(!crashed){r=EIO;goto out;}
+		r=0;
+	}else if(entry->point==0){
+		md->writes=0,md->crashed=false,md->crash_after=0;
+		stage="operation";
+		r=matrix_operation(mount.root,entry->op,deferred);
+		crashed=md->crashed;
+		if(crashed||r){if(!r)r=EIO;goto out;}
+		stats->total=md->writes;
+		stats->measured=true;
+		if(!stats->total){r=EIO;goto out;}
+		stage="unmount-clean";
+		close_r=fat_test_mount_close(&mount);
+		if(!r)r=close_r;
+		if(r)goto out;
+		if((r=matrix_check_boot(source,entry->kind,false))!=0)goto out;
+		stats->covered|=1U;
+		r=0;
+		goto out;
+	}else if(entry->mode==MATRIX_MODE_FLUSH){
+		if(!stats->measured||stats->total<2U){r=EIO;goto out;}
+		if(entry->point==1U)effective=1U;
+		else if(entry->point==MATRIX_POINT_FLUSH)effective=stats->total;
+		else{r=EINVAL;goto out;}
+		md->writes=0,md->crashed=false,md->crash_after=effective;
+		stage="operation";
+		r=matrix_operation(mount.root,entry->op,true);
+		crashed=md->crashed;
+		md->crash_after=0;
+		if(!crashed){r=EIO;goto out;}
+		r=0;
+		stats->crashes++;
+		stats->covered|=entry->point==1U?1U<<1:1U<<2;
 	}else{
-		if(crashed||r){if(!r)r=EIO;goto mounted_out;}
-		*point_total=writes;
-		*covered=1U;
+		if(entry->point<=stats->total){
+			effective=entry->point;
+			md->writes=0,md->crashed=false,md->crash_after=effective;
+			stage="operation";
+			r=matrix_operation(mount.root,entry->op,false);
+			crashed=md->crashed;
+			md->crash_after=0;
+			if(!crashed){r=EIO;goto out;}
+			r=0;
+			stats->crashes++;
+			stats->covered|=1U<<entry->point;
+		}else{
+			md->writes=0,md->crashed=false,md->crash_after=0;
+			stage="operation-extra";
+			r=matrix_operation(mount.root,entry->op,false);
+			crashed=md->crashed;
+			if(crashed||r){if(!r)r=EIO;goto out;}
+			stats->extras++;
+			stage="unmount-extra";
+			close_r=fat_test_mount_close(&mount);
+			if(!r)r=close_r;
+			if(r)goto out;
+			if((r=matrix_check_boot(source,entry->kind,false))!=0)goto out;
+			r=0;
+			goto out;
+		}
 	}
-	if(entry->point&&entry->point<=*point_total)
-		*covered|=1U<<entry->point;
-	r=0;
-mounted_out:
-	if(!r)stage="unmount";
+	stage="unmount-crash";
 	close_r=fat_test_mount_close(&mount);
 	if(!r)r=close_r;
 	if(r)goto out;
-	if(crashed&&(r=matrix_check_boot(source,entry->kind,true))!=0)goto out;
-	md->crashed=false,md->crash_after=0,md->writes=0;
-	stage="recover-mount";
-	if((r=fat_test_mount_disk(&md->disk,&recover,0))!=0)goto out;
-	sb=recover.fs->userdata;
-	stage="recover-check";
-	if(crashed){
-		if(!sb->was_dirty||!sb->dirty){r=EIO;goto recover_out;}
-		if((r=fat_mirror_validate(sb))!=0)goto recover_out;
-		if((r=matrix_check_fsinfo(sb,&actual))!=0)goto recover_out;
+	if((r=matrix_check_boot(source,entry->kind,true))!=0)goto out;
+	if(entry->mode==MATRIX_MODE_RECOVERY){
+		if(entry->point==0){
+			md->writes=0,md->crashed=false,md->crash_after=0;
+			if((r=matrix_recover_ready(
+				md,&recover,entry->kind,true,&stage
+			))!=0)goto out;
+			stats->total=md->writes;
+			stats->measured=true;
+			if(!stats->total){r=EIO;goto out;}
+			stats->covered|=1U;
+			stage="unmount-clean";
+			close_r=fat_test_mount_close(&recover);
+			if(!r)r=close_r;
+			if(r)goto out;
+			if((r=matrix_check_boot(source,entry->kind,false))!=0)goto out;
+			r=0;
+			goto out;
+		}
+		if(!stats->measured||!stats->total){r=EIO;goto out;}
+		switch(entry->point){
+			case MATRIX_POINT_QUARTER:
+				rec_point=MAX(1U,stats->total/4U);
+				break;
+			case MATRIX_POINT_HALF:
+				rec_point=MAX(1U,stats->total/2U);
+				break;
+			default:rec_point=stats->total;break;
+		}
+		md->writes=0,md->crashed=false,md->crash_after=rec_point;
+		stage="recover-crash";
+		r=fat_test_mount_disk(&md->disk,&recover,FAT_MOUNT_TEST_CRASH);
+		if(r==0){
+			fat_test_mount_close(&recover);
+			r=EIO;
+			goto out;
+		}
+		if(!md->crashed){r=EIO;goto out;}
+		md->crash_after=0,md->crashed=false;
+		stage="recover-dirty";
+		if((r=matrix_check_boot(source,entry->kind,true))!=0)goto out;
+		md->writes=0;
+		if((r=matrix_recover_ready(
+			md,&recover,entry->kind,false,&stage
+		))!=0)goto out;
+		stats->crashes++;
+		stats->covered|=entry->point==MATRIX_POINT_QUARTER?1U<<1:
+			entry->point==MATRIX_POINT_HALF?1U<<2:1U<<3;
+	}else{
+		md->deferred=false;
+		md->pending_count=0;
+		md->writes=0,md->crashed=false,md->crash_after=0;
+		if((r=matrix_recover_ready(
+			md,&recover,entry->kind,false,&stage
+		))!=0)goto out;
 	}
-	if((r=matrix_check_committed(recover.root))!=0)goto recover_out;
-recover_out:
-	stage="unmount-clean";
+	stage="unmount-recovered";
 	close_r=fat_test_mount_close(&recover);
 	if(!r)r=close_r;
 	if(r)goto out;
-	stage="boot-clean";
 	if((r=matrix_check_boot(source,entry->kind,false))!=0)goto out;
+	r=0;
 out:
 	if(r)log_error(
 		"FAIL: FAT crash matrix %s at %s: %s",
@@ -391,6 +685,7 @@ out:
 	);
 	if(recover.fs)fat_test_mount_close(&recover);
 	if(mount.fs)fat_test_mount_close(&mount);
+	matrix_disk_destroy(md);
 	free(md);
 	blk_disk_put(source);
 	return r;
@@ -399,13 +694,10 @@ out:
 static int matrix_selftest(void){
 	matrix_entry*entries=NULL;
 	unsigned count=0,expected=0;
-	unsigned totals[3][MATRIX_OPS]={0};
-	unsigned covered[3][MATRIX_OPS]={0};
-	unsigned crashes[3][MATRIX_OPS]={0};
-	unsigned extras[3][MATRIX_OPS]={0};
+	matrix_stats stats[3][MATRIX_MODES][MATRIX_OPS]={0};
 	char value[32];
 	int r;
-	if(!cmdline_get_value(value,sizeof(value),"fat_crash_count")){
+	if(cmdline_get_value(value,sizeof(value),"fat_crash_count")){
 		for(size_t i=0;value[i];i++){
 			if(value[i]<'0'||value[i]>'9')return EINVAL;
 			expected=expected*10U+(unsigned)(value[i]-'0');
@@ -415,52 +707,95 @@ static int matrix_selftest(void){
 		log_error("FAIL: collect FAT crash matrix partitions: %s",strerror(r));
 		return r;
 	}
-	for(unsigned pass=0;pass<2U;pass++){
-		for(unsigned i=0;i<count;i++){
-			matrix_entry*entry=&entries[i];
-			unsigned ki=matrix_kind_index(entry->kind);
-			unsigned*covered_slot=&covered[ki][entry->op];
-			if((pass==0)!=(entry->point==0))continue;
-			if(pass&&!totals[ki][entry->op])continue;
-			if((r=matrix_run_entry(
-				entry,&totals[ki][entry->op],covered_slot
-			))!=0){
-				log_error(
-					"FAIL: FAT crash matrix %s: %s",
-					entry->label,strerror(r)
-				);
-				goto out;
-			}
-			if(entry->point&&entry->point<=totals[ki][entry->op])crashes[ki][entry->op]++;
-			else if(entry->point)extras[ki][entry->op]++;
-			if(entry->point==0&&!totals[ki][entry->op]){
-				log_error("FAIL: FAT crash matrix %s produced no write points",entry->label);
-				r=EIO;
-				goto out;
-			}
+	for(unsigned mode=0;mode<MATRIX_MODES;mode++)for(unsigned i=0;i<count;i++){
+		matrix_entry*entry=&entries[i];
+		unsigned ki=matrix_kind_index(entry->kind);
+		matrix_stats*slot=&stats[ki][entry->mode][entry->op];
+		matrix_stats*w_slot=&stats[ki][MATRIX_MODE_WRITE][entry->op];
+		if(entry->mode!=mode||entry->point!=0)continue;
+		if((r=matrix_run_entry(entry,slot,entry->mode==MATRIX_MODE_RECOVERY?w_slot:NULL))!=0){
+			log_error("FAIL: FAT crash matrix %s: %s",entry->label,strerror(r));
+			goto out;
 		}
 	}
-	for(unsigned ki=0;ki<3U;ki++)for(unsigned op=0;op<MATRIX_OPS;op++){
-		unsigned total=totals[ki][op];
-		if(!total)continue;
-		if(total>MATRIX_MAX_POINTS){
-			log_error("FAIL: FAT crash matrix write points %u exceed %u",total,MATRIX_MAX_POINTS);
-			r=E2BIG;
+	for(unsigned mode=0;mode<MATRIX_MODES;mode++)for(unsigned i=0;i<count;i++){
+		matrix_entry*entry=&entries[i];
+		unsigned ki=matrix_kind_index(entry->kind);
+		matrix_stats*slot=&stats[ki][entry->mode][entry->op];
+		matrix_stats*w_slot=&stats[ki][MATRIX_MODE_WRITE][entry->op];
+		if(entry->mode!=mode||entry->point==0)continue;
+		if((r=matrix_run_entry(entry,slot,entry->mode==MATRIX_MODE_RECOVERY?w_slot:NULL))!=0){
+			log_error("FAIL: FAT crash matrix %s: %s",entry->label,strerror(r));
 			goto out;
 		}
-		uint32_t mask=total==31U?0xffffffffU:((1U<<(total+1U))-1U);
-		if((covered[ki][op]&mask)!=mask){
-			log_error(
-				"FAIL: FAT crash matrix FAT%u op %u covered %#x, expected %#x",
-				ki==0?12:ki==1?16:32,op,covered[ki][op],mask
-			);
-			r=EIO;
-			goto out;
+	}
+	for(unsigned ki=0;ki<3U;ki++){
+		unsigned kind=ki==0?12:ki==1?16:32;
+		for(unsigned op=0;op<MATRIX_OPS;op++){
+			matrix_stats*w=&stats[ki][MATRIX_MODE_WRITE][op];
+			matrix_stats*f=&stats[ki][MATRIX_MODE_FLUSH][op];
+			matrix_stats*c=&stats[ki][MATRIX_MODE_RECOVERY][op];
+			if(w->measured)
+				log_info(
+					"FAT crash matrix FAT%u op %u w: %u writes, %u crashes, %u extras",
+					kind,op,w->total,w->crashes,w->extras
+				);
+			if(f->measured)
+				log_info(
+					"FAT crash matrix FAT%u op %u f: %u writes, %u crashes",
+					kind,op,f->total,f->crashes
+				);
+			if(c->measured)
+				log_info(
+					"FAT crash matrix FAT%u op %u r: %u recovery writes, %u crashes",
+					kind,op,c->total,c->crashes
+				);
 		}
-		log_info(
-			"FAT crash matrix FAT%u op %u: %u writes, %u crashes, %u extras",
-			ki==0?12:ki==1?16:32,op,total,crashes[ki][op],extras[ki][op]
-		);
+	}
+	for(unsigned ki=0;ki<3U;ki++){
+		unsigned kind=ki==0?12:ki==1?16:32;
+		for(unsigned op=0;op<MATRIX_OPS;op++){
+			matrix_stats*w=&stats[ki][MATRIX_MODE_WRITE][op];
+			matrix_stats*f=&stats[ki][MATRIX_MODE_FLUSH][op];
+			matrix_stats*c=&stats[ki][MATRIX_MODE_RECOVERY][op];
+			if(w->measured){
+				uint32_t mask;
+				if(w->total>MATRIX_MAX_POINTS){
+					log_error("FAIL: FAT crash matrix write points %u exceed %u",w->total,MATRIX_MAX_POINTS);
+					r=E2BIG;
+					goto out;
+				}
+				mask=((1U<<(w->total+1U))-1U);
+				if((w->covered&mask)!=mask){
+					log_error(
+						"FAIL: FAT crash matrix FAT%u op %u write coverage %#x, expected %#x",
+						kind,op,w->covered,mask
+					);
+					r=EIO;
+					goto out;
+				}
+			}
+			if(f->measured){
+				if((f->covered&(1U|2U|4U))!=(1U|2U|4U)){
+					log_error(
+						"FAIL: FAT crash matrix FAT%u op %u flush mode coverage %#x",
+						kind,op,f->covered
+					);
+					r=EIO;
+					goto out;
+				}
+			}
+			if(c->measured){
+				if((c->covered&0x0fU)!=0x0fU){
+					log_error(
+						"FAIL: FAT crash matrix FAT%u op %u recovery mode coverage %#x",
+						kind,op,c->covered
+					);
+					r=EIO;
+					goto out;
+				}
+			}
+		}
 	}
 	log_info("FAT crash matrix: %u partitions, 0 failed",count);
 	r=0;

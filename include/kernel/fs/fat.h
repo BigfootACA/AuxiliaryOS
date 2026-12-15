@@ -9,6 +9,7 @@
 #ifndef _KERNEL_FAT_H
 #define _KERNEL_FAT_H
 #define FAT_MOUNT_NO_RECOVERY (1ULL<<32)
+#define FAT_MOUNT_TEST_CRASH (1ULL<<33)
 #include<kernel/fs/filesystem.h>
 #include<kernel/storage/block.h>
 #ifdef __cplusplus
