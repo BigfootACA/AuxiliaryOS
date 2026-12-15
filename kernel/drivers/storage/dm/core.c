@@ -137,8 +137,8 @@ static int dm_submit(gendisk*disk,bio*b){
 			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE,bio_offset+=chunk;
 		}
 	}
-	if(b->crypt_flags&BIO_CRYPT_DEFAULT_KEY_CONSUMED){
-		b->crypt_flags&=~BIO_CRYPT_DEFAULT_KEY_CONSUMED;
+	if(b->crypt_flags&(BIO_CRYPT_DEFAULT_KEY_CONSUMED|BIO_CRYPT_SKIP_DEFAULT_KEY)){
+		b->crypt_flags&=~(BIO_CRYPT_DEFAULT_KEY_CONSUMED|BIO_CRYPT_SKIP_DEFAULT_KEY);
 		b->crypt_default_key_owner=NULL;
 	}
 	bio_endio(b,error);

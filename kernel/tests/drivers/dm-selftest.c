@@ -481,6 +481,9 @@ static __attribute__((noinline)) void dm_split_skip_test(
 	request.disk=disk;
 	verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),"authorize fscrypt file context");
 	r=submit_bio_wait(&request);
+	if(r!=EEXIST||request.crypt_flags||request.crypt_default_key_owner)
+		log_error("dm split skip returned %d flags=%u owner=%p",
+			r,request.crypt_flags,request.crypt_default_key_owner);
 	verify(r==EEXIST&&!request.crypt_flags&&!request.crypt_default_key_owner,
 		"reject a different default-key target after consuming the parent marker");
 	bio_crypt_free_ctx(&request);

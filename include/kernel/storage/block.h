@@ -270,6 +270,7 @@ struct blk_plug{
 	request*head,*tail;
 	task*owner;
 	blk_plug*parent;
+	unsigned count;
 };
 
 struct queue_limits{
@@ -494,6 +495,12 @@ extern void blk_disk_identity_put(gendisk*disk);
 extern void bio_endio(bio*bio,int status);
 extern int submit_bio(bio*bio);
 extern int submit_bio_wait(bio*bio);
+#ifdef CONFIG_FULL_SELFTEST
+extern bool blk_test_sched_enabled(void);
+extern void blk_test_set_sched_off(bool off);
+extern void blk_test_set_bio_endio_hook(void(*hook)(bio*,void*),void*context);
+extern void blk_test_set_nested_wait_hook(void(*hook)(void));
+#endif
 extern int blk_crypto_init_key(
 	blk_crypto_key*key,const uint8_t*key_bytes,size_t key_size,
 	blk_crypto_key_type key_type,blk_crypto_mode_num crypto_mode,
@@ -639,6 +646,8 @@ extern int blk_disk_enter_io(gendisk*disk);
 extern int blk_disk_enter_tree(gendisk*disk);
 extern void blk_disk_exit_tree(gendisk*disk);
 extern void blk_disk_exit_io(gendisk*disk);
+extern void blk_disk_pin_io(gendisk*disk);
+extern void blk_disk_unpin_io(gendisk*disk);
 extern int blk_parse_partitions(gendisk*disk);
 extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);
 extern void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats);
@@ -647,6 +656,12 @@ extern void blk_disk_stats_unpublish(gendisk*disk);
 #ifdef CONFIG_FULL_SELFTEST
 extern uint64_t blk_stat_test_ticks_to_milliseconds(
 	uint64_t ticks,uint64_t frequency);
+extern void blk_test_set_queue_wake_hook(
+	void(*hook)(request_queue*,bool,void*),void*context
+);
+extern void blk_test_set_finish_bio_hook(
+	void(*hook)(bio*,void*),void*context
+);
 #endif
 
 #ifdef __cplusplus

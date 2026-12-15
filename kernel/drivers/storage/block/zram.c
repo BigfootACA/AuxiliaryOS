@@ -259,7 +259,7 @@ static int zram_copy_from_bio(const bio*b,size_t offset,void*out,size_t len){
 		bio_vec*vec=&b->vecs[i];
 		if(skip>=vec->len){skip-=vec->len;continue;}
 		size_t n=MIN(vec->len-skip,len-copied);
-		memcpy((uint8_t*)out+copied,(uint8_t*)vec->data+skip,n);
+		memcpy((uint8_t*)out+copied,(uint8_t*)bio_vec_data(vec)+skip,n);
 		copied+=n,skip=0;
 	}
 	return copied==len?0:EIO;
@@ -272,7 +272,7 @@ static int zram_copy_to_bio(const bio*b,size_t offset,const void*in,size_t len){
 		bio_vec*vec=&b->vecs[i];
 		if(skip>=vec->len){skip-=vec->len;continue;}
 		size_t n=MIN(vec->len-skip,len-copied);
-		memcpy((uint8_t*)vec->data+skip,(const uint8_t*)in+copied,n);
+		memcpy((uint8_t*)bio_vec_data(vec)+skip,(const uint8_t*)in+copied,n);
 		copied+=n,skip=0;
 	}
 	return copied==len?0:EIO;

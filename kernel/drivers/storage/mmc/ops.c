@@ -177,11 +177,12 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		&sync.done,mmc_request_timeout_ms
 	);
 	if(wait_result==ETIMEDOUT){
-		bool canceled=false;
-		int cancel=host->ops->cancel_request(host,&local);
-		canceled=cancel==0||cancel==EBUSY;
+		if(host->ops->cancel_request)
+			(void)host->ops->cancel_request(host,&local);
+		else log_warn("MMC host %s cannot cancel timed out request",
+			host->name?:"?");
 		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
-		if(canceled)return ETIMEDOUT;
+		return ETIMEDOUT;
 	}else if(wait_result!=0)
 		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
 	if(request->cmd->error)return request->cmd->error;
