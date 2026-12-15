@@ -176,8 +176,12 @@ static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration,
 
 int usb_set_authorized(usb_device*udev,bool allowed){
 	/* The configuration guard excludes probe, claims and concurrent I/O. */
-	return usb_set_configuration_impl(udev,0,false,
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_set_configuration_impl(udev,0,false,
 		allowed?ALLOW_DEVICE:BLOCK_DEVICE);
+	device_handoff_mutation_end();
+	return r;
 }
 
 int usb_set_configuration(usb_device*udev,uint8_t configuration){
