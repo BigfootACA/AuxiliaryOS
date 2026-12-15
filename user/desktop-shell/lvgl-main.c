@@ -5759,6 +5759,67 @@ static int shell_evdev_event(
 	return controller?1:0;
 }
 
+struct shell_handheld_focus_wait{
+	shell_state*state;
+	int bus;
+};
+
+static void shell_handheld_focus_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	(void)bus;(void)subscription;(void)message;(void)userdata;
+}
+
+static uint64_t shell_handheld_focus_now(void*opaque){
+	(void)opaque;
+	return shell_now_ms();
+}
+
+static int shell_handheld_focus_window(
+	void*opaque,uint32_t id,uint64_t birth,bool*found,bool*focused
+){
+	struct shell_handheld_focus_wait*wait=opaque;
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	*found=false;
+	*focused=false;
+	if(shell_list_windows(wait->state->wm_path,&windows,&count)<0)return -1;
+	for(size_t index=0;index<count;index++){
+		const struct wm_window_info*window=&windows[index];
+		if(window->id!=id||window->birth!=birth)continue;
+		*found=true;
+		*focused=(window->flags&WINDOW_STATE_FOCUSED)!=0;
+		break;
+	}
+	free(windows);
+	return 0;
+}
+
+static int shell_handheld_focus_wait_event(void*opaque,uint64_t timeout_ms){
+	struct shell_handheld_focus_wait*wait=opaque;
+	return ipcbus_poll(wait->bus,(int)timeout_ms);
+}
+
+static int shell_wait_handheld_focus(shell_state*state,uint32_t id,uint64_t birth){
+	static const desktop_shell_handheld_focus_wait_ops ops={
+		.now_ms=shell_handheld_focus_now,
+		.window_state=shell_handheld_focus_window,
+		.wait_event=shell_handheld_focus_wait_event,
+	};
+	struct shell_handheld_focus_wait wait={.state=state,.bus=-1};
+	int watch,result,saved;
+	if(!state||!id||!birth){errno=EINVAL;return -1;}
+	if((wait.bus=gui_bus())<0)return -1;
+	if((watch=gui_wm_client_watch(
+		state->wm_path,shell_handheld_focus_changed,NULL
+	))<0)return -1;
+	result=desktop_shell_handheld_wait_focus(&ops,&wait,id,birth,5000);
+	saved=errno;
+	(void)ipcbus_close(watch);
+	errno=saved;
+	return result;
+}
+
 /* The desktop smoke path drives a real app window through the handheld route. */
 static int shell_run_handheld_exercise(shell_state*state){
 	aux_lv_evdev input={
@@ -5811,6 +5872,7 @@ static int shell_run_handheld_exercise(shell_state*state){
 	}
 	if(windows)free(windows);
 	if(!fullscreen){errno=EPROTO;return -1;}
+	if(shell_wait_handheld_focus(state,app,app_birth)<0)return -1;
 	state->mobile_view=SHELL_MOBILE_APP;
 	state->active_window_id=app;
 	event.type=EV_KEY;event.code=BTN_DPAD_LEFT;event.value=1;

@@ -4820,9 +4820,10 @@ static int32_t wm_on_handheld_lifecycle(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
 	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
 		return wm_bus_error(call,EACCES);
-	if(gui_window_client_manager_status(&state->manager,&status)<0||
-		(!strcmp(method,"Pause")&&status.focused_id!=id))
-		return wm_bus_error(call,errno?:EACCES);
+	if(gui_window_client_manager_status(&state->manager,&status)<0)
+		return wm_bus_error(call,errno);
+	if(!strcmp(method,"Pause")&&status.focused_id!=id)
+		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&target
 	)<0){

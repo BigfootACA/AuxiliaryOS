@@ -6,6 +6,30 @@
 #include<stdint.h>
 #include<string.h>
 
+int desktop_shell_handheld_wait_focus(
+	const desktop_shell_handheld_focus_wait_ops*ops,void*opaque,
+	uint32_t id,uint64_t birth,uint64_t timeout_ms
+){
+	uint64_t start,deadline;
+	if(!ops||!ops->now_ms||!ops->window_state||!ops->wait_event||!id||!birth){
+		errno=EINVAL;
+		return -1;
+	}
+	start=ops->now_ms(opaque);
+	deadline=UINT64_MAX-start<timeout_ms?UINT64_MAX:start+timeout_ms;
+	for(;;){
+		bool found=false,focused=false;
+		uint64_t now,remaining;
+		if(ops->window_state(opaque,id,birth,&found,&focused)<0)return -1;
+		if(!found){errno=ENOENT;return -1;}
+		if(focused)return 0;
+		now=ops->now_ms(opaque);
+		if(now>=deadline){errno=ETIMEDOUT;return -1;}
+		remaining=deadline-now;
+		if(ops->wait_event(opaque,remaining)<0)return -1;
+	}
+}
+
 static bool handheld_profile_valid(desktop_shell_handheld_profile profile){
 	return profile<=DESKTOP_SHELL_HANDHELD_PROFILE_PERFORMANCE;
 }

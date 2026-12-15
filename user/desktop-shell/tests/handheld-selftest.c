@@ -36,6 +36,69 @@ typedef struct rollback_fixture{
 	bool fail;
 }rollback_fixture;
 
+typedef struct focus_fixture{
+	uint64_t now_ms;
+	uint64_t waited_ms[2];
+	unsigned waits;
+	unsigned queries;
+	bool found;
+	bool focused;
+	bool focus_after_second_wait;
+	bool interrupt_after_deadline;
+}focus_fixture;
+
+static uint64_t focus_now(void*opaque){
+	return ((focus_fixture*)opaque)->now_ms;
+}
+
+static int focus_window(
+	void*opaque,uint32_t id,uint64_t birth,bool*found,bool*focused
+){
+	focus_fixture*fixture=opaque;
+	fixture->queries++;
+	if(id!=7||birth!=9){errno=ENOENT;return -1;}
+	*found=fixture->found;
+	*focused=fixture->focused;
+	return 0;
+}
+
+static int focus_wait(void*opaque,uint64_t timeout_ms){
+	focus_fixture*fixture=opaque;
+	fixture->waits++;
+	if(fixture->waits<=2)fixture->waited_ms[fixture->waits-1U]=timeout_ms;
+	if(fixture->focus_after_second_wait){
+		fixture->now_ms+=50;
+		if(fixture->waits==2)fixture->focused=true;
+		return 0;
+	}
+	fixture->now_ms+=timeout_ms;
+	if(fixture->interrupt_after_deadline&&fixture->waits>1){
+		errno=EINTR;
+		return -1;
+	}
+	return 0;
+}
+
+static void test_focus_wait(void){
+	static const desktop_shell_handheld_focus_wait_ops ops={
+		.now_ms=focus_now,.window_state=focus_window,.wait_event=focus_wait,
+	};
+	focus_fixture fixture={
+		.now_ms=100,.found=true,.focus_after_second_wait=true,
+	};
+	check(desktop_shell_handheld_wait_focus(&ops,&fixture,7,9,250)==0&&
+		fixture.waits==2&&fixture.waited_ms[0]==250&&
+		fixture.waited_ms[1]==200,
+		"focus wait wakes on a WM event before its deadline");
+	fixture=(focus_fixture){
+		.now_ms=100,.found=true,.interrupt_after_deadline=true,
+	};
+	errno=0;
+	check(desktop_shell_handheld_wait_focus(&ops,&fixture,7,9,250)<0&&
+		errno==ETIMEDOUT&&fixture.waits==1&&fixture.waited_ms[0]==250,
+		"focus wait times out when the window never receives focus");
+}
+
 __attribute__((weak)) int desktop_shell_handheld_pause_validate(
 	int lifecycle_result,bool target_gone,bool paused,int32_t owner_pid,
 	bool stopped,uint32_t generation,
@@ -345,6 +408,7 @@ static void test_policy_edges(void){
 
 int main(void){
 	test_init_and_mapping();
+	test_focus_wait();
 	test_lifecycle();
 	test_pause_rollback();
 	test_input_routes();

@@ -80,6 +80,12 @@ extern int desktop_shell_handheld_pause_validate(
 typedef int(*desktop_shell_handheld_restore_fn)(
 	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
 );
+typedef struct desktop_shell_handheld_focus_wait_ops{
+	uint64_t(*now_ms)(void*opaque);
+	int(*window_state)(void*opaque,uint32_t id,uint64_t birth,
+		bool*found,bool*focused);
+	int(*wait_event)(void*opaque,uint64_t timeout_ms);
+}desktop_shell_handheld_focus_wait_ops;
 
 extern int desktop_shell_handheld_init(
 	desktop_shell_handheld*handheld,uint32_t width,uint32_t height,
@@ -105,6 +111,10 @@ extern int desktop_shell_handheld_save_context(
 );
 extern int desktop_shell_handheld_set_controller(
 	desktop_shell_handheld*handheld,bool connected
+);
+extern int desktop_shell_handheld_wait_focus(
+	const desktop_shell_handheld_focus_wait_ops*ops,void*opaque,
+	uint32_t id,uint64_t birth,uint64_t timeout_ms
 );
 /* Reserved shell actions are edge triggered; repeats remain app input. */
 extern bool desktop_shell_handheld_is_press_edge(int32_t value);
