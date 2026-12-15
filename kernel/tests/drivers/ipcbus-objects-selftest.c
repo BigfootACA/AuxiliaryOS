@@ -8221,7 +8221,8 @@ static void ipcbus_loop_object_tests(void){
 	ipcbus_view root,value,info;
 	const void*data;
 	const char*created;
-	char path[64],other[64],third[64],fourth[64],private_path[64],dev[32];
+	char path[64],other[64],third[64],fourth[64],cycle_a[64],cycle_b[64];
+	char private_path[64],dev[32];
 	int64_t count0,count,number,instance,instance_other,instance_third;
 	int64_t cycle_a_instance=0,cycle_b_instance=0,private_instance=0;
 	bool flag;
