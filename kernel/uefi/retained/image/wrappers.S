@@ -33,6 +33,7 @@ efi_retained_wrappers_end:
 /* Keep vectors and the fault recorder in the RX retained service image. The
  * SetVirtualAddressMap context lives in a separate page-aligned RW data area. */
 .balign EFI_RETAINED_PAGE_SIZE
+.global efi_retained_code_vectors_page
 efi_retained_code_vectors_page:
 .Lrt_state_pa:
 	.quad 0

@@ -27,5 +27,6 @@ SECTIONS{
 	ASSERT(__efi_retained_image_code_size<=65536,"retained runtime code exceeds its allocation")
 	ASSERT(__efi_retained_image_size<=65536,"retained runtime image exceeds its allocation")
 	ASSERT(SIZEOF(.retained_data)==4096,"retained dispatch data must occupy one page")
+	ASSERT(efi_retained_code_vectors_page - efi_retained_image_start == 0x1000,"retained vector page must stay at EFI_RETAINED_CODE_VECTORS_OFFSET")
 	/DISCARD/ : { *(.note.* .comment .eh_frame .eh_frame_hdr .gnu.hash .hash) }
 }
