@@ -12,6 +12,7 @@ target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 ifeq ($(CONFIG_SELFTEST),y)
 target-kernel-tests += $(O)/kernel/tests/video/window-seat-ime-selftest.c.o
 target-kernel-tests += $(if $(CONFIG_KIFS_BUILTIN),$(O)/kernel/tests/fs/kifs-builtin-selftest.c.o)
+target-kernel-tests += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-resize-selftest.c.o)
 target-kernel-tests += $(target-kernel-tests-gunyah)
 target-kernel-tests += $(O)/kernel/tests/drivers/wakeup-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o
