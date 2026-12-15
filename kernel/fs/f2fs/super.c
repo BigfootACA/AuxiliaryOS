@@ -405,11 +405,17 @@ static const fs_write_gate f2fs_write_gate={
 	.remount_readonly=f2fs_remount_readonly,
 };
 
+static int f2fs_resize_probe_framework(gendisk*disk,uint64_t target,fs_resize_info*out);
+static int f2fs_resize_apply_framework(gendisk*disk,uint64_t target,
+	const fs_resize_info*expected,bool check_only);
+
 static fs_driver f2fs_driver={
 	.name="f2fs",.sign=F2FS_MAGIC,.supports_acl=true,
 	.requires_device=true,.accepts_options=true,
 	.write_gate=&f2fs_write_gate,
 	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
+	.fs_resize_probe=f2fs_resize_probe_framework,
+	.fs_resize_apply=f2fs_resize_apply_framework,
 	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
 	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,
 	.fs_remove=f2fs_file_remove,.fs_link=f2fs_file_link,.fs_get_nlink=f2fs_file_get_nlink,
@@ -471,6 +477,96 @@ out:
 	free(root);
 	free(fs);
 	return error;
+}
+
+int f2fs_resize_probe(gendisk*disk,uint64_t target,f2fs_resize_info*info){
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int error=ENOMEM;
+	if(!disk||!info)return EINVAL;
+	if(!(fs=zalloc(sizeof(*fs)))||!(root=zalloc(sizeof(*root))))goto out;
+	fs->source=disk;
+	fs->drv=&f2fs_driver;
+	fs->anonymous=true;
+	fs->mount_flags=MS_RDONLY;
+	memcpy(fs->mount_options,"ro,clean_checkpoint",sizeof("ro,clean_checkpoint"));
+	if((error=f2fs_mount(fs,root)))goto out;
+	optical_super*super=fs->userdata;
+	f2fs_volume*volume=f2fs_volume_of(super);
+	f2fs_resize_info result={
+		.blocks=volume->block_count,
+		.mapped_blocks=super->bytes/F2FS_BLOCK_SIZE,
+		.checkpoint=optical_le64(volume->cp),
+		.section_blocks=(uint64_t)volume->segs_per_sec*F2FS_BLOCKS_PER_SEG,
+	};
+	memcpy(result.uuid,volume->uuid,sizeof(result.uuid));
+	/* A grow can be planned before GPT and the mapping reach the target. */
+	if(target)error=f2fs_resize_layout_target(volume,
+		MAX(result.mapped_blocks,target),target,volume->root_reserved,&result.target);
+	optical_close(root);
+	optical_umount(fs);
+	if(!error)*info=result;
+out:
+	free(root);
+	free(fs);
+	return error;
+}
+
+int f2fs_resize_apply(gendisk*disk,uint64_t target,const f2fs_resize_info*expected,
+	bool check_only){
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int error=ENOMEM;
+	if(!disk||!target||!expected)return EINVAL;
+	if(!(fs=zalloc(sizeof(*fs)))||!(root=zalloc(sizeof(*root))))goto out;
+	fs->source=disk;
+	fs->drv=&f2fs_driver;
+	fs->anonymous=true;
+	fs->mount_flags=check_only?MS_RDONLY:0;
+	memcpy(fs->mount_options,check_only?"ro,clean_checkpoint":"rw,clean_checkpoint",
+		sizeof("rw,clean_checkpoint"));
+	if((error=f2fs_mount(fs,root)))goto out;
+	optical_super*super=fs->userdata;
+	f2fs_volume*volume=f2fs_volume_of(super);
+	if(!check_only&&(fs->mount_flags&MS_RDONLY))error=EROFS;
+	else if(volume->block_count!=expected->blocks||
+		super->bytes/F2FS_BLOCK_SIZE!=expected->mapped_blocks||
+		optical_le64(volume->cp)!=expected->checkpoint||
+		memcmp(volume->uuid,expected->uuid,sizeof(volume->uuid)))error=ESTALE;
+	else if(check_only)error=f2fs_resize_check(super,target);
+	else error=f2fs_resize_commit_target(super,target);
+	optical_close(root);
+	int close_error=optical_umount(fs);
+	if(!error&&close_error)error=EUCLEAN;
+out:
+	free(root);
+	free(fs);
+	return error;
+}
+
+static int f2fs_resize_probe_framework(gendisk*disk,uint64_t target,fs_resize_info*out){
+	f2fs_resize_info info;
+	int r;
+	if(!out)return EINVAL;
+	if((r=f2fs_resize_probe(disk,target,&info))!=0)return r;
+	*out=(fs_resize_info){
+		.blocks=info.blocks,.mapped_blocks=info.mapped_blocks,
+		.generation=info.checkpoint,.granularity=info.section_blocks,
+	};
+	memcpy(out->identity,info.uuid,sizeof(out->identity));
+	return 0;
+}
+
+static int f2fs_resize_apply_framework(gendisk*disk,uint64_t target,
+	const fs_resize_info*expected,bool check_only){
+	f2fs_resize_info info;
+	if(!expected)return EINVAL;
+	info=(f2fs_resize_info){
+		.blocks=expected->blocks,.mapped_blocks=expected->mapped_blocks,
+		.checkpoint=expected->generation,.section_blocks=expected->granularity,
+	};
+	memcpy(info.uuid,expected->identity,sizeof(info.uuid));
+	return f2fs_resize_apply(disk,target,&info,check_only);
 }
 
 int f2fs_readonly_probe(gendisk*disk){

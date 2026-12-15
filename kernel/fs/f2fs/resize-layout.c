@@ -263,14 +263,13 @@ static int f2fs_resize_sim_tail(optical_super*super,
 	return 0;
 }
 
-int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
-	uint32_t sections,uint32_t reserve_root,f2fs_resize_layout*out){
+static int f2fs_resize_layout_build(const f2fs_volume*volume,uint64_t mapped_blocks,
+	uint32_t sections,uint32_t reserve_root,uint64_t blocks,f2fs_resize_layout*out){
 	uint64_t section_blocks,old_main_blocks,old_end;
 	uint64_t metadata_blocks,new_main_blocks,new_segments,reserve;
 	uint64_t sit_capacity,ssa_capacity;
 	uint32_t reserved_segs,overprovision_segs;
-	if(!volume||!out||!volume->cp||!sections||sections>volume->section_count)
-		return EINVAL;
+	if(!volume||!out||!volume->cp||!sections)return EINVAL;
 	if(!(volume->cp_flags&F2FS_CP_UMOUNT)||
 		(volume->cp_flags&~(F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|F2FS_CP_NAT_BITS|
 		F2FS_CP_LARGE_NAT_BITMAP|0x340U)))
@@ -288,12 +287,14 @@ int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
 		volume->block_count>mapped_blocks||volume->block_count>=F2FS_COMPRESS_ADDR)
 		return EUCLEAN;
 	new_main_blocks=(uint64_t)sections*section_blocks;
+	if(new_main_blocks>UINT32_MAX-volume->main_blkaddr)return EOVERFLOW;
 	new_segments=new_main_blocks/F2FS_BLOCKS_PER_SEG;
 	if(!new_segments)return ENOSPC;
 	sit_capacity=(uint64_t)volume->sit_blocks*F2FS_SIT_ENTRY_PER_BLOCK;
 	ssa_capacity=volume->main_blkaddr-volume->ssa_blkaddr;
 	if(volume->segment_count_main>sit_capacity||
 		volume->segment_count_main>ssa_capacity)return EUCLEAN;
+	if(new_segments>sit_capacity||new_segments>ssa_capacity)return ENOTSUP;
 	reserved_segs=optical_le32(volume->cp+F2FS_CP_RESERVED_SEGS);
 	overprovision_segs=optical_le32(volume->cp+F2FS_CP_OVERPROVISION_SEGS);
 	if(!reserved_segs||reserved_segs>overprovision_segs||
@@ -306,7 +307,7 @@ int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
 		volume->valid_block_count+(uint64_t)reserved_segs*F2FS_BLOCKS_PER_SEG+
 		reserve_root>new_main_blocks-reserve)return ENOSPC;
 	*out=(f2fs_resize_layout){
-		.blocks=volume->main_blkaddr+new_main_blocks,
+		.blocks=blocks,
 		.user_blocks=new_main_blocks-reserve,
 		.sections=sections,
 		.segments=(uint32_t)(metadata_blocks/F2FS_BLOCKS_PER_SEG+new_segments),
@@ -315,6 +316,36 @@ int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
 		.reserve_root=reserve_root,
 	};
 	return 0;
+}
+
+int f2fs_resize_layout_plan(const f2fs_volume*volume,uint64_t mapped_blocks,
+	uint32_t sections,uint32_t reserve_root,f2fs_resize_layout*out){
+	uint64_t section_blocks,blocks;
+	if(!volume||!out||!volume->cp||!sections||sections>volume->section_count)
+		return EINVAL;
+	if(!volume->segs_per_sec)return EUCLEAN;
+	section_blocks=(uint64_t)volume->segs_per_sec*F2FS_BLOCKS_PER_SEG;
+	if((uint64_t)sections*section_blocks>UINT32_MAX-volume->main_blkaddr)
+		return EOVERFLOW;
+	blocks=(uint64_t)volume->main_blkaddr+(uint64_t)sections*section_blocks;
+	return f2fs_resize_layout_build(volume,mapped_blocks,sections,reserve_root,
+		blocks,out);
+}
+
+int f2fs_resize_layout_target(const f2fs_volume*volume,uint64_t mapped_blocks,
+	uint64_t target_blocks,uint32_t reserve_root,f2fs_resize_layout*out){
+	uint64_t section_blocks,sections;
+	if(!volume||!out||!volume->cp||!target_blocks)return EINVAL;
+	if(!volume->segs_per_sec||volume->main_blkaddr<volume->segment0_blkaddr)
+		return EUCLEAN;
+	section_blocks=(uint64_t)volume->segs_per_sec*F2FS_BLOCKS_PER_SEG;
+	if(!section_blocks||target_blocks<=volume->main_blkaddr||
+		(target_blocks-volume->main_blkaddr)%section_blocks)return EINVAL;
+	if(target_blocks>mapped_blocks||target_blocks>F2FS_COMPRESS_ADDR)return ERANGE;
+	sections=(target_blocks-volume->main_blkaddr)/section_blocks;
+	if(!sections||sections>UINT32_MAX)return EUCLEAN;
+	return f2fs_resize_layout_build(volume,mapped_blocks,(uint32_t)sections,
+		reserve_root,target_blocks,out);
 }
 
 int f2fs_resize_preflight(optical_super*super,uint32_t sections,

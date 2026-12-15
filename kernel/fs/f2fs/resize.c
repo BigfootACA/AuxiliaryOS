@@ -112,3 +112,60 @@ int f2fs_resize_commit(optical_super*super,uint32_t sections,
 	f2fs_tx_abort(tx);
 	return error;
 }
+
+int f2fs_resize_check(optical_super*super,uint64_t target_blocks){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	f2fs_resize_layout plan;
+	f2fs_tx*tx;
+	int error;
+	if(!super||!volume||!target_blocks)return EINVAL;
+	error=f2fs_resize_layout_target(volume,
+		(uint64_t)super->bytes/F2FS_BLOCK_SIZE,
+		target_blocks,volume->root_reserved,&plan);
+	if(error)return error;
+	if(plan.main_segments<volume->segment_count_main){
+		error=f2fs_resize_preflight(super,plan.sections,volume->root_reserved);
+		if(error)return error;
+	}
+	error=f2fs_tx_begin(super,0,&tx);
+	if(error)return error;
+	f2fs_resize_geometry target={
+		.block_count=plan.blocks,.user_block_count=plan.user_blocks,
+		.main_segments=plan.main_segments,.sections=plan.sections,
+	};
+	error=f2fs_tx_set_geometry(tx,&target);
+	f2fs_tx_abort(tx);
+	return error;
+}
+
+int f2fs_resize_commit_target(optical_super*super,uint64_t target_blocks){
+	f2fs_resize_layout planned;
+	f2fs_tx*tx;
+	f2fs_volume*volume;
+	uint32_t limit=0;
+	int error;
+	if(!super)return EINVAL;
+	volume=f2fs_volume_of(super);
+	if(!volume||!target_blocks)return EINVAL;
+	error=f2fs_resize_layout_target(volume,
+		(uint64_t)super->bytes/F2FS_BLOCK_SIZE,
+		target_blocks,volume->root_reserved,&planned);
+	if(error)return error;
+	if(target_blocks==volume->block_count)return 0;
+	if(planned.main_segments<volume->segment_count_main){
+		if((error=f2fs_resize_preflight(super,planned.sections,
+			volume->root_reserved)))return error;
+		limit=planned.main_end;
+		if((error=evacuate_tail(super,&planned)))return error;
+	}
+	error=f2fs_tx_begin(super,limit,&tx);
+	if(error)return error;
+	f2fs_resize_geometry geometry={
+		.block_count=planned.blocks,.user_block_count=planned.user_blocks,
+		.main_segments=planned.main_segments,.sections=planned.sections,
+	};
+	error=f2fs_tx_set_geometry(tx,&geometry);
+	if(!error)return f2fs_tx_commit(tx);
+	f2fs_tx_abort(tx);
+	return error;
+}
