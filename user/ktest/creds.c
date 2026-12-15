@@ -6,8 +6,11 @@
  * case runs in a child, so the test itself stays root.
  */
 #include<errno.h>
+#include<fcntl.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
 #include<unistd.h>
 #include<sys/types.h>
 #include<sys/wait.h>
@@ -26,6 +29,96 @@ static int in_child(int(*fn)(void)){
 
 static int uid_status(void){
 	return (int)(getuid()&0xFF);
+}
+
+static char*read_text(const char*path){
+	char*text=NULL;
+	size_t used=0,capacity=4096;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return NULL;
+	text=malloc(capacity);
+	if(!text){close(fd);return NULL;}
+	for(;;){
+		if(used+1==capacity){
+			char*more;
+			if(capacity>SIZE_MAX/2){free(text);close(fd);return NULL;}
+			more=realloc(text,capacity*2);
+			if(!more){free(text);close(fd);return NULL;}
+			text=more;capacity*=2;
+		}
+		ssize_t got=read(fd,text+used,capacity-used-1);
+		if(got>0){used+=(size_t)got;continue;}
+		if(!got)break;
+		if(errno==EINTR)continue;
+		free(text);close(fd);return NULL;
+	}
+	close(fd);text[used]=0;return text;
+}
+
+static bool parse_id(const char*text,unsigned long*out){
+	char*end;
+	if(!text||*text<'0'||*text>'9')return false;
+	errno=0;*out=strtoul(text,&end,10);
+	return !errno&&end!=text&&!*end;
+}
+
+static int account_databases_unique(void){
+	enum{MAX_ENTRIES=64,NAME_MAX_LEN=64};
+	char group_names[MAX_ENTRIES][NAME_MAX_LEN];
+	unsigned long group_ids[MAX_ENTRIES];
+	char user_names[MAX_ENTRIES][NAME_MAX_LEN];
+	unsigned long user_ids[MAX_ENTRIES];
+	size_t groups=0,users=0;
+	char*passwd=read_text("/etc/passwd");
+	char*group=read_text("/etc/group");
+	int result=1;
+	if(!passwd||!group)goto out;
+	for(char*line=group;line&&*line;){
+		char*next=strchr(line,'\n');
+		if(next)*next++=0;
+		char*first=strchr(line,':');
+		char*second=first?strchr(first+1,':'):NULL;
+		char*third=second?strchr(second+1,':'):NULL;
+		if(!first||!second||!third||strchr(third+1,':')||first==line||
+		   (size_t)(first-line)>=NAME_MAX_LEN||groups>=MAX_ENTRIES)goto out;
+		*first=*second=*third=0;
+		unsigned long gid;
+		if(!parse_id(second+1,&gid))goto out;
+		for(size_t i=0;i<groups;i++)
+			if(!strcmp(group_names[i],line)||group_ids[i]==gid)goto out;
+		strcpy(group_names[groups],line);
+		group_ids[groups++]=gid;
+		line=next;
+	}
+	for(char*line=passwd;line&&*line;){
+		char*next=strchr(line,'\n');
+		if(next)*next++=0;
+		char*fields[7];
+		char*at=line;
+		for(unsigned i=0;i<6;i++){
+			fields[i]=at;
+			at=strchr(at,':');
+			if(!at)goto out;
+			*at++=0;
+		}
+		fields[6]=at;
+		if(!fields[0][0]||strlen(fields[0])>=NAME_MAX_LEN||strchr(fields[6],':')||
+		   users>=MAX_ENTRIES)goto out;
+		unsigned long uid,gid;
+		if(!parse_id(fields[2],&uid)||!parse_id(fields[3],&gid))goto out;
+		bool gid_found=false;
+		for(size_t i=0;i<groups;i++)if(group_ids[i]==gid){gid_found=true;break;}
+		if(!gid_found)goto out;
+		for(size_t i=0;i<users;i++)
+			if(!strcmp(user_names[i],fields[0])||user_ids[i]==uid)goto out;
+		strcpy(user_names[users],fields[0]);
+		user_ids[users++]=uid;
+		line=next;
+	}
+	result=0;
+out:
+	free(passwd);free(group);
+	return result;
 }
 
 static int setgroups_fork_stress(void){
@@ -88,5 +181,6 @@ void test_creds(void){
 	check(!in_child(drop_for_good),"root gives up its ids for good, and cannot take them back");
 	check(!in_child(drop_for_a_while),"root steps aside keeping its saved id, and comes back");
 	check(!setgroups_fork_stress(),"concurrent setgroups and fork preserve scheduler locking");
+	check(!account_databases_unique(),"passwd and group databases keep unique names and ids");
 	check(getuid()==0&&geteuid()==0,"a child's ids are its own");
 }
