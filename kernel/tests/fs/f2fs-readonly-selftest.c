@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../fs/f2fs/f2fs.h"
+#include<kernel/fs/block-volume.h>
 #include<kernel/fs/f2fs.h>
+#include<kernel/storage/block.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<stdio.h>
@@ -495,6 +497,7 @@ static int f2fs_gate_mount(
 	if(r)return r;
 	r=filesystem_mount_ex(folder,"f2fs",name,&g->disk,0,options,fs_out);
 	if(r){
+		(void)file_remove(folder);
 		file_unref(folder);
 		return r;
 	}
@@ -506,17 +509,18 @@ static int f2fs_gate_readonly_fallback(void){
 	f2fs_gate_disk*g=zalloc(sizeof(*g));
 	file*folder=NULL,*fo=NULL;
 	filesystem*fs=NULL;
+	int shared_token;
 	struct statfs st;
 	bool ok=true;
 	int r=ENOMEM;
 	if(!g)return ENOMEM;
-	f2fs_gate_fixture(g,F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY,
+	f2fs_gate_fixture(g,F2FS_CP_CRC_RECOVERY,
 		F2FS_FEATURE_SB_CHKSUM);
 	r=f2fs_gate_mount(g,"f2fs-gate-ro",NULL,&folder,&fs);
 	if(r)goto out;
 	ok&=f2fs_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
 		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
-		"recovery checkpoint falls back to read-only");
+		"checkpoint without UMOUNT falls back to read-only");
 	ok&=f2fs_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
 		"F2FS fallback statfs reports read-only");
 	ok&=f2fs_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
@@ -524,13 +528,23 @@ static int f2fs_gate_readonly_fallback(void){
 	ok&=f2fs_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
 		"F2FS fallback refuses creation");
 	ok&=f2fs_gate_check(!g->writes,"F2FS read-only fallback never writes media");
+	int claim_result=blk_claim_range_shared(&g->disk,&shared_token,0,
+		g->disk.capacity);
+	ok&=f2fs_gate_check(!claim_result,
+		"F2FS read-only fallback holds a shared claim");
+	if(!claim_result)blk_release_range(&g->disk,&shared_token,0,g->disk.capacity);
 	ok&=f2fs_gate_check(filesystem_umount(folder)==0,"unmount read-only F2FS");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	free(g);
 	return r;
 }
@@ -542,20 +556,28 @@ static int f2fs_gate_forced_write(void){
 	bool ok=true;
 	int r=ENOMEM;
 	if(!g)return ENOMEM;
-	f2fs_gate_fixture(g,F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY,
+	f2fs_gate_fixture(g,F2FS_CP_CRC_RECOVERY,
 		F2FS_FEATURE_SB_CHKSUM);
 	r=f2fs_gate_mount(g,"f2fs-gate-rw","rw",&folder,&fs);
 	ok&=f2fs_gate_check(r==EROFS&&!fs,
-		"F2FS rejects writable mount of a recovery checkpoint");
+		"F2FS rejects writable mount without checkpoint UMOUNT");
 	ok&=f2fs_gate_check(!g->writes&&!blk_claimed(&g->disk),
 		"F2FS forced rejection leaves no writes or claim");
-	if(folder)file_unref(folder),folder=NULL;
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
 	r=f2fs_gate_mount(g,"f2fs-gate-force","rw,force",&folder,&fs);
 	ok&=f2fs_gate_check(r!=0&&!fs,
 		"F2FS force option cannot bypass the write gate");
 	r=ok?0:EIO;
 	if(fo)file_unref(fo);
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	free(g);
 	return r;
 }
@@ -581,6 +603,7 @@ static int f2fs_gate_poison(void){
 		"poisoned F2FS refuses later writes");
 	if(fo)file_unref(fo),fo=NULL;
 	ok&=f2fs_gate_check(filesystem_umount(folder)==0,"unmount poisoned F2FS");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
@@ -591,11 +614,122 @@ out:
 	return r;
 }
 
+static int f2fs_gate_crc_roundtrip(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	size_t done=0;
+	int shared_token;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY,
+		F2FS_FEATURE_SB_CHKSUM);
+	g->fail_writes=false;
+	r=f2fs_gate_mount(g,"f2fs-gate-crc-first","rw",&folder,&fs);
+	if(r)goto out;
+	ok&=f2fs_gate_check(fs->write_admitted&&
+		!(fs->mount_flags&MS_RDONLY),
+		"CRC_RECOVERY is writable while the checkpoint is clean and unmounted");
+	ok&=f2fs_gate_check(!file_create(folder,&fo,"roundtrip",FILE_RW,0600)&&
+		!file_write_at(fo,0,"checkpoint",10,&done)&&done==10,
+		"write data through the CRC_RECOVERY checkpoint");
+	ok&=f2fs_gate_check(!filesystem_write_gate_check(fs)&&fs->write_admitted,
+		"checkpoint admission remains writable after a CRC_RECOVERY commit");
+	ok&=f2fs_gate_check(!filesystem_remount(folder,MS_REMOUNT|MS_RDONLY)&&
+		(fs->mount_flags&MS_RDONLY)&&fs->write_stopped,
+		"RW-to-RO remount closes the F2FS writer session");
+	int claim_result=blk_claim_range_shared(&g->disk,&shared_token,0,
+		g->disk.capacity);
+	ok&=f2fs_gate_check(!claim_result,
+		"F2FS remount releases the exclusive range claim");
+	if(!claim_result)blk_release_range(&g->disk,&shared_token,0,g->disk.capacity);
+	ok&=f2fs_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"F2FS does not upgrade an RO remount to RW");
+	if(fo){file_unref(fo);fo=NULL;}
+	ok&=f2fs_gate_check(!filesystem_umount(folder),
+		"unmount after a CRC_RECOVERY checkpoint write");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	f2fs_gate_checkpoint(g->cp[0],3,
+		F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY);
+	f2fs_gate_checkpoint(g->cp[1],4,
+		F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY);
+	r=f2fs_gate_mount(g,"f2fs-gate-crc-remount","rw",&folder,&fs);
+	ok&=f2fs_gate_check(!r&&fs&&fs->write_admitted&&
+		!(fs->mount_flags&MS_RDONLY),
+		"rw remount admits the CRC_RECOVERY checkpoint after clean unmount");
+	if(folder){
+		if(filesystem_umount(folder))ok=false;
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	free(g);
+	log_info("F2FS CRC checkpoint roundtrip: %s",r?"failed":"passed");
+	return r;
+}
+
+static int f2fs_gate_shared_attach(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	fs_driver*driver=fs_driver_lookup("f2fs");
+	file*first=NULL,*second=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	size_t done=0;
+	bool disk_added=false,ok=true;
+	int r=ENOMEM;
+	if(!g||!driver){r=ENOMEM;goto out;}
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	g->fail_writes=false;
+	g->disk.registered=false;
+	g->disk.no_partition_scan=true;
+	strlcpy(g->disk.name,"f2fs-gate-block",sizeof(g->disk.name));
+	g->disk.dev=makedev(246,3);
+	if((r=add_disk(&g->disk)))goto out;
+	disk_added=true;
+	r=file_open_block_volume_ex(driver,g->disk.registry_id,false,0,&first);
+	if(r)goto out;
+	fs=first->fs;
+	ok&=f2fs_gate_check(fs->write_admitted&&
+		!(fs->mount_flags&MS_RDONLY),"block-volume creator is admitted");
+	ok&=f2fs_gate_check(!file_create(first,&fo,"shared",FILE_RW,0600)&&
+		!file_write_at(fo,0,"checkpoint",10,&done)&&done==10,
+		"block-volume writer commits a CRC_RECOVERY checkpoint");
+	optical_super*super=fs->userdata;
+	f2fs_volume*volume=f2fs_volume_of(super);
+	ok&=f2fs_gate_check(volume&&(volume->cp_flags&F2FS_CP_CRC_RECOVERY),
+		"the committed checkpoint advertises CRC_RECOVERY");
+	ok&=f2fs_gate_check(!filesystem_write_gate_check(fs)&&fs->write_admitted,
+		"the writer remains admitted after checkpoint commit");
+	r=file_open_block_volume_ex(driver,g->disk.registry_id,false,0,&second);
+	ok&=f2fs_gate_check(!r&&second&&second->fs==fs&&fs->write_admitted&&
+		!(fs->mount_flags&MS_RDONLY),
+		"a later block-volume attach preserves the admitted writer");
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(second)file_unref(second);
+	if(first)file_unref(first);
+	if(disk_added)(void)del_disk(&g->disk);
+	free(g);
+	log_info("F2FS shared checkpoint attach: %s",r?"failed":"passed");
+	return r;
+}
+
 static int f2fs_gate_selftest(void){
 	int r=0,e;
 	if((e=f2fs_gate_readonly_fallback())&&!r)r=e;
 	if((e=f2fs_gate_forced_write())&&!r)r=e;
 	if((e=f2fs_gate_poison())&&!r)r=e;
+	if((e=f2fs_gate_crc_roundtrip())&&!r)r=e;
+	if((e=f2fs_gate_shared_attach())&&!r)r=e;
 	log_info("F2FS write gate self test: %s",r?"failed":"passed");
 	return r;
 }

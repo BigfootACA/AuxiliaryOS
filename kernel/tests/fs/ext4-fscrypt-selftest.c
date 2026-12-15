@@ -226,6 +226,7 @@ static int ext_gate_mount(
 	if(r)return r;
 	r=filesystem_mount_ex(folder,"ext4",name,&test->disk,0,options,fs_out);
 	if(r){
+		(void)file_remove(folder);
 		file_unref(folder);
 		return r;
 	}
@@ -254,6 +255,7 @@ static int ext_gate_readonly_fallback(void){
 	ok&=ext_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
 		"dirty ext4 refuses creation");
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount dirty ext4");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
@@ -265,6 +267,20 @@ static int ext_gate_readonly_fallback(void){
 		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
 		"metadata_csum ext4 falls back to read-only");
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount metadata_csum ext4");
+	(void)file_remove(folder);
+	if(folder)file_unref(folder);
+	folder=NULL;
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+96,EXT_INCOMPAT_RECOVER);
+	r=ext_gate_mount(test,"ext-gate-journal",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+		"ext4 needing journal replay falls back to read-only");
+	ok&=ext_gate_check(filesystem_umount(folder)==0,
+		"unmount ext4 with pending journal recovery");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
@@ -279,13 +295,25 @@ static int ext_gate_readonly_fallback(void){
 		"project-quota ext4 fallback cannot be remounted writable");
 	ok&=ext_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
 		"project-quota ext4 refuses creation");
+	int shared_token;
+	int claim_result=blk_claim_range_shared(&test->disk,&shared_token,0,
+		test->disk.capacity);
+	ok&=ext_gate_check(!claim_result,
+		"ext4 fallback downgrades the exclusive claim to shared");
+	if(!claim_result)blk_release_range(&test->disk,&shared_token,0,
+		test->disk.capacity);
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount project-quota ext4");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	ext_gate_disk_free(test);
 	return r;
 }
@@ -303,13 +331,33 @@ static int ext_gate_forced_write(void){
 		"ext4 force cannot mount a dirty volume writable");
 	ok&=ext_gate_check(!blk_claimed(&test->disk),
 		"failed ext4 writable mount releases its claim");
-	if(folder)file_unref(folder),folder=NULL;
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
 	r=ext_gate_mount(test,"ext-gate-rw-csum","rw",&folder,&fs);
 	ok&=ext_gate_check(r==EROFS&&!fs,
 		"metadata_csum ext4 rejects a writable mount");
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	ext_put_le32(test->data+1024+96,EXT_INCOMPAT_RECOVER);
+	r=ext_gate_mount(test,"ext-gate-rw-journal","rw,force",&folder,&fs);
+	ok&=ext_gate_check(r==EROFS&&!fs,
+		"force cannot bypass pending ext4 journal recovery");
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+100,EXT_RO_PROJECT);
@@ -319,7 +367,11 @@ static int ext_gate_forced_write(void){
 	ok&=ext_gate_check(!blk_claimed(&test->disk),
 		"failed project-quota mount releases its claim");
 	r=ok?0:EIO;
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	ext_gate_disk_free(test);
 	return r;
 }
@@ -349,6 +401,7 @@ static int ext_gate_poison(void){
 	if(fo)file_unref(fo),fo=NULL;
 	if(second)file_unref(second),second=NULL;
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount poisoned ext4");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
@@ -360,11 +413,54 @@ out:
 	return r;
 }
 
+static int ext_gate_remount_readonly(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	int shared_token;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	r=ext_gate_mount(test,"ext-gate-remount","rw",&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(!file_create(folder,&fo,"roundtrip",FILE_RW,0600),
+		"writable ext4 session creates a file before read-only remount");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=ext_gate_check(!filesystem_remount(folder,MS_REMOUNT|MS_RDONLY)&&
+		(fs->mount_flags&MS_RDONLY)&&fs->write_stopped,
+		"RW-to-RO remount syncs and closes the ext4 write session");
+	ok&=ext_gate_check(ext_get_le16(test->data+1024+58)&EXT_VALID_FS,
+		"ext4 read-only remount restores EXT_VALID_FS");
+	int claim_result=blk_claim_range_shared(&test->disk,&shared_token,0,
+		test->disk.capacity);
+	ok&=ext_gate_check(!claim_result,
+		"ext4 remount downgrades the exclusive claim to shared");
+	if(!claim_result)blk_release_range(&test->disk,&shared_token,0,
+		test->disk.capacity);
+	ok&=ext_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"ext4 does not upgrade a read-only remount to RW");
+	ok&=ext_gate_check(filesystem_umount(folder)==0,
+		"unmount ext4 after read-only remount");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	ext_gate_disk_free(test);
+	return r;
+}
+
 static int ext_gate_selftest(void){
 	int r=0,e;
 	if((e=ext_gate_readonly_fallback())&&!r)r=e;
 	if((e=ext_gate_forced_write())&&!r)r=e;
 	if((e=ext_gate_poison())&&!r)r=e;
+	if((e=ext_gate_remount_readonly())&&!r)r=e;
 	log_info("ext4 write gate self test: %s",r?"failed":"passed");
 	return r;
 }

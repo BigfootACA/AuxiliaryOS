@@ -2,6 +2,7 @@
 
 #include"fat-selftest-private.h"
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 #include<sys/statfs.h>
 
 static bool fat_gate_check(bool ok,const char*what){
@@ -18,6 +19,7 @@ static int fat_gate_mount(
 	if(r)return r;
 	r=filesystem_mount_ex(folder,"fat",name,&td->disk,flags,options,fs_out);
 	if(r){
+		(void)file_remove(folder);
 		file_unref(folder);
 		return r;
 	}
@@ -46,13 +48,21 @@ static int fat_gate_readonly_fallback(void){
 		"FAT12 fallback cannot be remounted writable");
 	ok&=fat_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
 		"FAT12 refuses file creation");
+	ok&=fat_gate_check(fs->drv->write_gate->fallback(fs)==0&&
+		blk_claimed(&td->disk),
+		"repeated FAT12 fallback keeps the already-shared claim intact");
 	ok&=fat_gate_check(filesystem_umount(folder)==0,"unmount read-only FAT12");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	fat_test_disk_destroy(td);
 	free(td);
 	return r;
@@ -80,9 +90,87 @@ static int fat_gate_forced_write(void){
 	r=fat_gate_mount(td,"fat-gate-media-rw","rw",0,&folder,&fs);
 	ok&=fat_gate_check(r==EROFS&&!fs,
 		"FAT rejects a writable mount on a read-only block device");
+	td->disk.private_copy=false;
+	r=fat_gate_mount(td,"fat-gate-user-volatile","volatile",MS_RDONLY,
+		&folder,&fs);
+	ok&=fat_gate_check(r==EINVAL&&!fs,
+		"user volatile option is rejected for non-private media");
+	ok&=fat_gate_check(!blk_claimed(&td->disk),
+		"rejected volatile option acquires no media claim");
 	r=ok?0:EIO;
 out:
-	if(folder)file_unref(folder);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+static int fat_gate_dirty_volume(fat_kind kind,const char*tag){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	uint32_t dirty=kind==FAT_KIND_16?0x7fffU:0x07ffffffU;
+	uint32_t clean=kind==FAT_KIND_16?0x8000U:0x08000000U;
+	uint32_t state=0;
+	unsigned writes_before;
+	char name[FILE_NAME_MAX];
+	bool ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,kind);
+	if(r)goto out;
+	r=fat_test_image_entry(td,kind,1,dirty);
+	if(r)goto out;
+	writes_before=td->submits-td->reads;
+	snprintf(name,sizeof(name),"%s-default",tag);
+	r=fat_gate_mount(td,name,NULL,0,&folder,&fs);
+	if(r)goto out;
+	ok&=fat_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
+		!fs->write_admitted,"dirty default mount falls back read-only");
+	ok&=fat_gate_check(td->submits-td->reads==writes_before,
+		"dirty default mount does not repair or write the volume");
+	ok&=fat_gate_check(!fat_test_image_entry_get(td,kind,0,1,&state)&&
+		!(state&clean),"dirty default mount preserves the on-media dirty bit");
+	int shared_token;
+	int claim_result=blk_claim_range_shared(&td->disk,&shared_token,0,
+		td->disk.capacity);
+	ok&=fat_gate_check(!claim_result,
+		"dirty fallback downgrades the exclusive claim to shared");
+	if(!claim_result)blk_release_range(&td->disk,&shared_token,0,td->disk.capacity);
+	ok&=fat_gate_check(!filesystem_umount(folder),
+		"unmount dirty read-only FAT volume");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	fat_test_disk_destroy(td);
+	r=fat_test_disk_init(td,kind);
+	if(r)goto out;
+	r=fat_test_image_entry(td,kind,1,dirty);
+	if(r)goto out;
+	snprintf(name,sizeof(name),"%s-explicit-rw",tag);
+	r=fat_gate_mount(td,name,"rw",0,&folder,&fs);
+	if(r)goto out;
+	ok&=fat_gate_check(fs->write_admitted&&
+		!(fs->mount_flags&MS_RDONLY),
+		"explicit rw admits dirty FAT recovery");
+	ok&=fat_gate_check(!fat_test_image_entry_get(td,kind,0,1,&state)&&
+		!(state&clean),"explicit rw persists the dirty marker during recovery");
+	ok&=fat_gate_check(!filesystem_umount(folder),
+		"cleanly unmount explicit-rw FAT recovery");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	ok&=fat_gate_check(!fat_test_image_entry_get(td,kind,0,1,&state)&&
+		(state&clean),"explicit-rw recovery marks the volume clean at unmount");
+	r=ok?0:EIO;
+out:
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
 	fat_test_disk_destroy(td);
 	free(td);
 	return r;
@@ -127,6 +215,7 @@ static int fat_gate_poison(void){
 		second=NULL;
 	}
 	ok&=fat_gate_check(filesystem_umount(folder)==0,"unmount poisoned FAT16");
+	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
 	r=ok?0:EIO;
@@ -156,13 +245,65 @@ static int fat_gate_nongated(void){
 	ok&=fat_gate_check(!file_create(folder,&fo,"alive",FILE_RW,0600)&&
 		!file_write_at(fo,0,"ok",2,&done)&&done==2,
 		"non-gated mounts keep accepting writes");
+	if(fo){file_unref(fo);fo=NULL;}
+	ok&=fat_gate_check(filesystem_umount(folder)==0,
+		"unmount non-gated tmpfs after write failure");
+	(void)file_remove(folder);
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
 	if(folder){
 		if(fs&&filesystem_umount(folder))ok=false;
+		(void)file_remove(folder);
 		file_unref(folder);
 	}
+	return r;
+}
+
+static int fat_gate_remount_readonly(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	size_t done=0;
+	uint32_t state=0;
+	int shared_token;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
+	r=fat_gate_mount(td,"fat-gate-remount","rw",0,&folder,&fs);
+	if(r)goto out;
+	ok&=fat_gate_check(!file_create(folder,&fo,"roundtrip",FILE_RW,0600)&&
+		!file_write_at(fo,0,"durable",7,&done)&&done==7,
+		"writable FAT session writes before read-only remount");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=fat_gate_check(!filesystem_remount(folder,MS_REMOUNT|MS_RDONLY)&&
+		(fs->mount_flags&MS_RDONLY)&&fs->write_stopped,
+		"RW-to-RO remount closes the FAT write session");
+	ok&=fat_gate_check(!fat_test_image_entry_get(td,FAT_KIND_16,0,1,&state)&&
+		(state&0x8000U),"FAT remount persists a clean volume marker");
+	int claim_result=blk_claim_range_shared(&td->disk,&shared_token,0,
+		td->disk.capacity);
+	ok&=fat_gate_check(!claim_result,
+		"FAT remount downgrades the exclusive claim to shared");
+	if(!claim_result)blk_release_range(&td->disk,&shared_token,0,td->disk.capacity);
+	ok&=fat_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
+		"FAT does not upgrade a read-only remount to RW");
+	ok&=fat_gate_check(filesystem_umount(folder)==0,
+		"unmount FAT after read-only remount");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	fat_test_disk_destroy(td);
+	free(td);
 	return r;
 }
 
@@ -170,6 +311,9 @@ static int fat_gate_selftest(void){
 	int r=0,e;
 	if((e=fat_gate_readonly_fallback())&&!r)r=e;
 	if((e=fat_gate_forced_write())&&!r)r=e;
+	if((e=fat_gate_dirty_volume(FAT_KIND_16,"fat-gate-dirty16"))&&!r)r=e;
+	if((e=fat_gate_dirty_volume(FAT_KIND_32,"fat-gate-dirty32"))&&!r)r=e;
+	if((e=fat_gate_remount_readonly())&&!r)r=e;
 	if((e=fat_gate_poison())&&!r)r=e;
 	if((e=fat_gate_nongated())&&!r)r=e;
 	log_info("FAT write gate self test: %s",r?"failed":"passed");

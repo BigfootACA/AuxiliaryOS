@@ -76,6 +76,9 @@ checkpoint's version makes it obsolete.
 geometry publication. A zero section count only recovers the last checkpoint.
 The returned block count is valid on success and may be used to shorten the
 mapping. Partition edits and their journal belong to the caller.
+This operation changes persistent media. Callers must run it only as part of
+an explicitly user-authorized offline maintenance operation; the ordinary
+filesystem mount write gate does not grant authorization to shrink a volume.
 The caller also supplies the root-reserved block count used by the target
 mount policy. Before moving data, the planner checks the final checkpoint and
 redo record, rejects active orphans, and proves that free segments cover all
