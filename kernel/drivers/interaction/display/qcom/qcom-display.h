@@ -92,6 +92,7 @@ extern int qcom_mdss_firmware_fallback_flush_selftest(void);
 extern int qcom_mdss_firmware_fallback_unbind_selftest(void);
 extern int qcom_mdss_firmware_fallback_mdss_unbind_selftest(void);
 extern int qcom_mdss_firmware_clock_handoff_selftest(void);
+extern qcom_mdss *qcom_mdss_firmware_test_alloc(uint32_t firmware_scanout);
 #endif
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);

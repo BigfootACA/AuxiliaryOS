@@ -32,6 +32,26 @@ static void check(bool good, const char *message)
 	}
 }
 
+static unsigned int firmware_warnings;
+static bool firmware_reject_ctl;
+static bool firmware_reject_picture;
+
+static bool firmware_warning_capture(log_level level,const char *text,size_t length,void *data)
+{
+	static const char prefix[] = "firmware INTF_";
+
+	(void)level;
+	(void)data;
+	if (!text || length < sizeof(prefix) - 1 || !strstr(text, prefix))
+		return true;
+	firmware_warnings++;
+	if (text && strstr(text, "CTL mode"))
+		firmware_reject_ctl = true;
+	if (text && strstr(text, "DSC picture"))
+		firmware_reject_picture = true;
+	return true;
+}
+
 static void fallback_frame_submit(qcom_dpu *dpu, void *data)
 {
 	qcom_dpu_pipe *pipe = data;
@@ -236,7 +256,15 @@ static int route_tests(struct handoff_fixture *f)
 {
 	qcom_dpu *dpu = &f->dpu;
 	qcom_dpu_pipe *pipe = &dpu->pipes[0];
-	int r;
+	qcom_dpu_pipe *peer = &dpu->pipes[1];
+	uint32_t v12_control, v12_cfg;
+	uint32_t primary_ctl, peer_ctl, primary_cfg, peer_cfg;
+	uint32_t picture, picture_value;
+	log_backend *capture;
+	qcom_mdss *mdss;
+	unsigned int first_count, second_count;
+	bool captured, first_ctl, first_picture, second_picture;
+	int result, r;
 
 	dpu->dev = &f->dev;
 	dpu->variant = &dpu_v4_0_sdm845;
@@ -278,14 +306,167 @@ static int route_tests(struct handoff_fixture *f)
 		.initial_xmit_delay = 512, .convert_rgb = true,
 	};
 	pipe->dsc_configured = pipe->dsc_video = true;
+	v12_control = dpu->variant->dsc_base + DSC_CTL_BASE_EVEN;
+	v12_cfg = v12_control + DSC_CFG;
+	dpu_write(dpu, v12_control + DSC_4HS_MERGE_CFG, 0x55aaU);
+	dpu_write(dpu, v12_control + DSC_4HS_MERGE_EN, 0x55aaU);
 	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_ACTIVE, BIT(pipe->intf_id));
 	dpu_dsc_enable(pipe);
+	check(!dpu_read(dpu, v12_control + DSC_4HS_MERGE_CFG) &&
+		!dpu_read(dpu, v12_control + DSC_4HS_MERGE_EN),
+		"v10+ video DSC clears the 4HS merge registers");
 	check(dpu_firmware_route_valid(pipe), "modern video adoption retains active DSC route geometry");
 	pipe->dsc_video = false;
 	check(!dpu_firmware_route_valid(pipe), "command DSC cannot satisfy an active video DSC route");
 	pipe->dsc_video = true;
 	pipe->dsc_configured = false;
 	check(!dpu_firmware_route_valid(pipe), "reject active modern DSC for an uncompressed video route");
+	pipe->dsc_configured = true;
+	pipe->dsc_video = false;
+	pipe->video_mode = false;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(pipe->intf_id, false));
+	dpu_dsc_enable(pipe);
+	check(!(dpu_read(dpu, v12_cfg) & BIT(17)) &&
+		!dpu_read(dpu, v12_control + DSC_4HS_MERGE_CFG) &&
+		!dpu_read(dpu, v12_control + DSC_4HS_MERGE_EN),
+		"v10+ command DSC keeps DSC_CFG bit 17 clear");
+	check(dpu_firmware_route_valid(pipe), "v10+ command DSC adopts clear bit 17");
+	dpu_write(dpu, v12_cfg, dpu_read(dpu, v12_cfg) | BIT(17));
+	check(dpu_firmware_route_valid(pipe), "v10+ command DSC adopts mainline bit 17 set");
+	dpu_write(dpu, v12_cfg, dpu_read(dpu, v12_cfg) & ~BIT(17));
+	free(dpu->base);
+	dpu->variant = &dpu_v9_0_sm8550;
+	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
+	if (!dpu->base)
+		return ENOMEM;
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 1,
+		.bits_per_component = 10, .line_buf_depth = 11,
+		.bits_per_pixel = 160, .pic_width = 1116, .pic_height = 2480,
+		.slice_width = 558, .slice_height = 20, .slice_count = 2,
+		.slice_chunk_size = 698, .initial_xmit_delay = 410,
+		.convert_rgb = true,
+	};
+	peer->dsc = pipe->dsc;
+	peer->dpu = dpu;
+	pipe->dsc_configured = peer->dsc_configured = true;
+	pipe->dsc_video = peer->dsc_video = false;
+	pipe->video_mode = peer->video_mode = false;
+	pipe->split_peer = peer;
+	peer->split_owner = pipe;
+	pipe->single_intf_split = peer->single_intf_split = true;
+	pipe->intf_id = peer->intf_id = 1;
+	peer->bound = true;
+	primary_ctl = dpu->variant->dsc_base + DSC_CTL_BASE_EVEN;
+	peer_ctl = dpu->variant->dsc_base + DSC_CTL_BASE_ODD;
+	primary_cfg = primary_ctl + DSC_CFG;
+	peer_cfg = peer_ctl + DSC_CFG;
+	dpu_write(dpu, primary_ctl + DSC_4HS_MERGE_CFG, 0x55aaU);
+	dpu_write(dpu, primary_ctl + DSC_4HS_MERGE_EN, 0x55aaU);
+	dpu_write(dpu, peer_ctl + DSC_4HS_MERGE_CFG, 0x55aaU);
+	dpu_write(dpu, peer_ctl + DSC_4HS_MERGE_EN, 0x55aaU);
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(1, false));
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_ACTIVE, BIT(1));
+	dpu_dsc_enable(pipe);
+	dpu_dsc_enable(peer);
+	check(dpu_read(dpu, primary_ctl + DSC_4HS_MERGE_CFG) == 0x55aaU &&
+		dpu_read(dpu, primary_ctl + DSC_4HS_MERGE_EN) == 0x55aaU &&
+		dpu_read(dpu, peer_ctl + DSC_4HS_MERGE_CFG) == 0x55aaU &&
+		dpu_read(dpu, peer_ctl + DSC_4HS_MERGE_EN) == 0x55aaU,
+		"SM8550 command DSC does not write the v10+ 4HS merge registers");
+	dpu_write(dpu, primary_cfg, dpu_read(dpu, primary_cfg) | BIT(17));
+	dpu_write(dpu, peer_cfg, dpu_read(dpu, peer_cfg) | BIT(17));
+	check(dpu_firmware_route_valid(pipe),
+		"SM8550 command DSC adopts firmware with DSC_CFG bit 17 set");
+	dpu_write(dpu, primary_cfg, dpu_read(dpu, primary_cfg) & ~BIT(17));
+	dpu_write(dpu, peer_cfg, dpu_read(dpu, peer_cfg) & ~BIT(17));
+	check(dpu_firmware_route_valid(pipe),
+		"SM8550 command DSC adopts firmware with DSC_CFG bit 17 clear");
+	dpu_dsc_enable(pipe);
+	dpu_dsc_enable(peer);
+	check((dpu_read(dpu, primary_cfg) & BIT(17)) &&
+		(dpu_read(dpu, peer_cfg) & BIT(17)),
+		"SM8550 command DSC programs the DSC_CFG command bit");
+	dpu_write(dpu, primary_cfg, dpu_read(dpu, primary_cfg) & ~BIT(12));
+	dpu_write(dpu, peer_cfg, dpu_read(dpu, peer_cfg) & ~BIT(12));
+	check(!dpu_firmware_route_valid(pipe),
+		"SM8550 command DSC still rejects a split-panel mismatch");
+	dpu_write(dpu, primary_cfg, dpu_read(dpu, primary_cfg) | BIT(12));
+	dpu_write(dpu, peer_cfg, dpu_read(dpu, peer_cfg) | BIT(12));
+	peer->dsc_video = true;
+	check(!dpu_firmware_route_valid(pipe),
+		"SM8550 command DSC rejects a video-mode encoder in command mode");
+	peer->dsc_video = false;
+
+	pipe->split_peer = NULL;
+	peer->split_owner = NULL;
+	pipe->single_intf_split = peer->single_intf_split = false;
+	peer->dsc_configured = false;
+	pipe->video_mode = pipe->dsc_video = false;
+	pipe->dsc_configured = true;
+	memset(dpu->base, 0, dpu->variant->maximum_offset + 4U);
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(pipe->intf_id, false));
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_ACTIVE, BIT(pipe->intf_id));
+	dpu_dsc_enable(pipe);
+	check(dpu_firmware_route_valid(pipe),
+		"SM8550 single-pipe command route is valid");
+
+	picture = dpu->variant->dsc_base + DSC_ENC_BASE_EVEN + DSC_PICTURE_SIZE;
+	picture_value = ((uint32_t)pipe->dsc.pic_height << 16) | pipe->dsc.pic_width;
+	capture = log_register_flush_cb_no_replay("qcom-dsi-warn-test",
+		LOG_WARNING, firmware_warning_capture, NULL);
+	captured = capture != NULL;
+	pipe->firmware_reject_logged = false;
+	firmware_warnings = 0;
+	firmware_reject_ctl = firmware_reject_picture = false;
+	log_warn("unrelated warning during firmware route capture");
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(pipe->intf_id, true));
+	dpu_write(dpu, picture, 0);
+	dpu_firmware_route_valid(pipe);
+	dpu_firmware_route_valid(pipe);
+	first_count = firmware_warnings;
+	first_ctl = firmware_reject_ctl;
+	first_picture = firmware_reject_picture;
+	pipe->firmware_reject_logged = false;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(pipe->intf_id, false));
+	firmware_warnings = 0;
+	firmware_reject_ctl = firmware_reject_picture = false;
+	dpu_firmware_route_valid(pipe);
+	second_count = firmware_warnings;
+	second_picture = firmware_reject_picture;
+	dpu_write(dpu, picture, picture_value);
+	if (capture)
+		(void)log_unregister_flush_cb(capture);
+	check(captured, "capture firmware route warnings");
+	check(first_count == 1 && first_ctl && !first_picture,
+		"preflight warns once for the first rejected CTL field");
+	check(second_count == 1 && second_picture,
+		"preflight warns for the next rejected DSC field after reset");
+
+	mdss = qcom_mdss_firmware_test_alloc(BIT(pipe->intf_id));
+	if (!mdss) {
+		free(dpu->base);
+		dpu->base = NULL;
+		return ENOMEM;
+	}
+	display_firmware_framebuffers_test_reset();
+	dpu->mdss = mdss;
+	pipe->mode_on = pipe->frame_pending = pipe->firmware_completed = false;
+	dpu_write(dpu, picture, 0);
+	capture = log_register_flush_cb_no_replay("qcom-dsi-preflight-warn-test",
+		LOG_WARNING, firmware_warning_capture, NULL);
+	captured = capture != NULL;
+	firmware_warnings = 0;
+	firmware_reject_ctl = firmware_reject_picture = false;
+	result = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, true);
+	if (capture)
+		(void)log_unregister_flush_cb(capture);
+	dpu_write(dpu, picture, picture_value);
+	dpu->mdss = NULL;
+	free(mdss);
+	check(captured, "capture preflight route warnings");
+	check(result == ENXIO && firmware_warnings == 1 && firmware_reject_picture,
+		"preflight warns once for the first rejected DSC field");
 	free(dpu->base);
 	dpu->base = NULL;
 	return 0;

@@ -1140,6 +1140,15 @@ static int mdss_firmware_retire_test_shutdown(qcom_mdss*mdss,clk*const*owned,uns
 }
 
 #ifdef CONFIG_FULL_SELFTEST
+qcom_mdss *qcom_mdss_firmware_test_alloc(uint32_t firmware_scanout)
+{
+	qcom_mdss *mdss = zalloc(sizeof(*mdss));
+
+	if (mdss)
+		mdss->firmware_scanout = firmware_scanout;
+	return mdss;
+}
+
 typedef struct mdss_firmware_fb_test {
 	uint64_t tree_storage[512];
 	fdt tree;

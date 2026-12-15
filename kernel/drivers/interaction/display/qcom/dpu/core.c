@@ -149,7 +149,8 @@ static bool dpu_dsc_route_firmware_valid(qcom_dpu_pipe*pipe){
 bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe->dpu;
 	const display_dsc_config*c=&pipe->dsc;
-	uint32_t base,format,config,mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
+	uint32_t base,format,config,config_mask=BIT(0)|BIT(12)|BIT(13)|BIT(17),
+		mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
 	if(!dpu_dsc_route_firmware_valid(pipe))
 		return false;
 	if(!pipe->dsc_configured)return true;
@@ -181,14 +182,19 @@ bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	if(dpu->variant->core_major<9U&&!pipe->dsc_video)config|=BIT(17);
 	if(mode&DSC_MODE_SPLIT_PANEL)config|=BIT(12);
 	if(mode&DSC_MODE_MULTIPLEX)config|=BIT(13);
+	/*
+	 * Mainline dpu_hw_dsc_1_2.c sets command-mode DSC_CFG bit 17. Accept
+	 * either command-mode value on DPU v7 and newer.
+	 */
+	if(dpu->variant->core_major>=7U&&!pipe->dsc_video)config_mask&=~BIT(17);
 	return dpu_firmware_value_valid(pipe,"DSC format",base+DSC_MAIN_CONF,UINT32_MAX,format)&&
-		dpu_firmware_value_valid(pipe,"DSC control",dpu_dsc_control(pipe)+DSC_CFG,BIT(0)|BIT(12)|BIT(13)|BIT(17),config)&&
+		dpu_firmware_value_valid(pipe,"DSC control",dpu_dsc_control(pipe)+DSC_CFG,config_mask,config)&&
 		dpu_firmware_value_valid(pipe,"DSC picture",base+DSC_PICTURE_SIZE,UINT32_MAX,((uint32_t)c->pic_height<<16)|c->pic_width)&&
 		dpu_firmware_value_valid(pipe,"DSC slice",base+DSC_SLICE_SIZE,UINT32_MAX,((uint32_t)c->slice_height<<16)|c->slice_width)&&
 		dpu_firmware_value_valid(pipe,"DSC chunk",base+DSC_MISC_SIZE,UINT32_MAX,c->slice_chunk_size)&&
-		/* v9+ leaves DSC_CFG bit 17 clear: the encoder's video bit tells the modes apart */
+		/* v9+ also requires the encoder video bit to match the mode */
 		(dpu->variant->core_major<9U||
-		 dpu_firmware_value_valid(pipe,"DSC video",base+DSC_ENC_DF_CTRL,BIT(9),pipe->dsc_video?BIT(9):0));
+			dpu_firmware_value_valid(pipe,"DSC video",base+DSC_ENC_DF_CTRL,BIT(9),pipe->dsc_video?BIT(9):0));
 }
 
 static uint32_t dpu_dsc_pack_ranges(const display_dsc_config*c,unsigned first,unsigned member){
@@ -452,12 +458,13 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 	if(mode&DSC_MODE_SPLIT_PANEL)data|=BIT(12);
 	if(mode&DSC_MODE_MULTIPLEX)data|=BIT(13);
 	/*
-	 * Downstream SDE v9+ never sets DSC_CFG bit 17; it programs the 4HS
+	 * Mainline dpu_hw_dsc_1_2.c sets command-mode DSC_CFG bit 17; keep that
+	 * for v9. v10+ keeps downstream's bit 17 clear and programs the 4HS
 	 * merge pair instead (both 0 without 4 hard slices).
 	 */
-	if(v->core_major<9U&&!pipe->dsc_video)data|=BIT(17);
+	if(v->core_major<=9U&&!pipe->dsc_video)data|=BIT(17);
 	dpu_block_write(dpu,control,DSC_CFG,data);
-	if(v->core_major>=9U){
+	if(v->core_major>=10U){
 		dpu_block_write(dpu,control,DSC_4HS_MERGE_CFG,0);
 		dpu_block_write(dpu,control,DSC_4HS_MERGE_EN,0);
 	}

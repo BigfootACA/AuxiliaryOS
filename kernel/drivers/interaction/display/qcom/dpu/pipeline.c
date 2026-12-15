@@ -74,8 +74,8 @@ bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
 	if (actual == expected)
 		return true;
 	if (!pipe->firmware_reject_logged && pipe->dpu->dev) {
-		dev_dbg(pipe->dpu->dev, "firmware INTF_%u %s at %#x: actual %#x expected %#x mask %#x",
-			 pipe->intf_id, field, offset, actual, expected, mask);
+		dev_warn(pipe->dpu->dev, "firmware INTF_%u %s at %#x: actual %#x expected %#x mask %#x",
+			pipe->intf_id, field, offset, actual, expected, mask);
 		pipe->firmware_reject_logged = true;
 	}
 	return false;
