@@ -256,15 +256,20 @@ bool nanosic_attach_debounce_ready(
 	return true;
 }
 
-static void nanosic_apply_attach(nanosic*nano,bool attached){
+static int nanosic_apply_attach(nanosic*nano,bool attached){
+	int r;
 	input_set_attached(&nano->keyboard,attached);
 	input_set_attached(&nano->touchpad,attached);
-	mutex_lock_uninterruptible(&nano->io_lock);
+	if((r=mutex_lock_uninterruptible(&nano->io_lock))!=0){
+		dev_err(&nano->dev,"attach lock failed: %s",strerror(r));
+		return r;
+	}
 	input_report_switch(&nano->status,SW_DOCK,attached);
 	input_sync(&nano->status);
 	if(!attached)nanosic_release_inputs(nano);
 	mutex_unlock(&nano->io_lock);
 	if(attached)(void)nanosic_leds_apply(nano);
+	return 0;
 }
 
 static void nanosic_queue_attach(nanosic*nano,bool attached){
@@ -299,6 +304,7 @@ static int nanosic_attach_thread(void*arg){
 				r=sched_handoff_wait_uninterruptible(&nano->attach_wait,
 					&nano->attach_lock,&flags,0);
 				if(r){
+					dev_err(&nano->dev,"attach wait failed: %s",strerror(r));
 					spinlock_unlock_irqrestore(&nano->attach_lock,flags);
 					return r;
 				}
@@ -310,6 +316,7 @@ static int nanosic_attach_thread(void*arg){
 				r=sched_handoff_wait_uninterruptible(&nano->attach_wait,
 					&nano->attach_lock,&flags,delay);
 				if(r&&r!=ETIMEDOUT){
+					dev_err(&nano->dev,"attach wait failed: %s",strerror(r));
 					spinlock_unlock_irqrestore(&nano->attach_lock,flags);
 					return r;
 				}
@@ -319,7 +326,10 @@ static int nanosic_attach_thread(void*arg){
 			if(!nanosic_attach_debounce_ready(now,&nano->attach_pending,
 				&nano->attach_value,&nano->attach_deadline_ms,&attached))continue;
 			spinlock_unlock_irqrestore(&nano->attach_lock,flags);
-			nanosic_apply_attach(nano,attached);
+			if((r=nanosic_apply_attach(nano,attached))!=0){
+				dev_err(&nano->dev,"attach update failed: %s",strerror(r));
+				return r;
+			}
 			break;
 		}
 	}
