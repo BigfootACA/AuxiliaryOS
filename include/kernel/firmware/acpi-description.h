@@ -186,6 +186,7 @@ typedef enum driver_acpi_phase{
 	ACPI_DT_FS19XX, /* Amplifier clients use I2C paths. */
 	ACPI_DT_AW882XX,
 	ACPI_DT_AW8693X, /* Haptic clients use I2C and GPIO paths. */
+	ACPI_DT_CAMSS, /* Aggregate camera banks after serial buses. */
 	ACPI_DT_FINGERPRINT, /* Fingerprint uses GPIO and supply paths. */
 	ACPI_DT_SC96231, /* Charger client uses I2C and GPIO paths. */
 	ACPI_DT_KTZ8866, /* Backlight clients use I2C paths. */

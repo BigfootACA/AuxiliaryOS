@@ -79,6 +79,7 @@ extern const char*acpi_dt_compatible(const void*fdt,int node,int*length);
 extern int acpi_dt_find_compatible(const void*fdt,const char*compatible);
 extern int acpi_dt_next_compatible(const void*fdt,int after,const char*compatible);
 extern const uint32_t*acpi_dt_gpio_cells(const void*fdt,int node,const char*name,const char*vendor);
+extern const uint32_t*acpi_dt_gpio_at(const void*fdt,int node,const char*name,uint32_t index);
 extern const void*acpi_dt_getprop(const void*fdt,int node,const char*name,int*length);
 extern size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int length,const char**upstream,size_t max);
 extern size_t acpi_dt_iommu_sources(const void*fdt,int node,int*sources,size_t max);
@@ -321,6 +322,9 @@ typedef struct acpi_dt_context{
 	size_t owner_count;
 	acpi_dt_resource*resources;
 	size_t resource_count;
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_PEP
+	struct dsdt_camera_plan*camera_plan;
+#endif
 }acpi_dt_context;
 
 #ifdef ACPI_DT_HOST

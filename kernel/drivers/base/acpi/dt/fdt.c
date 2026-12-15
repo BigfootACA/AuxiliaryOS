@@ -182,6 +182,30 @@ const uint32_t*acpi_dt_gpio_cells(const void*fdt,int node,const char*name,const 
 	return NULL;
 }
 
+/* Walk phandle specifiers, including empty GPIO slots. Only return pins
+ * whose controller describes them with a line number and flags. */
+const uint32_t*acpi_dt_gpio_at(const void*fdt,int node,const char*name,uint32_t index){
+	int length;
+	const uint32_t*cells=fdt_getprop(fdt,node,name,&length);
+	if(!cells||length<=0||length%sizeof(*cells))return NULL;
+	size_t left=(size_t)length/sizeof(*cells);
+	while(left){
+		uint32_t handle=fdt32_to_cpu(*cells);
+		uint64_t args=0;
+		int controller=-1;
+		if(handle){
+			controller=acpi_dt_node_by_phandle(fdt,handle);
+			if(controller<0||acpi_dt_get_integer(fdt,controller,"#gpio-cells",&args)||args>=left)
+				return NULL;
+		}
+		if(!index)return controller>=0&&args==2&&acpi_dt_is_enabled(fdt,controller)?cells:NULL;
+		cells+=args+1;
+		left-=args+1;
+		index--;
+	}
+	return NULL;
+}
+
 /* The next node after @after (-1 to start) compatible with @compatible, upstream compatibles lent included. */
 int acpi_dt_next_compatible(const void*fdt,int after,const char*compatible){
 	if(index_cache.fdt!=fdt)return fdt_node_offset_by_compatible(fdt,after,compatible);

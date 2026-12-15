@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 
 
@@ -28,6 +29,8 @@ def aml_object(lines):
         return int(integer[1], 16)
     if string := re.fullmatch(r'\[String\] Length [0-9A-F]+ = "(.*)"', line):
         return string[1]
+    if package := re.fullmatch(r"\[Package\] Contains (\d+) Elements?:", line):
+        return [aml_object(lines) for _ in range(int(package[1]))]
     raise ValueError(f"unexpected AML object: {line}")
 
 
@@ -49,11 +52,17 @@ def phandle(dtb, path):
     return int(subprocess.check_output(["fdtget", "-t", "u", str(dtb), path, "phandle"], text=True))
 
 
-def generate(source, directory, dtb):
+def generate(source, directory, dtb, owner=None, camera_pep=False):
     log = directory / "generate.log"
+    env = os.environ | {"TMPDIR": str(directory)}
+    env.pop("ACPI_DT_CAMSS_PEP", None)
+    if camera_pep:
+        env["ACPI_DT_CAMSS_PEP"] = "1"
+    if owner:
+        env["CC"] = env.get("CC", "cc") + " " + str(owner)
     with log.open("w") as stream:
         subprocess.run(["bash", source / "utils/acpi-dt-dump.sh", dtb, directory],
-                       cwd=source, env=os.environ | {"TMPDIR": str(directory)},
+                       cwd=source, env=env,
                        stdout=stream, stderr=subprocess.STDOUT, check=True)
     with (directory / "iasl.log").open("w") as stream:
         subprocess.run(["iasl", "-d", "DSDT.aml"], cwd=directory, stdout=stream, stderr=subprocess.STDOUT, check=True)
@@ -65,13 +74,16 @@ def device_block(dsl, name):
     return match[2] if match else None
 
 
-def check(source, directory, dtb, expected, resources=None, warnings=(), absent=(), tables=()):
-    log, dsl = generate(source, directory, dtb)
+def check(source, directory, dtb, expected, resources=None, warnings=(), verify=None, owner=None,
+          camera_pep=False):
+    log, dsl = generate(source, directory, dtb, owner, camera_pep)
     paths = [f"\\_SB.{name}" for name in expected]
     output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths),
                                       "DSDT.aml"], cwd=directory, text=True, stderr=subprocess.STDOUT)
     (directory / "evaluate.log").write_text(output)
     problems = []
+    if verify:
+        problems.extend(verify(dsl, log))
     for name, value in expected.items():
         actual = evaluate(output, f"\\_SB.{name}")
         if actual != value:
@@ -293,6 +305,562 @@ def haptics(source, output):
               warnings=("has no usable interrupt GPIO", "HAPT is not published"))
     return cases.run()
 
+def camera_resources(banks=(), interrupts=(), message=None):
+    def verify(dsl, log):
+        block = device_block(dsl, "CMSS") or ""
+        text = re.sub(r"//[^\n]*", "", block)
+        memory = re.findall(r"Memory32Fixed \(ReadWrite,\s*(0x\w+),\s*(0x\w+),", text)
+        actual = [(int(a, 16), int(b, 16)) for a, b in memory]
+        if actual != list(banks) or text.count("Memory32Fixed (") != len(banks):
+            yield f"unexpected camera ranges {actual}"
+        irq = re.findall(r"Interrupt \(ResourceConsumer, (\w+), (\w+), Exclusive,[^)]*\)\s*\{\s*(0x\w+),", text)
+        actual = [(int(gsi, 16) - 32, trigger, polarity) for trigger, polarity, gsi in irq]
+        if actual != list(interrupts) or text.count("Interrupt (") != len(interrupts):
+            yield f"unexpected camera IRQs {actual}"
+        if not banks and block:
+            yield "invalid CMSS published"
+        if message and not any(line.startswith(message[0] + " ") and message[1] in line for line in log.splitlines()):
+            yield f"missing diagnostic {message}"
+    return verify
+
+
+def cci_lanes():
+    """SM8750 default and sleep states, checked against Linux when available."""
+    lanes = (((113, 1), (114, 1)), ((115, 1), (116, 1)),
+             ((117, 1), (118, 1)), ((111, 2), (164, 2)),
+             ((112, 1), (153, 1)), ((119, 1), (120, 1)))
+    if "CAMSS_LINUX" in os.environ:
+        linux = Path(os.environ["CAMSS_LINUX"])
+        tree = (linux / "arch/arm64/boot/dts/qcom/sm8750.dtsi").read_text()
+        pins = (linux / "drivers/pinctrl/qcom/pinctrl-sm8750.c").read_text()
+        for i, pair in enumerate(lanes):
+            for state in ("default", "sleep"):
+                name = f"cci{i//2}_{i%2}_{state}"
+                groups = tree.split(name + ":", 1)[1].split("\n\t\t\t};", 1)[0]
+                for (pin, mux), fn in zip(pair, ("cci_i2c_sda", "cci_i2c_scl")):
+                    if not re.search(rf'pins = "gpio{pin}";\s+function = "{fn}"', groups):
+                        raise ValueError(f"{name}: missing gpio{pin} {fn}")
+                    row = re.search(rf"PINGROUP\({pin},\s*([^)]+)\)", pins)
+                    if not row or row[1].split(",")[mux-1].strip() != fn:
+                        raise ValueError(f"{name}: wrong GPIO{pin} mux {mux}")
+    return lanes
+
+
+def camss(source, output):
+    cases = Cases(source, output, TOP / "tests/acpi/qcom-camss.dts")
+    present = {"CMSS._HID": "QCOMF190", "CMSS._STA": 15}
+    absent = {"CMSS._HID": None, "CMSS._STA": None}
+    banks = [(0xac7b000, 0x1000), (0xadaf000, 0x2000), (0xad27000, 0x2b00),
+             (0xac86000, 0x10000), (0xad6d000, 0x2800)]
+    irqs = [(426, "Edge", "ActiveHigh"), (448, "Edge", "ActiveLow"), (601, "Level", "ActiveHigh"),
+            (433, "Level", "ActiveLow"), (605, "Edge", "ActiveHigh"), (606, "Edge", "ActiveHigh")]
+    pmic = {"CMSS": (r'I2cSerialBusV2 \(0x002F,(?s:.*?)0x00061A80,(?s:.*?)"\\\\_SB_\.I2C\d"',
+                     r'(?s)^(?!.*I2cSerialBus.*I2cSerialBus)')}
+    no_pmic = {"CMSS": (r"(?s)^(?!.*I2cSerialBus)",)}
+    cases.add("camss-split", None, present, resources=pmic, verify=camera_resources(banks, irqs))
+    reset = {"CMSS": (r"GpioIo \((?s:.*?)0x000B", r"(?s)^(?!.*GpioIo.*0x005C)")}
+    cases.add("camss-reset", None, present, resources=reset, verify=camera_resources(banks, irqs))
+
+    def second_reset(dtb):
+        tlmm = phandle(dtb, "/pinctrl@f100000")
+        fdtput(dtb, "-c", "/cci@ac7c000/sensor")
+        fdtput(dtb, "-t", "s", "/cci@ac7c000/sensor", "compatible", "qcom,cam-sensor")
+        fdtput(dtb, "-t", "u", "/cci@ac7c000/sensor", "reset-gpios", str(tlmm), "7", "1")
+
+    def bad_reset(dtb):
+        fdtput(dtb, "-t", "u", "/cci@ac7b000/sensor", "gpio-reset", "2")
+
+    two_banks = banks[:1] + [(0xac7c000, 0x1000)] + banks[1:]
+    two_irqs = irqs[:1] + [(427, "Edge", "ActiveHigh")] + irqs[1:]
+    cases.add("camss-both-resets", second_reset, present,
+              resources={"CMSS": (r"(?s)GpioIo .*?0x000B.*?GpioIo .*?0x0007",)},
+              verify=camera_resources(two_banks, two_irqs))
+    cases.add("camss-reset-range", bad_reset, present, resources={"CMSS": (r"(?s)^(?!.*GpioIo)",)},
+              warnings=("sensor: invalid camera reset",), verify=camera_resources(banks, irqs))
+    cases.add("camss-simple-bus", None, present, resources=pmic, verify=camera_resources(banks, irqs),
+              owner=TOP / "tests/acpi/simple-bus-owner.c")
+
+    def remove_sensor(dtb):
+        fdtput(dtb, "-r", "/cci@ac7b000/sensor")
+
+    def disable_sensor(dtb):
+        fdtput(dtb, "-t", "s", "/cci@ac7b000/sensor", "status", "disabled")
+
+    def siblings(dtb):
+        fdtput(dtb, "-c", "/cci@ac7b000/second")
+        fdtput(dtb, "-t", "s", "/cci@ac7b000/second", "compatible", "qcom,cam-sensor")
+
+    def shared(dtb):
+        siblings(dtb)
+        vio = phandle(dtb, "/geniqup@8c0000/i2c@888000/regulator@2f/ldo-7")
+        fdtput(dtb, "-t", "u", "/cci@ac7b000/second", "cam_vio-supply", str(vio))
+
+    bus = "/geniqup@8c0000/i2c@888000"
+    chip = bus + "/regulator@2f"
+    sensor = "/cci@ac7b000/sensor"
+
+    def prop(node, name, value, kind="s"):
+        return lambda dtb: fdtput(dtb, "-t", kind, node, name, value)
+
+    def camera_power(enabled):
+        check_banks = camera_resources(banks, irqs)
+        def verify(dsl, log):
+            yield from check_banks(dsl, log)
+            block = device_block(dsl, "PEP0") or ""
+            controller = device_block(dsl, "CMSS") or ""
+            if not enabled:
+                if ("Method (CPMX" in block or '"XMPC"' in block or "Method (CPLN" in controller
+                        or "Method (CSTS" in controller):
+                    yield "invalid camera clock produced a PEP component"
+                return
+            if 'Method (CPLN' not in controller:
+                yield "missing clock component map"
+            else:
+                mapped = re.findall(r'"((?:cam_cc_|cam_bist_)[^"]+)"', controller)
+                if mapped != ["cam_cc_cci_0_clk", "cam_bist_mclk_cc_mclk3_clk"]:
+                    yield "unexpected component map " + str(mapped)
+            if "Method (CSTS, 1, Serialized)" not in controller:
+                yield "missing clock status method"
+            else:
+                method = controller.split("Method (CSTS", 1)[1].split("Method (", 1)[0]
+                fields = ["GCAH", "GCXO", "GMAH", "GDCK", "TGDS", "GHFA", "CTAH", "BCC0", "BMC3"]
+                positions = [method.find(word) for word in ["0x43535407"] + fields]
+                if -1 in positions or positions != sorted(positions):
+                    yield "unsafe camera clock read order"
+                if "0x80000001" not in method or "0x80000000" not in method:
+                    yield "missing camera clock halt or power-on check"
+                for name, address in (("RGCA", 0x126004), ("RGCX", 0x126034), ("RGMA", 0x1a0004),
+                                      ("RGHF", 0x126014), ("RGDS", 0xadf134c), ("RCAH", 0xadf13ac),
+                                      ("RCC0", 0xadf1284), ("RMC3", 0xad5406c)):
+                    expr = rf"OperationRegion \({name}, SystemMemory, 0x0*{address:X}, 0x04\)"
+                    if not re.search(expr, controller):
+                        yield "wrong clock observation window " + name
+            if 'Method (CPMX' not in block or '"XMPC"' not in block:
+                yield "missing camera PEP entry"
+                return
+            entry = block.split('Method (CPMX', 1)[1].split('Method (', 1)[0]
+            released = ["cam_cc_cci_0_clk", "cam_cc_core_ahb_clk", "cam_cc_cam_top_fast_ahb_clk",
+                        "cam_cc_cam_top_ahb_clk", "gcc_camera_hf_axi_clk", "cam_cc_titan_top_gdsc"]
+            order = re.findall(r'"((?:gcc_|cam_)[^"]+)"', entry)
+            if order != ["cam_bist_mclk_cc_mclk3_clk"] * 2 + released + released[::-1]:
+                yield "unexpected vote sequence " + str(order)
+            if entry.count('"COMPONENT"') != 3 or entry.count('"FSTATE"') != 6 or '"DSTATE"' in entry:
+                yield "unexpected device or component states"
+            yield from check_fstates(entry, 3)
+            if "0x023C3460" not in entry or "0x0124F800" not in entry:
+                yield "incorrect control or sensor clock rate"
+            def decode(word):
+                return {"Zero": 0, "One": 1}[word] if word in ("Zero", "One") else int(word, 16)
+            pads = [tuple(decode(w.strip()) for w in values.split(",") if w.strip())
+                    for values in re.findall(r'"TLMMGPIO",\s+Package \(0x06\)\s+\{([^}]+)\}', entry)]
+            if pads != [(92, 0, 1, 0, 1, 0), (92, 0, 1, 0, 0, 0),
+                        (114, 0, 1, 0, 1, 0), (113, 0, 1, 0, 1, 0),
+                        (113, 0, 1, 0, 3, 0), (114, 0, 1, 0, 3, 1)]:
+                yield f"wrong camera active and sleep pins {pads}"
+        return verify
+
+    def check_fstates(entry, count):
+        if any(x in entry for x in ('"DSTATE"', 'PREPARE_', 'INIT_', '"PSTATE_SET"', '"PSTATE"')):
+            yield "unexpected camera preparation or performance states"
+        components = entry.split('"COMPONENT"')[1:]
+        if len(components) != count:
+            yield "wrong PoFx component count"
+        for component in components:
+            if not re.search(r'Package \(0x02\)\s+\{\s+"FSTATE",\s+Zero\s+\}', component):
+                yield "F0 must be empty"
+            if re.findall(r'"FSTATE",\s+(Zero|One)', component) != ["Zero", "One"]:
+                yield "F0 and F1 must be in order"
+            if re.findall(r'"(ENTER|EXIT)"', component) != ["ENTER", "EXIT"]:
+                yield "unbalanced F1 resources"
+
+    def vendor_clocks(dtb):
+        fdtput(dtb, "-t", "s", "/", "compatible", "qcom,sun")
+        fdtput(dtb, "-t", "s", "/clock-controller@ade0000", "compatible", "qcom,sun-camcc")
+        fdtput(dtb, "-t", "s", "/clock-controller@ad50000", "compatible", "qcom,sun-cambistmclkcc-v2")
+
+    def bad_source(dtb):
+        ph = phandle(dtb, "/clock-controller@ad50000")
+        fdtput(dtb, "-t", "u", sensor, "clocks", str(ph), "7")
+
+    cci_only = present | {"CMSS.CPLN": [7, 1, 0, 0, 0, "cam_cc_cci_0_clk", 37500000]}
+
+    def one_warning(text):
+        def verify(dsl, log):
+            if sum(line.startswith("W ") and text in line for line in log.splitlines()) != 1:
+                yield "expected exactly one warning for " + text
+        return verify
+
+    def broken_sibling(dtb):
+        shared(dtb)
+        fdtput(dtb, "-t", "u", "/cci@ac7b000/second", "cci-master", "0")
+
+    cases.add("camss-pep", None, present, verify=camera_power(True))
+    cases.add("camss-pep-clockless-sibling", broken_sibling, present, verify=camera_power(True),
+              warnings=("unavailable sensor clock",))
+    cases.add("camss-pep-clockless", lambda dtb: fdtput(dtb, "-d", sensor, "clocks"),
+              cci_only, verify=one_warning("unavailable sensor clock"))
+    cases.add("camss-pep-vendor", vendor_clocks, present, verify=camera_power(True))
+    cases.add("camss-pep-no-clock", prop("/clock-controller@ad50000", "status", "disabled"),
+              cci_only, verify=one_warning("unavailable sensor clock"))
+    cases.add("camss-pep-bad-source", bad_source, cci_only,
+              warnings=("unavailable sensor clock",))
+    cases.add("camss-pep-bad-rate", prop(sensor, "clock-rates", "1234", "u"),
+              cci_only, verify=one_warning("unsupported rate"))
+    tlmm = "/pinctrl@f100000"
+    cases.add("camss-pep-reserved", prop(tlmm, "qcom,gpios-reserved", "113", "u"),
+              present, verify=camera_power(False), warnings=("invalid CCI pin state",))
+    cases.add("camss-pep-invalid-mux", prop(tlmm + "/scl-active", "pins", "gpio114oops"),
+              present, verify=camera_power(False), warnings=("invalid CCI pin state",))
+    cases.add("camss-pep-wrong-sleep", prop(tlmm + "/mclk-sleep", "pins", "gpio94"),
+              cci_only, verify=one_warning("invalid sensor pin state"))
+    cases.add("camss-pep-bad-master", prop(sensor, "cci-master", "2", "u"),
+              present, verify=camera_power(False), warnings=("invalid CCI pin state",))
+
+    def short_mclk(dtb):
+        fdtput(dtb, "-t", "x", "/clock-controller@ad50000", "reg", "ad50000", "406c")
+
+    def no_status(dsl, log):
+        yield from camera_resources(banks_for_status, irqs_for_status)(dsl, log)
+        block = device_block(dsl, "CMSS") or ""
+        if "Method (CSTS" in block or "OperationRegion (RGCA" in block:
+            yield "incomplete camera clock status window was emitted"
+
+    banks_for_status, irqs_for_status = banks, irqs
+    cases.add("camss-pep-short-mclk", short_mclk, present, verify=no_status,
+              warnings=("omitting clock status",))
+
+    def different_supply(dtb):
+        siblings(dtb)
+        alt = bus + "/regulator@30"
+        fdtput(dtb, "-c", alt)
+        fdtput(dtb, "-t", "s", alt, "compatible", "will,wl2868c")
+        fdtput(dtb, "-t", "u", alt, "reg", "48")
+        fdtput(dtb, "-c", alt + "/ldo")
+        fdtput(dtb, "-t", "u", alt + "/ldo", "phandle", "99")
+        fdtput(dtb, "-t", "u", "/cci@ac7b000/second", "cam_vio-supply", "99")
+
+    def overlap(dtb):
+        fdtput(dtb, "-t", "x", "/phy@adaf000", "reg", "ac87000", "2000")
+
+    def duplicate(dtb):
+        fdtput(dtb, "-t", "u", "/ife@ac86000", "interrupts", "0", "601", "1")
+
+    def missing(dtb):
+        fdtput(dtb, "-r", "/phy@adaf000")
+
+    def missing_all(dtb):
+        for node in ("phy@adaf000", "csid@ad27000", "ife@ac86000", "csid-lite@ad6d000", "ife-lite@ad6d000"):
+            fdtput(dtb, "-r", "/" + node)
+
+    def bridge_only(dtb):
+        fdtput(dtb, "-t", "s", "/cci@ac7b000/i2c-bus@0/sensor@1a", "status", "disabled")
+
+    skipped = camera_resources(message=("I", "no enabled camera sensor"))
+    cases.add("camss-no-sensor", remove_sensor, absent, verify=skipped)
+    cases.add("camss-disabled", disable_sensor, absent, verify=skipped)
+    cases.add("camss-shared-cci", shared, present, resources=pmic, verify=camera_resources(banks, irqs))
+    cases.add("camss-geni-i2c", prop(bus, "compatible", "qcom,geni-i2c"), present,
+              resources=pmic, verify=camera_resources(banks, irqs))
+    for name, edit, reason in (
+        ("missing-supply", siblings, "second: missing cam_vio-supply"),
+        ("invalid-supply", prop(sensor, "cam_vio-supply", "0", "u"), "sensor: invalid cam_vio-supply"),
+        ("mixed-supply", different_supply, "sensor: different camera regulator"),
+        ("bad-phandle", prop(sensor, "cam_vio-supply", "99", "u"), "sensor: unresolved cam_vio-supply"),
+        ("no-ldo", prop(chip + "/ldo-7", "status", "disabled"), "ldo-7: disabled camera supply"),
+        ("no-pmic", prop(chip, "status", "disabled"), "regulator@2f: disabled camera regulator"),
+        ("wrong-chip", prop(chip, "compatible", "regulator-fixed"), "regulator@2f: unsupported camera regulator"),
+        ("no-bus", prop(bus, "status", "disabled"), "i2c@888000: disabled camera bus"),
+        ("wrong-bus", prop(bus, "compatible", "simple-bus"), "i2c@888000: unsupported camera bus"),
+        ("no-path", lambda dtb: fdtput(dtb, "-d", bus, "reg"), "i2c@888000: unpublished camera bus"),
+        ("bad-address", prop(chip, "reg", "128", "u"), "regulator@2f: invalid camera I2C address"),
+        ("bad-speed", prop(bus, "clock-frequency", "0", "u"), "i2c@888000: invalid camera bus speed"),
+    ):
+        cases.add("camss-" + name, edit, present, resources=no_pmic, verify=camera_resources(banks, irqs),
+                  warnings=(reason,))
+    cases.add("camss-overlap", overlap, absent, verify=camera_resources(message=("E", "overlapping camera range")))
+    cases.add("camss-duplicate", duplicate, absent, verify=camera_resources(message=("E", "duplicate camera GSI 633")))
+    cases.add("camss-missing", missing, absent, verify=camera_resources(message=("E", "missing camera CSIPHY")))
+    cases.add("camss-no-banks", missing_all, absent, verify=camera_resources(message=("E", "missing camera CSIPHY")))
+    split_power = camera_power(True)
+    split_no_power = camera_power(False)
+    mainline = Cases(source, output, TOP / "tests/acpi/qcom-camss-aggregate.dts")
+    banks = [(0xac7b000, 0x1000)]
+    banks.extend((a, 0x2b00) for a in (0xad27000, 0xad2a000, 0xad2d000))
+    banks.extend((a, 0xa00) for a in (0xad6d000, 0xad72000))
+    banks.extend((0xada9000 + n * 0x2000, 0x2000) for n in range(6))
+    banks.extend((0xad8b000 + n * 0x1000, 0x400) for n in range(3))
+    banks.extend((0xac86000 + n * 0x10000, 0x10000) for n in range(3))
+    banks.extend((a, 0x3000) for a in (0xad6e000, 0xad73000))
+    irqs = [(spi, "Edge", "ActiveHigh") for spi in
+            (426, 601, 603, 431, 605, 376, 477, 478, 479, 448, 122, 89, 433, 436, 457, 606, 377)]
+    def stream(case, expected):
+        def verify(dsl, log):
+            path = output / case / "IORT.aml"
+            if not path.exists():
+                if expected is not None:
+                    yield "missing IORT table"
+                return
+            table = path.read_bytes()
+            if table[:4] != b"IORT" or sum(table) % 256 or len(table) != struct.unpack_from("<I", table, 4)[0]:
+                yield "invalid IORT header"
+                return
+            nodes, pos = struct.unpack_from("<II", table, 36)
+            parents = []
+            found = []
+            for _ in range(nodes):
+                kind, size, _, _, count, off = struct.unpack_from("<BH BIII", table, pos)
+                if kind == 3 and struct.unpack_from("<Q", table, pos + 16)[0] == 0x15000000:
+                    parents.append(pos)
+                if kind == 1 and table[pos+29:pos+40] == b"\\_SB_.CMSS\0":
+                    if count != 1 or off < 40 or off + 20 > size:
+                        yield "invalid number of camera mappings"
+                        return
+                    found.append((struct.unpack_from("<I", table, pos+20)[0],
+                                  struct.unpack_from("<5I", table, pos+off)))
+                pos += size
+            if expected is None:
+                if found:
+                    yield "unexpected camera DMA mapping"
+            elif len(parents) != 1 or found != [(expected, (0, 0, 0x1c00, parents[0], 1))]:
+                yield f"wrong camera DMA stream or coherency {found}"
+        return verify
+
+    cb = "/camera-smmu/nonsecure"
+
+    def mask_stream(dtb):
+        fdtput(dtb, "-t", "u", cb, "iommus", str(phandle(dtb, "/iommu@15000000")), "7168", "15")
+
+    cases.add("camss-ife-stream", None, present, verify=stream("camss-ife-stream", 1))
+    for key, edit in (("disabled", prop(cb, "status", "disabled")),
+                      ("ambiguous", prop("/camera-smmu/other", "cam-smmu-label", "ife")),
+                      ("mask", mask_stream), ("provider", prop("/iommu@15000000", "status", "disabled")),
+                      ("absent", lambda dtb: fdtput(dtb, "-d", cb, "iommus"))):
+        case = "camss-ife-stream-" + key
+        cases.add(case, edit, present, verify=stream(case, None), warnings=("no unique camera IFE stream",))
+    mainline.add("camss-aggregate", None, present, verify=camera_resources(banks, irqs))
+    mainline.add("camss-aggregate-stream", None, present, verify=stream("camss-aggregate-stream", 0))
+    mainline.add("camss-no-stream", bridge_only, absent, verify=stream("camss-no-stream", None))
+    mainline.add("camss-bridge", bridge_only, absent, verify=skipped)
+    camera = "/cci@ac7b000/i2c-bus@0/sensor@1a"
+    ext = "/camera-clock"
+    internal = present | {"CMSS.CPLN": [7, 1, 1, 0, 0, "cam_cc_cci_0_clk", 37500000,
+                                         "cam_bist_mclk_cc_mclk1_clk", 24000000]}
+
+    def external(dtb):
+        for key in ("assigned-clocks", "assigned-clock-rates", "pinctrl-0", "pinctrl-names"):
+            fdtput(dtb, "-d", camera, key)
+        fdtput(dtb, "-t", "u", camera, "clocks", str(phandle(dtb, ext)))
+
+    def disabled_external(dtb):
+        external(dtb)
+        fdtput(dtb, "-t", "s", ext, "status", "disabled")
+
+    def invalid_external(dtb):
+        external(dtb)
+        fdtput(dtb, "-t", "u", ext, "clock-frequency", "0")
+
+    def second_master(dtb):
+        second = "/cci@ac7b000/i2c-bus@1/sensor@1b"
+        fdtput(dtb, "-c", second, second + "/port", second + "/port/endpoint")
+        fdtput(dtb, "-t", "s", second, "compatible", "sony,imx708")
+        fdtput(dtb, "-t", "u", second, "reg", "27")
+        fdtput(dtb, "-t", "u", second, "clocks", str(phandle(dtb, ext)))
+        fdtput(dtb, "-t", "u", second + "/port/endpoint", "remote-endpoint",
+               str(phandle(dtb, "/isp@ad27000/ports/port/endpoint")))
+
+    def shared_power(components):
+        def verify(dsl, log):
+            yield from camera_resources(banks, irqs)(dsl, log)
+            controller = device_block(dsl, "CMSS") or ""
+            pep = device_block(dsl, "PEP0") or ""
+            if not components:
+                if any(name in controller + pep for name in ("CPLN", "CSTS", "CPMX", '"XMPC"')):
+                    yield "invalid mainline power plan was published"
+                return
+            if "Method (CPMX" not in pep or '"XMPC"' not in pep or "Method (CSTS" not in controller:
+                yield "missing mainline camera clock methods"
+                return
+            entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+            if entry.count('"COMPONENT"') != components + 1 or entry.count('"FSTATE"') != 2 * (components + 1):
+                yield "wrong number of mainline camera components"
+            pins = [int(n, 16) for n in re.findall(r'"TLMMGPIO",\s+Package \(0x06\)\s+\{\s+(0x\w+)', entry)]
+            yield from check_fstates(entry, components + 1)
+            if pins != ([90] if components == 2 else []) + [116, 115, 114, 113, 113, 114, 115, 116]:
+                yield f"missing, duplicated or fabricated camera pins {pins}"
+            if components == 1 and ("mclk" in entry or "GMAH" in controller or "BMC" in controller):
+                yield "external clock triggered MCLK register accesses or votes"
+        return verify
+
+    mainline.add("camss-default-only", None, internal, verify=shared_power(2),
+                 warnings=("shared CCI state selects 4 pins",))
+
+    def select_master(index, pair):
+        def edit(dtb):
+            cc = str(phandle(dtb, "/clock-controller@ade0000"))
+            dev = "/cci@ac7b000"
+            fdtput(dtb, "-t", "u", dev, "clocks", cc, "0", cc, str(19 + 2 * (index // 2)))
+            fdtput(dtb, "-t", "u", dev + "/i2c-bus@0", "reg", str(index % 2))
+            for num, state in enumerate(("default", "sleep")):
+                group = f"{tlmm}/cci0-{state}"
+                fdtput(dtb, "-t", "u", dev, f"pinctrl-{num}", str(phandle(dtb, group)))
+                for (pin, mux), lane in zip(pair, ("sda", "scl")):
+                    fdtput(dtb, "-t", "s", group + "/" + lane + "-pins", "pins", f"gpio{pin}")
+        return edit
+
+    def verify_master(pair):
+        def verify(dsl, log):
+            pep = device_block(dsl, "PEP0") or ""
+            if "Method (CPMX" not in pep:
+                yield "missing CCI power plan"
+                return
+            entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+            matches = [part for part in entry.split('"COMPONENT"')[1:] if '"cam_cc_cci_' in part]
+            if len(matches) != 1:
+                yield "expected one CCI component"
+                return
+            actual = []
+            for group in re.findall(r'"TLMMGPIO",\s+Package \(0x06\)\s+\{([^}]+)\}', matches[0]):
+                words = [w.strip() for w in group.split(",")]
+                actual.append((int(words[0], 16), 1 if words[2] == "One" else int(words[2], 16)))
+            if actual != [*pair[::-1], *pair]:
+                yield f"unexpected sleep/default CCI pins {actual}"
+        return verify
+
+    for index, pair in enumerate(cci_lanes()):
+        mainline.add(f"camss-master-{index//2}-{index%2}", select_master(index, pair),
+                     present, verify=verify_master(pair))
+    phy = "/phy@adaf000"
+    port = "/isp@ad27000/ports/port"
+    rx = ["cam_cc_csiphy3_clk", 400000000, "cam_cc_csi3phytimer_clk", 400000000]
+    def phy_plan(mclk, rate):
+        return present | {"CMSS.CPLN": [7, 1, 1, 1, 0, "cam_cc_cci_0_clk", 37500000,
+                                         f"cam_bist_mclk_cc_mclk{mclk}_clk", rate] + rx}
+
+    def phy_enable(dtb):
+        fdtput(dtb, "-t", "u", sensor, "csiphy-sd-index", "3")
+
+    def phy_wrong_timer(dtb):
+        phy_enable(dtb)
+        cc = str(phandle(dtb, "/clock-controller@ade0000"))
+        fdtput(dtb, "-t", "u", phy, "clocks", cc, "48", cc, "38")
+
+    def phy_wrong_supply(dtb):
+        phy_enable(dtb)
+        fdtput(dtb, "-t", "u", phy, "rgltr-min-voltage", "0", "1200000", "950000")
+
+    def phy_missing_vote(dtb):
+        phy_enable(dtb)
+        fdtput(dtb, "-t", "s", "/analog-supply", "qcom,resource-name", "ldoz1")
+
+    def phy_gap(dtb):
+        phy_enable(dtb)
+        fdtput(dtb, "-t", "s", "/analog-supply", "qcom,resource-name", "ldob5")
+
+    def two_phys(dtb):
+        phy_enable(dtb)
+        shared(dtb)
+        second = "/cci@ac7b000/second"
+        rx4 = "/phy@adb1000"
+        cc = str(phandle(dtb, "/clock-controller@ade0000"))
+        mclk = str(phandle(dtb, "/clock-controller@ad50000"))
+        fdtput(dtb, "-t", "u", second, "cci-master", "0")
+        fdtput(dtb, "-t", "u", second, "csiphy-sd-index", "4")
+        fdtput(dtb, "-t", "u", second, "clocks", mclk, "6")
+        fdtput(dtb, "-t", "u", second, "clock-rates", "19200000")
+        fdtput(dtb, "-t", "s", second, "pinctrl-names", "cam_default", "cam_suspend")
+        for idx, label in enumerate(("mclk-active", "mclk-sleep")):
+            fdtput(dtb, "-t", "u", second, "pinctrl-" + str(idx), str(phandle(dtb, tlmm + "/" + label)))
+        fdtput(dtb, "-c", rx4)
+        fdtput(dtb, "-t", "s", rx4, "compatible", "qcom,csiphy")
+        fdtput(dtb, "-t", "x", rx4, "reg", "adb1000", "2000")
+        fdtput(dtb, "-t", "u", rx4, "interrupts", "0", "122", "1")
+        fdtput(dtb, "-t", "u", rx4, "cell-index", "4")
+        fdtput(dtb, "-t", "u", rx4, "clocks", cc, "49", cc, "38")
+        fdtput(dtb, "-t", "s", rx4, "regulator-names", "csi-vdd-1p2", "csi-vdd-0p9")
+        fdtput(dtb, "-t", "u", rx4, "rgltr-min-voltage", "1200000", "896000")
+        fdtput(dtb, "-t", "u", rx4, "rgltr-max-voltage", "1256000", "912000")
+        for key, name in (("1p2", "pll"), ("0p9", "analog")):
+            ph = str(phandle(dtb, "/" + name + "-supply/regulator"))
+            fdtput(dtb, "-t", "u", rx4, "csi-vdd-" + key + "-supply", ph)
+
+    def two_voters(dsl, log):
+        block = device_block(dsl, "PEP0") or ""
+        if "Method (CPMX" not in block:
+            yield "missing camera performance states"
+            return
+        entry = block.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+        yield from check_fstates(entry, 5)
+        components = entry.split('"COMPONENT"')[1:]
+        if len(components) != 5:
+            yield "unexpected number of camera components"
+            return
+        voltages = {"3": 880000, "4": 896000}
+        for component in components[2:-1]:
+            branches = set(re.findall(r'"cam_cc_csiphy([0-5])_clk"', component))
+            if len(branches) != 1 or not branches.issubset(voltages):
+                yield f"missing or duplicate PHY voter {branches}"
+                return
+            analog_uv = voltages.pop(branches.pop())
+            votes = []
+            for fields in re.findall(r'"PMICVREGVOTE",\s+Package \(0x06\)\s+\{([^}]+)\}', component):
+                values = [v.strip() for v in fields.split(",") if v.strip()]
+                votes.append((values[0].strip('"'), *[int({"One": "1", "Zero": "0"}.get(v, v), 16)
+                                                     for v in values[1:]]))
+            want = [("PPP_RESOURCE_ID_LDO1_F", 1, analog_uv, 0, 7, 0),
+                    ("PPP_RESOURCE_ID_LDO3_G", 1, 1200000, 0, 7, 0),
+                    ("PPP_RESOURCE_ID_LDO3_G", 1, 1200000, 1, 7, 0),
+                    ("PPP_RESOURCE_ID_LDO1_F", 1, analog_uv, 1, 7, 0)]
+            if votes != want:
+                yield f"wrong independent camera rail votes {votes}"
+
+    def phy_verify(dsl, log):
+        pep = device_block(dsl, "PEP0") or ""
+        controller = device_block(dsl, "CMSS") or ""
+        if "Method (CPMX" not in pep:
+            yield "missing camera PEP resources"
+            return
+        entry = pep.split("Method (CPMX", 1)[1].split("Method (", 1)[0]
+        yield from check_fstates(entry, 4)
+        component = entry.split('"COMPONENT"')[-2]
+        resources = re.findall(r'"((?:PPP_RESOURCE_ID_LDO|cam_cc_csi)[^"]+)"', component)
+        order = ["PPP_RESOURCE_ID_LDO3_G", "PPP_RESOURCE_ID_LDO1_F", rx[0], rx[2]]
+        if resources != order[::-1] + order or component.count('"PMICVREGVOTE"') != 4:
+            yield f"incorrect receiver dependencies {resources}"
+        if any(field not in controller for field in ("BPH3", "BTH3", "0x43535407")):
+            yield "missing PHY branch status"
+        for field, mask in (("BCC0", 2), ("BPH3", 1 << 15), ("BTH3", 1 << 21)):
+            if not re.search(rf'{field} & 0x80000001\) == One\)\)\s+\{{\s+Local0 \|= 0x0*{mask:X}\b', controller):
+                yield f"wrong {field} status bit"
+        for clock in rx[::2]:
+            if not re.search(rf'"{clock}",\s+0x08,\s+0x17D78400,\s+0x03', component):
+                yield f"wrong enable or frequency request for {clock}"
+
+    cases.add("camss-phy-split", phy_enable, phy_plan(3, 19200000), verify=phy_verify)
+    cases.add("camss-phy-shared-rails", two_phys, present, verify=two_voters)
+    mainline.add("camss-phy-aggregate", prop(port, "reg", "3", "u"),
+                 phy_plan(1, 24000000), verify=phy_verify)
+    for key, edit in (("timer", phy_wrong_timer), ("voltage", phy_wrong_supply),
+                      ("provider", phy_missing_vote), ("noncontiguous", phy_gap)):
+        cases.add("camss-phy-wrong-" + key, edit, present, verify=split_power,
+                  warnings=("incomplete camera PHY power resources",))
+    mainline.add("camss-external", external, cci_only, verify=shared_power(1))
+    mainline.add("camss-both-masters", second_master, internal, verify=shared_power(2))
+    mainline.add("camss-disabled-external", disabled_external, cci_only, verify=shared_power(1),
+                 warnings=("unavailable sensor clock",))
+    mainline.add("camss-invalid-external", invalid_external, cci_only, verify=shared_power(1),
+                 warnings=("unavailable sensor clock",))
+    mainline.add("camss-missing-active", lambda dtb: fdtput(dtb, "-d", camera, "pinctrl-0"),
+                 cci_only, verify=shared_power(1), warnings=("invalid sensor pin state",))
+    mainline.add("camss-shared-duplicate", prop(tlmm + "/cci1-default/sda-pins", "pins", "gpio113"),
+                 present, verify=shared_power(0), warnings=("invalid CCI pin state",))
+    mainline.add("camss-shared-incomplete", lambda dtb: fdtput(dtb, "-r", tlmm + "/cci1-sleep/scl-pins"),
+                 present, verify=shared_power(0), warnings=("invalid CCI pin state",))
+    cases.cases.extend(mainline.cases)
+    for _, _, _, options in cases.cases:
+        options["camera_pep"] = True
+    cases.add("camss-pep-disabled", None, present, resources=pmic, verify=split_no_power)
+    return cases.run()
+
 
 def dispatch(source, output):
     directory = output / "dispatch"
@@ -332,7 +900,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, haptics):
+    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss):
         failed, run = group(source, output)
         failures += failed
         checks += run

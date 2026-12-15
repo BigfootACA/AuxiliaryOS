@@ -26,6 +26,8 @@ static const downstream_alias aliases[]={
 	{.soc="qcom,sun",.compatible="qcom,sun",.upstream="qcom,sm8750"},
 	{.soc="qcom,sun",.compatible="qcom,sun-tlmm",.upstream="qcom,sm8750-tlmm"},
 	{.soc="qcom,sun",.compatible="qcom,sun-gcc",.upstream="qcom,sm8750-gcc"},
+	{.soc="qcom,sun",.compatible="qcom,sun-camcc",.upstream="qcom,sm8750-camcc"},
+	{.soc="qcom,sun",.compatible="qcom,sun-cambistmclkcc-v2",.upstream="qcom,sm8750-cambistmclkcc"},
 	{.soc="qcom,sun",.compatible="qcom,sun-dispcc",.upstream="qcom,sm8750-dispcc"},
 	{.soc="qcom,sun",.compatible="qcom,sun-videocc-v2",.upstream="qcom,sm8750-videocc"},
 	{.soc="qcom,sun",.compatible="qcom,sun-gpucc",.upstream="qcom,sm8750-gpucc"},

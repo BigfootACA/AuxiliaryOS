@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	compatible = "qcom,sm8750";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0x17000000 0x10000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+	};
+	apps: iommu@15000000 {
+		compatible = "qcom,qsmmu-v500";
+		reg = <0x15000000 0x100000>;
+		#iommu-cells = <2>;
+		#global-interrupts = <1>;
+		interrupts = <0 65 4>, <0 66 4>;
+	};
+	camera-smmu {
+		compatible = "qcom,msm-cam-smmu", "simple-bus";
+		other {
+			compatible = "qcom,msm-cam-smmu-cb";
+			cam-smmu-label = "jpeg";
+			iommus = <&apps 0x1c10 0>;
+		};
+		nonsecure {
+			compatible = "qcom,msm-cam-smmu-cb";
+			cam-smmu-label = "ife";
+			iommus = <&apps 0x1c00 0>;
+			dma-coherent;
+		};
+		secure {
+			compatible = "qcom,msm-cam-smmu-cb";
+			cam-smmu-label = "cam-secure";
+			iommus = <&apps 0x1c20 0>;
+		};
+	};
+	tlmm: pinctrl@f100000 {
+		compatible = "qcom,sm8750-tlmm";
+		reg = <0xf100000 0x300000>;
+		interrupts = <0 208 4>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		sda_active: sda-active {
+			mux { pins = "gpio113"; function = "cci_i2c_sda0"; };
+			config { pins = "gpio113"; drive-strength = <2>; bias-pull-up; };
+		};
+		scl_active: scl-active {
+			pins = "gpio114";
+			function = "cci_i2c_scl0";
+			drive-strength = <4>;
+			bias-pull-up;
+		};
+		sda_sleep: sda-sleep {
+			pins = "gpio113";
+			function = "cci_i2c_sda0";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+		scl_sleep: scl-sleep {
+			pins = "gpio114";
+			function = "cci_i2c_scl0";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+		mclk_active: mclk-active {
+			mux { pins = "gpio92"; function = "cam_mclk"; };
+			config { pins = "gpio92"; drive-strength = <2>; bias-disable; };
+		};
+		mclk_sleep: mclk-sleep {
+			pins = "gpio92";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+		reset: sensor-reset {
+			pins = "gpio11";
+			function = "gpio";
+			output-low;
+		};
+	};
+	pll-supply {
+		qcom,resource-name = "ldog3";
+		pll: regulator {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1256000>;
+		};
+	};
+	analog-supply {
+		qcom,resource-name = "ldof1";
+		analog: regulator {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <920000>;
+		};
+	};
+	phy@adaf000 {
+		compatible = "qcom,csiphy";
+		cell-index = <3>;
+		regulator-names = "gdscr", "csi-vdd-1p2", "csi-vdd-0p9";
+		rgltr-min-voltage = <0 1200000 880000>;
+		rgltr-max-voltage = <0 1256000 920000>;
+		csi-vdd-1p2-supply = <&pll>;
+		csi-vdd-0p9-supply = <&analog>;
+		clocks = <&camcc 26>, <&camcc 48>, <&camcc 37>, <&camcc 36>;
+		reg = <0xadaf000 0x2000>;
+		interrupts = <0 448 2>;
+	};
+	geniqup@8c0000 {
+		compatible = "qcom,qupv3-geni-se";
+		reg = <0x8c0000 0x2000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		i2c@888000 {
+			compatible = "qcom,i2c-geni";
+			reg = <0x888000 0x4000>;
+			interrupts = <0 584 4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clock-frequency = <400000>;
+
+			regulator@2f {
+				compatible = "will,wl2868c";
+				reg = <0x2f>;
+				vio: ldo-7 {
+					regulator-name = "ldo_7";
+				};
+			};
+		};
+	};
+	clock-controller@100000 {
+		compatible = "qcom,sm8750-gcc";
+		reg = <0x100000 0x1f4200>;
+		#clock-cells = <1>;
+	};
+	camcc: clock-controller@ade0000 {
+		compatible = "qcom,sm8750-camcc";
+		reg = <0xade0000 0x20000>;
+		#clock-cells = <1>;
+	};
+	mclk: clock-controller@ad50000 {
+		compatible = "qcom,sm8750-cambistmclkcc";
+		reg = <0xad50000 0x5000>;
+		#clock-cells = <1>;
+	};
+	cci@ac7b000 {
+		compatible = "qcom,cci", "simple-bus";
+		pinctrl-names = "m0_suspend", "m0_active";
+		pinctrl-0 = <&scl_sleep &sda_sleep>;
+		pinctrl-1 = <&sda_active &scl_active>;
+		clocks = <&camcc 20>, <&camcc 19>;
+		clock-rates = <37500000 0 37500000 0>;
+		reg = <0xac7b000 0x1000>;
+		interrupts = <0 426 1>;
+		sensor {
+			compatible = "qcom,cam-sensor";
+			cci-master = <0>;
+			pinctrl-names = "cam_default", "cam_suspend";
+			pinctrl-0 = <&mclk_active &reset>;
+			pinctrl-1 = <&mclk_sleep &reset>;
+			clocks = <&mclk 6>;
+			clock-rates = <19200000>;
+			cam_vio-supply = <&vio>;
+			gpios = <&tlmm 92 0>, <&tlmm 11 0>;
+			gpio-reset = <1>;
+		};
+	};
+	cci@ac7c000 {
+		compatible = "qcom,cci";
+		reg = <0xac7c000 0x1000>;
+		interrupts = <0 427 1>;
+	};
+	csid@ad27000 {
+		compatible = "qcom,csid980";
+		reg = <0xad27000 0x2b00>;
+		interrupts = <0 601 4>;
+	};
+	ife@ac86000 {
+		compatible = "qcom,mc_tfe980";
+		reg = <0xac86000 0x10000>;
+		interrupts = <0 433 8>;
+	};
+	csid-lite@ad6d000 {
+		compatible = "qcom,csid-lite980";
+		reg = <0xad6d000 0xa00>;
+		interrupts = <0 605 1>;
+	};
+	ife-lite@ad6d000 {
+		compatible = "qcom,vfe-lite980";
+		reg = <0xad6d000 0x2800>;
+		interrupts = <0 606 1>;
+	};
+};

@@ -1,8 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SM8750 clock branches the published devices ask for. */
 
+#include"qcom-gcc-types.h"
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/soc/qcom/acpi.h>
 #include"acpi.h"
+#if defined(ACPI_DT_HOST)&&defined(DSDT_CAMERA_POWER)
+#include"qcom-gcc-sdm845-controllers.h"
+#include"qcom-gcc-sm8750.h"
+#endif
 
 /*
  * Global clock controller. The index is the binding's (qcom,sm8750-gcc.h);
@@ -193,3 +199,189 @@ const acpi_clock_controller*const acpi_clock_controllers[]={
 };
 
 const size_t acpi_clock_controller_count=ARRAY_SIZE(acpi_clock_controllers);
+
+#ifdef DSDT_CAMERA_POWER
+#define SM8750_CAMERA_AHB 0x26004
+#define SM8750_CAMERA_HF_AXI 0x26014
+#define SM8750_CAMERA_XO 0x26034
+#define SM8750_MCLK_AHB 0xa0004
+
+static const qcom_gcc_profile*camera_provider_profile(bool gcc){
+#ifdef ACPI_DT_HOST
+	return gcc?&sm8750_profile:&sm8750_cam_profile;
+#else
+	const qcom_gcc_profile_group*g=gcc?&qcom_gcc_sm8750_profiles:&qcom_gcc_sdm845_profiles;
+	const char*name=gcc?"qcom,sm8750-gcc":"qcom,sm8750-camcc";
+	for(size_t i=0;i<g->count;i++)
+		if(!strcmp(g->profiles[i]->compatible,name))return g->profiles[i];
+	return NULL;
+#endif
+}
+
+static bool camera_keep_enabled(const dsdt_camera_resource*r){
+	if(r->type!=CAMERA_CLOCK&&r->type!=CAMERA_GCC&&r->type!=CAMERA_MCLK_AHB)return false;
+	bool gcc=r->type!=CAMERA_CLOCK;
+	const qcom_gcc_profile*p=camera_provider_profile(gcc);
+	if(!p)return true;
+	/* Some GCC branches exist only in the mandatory initialization list. */
+	for(unsigned i=0;i<p->num_inits;i++){
+		const qcom_gcc_reg_init*init=p->inits+i;
+		if(gcc&&!init->bank&&init->reg==r->value&&(init->mask&init->value&1))return true;
+	}
+	for(unsigned i=0;i<p->num_clocks;i++){
+		const qcom_gcc_clock_desc*c=p->clocks+i;
+		if(c->name&&!strcmp(c->name,r->name))return !!(c->flags&QCOM_CLK_NO_DISABLE);
+	}
+	return true;
+}
+
+/* The top domain needs its reference clocks before the bus clocks. */
+static const dsdt_camera_resource sm8750_camera_resources[]={
+	{CAMERA_RAIL,"/arc/client/rail_mmcx",64},
+	{CAMERA_RAIL,"/arc/client/rail_mxc",64},
+	{CAMERA_GCC,"gcc_camera_xo_clk",SM8750_CAMERA_XO},
+	{CAMERA_GCC,"gcc_camera_ahb_clk",SM8750_CAMERA_AHB},
+	{CAMERA_CLOCK,"cam_cc_drv_xo_clk",0},
+	{CAMERA_CLOCK,"cam_cc_drv_ahb_clk",0},
+	{CAMERA_CLOCK,"cam_cc_gdsc_clk",0},
+	{CAMERA_DOMAIN,"cam_cc_titan_top_gdsc",0},
+	{CAMERA_GCC,"gcc_camera_hf_axi_clk",SM8750_CAMERA_HF_AXI},
+	{CAMERA_CLOCK,"cam_cc_cam_top_ahb_clk",0},
+	{CAMERA_CLOCK,"cam_cc_cam_top_fast_ahb_clk",0},
+	{CAMERA_CLOCK,"cam_cc_core_ahb_clk",0},
+	{CAMERA_MCLK_AHB,"gcc_cam_bist_mclk_ahb_clk",SM8750_MCLK_AHB},
+};
+
+const dsdt_camera_soc dsdt_sm8750_camera={
+	.compatible="qcom,sm8750",
+	.gcc="qcom,sm8750-gcc",
+	.ahb=SM8750_CAMERA_AHB,
+	.hf_axi=SM8750_CAMERA_HF_AXI,
+	.xo=SM8750_CAMERA_XO,
+	.mclk_ahb=SM8750_MCLK_AHB,
+	.titan=0x1134c,
+	.top_ahb=0x113ac,
+	.phy_rate=400000000,
+	.pll_min_uv=1200000,
+	.pll_max_uv=1256000,
+	.analog_min_uv=880000,
+	.analog_max_uv=920000,
+	.resources=sm8750_camera_resources,
+	.count=ARRAY_SIZE(sm8750_camera_resources),
+	.keep_enabled=camera_keep_enabled,
+};
+
+static const qcom_gcc_profile*camera_profile(const void*fdt,int provider){
+	if(!acpi_dt_is_enabled(fdt,provider))return NULL;
+	if(!acpi_dt_is_compatible(fdt,provider,"qcom,sm8750-camcc")&&
+	   !acpi_dt_is_compatible(fdt,provider,"qcom,sm8750-cambistmclkcc"))return NULL;
+#ifdef ACPI_DT_HOST
+	/* The offline generator does not link the live clock driver. */
+	if(acpi_dt_is_compatible(fdt,provider,sm8750_cam_profile.compatible))return &sm8750_cam_profile;
+	return &sm8750_cambistmclk_profile;
+#else
+	const qcom_gcc_profile_group*group=&qcom_gcc_sdm845_profiles;
+	for(size_t i=0;i<group->count;i++){
+		const qcom_gcc_profile*p=group->profiles[i];
+		if(acpi_dt_is_compatible(fdt,provider,p->compatible))return p;
+	}
+	return NULL;
+#endif
+}
+
+const char*dsdt_qcom_camera_clock(const void*fdt,int provider,uint32_t id,uint32_t*rate,uint32_t*cbcr){
+	if(provider<0||!rate||!cbcr)return NULL;
+	const qcom_gcc_profile*p=camera_profile(fdt,provider);
+	if(!p||id>=p->num_clocks)return NULL;
+	const qcom_gcc_clock_desc*branch=p->clocks+id;
+	if(!branch->name||branch->type!=QCOM_CLK_BRANCH||branch->parent_count!=1||
+	   branch->parent_start>=p->num_parents)return NULL;
+	int parent=p->parents[branch->parent_start].internal;
+	if(parent<0||(unsigned)parent>=p->num_clocks)return NULL;
+	const qcom_gcc_clock_desc*root=p->clocks+parent;
+	if(root->type!=QCOM_CLK_RCG2||root->rate_start+root->rate_count>p->num_rates)return NULL;
+	if(!*rate&&root->rate_count==1)*rate=p->rates[root->rate_start].rate;
+	if(branch->bank||branch->reg!=branch->halt_reg||branch->mask!=1)return NULL;
+	for(size_t i=0;i<root->rate_count;i++){
+		if(p->rates[root->rate_start+i].rate!=*rate)continue;
+		*cbcr=branch->reg;
+		return branch->name;
+	}
+	return NULL;
+}
+
+/* Resolve the source named by each downstream client's LowSVS row. The
+ * CPAS fabric, decoder and pixel processor have independent rate tables. */
+static uint32_t camera_lowsvs(const void*fdt,int node){
+	int n=fdt_stringlist_count(fdt,node,"clock-names");
+	int rows=fdt_stringlist_count(fdt,node,"clock-cntl-level");
+	int row=fdt_stringlist_search(fdt,node,"clock-cntl-level","lowsvs");
+	const char*src=fdt_stringlist_get(fdt,node,"src-clock-name",0,NULL);
+	int col=src?fdt_stringlist_search(fdt,node,"clock-names",src):-1;
+	int length;
+	const uint32_t*rates=fdt_getprop(fdt,node,"clock-rates",&length);
+	if(!rates||row<0||row>=rows||col<0||col>=n||n>128||rows>32||
+	   length!=(int)(rows*n*sizeof(uint32_t)))return 0;
+	return fdt32_to_cpu(rates[row*n+col]);
+}
+
+static bool camera_gate_lookup(const void*fdt,int provider,const qcom_gcc_profile*profile,
+                               const char*name,uint32_t rate,dsdt_camera_gate*gate){
+	uint64_t base,size;
+	if(!profile||provider<0||!acpi_dt_is_enabled(fdt,provider)||
+	   !acpi_dt_is_compatible(fdt,provider,profile->compatible)||
+	   acpi_dt_get_reg(fdt,provider,0,&base,&size)||size<4)return false;
+	for(unsigned i=0;i<profile->num_clocks;i++){
+		const qcom_gcc_clock_desc*c=profile->clocks+i;
+		if(!c->name||strcmp(c->name,name))continue;
+		if(c->type!=QCOM_CLK_BRANCH||c->bank||c->mask!=1||!c->reg||
+		   c->reg!=c->halt_reg||c->reg>size-4||c->hwcg_bit>=32)return false;
+		uint32_t hwcg=c->hwcg_reg==c->reg?1U<<c->hwcg_bit:0;
+		*gate=(dsdt_camera_gate){c->name,c->reg,rate,hwcg,provider};
+		return true;
+	}
+	return false;
+}
+
+bool dsdt_sm8750_camera_pipeline(const void*fdt,int cam,int cpas,int csid,int ife,
+                                 dsdt_camera_pipeline*result){
+	/* QMIP and debug XO are shared CPAS infrastructure. Q-channel
+	 * requests can remain unacknowledged even with both AXI gates open. */
+	static const char*const fabric[]={
+		"gcc_camera_sf_axi_clk","gcc_qmip_camera_rt_ahb_clk","gcc_qmip_camera_nrt_ahb_clk",
+		"gcc_qmip_camera_cmd_ahb_clk","cam_cc_qdss_debug_xo_clk","cam_cc_camnoc_xo_clk",
+		"cam_cc_camnoc_dcd_xo_clk","cam_cc_camnoc_nrt_axi_clk","cam_cc_camnoc_rt_axi_clk",
+		"cam_cc_csid_clk","cam_cc_csid_csiphy_rx_clk"
+	};
+	static const char*const tfe[]={
+		"cam_cc_tfe_0_main_fast_ahb_clk","cam_cc_tfe_0_main_clk","cam_cc_camnoc_rt_tfe_0_main_clk",
+		"cam_cc_tfe_0_bayer_fast_ahb_clk","cam_cc_tfe_0_bayer_clk","cam_cc_camnoc_rt_tfe_0_bayer_clk"
+	};
+	const qcom_gcc_profile*cc=camera_provider_profile(false);
+	const qcom_gcc_profile*global=camera_provider_profile(true);
+	int gcc=acpi_dt_find_compatible(fdt,"qcom,sm8750-gcc");
+	uint32_t axi=camera_lowsvs(fdt,cpas),rx=camera_lowsvs(fdt,csid),pixel=camera_lowsvs(fdt,ife);
+	uint64_t min_ib;
+	if(!cc||!global||!axi||!rx||!pixel||
+	   acpi_dt_get_integer(fdt,cpas,"camnoc-axi-min-ib-bw",&min_ib)||!min_ib||min_ib>UINT32_MAX)
+		return false;
+	result->min_ib=(uint32_t)min_ib;
+	for(size_t i=0;i<ARRAY_SIZE(fabric);i++){
+		bool g=!strncmp(fabric[i],"gcc_",4);
+		uint32_t rate=!strcmp(fabric[i],"cam_cc_camnoc_rt_axi_clk")?axi:
+		              !strcmp(fabric[i],"cam_cc_csid_clk")?rx:0;
+		if(!camera_gate_lookup(fdt,g?gcc:cam,g?global:cc,fabric[i],rate,&result->fabric[i]))return false;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(tfe);i++)
+		if(!camera_gate_lookup(fdt,cam,cc,tfe[i],!strcmp(tfe[i],"cam_cc_tfe_0_main_clk")?pixel:0,
+		                       &result->tfe[i]))return false;
+	for(unsigned i=0;i<cc->num_gdscs;i++){
+		const qcom_gcc_gdsc_desc*domain=cc->gdscs+i;
+		if(!domain->name||strcmp(domain->name,"cam_cc_tfe_0_gdsc")||domain->bank)continue;
+		result->tfe_domain=domain->name;
+		result->tfe_gdscr=domain->gdscr;
+		return true;
+	}
+	return false;
+}
+#endif

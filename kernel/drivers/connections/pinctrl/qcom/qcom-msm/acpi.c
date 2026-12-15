@@ -2,6 +2,7 @@
 /* Switch the pins published serial engines use to their functions, from \_SB._INI. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/soc/qcom/acpi.h>
 #include"acpi.h"
 #include<stdio.h>
 #include<stdlib.h>
@@ -129,6 +130,94 @@ uint32_t acpi_pin_count(const void*fdt,int controller){
 	}
 	return pins;
 }
+
+#ifdef DSDT_CAMERA_POWER
+static bool tlmm_reserved(const void*fdt,int controller,uint32_t pin){
+	int length;
+	const uint32_t*cells=fdt_getprop(fdt,controller,"qcom,gpios-reserved",&length);
+	if(cells){
+		if(length%sizeof(*cells))return true;
+		for(size_t i=0;i<(size_t)length/sizeof(*cells);i++)
+			if(fdt32_to_cpu(cells[i])==pin)return true;
+	}
+	cells=fdt_getprop(fdt,controller,"gpio-reserved-ranges",&length);
+	if(!cells)return false;
+	if(length%(2*sizeof(*cells)))return true;
+	for(size_t i=0;i<(size_t)length/sizeof(*cells);i+=2){
+		uint32_t base=fdt32_to_cpu(cells[i]);
+		if(pin>=base&&pin-base<fdt32_to_cpu(cells[i+1]))return true;
+	}
+	return false;
+}
+
+/* Both flat bindings and split mux/config nodes describe a pin by name.
+ * Collect only alternate functions here. GPIO consumers own their levels. */
+static bool tlmm_merge_group(const void*fdt,int controller,int group,bool config,
+                             dsdt_tlmm_pin*pins,size_t capacity,size_t*count){
+	int length;
+	const char*function=fdt_getprop(fdt,group,"function",&length);
+	if(!config&&(!function||!length||function[length-1]||!strcmp(function,"gpio")))return true;
+	int n=fdt_stringlist_count(fdt,group,"pins");
+	if(n<0)return false;
+	for(int i=0;i<n;i++){
+		const char*name=fdt_stringlist_get(fdt,group,"pins",i,NULL);
+		if(!name||strncmp(name,"gpio",4)||!pinctrl_all_digits(name+4))return false;
+		uint32_t pin=0;
+		for(const char*s=name+4;*s;s++){
+			pin=pin*10+(uint32_t)(*s-'0');
+			if(pin>UINT16_MAX)return false;
+		}
+		size_t slot=0;
+		while(slot<*count&&pins[slot].number!=pin)slot++;
+		if(!config){
+			uint32_t mux;
+			if(slot!=*count||slot==capacity||tlmm_reserved(fdt,controller,pin)||
+			   !acpi_pin_function_mux(fdt,controller,function,pin,&mux)||!mux||mux>15)return false;
+			pins[slot]=(dsdt_tlmm_pin){function,(uint16_t)pin,(uint8_t)mux,0,0};
+			(*count)++;
+		}else if(slot<*count){
+			uint64_t ma;
+			if(fdt_getprop(fdt,group,"drive-strength",NULL)){
+				if(acpi_dt_get_integer(fdt,group,"drive-strength",&ma)||ma<2||ma>16||(ma&1))return false;
+				pins[slot].drive=(uint8_t)(ma/2-1);
+			}
+			bool up=fdt_getprop(fdt,group,"bias-pull-up",NULL)!=NULL;
+			bool down=fdt_getprop(fdt,group,"bias-pull-down",NULL)!=NULL;
+			bool none=fdt_getprop(fdt,group,"bias-disable",NULL)!=NULL;
+			if(up+down+none>1)return false;
+			if(up||down||none)pins[slot].pull=up?PINCTRL_PULL_UP:down?PINCTRL_PULL_DOWN:PINCTRL_PULL_NONE;
+		}
+	}
+	return true;
+}
+
+int dsdt_tlmm_state(const void*fdt,int node,const char*name,dsdt_tlmm_pin*pins,size_t capacity){
+	char property[32];
+	int len,controller=-1;
+	int index=fdt_stringlist_search(fdt,node,"pinctrl-names",name);
+	if(index<0)return -ENOENT;
+	snprintf(property,sizeof(property),"pinctrl-%d",index);
+	const uint32_t*states=fdt_getprop(fdt,node,property,&len);
+	if(!states||len<=0||len%sizeof(*states))return -EINVAL;
+	size_t count=0;
+	for(unsigned pass=0;pass<2;pass++)for(size_t i=0;i<(size_t)len/sizeof(*states);i++){
+		int state=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(states[i])),group;
+		if(state<0||!acpi_dt_is_enabled(fdt,state))return -EINVAL;
+		int owner=acpi_dt_parent(fdt,state);
+		while(owner>0&&!fdt_getprop(fdt,owner,"gpio-controller",NULL))owner=acpi_dt_parent(fdt,owner);
+		if(owner<=0||!acpi_dt_is_mmio(fdt,owner)||!acpi_pin_count(fdt,owner)||
+		   (controller>=0&&controller!=owner))return -EINVAL;
+		controller=owner;
+		if(fdt_getprop(fdt,state,"pins",NULL)){
+			if(!tlmm_merge_group(fdt,owner,state,pass!=0,pins,capacity,&count))return -EINVAL;
+		}else fdt_for_each_subnode(group,fdt,state){
+			if(!acpi_dt_is_enabled(fdt,group))continue;
+			if(!tlmm_merge_group(fdt,owner,group,pass!=0,pins,capacity,&count))return -EINVAL;
+		}
+	}
+	return (int)count;
+}
+#endif
 
 static void pinctrl_record(pinctrl_state*state,const void*fdt,int device,uint32_t pin,uint32_t mask,uint32_t value){
 	for(size_t i=0;i<state->pin_count;i++){

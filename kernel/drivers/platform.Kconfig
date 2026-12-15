@@ -227,6 +227,13 @@ config VIDEO_QCOM_CAMSS
 	  camera receiver, decoder and front-end blocks. Both aggregate
 	  camera subsystem nodes and separate engine nodes can describe
 	  the resources. This does not power up sensors or enable capture.
+config VIDEO_QCOM_CAMSS_PEP
+	bool "Camera power components for Windows"
+	depends on VIDEO_QCOM_CAMSS && QCOM_RPMHPD && COMMON_CLK_QCOM && PINCTRL_QCOM
+	help
+	  Describe the camera control interface and the independent sensor
+	  clocks to the platform power plug-in. Only enable this when the
+	  plug-in has bounded power-domain transitions.
 config IPACK_TPCI200
 	bool "TPCI200 and IPOctal"
 	default y if FULL

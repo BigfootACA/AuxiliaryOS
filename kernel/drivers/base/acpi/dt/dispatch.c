@@ -99,6 +99,9 @@ void acpi_dt_context_destroy(acpi_dt_context*context){
 	acpi_dt_topology_free(&context->topology);
 	free(context->claims);
 	free(context->resources);
+#ifdef CONFIG_VIDEO_QCOM_CAMSS_PEP
+	free(context->camera_plan);
+#endif
 	acpi_dt_index_release();
 }
 

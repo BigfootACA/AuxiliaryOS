@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	compatible = "qcom,sm8750";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0 0x17000000 0 0x10000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+	};
+	clock-controller@100000 {
+		compatible = "qcom,sm8750-gcc";
+		reg = <0 0x100000 0 0x1f4200>;
+		#clock-cells = <1>;
+	};
+	camcc: clock-controller@ade0000 {
+		compatible = "qcom,sm8750-camcc";
+		reg = <0 0xade0000 0 0x20000>;
+		#clock-cells = <1>;
+	};
+	mclk: clock-controller@ad50000 {
+		compatible = "qcom,sm8750-cambistmclkcc";
+		reg = <0 0xad50000 0 0x5000>;
+		#clock-cells = <1>;
+	};
+	ext: camera-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		phandle = <98>;
+	};
+	tlmm: pinctrl@f100000 {
+		compatible = "qcom,sm8750-tlmm";
+		reg = <0 0xf100000 0 0x300000>;
+		interrupts = <0 208 4>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		cci0: cci0-default {
+			sda-pins { pins = "gpio113"; function = "cci_i2c_sda"; bias-pull-up; };
+			scl-pins { pins = "gpio114"; function = "cci_i2c_scl"; bias-pull-up; };
+		};
+		cci1: cci1-default {
+			sda-pins { pins = "gpio115"; function = "cci_i2c_sda"; bias-pull-up; };
+			scl-pins { pins = "gpio116"; function = "cci_i2c_scl"; bias-pull-up; };
+		};
+		sleep0: cci0-sleep {
+			sda-pins { pins = "gpio113"; function = "cci_i2c_sda"; bias-pull-down; };
+			scl-pins { pins = "gpio114"; function = "cci_i2c_scl"; bias-pull-down; };
+		};
+		sleep1: cci1-sleep {
+			sda-pins { pins = "gpio115"; function = "cci_i2c_sda"; bias-pull-down; };
+			scl-pins { pins = "gpio116"; function = "cci_i2c_scl"; bias-pull-down; };
+		};
+		cam1: cam1-default {
+			pins = "gpio90";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		reset: camera-reset {
+			pins = "gpio6";
+			function = "gpio";
+			output-low;
+		};
+	};
+	cci@ac7b000 {
+		compatible = "qcom,sm8750-cci", "qcom,msm8996-cci";
+		clocks = <&camcc 0>, <&camcc 19>;
+		clock-names = "ahb", "cci";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cci0 &cci1>;
+		pinctrl-1 = <&sleep1 &sleep0>;
+		reg = <0 0xac7b000 0 0x1000>;
+		interrupts = <0 426 1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		i2c-bus@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			sensor@1a {
+				compatible = "sony,imx708";
+				reg = <0x1a>;
+				clocks = <&mclk 2>;
+				assigned-clocks = <&mclk 2>;
+				assigned-clock-rates = <24000000>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&cam1 &reset>;
+				reset-gpios = <&tlmm 6 1>;
+				port {
+					camera_out: endpoint {
+						remote-endpoint = <&camera_in>;
+					};
+				};
+			};
+		};
+		i2c-bus@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			bridge@48 {
+				compatible = "lontium,lt8712sx";
+				reg = <0x48>;
+				ports {
+					port {
+						bridge_out: endpoint {
+							remote-endpoint = <&display_in>;
+						};
+					};
+				};
+			};
+		};
+	};
+	display {
+		port {
+			display_in: endpoint {
+				remote-endpoint = <&bridge_out>;
+			};
+		};
+	};
+	apps: iommu@15000000 {
+		compatible = "arm,mmu-500";
+		reg = <0 0x15000000 0 0x100000>;
+		#iommu-cells = <2>;
+		#global-interrupts = <1>;
+		interrupts = <0 65 4>, <0 66 4>;
+	};
+	pll-regulators {
+		compatible = "qcom,pm8550-rpmh-regulators";
+		qcom,pmic-id = "g";
+		pll: ldo3 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1256000>;
+		};
+	};
+	analog-regulators {
+		compatible = "qcom,pm8550-rpmh-regulators";
+		qcom,pmic-id = "f";
+		analog: ldo1 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <920000>;
+		};
+	};
+	isp@ad27000 {
+		compatible = "qcom,sm8750-camss";
+		vdd-csiphy3-1p2-supply = <&pll>;
+		vdd-csiphy3-0p9-supply = <&analog>;
+		clocks = <&camcc 48>, <&camcc 36>;
+		iommus = <&apps 0x1c00 0>;
+		reg = <0 0xad27000 0 0x2b00>, <0 0xad2a000 0 0x2b00>,
+		      <0 0xad2d000 0 0x2b00>, <0 0xad6d000 0 0xa00>,
+		      <0 0xad72000 0 0xa00>, <0 0xada9000 0 0x2000>,
+		      <0 0xadab000 0 0x2000>, <0 0xadad000 0 0x2000>,
+		      <0 0xadaf000 0 0x2000>, <0 0xadb1000 0 0x2000>,
+		      <0 0xadb3000 0 0x2000>, <0 0xad8b000 0 0x400>,
+		      <0 0xad8c000 0 0x400>, <0 0xad8d000 0 0x400>,
+		      <0 0xac86000 0 0x10000>, <0 0xac96000 0 0x10000>,
+		      <0 0xaca6000 0 0x10000>, <0 0xad6e000 0 0x3000>,
+		      <0 0xad73000 0 0x3000>;
+		reg-names = "csid0", "csid1", "csid2", "csid_lite0", "csid_lite1",
+			    "csiphy0", "csiphy1", "csiphy2", "csiphy3", "csiphy4", "csiphy5",
+			    "csitpg0", "csitpg1", "csitpg2", "vfe0", "vfe1", "vfe2",
+			    "vfe_lite0", "vfe_lite1";
+		interrupts = <0 601 1>, <0 603 1>, <0 431 1>, <0 605 1>,
+			     <0 376 1>, <0 477 1>, <0 478 1>, <0 479 1>,
+			     <0 448 1>, <0 122 1>, <0 89 1>, <0 433 1>,
+			     <0 436 1>, <0 457 1>, <0 606 1>, <0 377 1>;
+		ports {
+			port {
+				camera_in: endpoint {
+					remote-endpoint = <&camera_out>;
+				};
+			};
+		};
+	};
+};

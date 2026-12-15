@@ -3,6 +3,7 @@
 
 #include<kernel/soc/qcom/acpi.h>
 #include<stdarg.h>
+#include<stdlib.h>
 #include<stdio.h>
 
 #define PEP_DEVICE_NAME "PEP0"
@@ -116,9 +117,10 @@ static const char*const pep_wcn_supplies[]={
 #define PEP_PCIE_WLAN_ENABLE "wlan-enable-gpios"
 #define PEP_PCIE_SETTLE_MS 1
 #define PEP_PCIE_POWER_UP_MS 50
-#define PEP_PCIE_CLOCK_ENABLE 1
-#define PEP_PCIE_CLOCK_SET_FREQ 8
-#define PEP_PCIE_FREQ_MATCH_EXACT 3
+#define PEP_CLOCK_ENABLE 1
+#define PEP_CLOCK_DISABLE 2
+#define PEP_CLOCK_EN_SETFREQ 8
+#define PEP_FREQ_MATCH_EXACT 3
 #define PEP_PCIE_ICB_TYPE 3
 #define PEP_PCIE_DDR_BANDWIDTH (400ULL<<20)
 #define PEP_TLMM_OUTPUT 1
@@ -405,8 +407,21 @@ static void pep_add_resource(aml_bytes*elements,const char*keyword,size_t count,
 	aml_bytes_free(&pair);
 }
 
-static bool pep_add_rail_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable,uint64_t floor,bool full_power){
+static void pep_emit_rail(aml_bytes*elements,const char*name,uint32_t type,uint64_t uv,
+                          bool enable,uint32_t mode){
 	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,name);
+	aml_gen_integer(&fields,type);
+	aml_gen_integer(&fields,uv);
+	aml_gen_integer(&fields,enable?1:0);
+	aml_gen_integer(&fields,mode);
+	aml_gen_integer(&fields,0);
+	pep_add_resource(elements,"PMICVREGVOTE",6,&fields);
+	aml_bytes_free(&fields);
+}
+
+static bool pep_add_rail_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable,uint64_t floor,bool full_power){
 	char name[PEP_NAME_MAX];
 	uint64_t microvolt;
 	dsdt_rpmh_rail_id rail;
@@ -420,15 +435,8 @@ static bool pep_add_rail_vote(aml_bytes*elements,const void*fdt,int regulator,bo
 		if(!smps&&strcmp(entry->node,"ldo"))continue;
 		if(rail.index>entry->count)continue;
 		snprintf(name,sizeof(name),"PPP_RESOURCE_ID_%s%u_%c",entry->kind,rail.index,pep_upper(rail.pmic));
-		aml_bytes_init(&fields);
-		aml_gen_string(&fields,name);
-		aml_gen_integer(&fields,smps?PEP_VREG_TYPE_SMPS:PEP_VREG_TYPE_LDO);
-		aml_gen_integer(&fields,microvolt);
-		aml_gen_integer(&fields,enable?1:0);
-		aml_gen_integer(&fields,full_power?PEP_VREG_MODE_HPM:pep_vreg_mode(fdt,regulator));
-		aml_gen_integer(&fields,0);
-		pep_add_resource(elements,"PMICVREGVOTE",6,&fields);
-		aml_bytes_free(&fields);
+		pep_emit_rail(elements,name,smps?PEP_VREG_TYPE_SMPS:PEP_VREG_TYPE_LDO,
+		              microvolt,enable,full_power?PEP_VREG_MODE_HPM:pep_vreg_mode(fdt,regulator));
 		return true;
 	}
 	return false;
@@ -688,15 +696,15 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	pep_add_bus_vote(&on,"ICBID_MASTER_PCIE_0","ICBID_SLAVE_EBI1",PEP_PCIE_DDR_BANDWIDTH,PEP_PCIE_DDR_BANDWIDTH);
 	on_count++;
 	for(size_t i=0;i<ARRAY_SIZE(pep_pcie_clocks);i++){
-		pep_add_named_setting(&on,"CLOCK",pep_pcie_clocks[i],PEP_PCIE_CLOCK_ENABLE);
+		pep_add_named_setting(&on,"CLOCK",pep_pcie_clocks[i],PEP_CLOCK_ENABLE);
 		on_count++;
 	}
 	for(size_t i=0;i<ARRAY_SIZE(pep_pcie_frequencies);i++){
 		aml_bytes_init(&fields);
 		aml_gen_string(&fields,pep_pcie_frequencies[i].name);
-		aml_gen_integer(&fields,PEP_PCIE_CLOCK_SET_FREQ);
+		aml_gen_integer(&fields,PEP_CLOCK_EN_SETFREQ);
 		aml_gen_integer(&fields,pep_pcie_frequencies[i].frequency);
-		aml_gen_integer(&fields,PEP_PCIE_FREQ_MATCH_EXACT);
+		aml_gen_integer(&fields,PEP_FREQ_MATCH_EXACT);
 		pep_add_resource(&on,"CLOCK",4,&fields);
 		aml_bytes_free(&fields);
 		on_count++;
@@ -709,7 +717,202 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	return true;
 }
 
-static void pep_add_standard_resources(aml_bytes*device,const void*fdt){
+#ifdef DSDT_CAMERA_POWER
+/* Camera clocks are runtime components, not boot or D0 votes. Component
+ * zero powers CCI. Each subsequent component owns a single sensor clock. */
+static void pep_camera_rate(aml_bytes*state,const dsdt_camera_clock*clock){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,clock->name);
+	aml_gen_integer(&fields,PEP_CLOCK_EN_SETFREQ);
+	aml_gen_integer(&fields,clock->rate);
+	aml_gen_integer(&fields,PEP_FREQ_MATCH_EXACT);
+	pep_add_resource(state,"CLOCK",4,&fields);
+	aml_bytes_free(&fields);
+}
+
+static void pep_camera_rail(aml_bytes*state,const char*rail,uint32_t corner){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,1); /* required client */
+	aml_gen_string(&fields,rail);
+	aml_gen_integer(&fields,corner);
+	pep_add_resource(state,"NPARESOURCE",3,&fields);
+	aml_bytes_free(&fields);
+}
+
+/* PEP selects the peripheral function. Keep the GPIO output driver off.
+ * The peripheral itself controls the direction while the pin is muxed. */
+static void pep_camera_pad(aml_bytes*state,const dsdt_tlmm_pin*pin){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,pin->number);
+	aml_gen_integer(&fields,0);
+	aml_gen_integer(&fields,pin->mux);
+	aml_gen_integer(&fields,0);
+	aml_gen_integer(&fields,pin->pull);
+	aml_gen_integer(&fields,pin->drive);
+	pep_add_resource(state,"TLMMGPIO",6,&fields);
+	aml_bytes_free(&fields);
+}
+
+static size_t pep_camera_domain(aml_bytes*state,const dsdt_camera_plan*plan,bool active,bool reference){
+	const dsdt_camera_soc*soc=plan->soc;
+	size_t count=0;
+	for(size_t i=0;i<soc->count;i++){
+		const dsdt_camera_resource*r=soc->resources+(active?i:soc->count-i-1);
+		if(r->type==CAMERA_MCLK_AHB&&!plan->sensors)continue;
+		/* Critical references have no matching release. Never add a
+		 * fresh reference to those branches on every F1 exit. */
+		if(soc->keep_enabled(r))continue;
+		if(reference!=(r->type==CAMERA_RAIL))continue;
+		if(r->type==CAMERA_RAIL)pep_camera_rail(state,r->name,active?r->value:0);
+		else pep_add_named_setting(state,r->type==CAMERA_DOMAIN?"FOOTSWITCH":"CLOCK",
+		                            r->name,active?PEP_CLOCK_ENABLE:PEP_CLOCK_DISABLE);
+		count++;
+	}
+	return count;
+}
+
+static size_t pep_camera_cci(aml_bytes*state,const dsdt_camera_plan*plan,bool active){
+	size_t count;
+	if(active){
+		count=pep_camera_domain(state,plan,true,false);
+		for(size_t i=0;i<plan->pad_count;i++)pep_camera_pad(state,&plan->cci_pads[i].active);
+		for(size_t i=0;i<plan->buses;i++)pep_camera_rate(state,&plan->cci[i]);
+	}else{
+		for(size_t i=plan->buses;i>0;i--)
+			pep_add_named_setting(state,"CLOCK",plan->cci[i-1].name,PEP_CLOCK_DISABLE);
+		for(size_t i=plan->pad_count;i>0;i--)pep_camera_pad(state,&plan->cci_pads[i-1].sleep);
+		count=pep_camera_domain(state,plan,false,false);
+	}
+	return count+plan->buses+plan->pad_count;
+}
+
+/* Reject a missing PPP resource before publishing a matching CPLN entry. */
+bool dsdt_camera_rail(const dsdt_rpmh_rail_id*rail,dsdt_camera_vote*vote){
+	if(!rail||!rail->index||strcmp(rail->kind,"ldo"))return false;
+	for(size_t i=0;i<ARRAY_SIZE(pep_ppp_banks);i++){
+		const pep_ppp_bank*bank=pep_ppp_banks+i;
+		if(bank->pmic!=rail->pmic||strcmp(bank->node,rail->kind))continue;
+		if(rail->index>bank->contiguous)return false;
+		snprintf(vote->name,sizeof(vote->name),"PPP_RESOURCE_ID_%s%u_%c",
+		         bank->kind,rail->index,pep_upper(rail->pmic));
+		return true;
+	}
+	return false;
+}
+
+/* PPP combines independent component voters by OR for enable and MAX for
+ * voltage. Each receiver must release its own vote, including shared rails. */
+static void pep_camera_phy(aml_bytes*state,const dsdt_camera_phy*p,bool enable){
+	if(enable){
+		pep_emit_rail(state,p->pll.name,PEP_VREG_TYPE_LDO,p->pll.uv,true,PEP_VREG_MODE_HPM);
+		pep_emit_rail(state,p->analog.name,PEP_VREG_TYPE_LDO,p->analog.uv,true,PEP_VREG_MODE_HPM);
+		pep_camera_rate(state,&p->rx);
+		pep_camera_rate(state,&p->timer);
+	}else{
+		pep_add_named_setting(state,"CLOCK",p->timer.name,PEP_CLOCK_DISABLE);
+		pep_add_named_setting(state,"CLOCK",p->rx.name,PEP_CLOCK_DISABLE);
+		pep_emit_rail(state,p->analog.name,PEP_VREG_TYPE_LDO,p->analog.uv,false,PEP_VREG_MODE_HPM);
+		pep_emit_rail(state,p->pll.name,PEP_VREG_TYPE_LDO,p->pll.uv,false,PEP_VREG_MODE_HPM);
+	}
+}
+
+static size_t pep_camera_pixel(aml_bytes*state,const dsdt_camera_pipeline*p,bool tfe,bool active){
+	const dsdt_camera_gate*gates=tfe?p->tfe:p->fabric;
+	size_t count=tfe?ARRAY_SIZE(p->tfe):ARRAY_SIZE(p->fabric);
+	if(active&&tfe)pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_ENABLE);
+	if(active&&!tfe){
+		/* A 1280x960 NV12 viewfinder writes 55.3 MB/s at 30 fps.
+		 * CPAS also specifies a minimum peak rate for the RT fabric. */
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_HF0","ICBID_SLAVE_EBI1",p->min_ib,64ULL<<20);
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_SF","ICBID_SLAVE_EBI1",400ULL<<20,64ULL<<20);
+	}
+	for(size_t i=0;i<count;i++){
+		const dsdt_camera_gate*g=gates+(active?i:count-1-i);
+		if(active&&g->rate){
+			dsdt_camera_clock clock={.name=g->name,.rate=g->rate};
+			pep_camera_rate(state,&clock);
+		}else pep_add_named_setting(state,"CLOCK",g->name,active?PEP_CLOCK_ENABLE:PEP_CLOCK_DISABLE);
+	}
+	if(!active&&tfe)pep_add_named_setting(state,"FOOTSWITCH",p->tfe_domain,PEP_CLOCK_DISABLE);
+	if(!active&&!tfe){
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_SF","ICBID_SLAVE_EBI1",0,0);
+		pep_add_bus_vote(state,"ICBID_MASTER_CAMNOC_HF0","ICBID_SLAVE_EBI1",0,0);
+	}
+	return count+(tfe?1:2);
+}
+
+static bool pep_add_camera_device(aml_bytes*device,acpi_dt_context*context){
+	dsdt_camera_plan plan;
+	aml_bytes fields,component,state,entry,idle;
+	if(!context->topology.core_count||context->camera_plan||!dsdt_camera_power_plan(context,&plan))
+		return false;
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,"DEVICE");
+	aml_gen_string(&fields,"\\_SB.CMSS");
+	unsigned cci=1+plan.sensors+plan.receivers;
+	unsigned count_components=cci+1+(plan.pipeline.cpas_size?2:0);
+	for(unsigned i=0;i<count_components;i++){
+		aml_bytes_init(&component);
+		aml_gen_string(&component,"COMPONENT");
+		aml_gen_integer(&component,i);
+		/* F0 preparation must not power the camera. The first F1 idle
+		 * callback precedes activation. PEP owns both domain votes. */
+		aml_bytes_init(&state);
+		aml_gen_string(&state,"FSTATE");
+		aml_gen_integer(&state,0);
+		aml_gen_package(&component,2,&state);
+		aml_bytes_free(&state);
+		aml_bytes_init(&idle);
+		aml_gen_string(&idle,"FSTATE");
+		aml_gen_integer(&idle,1);
+		for(unsigned level=0;level<=1;level++){
+			size_t count=2;
+			aml_bytes_init(&state);
+			aml_gen_string(&state,level?"EXIT":"ENTER");
+			if(!i)count=pep_camera_domain(&state,&plan,level!=0,true);
+			else if(i==cci)count=pep_camera_cci(&state,&plan,level!=0);
+			else if(i>cci)count=pep_camera_pixel(&state,&plan.pipeline,i==cci+2,level!=0);
+			else if(i>plan.sensors){
+				count=4;
+				pep_camera_phy(&state,&plan.phy[i-plan.sensors-1],level!=0);
+			}else if(level){
+				pep_camera_pad(&state,&plan.mclk_pads[i-1].active);
+				pep_camera_rate(&state,&plan.mclk[i-1]);
+			}else{
+				pep_add_named_setting(&state,"CLOCK",plan.mclk[i-1].name,PEP_CLOCK_DISABLE);
+				if(plan.mclk_pads[i-1].sleep.function)
+					pep_camera_pad(&state,&plan.mclk_pads[i-1].sleep);
+				else count--;
+			}
+			aml_gen_package(&idle,1+count,&state);
+			aml_bytes_free(&state);
+		}
+		aml_gen_package(&component,4,&idle);
+		aml_bytes_free(&idle);
+		aml_gen_package(&fields,4,&component);
+		aml_bytes_free(&component);
+	}
+	aml_bytes_init(&entry);
+	aml_gen_package(&entry,2+count_components,&fields);
+	/* Publish the same resolved plan to the later camera descriptor. */
+	context->camera_plan=malloc(sizeof(plan));
+	if(context->camera_plan){
+		*context->camera_plan=plan;
+		pep_add_method_package(device,"CPMX",1,&entry);
+	}
+	aml_bytes_free(&entry);
+	aml_bytes_free(&fields);
+	if(!context->camera_plan)return false;
+	acpi_dt_info("camera power: %u control clocks and %u sensor clocks",plan.buses,plan.sensors);
+	return true;
+}
+#endif
+
+static void pep_add_standard_resources(aml_bytes*device,acpi_dt_context*context){
+	const void*fdt=context->fdt;
 	aml_bytes names,empty;
 	size_t count=1;
 	aml_bytes_init(&names);
@@ -723,6 +926,12 @@ static void pep_add_standard_resources(aml_bytes*device,const void*fdt){
 		aml_gen_string(&names,PEP_PCIE_STND);
 		count++;
 	}
+#ifdef DSDT_CAMERA_POWER
+	if(pep_add_camera_device(device,context)){
+		aml_gen_string(&names,"XMPC");
+		count++;
+	}
+#endif
 	pep_add_method_package(device,"STND",count,&names);
 	aml_bytes_free(&names);
 	aml_bytes_init(&empty);
@@ -816,7 +1025,7 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	pep_add_ppp(&device,fdt);
 	pep_add_core_topology(&device,&context->topology);
 	pep_add_frequency_caps(&device,fdt,&context->topology);
-	pep_add_standard_resources(&device,fdt);
+	pep_add_standard_resources(&device,context);
 	pep_add_core_parking(&device);
 	aml_gen_device(scope,PEP_DEVICE_NAME,&device);
 	aml_bytes_free(&device);

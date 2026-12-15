@@ -7,6 +7,13 @@
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 [ $# -eq 2 ] || { echo "usage: $0 <dtb> <output directory>" >&2; exit 2; }
+camera_flags=()
+# Match the target's default. Enable the camera PEP only on explicit request.
+case "${ACPI_DT_CAMSS_PEP:-0}" in
+	0) ;;
+	1) camera_flags+=(-DCONFIG_VIDEO_QCOM_CAMSS_PEP=1) ;;
+	*) echo 'ACPI_DT_CAMSS_PEP must be 0 or 1' >&2; exit 2 ;;
+esac
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$2"
@@ -41,7 +48,7 @@ void dyndbg_log_printf(dyndbg_site*site,const char*format,...){
 	(void)format;
 }
 EOF
-${CC:-cc} -O1 -Wall -Wextra -Wno-unused-parameter -DACPI_DT_HOST \
+${CC:-cc} -O1 -Wall -Wextra -Wno-unused-parameter -DACPI_DT_HOST "${camera_flags[@]}" \
 	-I"$TOPDIR/include" -I"$FDT" -I"$DT" -o "$WORK/acpi-dt-dump" \
 	"$TOPDIR/utils/acpi-dt-dump.c" "$WORK/panel-embedded.c" "$WORK/dyndbg-stub.c" $(find "$DT" -maxdepth 1 -name '*.c' ! -name provider.c | sort) "${DRIVERS[@]}" \
 	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$TOPDIR/kernel/firmware/acpi/supply-ready.c" \
