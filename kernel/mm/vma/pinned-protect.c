@@ -51,9 +51,9 @@ int mm_pinned_merge_test_locked(mm_struct*mm,mm_pinned_region*region,uintn_t bas
 	vm_area*first,*tail;
 	vm_area*released=NULL;
 	if(!mm||!region||base%PAGE_SIZE)return EINVAL;
-	if(!(first=alloc_area_locked())||!(tail=alloc_area_locked())){
+	if(!(first=alloc_area_locked()))return ENOMEM;
+	if(!(tail=alloc_area_locked())){
 		free(first);
-		free(tail);
 		return ENOMEM;
 	}
 	*first=(vm_area){
