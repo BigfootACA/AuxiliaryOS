@@ -5255,6 +5255,9 @@ static void loop_linux_ioctl_tests(file*backing){
 	r=file_open(NULL,&loop,name,FILE_RW);
 	check(!r,"open the loop device returned by GET_FREE");
 	if(r)goto out;
+	r=file_ioctl(control,LOOP_CTL_GET_FREE,0,NULL,&result);
+	check(!r&&result>=0&&result<LOOP_LIMIT&&result!=number,
+		"LOOP_CTL_GET_FREE skips an open unbound loop");
 	snprintf(sysfs_path,sizeof(sysfs_path),"/sys/block/loop%d/loop/backing_file",number);
 	snprintf(collision_path,sizeof(collision_path),"/block/loop%d/loop/backing_file",number);
 	check(file_open(NULL,&unbound,sysfs_path,FILE_READ)==ENOENT,
@@ -5359,14 +5362,22 @@ static void loop_linux_ioctl_tests(file*backing){
 				"LOOP_SET_BLOCK_SIZE allows the block claim holder at the same size");
 			r=file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,4096,NULL,&result);
 			if(r)log_error("LOOP_SET_BLOCK_SIZE holder 4096 returned %d",r);
-			check(!r&&
-				!loop_backing_info(name+5,&backing_info)&&
+			int info_result=loop_backing_info(name+5,&backing_info);
+			if(info_result||backing_info.logical_block_bytes!=4096)
+				log_error("loop block size state r=%d info=%d configured=%u block=%u",
+					r,info_result,(unsigned)backing_info.configured,
+					backing_info.logical_block_bytes);
+			check(!r&&!info_result&&
 				backing_info.logical_block_bytes==4096,
 				"LOOP_SET_BLOCK_SIZE allows the block claim holder to change size");
 			r=file_ioctl(claim_file,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result);
 			if(r)log_error("LOOP_SET_BLOCK_SIZE holder restore returned %d",r);
-			check(!r&&
-				!loop_backing_info(name+5,&backing_info)&&
+			info_result=loop_backing_info(name+5,&backing_info);
+			if(info_result||backing_info.logical_block_bytes!=BLOCK_SECTOR_SIZE)
+				log_error("loop block restore state r=%d info=%d configured=%u block=%u",
+					r,info_result,(unsigned)backing_info.configured,
+					backing_info.logical_block_bytes);
+			check(!r&&!info_result&&
 				backing_info.logical_block_bytes==BLOCK_SECTOR_SIZE,
 				"LOOP_SET_BLOCK_SIZE restores the block claim holder's size");
 			check(!file_ioctl(claim_file,INSTALL_BLOCK_RELEASE,0,mm,&result),
@@ -5397,12 +5408,22 @@ static void loop_linux_ioctl_tests(file*backing){
 	}
 	check(file_ioctl(loop,LOOP_SET_BLOCK_SIZE,513,NULL,&result)==EINVAL,
 		"LOOP_SET_BLOCK_SIZE rejects a non-power-of-two block size");
-	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result)&&
-		!loop_backing_info(name+5,&backing_info)&&
+	r=file_ioctl(loop,LOOP_SET_BLOCK_SIZE,4096,NULL,&result);
+	int info_result=loop_backing_info(name+5,&backing_info);
+	if(info_result||backing_info.logical_block_bytes!=4096)
+		log_error("loop block size state without claim r=%d info=%d configured=%u block=%u",
+			r,info_result,(unsigned)backing_info.configured,
+			backing_info.logical_block_bytes);
+	check(!r&&!info_result&&
 		backing_info.logical_block_bytes==4096,
 		"LOOP_SET_BLOCK_SIZE updates the reported logical block size");
-	check(!file_ioctl(loop,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result)&&
-		!loop_backing_info(name+5,&backing_info)&&
+	r=file_ioctl(loop,LOOP_SET_BLOCK_SIZE,BLOCK_SECTOR_SIZE,NULL,&result);
+	info_result=loop_backing_info(name+5,&backing_info);
+	if(info_result||backing_info.logical_block_bytes!=BLOCK_SECTOR_SIZE)
+		log_error("loop sector size restore state r=%d info=%d configured=%u block=%u",
+			r,info_result,(unsigned)backing_info.configured,
+			backing_info.logical_block_bytes);
+	check(!r&&!info_result&&
 		backing_info.logical_block_bytes==BLOCK_SECTOR_SIZE,
 		"LOOP_SET_BLOCK_SIZE restores the sector block size");
 	memset(change_data,0xa5,sizeof(change_data));

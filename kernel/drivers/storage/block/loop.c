@@ -244,7 +244,8 @@ static int loop_free_index_locked(bool create){
 	for(unsigned i=0;i<LOOP_LIMIT;i++){
 		bool busy;
 		spinlock_lock(&loops[i].disk.lifetime_lock);
-		busy=loops[i].disk.openers!=0||loops[i].file_users!=0;
+		busy=loops[i].disk.openers!=0||loops[i].file_users!=0||
+			loops[i].disk.in_flight!=0;
 		spinlock_unlock(&loops[i].disk.lifetime_lock);
 		if(loops[i].registered&&loop_state_read(loops+i)==LOOP_STATE_UNBOUND&&!busy)
 			return (int)i;
