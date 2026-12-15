@@ -1366,6 +1366,7 @@ run_case(){
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		dvfs-smp1|dvfs-smp4)memory=2048;;
+		rwfs|rwfs-gates)memory=1024;;
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
 		irq-route)memory=512;;
