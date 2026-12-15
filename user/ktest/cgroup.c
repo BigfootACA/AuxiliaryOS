@@ -26,6 +26,7 @@
 #include<syscall.h>
 #include<sys/syscall.h>
 #include<sys/wait.h>
+#include<ipcbus.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_failed_count(void);
@@ -240,6 +241,99 @@ static int root_cannot_spoof_system(void){
 	if(chmod(SYSTEM_GROUP "/cgroup.procs",0666)>=0||errno!=EPERM)return 3;
 	if(rmdir(SYSTEM_GROUP)>=0||errno!=EPERM)return 4;
 	return 0;
+}
+
+static volatile int migration_events;
+static volatile int64_t migration_generation;
+
+static void migration_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	int64_t generation=0;
+	(void)bus;(void)sub;(void)data;
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"generation"),&generation))
+		return;
+	migration_generation=generation;
+	migration_events++;
+}
+
+static pid_t spawn_cgroup_member(const char*group){
+	char path[128],pid[32];
+	pid_t child=fork();
+	if(child<0)return -1;
+	if(!child)for(;;)pause();
+	snprintf(path,sizeof(path),"%s/cgroup.procs",group);
+	snprintf(pid,sizeof(pid),"%d",(int)child);
+	if(write_file(path,pid)<0){
+		kill(child,SIGKILL);
+		waitpid(child,NULL,0);
+		return -1;
+	}
+	return child;
+}
+
+static void test_migration_events(void){
+	static const char*a=CG "/ktest-move-a",*b=CG "/ktest-move-b";
+	char events[128],path[128],pid[32];
+	pid_t keep_a=-1,keep_b=-1,victim=-1;
+	int bus=-1,sub=-1,seen=0;
+	int64_t base_generation;
+	bool populated_a=false,populated_b=false;
+	bool created=false,members=false,wrote=false;
+	rmdir(a);rmdir(b);
+	created=mkdir(a,0755)==0&&mkdir(b,0755)==0;
+	check(created,"create both cgroup migration fixture groups");
+	if(!created)goto out;
+	keep_a=spawn_cgroup_member(a);
+	keep_b=spawn_cgroup_member(b);
+	victim=spawn_cgroup_member(a);
+	members=keep_a>0&&keep_b>0&&victim>0;
+	check(members,"spawn members in both migration fixture groups");
+	if(!members)goto out;
+	for(int i=0;i<200&&(!populated_a||!populated_b);i++){
+		snprintf(path,sizeof(path),"%s/cgroup.events",a);
+		populated_a=read_file(path,events,sizeof(events))>0&&
+			strstr(events,"populated 1");
+		snprintf(path,sizeof(path),"%s/cgroup.events",b);
+		populated_b=read_file(path,events,sizeof(events))>0&&
+			strstr(events,"populated 1");
+		if(!populated_a||!populated_b)sleep_ms(10);
+	}
+	check(populated_a&&populated_b,"both migration fixture groups are populated");
+	if(!populated_a||!populated_b)goto out;
+	bus=ipcbus_create();
+	check(bus>=0,"create a bus for cgroup migration events");
+	if(bus<0)goto out;
+	if(bus>=0)sub=ipcbus_subscribe(bus,"/kernel/cgroup","Events",
+		migration_event,NULL);
+	check(sub>=0,"subscribe to cgroup migration events");
+	if(sub<0)goto out;
+	for(int i=0;i<200;i++){
+		int polled=ipcbus_poll(bus,0);
+		if(polled<=0)break;
+	}
+	seen=migration_events;
+	base_generation=migration_generation;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",b);
+	snprintf(pid,sizeof(pid),"%d",(int)victim);
+	wrote=write_file(path,pid)==0;
+	check(wrote,"move a task between populated cgroups");
+	if(wrote){
+		for(int i=0;i<200&&migration_events==seen;i++)
+			if(ipcbus_poll(bus,10)<0&&errno!=EINTR)break;
+		check(migration_events>seen&&migration_generation>base_generation,
+			"moving a task between populated cgroups emits an event");
+	}
+out:
+	if(sub>=0)ipcbus_close(sub);
+	if(bus>=0)ipcbus_destroy(bus);
+	if(victim>0){kill(victim,SIGKILL);waitpid(victim,NULL,0);}
+	if(keep_a>0){kill(keep_a,SIGKILL);waitpid(keep_a,NULL,0);}
+	if(keep_b>0){kill(keep_b,SIGKILL);waitpid(keep_b,NULL,0);}
+	for(int i=0;i<100;i++){
+		rmdir(a);rmdir(b);
+		if(access(a,F_OK)<0&&access(b,F_OK)<0)break;
+		sleep_ms(10);
+	}
 }
 
 static int cpuset_member(unsigned node){
@@ -1414,4 +1508,5 @@ void test_cgroup(void){
 	waitpid(stray,&status,0);
 	check(rmdir(GROUP)==0&&access(GROUP,F_OK)<0,"an empty group is removed, even with a process that ended in it");
 	test_cgroup_move_event();
+	test_migration_events();
 }
