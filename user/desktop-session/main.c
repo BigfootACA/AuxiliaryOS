@@ -50,7 +50,8 @@ static pid_t desktop_session_posix_spawn(
 					_exit(127);
 				close(output);
 			}
-		}else if(service_id==DESKTOP_SESSION_SERVICE_SHELL&&
+		}else if((service_id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
+			service_id==DESKTOP_SESSION_SERVICE_SHELL)&&
 			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
 				session_unit&&session_unit[0]?session_unit:"desktop-session",0,0)<0)
 			_exit(127);

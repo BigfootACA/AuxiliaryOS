@@ -138,10 +138,21 @@ int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime){
 int wm_handheld_pause_group_for(
 	pid_t owner_pid,pid_t shell_pid,pid_t*process_group
 ){
-	pid_t group,shell_group,manager_group;
+	pid_t group,shell_group,manager_group,session,owner_session,shell_session;
 	if(owner_pid<=0||shell_pid<=0||!process_group){errno=EINVAL;return -1;}
-	if((group=getpgid(owner_pid))<=1)return -1;
-	if((shell_group=getpgid(shell_pid))<=1)return -1;
+	session=getsid(0);
+	if(session<0)return -1;
+	owner_session=getsid(owner_pid);
+	if(owner_session<0)return -1;
+	shell_session=getsid(shell_pid);
+	if(shell_session<0)return -1;
+	if(owner_session!=session||shell_session!=session){errno=EPERM;return -1;}
+	group=getpgid(owner_pid);
+	if(group<0)return -1;
+	if(group<=1){errno=EPERM;return -1;}
+	shell_group=getpgid(shell_pid);
+	if(shell_group<0)return -1;
+	if(shell_group<=1){errno=EPERM;return -1;}
 	manager_group=getpgrp();
 	if(group==shell_group||group==manager_group){errno=EPERM;return -1;}
 	*process_group=group;
@@ -219,13 +230,16 @@ void wm_handheld_pause_recover(wm_state*state){
 		struct wm_handheld_pause entry=store.entries[index];
 		uint64_t starttime;
 		bool keep;
-		pid_t group;
+		pid_t group,verified_group;
 		bool owner_live=wm_handheld_pause_process_starttime(entry.owner_pid,&starttime)==0;
 		bool shell_live=state->shell_window_id&&
 			entry.shell_id==state->shell_window_id&&
 			entry.shell_birth==state->shell_window_birth&&
 			entry.shell_owner_pid==state->shell_owner_pid;
 		if(entry.process_group<=1||entry.owner_pid<=0)continue;
+		if(wm_handheld_pause_group_for(
+			entry.owner_pid,entry.shell_owner_pid,&verified_group
+		)<0||verified_group!=entry.process_group)continue;
 		if(owner_live&&starttime!=entry.owner_starttime)continue;
 		if(owner_live&&(group=getpgid(entry.owner_pid))!=entry.process_group)continue;
 		if(owner_live&&entry.shell_owner_pid>0&&

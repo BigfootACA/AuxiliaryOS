@@ -4664,7 +4664,7 @@ out:
 }
 
 static void test_handheld_pause_groups(void){
-	pid_t child,shell;
+	pid_t child,shell,foreign;
 	pid_t group=0;
 	int status;
 	child=fork();
@@ -4677,10 +4677,17 @@ static void test_handheld_pause_groups(void){
 		if(setpgid(0,0)<0)_exit(112);
 		for(;;)pause();
 	}
-	check(child>0&&shell>0,"pause group fixture starts separate owner and shell processes");
-	if(child<=0||shell<=0){
-		if(child>0)(void)kill(child,SIGTERM);
-		if(shell>0)(void)kill(shell,SIGTERM);
+	foreign=fork();
+	if(foreign==0){
+		if(setsid()<0)_exit(113);
+		for(;;)pause();
+	}
+	check(child>0&&shell>0&&foreign>0,
+		"pause group fixture starts same-session and foreign-session processes");
+	if(child<=0||shell<=0||foreign<=0){
+		if(child>0){(void)kill(child,SIGTERM);(void)waitpid(child,NULL,0);}
+		if(shell>0){(void)kill(shell,SIGTERM);(void)waitpid(shell,NULL,0);}
+		if(foreign>0){(void)kill(foreign,SIGTERM);(void)waitpid(foreign,NULL,0);}
 		return;
 	}
 	(void)usleep(10000);
@@ -4689,12 +4696,18 @@ static void test_handheld_pause_groups(void){
 	errno=0;
 	check(wm_handheld_pause_group_for(shell,shell,&group)<0&&errno==EPERM,
 		"a process group shared with the shell is rejected");
+	errno=0;
+	check(wm_handheld_pause_group_for(foreign,shell,&group)<0&&errno==EPERM,
+		"a process group from another session is rejected");
 	(void)kill(child,SIGTERM);
 	(void)kill(shell,SIGTERM);
+	(void)kill(foreign,SIGTERM);
 	check(waitpid(child,&status,0)==child&&WIFSIGNALED(status),
 		"pause application fixture is reaped after the group identity checks");
 	check(waitpid(shell,&status,0)==shell&&WIFSIGNALED(status),
 		"pause shell fixture is reaped after the group identity checks");
+	check(waitpid(foreign,&status,0)==foreign&&WIFSIGNALED(status),
+		"foreign-session fixture is reaped after the group identity checks");
 }
 
 static void test_handheld_pause_intents(void){
@@ -4756,54 +4769,83 @@ static void test_handheld_pause_production_recovery(void){
 	struct wm_handheld_pause_store store={
 		.magic=WM_HANDHELD_PAUSE_STORE_MAGIC,
 		.version=WM_HANDHELD_PAUSE_STORE_VERSION,
-		.output=0,.count=1,
+		.output=0,.count=2,
 	};
 	static wm_state state;
 	char path[96];
-	pid_t child;
-	bool resumed=false;
+	pid_t resume_child,stop_child,shell;
+	bool resume_blocked=false,stop_blocked=false;
 	memset(&state,0,sizeof(state));
 	state.output=0;state.shell_window_id=99;state.shell_window_birth=1;
-	state.shell_owner_pid=(int32_t)getpid();
 	if(mkdir(WM_HANDHELD_PAUSE_STORE_DIR,0755)<0&&errno!=EEXIST){
 		check(false,"production recovery test creates its lease directory");
 		return;
 	}
-	child=fork();
-	if(child==0){
-		if(setpgid(0,0)<0)_exit(111);
+	shell=fork();
+	if(shell==0)for(;;)pause();
+	if(shell<=0||setpgid(shell,shell)<0){
+		check(false,"production recovery fixture starts a same-session shell group");
+		if(shell>0){(void)kill(shell,SIGKILL);(void)waitpid(shell,NULL,0);}
+		return;
+	}
+	state.shell_owner_pid=(int32_t)shell;
+	resume_child=fork();
+	if(resume_child==0){
+		if(setsid()<0)_exit(111);
 		for(;;)pause();
 	}
-	if(child<=0){
-		check(false,"production recovery fixture starts an application group");
+	stop_child=fork();
+	if(stop_child==0){
+		if(setsid()<0)_exit(112);
+		for(;;)pause();
+	}
+	if(resume_child<=0||stop_child<=0){
+		check(false,"production recovery fixture starts foreign-session groups");
+		(void)kill(shell,SIGKILL);(void)waitpid(shell,NULL,0);
+		if(resume_child>0){(void)kill(resume_child,SIGKILL);(void)waitpid(resume_child,NULL,0);}
+		if(stop_child>0){(void)kill(stop_child,SIGKILL);(void)waitpid(stop_child,NULL,0);}
 		return;
 	}
 	(void)usleep(10000);
 	store.entries[0]=(struct wm_handheld_pause){
-		.window_id=7,.birth=1,.owner_pid=child,.process_group=child,
+		.window_id=7,.birth=1,.owner_pid=resume_child,.process_group=resume_child,
 		.intent=WM_HANDHELD_PAUSE_INTENT_PAUSED,.generation=2,
 		.acknowledged=false,.shell_id=99,.shell_birth=1,
-		.shell_owner_pid=(int32_t)getpid(),
+		.shell_owner_pid=(int32_t)shell,
 	};
-	if(!test_process_starttime(child,&store.entries[0].owner_starttime)||
-		kill(-child,SIGSTOP)<0){
-		check(false,"production recovery fixture stops the application group");
-		(void)kill(-child,SIGKILL);(void)waitpid(child,NULL,0);
+	store.entries[1]=(struct wm_handheld_pause){
+		.window_id=8,.birth=2,.owner_pid=stop_child,.process_group=stop_child,
+		.intent=WM_HANDHELD_PAUSE_INTENT_PAUSED,.generation=3,
+		.acknowledged=true,.shell_id=99,.shell_birth=1,
+		.shell_owner_pid=(int32_t)shell,
+	};
+	if(!test_process_starttime(resume_child,&store.entries[0].owner_starttime)||
+		!test_process_starttime(stop_child,&store.entries[1].owner_starttime)||
+		kill(-resume_child,SIGSTOP)<0){
+		check(false,"production recovery fixture journals two foreign process groups");
+		(void)kill(shell,SIGKILL);(void)waitpid(shell,NULL,0);
+		(void)kill(resume_child,SIGKILL);(void)kill(stop_child,SIGKILL);
+		(void)waitpid(resume_child,NULL,0);(void)waitpid(stop_child,NULL,0);
 		return;
 	}
 	(void)snprintf(path,sizeof(path),WM_HANDHELD_PAUSE_STORE_PATH,state.output);
 	if(user_atomic_write(path,&store,offsetof(struct wm_handheld_pause_store,entries)+
 		store.count*sizeof(store.entries[0]))<0){
-		check(false,"production recovery fixture journals an unacknowledged PAUSED lease");
-		(void)kill(-child,SIGKILL);(void)waitpid(child,NULL,0);return;
+		check(false,"production recovery fixture writes its pause lease journal");
+		(void)kill(shell,SIGKILL);(void)waitpid(shell,NULL,0);
+		(void)kill(resume_child,SIGKILL);(void)kill(stop_child,SIGKILL);
+		(void)waitpid(resume_child,NULL,0);(void)waitpid(stop_child,NULL,0);return;
 	}
 	wm_handheld_pause_recover(&state);
 	(void)usleep(10000);
-	resumed=!test_process_stopped(child)&&!state.handheld_pause_count;
-	check(resumed,
-		"production recovery resumes and drops an unacknowledged PAUSED lease");
-	(void)kill(-child,SIGKILL);
-	(void)waitpid(child,NULL,0);
+	resume_blocked=test_process_stopped(resume_child);
+	stop_blocked=!test_process_stopped(stop_child);
+	check(resume_blocked&&stop_blocked&&!state.handheld_pause_count,
+		"production recovery never resumes or stops a foreign-session group");
+	(void)kill(shell,SIGKILL);
+	(void)kill(resume_child,SIGKILL);(void)kill(stop_child,SIGKILL);
+	(void)waitpid(shell,NULL,0);
+	(void)waitpid(resume_child,NULL,0);(void)waitpid(stop_child,NULL,0);
 	(void)unlink(path);
 }
 
