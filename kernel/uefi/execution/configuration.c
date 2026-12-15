@@ -207,7 +207,19 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 		unsigned index=EFI_CONFIG_COPY_ACPI_RECLAIM+kind;
 		pages[index]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
 		efi_memory_type type=kind==ACPI_REGION_NVS?efi_acpi_memory_nvs:efi_acpi_reclaim_memory;
-		efi_status status=efi_allocate_locked(domain,allocate_any_pages,type,pages[index],EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[index]);
+		/* Windows resume reads the 32-bit FIRMWARE_CTRL even on ACPI 6.
+		 * Prefer low NVS so both FADT pointers can name the same FACS.
+		 * Keep the extended pointer usable on machines without low RAM. */
+		efi_status status=EFI_OUT_OF_RESOURCES;
+		if(kind==ACPI_REGION_NVS){
+			uintn_t limit=UINT32_MAX;
+			status=efi_allocate_locked(domain,allocate_max_address,type,pages[index],
+				EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&limit);
+			if(status==EFI_SUCCESS)copies[index]=limit;
+		}
+		if(status==EFI_OUT_OF_RESOURCES)
+			status=efi_allocate_locked(domain,allocate_any_pages,type,pages[index],
+				EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[index]);
 		if(status!=EFI_SUCCESS){
 			error=ENOMEM;
 			goto done;

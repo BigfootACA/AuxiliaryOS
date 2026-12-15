@@ -49,6 +49,7 @@ static int gunyah_wdt_call(uint32_t func,uint32_t arg1,uint32_t arg2,arm_smccc_r
 	if(!res)res=&local;
 	arm_smccc_smc(func,arg1,arg2,0,0,0,0,0,res);
 	if(!res->a0){
+		if(func==GUNYAH_WDT_PING)return 0;
 		log_debug("Gunyah watchdog SMC %s %#x(%#x,%#x) returned a0=0",
 			gunyah_wdt_call_name(func,arg1),func,arg1,arg2);
 		return 0;
@@ -122,8 +123,10 @@ static int gunyah_wdt_ping(watchdog_device*wd){
 	int r;
 	(void)wd;
 	r=gunyah_wdt_call(GUNYAH_WDT_PING,0,0,NULL);
-	if(r)gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
-	gunyah_watchdog_report("ping",r,gunyah_wdt_state);
+	if(r){
+		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
+		gunyah_watchdog_report("ping",r,gunyah_wdt_state);
+	}
 	return r;
 }
 

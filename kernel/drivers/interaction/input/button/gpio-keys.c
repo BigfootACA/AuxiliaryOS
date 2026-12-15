@@ -119,13 +119,9 @@ static int gpio_keys_wait(struct gpio_keys_data*d,unsigned delay){
 	flags=spinlock_lock_irqsave(&d->wake_lock);
 	while(!d->stopping&&!d->wake_pending){
 		if(delay==UINT_MAX)
-			r=sched_handoff_wait(&d->wake_wait,&d->wake_lock,&flags,0);
-		else r=sched_handoff_wait(&d->wake_wait,&d->wake_lock,&flags,delay?:1U);
+			r=sched_handoff_wait_uninterruptible(&d->wake_wait,&d->wake_lock,&flags,0);
+		else r=sched_handoff_wait_uninterruptible(&d->wake_wait,&d->wake_lock,&flags,delay?:1U);
 		if(r==ETIMEDOUT)break;
-		if(r==EINTR){
-			r=0;
-			continue;
-		}
 		if(r)break;
 	}
 	if(d->stopping)r=ECANCELED;
@@ -139,6 +135,8 @@ static int gpio_keys_worker(void*arg){
 	unsigned delay;
 	int r;
 	for(;;){
+		/* A pending edge can skip the wait and its freeze point. */
+		sched_handoff_checkpoint();
 		delay=gpio_keys_scan(d);
 		r=gpio_keys_wait(d,delay);
 		if(r==ECANCELED)break;
