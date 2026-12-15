@@ -20,6 +20,27 @@ fi
 if [ -n "${KRELEASE:-}" ]; then
 	args+=(KERNELRELEASE="$KRELEASE")
 fi
+resolve_version() {
+	local line date sha ver=""
+	if line=$(git -C "$here" log -1 --date=format:%Y.%m.%d --format='%cd %H' 2>/dev/null); then
+		read -r date sha _ <<< "$line"
+		if [ -n "$date" ] && [ "${#sha}" -ge 12 ]; then
+			ver="${date}.r${sha:0:12}"
+		fi
+	fi
+	if [ -z "$ver" ]; then
+		ver=${KEXEC_INTO_AUXOS_VERSION:-${AKL_VERSION:-0.1.0-dev}}
+	fi
+	case "$ver" in
+	""|*[!A-Za-z0-9._+-]*)
+		echo "build.sh: invalid module version '$ver'" >&2
+		return 1
+		;;
+	esac
+	printf '%s\n' "$ver"
+}
+
+mod_version=$(resolve_version)
 mkdir -p "$out/mod"
 for part in core stage place netlink jump scan bitmap late debug; do
 	cp "$here/kexec-into-auxos-$part.c" "$out/mod/"
@@ -27,7 +48,8 @@ done
 cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" "$here/kexec-into-auxos-classify.h" \
 	"$here/kexec-into-auxos-tramp.S" "$here/Kbuild" "$out/mod/"
 make -C "$KDIR" "${args[@]}" ARCH=arm64 LLVM=1 \
-	KBUILD_MODPOST_WARN=1 M="$out/mod" modules
+	KBUILD_MODPOST_WARN=1 KEXEC_INTO_AUXOS_VERSION="$mod_version" M="$out/mod" modules
+"$here/build-gki.sh" --check "$out/mod/kexec-into-auxos.ko" "${KMI:-android15-6.6}" "$mod_version"
 cp "$out/mod/kexec-into-auxos.ko" "$out/"
 fdt=$top/libs/libfdt/upstream/libfdt
 srcs=("$here/kexec-into-auxos-load.c" "$here/kexec-into-auxos-load-regions.c" \

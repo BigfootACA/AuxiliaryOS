@@ -3,3 +3,29 @@ kexec-into-auxos-y := kexec-into-auxos-core.o kexec-into-auxos-stage.o \
 	kexec-into-auxos-place.o kexec-into-auxos-netlink.o kexec-into-auxos-jump.o \
 	kexec-into-auxos-scan.o kexec-into-auxos-bitmap.o kexec-into-auxos-late.o \
 	kexec-into-auxos-debug.o kexec-into-auxos-tramp.o
+
+# modpost only emits srcversion without CONFIG_MODULE_SRCVERSION_ALL when
+# MODULE_VERSION() is present; match the launcher app's git/AKL_VERSION scheme.
+_kexec_ver := $(value KEXEC_INTO_AUXOS_VERSION)
+ifeq ($(_kexec_ver),)
+_kexec_ver := $(shell git -C "$(src)" log -1 --date=format:%Y.%m.%d --format='%cd %H' 2>/dev/null | \
+	awk 'NF == 2 && length($$2) >= 12 { printf "%s.r%s", $$1, substr($$2, 1, 12) }')
+endif
+ifeq ($(_kexec_ver),)
+_kexec_ver := $(value AKL_VERSION)
+endif
+ifeq ($(_kexec_ver),)
+_kexec_ver := 0.1.0-dev
+endif
+_kexec_ver_chars := a b c d e f g h i j k l m n o p q r s t u v w x y z \
+	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z \
+	0 1 2 3 4 5 6 7 8 9 . _ + -
+_kexec_ver_rem := $(_kexec_ver)
+$(foreach c,$(_kexec_ver_chars),$(eval _kexec_ver_rem := $$(subst $c,,$$(_kexec_ver_rem))))
+ifeq ($(strip $(_kexec_ver)),)
+$(error KEXEC_INTO_AUXOS_VERSION is empty)
+endif
+ifneq ($(_kexec_ver_rem),)
+$(error KEXEC_INTO_AUXOS_VERSION contains invalid characters)
+endif
+ccflags-y += -DKEXEC_INTO_AUXOS_VERSION=\"$(_kexec_ver)\"

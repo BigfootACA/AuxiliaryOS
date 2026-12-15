@@ -299,27 +299,55 @@ check "-s fails when the kexec-into-auxos family is absent" \
 check "-d fails when the kexec-into-auxos family is absent" \
 	fails "$loader" -d
 
-# build-gki.sh --check: only the KMI's struct module and vermagic pass
-fake_module() {	# fake_module NAME STRUCT_MODULE_SIZE VERMAGIC
+# build-gki.sh --check: KMI layout, vermagic, exact version and srcversion
+fake_module() {	# fake_module NAME STRUCT_MODULE_SIZE VERMAGIC [EXTRA_MODINFO]
 	cat > "$work/$1.c" <<EOF
 char this_module[$2] __attribute__((section(".gnu.linkonce.this_module"))) = { 1 };
 const char versions[] __attribute__((section("__versions"))) = "";
-const char modinfo[] __attribute__((section(".modinfo"))) = "vermagic=$3";
+const char modinfo[] __attribute__((section(".modinfo"))) = "vermagic=$3${4:-}";
 EOF
 	cc -c -o "$work/$1.o" "$work/$1.c"
 }
 gki_magic="6.6.127-4k-g46a034eca005-dirty SMP preempt mod_unload modversions aarch64"
-fake_module gki-ok 0x600 "$gki_magic"
-fake_module gki-size 0x5c0 "$gki_magic"
-fake_module gki-line 0x600 "6.1.99-android14-11 SMP preempt mod_unload modversions aarch64"
+gki_version=2026.12.21.r0123456789ab
+gki_meta="\0version=$gki_version\0srcversion=0123456789ABCDEF0123456"
+gki_wrong_meta='\0version=2026.12.21.rdeadbeefdead\0srcversion=0123456789ABCDEF0123456'
+fake_module gki-ok 0x600 "$gki_magic" "$gki_meta"
+fake_module gki-size 0x5c0 "$gki_magic" "$gki_meta"
+fake_module gki-line 0x600 "6.1.99-android14-11 SMP preempt mod_unload modversions aarch64" "$gki_meta"
+fake_module gki-wrongver 0x600 "$gki_magic" "$gki_wrong_meta"
+fake_module gki-nover 0x600 "$gki_magic" '\0srcversion=0123456789ABCDEF0123456'
+fake_module gki-nosrcver 0x600 "$gki_magic" '\0version=2026.12.16.r0123456789ab'
+fake_module gki-badsrcver 0x600 "$gki_magic" '\0version=2026.12.16.r0123456789ab\0srcversion=not-hex'
 check "build-gki.sh --check passes the KMI's struct module and vermagic" \
-	"$here/build-gki.sh" --check "$work/gki-ok.o" android15-6.6
+	"$here/build-gki.sh" --check "$work/gki-ok.o" android15-6.6 "$gki_version"
 check "build-gki.sh --check refuses another struct module size" \
 	fails "$here/build-gki.sh" --check "$work/gki-size.o" android15-6.6
 check "build-gki.sh --check refuses another kernel line's vermagic" \
 	fails "$here/build-gki.sh" --check "$work/gki-line.o" android15-6.6
+check "build-gki.sh --check refuses a wrong nonempty module version" \
+	fails "$here/build-gki.sh" --check "$work/gki-wrongver.o" android15-6.6 "$gki_version"
+check "build-gki.sh --check refuses a module without version metadata" \
+	fails "$here/build-gki.sh" --check "$work/gki-nover.o" android15-6.6
+check "build-gki.sh --check refuses a module without srcversion metadata" \
+	fails "$here/build-gki.sh" --check "$work/gki-nosrcver.o" android15-6.6
+check "build-gki.sh --check refuses non-hex srcversion metadata" \
+	fails "$here/build-gki.sh" --check "$work/gki-badsrcver.o" android15-6.6
 check "build-gki.sh --check refuses a KMI it knows no struct module size for" \
 	fails "$here/build-gki.sh" --check "$work/gki-ok.o" android14-6.1
+
+cat > "$work/version-guard.c" <<'EOF'
+#include "kexec-into-auxos-version.h"
+EOF
+version_missing_rejected() {
+	if cc -fsyntax-only -I"$here" "$work/version-guard.c" >"$work/version-missing.out" 2>&1; then
+		return 1
+	fi
+	grep -qF "KEXEC_INTO_AUXOS_VERSION must be supplied by the module build" "$work/version-missing.out"
+}
+check "the module's compile guard rejects a missing version definition" version_missing_rejected
+check "the module's compile guard accepts a supplied version" \
+	cc -fsyntax-only -I"$here" -DKEXEC_INTO_AUXOS_VERSION=\"test\" "$work/version-guard.c"
 
 # the tree is always the running kernel's: no option names another
 check "-t is a usage error" sh -c \

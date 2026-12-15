@@ -20,6 +20,7 @@
 #include <linux/netlink.h>
 #include <linux/reboot.h>
 #include "kexec-into-auxos-internal.h"
+#include "kexec-into-auxos-version.h"
 
 DEFINE_MUTEX(kexec_into_auxos_lock);
 struct kexec_into_auxos_range ranges[KEXEC_INTO_AUXOS_MAX_SEGMENTS];
@@ -86,6 +87,7 @@ static void __exit kexec_into_auxos_exit(void)
 module_init(kexec_into_auxos_init);
 module_exit(kexec_into_auxos_exit);
 MODULE_LICENSE("GPL");
+MODULE_VERSION(KEXEC_INTO_AUXOS_VERSION);
 MODULE_DESCRIPTION("Boot AuxOS from a running Android");
 /* kernel_read(), for the segment files */
 MODULE_IMPORT_NS(ANDROID_GKI_VFS_EXPORT_ONLY);

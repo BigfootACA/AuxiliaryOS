@@ -143,7 +143,6 @@ object FakeLoader : ILoader {
     }
     override fun disarm(sink: ILogSink?): Int {
         disarmCalls++
-        Root.moduleLoaded = false
         return 0
     }
 }
@@ -152,8 +151,20 @@ data class Result(val ok: Boolean, val out: List<String>, val err: List<String>)
 
 object Root {
     var moduleLoaded = false
+    var stateOk = false
+    var stateOut: List<String> = emptyList()
     var jumpOk = false
     var jumpCalls = 0
+    var rmmodCalls = 0
+
+    fun reset() {
+        moduleLoaded = false
+        stateOk = false
+        stateOut = emptyList()
+        jumpOk = false
+        jumpCalls = 0
+        rmmodCalls = 0
+    }
 
     suspend fun sh(vararg cmds: String): Result {
         val line = cmds.joinToString("; ")
@@ -162,7 +173,13 @@ object Root {
             cmds.size == 1 && cmds[0] == "[ -d /sys/module/kexec_into_auxos ]" ->
                 Result(moduleLoaded, emptyList(), emptyList())
             line.contains("cat /sys/module/kexec_into_auxos/parameters") ->
-                Result(false, emptyList(), emptyList())
+                if (moduleLoaded && stateOk) Result(true, stateOut, emptyList())
+                else Result(false, emptyList(), emptyList())
+            cmds.size == 1 && cmds[0] == "rmmod kexec_into_auxos" -> {
+                rmmodCalls++
+                moduleLoaded = false
+                Result(true, emptyList(), emptyList())
+            }
             cmds.size == 1 && cmds[0].startsWith("svc power reboot ") -> {
                 jumpCalls++
                 Result(jumpOk, emptyList(), if (jumpOk) emptyList() else listOf("jump failed"))
@@ -249,9 +266,7 @@ fun main() {
     try {
         val kernel = File(dir, "Image").apply { writeText("kernel") }
         val module = File(dir, "kexec_into_auxos.ko").apply { writeText("module") }
-        Root.moduleLoaded = false
-        Root.jumpOk = false
-        Root.jumpCalls = 0
+        Root.reset()
         FakeLoader.reset()
 
         val listener = Proxy.newProxyInstance(
@@ -301,7 +316,55 @@ fun main() {
             System.err.println("FAIL: module was not disarmed after a failed jump (disarm=${FakeLoader.disarmCalls})")
             exitProcess(1)
         }
-        println("PASS: BootRunner disarms after a failed jump (disarm=${FakeLoader.disarmCalls})")
+
+        // Case 2: already-loaded legacy module without /sys/module/.../srcversion must disarm + rmmod + insmod.
+        Root.reset()
+        FakeLoader.reset()
+        Root.moduleLoaded = true
+        Root.stateOk = false
+        Root.jumpOk = true
+        runSuspend { BootRunner(Context()).run(plan, listener) { true } }
+        if (FakeLoader.disarmCalls < 1 || Root.rmmodCalls != 1 || FakeLoader.insmodCalls != 1) {
+            System.err.println(
+                "FAIL: legacy loaded module was not reloaded " +
+                    "(disarm=${FakeLoader.disarmCalls} rmmod=${Root.rmmodCalls} insmod=${FakeLoader.insmodCalls})",
+            )
+            exitProcess(1)
+        }
+
+        // Case 3: already-loaded module matching params and srcversion is reused without reload.
+        Root.reset()
+        FakeLoader.reset()
+        Root.moduleLoaded = true
+        Root.stateOk = true
+        Root.stateOut = listOf("qcom_scm,msm_drm", "kexec-into-auxos", "test-srcversion")
+        Root.jumpOk = true
+        runSuspend { BootRunner(Context()).run(plan, listener) { true } }
+        if (Root.rmmodCalls != 0 || FakeLoader.insmodCalls != 0) {
+            System.err.println(
+                "FAIL: matching loaded module was unnecessarily reloaded " +
+                    "(disarm=${FakeLoader.disarmCalls} rmmod=${Root.rmmodCalls} insmod=${FakeLoader.insmodCalls})",
+            )
+            exitProcess(1)
+        }
+
+        // Case 4: already-loaded module with stale srcversion is disarmed, removed and reloaded.
+        Root.reset()
+        FakeLoader.reset()
+        Root.moduleLoaded = true
+        Root.stateOk = true
+        Root.stateOut = listOf("qcom_scm,msm_drm", "kexec-into-auxos", "stale-srcversion")
+        Root.jumpOk = true
+        runSuspend { BootRunner(Context()).run(plan, listener) { true } }
+        if (FakeLoader.disarmCalls < 1 || Root.rmmodCalls != 1 || FakeLoader.insmodCalls != 1) {
+            System.err.println(
+                "FAIL: stale srcversion module was not reloaded " +
+                    "(disarm=${FakeLoader.disarmCalls} rmmod=${Root.rmmodCalls} insmod=${FakeLoader.insmodCalls})",
+            )
+            exitProcess(1)
+        }
+
+        println("PASS: BootRunner disarm and module srcversion reload checks passed")
     } finally {
         dir.deleteRecursively()
     }

@@ -219,15 +219,16 @@ class BootRunner(private val context: Context) {
         // PMIC arbiter AuxOS needs; msm_drm's turns the panel off
         val want = if (keepDisplay) "qcom_scm,msm_drm" else "qcom_scm"
         val p = "/sys/module/$MODULE_NAME/parameters"
-        val state = Root.sh("[ -d $MODULE_DIR ] && cat $p/skip_shutdown $p/trigger $MODULE_DIR/srcversion")
-        val have = state.out.map { it.trim() }
-        val wantedState = listOf(want, TRIGGER, moduleSrcversion)
-        // a module loaded for something else (another trigger) would ignore our reboot command
-        if (state.ok && have == wantedState) {
-            listener.log("kexec-into-auxos: already loaded", false)
-            return
-        }
-        if (state.ok) {
+        val loaded = Root.sh("[ -d $MODULE_DIR ]").ok
+        if (loaded) {
+            val state = Root.sh("cat $p/skip_shutdown $p/trigger $MODULE_DIR/srcversion")
+            val have = state.out.map { it.trim() }
+            val wantedState = listOf(want, TRIGGER, moduleSrcversion)
+            // a module loaded for something else (another trigger) would ignore our reboot command
+            if (state.ok && have == wantedState) {
+                listener.log("kexec-into-auxos: already loaded", false)
+                return
+            }
             listener.log("kexec-into-auxos: reloading (skip_shutdown=$want trigger=$TRIGGER)", false)
             withContext(Dispatchers.IO) { loader.disarm(sink) }
             val rm = Root.sh("rmmod $MODULE_NAME")
