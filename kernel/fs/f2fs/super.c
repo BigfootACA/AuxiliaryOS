@@ -146,7 +146,8 @@ static int writer_options(const char*options,uint32_t*reserve){
 	for(const char*p=strtok_r(copy,",",&save);p;p=strtok_r(NULL,",",&save)){
 		if(!strcmp(p,"rw")||!strcmp(p,"clean_checkpoint")||!strcmp(p,"checkpoint=fs")||
 			!strcmp(p,"checkpoint_merge")||!strcmp(p,"inline_data")||
-			!strcmp(p,"inline_xattr")||!strcmp(p,"inline_dentry")||!strcmp(p,"acl"))continue;
+			!strcmp(p,"inline_xattr")||!strcmp(p,"inline_dentry")||!strcmp(p,"acl")||
+			!strcmp(p,"force")||!strcmp(p,"volatile"))continue;
 		if(strncmp(p,"reserve_root=",13)){r=EOPNOTSUPP;break;}
 		const char*d=p+13;
 		uint32_t value=0;

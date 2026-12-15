@@ -76,7 +76,8 @@ static int fat_option_apply(fat_super*sb,const char*option){
 	/* The names are read as UTF-8, and matched regardless of case. */
 	if(!strcmp(option,"utf8")||!strcmp(option,"utf8=1"))return 0;
 	/* Generic mount policy; the core applies the write gate. */
-	if(!strcmp(option,"rw")||!strcmp(option,"ro")||!strcmp(option,"force"))return 0;
+	if(!strcmp(option,"rw")||!strcmp(option,"ro")||!strcmp(option,"force")||
+		!strcmp(option,"volatile"))return 0;
 	if(
 		!strcmp(option,"shortname")||!strcmp(option,"shortname=win")||
 		!strcmp(option,"shortname=unix")||!strcmp(option,"shortname=dos")

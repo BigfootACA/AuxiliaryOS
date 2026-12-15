@@ -332,7 +332,7 @@ static int ext_gate_poison(void){
 	size_t done=0;
 	int r=ENOMEM;
 	if(!test)return ENOMEM;
-	r=ext_gate_mount(test,"ext-gate-poison",NULL,&folder,&fs);
+	r=ext_gate_mount(test,"ext-gate-poison","volatile",&folder,&fs);
 	if(r)goto out;
 	ok&=ext_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean ext4 mounts writable through the gate");

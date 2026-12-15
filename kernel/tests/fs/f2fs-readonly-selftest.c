@@ -568,7 +568,7 @@ static int f2fs_gate_poison(void){
 	int r=ENOMEM;
 	if(!g)return ENOMEM;
 	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
-	r=f2fs_gate_mount(g,"f2fs-gate-poison",NULL,&folder,&fs);
+	r=f2fs_gate_mount(g,"f2fs-gate-poison","volatile",&folder,&fs);
 	if(r)goto out;
 	ok&=f2fs_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean F2FS mounts writable through the gate");
