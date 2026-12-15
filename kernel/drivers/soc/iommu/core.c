@@ -1295,6 +1295,10 @@ static int release_attachment(iommu_attachment*attachment){
 	if(unlikely(!attachment))return EINVAL;
 	if((r=release_direct_regions(attachment)))return r;
 	if((r=iommu_owned_release_all(attachment)))return r;
+	/* Retire every direct and normal translation, including its TLB
+	 * invalidation, before detaching the streams.  Detached streams must never
+	 * outlive a translated page table, and the provider rejects detach while
+	 * an unmap transaction is still retained. */
 	if(!attachment->streams_detached){
 		r=attachment->provider->ops->detach_dev(
 			attachment->domain,attachment->consumer

@@ -182,6 +182,9 @@ static int coherent_detach(iommu_domain *core, device *consumer)
 
 	if (domain->consumer != consumer)
 		return EINVAL;
+	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
+		coherent_check(domain->test, !domain->pages[i].mapped,
+			       "translations retire before the streams detach");
 	domain->attached = false;
 	domain->test->detaches++;
 	return 0;
