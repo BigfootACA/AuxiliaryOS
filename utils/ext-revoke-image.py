@@ -93,11 +93,14 @@ def write_commit(image, extents, logical, sequence, block_size):
     return logical + 1
 
 
-def write_descriptor(image, extents, logical, home, payload, sequence, block_size, commit=True):
+def write_descriptor(image, extents, logical, home, payload, sequence, block_size,
+                     commit=True, tag_size=8):
     raw = bytearray(block_size)
     write_header(raw, DESCRIPTOR, sequence)
     put_be32(raw, 12, home)
     struct.pack_into(">H", raw, 18, FLAG_SAME_UUID | FLAG_LAST_TAG)
+    if tag_size == 12:
+        put_be32(raw, 20, home >> 32)
     image[journal_block(extents, logical) * block_size:
           (journal_block(extents, logical) + 1) * block_size] = raw
     image[journal_block(extents, logical + 1) * block_size:
@@ -108,11 +111,15 @@ def write_descriptor(image, extents, logical, home, payload, sequence, block_siz
     return logical
 
 
-def write_revoke(image, extents, logical, home, sequence, block_size, commit=True):
+def write_revoke(image, extents, logical, home, sequence, block_size,
+                 commit=True, record_size=4):
     revoke = bytearray(block_size)
     write_header(revoke, REVOKE, sequence)
-    put_be32(revoke, 12, 20)
-    put_be32(revoke, 16, home)
+    put_be32(revoke, 12, 16 + record_size)
+    if record_size == 8:
+        struct.pack_into(">Q", revoke, 16, home)
+    else:
+        put_be32(revoke, 16, home)
     image[journal_block(extents, logical) * block_size:
           (journal_block(extents, logical) + 1) * block_size] = revoke
     logical += 1
@@ -131,9 +138,12 @@ def set_recovery(superblock):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: ext-revoke-image.py IMAGE")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: ext-revoke-image.py IMAGE [64bit]")
     image_path = sys.argv[1]
+    mode64 = len(sys.argv) == 3 and sys.argv[2] == "64bit"
+    if len(sys.argv) == 3 and not mode64:
+        raise SystemExit("usage: ext-revoke-image.py IMAGE [64bit]")
     data = bytearray(open(image_path, "rb").read())
     block_size = 1024 << u32(data, 1024 + 24)
     blocks_count = u32(data, 1024 + 4)
@@ -150,24 +160,37 @@ def main():
         journal_block(extents, 0) * block_size:
         (journal_block(extents, 0) + 1) * block_size
     ]
-    sequence = 0xffffffff
-    sequence_b = 0
-    sequence_c = 1
-    sequence_d = 2
-    marker_a = bytearray(block_size)
-    marker_c = bytearray(block_size)
-    marker_d = bytearray(block_size)
-    marker_a[0:16] = b"REVOKE-A-OLDER!!"
-    marker_c[0:16] = b"REVOKE-C-LATEST!"
-    marker_d[0:16] = b"REVOKE-D-SAME!!!"
-    logical = write_descriptor(data, extents, 1, home, marker_a, sequence, block_size)
-    logical = write_revoke(data, extents, logical, home, sequence_b, block_size)
-    logical = write_descriptor(data, extents, logical, home, marker_c, sequence_c, block_size)
-    logical = write_descriptor(data, extents, logical, home2, marker_d,
-                               sequence_d, block_size, commit=False)
-    logical = write_revoke(data, extents, logical, home2, sequence_d,
-                           block_size, commit=False)
-    write_commit(data, extents, logical, sequence_d, block_size)
+    if mode64:
+        reuse = bytearray(block_size)
+        reuse[0:16] = b"REUSE-DATA-NEW!"
+        data[home * block_size:(home + 1) * block_size] = reuse
+        old = bytearray(block_size)
+        old[0:14] = b"OLD-METADATA!!"
+        logical = write_descriptor(data, extents, 1, home, old, 1, block_size,
+                                   tag_size=12)
+        write_revoke(data, extents, logical, home, 2, block_size,
+                     record_size=8)
+        put_be32(journal0, 40, be32(journal0, 40) | 2)
+        sequence = 1
+    else:
+        sequence = 0xffffffff
+        sequence_b = 0
+        sequence_c = 1
+        sequence_d = 2
+        marker_a = bytearray(block_size)
+        marker_c = bytearray(block_size)
+        marker_d = bytearray(block_size)
+        marker_a[0:16] = b"REVOKE-A-OLDER!!"
+        marker_c[0:16] = b"REVOKE-C-LATEST!"
+        marker_d[0:16] = b"REVOKE-D-SAME!!!"
+        logical = write_descriptor(data, extents, 1, home, marker_a, sequence, block_size)
+        logical = write_revoke(data, extents, logical, home, sequence_b, block_size)
+        logical = write_descriptor(data, extents, logical, home, marker_c, sequence_c, block_size)
+        logical = write_descriptor(data, extents, logical, home2, marker_d,
+                                   sequence_d, block_size, commit=False)
+        logical = write_revoke(data, extents, logical, home2, sequence_d,
+                               block_size, commit=False)
+        write_commit(data, extents, logical, sequence_d, block_size)
     put_be32(journal0, 24, sequence)
     put_be32(journal0, 28, 1)
     data[journal_block(extents, 0) * block_size:

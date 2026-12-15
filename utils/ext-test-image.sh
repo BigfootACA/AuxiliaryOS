@@ -29,7 +29,11 @@ ORPHAN_RECOVERY_PARTITION_START=772096
 INODE128_PARTITION_START=804864
 UUID_PARTITION_START=837632
 NOLARGE_PARTITION_START=870400
-DISK_SECTORS=903680
+REVOKE64_PARTITION_START=903680
+DIRNLINK_PARTITION_START=936448
+ORPHAN_QUOTA_PARTITION_START=969216
+ORPHAN_QUOTA_BAD_PARTITION_START=1001984
+DISK_SECTORS=1034752
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -103,6 +107,7 @@ create_casefold_image(){
 create_disk(){
 	local disk="$1" work cleanup payload acl long_target image index type mkfs_type features block blocksize sectors image_sectors
 	local capdir tail_count tail_i htree_i orphan_a orphan_b
+	local orphan_ino dirnlink_i quota_features
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
@@ -110,6 +115,9 @@ create_disk(){
 	printf 'persistent ext filesystem fixture\n' >"$payload"
 	long_target=$(printf '%4000s' '' | tr ' ' x)
 	printf '%0300d' 0 >"$work/label"
+	quota_features='^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,'\
+'^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,'\
+'has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota'
 	printf '%048d' 0 >"$work/padding"
 	printf '\001\000\000\002\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability"
 	printf '\001\000\000\004\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability-revision"
@@ -148,7 +156,11 @@ with open(sys.argv[1], "wb") as acl_file:
 		"$ORPHAN_RECOVERY_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
 		"$INODE128_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
 		"$UUID_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
-		"$NOLARGE_PARTITION_START,$SECTORS_PER_IMAGE,linux" | \
+		"$NOLARGE_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$REVOKE64_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$DIRNLINK_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$ORPHAN_QUOTA_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$ORPHAN_QUOTA_BAD_PARTITION_START,$SECTORS_PER_IMAGE,linux" | \
 		sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
@@ -368,14 +380,19 @@ with open(sys.argv[1], "wb") as acl_file:
 	image="$work/owned.img"
 	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
-		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,'\
-'^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,'\
-'has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
-		"$image"
+		-O "$quota_features" "$image"
 	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
-	debugfs -w -R "write $payload /owned" "$image" >/dev/null 2>&1
-	owned_ino=$(debugfs -R 'stat /owned' "$image" 2>/dev/null|awk '/Inode:/{print $2;exit}')
-	debugfs -w -R "sif <$owned_ino> uid 1000" "$image" >/dev/null 2>&1
+	for type in owned-write owned-del owned-victim;do
+		debugfs -w -R "write $payload /$type" "$image" >/dev/null 2>&1
+		orphan_ino=$(debugfs -R "stat /$type" "$image" 2>/dev/null|\
+			awk '/Inode:/{print $2;exit}')
+		[ -n "$orphan_ino" ]
+		debugfs -w -R "sif <$orphan_ino> uid 1000" "$image" >/dev/null 2>&1
+		debugfs -w -R "sif <$orphan_ino> gid 1000" "$image" >/dev/null 2>&1
+	done
+	debugfs -w -R "write $payload /owned-keep" "$image" >/dev/null 2>&1
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
 	dd if="$image" of="$disk" bs=512 \
 		seek="$OWNED_PARTITION_START" conv=notrunc status=none
 	image="$work/casefold.img"
@@ -424,6 +441,73 @@ with open(sys.argv[1], "wb") as acl_file:
 	e2fsck -fn "$image" >/dev/null
 	dd if="$image" of="$disk" bs=512 \
 		seek="$NOLARGE_PARTITION_START" conv=notrunc status=none
+	image="$work/revoke64.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file' "$image"
+	python3 "$TOPDIR/utils/ext-revoke-image.py" "$image" 64bit >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$REVOKE64_PARTITION_START" conv=notrunc status=none
+	image="$work/dirnlink.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,^metadata_csum_seed' "$image"
+	debugfs -w -R 'mkdir /overflow' "$image" >/dev/null 2>&1
+	debugfs -w -R 'mkdir /overflow/child' "$image" >/dev/null 2>&1
+	debugfs -w -R 'mkdir /outside' "$image" >/dev/null 2>&1
+	: >"$work/dirnlink.cmd"
+	dirnlink_i=0
+	while [ "$dirnlink_i" -lt 520 ];do
+		printf 'write /dev/null /overflow/entry-%03d-%048d\n' \
+			"$dirnlink_i" "$dirnlink_i" >>"$work/dirnlink.cmd"
+		dirnlink_i=$((dirnlink_i+1))
+	done
+	debugfs -w -f "$work/dirnlink.cmd" "$image" >/dev/null 2>&1
+	e2fsck -fyD "$image" >/dev/null 2>&1||:
+	debugfs -R 'htree_dump /overflow' "$image" 2>/dev/null|\
+		grep -q 'Root node dump'
+	debugfs -w -R 'sif /overflow links_count 1' "$image" >/dev/null 2>&1
+	e2fsck -fn "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$DIRNLINK_PARTITION_START" conv=notrunc status=none
+	image="$work/orphan-quota.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O "$quota_features" "$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /orphan-uid" "$image" >/dev/null 2>&1
+	orphan_ino=$(debugfs -R 'stat /orphan-uid' "$image" 2>/dev/null|\
+		awk '/Inode:/{print $2;exit}')
+	[ -n "$orphan_ino" ]
+	debugfs -w -R "sif <$orphan_ino> uid 1000" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> gid 1000" "$image" >/dev/null 2>&1
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
+	debugfs -w -R 'unlink /orphan-uid' "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> links_count 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> dtime 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "set_super_value last_orphan $orphan_ino" "$image" \
+		>/dev/null 2>&1
+	dd if="$image" of="$disk" bs=512 \
+		seek="$ORPHAN_QUOTA_PARTITION_START" conv=notrunc status=none
+	image="$work/orphan-quota-bad.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O "$quota_features" "$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /orphan-bad" "$image" >/dev/null 2>&1
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
+	orphan_ino=$(debugfs -R 'stat /orphan-bad' "$image" 2>/dev/null|\
+		awk '/Inode:/{print $2;exit}')
+	[ -n "$orphan_ino" ]
+	debugfs -w -R "sif <$orphan_ino> uid 2000" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> gid 2000" "$image" >/dev/null 2>&1
+	debugfs -w -R 'unlink /orphan-bad' "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> links_count 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "sif <$orphan_ino> dtime 0" "$image" >/dev/null 2>&1
+	debugfs -w -R "set_super_value last_orphan $orphan_ino" "$image" \
+		>/dev/null 2>&1
+	dd if="$image" of="$disk" bs=512 \
+		seek="$ORPHAN_QUOTA_BAD_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -474,8 +558,47 @@ verify_resize_inode(){
 	return 0
 }
 
+quota_usage(){
+	local image="$1" ino="$2" id="$3" file="$4"
+	debugfs -R "dump <$ino> $file" "$image" >/dev/null 2>&1||{
+		echo missing
+		return 0
+	}
+	python3 - "$file" "$id" <<'PY'
+import struct
+import sys
+data = open(sys.argv[1], "rb").read()
+qid = int(sys.argv[2])
+block = 1
+for depth in range(4):
+    index = (qid >> ((3 - depth) * 8)) & 0xFF
+    offset = block * 1024 + index * 4
+    if offset + 4 > len(data):
+        print("missing")
+        sys.exit(0)
+    block = struct.unpack_from("<I", data, offset)[0]
+    if not block:
+        print("missing")
+        sys.exit(0)
+offset = block * 1024
+if offset + 1024 > len(data):
+    print("missing")
+    sys.exit(0)
+count = struct.unpack_from("<H", data, offset + 8)[0]
+for index in range(count):
+    entry = offset + 16 + index * 72
+    if struct.unpack_from("<I", data, entry)[0] == qid:
+        inodes = struct.unpack_from("<Q", data, entry + 24)[0]
+        space = struct.unpack_from("<Q", data, entry + 48)[0]
+        print(f"{inodes} {space}")
+        sys.exit(0)
+print("missing")
+PY
+}
+
 verify_disk(){
 	local disk="$1" work cleanup image index type status=0 actual expected payload
+	local orphan_head uino gino uq gq
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
@@ -607,8 +730,39 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$OWNED_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! debugfs -R 'stat /owned' "$image" 2>/dev/null|grep -q '^User: *1000';then
-		echo "non-root quota fixture ownership was lost" >&2
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "non-root quota image verification failed" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
+		grep -q '^User: *1000';then
+		echo "non-root quota write fixture ownership was lost" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
+		grep -Eq 'Size: *8192([^0-9]|$)';then
+		echo "non-root quota write fixture size was not updated" >&2
+		status=1
+	fi
+	if debugfs -R 'stat /owned-del' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "non-root quota unlink fixture was not removed" >&2
+		status=1
+	fi
+	if debugfs -R 'stat /owned-keep' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "non-root quota rename source still exists" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned-victim' "$image" 2>/dev/null|\
+		grep -q '^User: *0';then
+		echo "non-root quota rename victim was not replaced" >&2
+		status=1
+	fi
+	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
+	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
+	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
+	if [ "$uq" != "1 8192" ]||[ "$gq" != "1 8192" ];then
+		echo "non-root quota usage was not accounted (user=$uq group=$gq)" >&2
 		status=1
 	fi
 	image="$work/casefold.img"
@@ -698,6 +852,91 @@ verify_disk(){
 	fi
 	if ! debugfs -R 'stat /small' "$image" 2>/dev/null|grep -q '^Inode:';then
 		echo "no-large-file fixture is missing /small" >&2
+		status=1
+	fi
+	image="$work/revoke64.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$REVOKE64_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "64-bit revoke image verification failed" >&2
+		status=1
+	fi
+	if ! python3 "$TOPDIR/utils/ext-revoke-check.py" "$image";then
+		echo "64-bit journal revoke verification failed" >&2
+		status=1
+	fi
+	image="$work/dirnlink.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$DIRNLINK_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "DIR_NLINK image verification failed" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /overflow' "$image" 2>/dev/null|\
+		grep -Eq '^Links: *1([^0-9]|$)';then
+		echo "DIR_NLINK sentinel link count was not preserved" >&2
+		status=1
+	fi
+	if ! debugfs -R 'htree_dump /overflow' "$image" 2>/dev/null|\
+		grep -q 'Root node dump';then
+		echo "DIR_NLINK indexed directory lost its index" >&2
+		status=1
+	fi
+	for entry in /overflow/child /outside/probe;do
+		if ! debugfs -R "stat $entry" "$image" 2>/dev/null|\
+			grep -q '^Inode:';then
+			echo "DIR_NLINK fixture is missing $entry" >&2
+			status=1
+		fi
+	done
+	for entry in /overflow/newdir /outside/moved;do
+		if debugfs -R "stat $entry" "$image" 2>/dev/null|\
+			grep -q '^Inode:';then
+			echo "DIR_NLINK fixture unexpectedly has $entry" >&2
+			status=1
+		fi
+	done
+	image="$work/orphan-quota.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$ORPHAN_QUOTA_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "non-root orphan quota image verification failed" >&2
+		status=1
+	fi
+	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
+	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
+	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
+	if [ "$uq" != "0 0" ]||[ "$gq" != "0 0" ];then
+		echo "non-root orphan quota was not released (user=$uq group=$gq)" >&2
+		status=1
+	fi
+	orphan_head=$(dumpe2fs -h "$image" 2>/dev/null|\
+		sed -n 's/^First orphan inode: *//p')
+	if [ -n "$orphan_head" ]&&[ "$orphan_head" != 0 ];then
+		echo "non-root orphan quota cleanup left orphan $orphan_head" >&2
+		status=1
+	fi
+	if debugfs -R 'stat /orphan-uid' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "non-root orphan quota cleanup left /orphan-uid" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /probe' "$image" 2>/dev/null|\
+		grep -Eq 'Size: *5([^0-9]|$)';then
+		echo "non-root orphan quota cleanup did not keep /probe" >&2
+		status=1
+	fi
+	image="$work/orphan-quota-bad.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$ORPHAN_QUOTA_BAD_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	orphan_head=$(dumpe2fs -h "$image" 2>/dev/null|\
+		sed -n 's/^First orphan inode: *//p')
+	if [ -z "$orphan_head" ]||[ "$orphan_head" = 0 ];then
+		echo "unsupported orphan quota owner was cleaned instead of read-only" >&2
 		status=1
 	fi
 	return "$status"

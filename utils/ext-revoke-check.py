@@ -11,6 +11,8 @@ REVOKE = 5
 LATEST = b"REVOKE-C-LATEST!"
 OLDER = b"REVOKE-A-OLDER!!"
 SAME = b"REVOKE-D-SAME!!!"
+OLD_METADATA = b"OLD-METADATA!!"
+REUSED = b"REUSE-DATA-NEW!"
 
 
 def u32(data, offset):
@@ -50,13 +52,29 @@ def main():
     data = open(image, "rb").read()
     block_size = 1024 << u32(data, 1024 + 24)
     extents = journal_extents(image)
+    journal0 = data[journal_block(extents, 0) * block_size:
+                    (journal_block(extents, 0) + 1) * block_size]
+    mode64 = bool(be32(journal0, 40) & 2)
     revokes = {}
     for first, last, _ in extents:
         for logical in range(first, last + 1):
             raw = data[journal_block(extents, logical) * block_size:
                        (journal_block(extents, logical) + 1) * block_size]
             if be32(raw, 0) == MAGIC and be32(raw, 4) == REVOKE:
-                revokes[be32(raw, 8)] = be32(raw, 16)
+                if mode64:
+                    revokes[be32(raw, 8)] = struct.unpack_from(">Q", raw, 16)[0]
+                else:
+                    revokes[be32(raw, 8)] = be32(raw, 16)
+    if mode64:
+        if 2 not in revokes:
+            raise SystemExit("journal is missing its 64-bit revoke record")
+        if be32(journal0, 28) != 0:
+            raise SystemExit("journal replay did not clear the journal start")
+        home = revokes[2]
+        payload = data[home * block_size:(home + 1) * block_size]
+        if payload.startswith(OLD_METADATA) or not payload.startswith(REUSED):
+            raise SystemExit("64-bit revoke replay overwrote reused file data")
+        return
     if 0 not in revokes or 2 not in revokes:
         raise SystemExit("journal is missing its revoke records")
     home = revokes[0]

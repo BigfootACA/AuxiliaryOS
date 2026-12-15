@@ -7535,6 +7535,7 @@ static bool ext_nonroot_io(int fd,bool truncate){
 
 static void test_ext4_review(void);
 static void test_ext4_profile(void);
+static void test_ext4_r5_fixtures(void);
 
 static const char ext4_fixture_payload[]="persistent ext filesystem fixture\n";
 
@@ -7910,6 +7911,15 @@ static void test_ext4_orphan_recovery(void){
 		"mount orphan cleanup follows dtime and frees the second orphan inode for reuse");
 	if(fd>=0)close(fd);
 	check(umount(target)==0,"unmount the ext4 orphan recovery filesystem");
+	if(mount_retry("/dev/vda14",target,"ext4","rw")==0){
+		snprintf(path,sizeof(path),"%s/probe",target);
+		check(stat(path,&st)==0&&st.st_size==1,
+			"the remounted orphan recovery keeps its probe file");
+		check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
+			"the remounted orphan recovery stays writable");
+		check(umount(target)==0,
+			"unmount the remounted ext4 orphan recovery filesystem");
+	}else check(false,"second mount of the ext4 orphan recovery filesystem");
 	rmdir(target);
 }
 
@@ -8628,6 +8638,7 @@ security_xattr_done:
 	test_ext4_profile();
 	test_ext4_review();
 	test_ext4_casefold();
+	test_ext4_r5_fixtures();
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }
@@ -8678,9 +8689,10 @@ static void test_ext4_review(void){
 	static const char*const paths[]={
 		"/dev/vda9","/dev/vda10","/dev/vda11","/dev/vda12","/dev/vda13",
 	};
-	char target[64],name[96];
+	char target[64],name[96],other[128];
+	struct stat st;
 	struct statfs fsinfo;
-	uint8_t data[4096];
+	static uint8_t data[4096];
 	int fd,index;
 	memset(data,0x5a,sizeof(data));
 	for(index=0;index<5;index++)if(stat(paths[index],&(struct stat){0})==0)break;
@@ -8717,24 +8729,164 @@ static void test_ext4_review(void){
 			check(fd<0&&errno==EROFS,"project quota refuses writes");
 			if(fd>=0)close(fd);
 		}else if(index==4){
-			snprintf(name,sizeof(name),"%s/owned",target);
-			fd=open(name,O_WRONLY);
+			snprintf(name,sizeof(name),"%s/owned-write",target);
+			fd=open(name,O_RDWR);
+			check(fd>=0,"open a pre-existing non-root quota file");
 			if(fd>=0){
-				check(pwrite(fd,data,1,4096)<0&&
-					(errno==EOPNOTSUPP||errno==EIO),
-					"non-root quota ownership fails closed");
+				check(pwrite(fd,data,sizeof(data),4096)==
+					(ssize_t)sizeof(data),
+					"extend a pre-existing non-root quota file");
 				close(fd);
-			}else check(errno==EIO,"non-root quota ownership refuses open");
+			}
+			snprintf(name,sizeof(name),"%s/owned-del",target);
+			check(unlink(name)==0,
+				"unlink a pre-existing non-root quota file");
+			snprintf(name,sizeof(name),"%s/owned-keep",target);
+			snprintf(other,sizeof(other),"%s/owned-victim",target);
+			check(rename(name,other)==0,
+				"rename over a pre-existing non-root quota victim");
 			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
-				"non-root quota rejection keeps the filesystem writable");
-			snprintf(name,sizeof(name),"%s/after-quota",target);
-			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
-			check(fd>=0,"root writes continue after non-root quota rejection");
-			if(fd>=0)close(fd);
+				"non-root quota accounting keeps the filesystem writable");
+			check(umount(target)==0,
+				"unmount the non-root quota filesystem");
+			if(mount_retry(paths[index],target,"ext4","rw")==0){
+				snprintf(name,sizeof(name),"%s/owned-write",target);
+				check(stat(name,&st)==0&&st.st_size==8192,
+					"the non-root quota write survives remount");
+				snprintf(name,sizeof(name),"%s/owned-del",target);
+				errno=0;
+				check(stat(name,&st)<0&&errno==ENOENT,
+					"the unlinked non-root quota file stays removed");
+				snprintf(name,sizeof(name),"%s/owned-victim",target);
+				check(stat(name,&st)==0&&st.st_uid==0,
+					"the rename destination holds the root source file");
+				check(umount(target)==0,
+					"unmount the remounted non-root quota filesystem");
+			}else check(false,"remount the non-root quota filesystem");
+			check(rmdir(target)==0||errno==ENOENT,
+				"remove the non-root quota mount point");
+			continue;
 		}
 		check(umount(target)==0,"unmount the ext4 review filesystem");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the ext4 review mount point");
+	}
+}
+
+static void test_ext4_r5_fixtures(void){
+	char target[64],path[128],other[128];
+	struct stat st;
+	struct statfs fsinfo;
+	int fd,index;
+	if(stat("/dev/vda18",&(struct stat){0})==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-revoke64");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create a 64-bit revoke mount point");
+		for(index=0;index<2;index++){
+			if(mount_retry("/dev/vda18",target,"ext4","rw")!=0){
+				check(false,"mount the 64-bit revoke filesystem");
+				break;
+			}
+			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
+				"the 64-bit revoke filesystem mounts writable");
+			check(umount(target)==0,"unmount the 64-bit revoke filesystem");
+		}
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the 64-bit revoke mount point");
+	}
+	if(stat("/dev/vda19",&(struct stat){0})==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-dirnlink");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create a DIR_NLINK mount point");
+		if(mount_retry("/dev/vda19",target,"ext4","rw")==0){
+			snprintf(path,sizeof(path),"%s/overflow",target);
+			check(stat(path,&st)==0&&S_ISDIR(st.st_mode)&&st.st_nlink==1,
+				"the overflowed directory reports its sentinel link count");
+			snprintf(path,sizeof(path),"%s/overflow/newdir",target);
+			errno=0;
+			check(mkdir(path,0755)<0&&(errno==EOPNOTSUPP||errno==ENOTSUP),
+				"mkdir in an overflowed indexed directory is refused");
+			snprintf(path,sizeof(path),"%s/overflow/child",target);
+			errno=0;
+			check(rmdir(path)<0&&(errno==EOPNOTSUPP||errno==ENOTSUP),
+				"rmdir in an overflowed indexed directory is refused");
+			snprintf(other,sizeof(other),"%s/outside/moved",target);
+			errno=0;
+			check(rename(path,other)<0&&(errno==EOPNOTSUPP||errno==ENOTSUP),
+				"cross-parent rename out of an overflowed directory is refused");
+			snprintf(path,sizeof(path),"%s/overflow",target);
+			check(stat(path,&st)==0&&st.st_nlink==1,
+				"refused mutations keep the sentinel link count");
+			snprintf(path,sizeof(path),"%s/overflow/child",target);
+			check(stat(path,&st)==0&&S_ISDIR(st.st_mode),
+				"the overflowed child directory still exists");
+			snprintf(path,sizeof(path),"%s/outside/probe",target);
+			fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			check(fd>=0,"writes outside the overflowed directory still work");
+			if(fd>=0)close(fd);
+			check(umount(target)==0,"unmount the DIR_NLINK filesystem");
+			if(mount_retry("/dev/vda19",target,"ext4","rw")==0){
+				snprintf(other,sizeof(other),"%s/overflow",target);
+				check(stat(other,&st)==0&&st.st_nlink==1,
+					"the sentinel link count survives remount");
+				check(stat(path,&st)==0,
+					"the outside probe survives remount");
+				check(umount(target)==0,
+					"unmount the remounted DIR_NLINK filesystem");
+			}else check(false,"remount the DIR_NLINK filesystem");
+		}else check(false,"mount the DIR_NLINK filesystem");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the DIR_NLINK mount point");
+	}
+	if(stat("/dev/vda20",&(struct stat){0})==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create a non-root orphan quota mount point");
+		if(mount_retry("/dev/vda20",target,"ext4","rw")==0){
+			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
+				"non-root orphan cleanup mounts writable");
+			snprintf(path,sizeof(path),"%s/orphan-uid",target);
+			errno=0;
+			check(stat(path,&st)<0&&errno==ENOENT,
+				"non-root orphan cleanup frees the orphan inode");
+			snprintf(path,sizeof(path),"%s/probe",target);
+			fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			check(fd>=0,"create a root file after non-root orphan cleanup");
+			if(fd>=0){
+				check(write(fd,"quota",5)==5,
+					"write a root file after non-root orphan cleanup");
+				close(fd);
+			}
+			check(umount(target)==0,
+				"unmount the non-root orphan quota filesystem");
+			if(mount_retry("/dev/vda20",target,"ext4","rw")==0){
+				check(stat(path,&st)==0&&st.st_size==5,
+					"the root file survives non-root orphan quota remount");
+				check(umount(target)==0,
+					"unmount the remounted non-root orphan quota filesystem");
+			}else check(false,"remount the non-root orphan quota filesystem");
+		}else check(false,"mount the non-root orphan quota filesystem");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the non-root orphan quota mount point");
+	}
+	if(stat("/dev/vda21",&(struct stat){0})==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota-bad");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create an unsupported orphan quota mount point");
+		if(mount_retry("/dev/vda21",target,"ext4","rw")==0){
+			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+				"an unsupported orphan quota owner falls back read-only");
+			snprintf(path,sizeof(path),"%s/probe",target);
+			errno=0;
+			fd=open(path,O_WRONLY|O_CREAT,0644);
+			check(fd<0&&errno==EROFS,
+				"the unsupported orphan quota mount refuses writes");
+			if(fd>=0)close(fd);
+			check(umount(target)==0,
+				"unmount the unsupported orphan quota filesystem");
+		}else check(false,"mount the unsupported orphan quota filesystem read-only");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the unsupported orphan quota mount point");
 	}
 }
 
@@ -18294,7 +18446,7 @@ static void test_toolbox_dropbox(void){
 	const char *ext4_source=access("/dev/vda3",F_OK)==0?
 		"/dev/vda3":"/dev/vda";
 	if(access(ext4_source,F_OK)==0&&
-	   mount_retry(ext4_source,"/var","ext4","rw")==0){
+		mount_retry(ext4_source,"/var","ext4","rw")==0){
 		ext4_mounted=true;
 		(void)mkdir("/var/log",0755);
 	}else if(access(ext4_source,F_OK)==0){

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../fs/ext4/ext4.h"
+#include<kernel/storage/device-mapper.h>
 #include<kernel/tests/selftest.h>
 
 #define BLOCK 4096U
@@ -9,15 +10,23 @@
 #define JOURNAL_INO 8U
 #define JOURNAL_BLOCKS 12U
 #define FIRST_DATA 19U
-#define TEST_EVENTS 64U
+#define TEST_EVENTS 512U
 #define JBD2_MAGIC 0xc03b3998U
 #define JBD2_COMMIT 2U
 
 typedef struct test_event{
 	bool flush;
 	uint64_t block;
+	uint64_t offset;
+	size_t length;
 	uint8_t head[8];
+	uint8_t data[BLOCK];
 }test_event;
+
+typedef struct test_trace{
+	test_event*events;
+	unsigned count;
+}test_trace;
 
 typedef struct test_disk{
 	gendisk disk;
@@ -27,8 +36,14 @@ typedef struct test_disk{
 	test_event events[TEST_EVENTS];
 	unsigned event_count;
 	int fail_event;
+	int fail_read_block;
+	unsigned injected_events;
 	unsigned injected;
 }test_disk;
+
+static int mount_test_disk(test_disk*test,filesystem**fs,file**root);
+static int unmount_test_disk(filesystem**fs,file**root);
+static void reset_events(test_disk*test);
 
 static uint32_t be32(const uint8_t*raw){
 	return ((uint32_t)raw[0]<<24)|((uint32_t)raw[1]<<16)|
@@ -44,18 +59,36 @@ static int test_submit(gendisk*disk,bio*b){
 	test_disk*test=disk->private;
 	uint64_t offset=b->sector*BLOCK_SECTOR_SIZE;
 	uint64_t size=(uint64_t)BLOCKS*BLOCK;
+	size_t length=0,done=0;
 	unsigned index;
 	if(unlikely(!test||!b||(b->op!=BIO_READ&&b->op!=BIO_WRITE)))RET(EINVAL);
-	if(unlikely(offset>size||b->bytes>size-offset))RET(EIO);
+	for(size_t i=0;i<b->vec_count;i++){
+		if(unlikely(b->vecs[i].len>BLOCK-length))RET(EIO);
+		length+=b->vecs[i].len;
+	}
+	if(unlikely(offset>size||length>size-offset))RET(EIO);
+	if(b->op==BIO_READ&&test->fail_read_block>=0&&
+		offset/(uint64_t)BLOCK==(uint64_t)test->fail_read_block){
+		test->injected++;
+		test->injected_events=test->event_count;
+		RET(EIO);
+	}
 	if(b->op==BIO_WRITE){
 		index=test->event_count++;
 		if(unlikely(index>=TEST_EVENTS))RET(ENOSPC);
 		test->events[index]=(test_event){
-			.flush=false,.block=offset/BLOCK,
+			.flush=false,.block=offset/BLOCK,.offset=offset,.length=length,
 		};
-		if(b->vec_count&&b->vecs[0].len)
-			memcpy(test->events[index].head,b->vecs[0].data,
-				MIN((size_t)sizeof(test->events[index].head),b->vecs[0].len));
+		for(size_t i=0;i<b->vec_count;i++){
+			const bio_vec*vec=b->vecs+i;
+			memcpy(test->events[index].data+done,vec->data,vec->len);
+			if(done<sizeof(test->events[index].head)){
+				size_t copy=MIN(vec->len,
+					sizeof(test->events[index].head)-done);
+				memcpy(test->events[index].head+done,vec->data,copy);
+			}
+			done+=vec->len;
+		}
 		if((int)index==test->fail_event){
 			test->injected++;
 			RET(EIO);
@@ -63,7 +96,6 @@ static int test_submit(gendisk*disk,bio*b){
 	}
 	for(size_t i=0;i<b->vec_count;i++){
 		const bio_vec*vec=b->vecs+i;
-		if(unlikely(vec->len>size-offset))RET(EIO);
 		if(b->op==BIO_READ)memcpy(vec->data,test->data+offset,vec->len);
 		else memcpy(test->data+offset,vec->data,vec->len);
 		offset+=vec->len;
@@ -156,14 +188,219 @@ static void test_format(test_disk*test){
 	put_be32(jblock+28,0);
 }
 
-static int mount_test_disk(test_disk*test,filesystem**fs,file**root){
+static void test_init_super(ext_super*sb,uint8_t*data){
+	uint8_t*sbraw=data+1024;
+	memzero(sb,sizeof(*sb));
+	memcpy(sb->raw_super,sbraw,1024);
+	sb->block_size=BLOCK;
+	sb->inode_size=INODE_BYTES;
+	sb->desc_size=32;
+	sb->blocks_count=BLOCKS;
+	sb->blocks_per_group=BLOCKS;
+	sb->inodes_per_group=INODES;
+	sb->group_count=1;
+	sb->inode_count=INODES;
+	sb->first_data_block=0;
+	sb->compat=ext_get_le32(sbraw+92);
+	sb->incompat=ext_get_le32(sbraw+96);
+	sb->ro_compat=ext_get_le32(sbraw+100);
+	sb->has_filetype=!!(sb->incompat&EXT_INCOMPAT_FILETYPE);
+	sb->has_extents=!!(sb->incompat&EXT_INCOMPAT_EXTENTS);
+	sb->csum_seed=ext_crc32c(~0U,sbraw+104,16);
+}
+
+static void test_update_csum(test_disk*test){
+	uint8_t*data=test->data,*group=data+BLOCK,*dir=data+6*BLOCK;
+	ext_super sb;
+	ext_node node;
+	uint32_t block_csum,inode_csum;
+	test_init_super(&sb,data);
+	if(!(sb.ro_compat&EXT_RO_METADATA_CSUM))return;
+	ext_put_le16(dir+16,BLOCK-24);
+	memzero(dir+BLOCK-12,12);
+	memzero(&node,sizeof(node));
+	node.sb=&sb,node.ino=EXT_ROOT_INO;
+	node.csum_seed=ext_inode_csum_seed(&sb,EXT_ROOT_INO,
+		ext_get_le32(inode_bytes(test,EXT_ROOT_INO)+100));
+	ext_dir_csum_set(&node,dir);
+	block_csum=ext_crc32c(sb.csum_seed,data+2*BLOCK,sb.blocks_per_group/8U);
+	inode_csum=ext_crc32c(sb.csum_seed,data+3*BLOCK,sb.inodes_per_group/8U);
+	ext_put_le16(group+24,(uint16_t)block_csum);
+	ext_put_le16(group+26,(uint16_t)inode_csum);
+	ext_put_le16(group+30,ext_group_csum(&sb,0,group));
+	for(uint32_t ino=1;ino<=INODES;ino++){
+		uint8_t*raw=inode_bytes(test,ino);
+		if(!ext_get_le16(raw))continue;
+		memzero(&node,sizeof(node));
+		node.sb=&sb,node.ino=ino;
+		node.csum_seed=ext_inode_csum_seed(&sb,ino,ext_get_le32(raw+100));
+		ext_inode_csum_set(&node,raw);
+	}
+	ext_super_csum_set(&sb);
+	memcpy(data+1024,sb.raw_super,1024);
+}
+
+static void test_extent_csum_set(ext_node*node,uint8_t*raw){
+	ext_super*sb=node->sb;
+	uint32_t entries=ext_get_le16(raw+2),max=ext_get_le16(raw+4),offset;
+	if(ext_get_le16(raw)!=EXT_EXT_MAGIC||!max||entries>max)return;
+	offset=12U+12U*max;
+	if(offset+4U>sb->block_size)return;
+	ext_put_le32(raw+offset,ext_crc32c(node->csum_seed,raw,offset));
+}
+
+static void test_enable_csum(test_disk*test,bool fragmented){
+	uint8_t*data=test->data,*sbraw=data+1024,*group=data+BLOCK;
+	uint8_t*bitmap=data+2*BLOCK,*journal=inode_bytes(test,JOURNAL_INO);
+	uint8_t*leaf=data+19*BLOCK;
+	ext_super sb;
+	ext_node node;
+	ext_put_le32(sbraw+100,ext_get_le32(sbraw+100)|EXT_RO_METADATA_CSUM);
+	sbraw[EXT_SUPER_CSUM_TYPE_OFF]=EXT_CSUM_TYPE_CRC32C;
+	if(fragmented){
+		bitmap[19/8]|=(uint8_t)(1U<<(19&7));
+		ext_put_le16(group+12,ext_get_le16(group+12)-1);
+		ext_put_le32(sbraw+12,ext_get_le32(sbraw+12)-1);
+		ext_put_le32(journal+32,EXT_EXTENTS_FL);
+		memzero(journal+40,60);
+		ext_put_le16(journal+40,EXT_EXT_MAGIC);
+		ext_put_le16(journal+42,1);
+		ext_put_le16(journal+44,4);
+		ext_put_le16(journal+46,1);
+		ext_put_le32(journal+52,0);
+		ext_put_le32(journal+56,19);
+		ext_put_le16(journal+60,0);
+		ext_put_le16(journal+62,0);
+		ext_put_le32(journal+28,ext_get_le32(journal+28)+BLOCK/512U);
+		memzero(leaf,BLOCK);
+		ext_put_le16(leaf,EXT_EXT_MAGIC);
+		ext_put_le16(leaf+2,1);
+		ext_put_le16(leaf+4,(BLOCK-12U-4U)/12U);
+		ext_put_le16(leaf+6,0);
+		ext_put_le32(leaf+12,0);
+		ext_put_le16(leaf+16,JOURNAL_BLOCKS);
+		ext_put_le16(leaf+18,0);
+		ext_put_le32(leaf+20,7);
+	}
+	test_init_super(&sb,data);
+	if(fragmented){
+		memzero(&node,sizeof(node));
+		node.sb=&sb,node.ino=JOURNAL_INO;
+		node.csum_seed=ext_inode_csum_seed(&sb,JOURNAL_INO,
+			ext_get_le32(journal+100));
+		test_extent_csum_set(&node,leaf);
+	}
+	test_update_csum(test);
+}
+
+static void test_add_orphan(test_disk*test,uint32_t ino,uint64_t block){
+	uint8_t*data=test->data,*sbraw=data+1024,*group=data+BLOCK;
+	uint8_t*block_bitmap=data+2*BLOCK,*inode_bitmap=data+3*BLOCK;
+	uint8_t*raw=inode_bytes(test,ino);
+	memzero(raw,INODE_BYTES);
+	ext_put_le16(raw,S_IFREG|0644);
+	ext_put_le32(raw+4,BLOCK);
+	ext_put_le32(raw+28,BLOCK/512U);
+	ext_put_le16(raw+26,0);
+	ext_put_le32(raw+40,(uint32_t)block);
+	ext_put_le16(raw+128,32);
+	inode_bitmap[(ino-1)/8]|=(uint8_t)(1U<<((ino-1)&7));
+	block_bitmap[block/8]|=(uint8_t)(1U<<(block&7));
+	ext_put_le32(sbraw+12,ext_get_le32(sbraw+12)-1);
+	ext_put_le32(sbraw+16,ext_get_le32(sbraw+16)-1);
+	ext_put_le16(group+12,ext_get_le16(group+12)-1);
+	ext_put_le16(group+14,ext_get_le16(group+14)-1);
+	ext_put_le32(sbraw+232,ino);
+}
+
+static bool test_bit_set(const uint8_t*bitmap,uint32_t bit){
+	return !!(bitmap[bit/8]&(1U<<(bit&7)));
+}
+
+static int test_check_clean_counts(test_disk*test){
+	const uint8_t*data=test->data,*sbraw=data+1024,*group=data+BLOCK;
+	uint32_t used_blocks=0,used_inodes=0;
+	uint16_t state;
+	for(uint32_t i=0;i<BLOCKS;i++)if(test_bit_set(data+2*BLOCK,i))used_blocks++;
+	for(uint32_t i=0;i<INODES;i++)if(test_bit_set(data+3*BLOCK,i))used_inodes++;
+	if(ext_get_le32(sbraw+12)!=BLOCKS-used_blocks)return EIO;
+	if(ext_get_le16(group+12)!=BLOCKS-used_blocks)return EIO;
+	if(ext_get_le32(sbraw+16)!=INODES-used_inodes)return EIO;
+	if(ext_get_le16(group+14)!=INODES-used_inodes)return EIO;
+	state=ext_get_le16(sbraw+58);
+	if(!(state&EXT_VALID_FS)||(state&EXT_ERROR_FS))return EIO;
+	if(ext_get_le32(sbraw+96)&EXT_INCOMPAT_RECOVER)return EIO;
+	return 0;
+}
+
+static int test_check_orphan_clean(test_disk*test,uint32_t ino,uint64_t block){
+	const uint8_t*data=test->data,*sbraw=data+1024;
+	if(ext_get_le32(sbraw+232))return EIO;
+	if(ext_get_le16(inode_bytes(test,ino)))return EIO;
+	if(test_bit_set(data+3*BLOCK,ino-1))return EIO;
+	if(test_bit_set(data+2*BLOCK,(uint32_t)block))return EIO;
+	return test_check_clean_counts(test);
+}
+
+static int test_recover_orphan_twice(test_disk*test,const uint8_t*snapshot,
+uint32_t ino,uint64_t block){
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int r;
+	memcpy(test->data,snapshot,(size_t)BLOCKS*BLOCK);
+	reset_events(test);
+	r=mount_test_disk(test,&fs,&root);
+	if(r){
+		unmount_test_disk(&fs,&root);
+		return r;
+	}
+	if(!fs->userdata||((ext_super*)fs->userdata)->read_only){
+		unmount_test_disk(&fs,&root);
+		return EIO;
+	}
+	r=unmount_test_disk(&fs,&root);
+	if(r)return r;
+	if((r=test_check_orphan_clean(test,ino,block))!=0)return r;
+	fs=NULL,root=NULL;
+	reset_events(test);
+	r=mount_test_disk(test,&fs,&root);
+	if(r){
+		unmount_test_disk(&fs,&root);
+		return r;
+	}
+	if(!fs->userdata||((ext_super*)fs->userdata)->read_only){
+		unmount_test_disk(&fs,&root);
+		return EIO;
+	}
+	if((r=unmount_test_disk(&fs,&root))!=0)return r;
+	return test_check_orphan_clean(test,ino,block);
+}
+
+static int test_write_fill(file*fo,off_t off,uint8_t fill,size_t length){
+	uint8_t*buffer=malloc(length);
+	size_t done=0;
+	int r;
+	if(!buffer)return ENOMEM;
+	memset(buffer,fill,length);
+	r=file_write_at(fo,off,buffer,length,&done);
+	free(buffer);
+	if(r)return r;
+	return done==length?0:EIO;
+}
+
+static int mount_source_disk(test_disk*test,gendisk*disk,filesystem**fs,file**root){
+	(void)test;
 	if(!(*fs=filesystem_new()))return ENOMEM;
 	(*fs)->drv=&ext4_driver;
-	(*fs)->source=&test->disk;
+	(*fs)->source=disk;
 	if(!(*root=file_new()))return ENOMEM;
 	(*root)->fs=filesystem_ref(*fs);
 	(*root)->flags=FILE_RW;
 	return ext_super_mount(*fs,*root);
+}
+
+static int mount_test_disk(test_disk*test,filesystem**fs,file**root){
+	return mount_source_disk(test,&test->disk,fs,root);
 }
 
 static int unmount_test_disk(filesystem**fs,file**root){
@@ -176,10 +413,154 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	return r;
 }
 
+static int test_dm_map(test_disk*lower,gendisk**out){
+	gendisk*ref=blk_disk_get(&lower->disk);
+	dm_target target={0};
+	int r;
+	if(!ref)return ENODEV;
+	r=dm_target_linear(&target,0,lower->disk.capacity,ref,0);
+	if(r){
+		blk_disk_put(ref);
+		return r;
+	}
+	r=dm_create("ext4-test",&target,1,false,out);
+	if(r)dm_target_destroy(&target);
+	return r;
+}
+
 static void reset_events(test_disk*test){
 	test->event_count=0;
 	test->fail_event=-1;
+	test->fail_read_block=-1;
+	test->injected_events=0;
 	test->injected=0;
+}
+
+static test_trace*test_trace_save(const test_disk*test){
+	test_trace*trace=malloc(sizeof(*trace));
+	size_t size=test->event_count?(size_t)test->event_count*sizeof(*trace->events):1;
+	if(!trace)return NULL;
+	trace->events=malloc(size);
+	if(!trace->events){
+		free(trace);
+		return NULL;
+	}
+	trace->count=test->event_count;
+	if(trace->count)
+		memcpy(trace->events,test->events,(size_t)trace->count*sizeof(*trace->events));
+	return trace;
+}
+
+static void test_trace_release(test_trace*trace){
+	if(!trace)return;
+	free(trace->events);
+	free(trace);
+}
+
+static unsigned test_last_flush(const test_event*events,unsigned limit){
+	unsigned last=0;
+	for(unsigned i=0;i<limit;i++)
+		if(events[i].flush)last=i;
+	return last;
+}
+
+static void test_apply_events(uint8_t*out,const uint8_t*base,
+const test_event*events,unsigned limit,bool durable_only){
+	unsigned end=durable_only?test_last_flush(events,limit):limit;
+	memcpy(out,base,(size_t)BLOCKS*BLOCK);
+	for(unsigned i=0;i<end;i++){
+		const test_event*event=&events[i];
+		if(event->flush)continue;
+		if(unlikely(event->offset+event->length>(uint64_t)BLOCKS*BLOCK))
+			continue;
+		memcpy(out+event->offset,event->data,event->length);
+	}
+}
+
+static int test_check_namespace(test_disk*test,const uint8_t*snapshot,
+const char*name,bool expect_new){
+	filesystem*fs=NULL;
+	file*root=NULL,*fo=NULL;
+	int r;
+	memcpy(test->data,snapshot,(size_t)BLOCKS*BLOCK);
+	for(unsigned round=0;round<2;round++){
+		reset_events(test);
+		fs=NULL,root=NULL;
+		r=mount_test_disk(test,&fs,&root);
+		if(r){
+			unmount_test_disk(&fs,&root);
+			return r;
+		}
+		if(!fs->userdata||((ext_super*)fs->userdata)->read_only){
+			unmount_test_disk(&fs,&root);
+			return EIO;
+		}
+		r=file_open(root,&fo,name,FILE_PATH);
+		if(expect_new){
+			if(r){
+				unmount_test_disk(&fs,&root);
+				return r;
+			}
+		}else if(r!=ENOENT){
+			unmount_test_disk(&fs,&root);
+			return EIO;
+		}
+		if(fo)file_unref(fo),fo=NULL;
+		if((r=unmount_test_disk(&fs,&root))!=0)return r;
+		if((r=test_check_clean_counts(test))!=0)return r;
+	}
+	return 0;
+}
+
+static int test_check_payload(test_disk*test,const uint8_t*snapshot,bool expect_new){
+	uint8_t*buffer=malloc(BLOCK);
+	filesystem*fs=NULL;
+	file*root=NULL,*fo=NULL;
+	int r;
+	if(!buffer)return ENOMEM;
+	memcpy(test->data,snapshot,(size_t)BLOCKS*BLOCK);
+	for(unsigned round=0;round<2;round++){
+		uint64_t size=0;
+		size_t done=0;
+		reset_events(test);
+		fs=NULL,root=NULL;
+		r=mount_test_disk(test,&fs,&root);
+		if(r)goto out;
+		if(!fs->userdata||((ext_super*)fs->userdata)->read_only){
+			r=EIO;
+			goto out;
+		}
+		r=file_open(root,&fo,"payload",FILE_RW);
+		if(r)goto out;
+		r=file_get_size64(fo,&size);
+		if(r)goto out;
+		if(expect_new){
+			if(size!=2*(uint64_t)BLOCK){r=EIO;goto out;}
+		}else if(size!=BLOCK){r=EIO;goto out;}
+		memset(buffer,0,BLOCK);
+		r=file_read_at(fo,0,buffer,BLOCK,&done);
+		if(r||done!=BLOCK||buffer[0]!=0x5a||buffer[BLOCK-1]!=0x5a){
+			r=EIO;
+			goto out;
+		}
+		if(expect_new){
+			memset(buffer,0,BLOCK);
+			r=file_read_at(fo,BLOCK,buffer,BLOCK,&done);
+			if(r||done!=BLOCK||buffer[0]!=0xa5||buffer[BLOCK-1]!=0xa5){
+				r=EIO;
+				goto out;
+			}
+		}
+		file_unref(fo),fo=NULL;
+		if((r=unmount_test_disk(&fs,&root))!=0)goto out;
+		if((r=test_check_clean_counts(test))!=0)goto out;
+	}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(fs)unmount_test_disk(&fs,&root);
+	free(buffer);
+	return r;
 }
 
 static int test_checksum_priority(void){
@@ -291,10 +672,12 @@ static int ext4_journal_selftest(void){
 	}
 	{
 		const block_device_operations*saved_ops=test->disk.ops;
+		bool saved_wc=test->disk.write_caching;
 		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
 		test->disk.ops=&test_noflush_ops;
+		test->disk.write_caching=true;
 		r=mount_test_disk(test,&fs,&root);
 		check(r==0,"mount a journal filesystem without flush support read-only");
 		if(!r){
@@ -307,7 +690,565 @@ static int ext4_journal_selftest(void){
 			check(unmount_test_disk(&fs,&root)==0,
 				"unmount the no-flush fallback filesystem");
 		}
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		test->disk.write_caching=false;
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0,"mount a write-through but no-flush filesystem writable");
+		if(!r){
+			check(fs->userdata&&!((ext_super*)fs->userdata)->read_only,
+				"a write-through no-flush stack stays writable");
+			r=file_create(root,&created,"wt",FILE_RW,0600);
+			check(r==0,"create a file on a write-through no-flush stack");
+			if(created)file_unref(created),created=NULL;
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the write-through no-flush filesystem");
+		}
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		test->disk.write_caching=true;
+		{
+			gendisk*mapped=NULL;
+			r=test_dm_map(test,&mapped);
+			check(r==0,"map a no-flush device through dm-linear");
+			if(!r){
+				fs=NULL,root=NULL,created=NULL;
+				r=mount_source_disk(test,mapped,&fs,&root);
+				check(r==0&&fs->userdata&&
+					((ext_super*)fs->userdata)->read_only&&
+					(fs->mount_flags&MS_RDONLY),
+					"a mapped no-flush lower falls back read-only");
+				r=file_create(root,&created,"mapped",FILE_RW,0600);
+				check(r==EROFS,"the mapped no-flush fallback refuses writes");
+				if(created)file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the mapped no-flush fallback");
+				check(dm_remove(mapped)==0,
+					"remove the no-flush dm-linear mapping");
+			}
+		}
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		test->disk.ops=&test_ops;
+		test->disk.write_caching=true;
+		{
+			gendisk*mapped=NULL;
+			r=test_dm_map(test,&mapped);
+			check(r==0,"map a flush-capable device through dm-linear");
+			if(!r){
+				fs=NULL,root=NULL,created=NULL;
+				r=mount_source_disk(test,mapped,&fs,&root);
+				check(r==0&&fs->userdata&&
+					!((ext_super*)fs->userdata)->read_only,
+					"a mapped flush-capable lower stays writable");
+				r=file_create(root,&created,"mapped-ok",FILE_RW,0600);
+				check(r==0,"create a file through the mapped flush path");
+				if(created)file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the mapped flush-capable filesystem");
+				check(dm_remove(mapped)==0,
+					"remove the flush-capable dm-linear mapping");
+			}
+		}
 		test->disk.ops=saved_ops;
+		test->disk.write_caching=saved_wc;
+	}
+	{
+		static const char payload[4]={'f','r','a','g'};
+		char readback[4]={0};
+		size_t done=0;
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		test_enable_csum(test,true);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0&&fs->userdata&&!((ext_super*)fs->userdata)->read_only,
+			"mount a fragmented metadata_csum journal writable");
+		if(!r){
+			r=file_create(root,&created,"frag",FILE_RW,0600);
+			check(r==0,"create a file through a fragmented journal");
+			if(!r){
+				r=file_write_at(created,0,payload,sizeof(payload),&done);
+				check(r==0&&done==sizeof(payload),
+					"write a payload through a fragmented journal");
+			}
+			if(created)file_unref(created),created=NULL;
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the fragmented journal filesystem");
+			fs=NULL,root=NULL,created=NULL;
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"remount the fragmented journal filesystem");
+			if(!r){
+				r=file_open(root,&created,"frag",FILE_RW);
+				check(r==0,"open the fragmented journal payload");
+				if(!r&&created){
+					memset(readback,0,sizeof(readback));
+					r=file_read_at(created,0,readback,sizeof(readback),&done);
+					check(r==0&&done==sizeof(payload)&&
+						!memcmp(readback,payload,sizeof(payload)),
+						"the fragmented journal payload survives remount");
+				}
+				if(created)file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the remounted fragmented journal");
+			}
+		}
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		test_enable_csum(test,true);
+		test->data[19*BLOCK+4092]^=0x5a;
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0&&fs->userdata&&((ext_super*)fs->userdata)->read_only&&
+			(fs->mount_flags&MS_RDONLY),
+			"a fragmented journal with a bad leaf checksum falls back read-only");
+		check(test->event_count==0,
+			"a bad journal extent leaf performs no writes");
+		check(unmount_test_disk(&fs,&root)==0,
+			"unmount the bad journal extent leaf filesystem");
+	}
+	{
+		uint8_t*orphan_base=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*snap=zalloc((size_t)BLOCKS*BLOCK);
+		test_trace*orphan_trace=NULL;
+		const uint32_t ino=12;
+		const uint64_t block=20;
+		unsigned orphan_events=0,first_journal=UINT_MAX,first_bad=UINT_MAX;
+		bool saw_dirty=false,flushed_after=false,loop_ok=true;
+		if(orphan_base&&snap){
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			test_add_orphan(test,ino,block);
+			memcpy(orphan_base,test->data,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			orphan_trace=test_trace_save(test);
+			orphan_events=orphan_trace?orphan_trace->count:0;
+			check(r==0&&fs->userdata&&
+				!((ext_super*)fs->userdata)->read_only,
+				"mount a clean orphan filesystem");
+			for(unsigned i=0;i<orphan_events;i++){
+				test_event*event=&orphan_trace->events[i];
+				if(!event->flush&&event->offset>=7*(uint64_t)BLOCK&&
+					event->offset<19*(uint64_t)BLOCK){
+					first_journal=i;
+					break;
+				}
+				if(event->flush){
+					if(saw_dirty)flushed_after=true;
+					continue;
+				}
+				if(event->offset<=1024&&event->offset+event->length>=2048){
+					uint64_t rel=1024-event->offset;
+					if(rel+1024<=event->length){
+						const uint8_t*sbe=event->data+rel;
+						if((ext_get_le32(sbe+96)&EXT_INCOMPAT_RECOVER)&&
+							!(ext_get_le16(sbe+58)&EXT_VALID_FS)){
+							saw_dirty=true;
+							flushed_after=false;
+						}
+					}
+				}
+			}
+			check(saw_dirty&&flushed_after&&first_journal!=UINT_MAX,
+				"orphan cleanup persists and flushes the dirty superblock first");
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the recorded orphan filesystem");
+			for(unsigned boundary=0;boundary<=orphan_events&&loop_ok;boundary++){
+				for(unsigned durable=0;durable<2;durable++){
+					test_apply_events(snap,orphan_base,
+						orphan_trace->events,boundary,durable!=0);
+					if(test_recover_orphan_twice(test,snap,ino,block)!=0){
+						loop_ok=false;
+						first_bad=boundary;
+						break;
+					}
+				}
+			}
+			check(loop_ok,
+				"orphan cleanup recovers twice at every write and flush");
+			if(!loop_ok)
+				log_error("orphan cleanup fault boundary %u failed",first_bad);
+		}else check(false,"allocate orphan fault snapshots");
+		test_trace_release(orphan_trace);
+		free(orphan_base);
+		free(snap);
+	}
+	{
+		uint8_t*csum_base=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*snap=zalloc((size_t)BLOCKS*BLOCK);
+		test_trace*csum_trace=NULL;
+		unsigned saved_lbs=test->disk.logical_block_size;
+		unsigned first_sec=UINT_MAX,second_sec=UINT_MAX,healthy=0;
+		if(csum_base&&snap){
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			test_enable_csum(test,false);
+			test_add_orphan(test,12,20);
+			test_update_csum(test);
+			memcpy(csum_base,test->data,(size_t)BLOCKS*BLOCK);
+			test->disk.logical_block_size=512;
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			csum_trace=test_trace_save(test);
+			healthy=csum_trace?csum_trace->count:0;
+			check(r==0&&fs->userdata&&
+				!((ext_super*)fs->userdata)->read_only,
+				"mount a metadata_csum orphan filesystem with sector writes");
+			if(!r)check(unmount_test_disk(&fs,&root)==0,
+				"unmount the metadata_csum orphan filesystem");
+			else unmount_test_disk(&fs,&root);
+			for(unsigned i=0;i<healthy;i++){
+				test_event*event=&csum_trace->events[i];
+				if(event->flush||event->offset!=1024||event->length!=512)
+					continue;
+				if((ext_get_le32(event->data+96)&EXT_INCOMPAT_RECOVER)&&
+					!(ext_get_le16(event->data+58)&EXT_VALID_FS)){
+					first_sec=i;
+					if(i+1<healthy&&!csum_trace->events[i+1].flush&&
+						csum_trace->events[i+1].offset==1536&&
+						csum_trace->events[i+1].length==512)
+						second_sec=i+1;
+					break;
+				}
+			}
+			check(first_sec!=UINT_MAX&&second_sec!=UINT_MAX,
+				"metadata_csum superblock writes split into dirty sectors");
+			if(first_sec!=UINT_MAX){
+				test_apply_events(snap,csum_base,csum_trace->events,
+					first_sec+1,false);
+				memcpy(test->data,snap,(size_t)BLOCKS*BLOCK);
+				fs=NULL,root=NULL;
+				reset_events(test);
+				r=mount_test_disk(test,&fs,&root);
+				check(r!=0,"a torn metadata_csum superblock is rejected");
+				check(test->event_count==0,
+					"a torn metadata_csum superblock performs no writes");
+				unmount_test_disk(&fs,&root);
+			}
+			if(second_sec!=UINT_MAX){
+				test_apply_events(snap,csum_base,csum_trace->events,
+					second_sec+1,false);
+				check(test_recover_orphan_twice(test,snap,12,20)==0,
+					"a complete sector-split superblock recovers twice");
+			}
+			test->disk.logical_block_size=saved_lbs;
+		}else check(false,"allocate metadata_csum fault snapshots");
+		test_trace_release(csum_trace);
+		free(csum_base);
+		free(snap);
+	}
+	{
+		uint32_t victim_ino=0;
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0,"mount for the final close failure test");
+		if(!r){
+			r=file_create(root,&created,"victim",FILE_RW,0600);
+			check(r==0,"create a file for the final close failure test");
+			if(!r){
+				victim_ino=created->ino;
+				check(victim_ino!=0,
+					"record the victim inode before unlink");
+				r=test_write_fill(created,0,0x55,BLOCK);
+				check(r==0,"write data before the final close failure");
+				r=file_remove(created);
+				check(r==0,"unlink the open file before close");
+				reset_events(test);
+				test->fail_read_block=2;
+				file_unref(created),created=NULL;
+				{
+					ext_super*sb=fs?fs->userdata:NULL;
+					check(test->injected==1,
+						"inject a failure in the final close release");
+					check(sb&&sb->txn_depth==0&&sb->tx_count==0,
+						"a failed final close leaves no live transaction");
+					check(sb&&sb->txn_failed,
+						"a failed final close poisons the transaction");
+					check(sb&&sb->read_only,
+						"a failed final close marks the filesystem read-only");
+				}
+				test->fail_read_block=-1;
+			}else if(created)file_unref(created),created=NULL;
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the recorded close filesystem");
+		}
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0&&fs->userdata&&
+			!((ext_super*)fs->userdata)->read_only,
+			"remount recovers the orphan after close failure");
+		if(!r){
+			file*probe=NULL;
+			r=file_open(root,&probe,"victim",FILE_PATH);
+			check(r==ENOENT,
+				"the close-failed victim stays unlinked after recovery");
+			if(probe)file_unref(probe);
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the close-failure recovery filesystem");
+			check(test_check_clean_counts(test)==0,
+				"orphan cleanup after close failure leaves clean counts");
+			check(ext_get_le32(test->data+1024+232)==0,
+				"orphan cleanup after close failure clears the list");
+		}
+	}
+	{
+		uint8_t*base=zalloc((size_t)BLOCKS*BLOCK);
+		if(base){
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			test_add_orphan(test,12,20);
+			memcpy(base,test->data,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"mount the cleanup failure reference filesystem");
+			if(!r)check(unmount_test_disk(&fs,&root)==0,
+				"unmount the cleanup failure reference filesystem");
+			else unmount_test_disk(&fs,&root);
+			memcpy(test->data,base,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL;
+			reset_events(test);
+			test->fail_read_block=2;
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0&&fs->userdata&&
+				((ext_super*)fs->userdata)->read_only,
+				"an orphan cleanup failure falls back read-only");
+			check(test->injected==1,
+				"inject a failure during orphan cleanup");
+			check(fs&&fs->userdata&&
+				((ext_super*)fs->userdata)->txn_depth==0&&
+				((ext_super*)fs->userdata)->tx_count==0,
+				"a failed orphan cleanup leaves no live transaction");
+			check(test->event_count==test->injected_events,
+				"a failed orphan cleanup does not attempt a commit");
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the failed orphan cleanup filesystem");
+			test->fail_read_block=-1;
+			fs=NULL,root=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0&&fs->userdata&&
+				!((ext_super*)fs->userdata)->read_only,
+				"remount completes the failed orphan cleanup");
+			if(!r){
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the recovered orphan cleanup filesystem");
+				check(test_check_orphan_clean(test,12,20)==0,
+					"a recovered orphan cleanup leaves clean state");
+			}
+		}else check(false,"allocate cleanup failure snapshot");
+		free(base);
+	}
+	{
+		unsigned commit_index=UINT_MAX;
+		uint8_t*readback=malloc(BLOCK);
+		size_t done=0;
+		if(!readback){
+			check(false,"allocate mapping failure buffer");
+		}else{
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"mount for write mapping failure reference");
+			if(!r){
+				r=file_create(root,&created,"map",FILE_RW,0600);
+				check(r==0,"create the write mapping failure reference");
+				if(!r){
+					r=test_write_fill(created,0,0x41,BLOCK);
+					check(r==0,"write the initial reference block");
+					reset_events(test);
+					r=test_write_fill(created,BLOCK,0x42,BLOCK);
+					check(r==0,"extend the reference mapping");
+					for(unsigned i=0;i<test->event_count;i++)
+						if(!test->events[i].flush&&
+							be32(test->events[i].head)==JBD2_MAGIC&&
+							be32(test->events[i].head+4)==JBD2_COMMIT){
+							commit_index=i;
+							break;
+						}
+					check(commit_index!=UINT_MAX,
+						"record the write commit block");
+				}
+				if(created)file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the write mapping failure reference");
+			}
+			if(commit_index!=UINT_MAX){
+				memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+				fs=NULL,root=NULL,created=NULL;
+				reset_events(test);
+				r=mount_test_disk(test,&fs,&root);
+				check(r==0,"mount for the failed write commit");
+				r=file_create(root,&created,"map",FILE_RW,0600);
+				check(r==0,"create the failed write commit file");
+				r=test_write_fill(created,0,0x41,BLOCK);
+				check(r==0,"write the initial block before commit failure");
+				{
+					folio*f=NULL;
+					r=filemap_fault(created->f_mapping,0,&f);
+					if(!r){folio_unlock(f);folio_put(f);}
+				}
+				reset_events(test);
+				test->fail_event=(int)commit_index;
+				r=test_write_fill(created,BLOCK,0x42,BLOCK);
+				check(r!=0,"a failed write commit reports an error");
+				{
+					ext_super*sb=fs->userdata;
+					ext_node*node=created->userdata;
+					folio*f=NULL;
+					check(sb&&sb->txn_failed&&sb->txn_depth==0&&
+						sb->tx_count==0,
+						"a failed write commit poisons and clears the transaction");
+					check(node&&node->size==BLOCK&&node->map_blocks==1,
+						"a failed write commit keeps the committed inode size");
+					check(created->f_mapping->size==BLOCK,
+						"a failed write commit keeps the committed mapping size");
+					r=filemap_fault(created->f_mapping,0,&f);
+					check(r==EIO&&!f,
+						"a new fault after a failed write commit returns EIO");
+					if(f){folio_unlock(f);folio_put(f);}
+					size_t reads=0;
+					r=file_read_at(created,0,readback,1,&reads);
+					check(r==EIO,
+						"an ordinary read after a failed write returns EIO");
+				}
+				test->fail_event=-1;
+				file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount after the failed write commit");
+				fs=NULL,root=NULL;
+				reset_events(test);
+				r=mount_test_disk(test,&fs,&root);
+				check(r==0,"remount after the failed write commit");
+				if(!r){
+					uint64_t size=0;
+					r=file_open(root,&created,"map",FILE_RW);
+					check(r==0,"open the file after failed write commit");
+					if(!r&&created){
+						r=file_get_size64(created,&size);
+						check(r==0&&size==BLOCK,
+							"a failed write commit does not persist the extension");
+						memset(readback,0,BLOCK);
+						r=file_read_at(created,0,readback,BLOCK,&done);
+						check(r==0&&done==BLOCK&&readback[0]==0x41,
+							"the committed write payload survives failure");
+						file_unref(created),created=NULL;
+					}
+					check(unmount_test_disk(&fs,&root)==0,
+						"unmount after failed write commit remount");
+				}
+			}
+			commit_index=UINT_MAX;
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"mount for truncate mapping failure reference");
+			if(!r){
+				r=file_create(root,&created,"map",FILE_RW,0600);
+				check(r==0,"create the truncate mapping failure reference");
+				if(!r){
+					r=test_write_fill(created,0,0x41,BLOCK);
+					check(r==0,"write block zero before truncate reference");
+					r=test_write_fill(created,BLOCK,0x42,BLOCK);
+					check(r==0,"write block one before truncate reference");
+					reset_events(test);
+					r=file_truncate(created,BLOCK);
+					check(r==0,"truncate the reference mapping");
+					for(unsigned i=0;i<test->event_count;i++)
+						if(!test->events[i].flush&&
+							be32(test->events[i].head)==JBD2_MAGIC&&
+							be32(test->events[i].head+4)==JBD2_COMMIT){
+							commit_index=i;
+							break;
+						}
+					check(commit_index!=UINT_MAX,
+						"record the truncate commit block");
+				}
+				if(created)file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount the truncate mapping failure reference");
+			}
+			if(commit_index!=UINT_MAX){
+				memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+				fs=NULL,root=NULL,created=NULL;
+				reset_events(test);
+				r=mount_test_disk(test,&fs,&root);
+				check(r==0,"mount for the failed truncate commit");
+				r=file_create(root,&created,"map",FILE_RW,0600);
+				check(r==0,"create the failed truncate commit file");
+				r=test_write_fill(created,0,0x41,BLOCK);
+				check(r==0,"write block zero before failed truncate");
+				r=test_write_fill(created,BLOCK,0x42,BLOCK);
+				check(r==0,"write block one before failed truncate");
+				{
+					folio*f=NULL;
+					r=filemap_fault(created->f_mapping,1,&f);
+					if(!r){folio_unlock(f);folio_put(f);}
+				}
+				reset_events(test);
+				test->fail_event=(int)commit_index;
+				r=file_truncate(created,BLOCK);
+				check(r!=0,"a failed truncate commit reports an error");
+				{
+					ext_super*sb=fs->userdata;
+					ext_node*node=created->userdata;
+					folio*f=NULL;
+					check(sb&&sb->txn_failed&&sb->txn_depth==0&&
+						sb->tx_count==0,
+						"a failed truncate commit poisons and clears the transaction");
+					check(node&&node->size==2*BLOCK&&node->map_blocks==2,
+						"a failed truncate commit keeps the committed inode size");
+					check(created->f_mapping->size==2*BLOCK,
+						"a failed truncate commit keeps the committed mapping size");
+					r=filemap_fault(created->f_mapping,1,&f);
+					check(r==EIO&&!f,
+						"a new fault after a failed truncate returns EIO");
+					if(f){folio_unlock(f);folio_put(f);}
+					size_t reads=0;
+					r=file_read_at(created,0,readback,1,&reads);
+					check(r==EIO,
+						"an ordinary read after a failed truncate returns EIO");
+				}
+				test->fail_event=-1;
+				file_unref(created),created=NULL;
+				check(unmount_test_disk(&fs,&root)==0,
+					"unmount after the failed truncate commit");
+				fs=NULL,root=NULL;
+				reset_events(test);
+				r=mount_test_disk(test,&fs,&root);
+				check(r==0,"remount after the failed truncate commit");
+				if(!r){
+					uint64_t size=0;
+					r=file_open(root,&created,"map",FILE_RW);
+					check(r==0,"open the file after failed truncate commit");
+					if(!r&&created){
+						r=file_get_size64(created,&size);
+						check(r==0&&size==2*BLOCK,
+							"a failed truncate commit does not persist the shrink");
+						memset(readback,0,BLOCK);
+						r=file_read_at(created,0,readback,BLOCK,&done);
+						check(r==0&&done==BLOCK&&readback[0]==0x41,
+							"truncate failure keeps block zero intact");
+						memset(readback,0,BLOCK);
+						r=file_read_at(created,BLOCK,readback,BLOCK,&done);
+						check(r==0&&done==BLOCK&&readback[0]==0x42,
+							"truncate failure keeps block one intact");
+						file_unref(created),created=NULL;
+					}
+					check(unmount_test_disk(&fs,&root)==0,
+						"unmount after failed truncate commit remount");
+				}
+			}
+			free(readback);
+		}
 	}
 	{
 		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
@@ -343,32 +1284,302 @@ static int ext4_journal_selftest(void){
 				"unmount the wrapped-sequence filesystem");
 		}
 	}
-	for(unsigned boundary=0;boundary<healthy_events;boundary++){
+	{
+		uint8_t*raw;
 		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		ext_put_le16(test->data+1024+58,
+			ext_get_le16(test->data+1024+58)&(uint16_t)~EXT_VALID_FS);
+		ext_put_le32(test->data+1024+96,
+			ext_get_le32(test->data+1024+96)|EXT_INCOMPAT_RECOVER);
+		put_be32(test->data+7*BLOCK+24,1);
+		put_be32(test->data+7*BLOCK+28,1);
+		raw=test->data+8*BLOCK;
+		memzero(raw,BLOCK);
+		put_be32(raw,JBD2_MAGIC);
+		put_be32(raw+4,1);
+		put_be32(raw+8,1);
+		for(unsigned i=0;i<9;i++){
+			uint8_t*tag=raw+12+i*8;
+			put_be32(tag,19+i);
+			tag[6]=0,tag[7]=(uint8_t)(2|(i==8?8:0));
+			memcpy(test->data+(9+i)*BLOCK,"FULL-RING",9);
+		}
+		raw=test->data+18*BLOCK;
+		memzero(raw,BLOCK);
+		put_be32(raw,JBD2_MAGIC);
+		put_be32(raw+4,JBD2_COMMIT);
+		put_be32(raw+8,1);
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
 		r=mount_test_disk(test,&fs,&root);
-		if(r){check(false,"remount before boundary fault injection");continue;}
-		reset_events(test);
-		test->fail_event=(int)boundary;
-		r=file_create(root,&created,"created",FILE_RW,0600);
-		if(created)file_unref(created),created=NULL;
-		check(r!=0&&test->injected==1,"each commit write/flush boundary reports failure");
-		check(unmount_test_disk(&fs,&root)==0,
-			"an aborted commit unmounts without checkpointing");
-		fs=NULL,root=NULL;
+		check(r==0,"mount a journal transaction that fills the ring");
+		if(!r){
+			unsigned filled=0;
+			for(unsigned i=0;i<9;i++)
+				if(!memcmp(test->data+(19+i)*BLOCK,"FULL-RING",9))
+					filled++;
+			check(filled==9,"replay applies a transaction that fills the ring");
+			check(be32(test->data+7*BLOCK+28)==0,
+				"replay clears the start of a full journal ring");
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount the full journal ring filesystem");
+		}
+	}
+	{
+		uint8_t*raw;
+		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+		ext_put_le16(test->data+1024+58,
+			ext_get_le16(test->data+1024+58)&(uint16_t)~EXT_VALID_FS);
+		ext_put_le32(test->data+1024+96,
+			ext_get_le32(test->data+1024+96)|EXT_INCOMPAT_RECOVER);
+		put_be32(test->data+7*BLOCK+24,1);
+		put_be32(test->data+7*BLOCK+28,1);
+		raw=test->data+8*BLOCK;
+		memzero(raw,BLOCK);
+		put_be32(raw,JBD2_MAGIC);
+		put_be32(raw+4,1);
+		put_be32(raw+8,1);
+		for(unsigned i=0;i<11;i++){
+			uint8_t*tag=raw+12+i*8;
+			put_be32(tag,20+i);
+			tag[6]=0,tag[7]=(uint8_t)(2|(i==10?8:0));
+		}
+		for(unsigned i=1;i<=10;i++)
+			memcpy(test->data+(9+i)*BLOCK,"OVER-RUN!!",10);
+		raw=test->data+9*BLOCK;
+		memzero(raw,BLOCK);
+		put_be32(raw,JBD2_MAGIC);
+		put_be32(raw+4,JBD2_COMMIT);
+		put_be32(raw+8,1);
+		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
 		r=mount_test_disk(test,&fs,&root);
-		check(r==0,"remount and replay after a commit boundary fault");
-		if(r)continue;
-		r=file_open(root,&created,"created",FILE_PATH);
-		if(r!=0)check(r==ENOENT,"recovery observes either the old or new state");
-		if(created)file_unref(created),created=NULL;
-		check(unmount_test_disk(&fs,&root)==0,"cleanly unmount after replay");
-		check((ext_get_le16(test->data+1024+58)&EXT_VALID_FS)&&
-			!has_bit(ext_get_le32(test->data+1024+96),EXT_INCOMPAT_RECOVER),
-			"clean unmount clears recovery state");
-		check(be32(test->data+7*BLOCK+28)==0,"journal replay clears the journal start");
+		check(r!=0,"mount rejects a journal descriptor that overruns the ring");
+		check(test->event_count==0,
+			"a journal descriptor overrun performs no writes");
+		check(unmount_test_disk(&fs,&root)==0,
+			"clean up the journal descriptor overrun mount");
+	}
+	{
+		uint8_t*mounted_base=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*snap=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*second=zalloc((size_t)BLOCKS*BLOCK);
+		test_trace*ns_trace=NULL;
+		unsigned ns_events=0,ns_commit=UINT_MAX,ns_commit_flush=UINT_MAX;
+		unsigned old_probe=UINT_MAX,new_probe=UINT_MAX;
+		if(mounted_base&&snap&&second){
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"mount before the strict namespace fault model");
+			memcpy(mounted_base,test->data,(size_t)BLOCKS*BLOCK);
+			reset_events(test);
+			r=file_create(root,&created,"created",FILE_RW,0600);
+			ns_trace=test_trace_save(test);
+			ns_events=ns_trace?ns_trace->count:0;
+			check(r==0,"record the create transaction for the strict fault model");
+			if(created)file_unref(created),created=NULL;
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount before the strict namespace fault model");
+			for(unsigned i=0;i<ns_events;i++)
+				if(!ns_trace->events[i].flush&&
+					be32(ns_trace->events[i].head)==JBD2_MAGIC&&
+					be32(ns_trace->events[i].head+4)==JBD2_COMMIT){
+					ns_commit=i;
+					break;
+				}
+			if(ns_commit!=UINT_MAX)
+				for(unsigned i=ns_commit+1;i<ns_events;i++)
+					if(ns_trace->events[i].flush){
+						ns_commit_flush=i;
+						break;
+					}
+			check(ns_commit!=UINT_MAX&&ns_commit_flush!=UINT_MAX,
+				"record the durable commit fence for namespace checks");
+			if(ns_commit!=UINT_MAX&&ns_commit_flush!=UINT_MAX){
+				bool ok=true;
+				for(unsigned boundary=0;boundary<=ns_events&&ok;boundary++){
+					for(unsigned durable=0;durable<2;durable++){
+						bool expect_new=durable?
+							boundary>ns_commit_flush:
+							boundary>ns_commit;
+						test_apply_events(snap,mounted_base,
+							ns_trace->events,boundary,durable!=0);
+						if(test_check_namespace(test,snap,"created",
+							expect_new)!=0){
+							ok=false;
+							log_error("namespace fault boundary %u durable %u expected %s failed (commit %u flush %u events %u)",
+								boundary,durable,expect_new?"new":"old",
+								ns_commit,ns_commit_flush,ns_events);
+							break;
+						}
+						if(expect_new&&new_probe==UINT_MAX)
+							new_probe=boundary;
+						if(!expect_new&&old_probe==UINT_MAX)
+							old_probe=boundary;
+					}
+				}
+				check(ok,
+					"strict fault model enforces committed namespace outcomes");
+				unsigned probes[2]={old_probe,new_probe};
+				for(unsigned p=0;p<2;p++){
+					if(probes[p]==UINT_MAX)continue;
+					bool expect_new=p==1;
+					test_apply_events(snap,mounted_base,ns_trace->events,
+						probes[p],false);
+					memcpy(test->data,snap,(size_t)BLOCKS*BLOCK);
+					fs=NULL,root=NULL;
+					reset_events(test);
+					r=mount_test_disk(test,&fs,&root);
+					if(r){
+						check(false,"record the second-failure recovery trace");
+						continue;
+					}
+					test_trace*rec_trace=test_trace_save(test);
+					unsigned rec_events=rec_trace?rec_trace->count:0;
+					unmount_test_disk(&fs,&root);
+					bool ok2=true;
+					for(unsigned j=0;j<=rec_events&&ok2;j++){
+						for(unsigned d=0;d<2;d++){
+							test_apply_events(second,snap,
+								rec_trace->events,j,d!=0);
+							if(test_check_namespace(test,second,"created",
+								expect_new)!=0){
+								ok2=false;
+								break;
+							}
+						}
+					}
+					check(ok2,
+						"a second failure during recovery preserves namespace state");
+					test_trace_release(rec_trace);
+				}
+			}
+		}else check(false,"allocate strict namespace fault buffers");
+		test_trace_release(ns_trace);
+		free(mounted_base);
+		free(snap);
+		free(second);
+	}
+	{
+		uint8_t*payload_base=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*payload_mounted=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*snap=zalloc((size_t)BLOCKS*BLOCK);
+		uint8_t*second=zalloc((size_t)BLOCKS*BLOCK);
+		test_trace*pay_trace=NULL;
+		unsigned pay_events=0,pay_commit=UINT_MAX,pay_commit_flush=UINT_MAX;
+		unsigned old_probe=UINT_MAX,new_probe=UINT_MAX;
+		if(payload_base&&payload_mounted&&snap&&second){
+			memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL,created=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"mount before the payload fault model");
+			r=file_create(root,&created,"payload",FILE_RW,0600);
+			check(r==0,"create the payload fault model file");
+			r=test_write_fill(created,0,0x5a,BLOCK);
+			check(r==0,"write the payload base block");
+			if(created)file_unref(created),created=NULL;
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount before the payload fault model");
+			memcpy(payload_base,test->data,(size_t)BLOCKS*BLOCK);
+			memcpy(test->data,payload_base,(size_t)BLOCKS*BLOCK);
+			fs=NULL,root=NULL;
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0,"remount before the payload transaction trace");
+			memcpy(payload_mounted,test->data,(size_t)BLOCKS*BLOCK);
+			r=file_open(root,&created,"payload",FILE_RW);
+			check(r==0,"open payload before the transaction trace");
+			if(!r&&created){
+				reset_events(test);
+				r=test_write_fill(created,BLOCK,0xa5,BLOCK);
+				pay_trace=test_trace_save(test);
+				pay_events=pay_trace?pay_trace->count:0;
+				check(r==0,"extend the payload transaction");
+				file_unref(created),created=NULL;
+			}
+			check(unmount_test_disk(&fs,&root)==0,
+				"unmount after the payload transaction trace");
+			for(unsigned i=0;i<pay_events;i++)
+				if(!pay_trace->events[i].flush&&
+					be32(pay_trace->events[i].head)==JBD2_MAGIC&&
+					be32(pay_trace->events[i].head+4)==JBD2_COMMIT){
+					pay_commit=i;
+					break;
+				}
+			if(pay_commit!=UINT_MAX)
+				for(unsigned i=pay_commit+1;i<pay_events;i++)
+					if(pay_trace->events[i].flush){
+						pay_commit_flush=i;
+						break;
+					}
+			check(pay_commit!=UINT_MAX&&pay_commit_flush!=UINT_MAX,
+				"record the payload commit fence");
+			if(pay_commit!=UINT_MAX&&pay_commit_flush!=UINT_MAX){
+				bool ok=true;
+				for(unsigned boundary=0;boundary<=pay_events&&ok;boundary++){
+					for(unsigned durable=0;durable<2;durable++){
+						bool expect_new=durable?
+							boundary>pay_commit_flush:
+							boundary>pay_commit;
+						test_apply_events(snap,payload_mounted,
+							pay_trace->events,boundary,durable!=0);
+						if(test_check_payload(test,snap,expect_new)!=0){
+							ok=false;
+							log_error("payload fault boundary %u durable %u expected %s failed (commit %u flush %u events %u)",
+								boundary,durable,expect_new?"new":"old",
+								pay_commit,pay_commit_flush,pay_events);
+							break;
+						}
+						if(expect_new&&new_probe==UINT_MAX)
+							new_probe=boundary;
+						if(!expect_new&&old_probe==UINT_MAX)
+							old_probe=boundary;
+					}
+				}
+				check(ok,"payload fault model enforces committed content outcomes");
+				unsigned probes[2]={old_probe,new_probe};
+				for(unsigned p=0;p<2;p++){
+					if(probes[p]==UINT_MAX)continue;
+					bool expect_new=p==1;
+					test_apply_events(snap,payload_mounted,
+						pay_trace->events,probes[p],false);
+					memcpy(test->data,snap,(size_t)BLOCKS*BLOCK);
+					fs=NULL,root=NULL;
+					reset_events(test);
+					r=mount_test_disk(test,&fs,&root);
+					if(r){
+						check(false,"record the payload second-failure trace");
+						continue;
+					}
+					test_trace*rec_trace=test_trace_save(test);
+					unsigned rec_events=rec_trace?rec_trace->count:0;
+					unmount_test_disk(&fs,&root);
+					bool ok2=true;
+					for(unsigned j=0;j<=rec_events&&ok2;j++){
+						for(unsigned d=0;d<2;d++){
+							test_apply_events(second,snap,
+								rec_trace->events,j,d!=0);
+							if(test_check_payload(test,second,
+								expect_new)!=0){
+								ok2=false;
+								break;
+							}
+						}
+					}
+					check(ok2,
+						"a second failure during recovery preserves payload state");
+					test_trace_release(rec_trace);
+				}
+			}
+		}else check(false,"allocate payload fault buffers");
+		test_trace_release(pay_trace);
+		free(payload_base);
+		free(payload_mounted);
+		free(snap);
+		free(second);
 	}
 	{
 		memcpy(test->data,test->pristine,BLOCKS*BLOCK);
