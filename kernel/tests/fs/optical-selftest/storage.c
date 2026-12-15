@@ -45,8 +45,6 @@ int optical_fixture_init(optical_fixture*fixture,unsigned logical_block){
 	fixture->disk.private=fixture;
 	fixture->disk.registered=true;
 	fixture->disk.read_only=true;
-	/* The fixture is an isolated kernel-owned volatile medium. */
-	fixture->disk.private_copy=true;
 	return 0;
 }
 
