@@ -5610,6 +5610,7 @@ static void loop_test_log_block_lifetime(const char*object_path,const char*stage
 	in_flight=disk->in_flight;
 	probe_users=disk->probe_users;
 	spinlock_unlock(&disk->lifetime_lock);
+	if(openers)openers--;
 	log_info("%s: loop lifetime openers=%u in_flight=%u probes=%u",
 		stage,openers,in_flight,probe_users);
 	blk_disk_put(disk);
