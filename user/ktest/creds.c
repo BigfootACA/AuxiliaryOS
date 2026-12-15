@@ -28,6 +28,31 @@ static int uid_status(void){
 	return (int)(getuid()&0xFF);
 }
 
+static int setgroups_fork_stress(void){
+	static const gid_t groups[][2]={{5,6},{7,0}};
+	for(unsigned worker=0;worker<4;worker++){
+		pid_t pid=fork();
+		if(pid<0)return 1;
+		if(!pid){
+			for(unsigned iteration=0;iteration<64;iteration++){
+				size_t count=groups[iteration&1][1]?2:1;
+				if(setgroups(count,groups[iteration&1]))_exit(2);
+				pid_t child=fork();
+				if(child<0)_exit(3);
+				if(!child)_exit(getgroups(2,(gid_t[2]){0})<0?4:0);
+				int status;
+				if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))_exit(5);
+			}
+			_exit(0);
+		}
+	}
+	for(unsigned worker=0;worker<4;worker++){
+		int status;
+		if(wait(&status)<0||!WIFEXITED(status)||WEXITSTATUS(status))return 1;
+	}
+	return 0;
+}
+
 // root gives everything up for good
 static int drop_for_good(void){
 	gid_t groups[4]={5,6},got[4];
@@ -62,5 +87,6 @@ void test_creds(void){
 	check(!getresuid(&r,&e,&s)&&!r&&!e&&!s,"its saved id is root too");
 	check(!in_child(drop_for_good),"root gives up its ids for good, and cannot take them back");
 	check(!in_child(drop_for_a_while),"root steps aside keeping its saved id, and comes back");
+	check(!setgroups_fork_stress(),"concurrent setgroups and fork preserve scheduler locking");
 	check(getuid()==0&&geteuid()==0,"a child's ids are its own");
 }

@@ -122,6 +122,7 @@ bool sched_lock_held(void){
 void sched_lock_release(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
 	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
+	WARN_ON(!sched_lock_held());
 	if(sc)sc->lock_held=false;
 	else sched_boot_lock_held=false;
 	spinlock_unlock(&sched_lock);
