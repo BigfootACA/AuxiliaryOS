@@ -59,17 +59,17 @@ void sysfs_attribute_set_hold_test_hook(sysfs_attribute_hold_test_hook hook,void
 	mutex_unlock(&hold_test_lock);
 }
 
-static void sysfs_publish_test_call(void){
+static void sysfs_publish_test_call(const char*path){
 	if(!__atomic_load_n(&publish_test_active,__ATOMIC_ACQUIRE))return;
 	mutex_lock_uninterruptible(&publish_test_lock);
-	if(publish_test_hook)publish_test_hook(publish_test_context);
+	if(publish_test_hook)publish_test_hook(path,publish_test_context);
 	mutex_unlock(&publish_test_lock);
 }
 
-static void sysfs_unregister_test_call(void){
+static void sysfs_unregister_test_call(const char*path){
 	if(!__atomic_load_n(&unregister_test_active,__ATOMIC_ACQUIRE))return;
 	mutex_lock_uninterruptible(&unregister_test_lock);
-	if(unregister_test_hook)unregister_test_hook(unregister_test_context);
+	if(unregister_test_hook)unregister_test_hook(path,unregister_test_context);
 	mutex_unlock(&unregister_test_lock);
 }
 
@@ -141,7 +141,7 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	entry->attribute=*attribute;
 	entry->owner=attribute;
 	completion_init(&entry->idle,"sysfs-attribute");
-	sysfs_publish_test_call();
+	sysfs_publish_test_call(attribute->path);
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
@@ -187,7 +187,7 @@ int sysfs_unregister_attribute(const sysfs_attribute*attribute){
 		}else if(!removed->pins)free_now=true;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
-	if(removed)sysfs_unregister_test_call();
+	if(removed)sysfs_unregister_test_call(removed->attribute.path);
 	if(wait){
 		(void)wait_for_completion_uninterruptible(&removed->idle);
 		flags=spinlock_lock_irqsave(&attributes_lock);

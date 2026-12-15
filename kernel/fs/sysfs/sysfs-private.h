@@ -7,8 +7,8 @@
 #include<kernel/fs/filesystem.h>
 
 typedef struct sysfs_attribute_entry sysfs_attribute_entry;
-typedef void (*sysfs_attribute_publish_test_hook)(void*);
-typedef void (*sysfs_attribute_unregister_test_hook)(void*);
+typedef void (*sysfs_attribute_publish_test_hook)(const char*path,void*);
+typedef void (*sysfs_attribute_unregister_test_hook)(const char*path,void*);
 typedef void (*sysfs_attribute_hold_test_hook)(void*);
 
 extern int sysfs_attribute_publish(const sysfs_attribute*attribute);

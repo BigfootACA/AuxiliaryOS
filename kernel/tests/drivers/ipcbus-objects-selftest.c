@@ -5820,9 +5820,11 @@ static int loop_aux_remove_worker(void*arg){
 
 typedef struct loop_sysfs_rollback_race{
 	char reader_path[FILE_PATH_MAX];
+	char publish_path[FILE_PATH_MAX];
+	char collision_path[FILE_PATH_MAX];
 	char disk_name[FILE_NAME_MAX];
-	unsigned index,publishes,holds;
-	bool reader_started,callback_paused;
+	unsigned index,holds,publish_hits;
+	bool reader_started,callback_paused,publish_mismatch_logged;
 	file*backing;
 	struct loop_device_config config;
 	task*reader,*configure_task;
@@ -5834,6 +5836,7 @@ typedef struct loop_sysfs_rollback_race{
 
 static void loop_sysfs_rollback_hold(void*arg){
 	loop_sysfs_rollback_race*race=arg;
+	__atomic_add_fetch(&race->holds,1,__ATOMIC_RELAXED);
 	complete(&race->entered);
 }
 
@@ -5845,11 +5848,10 @@ static void loop_sysfs_rollback_reader_callback(gendisk*disk,void*arg){
 	(void)wait_for_completion(&race->continue_read);
 }
 
-static void loop_sysfs_rollback_unregister(void*arg){
+static void loop_sysfs_rollback_unregister(const char*path,void*arg){
 	loop_sysfs_rollback_race*race=arg;
-	task*current=task_current();
-	if(current!=race->configure_task&&(!current||
-		strcmp(current->name,"loop-sysfs-rollback-configure")))return;
+	if(task_current()!=race->configure_task)return;
+	if(strcmp(path,race->publish_path))return;
 	complete(&race->unregister_started);
 }
 
@@ -5873,12 +5875,18 @@ static int loop_sysfs_rollback_reader(void*arg){
 	return 0;
 }
 
-static void loop_sysfs_rollback_publish(void*arg){
+static void loop_sysfs_rollback_publish(const char*path,void*arg){
 	loop_sysfs_rollback_race*race=arg;
-	task*current=task_current();
-	if(current!=race->configure_task&&(!current||
-		strcmp(current->name,"loop-sysfs-rollback-configure")))return;
-	if(race->publishes++)return;
+	if(task_current()!=race->configure_task)return;
+	if(strcmp(path,race->publish_path)&&strcmp(path,race->collision_path)){
+		if(!race->publish_mismatch_logged){
+			race->publish_mismatch_logged=true;
+			log_error("loop rollback ignored sysfs publish %s expected %s",
+				path,race->publish_path);
+		}
+		return;
+	}
+	if(race->publish_hits++)return;
 	complete(&race->publish_entered);
 	(void)wait_for_completion(&race->publish_continue);
 }
@@ -5925,6 +5933,8 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	if(r||result<0||result>=LOOP_LIMIT)return;
 	race.index=(unsigned)result;
 	snprintf(race.disk_name,sizeof(race.disk_name),"loop%u",race.index);
+	snprintf(race.publish_path,sizeof(race.publish_path),
+		"/block/loop%u/loop/backing_file",race.index);
 	disk=blk_disk_get_by_name(race.disk_name);
 	check(disk!=NULL,"pin the loop disk before the sysfs rollback test");
 	if(!disk)return;
@@ -5933,8 +5943,9 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	snprintf(loop_path,sizeof(loop_path),"/sys/block/loop%u/loop/backing_file",
 		race.index);
 	strlcpy(race.reader_path,loop_path,sizeof(race.reader_path));
-	snprintf(collision_path,sizeof(collision_path),
+	snprintf(race.collision_path,sizeof(race.collision_path),
 		"/block/loop%u/loop/offset",race.index);
+	strlcpy(collision_path,race.collision_path,sizeof(collision_path));
 	collision=(sysfs_attribute){
 		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
 	r=sysfs_register_attribute(&collision);
@@ -6004,6 +6015,8 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 			"start the sysfs rollback configure worker");
 		if(configure_started&&race.reader_started){
 			r=wait_for_completion_timeout(&race.publish_entered,2500);
+			if(r)log_error("loop rollback publish hook not reached: waits=%u result=%d",
+				race.holds,race.configure_result);
 			if(!r){
 				complete(&race.publish_continue);
 				reader_opened=!wait_for_completion_timeout(&race.entered,2500);
@@ -6019,6 +6032,8 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 				check(!r,"rollback unregister starts while the reader is active");
 				complete(&race.continue_read);
 				r=wait_for_completion_timeout(&race.configure_done,3000);
+				if(r)log_error("loop rollback configure still blocked after publish: result=%d",
+					race.configure_result);
 				check(!r,"sysfs rollback completes while its active reader drains");
 				if(!r)check(race.configure_result==EEXIST,
 					"sysfs rollback reports the later attribute collision");
@@ -6086,8 +6101,9 @@ static void loop_sysfs_remove_hold(void*arg){
 	(void)wait_for_completion(&race->release_read);
 }
 
-static void loop_sysfs_remove_unregister(void*arg){
+static void loop_sysfs_remove_unregister(const char*path,void*arg){
 	loop_sysfs_remove_race*race=arg;
+	(void)path;
 	complete(&race->unregister_started);
 }
 

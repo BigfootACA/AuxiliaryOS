@@ -121,16 +121,18 @@ typedef struct publish_barrier{
 	int publish_result;
 }publish_barrier;
 
-static void publish_barrier_enter(void*context){
+static void publish_barrier_enter(const char*path,void*context){
 	publish_barrier*barrier=context;
+	(void)path;
 	if(!__atomic_exchange_n(&barrier->publish_hook,true,__ATOMIC_ACQ_REL)) {
 		complete(&barrier->publish_entered);
 		barrier->publish_result=wait_for_completion(&barrier->publish_release);
 	}
 }
 
-static void retire_barrier_enter(void*context){
+static void retire_barrier_enter(const char*path,void*context){
 	publish_barrier*barrier=context;
+	(void)path;
 	if(!__atomic_exchange_n(&barrier->retire_hook,true,__ATOMIC_ACQ_REL)) {
 		complete(&barrier->retire_entered);
 		(void)wait_for_completion(&barrier->retire_release);
