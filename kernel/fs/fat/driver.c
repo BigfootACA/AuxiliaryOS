@@ -322,7 +322,9 @@ static int fat_write_snapshot(filesystem*fs,fs_write_features*out){
 static int fat_write_check(filesystem*fs){
 	fat_super*sb=fs?fs->userdata:NULL;
 	if(!sb||sb->read_only)RET(EROFS);
+	/* FAT12 remains read-only until the feat/fsrw-fat12 writer lands. */
 	if(sb->kind==FAT_KIND_12)RET(EROFS);
+	if(sb->was_dirty&&!filesystem_write_required(fs))RET(EROFS);
 	if(has_bit(fs->mount_flags,FAT_MOUNT_NO_RECOVERY)&&sb->was_dirty)RET(EUCLEAN);
 	return 0;
 }
@@ -353,6 +355,7 @@ static const fs_write_gate fat_write_gate={
 	.check=fat_write_check,
 	.exclusive_claim=fat_write_exclusive,
 	.fallback=fat_write_fallback,
+	.remount_readonly=fat_remount_readonly,
 };
 
 #define FAT_DRIVER(_name) { \

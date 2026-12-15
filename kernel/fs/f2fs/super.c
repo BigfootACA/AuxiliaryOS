@@ -168,12 +168,12 @@ static int writer_options(const char*options,uint32_t*reserve){
 	F2FS_FEATURE_INODE_CRTIME|F2FS_FEATURE_CASEFOLD|F2FS_FEATURE_SB_CHKSUM|\
 	F2FS_FEATURE_LOST_FOUND)
 /*
- * f2fs-tools clean images use TRIMMED and NOCRC_RECOVERY. CRC recovery
- * needs a roll-forward replay that writer admission does not implement.
+ * f2fs-tools clean images use TRIMMED and NOCRC_RECOVERY. A mounted clean
+ * UMOUNT checkpoint may also carry CRC_RECOVERY after a committed write.
  */
 #define F2FS_WRITABLE_CP_FLAGS (F2FS_CP_UMOUNT|F2FS_CP_COMPACT_SUM|\
 	F2FS_CP_NAT_BITS|F2FS_CP_LARGE_NAT_BITMAP|\
-	F2FS_CP_TRIMMED|F2FS_CP_NOCRC_RECOVERY)
+	F2FS_CP_CRC_RECOVERY|F2FS_CP_TRIMMED|F2FS_CP_NOCRC_RECOVERY)
 
 static void f2fs_keyring_destroy(f2fs_volume*volume){
 	if(!volume)return;
@@ -378,10 +378,21 @@ static int f2fs_write_fallback(filesystem*fs){
 	optical_super*super=fs?fs->userdata:NULL;
 	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
 	if(!super||!volume)RET(EINVAL);
+	if(super->exclusive){
+		int r=blk_convert_range(super->disk,super,0,super->disk->capacity,true);
+		if(r)return r;
+		super->exclusive=false;
+		super->shared_range=true;
+	}
 	volume->write_claim=false;
 	fs->mount_flags|=MS_RDONLY;
 	fs->fixed_flags|=MS_RDONLY;
 	return 0;
+}
+
+static int f2fs_remount_readonly(filesystem*fs){
+	int r=f2fs_sync_volume(fs);
+	return r?:f2fs_write_fallback(fs);
 }
 
 static const fs_write_gate f2fs_write_gate={
@@ -390,6 +401,7 @@ static const fs_write_gate f2fs_write_gate={
 	.check=f2fs_write_check,
 	.exclusive_claim=f2fs_write_exclusive,
 	.fallback=f2fs_write_fallback,
+	.remount_readonly=f2fs_remount_readonly,
 };
 
 static fs_driver f2fs_driver={

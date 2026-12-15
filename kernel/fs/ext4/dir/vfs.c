@@ -353,10 +353,28 @@ static bool ext_write_exclusive(filesystem*fs){
 static int ext_write_fallback(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	if(!sb)RET(EINVAL);
+	if(sb->claimed&&!sb->shared_claim&&sb->claim_count){
+		int r=blk_convert_range(sb->disk,sb,sb->claim_start,
+			sb->claim_count,true);
+		if(r)return r;
+		sb->shared_claim=true;
+	}
 	sb->read_only=true;
 	fs->mount_flags|=MS_RDONLY;
 	fs->fixed_flags|=MS_RDONLY;
 	return 0;
+}
+
+static int ext_remount_readonly(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	int r;
+	if(!sb)RET(EINVAL);
+	mutex_lock(&sb->lock);
+	r=ext_super_sync(sb,true);
+	if(!r)r=ext_flush_media(sb);
+	mutex_unlock(&sb->lock);
+	if(r)return r;
+	return ext_write_fallback(fs);
 }
 
 static const fs_write_gate ext_write_gate={
@@ -366,6 +384,7 @@ static const fs_write_gate ext_write_gate={
 	.check=ext_write_check,
 	.exclusive_claim=ext_write_exclusive,
 	.fallback=ext_write_fallback,
+	.remount_readonly=ext_remount_readonly,
 };
 
 #define EXT_DRIVER(_name,_getxattr,_listxattr,_removexattr) { \

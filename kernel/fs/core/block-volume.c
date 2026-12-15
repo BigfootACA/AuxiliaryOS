@@ -54,7 +54,8 @@ static void release_source(void*source){
 	blk_disk_put(source);
 }
 
-static int attach_root(filesystem*fs,const blk_disk_record*record,file**output){
+static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
+	file**output){
 	/* Consume one filesystem reference, including every failed attach path. */
 	file*root=file_new();
 	if(!root){
@@ -69,20 +70,22 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,file**output){
 	if(!r&&!blk_disk_media_present(disk))r=ENOMEDIUM;
 	if(!r&&blk_disk_media_generation(disk)!=record->generation)r=ESTALE;
 	if(!r&&!(fs->request_flags&MS_RDONLY)&&!(fs->mount_flags&MS_RDONLY)){
-		r=filesystem_write_gate_check(fs);
-		if(r){
-			const fs_write_gate*gate=fs->drv->write_gate;
-			if(gate&&gate->fallback&&!fs->explicit_rw){
-				int fallback=gate->fallback(fs);
-				if(fallback)r=fallback;
-				else{
-					filesystem_write_fallback(fs);
-					r=0;
-				}
+		if(creator){
+			r=filesystem_write_gate_check(fs);
+			if(r&&!fs->explicit_rw&&fs->drv->write_gate&&
+				fs->drv->write_gate->fallback){
+				int fallback=filesystem_write_fallback_driver(fs);
+				if(!fallback)r=0;
+				else r=fallback;
 			}
-		}
+		}else if(!__atomic_load_n(&fs->write_admitted,__ATOMIC_ACQUIRE))
+			r=EROFS;
 	}else if(!r&&!(fs->request_flags&MS_RDONLY)&&(fs->mount_flags&MS_RDONLY)){
 		fs->fixed_flags|=MS_RDONLY;
+		if(creator){
+			if(fs->explicit_rw)r=EROFS;
+			else r=filesystem_write_fallback_driver(fs);
+		}
 	}
 	if(!r)root->flags=fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
 	if(r){
@@ -192,7 +195,7 @@ static int open_volume(
 	free(entry);
 	if(!creator)blk_disk_put(disk);
 	if(r)return r;
-	r=attach_root(selected,record,output);
+	r=attach_root(selected,record,creator,output);
 	if(!r&&creator){
 		spinlock_lock(&fs_lock);
 		find_filesystem(selected)->state=BLOCK_VOLUME_READY;

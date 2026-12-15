@@ -284,10 +284,13 @@ typedef struct fs_write_gate{
 	int(*snapshot)(filesystem*fs,fs_write_features*out);
 	/* Validate recovery state: 0 writable, EROFS fallback, else refuse. */
 	int(*check)(filesystem*fs);
+	/* A driver with mount-time metadata writes must call the gate before them. */
 	/* True while the driver holds an exclusive whole-device range claim. */
 	bool(*exclusive_claim)(filesystem*fs);
 	/* Drop writer state when an unforced mount falls back to read-only. */
 	int(*fallback)(filesystem*fs);
+	/* Flush and close the durable write session before RW-to-RO remount. */
+	int(*remount_readonly)(filesystem*fs);
 }fs_write_gate;
 
 struct fs_driver{
@@ -318,6 +321,9 @@ struct fs_driver{
 	 * per file state the driver needs and set its type and mode. Called
 	 * once at mount time, and again for every handle that resolves onto
 	 * the mount point, because there is no dentry cache to remember it.
+	 * Block drivers must call filesystem_write_gate_check() before any
+	 * mount-time metadata write; the core checks admission again after this
+	 * callback returns.
 	 */
 	int(*fs_mount)(filesystem*fs,file*root);
 	/*
@@ -553,6 +559,7 @@ extern bool filesystem_write_requested(const filesystem*fs);
 extern bool filesystem_write_required(const filesystem*fs);
 extern int filesystem_write_gate_check(filesystem*fs);
 extern void filesystem_write_fallback(filesystem*fs);
+extern int filesystem_write_fallback_driver(filesystem*fs);
 extern void filesystem_write_failed(filesystem*fs,int error);
 extern int file_mapping_policy(file*fo,file_flag access);
 extern void file_mapping_invalidate_mount(

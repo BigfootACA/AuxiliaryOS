@@ -265,6 +265,16 @@ int fat_mount_cb(filesystem*fs,file*root){
 		/* Refuse inconsistent allocation tables before any on-media change. */
 		if((r=fat_mirror_validate(sb))!=0)goto fail;
 	}
+	fs->userdata=sb;
+	if(!sb->read_only&&fs->write_gate_required){
+		r=filesystem_write_gate_check(fs);
+		if(r){
+			if(r!=EROFS||filesystem_write_required(fs)||!fs->drv->write_gate||
+				!fs->drv->write_gate->fallback)goto fail;
+			r=filesystem_write_fallback_driver(fs);
+			if(r)goto fail;
+		}
+	}
 	if(clean&&!sb->read_only){
 		if(unlikely((r=fat_entry_set(sb,1,state&~clean))!=0))goto fail;
 		sb->dirty=true;
@@ -287,7 +297,6 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
 	if(sb->was_dirty&&!sb->read_only&&
 		unlikely((r=fat_recover_dirty(sb))!=0))goto fail_nodes;
-	fs->userdata=sb;
 	mutex_lock(&sb->lock);
 	fat_attach(root,sb->root);
 	mutex_unlock(&sb->lock);
@@ -302,6 +311,7 @@ fail_nodes:
 		free(n);
 	}
 fail:
+	if(fs->userdata==sb)fs->userdata=NULL;
 	fat_release_claim(sb,fs);
 	free(sb->location_index);
 	free(sb->inode_index);
@@ -310,21 +320,28 @@ fail:
 	return r;
 }
 
-static int fat_umount_cb(filesystem*fs){
-	fat_super*sb;
+static int fat_close_write_session(fat_super*sb){
 	int r=0,flush;
-	if(unlikely(!fs||!(sb=fs->userdata)))RET(EINVAL);
-	fs->userdata=NULL;
-	mutex_lock(&sb->lock);
-	if(!sb->read_only)r=fat_fsinfo_sync(sb);
-	if(!r&&!sb->read_only)r=fat_flush_media(sb);
-	if(r)sb->read_only=true;
-	if(!r&&sb->dirty&&!sb->read_only&&sb->kind!=FAT_KIND_12){
+	if(!sb||sb->read_only)return 0;
+	if((r=fat_fsinfo_sync(sb))==0)r=fat_flush_media(sb);
+	if(!r&&sb->dirty&&sb->kind!=FAT_KIND_12){
 		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
 		if((r=fat_entry_get(sb,1,&state))==0)
 			r=fat_entry_set(sb,1,state|clean);
 		if(!r&&(flush=fat_flush_media(sb))!=0)r=flush;
 	}
+	if(!r)sb->dirty=false;
+	return r;
+}
+
+static int fat_umount_cb(filesystem*fs){
+	fat_super*sb;
+	int r=0;
+	if(unlikely(!fs||!(sb=fs->userdata)))RET(EINVAL);
+	fs->userdata=NULL;
+	mutex_lock(&sb->lock);
+	r=fat_close_write_session(sb);
+	if(r)sb->read_only=true;
 	fat_node_unref_locked(sb->root);
 	if(sb->nodes){
 		fat_node*n=sb->nodes;
@@ -340,6 +357,25 @@ static int fat_umount_cb(filesystem*fs){
 	free(sb->inode_index);
 	free(sb->dir_window);
 	free(sb);
+	return r;
+}
+
+int fat_remount_readonly(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	int r;
+	if(!sb)RET(EINVAL);
+	mutex_lock(&sb->lock);
+	r=fat_close_write_session(sb);
+	if(!r&&sb->claimed&&!sb->shared_claim){
+		r=blk_convert_range(sb->disk,sb,sb->claim_start,sb->claim_count,true);
+		if(!r)sb->shared_claim=true;
+	}
+	if(!r){
+		sb->read_only=true;
+		fs->mount_flags|=MS_RDONLY;
+		fs->fixed_flags|=MS_RDONLY;
+	}
+	mutex_unlock(&sb->lock);
 	return r;
 }
 

@@ -250,11 +250,17 @@ int filesystem_write_gate_check(filesystem*fs){
 
 void filesystem_write_fallback(filesystem*fs){
 	if(unlikely(!fs))return;
+	__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
 	fs->mount_flags|=MS_RDONLY;
 	fs->request_flags|=MS_RDONLY;
 	fs->fixed_flags|=MS_RDONLY;
-	__atomic_store_n(&fs->write_admitted,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&fs->write_stopped,true,__ATOMIC_RELEASE);
+}
+
+int filesystem_write_fallback_driver(filesystem*fs){
+	const fs_write_gate*gate=fs&&fs->drv?fs->drv->write_gate:NULL;
+	filesystem_write_fallback(fs);
+	return gate&&gate->fallback?gate->fallback(fs):0;
 }
 
 static bool filesystem_write_fatal(int error){
@@ -2215,6 +2221,8 @@ int filesystem_remount(file*at,uint64_t flags){
 	uint64_t mount_id=0;
 	uint64_t fixed=0;
 	uint64_t old_policy=0,new_policy=0;
+	uint64_t readonly_flags=0;
+	bool close_write_session=false,remount_committed=false;
 	int r;
 	if(unlikely(!at||!(ns=mnt_ns_current())))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path)))){
@@ -2246,8 +2254,23 @@ int filesystem_remount(file*at,uint64_t flags){
 		}else if((flags&MS_RDONLY)&&e->fs->fs_writers)r=EBUSY;
 		else{
 			uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
-			if(!(new_flags&MS_RDONLY)&&e->fs->drv&&e->fs->drv->write_gate&&
+			if(!(new_flags&MS_RDONLY)&&e->fs->write_gate_required&&
 			   !__atomic_load_n(&e->fs->write_admitted,__ATOMIC_ACQUIRE))r=EROFS;
+			else if((new_flags&MS_RDONLY)&&!(old_policy&MS_RDONLY)&&
+				e->fs->write_gate_required){
+				const fs_write_gate*gate=e->fs->drv?e->fs->drv->write_gate:NULL;
+				if(!gate||!gate->remount_readonly)r=EOPNOTSUPP;
+				else{
+					readonly_flags=new_flags|MS_RDONLY;
+					e->flags=readonly_flags;
+					e->unmounting=true;
+					fs=filesystem_ref(e->fs);
+					mount_id=e->id;
+					close_write_session=true;
+					mount_generation++;
+					r=0;
+				}
+			}
 			else{
 				if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
 				__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
@@ -2262,7 +2285,34 @@ int filesystem_remount(file*at,uint64_t flags){
 		}
 	}
 	spinlock_unlock(&mount_lock);
-	if(!r){
+	if(close_write_session){
+		const fs_write_gate*gate=fs->drv?fs->drv->write_gate:NULL;
+		int close_error=fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+		if(!close_error)close_error=gate->remount_readonly(fs);
+		if(close_error){
+			filesystem_write_failed(fs,close_error);
+			(void)filesystem_write_fallback_driver(fs);
+		}
+		filesystem_write_fallback(fs);
+		spinlock_lock(&mount_lock);
+		e=mount_lookup_id_locked(ns,mount_id,fs);
+		if(e&&e->unmounting){
+			e->flags=readonly_flags;
+			e->unmounting=false;
+			fs->mount_flags|=MS_RDONLY;
+			fs->fs_readonly=true;
+			new_policy=e->flags|filesystem_policy_flags(fs);
+			remount_committed=true;
+		}else if(!close_error)close_error=ESTALE;
+		spinlock_unlock(&mount_lock);
+		r=close_error;
+		if(remount_committed)
+			file_mapping_invalidate_mount(fs,mount_id,old_policy,new_policy);
+		filesystem_unref(fs);
+		fs=NULL;
+		if(remount_committed)notify_mount_change();
+	}
+	if(!close_write_session&&!r){
 		file_mapping_invalidate_mount(fs,mount_id,old_policy,new_policy);
 		if(fs)filesystem_unref(fs);
 		notify_mount_change();
@@ -2335,6 +2385,7 @@ static int filesystem_mount_ex_ns(
 	fs_driver*drv;
 	mount_entry*e;
 	bool explicit_rw,explicit_ro,block_backed,requested_write,readonly_fixed=false;
+	bool volatile_source=false;
 	if(unlikely(!ns||!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=fs_driver_lookup(driver))))RET(ENODEV);
@@ -2342,6 +2393,9 @@ static int filesystem_mount_ex_ns(
 	explicit_ro=(flags&MS_RDONLY)||filesystem_options_has(options,"ro");
 	if(explicit_rw&&explicit_ro)RET(EROFS);
 	block_backed=drv->requires_device&&userdata!=NULL;
+	volatile_source=userdata&&blk_disk_is_registered(userdata)&&
+		blk_disk_private_copy(userdata);
+	if(filesystem_options_has(options,"volatile")&&!volatile_source)RET(EINVAL);
 	if(block_backed&&!fs_driver_writable(drv)){
 		if(explicit_rw)RET(EROFS);
 		flags|=MS_RDONLY;
@@ -2379,12 +2433,11 @@ static int filesystem_mount_ex_ns(
 	fs->explicit_rw=explicit_rw;
 	fs->write_gate_required=block_backed&&fs_driver_writable(drv);
 	if(readonly_fixed)fs->fixed_flags|=MS_RDONLY;
-	fs->volatile_media=userdata&&blk_disk_is_registered(userdata)&&
-		blk_disk_private_copy(userdata);
+	fs->volatile_media=volatile_source;
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
 	strlcpy(fs->source_name,name?:driver,sizeof(fs->source_name));
 	if(options)strlcpy(fs->mount_options,options,sizeof(fs->mount_options));
-	if(fs->volatile_media){
+	if(fs->volatile_media&&!filesystem_options_has(fs->mount_options,"volatile")){
 		if(fs->mount_options[0])strlcat(fs->mount_options,",volatile",
 			sizeof(fs->mount_options));
 		else strlcpy(fs->mount_options,"volatile",sizeof(fs->mount_options));
@@ -2443,18 +2496,13 @@ static int filesystem_mount_ex_ns(
 			if(!(fs->mount_flags&MS_RDONLY))fs->mount_flags|=MS_RDONLY;
 		}else if(fs->mount_flags&MS_RDONLY){
 			if(explicit_rw)r=EROFS;
-			else filesystem_write_fallback(fs);
+			else r=filesystem_write_fallback_driver(fs);
 		}else{
 			r=filesystem_write_gate_check(fs);
 			if(r){
 				const fs_write_gate*gate=drv->write_gate;
 				if(!explicit_rw&&gate&&gate->fallback){
-					int fallback=gate->fallback(fs);
-					if(fallback)r=fallback;
-					else{
-						filesystem_write_fallback(fs);
-						r=0;
-					}
+					r=filesystem_write_fallback_driver(fs);
 				}
 			}
 		}

@@ -58,6 +58,8 @@ struct optical_super{
 	char label[FILE_NAME_MAX];
 	const optical_format*format;
 	bool exclusive;
+	/* F2FS keeps this after converting its write claim for unmount. */
+	bool shared_range;
 	void*private;
 	void*write_context;
 	optical_node*root;

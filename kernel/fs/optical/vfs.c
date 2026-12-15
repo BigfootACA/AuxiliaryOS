@@ -43,7 +43,8 @@ static bool optical_ancestor_cycle(file*parent,optical_node*node){
 
 static void optical_release_claim(optical_super*super){
 	gendisk*disk=super->disk;
-	if(super->exclusive)blk_release_range(disk,super,0,disk->capacity);
+	if(super->exclusive||super->shared_range)
+		blk_release_range(disk,super,0,disk->capacity);
 	else if(disk->parent)blk_release_range(disk,super,0,disk->capacity);
 	else blk_release_shared(disk);
 }
