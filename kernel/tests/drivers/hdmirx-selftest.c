@@ -411,7 +411,7 @@ static void test_poll(void){
 }
 
 static void test_preopen_first_frame(void){
-	struct hdmirx_test_fixture f;
+	struct hdmirx_test_fixture*f=zalloc(sizeof(*f));
 	file reader={.flags=FILE_READ|FILE_NONBLOCK};
 	file owner={.flags=FILE_READ|FILE_WRITE};
 	struct hdmirx_frame_event event;
@@ -420,32 +420,34 @@ static void test_preopen_first_frame(void){
 	uint32_t mask;
 	bool started=false;
 	int r,stop=EIO;
-	if(!fixture_init(&f)){
+	if(!f||!fixture_init(f)){
 		check(false,"allocate pre-open reader fixture");
+		free(f);
 		return;
 	}
-	f.rx.ready=true;
-	f.rx.power_present=true;
-	f.rx.plugged=true;
-	f.rx.signal_locked=true;
-	f.rx.timing.height=2;
-	f.rx.capture=f.regs;
-	f.rx.capture_dma=0;
-	f.rx.capture_size=PAGE_SIZE;
-	r=hdmirx_open(&reader,&f.rx);
+	f->rx.ready=true;
+	f->rx.power_present=true;
+	f->rx.plugged=true;
+	f->rx.signal_locked=true;
+	f->rx.timing.height=2;
+	f->rx.capture=f->regs;
+	f->rx.capture_dma=0;
+	f->rx.capture_size=PAGE_SIZE;
+	r=hdmirx_open(&reader,&f->rx);
 	if(r){
 		check(false,"open a reader before stream start");
-		fixture_free(&f);
+		fixture_free(f);
+		free(f);
 		return;
 	}
-	r=hdmirx_open(&owner,&f.rx);
+	r=hdmirx_open(&owner,&f->rx);
 	if(!r)r=hdmirx_ioctl(&owner,HDMIRX_IOC_STREAM_ON,0,NULL,NULL);
 	started=!r;
 	if(started){
-		f.rx.line_flag_count=HDMIRX_FILTER_FRAMES+1U;
-		f.rx.pending_valid=true;
-		mmio_write32(f.regs+DMA_STATUS1,HDMIRX_DMA_IDLE_INT);
-		check(hdmirx_dma_irq(0,&f.rx),
+		f->rx.line_flag_count=HDMIRX_FILTER_FRAMES+1U;
+		f->rx.pending_valid=true;
+		mmio_write32(f->regs+DMA_STATUS1,HDMIRX_DMA_IDLE_INT);
+		check(hdmirx_dma_irq(0,&f->rx),
 			"complete the first frame after production stream start");
 	}
 	mask=hdmirx_poll(&reader,NULL);
@@ -458,9 +460,10 @@ static void test_preopen_first_frame(void){
 	check(!started||!stop,"stop the production stream after the pre-open read");
 	if(owner.private)hdmirx_close(&owner);
 	hdmirx_close(&reader);
-	f.rx.capture=NULL;
-	f.rx.capture_size=0;
-	fixture_free(&f);
+	f->rx.capture=NULL;
+	f->rx.capture_size=0;
+	fixture_free(f);
+	free(f);
 }
 
 static int hdmirx_selftest(void){
