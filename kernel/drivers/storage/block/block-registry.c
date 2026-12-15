@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"block-registry-private.h"
+#include"block-partition-private.h"
 #include<kernel/core/kernel.h>
 
 static list*block_disks;
@@ -402,6 +403,36 @@ void blk_registry_remove(gendisk*disk){
 	spinlock_unlock(&block_disks_lock);
 	if(generation)notify_observers(generation,disk->registry_id,BLK_DISK_REMOVED);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int blk_disk_test_publish(gendisk*disk){
+	int r;
+	if(!disk||disk->registered||disk->registry_registered||!disk->name[0]||
+		!disk->capacity||!disk->queue||!disk->ops||!disk->ops->submit)RET(EINVAL);
+	if((r=blk_prepare_disk(disk)))return r;
+	spinlock_init(&disk->stat_lock);
+	disk->stat_io_depth=0,disk->stat_read_depth=0,disk->stat_write_depth=0;
+	disk->stat_io_ticks=0,disk->stat_time_in_queue=0;
+	if((r=blk_disk_stats_publish(disk)))return r;
+	if((r=blk_registry_publish(disk)))blk_disk_stats_unpublish(disk);
+	return r;
+}
+
+int blk_disk_test_unpublish(gendisk*disk){
+	bool busy;
+	if(!disk)RET(EINVAL);
+	spinlock_lock(&disk->lifetime_lock);
+	busy=disk->openers||disk->in_flight;
+	spinlock_unlock(&disk->lifetime_lock);
+	if(busy||blk_claimed(disk))RET(EBUSY);
+	blk_registry_remove(disk);
+	spinlock_lock(&disk->lifetime_lock);
+	disk->registered=false;
+	spinlock_unlock(&disk->lifetime_lock);
+	blk_disk_stats_unpublish(disk);
+	return 0;
+}
+#endif
 
 int blk_registry_prepare_partitions(gendisk*const*parts,size_t count){
 	int r=0;

@@ -85,6 +85,9 @@ extern uint64_t blk_registry_generation(void);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*blk_registry_snapshot_test_hook)(void*context);
 extern void blk_registry_test_set_snapshot_hook(blk_registry_snapshot_test_hook hook,void*context);
+/* Synthetic block-volume tests publish without allocating a devtmpfs node. */
+extern int blk_disk_test_publish(gendisk*disk);
+extern int blk_disk_test_unpublish(gendisk*disk);
 #endif
 extern uint64_t blk_disk_sequence(gendisk*disk);
 extern void blk_disk_bump_partition_generation(gendisk*disk);

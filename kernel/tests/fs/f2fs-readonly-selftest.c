@@ -3,6 +3,7 @@
 #include<kernel/fs/block-volume.h>
 #include<kernel/fs/f2fs.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<stdio.h>
@@ -711,6 +712,7 @@ static int f2fs_gate_crc_roundtrip(void){
 		if(filesystem_umount(folder))ok=false;
 		(void)file_remove(folder);
 		file_unref(folder);
+		folder=NULL,fs=NULL;
 	}
 	r=ok?0:EIO;
 out:
@@ -732,7 +734,7 @@ static int f2fs_gate_shared_attach(void){
 	filesystem*fs=NULL;
 	size_t done=0;
 	bool disk_added=false,ok=true;
-	int r=ENOMEM;
+	int r=ENOMEM,create_result,write_result;
 	if(!g||!driver){r=ENOMEM;goto out;}
 	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
 	g->fail_writes=false;
@@ -741,15 +743,22 @@ static int f2fs_gate_shared_attach(void){
 	g->disk.no_partition_scan=true;
 	strlcpy(g->disk.name,"f2fs-gate-block",sizeof(g->disk.name));
 	g->disk.dev=makedev(246,3);
-	if((r=add_disk(&g->disk)))goto out;
+	if((r=blk_disk_test_publish(&g->disk)))goto out;
 	disk_added=true;
+	/* Keep block-link probes from outliving this stack-owned test disk. */
+	blk_disk_probe_stop(&g->disk);
 	r=file_open_block_volume_ex(driver,g->disk.registry_id,false,0,&first);
 	if(r)goto out;
 	fs=first->fs;
 	ok&=f2fs_gate_check(fs->write_admitted&&
 		!(fs->mount_flags&MS_RDONLY),"block-volume creator is admitted");
-	ok&=f2fs_gate_check(!file_create(first,&fo,"shared",FILE_RW,0600)&&
-		!file_write_at(fo,0,"checkpoint",10,&done)&&done==10,
+	create_result=file_create(first,&fo,"shared",FILE_RW,0600);
+	write_result=create_result?create_result:
+		file_write_at(fo,0,"checkpoint",10,&done);
+	if(create_result||write_result||done!=10)
+		log_error("F2FS block-volume writer result create=%d write=%d done=%zu pages=%u",
+			create_result,write_result,done,g->write_page_count);
+	ok&=f2fs_gate_check(!create_result&&!write_result&&done==10,
 		"block-volume writer commits a CRC_RECOVERY checkpoint");
 	optical_super*super=fs->userdata;
 	f2fs_volume*volume=f2fs_volume_of(super);
@@ -758,6 +767,7 @@ static int f2fs_gate_shared_attach(void){
 	ok&=f2fs_gate_check(!filesystem_write_gate_check(fs)&&fs->write_admitted,
 		"the writer remains admitted after checkpoint commit");
 	r=file_open_block_volume_ex(driver,g->disk.registry_id,false,0,&second);
+	if(r)log_error("F2FS later block-volume attach result=%d",r);
 	ok&=f2fs_gate_check(!r&&second,
 		"a later block-volume attach opens the admitted volume");
 	ok&=f2fs_gate_check(second&&second->fs==fs,
@@ -766,11 +776,37 @@ static int f2fs_gate_shared_attach(void){
 		"a later block-volume attach preserves the admitted writer");
 	r=ok?0:EIO;
 out:
-	if(fo)file_unref(fo);
+	if(fo){
+		int sync=file_sync(fo);
+		if(sync){
+			log_error("F2FS block-volume test file sync failed: %d",sync);
+			ok=false;
+			r=sync;
+		}
+		file_unref(fo),fo=NULL;
+	}
 	if(second)file_unref(second);
 	if(first)file_unref(first);
-	if(disk_added)(void)del_disk(&g->disk);
-	free(g);
+	if(disk_added){
+		blk_disk_probe_stop(&g->disk);
+		int unpublish=blk_disk_test_unpublish(&g->disk);
+		if(unpublish){
+			unsigned openers,in_flight,probe_users;
+			spinlock_lock(&g->disk.lifetime_lock);
+			openers=g->disk.openers;
+			in_flight=g->disk.in_flight;
+			probe_users=g->disk.probe_users;
+			spinlock_unlock(&g->disk.lifetime_lock);
+			log_error("F2FS test disk unpublish failed: %d "
+				"openers=%u in_flight=%u probes=%u claimed=%u",
+				unpublish,openers,in_flight,probe_users,
+				(unsigned)blk_claimed(&g->disk));
+			r=unpublish;
+			ok=false;
+		}else disk_added=false;
+	}
+	if(!disk_added)free(g);
+	if(!ok&&!r)r=EIO;
 	log_info("F2FS shared checkpoint attach: %s",r?"failed":"passed");
 	return r;
 }
