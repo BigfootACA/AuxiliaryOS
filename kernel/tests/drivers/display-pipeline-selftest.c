@@ -27,6 +27,7 @@
 #include <kernel/soc/dma.h>
 #include <kernel/video/window-present.h>
 #include "../../video/window/device-private.h"
+#include "../../drivers/interaction/display/qcom/dp/qcom-dp.h"
 
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
@@ -2034,24 +2035,49 @@ static void edid_tv_test_build(bool television){
 	edid_tv_test_checksum(extension);
 }
 
+static device edid_tv_test_aux_dev={.id="pipeline-edid-tv-aux"};
+static size_t edid_tv_test_aux_offset;
+
+static int edid_tv_test_aux_transfer(
+	display_dp_aux*aux,uint8_t request,uint32_t address,
+	void*buffer,size_t size
+){
+	uint8_t*bytes=buffer;
+	(void)aux;
+	if(request&DISPLAY_DP_AUX_I2C_READ){
+		if(address!=0x50U||edid_tv_test_aux_offset+size>sizeof(edid_tv_test_data))
+			return -EIO;
+		memcpy(bytes,edid_tv_test_data+edid_tv_test_aux_offset,size);
+		edid_tv_test_aux_offset+=size;
+		return (int)size;
+	}
+	if(address==0x50U&&size==1U){
+		edid_tv_test_aux_offset=bytes[0];
+		return 1;
+	}
+	return -EIO;
+}
+
+static const display_dp_aux_ops edid_tv_test_aux_ops={
+	.transfer=edid_tv_test_aux_transfer,
+};
+
 static int edid_tv_test_get_modes(
 	display_connector*connector,display_timing*modes,size_t capacity
 ){
-	size_t count=0;
-	int r=display_edid_append_timings(edid_tv_test_data,true,modes,capacity,&count);
-	if(r&&r!=ENOSPC)return r;
-	if(connector&&display_edid_is_television(edid_tv_test_data))
-		connector->tv_sink=true;
-	unsigned extensions=MIN((unsigned)edid_tv_test_data[126],8U);
-	for(unsigned block=1;block<=extensions;block++){
-		uint8_t*data=edid_tv_test_data+block*DISPLAY_EDID_BLOCK_SIZE;
-		int result=display_edid_append_timings(data,false,modes,capacity,&count);
-		if(result&&result!=ENOSPC&&!r)r=result;
-		if(connector&&display_edid_is_television(data))
-			connector->tv_sink=true;
-	}
-	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
-	return r?r:(int)count;
+	static qcom_dp dp;
+	int r;
+	memzero(&dp,sizeof(dp));
+	edid_tv_test_aux_offset=0;
+	dp.aux=(display_dp_aux){
+		.dev=&edid_tv_test_aux_dev,
+		.name="pipeline-edid-tv",
+		.ops=&edid_tv_test_aux_ops,
+	};
+	if(display_dp_aux_register(&dp.aux)<0)return -EIO;
+	r=qcom_dp_read_modes(&dp,0,connector,modes,capacity);
+	(void)display_dp_aux_unregister(&dp.aux);
+	return r;
 }
 
 static const display_connector_ops edid_tv_test_connector_ops={
