@@ -152,6 +152,7 @@ int vmmgr_operation_begin(struct vmmgr_server *s, const ipcbus_message *msg,
 		slot->cancel = ipcbus_create_method(s->bus, path, "Cancel",
 						    cancel, slot);
 		if (slot->cancel < 0 ||
+		    ipcbus_chmod(slot->cancel, 0700) < 0 ||
 		    vmmgr_private_acl(slot->cancel, msg->uid, 1) < 0)
 			error = errno;
 	}
