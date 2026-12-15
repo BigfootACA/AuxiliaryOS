@@ -2347,6 +2347,8 @@ static void test_levels(void){
 	      thermal_level_from_trip("critical")==THERMAL_LEVEL_CRITICAL&&
 	      thermal_level_from_trip("unknown")==THERMAL_LEVEL_NONE,
 		"provider trip types map to bounded user levels");
+	check(!strcmp(THERMAL_BUS_PATH,"/system/power/thermal"),
+		"thermal status defaults below the power bus");
 }
 
 static void test_values(void){

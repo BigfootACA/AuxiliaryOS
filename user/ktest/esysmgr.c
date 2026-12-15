@@ -3208,6 +3208,177 @@ static void test_privilege_failures(void)
 	check(!call("DaemonReload", NULL), "drop the privilege failure units");
 }
 
+static bool property_readable(const char*path,const char*name){
+	ipcbus_result res={0};
+	int rc=ipcbus_read_property(bus,path,name,&res);
+	bool ok=rc==0&&res.status>=0;
+	ipcbus_result_release(bus,&res);
+	return ok;
+}
+
+static bool thermal_service_readable(void){
+	ipcbus_result result={0};
+	bool readable=property_readable("/system/power","Battery")&&
+		property_readable("/system/power/thermal","NotificationState")&&
+		!ipcbus_read_property(bus,"/system/power/thermal","Status",&result)&&
+		result.status>=0;
+	if(readable){
+		ipcbus_view zones=ipcbus_view_get(result.value,"zones");
+		readable=ipcbus_view_type(zones)==IPCBUS_TYPE_ARRAY&&
+			ipcbus_view_count(zones)>0;
+		for(size_t index=0;readable&&index<ipcbus_view_count(zones);index++){
+			ipcbus_view zone=ipcbus_view_at(zones,index);
+			bool available=false;
+			int64_t temperature,trip_index;
+			readable=ipcbus_view_bool(ipcbus_view_get(zone,"available"),&available)&&
+				available&&ipcbus_view_int(ipcbus_view_get(zone,"temperature_mc"),&temperature)&&
+				ipcbus_view_int(ipcbus_view_get(zone,"trip_index"),&trip_index)&&trip_index>=0;
+		}
+	}
+	ipcbus_result_release(bus,&result);
+	return readable;
+}
+
+static void test_thermal_status(void){
+	pid_t before=0,after=0;
+	int started,restarted;
+	if(!field_is("powerd","status","running"))(void)call("Start","powerd");
+	check(unit_reaches("powerd","running",3000),
+		"the power service runs for thermal-status's parent bus");
+	check(!call("Get","thermal-status"),
+		"the shipped thermal-status unit is loaded");
+	if(!unit_reaches("thermal-status","running",2000)){
+		started=call("Start","thermal-status");
+		if(started)
+			printf("  thermal-status start=%d: %s\n",started,strerror(-started));
+	}
+	check(unit_reaches("thermal-status","running",5000),
+		"the shipped thermal-status unit starts");
+	before=main_pid("thermal-status");
+	check(before>0&&thermal_service_readable(),
+		"the power parent and thermal child are readable");
+	restarted=call("Restart","thermal-status");
+	check(!restarted&&unit_reaches("thermal-status","running",5000),
+		"thermal-status restarts under the same reserved bus");
+	for(int i=0;i<250;i++){
+		after=main_pid("thermal-status");
+		if(after>0&&after!=before)break;
+		sleep_ms(20);
+	}
+	check(after>0&&after!=before&&thermal_service_readable(),
+		"the power parent and thermal child stay readable after restart");
+}
+
+struct unit_dirent64{
+	uint64_t ino;
+	int64_t offset;
+	unsigned short reclen;
+	unsigned char type;
+	char name[];
+};
+
+static bool thermal_test_unit_name(const char*name){
+	static const char*const fixtures[]={
+		"role-probe","esysmgr-test","ktest","ktest-run","apphost-input-test",
+		"desktop-app-e2e","desktop-session-test","desktop-shell-input-session",
+		"handheld-shell-smoke-wm","handheld-shell-smoke-desktop",
+		"handheld-shell-smoke-mobile","handheld-shell-smoke-handheld",
+		"emulated-input-test",
+	};
+	if(!strncmp(name,"test-",5))return true;
+	for(size_t i=0;i<sizeof(fixtures)/sizeof(*fixtures);i++)
+		if(!strcmp(name,fixtures[i]))return true;
+	return false;
+}
+
+static bool unit_file_stem(const char*file,char*out,size_t len){
+	static const char*const suffixes[]={".yaml",".yml",".json",".jsn"};
+	size_t n=strlen(file);
+	for(size_t i=0;i<sizeof(suffixes)/sizeof(*suffixes);i++){
+		size_t m=strlen(suffixes[i]);
+		if(n>m&&!strcmp(file+n-m,suffixes[i])&&n-m<len){
+			memcpy(out,file,n-m);out[n-m]=0;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void test_production_units(void){
+	char buffer[2048],name[128],type[32],status[32],result[32],reason[160];
+	char unit_path[256];
+	ssize_t got;
+	size_t services=0,failures=0,waiting=0,gated=0;
+	int fd=open("/kifs/etc/esysmgr/units",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	check(fd>=0,"the packaged production units are readable");
+	if(fd<0)return;
+	while((got=getdents64(fd,buffer,sizeof(buffer)))>0){
+		for(ssize_t off=0;off<got;){
+			struct unit_dirent64*entry=(void*)(buffer+off);
+			off+=entry->reclen;
+			if(!unit_file_stem(entry->name,name,sizeof(name))||
+			   thermal_test_unit_name(name))continue;
+			if(call("Get",name)<0){
+				printf("  production unit %s is not loaded\n",name);
+				failures++;
+				continue;
+			}
+			get_field(name,"type",type,sizeof(type));
+			if(strcmp(type,"service"))continue;
+			services++;
+			snprintf(unit_path,sizeof(unit_path),
+				"/kifs/etc/esysmgr/units/%s",entry->name);
+			char*text=read_file(unit_path);
+			bool conditional=text&&(strstr(text,"conditions:")||
+				strstr(text,"install:"));
+			free(text);
+			if(conditional){gated++;continue;}
+			get_field(name,"status",status,sizeof(status));
+			get_field(name,"result",result,sizeof(result));
+			if(strcmp(status,"running")&&strcmp(status,"started")&&
+			   strcmp(status,"starting")&&strcmp(status,"waiting")&&
+			   strcmp(status,"start-waiting")&&
+			   !(!strcmp(status,"stopped")&&!strcmp(result,"success"))){
+				int rc=call("Start",name);
+				if(rc){
+					printf("  production unit %s did not start: %s\n",
+						name,strerror(-rc));
+					failures++;
+					continue;
+				}
+			}
+			bool ok=false;
+			for(int i=0;i<250;i++){
+				get_field(name,"status",status,sizeof(status));
+				get_field(name,"result",result,sizeof(result));
+				if(!strcmp(status,"running")||!strcmp(status,"started")||
+				   !strcmp(status,"waiting")||
+				   !strcmp(status,"start-waiting")||
+				   (!strcmp(status,"stopped")&&!strcmp(result,"success"))){
+					ok=true;
+					break;
+				}
+				if(!strcmp(status,"stopped")&&strcmp(result,"success"))break;
+				sleep_ms(20);
+			}
+			if(!ok){
+				get_field(name,"reason",reason,sizeof(reason));
+				printf("  production unit %s stayed %s %s%s%s\n",name,
+					status,result,reason[0]?": ":"",reason);
+				failures++;
+			}else if(!strcmp(status,"waiting")||
+				!strcmp(status,"start-waiting")){
+				waiting++;
+			}
+		}
+	}
+	close(fd);
+	check(got>=0&&services>0&&failures==0,
+		"every production service unit is loaded and starts");
+	printf("production units: %zu services, %zu gated, %zu waiting, %zu failures\n",
+		services,gated,waiting,failures);
+}
+
 /* Production clients exercise the public service. The kernel ABI also has
  * a dedicated immutable fixture with just the capabilities used by its tests. */
 void test_links(void){
@@ -3292,12 +3463,14 @@ void test_esysmgr(void){
 	test_modem_events();
 	test_service_accounts();
 	test_usbd_service_fence();
+	test_thermal_status();
 	test_live_wallpaper_service();
 	test_reload_leak();
 	test_scale();
 	test_fd_budget();
 	test_esysctl();
 	test_sessions();
+	test_production_units();
 	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),
 		"the trusted missing-user role fixture is present");
 	unlink(missing_user);

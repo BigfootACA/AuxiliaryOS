@@ -21,6 +21,7 @@ kernel-captured role, unit and supplementary group membership.
 | /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject with SYS_MODULE and method execution permission; Events invalidates a cached list |
 | /system/power | Policies, Devfreq, Backlight, Thermal, Cooling | Query arrays of devices and their current readings |
 | /system/power | Battery, Charger | Read-only arrays updated from native power supply events |
+| /system/power/thermal | Status, Changed, NotificationState | Read-only thermal severity published by thermal-status; powerd owns the parent /system/power bus |
 | /system/power | SetChargeLimit | Set a provider's charge stop threshold (0–100 percent); requires a system role or the power group |
 | /system/power | SetGovernor, SetLimits, SetLevel, SetThermalPolicy | System subject or power group; the last operation casts a cooling vote and cannot lower a kernel trip |
 | /system/usb | Devices, Functions, SetComposition | Page host devices, inspect gadget functions or select adb; composition changes require an administrator |

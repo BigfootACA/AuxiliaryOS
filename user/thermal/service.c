@@ -1016,9 +1016,16 @@ void thermal_service_kernel_event(thermal_service*service,const ipcbus_message*m
 	kernel_event(-1,-1,message,service);
 }
 
+static int thermal_bus_open(bool*managed){
+	const char*service=getenv("ESYSMGR_BUS_FD");
+	*managed=service&&service[0];
+	return *managed?ipcbus_import_service():ipcbus_create();
+}
+
 int thermal_service_open_source(thermal_service*service,const char*path,
 	const char*source){
 	ipcbus_writer initial;
+	bool managed=false;
 	int result=EINVAL;
 	if(!service||!path||path[0]!='/'||!source||source[0]!='/'){
 		errno=EINVAL;
@@ -1055,7 +1062,7 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 		errno=ENOMEM;
 		return -1;
 	}
-	service->bus=ipcbus_create();
+	service->bus=thermal_bus_open(&managed);
 	if(service->bus<0)goto fail;
 	if(ipcbus_set_mode(service->bus,0555)<0)goto fail;
 	{

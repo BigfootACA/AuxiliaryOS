@@ -55,14 +55,11 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	while(!stopping){
-		result=thermal_service_poll(&service,1000);
+		result=thermal_service_poll(&service,-1);
 		if(result<0&&errno!=EINTR){
 			perror("thermal-status: poll");
 			break;
 		}
-		if(!result&&!service.poll_refreshed&&
-		   thermal_service_refresh(&service)<0&&errno!=EINTR)
-			fprintf(stderr,"thermal-status: refresh: %s\n",strerror(errno));
 	}
 	result=thermal_service_close(&service);
 	return result<0?1:0;

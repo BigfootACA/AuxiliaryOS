@@ -17,8 +17,9 @@ service:
   capability-bounding-set: []
   startup-pipe: true
   console: log
+  bus-own: [/system/power/thermal]
   bus-activate:
-    - /system/power
+    - /system/power/thermal
   actions:
     start:
       command: /bin/thermal-status

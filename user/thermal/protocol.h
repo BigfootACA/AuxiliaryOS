@@ -8,7 +8,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 
-#define THERMAL_BUS_PATH "/system/power"
+#define THERMAL_BUS_PATH "/system/power/thermal"
 #define THERMAL_STATUS_MAX 64U
 #define THERMAL_TOTAL_MAX 1024U
 #define THERMAL_PATH_MAX 192U
