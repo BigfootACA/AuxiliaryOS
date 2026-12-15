@@ -88,48 +88,50 @@ static const char*exception_low_to_str(exception_type type,const char*str){
 	}
 }
 
-static void print_reg(cpu_context_aarch64*cpu){
+static void print_reg(cpu_context_aarch64*cpu,log_level level){
 	uint64_t ec=(cpu->esr&0xFC000000)>>26;
 	uint64_t il=(cpu->esr>>25)&1;
 	uint64_t iss=cpu->esr&0x1FFFFFF;
 	#define X(_n) cpu->x##_n
-	log_emerg("CPU General Registers");
-	log_emerg("  X0:  "FMT_ADR" X1:  "FMT_ADR" X2:  "FMT_ADR" X3:  "FMT_ADR,X(0),X(1),X(2),X(3));
-	log_emerg("  X4:  "FMT_ADR" X5:  "FMT_ADR" X6:  "FMT_ADR" X7:  "FMT_ADR,X(4),X(5),X(6),X(7));
-	log_emerg("  X8:  "FMT_ADR" X9:  "FMT_ADR" X10: "FMT_ADR" X11: "FMT_ADR,X(8),X(9),X(10),X(11));
-	log_emerg("  X12: "FMT_ADR" X13: "FMT_ADR" X14: "FMT_ADR" X15: "FMT_ADR,X(12),X(13),X(14),X(15));
-	log_emerg("  X16: "FMT_ADR" X17: "FMT_ADR" X18: "FMT_ADR" X19: "FMT_ADR,X(16),X(17),X(18),X(19));
-	log_emerg("  X20: "FMT_ADR" X21: "FMT_ADR" X22: "FMT_ADR" X23: "FMT_ADR,X(20),X(21),X(22),X(23));
-	log_emerg("  X24: "FMT_ADR" X25: "FMT_ADR" X26: "FMT_ADR" X27: "FMT_ADR,X(24),X(25),X(26),X(27));
-	log_emerg("  X28: "FMT_ADR" FP:  "FMT_ADR" LR:  "FMT_ADR" SP:  "FMT_ADR,X(28),cpu->fp,cpu->lr,cpu->sp);
+	#define REG_LOG(fmt...) log_printf(level,LOG_PREFIX fmt)
+	REG_LOG("CPU General Registers");
+	REG_LOG("  X0:  "FMT_ADR" X1:  "FMT_ADR" X2:  "FMT_ADR" X3:  "FMT_ADR,X(0),X(1),X(2),X(3));
+	REG_LOG("  X4:  "FMT_ADR" X5:  "FMT_ADR" X6:  "FMT_ADR" X7:  "FMT_ADR,X(4),X(5),X(6),X(7));
+	REG_LOG("  X8:  "FMT_ADR" X9:  "FMT_ADR" X10: "FMT_ADR" X11: "FMT_ADR,X(8),X(9),X(10),X(11));
+	REG_LOG("  X12: "FMT_ADR" X13: "FMT_ADR" X14: "FMT_ADR" X15: "FMT_ADR,X(12),X(13),X(14),X(15));
+	REG_LOG("  X16: "FMT_ADR" X17: "FMT_ADR" X18: "FMT_ADR" X19: "FMT_ADR,X(16),X(17),X(18),X(19));
+	REG_LOG("  X20: "FMT_ADR" X21: "FMT_ADR" X22: "FMT_ADR" X23: "FMT_ADR,X(20),X(21),X(22),X(23));
+	REG_LOG("  X24: "FMT_ADR" X25: "FMT_ADR" X26: "FMT_ADR" X27: "FMT_ADR,X(24),X(25),X(26),X(27));
+	REG_LOG("  X28: "FMT_ADR" FP:  "FMT_ADR" LR:  "FMT_ADR" SP:  "FMT_ADR,X(28),cpu->fp,cpu->lr,cpu->sp);
 	#undef X
-	log_emerg("CPU Special Registers");
-	log_emerg("  ESR: "FMT_ADR" SPSR: "FMT_ADR,cpu->esr,cpu->spsr);
-	log_emerg("  ELR: "FMT_ADR" FPSR: 0x%08x FPCR: 0x%08x",cpu->elr,(unsigned)cpu->fpsr,(unsigned)cpu->fpcr);
-	log_emerg("  FAR: "FMT_ADR,cpu->far);
-	log_emerg("  ESR: EC 0x%02"FMT_H64" IL 0x%02"FMT_H64" ISS 0x%02"FMT_H64,ec,il,iss);
-	log_emerg("  Current EL SCTLR: 0x%"FMT_H64,arm_read_sctlr().value);
+	REG_LOG("CPU Special Registers");
+	REG_LOG("  ESR: "FMT_ADR" SPSR: "FMT_ADR,cpu->esr,cpu->spsr);
+	REG_LOG("  ELR: "FMT_ADR" FPSR: 0x%08x FPCR: 0x%08x",cpu->elr,(unsigned)cpu->fpsr,(unsigned)cpu->fpcr);
+	REG_LOG("  FAR: "FMT_ADR,cpu->far);
+	REG_LOG("  ESR: EC 0x%02"FMT_H64" IL 0x%02"FMT_H64" ISS 0x%02"FMT_H64,ec,il,iss);
+	REG_LOG("  Current EL SCTLR: 0x%"FMT_H64,arm_read_sctlr().value);
 	#if !defined(CONFIG_DISABLE_FLOAT) || !CONFIG_DISABLE_FLOAT
 	#define V(_n) cpu->v##_n[1],cpu->v##_n[0]
-	log_emerg("CPU Float Pointer Registers");
-	log_emerg("  V0:  0x%016"FMT_H64"%016"FMT_H64" V1:  0x%016"FMT_H64"%016"FMT_H64,V(0),V(1));
-	log_emerg("  V2:  0x%016"FMT_H64"%016"FMT_H64" V3:  0x%016"FMT_H64"%016"FMT_H64,V(2),V(3));
-	log_emerg("  V4:  0x%016"FMT_H64"%016"FMT_H64" V5:  0x%016"FMT_H64"%016"FMT_H64,V(4),V(5));
-	log_emerg("  V6:  0x%016"FMT_H64"%016"FMT_H64" V7:  0x%016"FMT_H64"%016"FMT_H64,V(6),V(7));
-	log_emerg("  V8:  0x%016"FMT_H64"%016"FMT_H64" V9:  0x%016"FMT_H64"%016"FMT_H64,V(8),V(9));
-	log_emerg("  V10: 0x%016"FMT_H64"%016"FMT_H64" V11: 0x%016"FMT_H64"%016"FMT_H64,V(10),V(11));
-	log_emerg("  V12: 0x%016"FMT_H64"%016"FMT_H64" V13: 0x%016"FMT_H64"%016"FMT_H64,V(12),V(13));
-	log_emerg("  V14: 0x%016"FMT_H64"%016"FMT_H64" V15: 0x%016"FMT_H64"%016"FMT_H64,V(14),V(15));
-	log_emerg("  V16: 0x%016"FMT_H64"%016"FMT_H64" V17: 0x%016"FMT_H64"%016"FMT_H64,V(16),V(17));
-	log_emerg("  V18: 0x%016"FMT_H64"%016"FMT_H64" V19: 0x%016"FMT_H64"%016"FMT_H64,V(18),V(19));
-	log_emerg("  V20: 0x%016"FMT_H64"%016"FMT_H64" V21: 0x%016"FMT_H64"%016"FMT_H64,V(20),V(21));
-	log_emerg("  V22: 0x%016"FMT_H64"%016"FMT_H64" V23: 0x%016"FMT_H64"%016"FMT_H64,V(22),V(23));
-	log_emerg("  V24: 0x%016"FMT_H64"%016"FMT_H64" V25: 0x%016"FMT_H64"%016"FMT_H64,V(24),V(25));
-	log_emerg("  V26: 0x%016"FMT_H64"%016"FMT_H64" V27: 0x%016"FMT_H64"%016"FMT_H64,V(26),V(27));
-	log_emerg("  V28: 0x%016"FMT_H64"%016"FMT_H64" V29: 0x%016"FMT_H64"%016"FMT_H64,V(28),V(29));
-	log_emerg("  V30: 0x%016"FMT_H64"%016"FMT_H64" V31: 0x%016"FMT_H64"%016"FMT_H64,V(30),V(31));
+	REG_LOG("CPU Float Pointer Registers");
+	REG_LOG("  V0:  0x%016"FMT_H64"%016"FMT_H64" V1:  0x%016"FMT_H64"%016"FMT_H64,V(0),V(1));
+	REG_LOG("  V2:  0x%016"FMT_H64"%016"FMT_H64" V3:  0x%016"FMT_H64"%016"FMT_H64,V(2),V(3));
+	REG_LOG("  V4:  0x%016"FMT_H64"%016"FMT_H64" V5:  0x%016"FMT_H64"%016"FMT_H64,V(4),V(5));
+	REG_LOG("  V6:  0x%016"FMT_H64"%016"FMT_H64" V7:  0x%016"FMT_H64"%016"FMT_H64,V(6),V(7));
+	REG_LOG("  V8:  0x%016"FMT_H64"%016"FMT_H64" V9:  0x%016"FMT_H64"%016"FMT_H64,V(8),V(9));
+	REG_LOG("  V10: 0x%016"FMT_H64"%016"FMT_H64" V11: 0x%016"FMT_H64"%016"FMT_H64,V(10),V(11));
+	REG_LOG("  V12: 0x%016"FMT_H64"%016"FMT_H64" V13: 0x%016"FMT_H64"%016"FMT_H64,V(12),V(13));
+	REG_LOG("  V14: 0x%016"FMT_H64"%016"FMT_H64" V15: 0x%016"FMT_H64"%016"FMT_H64,V(14),V(15));
+	REG_LOG("  V16: 0x%016"FMT_H64"%016"FMT_H64" V17: 0x%016"FMT_H64"%016"FMT_H64,V(16),V(17));
+	REG_LOG("  V18: 0x%016"FMT_H64"%016"FMT_H64" V19: 0x%016"FMT_H64"%016"FMT_H64,V(18),V(19));
+	REG_LOG("  V20: 0x%016"FMT_H64"%016"FMT_H64" V21: 0x%016"FMT_H64"%016"FMT_H64,V(20),V(21));
+	REG_LOG("  V22: 0x%016"FMT_H64"%016"FMT_H64" V23: 0x%016"FMT_H64"%016"FMT_H64,V(22),V(23));
+	REG_LOG("  V24: 0x%016"FMT_H64"%016"FMT_H64" V25: 0x%016"FMT_H64"%016"FMT_H64,V(24),V(25));
+	REG_LOG("  V26: 0x%016"FMT_H64"%016"FMT_H64" V27: 0x%016"FMT_H64"%016"FMT_H64,V(26),V(27));
+	REG_LOG("  V28: 0x%016"FMT_H64"%016"FMT_H64" V29: 0x%016"FMT_H64"%016"FMT_H64,V(28),V(29));
+	REG_LOG("  V30: 0x%016"FMT_H64"%016"FMT_H64" V31: 0x%016"FMT_H64"%016"FMT_H64,V(30),V(31));
 	#undef V
 	#endif
+	#undef REG_LOG
 }
 
 static void print_disasm(cpu_context_aarch64*cpu,int before,int after){
@@ -208,7 +210,7 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
 		log_emerg("Syndrome: %s",str);
 	print_iss(cpu);
-	print_reg(cpu);
+	print_reg(cpu,LOG_EMERG);
 	arm64_exception_backtrace(LOG_EMERG,ctx);
 	print_disasm(cpu,4,4);
 	panic_advance(0,false,"Unhandled CPU Exception");
@@ -402,7 +404,7 @@ bool arm64_report_user_fault(cpu_context*ctx){
 	user_fault_mapping(t->mm,cpu->far,"FAR");
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
 		log_error("  %s",str);
-	print_reg(cpu);
+	print_reg(cpu,LOG_ERROR);
 	print_iss(cpu);
 	/*
 	 * Post it rather than killing outright. exception_exit_to_user() runs
