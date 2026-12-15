@@ -2,6 +2,7 @@
 #ifndef HW_SERVICE_H
 #define HW_SERVICE_H
 #include<errno.h>
+#include<stdint.h>
 #include<ipcbus.h>
 #include<sys/prctl.h>
 
@@ -17,4 +18,6 @@ int hw_call(int bus,ipcbus_call*call,const ipcbus_message*message,
 int hw_read(int bus,ipcbus_call*call,const ipcbus_message*message,
 	const char*path,const char*name);
 int hw_subject(const ipcbus_message*message,const char*unit);
+int32_t deviced_firmware(int,ipcbus_call*,const ipcbus_message*,void*);
+int32_t usbd_ports(int,ipcbus_call*,const ipcbus_message*,void*);
 #endif

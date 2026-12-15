@@ -10,7 +10,6 @@
 #define STORAGE "/kernel/usb/storage"
 #define ADB "/kernel/usb/adb"
 static int changed;
-extern int32_t usbd_ports(int,ipcbus_call*,const ipcbus_message*,void*);
 
 static int usb_subject(ipcbus_call*call){
 	struct ipcbus_call_subject subject;

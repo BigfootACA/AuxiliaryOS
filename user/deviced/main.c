@@ -6,7 +6,6 @@
 
 #define DEVICE "/system/device"
 static int events;
-extern int32_t deviced_firmware(int,ipcbus_call*,const ipcbus_message*,void*);
 
 static int32_t devices(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	hw_service*s=ctx;
