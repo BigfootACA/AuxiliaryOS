@@ -6,7 +6,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd standbyd standbyctl usbd fastboot-installd
-USERDATA_RESIZE ?=
+USERDATA_RESIZE ?=1
 ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize
 target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE

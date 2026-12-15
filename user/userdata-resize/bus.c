@@ -6,7 +6,7 @@
 #include <time.h>
 #include "bus.h"
 
-#define F2FS_PATH "/kernel/fs/f2fs"
+#define FS_RESIZE_PATH "/kernel/fs/resize"
 #define DM_PATH "/kernel/storage/default-key"
 
 static void number(ipcbus_writer *writer,const char *key,uint64_t value){
@@ -185,20 +185,20 @@ int resize_fs_inspect(int bus,uint64_t instance,uint64_t target,struct resize_fi
 	ipcbus_write_map_begin(&writer);
 	number(&writer,"instance",instance);
 	if(target)number(&writer,"target_blocks",target);
-	int error=call(bus,F2FS_PATH,"Inspect",&writer,&result);
+	int error=call(bus,FS_RESIZE_PATH,"Inspect",&writer,&result);
 	if(!error){
 		ipcbus_view view=result.value;
 		size_t size;
-		const void *uuid=ipcbus_view_blob(ipcbus_view_get(view,"uuid"),&size);
-		if(!uuid||size!=sizeof(found.uuid)||
+			const void *identity=ipcbus_view_blob(ipcbus_view_get(view,"identity"),&size);
+			if(!identity||size!=sizeof(found.uuid)||
 			!read_number(view,"blocks",&found.blocks)||!found.blocks||
 			!read_number(view,"mapped_blocks",&found.mapped_blocks)||
 			found.mapped_blocks<found.blocks||
-			!read_number(view,"checkpoint",&found.checkpoint)||
-			!read_number(view,"section_blocks",&found.section_blocks)||!found.section_blocks)
+				!read_number(view,"generation",&found.checkpoint)||
+				!read_number(view,"granularity",&found.section_blocks)||!found.section_blocks)
 			error=EBADMSG;
 		else{
-			memcpy(found.uuid,uuid,sizeof(found.uuid));
+				memcpy(found.uuid,identity,sizeof(found.uuid));
 			*fs=found;
 		}
 	}
@@ -216,9 +216,10 @@ int resize_fs_apply(int bus,uint64_t instance,uint64_t target,const struct resiz
 	number(&writer,"target_blocks",target);
 	number(&writer,"blocks",fs->blocks);
 	number(&writer,"mapped_blocks",fs->mapped_blocks);
-	number(&writer,"checkpoint",fs->checkpoint);
-	ipcbus_write_key(&writer,"uuid");ipcbus_write_blob(&writer,fs->uuid,sizeof(fs->uuid));
-	int error=call(bus,F2FS_PATH,check_only?"Check":"Resize",&writer,&result);
+	number(&writer,"generation",fs->checkpoint);
+	number(&writer,"granularity",fs->section_blocks);
+		ipcbus_write_key(&writer,"identity");ipcbus_write_blob(&writer,fs->uuid,sizeof(fs->uuid));
+	int error=call(bus,FS_RESIZE_PATH,check_only?"Check":"Resize",&writer,&result);
 	ipcbus_result_release(bus,&result);
 	return error;
 }

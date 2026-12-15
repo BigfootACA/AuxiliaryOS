@@ -450,7 +450,7 @@ static int dm_default_key_detach_locked(dm_device*dm,dm_default_key_binding*bind
 	saved=(dm_default_key_binding){
 		.start=target->start,.offset=target->offset,.backing_start=target->device->start_sector,
 		.backing_diskseq=blk_disk_sequence(root),
-		.backing_media_generation=blk_disk_media_generation(target->device),
+		.backing_media_generation=blk_disk_media_generation(root),
 			.backing_partition=target->device->partition,.params=target->default_key,
 			.key=target->crypto_key,.owned_key=target->owned_crypto_key,
 				.crypto_profile=target->crypto_profile,.crypto_keyslot=target->crypto_keyslot,
@@ -530,7 +530,7 @@ int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	blk_disk_media_transaction_begin(root);
 	if(start!=binding->start||offset!=binding->offset||backing->start_sector!=binding->backing_start||
 		blk_disk_sequence(root)!=binding->backing_diskseq||
-		blk_disk_media_generation(backing)!=binding->backing_media_generation||
+		blk_disk_media_generation(root)!=binding->backing_media_generation||
 		!dm_partition_identity_equal(&backing->partition,&binding->backing_partition)||key!=binding->key||
 		params->iv_offset!=binding->params.iv_offset||params->dun_start!=binding->params.dun_start||
 		params->sector_size!=binding->params.sector_size||params->wrapped_key!=binding->params.wrapped_key||

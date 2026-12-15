@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "bus.h"
@@ -89,7 +90,9 @@ static int start_transaction(struct resize_run *run){
 	if(error)return error;
 	if(fs.blocks!=map.sectors/SECTORS_PER_FS_BLOCK||fs.mapped_blocks!=fs.blocks)return EUCLEAN;
 	if(run->target==fs.blocks)return EALREADY;
-	error=resize_fs_apply(run->bus,map.instance,run->target,&fs,true);
+	/* A grow is checked after GPT and the mapping reach the target. */
+	if(run->target<=fs.mapped_blocks)
+		error=resize_fs_apply(run->bus,map.instance,run->target,&fs,true);
 	if(error)return error;
 	run->intent=(struct userdata_resize_intent){
 		.record={.old_size=fs.blocks,.new_size=run->target,.old_checkpoint=fs.checkpoint},
@@ -171,7 +174,8 @@ static int run_resize(struct resize_run *run){
 			error=resize_dm_length(run->bus,&map,target_sectors);
 			break;
 		case USERDATA_RESIZE_FS:
-			error=resize_fs_apply(run->bus,map.instance,run->target,&fs,false);
+			error=resize_fs_apply(run->bus,map.instance,run->target,&fs,true);
+			if(!error)error=resize_fs_apply(run->bus,map.instance,run->target,&fs,false);
 			break;
 		case USERDATA_CHECK_FS:
 			intent->record.resized_checkpoint=fs.checkpoint;

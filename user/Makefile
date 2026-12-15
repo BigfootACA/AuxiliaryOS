@@ -1,5 +1,5 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
-USERDATA_RESIZE ?=
+USERDATA_RESIZE ?=1
 ifeq ($(USERDATA_RESIZE),1)
 include $(TOPDIR)/user/userdata-resize/Makefile
 endif
