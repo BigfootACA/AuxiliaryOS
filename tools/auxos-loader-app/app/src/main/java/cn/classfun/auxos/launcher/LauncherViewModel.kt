@@ -231,6 +231,13 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             keepDisplay = s.keepDisplay,
             device = s.device,
             module = s.device.kmi?.let { store.module(it) },
+            moduleSrcversion = s.device.kmi?.let {
+                store.moduleSrcversion("modules/$it/kexec-into-auxos.ko")
+            },
+            kernelSha256 = if (store.verifyStored(kernel)) store.sha256(kernel) else null,
+            initramfsSha256 = store.find(ImageKind.Initramfs, s.initramfs)?.let {
+                if (store.verifyStored(it)) store.sha256(it) else null
+            },
             outTree = store.lastTree,
         )
         cancelled = false
@@ -286,13 +293,26 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val CMDLINE_MAX = 2048
+        private const val REQUIRED_CMDLINE_TOKEN = "qcom_ufs.readonly=1"
 
-        private fun loglevelError(c: String): String? {
-            for (token in c.split(Regex("\\s+"))) {
-                if (!token.startsWith("loglevel=")) continue
-                val raw = token.substringAfter("loglevel=")
-                val v = if (raw.isNotEmpty() && raw.all { it in '0'..'9' }) raw.toIntOrNull() else null
-                if (v == null || v !in 0..6) return "loglevel 必须是 0–6"
+        private fun cmdlinePolicyError(c: String): String? {
+            val tokens = c.split(Regex("[\\t-\\r ]+")).filter { it.isNotEmpty() }
+            val readonly = tokens.filter { it.substringBefore('=') == "qcom_ufs.readonly" }
+            if (readonly != listOf(REQUIRED_CMDLINE_TOKEN)) return "必须且只能包含 $REQUIRED_CMDLINE_TOKEN"
+            for (token in tokens) {
+                val key = if (token.length >= 2 && token.substring(0, 2).equals("no", ignoreCase = true))
+                    token.substring(2) else token
+                when {
+                    key == "debug" || key == "verbose" ||
+                        key.startsWith("debug=") || key.startsWith("verbose=") ->
+                        return "不允许 debug 或 verbose 参数"
+                    token.startsWith("loglevel=") -> {
+                        val raw = token.substringAfter('=')
+                        val value = raw.toIntOrNull()
+                        if (raw.isEmpty() || raw.any { it !in '0'..'9' } || value == null || value !in 0..6)
+                            return "loglevel 必须是 0–6"
+                    }
+                }
             }
             return null
         }
@@ -300,7 +320,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         fun cmdlineError(c: String): String? = when {
             c.any { it.code !in 0x20..0x7e && it != '\n' } -> "只能使用 ASCII 字符"
             c.length > CMDLINE_MAX -> "超过 $CMDLINE_MAX 字节"
-            else -> loglevelError(c)
+            else -> cmdlinePolicyError(c)
         }
     }
 }

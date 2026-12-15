@@ -5,6 +5,7 @@
  * reserved-memory nodes it placed, memory it carved out without a node, and
  * buffers it lent away.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -30,29 +31,38 @@ static int read_regs(const void *fdt, int node, int ac, int sc,
 			a = (a << 32) | fdt32_to_cpu(p[i + k]);
 		for (int k = 0; k < sc; k++)
 			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+		if (s && a > UINT64_MAX - s)
+			return -1;
 		out[count++] = (struct region){ a, a + s };
 	}
 	return count;
 }
 
-void collect_regions(struct akl *a, const void *fdt)
+int collect_regions(struct akl *a, const void *fdt)
 {
 	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
-	int node, rm;
+	int node, rm, n;
 
 	fdt_for_each_subnode(node, fdt, 0) {
 		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
 
-		if (type && !strcmp(type, "memory"))
-			a->memory_count += read_regs(fdt, node, root_ac, root_sc,
-						     a->memory + a->memory_count,
-						     MAX_REGIONS - a->memory_count);
+		if (type && !strcmp(type, "memory")) {
+			n = read_regs(fdt, node, root_ac, root_sc,
+				      a->memory + a->memory_count,
+				      MAX_REGIONS - a->memory_count);
+			if (n < 0)
+				return -1;
+			a->memory_count += n;
+		}
 	}
 	for (int i = 0; i < fdt_num_mem_rsv(fdt) && a->reserved_count < MAX_REGIONS; i++) {
 		uint64_t s, z;
 
-		if (!fdt_get_mem_rsv(fdt, i, &s, &z))
+		if (!fdt_get_mem_rsv(fdt, i, &s, &z)) {
+			if (z && s > UINT64_MAX - z)
+				return -1;
 			a->reserved[a->reserved_count++] = (struct region){ s, s + z };
+		}
 	}
 	rm = fdt_path_offset(fdt, "/reserved-memory");
 	if (rm >= 0) {
@@ -63,11 +73,15 @@ void collect_regions(struct akl *a, const void *fdt)
 
 			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
 				continue;
-			a->reserved_count += read_regs(fdt, node, ac, sc,
-						       a->reserved + a->reserved_count,
-						       MAX_REGIONS - a->reserved_count);
+			n = read_regs(fdt, node, ac, sc,
+				      a->reserved + a->reserved_count,
+				      MAX_REGIONS - a->reserved_count);
+			if (n < 0)
+				return -1;
+			a->reserved_count += n;
 		}
 	}
+	return 0;
 }
 
 const char *check_range(struct akl *a, const char *what, uint64_t start, uint64_t end)
@@ -91,14 +105,23 @@ const char *check_range(struct akl *a, const char *what, uint64_t start, uint64_
 	return NULL;
 }
 
+static bool valid_path_component(const char *part)
+{
+	return part && *part && strcmp(part, ".") && strcmp(part, "..") && !strchr(part, '/');
+}
+
 static bool read_u64_file(const char *dir, const char *node, const char *leaf, uint64_t *v)
 {
 	char path[512], buf[64];
 	ssize_t n;
-	int fd;
+	int fd, len;
 
-	snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (!dir || !*dir || !valid_path_component(node) || !valid_path_component(leaf))
+		return false;
+	len = snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
+	if (len < 0 || (size_t)len >= sizeof(path))
+		return false;
+	fd = akl_open_system_regular(path, O_RDONLY);
 	if (fd < 0)
 		return false;
 	n = read(fd, buf, sizeof(buf) - 1);
@@ -217,19 +240,30 @@ int unplaced_dynamic_regions(struct akl *a, const void *fdt)
 /* Top-level "start-end : System RAM" lines of an iomem listing. */
 int read_system_ram(const char *path, struct region *out, int max)
 {
-	FILE *f = fopen(path, "re");
+	int fd = akl_open_system_regular(path, O_RDONLY);
+	FILE *f;
 	char line[256];
 	int count = 0;
 
-	if (!f)
+	if (fd < 0)
 		return -1;
+	f = fdopen(fd, "r");
+	if (!f) {
+		close(fd);
+		return -1;
+	}
 	while (fgets(line, sizeof(line), f) && count < max) {
 		uint64_t s, e;
 
 		if (line[0] == ' ' || !strstr(line, ": System RAM"))
 			continue;
-		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &s, &e) == 2 && e > s)
+		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &s, &e) == 2 && e > s) {
+			if (e == UINT64_MAX) {
+				fclose(f);
+				return -1;
+			}
 			out[count++] = (struct region){ s, e + 1 };
+		}
 	}
 	fclose(f);
 	return count;
@@ -298,12 +332,22 @@ int reserve_gaps(struct akl *a, void *fdt)
 /* A secure-heap buffer is memory lent away from this VM right now. */
 int secure_buffers(const char *bufinfo)
 {
-	FILE *f = fopen(bufinfo, "re");
+	int fd = akl_open_system_regular(bufinfo, O_RDONLY);
+	FILE *f;
 	char line[512];
 	int count = 0;
 
-	if (!f)
+	if (fd == -ENOENT)
 		return 0;
+	if (fd < 0)
+		return fd;
+	f = fdopen(fd, "r");
+	if (!f) {
+		int r = -errno;
+
+		close(fd);
+		return r;
+	}
 	while (fgets(line, sizeof(line), f))
 		if (strstr(line, "secure") && line[0] >= '0' && line[0] <= '9')
 			count++;

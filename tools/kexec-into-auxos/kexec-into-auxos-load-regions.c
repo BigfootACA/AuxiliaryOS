@@ -31,6 +31,8 @@ static int read_regs(const void *fdt, int node, int ac, int sc,
 			a = (a << 32) | fdt32_to_cpu(p[i + k]);
 		for (int k = 0; k < sc; k++)
 			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+		if (s && a > UINT64_MAX - s)
+			return -1;
 		out[count++] = (struct region){ a, a + s };
 	}
 	return count;
@@ -39,24 +41,31 @@ static int read_regs(const void *fdt, int node, int ac, int sc,
 struct region memory[MAX_REGIONS], reserved[MAX_REGIONS];
 int memory_count, reserved_count;
 
-void collect_regions(const void *fdt)
+int collect_regions(const void *fdt)
 {
 	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
-	int node, rm;
+	int node, rm, n;
 
 	fdt_for_each_subnode(node, fdt, 0) {
 		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
 
-		if (type && !strcmp(type, "memory"))
-			memory_count += read_regs(fdt, node, root_ac, root_sc,
-						  memory + memory_count,
-						  MAX_REGIONS - memory_count);
+		if (type && !strcmp(type, "memory")) {
+			n = read_regs(fdt, node, root_ac, root_sc,
+				      memory + memory_count,
+				      MAX_REGIONS - memory_count);
+			if (n < 0)
+				return -1;
+			memory_count += n;
+		}
 	}
 	for (int i = 0; i < fdt_num_mem_rsv(fdt) && reserved_count < MAX_REGIONS; i++) {
 		uint64_t a, s;
 
-		if (!fdt_get_mem_rsv(fdt, i, &a, &s))
+		if (!fdt_get_mem_rsv(fdt, i, &a, &s)) {
+			if (s && a > UINT64_MAX - s)
+				return -1;
 			reserved[reserved_count++] = (struct region){ a, a + s };
+		}
 	}
 	rm = fdt_path_offset(fdt, "/reserved-memory");
 	if (rm >= 0) {
@@ -67,11 +76,15 @@ void collect_regions(const void *fdt)
 
 			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
 				continue;
-			reserved_count += read_regs(fdt, node, ac, sc,
-						    reserved + reserved_count,
-						    MAX_REGIONS - reserved_count);
+			n = read_regs(fdt, node, ac, sc,
+				      reserved + reserved_count,
+				      MAX_REGIONS - reserved_count);
+			if (n < 0)
+				return -1;
+			reserved_count += n;
 		}
 	}
+	return 0;
 }
 
 const char *check_range(const char *what, uint64_t start, uint64_t end)
@@ -231,8 +244,13 @@ int read_system_ram(const char *path, struct region *out, int max)
 
 		if (line[0] == ' ' || !strstr(line, ": System RAM"))
 			continue;
-		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &a, &b) == 2 && b > a)
+		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &a, &b) == 2 && b > a) {
+			if (b == UINT64_MAX) {
+				fclose(f);
+				return -1;
+			}
 			out[count++] = (struct region){ a, b + 1 };
+		}
 	}
 	fclose(f);
 	return count;

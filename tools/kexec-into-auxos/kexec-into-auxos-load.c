@@ -53,39 +53,8 @@
 #include <unistd.h>
 #include <libfdt.h>
 #include "kexec-into-auxos-load.h"
+#include "kexec-into-auxos-policy.h"
 #include "kexec-into-auxos-rtc.h"
-
-static bool bad_loglevel(const char *cmdline)
-{
-	const char *cur = cmdline;
-
-	while (*cur) {
-		const char *end, *value;
-		char *stop;
-		unsigned long number;
-
-		while (*cur == ' ' || *cur == '\t' || *cur == '\n')
-			cur++;
-		if (!*cur)
-			break;
-		end = cur;
-		while (*end && *end != ' ' && *end != '\t' && *end != '\n')
-			end++;
-		if ((size_t)(end - cur) > strlen("loglevel=") &&
-		    !strncmp(cur, "loglevel=", strlen("loglevel="))) {
-			value = cur + strlen("loglevel=");
-			for (const char *scan = value; scan < end; scan++)
-				if (*scan < '0' || *scan > '9')
-					return true;
-			errno = 0;
-			number = strtoul(value, &stop, 10);
-			if (errno || stop != end || number > 6)
-				return true;
-		}
-		cur = end;
-	}
-	return false;
-}
 
 int main(int argc, char **argv)
 {
@@ -107,6 +76,7 @@ int main(int argc, char **argv)
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, kfd;
 	void *fdt;
+	bool planned = false, armed = false;
 
 	while ((opt = getopt(argc, argv, "c:a:e:o:m:b:i:p:k:C:r:Rnfds")) != -1) {
 		switch (opt) {
@@ -168,6 +138,10 @@ int main(int argc, char **argv)
 		fputs("-R needs -a auto and no -r\n", stderr);
 		return 2;
 	}
+	if (ram_mb > (UINT64_MAX >> 20)) {
+		fputs("-r value overflows 64-bit byte size\n", stderr);
+		return 2;
+	}
 	if (auto_place && !ram_mb && !full_mem) {
 		fputs("-a auto needs -r or -R\n", stderr);
 		return 2;
@@ -193,8 +167,9 @@ int main(int argc, char **argv)
 		strcat(full_cmdline, param);
 	}
 	cmdline = full_cmdline;
-	if (bad_loglevel(cmdline)) {
-		fputs("loglevel must be between 0 and 6\n", stderr);
+	if (kexec_auxos_bad_cmdline(cmdline) || !kexec_auxos_has_readonly_token(cmdline)) {
+		fputs("command line needs one qcom_ufs.readonly=1 token; debug/verbose and invalid loglevel are forbidden\n",
+		      stderr);
 		return 2;
 	}
 
@@ -235,7 +210,10 @@ int main(int argc, char **argv)
 		      stderr);
 		return 1;
 	}
-	collect_regions(fdt);
+	if (collect_regions(fdt) < 0) {
+		fputs("FDT memory or reserved-memory range overflows\n", stderr);
+		return 1;
+	}
 	full_room = bitmap_room(iomem);
 	if (strcmp(iomem, "none") && reserve_gaps(fdt, iomem) < 0) {
 		fputs("cannot reserve the gaps Android left\n", stderr);
@@ -245,12 +223,17 @@ int main(int argc, char **argv)
 		/* placeholders of the final size, filled in once the module places */
 		image_addr = initrd_addr = dtb_addr = 0;
 	} else {
+		if (initrd.len > initrd_limit) {
+			fputs("initramfs does not fit below limit\n", stderr);
+			return 1;
+		}
 		initrd_addr = ALIGN_DOWN(initrd_limit - initrd.len, SZ_4K);
 	}
 	chosen = fdt_path_offset(fdt, "/chosen");
 	if (chosen < 0)
 		chosen = fdt_add_subnode(fdt, 0, "chosen");
 	if (chosen < 0 ||
+	    initrd.len > UINT64_MAX - initrd_addr ||
 	    fdt_setprop_string(fdt, chosen, "bootargs", cmdline) ||
 	    set_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
 	    set_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
@@ -270,8 +253,15 @@ int main(int argc, char **argv)
 		fputs("the tree is larger than 2 MB\n", stderr);
 		return 1;
 	}
-	if (!auto_place)
-		dtb_addr = ALIGN_DOWN(initrd_addr, SZ_2M) - SZ_2M;
+	if (!auto_place) {
+		uint64_t initrd_block = ALIGN_DOWN(initrd_addr, SZ_2M);
+
+		if (initrd_block < SZ_2M) {
+			fputs("no 2 MB block below initramfs for tree\n", stderr);
+			return 1;
+		}
+		dtb_addr = initrd_block - SZ_2M;
+	}
 	printf("bootargs  %s\n", cmdline);
 	printf("regions   %d memory, %d reserved\n", memory_count, reserved_count);
 	if (auto_place && dry_run) {
@@ -309,15 +299,28 @@ int main(int argc, char **argv)
 	}
 	static struct kexec_into_auxos_plan plan;	/* large: not on the stack */
 
+	uint64_t fdt_size = fdt_totalsize(fdt);
+
+	if (image_size > UINT64_MAX - (SZ_4K - 1) ||
+	    initrd.len > UINT64_MAX - (SZ_4K - 1) ||
+	    fdt_size > UINT64_MAX - (SZ_4K - 1)) {
+		fputs("payload length overflows page alignment\n", stderr);
+		return 1;
+	}
 	plan.count = 3;
 	plan.range[0].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : image_addr;
 	plan.range[0].len = ALIGN_UP(image_size, SZ_4K);
 	plan.range[1].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : initrd_addr;
 	plan.range[1].len = ALIGN_UP(initrd.len, SZ_4K);
 	plan.range[2].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : dtb_addr;
-	plan.range[2].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K);
+	plan.range[2].len = ALIGN_UP(fdt_size, SZ_4K);
 	if (ram_mb) {
 		/* room for the rewritten /memory */
+		if (ram_mb > (UINT64_MAX >> 20) ||
+		    plan.range[2].len > UINT64_MAX - RAM_TREE_SLACK) {
+			fputs("RAM plan size overflows\n", stderr);
+			return 1;
+		}
 		plan.range[2].len += RAM_TREE_SLACK;
 		plan.ram_want = ram_mb << 20;
 	}
@@ -325,6 +328,10 @@ int main(int argc, char **argv)
 		if (!auto_place) {
 			fputs("-R needs -a auto and no -r\n", stderr);
 			return 2;
+		}
+		if (plan.range[2].len > UINT64_MAX - FULL_TREE_SLACK) {
+			fputs("tree plan size overflows\n", stderr);
+			return 1;
 		}
 		/* room for the unusable-memory bitmap */
 		plan.range[2].len += FULL_TREE_SLACK;
@@ -347,6 +354,7 @@ int main(int argc, char **argv)
 		perror("plan");
 		return 1;
 	}
+	planned = true;
 	if (auto_place) {
 		const char *why;
 
@@ -356,28 +364,25 @@ int main(int argc, char **argv)
 		why = check_image(&image, image_addr, &image_size);
 		if (why) {
 			fprintf(stderr, "the placed Image at %#" PRIx64 ": %s\n", image_addr, why);
-			kia_disarm();
-			return 1;
+			goto disarm_out;
 		}
 		chosen = fdt_path_offset(fdt, "/chosen");
 		if (chosen < 0 ||
+		    initrd.len > UINT64_MAX - initrd_addr ||
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
 			fputs("cannot place the initramfs in /chosen\n", stderr);
-			kia_disarm();
-			return 1;
+			goto disarm_out;
 		}
 		if (ram_mb && (restrict_memory(fdt, tree.len + TREE_ROOM, &plan) ||
 			       ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot rewrite /memory to the claimed RAM\n", stderr);
-			kia_disarm();
-			return 1;
+			goto disarm_out;
 		}
 		if (full_mem && (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg) ||
 				 ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot make room for the full memory map\n", stderr);
-			kia_disarm();
-			return 1;
+			goto disarm_out;
 		}
 		if (full_mem)
 			printf("memory    kept; unusable-memory bitmap %llu bytes at tree offset %#zx, filled in at the jump\n",
@@ -385,8 +390,7 @@ int main(int argc, char **argv)
 		if (check_plan(image_addr, image_size, initrd_addr, initrd.len,
 			       dtb_addr, fdt_totalsize(fdt), skip_checks) ||
 		    (out_path && write_tree(out_path, fdt))) {
-			kia_disarm();
-			return 1;
+			goto disarm_out;
 		}
 	}
 	struct kexec_into_auxos_segment segs[3] = {
@@ -400,12 +404,18 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 3; i++)
 		if (kia_segment(&segs[i], data[i]) < 0) {
 			perror("segment");
-			return 1;
+			goto disarm_out;
 		}
 	if (kia_arm(image_addr, dtb_addr) < 0) {
 		perror("arm");
-		return 1;
+		goto disarm_out;
 	}
+	armed = true;
 	puts("armed: run `setprop sys.powerctl reboot,kexec-into-auxos` to enter AuxOS");
 	return 0;
+
+disarm_out:
+	if (planned && !armed)
+		kia_disarm();
+	return 1;
 }

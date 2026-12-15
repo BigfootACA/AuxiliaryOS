@@ -52,18 +52,19 @@ static int read_adb_keys(const char *path, struct blob *b)
 	struct stat st;
 	size_t got = 0;
 	ssize_t n = 0;
-	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+#ifdef AKL_HOST_TEST
+	uid_t owner = akl_system_owner();
+#else
+	uid_t owner = 1000; /* Android's system account owns /data/misc/adb. */
+#endif
+	int fd = akl_open_regular(path, O_RDONLY, owner);
 
 	if (fd < 0)
-		return -errno;
+		return fd;
 	if (fstat(fd, &st) < 0) {
 		n = -errno;
 		close(fd);
 		return n;
-	}
-	if (!S_ISREG(st.st_mode)) {
-		close(fd);
-		return -EINVAL;
 	}
 	if (st.st_size > AKL_ADB_KEYS_MAX) {
 		close(fd);

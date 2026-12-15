@@ -43,7 +43,8 @@ MODULE_PARM_DESC(keep_watchdog,
 char *skip_shutdown;
 module_param(skip_shutdown, charp, 0400);
 MODULE_PARM_DESC(skip_shutdown,
-		 "debug: comma-separated platform drivers whose shutdown hook is dropped before device_shutdown(); qcom_scm's sets download mode NODUMP and halts the SPMI PMIC arbiter");
+		 "debug: comma-separated platform drivers whose shutdown hook is dropped before "
+		 "device_shutdown(); qcom_scm's sets download mode NODUMP and halts the SPMI PMIC arbiter");
 
 static bool fail_after_shutdown;
 module_param(fail_after_shutdown, bool, 0400);

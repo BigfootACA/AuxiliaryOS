@@ -19,8 +19,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include "akl-internal.h"
+#include "kexec-into-auxos-policy.h"
 
 #define KPTR_RESTRICT "/proc/sys/kernel/kptr_restrict"
 
@@ -57,13 +59,19 @@ static void free_ksyms(struct ksyms *s)
 	free(s->v);
 }
 
-static int load_kallsyms(const char *path, struct ksyms *s)
+static int load_kallsyms(const char *path, struct ksyms *s, uid_t owner)
 {
-	FILE *f = fopen(path, "re");
+	int fd = akl_open_regular(path, O_RDONLY, owner);
+	FILE *f;
 	char line[512];
 
-	if (!f)
+	if (fd < 0)
 		return -1;
+	f = fdopen(fd, "r");
+	if (!f) {
+		close(fd);
+		return -1;
+	}
 	while (fgets(line, sizeof(line), f)) {
 		unsigned long long a;
 		char type, name[256];
@@ -124,7 +132,7 @@ struct kptr_saved {
 static void lower_kptr_restrict(struct kptr_saved *s)
 {
 	ssize_t n;
-	int fd = open(KPTR_RESTRICT, O_RDONLY | O_CLOEXEC);
+	int fd = akl_open_system_regular(KPTR_RESTRICT, O_RDONLY);
 
 	s->old[0] = 0;
 	s->lowered = false;
@@ -137,7 +145,7 @@ static void lower_kptr_restrict(struct kptr_saved *s)
 	s->old[n] = 0;
 	if (s->old[0] == '0')
 		return;
-	fd = open(KPTR_RESTRICT, O_WRONLY | O_CLOEXEC);
+	fd = akl_open_system_regular(KPTR_RESTRICT, O_WRONLY);
 	if (fd < 0)
 		return;
 	s->lowered = write(fd, "0", 1) == 1;
@@ -152,7 +160,7 @@ static void restore_kptr_restrict(struct kptr_saved *s)
 	if (!s->lowered)
 		return;
 	s->lowered = false;
-	fd = open(KPTR_RESTRICT, O_WRONLY | O_CLOEXEC);
+	fd = akl_open_system_regular(KPTR_RESTRICT, O_WRONLY);
 	if (fd >= 0) {
 		(void)!write(fd, s->old, strlen(s->old));
 		close(fd);
@@ -166,10 +174,11 @@ static bool in_file(uint64_t offset, uint64_t size, size_t len)
 }
 
 int akl_insmod(const char *module, const char *params, const char *kallsyms,
-	       akl_log_fn log, void *ctx)
+	       uid_t owner, const char *expected_sha256, akl_log_fn log, void *ctx)
 {
 	struct ksyms syms = { 0 };
 	unsigned char *buf = NULL;
+	uint8_t digest[32];
 	size_t len = 0;
 	int missing = 0, r, ret = AKL_FAIL;
 	Elf64_Ehdr *eh;
@@ -177,6 +186,10 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 
 	if (!module) {
 		akl_logf(log, ctx, AKL_ERROR, "no module given");
+		return AKL_USAGE;
+	}
+	if (!expected_sha256 || !akl_hex_is_sha256(expected_sha256)) {
+		akl_logf(log, ctx, AKL_ERROR, "missing or invalid module digest metadata");
 		return AKL_USAGE;
 	}
 #ifdef AKL_HOST_TEST
@@ -187,16 +200,40 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	{
 		struct kptr_saved saved __attribute__((cleanup(restore_kptr_restrict)));
 
-		lower_kptr_restrict(&saved);
-		r = load_kallsyms(kallsyms ? kallsyms : "/proc/kallsyms", &syms);
+	if (kallsyms) {
+			r = load_kallsyms(kallsyms, &syms, akl_system_owner());
+		} else {
+			lower_kptr_restrict(&saved);
+			r = load_kallsyms("/proc/kallsyms", &syms, 0);
+		}
 	}
 	if (r || !syms.n) {
 		akl_logf(log, ctx, AKL_ERROR, "cannot read /proc/kallsyms");
 		goto out;
 	}
-	r = akl_read_file(module, (void **)&buf, &len);
+	if (!expected_sha256 || !akl_hex_is_sha256(expected_sha256)) {
+		akl_logf(log, ctx, AKL_ERROR, "module digest metadata is missing or invalid");
+		ret = AKL_USAGE;
+		goto out;
+	}
+	r = akl_read_file(module, (void **)&buf, &len, owner ? owner : geteuid());
 	if (r) {
-		akl_logf(log, ctx, AKL_ERROR, "%s: %s", module, strerror(-r));
+		akl_logf(log, ctx, AKL_ERROR, "%s: unreadable owned file: %s", module,
+			 strerror(-r));
+		goto out;
+	}
+	if (akl_verify_sha256(buf, len, expected_sha256)) {
+		akl_logf(log, ctx, AKL_ERROR, "%s: sha256 mismatch", module);
+		goto out;
+	}
+	if (akl_sha256(buf, len, digest)) {
+		akl_logf(log, ctx, AKL_ERROR, "%s: cannot calculate sha256", module);
+		goto out;
+	}
+	if (kexec_auxos_bad_cmdline(params ? params : "")) {
+		akl_logf(log, ctx, AKL_ERROR,
+			 "module parameters contain debug/verbose or invalid loglevel");
+		ret = AKL_USAGE;
 		goto out;
 	}
 	eh = (Elf64_Ehdr *)buf;

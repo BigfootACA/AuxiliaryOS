@@ -149,14 +149,29 @@ attributes in `kexec-into-auxos.h`; `GENL_NAMSIZ` leaves a family name 15
 characters, too few for the full name). The loader carries a small client of
 its own, so it stays static and needs no libnl.
 
-| Command | Does |
-|---|---|
-| `PLAN` | declares every destination (one `DEST` nest each, in order: address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping. A `DEST` without `START` has the module place it (3.4), clear of the `AVOID` ranges the loader passes and of every `/reserved-memory` placement; the reply gives each destination's address and any claimed RAM |
-| `SEGMENT` | reads one declared destination's bytes from the file descriptor in `FD`, from offset 0 (the loader passes a memfd), into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page. Only a regular file is read (a memfd is one): a pipe, socket or device, which could block the read with the lock held, or a descriptor `kernel_read()` would warn about, is refused with `EBADF` |
-| `ARM` | checks every destination filled, claims and checks every destination page (4.2), builds the trampoline, its identity table and an empty table, records the entry and tree addresses |
-| `DISARM` | frees everything |
-| `RESERVED` | returns the running kernel's `reserved_mem` placement of a `/reserved-memory` node by name; the name is at most 63 bytes, the range page aligned and not wrapping |
-| `GET` | returns whether the module is idle, holds a plan or is armed (`kexec-into-auxos-load -s`) |
+Netlink commands:
+
+- `PLAN`: declares every destination (one `DEST` nest each, in order: address 4K
+  aligned, length) before any page is allocated; each inside one memblock memory
+  region, none overlapping. A `DEST` without `START` has the module place it
+  (3.4), clear of the `AVOID` ranges the loader passes and of every
+  `/reserved-memory` placement; the reply gives each destination's address and
+  any claimed RAM.
+- `SEGMENT`: reads one declared destination's bytes from the file descriptor in
+  `FD`, from offset 0 (the loader passes a memfd), into pages of the module's
+  own, once; the rest of the destination (an Image's BSS) is copied from a zero
+  page. Only a regular file is read (a memfd is one): a pipe, socket or device,
+  which could block the read with the lock held, or a descriptor `kernel_read()`
+  would warn about, is refused with `EBADF`.
+- `ARM`: checks every destination filled, claims and checks every destination
+  page (4.2), builds the trampoline, its identity table and an empty table,
+  records the entry and tree addresses.
+- `DISARM`: frees everything.
+- `RESERVED`: returns the running kernel's `reserved_mem` placement of a
+  `/reserved-memory` node by name; the name is at most 63 bytes, the range page
+  aligned and not wrapping.
+- `GET`: returns whether the module is idle, holds a plan or is armed
+  (`kexec-into-auxos-load -s`).
 
 Every command needs `CAP_SYS_ADMIN` of both the socket's opener and the
 sender (`netlink_capable()`), so a passed socket does not hand out the
@@ -180,13 +195,23 @@ the trampoline reads is overwritten before it is read; all lie below 2^39.
 
 Debug module parameters (revision 4), none needed for a normal jump:
 
-| Parameter | Does |
-|---|---|
-| `trigger=CMD` | the reboot command that jumps (default `kexec-into-auxos`). `qcom_dload` makes Android's dload reboot notifier keep dump mode on, so a crash in AuxOS goes through XBL's dump path (6.3) |
-| `keep_watchdog=1` | the trampoline leaves the Gunyah watchdog on: a hang in AuxOS ends in a bite |
-| `skip_shutdown=DRV,...` | clears the named platform drivers' shutdown hooks before `device_shutdown()`. `qcom_scm`'s sets download mode NODUMP and halts the SPMI PMIC arbiter; `msm_drm`'s turns the display off. The module warns at load which hooks the jump will skip |
+- `trigger=CMD`: the reboot command that jumps (default `kexec-into-auxos`).
+  `qcom_dload` makes Android's dload reboot notifier keep dump mode on, so a
+  crash in AuxOS goes through XBL's dump path (6.3).
+- `keep_watchdog=1`: the trampoline leaves the Gunyah watchdog on: a hang in
+  AuxOS ends in a bite.
+- `skip_shutdown=DRV,...`: clears the named platform drivers' shutdown hooks
+  before `device_shutdown()`. `qcom_scm`'s sets download mode NODUMP and halts
+  the SPMI PMIC arbiter; `msm_drm`'s turns the display off. The module warns at
+  load which hooks the jump will skip.
 
 ### 3.3 The loader
+
+The loader refuses bare `debug`, `verbose`, `nodebug`, and `noverbose` tokens,
+including their `=` forms, and accepts `loglevel` only as an integer from 0 to
+6. It also requires exactly one `qcom_ufs.readonly=1` token so Android never
+mounts the source UFS writable while AuxOS inherits the device. Auto placement
+requires either `-r` or `-R`; an unfiltered `/memory` handover is rejected.
 
 `kexec-into-auxos-load -c CMDLINE IMAGE INITRAMFS` (as root):
 
@@ -513,7 +538,7 @@ runs (section 7) do not count for the new code.
 | Stage | What | Pass |
 |---|---|---|
 | P0 | host: `tests/host-test.sh` | 32/32 (done on `45a9245ac`) |
-| P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals from the module with `-f -a`: into a pinned non-CMA dynamic node gives `EADDRINUSE`, into `linux,cma` gives `EBUSY`; a plan outside memory gives `ERANGE` | each as stated |
+| P1 | no jump: load, plan/stream/arm/disarm/rmmod, close-before-arm, `-f -a` refusals (`EADDRINUSE`/`EBUSY`/`ERANGE`) | each as stated |
 | P2a | `fail_after_shutdown=1`, then reboot,kexec-into-auxos | the "emergency restart" line on the console or pstore; Android back; no jump |
 | P2b | jump into `hello.Image` (turns the watchdog off, waits N s, PSCI reset) | the reset comes after N s, not at 30 s |
 | P3 | on the device: `kexec-into-auxos-load -n -o tree.dtb` | the pins and gaps as on the host; no refusal; `/chosen` as 3.3 |
@@ -631,7 +656,7 @@ the load only. Logs and tools: `agents/qcs7790/y700-kexec/`.
 | P3 | + both `gpi-dma` disabled | 1.94 s | starting `remoteproc-adsp`, which Android left running |
 | P4 | + spss/adsp/cdsp/soccp disabled | no bite, black screen, no USB | (hard reset, no log) |
 | P5 | + forced lockup at 40 s | 1.1 s | SEA clearing a page Android had lent away (3.5) |
-| P6 | + `-r 1024` | userspace, `login:` at ~40 s | display: 23 MB coherent scanout above 4 GB failed; USB: eUSB2 PHY deferred (this AuxOS lacks the tablet's USB support) |
+| P6 | + `-r 1024` | userspace, `login:` at ~40 s | display: 23 MB scanout >4 GB failed; USB: eUSB2 PHY deferred |
 | P9 | `-r 1024`, low memory first | userspace | DSI dual-link start `EBUSY` after Android's display shutdown |
 | P10 | + `skip_shutdown=msm_drm`, screen on | userspace | `qcom-mdss` probe `EBUSY` on the running display |
 

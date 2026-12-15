@@ -96,7 +96,9 @@ interface ILoader {
     fun insmod(module: String, params: String?, sink: ILogSink?): Int
     fun load(
         image: String,
+        imageSha256: String?,
         initramfs: String?,
+        initramfsSha256: String?,
         adbKeys: String?,
         cmdline: String,
         outTree: String?,
@@ -126,7 +128,9 @@ object FakeLoader : ILoader {
     }
     override fun load(
         image: String,
+        imageSha256: String?,
         initramfs: String?,
+        initramfsSha256: String?,
         adbKeys: String?,
         cmdline: String,
         outTree: String?,
@@ -265,11 +269,14 @@ fun main() {
             kernel = kernel,
             initramfs = null,
             adbKeys = false,
-            cmdline = "loglevel=6",
+            cmdline = "qcom_ufs.readonly=1 loglevel=6",
             fullMem = true,
             keepDisplay = true,
             device = DeviceInfo("6.6.127-android15-8", "android15-6.6"),
             module = module,
+            moduleSrcversion = "test-srcversion",
+            kernelSha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+            initramfsSha256 = null,
             outTree = null,
         )
 

@@ -133,6 +133,12 @@ int set_plan(struct kexec_into_auxos_plan *plan)
 	if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE &&
 	    !(plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM))
 		return -EINVAL;
+	if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE && plan->ram_want)
+		return -EINVAL;
+	for (unsigned int i = 0; i < plan->count; i++)
+		if (plan->range[i].dest == KEXEC_INTO_AUXOS_DEST_AUTO &&
+		    !plan->ram_want && !(plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM))
+			return -EINVAL;
 	full_mem = plan->flags & KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
 	late = plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE;
 	full_mem_avoid_n = full_mem ? plan->avoid_count : 0;

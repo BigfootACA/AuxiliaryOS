@@ -44,13 +44,15 @@ class BootRunner(private val context: Context) {
          * init stops services and calls reboot(2) with the trigger.
          */
         const val JUMP = "svc power reboot $TRIGGER"
-        /** a vendor kernel's camera reserve pool: 0 frees what it holds */
+        /** a platform camera reserve pool: 0 frees what it holds */
         const val RESERVE_POOL = "/sys/kernel/reserve_pool/enable"
-        /** a vendor kernel's reclaim page pool: efficiency 0 stops refills, cleanup frees it */
+        /** a platform reclaim pool: efficiency 0 stops refills, cleanup frees it */
         const val MI_RECLAIM = "/sys/kernel/mi_reclaim/info"
         /** the pids of every process holding a Gunyah VM open (a VMM such as qcrosvm) */
         const val FIND_VMS = "vms=; for p in /proc/[0-9]*; do " +
-            "if ls -l \$p/fd 2>/dev/null | grep -q anon_inode:gunyah-vm; then vms=\"\$vms \${p#/proc/}\"; fi; done"
+            "if ls -l \$p/fd 2>/dev/null | grep -q anon_inode:gunyah-vm && " +
+            "tr '\\0' ' ' < \$p/cmdline 2>/dev/null | grep -qE '(^|/)qcrosvm( |$)'; then " +
+            "vms=\"\$vms \${p#/proc/}\"; fi; done"
         /** up to 10 s for those processes to exit: their VM is stopped and reclaimed on the way out */
         const val WAIT_VMS = "for i in \$(seq 100); do left=; for v in \$vms; do " +
             "if [ -d /proc/\$v ]; then left=1; fi; done; if [ -z \"\$left\" ]; then break; fi; sleep 0.1; done"
@@ -59,9 +61,9 @@ class BootRunner(private val context: Context) {
         const val DROP_TRACE = "for i in $TRACEFS/instances/*; do if [ -d \"\$i\" ]; then " +
             "rmdir \"\$i\" 2>/dev/null || echo 1 > \"\$i/buffer_size_kb\"; fi; done; " +
             "if [ -w $TRACEFS/buffer_size_kb ]; then echo 1 > $TRACEFS/buffer_size_kb; fi"
-        /** every PCI function bound to a driver, bridges (class 0x0604) aside, unbound */
+        /** every PCI function bound to a driver, bridges and storage aside, unbound */
         const val UNBIND_PCI = "for d in /sys/bus/pci/devices/*; do " +
-            "case \$(cat \$d/class) in 0x0604*) continue;; esac; " +
+		    "class=\$(cat \$d/class); case \$class in 0x0604*|0x01*) continue;; esac; " +
             "if [ -e \$d/driver ]; then echo \${d##*/} > \$d/driver/unbind; fi; done"
     }
 
@@ -76,6 +78,9 @@ class BootRunner(private val context: Context) {
         val device: DeviceInfo,
         /** the module for this kernel's GKI generation, null when none ships */
         val module: File?,
+        val moduleSrcversion: String?,
+        val kernelSha256: String?,
+        val initramfsSha256: String?,
         val outTree: File?,
     )
 
@@ -87,6 +92,8 @@ class BootRunner(private val context: Context) {
     }
 
     class Failed(message: String) : Exception(message)
+
+    private fun validDigest(value: String?) = value != null && value.matches(Regex("[0-9a-f]{64}"))
 
     /**
      * Runs the steps up to the jump. [canJump] is asked once armed: false
@@ -101,6 +108,10 @@ class BootRunner(private val context: Context) {
         val kmi = plan.device.kmi ?: throw Failed("不是 GKI 内核：${plan.device.kernelRelease}")
         val module = plan.module?.takeIf { it.isFile } ?: throw Failed("没有适用于 $kmi 的内核模块")
         if (!plan.kernel.isFile) throw Failed("找不到内核镜像")
+        if (!validDigest(plan.kernelSha256) ||
+            (plan.initramfs != null && !validDigest(plan.initramfsSha256)) ||
+            plan.moduleSrcversion.isNullOrBlank()
+        ) throw Failed("APK asset digest is missing")
         listener.log("kmi $kmi, module ${module.name}", false)
         currentCoroutineContext().ensureActive()
 
@@ -118,17 +129,19 @@ class BootRunner(private val context: Context) {
         try {
             // a plan left armed by an earlier run would refuse this one (EBUSY)
             if (Root.sh("[ -d $MODULE_DIR ]").ok)
-                withContext(Dispatchers.IO) { loader.disarm(sink) }
+                withContext(NonCancellable + Dispatchers.IO) { loader.disarm(sink) }
 
             listener.step(STEP_MODULE)
-            loadModule(loader, sink, module, plan.keepDisplay, listener)
+            loadModule(loader, sink, module, plan.keepDisplay, plan.moduleSrcversion ?: "", listener)
             currentCoroutineContext().ensureActive()
 
             listener.step(STEP_IMAGES)
             val r = withContext(Dispatchers.IO) {
                 loader.load(
                     plan.kernel.absolutePath,
+                    plan.kernelSha256,
                     plan.initramfs?.absolutePath,
+                    plan.initramfsSha256,
                     if (plan.adbKeys) ANDROID_ADB_KEYS else null,
                     plan.cmdline,
                     plan.outTree?.absolutePath,
@@ -144,7 +157,7 @@ class BootRunner(private val context: Context) {
             listener.step(STEP_JUMP)
             // full-memory mode hands AuxOS every page Android provably owns at
             // the jump: write back, drop the page cache and compact first. A
-            // vendor kernel keeps a camera reserve pool and a reclaim page pool
+            // some platforms keep camera reserve and reclaim pools
             // allocated; turned off, their pages go back to the free lists. A
             // Gunyah VM keeps the memory lent to it until its VMM exits: end each
             // VMM, so its driver stops the VM and takes that memory back. The
@@ -157,7 +170,7 @@ class BootRunner(private val context: Context) {
             if (plan.fullMem) {
                 Root.sh(
                     FIND_VMS,
-                    "if [ -n \"\$vms\" ]; then kill \$vms; fi",
+                    "if [ -n \"\$vms\" ]; then kill -TERM \$vms; fi",
                     WAIT_VMS,
                     "sync",
                     "if [ -w $RESERVE_POOL ]; then echo 0 > $RESERVE_POOL; fi",
@@ -167,7 +180,11 @@ class BootRunner(private val context: Context) {
                     "echo 3 > /proc/sys/vm/drop_caches",
                     "echo 1 > /proc/sys/vm/compact_memory",
                 )
-                listener.log("vm: VMs stopped, synced, vendor pools off, tracing dropped, PCI drivers unbound, caches dropped, memory compacted", false)
+                listener.log(
+                    "vm: qcrosvm VMMs stopped to reclaim guest-lent RAM; synced, vendor pools off, " +
+                        "tracing dropped, non-storage PCI drivers unbound, caches dropped, memory compacted",
+                    false,
+                )
             }
             listener.log("reboot: framework reboot, $TRIGGER", false)
             listener.beforeJump()
@@ -195,16 +212,18 @@ class BootRunner(private val context: Context) {
         sink: ILogSink,
         module: File,
         keepDisplay: Boolean,
+        moduleSrcversion: String,
         listener: Listener,
     ) {
         // qcom_scm's shutdown hook sets download mode NODUMP and halts the SPMI
         // PMIC arbiter AuxOS needs; msm_drm's turns the panel off
         val want = if (keepDisplay) "qcom_scm,msm_drm" else "qcom_scm"
         val p = "/sys/module/$MODULE_NAME/parameters"
-        val state = Root.sh("[ -d $MODULE_DIR ] && cat $p/skip_shutdown $p/trigger")
+        val state = Root.sh("[ -d $MODULE_DIR ] && cat $p/skip_shutdown $p/trigger $MODULE_DIR/srcversion")
         val have = state.out.map { it.trim() }
+        val wantedState = listOf(want, TRIGGER, moduleSrcversion)
         // a module loaded for something else (another trigger) would ignore our reboot command
-        if (state.ok && have == listOf(want, TRIGGER)) {
+        if (state.ok && have == wantedState) {
             listener.log("kexec-into-auxos: already loaded", false)
             return
         }
@@ -215,7 +234,9 @@ class BootRunner(private val context: Context) {
             if (!rm.ok) throw Failed("无法卸载旧的内核模块：${rm.err.joinToString(" ")}")
         }
         val params = "skip_shutdown=$want"
-        val r = withContext(Dispatchers.IO) { loader.insmod(module.absolutePath, params, sink) }
+        val r = withContext(Dispatchers.IO) {
+            loader.insmod(module.absolutePath, params, sink)
+        }
         if (r != NativeLoader.OK) throw Failed("内核模块载入失败（$r）")
         // init_module() returns once the netlink family is registered: no node to wait for
         if (!Root.sh("[ -d $MODULE_DIR ]").ok) throw Failed("$MODULE_NAME 没有载入")

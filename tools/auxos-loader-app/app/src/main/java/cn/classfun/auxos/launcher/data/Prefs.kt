@@ -42,4 +42,8 @@ class Prefs(context: Context) {
     var builtinUnpacked: String?
         get() = sp.getString("builtin_unpacked", null)
         set(v) = sp.edit { putString("builtin_unpacked", v) }
+
+    fun setImportedDigest(path: String, digest: String) = sp.edit { putString("asset_digest:$path", digest) }
+
+    fun importedDigest(path: String): String? = sp.getString("asset_digest:$path", null)
 }

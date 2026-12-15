@@ -7,10 +7,12 @@
  * unusable-memory bitmap the module fills in at the jump.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <libfdt.h>
 #include "akl-internal.h"
 
@@ -19,44 +21,78 @@
 #define UNUSABLE_PROP "auxiliaryos,unusable-memory"
 #define HANDOVER_PROP "auxiliaryos,kexec-handover"
 
+static int open_param_stream(const char *path, FILE **out)
+{
+	int fd = akl_open_system_regular(path, O_RDONLY);
+	FILE *f;
+
+	if (fd == -ENOENT) {
+		*out = NULL;
+		return 0;
+	}
+	if (fd < 0)
+		return fd;
+	f = fdopen(fd, "r");
+	if (!f) {
+		int r = -errno;
+
+		close(fd);
+		return r;
+	}
+	*out = f;
+	return 0;
+}
+
 /*
  * The value the bootloader gave Android for KEY: a "KEY=value" token of
  * /proc/cmdline, or a `KEY = "value"` line of /proc/bootconfig.
+ * Returns 1 when found, 0 when absent, or -errno on an unsafe/unreadable file.
  */
-static bool boot_param(const struct akl_options *o, const char *key, char *out, size_t size)
+static int boot_param(const struct akl_options *o, const char *key, char *out, size_t size)
 {
 	char buf[8192], *tok, *save;
 	size_t klen = strlen(key);
-	FILE *f;
+	FILE *f = NULL;
+	int r;
 
-	if (strcmp(o->proc_cmdline, "none") && (f = fopen(o->proc_cmdline, "re"))) {
-		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	if (strcmp(o->proc_cmdline, "none")) {
+		r = open_param_stream(o->proc_cmdline, &f);
+		if (r < 0)
+			return r;
+		if (f) {
+			size_t n = fread(buf, 1, sizeof(buf) - 1, f);
 
-		fclose(f);
-		buf[n] = 0;
-		for (tok = strtok_r(buf, " \n", &save); tok; tok = strtok_r(NULL, " \n", &save))
-			if (!strncmp(tok, key, klen) && tok[klen] == '=') {
-				snprintf(out, size, "%s", tok);
-				return true;
-			}
-	}
-	if (strcmp(o->proc_bootconfig, "none") && (f = fopen(o->proc_bootconfig, "re"))) {
-		while (fgets(buf, sizeof(buf), f)) {
-			char *eq = strstr(buf, " = \""), *end;
-
-			if (!eq || (size_t)(eq - buf) != klen || strncmp(buf, key, klen))
-				continue;
-			eq += 4;
-			end = strchr(eq, '"');
-			if (end)
-				*end = 0;
-			snprintf(out, size, "%s=%s", key, eq);
 			fclose(f);
-			return true;
+			buf[n] = 0;
+			for (tok = strtok_r(buf, " \n", &save); tok; tok = strtok_r(NULL, " \n", &save))
+				if (!strncmp(tok, key, klen) && tok[klen] == '=') {
+					snprintf(out, size, "%s", tok);
+					return 1;
+				}
 		}
-		fclose(f);
 	}
-	return false;
+	if (strcmp(o->proc_bootconfig, "none")) {
+		r = open_param_stream(o->proc_bootconfig, &f);
+		if (r < 0)
+			return r;
+		if (f) {
+			while (fgets(buf, sizeof(buf), f)) {
+				char *eq = strstr(buf, " = \""), *end;
+
+				if (!eq || (size_t)(eq - buf) != klen || strncmp(buf, key, klen))
+					continue;
+				eq += 4;
+				end = strchr(eq, '"');
+				if (end)
+					*end = 0;
+				snprintf(out, size, "%s=%s", key, eq);
+				fclose(f);
+				return 1;
+			}
+			fclose(f);
+		}
+	}
+	return 0;
 }
 
 /* The bootloader's parameters AuxOS reads, as Android got them. */
@@ -67,9 +103,16 @@ int build_cmdline(struct akl *a, char *out, size_t size)
 	snprintf(out, size, "%s", o->cmdline);
 	for (int i = 0; i < o->key_count && i < AKL_MAX_KEYS; i++) {
 		char param[512];
+		int r;
 
-		if (!o->keys[i] || strstr(o->cmdline, o->keys[i]) ||
-		    !boot_param(o, o->keys[i], param, sizeof(param)))
+		if (!o->keys[i] || strstr(o->cmdline, o->keys[i]))
+			continue;
+		r = boot_param(o, o->keys[i], param, sizeof(param));
+		if (r < 0) {
+			err(a, "cannot read bootloader parameters: %s", strerror(-r));
+			return -1;
+		}
+		if (!r)
 			continue;
 		if (strlen(out) + strlen(param) + 2 >= size) {
 			err(a, "the command line is too long");
@@ -123,19 +166,17 @@ int set_initrd(void *fdt, int chosen, uint64_t start, size_t len)
 		fdt_delprop(fdt, chosen, "linux,initrd-end");
 		return 0;
 	}
+	if (len > UINT64_MAX - start)
+		return -1;
 	return fdt_setprop_u64(fdt, chosen, "linux,initrd-start", start) ||
 	       fdt_setprop_u64(fdt, chosen, "linux,initrd-end", start + len);
 }
 
 int write_tree(struct akl *a, const char *path, const void *fdt)
 {
-	FILE *f = fopen(path, "wbe");
-
-	if (!f || fwrite(fdt, fdt_totalsize(fdt), 1, f) != 1 || fclose(f)) {
-		err(a, "%s: %s", path, strerror(errno));
-		return -1;
-	}
-	return 0;
+	int r = akl_write_file_atomic(path, fdt, fdt_totalsize(fdt), a->file_owner);
+	if (r) err(a, "%s: %s", path, strerror(-r));
+	return r;
 }
 
 static int cmp_region(const void *a, const void *b)
@@ -232,14 +273,28 @@ size_t bitmap_room(const char *iomem)
 	ram = calloc(MAX_REGIONS, sizeof(*ram));
 	if (ram && strcmp(iomem, "none"))
 		n = read_system_ram(iomem, ram, MAX_REGIONS);
-	for (int i = 0; i < n; i++)
-		pages += (ram[i].end - ram[i].start + 4095) / 4096;
+	for (int i = 0; i < n; i++) {
+		uint64_t span, rpages;
+
+		if (ram[i].end <= ram[i].start)
+			continue;
+		span = ram[i].end - ram[i].start;
+		rpages = span / 4096 + ((span % 4096) ? 1 : 0);
+		if (rpages > UINT64_MAX - pages) {
+			free(ram);
+			return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+		}
+		pages += rpages;
+	}
 	free(ram);
 	if (n <= 0)
 		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
-	room = KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096;
-	if (room > KEXEC_INTO_AUXOS_BITMAP_BYTES)
+	if (pages > UINT64_MAX - 7)
 		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+	room = (pages + 7) / 8;
+	if (room > KEXEC_INTO_AUXOS_BITMAP_BYTES - KEXEC_INTO_AUXOS_BITMAP_HEADER - 4096)
+		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+	room += KEXEC_INTO_AUXOS_BITMAP_HEADER + 4096;
 	return ALIGN_UP(room, 4);
 }
 

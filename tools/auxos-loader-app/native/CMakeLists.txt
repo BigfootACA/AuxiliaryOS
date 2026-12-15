@@ -42,10 +42,23 @@ target_include_directories(akl_fdt PUBLIC ${FDT_DIR})
 set_target_properties(akl_fdt PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # the loader's parts: akl-internal.h says what each holds
-set(AKL_SRCS auxkexec-load.c adb-keys.c regions.c tree.c payload.c insmod.c ${KIA_DIR}/kexec-into-auxos-genl.c)
+set(AKL_SRCS auxkexec-load.c adb-keys.c regions.c tree.c payload.c insmod.c digest.c
+	${KIA_DIR}/kexec-into-auxos-genl.c)
+set(MBEDTLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../libs/mbedtls)
+add_library(akl_sha256 STATIC
+	${MBEDTLS_DIR}/upstream/library/sha256.c
+	${MBEDTLS_DIR}/upstream/library/platform_util.c
+	${MBEDTLS_DIR}/upstream/library/platform.c)
+target_include_directories(akl_sha256 PUBLIC
+	${MBEDTLS_DIR}/upstream/include
+	${MBEDTLS_DIR}/upstream/library
+	${MBEDTLS_DIR}/config/include)
+target_compile_definitions(akl_sha256 PUBLIC MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_config.h")
 add_library(auxkexec_load SHARED ${AKL_SRCS})
-target_include_directories(auxkexec_load PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${KIA_DIR})
-target_link_libraries(auxkexec_load PRIVATE akl_fdt)
+target_include_directories(auxkexec_load PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${KIA_DIR}
+	${MBEDTLS_DIR}/upstream/include ${MBEDTLS_DIR}/config/include ${KIA_DIR})
+target_compile_definitions(auxkexec_load PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_config.h")
+target_link_libraries(auxkexec_load PRIVATE akl_fdt akl_sha256)
 target_compile_definitions(auxkexec_load PRIVATE AKL_VERSION="${AKL_VERSION}")
 if(AKL_HOST_TEST)
 	target_compile_definitions(auxkexec_load PRIVATE AKL_HOST_TEST)
@@ -73,8 +86,11 @@ if(AKL_CLI)
 		# sources in. It ships in the APK's lib/ (the only place an app may run
 		# a file from), where everything is named lib*.so: libauxkexec-load.cli.so
 		add_executable(auxkexec_load_cli cli.c ${AKL_SRCS})
-		target_link_libraries(auxkexec_load_cli PRIVATE akl_fdt)
+		target_link_libraries(auxkexec_load_cli PRIVATE akl_fdt akl_sha256)
 		target_compile_definitions(auxkexec_load_cli PRIVATE AKL_VERSION="${AKL_VERSION}")
+		target_compile_definitions(auxkexec_load_cli PRIVATE MBEDTLS_CONFIG_FILE="mbedtls/mbedtls_config.h")
+		target_include_directories(auxkexec_load_cli PRIVATE
+			${MBEDTLS_DIR}/upstream/include ${MBEDTLS_DIR}/config/include)
 		set_target_properties(auxkexec_load_cli PROPERTIES
 			OUTPUT_NAME auxkexec-load.cli PREFIX lib SUFFIX .so)
 	else()
@@ -87,5 +103,8 @@ if(AKL_CLI)
 			INSTALL_RPATH "$ORIGIN")
 	endif()
 	target_include_directories(auxkexec_load_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${KIA_DIR})
+	if(AKL_HOST_TEST)
+		target_compile_definitions(auxkexec_load_cli PRIVATE AKL_HOST_TEST)
+	endif()
 	target_compile_options(auxkexec_load_cli PRIVATE -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter)
 endif()

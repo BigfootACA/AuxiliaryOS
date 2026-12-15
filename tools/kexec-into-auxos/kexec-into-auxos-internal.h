@@ -128,25 +128,25 @@ static inline bool overlaps(u64 a0, u64 a1, u64 b0, u64 b1)
 }
 
 /* kexec-into-auxos-stage.c */
-void free_all(void);
-int set_plan(struct kexec_into_auxos_plan *plan);
-int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src);
-int do_arm(const struct kexec_into_auxos_arm *req);
-void *staged_page(u64 dst);
-bool staged_write(u64 dst, const void *buf, size_t len);
-bool staged_read(u64 dst, void *buf, size_t len);
+extern void free_all(void);
+extern int set_plan(struct kexec_into_auxos_plan *plan);
+extern int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src);
+extern int do_arm(const struct kexec_into_auxos_arm *req);
+extern void *staged_page(u64 dst);
+extern bool staged_write(u64 dst, const void *buf, size_t len);
+extern bool staged_read(u64 dst, void *buf, size_t len);
 
 /* kexec-into-auxos-place.c */
-bool in_reserved_memory(u64 start, u64 end);
-void full_mem_collect_live(void);
-int buddy_head_order(struct page *page);
-int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *dest);
-int claim_ram(struct kexec_into_auxos_plan *plan);
-void release_claims(void);
-void find_boot_blocks(void);
-int check_destinations(void);
-int claim_destinations(void);
-int lookup_reserved(struct kexec_into_auxos_reserved *req);
+extern bool in_reserved_memory(u64 start, u64 end);
+extern void full_mem_collect_live(void);
+extern int buddy_head_order(struct page *page);
+extern int place_auto(const struct kexec_into_auxos_plan *plan, u64 len, u64 *dest);
+extern int claim_ram(struct kexec_into_auxos_plan *plan);
+extern void release_claims(void);
+extern void find_boot_blocks(void);
+extern int check_destinations(void);
+extern int claim_destinations(void);
+extern int lookup_reserved(struct kexec_into_auxos_reserved *req);
 
 /* kexec-into-auxos-netlink.c */
 extern struct genl_family kexec_into_auxos_genl;
@@ -208,16 +208,16 @@ extern u32 log_buf_len;
 extern void *prb;
 extern struct kia_prb_desc_ring printk_rb_dynamic;
 
-unsigned long *full_mem_vm_alloc(unsigned long *npfn);
-bool full_mem_vm_listed(const char *sym);
-bool full_mem_vm_core(unsigned long caller);
-void full_mem_own_mark(unsigned long *bits);
-bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len);
-void full_mem_vm_mark(unsigned long *bits, unsigned long npfn);
-void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st);
-enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn);
-int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg);
-void full_mem_print_kinds(const struct full_mem_scan *sc);
+extern unsigned long *full_mem_vm_alloc(unsigned long *npfn);
+extern bool full_mem_vm_listed(const char *sym);
+extern bool full_mem_vm_core(unsigned long caller);
+extern void full_mem_own_mark(unsigned long *bits);
+extern bool full_mem_kva_phys(unsigned long va, phys_addr_t *pa, unsigned long *len);
+extern void full_mem_vm_mark(unsigned long *bits, unsigned long npfn);
+extern void full_mem_folio_state(struct folio *folio, struct fm_folio_state *st);
+extern enum full_mem_kind full_mem_classify(struct full_mem_scan *sc, unsigned long pfn);
+extern int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg);
+extern void full_mem_print_kinds(const struct full_mem_scan *sc);
 
 /* kexec-into-auxos-jump.c: the LPI tables AuxOS keeps using, found before the scan */
 #define LPI_TABLES_MAX 64
@@ -225,16 +225,16 @@ extern struct kexec_into_auxos_run lpi_tables[LPI_TABLES_MAX];
 extern unsigned int lpi_table_count;
 
 /* kexec-into-auxos-bitmap.c */
-void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn);
-void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);
-int full_mem_rewrite(void);
-void bitmap_find_boot_tree(void);
+extern void bitmap_add_range(unsigned long start_pfn, unsigned long end_pfn);
+extern void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);
+extern int full_mem_rewrite(void);
+extern void bitmap_find_boot_tree(void);
 
 /* kexec-into-auxos-late.c */
 extern char late_why[96];
-bool late_page_fit(unsigned long pfn, unsigned long *skip);
-bool late_find(u64 len, const struct kexec_into_auxos_run *busy, unsigned int n, u64 *out);
-int late_place(void);
+extern bool late_page_fit(unsigned long pfn, unsigned long *skip);
+extern bool late_find(u64 len, const struct kexec_into_auxos_run *busy, unsigned int n, u64 *out);
+extern int late_place(void);
 
 /* kexec-into-auxos-debug.c */
 /* A survey only counts: the runs arrays belong to the jump. */

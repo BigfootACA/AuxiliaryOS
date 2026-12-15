@@ -2,7 +2,7 @@
 /*
  * auxkexec-load: the command line over libauxkexec-load.
  *
- *	auxkexec-load [options] IMAGE [INITRAMFS]
+ *	auxkexec-load -c CMDLINE -H IMAGE_SHA256 [-J INITRAMFS_SHA256] [options] IMAGE [INITRAMFS]
  *	  -c CMDLINE    the AuxOS command line (required); the tree is always the
  *	                running kernel's, /sys/firmware/fdt
  *	  -a ADDR       the Image's physical address (default 0xa8200000); "auto"
@@ -10,6 +10,8 @@
  *	                free memory it claims when arming
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
+ *	  -H SHA256     the expected Image digest (required)
+ *	  -J SHA256     the expected initramfs digest (required with INITRAMFS)
  *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them:
  *	                asked of the module when it is loaded, else read
  *	                from DIR/<node>/{base_pfn,count} (default
@@ -38,7 +40,7 @@
  *	                the module's are what stops a bad plan
  *	  -d            disarm the module and exit
  *
- *	auxkexec-load insmod MODULE [PARAMS]
+ *	auxkexec-load insmod MODULE PARAMS SHA256
  *	                load MODULE with its undefined symbols bound to
  *	                /proc/kallsyms (as ksud insmod does)
  *	auxkexec-load version
@@ -49,6 +51,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include "auxkexec-load.h"
 
@@ -62,9 +65,9 @@ static void print(void *ctx, enum akl_level level, const char *msg)
 static int usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -c CMDLINE [-a ADDR|auto] [-r RAM_MB|-R] [-e LIMIT] [-o OUT] [-n] IMAGE [INITRAMFS]\n"
+		"usage: %s -c CMDLINE -H IMAGE_SHA256 [-J INITRAMFS_SHA256] [options] IMAGE [INITRAMFS]\n"
 		"       %s -d\n"
-		"       %s insmod MODULE [PARAMS]\n"
+		"       %s insmod MODULE PARAMS SHA256\n"
 		"       %s version\n", argv0, argv0, argv0, argv0);
 	return AKL_USAGE;
 }
@@ -76,16 +79,26 @@ int main(int argc, char **argv)
 	int opt;
 
 	if (argc >= 2 && !strcmp(argv[1], "insmod")) {
-		if (argc < 3 || argc > 4)
+		if (argc != 5)
 			return usage(argv[0]);
-		return akl_insmod(argv[2], argc > 3 ? argv[3] : "", NULL, print, NULL);
+		return akl_insmod(argv[2], argv[3], NULL, geteuid(), argv[4], print, NULL);
 	}
 	if (argc == 2 && !strcmp(argv[1], "version")) {
 		puts(akl_version());
 		return AKL_OK;
 	}
+#ifdef AKL_HOST_TEST
+	if (argc == 3 && !strcmp(argv[1], "validate-cmdline"))
+		return akl_validate_cmdline(argv[2]);
+	if (argc == 3 && !strcmp(argv[1], "validate-app-cmdline"))
+		return akl_validate_app_cmdline(argv[2]);
+	if (argc == 4 && !strcmp(argv[1], "validate-loader-cmdline"))
+		return akl_validate_loader_cmdline(argv[3], !strcmp(argv[2], "app"));
+	if (argc == 4 && !strcmp(argv[1], "verify-file"))
+		return akl_verify_file_digest(argv[2], argv[3], geteuid());
+#endif
 	akl_options_init(&o);
-	while ((opt = getopt(argc, argv, "c:a:e:o:m:b:i:p:P:G:k:D:r:Rnfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:a:e:o:H:J:m:b:i:p:P:G:k:D:r:Rnfd")) != -1) {
 		switch (opt) {
 		case 'c': o.cmdline = optarg; break;
 		case 'a':
@@ -96,6 +109,8 @@ int main(int argc, char **argv)
 			break;
 		case 'e': o.initramfs_limit = strtoull(optarg, NULL, 0); break;
 		case 'o': o.out_tree = optarg; break;
+		case 'H': o.image_sha256 = optarg; break;
+		case 'J': o.initramfs_sha256 = optarg; break;
 		case 'm': o.cma_dir = optarg; break;
 		case 'b': o.bufinfo = optarg; break;
 		case 'i': o.iomem = optarg; break;

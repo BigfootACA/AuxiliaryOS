@@ -34,13 +34,13 @@ struct region {
 extern struct region memory[MAX_REGIONS], reserved[MAX_REGIONS];
 extern int memory_count, reserved_count;
 
-void collect_regions(const void *fdt);
-const char *check_range(const char *what, uint64_t start, uint64_t end);
-int pin_dynamic_regions(void *fdt, int kfd, const char *cma_dir);
-int unplaced_dynamic_regions(const void *fdt);
-int read_system_ram(const char *path, struct region *out, int max);
-int reserve_gaps(void *fdt, const char *iomem);
-int secure_buffers(const char *bufinfo);
+extern int collect_regions(const void *fdt);
+extern const char *check_range(const char *what, uint64_t start, uint64_t end);
+extern int pin_dynamic_regions(void *fdt, int kfd, const char *cma_dir);
+extern int unplaced_dynamic_regions(const void *fdt);
+extern int read_system_ram(const char *path, struct region *out, int max);
+extern int reserve_gaps(void *fdt, const char *iomem);
+extern int secure_buffers(const char *bufinfo);
 
 /* kexec-into-auxos-load-tree.c */
 /* The room a rewritten /memory may take beyond the packed tree. */
@@ -51,20 +51,20 @@ int secure_buffers(const char *bufinfo);
 
 extern size_t full_room;
 
-bool boot_param(const char *key, char *out, size_t size);
-const char *live_tree_path(void);
-void sanitize_chosen(void *fdt, int chosen);
-int write_tree(const char *path, const void *fdt);
-int set_u64(void *fdt, int node, const char *name, uint64_t v);
-size_t bitmap_room(const char *iomem);
-int full_memory(void *fdt, size_t bufsize, size_t *bitmap_off);
-int restrict_memory(void *fdt, size_t bufsize, const struct kexec_into_auxos_plan *plan);
+extern bool boot_param(const char *key, char *out, size_t size);
+extern const char *live_tree_path(void);
+extern void sanitize_chosen(void *fdt, int chosen);
+extern int write_tree(const char *path, const void *fdt);
+extern int set_u64(void *fdt, int node, const char *name, uint64_t v);
+extern size_t bitmap_room(const char *iomem);
+extern int full_memory(void *fdt, size_t bufsize, size_t *bitmap_off);
+extern int restrict_memory(void *fdt, size_t bufsize, const struct kexec_into_auxos_plan *plan);
 
 /* kexec-into-auxos-load-payload.c */
-int read_file(const char *path, struct blob *b, size_t extra);
-uint64_t le64_at(const struct blob *b, size_t off);
-const char *check_image(const struct blob *b, uint64_t addr, uint64_t *size);
-int check_plan(uint64_t image_addr, uint64_t image_size, uint64_t initrd_addr,
-	       size_t initrd_len, uint64_t dtb_addr, uint32_t dtb_len, bool skip_checks);
+extern int read_file(const char *path, struct blob *b, size_t extra);
+extern uint64_t le64_at(const struct blob *b, size_t off);
+extern const char *check_image(const struct blob *b, uint64_t addr, uint64_t *size);
+extern int check_plan(uint64_t image_addr, uint64_t image_size, uint64_t initrd_addr,
+		      size_t initrd_len, uint64_t dtb_addr, uint32_t dtb_len, bool skip_checks);
 
 #endif

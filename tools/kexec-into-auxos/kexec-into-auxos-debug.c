@@ -21,22 +21,26 @@ static void survey_record(const struct full_mem_scan *sc)
 	int r;
 
 	r = scnprintf(survey_result, sizeof(survey_result),
-		  "MiB: RAM %llu, 64K %llu, 4K %llu (CMA %llu); free %llu file %llu anon %llu shmem %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; isolated %llu; other: nopage %llu reserved %llu shmem %llu lru %llu kernel %llu",
+		  "MiB RAM %llu; usable 64K %llu, 4K %llu, CMA %llu; free %llu, file %llu, anon %llu, shmem %llu, slab %llu",
 		  sc->ram >> 20, sc->usable >> 20,
 		  (sc->fine_pages << PAGE_SHIFT) >> 20, (sc->cma_pages << PAGE_SHIFT) >> 20,
 		  (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
 		  (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20,
 		  (sc->pages[FM_SHMEM] << PAGE_SHIFT) >> 20,
-		  (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20,
-		  (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20, (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20,
-		  (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20, (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20);
+	scnprintf(survey_result + r, sizeof(survey_result) - r,
+		  "; page tables %llu, reserved %llu, vmalloc %llu, isolated %llu; "
+		  "other no-page %llu reserved %llu shmem %llu LRU %llu kernel %llu; "
+		  "compound %llu mapped %llu mapping %llu movable %llu ref1 %llu refN %llu",
+		  (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20,
+		  (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20,
 		  (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
 		  (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
 		  (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,
 		  (sc->other[FM_OTHER_LRU] << PAGE_SHIFT) >> 20,
-		  (sc->other[FM_OTHER_KERNEL] << PAGE_SHIFT) >> 20);
-	scnprintf(survey_result + r, sizeof(survey_result) - r,
-		  "; kernel: compound %llu mapped %llu mapping %llu movable %llu ref1 %llu refN %llu",
+		  (sc->other[FM_OTHER_KERNEL] << PAGE_SHIFT) >> 20,
 		  (sc->kern[0] << PAGE_SHIFT) >> 20, (sc->kern[1] << PAGE_SHIFT) >> 20,
 		  (sc->kern[2] << PAGE_SHIFT) >> 20, (sc->kern[3] << PAGE_SHIFT) >> 20,
 		  (sc->kern[4] << PAGE_SHIFT) >> 20, (sc->kern[5] << PAGE_SHIFT) >> 20);

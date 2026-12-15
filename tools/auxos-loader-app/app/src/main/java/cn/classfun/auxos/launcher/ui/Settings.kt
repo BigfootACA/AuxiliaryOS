@@ -258,6 +258,7 @@ val CMDLINE_PRESETS = listOf(
 fun toggleParam(cmdline: String, p: String): String {
     val tokens = cmdline.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val key = p.substringBefore('=')
+    if (p == "qcom_ufs.readonly=1" && p in tokens) return tokens.joinToString(" ")
     return if (p in tokens) {
         tokens.filter { it != p }
     } else {

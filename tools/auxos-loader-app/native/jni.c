@@ -92,11 +92,13 @@ static char *c_string(JNIEnv *env, jstring s)
 
 JNIEXPORT jint JNICALL
 Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
-	JNIEnv *env, jclass cls, jstring image, jstring initramfs, jstring adb_keys, jstring cmdline,
+	JNIEnv *env, jclass cls, jstring image, jstring image_sha256,
+	jstring initramfs, jstring initramfs_sha256, jstring adb_keys, jstring cmdline,
 	jstring out_tree, jboolean auto_place, jlong image_addr, jboolean full_mem, jlong ram_mb,
-	jboolean dry_run, jobject log)
+	jint file_owner, jboolean dry_run, jobject log)
 {
-	char *s_image = c_string(env, image), *s_initramfs = c_string(env, initramfs);
+	char *s_image = c_string(env, image), *s_image_sha256 = c_string(env, image_sha256);
+	char *s_initramfs = c_string(env, initramfs), *s_initramfs_sha256 = c_string(env, initramfs_sha256);
 	char *s_keys = c_string(env, adb_keys), *s_cmdline = c_string(env, cmdline);
 	char *s_out = c_string(env, out_tree);
 	struct akl_options o;
@@ -110,11 +112,15 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	}
 	akl_options_init(&o);
 	o.image = s_image;
+	o.image_sha256 = s_image_sha256;
 	o.initramfs = s_initramfs;
+	o.initramfs_sha256 = s_initramfs_sha256;
 	/* NULL: hand AuxOS no adb keys */
 	o.adb_keys = s_keys ? s_keys : "none";
 	o.cmdline = s_cmdline;
 	o.out_tree = s_out;
+	o.file_owner = (uint32_t)file_owner;
+	o.require_readonly = true;
 	o.auto_place = auto_place;
 	if (image_addr)
 		o.image_addr = (uint64_t)image_addr;
@@ -124,7 +130,9 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_load(
 	ret = akl_load(&o, to_kotlin, &k);
 out:
 	free(s_image);
+	free(s_image_sha256);
 	free(s_initramfs);
+	free(s_initramfs_sha256);
 	free(s_keys);
 	free(s_cmdline);
 	free(s_out);
@@ -144,17 +152,21 @@ Java_cn_classfun_auxos_launcher_kexec_NativeLoader_disarm(JNIEnv *env, jclass cl
 
 JNIEXPORT jint JNICALL
 Java_cn_classfun_auxos_launcher_kexec_NativeLoader_insmod(
-	JNIEnv *env, jclass cls, jstring module, jstring params, jobject log)
+	JNIEnv *env, jclass cls, jstring module, jstring params, jstring expected_sha256,
+	jint file_owner, jobject log)
 {
 	char *s_module = c_string(env, module), *s_params = c_string(env, params);
+	char *s_digest = c_string(env, expected_sha256);
 	struct sink k;
 	jint ret = AKL_USAGE;
 
 	(void)cls;
 	if (sink_init(env, log, &k))
-		ret = akl_insmod(s_module, s_params, NULL, to_kotlin, &k);
+		ret = akl_insmod(s_module, s_params, NULL, (uint32_t)file_owner,
+				 s_digest, to_kotlin, &k);
 	free(s_module);
 	free(s_params);
+	free(s_digest);
 	return ret;
 }
 

@@ -55,6 +55,9 @@ struct akl_options {
 	 * A missing file adds nothing.
 	 */
 	const char *adb_keys;
+	const char *image_sha256;
+	const char *initramfs_sha256;
+	uint32_t file_owner;
 	/* KEY=value parameters copied from the bootloader's command line */
 	const char *keys[AKL_MAX_KEYS];
 	int key_count;
@@ -63,21 +66,26 @@ struct akl_options {
 	bool auto_place;		/* the module places all destinations */
 	uint64_t ram_mb;		/* claim this much RAM (needs auto_place) */
 	bool full_mem;			/* every 2 MiB block Android owns (auto_place) */
+	bool require_readonly;		/* App policy: require qcom_ufs.readonly=1 */
 	bool dry_run;			/* plan and check; do not touch the module */
 	bool skip_checks;		/* test only: leave the range checks to the module */
 };
 
 /* The defaults auxkexec-load has always used. */
-AKL_EXPORT void akl_options_init(struct akl_options *o);
+extern AKL_EXPORT void akl_options_init(struct akl_options *o);
 
 /*
  * Edit the tree, plan, check, then (unless dry_run) declare, stream and arm.
  * Armed, the jump is a framework reboot: `svc power reboot kexec-into-auxos`.
  */
-AKL_EXPORT int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx);
+extern AKL_EXPORT int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx);
+extern AKL_EXPORT int akl_validate_cmdline(const char *cmdline);
+extern AKL_EXPORT int akl_validate_app_cmdline(const char *cmdline);
+extern AKL_EXPORT int akl_validate_loader_cmdline(const char *cmdline, bool require_readonly);
+extern AKL_EXPORT int akl_verify_file_digest(const char *path, const char *sha256, uint32_t owner);
 
 /* Drop whatever the module holds. */
-AKL_EXPORT int akl_disarm(const char *device, akl_log_fn log, void *ctx);
+extern AKL_EXPORT int akl_disarm(const char *device, akl_log_fn log, void *ctx);
 
 /*
  * Load a kernel module with each undefined symbol bound to its
@@ -85,10 +93,11 @@ AKL_EXPORT int akl_disarm(const char *device, akl_log_fn log, void *ctx);
  * neither resolves it nor checks its CRC. kallsyms is the path to read
  * (NULL: /proc/kallsyms); kptr_restrict is lowered for the read and put back.
  */
-AKL_EXPORT int akl_insmod(const char *module, const char *params, const char *kallsyms,
-			  akl_log_fn log, void *ctx);
+extern AKL_EXPORT int akl_insmod(const char *module, const char *params, const char *kallsyms,
+				 uint32_t owner, const char *expected_sha256,
+				 akl_log_fn log, void *ctx);
 
-AKL_EXPORT const char *akl_version(void);
+extern AKL_EXPORT const char *akl_version(void);
 
 #ifdef __cplusplus
 }

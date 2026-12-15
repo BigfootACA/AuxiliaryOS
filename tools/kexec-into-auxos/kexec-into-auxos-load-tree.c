@@ -200,11 +200,26 @@ size_t bitmap_room(const char *iomem)
 
 	if (n <= 0)
 		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
-	for (int i = 0; i < n; i++)
-		pages += (ram[i].end - ram[i].start + 4095) / 4096;
-	if (KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096 > KEXEC_INTO_AUXOS_BITMAP_BYTES)
+	for (int i = 0; i < n; i++) {
+		uint64_t span, rpages;
+
+		if (ram[i].end <= ram[i].start)
+			continue;
+		span = ram[i].end - ram[i].start;
+		rpages = span / 4096 + ((span % 4096) ? 1 : 0);
+		if (rpages > UINT64_MAX - pages)
+			return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+		pages += rpages;
+	}
+	if (pages > UINT64_MAX - 7)
 		return KEXEC_INTO_AUXOS_BITMAP_BYTES;
-	return ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_HEADER + (pages + 7) / 8 + 4096, 4);
+	{
+		uint64_t room = (pages + 7) / 8;
+
+		if (room > KEXEC_INTO_AUXOS_BITMAP_BYTES - KEXEC_INTO_AUXOS_BITMAP_HEADER - 4096)
+			return KEXEC_INTO_AUXOS_BITMAP_BYTES;
+		return ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_HEADER + room + 4096, 4);
+	}
 }
 
 size_t full_room;

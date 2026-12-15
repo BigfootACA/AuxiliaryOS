@@ -26,7 +26,9 @@ object NativeLoader {
     @JvmStatic
     external fun load(
         image: String,
+        imageSha256: String?,
         initramfs: String?,
+        initramfsSha256: String?,
         adbKeys: String?,
         cmdline: String,
         outTree: String?,
@@ -34,6 +36,7 @@ object NativeLoader {
         imageAddr: Long,
         fullMem: Boolean,
         ramMb: Long,
+        fileOwner: Int,
         dryRun: Boolean,
         log: Log?,
     ): Int
@@ -42,7 +45,7 @@ object NativeLoader {
     external fun disarm(log: Log?): Int
 
     @JvmStatic
-    external fun insmod(module: String, params: String, log: Log?): Int
+    external fun insmod(module: String, params: String, expectedSha256: String?, fileOwner: Int, log: Log?): Int
 
     @JvmStatic
     external fun version(): String

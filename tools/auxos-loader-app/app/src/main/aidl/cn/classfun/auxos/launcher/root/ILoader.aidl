@@ -14,8 +14,9 @@ interface ILoader {
     // Plan, stream and arm; the module places everything (auto placement).
     // The tree is always the running kernel's. initramfs may be null;
     // adbKeys null hands AuxOS no host keys; outTree gets the edited tree.
-    int load(String image, String initramfs, String adbKeys, String cmdline,
-             String outTree, boolean fullMem, boolean dryRun, ILogSink sink);
+    int load(String image, String imageSha256, String initramfs, String initramfsSha256,
+             String adbKeys, String cmdline, String outTree, boolean fullMem,
+             boolean dryRun, ILogSink sink);
 
     int disarm(ILogSink sink);
 }

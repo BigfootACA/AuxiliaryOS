@@ -4,7 +4,7 @@
 #   and modules_prepare done> KRELEASE=<the device's uname -r> build.sh OUTDIR
 # or, for one module every kernel of the KMI loads (build-gki.sh does this):
 #   KDIR=<a GKI tree with modules_prepare done, as the DDK has> build.sh OUTDIR
-# Also builds kexec-into-auxos-load-host for checking plans on the host.
+# Use tests/host-test.sh to build and test the host loader.
 # See docs/design/kexec-into-auxos.md for where the GKI source comes from.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -41,7 +41,7 @@ cc -O2 -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load-host" "$
 # the netlink family check, run on a device with the module loaded
 aarch64-linux-gnu-gcc -O2 -static -Wall -I"$here" -o "$out/kexec-into-auxos-genl-test" \
 	"$here/tests/genl-test.c" "$here/kexec-into-auxos-genl.c"
-ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" "$out/kexec-into-auxos-load-host" \
+ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" \
 	"$out/kexec-into-auxos-genl-test"
 # the kexec test payload: waits, then PSCI SYSTEM_RESET
 clang --target=aarch64-linux-gnu -c "$here/hello-payload.S" -o "$out/hello.o"

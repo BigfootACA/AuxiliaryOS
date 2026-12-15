@@ -8,7 +8,9 @@ import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 
 enum class ImageKind(val dir: String) { Kernel("kernel"), Initramfs("initramfs") }
 
@@ -28,6 +30,7 @@ data class StoredImage(val kind: ImageKind, val name: String, val file: File)
  */
 class ImageStore(private val context: Context, private val prefs: Prefs) {
     private val files = context.filesDir
+    private val manifest: Map<String, AssetRecord> by lazy { readManifest() }
     val builtinKernel = File(files, "builtin/kernel")
     val logDir = File(files, "logs").apply { mkdirs() }
     val lastLog = File(logDir, "last-boot.log")
@@ -50,6 +53,43 @@ class ImageStore(private val context: Context, private val prefs: Prefs) {
 
     fun module(kmi: String): File = File(files, "modules/$kmi/kexec-into-auxos.ko")
 
+    data class AssetRecord(val sha256: String, val srcversion: String?)
+
+    fun sha256(file: File): String? {
+        val relative = file.canonicalFile.relativeToOrNull(files.canonicalFile)?.invariantSeparatorsPath
+        return relative?.let { manifest[it]?.sha256 ?: prefs.importedDigest(it) }
+    }
+
+    fun assetSha256(path: String): String? = manifest[path]?.sha256
+    fun moduleSrcversion(path: String): String? = manifest[path]?.srcversion
+
+    fun verifyStored(file: File): Boolean {
+        val relative = file.canonicalFile.relativeToOrNull(files.canonicalFile)?.invariantSeparatorsPath
+            ?: return false
+        val expected = manifest[relative]?.sha256 ?: prefs.importedDigest(relative) ?: return false
+        if (!file.isFile) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) } == expected
+    }
+
+    private fun readManifest(): Map<String, AssetRecord> = runCatching {
+        context.assets.open("asset-manifest.txt").bufferedReader().useLines { lines ->
+            lines.mapNotNull { line ->
+                val fields = line.split(' ', limit = 3)
+                if (fields.size != 3 || !fields[1].matches(Regex("[0-9a-f]{64}"))) null
+                else fields[0] to AssetRecord(fields[1], fields[2].takeUnless { it == "-" })
+            }.toMap()
+        }
+    }.getOrDefault(emptyMap())
+
     /**
      * Unpacks the built-in AuxOS and the modules when this install has not
      * unpacked them yet: an update may change a module and keep the built-in
@@ -60,23 +100,41 @@ class ImageStore(private val context: Context, private val prefs: Prefs) {
         val builtin = builtinVersion ?: return@withContext false
         val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
         val version = "$builtin@$installed"
-        if (prefs.builtinUnpacked == version && builtinKernel.isFile &&
-            moduleKmis.all { module(it).isFile }
+        if (prefs.builtinUnpacked == version && verifyStored(builtinKernel) &&
+            moduleKmis.all { verifyStored(module(it)) }
         ) return@withContext true
         builtinKernel.parentFile?.mkdirs()
-        val tmp = File(builtinKernel.parentFile, "kernel.tmp")
-        context.assets.open("builtin/kernel.zst").use { raw ->
-            ZstdInputStream(raw.buffered()).use { zin ->
-                tmp.outputStream().use { zin.copyTo(it, 1 shl 20) }
+        val tmp = File.createTempFile("kernel.", ".tmp", builtinKernel.parentFile)
+        try {
+            context.assets.open("builtin/kernel.zst").use { raw ->
+                ZstdInputStream(raw.buffered()).use { zin ->
+                    FileOutputStream(tmp).use { out ->
+                        zin.copyTo(out, 1 shl 20)
+                        out.fd.sync()
+                    }
+                }
             }
+            if (!tmp.renameTo(builtinKernel)) throw IOException("cannot place $builtinKernel")
+        } finally {
+            tmp.delete()
         }
-        if (!tmp.renameTo(builtinKernel)) throw IOException("cannot place $builtinKernel")
+        if (!verifyStored(builtinKernel)) throw IOException("built-in kernel digest mismatch")
         for (kmi in moduleKmis) {
             val dst = module(kmi)
             dst.parentFile?.mkdirs()
-            context.assets.open("modules/$kmi/kexec-into-auxos.ko").use { input ->
-                dst.outputStream().use { input.copyTo(it) }
+            val tmpModule = File.createTempFile("module.", ".tmp", dst.parentFile)
+            try {
+                context.assets.open("modules/$kmi/kexec-into-auxos.ko").use { input ->
+                    FileOutputStream(tmpModule).use { out ->
+                        input.copyTo(out)
+                        out.fd.sync()
+                    }
+                }
+                if (!tmpModule.renameTo(dst)) throw IOException("cannot place $dst")
+            } finally {
+                tmpModule.delete()
             }
+            if (!verifyStored(dst)) throw IOException("module digest mismatch for $kmi")
         }
         prefs.builtinUnpacked = version
         true
@@ -102,10 +160,30 @@ class ImageStore(private val context: Context, private val prefs: Prefs) {
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         val name = unique(kind, safeName(display ?: kind.dir))
         val dst = File(kindDir(kind), name)
-        val tmp = File(dst.parentFile, ".$name.tmp")
-        val input = resolver.openInputStream(uri) ?: throw IOException("cannot open $uri")
-        input.use { i -> tmp.outputStream().use { i.copyTo(it, 1 shl 20) } }
-        if (!tmp.renameTo(dst)) throw IOException("cannot place $dst")
+        val tmp = File.createTempFile("image.", ".tmp", dst.parentFile)
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException("cannot open $uri")
+            input.use { i ->
+                FileOutputStream(tmp).use { out ->
+                    i.copyTo(out, 1 shl 20)
+                    out.fd.sync()
+                }
+            }
+            if (!tmp.renameTo(dst)) throw IOException("cannot place $dst")
+        } finally {
+            tmp.delete()
+        }
+        val relative = dst.canonicalFile.relativeTo(files.canonicalFile).invariantSeparatorsPath
+        val digest = MessageDigest.getInstance("SHA-256")
+        dst.inputStream().buffered().use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        prefs.setImportedDigest(relative, digest.digest().joinToString("") { "%02x".format(it) })
         name
     }
 

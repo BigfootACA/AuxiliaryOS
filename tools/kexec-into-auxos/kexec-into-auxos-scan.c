@@ -434,13 +434,17 @@ int full_mem_walk(unsigned long start_pfn, unsigned long nr, void *arg)
 /* What a scan found, by kind, and what the pages it left out are. */
 void full_mem_print_kinds(const struct full_mem_scan *sc)
 {
-	pr_debug("kexec-into-auxos: full memory by kind (MiB): free %llu file %llu anon %llu shmem %llu slab %llu pgtable %llu kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
+	pr_debug("kexec-into-auxos: full memory by kind (MiB): "
+		 "free %llu file %llu anon %llu shmem %llu slab %llu pgtable %llu "
+		 "kernel-reserved %llu vmalloc %llu; left out: isolated %llu, other %llu\n",
 		 (sc->pages[FM_FREE] << PAGE_SHIFT) >> 20, (sc->pages[FM_FILE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_ANON] << PAGE_SHIFT) >> 20, (sc->pages[FM_SHMEM] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_SLAB] << PAGE_SHIFT) >> 20, (sc->pages[FM_TABLE] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_KERNEL] << PAGE_SHIFT) >> 20, (sc->pages[FM_VMALLOC] << PAGE_SHIFT) >> 20,
 		 (sc->pages[FM_FENCED] << PAGE_SHIFT) >> 20, (sc->pages[FM_OTHER] << PAGE_SHIFT) >> 20);
-	pr_debug("kexec-into-auxos: other pages (MiB): no struct page %llu, reserved %llu, held shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, %llu of them in CMA\n",
+	pr_debug("kexec-into-auxos: other pages (MiB): no struct page %llu, reserved %llu, "
+		 "held shmem %llu, held LRU %llu, kernel %llu; page by page %llu qualify, "
+		 "%llu of them in CMA\n",
 		 (sc->other[FM_OTHER_INVALID] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_RESERVED] << PAGE_SHIFT) >> 20,
 		 (sc->other[FM_OTHER_SHMEM] << PAGE_SHIFT) >> 20,

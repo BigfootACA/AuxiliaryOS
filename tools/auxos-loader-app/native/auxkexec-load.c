@@ -23,8 +23,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <libfdt.h>
 #include "akl-internal.h"
+#include "kexec-into-auxos-policy.h"
 
 void akl_vlog(akl_log_fn log, void *ctx, enum akl_level level, const char *fmt, va_list ap)
 {
@@ -78,36 +80,38 @@ int akl_disarm(const char *device, akl_log_fn log, void *ctx)
 	return AKL_OK;
 }
 
-static bool bad_loglevel(const char *cmdline)
+int akl_validate_cmdline(const char *cmdline)
 {
-	const char *cur = cmdline;
+	return kexec_auxos_bad_cmdline(cmdline) ? AKL_USAGE : AKL_OK;
+}
 
-	while (*cur) {
-		const char *end, *value;
-		char *stop;
-		unsigned long number;
+int akl_validate_app_cmdline(const char *cmdline)
+{
+	return akl_validate_cmdline(cmdline) == AKL_OK && kexec_auxos_has_readonly_token(cmdline) ?
+		AKL_OK : AKL_USAGE;
+}
 
-		while (*cur == ' ' || *cur == '\t' || *cur == '\n')
-			cur++;
-		if (!*cur)
-			break;
-		end = cur;
-		while (*end && *end != ' ' && *end != '\t' && *end != '\n')
-			end++;
-		if ((size_t)(end - cur) > strlen("loglevel=") &&
-		    !strncmp(cur, "loglevel=", strlen("loglevel="))) {
-			value = cur + strlen("loglevel=");
-			for (const char *scan = value; scan < end; scan++)
-				if (*scan < '0' || *scan > '9')
-					return true;
-			errno = 0;
-			number = strtoul(value, &stop, 10);
-			if (errno || stop != end || number > 6)
-				return true;
-		}
-		cur = end;
+int akl_validate_loader_cmdline(const char *cmdline, bool require_readonly)
+{
+	return require_readonly ? akl_validate_app_cmdline(cmdline) : akl_validate_cmdline(cmdline);
+}
+
+int akl_verify_file_digest(const char *path, const char *sha256, uint32_t owner)
+{
+	void *data = NULL;
+	size_t len = 0;
+	int r;
+
+	if (!akl_hex_is_sha256(sha256))
+		return AKL_USAGE;
+	r = akl_read_file(path, &data, &len, (uid_t)owner);
+	if (r) {
+		free(data);
+		return AKL_FAIL;
 	}
-	return false;
+	r = akl_verify_sha256(data, len, sha256) ? AKL_FAIL : AKL_OK;
+	free(data);
+	return r;
 }
 
 int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
@@ -134,6 +138,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	a->log = log;
 	a->ctx = ctx;
 	a->o = o;
+	a->file_owner = o->file_owner ? (uid_t)o->file_owner : geteuid();
 	if (!o->cmdline || !o->image) {
 		err(a, "the command line and the Image are required");
 		ret = AKL_USAGE;
@@ -149,15 +154,34 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		ret = AKL_USAGE;
 		goto out;
 	}
+	if (o->ram_mb > (UINT64_MAX >> 20)) {
+		err(a, "-r value overflows 64-bit byte size");
+		ret = AKL_USAGE;
+		goto out;
+	}
 	if (auto_place && !o->ram_mb && !o->full_mem) {
 		err(a, "-a auto needs -r or -R");
 		ret = AKL_USAGE;
 		goto out;
 	}
-	if ((r = read_blob(o->image, &image)) ||
-	    (o->initramfs && (r = read_blob(o->initramfs, &initrd))) ||
-	    (r = read_blob(tree_path, &tree))) {
-		err(a, "read: %s", strerror(-r));
+	if ((r = read_blob(o->image, &image, a->file_owner)) ||
+	    (o->initramfs && (r = read_blob(o->initramfs, &initrd, a->file_owner))) ||
+	    (r = read_blob(tree_path, &tree, akl_system_owner()))) {
+		err(a, "read an image file: %s", strerror(-r));
+		goto out;
+	}
+	if (!o->image_sha256 || !akl_hex_is_sha256(o->image_sha256) ||
+	    (o->initramfs && (!o->initramfs_sha256 || !akl_hex_is_sha256(o->initramfs_sha256)))) {
+		err(a, "missing or invalid image digest metadata");
+		ret = AKL_USAGE;
+		goto out;
+	}
+	if (akl_verify_sha256(image.data, image.len, o->image_sha256)) {
+		err(a, "an image sha256 mismatch");
+		goto out;
+	}
+	if (o->initramfs && akl_verify_sha256(initrd.data, initrd.len, o->initramfs_sha256)) {
+		err(a, "an initramfs sha256 mismatch");
 		goto out;
 	}
 	if (o->initramfs && !initrd.len) {
@@ -171,8 +195,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	cmdline = calloc(1, 4096);
 	if (!cmdline || build_cmdline(a, cmdline, 4096))
 		goto out;
-	if (bad_loglevel(cmdline)) {
-		err(a, "loglevel must be between 0 and 6");
+	if (akl_validate_loader_cmdline(cmdline, o->require_readonly) != AKL_OK) {
+		err(a, "command line contains forbidden debug/verbose, loglevel, or readonly tokens");
 		ret = AKL_USAGE;
 		goto out;
 	}
@@ -202,9 +226,16 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		err(a, "the tree is not a valid FDT");
 		goto out;
 	}
-	if (strcmp(o->bufinfo, "none") && (r = secure_buffers(o->bufinfo))) {
-		err(a, "%d secure-heap buffers are live: their memory is lent away; not arming", r);
-		goto out;
+	if (strcmp(o->bufinfo, "none")) {
+		r = secure_buffers(o->bufinfo);
+		if (r < 0) {
+			err(a, "%s: %s", o->bufinfo, strerror(-r));
+			goto out;
+		}
+		if (r > 0) {
+			err(a, "%d secure-heap buffers are live: their memory is lent away; not arming", r);
+			goto out;
+		}
 	}
 	kfd = kia_open();
 	if (pin_dynamic_regions(a, fdt, kfd) < 0) {
@@ -215,17 +246,25 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		err(a, "not arming: AuxOS would place those nodes anew over memory Android may have lent away");
 		goto out;
 	}
-	collect_regions(a, fdt);
+	if (collect_regions(a, fdt) < 0) {
+		err(a, "FDT memory or reserved-memory range overflows");
+		goto out;
+	}
 	if (strcmp(o->iomem, "none") && reserve_gaps(a, fdt) < 0) {
 		err(a, "cannot reserve the gaps Android left");
 		goto out;
 	}
-	if (auto_place)
+	if (auto_place) {
 		/* placeholders of the final size, filled in once the module places */
 		image_addr = initrd_addr = dtb_addr = 0;
-	else
+	} else {
+		if (initrd.len > o->initramfs_limit) {
+			err(a, "initramfs does not fit below initramfs limit");
+			goto out;
+		}
 		initrd_addr = initrd.len ? ALIGN_DOWN(o->initramfs_limit - initrd.len, SZ_4K) :
 					   o->initramfs_limit;
+	}
 	chosen = fdt_path_offset(fdt, "/chosen");
 	if (chosen < 0)
 		chosen = fdt_add_subnode(fdt, 0, "chosen");
@@ -247,8 +286,15 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		err(a, "the tree is larger than 2 MB");
 		goto out;
 	}
-	if (!auto_place)
-		dtb_addr = ALIGN_DOWN(initrd_addr, SZ_2M) - SZ_2M;
+	if (!auto_place) {
+		uint64_t initrd_block = ALIGN_DOWN(initrd_addr, SZ_2M);
+
+		if (initrd_block < SZ_2M) {
+			err(a, "no 2 MB block below initramfs for tree");
+			goto out;
+		}
+		dtb_addr = initrd_block - SZ_2M;
+	}
 	info(a, "bootargs  %s", cmdline);
 	info(a, "regions   %d memory, %d reserved", a->memory_count, a->reserved_count);
 	if (auto_place && o->dry_run) {
@@ -283,7 +329,14 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	/* range 0 the Image, then the initramfs when there is one, last the tree */
 	{
 		unsigned int n = 0;
+		uint64_t fdt_size = fdt_totalsize(fdt);
 
+		if (image_size > UINT64_MAX - (SZ_4K - 1) ||
+		    initrd.len > UINT64_MAX - (SZ_4K - 1) ||
+		    fdt_size > UINT64_MAX - (SZ_4K - 1)) {
+			err(a, "payload length overflows page alignment");
+			goto out;
+		}
 		plan->range[n].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : image_addr;
 		plan->range[n++].len = ALIGN_UP(image_size, SZ_4K);
 		if (initrd.len) {
@@ -291,18 +344,34 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 			plan->range[n++].len = ALIGN_UP(initrd.len, SZ_4K);
 		}
 		plan->range[n].dest = auto_place ? KEXEC_INTO_AUXOS_DEST_AUTO : dtb_addr;
-		plan->range[n++].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K);
+		plan->range[n++].len = ALIGN_UP(fdt_size, SZ_4K);
 		plan->count = n;
 	}
 #define TREE_RANGE (plan->count - 1)
 	if (o->ram_mb) {
 		/* room for the rewritten /memory */
+		if (o->ram_mb > (UINT64_MAX >> 20) ||
+		    plan->range[TREE_RANGE].len > UINT64_MAX - RAM_TREE_SLACK) {
+			err(a, "RAM plan size overflows");
+			goto out;
+		}
 		plan->range[TREE_RANGE].len += RAM_TREE_SLACK;
 		plan->ram_want = o->ram_mb << 20;
 	}
 	if (o->full_mem) {
+		uint64_t extra;
+
 		/* room for the handover marker and the unusable-memory bitmap */
-		plan->range[TREE_RANGE].len += ALIGN_UP(full_room + 512, SZ_4K);
+		if (full_room > UINT64_MAX - 512 - (SZ_4K - 1)) {
+			err(a, "full-memory bitmap room overflows");
+			goto out;
+		}
+		extra = ALIGN_UP(full_room + 512, SZ_4K);
+		if (plan->range[TREE_RANGE].len > UINT64_MAX - extra) {
+			err(a, "tree plan size overflows");
+			goto out;
+		}
+		plan->range[TREE_RANGE].len += extra;
 		plan->flags |= KEXEC_INTO_AUXOS_PLAN_FULL_MEM;
 		/* a long-running Android has no run left for the Image: place at the jump */
 		if (auto_place)
@@ -343,7 +412,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		chosen = fdt_path_offset(fdt, "/chosen");
 		if (chosen < 0 ||
 		    (initrd.len &&
-		     (fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
+		     (initrd.len > UINT64_MAX - initrd_addr ||
+		      fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
 		      fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)))) {
 			err(a, "cannot place the initramfs in /chosen");
 			goto out;
