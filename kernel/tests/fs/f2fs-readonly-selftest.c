@@ -338,6 +338,12 @@ REGISTER_DRIVER_SELFTEST(f2fs_readonly,"f2fs-readonly","Strict clean checkpoint 
 #define F2FS_GATE_MAIN_BLK 4096U
 #define F2FS_GATE_BLOCKS 7168U
 #define F2FS_GATE_MAIN_SEGS 6U
+#define F2FS_GATE_WRITE_PAGES 32U
+
+typedef struct f2fs_gate_write_page{
+	uint32_t block;
+	uint8_t data[F2FS_BLOCK_SIZE];
+}f2fs_gate_write_page;
 
 typedef struct f2fs_gate_disk{
 	gendisk disk;
@@ -351,6 +357,8 @@ typedef struct f2fs_gate_disk{
 	uint8_t root[4096];
 	unsigned reads,writes;
 	bool fail_writes;
+	unsigned write_page_count;
+	f2fs_gate_write_page write_pages[F2FS_GATE_WRITE_PAGES];
 }f2fs_gate_disk;
 
 static void f2fs_gate_summary(uint8_t*block,bool node){
@@ -372,12 +380,63 @@ static void f2fs_gate_nat(uint8_t*block){
 	le32(block+offset+5,F2FS_GATE_MAIN_BLK);
 }
 
+static const uint8_t*f2fs_gate_base_block(f2fs_gate_disk*g,uint64_t block){
+	if(block<2U)return g->super[block];
+	if(block==F2FS_GATE_CP_BLK||block==F2FS_GATE_CP_BLK+7U)return g->cp[0];
+	if(block==F2FS_GATE_CP_BLK+512U||block==F2FS_GATE_CP_BLK+512U+7U)
+		return g->cp[1];
+	if(block>=F2FS_GATE_CP_BLK+1U&&block<=F2FS_GATE_CP_BLK+6U)
+		return g->summaries[block-F2FS_GATE_CP_BLK-1U];
+	if(block>=F2FS_GATE_CP_BLK+512U+1U&&
+	   block<=F2FS_GATE_CP_BLK+512U+6U)
+		return g->summaries[block-F2FS_GATE_CP_BLK-512U-1U];
+	if(block==F2FS_GATE_SIT_BLK)return g->sit;
+	if(block==F2FS_GATE_NAT_BLK)return g->nat;
+	if(block==F2FS_GATE_MAIN_BLK)return g->root;
+	return g->zero;
+}
+
+static f2fs_gate_write_page*f2fs_gate_write_page_find(
+	f2fs_gate_disk*g,uint64_t block
+){
+	for(unsigned i=0;i<g->write_page_count;i++)
+		if(g->write_pages[i].block==block)return g->write_pages+i;
+	return NULL;
+}
+
 static int f2fs_gate_submit(gendisk*disk,bio*b){
 	f2fs_gate_disk*g=disk->private;
 	if(!g||!b)return EINVAL;
 	if(b->op==BIO_WRITE){
 		g->writes++;
-		bio_endio(b,g->fail_writes?EIO:0);
+		int r=g->fail_writes?EIO:0;
+		uint64_t offset=b->sector*512U;
+		for(size_t i=0;i<b->vec_count&&!r;i++){
+			const uint8_t*src=b->vecs[i].data;
+			size_t done=0;
+			while(done<b->vecs[i].len){
+				uint64_t block=offset/F2FS_BLOCK_SIZE;
+				if(block>=F2FS_GATE_BLOCKS){r=EIO;break;}
+				size_t inside=(size_t)(offset%F2FS_BLOCK_SIZE);
+				size_t chunk=MIN(b->vecs[i].len-done,
+					(size_t)F2FS_BLOCK_SIZE-inside);
+				f2fs_gate_write_page*page=
+					f2fs_gate_write_page_find(g,block);
+				if(!page){
+					if(g->write_page_count>=F2FS_GATE_WRITE_PAGES){
+						r=ENOSPC;
+						break;
+					}
+					page=g->write_pages+g->write_page_count++;
+					page->block=(uint32_t)block;
+					memcpy(page->data,f2fs_gate_base_block(g,block),
+						sizeof(page->data));
+				}
+				memcpy(page->data+inside,src+done,chunk);
+				offset+=chunk,done+=chunk;
+			}
+		}
+		bio_endio(b,r);
 		return 0;
 	}
 	if(b->op!=BIO_READ)return EINVAL;
@@ -391,21 +450,9 @@ static int f2fs_gate_submit(gendisk*disk,bio*b){
 			size_t inside=(size_t)(offset%F2FS_BLOCK_SIZE);
 			size_t chunk=MIN(b->vecs[i].len-done,
 				(size_t)F2FS_BLOCK_SIZE-inside);
-			const uint8_t*data=g->zero;
-			if(block<2)data=g->super[block];
-			else if(block==F2FS_GATE_CP_BLK||
-				block==F2FS_GATE_CP_BLK+7)data=g->cp[0];
-			else if(block==F2FS_GATE_CP_BLK+512U||
-				block==F2FS_GATE_CP_BLK+512U+7)data=g->cp[1];
-			else if(block>=F2FS_GATE_CP_BLK+1U&&
-				block<=F2FS_GATE_CP_BLK+6U)
-				data=g->summaries[block-F2FS_GATE_CP_BLK-1U];
-			else if(block>=F2FS_GATE_CP_BLK+512U+1U&&
-				block<=F2FS_GATE_CP_BLK+512U+6U)
-				data=g->summaries[block-F2FS_GATE_CP_BLK-512U-1U];
-			else if(block==F2FS_GATE_SIT_BLK)data=g->sit;
-			else if(block==F2FS_GATE_NAT_BLK)data=g->nat;
-			else if(block==F2FS_GATE_MAIN_BLK)data=g->root;
+			f2fs_gate_write_page*page=f2fs_gate_write_page_find(g,block);
+			const uint8_t*data=page?page->data:
+				f2fs_gate_base_block(g,block);
 			memcpy(dst+done,data+inside,chunk);
 			offset+=chunk,done+=chunk;
 		}
@@ -559,7 +606,7 @@ static int f2fs_gate_forced_write(void){
 	f2fs_gate_fixture(g,F2FS_CP_CRC_RECOVERY,
 		F2FS_FEATURE_SB_CHKSUM);
 	r=f2fs_gate_mount(g,"f2fs-gate-rw","rw",&folder,&fs);
-	ok&=f2fs_gate_check(r==EROFS&&!fs,
+	ok&=f2fs_gate_check(r==EUCLEAN&&!fs,
 		"F2FS rejects writable mount without checkpoint UMOUNT");
 	ok&=f2fs_gate_check(!g->writes&&!blk_claimed(&g->disk),
 		"F2FS forced rejection leaves no writes or claim");
@@ -590,7 +637,7 @@ static int f2fs_gate_poison(void){
 	int r=ENOMEM;
 	if(!g)return ENOMEM;
 	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
-	r=f2fs_gate_mount(g,"f2fs-gate-poison","volatile",&folder,&fs);
+	r=f2fs_gate_mount(g,"f2fs-gate-poison",NULL,&folder,&fs);
 	if(r)goto out;
 	ok&=f2fs_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean F2FS mounts writable through the gate");
@@ -634,6 +681,7 @@ static int f2fs_gate_crc_roundtrip(void){
 	ok&=f2fs_gate_check(!file_create(folder,&fo,"roundtrip",FILE_RW,0600)&&
 		!file_write_at(fo,0,"checkpoint",10,&done)&&done==10,
 		"write data through the CRC_RECOVERY checkpoint");
+	if(fo){file_unref(fo);fo=NULL;}
 	ok&=f2fs_gate_check(!filesystem_write_gate_check(fs)&&fs->write_admitted,
 		"checkpoint admission remains writable after a CRC_RECOVERY commit");
 	ok&=f2fs_gate_check(!filesystem_remount(folder,MS_REMOUNT|MS_RDONLY)&&
@@ -646,11 +694,11 @@ static int f2fs_gate_crc_roundtrip(void){
 	if(!claim_result)blk_release_range(&g->disk,&shared_token,0,g->disk.capacity);
 	ok&=f2fs_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
 		"F2FS does not upgrade an RO remount to RW");
-	if(fo){file_unref(fo);fo=NULL;}
 	ok&=f2fs_gate_check(!filesystem_umount(folder),
 		"unmount after a CRC_RECOVERY checkpoint write");
 	(void)file_remove(folder);
 	file_unref(folder),folder=NULL,fs=NULL;
+	g->write_page_count=0;
 	f2fs_gate_checkpoint(g->cp[0],3,
 		F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY);
 	f2fs_gate_checkpoint(g->cp[1],4,
@@ -689,6 +737,7 @@ static int f2fs_gate_shared_attach(void){
 	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
 	g->fail_writes=false;
 	g->disk.registered=false;
+	g->disk.private_copy=false;
 	g->disk.no_partition_scan=true;
 	strlcpy(g->disk.name,"f2fs-gate-block",sizeof(g->disk.name));
 	g->disk.dev=makedev(246,3);
@@ -709,8 +758,11 @@ static int f2fs_gate_shared_attach(void){
 	ok&=f2fs_gate_check(!filesystem_write_gate_check(fs)&&fs->write_admitted,
 		"the writer remains admitted after checkpoint commit");
 	r=file_open_block_volume_ex(driver,g->disk.registry_id,false,0,&second);
-	ok&=f2fs_gate_check(!r&&second&&second->fs==fs&&fs->write_admitted&&
-		!(fs->mount_flags&MS_RDONLY),
+	ok&=f2fs_gate_check(!r&&second,
+		"a later block-volume attach opens the admitted volume");
+	ok&=f2fs_gate_check(second&&second->fs==fs,
+		"a later block-volume attach reuses the writer filesystem");
+	ok&=f2fs_gate_check(fs->write_admitted&&!(fs->mount_flags&MS_RDONLY),
 		"a later block-volume attach preserves the admitted writer");
 	r=ok?0:EIO;
 out:

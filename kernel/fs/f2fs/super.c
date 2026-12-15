@@ -362,6 +362,7 @@ static int f2fs_write_check(filesystem*fs){
 	f2fs_volume*volume=super?f2fs_volume_of(super):NULL;
 	if(!super||!volume)RET(EINVAL);
 	if(!super->exclusive||!volume->write_claim||volume->write_poisoned)RET(EROFS);
+	if(!(volume->cp_flags&F2FS_CP_UMOUNT))RET(EROFS);
 	if(volume->shrink_recovery)RET(EROFS);
 	if(volume->cp_pack_start!=volume->cp_payload+1)RET(EROFS);
 	if(blk_disk_read_only(super->disk))RET(EROFS);

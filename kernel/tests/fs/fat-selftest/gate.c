@@ -186,7 +186,7 @@ static int fat_gate_poison(void){
 	if(!td)return ENOMEM;
 	r=fat_test_disk_init(td,FAT_KIND_16);
 	if(r)goto out;
-	r=fat_gate_mount(td,"fat-gate-poison","volatile",0,&folder,&fs);
+	r=fat_gate_mount(td,"fat-gate-poison",NULL,0,&folder,&fs);
 	if(r)goto out;
 	ok&=fat_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean FAT16 mounts writable");

@@ -205,7 +205,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload 
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
-VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs"
+VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates"
 VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
@@ -4459,6 +4459,19 @@ expect_in "rwfs" "$LOGDIR/rwfs.log" \
 expect_in "rwfs" "$LOGDIR/rwfs.log" \
 	'selftest summary: 4 passed, 0 failed' \
 	"all rwfs gate selftests pass"
+run_case "rwfs-gates" 1 yes "loglevel=6 driver_selftest=fat-gate,f2fs-gate,ext4-gate kernel_only_test"
+expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
+	'FAT write gate self test: passed' \
+	"FAT write gate admission and close checks pass"
+expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
+	'F2FS write gate self test: passed' \
+	"F2FS checkpoint gate checks pass"
+expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
+	'ext4 write gate self test: passed' \
+	"ext4 write gate admission and close checks pass"
+expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
+	'selftest summary: 3 passed, 0 failed' \
+	"all per-filesystem write gate selftests pass"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \
