@@ -162,13 +162,27 @@ static bool matches(const efi_block_request*request,const efi_block_device*devic
 	return whole?request->device->root_id==device->root_id:request->device==device;
 }
 
-void efi_block_cancel(efi_block_state*state,const efi_block_device*device,bool whole){
-	spinlock_lock(&state->queue_lock);
+static void mark_cancelled_locked(efi_block_state*state,const efi_block_device*device,bool whole){
 	for(list*l=list_first(state->requests);l;l=list_next(l)){
 		container_val(request,l,efi_block_request,node);
 		if(matches(request,device,whole)&&request->state<EFI_MEDIA_COMPLETING)
 			__atomic_store_n(&request->cancelled,true,__ATOMIC_RELEASE);
 	}
+	wait_queue_wake_all(&state->changed);
+}
+
+void efi_block_cancel_domain(efi_domain*domain,void*data){
+	(void)domain;
+	efi_block_state*state=data;
+	spinlock_lock(&state->queue_lock);
+	state->stopping=true;
+	mark_cancelled_locked(state,NULL,true);
+	spinlock_unlock(&state->queue_lock);
+}
+
+void efi_block_cancel(efi_block_state*state,const efi_block_device*device,bool whole){
+	spinlock_lock(&state->queue_lock);
+	mark_cancelled_locked(state,device,whole);
 	for(;;){
 		bool pending=false;
 		for(list*l=list_first(state->requests);l;l=list_next(l)){
@@ -186,12 +200,8 @@ void efi_block_cancel(efi_block_state*state,const efi_block_device*device,bool w
 }
 
 void efi_block_quiesce(efi_domain*domain,void*data){
-	(void)domain;
 	efi_block_state*state=data;
-	spinlock_lock(&state->queue_lock);
-	state->stopping=true;
-	wait_queue_wake_all(&state->changed);
-	spinlock_unlock(&state->queue_lock);
+	efi_block_cancel_domain(domain,state);
 	efi_block_cancel(state,NULL,true);
 	spinlock_lock(&state->queue_lock);
 	while(state->worker_present){

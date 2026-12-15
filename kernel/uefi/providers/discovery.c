@@ -218,6 +218,10 @@ void efi_provider_discovery_stop(efi_domain*domain){
 		efi_provider_discovery_request_stop(domain);
 		return;
 	}
+#ifdef CONFIG_SELFTEST
+	if(domain->test_discovery_stop_hook)
+		domain->test_discovery_stop_hook(domain->test_discovery_stop_data);
+#endif
 	mutex_lock_uninterruptible(&domain->discovery_lifecycle_lock);
 	efi_provider_discovery_request_stop(domain);
 	uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);

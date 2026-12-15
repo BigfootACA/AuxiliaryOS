@@ -258,6 +258,17 @@ void efi_providers_image_remove(efi_domain*domain,efi_image_record*image){
 	}
 }
 
+void efi_providers_cancel(efi_domain*domain){
+	efi_provider_discovery_request_stop(domain);
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	for(list*l=list_first(domain->providers);l;l=list_next(l)){
+		container_val(instance,l,efi_provider_instance,node);
+		if(instance->ready&&instance->ops->cancel)
+			instance->ops->cancel(domain,instance->state);
+	}
+	mutex_unlock(&domain->provider_lock);
+}
+
 void efi_providers_quiesce(efi_domain*domain){
 	efi_provider_discovery_stop(domain);
 	mutex_lock_uninterruptible(&domain->provider_lock);

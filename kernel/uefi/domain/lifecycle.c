@@ -241,6 +241,7 @@ int efi_domain_destroy(efi_domain*domain){
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DYING,__ATOMIC_RELEASE);
 	mutex_unlock(&domain->lock);
 	/* Discovery can create a dispatcher: drain it before acquiring the dispatcher's mutex. */
+	efi_providers_cancel(domain);
 	efi_provider_discovery_stop(domain);
 	mutex_lock_uninterruptible(&domain->dispatcher_lock);
 	dispatcher_locked=true;

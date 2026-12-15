@@ -16,6 +16,35 @@ typedef struct media_control_call{
 	completion*gate;
 }media_control_call;
 
+typedef struct discovery_stop_gate{
+	completion entered,release;
+}discovery_stop_gate;
+
+typedef bool(*efi_block_check_fn)(bool,const char*);
+
+static void hold_discovery_stop(void*data){
+	discovery_stop_gate*gate=data;
+	complete_all(&gate->entered);
+	while(wait_for_completion(&gate->release))task_yield();
+}
+
+static bool wait_request_cancelled(efi_domain*domain,unsigned timeout_ms){
+	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	uint64_t started=timer_read_milliseconds();
+	for(;;){
+		bool cancelled=false;
+		spinlock_lock(&state->queue_lock);
+		for(list*l=list_first(state->requests);l;l=list_next(l)){
+			container_val(request,l,efi_block_request,node);
+			if(__atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE))cancelled=true;
+		}
+		spinlock_unlock(&state->queue_lock);
+		if(cancelled)return true;
+		if(timer_read_milliseconds()-started>=timeout_ms)return false;
+		task_yield();
+	}
+}
+
 static int control_worker(void*data){
 	media_control_call*call=data;
 	__atomic_store_n(&call->started,true,__ATOMIC_RELEASE);
@@ -149,18 +178,25 @@ done:
 	if(scratch)(void)efi_domain_free_owned(domain,scratch,2);
 }
 
-static void teardown_test(efi_block_fixture*fixture){
+static void teardown_test(efi_block_fixture*fixture,efi_block_check_fn check,bool gate_discovery){
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	uintn_t scratch=0,event=0;
 	task*control=NULL;
 	media_control_call call={.domain=domain,.destroy=true};
+	discovery_stop_gate stop_gate={0};
 	efi_media_test_interfaces interfaces;
+	completion_init(&stop_gate.entered,"efi-domain-discovery-stop-entered");
+	completion_init(&stop_gate.release,"efi-domain-discovery-stop-release");
 	if(!domain||efi_execution_tables_create(domain))goto done;
+	if(gate_discovery){
+		domain->test_discovery_stop_hook=hold_discovery_stop;
+		domain->test_discovery_stop_data=&stop_gate;
+	}
 	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces))goto done;
 	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch)||efi_event_create(domain,0,0,0,0,&event))goto done;
 	if(efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ))goto done;
 	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,write_token(domain,scratch,event),512,scratch+PAGE_SIZE};
-	efi_block_test_check(
+	check(
 		!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)&&efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),
 		"start an asynchronous request before Runtime destruction"
 	);
@@ -169,26 +205,46 @@ static void teardown_test(efi_block_fixture*fixture){
 		if(control)task_free(control),control=NULL;
 		goto done;
 	}
-	efi_block_test_check(wait_cancelled(domain),"destruction cancels providers before tearing down their mappings");
 	efi_domain_info info;
 	uint8_t value;
-	efi_block_test_check(
-		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DYING&&!call.finished&&
+	bool dying=false;
+	if(gate_discovery){
+		bool stop_entered=wait_for_completion_timeout(&stop_gate.entered,60000)==0;
+		check(stop_entered,"teardown reaches the discovery-stop gate while block I/O is held");
+		dying=!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DYING;
+		check(dying,"domain enters DYING before discovery-stop waits");
+		bool cancelled=stop_entered&&dying&&wait_request_cancelled(domain,10000);
+		check(
+			cancelled,"teardown cancels the running block request before waiting for provider discovery"
+		);
+	}else{
+		check(wait_cancelled(domain),"destruction cancels providers before tearing down their mappings");
+		dying=!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DYING;
+	}
+	check(
+		dying&&!call.finished&&
 		!mm_copy_from_user(domain->mm,&value,scratch+PAGE_SIZE,1),
 		"the dying Runtime retains its page table until in-flight I/O no longer uses it"
 	);
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	if(gate_discovery)complete_all(&stop_gate.release);
 	int code=-1;
-	efi_block_test_check(!task_join(control,&code)&&!code&&!call.destroy_status,"Runtime destruction finishes after the driver releases its buffers");
+	check(
+		!task_join(control,&code)&&!code&&!call.destroy_status,
+		"Runtime destruction finishes after the driver releases its buffers"
+	);
 	control=NULL;
-	efi_block_test_check(
+	check(
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"teardown releases all protocol and token pages exactly once"
 	);
 done:
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	complete_all(&stop_gate.release);
 	if(control)(void)task_join(control,NULL);
 	if(domain){
+		domain->test_discovery_stop_hook=NULL;
+		domain->test_discovery_stop_data=NULL;
 		(void)efi_domain_destroy(domain);
 		efi_domain_unref(domain);
 	}
@@ -392,6 +448,37 @@ void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain){
 	cancellation_test(fixture,domain,true,false);
 	cancellation_test(fixture,domain,false,true);
 	event_lifetime_test(fixture,domain);
-	teardown_test(fixture);
+	teardown_test(fixture,efi_block_test_check,false);
 	worker_reuse_test(fixture);
 }
+
+static unsigned teardown_passed,teardown_failed;
+
+static bool teardown_check(bool success,const char*description){
+	if(success)teardown_passed++;
+	else{
+		teardown_failed++;
+		log_error("FAIL: %s",description);
+	}
+	return success;
+}
+
+static int efi_block_teardown_selftest(void){
+	efi_block_fixture*fixture=zalloc(sizeof(*fixture));
+	teardown_passed=teardown_failed=0;
+	teardown_check(fixture!=NULL,"allocate block media for teardown cancellation");
+	if(fixture&&teardown_check(!efi_block_fixture_create(fixture),"create block media for teardown cancellation")){
+		teardown_test(fixture,teardown_check,true);
+		teardown_check(!efi_block_fixture_destroy(fixture),"release block media after teardown cancellation");
+	}
+	free(fixture);
+	log_info(
+		"EFI block teardown self test done: %u passed, %u failed",teardown_passed,teardown_failed
+	);
+	return teardown_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	efi_block_teardown,"efi-block-teardown","cancel block I/O before discovery-stop wait",
+	efi_block_teardown_selftest,SELFTEST_EXPLICIT
+);

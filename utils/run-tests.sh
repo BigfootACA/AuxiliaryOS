@@ -221,6 +221,7 @@ VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
 VALID_GROUPS="$VALID_GROUPS nomap display-present"
+VALID_GROUPS="$VALID_GROUPS efi-block-teardown"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
@@ -2234,7 +2235,8 @@ fi
 if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||
 	group_selected efi-el1||group_selected efi-storage-passthru||
-	group_selected efi-configaccess||group_selected display-present;then
+	group_selected efi-configaccess||group_selected display-present||
+	group_selected efi-block-teardown;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -2710,6 +2712,14 @@ if group_selected display-present;then
 	expect_in "display-present" "$LOGDIR/display-present.log" \
 		'PASS: fenced present rejects an unfinished GFX2D writer without acquire' \
 		"the production present path rejects an unfinished writer without acquire"
+fi
+
+if group_selected efi-block-teardown;then
+	run_case "efi-block-teardown" 1 yes \
+		"loglevel=6 driver_selftest=efi-block-teardown kernel_only_test"
+	expect_in "efi-block-teardown" "$LOGDIR/efi-block-teardown.log" \
+		'EFI block teardown self test done: [1-9][0-9]* passed, 0 failed' \
+		"domain teardown cancels block I/O before discovery waits"
 fi
 
 if group_selected display-rate;then

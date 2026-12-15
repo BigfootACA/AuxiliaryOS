@@ -323,6 +323,7 @@ static const efi_provider_ops block_provider={
 	.create=create_block,
 	.refresh=refresh_devices,
 	.destroy=destroy_block,
+	.cancel=efi_block_cancel_domain,
 	.quiesce=efi_block_quiesce,
 	.invoke=efi_block_invoke,
 	.argument_count=block_argument_count,

@@ -156,6 +156,8 @@ struct efi_domain{
 	unsigned vm_test_refresh_attempts;
 	bool vm_test_prepare_failure;
 	bool vm_test_activation_failure;
+	void(*test_discovery_stop_hook)(void*);
+	void*test_discovery_stop_data;
 #endif
 	virt_engine_kind engine;
 	unsigned abi_pointer_bytes;

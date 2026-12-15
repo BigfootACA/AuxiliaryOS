@@ -220,6 +220,7 @@ extern efi_status efi_block_transfer(efi_block_request*request);
 extern efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool asynchronous);
 extern void efi_block_request_put(efi_block_request*request);
 extern void efi_block_cancel(efi_block_state*state,const efi_block_device*device,bool whole);
+extern void efi_block_cancel_domain(efi_domain*domain,void*state);
 extern void efi_block_quiesce(efi_domain*domain,void*state);
 extern efi_status efi_block_device_handle(efi_domain*domain,uint64_t id,uintn_t*handle,void**path,size_t*size);
 extern efi_status efi_block_device_by_dev(efi_domain*domain,dev_t dev,uint64_t*id,uintn_t*handle,void**path,size_t*size);
