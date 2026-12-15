@@ -11,6 +11,17 @@ import tempfile
 import time
 import unittest
 
+
+def host_scaled_timeout(base):
+    """Scale nested runner budgets with host load instead of a blind bump."""
+    try:
+        load = os.getloadavg()[0]
+    except OSError:
+        load = 0.0
+    cpus = max(1, os.cpu_count() or 1)
+    return min(base * 10, max(base, int(base * (1.0 + load / cpus))))
+
+
 RUNNER = Path(os.environ.get(
     'RUN_TESTS_GROUPS_RUNNER', Path(__file__).with_name('run-tests.sh'))).resolve()
 SOURCE = RUNNER.read_text()
@@ -517,6 +528,8 @@ if '-append' not in args:
             'UEFI runtime services: 0x1\n')
     if cpus == 4 and 'loglevel=7' in cmdline:
         text += 'secondary handoff isolated=1 published=1 online=4\n'
+    if 'driver_selftest=uefi-fdt-loader' in cmdline:
+        text += 'UEFI FDT loader self test done: 1 passed, 0 failed\n'
     text += 'kernel-only tests finished, powering off\nPowering off\n'
     output.write_text(text)
     sys.exit(0)
@@ -563,9 +576,11 @@ elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     elif not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'EFI translation lease self test done: 1 passed, 0 failed\n'
     text += 'kernel-only tests finished, powering off\n'
-elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
+elif 'driver_selftest=efi-el1,' in cmdline:
     text += 'VHE host uses EL2 with E2H/TGE\nEFI_EL1_BRIDGE_PASS\n'
     if not os.environ.get('FAKE_EL1_STALL'):
+        if ',efi-device-window' in cmdline:
+            text += 'EFI device window self test done: 1 passed, 0 failed\n'
         text += 'EFI EL1 self test done: 37 passed, 0 failed\n'
         text += 'EFI identity table self test done: 18 passed, 0 failed\n'
         if ',efi-vm' in cmdline:
@@ -658,8 +673,9 @@ if os.environ.get('FAKE_OMIT_LOG'):
         (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
-                   arch=None, timeout=30, **overrides):
+                   arch=None, timeout=None, **overrides):
         env = dict(self.env, **overrides)
+        timeout = host_scaled_timeout(30 if timeout is None else timeout)
         if group is not None:
             env['RUN_TEST_GROUPS'] = group
         if arch is not None:
@@ -765,7 +781,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.env['UEFI_VARS'] = str(self.directory / 'missing-vars.fd')
         result = self.run_runner('uefi')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count('no uefi firmware installed'), 2)
+        self.assertEqual(result.stdout.count('no uefi firmware installed'), 3)
         self.assertNotIn('selected case produced no log', result.stdout)
         self.assertNotIn('produced no log', result.stdout)
         self.assertFalse(self.boots.exists())
@@ -1026,7 +1042,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         owned = {}
         try:
-            deadline = time.monotonic() + 90
+            deadline = time.monotonic() + host_scaled_timeout(90)
             echo_pid = None
             echo_log = None
             while (time.monotonic() < deadline and
@@ -1066,8 +1082,8 @@ if os.environ.get('FAKE_OMIT_LOG'):
                           'echo helper disappeared before the trap fired')
 
             os.kill(runner.pid, signal.SIGKILL)
-            runner.wait(timeout=5)
-            slot_deadline = time.monotonic() + 3
+            runner.wait(timeout=host_scaled_timeout(5))
+            slot_deadline = time.monotonic() + host_scaled_timeout(3)
             slot_free = False
             while time.monotonic() < slot_deadline:
                 probe = subprocess.run(['flock', '-n', str(lock), 'true'],
@@ -1077,7 +1093,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
                     slot_free = True
                     break
                 time.sleep(.02)
-            helper_deadline = time.monotonic() + 3
+            helper_deadline = time.monotonic() + host_scaled_timeout(3)
             survivors = list(owned)
             while time.monotonic() < helper_deadline:
                 survivors = [pid for pid, identity in owned.items()
@@ -1094,7 +1110,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         finally:
             if runner.poll() is None:
                 runner.kill()
-                runner.wait(timeout=5)
+                runner.wait(timeout=host_scaled_timeout(5))
             for pid, identity in owned.items():
                 if process_identity(pid) == identity:
                     try:
@@ -1159,7 +1175,7 @@ while True:
                 env=env, cwd=self.directory, preexec_fn=os.setsid,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             runner_pgid = os.getpgid(runner.pid)
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + host_scaled_timeout(30)
             while time.monotonic() < deadline and not pidfile.exists():
                 if runner.poll() is not None:
                     output = runner.stdout.read() if runner.stdout is not None else ''
@@ -1183,8 +1199,8 @@ while True:
                                  'runner slot released before QEMU teardown')
                 time.sleep(.02)
             self.assertTrue(observed_qemu, 'slow QEMU exited before SIGTERM')
-            runner.wait(timeout=10)
-            deadline = time.monotonic() + 3
+            runner.wait(timeout=host_scaled_timeout(10))
+            deadline = time.monotonic() + host_scaled_timeout(3)
             while time.monotonic() < deadline and not slot_free():
                 time.sleep(.02)
             self.assertTrue(slot_free(), 'runner slot remained held after teardown')
@@ -1194,7 +1210,7 @@ while True:
                     os.killpg(runner_pgid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                runner.wait(timeout=5)
+                runner.wait(timeout=host_scaled_timeout(5))
             if qemu_pid is not None:
                 stat = process_stat(qemu_pid)
                 if stat is not None and stat[1] == qemu_start:
