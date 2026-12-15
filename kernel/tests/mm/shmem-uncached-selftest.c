@@ -5,6 +5,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
+#include<kernel/mm/tlb.h>
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
 
@@ -178,6 +179,41 @@ static void executable_reuse(void){
 	log_debug("NC-to-exec same-page generations: %u",completed);
 }
 
+static void vmalloc_mapping_reuse(void){
+	file*memory=NULL;
+	page*cached=alloc_page(),*uncached_page=NULL;
+	uintptr_t address=0;
+	void*alias=NULL;
+	uint32_t expected=0x86d14e2bU;
+	bool pinned=false;
+	if(!check(cached!=NULL,"allocate a cached remap page"))goto out;
+	*(uint32_t*)page_to_virt(cached)=expected;
+	cache_wb_data(page_to_virt(cached),sizeof(expected));
+	if(!check(!shmem_file_create_uncached(
+		"dma-tlb-reuse",PAGE_SIZE,FILE_READ|FILE_WRITE,&memory),
+		"create an uncached backing for a TLB transition"))goto out;
+	if(!check(!file_map(memory,&address,0,PAGE_SIZE,FILE_READ),
+		"map the uncached backing through its external kernel alias"))goto out;
+	uncached_page=phys_to_page(mm_virt_to_phys(address));
+	if(!check(uncached_page&&uncached_page!=cached&&page_ref_inc(uncached_page)>0,
+		"retain the old NC page while its kernel mapping is recycled"))goto out;
+	pinned=true;
+	arch_flush_tlb_page(address);
+	check(*(uint32_t*)address==0,"read the old page through the NC alias before release");
+	file_unref(memory);memory=NULL;
+	alias=vmap_phys(page_to_phys(cached),PAGE_SIZE,MEM_KERNEL,
+		(memory_map_flags){.num=MEM_FLAG_RW});
+	if(!check(alias==(void*)address,
+		"reuse the released NC virtual address for a different physical page"))goto out;
+	check(*(uint32_t*)alias==expected,
+		"the remapped kernel alias translates to its new physical page");
+out:
+	if(alias)vfree(alias);
+	file_unref(memory);
+	if(pinned&&page_ref_dec(uncached_page)==0)free_page(uncached_page);
+	if(cached)free_page(cached);
+}
+
 static int shmem_uncached_selftest(void){
 	file*memory=NULL,*view=NULL,*forward=NULL;
 	shmem_kmapping*mapping=NULL;
@@ -253,6 +289,7 @@ out:
 	if(!failed)backing_lifetime();
 	if(!failed)retained_alias();
 	if(!failed)executable_reuse();
+	vmalloc_mapping_reuse();
 	log_info("Uncached SHM self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

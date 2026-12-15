@@ -177,6 +177,7 @@ VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
+VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
@@ -276,6 +277,7 @@ of-api-high-fallback-smp1 of-api-high-fallback-smp4 of-api-high-blob-smp1
 of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
 arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash writeback-smp1"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES shmem-uncached-smp1 shmem-uncached-smp4"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -709,6 +711,7 @@ group_runs_case(){
 		irq-action-race-smp1|irq-action-race-smp4)group_matches_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_matches_case dvfs;;
 		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
+		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
 		media-gst)group_matches_case media;;
@@ -3136,6 +3139,23 @@ if group_selected writeback;then
 	expect_in "writeback-smp1" "$LOGDIR/writeback-smp1.log" \
 		'writeback self test done: [1-9][0-9]* passed, 0 failed' \
 		"delayed writeback policy selftest passes"
+fi
+if group_selected shmem-uncached;then
+	if [ "${CONFIG_FULL_SELFTEST:-n}" != y ];then
+		echo "FAIL shmem-uncached: CONFIG_FULL_SELFTEST is required"
+		FAILURES=$((FAILURES+1))
+	else
+		run_case "shmem-uncached-smp1" 1 yes \
+			"loglevel=6 driver_selftest=shmem-uncached poweroff_after_test kernel_only_test"
+		expect_in "shmem-uncached-smp1" "$LOGDIR/shmem-uncached-smp1.log" \
+			'Uncached SHM self test: [1-9][0-9]* passed, 0 failed' \
+			"uncached shared memory and alias reuse pass with smp1"
+		run_case "shmem-uncached-smp4" 4 yes \
+			"loglevel=6 driver_selftest=shmem-uncached poweroff_after_test kernel_only_test"
+		expect_in "shmem-uncached-smp4" "$LOGDIR/shmem-uncached-smp4.log" \
+			'Uncached SHM self test: [1-9][0-9]* passed, 0 failed' \
+			"uncached shared memory and alias reuse pass with smp4"
+	fi
 fi
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
