@@ -115,10 +115,13 @@ def make_image(work, encrypted=False):
     return disk, expected_hash
 
 
-def boot(qemu, kernel, disk, phase, log):
+def boot(qemu, kernel, initrd, disk, phase, log):
+    accel = os.environ.get("QEMU_ACCEL", "kvm")
     with log.open("wb") as output:
-        run("aux-slot", "timeout", "180", qemu, "-machine", "virt", "-accel", "kvm", "-cpu", "host",
+        run("aux-slot", "timeout", "180", qemu, "-machine", "virt", "-accel", accel,
+            "-cpu", "host" if accel == "kvm" else "cortex-a72",
             "-smp", "2", "-m", "512", "-nographic", "-no-reboot", "-kernel", kernel,
+            "-initrd", initrd,
             "-drive", f"file={disk},if=none,format=raw,id=fixture",
             "-device", "virtio-blk-pci,drive=fixture", "-append",
             f"loglevel=6 kernel_only_test usb_gadget_functions=adb driver_selftest=f2fs-resize,{phase}",
@@ -166,9 +169,16 @@ def main():
     args.logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="f2fs-", dir=args.scratch.resolve()) as scratch:
         work = Path(scratch)
+        directories = ("userspace", "userspace/bin", "userspace/etc", "userspace/lib")
+        for directory in directories:
+            (work / directory).mkdir(parents=True)
+        initrd = work / "root.cpio"
+        with initrd.open("wb") as output:
+            run("cpio", "--create", "--quiet", "--format=newc", cwd=work, stdout=output,
+                input=("\n".join(directories) + "\n").encode())
         disk, expected_hash = make_image(work, args.encrypted)
         for phase, blocks in (("grow", GROWN_BLOCKS), ("shrink", SHRUNK_BLOCKS)):
-            boot(args.qemu, args.kernel.resolve(), disk, f"f2fs-resize-{phase}",
+            boot(args.qemu, args.kernel.resolve(), initrd, disk, f"f2fs-resize-{phase}",
                  args.logs / f"f2fs-resize-{phase}.log")
             check_image(work, disk, blocks, expected_hash,
                         args.logs / f"f2fs-resize-{phase}-fsck.log", args.encrypted)
@@ -176,7 +186,7 @@ def main():
         sectors = SHRUNK_BLOCKS * (BLOCK_SIZE // 512)
         run("sfdisk", "--quiet", "-N", "1", disk, input=f"start={PARTITION_START}, size={sectors}\n",
             text=True)
-        boot(args.qemu, args.kernel.resolve(), disk, "f2fs-resize-verify",
+        boot(args.qemu, args.kernel.resolve(), initrd, disk, "f2fs-resize-verify",
              args.logs / "f2fs-resize-verify.log")
 
 
