@@ -29,6 +29,37 @@ size_t task_group_member_count(const struct task*t){
 	return count;
 }
 
+void task_group_account_runtime(struct task*t){
+	task_group*group;
+	uintn_t flags;
+	if(!t||t->group_runtime_accounted)return;
+	group=t->group;
+	if(!group){
+		t->group_runtime_accounted=true;
+		return;
+	}
+	flags=spinlock_lock_irqsave(&group->lock);
+	t->group_runtime_accounted=true;
+	group->user_runtime_ns+=t->user_runtime_ns;
+	group->system_runtime_ns+=t->system_runtime_ns;
+	spinlock_unlock_irqrestore(&group->lock,flags);
+}
+
+void task_group_cputime_get(
+	task_group*group,uint64_t*user_ns,uint64_t*system_ns
+){
+	uint64_t user=0,system=0;
+	uintn_t flags;
+	if(group){
+		flags=spinlock_lock_irqsave(&group->lock);
+		user=group->user_runtime_ns;
+		system=group->system_runtime_ns;
+		spinlock_unlock_irqrestore(&group->lock,flags);
+	}
+	if(user_ns)*user_ns=user;
+	if(system_ns)*system_ns=system;
+}
+
 task_group*task_group_create(struct task*t){
 	task_group*group;
 	uintn_t flags;
@@ -57,6 +88,8 @@ void task_group_leave(struct task*t){
 	bool release=false;
 	uintn_t flags;
 	if(unlikely(!t||!(group=t->group)))return;
+	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)
+		task_group_account_runtime(t);
 	flags=spinlock_lock_irqsave(&group->lock);
 	group_member_remove(group,t);
 	release=!--group->refs;

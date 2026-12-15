@@ -16,6 +16,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/swap.h>
+#include<kernel/time/clocksource.h>
 #include<kernel/time/timer.h>
 #if defined(__aarch64__)
 #include<arch/arm64/cpu-identity.h>
@@ -70,9 +71,7 @@ static const char*const cpu_features[]={};
 #endif
 
 uint64_t system_sample_ns(void){
-	uint64_t tick=timer_read_tick(),freq=timer_read_freq();
-	if(!freq)return 0;
-	return tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq;
+	return timer_read_nanoseconds();
 }
 
 uint64_t system_generation(void){
@@ -201,7 +200,7 @@ static size_t topology_fill(system_cpu*rows,size_t cap,uint64_t*sign_out){
 			row->present=true;
 			row->possible=true;
 			row->online=c->status==CPU_RUNNING;
-			row->bogomips_x100=timer_read_freq()/5000U;
+			row->bogomips_x100=clocksource_frequency()/5000U;
 		#if defined(__aarch64__)
 			arm_cpu_identity identity;
 			if(arm_cpu_identity_get(i,&identity))row->midr=identity.midr;

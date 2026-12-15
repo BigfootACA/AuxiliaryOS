@@ -121,6 +121,8 @@ int sched_init_cpu(void){
 	idle->priority=TASK_PRIORITY_IDLE;
 	idle->state=TASK_RUNNING;
 	idle->oncpu=c;
+	idle->runtime_started_ns=sched_runtime_now_ns();
+	idle->runtime_live=true;
 	idle->stack=NULL;
 	idle->stack_len=0;
 	arch_task_init_context(&idle->ctx);

@@ -9,8 +9,6 @@
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/fd.h>
-#include<kernel/task/signal.h>
-#include"../../../task/signal/signal-group.h"
 #include<kernel/ns/capable.h>
 
 static int task_mems_text(
@@ -40,16 +38,15 @@ static int task_mems_text(
 }
 
 int proc_check_dumpable(const proc_node*n){
+	task_info_snapshot info;
 	if(n->kind!=PROC_PID_MEM&&
 		n->kind!=PROC_PID_MAPS&&n->kind!=PROC_PID_NUMA_MAPS&&n->kind!=PROC_PID_ENVIRON)return 0;
 	if(n->task){
-		sched_lock_acquire();
-		bool dead=n->task->state==TASK_ZOMBIE||n->task->state==TASK_DEAD;
-		sched_lock_release();
-		if(dead)return 0;
+		if(task_info_get_task(n->task,&info)!=0)return 0;
+		if(info.state==TASK_ZOMBIE||info.state==TASK_DEAD)return 0;
+		if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS)&&
+			info.scope==TASK_KERN&&!n->mm)return 0;
 	}
-	if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS)&&n->task&&
-		n->task->scope==TASK_KERN&&!n->mm)return 0;
 	return n->task&&n->mm?0:(n->task?0:ESRCH);
 }
 
@@ -115,36 +112,6 @@ static const char*task_linux_state_text(task_state state){
 		case TASK_NEW:return "idle";
 		default:return "unknown";
 	}
-}
-
-static void task_signal_masks(task*t,uint64_t*pending,uint64_t*blocked,
-	uint64_t*ignored,uint64_t*caught,uint64_t*shared){
-	signal_handlers*handlers;
-	uintn_t flags;
-	if(pending)*pending=0;
-	if(blocked)*blocked=0;
-	if(ignored)*ignored=0;
-	if(caught)*caught=0;
-	if(shared)*shared=0;
-	if(!t||!t->signals)return;
-	flags=spinlock_lock_irqsave(&t->signals->lock);
-	if(pending)*pending=t->signals->pending;
-	if(blocked)*blocked=t->signals->blocked;
-	spinlock_unlock_irqrestore(&t->signals->lock,flags);
-	if(shared&&t->group)*shared=signal_group_pending_mask(t->group,~0ULL,0);
-	handlers=signal_state_handlers_get(t->signals);
-	if(!handlers)return;
-	spinlock_lock(&handlers->lock);
-	for(unsigned sig=1;sig<=NSIG;sig++){
-		uint64_t bit=sigmask(sig);
-		if(handlers->action[sig-1].handler==SIG_IGN){
-			if(ignored)*ignored|=bit;
-		}else if(handlers->action[sig-1].handler!=SIG_DFL){
-			if(caught)*caught|=bit;
-		}
-	}
-	spinlock_unlock(&handlers->lock);
-	signal_state_handlers_put(handlers);
 }
 
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
@@ -349,11 +316,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 	task*group=NULL,*session=NULL,*t;
 	const char*name;
 	char state,comm[TASK_COMM_LEN];
-	pid_t pid,visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
+	pid_t visible_pid,visible_tgid,visible_ppid,visible_pgid,visible_sid;
 	int r=0;
 	if(unlikely(!(t=proc_task_get(n))))RET(ESRCH);
-	pid=task_get_pid(t);
-	if(unlikely(task_info_get(pid,&info)!=0)){
+	if(unlikely(task_info_get_task(t,&info)!=0)){
 		task_put(t);
 		RET(ESRCH);
 	}
@@ -381,7 +347,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			 */
 			unsigned wait_status=0;
 			int64_t fields[53]={0};
-			uint64_t sig_pending=0,sig_blocked=0,sig_ignored=0,sig_caught=0;
+			uint64_t utime_ms=0,stime_ms=0;
 			uint64_t rss_limit=info.rss_limit;
 			uint64_t start_ns;
 			task_mm_stats mmstats;
@@ -395,34 +361,34 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				wait_status=info.exit_signal?
 					(unsigned)(info.exit_signal&0x7f):
 					(unsigned)(info.exit_code&0xff)<<8;
-			task_signal_masks(t,&sig_pending,&sig_blocked,&sig_ignored,&sig_caught,NULL);
 			task_mm_stats_get(t,&mmstats);
+			task_group_cputime_milliseconds(t,&utime_ms,&stime_ms);
 			start_ns=task_start_boottime_ns(info.start_ns);
 			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
 			fields[9]=(int64_t)info.flags;
-			fields[14]=(int64_t)(info.utime_ms/10U);
-			fields[15]=(int64_t)(info.stime_ms/10U);
+			fields[14]=(int64_t)(utime_ms/10U);
+			fields[15]=(int64_t)(stime_ms/10U);
 			fields[18]=info.nice_value+20,fields[19]=info.nice_value;
-			fields[20]=task_thread_count(t);
+			fields[20]=(int64_t)info.thread_count;
 			fields[22]=(int64_t)(start_ns/10000000ULL);
 			fields[23]=(int64_t)(mmstats.vsize_pages*PAGE_SIZE);
 			fields[24]=(int64_t)mmstats.rss_pages;
 			fields[25]=0;
 			fields[8]=-1;
-			fields[26]=t->mm?(permitted?(int64_t)mmstats.start_code:1):0;
-			fields[27]=t->mm?(permitted?(int64_t)mmstats.end_code:1):0;
+			fields[26]=info.has_mm?(permitted?(int64_t)mmstats.start_code:1):0;
+			fields[27]=info.has_mm?(permitted?(int64_t)mmstats.end_code:1):0;
 			fields[28]=permitted?(int64_t)mmstats.start_stack:0;
-			fields[31]=(int64_t)(sig_pending&0x7fffffffU);
-			fields[32]=(int64_t)(sig_blocked&0x7fffffffU);
-			fields[33]=(int64_t)(sig_ignored&0x7fffffffU);
-			fields[34]=(int64_t)(sig_caught&0x7fffffffU);
+			fields[31]=(int64_t)(info.signal_pending&0x7fffffffU);
+			fields[32]=(int64_t)(info.signal_blocked&0x7fffffffU);
+			fields[33]=(int64_t)(info.signal_ignored&0x7fffffffU);
+			fields[34]=(int64_t)(info.signal_caught&0x7fffffffU);
 			fields[38]=info.parent_exit_signal;
 			fields[39]=info.cpu<0?0:info.cpu;
 			/* This scheduler has no RT priority or guest-time accounting. */
 			fields[40]=0;
 			fields[41]=info.sched_policy;
 			fields[43]=0;
-			if(permitted&&t->mm){
+			if(permitted&&info.has_mm){
 				fields[45]=(int64_t)mmstats.start_data;
 				fields[46]=(int64_t)mmstats.end_data;
 				fields[47]=(int64_t)mmstats.start_brk;
@@ -447,38 +413,19 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			char cpus_hex[CPUMASK_WORDS*9]={0};
 			char cpus_list[CPUMASK_MAX_CPUS*4]={0};
 			cpumask_t cpus;
-			uint64_t sig_pending=0,sig_shared=0,sig_blocked=0;
-			uint64_t sig_ignored=0,sig_caught=0;
+			uint64_t sig_pending=info.signal_pending;
+			uint64_t sig_shared=info.signal_shared_pending;
+			uint64_t sig_blocked=info.signal_blocked;
+			uint64_t sig_ignored=info.signal_ignored;
+			uint64_t sig_caught=info.signal_caught;
 			uint64_t sig_qlimit=info.sigpending_limit;
-			unsigned sig_qsize=0;
+			unsigned sig_qsize=(unsigned)__builtin_popcountll(sig_pending|sig_shared);
 			task_mm_stats mmstats;
 			uint64_t untag_mask=UINT64_MAX;
 #if defined(__aarch64__)
 			untag_mask=UINT64_C(0x00ffffffffffffff);
 #endif
 			task_mm_stats_get(t,&mmstats);
-			if(t->signals){
-				signal_handlers*handlers;
-				uintn_t flags=spinlock_lock_irqsave(&t->signals->lock);
-				sig_pending=t->signals->pending;
-				sig_blocked=t->signals->blocked;
-				spinlock_unlock_irqrestore(&t->signals->lock,flags);
-				sig_shared=t->group?signal_group_pending_mask(t->group,~0ULL,0):0;
-				handlers=signal_state_handlers_get(t->signals);
-				if(handlers){
-					spinlock_lock(&handlers->lock);
-					for(unsigned sig=1;sig<=NSIG;sig++){
-						uint64_t bit=sigmask(sig);
-						if(handlers->action[sig-1].handler==SIG_IGN)
-							sig_ignored|=bit;
-						else if(handlers->action[sig-1].handler!=SIG_DFL)
-							sig_caught|=bit;
-					}
-					spinlock_unlock(&handlers->lock);
-					signal_state_handlers_put(handlers);
-				}
-				sig_qsize=(unsigned)__builtin_popcountll(sig_pending|sig_shared);
-			}
 			r=task_mems_text(t,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;
@@ -518,7 +465,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			}
 			if(!r)r=text_printf(b,"Kthread:\t%u\n",
 				(info.flags&TASK_FLAG_KTHREAD)?1U:0U);
-			if(!r&&t->mm)r=text_printf(b,
+			if(!r&&info.has_mm)r=text_printf(b,
 				"VmPeak:\t%8llu kB\nVmSize:\t%8llu kB\n"
 				"VmLck:\t%8llu kB\nVmPin:\t%8llu kB\nVmHWM:\t%8llu kB\n"
 				"VmRSS:\t%8llu kB\nRssAnon:\t%8llu kB\n"
@@ -540,7 +487,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(unsigned long long)(mmstats.vm_lib_pages*PAGE_SIZE/1024U),
 				(unsigned long long)0,
 				(unsigned long long)(mmstats.swap_pages*PAGE_SIZE/1024U));
-			if(!r&&t->mm)r=text_printf(b,
+			if(!r&&info.has_mm)r=text_printf(b,
 				"CoreDumping:\t0\nTHP_enabled:\t0\nuntag_mask:\t%#lx\n",
 				(unsigned long)untag_mask);
 			if(!r)r=text_printf(b,
@@ -548,7 +495,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				"SigPnd:\t%016llx\nShdPnd:\t%016llx\n"
 				"SigBlk:\t%016llx\nSigIgn:\t%016llx\n"
 				"SigCgt:\t%016llx\n",
-				(unsigned)task_thread_count(t),sig_qsize,
+				(unsigned)info.thread_count,sig_qsize,
 				(unsigned long long)sig_qlimit,
 				(unsigned long long)sig_pending,(unsigned long long)sig_shared,
 				(unsigned long long)sig_blocked,(unsigned long long)sig_ignored,

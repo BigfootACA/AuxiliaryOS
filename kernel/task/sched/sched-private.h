@@ -8,6 +8,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/perf/perf.h>
 #include<kernel/tty/tty.h>
+#include<kernel/time/timer.h>
 #include<kernel/time/clockevent.h>
 #include<platform.h>
 #include<irqflags.h>
@@ -85,5 +86,22 @@ extern void sched_handoff_idle_checkpoint(void);
 extern void sched_handoff_tick(void);
 extern bool sched_cpu_has_ready_work(cpu*c);
 extern void sched_set_cpu_binding_locked(task*t,cpu*target);
+
+static inline uint64_t sched_runtime_now_ns(void){
+	return timer_read_nanoseconds();
+}
+
+static inline uint64_t sched_runtime_ns_to_ms(uint64_t ns){
+	return ns/1000000ULL;
+}
+
+static inline bool task_runtime_system_mode(const task*t){
+	return t->scope==TASK_KERN||t->kernel_mode;
+}
+
+extern void sched_task_runtime_start_locked(task*t,uint64_t now_ns);
+extern void sched_task_runtime_stop_locked(task*t,uint64_t now_ns);
+extern uint64_t sched_task_runtime_ns_locked(const task*t,uint64_t now_ns,
+	uint64_t*user_ns,uint64_t*system_ns);
 
 #endif

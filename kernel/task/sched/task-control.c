@@ -9,6 +9,7 @@
 #include<kernel/storage/block.h>
 #include<kernel/task/perm.h>
 #include"handoff-private.h"
+#include"../signal/signal-group.h"
 
 static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
 	memzero(out,sizeof(*out));
@@ -186,9 +187,7 @@ void schedule(void){
 			static uint64_t hog_runtime;
 			static unsigned hog_logs;
 			uint64_t now=timer_read_milliseconds();
-			uint64_t runtime=__atomic_load_n(&prev->runtime_ms,__ATOMIC_RELAXED);
-			uint64_t started=__atomic_load_n(&prev->run_started_ms,__ATOMIC_RELAXED);
-			if(prev->oncpu&&started&&now>=started)runtime+=now-started;
+			uint64_t runtime=task_runtime_milliseconds(prev);
 			if(prev->pid!=hog_pid){
 				hog_pid=prev->pid;
 				hog_since=now;
@@ -286,6 +285,8 @@ void schedule(void){
 	}
 	PANIC_IF(next->oncpu&&next->oncpu!=c,"task %"FMT_64" is owned by another CPU",(int64_t)next->pid);
 	next->oncpu=c;
+	next->runtime_started_ns=0;
+	next->runtime_live=false;
 	next->last_cpu=(int)c->index;
 	next->slice=TASK_SLICE_DEFAULT;
 	next->need_resched=false;
@@ -435,36 +436,117 @@ int task_get_nice(task*t,int*out){
 	return 0;
 }
 
-static uint64_t task_runtime_locked(task*t,uint64_t now){
-	uint64_t runtime,started;
-	if(!t||t->state==TASK_DEAD)return 0;
-	runtime=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
-	started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
-	if(t->oncpu&&started&&now>=started)runtime+=now-started;
-	return runtime;
+uint64_t sched_task_runtime_ns_locked(const task*t,uint64_t now_ns,
+	uint64_t*user_ns,uint64_t*system_ns
+){
+	uint64_t user=0,system=0;
+	if(t&&t->state!=TASK_DEAD){
+		user=t->user_runtime_ns;
+		system=t->system_runtime_ns;
+		if(t->runtime_live&&now_ns>=t->runtime_started_ns){
+			uint64_t live=now_ns-t->runtime_started_ns;
+			if(task_runtime_system_mode(t))system+=live;
+			else user+=live;
+		}
+	}
+	if(user_ns)*user_ns=user;
+	if(system_ns)*system_ns=system;
+	return user+system;
+}
+
+static void task_runtime_commit_locked(task*t,uint64_t now_ns){
+	if(!t||!t->runtime_live)return;
+	if(now_ns>t->runtime_started_ns){
+		uint64_t live=now_ns-t->runtime_started_ns;
+		if(task_runtime_system_mode(t))t->system_runtime_ns+=live;
+		else t->user_runtime_ns+=live;
+	}
+	t->runtime_started_ns=now_ns;
+}
+
+void sched_task_runtime_start_locked(task*t,uint64_t now_ns){
+	if(!t)return;
+	t->runtime_started_ns=now_ns;
+	t->runtime_live=true;
+}
+
+void sched_task_runtime_stop_locked(task*t,uint64_t now_ns){
+	if(!t)return;
+	task_runtime_commit_locked(t,now_ns);
+	t->runtime_live=false;
+}
+
+void task_runtime_set_kernel_mode(task*t,bool kernel_mode){
+	uint64_t now;
+	if(unlikely(!t))return;
+	sched_lock_acquire();
+	if(t->kernel_mode!=kernel_mode){
+		now=sched_runtime_now_ns();
+		task_runtime_commit_locked(t,now);
+		t->kernel_mode=kernel_mode;
+	}
+	sched_lock_release();
 }
 
 uint64_t task_runtime_milliseconds(task*t){
-	uint64_t result,now=timer_is_initialized()?timer_read_milliseconds():0;
+	uint64_t ns,now;
 	if(!t)return 0;
 	sched_lock_acquire();
-	result=task_runtime_locked(t,now);
+	now=sched_runtime_now_ns();
+	ns=sched_task_runtime_ns_locked(t,now,NULL,NULL);
 	sched_lock_release();
-	return result;
+	return sched_runtime_ns_to_ms(ns);
+}
+
+static void task_group_cputime_ns_locked(task*target,uint64_t now_ns,
+	uint64_t*user_ns,uint64_t*system_ns
+){
+	uint64_t user=0,system=0;
+	list*l;
+	if(target&&target->group)task_group_cputime_get(target->group,&user,&system);
+	if(target&&(l=list_first(sched_tasks)))do{
+		uint64_t tu,ts;
+		container_val(t,l,task,all);
+		if(t->tgid!=target->tgid||t->state==TASK_DEAD||
+			t->group_runtime_accounted)continue;
+		sched_task_runtime_ns_locked(t,now_ns,&tu,&ts);
+		user+=tu;system+=ts;
+	}while((l=list_next(l)));
+	if(user_ns)*user_ns=user;
+	if(system_ns)*system_ns=system;
 }
 
 uint64_t task_group_runtime_milliseconds(pid_t tgid){
-	uint64_t total=0,now=timer_is_initialized()?timer_read_milliseconds():0;
+	uint64_t user=0,system=0,now;
+	task*target=NULL;
 	list*l;
 	if(tgid<=0)return 0;
 	sched_lock_acquire();
+	now=sched_runtime_now_ns();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->tgid!=tgid||t->state==TASK_DEAD)continue;
-		total+=task_runtime_locked(t,now);
+		target=t;
+		break;
 	}while((l=list_next(l)));
+	if(target)task_group_cputime_ns_locked(target,now,&user,&system);
 	sched_lock_release();
-	return total;
+	return sched_runtime_ns_to_ms(user+system);
+}
+
+void task_group_cputime_milliseconds(
+	task*target,uint64_t*utime_ms,uint64_t*stime_ms
+){
+	uint64_t user=0,system=0,now;
+	if(utime_ms)*utime_ms=0;
+	if(stime_ms)*stime_ms=0;
+	if(!target)return;
+	sched_lock_acquire();
+	now=sched_runtime_now_ns();
+	task_group_cputime_ns_locked(target,now,&user,&system);
+	sched_lock_release();
+	if(utime_ms)*utime_ms=sched_runtime_ns_to_ms(user);
+	if(stime_ms)*stime_ms=sched_runtime_ns_to_ms(system);
 }
 
 int task_detach(task*t){

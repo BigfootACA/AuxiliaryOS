@@ -78,7 +78,21 @@ bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_cre
 }
 
 size_t task_thread_count(const task*t){
-	return task_group_member_count(t);
+	size_t count=0;
+	if(!t)return 0;
+	sched_lock_acquire();
+	count=task_group_member_count(t);
+	sched_lock_release();
+	return count;
+}
+
+bool task_same_thread_group(const task*a,const task*b){
+	bool same=false;
+	if(!a||!b)return false;
+	sched_lock_acquire();
+	same=a->tgid==b->tgid;
+	sched_lock_release();
+	return same;
 }
 
 struct mm_struct*task_mm_ref(task*t){
@@ -1334,67 +1348,106 @@ int task_pid_ns_snapshot(
 	return 0;
 }
 
+static void task_signal_info_locked(const task*t,task_info_snapshot*out){
+	signal_handlers*handlers;
+	uintn_t flags;
+	if(!t->signals)return;
+	flags=spinlock_lock_irqsave(&t->signals->lock);
+	out->signal_pending=t->signals->pending;
+	out->signal_blocked=t->signals->blocked;
+	spinlock_unlock_irqrestore(&t->signals->lock,flags);
+	if(t->group)out->signal_shared_pending=
+		signal_group_pending_mask(t->group,~0ULL,0);
+	handlers=signal_state_handlers_get(t->signals);
+	if(!handlers)return;
+	spinlock_lock(&handlers->lock);
+	for(unsigned sig=1;sig<=NSIG;sig++){
+		uint64_t bit=sigmask(sig);
+		if(handlers->action[sig-1].handler==SIG_IGN)out->signal_ignored|=bit;
+		else if(handlers->action[sig-1].handler!=SIG_DFL)
+			out->signal_caught|=bit;
+	}
+	spinlock_unlock(&handlers->lock);
+	signal_state_handlers_put(handlers);
+}
+
+static void task_info_fill_locked(task*t,task_info_snapshot*out,
+	uint64_t now_ns
+){
+	uint64_t user_ns,system_ns;
+	memzero(out,sizeof(*out));
+	out->pid=t->pid,out->tgid=t->tgid;
+	out->ppid=t->ppid;
+	out->pgid=t->pgid,out->sid=t->sid;
+	out->state=t->state,out->scope=t->scope;
+	out->has_mm=t->mm&&!t->mm_releasing;
+	out->thread_count=task_group_member_count(t);
+	out->priority=t->priority;
+	out->nice_value=t->nice_value;
+	sched_task_runtime_ns_locked(t,now_ns,&user_ns,&system_ns);
+	out->runtime_ms=sched_runtime_ns_to_ms(user_ns+system_ns);
+	out->utime_ms=sched_runtime_ns_to_ms(user_ns);
+	out->stime_ms=sched_runtime_ns_to_ms(system_ns);
+	task_signal_info_locked(t,out);
+	out->switches=t->switches;
+	out->voluntary_switches=t->voluntary_switches;
+	out->involuntary_switches=t->involuntary_switches;
+	/* Linux reports the allocated descriptor table, not RLIMIT_NOFILE. */
+	out->fd_limit=t->files?FD_MAX:0;
+	out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
+	out->umask=task_get_umask(t);
+	out->flags=t->flags;
+	out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
+	out->rss_limit=t->rlimits[5].cur;
+	out->start_ns=t->start_ns;
+	out->exit_code=t->exit_code;
+	out->group_exit_code=t->group_exit_code;
+	out->group_exit_signal=t->group_exit_signal;
+	out->group_exited=t->group_exited;
+	out->exit_signal=t->exit_signal;
+	out->parent_exit_signal=t->parent_exit_signal;
+	out->cpu=t->oncpu?(int)t->oncpu->index:t->last_cpu;
+	out->sched_policy=t->sched_policy;
+	out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
+	out->fsuid=t->fsuid;
+	out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
+	out->fsgid=t->fsgid;
+	out->cap_inheritable=t->cap_inheritable;
+	out->cap_permitted=t->cap_permitted;
+	out->cap_effective=t->cap_effective;
+	out->cap_bounding = t->cap_bounding;
+	out->cap_ambient=t->cap_ambient;
+	out->securebits = t->securebits;
+	out->no_new_privs = t->no_new_privs;
+	out->seccomp_filters=seccomp_filter_count(t);
+	out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
+	memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
+	out->aux_role = t->aux_role;
+	strlcpy(out->aux_role_unit, t->aux_role_unit,
+		sizeof(out->aux_role_unit));
+	strlcpy(out->name,t->name?:"",sizeof(out->name));
+}
+
+int task_info_get_task(task*t,task_info_snapshot*out){
+	uint64_t now_ns;
+	if(unlikely(!t||!out))RET(EINVAL);
+	sched_lock_acquire();
+	now_ns=sched_runtime_now_ns();
+	task_info_fill_locked(t,out,now_ns);
+	sched_lock_release();
+	return 0;
+}
+
 int task_info_get(pid_t pid,task_info_snapshot*out){
-	uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
+	uint64_t now_ns;
 	list*l;
 	if(unlikely(pid<=0||!out))RET(EINVAL);
 	sched_lock_acquire();
+	now_ns=sched_runtime_now_ns();
 	if((l=list_first(sched_tasks)))do{
-		uint64_t started;
 		container_val(t,l,task,all);
 		if(t->pid!=pid||t->is_idle)continue;
-		memzero(out,sizeof(*out));
-		out->pid=t->pid,out->ppid=t->ppid;
-		out->pgid=t->pgid,out->sid=t->sid;
-		out->state=t->state,out->priority=t->priority;
-		out->nice_value=t->nice_value;
-		out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
-		out->utime_ms=__atomic_load_n(&t->user_runtime_ms,__ATOMIC_RELAXED);
-		out->stime_ms=__atomic_load_n(&t->system_runtime_ms,__ATOMIC_RELAXED);
-		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
-		if(t->oncpu&&started&&now>=started){
-			uint64_t live=now-started;
-			out->runtime_ms+=live;
-			if(t->scope==TASK_KERN||t->kernel_mode)out->stime_ms+=live;
-			else out->utime_ms+=live;
-		}
-		out->switches=t->switches;
-		out->voluntary_switches=t->voluntary_switches;
-		out->involuntary_switches=t->involuntary_switches;
-		/* Linux reports the allocated descriptor table, not RLIMIT_NOFILE. */
-		out->fd_limit=t->files?FD_MAX:0;
-		out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
-		out->umask=task_get_umask(t);
-		out->flags=t->flags;
-		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
-		out->rss_limit=t->rlimits[5].cur;
-		out->start_ns=t->start_ns;
-		out->exit_code=t->exit_code;
-		out->group_exit_code=t->group_exit_code;
-		out->group_exit_signal=t->group_exit_signal;
-		out->group_exited=t->group_exited;
-		out->exit_signal=t->exit_signal;
-		out->parent_exit_signal=t->parent_exit_signal;
-		out->cpu=t->oncpu?(int)t->oncpu->index:t->last_cpu;
-		out->sched_policy=t->sched_policy;
-		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
-		out->fsuid=t->fsuid;
-		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
-		out->fsgid=t->fsgid;
-		out->cap_inheritable=t->cap_inheritable;
-		out->cap_permitted=t->cap_permitted;
-		out->cap_effective=t->cap_effective;
-		out->cap_bounding = t->cap_bounding;
-		out->cap_ambient=t->cap_ambient;
-		out->securebits = t->securebits;
-		out->no_new_privs = t->no_new_privs;
-		out->seccomp_filters=seccomp_filter_count(t);
-		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
-		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
-		out->aux_role = t->aux_role;
-		strlcpy(out->aux_role_unit, t->aux_role_unit,
-			sizeof(out->aux_role_unit));
-		strlcpy(out->name,t->name?:"",sizeof(out->name));
+		task_info_fill_locked(t,out,now_ns);
 		sched_lock_release();
 		return 0;
 	}while((l=list_next(l)));

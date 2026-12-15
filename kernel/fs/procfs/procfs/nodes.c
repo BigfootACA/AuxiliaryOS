@@ -151,7 +151,7 @@ static bool pci_bus_exists(uint16_t domain,uint8_t bus){
 
 static bool task_exists(pid_namespace*ns,pid_t pid){
 	task*t;
-	if(!(t=task_find_ns_get(ns,(uint32_t)pid,false)))return false;
+	if(!(t=task_find_ns_get(ns,(uint32_t)pid,true)))return false;
 	task_put(t);
 	return true;
 }
@@ -172,7 +172,7 @@ task*proc_task_get(const proc_node*n){
 	task*t;
 	if(!n||!n->pid_ns||n->pid<=0)return NULL;
 	if(n->task)t=task_get(n->task);
-	else t=task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
+	else t=task_find_ns_get(n->pid_ns,(uint32_t)n->pid,true);
 	if(!t)return NULL;
 	sched_lock_acquire();
 	bool dead=t->state==TASK_DEAD;
@@ -269,12 +269,14 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 		(n->kind==PROC_PID_DIR||n->kind>=PROC_PID_CMDLINE)&&
 		(owner=proc_task_get(n))!=NULL){
 		mm_struct*owner_mm=task_mm_ref(owner);
-		bool root=owner->scope==TASK_KERN||
+		task_info_snapshot info;
+		bool have=task_info_get_task(owner,&info)==0;
+		bool root=(have&&info.scope==TASK_KERN)||
 			(n->kind!=PROC_PID_DIR&&owner_mm&&
 			__atomic_load_n(&owner_mm->nondumpable,__ATOMIC_ACQUIRE));
 		if(owner_mm)mm_unref(owner_mm);
-		n->owner_uid=root?0:owner->euid;
-		n->owner_gid=root?0:owner->egid;
+		n->owner_uid=root||!have?0:info.euid;
+		n->owner_gid=root||!have?0:info.egid;
 		n->owner_valid=true;
 		task_put(owner);
 	}
@@ -295,8 +297,10 @@ static file*make_child(file*parent,const char*name,proc_node*n){
 		task*current=task_current();
 		if(current){
 			struct user_namespace*user=current_user_ns();
+			task_info_snapshot info;
 			n->timens_opener_user_ns=user?&user->ns:NULL;
-			n->timens_caps=current->cap_effective;
+			if(task_info_get_task(current,&info)==0)
+				n->timens_caps=info.cap_effective;
 		}
 	}
 	return fo;
@@ -311,9 +315,11 @@ static int bind_proc_task(proc_node*n){
 		TASK_PTRACE_ATTACH_FSCREDS:TASK_PTRACE_FSCREDS;
 	int r=task_ptrace_mm_environ_get(t,mode,&n->mm,&n->environment);
 	if(r){
+		task_info_snapshot info;
 		if(r==ESRCH&&(
-			(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)||
-			(t->scope==TASK_KERN&&
+			task_info_get_task(t,&info)!=0||
+			info.state==TASK_ZOMBIE||info.state==TASK_DEAD||
+			(info.scope==TASK_KERN&&
 			(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS))))return 0;
 		return r;
 	}
@@ -712,10 +718,7 @@ static int write_task_comm(proc_node*n,const void*buffer,size_t count,
 	int r;
 	(void)pos;
 	if(!current||(target=proc_task_get(n))==NULL)RET(ESRCH);
-	sched_lock_acquire();
-	bool same=current->tgid==target->tgid;
-	sched_lock_release();
-	if(!same){
+	if(!task_same_thread_group(current,target)){
 		task_put(target);
 		RET(EINVAL);
 	}
@@ -745,7 +748,13 @@ static int proc_write(
 	}
 	if(n->kind==PROC_PID_ATTR_VALUE){
 		task*current=task_current();
-		if(!current||!n->mm||current->mm!=n->mm)RET(EPERM);
+		bool same_mm=false;
+		if(current){
+			sched_lock_acquire();
+			same_mm=current->mm==n->mm;
+			sched_lock_release();
+		}
+		if(!current||!n->mm||!same_mm)RET(EPERM);
 		task*target=proc_task_get(n);
 		if(!target)RET(ESRCH);
 		if(current!=target){

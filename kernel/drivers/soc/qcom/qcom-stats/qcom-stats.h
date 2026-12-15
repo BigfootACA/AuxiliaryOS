@@ -21,6 +21,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
+#include<kernel/time/clocksource.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>

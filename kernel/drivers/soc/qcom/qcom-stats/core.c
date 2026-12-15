@@ -145,7 +145,7 @@ static int stats_write_sleep(
 	exited=stats_read64(base,offset+STAT_LAST_EXITED_OFFSET);
 	accumulated=stats_read64(base,offset+STAT_ACCUMULATED_OFFSET);
 	if(entered>exited){
-		now=timer_read_tick();
+		now=clocksource_read_counter();
 		delta=now>=entered?now-entered:0;
 		accumulated=delta>UINT64_MAX-accumulated?
 			UINT64_MAX:accumulated+delta;

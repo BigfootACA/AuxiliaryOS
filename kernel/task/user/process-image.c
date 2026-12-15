@@ -378,6 +378,7 @@ int user_task_entry(void*arg){
 	arch_task_sve_disable(t);
 #endif
 	t->scope=TASK_USER;
+	t->kernel_mode=true;
 	t->flags=0;
 	/*
 	 * A process created from scratch has no parent to inherit descriptors

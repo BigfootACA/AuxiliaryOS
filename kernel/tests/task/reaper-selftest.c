@@ -272,11 +272,12 @@ static int reaper_test(void){
 	}
 	selftest_wait_while(!reaper_test_ended(zombie))task_msleep(1);
 	switches=__atomic_load_n(&reaper->switches,__ATOMIC_RELAXED);
-	runtime=__atomic_load_n(&reaper->runtime_ms,__ATOMIC_RELAXED);
+	runtime=task_runtime_milliseconds(reaper);
 	counted=reaper_test_wakeup_ipis(&ipis);
 	for(unsigned i=0;i<REAPER_TEST_PASSES;i++)task_msleep(1);
 	woken=__atomic_load_n(&reaper->switches,__ATOMIC_RELAXED)-switches;
-	spent=__atomic_load_n(&reaper->runtime_ms,__ATOMIC_RELAXED)-runtime;
+	spent=task_runtime_milliseconds(reaper);
+	spent=spent>runtime?spent-runtime:0;
 	if(counted&&reaper_test_wakeup_ipis(&sent))sent-=ipis;
 	if(woken>REAPER_TEST_SLACK||spent>REAPER_TEST_SLACK){
 		failures++;

@@ -12,6 +12,8 @@ struct task_group{
 	unsigned refs;
 	size_t member_count;
 	list_queue members;
+	uint64_t user_runtime_ns;
+	uint64_t system_runtime_ns;
 	uint64_t pending;
 	struct k_siginfo info[NSIG];
 };
@@ -20,6 +22,10 @@ extern task_group*task_group_create(struct task*t);
 extern int task_group_join(struct task*t,task_group*group);
 extern void task_group_leave(struct task*t);
 extern size_t task_group_member_count(const struct task*t);
+extern void task_group_account_runtime(struct task*t);
+extern void task_group_cputime_get(
+	task_group*group,uint64_t*user_ns,uint64_t*system_ns
+);
 
 extern void signal_group_queue(task_group*group,int sig,const struct k_siginfo*info);
 extern int signal_group_take(task_group*group,uint64_t mask,uint64_t blocked,struct k_siginfo*info);

@@ -101,6 +101,7 @@ extern int task_pid_snapshot(
 );
 #if defined(HAVE_task_info_snapshot)
 extern int task_info_get(pid_t pid,task_info_snapshot*out);
+extern int task_info_get_task(task*t,task_info_snapshot*out);
 extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
 extern int task_environ_copy(task*t,struct mm_struct*mm,char*out,size_t cap,size_t*needed);
 extern task_environment*task_environ_ref(task*t);
@@ -136,7 +137,12 @@ extern int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,
 extern int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
 	struct mm_struct**out,task_environment**environment);
 extern uint64_t task_runtime_milliseconds(task*t);
+extern void task_runtime_set_kernel_mode(task*t,bool kernel_mode);
 extern uint64_t task_group_runtime_milliseconds(pid_t tgid);
+extern void task_group_cputime_milliseconds(
+	task*t,uint64_t*utime_ms,uint64_t*stime_ms
+);
+extern bool task_same_thread_group(const task*a,const task*b);
 extern bool task_is_single_threaded(task*t);
 extern int task_detach(task*t);
 extern noreturn void task_exit(int code);

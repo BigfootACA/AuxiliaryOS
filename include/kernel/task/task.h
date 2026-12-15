@@ -95,10 +95,14 @@ enum task_queue_kind{
 #if defined(HAVE_pid_t)
 struct task_info_snapshot{
 	pid_t pid;
+	pid_t tgid;
 	pid_t ppid;
 	pid_t pgid;
 	pid_t sid;
 	task_state state;
+	task_scope scope;
+	bool has_mm;
+	size_t thread_count;
 	int priority;
 	int nice_value;
 	/* Accumulated cpu time, including the slice currently being run. */
@@ -116,6 +120,11 @@ struct task_info_snapshot{
 	int group_exit_signal;
 	bool group_exited;
 	uint64_t utime_ms,stime_ms;
+	uint64_t signal_pending;
+	uint64_t signal_blocked;
+	uint64_t signal_shared_pending;
+	uint64_t signal_ignored;
+	uint64_t signal_caught;
 	uint64_t switches;
 	uint64_t voluntary_switches,involuntary_switches;
 	uint64_t fd_limit;
@@ -316,10 +325,12 @@ struct task{
 	uint64_t voluntary_switches,involuntary_switches;
 	/* Linux PF_* flags exported by /proc/<pid>/stat field 9. */
 	uint64_t flags;
-	uint64_t runtime_ms;
-	uint64_t user_runtime_ms;
-	uint64_t system_runtime_ms;
-	uint64_t run_started_ms;
+	/* CPU time accounting in nanoseconds, protected by sched_lock. */
+	uint64_t user_runtime_ns;
+	uint64_t system_runtime_ns;
+	uint64_t runtime_started_ns;
+	bool runtime_live;
+	bool group_runtime_accounted;
 	bool kernel_mode;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;

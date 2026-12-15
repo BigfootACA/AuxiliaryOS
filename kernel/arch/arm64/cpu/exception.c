@@ -616,7 +616,7 @@ void trap_handler(exception_type type,cpu_context*ctx){
 		arm64_spectre_entry(&ctx->arm64.spsr);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW){
 		task*current=task_current();
-		if(current)current->kernel_mode=true;
+		task_runtime_set_kernel_mode(current,true);
 		arch_task_user_vector_exit(current);
 	}
 	/* Only tasks bound to a foreign executable format: blocking syscalls of

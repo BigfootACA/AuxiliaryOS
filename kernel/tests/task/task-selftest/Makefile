@@ -10,6 +10,7 @@ target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/wait-semantics.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/starvation-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/wake-target-selftest.c.o
+target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/runtime-snapshot-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/selftest.c.o
 $(O)/kernel/tests/task/task-selftest/builtin.a: $(target-kernel-tests-task-task-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/task-selftest/builtin.a

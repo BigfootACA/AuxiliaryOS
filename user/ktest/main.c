@@ -34,7 +34,9 @@
 #include<sys/xattr.h>
 #include<linux/posix_acl_xattr.h>
 #include<sys/resource.h>
+#include<signal.h>
 #include<sys/wait.h>
+#include<sys/pidfd.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/auxv.h>
@@ -123,6 +125,22 @@ static void test_toolbox_selftest(void){
 #define SYS_MREMAP SYS_mremap
 #define SYS_CLONE SYS_clone
 #define SYS_EXECVE SYS_execve
+#ifndef CLONE_VM
+#define CLONE_VM 0x00000100UL
+#endif
+#ifndef CLONE_FILES
+#define CLONE_FILES 0x00000400UL
+#endif
+#ifndef CLONE_SIGHAND
+#define CLONE_SIGHAND 0x00000800UL
+#endif
+#ifndef CLONE_THREAD
+#define CLONE_THREAD 0x00010000UL
+#endif
+extern int __clone(
+	int(*entry)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid
+);
 #if defined(__arm__)
 #define SYS_MMAP SYS_mmap2
 #else
@@ -6895,6 +6913,148 @@ static bool proc_status_rss(
 		*vmrss==*anon+*file+*shmem;
 }
 
+static bool proc_stat_fields(pid_t pid,long long fields[53]){
+	static char text[KTEST_PROCFS_TEXT_SIZE];
+	char path[64];
+	char*end,*cursor;
+	unsigned count=3;
+	if(pid<=0)return false;
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	if(read_test_path(path,text,sizeof(text))<=0)return false;
+	end=strrchr(text,')');
+	if(!end||end[1]!=' '||!end[2]||end[3]!=' ')return false;
+	memzero(fields,53*sizeof(fields[0]));
+	cursor=end+4;
+	for(unsigned field=4;field<=52;field++){
+		while(*cursor==' ')cursor++;
+		if(!*cursor||*cursor=='\n')return false;
+		errno=0;
+		if(field==25){
+			(void)strtoull(cursor,&end,10);
+			fields[field]=0;
+		}else fields[field]=strtoll(cursor,&end,10);
+		if(errno||end==cursor||
+			(*end&&*end!=' '&&*end!='\n'))return false;
+		count=field;cursor=end;
+	}
+	return count==52;
+}
+
+struct proc_block_probe{
+	int ready[2];
+	int go[2];
+};
+
+static int proc_block_worker(void*arg){
+	struct proc_block_probe*probe=arg;
+	char byte;
+	if(write(probe->ready[1],"r",1)!=1)return 1;
+	if(read(probe->go[0],&byte,1)!=1)return 2;
+	return 0;
+}
+
+static bool proc_field38_probe(int mode){
+	static uint8_t stack[65536];
+	static uint8_t thread_stack[65536];
+	struct proc_block_probe probe={
+		.ready={-1,-1},.go={-1,-1},
+	};
+	long long fields[53]={0};
+	long long expected=mode==2?-1:mode==1?0:SIGCHLD;
+	pid_t child=-1,tid=-1;
+	char byte;
+	int status=0;
+	bool ok=false;
+	if(pipe(probe.ready)||pipe(probe.go))goto out;
+	if(mode==0){
+		child=fork();
+		if(child==0){
+			int r=proc_block_worker(&probe);
+			_exit(r?1:0);
+		}
+		if(child>0&&read(probe.ready[0],&byte,1)==1&&
+			proc_stat_fields(child,fields)&&fields[38]==expected)ok=true;
+		if(child>0)(void)write(probe.go[1],"g",1);
+		if(child>0&&waitpid(child,&status,0)==child)
+			ok=ok&&WIFEXITED(status)&&!WEXITSTATUS(status);
+		else ok=false;
+	}else if(mode==1){
+		child=__clone(proc_block_worker,stack+sizeof(stack),0,
+			&probe,NULL,NULL,NULL);
+		if(child>0&&read(probe.ready[0],&byte,1)==1&&
+			proc_stat_fields(child,fields)&&fields[38]==expected)ok=true;
+		if(child>0)(void)write(probe.go[1],"g",1);
+		if(child>0&&waitpid(child,&status,0)==child)
+			ok=ok&&WIFEXITED(status)&&!WEXITSTATUS(status);
+		else ok=false;
+	}else{
+		int pfd=-1;
+		tid=__clone(proc_block_worker,thread_stack+sizeof(thread_stack),
+			CLONE_VM|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD,
+			&probe,NULL,NULL,NULL);
+		if(tid>0)pfd=pidfd_open(tid,0);
+		if(tid>0&&pfd>=0&&read(probe.ready[0],&byte,1)==1&&
+			proc_stat_fields(tid,fields)&&fields[38]==expected)ok=true;
+		if(tid>0)(void)write(probe.go[1],"g",1);
+		if(pfd>=0){
+			struct pollfd event={.fd=pfd,.events=POLLIN};
+			if(poll(&event,1,-1)!=1||
+				!(event.revents&(POLLIN|POLLHUP)))ok=false;
+			close(pfd);
+		}else ok=false;
+	}
+out:
+	for(unsigned i=0;i<2;i++){
+		if(probe.ready[i]>=0)close(probe.ready[i]);
+		if(probe.go[i]>=0)close(probe.go[i]);
+	}
+	return ok;
+}
+
+static int proc_spin_worker(void*arg){
+	(void)arg;
+	struct timespec start={0},now={0};
+	clock_t begin=clock();
+	long long wall=0;
+	if(begin==(clock_t)-1)begin=0;
+	(void)clock_gettime(CLOCK_MONOTONIC,&start);
+	for(;;){
+		for(volatile unsigned i=0;i<200000;i++){}
+		clock_t used=clock();
+		if(used!=(clock_t)-1&&used-begin>=CLOCKS_PER_SEC/5)break;
+		(void)clock_gettime(CLOCK_MONOTONIC,&now);
+		wall=(long long)(now.tv_sec-start.tv_sec)*1000000000LL+
+			(long long)(now.tv_nsec-start.tv_nsec);
+		if(wall>=5000000000LL)break;
+	}
+	return 0;
+}
+
+struct proc_comm_probe{
+	int ready[2];
+	int go[2];
+	int done[2];
+	volatile int result;
+};
+
+static int proc_comm_worker(void*arg){
+	struct proc_comm_probe*probe=arg;
+	static const char name[]="thread-comm";
+	char byte;
+	if(write(probe->ready[1],"r",1)!=1)return 1;
+	if(read(probe->go[0],&byte,1)!=1)return 2;
+	int fd=open("/proc/self/comm",O_WRONLY);
+	if(fd<0)probe->result=-errno;
+	else{
+		ssize_t wrote=write(fd,name,sizeof(name)-1);
+		probe->result=wrote==(ssize_t)(sizeof(name)-1)?0:
+			(wrote<0?-errno:EIO);
+		close(fd);
+	}
+	(void)write(probe->done[1],"d",1);
+	return 0;
+}
+
 static void test_procfs(void){
 	struct statfs st;
 	struct stat self,numeric;
@@ -7474,6 +7634,98 @@ static void test_procfs(void){
 			(void)waitpid(child,&child_status,0);
 		}
 		check(wait_status_ok,"procfs stat field 52 reports Linux wait status");
+	}
+	check(proc_field38_probe(0),
+		"procfs stat field 38 reports SIGCHLD for a forked child");
+	check(proc_field38_probe(1),
+		"procfs stat field 38 reports zero for a clone without exit signal");
+	check(proc_field38_probe(2),
+		"procfs stat field 38 reports -1 for a CLONE_THREAD task");
+	{
+		pid_t child=fork();
+		bool ok=false;
+		if(child==0){
+			static uint8_t stack[65536];
+			int tid=__clone(proc_spin_worker,stack+sizeof(stack),
+				CLONE_VM|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD,
+				NULL,NULL,NULL,NULL);
+			syscall(SYS_EXIT,tid>0?0:1,0,0,0,0,0);
+			_exit(1);
+		}
+		if(child>0){
+			siginfo_t info={0};
+			long long fields[53]={0};
+			int status=0,reap;
+			int wait_rc=waitid(P_PID,child,&info,WEXITED|WNOWAIT);
+			if(wait_rc==0&&
+				info.si_pid==child&&info.si_code==CLD_EXITED&&
+				info.si_status==0&&proc_stat_fields(child,fields)){
+				ok=fields[14]>=10&&fields[14]>fields[15];
+			}
+			reap=waitpid(child,&status,0);
+			ok=ok&&reap==child&&WIFEXITED(status)&&
+				WEXITSTATUS(status)==0;
+		}
+		check(ok,"procfs tgid stat charges a user CPU loop to utime");
+	}
+	{
+		static uint8_t stack[65536];
+		struct proc_comm_probe probe={
+			.ready={-1,-1},.go={-1,-1},.done={-1,-1},
+		};
+		bool same_ok=false,dac_ok=false,self_ok=false;
+		int tid=-1,fd=-1,pfd=-1;
+		if(pipe(probe.ready)==0&&pipe(probe.go)==0&&pipe(probe.done)==0){
+			tid=__clone(proc_comm_worker,stack+sizeof(stack),
+				CLONE_VM|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD,
+				&probe,NULL,NULL,NULL);
+			if(tid>0)pfd=pidfd_open(tid,0);
+			if(tid>0&&pfd>=0){
+				char byte;
+				struct pollfd event={.fd=pfd,.events=POLLIN};
+				bool ready=read(probe.ready[0],&byte,1)==1;
+				bool go=write(probe.go[1],"g",1)==1;
+				bool done=go&&read(probe.done[0],&byte,1)==1;
+				bool comm=done&&probe.result==0&&
+					read_test_path("/proc/self/comm",text,
+						KTEST_PROCFS_TEXT_SIZE)>0&&
+					!strcmp(text,"thread-comm\n");
+				bool retired=poll(&event,1,-1)==1&&
+					(event.revents&(POLLIN|POLLHUP));
+				same_ok=ready&&go&&done&&comm&&retired;
+			}
+		}
+		if(pfd>=0)close(pfd);
+		for(unsigned i=0;i<2;i++){
+			if(probe.ready[i]>=0)close(probe.ready[i]);
+			if(probe.go[i]>=0)close(probe.go[i]);
+			if(probe.done[i]>=0)close(probe.done[i]);
+		}
+		fd=open("/proc/self/comm",O_WRONLY);
+		if(fd>=0){
+			self_ok=write(fd,"ktest",5)==5;
+			close(fd);
+		}
+		check(same_ok&&self_ok,
+			"procfs comm writes allow same-thread-group updates");
+		{
+			pid_t child=fork();
+			if(child==0){
+				char path[64];
+				snprintf(path,sizeof(path),"/proc/%d/comm",
+					(int)getppid());
+				if(setresuid(1002,1002,1002)!=0)_exit(2);
+				int remote=open(path,O_WRONLY);
+				if(remote>=0){close(remote);_exit(1);}
+				_exit(errno==EACCES?0:3);
+			}
+			if(child>0){
+				int status=0;
+				dac_ok=waitpid(child,&status,0)==child&&
+					WIFEXITED(status)&&WEXITSTATUS(status)==0;
+			}
+		}
+		check(dac_ok,"procfs comm writes keep owner DAC permissions");
 	}
 	errno=0;
 	check(
