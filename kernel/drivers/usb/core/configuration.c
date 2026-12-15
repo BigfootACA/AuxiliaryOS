@@ -88,7 +88,7 @@ static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration,
 	size_t length=0;
 	uint8_t previous;
 	bool disconnected=false;
-	bool blocked=udev?udev->admission_blocked:false;
+	bool blocked=false;
 	int r=0;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
 	if(unlikely((r=(require_unclaimed?
@@ -106,6 +106,9 @@ static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration,
 		spinlock_unlock(&usb_lock);
 		if(r)goto done;
 	}
+	spinlock_lock(&usb_lock);
+	blocked=udev->admission_blocked;
+	spinlock_unlock(&usb_lock);
 	if(change==KEEP_ADMISSION&&blocked){r=EACCES;goto done;}
 	if(change!=KEEP_ADMISSION&&blocked==(change==BLOCK_DEVICE)){r=0;goto done;}
 	if(change==ALLOW_DEVICE){

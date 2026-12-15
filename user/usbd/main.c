@@ -12,6 +12,14 @@
 static int changed;
 extern int32_t usbd_ports(int,ipcbus_call*,const ipcbus_message*,void*);
 
+static int usb_subject(ipcbus_call*call){
+	struct ipcbus_call_subject subject;
+	if(ipcbus_call_subject_get(call,&subject)<0)return errno;
+	if(subject.role==AUX_ROLE_ADMIN)return 0;
+	return subject.role==AUX_ROLE_SERVICE&&
+		(!strcmp(subject.unit,"usbd")||!strcmp(subject.unit,"portald"))?0:EACCES;
+}
+
 static int32_t read_storage(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	(void)m;
 	return hw_read(bus,call,m,STORAGE,ctx);
@@ -19,9 +27,11 @@ static int32_t read_storage(int bus,ipcbus_call*call,const ipcbus_message*m,void
 
 static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	ipcbus_result res={0};
-	(void)ctx;
+	(void)m;(void)ctx;
 	if(ipcbus_read_property(bus,STORAGE,"Luns",&res)<0)return -errno;
-	bool detail=!hw_subject(m,NULL);
+	int access=usb_subject(call);
+	if(access)return -access;
+	bool detail=true;
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);
@@ -44,7 +54,7 @@ static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 }
 
 static int32_t storage_action(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
-	int e=hw_subject(m,NULL);
+	int e=usb_subject(call);
 	return e?-e:hw_call(bus,call,m,STORAGE,ctx,m->value);
 }
 
@@ -72,7 +82,7 @@ static int32_t composition(int bus,ipcbus_call*call,const ipcbus_message*m,void*
 static int32_t admission(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	const char*root="/kernel/usb/device";
 	char path[IPCBUS_PATH_MAX];
-	int e=hw_subject(call,NULL);
+	int e=usb_subject(call);
 	if(e)return -e;
 	if(!ctx)return hw_call(bus,call,root,"SetDefaultAuthorized",m->value);
 	size_t length;
