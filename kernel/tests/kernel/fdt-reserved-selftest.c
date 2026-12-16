@@ -83,8 +83,10 @@ static void early_mapping(cmdline_argument*argument){
 	(void)argument;
 	memory_map item;
 	if(early_enabled&&fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL)){
-		/* a driver that claims its pool before the reclaim */
+		/* a driver that claims its pools before the reclaim */
 		of_node pool={.fdt=&fdt_address,.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000")};
+		(void)of_reserved_memory_claim(&pool);
+		pool.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-claimed");
 		(void)of_reserved_memory_claim(&pool);
 	}
 	uintn_t end;
@@ -374,8 +376,10 @@ static void boot_reservations(void){
 		int ret;
 		int length;
 		bool is_dynamic=!fdt_getprop(fdt_address,node,"reg",&length);
-		/* reusable pools may be given back already: reusable_claims() checks them */
-		if(fdt_getprop(fdt_address,node,"reusable",NULL))continue;
+		/* reclaimable pools may be given back already: reusable_claims() checks them */
+		const char*rname=fdt_get_name(fdt_address,node,NULL);
+		if(fdt_getprop(fdt_address,node,"reusable",NULL)||
+		   !strcmp(rname,"dynamic-unused")||!strncmp(rname,"dynamic-bulk-",13))continue;
 		ret=mm_fdt_reserved_map(fdt_address,node,0,&expected);
 		if(ret==-FDT_ERR_NOTFOUND&&
 		   fdt_getprop(fdt_address,node,"iommu-addresses",NULL))continue;
@@ -521,6 +525,25 @@ static void fragmented_hotplug(void){
 	free(parts);
 }
 
+static int pending_consumer_probe(device*dev){
+	(void)dev;
+	return EPROBE_DEFER;
+}
+
+static of_match pending_consumer_match[]={
+	{"auxiliaryos,reserved-memory-pending-test",NULL},
+	{NULL,NULL},
+};
+
+static driver pending_consumer_driver={
+	.id="fdt-reserved-pending-test",
+	.name="Reserved memory pending consumer test",
+	.type=DRIVER_GENERIC,
+	.of=pending_consumer_match,
+	.probe=pending_consumer_probe,
+};
+REGISTER_DRIVER(pending_consumer_driver);
+
 /*
  * The reclaim keeps a pool claimed before it and gives back one nobody
  * claims; a claim coming after that (a module loaded late) is refused.
@@ -529,23 +552,112 @@ static void reusable_claims(void){
 	of_node unused={.fdt=&fdt_address};
 	of_node claimed={.fdt=&fdt_address};
 	of_node fixed={.fdt=&fdt_address};
+	of_node disabled_pool={.fdt=&fdt_address};
+	of_node ancestor_disabled={.fdt=&fdt_address};
+	of_node walk_kept={.fdt=&fdt_address};
+	of_node chosen_fb={.fdt=&fdt_address};
+	of_node multi_a={.fdt=&fdt_address};
+	of_node multi_b={.fdt=&fdt_address};
+	of_node nophandle={.fdt=&fdt_address};
+	of_node dyn_unused={.fdt=&fdt_address};
+	of_node dyn_claimed={.fdt=&fdt_address};
+	of_node dyn_pending={.fdt=&fdt_address};
+	of_node fixed_alloc={.fdt=&fdt_address};
+	memory_map dyn_unused_map,dyn_claimed_map,dyn_pending_map,fixed_alloc_map;
 	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 	unused.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable@70010000");
 	claimed.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000");
 	fixed.node=fdt_path_offset(fdt_address,"/reserved-memory/mapped@70004000");
-	check(unused.node>=0&&claimed.node>=0&&fixed.node>=0,"find the reusable pool fixtures");
-	if(unused.node<0||claimed.node<0||fixed.node<0)return;
+	disabled_pool.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-disabled@700a0000");
+	ancestor_disabled.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-ancestor-disabled@70040000");
+	walk_kept.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-walk-kept@70050000");
+	chosen_fb.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-chosen-fb@70060000");
+	multi_a.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-multi-a@70070000");
+	multi_b.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-multi-b@70080000");
+	nophandle.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable-nophandle@70090000");
+	dyn_unused.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-unused");
+	dyn_claimed.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-claimed");
+	dyn_pending.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-pending");
+	fixed_alloc.node=fdt_path_offset(fdt_address,"/reserved-memory/fixed-alloc");
+	check(unused.node>=0&&claimed.node>=0&&fixed.node>=0&&disabled_pool.node>=0&&
+	      ancestor_disabled.node>=0&&walk_kept.node>=0&&chosen_fb.node>=0&&
+	      multi_a.node>=0&&multi_b.node>=0&&nophandle.node>=0&&
+	      dyn_unused.node>=0&&dyn_claimed.node>=0&&dyn_pending.node>=0&&fixed_alloc.node>=0,
+	      "find the reusable pool fixtures");
+	if(unused.node<0||claimed.node<0||fixed.node<0||disabled_pool.node<0||
+	   ancestor_disabled.node<0||walk_kept.node<0||chosen_fb.node<0||
+	   multi_a.node<0||multi_b.node<0||nophandle.node<0||
+	   dyn_unused.node<0||dyn_claimed.node<0||dyn_pending.node<0||fixed_alloc.node<0)return;
 	of_reserved_memory_reclaim();
-	check(!mm_physical_managed(0x70020000,0x2000)&&of_reserved_memory_held_pages()>=2,
-	      "a pool claimed before the reclaim stays reserved and counts as held");
+	check(!mm_physical_managed(0x70020000,0x2000)&&of_reserved_memory_held_pages()==10,
+	      "only kept reusable pools stay reserved and count as held");
 	check(mm_physical_managed(0x70010000,0x2000),
 	      "a pool nobody claims goes to the allocator");
+	check(mm_physical_managed(0x700a0000,0x2000),
+	      "a disabled-consumer reusable pool with colliding non-region prop is reclaimed");
+	check(mm_physical_managed(0x70040000,0x2000),
+	      "a reusable pool under a disabled ancestor container is reclaimed");
+	check(!mm_physical_managed(0x70050000,0x2000),
+	      "an active consumer keeps its fixed reusable pool via the walk");
+	check(!mm_physical_managed(0x70060000,0x2000),
+	      "a /chosen framebuffer consumer keeps its reusable pool via the walk");
+	check(!mm_physical_managed(0x70070000,0x2000)&&!mm_physical_managed(0x70080000,0x2000),
+	      "a multi-region consumer keeps every named pool past a zero entry");
+	check(mm_physical_managed(0x70090000,0x2000),
+	      "a zero memory-region entry does not pin a phandle-less pool");
+	check(!mm_fdt_reserved_map(fdt_address,dyn_unused.node,0,&dyn_unused_map)&&
+	      mm_physical_managed(dyn_unused_map.base,dyn_unused_map.size),
+	      "an unclaimed flexible dynamic non-no-map pool goes to the allocator");
+	check(!mm_fdt_reserved_map(fdt_address,dyn_claimed.node,0,&dyn_claimed_map)&&
+	      !mm_physical_managed(dyn_claimed_map.base,dyn_claimed_map.size),
+	      "a claimed flexible dynamic allocation stays reserved");
+	check(!mm_fdt_reserved_map(fdt_address,fixed_alloc.node,0,&fixed_alloc_map)&&
+	      !mm_physical_managed(fixed_alloc_map.base,fixed_alloc_map.size),
+	      "a fixed-address alloc-ranges reservation without reusable stays reserved");
 	check(of_reserved_memory_claim(&unused)==EBUSY,
 	      "a claim after the pool was given back is refused");
+	check(of_reserved_memory_claim(&disabled_pool)==EBUSY,
+	      "a late claim on a reclaimed disabled-consumer pool is refused");
+	check(of_reserved_memory_claim(&ancestor_disabled)==EBUSY,
+	      "a late claim on a reclaimed ancestor-disabled pool is refused");
+	check(of_reserved_memory_claim(&nophandle)==EBUSY,
+	      "a late claim on a reclaimed phandle-less control pool is refused");
+	check(of_reserved_memory_claim(&dyn_unused)==EBUSY,
+	      "a late claim on a reclaimed dynamic allocation is refused");
+	check(of_reserved_memory_claim(&walk_kept)==0,
+	      "a late claim on a walk-kept consumer pool succeeds");
+	check(of_reserved_memory_claim(&chosen_fb)==0,
+	      "a late claim on a /chosen framebuffer pool succeeds");
+	check(of_reserved_memory_claim(&multi_a)==0&&of_reserved_memory_claim(&multi_b)==0,
+	      "late claims on both multi-region pools succeed");
 	check(of_reserved_memory_claim(&claimed)==0,
 	      "a kept pool can be claimed again");
+	check(of_reserved_memory_claim(&dyn_claimed)==0,
+	      "a kept dynamic allocation can be claimed again");
 	check(of_reserved_memory_claim(&fixed)==0,
 	      "a pool that is not reusable is never refused");
+	check(of_reserved_memory_claim(&fixed_alloc)==0,
+	      "a fixed alloc-ranges reservation is never refused");
+	check(!mm_fdt_reserved_map(fdt_address,dyn_pending.node,0,&dyn_pending_map)&&
+	      !mm_physical_managed(dyn_pending_map.base,dyn_pending_map.size),
+	      "a pending matched driver keeps its flexible dynamic pool via the walk");
+	check(of_reserved_memory_claim(&dyn_pending)==0,
+	      "a pending matched driver claims its retained pool after >64 pools are reclaimed");
+	unsigned bulk_reclaimed=0,bulk_refused=0;
+	for(unsigned i=0;i<65;i++){
+		char path[48];
+		of_node bulk={.fdt=&fdt_address};
+		memory_map bm;
+		snprintf(path,sizeof(path),"/reserved-memory/dynamic-bulk-%02u",i);
+		bulk.node=fdt_path_offset(fdt_address,path);
+		if(bulk.node>=0&&!mm_fdt_reserved_map(fdt_address,bulk.node,0,&bm)&&
+		   mm_physical_managed(bm.base,bm.size))bulk_reclaimed++;
+		if(bulk.node>=0&&of_reserved_memory_claim(&bulk)==EBUSY)bulk_refused++;
+	}
+	check(bulk_reclaimed==65,
+	      "all 65 unused flexible dynamic pools are reclaimed into the allocator");
+	check(bulk_refused==65,
+	      "late claims on all 65 reclaimed flexible dynamic pools are refused");
 }
 
 static int reserved_selftest(void){

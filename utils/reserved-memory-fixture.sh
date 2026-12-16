@@ -65,3 +65,90 @@ fdtput "$tree" /reserved-memory/claimed@70020000 reusable
 # more parts than the physical map has entries.
 fdtput -p -c "$tree" /reserved-memory/fragmented@72000000
 fdtput -t x "$tree" /reserved-memory/fragmented@72000000 reg 0 72000000 0 2000000
+# Reusable pool whose consumer is disabled, plus an unrelated integer property
+# colliding with its phandle value on an active node.
+fdtput -p -c "$tree" /reserved-memory/reusable-disabled@700a0000
+fdtput -t x "$tree" /reserved-memory/reusable-disabled@700a0000 reg 0 700a0000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-disabled@700a0000 phandle 101
+fdtput "$tree" /reserved-memory/reusable-disabled@700a0000 reusable
+fdtput -p -c "$tree" /disabled-reusable-consumer
+fdtput -t s "$tree" /disabled-reusable-consumer compatible "auxiliaryos,no-such-driver"
+fdtput -t s "$tree" /disabled-reusable-consumer status "disabled"
+fdtput -t x "$tree" /disabled-reusable-consumer memory-region 101
+fdtput -p -c "$tree" /active-unrelated-prop
+fdtput -t x "$tree" /active-unrelated-prop vendor,level 101
+# Reusable pool whose consumer sits inside a disabled parent container.
+fdtput -p -c "$tree" /reserved-memory/reusable-ancestor-disabled@70040000
+fdtput -t x "$tree" /reserved-memory/reusable-ancestor-disabled@70040000 reg 0 70040000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-ancestor-disabled@70040000 phandle 103
+fdtput "$tree" /reserved-memory/reusable-ancestor-disabled@70040000 reusable
+fdtput -p -c "$tree" /disabled-bus
+fdtput -t s "$tree" /disabled-bus status "disabled"
+fdtput -p -c "$tree" /disabled-bus/child-consumer
+fdtput -t s "$tree" /disabled-bus/child-consumer compatible "auxiliaryos,no-such-driver"
+fdtput -t x "$tree" /disabled-bus/child-consumer memory-region 103
+# Flexible dynamic non-no-map pool referenced only by an unmatched placeholder.
+fdtput -p -c "$tree" /reserved-memory/dynamic-unused
+fdtput -t x "$tree" /reserved-memory/dynamic-unused size 0 4000
+fdtput -t x "$tree" /reserved-memory/dynamic-unused alloc-ranges 0 71020000 0 20000
+fdtput -t x "$tree" /reserved-memory/dynamic-unused phandle 102
+fdtput -p -c "$tree" /unmatched-dynamic-consumer
+fdtput -t s "$tree" /unmatched-dynamic-consumer compatible "auxiliaryos,no-such-driver"
+fdtput -t x "$tree" /unmatched-dynamic-consumer memory-region 102
+# Claimed flexible dynamic pool stays reserved.
+fdtput -p -c "$tree" /reserved-memory/dynamic-claimed
+fdtput -t x "$tree" /reserved-memory/dynamic-claimed size 0 2000
+fdtput -t x "$tree" /reserved-memory/dynamic-claimed alloc-ranges 0 71040000 0 20000
+# Fixed-address alloc-ranges (length == size) without reusable stays reserved.
+fdtput -p -c "$tree" /reserved-memory/fixed-alloc
+fdtput -t x "$tree" /reserved-memory/fixed-alloc size 0 2000
+fdtput -t x "$tree" /reserved-memory/fixed-alloc alloc-ranges 0 71060000 0 2000
+# Positive walk test: fixed reusable pool kept solely by active node reference.
+fdtput -p -c "$tree" /reserved-memory/reusable-walk-kept@70050000
+fdtput -t x "$tree" /reserved-memory/reusable-walk-kept@70050000 reg 0 70050000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-walk-kept@70050000 phandle 105
+fdtput "$tree" /reserved-memory/reusable-walk-kept@70050000 reusable
+fdtput -p -c "$tree" /walk-kept-consumer
+fdtput -t s "$tree" /walk-kept-consumer compatible "auxiliaryos,no-such-driver"
+fdtput -t x "$tree" /walk-kept-consumer memory-region 105
+# Positive walk test: /chosen framebuffer consumer referencing a reusable pool.
+fdtput -p -c "$tree" /reserved-memory/reusable-chosen-fb@70060000
+fdtput -t x "$tree" /reserved-memory/reusable-chosen-fb@70060000 reg 0 70060000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-chosen-fb@70060000 phandle 106
+fdtput "$tree" /reserved-memory/reusable-chosen-fb@70060000 reusable
+fdtput -p -c "$tree" /chosen/framebuffer@70060000
+fdtput -t s "$tree" /chosen/framebuffer@70060000 compatible "auxiliaryos,no-such-fb"
+fdtput -t x "$tree" /chosen/framebuffer@70060000 memory-region 106
+# Multi-region consumer with empty/zero entry (<0 &A &B>) and phandle-less control.
+fdtput -p -c "$tree" /reserved-memory/reusable-multi-a@70070000
+fdtput -t x "$tree" /reserved-memory/reusable-multi-a@70070000 reg 0 70070000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-multi-a@70070000 phandle 107
+fdtput "$tree" /reserved-memory/reusable-multi-a@70070000 reusable
+fdtput -p -c "$tree" /reserved-memory/reusable-multi-b@70080000
+fdtput -t x "$tree" /reserved-memory/reusable-multi-b@70080000 reg 0 70080000 0 2000
+fdtput -t x "$tree" /reserved-memory/reusable-multi-b@70080000 phandle 108
+fdtput "$tree" /reserved-memory/reusable-multi-b@70080000 reusable
+fdtput -p -c "$tree" /reserved-memory/reusable-nophandle@70090000
+fdtput -t x "$tree" /reserved-memory/reusable-nophandle@70090000 reg 0 70090000 0 2000
+fdtput "$tree" /reserved-memory/reusable-nophandle@70090000 reusable
+fdtput -p -c "$tree" /multi-region-consumer
+fdtput -t s "$tree" /multi-region-consumer compatible "auxiliaryos,no-such-driver"
+fdtput -t x "$tree" /multi-region-consumer memory-region 0 107 108
+# Pending matched driver referencing a flexible dynamic pool (placeholder fallback cannot save it).
+fdtput -p -c "$tree" /reserved-memory/dynamic-pending
+fdtput -t x "$tree" /reserved-memory/dynamic-pending size 0 2000
+fdtput -t x "$tree" /reserved-memory/dynamic-pending alloc-ranges 0 71080000 0 20000
+fdtput -t x "$tree" /reserved-memory/dynamic-pending phandle 109
+fdtput -p -c "$tree" /pending-driver-consumer
+fdtput -t s "$tree" /pending-driver-consumer compatible "auxiliaryos,reserved-memory-pending-test"
+fdtput -t x "$tree" /pending-driver-consumer memory-region 109
+# Exceed the 64-entry claim table with 65 unused flexible dynamic pools to verify
+# exact released-set tracking does not refuse retained pools on late claim.
+i=0
+while [ "$i" -lt 65 ]; do
+	name=$(printf 'dynamic-bulk-%02u' "$i")
+	fdtput -p -c "$tree" "/reserved-memory/$name"
+	fdtput -t x "$tree" "/reserved-memory/$name" size 0 1000
+	fdtput -t x "$tree" "/reserved-memory/$name" alloc-ranges 0 71100000 0 100000
+	i=$((i + 1))
+done

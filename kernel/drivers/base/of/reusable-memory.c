@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Reusable reserved-memory pools. Linux hands a "reusable" pool to the page
- * allocator and lets a device take contiguous blocks back from it (CMA).
- * AuxOS has no CMA, so the boot keeps every pool reserved; once the first
- * probe round is over, a pool no driver claimed (of_reserved_memory_claim())
- * and no still-probing device names in its memory-region goes to the
- * allocator as ordinary RAM. Only the part of a pool that is RAM this boot
- * was given (/memory or the kexec hotplug list) and that no other
- * reservation covers is released. What drivers keep counts in the total
- * memory as used, as Linux counts a CMA pool.
+ * Reusable and unused dynamic reserved-memory pools. Linux hands a "reusable"
+ * pool to the page allocator and lets a device take contiguous blocks back
+ * from it (CMA). AuxOS has no CMA, so boot keeps every pool reserved; once
+ * the first probe round is over, a reclaimable pool no driver claimed
+ * (of_reserved_memory_claim()) and no active driver-backed consumer names in
+ * memory-region goes to the allocator as ordinary RAM. Only the part of a
+ * pool that is RAM this boot was given (/memory or the kexec hotplug list)
+ * and that no other reservation covers is released. Reusable pools drivers
+ * keep count in total memory as used, as Linux counts a CMA pool.
  */
 
 #define TAG "of-reusable"
@@ -27,6 +27,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/hotplug.h>
 #include<kernel/mm/unusable.h>
+#include<kernel/time/timer.h>
 
 /* the name mm gives a /reserved-memory reg in the physical map */
 #define RESERVED_NAME "fdt-rsv-reg"
@@ -41,6 +42,15 @@ typedef struct reusable_set{
 	size_t count;
 	size_t capacity;
 }reusable_set;
+
+typedef struct reclaim_pool{
+	int node;
+	uint32_t phandle;
+	bool reusable;
+	bool dynamic_flexible;
+	bool transferred;
+	bool in_use;
+}reclaim_pool;
 
 static int set_add(reusable_set*set,uint64_t base,uint64_t end){
 	reusable_span*grown;
@@ -83,13 +93,13 @@ static unsigned claim_count;
 static spinlock claim_lock=spinlock_initiator;
 
 /*
- * Pools given to the allocator: their RAM is no longer the pool's, so a
- * driver claiming one later (a module loaded after the reclaim) is refused.
- * Past the table every reusable pool not claimed counts as given.
+ * Exact set of pools given to the allocator, sized from the FDT reclaim scan:
+ * their RAM is no longer the pool's, so a later claim is refused while pools
+ * retained for pending drivers remain claimable regardless of pool count.
  */
-static int released[CLAIMS_MAX];
-static unsigned released_count;
-static bool released_overflow;
+static int*released;
+static size_t released_count;
+static size_t released_cap;
 
 static bool pool_claimed_locked(int pool){
 	for(unsigned i=0;i<claim_count;i++)
@@ -98,11 +108,31 @@ static bool pool_claimed_locked(int pool){
 	return claim_count>=CLAIMS_MAX;
 }
 
-static bool pool_released_locked(fdt tree,int pool){
-	for(unsigned i=0;i<released_count;i++)
+/*
+ * A flexible dynamic allocation (no reg, and not a single fixed
+ * alloc-ranges equal to size) was placed by AuxOS itself; firmware and
+ * later guests know nothing of its address, so nothing uses it unless an
+ * AuxOS driver claims or binds to it.
+ */
+static bool pool_dynamic_flexible(fdt tree,int pool){
+	uint64_t start,length,size,alignment;
+	if(fdt_getprop(tree,pool,"reg",NULL))return false;
+	if(!fdt_get_reserved_alloc(tree,pool,0,&start,&length,&size,&alignment))return false;
+	if(!fdt_get_reserved_alloc(tree,pool,1,NULL,NULL,NULL,NULL)&&
+	   fdt_getprop(tree,pool,"alloc-ranges",NULL)&&length==size)
+		return false;
+	return true;
+}
+
+static bool pool_reclaimable(fdt tree,int pool){
+	if(fdt_getprop(tree,pool,"no-map",NULL))return false;
+	return fdt_getprop(tree,pool,"reusable",NULL)||pool_dynamic_flexible(tree,pool);
+}
+
+static bool pool_released_locked(int pool){
+	for(size_t i=0;i<released_count;i++)
 		if(released[i]==pool)return true;
-	return released_overflow&&fdt_getprop(tree,pool,"reusable",NULL)&&
-		!fdt_getprop(tree,pool,"no-map",NULL);
+	return false;
 }
 
 int of_reserved_memory_claim(of_node*pool){
@@ -115,7 +145,7 @@ int of_reserved_memory_claim(of_node*pool){
 	known=false;
 	for(unsigned i=0;i<claim_count;i++)
 		if(claims[i]==pool->node)known=true;
-	if(!known&&pool_released_locked(tree,pool->node))r=EBUSY;
+	if(!known&&pool_released_locked(pool->node))r=EBUSY;
 	else if(!known&&claim_count<CLAIMS_MAX)claims[claim_count++]=pool->node;
 	else if(!known)log_warn("too many reserved-memory claims, %s kept anyway",fdt_get_name(tree,pool->node,NULL));
 	spinlock_unlock(&claim_lock);
@@ -138,54 +168,103 @@ static bool pool_claimed(int pool){
 static bool pool_give_back(int pool){
 	bool give=false;
 	spinlock_lock(&claim_lock);
-	if(!pool_claimed_locked(pool)){
+	if(!pool_claimed_locked(pool)&&released_count<released_cap){
 		give=true;
-		if(released_count<CLAIMS_MAX)released[released_count++]=pool;
-		else released_overflow=true;
+		released[released_count++]=pool;
 	}
 	spinlock_unlock(&claim_lock);
 	return give;
 }
 
-/*
- * Whether a driver uses the pool or may still: it claimed it, or an enabled
- * node naming it in memory-region has a driver that has not finished
- * binding (probing, waiting, or not tried yet). A driver that bound and did
- * not claim the pool does not use it.
- */
-static bool pool_in_use(fdt tree,int pool,uint32_t phandle){
-	int node;
-	int len;
+static bool is_meta_node(fdt tree,int node){
+	const char*name=fdt_get_name(tree,node,NULL);
+	if(!name)return false;
+	return !strcmp(name,"__symbols__")||!strcmp(name,"__fixups__")||
+	       !strcmp(name,"__local_fixups__")||!strcmp(name,"aliases");
+}
+
+static bool pool_transferred(fdt tree,int pool){
 	memory_map item;
-	bool transferred=mm_unusable_active()&&
-		!fdt_node_check_compatible(tree,pool,"shared-dma-pool")&&
-		!mm_fdt_reserved_map(tree,pool,0,&item)&&item.size&&
-		!mm_range_has_unusable(item.base,item.size)&&
-		mm_fdt_reserved_map(tree,pool,1,&item)==-FDT_ERR_NOTFOUND;
-	if(pool_claimed(pool))return true;
-	for(node=fdt_next_node(tree,-1,NULL);phandle&&node>=0;node=fdt_next_node(tree,node,NULL)){
-		const fdt32_t*cells=fdt_getprop(tree,node,"memory-region",&len);
+	return mm_unusable_active()&&
+	       !fdt_node_check_compatible(tree,pool,"shared-dma-pool")&&
+	       !mm_fdt_reserved_map(tree,pool,0,&item)&&item.size&&
+	       !mm_range_has_unusable(item.base,item.size)&&
+	       mm_fdt_reserved_map(tree,pool,1,&item)==-FDT_ERR_NOTFOUND;
+}
+
+/*
+ * Single O(N) pass over the boot FDT marking reclaimable pools still in use:
+ * a pool is kept if an active node (all ancestors enabled, outside metadata
+ * subtrees) names it in memory-region and either has a real driver not yet
+ * finished probing, lives beneath an active non-bus driver (async sub-bus
+ * consumer such as remoteproc/glink), or is an unmatched cold-boot fixed-reg
+ * placeholder without kexec handover ownership.
+ */
+static void mark_pools_in_use(fdt tree,int rsv,reclaim_pool*list,size_t count){
+	int depth=-1;
+	int skip_depth=-1;
+	int owner_depth=-1;
+	bool any_pending=false;
+	for(size_t i=0;i<count;i++)
+		if(!list[i].in_use&&list[i].phandle){any_pending=true;break;}
+	if(!any_pending)return;
+	int node=fdt_next_node(tree,-1,&depth);
+	for(;node>=0&&depth>=0;node=fdt_next_node(tree,node,&depth)){
+		const fdt32_t*cells;
+		int len=0;
+		bool hits_pending=false;
+		if(skip_depth>=0){
+			if(depth>skip_depth)continue;
+			skip_depth=-1;
+		}
+		if(owner_depth>=0&&depth<=owner_depth)owner_depth=-1;
+		if(node==rsv||!fdt_is_enabled(tree,node)||
+		   (depth==1&&is_meta_node(tree,node))){
+			skip_depth=depth;
+			continue;
+		}
+		if(owner_depth<0&&depth>0&&fdt_getprop(tree,node,"compatible",NULL)){
+			device*owner=device_find_owner_by_node(tree,node);
+			if(owner&&owner->driver&&!owner->driver->features.describe_only&&
+			   owner->driver->type!=DRIVER_BUS&&owner->status!=DEVICE_FAILED)
+				owner_depth=depth;
+		}
+		cells=fdt_getprop(tree,node,"memory-region",&len);
+		if(!cells||len<4||(len%4)!=0)continue;
+		for(int c=0;c<len/4&&!hits_pending;c++){
+			uint32_t ph=fdt32_to_cpu(cells[c]);
+			if(!ph||ph==UINT32_MAX)continue;
+			for(size_t i=0;i<count;i++)
+				if(!list[i].in_use&&list[i].phandle&&list[i].phandle==ph){
+					hits_pending=true;
+					break;
+				}
+		}
+		if(!hits_pending)continue;
+		device*dev=device_find_by_node(tree,node);
 		of_match*match=NULL;
-		bool named=false;
-		device*dev;
-		for(int i=0;cells&&i<len/4;i++)
-			if(fdt32_to_cpu(cells[i])==phandle)named=true;
-		if(!named||!fdt_is_enabled(tree,node))continue;
-		dev=device_find_by_node(tree,node);
-		if(dev&&dev->driver&&dev->status==DEVICE_STARTED)continue;
-		if(dev&&dev->status==DEVICE_FAILED)continue;
-		/*
-		 * scan_driver registers unmatched nodes with a describe-only
-		 * placeholder. It cannot probe or claim memory. For a transferred
-		 * CMA pool, given_ram() also checks every page against the old
-		 * kernel's handoff map. Keep the cold boot reservation in the
-		 * absence of that ownership information.
-		 */
-		if(dev&&dev->driver&&!(transferred&&dev->bus_unmatched&&
-			dev->bus_unbound&&dev->driver->features.describe_only))return true;
-		if(driver_find_by_node(tree,node,&match))return true;
+		bool placeholder=dev&&dev->driver&&dev->bus_unmatched&&
+			dev->bus_unbound&&dev->driver->features.describe_only;
+		bool finished=dev&&!placeholder&&
+			((dev->driver&&dev->status==DEVICE_STARTED)||dev->status==DEVICE_FAILED);
+		if(finished)continue;
+		bool real_consumer=(dev&&dev->driver&&!placeholder)||
+			driver_find_by_node(tree,node,&match)!=NULL||
+			(owner_depth>=0&&depth>owner_depth);
+		for(int c=0;c<len/4;c++){
+			uint32_t ph=fdt32_to_cpu(cells[c]);
+			if(!ph||ph==UINT32_MAX)continue;
+			for(size_t i=0;i<count;i++){
+				if(list[i].in_use||!list[i].phandle||list[i].phandle!=ph)continue;
+				if(real_consumer)list[i].in_use=true;
+				else if(placeholder&&!list[i].transferred&&!list[i].dynamic_flexible)
+					list[i].in_use=true;
+			}
+		}
 	}
-	return false;
+	if(node<0&&node!=-FDT_ERR_NOTFOUND){
+		for(size_t i=0;i<count;i++)list[i].in_use=true;
+	}
 }
 
 /* Whether another reservation covers part of [base,end); gives its end. */
@@ -280,43 +359,89 @@ void of_reserved_memory_reclaim(void){
 static void reclaim_reusable_pools(void){
 	reusable_set ram={0};
 	reusable_set pieces={0};
+	reclaim_pool*list=NULL;
+	size_t list_count=0;
+	size_t list_cap=0;
 	size_t pools=0;
 	size_t added=0;
 	fdt tree=fdt_address;
+	uint64_t t0=timer_read_milliseconds();
 	int rsv;
 	int pool;
 	if(!tree||fdt_check_header(tree)||(rsv=fdt_path_offset(tree,"/reserved-memory"))<0)return;
 	if(given_ram(tree,&ram))goto out;
 	fdt_for_each_subnode(pool,tree,rsv){
+		reclaim_pool*grown;
+		if(!pool_reclaimable(tree,pool))continue;
+		if(list_count==list_cap){
+			size_t cap=list_cap?list_cap*2:32;
+			grown=realloc(list,cap*sizeof(*grown));
+			if(!grown)goto out;
+			list=grown;
+			list_cap=cap;
+		}
+		list[list_count++]=(reclaim_pool){
+			.node=pool,
+			.phandle=fdt_get_phandle(tree,pool),
+			.reusable=fdt_getprop(tree,pool,"reusable",NULL)!=NULL,
+			.dynamic_flexible=pool_dynamic_flexible(tree,pool),
+			.transferred=pool_transferred(tree,pool),
+			.in_use=pool_claimed(pool),
+		};
+	}
+	mark_pools_in_use(tree,rsv,list,list_count);
+	if(list_count){
+		int*rel_buf=calloc(list_count,sizeof(*rel_buf));
+		if(!rel_buf)goto out;
+		spinlock_lock(&claim_lock);
+		released=rel_buf;
+		released_cap=list_count;
+		spinlock_unlock(&claim_lock);
+	}
+	for(size_t idx=0;idx<list_count;idx++){
+		reclaim_pool*p=&list[idx];
+		const char*name=fdt_get_name(tree,p->node,NULL);
 		memory_map item;
-		uint32_t phandle;
-		size_t first=pieces.count;
-		if(!fdt_getprop(tree,pool,"reusable",NULL)||fdt_getprop(tree,pool,"no-map",NULL))continue;
-		phandle=fdt_get_phandle(tree,pool);
-		if(pool_in_use(tree,pool,phandle)||!pool_give_back(pool)){
-			reusable_set kept={0};
-			/* RAM a driver holds: in MemTotal and used, as Linux counts a CMA pool */
-			for(int i=0;!mm_fdt_reserved_map(tree,pool,i,&item);i++)
-				(void)pool_pieces(tree,pool,rsv,&ram,item.base,item.base+item.size,&kept);
-			for(size_t i=0;i<kept.count;i++)
-				held_pages+=(size_t)((kept.spans[i].end-kept.spans[i].base)>>PAGE_SIZE_BITS);
-			free(kept.spans);
+		size_t pool_added=0;
+		pieces.count=0;
+		if(!p->in_use&&mm_fdt_reserved_map(tree,p->node,0,&item)!=0)continue;
+		if(p->in_use||!pool_give_back(p->node)){
+			if(p->reusable){
+				reusable_set kept={0};
+				size_t kept_bytes=0;
+				/* RAM a driver holds: in MemTotal and used, as Linux counts a CMA pool */
+				for(int i=0;!mm_fdt_reserved_map(tree,p->node,i,&item);i++)
+					(void)pool_pieces(tree,p->node,rsv,&ram,item.base,item.base+item.size,&kept);
+				for(size_t i=0;i<kept.count;i++){
+					size_t pages=(size_t)((kept.spans[i].end-kept.spans[i].base)>>PAGE_SIZE_BITS);
+					held_pages+=pages;
+					kept_bytes+=pages<<PAGE_SIZE_BITS;
+				}
+				free(kept.spans);
+				log_debug("keep pool %s: %"FMT_S" bytes (reusable)",name,kept_bytes);
+			}
 			continue;
 		}
-		for(int i=0;!mm_fdt_reserved_map(tree,pool,i,&item);i++)
-			if(pool_pieces(tree,pool,rsv,&ram,item.base,item.base+item.size,&pieces))goto out;
-		if(pieces.count>first)pools++;
-		log_debug("reusable pool %s: %"FMT_S" pieces nothing holds",fdt_get_name(tree,pool,NULL),pieces.count-first);
+		for(int i=0;!mm_fdt_reserved_map(tree,p->node,i,&item);i++)
+			if(pool_pieces(tree,p->node,rsv,&ram,item.base,item.base+item.size,&pieces))goto out;
+		for(size_t i=0;i<pieces.count;i++){
+			uint64_t base=round_up(pieces.spans[i].base,PAGE_SIZE);
+			uint64_t end=round_down(pieces.spans[i].end,PAGE_SIZE);
+			if(base>=end||end>VIRT_MEMORY_SIZE)continue;
+			if(!of_reserved_memory_release((uintn_t)base,(size_t)(end-base)))
+				pool_added+=(size_t)(end-base);
+		}
+		if(pool_added){
+			pools++;
+			added+=pool_added;
+		}
+		log_debug("reclaim pool %s: %"FMT_S" bytes (%"FMT_S" pieces, %s)",
+			name,pool_added,pieces.count,p->reusable?"reusable":"dynamic");
 	}
-	for(size_t i=0;i<pieces.count;i++){
-		uint64_t base=round_up(pieces.spans[i].base,PAGE_SIZE);
-		uint64_t end=round_down(pieces.spans[i].end,PAGE_SIZE);
-		if(base>=end||end>VIRT_MEMORY_SIZE)continue;
-		if(!of_reserved_memory_release((uintn_t)base,(size_t)(end-base)))
-			added+=(size_t)(end-base);
-	}
-	log_debug("reusable pools: %"FMT_S" bytes from %"FMT_S" pools nothing holds",added,pools);
+	log_debug("reusable pools: %"FMT_S" bytes from %"FMT_S" pools (%"FMT_S" bytes held) in %"FMT_U64" ms",
+		added,pools,held_pages<<PAGE_SIZE_BITS,timer_read_milliseconds()-t0);
 out:
+	free(list);
 	free(pieces.spans);
 	free(ram.spans);
 }
