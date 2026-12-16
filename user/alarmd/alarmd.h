@@ -11,8 +11,9 @@
 
 #define ALARMD_BUS_PATH "/system/alarm"
 #define ALARMD_RTC_BUS_PATH "/kernel/rtc"
-#define ALARMD_STATE_MOUNT "/var/lib"
-#define ALARMD_STATE_PATH ALARMD_STATE_MOUNT "/alarmd/state"
+#define ALARMD_STATE_MOUNT "/data"
+#define ALARMD_STATE_PARENT ALARMD_STATE_MOUNT "/auxiliaryos"
+#define ALARMD_STATE_PATH ALARMD_STATE_PARENT "/alarmd/state"
 #define ALARMD_ERROR "org.auxiliaryos.alarmd.Error."
 #define ALARMD_NAME_MAX 64U
 #define ALARMD_LABEL_MAX 128U
@@ -36,6 +37,7 @@ typedef struct alarmd_backend{
 	int(*read_time)(void*opaque,int64_t*unix_sec);
 	int(*fd)(void*opaque);
 	int(*poll)(void*opaque);
+	int(*recover)(void*opaque);
 	void*opaque;
 }alarmd_backend;
 
@@ -56,17 +58,32 @@ typedef struct alarmd_service{
 	int events;
 	int set_method;
 	int cancel_method;
-	int list_method;
+	int alarms_property;
+	int capabilities_property;
+	int timer_fd;
 	int pending_error;
+	uint64_t retry_ms;
+	uint32_t retry_delay_ms;
+	int last_log_error;
+	bool rtc_permanent;
+	bool rtc_disarm_tried;
+	uint64_t pending_fire_id;
 	bool rtc_armed;
 	bool rtc_need_reprogram;
 	bool rtc_hw_unknown;
+	bool rtc_need_recover;
 	int64_t rtc_deadline;
 	int64_t rtc_hw_deadline;
+	int64_t rtc_software_deadline;
+	int64_t rtc_due_deadline;
 	int64_t rtc_offset;
 	bool rtc_offset_valid;
 	uint64_t rtc_generation;
 	uint64_t arm_generation;
+	uint32_t rtc_granularity_sec;
+	int64_t rtc_range_min_sec;
+	int64_t rtc_range_max_sec;
+	uint32_t rtc_horizon_sec;
 	const char*state_path;
 	uint64_t next_id;
 	uint64_t sequence;
@@ -74,11 +91,12 @@ typedef struct alarmd_service{
 }alarmd_service;
 
 /*
- * Set, Cancel, List, and Events are root-only; owner metadata is retained
+ * Set, Cancel, Alarms, and Events are root-only; owner metadata is retained
  * for future non-root management, but current IPC callers are root only.
  * Times are rejected when already elapsed or outside the 32-bit RTC range.
  * Only the earliest queued alarm is programmed; all alarms are sorted.
- * Accepted alarms are saved on a writable ext volume mounted at /var/lib.
+ * Accepted alarms are saved under /data/auxiliaryos/alarmd on the existing
+ * persistent /data volume, after the storage-ready gate opens.
  * On startup the service reconciles the RTC with the restored queue, dropping
  * any deadlines already passed. Without the mount the service stays unavailable.
  */
@@ -88,6 +106,8 @@ extern int alarmd_alarm_read(ipcbus_view value,alarmd_alarm*alarm);
 extern int alarmd_service_init(alarmd_service*service,const alarmd_service_config*config);
 extern int alarmd_service_open(alarmd_service*service);
 extern int alarmd_service_open_rtc(alarmd_service*service,const char*rtc_path);
+extern int alarmd_service_ready(void);
+extern int alarmd_service_refresh_capabilities(alarmd_service*service);
 extern int alarmd_service_step(alarmd_service*service,int timeout_ms);
 extern int alarmd_service_destroy(alarmd_service*service);
 extern int alarmd_service_list(alarmd_service*service,alarmd_alarm*alarms,size_t capacity,size_t*count);
@@ -99,6 +119,8 @@ extern int alarmd_service_clock_changed(alarmd_service*service);
 extern int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	uint64_t generation);
 extern int alarmd_service_report_error(alarmd_service*service,int error);
+extern void alarmd_service_note_transient(alarmd_service*service,int error);
+extern void alarmd_service_request_recover(alarmd_service*service);
 extern int alarmd_service_consume_error(alarmd_service*service);
 extern int alarmd_service_load_state(alarmd_service*service,const char*path);
 extern int alarmd_service_save_state(alarmd_service*service,const char*path);
@@ -109,7 +131,6 @@ extern int alarmd_client_list(int bus,const char*path,alarmd_alarm*alarms,size_t
 extern int alarmd_client_watch(int bus,const char*path,ipcbus_event_cb callback,void*userdata);
 extern int alarmd_client_set_async(int bus,const char*path,const alarmd_alarm*alarm,uint64_t*id);
 extern int alarmd_client_cancel_async(int bus,const char*path,uint64_t id);
-extern int alarmd_client_list_async(int bus,const char*path,alarmd_alarm*alarms,size_t capacity,size_t*count);
 extern int alarmd_backend_rtc_set(void*opaque,bool enabled,int64_t unix_sec,
 	uint64_t generation,uint64_t*applied);
 extern int alarmd_backend_rtc_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_sec);

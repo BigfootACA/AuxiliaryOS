@@ -123,13 +123,15 @@ int alarmd_client_cancel(int bus,const char*path,uint64_t id){
 }
 
 int alarmd_client_list(int bus,const char*path,alarmd_alarm*alarms,size_t capacity,size_t*count){
-	ipcbus_writer writer;
 	ipcbus_result result={0};
 	size_t length;
 	if(bus<0||!path||!count||(capacity&&!alarms)){errno=EINVAL;return -1;}
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
-	if(alarmd_client_call(bus,path,"List",&writer,&result)<0)return -1;
+	if(ipcbus_read_property(bus,path,"Alarms",&result)<0)return -1;
+	if(result.status<0){
+		errno=-result.status;
+		ipcbus_result_release(bus,&result);
+		return -1;
+	}
 	if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY){
 		ipcbus_result_release(bus,&result);
 		errno=EPROTO;
@@ -153,9 +155,6 @@ int alarmd_client_watch(int bus,const char*path,ipcbus_event_cb callback,void*us
 }
 
 typedef struct alarmd_async_call{
-	alarmd_alarm*alarms;
-	size_t capacity;
-	size_t*count;
 	uint64_t*id;
 }alarmd_async_call;
 
@@ -167,14 +166,6 @@ static void alarmd_client_done(int bus,int async,const ipcbus_message*message,vo
 		int64_t value;
 		if(ipcbus_view_int(ipcbus_view_get(message->value,"id"),&value)&&value>0)
 			*state->id=(uint64_t)value;
-	}
-	if(state->count){
-		size_t length=ipcbus_view_type(message->value)==IPCBUS_TYPE_ARRAY?
-			ipcbus_view_count(message->value):0;
-		if(length>state->capacity)length=state->capacity;
-		for(size_t index=0;index<length;index++)
-			(void)alarmd_alarm_read(ipcbus_view_at(message->value,index),&state->alarms[index]);
-		*state->count=length;
 	}
 	free(state);
 }
@@ -220,15 +211,4 @@ int alarmd_client_cancel_async(int bus,const char*path,uint64_t id){
 	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,(int64_t)id);
 	ipcbus_write_map_end(&writer);
 	return alarmd_client_call_async(bus,path,"Cancel",&writer,state);
-}
-
-int alarmd_client_list_async(int bus,const char*path,alarmd_alarm*alarms,size_t capacity,size_t*count){
-	ipcbus_writer writer;
-	alarmd_async_call*state;
-	if(bus<0||!path||!count||(capacity&&!alarms)){errno=EINVAL;return -1;}
-	if(!(state=calloc(1,sizeof(*state))))return -1;
-	state->alarms=alarms,state->capacity=capacity,state->count=count;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
-	return alarmd_client_call_async(bus,path,"List",&writer,state);
 }

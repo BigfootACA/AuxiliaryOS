@@ -24,10 +24,14 @@ int alarmd_main(int argc,char**argv){
 	r=alarmd_service_init(&service,&(alarmd_service_config){.path=path,.state_path=state_path});
 	if(r){fprintf(stderr,"alarmd: %s\n",strerror(r));return 1;}
 	if((r=alarmd_service_open_rtc(&service,rtc_path))){
-		fprintf(stderr,"alarmd: %s\n",strerror(r));
+		if(r==ENODEV||r==EOPNOTSUPP){
+			fprintf(stderr,"alarmd: no RTC alarm support: %s\n",strerror(r));
+			(void)alarmd_service_ready();
+			r=0;
+		}else fprintf(stderr,"alarmd: %s\n",strerror(r));
 		alarmd_rtc_close(&service);
 		alarmd_service_destroy(&service);
-		return 1;
+		return r?1:0;
 	}
 	while(!stopping&&service.running)if(alarmd_service_step(&service,-1)<0){r=errno?:EIO;break;}
 	if(r)fprintf(stderr,"alarmd: %s\n",strerror(r));

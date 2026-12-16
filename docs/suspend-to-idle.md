@@ -9,14 +9,16 @@ autosleep if a timed reboot watchdog is enabled.
 
 The kernel object is `/kernel/power/suspend`:
 
-| Member | Operation |
-| --- | --- |
-| `Acquire` | Pass a map with `tag` and `timeout_ms`; the reply contains an integer `id`. Requires effective CAP_BLOCK_SUSPEND. |
-| `Release` | Pass a map with `id` on the acquiring bus and with the same effective UID. |
-| `StartAutosleep` | Pass null on a dedicated bus. The bus controls the policy until it closes or an administrator stops it. |
-| `StopAutosleep` | Pass null. Cancels an attempt in progress. |
-| `Status` | Read-only snapshot of capabilities, active holds, phase, cycle and result. |
-| `Transitions` | Read-only events for completed attempts, with the status sequence, cycle, result, reason and errno. |
+- `Acquire`: map with `tag` and `timeout_ms`; the reply contains an integer
+  `id`. Requires effective `CAP_BLOCK_SUSPEND`.
+- `Release`: map with `id` on the acquiring bus and the same effective UID.
+- `StartAutosleep`: null on a dedicated bus. The bus controls the policy until
+  it closes or an administrator stops it.
+- `StopAutosleep`: null. Cancels an attempt in progress.
+- `Status`: read-only snapshot of capabilities, active holds, phase, cycle and
+  result.
+- `Transitions`: read-only events for completed attempts, with the status
+  sequence, cycle, result, reason and errno.
 
 Policy methods require real and effective UID 0 and effective CAP_SYS_ADMIN.
 Use synchronous calls. Lease tags are 1–32 ASCII letters, digits or `._-`;
@@ -25,8 +27,12 @@ Timeouts are 1–300000 ms on the monotonic clock. Last bus close also releases
 its leases. Limits are eight leases per bus, 32 per effective UID and
 128 in the core.
 
-Program a real alarm through the RTC object's `SetAlarm` method. Without
-an armed alarm, autosleep waits awake. After the last hold is released, the
+Alarmd is the single owner of the RTC alarm. Until autosleep policy is routed
+through `/system/alarm` in a follow-up, the low-level RTC `SetAlarm` path is
+only a kernel test facility; new userspace policy must not program the RTC
+directly. The current `/system/alarm` Events channel has no acknowledgement,
+so missed-alarm state must be added before autosleep relies on it. Without an
+armed alarm, autosleep waits awake. After the last hold is released, the
 worker checks the wake epoch, freezes tasks, parks the secondary CPUs and
 checks eligibility again. A confirmed RTC IRQ records the wake and keeps a
 hold until the normal RTC event work completes. It consumes the armed wake

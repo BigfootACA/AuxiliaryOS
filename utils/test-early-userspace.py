@@ -60,14 +60,49 @@ def parse_devctl(payload, tag):
     return b''.join(lines[begins[0] + 1:ends[0][0]])
 
 
-def boot(directory, cpus, archive, degraded=False, real_config=False):
-    name = 'core-timeout' if degraded else 'kconf-real' if real_config else f'{"resources" if archive else "bare"}-smp{cpus}'
+def parse_check_status(payload, prefix):
+    match = re.search(rb'(?m)^' + re.escape(prefix) + rb'([0-9]+)\r?\n',
+                      KERNEL_LOG.sub(b'', payload))
+    return match.group(1) if match else None
+
+
+def remove_dtb_compatible(dtb, compatible):
+    nodes = subprocess.check_output(['fdtget', '-l', str(dtb), '/'],
+                                    text=True).split()
+    removed = []
+    for node in nodes:
+        path = '/' + node
+        try:
+            value = subprocess.check_output(
+                ['fdtget', '-t', 's', str(dtb), path, 'compatible'],
+                text=True, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            continue
+        if compatible in value.split():
+            subprocess.run(['fdtput', '-r', str(dtb), path], check=True)
+            removed.append(path)
+    if len(removed) != 1:
+        raise RuntimeError(f'dtb: expected one {compatible} node, removed {removed}')
+
+
+def boot(directory, cpus, archive, degraded=False, real_config=False,
+         data_disk=None, without_rtc=False):
+    if degraded:
+        name = 'core-timeout'
+    elif real_config:
+        name = 'kconf-real'
+    elif without_rtc:
+        name = f'no-rtc-smp{cpus}'
+    else:
+        name = f'{"resources" if archive else "bare"}-smp{cpus}'
     dtb = directory / f'{name}.dtb'
     machine = [QEMU, '-machine', os.environ.get('QEMU_MACHINE', 'virt,virtualization=off'),
                '-accel', ACCEL, '-cpu', CPU, '-smp', str(cpus), '-m', '512M',
                '-display', 'none', '-monitor', 'none', '-no-reboot', '-device', 'virtio-rng-pci']
     import qemu_dtb
     qemu_dtb.dump(machine, dtb)
+    if without_rtc:
+        remove_dtb_compatible(dtb, 'arm,pl031')
     args = 'loglevel=6 usb_gadget_functions=adb'
     if degraded:
         args += ' bootserial=serial0 rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
@@ -77,6 +112,9 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                          '-append', args, '-serial', 'stdio']
     if archive:
         command += ['-initrd', str(OUTPUT / 'initramfs.cpio')]
+    if data_disk and not degraded:
+        command += ['-drive', f'if=none,file={data_disk},format=raw,id=earlydata',
+                    '-device', 'virtio-blk-pci,drive=earlydata']
     data = bytearray()
     with (directory / f'{name}.log').open('wb') as log, (directory / f'{name}.qemu.log').open('wb') as error:
         guest = watch_guest(subprocess.Popen(command, stdin=subprocess.PIPE,
@@ -126,6 +164,61 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'\n', since=status)
             return parse_devctl(data[last_send:data.index(b'\n', status) + 1], tag.encode())
 
+        def query_unit(unit_name):
+            start = len(data)
+            request = json.dumps({'name': unit_name}, separators=(',', ':'))
+            tag = f'EARLY_{unit_name.upper()}'
+            send(f"busctl --json call /system/esysmgr Get '{request}'; "
+                 f"printf '{tag}_%s\\n' DONE")
+            receive(f'{tag}_DONE'.encode(), since=start)
+            reply = KERNEL_LOG.sub(b'', data[start:])
+            replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
+            if not replies:
+                raise RuntimeError(f'{name}: {unit_name}: missing manager reply')
+            return json.loads(replies[-1])['value']
+
+        def json_property(path, prop, tag):
+            start = len(data)
+            send(f"printf '%s_BEGIN\\n' {tag}; busctl --json get {path} {prop}; "
+                 f"printf '%s_EXIT_%s\\n' {tag} \"$?\"; printf '%s_END\\n' {tag}")
+            receive(f'{tag}_END'.encode(), since=start)
+            reply = KERNEL_LOG.sub(b'', data[start:])
+            marker = re.escape(tag.encode())
+            match = re.search(marker + rb'_BEGIN\r?\n(.*?)' + marker +
+                              rb'_EXIT_(\d+)\r?\n' + marker + rb'_END', reply, re.S)
+            if not match or match.group(2) != b'0':
+                raise RuntimeError(f'{name}: {path} {prop} property read failed')
+            result = json.loads(match.group(1))
+            if (not isinstance(result, dict) or 'value' not in result or
+                    ('status' in result and result['status'] != 0)):
+                raise RuntimeError(f'{name}: {path} {prop} returned an invalid reply')
+            return result['value']
+
+        def shell_output(command, tag):
+            start = len(data)
+            send(f"printf '%s_BEGIN\\n' {tag}; {command}; "
+                 f"printf '%s_EXIT_%s\\n' {tag} \"$?\"; printf '%s_END\\n' {tag}")
+            receive(f'{tag}_END'.encode(), since=start)
+            reply = KERNEL_LOG.sub(b'', data[start:])
+            marker = re.escape(tag.encode())
+            match = re.search(marker + rb'_BEGIN\r?\n(.*?)' + marker +
+                              rb'_EXIT_(\d+)\r?\n' + marker + rb'_END', reply, re.S)
+            if not match or match.group(2) != b'0':
+                raise RuntimeError(f'{name}: command failed: {command}')
+            return match.group(1)
+
+        def json_call(path, method, tag, value=None):
+            start = len(data)
+            arg = f" '{value}'" if value is not None else ''
+            send(f"busctl --json call {path} {method}{arg}; "
+                 f"printf '{tag}_%s\\n' DONE")
+            receive(f'{tag}_DONE'.encode(), since=start)
+            reply = KERNEL_LOG.sub(b'', data[start:])
+            replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
+            if not replies:
+                raise RuntimeError(f'{name}: {path} {method}: missing manager reply')
+            return json.loads(replies[-1])['value']
+
         try:
             receive(b'Command line: ' + args.encode())
             if not degraded:
@@ -136,6 +229,74 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 receive(b'kconf real self test done: 3 passed, 0 failed')
             if degraded:
                 receive(b'kernel boot completed')
+            if not degraded:
+                if not without_rtc:
+                    before = query_unit('alarmd')
+                    if (before.get('status') != 'start-waiting' or
+                            before.get('main-pid') or not before.get('wanted')):
+                        raise RuntimeError(f'{name}: alarmd ran before the storage gate: {before}')
+                if not data_disk:
+                    raise RuntimeError(f'{name}: no /data disk attached')
+                start = len(data)
+                send("mkdir -p /data && mount -t ext4 /dev/vda /data && "
+                     "printf 'EARLY_DATA_%s\\n' MOUNTED")
+                receive(b'EARLY_DATA_MOUNTED', since=start)
+                if without_rtc:
+                    for _ in range(100):
+                        alarmd = query_unit('alarmd')
+                        status = alarmd.get('status')
+                        if (status == 'stopped' and
+                                alarmd.get('result') == 'success' and
+                                not alarmd.get('reason')):
+                            break
+                        if status == 'failed' or alarmd.get('result') == 'failed':
+                            raise RuntimeError(f'{name}: alarmd failed without RTC: {alarmd}')
+                        time.sleep(0.1)
+                    else:
+                        raise RuntimeError(f'{name}: alarmd did not stop cleanly without RTC')
+                    count = bytes(data).count(b'alarmd: no RTC alarm support')
+                    if count != 1:
+                        raise RuntimeError(f'{name}: expected one no-RTC log line, got {count}')
+                    units = json_call('/system/esysmgr', 'List', 'ALARMLIST')
+                    failed = [unit for unit in units
+                              if unit.get('status') == 'failed' or
+                              unit.get('result') == 'failed']
+                    if failed:
+                        raise RuntimeError(f'{name}: failed units without RTC: {failed}')
+                else:
+                    for _ in range(100):
+                        alarmd = query_unit('alarmd')
+                        status = alarmd.get('status')
+                        if (status in ('running', 'started') and
+                                alarmd.get('result') == 'success' and
+                                not alarmd.get('reason')):
+                            break
+                        if status in ('failed', 'skipped', 'stopped'):
+                            raise RuntimeError(f'{name}: alarmd unit unhealthy: {alarmd}')
+                        time.sleep(0.1)
+                    else:
+                        raise RuntimeError(f'{name}: alarmd did not become healthy')
+                    deps = alarmd.get('deps') or {}
+                    if ('dropbox-storage-ready' not in deps.get('requires', []) or
+                            'dropbox-storage-ready' not in deps.get('after', [])):
+                        raise RuntimeError(f'{name}: alarmd storage gate order is wrong: {deps}')
+                    unit_text = shell_output(
+                        'cat /kifs/etc/esysmgr/units/alarmd.yaml', 'ALARMUNIT')
+                    if (b'limit: 0' not in unit_text or b'delay: 2' not in unit_text or
+                            b'conditions:' in unit_text):
+                        raise RuntimeError(f'{name}: alarmd restart policy or RTC condition is wrong')
+                    alarms = json_property('/system/alarm', 'Alarms', 'ALARMALARMS')
+                    if not isinstance(alarms, list):
+                        raise RuntimeError(f'{name}: alarmd Alarms is not an array')
+                    caps = json_property('/system/alarm', 'Capabilities', 'ALARMCAPS')
+                    if (not isinstance(caps, dict) or
+                            not all(isinstance(caps.get(key), int)
+                                    for key in ('granularity_sec', 'range_min_sec',
+                                                'range_max_sec', 'horizon_sec')) or
+                            caps['granularity_sec'] < 1 or
+                            caps['range_min_sec'] > caps['range_max_sec'] or
+                            caps['horizon_sec'] < 0):
+                        raise RuntimeError(f'{name}: alarmd Capabilities is invalid: {caps}')
             send("ls / && printf 'EARLY_LS_%s\\n' OK")
             receive(b'EARLY_LS_OK')
             start = len(data)
@@ -188,10 +349,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     prefix = f'F{index}_'.encode()
                     receive(re.compile(rb'(?m)^' + re.escape(prefix) + rb'[0-9]+\r?\n'),
                             since=file_start)
-                    result = re.search(
-                        prefix + rb'([0-9]+)',
-                        KERNEL_LOG.sub(b'', data[file_start:]))
-                    if not result or result.group(1) != b'0':
+                    if parse_check_status(data[file_start:], prefix) != b'0':
                         raise RuntimeError(f'{name}: resource check failed: {command}')
             tests = ("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
@@ -309,11 +467,20 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
 def main():
     directory = OUTPUT / 'early-userspace'
     directory.mkdir(parents=True, exist_ok=True)
+    data_disk = directory / 'data.img'
+    with data_disk.open('wb') as image:
+        image.truncate(16 * 1024 * 1024)
+    subprocess.run([
+        'mke2fs', '-q', '-F', '-t', 'ext4',
+        '-O', '^dir_index,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink',
+        str(data_disk),
+    ], check=True)
     print(f'Early userspace logs: {directory}', flush=True)
     for cpus, archive in ((1, False), (4, False), (1, True)):
-        boot(directory, cpus, archive)
+        boot(directory, cpus, archive, data_disk=data_disk)
+    boot(directory, 1, False, data_disk=data_disk, without_rtc=True)
     boot(directory, 1, False, degraded=True)
-    boot(directory, 1, False, real_config=True)
+    boot(directory, 1, False, real_config=True, data_disk=data_disk)
 
 
 def test_registry_rejects_invalid_utf8():
@@ -361,7 +528,15 @@ def test_devctl_result_uses_complete_exit_line():
     assert not accepted, f'invalid devctl frames accepted: {accepted}'
 
 
+def test_check_status_requires_complete_line():
+    assert parse_check_status(b'F0_0\r\n', b'F0_') == b'0'
+    assert parse_check_status(b'F0_0\n', b'F0_') == b'0'
+    assert parse_check_status(b'F0_0extra\r\n', b'F0_') is None
+    assert parse_check_status(b'xF0_0\r\n', b'F0_') is None
+
+
 if __name__ == '__main__':
     test_registry_rejects_invalid_utf8()
     test_devctl_result_uses_complete_exit_line()
+    test_check_status_requires_complete_line()
     main()

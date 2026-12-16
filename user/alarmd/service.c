@@ -12,6 +12,10 @@
 #include<sys/random.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/timerfd.h>
+
+#define ALARMD_RETRY_MIN_MS 100U
+#define ALARMD_RETRY_MAX_MS 30000U
 
 static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now);
 static alarmd_alarm*alarmd_find(alarmd_service*service,uint64_t id);
@@ -86,7 +90,7 @@ static int32_t alarmd_reply_writer(ipcbus_call*call,ipcbus_writer*writer){
 	return result;
 }
 
-static int alarmd_ready_write(void){
+int alarmd_service_ready(void){
 	const char*text=getenv("ESYSMGR_STARTUP_FD");
 	int fd;
 	if(!text)return 0;
@@ -102,6 +106,181 @@ static int alarmd_now_unix(int64_t*unix_sec){
 	if(!unix_sec||clock_gettime(CLOCK_REALTIME,&now))return errno?:EIO;
 	*unix_sec=now.tv_sec;
 	return 0;
+}
+
+static uint64_t alarmd_monotonic_ms(void){
+	timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC,&now))return 0;
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static int alarmd_clock_timer_open(alarmd_service*service){
+	int fd;
+	if(service->timer_fd>=0)return 0;
+	fd=timerfd_create(CLOCK_REALTIME,TFD_NONBLOCK|TFD_CLOEXEC);
+	if(fd<0)return errno?:ENOSYS;
+	service->timer_fd=fd;
+	return 0;
+}
+
+static int alarmd_clock_timer_arm(alarmd_service*service){
+	struct itimerspec spec;
+	time_t now=time(NULL);
+	if(service->timer_fd<0)return ENOSYS;
+	memset(&spec,0,sizeof(spec));
+	spec.it_value.tv_sec=now>0?now+315360000:315360000;
+	if(timerfd_settime(service->timer_fd,
+		TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET,&spec,NULL)<0)
+		return errno?:EIO;
+	return 0;
+}
+
+static int alarmd_alarms_write(alarmd_service*service,ipcbus_writer*writer){
+	ipcbus_write_array_begin(writer);
+	for(size_t index=0;index<service->count;index++)
+		alarmd_alarm_write(writer,&service->alarms[index]);
+	ipcbus_write_array_end(writer);
+	return writer->error;
+}
+
+static int alarmd_publish_alarms(alarmd_service*service){
+	ipcbus_writer writer;
+	int r=0;
+	if(service->alarms_property<0)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(!(r=alarmd_alarms_write(service,&writer))&&
+		ipcbus_property_set_writer(service->alarms_property,&writer)<0)
+		r=errno?:EIO;
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int alarmd_create_alarms_property(alarmd_service*service){
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	r=alarmd_alarms_write(service,&writer);
+	if(!r){
+		service->alarms_property=ipcbus_create_property_writer(service->bus,
+			service->path,"Alarms",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+		if(service->alarms_property<0)r=errno?:EIO;
+	}
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static void alarmd_write_capabilities(alarmd_service*service,ipcbus_writer*writer){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"granularity_sec");
+	ipcbus_write_int(writer,(int64_t)service->rtc_granularity_sec);
+	ipcbus_write_key(writer,"range_min_sec");
+	ipcbus_write_int(writer,service->rtc_range_min_sec);
+	ipcbus_write_key(writer,"range_max_sec");
+	ipcbus_write_int(writer,service->rtc_range_max_sec);
+	ipcbus_write_key(writer,"horizon_sec");
+	ipcbus_write_int(writer,(int64_t)service->rtc_horizon_sec);
+	ipcbus_write_key(writer,"max_alarms");
+	ipcbus_write_int(writer,ALARMD_ALARMS);
+	ipcbus_write_map_end(writer);
+}
+
+static int alarmd_create_capabilities_property(alarmd_service*service){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	alarmd_write_capabilities(service,&writer);
+	if(!writer.error){
+		service->capabilities_property=ipcbus_create_property_writer(service->bus,
+			service->path,"Capabilities",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+		if(service->capabilities_property<0)writer.error=errno?:EIO;
+	}
+	int r=writer.error;
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+int alarmd_service_refresh_capabilities(alarmd_service*service){
+	ipcbus_writer writer;
+	int r=0;
+	if(!service)return EINVAL;
+	if(service->capabilities_property<0)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	alarmd_write_capabilities(service,&writer);
+	if(!writer.error&&ipcbus_property_set_writer(service->capabilities_property,&writer)<0)
+		r=errno?:EIO;
+	if(!r)r=writer.error;
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static bool alarmd_error_is_permanent(int error){
+	return error==EOPNOTSUPP||error==ENOSYS||error==EPERM||
+		error==EACCES||error==EINVAL||error==ERANGE;
+}
+
+static void alarmd_service_clear_retry(alarmd_service*service){
+	service->retry_ms=0;
+	service->retry_delay_ms=0;
+	service->last_log_error=0;
+}
+
+static void alarmd_service_permanent_failure(alarmd_service*service,int error){
+	if(!service)return;
+	if(!service->rtc_permanent){
+		service->rtc_permanent=true;
+		if(service->last_log_error!=error)
+			fprintf(stderr,"alarmd: RTC unavailable, using software timer: %s\n",
+				strerror(error));
+		service->last_log_error=error;
+	}
+	service->retry_ms=0;
+	service->retry_delay_ms=0;
+	service->rtc_need_recover=false;
+	service->rtc_need_reprogram=false;
+	service->rtc_hw_unknown=false;
+	service->rtc_armed=false;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
+	service->rtc_due_deadline=0;
+	service->rtc_generation=0;
+	service->rtc_offset_valid=false;
+	service->rtc_software_deadline=service->count?
+		service->alarms[0].unix_sec:0;
+	if(!service->rtc_disarm_tried&&service->backend&&service->backend->set_alarm){
+		service->rtc_disarm_tried=true;
+		(void)service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
+	}
+}
+
+void alarmd_service_note_transient(alarmd_service*service,int error){
+	uint64_t now;
+	if(!service||error<=0)return;
+	if(alarmd_error_is_permanent(error)){
+		alarmd_service_permanent_failure(service,error);
+		return;
+	}
+	if(service->last_log_error!=error){
+		fprintf(stderr,"alarmd: transient failure, retrying: %s\n",strerror(error));
+		service->last_log_error=error;
+	}
+	service->rtc_need_reprogram=true;
+	service->rtc_offset_valid=false;
+	now=alarmd_monotonic_ms();
+	if(service->retry_ms&&now&&service->retry_ms>now)return;
+	if(!service->retry_delay_ms)service->retry_delay_ms=ALARMD_RETRY_MIN_MS;
+	else if(service->retry_delay_ms<ALARMD_RETRY_MAX_MS){
+		uint32_t delay=service->retry_delay_ms*2U;
+		service->retry_delay_ms=delay>ALARMD_RETRY_MAX_MS?
+			ALARMD_RETRY_MAX_MS:delay;
+	}
+	service->retry_ms=now?now+service->retry_delay_ms:1;
+}
+
+void alarmd_service_request_recover(alarmd_service*service){
+	uint64_t now;
+	if(!service||service->rtc_permanent)return;
+	service->rtc_need_recover=true;
+	now=alarmd_monotonic_ms();
+	service->retry_ms=now?now:1;
 }
 
 static alarmd_alarm*alarmd_find(alarmd_service*service,uint64_t id){
@@ -149,16 +328,28 @@ static int alarmd_fire_index(
 	alarmd_service*service,size_t index,bool*commit_failed
 ){
 	alarmd_alarm fired=service->alarms[index];
-	alarmd_remove(service,index);
 	bool published=false;
-	int r=alarmd_commit_state(service,&published);
+	int r=0;
+	if(service->pending_fire_id!=fired.id){
+		r=alarmd_send_event(service,&fired);
+		if(r){
+			if(commit_failed)*commit_failed=false;
+			return r;
+		}
+		service->pending_fire_id=fired.id;
+	}
+	alarmd_remove(service,index);
+	r=alarmd_commit_state(service,&published);
 	if(r){
 		if(!published)alarmd_insert_sorted(service,fired);
+		if(r!=ENOSPC||published)service->pending_fire_id=0;
 		if(commit_failed)*commit_failed=true;
 		return r;
 	}
-	if(commit_failed)*commit_failed=false;
-	return alarmd_send_event(service,&fired);
+	service->pending_fire_id=0;
+	r=alarmd_publish_alarms(service);
+	if(commit_failed)*commit_failed=r!=0;
+	return r;
 }
 
 static int alarmd_rtc_offset(
@@ -263,73 +454,137 @@ static int alarmd_rollback(
 			service->rtc_need_reprogram=true;
 			return original_error;
 		}
+		if(alarmd_error_is_permanent(r)){
+			alarmd_service_permanent_failure(service,r);
+			return original_error?:r;
+		}
 		first=r;
 	}
 	r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
 	if(r){
 		alarmd_rtc_unknown(service);
 		if(!first)first=r;
-		alarmd_service_report_error(service,first);
+		if(alarmd_error_is_permanent(first))
+			alarmd_service_permanent_failure(service,first);
+		else alarmd_service_note_transient(service,first);
 		return original_error?:first;
 	}
 	alarmd_rtc_disarmed(service);
-	if(first)alarmd_service_report_error(service,first);
+	if(first)alarmd_service_note_transient(service,first);
 	return original_error?:first;
 }
 
 static int alarmd_reprogram(alarmd_service*service){
 	alarmd_rtc_cache old;
-	int64_t now,rtc_now,offset,hardware,deadline=0;
+	int64_t now,rtc_now,offset,hardware=0,deadline=0,after=0;
 	uint64_t generation=0,applied=0;
 	size_t index;
+	bool software=false,due=false;
 	int r;
 	alarmd_rtc_save(service,&old);
+	if(service->rtc_permanent){
+		service->rtc_software_deadline=service->count?
+			service->alarms[0].unix_sec:0;
+		service->rtc_need_reprogram=false;
+		return 0;
+	}
 	if(!service->backend||!service->backend->set_alarm)return ENODEV;
+	service->rtc_due_deadline=0;
+	service->rtc_software_deadline=0;
 	index=service->count;
 	if(service->count){
 		if((r=alarmd_now_unix(&now)))return alarmd_rollback(service,&old,r);
-		if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset)))
+		if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset))){
+			if(alarmd_error_is_permanent(r)){
+				alarmd_service_permanent_failure(service,r);
+				return 0;
+			}
 			return alarmd_rollback(service,&old,r);
+		}
 		for(index=0;index<service->count;index++){
 			deadline=service->alarms[index].unix_sec;
 			if(deadline<=now)continue;
 			if(__builtin_add_overflow(deadline,offset,&hardware)){
-				r=ERANGE;
-				return alarmd_rollback(service,&old,r);
+				software=true;
+				break;
 			}
-			if(hardware<=rtc_now||hardware>ALARMD_RTC_MAX_SEC){
-				r=ERANGE;
-				return alarmd_rollback(service,&old,r);
+			if(service->rtc_granularity_sec>1){
+				uint64_t granularity=service->rtc_granularity_sec;
+				uint64_t remainder=hardware<0?0:(uint64_t)hardware%granularity;
+				if(remainder&&__builtin_add_overflow(hardware,
+					(int64_t)(granularity-remainder),&hardware)){
+					software=true;
+					break;
+				}
 			}
+			if(hardware<service->rtc_range_min_sec||
+				hardware>service->rtc_range_max_sec){
+				software=true;
+				break;
+			}
+			if(service->rtc_horizon_sec&&hardware>rtc_now&&
+				(uint64_t)(hardware-rtc_now)>
+				(uint64_t)service->rtc_horizon_sec){
+				software=true;
+				break;
+			}
+			if(hardware<=rtc_now){due=true;break;}
 			generation=service->arm_generation+1;
 			if(!generation||generation>INT64_MAX)generation=1;
 			service->arm_generation=generation;
 			break;
 		}
 	}
-	if(index==service->count){
+	if(software||due||index==service->count){
 		r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
-		if(r)return alarmd_rollback(service,&old,r);
+		if(r){
+			if(alarmd_error_is_permanent(r)){
+				alarmd_service_permanent_failure(service,r);
+				return 0;
+			}
+			return alarmd_rollback(service,&old,r);
+		}
 		alarmd_rtc_clear(service);
+		if(software||due){
+			service->rtc_software_deadline=deadline;
+			if(due)service->rtc_due_deadline=deadline;
+		}
 		return 0;
 	}
 	r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
-	if(r)return alarmd_rollback(service,&old,r);
+	if(r){
+		if(alarmd_error_is_permanent(r)){
+			alarmd_service_permanent_failure(service,r);
+			return 0;
+		}
+		return alarmd_rollback(service,&old,r);
+	}
 	r=service->backend->set_alarm(service->backend_opaque,true,hardware,
 		generation,&applied);
-	if(r)return alarmd_rollback(service,&old,r);
+	if(r){
+		if(alarmd_error_is_permanent(r)){
+			alarmd_service_permanent_failure(service,r);
+			return 0;
+		}
+		return alarmd_rollback(service,&old,r);
+	}
 	service->rtc_armed=true;
 	service->rtc_need_reprogram=false;
 	service->rtc_hw_unknown=false;
 	service->rtc_deadline=deadline;
 	service->rtc_hw_deadline=hardware;
 	service->rtc_generation=applied?:generation;
+	if(service->backend->read_time){
+		r=service->backend->read_time(service->backend_opaque,&after);
+		if(r)alarmd_service_note_transient(service,r);
+		else if(hardware<=after)service->rtc_due_deadline=deadline;
+	}
 	return 0;
 }
 
 static int alarmd_restore_earliest(alarmd_service*service,int original_error){
 	int restore_error=alarmd_reprogram(service);
-	if(restore_error)alarmd_service_report_error(service,restore_error);
+	if(restore_error)alarmd_service_note_transient(service,restore_error);
 	return restore_error?:original_error;
 }
 
@@ -371,19 +626,6 @@ static int32_t alarmd_on_cancel(int bus,ipcbus_call*call,const ipcbus_message*me
 	return alarmd_reply_writer(call,&writer);
 }
 
-static int32_t alarmd_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	alarmd_service*service=userdata;
-	ipcbus_writer writer;
-	(void)bus;
-	if(message->uid)return alarmd_reply_error(call,EACCES);
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_array_begin(&writer);
-	for(size_t index=0;index<service->count;index++)
-		alarmd_alarm_write(&writer,&service->alarms[index]);
-	ipcbus_write_array_end(&writer);
-	return alarmd_reply_writer(call,&writer);
-}
-
 int alarmd_service_init(alarmd_service*service,const alarmd_service_config*config){
 	if(!service||!config||!config->path||config->path[0]!='/')return EINVAL;
 	memset(service,0,sizeof(*service));
@@ -396,7 +638,13 @@ int alarmd_service_init(alarmd_service*service,const alarmd_service_config*confi
 	service->backend_opaque=config->backend_opaque;
 	service->state_path=config->state_path;
 	service->bus=-1,service->events=-1;
-	service->set_method=-1,service->cancel_method=-1,service->list_method=-1;
+	service->set_method=-1,service->cancel_method=-1;
+	service->alarms_property=-1,service->capabilities_property=-1;
+	service->timer_fd=-1;
+	service->rtc_granularity_sec=1;
+	service->rtc_range_min_sec=0;
+	service->rtc_range_max_sec=ALARMD_RTC_MAX_SEC;
+	service->rtc_horizon_sec=0;
 	service->next_id=1;
 	return 0;
 }
@@ -426,15 +674,30 @@ static int alarmd_prepare_storage(void){
 	struct stat st;
 	if(!r&&fstat(parent,&st))r=errno;
 	if(!r&&(st.st_uid||(st.st_mode&0022)))r=EACCES;
-	if(!r&&mkdirat(parent,"alarmd",0700)&&errno!=EEXIST)r=errno;
+	int shared=-1;
+	if(!r&&mkdirat(parent,"auxiliaryos",0700)&&errno!=EEXIST)r=errno;
 	if(!r){
-		int dir=openat(parent,"alarmd",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		shared=openat(parent,"auxiliaryos",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(shared<0)r=errno;
+		else{
+			r=alarmd_check_volume(shared);
+			if(!r)r=alarmd_private_dir(shared);
+		}
+	}
+	if(!r&&mkdirat(shared,"alarmd",0700)&&errno!=EEXIST)r=errno;
+	if(!r){
+		int dir=openat(shared,"alarmd",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 		if(dir<0)r=errno;
 		else{
 			r=alarmd_check_volume(dir);
 			if(!r)r=alarmd_private_dir(dir);
+			if(!r&&fsync(dir))r=errno;
 			close(dir);
 		}
+	}
+	if(shared>=0){
+		if(!r&&fsync(shared))r=errno;
+		close(shared);
 	}
 	if(!r&&fsync(parent))r=errno;
 	close(parent);
@@ -613,9 +876,18 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->rtc_hw_unknown=false;
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
+	service->rtc_software_deadline=0;
+	service->rtc_due_deadline=0;
 	service->rtc_offset=0;
 	service->rtc_offset_valid=false;
 	service->rtc_generation=0;
+	service->rtc_need_recover=false;
+	service->retry_ms=0;
+	service->retry_delay_ms=0;
+	service->last_log_error=0;
+	service->rtc_permanent=false;
+	service->rtc_disarm_tried=false;
+	service->pending_fire_id=0;
 	alarms=NULL;
 	result=0;
 out:
@@ -657,7 +929,8 @@ static void alarmd_close_bus(alarmd_service*service){
 	service->events=-1;
 	service->set_method=-1;
 	service->cancel_method=-1;
-	service->list_method=-1;
+	service->alarms_property=-1;
+	service->capabilities_property=-1;
 }
 
 static int alarmd_service_start(alarmd_service*service,const char*rtc_path){
@@ -672,22 +945,32 @@ static int alarmd_service_start(alarmd_service*service,const char*rtc_path){
 		if(r)return r;
 	}else if(r&&r!=ENOENT)return r;
 	if(rtc_path&&(r=alarmd_rtc_open(service,rtc_path)))return r;
-	if((service->bus=ipcbus_create())<0)return errno?:EIO;
-	if((r=alarmd_service_tick(service)))goto fail;
-	if(ipcbus_set_mode(service->bus,0600)<0||
-		(service->set_method=ipcbus_create_method(service->bus,service->path,"Set",alarmd_on_set,service))<0||
-		(service->cancel_method=ipcbus_create_method(service->bus,service->path,"Cancel",alarmd_on_cancel,service))<0||
-		(service->list_method=ipcbus_create_method(service->bus,service->path,"List",alarmd_on_list,service))<0||
-		ipcbus_set_mode(service->bus,0400)<0||
-		(service->events=ipcbus_create_channel(service->bus,service->path,"Events"))<0){
-		r=errno?:EIO;
-		goto fail;
+	if(!alarmd_clock_timer_open(service)&&alarmd_clock_timer_arm(service)){
+		close(service->timer_fd);
+		service->timer_fd=-1;
 	}
-	if((r=alarmd_ready_write()))goto fail;
+	if((service->bus=ipcbus_create())<0){r=errno?:EIO;goto fail;}
+	if(ipcbus_set_mode(service->bus,0600)<0){r=errno?:EIO;goto fail;}
+	if((service->set_method=ipcbus_create_method(service->bus,service->path,
+		"Set",alarmd_on_set,service))<0){r=errno?:EIO;goto fail;}
+	if((service->cancel_method=ipcbus_create_method(service->bus,service->path,
+		"Cancel",alarmd_on_cancel,service))<0){r=errno?:EIO;goto fail;}
+	if((r=alarmd_create_alarms_property(service)))goto fail;
+	if(ipcbus_set_mode(service->bus,0400)<0){r=errno?:EIO;goto fail;}
+	if((service->events=ipcbus_create_channel(service->bus,service->path,
+		"Events"))<0){r=errno?:EIO;goto fail;}
+	if(ipcbus_set_mode(service->bus,0444)<0){r=errno?:EIO;goto fail;}
+	if((r=alarmd_create_capabilities_property(service)))goto fail;
+	if((r=alarmd_service_tick(service))){
+		if(service->pending_error)goto fail;
+		alarmd_service_note_transient(service,r);
+	}
+	if((r=alarmd_service_ready()))goto fail;
 	service->running=true;
 	return 0;
 fail:
 	alarmd_close_bus(service);
+	if(service->timer_fd>=0){close(service->timer_fd);service->timer_fd=-1;}
 	return r;
 }
 
@@ -713,14 +996,19 @@ int alarmd_service_cancel(alarmd_service*service,uint64_t id){
 	if(!alarm)return ENOENT;
 	size_t index=(size_t)(alarm-service->alarms);
 	alarmd_alarm cancelled=*alarm;
+	if(service->pending_fire_id==cancelled.id)service->pending_fire_id=0;
 	alarmd_remove(service,index);
 	int r=alarmd_reprogram(service);
 	bool published=false;
 	if(r||(r=alarmd_commit_state(service,&published))){
-		if(published)return alarmd_service_report_error(service,r);
+		if(published){
+			(void)alarmd_publish_alarms(service);
+			return alarmd_service_report_error(service,r);
+		}
 		alarmd_insert_sorted(service,cancelled);
 		return alarmd_restore_earliest(service,r);
 	}
+	if((r=alarmd_publish_alarms(service)))return alarmd_service_report_error(service,r);
 	return 0;
 }
 
@@ -735,23 +1023,29 @@ int alarmd_service_set(alarmd_service*service,const alarmd_alarm*alarm){
 
 static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now){
 	if(alarm->unix_sec<=now)return EINVAL;
-	if(alarm->unix_sec>ALARMD_RTC_MAX_SEC)return ERANGE;
+	if(alarm->unix_sec>ALARMD_RTC_MAX_SEC||
+		alarm->unix_sec<service->rtc_range_min_sec||
+		alarm->unix_sec>service->rtc_range_max_sec)return ERANGE;
 	int r=alarmd_append(service,alarm,now);
 	if(r)return r;
 	bool published=false;
 	if((r=alarmd_reprogram(service))||(r=alarmd_commit_state(service,&published))){
-		if(published)return alarmd_service_report_error(service,r);
+		if(published){
+			(void)alarmd_publish_alarms(service);
+			return alarmd_service_report_error(service,r);
+		}
 		(void)alarmd_remove_id(service,alarm->id);
 		service->next_id--;
 		service->sequence--;
 		return alarmd_restore_earliest(service,r);
 	}
+	if((r=alarmd_publish_alarms(service)))return alarmd_service_report_error(service,r);
 	return 0;
 }
 
 static int alarmd_send_event(alarmd_service*service,const alarmd_alarm*alarm){
 	ipcbus_writer writer;
-	if(service->events<0)return 0;
+	if(service->events<0)return ENOTCONN;
 	ipcbus_writer_init(&writer,NULL,0);
 	alarmd_alarm_write(&writer,alarm);
 	int r=writer.error?writer.error:(ipcbus_send_channel_writer(service->events,&writer)<0?(errno?:EIO):0);
@@ -761,32 +1055,95 @@ static int alarmd_send_event(alarmd_service*service,const alarmd_alarm*alarm){
 
 int alarmd_service_tick(alarmd_service*service){
 	if(!service||service->bus<0)return EINVAL;
-	if(!service->backend||!service->backend->read_alarm)return service->count?ENODEV:0;
+	bool backend_ok=true;
+	int backend_r=0;
 	bool enabled=false,pending=false;
 	int64_t backend_time=0;
-	int backend_r=service->backend->read_alarm(service->backend_opaque,&enabled,&pending,&backend_time);
-	if(backend_r)return backend_r;
+	if(service->rtc_permanent){
+		backend_ok=false;
+	}else if(!service->backend||!service->backend->read_alarm){
+		if(service->count)return ENODEV;
+		backend_ok=false;
+	}else if((backend_r=service->backend->read_alarm(service->backend_opaque,
+		&enabled,&pending,&backend_time))){
+		backend_ok=false;
+		if(alarmd_error_is_permanent(backend_r)){
+			alarmd_service_permanent_failure(service,backend_r);
+			backend_r=0;
+		}
+	}
 	int64_t now;
 	if(int r=alarmd_now_unix(&now))return r;
 	int first_error=0;
-	while(service->count&&now>=service->alarms[0].unix_sec){
-		bool commit_failed;
-		int event_r=alarmd_fire_index(service,0,&commit_failed);
-		if(commit_failed)return event_r;
-		if(event_r&&!first_error)first_error=event_r;
-	}
-	if(!service->count){
-		if(enabled||pending||service->rtc_armed||service->rtc_need_reprogram){
-			int r=alarmd_reprogram(service);
-			if(r&&!first_error)first_error=r;
+	for(unsigned pass=0;pass<ALARMD_ALARMS+2;pass++){
+		bool forced=service->rtc_due_deadline!=0;
+		int64_t forced_deadline=service->rtc_due_deadline;
+		while(service->count&&(now>=service->alarms[0].unix_sec||
+			(forced&&service->alarms[0].unix_sec<=forced_deadline))){
+			bool commit_failed=false;
+			int event_r=alarmd_fire_index(service,0,&commit_failed);
+			if(commit_failed){
+				if(event_r==ENOSPC){
+					alarmd_service_note_transient(service,event_r);
+					if(!first_error)first_error=event_r;
+					return first_error;
+				}
+				alarmd_service_report_error(service,event_r);
+				return event_r;
+			}
+			if(event_r){
+				alarmd_service_note_transient(service,event_r);
+				if(!first_error)first_error=event_r;
+				return first_error;
+			}
 		}
+		service->rtc_due_deadline=0;
+		if(!service->count){
+			if(backend_ok&&(enabled||pending||service->rtc_armed||
+				service->rtc_need_reprogram)){
+				int r=alarmd_reprogram(service);
+				if(r){
+					if(alarmd_error_is_permanent(r))
+						alarmd_service_permanent_failure(service,r);
+					else{
+						alarmd_service_note_transient(service,r);
+						if(!first_error)first_error=r;
+					}
+				}
+			}
+			if(!service->count)service->rtc_software_deadline=0;
+			if(!first_error&&backend_r)first_error=backend_r;
+			return first_error;
+		}
+		if(!backend_ok){
+			if(service->rtc_software_deadline!=service->alarms[0].unix_sec)
+				service->rtc_software_deadline=service->alarms[0].unix_sec;
+			if(!first_error&&backend_r)first_error=backend_r;
+			return first_error;
+		}
+		bool software=!service->rtc_need_reprogram&&
+			service->rtc_software_deadline==service->alarms[0].unix_sec;
+		if(!software&&(!service->rtc_armed||
+			service->rtc_deadline!=service->alarms[0].unix_sec||
+			service->rtc_need_reprogram||!enabled||
+			backend_time!=service->rtc_hw_deadline)){
+			int r=alarmd_reprogram(service);
+			if(r){
+				if(alarmd_error_is_permanent(r)){
+					alarmd_service_permanent_failure(service,r);
+					backend_ok=false;
+					service->rtc_software_deadline=
+						service->alarms[0].unix_sec;
+				}else{
+					alarmd_service_note_transient(service,r);
+					if(!first_error)first_error=r;
+					return first_error;
+				}
+			}
+		}
+		if(service->rtc_due_deadline)continue;
+		if(!first_error&&backend_r)first_error=backend_r;
 		return first_error;
-	}
-	if(!service->rtc_armed||service->rtc_deadline!=service->alarms[0].unix_sec||
-		service->rtc_need_reprogram||!enabled||
-		backend_time!=service->rtc_hw_deadline){
-		int r=alarmd_reprogram(service);
-		if(r&&!first_error)first_error=r;
 	}
 	return first_error;
 }
@@ -800,13 +1157,38 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	if(!service||service->bus<0)return EINVAL;
 	if(!generation||generation!=service->rtc_generation||
 		!service->rtc_deadline||unix_sec!=service->rtc_hw_deadline)return 0;
+	if(service->rtc_permanent)return 0;
+	if(service->backend&&service->backend->read_time){
+		int64_t rtc_now=0;
+		int tr=service->backend->read_time(service->backend_opaque,&rtc_now);
+		if(tr){
+			alarmd_service_note_transient(service,tr);
+			return tr;
+		}
+		if(rtc_now<service->rtc_hw_deadline){
+			service->rtc_need_reprogram=true;
+			return 0;
+		}
+	}
 	deadline=service->rtc_deadline;
 	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
 		int r=alarmd_fire_index(service,index,&commit_failed);
-		if(commit_failed)return r;
-		if(r&&!first_error)first_error=r;
+		if(commit_failed){
+			if(r==ENOSPC){
+				alarmd_service_note_transient(service,r);
+				return r;
+			}
+			alarmd_service_report_error(service,r);
+			return r;
+		}
+		if(r){
+			alarmd_service_note_transient(service,r);
+			if(!first_error)first_error=r;
+			return first_error;
+		}
 	}
 	int tick_r=alarmd_service_tick(service);
+	if(tick_r)alarmd_service_note_transient(service,tick_r);
 	return first_error?:tick_r;
 }
 
@@ -814,7 +1196,13 @@ int alarmd_service_report_error(alarmd_service*service,int error){
 	if(!service)return EINVAL;
 	if(!error)return service->pending_error;
 	if(error>0&&service->pending_error)return service->pending_error;
-	if(error)fprintf(stderr,"alarmd: RTC event path failed: %s\n",strerror(error));
+	if(error==ENOSPC){
+		if(service->last_log_error!=error)
+			fprintf(stderr,"alarmd: service path failed: %s\n",strerror(error));
+		service->last_log_error=error;
+		return error;
+	}
+	if(error)fprintf(stderr,"alarmd: service path failed: %s\n",strerror(error));
 	service->pending_error=error;
 	return error;
 }
@@ -825,30 +1213,131 @@ int alarmd_service_poll(alarmd_service*service){
 	r=ipcbus_poll(service->bus,0);
 	if(r<0&&errno!=EINTR&&errno!=EAGAIN)return -1;
 	int tick_r=alarmd_service_tick(service);
-	if(tick_r>0)alarmd_service_report_error(service,tick_r);
-	else if(tick_r<0)alarmd_service_report_error(service,errno?:EIO);
+	if(tick_r>0)alarmd_service_note_transient(service,tick_r);
+	else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
 	return r;
 }
 
-int alarmd_service_step(alarmd_service*service,int timeout_ms){
-	struct pollfd ready[2]={{.fd=service?service->bus:-1,.events=POLLIN}};
-	int count=1;
+static int alarmd_recover_backend(alarmd_service*service){
 	int r;
+	if(!service->rtc_need_recover)return 0;
+	if(!service->backend||!service->backend->recover){
+		service->rtc_need_recover=false;
+		service->rtc_need_reprogram=true;
+		return 0;
+	}
+	r=service->backend->recover(service->backend_opaque);
+	if(r){
+		service->rtc_need_recover=true;
+		alarmd_service_note_transient(service,r);
+		return r;
+	}
+	service->rtc_need_recover=false;
+	service->rtc_permanent=false;
+	service->rtc_disarm_tried=false;
+	service->rtc_armed=false;
+	service->rtc_need_reprogram=true;
+	service->rtc_hw_unknown=true;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
+	service->rtc_software_deadline=0;
+	service->rtc_due_deadline=0;
+	service->rtc_offset_valid=false;
+	service->rtc_generation=0;
+	return 0;
+}
+
+static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
+	uint64_t mono=alarmd_monotonic_ms();
+	int64_t best=-1,delta;
+	bool retrying=service->retry_ms!=0;
+	if(retrying){
+		delta=service->retry_ms<=mono?0:(int64_t)(service->retry_ms-mono);
+		best=delta;
+	}else if(service->rtc_due_deadline)best=0;
+	if(service->count){
+		struct timespec now;
+		if(!clock_gettime(CLOCK_REALTIME,&now)){
+			int64_t deadline=service->alarms[0].unix_sec;
+			bool future=deadline>now.tv_sec;
+			if(!retrying||future){
+				if(future){
+					int64_t seconds=deadline-now.tv_sec;
+					if(seconds>INT64_MAX/1000000000LL)delta=INT_MAX;
+					else{
+						int64_t remaining=seconds*1000000000LL-now.tv_nsec;
+						delta=remaining<=0?0:(remaining+999999)/1000000;
+					}
+				}else delta=0;
+				if(best<0||delta<best)best=delta;
+			}
+		}
+	}
+	if(timeout_ms>=0&&(best<0||timeout_ms<best))best=timeout_ms;
+	if(best>INT_MAX)best=INT_MAX;
+	return (int)best;
+}
+
+int alarmd_service_step(alarmd_service*service,int timeout_ms){
+	struct pollfd ready[3];
+	int count=0,rtc_index=-1,timer_index=-1,r,tick_r;
+	uint64_t now;
 	if(!service||service->bus<0)return EINVAL;
+	now=alarmd_monotonic_ms();
+	if(service->rtc_need_recover&&(!service->retry_ms||now>=service->retry_ms))
+		(void)alarmd_recover_backend(service);
+	if(service->retry_ms&&alarmd_monotonic_ms()>=service->retry_ms){
+		tick_r=alarmd_service_tick(service);
+		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
+		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
+		else alarmd_service_clear_retry(service);
+	}
+	if(service->pending_error){errno=service->pending_error;return -1;}
+	ready[count++]=(struct pollfd){.fd=service->bus,.events=POLLIN};
 	if(service->backend&&service->backend->fd){
 		int backend_fd=service->backend->fd(service->backend_opaque);
 		if(backend_fd>=0){
-			ready[count]=(struct pollfd){.fd=backend_fd,.events=POLLIN};
-			count++;
+			rtc_index=count;
+			ready[count++]=(struct pollfd){.fd=backend_fd,.events=POLLIN};
 		}
 	}
-	if(timeout_ms<0)timeout_ms=1000;
-	r=poll(ready,count,timeout_ms);
+	if(service->timer_fd>=0){
+		timer_index=count;
+		ready[count++]=(struct pollfd){.fd=service->timer_fd,.events=POLLIN};
+	}
+	r=poll(ready,count,alarmd_poll_limit(service,timeout_ms));
 	if(r<0)return errno==EINTR?0:-1;
-	if(!r&&service->backend)alarmd_service_report_error(service,alarmd_service_tick(service));
-	if(r>0&&(ready[0].revents&(POLLIN|POLLHUP|POLLERR))&&alarmd_service_poll(service)<0)return -1;
-	if(count>1&&r>0&&(ready[1].revents&(POLLIN|POLLHUP|POLLERR))&&
-		service->backend->poll&&service->backend->poll(service->backend_opaque)<0)return -1;
+	if(r>0&&timer_index>=0&&(ready[timer_index].revents&(POLLIN|POLLHUP|POLLERR))){
+		uint64_t expirations=0;
+		ssize_t bytes=read(service->timer_fd,&expirations,sizeof(expirations));
+		int saved=errno;
+		(void)alarmd_clock_timer_arm(service);
+		if(bytes==(ssize_t)sizeof(expirations)||
+			(bytes<0&&(saved==ECANCELED||saved==EAGAIN))){
+			int cr=alarmd_service_clock_changed(service);
+			if(cr>0)alarmd_service_note_transient(service,cr);
+			else if(cr<0)alarmd_service_note_transient(service,errno?:EIO);
+		}
+	}
+	if(r>0&&(ready[0].revents&(POLLIN|POLLHUP|POLLERR))&&
+		alarmd_service_poll(service)<0)return -1;
+	if(r>0&&rtc_index>=0&&(ready[rtc_index].revents&(POLLIN|POLLHUP|POLLERR))){
+		int pr=service->backend&&service->backend->poll?
+			service->backend->poll(service->backend_opaque):0;
+		if(pr<0)alarmd_service_request_recover(service);
+	}
+	if(r==0){
+		tick_r=alarmd_service_tick(service);
+		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
+		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
+		else alarmd_service_clear_retry(service);
+	}
+	if(service->rtc_need_recover&&!alarmd_recover_backend(service)){
+		tick_r=alarmd_service_tick(service);
+		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
+		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
+		else alarmd_service_clear_retry(service);
+	}
 	if(service->pending_error){errno=service->pending_error;return -1;}
 	return r;
 }
@@ -856,6 +1345,7 @@ int alarmd_service_step(alarmd_service*service,int timeout_ms){
 int alarmd_service_destroy(alarmd_service*service){
 	if(!service)return EINVAL;
 	alarmd_close_bus(service);
+	if(service->timer_fd>=0){close(service->timer_fd);service->timer_fd=-1;}
 	free(service->alarms);
 	service->alarms=NULL,service->count=0;
 	service->running=false;

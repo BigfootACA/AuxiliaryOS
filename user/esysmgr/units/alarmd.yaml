@@ -1,7 +1,16 @@
 name: alarmd
 type: service
-description: Root-only RTC alarms recovered from the system state volume
+description: Root-only RTC alarms recovered from the persistent data volume
 wanted-by: [base]
+requires: [base, dropbox-storage-ready]
+after: [base, dropbox-storage-ready]
+timeout:
+  starting: 30
+  stopping: 10
+restart:
+  mode: failed
+  delay: 2
+  limit: 0
 service:
   mode: foreground
   security:
@@ -13,3 +22,5 @@ service:
   actions:
     start:
       command: /kifs/bin/alarmd
+      user: root
+      group: root

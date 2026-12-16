@@ -4,12 +4,14 @@
 #include<errno.h>
 #include<ipcbus.h>
 #include<signal.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/timerfd.h>
 #include<sys/timex.h>
 #include<fcntl.h>
 #include<unistd.h>
@@ -25,6 +27,12 @@
 #define TEST_DELAYED_SERVICE_PATH "/test/alarmd-delayed"
 #define TEST_STALE_SERVICE_PATH "/test/alarmd-stale-generation"
 #define TEST_LOST_SERVICE_PATH "/test/alarmd-lost-changed"
+#define TEST_PROPS_PATH "/test/alarmd-props"
+#define TEST_BOOT_PATH "/test/alarmd-boot"
+#define TEST_ALARM_LOST_SERVICE_PATH "/test/alarmd-alarm-lost"
+#define TEST_RECOVER_SERVICE_PATH "/test/alarmd-recover"
+#define TEST_HORIZON_SERVICE_PATH "/test/alarmd-horizon"
+#define TEST_HORIZON_SERVICE_PATH "/test/alarmd-horizon"
 
 static unsigned passed,failed;
 static bool check(bool good,const char*message){
@@ -47,7 +55,10 @@ typedef struct fake_rtc{
 	bool enable_write_then_error_once;
 	int64_t unix_sec;
 	int64_t time_offset;
+	int64_t enable_offset_jump;
 	int time_error;
+	int time_error_call;
+	int time_calls;
 	int instance_prop;
 	int alarm_prop;
 	int alarm_events;
@@ -102,6 +113,10 @@ static int fake_set(void*opaque,bool enabled,int64_t unix_sec,
 	rtc->enabled=enabled,rtc->unix_sec=unix_sec;
 	if(generation)rtc->generation=generation;
 	else if(enabled)rtc->generation++;
+	if(enabled&&rtc->enable_offset_jump){
+		rtc->time_offset+=rtc->enable_offset_jump;
+		rtc->enable_offset_jump=0;
+	}
 	if(applied)*applied=rtc->generation;
 	return 0;
 }
@@ -115,13 +130,19 @@ static const alarmd_backend fake_backend={.set_alarm=fake_set,.read_alarm=fake_r
 
 static int fake_time(void*opaque,int64_t*unix_sec){
 	fake_rtc*rtc=opaque;
-	if(rtc->time_error)return rtc->time_error;
+	rtc->time_calls++;
+	if(rtc->time_error&&(!rtc->time_error_call||
+		rtc->time_error_call==rtc->time_calls))return rtc->time_error;
 	*unix_sec=(int64_t)time(NULL)+rtc->time_offset;
 	return 0;
 }
 static const alarmd_backend fake_time_backend={
 	.set_alarm=fake_set,.read_alarm=fake_read,.read_time=fake_time
 };
+
+static void fake_time_reach(fake_rtc*rtc,int64_t unix_sec){
+	rtc->time_offset=unix_sec-(int64_t)time(NULL);
+}
 
 static int fake_set_cancel(void*opaque,bool enabled,int64_t unix_sec,
 	uint64_t generation,uint64_t*applied){
@@ -218,13 +239,9 @@ static void test_client_api(void){
 		(void)ipcbus_poll(client,0);
 	}
 	check(id!=0&&service.count==1&&rtc.enabled,"client sets an alarm");
-	int list_call=alarmd_client_list_async(client,TEST_CLIENT_PATH,&alarm,1,&count);
-	check(list_call>=0,"client starts listing alarms");
-	for(unsigned i=0;i<100&&count==0;i++){
-		(void)alarmd_service_step(&service,5);
-		(void)ipcbus_poll(client,0);
-	}
-	check(count==1&&alarm.id==id,"client lists the alarm");
+	alarmd_alarm listed={0};
+	check(alarmd_client_list(client,TEST_CLIENT_PATH,&listed,1,&count)==0&&
+		count==1&&listed.id==id,"client reads the Alarms property");
 	int cancel_call=alarmd_client_cancel_async(client,TEST_CLIENT_PATH,id);
 	check(cancel_call>=0,"client starts cancelling the alarm");
 	for(unsigned i=0;i<100&&service.count;i++){
@@ -461,6 +478,7 @@ static void test_reprogram_rollback(void){
 		"disable rollback service arms");
 	hardware=rtc.unix_sec;
 	rtc.disable_error=EIO;
+	fake_time_reach(&rtc,hardware);
 	r=alarm_event_for_test(&service,hardware);
 	check(r==EIO&&service.count==0&&!service.rtc_armed&&service.rtc_need_reprogram&&
 		!service.rtc_deadline&&!service.rtc_generation&&
@@ -508,7 +526,10 @@ static void test_reprogram_rollback(void){
 		alarmd_service_set(&service,&first)==0&&alarmd_service_set(&service,&second)==0,
 		"alarm-event rollback service arms");
 	hardware=rtc.unix_sec;
+	fake_time_reach(&rtc,hardware);
+	rtc.time_calls=0;
 	rtc.time_error=EIO;
+	rtc.time_error_call=2;
 	r=alarm_event_for_test(&service,hardware);
 	check(r==EIO&&service.count==1&&service.alarms[0].unix_sec==second.unix_sec&&
 		!service.rtc_armed&&service.rtc_need_reprogram&&!service.rtc_deadline&&
@@ -686,7 +707,7 @@ static void test_rollback_failure_state(void){
 	check(alarmd_service_set(&service,&earlier)==EIO&&service.count==1&&
 		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
 		service.rtc_need_reprogram&&!service.rtc_deadline&&
-		alarmd_service_consume_error(&service)==EIO,
+		service.retry_ms&&!service.pending_error,
 		"failed Set rollback disables the RTC and marks it for repair");
 	rtc.enable_error=0;
 	check(alarmd_service_step(&service,0)==0&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
@@ -698,7 +719,7 @@ static void test_rollback_failure_state(void){
 	check(alarmd_service_cancel(&service,original_id)==EIO&&service.count==2&&
 		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
 		service.rtc_need_reprogram&&!service.rtc_deadline&&
-		alarmd_service_consume_error(&service)==EIO,
+		service.retry_ms&&!service.pending_error,
 		"failed Cancel rollback disables the RTC and marks it for repair");
 	rtc.enable_error=0;
 	check(alarmd_service_cancel(&service,original_id)==0&&service.count==1,
@@ -750,7 +771,6 @@ static void test_overdue_batch(void){
 	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
 		alarmd_service_set(&service,&first)==0&&alarmd_service_set(&service,&second)==0,
 		"overdue batch service opens");
-	service.events=-1;
 	service.alarms[0].unix_sec=0;service.alarms[1].unix_sec=0;
 	service.rtc_armed=true;service.rtc_deadline=0;
 	rtc.unix_sec=service.alarms[0].unix_sec;
@@ -846,6 +866,8 @@ static void test_method_modes(void){
 	alarmd_service_config config={
 		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
 	};
+	int client=-1;
+	ipcbus_result missing={0};
 	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0,
 		"method mode service opens");
 	mode_t mode=0;
@@ -853,10 +875,17 @@ static void test_method_modes(void){
 		"Set is root-only");
 	check(ipcbus_get_perm(service.cancel_method,NULL,NULL,&mode,NULL,NULL)==0&&mode==0600,
 		"Cancel is root-only");
-	check(ipcbus_get_perm(service.list_method,NULL,NULL,&mode,NULL,NULL)==0&&mode==0600,
-		"List is root-only");
+	check(ipcbus_get_perm(service.alarms_property,NULL,NULL,&mode,NULL,NULL)==0&&mode==0600,
+		"Alarms is root-only");
+	check(ipcbus_get_perm(service.capabilities_property,NULL,NULL,&mode,NULL,NULL)==0&&
+		mode==0444,"Capabilities is readable");
 	check(ipcbus_get_perm(service.events,NULL,NULL,&mode,NULL,NULL)==0&&mode==0400,
 		"Events is root-only");
+	client=ipcbus_create();
+	check(client>=0&&ipcbus_call_method(client,service.path,"List",NULL,&missing)<0,
+		"List method is not part of the service ABI");
+	if(client>=0)ipcbus_result_release(client,&missing);
+	if(client>=0)ipcbus_destroy(client);
 	check(alarmd_service_open(&service)==EEXIST,"method mode service is root-only");
 	check(alarmd_service_destroy(&service)==0,"method mode service closes");
 }
@@ -874,10 +903,14 @@ static void test_event_read_error(void){
 	check(alarmd_service_set(&service,&alarm)==0,"read error alarm is queued");
 	fake_read_error=EIO;
 	errno=0;
-	(void)alarmd_service_poll(&service);
-	check(alarmd_service_step(&service,0)<0&&errno==EIO,
-		"event path reports the RTC read error from step");
+	check(alarmd_service_step(&service,0)>=0&&service.running&&service.count==1&&
+		service.retry_ms&&!service.pending_error,
+		"a transient RTC read error schedules a retry without stopping the daemon");
 	fake_read_error=0;
+	for(unsigned i=0;i<100&&service.retry_ms;i++)
+		(void)alarmd_service_step(&service,5);
+	check(!service.retry_ms&&service.rtc_armed&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec,
+		"the retry reprograms the RTC alarm");
 	check(alarmd_service_destroy(&service)==0,"read error service closes");
 }
 
@@ -893,7 +926,9 @@ static void test_rtc_backend(void){
 	check(service.backend&&service.backend->set_alarm(service.backend_opaque,true,4242,7,&applied)==0&&
 		rtc.enabled&&rtc.unix_sec==4242&&applied==7,"RTC set forwards the alarm");
 	bool enabled=false,pending=false;int64_t unix_sec=0;
-	check(service.backend&&service.backend->read_alarm(service.backend_opaque,&enabled,&pending,&unix_sec)==0&&enabled&&unix_sec==4242,"RTC read returns state");
+	check(service.backend&&
+		service.backend->read_alarm(service.backend_opaque,&enabled,&pending,&unix_sec)==0&&
+		enabled&&unix_sec==4242,"RTC read returns state");
 	check(alarmd_service_destroy(&service)==0,"service closes after RTC backend");
 }
 
@@ -1016,6 +1051,7 @@ static void test_pending_latch_clear(void){
 		!rtc.pending&&rtc.enabled&&rtc.unix_sec==earlier.unix_sec&&events.count==0,
 		"a new earlier alarm clears a stale pending latch");
 out:
+	fake_read_error=0;
 	if(watch>=0)ipcbus_close(watch);
 	if(client>=0)ipcbus_destroy(client);
 	alarmd_service_destroy(&service);
@@ -1072,6 +1108,10 @@ static int rtc_provider(int ready_fd){
 	ipcbus_value*caps=ipcbus_value_map();
 	if(!caps)return 2;
 	ipcbus_value_set(caps,"set_alarm",ipcbus_value_bool(true));
+	ipcbus_value_set(caps,"granularity_sec",ipcbus_value_int(1));
+	ipcbus_value_set(caps,"range_min_sec",ipcbus_value_int(0));
+	ipcbus_value_set(caps,"range_max_sec",ipcbus_value_int((int64_t)UINT32_MAX));
+	ipcbus_value_set(caps,"horizon_sec",ipcbus_value_int(0));
 	rtc.caps_prop=ipcbus_create_property(
 		bus,TEST_RTC_PATH,"Capabilities",IPCBUS_PROP_READONLY,caps,NULL,NULL);
 	ipcbus_value_free(caps);
@@ -1090,6 +1130,15 @@ static int rtc_provider(int ready_fd){
 	char byte=0;
 	if(write(ready_fd,&byte,1)!=1)return 5;
 	for(unsigned i=0;i<1000&&!rtc.enabled;i++)if(ipcbus_poll(bus,10)<0)return 3;
+	ipcbus_writer timew;
+	ipcbus_writer_init(&timew,NULL,0);
+	ipcbus_write_map_begin(&timew);
+	ipcbus_write_key(&timew,"valid");ipcbus_write_bool(&timew,true);
+	ipcbus_write_key(&timew,"unix_sec");ipcbus_write_int(&timew,rtc.unix_sec);
+	ipcbus_write_key(&timew,"nsec");ipcbus_write_int(&timew,0);
+	ipcbus_write_map_end(&timew);
+	(void)ipcbus_property_set_writer(rtc.time_prop,&timew);
+	ipcbus_writer_fini(&timew);
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -1274,8 +1323,37 @@ static int delayed_flood_changed_call(
 	return r;
 }
 
+static int delayed_flood_alarm_call(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	(void)bus,(void)message;
+	for(unsigned index=0;index<300;index++){
+		ipcbus_writer writer;
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"field");ipcbus_write_string(&writer,"alarm");
+		ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,0);
+		ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,0);
+		ipcbus_write_map_end(&writer);
+		(void)ipcbus_send_channel_writer(rtc->alarm_events,&writer);
+		ipcbus_writer_fini(&writer);
+	}
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	int r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static bool delayed_provider_auto=true;
+static uint32_t delayed_provider_granularity=1;
+static int64_t delayed_provider_range_max=(int64_t)UINT32_MAX;
+static uint32_t delayed_provider_horizon;
+
 static int rtc_delayed_provider(int ready_fd){
-	fake_rtc rtc={.auto_hardware=true};
+	fake_rtc rtc={.auto_hardware=delayed_provider_auto};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
 	ipcbus_value*instance=ipcbus_value_int(1);
@@ -1313,6 +1391,13 @@ static int rtc_delayed_provider(int ready_fd){
 	ipcbus_value*caps=ipcbus_value_map();
 	if(!caps)return 2;
 	ipcbus_value_set(caps,"set_alarm",ipcbus_value_bool(true));
+	ipcbus_value_set(caps,"granularity_sec",
+		ipcbus_value_int(delayed_provider_granularity));
+	ipcbus_value_set(caps,"range_min_sec",ipcbus_value_int(0));
+	ipcbus_value_set(caps,"range_max_sec",
+		ipcbus_value_int(delayed_provider_range_max));
+	ipcbus_value_set(caps,"horizon_sec",
+		ipcbus_value_int(delayed_provider_horizon));
 	rtc.caps_prop=ipcbus_create_property(
 		bus,TEST_RTC_DELAYED_PATH,"Capabilities",IPCBUS_PROP_READONLY,caps,NULL,NULL);
 	ipcbus_value_free(caps);
@@ -1332,6 +1417,9 @@ static int rtc_delayed_provider(int ready_fd){
 	int flood=ipcbus_create_method(
 		bus,TEST_RTC_DELAYED_PATH,"FloodChanged",delayed_flood_changed_call,&rtc);
 	if(flood<0||ipcbus_chmod(flood,0600)<0)return 2;
+	int flood_alarm=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"FloodAlarm",delayed_flood_alarm_call,&rtc);
+	if(flood_alarm<0||ipcbus_chmod(flood_alarm,0600)<0)return 2;
 	char byte=0;
 	if(write(ready_fd,&byte,1)!=1)return 5;
 	for(;;)if(ipcbus_poll(bus,100)<0)break;
@@ -1373,6 +1461,9 @@ static void test_delayed_alarm_event(void){
 	uint64_t id=service.alarms[0].id;
 	check(alarmd_service_clock_changed(&service)==0,
 		"a clock change rearms before the delayed hardware event");
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetFakeTime",
+		"offset",service.rtc_hw_deadline-(int64_t)time(NULL)+1,NULL,0),
+		"move the delayed RTC past the armed deadline");
 	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"EmitAlarmEvent",
 		"unix_sec",service.rtc_hw_deadline,"generation",
 		(int64_t)service.rtc_generation),
@@ -1473,6 +1564,7 @@ static void test_same_alarm_rearm_generation(void){
 		service.count==1&&service.rtc_armed,
 		"a delayed old IRQ cannot fire the rearmed same alarm");
 out:
+	fake_read_error=0;
 	alarmd_service_destroy(&service);
 }
 
@@ -1531,6 +1623,539 @@ close:
 	waitpid(child,NULL,0);
 }
 
+static void test_alarm_lost_resync(void){
+	int ready[2];
+	char byte=0;
+	pid_t child=-1;
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_ALARM_LOST_SERVICE_PATH};
+	int client=ipcbus_create();
+	if(pipe(ready)<0){printf("FAIL: alarm lost provider pipe\n");failed++;return;}
+	child=fork();
+	if(child==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	if(!check(child>0&&read(ready[0],&byte,1)==1,
+		"alarm lost RTC provider starts"))goto out;
+	close(ready[0]);
+	ready[0]=ready[1]=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"alarm lost service opens"))goto out;
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetAutoEvent",
+		"enabled",0,NULL,0),"disable automatic alarm event for loss test");
+	alarmd_alarm alarm={.unix_sec=time(NULL)+300,.name="lost-alarm"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&service.count==1&&service.rtc_armed,
+		"alarm lost baseline is armed"))goto out;
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"FloodAlarm",
+		NULL,0,NULL,0),"flood the AlarmEvents subscription");
+	for(unsigned index=0;index<20;index++)
+		(void)alarmd_backend_rtc_poll(service.backend_opaque);
+	int step_r=alarmd_service_step(&service,0);
+	check(step_r>=0&&service.running&&!service.pending_error&&service.count==1&&
+		service.rtc_armed,
+		"IPCBUS_MSG_LOST resyncs the RTC alarm without ending the daemon");
+out:
+	if(ready[0]>=0)close(ready[0]);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+}
+
+static void test_rtc_backend_recover(void){
+	bool previous_auto=delayed_provider_auto;
+	uint32_t previous_granularity=delayed_provider_granularity;
+	int64_t previous_range_max=delayed_provider_range_max;
+	uint32_t previous_horizon=delayed_provider_horizon;
+	int ready[2];
+	char byte=0;
+	pid_t first=-1,second=-1;
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_RECOVER_SERVICE_PATH};
+	uint64_t old_generation=0;
+	int client=ipcbus_create();
+	delayed_provider_auto=false;
+	if(pipe(ready)<0){printf("FAIL: RTC recovery provider pipe\n");failed++;return;}
+	first=fork();
+	if(first==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	ready[1]=-1;
+	if(!check(first>0&&read(ready[0],&byte,1)==1,
+		"RTC recovery first provider starts"))goto out;
+	close(ready[0]);
+	ready[0]=-1;
+	if(!check(!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"RTC recovery service opens"))goto out;
+	alarmd_alarm alarm={.unix_sec=time(NULL)+300,.name="recover"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&service.rtc_armed,
+		"RTC recovery alarm is armed"))goto out;
+	old_generation=service.rtc_generation;
+	kill(first,SIGKILL);
+	waitpid(first,NULL,0);
+	first=-1;
+	for(unsigned index=0;index<50&&!service.retry_ms;index++)
+		(void)alarmd_service_step(&service,10);
+	check(service.running&&service.count==1&&!service.pending_error,
+		"an RTC provider hangup keeps the daemon alive");
+	if(pipe(ready)<0){printf("FAIL: RTC recovery second pipe\n");failed++;goto out;}
+	delayed_provider_granularity=30;
+	delayed_provider_range_max=2000000000LL;
+	delayed_provider_horizon=3600;
+	second=fork();
+	if(second==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	ready[1]=-1;
+	if(!check(second>0&&read(ready[0],&byte,1)==1,
+		"RTC recovery second provider starts"))goto out;
+	close(ready[0]);
+	ready[0]=-1;
+	for(unsigned index=0;index<300&&
+		!(service.rtc_armed&&!service.rtc_need_recover&&
+		service.rtc_generation!=old_generation);index++)
+		(void)alarmd_service_step(&service,10);
+	check(service.running&&service.count==1&&service.rtc_armed&&
+		!service.rtc_need_recover&&service.rtc_generation!=old_generation&&
+		!service.pending_error,
+		"RTC provider recovery rebuilds the backend and reprograms the alarm");
+	if(client>=0){
+		ipcbus_result caps={0};
+		int64_t number;
+		bool caps_ok=!ipcbus_read_property(client,config.path,"Capabilities",&caps)&&
+			ipcbus_view_int(ipcbus_view_get(caps.value,"granularity_sec"),&number)&&
+			number==30&&
+			ipcbus_view_int(ipcbus_view_get(caps.value,"range_max_sec"),&number)&&
+			number==2000000000LL&&
+			ipcbus_view_int(ipcbus_view_get(caps.value,"horizon_sec"),&number)&&
+			number==3600;
+		ipcbus_result_release(client,&caps);
+		check(caps_ok,"RTC recovery refreshes alarmd Capabilities");
+	}else check(false,"RTC recovery capabilities client opens");
+out:
+	if(ready[0]>=0)close(ready[0]);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	if(first>0){kill(first,SIGKILL);waitpid(first,NULL,0);}
+	if(second>0){kill(second,SIGKILL);waitpid(second,NULL,0);}
+	delayed_provider_auto=previous_auto;
+	delayed_provider_granularity=previous_granularity;
+	delayed_provider_range_max=previous_range_max;
+	delayed_provider_horizon=previous_horizon;
+}
+
+static int64_t test_monotonic_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (int64_t)now.tv_sec*1000+now.tv_nsec/1000000;
+}
+
+static int capture_stderr_start(int*read_fd){
+	int fds[2],saved;
+	if(pipe(fds)<0)return -1;
+	saved=dup(STDERR_FILENO);
+	if(saved<0){close(fds[0]);close(fds[1]);return -1;}
+	fflush(stderr);
+	if(dup2(fds[1],STDERR_FILENO)<0){
+		close(saved);close(fds[0]);close(fds[1]);
+		return -1;
+	}
+	close(fds[1]);
+	*read_fd=fds[0];
+	return saved;
+}
+
+static size_t capture_stderr_stop(int saved,int read_fd,char*out,size_t size){
+	ssize_t bytes;
+	fflush(stderr);
+	(void)dup2(saved,STDERR_FILENO);
+	close(saved);
+	bytes=read(read_fd,out,size-1);
+	close(read_fd);
+	if(bytes<0)bytes=0;
+	out[bytes]=0;
+	return (size_t)bytes;
+}
+
+static void test_read_error_software_delivery(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="read-error-software"};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&alarm),
+		"software path service stages an alarm"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"software path client watches Events"))goto out;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	fake_read_error=EIO;
+	(void)alarmd_service_tick(&service);
+	(void)ipcbus_poll(client,0);
+	check(service.count==0&&events.count==1,
+		"an overdue alarm is delivered through the software path when read_alarm fails");
+out:
+	fake_read_error=0;
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_retry_no_busy_poll(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="retry-poll"};
+	int64_t start,end;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm),"retry poll service arms"))goto out;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	fake_read_error=EIO;
+	start=test_monotonic_ms();
+	service.retry_ms=(uint64_t)start+400;
+	(void)alarmd_service_step(&service,-1);
+	end=test_monotonic_ms();
+	check(end-start>=250,"retry backoff does not busy-poll an overdue alarm");
+out:
+	fake_read_error=0;
+	alarmd_service_destroy(&service);
+}
+
+static void test_retry_backoff_and_log(void){
+	static const uint32_t expected[]={
+		100,200,400,800,1600,3200,6400,12800,25600,30000,30000
+	};
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	char log[2048];
+	size_t length,count=0;
+	int read_fd=-1,saved=-1;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"backoff service opens"))return;
+	saved=capture_stderr_start(&read_fd);
+	if(!check(saved>=0&&read_fd>=0,"capture retry log"))goto out;
+	for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);i++){
+		int64_t after,delay;
+		service.retry_ms=1;
+		alarmd_service_note_transient(&service,EIO);
+		after=test_monotonic_ms();
+		delay=(int64_t)service.retry_ms-after;
+		check(delay>=(int64_t)expected[i]-50&&delay<=(int64_t)expected[i]+100,
+			i==0?"first retry uses the minimum backoff":
+			i+1==sizeof(expected)/sizeof(expected[0])?
+			"retry backoff is capped at 30 seconds":
+			"retry backoff grows exponentially");
+	}
+	length=capture_stderr_stop(saved,read_fd,log,sizeof(log));
+	saved=read_fd=-1;
+	for(char*cursor=log;(cursor=strstr(cursor,"transient failure"));cursor++)count++;
+	check(count==1&&length>0,"repeated transient errors are logged once");
+out:
+	if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}
+	if(read_fd>=0)close(read_fd);
+	alarmd_service_destroy(&service);
+}
+
+static void test_permanent_error_fallback(void){
+	fake_rtc rtc={.enable_error=EOPNOTSUPP};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="permanent"};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service),
+		"permanent fallback service opens"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"permanent fallback client watches Events"))goto out;
+	check(!alarmd_service_set(&service,&alarm)&&service.count==1&&
+		!service.rtc_armed&&service.rtc_software_deadline==alarm.unix_sec&&
+		!rtc.enabled&&!service.retry_ms,
+		"a permanent RTC error falls back to the software timer");
+	service.alarms[0].unix_sec=time(NULL)-1;
+	check(!alarmd_service_tick(&service)&&service.count==0,
+		"the software fallback still delivers the alarm");
+	(void)ipcbus_poll(client,0);
+	check(events.count==1,"the software fallback emits one event");
+	alarmd_service_destroy(&service);
+	rtc.enable_error=0;
+	alarm.unix_sec=time(NULL)+60;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm),
+		"permanent read fallback service stages an alarm"))goto out;
+	fake_read_error=EOPNOTSUPP;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	check(!alarmd_service_tick(&service)&&service.count==0,
+		"a permanent read_alarm error still delivers via software");
+	fake_read_error=0;
+out:
+	fake_read_error=0;
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_early_alarm_event_ignored(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="early"};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&alarm),
+		"early event service arms"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"early event client watches Events"))goto out;
+	int64_t hardware=service.rtc_hw_deadline;
+	fake_time_reach(&rtc,hardware-30);
+	check(!alarm_event_for_test(&service,hardware)&&service.count==1&&
+		!service.pending_error,
+		"an RTC alarm event before the hardware deadline is ignored");
+	(void)ipcbus_poll(client,0);
+	check(events.count==0,"the early RTC event does not deliver the alarm");
+	fake_time_reach(&rtc,hardware+1);
+	check(!alarm_event_for_test(&service,hardware)&&service.count==0,
+		"the RTC alarm event delivers after the hardware deadline");
+	(void)ipcbus_poll(client,0);
+	check(events.count==1,"the due RTC event emits one alarm");
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_rtc_horizon_fallback(void){
+	bool previous_auto=delayed_provider_auto;
+	uint32_t previous_horizon=delayed_provider_horizon;
+	int ready[2];
+	char byte=0;
+	pid_t child;
+	delayed_provider_auto=false;
+	delayed_provider_horizon=3600;
+	if(pipe(ready)<0){printf("FAIL: horizon provider pipe\n");failed++;return;}
+	child=fork();
+	if(child==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	if(!check(child>0&&read(ready[0],&byte,1)==1,
+		"horizon provider publishes its objects")){
+		if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+		close(ready[0]);
+		delayed_provider_auto=previous_auto;
+		delayed_provider_horizon=previous_horizon;
+		return;
+	}
+	close(ready[0]);
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_HORIZON_SERVICE_PATH};
+	alarmd_alarm outside={.unix_sec=time(NULL)+7200,.name="outside-horizon"};
+	alarmd_alarm inside={.unix_sec=time(NULL)+1800,.name="inside-horizon"};
+	if(!check(!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"horizon service opens"))goto close;
+	check(!alarmd_service_set(&service,&outside)&&service.count==1&&
+		!service.rtc_armed&&service.rtc_software_deadline==outside.unix_sec,
+		"an alarm outside the RTC horizon uses the software timer");
+	check(!alarmd_service_set(&service,&inside)&&service.count==2&&
+		service.rtc_armed,
+		"a nearer alarm inside the RTC horizon is programmed");
+	int client=ipcbus_create();
+	if(client>=0){
+		ipcbus_result caps={0};
+		int64_t horizon=0;
+		bool ok=!ipcbus_read_property(client,config.path,"Capabilities",&caps)&&
+			ipcbus_view_int(ipcbus_view_get(caps.value,"horizon_sec"),&horizon)&&
+			horizon==3600;
+		ipcbus_result_release(client,&caps);
+		check(ok,"alarmd Capabilities reports the RTC horizon");
+		ipcbus_destroy(client);
+	}else check(false,"horizon capabilities client opens");
+close:
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	delayed_provider_auto=previous_auto;
+	delayed_provider_horizon=previous_horizon;
+}
+
+static bool fill_tmpfs(const char*dir){
+	char path[512];
+	char buffer[4096];
+	int fd;
+	if(snprintf(path,sizeof(path),"%s/fill",dir)>=(int)sizeof(path))return false;
+	memset(buffer,'x',sizeof(buffer));
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0)return false;
+	for(;;){
+		ssize_t written=write(fd,buffer,sizeof(buffer));
+		if(written<0){int error=errno;close(fd);return error==ENOSPC;}
+		if(!written){close(fd);return false;}
+	}
+}
+
+static void test_enospc_delivery(void){
+	const char*dir="/tmp/alarmd-selftest/full";
+	const char*path="/tmp/alarmd-selftest/full/state";
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc,
+		.state_path=path
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="enospc"};
+	int client=ipcbus_create(),watch=-1,r=0;
+	bool mounted=false,has_fill=false;
+	char fill[512];
+	snprintf(fill,sizeof(fill),"%s/fill",dir);
+	if(!check(client>=0,"ENOSPC client opens"))goto out;
+	if(!check(!mkdir(dir,0700)&&!mount("tmpfs",dir,"tmpfs",0,"size=64k"),
+		"mount a small tmpfs for the ENOSPC test"))goto out;
+	mounted=true;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm)&&service.count==1,
+		"stage a persisted alarm before filling the volume"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"ENOSPC client watches Events"))goto out;
+	if(!check(fill_tmpfs(dir),"fill the tmpfs until ENOSPC"))goto out;
+	has_fill=true;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	r=alarmd_service_tick(&service);
+	(void)ipcbus_poll(client,0);
+	check(r==ENOSPC&&service.count==1&&events.count==1&&
+		!service.pending_error&&service.retry_ms,
+		"ENOSPC during delivery keeps the daemon alive and the alarm queued");
+	service.retry_ms=1;
+	r=alarmd_service_tick(&service);
+	(void)ipcbus_poll(client,0);
+	check(r==ENOSPC&&service.count==1&&events.count==1&&
+		!service.pending_error,
+		"a delivery retry on ENOSPC does not resend the event");
+	check(!unlink(fill),"free space on the ENOSPC volume");
+	has_fill=false;
+	service.retry_ms=1;
+	r=alarmd_service_tick(&service);
+	(void)ipcbus_poll(client,0);
+	check(!r&&service.count==0&&events.count==1,
+		"the queued alarm commits once space is available without duplicate delivery");
+out:
+	if(has_fill)unlink(fill);
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	if(mounted)umount(dir);
+	rmdir(dir);
+}
+
+static void test_timerfd_only_wakeup(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+10,.name="timerfd-step"};
+	struct timespec original={0},later={0};
+	pid_t child=-1;
+	int client=ipcbus_create(),watch=-1,r=-1,status=0;
+	int64_t start,end;
+	bool stepped=false;
+	if(!check(client>=0&&!clock_gettime(CLOCK_REALTIME,&original)&&
+		!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm),
+		"timerfd wakeup service arms"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"timerfd wakeup client watches Events"))goto out;
+	later=original;
+	later.tv_sec+=10;
+	start=test_monotonic_ms();
+	child=fork();
+	if(child==0){
+		usleep(200000);
+		_exit(clock_settime(CLOCK_REALTIME,&later)?1:0);
+	}
+	if(!check(child>0,"start the timerfd clock-step child"))goto out;
+	r=alarmd_service_step(&service,-1);
+	end=test_monotonic_ms();
+	if(waitpid(child,&status,0)==child){
+		stepped=WIFEXITED(status)&&WEXITSTATUS(status)==0;
+		child=-1;
+	}
+	(void)ipcbus_poll(client,0);
+	check(stepped&&r>=0&&service.count==0&&events.count==1&&
+		end-start>=100&&end-start<2000,
+		"a timerfd-only clock-step wakeup fires the alarm without an RTC event");
+out:
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_deadline_wakeup_without_rtc_event(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+2,.name="timer-only"};
+	int client=ipcbus_create(),watch=-1,r=0;
+	int64_t start,end;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&alarm),
+		"timerfd wakeup service stages an alarm"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"timerfd wakeup client watches Events"))goto out;
+	start=test_monotonic_ms();
+	while(service.count){
+		r=alarmd_service_step(&service,-1);
+		if(r<0)break;
+		if(test_monotonic_ms()-start>3000)break;
+	}
+	(void)ipcbus_poll(client,0);
+	end=test_monotonic_ms();
+	check(!r&&events.count==1&&service.count==0&&end-start>=900,
+		"an alarm wakes and fires at its deadline without an RTC event");
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
 static void test_rtc_process(void){
 	int ready[2];
 	char byte=0;
@@ -1554,6 +2179,9 @@ static void test_rtc_process(void){
 	int open_rtc_result=alarmd_rtc_open(&service,TEST_RTC_PATH);
 	check(open_rtc_result==0,"RTC provider is found");
 	if(open_rtc_result){failed++;alarmd_service_destroy(&service);alarmd_rtc_close(&service);return;}
+	check(service.rtc_granularity_sec==1&&service.rtc_range_min_sec==0&&
+		service.rtc_range_max_sec==ALARMD_RTC_MAX_SEC,
+		"alarmd reads RTC alarm granularity and range");
 	int open_service_result=alarmd_service_open(&service);
 	check(open_service_result==0,"service opens against RTC provider");
 	if(open_service_result){failed++;alarmd_service_destroy(&service);alarmd_rtc_close(&service);return;}
@@ -1792,6 +2420,38 @@ static void test_rtc_one_second_failure(void){
 	run_one_second_failure(-1,"a failed -1 second step refreshes the RTC offset");
 }
 
+static void test_timerfd_cancel_on_set(void){
+	int fd=timerfd_create(CLOCK_REALTIME,TFD_NONBLOCK|TFD_CLOEXEC);
+	struct timespec original={0},later={0};
+	struct itimerspec spec={0};
+	struct pollfd pfd={.fd=fd,.events=POLLIN};
+	uint64_t expirations=0;
+	bool armed=false,stepped=false;
+	ssize_t result=-1;
+	int saved=0;
+	if(!check(fd>=0&&!clock_gettime(CLOCK_REALTIME,&original),
+		"timerfd cancel service opens"))goto out;
+	spec.it_value=original;
+	spec.it_value.tv_sec+=600;
+	armed=!timerfd_settime(fd,TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET,
+		&spec,NULL);
+	check(armed,"arm an absolute realtime CANCEL_ON_SET timerfd");
+	later=original;
+	later.tv_sec+=60;
+	stepped=!clock_settime(CLOCK_REALTIME,&later);
+	check(stepped&&poll(&pfd,1,0)==1,"a realtime step makes the timerfd ready");
+	errno=0;
+	result=read(fd,&expirations,sizeof(expirations));
+	saved=errno;
+	check(result<0&&saved==ECANCELED,
+		"a CANCEL_ON_SET timerfd reports ECANCELED after a clock step");
+out:
+	if(fd>=0){
+		if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+		close(fd);
+	}
+}
+
 static void test_rtc_clock_step(void){
 	alarmd_service service;
 	alarmd_service_config config={.path=TEST_VALIDATE_PATH};
@@ -1923,6 +2583,288 @@ static void test_legacy_state_permissions(void){
 	rmdir(dir);
 }
 
+typedef struct prefix_events{
+	unsigned count;
+	alarmd_alarm alarm;
+}prefix_events;
+
+static void prefix_event_cb(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	prefix_events*events=userdata;
+	alarmd_alarm alarm;
+	(void)bus,(void)subscription;
+	if(message->type!=IPCBUS_MSG_EVENT||
+		ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP)return;
+	if(alarmd_alarm_read(message->value,&alarm))return;
+	events->count++;
+	events->alarm=alarm;
+}
+
+static int write_expired_state(const char*path,int64_t deadline){
+	alarmd_service writer={0};
+	alarmd_service_config config={.path=TEST_VALIDATE_PATH};
+	int r=alarmd_service_clear_state(path);
+	if(!r)r=alarmd_service_init(&writer,&config);
+	if(!r){
+		writer.alarms=calloc(1,sizeof(*writer.alarms));
+		if(!writer.alarms)r=ENOMEM;
+		else{
+			writer.count=1;
+			writer.next_id=2;
+			writer.sequence=1;
+			writer.alarms[0]=(alarmd_alarm){
+				.id=1,
+				.owner_uid=0,
+				.unix_sec=deadline,
+				.created_unix_sec=deadline-1,
+				.sequence=1,
+			};
+			strcpy(writer.alarms[0].name,"expired-boot");
+			r=alarmd_service_save_state(&writer,path);
+		}
+	}
+	alarmd_service_destroy(&writer);
+	return r;
+}
+
+static void test_alarms_property(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm first={.unix_sec=time(NULL)+60,.name="first"};
+	alarmd_alarm second={.unix_sec=time(NULL)+120,.name="second"};
+	alarmd_alarm items[2];
+	ipcbus_result result={0};
+	size_t count=0;
+	int64_t number;
+	int client=ipcbus_create();
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service),
+		"alarms property service opens"))goto out;
+	check(!alarmd_service_set(&service,&first)&&!alarmd_service_set(&service,&second),
+		"alarms property service queues two alarms");
+	check(!alarmd_client_list(client,config.path,items,2,&count)&&count==2&&
+		!strcmp(items[0].name,"first")&&!strcmp(items[1].name,"second"),
+		"Alarms property returns the sorted queue");
+	check(!ipcbus_read_property(client,config.path,"Capabilities",&result)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"granularity_sec"),&number)&&
+		number==1&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"range_min_sec"),&number)&&
+		number==0&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"range_max_sec"),&number)&&
+		number==ALARMD_RTC_MAX_SEC,
+		"Capabilities property reports RTC granularity and range");
+	ipcbus_result_release(client,&result);
+	check(ipcbus_call_method(client,config.path,"List",NULL,&result)<0,
+		"List method was replaced by the Alarms property");
+	ipcbus_result_release(client,&result);
+	check(!alarmd_service_cancel(&service,items[0].id)&&
+		!alarmd_client_list(client,config.path,items,2,&count)&&count==1&&
+		!strcmp(items[0].name,"second"),
+		"Alarms property updates after Cancel");
+out:
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_capabilities_range(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	int64_t now=time(NULL);
+	alarmd_alarm outside={.unix_sec=now+30,.name="outside"};
+	alarmd_alarm inside={.unix_sec=now+125,.name="inside"};
+	ipcbus_result result={0};
+	int64_t number;
+	int client=ipcbus_create();
+	if(!check(client>=0&&!alarmd_service_init(&service,&config),
+		"capabilities range service initializes"))goto out;
+	service.rtc_granularity_sec=60;
+	service.rtc_range_min_sec=now+60;
+	service.rtc_range_max_sec=now+7200;
+	if(!check(!alarmd_service_open(&service),"capabilities range service opens"))goto out;
+	check(!ipcbus_read_property(client,config.path,"Capabilities",&result)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"granularity_sec"),&number)&&
+		number==60&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"range_min_sec"),&number)&&
+		number==now+60&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"range_max_sec"),&number)&&
+		number==now+7200,
+		"alarmd Capabilities exposes backend granularity and range");
+	ipcbus_result_release(client,&result);
+	check(alarmd_service_set(&service,&outside)==ERANGE&&service.count==0,
+		"an alarm outside the RTC range is rejected");
+	check(!alarmd_service_set(&service,&inside)&&service.count==1&&
+		service.rtc_armed&&service.rtc_hw_deadline%60==0&&rtc.unix_sec%60==0,
+		"an in-range alarm is aligned to the RTC granularity");
+out:
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+}
+
+static void test_arm_due_race(void){
+	fake_rtc rtc={.enable_offset_jump=5};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+3,.name="arm-race"};
+	check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"arm race service opens");
+	check(!alarmd_service_set(&service,&alarm)&&service.count==1&&
+		service.rtc_due_deadline==alarm.unix_sec,
+		"arming rereads RTC time and marks an already reached deadline due");
+	check(!alarmd_service_tick(&service)&&service.count==0,
+		"an alarm whose hardware deadline was already reached fires immediately");
+	alarmd_service_destroy(&service);
+}
+
+static volatile sig_atomic_t idle_signal_seen;
+static void idle_signal_handler(int signal_number){
+	(void)signal_number;
+	idle_signal_seen=1;
+}
+
+static void test_idle_no_poll(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	struct sigaction action={0},old={0};
+	pid_t timer=-1;
+	int r;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"idle poll service opens"))return;
+	reset_fake_backend();
+	idle_signal_seen=0;
+	action.sa_handler=idle_signal_handler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags=0;
+	check(!sigaction(SIGALRM,&action,&old),"install idle signal handler");
+	timer=fork();
+	if(!timer){
+		usleep(1200000);
+		(void)kill(getppid(),SIGALRM);
+		_exit(0);
+	}
+	check(timer>0,"start idle wake timer child");
+	r=alarmd_service_step(&service,-1);
+	if(timer>0){
+		(void)kill(timer,SIGKILL);
+		(void)waitpid(timer,NULL,0);
+	}
+	(void)sigaction(SIGALRM,&old,NULL);
+	check(r==0&&idle_signal_seen&&fake_read_calls==0&&!service.retry_ms,
+		"idle step waits forever without RTC RPCs");
+	alarmd_service_destroy(&service);
+	if(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)){
+		reset_fake_backend();
+		idle_signal_seen=0;
+		check(!sigaction(SIGALRM,&action,&old),"reinstall idle signal handler");
+		timer=fork();
+		if(!timer){
+			usleep(300000);
+			(void)kill(getppid(),SIGALRM);
+			_exit(0);
+		}
+		check(timer>0,"start short idle wake timer child");
+		r=alarmd_service_step(&service,-1);
+		if(timer>0){
+			(void)kill(timer,SIGKILL);
+			(void)waitpid(timer,NULL,0);
+		}
+		(void)sigaction(SIGALRM,&old,NULL);
+		check(r==0&&idle_signal_seen&&fake_read_calls==0,
+			"idle step remains event-driven after a short wake");
+		alarmd_service_destroy(&service);
+	}
+}
+
+static void test_boot_overdue_delivery(void){
+	const char*path="/tmp/alarmd-selftest/boot-overdue";
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_BOOT_PATH,.backend=&fake_backend,.backend_opaque=&rtc,
+		.state_path=path
+	};
+	prefix_events events={0};
+	int client=ipcbus_create(),subscription=-1;
+	if(!check(client>=0&&write_expired_state(path,time(NULL)-5)==0,
+		"expired boot state is staged"))goto out;
+	subscription=ipcbus_subscribe_prefix(client,TEST_BOOT_PATH,prefix_event_cb,&events);
+	if(!check(subscription>=0,"prefix subscriber watches before service start"))goto out;
+	check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"service opens with an expired alarm");
+	(void)ipcbus_poll(client,0);
+	check(events.count==1&&!strcmp(events.alarm.name,"expired-boot")&&service.count==0,
+		"an expired boot alarm is delivered after the Events channel exists");
+out:
+	if(subscription>=0)ipcbus_close(subscription);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_service_clear_state(path);
+}
+
+static void test_fire_at_least_once(void){
+	const char*path="/tmp/alarmd-selftest/at-least-once";
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc,
+		.state_path=path
+	};
+	test_events events={0};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="at-least-once"};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&alarmd_service_clear_state(path)==0&&
+		!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm),
+		"at-least-once service stages an alarm"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0,"at-least-once client watches Events"))goto out;
+	service.state_path="/tmp/alarmd-selftest/no-such-dir/state";
+	service.alarms[0].unix_sec=time(NULL)-1;
+	int r=alarmd_service_tick(&service);
+	int commit_error=alarmd_service_consume_error(&service);
+	(void)ipcbus_poll(client,0);
+	check(r==ENOENT&&commit_error==ENOENT&&service.count==1&&events.count==1,
+		"the event is sent before a failed state commit");
+	service.state_path=path;
+	check(!alarmd_service_tick(&service)&&service.count==0,
+		"a later retry commits the alarm after at-least-once redelivery");
+	(void)ipcbus_poll(client,0);
+	check(events.count==2,"a commit retry delivers the alarm again");
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_service_clear_state(path);
+
+	memset(&service,0,sizeof(service));
+	alarmd_service_config send_config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc,
+		.state_path=path
+	};
+	alarmd_alarm send_alarm={.unix_sec=time(NULL)+60,.name="send-fail"};
+	if(!check(!alarmd_service_clear_state(path)&&
+		!alarmd_service_init(&service,&send_config)&&
+		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&send_alarm),
+		"send failure service stages an alarm"))return;
+	if(service.events>=0)ipcbus_close(service.events);
+	service.events=-1;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	check(alarmd_service_tick(&service)==ENOTCONN&&service.count==1&&
+		!service.pending_error&&service.retry_ms,
+		"a failed Events send leaves the alarm queued for retry");
+	alarmd_service_destroy(&service);
+	alarmd_service_clear_state(path);
+}
+
 static void test_missing_state_volume(void){
 	fake_rtc rtc={.enabled=true,.unix_sec=time(NULL)+3600};
 	alarmd_service service;
@@ -1931,13 +2873,16 @@ static void test_missing_state_volume(void){
 		.backend=&fake_backend,.backend_opaque=&rtc,
 	};
 	if(!check((!mkdir(ALARMD_STATE_MOUNT,0755)||errno==EEXIST)&&
-		(!mkdir(ALARMD_STATE_MOUNT "/alarmd",0700)||errno==EEXIST),
+		(!mkdir(ALARMD_STATE_PARENT,0700)||errno==EEXIST)&&
+		(!mkdir(ALARMD_STATE_PARENT "/alarmd",0700)||errno==EEXIST),
 		"create volatile state directory without a mount"))return;
 	int r=alarmd_service_init(&service,&config);
 	if(!r)r=alarmd_service_open(&service);
 	check(r==ENODEV&&rtc.enabled&&service.bus<0,
 		"missing persistent storage keeps the service offline and leaves the RTC armed");
 	alarmd_service_destroy(&service);
+	rmdir(ALARMD_STATE_PARENT "/alarmd");
+	rmdir(ALARMD_STATE_PARENT);
 }
 
 static int reboot_test(const char*cmdline){
@@ -1950,9 +2895,14 @@ static int reboot_test(const char*cmdline){
 	ssize_t bytes=fd>=0?read(fd,unit,sizeof(unit)-1):-1;
 	if(fd>=0)close(fd);
 	check(bytes>0&&strstr(unit,"wanted-by: [base]")&&
-		!strstr(unit,"requires:")&&!strstr(unit,"after:")&&
-		!strstr(unit,"alarmd-state")&&!strstr(unit,"restart:"),
-		"shipped alarmd unit starts from the existing base mount");
+		strstr(unit,"requires: [base, dropbox-storage-ready]")&&
+		strstr(unit,"after: [base, dropbox-storage-ready]")&&
+		!strstr(unit,"conditions:")&&!strstr(unit,"bus-object:")&&
+		strstr(unit,"mode: failed")&&strstr(unit,"delay: 2")&&
+		strstr(unit,"limit: 0")&&
+		strstr(unit,"starting: 30")&&strstr(unit,"user: root")&&
+		!strstr(unit,"alarmd-state"),
+		"shipped alarmd unit uses the storage gate and unlimited restart policy");
 	check(access("/kifs/etc/esysmgr/units/alarmd-state.yaml",F_OK)<0&&errno==ENOENT,
 		"shipped KIFS has no independent alarmd state mount unit");
 	int r=mkdir(ALARMD_STATE_MOUNT,0755);
@@ -1963,8 +2913,8 @@ static int reboot_test(const char*cmdline){
 	fd=open("/proc/self/mounts",O_RDONLY|O_CLOEXEC);
 	bytes=fd>=0?read(fd,mounts,sizeof(mounts)-1):-1;
 	if(fd>=0)close(fd);
-	check(bytes>0&&strstr(mounts,"/dev/vda3 /var/lib ext4 "),
-		"formal boot storage is mounted at /var/lib before alarmd starts");
+	check(bytes>0&&strstr(mounts,"/dev/vda3 /data ext4 "),
+		"formal boot storage is mounted at /data before alarmd starts");
 	r=alarmd_service_init(&service,&config);
 	if(!r)r=alarmd_service_open_rtc(&service,ALARMD_RTC_BUS_PATH);
 	if(r)fprintf(stderr,"alarmd reboot: open service: %s\n",strerror(r));
@@ -1987,9 +2937,28 @@ static int reboot_test(const char*cmdline){
 	alarmd_service_destroy(&service);
 	alarmd_rtc_close(&service);
 	check(!umount(ALARMD_STATE_MOUNT),"unmount the state volume before guest poweroff");
+	rmdir(ALARMD_STATE_PARENT "/alarmd");
+	rmdir(ALARMD_STATE_PARENT);
 done:
 	if(!failed)printf("alarmd reboot %s passed\n",readback?"recovery":"write");
 	return failed?1:0;
+}
+
+static void cleanup_test_dir(const char*path){
+	static const char*const names[]={
+		"arm-generation-state","at-least-once","bad-state","bad-state.bad",
+		"boot-overdue","cancel-state","fired-state","fired-state.bad",
+		"format-state","rearm-state","restart-state","rollback-state",
+		"state","state.bad","transaction",NULL
+	};
+	char full[512];
+	for(size_t index=0;names[index];index++){
+		if(snprintf(full,sizeof(full),"%s/%s",path,names[index])>=(int)sizeof(full))
+			continue;
+		unlink(full);
+		rmdir(full);
+	}
+	rmdir(path);
 }
 
 int alarmd_selftest_main(int argc,char**argv){
@@ -2008,6 +2977,8 @@ int alarmd_selftest_main(int argc,char**argv){
 	if(mkdir("/tmp/alarmd-selftest",0700)&&errno!=EEXIST)return 1;
 	test_fake_backend();
 	test_client_api();
+	test_alarms_property();
+	test_capabilities_range();
 	test_cross_uid_event_denied();
 	test_rtc_backend();
 	test_invalid_requests();
@@ -2029,6 +3000,10 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_rollback_failure_state();
 	test_fired_state_recovery();
 	test_overdue_batch();
+	test_arm_due_race();
+	test_idle_no_poll();
+	test_boot_overdue_delivery();
+	test_fire_at_least_once();
 	test_bad_state_recovery();
 	test_legacy_state_permissions();
 	test_missing_state_volume();
@@ -2038,6 +3013,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_startup_pipe();
 	test_inactive_future_alarm();
 	test_rtc_process();
+	test_timerfd_cancel_on_set();
 	test_rtc_clock_step();
 	test_rtc_clock_step_failure();
 	test_rtc_one_second_failure();
@@ -2045,6 +3021,20 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_stale_alarm_generation();
 	test_same_alarm_rearm_generation();
 	test_changed_lost_refresh();
+	test_alarm_lost_resync();
+	test_rtc_backend_recover();
+	test_read_error_software_delivery();
+	test_retry_no_busy_poll();
+	test_retry_backoff_and_log();
+	test_permanent_error_fallback();
+	test_early_alarm_event_ignored();
+	test_rtc_horizon_fallback();
+	test_enospc_delivery();
+	test_timerfd_only_wakeup();
+	test_deadline_wakeup_without_rtc_event();
+	cleanup_test_dir("/tmp/alarmd-selftest");
+	check(access("/tmp/alarmd-selftest",F_OK)<0&&errno==ENOENT,
+		"selftest temp files are removed");
 	printf("alarmd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }
