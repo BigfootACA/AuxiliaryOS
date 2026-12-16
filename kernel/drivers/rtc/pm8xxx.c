@@ -25,6 +25,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/reboot.h>
 #include<kernel/time/rtc.h>
 #include<kernel/soc/spmi.h>
@@ -521,6 +522,27 @@ static int pm8xxx_parse_qpnp_binding(pm8xxx_rtc*rtc,of_node*alarm_node){
 	return 0;
 }
 
+/* Kexec loaders that preserve the running device tree may only be able
+ * to supply a command line. Accept two decimal u32 values, no suffix. */
+static bool pm8xxx_cmdline_reference(uint32_t*count,uint32_t*utc){
+	char buffer[24];
+	const char*s=cmdline_get_value(buffer,sizeof(buffer),"pm8xxx.rtc_reference");
+	uint32_t values[2]={0};
+	if(!s)return false;
+	for(unsigned i=0;i<2;i++){
+		unsigned digits=0;
+		while(*s>='0'&&*s<='9'){
+			uint32_t digit=(uint32_t)(*s++-'0');
+			if(++digits>10||values[i]>(UINT32_MAX-digit)/10U)return false;
+			values[i]=values[i]*10U+digit;
+		}
+		if(!digits||(i==0?*s++!=',':*s!=0))return false;
+	}
+	*count=values[0];
+	*utc=values[1];
+	return true;
+}
+
 /* Optional bootloader calibration, two big-endian cells sampled together:
  * raw counter seconds, UTC Unix seconds. Never treat uptime as a date. */
 static void pm8xxx_observer_reference(pm8xxx_rtc*rtc,fdt tree,uint32_t raw){
@@ -529,9 +551,11 @@ static void pm8xxx_observer_reference(pm8xxx_rtc*rtc,fdt tree,uint32_t raw){
 	const fdt32_t*pair;
 	if(!tree||rtc->offset_cell||rtc->use_uefi)return;
 	pair=fdt_getprop(tree,rtc->dev->of.node,"auxos,rtc-reference",&len);
-	if(!pair||len!=2*(int)sizeof(*pair))return;
-	count=fdt32_to_cpu(pair[0]);
-	utc=fdt32_to_cpu(pair[1]);
+	if(pair){
+		if(len!=2*(int)sizeof(*pair))return;
+		count=fdt32_to_cpu(pair[0]);
+		utc=fdt32_to_cpu(pair[1]);
+	}else if(!pm8xxx_cmdline_reference(&count,&utc))return;
 	if(utc<RTC_TIMESTAMP_EPOCH_GPS||count>raw||count>utc||
 		raw-count>UINT32_MAX-utc)return;
 	rtc->reference=count;
