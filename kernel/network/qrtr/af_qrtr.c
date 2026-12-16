@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
+#define TAG "qrtr"
 #include"qrtr.h"
+#include<kernel/core/log.h>
 
 mutex qrtr_lock=mutex_initiator("qrtr");
 qrtr_node*qrtr_nodes;
@@ -237,16 +239,31 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 		from=(qrtr_address){qrtr_get16(p+8),qrtr_get16(p+10)};
 		to=(qrtr_address){qrtr_get16(p+12),qrtr_get16(p+14)};
 		if(from.port==0xfffe)from.port=QRTR_PORT_CTRL;
+		if(to.node==0xffff)to.node=QRTR_NODE_BCAST;
 		if(to.port==0xfffe)to.port=QRTR_PORT_CTRL;
 	}else return EPROTONOSUPPORT;
 	if(to.port==0xffff)to.port=QRTR_PORT_CTRL;
 	if(!size||size>QRTR_MAX_PAYLOAD||header>len||len-header!=((size+3)&~(size_t)3)||
 		!type||type>QRTR_TYPE_DEL_LOOKUP||from.node==QRTR_LOCAL_NODE||from.node>=QRTR_PORT_CTRL||
-		(to.node!=QRTR_LOCAL_NODE&&to.node!=QRTR_NODE_BCAST))return EBADMSG;
+		(to.node!=QRTR_LOCAL_NODE&&to.node!=QRTR_NODE_BCAST)){
+		log_debug("drop hdr ver=%u type=%u from=%u:%u to=%u:%u size=%zu hdr=%zu len=%zu",
+			p[0],type,from.node,from.port,to.node,to.port,size,header,len);
+		return EBADMSG;
+	}
 	if(type!=QRTR_TYPE_DATA){
-		if(size!=sizeof(pkt)||(to.port!=QRTR_PORT_CTRL&&type!=QRTR_TYPE_RESUME_TX))return EBADMSG;
-		memcpy(&pkt,p+header,sizeof(pkt));
-		if(le32toh(pkt.cmd)!=type)return EBADMSG;
+		size_t min_size=(type==QRTR_TYPE_NEW_SERVER||type==QRTR_TYPE_DEL_SERVER||
+			type==QRTR_TYPE_DEL_CLIENT||type==QRTR_TYPE_RESUME_TX)?sizeof(pkt):sizeof(pkt.cmd);
+		if(size<min_size||(to.port!=QRTR_PORT_CTRL&&type!=QRTR_TYPE_RESUME_TX)){
+			log_debug("drop ctrl type=%u from=%u:%u to=%u:%u size=%zu min=%zu",
+				type,from.node,from.port,to.node,to.port,size,min_size);
+			return EBADMSG;
+		}
+		memzero(&pkt,sizeof(pkt));
+		memcpy(&pkt,p+header,MIN(size,sizeof(pkt)));
+		if(le32toh(pkt.cmd)!=type){
+			log_debug("drop ctrl cmd=%u != type=%u",le32toh(pkt.cmd),type);
+			return EBADMSG;
+		}
 	}
 	if((r=mutex_lock(&qrtr_lock)))return r;
 	node=ep->node;
@@ -254,8 +271,12 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	if(node->nid==QRTR_EP_NID_AUTO){
 		if(qrtr_find_node(from.node)){r=EEXIST;goto unlock;}
 		node->nid=from.node;
+		log_debug("learned endpoint node=%u",node->nid);
 	}
-	if(node->nid!=from.node){r=EBADMSG;goto unlock;}
+	if(node->nid!=from.node){
+		log_debug("drop mismatch node=%u from=%u:%u type=%u",node->nid,from.node,from.port,type);
+		r=EBADMSG;goto unlock;
+	}
 	kref_get(&node->ref.ref);
 	r=0;
 	if(type==QRTR_TYPE_DATA){

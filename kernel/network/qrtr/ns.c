@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
+#define TAG "qrtr-ns"
 #include"qrtr.h"
+#include<kernel/core/log.h>
 
 static uint64_t qrtr_server_generation;
 
@@ -43,9 +45,17 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 	}
 	if(type!=QRTR_TYPE_NEW_SERVER&&type!=QRTR_TYPE_DEL_SERVER)return 0;
 	if(service.address.node!=node->nid||service.address.port==QRTR_PORT_CTRL||
-		!service.service)return EBADMSG;
+		!service.service){
+		log_debug("drop ns type=%u node=%u svc=%#x ver=%u inst=%u addr=%u:%u",
+			type,node->nid,service.service,service.version,service.instance,
+			service.address.node,service.address.port);
+		return EBADMSG;
+	}
 	for(at=&node->servers;*at;at=&(*at)->next)
-		if((*at)->service.address.port==service.address.port)break;
+		if((*at)->service.address.port==service.address.port&&
+			(*at)->service.service==service.service&&
+			(*at)->service.version==service.version&&
+			(*at)->service.instance==service.instance)break;
 	server=*at;
 	if(type==QRTR_TYPE_DEL_SERVER){
 		if(server){*at=server->next;free(server);node->num_servers--;}
@@ -63,6 +73,9 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 	}
 	service.generation=++qrtr_server_generation;
 	server->service=service;
+	log_debug("new server svc=%#x ver=%u inst=%u addr=%u:%u",
+		service.service,service.version,service.instance,
+		service.address.node,service.address.port);
 	return 0;
 }
 

@@ -113,8 +113,28 @@ static int qrtr_selftest(void){
 	if((r=qrtr_test_control(&t,QRTR_TYPE_BYE,0,0,0,0)))goto out;
 	count=1;
 	if(qrtr_lookup(0x45,0,0,&service,&count)||count){r=EIO;goto out;}
-	if((r=qrtr_test_control(&t,QRTR_TYPE_HELLO,0,0,0,0)))goto out;
+	memset(packet,0,sizeof(packet));
+	packet[0]=3,packet[1]=QRTR_TYPE_HELLO,packet[4]=4;
+	packet[8]=7,packet[10]=0xfe,packet[11]=0xff;
+	packet[12]=0xff,packet[13]=0xff,packet[14]=0xfe,packet[15]=0xff;
+	packet[16]=QRTR_TYPE_HELLO;
+	if((r=qrtr_endpoint_post(&t.ep,packet,20)))goto out;
 	if(t.hello!=2){r=EIO;goto out;}
+	{
+		uint32_t body[]={
+			htole32(QRTR_TYPE_NEW_SERVER),htole32(0x46),
+			htole32(0x201),htole32(7),htole32(43),
+		};
+		memset(packet,0,sizeof(packet));
+		packet[0]=3,packet[1]=QRTR_TYPE_NEW_SERVER,packet[4]=sizeof(body);
+		packet[8]=7,packet[10]=0xfe,packet[11]=0xff;
+		packet[12]=0xff,packet[13]=0xff,packet[14]=0xfe,packet[15]=0xff;
+		memcpy(packet+16,body,sizeof(body));
+		if((r=qrtr_endpoint_post(&t.ep,packet,16+sizeof(body))))goto out;
+		count=1;
+		if((r=qrtr_lookup(0x46,1,2,&service,&count)))goto out;
+		if(count!=1||service.address.node!=7||service.address.port!=43){r=EIO;goto out;}
+	}
 	r=0;
 out:
 	qrtr_client_close(client);
