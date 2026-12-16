@@ -750,6 +750,36 @@ static __attribute__((noinline)) int qcom_scm_test_waitq_completion(void){
 	return qcom_scm_wait_for_wq_completion_state(&scm,0U)==ENOTSUP?0:EIO;
 }
 
+static __attribute__((noinline)) int qcom_scm_test_video_var(void){
+	const uint64_t id=qcom_scm_test_smc_id(false,QCOM_SCM_CONVENTION_ARM_64,ARM_SMCCC_OWNER_SIP,QCOM_SCM_SVC_MP,QCOM_SCM_MP_VIDEO_VAR);
+	qcom_scm_test_fixture*test=qcom_scm_test_fixture_new();
+	qcom_scm_state scm={.convention=QCOM_SCM_CONVENTION_ARM_64};
+	int r=EIO,status;
+	if(!test)return ENOMEM;
+	scm.dev=&test->dev;
+	test->reply_count=3;
+	test->replies[1][1]=(uint64_t)(int64_t)QCOM_SCM_EINVAL_ARG;
+	test->replies[2][0]=(uint64_t)(int64_t)QCOM_SCM_EINVAL_ADDR;
+	/* The four windows go out as plain values in the order the secure world takes them. */
+	if(qcom_scm_mem_protect_video_var_state_with_transport(&scm,0,0x25800000U,0x01000000U,0x24800000U,&test->transport)||
+		test->smc_count!=1U||test->calls[0][0]!=id||test->calls[0][1]!=QCOM_SCM_ARGS(4)||test->calls[0][2]!=0||
+		test->calls[0][3]!=0x25800000U||test->calls[0][4]!=0x01000000U||test->calls[0][5]!=0x24800000U||test->calls[0][6])goto out;
+	/* A refusal in the result word is the call's status, not a transport failure. */
+	status=qcom_scm_mem_protect_video_var_state_with_transport(&scm,0,0x70800000U,0x01000000U,0x24800000U,&test->transport);
+	if(!status||status!=qcom_scm_result_status((uint64_t)(int64_t)QCOM_SCM_EINVAL_ARG)||test->smc_count!=2U||
+		test->calls[1][3]!=0x70800000U)goto out;
+	if(!qcom_scm_mem_protect_video_var_state_with_transport(&scm,0,0x25800000U,0x01000000U,0x24800000U,&test->transport)||
+		test->smc_count!=3U)goto out;
+	/* A window that wraps the 32-bit device address space never reaches the secure world. */
+	if(qcom_scm_mem_protect_video_var_state_with_transport(&scm,0xff000000U,0x02000000U,0,0,&test->transport)!=EINVAL||
+		qcom_scm_mem_protect_video_var_state_with_transport(&scm,0,0x1000U,0xfffff000U,0x2000U,&test->transport)!=EINVAL||
+		test->smc_count!=3U)goto out;
+	r=0;
+out:
+	free(test);
+	return r;
+}
+
 static __attribute__((noinline)) int qcom_scm_test_no_provider(void){
 	qcom_scm_desc desc=qcom_scm_test_desc(0);
 	if(qcom_scm_state_get(true))return 0;
@@ -768,6 +798,7 @@ static int qcom_scm_selftest(void){
 	CHECK(!qcom_scm_test_shared_payloads(),"assign_mem and ICE use shared pooled buffers");
 	CHECK(!qcom_scm_test_pas_ownership(),"PAS metadata modes and retained bridge cleanup");
 	CHECK(!qcom_scm_test_waitq_completion(),"waitq completion context validation and wakeup");
+	CHECK(!qcom_scm_test_video_var(),"video content-protection windows pack as four values");
 	CHECK(!qcom_scm_test_no_provider(),"public calls defer when no SCM provider is ready");
 	CHECK(qcom_scm_remap_error(QCOM_SCM_EOPNOTSUPP)==ENOTSUP&&
 		qcom_scm_result_status(0)==0&&qcom_scm_result_status(1)==EIO&&

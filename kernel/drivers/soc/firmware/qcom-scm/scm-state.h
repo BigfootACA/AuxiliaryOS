@@ -149,6 +149,10 @@ extern int qcom_scm_assign_mem_state_with_transport(
 	const qcom_scm_vmperm*destination,unsigned destination_count,
 	const qcom_scm_test_transport*transport
 );
+extern int qcom_scm_mem_protect_video_var_state_with_transport(
+	qcom_scm_state*scm,uint32_t cp_start,uint32_t cp_size,uint32_t nonpixel_start,uint32_t nonpixel_size,
+	const qcom_scm_test_transport*transport
+);
 extern int qcom_scm_derive_sw_secret_state_with_transport(
 	qcom_scm_state*scm,
 	const uint8_t*input,size_t input_size,uint8_t*output,size_t output_size,

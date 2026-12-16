@@ -172,6 +172,39 @@ int qcom_scm_restore_sec_cfg(uint32_t device_id,uint32_t spare){
 	return qcom_scm_result_status(result.result[0]);
 }
 
+int qcom_scm_mem_protect_video_var_state_with_transport(
+	qcom_scm_state*scm,uint32_t cp_start,uint32_t cp_size,uint32_t nonpixel_start,uint32_t nonpixel_size,
+	const qcom_scm_test_transport*transport
+){
+	qcom_scm_desc desc={
+		.svc=QCOM_SCM_SVC_MP,
+		.cmd=QCOM_SCM_MP_VIDEO_VAR,
+		.arginfo=QCOM_SCM_ARGS(4,QCOM_SCM_VAL,QCOM_SCM_VAL,QCOM_SCM_VAL,QCOM_SCM_VAL),
+		.owner=ARM_SMCCC_OWNER_SIP,
+	};
+	qcom_scm_res result={0};
+	bool acquired=false;
+	int r;
+	/* Both windows are 32-bit device addresses; the secure world checks the rest. */
+	if(unlikely((uint64_t)cp_start+cp_size>UINT64_C(1)<<32||(uint64_t)nonpixel_start+nonpixel_size>UINT64_C(1)<<32))return EINVAL;
+	desc.args[0]=cp_start;
+	desc.args[1]=cp_size;
+	desc.args[2]=nonpixel_start;
+	desc.args[3]=nonpixel_size;
+	if(!scm){
+		if(unlikely(!(scm=qcom_scm_state_acquire(true))))return EPROBE_DEFER;
+		acquired=true;
+	}
+	r=qcom_scm_call_state_with_transport(scm,&desc,&result,false,true,transport);
+	if(acquired)qcom_scm_state_release(scm);
+	if(r)return r;
+	return qcom_scm_result_status(result.result[0]);
+}
+
+int qcom_scm_mem_protect_video_var(uint32_t cp_start,uint32_t cp_size,uint32_t nonpixel_start,uint32_t nonpixel_size){
+	return qcom_scm_mem_protect_video_var_state_with_transport(NULL,cp_start,cp_size,nonpixel_start,nonpixel_size,NULL);
+}
+
 int qcom_scm_set_gpu_smmu_aperture(unsigned context_bank){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_MP,

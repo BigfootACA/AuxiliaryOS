@@ -141,6 +141,7 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_MP_IOMMU_SECURE_PTBL_SIZE   0x03U
 #define QCOM_SCM_MP_IOMMU_SECURE_PTBL_INIT   0x04U
 #define QCOM_SCM_MP_IOMMU_SET_CP_POOL_SIZE   0x05U
+#define QCOM_SCM_MP_VIDEO_VAR                0x08U
 #define QCOM_SCM_MP_CP_SMMU_APERTURE_ID      0x1bU
 #define QCOM_SCM_MP_SHM_BRIDGE_ENABLE        0x1cU
 #define QCOM_SCM_MP_SHM_BRIDGE_DELETE        0x1dU
@@ -222,6 +223,12 @@ extern int qcom_scm_assign_mem(
 );
 extern int qcom_scm_restore_sec_cfg(uint32_t device_id,uint32_t spare);
 extern bool qcom_scm_restore_sec_cfg_available(void);
+/*
+ * Tell the secure world where the video firmware's content-protected
+ * window and, inside it, the non-pixel window lie in its device address
+ * space. The values are per-SoC video data, passed through unchanged.
+ */
+extern int qcom_scm_mem_protect_video_var(uint32_t cp_start,uint32_t cp_size,uint32_t nonpixel_start,uint32_t nonpixel_size);
 extern int qcom_scm_set_gpu_smmu_aperture(unsigned context_bank);
 extern int qcom_scm_gpu_init_regs(uint32_t gpu_req);
 extern int qcom_scm_iommu_secure_ptbl_size(uint32_t spare,size_t*size);
