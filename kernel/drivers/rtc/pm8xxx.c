@@ -327,7 +327,10 @@ static int pm8xxx_rtc_read_time(device*dev,timespec*time){
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
 	r=pm8xxx_read_raw(rtc,&raw);
 	if(!r&&rtc->spmi.observer&&!rtc->offset_cell&&!rtc->use_uefi){
-		if(!rtc->calibrated||raw<rtc->reference||raw>UINT32_MAX-rtc->offset){
+		if(!rtc->calibrated)r=ENODATA;
+		else if(raw<rtc->reference||raw>UINT32_MAX-rtc->offset){
+			dev_warn(dev,"invalidating RTC reference: %s",
+				raw<rtc->reference?"counter rollback":"UTC overflow");
 			rtc->calibrated=false;
 			r=ENODATA;
 		}
@@ -549,15 +552,28 @@ static void pm8xxx_observer_reference(pm8xxx_rtc*rtc,fdt tree,uint32_t raw){
 	int len;
 	uint32_t count,utc;
 	const fdt32_t*pair;
+	const char*reason=NULL;
 	if(!tree||rtc->offset_cell||rtc->use_uefi)return;
 	pair=fdt_getprop(tree,rtc->dev->of.node,"auxos,rtc-reference",&len);
 	if(pair){
-		if(len!=2*(int)sizeof(*pair))return;
+		if(len!=2*(int)sizeof(*pair)){
+			dev_warn(rtc->dev,"rejecting RTC reference: invalid size %d",len);
+			return;
+		}
 		count=fdt32_to_cpu(pair[0]);
 		utc=fdt32_to_cpu(pair[1]);
-	}else if(!pm8xxx_cmdline_reference(&count,&utc))return;
-	if(utc<RTC_TIMESTAMP_EPOCH_GPS||count>raw||count>utc||
-		raw-count>UINT32_MAX-utc)return;
+	}else if(!pm8xxx_cmdline_reference(&count,&utc)){
+		if(cmdline_lookup("pm8xxx.rtc_reference")>=0)
+			dev_warn(rtc->dev,"rejecting RTC reference: malformed test parameter");
+		return;
+	}
+	if(count>raw)reason="counter rollback";
+	else if(count>utc)reason="negative offset";
+	else if(raw-count>UINT32_MAX-utc)reason="UTC overflow";
+	if(reason){
+		dev_warn(rtc->dev,"rejecting RTC reference: %s",reason);
+		return;
+	}
 	rtc->reference=count;
 	rtc->offset=utc-count;
 	rtc->calibrated=true;
@@ -626,6 +642,7 @@ static int pm8xxx_probe(device*dev){
 		irq_enable(rtc->alarm_irq);
 	}
 	rtc_ops ops=pm8xxx_ops;
+	ops.require_live_time=rtc->spmi.observer&&!rtc->offset_cell&&!rtc->use_uefi;
 	if(!rtc->has_alarm){
 		ops.read_alarm=NULL;
 		ops.set_alarm=NULL;

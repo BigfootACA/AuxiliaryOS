@@ -9,6 +9,7 @@
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
@@ -109,6 +110,7 @@ static int rtc_test_read(
 	return qcom_pmic_fixture_read(controller->private,sid,address,buffer,length);
 }
 
+static unsigned observer_writes;
 static int rtc_test_write(
 	spmi_controller*controller,uint8_t opcode,uint8_t sid,
 	uint16_t address,const uint8_t*buffer,size_t length
@@ -116,6 +118,7 @@ static int rtc_test_write(
 	uint8_t readback[4];
 	int r;
 	(void)opcode;
+	if(address>=0x6100&&address<0x6300)observer_writes++;
 	if(address==RTC_WRITE){
 		if(length==1&&!rtc_shadow_mid)
 			qcom_pmic_fixture_read(
@@ -139,7 +142,19 @@ static int rtc_test_write(
 	return r;
 }
 
+static bool observer_fixture;
+static bool rtc_owner(spmi_controller*c,uint8_t sid,uint16_t address){
+	(void)c;(void)sid;
+	return !observer_fixture||address!=0x6100;
+}
+static bool rtc_observable(spmi_controller*c,uint8_t sid,uint16_t address){
+	(void)c;
+	return !sid&&address==0x6100;
+}
+
 static const spmi_controller_ops rtc_test_ops={
+	.address_owned=rtc_owner,
+	.address_observable=rtc_observable,
 	.read=rtc_test_read,
 	.write=rtc_test_write,
 };
@@ -250,6 +265,8 @@ static int build_tree(void){
 		add_reg(node,RTC_BASE,0,false)||
 		fdt_setprop(tree,node,"qcom,no-alarm",NULL,0)||
 		fdt_setprop(tree,node,"qcom,uefi-rtc-info",NULL,0))return EIO;
+	if((node=add_node("/spmi@0/pmic@0","rtc-observer","qcom,pmk8350-rtc"))<0||
+		add_reg(node,0x6100,0x6200,true)||add_irq(node,0x56,IRQ_TYPE_EDGE_RISING))return EIO;
 	if(add_qpnp("qpnp-rtc@6000",0x6000,0x6100,true,0x53)<0||
 		add_qpnp("qpnp-rtc-ro@8000",0x8000,0x8100,false,0x54)<0||
 		add_qpnp_bad("qpnp-rtc-bad@7000",0x7000)<0)return EIO;
@@ -779,6 +796,100 @@ out:
 	return r;
 }
 
+static int observer_case(const driver*drv,int node,uint32_t raw,uint32_t expected,bool runtime){
+	device*dev=new_dev(node,drv,"rtc-observer");
+	timespec t={0};
+	rtc_info info={0};
+	if(!dev)return ENOMEM;
+	rtc_test_irq_type=IRQ_TYPE_NONE;
+	if(fill8(0x6146,0x80)||fill32(0x6148,raw)){
+		drop_dev(dev,drv,false);
+		return EIO;
+	}
+	unsigned writes=observer_writes;
+	int r=drv->probe(dev);
+	if(r){
+		log_error("observer probe failed: %d",r);
+		drop_dev(dev,drv,false);
+		return r;
+	}
+	check(rtc_device_get()==dev&&!rtc_info_get(&info)&&info.present&&
+		info.can_set_time&&!info.can_read_alarm&&!info.can_set_alarm&&
+		!info.can_toggle_alarm,"registered observer exposes time only");
+	check(rtc_test_irq_type==IRQ_TYPE_NONE,"observer does not claim an alarm IRQ");
+	if(expected)check(!rtc_read_time(&t)&&near_seconds(expected,t.tv_sec),"observer UTC time");
+	else check(rtc_read_time(&t)==ENODATA,"uncalibrated observer rejects raw time");
+	if(runtime){
+		t=(timespec){.tv_sec=1700000000};
+		check(!rtc_set_time(&t)&&!rtc_read_time(&t)&&near_seconds(1700000000,t.tv_sec),
+			"volatile clock calibration through registered interface");
+		check(!fill32(0x6148,raw-1)&&rtc_read_time(&t)==ENODATA,"reject observed rollback");
+		check(!fill32(0x6148,raw)&&rtc_read_time(&t)==ENODATA,"rollback invalidates calibration");
+		t=(timespec){.tv_sec=UINT32_MAX-2};
+		check(!rtc_set_time(&t)&&!fill32(0x6148,raw+3)&&rtc_read_time(&t)==ENODATA,
+			"reject observed UTC overflow");
+	}
+	check(writes==observer_writes,"observer issues no hardware writes");
+	return drop_dev(dev,drv,true);
+}
+
+static int test_observer(void){
+	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
+	int node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-observer");
+	size_t len=cmdline_get_length();
+	char*saved=malloc(len+1);
+	if(!saved)return ENOMEM;
+	cmdline_copy(saved,len+1);
+	observer_fixture=true;
+	cmdline_set("rtc-observer-test",0);
+	int r=EIO;
+	if(!drv||node<0)goto out;
+	if(observer_case(drv,node,1000,0,true))goto out;
+	static const struct {uint32_t count,utc,raw,want;int bytes;} cases[]={
+		{999,1700000000,1000,1700000001,8},{990,1000,1000,1010,8},
+		{1,1700000000,1000,0,0},{1,1700000000,1000,0,4},
+		{1,1700000000,1000,0,16},{1001,1700000000,1000,0,8},
+		{400000000,399999999,400000001,0,8},{0,UINT32_MAX,1,0,8}
+	};
+	cmdline_set("pm8xxx.rtc_reference=999,1700000100",0);
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		fdt32_t pair[4]={cpu_to_fdt32(cases[i].count),cpu_to_fdt32(cases[i].utc)};
+		if(fdt_setprop(tree,node,"auxos,rtc-reference",pair,cases[i].bytes)||
+		   observer_case(drv,node,cases[i].raw,cases[i].want,false))goto out;
+	}
+	if(fdt_delprop(tree,node,"auxos,rtc-reference")||observer_case(drv,node,1000,1700000101,false))goto out;
+	static const char*const bad[]={"","1","1,","1,2,3","1a,2","1,2x",",1",
+		"00000000001,1700000000","0,4294967296","4294967296,1700000000"};
+	for(unsigned i=0;i<ARRAY_SIZE(bad);i++){
+		char option[96];
+		snprintf(option,sizeof(option),"pm8xxx.rtc_reference=%s",bad[i]);
+		cmdline_set(option,0);
+		if(observer_case(drv,node,1000,0,false))goto out;
+	}
+	cmdline_set("pm8xxx.rtc_reference",0);
+	if(observer_case(drv,node,1000,0,false))goto out;
+	cmdline_set("pm8xxx.rtc_reference=999,1700000100",0);
+	fdt32_t pair[2]={cpu_to_fdt32(1),cpu_to_fdt32(1700000000)};
+	if(fdt_setprop(tree,node,"auxos,rtc-reference",pair,sizeof(pair))||
+	   fdt_setprop(tree,node,"qcom,uefi-rtc-info",NULL,0))goto out;
+	if(!efi_rt.rt){
+		device*dev=new_dev(node,drv,"rtc-observer-uefi");
+		if(!dev)goto out;
+		int status=drv->probe(dev);
+		check(status==EPROBE_DEFER,"firmware offset takes precedence over boot references");
+		drop_dev(dev,drv,!status);
+	}
+	if(fdt_delprop(tree,node,"qcom,uefi-rtc-info")||add_offset_cell(node,CELL_PHANDLE))goto out;
+	nvmem_offset(500);
+	if(observer_case(drv,node,1000,1500,false))goto out;
+	r=0;
+out:
+	observer_fixture=false;
+	cmdline_set(saved,0);
+	free(saved);
+	return r;
+}
+
 static int qcom_pmic_rtc_test(void){
 	int controller,r=EIO;
 	bool eeprom_registered=false;
@@ -810,6 +921,7 @@ static int qcom_pmic_rtc_test(void){
 	eeprom_registered=true;
 	if((r=test_nvmem_bad()))goto out;
 	if((r=test_nvmem()))goto out;
+	if((r=test_observer()))goto out;
 	r=failed?EIO:0;
 out:
 	if(eeprom_registered&&eeprom_unregister_device(&eeprom)!=0){

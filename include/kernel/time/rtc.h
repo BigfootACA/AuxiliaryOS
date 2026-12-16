@@ -29,6 +29,8 @@ typedef struct rtc_ops{
 	int(*read_alarm)(struct device*dev,rtc_alarm*alarm);
 	int(*set_alarm)(struct device*dev,const rtc_alarm*alarm);
 	int(*alarm_enable)(struct device*dev,bool enable);
+	/* A volatile counter reference can become invalid after registration. */
+	bool require_live_time;
 }rtc_ops;
 
 /* Capabilities of the registered RTC, for object publication. */

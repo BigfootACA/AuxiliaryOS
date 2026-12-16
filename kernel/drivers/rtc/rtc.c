@@ -395,7 +395,7 @@ int rtc_read_time(timespec*time){
 	state=rtc;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(unlikely(!state.ops.read_time))RET(ENODEV);
-	if(!state.anchored)return state.ops.read_time(state.dev,time);
+	if(!state.anchored||state.ops.require_live_time)return state.ops.read_time(state.dev,time);
 	now=timer_read_tick();
 	if(unlikely(now<state.tick))return state.ops.read_time(state.dev,time);
 	delta=now-state.tick;
