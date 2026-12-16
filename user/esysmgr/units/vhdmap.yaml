@@ -1,9 +1,10 @@
-# With vhdmap.scan=1 on the kernel command line, map the VHDX files on read-only f2fs
-# volumes (/ and two levels below) as partitioned dm disks before the boot menu looks:
-# their ESPs then offer the loaders inside. Without it, nothing is read or mapped.
+# With vhdmap.scan=1 on the kernel command line, map the VHDX files on decrypted Android
+# userdata (/android-data: its root and the directories right below it) as partitioned dm
+# disks before the boot menu looks, waiting for the mount that CE unlock makes. Without
+# the switch, or on a boot without the FBE probe, vhdmap returns at once.
 name: vhdmap
 type: service
-description: Map VHDX files on f2fs volumes as disks for the boot menu
+description: Map VHDX files on Android userdata as disks for the boot menu
 wanted-by:
   - system
 before:
@@ -15,5 +16,5 @@ service:
   console: log
   actions:
     start:
-      command: /bin/vhdmap --scan --boot
+      command: /bin/vhdmap --scan=/android-data --depth 1 --wait 20 --boot
       user: root

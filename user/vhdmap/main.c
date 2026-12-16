@@ -19,12 +19,15 @@
 #include<strings.h>
 #include<sys/ioctl.h>
 #include<sys/stat.h>
+#include<time.h>
 #include<unistd.h>
 
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
 #define SOURCE_DIR "/run/vhdmap"
+#define ANDROID_DATA "/android-data"
 #define BOOT_SWITCH "vhdmap.scan=1"
+#define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
 #define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
 #define FIEMAP_BATCH 64U
@@ -389,6 +392,21 @@ static bool mount_has_ro(const char*opts){
 	return false;
 }
 
+static bool wait_mount_ready(const char*dir,unsigned seconds){
+	for(unsigned tick=0;;tick++){
+		char dev[128];
+		bool mnt_ok=!dir||!strcmp(dir,"/")||resolve_mount_source(dir,dev,sizeof(dev));
+		if(mnt_ok){
+			if(!dir||strcmp(dir,ANDROID_DATA))return true;
+			struct stat st;
+			if(!stat("/dev/userdata-view",&st)&&S_ISBLK(st.st_mode))return true;
+		}
+		if(tick>=seconds*10U)return false;
+		struct timespec t={0,100000000};
+		nanosleep(&t,NULL);
+	}
+}
+
 static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
 	unsigned mapped=0,failed=0;
 	if(dir&&dir[0]&&strcmp(dir,"/")){
@@ -434,6 +452,7 @@ static void usage(void){
 	puts("       vhdmap --scan[=DIR] [--depth N] [OPTION]...");
 	puts("  -s, --scan[=DIR]  scan read-only f2fs mounts or DIR for *.vhdx");
 	puts("  -d, --depth N     directory levels below DIR to scan (default 2)");
+	puts("  -W, --wait N      wait up to N seconds for DIR mount on FBE boots");
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
 	puts("  -l, --label NAME  dm device name (default: file basename)");
 	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
@@ -444,6 +463,7 @@ int main(int argc,char**argv){
 	static const struct option options[]={
 		{"scan",optional_argument,NULL,'s'},
 		{"depth",required_argument,NULL,'d'},
+		{"wait",required_argument,NULL,'W'},
 		{"dry-run",no_argument,NULL,'n'},
 		{"label",required_argument,NULL,'l'},
 		{"boot",no_argument,NULL,'b'},
@@ -452,12 +472,13 @@ int main(int argc,char**argv){
 	};
 	map_options opt={0};
 	const char*label=NULL,*scan_dir=NULL;
-	unsigned depth=SCAN_DEFAULT_DEPTH;
+	unsigned depth=SCAN_DEFAULT_DEPTH,wait_sec=0;
 	bool boot=false;
 	int c;
-	while((c=getopt_long(argc,argv,"s::d:nl:bh",options,NULL))!=-1)switch(c){
+	while((c=getopt_long(argc,argv,"s::d:W:nl:bh",options,NULL))!=-1)switch(c){
 		case 's':scan_dir=optarg?optarg:"/";break;
 		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
+		case 'W':wait_sec=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
@@ -467,6 +488,10 @@ int main(int argc,char**argv){
 	if(scan_dir){
 		if(argc!=optind){usage();return 2;}
 		if(boot&&!cmdline_has(BOOT_SWITCH))return 0;
+		if(wait_sec){
+			if(!cmdline_has(FBE_SWITCH)){printf("vhdmap: FBE view not expected on this boot\n");return 0;}
+			if(!wait_mount_ready(scan_dir,wait_sec)){printf("vhdmap: %s not mounted after %u s\n",scan_dir,wait_sec);return 0;}
+		}
 		return scan_mounts(scan_dir,depth,&opt);
 	}
 	if(argc-optind!=1){usage();return 2;}
