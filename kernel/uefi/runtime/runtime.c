@@ -61,8 +61,8 @@ static int efifb_initialize(void){
 }
 
 void efi_runtime_init(void){
-	memzero(&efi_rt,sizeof(efi_rt));
 	efi_runtime_fill_fdt();
+	mm_phy_early_alias_classify();
 	firmware_tables_preserve_boot();
 	if(!efi_rt.st)return;
 	efi_show_ver();

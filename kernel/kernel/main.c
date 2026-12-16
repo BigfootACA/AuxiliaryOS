@@ -356,6 +356,8 @@ void kernel_main(void){
 	kernel_check_fdt();
 	(void)gunyah_watchdog_early_arm(fdt_virt_address);
 	charger_mode = cmdline_charger_mode();
+	/* Record whether /chosen advertises EFI RAM before early device maps. */
+	efi_runtime_prepare();
 	/* Apply only the immutable boot policy captured before userspace exists. */
 	PANIC_IF(kiosk_guard_boot_init()!=0,"initialize kiosk boot policy failed: %s",strerr);
 

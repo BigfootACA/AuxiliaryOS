@@ -40,6 +40,7 @@ static void check(bool success,const char*description);
 static bool early_remap_owned,early_remap_sparse,early_remap_accounted,early_remap_released;
 static bool pl011_policy,pl011_direct;
 static bool efi_alias_mapped,efi_exact_policy,efi_fixture_ready;
+static bool efi_pre_map_pending;
 static uintn_t efi_exact_alias[4];
 static efi_memory_descriptor efi_fixture_map[2];
 static void early_fdt_remap(memory_map*item);
@@ -90,7 +91,7 @@ static bool fixture_bank_overlap(uint64_t base,uint64_t size){
 #endif
 
 #ifdef __aarch64__
-static bool install_efi_ram_fixture(void){
+static bool prepare_efi_ram_fixture(void){
 	efi_memory_descriptor*m=efi_fixture_map;
 	if(!fdt_phy_address)return false;
 	uintn_t phys=(uintn_t)fdt_phy_address;
@@ -115,13 +116,18 @@ static bool install_efi_ram_fixture(void){
 	m[1].physical_start.uintn=0xffffd000ULL;
 	m[1].pages=3;
 	m[1].attribute=EFI_MEMORY_WB;
+	efi_fixture_ready=true;
+	return true;
+}
+
+static bool activate_efi_ram_fixture(void){
+	efi_memory_descriptor*m=efi_fixture_map;
 	efi_rt.map=(efi_boot_mem_map){
 		.map=m,.map_size=2*sizeof(*m),
 		.desc_size=sizeof(*m),.desc_ver=1,
 	};
 	efi_rt.map_valid=true;
 	efi_rt.map_expected=false;
-	efi_fixture_ready=true;
 	return true;
 }
 #endif
@@ -136,10 +142,7 @@ static void early_mapping(cmdline_argument*argument){
 	(void)argument;
 	memory_map item;
 	if(early_enabled&&fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL)){
-#ifdef __aarch64__
-		(void)install_efi_ram_fixture();
-#endif
-		/* a driver that claims its pools before the reclaim */
+		/* a driver that claims its pool before the reclaim */
 		of_node pool={.fdt=&fdt_address,.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000")};
 		(void)of_reserved_memory_claim(&pool);
 		pool.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-claimed");
@@ -177,17 +180,38 @@ static void early_mapping(cmdline_argument*argument){
 	}
 	disjoint_mapped=mm_map_kernel_phy_block(0x50011000,PAGE_SIZE,MEM_RESERVED,flags)
 		==mm_phys_to_virt(0x50011000);
-	efi_exact_policy=mm_fdt_range_nomap(0xffffd000ULL,PAGE_SIZE);
-	mem_type efi_types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
-	for(size_t i=0;i<ARRAYLEN(efi_types);i++)
-		efi_exact_alias[i]=mm_map_kernel_phy_mem(0xffffd000ULL,PAGE_SIZE,efi_types[i],flags);
-	efi_alias_mapped=mm_map_kernel_phy_block(0xfffff000ULL,PAGE_SIZE,MEM_RESERVED,flags)
-		==mm_phys_to_virt(0xfffff000ULL);
 	uint8_t pl011_level;
 	pl011_policy=mm_fdt_range_nomap(PL011_PHYS,PAGE_SIZE);
 	pl011_direct=mmu_lookup_map(mm_phys_to_virt(PL011_PHYS),&pl011_level)!=NULL;
 #endif
 }
+
+static void early_efi_mapping(cmdline_argument*argument){
+	(void)argument;
+#ifdef __aarch64__
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	mem_type efi_types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
+	if(!early_enabled||!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
+	if(!prepare_efi_ram_fixture())return;
+	efi_rt.map_valid=false;
+	efi_rt.map_expected=true;
+	efi_pre_map_pending=efi_rt.map_expected&&!efi_rt.map_valid;
+	efi_exact_policy=mm_fdt_range_nomap(0xffffd000ULL,PAGE_SIZE);
+	for(size_t i=0;i<ARRAYLEN(efi_types);i++)
+		efi_exact_alias[i]=mm_map_kernel_phy_mem(0xffffd000ULL,PAGE_SIZE,efi_types[i],flags);
+	efi_alias_mapped=mm_map_kernel_phy_block(0xfffff000ULL,PAGE_SIZE,MEM_RESERVED,flags)
+		==mm_phys_to_virt(0xfffff000ULL);
+	(void)activate_efi_ram_fixture();
+#endif
+}
+
+REGISTER_EARLY_CMDLINE(nomap_efi_early){
+	.key="nomap_fixture",
+	.type=cmd_cb_bool,
+	.target.boolean=&early_enabled,
+	.val_len=sizeof(early_enabled),
+	.callback.func=early_efi_mapping,
+};
 
 REGISTER_CMDLINE(nomap_fixture){
 	.key="nomap_fixture",
@@ -410,7 +434,8 @@ static void boot_reservations(void){
 	check(efi_alias_mapped,"establish an early direct alias on EFI-only RAM");
 	int efi_exact=fdt_path_offset(fdt_address,"/reserved-memory/efi-exact@ffffd000");
 	memory_map placement;
-	check(efi_exact_policy,"EFI conventional RAM enables exact no-map policy");
+	check(efi_pre_map_pending&&efi_exact_policy,
+	      "EFI conventional RAM enables exact no-map policy before map import");
 	check(efi_exact>=0&&!mm_fdt_reserved_map(fdt_address,efi_exact,0,&placement)&&
 	      placement.base==0xffffd000ULL&&placement.size==PAGE_SIZE&&
 	      placement.flags.bits.nomap,

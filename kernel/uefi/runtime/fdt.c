@@ -189,6 +189,22 @@ static bool fdt_has_ram_source(void)
 	return false;
 }
 
+static bool efi_handoff_expected(int chosen)
+{
+	return fdt_getprop(fdt_address,chosen,"linux,uefi-system-table",NULL)||
+		fdt_getprop(fdt_address,chosen,"linux,uefi-mmap-start",NULL)||
+		fdt_getprop(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",NULL);
+}
+
+void efi_runtime_prepare(void){
+	int chosen;
+	memzero(&efi_rt,sizeof(efi_rt));
+	if(unlikely(!fdt_address))return;
+	chosen=fdt_path_offset(fdt_address,"/chosen");
+	if(unlikely(chosen<0))return;
+	efi_rt.map_expected=efi_handoff_expected(chosen);
+}
+
 static memory_map efi_capacity_extra[2];
 static size_t efi_capacity_extra_count;
 
@@ -241,9 +257,7 @@ void efi_runtime_fill_fdt(void){
 	if(unlikely(r<0))return;
 	chosen=r;
 	uint32_t stopped=0,functions=0,disabled=0;
-	efi_rt.map_expected=fdt_getprop(fdt_address,chosen,"linux,uefi-system-table",NULL)||
-		fdt_getprop(fdt_address,chosen,"linux,uefi-mmap-start",NULL)||
-		fdt_getprop(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",NULL);
+	efi_rt.map_expected=efi_handoff_expected(chosen);
 	if(!efi_rt.map_expected)return;
 	(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
 	if(stopped!=1)mm_phy_map_require_complete();

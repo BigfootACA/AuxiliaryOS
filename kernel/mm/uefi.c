@@ -287,6 +287,10 @@ void mm_scan_memory_uefi(void){
 	if(pending)mm_phy_map_sort();
 }
 
+bool mm_uefi_map_pending(void){
+	return !efi_rt.map_valid&&efi_rt.map_expected;
+}
+
 bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
 	uint64_t start,uint64_t length){
 	efi_memory_descriptor*d;

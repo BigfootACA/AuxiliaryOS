@@ -186,6 +186,11 @@ extern bool mm_phy_early_alias_complete(void);
 extern uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len);
 extern void mm_phy_early_alias_record(uint64_t base,size_t len);
 extern void mm_phy_early_alias_record_raw(uint64_t base,size_t len); /* early mapping hook */
+extern void mm_phy_early_alias_classify(void);
+struct mm_early_alias_range{
+	uint64_t base;
+	uint64_t end;
+};
 #ifdef CONFIG_FULL_SELFTEST
 extern void mm_phy_early_alias_clear(void); /* reset synthetic FDT aliases */
 #endif
@@ -259,6 +264,8 @@ extern void ramoops_reserve_live(void);
 extern void mm_scan_memory_uefi(void);
 extern bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped,
 	const memory_map*extra,size_t extra_count);
+/* True while a /chosen EFI handoff is advertised but not yet imported. */
+extern bool mm_uefi_map_pending(void);
 /* Whether live EFI RAM overlaps both [base,base+size) and [start,start+length). */
 extern bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
 	uint64_t start,uint64_t length);

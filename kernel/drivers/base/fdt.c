@@ -55,7 +55,9 @@ static bool fdt_ram_overlap(fdt fdt,uint64_t base,uint64_t size,uint64_t start,u
 }
 
 static bool fdt_reserved_overlap_ram(fdt fdt,uint64_t base,uint64_t size,uint64_t start,uint64_t length){
-	return fdt_ram_overlap(fdt,base,size,start,length);
+	if(fdt_ram_overlap(fdt,base,size,start,length))return true;
+	/* Keep bounded no-map windows conservative until the EFI map is imported. */
+	return mm_uefi_map_pending()&&fdt_reserved_overlap(base,size,start,length);
 }
 
 static bool fdt_reserved_alloc_valid_with_parent(fdt tree,int parent,int off,uint64_t base,uint64_t size){

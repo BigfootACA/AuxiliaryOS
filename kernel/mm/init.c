@@ -36,89 +36,74 @@ weak_func size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t c
  * cannot later hand the same RAM to a no-map node.
  */
 #define EARLY_ALIAS_MAX 64
-static struct{
-	uint64_t base;
-	uint64_t end;
-}early_aliases[EARLY_ALIAS_MAX];
+static struct mm_early_alias_range early_aliases[EARLY_ALIAS_MAX];
 static size_t early_alias_count;
+static bool early_alias_incomplete,early_alias_pending;
 
-static bool mm_phy_early_alias_overlaps_ram(uint64_t base,uint64_t length){
-	uint64_t end,ram_base,ram_length;
-	bool has_ram=false;
-	if(!length||base>UINT64_MAX-length)return false;
-	if(!fdt_address||fdt_check_header(fdt_address))return true;
-	end=base+length;
-	for(int index=0;fdt_get_memory(fdt_address,index,&ram_base,&ram_length);index++){
-		if(!ram_length||ram_base>UINT64_MAX-ram_length)continue;
-		has_ram=true;
-		if(base<ram_base+ram_length&&ram_base<end)return true;
+static bool early_alias_record(fdt tree,struct mm_early_alias_range*aliases,
+	size_t*count,size_t capacity,bool*incomplete,bool*pending,uint64_t base,size_t len){
+	uint64_t start=base,end;
+	if(!tree||!aliases||!count||!incomplete||!len||start>UINT64_MAX-len||*incomplete)return false;
+	if(!fdt_range_memory(tree,start,len)){
+		if(!pending||!mm_uefi_map_pending())return false;
+		*pending=true;
 	}
-	return !has_ram;
+	end=start+len;
+	for(size_t i=0;i<*count;){
+		if(start>aliases[i].end||end<aliases[i].base){i++;continue;}
+		if(start>aliases[i].base)start=aliases[i].base;
+		if(end<aliases[i].end)end=aliases[i].end;
+		aliases[i]=aliases[--(*count)];
+		i=0;
+	}
+	if(*count>=capacity){*incomplete=true;return true;}
+	aliases[*count].base=start;
+	aliases[(*count)++].end=end;
+	return false;
 }
-
-void mm_phy_early_alias_record_raw(uint64_t base,size_t len);
 
 void mm_phy_early_alias_record(uint64_t base,size_t len){
 	if(mm_phy_is_initialized())return;
-	mm_phy_early_alias_record_raw(base,len);
+	if(early_alias_record(fdt_address,early_aliases,&early_alias_count,EARLY_ALIAS_MAX,
+		&early_alias_incomplete,&early_alias_pending,base,len))
+		log_warn("early direct-map alias table full; dynamic no-map allocation will fail closed");
 }
 
-void mm_phy_early_alias_record_raw(uint64_t base,size_t len){
-	uint64_t start=base,end;
-	if(!len||start>UINT64_MAX-len||
-	   !mm_phy_early_alias_overlaps_ram(start,len))return;
-	end=start+len;
-	/* Coalesce touching or overlapping aliases so the fixed table stays useful. */
-	for(size_t i=0;i<early_alias_count;){
-		if(start>early_aliases[i].end||end<early_aliases[i].base){
-			i++;
-			continue;
-		}
-		if(start>early_aliases[i].base)start=early_aliases[i].base;
-		if(end<early_aliases[i].end)end=early_aliases[i].end;
-		early_aliases[i]=early_aliases[--early_alias_count];
-		i=0;
-	}
-	if(early_alias_count>=EARLY_ALIAS_MAX){
-		for(size_t i=0;i<early_alias_count;i++){
-			if(early_aliases[i].base<start)start=early_aliases[i].base;
-			if(early_aliases[i].end>end)end=early_aliases[i].end;
-		}
-		early_aliases[0].base=start;
-		early_aliases[0].end=end;
-		early_alias_count=1;
-		log_warn("early direct-map alias table full; using a conservative no-map allocation range");
-		return;
-	}
-	early_aliases[early_alias_count].base=start;
-	early_aliases[early_alias_count++].end=end;
-}
+void mm_phy_early_alias_record_raw(uint64_t base,size_t len){mm_phy_early_alias_record(base,len);}
 
 #ifdef CONFIG_FULL_SELFTEST
-void mm_phy_early_alias_clear(void){
-	early_alias_count=0;
+void mm_phy_early_alias_clear(void){early_alias_count=0;early_alias_incomplete=false;early_alias_pending=false;}
+bool mm_phy_early_alias_test_record(void*tree,struct mm_early_alias_range*aliases,size_t*count,
+	size_t capacity,bool*incomplete,uint64_t base,size_t len){
+	return early_alias_record((fdt)tree,aliases,count,capacity,incomplete,(bool*)0,base,len);
 }
 #endif
 
-bool mm_phy_early_alias_complete(void){
-	return true;
+void mm_phy_early_alias_classify(void){
+	size_t kept=0;
+	if(!early_alias_pending||mm_uefi_map_pending())return;
+	for(size_t i=0;i<early_alias_count;i++){
+		uint64_t base=early_aliases[i].base,end=early_aliases[i].end;
+		if(end<=base||!fdt_range_memory(fdt_address,base,end-base))continue;
+		early_aliases[kept++]=early_aliases[i];
+	}
+	early_alias_count=kept;early_alias_pending=false;
 }
 
+bool mm_phy_early_alias_complete(void){mm_phy_early_alias_classify();return !early_alias_incomplete;}
 bool mm_phy_early_alias_conflicts(uint64_t base,uint64_t len){
 	uint64_t end;
 	if(!len||base>UINT64_MAX-len)return true;
 	end=base+len;
-	for(size_t i=0;i<early_alias_count;i++)
-		if(base<early_aliases[i].end&&end>early_aliases[i].base)return true;
+	for(size_t i=0;i<early_alias_count;i++)if(base<early_aliases[i].end&&end>early_aliases[i].base)return true;
 	return false;
 }
 uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len){
 	uint64_t end,limit=UINT64_MAX;
-	if(!len||base>UINT64_MAX-len)return base;
+	mm_phy_early_alias_classify();
+	if(early_alias_incomplete||!len||base>UINT64_MAX-len)return base;
 	end=base+len;
-	for(size_t i=0;i<early_alias_count;i++)
-		if(base<early_aliases[i].end&&end>early_aliases[i].base)
-			if(early_aliases[i].base<limit)limit=early_aliases[i].base;
+	for(size_t i=0;i<early_alias_count;i++)if(base<early_aliases[i].end&&end>early_aliases[i].base&&early_aliases[i].base<limit)limit=early_aliases[i].base;
 	return limit;
 }
 
