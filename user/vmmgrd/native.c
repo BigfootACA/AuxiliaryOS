@@ -54,12 +54,45 @@ static bool integer(ipcbus_view view, const char *key, uint64_t *out)
 	return true;
 }
 
+static bool virt_service_present(int bus)
+{
+	ipcbus_list_cursor cursor = { 0 };
+
+	while (!cursor.done) {
+		ipcbus_result page = { 0 };
+		bool found = false;
+
+		if (ipcbus_list_page(bus, "/kernel", &cursor, &page) < 0)
+			return false;
+		if (page.status < 0) {
+			ipcbus_result_release(bus, &page);
+			return false;
+		}
+		for (size_t i = 0; i < ipcbus_view_count(page.value); i++) {
+			ipcbus_view item = ipcbus_view_at(page.value, i);
+			const char *path = ipcbus_view_string(
+				ipcbus_view_get(item, "path"), NULL);
+
+			if (path && !strcmp(path, "/kernel/virt")) {
+				found = true;
+				break;
+			}
+		}
+		ipcbus_result_release(bus, &page);
+		if (found)
+			return true;
+	}
+	return false;
+}
+
 int vmmgr_platform_read(int bus, vm_platform *p)
 {
 	ipcbus_result result = { 0 };
 	uint64_t n;
 	int error = EPROTO;
 
+	if (!virt_service_present(bus))
+		return ENOTSUP;
 	if (ipcbus_read_property(bus, "/kernel/virt", "Platform", &result) < 0)
 		return errno;
 	ipcbus_view v = result.value;
