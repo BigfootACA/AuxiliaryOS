@@ -92,6 +92,7 @@ header_func void f2fs_free(void*data,size_t size){
 #define F2FS_INLINE_XATTR 0x01U
 #define F2FS_INLINE_DATA 0x02U
 #define F2FS_INLINE_DENTRY 0x04U
+#define F2FS_PIN_FILE 0x40U
 #define F2FS_DATA_EXIST 0x08U
 #define F2FS_EXTRA_ATTR 0x20U
 #define F2FS_CASEFOLD_FL 0x40000000U
@@ -270,6 +271,7 @@ extern int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block);
 struct fiemap_ctx;
 extern int f2fs_inode_fiemap(f2fs_inode*inode,struct fiemap_ctx*ctx);
 extern int f2fs_file_fiemap(file*fo,struct fiemap_ctx*ctx);
+extern int f2fs_for_each_block(f2fs_inode*inode,int(*fn)(void*arg,uint64_t logical,uint32_t block),void*arg);
 extern int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length);
 extern int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length);
 extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t length);

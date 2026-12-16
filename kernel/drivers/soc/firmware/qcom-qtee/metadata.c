@@ -6,6 +6,7 @@
 #include"fbe.h"
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/storage/ufs-readonly.h>
+#include<kernel/storage/device-mapper.h>
 #include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/storage/block.h>
 #include<kernel/fs/f2fs.h>
@@ -523,6 +524,184 @@ int qcom_fbe_test_bus(bool publish){
 }
 #endif
 
+typedef struct writable_map_entry{
+	gendisk*disk;
+	ufs_key_handoff_range*ranges;
+	uint32_t count;
+}writable_map_entry;
+
+static struct{
+	mutex lock;
+	writable_map_entry entries[16];
+	ufs_key_handoff_range ranges[UFS_KEY_HANDOFF_WRITE_MAX];
+	uint32_t count;
+}writable={0};
+
+typedef struct vhdx_block_map{
+	uint32_t*blocks;
+	uint64_t count;
+}vhdx_block_map;
+
+static int collect_block(void*arg,uint64_t logical,uint32_t block){
+	vhdx_block_map*m=arg;
+	if(logical>=m->count)return EFBIG;
+	m->blocks[logical]=block;
+	return 0;
+}
+
+static int cmp_block(const void*a,const void*b){
+	uint32_t x=*(const uint32_t*)a,y=*(const uint32_t*)b;
+	return x<y?-1:x>y?1:0;
+}
+
+static int cmp_range(const void*a,const void*b){
+	const ufs_key_handoff_range*x=a,*y=b;
+	if(x->start!=y->start)return x->start<y->start?-1:1;
+	return x->count<y->count?-1:x->count>y->count?1:0;
+}
+
+static void sort_items(void*base,size_t n,size_t size,int(*cmp)(const void*,const void*)){
+	uint8_t*b=base,tmp[16];
+	for(size_t gap=n/2;gap;gap/=2)for(size_t i=gap;i<n;i++){
+		memcpy(tmp,b+i*size,size);
+		size_t j=i;
+		for(;j>=gap&&cmp(b+(j-gap)*size,tmp)>0;j-=gap)
+			memcpy(b+j*size,b+(j-gap)*size,size);
+		memcpy(b+j*size,tmp,size);
+	}
+}
+
+typedef struct target_check{
+	const uint32_t*sorted;
+	size_t count;
+	gendisk*view;
+	ufs_key_handoff_range*out;
+	uint32_t n,max;
+}target_check;
+
+static int check_target(void*arg,const dm_target*t){
+	target_check*c=arg;
+	uint64_t unit,units;
+	size_t lo=0,hi;
+	if(t->type==&dm_zero_target)return 0;
+	if(t->type!=&dm_linear_target||t->device!=c->view)return EXDEV;
+	if(!t->length||t->offset%8U||t->length%8U)return EINVAL;
+	unit=t->offset/8U,units=t->length/8U;
+	if(unit+units>UINT32_MAX)return ERANGE;
+	for(hi=c->count;lo<hi;){
+		size_t mid=lo+(hi-lo)/2;
+		if(c->sorted[mid]<unit)lo=mid+1;
+		else hi=mid;
+	}
+	if(lo+units>c->count||c->sorted[lo]!=unit||c->sorted[lo+units-1]!=unit+units-1)return EPERM;
+	if(c->n>=c->max)return ENOSPC;
+	c->out[c->n++]=(ufs_key_handoff_range){(uint32_t)unit,(uint32_t)units};
+	return 0;
+}
+
+static uint32_t merge_ranges(ufs_key_handoff_range*r,uint32_t n){
+	uint32_t out=0;
+	sort_items(r,n,sizeof(*r),cmp_range);
+	for(uint32_t i=0;i<n;i++){
+		if(out&&(uint64_t)r[out-1].start+r[out-1].count>=r[i].start){
+			uint64_t end=MAX((uint64_t)r[out-1].start+r[out-1].count,(uint64_t)r[i].start+r[i].count);
+			r[out-1].count=(uint32_t)(end-r[out-1].start);
+		}else r[out++]=r[i];
+	}
+	return out;
+}
+
+static int rebuild_writable_locked(void){
+	uint32_t total=0;
+	for(size_t i=0;i<ARRAY_SIZE(writable.entries);i++)
+		if(writable.entries[i].disk)total+=writable.entries[i].count;
+	ufs_key_handoff_range*all=total?malloc((size_t)total*sizeof(*all)):NULL;
+	if(total&&!all)return ENOMEM;
+	uint32_t pos=0;
+	for(size_t i=0;i<ARRAY_SIZE(writable.entries);i++){
+		if(!writable.entries[i].disk||!writable.entries[i].count)continue;
+		memcpy(all+pos,writable.entries[i].ranges,writable.entries[i].count*sizeof(*all));
+		pos+=writable.entries[i].count;
+	}
+	uint32_t merged=total?merge_ranges(all,pos):0;
+	int r=0;
+	if(merged>UFS_KEY_HANDOFF_WRITE_MAX)r=ENOSPC;
+	else if(!(r=qcom_ufs_key_handoff_writable(all,merged))){
+		if(merged)memcpy(writable.ranges,all,merged*sizeof(*all));
+		writable.count=merged;
+	}
+	free(all);
+	return r;
+}
+
+static void userdata_on_pinned_map(gendisk*disk,file*fo,bool active){
+	if(!disk)return;
+	if(!active){
+		mutex_lock_uninterruptible(&writable.lock);
+		bool changed=false;
+		for(size_t i=0;i<ARRAY_SIZE(writable.entries);i++){
+			if(writable.entries[i].disk==disk){
+				free(writable.entries[i].ranges);
+				writable.entries[i]=(writable_map_entry){0};
+				changed=true;
+			}
+		}
+		if(changed)(void)rebuild_writable_locked();
+		mutex_unlock(&writable.lock);
+		return;
+	}
+	if(!qcom_ufs_key_handoff_write_enabled())return;
+	if(!fo||!userdata.mounted||!userdata.view||!fo->fs||fo->fs->drv!=&userdata.driver)return;
+	vhdx_block_map map={0};
+	uint32_t*sorted=NULL;
+	ufs_key_handoff_range*found=NULL;
+	uint64_t size=0;
+	size_t count=0,holes=0;
+	bool pinned=false;
+	int r=file_get_size64(fo,&size);
+	if(r)return;
+	if(!size||size%4096U||size/4096U>UINT32_MAX)return;
+	map.count=size/4096U;
+	if(!(map.blocks=calloc(map.count,sizeof(*map.blocks))))return;
+	if((r=f2fs_file_blocks(fo,collect_block,&map,&size,&pinned)))goto out;
+	if(!pinned){log_debug("%s: backing file not F2FS_PIN_FILE, stays read-only",disk->name);goto out;}
+	if(!(sorted=malloc(map.count*sizeof(*sorted)))){r=ENOMEM;goto out;}
+	for(uint64_t i=0;i<map.count;i++){
+		if(map.blocks[i])sorted[count++]=map.blocks[i];
+		else holes++;
+	}
+	sort_items(sorted,count,sizeof(*sorted),cmp_block);
+	for(size_t i=1;i<count;i++)if(sorted[i]==sorted[i-1]){r=EIO;goto out;}
+	if(!(found=malloc(UFS_KEY_HANDOFF_WRITE_MAX*sizeof(*found)))){r=ENOMEM;goto out;}
+	target_check c={.sorted=sorted,.count=count,.view=&userdata.view->disk,.out=found,
+		.max=UFS_KEY_HANDOFF_WRITE_MAX};
+	if((r=dm_for_each_target(disk,check_target,&c)))goto out;
+	uint32_t merged_one=c.n?merge_ranges(found,c.n):0;
+	ufs_key_handoff_range*copy=merged_one?malloc((size_t)merged_one*sizeof(*copy)):NULL;
+	if(merged_one&&!copy){r=ENOMEM;goto out;}
+	if(merged_one)memcpy(copy,found,merged_one*sizeof(*copy));
+	mutex_lock_uninterruptible(&writable.lock);
+	writable_map_entry*slot=NULL;
+	for(size_t i=0;i<ARRAY_SIZE(writable.entries);i++){
+		if(writable.entries[i].disk==disk){slot=&writable.entries[i];break;}
+		if(!slot&&!writable.entries[i].disk)slot=&writable.entries[i];
+	}
+	if(!slot){r=ENOSPC;free(copy);}
+	else{
+		writable_map_entry prev=*slot;
+		slot->disk=disk;slot->ranges=copy;slot->count=merged_one;
+		r=rebuild_writable_locked();
+		if(r){*slot=prev;free(copy);}
+		else free(prev.ranges);
+	}
+	mutex_unlock(&writable.lock);
+	if(!r)log_info("%s: %u ranges writable for next OS (%zu blocks, %zu holes)",
+		disk->name,merged_one,count,holes);
+out:
+	if(r)log_warn("%s stays read-only: %s",disk->name,strerror(r));
+	free(found);free(sorted);free(map.blocks);
+}
+
 /* The mount and UFS firewall stay strictly read-only; writes are always refused with EROFS. */
 static int userdata_permission(file*fo,const perm_cred*cred,uint32_t want){
 	if(want&PERM_WRITE)return EROFS;
@@ -580,6 +759,7 @@ static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metada
 		int r=fs_driver_register(&userdata.driver);
 		if(r)return r;
 		userdata.driver_registered=true;
+		dm_register_pinned_map_hook(userdata_on_pinned_map);
 	}
 	userdata.view=v;
 	userdata.metadata=*m;

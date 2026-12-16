@@ -143,6 +143,7 @@ extern int dm_remove(gendisk*disk);
 /* kernel/drivers/storage/dm/android-super.c: map the logical partitions of a "super" partition. */
 extern int dm_android_super_scan(gendisk*super);
 
+extern int dm_for_each_target(gendisk*disk,int(*fn)(void*arg,const dm_target*target),void*arg);
 typedef void(*dm_pinned_map_hook)(gendisk*disk,struct file*fo,bool active);
 extern void dm_register_pinned_map_hook(dm_pinned_map_hook hook);
 #endif

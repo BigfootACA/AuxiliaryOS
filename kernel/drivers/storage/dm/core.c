@@ -628,6 +628,17 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 	return dm_create_flags(name,uuid,targets,count,read_only,false,out);
 }
 
+int dm_for_each_target(gendisk*disk,int(*fn)(void*arg,const dm_target*target),void*arg){
+	dm_device*dm=disk?disk->private:NULL;
+	int r=0;
+	if(unlikely(!fn||!dm||dm<dm_devices||dm>=dm_devices+DM_DEVICES_MAX||&dm->disk!=disk))RET(EINVAL);
+	mutex_lock_uninterruptible(&dm_lock);
+	if(!dm->used)r=EINVAL;
+	for(size_t i=0;!r&&i<dm->count;i++)r=fn(arg,&dm->targets[i]);
+	mutex_unlock(&dm_lock);
+	return r;
+}
+
 int dm_remove(gendisk*disk){
 	dm_device*dm=disk?disk->private:NULL;
 	int r;
