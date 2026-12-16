@@ -1,6 +1,7 @@
 name: portald
 type: service
 description: User approval requests on the system bus
+requires: [confd]
 require-by:
   - core
 restart:
