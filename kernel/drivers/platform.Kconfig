@@ -204,8 +204,17 @@ config VIDEO_QCOM_VCODEC
 	help
 	  Read the platform description and construct the firmware version
 	  query for the Qualcomm video accelerator. Supported protocols are
-	  Venus HFI 4xx and Iris HFI gen2. This interface does not provide
-	  hardware video playback or recording.
+	  Venus HFI 4xx and Iris HFI gen2. Builds the HFI queue and packet
+	  layer, the per-SoC data tables and their self tests. This interface
+	  does not provide hardware video playback or recording.
+config VIDEO_QCOM_VCODEC_CORE
+	bool "Qualcomm Venus and Iris hardware codec driver (incomplete)"
+	depends on VIDEO_QCOM_VCODEC
+	default n
+	help
+	  Register the Venus/Iris driver with the device model. Until the
+	  firmware and session paths are implemented it only identifies the
+	  device and declines it, so leave this off.
 config VIDEO_QCOM_CAMSS
 	bool "Qualcomm camera subsystem resource discovery"
 	default y if FULL
