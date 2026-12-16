@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Driver entry and the core start state machine (design §4.3, §7.1).
- * vcodec_core_start() brings the core up: power, firmware, VPU boot. HFI
- * SYS_INIT is work package A (sys_init); until it is set the core stays
- * BOOTING after the VPU boot, and until the HFI queues exist (also package
- * A) the VPU boot itself waits. A start that fails leaves the core in
- * FAILED (D4): one WARN when it enters FAILED and one when it leaves; the
- * retries between are silent and wait out a backoff from 1 s doubling to
- * 60 s, checked on demand, never polled. Probe still declines the device;
- * the driver is registered only with VIDEO_QCOM_VCODEC_CORE (design §14).
+ * Probe takes the resources and the firmware region, then brings the core
+ * up: power, firmware, VPU boot. HFI SYS_INIT is work package A (sys_init);
+ * until it is set the core stays BOOTING after the VPU boot, and until the
+ * HFI queues exist (also package A) the VPU boot itself waits. A start that
+ * fails leaves the device registered in FAILED (D4): one WARN when it enters
+ * FAILED and one when it leaves; the retries between are silent and wait out
+ * a backoff from 1 s doubling to 60 s, checked on demand, never polled.
+ * The media device and its State property are work package D.
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>
@@ -140,28 +140,39 @@ void vcodec_core_stop(vcodec_core*core){
 	core->state=VCODEC_CORE_OFF;
 }
 
-/* Every name of list appears in the node's names property. */
-static int names_present(fdt tree,int node,const char*prop,const char*const*list){
-	for(;list&&*list;list++){
-		if(fdt_stringlist_search(tree,node,prop,*list)<0)return ENOENT;
-	}
-	return 0;
-}
-
 /* Unused until VIDEO_QCOM_VCODEC_CORE registers the driver; still type-checked. */
 __attribute__((unused)) static int vcodec_probe(device*dev){
-	struct vcodec_platform platform;
+	vcodec_core*core=dev?dev->data:NULL;
 	fdt tree;
 	int r;
-	if(!dev||!(tree=device_get_fdt(dev)))return ENODEV;
-	if((r=vcodec_of_parse(tree,dev->of.node,&platform)))return r;
-	if(!platform.soc)return ENODEV;
-	/* Upstream names only; vcodec_resources_names() also knows the vendor ones. */
-	r=names_present(tree,dev->of.node,"clock-names",platform.soc->clocks);
-	dev_debug(dev,"%s video codec (%s), firmware %s, clocks %s: core not enabled yet",
-		platform.soc->name,platform.soc->hfi==VCODEC_HFI_GEN1?"HFI gen1":"HFI gen2",
-		platform.firmware,r?"named differently":"present");
-	return ENODEV;
+	if(!core||!(tree=device_get_fdt(dev)))return ENODEV;
+	memzero(core,sizeof(*core));
+	core->dev=dev;
+	if((r=vcodec_of_parse(tree,dev->of.node,&core->platform)))return r;
+	if(!(core->soc=core->platform.soc)||!core->soc->vpu)return ENODEV;
+	if(!dev->res||dev->res->length<core->soc->vpu->regs_min){
+		dev_warn(dev,"register window too small for %s",core->soc->vpu->name);
+		return EINVAL;
+	}
+	core->regs=(uint8_t*)(uintptr_t)dev->res->base;
+	core->regs_size=(size_t)dev->res->length;
+	if((r=vcodec_resources_get(core)))return r==ENOENT?ENODEV:r;
+	if((r=vcodec_firmware_get(core)))goto put_resources;
+	/* Anything but a deferral leaves the device registered, FAILED or up. */
+	if((r=vcodec_core_start(core))!=EPROBE_DEFER)return 0;
+	vcodec_firmware_put(core);
+put_resources:
+	vcodec_resources_put(core);
+	return r;
+}
+
+__attribute__((unused)) static int vcodec_remove(device*dev){
+	vcodec_core*core=dev?dev->data:NULL;
+	if(!core)return EINVAL;
+	vcodec_core_stop(core);
+	vcodec_firmware_put(core);
+	vcodec_resources_put(core);
+	return 0;
 }
 
 #ifdef CONFIG_VIDEO_QCOM_VCODEC_CORE
@@ -180,9 +191,12 @@ static driver vcodec_driver={
 	.id="qcom-vcodec",
 	.name="Qualcomm video codec (Venus/Iris)",
 	.type=DRIVER_GENERIC,
+	.data_size=sizeof(vcodec_core),
 	.of=vcodec_driver_matches,
-	.features={.mmio=true,.irq=true},
+	.features={.mmio=true,.irq=true,.manual_power=true},
 	.probe=vcodec_probe,
+	.remove=vcodec_remove,
+	.iommu_sources=vcodec_iommu_sources,
 };
 
 REGISTER_DRIVER(vcodec_driver);
