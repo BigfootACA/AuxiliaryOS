@@ -119,6 +119,8 @@ typedef struct qcom_dpu_variant{
 	 */
 	bool pingpong_dsc;
 	bool dsc_wide_bus;
+	/* A command-mode handoff may keep the retained frame through INTF TE autorefresh. */
+	bool cmd_handoff_autorefresh;
 	const struct dpu_perf_cfg *perf;
 	const struct dpu_fetch_cfg *fetch;
 	const struct dpu_mixer_cfg*mixers;

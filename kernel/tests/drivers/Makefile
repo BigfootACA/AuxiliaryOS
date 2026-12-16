@@ -355,6 +355,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-fetch-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-metadata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-bus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-command-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-handoff-refresh-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/device-opp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/power-domain-perf-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-perf-selftest.c.o

@@ -197,6 +197,7 @@ struct qcom_mdss_bus;
 #define INTF_TE_THRESHOLD           0x29cU
 #define INTF_TE_START               0x2a0U
 #define INTF_TE_RDPTR               0x2a4U
+#define INTF_TE_LINE_COUNT          0x2b0U
 #define INTF_TE_AUTOREFRESH         0x2b4U
 #define INTF_CFG_ACTIVE_H_EN        BIT(29)
 #define INTF_CFG_ACTIVE_V_EN        BIT(30)
@@ -244,6 +245,7 @@ typedef struct qcom_dpu_handoff_saved{
 	uint32_t sspp[2][DPU_HANDOFF_SSPP_REGS];
 	unsigned int slot;
 	size_t size;
+	uint32_t autorefresh;
 	bool multi;
 }qcom_dpu_handoff_saved;
 
@@ -378,6 +380,7 @@ extern bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe);
 extern uint32_t dpu_firmware_preserve_mask(const qcom_dpu_variant *variant, uint32_t running,
 					  uint32_t panels);
 extern int dpu_complete_firmware(qcom_dpu_pipe *pipe);
+extern bool dpu_handoff_can_refresh(const qcom_dpu_pipe *pipe);
 extern int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 			    qcom_dpu_handoff_saved *saved);
 extern int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved);

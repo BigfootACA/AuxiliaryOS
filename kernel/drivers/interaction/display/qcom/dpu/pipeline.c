@@ -1663,6 +1663,59 @@ static int dpu_handoff_latch(qcom_dpu_pipe *pipe, unsigned int slot, size_t size
 	return r ? r : dpu_wait_for_frame(pipe);
 }
 
+/* One kickoff timeout, as Linux allows a running transfer to finish. */
+#define DPU_REFRESH_STOP_MS 84U
+
+/*
+ * Firmware may leave a command interface in TE autorefresh, which fetches
+ * the source on every TE without a kick. As Linux does before a commit:
+ * detach the external TE, clear the enable and let a transfer that already
+ * started finish, so nothing reads the source while it is rebound.
+ */
+static int dpu_handoff_stop_refresh(qcom_dpu_pipe *pipe, uint32_t *saved)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t base, sync, value, line;
+	uint64_t deadline;
+
+	*saved = 0;
+	if (pipe->video_mode)
+		return 0;
+	base = dpu->variant->intf[pipe->intf_id];
+	value = dpu_read(dpu, base + INTF_TE_AUTOREFRESH);
+	*saved = value;
+	if (!(value & BIT(31)))
+		return 0;
+	sync = dpu_read(dpu, base + INTF_TE_SYNC_CONFIG);
+	dpu_block_write(dpu, base, INTF_TE_SYNC_CONFIG, sync & ~PP_VSYNC_EXTERNAL_TE);
+	dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, value & ~BIT(31));
+	mem_barrier();
+	deadline = timer_read_milliseconds() + DPU_REFRESH_STOP_MS;
+	for (;;) {
+		line = dpu_read(dpu, base + INTF_TE_LINE_COUNT) & 0xffffU;
+		if (!line || line >= pipe->timing.vdisplay)
+			break;
+		if (timer_read_milliseconds() >= deadline) {
+			/* Still transferring: leave the pipeline as firmware ran it. */
+			dpu_block_write(dpu, base, INTF_TE_SYNC_CONFIG, sync);
+			dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, value);
+			mem_barrier();
+			return ETIMEDOUT;
+		}
+		task_msleep(1);
+	}
+	dpu_block_write(dpu, base, INTF_TE_SYNC_CONFIG, sync);
+	return 0;
+}
+
+static void dpu_handoff_restore_refresh(qcom_dpu_pipe *pipe, uint32_t value)
+{
+	if (pipe->video_mode)
+		return;
+	dpu_block_write(pipe->dpu, pipe->dpu->variant->intf[pipe->intf_id], INTF_TE_AUTOREFRESH, value);
+	mem_barrier();
+}
+
 /* Scans a full-screen BGRA framebuffer at a DMA address equal to its PA. */
 int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 		     qcom_dpu_handoff_saved *saved)
@@ -1681,13 +1734,16 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 	uint32_t tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
 	int r;
 
-	if (!pipe->mode_on || !pipe->video_mode)
+	if (!pipe->mode_on || !dpu_handoff_can_refresh(pipe))
 		return ENOTSUP;
 	r = dpu_wait_for_frame(pipe);
 	if (r)
 		return r;
 	if (pipe->stop_pending || pipe->staged_valid || (pipe->multi && !pipe->active_slot))
 		return EBUSY;
+	r = dpu_handoff_stop_refresh(pipe, &saved->autorefresh);
+	if (r)
+		return r;
 	dpu_handoff_save(pipe, saved->sspp[0]);
 	if (pipe->split_peer)
 		dpu_handoff_save(pipe->split_peer, saved->sspp[1]);
@@ -1708,10 +1764,16 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 	return r;
 }
 
+/* Autorefresh comes back as saved only once the saved source is latched again. */
 int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved)
 {
+	uint32_t armed;
 	int r = dpu_wait_for_frame(pipe);
 
+	if (r)
+		return r;
+	/* A committed handoff left autorefresh scanning the temporary frame. */
+	r = dpu_handoff_stop_refresh(pipe, &armed);
 	if (r)
 		return r;
 	pipe->multi = saved->multi;
@@ -1723,8 +1785,10 @@ int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved)
 			dpu_handoff_restore(pipe->split_peer, saved->sspp[1], saved->slot != 0);
 	}
 	r = dpu_handoff_latch(pipe, saved->slot, saved->size);
-	if (!r)
+	if (!r) {
 		pipe->handoff_bound = false;
+		dpu_handoff_restore_refresh(pipe, saved->autorefresh);
+	}
 	return r;
 }
 
