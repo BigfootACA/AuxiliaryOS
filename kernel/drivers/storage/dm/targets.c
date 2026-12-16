@@ -6,6 +6,7 @@
 
 #include<errno.h>
 #include<limits.h>
+#include<kernel/fs/filesystem.h>
 #include<defines.h>
 #include<string.h>
 #include<stdlib.h>
@@ -312,6 +313,9 @@ static int linear_release(dm_target*target){
 	target->private=NULL;
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
+	/* Last: the file may be all that keeps the mount, and with it the disk, alive. */
+	file_read_guard_release(target->pinned_guard);
+	target->pinned_guard=NULL;
 	return 0;
 }
 

@@ -116,6 +116,7 @@ KIFS_BIN(confctl,confctl)
 #ifdef KIFS_USERDATA_RESIZE
 KIFS_BIN(userdata_resize,userdata-resize)
 #endif
+KIFS_BIN(vhdmap,vhdmap)
 KIFS_APP(sshd,nettools)
 KIFS_BIN(logd,logd)
 #ifdef CONFIG_USB_GADGET
