@@ -79,7 +79,7 @@ int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 
 int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	uint32_t rd,wr,avail,size,n,first;
-	uint32_t*dst=buf;
+	uint8_t*dst=buf;
 	if(!q||!q->hdr||!q->ring||!buf||!bytes)return EINVAL;
 	*bytes=0;
 	rd=q->hdr->read_idx;
@@ -89,13 +89,14 @@ int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	avail=(wr+q->dwords-rd)%q->dwords;
 	/* The size word is read once; the copy below is what gets parsed. */
 	size=__atomic_load_n(&q->ring[rd],__ATOMIC_RELAXED);
-	if(size<sizeof(uint32_t)||size%4||size>VCODEC_PKT_MAX||size/4>avail)return EPROTO;
+	/* A size off a dword boundary still fills its last dword; flooring it would desync the ring. */
+	n=(uint32_t)(((uint64_t)size+3)/4);
+	if(size<sizeof(uint32_t)||size>VCODEC_PKT_MAX||n>avail)return EPROTO;
 	if(size>cap)return EMSGSIZE;
-	n=size/4;
-	first=MIN(n,q->dwords-rd);
-	memcpy(dst,q->ring+rd,first*4);
-	if(first<n)memcpy(dst+first,q->ring,(n-first)*4);
-	dst[0]=size;
+	first=MIN(size,(q->dwords-rd)*4);
+	memcpy(dst,q->ring+rd,first);
+	if(first<size)memcpy(dst+first,q->ring,size-first);
+	memcpy(dst,&size,sizeof(size));
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	__atomic_store_n(&q->hdr->read_idx,(rd+n)%q->dwords,__ATOMIC_RELEASE);
 	*bytes=size;

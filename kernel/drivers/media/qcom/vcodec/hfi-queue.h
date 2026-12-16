@@ -67,7 +67,8 @@ extern int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 /*
  * Take one packet into buf (cap bytes). ENOENT when empty; EPROTO when the
  * indices or the size word are corrupt (nothing consumed); EMSGSIZE when it
- * is larger than cap (nothing consumed).
+ * is larger than cap (nothing consumed). A size that is not a multiple of 4
+ * is copied as is and takes up whole dwords of the ring.
  */
 extern int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes);
 

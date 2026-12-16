@@ -27,7 +27,7 @@ static void queue_tests(void){
 	size_t size=vcodec_queue_mem_size(&tiny_gen1),got;
 	void*mem=malloc(size);
 	vcodec_queue q[VCODEC_QUEUES];
-	uint32_t a[5],b[8],buf[16];
+	uint32_t a[5],b[8],buf[16],odd;
 	bool bell=true;
 	if(!mem){CHECK(false,"allocate queue memory");return;}
 	CHECK(vcodec_queue_init(&tiny_gen1,mem,size,0x100000000ULL-size+4,q)==ERANGE,"queue memory beyond 32-bit iova is refused");
@@ -53,6 +53,16 @@ static void queue_tests(void){
 	a[0]=16;
 	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)==EINVAL,"a size word that disagrees is refused");
 	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,a,6,&bell)==EINVAL,"a packet that is not whole dwords is refused");
+	packet(a,5,500);
+	packet(b,3,600);
+	odd=q[0].hdr->write_idx;
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&
+		!vcodec_queue_write(&q[0],&tiny_gen1,b,12,&bell),"queue a packet to shorten and one after it");
+	q[0].ring[odd]=18;
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&got==18&&buf[0]==18&&!memcmp(buf+1,a+1,14),
+		"a size off a dword boundary is read");
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&got==12&&!memcmp(buf,b,12),
+		"it takes whole dwords, so the next packet reads intact");
 	packet(a,5,300);
 	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell),"queue one more packet");
 	CHECK(vcodec_queue_read(&q[0],buf,8,&got)==EMSGSIZE&&!got,"a packet larger than the buffer is left in place");
