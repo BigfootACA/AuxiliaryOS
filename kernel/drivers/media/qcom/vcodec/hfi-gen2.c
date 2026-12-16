@@ -412,10 +412,184 @@ static const char*gen2_debug_text(void*pkt,size_t size){
 	return len?text:NULL;
 }
 
+/* Session side (design §6, §7.2): what the decode path sends. */
+
+static uint32_t gen2_codec(const vcodec_inst*inst){
+	static const struct{const char*name;uint32_t dec,enc;}map[]={
+		{"h264",HFI2_CODEC_DECODE_AVC,HFI2_CODEC_ENCODE_AVC},
+		{"hevc",HFI2_CODEC_DECODE_HEVC,HFI2_CODEC_ENCODE_HEVC},
+		{"vp9",HFI2_CODEC_DECODE_VP9,0},
+		{"av1",HFI2_CODEC_DECODE_AV1,0},
+	};
+	if(!inst->codec)return 0;
+	for(size_t i=0;i<ARRAY_SIZE(map);i++)if(!strcmp(map[i].name,inst->codec))
+		return inst->direction==VCODEC_ENCODE?map[i].enc:map[i].dec;
+	return 0;
+}
+
+static const uint32_t gen2_props[]={
+	[VCODEC_PROP_COLOR_FORMAT]=HFI2_PROP_COLOR_FORMAT,
+	[VCODEC_PROP_RESOLUTION]=HFI2_PROP_BITSTREAM_RESOLUTION,
+	[VCODEC_PROP_STRIDE_SCANLINE]=HFI2_PROP_LINEAR_STRIDE_SCANLINE,
+	[VCODEC_PROP_CROP]=HFI2_PROP_CROP_OFFSETS,
+	[VCODEC_PROP_PROFILE]=HFI2_PROP_PROFILE,
+	[VCODEC_PROP_LEVEL]=HFI2_PROP_LEVEL,
+	[VCODEC_PROP_TIER]=HFI2_PROP_TIER,
+	[VCODEC_PROP_STAGE]=HFI2_PROP_STAGE,
+	[VCODEC_PROP_PIPE]=HFI2_PROP_PIPE,
+	[VCODEC_PROP_FRAME_RATE]=HFI2_PROP_FRAME_RATE,
+	[VCODEC_PROP_BIT_DEPTH]=HFI2_PROP_LUMA_CHROMA_BIT_DEPTH,
+	[VCODEC_PROP_CODED_FRAMES]=HFI2_PROP_CODED_FRAMES,
+	[VCODEC_PROP_MIN_OUTPUT_COUNT]=HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,
+	[VCODEC_PROP_POC]=HFI2_PROP_PIC_ORDER_CNT_TYPE,
+	[VCODEC_PROP_COLOR_INFO]=HFI2_PROP_SIGNAL_COLOR_INFO,
+	[VCODEC_PROP_DECODE_ORDER]=HFI2_PROP_DECODE_ORDER_OUTPUT,
+	[VCODEC_PROP_DEFAULT_HEADER]=HFI2_PROP_DEC_DEFAULT_HEADER,
+	[VCODEC_PROP_OPB_ENABLE]=HFI2_PROP_OPB_ENABLE,
+	[VCODEC_PROP_COMV_COUNT]=HFI2_PROP_COMV_BUFFER_COUNT,
+	[VCODEC_PROP_HOST_MAX_COUNT]=HFI2_PROP_BUFFER_HOST_MAX_COUNT,
+	[VCODEC_PROP_PICTURE_TYPE]=HFI2_PROP_PICTURE_TYPE,
+	[VCODEC_PROP_NO_OUTPUT]=HFI2_PROP_NO_OUTPUT,
+};
+
+static uint32_t gen2_prop(vcodec_prop prop){
+	return (unsigned)prop<ARRAY_SIZE(gen2_props)?gen2_props[prop]:0;
+}
+
+static hfi2_ids session_ids(vcodec_inst*inst){
+	uint32_t id=vcodec_hfi_next_id(inst->core);
+	return (hfi2_ids){.session_id=inst->session_id,.header_id=id,.packet_id=id};
+}
+
+/* Send a built message; wait for the answer of type when asked to. */
+static int session_send(vcodec_inst*inst,const hfi2_ids*ids,const void*msg,uint32_t type,bool wait){
+	vcodec_hfi_wait w;
+	if(!wait)return vcodec_hfi_send(inst->core,msg,((const hfi2_header*)msg)->size);
+	vcodec_hfi_wait_init(&w,inst->session_id,type,VCODEC_PORT_ANY,ids->packet_id);
+	return vcodec_hfi_call(inst->core,&w,msg,((const hfi2_header*)msg)->size);
+}
+
+static int session_cmd(vcodec_inst*inst,uint32_t type,unsigned port,uint32_t arg,bool wait){
+	uint32_t buf[32];
+	hfi2_ids ids;
+	int r;
+	if(!inst||!inst->core||!inst->session_id)return EINVAL;
+	ids=session_ids(inst);
+	if((r=hfi2_cmd_session(buf,sizeof(buf),&ids,type,port,arg)))return r;
+	return session_send(inst,&ids,buf,type,wait);
+}
+
+static int set_prop(vcodec_inst*inst,unsigned port,uint32_t prop,const uint32_t*value,unsigned n){
+	uint32_t buf[48];
+	hfi2_ids ids=session_ids(inst);
+	int r;
+	if((r=hfi2_cmd_property(buf,sizeof(buf),&ids,prop,port,value,n)))return r;
+	return session_send(inst,&ids,buf,prop,false);
+}
+
+static int gen2_session_open(vcodec_inst*inst){
+	static const uint32_t no_default_header=0;
+	uint32_t codec;
+	int r;
+	if(!inst||!inst->core||!inst->session_id||!(codec=gen2_codec(inst)))return EINVAL;
+	if((r=session_cmd(inst,HFI2_CMD_OPEN,VCODEC_PORT_NONE,0,true)))return r;
+	if((r=set_prop(inst,VCODEC_PORT_NONE,HFI2_PROP_CODEC,&codec,1)))return r;
+	if(inst->direction==VCODEC_DECODE)
+		r=set_prop(inst,VCODEC_PORT_BITSTREAM,HFI2_PROP_DEC_DEFAULT_HEADER,&no_default_header,1);
+	return r;
+}
+
+static int gen2_session_close(vcodec_inst*inst){
+	return session_cmd(inst,HFI2_CMD_CLOSE,VCODEC_PORT_NONE,0,true);
+}
+
+static int gen2_session_start(vcodec_inst*inst,unsigned port){
+	return session_cmd(inst,HFI2_CMD_START,port,0,true);
+}
+
+static int gen2_session_stop(vcodec_inst*inst,unsigned port){
+	/* Answered once the firmware has handed back the port's buffers. */
+	return session_cmd(inst,HFI2_CMD_STOP,port,0,true);
+}
+
+static int gen2_session_drain(vcodec_inst*inst){
+	unsigned port=inst&&inst->direction==VCODEC_ENCODE?VCODEC_PORT_RAW:VCODEC_PORT_BITSTREAM;
+	/* Answered only once drained, after the last frame: the session sees it. */
+	return session_cmd(inst,HFI2_CMD_DRAIN,port,0,false);
+}
+
+static int gen2_session_resume(vcodec_inst*inst,unsigned port){
+	return session_cmd(inst,HFI2_CMD_RESUME,port,HFI2_CMD_SETTINGS_CHANGE,true);
+}
+
+static int gen2_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n){
+	uint32_t id=gen2_prop(prop);
+	if(!inst||!inst->core||!inst->session_id||!id)return EINVAL;
+	return set_prop(inst,port,id,value,n);
+}
+
+static int gen2_session_subscribe(vcodec_inst*inst,unsigned port,bool settings_change,const vcodec_prop*props,unsigned n){
+	uint32_t ids_list[31],buf[64];
+	hfi2_ids ids;
+	int r;
+	if(!inst||!inst->core||!inst->session_id||(n&&!props)||n>ARRAY_SIZE(ids_list))return EINVAL;
+	for(unsigned i=0;i<n;i++)if(!(ids_list[i]=gen2_prop(props[i])))return EINVAL;
+	ids=session_ids(inst);
+	if((r=hfi2_cmd_subscribe(buf,sizeof(buf),&ids,port,
+		settings_change?HFI2_MODE_PORT_SETTINGS_CHANGE:HFI2_MODE_PROPERTY,ids_list,n)))return r;
+	return session_send(inst,&ids,buf,HFI2_CMD_SUBSCRIBE_MODE,true);
+}
+
+/* Buffer kind -> gen2 type, and the port it belongs to per direction (Linux iris). */
+static const struct{uint32_t type;uint8_t dec,enc;}gen2_bufs[]={
+	[VCODEC_BUF_BITSTREAM]={HFI2_BUFFER_BITSTREAM,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_RAW]={HFI2_BUFFER_RAW,VCODEC_PORT_RAW,VCODEC_PORT_RAW},
+	[VCODEC_BUF_DPB]={HFI2_BUFFER_DPB,VCODEC_PORT_RAW,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_BIN]={HFI2_BUFFER_BIN,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_LINE]={HFI2_BUFFER_LINE,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_ARP]={HFI2_BUFFER_ARP,VCODEC_PORT_NONE,VCODEC_PORT_NONE},
+	[VCODEC_BUF_COMV]={HFI2_BUFFER_COMV,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_NON_COMV]={HFI2_BUFFER_NON_COMV,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	[VCODEC_BUF_PERSIST]={HFI2_BUFFER_PERSIST,VCODEC_PORT_NONE,VCODEC_PORT_NONE},
+	[VCODEC_BUF_VPSS]={HFI2_BUFFER_VPSS,VCODEC_PORT_RAW,VCODEC_PORT_RAW},
+	[VCODEC_BUF_PARTIAL]={HFI2_BUFFER_PARTIAL_DATA,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+};
+
+static int gen2_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
+	uint32_t buf[48];
+	hfi2_buffer hb;
+	hfi2_ids ids;
+	unsigned port;
+	int r;
+	if(!inst||!inst->core||!inst->session_id||!b||b->type>=ARRAY_SIZE(gen2_bufs)||!gen2_bufs[b->type].type)return EINVAL;
+	port=inst->direction==VCODEC_ENCODE?gen2_bufs[b->type].enc:gen2_bufs[b->type].dec;
+	hb=(hfi2_buffer){
+		.type=gen2_bufs[b->type].type,.index=b->index,.base_address=b->iova,
+		.buffer_size=b->size,.data_offset=b->data_offset,.data_size=b->data_size,
+		.timestamp=b->timestamp,.flags=HFI2_BUF_HOST_CB_NON_SECURE,
+	};
+	if(b->flags&VCODEC_BUF_F_RELEASE)hb.flags|=HFI2_BUF_HOST_RELEASE;
+	if(b->flags&VCODEC_BUF_F_READONLY)hb.flags|=HFI2_BUF_HOST_READONLY;
+	if(b->flags&VCODEC_BUF_F_CODEC_CONFIG)hb.flags|=HFI2_BUF_HOST_CODEC_CONFIG;
+	ids=session_ids(inst);
+	if((r=hfi2_cmd_buffer(buf,sizeof(buf),&ids,port,&hb)))return r;
+	/* Buffers come back in messages to the session, a release too. */
+	return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,false);
+}
+
 const vcodec_hfi_ops vcodec_hfi_gen2_ops={
 	.sys_init=gen2_sys_init,
 	.sys_image_version=gen2_sys_image_version,
 	.sys_power_collapse=gen2_sys_power_collapse,
+	.session_open=gen2_session_open,
+	.session_close=gen2_session_close,
+	.session_start=gen2_session_start,
+	.session_stop=gen2_session_stop,
+	.session_drain=gen2_session_drain,
+	.session_resume=gen2_session_resume,
+	.session_queue=gen2_session_queue,
+	.session_set_prop=gen2_session_set_prop,
+	.session_subscribe=gen2_session_subscribe,
 	.parse_msg=gen2_parse_msg,
 	.debug_text=gen2_debug_text,
 };

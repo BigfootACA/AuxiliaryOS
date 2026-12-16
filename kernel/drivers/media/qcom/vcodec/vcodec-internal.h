@@ -71,11 +71,80 @@ typedef struct vcodec_hfi{
 	uint32_t buf[VCODEC_PKT_MAX/4+1];
 }vcodec_hfi;
 
+/* Buffer kinds a session hands the firmware (design §9). */
+typedef enum vcodec_buf_kind{
+	VCODEC_BUF_BITSTREAM,
+	VCODEC_BUF_RAW,
+	VCODEC_BUF_DPB,
+	VCODEC_BUF_BIN,
+	VCODEC_BUF_LINE,
+	VCODEC_BUF_ARP,
+	VCODEC_BUF_COMV,
+	VCODEC_BUF_NON_COMV,
+	VCODEC_BUF_PERSIST,
+	VCODEC_BUF_VPSS,
+	VCODEC_BUF_PARTIAL,
+}vcodec_buf_kind;
+
+#define VCODEC_BUF_F_RELEASE BIT(0)
+#define VCODEC_BUF_F_READONLY BIT(1)
+#define VCODEC_BUF_F_CODEC_CONFIG BIT(2)
+
+typedef struct vcodec_hfi_buf{
+	vcodec_buf_kind type;
+	uint32_t index;
+	uint64_t iova;
+	uint32_t size,data_offset,data_size;
+	uint32_t flags;		/* VCODEC_BUF_F_* */
+	uint64_t timestamp;	/* ns */
+}vcodec_hfi_buf;
+
+/* Session properties of the decode path; each generation maps them to its own ids. */
+typedef enum vcodec_prop{
+	VCODEC_PROP_COLOR_FORMAT,
+	VCODEC_PROP_RESOLUTION,		/* width << 16 | height */
+	VCODEC_PROP_STRIDE_SCANLINE,	/* two words */
+	VCODEC_PROP_CROP,		/* two words: left << 16 | top, right << 16 | bottom */
+	VCODEC_PROP_PROFILE,
+	VCODEC_PROP_LEVEL,
+	VCODEC_PROP_TIER,
+	VCODEC_PROP_STAGE,
+	VCODEC_PROP_PIPE,
+	VCODEC_PROP_FRAME_RATE,		/* Q16 */
+	VCODEC_PROP_BIT_DEPTH,
+	VCODEC_PROP_CODED_FRAMES,
+	VCODEC_PROP_MIN_OUTPUT_COUNT,
+	VCODEC_PROP_POC,
+	VCODEC_PROP_COLOR_INFO,
+	VCODEC_PROP_DECODE_ORDER,
+	VCODEC_PROP_DEFAULT_HEADER,
+	VCODEC_PROP_OPB_ENABLE,
+	VCODEC_PROP_COMV_COUNT,
+	VCODEC_PROP_HOST_MAX_COUNT,
+	VCODEC_PROP_PICTURE_TYPE,
+	VCODEC_PROP_NO_OUTPUT,
+}vcodec_prop;
+
 /* Packet layer of one HFI generation (design §6). */
 typedef struct vcodec_hfi_ops{
 	int(*sys_init)(vcodec_core*core);
 	int(*sys_image_version)(vcodec_core*core);
 	int(*sys_power_collapse)(vcodec_core*core);
+	/*
+	 * Session commands. Those the firmware answers at once wait for it
+	 * (VCODEC_HFI_TIMEOUT_MS); a drain is answered after the last frame and a
+	 * queued buffer when it comes back, both in messages to the session.
+	 */
+	int(*session_open)(vcodec_inst*inst);
+	int(*session_close)(vcodec_inst*inst);
+	int(*session_start)(vcodec_inst*inst,unsigned port);
+	int(*session_stop)(vcodec_inst*inst,unsigned port);
+	int(*session_drain)(vcodec_inst*inst);
+	int(*session_resume)(vcodec_inst*inst,unsigned port);	/* after a settings change */
+	int(*session_queue)(vcodec_inst*inst,const vcodec_hfi_buf*buf);
+	int(*session_set_prop)(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n);
+	int(*session_subscribe)(vcodec_inst*inst,unsigned port,bool settings_change,
+		const vcodec_prop*props,unsigned n);
 	/* A copied message: 0, EPROTO when malformed, EIO for a firmware system error. */
 	int(*parse_msg)(vcodec_core*core,const void*msg,size_t size);
 	/* The text of a copied debug packet, terminated in place; NULL for none. */
@@ -110,6 +179,8 @@ struct vcodec_inst{
 	struct media_session*session;
 	vcodec_inst_state state;
 	uint32_t session_id;
+	const char*codec;		/* "h264", "hevc", "vp9", "av1" */
+	unsigned direction;		/* VCODEC_DECODE or VCODEC_ENCODE */
 	/* Every firmware message for this session, from the HFI worker. */
 	void(*hfi_msg)(vcodec_inst*inst,const void*msg,size_t size);
 	vcodec_inst*hfi_next;
