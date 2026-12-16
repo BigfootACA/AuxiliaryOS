@@ -22,7 +22,9 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/handoff.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/panic.h>
 #include<kernel/time/timer.h>
+#include<platform.h>
 
 void mutex_init(mutex*m,const char*name){
 	if(unlikely(!m))return;
@@ -318,6 +320,13 @@ int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
 	int r;
 	if(unlikely(!c||ms==0))return EINVAL;
 	might_sleep();
+	flags=spinlock_lock_irqsave(&c->lock);
+	if(c->all||c->done){
+		if(!c->all)c->done--;
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		return 0;
+	}
+	spinlock_unlock_irqrestore(&c->lock,flags);
 	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
 	sched_handoff_checkpoint();
 	start=timer_read_milliseconds();
@@ -342,13 +351,38 @@ int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
 	}
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static bool sync_test_wait_unavailable;
+
+void sync_test_set_wait_unavailable(bool unavailable){
+	__atomic_store_n(&sync_test_wait_unavailable,unavailable,
+		__ATOMIC_RELEASE);
+}
+
+static bool sync_timeout_wait_available(void){
+	return !__atomic_load_n(&sync_test_wait_unavailable,__ATOMIC_ACQUIRE)&&
+		sched_is_enabled()&&timer_is_initialized();
+}
+#else
+static inline bool sync_timeout_wait_available(void){
+	return sched_is_enabled()&&timer_is_initialized();
+}
+#endif
+
 int wait_for_completion_timeout(completion*c,uint64_t ms){
 	uint64_t elapsed,start;
 	uintn_t flags;
 	int r;
 	if(unlikely(!c||ms==0))return EINVAL;
 	might_sleep();
-	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
+	flags=spinlock_lock_irqsave(&c->lock);
+	if(c->all||c->done){
+		if(!c->all)c->done--;
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		return 0;
+	}
+	spinlock_unlock_irqrestore(&c->lock,flags);
+	if(unlikely(!sync_timeout_wait_available()))return ENOTSUP;
 	start=timer_read_milliseconds();
 	flags=spinlock_lock_irqsave(&c->lock);
 	while(!c->all&&c->done==0){
@@ -366,4 +400,41 @@ int wait_for_completion_timeout(completion*c,uint64_t ms){
 	if(!c->all)c->done--;
 	spinlock_unlock_irqrestore(&c->lock,flags);
 	return 0;
+}
+
+int wait_for_completion_cycle_timeout(completion*c,uint64_t ms){
+	uint64_t frequency,ticks,start,now;
+	uintn_t flags;
+	if(unlikely(!c||ms==0))return EINVAL;
+	if(!arch_panic_counter_get(&frequency)||!frequency)return ENOTSUP;
+#if defined(__SIZEOF_INT128__)
+	{
+		uint128_t total=(uint128_t)ms*frequency;
+		ticks=(uint64_t)((total+999U)/1000U);
+	}
+#else
+	if(ms>UINT64_MAX/frequency)ticks=UINT64_MAX;
+	else ticks=(ms*frequency+999U)/1000U;
+#endif
+	if(!ticks)ticks=1;
+	flags=spinlock_lock_irqsave(&c->lock);
+	if(c->all||c->done){
+		if(!c->all)c->done--;
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		return 0;
+	}
+	spinlock_unlock_irqrestore(&c->lock,flags);
+	start=arch_panic_counter_read();
+	for(;;){
+		now=arch_panic_counter_read();
+		if((uint64_t)(now-start)>=ticks)return ETIMEDOUT;
+		flags=spinlock_lock_irqsave(&c->lock);
+		if(c->all||c->done){
+			if(!c->all)c->done--;
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return 0;
+		}
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		cpu_relax();
+	}
 }

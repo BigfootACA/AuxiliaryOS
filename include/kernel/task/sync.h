@@ -68,6 +68,11 @@ extern int wait_for_completion_handoff(completion*c);
 /* The same worker boundary, giving up with ETIMEDOUT after ms. */
 extern int wait_for_completion_handoff_timeout(completion*c,uint64_t ms);
 extern int wait_for_completion_timeout(completion*c,uint64_t ms);
+/* Early-boot bounded wait using the architecture cycle counter. */
+extern int wait_for_completion_cycle_timeout(completion*c,uint64_t ms);
+#ifdef CONFIG_FULL_SELFTEST
+extern void sync_test_set_wait_unavailable(bool unavailable);
+#endif
 #endif
 
 #ifdef __cplusplus
