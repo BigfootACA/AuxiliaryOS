@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/soc/watchdog.h>
 #include<smccc.h>
+#include<kernel/core/cmdline.h>
 #include"gunyah-wdt-internal.h"
 
 #define GUNYAH_WDT_CALL(func) ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,(func))
@@ -46,6 +47,14 @@ static const char*gunyah_wdt_call_name(uint32_t func,uint32_t arg1){
 	if(func==GUNYAH_WDT_STATUS)return "status";
 	return "unknown";
 }
+
+static bool gunyah_wdt_disabled;
+
+/* gunyah_wdt.disable=1: leave the hypervisor watchdog as the previous OS left it (kexec diagnostics). */
+REGISTER_CMDLINE(gunyah_wdt_disable){
+	.key="gunyah_wdt.disable=",.type=cmd_cb_bool,
+	.target.boolean=&gunyah_wdt_disabled,.val_len=sizeof(gunyah_wdt_disabled),
+};
 
 static int gunyah_wdt_smc_real(uint32_t func,uint32_t arg1,uint32_t arg2,uint64_t*elapsed_ms){
 	arm_smccc_res res;
@@ -122,6 +131,40 @@ static int gunyah_wdt_invoke(uint32_t func,uint32_t arg1,uint32_t arg2){
 	return gunyah_wdt_call(func,arg1,arg2,NULL);
 }
 
+static uint64_t gunyah_wdt_status_ms;
+
+/* As gunyah_wdt_invoke(), keeping the time since the last ping STATUS reports. */
+static int gunyah_wdt_invoke_status(uint32_t func,uint32_t arg1,uint32_t arg2){
+	uint64_t elapsed_ms=0;
+	int r=gunyah_wdt_call(func,arg1,arg2,&elapsed_ms);
+	if(!r&&func==GUNYAH_WDT_STATUS)gunyah_wdt_status_ms=elapsed_ms;
+	return r;
+}
+
+/*
+ * Whether this system takes the watchdog over. As Linux gunyah_wdt_probe(),
+ * an unimplemented STATUS means there is no watchdog. With disabled
+ * (gunyah_wdt.disable=1) it is left as the previous system left it: only
+ * STATUS is called, nothing is written.
+ */
+int gunyah_watchdog_adopt(gunyah_watchdog_invoke invoke,bool disabled,bool*take_over){
+	int r;
+	if(unlikely(!invoke||!take_over))return EINVAL;
+	*take_over=false;
+	if((r=invoke(GUNYAH_WDT_STATUS,0,0))!=0){
+		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
+		gunyah_watchdog_report("status",r,gunyah_wdt_state);
+		return r==ENOTSUP?ENODEV:r;
+	}
+	gunyah_watchdog_report("status",0,gunyah_wdt_state);
+	if(disabled){
+		log_warn("gunyah-wdt: disabled on the command line, not taking over");
+		return 0;
+	}
+	*take_over=true;
+	return 0;
+}
+
 static int gunyah_wdt_start(watchdog_device*wd){
 	return gunyah_watchdog_start_service(wd,gunyah_wdt_invoke,&gunyah_wdt_state);
 }
@@ -175,22 +218,17 @@ static const watchdog_ops gunyah_wdt_ops={
 };
 
 int gunyah_watchdog_register(device*dev){
-	uint64_t elapsed_ms=0;
+	bool take_over;
 	int r;
 	if(gunyah_wdt.registered){
 		if(dev&&!gunyah_wdt.dev)gunyah_wdt.dev=dev;
 		log_debug("Gunyah watchdog already registered");
 		return 0;
 	}
-	/* As Linux gunyah_wdt_probe(): an unimplemented STATUS means no watchdog. */
-	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&elapsed_ms))!=0){
-		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
-		gunyah_watchdog_report("status",r,gunyah_wdt_state);
-		return r==ENOTSUP?ENODEV:r;
-	}
-	gunyah_watchdog_report("status",0,gunyah_wdt_state);
+	if((r=gunyah_watchdog_adopt(gunyah_wdt_invoke_status,gunyah_wdt_disabled,&take_over))!=0)return r;
 	log_debug("Gunyah watchdog found, %"FMT_U64" ms since the last ping; effective state %s",
-		elapsed_ms,gunyah_watchdog_state_name(gunyah_wdt_state));
+		gunyah_wdt_status_ms,gunyah_watchdog_state_name(gunyah_wdt_state));
+	if(!take_over)return 0;
 	gunyah_wdt=(watchdog_device){
 		.name="gunyah-wdt",
 		.dev=dev,

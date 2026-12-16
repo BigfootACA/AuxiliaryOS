@@ -134,6 +134,20 @@ static int watchdog_selftest(void){
 	gunyah_mock=(typeof(gunyah_mock)){.error={EINVAL,0,EPERM}};
 	check(gunyah_watchdog_start_service(&service,gunyah_mock_call,&state)==EPERM&&
 		state==GUNYAH_WATCHDOG_STATE_UNKNOWN&&gunyah_mock.count==3);
+	/* Registration: gunyah_wdt.disable=1 reads STATUS and writes nothing. */
+	bool take_over=true;
+	gunyah_mock=(typeof(gunyah_mock)){0};
+	check(!gunyah_watchdog_adopt(gunyah_mock_call,true,&take_over)&&!take_over&&
+		gunyah_mock.count==1&&gunyah_mock.call[0]==0x86000006);
+	gunyah_mock=(typeof(gunyah_mock)){0};
+	check(!gunyah_watchdog_adopt(gunyah_mock_call,false,&take_over)&&take_over&&
+		gunyah_mock.count==1&&gunyah_mock.call[0]==0x86000006);
+	gunyah_mock=(typeof(gunyah_mock)){.error={ENOTSUP}};
+	check(gunyah_watchdog_adopt(gunyah_mock_call,false,&take_over)==ENODEV&&!take_over&&
+		gunyah_mock.count==1);
+	gunyah_mock=(typeof(gunyah_mock)){.error={EIO}};
+	check(gunyah_watchdog_adopt(gunyah_mock_call,true,&take_over)==EIO&&!take_over&&
+		gunyah_mock.count==1);
 	#endif
 	static const struct{
 		kern_reboot_mode mode;
