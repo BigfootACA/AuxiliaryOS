@@ -332,6 +332,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dio36600-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nxp-eusb2-repeater-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-transfers-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-gadget-deactivate-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-requests-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-gadget-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-role-selftest.c.o
