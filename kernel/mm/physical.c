@@ -626,6 +626,7 @@ static cache_mode mapping_cache_mode(const memory_map*item){
 	if(item->type!=MEM_RESERVED)return CACHE_UNKNOWN;
 	if(item->flags.bits.uncached||item->flags.bits.unbuffered)return CACHE_NON_CACHE;
 	if(item->flags.bits.write_through)return CACHE_WRITE_THROUGH;
+	if(item->flags.bits.nomap)return CACHE_UNKNOWN;
 	return CACHE_WRITE_BACK;
 }
 

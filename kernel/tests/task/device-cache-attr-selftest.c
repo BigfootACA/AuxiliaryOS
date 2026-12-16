@@ -132,9 +132,13 @@ static int mapping_guard(void){
 		.base=0x120000000000ULL,.size=PAGE_SIZE,.type=MEM_FIRMWARE,
 		.flags={.num=MEM_FLAG_RW},.name="device-cache-aml"
 	};
+	memory_map nomap={
+		.base=0x120000010000ULL,.size=PAGE_SIZE,.type=MEM_RESERVED,
+		.flags={.num=MEM_FLAG_RW|MEM_FLAG_NOMAP},.name="device-cache-nomap"
+	};
 	uint8_t level;
 	table_desc*entry;
-	void*aml,*managed,*ram;
+	void*aml,*managed,*ram,*nomap_alias;
 	uintn_t zero=mm_map_kernel_phy_mem(0,PAGE_SIZE,MEM_MMIO,
 		(memory_map_flags){.num=MEM_FLAG_RW});
 	passed=failed=0;
@@ -169,6 +173,11 @@ static int mapping_guard(void){
 		"managed AML mapping remains write-back");
 	if(ram)AcpiOsUnmapMemory(ram,PAGE_SIZE);
 	if(managed)mm_mem_free(managed);
+	check(!mm_add_phy_mem(&nomap),"register no-map reserved backing");
+	nomap_alias=vmap_phys(nomap.base,PAGE_SIZE,MEM_MMIO,
+		(memory_map_flags){.num=MEM_FLAG_RW});
+	check(nomap_alias!=NULL,"vmap_phys maps no-map reserved memory as MMIO");
+	if(nomap_alias)vfree(nomap_alias);
 	log_info("device cache mapping guard self test done: %u passed, %u failed",
 		passed,failed);
 	return failed?EIO:0;
