@@ -521,6 +521,24 @@ static int pm8xxx_parse_qpnp_binding(pm8xxx_rtc*rtc,of_node*alarm_node){
 	return 0;
 }
 
+/* Optional bootloader calibration, two big-endian cells sampled together:
+ * raw counter seconds, UTC Unix seconds. Never treat uptime as a date. */
+static void pm8xxx_observer_reference(pm8xxx_rtc*rtc,fdt tree,uint32_t raw){
+	int len;
+	uint32_t count,utc;
+	const fdt32_t*pair;
+	if(!tree||rtc->offset_cell||rtc->use_uefi)return;
+	pair=fdt_getprop(tree,rtc->dev->of.node,"auxos,rtc-reference",&len);
+	if(!pair||len!=2*(int)sizeof(*pair))return;
+	count=fdt32_to_cpu(pair[0]);
+	utc=fdt32_to_cpu(pair[1]);
+	if(utc<RTC_TIMESTAMP_EPOCH_GPS||count>raw||count>utc||
+		raw-count>UINT32_MAX-utc)return;
+	rtc->reference=count;
+	rtc->offset=utc-count;
+	rtc->calibrated=true;
+}
+
 static int pm8xxx_probe(device*dev){
 	pm8xxx_rtc*rtc;
 	fdt tree;
@@ -568,6 +586,7 @@ static int pm8xxx_probe(device*dev){
 		if((r=pm8xxx_read(rtc,rtc->regs->ctrl,&control,1))!=0)goto fail;
 		if(!(control&PM8XXX_RTC_ENABLE)){r=ENODEV;goto fail;}
 		if((r=pm8xxx_read_raw(rtc,&raw))!=0)goto fail;
+		pm8xxx_observer_reference(rtc,tree,raw);
 		dev_info(dev,"PM8xxx RTC observer, counter %u",raw);
 	}else{
 		r = pm8xxx_enable_counter(rtc);
