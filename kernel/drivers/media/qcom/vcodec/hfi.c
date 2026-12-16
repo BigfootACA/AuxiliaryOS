@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HFI transport (design §5): commands go to the command queue and ring the
+ * doorbell; one worker drains the message and debug queues and hands each
+ * message to the packet layer. Only the interrupt and submitters queue the
+ * worker, so an idle core costs nothing.
+ */
+#define TAG "qcom-vcodec"
+#include<defines.h>
+#include<errno.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/time/timer.h>
+#include"vcodec-internal.h"
+
+/* Messages taken per worker run before it yields to other work. */
+#define HFI_BATCH 64U
+#define HFI_DBG_WINDOW_MS 1000U
+#define HFI_DBG_LINES 20U
+
+#define hfi_debug(core,fmt,...) do{\
+	if((core)->dev)dev_debug((core)->dev,fmt,##__VA_ARGS__);\
+	else log_debug(fmt,##__VA_ARGS__);\
+}while(0)
+
+static vcodec_core*core_of_work(work_struct*work){
+	return container_of(work,vcodec_core,hfi.work);
+}
+
+static bool hfi_failed(vcodec_hfi*hfi){
+	return __atomic_load_n(&hfi->error,__ATOMIC_ACQUIRE)!=0;
+}
+
+uint32_t vcodec_hfi_next_id(vcodec_core*core){
+	return __atomic_add_fetch(&core->hfi.next_id,1,__ATOMIC_RELAXED);
+}
+
+/* Take every waiter that matches off the list; the caller completes them unlocked. */
+static vcodec_hfi_wait*take_waiters(vcodec_hfi*hfi,bool all,uint32_t session_id){
+	vcodec_hfi_wait*taken=NULL,**at;
+	spinlock_lock(&hfi->lock);
+	for(at=&hfi->waiters;*at;){
+		vcodec_hfi_wait*w=*at;
+		if(!all&&w->session_id!=session_id){
+			at=&w->next;
+			continue;
+		}
+		*at=w->next;
+		w->next=taken;
+		taken=w;
+	}
+	spinlock_unlock(&hfi->lock);
+	return taken;
+}
+
+static void finish_waiters(vcodec_hfi_wait*w,int error){
+	while(w){
+		vcodec_hfi_wait*next=w->next;
+		w->result=error;
+		w->len=0;
+		complete(&w->done);
+		w=next;
+	}
+}
+
+void vcodec_hfi_sys_error(vcodec_core*core,int error){
+	vcodec_hfi*hfi;
+	int none=0;
+	if(!core||!error)return;
+	hfi=&core->hfi;
+	/* The first error wins; the queues are not trusted again until a reset (design §8). */
+	if(!__atomic_compare_exchange_n(&hfi->error,&none,error,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
+	vcodec_core_sys_error(core,error);
+}
+
+void vcodec_hfi_fail_session(vcodec_core*core,uint32_t session_id,int error){
+	if(!core||!session_id)return;
+	finish_waiters(take_waiters(&core->hfi,false,session_id),error);
+}
+
+void vcodec_hfi_wait_init(vcodec_hfi_wait*w,uint32_t session_id,uint32_t type,uint32_t port,uint32_t packet_id){
+	if(!w)return;
+	memset(w,0,sizeof(*w));
+	w->session_id=session_id;
+	w->type=type;
+	w->port=port;
+	w->packet_id=packet_id;
+	completion_init(&w->done,"vcodec-hfi-wait");
+}
+
+bool vcodec_hfi_complete(vcodec_core*core,const vcodec_hfi_resp*resp){
+	vcodec_hfi*hfi;
+	vcodec_hfi_wait*w,**at;
+	if(!core||!resp)return false;
+	hfi=&core->hfi;
+	spinlock_lock(&hfi->lock);
+	for(at=&hfi->waiters;(w=*at);at=&w->next){
+		if(w->session_id!=resp->session_id||w->type!=resp->type)continue;
+		if(w->port!=VCODEC_PORT_ANY&&w->port!=resp->port)continue;
+		/* A late answer to a command that timed out carries an older id. */
+		if(resp->packet_id&&w->packet_id&&resp->packet_id!=w->packet_id)continue;
+		*at=w->next;
+		break;
+	}
+	spinlock_unlock(&hfi->lock);
+	if(!w)return false;
+	w->result=resp->result;
+	w->len=0;
+	if(w->reply&&resp->pkt){
+		w->len=MIN(resp->size,w->cap);
+		memcpy(w->reply,resp->pkt,w->len);
+	}
+	complete(&w->done);
+	return true;
+}
+
+int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
+	vcodec_hfi*hfi;
+	bool doorbell=false;
+	int r;
+	if(!core||!pkt||!core->vpu||!core->vpu->raise_doorbell)return EINVAL;
+	hfi=&core->hfi;
+	if(!hfi->running)return ENODEV;
+	if(hfi_failed(hfi))return ESHUTDOWN;
+	mutex_lock(&hfi->send_lock);
+	r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
+	/* The queue write ends with a barrier, so the index is visible before the doorbell. */
+	if(!r&&doorbell)core->vpu->raise_doorbell(core);
+	mutex_unlock(&hfi->send_lock);
+	if(r==EPROTO)vcodec_hfi_sys_error(core,EPROTO);
+	return r;
+}
+
+int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t bytes){
+	vcodec_hfi*hfi;
+	vcodec_hfi_wait**at;
+	bool waiting=false;
+	int r;
+	if(!core||!w)return EINVAL;
+	hfi=&core->hfi;
+	if(hfi_failed(hfi))return ESHUTDOWN;
+	spinlock_lock(&hfi->lock);
+	w->next=hfi->waiters;
+	hfi->waiters=w;
+	spinlock_unlock(&hfi->lock);
+	r=vcodec_hfi_send(core,pkt,bytes);
+	if(!r)r=wait_for_completion_timeout(&w->done,hfi->timeout_ms?hfi->timeout_ms:VCODEC_HFI_TIMEOUT_MS);
+	if(!r)return w->result;
+	spinlock_lock(&hfi->lock);
+	for(at=&hfi->waiters;*at;at=&(*at)->next)if(*at==w){
+		*at=w->next;
+		waiting=true;
+		break;
+	}
+	spinlock_unlock(&hfi->lock);
+	if(!waiting){
+		/* Answered while giving up: the worker holds it until it completes. */
+		wait_for_completion(&w->done);
+		return w->result;
+	}
+	if(r==ETIMEDOUT)__atomic_add_fetch(&hfi->stats.timeouts,1,__ATOMIC_RELAXED);
+	return r;
+}
+
+void vcodec_hfi_attach(vcodec_core*core,vcodec_inst*inst){
+	if(!core||!inst)return;
+	mutex_lock(&core->hfi.session_lock);
+	inst->hfi_next=core->hfi.sessions;
+	core->hfi.sessions=inst;
+	mutex_unlock(&core->hfi.session_lock);
+}
+
+void vcodec_hfi_detach(vcodec_core*core,vcodec_inst*inst){
+	vcodec_inst**at;
+	if(!core||!inst)return;
+	/* The worker delivers under this lock: after it, no message reaches inst. */
+	mutex_lock(&core->hfi.session_lock);
+	for(at=&core->hfi.sessions;*at;at=&(*at)->hfi_next)if(*at==inst){
+		*at=inst->hfi_next;
+		break;
+	}
+	inst->hfi_next=NULL;
+	mutex_unlock(&core->hfi.session_lock);
+	vcodec_hfi_fail_session(core,inst->session_id,ESHUTDOWN);
+}
+
+bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,size_t size){
+	vcodec_inst*inst;
+	bool found=false;
+	if(!core)return false;
+	mutex_lock(&core->hfi.session_lock);
+	for(inst=core->hfi.sessions;inst;inst=inst->hfi_next)if(inst->session_id==session_id){
+		if(inst->hfi_msg)inst->hfi_msg(inst,msg,size);
+		found=true;
+		break;
+	}
+	mutex_unlock(&core->hfi.session_lock);
+	if(!found){
+		__atomic_add_fetch(&core->hfi.stats.orphans,1,__ATOMIC_RELAXED);
+		hfi_debug(core,"message for unknown session %#x dropped",session_id);
+	}
+	return found;
+}
+
+/* Firmware debug lines: DEBUG level only, and at most HFI_DBG_LINES a second. */
+static void debug_line(vcodec_core*core,const char*text){
+	vcodec_hfi*hfi=&core->hfi;
+	uint64_t now=timer_read_milliseconds();
+	if(now-hfi->dbg_window>=HFI_DBG_WINDOW_MS){
+		if(hfi->dbg_held)hfi_debug(core,"firmware: %u lines suppressed",hfi->dbg_held);
+		hfi->dbg_window=now;
+		hfi->dbg_lines=0;
+		hfi->dbg_held=0;
+	}
+	if(hfi->dbg_lines>=HFI_DBG_LINES){
+		hfi->dbg_held++;
+		__atomic_add_fetch(&hfi->stats.dbg_suppressed,1,__ATOMIC_RELAXED);
+		return;
+	}
+	hfi->dbg_lines++;
+	__atomic_add_fetch(&hfi->stats.dbg_logged,1,__ATOMIC_RELAXED);
+	hfi_debug(core,"firmware: %s",text);
+}
+
+/* Drain up to HFI_BATCH packets of one queue; true when some are left. */
+static bool drain(vcodec_core*core,unsigned queue){
+	vcodec_hfi*hfi=&core->hfi;
+	for(unsigned n=0;n<HFI_BATCH;n++){
+		size_t bytes;
+		int r;
+		if(queue==VCODEC_QUEUE_MSG&&hfi_failed(hfi))return false;
+		r=vcodec_queue_read(&core->queues[queue],hfi->buf,VCODEC_PKT_MAX,&bytes);
+		if(r==ENOENT)return false;
+		if(r){
+			/* A message queue that cannot be read is a system error; a debug one is only dropped. */
+			if(queue==VCODEC_QUEUE_MSG)vcodec_hfi_sys_error(core,EPROTO);
+			else hfi_debug(core,"debug queue unreadable: %d",r);
+			return false;
+		}
+		if(queue==VCODEC_QUEUE_DBG){
+			const char*text=core->hfi_ops->debug_text?core->hfi_ops->debug_text(hfi->buf,bytes):NULL;
+			if(text)debug_line(core,text);
+			continue;
+		}
+		__atomic_add_fetch(&hfi->stats.msgs,1,__ATOMIC_RELAXED);
+		if((r=core->hfi_ops->parse_msg(core,hfi->buf,bytes))){
+			vcodec_hfi_sys_error(core,r);
+			return false;
+		}
+	}
+	return true;
+}
+
+static void hfi_work(work_struct*work){
+	vcodec_core*core=core_of_work(work);
+	vcodec_hfi*hfi=&core->hfi;
+	uint32_t irq=__atomic_exchange_n(&hfi->irq,0,__ATOMIC_ACQ_REL);
+	bool more;
+	__atomic_add_fetch(&hfi->stats.runs,1,__ATOMIC_RELAXED);
+	if(irq&VCODEC_IRQ_WATCHDOG)vcodec_hfi_sys_error(core,ETIMEDOUT);
+	more=drain(core,VCODEC_QUEUE_MSG);
+	/* The debug queue is read after a system error too: it holds the last words. */
+	more|=drain(core,VCODEC_QUEUE_DBG);
+	if(more)queue_work(hfi->wq,&hfi->work);
+}
+
+void vcodec_hfi_irq(vcodec_core*core){
+	uint32_t status;
+	if(!core||!core->hfi.running)return;
+	status=core->vpu&&core->vpu->irq_status?core->vpu->irq_status(core):VCODEC_IRQ_MSG;
+	if(!status)return;
+	__atomic_or_fetch(&core->hfi.irq,status,__ATOMIC_ACQ_REL);
+	__atomic_add_fetch(&core->hfi.stats.irqs,1,__ATOMIC_RELAXED);
+	queue_work(core->hfi.wq,&core->hfi.work);
+}
+
+void vcodec_hfi_kick(vcodec_core*core){
+	if(!core||!core->hfi.running)return;
+	queue_work(core->hfi.wq,&core->hfi.work);
+}
+
+void vcodec_hfi_flush(vcodec_core*core){
+	if(!core||!core->hfi.running)return;
+	flush_work(&core->hfi.work);
+}
+
+int vcodec_hfi_init(vcodec_core*core){
+	vcodec_hfi*hfi;
+	size_t need;
+	int r;
+	if(!core||!core->soc||!core->hfi_ops||!core->hfi_ops->parse_msg||!core->queue_mem)return EINVAL;
+	hfi=&core->hfi;
+	if(hfi->running)return EBUSY;
+	if(!hfi->layout)hfi->layout=core->soc->hfi==VCODEC_HFI_GEN1?&vcodec_queue_layout_gen1:&vcodec_queue_layout_gen2;
+	need=vcodec_queue_mem_size(hfi->layout);
+	if(core->queue_size<need)return ENOMEM;
+	if((r=vcodec_queue_init(hfi->layout,core->queue_mem,core->queue_size,core->queue_iova,core->queues)))return r;
+	mutex_init(&hfi->send_lock,"vcodec-hfi-send");
+	mutex_init(&hfi->session_lock,"vcodec-hfi-sessions");
+	spinlock_init(&hfi->lock);
+	hfi->waiters=NULL;
+	hfi->error=0;
+	hfi->irq=0;
+	if(!hfi->timeout_ms)hfi->timeout_ms=VCODEC_HFI_TIMEOUT_MS;
+	INIT_WORK(&hfi->work,hfi_work);
+	if(!(hfi->wq=alloc_ordered_workqueue("qcom-vcodec-hfi",WQ_HIGHPRI)))return ENOMEM;
+	hfi->running=true;
+	return 0;
+}
+
+void vcodec_hfi_deinit(vcodec_core*core){
+	vcodec_hfi*hfi;
+	if(!core||!core->hfi.running)return;
+	hfi=&core->hfi;
+	hfi->running=false;
+	cancel_work_sync(&hfi->work);
+	destroy_workqueue(hfi->wq);
+	hfi->wq=NULL;
+	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
+}

@@ -2,8 +2,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
-#include"vcodec.h"
-#include"hfi-queue.h"
+#include"vcodec-internal.h"
 #include"hfi-gen2.h"
 
 #define F_INTR HFI2_HOST_INTR_REQUIRED
@@ -319,3 +318,104 @@ const void*hfi2_payload(const hfi2_packet*pkt,size_t*bytes){
 	if(bytes)*bytes=pkt->size-sizeof(*pkt);
 	return pkt+1;
 }
+
+/* Transport side (design §6): system commands, and messages taken from the queue. */
+
+static int sys_call(vcodec_core*core,uint32_t type,int(*build)(void*,size_t,uint32_t,uint32_t)){
+	uint32_t buf[32];
+	uint32_t id=vcodec_hfi_next_id(core);
+	vcodec_hfi_wait w;
+	int r;
+	if((r=build(buf,sizeof(buf),id,id)))return r;
+	vcodec_hfi_wait_init(&w,0,type,VCODEC_PORT_ANY,id);
+	return vcodec_hfi_call(core,&w,buf,((hfi2_header*)buf)->size);
+}
+
+static int gen2_sys_init(vcodec_core*core){
+	return sys_call(core,HFI2_CMD_INIT,hfi2_cmd_sys_init);
+}
+
+static int gen2_sys_image_version(vcodec_core*core){
+	return sys_call(core,HFI2_PROP_IMAGE_VERSION,iris_hfi_gen2_image_version);
+}
+
+static int gen2_sys_power_collapse(vcodec_core*core){
+	uint32_t buf[16];
+	uint32_t id=vcodec_hfi_next_id(core);
+	int r;
+	/* Not answered: the firmware signals readiness in a register (work package F). */
+	if((r=hfi2_cmd_power_collapse(buf,sizeof(buf),id,id)))return r;
+	return vcodec_hfi_send(core,buf,((hfi2_header*)buf)->size);
+}
+
+/* The version string, NULs and control bytes turned into spaces. */
+static void store_version(vcodec_core*core,const hfi2_packet*pkt){
+	size_t n,len;
+	const char*s=hfi2_payload(pkt,&n);
+	if(!s)return;
+	len=MIN(n,sizeof(core->fw_version)-1);
+	for(size_t i=0;i<len;i++)core->fw_version[i]=s[i]>=0x20&&s[i]<0x7f?s[i]:' ';
+	while(len&&core->fw_version[len-1]==' ')len--;
+	core->fw_version[len]=0;
+}
+
+static int response_result(const hfi2_packet*pkt){
+	if(pkt->flags&(HFI2_FW_SESSION_ERROR|HFI2_FW_SYSTEM_ERROR))return EIO;
+	if(HFI2_TYPE_CLASS(pkt->type)==HFI2_CLASS_PROP)return hfi2_payload(pkt,NULL)?0:EIO;
+	return pkt->flags&HFI2_FW_SUCCESS?0:EIO;
+}
+
+static int gen2_parse_msg(vcodec_core*core,const void*msg,size_t size){
+	const hfi2_header*hdr=msg;
+	const hfi2_packet*pkt;
+	size_t at;
+	int r;
+	if((r=hfi2_check_msg(msg,size)))return r;
+	for(at=sizeof(*hdr);(pkt=hfi2_packet_at(msg,size,&at));){
+		if((r=hfi2_check_packet(pkt)))return r;
+		/* A system error anywhere stops the whole message (design §8). */
+		if(pkt->flags&HFI2_FW_SYSTEM_ERROR||HFI2_TYPE_CLASS(pkt->type)==HFI2_CLASS_SYSTEM_ERROR)return EIO;
+	}
+	for(at=sizeof(*hdr);(pkt=hfi2_packet_at(msg,size,&at));){
+		uint32_t class=HFI2_TYPE_CLASS(pkt->type);
+		vcodec_hfi_resp resp={
+			.session_id=hdr->session_id,.type=pkt->type,.port=pkt->port,.packet_id=pkt->packet_id,
+			.pkt=pkt,.size=pkt->size,
+		};
+		if(hdr->session_id&&(class==HFI2_CLASS_SESSION_ERROR||pkt->flags&HFI2_FW_SESSION_ERROR)&&
+		   class!=HFI2_CLASS_CMD&&class!=HFI2_CLASS_PROP){
+			vcodec_hfi_fail_session(core,hdr->session_id,EIO);
+			continue;
+		}
+		if(class!=HFI2_CLASS_CMD&&class!=HFI2_CLASS_PROP)continue;
+		resp.result=response_result(pkt);
+		if(!hdr->session_id&&pkt->type==HFI2_PROP_IMAGE_VERSION&&!resp.result)store_version(core,pkt);
+		vcodec_hfi_complete(core,&resp);
+	}
+	/* The session sees all of its messages, answers included (work package D). */
+	if(hdr->session_id)vcodec_hfi_session_msg(core,hdr->session_id,msg,size);
+	return 0;
+}
+
+/* One debug packet as text: the header, one marker byte, then the line. */
+static const char*gen2_debug_text(void*pkt,size_t size){
+	const hfi2_debug_header*hdr=pkt;
+	char*text=(char*)pkt+sizeof(*hdr)+1;
+	size_t len;
+	if(size<=sizeof(*hdr)+1||hdr->size!=size)return NULL;
+	/* The transport's buffer has room past the packet for the terminator. */
+	((char*)pkt)[size]=0;
+	len=strlen(text);
+	while(len&&(text[len-1]=='\n'||text[len-1]=='\r'||text[len-1]==' '))len--;
+	text[len]=0;
+	for(size_t i=0;i<len;i++)if((unsigned char)text[i]<0x20||text[i]==0x7f)text[i]=' ';
+	return len?text:NULL;
+}
+
+const vcodec_hfi_ops vcodec_hfi_gen2_ops={
+	.sys_init=gen2_sys_init,
+	.sys_image_version=gen2_sys_image_version,
+	.sys_power_collapse=gen2_sys_power_collapse,
+	.parse_msg=gen2_parse_msg,
+	.debug_text=gen2_debug_text,
+};

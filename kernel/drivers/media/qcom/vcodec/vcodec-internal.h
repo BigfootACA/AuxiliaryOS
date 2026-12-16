@@ -8,29 +8,112 @@
 #define QCOM_VCODEC_INTERNAL_H
 
 #include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include"vcodec.h"
 #include"hfi-queue.h"
+
+typedef struct vcodec_inst vcodec_inst;
+
+/* Ports of a session; the gen2 numbers. */
+#define VCODEC_PORT_NONE 0U
+#define VCODEC_PORT_BITSTREAM 1U
+#define VCODEC_PORT_RAW 2U
+#define VCODEC_PORT_ANY 0xffffffffU	/* a waiter that takes the answer on any port */
+
+/* Every command that is answered gets this long (design §7.2, appendix A). */
+#define VCODEC_HFI_TIMEOUT_MS 1000U
+
+/* A command waiting for its answer; it lives on the sender's stack. */
+typedef struct vcodec_hfi_wait{
+	struct vcodec_hfi_wait*next;
+	uint32_t session_id,type,port,packet_id;
+	completion done;
+	int result;		/* 0, EIO when refused, ESHUTDOWN after a system error */
+	void*reply;		/* optional copy of the answering packet */
+	size_t cap,len;
+}vcodec_hfi_wait;
+
+/* One answering packet, as the packet layer hands it to the transport. */
+typedef struct vcodec_hfi_resp{
+	uint32_t session_id,type,port,packet_id;
+	int result;
+	const void*pkt;
+	size_t size;
+}vcodec_hfi_resp;
+
+typedef struct vcodec_hfi_stats{
+	uint64_t runs;		/* worker runs: one per interrupt or kick */
+	uint64_t irqs,msgs,timeouts,orphans;
+	uint64_t dbg_logged,dbg_suppressed;
+}vcodec_hfi_stats;
+
+/* HFI transport state (hfi.c). */
+typedef struct vcodec_hfi{
+	const vcodec_queue_layout*layout;	/* from the SoC unless set before init */
+	uint32_t timeout_ms;
+	bool running;
+	int error;				/* system error: the queues are closed */
+	mutex send_lock;			/* the command queue and the doorbell */
+	mutex session_lock;			/* sessions, and deliveries to them */
+	spinlock lock;				/* waiters */
+	vcodec_hfi_wait*waiters;
+	vcodec_inst*sessions;
+	workqueue*wq;
+	work_struct work;
+	uint32_t irq;				/* VCODEC_IRQ_* latched for the worker */
+	uint32_t next_id;
+	uint64_t dbg_window;
+	unsigned dbg_lines,dbg_held;
+	vcodec_hfi_stats stats;
+	/* The worker's copy of the packet it parses, with room for a terminator. */
+	uint32_t buf[VCODEC_PKT_MAX/4+1];
+}vcodec_hfi;
+
+/* Packet layer of one HFI generation (design §6). */
+typedef struct vcodec_hfi_ops{
+	int(*sys_init)(vcodec_core*core);
+	int(*sys_image_version)(vcodec_core*core);
+	int(*sys_power_collapse)(vcodec_core*core);
+	/* A copied message: 0, EPROTO when malformed, EIO for a firmware system error. */
+	int(*parse_msg)(vcodec_core*core,const void*msg,size_t size);
+	/* The text of a copied debug packet, terminated in place; NULL for none. */
+	const char*(*debug_text)(void*pkt,size_t size);
+}vcodec_hfi_ops;
+
+extern const vcodec_hfi_ops vcodec_hfi_gen2_ops;
 
 struct vcodec_core{
 	device*dev;
 	const vcodec_soc*soc;
 	struct vcodec_platform platform;
+	const vcodec_vpu_ops*vpu;	/* soc->vpu, or a fake one in the selftests */
+	void*vpu_data;
+	const vcodec_hfi_ops*hfi_ops;
 	uint8_t*regs;
 	size_t regs_size;
 	vcodec_core_state state;
 	int error;			/* errno behind VCODEC_CORE_FAILED */
+	unsigned sys_errors;
+	char fw_version[128];
 	vcodec_queue queues[VCODEC_QUEUES];
 	void*queue_mem;
+	size_t queue_size;
 	uint64_t queue_iova;
+	vcodec_hfi hfi;
 	struct media_device*media;
 };
 
-typedef struct vcodec_inst{
+struct vcodec_inst{
 	vcodec_core*core;
 	struct media_session*session;
 	vcodec_inst_state state;
 	uint32_t session_id;
-}vcodec_inst;
+	/* Every firmware message for this session, from the HFI worker. */
+	void(*hfi_msg)(vcodec_inst*inst,const void*msg,size_t size);
+	vcodec_inst*hfi_next;
+};
 
 /* resources.c (design §3, §11; work package C) */
 extern int vcodec_resources_get(vcodec_core*core);
@@ -50,5 +133,35 @@ extern const struct media_device_ops vcodec_media_ops;
 /* core.c (design §7.1, §8) */
 extern int vcodec_core_start(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
+/* A system error the transport found; recovery is work package F. */
+extern void vcodec_core_sys_error(vcodec_core*core,int error);
+
+/*
+ * hfi.c (design §5). init lays out queue_mem (queue_size bytes at
+ * queue_iova, provided by the caller) and starts the worker; deinit stops it
+ * and fails whoever still waits.
+ */
+extern int vcodec_hfi_init(vcodec_core*core);
+extern void vcodec_hfi_deinit(vcodec_core*core);
+extern uint32_t vcodec_hfi_next_id(vcodec_core*core);
+/* Put one message on the command queue and ring the doorbell when due. */
+extern int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes);
+extern void vcodec_hfi_wait_init(vcodec_hfi_wait*w,uint32_t session_id,uint32_t type,uint32_t port,uint32_t packet_id);
+/* Send, then wait for w's answer: its result, ETIMEDOUT or ESHUTDOWN. */
+extern int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t bytes);
+/* From the packet layer: hand an answer to its waiter; false when nobody waits. */
+extern bool vcodec_hfi_complete(vcodec_core*core,const vcodec_hfi_resp*resp);
+extern void vcodec_hfi_fail_session(vcodec_core*core,uint32_t session_id,int error);
+extern bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,size_t size);
+extern void vcodec_hfi_attach(vcodec_core*core,vcodec_inst*inst);
+extern void vcodec_hfi_detach(vcodec_core*core,vcodec_inst*inst);
+/* Close the queues for good (until a reset) and report error to the core. */
+extern void vcodec_hfi_sys_error(vcodec_core*core,int error);
+/* The interrupt handler's half; it may run in interrupt context. */
+extern void vcodec_hfi_irq(vcodec_core*core);
+/* A submitter's request to look at the queues. */
+extern void vcodec_hfi_kick(vcodec_core*core);
+/* Until a worker run already queued has finished. */
+extern void vcodec_hfi_flush(vcodec_core*core);
 
 #endif

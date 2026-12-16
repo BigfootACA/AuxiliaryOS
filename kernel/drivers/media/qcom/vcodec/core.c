@@ -14,6 +14,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/of-match.h>
+#include<kernel/media/core.h>
 #include"vcodec-internal.h"
 
 /* Every name of list appears in the node's names property. */
@@ -33,6 +34,15 @@ void vcodec_core_fail(vcodec_core*core,int error){
 	if(!core)return;
 	core->state=VCODEC_CORE_FAILED;		/* recovery: design §8, work package F */
 	core->error=error;
+}
+
+void vcodec_core_sys_error(vcodec_core*core,int error){
+	if(!core)return;
+	core->sys_errors++;
+	/* One line per error; the SFR dump and the recovery come with work package F (design §8). */
+	if(core->dev)dev_warn(core->dev,"firmware system error %d: video codec stopped",error);
+	if(core->media)media_device_fail(core->media,ESHUTDOWN);
+	vcodec_core_fail(core,error);
 }
 
 /* Unused until VIDEO_QCOM_VCODEC_CORE registers the driver; still type-checked. */

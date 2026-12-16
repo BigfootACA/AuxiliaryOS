@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * In-memory firmware for the selftests (CONFIG_FULL_SELFTEST only): it
+ * takes the HFI gen2 command queue when the doorbell rings, answers on the
+ * message queue by a small script and raises the interrupt, so the
+ * transport, the packet layer and the state machines run without a VPU.
+ */
+#ifndef QCOM_VCODEC_FAKEFW_H
+#define QCOM_VCODEC_FAKEFW_H
+
+#include"vcodec-internal.h"
+
+typedef enum vcodec_fakefw_action{
+	VCODEC_FAKEFW_REPLY,		/* success: the default when a response is required */
+	VCODEC_FAKEFW_REFUSE,		/* a response without success (session error in a session) */
+	VCODEC_FAKEFW_DROP,		/* taken, never answered */
+	VCODEC_FAKEFW_CORRUPT,		/* answered with a message whose packet count is wrong */
+	VCODEC_FAKEFW_SYS_ERROR,	/* answered with a system error packet */
+	VCODEC_FAKEFW_WATCHDOG,		/* not answered; the watchdog interrupt fires */
+}vcodec_fakefw_action;
+
+/* One command packet as the fake firmware took it. */
+typedef struct vcodec_fakefw_cmd{
+	uint32_t session_id;	/* from the message header, or the CMD_OPEN payload */
+	uint32_t type,flags,port,payload_info,packet_id;
+	uint32_t arg[2];	/* first payload words */
+}vcodec_fakefw_cmd;
+
+typedef struct vcodec_fakefw_stats{
+	unsigned doorbells;
+	unsigned empty_doorbells;	/* rung with nothing visible in the command queue */
+	unsigned commands;		/* packets taken */
+	unsigned bad_commands;		/* messages that failed the gen2 checks */
+	unsigned replies;
+	unsigned irqs;
+}vcodec_fakefw_stats;
+
+typedef struct vcodec_fakefw vcodec_fakefw;
+
+#define VCODEC_FAKEFW_VERSION "fakefw:IRIS.VIDEO.2.0-SELFTEST"
+#define VCODEC_FAKEFW_LOG 64U
+
+/*
+ * Give core (soc set, nothing else) queue memory, fake vpu ops and the gen2
+ * packet layer; vcodec_hfi_init() is left to the caller.
+ */
+extern vcodec_fakefw*vcodec_fakefw_create(vcodec_core*core);
+/* Stops the transport if it runs, then frees the queue memory. */
+extern void vcodec_fakefw_destroy(vcodec_fakefw*fw);
+/* The next times commands of type get action instead of the default. */
+extern int vcodec_fakefw_expect(vcodec_fakefw*fw,uint32_t type,vcodec_fakefw_action action,unsigned times);
+/* Put a message on the message queue, with or without the interrupt. */
+extern int vcodec_fakefw_push(vcodec_fakefw*fw,const void*msg,size_t bytes,bool irq);
+/* Put one line on the debug queue; it is read at the next interrupt. */
+extern int vcodec_fakefw_debug(vcodec_fakefw*fw,const char*text);
+extern void vcodec_fakefw_irq(vcodec_fakefw*fw,uint32_t status);
+/* Commands taken so far, oldest first; the log keeps the last VCODEC_FAKEFW_LOG. */
+extern unsigned vcodec_fakefw_count(vcodec_fakefw*fw);
+extern const vcodec_fakefw_cmd*vcodec_fakefw_cmd_at(vcodec_fakefw*fw,unsigned index);
+extern void vcodec_fakefw_reset_log(vcodec_fakefw*fw);
+extern vcodec_fakefw_stats vcodec_fakefw_get_stats(vcodec_fakefw*fw);
+
+#endif
