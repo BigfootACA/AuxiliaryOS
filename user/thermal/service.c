@@ -144,23 +144,10 @@ static bool status_order(const thermal_status*left,const thermal_status*right){
 	return strcmp(left->path,right->path)<0;
 }
 
-static int discover(int bus,const char*source,thermal_snapshot*snapshot,
-	const thermal_snapshot*previous){
-	ipcbus_result listing={0};
-	memset(snapshot,0,sizeof(*snapshot));
-	snapshot->level=THERMAL_LEVEL_NONE;
-	int result;
-	result=ipcbus_list(bus,source,&listing);
-	if(result<0)return -1;
-	if(result>0){errno=result;return -1;}
-	if(listing.status<0){
-		result=-listing.status;
-		ipcbus_result_release(bus,&listing);
-		errno=result;
-		return -1;
-	}
-	for(size_t index=0;index<ipcbus_view_count(listing.value);index++){
-		ipcbus_view entry=ipcbus_view_at(listing.value,index);
+static void discover_page(int bus,const char*source,ipcbus_view listing,
+	thermal_snapshot*snapshot,const thermal_snapshot*previous){
+	for(size_t index=0;index<ipcbus_view_count(listing);index++){
+		ipcbus_view entry=ipcbus_view_at(listing,index);
 		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
 		const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
 		ipcbus_view info,temperature,trips;
@@ -270,6 +257,27 @@ static int discover(int bus,const char*source,thermal_snapshot*snapshot,
 		ipcbus_result_release(bus,&result_temperature);
 		ipcbus_result_release(bus,&result_info);
 	}
+}
+
+static int discover(int bus,const char*source,thermal_snapshot*snapshot,
+	const thermal_snapshot*previous){
+	ipcbus_list_cursor cursor={0};
+	memset(snapshot,0,sizeof(*snapshot));
+	snapshot->level=THERMAL_LEVEL_NONE;
+	while(!cursor.done){
+		ipcbus_result listing={0};
+		int result=ipcbus_list_page(bus,source,&cursor,&listing);
+		if(result<0)return -1;
+		if(result>0){errno=result;return -1;}
+		if(listing.status<0){
+			result=-listing.status;
+			ipcbus_result_release(bus,&listing);
+			errno=result;
+			return -1;
+		}
+		discover_page(bus,source,listing.value,snapshot,previous);
+		ipcbus_result_release(bus,&listing);
+	}
 	if(previous)
 		for(size_t index=0;index<previous->count;index++){
 			thermal_status retained;
@@ -293,11 +301,6 @@ static int discover(int bus,const char*source,thermal_snapshot*snapshot,
 	if(snapshot->total>THERMAL_TOTAL_MAX){
 		snapshot->total=THERMAL_TOTAL_MAX;
 		snapshot->truncated=true;
-	}
-	{
-		int saved=errno;
-		ipcbus_result_release(bus,&listing);
-		errno=saved;
 	}
 	return 0;
 }
