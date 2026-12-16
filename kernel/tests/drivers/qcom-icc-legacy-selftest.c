@@ -32,19 +32,21 @@ static int fixture_set(icc_provider*provider,const icc_path*cookie,const icc_end
 }
 
 static int fixture_tree(icc_fixture*test){
-	static const struct{uint32_t id,width,ports,bcm;uint32_t links[3];}nodes[]={
+	static const struct{uint32_t id,width,ports,bcm;uint32_t links[4];}nodes[]={
 		{26,32,2,0,{10000}},
 		{1,16,1,0,{10000}},
 		{84,4,1,1,{10000}},
 		{86,4,1,1,{10000}},
 		{88,4,1,4,{0}},
-		{10000,16,1,0,{512,611,613}},
+		{10000,16,1,0,{512,611,613,596}},
 		{512,4,4,3,{0}},
 		{611,4,1,2,{0}},
 		{613,4,1,2,{0}},
+		{63,32,1,0,{10000}},
+		{596,4,1,2,{0}},
 	};
 	const char*labels[]={"mas-qxm-gpu","mas-acm-l3","mas-qhm-qup1","mas-qhm-qup2","unused",
-		"fabric-link","slv-ebi","slv-qhs-qupv3-south","slv-qhs-qupv3-north"};
+		"fabric-link","slv-ebi","slv-qhs-qupv3-south","slv-qhs-qupv3-north","mas-qxm-venus0","slv-qhs-venus-cfg"};
 	const char*roots[]={"bus","wrapper0","wrapper1","se0","se1","native","native-se"};
 	const char*bcms[]={"QUP0","CN0","MC0","unused"};
 	int node,bus;
@@ -75,7 +77,7 @@ static int fixture_tree(icc_fixture*test){
 		fdt_setprop_u32(test->tree,node,"qcom,agg-ports",nodes[i].ports)||
 		fdt_setprop_string(test->tree,node,"label",labels[i]))return EINVAL;
 		if(nodes[i].bcm&&fdt_setprop_u32(test->tree,node,"qcom,bcms",0x10000f+nodes[i].bcm))return EINVAL;
-		fdt32_t links[3];
+		fdt32_t links[4];
 		unsigned count=0;
 		while(count<ARRAY_SIZE(links)&&nodes[i].links[count]){
 			links[count]=cpu_to_fdt32(nodes[i].links[count]+0x100);
@@ -211,7 +213,7 @@ static int qcom_icc_legacy_selftest(void){
 		other->legacy.paths[0].destination==1611&&other->legacy.paths[3].master==1086,
 		"providers own distinct routes, nodes and BCMs using firmware IDs");
 	check(!fixture_bad_reference(test),"reject an unmapped BCM phandle and unwind partial allocations");
-	check(test->legacy.desc.num_nodes==8&&test->legacy.desc.num_bcms==3&&!fixture_node(test,88),
+	check(test->legacy.desc.num_nodes==10&&test->legacy.desc.num_bcms==3&&!fixture_node(test,88),
 		"retain the selected routes and prune an unrelated master and BCM");
 	qcom_icc_node*memory=fixture_node(test,512);
 	check(memory&&memory->channels==4&&memory->buswidth==4,"take memory width and aggregation ports from the DT");
@@ -326,6 +328,11 @@ static int qcom_icc_legacy_selftest(void){
 	mmio_write32(rsc->tcs_base+rpmh_layout_v2.irq_status,BIT(2));
 	icc_put(gpu);
 	check(!memory->sum_avg[0]&&!memory->max_peak[0],"retire the final GPU memory vote");
+	icc_path*video=qcom_icc_get_legacy(&test->devices[0],63,512,"video-mem");
+	icc_path*video_cfg=qcom_icc_get_legacy(&test->devices[0],1,596,"cpu-cfg");
+	check(video&&video_cfg,"resolve the qcom,msm-vidc venus-ddr and cnoc bus ids");
+	if(video)icc_put(video);
+	if(video_cfg)icc_put(video_cfg);
 	r=failed?EIO:0;
 out:
 	if(test->rsc.tcs_base)mmio_write32(test->rsc.tcs_base+rpmh_layout_v2.irq_status,BIT(2));

@@ -17,6 +17,9 @@ static const qcom_icc_legacy_route sdm845_legacy_paths[]={
 	{"mas-qhm-qup2","slv-ebi","mas-acm-l3","slv-qhs-qupv3-north","qup-config"},
 	{"mas-qhm-qup2","slv-ebi","mas-qhm-qup2","slv-ebi","qup-memory"},
 	{"mas-qxm-gpu","slv-ebi","mas-qxm-gpu","slv-ebi","gpu-memory"},
+	/* qcom,msm-vidc bus children venus-ddr (63/512) and cnoc (1/596) */
+	{"mas-qxm-venus0","slv-ebi","mas-qxm-venus0","slv-ebi","video-mem"},
+	{"mas-acm-l3","slv-qhs-venus-cfg","mas-acm-l3","slv-qhs-venus-cfg","cpu-cfg"},
 };
 
 const qcom_icc_legacy_config qcom_sdm845_legacy={
