@@ -29,6 +29,7 @@
 #define ARM_PART_A53 0xd03U
 #define ARM_PART_A57 0xd07U
 #define ARM_PART_A72 0xd08U
+#define ARM_PART_A73 0xd09U
 #define ARM_PART_A55 0xd05U
 #define ARM_PART_A76 0xd0bU
 #define ARM_PART_A76AE 0xd0eU
@@ -51,6 +52,7 @@
 #define ARM_PART_V1 0xd40U
 #define ARM_PART_V2 0xd4fU
 #define ARM_PART_BRAHMA_B53 0x100U
+#define QCOM_PART_KRYO_2XX_GOLD 0x800U
 #define QCOM_PART_KRYO_2XX_SILVER 0x801U
 #define QCOM_PART_KRYO_3XX_SILVER 0x803U
 #define QCOM_PART_KRYO_4XX_GOLD 0x804U
@@ -116,6 +118,21 @@ static bool safe_ssbd_cpu(uint64_t midr){
 	return cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A35)||
 		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A53)||
 		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A55)||
+		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_3XX_SILVER)||
+		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_4XX_SILVER);
+}
+
+static bool safe_kpti_cpu(uint64_t midr){
+	return cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A35)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A53)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A55)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A57)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A72)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_A73)||
+		cpu_part(midr,ARM_IMPLEMENTER,ARM_PART_BRAHMA_B53)||
+		cpu_part(midr,HISI_IMPLEMENTER,HISI_PART_TSV110)||
+		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_2XX_GOLD)||
+		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_2XX_SILVER)||
 		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_3XX_SILVER)||
 		cpu_part(midr,QCOM_IMPLEMENTER,QCOM_PART_KRYO_4XX_SILVER);
 }
@@ -296,7 +313,8 @@ static void detect_cpu(arm64_mitigation_cpu_info*info){
 	info->ssbd_mitigated=!info->ssbd_affected||
 		info->ssbd!=ARM64_SSBD_NONE;
 
-	info->kpti_required=csv3==ID_AA64PFR0_CSV3_UNIMPLEMENTED;
+	info->kpti_required=csv3==ID_AA64PFR0_CSV3_UNIMPLEMENTED&&
+		!safe_kpti_cpu(info->midr);
 	info->detected=true;
 }
 
