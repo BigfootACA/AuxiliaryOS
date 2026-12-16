@@ -412,3 +412,45 @@ int qcom_q6v5_request_stop(qcom_q6v5*q6,uint64_t timeout_ms){
 	t=qcom_smem_state_update_bits(q6->stop_state,mask,0);
 	return r?:t;
 }
+
+/*
+ * Whether the remote still raises ready (on its SMP2P outbound, or on the
+ * legacy GPIO): one that a previous system (one that jumped here) left
+ * running does, a cold boot's does not. A remote that has not published
+ * its SMP2P entry has never raised anything: it is not running. Any other
+ * level that cannot be read (no ready line, no SMP2P device, a failed read)
+ * is an error, never "not running": authenticating over a live image hangs.
+ */
+int qcom_q6v5_left_running(qcom_q6v5*q6,bool*running){
+	bool ready=false,published=false;
+	int r;
+	if(unlikely(!q6||!running))return EINVAL;
+	*running=false;
+	if(q6->legacy_gpio){
+		if(!q6->gpio[Q6V5_IRQ_READY])return ENODEV;
+		if((r=gpiod_get_value(q6->gpio[Q6V5_IRQ_READY]))<0||r>1)return r;
+		*running=r!=0;
+		return 0;
+	}
+	if(!q6->irq_registered[Q6V5_IRQ_READY])return ENODEV;
+	/* Asked, not inferred from the level's error: only the line's chip knows its source is unpublished. */
+	r=irq_get_irqchip_state(q6->irq[Q6V5_IRQ_READY],IRQCHIP_STATE_PUBLISHED,&published);
+	if(!r&&!published)return 0;
+	if(r&&r!=ENOTSUP)return r;
+	if((r=irq_get_irqchip_state(q6->irq[Q6V5_IRQ_READY],IRQCHIP_STATE_LINE_LEVEL,&ready))!=0)return r;
+	*running=ready;
+	return 0;
+}
+
+/* Ask a remote this system did not start to stop, as qcom_q6v5_request_stop() does for its own. */
+int qcom_q6v5_stop_previous(qcom_q6v5*q6,uint64_t timeout_ms){
+	uint32_t mask;
+	int r,t;
+	if(unlikely(!q6||q6->legacy_gpio||!q6->stop_state||q6->stop_bit>=32U))return EINVAL;
+	completion_reinit(&q6->stop_done);
+	mask=(uint32_t)BIT(q6->stop_bit);
+	if((r=qcom_smem_state_update_bits(q6->stop_state,mask,mask))!=0)return r;
+	r=wait_for_completion_timeout(&q6->stop_done,timeout_ms);
+	t=qcom_smem_state_update_bits(q6->stop_state,mask,0);
+	return r?:t;
+}

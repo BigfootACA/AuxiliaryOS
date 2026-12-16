@@ -40,6 +40,15 @@ static int qcom_pas_get_memory(qcom_pas*pas,unsigned index,uint64_t*physical,siz
 	return 0;
 }
 
+static int qcom_pas_region(qcom_pas*pas,unsigned index,uint64_t*physical,size_t*size){
+	return pas->region?pas->region(pas,index,physical,size):qcom_pas_get_memory(pas,index,physical,size);
+}
+
+static int qcom_pas_assign(qcom_pas*pas,uint64_t physical,size_t size,uint64_t*owners,
+	const qcom_scm_vmperm*perm,unsigned count){
+	return (pas->assign_mem?:qcom_scm_assign_mem)(physical,size,owners,perm,count);
+}
+
 int qcom_pas_init_memory(qcom_pas*pas){
 	int r;
 	if(unlikely(!pas||!pas->desc))return EINVAL;
@@ -95,7 +104,8 @@ int qcom_pas_unassign_memory(qcom_pas*pas){
 	if(!pas)return 0;
 	while(pas->assigned_count){
 		unsigned index=pas->assigned_count-1U;
-		r=qcom_scm_assign_mem(
+		r=qcom_pas_assign(
+			pas,
 			pas->region_assign_phys[index],
 			pas->region_assign_size[index],
 			&pas->region_assign_owners[index],
@@ -120,7 +130,7 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 	if(unlikely(!pas->desc->region_assign_count||pas->desc->region_assign_count>QCOM_PAS_MAX_ASSIGN_COUNT||pas->desc->region_assign_vmid>=64U))
 		return EINVAL;
 	for(unsigned index=0;index<pas->desc->region_assign_count;index++){
-		r=qcom_pas_get_memory(pas,pas->desc->region_assign_idx+index,&pas->region_assign_phys[index],&pas->region_assign_size[index]);
+		r=qcom_pas_region(pas,pas->desc->region_assign_idx+index,&pas->region_assign_phys[index],&pas->region_assign_size[index]);
 		if(r)goto fail;
 		pas->region_assign_owners[index]=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
 		count=0;
@@ -129,7 +139,8 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 		permissions[count++]=(qcom_scm_vmperm){
 			pas->desc->region_assign_vmid,QCOM_SCM_PERM_RW,
 		};
-		r=qcom_scm_assign_mem(
+		r=qcom_pas_assign(
+			pas,
 			pas->region_assign_phys[index],
 			pas->region_assign_size[index],
 			&pas->region_assign_owners[index],
@@ -461,6 +472,133 @@ static int qcom_pas_check_boot_dependency(qcom_pas*pas){
 	return 0;
 }
 
+static int qcom_pas_previous_left_running(qcom_pas*pas,bool*running){
+	*running=false;
+	/* These remotes have no ready signal by design; there is nothing to read. */
+	if(pas->desc->no_q6v5)return 0;
+	if(!pas->q6_initialized)return ENODEV;
+	return qcom_q6v5_left_running(&pas->q6v5,running);
+}
+
+static int qcom_pas_previous_stop(qcom_pas*pas){
+	return qcom_q6v5_stop_previous(&pas->q6v5,QCOM_PAS_STOP_TIMEOUT_MS);
+}
+
+static int qcom_pas_previous_shutdown(qcom_pas*pas,unsigned pas_id){
+	(void)pas;
+	return qcom_scm_pas_shutdown(pas_id);
+}
+
+static int qcom_pas_previous_release_smem(qcom_pas*pas){
+	return pas->desc->smem_host_id?qcom_smem_bust_hwspin_lock_by_host(pas->desc->smem_host_id):0;
+}
+
+static const qcom_pas_previous_ops qcom_pas_previous_hardware={
+	.left_running=qcom_pas_previous_left_running,
+	.stop=qcom_pas_previous_stop,
+	.shutdown=qcom_pas_previous_shutdown,
+	.release_smem=qcom_pas_previous_release_smem,
+};
+
+/* As qcom_pas_stop(): a remote still decrypting refuses its shutdown with EINVAL for a while. */
+static int qcom_pas_previous_shutdown_main(qcom_pas*pas,const qcom_pas_previous_ops*ops){
+	int r=ops->shutdown(pas,pas->desc->pas_id);
+	for(unsigned retry=0;r==EINVAL&&pas->desc->decrypt_shutdown&&retry<QCOM_PAS_DECRYPT_RETRIES;retry++){
+		task_msleep(QCOM_PAS_DECRYPT_RETRY_MS);
+		r=ops->shutdown(pas,pas->desc->pas_id);
+	}
+	return r;
+}
+
+/*
+ * A previous system that loaded the remote assigned its non-shared regions
+ * to the remote's VM, so HLOS alone no longer owns them and assigning them
+ * from HLOS is refused. Their owner is known: give them back. TZ refuses
+ * (EINVAL) a region the VM does not own, as after a cold boot; that one is
+ * already HLOS's. A shared region's owner set is not known here (see
+ * qcom_pas_assign_memory()).
+ */
+static int qcom_pas_reclaim_previous(qcom_pas*pas){
+	const qcom_scm_vmperm hlos={.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RW};
+	unsigned reclaimed=0;
+	int r;
+	if(!pas->desc->region_assign_idx||pas->desc->region_assign_shared||pas->assigned_count)return 0;
+	if(unlikely(!pas->desc->region_assign_count||pas->desc->region_assign_count>QCOM_PAS_MAX_ASSIGN_COUNT||
+		pas->desc->region_assign_vmid>=64U))return EINVAL;
+	for(unsigned index=0;index<pas->desc->region_assign_count;index++){
+		uint64_t physical,owners=UINT64_C(1)<<pas->desc->region_assign_vmid;
+		size_t size;
+		if((r=qcom_pas_region(pas,pas->desc->region_assign_idx+index,&physical,&size))!=0)return r;
+		r=qcom_pas_assign(pas,physical,size,&owners,&hlos,1);
+		if(r==EINVAL)continue;
+		if(r)return r;
+		reclaimed++;
+	}
+	if(reclaimed)dev_info(pas->dev,"took back %u memory-region(s) a previous system left with PAS %u",
+		reclaimed,pas->desc->pas_id);
+	return 0;
+}
+
+/*
+ * A remote that a previous system (one that jumped here) left running still
+ * raises ready; a cold boot's does not. Stop it the way a subsystem restart
+ * does before anything is loaded: authenticating over a running image keeps
+ * the CPU in the SMC until the watchdog bites. Nothing is loaded while that
+ * cannot be told, or while an image the previous system left is not shut
+ * down; a shutdown that failed stays pending for the next load. The SMEM
+ * lock is released as after a crash, and regions with a known owner are
+ * taken back once.
+ */
+int qcom_pas_stop_previous(qcom_pas*pas){
+	const qcom_pas_previous_ops*ops=pas->previous_ops?:&qcom_pas_previous_hardware;
+	int r;
+	if(!pas->previous_main_pending&&!pas->previous_dtb_pending){
+		bool running=false;
+		if((r=ops->left_running(pas,&running))!=0){
+			pas->previous_main_pending=true;
+			pas->previous_dtb_pending=pas->desc->dtb_pas_id!=0;
+			dev_err(pas->dev,"cannot tell whether a previous system left PAS %u running: %s; not loading",
+				pas->desc->pas_id,strerror(r));
+			return r;
+		}
+		if(running){
+			dev_info(pas->dev,"PAS %u was left running by a previous system; stopping it before loading",
+				pas->desc->pas_id);
+			pas->previous_main_pending=true;
+			pas->previous_dtb_pending=pas->desc->dtb_pas_id!=0;
+			if((r=ops->stop(pas))!=0)dev_warn(pas->dev,"PAS %u stop handshake failed: %s; shutting it down regardless",
+				pas->desc->pas_id,strerror(r));
+		}
+	}
+	if(pas->previous_main_pending){
+		if((r=qcom_pas_previous_shutdown_main(pas,ops))!=0){
+			dev_err(pas->dev,"PAS %u left running cannot be shut down: %s; not loading",
+				pas->desc->pas_id,strerror(r));
+			return r;
+		}
+		pas->previous_main_pending=false;
+		if((r=ops->release_smem(pas))!=0)
+			dev_warn(pas->dev,"PAS %u SMEM lock release failed: %s",pas->desc->pas_id,strerror(r));
+	}
+	if(pas->previous_dtb_pending){
+		if((r=ops->shutdown(pas,pas->desc->dtb_pas_id))!=0){
+			dev_err(pas->dev,"DTB PAS %u left running cannot be shut down: %s; not loading",
+				pas->desc->dtb_pas_id,strerror(r));
+			return r;
+		}
+		pas->previous_dtb_pending=false;
+	}
+	if(!pas->previous_reclaimed){
+		if((r=qcom_pas_reclaim_previous(pas))!=0){
+			dev_err(pas->dev,"PAS %u memory a previous system assigned cannot be taken back: %s; not loading",
+				pas->desc->pas_id,strerror(r));
+			return r;
+		}
+		pas->previous_reclaimed=true;
+	}
+	return 0;
+}
+
 int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	const firmware*dtb=NULL;
@@ -470,6 +608,7 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 		return EBUSY;
 	if((r=qcom_pas_lock_boot(pas))!=0)return r;
 	if((r=qcom_pas_check_boot_dependency(pas))!=0)goto unlock;
+	if((r=qcom_pas_stop_previous(pas))!=0)goto unlock;
 	if((r=qcom_pas_map_memory(pas))!=0)goto unlock;
 	if(!pas->assigned_count&&(r=qcom_pas_assign_memory(pas))!=0)goto unlock;
 	pas->firmware=fw;

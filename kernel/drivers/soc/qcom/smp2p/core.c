@@ -308,8 +308,13 @@ int smp2p_irq_get_irqchip_state(
 	smp2p_entry*entry=data?data->chip_data:NULL;
 	uint32_t value;
 	uintn_t flags;
-	if(unlikely(!entry||!state||which!=IRQCHIP_STATE_LINE_LEVEL||data->hwirq>=32U))
-		return EINVAL;
+	if(unlikely(!entry||!state||data->hwirq>=32U))return EINVAL;
+	/* The remote publishes its entry when it starts: until then it has raised nothing. */
+	if(which==IRQCHIP_STATE_PUBLISHED){
+		*state=__atomic_load_n(&entry->value,__ATOMIC_ACQUIRE)!=NULL;
+		return 0;
+	}
+	if(unlikely(which!=IRQCHIP_STATE_LINE_LEVEL))return EINVAL;
 	if(!entry->value)return ENODEV;
 	flags=spinlock_lock_irqsave(&entry->lock);
 	value=smp2p_read_le32(entry->value);

@@ -78,6 +78,8 @@ int smsm_irq_get_irqchip_state(
 ){
 	smsm_entry*entry=data?data->chip_data:NULL;
 	uint32_t value;
+	/* SMSM bits are fixed in the shared state: they always exist. */
+	if(which==IRQCHIP_STATE_PUBLISHED)return ENOTSUP;
 	if(unlikely(!entry||!state||which!=IRQCHIP_STATE_LINE_LEVEL||data->hwirq>=SMSM_STATE_BITS))
 		return EINVAL;
 	if(!entry->remote_state)return ENODEV;

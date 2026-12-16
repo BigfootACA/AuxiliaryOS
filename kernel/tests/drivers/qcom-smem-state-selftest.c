@@ -496,9 +496,13 @@ static int smp2p_state_cases(void){
 	state=true;
 	check(irq_get_irqchip_state(fixture->irq,IRQCHIP_STATE_PENDING,&state)==EINVAL&&state,
 		"unsupported IRQ chip states are rejected without changing the output");
+	check(!irq_get_irqchip_state(fixture->irq,IRQCHIP_STATE_PUBLISHED,&state)&&state,
+		"a published inbound entry is reported as published");
 	fixture->entry.value=NULL;
 	check(irq_get_irqchip_state(fixture->irq,IRQCHIP_STATE_LINE_LEVEL,&state)==ENODEV&&state,
 		"an unpublished inbound entry is not reported as a low line");
+	check(!irq_get_irqchip_state(fixture->irq,IRQCHIP_STATE_PUBLISHED,&state)&&!state,
+		"but it is reported as not published, a separate question");
 	fixture->entry.value=fixture->inbound+SMP2P_ENTRY_VALUE_OFFSET(0);
 	bad.chip_data=&fixture->entry;
 	check(smp2p_irq_get_irqchip_state(&bad,IRQCHIP_STATE_LINE_LEVEL,&state)==EINVAL,

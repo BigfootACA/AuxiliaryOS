@@ -75,6 +75,8 @@ typedef struct qcom_pas_data{
 	bool no_q6v5;
 }qcom_pas_data;
 
+struct qcom_pas_previous_ops;
+
 typedef struct qcom_pas{
 	device*dev;
 	const qcom_pas_data*desc;
@@ -127,7 +129,26 @@ typedef struct qcom_pas{
 	bool supply_binding;
 	bool keep_proxy_regulators_on;
 	bool boot_lock_held;
+	/* NULL: the hardware steps of qcom_pas_stop_previous(). */
+	const struct qcom_pas_previous_ops*previous_ops;
+	/* NULL: qcom_scm_assign_mem() and the DT memory-region; tests replace them. */
+	int(*assign_mem)(uint64_t physical,size_t size,uint64_t*owners,
+		const qcom_scm_vmperm*perm,unsigned count);
+	int(*region)(struct qcom_pas*pas,unsigned index,uint64_t*physical,size_t*size);
+	/* A previous system's image this system has yet to shut down. */
+	bool previous_main_pending;
+	bool previous_dtb_pending;
+	/* Regions a previous system left with the remote were taken back. */
+	bool previous_reclaimed;
 }qcom_pas;
+
+/* The hardware steps that stop a remote a previous system left running; tests replace them. */
+typedef struct qcom_pas_previous_ops{
+	int(*left_running)(qcom_pas*pas,bool*running);
+	int(*stop)(qcom_pas*pas);
+	int(*shutdown)(qcom_pas*pas,unsigned pas_id);
+	int(*release_smem)(qcom_pas*pas);
+}qcom_pas_previous_ops;
 
 extern int qcom_pas_init_memory(qcom_pas*pas);
 extern int qcom_pas_map_memory(qcom_pas*pas);
@@ -142,6 +163,7 @@ extern void qcom_pas_disable_resources(qcom_pas*pas);
 extern void qcom_pas_handover(qcom_q6v5*q6);
 extern void qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped);
 extern void qcom_pas_release_metadata(remoteproc*rproc);
+extern int qcom_pas_stop_previous(qcom_pas*pas);
 extern int qcom_pas_load(remoteproc*rproc,const firmware*fw);
 extern int qcom_pas_start(remoteproc*rproc);
 extern of_match qcom_pas_matches[];

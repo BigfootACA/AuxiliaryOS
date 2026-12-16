@@ -65,6 +65,12 @@ typedef enum irqchip_irq_state{
 	IRQCHIP_STATE_ACTIVE,
 	IRQCHIP_STATE_MASKED,
 	IRQCHIP_STATE_LINE_LEVEL,
+	/*
+	 * Whether a line's source exists yet: a virtual line (an SMP2P entry)
+	 * has none until its remote publishes it, and its level cannot be read
+	 * before. Chips whose lines always exist do not answer (ENOTSUP).
+	 */
+	IRQCHIP_STATE_PUBLISHED,
 }irqchip_irq_state;
 
 #if defined(HAVE_bool)
