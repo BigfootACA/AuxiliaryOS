@@ -533,6 +533,33 @@ static bool qcom_scm_dload_downstream_dt_tests(void){
 			fixture.calls[2][0]==qcom_scm_dload_smc_id(QCOM_SCM_SVC_IO,QCOM_SCM_IO_READ),
 			"downstream tuple selects verified TCSR over BOOT fallback");
 	}
+	{
+		static const char pshold_names[]="pshold\0tcsr-boot-misc-detect";
+		fdt32_t pshold_reg[]={
+			cpu_to_fdt32(0x004ab000),cpu_to_fdt32(0x1000),
+			cpu_to_fdt32(0x01fd3000),cpu_to_fdt32(0x1000),
+		};
+		int pshold_soc=fdt_path_offset(tree,"/soc");
+		int pshold=fdt_add_subnode(tree,pshold_soc,"qcom,pshold@4ab000");
+		fdt_setprop_string(tree,pshold,"compatible","qcom,pshold");
+		fdt_setprop_string(tree,pshold,"status","disabled");
+		fdt_setprop(tree,pshold,"reg",pshold_reg,sizeof(pshold_reg));
+		fdt_setprop(tree,pshold,"reg-names",pshold_names,sizeof(pshold_names));
+		node=fdt_path_offset(tree,"/scm");
+		fdt_delprop(tree,node,"qcom,dload-mode");
+		dev.of=(of_node){.fdt=&tree,.node=node};
+		scm=(qcom_scm_state){.dev=&dev};
+		success&=check(!qcom_scm_find_dload_address(&scm)&&!scm.dload_address,
+			"ignore disabled qcom,pshold fallback node");
+		pshold=fdt_path_offset(tree,"/soc/qcom,pshold@4ab000");
+		fdt_setprop_string(tree,pshold,"status","okay");
+		node=fdt_path_offset(tree,"/scm");
+		dev.of=(of_node){.fdt=&tree,.node=node};
+		scm=(qcom_scm_state){.dev=&dev};
+		success&=check(!qcom_scm_find_dload_address(&scm)&&
+			scm.dload_address==0x01fd3000U,
+			"resolve downstream tcsr-boot-misc-detect from qcom,pshold");
+	}
 	free(blob);
 	return check(success,"downstream one-cell dload tuple validation");
 }

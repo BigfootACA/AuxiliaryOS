@@ -25,6 +25,27 @@ static int qcom_scm_dload_dt_fail(qcom_scm_state*scm,int error){
 	return error;
 }
 
+static int qcom_scm_find_pshold_dload_address(qcom_scm_state*scm,fdt tree){
+	int offset=-1;
+	while((offset=fdt_node_offset_by_compatible(tree,offset,"qcom,pshold"))>=0){
+		of_node pshold={.fdt=scm->dev->of.fdt,.node=offset};
+		uint64_t resource_base,size;
+		int index;
+		if(!of_is_enabled(&pshold))continue;
+		index=fdt_stringlist_search(tree,offset,"reg-names","tcsr-boot-misc-detect");
+		if(index<0)continue;
+		if(of_address_to_resource(&pshold,(unsigned)index,&resource_base,&size)!=0)
+			return qcom_scm_dload_dt_fail(scm,ENODEV);
+		if(!resource_base||size<sizeof(uint32_t)||
+			resource_base%sizeof(uint32_t)||
+			resource_base>UINT64_MAX-(sizeof(uint32_t)-1U))
+			return qcom_scm_dload_dt_fail(scm,ERANGE);
+		scm->dload_address=resource_base;
+		return 0;
+	}
+	return 0;
+}
+
 int qcom_scm_find_dload_address(qcom_scm_state*scm){
 	of_phandle_args args;
 	fdt tree;
@@ -38,7 +59,8 @@ int qcom_scm_find_dload_address(qcom_scm_state*scm){
 	tree=of_node_get_fdt(&scm->dev->of);
 	if(!tree)return 0;
 	property=fdt_getprop(tree,scm->dev->of.node,"qcom,dload-mode",&length);
-	if(!property&&length==-FDT_ERR_NOTFOUND)return 0;
+	if(!property&&length==-FDT_ERR_NOTFOUND)
+		return qcom_scm_find_pshold_dload_address(scm,tree);
 	if(!property||length!=2*(int)sizeof(fdt32_t))
 		return qcom_scm_dload_dt_fail(scm,EINVAL);
 	r=of_parse_phandle_with_fixed_args(&scm->dev->of,"qcom,dload-mode",1,0,&args);
