@@ -25,6 +25,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
+#include<kernel/task/wait-event.h>
 
 #define REMOTEPROC_MAX_FIRMWARE_DEFERS 2U
 #define REMOTEPROC_MAX_STOP_FAILURES 3U
@@ -32,6 +33,8 @@
 static spinlock registry_lock;
 static remoteproc*processors;
 static unsigned next_remoteproc_index;
+static wait_queue autoboot_waitq=wait_queue_initiator("remoteproc-autoboot");
+static bool autoboot_released;
 #ifdef CONFIG_FULL_SELFTEST
 static void(*remoteproc_sysfs_store_hook)(remoteproc*,remoteproc_sysfs_store,void*);
 static void*remoteproc_sysfs_store_hook_arg;
@@ -978,11 +981,25 @@ static int remoteproc_wait_firmware(remoteproc*rproc,bool storage){
 	return firmware_wait_cancelable(
 		storage,&rproc->firmware_cancel,remoteproc_firmware_wait_available,rproc
 	);
+
+void remoteproc_autoboot_release(void){
+	__atomic_store_n(&autoboot_released,true,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&autoboot_waitq);
 }
 
 static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
 	bool reported=false;
+	device_trace_probe(rproc->dev,"remoteproc-wait-probe");
+	int r=wait_event(
+		&autoboot_waitq,
+		__atomic_load_n(&autoboot_released,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&rproc->removing,__ATOMIC_ACQUIRE)
+	);
+	if(r||__atomic_load_n(&rproc->removing,__ATOMIC_ACQUIRE)){
+		complete_all(&rproc->autoboot_done);
+		return r;
+	}
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
 	int r=remoteproc_wait_firmware(rproc,false);
 	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
@@ -1085,6 +1102,8 @@ int remoteproc_unregister(remoteproc*rproc){
 	mutex_unlock(&rproc->operation_lock);
 	if(rproc->autoboot_pending){
 		rproc->autoboot_pending=false;
+		wait_queue_wake_all(&autoboot_waitq);
+		wait_queue_wake_all(&autoboot_waitq);
 		do{
 			join_result=wait_for_completion(&rproc->autoboot_done);
 		}while(join_result==EINTR);

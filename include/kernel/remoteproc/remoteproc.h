@@ -153,6 +153,7 @@ extern int remoteproc_init(
 	const char*firmware_name,void*private,bool auto_boot
 );
 extern int remoteproc_register(remoteproc*rproc);
+extern void remoteproc_autoboot_release(void);
 extern remoteproc*remoteproc_get_by_device(device*dev);
 extern void remoteproc_put(remoteproc*rproc);
 /*

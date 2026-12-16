@@ -38,6 +38,7 @@
 #include<kernel/soc/watchdog.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/remoteproc/remoteproc.h>
 #include<kernel/firmware/acpi-input.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
@@ -288,6 +289,7 @@ static int kernel_init_task(void*arg){
 	 * probe pass; converge deferred devices before the boot inventory. */
 	device_schedule_deferred_probe();
 	device_flush_deferred_probe();
+	remoteproc_autoboot_release();
 	initdata_run_probe_init();
 	kernel_boot_state("completed");
 	__atomic_store_n(&boot_completed_ms,timer_read_milliseconds(),__ATOMIC_RELEASE);
