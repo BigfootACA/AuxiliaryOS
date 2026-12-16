@@ -180,7 +180,8 @@ static int qcom_gcc_probe(device*dev){
 					errno=0;
 				}
 			}
-			gdsc->domain=(power_domain){.name=desc->name,.id=id,.ops=&qcom_gdsc_ops,.private=gdsc};
+			gdsc->domain=(power_domain){.name=desc->name,.id=id,.ops=&qcom_gdsc_ops,.private=gdsc,
+				.flags=desc->flags&QCOM_GDSC_CLEAR_BOOT_RETENTION?POWER_DOMAIN_CYCLE_DISCARDS_STATE:0};
 			data->domain_slots[id]=&gdsc->domain;
 		}
 		for(unsigned id=0;id<profile->num_gdscs;id++){

@@ -24,6 +24,8 @@ typedef union of_node of_node;
 
 #define POWER_DOMAIN_MAX_PARENTS 4U
 #define POWER_DOMAIN_ALWAYS_ON BIT(0)
+/* Cycling the domain off and on discards the state a previous system left in its devices. */
+#define POWER_DOMAIN_CYCLE_DISCARDS_STATE BIT(1)
 #define POWER_DOMAIN_PERFORMANCE_MAX UINT32_MAX
 
 struct power_domain_ops{

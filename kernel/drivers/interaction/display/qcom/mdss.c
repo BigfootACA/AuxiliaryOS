@@ -1553,6 +1553,45 @@ static int mdss_acquire_power(qcom_mdss*mdss){
 	return 0;
 }
 
+/*
+ * Without a core reset in DT, a previous system can leave a retained
+ * command pipeline even with no scanout, which stalls the first frame.
+ * Where cycling the core domain discards that state, do it once, after
+ * quiescing the panel and dropping the boot hold, before the first flush.
+ */
+static int mdss_drop_retained_core(qcom_mdss*mdss){
+	int r;
+	if(mdss->reset||mdss->firmware_scanout||!mdss->gdsc_on||
+	   !(mdss->gdsc->domain->flags&POWER_DOMAIN_CYCLE_DISCARDS_STATE))return 0;
+	mdss_disable_clocks(mdss);
+	power_domain_boot_handoff_complete(mdss->dev);
+	if((r=power_domain_power_off(mdss->gdsc))!=0)return r;
+	mdss->gdsc_on=false;
+	if((r=power_domain_power_on(mdss->gdsc))!=0)return r;
+	mdss->gdsc_on=true;
+	dev_dbg(mdss->dev,"cycled the core domain to discard state a previous system retained");
+	return 0;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+/* The probe step above, on the power a probe of dev holds. */
+int qcom_mdss_retained_core_selftest(device*dev,power_domain_handle*gdsc,reset_control*reset,
+	uint32_t scanout,bool*gdsc_on){
+	qcom_mdss*mdss=zalloc(sizeof(*mdss));
+	int r;
+	if(!mdss)return ENOMEM;
+	mdss->dev=dev;
+	mdss->gdsc=gdsc;
+	mdss->gdsc_on=gdsc!=NULL;
+	mdss->reset=reset;
+	mdss->firmware_scanout=scanout;
+	r=mdss_drop_retained_core(mdss);
+	*gdsc_on=mdss->gdsc_on;
+	free(mdss);
+	return r;
+}
+#endif
+
 static int qcom_mdss_probe(device*dev){
 	qcom_mdss*mdss;
 	device_mem*mdp;
@@ -1615,6 +1654,7 @@ static int qcom_mdss_probe(device*dev){
 		if(!mdss->firmware_wq){r=errno?:ENOMEM;goto fail;}
 		dev_dbg(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
 	}else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
+	if((r=mdss_drop_retained_core(mdss))!=0)goto fail;
 	if(mdss->reset&&!mdss->firmware_scanout){
 		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
 		if((r=display_remove_firmware_framebuffers(dev))!=0)goto fail;
