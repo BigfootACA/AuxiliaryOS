@@ -349,7 +349,7 @@ static int novatek_vis_probe(spi_device *spi, const spi_device_id *id)
 	any_on    = (v_vsel > 0 || v_0p8 > 0 || v_1p8 > 0 || v_rst > 0 || v_xtal > 0);
 
 	if (rails_on && ctrl_idle) {
-		dev_info(dev, "novatek,vis-display: analog bypass already active (vsel=%d 0p8=%d 1p8=%d rst=%d xtal=%d)",
+		dev_dbg(dev, "novatek,vis-display: analog bypass already active (vsel=%d 0p8=%d 1p8=%d rst=%d xtal=%d)",
 			 v_vsel, v_0p8, v_1p8, v_rst, v_xtal);
 	} else {
 		if (any_on) {
@@ -384,7 +384,7 @@ static int novatek_vis_probe(spi_device *spi, const spi_device_id *id)
 			goto fail;
 		msleep(11);
 
-		dev_info(dev, "novatek,vis-display: %s analog bypass rails (init vsel=%d 0p8=%d 1p8=%d rst=%d xtal=%d)",
+		dev_dbg(dev, "novatek,vis-display: %s analog bypass rails (init vsel=%d 0p8=%d 1p8=%d rst=%d xtal=%d)",
 			 any_on ? "power-cycled" : "enabled",
 			 v_vsel, v_0p8, v_1p8, v_rst, v_xtal);
 	}

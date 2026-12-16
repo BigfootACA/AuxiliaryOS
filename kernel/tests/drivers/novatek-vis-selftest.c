@@ -40,6 +40,17 @@ struct vis_fixture {
 static struct vis_fixture *retained;
 static unsigned int passed, failed;
 
+static int info_diagnostic_record(const log_record_info *record, void *data)
+{
+	bool *found = data;
+
+	if (record->level < LOG_DEBUG &&
+	    (strstr(record->message, "analog bypass already active (vsel=") ||
+	     strstr(record->message, "analog bypass rails (init vsel=")))
+		*found = true;
+	return 0;
+}
+
 static void check(bool good, const char *message)
 {
 	if (good)
@@ -291,7 +302,10 @@ static void gate_cases(struct vis_fixture *f)
 static int novatek_vis_selftest(void)
 {
 	struct vis_fixture *f;
-	int r, cleanup = 0;
+	log_state state;
+	size_t count, lost;
+	bool info_diagnostics = false;
+	int r, cleanup = 0, log_r;
 
 	if (retained)
 		return EBUSY;
@@ -299,6 +313,7 @@ static int novatek_vis_selftest(void)
 	if (!f)
 		return ENOMEM;
 	passed = failed = 0;
+	log_state_get(&state);
 	r = fixture_tree(f);
 	if (!r)
 		r = add_chip(f, &f->gpio, "/gpio", "vis-test-gpio");
@@ -317,6 +332,9 @@ static int novatek_vis_selftest(void)
 	if (r)
 		goto out;
 	gate_cases(f);
+	log_r = log_records_after(state.next_sequence - 1, true, 256,
+				  info_diagnostic_record, &info_diagnostics, &count, &lost, NULL);
+	check(!log_r && !lost && !info_diagnostics, "raw VIS GPIO diagnostics stay below INFO");
 	for (unsigned int i = 0; i < 2 && !cleanup; i++)
 		if (f->vis[i].registered)
 			cleanup = spi_unregister_device(&f->vis[i]);
