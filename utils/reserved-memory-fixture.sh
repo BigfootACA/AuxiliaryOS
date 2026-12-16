@@ -157,3 +157,10 @@ while [ "$i" -lt 65 ]; do
 	fdtput -t x "$tree" "/reserved-memory/$name" alloc-ranges 0 71100000 0 100000
 	i=$((i + 1))
 done
+fdtput -p -c "$tree" /reserved-memory/efi-exact@ffffd000
+fdtput -t x "$tree" /reserved-memory/efi-exact@ffffd000 size 0 1000
+fdtput -t x "$tree" /reserved-memory/efi-exact@ffffd000 alloc-ranges 0 ffffd000 0 1000
+fdtput "$tree" /reserved-memory/efi-exact@ffffd000 no-map
+fdtput -p -c "$tree" /reserved-memory/efi-anywhere
+fdtput -t x "$tree" /reserved-memory/efi-anywhere size 0 1000
+fdtput "$tree" /reserved-memory/efi-anywhere no-map

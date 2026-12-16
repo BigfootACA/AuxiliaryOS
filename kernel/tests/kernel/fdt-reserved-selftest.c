@@ -23,6 +23,8 @@
 #include<libfdt.h>
 #ifdef __aarch64__
 #include<mmu.h>
+#include<efi/efi_spec.h>
+#include<kernel/firmware/efi-rt.h>
 #endif
 
 static unsigned passed,failed;
@@ -36,6 +38,10 @@ static int reserved_tree(fdt tree,unsigned cells,size_t capacity);
 static void check(bool success,const char*description);
 #ifdef __aarch64__
 static bool early_remap_owned,early_remap_sparse,early_remap_accounted,early_remap_released;
+static bool pl011_policy,pl011_direct;
+static bool efi_alias_mapped,efi_exact_policy,efi_fixture_ready;
+static uintn_t efi_exact_alias[4];
+static efi_memory_descriptor efi_fixture_map[2];
 static void early_fdt_remap(memory_map*item);
 static const struct {
 	const char*path;
@@ -73,6 +79,53 @@ static uintn_t fixture_memory_end(void){
 	return end>UINTN_MAX?0:(uintn_t)end;
 }
 
+#ifdef __aarch64__
+static bool fixture_bank_overlap(uint64_t base,uint64_t size){
+	uint64_t ram_base,ram_size;
+	if(!size||base>UINT64_MAX-size)return false;
+	for(int i=0;fdt_get_memory(fdt_address,i,&ram_base,&ram_size);i++)
+		if(ram_size&&ram_base<base+size&&base<ram_base+ram_size)return true;
+	return false;
+}
+#endif
+
+#ifdef __aarch64__
+static bool install_efi_ram_fixture(void){
+	efi_memory_descriptor*m=efi_fixture_map;
+	if(!fdt_phy_address)return false;
+	uintn_t phys=(uintn_t)fdt_phy_address;
+	size_t off=phys%PAGE_SIZE;
+	size_t size=fdt_totalsize(fdt_address);
+	void*alias=vmap_phys(round_down(phys,PAGE_SIZE),
+		round_up(off+size,PAGE_SIZE),MEM_RESERVED,
+		(memory_map_flags){.num=MEM_FLAG_RW});
+	if(!alias)return false;
+	fdt tree=(uint8_t*)alias+off;
+	int node=fdt_path_offset(tree,"/memory@40000000");
+	if(node<0)node=fdt_path_offset(tree,"/memory");
+	fdt64_t mem[]={cpu_to_fdt64(0x40000000),cpu_to_fdt64(0xbfffd000)};
+	bool ok=node>=0&&!fdt_setprop(tree,node,"reg",mem,sizeof(mem));
+	vfree(alias);
+	if(!ok)return false;
+	memzero(m,ARRAYLEN(efi_fixture_map)*sizeof(*m));
+	m[0].type=efi_mmio;
+	m[0].physical_start.uintn=PL011_PHYS;
+	m[0].pages=1;
+	m[1].type=efi_conventional_memory;
+	m[1].physical_start.uintn=0xffffd000ULL;
+	m[1].pages=3;
+	m[1].attribute=EFI_MEMORY_WB;
+	efi_rt.map=(efi_boot_mem_map){
+		.map=m,.map_size=2*sizeof(*m),
+		.desc_size=sizeof(*m),.desc_ver=1,
+	};
+	efi_rt.map_valid=true;
+	efi_rt.map_expected=false;
+	efi_fixture_ready=true;
+	return true;
+}
+#endif
+
 static void early_mapping(cmdline_argument*argument){
 	const char*paths[EARLY_TARGETS]={
 		"/reserved-memory/nomap@70000001",
@@ -83,6 +136,9 @@ static void early_mapping(cmdline_argument*argument){
 	(void)argument;
 	memory_map item;
 	if(early_enabled&&fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL)){
+#ifdef __aarch64__
+		(void)install_efi_ram_fixture();
+#endif
 		/* a driver that claims its pools before the reclaim */
 		of_node pool={.fdt=&fdt_address,.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000")};
 		(void)of_reserved_memory_claim(&pool);
@@ -121,6 +177,15 @@ static void early_mapping(cmdline_argument*argument){
 	}
 	disjoint_mapped=mm_map_kernel_phy_block(0x50011000,PAGE_SIZE,MEM_RESERVED,flags)
 		==mm_phys_to_virt(0x50011000);
+	efi_exact_policy=mm_fdt_range_nomap(0xffffd000ULL,PAGE_SIZE);
+	mem_type efi_types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
+	for(size_t i=0;i<ARRAYLEN(efi_types);i++)
+		efi_exact_alias[i]=mm_map_kernel_phy_mem(0xffffd000ULL,PAGE_SIZE,efi_types[i],flags);
+	efi_alias_mapped=mm_map_kernel_phy_block(0xfffff000ULL,PAGE_SIZE,MEM_RESERVED,flags)
+		==mm_phys_to_virt(0xfffff000ULL);
+	uint8_t pl011_level;
+	pl011_policy=mm_fdt_range_nomap(PL011_PHYS,PAGE_SIZE);
+	pl011_direct=mmu_lookup_map(mm_phys_to_virt(PL011_PHYS),&pl011_level)!=NULL;
 #endif
 }
 
@@ -336,14 +401,45 @@ static void boot_reservations(void){
 	check(early_policy[0]&&early_policy[1],"early no-map policy covers static and exact dynamic ranges");
 	check(!early_policy[2]&&!early_policy[3],
 	      "unrestricted no-map requests keep direct mappings for allocator exclusion");
-	int exact=fdt_path_offset(fdt_address,"/reserved-memory/exact@74000000");
+	check(!pl011_policy,"a wide no-map window does not cover MMIO addresses");
+	check(pl011_direct&&mmu_lookup_map(mm_phys_to_virt(PL011_PHYS),&early_level),
+	      "early PL011 MMIO mapping remains direct under a wide no-map window");
+	check(efi_fixture_ready&&!fixture_bank_overlap(0xffffd000ULL,PAGE_SIZE)&&
+	      !fixture_bank_overlap(0xfffff000ULL,PAGE_SIZE),
+	      "EFI-only RAM pages are absent from DT memory banks");
+	check(efi_alias_mapped,"establish an early direct alias on EFI-only RAM");
+	int efi_exact=fdt_path_offset(fdt_address,"/reserved-memory/efi-exact@ffffd000");
 	memory_map placement;
+	check(efi_exact_policy,"EFI conventional RAM enables exact no-map policy");
+	check(efi_exact>=0&&!mm_fdt_reserved_map(fdt_address,efi_exact,0,&placement)&&
+	      placement.base==0xffffd000ULL&&placement.size==PAGE_SIZE&&
+	      placement.flags.bits.nomap,
+	      "the EFI exact no-map window resolves at its allocator placement");
+	bool efi_exact_kept=efi_exact_policy;
+	for(size_t i=0;i<ARRAYLEN(efi_exact_alias);i++){
+		uintn_t va=efi_exact_alias[i];
+		if(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END||
+		   !mmu_lookup_map(va,&early_level))efi_exact_kept=false;
+		else vfree((void*)(uintptr_t)round_down(va,PAGE_SIZE));
+		efi_exact_alias[i]=0;
+	}
+	check(efi_exact_kept,"an exact alloc-ranges window keeps the early caller's alias on EFI RAM");
+	check(!mmu_lookup_map(mm_phys_to_virt(0xffffd000ULL),&early_level),
+	      "the EFI exact no-map reservation removes the linear alias");
+	int exact=fdt_path_offset(fdt_address,"/reserved-memory/exact@74000000");
 	check(!mm_fdt_reserved_map(fdt_address,exact,0,&placement)&&placement.base==0x74000000&&
 	      placement.size==0x400000&&placement.flags.bits.nomap,
 	      "explicit early aliases leave the exact no-map window available");
-	exact=fdt_path_offset(fdt_address,"/reserved-memory/exact@c2000000");
-	check(!mm_fdt_reserved_map(fdt_address,exact,0,&placement)&&
-	      placement.base==0xc2000000&&placement.size==0x400000&&
+	bool exact_kept=early_policy[1];
+	for(size_t i=0;i<ARRAYLEN(early_alias[1]);i++){
+		uintn_t va=early_alias[1][i];
+		if(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END||
+		   !mmu_lookup_map(va,&early_level))exact_kept=false;
+	}
+	check(exact_kept,"an exact alloc-ranges window keeps the early caller's alias");
+	exact = fdt_path_offset(fdt_address, "/reserved-memory/exact@c2000000");
+	check(!mm_fdt_reserved_map(fdt_address, exact, 0, &placement) &&
+	      placement.base == 0xc2000000 && placement.size == 0x400000 &&
 	      placement.flags.bits.nomap,
 	      "the fixed dynamic window resolves at its allocator placement");
 	check(disjoint_mapped,"establish the second disjoint early direct alias");
@@ -353,6 +449,13 @@ static void boot_reservations(void){
 		      placement.base==direct_cases[i].expected,
 		      "dynamic no-map placement skips early direct aliases");
 	}
+	int efi_node=fdt_path_offset(fdt_address,"/reserved-memory/efi-anywhere");
+	check(efi_node>=0&&!mm_fdt_reserved_map(fdt_address,efi_node,0,&placement)&&
+	      placement.base==0xffffe000ULL&&placement.size==PAGE_SIZE&&
+	      placement.flags.bits.nomap,
+	      "an unrestricted no-map reservation skips an EFI-only direct alias");
+	check(mmu_lookup_map(mm_phys_to_virt(0xfffff000ULL),&early_level),
+	      "the EFI-only early direct alias stays mapped after an unrestricted no-map reservation");
 	for(size_t target=0;target<EARLY_TARGETS;target++){
 		for(size_t i=0;i<ARRAYLEN(early_alias[target]);i++){
 			uintn_t alias_va=early_alias[target][i];

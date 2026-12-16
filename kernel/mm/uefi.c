@@ -79,6 +79,12 @@ static bool convert_type(efi_memory_type type,mem_type*out,char**tag){
 	}
 }
 
+static bool efi_memory_is_ram(efi_memory_type type){
+	mem_type mapped;
+	char*tag=NULL;
+	return convert_type(type,&mapped,&tag)&&mapped==MEM_AVAILABLE;
+}
+
 /*
  * The loader places the kernel image in loader memory, so keeping that memory
  * reserved against live DMA must not cover the image itself. A reservation
@@ -279,6 +285,28 @@ void mm_scan_memory_uefi(void){
 		PANIC_IF(pending&&r,"PCI DMA not stopped: cannot import EFI memory reservation (%d)",r);
 	}
 	if(pending)mm_phy_map_sort();
+}
+
+bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
+	uint64_t start,uint64_t length){
+	efi_memory_descriptor*d;
+	uint64_t end,limit;
+	if(!size||!length||base>UINT64_MAX-size||start>UINT64_MAX-length)return false;
+	if(!efi_rt.map_valid||!efi_rt.map.map||!efi_rt.map.desc_size)return false;
+	end=base+size,limit=start+length;
+	FOREACH_MAP(d,&efi_rt.map){
+		uint64_t ram_base,ram_size,ram_end,low,high;
+		if(!d->pages||d->pages>UINT64_MAX/PAGE_SIZE)continue;
+		if(!efi_memory_is_ram(d->type))continue;
+		ram_base=d->physical_start.uintn;
+		ram_size=d->pages*PAGE_SIZE;
+		if(!ram_size||ram_base>UINT64_MAX-ram_size)continue;
+		ram_end=ram_base+ram_size;
+		low=base>ram_base?base:ram_base;
+		high=end<ram_end?end:ram_end;
+		if(low<high&&low<limit&&start<high)return true;
+	}
+	return false;
 }
 
 bool mm_uefi_loader_data_range(uintn_t base,size_t size){

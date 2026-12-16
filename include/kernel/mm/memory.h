@@ -259,6 +259,9 @@ extern void ramoops_reserve_live(void);
 extern void mm_scan_memory_uefi(void);
 extern bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped,
 	const memory_map*extra,size_t extra_count);
+/* Whether live EFI RAM overlaps both [base,base+size) and [start,start+length). */
+extern bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
+	uint64_t start,uint64_t length);
 extern bool mm_uefi_loader_data_range(uintn_t base,size_t size);
 extern void mm_heap_init(void);
 extern void mm_mem_init(void);

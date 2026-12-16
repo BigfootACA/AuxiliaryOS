@@ -17,6 +17,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of-tree.h>
+#include<kernel/mm/memory.h>
 #include "path.h"
 
 static struct fdt_reserved_alloc{
@@ -34,7 +35,27 @@ static struct fdt_reserved_alloc*fdt_find_reserved_alloc(fdt tree,int off){
 }
 
 static bool fdt_reserved_overlap(uint64_t base,uint64_t size,uint64_t start,uint64_t length){
-	return size&&length&&base<start+length&&start<base+size;
+	return size&&length&&base<=UINT64_MAX-size&&start<=UINT64_MAX-length&&
+		base<start+length&&start<base+size;
+}
+
+static bool fdt_ram_overlap(fdt fdt,uint64_t base,uint64_t size,uint64_t start,uint64_t length){
+	uint64_t ram_base,ram_size,end;
+	if(!size||!length||base>UINT64_MAX-size||start>UINT64_MAX-length)return false;
+	end=base+size;
+	if(fdt&&!fdt_check_header(fdt)){
+		for(int i=0;fdt_get_memory(fdt,i,&ram_base,&ram_size);i++){
+			if(!ram_size||ram_base>UINT64_MAX-ram_size)continue;
+			uint64_t low=base>ram_base?base:ram_base;
+			uint64_t high=end<ram_base+ram_size?end:ram_base+ram_size;
+			if(low<high&&fdt_reserved_overlap(low,high-low,start,length))return true;
+		}
+	}
+	return mm_uefi_ram_overlap(base,size,start,length);
+}
+
+static bool fdt_reserved_overlap_ram(fdt fdt,uint64_t base,uint64_t size,uint64_t start,uint64_t length){
+	return fdt_ram_overlap(fdt,base,size,start,length);
 }
 
 static bool fdt_reserved_alloc_valid_with_parent(fdt tree,int parent,int off,uint64_t base,uint64_t size){
@@ -361,7 +382,7 @@ bool fdt_reserved_range_nomap(fdt fdt,int off,uint64_t base,uint64_t size){
 		return fdt_reserved_overlap(base,size,alloc->base,alloc->size);
 	for(int index=0;fdt_get_reserved_alloc_with_parent(fdt,parent,off,index,&start,&length,NULL,NULL);index++){
 		if(start==0&&length==UINT64_MAX)continue;
-		if(fdt_reserved_overlap(base,size,start,length))return true;
+		if(fdt_reserved_overlap_ram(fdt,base,size,start,length))return true;
 	}
 	return false;
 }
@@ -376,6 +397,10 @@ int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	if(parent<0)return parent;
 	if(parent!=fdt_path_offset(fdt,"/reserved-memory"))return -FDT_ERR_BADOFFSET;
 	return fdt_get_reserved_reg_with_parent(fdt,parent,off,index,base,size);
+}
+
+bool fdt_range_memory(fdt fdt,uint64_t base,uint64_t size){
+	return fdt_ram_overlap(fdt,base,size,base,size);
 }
 
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){
