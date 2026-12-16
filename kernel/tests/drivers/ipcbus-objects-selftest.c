@@ -8235,6 +8235,26 @@ static void ipcbus_loop_object_tests(void){
 	}
 
 	if(private_source){
+		char invalid_path[64];
+		int64_t invalid_instance=0;
+		r=loop_object_free_leaf(invalid_path,sizeof(invalid_path),
+			&invalid_instance);
+		check(!r,"find an unbound loop leaf for private option validation");
+		if(!r){
+			files[0]=private_source;
+			r=loop_object_request(&w,invalid_instance,
+				LOOP_REQ_BACKING|LOOP_REQ_PRIVATE|LOOP_REQ_AC,
+				0,0,0,false,true,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(invalid_path,"Configure",data,len,
+				files,1,&len);
+			check(r==EINVAL,
+				"private loop Configure rejects autoclear overrides");
+			if(!r)(void)loop_object_detach(invalid_path,invalid_instance);
+		}
+	}
+
+	if(private_source){
 		files[0]=private_source;
 		r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_PRIVATE,
 			0,0,0,false,false,false);
