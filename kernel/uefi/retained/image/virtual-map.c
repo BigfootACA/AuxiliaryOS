@@ -51,15 +51,6 @@ static bool translate(efi_retained_state*state,uintn_t physical,uintn_t*virtual)
 	return false;
 }
 
-static uintn_t runtime_entry(const efi_retained_state*state,uintn_t address){
-	if(!state->stub_stride||!state->stubs||address<state->stubs)return address;
-	uintn_t offset=address-state->stubs;
-	if(offset>=EFI_RETAINED_METHOD_COUNT*state->stub_stride||offset%state->stub_stride)return address;
-	uintn_t method=offset/state->stub_stride;
-	if(method==EFI_RETAINED_SET_VIRTUAL_MAP||method==EFI_RETAINED_CONVERT_POINTER)return address;
-	return state->wrappers+method*EFI_RETAINED_WRAPPER_SIZE;
-}
-
 static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
 	uintn_t expected;
 	if(!bytes||address>UINTN_MAX-(bytes-1))return false;
@@ -89,12 +80,19 @@ static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes,bo
 	return true;
 }
 
+static bool stub_literal_address(const efi_retained_state*state,size_t method,uintn_t*address){
+	if(!state->stubs||method>=EFI_RETAINED_METHOD_COUNT)return false;
+	if(state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t))return false;
+	*address=state->stubs+method*state->stub_stride+state->stub_runtime_offset;
+	return true;
+}
+
 efi_status efi_retained_convert(efi_retained_state*state,uintn_t disposition,void**address){
 	if(!address||disposition&~EFI_RETAINED_OPTIONAL_POINTER)return EFI_INVALID_PARAMETER;
 	if(!*address)return disposition&EFI_RETAINED_OPTIONAL_POINTER?EFI_SUCCESS:EFI_INVALID_PARAMETER;
 	if(state->phase!=EFI_RETAINED_CONVERTING)return EFI_NOT_FOUND;
 	uintn_t converted;
-	if(!translate(state,runtime_entry(state,(uintn_t)*address),&converted))return EFI_NOT_FOUND;
+	if(!translate(state,(uintn_t)*address,&converted))return EFI_NOT_FOUND;
 	*address=(void*)converted;
 	return EFI_SUCCESS;
 }
@@ -190,8 +188,18 @@ static bool validate_pointers(efi_retained_state*state){
 	uintn_t target;
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER||!functions[i])continue;
-		if(!translate(state,runtime_entry(state,functions[i]),&target)){
+		if(!functions[i])continue;
+		if(!translate(state,functions[i],&target)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
+	}
+	if(state->stubs)for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uintn_t literal;
+		if(!stub_literal_address(state,i,&literal)){
+			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+		}
+		uintn_t target_address=*(const uint64_t*)(uintn_t)literal;
+		if(!span_mapped(state,target_address,sizeof(uint32_t),false,true)){
 			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
 		}
 	}
@@ -241,10 +249,7 @@ static void convert_tables(efi_retained_state*state){
 	uintn_t converted=0;
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		if(i==EFI_RETAINED_SET_VIRTUAL_MAP||i==EFI_RETAINED_CONVERT_POINTER)continue;
-		/* Existing physical stubs still jump to the physical wrapper. New
-		 * virtual calls enter the converted immutable wrapper directly. */
-		if(functions[i]&&translate(state,runtime_entry(state,functions[i]),&converted))functions[i]=converted;
+		if(functions[i]&&translate(state,functions[i],&converted))functions[i]=converted;
 	}
 	uintn_t*context=(void*)(uintn_t)state->dispatch_state;
 	if(translate(state,*context,&converted))*context=converted;
@@ -253,6 +258,15 @@ static void convert_tables(efi_retained_state*state){
 	if(translate(state,(uintn_t)system->runtime_services,&converted))system->runtime_services=(void*)converted;
 	update_crc(&runtime->header);
 	update_crc(&system->header);
+	/* Cached physical stub pointers must follow the same virtual map as the
+	 * public table. Publish them last so pre-SVAM physical calls keep working
+	 * through the notification callbacks until the state switch. */
+	if(state->stubs)for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uintn_t literal;
+		if(!stub_literal_address(state,i,&literal))continue;
+		uint64_t*slot=(void*)(uintn_t)literal;
+		if(translate(state,*slot,&converted))*slot=converted;
+	}
 	__asm__ __volatile__("dsb sy":::"memory");
 }
 
@@ -290,7 +304,7 @@ efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,u
 	for(size_t i=0;i<state->fixup_count;i++){
 		efi_retained_fixup*fixup=state->fixups+i;
 		uintn_t converted=0;
-		if(fixup->original&&translate(state,runtime_entry(state,fixup->original),&converted))*(uintn_t*)fixup->address=converted;
+		if(fixup->original&&translate(state,fixup->original,&converted))*(uintn_t*)fixup->address=converted;
 	}
 	convert_tables(state);
 	state->phase=EFI_RETAINED_VIRTUAL;

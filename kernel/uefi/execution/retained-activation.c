@@ -69,7 +69,6 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 	if(system.entries&&!runtime_span(state,(uintn_t)system.cfg_table,system.entries*sizeof(efi_configuration_table),false,false))return EFI_NO_MAPPING;
 	state->system=domain->tables;
 	state->runtime=runtime_address;
-	state->stubs=stubs;
 	binding->system_alias=(void*)mm_phys_to_virt(domain->tables);
 	binding->runtime_alias=(void*)mm_phys_to_virt(runtime_address);
 	binding->stubs_alias=(void*)mm_phys_to_virt(stubs);
@@ -157,6 +156,7 @@ bool efi_execution_retained_activate(efi_retained_binding*binding){
 	efi_retained_state*state=binding->runtime->state;
 	if(state->phase!=EFI_RETAINED_EXITING)return false;
 	efi_retained_fault_sync(binding->runtime);
+	state->stubs=efi_stub_address(binding->domain,EFI_SVC_GET_TIME);
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		uint8_t*stub=binding->stubs_alias+i*EFI_STUB_SIZE;
 		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */
