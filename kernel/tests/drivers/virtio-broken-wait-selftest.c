@@ -13,6 +13,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-internal.h>
+#include<kernel/storage/virtio-block-test.h>
 #include"../../drivers/serial/virtio-console/virtio-console.h"
 
 typedef struct broken_wait_transport{
@@ -340,6 +341,59 @@ out:
 	return stuck;
 }
 
+typedef struct broken_wait_endio_context{
+	unsigned calls;
+}broken_wait_endio_context;
+
+static void broken_wait_count_endio(bio*b){
+	broken_wait_endio_context*context=b?b->private:NULL;
+	if(context)context->calls++;
+}
+
+static void broken_wait_complete_then_break(void*arg){
+	broken_wait_transport*t=arg;
+	if(!t||!t->avail||!t->used)return;
+	t->used->ring[0].id=virtio_cpu_to_le32(
+		virtio_le16_to_cpu(t->avail->ring[0])
+	);
+	t->used->ring[0].len=virtio_cpu_to_le32(513);
+	t->used->ring[1].id=virtio_cpu_to_le32(UINT32_MAX);
+	t->used->ring[1].len=0;
+	t->used->idx=virtio_cpu_to_le16(2);
+	(void)virtio_queue_interrupt(t->queue);
+}
+
+static bool broken_wait_vblk_completed_case(
+	broken_wait_transport*t,int*failed,int*passed
+){
+	uint8_t first_data[512]={0},second_data[512]={0};
+	bio_vec first_vector={.data=first_data,.len=sizeof(first_data)};
+	bio_vec second_vector={.data=second_data,.len=sizeof(second_data)};
+	broken_wait_endio_context first_endio={0},second_endio={0};
+	bio first={
+		.op=BIO_READ,.vecs=&first_vector,.vec_count=1,.bytes=sizeof(first_data),
+		.private=&first_endio,.end_io=broken_wait_count_endio,
+	};
+	bio second={
+		.op=BIO_READ,.vecs=&second_vector,.vec_count=1,.bytes=sizeof(second_data),
+		.private=&second_endio,.end_io=broken_wait_count_endio,
+	};
+	int r;
+	bool stuck=false;
+	r=virtio_blk_test_complete_then_break(t->queue,&first,&second,
+		broken_wait_complete_then_break,t,100);
+	broken_wait_check(!r&&first.status==EIO&&second.status==EIO&&
+		first_endio.calls==1&&second_endio.calls==1,
+		"complete a used request once before the following used id breaks the queue",
+		failed,passed);
+	if(r==ETIMEDOUT)stuck=true;
+	if(!stuck){
+		virtio_queue_delete(t->queue);
+		t->queue=NULL;
+	}
+	return stuck;
+}
+
 typedef struct broken_wait_call{
 	virtio_console_controller controller;
 	completion entered;
@@ -364,6 +418,7 @@ static int broken_wait_worker(void*arg){
 static int broken_wait_selftest(void){
 	broken_wait_transport*irq_transport=zalloc(sizeof(*irq_transport));
 	broken_wait_transport*poll_transport=zalloc(sizeof(*poll_transport));
+	broken_wait_transport*completed_transport=zalloc(sizeof(*completed_transport));
 	broken_wait_transport transport={.queue_size=8};
 	virtio_sg sg;
 	virtio_queue*queue=NULL;
@@ -377,7 +432,7 @@ static int broken_wait_selftest(void){
 	if(!(condition)){failed++;log_error("FAIL: %s",message);} \
 	else passed++; \
 }while(0)
-	if(!irq_transport||!poll_transport){
+	if(!irq_transport||!poll_transport||!completed_transport){
 		check(false,"allocate production virtio-blk transports");
 		goto block_done;
 	}
@@ -395,9 +450,21 @@ static int broken_wait_selftest(void){
 		if(!broken_wait_vblk_poll_case(poll_transport,&failed,&passed))free(poll_transport);
 		poll_transport=NULL;
 	}
+	broken_wait_transport_init(completed_transport,2);
+	completed_transport->queue=virtio_queue_create(
+		&completed_transport->vdev,0,8
+	);
+	check(completed_transport->queue!=NULL,
+		"create the queue for completion-before-break coverage");
+	if(completed_transport->queue){
+		if(!broken_wait_vblk_completed_case(completed_transport,&failed,&passed))
+			free(completed_transport);
+		completed_transport=NULL;
+	}
 block_done:
 	if(irq_transport)free(irq_transport);
 	if(poll_transport)free(poll_transport);
+	if(completed_transport)free(completed_transport);
 	transport.vdev.ops=&broken_wait_ops;
 	transport.vdev.device_id=0xfffd;
 	transport.vdev.vendor_id=0x12345678;

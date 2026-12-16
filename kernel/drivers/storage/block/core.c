@@ -326,6 +326,7 @@ static int blk_scheduler_write(void*context,const void*buffer,size_t size){
 	request_queue*q=disk?disk->queue:NULL;
 	uintn_t flags;
 	if(!q||!buffer)RET(EINVAL);
+	if(!task_capable(task_current(),NS_CAP_SYS_ADMIN))RET(EACCES);
 	if(size&&((const char*)buffer)[size-1]=='\n')size--;
 	if(size==sizeof("none")-1&&!memcmp(buffer,"none",size))
 		scheduler=BLK_SCHED_NONE;

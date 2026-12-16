@@ -206,7 +206,7 @@ static vblk_request*vblk_take_completed(virtio_blk*blk,vblk_request*expected){
 			request=*at;
 			*at=request->completed_next;
 			if(blk->completed_tail==request)blk->completed_tail=previous;
-		request->completed_next=NULL;
+			request->completed_next=NULL;
 			break;
 		}
 		previous=*at;
@@ -231,6 +231,10 @@ static vblk_request*vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type,int*error
 	if(unlikely((r=mutex_lock_uninterruptible(&blk->submit_lock))!=0))goto fail;
 	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))){
 		r=ENODEV;
+		goto unlock_fail;
+	}
+	if(unlikely(__atomic_load_n(&blk->aborted,__ATOMIC_ACQUIRE))){
+		r=EIO;
 		goto unlock_fail;
 	}
 	if(unlikely(b->vec_count>SIZE_MAX-2U||b->vec_count+2U>UINT16_MAX||
@@ -314,6 +318,11 @@ static int vblk_poll_request(virtio_blk*blk,vblk_request*expected){
 			continue;
 		}
 		if(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))return ENODEV;
+		if(virtio_queue_is_broken(blk->vq)){
+			__atomic_store_n(&blk->aborted,true,__ATOMIC_RELEASE);
+			if(expected)return vblk_complete_request(blk,expected);
+			return EIO;
+		}
 		cpu_relax();
 	}
 }
@@ -362,6 +371,9 @@ static void vblk_release(gendisk*d){
 	if(!blk||d->parent||!__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))return;
 	r=del_disk(d);
 	if(r){
+		uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
+		d->retry_active=false;
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		log_warn("virtio-blk: deferred disk removal still busy: %s",
 			strerror(r));
 		return;
@@ -369,6 +381,9 @@ static void vblk_release(gendisk*d){
 	if(blk->vdev&&blk->vdev->driver_data==blk)
 		blk->vdev->driver_data=NULL;
 	d->private=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	d->retry_active=false;
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	vblk_free(blk);
 }
 
@@ -428,6 +443,7 @@ static bool vblk_irq(virtio_queue*vq){
 		}
 	}
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	if(broken)virtio_reset_device(vq->vdev);
 	if(request_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
 	return true;
 }
@@ -497,6 +513,70 @@ int virtio_blk_submit_selftest(virtio_queue*vq,bio*b,bool polling){
 	free(blk);
 	return r;
 }
+
+int virtio_blk_test_complete_then_break(
+	virtio_queue*vq,bio*first,bio*second,
+	virtio_blk_test_inject_fn inject,void*context,unsigned timeout_ms
+){
+	virtio_device*vdev=vq?vq->vdev:NULL;
+	virtio_device*saved;
+	virtio_blk*blk;
+	vblk_request*request;
+	uintn_t flags;
+	bool unsafe=false,idle;
+	int r,error;
+	if(!vdev||!first||!second||!inject||!timeout_ms)RET(EINVAL);
+	if(!(blk=zalloc(sizeof(*blk))))RET(ENOMEM);
+	blk->vdev=vdev,blk->vq=vq;
+	mutex_init(&blk->submit_lock,"virtio-blk-completion-selftest");
+	spinlock_init(&blk->completion_lock);
+	INIT_WORK(&blk->completion_work,vblk_completion_work);
+	completion_init(&first->done,"virtio-blk-first-completion");
+	completion_init(&second->done,"virtio-blk-second-completion");
+	first->status=second->status=EINPROGRESS;
+	saved=vdev->driver_data;
+	vdev->driver_data=blk;
+	virtio_queue_set_callback(vq,vblk_irq);
+	request=vblk_submit_req(blk,first,VIRTIO_BLK_T_IN,&error);
+	if(!request){r=error;goto cleanup;}
+	request=vblk_submit_req(blk,second,VIRTIO_BLK_T_IN,&error);
+	if(!request){
+		r=error;
+		inject(context);
+		if(wait_for_completion_timeout(&first->done,timeout_ms)==ETIMEDOUT){
+			unsafe=true;
+			goto out;
+		}
+		goto cleanup;
+	}
+	inject(context);
+	if(wait_for_completion_timeout(&first->done,timeout_ms)==ETIMEDOUT||
+		wait_for_completion_timeout(&second->done,timeout_ms)==ETIMEDOUT){
+		r=ETIMEDOUT;
+		unsafe=true;
+		goto out;
+	}
+	(void)flush_work(&blk->completion_work);
+	flags=spinlock_lock_irqsave(&blk->completion_lock);
+	idle=!blk->requests&&!blk->pending_count&&!blk->completed_head;
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	r=idle&&first->status==EIO&&second->status==EIO?0:EIO;
+cleanup:
+	(void)flush_work(&blk->completion_work);
+	flags=spinlock_lock_irqsave(&blk->completion_lock);
+	idle=!blk->requests&&!blk->pending_count&&!blk->completed_head;
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	if(!idle){
+		r=ETIMEDOUT;
+		unsafe=true;
+		goto out;
+	}
+	virtio_queue_set_callback(vq,NULL);
+	vdev->driver_data=saved;
+out:
+	if(!unsafe)free(blk);
+	return r;
+}
 #endif
 
 static void vblk_free(virtio_blk*blk){
@@ -510,12 +590,12 @@ static void vblk_remove(virtio_device*vdev){
 	if(!blk)return;
 	mutex_lock_uninterruptible(&blk->submit_lock);
 	__atomic_store_n(&blk->removed,true,__ATOMIC_RELEASE);
-	spinlock_lock(&blk->disk.lifetime_lock);
+	uintn_t lifetime_flags=spinlock_lock_irqsave(&blk->disk.lifetime_lock);
 	blk->disk.removal_pending=true;
-	spinlock_unlock(&blk->disk.lifetime_lock);
-	spinlock_lock(&blk->disk.lifetime_lock);
+	spinlock_unlock_irqrestore(&blk->disk.lifetime_lock,lifetime_flags);
+	lifetime_flags=spinlock_lock_irqsave(&blk->disk.lifetime_lock);
 	blk->disk.removing=true;
-	spinlock_unlock(&blk->disk.lifetime_lock);
+	spinlock_unlock_irqrestore(&blk->disk.lifetime_lock,lifetime_flags);
 	mutex_unlock(&blk->submit_lock);
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
@@ -537,9 +617,9 @@ static void vblk_remove(virtio_device*vdev){
 	}
 	for(;;){
 		unsigned in_flight;
-		spinlock_lock(&blk->disk.lifetime_lock);
+		lifetime_flags=spinlock_lock_irqsave(&blk->disk.lifetime_lock);
 		in_flight=blk->disk.in_flight;
-		spinlock_unlock(&blk->disk.lifetime_lock);
+		spinlock_unlock_irqrestore(&blk->disk.lifetime_lock,lifetime_flags);
 		if(!in_flight)break;
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
