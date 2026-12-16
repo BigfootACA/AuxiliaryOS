@@ -59,7 +59,7 @@ static bool allowed(const char*path){
 	// Kernel tasks retain trusted access; root and SYS_ADMIN use the same exception.
 	if(!t||!t->mm)return true;
 	if(ipcbus_kernel_name(path))return false;
-	if(policy_admin(task_capable(t,NS_CAP_SYS_ADMIN)))
+	if(policy_admin(task_capable_noaudit(t,NS_CAP_SYS_ADMIN)))
 		return true;
 	spinlock_lock(&policy_lock);
 	r=rule_over_locked(path);
