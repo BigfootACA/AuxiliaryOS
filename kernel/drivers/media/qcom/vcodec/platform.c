@@ -9,19 +9,36 @@
 
 static const struct vcodec_platform sdm845={
 	.firmware="qcom/venus-5.2/venus.mbn",
+	.soc=&vcodec_soc_sdm845,
 	.image_version=venus_hfi_image_version,
+};
+
+static const struct vcodec_platform sm8550={
+	.firmware="qcom/vpu/vpu30_p4.mbn",
+	.soc=&vcodec_soc_sm8550,
+	.image_version=iris_hfi_gen2_image_version,
+};
+
+static const struct vcodec_platform sm8650={
+	.firmware="qcom/vpu/vpu33_p4.mbn",
+	.soc=&vcodec_soc_sm8650,
+	.image_version=iris_hfi_gen2_image_version,
 };
 
 static const struct vcodec_platform sm8750={
 	.firmware="qcom/vpu/vpu35_p4.mbn",
+	.soc=&vcodec_soc_sm8750,
 	.image_version=iris_hfi_gen2_image_version,
 };
 
+/* Upstream bindings first, then the downstream qcom,msm-vidc ones. */
 static const of_match vcodec_matches[]={
 	{"qcom,sdm845-venus",&sdm845},
 	{"qcom,sdm845-venus-v2",&sdm845},
-	{"qcom,sdm845-vidc",&sdm845},
+	{"qcom,sm8550-iris",&sm8550},
+	{"qcom,sm8650-iris",&sm8650},
 	{"qcom,sm8750-iris",&sm8750},
+	{"qcom,sdm845-vidc",&sdm845},
 	{"qcom,sm8750-vidc-v2",&sm8750},
 };
 
