@@ -61,16 +61,21 @@ typedef struct vcodec_caps_row{
 	bool enabled;
 }vcodec_caps_row;
 
-/* Register sequences of one VPU generation (boot, doorbell, interrupts, power). */
+/*
+ * Register sequences of one VPU generation (boot, doorbell, interrupts,
+ * power). power_on and power_off also switch the domains, clocks and
+ * resets in the order the hardware needs (resources.c names them).
+ */
 typedef struct vcodec_core vcodec_core;
 typedef struct vcodec_vpu_ops{
 	const char*name;
+	uint32_t regs_min;			/* register window the sequences need */
 	int(*power_on)(vcodec_core*core);
-	void(*power_off)(vcodec_core*core);
+	void(*power_off)(vcodec_core*core);	/* NoC low-power handshake or AXI halt first */
 	int(*boot)(vcodec_core*core);		/* UC region, queue table, CTRL_INIT, poll status */
 	void(*raise_doorbell)(vcodec_core*core);
 	uint32_t(*irq_status)(vcodec_core*core);	/* VCODEC_IRQ_* bits, already cleared */
-	int(*prepare_collapse)(vcodec_core*core);
+	int(*prepare_collapse)(vcodec_core*core);	/* after the HFI collapse command: PC_READY and WFI */
 }vcodec_vpu_ops;
 
 #define VCODEC_IRQ_MSG BIT(0)
@@ -78,6 +83,11 @@ typedef struct vcodec_vpu_ops{
 
 #define VCODEC_Q_VPU35_SPARE BIT(0)	/* write WRAPPER_SPARE_0 before CTRL_INIT */
 #define VCODEC_Q_NOC_LPI_RETRY BIT(1)	/* retry the NOC LPI handshake on power off */
+#define VCODEC_Q_NOC_CORE_RESET BIT(2)	/* VPU 3.3: reset the MVP NoC with the controller resets on power off */
+#define VCODEC_Q_FREERUN_CLOCKS BIT(3)	/* VPU 3.5: free-running core clocks, video-ctl NoC handshake */
+
+extern const vcodec_vpu_ops vcodec_vpu_iris3;
+extern const vcodec_vpu_ops vcodec_vpu_venus4;
 
 typedef struct vcodec_soc{
 	const char*name;			/* log only */

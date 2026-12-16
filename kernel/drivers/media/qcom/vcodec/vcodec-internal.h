@@ -294,7 +294,8 @@ struct vcodec_core{
 	vcodec_queue queues[VCODEC_QUEUES];
 	void*queue_mem;
 	size_t queue_size;
-	uint64_t queue_iova;
+	uint64_t queue_iova;		/* queue table, start of the firmware's UC region */
+	uint64_t sfr_iova;		/* 4 KiB subsystem failure reason buffer, 0 if none */
 	vcodec_hfi hfi;
 	struct media_device*media;
 	vcodec_resources*res;
@@ -321,6 +322,17 @@ typedef struct vcodec_load{
 	uint64_t bitrate;		/* bits per second of the coded stream, 0 when unknown */
 	unsigned direction;		/* VCODEC_DECODE or VCODEC_ENCODE */
 }vcodec_load;
+
+/* Register access for the VPU sequences, through core->io when a selftest installed one. */
+extern uint32_t vcodec_readl(vcodec_core*core,uint32_t offset);
+extern void vcodec_writel(vcodec_core*core,uint32_t offset,uint32_t value);
+extern void vcodec_delay_us(vcodec_core*core,unsigned microseconds);
+/* Read offset until (value&mask)==want; ETIMEDOUT after timeout_us, *value holds the last read. */
+extern int vcodec_poll(
+	vcodec_core*core,uint32_t offset,uint32_t mask,uint32_t want,unsigned interval_us,unsigned timeout_us,uint32_t*value
+);
+/* Bytes from the queue table on that the firmware may touch (UC_REGION_SIZE). */
+extern uint32_t vcodec_uc_region_size(const vcodec_soc*soc);
 
 /* resources.c (design §3, §11; work package C) */
 extern int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_res_names*out,const char**missing);

@@ -60,7 +60,7 @@ static const vcodec_caps_row caps[]={
 
 #define IRIS3_COMMON \
 	.hfi=VCODEC_HFI_GEN2, \
-	.vpu=NULL,			/* vpu-iris3.c, work package C */ \
+	.vpu=&vcodec_vpu_iris3, \
 	.pas_id=9, \
 	.power_domains=power_domains, \
 	.opp_domains=opp_domains, \
@@ -87,7 +87,7 @@ const vcodec_soc vcodec_soc_sm8550={
 	.clocks=clocks_vpu3,
 	.resets=resets_sm8550,
 	.freq=freq_sm8550,
-	.quirks=0,
+	.quirks=0,			/* iris_vpu3_ops */
 	IRIS3_COMMON,
 };
 
@@ -98,7 +98,7 @@ const vcodec_soc vcodec_soc_sm8650={
 	.resets=resets_sm8650,
 	.controller_resets=controller_resets_sm8650,
 	.freq=freq_sm8650,
-	.quirks=0,
+	.quirks=VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_NOC_CORE_RESET,	/* iris_vpu33_ops */
 	IRIS3_COMMON,
 };
 
@@ -108,6 +108,6 @@ const vcodec_soc vcodec_soc_sm8750={
 	.clocks=clocks_vpu35,
 	.resets=resets_sm8750,
 	.freq=freq_sm8750,
-	.quirks=VCODEC_Q_VPU35_SPARE|VCODEC_Q_NOC_LPI_RETRY,
+	.quirks=VCODEC_Q_VPU35_SPARE|VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_FREERUN_CLOCKS,	/* iris_vpu35_ops */
 	IRIS3_COMMON,
 };
