@@ -86,6 +86,8 @@ extern int qcom_ufs_key_handoff_page(uint64_t*physical);
 /* Record the userdata extent; must precede the first key. */
 extern int qcom_ufs_key_handoff_disk(const struct gendisk*userdata);
 extern int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]);
+/* Validate sorted, disjoint writable ranges against max_units. */
+extern int qcom_ufs_key_handoff_validate_ranges(const ufs_key_handoff_range*ranges,uint32_t count,uint64_t max_units);
 /* Replace the writable ranges (sorted, disjoint, inside the recorded userdata extent). */
 extern int qcom_ufs_key_handoff_writable(const ufs_key_handoff_range*ranges,uint32_t count);
 #else
@@ -95,6 +97,9 @@ header_func int qcom_ufs_key_handoff_page(uint64_t*physical){(void)physical;retu
 header_func int qcom_ufs_key_handoff_disk(const struct gendisk*userdata){(void)userdata;return ENOTSUP;}
 header_func int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]){
 	(void)role;(void)wrapped;(void)size;(void)key_id;return ENOTSUP;
+}
+header_func int qcom_ufs_key_handoff_validate_ranges(const ufs_key_handoff_range*ranges,uint32_t count,uint64_t max_units){
+	(void)ranges;(void)count;(void)max_units;return ENOTSUP;
 }
 header_func int qcom_ufs_key_handoff_writable(const ufs_key_handoff_range*ranges,uint32_t count){
 	(void)ranges;(void)count;return ENOTSUP;

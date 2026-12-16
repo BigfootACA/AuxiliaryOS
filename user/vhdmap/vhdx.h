@@ -25,4 +25,5 @@ int vhdx_open(int fd,uint64_t file_size,vhdx_info*out);
 int vhdx_for_each_block(int fd,const vhdx_info*info,vhdx_block_cb cb,void*ctx);
 int vhdx_read(int fd,const vhdx_info*info,uint64_t offset,void*buf,size_t len);
 
+int vhdx_selftest(void);
 #endif

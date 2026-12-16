@@ -149,6 +149,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-key-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-keymint-runtime-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/userdata-keymint-oracle-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/qcom-fbe-unlock-selftest.c.o)
+target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/fbe-ce-gate-selftest.c.o)
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o

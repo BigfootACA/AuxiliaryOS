@@ -114,6 +114,18 @@ int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,con
 	return r;
 }
 
+int qcom_ufs_key_handoff_validate_ranges(const ufs_key_handoff_range*ranges,uint32_t count,uint64_t max_units){
+	uint64_t end=0;
+	if(count&&!ranges)return EINVAL;
+	if(count>UFS_KEY_HANDOFF_WRITE_MAX)return ENOSPC;
+	for(uint32_t i=0;i<count;i++){
+		uint64_t start=ranges[i].start,stop=start+ranges[i].count;
+		if(!ranges[i].count||start<end||stop>max_units)return EINVAL;
+		end=stop;
+	}
+	return 0;
+}
+
 int qcom_ufs_key_handoff_writable(const ufs_key_handoff_range*ranges,uint32_t count){
 	int r;
 	if(count&&!ranges)return EINVAL;
@@ -122,14 +134,7 @@ int qcom_ufs_key_handoff_writable(const ufs_key_handoff_range*ranges,uint32_t co
 	mutex_lock_uninterruptible(&handoff_lock);
 	r=reserve_locked();
 	if(!r&&handoff->magic!=UFS_KEY_HANDOFF_MAGIC)r=ENODEV;
-	if(!r){
-		uint64_t units=handoff->sectors/(handoff->data_unit/512U),end=0;
-		for(uint32_t i=0;!r&&i<count;i++){
-			uint64_t start=ranges[i].start,stop=start+ranges[i].count;
-			if(!ranges[i].count||start<end||stop>units)r=EINVAL;
-			end=stop;
-		}
-	}
+	if(!r)r=qcom_ufs_key_handoff_validate_ranges(ranges,count,handoff->sectors/(handoff->data_unit/512U));
 	if(!r){
 		ufs_key_handoff_range*out=(void*)((uint8_t*)handoff+UFS_KEY_HANDOFF_WRITE_OFFSET);
 		/* the count goes last: a reader never sees ranges of another list under it */

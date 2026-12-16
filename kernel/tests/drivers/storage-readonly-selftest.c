@@ -2,6 +2,7 @@
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/time/timer.h>
@@ -707,6 +708,34 @@ static int storage_readonly_selftest(void){
 		check(!mcq_submission_test(true),"real MCQ submission with coherent DMA");
 		check(!mcq_submission_test(false),"real MCQ submission with uncached DMA");
 	}else log_info("UFS MCQ submission model skipped: needs a second CPU");
+	{
+		static const ufs_key_handoff_range valid_r[]={{2,3},{5,4},{20,1}};
+		static const ufs_key_handoff_range overlap_r[]={{2,4},{5,2}};
+		static const ufs_key_handoff_range unsorted_r[]={{10,2},{3,2}};
+		static const ufs_key_handoff_range zero_r[]={{2,0}};
+		static const ufs_key_handoff_range oob_r[]={{28,5}};
+		uint8_t dummy_key[16]={0};
+		check(qcom_ufs_key_handoff_page(NULL)==EINVAL,"key handoff page rejects NULL");
+		check(qcom_ufs_key_handoff_disk(NULL)==EINVAL,"key handoff disk rejects NULL");
+		check(qcom_ufs_key_handoff_add(0,dummy_key,sizeof(dummy_key),NULL)==EINVAL,"key handoff add rejects role 0");
+		check(qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,dummy_key,0,NULL)==EINVAL,"key handoff add rejects empty key");
+		check(qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,dummy_key,UFS_KEY_HANDOFF_WRAPPED_MAX+1,NULL)==EINVAL,
+			"key handoff add rejects oversized key");
+		check(!qcom_ufs_key_handoff_validate_ranges(NULL,0,32),"key handoff allows empty writable list");
+		check(qcom_ufs_key_handoff_validate_ranges(NULL,1,32)==EINVAL,"key handoff rejects NULL non-empty ranges");
+		check(qcom_ufs_key_handoff_validate_ranges(valid_r,UFS_KEY_HANDOFF_WRITE_MAX+1,100000)==ENOSPC,
+			"key handoff rejects excess writable ranges");
+		check(!qcom_ufs_key_handoff_validate_ranges(valid_r,ARRAY_SIZE(valid_r),32),
+			"key handoff accepts sorted disjoint in-bounds ranges");
+		check(qcom_ufs_key_handoff_validate_ranges(overlap_r,ARRAY_SIZE(overlap_r),32)==EINVAL,
+			"key handoff rejects overlapping ranges");
+		check(qcom_ufs_key_handoff_validate_ranges(unsorted_r,ARRAY_SIZE(unsorted_r),32)==EINVAL,
+			"key handoff rejects unsorted ranges");
+		check(qcom_ufs_key_handoff_validate_ranges(zero_r,ARRAY_SIZE(zero_r),32)==EINVAL,
+			"key handoff rejects zero-length range");
+		check(qcom_ufs_key_handoff_validate_ranges(oob_r,ARRAY_SIZE(oob_r),32)==EINVAL,
+			"key handoff rejects out-of-bounds range");
+	}
 out:
 	free(descriptors);free(q);free(f);
 	log_info("=== Storage read-only self test: %u passed, %u failed ===",passed,failed);

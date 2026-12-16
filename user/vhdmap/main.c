@@ -456,6 +456,9 @@ static void usage(void){
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
 	puts("  -l, --label NAME  dm device name (default: file basename)");
 	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
+#ifdef VHDMAP_SELFTEST
+	puts("  --selftest        run built-in VHDX parser validation selftests");
+#endif
 	puts("  -h, --help        show this help");
 }
 
@@ -467,6 +470,9 @@ int main(int argc,char**argv){
 		{"dry-run",no_argument,NULL,'n'},
 		{"label",required_argument,NULL,'l'},
 		{"boot",no_argument,NULL,'b'},
+#ifdef VHDMAP_SELFTEST
+		{"selftest",no_argument,NULL,'T'},
+#endif
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -482,6 +488,9 @@ int main(int argc,char**argv){
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
+#ifdef VHDMAP_SELFTEST
+		case 'T':return vhdx_selftest();
+#endif
 		case 'h':usage();return 0;
 		default:usage();return 2;
 	}

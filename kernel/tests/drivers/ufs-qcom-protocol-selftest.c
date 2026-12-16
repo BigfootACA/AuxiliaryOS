@@ -165,6 +165,7 @@ static int ufs_qcom_protocol_selftest(void){
 	q.readonly_bound=true;
 	q.readonly_key=&clear_key;
 	q.readonly_programs=1;
+	q.readonly_slot0_programmed=true;
 	check(qcom_ufs_crypto_evict(&q.crypto_profile,&clear_key,0)==ENODEV&&
 	      !q.readonly_clears&&q.readonly_evict_error==ENODEV&&blk_readonly_stopped(&q.readonly)&&
 	      qcom_ufs_crypto_evict(&q.crypto_profile,&clear_key,0)==EBUSY,

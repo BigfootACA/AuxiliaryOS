@@ -3,6 +3,7 @@
 #define TAG "dm-selftest"
 #include<defines.h>
 #include<errno.h>
+#include<crc.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/log.h>
@@ -1976,6 +1977,88 @@ REGISTER_DRIVER_SELFTEST(
 	dm_flush,"dm-flush","DM flush and FUA propagation",dm_flush_selftest,SELFTEST_DEFAULT
 );
 
+typedef struct dm_walk_ctx{
+	unsigned visited;
+	unsigned linear;
+	unsigned zero;
+	int stop_at;
+}dm_walk_ctx;
+
+static int dm_walk_cb(void*arg,const dm_target*t){
+	dm_walk_ctx*c=arg;
+	c->visited++;
+	if(t->type==&dm_linear_target)c->linear++;
+	else if(t->type==&dm_zero_target)c->zero++;
+	if(c->stop_at>0&&(int)c->visited==c->stop_at)return EAGAIN;
+	return 0;
+}
+
+static void dm_put32(uint8_t*data,uint32_t v){
+	for(unsigned i=0;i<4;i++)data[i]=(uint8_t)(v>>(i*8));
+}
+
+static void dm_put64(uint8_t*data,uint64_t v){
+	dm_put32(data,(uint32_t)v);dm_put32(data+4,(uint32_t)(v>>32));
+}
+
+static void dm_mapped_partitions_and_walk_test(unsigned*passed,unsigned*failed){
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	uint8_t*backing=zalloc(64U*512U);
+	gendisk*source=NULL,*ref=NULL,*mapped=NULL,*part=NULL;
+	dm_target targets[2]={0};
+	if(!backing){verify(false,"allocate dm partition walk backing");return;}
+	uint8_t*mbr=backing,*hdr=backing+512,*ent=backing+1024;
+	mbr[450]=0xee;mbr[510]=0x55;mbr[511]=0xaa;
+	dm_put32(mbr+454,1);dm_put32(mbr+458,63);
+	ent[0]=1;ent[16]=1;
+	dm_put64(ent+32,8);dm_put64(ent+40,15);
+	const char*pname="dm-part-ok";
+	for(size_t i=0;pname[i];i++)ent[56+i*2]=(uint8_t)pname[i];
+	memcpy(hdr,"EFI PART",8);
+	dm_put32(hdr+8,0x10000);dm_put32(hdr+12,92);
+	dm_put64(hdr+24,1);dm_put64(hdr+32,63);dm_put64(hdr+40,6);dm_put64(hdr+48,61);
+	hdr[56]=1;
+	dm_put64(hdr+72,2);dm_put32(hdr+80,16);dm_put32(hdr+84,128);
+	dm_put32(hdr+88,crc32(ent,2048));dm_put32(hdr+16,crc32(hdr,92));
+	verify(ramdisk_create("dm-part-src",makedev(243,236),64U*512U,&source)==0&&source!=NULL,
+		"create ramdisk backing for dm partition scan");
+	if(!source)goto out;
+	verify(!blk_write(source,0,backing,64U*512U),"write GPT sectors to dm partition backing");
+	ref=blk_disk_get_by_name("dm-part-src");
+	verify(ref!=NULL,"reference ramdisk backing");
+	if(!ref)goto out;
+	verify(!dm_target_linear(&targets[0],0,32,ref,0),"build linear dm target");
+	ref=NULL;
+	dm_target_zero(&targets[1],32,32);
+	verify(!dm_create_flags("dm-walk-img",NULL,targets,2,true,true,&mapped)&&mapped!=NULL,
+		"dm_create_flags with partitions=true creates mapped disk");
+	if(mapped){
+		dm_walk_ctx ctx={0};
+		verify(!dm_for_each_target(mapped,dm_walk_cb,&ctx)&&ctx.visited==2&&ctx.linear==1&&ctx.zero==1,
+			"dm_for_each_target visits linear and zero targets");
+		ctx=(dm_walk_ctx){.stop_at=1};
+		verify(dm_for_each_target(mapped,dm_walk_cb,&ctx)==EAGAIN&&ctx.visited==1,
+			"dm_for_each_target stops on nonzero callback return");
+		verify(dm_for_each_target(source,dm_walk_cb,&ctx)==EINVAL,
+			"dm_for_each_target rejects non-dm disk");
+		part=blk_disk_get_by_partlabel("dm-part-ok");
+		verify(part!=NULL&&part->parent==mapped&&part->start_sector==8&&part->capacity==8,
+			"dm_create_flags scans GPT partition on mapped disk");
+		if(part){blk_disk_put(part);part=NULL;}
+		verify(!dm_remove(mapped),"dm_remove tears down partition-scanned mapped disk");
+		mapped=NULL;
+	}else{
+		dm_target_destroy(&targets[0]);
+	}
+out:
+	if(part)blk_disk_put(part);
+	if(mapped)(void)dm_remove(mapped);
+	if(ref)blk_disk_put(ref);
+	if(source)(void)del_disk(source);
+	free(backing);
+	#undef verify
+}
+
 static int dm_selftest(void){
 	sector_t sectors=(sector_t)1U<<55;
 	size_t chunk=dm_target_chunk_bytes(sectors,BLOCK_SECTOR_SIZE);
@@ -2011,6 +2094,7 @@ static int dm_selftest(void){
 	dm_default_key_wrapped_test(&passed,&failed);
 	dm_wrapped_poison_test(&passed,&failed);
 	dm_parser_tests(&passed,&failed);
+	dm_mapped_partitions_and_walk_test(&passed,&failed);
 	log_info("=== dm self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

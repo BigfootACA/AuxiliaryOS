@@ -422,8 +422,8 @@ struct ufs_probe_fixture{
 
 static void ufs_probe_fixture_release(struct ufs_probe_fixture*f);
 
-static int ufs_probe_fixture_init(
-	struct ufs_probe_fixture*f,bool domain,enum ufs_probe_failure failure
+static int ufs_probe_fixture_init_compat(
+	struct ufs_probe_fixture*f,bool domain,enum ufs_probe_failure failure,const char*compatible
 ){
 	static const char*const rail_names[]={
 		"vdda-phy","vdda-pll","vdd-phy-gdsc",
@@ -440,7 +440,7 @@ static int ufs_probe_fixture_init(
 	if(fdt_create_empty_tree(f->tree,sizeof(f->tree_storage)))goto fail;
 	f->node=fdt_add_subnode(f->tree,0,"ufs-phy");
 	if(f->node<0)goto fail;
-	if(fdt_setprop_string(f->tree,f->node,"compatible","qcom,sm8650-qmp-ufs-phy"))goto fail;
+	if(fdt_setprop_string(f->tree,f->node,"compatible",compatible))goto fail;
 	if(fdt_setprop_u32(f->tree,f->node,"#phy-cells",
 		failure==UFS_PROBE_BAD_PHY_CELLS?1:0))goto fail;
 	{
@@ -473,9 +473,7 @@ static int ufs_probe_fixture_init(
 				goto fail;
 		}
 	}
-	f->drv=driver_find_by_compatible(
-		"qcom,sm8650-qmp-ufs-phy",sizeof("qcom,sm8650-qmp-ufs-phy")-1,
-		&f->match);
+	f->drv=driver_find_by_compatible(compatible,strlen(compatible),&f->match);
 	if(!f->drv||!f->match){r=ENODEV;goto fail;}
 	f->reg_dev.status=DEVICE_STARTED;
 	strlcpy(f->reg_dev.id,"qmp-ufs-regulator-fixture",sizeof(f->reg_dev.id));
@@ -509,6 +507,12 @@ static int ufs_probe_fixture_init(
 fail:
 	ufs_probe_fixture_release(f);
 	return r;
+}
+
+static int ufs_probe_fixture_init(
+	struct ufs_probe_fixture*f,bool domain,enum ufs_probe_failure failure
+){
+	return ufs_probe_fixture_init_compat(f,domain,failure,"qcom,sm8650-qmp-ufs-phy");
 }
 
 static void ufs_probe_fixture_release(struct ufs_probe_fixture*f){
@@ -796,6 +800,32 @@ static int qcom_qmp_ufs_selftest(void){
 				check(!r&&f.rails[2].enables==0&&f.rails[2].disables==0&&
 					f.rails[2].refcount==0&&!f.rdevs[2]->use_count,
 					"remove without vdd-phy-gdsc makes no regulator calls");
+			}
+			ufs_probe_fixture_release(&f);
+		}
+	}
+	{
+		static struct ufs_probe_fixture f;
+		qcom_qmp_ufs*probed_qmp;
+		int r=ufs_probe_fixture_init_compat(&f,true,UFS_PROBE_OK,"qcom,sm8750-qmp-ufs-phy");
+		check(!r,"construct an SM8750 QMP UFS probe fixture");
+		if(!r){
+			r=f.drv->probe(&f.dev);
+			check(!r,"probe the SM8750 QMP UFS PHY driver");
+			probed_qmp=f.dev.data;
+			if(!r){
+				f.dev.status=DEVICE_STARTED;
+				mmio_write32(probed_qmp->pcs.base+probed_qmp->cfg->regs[QPHY_PCS_READY_STATUS],PCS_READY);
+				mmio_write32(probed_qmp->rx.base+0x1f0U,BIT(6)|0x5U);
+				mmio_write32(probed_qmp->rx2.base+0x1f0U,BIT(6)|0xaU);
+				r=phy_set_mode(&probed_qmp->lane,PHY_MODE_UFS_HS_B,UFS_HS_G4);
+				if(!r)r=phy_power_on(&probed_qmp->lane);
+				check(!r,"power on SM8750 QMP UFS PHY");
+				check(mmio_read32(probed_qmp->rx.base+0x1f0U)==0x5U&&
+					mmio_read32(probed_qmp->rx2.base+0x1f0U)==0xaU,
+					"SM8750 power-on clears RX_INTERFACE_MODE TX pull-down bit on both RX lanes");
+				phy_power_off(&probed_qmp->lane);
+				check(!f.drv->remove(&f.dev),"remove SM8750 QMP UFS probe fixture");
 			}
 			ufs_probe_fixture_release(&f);
 		}
