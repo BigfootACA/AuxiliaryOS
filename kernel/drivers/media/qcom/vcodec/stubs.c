@@ -9,9 +9,6 @@
 
 int vcodec_firmware_load(vcodec_core*core){(void)core;return ENOSYS;}		/* C */
 void vcodec_firmware_unload(vcodec_core*core){(void)core;}			/* C */
-int vcodec_power_on(vcodec_core*core){(void)core;return ENOSYS;}		/* C */
-void vcodec_power_off(vcodec_core*core){(void)core;}				/* C */
-int vcodec_power_scale(vcodec_core*core){(void)core;return ENOSYS;}		/* C, F */
 int vcodec_buffers_alloc_internal(vcodec_inst*inst){(void)inst;return ENOSYS;}	/* D */
 void vcodec_buffers_free_internal(vcodec_inst*inst){(void)inst;}		/* D */
 

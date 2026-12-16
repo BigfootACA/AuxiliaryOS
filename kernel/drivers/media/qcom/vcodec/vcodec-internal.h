@@ -271,6 +271,12 @@ typedef struct vcodec_io{
 	int(*resource)(void*context,vcodec_res_kind kind,const char*name,bool on);
 }vcodec_io;
 
+/* Aggregate clock and bandwidth vote of all sessions (power.c). */
+typedef struct vcodec_vote{
+	uint64_t hz;			/* summed cycle demand; 0 picks the lowest rate */
+	uint32_t avg_kbps,peak_kbps;	/* video-mem */
+}vcodec_vote;
+
 struct vcodec_core{
 	device*dev;
 	const vcodec_soc*soc;
@@ -292,6 +298,8 @@ struct vcodec_core{
 	vcodec_hfi hfi;
 	struct media_device*media;
 	vcodec_resources*res;
+	vcodec_vote vote;
+	bool powered;
 	const vcodec_io*io;
 };
 
@@ -307,6 +315,13 @@ struct vcodec_inst{
 	vcodec_inst*hfi_next;
 };
 
+/* What one session asks of the hardware (power.c). */
+typedef struct vcodec_load{
+	uint32_t width,height,fps;
+	uint64_t bitrate;		/* bits per second of the coded stream, 0 when unknown */
+	unsigned direction;		/* VCODEC_DECODE or VCODEC_ENCODE */
+}vcodec_load;
+
 /* resources.c (design §3, §11; work package C) */
 extern int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_res_names*out,const char**missing);
 extern int vcodec_opp_parse(const void*tree,int node,const vcodec_soc*soc,const vcodec_res_names*names,vcodec_opp_table*out);
@@ -321,8 +336,13 @@ extern int vcodec_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsig
 extern int vcodec_firmware_load(vcodec_core*core);
 extern void vcodec_firmware_unload(vcodec_core*core);
 /* power.c (design §11; work packages C and F) */
+extern uint64_t vcodec_load_mbps(const vcodec_load*load);
+extern uint64_t vcodec_load_hz(const vcodec_soc*soc,const vcodec_load*load);
+extern uint64_t vcodec_pick_rate(const vcodec_opp_table*table,uint64_t hz);
+extern void vcodec_pick_bw(const vcodec_soc*soc,unsigned direction,uint64_t mbps,uint32_t*avg_kbps,uint32_t*peak_kbps);
 extern int vcodec_power_on(vcodec_core*core);
 extern void vcodec_power_off(vcodec_core*core);
+extern int vcodec_power_set_load(vcodec_core*core,const vcodec_load*loads,size_t count);
 extern int vcodec_power_scale(vcodec_core*core);
 /* buffers.c (design §9; work package D) */
 extern int vcodec_buffers_alloc_internal(vcodec_inst*inst);

@@ -34,6 +34,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/test
 	$(O)/kernel/tests/drivers/vcodec-core-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/vcodec-resources-selftest.c.o \
 	$(O)/kernel/tests/drivers/vcodec-binding.dtb.o)
+target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/vcodec-power-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_CAMSS),$(O)/kernel/tests/drivers/qcom-camss-selftest.c.o $(O)/kernel/tests/drivers/camss-binding.dtb.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gunyah-wdt-early-selftest.c.o
