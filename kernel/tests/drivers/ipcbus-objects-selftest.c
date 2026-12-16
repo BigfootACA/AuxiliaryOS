@@ -38,6 +38,9 @@
 #include<kernel/usb/usb.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../fs/sysfs/sysfs-private.h"
+/* Match the writer-access step performed by file_open for anonymous shmem. */
+extern int file_write_access_track(file*fo);
+extern void file_write_access_drop(file*fo);
 /* The loop object test has a helper with the same name as the driver's
  * publication callback, so keep this ABI query declaration local. */
 #define LOOP_LIMIT 16U
@@ -8358,8 +8361,14 @@ static void ipcbus_loop_object_tests(void){
 			&len);
 		check(r==EINVAL,"reject an unaligned private-copy source");
 		unaligned_source->flags=FILE_READ|FILE_WRITE;
-		check(!file_pwrite(unaligned_source,0,pattern,sizeof(pattern)),
-			"rejected private-copy setup releases the source write guard");
+		int write_access=file_write_access_track(unaligned_source);
+		check(!write_access,
+			"rejected private-copy setup releases the source writer-open guard");
+		if(!write_access){
+			check(!file_pwrite(unaligned_source,0,pattern,sizeof(pattern)),
+				"the source remains writable after rejected setup");
+			file_write_access_drop(unaligned_source);
+		}
 		unaligned_source->flags=FILE_READ;
 	}
 
@@ -8413,6 +8422,7 @@ static void ipcbus_loop_object_tests(void){
 				if(opened){
 					uint8_t changed[512],source_read[512];
 					memset(changed,0xa5,sizeof(changed));
+					private_source->flags=FILE_READ|FILE_WRITE;
 					check(!file_pwrite(opened,0,changed,sizeof(changed)),
 						"write one sector to the private loop");
 					check(!file_fsync(opened,0,INT64_MAX,false),
@@ -8421,6 +8431,7 @@ static void ipcbus_loop_object_tests(void){
 					check(!file_pread(private_source,0,source_read,sizeof(source_read))&&
 						!memcmp(source_read,pattern,sizeof(source_read)),
 						"private loop writes never reach the source file");
+					private_source->flags=FILE_READ;
 				}
 			}
 			loop_test_log_block_lifetime(private_path,
