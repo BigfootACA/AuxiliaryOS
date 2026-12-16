@@ -23,6 +23,34 @@ static void packet(uint32_t*p,unsigned dwords,uint32_t seed){
 	for(unsigned i=1;i<dwords;i++)p[i]=seed+i;
 }
 
+static char trace[64];
+static unsigned ntrace;
+static void record(char step){if(ntrace<sizeof(trace)-1)trace[ntrace++]=step,trace[ntrace]=0;}
+
+/*
+ * The shared-queue protocol in its order, as the production path runs it
+ * (A1): the writer reads the indices, then rmb; payload, wmb, write index,
+ * mb; the reader rmb, copy, rmb, read index, wmb, then its request.
+ */
+static void order_tests(void){
+	size_t size=vcodec_queue_mem_size(&tiny_gen1),got;
+	void*mem=malloc(size);
+	vcodec_queue q[VCODEC_QUEUES];
+	uint32_t a[5],buf[16];
+	bool bell;
+	if(!mem||vcodec_queue_init(&tiny_gen1,mem,size,0x1000,q)){CHECK(false,"lay out queues for the order");free(mem);return;}
+	packet(a,5,700);
+	ntrace=0;trace[0]=0;
+	vcodec_queue_trace_hook=record;
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!strcmp(trace,"rpwim"),
+		"write: indices, rmb, payload, wmb, write index, mb before the doorbell");
+	ntrace=0;trace[0]=0;
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&!strcmp(trace,"rcrxw"),
+		"read: indices, rmb, copy, rmb, read index, wmb");
+	vcodec_queue_trace_hook=NULL;
+	free(mem);
+}
+
 static void queue_tests(void){
 	size_t size=vcodec_queue_mem_size(&tiny_gen1),got;
 	void*mem=malloc(size);
@@ -119,6 +147,7 @@ static void gen2_tests(void){
 static int vcodec_hfi_selftest(void){
 	passed=failed=0;
 	queue_tests();
+	order_tests();
 	gen1_tests();
 	gen2_tests();
 	log_info("vcodec HFI: %u passed, %u failed",passed,failed);

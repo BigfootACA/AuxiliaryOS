@@ -2,6 +2,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
+#include<platform.h>
 #include"hfi-queue.h"
 
 const vcodec_queue_layout vcodec_queue_layout_gen1={
@@ -16,6 +17,51 @@ const vcodec_queue_layout vcodec_queue_layout_gen2={
 	.queue_bytes=1024U*1024U,
 	.doorbell_on_rx_req=false,
 };
+
+/*
+ * The queues live in uncached memory that the VPU, a non-coherent master,
+ * reads and writes. Linux orders them with wmb(), rmb() and mb() (DSB ST,
+ * DSB LD and DSB SY on arm64). This tree has no DMA or I/O barriers, only
+ * the full mem_barrier() (DMB SY, DSB SY, ISB), so the same DSBs are
+ * spelled out here; other architectures keep the full barrier. Selftest
+ * builds also report each barrier and each shared access to a hook, so the
+ * order of the protocol is tested on the production path.
+ */
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+void(*vcodec_queue_trace_hook)(char step);
+
+void vcodec_queue_trace(char step){
+	void(*hook)(char)=__atomic_load_n(&vcodec_queue_trace_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(step);
+}
+#endif
+
+static inline void queue_wmb(void){
+#if defined(__aarch64__)
+	asm volatile("dsb st":::"memory");
+#else
+	mem_barrier();
+#endif
+	vcodec_queue_trace('w');
+}
+
+static inline void queue_rmb(void){
+#if defined(__aarch64__)
+	asm volatile("dsb ld":::"memory");
+#else
+	mem_barrier();
+#endif
+	vcodec_queue_trace('r');
+}
+
+static inline void queue_mb(void){
+#if defined(__aarch64__)
+	asm volatile("dsb sy":::"memory");
+#else
+	mem_barrier();
+#endif
+	vcodec_queue_trace('m');
+}
 
 static size_t rings_offset(const vcodec_queue_layout*layout){
 	return round_up(layout->table_header+VCODEC_QUEUES*sizeof(vcodec_qhdr),64);
@@ -51,6 +97,8 @@ int vcodec_queue_init(const vcodec_queue_layout*layout,void*mem,size_t mem_size,
 		hdr->rx_req=i==VCODEC_QUEUE_MSG;
 		q[i]=(vcodec_queue){.hdr=hdr,.ring=(uint32_t*)((uint8_t*)mem+ring),.dwords=layout->queue_bytes/4};
 	}
+	/* The table and the headers are in memory before the VPU is pointed at them. */
+	queue_wmb();
 	return 0;
 }
 
@@ -60,8 +108,10 @@ int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 	const uint32_t*src=pkt;
 	if(!q||!q->hdr||!q->ring||!layout||!pkt||!doorbell)return EINVAL;
 	if(bytes<sizeof(uint32_t)||bytes>VCODEC_PKT_MAX||bytes%4||src[0]!=bytes)return EINVAL;
-	rd=__atomic_load_n(&q->hdr->read_idx,__ATOMIC_ACQUIRE);
-	wr=q->hdr->write_idx;
+	rd=__atomic_load_n(&q->hdr->read_idx,__ATOMIC_RELAXED);
+	wr=__atomic_load_n(&q->hdr->write_idx,__ATOMIC_RELAXED);
+	/* The reader's index before the slots it handed back are reused. */
+	queue_rmb();
 	if(rd>=q->dwords||wr>=q->dwords)return EPROTO;
 	n=(uint32_t)(bytes/4);
 	used=(wr+q->dwords-rd)%q->dwords;
@@ -71,9 +121,14 @@ int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 	first=MIN(n,q->dwords-wr);
 	memcpy(q->ring+wr,src,first*4);
 	if(first<n)memcpy(q->ring,src+first,(n-first)*4);
-	__atomic_thread_fence(__ATOMIC_RELEASE);
-	__atomic_store_n(&q->hdr->write_idx,(wr+n)%q->dwords,__ATOMIC_RELEASE);
-	*doorbell=!layout->doorbell_on_rx_req||__atomic_load_n(&q->hdr->rx_req,__ATOMIC_ACQUIRE);
+	vcodec_queue_trace('p');
+	/* The payload before the index that covers it. */
+	queue_wmb();
+	__atomic_store_n(&q->hdr->write_idx,(wr+n)%q->dwords,__ATOMIC_RELAXED);
+	vcodec_queue_trace('i');
+	/* The index before the reader's request is read and before the caller's doorbell write. */
+	queue_mb();
+	*doorbell=!layout->doorbell_on_rx_req||__atomic_load_n(&q->hdr->rx_req,__ATOMIC_RELAXED);
 	return 0;
 }
 
@@ -82,8 +137,10 @@ int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	uint8_t*dst=buf;
 	if(!q||!q->hdr||!q->ring||!buf||!bytes)return EINVAL;
 	*bytes=0;
-	rd=q->hdr->read_idx;
-	wr=__atomic_load_n(&q->hdr->write_idx,__ATOMIC_ACQUIRE);
+	rd=__atomic_load_n(&q->hdr->read_idx,__ATOMIC_RELAXED);
+	wr=__atomic_load_n(&q->hdr->write_idx,__ATOMIC_RELAXED);
+	/* The writer's index before the payload it covers. */
+	queue_rmb();
 	if(rd>=q->dwords||wr>=q->dwords)return EPROTO;
 	if(rd==wr)return ENOENT;
 	avail=(wr+q->dwords-rd)%q->dwords;
@@ -97,8 +154,12 @@ int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	memcpy(dst,q->ring+rd,first);
 	if(first<size)memcpy(dst+first,q->ring,size-first);
 	memcpy(dst,&size,sizeof(size));
-	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	__atomic_store_n(&q->hdr->read_idx,(rd+n)%q->dwords,__ATOMIC_RELEASE);
+	vcodec_queue_trace('c');
+	/* The copy is complete before the slots go back to the writer. */
+	queue_rmb();
+	__atomic_store_n(&q->hdr->read_idx,(rd+n)%q->dwords,__ATOMIC_RELAXED);
+	vcodec_queue_trace('x');
+	queue_wmb();
 	*bytes=size;
 	return 0;
 }

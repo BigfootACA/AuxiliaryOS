@@ -60,7 +60,8 @@ extern int vcodec_queue_init(const vcodec_queue_layout*layout,void*mem,size_t me
 /*
  * Append one packet (its first dword is its byte size). Returns ENOSPC when
  * it does not fit now, EINVAL when it is malformed. *doorbell tells whether
- * the reader must be interrupted.
+ * the reader must be interrupted; the new index is visible to the device
+ * before this returns, so the doorbell may be rung right after.
  */
 extern int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 	const void*pkt,size_t bytes,bool*doorbell);
@@ -71,5 +72,16 @@ extern int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
  * is copied as is and takes up whole dwords of the ring.
  */
 extern int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes);
+/*
+ * Selftests: every queue barrier and shared access reports to the hook, in
+ * order: r rmb, w wmb, m mb, p payload written, i write index stored,
+ * c payload copied, x read index stored, d the doorbell rung (hfi.c).
+ */
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+extern void(*vcodec_queue_trace_hook)(char step);
+extern void vcodec_queue_trace(char step);
+#else
+static inline void vcodec_queue_trace(char step){(void)step;}
+#endif
 
 #endif
