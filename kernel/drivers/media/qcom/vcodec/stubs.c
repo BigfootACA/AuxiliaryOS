@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * V1 skeleton bodies. Each function keeps its final signature; the work
- * package named beside it replaces the body (design §15).
+ * Skeleton bodies still waiting for their work package. Each function keeps
+ * its final signature; the work package named beside it replaces the body
+ * (design §15).
  */
 #include<errno.h>
 #include<kernel/media/core.h>
 #include"vcodec-internal.h"
 
-int vcodec_firmware_load(vcodec_core*core){(void)core;return ENOSYS;}		/* C */
-void vcodec_firmware_unload(vcodec_core*core){(void)core;}			/* C */
 int vcodec_buffers_alloc_internal(vcodec_inst*inst){(void)inst;return ENOSYS;}	/* D */
 void vcodec_buffers_free_internal(vcodec_inst*inst){(void)inst;}		/* D */
 

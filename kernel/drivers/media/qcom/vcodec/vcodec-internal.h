@@ -10,6 +10,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/remoteproc/remoteproc.h>
+#include<kernel/soc/qcom/scm.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include"vcodec.h"
@@ -251,6 +253,16 @@ typedef struct vcodec_resources{
 	uint64_t rate_hz;				/* rate set on the rate clocks, 0: levels dropped */
 }vcodec_resources;
 
+/* Firmware image and its secure boot (firmware.c, design §4). */
+typedef struct vcodec_firmware{
+	remoteproc lookup;		/* only for remoteproc_request_firmware(): paths and partitions */
+	remoteproc*remote;		/* downstream: the PAS remote processor of the qcom,pil-tz-generic node */
+	qcom_scm_pas_context pas;
+	uint64_t mem_phys;
+	size_t mem_size;
+	bool running;
+}vcodec_firmware;
+
 /*
  * Register and resource access for the VPU sequences. Hardware leaves it
  * NULL; a selftest installs one to serve reads, record writes and resource
@@ -271,6 +283,19 @@ typedef struct vcodec_io{
 	int(*resource)(void*context,vcodec_res_kind kind,const char*name,bool on);
 }vcodec_io;
 
+/*
+ * The steps vcodec_core_start() drives. NULL means the hardware path;
+ * selftests substitute steps to drive the state machine without hardware.
+ */
+typedef struct vcodec_core_steps{
+	int(*power_on)(vcodec_core*core);
+	void(*power_off)(vcodec_core*core);
+	int(*firmware_load)(vcodec_core*core);
+	void(*firmware_unload)(vcodec_core*core);
+	int(*boot)(vcodec_core*core);
+	uint64_t(*now_ms)(void);
+}vcodec_core_steps;
+
 /* Aggregate clock and bandwidth vote of all sessions (power.c). */
 typedef struct vcodec_vote{
 	uint64_t hz;			/* summed cycle demand; 0 picks the lowest rate */
@@ -288,6 +313,8 @@ struct vcodec_core{
 	size_t regs_size;
 	vcodec_core_state state;
 	int error;			/* errno behind VCODEC_CORE_FAILED */
+	uint64_t retry_at_ms;		/* FAILED: no new attempt before this */
+	uint32_t backoff_ms;
 	unsigned sys_errors;
 	char fw_version[128];
 	vcodec_fw_caps fw_caps;
@@ -299,9 +326,13 @@ struct vcodec_core{
 	vcodec_hfi hfi;
 	struct media_device*media;
 	vcodec_resources*res;
+	vcodec_firmware fw;
 	vcodec_vote vote;
 	bool powered;
 	const vcodec_io*io;
+	const vcodec_core_steps*steps;
+	/* HFI SYS_INIT (gen1) or CMD_INIT (gen2), work package A; NULL stops after the VPU boot. */
+	int(*sys_init)(vcodec_core*core);
 };
 
 struct vcodec_inst{
@@ -345,8 +376,11 @@ extern int vcodec_res_resets(vcodec_core*core,bool assert);
 extern int vcodec_res_controller_resets(vcodec_core*core,bool assert);
 extern int vcodec_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count);
 /* firmware.c (design §4; work package C) */
+extern int vcodec_firmware_get(vcodec_core*core);
+extern void vcodec_firmware_put(vcodec_core*core);
 extern int vcodec_firmware_load(vcodec_core*core);
 extern void vcodec_firmware_unload(vcodec_core*core);
+extern int vcodec_firmware_protect(const vcodec_soc*soc);
 /* power.c (design §11; work packages C and F) */
 extern uint64_t vcodec_load_mbps(const vcodec_load*load);
 extern uint64_t vcodec_load_hz(const vcodec_soc*soc,const vcodec_load*load);
@@ -361,8 +395,9 @@ extern int vcodec_buffers_alloc_internal(vcodec_inst*inst);
 extern void vcodec_buffers_free_internal(vcodec_inst*inst);
 /* inst.c (design §1, §7.2; work packages D and E) */
 extern const struct media_device_ops vcodec_media_ops;
-/* core.c (design §7.1, §8) */
+/* core.c (design §4.3, §7.1, §8) */
 extern int vcodec_core_start(vcodec_core*core);
+extern void vcodec_core_stop(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
 /* A system error the transport found; recovery is work package F. */
 extern void vcodec_core_sys_error(vcodec_core*core,int error);
