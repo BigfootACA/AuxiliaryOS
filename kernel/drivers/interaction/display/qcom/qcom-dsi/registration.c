@@ -3,6 +3,7 @@
 
 #define TAG "qcom-dsi"
 #include"qcom-dsi-host.h"
+#include"../../bridge/novatek-vis.h"
 #include<errno.h>
 #include<limits.h>
 #include<kernel/core/driver.h>
@@ -177,6 +178,13 @@ static int qcom_dsi_probe(device *dev)
 	spinlock_init(&d->irq_lock);
 	completion_init(&d->transfer_done,"qcom-dsi-command");
 	if(d->downstream&&!d->downstream_active)return 0;
+	/* A Novatek VIS in front of the panel powers it: wait for it, or fail with it. */
+	r=novatek_vis_dsi_gate(&dev->of,d->downstream?&d->downstream_panel:NULL);
+	if(r){
+		if(r!=EPROBE_DEFER)
+			dev_err(dev,"Novatek VIS in front of the panel failed: %s",strerror(r));
+		return r;
+	}
 	d->mdss = qcom_mdss_from_child(dev);
 	if (!d->mdss)
 		return EPROBE_DEFER;
