@@ -475,6 +475,10 @@ bool virtio_queue_interrupt(virtio_queue*vq){
 	uintn_t flags;
 	if(unlikely(!sq))return false;
 	flags=spinlock_lock_irqsave(&sq->lock);
+	if(vq->vdev&&__atomic_load_n(&vq->vdev->interrupt_closed,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return false;
+	}
 	sync_used_for_cpu(sq);
 	pending=sq->last_used_idx!=virtio_le16_to_cpu(sq->used->idx);
 	if(pending&&!sq->callback_disabled)callback=vq->callback;

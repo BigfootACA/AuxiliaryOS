@@ -21,6 +21,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
 
@@ -55,6 +57,7 @@
 #define VIRTIO_MMIO_VERSION_MODERN    2
 #define VIRTIO_MMIO_INT_VRING         BIT(0)
 #define VIRTIO_MMIO_INT_CONFIG        BIT(1)
+#define VMMIO_RESET_TIMEOUT_MS        1000U
 
 typedef struct virtio_mmio{
 	virtio_device vdev;
@@ -153,9 +156,20 @@ static void vmmio_notify_queue(virtio_device*vdev,uint16_t index){
 
 static void vmmio_reset(virtio_device*vdev){
 	virtio_mmio*vm=(virtio_mmio*)vdev;
+	uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
+	unsigned attempts=0;
 	vmmio_write(vm,VIRTIO_MMIO_STATUS,0);
 	mem_barrier();
-	while(vmmio_read(vm,VIRTIO_MMIO_STATUS))cpu_relax();
+	while(vmmio_read(vm,VIRTIO_MMIO_STATUS)){
+		if((started&&timer_read_milliseconds()-started>=VMMIO_RESET_TIMEOUT_MS)||
+			(!started&&++attempts>=VMMIO_RESET_TIMEOUT_MS)){
+			log_error("VirtIO MMIO reset did not complete within %u ms",
+				VMMIO_RESET_TIMEOUT_MS);
+			return;
+		}
+		if(sched_is_enabled())task_msleep(1);
+		else cpu_relax();
+	}
 	dev_debug(vm->dev,"virtio-mmio: device reset complete");
 }
 
