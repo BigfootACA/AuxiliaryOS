@@ -116,11 +116,121 @@ static void queue_tests(void){
 }
 
 static void gen1_tests(void){
-	uint32_t msg[4]={16,HFI1_CMD_SYS_INIT+HFI1_MSG_OFFSET,0,0};
+	uint32_t msg[4]={16,HFI1_MSG_SYS_INIT,0,0};
 	CHECK(!hfi1_check_msg(msg,sizeof(msg)),"a gen1 system message checks");
 	CHECK(hfi1_check_msg(msg,12)==EPROTO,"a gen1 size that disagrees is EPROTO");
 	msg[0]=8;msg[1]=HFI1_MSG_EVENT_NOTIFY;
 	CHECK(hfi1_check_msg(msg,8)==EPROTO,"a gen1 session message without its id is EPROTO");
+	CHECK(hfi1_check_msg((uint32_t[]){12,HFI1_MSG_SYS_INIT,0},12)==EPROTO,
+		"a system init answer without its property count is EPROTO");
+	CHECK(hfi1_check_msg((uint32_t[]){12,HFI1_MSG_SESSION_START,0x55},12)==EPROTO,
+		"a session answer without its error is EPROTO");
+	CHECK(hfi1_check_msg((uint32_t[]){20,HFI1_MSG_EVENT_NOTIFY,0x55,1,0},20)==EPROTO,
+		"an event without all its words is EPROTO");
+	CHECK(hfi1_check_msg((uint32_t[]){16,HFI1_MSG_SESSION_FILL_BUFFER,0x55,0},16)==EPROTO&&
+		hfi1_check_msg((uint32_t[]){12,0x7f0000,0},12)==EPROTO,
+		"a frame answer is checked by its fixed part; an unknown type is EPROTO");
+	CHECK(!hfi1_check_msg((uint32_t[]){16,HFI1_MSG_SESSION_START,0x55,HFI1_ERR_SESSION_FATAL},16)&&
+		hfi1_msg_error((uint32_t[]){16,HFI1_MSG_SESSION_START,0x55,HFI1_ERR_SESSION_FATAL},16)==HFI1_ERR_SESSION_FATAL&&
+		hfi1_msg_error((uint32_t[]){20,HFI1_MSG_SYS_INIT,7,0,0},20)==7&&
+		!hfi1_msg_error((uint32_t[]){24,HFI1_MSG_EVENT_NOTIFY,0x55,2,9,0},24),
+		"answers carry their error where their type puts it");
+	CHECK(hfi1_msg_has_session(HFI1_MSG_SYS_SESSION_INIT)&&hfi1_msg_has_session(HFI1_MSG_EVENT_NOTIFY)&&
+		!hfi1_msg_has_session(HFI1_MSG_SYS_INIT)&&!hfi1_msg_has_session(HFI1_MSG_SYS_PROPERTY_INFO),
+		"session messages are told from system ones");
+	CHECK(hfi1_answer(HFI1_CMD_SYS_SESSION_INIT)==HFI1_MSG_SYS_SESSION_INIT&&
+		hfi1_answer(HFI1_CMD_SESSION_EMPTY_BUFFER)==HFI1_MSG_SESSION_EMPTY_BUFFER&&
+		hfi1_answer(HFI1_CMD_SESSION_RELEASE_RESOURCES)==HFI1_MSG_SESSION_RELEASE_RESOURCES&&
+		hfi1_answer(HFI1_CMD_SESSION_FLUSH)==HFI1_MSG_SESSION_FLUSH&&
+		!hfi1_answer(HFI1_CMD_SESSION_SET_PROPERTY)&&!hfi1_answer(HFI1_CMD_SESSION_CONTINUE),
+		"each command maps to the message that answers it, which is no fixed offset away");
+}
+
+static bool same1(const void*buf,const uint32_t*want,size_t bytes){
+	return ((const hfi1_pkt_hdr*)buf)->size==bytes&&!memcmp(buf,want,bytes)&&!hfi1_check_cmd(buf,bytes);
+}
+
+/* Golden commands, written out from venus hfi_cmds.c for HFI 4xx. */
+static void gen1_encode_tests(void){
+	static const uint32_t init[]={12,HFI1_CMD_SYS_INIT,HFI1_ARCH_OX};
+	static const uint32_t debug[]={24,HFI1_CMD_SYS_SET_PROPERTY,1,HFI1_PROPERTY_SYS_DEBUG_CONFIG,0x18,1};
+	static const uint32_t open[]={20,HFI1_CMD_SYS_SESSION_INIT,0x51,HFI1_DOMAIN_DECODER,HFI1_CODEC_HEVC};
+	static const uint32_t start[]={12,HFI1_CMD_SESSION_START,0x51};
+	static const uint32_t size[]={32,HFI1_CMD_SESSION_SET_PROPERTY,0x51,1,HFI1_PROPERTY_PARAM_FRAME_SIZE,
+		HFI1_BUFFER_INPUT,1920,1088};
+	static const uint32_t etb[]={60,HFI1_CMD_SESSION_EMPTY_BUFFER,0x51,0,42,HFI1_BUFFERFLAG_EOS,0,0,
+		0x10,0x1000,0x100,3,0x80000000,0,0};
+	static const uint32_t etb_enc[]={64,HFI1_CMD_SESSION_EMPTY_BUFFER,0x51,0,0,42,HFI1_BUFFERFLAG_EOS,0,0,
+		0x1000,0x100,0x10,3,0x80000000,0,0};
+	static const uint32_t ftb[]={44,HFI1_CMD_SESSION_FILL_BUFFER,0x51,1,0x10,0x1000,0x100,3,0x80000000,0,0};
+	static const uint32_t scratch[]={36,HFI1_CMD_SESSION_SET_BUFFERS,0x51,HFI1_BUFFER_INTERNAL_SCRATCH,0x1000,0,0x1000,1,
+		0x80000000};
+	static const uint32_t release[]={36,HFI1_CMD_SESSION_RELEASE_BUFFERS,0x51,HFI1_BUFFER_INTERNAL_SCRATCH,0x1000,0,1,1,
+		0x80000000};
+	static const uint32_t flush[]={16,HFI1_CMD_SESSION_FLUSH,0x51,HFI1_FLUSH_ALL};
+	const uint32_t dbg[]={0x18,1},fsize[]={HFI1_BUFFER_INPUT,1920,1088};
+	hfi1_frame f={.buffer_type=HFI1_BUFFER_INPUT,.addr=0x80000000,.alloc_len=0x1000,.filled_len=0x100,.offset=0x10,
+		.flags=HFI1_BUFFERFLAG_EOS,.tag=3,.timestamp=42};
+	uint32_t buf[32],guard[32];
+	CHECK(!hfi1_cmd_sys_init(buf,sizeof(buf))&&same1(buf,init,sizeof(init)),"SYS_INIT asks for the OX architecture");
+	memset(buf,0xa5,sizeof(buf));
+	memcpy(guard,buf,sizeof(buf));
+	CHECK(hfi1_cmd_sys_init(buf,sizeof(init)-1)==ENOSPC&&!memcmp(buf,guard,sizeof(buf)),"a command that does not fit writes nothing");
+	CHECK(!hfi1_cmd_property(buf,sizeof(buf),0,HFI1_PROPERTY_SYS_DEBUG_CONFIG,dbg,2)&&same1(buf,debug,sizeof(debug)),
+		"a system property");
+	CHECK(!hfi1_cmd_session_init(buf,sizeof(buf),0x51,HFI1_DOMAIN_DECODER,HFI1_CODEC_HEVC)&&same1(buf,open,sizeof(open)),
+		"SESSION_INIT names the session, its domain and codec");
+	CHECK(hfi1_cmd_session_init(buf,sizeof(buf),0x51,3,HFI1_CODEC_HEVC)==EINVAL&&
+		hfi1_cmd_session_init(buf,sizeof(buf),0,HFI1_DOMAIN_DECODER,HFI1_CODEC_HEVC)==EINVAL,
+		"a session needs an id and a known domain");
+	CHECK(!hfi1_cmd_session(buf,sizeof(buf),0x51,HFI1_CMD_SESSION_START)&&same1(buf,start,sizeof(start))&&
+		hfi1_cmd_session(buf,sizeof(buf),0x51,HFI1_CMD_SYS_INIT)==EINVAL,"a bare session command");
+	CHECK(!hfi1_cmd_property(buf,sizeof(buf),0x51,HFI1_PROPERTY_PARAM_FRAME_SIZE,fsize,3)&&same1(buf,size,sizeof(size)),
+		"a session property");
+	CHECK(!hfi1_cmd_empty_buffer(buf,sizeof(buf),0x51,false,&f)&&same1(buf,etb,sizeof(etb)),
+		"a decoder's input is a compressed EMPTY_BUFFER");
+	CHECK(!hfi1_cmd_empty_buffer(buf,sizeof(buf),0x51,true,&f)&&same1(buf,etb_enc,sizeof(etb_enc)),
+		"an encoder's input is plane 0, sizes before the offset");
+	f.buffer_type=HFI1_BUFFER_OUTPUT2;
+	f.flags=0;
+	CHECK(!hfi1_cmd_fill_buffer(buf,sizeof(buf),0x51,&f)&&same1(buf,ftb,sizeof(ftb)),"FILL_BUFFER names its stream");
+	f.buffer_type=HFI1_BUFFER_INPUT;
+	CHECK(hfi1_cmd_fill_buffer(buf,sizeof(buf),0x51,&f)==EINVAL,"only outputs are filled");
+	f.buffer_type=HFI1_BUFFER_INTERNAL_SCRATCH;
+	CHECK(!hfi1_cmd_buffers(buf,sizeof(buf),0x51,false,&f)&&same1(buf,scratch,sizeof(scratch)),"SET_BUFFERS");
+	CHECK(!hfi1_cmd_buffers(buf,sizeof(buf),0x51,true,&f)&&same1(buf,release,sizeof(release)),
+		"RELEASE_BUFFERS asks for its answer");
+	f.addr=0;
+	CHECK(hfi1_cmd_buffers(buf,sizeof(buf),0x51,false,&f)==EINVAL&&hfi1_cmd_empty_buffer(buf,sizeof(buf),0x51,false,&f)==EINVAL,
+		"a buffer without an address is refused");
+	CHECK(!hfi1_cmd_flush(buf,sizeof(buf),0x51,HFI1_FLUSH_ALL)&&same1(buf,flush,sizeof(flush)),"FLUSH");
+	CHECK(hfi1_check_cmd((uint32_t[]){12,HFI1_CMD_SESSION_SET_PROPERTY,0x51},12)==EPROTO&&
+		hfi1_check_cmd((uint32_t[]){8,0x7f0000},8)==EPROTO,"the firmware side refuses short and unknown commands");
+}
+
+static void gen1_caps_tests(void){
+	static const uint32_t caps[]={
+		HFI1_PROPERTY_PARAM_CODEC_SUPPORTED,HFI1_CODEC_H264|HFI1_CODEC_VP9,HFI1_CODEC_HEVC,
+		0x12345678,
+		HFI1_PROPERTY_PARAM_CAPABILITY_SUPPORTED,2,1,96,4096,2,2,96,2160,2,
+		HFI1_PROPERTY_PARAM_PROFILE_LEVEL_SUPPORTED,1,1,0x40,
+		HFI1_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SUPPORTED,HFI1_BUFFER_OUTPUT,1,HFI1_COLOR_FORMAT_NV12,2,
+		128,8192,32,4096,128,8192,16,4096,
+		HFI1_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED,16,
+	};
+	uint32_t bad[ARRAY_SIZE(caps)];
+	hfi1_caps c;
+	CHECK(!hfi1_parse_caps(caps,sizeof(caps),&c)&&c.dec_codecs==(HFI1_CODEC_H264|HFI1_CODEC_VP9)&&
+		c.enc_codecs==HFI1_CODEC_HEVC&&c.max_sessions==16&&c.capabilities==2&&c.profile_levels==1,
+		"sys init properties: codecs, limits, and entries stepped over");
+	memcpy(bad,caps,sizeof(caps));
+	bad[5]=1000;
+	CHECK(hfi1_parse_caps(bad,sizeof(bad),&c)==EPROTO,"a capability count past the packet is EPROTO");
+	memcpy(bad,caps,sizeof(caps));
+	bad[22]=5;
+	CHECK(hfi1_parse_caps(bad,sizeof(bad),&c)==EPROTO,"more planes than a format can have is EPROTO");
+	CHECK(hfi1_parse_caps(caps,sizeof(caps)-4,&c)==EPROTO&&hfi1_parse_caps(caps,6,&c)==EPROTO,
+		"an entry cut short is EPROTO");
 }
 
 static void gen2_tests(void){
@@ -269,6 +379,8 @@ static int vcodec_hfi_selftest(void){
 	queue_tests();
 	order_tests();
 	gen1_tests();
+	gen1_encode_tests();
+	gen1_caps_tests();
 	gen2_tests();
 	gen2_encode_tests();
 	gen2_check_tests();

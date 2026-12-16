@@ -1,26 +1,279 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include<defines.h>
 #include<errno.h>
 #include<string.h>
 #include"vcodec.h"
+#include"hfi-queue.h"
 #include"hfi-gen1.h"
 
+/* Fixed part of each message (venus hfi_msgs.h), whether it has a session header, where its error is. */
+static const struct{uint32_t type;uint16_t min;bool session;uint8_t error;}msgs[]={
+	{HFI1_MSG_SYS_INIT,16,false,8},
+	{HFI1_MSG_SYS_PC_PREP,12,false,8},
+	{HFI1_MSG_SYS_RELEASE_RESOURCE,16,false,12},
+	{HFI1_MSG_SYS_DEBUG,24,false,0},
+	{HFI1_MSG_SYS_SESSION_INIT,20,true,12},
+	{HFI1_MSG_SYS_SESSION_END,16,true,12},
+	{HFI1_MSG_SYS_IDLE,8,false,0},
+	{HFI1_MSG_SYS_COV,20,false,0},
+	{HFI1_MSG_SYS_PROPERTY_INFO,16,false,0},
+	{HFI1_MSG_EVENT_NOTIFY,24,true,0},
+	{HFI1_MSG_SESSION_GET_SEQUENCE_HEADER,24,true,12},
+	{HFI1_MSG_SYS_PING_ACK,12,false,0},
+	{HFI1_MSG_SYS_SESSION_ABORT,16,true,12},
+	{HFI1_MSG_SESSION_LOAD_RESOURCES,16,true,12},
+	{HFI1_MSG_SESSION_START,16,true,12},
+	{HFI1_MSG_SESSION_STOP,16,true,12},
+	{HFI1_MSG_SESSION_SUSPEND,16,true,12},
+	{HFI1_MSG_SESSION_RESUME,16,true,12},
+	{HFI1_MSG_SESSION_FLUSH,20,true,12},
+	{HFI1_MSG_SESSION_EMPTY_BUFFER,36,true,12},
+	/* The compressed (encoder) form is the shorter one; the decoder's plane 0 has 100 bytes. */
+	{HFI1_MSG_SESSION_FILL_BUFFER,72,true,0},
+	{HFI1_MSG_SESSION_PROPERTY_INFO,20,true,0},
+	{HFI1_MSG_SESSION_RELEASE_RESOURCES,16,true,12},
+	{HFI1_MSG_SESSION_PARSE_SEQUENCE_HEADER,20,true,12},
+	{HFI1_MSG_SESSION_RELEASE_BUFFERS,20,true,12},
+};
+
+/* Commands: fixed size, whether a session header leads, and the message that answers. */
+static const struct{uint32_t type;uint16_t min;bool session;uint32_t answer;}cmds[]={
+	{HFI1_CMD_SYS_INIT,12,false,HFI1_MSG_SYS_INIT},
+	{HFI1_CMD_SYS_PC_PREP,8,false,HFI1_MSG_SYS_PC_PREP},
+	{HFI1_CMD_SYS_SET_RESOURCE,16,false,0},
+	{HFI1_CMD_SYS_RELEASE_RESOURCE,16,false,HFI1_MSG_SYS_RELEASE_RESOURCE},
+	{HFI1_CMD_SYS_SET_PROPERTY,16,false,0},
+	{HFI1_CMD_SYS_GET_PROPERTY,16,false,HFI1_MSG_SYS_PROPERTY_INFO},
+	{HFI1_CMD_SYS_SESSION_INIT,20,true,HFI1_MSG_SYS_SESSION_INIT},
+	{HFI1_CMD_SYS_SESSION_END,12,true,HFI1_MSG_SYS_SESSION_END},
+	{HFI1_CMD_SYS_SESSION_ABORT,12,true,HFI1_MSG_SYS_SESSION_ABORT},
+	{HFI1_CMD_SYS_PING,12,false,HFI1_MSG_SYS_PING_ACK},
+	{HFI1_CMD_SESSION_SET_PROPERTY,20,true,0},
+	{HFI1_CMD_SESSION_SET_BUFFERS,32,true,0},
+	{HFI1_CMD_SESSION_LOAD_RESOURCES,12,true,HFI1_MSG_SESSION_LOAD_RESOURCES},
+	{HFI1_CMD_SESSION_START,12,true,HFI1_MSG_SESSION_START},
+	{HFI1_CMD_SESSION_STOP,12,true,HFI1_MSG_SESSION_STOP},
+	{HFI1_CMD_SESSION_EMPTY_BUFFER,60,true,HFI1_MSG_SESSION_EMPTY_BUFFER},
+	{HFI1_CMD_SESSION_FILL_BUFFER,44,true,HFI1_MSG_SESSION_FILL_BUFFER},
+	{HFI1_CMD_SESSION_FLUSH,16,true,HFI1_MSG_SESSION_FLUSH},
+	{HFI1_CMD_SESSION_GET_PROPERTY,20,true,HFI1_MSG_SESSION_PROPERTY_INFO},
+	{HFI1_CMD_SESSION_RELEASE_BUFFERS,32,true,HFI1_MSG_SESSION_RELEASE_BUFFERS},
+	{HFI1_CMD_SESSION_RELEASE_RESOURCES,12,true,HFI1_MSG_SESSION_RELEASE_RESOURCES},
+	{HFI1_CMD_SESSION_CONTINUE,12,true,0},
+};
+
+static int msg_index(uint32_t type){
+	for(size_t i=0;i<ARRAY_SIZE(msgs);i++)if(msgs[i].type==type)return (int)i;
+	return -1;
+}
+
+static int cmd_index(uint32_t type){
+	for(size_t i=0;i<ARRAY_SIZE(cmds);i++)if(cmds[i].type==type)return (int)i;
+	return -1;
+}
+
+uint32_t hfi1_answer(uint32_t cmd){
+	int i=cmd_index(cmd);
+	return i<0?0:cmds[i].answer;
+}
+
+/* Write words as one packet: its size and type first; nothing when it does not fit. */
+static int put(void*buf,size_t cap,uint32_t type,const uint32_t*words,size_t n){
+	uint32_t*out=buf;
+	size_t bytes=(n+2)*sizeof(uint32_t);
+	if(!buf)return EINVAL;
+	if(bytes>VCODEC_PKT_MAX)return EINVAL;
+	if(cap<bytes)return ENOSPC;
+	out[0]=(uint32_t)bytes;
+	out[1]=type;
+	if(n)memcpy(out+2,words,n*sizeof(*words));
+	return 0;
+}
+
 int venus_hfi_image_version(void*buf,size_t size,uint32_t header_id,uint32_t packet_id){
-	struct{
-		uint32_t size,type,num_properties,property;
-	}pkt={sizeof(pkt),HFI1_CMD_SYS_GET_PROPERTY,1,HFI1_PROPERTY_SYS_IMAGE_VERSION};
 	(void)header_id;
 	(void)packet_id;
-	if(!buf)return EINVAL;
-	if(size<sizeof(pkt))return ENOSPC;
-	memcpy(buf,&pkt,sizeof(pkt));
+	return hfi1_cmd_get_property(buf,size,0,HFI1_PROPERTY_SYS_IMAGE_VERSION);
+}
+
+int hfi1_cmd_sys_init(void*buf,size_t cap){
+	const uint32_t arch=HFI1_ARCH_OX;
+	return put(buf,cap,HFI1_CMD_SYS_INIT,&arch,1);
+}
+
+int hfi1_cmd_sys_pc_prep(void*buf,size_t cap){
+	return put(buf,cap,HFI1_CMD_SYS_PC_PREP,NULL,0);
+}
+
+int hfi1_cmd_property(void*buf,size_t cap,uint32_t session_id,uint32_t prop,const uint32_t*value,unsigned n){
+	uint32_t w[16];
+	size_t at=0;
+	if((n&&!value)||n>ARRAY_SIZE(w)-3)return EINVAL;
+	if(session_id)w[at++]=session_id;
+	w[at++]=1;
+	w[at++]=prop;
+	if(n)memcpy(w+at,value,n*sizeof(*value));
+	return put(buf,cap,session_id?HFI1_CMD_SESSION_SET_PROPERTY:HFI1_CMD_SYS_SET_PROPERTY,w,at+n);
+}
+
+int hfi1_cmd_get_property(void*buf,size_t cap,uint32_t session_id,uint32_t prop){
+	const uint32_t sys[]={1,prop},session[]={session_id,1,prop};
+	if(!session_id)return put(buf,cap,HFI1_CMD_SYS_GET_PROPERTY,sys,ARRAY_SIZE(sys));
+	return put(buf,cap,HFI1_CMD_SESSION_GET_PROPERTY,session,ARRAY_SIZE(session));
+}
+
+int hfi1_cmd_session_init(void*buf,size_t cap,uint32_t session_id,uint32_t domain,uint32_t codec){
+	const uint32_t w[]={session_id,domain,codec};
+	if(!session_id||!codec||(domain!=HFI1_DOMAIN_DECODER&&domain!=HFI1_DOMAIN_ENCODER))return EINVAL;
+	return put(buf,cap,HFI1_CMD_SYS_SESSION_INIT,w,ARRAY_SIZE(w));
+}
+
+int hfi1_cmd_session(void*buf,size_t cap,uint32_t session_id,uint32_t type){
+	switch(type){
+		case HFI1_CMD_SYS_SESSION_END:case HFI1_CMD_SESSION_LOAD_RESOURCES:
+		case HFI1_CMD_SESSION_START:case HFI1_CMD_SESSION_STOP:
+		case HFI1_CMD_SESSION_RELEASE_RESOURCES:case HFI1_CMD_SESSION_CONTINUE:break;
+		default:return EINVAL;
+	}
+	if(!session_id)return EINVAL;
+	return put(buf,cap,type,&session_id,1);
+}
+
+int hfi1_cmd_flush(void*buf,size_t cap,uint32_t session_id,uint32_t flush_type){
+	const uint32_t w[]={session_id,flush_type};
+	if(!session_id)return EINVAL;
+	return put(buf,cap,HFI1_CMD_SESSION_FLUSH,w,ARRAY_SIZE(w));
+}
+
+int hfi1_cmd_empty_buffer(void*buf,size_t cap,uint32_t session_id,bool encoder,const hfi1_frame*f){
+	uint32_t hi,lo;
+	if(!session_id||!f||!f->addr)return EINVAL;
+	hi=(uint32_t)(f->timestamp>>32);
+	lo=(uint32_t)f->timestamp;
+	if(encoder){
+		/* Plane 0: view, time, flags, marks, then sizes before the offset. */
+		const uint32_t w[]={session_id,0,hi,lo,f->flags,0,0,f->alloc_len,f->filled_len,f->offset,f->tag,f->addr,0,0};
+		return put(buf,cap,HFI1_CMD_SESSION_EMPTY_BUFFER,w,ARRAY_SIZE(w));
+	}else{
+		const uint32_t w[]={session_id,hi,lo,f->flags,0,0,f->offset,f->alloc_len,f->filled_len,f->tag,f->addr,0,0};
+		return put(buf,cap,HFI1_CMD_SESSION_EMPTY_BUFFER,w,ARRAY_SIZE(w));
+	}
+}
+
+int hfi1_cmd_fill_buffer(void*buf,size_t cap,uint32_t session_id,const hfi1_frame*f){
+	uint32_t stream;
+	if(!session_id||!f||!f->addr)return EINVAL;
+	if(f->buffer_type==HFI1_BUFFER_OUTPUT)stream=0;
+	else if(f->buffer_type==HFI1_BUFFER_OUTPUT2)stream=1;
+	else return EINVAL;
+	const uint32_t w[]={session_id,stream,f->offset,f->alloc_len,f->filled_len,f->tag,f->addr,0,0};
+	return put(buf,cap,HFI1_CMD_SESSION_FILL_BUFFER,w,ARRAY_SIZE(w));
+}
+
+int hfi1_cmd_buffers(void*buf,size_t cap,uint32_t session_id,bool release,const hfi1_frame*f){
+	if(!session_id||!f||!f->addr||!f->buffer_type)return EINVAL;
+	/* One buffer per packet; output buffers carry an extradata address after it. */
+	if(f->buffer_type==HFI1_BUFFER_OUTPUT||f->buffer_type==HFI1_BUFFER_OUTPUT2){
+		const uint32_t w[]={session_id,f->buffer_type,f->alloc_len,0,release?1:f->alloc_len,1,f->addr,0};
+		return put(buf,cap,release?HFI1_CMD_SESSION_RELEASE_BUFFERS:HFI1_CMD_SESSION_SET_BUFFERS,w,ARRAY_SIZE(w));
+	}else{
+		const uint32_t w[]={session_id,f->buffer_type,f->alloc_len,0,release?1:f->alloc_len,1,f->addr};
+		return put(buf,cap,release?HFI1_CMD_SESSION_RELEASE_BUFFERS:HFI1_CMD_SESSION_SET_BUFFERS,w,ARRAY_SIZE(w));
+	}
+}
+
+static int check(const void*pkt,size_t bytes,int index,uint16_t min,bool session){
+	const hfi1_pkt_hdr*hdr=pkt;
+	if(!pkt)return EINVAL;
+	if(bytes<sizeof(*hdr)||hdr->size!=bytes)return EPROTO;
+	if(index<0)return 0;
+	if(bytes<min||(session&&bytes<sizeof(hfi1_session_hdr)))return EPROTO;
 	return 0;
 }
 
 int hfi1_check_msg(const void*pkt,size_t bytes){
-	const hfi1_pkt_hdr*hdr=pkt;
-	if(!pkt)return EINVAL;
-	if(bytes<sizeof(*hdr)||hdr->size!=bytes)return EPROTO;
-	/* Event notifications and session messages carry their session id right after the header. */
-	if(hdr->type>=HFI1_MSG_EVENT_NOTIFY&&bytes<sizeof(hfi1_session_hdr))return EPROTO;
+	int i=pkt&&bytes>=sizeof(hfi1_pkt_hdr)?msg_index(((const hfi1_pkt_hdr*)pkt)->type):-1;
+	/* A message the protocol does not have is as malformed as a short one. */
+	if(pkt&&bytes>=sizeof(hfi1_pkt_hdr)&&i<0)return EPROTO;
+	return check(pkt,bytes,i,i<0?0:msgs[i].min,i<0?false:msgs[i].session);
+}
+
+int hfi1_check_cmd(const void*pkt,size_t bytes){
+	int i=pkt&&bytes>=sizeof(hfi1_pkt_hdr)?cmd_index(((const hfi1_pkt_hdr*)pkt)->type):-1;
+	if(pkt&&bytes>=sizeof(hfi1_pkt_hdr)&&i<0)return EPROTO;
+	return check(pkt,bytes,i,i<0?0:cmds[i].min,i<0?false:cmds[i].session);
+}
+
+bool hfi1_msg_has_session(uint32_t type){
+	int i=msg_index(type);
+	return i>=0&&msgs[i].session;
+}
+
+uint32_t hfi1_msg_error(const void*pkt,size_t bytes){
+	int i;
+	uint32_t error;
+	if(!pkt||bytes<sizeof(hfi1_pkt_hdr)||(i=msg_index(((const hfi1_pkt_hdr*)pkt)->type))<0||!msgs[i].error)return 0;
+	if(bytes<msgs[i].error+sizeof(error))return 0;
+	memcpy(&error,(const uint8_t*)pkt+msgs[i].error,sizeof(error));
+	return error;
+}
+
+/* Words an entry of the sys init property list takes, its id included; 0 when it runs past n. */
+static size_t caps_entry(const uint32_t*w,size_t n,hfi1_caps*caps){
+	size_t need,count,at;
+	switch(w[0]){
+		case HFI1_PROPERTY_PARAM_CODEC_SUPPORTED:
+			if(n<3)return 0;
+			caps->dec_codecs=w[1];
+			caps->enc_codecs=w[2];
+			return 3;
+		case HFI1_PROPERTY_PARAM_MAX_SESSIONS_SUPPORTED:
+			if(n<2)return 0;
+			caps->max_sessions=w[1];
+			return 2;
+		case HFI1_PROPERTY_PARAM_CODEC_MASK_SUPPORTED:
+			return n<3?0:3;
+		case HFI1_PROPERTY_PARAM_CAPABILITY_SUPPORTED:
+			/* count, then {type, min, max, step} each */
+			if(n<2||w[1]>(n-2)/4)return 0;
+			caps->capabilities+=w[1];
+			return 2+4*(size_t)w[1];
+		case HFI1_PROPERTY_PARAM_PROFILE_LEVEL_SUPPORTED:
+			if(n<2||w[1]>(n-2)/2)return 0;
+			caps->profile_levels+=w[1];
+			return 2+2*(size_t)w[1];
+		case HFI1_PROPERTY_PARAM_BUFFER_ALLOC_MODE_SUPPORTED:
+			/* buffer type, count, then the modes */
+			if(n<3||w[2]>n-3)return 0;
+			return 3+(size_t)w[2];
+		case HFI1_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SUPPORTED:
+			/* buffer type, count, then {format, planes, 4 words per plane} each */
+			if(n<3)return 0;
+			count=w[2];
+			for(at=3;count--;){
+				if(n-at<2||w[at+1]>4)return 0;
+				need=2+4*(size_t)w[at+1];
+				if(n-at<need)return 0;
+				at+=need;
+			}
+			return at;
+		default:
+			/* Unknown entries are stepped over a word at a time, as Linux does. */
+			return 1;
+	}
+}
+
+int hfi1_parse_caps(const void*data,size_t bytes,hfi1_caps*caps){
+	const uint32_t*w=data;
+	size_t n,at=0;
+	if(!data||!caps)return EINVAL;
+	memset(caps,0,sizeof(*caps));
+	if(bytes%4)return EPROTO;
+	n=bytes/4;
+	while(at<n){
+		size_t used=caps_entry(w+at,n-at,caps);
+		if(!used)return EPROTO;
+		at+=used;
+	}
 	return 0;
 }
