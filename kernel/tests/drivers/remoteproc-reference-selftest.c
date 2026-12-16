@@ -11,6 +11,20 @@
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
+static bool remoteproc_test_wait_mutex_waiter(mutex*lock){
+	uint64_t deadline=timer_read_milliseconds()+selftest_wait_budget();
+	for(;;){
+		bool waiting;
+		sched_lock_acquire();
+		waiting=lock->wait.waiters.count!=0;
+		sched_lock_release();
+		if(waiting)return true;
+		if(timer_is_initialized()&&timer_read_milliseconds()>=deadline)
+			return false;
+		task_yield();
+	}
+}
+
 static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 0;}
 static bool test_firmware_available;
 static bool test_autoboot_defer;
