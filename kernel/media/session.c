@@ -554,7 +554,12 @@ static int media_worker(void*arg){
 		job->owned=true;
 		mutex_unlock(&session->lock);
 		int error=0;
-		if(job->sqe.opcode==AUX_MEDIA_OP_DRAIN){
+		const media_device_ops*ops=session->device->desc.ops;
+		if(job->sqe.opcode==AUX_MEDIA_OP_DRAIN&&ops&&ops->drain){
+			error=ops->drain(session,job);
+			if(error)media_job_complete(job,-error,0,job->sqe.pts,
+				AUX_MEDIA_SLOT_NONE,0,0);
+		}else if(job->sqe.opcode==AUX_MEDIA_OP_DRAIN){
 			for(;;){
 				mutex_lock_uninterruptible(&session->lock);
 				bool ready=session->active_jobs<=1||session->worker_exit;
@@ -576,7 +581,6 @@ static int media_worker(void*arg){
 			media_job_complete(job,0,AUX_CQE_EOS,job->sqe.pts,
 				AUX_MEDIA_SLOT_NONE,0,0);
 		}else{
-			const media_device_ops*ops=session->device->desc.ops;
 			error=ops&&ops->submit?ops->submit(session,job):ENOSYS;
 			if(error)media_job_complete(job,-error,0,job->sqe.pts,
 				AUX_MEDIA_SLOT_NONE,0,0);
