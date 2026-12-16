@@ -151,6 +151,12 @@ extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
  * Temporary raw claims never generate registry observer callbacks.
  */
 extern int blk_raw_write_begin(gendisk*disk,void*token);
+/* Whether a mounted partition claim only covers part of the whole disk. */
+extern bool blk_range_claim_partition_locked(gendisk*root);
+#ifdef CONFIG_FULL_SELFTEST
+/* Test hook run before raw-write claim admission. */
+extern void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context);
+#endif
 extern int blk_raw_erase_begin(gendisk*disk,void*token);
 extern bool blk_range_claimed_locked(gendisk*root,gendisk*disk);
 #ifdef CONFIG_FULL_SELFTEST

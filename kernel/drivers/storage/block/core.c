@@ -29,6 +29,7 @@ struct blk_range_claim{
 	void*holder;
 	sector_t start,end;
 	bool shared;
+	bool partition;
 };
 
 static gendisk*whole_disk(gendisk*d){
@@ -1739,6 +1740,30 @@ bool blk_range_claimed(gendisk*d,sector_t start,sector_t count){
 	return claimed;
 }
 
+/*
+ * Whether a mounted partition is only part of the disk. A whole-disk range
+ * claim leaves the whole disk to the range checks. A partition claim leaves
+ * the rest of the disk, including the partition table, to the whole-disk
+ * node, which may not be opened for raw writes.
+ */
+bool blk_range_claim_partition_locked(gendisk*root){
+	sector_t covered=0;
+	bool grown=true;
+	if(unlikely(!root||!root->capacity))return false;
+	while(grown&&covered<root->capacity){
+		grown=false;
+		for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+			if(claim->partition&&claim->start<=covered&&claim->end>covered){
+				covered=claim->end;
+				grown=true;
+			}
+	}
+	if(covered>=root->capacity)return false;
+	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+		if(claim->partition&&claim->end>claim->start)return true;
+	return false;
+}
+
 int blk_write_fence_set(gendisk*d,const blk_write_fence*fence){
 	gendisk*root=whole_disk(d);
 	sector_t start=0;
@@ -1854,6 +1879,7 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 			(!root->claim_holder||root->claim_holder==holder))
 			root->raw_claim_token=holder;
 		claim->shared=shared;
+		claim->partition=d!=root;
 		claim->start=start;
 		claim->end=end;
 		claim->next=root->range_claims;

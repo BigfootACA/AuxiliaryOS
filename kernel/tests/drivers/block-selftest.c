@@ -455,6 +455,209 @@ static __attribute__((noinline)) void block_test_nvme_concurrent(void){
 	free(state);
 }
 
+/*
+ * A raw write and a claim of a range of the disk cannot both have the
+ * disk. One thread asks for the disk to write to it raw, and another
+ * takes a range of it at the same time. The hook stands for the moment
+ * the raw write is about to decide whether it may have the disk: the
+ * other thread claims its range right there.
+ */
+typedef struct block_test_race{
+	gendisk*disk;
+	gendisk*partition;
+	unsigned char token;
+	unsigned char holder;
+	completion*decide;
+	completion*claimed;
+	volatile int claim_result;
+}block_test_race;
+
+static void block_test_race_hook(gendisk*disk,void*data){
+	block_test_race*race=data;
+	(void)disk;
+	complete_all(race->decide);
+	(void)wait_for_completion_timeout(race->claimed,5000);
+}
+
+static int block_test_claim_task(void*data){
+	block_test_race*race=data;
+	if(wait_for_completion(race->decide)!=0)return EIO;
+	race->claim_result=blk_claim_range(race->partition,&race->holder,0U,4U);
+	complete_all(race->claimed);
+	return 0;
+}
+
+static void block_test_raw_write_race(void){
+	block_test_race race={0};
+	task*worker=NULL;
+	completion decide,claimed;
+	gendisk*disk=NULL,*partition=NULL;
+	int r,code=0;
+	if(ramdisk_create("raw-race",makedev(241,52),16U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create a RAM-backed disk for the raw write race");
+		return;
+	}
+	if(blk_partition_add(disk,0U,0U,4U,"race",NULL)){
+		check(false,"publish the partition the race is about");
+		goto out;
+	}
+	partition=disk->partitions[0];
+	if(!partition){
+		check(false,"the partition the race is about is there");
+		goto out;
+	}
+	check(!blk_claimed(disk),"the new disk has no claim on it yet");
+	completion_init(&decide,"raw-race-decide");
+	completion_init(&claimed,"raw-race-claimed");
+	race.disk=disk;
+	race.partition=partition;
+	race.decide=&decide;
+	race.claimed=&claimed;
+	worker=task_create_kernel_ex("blk-claim",block_test_claim_task,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the thread that claims a range of the disk");
+		goto out;
+	}
+	blk_raw_write_set_test_hook(block_test_race_hook,&race);
+	r=blk_raw_write_begin(disk,&race.token);
+	blk_raw_write_set_test_hook(NULL,NULL);
+	log_info("block race: the raw write returned %d, the claim returned %d",
+		r,race.claim_result);
+	check(r==EBUSY,
+		"a partition claimed as the raw write starts keeps the raw write out");
+	if(!r)blk_raw_write_end(disk,&race.token);
+	check(task_join(worker,&code)==0&&!code,
+		"the thread that claims a range of the disk is done");
+	check(!race.claim_result,"the other thread took the range it asked for");
+	if(!race.claim_result)blk_release_range(partition,&race.holder,0U,4U);
+out:
+	blk_raw_write_set_test_hook(NULL,NULL);
+	if(disk)del_disk(disk);
+}
+
+/*
+ * A disk that is claimed as a whole is refused every write by the range
+ * check, so it may still be opened for a raw write; a disk whose mounted
+ * partition only covers part of it may not be opened through its
+ * whole-disk node, because the rest holds the partition table.
+ */
+static void block_test_whole_disk_claim_guard(void){
+	gendisk*disk=NULL,*partition=NULL;
+	unsigned char token=0,holder=0;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	bool previous_allowed=blk_raw_write_while_mounted_allowed();
+	int r;
+	if(ramdisk_create("whole-claim",makedev(241,49),16U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create a RAM-backed disk for the whole-disk claim");
+		return;
+	}
+	memset(data,0x5a,sizeof(data));
+	blk_raw_write_set_while_mounted_allowed(false);
+	check(!blk_claim_range(disk,&holder,0U,16U),"claim the whole disk");
+	check(blk_claimed(disk),"the whole-disk claim covers the disk");
+	check(!blk_raw_write_protected(disk),
+		"a disk that is claimed as a whole may still be opened");
+	r=blk_raw_write_begin(disk,&token);
+	check(!r,"a disk that is claimed as a whole may still be taken for a raw write");
+	if(!r){
+		check(blk_write(disk,0U,data,sizeof(data))==EBUSY,
+			"every write to a disk that is claimed as a whole is refused");
+		blk_raw_write_end(disk,&token);
+	}
+	blk_release_range(disk,&holder,0U,16U);
+	{
+		file*handle=NULL;
+		int opened=file_open(NULL,&handle,"/dev/whole-claim",FILE_RW);
+		check(!opened&&handle,
+			"a disk that is free again may be opened for a raw write");
+		if(handle)file_unref(handle);
+	}
+	check(!blk_partition_add(disk,0U,0U,4U,"whole-claim-part",NULL),
+		"publish a partition for the partial claim");
+	partition=disk->partitions[0];
+	check(partition!=NULL,"the partition for the partial claim exists");
+	if(partition){
+		check(!blk_claim_range(partition,&holder,0U,4U),
+			"claim a range of the partition");
+		check(blk_raw_write_protected(disk),
+			"a disk whose partition is only partly claimed may not be opened");
+		{
+			file*handle=NULL;
+			int opened=file_open(NULL,&handle,"/dev/whole-claim",FILE_RW);
+			check(opened==EBUSY,
+				"a partly claimed disk is kept from being opened for writing");
+			if(handle)file_unref(handle);
+		}
+		check(blk_raw_write_begin(disk,&token)==EBUSY,
+			"a partly claimed disk is kept out of a raw write");
+		blk_release_range(partition,&holder,0U,4U);
+	}
+	blk_raw_write_set_while_mounted_allowed(previous_allowed);
+	del_disk(disk);
+}
+
+/*
+ * A mounted partition claims its own range of the disk. It does not stop
+ * the service or an installer from opening another partition on the same
+ * disk for writing: the range checks keep the two apart.
+ */
+static void block_test_sibling_partition_write(void){
+	gendisk*disk=NULL,*first=NULL,*second=NULL;
+	unsigned char holder=0,token=0;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	char path[128];
+	bool previous_allowed=blk_raw_write_while_mounted_allowed();
+	if(ramdisk_create("sibling-write",makedev(241,53),16U*BLOCK_SECTOR_SIZE,&disk)){
+		check(false,"create a RAM-backed disk for sibling partition writes");
+		return;
+	}
+	if(blk_partition_add(disk,0U,0U,4U,"sib0",NULL)||
+	   blk_partition_add(disk,1U,8U,4U,"sib1",NULL)){
+		check(false,"publish two sibling partitions");
+		goto out;
+	}
+	first=disk->partitions[0];
+	second=disk->partitions[1];
+	if(!first||!second){
+		check(false,"both sibling partitions exist");
+		goto out;
+	}
+	memset(data,0x5a,sizeof(data));
+	blk_raw_write_set_while_mounted_allowed(false);
+	check(!blk_claim_range(first,&holder,0U,4U),
+		"claim the mounted sibling range");
+	check(!blk_raw_write_protected(second),
+		"a mounted sibling does not protect an unmounted partition");
+	{
+		int used=snprintf(path,sizeof(path),"/dev/%s",second->name);
+		if(used<0||(size_t)used>=sizeof(path)){
+			check(false,"name the sibling partition node");
+			goto release;
+		}
+	}
+	{
+		file*handle=NULL;
+		int opened=file_open(NULL,&handle,path,FILE_RW);
+		check(!opened&&handle,
+			"another partition on the same disk may be opened for writing");
+		if(handle){
+			check(file_pwrite(handle,0,data,sizeof(data))==0,
+				"the opened sibling partition accepts writes");
+			file_unref(handle);
+		}
+	}
+	check(blk_write(disk,0U,data,sizeof(data))==EBUSY,
+		"the mounted sibling range still refuses overlapping writes");
+	check(blk_raw_write_begin(disk,&token)==EBUSY,
+		"the whole-disk node still refuses a raw write beside a mount");
+release:
+	blk_release_range(first,&holder,0U,4U);
+out:
+	blk_raw_write_set_while_mounted_allowed(previous_allowed);
+	if(disk)del_disk(disk);
+}
+
 static void block_test_gpt_4096(void){
 	const size_t block=4096U;
 	const uint64_t disk_blocks=32U;
@@ -3413,6 +3616,9 @@ static void block_selftest(void){
 	}
 	block_test_nvme_identity();
 	block_test_nvme_concurrent();
+	block_test_raw_write_race();
+	block_test_whole_disk_claim_guard();
+	block_test_sibling_partition_write();
 	block_test_probe_lifetime();
 	block_test_fat_generation();
 	block_test_media_sequence();

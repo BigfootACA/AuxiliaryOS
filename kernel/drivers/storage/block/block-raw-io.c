@@ -52,14 +52,16 @@ void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context){
 #endif
 bool blk_raw_write_protected(gendisk*disk){
 	gendisk*root=whole_disk(disk);
-	bool protected;
+	bool protected,partial=false;
 	if(!root)return true;
 	if(blk_disk_read_only(disk)&&!disk->erase_read_only)return true;
 	if(blk_raw_write_while_mounted_allowed())return false;
 	spinlock_lock(&root->claim_lock);
 	protected=root->shared_claim_count||(root->claim_holder&&root->claim_holder!=root->raw_owner);
+	/* Only the whole-disk node can reach the partition table outside a mount. */
+	if(disk==root)partial=blk_range_claim_partition_locked(root);
 	spinlock_unlock(&root->claim_lock);
-	return protected;
+	return protected||partial;
 }
 
 static int raw_begin(
@@ -128,7 +130,15 @@ static int raw_begin(
 			root->raw_write_claim=false;
 			root->raw_write_unprotected=true;
 			r=0;
-		}else{
+		/*
+		 * A raw write through the whole-disk node may touch the
+		 * partition table outside a mounted partition; a partition
+		 * node is kept out of claimed ranges by the range checks.
+		 * A nested transaction writer is the claim's own write.
+		 */
+		}else if(!current_nested&&disk==root&&
+			blk_range_claim_partition_locked(root))r=EBUSY;
+		else{
 			root->claim_holder=token;
 			root->claim_count=1;
 			root->raw_owner=token;

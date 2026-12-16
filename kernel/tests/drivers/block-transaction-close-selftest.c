@@ -6,6 +6,7 @@
 #include<kernel/core/log.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include"../../drivers/storage/block/block-partition-private.h"
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
@@ -135,6 +136,52 @@ static int block_transaction_close_selftest(void){
 	check(!disk->transaction_owner&&!disk->transaction_raw_writers&&
 		!disk->raw_owner&&!disk->claim_holder&&!disk->raw_io_lock.held,
 		"close drains and clears the transaction ownership");
+	{
+		file*partial_handle=NULL;
+		gendisk*partition=NULL;
+		unsigned char holder=0;
+		bool took_lock=false;
+		bool previous_allowed=blk_raw_write_while_mounted_allowed();
+		blk_raw_write_set_while_mounted_allowed(false);
+		check(!file_open(NULL,&partial_handle,"/dev/txn-close",FILE_RW),
+			"open a block file for the partial-claim transaction");
+		if(partial_handle){
+			check(!blk_partition_add(disk,0U,0U,4U,"txn-close-part",NULL),
+				"publish a partition for the partial claim");
+			partition=disk->partitions[0];
+			check(partition!=NULL,"the partial-claim partition exists");
+			if(!partition)goto done_partial;
+			check(!blk_claim_range(partition,&holder,0U,4U),
+				"claim a partial partition range before the transaction");
+			{
+				file*reopen=NULL;
+				int opened=file_open(NULL,&reopen,"/dev/txn-close",FILE_RW);
+				check(opened==EBUSY,
+					"a partial partition claim blocks opening another write handle");
+				if(reopen)file_unref(reopen);
+			}
+			check(blk_raw_write_begin_owner(
+				disk,partial_handle,partial_handle,&took_lock
+			)==EBUSY&&!took_lock,
+				"a partial partition claim keeps ordinary raw writes out");
+			check(!blk_transaction_begin(disk,partial_handle,8U,2U),
+				"start a transaction beside the partial partition claim");
+			check(!blk_raw_write_begin_owner(
+				disk,partial_handle,partial_handle,&took_lock
+			)&&!took_lock,
+				"a nested transaction write succeeds beside a partial partition claim");
+			if(!took_lock)
+				blk_raw_write_end_owner(
+					disk,partial_handle,partial_handle,took_lock
+				);
+			check(!blk_transaction_end(disk,partial_handle),
+				"end the transaction beside the partial partition claim");
+			blk_release_range(partition,&holder,0U,4U);
+done_partial:
+			file_unref(partial_handle);
+		}
+		blk_raw_write_set_while_mounted_allowed(previous_allowed);
+	}
 done:
 	blk_raw_write_set_while_mounted_allowed(previous_allowed);
 	if(handle)file_unref(handle);

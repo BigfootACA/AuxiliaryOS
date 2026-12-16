@@ -141,6 +141,11 @@ void blk_release_range(gendisk*d,void*holder,sector_t start,sector_t count){
 	releases++;
 }
 
+bool blk_range_claim_partition_locked(gendisk*root){
+	(void)root;
+	return claims!=releases;
+}
+
 #ifdef LEGACY_RAW_API
 static int raw_begin(gendisk*disk,void*token,void*owner,bool*took_lock){
 	*took_lock=false;
