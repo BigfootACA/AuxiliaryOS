@@ -16,6 +16,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/irq.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/sections.h>
@@ -58,13 +59,69 @@ static const scsi_host_template ahci_template={
 	.queuecommand=ahci_scsi_queue,
 };
 
-static void destroy_ports(ahci_hba*h){
-	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)ahci_port_destroy(&h->ports[i]);
+static int ahci_register_irq(ahci_hba*h){
+	int count,r;
+	if(!h||!h->pdev||!h->mmio)return EINVAL;
+	if(!irq_is_ready())return EPROBE_DEFER;
+	count=pci_alloc_irq_vectors(h->pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
+	if(count!=1)return count<0?-count:ENOSPC;
+	h->vectors_allocated=true;
+	if((r=pci_irq_vector(h->pdev,0))<0){
+		pci_free_irq_vectors(h->pdev);
+		h->vectors_allocated=false;
+		return -r;
+	}
+	h->irq=(unsigned)r;
+	if((r=irq_register(h->irq,ahci_hba_irq,h,"ahci"))!=0){
+		pci_free_irq_vectors(h->pdev);
+		h->vectors_allocated=false;
+		return r;
+	}
+	h->irq_registered=true;
+	mmio_write32(h->mmio+AHCI_GHC,
+		mmio_read32(h->mmio+AHCI_GHC)|AHCI_GHC_IE);
+	irq_enable(h->irq);
+	return 0;
+}
+
+static void ahci_unregister_irq(ahci_hba*h){
+	if(!h)return;
+	if(h->mmio)mmio_write32(h->mmio+AHCI_GHC,
+		mmio_read32(h->mmio+AHCI_GHC)&~AHCI_GHC_IE);
+	if(h->irq_registered){
+		irq_disable(h->irq);
+		(void)irq_unregister_handler(h->irq,ahci_hba_irq,h);
+		h->irq_registered=false;
+	}
+	if(h->vectors_allocated&&h->pdev){
+		pci_free_irq_vectors(h->pdev);
+		h->vectors_allocated=false;
+	}
+}
+
+static int destroy_ports(ahci_hba*h){
+	int r;
+	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)
+		if((r=ahci_port_destroy(&h->ports[i]))!=0)return r;
+	return 0;
 }
 
 // the HBA, once its SCSI host is gone
 static void ahci_hba_release(void*argument){
 	free(argument);
+}
+
+static int ahci_probe_cleanup(pci_dev*pdev,ahci_hba*h,int probe_error){
+	int r;
+	if((r=ahci_hba_quiesce(h))!=0){
+		pci_set_drvdata(pdev,h);
+		return r;
+	}
+	if(h->host)scsi_host_free(h->host);
+	pci_set_drvdata(pdev,NULL);
+	pci_disable_device(pdev);
+	free(h);
+	return probe_error;
 }
 
 static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
@@ -94,6 +151,7 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	h->host->hostdata=h,h->host->max_id=AHCI_MAX_PORTS,h->host->max_lun=1;
 	h->host->max_sectors=AHCI_BOUNCE_SIZE/BLOCK_SECTOR_SIZE;
 	pci_set_master(pdev);
+	if((r=ahci_register_irq(h))!=0)goto ports;
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++){
 		ahci_port*p=&h->ports[i];
 		if(!(h->ports_implemented&BIT(i)))continue;
@@ -128,9 +186,7 @@ remove_host:
 	pci_set_drvdata(pdev,NULL);
 	WARN_ON(scsi_remove_host(h->host)!=0);
 ports:
-	pci_clear_master(pdev);
-	destroy_ports(h);
-	scsi_host_free(h->host);
+	return ahci_probe_cleanup(pdev,h,r);
 disable:
 	pci_clear_master(pdev),pci_disable_device(pdev);
 fail:
@@ -140,22 +196,26 @@ fail:
 
 static void ahci_remove(pci_dev*pdev){
 	ahci_hba*h=pci_get_drvdata(pdev);
-	int r;
+	int r,remove_result;
 	if(unlikely(!h))return;
-	r=scsi_remove_host(h->host);
+	remove_result=scsi_remove_host(h->host);
 	pci_clear_master(pdev);
-	destroy_ports(h);
+	if((r=destroy_ports(h))!=0){
+		log_warn("AHCI DMA teardown deferred: %s",strerror(r));
+		return;
+	}
+	ahci_unregister_irq(h);
 	pci_disable_device(pdev);
 	pci_set_drvdata(pdev,NULL);
-	if(!r){
+	if(!remove_result){
 		scsi_host_free(h->host);
 		free(h);
 		return;
 	}
 	/* PCI remove is infallible. Keep the detached host alive until old block
 	* file references close, then finish the retryable SCSI teardown. */
-	if(r==EBUSY&&!(r=scsi_remove_host_later(h->host,ahci_hba_release,h)))return;
-	log_warn("AHCI SCSI host retained after remove: %s",strerror(r));
+	if(remove_result==EBUSY&&!(r=scsi_remove_host_later(h->host,ahci_hba_release,h)))return;
+	log_warn("AHCI SCSI host retained after remove: %s",strerror(remove_result));
 }
 
 int ahci_hba_quiesce(ahci_hba*h){
@@ -169,7 +229,9 @@ int ahci_hba_quiesce(ahci_hba*h){
 	}
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)
 		if((r=ahci_port_quiesce(&h->ports[i]))!=0)return r;
-	destroy_ports(h);
+	if(h->pdev)pci_clear_master(h->pdev);
+	if((r=destroy_ports(h))!=0)return r;
+	ahci_unregister_irq(h);
 	return 0;
 }
 

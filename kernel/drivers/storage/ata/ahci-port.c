@@ -31,7 +31,60 @@ static uint32_t port_read(ahci_port*p,unsigned reg){
 	return mmio_read32(p->regs+reg);
 }
 static void port_write(ahci_port*p,unsigned reg,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(p->hba&&p->hba->test_write){
+		p->hba->test_write(p->hba,p,reg,value);
+		return;
+	}
+#endif
 	mmio_write32(p->regs+reg,value);
+}
+static void hba_write(ahci_hba*h,unsigned reg,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(h->test_write){
+		h->test_write(h,NULL,reg,value);
+		return;
+	}
+#endif
+	mmio_write32(h->mmio+reg,value);
+}
+
+bool ahci_hba_irq(unsigned irq,void*arg){
+	ahci_hba*h=arg;
+	bool handled=false;
+	(void)irq;
+	if(!h)return false;
+	if(h->mmio){
+		uint32_t irq_stat=mmio_read32(h->mmio+AHCI_IS);
+		uint32_t pending=irq_stat&h->ports_implemented;
+		for(unsigned i=0;i<AHCI_MAX_PORTS&&pending;i++){
+			ahci_port*p=&h->ports[i];
+			uint32_t status;
+			if(!(pending&BIT(i))||!p->regs)continue;
+			status=port_read(p,AHCI_P_IS);
+			if(!status)continue;
+			__atomic_fetch_or(&p->irq_status,status,__ATOMIC_ACQ_REL);
+			port_write(p,AHCI_P_IS,status);
+			port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
+			if(p->event_initialized)complete(&p->command_event);
+			handled=true;
+		}
+		if(irq_stat)hba_write(h,AHCI_IS,irq_stat);
+	}else{
+		for(unsigned i=0;i<AHCI_MAX_PORTS;i++){
+			ahci_port*p=&h->ports[i];
+			uint32_t status;
+			if(!p->regs||!p->event_initialized)continue;
+			status=port_read(p,AHCI_P_IS);
+			if(!status)continue;
+			__atomic_fetch_or(&p->irq_status,status,__ATOMIC_ACQ_REL);
+			port_write(p,AHCI_P_IS,status);
+			port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
+			complete(&p->command_event);
+			handled=true;
+		}
+	}
+	return handled;
 }
 
 struct device*ahci_port_dma_device(const ahci_port*p){
@@ -174,9 +227,9 @@ int ahci_issue(
 	dma_direction direction=write?DMA_TO_DEVICE:DMA_FROM_DEVICE;
 	dma_addr_t table_address;
 	uint64_t deadline;
-	unsigned spins=100000000;
 	uint32_t status;
-	int r=0;
+	unsigned timeout_ms=5000;
+	int r=0,wait;
 	if(unlikely(!p||!p->dma||!p->bounce||(length!=0)!=!!data||length>AHCI_BOUNCE_SIZE||length>0x400000))RET(EINVAL);
 	if(unlikely(!p->hba->supports_64bit&&(p->bounce_address>UINT32_MAX||
 		(length&&length-1>UINT32_MAX-p->bounce_address))))RET(EOVERFLOW);
@@ -204,29 +257,46 @@ int ahci_issue(
 		dma_sync_single_for_device(ahci_port_dma_device(p),p->bounce_address,length,direction);
 	}
 	dma_sync_single_for_device(ahci_port_dma_device(p),p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
-	port_write(p,AHCI_P_IS,0xffffffff),port_write(p,AHCI_P_SERR,0xffffffff);
+	port_write(p,AHCI_P_IS,0xffffffff);
+	port_write(p,AHCI_P_SERR,0xffffffff);
+	if(p->hba->mmio)hba_write(p->hba,AHCI_IS,BIT(p->number));
+	port_write(p,AHCI_P_IE,AHCI_P_IS_DHRS|AHCI_P_IS_ERROR_MASK);
+	__atomic_store_n(&p->irq_status,0,__ATOMIC_RELEASE);
 	mem_barrier();
 	port_write(p,AHCI_P_CI,BIT(0));
-	deadline=timer_read_milliseconds()+5000;
-	while(port_read(p,AHCI_P_CI)&BIT(0)){
+	#ifdef CONFIG_FULL_SELFTEST
+	if(p->test_timeout_ms)timeout_ms=p->test_timeout_ms;
+	#endif
+	deadline=timer_read_milliseconds()+timeout_ms;
+	for(;;){
+		if(!(port_read(p,AHCI_P_CI)&BIT(0)))break;
+		#ifdef CONFIG_FULL_SELFTEST
+		if(p->test_before_wait)p->test_before_wait(p);
+		#endif
 		if(timer_is_initialized()){
-			if(timer_read_milliseconds()>=deadline){
-				r=ETIMEDOUT;
-				break;
-			}
-		}else if(!--spins){
-			r=ETIMEDOUT;
-			break;
+			uint64_t now=timer_read_milliseconds();
+			if(now>=deadline){r=ETIMEDOUT;break;}
+			wait=wait_for_completion_timeout(&p->command_event,
+				deadline-now);
+			if(wait==ENOTSUP)
+				wait=wait_for_completion_cycle_timeout(
+					&p->command_event,deadline-now);
+		}else{
+			wait=wait_for_completion_cycle_timeout(
+				&p->command_event,timeout_ms);
 		}
-		cpu_relax();
+		if(wait==ENOTSUP)wait=ETIMEDOUT;
+		if(wait){r=wait;break;}
 	}
-	status=port_read(p,AHCI_P_IS);
+	status=port_read(p,AHCI_P_IS)|
+		__atomic_load_n(&p->irq_status,__ATOMIC_ACQUIRE);
 	dma_sync_single_for_cpu(ahci_port_dma_device(p),p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
 	if(!r&&(status&AHCI_P_IS_ERROR_MASK||
 		port_read(p,AHCI_P_TFD)&(AHCI_TFD_ERR|AHCI_TFD_DRQ|
 			AHCI_TFD_DF|AHCI_TFD_BSY)))r=EIO;
 	if(!r&&length&&ahci_le32(h->transferred)!=length)r=EIO;
-	port_write(p,AHCI_P_IS,status),port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
+	if(status)port_write(p,AHCI_P_IS,status);
+	port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
 	if(unlikely(r!=0)){
 		(void)port_recover(p);
 		return r;
@@ -283,6 +353,9 @@ int ahci_port_init(ahci_port*p){
 	dma_addr_t fis_address;
 	int r;
 	if(unlikely(!p||!p->hba||!p->hba->dma_dev||!p->regs))RET(EINVAL);
+	completion_init(&p->command_event,"ahci-command");
+	p->event_initialized=true;
+	__atomic_store_n(&p->irq_status,0,__ATOMIC_RELEASE);
 	port_power_on(p);
 	CHKRET(wait_link(p));
 	if(unlikely(!(p->dma=dma_alloc_coherent(ahci_port_dma_device(p),sizeof(*p->dma),&p->dma_address))))RET(ENOMEM);
@@ -304,9 +377,12 @@ int ahci_port_init(ahci_port*p){
 	port_write(p,AHCI_P_CLBU,(uint32_t)(p->dma_address>>32));
 	port_write(p,AHCI_P_FB,(uint32_t)fis_address);
 	port_write(p,AHCI_P_FBU,(uint32_t)(fis_address>>32));
-	port_write(p,AHCI_P_IE,0),port_write(p,AHCI_P_SERR,0xffffffff);
+	port_write(p,AHCI_P_IE,0);
+	port_write(p,AHCI_P_SERR,0xffffffff);
 	port_write(p,AHCI_P_IS,0xffffffff);
+	if(p->hba->mmio)hba_write(p->hba,AHCI_IS,BIT(p->number));
 	if(unlikely((r=port_start(p))!=0))goto fail_stop;
+	port_write(p,AHCI_P_IE,AHCI_P_IS_DHRS|AHCI_P_IS_ERROR_MASK);
 	if(unlikely((r=wait_signature(p))!=0))goto fail_stop;
 	memzero(identify,sizeof(identify));
 	if(unlikely((r=ahci_issue(p,ATA_CMD_IDENTIFY,0,0,false,identify,sizeof(identify)))!=0))goto fail_stop;
@@ -328,15 +404,24 @@ fail:
 int ahci_port_quiesce(ahci_port*p){
 	if(unlikely(!p))return EINVAL;
 	p->online=false;
-	if(p->dma)return port_stop(p);
+	if(p->dma){
+		int r=port_stop(p);
+		if(r)return r;
+	}
+	if(p->regs)port_write(p,AHCI_P_IE,0);
 	return 0;
 }
 
-void ahci_port_destroy(ahci_port*p){
-	if(unlikely(!p))return;
-	/* The HBA owner clears PCI bus mastering before releasing these buffers. */
-	(void)ahci_port_quiesce(p);
+int ahci_port_destroy(ahci_port*p){
+	int r;
+	if(unlikely(!p))return EINVAL;
+	if((r=ahci_port_quiesce(p))!=0)return r;
 	if(p->bounce)dma_free_coherent(ahci_port_dma_device(p),AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
 	if(p->dma)dma_free_coherent(ahci_port_dma_device(p),sizeof(*p->dma),p->dma,p->dma_address);
 	p->bounce=NULL,p->dma=NULL;
+	p->event_initialized=false;
+	#ifdef CONFIG_FULL_SELFTEST
+	p->test_before_wait=NULL;
+	#endif
+	return 0;
 }

@@ -11,6 +11,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/pci/pci.h>
 #include<kernel/storage/scsi.h>
+#include<kernel/task/sync.h>
 
 #define AHCI_MAX_PORTS 32
 #define AHCI_MAX_SLOTS 32
@@ -26,6 +27,7 @@
 #define AHCI_PORT_SIZE 0x80
 
 #define AHCI_GHC_HR BIT(0)
+#define AHCI_GHC_IE BIT(1)
 #define AHCI_GHC_AE BIT(31)
 #define AHCI_CAP_SSS BIT(27)
 #define AHCI_CAP_S64A BIT(31)
@@ -60,6 +62,7 @@
 #define AHCI_P_SCTL_DET_MASK 0xfU
 #define AHCI_P_SCTL_DET_INIT 1U
 #define AHCI_P_IS_OFS BIT(24)
+#define AHCI_P_IS_DHRS BIT(0)
 #define AHCI_P_IS_INFS BIT(26)
 #define AHCI_P_IS_IFS BIT(27)
 #define AHCI_P_IS_HBDS BIT(28)
@@ -115,6 +118,7 @@ static_assert(offsetof(ahci_port_dma,received_fis)==1024,"AHCI FIS offset mismat
 static_assert(offsetof(ahci_port_dma,table)==1280,"AHCI command table offset mismatch");
 
 typedef struct ahci_hba ahci_hba;
+typedef struct ahci_port ahci_port;
 typedef struct ahci_port{
 	ahci_hba*hba;
 	unsigned number;
@@ -130,9 +134,16 @@ typedef struct ahci_port{
 	bool lba48;
 	bool flush;
 	bool flush_ext;
+	bool event_initialized;
+	completion command_event;
+	uint32_t irq_status;
 	char model[41];
 	char revision[9];
 	char serial[21];
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_before_wait)(ahci_port*port);
+	unsigned test_timeout_ms;
+#endif
 }ahci_port;
 
 struct ahci_hba{
@@ -143,16 +154,23 @@ struct ahci_hba{
 	uint32_t capabilities;
 	uint32_t ports_implemented;
 	unsigned slots;
+	unsigned irq;
 	bool supports_64bit;
+	bool vectors_allocated;
+	bool irq_registered;
 	scsi_host*host;
 	ahci_port ports[AHCI_MAX_PORTS];
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_write)(ahci_hba*hba,ahci_port*port,unsigned reg,uint32_t value);
+#endif
 };
 
 extern struct device*ahci_port_dma_device(const ahci_port*port);
 extern int ahci_port_init(ahci_port*port);
+extern bool ahci_hba_irq(unsigned irq,void*arg);
 extern int ahci_port_quiesce(ahci_port*port);
 extern int ahci_hba_quiesce(ahci_hba*hba);
-extern void ahci_port_destroy(ahci_port*port);
+extern int ahci_port_destroy(ahci_port*port);
 extern int ahci_issue(
 	ahci_port*port,uint8_t command,uint64_t lba,
 	uint16_t count,bool write,void*data,size_t length
