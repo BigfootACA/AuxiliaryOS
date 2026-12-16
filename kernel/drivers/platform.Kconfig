@@ -200,6 +200,7 @@ config VIDEO_SNPS_HDMIRX
 config VIDEO_QCOM_VCODEC
 	bool "Qualcomm Venus and Iris firmware interface"
 	depends on ARM || ARM64
+	select INTERCONNECT_QCOM
 	default y if FULL
 	help
 	  Read the platform description and construct the firmware version

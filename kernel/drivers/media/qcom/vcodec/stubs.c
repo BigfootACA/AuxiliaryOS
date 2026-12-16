@@ -7,8 +7,6 @@
 #include<kernel/media/core.h>
 #include"vcodec-internal.h"
 
-int vcodec_resources_get(vcodec_core*core){(void)core;return ENOSYS;}		/* C */
-void vcodec_resources_put(vcodec_core*core){(void)core;}			/* C */
 int vcodec_firmware_load(vcodec_core*core){(void)core;return ENOSYS;}		/* C */
 void vcodec_firmware_unload(vcodec_core*core){(void)core;}			/* C */
 int vcodec_power_on(vcodec_core*core){(void)core;return ENOSYS;}		/* C */

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Driver-internal objects and the interfaces between the core and its
- * parts. V1 skeleton: the functions exist with their final signatures and
- * return ENOSYS; each names the design section and work package that fills it.
+ * parts. Functions still in stubs.c return ENOSYS; each names the design
+ * section and work package that fills it.
  */
 #ifndef QCOM_VCODEC_INTERNAL_H
 #define QCOM_VCODEC_INTERNAL_H
 
 #include<kernel/core/driver.h>
+#include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -191,6 +192,85 @@ typedef struct vcodec_fw_caps{
 	uint32_t max_sessions;
 }vcodec_fw_caps;
 
+struct clk;
+struct regulator;
+struct reset_control;
+struct icc_path;
+struct power_domain_handle;
+
+#define VCODEC_MAX_CLOCKS 8U
+#define VCODEC_MAX_DOMAINS 4U
+#define VCODEC_MAX_RESETS 4U
+#define VCODEC_MAX_ICC 4U
+#define VCODEC_MAX_OPPS 12U
+
+/*
+ * What the device tree calls each resource the SoC table lists, in table
+ * order (resources.c). An upstream binding uses the table's names; the
+ * downstream qcom,msm-vidc binding has its own clock names, GDSC supplies
+ * in place of power domains, msm-bus ids in place of interconnects, and no
+ * OPP domains.
+ */
+typedef struct vcodec_res_names{
+	bool downstream;
+	unsigned nclocks,ndomains,nopp,nresets,ncontroller_resets,nicc;
+	const char*clock[VCODEC_MAX_CLOCKS];
+	const char*domain[VCODEC_MAX_DOMAINS];		/* power-domain-names, or supply names */
+	const char*opp[VCODEC_MAX_DOMAINS];
+	const char*reset[VCODEC_MAX_RESETS];
+	const char*controller_reset[VCODEC_MAX_RESETS];
+	struct{
+		const char*name;			/* the table's name, also the legacy route name */
+		uint32_t master,slave;			/* downstream only */
+	}icc[VCODEC_MAX_ICC];
+}vcodec_res_names;
+
+/* One rate and the performance level it needs on each OPP domain (resources.c). */
+typedef struct vcodec_opp{
+	uint64_t hz;
+	uint32_t level[VCODEC_MAX_DOMAINS];
+}vcodec_opp;
+
+typedef struct vcodec_opp_table{
+	vcodec_opp opp[VCODEC_MAX_OPPS];		/* ascending */
+	unsigned count,levels;				/* levels: OPP domains each entry votes */
+}vcodec_opp_table;
+
+typedef struct vcodec_resources{
+	vcodec_res_names names;
+	vcodec_opp_table opps;
+	struct clk*clock[VCODEC_MAX_CLOCKS];
+	struct power_domain_handle*domain[VCODEC_MAX_DOMAINS];
+	struct regulator*supply[VCODEC_MAX_DOMAINS];
+	struct power_domain_handle*opp_domain[VCODEC_MAX_DOMAINS];
+	struct reset_control*reset[VCODEC_MAX_RESETS];
+	struct reset_control*controller_reset[VCODEC_MAX_RESETS];
+	struct icc_path*icc[VCODEC_MAX_ICC];
+	bool clock_on[VCODEC_MAX_CLOCKS];
+	bool domain_on[VCODEC_MAX_DOMAINS];
+	uint64_t rate_hz;				/* rate set on the rate clocks, 0: levels dropped */
+}vcodec_resources;
+
+/*
+ * Register and resource access for the VPU sequences. Hardware leaves it
+ * NULL; a selftest installs one to serve reads, record writes and resource
+ * switches, and skip delays.
+ */
+typedef enum vcodec_res_kind{
+	VCODEC_RES_CLOCK,
+	VCODEC_RES_DOMAIN,
+	VCODEC_RES_RESET,		/* on: assert */
+	VCODEC_RES_CONTROLLER_RESET,
+}vcodec_res_kind;
+
+typedef struct vcodec_io{
+	void*context;
+	uint32_t(*read)(void*context,uint32_t offset);
+	void(*write)(void*context,uint32_t offset,uint32_t value);
+	void(*delay)(void*context,unsigned microseconds);
+	int(*resource)(void*context,vcodec_res_kind kind,const char*name,bool on);
+}vcodec_io;
+
 struct vcodec_core{
 	device*dev;
 	const vcodec_soc*soc;
@@ -211,6 +291,8 @@ struct vcodec_core{
 	uint64_t queue_iova;
 	vcodec_hfi hfi;
 	struct media_device*media;
+	vcodec_resources*res;
+	const vcodec_io*io;
 };
 
 struct vcodec_inst{
@@ -226,8 +308,15 @@ struct vcodec_inst{
 };
 
 /* resources.c (design §3, §11; work package C) */
+extern int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_res_names*out,const char**missing);
+extern int vcodec_opp_parse(const void*tree,int node,const vcodec_soc*soc,const vcodec_res_names*names,vcodec_opp_table*out);
 extern int vcodec_resources_get(vcodec_core*core);
 extern void vcodec_resources_put(vcodec_core*core);
+extern int vcodec_res_clock(vcodec_core*core,const char*name,bool on);
+extern int vcodec_res_domain(vcodec_core*core,const char*name,bool on);
+extern int vcodec_res_resets(vcodec_core*core,bool assert);
+extern int vcodec_res_controller_resets(vcodec_core*core,bool assert);
+extern int vcodec_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count);
 /* firmware.c (design §4; work package C) */
 extern int vcodec_firmware_load(vcodec_core*core);
 extern void vcodec_firmware_unload(vcodec_core*core);

@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Video codec binding fixtures. The qcom,msm-vidc node is an excerpt of the
+ * SDM845 MTP vendor device tree (qcom,vidc@aa00000 and its qcom,venus
+ * PAS node); the others follow the upstream sdm845, sm8550, sm8650 and
+ * sm8750 dtsi video-codec nodes.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	clk: clock-controller {
+		#clock-cells = <1>;
+	};
+
+	rst: reset-controller {
+		#reset-cells = <1>;
+	};
+
+	pd: power-controller {
+		#power-domain-cells = <1>;
+	};
+
+	smmu: iommu {
+		#iommu-cells = <2>;
+	};
+
+	noc: interconnect {
+		#interconnect-cells = <2>;
+	};
+
+	venus_gdsc: gdsc-venus {
+		regulator-name = "venus_gdsc";
+	};
+
+	vcodec0_gdsc: gdsc-vcodec0 {
+		regulator-name = "vcodec0_gdsc";
+	};
+
+	vcodec1_gdsc: gdsc-vcodec1 {
+		regulator-name = "vcodec1_gdsc";
+	};
+
+	rpmhpd: power-domain-rpmh {
+		#power-domain-cells = <1>;
+		operating-points-v2 = <&rpmhpd_opp_table>;
+
+		rpmhpd_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			rpmhpd_opp_min_svs: opp1 {
+				opp-level = <48>;
+			};
+
+			rpmhpd_opp_low_svs_d1: opp2 {
+				opp-level = <56>;
+			};
+
+			rpmhpd_opp_low_svs: opp3 {
+				opp-level = <64>;
+			};
+
+			rpmhpd_opp_svs: opp4 {
+				opp-level = <128>;
+			};
+
+			rpmhpd_opp_svs_l1: opp5 {
+				opp-level = <192>;
+			};
+
+			rpmhpd_opp_nom: opp6 {
+				opp-level = <256>;
+			};
+
+			rpmhpd_opp_nom_l1: opp7 {
+				opp-level = <320>;
+			};
+
+			rpmhpd_opp_turbo: opp8 {
+				opp-level = <384>;
+			};
+		};
+	};
+
+	pil_video_mem: video_region@95800000 {
+		reg = <0x95800000 0x500000>;
+	};
+
+	pil-venus@aae0000 {
+		compatible = "qcom,pil-tz-generic";
+		reg = <0xaae0000 0x4000>;
+		vdd-supply = <&venus_gdsc>;
+		clocks = <&clk 0x0b>, <&clk 0x08>, <&clk 0x0a>;
+		clock-names = "core_clk", "iface_clk", "bus_clk";
+		qcom,pas-id = <9>;
+		qcom,firmware-name = "venus";
+		memory-region = <&pil_video_mem>;
+	};
+
+	vidc@aa00000 {
+		compatible = "qcom,msm-vidc", "qcom,sdm845-vidc";
+		status = "ok";
+		reg = <0xaa00000 0x200000>;
+		venus-supply = <&venus_gdsc>;
+		venus-core0-supply = <&vcodec0_gdsc>;
+		venus-core1-supply = <&vcodec1_gdsc>;
+		clock-names = "core_clk", "iface_clk", "bus_clk", "core0_clk", "core0_bus_clk", "core1_clk", "core1_bus_clk";
+		clocks = <&clk 0x0b>, <&clk 0x08>, <&clk 0x0a>, <&clk 0x05>, <&clk 0x04>, <&clk 0x07>, <&clk 0x06>;
+		qcom,allowed-clock-rates = <100000000 200000000 330000000 404000000 444000000 533000000>;
+
+		bus_cnoc {
+			compatible = "qcom,msm-vidc,bus";
+			label = "cnoc";
+			qcom,bus-master = <0x01>;
+			qcom,bus-slave = <0x254>;
+			qcom,bus-range-kbps = <1000 1000>;
+		};
+
+		venus_bus_ddr {
+			compatible = "qcom,msm-vidc,bus";
+			label = "venus-ddr";
+			qcom,bus-master = <0x3f>;
+			qcom,bus-slave = <0x200>;
+			qcom,bus-range-kbps = <1000 3388000>;
+		};
+
+		arm9_bus_ddr {
+			compatible = "qcom,msm-vidc,bus";
+			label = "venus-arm9-ddr";
+			qcom,bus-master = <0x3f>;
+			qcom,bus-slave = <0x200>;
+			qcom,bus-range-kbps = <1000 1000>;
+		};
+
+		non_secure_cb {
+			compatible = "qcom,msm-vidc,context-bank";
+			label = "venus_ns";
+			iommus = <&smmu 0x10a0 0x08>, <&smmu 0x10b0 0x00>;
+			virtual-addr-pool = <0x70800000 0x6f800000>;
+		};
+
+		secure_non_pixel_cb {
+			compatible = "qcom,msm-vidc,context-bank";
+			label = "venus_sec_non_pixel";
+			iommus = <&smmu 0x10a4 0x08>, <&smmu 0x10b4 0x00>;
+			virtual-addr-pool = <0x1000000 0x24800000>;
+			qcom,secure-context-bank;
+		};
+	};
+
+	venus_mem: memory@96000000 {
+		reg = <0x96000000 0x500000>;
+	};
+
+	venus@ab00000 {
+		compatible = "qcom,sdm845-venus-v2";
+		reg = <0xab00000 0xff000>;
+		power-domains = <&pd 0>, <&pd 1>, <&pd 2>, <&rpmhpd 0>;
+		power-domain-names = "venus", "vcodec0", "vcodec1", "cx";
+		operating-points-v2 = <&venus_opp_table>;
+		clocks = <&clk 1>, <&clk 2>, <&clk 3>, <&clk 4>, <&clk 5>, <&clk 6>, <&clk 7>;
+		clock-names = "core", "iface", "bus", "vcodec0_core", "vcodec0_bus", "vcodec1_core", "vcodec1_bus";
+		iommus = <&smmu 0x10a0 0x8>, <&smmu 0x10b0 0x0>;
+		memory-region = <&venus_mem>;
+		interconnects = <&noc 1 0 &noc 2 0>, <&noc 3 0 &noc 4 0>;
+		interconnect-names = "video-mem", "cpu-cfg";
+
+		venus_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-533000097 {
+				opp-hz = /bits/ 64 <533000097>;
+				required-opps = <&rpmhpd_opp_turbo>;
+			};
+
+			opp-100000000 {
+				opp-hz = /bits/ 64 <100000000>;
+				required-opps = <&rpmhpd_opp_min_svs>;
+			};
+
+			opp-200000000 {
+				opp-hz = /bits/ 64 <200000000>;
+				required-opps = <&rpmhpd_opp_low_svs>;
+			};
+
+			opp-320000000 {
+				opp-hz = /bits/ 64 <320000000>;
+				required-opps = <&rpmhpd_opp_svs>;
+			};
+
+			opp-380000000 {
+				opp-hz = /bits/ 64 <380000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>;
+			};
+
+			opp-444000000 {
+				opp-hz = /bits/ 64 <444000000>;
+				required-opps = <&rpmhpd_opp_nom>;
+			};
+		};
+	};
+
+	iris-sm8550@ac00000 {
+		compatible = "qcom,sm8550-iris";
+		reg = <0xac00000 0xf0000>;
+		power-domains = <&pd 0>, <&pd 1>, <&rpmhpd 1>, <&rpmhpd 2>;
+		power-domain-names = "venus", "vcodec0", "mxc", "mmcx";
+		operating-points-v2 = <&iris_opp_table>;
+		clocks = <&clk 1>, <&clk 2>, <&clk 3>;
+		clock-names = "iface", "core", "vcodec0_core";
+		interconnects = <&noc 3 0 &noc 4 0>, <&noc 1 0 &noc 2 0>;
+		interconnect-names = "cpu-cfg", "video-mem";
+		memory-region = <&venus_mem>;
+		resets = <&rst 1>;
+		reset-names = "bus";
+		iommus = <&smmu 0x1940 0x0000>, <&smmu 0x1947 0x0000>;
+
+		iris_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-240000000 {
+				opp-hz = /bits/ 64 <240000000>;
+				required-opps = <&rpmhpd_opp_svs>, <&rpmhpd_opp_low_svs>;
+			};
+
+			opp-338000000 {
+				opp-hz = /bits/ 64 <338000000>;
+				required-opps = <&rpmhpd_opp_svs>, <&rpmhpd_opp_svs>;
+			};
+
+			opp-366000000 {
+				opp-hz = /bits/ 64 <366000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>, <&rpmhpd_opp_svs_l1>;
+			};
+
+			opp-444000000 {
+				opp-hz = /bits/ 64 <444000000>;
+				required-opps = <&rpmhpd_opp_turbo>, <&rpmhpd_opp_nom>;
+			};
+
+			opp-533333334 {
+				opp-hz = /bits/ 64 <533333334>;
+				required-opps = <&rpmhpd_opp_turbo>, <&rpmhpd_opp_turbo>;
+			};
+		};
+	};
+
+	iris-sm8650@ad00000 {
+		compatible = "qcom,sm8650-iris";
+		reg = <0xad00000 0xf0000>;
+		power-domains = <&pd 0>, <&pd 1>, <&rpmhpd 1>, <&rpmhpd 2>;
+		power-domain-names = "venus", "vcodec0", "mxc", "mmcx";
+		operating-points-v2 = <&iris_opp_table>;
+		clocks = <&clk 1>, <&clk 2>, <&clk 3>;
+		clock-names = "iface", "core", "vcodec0_core";
+		interconnects = <&noc 3 0 &noc 4 0>, <&noc 1 0 &noc 2 0>;
+		interconnect-names = "cpu-cfg", "video-mem";
+		memory-region = <&venus_mem>;
+		resets = <&rst 1>, <&rst 2>, <&rst 3>;
+		reset-names = "bus", "xo", "core";
+	};
+
+	iris-sm8750@ae00000 {
+		compatible = "qcom,sm8750-iris";
+		reg = <0xae00000 0xf0000>;
+		clocks = <&clk 1>, <&clk 2>, <&clk 3>, <&clk 4>, <&clk 5>, <&clk 6>;
+		clock-names = "iface", "core", "vcodec0_core", "iface1", "core_freerun", "vcodec0_core_freerun";
+		interconnects = <&noc 3 0 &noc 4 0>, <&noc 1 0 &noc 2 0>;
+		interconnect-names = "cpu-cfg", "video-mem";
+		memory-region = <&venus_mem>;
+		operating-points-v2 = <&iris35_opp_table>;
+		power-domains = <&pd 0>, <&pd 1>, <&rpmhpd 1>, <&rpmhpd 2>;
+		power-domain-names = "venus", "vcodec0", "mxc", "mmcx";
+		resets = <&rst 1>, <&rst 2>, <&rst 3>, <&rst 4>;
+		reset-names = "bus0", "bus1", "core", "vcodec0_core";
+
+		iris35_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-240000000 {
+				opp-hz = /bits/ 64 <240000000>;
+				required-opps = <&rpmhpd_opp_svs>, <&rpmhpd_opp_low_svs_d1>;
+			};
+
+			opp-338000000 {
+				opp-hz = /bits/ 64 <338000000>;
+				required-opps = <&rpmhpd_opp_svs>, <&rpmhpd_opp_low_svs>;
+			};
+
+			opp-420000000 {
+				opp-hz = /bits/ 64 <420000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>, <&rpmhpd_opp_svs>;
+			};
+
+			opp-444000000 {
+				opp-hz = /bits/ 64 <444000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>, <&rpmhpd_opp_svs_l1>;
+			};
+
+			opp-533333334 {
+				opp-hz = /bits/ 64 <533333334>;
+				required-opps = <&rpmhpd_opp_svs_l1>, <&rpmhpd_opp_nom>;
+			};
+
+			opp-570000000 {
+				opp-hz = /bits/ 64 <570000000>;
+				required-opps = <&rpmhpd_opp_nom>, <&rpmhpd_opp_nom_l1>;
+			};
+
+			opp-630000000 {
+				opp-hz = /bits/ 64 <630000000>;
+				required-opps = <&rpmhpd_opp_nom>, <&rpmhpd_opp_turbo>;
+			};
+		};
+	};
+};
