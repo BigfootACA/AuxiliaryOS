@@ -382,10 +382,79 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b.eq .Lprobe_runtime_fault
 	cmp x1, #9
 	b.eq .Lprobe_runtime_fault
-	/* Use the converted public table, not the former host's dispatcher.
-	 * Thunks, code and state have distinct virtual displacements. */
+	/* Publish the converted ResetSystem entry before removing the physical
+	 * aliases so failure reporting can still shut the guest down. */
 	ldr x24, [x19, #KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET]
-	ldr x25, [x19, #KEXEC_PROBE_NOTIFICATION_OFFSET]
+	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_RESET_OFFSET]
+	str x16, [x19, #KEXEC_PROBE_RS_RESET_OFFSET]
+	/* The new OS maps only the converted virtual Runtime regions. A cached
+	 * physical wrapper target is trapped instead of reaching an identity
+	 * alias, matching the loader's post-SVAM page tables. */
+	ldr x1, [x19, #KEXEC_PROBE_VIRTUAL_TRANSLATION_ROOT_OFFSET]
+	msr PROBE_TTBR0, x1
+	isb
+	tlbi PROBE_TLBI
+	dsb sy
+	isb
+	/* A function cached before SVAM must reach the converted virtual stub. */
+	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
+	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_VIRTUAL_GET_TIME_OFFSET]
+	probe_runtime_call
+	cbnz x0, .Lprobe_fail
+	ldrh w1, [x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET]
+	cmp w1, #1900
+	b.lo .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_VARIABLE_NAME_OFFSET
+	add x1, x19, #KEXEC_PROBE_VARIABLE_GUID_OFFSET
+	mov x2, #0
+	add x3, x19, #KEXEC_PROBE_VARIABLE_SIZE_OFFSET
+	add x4, x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_VIRTUAL_GET_VARIABLE_OFFSET]
+	probe_runtime_call
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET]
+	movz w2, #(KEXEC_PROBE_VARIABLE_VALUE&0xffff)
+	movk w2, #(KEXEC_PROBE_VARIABLE_VALUE>>16), lsl #16
+	cmp w1, w2
+	b.ne .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_VIRTUAL_HIGH_MONOTONIC_OFFSET]
+	probe_runtime_call
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
+	ldr w2, [x19, #KEXEC_PROBE_MONOTONIC_BASE_OFFSET]
+	add w2, w2, #1
+	cmp w1, w2
+	b.ne .Lprobe_fail
+	/* All 14 trampoline targets and public Runtime entries must carry the
+	 * converted virtual mapping, not stale physical addresses. */
+	ldr x20, [x19, #KEXEC_PROBE_RUNTIME_STUBS_VIRTUAL_OFFSET]
+	ldr x21, [x19, #KEXEC_PROBE_RUNTIME_WRAPPERS_VIRTUAL_OFFSET]
+	mov x22, #0
+.Lprobe_stub_check:
+	lsl x23, x22, #4
+	add x23, x20, x23
+	ldr x23, [x23, #8]
+	lsl x26, x22, #5
+	add x26, x21, x26
+	cmp x23, x26
+	b.ne .Lprobe_fail
+	add x22, x22, #1
+	cmp x22, #KEXEC_PROBE_RUNTIME_METHOD_COUNT
+	b.lo .Lprobe_stub_check
+	mov x22, #0
+.Lprobe_entry_check:
+	add x23, x24, #KEXEC_PROBE_RS_TABLE_TIME_OFFSET
+	ldr x23, [x23, x22, lsl #3]
+	lsl x26, x22, #4
+	add x26, x20, x26
+	cmp x23, x26
+	b.ne .Lprobe_fail
+	add x22, x22, #1
+	cmp x22, #KEXEC_PROBE_RUNTIME_METHOD_COUNT
+	b.lo .Lprobe_entry_check
+	ldr x25, [x19, #KEXEC_PROBE_NOTIFICATION_VIRTUAL_OFFSET]
 	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET]
 	cmp x1, x24
 	b.ne .Lprobe_fail
@@ -398,18 +467,24 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr x2, [x19, #KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET]
 	cmp x1, x2
 	b.ne .Lprobe_fail
-	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_RESET_OFFSET]
-	str x16, [x19, #KEXEC_PROBE_RS_RESET_OFFSET]
-	/* A function cached before EBS still reaches the converted thunk. */
-	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
-	ldr x16, [x19, #KEXEC_PROBE_RS_MONOTONIC_OFFSET]
-	probe_runtime_call
-	cbnz x0, .Lprobe_fail
-	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
-	ldr w2, [x19, #KEXEC_PROBE_MONOTONIC_BASE_OFFSET]
-	add w2, w2, #1
-	cmp w1, w2
+	ldr x1, [x19, #KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET]
+	ldr x1, [x1]
+	ldr x2, [x19, #KEXEC_PROBE_RUNTIME_STATE_VIRTUAL_OFFSET]
+	cmp x1, x2
 	b.ne .Lprobe_fail
+	ldr x1, [x19, #KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET]
+	ldr x2, [x1, #KEXEC_PROBE_SYSTEM_FIRMWARE_VENDOR_OFFSET]
+	ldr x3, [x19, #KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET]
+	cmp x2, x3
+	b.ne .Lprobe_fail
+	ldr x2, [x1, #KEXEC_PROBE_SYSTEM_RUNTIME_SERVICES_OFFSET]
+	cmp x2, x24
+	b.ne .Lprobe_fail
+	ldr x2, [x1, #KEXEC_PROBE_SYSTEM_CFG_TABLE_OFFSET]
+	ldr x3, [x19, #KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET]
+	cmp x2, x3
+	b.ne .Lprobe_fail
+	/* The converted public table still reaches the same services. */
 	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
 	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
 	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_TIME_OFFSET]

@@ -38,6 +38,9 @@ static unsigned runtime_fault_mode;
 static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
 static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
 
+static_assert(KEXEC_PROBE_RUNTIME_METHOD_COUNT==EFI_RETAINED_METHOD_COUNT,"physical probe method count ABI");
+static_assert(KEXEC_PROBE_TRAP_PAGE>KEXEC_PROBE_DATA_PAGE&&KEXEC_PROBE_TRAP_PAGE<8,"physical probe trap page ABI");
+
 static __attribute__((noinline)) uint64_t image_function(uint64_t value){
 	return ~value;
 }
@@ -155,6 +158,36 @@ static void physical_commit(kexec_plan*plan,void*context){
 	kexec_arm64_enter(backend->architecture);
 }
 
+static bool probe_virtual_address(const kexec_physical_probe*probe,uintn_t physical,uint64_t*virtual){
+	for(size_t i=0;i<probe->runtime_count;i++){
+		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
+		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
+		if(physical<start||physical-start>=bytes)continue;
+		*virtual=descriptor->virtual_start.uintn+(physical-start);
+		return true;
+	}
+	return false;
+}
+
+static bool prepare_probe_trap(kexec_physical_probe*probe,void*payload,uint64_t base,efi_retained_binding*binding){
+	efi_retained_state*state=binding->runtime->state;
+	uint64_t page=state->wrappers&~(uint64_t)(PAGE_SIZE-1);
+	size_t offset=state->wrappers-page;
+	if(offset+EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE>PAGE_SIZE)return false;
+	uint8_t*trap=mm_pinned_data(payload)+KEXEC_PROBE_TRAP_PAGE*PAGE_SIZE;
+	memset(trap,0,PAGE_SIZE);
+	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uint32_t*slot=(void*)(trap+offset+i*EFI_RETAINED_WRAPPER_SIZE);
+		slot[0]=UINT32_C(0x52800020); /* mov w0, #1 */
+		slot[1]=UINT32_C(0xd65f03c0); /* ret */
+	}
+	cache_wb_data(trap,PAGE_SIZE);
+	cache_inv_ins(trap,PAGE_SIZE);
+	probe->trap_virtual=page;
+	probe->trap_physical=base+(uint64_t)KEXEC_PROBE_TRAP_PAGE*PAGE_SIZE;
+	return true;
+}
+
 static const kexec_backend_ops physical_ops={
 	.name="physical-smp-test-only",
 	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
@@ -228,7 +261,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_runtime_services*services=&tables->runtime;
-	state->stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
+	uintn_t stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
+	probe->runtime_stubs=stubs;
 	uintn_t*functions=(void*)((uint8_t*)services+sizeof(efi_table_header));
 	size_t notification_size=kexec_runtime_notify_end-kexec_runtime_notify_start;
 	if(notification_size>mm_pinned_size(runtime->thunks)-KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET)goto fail;
@@ -298,7 +332,21 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	}
 	if(!probe->expected_code_virtual||!probe->expected_dispatch_virtual)goto fail;
 	if(!probe->image_function||!probe->image_rodata||!probe->image_data)goto fail;
-	probe->virtual_runtime=state->runtime+UINT64_C(0x300000000);
+	if(
+		!probe_virtual_address(probe,state->runtime,&probe->virtual_runtime)||
+		!probe_virtual_address(probe,stubs,&probe->runtime_stubs_virtual)||
+		!probe_virtual_address(probe,state->wrappers,&probe->runtime_wrappers_virtual)||
+		!probe_virtual_address(probe,mm_pinned_phys(runtime->data),&probe->runtime_state_virtual)||
+		!probe_virtual_address(probe,probe->notification,&probe->notification_virtual)||
+		!probe_virtual_address(probe,probe->get_time,&probe->virtual_get_time)||
+		!probe_virtual_address(probe,probe->get_variable,&probe->virtual_get_variable)||
+		!probe_virtual_address(probe,probe->high_monotonic,&probe->virtual_high_monotonic)||
+		!probe_virtual_address(probe,state->system,&probe->expected_system_virtual)
+	)goto fail;
+	if(tables->system.firmware_vendor&&
+		!probe_virtual_address(probe,(uintn_t)tables->system.firmware_vendor,&probe->expected_vendor_virtual))goto fail;
+	if(tables->system.cfg_table&&
+		!probe_virtual_address(probe,(uintn_t)tables->system.cfg_table,&probe->expected_config_virtual))goto fail;
 	return binding;
 fail:
 	if(binding)efi_execution_retained_release(binding);
@@ -311,6 +359,7 @@ fail:
 
 static int kexec_physical_selftest(void){
 	mm_pinned_region*payload=NULL,*destination=NULL,*translations=NULL;
+	mm_pinned_region*virtual_translations=NULL;
 	kexec_plan*plan=NULL;
 	physical_backend_context backend={0};
 	uint64_t el1_tcr=0;
@@ -386,7 +435,12 @@ static int kexec_physical_selftest(void){
 	}
 	backend.runtime=runtime;
 	backend.probe=probe;
-	if(!(translations=kexec_probe_runtime_map(probe,physical_el2))){
+	if(!prepare_probe_trap(probe,payload,base,runtime)){
+		error=E2BIG;
+		goto done;
+	}
+	if(!(translations=kexec_probe_runtime_map(probe,physical_el2,true,&probe->translation_root,&probe->translation_tcr))||
+		!(virtual_translations=kexec_probe_runtime_map(probe,physical_el2,false,&probe->virtual_translation_root,NULL))){
 		error=errno?:ENOMEM;
 		goto done;
 	}
@@ -443,6 +497,8 @@ static int kexec_physical_selftest(void){
 	}
 	error=kexec_plan_preserve(plan,translations,0,mm_pinned_size(translations),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
 	if(error)goto done;
+	error=kexec_plan_preserve(plan,virtual_translations,0,mm_pinned_size(virtual_translations),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
+	if(error)goto done;
 	if((error=kexec_plan_prepare(plan,&physical_ops,&backend)))goto done;
 	if(physical_el2){
 		kexec_arm64_mmu lower={
@@ -489,6 +545,7 @@ done:
 	mm_pinned_unref(payload);
 	mm_pinned_unref(destination);
 	mm_pinned_unref(translations);
+	mm_pinned_unref(virtual_translations);
 	return error;
 }
 

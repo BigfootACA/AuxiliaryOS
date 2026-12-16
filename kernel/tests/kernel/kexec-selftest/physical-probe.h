@@ -57,7 +57,26 @@
 #define KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_DISPATCH_OFFSET+8)
 #define KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET+8)
 #define KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET (KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_VIRTUAL_TRANSLATION_ROOT_OFFSET (KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET+8)
+#define KEXEC_PROBE_TRAP_VIRTUAL_OFFSET (KEXEC_PROBE_VIRTUAL_TRANSLATION_ROOT_OFFSET+8)
+#define KEXEC_PROBE_TRAP_PHYSICAL_OFFSET (KEXEC_PROBE_TRAP_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_STUBS_OFFSET (KEXEC_PROBE_TRAP_PHYSICAL_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_STUBS_VIRTUAL_OFFSET (KEXEC_PROBE_RUNTIME_STUBS_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_WRAPPERS_VIRTUAL_OFFSET (KEXEC_PROBE_RUNTIME_STUBS_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_STATE_VIRTUAL_OFFSET (KEXEC_PROBE_RUNTIME_WRAPPERS_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_NOTIFICATION_VIRTUAL_OFFSET (KEXEC_PROBE_RUNTIME_STATE_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_VIRTUAL_GET_TIME_OFFSET (KEXEC_PROBE_NOTIFICATION_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_VIRTUAL_GET_VARIABLE_OFFSET (KEXEC_PROBE_VIRTUAL_GET_TIME_OFFSET+8)
+#define KEXEC_PROBE_VIRTUAL_HIGH_MONOTONIC_OFFSET (KEXEC_PROBE_VIRTUAL_GET_VARIABLE_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET (KEXEC_PROBE_VIRTUAL_HIGH_MONOTONIC_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
+#define KEXEC_PROBE_RUNTIME_METHOD_COUNT 14
+#define KEXEC_PROBE_TRAP_PAGE 3
+#define KEXEC_PROBE_SYSTEM_FIRMWARE_VENDOR_OFFSET 24
+#define KEXEC_PROBE_SYSTEM_RUNTIME_SERVICES_OFFSET 88
+#define KEXEC_PROBE_SYSTEM_CFG_TABLE_OFFSET 112
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET 2048
 #define KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET 0
@@ -144,6 +163,20 @@ typedef struct kexec_physical_probe{
 	uint64_t expected_code_virtual;
 	uint64_t expected_dispatch_virtual;
 	uint64_t runtime_map_slot;
+	uint64_t virtual_translation_root;
+	uint64_t trap_virtual;
+	uint64_t trap_physical;
+	uint64_t runtime_stubs;
+	uint64_t runtime_stubs_virtual;
+	uint64_t runtime_wrappers_virtual;
+	uint64_t runtime_state_virtual;
+	uint64_t notification_virtual;
+	uint64_t virtual_get_time;
+	uint64_t virtual_get_variable;
+	uint64_t virtual_high_monotonic;
+	uint64_t expected_system_virtual;
+	uint64_t expected_vendor_virtual;
+	uint64_t expected_config_virtual;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -170,6 +203,20 @@ static_assert(offsetof(kexec_physical_probe,expected_dispatch)==KEXEC_PROBE_EXPE
 static_assert(offsetof(kexec_physical_probe,expected_code_virtual)==KEXEC_PROBE_EXPECTED_CODE_VIRTUAL_OFFSET,"physical expected code virtual ABI");
 static_assert(offsetof(kexec_physical_probe,expected_dispatch_virtual)==KEXEC_PROBE_EXPECTED_DISPATCH_VIRTUAL_OFFSET,"physical expected dispatch virtual ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_map_slot)==KEXEC_PROBE_RUNTIME_MAP_SLOT_OFFSET,"physical runtime map slot ABI");
+static_assert(offsetof(kexec_physical_probe,virtual_translation_root)==KEXEC_PROBE_VIRTUAL_TRANSLATION_ROOT_OFFSET,"post-SVAM translation root ABI");
+static_assert(offsetof(kexec_physical_probe,trap_virtual)==KEXEC_PROBE_TRAP_VIRTUAL_OFFSET,"trap virtual ABI");
+static_assert(offsetof(kexec_physical_probe,trap_physical)==KEXEC_PROBE_TRAP_PHYSICAL_OFFSET,"trap physical ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_stubs)==KEXEC_PROBE_RUNTIME_STUBS_OFFSET,"runtime stubs ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_stubs_virtual)==KEXEC_PROBE_RUNTIME_STUBS_VIRTUAL_OFFSET,"runtime stubs virtual ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_wrappers_virtual)==KEXEC_PROBE_RUNTIME_WRAPPERS_VIRTUAL_OFFSET,"runtime wrappers virtual ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_state_virtual)==KEXEC_PROBE_RUNTIME_STATE_VIRTUAL_OFFSET,"runtime state virtual ABI");
+static_assert(offsetof(kexec_physical_probe,notification_virtual)==KEXEC_PROBE_NOTIFICATION_VIRTUAL_OFFSET,"notification virtual ABI");
+static_assert(offsetof(kexec_physical_probe,virtual_get_time)==KEXEC_PROBE_VIRTUAL_GET_TIME_OFFSET,"captured GetTime virtual ABI");
+static_assert(offsetof(kexec_physical_probe,virtual_get_variable)==KEXEC_PROBE_VIRTUAL_GET_VARIABLE_OFFSET,"captured GetVariable virtual ABI");
+static_assert(offsetof(kexec_physical_probe,virtual_high_monotonic)==KEXEC_PROBE_VIRTUAL_HIGH_MONOTONIC_OFFSET,"captured monotonic virtual ABI");
+static_assert(offsetof(kexec_physical_probe,expected_system_virtual)==KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET,"system table virtual ABI");
+static_assert(offsetof(kexec_physical_probe,expected_vendor_virtual)==KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET,"vendor pointer virtual ABI");
+static_assert(offsetof(kexec_physical_probe,expected_config_virtual)==KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET,"config table virtual ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_count)==KEXEC_PROBE_RUNTIME_COUNT_OFFSET,"runtime descriptor count ABI");
 static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");
@@ -201,6 +248,9 @@ static_assert(offsetof(efi_runtime_services,get_var)==KEXEC_PROBE_RS_TABLE_VARIA
 static_assert(offsetof(efi_runtime_services,get_next_high_mono_count)==KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET,"virtual monotonic ABI");
 static_assert(offsetof(efi_runtime_services,reset_system)==KEXEC_PROBE_RS_TABLE_RESET_OFFSET,"virtual ResetSystem ABI");
 static_assert(offsetof(efi_runtime_services,set_va_map)==KEXEC_PROBE_RS_TABLE_VIRTUAL_MAP_OFFSET,"virtual SetVirtualAddressMap ABI");
+static_assert(offsetof(efi_system_table,firmware_vendor)==KEXEC_PROBE_SYSTEM_FIRMWARE_VENDOR_OFFSET,"system vendor ABI");
+static_assert(offsetof(efi_system_table,runtime_services)==KEXEC_PROBE_SYSTEM_RUNTIME_SERVICES_OFFSET,"system runtime table ABI");
+static_assert(offsetof(efi_system_table,cfg_table)==KEXEC_PROBE_SYSTEM_CFG_TABLE_OFFSET,"system config table ABI");
 static_assert(offsetof(efi_memory_descriptor,physical_start)==KEXEC_PROBE_RUNTIME_PHYSICAL_OFFSET,"runtime map physical ABI");
 static_assert(offsetof(efi_memory_descriptor,virtual_start)==KEXEC_PROBE_RUNTIME_VIRTUAL_OFFSET,"runtime map virtual ABI");
 static_assert(offsetof(efi_memory_descriptor,pages)==KEXEC_PROBE_RUNTIME_PAGES_OFFSET,"runtime map pages ABI");

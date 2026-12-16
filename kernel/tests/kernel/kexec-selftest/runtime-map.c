@@ -47,7 +47,7 @@ static mmu_table*child_table(probe_translation*map,table_desc*entry,unsigned lev
 	return child;
 }
 
-static bool map_pages(probe_translation*map,const efi_memory_descriptor*descriptor,bool identity){
+static bool map_pages(probe_translation*map,const efi_memory_descriptor*descriptor,bool identity,bool writable_override){
 	uint64_t physical=descriptor->physical_start.uintn;
 	uint64_t virtual=identity?physical:descriptor->virtual_start.uintn;
 	for(size_t i=0;i<descriptor->pages;i++,physical+=PAGE_SIZE,virtual+=PAGE_SIZE){
@@ -66,7 +66,7 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 		entry.block.accessible=true;
 		entry.block.shareable=true;
 		entry.block.shareable_inner=true;
-		entry.block.unwritable=(descriptor->attribute&EFI_MEMORY_RO)!=0;
+		entry.block.unwritable=!writable_override&&(descriptor->attribute&EFI_MEMORY_RO)!=0;
 		bool nx=(descriptor->attribute&EFI_MEMORY_XP)!=0;
 		entry.block.priv_noexec=nx&&!map->el2;
 		entry.block.unpriv_noexec=!map->el2||nx;
@@ -75,7 +75,9 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 	return true;
 }
 
-mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
+mm_pinned_region*kexec_probe_runtime_map(
+	kexec_physical_probe*probe,bool el2,bool identity,uint64_t*root,uint64_t*tcr_out
+){
 	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
 	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER),.el2=el2};
 	if(!map.memory)return NULL;
@@ -90,7 +92,13 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
-		if(!map_pages(&map,descriptor,true)||!map_pages(&map,descriptor,false)){
+		/* Only the stubs page needs a writable pre-SVAM physical alias so
+		 * firmware can convert its trampoline literals during SVAM. Other
+		 * identity aliases keep their descriptor protections. */
+		bool stubs=probe->runtime_stubs&&probe->runtime_stubs>=descriptor->physical_start.uintn&&
+			probe->runtime_stubs-descriptor->physical_start.uintn<descriptor->pages*PAGE_SIZE;
+		if(!map_pages(&map,descriptor,false,false)||
+			(identity&&!map_pages(&map,descriptor,true,stubs))){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
@@ -102,7 +110,7 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 		.physical_start.uintn=probe->expected.pc,
 		.pages=8,
 	};
-	if(!map_pages(&map,&probe_memory,true)){
+	if(!map_pages(&map,&probe_memory,true,false)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}
@@ -112,15 +120,31 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 		.pages=1,
 		.attribute=EFI_MEMORY_UC|EFI_MEMORY_XP,
 	};
-	if(!map_pages(&map,&uart_memory,true)){
+	if(!map_pages(&map,&uart_memory,true,false)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
+	}
+	if(!identity&&probe->trap_virtual&&probe->trap_physical){
+		/* A stale physical wrapper target from a pre-SVAM cached stub must
+		 * not succeed through an identity alias after the switch. Map that
+		 * numeric page to a probe-owned trap slot instead. */
+		efi_memory_descriptor trap={
+			.type=efi_rs_code,
+			.physical_start.uintn=probe->trap_physical,
+			.virtual_start.uintn=probe->trap_virtual,
+			.pages=1,
+			.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_RO,
+		};
+		if(!map_pages(&map,&trap,false,false)){
+			mm_pinned_unref(map.memory);
+			EPRET(E2BIG);
+		}
 	}
 	tcr_data tcr=arm_read_tcr_el1();
 	tcr.r.l.EPD0=false;
 	tcr.r.l.EPD1=true;
-	probe->translation_tcr=tcr.value;
-	probe->translation_root=mm_pinned_phys(map.memory);
+	if(tcr_out)*tcr_out=tcr.value;
+	if(root)*root=mm_pinned_phys(map.memory);
 	cache_wb_data(mm_pinned_data(map.memory),mm_pinned_size(map.memory));
 	return map.memory;
 }

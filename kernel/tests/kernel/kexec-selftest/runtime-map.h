@@ -6,8 +6,10 @@
 #include"physical-probe.h"
 #include<kernel/mm/pinned.h>
 
-/* Independent post-handoff page tables: RX service body, RWX jump literals,
- * RW/XN state, and separate virtual displacements for all three resources. */
-extern mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2);
+/* Pre-SVAM identity plus virtual page tables and a post-SVAM virtual-only view
+ * that enforces the proposed RX/RW/XN attributes of all retained regions. */
+extern mm_pinned_region*kexec_probe_runtime_map(
+	kexec_physical_probe*probe,bool el2,bool identity,uint64_t*root,uint64_t*tcr
+);
 
 #endif
