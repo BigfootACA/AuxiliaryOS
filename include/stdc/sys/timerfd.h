@@ -9,7 +9,7 @@
 
 // timerfd_settime: the value is a time on the timer's clock rather than from now
 #define TFD_TIMER_ABSTIME       1
-// accepted; the timer never fails because the clock was set
+// an absolute realtime timer is canceled and reads ECANCELED if the clock is set
 #define TFD_TIMER_CANCEL_ON_SET 2
 
 #ifndef HAVE_itimerspec

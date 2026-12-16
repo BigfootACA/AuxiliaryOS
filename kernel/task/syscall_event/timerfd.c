@@ -33,9 +33,29 @@ typedef struct timerfd{
 	int64_t next;
 	int64_t interval;
 	uint64_t expired;
+	uint64_t clock_generation;
+	bool cancel_on_set;
+	bool canceled;
 	wait_queue wq;
 	ktimer timer;
 }timerfd;
+
+static spinlock timerfd_clock_lock=spinlock_initiator;
+static wait_queue timerfd_clock_wait=wait_queue_initiator("timerfd-clock");
+static uint64_t timerfd_clock_generation=1;
+
+void timerfd_clock_was_set(void){
+	spinlock_lock(&timerfd_clock_lock);
+	(void)__atomic_fetch_add(&timerfd_clock_generation,1,__ATOMIC_ACQ_REL);
+	wait_queue_wake_all(&timerfd_clock_wait);
+	spinlock_unlock(&timerfd_clock_lock);
+}
+
+#ifdef CONFIG_SELFTEST
+uint64_t timerfd_test_clock_generation(void){
+	return __atomic_load_n(&timerfd_clock_generation,__ATOMIC_ACQUIRE);
+}
+#endif
 
 static int64_t mono_ns(void){
 	timespec now;
@@ -56,6 +76,16 @@ static int64_t clock_ns(clockid_t clock){
 
 // count what has passed, tf->lock held: true when the timer has expired
 static bool settle_locked(timerfd*tf,int64_t now){
+	uint64_t generation=__atomic_load_n(&timerfd_clock_generation,
+		__ATOMIC_ACQUIRE);
+	if(tf->cancel_on_set&&tf->clock_generation!=generation){
+		tf->cancel_on_set=false;
+		tf->canceled=true;
+		tf->expired=0;
+		if(!tf->next&&tf->interval)tf->next=now+tf->interval;
+		return true;
+	}
+	if(tf->canceled)return true;
 	if(!tf->next||now<tf->next)return tf->expired!=0;
 	if(tf->interval){
 		uint64_t n=(uint64_t)((now-tf->next)/tf->interval)+1;
@@ -100,24 +130,48 @@ static int timerfd_read(
 	int r=0;
 	(void)pos;
 	if(len<sizeof(count))return EINVAL;
-	spinlock_lock(&tf->lock);
-	while(!settle_locked(tf,now=mono_ns())){
+	for(;;){
+		spinlock_lock(&tf->lock);
+		if(settle_locked(tf,now=mono_ns())){
+			if(tf->canceled){
+				tf->canceled=false;
+				tf->expired=0;
+				arm_locked(tf);
+				spinlock_unlock(&tf->lock);
+				return ECANCELED;
+			}
+			count=tf->expired;
+			tf->expired=0;
+			// a periodic timer runs on: the next expiry has to wake pollers too
+			arm_locked(tf);
+			spinlock_unlock(&tf->lock);
+			break;
+		}
 		// from the same now it was settled at, and a wait of a millisecond at least
 		int64_t left=tf->next?tf->next-now:0;
 		uint64_t ms=(uint64_t)((left>0?left:0)+999999)/1000000;
-		if(has_bit(fo->flags,FILE_NONBLOCK))r=EAGAIN;
-		else if(!tf->next)r=wait_queue_wait_guarded(&tf->wq,&tf->lock);
-		else r=wait_queue_wait_guarded_timeout(&tf->wq,&tf->lock,ms?ms:1);
-		if(r==ETIMEDOUT)r=0;
+		if(has_bit(fo->flags,FILE_NONBLOCK)){
+			spinlock_unlock(&tf->lock);
+			return EAGAIN;
+		}
+		bool timed=tf->next!=0;
+		bool cancel=tf->cancel_on_set;
+		spinlock_unlock(&tf->lock);
+		wait_queue*queues[2]={&tf->wq,&timerfd_clock_wait};
+		wait_queue_entry entries[2];
+		r=wait_queue_prepare_many(entries,queues,cancel?2:1,
+			ms?ms:1,timed);
+		if(r)break;
+		spinlock_lock(&tf->lock);
+		bool ready=settle_locked(tf,mono_ns());
+		spinlock_unlock(&tf->lock);
+		if(ready){
+			wait_queue_cancel_prepared();
+			continue;
+		}
+		r=wait_queue_sleep_prepared();
 		if(r)break;
 	}
-	if(!r){
-		count=tf->expired;
-		tf->expired=0;
-		// a periodic timer runs on: the next expiry has to wake pollers too
-		arm_locked(tf);
-	}
-	spinlock_unlock(&tf->lock);
 	if(r)return r;
 	memcpy(buff,&count,sizeof(count));
 	*reads=sizeof(count);
@@ -128,6 +182,7 @@ static uint32_t timerfd_poll(file*fo,poll_table*table){
 	timerfd*tf=fo->private;
 	uint32_t mask=0;
 	poll_wait_key(fo,&tf->wq,table,POLLIN|POLLRDNORM);
+	poll_wait_key(fo,&timerfd_clock_wait,table,POLLIN|POLLRDNORM);
 	spinlock_lock(&tf->lock);
 	if(settle_locked(tf,mono_ns()))mask|=POLLIN|POLLRDNORM;
 	spinlock_unlock(&tf->lock);
@@ -198,10 +253,18 @@ static intn_t sys_timerfd_settime(uintn_t fd,uintn_t flags,uintn_t new_value,uin
 	current_locked(tf,&out);
 	tf->expired=0;
 	tf->interval=in.interval_sec*NSEC+in.interval_nsec;
+	bool absolute=(flags&TFD_TIMER_ABSTIME)!=0;
+	bool realtime=tf->clock==CLOCK_REALTIME||tf->clock==CLOCK_REALTIME_ALARM;
+	bool cancel=(flags&TFD_TIMER_CANCEL_ON_SET)&&absolute&&realtime;
 	now=mono_ns();
+	tf->canceled=false;
+	tf->cancel_on_set=value!=0&&cancel;
+	if(value&&cancel)
+		tf->clock_generation=__atomic_load_n(&timerfd_clock_generation,
+			__ATOMIC_ACQUIRE);
 	if(!value)tf->next=0;
 	// an absolute time on the timer's own clock, as a monotonic deadline from now
-	else if(flags&TFD_TIMER_ABSTIME){
+	else if(absolute){
 		int64_t left=value-clock_ns(tf->clock);
 		tf->next=now+(left>0?left:0);
 	}else tf->next=now+value;
@@ -213,6 +276,7 @@ static intn_t sys_timerfd_settime(uintn_t fd,uintn_t flags,uintn_t new_value,uin
 	if(tf->next)arm_locked(tf);
 	else (void)ktimer_disarm(&tf->timer);
 	spinlock_unlock(&tf->lock);
+	wait_queue_wake_all(&tf->wq);
 	file_unref(fo);
 	if(old_value&&mm_copy_to_user(mm,old_value,&out,sizeof(out)))return -EFAULT;
 	return 0;

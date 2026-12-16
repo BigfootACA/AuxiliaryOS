@@ -369,12 +369,17 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 		rtc_register_resync_hook(rtc_register_resync_hook_arg);
 #endif
 	if(anchored){
+		bool resync=false;
 		flags=spinlock_lock_irqsave(&rtc_lock);
-		if(rtc.ops.read_time&&rtc.generation==generation)
-			syscall_time_resync(&handoff_base,tick);
-		if(rtc.ops.read_time&&rtc.generation==generation)
-			rtc.hctosys=syscall_time_rtc_owns_clock();
+		resync=rtc.ops.read_time&&rtc.generation==generation;
 		spinlock_unlock_irqrestore(&rtc_lock,flags);
+		if(resync){
+			syscall_time_resync(&handoff_base,tick);
+			flags=spinlock_lock_irqsave(&rtc_lock);
+			if(rtc.ops.read_time&&rtc.generation==generation)
+				rtc.hctosys=syscall_time_rtc_owns_clock();
+			spinlock_unlock_irqrestore(&rtc_lock,flags);
+		}
 	}
 	RET(0);
 }
@@ -475,8 +480,9 @@ int rtc_read_time(timespec*time){
 
 int rtc_set_time(const timespec*time){
 	rtc_state state;
-	timespec actual;
-	uint64_t before,after,freq;
+	timespec actual,resync_time;
+	uint64_t before,after,freq,resync_tick=0;
+	bool resync=false;
 	#ifdef CONFIG_FULL_SELFTEST
 	void(*publish_hook)(const timespec*,void*);
 	void*publish_hook_arg;
@@ -518,13 +524,18 @@ int rtc_set_time(const timespec*time){
 	#endif
 	flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev==state.dev&&rtc.generation==state.generation){
-		rtc.base=actual,rtc.tick=r?after:before+(after-before)/2,rtc.freq=freq;
+		rtc.base=actual;
+		rtc.tick=r?after:before+(after-before)/2;
+		rtc.freq=freq;
 		rtc.generation=++rtc_generation;
 		rtc.anchored=freq>0&&after>=before;
-		if(rtc.anchored)syscall_time_resync(&rtc.base,rtc.tick);
+		resync=rtc.anchored;
+		resync_time=rtc.base;
+		resync_tick=rtc.tick;
 		r=0;
 	}else r=ENODEV;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	if(!r&&resync)syscall_time_resync(&resync_time,resync_tick);
 	if(!r)rtc_ipcbus_time_notify(state.dev);
 	mutex_unlock(&rtc_set_time_lock);
 	return r;

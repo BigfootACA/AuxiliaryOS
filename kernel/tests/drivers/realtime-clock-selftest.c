@@ -611,6 +611,22 @@ static void test_set_sampling_order(void){
 		"the explicit set does not underflow the tick sample");
 }
 
+static void test_resync_notifies_timerfd(void){
+	timespec result;
+	timespec rtc_value={.tv_sec=TEST_RTC_EPOCH};
+	uint64_t before=timerfd_test_clock_generation();
+	check(syscall_time_read(&result)==0,
+		"anchor the fallback clock before the RTC resync");
+	check(timerfd_test_clock_generation()==before,
+		"anchoring the fallback clock does not notify timerfds");
+	syscall_time_resync(&rtc_value,0);
+	check(timerfd_test_clock_generation()==before+1,
+		"syscall_time_resync notifies waiting timerfds");
+	syscall_time_resync(&rtc_value,0);
+	check(timerfd_test_clock_generation()==before+1,
+		"a no-op resync does not notify timerfds");
+}
+
 static int realtime_clock_selftest(void){
 	state.passed=state.failed=0;
 	memset(&state.parent_dev,0,sizeof(state.parent_dev));
@@ -661,6 +677,8 @@ static int realtime_clock_selftest(void){
 	test_anchor_update_no_underflow();
 	test_fixture_reset();
 	test_set_sampling_order();
+	test_fixture_reset();
+	test_resync_notifies_timerfd();
 	test_fixture_reset();
 	syscall_time_test_state_restore();
 	if(state.host_removed){

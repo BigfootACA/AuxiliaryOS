@@ -19,6 +19,11 @@ extern uint64_t timer_timeval_ms(int64_t sec,int64_t usec);
 extern uint64_t timer_deadline(uint64_t now,uint64_t delay);
 extern bool timer_is_initialized(void);
 extern int kernel_clock_gettime(clockid_t clock,timespec*result);
+/* Wake timerfds armed with TFD_TIMER_CANCEL_ON_SET after a clock step. */
+extern void timerfd_clock_was_set(void);
+#ifdef CONFIG_SELFTEST
+extern uint64_t timerfd_test_clock_generation(void);
+#endif
 
 /*
  * Start the scheduling tick on the calling cpu. Needs an interrupt

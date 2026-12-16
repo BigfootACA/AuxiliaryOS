@@ -218,6 +218,7 @@ static int realtime_ensure(void){
 
 void syscall_time_resync(const timespec*value,uint64_t tick){
 	uint64_t frequency=timer_read_freq();
+	bool changed=false;
 	if(!value||!frequency||!realtime_time_valid(value))return;
 	spinlock_lock(&realtime_lock);
 	if(!realtime.anchored||realtime.source==REALTIME_SOURCE_FALLBACK){
@@ -227,8 +228,10 @@ void syscall_time_resync(const timespec*value,uint64_t tick){
 		realtime.phase_ns=0;
 		realtime.anchored=true;
 		realtime.source=REALTIME_SOURCE_RTC;
+		changed=true;
 	}
 	spinlock_unlock(&realtime_lock);
+	if(changed)timerfd_clock_was_set();
 }
 
 bool syscall_time_rtc_owns_clock(void){
@@ -287,6 +290,7 @@ int syscall_time_set(const timespec*value){
 	realtime.anchored=true;
 	realtime.source=REALTIME_SOURCE_USER;
 	spinlock_unlock(&realtime_lock);
+	timerfd_clock_was_set();
 	realtime_sync_rtc(value);
 	mutex_unlock(&realtime_step_lock);
 	return 0;
@@ -495,6 +499,7 @@ int syscall_time_adjust(time_discipline_request*request){
 	state=realtime_state_code(realtime.status);
 	spinlock_unlock(&realtime_lock);
 	if(step){
+		timerfd_clock_was_set();
 		realtime_sync_rtc(&current);
 		mutex_unlock(&realtime_step_lock);
 	}
