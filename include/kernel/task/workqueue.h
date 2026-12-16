@@ -122,4 +122,8 @@ extern bool cancel_delayed_work_sync(delayed_work*dw);
 extern bool cancel_delayed_work(delayed_work*dw);
 extern bool delayed_work_pending(const delayed_work*dw);
 
+#ifdef CONFIG_FULL_SELFTEST
+extern void work_test_set_run_hook(void(*hook)(work_struct*,bool));
+#endif
+
 #endif

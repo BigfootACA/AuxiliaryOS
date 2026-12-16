@@ -48,6 +48,14 @@ struct workqueue{
 
 static spinlock work_lock=spinlock_initiator;
 
+#ifdef CONFIG_FULL_SELFTEST
+static void(*work_test_run_hook)(work_struct*,bool);
+
+void work_test_set_run_hook(void(*hook)(work_struct*,bool)){
+	__atomic_store_n(&work_test_run_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
 static workqueue system_wq_storage={
 	.name="events",
 	.items=list_queue_initiator,
@@ -332,7 +340,13 @@ static int worker_main(void*arg){
 		wq->running[slot.index]=work;
 		wq->running_seq[slot.index]=work->seq;
 		spinlock_unlock_irqrestore(&work_lock,flags);
+#ifdef CONFIG_FULL_SELFTEST
+		if(unlikely(work_test_run_hook))work_test_run_hook(work,true);
+#endif
 		work->func(work);
+#ifdef CONFIG_FULL_SELFTEST
+		if(unlikely(work_test_run_hook))work_test_run_hook(work,false);
+#endif
 		sched_handoff_checkpoint();
 		flags=spinlock_lock_irqsave(&work_lock);
 		wq->running[slot.index]=NULL;

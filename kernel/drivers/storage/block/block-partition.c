@@ -76,9 +76,9 @@ void blk_partition_note(gendisk*disk,const blk_partition_info*info){
 		disk->partition_scan->has_info=true;
 		return;
 	}
-	spinlock_lock(&disk->lifetime_lock);
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 	disk->partition=*info;
-	spinlock_unlock(&disk->lifetime_lock);
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 	blk_disk_notify_policy_change(disk);
 }
 
@@ -377,10 +377,10 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 	scan->disk=disk;
 	items=scan->items,removed=scan->removed,indices=scan->indices,marked=scan->marked;
 	if((r=mutex_lock(&disk->partition_lock)))goto free_scan;
-	spinlock_lock(&disk->lifetime_lock);
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 	if(!disk->registered||disk->removing||disk->remove_active)r=ENODEV;
 	else r=0;
-	spinlock_unlock(&disk->lifetime_lock);
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 	if(r)goto unlock_partition;
 	if(disk->ops&&disk->ops->rescan_allowed&&
 		(r=disk->ops->rescan_allowed(disk)))goto unlock_partition;
@@ -432,12 +432,12 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 		indices[count]=i;
 		items[count]=(devfs_unregister_item){.name=part->name,.type=FILE_BLOCK,.rdev=part->dev};
 		count++,reserved++;
-		spinlock_lock(&part->lifetime_lock);
+		uintn_t flags=spinlock_lock_irqsave(&part->lifetime_lock);
 		/* An editor already excludes all other claims on the disk. */
 		if(!part->registered||part->removing||part->remove_active||part->openers||part->in_flight||
 		   (!editing&&blk_range_claimed(part,0,part->capacity)))r=EBUSY;
 		else part->removing=marked[count-1]=true;
-		spinlock_unlock(&part->lifetime_lock);
+		spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
 		if(r)goto cancel;
 		for(unsigned j=0;j<BLOCK_MAX_PARTITIONS;j++)if(part->partitions[j]){r=EBUSY;goto cancel;}
 	}
@@ -451,19 +451,19 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 		blk_disk_stats_unpublish(part);
 		free(part);
 	}
-	spinlock_lock(&disk->lifetime_lock);
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 	disk->partition=scan->info;
-	spinlock_unlock(&disk->lifetime_lock);
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 	blk_disk_notify_policy_change(disk);
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		blk_partition_candidate*candidate=&scan->candidates[i];
 		gendisk*part=disk->partitions[i];
 		if(!candidate->present)continue;
 		if(part){
-			spinlock_lock(&part->lifetime_lock);
+			uintn_t flags=spinlock_lock_irqsave(&part->lifetime_lock);
 			part->partition=candidate->info;
 			strlcpy(part->part_label,candidate->label,sizeof(part->part_label));
-			spinlock_unlock(&part->lifetime_lock);
+			spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
 			blk_disk_notify_policy_change(part);
 		}
 	}
@@ -479,9 +479,9 @@ cancel:
 	for(size_t i=0;i<reserved;i++){
 		gendisk*part=removed[i];
 		if(marked[i]){
-			spinlock_lock(&part->lifetime_lock);
+			uintn_t flags=spinlock_lock_irqsave(&part->lifetime_lock);
 			part->removing=false;
-			spinlock_unlock(&part->lifetime_lock);
+			spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
 		}
 		(void)devfs_cancel_unregister(part->name,FILE_BLOCK,part->dev,scan);
 	}

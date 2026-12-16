@@ -379,6 +379,7 @@ void blk_disk_unpin_io(gendisk*d){
 }
 
 static void blk_queue_work(work_struct*work);
+static void blk_progress_workfn(work_struct*work);
 static void blk_complete_workfn(work_struct*work);
 static void blk_queue_complete(request_queue*q);
 
@@ -444,7 +445,7 @@ static void blk_queue_complete(request_queue*q){
 
 static void blk_queue_progress(request_queue*q){
 	workqueue*wq=__atomic_load_n(&blk_progress_wq,__ATOMIC_ACQUIRE);
-	queue_work(wq?:system_highpri_wq,&q->work);
+	queue_work(wq?:system_highpri_wq,&q->progress_work);
 }
 
 void blk_queue_init(request_queue*q){
@@ -456,6 +457,7 @@ void blk_queue_init(request_queue*q){
 	q->barrier_active=false;
 	memzero(&q->limits,sizeof(q->limits));
 	INIT_WORK(&q->work,blk_queue_work);
+	INIT_WORK(&q->progress_work,blk_progress_workfn);
 	INIT_WORK(&q->complete_work,blk_complete_workfn);
 	q->dispatch_active=false;
 	q->crypto_profile=NULL;
@@ -573,11 +575,12 @@ static void blk_queue_wake_notify(request_queue*q,bool complete){
 static void blk_enqueue_request(request*r){
 	request_queue*q=r->queue;
 	bio*b=r->bios;
+	gendisk*disk=b->disk;
 	task*t=task_current();
-	r->dispatch=(bio){.disk=b->disk,.op=r->op,.bytes=r->bytes};
+	r->dispatch=(bio){.disk=disk,.op=r->op,.bytes=r->bytes};
 	r->queued_at=timer_read_tick();
 	blk_stat_begin(&r->dispatch);
-	blk_disk_pin_io(b->disk);
+	blk_disk_pin_io(disk);
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->tail)q->tail->next=r;
 	else q->head=r;
@@ -588,7 +591,7 @@ static void blk_enqueue_request(request*r){
 		if(t&&t->blk_dispatch_depth)blk_queue_progress(q);
 		else blk_queue_schedule(q);
 	}else blk_queue_work(&q->work);
-	blk_disk_unpin_io(b->disk);
+	blk_disk_unpin_io(disk);
 }
 
 static bool blk_request_merge_vectors(request*dst,const request*src,bool front){
@@ -1172,8 +1175,7 @@ static void blk_dispatch_request(request*r){
 	spinlock_unlock_irqrestore(&r->queue->lock,dispatch_flags);
 }
 
-static void blk_queue_work(work_struct*work){
-	request_queue*q=container_of_work(work,request_queue,work);
+static void blk_run_queue(request_queue*q){
 	task*t=task_current();
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->dispatch_active){
@@ -1208,6 +1210,16 @@ static void blk_queue_work(work_struct*work){
 		blk_dispatch_request(r);
 	}
 	if(t)t->blk_dispatch_depth--;
+}
+
+static void blk_queue_work(work_struct*work){
+	request_queue*q=container_of_work(work,request_queue,work);
+	blk_run_queue(q);
+}
+
+static void blk_progress_workfn(work_struct*work){
+	request_queue*q=container_of_work(work,request_queue,progress_work);
+	blk_run_queue(q);
 }
 
 static void blk_bio_exit(gendisk*disk);

@@ -448,6 +448,8 @@ struct gendisk{
 	bool removing;
 	/* Driver requested removal while open handles still exist. */
 	bool removal_pending;
+	/* Serializes a partition-close retry of the parent release callback. */
+	bool retry_active;
 	bool remove_active;
 	uint64_t registry_id;
 	spinlock stat_lock;
@@ -662,6 +664,7 @@ extern void blk_test_set_queue_wake_hook(
 extern void blk_test_set_finish_bio_hook(
 	void(*hook)(bio*,void*),void*context
 );
+extern void blk_test_set_put_hook(void(*hook)(gendisk*));
 #endif
 
 #ifdef __cplusplus
