@@ -84,11 +84,18 @@ typedef enum vcodec_buf_kind{
 	VCODEC_BUF_PERSIST,
 	VCODEC_BUF_VPSS,
 	VCODEC_BUF_PARTIAL,
+	/* Gen1: the second decoder output, and the internal buffers HFI 4xx names. */
+	VCODEC_BUF_RAW_SECONDARY,
+	VCODEC_BUF_SCRATCH,
+	VCODEC_BUF_SCRATCH_1,
+	VCODEC_BUF_SCRATCH_2,
+	VCODEC_BUF_PERSIST_1,
 }vcodec_buf_kind;
 
 #define VCODEC_BUF_F_RELEASE BIT(0)
 #define VCODEC_BUF_F_READONLY BIT(1)
 #define VCODEC_BUF_F_CODEC_CONFIG BIT(2)
+#define VCODEC_BUF_F_EOS BIT(3)		/* gen1: the last input; gen2 drains instead */
 
 typedef struct vcodec_hfi_buf{
 	vcodec_buf_kind type;
@@ -99,9 +106,14 @@ typedef struct vcodec_hfi_buf{
 	uint64_t timestamp;	/* ns */
 }vcodec_hfi_buf;
 
-/* Session properties of the decode path; each generation maps them to its own ids. */
+/*
+ * Session properties of the decode and encode paths; each generation maps
+ * them to its own ids and returns ENOTSUP for one it has no equivalent of.
+ * Values are generation neutral unless noted; profile and level are the
+ * firmware's own numbers.
+ */
 typedef enum vcodec_prop{
-	VCODEC_PROP_COLOR_FORMAT,
+	VCODEC_PROP_COLOR_FORMAT,	/* VCODEC_COLOR_* */
 	VCODEC_PROP_RESOLUTION,		/* width << 16 | height */
 	VCODEC_PROP_STRIDE_SCANLINE,	/* two words */
 	VCODEC_PROP_CROP,		/* two words: left << 16 | top, right << 16 | bottom */
@@ -123,7 +135,25 @@ typedef enum vcodec_prop{
 	VCODEC_PROP_HOST_MAX_COUNT,
 	VCODEC_PROP_PICTURE_TYPE,
 	VCODEC_PROP_NO_OUTPUT,
+	VCODEC_PROP_PROFILE_LEVEL,	/* two words */
+	VCODEC_PROP_BUFFER_COUNT,	/* buffers on the port */
+	VCODEC_PROP_BUFFER_SIZE,	/* bytes per buffer on the port */
+	VCODEC_PROP_STREAM_ENABLE,	/* gen1: output (0) or output2 (1), on or off */
+	VCODEC_PROP_CONTINUE_DATA,	/* gen1: keep taking input across a sequence change */
+	VCODEC_PROP_CONCEAL_COLOR,	/* gen1: 10-bit Y, Cb, Cr packed by 10 bits */
+	VCODEC_PROP_BITRATE,		/* bits per second */
+	VCODEC_PROP_RATE_CONTROL,	/* VCODEC_RC_* */
+	VCODEC_PROP_GOP,		/* frames from one key frame to the next */
+	VCODEC_PROP_REQUEST_KEYFRAME,	/* no value */
 }vcodec_prop;
+
+/* Neutral values: the gen2 numbers, so gen2 passes them through. */
+#define VCODEC_COLOR_NV12 1U
+#define VCODEC_COLOR_P010 3U
+#define VCODEC_RC_VBR 0U
+#define VCODEC_RC_CBR 1U
+#define VCODEC_RC_CQ 2U
+#define VCODEC_RC_OFF 3U
 
 /* Packet layer of one HFI generation (design §6). */
 typedef struct vcodec_hfi_ops{

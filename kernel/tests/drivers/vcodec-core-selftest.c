@@ -34,6 +34,8 @@ typedef struct gen{
 	uint32_t resume;
 	uint32_t stop[2];
 	uint32_t close;
+	unsigned encode_props;		/* commands for profile/level, bitrate, rate control, GOP */
+	vcodec_prop unsupported;
 }gen;
 
 static const gen*g;
@@ -63,19 +65,21 @@ static const gen gens[]={
 		.internal=VCODEC_BUF_DPB,.internal_cmd=HFI2_CMD_BUFFER,
 		.drain=HFI2_CMD_DRAIN,.drain_answer=HFI2_CMD_DRAIN,.refuse=HFI2_CMD_START,
 		.resume=HFI2_CMD_RESUME,.stop={HFI2_CMD_STOP},.close=HFI2_CMD_CLOSE,
+		.encode_props=5,.unsupported=VCODEC_PROP_CONTINUE_DATA,
 	},
 	{
 		.name="gen1",.soc=&vcodec_soc_sdm845,.init=HFI1_CMD_SYS_INIT,.version=HFI1_CMD_SYS_GET_PROPERTY,.boot_cmds=3,
-		.packet_ids=false,.quiet=quiet1,.sessions=false,
+		.packet_ids=false,.quiet=quiet1,.sessions=true,
 		.open={HFI1_CMD_SYS_SESSION_INIT},
 		.prop=HFI1_CMD_SESSION_SET_PROPERTY,.prop_arg=HFI1_PROPERTY_PARAM_FRAME_SIZE,
 		.subscribe=HFI1_CMD_SESSION_SET_PROPERTY,
 		.start={HFI1_CMD_SESSION_LOAD_RESOURCES,HFI1_CMD_SESSION_START},
 		.queue=HFI1_CMD_SESSION_EMPTY_BUFFER,
-		.internal=VCODEC_BUF_DPB,.internal_cmd=HFI1_CMD_SESSION_SET_BUFFERS,
+		.internal=VCODEC_BUF_SCRATCH,.internal_cmd=HFI1_CMD_SESSION_SET_BUFFERS,
 		.drain=HFI1_CMD_SESSION_EMPTY_BUFFER,.drain_answer=HFI1_MSG_SESSION_EMPTY_BUFFER,
 		.refuse=HFI1_CMD_SESSION_START,.resume=HFI1_CMD_SESSION_CONTINUE,
 		.stop={HFI1_CMD_SESSION_STOP,HFI1_CMD_SESSION_RELEASE_RESOURCES},.close=HFI1_CMD_SYS_SESSION_END,
+		.encode_props=4,.unsupported=VCODEC_PROP_CROP,
 	},
 };
 
@@ -430,6 +434,15 @@ static void session_tests(void){
 	CHECK(core->hfi.stats.orphans==0&&!core->sys_errors,"every answer found its session");
 	inst.codec="av2";
 	CHECK(ops->session_open(&inst)==EINVAL,"a codec the generation has no id for is refused");
+	inst.codec="hevc";
+	at=vcodec_fakefw_count(fw);
+	CHECK(!ops->session_set_prop(&inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_PROFILE_LEVEL,(const uint32_t[]){1,0x40},2)&&
+		!ops->session_set_prop(&inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,(const uint32_t[]){4000000},1)&&
+		!ops->session_set_prop(&inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_RATE_CONTROL,(const uint32_t[]){VCODEC_RC_CBR},1)&&
+		!ops->session_set_prop(&inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_GOP,(const uint32_t[]){30},1)&&
+		vcodec_fakefw_count(fw)==at+g->encode_props,"profile, level, bitrate, rate control and GOP go out");
+	CHECK(ops->session_set_prop(&inst,VCODEC_PORT_BITSTREAM,g->unsupported,(const uint32_t[]){1},1)==ENOTSUP,
+		"a property the generation has no equivalent of is ENOTSUP");
 	CHECK(!vcodec_fakefw_get_stats(fw).bad_commands,"every session command passed the firmware's checks");
 	stop(core,fw);
 }

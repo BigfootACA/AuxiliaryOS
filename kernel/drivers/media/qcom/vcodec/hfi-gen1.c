@@ -391,10 +391,250 @@ static const char*gen1_debug_text(void*pkt,size_t size){
 	return vcodec_hfi_clean_text(text);
 }
 
+/* Session side: one HFI 4xx session per instance; ports become buffer types. */
+
+static uint32_t gen1_codec(const vcodec_inst*inst){
+	static const struct{const char*name;uint32_t codec;bool enc;}map[]={
+		{"h264",HFI1_CODEC_H264,true},
+		{"hevc",HFI1_CODEC_HEVC,true},
+		{"vp9",HFI1_CODEC_VP9,false},
+		{"vp8",HFI1_CODEC_VP8,true},
+		{"mpeg2",HFI1_CODEC_MPEG2,false},
+	};
+	if(!inst->codec)return 0;
+	for(size_t i=0;i<ARRAY_SIZE(map);i++)if(!strcmp(map[i].name,inst->codec))
+		return inst->direction!=VCODEC_ENCODE||map[i].enc?map[i].codec:0;
+	return 0;
+}
+
+static bool encoder(const vcodec_inst*inst){
+	return inst->direction==VCODEC_ENCODE;
+}
+
+/* The buffer type a port's property applies to: the input is HFI1_BUFFER_INPUT. */
+static uint32_t port_buffer(const vcodec_inst*inst,unsigned port){
+	if(port==VCODEC_PORT_BITSTREAM)return encoder(inst)?HFI1_BUFFER_OUTPUT:HFI1_BUFFER_INPUT;
+	if(port==VCODEC_PORT_RAW)return encoder(inst)?HFI1_BUFFER_INPUT:HFI1_BUFFER_OUTPUT;
+	return 0;
+}
+
+static bool session_ok(const vcodec_inst*inst){
+	return inst&&inst->core&&inst->session_id;
+}
+
+static int session_cmd(vcodec_inst*inst,uint32_t type){
+	uint32_t buf[4];
+	int r;
+	if(!session_ok(inst))return EINVAL;
+	if((r=hfi1_cmd_session(buf,sizeof(buf),inst->session_id,type)))return r;
+	return call(inst->core,inst->session_id,buf,hfi1_answer(type)!=0);
+}
+
+static int set_prop(vcodec_inst*inst,uint32_t prop,const uint32_t*value,unsigned n){
+	uint32_t buf[24];
+	int r;
+	if((r=hfi1_cmd_property(buf,sizeof(buf),inst->session_id,prop,value,n)))return r;
+	return call(inst->core,inst->session_id,buf,false);
+}
+
+static int gen1_session_open(vcodec_inst*inst){
+	uint32_t buf[8],codec;
+	int r;
+	if(!session_ok(inst)||!(codec=gen1_codec(inst)))return EINVAL;
+	if((r=hfi1_cmd_session_init(buf,sizeof(buf),inst->session_id,
+		encoder(inst)?HFI1_DOMAIN_ENCODER:HFI1_DOMAIN_DECODER,codec)))return r;
+	return call(inst->core,inst->session_id,buf,true);
+}
+
+static int gen1_session_close(vcodec_inst*inst){
+	return session_cmd(inst,HFI1_CMD_SYS_SESSION_END);
+}
+
+/* HFI 4xx starts the session as a whole: D calls it once both ports are set up. */
+static int gen1_session_start(vcodec_inst*inst,unsigned port){
+	int r;
+	(void)port;
+	if((r=session_cmd(inst,HFI1_CMD_SESSION_LOAD_RESOURCES)))return r;
+	return session_cmd(inst,HFI1_CMD_SESSION_START);
+}
+
+static int gen1_session_stop(vcodec_inst*inst,unsigned port){
+	int r;
+	(void)port;
+	if((r=session_cmd(inst,HFI1_CMD_SESSION_STOP)))return r;
+	return session_cmd(inst,HFI1_CMD_SESSION_RELEASE_RESOURCES);
+}
+
+/* After a sequence change the firmware waits to be told to go on. */
+static int gen1_session_resume(vcodec_inst*inst,unsigned port){
+	(void)port;
+	return session_cmd(inst,HFI1_CMD_SESSION_CONTINUE);
+}
+
+/* An empty input buffer with EOS; Linux points it at a dummy address. */
+#define GEN1_DRAIN_ADDR 0xdeadb000U
+
+static int gen1_session_drain(vcodec_inst*inst){
+	uint32_t buf[16];
+	const hfi1_frame f={.buffer_type=HFI1_BUFFER_INPUT,.addr=GEN1_DRAIN_ADDR,.flags=HFI1_BUFFERFLAG_EOS,.tag=UINT32_MAX};
+	int r;
+	if(!session_ok(inst))return EINVAL;
+	if((r=hfi1_cmd_empty_buffer(buf,sizeof(buf),inst->session_id,encoder(inst),&f)))return r;
+	return call(inst->core,inst->session_id,buf,false);
+}
+
+static const uint32_t gen1_internal[]={
+	[VCODEC_BUF_PERSIST]=HFI1_BUFFER_INTERNAL_PERSIST,
+	[VCODEC_BUF_PERSIST_1]=HFI1_BUFFER_INTERNAL_PERSIST_1,
+	[VCODEC_BUF_SCRATCH]=HFI1_BUFFER_INTERNAL_SCRATCH,
+	[VCODEC_BUF_SCRATCH_1]=HFI1_BUFFER_INTERNAL_SCRATCH_1,
+	[VCODEC_BUF_SCRATCH_2]=HFI1_BUFFER_INTERNAL_SCRATCH_2,
+};
+
+static int gen1_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
+	uint32_t buf[16];
+	hfi1_frame f;
+	bool release;
+	int r;
+	if(!session_ok(inst)||!b||!b->iova||b->iova>UINT32_MAX)return EINVAL;
+	release=b->flags&VCODEC_BUF_F_RELEASE;
+	f=(hfi1_frame){
+		.addr=(uint32_t)b->iova,.alloc_len=b->size,.filled_len=b->data_size,.offset=b->data_offset,
+		.tag=b->index,.timestamp=b->timestamp/1000,
+	};
+	if(b->flags&VCODEC_BUF_F_EOS)f.flags|=HFI1_BUFFERFLAG_EOS;
+	if(b->flags&VCODEC_BUF_F_CODEC_CONFIG)f.flags|=HFI1_BUFFERFLAG_CODECCONFIG;
+	if(b->flags&VCODEC_BUF_F_READONLY)f.flags|=HFI1_BUFFERFLAG_READONLY;
+	if((unsigned)b->type<ARRAY_SIZE(gen1_internal)&&gen1_internal[b->type]){
+		/* Internal buffers are registered, and a release is answered. */
+		f.buffer_type=gen1_internal[b->type];
+		if((r=hfi1_cmd_buffers(buf,sizeof(buf),inst->session_id,release,&f)))return r;
+		return call(inst->core,inst->session_id,buf,release);
+	}
+	if(release)return EINVAL;
+	if((b->type==VCODEC_BUF_BITSTREAM&&!encoder(inst))||(b->type==VCODEC_BUF_RAW&&encoder(inst))){
+		f.buffer_type=HFI1_BUFFER_INPUT;
+		r=hfi1_cmd_empty_buffer(buf,sizeof(buf),inst->session_id,encoder(inst),&f);
+	}else if(b->type==VCODEC_BUF_RAW||b->type==VCODEC_BUF_BITSTREAM||b->type==VCODEC_BUF_RAW_SECONDARY){
+		f.buffer_type=b->type==VCODEC_BUF_RAW_SECONDARY?HFI1_BUFFER_OUTPUT2:HFI1_BUFFER_OUTPUT;
+		r=hfi1_cmd_fill_buffer(buf,sizeof(buf),inst->session_id,&f);
+	}else return EINVAL;
+	/* Buffers come back in messages to the session. */
+	return r?r:call(inst->core,inst->session_id,buf,false);
+}
+
+static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n){
+	uint32_t v[4],type;
+	if(!session_ok(inst)||(n&&!value))return EINVAL;
+	type=port_buffer(inst,port);
+	switch(prop){
+		case VCODEC_PROP_COLOR_FORMAT:
+			if(n!=1||!type)return EINVAL;
+			v[0]=type;
+			if(value[0]==VCODEC_COLOR_NV12)v[1]=HFI1_COLOR_FORMAT_NV12;
+			else if(value[0]==VCODEC_COLOR_P010)v[1]=HFI1_COLOR_FORMAT_P010;
+			else return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SELECT,v,2);
+		case VCODEC_PROP_RESOLUTION:
+			if(n!=1||!type)return EINVAL;
+			v[0]=type;
+			v[1]=value[0]>>16;
+			v[2]=value[0]&0xffff;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_FRAME_SIZE,v,3);
+		case VCODEC_PROP_PROFILE_LEVEL:
+			if(n!=2)return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT,value,2);
+		case VCODEC_PROP_STAGE:
+			if(n!=1)return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_WORK_MODE,value,1);
+		case VCODEC_PROP_PIPE:
+			if(n!=1)return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_WORK_ROUTE,value,1);
+		case VCODEC_PROP_FRAME_RATE:
+			if(n!=1||!type)return EINVAL;
+			v[0]=type;
+			v[1]=value[0];
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_FRAME_RATE,v,2);
+		case VCODEC_PROP_DECODE_ORDER:
+			if(n!=1)return EINVAL;
+			v[0]=value[0]?HFI1_OUTPUT_ORDER_DECODE:HFI1_OUTPUT_ORDER_DISPLAY;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_OUTPUT_ORDER,v,1);
+		case VCODEC_PROP_BUFFER_COUNT:
+			if(n!=1||!type)return EINVAL;
+			/* HFI 4xx: type, actual count, the host's minimum */
+			v[0]=type;
+			v[1]=v[2]=value[0];
+			return set_prop(inst,HFI1_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,v,3);
+		case VCODEC_PROP_BUFFER_SIZE:
+			if(n!=1||!type)return EINVAL;
+			v[0]=type;
+			v[1]=value[0];
+			return set_prop(inst,HFI1_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL,v,2);
+		case VCODEC_PROP_STREAM_ENABLE:
+			if(n!=2||value[0]>1)return EINVAL;
+			v[0]=value[0]?HFI1_BUFFER_OUTPUT2:HFI1_BUFFER_OUTPUT;
+			v[1]=value[1]!=0;
+			v[2]=v[3]=0;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_MULTI_STREAM,v,4);
+		case VCODEC_PROP_CONTINUE_DATA:
+			if(n!=1)return EINVAL;
+			v[0]=value[0]!=0;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_CONTINUE_DATA_TRANSFER,v,1);
+		case VCODEC_PROP_CONCEAL_COLOR:
+			if(n!=1)return EINVAL;
+			/* 8-bit and 10-bit colours (HFI 4xx), packed as Linux packs them. */
+			v[0]=(value[0]&0xff)|((value[0]>>10&0xff)<<8)|((value[0]>>20&0xff)<<16);
+			v[1]=value[0];
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_CONCEAL_COLOR,v,2);
+		case VCODEC_PROP_BITRATE:
+			if(n!=1)return EINVAL;
+			v[0]=value[0];
+			v[1]=0;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_TARGET_BITRATE,v,2);
+		case VCODEC_PROP_RATE_CONTROL:{
+			static const uint32_t rc[]={
+				[VCODEC_RC_VBR]=HFI1_RATE_CONTROL_VBR_CFR,[VCODEC_RC_CBR]=HFI1_RATE_CONTROL_CBR_CFR,
+				[VCODEC_RC_CQ]=HFI1_RATE_CONTROL_CQ,[VCODEC_RC_OFF]=HFI1_RATE_CONTROL_OFF,
+			};
+			if(n!=1||value[0]>=ARRAY_SIZE(rc))return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_RATE_CONTROL,&rc[value[0]],1);
+		}
+		case VCODEC_PROP_GOP:
+			if(n!=1||!value[0])return EINVAL;
+			v[0]=value[0]-1;
+			v[1]=0;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_INTRA_PERIOD,v,2);
+		case VCODEC_PROP_REQUEST_KEYFRAME:
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,NULL,0);
+		default:
+			return ENOTSUP;
+	}
+}
+
+/* HFI 4xx has no subscriptions: settings changes are switched on by a property. */
+static int gen1_session_subscribe(vcodec_inst*inst,unsigned port,bool settings_change,const vcodec_prop*props,unsigned n){
+	static const uint32_t on=1;
+	(void)port;
+	(void)props;
+	(void)n;
+	if(!session_ok(inst))return EINVAL;
+	if(!settings_change)return 0;
+	return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT,&on,1);
+}
+
 const vcodec_hfi_ops vcodec_hfi_gen1_ops={
 	.sys_init=gen1_sys_init,
 	.sys_image_version=gen1_sys_image_version,
 	.sys_power_collapse=gen1_sys_power_collapse,
+	.session_open=gen1_session_open,
+	.session_close=gen1_session_close,
+	.session_start=gen1_session_start,
+	.session_stop=gen1_session_stop,
+	.session_drain=gen1_session_drain,
+	.session_resume=gen1_session_resume,
+	.session_queue=gen1_session_queue,
+	.session_set_prop=gen1_session_set_prop,
+	.session_subscribe=gen1_session_subscribe,
 	.parse_msg=gen1_parse_msg,
 	.debug_text=gen1_debug_text,
 };

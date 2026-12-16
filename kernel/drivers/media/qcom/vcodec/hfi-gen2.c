@@ -29,6 +29,9 @@ static const struct{uint32_t prop,payload;}props[]={
 	{HFI2_PROP_BUFFER_HOST_MAX_COUNT,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_PIC_ORDER_CNT_TYPE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_RATE_CONTROL,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_TOTAL_BITRATE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_MAX_GOP_FRAMES,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_SIGNAL_COLOR_INFO,HFI2_PAYLOAD_32_PACKED},
 	{HFI2_PROP_DECODE_ORDER_OUTPUT,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_PICTURE_TYPE,HFI2_PAYLOAD_U32},
@@ -440,6 +443,9 @@ static const uint32_t gen2_props[]={
 	[VCODEC_PROP_HOST_MAX_COUNT]=HFI2_PROP_BUFFER_HOST_MAX_COUNT,
 	[VCODEC_PROP_PICTURE_TYPE]=HFI2_PROP_PICTURE_TYPE,
 	[VCODEC_PROP_NO_OUTPUT]=HFI2_PROP_NO_OUTPUT,
+	[VCODEC_PROP_BITRATE]=HFI2_PROP_TOTAL_BITRATE,
+	[VCODEC_PROP_RATE_CONTROL]=HFI2_PROP_RATE_CONTROL,
+	[VCODEC_PROP_GOP]=HFI2_PROP_MAX_GOP_FRAMES,
 };
 
 static uint32_t gen2_prop(vcodec_prop prop){
@@ -514,7 +520,15 @@ static int gen2_session_resume(vcodec_inst*inst,unsigned port){
 
 static int gen2_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n){
 	uint32_t id=gen2_prop(prop);
-	if(!inst||!inst->core||!inst->session_id||!id)return EINVAL;
+	int r;
+	if(!inst||!inst->core||!inst->session_id)return EINVAL;
+	if(prop==VCODEC_PROP_PROFILE_LEVEL){
+		/* Gen2 sets them one by one. */
+		if(n!=2||!value)return EINVAL;
+		if((r=set_prop(inst,port,HFI2_PROP_PROFILE,value,1)))return r;
+		return set_prop(inst,port,HFI2_PROP_LEVEL,value+1,1);
+	}
+	if(!id)return (unsigned)prop<=VCODEC_PROP_REQUEST_KEYFRAME?ENOTSUP:EINVAL;
 	return set_prop(inst,port,id,value,n);
 }
 
