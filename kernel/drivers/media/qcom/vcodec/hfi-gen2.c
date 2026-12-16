@@ -1,22 +1,226 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include<defines.h>
 #include<errno.h>
 #include<string.h>
 #include"vcodec.h"
+#include"hfi-queue.h"
 #include"hfi-gen2.h"
 
-int iris_hfi_gen2_image_version(void*buf,size_t size,uint32_t header_id,uint32_t packet_id){
-	struct{
-		hfi2_header hdr;
-		hfi2_packet pkt;
-	}cmd={
-		.hdr={.size=sizeof(cmd),.header_id=header_id,.num_packets=1},
-		.pkt={.size=sizeof(cmd.pkt),.type=HFI2_PROP_IMAGE_VERSION,.packet_id=packet_id,
-		      .flags=HFI2_HOST_GET_PROPERTY|HFI2_HOST_RESPONSE_REQUIRED|HFI2_HOST_INTR_REQUIRED},
-	};
+#define F_INTR HFI2_HOST_INTR_REQUIRED
+#define F_RESP HFI2_HOST_RESPONSE_REQUIRED
+#define F_KEEP HFI2_HOST_NON_DISCARDABLE
+
+/* The payload type each known property is set with, as the firmware takes it. */
+static const struct{uint32_t prop,payload;}props[]={
+	{HFI2_PROP_IMAGE_VERSION,HFI2_PAYLOAD_STRING},
+	{HFI2_PROP_INTRA_FRAME_POWER_COLLAPSE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_CODEC,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_COLOR_FORMAT,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_BITSTREAM_RESOLUTION,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_LINEAR_STRIDE_SCANLINE,HFI2_PAYLOAD_64_PACKED},
+	{HFI2_PROP_CROP_OFFSETS,HFI2_PAYLOAD_64_PACKED},
+	{HFI2_PROP_PROFILE,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_LEVEL,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_TIER,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_STAGE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_PIPE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_FRAME_RATE,HFI2_PAYLOAD_Q16},
+	{HFI2_PROP_LUMA_CHROMA_BIT_DEPTH,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_CODED_FRAMES,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_BUFFER_HOST_MAX_COUNT,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_PIC_ORDER_CNT_TYPE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_SIGNAL_COLOR_INFO,HFI2_PAYLOAD_32_PACKED},
+	{HFI2_PROP_DECODE_ORDER_OUTPUT,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_PICTURE_TYPE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_DEC_DEFAULT_HEADER,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_NO_OUTPUT,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_WORST_COMPRESSION_RATIO,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_WORST_COMPLEXITY_FACTOR,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_RAW_RESOLUTION,HFI2_PAYLOAD_32_PACKED},
+	{HFI2_PROP_OPB_ENABLE,HFI2_PAYLOAD_U32},
+	{HFI2_PROP_COMV_BUFFER_COUNT,HFI2_PAYLOAD_U32},
+};
+
+/* Session commands: host flags and payload type. */
+static const struct{uint32_t type,flags,payload;}session_cmds[]={
+	{HFI2_CMD_OPEN,F_RESP|F_INTR,HFI2_PAYLOAD_U32},
+	{HFI2_CMD_CLOSE,F_RESP|F_INTR|F_KEEP,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_START,F_RESP|F_INTR,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_STOP,F_RESP|F_INTR|F_KEEP,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_DRAIN,F_RESP|F_INTR|F_KEEP,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_PAUSE,F_RESP|F_INTR,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_RESUME,F_RESP|F_INTR,HFI2_PAYLOAD_U32},
+};
+
+/*
+ * Every command either side sends, with the payload it carries: the host's,
+ * or none in the firmware's answer. CMD_BUFFER always carries its buffer.
+ */
+static const struct{uint32_t type,payload;}cmd_payloads[]={
+	{HFI2_CMD_INIT,HFI2_PAYLOAD_U32},{HFI2_CMD_POWER_COLLAPSE,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_OPEN,HFI2_PAYLOAD_U32},{HFI2_CMD_CLOSE,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_START,HFI2_PAYLOAD_NONE},{HFI2_CMD_STOP,HFI2_PAYLOAD_NONE},
+	{HFI2_CMD_DRAIN,HFI2_PAYLOAD_NONE},{HFI2_CMD_RESUME,HFI2_PAYLOAD_U32},
+	{HFI2_CMD_BUFFER,HFI2_PAYLOAD_STRUCTURE},{HFI2_CMD_SUBSCRIBE_MODE,HFI2_PAYLOAD_U32_ARRAY},
+	{HFI2_CMD_SETTINGS_CHANGE,HFI2_PAYLOAD_NONE},{HFI2_CMD_PAUSE,HFI2_PAYLOAD_NONE},
+};
+
+static const uint32_t session_errors[]={
+	HFI2_ERROR_UNKNOWN_SESSION,HFI2_ERROR_MAX_SESSIONS,HFI2_ERROR_FATAL,HFI2_ERROR_INVALID_STATE,
+	HFI2_ERROR_INSUFFICIENT_RESOURCES,HFI2_ERROR_BUFFER_NOT_SET,HFI2_ERROR_STREAM_UNSUPPORTED,
+};
+
+/* Linux iris knows one system error, the watchdog (iris_hfi_gen2_defines.h). */
+static const uint32_t sys_errors[]={
+	HFI2_SYS_ERROR_WD_TIMEOUT,
+};
+
+static const uint32_t infos[]={
+	HFI2_INFO_UNSUPPORTED,HFI2_INFO_DATA_CORRUPT,HFI2_INFO_BUFFER_OVERFLOW,HFI2_INFO_DRAIN_LAST,HFI2_INFO_PSC_LAST,
+};
+
+static bool listed(const uint32_t*ids,size_t n,uint32_t id){
+	for(size_t i=0;i<n;i++)if(ids[i]==id)return true;
+	return false;
+}
+
+/* Payload widths, by kind. */
+enum{K_NONE,K_32,K_64,K_ARRAY,K_BYTES,K_OTHER};
+
+static unsigned payload_kind(uint32_t payload){
+	switch(payload){
+		case HFI2_PAYLOAD_NONE:return K_NONE;
+		case HFI2_PAYLOAD_U32:case HFI2_PAYLOAD_S32:case HFI2_PAYLOAD_Q16:
+		case HFI2_PAYLOAD_U32_ENUM:case HFI2_PAYLOAD_32_PACKED:return K_32;
+		case HFI2_PAYLOAD_U64:case HFI2_PAYLOAD_S64:case HFI2_PAYLOAD_64_PACKED:return K_64;
+		case HFI2_PAYLOAD_U32_ARRAY:case HFI2_PAYLOAD_S32_ARRAY:return K_ARRAY;
+		case HFI2_PAYLOAD_STRUCTURE:case HFI2_PAYLOAD_BLOB:case HFI2_PAYLOAD_STRING:return K_BYTES;
+		default:return K_OTHER;
+	}
+}
+
+uint32_t hfi2_prop_payload(uint32_t prop){
+	for(size_t i=0;i<ARRAY_SIZE(props);i++)if(props[i].prop==prop)return props[i].payload;
+	return HFI2_PAYLOAD_NONE;
+}
+
+int hfi2_begin(void*buf,size_t cap,uint32_t session_id,uint32_t header_id){
 	if(!buf)return EINVAL;
-	if(size<sizeof(cmd))return ENOSPC;
-	memcpy(buf,&cmd,sizeof(cmd));
+	if(cap<sizeof(hfi2_header))return ENOSPC;
+	*(hfi2_header*)buf=(hfi2_header){.size=sizeof(hfi2_header),.session_id=session_id,.header_id=header_id};
 	return 0;
+}
+
+int hfi2_append(void*buf,size_t cap,const hfi2_packet*tmpl,const void*payload,size_t bytes){
+	hfi2_header*hdr=buf;
+	hfi2_packet*pkt;
+	size_t size;
+	if(!buf||!tmpl||(bytes&&!payload)||bytes>VCODEC_PKT_MAX)return EINVAL;
+	size=round_up(sizeof(*pkt)+bytes,4);
+	if(hdr->size<sizeof(*hdr)||hdr->size>cap||cap-hdr->size<size||hdr->size+size>VCODEC_PKT_MAX)return ENOSPC;
+	pkt=(hfi2_packet*)((uint8_t*)buf+hdr->size);
+	*pkt=*tmpl;
+	pkt->size=(uint32_t)size;
+	memset(pkt->reserved,0,sizeof(pkt->reserved));
+	if(bytes)memcpy(pkt+1,payload,bytes);
+	memset((uint8_t*)(pkt+1)+bytes,0,size-sizeof(*pkt)-bytes);
+	hdr->size+=(uint32_t)size;
+	hdr->num_packets++;
+	return 0;
+}
+
+/* A message of one packet; nothing is written when it does not fit. */
+static int single(void*buf,size_t cap,uint32_t session_id,uint32_t header_id,
+	const hfi2_packet*tmpl,const void*payload,size_t bytes){
+	if(!buf||(bytes&&!payload))return EINVAL;
+	if(cap<sizeof(hfi2_header)+round_up(sizeof(hfi2_packet)+bytes,4))return ENOSPC;
+	hfi2_begin(buf,cap,session_id,header_id);
+	return hfi2_append(buf,cap,tmpl,payload,bytes);
+}
+
+int iris_hfi_gen2_image_version(void*buf,size_t size,uint32_t header_id,uint32_t packet_id){
+	const hfi2_packet pkt={
+		.type=HFI2_PROP_IMAGE_VERSION,.packet_id=packet_id,
+		.flags=HFI2_HOST_GET_PROPERTY|F_RESP|F_INTR,
+	};
+	return single(buf,size,0,header_id,&pkt,NULL,0);
+}
+
+int hfi2_cmd_sys_init(void*buf,size_t cap,uint32_t header_id,uint32_t packet_id){
+	const uint32_t arch=HFI2_VIDEO_ARCH_LX;
+	const hfi2_packet pkt={
+		.type=HFI2_CMD_INIT,.flags=F_RESP|F_INTR|F_KEEP,
+		.payload_info=HFI2_PAYLOAD_U32,.packet_id=packet_id,
+	};
+	return single(buf,cap,0,header_id,&pkt,&arch,sizeof(arch));
+}
+
+int hfi2_cmd_power_collapse(void*buf,size_t cap,uint32_t header_id,uint32_t packet_id){
+	const hfi2_packet pkt={.type=HFI2_CMD_POWER_COLLAPSE,.packet_id=packet_id};
+	return single(buf,cap,0,header_id,&pkt,NULL,0);
+}
+
+int hfi2_cmd_session(void*buf,size_t cap,const hfi2_ids*ids,uint32_t type,uint32_t port,uint32_t arg){
+	hfi2_packet pkt={.type=type,.port=port};
+	uint32_t session_id;
+	size_t i;
+	if(!ids||!ids->session_id||port>HFI2_PORT_RAW)return EINVAL;
+	for(i=0;i<ARRAY_SIZE(session_cmds)&&session_cmds[i].type!=type;i++);
+	if(i==ARRAY_SIZE(session_cmds))return EINVAL;
+	if(type==HFI2_CMD_RESUME&&arg!=HFI2_CMD_SETTINGS_CHANGE&&arg!=HFI2_CMD_DRAIN)return EINVAL;
+	pkt.flags=session_cmds[i].flags;
+	pkt.payload_info=session_cmds[i].payload;
+	pkt.packet_id=ids->packet_id;
+	session_id=ids->session_id;
+	if(type==HFI2_CMD_OPEN){
+		/* The session does not exist yet: the header is the system's. */
+		arg=session_id;
+		session_id=0;
+	}
+	return single(buf,cap,session_id,ids->header_id,&pkt,&arg,pkt.payload_info?sizeof(arg):0);
+}
+
+int hfi2_cmd_buffer(void*buf,size_t cap,const hfi2_ids*ids,uint32_t port,const hfi2_buffer*b){
+	hfi2_packet pkt={
+		.type=HFI2_CMD_BUFFER,.port=port,.payload_info=HFI2_PAYLOAD_STRUCTURE,
+		.flags=F_INTR,
+	};
+	if(!ids||!ids->session_id||!b||port>HFI2_PORT_RAW)return EINVAL;
+	/* A release is answered once the firmware lets go of the buffer. */
+	if(b->flags&HFI2_BUF_HOST_RELEASE)pkt.flags|=F_RESP;
+	pkt.packet_id=ids->packet_id;
+	return single(buf,cap,ids->session_id,ids->header_id,&pkt,b,sizeof(*b));
+}
+
+int hfi2_cmd_subscribe(void*buf,size_t cap,const hfi2_ids*ids,uint32_t port,uint32_t mode,
+	const uint32_t*list,unsigned n){
+	uint32_t payload[32];
+	hfi2_packet pkt={
+		.type=HFI2_CMD_SUBSCRIBE_MODE,.port=port,.payload_info=HFI2_PAYLOAD_U32_ARRAY,
+		.flags=F_RESP|F_INTR,
+	};
+	if(!ids||!ids->session_id||port>HFI2_PORT_RAW||(n&&!list)||n>=ARRAY_SIZE(payload))return EINVAL;
+	if(mode!=HFI2_MODE_PORT_SETTINGS_CHANGE&&mode!=HFI2_MODE_PROPERTY)return EINVAL;
+	payload[0]=mode;
+	if(n)memcpy(payload+1,list,n*sizeof(*list));
+	pkt.packet_id=ids->packet_id;
+	return single(buf,cap,ids->session_id,ids->header_id,&pkt,payload,(n+1)*sizeof(*payload));
+}
+
+int hfi2_cmd_property(void*buf,size_t cap,const hfi2_ids*ids,uint32_t prop,uint32_t port,
+	const uint32_t*value,unsigned n){
+	hfi2_packet pkt={.type=prop,.port=port};
+	if(!ids||!value||port>HFI2_PORT_RAW)return EINVAL;
+	pkt.payload_info=hfi2_prop_payload(prop);
+	switch(payload_kind(pkt.payload_info)){
+		case K_32:if(n!=1)return EINVAL;break;
+		case K_64:if(n!=2)return EINVAL;break;
+		case K_ARRAY:if(!n||n>32)return EINVAL;break;
+		default:return EINVAL;
+	}
+	pkt.packet_id=ids->packet_id;
+	return single(buf,cap,ids->session_id,ids->header_id,&pkt,value,n*sizeof(*value));
 }
 
 int hfi2_check_msg(const void*msg,size_t bytes){
@@ -28,7 +232,9 @@ int hfi2_check_msg(const void*msg,size_t bytes){
 	if(bytes<sizeof(*hdr)||hdr->size!=bytes)return EPROTO;
 	while(at<bytes){
 		const hfi2_packet*pkt=(const hfi2_packet*)(p+at);
-		if(bytes-at<sizeof(*pkt)||pkt->size<sizeof(*pkt)||pkt->size%4||pkt->size>bytes-at)return EPROTO;
+		if(bytes-at<sizeof(*pkt)||pkt->size<sizeof(*pkt)||pkt->size>bytes-at)return EPROTO;
+		/* The next packet header must stay dword aligned. */
+		if(pkt->size%4&&pkt->size!=bytes-at)return EPROTO;
 		at+=pkt->size;
 		count++;
 	}
@@ -41,4 +247,75 @@ const hfi2_packet*hfi2_packet_at(const void*msg,size_t bytes,size_t*offset){
 	pkt=(const hfi2_packet*)((const uint8_t*)msg+*offset);
 	*offset+=pkt->size;
 	return pkt;
+}
+
+/* Whether a payload of this type and size is whole: none is empty, numbers exact, the rest present. */
+static bool payload_fits(uint32_t payload,size_t have){
+	switch(payload_kind(payload)){
+		case K_NONE:return !have;
+		case K_32:return have==4;
+		case K_64:return have==8;
+		case K_ARRAY:return have&&!(have%4);
+		case K_BYTES:return have!=0;
+		default:return false;
+	}
+}
+
+/*
+ * One packet against the schema of its type, before anything reads it: a
+ * known id, exactly the payload type that id is sent with (or none where
+ * the answer has none), that payload whole, a port, the known flags and
+ * zeroed reserved words. Anything else is EPROTO, which the transport
+ * takes as a system error (design §5.2, §8).
+ */
+int hfi2_check_packet(const hfi2_packet*pkt){
+	uint32_t payload,want=HFI2_PAYLOAD_NONE;
+	size_t have,i;
+	bool none_ok=false,ok;
+	if(!pkt)return EINVAL;
+	if(pkt->size<sizeof(*pkt))return EPROTO;
+	have=pkt->size-sizeof(*pkt);
+	payload=pkt->payload_info;
+	if(pkt->port>HFI2_PORT_RAW||pkt->flags&~0xfU||pkt->reserved[0]||pkt->reserved[1])return EPROTO;
+	switch(HFI2_TYPE_CLASS(pkt->type)){
+		case HFI2_CLASS_CMD:
+			for(i=0;i<ARRAY_SIZE(cmd_payloads)&&cmd_payloads[i].type!=pkt->type;i++);
+			if(i==ARRAY_SIZE(cmd_payloads))return EPROTO;
+			want=cmd_payloads[i].payload;
+			none_ok=pkt->type!=HFI2_CMD_BUFFER;
+			ok=payload==want||(none_ok&&payload==HFI2_PAYLOAD_NONE);
+			break;
+		case HFI2_CLASS_PROP:
+			for(i=0;i<ARRAY_SIZE(props)&&props[i].prop!=pkt->type;i++);
+			if(i==ARRAY_SIZE(props))return EPROTO;
+			/* A get, or an answer without success, carries no value. */
+			none_ok=pkt->flags&(HFI2_HOST_GET_PROPERTY|HFI2_FW_SESSION_ERROR)||!(pkt->flags&HFI2_FW_SUCCESS);
+			ok=payload==props[i].payload||(none_ok&&payload==HFI2_PAYLOAD_NONE);
+			break;
+		case HFI2_CLASS_SESSION_ERROR:
+			if(!listed(session_errors,ARRAY_SIZE(session_errors),pkt->type))return EPROTO;
+			/* An error may name its cause. */
+			ok=payload==HFI2_PAYLOAD_NONE||payload==HFI2_PAYLOAD_U32||payload==HFI2_PAYLOAD_STRING;
+			break;
+		case HFI2_CLASS_SYSTEM_ERROR:
+			if(!listed(sys_errors,ARRAY_SIZE(sys_errors),pkt->type))return EPROTO;
+			ok=payload==HFI2_PAYLOAD_NONE||payload==HFI2_PAYLOAD_U32||payload==HFI2_PAYLOAD_STRING;
+			break;
+		case HFI2_CLASS_INFO:
+			if(!listed(infos,ARRAY_SIZE(infos),pkt->type))return EPROTO;
+			ok=payload==HFI2_PAYLOAD_NONE||payload==HFI2_PAYLOAD_U32;
+			break;
+		default:
+			return EPROTO;
+	}
+	if(!ok||!payload_fits(payload,have))return EPROTO;
+	if(payload==HFI2_PAYLOAD_STRUCTURE&&have<sizeof(hfi2_buffer))return EPROTO;
+	return 0;
+}
+
+const void*hfi2_payload(const hfi2_packet*pkt,size_t*bytes){
+	if(bytes)*bytes=0;
+	if(!pkt||pkt->size<=sizeof(*pkt))return NULL;
+	if(bytes)*bytes=pkt->size-sizeof(*pkt);
+	return pkt+1;
 }

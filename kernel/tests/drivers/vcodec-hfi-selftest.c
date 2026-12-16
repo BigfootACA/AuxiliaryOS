@@ -142,6 +142,126 @@ static void gen2_tests(void){
 	m.p[1].size=sizeof(hfi2_packet)+4;m.hdr.size=8;
 	CHECK(hfi2_check_msg(&m,sizeof(m))==EPROTO,"a header size that disagrees is EPROTO");
 	CHECK(HFI2_TYPE_CLASS(HFI2_SYS_ERROR_WD_TIMEOUT)==HFI2_CLASS_SYSTEM_ERROR,"the watchdog timeout is a system error");
+	CHECK(HFI2_PAYLOAD_STRUCTURE==0x5&&HFI2_PAYLOAD_U32_ARRAY==0xb,"payload type numbers are the firmware's");
+	m.p[1].size=sizeof(hfi2_packet)+2;m.hdr.size=sizeof(m)-2;
+	CHECK(!hfi2_check_msg(&m,sizeof(m)-2),"the last packet may end off a dword");
+	m.p[0].size=sizeof(hfi2_packet)+2;m.p[1].size=sizeof(hfi2_packet);
+	CHECK(hfi2_check_msg(&m,sizeof(m)-2)==EPROTO,"a packet before another must end on a dword");
+}
+
+static bool same(const void*buf,const uint32_t*want,size_t bytes){
+	return ((const hfi2_header*)buf)->size==bytes&&!memcmp(buf,want,bytes);
+}
+
+/* Golden messages, written out from the gen2 wire format (iris_hfi_gen2_packet.c). */
+static void gen2_encode_tests(void){
+	static const uint32_t init[]={68,0,7,0,0,0,0,1,36,HFI2_CMD_INIT,0x7,HFI2_PAYLOAD_U32,0,13,0,0,HFI2_VIDEO_ARCH_LX};
+	static const uint32_t open[]={68,0,7,0,0,0,0,1,36,HFI2_CMD_OPEN,0x3,HFI2_PAYLOAD_U32,0,13,0,0,0x51};
+	static const uint32_t stop[]={64,0x51,7,0,0,0,0,1,32,HFI2_CMD_STOP,0x7,HFI2_PAYLOAD_NONE,2,13,0,0};
+	static const uint32_t resume[]={68,0x51,7,0,0,0,0,1,36,HFI2_CMD_RESUME,0x3,HFI2_PAYLOAD_U32,2,13,0,0,
+		HFI2_CMD_SETTINGS_CHANGE};
+	static const uint32_t buffer[]={128,0x51,7,0,0,0,0,1,96,HFI2_CMD_BUFFER,0x1,HFI2_PAYLOAD_STRUCTURE,1,13,0,0,
+		HFI2_BUFFER_BITSTREAM,3,0x12345000,0,0,0x10000,0,0x100,42,0,HFI2_BUF_HOST_CB_NON_SECURE,0,0,0,0,0};
+	static const uint32_t subscribe[]={76,0x51,7,0,0,0,0,1,44,HFI2_CMD_SUBSCRIBE_MODE,0x3,HFI2_PAYLOAD_U32_ARRAY,1,13,0,0,
+		HFI2_MODE_PORT_SETTINGS_CHANGE,HFI2_PROP_BITSTREAM_RESOLUTION,HFI2_PROP_CROP_OFFSETS};
+	static const uint32_t resolution[]={68,0x51,7,0,0,0,0,1,36,HFI2_PROP_BITSTREAM_RESOLUTION,0,HFI2_PAYLOAD_U32,1,13,0,0,
+		1920U<<16|1088};
+	static const uint32_t crop[]={72,0x51,7,0,0,0,0,1,40,HFI2_PROP_CROP_OFFSETS,0,HFI2_PAYLOAD_64_PACKED,2,13,0,0,0,8};
+	const uint32_t psc[]={HFI2_PROP_BITSTREAM_RESOLUTION,HFI2_PROP_CROP_OFFSETS},res=1920U<<16|1088,offsets[2]={0,8};
+	const hfi2_ids ids={.session_id=0x51,.header_id=7,.packet_id=13},nobody={.header_id=7,.packet_id=13};
+	hfi2_buffer b={.type=HFI2_BUFFER_BITSTREAM,.index=3,.base_address=0x12345000,.buffer_size=0x10000,
+		.data_size=0x100,.timestamp=42,.flags=HFI2_BUF_HOST_CB_NON_SECURE};
+	uint32_t buf[64],guard[64];
+	CHECK(!hfi2_cmd_sys_init(buf,sizeof(buf),7,13)&&same(buf,init,sizeof(init)),"CMD_INIT asks for the LX architecture");
+	memset(buf,0xa5,sizeof(buf));
+	memcpy(guard,buf,sizeof(buf));
+	CHECK(hfi2_cmd_sys_init(buf,sizeof(init)-1,7,13)==ENOSPC&&!memcmp(buf,guard,sizeof(buf)),
+		"a command that does not fit writes nothing");
+	CHECK(!hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_OPEN,HFI2_PORT_NONE,0)&&same(buf,open,sizeof(open)),
+		"CMD_OPEN names the new session in its payload on the system header");
+	CHECK(!hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_STOP,HFI2_PORT_RAW,0)&&same(buf,stop,sizeof(stop)),
+		"CMD_STOP may not be discarded");
+	CHECK(!hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_RESUME,HFI2_PORT_RAW,HFI2_CMD_SETTINGS_CHANGE)&&
+		same(buf,resume,sizeof(resume)),"CMD_RESUME says what it resumes from");
+	CHECK(hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_RESUME,HFI2_PORT_RAW,HFI2_CMD_START)==EINVAL&&
+		hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_INIT,HFI2_PORT_NONE,0)==EINVAL&&
+		hfi2_cmd_session(buf,sizeof(buf),&nobody,HFI2_CMD_START,HFI2_PORT_RAW,0)==EINVAL&&
+		hfi2_cmd_session(buf,sizeof(buf),&ids,HFI2_CMD_START,3,0)==EINVAL,
+		"session commands need a session, a known command and port, and RESUME a known cause");
+	CHECK(!hfi2_cmd_buffer(buf,sizeof(buf),&ids,HFI2_PORT_BITSTREAM,&b)&&same(buf,buffer,sizeof(buffer)),
+		"CMD_BUFFER carries the buffer and asks for no answer");
+	b.flags|=HFI2_BUF_HOST_RELEASE;
+	CHECK(!hfi2_cmd_buffer(buf,sizeof(buf),&ids,HFI2_PORT_BITSTREAM,&b)&&
+		((hfi2_packet*)(buf+8))->flags==(HFI2_HOST_INTR_REQUIRED|HFI2_HOST_RESPONSE_REQUIRED),
+		"a release is answered");
+	CHECK(!hfi2_cmd_subscribe(buf,sizeof(buf),&ids,HFI2_PORT_BITSTREAM,HFI2_MODE_PORT_SETTINGS_CHANGE,psc,2)&&
+		same(buf,subscribe,sizeof(subscribe)),"CMD_SUBSCRIBE_MODE lists the mode and the properties");
+	CHECK(hfi2_cmd_subscribe(buf,sizeof(buf),&ids,HFI2_PORT_BITSTREAM,3,psc,2)==EINVAL,"an unknown mode is refused");
+	CHECK(!hfi2_cmd_property(buf,sizeof(buf),&ids,HFI2_PROP_BITSTREAM_RESOLUTION,HFI2_PORT_BITSTREAM,&res,1)&&
+		same(buf,resolution,sizeof(resolution)),"a 32-bit property");
+	CHECK(!hfi2_cmd_property(buf,sizeof(buf),&ids,HFI2_PROP_CROP_OFFSETS,HFI2_PORT_RAW,offsets,2)&&
+		same(buf,crop,sizeof(crop)),"a packed 64-bit property");
+	CHECK(hfi2_cmd_property(buf,sizeof(buf),&ids,HFI2_PROP_CROP_OFFSETS,HFI2_PORT_RAW,offsets,1)==EINVAL&&
+		hfi2_cmd_property(buf,sizeof(buf),&ids,0x03000fffU,HFI2_PORT_RAW,offsets,1)==EINVAL,
+		"a property is set with its own width, and unknown ones not at all");
+	CHECK(hfi2_prop_payload(HFI2_PROP_COLOR_FORMAT)==HFI2_PAYLOAD_U32_ENUM&&
+		hfi2_prop_payload(HFI2_PROP_SIGNAL_COLOR_INFO)==HFI2_PAYLOAD_32_PACKED,"payload types follow the property");
+	CHECK(!hfi2_begin(buf,sizeof(buf),0,1)&&hfi2_append(buf,sizeof(buf),&(hfi2_packet){.type=HFI2_CMD_INIT},NULL,
+		sizeof(buf))==EINVAL&&hfi2_append(buf,sizeof(buf),&(hfi2_packet){.type=HFI2_CMD_INIT},buf,
+		sizeof(buf)-sizeof(hfi2_header))==ENOSPC&&((hfi2_header*)buf)->size==sizeof(hfi2_header),
+		"a packet past the buffer is not appended");
+}
+
+/* One packet with up to two payload words, as a received message would hold it. */
+/* One packet with up to sixteen payload words, as a received message would hold it. */
+static int packet_ex(uint32_t type,uint32_t payload,size_t bytes,uint32_t flags,uint32_t port){
+	struct{hfi2_packet p;uint32_t v[16];}m={.p={.size=(uint32_t)(sizeof(hfi2_packet)+bytes),.type=type,
+		.payload_info=payload,.flags=flags,.port=port}};
+	return hfi2_check_packet(&m.p);
+}
+
+static int packet_with(uint32_t type,uint32_t payload,size_t bytes){
+	return packet_ex(type,payload,bytes,0,0);
+}
+
+static void gen2_check_tests(void){
+	size_t n;
+	struct{hfi2_packet p;uint32_t v;}m={.p={.size=sizeof(m),.type=HFI2_PROP_LEVEL,.payload_info=HFI2_PAYLOAD_U32_ENUM},.v=5};
+	CHECK(!packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_U32_ENUM,4),"a property with its own payload type checks");
+	CHECK(packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_U32_ENUM,0)==EPROTO,"a payload type without its payload is EPROTO");
+	CHECK(packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_U32_ENUM,8)==EPROTO,"a 32-bit payload of two words is EPROTO");
+	CHECK(packet_with(HFI2_PROP_CROP_OFFSETS,HFI2_PAYLOAD_U32,8)==EPROTO,"a payload narrower than its property is EPROTO");
+	CHECK(packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_U64,8)==EPROTO,"a payload wider than its property is EPROTO");
+	CHECK(packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_32_PACKED,4)==EPROTO&&
+		packet_with(HFI2_PROP_BITSTREAM_RESOLUTION,HFI2_PAYLOAD_32_PACKED,4)==EPROTO,
+		"another 32-bit payload type than the property's is EPROTO");
+	CHECK(packet_with(0x03000fffU,HFI2_PAYLOAD_BLOB,4)==EPROTO&&packet_with(0x01000fffU,HFI2_PAYLOAD_NONE,0)==EPROTO&&
+		packet_with(0x04000fffU,HFI2_PAYLOAD_NONE,0)==EPROTO&&packet_with(0x06000fffU,HFI2_PAYLOAD_NONE,0)==EPROTO&&
+		packet_with(0x07000001U,HFI2_PAYLOAD_NONE,0)==EPROTO&&packet_with(0x050000ffU,HFI2_PAYLOAD_NONE,0)==EPROTO,
+		"an unknown property, command, error, system error, info or class is EPROTO");
+	CHECK(packet_ex(HFI2_PROP_LEVEL,HFI2_PAYLOAD_NONE,0,HFI2_FW_SUCCESS,0)==EPROTO&&
+		!packet_ex(HFI2_PROP_LEVEL,HFI2_PAYLOAD_NONE,0,HFI2_FW_SESSION_ERROR,0)&&
+		!packet_with(HFI2_PROP_LEVEL,HFI2_PAYLOAD_NONE,0)&&
+		!packet_ex(HFI2_PROP_IMAGE_VERSION,HFI2_PAYLOAD_NONE,0,HFI2_HOST_GET_PROPERTY,0)&&
+		!packet_with(HFI2_PROP_IMAGE_VERSION,HFI2_PAYLOAD_STRING,16),
+		"a property comes without its value only as a get or an answer without success");
+	CHECK(!packet_with(HFI2_CMD_BUFFER,HFI2_PAYLOAD_STRUCTURE,sizeof(hfi2_buffer))&&
+		packet_with(HFI2_CMD_BUFFER,HFI2_PAYLOAD_STRUCTURE,sizeof(hfi2_buffer)-4)==EPROTO&&
+		packet_with(HFI2_CMD_BUFFER,HFI2_PAYLOAD_NONE,0)==EPROTO&&
+		packet_with(HFI2_CMD_BUFFER,HFI2_PAYLOAD_U32,4)==EPROTO,"CMD_BUFFER carries a whole buffer structure, always");
+	CHECK(!packet_with(HFI2_CMD_START,HFI2_PAYLOAD_NONE,0)&&packet_with(HFI2_CMD_START,HFI2_PAYLOAD_NONE,4)==EPROTO&&
+		!packet_with(HFI2_CMD_OPEN,HFI2_PAYLOAD_U32,4)&&!packet_with(HFI2_CMD_OPEN,HFI2_PAYLOAD_NONE,0)&&
+		packet_with(HFI2_CMD_OPEN,HFI2_PAYLOAD_U32_ENUM,4)==EPROTO,"a command carries its own payload, or none in the answer");
+	CHECK(packet_with(HFI2_CMD_SUBSCRIBE_MODE,HFI2_PAYLOAD_U32_ARRAY,6)==EPROTO,"an array of part of a word is EPROTO");
+	CHECK(packet_ex(HFI2_CMD_START,HFI2_PAYLOAD_NONE,0,0,3)==EPROTO&&packet_ex(HFI2_CMD_START,HFI2_PAYLOAD_NONE,0,0x10,0)==EPROTO,
+		"a port or a flag outside the protocol is EPROTO");
+	m.p.reserved[1]=1;
+	CHECK(hfi2_check_packet(&m.p)==EPROTO,"reserved words must be zero");
+	m.p.reserved[1]=0;
+	CHECK(!packet_with(HFI2_ERROR_FATAL,HFI2_PAYLOAD_NONE,0)&&!packet_with(HFI2_INFO_DRAIN_LAST,HFI2_PAYLOAD_NONE,0)&&
+		!packet_with(HFI2_SYS_ERROR_WD_TIMEOUT,HFI2_PAYLOAD_NONE,0),"known errors and infos check");
+	CHECK(hfi2_payload(&m.p,&n)==&m.v&&n==4&&!hfi2_payload(&(hfi2_packet){.size=32},&n)&&!n,
+		"the payload of a packet, and none for a bare one");
 }
 
 static int vcodec_hfi_selftest(void){
@@ -150,6 +270,8 @@ static int vcodec_hfi_selftest(void){
 	order_tests();
 	gen1_tests();
 	gen2_tests();
+	gen2_encode_tests();
+	gen2_check_tests();
 	log_info("vcodec HFI: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
