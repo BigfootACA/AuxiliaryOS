@@ -3,6 +3,7 @@
 #include"../portal.h"
 #include"../../gui/tests/window-fake.h"
 #include"../../notification/notification-private.h"
+#include<portal-permission.h>
 #include<errno.h>
 #include<conf.h>
 #include<fcntl.h>
@@ -49,6 +50,57 @@ static const char*const chooser_filters[]={".*\\.txt$", "^[a-z]+\\.json$"};
 static void check(bool ok,const char*message){
 	checks++;if(ok)return;
 	failures++;printf("FAIL: %s\n",message);
+}
+
+static ipcbus_value*permission_policy(int64_t owner,int64_t mode,size_t parents){
+	ipcbus_value*info=ipcbus_value_map(),*list=ipcbus_value_array();
+	if(!info||!list)goto fail;
+	if(ipcbus_value_set(info,"owner",ipcbus_value_int(owner))<0||
+		ipcbus_value_set(info,"mode",ipcbus_value_int(mode))<0||
+		ipcbus_value_set(info,"parents",list)<0)goto fail;
+	while(parents--)if(ipcbus_value_append(list,ipcbus_value_string("system"))<0)break;
+	return info;
+fail:
+	ipcbus_value_free(info);return NULL;
+}
+
+static void permission_catalog(void){
+	ipcbus_writer writer;
+	ipcbus_value*value,*policy;
+	const portal_permission_catalog_entry*camera;
+	check(portal_permission_catalog_count()==5,"runtime permission catalog has the required five entries");
+	camera=portal_permission_catalog_find("camera");
+	check(camera&&camera->scope_count==2&&!strcmp(camera->scopes[0],"once")&&
+		!strcmp(camera->scopes[1],"while-in-use"),"camera catalog scopes are bounded");
+	check(!portal_permission_catalog_find("camera.fake"),"unknown permission names fail closed");
+	ipcbus_writer_init(&writer,NULL,0);
+	check(!portal_permission_catalog_write(&writer)&&!writer.error,"catalog serializes as an array");
+	value=writer.error?NULL:ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL));
+	check(value&&ipcbus_value_type(value)==IPCBUS_TYPE_ARRAY&&
+		ipcbus_value_count(value)==portal_permission_catalog_count(),"catalog property exposes every entry");
+	ipcbus_value_free(value);ipcbus_writer_fini(&writer);
+	policy=permission_policy(0,0700,0);
+	check(policy&&portal_permission_policy_valid(policy),"root-only permission store policy is accepted");
+	ipcbus_value_free(policy);
+	policy=permission_policy(1000,0700,0);
+	check(policy&&!portal_permission_policy_valid(policy),"non-root permission store owner is rejected");
+	ipcbus_value_free(policy);
+	policy=permission_policy(0,0755,0);
+	check(policy&&!portal_permission_policy_valid(policy),"group or other permission store access is rejected");
+	ipcbus_value_free(policy);
+	policy=permission_policy(0,0700,1);
+	check(policy&&!portal_permission_policy_valid(policy),"permission store parents are rejected");
+	ipcbus_value_free(policy);
+	check(!portal_permission_policy_valid(NULL),"missing permission store metadata is rejected");
+}
+
+static void permission_property(void){
+	ipcbus_result result={0};
+	int bus=ipcbus_create();
+	check(bus>=0&&ipcbus_read_property(bus,PORTAL_PERMISSION_PATH,"Catalog",&result)==0&&
+		ipcbus_view_count(result.value)==portal_permission_catalog_count(),
+		"portal publishes the catalog as a read-only property");
+	if(bus>=0){ipcbus_result_release(bus,&result);ipcbus_destroy(bus);}
 }
 
 static int chooser_fd_count(void){
@@ -2091,10 +2143,12 @@ static void system_notices(void){
 }
 
 int main(void){
+	permission_catalog();
 	window_fake_init(&display,1024,768);
 	display.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
+	permission_property();
 	operator_access();protocol();requester_exit();ui();credential_child_state();file_chooser();storage();secret_storage();notification();
 	system_notices();
 	portal_close(&service);window_fake_fini(&display);

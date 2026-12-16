@@ -3,6 +3,7 @@ target-flags-user-portal += -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE 
 target-flags-user-portal-tests-selftest.c.o += \
 	$(call gcc-only,-Wno-error=stack-usage=4096)
 target-user-portal-core += $(O)/user/portal/protocol.c.o $(O)/user/portal/server.c.o
+target-user-portal-core += $(O)/user/portal/permission-catalog.c.o
 target-user-portal-core += $(O)/user/portal/window.c.o $(O)/user/portal/adb.c.o
 target-user-portal-core += $(O)/user/portal/credentials.c.o $(O)/user/portal/chooser.c.o
 target-user-portal-core += $(O)/user/portal/uri.c.o

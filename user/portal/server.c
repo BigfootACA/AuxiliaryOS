@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
 #include<portal-notify.h>
+#include<portal-permission.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -469,6 +470,7 @@ int portal_open(portal*s,const char*path){
 	if(ipcbus_set_policy(s->bus,s->path,geteuid(),-1)<0)goto fail;
 	if((s->events=ipcbus_create_channel(s->bus,s->path,"Requests"))<0)goto fail;
 	if(ipcbus_set_mode(s->bus,0555)<0)goto fail;
+	if(portal_permission_catalog_publish(s->bus)<0)goto fail;
 	if((method=ipcbus_create_method_ex(s->bus,s->path,"Request",IPCBUS_REG_CANCEL,request,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
 		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
