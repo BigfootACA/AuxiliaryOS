@@ -134,8 +134,12 @@ static int rtc_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	if((r=rtc_info_get(&info)))return r;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"name");ipcbus_write_string(w,object->dev->id);
-	ipcbus_write_key(w,"range_min_sec");ipcbus_write_null(w);
-	ipcbus_write_key(w,"range_max_sec");ipcbus_write_null(w);
+	ipcbus_write_key(w,"range_min_sec");
+	ipcbus_write_int(w,info.can_set_alarm?info.alarm_range_min_sec:0);
+	ipcbus_write_key(w,"range_max_sec");
+	ipcbus_write_int(w,info.can_set_alarm?info.alarm_range_max_sec:0);
+	ipcbus_write_key(w,"horizon_sec");
+	ipcbus_write_int(w,info.can_set_alarm?(int64_t)info.alarm_horizon_sec:0);
 	ipcbus_write_key(w,"has_alarm");ipcbus_write_bool(w,info.can_read_alarm);
 	ipcbus_write_map_end(w);
 	return w->error;
@@ -189,6 +193,14 @@ static int rtc_capabilities_read(ipcbus_writer*w,const ipcbus_kread*read,
 	ipcbus_write_key(w,"set_time");ipcbus_write_bool(w,info.can_set_time);
 	ipcbus_write_key(w,"set_alarm");ipcbus_write_bool(w,info.can_set_alarm);
 	ipcbus_write_key(w,"acknowledge_alarm");ipcbus_write_bool(w,false);
+	ipcbus_write_key(w,"granularity_sec");
+	ipcbus_write_int(w,info.can_set_alarm?(int64_t)info.alarm_granularity_sec:0);
+	ipcbus_write_key(w,"range_min_sec");
+	ipcbus_write_int(w,info.can_set_alarm?info.alarm_range_min_sec:0);
+	ipcbus_write_key(w,"range_max_sec");
+	ipcbus_write_int(w,info.can_set_alarm?info.alarm_range_max_sec:0);
+	ipcbus_write_key(w,"horizon_sec");
+	ipcbus_write_int(w,info.can_set_alarm?(int64_t)info.alarm_horizon_sec:0);
 	ipcbus_write_map_end(w);
 	return w->error;
 }

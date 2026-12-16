@@ -323,6 +323,9 @@ const rtc_ops sun6i_rtc_ops={
 	.read_alarm=sun6i_rtc_read_alarm,
 	.set_alarm=sun6i_rtc_set_alarm,
 	.alarm_enable=sun6i_rtc_alarm_enable,
+	.alarm_granularity_sec=1,
+	.alarm_range_min_sec=0,
+	.alarm_range_max_sec=2019686399LL,
 };
 
 bool sun6i_rtc_alarm_irq(unsigned irq,void*arg){

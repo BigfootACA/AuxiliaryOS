@@ -450,6 +450,11 @@ static int rtc_selftest(void){
 		ipcbus_view_get(value,"name").at,"Info reports a name");
 	check(ipcbus_view_bool(ipcbus_view_get(value,"has_alarm"),
 		&flag)&&flag,"Info reports alarm support");
+	check(ipcbus_view_int(ipcbus_view_get(value,"range_min_sec"),&number)&&number==0&&
+		ipcbus_view_int(ipcbus_view_get(value,"range_max_sec"),&number)&&
+		number==(int64_t)UINT32_MAX&&
+		ipcbus_view_int(ipcbus_view_get(value,"horizon_sec"),&number)&&number==0,
+		"Info reports the alarm range and horizon");
 	if(!check(!get(path,"Instance",&instance_view)&&
 	   ipcbus_view_int(instance_view,&rtc_instance)&&rtc_instance>0,
 	   "Instance identifies this RTC provider lifetime"))goto out;
@@ -465,6 +470,12 @@ static int rtc_selftest(void){
 		flag,"Capabilities reports time setting");
 	check(ipcbus_view_bool(ipcbus_view_get(value,"acknowledge_alarm"),
 		&flag)&&!flag,"AcknowledgeAlarm is not advertised");
+	check(ipcbus_view_int(ipcbus_view_get(value,"granularity_sec"),&number)&&number==1&&
+		ipcbus_view_int(ipcbus_view_get(value,"range_min_sec"),&number)&&number==0&&
+		ipcbus_view_int(ipcbus_view_get(value,"range_max_sec"),&number)&&
+		number==(int64_t)UINT32_MAX&&
+		ipcbus_view_int(ipcbus_view_get(value,"horizon_sec"),&number)&&number==0,
+		"Capabilities reports alarm granularity, range, and horizon");
 	if(!check(!get(path,"Alarm",&value),"read RTC Alarm"))goto out;
 	check(ipcbus_view_get(value,"enabled").at&&
 		ipcbus_view_get(value,"pending").at,"Alarm reports its state");

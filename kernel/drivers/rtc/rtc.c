@@ -408,6 +408,14 @@ int rtc_info_get(rtc_info*info){
 		info->can_read_alarm=rtc.ops.read_alarm!=NULL;
 		info->can_set_alarm=rtc.ops.set_alarm!=NULL;
 		info->can_toggle_alarm=rtc.ops.alarm_enable!=NULL;
+		if(info->can_set_alarm){
+			info->alarm_granularity_sec=rtc.ops.alarm_granularity_sec?
+				rtc.ops.alarm_granularity_sec:1;
+			info->alarm_range_min_sec=rtc.ops.alarm_range_min_sec;
+			info->alarm_range_max_sec=rtc.ops.alarm_range_max_sec?
+				rtc.ops.alarm_range_max_sec:(int64_t)UINT32_MAX;
+			info->alarm_horizon_sec=rtc.ops.alarm_horizon_sec;
+		}
 	}
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	return 0;

@@ -72,6 +72,9 @@ const rtc_ops rk8xx_rtc_ops={
 	.read_alarm=rk8xx_rtc_read_alarm,
 	.set_alarm=rk8xx_rtc_set_alarm,
 	.alarm_enable=rk8xx_rtc_alarm_enable,
+	.alarm_granularity_sec=1,
+	.alarm_range_min_sec=946684800LL,
+	.alarm_range_max_sec=4102444799LL,
 };
 
 #ifdef CONFIG_SELFTEST

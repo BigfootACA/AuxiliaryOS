@@ -295,6 +295,10 @@ int rs5c372_probe(i2c_client*client,const i2c_device_id*id){
 		.read_alarm=rs5c372_read_alarm,
 		.set_alarm=rs5c372_set_alarm,
 		.alarm_enable=rs5c372_alarm_enable,
+		.alarm_granularity_sec=60,
+		.alarm_range_min_sec=946684800LL,
+		.alarm_range_max_sec=4102444799LL,
+		.alarm_horizon_sec=RTC_ALARM_HORIZON_DAILY,
 	};
 	client->data=data;
 	r=rtc_register_ops(&data->rtc_dev,&data->rtc_ops);

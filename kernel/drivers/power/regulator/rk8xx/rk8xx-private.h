@@ -29,7 +29,6 @@
 #include <kernel/core/irq.h>
 #include <kernel/core/reboot.h>
 #include <kernel/time/rtc.h>
-#include <kernel/time/rtc.h>
 #include <kernel/interaction/input/input.h>
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>

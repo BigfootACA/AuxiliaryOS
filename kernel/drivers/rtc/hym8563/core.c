@@ -277,6 +277,10 @@ const rtc_ops hym_rtc_ops={
 	.read_alarm=hym_read_alarm,
 	.set_alarm=hym_set_alarm,
 	.alarm_enable=hym_alarm_enable,
+	.alarm_granularity_sec=60,
+	.alarm_range_min_sec=946684800LL,
+	.alarm_range_max_sec=4102444799LL,
+	.alarm_horizon_sec=RTC_ALARM_HORIZON_MONTHLY,
 };
 
 // the alarm flag read and cleared, and the alarm told of; the line is masked meanwhile

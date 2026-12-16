@@ -29,6 +29,11 @@ typedef struct rtc_alarm_event{
 	bool valid;
 }rtc_alarm_event;
 
+/* Conservative horizons for alarms that repeat by day of month or date. */
+#define RTC_ALARM_HORIZON_DAILY   (24U*60U*60U)
+#define RTC_ALARM_HORIZON_MONTHLY (28U*24U*60U*60U)
+#define RTC_ALARM_HORIZON_YEARLY  (365U*24U*60U*60U)
+
 typedef struct rtc_ops{
 	int(*read_time)(struct device*dev,struct timespec*time);
 	int(*set_time)(struct device*dev,const struct timespec*time);
@@ -37,6 +42,12 @@ typedef struct rtc_ops{
 	int(*alarm_enable)(struct device*dev,bool enable);
 	/* A volatile counter reference can become invalid after registration. */
 	bool require_live_time;
+	/* Deadlines are aligned to this granularity and kept in absolute range. */
+	uint32_t alarm_granularity_sec;
+	int64_t alarm_range_min_sec;
+	int64_t alarm_range_max_sec;
+	/* Maximum seconds ahead of now the hardware can distinguish; 0 is none. */
+	uint32_t alarm_horizon_sec;
 }rtc_ops;
 
 /* Capabilities of the registered RTC, for object publication. */
@@ -46,6 +57,10 @@ typedef struct rtc_info{
 	bool can_read_alarm;
 	bool can_set_alarm;
 	bool can_toggle_alarm;
+	uint32_t alarm_granularity_sec;
+	int64_t alarm_range_min_sec;
+	int64_t alarm_range_max_sec;
+	uint32_t alarm_horizon_sec;
 }rtc_info;
 
 extern int rtc_info_get(rtc_info*info);

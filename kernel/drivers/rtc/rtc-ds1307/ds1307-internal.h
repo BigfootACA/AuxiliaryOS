@@ -192,6 +192,7 @@ extern int ds_rtc_set_time(device*dev,const timespec*time);
 extern int ds_read_alarm(device*dev,rtc_alarm*alarm);
 extern int ds_set_alarm(device*dev,const rtc_alarm*alarm);
 extern int ds_alarm_enable(device*dev,bool enable);
+extern void ds_init_alarm_ops(ds1307*ds);
 extern void ds_stop_irq(ds1307*ds);
 extern int ds_start_irq(ds1307*ds);
 extern int ds_register_eeprom(ds1307*ds);

@@ -291,6 +291,36 @@ out:
 }
 #endif
 
+#ifdef CONFIG_RTC_DRV_DS1307
+#include"../../drivers/rtc/rtc-ds1307/ds1307-internal.h"
+
+static void test_ds1307_alarm_caps(void){
+	ds1307 ds={0};
+	ds.desc=&ds_descs[DS_1337];
+	ds_init_alarm_ops(&ds);
+	check(ds.rtc_ops.set_alarm==ds_set_alarm&&
+		ds.rtc_ops.alarm_granularity_sec==1&&
+		ds.rtc_ops.alarm_range_min_sec==946684800LL&&
+		ds.rtc_ops.alarm_range_max_sec==7258118399LL&&
+		ds.rtc_ops.alarm_horizon_sec==RTC_ALARM_HORIZON_MONTHLY,
+		"DS1337 advertises monthly alarms across 2000-2199");
+	memset(&ds,0,sizeof(ds));
+	ds.desc=&ds_descs[MCP794XX];
+	ds_init_alarm_ops(&ds);
+	check(ds.rtc_ops.alarm_granularity_sec==1&&
+		ds.rtc_ops.alarm_range_max_sec==4102444799LL&&
+		ds.rtc_ops.alarm_horizon_sec==RTC_ALARM_HORIZON_YEARLY,
+		"MCP794XX advertises yearly alarms across 2000-2099");
+	memset(&ds,0,sizeof(ds));
+	ds.desc=&ds_descs[RX8130];
+	ds_init_alarm_ops(&ds);
+	check(ds.rtc_ops.alarm_granularity_sec==60&&
+		ds.rtc_ops.alarm_range_max_sec==4102444799LL&&
+		ds.rtc_ops.alarm_horizon_sec==RTC_ALARM_HORIZON_MONTHLY,
+		"RX8130 advertises minute monthly alarms across 2000-2099");
+}
+#endif
+
 static int rtc_alarm_contract_selftest(void){
 	passed=failed=0;
 #ifdef CONFIG_RTC_DRV_SUN6I
@@ -301,6 +331,9 @@ static int rtc_alarm_contract_selftest(void){
 #endif
 #ifdef CONFIG_REGULATOR_RK8XX
 	test_rk8xx_alarm_contract();
+#endif
+#ifdef CONFIG_RTC_DRV_DS1307
+	test_ds1307_alarm_caps();
 #endif
 	log_info("RTC alarm backend contracts: %u passed, %u failed",
 		passed,failed);

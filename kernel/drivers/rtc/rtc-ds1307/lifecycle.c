@@ -112,6 +112,37 @@ static int ds_cleanup(ds1307*ds,bool release){
 	return r;
 }
 
+void ds_init_alarm_ops(ds1307*ds){
+	if(!ds||!ds->desc||!ds->desc->alarm)return;
+	/*
+	 * DS1337 and RX8130 match day-of-month while MCP794XX matches month
+	 * and day; RX8130 has minute granularity. The horizons keep each
+	 * alarm inside its next matching occurrence so the hardware cannot
+	 * fire it a month or year early.
+	 */
+	ds->rtc_ops.read_alarm=ds_read_alarm;
+	ds->rtc_ops.set_alarm=ds_set_alarm;
+	ds->rtc_ops.alarm_enable=ds_alarm_enable;
+	ds->rtc_ops.alarm_range_min_sec=946684800LL;
+	ds->rtc_ops.alarm_range_max_sec=ds->desc->century_bit?
+		7258118399LL:4102444799LL;
+	switch(ds->desc->alarm){
+		case DS_ALARM_1337:
+			ds->rtc_ops.alarm_granularity_sec=1;
+			ds->rtc_ops.alarm_horizon_sec=RTC_ALARM_HORIZON_MONTHLY;
+			break;
+		case DS_ALARM_MCP794XX:
+			ds->rtc_ops.alarm_granularity_sec=1;
+			ds->rtc_ops.alarm_horizon_sec=RTC_ALARM_HORIZON_YEARLY;
+			break;
+		case DS_ALARM_RX8130:
+			ds->rtc_ops.alarm_granularity_sec=60;
+			ds->rtc_ops.alarm_horizon_sec=RTC_ALARM_HORIZON_MONTHLY;
+			break;
+		default:break;
+	}
+}
+
 int ds_probe(i2c_client*client,const i2c_device_id*id){
 	ds1307*ds;
 	uintptr_t match_data;
@@ -144,9 +175,7 @@ int ds_probe(i2c_client*client,const i2c_device_id*id){
 		.read_time=ds_rtc_read_time,
 		.set_time=ds_rtc_set_time,
 	};
-	if(ds->desc->alarm)ds->rtc_ops.read_alarm=ds_read_alarm,
-		ds->rtc_ops.set_alarm=ds_set_alarm,
-		ds->rtc_ops.alarm_enable=ds_alarm_enable;
+	ds_init_alarm_ops(ds);
 	r=rtc_register_ops(&ds->rtc_dev,&ds->rtc_ops);
 	if(!r)ds->rtc_registered=true;
 	else if(r!=EEXIST)goto fail;

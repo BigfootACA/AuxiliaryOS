@@ -162,6 +162,9 @@ static const rtc_ops pl031_ops={
 	.read_alarm=pl031_read_alarm,
 	.set_alarm=pl031_set_alarm,
 	.alarm_enable=pl031_alarm_enable,
+	.alarm_granularity_sec=1,
+	.alarm_range_min_sec=0,
+	.alarm_range_max_sec=UINT32_MAX,
 };
 
 static int pl031_probe(device*dev){

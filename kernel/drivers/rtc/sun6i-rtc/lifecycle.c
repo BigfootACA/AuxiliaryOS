@@ -228,7 +228,13 @@ static int sun6i_rtc_probe(device*dev){
 		.write_size=sizeof(uint32_t),
 	};
 	if((r=eeprom_register_device(&rtc->eeprom))!=0)goto fail;
-	rtc_r=rtc_register_ops(dev,&sun6i_rtc_ops);
+	{
+		rtc_ops ops=sun6i_rtc_ops;
+		if(rtc->variant->linear_day)
+			ops.alarm_range_max_sec=
+				(int64_t)SUN6I_LINEAR_DAY_MAX*(int64_t)SUN6I_SECONDS_PER_DAY+86399;
+		rtc_r=rtc_register_ops(dev,&ops);
+	}
 	if(rtc_r&&rtc_r!=EEXIST){
 		r=rtc_r;
 		goto fail;

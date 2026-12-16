@@ -475,6 +475,9 @@ const rtc_ops pm8xxx_ops={
 	.read_alarm=pm8xxx_rtc_read_alarm,
 	.set_alarm=pm8xxx_rtc_set_alarm,
 	.alarm_enable=pm8xxx_rtc_alarm_enable,
+	.alarm_granularity_sec=1,
+	.alarm_range_min_sec=0,
+	.alarm_range_max_sec=UINT32_MAX,
 };
 
 static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
