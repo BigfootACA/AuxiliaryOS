@@ -27,17 +27,20 @@ static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
 		goto out;
 	}
 	ipcbus_view entries=ipcbus_view_get(listing.value,"entries");
-	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(entries)>1){
+	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||
+	   ipcbus_view_count(entries)>1){
 		error=EBADMSG;
 		goto out;
 	}
 	if(ipcbus_view_count(entries)){
 		ipcbus_view row=ipcbus_view_at(entries,0);
-		const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		const char*path=ipcbus_view_string(
+			ipcbus_view_get(row,"path"),NULL
+		);
 		ipcbus_result result={0};
 		int64_t sec,nsec=0,instance;
-		if(!path||!ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||
-		   instance<=0){
+		ipcbus_view id=ipcbus_view_get(row,"instance");
+		if(!path||!ipcbus_view_int(id,&instance)||instance<=0){
 			error=EBADMSG;
 			goto out;
 		}
@@ -46,14 +49,17 @@ static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
 				error=errno;
 				goto out;
 			}
-			if(result.status<0)error=-result.status;
 			ipcbus_view value=result.value;
+			ipcbus_view ok=ipcbus_view_get(value,"valid");
+			ipcbus_view seconds=ipcbus_view_get(value,"unix_sec");
+			ipcbus_view nanos=ipcbus_view_get(value,"nsec");
 			bool valid=false;
-			if(ipcbus_view_bool(ipcbus_view_get(value,"valid"),&valid)&&valid&&
-			   ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&sec)&&
-			   ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
+			if(ipcbus_view_bool(ok,&valid)&&valid&&
+			   ipcbus_view_int(seconds,&sec)&&
+			   ipcbus_view_int(nanos,&nsec)&&
 			   sec>=0&&nsec>=0&&nsec<1000000000L){
-				read->tv_sec=(time_t)sec,read->tv_nsec=(long)nsec;
+				read->tv_sec=(time_t)sec;
+				read->tv_nsec=(long)nsec;
 				found=true;
 				error=(int64_t)read->tv_sec==sec?0:EOVERFLOW;
 			}
@@ -62,11 +68,16 @@ static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
 			ipcbus_writer writer;
 			ipcbus_writer_init(&writer,NULL,0);
 			ipcbus_write_map_begin(&writer);
-			ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,instance);
-			ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,set->tv_sec);
-			ipcbus_write_key(&writer,"nsec");ipcbus_write_int(&writer,set->tv_nsec);
+			ipcbus_write_key(&writer,"instance");
+			ipcbus_write_int(&writer,instance);
+			ipcbus_write_key(&writer,"unix_sec");
+			ipcbus_write_int(&writer,set->tv_sec);
+			ipcbus_write_key(&writer,"nsec");
+			ipcbus_write_int(&writer,set->tv_nsec);
 			ipcbus_write_map_end(&writer);
-			if(ipcbus_call_method_writer(bus,path,"SetTime",&writer,&result)<0)
+			if(ipcbus_call_method_writer(
+				bus,path,"SetTime",&writer,&result
+			)<0)
 				error=errno;
 			else if(result.status<0)error=-result.status;
 			else found=true;
