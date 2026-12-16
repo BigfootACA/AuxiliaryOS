@@ -10,55 +10,72 @@
 #define HWCLOCK_RTC_DEFAULT "/sys/class/rtc/rtc0/since_epoch"
 
 static int hwclock_ipcbus_rtc(bool write,const timespec*set,timespec*read){
-	ipcbus_list_cursor cursor={0};
 	int bus=ipcbus_create();
 	int error=0;
 	bool found=false;
 	if(bus<0)return -1;
-	while(!cursor.done){
-		ipcbus_result listing={0};
-		if(ipcbus_list_page(bus,"/kernel/rtc",&cursor,&listing)<0){
-			error=errno;break;
-		}
-		for(size_t i=0;i<ipcbus_view_count(listing.value)&&!error;i++){
-			ipcbus_view row=ipcbus_view_at(listing.value,i);
-			const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
-			ipcbus_result result={0};
-			int64_t sec,nsec=0,instance;
-			if(!path||!ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||
-			   instance<=0)
-				continue;
-			if(!write){
-				if(ipcbus_read_property(bus,path,"Time",&result)<0)continue;
-				ipcbus_view value=result.value;
-				bool valid=false;
-				if(ipcbus_view_bool(ipcbus_view_get(value,"valid"),&valid)&&valid&&
-				   ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&sec)&&
-				   ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
-				   sec>=0&&nsec>=0&&nsec<1000000000L){
-					read->tv_sec=(time_t)sec,read->tv_nsec=(long)nsec;
-					found=true;
-					error=(int64_t)read->tv_sec==sec?0:EOVERFLOW;
-				}
-				ipcbus_result_release(bus,&result);
-			}else{
-				ipcbus_writer writer;
-				ipcbus_writer_init(&writer,NULL,0);
-				ipcbus_write_map_begin(&writer);
-				ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,instance);
-				ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,set->tv_sec);
-				ipcbus_write_key(&writer,"nsec");ipcbus_write_int(&writer,set->tv_nsec);
-				ipcbus_write_map_end(&writer);
-				if(ipcbus_call_method_writer(bus,path,"SetTime",&writer,&result)<0)
-					error=errno;
-				else if(result.status<0)error=-result.status;
-				else found=true;
-				ipcbus_result_release(bus,&result);
-				ipcbus_writer_fini(&writer);
-			}
-		}
-		ipcbus_result_release(bus,&listing);
+	/* /bus lists individual properties. Only the RTC collection pairs
+	 * a provider path with the instance required by SetTime. The RTC core
+	 * registers at most one active provider. */
+	ipcbus_result listing={0};
+	if(ipcbus_call_method(bus,"/kernel/rtc","ListPage",NULL,&listing)<0){
+		error=errno;
+		goto out;
 	}
+	if(listing.status<0){
+		error=-listing.status;
+		goto out;
+	}
+	ipcbus_view entries=ipcbus_view_get(listing.value,"entries");
+	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(entries)>1){
+		error=EBADMSG;
+		goto out;
+	}
+	if(ipcbus_view_count(entries)){
+		ipcbus_view row=ipcbus_view_at(entries,0);
+		const char*path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		ipcbus_result result={0};
+		int64_t sec,nsec=0,instance;
+		if(!path||!ipcbus_view_int(ipcbus_view_get(row,"instance"),&instance)||
+		   instance<=0){
+			error=EBADMSG;
+			goto out;
+		}
+		if(!write){
+			if(ipcbus_read_property(bus,path,"Time",&result)<0){
+				error=errno;
+				goto out;
+			}
+			if(result.status<0)error=-result.status;
+			ipcbus_view value=result.value;
+			bool valid=false;
+			if(ipcbus_view_bool(ipcbus_view_get(value,"valid"),&valid)&&valid&&
+			   ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&sec)&&
+			   ipcbus_view_int(ipcbus_view_get(value,"nsec"),&nsec)&&
+			   sec>=0&&nsec>=0&&nsec<1000000000L){
+				read->tv_sec=(time_t)sec,read->tv_nsec=(long)nsec;
+				found=true;
+				error=(int64_t)read->tv_sec==sec?0:EOVERFLOW;
+			}
+			ipcbus_result_release(bus,&result);
+		}else{
+			ipcbus_writer writer;
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,instance);
+			ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,set->tv_sec);
+			ipcbus_write_key(&writer,"nsec");ipcbus_write_int(&writer,set->tv_nsec);
+			ipcbus_write_map_end(&writer);
+			if(ipcbus_call_method_writer(bus,path,"SetTime",&writer,&result)<0)
+				error=errno;
+			else if(result.status<0)error=-result.status;
+			else found=true;
+			ipcbus_result_release(bus,&result);
+			ipcbus_writer_fini(&writer);
+		}
+	}
+out:
+	ipcbus_result_release(bus,&listing);
 	if(!error&&!found)error=ENODATA;
 	ipcbus_destroy(bus);
 	if(error){errno=error;return -1;}
