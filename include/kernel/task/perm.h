@@ -23,6 +23,7 @@
 #include<kernel/task/perm-acl.h>
 #include<kernel/task/task.h>
 #include<kernel/security/subject.h>
+#include<kernel/task/ptrace.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -53,6 +54,7 @@ typedef struct perm_cred{
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
 	pid_t sid;
+	uint64_t generation;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
 	const struct mm_struct*mm;
@@ -69,6 +71,7 @@ extern void perm_cred_current(perm_cred*cred);
 extern void perm_cred_task(perm_cred*cred,const task*t);
 extern bool perm_cred_capable(const perm_cred*cred,uint32_t cap);
 /* A live task with the same start identity, copied under the scheduler lock. */
+extern bool perm_cred_lookup_pid(pid_t pid,uint64_t start_ns,perm_cred*cred);
 extern bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
 

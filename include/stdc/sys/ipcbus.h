@@ -283,6 +283,10 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_SECRET        0x400U
 // notify the method when a received call is withdrawn
 #define IPCBUS_REG_CANCEL        0x800U
+/* A method can require one live effective capability at dispatch. */
+#define IPCBUS_REG_CAP_SHIFT     12U
+#define IPCBUS_REG_CAP_MASK      0x3f000U
+#define IPCBUS_REG_CAP(cap)      (((uint32_t)(cap)+1U)<<IPCBUS_REG_CAP_SHIFT)
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
@@ -313,6 +317,10 @@ struct ipcbus_reg_args{
 #define IPCBUS_PROP_PERSISTENT 0x4U
 /* A read-only, nonpersistent property with one process-and-bus reader. */
 #define IPCBUS_PROP_SCOPED 0x8U
+/* A property Set can require one live effective capability. */
+#define IPCBUS_PROP_CAP_SHIFT    12U
+#define IPCBUS_PROP_CAP_MASK     0x3f000U
+#define IPCBUS_PROP_CAP(cap)     (((uint32_t)(cap)+1U)<<IPCBUS_PROP_CAP_SHIFT)
 
 // ipcbus_property: make one, with its first value
 struct ipcbus_property_args{
@@ -358,7 +366,7 @@ struct ipcbus_prop_args{
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;
-	uint32_t reserved;
+	uint64_t request_id;
 };
 
 struct ipcbus_send_args{

@@ -12,6 +12,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/pidfd.h>
 #include<kernel/task/syscall.h>
+#include<kernel/ns/capable.h>
 
 static mm_struct*current_mm(void){
 	task*t=task_current();
@@ -166,7 +167,7 @@ typedef enum reg_kind{
 }reg_kind;
 
 // how a method shares its name
-#define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL)
+#define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL|IPCBUS_REG_CAP_MASK)
 
 // the permission bits a new object asks for, with IPCBUS_REG_MODE, else the default
 static int object_mode(uint32_t flags,uint32_t mode,uint32_t*out){
@@ -491,7 +492,7 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	}
 	if(!r){
 		perm_cred_current(&cred);
-		r=ipcbus_property_write_many(props,values,&cred,n);
+		r=ipcbus_property_write_many(props,values,n,true,&cred);
 	}
 	else for(size_t i=0;i<a.count;i++)ipcbus_pvalue_put(values[i]);
 	for(size_t i=0;i<a.count;i++){
@@ -509,7 +510,9 @@ static int find_method(const char*path,const char*name,const perm_cred*cred,uint
 	int r=ipcbus_call_lookup(path,name,cred,m);
 	if(r!=ENOENT||(flags&IPCBUS_CALL_NO_ACTIVATE))return r;
 	if((r=ipcbus_activate(path,name,timeout_ms,m)))return r;
-	if(!ipcbus_perm_allows((*m)->entry,&(*m)->perm,cred,PERM_EXEC)){
+	if((cred&&(*m)->required_cap<=NS_CAP_LAST&&
+		!(cred->caps&(UINT64_C(1)<<(*m)->required_cap))) ||
+		!ipcbus_perm_allows((*m)->entry,&(*m)->perm,cred,PERM_EXEC)){
 		ipcbus_method_put(*m);
 		*m=NULL;
 		r=EACCES;

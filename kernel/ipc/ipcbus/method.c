@@ -22,6 +22,7 @@
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
+#include<kernel/ns/capable.h>
 
 static uint64_t call_hash(uint64_t id){
 	return hash_bytes(&id,sizeof(id));
@@ -62,6 +63,16 @@ ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,
 }
 
 #define NAME_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE)
+
+static uint32_t method_required_cap(uint32_t flags){
+	uint32_t encoded=(flags&IPCBUS_REG_CAP_MASK)>>IPCBUS_REG_CAP_SHIFT;
+	return encoded?encoded-1U:NS_CAP_LAST+1U;
+}
+
+static bool method_cap_valid(uint32_t flags){
+	return !(flags&IPCBUS_REG_CAP_MASK)||
+		method_required_cap(flags)<=NS_CAP_LAST;
+}
 
 /*
  * Tell a method's bus it got or lost its name, entry->lock held: one record
@@ -124,7 +135,8 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
-	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL)||
+	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL|IPCBUS_REG_CAP_MASK)||
+		!method_cap_valid(flags)||
 		((flags&(NAME_FLAGS|IPCBUS_REG_CANCEL))&&(fn||!conn))||
 		((flags&IPCBUS_REG_SECRET)&&!fn&&!conn))return EINVAL;
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
@@ -141,6 +153,7 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	ipcbus_entry_put(e);
 	m->charged=charged;
 	m->flags=flags;
+	m->required_cap=method_required_cap(flags);
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);
 	// a kernel connection's are root's, as zeroed
@@ -393,6 +406,11 @@ ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async)
 	p->server=ipcbus_conn_get(m->conn);
 	p->method=ipcbus_method_get(m);
 	p->caller=ipcbus_conn_get(caller);
+	task*t=task_current();
+	if(t){
+		p->caller_pid=t->pid;
+		p->caller_start_ns=t->start_ns;
+	}
 	if(m->entry&&ipcbus_entry_sensitive(m->entry))
 		__atomic_store_n(&caller->sensitive,true,__ATOMIC_RELEASE);
 	if(caller&&!caller->kernel){
@@ -428,6 +446,14 @@ static void server_forget(ipcbus_pending*p){
 	spinlock_unlock(&server->lock);
 	ipcbus_conn_flush(server,&trash);
 	if(put)ipcbus_pending_put(p);
+}
+
+bool ipcbus_pending_forget_locked(ipcbus_pending*p){
+	if(!p||!p->in_server)return false;
+	hashmap_del(&p->server->calls,&p->snode,call_hash(p->id));
+	p->in_server=false;
+	p->server->ncalls--;
+	return true;
 }
 
 // the rest of walking away, once the state says so: waiting is whether it was withdrawn

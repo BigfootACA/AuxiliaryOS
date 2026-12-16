@@ -418,6 +418,7 @@ int user_task_entry(void*arg){
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image,&next_creds);
+	t->generation++;
 	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	t->mm=mm;
@@ -545,6 +546,7 @@ static intn_t task_execve_common(
 	// the new image runs with the ids it is given, now that the others are gone
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image,&next_creds);
+	t->generation++;
 	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	old=t->mm;
@@ -579,7 +581,7 @@ static intn_t task_execve_common(
 	wait_queue_wake_all_locked(&t->vfork);
 	sched_lock_release();
 	log_verbose("task %"FMT_64" exec %s at 0x%"FMT_HN,(int64_t)t->pid,path,image.entry);
-	task_note_change(t);
+	task_notify(TASK_EVENT_CHANGE,t);
 	task_notify(TASK_EVENT_EXEC,t);
 #if defined(__aarch64__)
 	return image.type==EXEC_EFI?(intn_t)image.args[0]:0;

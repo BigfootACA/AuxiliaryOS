@@ -29,9 +29,20 @@
 #include"ipcbus-private.h"
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
-#include <kernel/ns/capable.h>
+#include<kernel/ns/capable.h>
 
-#define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_SCOPED)
+#define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_SCOPED|IPCBUS_PROP_CAP_MASK)
+
+static uint32_t property_required_cap(uint32_t flags){
+	uint32_t encoded=(flags&IPCBUS_PROP_CAP_MASK)>>IPCBUS_PROP_CAP_SHIFT;
+	return encoded?encoded-1U:NS_CAP_LAST+1U;
+}
+
+static bool property_cap_valid(uint32_t flags)
+{
+	return !(flags & IPCBUS_PROP_CAP_MASK) ||
+		property_required_cap(flags) <= NS_CAP_LAST;
+}
 
 unsigned ipcbus_alive_properties;
 unsigned ipcbus_alive_values;
@@ -202,7 +213,8 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	int r;
 	*out=NULL;
 	// a kernel owner reviews through its handler, and needs one to; it never goes away unasked
-	if(flags&~PROP_FLAGS||(!conn&&!fn&&(flags&IPCBUS_PROP_REVIEW))||(!conn&&(flags&IPCBUS_PROP_PERSISTENT))){
+	if(flags&~PROP_FLAGS||property_required_cap(flags)>NS_CAP_LAST||
+		(!conn&&!fn&&(flags&IPCBUS_PROP_REVIEW))||(!conn&&(flags&IPCBUS_PROP_PERSISTENT))){
 		ipcbus_pvalue_put(value);
 		return EINVAL;
 	}
@@ -229,6 +241,7 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	prop->conn=ipcbus_conn_get(conn);
 	prop->cookie=cookie;
 	prop->flags=flags;
+	prop->required_cap=property_required_cap(flags);
 	prop->scoped=(flags&IPCBUS_PROP_SCOPED)!=0;
 	prop->fn=fn;
 	prop->priv=priv;
@@ -254,14 +267,19 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 		ipcbus_property_destroy(prop);
 		return ENOMEM;
 	}
-	if(prop->review)prop->review->call_type=IPCBUS_MSG_SET;
+	if(prop->review){
+		prop->review->call_type=IPCBUS_MSG_SET;
+		prop->review->required_cap=prop->required_cap;
+	}
 	perm_cred_current(&cred);
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
-	if (e->prop && e->prop->orphaned && conn &&
-		(prop->scoped || (cred.uid != e->prop->perm.uid &&
-		!perm_capable(&cred,NS_CAP_SYS_ADMIN) &&
-		!ipcbus_policy_has_grant(path, &cred)))) {
+	if(e->prop&&e->prop->orphaned&&conn&&(prop->scoped||
+		(cred.uid!=e->prop->perm.uid&&
+		 !perm_capable(&cred,NS_CAP_SYS_ADMIN)&&
+		 !ipcbus_policy_has_grant(path,&cred))||
+		 (e->prop->required_cap<=NS_CAP_LAST&&
+		  !perm_capable(&cred,e->prop->required_cap)))){
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
 		ipcbus_pvalue_put(value);
@@ -284,6 +302,8 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 		prop->desc=old->desc;
 		old->desc=NULL;
 		prop->perm=old->perm;
+		prop->required_cap=old->required_cap;
+		if(prop->review)prop->review->required_cap=prop->required_cap;
 		old->perm=unused;
 		prop->perm.uid=prop->owner.uid;
 		prop->perm.gid=prop->owner.gid;
@@ -378,9 +398,9 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	review=prop->review;
 	prop->review=NULL;
 	if(e->prop==prop){
-		e->prop=NULL;
 		// after every value it had, which is ahead in the same queues
 		ipcbus_entry_changed_perm_locked(e,false,&prop->perm);
+		e->prop=NULL;
 		old=prop->value;
 		prop->value=NULL;
 	}
@@ -468,11 +488,15 @@ int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags){
 	if(flags&~PROP_FLAGS)return EINVAL;
 	if((flags&IPCBUS_PROP_SCOPED)||prop->scoped)return EINVAL;
 	if((flags&IPCBUS_PROP_REVIEW)&&!prop->review)return EINVAL;
+	if(!property_cap_valid(flags))
+		return EINVAL;
 	if((flags&IPCBUS_PROP_PERSISTENT)&&!prop->conn)return EINVAL;
 	// as when it is made: keeping it past its process is not anyone's to ask, its key starting with its path
 	if((flags&IPCBUS_PROP_PERSISTENT)&&!(prop->flags&IPCBUS_PROP_PERSISTENT)&&!ipcbus_policy_owns(prop->entry->key))return EPERM;
 	spinlock_lock(&prop->entry->lock);
 	prop->flags=flags;
+	prop->required_cap=property_required_cap(flags);
+	if(prop->review)prop->review->required_cap=prop->required_cap;
 	spinlock_unlock(&prop->entry->lock);
 	return 0;
 }
@@ -698,7 +722,7 @@ static void value_msg(ipcbus_entry*e,ipcbus_msg*msg){
 }
 
 int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
-	const perm_cred*cred,size_t n){
+	size_t n,bool owner,const perm_cred*cred){
 	ipcbus_entry*entries[IPCBUS_PROP_MANY_MAX];
 	void*along[IPCBUS_PROP_MANY_MAX];
 	ipcbus_property*which[IPCBUS_PROP_MANY_MAX];
@@ -709,6 +733,7 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
 		if(props[i]->scoped){r=EINVAL;break;}
 		entries[i]=props[i]->entry;
 		r=security_ipcbus_property_write(cred,entries[i]);
+		if(r)break;
 		along[i]=values[i];
 	}
 	if(!r){
@@ -725,6 +750,10 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
 		if(entries[i]->prop!=which[i]||which[i]->orphaned)r=ENOENT;
 		else if(which[i]->conn&&
 			__atomic_load_n(&which[i]->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
+		else if(cred&&which[i]->required_cap<=NS_CAP_LAST&&
+			!(cred->caps&(UINT64_C(1)<<which[i]->required_cap)))r=EACCES;
+		else if(owner&&which[i]->review&&(which[i]->flags&IPCBUS_PROP_READONLY))r=EACCES;
+		else if(!owner&&!ipcbus_perm_allows_locked(&which[i]->perm,cred,PERM_WRITE))r=EACCES;
 		spinlock_unlock(&entries[i]->lock);
 	}
 	/*
@@ -859,9 +888,19 @@ static int refused(int32_t status){
 static int review(ipcbus_method*m,ipcbus_pvalue*value,ipcbus_conn*caller,int timeout_ms,int32_t*status){
 	ipcbus_pending*p;
 	ipcbus_msg msg;
+	perm_cred cred;
+	const perm_cred*caller_cred=NULL;
 	int r;
 	if(m->fn){
-		ipcbus_kcall kc={.req=(const uint8_t*)value->data,.req_len=value->len,.who=value->who,.value=value};
+		if(value->who.bus){
+			if(!perm_cred_lookup(value->who.pid,value->who.start_ns,&cred,NULL))
+				return EACCES;
+			if(!ipcbus_conn_cred_bound(caller,&cred,&cred))return EACCES;
+			cred.bus=value->who.bus;
+			caller_cred=&cred;
+		}
+		ipcbus_kcall kc={.req=(const uint8_t*)value->data,.req_len=value->len,
+			.who=value->who,.value=value,.cred=caller_cred};
 		return ipcbus_kmethod_invoke(m,&kc,status);
 	}
 	if(!(p=ipcbus_pending_new(caller,m,false)))return ENOMEM;
@@ -884,10 +923,28 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,co
 	int r=0;
 	*status=0;
 	*version=0;
-	if((r=security_ipcbus_property_write(cred,e))){ipcbus_pvalue_put(value);return r;}
-	if(owner)return store(prop,value,false,version);
+	r=security_ipcbus_property_write(cred,e);
+	if(r){
+		ipcbus_pvalue_put(value);
+		return r;
+	}
+	if(owner){
+		if(cred&&prop->required_cap<=NS_CAP_LAST&&
+			!(cred->caps&(UINT64_C(1)<<prop->required_cap))){
+			ipcbus_pvalue_put(value);
+			return EACCES;
+		}
+		if((prop->flags&(IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW))==
+			(IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW)){
+			ipcbus_pvalue_put(value);
+			return EACCES;
+		}
+		return store(prop,value,false,version);
+	}
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;
+	else if(prop->required_cap<=NS_CAP_LAST&&(!cred||
+		!(cred->caps&(UINT64_C(1)<<prop->required_cap))))r=EACCES;
 	else if(prop->flags&IPCBUS_PROP_READONLY)r=EACCES;
 	else if(!ipcbus_perm_allows_locked(&prop->perm,cred,PERM_WRITE))r=EACCES;
 	else if(prop->conn&&

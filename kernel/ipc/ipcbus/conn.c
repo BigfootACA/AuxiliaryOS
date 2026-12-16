@@ -16,6 +16,24 @@
 unsigned ipcbus_alive_conns;
 static uint64_t last_id;
 
+void ipcbus_cred_bound(const perm_cred*current,const perm_cred*ceiling,perm_cred*out){
+	*out=*current;
+	if(!ceiling)return;
+	out->uid=current->uid==ceiling->uid?current->uid:UINT32_MAX;
+	out->gid=perm_cred_in_group(ceiling,current->gid)?current->gid:UINT32_MAX;
+	out->caps&=ceiling->caps;
+	out->service_grants&=ceiling->service_grants;
+	out->ngroups=0;
+	for(uint32_t i=0;i<current->ngroups&&out->ngroups<TASK_NGROUPS;i++)
+		if(perm_cred_in_group(ceiling,current->groups[i]))
+			out->groups[out->ngroups++]=current->groups[i];
+	if(current->role!=ceiling->role||strcmp(current->role_unit,ceiling->role_unit)){
+		out->role=AUX_ROLE_NONE;
+		out->role_unit[0]=0;
+		out->service_grants=0;
+	}
+}
+
 /*
  * The pinned pool bytes each unprivileged user holds, as a bus pins up
  * to 4 MiB of contiguous memory nothing else counts: a user opening a
@@ -91,6 +109,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 		return NULL;
 	}
 	conn->lock=(spinlock)spinlock_initiator;
+	mutex_init(&conn->recv_lock,"ipcbus-recv");
 	conn->rq=wait_queue_initiator("ipcbus-recv");
 	conn->queue=list_queue_initiator;
 	conn->watches=list_queue_initiator;
@@ -131,10 +150,15 @@ void ipcbus_conn_put(ipcbus_conn*conn){
 	// what a kernel connection was given and never released still holds descriptors
 	for(uint32_t i=0;i<conn->pool.ndesc;i++){
 		ipcbus_desc*d=&conn->pool.desc[i];
-		if(!d->nfiles)continue;
-		ipcbus_files_put(d->files,d->nfiles);
-		ipcbus_files_uncharge(d->files_uid,d->nfiles);
-		d->nfiles=0;
+		if(d->nfiles){
+			ipcbus_files_put(d->files,d->nfiles);
+			ipcbus_files_uncharge(d->files_uid,d->nfiles);
+			d->nfiles=0;
+		}
+		if(d->entry){
+			ipcbus_entry_put(d->entry);
+			d->entry=NULL;
+		}
 	}
 	pool_uncharge(conn->pool_uid,conn->pool_charged);
 	ipcbus_pool_fini(&conn->pool);
@@ -254,6 +278,16 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 		return r;
 	}
 	d->type=(uint8_t)msg->type;
+	d->entry=msg->about?ipcbus_entry_ref((ipcbus_entry*)msg->about):NULL;
+	d->caller_pid=msg->who.pid;
+	d->caller_start_ns=msg->who.start_ns;
+	d->caller_bus=msg->who.bus;
+	d->caller_uid=msg->who.uid;
+	d->caller_gid=msg->who.gid;
+	d->caller_service_grants=msg->who.service_grants;
+	d->caller_caps=msg->who.caps;
+	d->caller_role=msg->who.role;
+	strlcpy(d->caller_role_unit,msg->who.role_unit,sizeof(d->caller_role_unit));
 	d->secret=(msg->flags&IPCBUS_MSGF_SECRET)!=0;
 	d->cookie=msg->cookie;
 	*out=d;
@@ -282,6 +316,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.pid=msg->who.pid;
 	hdr.tgid=msg->who.tgid;
 	hdr.sid=msg->who.sid;
+	/* start_ns stays kernel-private; live checks use d/pending metadata. */
 	hdr.uid=msg->who.uid;
 	hdr.gid=msg->who.gid;
 	hdr.ruid=msg->who.ruid;
@@ -448,6 +483,13 @@ bool ipcbus_conn_shutdown_begin(ipcbus_conn*conn){
 		if(q->kind==IPCBUS_Q_DESC)ipcbus_conn_discard_locked(conn,container_of(q,ipcbus_desc,q),&conn->shutdown_trash);
 		else ipcbus_conn_discard_ctl_locked(conn,q,&conn->shutdown_trash);
 	}
+	/* Received handles are no longer on queue, but still own object refs. */
+	for(uint32_t i=0;i<conn->pool.ndesc;i++){
+		ipcbus_desc*d=&conn->pool.desc[i];
+		if(d->state!=IPCBUS_DESC_HELD)continue;
+		d->state=IPCBUS_DESC_FILL;
+		list_queue_push(&conn->shutdown_trash,&d->q.node);
+	}
 	// every call still waiting for this bus to answer it fails
 	for(size_t i=0;i<conn->calls.nbuckets;i++){
 		for(l=conn->calls.buckets[i];l;){
@@ -490,6 +532,81 @@ static bool same_subscriber(const perm_cred*sub,const perm_cred*caller){
 		return false;
 	for(uint32_t i=0;i<sub->ngroups;i++)if(sub->groups[i]!=caller->groups[i])return false;
 	return true;
+}
+
+static bool live_desc_authorized(const perm_cred*live,const ipcbus_desc*d){
+	if(!live||!d||live->uid!=d->caller_uid||live->gid!=d->caller_gid)return false;
+	if((live->caps&d->caller_caps)!=d->caller_caps||live->role!=d->caller_role||
+		strcmp(live->role_unit,d->caller_role_unit)||
+		(live->service_grants&d->caller_service_grants)!=d->caller_service_grants)return false;
+	for(uint32_t i=0;i<d->caller_ngroups;i++)
+		if(!perm_cred_in_group(live,d->caller_groups[i]))return false;
+	return true;
+}
+
+static bool method_cred_authorized(const ipcbus_method*m,const perm_cred*cred){
+	const ipcbus_perm*perm;
+	bool allowed;
+	if(!m)return false;
+	if(m->call_type==IPCBUS_MSG_SET){
+		spinlock_lock(&m->entry->lock);
+		perm=ipcbus_entry_perm_locked(m->entry);
+		allowed=perm&&ipcbus_perm_allows_locked(perm,cred,PERM_WRITE);
+		spinlock_unlock(&m->entry->lock);
+	}else allowed=ipcbus_perm_allows(m->entry,&m->perm,cred,PERM_EXEC);
+	return allowed&&(m->required_cap>NS_CAP_LAST||(cred&&
+		(cred->caps&(UINT64_C(1)<<m->required_cap))));
+}
+
+static void desc_cred(const ipcbus_desc*d,perm_cred*cred){
+	*cred=(perm_cred){.uid=d->caller_uid,.gid=d->caller_gid,
+		.caps=d->caller_caps,.role=d->caller_role,
+		.service_grants=d->caller_service_grants,
+		.ngroups=MIN(d->caller_ngroups,(uint32_t)TASK_NGROUPS)};
+	memcpy(cred->groups,d->caller_groups,
+		cred->ngroups*sizeof(cred->groups[0]));
+	strlcpy(cred->role_unit,d->caller_role_unit,sizeof(cred->role_unit));
+}
+
+/* The descriptor may not have been withdrawn while credential checks ran. */
+static bool desc_check_valid_locked(ipcbus_conn*conn,ipcbus_desc*d){
+	ipcbus_pending*p=d->pending;
+	if(d->state!=IPCBUS_DESC_CHECK||conn->closed)return false;
+	if(!p)return d->sub?!d->sub->dead:d->method&&!d->method->dead;
+	if(d->type==IPCBUS_MSG_REPLY)return p->reply_desc==d&&!p->cancelled;
+	if(d->type==IPCBUS_MSG_CALL||d->type==IPCBUS_MSG_SET){
+		bool waiting;
+		spinlock_lock(&p->lock);
+		waiting=p->state==IPCBUS_PEND_WAITING;
+		spinlock_unlock(&p->lock);
+		return waiting&&p->in_server&&p->call_desc==d;
+	}
+	return true;
+}
+
+static bool pending_target_authorized_locked(const ipcbus_pending*p,
+	const perm_cred*live){
+	bool allowed;
+	if(!p||!p->caller||p->caller->kernel)return true;
+	allowed=live&&
+		live->uid==p->caller->ceiling.uid&&
+		(live->caps&p->caller->ceiling.caps)==p->caller->ceiling.caps&&
+		perm_cred_in_group(live,p->caller->ceiling.gid);
+	if(allowed)for(uint32_t i=0;i<p->caller->ceiling.ngroups;i++)
+		if(!perm_cred_in_group(live,p->caller->ceiling.groups[i])){
+			allowed=false;
+			break;
+		}
+	return allowed;
+}
+
+bool ipcbus_pending_target_authorized(const ipcbus_pending*p){
+	perm_cred live;
+	bool allowed;
+	if(!p||!p->caller||p->caller->kernel)return true;
+	allowed=perm_cred_lookup_pid(p->caller_pid,p->caller_start_ns,&live)&&
+		pending_target_authorized_locked(p,&live);
+	return allowed;
 }
 
 /*
@@ -586,14 +703,18 @@ static bool descriptor_authorized(ipcbus_conn*conn,ipcbus_desc*d){
 int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,const perm_cred*caller,size_t*count,ipcbus_recv_batch*batch){
 	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
 	ipcbus_pending*put[IPCBUS_RECV_BATCH];
+	ipcbus_pending*fail[IPCBUS_RECV_BATCH];
 	size_t n=0,ntaken=0,nput=0,bad=0;
+	size_t nfail=0;
 	list_queue trash=list_queue_initiator;
 	list*l;
+	uint64_t deadline=0,now,remaining;
 	int r;
 	*count=0;
 	if(batch)*batch=(ipcbus_recv_batch){.conn=conn,.flags=flags};
 	if(cap&&!conn->kernel&&!batch)return EINVAL;
 	if(cap>IPCBUS_RECV_BATCH)cap=IPCBUS_RECV_BATCH;
+	mutex_lock_uninterruptible(&conn->recv_lock);
 	spinlock_lock(&conn->lock);
 	release_locked(conn,release,nrelease,&bad,&trash);
 	if(!list_queue_empty(&trash)){
@@ -606,12 +727,35 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		spinlock_unlock(&conn->lock);
 		return bad?EINVAL:0;
 	}
-	if((r=wait_locked(conn,timeout_ms))){
+	if(timeout_ms>0)deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
+	for(;;){
+		if(!list_queue_empty(&conn->queue)){r=0;break;}
+		/* Do not serialize release-only operations behind an empty wait. */
+		spinlock_unlock(&conn->lock);
+		mutex_unlock(&conn->recv_lock);
+		spinlock_lock(&conn->lock);
+		if(list_queue_empty(&conn->queue)){
+			if(timeout_ms>0){
+				now=timer_read_milliseconds();
+				if(now>=deadline)r=ETIMEDOUT;
+				else{
+					remaining=deadline-now;
+					r=wait_locked(conn,remaining>INT32_MAX?INT32_MAX:(int)remaining);
+				}
+			}else r=wait_locked(conn,timeout_ms);
+		}else r=0;
+		spinlock_unlock(&conn->lock);
+		mutex_lock_uninterruptible(&conn->recv_lock);
+		spinlock_lock(&conn->lock);
+		if(r||!list_queue_empty(&conn->queue))break;
+	}
+	if(r){
 		spinlock_unlock(&conn->lock);
 		// running out of time is an empty batch, not a failure
 		return r==ETIMEDOUT?0:r;
 	}
-	while(n<cap&&(l=conn->queue.head)){
+	/* Leave the rest queued once the bounded failure batch is full. */
+	while(n<cap&&nfail<ARRAY_SIZE(fail)&&(l=conn->queue.head)){
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_SUB){
 			ipcbus_subctl*c=container_of(q,ipcbus_subctl,q);
@@ -654,7 +798,12 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		q->queued=false;
 		if(q->kind==IPCBUS_Q_REPLY){
 			ipcbus_pending*p=container_of(q,ipcbus_pending,ctl);
-			emit(&ents[n++],IPCBUS_MSG_REPLY,p->cookie,-(int64_t)p->error);
+			bool allowed;
+			spinlock_unlock(&conn->lock);
+			allowed=ipcbus_pending_target_authorized(p);
+			spinlock_lock(&conn->lock);
+			emit(&ents[n++],IPCBUS_MSG_REPLY,p->cookie,
+				allowed?-(int64_t)p->error:-EACCES);
 			put[nput++]=p;
 			continue;
 		}
@@ -671,10 +820,57 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 			continue;
 		}
 		ipcbus_pending*p=d->pending;
-		if(d->sub&&ipcbus_entry_sensitive(d->sub->entry)&&caller&&
-		   !same_subscriber(&d->sub->cred,caller)){
+		if(p&&d->type==IPCBUS_MSG_REPLY){
+			bool allowed;
+			spinlock_unlock(&conn->lock);
+			allowed=ipcbus_pending_target_authorized(p);
+			spinlock_lock(&conn->lock);
+			if(!allowed){
+				ipcbus_conn_discard_locked(conn,d,&trash);
+				d->pending=NULL;
+				emit(&ents[n++],IPCBUS_MSG_REPLY,p->cookie,-EACCES);
+				put[nput++]=p;
+				continue;
+			}
+		}
+		if(d->sub&&caller&&!same_subscriber(&d->sub->cred,caller)){
 			ipcbus_conn_discard_locked(conn,d,&trash);
 			continue;
+		}
+		if(!p&&d->method&&d->type==IPCBUS_MSG_CALL&&d->caller_pid>0){
+			perm_cred live;
+			perm_cred stamped;
+			bool allowed;
+			bool found;
+			spinlock_unlock(&conn->lock);
+				found=perm_cred_lookup_pid(d->caller_pid,d->caller_start_ns,&live);
+			desc_cred(d,&stamped);
+			allowed=(!found||live_desc_authorized(&live,d))&&
+				method_cred_authorized(d->method,found?&live:&stamped);
+			spinlock_lock(&conn->lock);
+			if(!desc_check_valid_locked(conn,d)){
+				ipcbus_conn_discard_locked(conn,d,&trash);
+				continue;
+			}
+			if(!allowed){ipcbus_conn_discard_locked(conn,d,&trash);continue;}
+		}
+		if(p&&p->caller&&!p->caller->kernel&&
+			(d->type==IPCBUS_MSG_CALL||d->type==IPCBUS_MSG_SET)){
+			perm_cred live;
+			bool allowed;
+			spinlock_unlock(&conn->lock);
+				allowed=perm_cred_lookup_pid(p->caller_pid,p->caller_start_ns,&live)&&
+				pending_target_authorized_locked(p,&live);
+			allowed=allowed&&method_cred_authorized(p->method,&live);
+			spinlock_lock(&conn->lock);
+			if(!allowed){
+				ipcbus_pending*fp=ipcbus_pending_get(p);
+				bool forgotten=ipcbus_pending_forget_locked(p);
+				ipcbus_conn_discard_locked(conn,d,&trash);
+				if(forgotten)fail[nfail++]=fp;
+				else ipcbus_pending_put(fp);
+				continue;
+			}
 		}
 		d->state=IPCBUS_DESC_RECV;
 		ents[n++]=(struct ipcbus_recv_ent){
@@ -701,7 +897,8 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		taken[ntaken++]=d;
 	}
 	spinlock_unlock(&conn->lock);
-	ipcbus_conn_flush(conn,&trash);
+	if(!list_queue_empty(&trash))ipcbus_conn_flush(conn,&trash);
+	for(size_t i=0;i<nfail;i++)ipcbus_pending_fail(fail[i],EACCES);
 	for(size_t i=0;i<ntaken;i++){
 		ipcbus_desc*d=taken[i];
 		if(batch){

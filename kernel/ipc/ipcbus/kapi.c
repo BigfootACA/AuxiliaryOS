@@ -379,7 +379,7 @@ int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data
 		if(!(owned[i]=props[i]))r=EINVAL;
 		else r=kernel_value(data[i],len[i],&values[i]);
 	}
-	if(!r)return ipcbus_property_write_many(owned,values,NULL,n);
+	if(!r)return ipcbus_property_write_many(owned,values,n,true,NULL);
 	for(size_t i=0;i<n;i++)ipcbus_pvalue_put(values[i]);
 	return r;
 }

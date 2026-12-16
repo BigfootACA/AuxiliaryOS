@@ -137,6 +137,18 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->sub=NULL;
 	d->pending=NULL;
 	d->method=NULL;
+	d->entry=NULL;
+	d->caller_pid=0;
+	d->caller_start_ns=0;
+	d->caller_bus=0;
+	d->caller_uid=0;
+	d->caller_gid=0;
+	d->caller_service_grants=0;
+	d->caller_ngroups=0;
+	memzero(d->caller_groups,sizeof(d->caller_groups));
+	d->caller_caps=0;
+	d->caller_role=0;
+	d->caller_role_unit[0]=0;
 	d->nfiles=0;
 	d->share_uid=0;
 	d->share_charged = false;
@@ -195,6 +207,10 @@ static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
 	if(d->secret)explicit_bzero(pool->base+d->off,d->size);
+	if(d->entry){
+		ipcbus_entry_put(d->entry);
+		d->entry=NULL;
+	}
 	unshare_locked(pool,d);
 	cgroup_put(d->cgroup);
 	d->cgroup=NULL;

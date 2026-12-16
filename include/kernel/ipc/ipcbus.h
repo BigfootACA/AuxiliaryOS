@@ -96,12 +96,14 @@ struct ipcbus_sender{
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;
+	uint64_t start_ns;
 	uint32_t ngroups;
 	uint32_t groups[IPCBUS_MAX_GROUPS];
 	uint32_t ruid;
 	uint32_t uid;
 	uint32_t gid;
 	uint64_t caps;
+	uint64_t service_grants;
 	bool initial_user_namespace;
 	struct cgroup*cgroup;
 	uint64_t bus;
@@ -196,7 +198,6 @@ extern int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*na
 // created bound to owner_bus before the name appears
 extern int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // publish a lazy reader whose value is never shared between caller identities
-extern int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // a value made from the caller context, which no other caller may reuse
 extern void ipcbus_kproperty_set_per_caller(
 	ipcbus_kproperty*prop,bool per_caller);

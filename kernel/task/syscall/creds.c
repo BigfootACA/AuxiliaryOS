@@ -234,6 +234,7 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	if(!_r&&(t)->uid!=_uid)sched_app_account_uid_changed(t); \
 	intn_t _result=_r?-_r:ids_set((t),_uid,_euid,_suid,_egid,0); \
 	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
+	if(!_r)(t)->generation++; \
 	if(_changed) \
 		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
 	sched_lock_release(); \
@@ -357,6 +358,7 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 #endif
 		return -r;
 	}
+	t->generation++;
 	if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
 		t->aux_role_pending==AUX_ROLE_SERVICE||
 		t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){

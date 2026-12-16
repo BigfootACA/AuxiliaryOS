@@ -31,6 +31,8 @@ struct __user_cap_data_struct{
 #define CAP_SYS_MODULE 16
 #define CAP_NET_BIND_SERVICE 10
 #define CAP_IPC_OWNER   15
+#define CAP_IPC_LOCK 14
+#define CAP_SYS_CHROOT 18
 #define CAP_SYS_PTRACE 19
 #define CAP_SYS_BOOT   22
 #define CAP_SETFCAP   31
@@ -40,6 +42,7 @@ struct __user_cap_data_struct{
 #define CAP_AUDIT_READ 37
 #define CAP_BLOCK_SUSPEND 36
 #define CAP_SYS_RESOURCE 24
+#define CAP_MKNOD 27
 
 extern int capget(struct __user_cap_header_struct*header,
 	struct __user_cap_data_struct*data);

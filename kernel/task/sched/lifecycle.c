@@ -36,14 +36,32 @@ void sched_task_index_remove_locked(task*t){
 		list_queue_remove(bucket,&t->pid_hash);
 }
 
+bool perm_cred_lookup_pid(pid_t pid,uint64_t start_ns,perm_cred*cred){
+	task*t;
+	bool found=false;
+	if(!cred||pid<=0)return false;
+	if(!(t=task_find_start(pid,start_ns)))return false;
+	sched_lock_acquire();
+	if(t->mm&&t->state<TASK_ZOMBIE){
+		perm_cred_task(cred,t);
+		cred->generation=t->generation;
+		found=true;
+	}
+	sched_lock_release();
+	task_put(t);
+	return found;
+}
+
 bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace){
 	task*t;
 	bool found=false;
+	if(!cred||pid<=0)return false;
 	memzero(cred,sizeof(*cred));
 	if(!(t=task_find_start(pid,start_ns)))return false;
 	sched_lock_acquire();
 	if(t->mm&&t->state<TASK_ZOMBIE){
 		perm_cred_task(cred,t);
+		cred->generation=t->generation;
 		if(ptrace){
 			*ptrace=(task_ptrace_creds){.uid=t->uid,.euid=t->euid,.gid=t->gid,.egid=t->egid,
 				.tgid=t->tgid,.instance=t->instance,.mm_id=t->mm->id,.effective=t->cap_effective,

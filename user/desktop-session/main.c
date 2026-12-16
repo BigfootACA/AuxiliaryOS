@@ -64,6 +64,9 @@ static pid_t desktop_session_posix_spawn(
 					_exit(127);
 				close(output);
 			}
+		}else if(service_id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+			gid_t group=900;
+			if(setgroups(1,&group)<0||setresgid(group,group,group)<0)_exit(127);
 		}else if((service_id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
 			service_id==DESKTOP_SESSION_SERVICE_SHELL)&&
 			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
@@ -786,6 +789,9 @@ static int desktop_session_bus_open(desktop_session*session){
 	ipcbus_writer topology,windows;
 	const char*published=getenv("ESYSMGR_BUS_FD");
 	int bus,fd=-1,saved;
+#ifdef CONFIG_SELFTEST
+	int test_app=-1;
+#endif
 	if(published){
 		char*end;
 		long value=strtol(published,&end,10);
@@ -853,10 +859,6 @@ static int desktop_session_bus_open(desktop_session*session){
 			desktop_session_on_move_window_status,session)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"SetWorkspace",
 			desktop_session_on_workspace,session)<0||
-	#ifdef CONFIG_SELFTEST
-		ipcbus_create_method(bus,GUI_SESSION_PATH,"TestAppRead",
-			desktop_session_on_test_app,NULL)<0||
-	#endif
 		ipcbus_set_mode(bus,0444)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
@@ -890,6 +892,30 @@ static int desktop_session_bus_open(desktop_session*session){
 		errno=saved;
 		return -1;
 	}
+#ifdef CONFIG_SELFTEST
+	test_app=ipcbus_create_method(bus,GUI_SESSION_PATH,"TestAppRead",
+		desktop_session_on_test_app,NULL);
+	if(test_app<0||ipcbus_chmod(test_app,0777)<0){
+		saved=errno;
+		desktop_activity_bus_close(&desktop_session_activity_bus);
+		desktop_activity_session_destroy(desktop_session_activity);
+		desktop_session_activity=NULL;
+		gui_activity_catalog_clear(&desktop_session_catalog);
+		desktop_session_identity_bus=-1;
+		desktop_saved_state_close(&desktop_session_saved_state);
+		desktop_activity_wm_cache_close(&desktop_session_wm_cache);
+		ipcbus_writer_fini(&topology);
+		ipcbus_writer_fini(&windows);
+		ipcbus_value_free(initial);
+		(void)ipcbus_destroy(bus);
+		desktop_session_shown_property=-1;
+		desktop_session_topology_property=-1;
+		desktop_session_windows_property=-1;
+		desktop_session_state_channel=-1;
+		errno=saved;
+		return -1;
+	}
+#endif
 	ipcbus_writer_fini(&topology);
 	ipcbus_writer_fini(&windows);
 	ipcbus_value_free(initial);

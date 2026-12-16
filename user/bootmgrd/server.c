@@ -730,7 +730,9 @@ static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbu
 	const void*data;
 	size_t data_len=0;
 	(void)bus;
-	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
+	if(ipcbus_call_authorized(call)<0||
+		!ipcbus_peer_in_group(message,BOOTMGRD_BOOT_GID))
+		return bootmgrd_reply_error(call,EACCES);
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	name=ipcbus_view_string(ipcbus_view_get(message->value,"Name"),NULL);
 	data=ipcbus_view_blob(ipcbus_view_get(message->value,"Data"),&data_len);

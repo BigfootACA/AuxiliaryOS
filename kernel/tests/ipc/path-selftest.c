@@ -413,7 +413,7 @@ static void path_property_closed_case(void){
 	if(many_prop){
 		int result=EIO;
 		if(!path_test_value(2,&value))
-			result=ipcbus_property_write_many(&many_prop,&value,NULL,1);
+			result=ipcbus_property_write_many(&many_prop,&value,1,true,NULL);
 		else ipcbus_pvalue_put(value);
 		value=NULL;
 		check(result==ECONNRESET,"closing an owner rejects multi-write");

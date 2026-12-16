@@ -29,6 +29,7 @@
 
 _Static_assert(IPCBUS_MAX_GROUPS==TASK_NGROUPS,
 	"IPCBUS supplementary-group transport must match task credentials");
+#include<kernel/ns/capable.h>
 
 spinlock ipcbus_ns_lock=spinlock_initiator;
 static hashmap names=hashmap_initiator;
@@ -696,8 +697,13 @@ int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcb
 	// hashed under the lock, which the key changes under
 	if((e=find_locked(IPCBUS_KIND_METHOD,key,keylen,key_hash(IPCBUS_KIND_METHOD,key,keylen)))){
 		spinlock_lock(&e->lock);
-		if(e->m&&!ipcbus_perm_allows_locked(&e->m->perm,cred,PERM_EXEC))r=EACCES;
-		else if(e->m){
+		if(e->m){
+			bool capable=cred&&e->m->required_cap<=NS_CAP_LAST&&
+				(cred->caps&(UINT64_C(1)<<e->m->required_cap));
+			bool permitted=ipcbus_perm_allows_locked(&e->m->perm,cred,PERM_EXEC);
+			if(!capable&&!permitted)r=EACCES;
+		}
+		if(!r&&e->m){
 			m=ipcbus_method_get(e->m);
 			r=0;
 		}
@@ -718,6 +724,7 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->tgid=t->tgid;
 	who->sid=t->sid;
 	who->ruid=t->uid;
+	who->start_ns=t->start_ns;
 	who->uid=t->euid;
 	who->gid=t->egid;
 	who->ngroups=MIN(t->ngroups,(uint32_t)IPCBUS_MAX_GROUPS);

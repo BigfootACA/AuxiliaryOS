@@ -20,6 +20,12 @@
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 
+#ifndef CAP_SETGID
+#define CAP_SETGID 6U
+#endif
+#ifndef CAP_SETUID
+#define CAP_SETUID 7U
+#endif
 #define CAP_VERSION_3 0x20080522U
 #define KILLNS_RT_SIGPENDING 136
 

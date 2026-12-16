@@ -40,7 +40,6 @@ static void evict_entries(ipcbus_entry*root,list_queue*methods,list_queue*proper
 			entry->ch=NULL;
 			if(entry->prop){
 				ipcbus_property*prop=ipcbus_property_get(entry->prop);
-				entry->prop=NULL;
 				list_queue_push(properties,&prop->revoke_node);
 				if(prop->review){
 					ipcbus_method*review=ipcbus_method_get(prop->review);
@@ -48,6 +47,7 @@ static void evict_entries(ipcbus_entry*root,list_queue*methods,list_queue*proper
 				}
 			}
 			if(live)ipcbus_entry_changed_locked(entry,false);
+			entry->prop=NULL;
 			spinlock_unlock(&entry->lock);
 			mutex_unlock(&entry->wlock);
 		}

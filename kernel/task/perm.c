@@ -21,6 +21,11 @@
 
 void perm_cred_task(perm_cred*cred,const task*t){
 	memset(cred,0,sizeof(*cred));
+	if(t&&t->perm_override){
+		*cred=*t->perm_override;
+		cred->generation=t->generation;
+		return;
+	}
 	cred->caps=t?t->cap_effective:NS_CAP_FULL;
 	cred->kernel=!t||t->scope==TASK_KERN;
 	security_subject_capture(t,&cred->security);
@@ -40,6 +45,7 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	memcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
 	cred->role_unit[sizeof(cred->role_unit)-1]=0;
 	cred->service_grants=t->aux_service_grants;
+	cred->generation=t->generation;
 }
 
 void perm_cred_current(perm_cred*cred){

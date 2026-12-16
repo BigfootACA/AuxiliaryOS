@@ -203,6 +203,8 @@ enum ipcbus_desc_state{
 	IPCBUS_DESC_QUEUED,
 	// taken by ipcbus_recv, descriptors being installed
 	IPCBUS_DESC_RECV,
+	// taken from the queue while credential authorization runs unlocked
+	IPCBUS_DESC_CHECK,
 	// the receiver has it until it releases the handle
 	IPCBUS_DESC_HELD,
 };
@@ -230,12 +232,23 @@ typedef struct ipcbus_desc{
 	uint64_t files_uid;
 	// where its payload is from off, as filled: kept here, never read back from the pool
 	uint32_t payload_off;
+	ipcbus_entry*entry;
 	// the user whose share of the pool it counts against
 	uint32_t share_uid;
 	bool share_charged;
 	uint32_t share_pid;
 	// the sender's cgroup, held until this descriptor is released
 	cgroup*cgroup;
+	pid_t caller_pid;
+	uint64_t caller_start_ns;
+	uint64_t caller_bus;
+	uint32_t caller_uid,caller_gid;
+	uint64_t caller_service_grants;
+	uint32_t caller_ngroups;
+	uint32_t caller_groups[TASK_NGROUPS];
+	uint64_t caller_caps;
+	uint8_t caller_role;
+	char caller_role_unit[64];
 }ipcbus_desc;
 
 /*
@@ -288,6 +301,7 @@ struct ipcbus_conn{
 	/* Mapping authority is a ceiling, never a substitute for live credentials. */
 	perm_cred ceiling;
 	bool fair_calls;
+	mutex recv_lock;
 	/* received privileged sensor or uevent data, so a pool remap needs the maker's ids */
 	bool sensitive;
 	wait_queue rq;
@@ -546,6 +560,7 @@ struct ipcbus_method{
 	ipcbus_perm perm;
 	// IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE; under entry->lock, on its waiting list
 	uint32_t flags;
+	uint32_t required_cap;
 	list wnode;
 	bool waiting;
 	// under conn->lock: getting and losing its name, to tell its bus
@@ -600,6 +615,8 @@ struct ipcbus_pending{
 	list snode;
 	bool in_server;
 	bool received;
+	pid_t caller_pid;
+	uint64_t caller_start_ns;
 	ipcbus_qnode cancel_ctl;
 	ipcbus_desc*call_desc;
 	// under caller->lock, asynchronous calls only
@@ -667,6 +684,7 @@ struct ipcbus_property{
 	uint64_t cookie;
 	// under entry->lock: IPCBUS_PROP_*, and the value
 	uint32_t flags;
+	uint32_t required_cap;
 	ipcbus_pvalue*value;
 	task*reader_task;
 	uint64_t reader_bus;
@@ -1078,7 +1096,7 @@ extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool o
  * may not read.
  */
 extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
-	const perm_cred*cred,size_t n);
+	size_t n,bool owner,const perm_cred*cred);
 extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_kread*read,ipcbus_writer*w,int*count);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED
@@ -1099,6 +1117,8 @@ extern ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t 
 extern void ipcbus_method_destroy(ipcbus_method*m);
 extern ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p);
 extern void ipcbus_pending_put(ipcbus_pending*p);
+extern bool ipcbus_pending_forget_locked(ipcbus_pending*p);
+extern bool ipcbus_pending_target_authorized(const ipcbus_pending*p);
 extern void ipcbus_pending_fail(ipcbus_pending*p,int error);
 extern int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status);
 // the method of that name, referenced, if cred, NULL for the kernel, may call it, else EACCES

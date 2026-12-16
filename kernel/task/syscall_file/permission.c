@@ -110,10 +110,11 @@ static intn_t sys_fchown(uintn_t fd,uintn_t uid,uintn_t gid,uintn_t a3,uintn_t a
 static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	task*t=task_current();
 	uint32_t want=0;
-	perm_cred cred;
 	uid_t euid;
 	gid_t egid;
 	uint64_t caps;
+	perm_cred override;
+	bool swapped=false;
 	file*fo;
 	int r;
 	if(mode&~(uintn_t)(R_OK|W_OK|X_OK))return -EINVAL;
@@ -123,12 +124,19 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	egid=t->egid;
 	caps=t->cap_effective;
 	if(!(flags&AT_EACCESS)){
+		perm_cred_current(&override);
+		override.uid=t->uid;
+		override.gid=t->gid;
+		if(!(t->securebits&SECBIT_NO_SETUID_FIXUP))
+			override.caps=t->uid?0:t->cap_permitted;
+		sched_lock_acquire();
 		t->euid=t->uid;
 		t->egid=t->gid;
-		perm_cred_current(&cred);
-		if (!(t->securebits & SECBIT_NO_SETUID_FIXUP))
-			cred.caps = t->uid ? 0 : t->cap_permitted;
-		t->perm_override = &cred;
+		if(!(t->securebits&SECBIT_NO_SETUID_FIXUP))t->cap_effective=t->uid?0:t->cap_permitted;
+		t->perm_override=&override;
+		t->generation++;
+		swapped=true;
+		sched_lock_release();
 	}
 	if(!(r=syscall_file_path(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
 		if(mode&R_OK)want|=PERM_READ;
@@ -141,10 +149,15 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 		}
 		file_unref(fo);
 	}
-	t->perm_override = NULL;
-	t->euid=euid;
-	t->egid=egid;
-	t->cap_effective=caps;
+	if(swapped){
+		sched_lock_acquire();
+		t->perm_override=NULL;
+		t->euid=euid;
+		t->egid=egid;
+		t->cap_effective=caps;
+		t->generation++;
+		sched_lock_release();
+	}
 	return -r;
 }
 

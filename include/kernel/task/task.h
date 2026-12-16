@@ -40,6 +40,7 @@ struct file;
 struct exec_binding;
 struct nsproxy;
 struct fs_context;
+struct perm_cred;
 
 enum aux_role {
 	AUX_ROLE_NONE,

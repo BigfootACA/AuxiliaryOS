@@ -31,6 +31,7 @@ static int portal_credential_user(uid_t uid,portal_user_credential*credential){
 	size_t capacity=0;
 	int result=-1;
 	if(!file)return -1;
+	errno=0;
 	while(getline(&line,&capacity,file)>=0){
 		char*fields[7],*at=line;
 		uint32_t user,group;
@@ -462,16 +463,38 @@ fail:
 
 int portal_credential_save_path(const portal_user_credential*credential,
 	const char*path,const void*data,size_t size,bool*committed){
-	portal_credential_save request={
-		.path=path,.data=data,.size=size,
-	};
-	return portal_credential_save_common(credential,&request,committed);
+	portal_credential_save request={.size=size};
+	char*path_copy,*data_copy=NULL;
+	size_t length;
+	int result,saved;
+	if(!path||!path[0]||(size&&!data)){errno=EINVAL;return -1;}
+	length=strnlen(path,GUI_FILE_CHOOSER_PATH_MAX);
+	if(length>=GUI_FILE_CHOOSER_PATH_MAX){errno=ENAMETOOLONG;return -1;}
+	if(!(path_copy=malloc(length+1U)))return -1;
+	memcpy(path_copy,path,length+1U);
+	if(size&&!(data_copy=malloc(size))){free(path_copy);return -1;}
+	if(size)memcpy(data_copy,data,size);
+	request.path=path_copy;request.data=data_copy;
+	result=portal_credential_save_common(credential,&request,committed);
+	saved=errno;free(data_copy);free(path_copy);errno=saved;
+	return result;
 }
 
 int portal_credential_save_at(const portal_user_credential*credential,
 	int dirfd,const char*name,const void*data,size_t size,bool*committed){
-	portal_credential_save request={
-		.by_dirfd=true,.dirfd=dirfd,.name=name,.data=data,.size=size,
-	};
-	return portal_credential_save_common(credential,&request,committed);
+	portal_credential_save request={.by_dirfd=true,.dirfd=dirfd,.size=size};
+	char*name_copy,*data_copy=NULL;
+	size_t length;
+	int result,saved;
+	if(!name||!name[0]||(size&&!data)){errno=EINVAL;return -1;}
+	length=strnlen(name,GUI_FILE_CHOOSER_NAME_MAX);
+	if(length>=GUI_FILE_CHOOSER_NAME_MAX){errno=ENAMETOOLONG;return -1;}
+	if(!(name_copy=malloc(length+1U)))return -1;
+	memcpy(name_copy,name,length+1U);
+	if(size&&!(data_copy=malloc(size))){free(name_copy);return -1;}
+	if(size)memcpy(data_copy,data,size);
+	request.name=name_copy;request.data=data_copy;
+	result=portal_credential_save_common(credential,&request,committed);
+	saved=errno;free(data_copy);free(name_copy);errno=saved;
+	return result;
 }

@@ -438,7 +438,9 @@ static intn_t sys_capset(
 		else security_cred_abort(&next);
 	}
 	sched_lock_release();
-	return error?-error:0;
+	if(error)return -error;
+	t->generation++;
+	return 0;
 }
 
 static intn_t sys_personality(
