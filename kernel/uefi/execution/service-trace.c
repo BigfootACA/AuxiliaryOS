@@ -274,7 +274,13 @@ void efi_service_trace_return(efi_service_trace_call call,efi_execution*image,ta
 	if(trace_errors&&(result>>63)&&result!=EFI_BUFFER_TOO_SMALL&&result!=EFI_NOT_READY){
 		char detail[64]="";
 		const uint8_t*g=call.guid;
-		if(call.service==EFI_SVC_PROVIDER_METHOD)snprintf(
+		if(call.service==EFI_SVC_ALLOCATE_PAGES&&call.has_allocation_address)snprintf(
+			detail,sizeof(detail)," %s=%#llx pages=%llu",
+			call.arguments[0]==allocate_max_address?"maximum":"address",
+			(unsigned long long)call.allocation_address,
+			(unsigned long long)call.arguments[2]
+		);
+		else if(call.service==EFI_SVC_PROVIDER_METHOD)snprintf(
 			detail,sizeof(detail)," provider %llu method %llu",
 			(unsigned long long)call.provider,(unsigned long long)call.method
 		);

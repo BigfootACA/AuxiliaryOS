@@ -10,7 +10,9 @@
 #include"boot-exit-private.h"
 #endif
 
-static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context){
+static bool dispatch_service(
+	exec_binding*binding,task*owner,cpu_context*context,efi_service_trace_call*trace
+){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	cpu_context_aarch64*cpu=&context->arm64;
@@ -75,7 +77,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 		case EFI_SVC_CALCULATE_CRC32:
 		case EFI_SVC_COPY_MEM:
 		case EFI_SVC_SET_MEM:
-			status=efi_service_memory(image,service,cpu->gregs);
+			status=efi_service_memory(image,service,cpu->gregs,trace);
 			if(status==EFI_SUCCESS)switch(service){
 				case EFI_SVC_ALLOCATE_PAGES:case EFI_SVC_FREE_PAGES:
 				case EFI_SVC_ALLOCATE_POOL:case EFI_SVC_FREE_POOL:
@@ -171,6 +173,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 	cpu->x0=status;
 	return true;
 #else
+	(void)trace;
 	(void)binding;
 	(void)owner;
 	(void)context;
@@ -181,7 +184,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_service_trace_call call=efi_service_trace_enter(image,owner,context);
-	bool handled=dispatch_service(binding,owner,context);
+	bool handled=dispatch_service(binding,owner,context,&call);
 	if(handled)image->service_resume=true;
 	efi_service_trace_return(call,image,owner,context);
 	return handled;

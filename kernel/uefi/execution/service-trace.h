@@ -83,6 +83,8 @@ typedef struct efi_service_trace_call{
 	uint64_t sequence;
 	uint64_t pc;
 	uint64_t arguments[4];
+	uint64_t allocation_address;
+	bool has_allocation_address;
 	uint64_t provider;
 	uint64_t method;
 	uint8_t guid[16];

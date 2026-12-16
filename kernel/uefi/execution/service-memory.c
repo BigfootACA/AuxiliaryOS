@@ -1,12 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"service-trace.h"
 
 static bool output_pointer(mm_struct*mm,uintn_t address,uintn_t*old){
 	return !mm_copy_from_user(mm,old,address,sizeof(*old))&&!mm_copy_to_user(mm,address,old,sizeof(*old));
 }
 
-efi_status efi_service_memory(efi_execution*image,efi_service_id service,const uint64_t*args){
+efi_status efi_service_memory(
+	efi_execution*image,efi_service_id service,const uint64_t*args,
+	efi_service_trace_call*trace
+){
 	efi_status status;
 	uintn_t address=0,output;
 	mm_struct*mm=image->domain->mm;
@@ -15,6 +19,12 @@ efi_status efi_service_memory(efi_execution*image,efi_service_id service,const u
 		if(!output_pointer(mm,output,&address))return EFI_INVALID_PARAMETER;
 		if(service==EFI_SVC_ALLOCATE_PAGES){
 			if(args[0]>=allocate_max||args[1]>UINT32_MAX)return EFI_INVALID_PARAMETER;
+			/* Capture the validated input before allocation replaces it.
+			 * AllocateAnyPages has no input address. */
+			if(trace->sequence&&(args[0]==allocate_max_address||args[0]==allocate_address)){
+				trace->allocation_address=address;
+				trace->has_allocation_address=true;
+			}
 			status=efi_domain_allocate_pages(image->domain,args[0],args[1],args[2],&address);
 		}else{
 			if(args[0]>UINT32_MAX)return EFI_INVALID_PARAMETER;

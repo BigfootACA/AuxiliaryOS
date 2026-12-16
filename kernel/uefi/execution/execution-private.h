@@ -186,7 +186,11 @@ extern void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reaso
 /* Logs registers, emulated EL1 state, backtrace, stack and code. */
 extern void efi_execution_report(efi_execution*image,const cpu_context*context,const char*reason);
 extern efi_status efi_service_watchdog(efi_execution*image,const uint64_t*arguments);
-extern efi_status efi_service_memory(efi_execution*image,efi_service_id service,const uint64_t*args);
+struct efi_service_trace_call;
+extern efi_status efi_service_memory(
+	efi_execution*image,efi_service_id service,const uint64_t*args,
+	struct efi_service_trace_call*trace
+);
 extern efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args);
 extern efi_status efi_service_runtime(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_event(efi_execution*image,efi_service_id service,const uint64_t*args);
