@@ -29,6 +29,8 @@ extern "C"{
 #define NVME_PCI_CLASS 0x010802U
 #define NVME_REG_CAP 0x0000U
 #define NVME_REG_VS 0x0008U
+#define NVME_REG_INTMS 0x000cU
+#define NVME_REG_INTMC 0x0010U
 #define NVME_REG_CC 0x0014U
 #define NVME_REG_CSTS 0x001cU
 #define NVME_REG_AQA 0x0024U
@@ -198,12 +200,17 @@ struct nvme_queue{
 	uint16_t command_id;
 	uint8_t completion_phase;
 	mutex lock;
+	spinlock irq_lock;
+	completion irq_event;
 	nvme_command*submission;
 	dma_addr_t submission_dma;
 	nvme_completion*completion;
 	dma_addr_t completion_dma;
 	uint64_t*prp_list;
 	dma_addr_t prp_list_dma;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_before_wait)(nvme_queue*q);
+#endif
 };
 
 struct nvme_namespace{
@@ -224,6 +231,7 @@ struct nvme_controller{
 	pci_dev*pci;
 	device*dma_device;
 	uint8_t*bar;
+	unsigned irq;
 	uint64_t capabilities;
 	uint32_t doorbell_stride;
 	uint32_t ready_timeout;
@@ -248,6 +256,8 @@ struct nvme_controller{
 	bool failed;
 	bool recovering;
 	bool stopping;
+	bool vectors_allocated;
+	bool irq_registered;
 #ifdef CONFIG_FULL_SELFTEST
 	nvme_test_wait_fn test_wait_hook;
 #endif
@@ -262,7 +272,9 @@ extern bool nvme_controller_release_allowed(bool enabled,int disable_error);
 #ifdef CONFIG_FULL_SELFTEST
 extern void nvme_test_set_wait_hook(nvme_controller *controller,
 	nvme_test_wait_fn hook);
+extern bool nvme_test_irq(nvme_controller *controller);
 #endif
+extern bool nvme_controller_irq(unsigned irq,void*arg);
 extern int nvme_namespace_dev_number(
 	unsigned instance,uint32_t namespace_id,dev_t*dev
 );

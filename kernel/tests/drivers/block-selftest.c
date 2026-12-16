@@ -20,6 +20,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
@@ -34,6 +35,20 @@
 #include"../../drivers/storage/block/virtio-block-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
 #include"../../drivers/pci/pci-internal.h"
+
+static bool block_test_wait_mutex_waiter(mutex*lock){
+	uint64_t deadline=timer_read_milliseconds()+selftest_wait_budget();
+	for(;;){
+		bool waiting;
+		sched_lock_acquire();
+		waiting=lock->wait.waiters.count!=0;
+		sched_lock_release();
+		if(waiting)return true;
+		if(timer_is_initialized()&&timer_read_milliseconds()>=deadline)
+			return false;
+		task_yield();
+	}
+}
 #include"../../uefi/loader/uefi_loader.h"
 
 #undef TAG
@@ -166,6 +181,9 @@ static bool block_test_nvme_queues(nvme_controller*c,device*dev,uint16_t depth){
 		q=i?&c->io:&c->admin;
 		q->controller=c,q->id=i,q->depth=depth,q->completion_phase=1;
 		mutex_init(&q->lock,i?"nvme-io":"nvme-admin");
+		spinlock_init(&q->irq_lock);
+		completion_init(&q->irq_event,
+			i?"nvme-io-irq-test":"nvme-admin-irq-test");
 		q->submission=dma_alloc_coherent(dev,
 			depth*sizeof(*q->submission),&q->submission_dma);
 		q->completion=dma_alloc_coherent(dev,
@@ -305,6 +323,107 @@ static void block_test_nvme_dev_numbers(void){
 		"reject an NVMe minor range that overflows the device encoding");
 }
 
+typedef struct block_nvme_event_work{
+	nvme_queue*queue;
+	uint32_t timeout_ms;
+	int result;
+}block_nvme_event_work;
+
+static completion*block_test_nvme_event_entered;
+
+static void block_test_nvme_event_hook(nvme_queue*q){
+	q->test_before_wait=NULL;
+	if(block_test_nvme_event_entered)
+		complete(block_test_nvme_event_entered);
+}
+
+static int block_test_nvme_event_task(void*argument){
+	block_nvme_event_work*work=argument;
+	nvme_command command={0};
+	nvme_completion completion={0};
+	work->result=nvme_queue_command_timeout(
+		work->queue,&command,&completion,work->timeout_ms);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_nvme_event_wait(void){
+	nvme_controller controller={0};
+	device dma_device={0};
+	uint8_t regs[0x40]={0};
+	block_nvme_event_work work={0};
+	completion entered;
+	nvme_completion*completion;
+	task*worker=NULL;
+	int code=0;
+	mutex_init(&controller.controller_lock,"nvme-event-test");
+	controller.bar=regs,controller.dma_device=&dma_device;
+	controller.enabled=true,controller.ready_timeout=1;
+	if(!block_test_nvme_queues(&controller,&dma_device,2)){
+		check(false,"allocate NVMe event wait queues");
+		return;
+	}
+	completion_init(&entered,"nvme-event-entered");
+	block_test_nvme_event_entered=&entered;
+	controller.io.test_before_wait=block_test_nvme_event_hook;
+	work=(block_nvme_event_work){
+		.queue=&controller.io,.timeout_ms=20,.result=EIO,
+	};
+	worker=task_create_kernel_ex("nvme-event-timeout",
+		block_test_nvme_event_task,&work,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&!task_start(worker)){
+		if(!selftest_wait_completion(&entered)){
+			completion=controller.io.completion;
+			completion[0].command_id=
+				controller.io.submission[0].command_id;
+			completion[0].status=nvme_le16(1U);
+			mem_barrier();
+		}else check(false,"enter the NVMe completion event wait");
+		if(worker)task_join(worker,&code),worker=NULL;
+		check(!code&&work.result==ETIMEDOUT,
+			"time out a posted NVMe completion without its interrupt event");
+	}else{
+		if(worker)task_free(worker);
+		check(false,"start the NVMe completion event worker");
+	}
+	block_test_nvme_event_entered=NULL;
+	controller.io.test_before_wait=NULL;
+	memzero(controller.io.submission,
+		controller.io.depth*sizeof(nvme_command));
+	memzero(controller.io.completion,
+		controller.io.depth*sizeof(nvme_completion));
+	controller.io.submission_tail=0;
+	controller.io.completion_head=0;
+	controller.io.completion_phase=1;
+	controller.io.command_id=0;
+	controller.failed=false;
+	completion_init(&entered,"nvme-event-entered");
+	block_test_nvme_event_entered=&entered;
+	controller.io.test_before_wait=block_test_nvme_event_hook;
+	work=(block_nvme_event_work){
+		.queue=&controller.io,.timeout_ms=20,.result=EIO,
+	};
+	worker=task_create_kernel_ex("nvme-event-ok",
+		block_test_nvme_event_task,&work,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&!task_start(worker)){
+		if(!selftest_wait_completion(&entered)){
+			completion=controller.io.completion;
+			completion[0].command_id=
+				controller.io.submission[0].command_id;
+			completion[0].status=nvme_le16(1U);
+			mem_barrier();
+			check(nvme_test_irq(&controller),
+				"signal the NVMe completion interrupt event");
+		}else check(false,"enter the NVMe event completion wait");
+		if(worker)task_join(worker,&code),worker=NULL;
+		check(!code&&work.result==0,
+			"complete an NVMe command from its interrupt event");
+	}else{
+		if(worker)task_free(worker);
+		check(false,"start the NVMe event completion worker");
+	}
+	block_test_nvme_event_entered=NULL;
+}
+
 typedef struct block_nvme_recovery_race{
 	nvme_controller controller;
 	device dma_device;
@@ -387,6 +506,7 @@ static int block_test_nvme_recovery_abort_task(void*argument){
 	completion[0].command_id=nvme_le16(2);
 	completion[0].status=nvme_le16(3);
 	mem_barrier();
+	(void)nvme_test_irq(&race->controller);
 	return 0;
 }
 
@@ -560,7 +680,8 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 		}
 		quiesce_started=true;
 		wait_for_completion(&race->quiesce_started);
-		task_msleep(20);
+		check(block_test_wait_mutex_waiter(&race->controller.controller_lock),
+			"rendezvous on the contended NVMe controller lock");
 		check(race->recovery_paused&&
 			!__atomic_load_n(&race->controller.stopping,__ATOMIC_ACQUIRE)&&
 			__atomic_load_n(&race->controller.enabled,__ATOMIC_ACQUIRE)&&
@@ -2447,6 +2568,7 @@ static void block_selftest(void){
 	block_test_nvme_stop_ownership();
 	block_test_nvme_start_failure();
 	block_test_nvme_dev_numbers();
+	block_test_nvme_event_wait();
 	block_test_nvme_quiesce();
 	block_test_nvme_concurrent();
 	block_test_raw_write_race();

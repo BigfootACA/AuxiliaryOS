@@ -16,12 +16,53 @@
 #include<stdio.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/core/irq.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/pci/pci.h>
 #include<kernel/soc/dma.h>
 #include"nvme.h"
 
 static spinlock nvme_instance_lock=spinlock_initiator;
 static unsigned nvme_next_instance;
+
+static int nvme_register_irq(nvme_controller*c){
+	int count,r;
+	if(!c||!c->pci||!c->bar)return EINVAL;
+	if(!irq_is_ready())return EPROBE_DEFER;
+	count=pci_alloc_irq_vectors(c->pci,1,1,
+		PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY);
+	if(count!=1)return count<0?-count:ENOSPC;
+	c->vectors_allocated=true;
+	if((r=pci_irq_vector(c->pci,0))<0){
+		pci_free_irq_vectors(c->pci);
+		c->vectors_allocated=false;
+		return -r;
+	}
+	c->irq=(unsigned)r;
+	if((r=irq_register(c->irq,nvme_controller_irq,c,"nvme"))!=0){
+		pci_free_irq_vectors(c->pci);
+		c->vectors_allocated=false;
+		return r;
+	}
+	c->irq_registered=true;
+	mmio_write32(c->bar+NVME_REG_INTMS,0);
+	irq_enable(c->irq);
+	return 0;
+}
+
+static void nvme_unregister_irq(nvme_controller*c){
+	if(!c)return;
+	if(c->bar)mmio_write32(c->bar+NVME_REG_INTMS,UINT32_MAX);
+	if(c->irq_registered){
+		irq_disable(c->irq);
+		(void)irq_unregister_handler(c->irq,nvme_controller_irq,c);
+		c->irq_registered=false;
+	}
+	if(c->vectors_allocated&&c->pci){
+		pci_free_irq_vectors(c->pci);
+		c->vectors_allocated=false;
+	}
+}
 
 int nvme_namespace_dev_number(unsigned instance,uint32_t namespace_id,dev_t*dev){
 	uint64_t slot,minor;
@@ -217,6 +258,7 @@ static int nvme_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=EFAULT;
 		goto disable;
 	}
+	if((r=nvme_register_irq(c))!=0)goto disable;
 	if((r=nvme_controller_start(c))!=0)goto disable;
 	for(uint32_t nsid=1;nsid<=c->namespace_total&&nsid<=NVME_MAX_NAMESPACES;nsid++){
 		r=nvme_register_namespace(c,nsid);
@@ -238,6 +280,7 @@ disable:
 			return r;
 		}
 	}
+	nvme_unregister_irq(c);
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);
 	pci_set_drvdata(pdev,NULL);
@@ -260,6 +303,7 @@ static void nvme_remove(pci_dev*pdev){
 		log_error("%s: NVMe remove after quiesce failed: %s",pdev->name,strerror(r));
 		return;
 	}
+	nvme_unregister_irq(c);
 	pci_set_drvdata(pdev,NULL);
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);

@@ -46,6 +46,45 @@ static void nvme_write32(nvme_controller*c,unsigned offset,uint32_t value){
 	mmio_write32(c->bar+offset,value);
 }
 
+static bool nvme_queue_completion_pending(nvme_queue*q){
+	nvme_completion*completion;
+	uint16_t status,head;
+	uint8_t phase;
+	uintn_t flags;
+	if(!q||!q->controller||!q->completion)return false;
+	flags=spinlock_lock_irqsave(&q->irq_lock);
+	head=q->completion_head,phase=q->completion_phase;
+	spinlock_unlock_irqrestore(&q->irq_lock,flags);
+	if(head>=q->depth)return false;
+	dma_sync_single_for_cpu(q->controller->dma_device,q->completion_dma,
+		q->depth*sizeof(*q->completion),DMA_FROM_DEVICE);
+	completion=&q->completion[head];
+	status=nvme_le16(completion->status);
+	return (status&1U)==phase;
+}
+
+bool nvme_controller_irq(unsigned irq,void*arg){
+	nvme_controller*c=arg;
+	bool handled=false;
+	(void)irq;
+	if(!c||!c->bar)return false;
+	if(nvme_queue_completion_pending(&c->admin)){
+		complete(&c->admin.irq_event);
+		handled=true;
+	}
+	if(nvme_queue_completion_pending(&c->io)){
+		complete(&c->io.irq_event);
+		handled=true;
+	}
+	return handled;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+bool nvme_test_irq(nvme_controller*controller){
+	return nvme_controller_irq(0,controller);
+}
+#endif
+
 static int nvme_wait_status(nvme_controller*c,uint32_t mask,uint32_t value,unsigned timeout){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+timeout:0;
 	unsigned spins=20000000U;
@@ -85,6 +124,8 @@ static int nvme_queue_allocate(nvme_controller*c,nvme_queue*q,uint16_t id,uint16
 	memset(q,0,sizeof(*q));
 	q->controller=c,q->id=id,q->depth=depth,q->completion_phase=1;
 	mutex_init(&q->lock,id?"nvme-io":"nvme-admin");
+	spinlock_init(&q->irq_lock);
+	completion_init(&q->irq_event,id?"nvme-io-irq":"nvme-admin-irq");
 	q->submission=dma_alloc_coherent(c->dma_device,depth*sizeof(*q->submission),&q->submission_dma);
 	q->completion=dma_alloc_coherent(c->dma_device,depth*sizeof(*q->completion),&q->completion_dma);
 	q->prp_list=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&q->prp_list_dma);
@@ -114,22 +155,52 @@ static void nvme_ring_completion(nvme_queue*q){
 	nvme_controller*c=q->controller;
 	unsigned offset=NVME_REG_DBS+(q->id*2U+1U)*c->doorbell_stride;
 	mem_barrier();
-	nvme_write32(c,offset,q->completion_head);
+	nvme_write32(c,offset,__atomic_load_n(&q->completion_head,__ATOMIC_ACQUIRE));
 }
 
 static bool nvme_queue_pop_completion(nvme_queue*q,nvme_completion*result){
 	nvme_completion*completion;
-	uint16_t status;
+	uint16_t status,head;
+	uint8_t phase;
+	uintn_t flags;
 	dma_sync_single_for_cpu(q->controller->dma_device,q->completion_dma,
 		q->depth*sizeof(*q->completion),DMA_FROM_DEVICE);
-	completion=&q->completion[q->completion_head];
+	flags=spinlock_lock_irqsave(&q->irq_lock);
+	head=q->completion_head,phase=q->completion_phase;
+	completion=&q->completion[head];
 	status=nvme_le16(completion->status);
-	if((status&1U)!=q->completion_phase)return false;
+	if((status&1U)!=phase){
+		spinlock_unlock_irqrestore(&q->irq_lock,flags);
+		return false;
+	}
 	*result=*completion;
-	q->completion_head=(q->completion_head+1U)%q->depth;
-	if(!q->completion_head)q->completion_phase^=1U;
+	head=(head+1U)%q->depth;
+	if(!head)q->completion_phase=phase^1U;
+	__atomic_store_n(&q->completion_head,head,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&q->irq_lock,flags);
 	nvme_ring_completion(q);
 	return true;
+}
+
+static int nvme_queue_wait_event(
+	nvme_queue*q,uint64_t deadline,uint64_t timeout_ms
+){
+	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	if(q->test_before_wait)q->test_before_wait(q);
+#endif
+	if(timer_is_initialized()){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline)return ETIMEDOUT;
+		r=wait_for_completion_timeout(&q->irq_event,deadline-now);
+		if(r==ENOTSUP)
+			r=wait_for_completion_cycle_timeout(
+				&q->irq_event,deadline-now);
+		if(r==ENOTSUP)r=ETIMEDOUT;
+		return r;
+	}
+	r=wait_for_completion_cycle_timeout(&q->irq_event,timeout_ms);
+	return r==ENOTSUP?ETIMEDOUT:r;
 }
 
 static int nvme_queue_submit_locked(
@@ -140,7 +211,7 @@ static int nvme_queue_submit_locked(
 	nvme_completion completion;
 	uint16_t command_id;
 	uint64_t deadline;
-	uint64_t spins=(uint64_t)timeout_ms*4000U;
+	int wait;
 	command_id=q->command_id++;
 	if(!command_id)command_id=q->command_id++;
 	if(submitted_id)*submitted_id=command_id;
@@ -165,10 +236,8 @@ static int nvme_queue_submit_locked(
 			}
 			return EPROTO;
 		}
-		if(timer_is_initialized()){
-			if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
-		}else if(!spins--)return ETIMEDOUT;
-		nvme_wait_pause();
+		wait=nvme_queue_wait_event(q,deadline,timeout_ms);
+		if(wait)return wait;
 	}
 }
 
@@ -189,8 +258,7 @@ static int nvme_queue_command_raw(
 static int nvme_queue_wait_existing(nvme_queue*q,uint16_t command_id,uint32_t timeout_ms){
 	nvme_completion completion;
 	uint64_t deadline;
-	uint64_t spins=(uint64_t)timeout_ms*4000U;
-	int r;
+	int r,wait;
 	if(!q||!q->controller||!command_id)return EINVAL;
 	if(!timeout_ms)timeout_ms=NVME_TIMEOUT_MS;
 	else if(timeout_ms>NVME_TIMEOUT_MAX_MS)timeout_ms=NVME_TIMEOUT_MAX_MS;
@@ -201,10 +269,8 @@ static int nvme_queue_wait_existing(nvme_queue*q,uint16_t command_id,uint32_t ti
 			r=nvme_le16(completion.command_id)==command_id?0:EPROTO;
 			break;
 		}
-		if(timer_is_initialized()){
-			if(timer_read_milliseconds()>=deadline){r=ETIMEDOUT;break;}
-		}else if(!spins--){r=ETIMEDOUT;break;}
-		nvme_wait_pause();
+		wait=nvme_queue_wait_event(q,deadline,timeout_ms);
+		if(wait){r=wait;break;}
 	}
 	mutex_unlock(&q->lock);
 	return r;
@@ -340,10 +406,14 @@ static int nvme_create_io_queues(nvme_controller*c){
 
 static void nvme_queue_reset(nvme_queue*q){
 	nvme_controller*c=q->controller;
+	uintn_t flags;
 	memset(q->submission,0,q->depth*sizeof(*q->submission));
 	memset(q->completion,0,q->depth*sizeof(*q->completion));
 	memset(q->prp_list,0,NVME_PAGE_SIZE);
+	flags=spinlock_lock_irqsave(&q->irq_lock);
 	q->submission_tail=0,q->completion_head=0,q->completion_phase=1,q->command_id=0;
+	spinlock_unlock_irqrestore(&q->irq_lock,flags);
+	completion_reinit(&q->irq_event);
 	dma_sync_single_for_device(c->dma_device,q->submission_dma,
 		q->depth*sizeof(*q->submission),DMA_TO_DEVICE);
 	dma_sync_single_for_device(c->dma_device,q->completion_dma,
@@ -363,6 +433,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 		return r;
 	}
 	c->enabled=false;
+	if(c->bar)nvme_write32(c,NVME_REG_INTMS,UINT32_MAX);
 	nvme_queue_reset(&c->admin);
 	nvme_queue_reset(&c->io);
 	nvme_write32(c,NVME_REG_AQA,
@@ -371,6 +442,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	c->enabled=true;
 	if((r=nvme_enable(c))!=0)goto failed;
+	nvme_write32(c,NVME_REG_INTMS,0);
 	if((r=nvme_set_queue_count(c))!=0)goto failed;
 	if((r=nvme_create_io_queues(c))!=0)goto failed;
 	return 0;
@@ -406,6 +478,7 @@ int nvme_controller_start(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	if((r=nvme_enable(c))!=0)goto fail;
+	nvme_write32(c,NVME_REG_INTMS,0);
 	c->identify_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->identify_dma);
 	c->namespace_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->namespace_dma);
 	c->data_buffer=dma_alloc_coherent(c->dma_device,NVME_BOUNCE_SIZE,&c->data_dma);
@@ -506,6 +579,7 @@ int nvme_controller_stop(nvme_controller*c){
 		}
 		c->enabled=false;
 	}
+	if(c->bar)nvme_write32(c,NVME_REG_INTMS,UINT32_MAX);
 	/* RDY is clear and namespaces are unpublished: release DMA ownership. */
 	for(unsigned i=0;i<c->namespace_count;i++)if(c->namespaces[i]){
 		free(c->namespaces[i]);
