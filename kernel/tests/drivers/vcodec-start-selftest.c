@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The core start end to end, both HFI generations: power on and the VPU
+ * boot run the real register sequences on a fake register window, the HFI
+ * transport and packet layers run against the fake firmware, which takes
+ * the doorbell writes and answers through the interrupt status register.
+ * start -> VPU boot -> HFI init -> SYS_INIT -> image version -> ON, then
+ * the failures: missing firmware, SYS_INIT timeout, a system error and a
+ * watchdog during the start, each with exactly one WARN.
+ */
+#define TAG "vcodec-start-test"
+#include<defines.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/media/qcom/vcodec/fakefw.h"
+#include"../../drivers/media/qcom/vcodec/hfi-gen1.h"
+#include"../../drivers/media/qcom/vcodec/hfi-gen2.h"
+
+#define CHECK(cond,what) do{if(cond)passed++;else{failed++;log_error("FAIL: %s: %s",g->name,what);}}while(0)
+#define DEVICE_ID "vcodec-start-test-dev"
+
+typedef struct gen{
+	const char*name;
+	const vcodec_soc*soc;
+	uint32_t init,version;			/* the SYS_INIT and image version command types */
+	uint32_t doorbell,ctrl_init,ctrl_status,intr_status;
+	uint32_t msg_bit,wd_bit;
+}gen;
+
+static const gen gens[]={
+	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_INIT,HFI2_PROP_IMAGE_VERSION,0xa0150,0xa0048,0xa004c,0xb000c,BIT(2),BIT(3)},
+	{"gen1",&vcodec_soc_sdm845,HFI1_CMD_SYS_INIT,HFI1_CMD_SYS_GET_PROPERTY,0xdf018,0xd2048,0xd204c,0xe000c,0x4,0x10},
+};
+
+typedef struct start_fake{
+	struct{
+		uint32_t offset,value;
+	}regs[64];
+	unsigned nregs;
+	const vcodec_vpu_ops*firmware;	/* the fake firmware's own ops: doorbell and interrupt status */
+	int load_error;
+	unsigned loads,unloads,doorbells;
+	unsigned warnings,missing,sys_error_lines,recovered,ready;
+	uint64_t now;
+	vcodec_core_state state_at_load;	/* review I1: BOOTING before any side effect */
+	unsigned quiesces;
+	bool running_at_quiesce;		/* review I3: the interrupt goes while the transport still runs */
+	unsigned frees;
+	bool halted_at_free;			/* r2 item 4: the queue memory goes after unload and power off */
+}start_fake;
+
+static const gen*g;
+static unsigned passed,failed;
+static start_fake fake;
+static vcodec_core*core;
+static vcodec_fakefw*fw;
+static device dev;
+
+static uint32_t*reg(uint32_t offset){
+	for(unsigned i=0;i<fake.nregs;i++)if(fake.regs[i].offset==offset)return &fake.regs[i].value;
+	if(fake.nregs>=ARRAY_SIZE(fake.regs))return NULL;
+	fake.regs[fake.nregs]=(typeof(fake.regs[0])){offset,0};
+	return &fake.regs[fake.nregs++].value;
+}
+
+static uint32_t io_read(void*context,uint32_t offset){
+	uint32_t*value,status,bits=0;
+	(void)context;
+	if(offset==g->intr_status){
+		/* The fake firmware latches what it raised; the VPU reports it in its wrapper bits. */
+		status=fake.firmware->irq_status(core);
+		if(status&VCODEC_IRQ_MSG)bits|=g->msg_bit;
+		if(status&VCODEC_IRQ_WATCHDOG)bits|=g->wd_bit;
+		return bits;
+	}
+	if(offset==0xe0090U||offset==0xe0110U){
+		value=reg(offset+4U);
+		return value&&!*value?BIT(1):0;
+	}
+	value=reg(offset);
+	return value?*value:0;
+}
+
+static void io_write(void*context,uint32_t offset,uint32_t data){
+	uint32_t*value=reg(offset);
+	(void)context;
+	if(value)*value=data;
+	if(offset==g->doorbell){
+		fake.doorbells++;
+		fake.firmware->raise_doorbell(core);
+	}
+}
+
+static void io_delay(void*context,unsigned microseconds){
+	(void)context;(void)microseconds;
+}
+
+static int io_resource(void*context,vcodec_res_kind kind,const char*name,bool on){
+	(void)context;(void)kind;(void)name;(void)on;
+	return 0;
+}
+
+static const vcodec_io io={
+	.read=io_read,
+	.write=io_write,
+	.delay=io_delay,
+	.resource=io_resource,
+};
+
+static int fake_load(vcodec_core*c){
+	fake.state_at_load=c->state;
+	fake.loads++;
+	return fake.load_error;
+}
+static void fake_free(vcodec_core*c){
+	if(!fake.frees++)fake.halted_at_free=!c->powered&&!c->hfi.running&&fake.unloads==fake.loads;
+	vcodec_hfi_memory_put(c);
+}
+static void fake_quiesce(vcodec_core*c){
+	if(!fake.quiesces++)fake.running_at_quiesce=c->hfi.running;
+}
+static void fake_unload(vcodec_core*c){(void)c;fake.unloads++;}
+static uint64_t fake_now(void){return fake.now;}
+
+/* Power, queues, VPU boot and HFI are the real ones; only the PAS boot is faked. */
+static const vcodec_core_steps steps={
+	.firmware_load=fake_load,
+	.firmware_unload=fake_unload,
+	.irq_quiesce=fake_quiesce,
+	.hfi_free=fake_free,
+	.now_ms=fake_now,
+};
+
+static bool capture(log_level level,const char*str,size_t length,void*data){
+	(void)length;(void)data;
+	if(!strstr(str,DEVICE_ID))return true;
+	if(level==LOG_INFO&&strstr(str,"ready"))fake.ready++;
+	if(level!=LOG_WARNING)return true;
+	fake.warnings++;
+	if(strstr(str,"missing"))fake.missing++;
+	if(strstr(str,"system error"))fake.sys_error_lines++;
+	if(strstr(str,"recovered"))fake.recovered++;
+	return true;
+}
+
+static bool open_core(void){
+	static const uint32_t ready[][2]={
+		{0xb0010,0xffffffffU},
+		{0xa004c,1},{0xd204c,1},
+		{0xe0004,1},{0xe0030,1},{0xb0060,1},
+		{0xe200c,BIT(24)},
+	};
+	memzero(&fake,sizeof(fake));
+	fake.now=1000;
+	for(size_t i=0;i<ARRAY_SIZE(ready);i++)*reg(ready[i][0])=ready[i][1];
+	if(!(core=calloc(1,sizeof(*core))))return false;
+	vcodec_core_init(core);
+	memzero(&dev,sizeof(dev));
+	strlcpy(dev.id,DEVICE_ID,sizeof(dev.id));
+	core->dev=&dev;
+	core->soc=g->soc;
+	core->platform.firmware=g->soc->firmware;
+	if(!(fw=vcodec_fakefw_create(core))){
+		free(core);
+		return false;
+	}
+	/* The fake firmware brought queue memory and its ops; the real VPU sequences drive it. */
+	fake.firmware=core->vpu;
+	core->vpu=g->soc->vpu;
+	core->io=&io;
+	core->steps=&steps;
+	core->hfi.timeout_ms=200;
+	return true;
+}
+
+static void close_core(void){
+	vcodec_core_stop(core);
+	vcodec_fakefw_destroy(fw);
+	free(core);
+	core=NULL;
+}
+
+static bool sent(uint32_t type){
+	for(unsigned i=0;i<vcodec_fakefw_count(fw);i++){
+		const vcodec_fakefw_cmd*c=vcodec_fakefw_cmd_at(fw,i);
+		if(c&&c->type==type)return true;
+	}
+	return false;
+}
+
+static void ready_tests(void){
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts and is ON");
+	CHECK(fake.state_at_load==VCODEC_CORE_BOOTING,"it is BOOTING before the firmware loads");
+	CHECK(core->powered&&fake.loads==1&&core->hfi.running,"powered, firmware loaded, transport running");
+	CHECK(*reg(g->ctrl_init)==1&&fake.doorbells>=1,"the VPU boot wrote CTRL_INIT and the doorbell rang");
+	CHECK(vcodec_fakefw_count(fw)&&vcodec_fakefw_cmd_at(fw,0)->type==g->init,"SYS_INIT is the first command");
+	CHECK(sent(g->version)&&!strcmp(core->fw_version,VCODEC_FAKEFW_VERSION),"the image version is asked and stored");
+	CHECK(!fake.warnings&&fake.ready==1&&!core->sys_errors,"one ready line, no WARN, no system error");
+	CHECK(core->hfi.stats.irqs>=1&&core->hfi.stats.msgs>=2,"the answers came through the interrupt status");
+	fake.quiesces=0;
+	fake.frees=0;
+	vcodec_core_stop(core);
+	CHECK(core->state==VCODEC_CORE_OFF&&!core->hfi.running&&!core->powered&&fake.unloads==1,
+		"stop closes the transport, unloads and powers off");
+	CHECK(fake.frees==1&&fake.halted_at_free,"the queue memory goes only once the VPU is halted");
+	CHECK(fake.quiesces&&fake.running_at_quiesce,"the interrupt is quiesced before the transport closes");
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&!fake.warnings,"a second start works the same");
+	close_core();
+}
+
+static void missing_tests(void){
+	unsigned commands;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	fake.load_error=ENOENT;
+	CHECK(vcodec_core_start(core)==ENOENT&&core->state==VCODEC_CORE_FAILED,"missing firmware fails the start");
+	CHECK(fake.warnings==1&&fake.missing==1,"with one WARN naming the image");
+	CHECK(!core->hfi.running&&!core->powered&&!vcodec_fakefw_count(fw),"nothing reached the transport, power is off");
+	commands=vcodec_fakefw_count(fw);
+	fake.now=core->retry_at_ms;
+	CHECK(vcodec_core_start(core)==ENOENT&&fake.warnings==1&&vcodec_fakefw_count(fw)==commands,"the retry is silent");
+	fake.load_error=0;
+	fake.now=core->retry_at_ms;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.warnings==2&&fake.recovered==1,
+		"the image arriving recovers with one more WARN");
+	close_core();
+}
+
+static void timeout_tests(void){
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	core->hfi.timeout_ms=50;
+	vcodec_fakefw_expect(fw,g->init,VCODEC_FAKEFW_DROP,1);
+	CHECK(vcodec_core_start(core)==ETIMEDOUT&&core->state==VCODEC_CORE_FAILED,"an unanswered SYS_INIT fails the start");
+	CHECK(fake.warnings==1&&!fake.sys_error_lines&&!core->sys_errors,"one WARN; a timeout is no system error");
+	CHECK(!core->hfi.running&&!core->powered&&fake.unloads==1,"the transport closed, firmware unloaded, power off");
+	CHECK(fake.frees==1&&fake.halted_at_free,"a start that unwinds frees the queue memory after the halt too");
+	fake.now=core->retry_at_ms;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.recovered==1&&fake.warnings==2,
+		"the next start is answered and recovers");
+	close_core();
+}
+
+static void sys_error_tests(vcodec_fakefw_action action,int error,const char*what){
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	vcodec_fakefw_expect(fw,g->init,action,1);
+	CHECK(vcodec_core_start(core)==ESHUTDOWN&&core->state==VCODEC_CORE_FAILED&&core->error==error,what);
+	CHECK(core->sys_errors==1&&fake.warnings==1&&fake.sys_error_lines==1,
+		"one system error, one WARN for it, none for the failed start");
+	CHECK(!core->hfi.running&&!core->powered&&fake.unloads==1,"the start unwinds after the system error");
+	fake.now=core->retry_at_ms;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.warnings==2&&fake.recovered==1,
+		"a later start brings the transport back and recovers once");
+	/* Review I2: a runtime system error takes the core down before it shows FAILED. */
+	fake.quiesces=0;
+	fake.frees=0;
+	vcodec_core_sys_error(core,EIO);
+	CHECK(core->state==VCODEC_CORE_RECOVERING||core->state==VCODEC_CORE_FAILED,"a system error while ON stops the core");
+	CHECK(vcodec_core_start(core)==EAGAIN,"no start while it goes down, nor before the backoff");
+	flush_work(&core->fail_work);
+	CHECK(core->state==VCODEC_CORE_FAILED&&fake.warnings==3&&fake.sys_error_lines==2,
+		"then it is FAILED, with one WARN");
+	CHECK(!core->hfi.running&&!core->powered&&fake.unloads==2&&fake.quiesces&&fake.running_at_quiesce,
+		"interrupt, transport, firmware and power all went down, the interrupt first");
+	CHECK(fake.frees==1&&fake.halted_at_free,"and the queue memory after the halt");
+	fake.now=core->retry_at_ms;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.recovered==2&&core->hfi.running,
+		"the retry boots it again");
+	vcodec_core_stop(core);
+	CHECK(core->state==VCODEC_CORE_OFF&&!core->hfi.running&&!core->powered&&fake.unloads==3,
+		"and a stop (remove) leaves nothing running");
+	close_core();
+}
+
+static int vcodec_start_selftest(void){
+	log_backend*backend;
+	passed=failed=0;
+	if(!(backend=log_register_flush_cb_no_replay("vcodec-start-test",LOG_INFO,capture,NULL))){
+		log_error("FAIL: capture the log");
+		return EIO;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(gens);i++){
+		g=&gens[i];
+		ready_tests();
+		missing_tests();
+		timeout_tests();
+		sys_error_tests(VCODEC_FAKEFW_SYS_ERROR,EIO,"a system error packet during SYS_INIT fails the start");
+		sys_error_tests(VCODEC_FAKEFW_WATCHDOG,ETIMEDOUT,"a watchdog during SYS_INIT fails the start");
+	}
+	(void)log_unregister_flush_cb(backend);
+	log_info("vcodec start: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_vcodec_start,"qcom-vcodec-start","Qualcomm video codec core start against the fake firmware",
+	vcodec_start_selftest,SELFTEST_DEFAULT);

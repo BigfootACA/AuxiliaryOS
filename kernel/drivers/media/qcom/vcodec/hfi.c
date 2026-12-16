@@ -70,8 +70,9 @@ void vcodec_hfi_sys_error(vcodec_core*core,int error){
 	hfi=&core->hfi;
 	/* The first error wins; the queues are not trusted again until a reset (design §8). */
 	if(!__atomic_compare_exchange_n(&hfi->error,&none,error,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
-	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
+	/* The core is FAILED before a waiter wakes, so a start in progress sees it. */
 	vcodec_core_sys_error(core,error);
+	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
 }
 
 void vcodec_hfi_fail_session(vcodec_core*core,uint32_t session_id,int error){
@@ -304,7 +305,8 @@ static void hfi_work(work_struct*work){
 
 void vcodec_hfi_irq(vcodec_core*core){
 	uint32_t status;
-	if(!core||!core->hfi.running)return;
+	/* Read once: deinit clears it only after the interrupt handler is gone (core.c irq_quiesce). */
+	if(!core||!__atomic_load_n(&core->hfi.running,__ATOMIC_ACQUIRE))return;
 	status=core->vpu&&core->vpu->irq_status?core->vpu->irq_status(core):VCODEC_IRQ_MSG;
 	if(!status)return;
 	__atomic_or_fetch(&core->hfi.irq,status,__ATOMIC_ACQ_REL);
@@ -342,7 +344,8 @@ int vcodec_hfi_init(vcodec_core*core){
 	if(!hfi->timeout_ms)hfi->timeout_ms=VCODEC_HFI_TIMEOUT_MS;
 	INIT_WORK(&hfi->work,hfi_work);
 	if(!(hfi->wq=alloc_ordered_workqueue("qcom-vcodec-hfi",WQ_HIGHPRI)))return ENOMEM;
-	hfi->running=true;
+	/* Published after the workqueue it guards. */
+	__atomic_store_n(&hfi->running,true,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -350,7 +353,8 @@ void vcodec_hfi_deinit(vcodec_core*core){
 	vcodec_hfi*hfi;
 	if(!core||!core->hfi.running)return;
 	hfi=&core->hfi;
-	hfi->running=false;
+	/* The core quiesced the interrupt first; a kick or a flush now sees it stopped. */
+	__atomic_store_n(&hfi->running,false,__ATOMIC_RELEASE);
 	cancel_work_sync(&hfi->work);
 	destroy_workqueue(hfi->wq);
 	hfi->wq=NULL;

@@ -4,10 +4,14 @@
  * Probe takes the resources, the firmware region and the interrupt, then
  * brings the core up: power, firmware, HFI queues and transport, VPU boot,
  * SYS_INIT and the image version, and the core is ON. A start that fails
- * leaves the device registered in FAILED (D4): one WARN when it enters
- * FAILED and one when it leaves; the retries between are silent and wait
- * out a backoff from 1 s doubling to 60 s, checked on demand, never polled.
- * The media device and its State property are work package D, recovery F.
+ * leaves the device registered in FAILED (D4); so does a firmware system
+ * error, once a work item has taken the interrupt, the transport, the
+ * firmware and power down. core->lock serialises those transitions, and
+ * the state is only read or written under state_lock, as the HFI worker
+ * reports system errors. Either way one WARN marks entering FAILED and one leaving it; the
+ * retries between are silent and wait out a backoff from 1 s doubling to
+ * 60 s, checked on demand, never polled. The media device and its State
+ * property are work package D, recovery is F.
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>
@@ -64,13 +68,22 @@ static int do_hfi_open(vcodec_core*core){
 	return r;
 }
 
+/* The host side of the transport stops; the memory the VPU reads stays until it is halted. */
 static void do_hfi_close(vcodec_core*core){
 	if(core->steps&&core->steps->hfi_close){
 		core->steps->hfi_close(core);
 		return;
 	}
 	vcodec_hfi_deinit(core);
-	vcodec_hfi_memory_put(core);
+}
+
+/* After the VPU is halted (firmware unloaded, power off): its queue memory can go. */
+static void do_hfi_free(vcodec_core*core){
+	if(core->steps&&core->steps->hfi_free){
+		core->steps->hfi_free(core);
+		return;
+	}
+	if(!core->steps||!core->steps->hfi_open)vcodec_hfi_memory_put(core);
 }
 
 static int do_boot(vcodec_core*core){
@@ -94,84 +107,234 @@ static const char*firmware_name(vcodec_core*core){
 	return core->platform.firmware?:core->soc->firmware;
 }
 
-void vcodec_core_fail(vcodec_core*core,int error){
-	if(!core||!core->soc)return;
-	if(core->state!=VCODEC_CORE_FAILED){
-		core->backoff_ms=RETRY_FIRST_MS;
-		if(error==ENOENT||error==ENOTDIR)
-			dev_warn(core->dev,"%s video codec unavailable: firmware %s missing",core->soc->name,firmware_name(core));
-		else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
-	}else core->backoff_ms=MIN(core->backoff_ms*2U,RETRY_MAX_MS);
+/* The state is written under its lock: the HFI worker writes it too. */
+static void set_state(vcodec_core*core,vcodec_core_state state){
+	uintn_t flags=spinlock_lock_irqsave(&core->state_lock);
+	core->state=state;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+}
+
+/*
+ * The one way into FAILED: true when the core enters it now (the caller
+ * then logs its one WARN), false when it already was FAILED (silent, the
+ * backoff doubles).
+ */
+static bool enter_failed(vcodec_core*core,int error){
+	bool entering;
+	uintn_t flags=spinlock_lock_irqsave(&core->state_lock);
+	entering=core->state!=VCODEC_CORE_FAILED;
+	core->backoff_ms=entering?RETRY_FIRST_MS:MIN(core->backoff_ms*2U,RETRY_MAX_MS);
 	core->state=VCODEC_CORE_FAILED;
 	core->error=error;
 	core->retry_at_ms=now_ms(core)+core->backoff_ms;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	return entering;
 }
 
-void vcodec_core_sys_error(vcodec_core*core,int error){
-	if(!core)return;
-	core->sys_errors++;
-	/* One line per error; the SFR dump and the recovery come with work package F (design §8). */
+void vcodec_core_fail(vcodec_core*core,int error){
+	if(!core||!core->soc||!enter_failed(core,error))return;
+	if(error==ENOENT||error==ENOTDIR)
+		dev_warn(core->dev,"%s video codec unavailable: firmware %s missing",core->soc->name,firmware_name(core));
+	else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
+}
+
+static void sys_error_line(vcodec_core*core,int error){
 	if(core->dev)dev_warn(core->dev,"firmware system error %d: video codec stopped",error);
-	if(core->media)media_device_fail(core->media,ESHUTDOWN);
-	vcodec_core_fail(core,error);
-}
-
-int vcodec_core_start(vcodec_core*core){
-	bool was_failed;
-	int r;
-	if(!core||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
-	switch(core->state){
-		case VCODEC_CORE_BOOTING:
-		case VCODEC_CORE_ON:
-		case VCODEC_CORE_COLLAPSED:return 0;
-		case VCODEC_CORE_RECOVERING:return EAGAIN;
-		default:break;
-	}
-	was_failed=core->state==VCODEC_CORE_FAILED;
-	if(was_failed&&now_ms(core)<core->retry_at_ms)return EAGAIN;
-	if((r=do_power_on(core)))goto fail;
-	if((r=do_firmware_load(core)))goto power_off;
-	if((r=do_hfi_open(core)))goto unload;
-	if((r=do_boot(core))||(r=do_sys_init(core)))goto close;
-	if(was_failed)dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
-	core->error=0,core->backoff_ms=0,core->retry_at_ms=0;
-	core->state=VCODEC_CORE_ON;
-	dev_info(core->dev,"%s video codec ready: firmware %s, %s",core->soc->name,firmware_name(core),
-		core->fw_version[0]?core->fw_version:"version unknown");
-	return 0;
-close:
-	do_hfi_close(core);
-unload:
-	do_firmware_unload(core);
-power_off:
-	do_power_off(core);
-fail:
-	if(r==EPROBE_DEFER){
-		/* Not a failure of the codec: storage or a provider is not there yet. */
-		if(!was_failed)core->state=VCODEC_CORE_OFF;
-		return r;
-	}
-	vcodec_core_fail(core,r);
-	return r;
-}
-
-void vcodec_core_stop(vcodec_core*core){
-	if(!core)return;
-	if(core->state!=VCODEC_CORE_OFF&&core->state!=VCODEC_CORE_FAILED){
-		do_hfi_close(core);
-		do_firmware_unload(core);
-		do_power_off(core);
-	}
-	core->state=VCODEC_CORE_OFF;
 }
 
 /* The transport takes the interrupt once it runs; before, a powered VPU only has it cleared. */
 static bool vcodec_irq(unsigned irq,void*arg){
 	vcodec_core*core=arg;
 	(void)irq;
-	if(core->hfi.running)vcodec_hfi_irq(core);
+	if(__atomic_load_n(&core->hfi.running,__ATOMIC_ACQUIRE))vcodec_hfi_irq(core);
 	else if(core->powered)(void)core->vpu->irq_status(core);
 	return true;
+}
+
+/* The handler is registered while the core is started, from before power on. */
+static int irq_activate(vcodec_core*core){
+	int r;
+	if(!core->irq_valid||core->irq_active)return 0;
+	if((r=irq_register(core->irq,vcodec_irq,core,"qcom-vcodec")))return r;
+	if((r=irq_set_type(core->irq,(irq_type)core->irq_flow))){
+		(void)irq_unregister_handler(core->irq,vcodec_irq,core);
+		return r;
+	}
+	core->irq_active=true;
+	irq_enable(core->irq);
+	return 0;
+}
+
+/*
+ * Before the transport and its workqueue go: no handler may run, or be
+ * running, that could queue work on them. Unregistering waits for one
+ * that is (irq_unregister_handler synchronises with its dispatch).
+ */
+static void irq_quiesce(vcodec_core*core){
+	if(core->steps&&core->steps->irq_quiesce){
+		core->steps->irq_quiesce(core);
+		return;
+	}
+	if(!core->irq_active)return;
+	irq_disable(core->irq);
+	(void)irq_unregister_handler(core->irq,vcodec_irq,core);
+	core->irq_active=false;
+}
+
+/* A started core down in order: interrupt, transport, firmware, power. Under core->lock. */
+static void teardown(vcodec_core*core){
+	irq_quiesce(core);
+	do_hfi_close(core);
+	do_firmware_unload(core);
+	do_power_off(core);
+	do_hfi_free(core);
+	core->live=false;
+}
+
+/* A runtime system error: everything down, then FAILED with its one WARN. */
+static void fail_work(work_struct*work){
+	vcodec_core*core=container_of(work,vcodec_core,fail_work);
+	int error;
+	uintn_t flags;
+	mutex_lock(&core->lock);
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	error=core->state==VCODEC_CORE_RECOVERING&&core->live?core->error:0;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(error){
+		teardown(core);
+		if(enter_failed(core,error))sys_error_line(core,error);
+	}
+	mutex_unlock(&core->lock);
+}
+
+void vcodec_core_init(vcodec_core*core){
+	if(!core)return;
+	spinlock_init(&core->state_lock);
+	mutex_init(&core->lock,"vcodec-core");
+	INIT_WORK(&core->fail_work,fail_work);
+}
+
+void vcodec_core_sys_error(vcodec_core*core,int error){
+	bool warn=false,work=false,booting=false;
+	uintn_t flags;
+	if(!core)return;
+	__atomic_add_fetch(&core->sys_errors,1,__ATOMIC_RELAXED);
+	if(core->media)media_device_fail(core->media,ESHUTDOWN);
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	switch(core->state){
+		case VCODEC_CORE_BOOTING:
+			/* The start sees its waiters fail and unwinds; this is what it reports. */
+			if(!core->boot_error)core->boot_error=error,warn=true;
+			booting=true;
+			break;
+		case VCODEC_CORE_ON:case VCODEC_CORE_COLLAPSED:
+			if(core->live){
+				/* Not FAILED until the teardown is done: a start waits (EAGAIN). */
+				core->state=VCODEC_CORE_RECOVERING;
+				core->error=error;
+				work=true;
+				break;
+			}
+			/* fall through */
+		case VCODEC_CORE_OFF:
+			/* A transport run without the state machine (selftests): FAILED at once. */
+			warn=true;
+			break;
+		default:
+			break;
+	}
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(work){
+		queue_work(system_wq,&core->fail_work);
+		return;
+	}
+	if(!warn)return;
+	if(!booting&&!enter_failed(core,error))return;
+	/* The SFR dump and the recovery come with work package F (design §8). */
+	sys_error_line(core,error);
+}
+
+int vcodec_core_start(vcodec_core*core){
+	bool was_failed;
+	uintn_t flags;
+	int r=0;
+	if(!core||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
+	mutex_lock(&core->lock);
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	switch(core->state){
+		case VCODEC_CORE_ON:case VCODEC_CORE_COLLAPSED:r=-1;break;
+		case VCODEC_CORE_BOOTING:case VCODEC_CORE_RECOVERING:r=EAGAIN;break;
+		case VCODEC_CORE_FAILED:if(now_ms(core)<core->retry_at_ms)r=EAGAIN;break;
+		default:break;
+	}
+	was_failed=core->state==VCODEC_CORE_FAILED;
+	/* BOOTING before any side effect: a system error from here on is the start's to report. */
+	if(!r){
+		core->state=VCODEC_CORE_BOOTING;
+		core->boot_error=0;
+	}
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(r){
+		mutex_unlock(&core->lock);
+		return r<0?0:r;
+	}
+	if((r=irq_activate(core)))goto fail;
+	if((r=do_power_on(core)))goto irq_off;
+	if((r=do_firmware_load(core)))goto power_off;
+	if((r=do_hfi_open(core)))goto unload;
+	if((r=do_boot(core))||(r=do_sys_init(core)))goto close;
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	if(!(r=core->boot_error)){
+		core->error=0,core->backoff_ms=0,core->retry_at_ms=0;
+		core->state=VCODEC_CORE_ON;
+		core->live=true;
+	}
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(r)goto close;
+	if(was_failed)dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
+	dev_info(core->dev,"%s video codec ready: firmware %s, %s",core->soc->name,firmware_name(core),
+		core->fw_version[0]?core->fw_version:"version unknown");
+	mutex_unlock(&core->lock);
+	return 0;
+close:
+	/* The VPU may have booted: halt it before its queue memory goes. */
+	irq_quiesce(core);
+	do_hfi_close(core);
+	do_firmware_unload(core);
+	do_power_off(core);
+	do_hfi_free(core);
+	goto irq_off;
+unload:
+	do_firmware_unload(core);
+power_off:
+	do_power_off(core);
+irq_off:
+	irq_quiesce(core);
+fail:
+	if(r==EPROBE_DEFER){
+		/* Not a failure of the codec: storage or a provider is not there yet. */
+		set_state(core,was_failed?VCODEC_CORE_FAILED:VCODEC_CORE_OFF);
+		mutex_unlock(&core->lock);
+		return r;
+	}
+	/* A retry that fails again stays FAILED: silent, the backoff doubles. */
+	if(was_failed)set_state(core,VCODEC_CORE_FAILED);
+	if(core->boot_error){
+		/* A system error during this start said so already: FAILED with its error, silently. */
+		(void)enter_failed(core,core->boot_error);
+	}else vcodec_core_fail(core,r);
+	mutex_unlock(&core->lock);
+	return r;
+}
+
+void vcodec_core_stop(vcodec_core*core){
+	if(!core)return;
+	mutex_lock(&core->lock);
+	if(core->live)teardown(core);
+	set_state(core,VCODEC_CORE_OFF);
+	mutex_unlock(&core->lock);
+	/* A system error's teardown still queued finds the core stopped and does nothing. */
+	cancel_work_sync(&core->fail_work);
 }
 
 static int irq_get(vcodec_core*core){
@@ -179,21 +342,14 @@ static int irq_get(vcodec_core*core){
 	unsigned irq;
 	int r;
 	if((r=of_irq_get(&core->dev->of,0,&irq,&type)))return r;
-	if((r=irq_register(irq,vcodec_irq,core,"qcom-vcodec")))return r;
-	if((r=irq_set_type(irq,type))){
-		(void)irq_unregister_handler(irq,vcodec_irq,core);
-		return r;
-	}
 	core->irq=irq;
+	core->irq_flow=(unsigned)type;
 	core->irq_valid=true;
-	irq_enable(irq);
 	return 0;
 }
 
 static void irq_put(vcodec_core*core){
-	if(!core->irq_valid)return;
-	irq_disable(core->irq);
-	(void)irq_unregister_handler(core->irq,vcodec_irq,core);
+	irq_quiesce(core);
 	core->irq_valid=false;
 }
 
@@ -205,6 +361,7 @@ __attribute__((unused)) static int vcodec_probe(device*dev){
 	if(!core||!(tree=device_get_fdt(dev)))return ENODEV;
 	memzero(core,sizeof(*core));
 	core->dev=dev;
+	vcodec_core_init(core);
 	if((r=vcodec_of_parse(tree,dev->of.node,&core->platform)))return r;
 	if(!(core->soc=core->platform.soc)||!(core->vpu=core->soc->vpu))return ENODEV;
 	core->hfi_ops=core->soc->hfi==VCODEC_HFI_GEN1?&vcodec_hfi_gen1_ops:&vcodec_hfi_gen2_ops;

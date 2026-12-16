@@ -296,6 +296,8 @@ typedef struct vcodec_core_steps{
 	void(*hfi_close)(vcodec_core*core);
 	int(*boot)(vcodec_core*core);
 	int(*sys_init)(vcodec_core*core);	/* SYS_INIT and the image version */
+	void(*irq_quiesce)(vcodec_core*core);	/* in place of unregistering the handler */
+	void(*hfi_free)(vcodec_core*core);	/* in place of freeing the queue memory, once the VPU is halted */
 	uint64_t(*now_ms)(void);
 }vcodec_core_steps;
 
@@ -314,10 +316,15 @@ struct vcodec_core{
 	const vcodec_hfi_ops*hfi_ops;
 	uint8_t*regs;
 	size_t regs_size;
+	mutex lock;			/* serialises start, stop and the system error teardown */
+	spinlock state_lock;		/* state, error, backoff: read and written by callers and the HFI worker */
 	vcodec_core_state state;
 	int error;			/* errno behind VCODEC_CORE_FAILED */
+	int boot_error;			/* a system error while BOOTING, for the start to report */
 	uint64_t retry_at_ms;		/* FAILED: no new attempt before this */
 	uint32_t backoff_ms;
+	bool live;			/* started: power, firmware, transport and interrupt are up */
+	work_struct fail_work;		/* a runtime system error takes the core down here */
 	unsigned sys_errors;
 	char fw_version[128];
 	vcodec_fw_caps fw_caps;
@@ -330,7 +337,9 @@ struct vcodec_core{
 	size_t shared_bytes;		/* the whole allocation: the UC region the VPU is told */
 	bool queue_owned;		/* hfi-memory.c allocated queue_mem */
 	unsigned irq;
-	bool irq_valid;
+	unsigned irq_flow;		/* its irq_type */
+	bool irq_valid;			/* the device has one */
+	bool irq_active;		/* its handler is registered (while started) */
 	vcodec_hfi hfi;
 	struct media_device*media;
 	vcodec_resources*res;
@@ -402,10 +411,16 @@ extern void vcodec_buffers_free_internal(vcodec_inst*inst);
 /* inst.c (design §1, §7.2; work packages D and E) */
 extern const struct media_device_ops vcodec_media_ops;
 /* core.c (design §4.3, §7.1, §8) */
+/* Locks and the failure work of a zeroed core, before anything else touches it. */
+extern void vcodec_core_init(vcodec_core*core);
 extern int vcodec_core_start(vcodec_core*core);
 extern void vcodec_core_stop(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
-/* A system error the transport found; recovery is work package F. */
+/*
+ * A system error the transport found. While BOOTING the start reports it;
+ * a started core goes RECOVERING while fail_work takes the interrupt, the
+ * transport, the firmware and power down, then FAILED. Recovery is F.
+ */
 extern void vcodec_core_sys_error(vcodec_core*core,int error);
 
 /*

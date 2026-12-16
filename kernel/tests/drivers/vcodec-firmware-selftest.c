@@ -62,6 +62,7 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 
 static void setup(vcodec_core*core,device*dev){
 	memzero(core,sizeof(*core));
+	vcodec_core_init(core);
 	memzero(dev,sizeof(*dev));
 	strlcpy(dev->id,DEVICE_ID,sizeof(dev->id));
 	core->dev=dev;
