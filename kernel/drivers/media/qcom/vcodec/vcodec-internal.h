@@ -292,7 +292,10 @@ typedef struct vcodec_core_steps{
 	void(*power_off)(vcodec_core*core);
 	int(*firmware_load)(vcodec_core*core);
 	void(*firmware_unload)(vcodec_core*core);
+	int(*hfi_open)(vcodec_core*core);	/* queue memory and the transport */
+	void(*hfi_close)(vcodec_core*core);
 	int(*boot)(vcodec_core*core);
+	int(*sys_init)(vcodec_core*core);	/* SYS_INIT and the image version */
 	uint64_t(*now_ms)(void);
 }vcodec_core_steps;
 
@@ -323,6 +326,11 @@ struct vcodec_core{
 	size_t queue_size;
 	uint64_t queue_iova;		/* queue table, start of the firmware's UC region */
 	uint64_t sfr_iova;		/* 4 KiB subsystem failure reason buffer, 0 if none */
+	void*sfr_mem;			/* the same, as the CPU reads it after a failure */
+	size_t shared_bytes;		/* the whole allocation: the UC region the VPU is told */
+	bool queue_owned;		/* hfi-memory.c allocated queue_mem */
+	unsigned irq;
+	bool irq_valid;
 	vcodec_hfi hfi;
 	struct media_device*media;
 	vcodec_resources*res;
@@ -331,8 +339,6 @@ struct vcodec_core{
 	bool powered;
 	const vcodec_io*io;
 	const vcodec_core_steps*steps;
-	/* HFI SYS_INIT (gen1) or CMD_INIT (gen2), work package A; NULL stops after the VPU boot. */
-	int(*sys_init)(vcodec_core*core);
 };
 
 struct vcodec_inst{
@@ -401,6 +407,17 @@ extern void vcodec_core_stop(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
 /* A system error the transport found; recovery is work package F. */
 extern void vcodec_core_sys_error(vcodec_core*core,int error);
+
+/*
+ * hfi-memory.c: DMA memory for the queues and the SFR, unless queue_mem is
+ * already set (the selftests' fake firmware brings its own).
+ */
+extern int vcodec_hfi_memory_get(vcodec_core*core);
+extern void vcodec_hfi_memory_put(vcodec_core*core);
+/* Bytes to allocate: the whole UC region, whose start holds the queues (*queues bytes), then the SFR. */
+extern size_t vcodec_hfi_memory_size(const vcodec_soc*soc,size_t*queues);
+/* Lay out a zeroed SFR: its first word is its own size, as the firmware expects. */
+extern void vcodec_sfr_init(void*sfr);
 
 /*
  * hfi.c (design §5). init lays out queue_mem (queue_size bytes at

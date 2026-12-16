@@ -21,7 +21,7 @@
 
 typedef struct fw_fake{
 	int load_error,boot_error,init_error;
-	unsigned power_on,power_off,loads,unloads,boots,inits;
+	unsigned power_on,power_off,loads,unloads,opens,closes,boots,inits;
 	unsigned warnings,missing,recovered;
 	uint64_t now;
 }fw_fake;
@@ -33,6 +33,8 @@ static int fake_power_on(vcodec_core*core){(void)core;fake.power_on++;return 0;}
 static void fake_power_off(vcodec_core*core){(void)core;fake.power_off++;}
 static int fake_load(vcodec_core*core){(void)core;fake.loads++;return fake.load_error;}
 static void fake_unload(vcodec_core*core){(void)core;fake.unloads++;}
+static int fake_open(vcodec_core*core){(void)core;fake.opens++;return 0;}
+static void fake_close(vcodec_core*core){(void)core;fake.closes++;}
 static int fake_boot(vcodec_core*core){(void)core;fake.boots++;return fake.boot_error;}
 static int fake_init(vcodec_core*core){(void)core;fake.inits++;return fake.init_error;}
 static uint64_t fake_now(void){return fake.now;}
@@ -42,7 +44,10 @@ static const vcodec_core_steps steps={
 	.power_off=fake_power_off,
 	.firmware_load=fake_load,
 	.firmware_unload=fake_unload,
+	.hfi_open=fake_open,
+	.hfi_close=fake_close,
 	.boot=fake_boot,
+	.sys_init=fake_init,
 	.now_ms=fake_now,
 };
 
@@ -61,6 +66,8 @@ static void setup(vcodec_core*core,device*dev){
 	strlcpy(dev->id,DEVICE_ID,sizeof(dev->id));
 	core->dev=dev;
 	core->soc=&vcodec_soc_sm8750;
+	core->vpu=core->soc->vpu;
+	core->hfi_ops=&vcodec_hfi_gen2_ops;
 	core->platform.firmware="qcom/vpu/vpu35_p4.mbn";
 	core->steps=&steps;
 	memzero(&fake,sizeof(fake));
@@ -93,12 +100,12 @@ static void missing_tests(void){
 	CHECK(core.backoff_ms==60000&&core.state==VCODEC_CORE_FAILED,"the backoff stops doubling at 60 s");
 	CHECK(fake.warnings==1,"retries that still fail stay silent");
 	fake.load_error=0;
-	CHECK(!retry(&core)&&core.state==VCODEC_CORE_BOOTING&&!core.error&&!core.backoff_ms,
-		"the image arriving brings the core up to the VPU boot");
+	CHECK(!retry(&core)&&core.state==VCODEC_CORE_ON&&!core.error&&!core.backoff_ms&&fake.inits==1,
+		"the image arriving brings the core up through HFI init");
 	CHECK(fake.warnings==2&&fake.recovered==1,"leaving FAILED logs exactly one more WARN");
 	CHECK(!vcodec_core_start(&core)&&fake.boots==1,"a started core starts once");
 	vcodec_core_stop(&core);
-	CHECK(core.state==VCODEC_CORE_OFF&&fake.unloads==1,"stop unloads the image and powers off");
+	CHECK(core.state==VCODEC_CORE_OFF&&fake.unloads==1&&fake.closes==1,"stop closes HFI, unloads the image and powers off");
 	CHECK(!vcodec_core_start(&core)&&fake.warnings==2,"a normal start logs no WARN");
 }
 
@@ -125,19 +132,32 @@ static void boot_tests(void){
 	device dev;
 	setup(&core,&dev);
 	fake.boot_error=ETIMEDOUT;
-	CHECK(vcodec_core_start(&core)==ETIMEDOUT&&core.state==VCODEC_CORE_FAILED&&fake.unloads==1&&fake.power_off==1&&
+	CHECK(vcodec_core_start(&core)==ETIMEDOUT&&core.state==VCODEC_CORE_FAILED&&fake.closes==1&&fake.unloads==1&&fake.power_off==1&&
 		fake.warnings==1,"a VPU boot timeout unloads, powers off and fails once");
 	setup(&core,&dev);
-	core.sys_init=fake_init;
 	fake.init_error=ETIMEDOUT;
-	CHECK(vcodec_core_start(&core)==ETIMEDOUT&&fake.inits==1&&fake.unloads==1&&core.state==VCODEC_CORE_FAILED,
-		"an HFI init failure unwinds the firmware too");
+	CHECK(vcodec_core_start(&core)==ETIMEDOUT&&fake.inits==1&&fake.closes==1&&fake.unloads==1&&
+		core.state==VCODEC_CORE_FAILED,"an HFI init failure closes HFI and unwinds the firmware too");
 	fake.init_error=0;
 	CHECK(!retry(&core)&&core.state==VCODEC_CORE_ON&&fake.recovered==1,"with HFI init the core reaches ON");
 	vcodec_core_fail(&core,EIO);
 	CHECK(core.state==VCODEC_CORE_FAILED&&fake.warnings==3,"a later failure enters FAILED with one WARN again");
 	vcodec_core_fail(&core,EIO);
 	CHECK(fake.warnings==3,"failing again while FAILED is silent");
+}
+
+/* Review I4: the SFR says its size, and the whole UC region the VPU is told is backed. */
+static void shared_memory_tests(void){
+	static const vcodec_soc*const socs[]={&vcodec_soc_sdm845,&vcodec_soc_sm8750};
+	static uint32_t sfr[1024];
+	for(size_t i=0;i<ARRAY_SIZE(socs);i++){
+		size_t queues=0,bytes=vcodec_hfi_memory_size(socs[i],&queues);
+		size_t extra=socs[i]->hfi==VCODEC_HFI_GEN1?4096U:0U;
+		CHECK(bytes>=vcodec_uc_region_size(socs[i])&&queues+4096U+extra<=bytes,
+			"the allocation spans the advertised UC region: queues, SFR and on Venus the QDSS area");
+	}
+	vcodec_sfr_init(sfr);
+	CHECK(sfr[0]==4096U,"the SFR's first word is its size");
 }
 
 static int vcodec_firmware_selftest(void){
@@ -150,6 +170,7 @@ static int vcodec_firmware_selftest(void){
 	missing_tests();
 	bad_image_tests();
 	boot_tests();
+	shared_memory_tests();
 	(void)log_unregister_flush_cb(backend);
 	CHECK(vcodec_firmware_protect(NULL)==EINVAL,"no table, no content protection");
 	log_info("vcodec firmware: %u passed, %u failed",passed,failed);

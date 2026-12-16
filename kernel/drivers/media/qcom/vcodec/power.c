@@ -174,11 +174,11 @@ static int vote_icc(vcodec_core*core,bool on){
 int vcodec_power_on(vcodec_core*core){
 	uint64_t boot_hz;
 	int r;
-	if(!core||!core->soc||!core->soc->vpu)return EINVAL;
+	if(!core||!core->soc||!core->vpu)return EINVAL;
 	if(core->powered)return 0;
 	boot_hz=core->res&&core->res->opps.levels?UINT64_MAX:0;
 	if((r=vote_icc(core,true))||(r=apply_rate(core,boot_hz)))goto fail;
-	if((r=core->soc->vpu->power_on(core)))goto fail;
+	if((r=core->vpu->power_on(core)))goto fail;
 	core->powered=true;
 	return 0;
 fail:
@@ -191,7 +191,7 @@ fail:
 void vcodec_power_off(vcodec_core*core){
 	if(!core||!core->powered)return;
 	drop_rate(core);
-	core->soc->vpu->power_off(core);
+	core->vpu->power_off(core);
 	(void)vote_icc(core,false);
 	core->powered=false;
 }
