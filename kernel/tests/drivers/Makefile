@@ -221,6 +221,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sunxi-musb-irq-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipack-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-nop-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ulpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-usb-hs-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-gpio-role-selftest.c.o
