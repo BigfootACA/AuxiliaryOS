@@ -350,13 +350,9 @@ static int gen2_sys_power_collapse(vcodec_core*core){
 
 /* The version string, NULs and control bytes turned into spaces. */
 static void store_version(vcodec_core*core,const hfi2_packet*pkt){
-	size_t n,len;
-	const char*s=hfi2_payload(pkt,&n);
-	if(!s)return;
-	len=MIN(n,sizeof(core->fw_version)-1);
-	for(size_t i=0;i<len;i++)core->fw_version[i]=s[i]>=0x20&&s[i]<0x7f?s[i]:' ';
-	while(len&&core->fw_version[len-1]==' ')len--;
-	core->fw_version[len]=0;
+	size_t n;
+	const void*s=hfi2_payload(pkt,&n);
+	if(s)vcodec_hfi_store_version(core,s,n);
 }
 
 static int response_result(const hfi2_packet*pkt){
@@ -400,16 +396,10 @@ static int gen2_parse_msg(vcodec_core*core,const void*msg,size_t size){
 /* One debug packet as text: the header, one marker byte, then the line. */
 static const char*gen2_debug_text(void*pkt,size_t size){
 	const hfi2_debug_header*hdr=pkt;
-	char*text=(char*)pkt+sizeof(*hdr)+1;
-	size_t len;
 	if(size<=sizeof(*hdr)+1||hdr->size!=size)return NULL;
 	/* The transport's buffer has room past the packet for the terminator. */
 	((char*)pkt)[size]=0;
-	len=strlen(text);
-	while(len&&(text[len-1]=='\n'||text[len-1]=='\r'||text[len-1]==' '))len--;
-	text[len]=0;
-	for(size_t i=0;i<len;i++)if((unsigned char)text[i]<0x20||text[i]==0x7f)text[i]=' ';
-	return len?text:NULL;
+	return vcodec_hfi_clean_text((char*)pkt+sizeof(*hdr)+1);
 }
 
 /* Session side (design §6, §7.2): what the decode path sends. */

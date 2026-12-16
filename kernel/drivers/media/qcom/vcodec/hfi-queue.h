@@ -47,6 +47,8 @@ typedef struct vcodec_queue{
 	vcodec_qhdr*hdr;
 	uint32_t*ring;
 	uint32_t dwords;
+	bool rx_want;		/* its reader wants an interrupt per packet: not the debug queue */
+	bool flow;		/* gen1 flow control: rx_req and tx_req as Venus keeps them */
 }vcodec_queue;
 
 /* Bytes of shared memory a layout needs (table, three headers, three rings), page aligned. */
@@ -59,14 +61,16 @@ extern int vcodec_queue_init(const vcodec_queue_layout*layout,void*mem,size_t me
 	uint64_t iova,vcodec_queue q[VCODEC_QUEUES]);
 /*
  * Append one packet (its first dword is its byte size). Returns ENOSPC when
- * it does not fit now, EINVAL when it is malformed. *doorbell tells whether
+ * it does not fit now (gen1 then sets tx_req, for an interrupt once there
+ * is room), EINVAL when it is malformed. *doorbell tells whether
  * the reader must be interrupted; the new index is visible to the device
  * before this returns, so the doorbell may be rung right after.
  */
 extern int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 	const void*pkt,size_t bytes,bool*doorbell);
 /*
- * Take one packet into buf (cap bytes). ENOENT when empty; EPROTO when the
+ * Take one packet into buf (cap bytes), keeping the reader's interrupt
+ * request (rx_req) up to date. ENOENT when empty; EPROTO when the
  * indices or the size word are corrupt (nothing consumed); EMSGSIZE when it
  * is larger than cap (nothing consumed). A size that is not a multiple of 4
  * is copied as is and takes up whole dwords of the ring.
@@ -83,5 +87,7 @@ extern void vcodec_queue_trace(char step);
 #else
 static inline void vcodec_queue_trace(char step){(void)step;}
 #endif
+/* Whether the writer asked to be interrupted once the reader has made room (gen1). */
+extern bool vcodec_queue_tx_req(vcodec_queue*q);
 
 #endif

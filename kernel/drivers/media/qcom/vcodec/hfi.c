@@ -126,7 +126,10 @@ int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
 	mutex_lock(&hfi->send_lock);
 	r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
 	/* The queue write ends with a barrier, so the index is visible before the doorbell. */
-	if(!r&&doorbell)core->vpu->raise_doorbell(core);
+	if(!r&&doorbell){
+		vcodec_queue_trace('d');
+		core->vpu->raise_doorbell(core);
+	}
 	mutex_unlock(&hfi->send_lock);
 	if(r==EPROTO)vcodec_hfi_sys_error(core,EPROTO);
 	return r;
@@ -203,6 +206,27 @@ bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,
 	return found;
 }
 
+void vcodec_hfi_store_version(vcodec_core*core,const void*text,size_t bytes){
+	const char*s=text;
+	size_t len;
+	if(!core||!text)return;
+	len=MIN(bytes,sizeof(core->fw_version)-1);
+	/* NULs separate fields in some versions; they and control bytes become spaces. */
+	for(size_t i=0;i<len;i++)core->fw_version[i]=s[i]>=0x20&&s[i]<0x7f?s[i]:' ';
+	while(len&&core->fw_version[len-1]==' ')len--;
+	core->fw_version[len]=0;
+}
+
+const char*vcodec_hfi_clean_text(char*text){
+	size_t len;
+	if(!text)return NULL;
+	len=strlen(text);
+	while(len&&(text[len-1]=='\n'||text[len-1]=='\r'||text[len-1]==' '))len--;
+	text[len]=0;
+	for(size_t i=0;i<len;i++)if((unsigned char)text[i]<0x20||text[i]==0x7f)text[i]=' ';
+	return len?text:NULL;
+}
+
 /* Firmware debug lines: DEBUG level only, and at most HFI_DBG_LINES a second. */
 static void debug_line(vcodec_core*core,const char*text){
 	vcodec_hfi*hfi=&core->hfi;
@@ -221,6 +245,18 @@ static void debug_line(vcodec_core*core,const char*text){
 	hfi->dbg_lines++;
 	__atomic_add_fetch(&hfi->stats.dbg_logged,1,__ATOMIC_RELAXED);
 	hfi_debug(core,"firmware: %s",text);
+}
+
+/*
+ * Gen1: a firmware that found the message queue full set tx_req and waits for
+ * the doorbell once the host has read (Linux venus_iface_msgq_read).
+ */
+static void reader_doorbell(vcodec_core*core){
+	vcodec_hfi*hfi=&core->hfi;
+	if(!hfi->layout->doorbell_on_rx_req||!vcodec_queue_tx_req(&core->queues[VCODEC_QUEUE_MSG]))return;
+	mutex_lock(&hfi->send_lock);
+	core->vpu->raise_doorbell(core);
+	mutex_unlock(&hfi->send_lock);
 }
 
 /* Drain up to HFI_BATCH packets of one queue; true when some are left. */
@@ -244,6 +280,7 @@ static bool drain(vcodec_core*core,unsigned queue){
 			continue;
 		}
 		__atomic_add_fetch(&hfi->stats.msgs,1,__ATOMIC_RELAXED);
+		reader_doorbell(core);
 		if((r=core->hfi_ops->parse_msg(core,hfi->buf,bytes))){
 			vcodec_hfi_sys_error(core,r);
 			return false;

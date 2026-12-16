@@ -93,9 +93,18 @@ int vcodec_queue_init(const vcodec_queue_layout*layout,void*mem,size_t mem_size,
 		hdr->start_addr=(uint32_t)(iova+ring);
 		hdr->type=i|(VCODEC_QHDR_TYPE_V1<<16);
 		hdr->q_size=layout->queue_bytes/4;
-		/* The host reads messages and wants an interrupt for them. */
-		hdr->rx_req=i==VCODEC_QUEUE_MSG;
-		q[i]=(vcodec_queue){.hdr=hdr,.ring=(uint32_t*)((uint8_t*)mem+ring),.dwords=layout->queue_bytes/4};
+		/*
+		 * Venus and Iris defaults: each reader asks to be interrupted, the
+		 * debug queue's excepted, which the firmware fills only when it
+		 * must (venus_set_qhdr_defaults, iris_hfi_queue.c).
+		 */
+		hdr->rx_wm=1;
+		hdr->tx_wm=1;
+		hdr->rx_req=i!=VCODEC_QUEUE_DBG;
+		q[i]=(vcodec_queue){
+			.hdr=hdr,.ring=(uint32_t*)((uint8_t*)mem+ring),.dwords=layout->queue_bytes/4,
+			.rx_want=i!=VCODEC_QUEUE_DBG,.flow=layout->doorbell_on_rx_req,
+		};
 	}
 	/* The table and the headers are in memory before the VPU is pointed at them. */
 	queue_wmb();
@@ -117,7 +126,18 @@ int vcodec_queue_write(vcodec_queue*q,const vcodec_queue_layout*layout,
 	used=(wr+q->dwords-rd)%q->dwords;
 	/* One dword stays free so a full ring never looks empty. */
 	free_dw=q->dwords-1-used;
-	if(n>free_dw)return ENOSPC;
+	if(n>free_dw){
+		/* Gen1: the reader interrupts the writer once it made room (venus_write_queue). */
+		if(layout->doorbell_on_rx_req){
+			__atomic_store_n(&q->hdr->tx_req,1,__ATOMIC_RELAXED);
+			queue_wmb();
+		}
+		return ENOSPC;
+	}
+	if(layout->doorbell_on_rx_req&&__atomic_load_n(&q->hdr->tx_req,__ATOMIC_RELAXED)){
+		__atomic_store_n(&q->hdr->tx_req,0,__ATOMIC_RELAXED);
+		queue_wmb();
+	}
 	first=MIN(n,q->dwords-wr);
 	memcpy(q->ring+wr,src,first*4);
 	if(first<n)memcpy(q->ring,src+first,(n-first)*4);
@@ -142,7 +162,12 @@ int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	/* The writer's index before the payload it covers. */
 	queue_rmb();
 	if(rd>=q->dwords||wr>=q->dwords)return EPROTO;
-	if(rd==wr)return ENOENT;
+	if(rd==wr){
+		/* Empty: ask for an interrupt with the next packet. */
+		__atomic_store_n(&q->hdr->rx_req,q->rx_want,__ATOMIC_RELAXED);
+		queue_wmb();
+		return ENOENT;
+	}
 	avail=(wr+q->dwords-rd)%q->dwords;
 	/* The size word is read once; the copy below is what gets parsed. */
 	size=__atomic_load_n(&q->ring[rd],__ATOMIC_RELAXED);
@@ -157,9 +182,27 @@ int vcodec_queue_read(vcodec_queue*q,void*buf,size_t cap,size_t*bytes){
 	vcodec_queue_trace('c');
 	/* The copy is complete before the slots go back to the writer. */
 	queue_rmb();
-	__atomic_store_n(&q->hdr->read_idx,(rd+n)%q->dwords,__ATOMIC_RELAXED);
+	rd=(rd+n)%q->dwords;
+	__atomic_store_n(&q->hdr->read_idx,rd,__ATOMIC_RELAXED);
 	vcodec_queue_trace('x');
 	queue_wmb();
+	if(q->flow){
+		/* Gen1: no interrupt while packets remain, one for the next once empty (venus_read_queue). */
+		wr=__atomic_load_n(&q->hdr->write_idx,__ATOMIC_RELAXED);
+		queue_rmb();
+		__atomic_store_n(&q->hdr->rx_req,rd!=wr?0U:(uint32_t)q->rx_want,__ATOMIC_RELAXED);
+	}else{
+		__atomic_store_n(&q->hdr->rx_req,q->rx_want,__ATOMIC_RELAXED);
+	}
+	/* The request is in memory before the writer's tx_req is looked at. */
+	queue_mb();
 	*bytes=size;
 	return 0;
+}
+
+bool vcodec_queue_tx_req(vcodec_queue*q){
+	if(!q||!q->hdr)return false;
+	/* Ordered after the read_idx store of the read that made the room. */
+	queue_mb();
+	return __atomic_load_n(&q->hdr->tx_req,__ATOMIC_RELAXED)!=0;
 }

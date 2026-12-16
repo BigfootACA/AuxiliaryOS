@@ -151,7 +151,15 @@ typedef struct vcodec_hfi_ops{
 	const char*(*debug_text)(void*pkt,size_t size);
 }vcodec_hfi_ops;
 
+extern const vcodec_hfi_ops vcodec_hfi_gen1_ops;
 extern const vcodec_hfi_ops vcodec_hfi_gen2_ops;
+
+/* What the firmware said it supports at boot (gen1 sys init done); design §10. */
+typedef struct vcodec_fw_caps{
+	bool valid;
+	uint32_t dec_codecs,enc_codecs;		/* the generation's codec masks */
+	uint32_t max_sessions;
+}vcodec_fw_caps;
 
 struct vcodec_core{
 	device*dev;
@@ -166,6 +174,7 @@ struct vcodec_core{
 	int error;			/* errno behind VCODEC_CORE_FAILED */
 	unsigned sys_errors;
 	char fw_version[128];
+	vcodec_fw_caps fw_caps;
 	vcodec_queue queues[VCODEC_QUEUES];
 	void*queue_mem;
 	size_t queue_size;
@@ -234,5 +243,8 @@ extern void vcodec_hfi_irq(vcodec_core*core);
 extern void vcodec_hfi_kick(vcodec_core*core);
 /* Until a worker run already queued has finished. */
 extern void vcodec_hfi_flush(vcodec_core*core);
+/* For the packet layers: keep a firmware version string, and tidy a debug line in place. */
+extern void vcodec_hfi_store_version(vcodec_core*core,const void*text,size_t bytes);
+extern const char*vcodec_hfi_clean_text(char*text);
 
 #endif

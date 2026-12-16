@@ -45,8 +45,12 @@ static void order_tests(void){
 	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!strcmp(trace,"rpwim"),
 		"write: indices, rmb, payload, wmb, write index, mb before the doorbell");
 	ntrace=0;trace[0]=0;
-	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&!strcmp(trace,"rcrxw"),
-		"read: indices, rmb, copy, rmb, read index, wmb");
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&!strcmp(trace,"rcrxwrm"),
+		"read: indices, rmb, copy, rmb, read index, wmb; gen1: indices again, rmb, its request, mb");
+	q[0].hdr->tx_req=1;
+	ntrace=0;trace[0]=0;
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!strcmp(trace,"rwpwim"),
+		"gen1: a withdrawn tx_req is written out before the payload");
 	vcodec_queue_trace_hook=NULL;
 	free(mem);
 }
@@ -62,22 +66,32 @@ static void queue_tests(void){
 	CHECK(!vcodec_queue_init(&tiny_gen1,mem,size,0x100000000ULL-size,q),"queue memory ending at 4 GiB is accepted");
 	CHECK(!vcodec_queue_init(&tiny_gen1,mem,size,0x1000,q),"lay out a gen1 queue table");
 	CHECK(((uint32_t*)mem)[2]==24&&((uint32_t*)mem)[4]==3&&q[0].hdr->q_size==16&&
-		q[1].hdr->rx_req==1&&q[0].hdr->rx_req==0&&q[2].hdr->rx_req==0&&
-		q[1].hdr->start_addr==q[0].hdr->start_addr+64,"table, header sizes and the host's message request");
-	CHECK(vcodec_queue_read(&q[0],buf,sizeof(buf),&got)==ENOENT,"an empty queue reads ENOENT");
+		q[1].hdr->start_addr==q[0].hdr->start_addr+64,"table and header sizes");
+	/* Venus defaults: the command and message readers ask for interrupts, the debug one does not. */
+	CHECK(q[0].hdr->rx_req==1&&q[1].hdr->rx_req==1&&q[2].hdr->rx_req==0&&!q[0].hdr->tx_req&&
+		q[0].hdr->rx_wm==1&&q[0].hdr->tx_wm==1,"command and message queues start with rx_req set, debug without");
 	packet(a,5,100);
-	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!bell,"gen1 write without a reader request rings nothing");
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&bell,"so the first gen1 command rings the doorbell");
 	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&got==sizeof(a)&&!memcmp(buf,a,sizeof(a)),"read back what was written");
-	q[0].hdr->rx_req=1;
+	CHECK(vcodec_queue_read(&q[0],buf,sizeof(buf),&got)==ENOENT&&q[0].hdr->rx_req==1,
+		"an empty queue reads ENOENT, its reader asking for the next interrupt");
+	q[0].hdr->rx_req=0;
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!bell,"gen1 write without a reader request rings nothing");
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)&&!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&
+		!q[0].hdr->rx_req,"a gen1 reader leaving packets behind asks for no interrupt");
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&q[0].hdr->rx_req==1,"and asks again once it emptied the queue");
+	CHECK(vcodec_queue_read(&q[2],buf,sizeof(buf),&got)==ENOENT&&!q[2].hdr->rx_req,"the debug reader never asks");
 	packet(b,8,200);
-	/* write_idx is now 5: the second 8-dword packet wraps past dword 16 on the third write. */
 	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell)&&bell,"gen1 rings when the reader asked");
 	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&!memcmp(buf,b,sizeof(b)),"read the second packet");
 	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell),"write a packet across the end of the ring");
 	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&got==sizeof(b)&&!memcmp(buf,b,sizeof(b)),"a wrapped packet reads back whole");
 	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell),"fill: first packet");
-	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell)==ENOSPC,"one dword stays free, so a second 8-dword packet does not fit");
-	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got),"drain the full ring");
+	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell)==ENOSPC&&q[0].hdr->tx_req==1,
+		"one dword stays free, so a second 8-dword packet does not fit, and the writer asks to hear of room");
+	CHECK(!vcodec_queue_read(&q[0],buf,sizeof(buf),&got)&&vcodec_queue_tx_req(&q[0]),"drain the full ring; the request stands");
+	CHECK(!vcodec_queue_write(&q[0],&tiny_gen1,b,sizeof(b),&bell)&&!q[0].hdr->tx_req&&!vcodec_queue_read(&q[0],buf,sizeof(buf),&got),
+		"a write that fits withdraws it");
 	a[0]=16;
 	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,a,sizeof(a),&bell)==EINVAL,"a size word that disagrees is refused");
 	CHECK(vcodec_queue_write(&q[0],&tiny_gen1,a,6,&bell)==EINVAL,"a packet that is not whole dwords is refused");

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * In-memory firmware for the selftests (CONFIG_FULL_SELFTEST only): it
- * takes the HFI gen2 command queue when the doorbell rings, answers on the
- * message queue by a small script and raises the interrupt, so the
- * transport, the packet layer and the state machines run without a VPU.
+ * takes the command queue when the doorbell rings, answers on the message
+ * queue by a small script and raises the interrupt, so the transport, the
+ * packet layers and the state machines run without a VPU. It speaks the HFI
+ * generation of the core's SoC table; gen1 answers carry their error in the
+ * answer, so REFUSE sets it, and CORRUPT cuts the answer short.
  */
 #ifndef QCOM_VCODEC_FAKEFW_H
 #define QCOM_VCODEC_FAKEFW_H
@@ -23,7 +25,7 @@ typedef enum vcodec_fakefw_action{
 typedef struct vcodec_fakefw_cmd{
 	uint32_t session_id;	/* from the message header, or the CMD_OPEN payload */
 	uint32_t type,flags,port,payload_info,packet_id;
-	uint32_t arg[2];	/* first payload words */
+	uint32_t arg[2];	/* first payload words; gen1: after the session id, and for a property its id */
 }vcodec_fakefw_cmd;
 
 typedef struct vcodec_fakefw_stats{
@@ -41,8 +43,8 @@ typedef struct vcodec_fakefw vcodec_fakefw;
 #define VCODEC_FAKEFW_LOG 64U
 
 /*
- * Give core (soc set, nothing else) queue memory, fake vpu ops and the gen2
- * packet layer; vcodec_hfi_init() is left to the caller.
+ * Give core (soc set, nothing else) queue memory, fake vpu ops and the packet
+ * layer; vcodec_hfi_init() and then vpu->boot() are left to the caller.
  */
 extern vcodec_fakefw*vcodec_fakefw_create(vcodec_core*core);
 /* Stops the transport if it runs, then frees the queue memory. */

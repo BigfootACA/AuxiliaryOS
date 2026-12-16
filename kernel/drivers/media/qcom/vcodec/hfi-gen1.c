@@ -2,8 +2,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
-#include"vcodec.h"
-#include"hfi-queue.h"
+#include"vcodec-internal.h"
 #include"hfi-gen1.h"
 
 /* Fixed part of each message (venus hfi_msgs.h), whether it has a session header, where its error is. */
@@ -277,3 +276,125 @@ int hfi1_parse_caps(const void*data,size_t bytes,hfi1_caps*caps){
 	}
 	return 0;
 }
+
+/* Transport side (design §6): gen1 commands, and messages taken from the queue. */
+
+/* Send a command; with wait, until the message that answers it for session_id. */
+static int call(vcodec_core*core,uint32_t session_id,const void*cmd,bool wait){
+	const hfi1_pkt_hdr*hdr=cmd;
+	vcodec_hfi_wait w;
+	if(!wait)return vcodec_hfi_send(core,cmd,hdr->size);
+	/* Gen1 has no packet ids: an answer is matched by session and type. */
+	vcodec_hfi_wait_init(&w,session_id,hfi1_answer(hdr->type),VCODEC_PORT_ANY,0);
+	return vcodec_hfi_call(core,&w,cmd,hdr->size);
+}
+
+static int gen1_sys_init(vcodec_core*core){
+	static const uint32_t debug[]={HFI1_DEBUG_MSG_ERROR|HFI1_DEBUG_MSG_FATAL,HFI1_DEBUG_MODE_QUEUE};
+	static const uint32_t power_collapse=1;
+	uint32_t buf[16];
+	int r;
+	if((r=hfi1_cmd_sys_init(buf,sizeof(buf)))||(r=call(core,0,buf,true)))return r;
+	/* Defaults as Linux sets them; neither is answered. */
+	if((r=hfi1_cmd_property(buf,sizeof(buf),0,HFI1_PROPERTY_SYS_DEBUG_CONFIG,debug,ARRAY_SIZE(debug)))||
+	   (r=call(core,0,buf,false)))return r;
+	if((r=hfi1_cmd_property(buf,sizeof(buf),0,HFI1_PROPERTY_SYS_CODEC_POWER_PLANE_CTRL,&power_collapse,1)))return r;
+	return call(core,0,buf,false);
+}
+
+static int gen1_sys_image_version(vcodec_core*core){
+	uint32_t buf[8];
+	int r;
+	if((r=venus_hfi_image_version(buf,sizeof(buf),0,0)))return r;
+	return call(core,0,buf,true);
+}
+
+static int gen1_sys_power_collapse(vcodec_core*core){
+	uint32_t buf[4];
+	int r;
+	if((r=hfi1_cmd_sys_pc_prep(buf,sizeof(buf))))return r;
+	return call(core,0,buf,true);
+}
+
+/* Errors a session can carry on with (Linux venus event_session_error). */
+static bool benign(uint32_t error){
+	switch(error){
+		case HFI1_ERR_SESSION_INVALID_SCALE_FACTOR:case HFI1_ERR_SESSION_UNSUPPORT_BUFFERTYPE:
+		case HFI1_ERR_SESSION_UNSUPPORTED_SETTING:case HFI1_ERR_SESSION_UPSCALE_NOT_SUPPORTED:return true;
+		default:return false;
+	}
+}
+
+/*
+ * The capabilities SYS_INIT reports (design §10). A list that cannot be
+ * read is a firmware this driver does not understand: EPROTO, which the
+ * transport turns into a system error, never a boot on guessed tables.
+ */
+static int sys_init_done(vcodec_core*core,const uint32_t*msg,size_t size){
+	hfi1_caps caps;
+	int r;
+	/* hdr, error, num_properties, then the properties */
+	core->fw_caps.valid=false;
+	if(size<16)return EPROTO;
+	if((r=hfi1_parse_caps(msg+4,size-16,&caps)))return r==EINVAL?EPROTO:r;
+	core->fw_caps=(vcodec_fw_caps){
+		.valid=true,.dec_codecs=caps.dec_codecs,.enc_codecs=caps.enc_codecs,.max_sessions=caps.max_sessions,
+	};
+	return 0;
+}
+
+static int gen1_parse_msg(vcodec_core*core,const void*msg,size_t size){
+	const hfi1_pkt_hdr*hdr=msg;
+	vcodec_hfi_resp resp={.port=VCODEC_PORT_ANY,.pkt=msg,.size=size};
+	int r;
+	if((r=hfi1_check_msg(msg,size)))return r;
+	resp.type=hdr->type;
+	if(hfi1_msg_has_session(hdr->type))resp.session_id=((const hfi1_session_hdr*)msg)->session_id;
+	switch(hdr->type){
+		case HFI1_MSG_EVENT_NOTIFY:{
+			const hfi1_event*ev=msg;
+			if(ev->event_id==HFI1_EVENT_SYS_ERROR)return EIO;
+			if(ev->event_id==HFI1_EVENT_SESSION_ERROR&&!benign(ev->data1))
+				vcodec_hfi_fail_session(core,resp.session_id,EIO);
+			break;
+		}
+		case HFI1_MSG_SYS_INIT:
+			resp.result=hfi1_msg_error(msg,size)?EIO:0;
+			if(!resp.result&&(r=sys_init_done(core,msg,size)))return r;
+			vcodec_hfi_complete(core,&resp);
+			break;
+		case HFI1_MSG_SYS_PROPERTY_INFO:{
+			/* hdr, num_properties, property, then its data */
+			const uint32_t*w=msg;
+			resp.result=w[2]&&w[3]==HFI1_PROPERTY_SYS_IMAGE_VERSION&&size>16?0:EIO;
+			if(!resp.result)vcodec_hfi_store_version(core,w+4,size-16);
+			vcodec_hfi_complete(core,&resp);
+			break;
+		}
+		case HFI1_MSG_SYS_DEBUG:case HFI1_MSG_SYS_COV:case HFI1_MSG_SYS_IDLE:
+			break;
+		default:
+			resp.result=hfi1_msg_error(msg,size)?EIO:0;
+			vcodec_hfi_complete(core,&resp);
+			break;
+	}
+	if(resp.session_id)vcodec_hfi_session_msg(core,resp.session_id,msg,size);
+	return 0;
+}
+
+/* A debug packet's text, terminated in place; coverage packets have none. */
+static const char*gen1_debug_text(void*pkt,size_t size){
+	hfi1_debug_hdr*hdr=pkt;
+	char*text=(char*)pkt+sizeof(*hdr);
+	if(size<=sizeof(*hdr)||hdr->hdr.size!=size||hdr->hdr.type!=HFI1_MSG_SYS_DEBUG)return NULL;
+	((char*)pkt)[size]=0;
+	return vcodec_hfi_clean_text(text);
+}
+
+const vcodec_hfi_ops vcodec_hfi_gen1_ops={
+	.sys_init=gen1_sys_init,
+	.sys_image_version=gen1_sys_image_version,
+	.sys_power_collapse=gen1_sys_power_collapse,
+	.parse_msg=gen1_parse_msg,
+	.debug_text=gen1_debug_text,
+};
