@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Map a VHDX file on a mounted filesystem as a partition-scanned device-mapper
- * disk using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
+ * Map VHDX files on mounted filesystems as partition-scanned device-mapper
+ * disks using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
  */
 
 #include"vhdx.h"
 #include<ctype.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<getopt.h>
 #include<linux/dm-ioctl.h>
 #include<linux/fiemap.h>
 #include<stdbool.h>
@@ -15,12 +16,16 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<strings.h>
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
+#define SOURCE_DIR "/run/vhdmap"
+#define BOOT_SWITCH "vhdmap.scan=1"
+#define SCAN_DEFAULT_DEPTH 2U
 #define MAX_DM_TARGETS 4096U
 #define FIEMAP_BATCH 64U
 #define FIEMAP_REJECT_FLAGS ( \
@@ -47,6 +52,18 @@ typedef struct dm_builder{
 	size_t count;
 	size_t cap;
 }dm_builder;
+
+typedef struct map_options{
+	bool dry;
+}map_options;
+
+typedef struct scan_dirent64{
+	uint64_t ino;
+	int64_t off;
+	uint16_t reclen;
+	uint8_t type;
+	char name[];
+}scan_dirent64;
 
 static int load_fiemap(int fd,uint64_t file_size,file_extents*out){
 	memset(out,0,sizeof(*out));
@@ -129,8 +146,8 @@ static int map_block_cb(void*ctx,uint64_t virt_off,uint64_t file_off,uint64_t le
 			cur_v+=hole;cur_f+=hole;rem-=hole;
 			if(!rem)break;
 		}
-		uint64_t avail=e_end-cur_f;
-		uint64_t take=avail<rem?avail:rem;
+		uint64_t take=e_end-cur_f;
+		if(take>rem)take=rem;
 		int r=push_entry(b,cur_v/SECTOR_SIZE,take/SECTOR_SIZE,cur_f/SECTOR_SIZE,false);
 		if(r)return r;
 		cur_v+=take;cur_f+=take;rem-=take;
@@ -152,6 +169,7 @@ static void init_dm_header(struct dm_ioctl*io,size_t data_size,const char*name,u
 
 static size_t align8(size_t n){return (n+7U)&~7U;}
 
+/* Always read-only: the blocks belong to the filesystem the file is on. */
 static int dm_map_file(const char*label,int vhdx_fd,const dm_builder*b,
 	char*dm_name_out,size_t dm_name_size){
 	int ctl=open(DM_CTL_PATH,O_RDWR|O_CLOEXEC);
@@ -219,6 +237,47 @@ static int dm_map_file(const char*label,int vhdx_fd,const dm_builder*b,
 	return r;
 }
 
+static bool resolve_mount_source(const char*path,char*dev_out,size_t dev_size){
+	FILE*fp=fopen("/proc/mounts","r");
+	if(!fp)return false;
+	char line[512];
+	size_t best=0;
+	bool found=false;
+	while(fgets(line,sizeof(line),fp)){
+		char src[128],mnt[256],fstype[64],opts[128];
+		if(sscanf(line,"%127s %255s %63s %127s",src,mnt,fstype,opts)!=4)continue;
+		size_t mlen=strlen(mnt);
+		if(mlen<best)continue;
+		bool match=(mlen==1&&mnt[0]=='/')||
+			(!strncmp(path,mnt,mlen)&&(path[mlen]=='/'||path[mlen]==0));
+		if(match){
+			const char*base=strrchr(src,'/');
+			snprintf(dev_out,dev_size,"%s",base?base+1:src);
+			best=mlen;
+			found=true;
+		}
+	}
+	fclose(fp);
+	return found;
+}
+
+static void record_source(const char*disk,const char*path){
+	char dev[128]="vhdx";
+	(void)resolve_mount_source(path,dev,sizeof(dev));
+	(void)mkdir(SOURCE_DIR,0755);
+	char out_path[256];
+	snprintf(out_path,sizeof(out_path),"%s/%s",SOURCE_DIR,disk);
+	int fd=open(out_path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0){perror(out_path);return;}
+	char line[640];
+	int n=snprintf(line,sizeof(line),"%s %s\n",dev,path);
+	if(n>0){
+		size_t wr=(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1);
+		if(write(fd,line,wr)<0)perror(out_path);
+	}
+	close(fd);
+}
+
 static void derive_label(const char*path,char*out,size_t out_size){
 	const char*base=strrchr(path,'/');
 	base=base?base+1:path;
@@ -234,7 +293,7 @@ static void derive_label(const char*path,char*out,size_t out_size){
 	if(!out[0])snprintf(out,out_size,"vhdx");
 }
 
-static int map_one_vhdx(const char*path,const char*label_arg){
+static int map_one_vhdx(const char*path,const char*label_arg,const map_options*opt){
 	int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
 	if(fd<0){perror(path);return 1;}
 	struct stat st;
@@ -258,38 +317,158 @@ static int map_one_vhdx(const char*path,const char*label_arg){
 	r=vhdx_for_each_block(fd,&info,map_block_cb,&b);
 	free(ext.items);
 	if(r){
-		fprintf(stderr,"vhdmap: %s: block mapping failed: %s\n",path,strerror(r));
+		fprintf(stderr,"vhdmap: %s: block map failed: %s\n",path,strerror(r));
 		free(b.entries);close(fd);return 1;
 	}
 	char label[DM_NAME_LEN];
 	if(label_arg&&label_arg[0])snprintf(label,sizeof(label),"%s",label_arg);
 	else derive_label(path,label,sizeof(label));
+
+	if(opt&&opt->dry){
+		printf("vhdmap: dry-run %s -> %s (%zu targets, %llu MiB)\n",
+			path,label,b.count,(unsigned long long)(info.disk_size>>20));
+		free(b.entries);close(fd);return 0;
+	}
+
 	char dm_name[DM_NAME_LEN]={0};
 	r=dm_map_file(label,fd,&b,dm_name,sizeof(dm_name));
 	free(b.entries);
 	close(fd);
 	if(r){
-		fprintf(stderr,"vhdmap: %s: dm map failed: %s\n",path,strerror(r));
+		fprintf(stderr,"vhdmap: %s: dm create failed: %s\n",path,strerror(r));
 		return 1;
 	}
-	printf("/dev/%s\n",dm_name);
+	printf("created /dev/%s (%s)\n",dm_name,label);
+	record_source(dm_name,path);
 	return 0;
 }
 
+static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
+	unsigned*mapped,unsigned*failed){
+	int fd=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0)return;
+	uint8_t*buf=malloc(4096U);
+	if(!buf){close(fd);return;}
+	ssize_t len;
+	while((len=getdents64(fd,buf,4096U))>0){
+		for(ssize_t off=0;off<len;){
+			scan_dirent64*de=(scan_dirent64*)(buf+off);
+			if(!de->reclen)break;
+			off+=de->reclen;
+			if(!strcmp(de->name,".")||!strcmp(de->name,".."))continue;
+			char child[512];
+			int n=snprintf(child,sizeof(child),"%s%s%s",dir,
+				dir[0]&&dir[strlen(dir)-1]=='/'?"":"/",de->name);
+			if(n<0||(size_t)n>=sizeof(child))continue;
+			struct stat st;
+			if(lstat(child,&st)<0)continue;
+			if(S_ISDIR(st.st_mode)){
+				if(depth)scan_dir_tree(child,depth-1,opt,mapped,failed);
+			}else if(S_ISREG(st.st_mode)){
+				size_t nlen=strlen(de->name);
+				if(nlen>5&&!strncasecmp(de->name+nlen-5,".vhdx",5)){
+					printf("vhdmap: %s\n",child);
+					if(map_one_vhdx(child,NULL,opt))(*failed)++;
+					else (*mapped)++;
+				}
+			}
+		}
+	}
+	free(buf);
+	close(fd);
+}
+
+static bool mount_has_ro(const char*opts){
+	const char*p=opts;
+	while(p&&*p){
+		const char*c=strchr(p,',');
+		size_t l=c?(size_t)(c-p):strlen(p);
+		if(l==2&&!memcmp(p,"ro",2))return true;
+		p=c?c+1:NULL;
+	}
+	return false;
+}
+
+static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
+	unsigned mapped=0,failed=0;
+	if(dir&&dir[0]&&strcmp(dir,"/")){
+		scan_dir_tree(dir,depth,opt,&mapped,&failed);
+		printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
+		return failed?1:0;
+	}
+	FILE*fp=fopen("/proc/mounts","r");
+	if(!fp){perror("/proc/mounts");return 1;}
+	char line[512];
+	while(fgets(line,sizeof(line),fp)){
+		char src[128],mnt[256],fstype[64],opts[128];
+		if(sscanf(line,"%127s %255s %63s %127s",src,mnt,fstype,opts)!=4)continue;
+		if(strcmp(fstype,"f2fs")&&strcmp(fstype,"android_data"))continue;
+		if(!mount_has_ro(opts))continue;
+		scan_dir_tree(mnt,depth,opt,&mapped,&failed);
+	}
+	fclose(fp);
+	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
+	return failed?1:0;
+}
+
+/* Whether word is one of the kernel command line's words. */
+static bool cmdline_has(const char*word){
+	char*line=malloc(8192U);
+	bool found=false;
+	if(!line)return false;
+	int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
+	ssize_t n=fd<0?-1:read(fd,line,8191U);
+	if(fd>=0)close(fd);
+	if(n>0){
+		char*save=NULL;
+		line[n]=0;
+		for(char*at=strtok_r(line," \t\n",&save);at&&!found;at=strtok_r(NULL," \t\n",&save))
+			found=!strcmp(at,word);
+	}
+	free(line);
+	return found;
+}
+
+static void usage(void){
+	puts("Usage: vhdmap [OPTION]... FILE");
+	puts("       vhdmap --scan[=DIR] [--depth N] [OPTION]...");
+	puts("  -s, --scan[=DIR]  scan read-only f2fs mounts or DIR for *.vhdx");
+	puts("  -d, --depth N     directory levels below DIR to scan (default 2)");
+	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
+	puts("  -l, --label NAME  dm device name (default: file basename)");
+	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
+	puts("  -h, --help        show this help");
+}
+
 int main(int argc,char**argv){
-	if(argc==3&&!strcmp(argv[1],"--remove")){
-		int ctl=open(DM_CTL_PATH,O_RDWR|O_CLOEXEC);
-		if(ctl<0){perror(DM_CTL_PATH);return 1;}
-		struct dm_ioctl io;
-		init_dm_header(&io,sizeof(io),argv[2],0);
-		int r=ioctl(ctl,DM_DEV_REMOVE,&io)<0?errno:0;
-		close(ctl);
-		if(r){fprintf(stderr,"vhdmap: remove %s: %s\n",argv[2],strerror(r));return 1;}
-		return 0;
+	static const struct option options[]={
+		{"scan",optional_argument,NULL,'s'},
+		{"depth",required_argument,NULL,'d'},
+		{"dry-run",no_argument,NULL,'n'},
+		{"label",required_argument,NULL,'l'},
+		{"boot",no_argument,NULL,'b'},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	map_options opt={0};
+	const char*label=NULL,*scan_dir=NULL;
+	unsigned depth=SCAN_DEFAULT_DEPTH;
+	bool boot=false;
+	int c;
+	while((c=getopt_long(argc,argv,"s::d:nl:bh",options,NULL))!=-1)switch(c){
+		case 's':scan_dir=optarg?optarg:"/";break;
+		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
+		case 'n':opt.dry=true;break;
+		case 'l':label=optarg;break;
+		case 'b':boot=true;break;
+		case 'h':usage();return 0;
+		default:usage();return 2;
 	}
-	if(argc<2){
-		fprintf(stderr,"usage: vhdmap <file.vhdx> [label] | vhdmap --remove <name>\n");
-		return 2;
+	if(scan_dir){
+		if(argc!=optind){usage();return 2;}
+		if(boot&&!cmdline_has(BOOT_SWITCH))return 0;
+		return scan_mounts(scan_dir,depth,&opt);
 	}
-	return map_one_vhdx(argv[1],argc>=3?argv[2]:NULL);
+	if(argc-optind!=1){usage();return 2;}
+	return map_one_vhdx(argv[optind],label,&opt);
 }
