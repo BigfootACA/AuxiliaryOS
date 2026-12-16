@@ -182,19 +182,33 @@ fail:
 	return r;
 }
 
-int qcom_sdhci_crypto_release(qcom_sdhci *sdhci)
+int qcom_sdhci_crypto_quiesce(qcom_sdhci *sdhci)
 {
 	uintn_t flags;
-	int r;
+	bool busy=false;
 
 	if (!sdhci)
 		return 0;
 	flags=spinlock_lock_irqsave(&sdhci->lock);
-	if(sdhci->crypto_owner){
-		spinlock_unlock_irqrestore(&sdhci->lock,flags);
-		return EBUSY;
-	}
+	if(sdhci->crypto_owner)busy=true;
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	if(sdhci->crypto_initialized){
+		int r=mutex_lock(&sdhci->crypto.lock);
+		if(r)return r;
+		if(sdhci->crypto.active_users||sdhci->crypto.destroying||
+			sdhci->crypto.poisoned)busy=true;
+		mutex_unlock(&sdhci->crypto.lock);
+	}
+	return busy?EBUSY:0;
+}
+
+int qcom_sdhci_crypto_release(qcom_sdhci *sdhci)
+{
+	int r;
+
+	if (!sdhci)
+		return 0;
+	if((r=qcom_sdhci_crypto_quiesce(sdhci))!=0)return r;
 	if (sdhci->crypto_initialized) {
 		r = blk_crypto_profile_destroy(&sdhci->crypto);
 		if (r)

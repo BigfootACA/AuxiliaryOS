@@ -201,10 +201,11 @@ int qcom_sdhci_release(qcom_sdhci *sdhci)
 				return EBUSY;
 		}
 	}
+	if ((r=qcom_sdhci_cqe_quiesce(sdhci))!=0)
+		return r;
 	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
 		return r;
-	if ((r=qcom_sdhci_cqe_release(sdhci))!=0)
-		return r;
+	qcom_sdhci_cqe_free(sdhci);
 	if (sdhci->hc_irq_registered) {
 		irq_disable(sdhci->hc_irq);
 		(void)irq_unregister_handler(sdhci->hc_irq, qcom_sdhci_hc_irq,

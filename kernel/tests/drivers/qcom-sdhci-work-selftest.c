@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "sdhci-work-test"
 #include"../../drivers/storage/mmc/sdhci-msm/sdhci-msm.h"
+#include"../../drivers/soc/qcom/ice/qcom-ice.h"
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
@@ -541,6 +542,44 @@ static __attribute__((noinline)) void mmc_cancel_selftest(
 	#undef cancel_check
 }
 
+static __attribute__((noinline)) void mmc_early_wait_selftest(
+	unsigned*passed,unsigned*failed
+){
+	mmc_cancel_fixture fixture={0};
+	mmc_command command={.opcode=13};
+	completion ready;
+	int r,first,second;
+	#define early_check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s",what);}}while(0)
+	fixture.host=(mmc_host){
+		.name="mmc-early-wait-test",.dev=&fixture.dev,
+		.ops=&mmc_cancel_test_ops,.max_blk_size=512,
+		.max_blk_count=8,.max_req_size=4096,.bus_width=1,
+	};
+	spinlock_init(&fixture.host.lock);
+	fixture.host.registered=true;
+	fixture.complete_async=true;
+	completion_init(&ready,"mmc-ready-test");
+	complete(&ready);
+	sync_test_set_wait_unavailable(true);
+	first=wait_for_completion_timeout(&ready,10);
+	second=wait_for_completion_timeout(&ready,10);
+	r=mmc_send_cmd(&fixture.host,&command,NULL);
+	sync_test_set_wait_unavailable(false);
+	early_check(first==0&&second==ENOTSUP,
+		"check completion before reporting an unavailable timed wait");
+	early_check(r==ETIMEDOUT&&fixture.accepted!=NULL&&fixture.aborts==1&&
+		fixture.host.active_requests==1&&
+		!fixture.host.completing_requests,
+		"bound the early-boot wait and retain the live request");
+	if(fixture.accepted&&fixture.accepted->done)
+		fixture.accepted->done(fixture.accepted);
+	early_check(!fixture.host.active_requests&&
+		!fixture.host.completing_requests,
+		"complete the bounded early-boot request late");
+	fixture.host.registered=false;
+	#undef early_check
+}
+
 typedef struct mmc_crypto_owner_fixture{
 	qcom_sdhci sdhci;
 	uint8_t host_regs[0x300];
@@ -697,6 +736,203 @@ static void sdhci_cqe_test_write(cqhci_host*h,unsigned offset,uint32_t value){
 	mmio_write32(h->base+offset,value);
 }
 
+static void sdhci_cqe_halt_fail_write(
+	cqhci_host*h,unsigned offset,uint32_t value
+){
+	if(offset==CQHCI_CTL){
+		value&=~CQHCI_CTL_CLEAR_ALL_TASKS;
+		mmio_write32(h->base+offset,value);
+		return;
+	}
+	sdhci_cqe_test_write(h,offset,value);
+}
+
+static void sdhci_test_sdio_handler(mmc_host*host,void*arg){
+	(void)host;(void)arg;
+}
+
+typedef struct mmc_reserve_fixture{
+	qcom_sdhci sdhci;
+	uint8_t regs[0x100];
+	device dev;
+	mmc_host_ops ops;
+	completion entered,release;
+	void*caller;
+	unsigned prepares,finishes;
+	bool block,fail_request,bounce_owned;
+}mmc_reserve_fixture;
+
+typedef struct mmc_reserve_work{
+	mmc_host*host;
+	mmc_card*card;
+	uint8_t*buffer;
+	bool command;
+	int result;
+}mmc_reserve_work;
+
+static mmc_reserve_fixture*mmc_reserve_of(mmc_host*host){
+	qcom_sdhci*sdhci=container_of(host,qcom_sdhci,host);
+	return container_of(sdhci,mmc_reserve_fixture,sdhci);
+}
+
+static void mmc_reserve_before_submit(mmc_host*host,mmc_request*mrq){
+	mmc_reserve_fixture*fixture=mmc_reserve_of(host);
+	fixture->bounce_owned=mrq->data&&mrq->data->buf&&
+		mrq->data->buf!=fixture->caller;
+	if(!fixture->block)return;
+	fixture->block=false;
+	complete(&fixture->entered);
+	while(wait_for_completion(&fixture->release))task_yield();
+}
+
+static int mmc_reserve_request(mmc_host*host,mmc_request*request){
+	mmc_reserve_fixture*fixture=mmc_reserve_of(host);
+	if(fixture->fail_request)return EIO;
+	if(request->data&&request->data->buf)
+		memset(request->data->buf,0x5a,
+			request->data->blocks*request->data->blksz);
+	if(request->done)request->done(request);
+	return 0;
+}
+
+static int mmc_reserve_set_ios(
+	mmc_host*host,unsigned clock,unsigned width,bool power
+){
+	(void)host;(void)clock;(void)width;(void)power;
+	return 0;
+}
+
+static int mmc_reserve_hw_reset(mmc_host*host){
+	(void)host;
+	return 0;
+}
+
+static int mmc_reserve_crypto_prepare(mmc_host*host,mmc_request*request){
+	mmc_reserve_fixture*fixture=mmc_reserve_of(host);
+	(void)request;
+	fixture->prepares++;
+	return 0;
+}
+
+static void mmc_reserve_crypto_finish(
+	mmc_host*host,mmc_request*request,bool success
+){
+	mmc_reserve_fixture*fixture=mmc_reserve_of(host);
+	(void)request;(void)success;
+	fixture->finishes++;
+}
+
+static int mmc_reserve_worker_main(void*argument){
+	mmc_reserve_work*work=argument;
+	if(work->command){
+		mmc_command command={.opcode=13};
+		work->result=mmc_send_cmd(work->host,&command,NULL);
+	}else{
+		mmc_crypto_ctx crypto={
+			.valid=true,.data_unit_size=4096,.dun_bytes=4,
+		};
+		work->result=mmc_read_blocks_crypto(
+			work->card,0,1,work->buffer,&crypto);
+	}
+	return 0;
+}
+
+static __attribute__((noinline)) void mmc_reserve_removal_selftest(
+	unsigned*passed,unsigned*failed
+){
+	mmc_reserve_fixture*fixture=zalloc(sizeof(*fixture));
+	mmc_reserve_work work={0};
+	mmc_card card={0};
+	uint8_t buffer[512];
+	task*worker=NULL;
+	int code=0,r;
+	#define reserve_check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s",what);}}while(0)
+	if(!fixture){
+		reserve_check(false,"allocate the MMC reservation fixture");
+		return;
+	}
+	fixture->sdhci.base=fixture->regs;
+	fixture->sdhci.dev=&fixture->dev;
+	fixture->dev.data=&fixture->sdhci;
+	fixture->ops=(mmc_host_ops){
+		.request=mmc_reserve_request,
+		.set_ios=mmc_reserve_set_ios,
+		.hw_reset=mmc_reserve_hw_reset,
+		.crypto_prepare=mmc_reserve_crypto_prepare,
+		.crypto_finish=mmc_reserve_crypto_finish,
+	};
+	fixture->sdhci.host=(mmc_host){
+		.name="mmc-reserve-removal-test",
+		.dev=&fixture->dev,
+		.ops=&fixture->ops,
+		.max_blk_size=512,.max_blk_count=8,.max_req_size=4096,
+	};
+	completion_init(&fixture->entered,"mmc-reserve-entered");
+	completion_init(&fixture->release,"mmc-reserve-release");
+	spinlock_init(&fixture->sdhci.host.lock);
+	fixture->sdhci.host.registered=true;
+	fixture->sdhci.host.bus_width=1;
+	fixture->sdhci.host.test_before_submit=mmc_reserve_before_submit;
+	card.host=&fixture->sdhci.host,card.block_size=512;
+	fixture->caller=buffer,fixture->block=true;
+	work=(mmc_reserve_work){
+		.host=&fixture->sdhci.host,.card=&card,.buffer=buffer,
+	};
+	worker=task_create_kernel_ex("mmc-reserve-worker",
+		mmc_reserve_worker_main,&work,TASK_PRIORITY_DEFAULT,false);
+	reserve_check(worker&&!task_start(worker),
+		"start the reserved MMC request worker");
+	reserve_check(!selftest_wait_completion(&fixture->entered)&&
+		fixture->bounce_owned&&fixture->prepares==1&&
+		fixture->sdhci.host.reserved!=NULL,
+		"pause a reserved request with crypto and bounce prepared");
+	reserve_check(mmc_remove_host(&fixture->sdhci.host)==EBUSY,
+		"reject MMC host removal while a request is reserved");
+	reserve_check(mmc_close_host(&fixture->sdhci.host)==EBUSY,
+		"reject MMC close while a request is reserved");
+	reserve_check(mmc_set_ios(&fixture->sdhci.host,400000U,1U,true)==EBUSY,
+		"reject MMC set_ios while a request is reserved");
+	reserve_check(mmc_hw_reset(&fixture->sdhci.host)==EBUSY,
+		"reject MMC reset while a request is reserved");
+	reserve_check(mmc_host_check_idle(&fixture->sdhci.host)==EBUSY,
+		"report a reserved MMC host busy");
+	reserve_check(qcom_sdhci_remove(&fixture->dev)==EBUSY&&
+		fixture->sdhci.host.registered&&
+		fixture->sdhci.host.reserved!=NULL&&
+		!fixture->sdhci.host.removing,
+		"reject SDHCI removal while a request is reserved");
+	complete(&fixture->release);
+	if(worker)task_join(worker,&code),worker=NULL;
+	reserve_check(!code&&work.result==0&&buffer[0]==0x5a&&
+		buffer[511]==0x5a&&fixture->finishes==1&&
+		!fixture->sdhci.host.reserved&&
+		!fixture->sdhci.host.active_requests&&
+		!fixture->sdhci.host.completing_requests,
+		"complete the reserved request and preserve caller data");
+	completion_reinit(&fixture->entered);
+	completion_reinit(&fixture->release);
+	fixture->block=true,fixture->fail_request=true;
+	work.command=true,work.result=EIO;
+	worker=task_create_kernel_ex("mmc-reserve-unwind",
+		mmc_reserve_worker_main,&work,TASK_PRIORITY_DEFAULT,false);
+	reserve_check(worker&&!task_start(worker),
+		"start the reserved MMC unwind worker");
+	if(!selftest_wait_completion(&fixture->entered))
+		complete(&fixture->release);
+	if(worker)task_join(worker,&code),worker=NULL;
+	reserve_check(!code&&work.result==EIO&&
+		!fixture->sdhci.host.reserved&&
+		!fixture->sdhci.host.active_requests&&
+		!fixture->sdhci.host.completing_requests&&
+		fixture->finishes==1,
+		"unwind the host reservation on submission failure");
+	r=qcom_sdhci_remove(&fixture->dev);
+	reserve_check(!r&&!fixture->sdhci.host.registered,
+		"retry SDHCI removal after the reservation unwinds");
+	free(fixture);
+	#undef reserve_check
+}
+
 static int qcom_sdhci_work_selftest(void){
 	qcom_sdhci *sdhci=zalloc(sizeof(*sdhci));
 	uint8_t *regs=zalloc(0x1000);
@@ -714,7 +950,9 @@ static int qcom_sdhci_work_selftest(void){
 	#define check(ok,what) do{if(ok)passed++;else{failed++;log_error("FAIL: %s",what);}}while(0)
 	if(!sdhci||!regs||!dma||!buffer){free(sdhci),free(regs),free(dma);if(buffer)mm_mem_free(buffer);return ENOMEM;}
 	mmc_cancel_selftest(&passed,&failed);
+	mmc_early_wait_selftest(&passed,&failed);
 	mmc_crypto_owner_selftest(&passed,&failed);
+	mmc_reserve_removal_selftest(&passed,&failed);
 	sdhci->base=regs;
 	sdhci->host.name="sdhci-work-test";
 	sdhci->host.ops=&qcom_sdhci_mmc_ops;
@@ -890,6 +1128,8 @@ static int qcom_sdhci_work_selftest(void){
 				{
 					qcom_sdhci *remove=zalloc(sizeof(*remove));
 					uint8_t *remove_regs=zalloc(0x1000);
+					uint8_t *remove_cqe_regs=zalloc(0x1000);
+					qcom_ice remove_ice={0};
 					mmc_command rcmd={.opcode=17,
 						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
 					mmc_data rdata={.buf=buffer,.blocks=1,.blksz=512,
@@ -899,7 +1139,8 @@ static int qcom_sdhci_work_selftest(void){
 						.done=sdhci_test_complete,.private=&rdone};
 					device remove_dev={0};
 					unsigned unmaps=dma->unmaps;
-					if(!remove||!remove_regs){
+					unsigned live=dma->live;
+					if(!remove||!remove_regs||!remove_cqe_regs){
 						check(false,"allocate the SDHCI removal fixture");
 					}else{
 						remove_dev.data=remove;
@@ -914,50 +1155,125 @@ static int qcom_sdhci_work_selftest(void){
 						spinlock_init(&remove->lock);
 						spinlock_init(&remove->pwr_lock);
 						remove->adma64=true,remove->descriptor_size=12;
-						remove->adma=zalloc(QCOM_SDCC_ADMA_DESCS*sizeof(*remove->adma));
-						remove->adma_dma=0x200000;
-						if(!remove->adma||qcom_sdhci_init_work(remove)){
+						remove->cqe_base=remove_cqe_regs;
+						remove->cqe_length=0x1000;
+						remove->adma=dma_alloc_coherent(&dma->consumer,
+							QCOM_SDCC_ADMA_DESCS*sizeof(*remove->adma),
+							&remove->adma_dma);
+						spinlock_init(&remove_ice.lock);
+						remove_ice.provider=true,remove_ice.ready=true;
+						remove_ice.users=1,remove->ice=&remove_ice;
+						if(!remove->adma||blk_crypto_profile_init(&remove->crypto,1)){
 							check(false,"initialise the SDHCI removal fixture");
 						}else{
-							qcom_sdhci_test_set_reset_hook(remove,
-								sdhci_test_reset_fail);
-							check(!mmc_add_host(&remove->host),
-								"register the SDHCI removal host");
-							r=mmc_submit_request(&remove->host,&rreq);
-							check(!r,"submit a mapped request for SDHCI removal");
-							if(!r){
-								flush_workqueue(remove->request_wq);
-								qcom_write32(remove,SDHCI_INT_STATUS,
-									SDHCI_INT_DATA_TIMEOUT);
-								flags=spinlock_lock_irqsave(&interrupt_lock);
-								(void)qcom_sdhci_hc_irq(0,remove);
-								spinlock_unlock_irqrestore(&interrupt_lock,flags);
-								flush_workqueue(remove->request_wq);
-								check(remove->request==&rreq&&remove->mapped&&
-									dma->live==1&&rdone.calls==0,
-									"retain a mapped SDHCI request after reset timeout");
-								free(remove->adma);
-								remove->adma=NULL;
-								r=qcom_sdhci_remove(&remove_dev);
-								check(r==ETIMEDOUT&&remove->host.registered&&
-									remove->request==&rreq&&remove->mapped&&
-									dma->live==1&&rdone.calls==0&&
-									dma->unmaps==unmaps,
-									"retain SDHCI dependencies and DMA when removal reset fails");
-								{
-									mmc_command probe_cmd={.opcode=8};
-									mmc_request probe={.cmd=&probe_cmd};
-									check(mmc_submit_request(&remove->host,&probe)==ENODEV,
-										"close SDHCI admission while removal is pending");
-								}
+							remove->crypto_initialized=true;
+							remove->host.caps|=MMC_CAP_MMC_CRYPTO;
+							remove->cqe_ops=(cqhci_ops){
+								.alloc=sdhci_cqe_test_alloc,
+								.free=sdhci_cqe_test_free,
+								.write=sdhci_cqe_halt_fail_write,
+							};
+							sdhci_cqe_allocs=0;
+							if(qcom_sdhci_init_work(remove)||
+							   qcom_sdhci_cqe_init(remove)){
+								check(false,"initialise SDHCI removal dependencies");
+							}else{
+								unmaps=dma->unmaps;
+								live=dma->live;
 								qcom_sdhci_test_set_reset_hook(remove,
-									sdhci_test_reset_ok);
-								r=qcom_sdhci_remove(&remove_dev);
-								check(!r&&!remove->host.registered&&
-									!remove->request&&!remove->mapped&&
-									rdone.calls==1&&dma->unmaps==unmaps+1&&
-									dma->live==0&&remove->request_wq==NULL,
-									"retry SDHCI removal after reset recovers with one completion and unmap");
+									sdhci_test_reset_fail);
+								check(!mmc_add_host(&remove->host),
+									"register the SDHCI removal host");
+								r=mmc_submit_request(&remove->host,&rreq);
+								check(!r,"submit a mapped request for SDHCI removal");
+								if(!r){
+									flush_workqueue(remove->request_wq);
+									qcom_write32(remove,SDHCI_INT_STATUS,
+										SDHCI_INT_DATA_TIMEOUT);
+									flags=spinlock_lock_irqsave(&interrupt_lock);
+									(void)qcom_sdhci_hc_irq(0,remove);
+									spinlock_unlock_irqrestore(&interrupt_lock,flags);
+									flush_workqueue(remove->request_wq);
+									check(remove->request==&rreq&&remove->mapped&&
+										dma->live==live+1&&rdone.calls==0,
+										"retain a mapped SDHCI request after reset timeout");
+									r=qcom_sdhci_remove(&remove_dev);
+									check(r==ETIMEDOUT&&remove->host.registered&&
+										remove->request==&rreq&&remove->mapped&&
+										dma->live==live+1&&rdone.calls==0&&
+										dma->unmaps==unmaps&&remove->adma!=NULL&&
+										remove->crypto_initialized&&
+										remove->crypto.initialized&&
+										remove->ice==&remove_ice&&
+										remove_ice.users==1&&
+										remove->cqe_initialized,
+										"retain SDHCI dependencies and DMA when removal reset fails");
+									{
+										mmc_command probe_cmd={.opcode=8};
+										mmc_request probe={.cmd=&probe_cmd};
+										check(mmc_submit_request(&remove->host,&probe)==ENODEV,
+											"close SDHCI admission while removal is pending");
+									}
+									qcom_sdhci_test_set_reset_hook(remove,
+										sdhci_test_reset_ok);
+									remove->cqe.qcnt=1;
+									r=qcom_sdhci_remove(&remove_dev);
+									check(r==EBUSY&&remove->host.registered&&
+										!remove->request&&!remove->mapped&&
+										rdone.calls==1&&dma->unmaps==unmaps+1&&
+										dma->live==live&&remove->adma!=NULL&&
+										remove->crypto_initialized&&
+										remove->crypto.initialized&&
+										remove->ice==&remove_ice&&
+										remove_ice.users==1&&
+										remove->cqe_initialized&&
+										remove->cqe.qcnt==1,
+										"retain SDHCI dependencies while CQE queue is busy");
+									remove->cqe.qcnt=0;
+									remove->cqe.enabled=true,remove->cqe.halted=false;
+									r=qcom_sdhci_remove(&remove_dev);
+									check(r==EBUSY&&remove->host.registered&&
+										remove->adma!=NULL&&
+										remove->crypto_initialized&&
+										remove->crypto.initialized&&
+										remove->ice==&remove_ice&&
+										remove_ice.users==1&&
+										remove->cqe_initialized&&
+										!remove->cqe.halted,
+										"retain SDHCI dependencies when CQE halt fails");
+									remove->cqe_ops.write=sdhci_cqe_test_write;
+									remove->host.sdio_irq_handler=
+										sdhci_test_sdio_handler;
+									r=qcom_sdhci_remove(&remove_dev);
+									check(r==EBUSY&&remove->host.registered&&
+										remove->adma!=NULL&&
+										remove->crypto_initialized&&
+										remove->ice==&remove_ice&&
+										remove_ice.users==1&&
+										remove->cqe_initialized,
+										"retain SDHCI dependencies while SDIO IRQ is registered");
+									remove->host.sdio_irq_handler=NULL;
+									remove->host.completing_requests=1;
+									r=qcom_sdhci_remove(&remove_dev);
+									check(r==EBUSY&&remove->host.registered&&
+										remove->adma!=NULL&&
+										remove->crypto_initialized&&
+										remove->ice==&remove_ice&&
+										remove->cqe_initialized,
+										"retain SDHCI dependencies while a request is completing");
+									remove->host.completing_requests=0;
+									r=qcom_sdhci_remove(&remove_dev);
+									check(!r&&!remove->host.registered&&
+										!remove->request&&!remove->mapped&&
+										rdone.calls==1&&dma->unmaps==unmaps+2&&
+										dma->live==live-1&&remove->request_wq==NULL&&
+										remove->adma==NULL&&
+										!remove->crypto_initialized&&
+										!remove->crypto.initialized&&
+										remove->ice==NULL&&remove_ice.users==0&&
+										!remove->cqe_initialized,
+										"retry SDHCI removal after reset and dependencies recover");
+								}
 							}
 						}
 					}
@@ -967,7 +1283,8 @@ static int qcom_sdhci_work_selftest(void){
 						(void)qcom_sdhci_remove(&remove_dev);
 					}
 					qcom_sdhci_test_set_reset_hook(remove,NULL);
-					free(remove_regs),free(remove);
+					if(remove&&remove->ice)qcom_ice_put(remove->ice);
+					free(remove_cqe_regs),free(remove_regs),free(remove);
 				}
 			free(sdhci->adma);
 			sdhci->adma=NULL;

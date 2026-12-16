@@ -156,8 +156,10 @@ int qcom_sdhci_handoff_stop(device *dev)
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	qcom_write8(sdhci,SDHCI_SOFTWARE_RESET,mask);
 	deadline=timer_read_milliseconds()+QCOM_SDCC_HANDOFF_TIMEOUT_MS;
+	unsigned spins=QCOM_SDCC_TIMEOUT;
 	while(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask){
-		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		if((timer_is_initialized()&&timer_read_milliseconds()>=deadline)||
+			(!timer_is_initialized()&&!--spins))return ETIMEDOUT;
 		qcom_sdhci_wait_pause();
 	}
 	qcom_write32(sdhci,SDHCI_INT_STATUS,UINT32_MAX);
@@ -351,13 +353,15 @@ int qcom_sdhci_remove(device *dev)
 		return r;
 	if ((r=qcom_sdhci_quiesce(sdhci))!=0)
 		return r;
-	if ((r=mmc_detach(&sdhci->host))!=0)
+	if ((r=mmc_host_check_idle(&sdhci->host))!=0)
 		return r;
-	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
+	if ((r=qcom_sdhci_cqe_quiesce(sdhci))!=0)
 		return r;
-	if ((r=qcom_sdhci_cqe_release(sdhci))!=0)
+	if ((r=qcom_sdhci_crypto_quiesce(sdhci))!=0)
 		return r;
 	if (sdhci->handoff.dev && (r=device_dma_handoff_unregister(&sdhci->handoff))!=0)
+		return r;
+	if ((r=mmc_detach(&sdhci->host))!=0)
 		return r;
 	if (sdhci->host.registered && (r=mmc_remove_host(&sdhci->host))!=0)
 		return r;
@@ -366,6 +370,9 @@ int qcom_sdhci_remove(device *dev)
 	qcom_write32(sdhci, SDHCI_INT_STATUS, UINT32_MAX);
 	if (sdhci->core_base && sdhci->offsets)
 		qcom_core_write(sdhci, sdhci->offsets->pwrctl_mask, 0);
+	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
+		return r;
+	qcom_sdhci_cqe_free(sdhci);
 	if ((r=qcom_sdhci_release(sdhci))!=0)
 		return r;
 	return 0;

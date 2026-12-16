@@ -119,7 +119,7 @@ void qcom_sdhci_cqe_free(qcom_sdhci *sdhci)
 	sdhci->host.caps&=~MMC_CAP_MMC_CMDQ;
 }
 
-int qcom_sdhci_cqe_release(qcom_sdhci *sdhci)
+int qcom_sdhci_cqe_quiesce(qcom_sdhci *sdhci)
 {
 	if(!sdhci||!sdhci->cqe_initialized)return 0;
 	if(sdhci->cqe.qcnt)return EBUSY;
@@ -127,6 +127,13 @@ int qcom_sdhci_cqe_release(qcom_sdhci *sdhci)
 		if(cqhci_halt(&sdhci->cqe,QCOM_SDCC_CQE_HALT_TIMEOUT_MS))
 			return EBUSY;
 	}
+	return 0;
+}
+
+int qcom_sdhci_cqe_release(qcom_sdhci *sdhci)
+{
+	int r=qcom_sdhci_cqe_quiesce(sdhci);
+	if(r)return r;
 	qcom_sdhci_cqe_free(sdhci);
 	return 0;
 }

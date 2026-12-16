@@ -214,6 +214,10 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 			}
 		}
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(host->test_before_submit)
+		host->test_before_submit(host,&sync->request);
+#endif
 	if((r=mmc_submit_request(host,&sync->request))){
 		if(request->core_finish)request->core_finish(host,&sync->request,false);
 		mmc_release_host(host,&sync->request);
@@ -222,10 +226,10 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		return r;
 	}
 	wait_error=wait_for_completion_timeout(&sync->done,MMC_REQUEST_TIMEOUT_MS);
-	if(wait_error==ENOTSUP){
-		while(wait_for_completion_uninterruptible(&sync->done)){}
-		wait_error=0;
-	}
+	if(wait_error==ENOTSUP)
+		wait_error=wait_for_completion_cycle_timeout(
+			&sync->done,MMC_REQUEST_TIMEOUT_MS);
+	if(wait_error==ENOTSUP)wait_error=ETIMEDOUT;
 	if(!wait_error){
 		flags=spinlock_lock_irqsave(&sync->lock);
 		r=sync->completed?sync->result:0;

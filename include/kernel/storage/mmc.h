@@ -217,6 +217,7 @@ struct mmc_host{
 	mmc_request*reserved;
 #ifdef CONFIG_FULL_SELFTEST
 	bool test_alloc_failure;
+	void(*test_before_submit)(mmc_host*host,mmc_request*mrq);
 	void(*test_after_done)(mmc_host*host,mmc_request*mrq);
 	void(*test_before_cancel)(mmc_host*host,mmc_request*mrq);
 #endif
@@ -251,6 +252,7 @@ struct mmc_card{
 extern int mmc_add_host(mmc_host*host);
 extern int mmc_remove_host(mmc_host*host);
 extern int mmc_close_host(mmc_host*host);
+extern int mmc_host_check_idle(mmc_host*host);
 extern int mmc_reserve_host(mmc_host*host,mmc_request*mrq);
 extern void mmc_release_host(mmc_host*host,mmc_request*mrq);
 extern int mmc_submit_request(mmc_host*host,mmc_request*mrq);
