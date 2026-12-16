@@ -817,6 +817,42 @@ static void manifest_tests(void){
 	}
 	manifest->icon[0]='.';manifest->icon[1]='.';manifest->icon[2]='/';manifest->icon[3]='x';manifest->icon[4]=0;
 	check(pkgd_manifest_validate_paths(manifest)<0,"mutated manifest path traversal is rejected");
+	if(manifest){
+		pkgd_manifest*mut=calloc(1,sizeof(*mut));
+		check(mut&&pkgd_manifest_parse_stored(mut,BASE_MANIFEST,strlen(BASE_MANIFEST))==0,
+			"baseline manifest parses for permission mutation checks");
+		if(mut){
+			check(pkgd_manifest_validate_paths(mut)==0,
+				"baseline manifest passes permission and path validation");
+			mut->permission_use_count=1;
+			strcpy(mut->permission_uses[0],"bad perm!");
+			check(pkgd_manifest_validate_paths(mut)<0&&errno==EINVAL,
+				"mutated invalid permission_uses identifier is rejected");
+			strcpy(mut->permission_uses[0],"aux.permission.network");
+			mut->permission_use_count=2;
+			strcpy(mut->permission_uses[1],"aux.permission.network");
+			check(pkgd_manifest_validate_paths(mut)<0&&errno==EEXIST,
+				"mutated duplicate permission_uses entry is rejected");
+			mut->permission_use_count=0;
+			mut->permission_bus_count=1;
+			strcpy(mut->permission_bus[0],"/kernel/secret:x");
+			check(pkgd_manifest_validate_paths(mut)<0&&errno==EINVAL,
+				"mutated reserved kernel bus permission is rejected");
+			strcpy(mut->permission_bus[0],"/system/portal/FileChooser:x");
+			check(pkgd_manifest_validate_paths(mut)==0,
+				"valid permission_bus spec passes manifest validation");
+			mut->permission_bus_count=2;
+			strcpy(mut->permission_bus[1],"/system/portal/FileChooser:x");
+			check(pkgd_manifest_validate_paths(mut)<0&&errno==EEXIST,
+				"mutated duplicate permission_bus entry is rejected");
+			mut->permission_bus_count=0;
+			strcpy(mut->activities[0].permission,"bad activity!");
+			check(pkgd_manifest_validate_paths(mut)<0&&errno==EINVAL,
+				"mutated invalid activity permission identifier is rejected");
+			mut->activities[0].permission[0]=0;
+			free(mut);
+		}
+	}
 	free(manifest);
 }
 

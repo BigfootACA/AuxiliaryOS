@@ -66,7 +66,7 @@ fail:
 
 static void permission_catalog(void){
 	ipcbus_writer writer;
-	ipcbus_value*value,*policy;
+	ipcbus_value*value,*policy,*item,*scopes,*malformed;
 	const portal_permission_catalog_entry*camera;
 	check(portal_permission_catalog_count()==5,"runtime permission catalog has the required five entries");
 	camera=portal_permission_catalog_find("camera");
@@ -78,7 +78,89 @@ static void permission_catalog(void){
 	value=writer.error?NULL:ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL));
 	check(value&&ipcbus_value_type(value)==IPCBUS_TYPE_ARRAY&&
 		ipcbus_value_count(value)==portal_permission_catalog_count(),"catalog property exposes every entry");
+	check(value&&portal_permission_catalog_validate(value),"catalog validates against its strict schema");
 	ipcbus_value_free(value);ipcbus_writer_fini(&writer);
+	item=ipcbus_value_map();scopes=ipcbus_value_array();malformed=ipcbus_value_array();
+	if(item&&scopes&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera.fake"))==0&&
+		ipcbus_value_set(item,"group",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"revoke",ipcbus_value_string("session"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("once"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("while-in-use"))==0&&
+		ipcbus_value_set(item,"scopes",scopes)==0&&ipcbus_value_append(malformed,item)==0)
+		check(!portal_permission_catalog_validate(malformed),"unknown catalog names fail closed in parsed input");
+	else{ipcbus_value_free(item);ipcbus_value_free(scopes);ipcbus_value_free(malformed);
+		check(false,"allocate malformed catalog input");}
+	ipcbus_value_free(malformed);
+	item=ipcbus_value_map();scopes=ipcbus_value_array();malformed=ipcbus_value_array();
+	if(item&&scopes&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"group",ipcbus_value_string("CAMERA"))==0&&
+		ipcbus_value_set(item,"revoke",ipcbus_value_string("session"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("once"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("while-in-use"))==0&&
+		ipcbus_value_set(item,"scopes",scopes)==0&&ipcbus_value_append(malformed,item)==0)
+		check(!portal_permission_catalog_validate(malformed),"malformed catalog text fails closed");
+	else{ipcbus_value_free(item);ipcbus_value_free(scopes);ipcbus_value_free(malformed);
+		check(false,"allocate malformed catalog text input");}
+	ipcbus_value_free(malformed);
+	malformed=ipcbus_value_array();
+	if(malformed){
+		for(size_t i=0;i<PORTAL_PERMISSION_CATALOG_MAX+1U;i++)
+			if(ipcbus_value_append(malformed,ipcbus_value_map())<0)break;
+		check(!portal_permission_catalog_validate(malformed),"catalog item count limit fails closed");
+	}else check(false,"allocate oversized catalog count input");
+	ipcbus_value_free(malformed);
+	item=ipcbus_value_map();scopes=ipcbus_value_array();malformed=ipcbus_value_array();
+	if(item&&scopes&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"group",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"revoke",ipcbus_value_string("session"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("once"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("while-in-use"))==0&&
+		ipcbus_value_set(item,"scopes",scopes)==0&&
+		ipcbus_value_set(item,"extra",ipcbus_value_bool(true))==0&&
+		ipcbus_value_append(malformed,item)==0)
+		check(!portal_permission_catalog_validate(malformed),"unknown catalog fields fail closed");
+	else{ipcbus_value_free(item);ipcbus_value_free(scopes);ipcbus_value_free(malformed);
+		check(false,"allocate unknown catalog field input");}
+	ipcbus_value_free(malformed);
+	item=ipcbus_value_map();scopes=ipcbus_value_array();malformed=ipcbus_value_array();
+	if(item&&scopes&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"group",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_set(item,"revoke",ipcbus_value_string("session"))==0&&
+		ipcbus_value_append(scopes,ipcbus_value_string("once"))==0&&
+		ipcbus_value_set(item,"scopes",scopes)==0&&ipcbus_value_append(malformed,item)==0)
+		check(!portal_permission_catalog_validate(malformed),"truncated catalog scopes fail closed");
+	else{ipcbus_value_free(item);ipcbus_value_free(scopes);ipcbus_value_free(malformed);
+		check(false,"allocate truncated scope input");}
+	ipcbus_value_free(malformed);
+	{
+		char*oversized=malloc(PORTAL_PERMISSION_CATALOG_BYTES_MAX);
+		item=ipcbus_value_map();malformed=ipcbus_value_array();
+		if(oversized&&item&&malformed){
+			memset(oversized,'a',PORTAL_PERMISSION_CATALOG_BYTES_MAX);
+			check(ipcbus_value_set(item,"name",ipcbus_value_stringn(oversized,
+				PORTAL_PERMISSION_CATALOG_BYTES_MAX-1U))==0&&
+				ipcbus_value_append(malformed,item)==0&&
+				!portal_permission_catalog_validate(malformed),
+				"oversized catalog input fails closed");
+		}else{
+			ipcbus_value_free(item);ipcbus_value_free(malformed);
+			check(false,"allocate oversized catalog input");
+		}
+		free(oversized);ipcbus_value_free(malformed);
+	}
+	item=ipcbus_value_map();malformed=ipcbus_value_array();
+	if(item&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera"))==0&&
+		ipcbus_value_append(malformed,item)==0)
+		check(!portal_permission_catalog_validate(malformed),"missing catalog fields fail closed");
+	else{ipcbus_value_free(item);ipcbus_value_free(malformed);check(false,"allocate truncated catalog input");}
+	ipcbus_value_free(malformed);
+	check(!portal_permission_catalog_validate(NULL),"missing catalog input fails closed");
+	{
+		int bus=ipcbus_create();
+		check(bus>=0&&portal_permission_namespace_ensure(bus)<0,
+			"permission store is fail closed when confd is unavailable");
+		if(bus>=0)ipcbus_destroy(bus);
+	}
 	policy=permission_policy(0,0700,0);
 	check(policy&&portal_permission_policy_valid(policy),"root-only permission store policy is accepted");
 	ipcbus_value_free(policy);
@@ -95,12 +177,39 @@ static void permission_catalog(void){
 }
 
 static void permission_property(void){
-	ipcbus_result result={0};
+	ipcbus_result result={0},listing={0},missing={0};
+	ipcbus_view entry;
+	int64_t kind=0;
+	const char*name;
+	bool only_catalog=false;
+	bool forbidden=false;
+	int missing_result,missing_errno;
 	int bus=ipcbus_create();
 	check(bus>=0&&ipcbus_read_property(bus,PORTAL_PERMISSION_PATH,"Catalog",&result)==0&&
 		ipcbus_view_count(result.value)==portal_permission_catalog_count(),
 		"portal publishes the catalog as a read-only property");
-	if(bus>=0){ipcbus_result_release(bus,&result);ipcbus_destroy(bus);}
+	if(bus>=0){
+		if(ipcbus_list(bus,PORTAL_PERMISSION_PATH,&listing)==0)
+			for(size_t i=0;i<ipcbus_view_count(listing.value);i++){
+				entry=ipcbus_view_at(listing.value,i);
+				name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
+				if(name&&(!strcmp(name,"Check")||!strcmp(name,"Generation")||
+					!strcmp(name,"Request")||!strcmp(name,"List")||!strcmp(name,"Set")||
+					!strcmp(name,"Reset")||!strcmp(name,"Ack")||!strcmp(name,"Changed")))
+					forbidden=true;
+				if(name&&!strcmp(name,"Catalog")&&ipcbus_view_int(
+					ipcbus_view_get(entry,"kind"),&kind)&&kind==IPCBUS_OBJ_PROPERTY)
+					only_catalog=true;
+			}
+		check(only_catalog&&!forbidden,"R1a exposes no permission authorization entry");
+		ipcbus_result_release(bus,&listing);
+		errno=0;missing_result=ipcbus_call_method(bus,PORTAL_PERMISSION_PATH,"Set",NULL,&missing);
+		missing_errno=errno;
+		if(missing_result>=0)ipcbus_result_release(bus,&missing);
+		check(missing_result<0&&(missing_errno==ENOENT||missing_errno==EACCES),
+			"R1a has no grant method while pkgd is unavailable");
+		ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
+	}
 }
 
 static int chooser_fd_count(void){

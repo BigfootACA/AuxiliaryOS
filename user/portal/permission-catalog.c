@@ -3,6 +3,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<string.h>
+#include<stdlib.h>
 #include<unistd.h>
 
 static const char*const session_scopes[]={"once","while-in-use"};
@@ -24,8 +25,47 @@ size_t portal_permission_catalog_count(void){
 	return sizeof(catalog)/sizeof(*catalog);
 }
 
+static bool catalog_text_valid(const char*text,size_t max,bool dotted){
+	size_t length;
+	if(!text||(length=strlen(text))==0||length>max)return false;
+	for(size_t i=0;i<length;i++){
+		unsigned char c=(unsigned char)text[i];
+		if(dotted&&c=='.'){
+			if(!i||i+1U==length||text[i-1]=='.')return false;
+			continue;
+		}
+		if((c>='a'&&c<='z')||(c>='0'&&c<='9')||
+		   (!dotted&&(c=='-'||c=='_')))continue;
+		return false;
+	}
+	return true;
+}
+
+static bool catalog_entry_valid(const portal_permission_catalog_entry*entry){
+	if(!entry||!catalog_text_valid(entry->name,PORTAL_PERMISSION_STRING_MAX,true)||
+	   !catalog_text_valid(entry->group,PORTAL_PERMISSION_STRING_MAX,true)||
+	   !catalog_text_valid(entry->revoke,PORTAL_PERMISSION_STRING_MAX,true)||
+	   !entry->scopes||!entry->scope_count||entry->scope_count>PORTAL_PERMISSION_SCOPE_MAX)
+		return false;
+	for(size_t i=0;i<entry->scope_count;i++){
+		if(!catalog_text_valid(entry->scopes[i],PORTAL_PERMISSION_STRING_MAX,false))return false;
+		for(size_t j=0;j<i;j++)if(!strcmp(entry->scopes[i],entry->scopes[j]))return false;
+	}
+	return true;
+}
+
+static bool catalog_static_valid(void){
+	if(!portal_permission_catalog_count()||portal_permission_catalog_count()>PORTAL_PERMISSION_CATALOG_MAX)
+		return false;
+	for(size_t i=0;i<portal_permission_catalog_count();i++){
+		if(!catalog_entry_valid(catalog+i))return false;
+		for(size_t j=0;j<i;j++)if(!strcmp(catalog[i].name,catalog[j].name))return false;
+	}
+	return true;
+}
+
 const portal_permission_catalog_entry*portal_permission_catalog_find(const char*name){
-	if(!name)return NULL;
+	if(!name||!catalog_static_valid())return NULL;
 	for(size_t i=0;i<portal_permission_catalog_count();i++)
 		if(!strcmp(catalog[i].name,name))return catalog+i;
 	return NULL;
@@ -33,6 +73,7 @@ const portal_permission_catalog_entry*portal_permission_catalog_find(const char*
 
 int portal_permission_catalog_write(ipcbus_writer*w){
 	if(!w){errno=EINVAL;return -1;}
+	if(!catalog_static_valid()){errno=EINVAL;return -1;}
 	ipcbus_write_array_begin(w);
 	for(size_t i=0;i<portal_permission_catalog_count();i++){
 		const portal_permission_catalog_entry*entry=catalog+i;
@@ -47,6 +88,54 @@ int portal_permission_catalog_write(ipcbus_writer*w){
 	}
 	ipcbus_write_array_end(w);
 	return w->error?-1:0;
+}
+
+bool portal_permission_catalog_validate(const ipcbus_value*value){
+	ipcbus_writer writer;
+	uint8_t*encoded=malloc(PORTAL_PERMISSION_CATALOG_BYTES_MAX);
+	if(!encoded)return false;
+	ipcbus_writer_init(&writer,encoded,PORTAL_PERMISSION_CATALOG_BYTES_MAX);
+	if(!value||!catalog_static_valid()||ipcbus_value_write(value,&writer)<0){
+		ipcbus_writer_fini(&writer);free(encoded);return false;
+	}
+	ipcbus_writer_fini(&writer);free(encoded);
+	if(!value||ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY||
+	   ipcbus_value_count(value)!=portal_permission_catalog_count()||
+	   ipcbus_value_count(value)>PORTAL_PERMISSION_CATALOG_MAX)
+		return false;
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		const ipcbus_value*item=ipcbus_value_at(value,i);
+		const ipcbus_value*scopes;
+		const char*name,*group,*revoke;
+		size_t length,scope_count;
+		const portal_permission_catalog_entry*entry;
+		if(!item||ipcbus_value_type(item)!=IPCBUS_TYPE_MAP||ipcbus_value_count(item)!=4||
+		   !(name=ipcbus_value_as_string(ipcbus_value_get(item,"name"),&length))||
+		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(name,PORTAL_PERMISSION_STRING_MAX,true)||
+		   !(entry=portal_permission_catalog_find(name))||
+		   !(group=ipcbus_value_as_string(ipcbus_value_get(item,"group"),&length))||
+		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(group,PORTAL_PERMISSION_STRING_MAX,true)||
+		   strcmp(group,entry->group)||
+		   !(revoke=ipcbus_value_as_string(ipcbus_value_get(item,"revoke"),&length))||
+		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(revoke,PORTAL_PERMISSION_STRING_MAX,true)||
+		   strcmp(revoke,entry->revoke)||
+		   !(scopes=ipcbus_value_get(item,"scopes"))||
+		   ipcbus_value_type(scopes)!=IPCBUS_TYPE_ARRAY||
+		   (scope_count=ipcbus_value_count(scopes))!=entry->scope_count||
+		   scope_count>PORTAL_PERMISSION_SCOPE_MAX)return false;
+		for(size_t j=0;j<scope_count;j++){
+			const char*scope=ipcbus_value_as_string(ipcbus_value_at(scopes,j),&length);
+			if(!scope||length>PORTAL_PERMISSION_STRING_MAX||
+			   !catalog_text_valid(scope,PORTAL_PERMISSION_STRING_MAX,false)||
+			   strcmp(scope,entry->scopes[j]))return false;
+		}
+		for(size_t j=0;j<i;j++){
+			const ipcbus_value*previous=ipcbus_value_at(value,j);
+			const char*previous_name=ipcbus_value_as_string(ipcbus_value_get(previous,"name"),NULL);
+			if(previous_name&&!strcmp(name,previous_name))return false;
+		}
+	}
+	return true;
 }
 
 int portal_permission_catalog_publish(int bus){

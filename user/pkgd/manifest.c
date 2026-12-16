@@ -941,10 +941,42 @@ static int validate_shell_policy(const pkgd_manifest*out){
 	return 0;
 }
 
+static int manifest_permissions_valid(const pkgd_manifest*manifest){
+	if(manifest->permission_use_count>PKGD_PERMISSION_MAX||
+	   manifest->permission_declare_count>PKGD_PERMISSION_MAX||
+	   manifest->permission_bus_count>PKGD_PERMISSION_MAX||
+	   manifest->permission_group_count>PKGD_PERMISSION_GROUP_MAX){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->permission_use_count;i++)
+		if(!pkgd_identifier_valid(manifest->permission_uses[i])){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->permission_declare_count;i++)
+		if(!pkgd_identifier_valid(manifest->permission_declares[i])){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->permission_bus_count;i++)
+		if(!permission_bus_valid(manifest->permission_bus[i])){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->permission_group_count;i++)
+		if(!pkgd_identifier_valid(manifest->permission_groups[i])){errno=EINVAL;return -1;}
+	if(!name_list_unique(manifest->permission_uses,manifest->permission_use_count)||
+	   !name_list_unique(manifest->permission_declares,manifest->permission_declare_count)||
+	   !name_list_unique(manifest->permission_bus,manifest->permission_bus_count)||
+	   !name_list_unique(manifest->permission_groups,manifest->permission_group_count)){
+		errno=EEXIST;return -1;
+	}
+	for(size_t i=0;i<manifest->activity_count;i++)
+		if(manifest->activities[i].permission[0]&&
+		   !pkgd_identifier_valid(manifest->activities[i].permission)){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->service_count;i++)
+		if(manifest->services[i].permission[0]&&
+		   !pkgd_identifier_valid(manifest->services[i].permission)){errno=EINVAL;return -1;}
+	for(size_t i=0;i<manifest->receiver_count;i++)
+		if(manifest->receivers[i].permission[0]&&
+		   !pkgd_identifier_valid(manifest->receivers[i].permission)){errno=EINVAL;return -1;}
+	return 0;
+}
+
 int pkgd_manifest_validate_paths(const pkgd_manifest*manifest){
 	if(!manifest||!pkgd_identifier_valid(manifest->id)||
 	   (manifest->icon[0]&&!pkgd_path_valid(manifest->icon))||
 	   (manifest->desktop_entry[0]&&!pkgd_path_valid(manifest->desktop_entry))){errno=EINVAL;return -1;}
+	if(manifest_permissions_valid(manifest)<0)return -1;
 	for(size_t i=0;i<manifest->activity_count;i++){
 		const pkgd_activity*activity=manifest->activities+i;
 		if(!pkgd_path_valid(activity->view)||
