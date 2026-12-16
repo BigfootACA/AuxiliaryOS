@@ -267,12 +267,12 @@ static int gpu_probe(device*dev){
 		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
 		if(!error)error=adreno_hardware_pixels(gpu);
 		if(!error&&gpu->shaders.cpu)error=adreno_hardware_paint(gpu);
-		if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu);
+		if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu,false);
 		if(error)goto fail_start;
 		gpu->exec.pixel_validated=true;
 	}
 	if((error=adreno_gfx2d_prepare(&gpu->exec,dev)))goto fail_publish;
-	if((error=adreno_hardware_gfx2d_batch(gpu)))goto fail_publish;
+	if((error=adreno_hardware_gfx2d_batch(gpu,false)))goto fail_publish;
 	gpu->exec.render_validated=true;
 	adreno_handoff_setup(gpu);
 	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
@@ -358,14 +358,14 @@ static int hardware_selftest(void){
 		if(error)dev_err(gpu->dev,"Adreno stop/start cycle %u: %s",i,strerror(error));
 	}
 	if(!error&&gpu->shaders.cpu)error=adreno_hardware_paint(gpu);
-	if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu);
+	if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu,true);
 	if(error)dev_err(gpu->dev,"Adreno comparison/cleanup: %s",strerror(error));
 	if(!error){
 		gpu->exec.pixel_validated=true;
 		{
 			error=adreno_gfx2d_prepare(&gpu->exec,gpu->dev);
 			#if __has_include(<kernel/interaction/display/gfx2d.h>)
-			if(!error)error=adreno_hardware_gfx2d_batch(gpu);
+			if(!error)error=adreno_hardware_gfx2d_batch(gpu,true);
 			#else
 			if(!error)error=adreno_hardware_blit2d(gpu);
 			#endif

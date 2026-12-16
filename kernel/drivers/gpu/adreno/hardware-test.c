@@ -103,14 +103,15 @@ out:
 	return error;
 }
 
-int adreno_hardware_large_paint(adreno_platform*gpu){
+int adreno_hardware_large_paint(adreno_platform*gpu,bool full){
 	const int32_t fp=65536;
-	adreno_mem memory[3]={{.size=12864U*2136U},{.size=4096},{.size=4096}};
-	gfx_bo surface={.width=3200,.height=2136,.stride=12864,.size=memory[0].size,
+	const unsigned w=full?3200U:160U,h=full?2136U:96U,stride=full?12864U:704U;
+	adreno_mem memory[3]={{.size=(size_t)stride*h},{.size=4096},{.size=4096}};
+	gfx_bo surface={.width=w,.height=h,.stride=stride,.size=memory[0].size,
 		.format=FORMAT_BGRA8888,.writable=true},reference=surface;
-	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3,2,3194,2132},
+	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3,2,w-6U,h-4U},
 		.argb=0x80402010,.alpha=177,.flags=GFX2D_DST_STRAIGHT,
-		.paint={.box={2*fp+fp/4,fp+fp/2,3195*fp+fp/2,2133*fp},
+		.paint={.box={2*fp+fp/4,fp+fp/2,(int32_t)(w-5U)*fp+fp/2,(int32_t)(h-3U)*fp},
 			.radius={12*fp+fp/2,12*fp+fp/2,12*fp+fp/2,12*fp+fp/2}}}};
 	int error=ENOMEM;
 	unsigned count;
@@ -177,7 +178,7 @@ static int imported_check(adreno_platform*gpu,const char*stage,gfx_bo*bo,
 	return error;
 }
 
-static int imported_paint(adreno_platform*gpu){
+static int imported_paint(adreno_platform*gpu,bool full){
 	gfx_bo*bo=NULL,*mask=NULL,reference;
 	gfx2d_op*ops=NULL;
 	uint64_t hw=0,sw=0;
@@ -186,7 +187,8 @@ static int imported_paint(adreno_platform*gpu){
 	uint32_t before=gpu->exec.submitted;
 	const char*stage="fill-reference";
 	const int32_t fp=65536;
-	int error=gfx_bo_create(3200,2136,12864,FORMAT_BGRA8888,&bo);
+	const unsigned w=full?3200U:160U,h=full?2136U:96U,stride=full?12864U:704U;
+	int error=gfx_bo_create(w,h,stride,FORMAT_BGRA8888,&bo);
 	if(error)return error;
 	reference=*bo;
 	if(!(reference.cpu=malloc(bo->size))){error=ENOMEM;goto out;}
@@ -195,7 +197,7 @@ static int imported_paint(adreno_platform*gpu){
 		((uint32_t*)((uint8_t*)bo->cpu+y*bo->stride))[x]=0xff3c3c3c;
 		((uint32_t*)((uint8_t*)reference.cpu+y*reference.stride))[x]=0xff3c3c3c;
 	}
-	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_FILL,.to={0,0,3200,2136},.argb=0x7a1234bc}};
+	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_FILL,.to={0,0,w,h},.argb=0x7a1234bc}};
 	error=gfx2d_cpu_exec(&op);
 	op.dst=bo;
 	uint64_t start=adreno_now(&gpu->exec);
@@ -204,12 +206,12 @@ static int imported_paint(adreno_platform*gpu){
 	stage=error?stage:"fill-verify";
 	if(!error)error=imported_check(gpu,"fill",bo,&reference,hw,sw,before,1);
 	if(error)goto out;
-	dev_dbg(gpu->dev,"Adreno 3200x2136 BGRA fill matches CPU and padding in %"FMT_U64" ms",
-		adreno_now(&gpu->exec)-start);
+	dev_dbg(gpu->dev,"Adreno %ux%u BGRA fill matches CPU and padding in %"FMT_U64" ms",
+		w,h,adreno_now(&gpu->exec)-start);
 	before=gpu->exec.submitted,hw=0,sw=0;
-	op=(gfx2d_op){.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3180,2116,17,17},
+	op=(gfx2d_op){.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={w-20U,h-20U,17,17},
 		.argb=0x80402010,.alpha=177,.flags=GFX2D_DST_STRAIGHT,
-		.paint={.box={3180*fp+fp/4,2116*fp+fp/2,18*fp,18*fp},
+		.paint={.box={(int32_t)(w-20U)*fp+fp/4,(int32_t)(h-20U)*fp+fp/2,18*fp,18*fp},
 			.radius={6*fp,6*fp,6*fp,6*fp}}}};
 	stage="round-reference";
 	error=gfx2d_cpu_exec(&op);
@@ -222,8 +224,9 @@ static int imported_paint(adreno_platform*gpu){
 	if(!error)error=gfx_bo_create(33,32,40,FORMAT_A8,&mask);
 	if(!error&&!(ops=calloc(5,sizeof(*ops))))error=ENOMEM;
 	if(!error){
-		const struct gfx2d_rect to[]={{100,2100,13,25},{120,2100,9,17},
-			{140,2110,21,19},{125,2108,16,20},{170,2101,13,25}};
+		const unsigned mx=full?100U:16U,my=h-36U;
+		const struct gfx2d_rect to[]={{mx,my,13,25},{mx+20U,my,9,17},
+			{mx+40U,my+10U,21,19},{mx+25U,my+8U,16,20},{mx+70U,my+1U,13,25}};
 		for(unsigned y=0;y<mask->height;y++)for(unsigned x=0;x<mask->stride;x++)
 			((uint8_t*)mask->cpu)[y*mask->stride+x]=(x*13+y*29)&255U;
 		stage="mask-reference";
@@ -397,7 +400,7 @@ out:
 	return 0;
 }
 
-int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
+int adreno_hardware_gfx2d_batch(adreno_platform*gpu,bool full){
 	if(!gpu->config.info->backend->paint)return native_batch(gpu);
 	gfx_bo*bo[5]={0};
 	gfx_bo*storage=NULL;
@@ -459,7 +462,7 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 		error=EIO;break;
 	}
 	if(!error)dev_dbg(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
-	if(!error)error=imported_paint(gpu);
+	if(!error)error=imported_paint(gpu,full);
 	if(!error)error=private_batch(gpu);
 out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);

@@ -107,9 +107,9 @@ extern void adreno_handoff_setup(adreno_platform*gpu);
 extern void adreno_failed_probe_stopped(device*dev,device*gmu,int error,bool powered_off);
 extern const char*adreno_zap_override(void);
 extern int adreno_hardware_pixels(adreno_platform*gpu);
-extern int adreno_hardware_gfx2d_batch(adreno_platform*gpu);
+extern int adreno_hardware_gfx2d_batch(adreno_platform*gpu,bool full);
 extern int adreno_hardware_paint(adreno_platform*gpu);
-extern int adreno_hardware_large_paint(adreno_platform*gpu);
+extern int adreno_hardware_large_paint(adreno_platform*gpu,bool full);
 extern int adreno_hardware_blit2d(adreno_platform*gpu);
 
 #endif
