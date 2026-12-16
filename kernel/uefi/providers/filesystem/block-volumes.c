@@ -68,6 +68,9 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,int*agai
 		}
 		file*root=NULL;
 		r=efi_file_open_block(driver,record->id,true,&root);
+		/* A read-only probe may be refused by a live writable shared volume. */
+		if (r == EROFS)
+			r = efi_file_open_block(driver, record->id, false, &root);
 		if(!r){
 			file_unref(root);
 			*matched=driver;
