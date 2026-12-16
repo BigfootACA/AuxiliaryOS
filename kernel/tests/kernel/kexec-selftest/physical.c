@@ -38,6 +38,8 @@ static unsigned runtime_fault_mode;
 static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
 static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
 
+#define KEXEC_PROBE_LINUX_WINDOW UINT64_C(0x10000)
+
 static_assert(KEXEC_PROBE_RUNTIME_METHOD_COUNT==EFI_RETAINED_METHOD_COUNT,"physical probe method count ABI");
 static_assert(KEXEC_PROBE_TRAP_PAGE>KEXEC_PROBE_DATA_PAGE&&KEXEC_PROBE_TRAP_PAGE<8,"physical probe trap page ABI");
 
@@ -112,11 +114,23 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 		(unsigned long long)backend->probe->fault_start,
 		(unsigned long long)backend->probe->fault_end);
 	efi_retained_state*state=backend->runtime->runtime->state;
-	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
 	for(size_t i=0;i<state->memory_count;i++){
-		const efi_memory_descriptor*expected=backend->probe->runtime_map+i,*actual=state->memory+i;
-		if(expected->type!=actual->type||expected->physical_start.uintn!=actual->physical_start.uintn||
-			actual->virtual_start.uintn||expected->pages!=actual->pages||expected->attribute!=actual->attribute)return EBUSY;
+		const efi_memory_descriptor*actual=state->memory+i;
+		uint64_t end=actual->physical_start.uintn+actual->pages*PAGE_SIZE;
+		bool covered=false;
+		for(size_t j=0;j<backend->probe->runtime_count;j++){
+			const efi_memory_descriptor*expected=backend->probe->runtime_map+j;
+			uint64_t expected_end=expected->physical_start.uintn+expected->pages*PAGE_SIZE;
+			if(
+				actual->physical_start.uintn>=expected->physical_start.uintn&&end<=expected_end&&
+				actual->type==expected->type&&
+				!((actual->attribute^expected->attribute)&~EFI_MEMORY_ACCESS_MASK)
+			){
+				covered=true;
+				break;
+			}
+		}
+		if(!covered||actual->virtual_start.uintn)return EBUSY;
 	}
 	return 0;
 }
@@ -154,7 +168,7 @@ static void physical_commit(kexec_plan*plan,void*context){
 	PANIC_IF(irq_retirement_stop(&backend->interrupts),"physical probe interrupt controller retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(backend->runtime),"production Runtime activation failed after machine shutdown");
 	if(normalized_runtime_map)for(size_t i=0;i<backend->probe->runtime_count;i++)
-		backend->probe->runtime_map[i].attribute&=~(EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP);
+		backend->probe->runtime_map[i].attribute&=~EFI_MEMORY_ACCESS_MASK;
 	kexec_arm64_enter(backend->architecture);
 }
 
@@ -263,6 +277,7 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	efi_runtime_services*services=&tables->runtime;
 	uintn_t stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
 	probe->runtime_stubs=stubs;
+	uintn_t stub_target_page=(stubs&~(uintn_t)(PAGE_SIZE-1))+PAGE_SIZE;
 	uintn_t*functions=(void*)((uint8_t*)services+sizeof(efi_table_header));
 	size_t notification_size=kexec_runtime_notify_end-kexec_runtime_notify_start;
 	if(notification_size>mm_pinned_size(runtime->thunks)-KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET)goto fail;
@@ -289,6 +304,26 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(efi_execution_retained_arm(binding,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS||state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
 	probe->runtime_count=state->memory_count;
 	memcpy(probe->runtime_map,state->memory,state->memory_count*sizeof(*state->memory));
+	/* Model a loader's GetMemoryMap: adjacent RuntimeCode sections are one
+	 * descriptor, while the MAT retains their per-page permissions. */
+	for(size_t i=0;i<probe->runtime_count;){
+		efi_memory_descriptor*descriptor=probe->runtime_map+i;
+		if(i+1<probe->runtime_count){
+			efi_memory_descriptor*next=descriptor+1;
+			uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
+			if(
+				descriptor->type==efi_rs_code&&next->type==efi_rs_code&&
+				end==next->physical_start.uintn&&
+				!((descriptor->attribute^next->attribute)&~EFI_MEMORY_ACCESS_MASK)
+			){
+				descriptor->pages+=next->pages;
+				memmove(next,next+1,(probe->runtime_count-i-2)*sizeof(*next));
+				probe->runtime_count--;
+				continue;
+			}
+		}
+		i++;
+	}
 	const uintn_t image_addresses[]={
 		mm_virt_to_phys((uintn_t)image_function),
 		mm_virt_to_phys((uintn_t)&image_rodata),
@@ -299,7 +334,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 		efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t offset=UINT64_C(0x300000000);
 		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
-		if(descriptor->type==efi_rs_code)offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
+		if(start==stub_target_page)offset=UINT64_C(0x100000000)+KEXEC_PROBE_LINUX_WINDOW;
+		else if(descriptor->type==efi_rs_code)offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
 		else if(state->dispatch_state>=start&&state->dispatch_state-start<bytes)offset=UINT64_C(0x100000000);
 		descriptor->virtual_start.uintn=descriptor->physical_start.uintn+offset;
 		for(size_t n=0;n<ARRAY_SIZE(image_addresses);n++){
@@ -322,15 +358,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	probe->expected_code=state->code;
 	probe->expected_dispatch=state->dispatch_state;
 	probe->runtime_map_slot=state->runtime+offsetof(efi_runtime_services,set_va_map);
-	for(size_t i=0;i<probe->runtime_count;i++){
-		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
-		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE,offset;
-		if(state->code>=start&&(offset=state->code-start)<bytes)
-			probe->expected_code_virtual=descriptor->virtual_start.uintn+offset;
-		if(state->dispatch_state>=start&&(offset=state->dispatch_state-start)<bytes)
-			probe->expected_dispatch_virtual=descriptor->virtual_start.uintn+offset;
-	}
-	if(!probe->expected_code_virtual||!probe->expected_dispatch_virtual)goto fail;
+	if(!probe_virtual_address(probe,state->code,&probe->expected_code_virtual)||
+		!probe_virtual_address(probe,state->dispatch_state,&probe->expected_dispatch_virtual))goto fail;
 	if(!probe->image_function||!probe->image_rodata||!probe->image_data)goto fail;
 	if(
 		!probe_virtual_address(probe,state->runtime,&probe->virtual_runtime)||
@@ -420,6 +449,7 @@ static int kexec_physical_selftest(void){
 	target.registers[0]=base+KEXEC_PROBE_DATA_PAGE*PAGE_SIZE;
 	kexec_physical_probe*probe=mm_pinned_data(payload)+KEXEC_PROBE_DATA_PAGE*PAGE_SIZE;
 	probe->expected=target;
+	probe->svam_status=UINT64_MAX;
 	probe->uart=uart_base;
 	probe->destination=mm_pinned_phys(destination);
 	probe->fault_start=base+(fault_start-code);

@@ -20,7 +20,7 @@ static bool check(bool condition,const char*description){
 }
 
 typedef struct binding_map_check{
-	uintn_t addresses[4];
+	uintn_t addresses[5];
 	unsigned found;
 }binding_map_check;
 
@@ -33,6 +33,7 @@ static int check_descriptor(const efi_memory_descriptor*descriptor,size_t index,
 		bool valid=(descriptor->attribute&EFI_MEMORY_RUNTIME)!=0;
 		if(i==0||i==2)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_RO)&&!(descriptor->attribute&EFI_MEMORY_XP);
 		if(i==1||i==3)valid=valid&&descriptor->type==efi_rs_data&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
+		if(i==4)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
 		if(valid)map->found|=BIT(i);
 	}
 	return 0;
@@ -282,13 +283,13 @@ static int binding_selftest(void){
 	check(efi_domain_free_pages(domain,mm_pinned_phys(binding->runtime->code),1)==EFI_NOT_FOUND,"FreePages cannot release object-owned Runtime code");
 	binding_map_check map={.addresses={
 		mm_pinned_phys(binding->runtime->code),mm_pinned_phys(binding->runtime->dispatch),
-		mm_pinned_phys(binding->runtime->thunks),mm_pinned_phys(binding->runtime->data),
+		mm_pinned_phys(binding->runtime->thunks),mm_pinned_phys(binding->runtime->data),domain->stubs+PAGE_SIZE,
 	}};
 	size_t count=0;
 	uintn_t key=0;
 	check(
-		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(4),
-		"the physical map exports RX code and stubs, non-executable RW dispatch data and state"
+		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(5),
+		"the physical map keeps the RuntimeCode stub target RW/NX beside its RX stubs"
 	);
 	check(
 		efi_execution_retained_arm(binding,(kexec_execution_level)0,&key)==EFI_INVALID_PARAMETER,

@@ -10,6 +10,30 @@ static bool range_valid(const efi_memory_descriptor*descriptor){
 	return !(descriptor->physical_start.uintn%EFI_RETAINED_PAGE_SIZE)&&!(descriptor->virtual_start.uintn%EFI_RETAINED_PAGE_SIZE);
 }
 
+static efi_status map_runtime_descriptor(efi_retained_state*state,const efi_memory_descriptor*descriptor){
+	const uint64_t protections=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP;
+	uintn_t start=descriptor->physical_start.uintn;
+	uintn_t end=start+descriptor->pages*EFI_RETAINED_PAGE_SIZE;
+	uintn_t address=start;
+	while(address<end){
+		size_t i;
+		for(i=0;i<state->memory_count;i++)
+			if(state->memory[i].physical_start.uintn==address)break;
+		if(i==state->memory_count)return EFI_NOT_FOUND;
+		const efi_memory_descriptor*old=state->memory+i;
+		uintn_t old_end=old->physical_start.uintn+old->pages*EFI_RETAINED_PAGE_SIZE;
+		if(
+			old_end>end||old->type!=descriptor->type||
+			((old->attribute^descriptor->attribute)&~protections)
+		)return EFI_NOT_FOUND;
+		if(state->proposed[i].virtual_start.uintn)return EFI_INVALID_PARAMETER;
+		state->proposed[i].virtual_start.uintn=descriptor->virtual_start.uintn+(address-start);
+		state->proposed[i].attribute=old->attribute;
+		address=old_end;
+	}
+	return address==end?EFI_SUCCESS:EFI_NOT_FOUND;
+}
+
 static void flush_diagnostic(efi_retained_state*state){
 	uint64_t ctr;
 	__asm__ __volatile__("mrs %0,ctr_el0":"=r"(ctr));
@@ -80,10 +104,11 @@ static bool span_mapped(efi_retained_state*state,uintn_t address,size_t bytes,bo
 	return true;
 }
 
-static bool stub_literal_address(const efi_retained_state*state,size_t method,uintn_t*address){
+static bool stub_target_address(const efi_retained_state*state,size_t method,uintn_t*address){
 	if(!state->stubs||method>=EFI_RETAINED_METHOD_COUNT)return false;
-	if(state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t))return false;
-	*address=state->stubs+method*state->stub_stride+state->stub_runtime_offset;
+	if(state->stub_stride<16||state->stub_runtime_offset>EFI_RETAINED_PAGE_SIZE-EFI_RETAINED_METHOD_COUNT*sizeof(uint64_t))return false;
+	uintn_t page=(state->stubs&~(uintn_t)(EFI_RETAINED_PAGE_SIZE-1))+EFI_RETAINED_PAGE_SIZE;
+	*address=page+state->stub_runtime_offset+method*sizeof(uint64_t);
 	return true;
 }
 
@@ -122,17 +147,12 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 			return EFI_NOT_FOUND;
 		}
 		const efi_memory_descriptor*old=state->memory+i;
+		(void)old;
 		/* SetVirtualAddressMap supplies addresses, not new firmware access
 		 * permissions. Windows omits protection reporting bits; UEFI2.11
 		 * section8.4.1 still requires the original cacheability attributes. */
-		uint64_t protections=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP;
-		if(
-			old->pages!=proposed.pages||old->type!=proposed.type||
-			((old->attribute^proposed.attribute)&~protections)
-		)return EFI_NOT_FOUND;
-		if(state->proposed[i].virtual_start.uintn)return EFI_INVALID_PARAMETER;
-		state->proposed[i]=proposed;
-		state->proposed[i].attribute=old->attribute;
+		efi_status status=map_runtime_descriptor(state,&proposed);
+		if(status!=EFI_SUCCESS)return status;
 	}
 	for(size_t i=0;i<state->memory_count;i++){
 		const efi_memory_descriptor*a=state->proposed+i;
@@ -156,7 +176,7 @@ static bool validate_pointers(efi_retained_state*state){
 		!span_mapped(state,state->system,sizeof(efi_system_table),true,false)||
 		!span_mapped(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,false,true)||
 		!span_mapped(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,true,false)||
-		state->stub_stride<sizeof(uint64_t)||state->stub_runtime_offset>state->stub_stride-sizeof(uint64_t)||
+		state->stub_stride<16||state->stub_runtime_offset>EFI_RETAINED_PAGE_SIZE-EFI_RETAINED_METHOD_COUNT*sizeof(uint64_t)||
 		state->event_count>EFI_RETAINED_EVENT_LIMIT||state->fixup_count>EFI_RETAINED_FIXUP_LIMIT
 	){
 		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,0,0);
@@ -180,6 +200,24 @@ static bool validate_pointers(efi_retained_state*state){
 	if(state->stubs&&!span_mapped(state,state->stubs,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT,false,true)){
 		return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
 	}
+	if(state->stubs){
+		uintn_t stub_page=state->stubs&~(uintn_t)(EFI_RETAINED_PAGE_SIZE-1);
+		uintn_t target_page=stub_page+EFI_RETAINED_PAGE_SIZE;
+		uintn_t stub_virtual,target_virtual;
+		if(
+			!span_mapped(state,target_page,EFI_RETAINED_METHOD_COUNT*sizeof(uint64_t),true,false)||
+			span_mapped(state,target_page,EFI_RETAINED_METHOD_COUNT*sizeof(uint64_t),false,true)||
+			!translate(state,stub_page,&stub_virtual)||!translate(state,target_page,&target_virtual)||
+			target_virtual!=stub_virtual+EFI_RETAINED_PAGE_SIZE
+		)return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+		uintn_t page=state->variable_pages[i];
+		if(
+			!span_mapped(state,page,EFI_RETAINED_PAGE_SIZE,true,false)||
+			span_mapped(state,page,EFI_RETAINED_PAGE_SIZE,false,true)
+		)return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
+	}
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
 	if(runtime->header.header_size!=sizeof(*runtime)||system->header.header_size!=sizeof(*system)){
@@ -194,11 +232,11 @@ static bool validate_pointers(efi_retained_state*state){
 		}
 	}
 	if(state->stubs)for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		uintn_t literal;
-		if(!stub_literal_address(state,i,&literal)){
+		uintn_t slot;
+		if(!stub_target_address(state,i,&slot)){
 			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
 		}
-		uintn_t target_address=*(const uint64_t*)(uintn_t)literal;
+		uintn_t target_address=*(const uint64_t*)(uintn_t)slot;
 		if(!span_mapped(state,target_address,sizeof(uint32_t),false,true)){
 			return validation_failure(state,EFI_RETAINED_REASON_MAP_INVALID,code_virtual,dispatch_virtual);
 		}
@@ -247,6 +285,15 @@ static void convert_tables(efi_retained_state*state){
 	efi_runtime_services*runtime=(void*)(uintn_t)state->runtime;
 	efi_system_table*system=(void*)(uintn_t)state->system;
 	uintn_t converted=0;
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++)
+		if(translate(state,state->variable_pages[i],&converted))state->variable_pages[i]=converted;
+	/* Convert the RW trampoline targets before publishing the Runtime table. */
+	if(state->stubs)for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uintn_t slot;
+		if(!stub_target_address(state,i,&slot))continue;
+		uint64_t*value=(void*)(uintn_t)slot;
+		if(translate(state,*value,&converted))*value=converted;
+	}
 	uintn_t*functions=(void*)((uint8_t*)runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		if(functions[i]&&translate(state,functions[i],&converted))functions[i]=converted;
@@ -258,15 +305,6 @@ static void convert_tables(efi_retained_state*state){
 	if(translate(state,(uintn_t)system->runtime_services,&converted))system->runtime_services=(void*)converted;
 	update_crc(&runtime->header);
 	update_crc(&system->header);
-	/* Cached physical stub pointers must follow the same virtual map as the
-	 * public table. Publish them last so pre-SVAM physical calls keep working
-	 * through the notification callbacks until the state switch. */
-	if(state->stubs)for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		uintn_t literal;
-		if(!stub_literal_address(state,i,&literal))continue;
-		uint64_t*slot=(void*)(uintn_t)literal;
-		if(translate(state,*slot,&converted))*slot=converted;
-	}
 	__asm__ __volatile__("dsb sy":::"memory");
 }
 

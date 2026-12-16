@@ -228,12 +228,8 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-<<<<<<< HEAD
 VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image toolbox"
-=======
-VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-runtime"
->>>>>>> b746fb0a59 (tests: gate retained Runtime faults and PSCI reset)
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"

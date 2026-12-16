@@ -248,12 +248,11 @@ done:
 	return status;
 }
 
-efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
+efi_status efi_domain_protect_owned_locked(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
 	efi_status status=EFI_SUCCESS;
 	efi_arena_view view;
 	size_t first;
 	if(!domain||!pages||address%PAGE_SIZE||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
-	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
@@ -290,6 +289,13 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 	efi_inventory_unlock();
 	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_UPDATED);
 done:
+	return status;
+}
+
+efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	efi_status status=efi_domain_protect_owned_locked(domain,address,pages,type,prot);
 	mutex_unlock(&domain->lock);
 	return status;
 }

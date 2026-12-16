@@ -75,6 +75,7 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
 	uint64_t page=exit->mmu.vbar&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
 	uint64_t wrappers=exit->runtime->runtime->state->wrappers;
 	uint64_t stubs=exit->runtime->domain->stubs;
+	uint64_t stub_targets=(stubs&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1))+EFI_RETAINED_PAGE_SIZE;
 	for(;;){
 		if(efi_arm64_cpu_probe_level(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_EXEC)){
 			failure="retained vector page is not RX";
@@ -134,6 +135,14 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
 			failure="retained stubs are writable";
 			goto fail;
 		}
+		if(efi_arm64_cpu_probe_level(exit->image,level,stub_targets,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_WRITE)){
+			failure="retained stub targets are not RW";
+			goto fail;
+		}
+		if(!retained_denied(exit->image,level,stub_targets,EFI_RETAINED_PAGE_SIZE,VM_EXEC)){
+			failure="retained stub targets are executable";
+			goto fail;
+		}
 		if(!retained_identity(exit->image,level,page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_READ)){
 			failure="retained vector page is not identity mapped";
 			goto fail;
@@ -157,6 +166,10 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
 		}
 		if(!retained_identity(exit->image,level,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,ARM64_STAGE1_READ)){
 			failure="retained stubs are not identity mapped";
+			goto fail;
+		}
+		if(!retained_identity(exit->image,level,stub_targets,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_WRITE)){
+			failure="retained stub targets are not identity mapped";
 			goto fail;
 		}
 		if(!retained_identity(exit->image,level,state,state_bytes,ARM64_STAGE1_WRITE)){

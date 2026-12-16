@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"../retained/image/retained-state.h"
 #include<efi/guids/debug_image_info.h>
 #include"../providers/provider-private.h"
 #if defined(__aarch64__)
@@ -16,6 +17,7 @@ static void table_header(efi_table_header*header,uint64_t signature,size_t size)
 }
 
 int efi_execution_tables_create(efi_domain*domain){
+	_Static_assert(PAGE_SIZE==EFI_RETAINED_PAGE_SIZE,"retained EFI pages match the domain page size");
 	efi_execution_tables*tables;
 	uint32_t*stubs;
 	uintn_t data=0,code=0;
@@ -37,9 +39,16 @@ int efi_execution_tables_create(efi_domain*domain){
 		r=ENOMEM;
 		goto done;
 	}
-	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_code,1,EFI_ALLOCATION_OWNED,VM_READ|VM_EXEC,&code);
+	/* One RuntimeCode descriptor: the MAT splits the RX stubs from their
+	 * adjacent RW/NX target page without splitting GetMemoryMap's range. */
+	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_code,2,EFI_ALLOCATION_OWNED,VM_READ|VM_EXEC,&code);
 	if(status!=EFI_SUCCESS){
 		r=ENOMEM;
+		goto done;
+	}
+	status=efi_domain_protect_owned_locked(domain,code+PAGE_SIZE,1,efi_rs_code,VM_READ|VM_WRITE);
+	if(status!=EFI_SUCCESS){
+		r=status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 		goto done;
 	}
 	tables=(void*)mm_phys_to_virt(data);
@@ -112,7 +121,7 @@ done:
 		domain->debug_image_entries=0;
 		domain->debug_image_records=0;
 		domain->debug_image_capacity=0;
-		if(code)efi_domain_free_owned(domain,code,1);
+		if(code)efi_domain_free_owned(domain,code,2);
 		if(data)efi_domain_free_owned(domain,data,1);
 	}
 	if(!r&&created)r=efi_providers_refresh(domain);

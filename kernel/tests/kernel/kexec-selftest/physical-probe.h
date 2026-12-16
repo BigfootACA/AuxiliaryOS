@@ -71,6 +71,7 @@
 #define KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET (KEXEC_PROBE_VIRTUAL_HIGH_MONOTONIC_OFFSET+8)
 #define KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET+8)
 #define KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET (KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET+8)
+#define KEXEC_PROBE_SVAM_STATUS_OFFSET (KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_METHOD_COUNT 14
 #define KEXEC_PROBE_TRAP_PAGE 3
@@ -177,6 +178,7 @@ typedef struct kexec_physical_probe{
 	uint64_t expected_system_virtual;
 	uint64_t expected_vendor_virtual;
 	uint64_t expected_config_virtual;
+	uint64_t svam_status;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -217,6 +219,7 @@ static_assert(offsetof(kexec_physical_probe,virtual_high_monotonic)==KEXEC_PROBE
 static_assert(offsetof(kexec_physical_probe,expected_system_virtual)==KEXEC_PROBE_EXPECTED_SYSTEM_VIRTUAL_OFFSET,"system table virtual ABI");
 static_assert(offsetof(kexec_physical_probe,expected_vendor_virtual)==KEXEC_PROBE_EXPECTED_VENDOR_VIRTUAL_OFFSET,"vendor pointer virtual ABI");
 static_assert(offsetof(kexec_physical_probe,expected_config_virtual)==KEXEC_PROBE_EXPECTED_CONFIG_VIRTUAL_OFFSET,"config table virtual ABI");
+static_assert(offsetof(kexec_physical_probe,svam_status)==KEXEC_PROBE_SVAM_STATUS_OFFSET,"SVAM status ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_count)==KEXEC_PROBE_RUNTIME_COUNT_OFFSET,"runtime descriptor count ABI");
 static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");

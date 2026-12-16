@@ -4,6 +4,7 @@
 #include"../execution/service-time.h"
 #include<kernel/firmware/efi-variable.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/pinned-range.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/memory.h>
@@ -43,7 +44,10 @@ efi_retained_runtime*efi_retained_create(void){
 	const efi_retained_image_header*header=image_header();
 	if(!header)EPRET(ENOEXEC);
 	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
-	if(!runtime)return NULL;
+	if(!runtime){
+		log_warn("EFI retained Runtime allocation failed: runtime descriptor");
+		return NULL;
+	}
 	unsigned image_order=0;
 	while(image_order<MAX_ORDER&&((size_t)PAGE_SIZE<<image_order)<header->bytes)image_order++;
 	if(image_order<MAX_ORDER)runtime->image=mm_pinned_alloc(image_order);
@@ -56,13 +60,32 @@ efi_retained_runtime*efi_retained_create(void){
 #if defined(CONFIG_SELFTEST)
 	runtime->thunks=mm_pinned_alloc(0);
 #endif
-	unsigned order=0;
-	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
-	if(order<MAX_ORDER)runtime->data=mm_pinned_alloc(order);
-	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->data)goto fail;
+	size_t data_pages=round_up(sizeof(efi_retained_state)+PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
+	mm_page_range_request data_request={
+		.pages=data_pages,
+		.minimum=VIRT_USER_START,
+		.maximum=VIRT_USER_END-1,
+		.alignment_pages=1,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	runtime->data=mm_pinned_alloc_range(&data_request);
+	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->data){
+		log_warn("EFI retained Runtime allocation failed: image order %u, data pages %zu, image=%u code=%u dispatch=%u data=%u",
+			image_order,data_pages,runtime->image!=NULL,runtime->code!=NULL,
+			runtime->dispatch!=NULL,runtime->data!=NULL);
+		goto fail;
+	}
 #if defined(CONFIG_SELFTEST)
-	if(!runtime->thunks)goto fail;
+	if(!runtime->thunks){
+		log_warn("EFI retained Runtime allocation failed: test thunk page");
+		goto fail;
+	}
 #endif
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++)if(!(runtime->variable_pages[i]=mm_pinned_alloc(0))){
+		log_warn("EFI retained Runtime allocation failed: variable page %zu of %u",
+			i,EFI_RETAINED_VARIABLE_PAGE_COUNT);
+		goto fail;
+	}
 	runtime->state=mm_pinned_data(runtime->data);
 	runtime->state->physical=mm_pinned_phys(runtime->data);
 	runtime->state->code=mm_pinned_phys(runtime->code);
@@ -72,7 +95,11 @@ efi_retained_runtime*efi_retained_create(void){
 	runtime->state->dispatch_state=mm_pinned_phys(runtime->image)+header->dispatch_state;
 	runtime->state->wrappers=mm_pinned_phys(runtime->code)+header->wrappers;
 	runtime->state->stub_stride=16;
-	runtime->state->stub_runtime_offset=8;
+	runtime->state->stub_runtime_offset=0;
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+		runtime->state->variable_pages[i]=mm_pinned_phys(runtime->variable_pages[i]);
+		runtime->state->variable_kernel_pages[i]=(uintn_t)mm_pinned_data(runtime->variable_pages[i]);
+	}
 	runtime->dispatcher=header->dispatcher;
 	memcpy(mm_pinned_data(runtime->image),efi_retained_blob_start,header->bytes);
 	uint64_t*vector_state=(void*)(mm_pinned_data(runtime->image)+EFI_RETAINED_CODE_VECTORS_OFFSET+
@@ -97,6 +124,7 @@ fail:
 void efi_retained_destroy(efi_retained_runtime*runtime){
 	if(!runtime)return;
 	if(runtime->code_alias)vfree(runtime->code_alias);
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++)mm_pinned_unref(runtime->variable_pages[i]);
 	mm_pinned_unref(runtime->data);
 #if defined(CONFIG_SELFTEST)
 	mm_pinned_unref(runtime->thunks);
@@ -107,24 +135,38 @@ void efi_retained_destroy(efi_retained_runtime*runtime){
 	free(runtime);
 }
 
+static void snapshot_variable_write(efi_retained_runtime*runtime,size_t offset,const void*source,size_t bytes){
+	const uint8_t*input=source;
+	while(bytes){
+		size_t index=offset/EFI_RETAINED_PAGE_SIZE;
+		size_t page_offset=offset%EFI_RETAINED_PAGE_SIZE;
+		size_t count=MIN(bytes,EFI_RETAINED_PAGE_SIZE-page_offset);
+		memcpy((uint8_t*)mm_pinned_data(runtime->variable_pages[index])+page_offset,input,count);
+		offset+=count;
+		input+=count;
+		bytes-=count;
+	}
+}
+
 static efi_status snapshot_variable(const efi_variable_item*item,void*context){
-	efi_retained_state*state=context;
+	efi_retained_runtime*runtime=context;
+	efi_retained_state*state=runtime->state;
 	size_t name=0;
 	while(name<EFI_RETAINED_NAME_CHARACTERS&&item->name[name])name++;
 	if(name==EFI_RETAINED_NAME_CHARACTERS||item->len>EFI_RETAINED_VARIABLE_MAX)return EFI_DEVICE_ERROR;
 	size_t name_size=(name+1)*sizeof(char16);
 	size_t bytes=round_up(sizeof(efi_retained_variable)+name_size+item->len,sizeof(uint64_t));
-	if(state->variable_bytes>sizeof(state->variables)||bytes>sizeof(state->variables)-state->variable_bytes)return EFI_OUT_OF_RESOURCES;
-	efi_retained_variable*record=(void*)(state->variables+state->variable_bytes);
-	*record=(efi_retained_variable){
+	if(state->variable_bytes>EFI_RETAINED_VARIABLE_BYTES||bytes>EFI_RETAINED_VARIABLE_BYTES-state->variable_bytes)return EFI_OUT_OF_RESOURCES;
+	efi_retained_variable record={
 		.guid=item->guid,
 		.attributes=item->attrs,
 		.name_bytes=name_size,
 		.data_bytes=item->len,
 		.record_bytes=bytes,
 	};
-	memcpy(record+1,item->name,name_size);
-	memcpy((uint8_t*)(record+1)+name_size,item->data,item->len);
+	snapshot_variable_write(runtime,state->variable_bytes,&record,sizeof(record));
+	snapshot_variable_write(runtime,state->variable_bytes+sizeof(record),item->name,name_size);
+	snapshot_variable_write(runtime,state->variable_bytes+sizeof(record)+name_size,item->data,item->len);
 	state->variable_bytes+=bytes;
 	return EFI_SUCCESS;
 }
@@ -136,7 +178,7 @@ efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,e
 	)return EFI_INVALID_PARAMETER;
 	efi_retained_state*state=runtime->state;
 	state->variable_bytes=0;
-	efi_status status=efi_variable_snapshot_runtime(domain,snapshot_variable,state,&state->variable_storage_used);
+	efi_status status=efi_variable_snapshot_runtime(domain,snapshot_variable,runtime,&state->variable_storage_used);
 	if(status!=EFI_SUCCESS){
 		state->variable_bytes=0;
 		return status;
@@ -181,8 +223,11 @@ efi_status efi_retained_invoke(
 	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 ){
 	if(!runtime||!runtime->code_alias)return EFI_INVALID_PARAMETER;
+	/* The in-kernel selftests execute through the kernel's page table. */
+	__atomic_add_fetch(&runtime->state->variable_kernel_users,1,__ATOMIC_ACQ_REL);
 	typeof(efi_retained_dispatch)*entry=runtime->code_alias+runtime->dispatcher;
 	efi_status status=entry(a0,a1,a2,a3,a4,0,method,runtime->state);
+	__atomic_sub_fetch(&runtime->state->variable_kernel_users,1,__ATOMIC_ACQ_REL);
 	if(
 		method==EFI_RETAINED_SET_VIRTUAL_MAP&&status==EFI_NO_MAPPING&&
 		runtime->state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET

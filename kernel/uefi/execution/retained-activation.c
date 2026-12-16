@@ -3,6 +3,11 @@
 #include"retained-binding-private.h"
 #include<kernel/core/log.h>
 
+static uint32_t stub_adr(uintn_t slot,uintn_t stub){
+	uint32_t imm=(uint32_t)(int64_t)(slot-stub)&UINT32_C(0x1fffff);
+	return UINT32_C(0x10000000)|((imm&3)<<29)|(((imm>>2)&0x7ffff)<<5)|16;
+}
+
 static bool runtime_span(const efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
 	if(!address||!bytes||address>UINTN_MAX-bytes)return false;
 	while(bytes){
@@ -49,10 +54,13 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 	if(mm_copy_from_user(domain->mm,&runtime,runtime_address,sizeof(runtime)))return EFI_INVALID_PARAMETER;
 	if(runtime.header.sign!=EFI_RUNTIME_SERVICES_SIGNATURE||runtime.header.header_size!=sizeof(runtime))return EFI_INVALID_PARAMETER;
 	uintn_t stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
+	uintn_t stub_targets=(stubs&~(uintn_t)(PAGE_SIZE-1))+PAGE_SIZE;
 	if(
 		!runtime_span(state,domain->tables,sizeof(system),true,false)||!runtime_span(state,runtime_address,sizeof(runtime),true,false)||
 		!runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,false,true)||
 		runtime_span(state,stubs,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE,true,false)||
+		!runtime_span(state,stub_targets,PAGE_SIZE,true,false)||
+		runtime_span(state,stub_targets,PAGE_SIZE,false,true)||
 		!runtime_span(state,mm_pinned_phys(binding->runtime->data),sizeof(*state),true,false)||
 		!runtime_span(state,state->code,state->code_bytes,false,true)||
 		runtime_span(state,state->code,state->code_bytes,true,false)||
@@ -157,11 +165,18 @@ bool efi_execution_retained_activate(efi_retained_binding*binding){
 	if(state->phase!=EFI_RETAINED_EXITING)return false;
 	efi_retained_fault_sync(binding->runtime);
 	state->stubs=efi_stub_address(binding->domain,EFI_SVC_GET_TIME);
+	uintn_t stub_targets=(state->stubs&~(uintn_t)(PAGE_SIZE-1))+PAGE_SIZE;
+	uint8_t*target_alias=(uint8_t*)mm_phys_to_virt(stub_targets)+state->stub_runtime_offset;
+	uint64_t*targets=(void*)target_alias;
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		uint8_t*stub=binding->stubs_alias+i*EFI_STUB_SIZE;
-		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */
-		((uint32_t*)stub)[1]=UINT32_C(0xd61f0200); /* br x16 */
-		*(uint64_t*)(stub+state->stub_runtime_offset)=efi_retained_wrapper(binding->runtime,(efi_retained_method)i);
+		uint8_t*stub=(uint8_t*)binding->stubs_alias+(size_t)i*state->stub_stride;
+		uintn_t stub_address=state->stubs+(uintn_t)i*state->stub_stride;
+		uintn_t target_address=stub_targets+state->stub_runtime_offset+(uintn_t)i*sizeof(uint64_t);
+		((uint32_t*)stub)[0]=stub_adr(target_address,stub_address); /* adr x16, target */
+		((uint32_t*)stub)[1]=UINT32_C(0xf9400210); /* ldr x16, [x16] */
+		((uint32_t*)stub)[2]=UINT32_C(0xd61f0200); /* br x16 */
+		((uint32_t*)stub)[3]=UINT32_C(0xd503201f); /* nop */
+		targets[i]=efi_retained_wrapper(binding->runtime,(efi_retained_method)i);
 	}
 	efi_system_table*system=binding->system_alias;
 	system->boot_services=NULL;
@@ -176,11 +191,14 @@ bool efi_execution_retained_activate(efi_retained_binding*binding){
 	system->header.crc32=crc32(system,sizeof(*system));
 	binding->runtime_alias->header.crc32=0;
 	binding->runtime_alias->header.crc32=crc32(binding->runtime_alias,sizeof(*binding->runtime_alias));
-	cache_wb_data(binding->stubs_alias,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE);
-	cache_inv_ins(binding->stubs_alias,EFI_RETAINED_METHOD_COUNT*EFI_STUB_SIZE);
+	cache_wb_data(binding->stubs_alias,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT);
+	cache_inv_ins(binding->stubs_alias,(size_t)state->stub_stride*EFI_RETAINED_METHOD_COUNT);
+	cache_wb_data(target_alias,EFI_RETAINED_METHOD_COUNT*sizeof(uint64_t));
 	cache_wb_data(system,sizeof(*system));
 	cache_wb_data(binding->runtime_alias,sizeof(*binding->runtime_alias));
 	cache_wb_data(state,mm_pinned_size(binding->runtime->data));
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++)
+		cache_wb_data(mm_pinned_data(binding->runtime->variable_pages[i]),EFI_RETAINED_PAGE_SIZE);
 	binding->phase=EFI_RETAINED_BINDING_ACTIVE;
 	return true;
 }

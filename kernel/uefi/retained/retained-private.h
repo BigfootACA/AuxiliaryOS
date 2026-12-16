@@ -15,14 +15,15 @@ typedef struct efi_retained_runtime{
 	mm_pinned_region*thunks;
 #endif
 	mm_pinned_region*data;
+	mm_pinned_region*variable_pages[EFI_RETAINED_VARIABLE_PAGE_COUNT];
 	void*code_alias;
 	efi_retained_state*state;
 	uint64_t dispatcher;
 }efi_retained_runtime;
 
-/* The service body is read-only executable. Only the separate jump literals
- * need a writable executable mapping during SetVirtualAddressMap. The EBS
- * adapter must publish and retain all three independently mapped resources. */
+/* The service body and Runtime entry stubs are read-only executable. Their
+ * mutable targets live in a separate RW/NX page converted before the public
+ * table is published. The EBS adapter retains every mapped resource. */
 extern efi_retained_runtime*efi_retained_create(void);
 extern void efi_retained_destroy(efi_retained_runtime*runtime);
 extern void efi_retained_fault_sync(efi_retained_runtime*runtime);

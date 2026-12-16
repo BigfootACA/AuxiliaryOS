@@ -239,9 +239,10 @@ static int retained_selftest(void){
 	test_counter_midpoint();
 	test_handoff_results();
 	test_handoff_results_padding();
+	uint8_t*large_value=malloc(8192),*large_output=malloc(8192);
 	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
 	efi_retained_runtime*runtime=efi_retained_create();
-	if(!check(domain&&runtime,"load a separately linked runtime image into owned executable memory"))goto done;
+	if(!check(domain&&runtime&&large_value&&large_output,"load a separately linked runtime image and variable buffers"))goto done;
 	if(runtime){
 		check(efi_retained_vectors(runtime)==mm_pinned_phys(runtime->code)+
 			EFI_RETAINED_CODE_VECTORS_OFFSET+EFI_RETAINED_VECTOR_TABLE_OFFSET&&
@@ -264,10 +265,14 @@ static int retained_selftest(void){
 		efi_retained_fault_sync(runtime);
 	}
 	efi_guid guid={.data1=UINT32_C(0x7abe5310)};
+	efi_guid large_guid={.data1=UINT32_C(0x8d2e4631)};
 	const char16 runtime_name[]=L"runtime",boot_name[]=L"boot";
+	const char16 large_name[]=L"large-runtime";
 	uint32_t value=UINT32_C(0x713a9825),attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
+	for(size_t i=0;i<8192;i++)large_value[i]=(uint8_t)(i*37+11);
 	check(efi_variable_set(domain,runtime_name,&guid,attributes,sizeof(value),&value)==EFI_SUCCESS,"create a real Runtime-accessible variable");
 	check(efi_variable_set(domain,boot_name,&guid,EFI_VARIABLE_BOOTSERVICE_ACCESS,sizeof(value),&value)==EFI_SUCCESS,"create a Boot-only variable");
+	check(efi_variable_set(domain,large_name,&large_guid,attributes,8192,large_value)==EFI_SUCCESS,"create a multi-page Runtime variable");
 	check(
 		efi_retained_refresh(runtime,domain,(efi_clock_counter)UINT_MAX)==EFI_INVALID_PARAMETER&&!runtime->state->variable_bytes,
 		"an invalid counter source leaves the prepared variable snapshot intact"
@@ -310,6 +315,7 @@ static int retained_selftest(void){
 		"clearing the disabled flag restores retained Runtime calls"
 	);
 	check(efi_variable_set(domain,runtime_name,&guid,attributes,0,NULL)==EFI_SUCCESS,"remove the original variable after taking its snapshot");
+	check(efi_variable_set(domain,large_name,&large_guid,attributes,0,NULL)==EFI_SUCCESS,"remove the multi-page variable after taking its snapshot");
 	uintn_t size=0;
 	uint32_t read_attributes=0,read_value=0;
 	check(
@@ -323,6 +329,17 @@ static int retained_selftest(void){
 		)==EFI_SUCCESS&&read_value==value,
 		"retained variable access no longer depends on the original domain storage"
 	);
+	size=0;
+	efi_status large_status=efi_retained_invoke(
+		runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)large_name,(uintn_t)&large_guid,0,(uintn_t)&size,0
+	);
+	if(large_status==EFI_BUFFER_TOO_SMALL&&size==8192){
+		large_status=efi_retained_invoke(
+			runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)large_name,(uintn_t)&large_guid,0,(uintn_t)&size,(uintn_t)large_output
+		);
+	}
+	check(large_status==EFI_SUCCESS&&size==8192&&!memcmp(large_output,large_value,8192),
+		"retained variable storage reads payloads spanning allocated pages");
 	check(
 		efi_retained_invoke(runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)boot_name,(uintn_t)&guid,0,(uintn_t)&size,(uintn_t)&read_value)==EFI_NOT_FOUND,
 		"Boot-only variables are absent after retirement"
@@ -389,6 +406,8 @@ static int retained_selftest(void){
 		test_set_time(runtime);
 	}
 done:
+	free(large_output);
+	free(large_value);
 	efi_retained_destroy(runtime);
 	if(domain){
 		efi_domain_destroy(domain);

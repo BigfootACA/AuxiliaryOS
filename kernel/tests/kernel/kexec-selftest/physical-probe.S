@@ -358,6 +358,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	mov x3, x26
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
+	str x0, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
 	tbz x0, #63, .Lprobe_fail
 	cmp w0, #KEXEC_PROBE_EFI_NOT_FOUND
 	b.ne .Lprobe_fail
@@ -372,6 +373,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
+	str x0, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
 	cbnz x0, .Lprobe_fail
 	ldr x1, [x19, #KEXEC_PROBE_FAULT_MODE_OFFSET]
 	cmp x1, #2
@@ -427,18 +429,19 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add w2, w2, #1
 	cmp w1, w2
 	b.ne .Lprobe_fail
-	/* All 14 trampoline targets and public Runtime entries must carry the
-	 * converted virtual mapping, not stale physical addresses. */
+	/* All 14 trampoline targets live in the RW/NX page after the stub page
+	 * and the public Runtime entries must point at the converted stubs. */
 	ldr x20, [x19, #KEXEC_PROBE_RUNTIME_STUBS_VIRTUAL_OFFSET]
+	lsr x26, x20, #12
+	lsl x26, x26, #12
+	add x26, x26, #(EFI_RETAINED_PAGE_SIZE)
 	ldr x21, [x19, #KEXEC_PROBE_RUNTIME_WRAPPERS_VIRTUAL_OFFSET]
 	mov x22, #0
 .Lprobe_stub_check:
-	lsl x23, x22, #4
-	add x23, x20, x23
-	ldr x23, [x23, #8]
-	lsl x26, x22, #5
-	add x26, x21, x26
-	cmp x23, x26
+	ldr x23, [x26, x22, lsl #3]
+	lsl x27, x22, #5
+	add x27, x21, x27
+	cmp x23, x27
 	b.ne .Lprobe_fail
 	add x22, x22, #1
 	cmp x22, #KEXEC_PROBE_RUNTIME_METHOD_COUNT
@@ -590,6 +593,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
+	str x0, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
 	movz x2, #0x0011
 	movk x2, #0x8000, lsl #48
 	cmp x0, x2
@@ -619,6 +623,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
+	str x0, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
 	movz x2, #0x0011
 	movk x2, #0x8000, lsl #48
 	cmp x0, x2
@@ -677,6 +682,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	probe_runtime_call
+	str x0, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
 	cbnz x0, .Lprobe_fail
 	ldr x26, [x19, #KEXEC_PROBE_RUNTIME_STATE_OFFSET]
 	ldr w3, [x26, #EFI_RETAINED_STATE_PHASE_OFFSET]
@@ -752,9 +758,13 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	str w22, [x21]
 	b .Lprobe_string
 .Lprobe_off:
+	adr x1, .Lprobe_failure_end
+	cmp x20, x1
+	b.eq .Lprobe_svam_status
 	adr x1, .Lprobe_mismatch_message_end
 	cmp x20, x1
 	b.eq .Lprobe_park
+.Lprobe_reset:
 	dsb sy
 	mov x0, #KEXEC_PROBE_EFI_RESET_SHUTDOWN
 	mov x1, #0
@@ -768,6 +778,38 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_park:
 	wfe
 	b .Lprobe_park
+.Lprobe_svam_status:
+	ldr x24, [x19, #KEXEC_PROBE_SVAM_STATUS_OFFSET]
+	mov x25, #16
+.Lprobe_svam_digit:
+	lsr x22, x24, #60
+	cmp x22, #10
+	b.lo .Lprobe_svam_decimal
+	add x22, x22, #87
+	b .Lprobe_svam_putc
+.Lprobe_svam_decimal:
+	add x22, x22, #48
+.Lprobe_svam_putc:
+	ldr w23, [x21, #0x18]
+	tst w23, #KEXEC_PROBE_UART_TX_FULL
+	b.ne .Lprobe_svam_putc
+	str w22, [x21]
+	lsl x24, x24, #4
+	subs x25, x25, #1
+	b.ne .Lprobe_svam_digit
+	mov w22, #13
+.Lprobe_svam_cr:
+	ldr w23, [x21, #0x18]
+	tst w23, #KEXEC_PROBE_UART_TX_FULL
+	b.ne .Lprobe_svam_cr
+	str w22, [x21]
+	mov w22, #10
+.Lprobe_svam_lf:
+	ldr w23, [x21, #0x18]
+	tst w23, #KEXEC_PROBE_UART_TX_FULL
+	b.ne .Lprobe_svam_lf
+	str w22, [x21]
+	b .Lprobe_reset
 .Lprobe_secondary:
 	/* Firmware starts here with x0=context. No inherited stack or host access. */
 	mov x19, x0
@@ -807,7 +849,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "kernel image code/data/rodata retained, "
 	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:
-	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
+	.ascii "KEXEC_ARM64_PHYSICAL_FAIL SVAM_STATUS=0x"
+	.byte 0
+.Lprobe_failure_end:
 .Lprobe_mismatch_message:
 	.asciz "KEXEC_RUNTIME_SVAM_MIXED_PASS reason=2 attempts=2 phase=4\r\n"
 .Lprobe_mismatch_message_end:

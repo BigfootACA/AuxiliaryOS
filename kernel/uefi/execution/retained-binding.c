@@ -40,6 +40,7 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 	efi_retained_binding*binding=zalloc(sizeof(*binding));
 	if(!binding){
 		status=EFI_OUT_OF_RESOURCES;
+		log_warn("EFI Runtime retained preparation could not allocate binding: status %#llx",(unsigned long long)status);
 		goto done;
 	}
 	binding->domain=domain;
@@ -47,6 +48,7 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 	binding->attachment.release=release_binding;
 	if(!(binding->runtime=efi_retained_create())){
 		status=EFI_OUT_OF_RESOURCES;
+		log_warn("EFI Runtime retained preparation could not allocate service image: status %#llx",(unsigned long long)status);
 		goto fail;
 	}
 	reset_handoff_state reset;
@@ -83,7 +85,21 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 #endif
 	for(size_t i=0;i<ARRAY_SIZE(memory);i++){
 		status=efi_domain_adopt_region(domain,memory[i],types[i],protections[i],&binding->regions[i]);
-		if(status!=EFI_SUCCESS)goto fail;
+		if(status!=EFI_SUCCESS){
+			log_warn("EFI Runtime retained preparation could not adopt region %zu: status %#llx",i,(unsigned long long)status);
+			goto fail;
+		}
+	}
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+		status=efi_domain_adopt_region(
+			domain,binding->runtime->variable_pages[i],efi_rs_data,VM_READ|VM_WRITE,
+			&binding->regions[4+i]
+		);
+		if(status!=EFI_SUCCESS){
+			log_warn("EFI Runtime retained preparation could not adopt variable page %zu: status %#llx",
+				i,(unsigned long long)status);
+			goto fail;
+		}
 	}
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_arena_view view;
@@ -100,12 +116,21 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		goto fail;
 	}
 	status=efi_domain_protect_owned(domain,domain->stubs,1,efi_rs_code,VM_READ|VM_EXEC);
-	if(status!=EFI_SUCCESS)goto fail;
+	if(status!=EFI_SUCCESS){
+		log_warn("EFI Runtime retained preparation could not protect stubs: status %#llx",(unsigned long long)status);
+		goto fail;
+	}
 	binding->stubs_prepared=true;
 	status=efi_configuration_refresh_memory_attributes(domain);
-	if(status!=EFI_SUCCESS)goto fail;
+	if(status!=EFI_SUCCESS){
+		log_warn("EFI Runtime retained preparation MAT refresh failed: status %#llx",(unsigned long long)status);
+		goto fail;
+	}
 	status=efi_domain_attachment_install(domain,&binding->attachment);
-	if(status!=EFI_SUCCESS)goto fail;
+	if(status!=EFI_SUCCESS){
+		log_warn("EFI Runtime retained preparation could not publish binding: status %#llx",(unsigned long long)status);
+		goto fail;
+	}
 	goto done;
 fail:
 	release_binding(&binding->attachment);

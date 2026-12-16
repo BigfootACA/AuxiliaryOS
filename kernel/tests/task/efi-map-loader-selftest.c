@@ -490,7 +490,9 @@ static int efi_map_loader_selftest(void){
 			const efi_memory_descriptor*entry=covering(seen,count,code+i*PAGE_SIZE);
 			if(!entry||entry->type!=efi_rs_code||entry->attribute!=(attribute|EFI_MEMORY_RUNTIME))plain=false;
 		}
-		check(plain,"the loader's map reports no page permissions, as EDK2 does, even after a change");
+		const efi_memory_descriptor*merged=covering(seen,count,code);
+		check(plain&&merged&&merged->physical_start.uintn==code&&merged->pages==4,
+			"the loader's map reports one RuntimeCode range without page permissions");
 		efi_memory_descriptor*snapshot=malloc(256*sizeof(*snapshot));
 		size_t used=256;
 		uint64_t generation,current=0;

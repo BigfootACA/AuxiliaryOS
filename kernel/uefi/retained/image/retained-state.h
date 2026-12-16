@@ -95,6 +95,7 @@ typedef enum efi_retained_reset_conduit{
 #define EFI_RETAINED_EVENT_LIMIT 128U
 #define EFI_RETAINED_FIXUP_LIMIT 4096U
 #define EFI_RETAINED_VARIABLE_BYTES (1024U*1024U)
+#define EFI_RETAINED_VARIABLE_PAGE_COUNT (EFI_RETAINED_VARIABLE_BYTES/EFI_RETAINED_PAGE_SIZE)
 #define EFI_RETAINED_VARIABLE_MAX (64U*1024U)
 #define EFI_RETAINED_NAME_CHARACTERS 256U
 #define EFI_RETAINED_MEMORY_DESCRIPTOR_VERSION 1U
@@ -192,7 +193,9 @@ typedef struct efi_retained_state{
 	efi_retained_fixup fixups[EFI_RETAINED_FIXUP_LIMIT];
 	size_t variable_bytes;
 	size_t variable_storage_used;
-	uint8_t variables[EFI_RETAINED_VARIABLE_BYTES];
+	uint32_t variable_kernel_users;
+	uint64_t variable_pages[EFI_RETAINED_VARIABLE_PAGE_COUNT];
+	uint64_t variable_kernel_pages[EFI_RETAINED_VARIABLE_PAGE_COUNT];
 }efi_retained_state;
 
 static_assert(sizeof(efi_retained_image_header)==56,"runtime image header ABI");

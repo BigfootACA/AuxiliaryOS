@@ -16,6 +16,7 @@
 typedef struct probe_translation{
 	mm_pinned_region*memory;
 	size_t used;
+	unsigned root_level;
 	bool el2;
 }probe_translation;
 
@@ -47,13 +48,15 @@ static mmu_table*child_table(probe_translation*map,table_desc*entry,unsigned lev
 	return child;
 }
 
-static bool map_pages(probe_translation*map,const efi_memory_descriptor*descriptor,bool identity,bool writable_override){
+static bool map_pages(
+	probe_translation*map,const efi_memory_descriptor*descriptor,bool identity,uint64_t target_page
+){
 	uint64_t physical=descriptor->physical_start.uintn;
 	uint64_t virtual=identity?physical:descriptor->virtual_start.uintn;
 	for(size_t i=0;i<descriptor->pages;i++,physical+=PAGE_SIZE,virtual+=PAGE_SIZE){
 		virt_addr_desc address={.address=virtual};
 		mmu_table*table=mm_pinned_data(map->memory);
-		for(unsigned level=0;level<3;level++){
+		for(unsigned level=map->root_level;level<3;level++){
 			table=child_table(map,&table->entry[virt_level_index(address,level)],level);
 			if(!table)return false;
 		}
@@ -66,8 +69,10 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 		entry.block.accessible=true;
 		entry.block.shareable=true;
 		entry.block.shareable_inner=true;
-		entry.block.unwritable=!writable_override&&(descriptor->attribute&EFI_MEMORY_RO)!=0;
-		bool nx=(descriptor->attribute&EFI_MEMORY_XP)!=0;
+		uint64_t attributes=descriptor->attribute;
+		if(physical==target_page)attributes=(attributes&~EFI_MEMORY_RO)|EFI_MEMORY_XP;
+		entry.block.unwritable=(attributes&EFI_MEMORY_RO)!=0;
+		bool nx=(attributes&EFI_MEMORY_XP)!=0;
 		entry.block.priv_noexec=nx&&!map->el2;
 		entry.block.unpriv_noexec=!map->el2||nx;
 		table->entry[virt_level_index(address,3)]=entry;
@@ -79,12 +84,25 @@ mm_pinned_region*kexec_probe_runtime_map(
 	kexec_physical_probe*probe,bool el2,bool identity,uint64_t*root,uint64_t*tcr_out
 ){
 	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
-	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER),.el2=el2};
+	tcr_data tcr=arm_read_tcr_el1();
+	tcr.r.l.EPD0=false;
+	tcr.r.l.EPD1=true;
+	unsigned t0sz=tcr.r.l.T0SZ;
+	unsigned root_level=t0sz>16?(t0sz-16)/VIRT_ADDR_LEVEL:0;
+	if(root_level>MMU_LAST_LEVEL)EPRET(EINVAL);
+	probe_translation map={
+		.memory=mm_pinned_alloc(PROBE_TABLE_ORDER),
+		.root_level=root_level,
+		.el2=el2,
+	};
 	if(!map.memory)return NULL;
 	if(!next_table(&map)){
 		mm_pinned_unref(map.memory);
 		EPRET(ENOMEM);
 	}
+	uint64_t target_page=probe->runtime_stubs&~(uint64_t)(PAGE_SIZE-1);
+	if(target_page>UINT64_MAX-PAGE_SIZE)target_page=0;
+	else target_page+=PAGE_SIZE;
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
@@ -92,13 +110,8 @@ mm_pinned_region*kexec_probe_runtime_map(
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
-		/* Only the stubs page needs a writable pre-SVAM physical alias so
-		 * firmware can convert its trampoline literals during SVAM. Other
-		 * identity aliases keep their descriptor protections. */
-		bool stubs=probe->runtime_stubs&&probe->runtime_stubs>=descriptor->physical_start.uintn&&
-			probe->runtime_stubs-descriptor->physical_start.uintn<descriptor->pages*PAGE_SIZE;
-		if(!map_pages(&map,descriptor,false,false)||
-			(identity&&!map_pages(&map,descriptor,true,stubs))){
+		if(!map_pages(&map,descriptor,false,target_page)||
+			(identity&&!map_pages(&map,descriptor,true,target_page))){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
@@ -110,7 +123,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 		.physical_start.uintn=probe->expected.pc,
 		.pages=8,
 	};
-	if(!map_pages(&map,&probe_memory,true,false)){
+	if(!map_pages(&map,&probe_memory,true,0)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}
@@ -120,7 +133,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 		.pages=1,
 		.attribute=EFI_MEMORY_UC|EFI_MEMORY_XP,
 	};
-	if(!map_pages(&map,&uart_memory,true,false)){
+	if(!map_pages(&map,&uart_memory,true,0)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}
@@ -135,14 +148,11 @@ mm_pinned_region*kexec_probe_runtime_map(
 			.pages=1,
 			.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_RO,
 		};
-		if(!map_pages(&map,&trap,false,false)){
+		if(!map_pages(&map,&trap,false,0)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
 	}
-	tcr_data tcr=arm_read_tcr_el1();
-	tcr.r.l.EPD0=false;
-	tcr.r.l.EPD1=true;
 	if(tcr_out)*tcr_out=tcr.value;
 	if(root)*root=mm_pinned_phys(map.memory);
 	cache_wb_data(mm_pinned_data(map.memory),mm_pinned_size(map.memory));
