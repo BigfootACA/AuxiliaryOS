@@ -398,12 +398,23 @@ static bool pmic_arb_controller_address_owned(
 	return (bus->apids[apid].write_ee&7U)==(arb->ee&7U);
 }
 
+static bool pmic_arb_controller_address_observable(
+	spmi_controller*controller,uint8_t sid,uint16_t address
+){
+	pmic_arb_bus*bus=controller?controller->private:NULL;
+	size_t offset;
+	if(!bus||!bus->arb||bus->arb->revision==PMIC_ARB_V1)return false;
+	return !pmic_arb_channel_offset(bus,sid,address,PMIC_ARB_CHANNEL_OBSERVER,&offset)&&
+		offset+PMIC_ARB_RDATA1+4<=bus->arb->rd_size;
+}
+
 const spmi_controller_ops pmic_arb_controller_ops={
 	.command=pmic_arb_controller_command,
 	.read=pmic_arb_controller_read,
 	.write=pmic_arb_controller_write,
 	.masked_write=pmic_arb_controller_masked_write,
 	.address_owned=pmic_arb_controller_address_owned,
+	.address_observable=pmic_arb_controller_address_observable,
 };
 
 int pmic_arb_init_mapping(pmic_arb_bus*bus){

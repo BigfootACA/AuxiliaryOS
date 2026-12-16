@@ -65,6 +65,10 @@ struct spmi_controller_ops{
 	bool(*address_owned)(
 		spmi_controller*controller,uint8_t sid,uint16_t address
 	);
+	/* A separate read channel can observe a peripheral without owning it. */
+	bool(*address_observable)(
+		spmi_controller*controller,uint8_t sid,uint16_t address
+	);
 };
 
 struct spmi_controller{
@@ -85,6 +89,8 @@ struct spmi_device{
 	spmi_controller*controller;
 	of_node node;
 	uint8_t sid;
+	bool observer;
+	uint16_t observed_page;
 	void*private;
 };
 
@@ -95,6 +101,8 @@ extern int spmi_device_init(device*dev,spmi_device*out);
 /* Composite drivers resolve each peripheral from their resources or match data. */
 extern int spmi_device_init_at(device*dev,spmi_device*out,uint16_t address);
 
+/* The observer is restricted to the peripheral's 256 byte register page. */
+extern int spmi_device_observe(device*dev,spmi_device*out);
 extern int spmi_command(spmi_device*dev,uint8_t opcode);
 extern int spmi_read(spmi_device*dev,uint16_t address,void*buffer,size_t length);
 extern int spmi_write(

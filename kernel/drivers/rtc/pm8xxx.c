@@ -73,6 +73,8 @@ typedef struct pm8xxx_rtc{
 	nvmem_cell*offset_cell;
 	qcom_uefi_rtc_info rtc_info;
 	uint32_t offset;
+	uint32_t reference;
+	bool calibrated;
 	unsigned alarm_irq;
 	mutex op_lock;
 	spinlock hw_lock;
@@ -323,6 +325,12 @@ static int pm8xxx_rtc_read_time(device*dev,timespec*time){
 	if(unlikely(!dev||!(rtc=dev->data)||!time))return EINVAL;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
 	r=pm8xxx_read_raw(rtc,&raw);
+	if(!r&&rtc->spmi.observer&&!rtc->offset_cell&&!rtc->use_uefi){
+		if(!rtc->calibrated||raw<rtc->reference||raw>UINT32_MAX-rtc->offset){
+			rtc->calibrated=false;
+			r=ENODATA;
+		}
+	}
 	if(!r)time->tv_sec=(time_t)(uint32_t)(raw+rtc->offset),time->tv_nsec=0;
 	mutex_unlock(&rtc->op_lock);
 	return r;
@@ -336,7 +344,19 @@ static int pm8xxx_rtc_set_time(device*dev,const timespec*time){
 	seconds=(uint32_t)time->tv_sec;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
 	if(rtc->allow_set_time)r=pm8xxx_set_hw_time(rtc,seconds);
-	else if(!rtc->offset_cell&&!rtc->use_uefi)r=ENODEV;
+	else if(!rtc->offset_cell&&!rtc->use_uefi){
+		/* A read-only PMIC can retain a calibration in RAM for this boot.
+		 * Its uptime alone is not a UTC timestamp. */
+		if(!rtc->spmi.observer)r=ENODEV;
+		else if((r=pm8xxx_read_raw(rtc,&raw))==0){
+			if(seconds<raw)r=ERANGE;
+			else{
+				rtc->reference=raw;
+				rtc->offset=seconds-raw;
+				rtc->calibrated=true;
+			}
+		}
+	}
 	else if((r=pm8xxx_read_raw(rtc,&raw))==0){
 		offset=seconds-raw;
 		if(offset!=rtc->offset){
@@ -518,9 +538,16 @@ static int pm8xxx_probe(device*dev){
 	if(qpnp_binding){
 		if((r=pm8xxx_parse_qpnp_binding(rtc,&alarm_node))!=0)return r;
 	}else{
-		if((r=spmi_device_init(dev,&rtc->spmi))!=0)return r;
+		r=spmi_device_init(dev,&rtc->spmi);
+		if(r==ENODEV&&rtc->regs==&pmk8350_regs)
+			r=spmi_device_observe(dev,&rtc->spmi);
+		if(r)return r;
 		rtc->allow_set_time=tree&&fdt_getprop(tree,dev->of.node,"allow-set-time",&len)!=NULL;
 		rtc->has_alarm=!(tree&&fdt_getprop(tree,dev->of.node,"qcom,no-alarm",&len)!=NULL);
+	}
+	if(rtc->spmi.observer){
+		rtc->allow_set_time=false;
+		rtc->has_alarm=false;
 	}
 	if(!rtc->allow_set_time&&(r=pm8xxx_probe_offset(rtc))!=0)goto fail;
 	if(!rtc->allow_set_time&&(rtc->offset_cell||rtc->use_uefi)){
@@ -536,7 +563,13 @@ static int pm8xxx_probe(device*dev){
 			goto fail;
 		}
 		if((r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl,QPNP_ALARM_ABORT,QPNP_ALARM_ABORT))!=0)goto fail;
-	} else {
+	}else if(rtc->spmi.observer){
+		uint32_t raw;
+		if((r=pm8xxx_read(rtc,rtc->regs->ctrl,&control,1))!=0)goto fail;
+		if(!(control&PM8XXX_RTC_ENABLE)){r=ENODEV;goto fail;}
+		if((r=pm8xxx_read_raw(rtc,&raw))!=0)goto fail;
+		dev_info(dev,"PM8xxx RTC observer, counter %u",raw);
+	}else{
 		r = pm8xxx_enable_counter(rtc);
 		if (r)
 			goto fail;
@@ -549,7 +582,13 @@ static int pm8xxx_probe(device*dev){
 		rtc->irq_registered=true;
 		irq_enable(rtc->alarm_irq);
 	}
-	register_r=rtc_register_ops(dev,&pm8xxx_ops);
+	rtc_ops ops=pm8xxx_ops;
+	if(!rtc->has_alarm){
+		ops.read_alarm=NULL;
+		ops.set_alarm=NULL;
+		ops.alarm_enable=NULL;
+	}
+	register_r=rtc_register_ops(dev,&ops);
 	if(register_r&&register_r!=EEXIST){
 		r=register_r;
 		goto fail;

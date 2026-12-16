@@ -90,12 +90,12 @@ int spmi_controller_unregister(spmi_controller*controller){
 	return 0;
 }
 
-static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base){
+static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base,bool observer){
 	spmi_controller*controller=NULL;
 	fdt tree;
 	int address_node,child,current,r;
 	uint32_t sid;
-	uint32_t address;
+	uint32_t address=0;
 	if(unlikely(!dev||!out||(tree=device_get_fdt(dev))==NULL||dev->of.node<0))RET(EINVAL);
 	child=dev->of.node;
 	spinlock_lock(&spmi_registry_lock);
@@ -120,7 +120,11 @@ static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base){
 		if(address_node<0||address_node==child)RET(ENODEV);
 		if(address>UINT16_MAX)RET(EINVAL);
 	}
-	if((base||dev->of.node!=child)&&controller->ops->address_owned){
+	if(observer){
+		if(dev->of.node==child||!controller->ops->address_observable||
+			!controller->ops->address_observable(controller,(uint8_t)sid,(uint16_t)address))
+			RET(ENODEV);
+	}else if((base||dev->of.node!=child)&&controller->ops->address_owned){
 		if(!controller->ops->address_owned(
 			controller,(uint8_t)sid,(uint16_t)address
 		))RET(ENODEV);
@@ -130,16 +134,22 @@ static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base){
 		.controller=controller,
 		.node=dev->of,
 		.sid=(uint8_t)sid,
+		.observer=observer,
+		.observed_page=(uint16_t)(address&0xff00),
 	};
 	return 0;
 }
 
 int spmi_device_init(device*dev,spmi_device*out){
-	return spmi_device_setup(dev,out,NULL);
+	return spmi_device_setup(dev,out,NULL,false);
 }
 
 int spmi_device_init_at(device*dev,spmi_device*out,uint16_t address){
-	return spmi_device_setup(dev,out,&address);
+	return spmi_device_setup(dev,out,&address,false);
+}
+
+int spmi_device_observe(device*dev,spmi_device*out){
+	return spmi_device_setup(dev,out,NULL,true);
 }
 
 static int spmi_validate(spmi_device*dev,size_t length){
@@ -190,6 +200,7 @@ int spmi_command(spmi_device*dev,uint8_t opcode){
 			!controller->ops->command||dev->sid>=SPMI_MAX_SLAVE_ID
 		)
 	)RET(EINVAL);
+	if(dev->observer)return EACCES;
 	flags=spinlock_lock_irqsave(&controller->lock);
 	r=controller->ops->command(controller,opcode,dev->sid);
 	spinlock_unlock_irqrestore(&controller->lock,flags);
@@ -200,6 +211,8 @@ int spmi_read(spmi_device*dev,uint16_t address,void*buffer,size_t length){
 	uintn_t flags;
 	int r=spmi_validate(dev,length);
 	if(unlikely(r||!buffer))return r?:EINVAL;
+	if(dev->observer&&((address&0xff00)!=dev->observed_page||
+		length>0x100U-(address&0xffU)))return EACCES;
 	flags=spinlock_lock_irqsave(&dev->controller->lock);
 	r=spmi_read_locked(dev,address,buffer,length);
 	spinlock_unlock_irqrestore(&dev->controller->lock,flags);
@@ -210,6 +223,7 @@ int spmi_write(spmi_device*dev,uint16_t address,const void*buffer,size_t length)
 	uintn_t flags;
 	int r=spmi_validate(dev,length);
 	if(unlikely(r||!buffer))return r?:EINVAL;
+	if(dev->observer)return EACCES;
 	flags=spinlock_lock_irqsave(&dev->controller->lock);
 	r=spmi_write_locked(dev,address,buffer,length);
 	spinlock_unlock_irqrestore(&dev->controller->lock,flags);
@@ -224,6 +238,7 @@ int spmi_bulk_update_bits(spmi_device*dev,uint16_t address,const void*mask,const
 	uintn_t flags;
 	int r=spmi_validate(dev,length);
 	if(unlikely(r||!mask||!value))return r?:EINVAL;
+	if(dev->observer)return EACCES;
 	controller=dev->controller;
 	limit=MIN(controller->max_transfer,sizeof(current));
 	flags=spinlock_lock_irqsave(&controller->lock);
