@@ -90,6 +90,8 @@ void*smem_pointer_error(int error){
 int smem_map_physical(
 	smem_region*region,uint64_t physical,uint64_t length
 ){
+	memory_map item;
+	mem_type type=MEM_RESERVED;
 	memory_map_flags flags={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
 	uint64_t aligned,delta,total;
 	void*mapping;
@@ -102,7 +104,14 @@ int smem_map_physical(
 	if(total>SIZE_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
 	total=round_up((size_t)total,PAGE_SIZE);
 	if(aligned>UINTN_MAX||total>SIZE_MAX)return ERANGE;
-	mapping=vmap_phys((uintn_t)aligned,(size_t)total,MEM_RESERVED,flags);
+	/* Match an existing MMIO mapping (e.g. IMEM target info) to avoid attribute conflict. */
+	if(mm_lookup_phy_map_item(&item,aligned)&&item.type==MEM_MMIO&&
+		aligned>=item.base&&aligned-item.base<=item.size&&
+		total<=item.size-(aligned-item.base)){
+		type=MEM_MMIO;
+		flags.num=MEM_FLAG_RW;
+	}
+	mapping=vmap_phys((uintn_t)aligned,(size_t)total,type,flags);
 	if(!mapping)return errno?:ENOMEM;
 	*region=(smem_region){
 		.base=(uint8_t*)mapping+(size_t)delta,

@@ -298,6 +298,24 @@ static int smem_borrow_resource(smem_region*region,device_mem*resource){
 	return 0;
 }
 
+static int smem_borrow_range(
+	smem_region*region,device*dev,uint64_t physical,size_t size
+){
+	for(device_mem*resource=dev?dev->res:NULL;resource;resource=resource->next){
+		uint64_t offset;
+		if(!resource->base||!resource->length||physical<resource->real)continue;
+		offset=physical-resource->real;
+		if(offset>resource->length||size>resource->length-offset)continue;
+		*region=(smem_region){
+			.base=(uint8_t*)(uintptr_t)resource->base+(size_t)offset,
+			.physical=physical,
+			.size=size,
+		};
+		return 0;
+	}
+	return ENOENT;
+}
+
 static uint64_t smem_read_le64(const void*pointer){
 	const uint8_t*bytes=pointer;
 	return (uint64_t)smem_read_le32(bytes)|((uint64_t)smem_read_le32(bytes+4U)<<32);
@@ -326,7 +344,8 @@ static int smem_target_region(qcom_smem*smem,smem_region*region,uint32_t*max_ite
 		r=EINVAL;
 		goto done;
 	}
-	r=smem_map_physical(region,physical,size);
+	r=smem_borrow_range(region,smem->dev,physical,size);
+	if(r==ENOENT)r=smem_map_physical(region,physical,size);
 	if(!r&&max_items)*max_items=items;
 done:
 	if(target.owned_mapping&&target.mapping)vfree(target.mapping);
