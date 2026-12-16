@@ -151,5 +151,6 @@ int file_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 }
 
 int file_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
+	if(file_is_extent_pinned(fo))return ETXTBSY;
 	return file_iter_io(fo,iter,pos,true);
 }

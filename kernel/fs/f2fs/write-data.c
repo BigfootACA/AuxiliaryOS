@@ -212,6 +212,7 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto,const void*page){
 	if(!tx||!page)return EINVAL;
+	if(f2fs_tx_pinned(tx,ino))return tx->error=ETXTBSY;
 	if(!tx->error)tx->error=change_data(tx,ino,logical,crypto,page,false);
 	return tx->error;
 }
@@ -219,6 +220,7 @@ int f2fs_tx_write_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 int f2fs_tx_punch_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	const bio_crypt_ctx*crypto){
 	if(!tx)return EINVAL;
+	if(f2fs_tx_pinned(tx,ino))return tx->error=ETXTBSY;
 	if(!tx->error)tx->error=change_data(tx,ino,logical,crypto,NULL,false);
 	return tx->error;
 }
@@ -279,6 +281,7 @@ int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 	uint32_t address;
 	int r;
 	if(!tx||!owner||!owner->encrypted_data)return EINVAL;
+	if(f2fs_tx_pinned(tx,owner->ino))return tx->error=ETXTBSY;
 	if((r=data_path(tx,owner->ino,owner->logical,false,&slot)))return r;
 	if(!slot.addr||optical_le32(slot.addr)!=block||
 		f2fs_tx_page(tx,F2FS_TX_DATA,block,false))return ESTALE;

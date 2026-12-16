@@ -105,7 +105,13 @@ static int check_owner(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected
 	return 0;
 }
 
+bool f2fs_tx_pinned(const f2fs_tx*tx,uint32_t ino){
+	return tx->super&&(gendisk_ino_is_extent_pinned(tx->super->disk,ino)||
+		gendisk_ino_is_extent_pinned(tx->super->disk,(ino_t)ino+2U));
+}
+
 int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner){
+	if(tx&&owner&&f2fs_tx_pinned(tx,owner->ino))return ETXTBSY;
 	int r=check_owner(tx,block,owner);
 	if(r)return r;
 	if(owner->log>=F2FS_HOT_NODE)return 0;
@@ -122,6 +128,7 @@ int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*owner)
 
 int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
 	const bio_crypt_ctx*crypto){
+	if(tx&&expected&&f2fs_tx_pinned(tx,expected->ino))return ETXTBSY;
 	int r=check_owner(tx,block,expected);
 	if(r)return r;
 	f2fs_block_owner owner=*expected;

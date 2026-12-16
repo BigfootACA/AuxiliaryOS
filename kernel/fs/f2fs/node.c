@@ -2,6 +2,7 @@
 
 #define TAG "f2fs"
 #include"f2fs.h"
+#include<kernel/fs/fiemap.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/disk-acl.h>
 #include<kernel/task/perm.h>
@@ -407,6 +408,99 @@ int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block){
 		return f2fs_node_value(inode,value,position%dnodes,false,block);
 	}
 	return EFBIG;
+}
+
+
+typedef struct f2fs_fiemap_walk{
+	f2fs_inode*inode;
+	fiemap_ctx*ctx;
+	uint64_t logical;
+	uint64_t end;
+	uint32_t base_flags;
+	uint32_t segment;
+	f2fs_sit_entry sit;
+}f2fs_fiemap_walk;
+
+static int fiemap_walk_addr(f2fs_fiemap_walk*w,uint32_t block){
+	if(w->ctx->stop)return w->ctx->error;
+	uint64_t logical=w->logical++;
+	if(!block)return 0;
+	uint64_t byte_off=logical*F2FS_BLOCK_SIZE;
+	if(block==F2FS_NEW_ADDR)
+		return vfs_fiemap_emit(w->ctx,byte_off,0,F2FS_BLOCK_SIZE,
+			FIEMAP_EXTENT_UNWRITTEN|w->base_flags);
+	if(block==F2FS_COMPRESS_ADDR)
+		return vfs_fiemap_emit(w->ctx,byte_off,0,F2FS_BLOCK_SIZE,
+			FIEMAP_EXTENT_ENCODED|FIEMAP_EXTENT_UNKNOWN|w->base_flags);
+	f2fs_volume*volume=f2fs_volume_of(w->inode->super);
+	if(block<volume->main_blkaddr||block>=volume->block_count)return EIO;
+	uint32_t segment=(block-volume->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
+	uint32_t offset=(block-volume->main_blkaddr)%F2FS_BLOCKS_PER_SEG;
+	if(segment>=volume->segment_count_main)return EIO;
+	if(segment!=w->segment){
+		int r=f2fs_sit_lookup(w->inode->super,segment,&w->sit);
+		if(r)return r;
+		w->segment=segment;
+	}
+	if(!f2fs_test_bit(offset,w->sit.valid))return EIO;
+	return vfs_fiemap_emit(w->ctx,byte_off,(uint64_t)block*F2FS_BLOCK_SIZE,
+		F2FS_BLOCK_SIZE,w->base_flags);
+}
+
+static uint64_t fiemap_subtree_blocks(unsigned levels){
+	if(levels==0)return F2FS_ADDRS_PER_BLOCK;
+	if(levels==1)return (uint64_t)F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK;
+	return (uint64_t)F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK;
+}
+
+static int fiemap_walk_node(f2fs_fiemap_walk*w,uint32_t nid,unsigned levels){
+	uint8_t*block=NULL;
+	int r=0;
+	if(w->ctx->stop||w->logical>=w->end)return w->ctx->error;
+	uint64_t span=fiemap_subtree_blocks(levels);
+	if(!nid||(w->logical+span)*F2FS_BLOCK_SIZE<=w->ctx->start){
+		uint64_t skip=MIN(span,w->end-w->logical);
+		w->logical+=skip;
+		return 0;
+	}
+	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
+	if((r=f2fs_node_read(w->inode->super,nid,block)))goto out;
+	if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=w->inode->ino){r=EIO;goto out;}
+	for(unsigned i=0;!r&&!w->ctx->stop&&i<F2FS_ADDRS_PER_BLOCK&&w->logical<w->end;i++){
+		uint32_t value=optical_le32(block+i*sizeof(uint32_t));
+		r=levels?fiemap_walk_node(w,value,levels-1):fiemap_walk_addr(w,value);
+	}
+out:
+	if(block)f2fs_free(block,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+int f2fs_inode_fiemap(f2fs_inode*inode,fiemap_ctx*ctx){
+	static const unsigned levels[5]={0,0,1,1,2};
+	if(!inode||!ctx)return EINVAL;
+	uint32_t base_flags=0;
+	if(inode->encrypted)base_flags|=FIEMAP_EXTENT_ENCODED|FIEMAP_EXTENT_DATA_ENCRYPTED;
+	if(inode->compressed)base_flags|=FIEMAP_EXTENT_ENCODED;
+	if(inode->inline_flags&F2FS_INLINE_DATA){
+		if(!inode->size)return 0;
+		return vfs_fiemap_emit(ctx,0,0,inode->size,
+			FIEMAP_EXTENT_DATA_INLINE|FIEMAP_EXTENT_NOT_ALIGNED|base_flags);
+	}
+	f2fs_fiemap_walk w={
+		.inode=inode,
+		.ctx=ctx,
+		.logical=0,
+		.end=(inode->size+F2FS_BLOCK_SIZE-1U)/F2FS_BLOCK_SIZE,
+		.base_flags=base_flags,
+		.segment=UINT32_MAX,
+	};
+	int r=0;
+	for(uint32_t i=0;!r&&!ctx->stop&&i<inode->direct_addrs&&w.logical<w.end;i++)
+		r=fiemap_walk_addr(&w,optical_le32(
+			inode->raw+F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+i*sizeof(uint32_t)));
+	for(unsigned i=0;!r&&!ctx->stop&&i<5U&&w.logical<w.end;i++)
+		r=fiemap_walk_node(&w,f2fs_nid_at(inode,i),levels[i]);
+	return r;
 }
 
 int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length){

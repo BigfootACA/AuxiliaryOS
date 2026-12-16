@@ -270,6 +270,7 @@ int file_write_at(
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(fo->ops){
 		if(unlikely(!fo->ops->write))RET(ENOTSUP);
 		if(unlikely((r=file_writeback_reserve(fo,&reserved_fs))))return r;
@@ -443,6 +444,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(fo->url_view)RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(change=file_perm_change_begin(fo))))RET(ENOMEM);
 	if(unlikely((ret=file_drop_privs_locked(fo))!=0)){
 		file_perm_change_end(change);

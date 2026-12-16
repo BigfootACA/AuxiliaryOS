@@ -90,6 +90,8 @@ extern int f2fs_tx_resize_pack(f2fs_tx*tx);
 extern int f2fs_tx_place_nodes(f2fs_tx*tx);
 extern int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 	uint32_t nid,uint16_t index,uint32_t physical);
+/* Whether the inode's blocks are pinned in place; a mount may number inodes from nid+2. */
+extern bool f2fs_tx_pinned(const f2fs_tx*tx,uint32_t ino);
 extern int f2fs_tx_relocate_raw_data(f2fs_tx*tx,uint32_t block,
 	const f2fs_block_owner*owner);
 extern int f2fs_tx_relocate_raw(f2fs_tx*tx,uint32_t block,

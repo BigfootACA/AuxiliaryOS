@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "writer-private.h"
+#include <kernel/fs/fiemap.h>
 #include <kernel/fs/f2fs-namespace.h>
 #include <kernel/time/timer.h>
 
@@ -303,6 +304,18 @@ int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos){
 		else r=optical_node_read(n,off,data,len,done);
 	}else r=optical_file_read(fo,data,len,done,&off);
 	file_io_advance(fo,pos,*done);
+	view_close(&view);
+	return r;
+}
+
+int f2fs_file_fiemap(file*fo,fiemap_ctx*ctx){
+	f2fs_view view;
+	int r=view_open(fo,&view);
+	if(r)return r;
+	optical_node*n=view.handle.userdata;
+	f2fs_inode*inode=n?n->private:NULL;
+	if(!inode||n->type!=FILE_NORMAL)r=EINVAL;
+	else r=f2fs_inode_fiemap(inode,ctx);
 	view_close(&view);
 	return r;
 }

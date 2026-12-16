@@ -15,6 +15,7 @@ target-kernel-fs-core += $(O)/kernel/fs/core/seek.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/open.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/url.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/ops.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/fiemap.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/metadata.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/perm.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/disk-acl.c.o

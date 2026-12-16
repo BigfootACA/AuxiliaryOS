@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/fiemap.h>
 #include<kernel/fs/perm.h>
 #include<poll.h>
 #include<kernel/task/poll.h>
@@ -158,6 +159,7 @@ int file_remove(file*fo){
 	int r,remove_slot=-1;
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
@@ -189,6 +191,7 @@ int file_remove_kernel(file*fo){
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
@@ -309,6 +312,7 @@ int file_move(file*fo,file*folder){
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(fo->url_view))RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_move))RET(ENOTSUP);
@@ -350,6 +354,7 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	if(exchange&&(flags&FILE_RENAME_NOREPLACE))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(fo->url_view))RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_rename||!drv->fs_open))RET(ENOTSUP);
@@ -360,6 +365,7 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	r=drv->fs_open(folder,&target,name,FILE_PATH);
 	if(r&&(r!=ENOENT||exchange))goto done;
 	if(target){
+		if(file_is_extent_pinned(target)){r=ETXTBSY;goto done;}
 		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto done;}
 		if((flags&FILE_RENAME_TARGET_DIR)&&target->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
 		if(file_same_inode(fo,target)&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
@@ -410,6 +416,8 @@ int file_ioctl(
 	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
 		(error=security_device_ioctl(fo,action)))return error;
 	*result=0;
+	if(action==FS_IOC_FIEMAP&&!fo->ops)
+		return vfs_fiemap_ioctl(fo,value,mm,result);
 	if(fo->ops){
 		if(unlikely(!fo->ops->ioctl))RET(ENOTTY);
 		return fo->ops->ioctl(fo,action,value,mm,result);
@@ -735,6 +743,7 @@ int file_truncate(file*fo,uint64_t size){
 	if(unlikely(!fo))RET(EINVAL);
 	if((r=security_inode_setattr(fo,0)))return r;
 	if(fo->url_view)RET(EROFS);
+	if(file_is_extent_pinned(fo))RET(ETXTBSY);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(fo->ops){
 		if(unlikely(!fo->ops->truncate))RET(EINVAL);

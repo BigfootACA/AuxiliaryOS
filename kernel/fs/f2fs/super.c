@@ -457,7 +457,7 @@ static fs_driver f2fs_driver={
 	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,
 	.fs_readlink=f2fs_file_readlink,.fs_get_perm=f2fs_file_perm,
 	.fs_get_default_acl=optical_get_default_acl,.fs_statfs=f2fs_file_statfs,
-	.fs_get_label=optical_label,
+	.fs_get_label=optical_label,.fs_fiemap=f2fs_file_fiemap,
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
 
@@ -522,6 +522,7 @@ int f2fs_shrink(gendisk*disk,uint32_t sections,uint32_t reserve_root,
 	optical_format recovery=f2fs_format;
 	int error=ENOMEM;
 	if(!disk||!blocks)return EINVAL;
+	if(gendisk_has_extent_pin(disk))return ETXTBSY;
 	if(!(fs=zalloc(sizeof(*fs)))||!(root=zalloc(sizeof(*root))))goto out;
 	fs->source=disk;
 	fs->drv=&f2fs_driver;

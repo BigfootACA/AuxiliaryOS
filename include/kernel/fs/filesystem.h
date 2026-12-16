@@ -51,6 +51,7 @@ struct poll_table;
 struct page;
 struct iov_iter;
 struct fd_snapshot;
+struct fiemap_ctx;
 struct record_request;
 struct inode;
 struct dentry;
@@ -418,6 +419,7 @@ struct fs_driver{
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
 	);
+	int(*fs_fiemap)(file*fo,struct fiemap_ctx*ctx);
 	uint32_t(*fs_poll)(file*fo,struct poll_table*table);
 	// name of entry number index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
@@ -972,6 +974,11 @@ extern int file_pread_direct(file*fo,off_t off,void*buff,size_t to_read);
 extern int file_read_guard_acquire(file*fo,file_read_guard**out);
 extern file_read_guard*file_read_guard_ref(file_read_guard*guard);
 extern void file_read_guard_release(file_read_guard*guard);
+extern int file_extent_pin_acquire(file*fo,file_read_guard**out);
+extern bool file_is_extent_pinned(file*fo);
+extern file*file_read_guard_file(file_read_guard*guard);
+extern bool gendisk_has_extent_pin(const void*disk);
+extern bool gendisk_ino_is_extent_pinned(const void*disk,ino_t ino);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
 extern int file_write_at(
 	file*fo,off_t off,const void*buff,size_t to_write,size_t*writes

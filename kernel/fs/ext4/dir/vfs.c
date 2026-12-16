@@ -1,6 +1,8 @@
 #include"../ext4.h"
+#include<kernel/fs/fiemap.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/signal.h>
 
 static int ext_quota_check_node(ext_node*node){
 	if(!node||!node->sb)return 0;
@@ -505,6 +507,41 @@ static const fs_write_gate ext_write_gate={
 	.remount_readonly=ext_remount_readonly,
 };
 
+static int ext_file_fiemap(file*fo,fiemap_ctx*ctx){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*node=ext_file_node(fo);
+	if(unlikely(!sb||!node||!ctx))RET(EINVAL);
+	if(fo->type!=FILE_NORMAL)RET(EINVAL);
+	mutex_lock(&sb->lock);
+	int r=ext_check_media(sb);
+	if(!r){
+		uint32_t enc=(node->flags&EXT_ENCRYPT_FL)?
+			(FIEMAP_EXTENT_ENCODED|FIEMAP_EXTENT_DATA_ENCRYPTED):0;
+		if(node->flags&EXT_INLINE_DATA_FL){
+			if(node->size>0)
+				r=vfs_fiemap_emit(ctx,0,0,node->size,
+					FIEMAP_EXTENT_DATA_INLINE|FIEMAP_EXTENT_NOT_ALIGNED|enc);
+		}else{
+			uint64_t bs=sb->block_size;
+			uint64_t total=(node->size+bs-1U)/bs;
+			uint64_t start_blk=ctx->start/bs;
+			for(uint64_t blk=start_blk;!r&&!ctx->stop&&blk<total;blk++){
+				uint64_t phys=0;
+				bool unwritten=false;
+				if(blk>UINT32_MAX){r=EFBIG;break;}
+				/* a huge sparse file is a long walk */
+				if(!(blk%4096U)&&task_current()&&signal_pending_fatal(task_current())){r=EINTR;break;}
+				r=ext_map_block(node,(uint32_t)blk,false,&phys,&unwritten);
+				if(r||!phys)continue;
+				uint32_t fl=enc|(unwritten?FIEMAP_EXTENT_UNWRITTEN:0);
+				r=vfs_fiemap_emit(ctx,blk*bs,unwritten?0:phys*bs,bs,fl);
+			}
+		}
+	}
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
 #define EXT_DRIVER(_name,_getxattr,_listxattr,_removexattr) { \
 	.fs_inode_get=ext_inode_get,.fs_inode_put=ext_inode_put, \
 	.fs_open_inode=ext_open_inode,.fs_d_revalidate=ext_d_revalidate, \
@@ -547,6 +584,7 @@ static const fs_write_gate ext_write_gate={
 	.fs_getxattr=_getxattr, \
 	.fs_listxattr=_listxattr, \
 	.fs_removexattr=_removexattr, \
+	.fs_fiemap=ext_file_fiemap, \
 }
 
 fs_driver ext4_driver=EXT_DRIVER("ext4",ext_file_getxattr,ext_file_listxattr,ext_file_removexattr);
