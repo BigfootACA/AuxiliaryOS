@@ -1024,11 +1024,19 @@ fixture_image_key(){
 		;;
 	esac
 	{
-		printf 'fixture-image-key-v1 %s\n' "$kind"
+		printf 'fixture-image-key-v2 %s\n' "$kind"
 		for file in "${files[@]}";do
 			printf '%s ' "$file"
 			sha256sum "$TOPDIR/$file"|awk '{print $1}'
 		done
+		if [ "$kind" = ext ];then
+			if [ -s "$BUILD_DIR/user/ktests.stripped.elf" ];then
+				printf 'ktests-elf '
+				sha256sum "$BUILD_DIR/user/ktests.stripped.elf"|awk '{print $1}'
+			else
+				printf 'ktests-elf absent\n'
+			fi
+		fi
 	}|sha256sum|awk '{print $1}'
 }
 
@@ -1129,7 +1137,7 @@ prepare_fixture_image(){
 	mkdir -p "$TEST_IMAGE_DIR"
 	tmp="$TEST_IMAGE_DIR/.$kind-regression.img.$$"
 	rm -f -- "$tmp" "$tmp.sha256" "$tmp.key"
-	if ! "$script" create "$tmp" >"$LOGDIR/$kind-image.log" 2>&1;then
+	if ! O="$BUILD_DIR" "$script" create "$tmp" >"$LOGDIR/$kind-image.log" 2>&1;then
 		echo "FAIL: create $kind regression disk"
 		tail -30 "$LOGDIR/$kind-image.log"
 		rm -f -- "$tmp" "$tmp.sha256" "$tmp.key"
@@ -1583,8 +1591,10 @@ run_case(){
 	if [ "$name" = efi-storage-passthru ];then
 		local scsi_disk="$LOGDIR/$name.efi-scsi.img"
 		local nvme_disk="$LOGDIR/$name.efi-nvme.img"
-		if ! cp --reflink=auto "$EXT_DISK" "$scsi_disk"||
-		   ! cp --reflink=auto "$EXT_DISK" "$nvme_disk";then
+		if ! copy_fixture_image "$EXT_PRISTINE" "$EXT_PRISTINE.sha256" "$scsi_disk" \
+			"$LOGDIR/$name-image.log"||
+		   ! copy_fixture_image "$EXT_PRISTINE" "$EXT_PRISTINE.sha256" "$nvme_disk" \
+			"$LOGDIR/$name-image.log";then
 			echo "FAIL $name: cannot create EFI storage fixtures"
 			FAILURES=$((FAILURES+1))
 			return 1
