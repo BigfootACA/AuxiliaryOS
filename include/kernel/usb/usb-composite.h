@@ -39,6 +39,7 @@ struct usb_function_driver{
 	bool optional;
 	bool has_iad;
 	bool standalone;
+	bool require_per_interface_class;
 	const char*exclusive_group;
 	int(*bind)(usb_function*function);
 	void(*unbind)(usb_function*function);

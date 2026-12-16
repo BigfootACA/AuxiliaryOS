@@ -933,6 +933,7 @@ static const usb_function_driver adb_driver = {
 	.endpoints = adb_endpoints,
 	.endpoint_count = ARRAY_SIZE(adb_endpoints),
 	.os = &adb_os_descriptor,
+	.require_per_interface_class = true,
 	.bind = adb_bind,
 	.unbind = adb_unbind,
 	.describe = adb_describe,

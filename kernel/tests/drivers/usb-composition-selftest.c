@@ -574,16 +574,19 @@ static bool enumerate(composition_model*m,unsigned interfaces){
 	usb_ctrlrequest request={.bRequestType=USB_DIR_IN,.bRequest=USB_REQ_GET_DESCRIPTOR,
 		.wValue=usb_cpu_to_le16(USB_DT_CONFIG<<8),.wLength=usb_cpu_to_le16(sizeof(buffer))};
 	if(!model_control(m,request,buffer,sizeof(buffer),&length)||length<9||buffer[4]!=interfaces)return false;
-	bool iad=false;
+	bool iad=false,adb=false;
 	for(size_t pos=0;pos<length;pos+=buffer[pos]){
 		if(length-pos<2||buffer[pos]<2||buffer[pos]>length-pos)return false;
 		if(buffer[pos+1]==0x0b)iad=true;
+		if(buffer[pos+1]==USB_DT_INTERFACE&&buffer[pos]>=9&&
+		   buffer[pos+5]==0xff&&buffer[pos+6]==0x42&&buffer[pos+7]==0x01)adb=true;
 	}
+	bool iad_class=iad&&!adb;
 	request.wValue=usb_cpu_to_le16(USB_DT_DEVICE<<8);
 	if(!model_control(m,request,buffer,sizeof(buffer),&length)||length!=sizeof(usb_device_descriptor))return false;
-	check(buffer[4]==(iad?USB_CLASS_MISC:USB_CLASS_PER_INTERFACE)&&
-		buffer[5]==(iad?2:0)&&buffer[6]==(iad?1:0),
-		"advertise the IAD device class only for configurations with an association");
+	check(buffer[4]==(iad_class?USB_CLASS_MISC:USB_CLASS_PER_INTERFACE)&&
+		buffer[5]==(iad_class?2:0)&&buffer[6]==(iad_class?1:0),
+		"advertise per-interface device class with ADB and IAD class otherwise");
 	request=(usb_ctrlrequest){.bRequest=USB_REQ_SET_ADDRESS,.wValue=usb_cpu_to_le16(7)};
 	if(!model_control(m,request,NULL,0,NULL))return false;
 	request=(usb_ctrlrequest){.bRequest=USB_REQ_SET_CONFIGURATION,.wValue=usb_cpu_to_le16(1)};
