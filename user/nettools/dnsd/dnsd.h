@@ -209,6 +209,7 @@ typedef struct dnsd_request{
 	const char*link;
 	bool search;
 	uid_t uid;
+	bool privileged;
 	uint16_t client_id;
 	uint16_t client_flags;
 	int source_family;

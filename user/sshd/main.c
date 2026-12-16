@@ -12,6 +12,7 @@
 #include<string.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
+#include<sys/capability.h>
 #include<sys/resource.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
@@ -105,7 +106,7 @@ static int32_t kill_session(int bus,ipcbus_call*call,const ipcbus_message*m,void
 	sshserver*s=data;
 	int64_t pid;
 	(void)bus;(void)call;
-	if(m->uid)return -EACCES;
+	if(!ipcbus_peer_capable(m,CAP_KILL))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(m->value,"pid"),&pid)||pid<=0||pid>INT32_MAX)return -EINVAL;
 	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid==pid)return kill(pid,SIGTERM)<0?-errno:0;
 	return -ESRCH;
@@ -131,7 +132,7 @@ static int32_t authenticated(int bus,ipcbus_call*call,const ipcbus_message*m,voi
 	sshserver*s=data;
 	int64_t user;
 	(void)bus;(void)call;
-	if(m->uid)return -EACCES;
+	if(!ipcbus_peer_capable(m,CAP_SYS_ADMIN))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(m->value,"user"),&user)||user<0||(uint64_t)user>(uid_t)-1)
 		return -EINVAL;
 	unsigned count=0;

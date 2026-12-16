@@ -13,6 +13,7 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<unistd.h>
+#include<sys/capability.h>
 
 typedef struct registry_server registry_server;
 typedef struct registry_method registry_method;
@@ -523,7 +524,7 @@ static int32_t registry_reply(ipcbus_call*call,int32_t status){
 }
 
 static bool registry_peer_is_system(const ipcbus_message*message){
-	return message&&message->uid==0;
+	return ipcbus_peer_capable(message,CAP_SYS_ADMIN);
 }
 
 static void registry_changed(registry_server*server,const char*operation,const char*id){

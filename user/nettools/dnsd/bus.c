@@ -12,6 +12,7 @@
 #include<sys/random.h>
 #include<sys/resource.h>
 #include<unistd.h>
+#include<sys/capability.h>
 #include<ipcbus-value.h>
 #include"../nettools.h"
 #include"dnsd.h"
@@ -513,7 +514,7 @@ static int32_t resolve_method(int bus,ipcbus_call*call,
 	(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"search"),&search);
 	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"class"),&class_);
 	if(class_!=DNS_CLASS_IN)return error(call,EINVAL,"invalid DNS class");
-	if(link&&msg->uid!=0)return error(call,EACCES,"DNS link requires root");
+	if(link&&!ipcbus_peer_capable(msg,CAP_NET_ADMIN))return error(call,EACCES,"DNS link requires root");
 	if(strlen(name)>=DNSD_NAME_MAX)return error(call,ENAMETOOLONG,
 		"DNS name is too long");
 	if(!(q=calloc(1,sizeof(*q))))return error(call,ENOMEM,"DNS query");
@@ -521,7 +522,8 @@ static int32_t resolve_method(int bus,ipcbus_call*call,
 	q->type=type;
 	strlcpy(q->name,name,sizeof(q->name));
 	request=(dnsd_request){.name=q->name,.type=type,.class_=DNS_CLASS_IN,
-		.link=link,.search=search,.uid=msg->uid,.client_flags=0x0100};
+		.link=link,.search=search,.uid=msg->uid,
+		.privileged=ipcbus_peer_capable(msg,CAP_NET_ADMIN),.client_flags=0x0100};
 	return start_query(d,call,q,&request);
 }
 
@@ -541,7 +543,7 @@ static int32_t query_method(int bus,ipcbus_call*call,
 	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"class"),&class_);
 	if(class_!=DNS_CLASS_IN)return error(call,EINVAL,"invalid DNS class");
 	(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"search"),&search);
-	if(link&&msg->uid!=0)return error(call,EACCES,"DNS link requires root");
+	if(link&&!ipcbus_peer_capable(msg,CAP_NET_ADMIN))return error(call,EACCES,"DNS link requires root");
 	if(strlen(name)>=DNSD_NAME_MAX)return error(call,ENAMETOOLONG,
 		"DNS name is too long");
 	if(!(q=calloc(1,sizeof(*q))))return error(call,ENOMEM,"DNS query");
@@ -549,6 +551,7 @@ static int32_t query_method(int bus,ipcbus_call*call,
 	strlcpy(q->name,name,sizeof(q->name));
 	request=(dnsd_request){.name=q->name,.type=(uint16_t)type,
 		.class_=DNS_CLASS_IN,.link=link,.search=search,.uid=msg->uid,
+		.privileged=ipcbus_peer_capable(msg,CAP_NET_ADMIN),
 		.client_flags=0x0100};
 	return start_query(d,call,q,&request);
 }
@@ -588,7 +591,7 @@ static int32_t flush_method(int bus,ipcbus_call*call,
 	size_t removed;
 	int r;
 	(void)bus;
-	if(msg->uid!=0)return error(call,EACCES,"DNS flush requires root");
+	if(!ipcbus_peer_capable(msg,CAP_NET_ADMIN))return error(call,EACCES,"DNS flush requires root");
 	removed=dnsd_cache_flush(d,name,link);
 	if(!(answer=cJSON_CreateObject()))return error(call,ENOMEM,"flush");
 	cJSON_AddNumberToObject(answer,"removed",(double)removed);

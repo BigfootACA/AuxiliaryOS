@@ -3,6 +3,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<netinet/in.h>
+#include<sys/capability.h>
 #include<sys/stat.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
@@ -527,5 +528,18 @@ int test_dhcp_server(void){
 	failed+=test_rate_limit();
 	failed+=test_request_rate_and_store();
 	failed+=test_hostname_option();
+	{
+		static dhcp_server server;
+		struct test_result r={0};
+		ipcbus_message app={.uid=1000,
+			.caps=UINT64_C(1)<<CAP_IPC_OWNER};
+		ipcbus_message root={.uid=0,
+			.caps=UINT64_C(1)<<CAP_IPC_OWNER};
+		test_check(&r,dhcp_server_method_leases(-1,NULL,&app,&server)==-EACCES,
+			"CAP_IPC_OWNER without CAP_NET_ADMIN cannot read DHCP leases");
+		test_check(&r,dhcp_server_method_leases(-1,NULL,&root,&server)==-EACCES,
+			"root without CAP_NET_ADMIN cannot read DHCP leases");
+		failed+=(int)r.failed;
+	}
 	return failed;
 }

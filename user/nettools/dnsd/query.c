@@ -35,8 +35,8 @@ static uint16_t random_id(void){
 	return id;
 }
 
-static int inflight_acquire(dnsd*d,uid_t uid){
-	unsigned limit=uid==0?DNSD_MAX_INFLIGHT_ROOT:DNSD_MAX_INFLIGHT_UID;
+static int inflight_acquire(dnsd*d,uid_t uid,bool privileged){
+	unsigned limit=privileged?DNSD_MAX_INFLIGHT_ROOT:DNSD_MAX_INFLIGHT_UID;
 	dnsd_uid_inflight*entry=NULL,*free_entry=NULL;
 	if(d->inflight>=DNSD_MAX_INFLIGHT)return EAGAIN;
 	for(size_t i=0;i<ARRAY_SIZE(d->uid_inflight);i++)
@@ -143,7 +143,7 @@ int dnsd_query_packet(dnsd*d,const dns_question*question,const char*link_id,
 	uint64_t now=net_now_ms();
 	int r;
 	if(!d||!question||!out||!length||!ttl)return EINVAL;
-	if((r=inflight_acquire(d,uid)))return r;
+	if((r=inflight_acquire(d,uid,false)))return r;
 	if(!question->name[0]||question->class_!=DNS_CLASS_IN||
 	   !question->type){
 		r=EINVAL;
@@ -718,7 +718,7 @@ int dnsd_query_start(dnsd*d,const dnsd_request*request,
 		memcpy(job->source_address,request->source,(size_t)size);
 		if((r=source_acquire(d,request->source_family,
 		   request->source)))return r;
-	}else if((r=inflight_acquire(d,request->uid)))return r;
+	}else if((r=inflight_acquire(d,request->uid,request->privileged)))return r;
 	for(const char*at=absolute;*at;at++)
 		if(*at=='.'&&at[1])total++;
 	absolute_first=trailing||total>=(d->ndots?:1);

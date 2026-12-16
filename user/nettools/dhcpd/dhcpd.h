@@ -250,6 +250,8 @@ extern int dhcp_server_store_flush(dhcpd*d,uint64_t now);
 extern int dhcp_server_store_load(dhcpd*d);
 extern void dhcp_server_publish(dhcpd*d,dhcp_server*server,const char*kind);
 extern int dhcp_server_snapshot_leases(dhcp_server*server,ipcbus_call*call);
+extern int dhcp_server_method_leases(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
 extern int dhcp_server_packet_parse(const uint8_t*data,size_t length,
 	dhcp_packet*packet,uint32_t*source,uint32_t*destination);
 extern int dhcp_server_packet_build(uint8_t*out,size_t capacity,size_t*length,

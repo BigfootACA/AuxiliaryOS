@@ -11,6 +11,7 @@
 #include<sys/socket.h>
 #include<sys/mman.h>
 #include<sys/random.h>
+#include<sys/capability.h>
 #include<unistd.h>
 #include"dhcpd.h"
 
@@ -296,7 +297,7 @@ out:
 }
 
 static int create_server_objects(dhcpd*d,dhcp_server*server);
-static int server_method_leases(int bus,ipcbus_call*call,
+int dhcp_server_method_leases(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data);
 
 static int socket_filter(int fd)
@@ -981,7 +982,7 @@ static int create_server_objects(dhcpd*d,dhcp_server*server)
 		return errno;
 	}
 	server->leases_method=ipcbus_create_method(d->bus,path,"Leases",
-		server_method_leases,server);
+		dhcp_server_method_leases,server);
 	if(server->leases_method<0||ipcbus_chmod(server->leases_method,0500)<0){
 		cJSON_Delete(empty);
 		return errno;
@@ -1127,11 +1128,11 @@ int dhcp_server_snapshot_leases(dhcp_server*server,ipcbus_call*call)
 	return r<0?-errno:r;
 }
 
-static int server_method_leases(int bus,ipcbus_call*call,
+int dhcp_server_method_leases(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data)
 {
 	(void)bus;
-	(void)msg;
+	if(!ipcbus_peer_capable(msg,CAP_NET_ADMIN))return -EACCES;
 	return dhcp_server_snapshot_leases(data,call);
 }
 
