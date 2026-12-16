@@ -250,6 +250,7 @@ extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
 #endif
 #if defined(HAVE_fdt)&&defined(HAVE_memory_map)
 extern int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item);
+extern int mm_fdt_reserved_map_with_parent(fdt tree,int parent,int node,int index,memory_map*item);
 #endif
 extern void mm_fdt_alloc_reserved_memory(void);
 /* kernel/drivers/serial/ramoops-params.c: reserve a cmdline ramoops region

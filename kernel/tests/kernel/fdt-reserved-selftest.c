@@ -810,6 +810,33 @@ static int reserved_selftest(void){
 		r = fdt_get_reserved_reg(tree, node, 0, &base, &size);
 		check(r == -FDT_ERR_BADVALUE, "reject overflowing fixed allocations");
 	}
+	if((node=reserved_tree(tree,2,4096))<0)goto out;
+	{
+		fdt64_t reg[]={cpu_to_fdt64(0xc2000000),cpu_to_fdt64(PAGE_SIZE)};
+		int parent=fdt_path_offset(tree,"/reserved-memory");
+		memory_map fast={0};
+		if(parent<0||fdt_setprop(tree,node,"reg",reg,sizeof(reg))||
+		   fdt_setprop_string(tree,node,"compatible","ramoops"))
+			goto out;
+		r=mm_fdt_reserved_map(tree,node,0,&item);
+		check(!r&&item.flags.bits.uncached&&!item.flags.bits.unbuffered&&
+		      !item.flags.bits.write_through,
+		      "ramoops default mem-type uses uncached flags");
+		r=mm_fdt_reserved_map_with_parent(tree,parent,node,0,&fast);
+		check(!r&&fast.base==item.base&&fast.size==item.size&&
+		      fast.flags.num==item.flags.num,
+		      "parent-cached reserved-memory map matches standard lookup");
+		if(fdt_setprop(tree,node,"unbuffered",NULL,0))goto out;
+		r=mm_fdt_reserved_map(tree,node,0,&item);
+		check(!r&&!item.flags.bits.uncached&&item.flags.bits.unbuffered&&
+		      !item.flags.bits.write_through,
+		      "ramoops unbuffered uses unbuffered flags");
+		if(fdt_setprop_u32(tree,node,"mem-type",2))goto out;
+		r=mm_fdt_reserved_map(tree,node,0,&item);
+		check(!r&&!item.flags.bits.uncached&&!item.flags.bits.unbuffered&&
+		      item.flags.bits.write_through,
+		      "ramoops mem-type=2 uses write-through flags");
+	}
 	r=many_allocations();
 	if(!r)r=reservation_mapping();
 	if(!r)linear_mapping();

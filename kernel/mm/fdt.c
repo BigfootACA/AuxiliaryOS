@@ -93,11 +93,11 @@ int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
 	parent=fdt_path_offset(tree,"/reserved-memory");
 	if(parent<0)return parent==-FDT_ERR_NOTFOUND?0:EINVAL;
 	fdt_for_each_subnode(node,tree,parent){
-		for(int i=0;!(ret=fdt_get_reserved_reg(tree,node,i,&base,&len));i++)
+		for(int i=0;!(ret=fdt_get_reserved_reg_with_parent(tree,parent,node,i,&base,&len));i++)
 			if(mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
 		if(ret!=-FDT_ERR_NOTFOUND)return EINVAL;
-		for(int i=0;fdt_get_reserved_alloc(
-			tree,node,i,&base,&len,&alloc_size,&alignment
+		for(int i=0;fdt_get_reserved_alloc_with_parent(
+			tree,parent,node,i,&base,&len,&alloc_size,&alignment
 		);i++)
 			if(len==alloc_size&&mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
 	}
@@ -148,8 +148,31 @@ static uint32_t mm_fdt_reserved_flags(fdt tree,int node){
 	uint32_t flags=MEM_FLAG_RW;
 	const char*label=fdt_getprop(tree,node,"label",NULL);
 	if(label&&!strcmp(label,"cont_splash_region"))flags|=MEM_FLAG_UNCACHED;
+	if(fdt_node_check_compatible(tree,node,"ramoops")==0){
+		int prop_len=0;
+		uint32_t mem_type=fdt_getprop(tree,node,"unbuffered",NULL)?1U:0U;
+		const fdt32_t*prop=fdt_getprop(tree,node,"mem-type",&prop_len);
+		if(prop&&prop_len==(int)sizeof(*prop))mem_type=fdt32_to_cpu(*prop);
+		if(mem_type==0U)flags|=MEM_FLAG_UNCACHED;
+		else if(mem_type==1U)flags|=MEM_FLAG_UNBUFFERED;
+		else if(mem_type==2U)flags|=MEM_FLAG_WRITE_THROUGH;
+	}
 	if(fdt_getprop(tree,node,"no-map",NULL))flags|=MEM_FLAG_NOMAP;
 	return flags;
+}
+
+int mm_fdt_reserved_map_with_parent(fdt tree,int parent,int node,int index,memory_map*item){
+	uint64_t addr,size;
+	int ret;
+	if(!item)return -FDT_ERR_BADVALUE;
+	memzero(item,sizeof(*item));
+	if((ret=fdt_get_reserved_reg_with_parent(tree,parent,node,index,&addr,&size))||!size)return ret;
+	strlcpy(item->name,"fdt-rsv-reg",sizeof(item->name));
+	item->type=MEM_RESERVED;
+	item->base=round_down(addr,PAGE_SIZE);
+	item->size=round_up(addr+size,PAGE_SIZE)-item->base;
+	item->flags.num=mm_fdt_reserved_flags(tree,node);
+	return 0;
 }
 
 int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
@@ -172,7 +195,7 @@ bool mm_fdt_range_nomap(uint64_t base,size_t size){
 	if(!size||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return false;
 	fdt_for_each_subnode(node,fdt_address,parent){
-		for(int index=0;!mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
+		for(int index=0;!mm_fdt_reserved_map_with_parent(fdt_address,parent,node,index,&item);index++)
 			if(item.flags.bits.nomap&&item.base<base+size&&item.base+item.size>base)return true;
 		if(fdt_reserved_range_nomap(fdt_address,node,base,size))return true;
 	}
@@ -212,7 +235,7 @@ static void mm_fdt_add_reserved_region(fdt fdt){
 	rsv=fdt_path_offset(fdt,"/reserved-memory");
 	if(rsv>=0){
 		fdt_for_each_subnode(r,fdt,rsv){
-			for(i=0;!(ret=mm_fdt_reserved_map(fdt,r,i,&item));i++)
+			for(i=0;!(ret=mm_fdt_reserved_map_with_parent(fdt,rsv,r,i,&item));i++)
 				if(item.size)(void)mm_fdt_reserve_region(i,item.base,item.size,item.flags.num);
 			if(ret==-FDT_ERR_NOTFOUND)continue;
 			log_warn("invalid reserved-memory node %d: %s",r,fdt_strerror(ret));
@@ -286,10 +309,10 @@ void mm_fdt_alloc_reserved_memory(void){
 		uint64_t start,length,size,alignment,base;
 		bool nomap;
 		if(!fdt_is_enabled(fdt_address,r))continue;
-		if(!fdt_get_reserved_alloc(fdt_address,r,0,&start,&length,&size,&alignment))continue;
+		if(!fdt_get_reserved_alloc_with_parent(fdt_address,rsv,r,0,&start,&length,&size,&alignment))continue;
 		nomap=fdt_getprop(fdt_address,r,"no-map",NULL)!=NULL;
 		log_debug("allocate dynamic reserved memory node %d",r);
-		for(int i=0;fdt_get_reserved_alloc(fdt_address,r,i,&start,&length,&size,&alignment);i++){
+		for(int i=0;fdt_get_reserved_alloc_with_parent(fdt_address,rsv,r,i,&start,&length,&size,&alignment);i++){
 			if(!mm_fdt_alloc_range(start,length,size,alignment,nomap,&base)){
 				if(!nomap){
 					log_warn("no free range for dynamic reserved memory %d",r);

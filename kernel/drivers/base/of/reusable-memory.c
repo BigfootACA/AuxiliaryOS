@@ -284,32 +284,48 @@ static void mark_pools_in_use(fdt tree,int rsv,reclaim_pool*list,size_t count){
 	}
 }
 
-/* Whether another reservation covers part of [base,end); gives its end. */
-static bool other_reservation(fdt tree,int pool,int rsv,uint64_t base,uint64_t end,uint64_t*at,uint64_t*stop){
-	memory_map item;
-	bool found=false;
+/* Every reservation's spans, read from the FDT once for all pools. */
+typedef struct reserved_span{
 	int node;
-	for(int i=0;i<fdt_num_mem_rsv(tree);i++){
-		uint64_t addr;
-		uint64_t size;
-		if(fdt_get_mem_rsv(tree,i,&addr,&size)<0||!size)continue;
-		if(addr>=end||addr+size<=base)continue;
-		if(!found||addr<*at)*at=addr,*stop=addr+size;
-		found=true;
+	uint64_t base;
+	uint64_t end;
+}reserved_span;
+
+typedef struct reserved_table{
+	reserved_span*entries;
+	size_t count;
+	size_t capacity;
+}reserved_table;
+
+static int reserved_table_add(reserved_table*table,int node,uint64_t base,uint64_t end){
+	reserved_span*grown;
+	if(base>=end)return 0;
+	if(table->count==table->capacity){
+		size_t capacity=table->capacity?table->capacity*2:64;
+		grown=realloc(table->entries,capacity*sizeof(*grown));
+		if(!grown)return ENOMEM;
+		table->entries=grown;
+		table->capacity=capacity;
 	}
-	fdt_for_each_subnode(node,tree,rsv){
-		if(node==pool)continue;
-		for(int i=0;!mm_fdt_reserved_map(tree,node,i,&item);i++){
-			if(item.base>=end||item.base+item.size<=base)continue;
-			if(!found||item.base<*at)*at=item.base,*stop=item.base+item.size;
-			found=true;
-		}
+	table->entries[table->count++]=(reserved_span){.node=node,.base=base,.end=end};
+	return 0;
+}
+
+/* Whether another reservation covers part of [base,end); gives its end. */
+static bool other_reservation(const reserved_table*reserved,int pool,uint64_t base,uint64_t end,uint64_t*at,uint64_t*stop){
+	bool found=false;
+	for(size_t i=0;i<reserved->count;i++){
+		const reserved_span*entry=&reserved->entries[i];
+		if(entry->node==pool)continue;
+		if(entry->base>=end||entry->end<=base)continue;
+		if(!found||entry->base<*at)*at=entry->base,*stop=entry->end;
+		found=true;
 	}
 	return found;
 }
 
 /* The pieces of [base,end) that are given RAM and no other reservation's. */
-static int pool_pieces(fdt tree,int pool,int rsv,const reusable_set*ram,uint64_t base,uint64_t end,reusable_set*out){
+static int pool_pieces(const reserved_table*reserved,int pool,const reusable_set*ram,uint64_t base,uint64_t end,reusable_set*out){
 	int r;
 	for(size_t i=0;i<ram->count;i++){
 		uint64_t from=MAX(base,ram->spans[i].base);
@@ -317,7 +333,7 @@ static int pool_pieces(fdt tree,int pool,int rsv,const reusable_set*ram,uint64_t
 		while(from<to){
 			uint64_t at=0;
 			uint64_t stop=0;
-			if(!other_reservation(tree,pool,rsv,from,to,&at,&stop)){
+			if(!other_reservation(reserved,pool,from,to,&at,&stop)){
 				if((r=set_add(out,from,to)))return r;
 				break;
 			}
@@ -376,6 +392,7 @@ void of_reserved_memory_reclaim(void){
 static void reclaim_reusable_pools(void){
 	reusable_set ram={0};
 	reusable_set pieces={0};
+	reserved_table reserved={0};
 	reclaim_pool*list=NULL;
 	size_t list_count=0;
 	size_t list_cap=0;
@@ -387,8 +404,16 @@ static void reclaim_reusable_pools(void){
 	int pool;
 	if(!tree||fdt_check_header(tree)||(rsv=fdt_path_offset(tree,"/reserved-memory"))<0)return;
 	if(given_ram(tree,&ram))goto out;
+	for(int i=0;i<fdt_num_mem_rsv(tree);i++){
+		uint64_t addr,size;
+		if(fdt_get_mem_rsv(tree,i,&addr,&size)<0||!size)continue;
+		if(reserved_table_add(&reserved,-1,addr,addr+size))goto out;
+	}
 	fdt_for_each_subnode(pool,tree,rsv){
 		reclaim_pool*grown;
+		memory_map item;
+		for(int i=0;!mm_fdt_reserved_map_with_parent(tree,rsv,pool,i,&item);i++)
+			if(reserved_table_add(&reserved,pool,item.base,item.base+item.size))goto out;
 		if(!pool_reclaimable(tree,pool))continue;
 		if(list_count==list_cap){
 			size_t cap=list_cap?list_cap*2:32;
@@ -418,17 +443,20 @@ static void reclaim_reusable_pools(void){
 	for(size_t idx=0;idx<list_count;idx++){
 		reclaim_pool*p=&list[idx];
 		const char*name=fdt_get_name(tree,p->node,NULL);
-		memory_map item;
 		size_t pool_added=0;
+		bool placed=false;
 		pieces.count=0;
-		if(!p->in_use&&mm_fdt_reserved_map(tree,p->node,0,&item)!=0)continue;
+		for(size_t j=0;j<reserved.count&&!placed;j++)placed=reserved.entries[j].node==p->node;
+		if(!p->in_use&&!placed)continue;
 		if(p->in_use||!pool_give_back(p->node)){
 			if(p->reusable){
 				reusable_set kept={0};
 				size_t kept_bytes=0;
 				/* RAM a driver holds: in MemTotal and used, as Linux counts a CMA pool */
-				for(int i=0;!mm_fdt_reserved_map(tree,p->node,i,&item);i++)
-					(void)pool_pieces(tree,p->node,rsv,&ram,item.base,item.base+item.size,&kept);
+				for(size_t j=0;j<reserved.count;j++)
+					if(reserved.entries[j].node==p->node)
+						(void)pool_pieces(&reserved,p->node,&ram,
+							reserved.entries[j].base,reserved.entries[j].end,&kept);
 				for(size_t i=0;i<kept.count;i++){
 					size_t pages=(size_t)((kept.spans[i].end-kept.spans[i].base)>>PAGE_SIZE_BITS);
 					held_pages+=pages;
@@ -439,8 +467,9 @@ static void reclaim_reusable_pools(void){
 			}
 			continue;
 		}
-		for(int i=0;!mm_fdt_reserved_map(tree,p->node,i,&item);i++)
-			if(pool_pieces(tree,p->node,rsv,&ram,item.base,item.base+item.size,&pieces))goto out;
+		for(size_t j=0;j<reserved.count;j++)
+			if(reserved.entries[j].node==p->node&&pool_pieces(&reserved,p->node,&ram,
+				reserved.entries[j].base,reserved.entries[j].end,&pieces))goto out;
 		for(size_t i=0;i<pieces.count;i++){
 			uint64_t base=round_up(pieces.spans[i].base,PAGE_SIZE);
 			uint64_t end=round_down(pieces.spans[i].end,PAGE_SIZE);
@@ -459,6 +488,7 @@ static void reclaim_reusable_pools(void){
 		added,pools,held_pages<<PAGE_SIZE_BITS,timer_read_milliseconds()-t0);
 out:
 	free(list);
+	free(reserved.entries);
 	free(pieces.spans);
 	free(ram.spans);
 }

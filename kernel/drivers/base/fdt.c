@@ -36,16 +36,22 @@ static bool fdt_reserved_overlap(uint64_t base,uint64_t size,uint64_t start,uint
 	return size&&length&&base<start+length&&start<base+size;
 }
 
-static bool fdt_reserved_alloc_valid(fdt tree,int off,uint64_t base,uint64_t size){
+static bool fdt_reserved_alloc_valid_with_parent(fdt tree,int parent,int off,uint64_t base,uint64_t size){
 	uint64_t start,span,requested,alignment;
 	if(!size)return false;
-	for(int i=0;fdt_get_reserved_alloc(tree,off,i,&start,&span,&requested,&alignment);i++){
+	for(int i=0;fdt_get_reserved_alloc_with_parent(tree,parent,off,i,&start,&span,&requested,&alignment);i++){
 		if(size!=requested)continue;
 		if(base<start||base>UINT64_MAX-size||base+size>start+span)continue;
 		if(alignment&&base&(alignment-1U))continue;
 		return true;
 	}
 	return false;
+}
+
+static bool fdt_reserved_alloc_valid(fdt tree,int off,uint64_t base,uint64_t size){
+	int parent=fdt_parent_offset(tree,off);
+	if(parent<0||parent!=fdt_path_offset(tree,"/reserved-memory"))return false;
+	return fdt_reserved_alloc_valid_with_parent(tree,parent,off,base,size);
 }
 
 int fdt_getprop_u8(fdt fdt,int off,const char*name,int id,uint8_t*val){
@@ -196,17 +202,15 @@ bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	return fdt_get_reg_with_parent(fdt,off,parent,index,base,size);
 }
 
-bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment){
+bool fdt_get_reserved_alloc_with_parent(fdt fdt,int parent,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment){
 	const void*prop;
 	uint64_t start,span,requested,align=0;
-	int parent,ac,sc,len,item;
+	int ac,sc,len,item;
 	if(base)*base=0;
 	if(length)*length=0;
 	if(size)*size=0;
 	if(alignment)*alignment=0;
-	if(!fdt||off<0||index<0||!fdt_is_enabled(fdt,off))return false;
-	parent=fdt_parent_offset(fdt,off);
-	if(parent<0||parent!=fdt_path_offset(fdt,"/reserved-memory"))return false;
+	if(!fdt||parent<0||off<0||index<0||!fdt_is_enabled(fdt,off))return false;
 	if(!fdt_is_enabled(fdt,parent))return false;
 	if(fdt_getprop(fdt,off,"reg",&len))return false;
 	if(len!=-FDT_ERR_NOTFOUND)return false;
@@ -240,6 +244,18 @@ bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*len
 	return true;
 }
 
+bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment){
+	int parent;
+	if(base)*base=0;
+	if(length)*length=0;
+	if(size)*size=0;
+	if(alignment)*alignment=0;
+	if(!fdt||off<0||index<0||!fdt_is_enabled(fdt,off))return false;
+	parent=fdt_parent_offset(fdt,off);
+	if(parent<0||parent!=fdt_path_offset(fdt,"/reserved-memory"))return false;
+	return fdt_get_reserved_alloc_with_parent(fdt,parent,off,index,base,length,size,alignment);
+}
+
 bool fdt_set_reserved_alloc(fdt fdt,int off,uint64_t base,uint64_t size){
 	struct fdt_reserved_alloc*alloc=NULL;
 	if(!fdt_reserved_alloc_valid(fdt,off,base,size))return false;
@@ -264,18 +280,15 @@ void fdt_clear_reserved_allocs(fdt fdt){
 	}
 }
 
-int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+int fdt_get_reserved_reg_with_parent(fdt fdt,int parent,int off,int index,uint64_t*base,uint64_t*size){
 	const void*prop;
-	uint64_t address=0,length=0;
+	uint64_t address=0,length=0,requested=0,alignment=0;
 	struct fdt_reserved_alloc*alloc;
-	int parent,ac,sc,len,item;
+	int ac,sc,len,item;
 	if(base)*base=0;
 	if(size)*size=0;
-	if(!fdt||off<0||index<0)return -FDT_ERR_BADOFFSET;
+	if(!fdt||parent<0||off<0||index<0)return -FDT_ERR_BADOFFSET;
 	if(!fdt_is_enabled(fdt,off))return -FDT_ERR_NOTFOUND;
-	parent=fdt_parent_offset(fdt,off);
-	if(parent<0)return parent;
-	if(parent!=fdt_path_offset(fdt,"/reserved-memory"))return -FDT_ERR_BADOFFSET;
 	if(!fdt_is_enabled(fdt,parent))return -FDT_ERR_NOTFOUND;
 	ac=fdt_get_address_cells(fdt,parent);
 	sc=fdt_get_size_cells(fdt,parent);
@@ -303,13 +316,17 @@ int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 			return -FDT_ERR_NOTFOUND;
 		}
 		if((alloc=fdt_find_reserved_alloc(fdt,off))&&
-		   fdt_reserved_alloc_valid(fdt,off,alloc->base,alloc->size)
+		   fdt_reserved_alloc_valid_with_parent(fdt,parent,off,alloc->base,alloc->size)
 		){
 			address=alloc->base;length=alloc->size;
 			goto done;
 		}
-		if(!fdt_get_reserved_alloc(fdt,off,0,NULL,NULL,NULL,NULL))
+		if(!fdt_get_reserved_alloc_with_parent(fdt,parent,off,0,&address,&length,&requested,&alignment))
 			return -FDT_ERR_BADVALUE;
+		prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
+		/* A range equal to the request leaves exactly one possible placement. */
+		if(!prop||len!=item||length!=requested)return -FDT_ERR_NOTFOUND;
+		if(alignment&&(address&(alignment-1U)))return -FDT_ERR_BADVALUE;
 		return -FDT_ERR_NOTFOUND;
 	}
 done:
@@ -337,19 +354,31 @@ bool fdt_reserved_range_nomap(fdt fdt,int off,uint64_t base,uint64_t size){
 	if(ac<1||ac>2||sc<1||sc>2)return false;
 	prop=fdt_getprop(fdt,off,"reg",&len);
 	if(prop){
-		for(int index=0;!fdt_get_reserved_reg(fdt,off,index,&start,&length);index++)
+		for(int index=0;!fdt_get_reserved_reg_with_parent(fdt,parent,off,index,&start,&length);index++)
 			if(fdt_reserved_overlap(base,size,start,length))return true;
 		return false;
 	}
 	if(len!=-FDT_ERR_NOTFOUND)return false;
 	alloc=fdt_find_reserved_alloc(fdt,off);
-	if(alloc&&fdt_reserved_alloc_valid(fdt,off,alloc->base,alloc->size))
+	if(alloc&&fdt_reserved_alloc_valid_with_parent(fdt,parent,off,alloc->base,alloc->size))
 		return fdt_reserved_overlap(base,size,alloc->base,alloc->size);
-	for(int index=0;fdt_get_reserved_alloc(fdt,off,index,&start,&length,NULL,NULL);index++){
+	for(int index=0;fdt_get_reserved_alloc_with_parent(fdt,parent,off,index,&start,&length,NULL,NULL);index++){
 		if(start==0&&length==UINT64_MAX)continue;
 		if(fdt_reserved_overlap(base,size,start,length))return true;
 	}
 	return false;
+}
+
+int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+	int parent;
+	if(base)*base=0;
+	if(size)*size=0;
+	if(!fdt||off<0||index<0)return -FDT_ERR_BADOFFSET;
+	if(!fdt_is_enabled(fdt,off))return -FDT_ERR_NOTFOUND;
+	parent=fdt_parent_offset(fdt,off);
+	if(parent<0)return parent;
+	if(parent!=fdt_path_offset(fdt,"/reserved-memory"))return -FDT_ERR_BADOFFSET;
+	return fdt_get_reserved_reg_with_parent(fdt,parent,off,index,base,size);
 }
 
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){
