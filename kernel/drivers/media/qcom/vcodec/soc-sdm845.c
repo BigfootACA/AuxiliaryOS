@@ -10,10 +10,38 @@ static const char*const clocks[]={
 static const char*const power_domains[]={"venus","vcodec0","vcodec1",NULL};
 static const char*const opp_domains[]={"cx",NULL};
 static const char*const resets[]={NULL};
+/* core_clks_set_rate (venus/pm_helpers.c:90): the OPP clock, then each codec's core clock. */
+static const char*const rate_clocks[]={"core","vcodec0_core","vcodec1_core",NULL};
+/* venus_runtime_resume (venus/core.c:701,705): kbps_to_icc(20000) and kbps_to_icc(1000), no peak. */
 static const vcodec_icc icc[]={
-	{"video-mem",0,0},
-	{"cpu-cfg",1000,1000},
+	{"video-mem",2500,0},
+	{"cpu-cfg",125,0},
 	{NULL,0,0},
+};
+/* sdm845_freq_table, venus/core.c:929 */
+static const vcodec_freq freq[]={
+	{244800,100000000},		/* 1920x1080@30 */
+	{489600,200000000},		/* 1920x1080@60 */
+	{972000,330000000},		/* 3840x2160@30 */
+	{1944000,404000000},		/* 3840x2160@60 */
+	{2073600,444000000},		/* 4096x2160@60 */
+	{3110400,533000000},		/* 4096x2160@90 */
+	{0,0},
+};
+/* sdm845_bw_table_dec and _enc, venus/core.c:938-950 (avg, peak; the 10-bit columns are 0) */
+static const vcodec_bw bw_dec[]={
+	{244800,530000,659000},		/* 1920x1080@30 */
+	{489600,1040000,1298000},	/* 1920x1080@60 */
+	{1036800,1987000,2797000},	/* 4096x2160@30 */
+	{2073600,3929000,5551000},	/* 4096x2160@60 */
+	{0,0,0},
+};
+static const vcodec_bw bw_enc[]={
+	{244800,370000,495000},		/* 1920x1080@30 */
+	{489600,723000,973000},		/* 1920x1080@60 */
+	{972000,951000,1434000},	/* 3840x2160@30 */
+	{1944000,1612000,2416000},	/* 3840x2160@60 */
+	{0,0,0},
 };
 
 static const char*const h264_dec[]={"baseline","constrained-baseline","main","high","constrained-high",NULL};
@@ -44,9 +72,14 @@ const vcodec_soc vcodec_soc_sdm845={
 	.power_domains=power_domains,
 	.opp_domains=opp_domains,
 	.resets=resets,
+	.rate_clocks=rate_clocks,
 	.icc=icc,
-	.freq=NULL,			/* DT OPP table; fallback table is work package C */
-	.bw_dec=NULL,.bw_enc=NULL,	/* venus/core.c:938,945, work package C */
+	.freq=freq,
+	.bw_dec=bw_dec,
+	.bw_enc=bw_enc,
+	.mb_cycles_vpp_dec=200,		/* codec_freq_data, venus/hfi_platform_v4.c:395 */
+	.mb_cycles_vpp_enc=675,
+	.mb_cycles_vsp=10,
 	.caps=caps,
 	.ncaps=ARRAY_SIZE(caps),
 	.max_sessions=16,
@@ -54,6 +87,7 @@ const vcodec_soc vcodec_soc_sdm845={
 	.max_mbps=3110400,		/* 4096x2160 at 90 fps */
 	.max_mbpf=0,
 	.fps_max=0,
-	.cp={.cp_start=0,.cp_size=0x70800000,.nonpixel_start=0,.nonpixel_size=0},
+	/* sdm845_res_v2, venus/core.c:998-1001; the vendor tree's venus_ns and venus_sec_non_pixel pools agree */
+	.cp={.cp_start=0,.cp_size=0x70800000,.nonpixel_start=0x01000000,.nonpixel_size=0x24800000},
 	.quirks=0,
 };

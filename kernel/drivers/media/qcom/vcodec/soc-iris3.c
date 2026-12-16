@@ -13,18 +13,33 @@ static const char*const opp_domains[]={"mxc","mmcx",NULL};
 static const char*const resets_sm8550[]={"bus",NULL};
 static const char*const resets_sm8650[]={"bus","core",NULL};
 static const char*const resets_sm8750[]={"bus0","bus1","core","vcodec0_core",NULL};
+static const char*const controller_resets_sm8650[]={"xo",NULL};	/* sm8650_controller_reset_table */
+static const char*const rate_clocks[]={"vcodec0_core",NULL};		/* iris_opp_clk_table_vpu3x */
 static const vcodec_icc icc[]={
 	{"cpu-cfg",1000,1000},
 	{"video-mem",1000,15000000},
 	{NULL,0,0},
 };
-/* Decode bandwidth by load (16x16 macroblocks per second); iris_bw_table_dec_vpu3x. */
+/* Decode bandwidth by load (16x16 macroblocks per second); iris_bw_table_dec_vpu3x, iris_platform_vpu3x.c:65. */
 static const vcodec_bw bw_dec[]={
 	{244800,294000,294000},		/* 1080p30 */
 	{489600,567000,567000},		/* 1080p60 */
-	{972000,826000,826000},		/* 2160p30 */
-	{1944000,1608000,1608000},	/* 2160p60 */
+	{1036800,826000,826000},	/* 4096x2160p30 */
+	{2073600,1608000,1608000},	/* 4096x2160p60 */
 	{0,0,0},
+};
+/*
+ * Fallback rates, used only without an OPP table and without OPP domains:
+ * the upstream iris_opp_table of each SoC's dtsi (design appendix A).
+ */
+static const vcodec_freq freq_sm8550[]={
+	{0,240000000},{0,338000000},{0,366000000},{0,444000000},{0,533333334},{0,0},
+};
+static const vcodec_freq freq_sm8650[]={
+	{0,196000000},{0,300000000},{0,380000000},{0,435000000},{0,480000000},{0,533333334},{0,0},
+};
+static const vcodec_freq freq_sm8750[]={
+	{0,240000000},{0,338000000},{0,420000000},{0,444000000},{0,533333334},{0,570000000},{0,630000000},{0,0},
 };
 
 static const char*const h264_dec[]={"baseline","constrained-baseline","main","high","constrained-high",NULL};
@@ -49,10 +64,14 @@ static const vcodec_caps_row caps[]={
 	.pas_id=9, \
 	.power_domains=power_domains, \
 	.opp_domains=opp_domains, \
+	.rate_clocks=rate_clocks, \
 	.icc=icc, \
-	.freq=NULL,			/* DT OPP table */ \
 	.bw_dec=bw_dec, \
-	.bw_enc=NULL,			/* Linux has no encoder table: work package C */ \
+	.bw_enc=bw_dec,			/* iris_calc_bw (iris_power.c:16) votes the decoder table for encoding too */ \
+	.mb_cycles_vpp_dec=200,		/* platform_inst_cap_sm8550 (iris_platform_sm8550.h) */ \
+	.mb_cycles_vpp_enc=200, \
+	.mb_cycles_fw=489583, \
+	.mb_cycles_fw_vpp=66234, \
 	.caps=caps, \
 	.ncaps=ARRAY_SIZE(caps), \
 	.max_sessions=16, \
@@ -67,6 +86,7 @@ const vcodec_soc vcodec_soc_sm8550={
 	.firmware="qcom/vpu/vpu30_p4.mbn",
 	.clocks=clocks_vpu3,
 	.resets=resets_sm8550,
+	.freq=freq_sm8550,
 	.quirks=0,
 	IRIS3_COMMON,
 };
@@ -76,6 +96,8 @@ const vcodec_soc vcodec_soc_sm8650={
 	.firmware="qcom/vpu/vpu33_p4.mbn",
 	.clocks=clocks_vpu3,
 	.resets=resets_sm8650,
+	.controller_resets=controller_resets_sm8650,
+	.freq=freq_sm8650,
 	.quirks=0,
 	IRIS3_COMMON,
 };
@@ -85,6 +107,7 @@ const vcodec_soc vcodec_soc_sm8750={
 	.firmware="qcom/vpu/vpu35_p4.mbn",
 	.clocks=clocks_vpu35,
 	.resets=resets_sm8750,
+	.freq=freq_sm8750,
 	.quirks=VCODEC_Q_VPU35_SPARE|VCODEC_Q_NOC_LPI_RETRY,
 	IRIS3_COMMON,
 };

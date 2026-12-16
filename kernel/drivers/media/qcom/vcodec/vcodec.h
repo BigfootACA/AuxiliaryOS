@@ -8,6 +8,7 @@
 #ifndef QCOM_VCODEC_H
 #define QCOM_VCODEC_H
 
+#include<defines.h>
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -27,9 +28,12 @@ typedef struct vcodec_icc{
 	uint32_t avg_kbps,peak_kbps;
 }vcodec_icc;
 
-/* Fallback core clock table when the device tree has no OPP table. */
+/*
+ * Fallback core clock table when the device tree has no OPP table and no
+ * OPP domain either (the rails then follow the clocks, vendor style).
+ */
 typedef struct vcodec_freq{
-	uint64_t load_mbps;	/* highest load this rate carries */
+	uint64_t load_mbps;	/* highest load the reference rates it for; 0 when only the cycle model picks it */
 	uint64_t hz;
 }vcodec_freq;
 
@@ -85,9 +89,13 @@ typedef struct vcodec_soc{
 	const char*const*power_domains;
 	const char*const*opp_domains;
 	const char*const*resets;
+	const char*const*controller_resets;	/* held across the VPU 3.3 NoC reset */
+	const char*const*rate_clocks;		/* clocks the OPP rate is set on, first one rated by the table */
 	const vcodec_icc*icc;			/* terminated by a NULL name */
 	const vcodec_freq*freq;			/* terminated by hz 0 */
 	const vcodec_bw*bw_dec,*bw_enc;		/* terminated by load 0 */
+	/* Load model, cycles per macroblock: VPP (decode, encode), VSP; gen2 also firmware per frame. */
+	uint32_t mb_cycles_vpp_dec,mb_cycles_vpp_enc,mb_cycles_vsp,mb_cycles_fw,mb_cycles_fw_vpp;
 	const vcodec_caps_row*caps;
 	size_t ncaps;
 	uint32_t max_sessions,num_vpp;
