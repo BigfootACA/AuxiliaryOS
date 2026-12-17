@@ -1831,7 +1831,8 @@ int gui_window_client_request_frame(
 ){
 	ipcbus_writer args;
 	uint64_t accepted=0;
-	if(gui_window_client_require_window(client)<0)return -1;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!client->created&&!client->manager_claimed){errno=ENODEV;return -1;}
 	if(client->frame_pending){errno=EALREADY;return -1;}
 	client->frame_lost=false;
 	gui_window_args(client,&args);
@@ -1848,7 +1849,8 @@ int gui_window_client_request_frame(
 
 int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie){
 	ipcbus_writer args;
-	if(gui_window_client_require_window(client)<0)return -1;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!client->created&&!client->manager_claimed){errno=ENODEV;return -1;}
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
 	if(gui_window_call_plain(client,"CancelFrame",&args)<0)return -1;

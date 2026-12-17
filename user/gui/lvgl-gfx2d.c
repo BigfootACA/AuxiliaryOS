@@ -26,6 +26,15 @@
 #define LAYER_BUCKETS 256U
 #define LAYER_CACHE_COUNT 512U
 #define LAYER_CACHE_BYTES (64U*1024U*1024U)
+#define TINT_CACHE_SLOTS 4U
+
+typedef struct aux_gfx_tint{
+	gui_gfx_bo bo;
+	uint32_t recolor;
+	uint8_t recolor_opa;
+	uint64_t used;
+	bool valid;
+}aux_gfx_tint;
 
 typedef struct aux_gfx_image{
 	const void*key;
@@ -33,6 +42,8 @@ typedef struct aux_gfx_image{
 	uint32_t scaled_w,scaled_h;
 	int32_t scaled_sx,scaled_sy;
 	bool scaled_aa,scaled_valid;
+	aux_gfx_tint tints[TINT_CACHE_SLOTS];
+	uint64_t tint_clock;
 	uint8_t*shadow;
 	size_t shadow_size;
 	uint64_t used;
@@ -706,6 +717,7 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image
 	}
 	cache->valid=false;
 	cache->scaled_valid=false;
+	for(unsigned i=0;i<TINT_CACHE_SLOTS;i++)cache->tints[i].valid=false;
 	if(!immutable){
 		if(cache->shadow_size!=size){
 			uint8_t*shadow=malloc(size);
@@ -725,10 +737,15 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image
 	gui_gfx_bo*upload=bytes==2?&cache->raw:&cache->bo;
 	if(source_sync(u,upload,0,0,img->header.w,img->header.h)<0)return NULL;
 	uint64_t start=t->profile?now_us():0;
-	rows(upload->cpu,upload->stride,img->data,img->header.stride,row,img->header.h);
-	if(img->header.cf==LV_COLOR_FORMAT_XRGB8888)
-		for(unsigned y=0;y<img->header.h;y++)for(unsigned x=0;x<img->header.w;x++)
-			((uint8_t*)upload->cpu)[y*upload->stride+x*4+3]=255;
+	if(img->header.cf==LV_COLOR_FORMAT_XRGB8888){
+		for(unsigned y=0;y<img->header.h;y++){
+			uint32_t*dst=(uint32_t*)((uint8_t*)upload->cpu+(size_t)y*upload->stride);
+			const uint32_t*src=(const uint32_t*)(img->data+(size_t)y*img->header.stride);
+			for(unsigned x=0;x<img->header.w;x++)dst[x]=src[x]|0xff000000U;
+		}
+	}else{
+		rows(upload->cpu,upload->stride,img->data,img->header.stride,row,img->header.h);
+	}
 	if(!immutable)rows(cache->shadow,row,img->data,img->header.stride,row,img->header.h);
 	if(t->profile){
 		t->image_profile.upload_us+=now_us()-start;
@@ -781,59 +798,108 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 			return record(u,&c);
 		}
 	}
-	/* Cache scaled immutable images in a GPU BO so repeated redraws use GFX2D_COPY. */
+	/* Cache scaled or tinted immutable opaque images in GPU BOs so redraws use GFX2D_COPY. */
 	if(entry&&(img->header.flags&AUX_LV_IMAGE_FLAG_IMMUTABLE)&&
 		!d->rotation&&d->pivot.x==0&&d->pivot.y==0&&
-		(d->scale_x!=LV_SCALE_NONE||d->scale_y!=LV_SCALE_NONE)&&
-		d->scale_x>0&&d->scale_y>0&&!d->recolor_opa&&d->opa==LV_OPA_COVER&&
+		d->scale_x>0&&d->scale_y>0&&d->opa==LV_OPA_COVER&&
 		source->format==u->dest->format&&
 		(img->header.cf==LV_COLOR_FORMAT_XRGB8888||img->header.cf==LV_COLOR_FORMAT_RGB565)){
-		uint32_t sw=(uint32_t)(((uint64_t)img->header.w*(uint32_t)d->scale_x+255U)/256U);
-		uint32_t sh=(uint32_t)(((uint64_t)img->header.h*(uint32_t)d->scale_y+255U)/256U);
-		if(sw>0&&sh>0&&sw<=2048U&&sh<=2048U){
-			if(!entry->scaled_valid||!entry->scaled.id||
-				entry->scaled_w!=sw||entry->scaled_h!=sh||
-				entry->scaled_sx!=d->scale_x||entry->scaled_sy!=d->scale_y||
-				entry->scaled_aa!=(bool)d->antialias){
-				int64_t a=(int64_t)256*FP/d->scale_x;
-				int64_t e=(int64_t)256*FP/d->scale_y;
-				int64_t tx=FP/2-a/2,ty=FP/2-e/2;
-				if(a>=INT32_MIN&&a<=INT32_MAX&&e>=INT32_MIN&&e<=INT32_MAX&&
-					bo_get(u->active,&entry->scaled,sw,sh,FORMAT_BGRA8888)==0){
-					struct gfx2d_cmd pre={
-						.op=GFX2D_AFFINE,
-						.src=source->id,
-						.dst=entry->scaled.id,
-						.from={0,0,img->header.w,img->header.h},
-						.to={0,0,sw,sh},
-						.alpha=255,
-						.flags=GFX2D_DST_STRAIGHT|
-							(!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED)?GFX2D_SRC_STRAIGHT:0)|
-							(d->antialias?GFX2D_BILINEAR:0),
-					};
-					pre.paint.matrix[0]=(int32_t)a;
-					pre.paint.matrix[2]=(int32_t)tx;
-					pre.paint.matrix[4]=(int32_t)e;
-					pre.paint.matrix[5]=(int32_t)ty;
-					if(record(u,&pre)==0){
-						entry->scaled_w=sw;
-						entry->scaled_h=sh;
-						entry->scaled_sx=d->scale_x;
-						entry->scaled_sy=d->scale_y;
-						entry->scaled_aa=d->antialias;
-						entry->scaled_valid=true;
+		bool is_scaled=d->scale_x!=LV_SCALE_NONE||d->scale_y!=LV_SCALE_NONE;
+		if(is_scaled&&!d->recolor_opa){
+			uint32_t sw=(uint32_t)(((uint64_t)img->header.w*(uint32_t)d->scale_x+255U)/256U);
+			uint32_t sh=(uint32_t)(((uint64_t)img->header.h*(uint32_t)d->scale_y+255U)/256U);
+			if(sw>0&&sh>0&&sw<=4096U&&sh<=4096U){
+				if(!entry->scaled_valid||!entry->scaled.id||
+					entry->scaled_w!=sw||entry->scaled_h!=sh||
+					entry->scaled_sx!=d->scale_x||entry->scaled_sy!=d->scale_y||
+					entry->scaled_aa!=(bool)d->antialias){
+					if(bo_get(u->active,&entry->scaled,sw,sh,FORMAT_BGRA8888)==0){
+						struct gfx2d_cmd pre={
+							.op=GFX2D_SCALE,
+							.src=source->id,
+							.dst=entry->scaled.id,
+							.from={0,0,img->header.w,img->header.h},
+							.to={0,0,sw,sh},
+							.alpha=255,
+							.flags=d->antialias?GFX2D_BILINEAR:0,
+						};
+						if(record(u,&pre)==0){
+							entry->scaled_w=sw;
+							entry->scaled_h=sh;
+							entry->scaled_sx=d->scale_x;
+							entry->scaled_sy=d->scale_y;
+							entry->scaled_aa=d->antialias;
+							entry->scaled_valid=true;
+						}
+					}
+				}
+				if(entry->scaled_valid&&entry->scaled.id){
+					struct gfx2d_cmd c={.op=GFX2D_COPY};
+					if(!command(u,&c,coverage))return 0;
+					int32_t sx=(int32_t)c.to.x+u->layer->buf_area.x1-origin->x1;
+					int32_t sy=(int32_t)c.to.y+u->layer->buf_area.y1-origin->y1;
+					if(sx>=0&&sy>=0&&
+						(uint64_t)sx+c.to.w<=entry->scaled_w&&
+						(uint64_t)sy+c.to.h<=entry->scaled_h){
+						c.src=entry->scaled.id;
+						c.from=(struct gfx2d_rect){(uint32_t)sx,(uint32_t)sy,c.to.w,c.to.h};
+						c.flags=0;
+						c.alpha=0;
+						memset(&c.paint,0,sizeof(c.paint));
+						return record(u,&c);
 					}
 				}
 			}
-			if(entry->scaled_valid&&entry->scaled.id){
+		}else if(!is_scaled&&d->recolor_opa&&
+			img->header.w<=4096U&&img->header.h<=4096U){
+			uint32_t recolor=lv_color_to_u32(d->recolor);
+			aux_gfx_tint*slot=NULL,*lru=&entry->tints[0];
+			for(unsigned i=0;i<TINT_CACHE_SLOTS;i++){
+				aux_gfx_tint*cand=&entry->tints[i];
+				if(cand->valid&&cand->bo.id&&
+					cand->recolor==recolor&&cand->recolor_opa==d->recolor_opa){
+					slot=cand;
+					break;
+				}
+				if(!cand->valid||!cand->bo.id){
+					if(lru->valid&&lru->bo.id)lru=cand;
+				}else if(lru->valid&&lru->bo.id&&cand->used<lru->used){
+					lru=cand;
+				}
+			}
+			if(!slot){
+				slot=lru;
+				if(bo_get(u->active,&slot->bo,img->header.w,img->header.h,
+					FORMAT_BGRA8888)==0){
+					struct gfx2d_cmd pre={
+						.op=GFX2D_AFFINE,
+						.src=source->id,
+						.dst=slot->bo.id,
+						.from={0,0,img->header.w,img->header.h},
+						.to={0,0,img->header.w,img->header.h},
+						.alpha=255,
+					};
+					pre.paint.recolor=recolor;
+					pre.paint.recolor_alpha=d->recolor_opa;
+					pre.paint.matrix[0]=FP;
+					pre.paint.matrix[4]=FP;
+					if(record(u,&pre)==0){
+						slot->recolor=recolor;
+						slot->recolor_opa=d->recolor_opa;
+						slot->valid=true;
+					}
+				}
+			}
+			if(slot&&slot->valid&&slot->bo.id){
+				slot->used=++entry->tint_clock;
 				struct gfx2d_cmd c={.op=GFX2D_COPY};
 				if(!command(u,&c,coverage))return 0;
 				int32_t sx=(int32_t)c.to.x+u->layer->buf_area.x1-origin->x1;
 				int32_t sy=(int32_t)c.to.y+u->layer->buf_area.y1-origin->y1;
 				if(sx>=0&&sy>=0&&
-					(uint64_t)sx+c.to.w<=entry->scaled_w&&
-					(uint64_t)sy+c.to.h<=entry->scaled_h){
-					c.src=entry->scaled.id;
+					(uint64_t)sx+c.to.w<=img->header.w&&
+					(uint64_t)sy+c.to.h<=img->header.h){
+					c.src=slot->bo.id;
 					c.from=(struct gfx2d_rect){(uint32_t)sx,(uint32_t)sy,c.to.w,c.to.h};
 					c.flags=0;
 					c.alpha=0;
@@ -847,8 +913,11 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 	if(!command(u,&c,coverage))return 0;
 	c.src=source->id,c.from=(struct gfx2d_rect){0,0,img->header.w,img->header.h};
 	c.alpha=d->opa;
-	if(!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED))c.flags|=GFX2D_SRC_STRAIGHT;
-	if(d->antialias)c.flags|=GFX2D_BILINEAR;
+	if(!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED)&&
+		img->header.cf!=LV_COLOR_FORMAT_XRGB8888&&img->header.cf!=LV_COLOR_FORMAT_RGB565)
+		c.flags|=GFX2D_SRC_STRAIGHT;
+	if(d->antialias&&(d->rotation||d->scale_x!=LV_SCALE_NONE||d->scale_y!=LV_SCALE_NONE))
+		c.flags|=GFX2D_BILINEAR;
 	c.paint.recolor=lv_color_to_u32(d->recolor),c.paint.recolor_alpha=d->recolor_opa;
 	int32_t angle=-d->rotation,low=angle/10,frac=angle-low*10;
 	int32_t sn=(lv_trigo_sin(low)*(10-frac)+lv_trigo_sin(low+1)*frac)/10;
@@ -1475,6 +1544,9 @@ static void target_release(aux_gfx_target*t){
 		if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
 		if(t->images[i].raw.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].raw);
 		if(t->images[i].scaled.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].scaled);
+		for(unsigned j=0;j<TINT_CACHE_SLOTS;j++)
+			if(t->images[i].tints[j].bo.id)
+				(void)gui_gfx2d_bo_release(t->client,&t->images[i].tints[j].bo);
 		free(t->images[i].shadow);
 	}
 	while(t->glyphs){aux_gfx_glyph*g=t->glyphs;t->glyphs=g->next;free(g);}
@@ -1625,6 +1697,9 @@ void aux_lv_gfx2d_release_image(void*display,const void*data){
 			if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
 			if(t->images[i].raw.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].raw);
 			if(t->images[i].scaled.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].scaled);
+			for(unsigned j=0;j<TINT_CACHE_SLOTS;j++)
+				if(t->images[i].tints[j].bo.id)
+					(void)gui_gfx2d_bo_release(t->client,&t->images[i].tints[j].bo);
 			free(t->images[i].shadow);
 			t->images[i]=(aux_gfx_image){0};
 		}

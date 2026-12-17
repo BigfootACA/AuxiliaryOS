@@ -135,6 +135,8 @@ struct aux_lv_window{
 	aux_lv_gamepad_source gamepad_sources[AUX_LV_GAMEPAD_SOURCES];
 	bool caps_lock;
 	bool alive;
+	bool frame_continuous;
+	bool frame_clock_unsupported;
 	bool input_consumed;
 	bool needs_present;
 	bool refresh_requested;
@@ -2077,6 +2079,10 @@ void aux_lv_window_set_refresh_rate(aux_lv_window*window,uint32_t hz){
 	lv_timer_t*timer;
 	if(!window||!window->display)return;
 	window->refresh_requested=hz!=0;
+	if(!hz&&!window->client.activity&&window->client.frame_pending){
+		(void)gui_window_client_cancel_frame(&window->client,window->frame_cookie);
+		window->frame_continuous=false;
+	}
 	timer=lv_display_get_refr_timer(window->display);
 	if(!timer)return;
 	if(!hz){lv_timer_pause(timer);return;}
@@ -2487,7 +2493,8 @@ static int aux_lv_dispatch_input_event(
 	}
 	if(event->type==WINDOW_EVENT_FRAME_OPPORTUNITY){
 		if(window->event_observer)window->event_observer(window->event_opaque,window,event);
-		if(window->alive&&window->client.mapping&&window_activity_draws(window->client.activity))
+		if(!window->coalescing&&window->alive&&window->client.mapping&&
+			window_activity_draws(window->client.activity))
 			lv_refr_now(window->display);
 		return 0;
 	}
@@ -2769,29 +2776,38 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
 	if(window->needs_present){
-		if(!window->present_timeouts&&!window->present_interval_ms)return 0;
+		if(!window->present_timeouts&&!window->present_interval_ms)
+			return (timeout_ms<0||timeout_ms>2)?2:timeout_ms;
 		if(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS)
 			timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
 	}
 	if(!window->client.activity&&!window->needs_present&&!window->eink_policy&&
 		window->refresh_requested&&window->display&&window->display->inv_p>0&&
 		lv_display_is_invalidation_enabled(window->display)){
-		int remain=(int)window->refresh_period_ms;
-		if(window->render_start_valid){
-			struct timespec now;
-			uint64_t now_ms,elapsed;
-			clock_gettime(CLOCK_MONOTONIC,&now);
-			now_ms=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
-			elapsed=now_ms>=window->render_start_ms?now_ms-window->render_start_ms:0;
-			remain=elapsed>=window->refresh_period_ms?0:
-				(int)(window->refresh_period_ms-elapsed);
+		if(!window->frame_clock_unsupported&&window->client.frame_pending&&
+			window->frame_continuous){
+			int limit=(int)window->refresh_period_ms+8;
+			if(timeout_ms<0||limit<timeout_ms)timeout_ms=limit;
+		}else{
+			int remain=(int)window->refresh_period_ms;
+			if(window->render_start_valid){
+				struct timespec now;
+				uint64_t now_ms,elapsed;
+				clock_gettime(CLOCK_MONOTONIC,&now);
+				now_ms=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+				elapsed=now_ms>=window->render_start_ms?now_ms-window->render_start_ms:0;
+				remain=elapsed>=window->refresh_period_ms?0:
+					(int)(window->refresh_period_ms-elapsed);
+			}
+			if(timeout_ms<0||remain<timeout_ms)timeout_ms=remain;
 		}
-		if(timeout_ms<0||remain<timeout_ms)timeout_ms=remain;
 	}
 	if(lv_anim_count_running()>0||
 		(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)))){
-		int limit=16;
-		if(window->render_start_valid){
+		int limit=(!window->client.activity&&!window->frame_clock_unsupported&&
+			window->client.frame_pending&&window->frame_continuous)?
+			(int)window->refresh_period_ms+8:16;
+		if(limit==16&&window->render_start_valid){
 			struct timespec now;
 			uint64_t now_ms,elapsed;
 			clock_gettime(CLOCK_MONOTONIC,&now);
@@ -2841,12 +2857,21 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	uint64_t earliest=0,cookie;
 	bool continuous;
 	int r;
-	if(!window->client.activity||!window->client.mapping||
-		!window_activity_draws(window->client.activity)||
-		window->needs_present||window->client.frame_pending)return 0;
-	continuous=next_timer<=window->refresh_period_ms||lv_anim_count_running()>0||
-		(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)));
-	if(!continuous&&next_timer==LV_NO_TIMER_READY)return 0;
+	if(!window->client.mapping||window->needs_present||window->client.frame_pending)
+		return 0;
+	if(window->client.activity){
+		if(!window_activity_draws(window->client.activity))return 0;
+		continuous=next_timer<=window->refresh_period_ms||lv_anim_count_running()>0||
+			(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)));
+		if(!continuous&&next_timer==LV_NO_TIMER_READY)return 0;
+	}else{
+		if(window->eink_policy||window->frame_clock_unsupported||!window->refresh_requested)
+			return 0;
+		continuous=lv_anim_count_running()>0||
+			(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)))||
+			(window->display&&window->display->inv_p>0);
+		if(!continuous)return 0;
+	}
 	if(!continuous){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		earliest=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
@@ -2858,6 +2883,11 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	if(!cookie)cookie=++window->frame_cookie;
 	r=gui_window_client_request_frame(&window->client,
 		window->client.frame_clock_generation,cookie,earliest,NULL);
+	if(r==0)window->frame_continuous=continuous;
+	if(r<0&&!window->client.activity&&errno==ENOTSUP){
+		window->frame_clock_unsupported=true;
+		return 0;
+	}
 	if(r<0&&errno==ESTALE)return 0;
 	if(r<0&&(errno==EALREADY||errno==EAGAIN||errno==ENOTSUP||errno==ENODEV))return 0;
 	/* A busy output answers late; the next turn asks again. */
@@ -2944,27 +2974,43 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			if(dt>0)aux_lv_tick((uint32_t)dt);
 			aux_lv_continue_scroll(window);
 			aux_lv_continue_transients(window);
-			if(window->client.activity&&!window->client.frame_pending&&
+			if((window->client.activity||(!window->eink_policy&&!window->frame_clock_unsupported))&&
+				!window->client.frame_pending&&
 				lv_anim_count_running()>0&&lv_anim_get_timer())
 				lv_timer_ready(lv_anim_get_timer());
+			if(!window->client.activity&&!window->eink_policy&&
+				!window->frame_clock_unsupported&&window->refresh_requested&&window->display){
+				lv_timer_t*refr=lv_display_get_refr_timer(window->display);
+				if(refr){
+					if(window->client.frame_pending)lv_timer_reset(refr);
+					else if(!window->display->inv_p)lv_timer_pause(refr);
+				}
+			}
 			next_timer=aux_lv_timer_handler();
 		}
 		aux_lv_stop_animations(window);
 		if(!paused&&window->client.mapping&&window->display&&window->display->inv_p>0){
 			if(window->client.activity){
-				if(window_activity_draws(window->client.activity))
+				if(window_activity_draws(window->client.activity)&&
+					!(window->client.frame_pending&&window->frame_continuous))
 					lv_refr_now(window->display);
-			}else if(!window->eink_policy&&window->refresh_requested&&
+			}else if(!window->eink_policy&&!window->needs_present&&
+				window->refresh_requested&&
 				lv_display_is_invalidation_enabled(window->display)){
-				bool due=!window->render_start_valid;
-				if(!due){
-					uint64_t now_ms=(uint64_t)now.tv_sec*1000U+
-						(uint64_t)now.tv_nsec/1000000U;
-					uint64_t elapsed=now_ms>=window->render_start_ms?
-						now_ms-window->render_start_ms:0;
-					uint32_t period=window->refresh_period_ms>1U?
-						window->refresh_period_ms-1U:1U;
-					due=elapsed>=period;
+				bool due;
+				if(!window->frame_clock_unsupported){
+					due=!(window->client.frame_pending&&window->frame_continuous);
+				}else{
+					due=!window->render_start_valid;
+					if(!due){
+						uint64_t now_ms=(uint64_t)now.tv_sec*1000U+
+							(uint64_t)now.tv_nsec/1000000U;
+						uint64_t elapsed=now_ms>=window->render_start_ms?
+							now_ms-window->render_start_ms:0;
+						uint32_t period=window->refresh_period_ms>1U?
+							window->refresh_period_ms-1U:1U;
+						due=elapsed>=period;
+					}
 				}
 				if(due)lv_refr_now(window->display);
 			}
