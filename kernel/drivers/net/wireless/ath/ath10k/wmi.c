@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/net/ethernet.h>
 #include"wmi.h"
 
 struct resource_config{
@@ -70,15 +71,17 @@ static int service_ready(struct ath10k_wmi*w,const uint8_t*data,size_t len){
 			memcpy(w->regulatory,tlv.data,sizeof(w->regulatory));
 			regulatory=true;
 		}else if(tlv.tag==16){
-			if(bitmap||!tlv.size||(tlv.size&3))return EBADMSG;
-			uint32_t bits;
-			if(tlv.size>76){
-				memcpy(&bits,tlv.data+(65/4)*4,4),w->full_reorder=(le32toh(bits)&BIT(65%4))!=0;
-				memcpy(&bits,tlv.data+(76/4)*4,4),w->management_wmi=(le32toh(bits)&BIT(76%4))!=0;
+			if(tlv.size&3)return EBADMSG;
+			if(!bitmap){
+				if(!tlv.size)return EBADMSG;
+				uint32_t bits;
+				if(tlv.size>76){
+					memcpy(&bits,tlv.data+(65/4)*4,4),w->full_reorder=(le32toh(bits)&BIT(65%4))!=0;
+					memcpy(&bits,tlv.data+(76/4)*4,4),w->management_wmi=(le32toh(bits)&BIT(76%4))!=0;
+				}
+				bitmap=true;
 			}
-			bitmap=true;
 		}else if(tlv.tag==18){
-			if(requests)return EBADMSG;
 			requests=true;
 			struct ath_tlv_iter sub={tlv.data,tlv.size};
 			struct ath_tlv entry;
@@ -121,13 +124,22 @@ void ath10k_wmi_receive(struct ath10k_wmi*w,const void*data,size_t len){
 			memcpy(&status,tlv.data+32,4);
 			if(status){r=EREMOTEIO;break;}
 			memcpy(w->address,tlv.data+24,6);
-			if((w->address[0]&1)||!memcmp(w->address,"\0\0\0\0\0\0",6)){r=EBADMSG;break;}
+			if((w->address[0]&1)||!memcmp(w->address,"\0\0\0\0\0\0",6)){
+				ethernet_random_address(w->address);
+				dev_debug(w->htc->ce->dev,"ath10k WMI READY had invalid MAC; generated %02x:%02x:%02x:%02x:%02x:%02x",
+					w->address[0],w->address[1],w->address[2],
+					w->address[3],w->address[4],w->address[5]);
+			}
 			found=true;
 		}
 		if(r==ENOENT)r=found?0:EBADMSG;
 		if(!r){w->state=ATH10K_WMI_READY;dev_info(w->htc->ce->dev,"ath10k WMI READY");}
 	}else if(w->event)w->event(w->priv,id,data,len);
-	if(r)w->error=r;
+	if(r){
+		dev_debug(w->htc->ce->dev,"ath10k WMI rx id=%#x len=%zu state=%u err=%d",
+			id,len,w->state,r);
+		w->error=r;
+	}
 }
 
 static int allocate_memory(struct ath10k_wmi*w){

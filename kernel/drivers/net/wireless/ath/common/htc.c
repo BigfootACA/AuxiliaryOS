@@ -53,7 +53,7 @@ int ath_htc_ready_parse(const void*data,size_t size,struct ath_htc_ready*ready){
 	*ready=(struct ath_htc_ready){0};
 	if(size<8||get16(p)!=1)return EBADMSG;
 	struct ath_htc_ready parsed={.credits=get16(p+2),.credit_size=get16(p+4),.endpoints=p[6]};
-	if(!parsed.credits||!parsed.credit_size||parsed.endpoints<2||parsed.endpoints>ATH_HTC_ENDPOINTS)return EBADMSG;
+	if(!parsed.credits||!parsed.credit_size||parsed.endpoints<2)return EBADMSG;
 	if(size>8){
 		if(size<12)return EBADMSG;
 		parsed.version=p[8],parsed.bundle=p[9];

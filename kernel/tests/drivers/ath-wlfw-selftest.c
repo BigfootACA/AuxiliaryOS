@@ -587,7 +587,9 @@ static int htc_test(void){
 	CHECK(header[0]==2&&header[1]==1&&header[2]==12&&header[5]==0x42);
 	CHECK(ath_htc_header(header,sizeof(header),ATH_HTC_ENDPOINTS,12,1,0)==EINVAL);
 	static const uint8_t msg[]={1,0,8,0,0,1,9,0,1,16,0,0};
+	static const uint8_t msg_wcn[]={1,0,2,0,0x88,0x08,22,0,1,0,0,0};
 	CHECK(!ath_htc_ready_parse(msg,sizeof(msg),&ready)&&ready.credits==8&&ready.credit_size==256&&ready.bundle==16);
+	CHECK(!ath_htc_ready_parse(msg_wcn,sizeof(msg_wcn),&ready)&&ready.credits==2&&ready.credit_size==2184&&ready.endpoints==22);
 	CHECK(ath_htc_ready_parse(msg,sizeof(msg)-1,&ready)==EBADMSG);
 	CHECK(!ath_htc_connect(header,sizeof(header),0x100,0x1008));
 	static const uint8_t connect[]={2,0,0,1,8,16,0,0};
