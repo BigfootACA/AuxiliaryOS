@@ -3045,13 +3045,15 @@ int gui_window_client_manager_move_opacity(
 
 int gui_window_client_manager_transform(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,
-	uint32_t width,uint32_t height,uint8_t opacity,uint64_t cookie,bool defer
+	uint32_t width,uint32_t height,uint8_t opacity,uint32_t corner_radius,
+	uint64_t cookie,bool defer
 ){
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"move",id,cookie)<0)return -1;
 	gui_window_arg_int(&args,"x",x);
 	gui_window_arg_int(&args,"y",y);
 	gui_window_arg_int(&args,"opacity",opacity);
+	gui_window_arg_int(&args,"radius",corner_radius);
 	if(width&&height){
 		gui_window_arg_int(&args,"width",width);
 		gui_window_arg_int(&args,"height",height);

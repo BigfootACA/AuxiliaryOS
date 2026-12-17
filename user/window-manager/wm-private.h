@@ -363,6 +363,9 @@ struct wm_window_transition{
 	uint32_t end_h;
 	uint32_t last_w;
 	uint32_t last_h;
+	uint32_t start_radius;
+	uint32_t end_radius;
+	uint32_t last_radius;
 	uint8_t start_opacity;
 	uint8_t end_opacity;
 	uint8_t last_opacity;

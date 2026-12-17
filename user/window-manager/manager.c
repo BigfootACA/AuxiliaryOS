@@ -2833,9 +2833,16 @@ static bool wm_window_origin_find(
 	return false;
 }
 
+static uint32_t wm_transition_card_radius(uint32_t full_w){
+	uint32_t radius=full_w/14U;
+	if(radius<20U)radius=20U;
+	if(radius>96U)radius=96U;
+	return radius;
+}
+
 static int wm_manager_transform_ref(
 	wm_state*state,wm_window_ref target,int64_t x,int64_t y,
-	uint32_t width,uint32_t height,uint8_t opacity,
+	uint32_t width,uint32_t height,uint8_t opacity,uint32_t corner_radius,
 	bool defer,unsigned max_spins
 ){
 	wm_manager_scope saved=wm_manager_scope_begin_ref(state,target);
@@ -2843,7 +2850,8 @@ static int wm_manager_transform_ref(
 	int r;
 	for(;;){
 		r=gui_window_client_manager_transform(
-			&state->manager,target.id,x,y,width,height,opacity,++state->cookie,defer
+			&state->manager,target.id,x,y,width,height,opacity,corner_radius,
+			++state->cookie,defer
 		);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=max_spins)
 			return wm_manager_scope_end(state,saved,r);
@@ -2854,11 +2862,13 @@ static int wm_manager_transform_ref(
 
 static bool wm_transition_apply(
 	wm_state*state,wm_window_ref target,int64_t x,int64_t y,
-	uint32_t width,uint32_t height,uint8_t opacity,
+	uint32_t width,uint32_t height,uint8_t opacity,uint32_t corner_radius,
 	bool geom_changed,bool opa_changed
 ){
 	if(!geom_changed&&!opa_changed)return true;
-	if(wm_manager_transform_ref(state,target,x,y,width,height,opacity,false,6U)==0){
+	if(wm_manager_transform_ref(
+		state,target,x,y,width,height,opacity,corner_radius,false,6U
+	)==0){
 		state->transition.last_move_cookie=state->cookie;
 		state->transition.last_opacity_cookie=state->cookie;
 		return true;
@@ -2878,10 +2888,14 @@ static void wm_transition_finish(wm_state*state){
 	state->scene_dirty=true;
 	if(tr.closing){
 		(void)wm_manager_set_visible_ref(state,tr.target,false);
-		(void)wm_manager_transform_ref(state,tr.target,tr.start_x,tr.start_y,0,0,255U,false,20U);
+		(void)wm_manager_transform_ref(
+			state,tr.target,tr.start_x,tr.start_y,0,0,255U,0,false,20U
+		);
 		return;
 	}
-	(void)wm_manager_transform_ref(state,tr.target,tr.end_x,tr.end_y,0,0,tr.end_opacity,false,20U);
+	(void)wm_manager_transform_ref(
+		state,tr.target,tr.end_x,tr.end_y,0,0,tr.end_opacity,0,false,20U
+	);
 }
 
 static void wm_transition_start_open(
@@ -2889,7 +2903,7 @@ static void wm_transition_start_open(
 ){
 	wm_frame_geometry target={0};
 	wm_window_ref ref;
-	uint32_t full_w,full_h,start_w,start_h;
+	uint32_t full_w,full_h,start_w,start_h,card_radius,start_radius;
 	int64_t start_x,start_y;
 	uint8_t start_opa;
 	uint32_t duration_ms;
@@ -2910,6 +2924,7 @@ static void wm_transition_start_open(
 	full_w=target.width?target.width:window->width;
 	full_h=target.height?target.height:window->height;
 	if(!full_w||!full_h)return;
+	card_radius=wm_transition_card_radius(full_w);
 	now=wm_now_ms();
 	if(state->launch_origin.valid&&now-state->launch_origin.stamp_ms<5000U&&
 		state->launch_origin.width&&state->launch_origin.height){
@@ -2923,13 +2938,14 @@ static void wm_transition_start_open(
 		state->launch_origin.valid=false;
 		from_icon=true;
 		if(cold_origin){
-			/* Cold launch already expanded the icon card; scale the live app in smoothly. */
-			start_w=(full_w*84U)/100U;
-			start_h=(full_h*84U)/100U;
+			/* Cold launch already expanded the icon card; finish with a crisp rounded zoom. */
+			start_w=(full_w*88U)/100U;
+			start_h=(full_h*88U)/100U;
 			start_x=target.x+(int64_t)((full_w-start_w)/2U);
 			start_y=target.y+(int64_t)((full_h-start_h)/2U);
-			start_opa=140U;
-			duration_ms=160U;
+			start_opa=255U;
+			start_radius=card_radius/2U;
+			duration_ms=105U;
 		}else{
 			start_w=state->launch_origin.width;
 			start_h=state->launch_origin.height;
@@ -2939,8 +2955,9 @@ static void wm_transition_start_open(
 			if(start_h>full_h)start_h=full_h;
 			start_x=icon_cx-(int64_t)(start_w/2U);
 			start_y=icon_cy-(int64_t)(start_h/2U);
-			start_opa=96U;
-			duration_ms=230U;
+			start_opa=255U;
+			start_radius=card_radius;
+			duration_ms=165U;
 		}
 	}
 	if(!from_icon){
@@ -2951,11 +2968,12 @@ static void wm_transition_start_open(
 		if(start_h<64U)start_h=full_h;
 		start_x=target.x+(int64_t)((full_w-start_w)/2U);
 		start_y=target.y+(int64_t)((full_h-start_h)/2U);
-		start_opa=140U;
-		duration_ms=210U;
+		start_opa=255U;
+		start_radius=card_radius;
+		duration_ms=150U;
 	}
-	bool need_frame=window->frame==0||
-		(window->activity&&!window_activity_draws(window->activity));
+	/* Only cold windows with no rendered frame wait before starting the zoom. */
+	bool need_frame=window->frame==0;
 	state->transition=(struct wm_window_transition){
 		.active=true,
 		.closing=false,
@@ -2974,6 +2992,9 @@ static void wm_transition_start_open(
 		.end_h=full_h,
 		.last_w=start_w,
 		.last_h=start_h,
+		.start_radius=start_radius,
+		.end_radius=0U,
+		.last_radius=start_radius,
 		.start_opacity=start_opa,
 		.end_opacity=255U,
 		.last_opacity=start_opa,
@@ -2981,7 +3002,9 @@ static void wm_transition_start_open(
 		.next_frame_ms=need_frame?now+4U:now+14U,
 		.duration_ms=duration_ms,
 	};
-	wm_transition_apply(state,ref,start_x,start_y,start_w,start_h,start_opa,true,true);
+	wm_transition_apply(
+		state,ref,start_x,start_y,start_w,start_h,start_opa,start_radius,true,true
+	);
 }
 
 static bool wm_transition_start_close(
@@ -2989,7 +3012,7 @@ static bool wm_transition_start_close(
 ){
 	wm_window_ref ref;
 	struct wm_window_origin origin={0};
-	uint32_t full_w,full_h,end_w,end_h;
+	uint32_t full_w,full_h,end_w,end_h,card_radius;
 	int64_t end_x,end_y;
 	uint8_t start_opa;
 	uint64_t now;
@@ -2998,6 +3021,7 @@ static bool wm_transition_start_close(
 	full_w=window->width;
 	full_h=window->height;
 	if(!full_w||!full_h)return false;
+	card_radius=wm_transition_card_radius(full_w);
 	wm_transition_finish(state);
 	ref=(wm_window_ref){window->id,window->birth};
 	if(wm_window_origin_find(state,ref,&origin)){
@@ -3037,12 +3061,15 @@ static bool wm_transition_start_close(
 		.end_h=end_h,
 		.last_w=full_w,
 		.last_h=full_h,
+		.start_radius=0U,
+		.end_radius=card_radius,
+		.last_radius=0U,
 		.start_opacity=start_opa,
 		.end_opacity=0U,
 		.last_opacity=start_opa,
 		.start_ms=now>=8U?now-8U:0,
 		.next_frame_ms=now,
-		.duration_ms=230U,
+		.duration_ms=175U,
 	};
 	return true;
 }
@@ -3051,7 +3078,7 @@ static void wm_transition_step(wm_state*state){
 	struct wm_window_transition*tr;
 	uint64_t now,elapsed,u,inv,ease,opa_ease;
 	int64_t next_x,next_y;
-	uint32_t next_w,next_h;
+	uint32_t next_w,next_h,next_radius;
 	uint8_t next_opa;
 	bool geom_changed,opa_changed;
 	if(!state||!state->transition.active)return;
@@ -3089,35 +3116,42 @@ static void wm_transition_step(wm_state*state){
 		((((int64_t)tr->end_w-(int64_t)tr->start_w)*(int64_t)ease)/1024));
 	next_h=(uint32_t)((int64_t)tr->start_h+
 		((((int64_t)tr->end_h-(int64_t)tr->start_h)*(int64_t)ease)/1024));
+	next_radius=(uint32_t)((int64_t)tr->start_radius+
+		((((int64_t)tr->end_radius-(int64_t)tr->start_radius)*(int64_t)ease)/1024));
 	if(next_w<16U)next_w=16U;
 	if(next_h<16U)next_h=16U;
 	if(!tr->closing){
 		uint64_t opa_u=(u*3ULL)/2ULL;
 		if(opa_u>1024ULL)opa_u=1024ULL;
 		opa_ease=opa_u;
-	}else if(u<280ULL){
+	}else if(u<560ULL){
 		opa_ease=0ULL;
 	}else{
-		opa_ease=((u-280ULL)*1024ULL)/(1024ULL-280ULL);
+		opa_ease=((u-560ULL)*1024ULL)/(1024ULL-560ULL);
 		if(opa_ease>1024ULL)opa_ease=1024ULL;
 	}
 	next_opa=(uint8_t)((int64_t)tr->start_opacity+
 		(((int64_t)tr->end_opacity-(int64_t)tr->start_opacity)*(int64_t)opa_ease)/1024);
 	geom_changed=next_x!=tr->last_x||next_y!=tr->last_y||
-		next_w!=tr->last_w||next_h!=tr->last_h;
+		next_w!=tr->last_w||next_h!=tr->last_h||next_radius!=tr->last_radius;
 	opa_changed=next_opa!=tr->last_opacity;
-	if(wm_transition_apply(state,tr->target,next_x,next_y,next_w,next_h,next_opa,geom_changed,opa_changed)){
+	if(wm_transition_apply(
+		state,tr->target,next_x,next_y,next_w,next_h,next_opa,next_radius,
+		geom_changed,opa_changed
+	)){
 		tr->last_x=next_x;
 		tr->last_y=next_y;
 		tr->last_w=next_w;
 		tr->last_h=next_h;
+		tr->last_radius=next_radius;
 		tr->last_opacity=next_opa;
 		if(!tr->closing&&next_x==tr->end_x&&next_y==tr->end_y&&
-			next_w==tr->end_w&&next_h==tr->end_h&&next_opa==tr->end_opacity){
+			next_w==tr->end_w&&next_h==tr->end_h&&
+			next_radius==tr->end_radius&&next_opa==tr->end_opacity){
 			wm_transition_finish(state);
 			return;
 		}
-		tr->next_frame_ms=tr->next_frame_ms+15U>now?tr->next_frame_ms+15U:now+15U;
+		tr->next_frame_ms=tr->next_frame_ms+14U>now?tr->next_frame_ms+14U:now+14U;
 	}else{
 		tr->next_frame_ms=now+2U;
 	}
