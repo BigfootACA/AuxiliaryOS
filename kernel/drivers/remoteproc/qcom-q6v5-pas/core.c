@@ -41,12 +41,25 @@ static int qcom_pas_get_memory(qcom_pas*pas,unsigned index,uint64_t*physical,siz
 }
 
 static int qcom_pas_region(qcom_pas*pas,unsigned index,uint64_t*physical,size_t*size){
+	#ifdef CONFIG_FULL_SELFTEST
+	if(pas->test_region)return pas->test_region(pas,index,physical,size);
+	#endif
 	return pas->region?pas->region(pas,index,physical,size):qcom_pas_get_memory(pas,index,physical,size);
 }
 
 static int qcom_pas_assign(qcom_pas*pas,uint64_t physical,size_t size,uint64_t*owners,
 	const qcom_scm_vmperm*perm,unsigned count){
+	#ifdef CONFIG_FULL_SELFTEST
+	if(pas->test_assign_mem)return pas->test_assign_mem(pas,physical,size,owners,perm,count);
+	#endif
 	return (pas->assign_mem?:qcom_scm_assign_mem)(physical,size,owners,perm,count);
+}
+
+int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id){
+	#ifdef CONFIG_FULL_SELFTEST
+	if(pas->test_shutdown)return pas->test_shutdown(pas,pas_id);
+	#endif
+	return qcom_scm_pas_shutdown(pas_id);
 }
 
 int qcom_pas_init_memory(qcom_pas*pas){
@@ -475,6 +488,18 @@ void qcom_pas_release_metadata(remoteproc*rproc){
 	qcom_pas_unlock_boot(pas);
 }
 
+bool qcom_pas_holds_resources(remoteproc*rproc){
+	qcom_pas*pas=rproc?rproc->private:NULL;
+	if(!pas)return false;
+	return pas->assigned_count||pas->resources_on||
+		pas->proxy_clock_enabled_mask||pas->proxy_regulator_enabled_mask||
+		pas->main_started||pas->dtb_started||
+		pas->mem_iommu_mapped||pas->dtb_iommu_mapped||
+		(pas->q6_initialized&&pas->q6v5.prepared)||
+		pas->firmware||pas->boot_lock_held||
+		pas->pas_context.metadata||pas->dtb_context.metadata;
+}
+
 static int qcom_pas_check_boot_dependency(qcom_pas*pas){
 	const char*const*dependencies;
 	fdt tree;
@@ -656,9 +681,9 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 		 "PAS %u firmware %s accepted by remoteproc loader (%zu bytes)",
 		 pas->desc->pas_id, fw->name ?: pas->firmware_name, fw->size);
 	if(pas->desc->lite_pas_id)
-		(void)qcom_scm_pas_shutdown(pas->desc->lite_pas_id);
+		(void)qcom_pas_scm_shutdown(pas,pas->desc->lite_pas_id);
 	if(pas->desc->lite_dtb_pas_id)
-		(void)qcom_scm_pas_shutdown(pas->desc->lite_dtb_pas_id);
+		(void)qcom_pas_scm_shutdown(pas,pas->desc->lite_dtb_pas_id);
 	if(!pas->desc->dtb_pas_id)return 0;
 	if((r=remoteproc_request_firmware(&pas->rproc,&dtb,pas->dtb_firmware_name,pas->desc->dtb_firmware_name))!=0){
 		dev_err(pas->dev,"PAS DTB firmware %s load failed: %s",pas->dtb_firmware_name,strerror(r));
@@ -754,7 +779,7 @@ int qcom_pas_start(remoteproc*rproc){
 	dev_debug(pas->dev, "PAS %u metadata released", pas->desc->pas_id);
 	return 0;
 stop_main:
-	cleanup=qcom_scm_pas_shutdown(pas->desc->pas_id);
+	cleanup=qcom_pas_scm_shutdown(pas,pas->desc->pas_id);
 	if(cleanup){
 		r=cleanup;
 		goto retain_resources;
@@ -766,7 +791,7 @@ release_main_metadata:
 	qcom_scm_pas_metadata_release(&pas->pas_context);
 stop_dtb:
 	if(pas->dtb_started){
-		cleanup=qcom_scm_pas_shutdown(pas->desc->dtb_pas_id);
+		cleanup=qcom_pas_scm_shutdown(pas,pas->desc->dtb_pas_id);
 		if(cleanup){
 			r=cleanup;
 			goto retain_resources;

@@ -64,6 +64,7 @@ struct remoteproc_ops{
 	int(*start)(remoteproc*rproc);
 	int(*stop)(remoteproc*rproc);
 	void(*unprepare)(remoteproc*rproc);
+	bool(*holds_resources)(remoteproc*rproc);
 };
 
 struct remoteproc_subdev{

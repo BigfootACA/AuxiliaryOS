@@ -360,9 +360,31 @@ static void mss_unprepare(remoteproc*rproc){
 		dev_error(mss->dev,"MSS unprepare cleanup failed: %s",strerror(r));
 }
 
+static bool mss_holds_resources(remoteproc*rproc){
+	qcom_mss*mss=rproc?rproc->private:NULL;
+	uint64_t hlos=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
+	if(!mss)return false;
+	if(mss->mba_loaded||mss->mba_booted||mss->modem_authenticated||
+	   mss->reset_released||mss->ext_bhs_on||mss->q6v5.prepared||
+	   mss->metadata_assigned_size||mss->metadata_dma_buffer||
+	   mss->mba_perm!=hlos||mss->mpss_perm!=hlos||mss->metadata_perm!=hlos)
+		return true;
+	if(mss->proxy_pds_enabled||mss->proxy_clks_enabled||
+	   mss->reset_clks_enabled||mss->active_clks_enabled)
+		return true;
+	for(unsigned index=0;index<mss->proxy_supply_count;index++)
+		if(mss->proxy_supplies[index].enabled)return true;
+	for(unsigned index=0;index<mss->fallback_supply_count;index++)
+		if(mss->fallback_supplies[index].enabled)return true;
+	for(unsigned index=0;index<mss->active_supply_count;index++)
+		if(mss->active_supplies[index].enabled)return true;
+	return false;
+}
+
 const remoteproc_ops mss_ops={
 	.load=mss_load_mba,
 	.start=mss_start,
 	.stop=mss_stop,
 	.unprepare=mss_unprepare,
+	.holds_resources=mss_holds_resources,
 };

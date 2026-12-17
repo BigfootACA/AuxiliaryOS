@@ -11,12 +11,12 @@ static int qcom_pas_shutdown_decrypt(qcom_pas*pas){
 	int r=EINVAL;
 	for(unsigned retry=0;retry<QCOM_PAS_DECRYPT_RETRIES&&r==EINVAL;retry++){
 		task_msleep(QCOM_PAS_DECRYPT_RETRY_MS);
-		r=qcom_scm_pas_shutdown(pas->desc->pas_id);
+		r=qcom_pas_scm_shutdown(pas,pas->desc->pas_id);
 	}
 	return r;
 }
 
-static int qcom_pas_stop(remoteproc*rproc){
+int qcom_pas_stop(remoteproc*rproc){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	int first=0,r;
 	if(unlikely(!pas))return EINVAL;
@@ -28,7 +28,7 @@ static int qcom_pas_stop(remoteproc*rproc){
 		}
 	}
 	if(pas->main_started){
-		r=qcom_scm_pas_shutdown(pas->desc->pas_id);
+		r=qcom_pas_scm_shutdown(pas,pas->desc->pas_id);
 		if(r==EINVAL&&pas->desc->decrypt_shutdown)r=qcom_pas_shutdown_decrypt(pas);
 		if(r){
 			dev_error(pas->dev,"failed to shut down PAS %u: %s",pas->desc->pas_id,strerror(r));
@@ -36,7 +36,7 @@ static int qcom_pas_stop(remoteproc*rproc){
 		}else pas->main_started=false;
 	}
 	if(pas->dtb_started){
-		r=qcom_scm_pas_shutdown(pas->desc->dtb_pas_id);
+		r=qcom_pas_scm_shutdown(pas,pas->desc->dtb_pas_id);
 		if(r){
 			dev_error(pas->dev,"failed to shut down DTB PAS %u: %s",pas->desc->dtb_pas_id,strerror(r));
 			if(!first)first=r;
@@ -61,6 +61,7 @@ static const remoteproc_ops qcom_pas_ops={
 	.start=qcom_pas_start,
 	.stop=qcom_pas_stop,
 	.unprepare=qcom_pas_release_metadata,
+	.holds_resources=qcom_pas_holds_resources,
 };
 
 static void qcom_pas_put_resources(qcom_pas*pas){
