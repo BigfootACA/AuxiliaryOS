@@ -21,6 +21,123 @@ static bool check(bool condition,const char*description){
 	return condition;
 }
 
+typedef struct retained_variable_gap{
+	size_t page,donor;
+	uint64_t physical_page,physical_donor;
+	uintn_t kernel_page,kernel_donor;
+	uint8_t*contents;
+	bool active;
+}retained_variable_gap;
+
+static uintn_t variable_kernel_page(const efi_retained_runtime*runtime,size_t index){
+#if defined(EFI_RETAINED_VARIABLE_BLOCK_COUNT)
+	return runtime->variable_kernel_pages[index];
+#else
+	return runtime->state->variable_kernel_pages[index];
+#endif
+}
+
+static void variable_kernel_page_set(efi_retained_runtime*runtime,size_t index,uintn_t address){
+#if defined(EFI_RETAINED_VARIABLE_BLOCK_COUNT)
+	runtime->variable_kernel_pages[index]=address;
+#else
+	runtime->state->variable_kernel_pages[index]=address;
+#endif
+}
+
+static void variable_storage_copy(efi_retained_runtime*runtime,void*output,size_t offset,size_t bytes){
+	uint8_t*destination=output;
+	while(bytes){
+		size_t index=offset/EFI_RETAINED_PAGE_SIZE;
+		size_t page_offset=offset%EFI_RETAINED_PAGE_SIZE;
+		size_t count=MIN(bytes,EFI_RETAINED_PAGE_SIZE-page_offset);
+		memcpy(destination,(void*)(variable_kernel_page(runtime,index)+page_offset),count);
+		destination+=count;
+		offset+=count;
+		bytes-=count;
+	}
+}
+
+static bool variable_gap_set(
+	efi_retained_runtime*runtime,const char16*name,const efi_guid*guid,retained_variable_gap*gap
+){
+	efi_retained_state*state=runtime->state;
+	efi_retained_variable record;
+	char16 record_name[EFI_RETAINED_NAME_CHARACTERS];
+	size_t offset=0,data_offset=0,name_bytes=0;
+	bool found=false;
+	while(name_bytes<sizeof(record_name)&&name[name_bytes/sizeof(char16)])name_bytes+=sizeof(char16);
+	if(name_bytes==sizeof(record_name))return false;
+	name_bytes+=sizeof(char16);
+	if(state->variable_bytes>EFI_RETAINED_VARIABLE_BYTES)return false;
+	while(offset<state->variable_bytes){
+		if(state->variable_bytes-offset<sizeof(record))return false;
+		variable_storage_copy(runtime,&record,offset,sizeof(record));
+		if(
+			record.record_bytes<sizeof(record)||record.record_bytes>state->variable_bytes-offset||
+			record.name_bytes<sizeof(char16)||record.name_bytes>sizeof(record_name)||
+			record.data_bytes>EFI_RETAINED_VARIABLE_MAX
+		)return false;
+		variable_storage_copy(runtime,record_name,offset+sizeof(record),record.name_bytes);
+		if(
+			record.name_bytes==name_bytes&&
+			!memcmp(&record.guid,guid,sizeof(*guid))&&!memcmp(record_name,name,record.name_bytes)
+		){
+			data_offset=offset+sizeof(record)+record.name_bytes;
+			found=true;
+			break;
+		}
+		offset+=record.record_bytes;
+	}
+	if(!found||!record.data_bytes||data_offset>EFI_RETAINED_VARIABLE_BYTES-record.data_bytes)return false;
+	size_t boundary=(data_offset/EFI_RETAINED_PAGE_SIZE+1)*EFI_RETAINED_PAGE_SIZE;
+	if(boundary>=data_offset+record.data_bytes)return false;
+	size_t page=boundary/EFI_RETAINED_PAGE_SIZE,left=page-1;
+	size_t first=offset/EFI_RETAINED_PAGE_SIZE;
+	size_t last=(offset+record.record_bytes-1)/EFI_RETAINED_PAGE_SIZE;
+	size_t donor;
+	for(donor=0;donor<EFI_RETAINED_VARIABLE_PAGE_COUNT;donor++){
+		if(donor==page||(donor>=first&&donor<=last))continue;
+		if(state->variable_pages[left]+EFI_RETAINED_PAGE_SIZE!=state->variable_pages[donor])break;
+	}
+	if(donor==EFI_RETAINED_VARIABLE_PAGE_COUNT)return false;
+	uintn_t kernel_page=variable_kernel_page(runtime,page);
+	uintn_t kernel_donor=variable_kernel_page(runtime,donor);
+	uint8_t*scratch=malloc(2*EFI_RETAINED_PAGE_SIZE);
+	if(!scratch)return false;
+	memcpy(scratch,(void*)kernel_page,EFI_RETAINED_PAGE_SIZE);
+	memcpy(scratch+EFI_RETAINED_PAGE_SIZE,(void*)kernel_donor,EFI_RETAINED_PAGE_SIZE);
+	memcpy((void*)kernel_page,(void*)kernel_donor,EFI_RETAINED_PAGE_SIZE);
+	memcpy((void*)kernel_donor,scratch,EFI_RETAINED_PAGE_SIZE);
+	gap->page=page;
+	gap->donor=donor;
+	gap->physical_page=state->variable_pages[page];
+	gap->physical_donor=state->variable_pages[donor];
+	gap->kernel_page=kernel_page;
+	gap->kernel_donor=kernel_donor;
+	gap->contents=scratch;
+	state->variable_pages[page]=gap->physical_donor;
+	state->variable_pages[donor]=gap->physical_page;
+	variable_kernel_page_set(runtime,page,kernel_donor);
+	variable_kernel_page_set(runtime,donor,kernel_page);
+	gap->active=true;
+	return state->variable_pages[left]+EFI_RETAINED_PAGE_SIZE!=state->variable_pages[page];
+}
+
+static void variable_gap_restore(efi_retained_runtime*runtime,retained_variable_gap*gap){
+	if(!gap->active)return;
+	efi_retained_state*state=runtime->state;
+	state->variable_pages[gap->page]=gap->physical_page;
+	state->variable_pages[gap->donor]=gap->physical_donor;
+	variable_kernel_page_set(runtime,gap->page,gap->kernel_page);
+	variable_kernel_page_set(runtime,gap->donor,gap->kernel_donor);
+	memcpy((void*)gap->kernel_page,gap->contents,EFI_RETAINED_PAGE_SIZE);
+	memcpy((void*)gap->kernel_donor,gap->contents+EFI_RETAINED_PAGE_SIZE,EFI_RETAINED_PAGE_SIZE);
+	free(gap->contents);
+	gap->contents=NULL;
+	gap->active=false;
+}
+
 typedef struct retained_monotonic_worker{
 	efi_retained_runtime*runtime;
 	uint32_t values[64];
@@ -330,6 +447,10 @@ static int retained_selftest(void){
 		"retained variable access no longer depends on the original domain storage"
 	);
 	size=0;
+	retained_variable_gap gap={0};
+	bool discontiguous=variable_gap_set(runtime,large_name,&large_guid,&gap);
+	check(discontiguous&&gap.active,
+		"the multi-page variable crosses a non-adjacent retained page boundary");
 	efi_status large_status=efi_retained_invoke(
 		runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)large_name,(uintn_t)&large_guid,0,(uintn_t)&size,0
 	);
@@ -339,7 +460,8 @@ static int retained_selftest(void){
 		);
 	}
 	check(large_status==EFI_SUCCESS&&size==8192&&!memcmp(large_output,large_value,8192),
-		"retained variable storage reads payloads spanning allocated pages");
+		"retained variable storage reads a record spanning non-adjacent pages");
+	variable_gap_restore(runtime,&gap);
 	check(
 		efi_retained_invoke(runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)boot_name,(uintn_t)&guid,0,(uintn_t)&size,(uintn_t)&read_value)==EFI_NOT_FOUND,
 		"Boot-only variables are absent after retirement"

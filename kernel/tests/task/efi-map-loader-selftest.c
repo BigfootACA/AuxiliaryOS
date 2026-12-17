@@ -27,8 +27,17 @@
 
 #define MAP_CAPACITY 4096U
 #define BLOCK (UINT64_C(2)*0x100000)
+#define LOADER_STRIDE 48U
 /* The type a Windows boot library gives its own allocations. */
 #define LOADER_TYPE ((efi_memory_type)0xf0000004U)
+
+static efi_status loader_map_status(efi_execution*image,uintn_t scratch,uintn_t buffer){
+	mm_struct*mm=image->domain->mm;
+	uintn_t size=MAP_CAPACITY*LOADER_STRIDE;
+	uint64_t args[5]={scratch,buffer,scratch+8,scratch+16,scratch+24};
+	if(mm_copy_to_user(mm,scratch,&size,sizeof(size)))return EFI_INVALID_PARAMETER;
+	return efi_service_memory_map(image,args);
+}
 
 static unsigned passed,failed;
 
@@ -75,13 +84,10 @@ static bool read_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count){
 }
 
 /* GetMemoryMap as the service a loader calls writes it into the loader's own buffer. */
-#define LOADER_STRIDE 48U
 static bool loader_map(efi_execution*image,uintn_t scratch,uintn_t buffer,efi_memory_descriptor*out,size_t*count){
 	mm_struct*mm=image->domain->mm;
-	uintn_t size=MAP_CAPACITY*LOADER_STRIDE,stride=0;
-	uint64_t args[5]={scratch,buffer,scratch+8,scratch+16,scratch+24};
-	if(mm_copy_to_user(mm,scratch,&size,sizeof(size)))return false;
-	if(efi_service_memory_map(image,args)!=EFI_SUCCESS)return false;
+	uintn_t size=0,stride=0;
+	if(loader_map_status(image,scratch,buffer)!=EFI_SUCCESS)return false;
 	if(mm_copy_from_user(mm,&size,scratch,sizeof(size))||mm_copy_from_user(mm,&stride,scratch+16,sizeof(stride)))return false;
 	if(stride!=LOADER_STRIDE||size/stride>MAP_CAPACITY)return false;
 	for(size_t i=0;i<size/stride;i++)
@@ -504,6 +510,17 @@ static int efi_map_loader_selftest(void){
 		check(!efi_domain_get_memory_attributes(domain,code+PAGE_SIZE,PAGE_SIZE,&current)&&current==EFI_MEMORY_XP,
 			"GetMemoryAttributes reports the protection the loader set");
 	}
+	efi_domain_state saved_state;
+	mutex_lock_uninterruptible(&domain->lock);
+	saved_state=domain->state;
+	domain->state=EFI_DOMAIN_DYING;
+	mutex_unlock(&domain->lock);
+	efi_status failed_map=loader_map_status(image,scratch,buffer);
+	mutex_lock_uninterruptible(&domain->lock);
+	domain->state=saved_state;
+	mutex_unlock(&domain->lock);
+	check(failed_map==EFI_INVALID_PARAMETER,
+		"GetMemoryMap maps internal Runtime snapshot failures to INVALID_PARAMETER");
 	scattered_block(domain,map);
 	failed_adoption(map);
 	failed_bookkeeping(domain,map);

@@ -15,8 +15,7 @@ static void storage_read(const efi_retained_state*state,void*destination,size_t 
 		size_t index=offset/EFI_RETAINED_PAGE_SIZE;
 		size_t page_offset=offset%EFI_RETAINED_PAGE_SIZE;
 		size_t count=MIN(bytes,EFI_RETAINED_PAGE_SIZE-page_offset);
-		uintn_t page=__atomic_load_n(&state->variable_kernel_users,__ATOMIC_ACQUIRE)?
-			state->variable_kernel_pages[index]:state->variable_pages[index];
+		uintn_t page=state->variable_pages[index];
 		memcpy(output,(const void*)(page+page_offset),count);
 		offset+=count;
 		output+=count;

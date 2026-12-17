@@ -22,8 +22,7 @@ efi_status efi_vm_exit_prepare(efi_execution*image,const cpu_context_aarch64*con
 	spinlock_unlock(&domain->event_lock);
 	mutex_unlock(&domain->lock);
 	if(!exclusive)return EFI_NOT_READY;
-	efi_status status=efi_execution_retained_prepare(domain);
-	if(status!=EFI_SUCCESS)goto unlock;
+	efi_status status=EFI_SUCCESS;
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit){status=EFI_OUT_OF_RESOURCES;goto unlock;}
 	exit->image=image;

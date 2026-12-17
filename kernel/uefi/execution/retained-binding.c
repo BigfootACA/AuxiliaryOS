@@ -90,13 +90,13 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 			goto fail;
 		}
 	}
-	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_BLOCK_COUNT;i++){
 		status=efi_domain_adopt_region(
-			domain,binding->runtime->variable_pages[i],efi_rs_data,VM_READ|VM_WRITE,
+			domain,binding->runtime->variable_blocks[i],efi_rs_data,VM_READ|VM_WRITE,
 			&binding->regions[4+i]
 		);
 		if(status!=EFI_SUCCESS){
-			log_warn("EFI Runtime retained preparation could not adopt variable page %zu: status %#llx",
+			log_warn("EFI Runtime retained preparation could not adopt variable block %zu: status %#llx",
 				i,(unsigned long long)status);
 			goto fail;
 		}

@@ -15,7 +15,8 @@ typedef struct efi_retained_runtime{
 	mm_pinned_region*thunks;
 #endif
 	mm_pinned_region*data;
-	mm_pinned_region*variable_pages[EFI_RETAINED_VARIABLE_PAGE_COUNT];
+	mm_pinned_region*variable_blocks[EFI_RETAINED_VARIABLE_BLOCK_COUNT];
+	uintn_t variable_kernel_pages[EFI_RETAINED_VARIABLE_PAGE_COUNT];
 	void*code_alias;
 	efi_retained_state*state;
 	uint64_t dispatcher;

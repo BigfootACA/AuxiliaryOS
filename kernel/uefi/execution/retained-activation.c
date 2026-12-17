@@ -30,6 +30,26 @@ static bool runtime_span(const efi_retained_state*state,uintn_t address,size_t b
 	return true;
 }
 
+static bool runtime_span_nx(const efi_retained_state*state,uintn_t address,size_t bytes){
+	if(!address||!bytes||address>UINTN_MAX-bytes)return false;
+	while(bytes){
+		const efi_memory_descriptor*descriptor=NULL;
+		for(size_t i=0;i<state->memory_count;i++){
+			const efi_memory_descriptor*next=state->memory+i;
+			uintn_t start=next->physical_start.uintn;
+			if(address>=start&&address-start<next->pages*PAGE_SIZE){
+				descriptor=next;
+				break;
+			}
+		}
+		if(!descriptor||descriptor->attribute&EFI_MEMORY_RP||!(descriptor->attribute&EFI_MEMORY_XP))return false;
+		size_t count=MIN(bytes,descriptor->pages*PAGE_SIZE-(address-descriptor->physical_start.uintn));
+		address+=count;
+		bytes-=count;
+	}
+	return true;
+}
+
 static int capture_runtime(const efi_memory_descriptor*descriptor,size_t index,void*context){
 	(void)index;
 	efi_retained_binding*binding=context;
@@ -70,6 +90,17 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 		!runtime_span(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,true,false)||
 		runtime_span(state,state->dispatch_state,EFI_RETAINED_DISPATCH_STATE_BYTES,false,true)
 	)return EFI_NO_MAPPING;
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+		uintn_t page=state->variable_pages[i];
+		if(!runtime_span(state,page,EFI_RETAINED_PAGE_SIZE,true,false)){
+			log_warn("EFI Runtime arm rejected variable page %zu: page is not writable",i);
+			return EFI_NO_MAPPING;
+		}
+		if(!runtime_span_nx(state,page,EFI_RETAINED_PAGE_SIZE)){
+			log_warn("EFI Runtime arm rejected variable page %zu: page is not NX",i);
+			return EFI_NO_MAPPING;
+		}
+	}
 	uintn_t*functions=(void*)((uint8_t*)&runtime+sizeof(efi_table_header));
 	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++)if((functions[i]&3)||!runtime_span(state,functions[i],4,false,true))return EFI_NO_MAPPING;
 	if(system.firmware_vendor&&!runtime_span(state,(uintn_t)system.firmware_vendor,sizeof(char16),false,false))return EFI_NO_MAPPING;
@@ -197,8 +228,9 @@ bool efi_execution_retained_activate(efi_retained_binding*binding){
 	cache_wb_data(system,sizeof(*system));
 	cache_wb_data(binding->runtime_alias,sizeof(*binding->runtime_alias));
 	cache_wb_data(state,mm_pinned_size(binding->runtime->data));
-	for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++)
-		cache_wb_data(mm_pinned_data(binding->runtime->variable_pages[i]),EFI_RETAINED_PAGE_SIZE);
+	for(size_t i=0;i<EFI_RETAINED_VARIABLE_BLOCK_COUNT;i++)
+		cache_wb_data(mm_pinned_data(binding->runtime->variable_blocks[i]),
+			EFI_RETAINED_VARIABLE_BLOCK_PAGES*EFI_RETAINED_PAGE_SIZE);
 	binding->phase=EFI_RETAINED_BINDING_ACTIVE;
 	return true;
 }

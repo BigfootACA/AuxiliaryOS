@@ -102,7 +102,7 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 		actual=capacity;
 		status=efi_domain_runtime_memory_snapshot_locked(domain,descriptors,&actual,&generation);
 		if(status!=EFI_SUCCESS)return status;
-		if(generation!=domain->memory_generation)return EFI_NOT_READY;
+		if(generation!=domain->memory_generation)continue;
 		*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
 			.entry_count=0,.descriptor_size=sizeof(efi_memory_descriptor),.flags=0};
 		for(size_t index=0;index<actual;index++){

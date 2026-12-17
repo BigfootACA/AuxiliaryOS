@@ -3,6 +3,7 @@
 #define TAG "efi-binding-test"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/firmware/efi-memory-attribute.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/mm/pinned-views.h>
@@ -239,6 +240,21 @@ static void test_retained_verification(efi_domain*domain,efi_retained_binding*bi
 	reason=NULL;
 	check(efi_boot_exit_verify_retained(&exit,&reason),
 		"the restored interior page verifies again");
+	uint64_t variable_page=state->variable_pages[0];
+	check(retained_test_protect(domain,variable_page,0),"remove a retained variable page");
+	reason=NULL;
+	check(!efi_boot_exit_verify_retained(&exit,&reason)&&reason&&strstr(reason,"variable page"),
+		"ExitBootServices verification rejects an unmapped retained variable page by name");
+	check(retained_test_protect(domain,variable_page,VM_READ|VM_WRITE),"restore a retained variable page");
+	check(retained_test_protect(domain,variable_page,VM_READ|VM_WRITE|VM_EXEC),
+		"make a retained variable page executable");
+	reason=NULL;
+	check(!efi_boot_exit_verify_retained(&exit,&reason)&&reason&&
+		strstr(reason,"variable page")&&strstr(reason,"executable"),
+		"ExitBootServices verification rejects an executable retained variable page by name");
+	check(retained_test_protect(domain,variable_page,VM_READ|VM_WRITE),"restore a retained variable page to NX");
+	reason=NULL;
+	check(efi_boot_exit_verify_retained(&exit,&reason),"the restored retained variable page verifies again");
 	if(check(state->code_bytes>2*PAGE_SIZE,"retained code spans multiple interior pages")){
 		uint64_t code_interior=state->code+2*PAGE_SIZE;
 		check(retained_test_protect(domain,code_interior,0),
@@ -340,13 +356,38 @@ static int binding_selftest(void){
 		binding->phase==EFI_RETAINED_BINDING_PREPARED&&binding->runtime->state->phase==EFI_RETAINED_BOOT_SERVICES,
 		"cancellation preserves the callable pre-handoff environment"
 	);
+	efi_retained_state*state=binding->runtime->state;
+	uint64_t saved_variable_page=state->variable_pages[0];
+	uintn_t executable_variable_page=0;
+	if(check(
+		efi_domain_allocate_pages(domain,allocate_any_pages,efi_rs_data,1,&executable_variable_page)==EFI_SUCCESS,
+		"allocate a Runtime data page for arm-time variable validation"
+	)){
+		state->variable_pages[0]=0;
+		check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_NO_MAPPING,
+			"arm rejects an unmapped retained variable page");
+		state->variable_pages[0]=executable_variable_page;
+		check(
+			efi_domain_update_memory_attributes(
+				domain,executable_variable_page,PAGE_SIZE,EFI_MEMORY_XP,EFI_MEMORY_ATTRIBUTE_CLEAR
+			)==EFI_SUCCESS,
+			"make the test Runtime data page executable"
+		);
+		check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_NO_MAPPING,
+			"arm rejects an executable retained variable page");
+		state->variable_pages[0]=saved_variable_page;
+		check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,
+			"the restored retained variable page arms successfully");
+		efi_execution_retained_cancel(binding);
+		check(efi_domain_free_pages(domain,executable_variable_page,1)==EFI_SUCCESS,
+			"release the Runtime data page used by arm-time validation");
+	}
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_get_time saved=tables->runtime.get_time;
 	tables->runtime.get_time=(void*)UINT64_C(0xdeadbeef);
 	check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_NO_MAPPING,"reject a caller-patched function outside retained executable memory");
 	tables->runtime.get_time=saved;
 	check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,"a corrected public table can reuse its existing prepared resources");
-	efi_retained_state*state=binding->runtime->state;
 	state->phase=EFI_RETAINED_PHYSICAL;
 	test_pointer_conversion(binding->runtime);
 	efi_memory_descriptor*virtual_map=virtual_map_create(state);

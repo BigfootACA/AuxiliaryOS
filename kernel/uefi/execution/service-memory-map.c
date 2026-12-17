@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
-#include"retained-binding.h"
 
 #define EFI_MAP_DESCRIPTOR_SIZE 48U
 
@@ -60,27 +59,23 @@ efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args){
 	if(size>UINTN_MAX-args[1])return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[3],&stride,sizeof(stride))||mm_copy_to_user(mm,args[4],&version,sizeof(version)))return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[0],&size,sizeof(size))||mm_copy_to_user(mm,args[2],&key,sizeof(key)))return EFI_INVALID_PARAMETER;
-#if defined(HAVE_cpu_context_aarch64)
-	status=efi_execution_retained_prepare(image->domain);
-	if(status!=EFI_SUCCESS){
-		log_warn("EFI GetMemoryMap retained preparation failed: status %#llx",(unsigned long long)status);
-		return status;
-	}
-#endif
 	status=efi_configuration_refresh_memory_attributes(image->domain);
 	if(status!=EFI_SUCCESS){
-		log_warn("EFI GetMemoryMap MAT refresh failed: status %#llx",(unsigned long long)status);
-		return status;
+		log_warn("EFI GetMemoryMap MAT refresh failed internally: status %#llx",(unsigned long long)status);
+		return EFI_INVALID_PARAMETER;
 	}
 	user_map_output output={.mm=mm,.address=args[1],.capacity=size/stride};
 	status=efi_domain_walk_memory_map(image->domain,user_emit,&output,&count,&key);
 	if(status!=EFI_SUCCESS){
-		log_warn("EFI GetMemoryMap snapshot failed: status %#llx",(unsigned long long)status);
-		return status;
+		log_warn("EFI GetMemoryMap snapshot failed internally: status %#llx",(unsigned long long)status);
+		return EFI_INVALID_PARAMETER;
 	}
 	if(user_map_flush(&output))return EFI_INVALID_PARAMETER;
 	count=output.count;
-	if(count>UINTN_MAX/stride)return EFI_OUT_OF_RESOURCES;
+	if(count>UINTN_MAX/stride){
+		log_warn("EFI GetMemoryMap descriptor count overflows the output size");
+		return EFI_INVALID_PARAMETER;
+	}
 	uintn_t required=count*stride;
 	if(mm_copy_to_user(mm,args[0],&required,sizeof(required)))return EFI_INVALID_PARAMETER;
 	if(!args[1])return required?EFI_BUFFER_TOO_SMALL:EFI_INVALID_PARAMETER;

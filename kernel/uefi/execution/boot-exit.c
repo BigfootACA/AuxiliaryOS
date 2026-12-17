@@ -176,6 +176,21 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
 			failure="retained state is not identity mapped";
 			goto fail;
 		}
+		for(size_t i=0;i<EFI_RETAINED_VARIABLE_PAGE_COUNT;i++){
+			uint64_t variable_page=retained->variable_pages[i];
+			if(efi_arm64_cpu_probe_level(exit->image,level,variable_page,EFI_RETAINED_PAGE_SIZE,VM_READ|VM_WRITE)){
+				failure="retained variable page is not RW";
+				goto fail;
+			}
+			if(!retained_denied(exit->image,level,variable_page,EFI_RETAINED_PAGE_SIZE,VM_EXEC)){
+				failure="retained variable page is executable";
+				goto fail;
+			}
+			if(!retained_identity(exit->image,level,variable_page,EFI_RETAINED_PAGE_SIZE,ARM64_STAGE1_WRITE)){
+				failure="retained variable page is not identity mapped";
+				goto fail;
+			}
+		}
 		if(level==ARM64_STAGE1_EL1)break;
 		level=ARM64_STAGE1_EL1;
 	}
@@ -279,9 +294,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	/* Runtime PE relocation snapshots must be available before retiring the
 	 * loader which applied their physical relocations. */
 	if(runtime_driver)return EFI_UNSUPPORTED;
-	efi_status status=efi_execution_retained_prepare(image->domain);
-	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_RUNTIME,status,0,cpu->x1);
-	if(status!=EFI_SUCCESS)return status;
+	efi_status status=EFI_SUCCESS;
 	/* Created now so the Runtime snapshot carries it; filled in after the devices stop. */
 	efi_status results=efi_handoff_results_reserve(image->domain);
 	if(results!=EFI_SUCCESS)log_warn("handoff results variable not created: %#llx",(unsigned long long)results);

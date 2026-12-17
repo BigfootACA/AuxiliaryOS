@@ -301,7 +301,9 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	probe->set_virtual_map=functions[EFI_RETAINED_SET_VIRTUAL_MAP];
 	probe->variable_size=sizeof(value);
 	uintn_t key;
-	if(efi_execution_retained_arm(binding,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS||state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
+	if(efi_execution_retained_arm(binding,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS)goto fail;
+	log_info("kexec retained Runtime map memory_count=%zu",state->memory_count);
+	if(state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
 	probe->runtime_count=state->memory_count;
 	memcpy(probe->runtime_map,state->memory,state->memory_count*sizeof(*state->memory));
 	/* Model a loader's GetMemoryMap: adjacent RuntimeCode sections are one

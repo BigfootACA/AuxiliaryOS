@@ -19,7 +19,7 @@ struct efi_retained_binding{
 	efi_domain_attachment attachment;
 	efi_domain*domain;
 	efi_retained_runtime*runtime;
-	efi_memory_region*regions[4+EFI_RETAINED_VARIABLE_PAGE_COUNT];
+	efi_memory_region*regions[4+EFI_RETAINED_VARIABLE_BLOCK_COUNT];
 	efi_retained_binding_phase phase;
 	efi_system_table*system_alias;
 	efi_runtime_services*runtime_alias;
