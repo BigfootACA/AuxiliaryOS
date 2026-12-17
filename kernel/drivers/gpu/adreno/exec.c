@@ -428,6 +428,21 @@ out:
 	if(handled)(void)wait_queue_wake_all(&exec->fence_wait);
 	return handled;
 }
+/* Where the ring stood when a fence wait gave up. */
+typedef struct timeout_sample{
+	uint32_t memstore,rptr,wptr,rbbm,irq;
+}timeout_sample;
+/* Read only; the caller holds ring_lock with the GPU powered, so no shutdown can cut it off. */
+static void timeout_state(adreno_exec*exec,timeout_sample*sample){
+	const adreno_backend*backend=exec->config->info->backend;
+	const adreno_mem*mem=&exec->config->memstore;
+	adreno_barrier();
+	if(mem->cpu&&mem->size>=4U)sample->memstore=*(volatile uint32_t*)mem->cpu;
+	(void)adreno_read(exec,backend->rptr,&sample->rptr);
+	(void)adreno_read(exec,backend->wptr,&sample->wptr);
+	(void)adreno_read(exec,AD_RBBM_STATUS,&sample->rbbm);
+	(void)adreno_read(exec,backend->int_status,&sample->irq);
+}
 /*
  * The memstore fence is the record; the fence IRQ only says to look. After a
  * kexec the first fences can retire without latching it, so a waiter reads
@@ -482,12 +497,23 @@ static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 		adreno_barrier();
 		return 0;
 	}
+	timeout_sample sample={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};
+	bool sampled=false;
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
 	if(!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		if(exec->state==ADRENO_EXEC_RUNNING&&exec->power_on){
+			timeout_state(exec,&sample);
+			sampled=true;
+		}
 		capture_memory(exec);
 		__atomic_store_n(&exec->irq_error,ETIMEDOUT,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	/* Logging is synchronous: not under the ring lock. */
+	if(sampled)log_error("fence %u wait timed out: submitted %u completed %u failed_through %u memstore %u "
+		"sw wptr %u CP_RB_RPTR %u CP_RB_WPTR %u RBBM_STATUS %#x RBBM_INT_STATUS %#x",
+		fence,exec->submitted,__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE),exec->failed_through,
+		sample.memstore,exec->wptr,sample.rptr,sample.wptr,sample.rbbm,sample.irq);
 	return ETIMEDOUT;
 }
 static int shutdown(adreno_exec*exec,bool force){

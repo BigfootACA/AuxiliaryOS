@@ -225,6 +225,7 @@ static int gpu_probe(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
 	adreno_dt_binding binding;
 	device*gmu;
+	const char*stage="DMA views";
 	int error;
 	if(!gpu||!dev->of.match)return EINVAL;
 	if(active_gpu)return EBUSY;
@@ -261,14 +262,16 @@ static int gpu_probe(device*dev){
 			i?"memstore":"ring",memory->cpu_coherent,view->uncached,memory->iova);
 		dma_buffer_put(view);
 	}
+	stage="GMU/CP start and ME_INIT idle";
 	if((error=adreno_exec_start(&gpu->exec)))goto fail_start;
 	{
 		uint32_t fence;
+		stage="NOP fence";
 		error=adreno_exec_nop(&gpu->exec,&fence);
 		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
-		if(!error)error=adreno_hardware_pixels(gpu);
-		if(!error&&gpu->shaders.cpu)error=adreno_hardware_paint(gpu);
-		if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu,false);
+		if(!error)stage="pixels",error=adreno_hardware_pixels(gpu);
+		if(!error&&gpu->shaders.cpu)stage="paint",error=adreno_hardware_paint(gpu);
+		if(!error&&gpu->shaders.cpu)stage="large_paint",error=adreno_hardware_large_paint(gpu,false);
 		if(error)goto fail_start;
 		gpu->exec.pixel_validated=true;
 	}
@@ -287,7 +290,7 @@ static int gpu_probe(device*dev){
 		goto fail;
 	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;
 	fail_irqs: dev_err(dev,"irq setup: %s",strerror(error));goto fail;
-	fail_start: dev_err(dev,"exec start: %s",strerror(error));goto fail;
+	fail_start: dev_err(dev,"exec start (%s): %s",stage,strerror(error));goto fail;
 	fail_handoff: dev_err(dev,"handoff registration: %s",strerror(error));goto fail;
 	fail_publish: dev_err(dev,"gfx2d registration: %s",strerror(error));goto fail;
 fail:
