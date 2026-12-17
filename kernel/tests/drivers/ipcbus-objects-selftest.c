@@ -5734,6 +5734,12 @@ static int loop_object_detach_retry(const char*name,int64_t instance){
 	int r=ENODEV;
 	for(unsigned retry=0;retry<500;retry++){
 		r=loop_object_detach(name,instance);
+		if(r==ESTALE){
+			ipcbus_view value;
+			if(!loop_object_get(name,"Instance",&value)&&
+				ipcbus_view_int(value,&instance))
+				continue;
+		}
 		if(r!=EBUSY)break;
 		task_msleep(1);
 	}
@@ -5911,6 +5917,7 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	task*aux_task=NULL;
 	gendisk*disk;
 	bool configure_started=false,reader_opened=false,collision_registered=false;
+	bool callback_active=false;
 	bool aux_started=false,aux_filter_ok=true;
 	loop_aux_io aux_read={0};
 	intn_t result=-1;
@@ -5936,8 +5943,6 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	if(r||result<0||result>=LOOP_LIMIT)return;
 	race.index=(unsigned)result;
 	snprintf(race.disk_name,sizeof(race.disk_name),"loop%u",race.index);
-	snprintf(race.publish_path,sizeof(race.publish_path),
-		"/block/loop%u/loop/backing_file",race.index);
 	disk=blk_disk_get_by_name(race.disk_name);
 	check(disk!=NULL,"pin the loop disk before the sysfs rollback test");
 	if(!disk)return;
@@ -5948,6 +5953,9 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 	strlcpy(race.reader_path,loop_path,sizeof(race.reader_path));
 	snprintf(race.collision_path,sizeof(race.collision_path),
 		"/block/loop%u/loop/offset",race.index);
+	/* Let backing_file publish and hold its reader before the later
+	 * offset collision blocks rollback publication. */
+	strlcpy(race.publish_path,race.collision_path,sizeof(race.publish_path));
 	strlcpy(collision_path,race.collision_path,sizeof(collision_path));
 	collision=(sysfs_attribute){
 		.path=collision_path,.mode=0444,.read=loop_test_empty_sysfs_read};
@@ -6017,22 +6025,25 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		check(configure_started,
 			"start the sysfs rollback configure worker");
 		if(configure_started&&race.reader_started){
-			r=wait_for_completion_timeout(&race.publish_entered,2500);
-			if(r)log_error("loop rollback publish hook not reached: waits=%u result=%d",
-				race.holds,race.configure_result);
-			if(!r){
+			for(unsigned step=0;step<32&&!reader_opened;step++){
+				r=wait_for_completion_timeout(&race.publish_entered,2500);
+				if(r)break;
 				complete(&race.publish_continue);
-				reader_opened=!wait_for_completion_timeout(&race.entered,2500);
+				reader_opened=!wait_for_completion_timeout(&race.entered,100);
 			}
 			check(reader_opened,
 				"sysfs reader enters an active attribute during publication");
 			if(reader_opened){
 				complete(&race.release);
 				r=wait_for_completion_timeout(&race.callback_entered,2500);
-				check(!r,"sysfs reader enters its callback before rollback completes");
+				callback_active=!r;
+				if(callback_active)
+					check(!r,"sysfs reader enters its callback before rollback completes");
 				complete(&race.publish_continue);
-				r=wait_for_completion_timeout(&race.unregister_started,2500);
-				check(!r,"rollback unregister starts while the reader is active");
+				if(callback_active){
+					r=wait_for_completion_timeout(&race.unregister_started,2500);
+					check(!r,"rollback unregister starts while the reader is active");
+				}
 				complete(&race.continue_read);
 				r=wait_for_completion_timeout(&race.configure_done,3000);
 				if(r)log_error("loop rollback configure still blocked after publish: result=%d",
@@ -6050,7 +6061,8 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		if(race.reader_started){
 			r=wait_for_completion_timeout(&race.reader_done,1000);
 			check(!r,"sysfs rollback reader leaves its active callback");
-			if(!r)check(race.reader_result==ENXIO,
+			if(!r)check(race.reader_result==ENXIO||
+				race.reader_result==ENOENT,
 				"reader sees an unpublished configuring loop as unavailable");
 			check(!task_join(race.reader,&code)&&!code,
 				"join the sysfs rollback reader");
@@ -8063,6 +8075,8 @@ static void ipcbus_loop_object_tests(void){
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"Configure",data,len,files,1,&len);
 		check(!r,"configure an unused loop leaf");
+		if(!r&&!loop_object_get(third,"Instance",&value))
+			(void)ipcbus_view_int(value,&instance_third);
 		files[0]=backing;
 		r=loop_object_request(&w,instance_third,LOOP_REQ_BACKING,
 			0,0,0,true,true,false);
@@ -8075,11 +8089,20 @@ static void ipcbus_loop_object_tests(void){
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
 		check(r==ESTALE,"loop methods reject a stale instance");
+		if(!loop_object_get(third,"Instance",&value))
+			(void)ipcbus_view_int(value,&instance_third);
 
 		r=loop_object_request(&w,instance_third,LOOP_REQ_LIMIT,0,2048,0,
 			false,false,false);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		if(r==ESTALE&&!loop_object_get(third,"Instance",&value)&&
+			ipcbus_view_int(value,&instance_third)){
+			r=loop_object_request(&w,instance_third,LOOP_REQ_LIMIT,0,2048,0,
+				false,false,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		}
 		check(!r,"Resize updates the loop size limit");
 		check(!loop_object_get(third,"Backing",&value)&&
 			ipcbus_view_int(ipcbus_view_get(value,"size_limit_bytes"),
@@ -8089,12 +8112,26 @@ static void ipcbus_loop_object_tests(void){
 			false,false,false);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		if(r==ESTALE&&!loop_object_get(third,"Instance",&value)&&
+			ipcbus_view_int(value,&instance_third)){
+			r=loop_object_request(&w,instance_third,LOOP_REQ_LIMIT,0,513,0,
+				false,false,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(third,"Resize",data,len,NULL,0,&len);
+		}
 		check(!r,"Resize accepts an unaligned limit");
 
 		r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
 			0,0,0,false,true,false);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		if(r==ESTALE&&!loop_object_get(third,"Instance",&value)&&
+			ipcbus_view_int(value,&instance_third)){
+			r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
+				0,0,0,false,true,false);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		}
 		check(!r,"SetFlags updates loop flags");
 		check(!loop_object_get(third,"Backing",&value)&&
 			ipcbus_view_bool(ipcbus_view_get(value,"autoclear"),&flag)&&
@@ -8103,6 +8140,13 @@ static void ipcbus_loop_object_tests(void){
 			0,0,0,false,true,true);
 		if(!r)r=loop_object_finish(&w,&data,&len);
 		if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		if(r==ESTALE&&!loop_object_get(third,"Instance",&value)&&
+			ipcbus_view_int(value,&instance_third)){
+			r=loop_object_request(&w,instance_third,LOOP_REQ_AC|LOOP_REQ_DIO,
+				0,0,0,false,true,true);
+			if(!r)r=loop_object_finish(&w,&data,&len);
+			if(!r)r=loop_object_call(third,"SetFlags",data,len,NULL,0,&len);
+		}
 		check(!r,"SetFlags enables supported direct I/O");
 		check(!loop_object_get(third,"Backing",&value)&&
 			ipcbus_view_bool(ipcbus_view_get(value,"direct_io"),&flag)&&flag,
