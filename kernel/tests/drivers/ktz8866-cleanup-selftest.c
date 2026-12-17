@@ -299,8 +299,14 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	}
 	f->transfer_error[0] = EIO;
 	check(ktz8866_cleanup(p) == EIO && p->listed && p->backlight_registered &&
-		p->backlight.registered && p->hw_enabled && follower->users == 1,
+		p->backlight.registered && p->hw_enabled && p->vddpos_enabled &&
+		p->vddneg_enabled && p->vddpos && p->vddneg && follower->users == 1,
 	      "an SMBus stop failure retains the registry, backlight and power owners");
+	target = backlight_get_by_phandle(&f->consumer, "backlight");
+	check(target == &p->backlight,
+	      "a failed stop keeps the existing backlight target discoverable");
+	if (target)
+		(void)backlight_put(target);
 	f->transfer_error[0] = 0;
 	f->gpio_error = EREMOTEIO;
 	check(ktz8866_cleanup(p) == EREMOTEIO && p->listed && !p->backlight_registered &&

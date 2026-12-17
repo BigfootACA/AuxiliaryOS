@@ -313,6 +313,7 @@ static int ktz_release(ktz8866_data *ktz)
 int ktz8866_cleanup(ktz8866_data *ktz)
 {
 	ktz8866_data **at;
+	bool restore_backlight = false;
 	int r;
 
 	if (!ktz)
@@ -336,6 +337,7 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 			return r;
 		}
 		ktz->backlight_registered = false;
+		restore_backlight = true;
 	}
 	if (ktz->configured && !ktz->quiesced) {
 		r = mutex_lock(&ktz8866_lock);
@@ -345,8 +347,24 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 		if (!r)
 			ktz->quiesced = true;
 		mutex_unlock(&ktz8866_lock);
-		if (r)
-			return r;
+			if (r) {
+				if (restore_backlight) {
+					int restore = backlight_device_register(&ktz->backlight);
+
+					if (!restore) {
+						ktz->backlight_registered = true;
+						if (!mutex_lock(&ktz8866_lock)) {
+							ktz->retiring = false;
+							mutex_unlock(&ktz8866_lock);
+					}
+					} else {
+						dev_warn(&ktz->dev,
+							 "backlight restore after stop failure failed: %s",
+							 strerror(restore));
+				}
+			}
+				return r;
+			}
 	}
 	r = ktz_release(ktz);
 	if (r)
