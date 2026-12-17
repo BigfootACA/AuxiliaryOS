@@ -202,10 +202,21 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	window_arg_shm_release(mapping);
 	mapping=NULL;
 	if(start)copied=timer_read_tick();
+	uint32_t last_dst_id=0,last_src_id=0;
+	gfx_bo*last_dst=NULL,*last_src=NULL;
 	for(size_t i=0;i<count;i++){
 		if(version==1&&ops[i].cmd.op>GFX2D_CONVERT){r=ENOTSUP;goto free_ops;}
-		ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
-		ops[i].src=window_gfx_bo_find(client,ops[i].cmd.src);
+		if(ops[i].cmd.dst&&ops[i].cmd.dst==last_dst_id)ops[i].dst=last_dst;
+		else{
+			ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
+			if(ops[i].dst)last_dst_id=ops[i].cmd.dst,last_dst=ops[i].dst;
+		}
+		if(!ops[i].cmd.src)ops[i].src=NULL;
+		else if(ops[i].cmd.src==last_src_id)ops[i].src=last_src;
+		else{
+			ops[i].src=window_gfx_bo_find(client,ops[i].cmd.src);
+			if(ops[i].src)last_src_id=ops[i].cmd.src,last_src=ops[i].src;
+		}
 		if(!ops[i].dst||(gfx2d_uses_source(ops[i].cmd.op)?!ops[i].src:ops[i].cmd.src)){
 			r=ENOENT;goto free_ops;
 		}
