@@ -375,6 +375,41 @@ typedef struct vcodec_vote{
 	uint32_t avg_kbps,peak_kbps;	/* video-mem */
 }vcodec_vote;
 
+/* Device mappings: the IOMMU on hardware, a recorder in the selftests (buffers.c). */
+struct dma_sg;
+typedef struct vcodec_map_ops{
+	void*context;
+	int(*map)(void*context,const struct dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova);
+	void(*unmap)(void*context,uint64_t iova,size_t span);
+	int(*alloc)(void*context,size_t size,uint64_t*iova,void**handle);
+	void(*free)(void*context,void*handle,size_t size,uint64_t iova);
+}vcodec_map_ops;
+
+/* A user slot mapped for the VPU for one job. */
+typedef struct vcodec_slot_map{
+	uint64_t iova,size;		/* size: the slot's bytes */
+	size_t span;			/* mapped: whole pages */
+	void*kva;			/* the job's kernel mapping, held by the media core */
+	bool write,mapped;
+}vcodec_slot_map;
+
+/* A buffer the driver owns for the firmware. */
+typedef struct vcodec_ibuf{
+	vcodec_buf_kind kind;
+	uint32_t size;
+	uint64_t iova;
+	void*handle;
+	bool queued;
+}vcodec_ibuf;
+
+/* Larger slots than the media core accounts for globally are refused. */
+#define VCODEC_SLOT_MAX (256ULL*1024U*1024U)
+#define VCODEC_MAX_IBUFS 32U
+
+struct media_caps;
+struct media_device_info;
+struct vcodec_dec;
+
 struct vcodec_core{
 	device*dev;
 	const vcodec_soc*soc;
@@ -416,6 +451,18 @@ struct vcodec_core{
 	bool powered;
 	const vcodec_io*io;
 	const vcodec_core_steps*steps;
+	/* Sessions (inst.c, buffers.c). */
+	const vcodec_map_ops*map;	/* NULL: the device's IOMMU */
+	mutex map_lock;
+	mutex inst_lock;
+	unsigned mapped_slots;
+	uint32_t next_session;
+	struct vcodec_dec*zombies;	/* closed with buffers the VPU may still touch (inst_lock) */
+	unsigned halts;			/* VPU halts the sessions were told of (inst_lock) */
+	char media_name[16];
+	struct media_caps*caps;
+	size_t ncaps;
+	struct media_device_info*info;
 };
 
 struct vcodec_inst{
@@ -428,6 +475,11 @@ struct vcodec_inst{
 	/* Every firmware message for this session, from the HFI worker. */
 	void(*hfi_msg)(vcodec_inst*inst,const void*msg,size_t size);
 	vcodec_inst*hfi_next;
+	vcodec_dec_geom geom;
+	vcodec_ibuf ibuf[VCODEC_MAX_IBUFS];
+	unsigned nibuf;
+	vcodec_buf_req req[11];
+	unsigned nreq;
 };
 
 /* What one session asks of the hardware (power.c). */
@@ -474,10 +526,26 @@ extern void vcodec_power_off(vcodec_core*core);
 extern int vcodec_power_set_load(vcodec_core*core,const vcodec_load*loads,size_t count);
 extern int vcodec_power_scale(vcodec_core*core);
 /* buffers.c (design §9; work package D) */
+struct media_job;
 extern int vcodec_buffers_alloc_internal(vcodec_inst*inst);
 extern void vcodec_buffers_free_internal(vcodec_inst*inst);
+extern int vcodec_buffers_alloc_dpb(vcodec_inst*inst,uint32_t count,uint32_t size);
+/* Free one kind of internal buffer (all with -1) once the firmware let go of them. */
+extern void vcodec_buffers_free_kind(vcodec_inst*inst,int kind);
+/* Map a job's slot for the VPU: EINVAL when it is smaller than need. */
+extern int vcodec_buffers_map_slot(vcodec_inst*inst,struct media_job*job,uint16_t slot,bool device_writes,
+	uint64_t need,vcodec_slot_map*out);
+extern void vcodec_buffers_unmap_slot(vcodec_inst*inst,vcodec_slot_map*m);
 /* inst.c (design §1, §7.2; work packages D and E) */
 extern const struct media_device_ops vcodec_media_ops;
+/* inst.c: sessions on a system error, and after the VPU is halted. */
+extern void vcodec_inst_sys_error(vcodec_core*core,int error);
+extern void vcodec_inst_vpu_halted(vcodec_core*core);
+/* The media device: registered when the core first comes up, unregistered on remove. */
+extern int vcodec_media_up(vcodec_core*core);
+extern void vcodec_media_down(vcodec_core*core);
+/* caps.c: the table, less what the firmware said it lacks (design §10). */
+extern size_t vcodec_caps_export_core(vcodec_core*core,struct media_caps*out,size_t max);
 /* core.c (design §4.3, §7.1, §8) */
 /* Locks and the failure work of a zeroed core, before anything else touches it. */
 extern void vcodec_core_init(vcodec_core*core);

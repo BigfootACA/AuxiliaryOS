@@ -181,6 +181,7 @@ static bool open_core(void){
 
 static void close_core(void){
 	vcodec_core_stop(core);
+	vcodec_media_down(core);
 	vcodec_fakefw_destroy(fw);
 	free(core);
 	core=NULL;

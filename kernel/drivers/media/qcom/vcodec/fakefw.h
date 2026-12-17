@@ -35,6 +35,11 @@ typedef struct vcodec_fakefw_stats{
 	unsigned bad_commands;		/* messages that failed the gen2 checks */
 	unsigned replies;
 	unsigned irqs;
+	/* Decoder simulation and device mappings (vcodec_fakefw_decoder). */
+	unsigned frames;		/* decoded frames handed back */
+	unsigned dma_after_unmap;	/* buffers handed back after the host unmapped them */
+	unsigned maps,unmaps,bad_unmaps,maps_read_only,maps_write_only;
+	unsigned allocs,frees;
 }vcodec_fakefw_stats;
 
 typedef struct vcodec_fakefw vcodec_fakefw;
@@ -61,5 +66,18 @@ extern unsigned vcodec_fakefw_count(vcodec_fakefw*fw);
 extern const vcodec_fakefw_cmd*vcodec_fakefw_cmd_at(vcodec_fakefw*fw,unsigned index);
 extern void vcodec_fakefw_reset_log(vcodec_fakefw*fw);
 extern vcodec_fakefw_stats vcodec_fakefw_get_stats(vcodec_fakefw*fw);
+/*
+ * Decode: each bitstream becomes one frame of frame_bytes at width x height,
+ * the size announced as a settings change first; frames leave as output
+ * buffers arrive, a drain ends with an empty last frame, a stop, flush or
+ * close hands every buffer back before it is answered.
+ */
+extern void vcodec_fakefw_decoder(vcodec_fakefw*fw,uint32_t width,uint32_t height,uint32_t frame_bytes);
+/* What the following bitstreams decode to: a new size is a settings change mid-stream. */
+extern void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height);
+/* Keep every buffer, as a stalled firmware does; a DROP on STOP keeps them past it. */
+extern void vcodec_fakefw_hold(vcodec_fakefw*fw,bool hold);
+/* Device mappings and internal buffers still live. */
+extern unsigned vcodec_fakefw_live_maps(vcodec_fakefw*fw);
 
 #endif

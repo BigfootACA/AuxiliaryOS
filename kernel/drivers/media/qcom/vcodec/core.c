@@ -133,6 +133,7 @@ static bool enter_failed(vcodec_core*core,int error){
 
 void vcodec_core_fail(vcodec_core*core,int error){
 	if(!core||!core->soc||!enter_failed(core,error))return;
+	if(core->media)media_device_fail(core->media,error);
 	if(error==ENOENT||error==ENOTDIR)
 		dev_warn(core->dev,"%s video codec unavailable: firmware %s missing",core->soc->name,firmware_name(core));
 	else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
@@ -203,6 +204,8 @@ static void fail_work(work_struct*work){
 	if(error){
 		teardown(core);
 		if(enter_failed(core,error))sys_error_line(core,error);
+		/* Halted: the buffers the firmware held can go (review item 5). */
+		vcodec_inst_vpu_halted(core);
 	}
 	mutex_unlock(&core->lock);
 }
@@ -211,6 +214,8 @@ void vcodec_core_init(vcodec_core*core){
 	if(!core)return;
 	spinlock_init(&core->state_lock);
 	mutex_init(&core->lock,"vcodec-core");
+	mutex_init(&core->map_lock,"vcodec-map");
+	mutex_init(&core->inst_lock,"vcodec-inst");
 	INIT_WORK(&core->fail_work,fail_work);
 }
 
@@ -244,6 +249,8 @@ void vcodec_core_sys_error(vcodec_core*core,int error){
 			break;
 	}
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	/* Every session fails now; what the firmware holds stays mapped until the VPU is halted. */
+	if(work||(warn&&!booting))vcodec_inst_sys_error(core,error);
 	if(work){
 		queue_work(system_wq,&core->fail_work);
 		return;
@@ -294,6 +301,9 @@ int vcodec_core_start(vcodec_core*core){
 	if(was_failed)dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
 	dev_info(core->dev,"%s video codec ready: firmware %s, %s",core->soc->name,firmware_name(core),
 		core->fw_version[0]?core->fw_version:"version unknown");
+	/* The media device appears with the first start and stays, failed or on, until remove. */
+	if((r=vcodec_media_up(core)))dev_warn(core->dev,"%s video codec: media device not registered: %s",
+		core->soc->name,strerror(r));
 	mutex_unlock(&core->lock);
 	return 0;
 close:
@@ -332,6 +342,8 @@ void vcodec_core_stop(vcodec_core*core){
 	mutex_lock(&core->lock);
 	if(core->live)teardown(core);
 	set_state(core,VCODEC_CORE_OFF);
+	/* Halted: the buffers the firmware held can go (review item 5). */
+	vcodec_inst_vpu_halted(core);
 	mutex_unlock(&core->lock);
 	/* A system error's teardown still queued finds the core stopped and does nothing. */
 	cancel_work_sync(&core->fail_work);
@@ -388,6 +400,7 @@ __attribute__((unused)) static int vcodec_remove(device*dev){
 	vcodec_core*core=dev?dev->data:NULL;
 	if(!core)return EINVAL;
 	vcodec_core_stop(core);
+	vcodec_media_down(core);
 	irq_put(core);
 	vcodec_firmware_put(core);
 	vcodec_resources_put(core);

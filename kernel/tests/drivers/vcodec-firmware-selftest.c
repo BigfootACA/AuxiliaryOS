@@ -108,6 +108,7 @@ static void missing_tests(void){
 	vcodec_core_stop(&core);
 	CHECK(core.state==VCODEC_CORE_OFF&&fake.unloads==1&&fake.closes==1,"stop closes HFI, unloads the image and powers off");
 	CHECK(!vcodec_core_start(&core)&&fake.warnings==2,"a normal start logs no WARN");
+	vcodec_media_down(&core);
 }
 
 static void bad_image_tests(void){
@@ -126,6 +127,7 @@ static void bad_image_tests(void){
 	fake.load_error=EPROBE_DEFER;
 	CHECK(vcodec_core_start(&core)==EPROBE_DEFER&&core.state==VCODEC_CORE_OFF&&!fake.warnings,
 		"a deferral from OFF is no failure");
+	vcodec_media_down(&core);
 }
 
 static void boot_tests(void){
@@ -145,6 +147,7 @@ static void boot_tests(void){
 	CHECK(core.state==VCODEC_CORE_FAILED&&fake.warnings==3,"a later failure enters FAILED with one WARN again");
 	vcodec_core_fail(&core,EIO);
 	CHECK(fake.warnings==3,"failing again while FAILED is silent");
+	vcodec_media_down(&core);
 }
 
 /* Review I4: the SFR says its size, and the whole UC region the VPU is told is backed. */

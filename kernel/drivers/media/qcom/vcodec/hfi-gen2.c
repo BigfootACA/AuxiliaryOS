@@ -577,8 +577,8 @@ static int gen2_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
 	if(b->flags&VCODEC_BUF_F_CODEC_CONFIG)hb.flags|=HFI2_BUF_HOST_CODEC_CONFIG;
 	ids=session_ids(inst);
 	if((r=hfi2_cmd_buffer(buf,sizeof(buf),&ids,port,&hb)))return r;
-	/* Buffers come back in messages to the session, a release too. */
-	return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,false);
+	/* Buffers come back in messages to the session; a release is waited for, it frees the buffer. */
+	return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,b->flags&VCODEC_BUF_F_RELEASE);
 }
 
 static int gen2_session_flush(vcodec_inst*inst){
