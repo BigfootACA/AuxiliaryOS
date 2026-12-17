@@ -1176,7 +1176,7 @@ static bool wm_is_manager_window(const gui_window_manager_window*window,const ch
 /* The titles that mark system chrome, each only from who puts up such a window. */
 static bool wm_has_chrome_title(const gui_window_manager_window*window){
 	static const char*const system[]={
-		"System request","Notifications","Lock Screen","Apps Launcher","Quick Settings","Session","Boot Menu",
+		"System request","Notifications","Lock Screen","Apps Launcher","Quick Settings","Session","FPS Counter","Boot Menu",
 	};
 	for(size_t index=0;index<sizeof(system)/sizeof(*system);index++)
 		if(wm_is_system_window(window,system[index]))return true;
@@ -3526,6 +3526,8 @@ int wm_sync_all(wm_state*state){
 			state,previous_ime_window_id,before.focused_id,focused_ime_window
 		);
 		uint32_t fps_overlay_id=0;
+		uint32_t fps_overlay_z=0;
+		uint32_t max_non_cursor_z=0;
 		apps_launcher_id=0;
 		shell_window_id=0;
 		shell_window_birth=0;
@@ -3550,8 +3552,14 @@ int wm_sync_all(wm_state*state){
 			if(wm_is_system_window(&windows[index],WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
 			if(!windows[index].owner_uid&&windows[index].role==WINDOW_ROLE_SHELL&&
-				!strcmp(windows[index].title,"FPS Counter"))
+				!strcmp(windows[index].title,"FPS Counter")){
 				fps_overlay_id=windows[index].id;
+				fps_overlay_z=windows[index].z;
+			}else if((windows[index].flags&WINDOW_STATE_VISIBLE)&&
+				windows[index].id!=state->cursor_id&&
+				windows[index].z>max_non_cursor_z){
+				max_non_cursor_z=windows[index].z;
+			}
 			if(windows[index].role==WINDOW_ROLE_IME)
 				wm_note_ime_window(state,&windows[index]);
 			if(wm_window_holds_screen(&windows[index]))locked=true;
@@ -3571,8 +3579,10 @@ int wm_sync_all(wm_state*state){
 		uint32_t previous_fps_overlay_id=state->fps_overlay_id;
 		state->apps_launcher_id=apps_launcher_id;
 		state->fps_overlay_id=fps_overlay_id;
-		if(fps_overlay_id&&fps_overlay_id!=previous_fps_overlay_id)
-			(void)wm_manager_restack(state,fps_overlay_id);
+		state->fps_overlay_z=fps_overlay_z;
+		if(fps_overlay_id&&(fps_overlay_id!=previous_fps_overlay_id||
+			fps_overlay_z<max_non_cursor_z))
+			(void)wm_restack_cursor(state);
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
 		else if(state->cursor_id)state->cursor_restack_pending=true;
 		if(wm_select_shell_window(
@@ -3892,6 +3902,19 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	}else if(window.id==state->apps_launcher_id){
 		state->apps_launcher_id=0;
 		state->launcher_restack_pending=false;
+	}
+	if(!window.owner_uid&&window.role==WINDOW_ROLE_SHELL&&
+		!strcmp(window.title,"FPS Counter")){
+		bool is_new=state->fps_overlay_id!=window.id;
+		state->fps_overlay_id=window.id;
+		state->fps_overlay_z=window.z;
+		if(is_new)(void)wm_restack_cursor(state);
+	}else if(window.id==state->fps_overlay_id){
+		state->fps_overlay_id=0;
+		state->fps_overlay_z=0;
+	}else if(state->fps_overlay_id&&window.id!=state->cursor_id&&
+		(window.flags&WINDOW_STATE_VISIBLE)&&window.z>state->fps_overlay_z){
+		(void)wm_restack_cursor(state);
 	}
 	if(window.role==WINDOW_ROLE_IME)wm_note_ime_window(state,&window);
 	if(state->kiosk.active&&window.id==state->kiosk.window_id){

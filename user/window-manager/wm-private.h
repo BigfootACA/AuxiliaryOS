@@ -510,6 +510,7 @@ struct wm_state{
 	lv_obj_t*cursor_image;
 	uint32_t cursor_id;
 	uint32_t fps_overlay_id;
+	uint32_t fps_overlay_z;
 	int64_t cursor_x;
 	int64_t cursor_y;
 	bool cursor_ready;

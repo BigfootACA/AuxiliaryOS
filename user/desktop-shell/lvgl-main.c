@@ -468,6 +468,7 @@ typedef struct shell_state{
 	uint64_t fps_poll_after_ms;
 	uint64_t fps_last_frames_total;
 	uint64_t fps_self_frames;
+	uint32_t fps_idle_polls;
 	int32_t shade_limit;
 	bool shade_dragging;
 	int32_t shade_press_y;
@@ -7390,6 +7391,7 @@ static void shell_destroy_fps_overlay(shell_state*state){
 	state->fps_poll_after_ms=0;
 	state->fps_last_frames_total=0;
 	state->fps_self_frames=0;
+	state->fps_idle_polls=0;
 }
 
 static bool shell_resolve_fps_output(shell_state*state,int bus){
@@ -7441,8 +7443,9 @@ static void shell_present_fps_overlay(shell_state*state){
 }
 
 static int shell_create_fps_overlay(shell_state*state){
+	lv_group_t*previous_group=lv_group_get_default();
 	uint32_t dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT;
-	uint32_t pill_w=shell_prefs_scale(152U,dpi);
+	uint32_t pill_w=shell_prefs_scale(168U,dpi);
 	uint32_t pill_h=shell_prefs_scale(28U,dpi);
 	uint32_t margin=shell_prefs_scale(8U,dpi);
 	uint32_t top=state->status_h?state->status_h:state->published_workarea_top;
@@ -7466,11 +7469,19 @@ static int shell_create_fps_overlay(shell_state*state){
 	};
 	lv_obj_t*screen,*pill,*label;
 	if(state->fps_window)return 0;
-	if(!(state->fps_window=aux_lv_window_create(&options)))return -1;
+	if(!(state->fps_window=aux_lv_window_create(&options))){
+		lv_group_set_default(previous_group);
+		return -1;
+	}
+	lv_group_set_default(previous_group);
 	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->fps_window))){
 		shell_destroy_fps_overlay(state);
 		return -1;
 	}
+	lv_obj_set_style_bg_opa(
+		lv_display_get_layer_bottom(lv_obj_get_display(screen)),
+		LV_OPA_TRANSP,0
+	);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
@@ -7494,7 +7505,8 @@ static int shell_create_fps_overlay(shell_state*state){
 	state->fps_label=label;
 	snprintf(state->fps_text,sizeof(state->fps_text),"0.0 FPS | idle");
 	shell_present_fps_overlay(state);
-	state->fps_self_frames=1;
+	state->fps_self_frames=2;
+	state->fps_idle_polls=0;
 	return 0;
 }
 
@@ -7509,6 +7521,7 @@ static void shell_update_fps_overlay(shell_state*state,uint64_t now){
 		if(state->fps_window)shell_destroy_fps_overlay(state);
 		return;
 	}
+	if(state->fps_poll_after_ms&&now<state->fps_poll_after_ms)return;
 	if(!state->fps_window){
 		if(shell_create_fps_overlay(state)<0){
 			state->fps_poll_after_ms=now+1000U;
@@ -7517,7 +7530,6 @@ static void shell_update_fps_overlay(shell_state*state,uint64_t now){
 		state->fps_poll_after_ms=now+SHELL_FPS_POLL_MS;
 		return;
 	}
-	if(state->fps_poll_after_ms&&now<state->fps_poll_after_ms)return;
 	state->fps_poll_after_ms=now+SHELL_FPS_POLL_MS;
 	bus=gui_bus_current();
 	if(bus<0||!shell_resolve_fps_output(state,bus))return;
@@ -7543,9 +7555,13 @@ static void shell_update_fps_overlay(shell_state*state,uint64_t now){
 	bool only_self=delta_frames<=state->fps_self_frames;
 	state->fps_last_frames_total=(uint64_t)frames_total;
 	state->fps_self_frames=0;
-	if(only_self&&fps_millihz<=4500){
+	if(only_self){
+		if(state->fps_idle_polls<4U)state->fps_idle_polls++;
+		if(state->fps_idle_polls<4U)return;
 		fps_x10=0;
 		fps_millihz=0;
+	}else{
+		state->fps_idle_polls=0;
 	}
 	if(fps_x10<=0){
 		snprintf(next_text,sizeof(next_text),"0.0 FPS | idle");
