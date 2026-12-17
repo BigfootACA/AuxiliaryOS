@@ -24,7 +24,17 @@ static const char*const fmt_av1[]={"av1-obu",NULL};
 static const char*const fmt_vp8[]={"vp8-frame",NULL};
 static const char*const fmt_mpeg2[]={"mpeg2-es",NULL};
 static const char*const features_dec[]={"dynamic-resolution",NULL};
-static const char*const features_enc[]={"dynamic-bitrate","force-keyframe",NULL};
+/*
+ * What each generation's encoder takes in the parameter block (params.h).
+ * Neither changes the QP range after the start (HFI 4xx QP_RANGE_V2 and
+ * iris MIN/MAX_QP_PACKED are set before it), nor takes regions of interest
+ * (both carry them in per-frame metadata buffers Linux does not drive);
+ * HFI 4xx sets QPs before the start only.
+ */
+static const char*const features_enc_gen1[]={"dynamic-bitrate","force-keyframe","dynamic-framerate","ltr",NULL};
+static const char*const features_enc_gen2[]={
+	"dynamic-bitrate","force-keyframe","dynamic-framerate","qp-delta","ltr",NULL,
+};
 
 static const char*const*coded_formats(const char*codec){
 	static const struct{const char*codec;const char*const*formats;}map[]={
@@ -112,7 +122,8 @@ size_t vcodec_caps_export(const vcodec_soc*soc,media_caps*out,size_t max){
 			.frame_slots={4,32,1},
 			.bitstream_slots=16,
 			.align={128,32,4096},
-			.features=row->direction==VCODEC_ENCODE?features_enc:features_dec,
+			.features=row->direction!=VCODEC_ENCODE?features_dec:
+				soc->hfi==VCODEC_HFI_GEN1?features_enc_gen1:features_enc_gen2,
 		};
 	}
 	return count;

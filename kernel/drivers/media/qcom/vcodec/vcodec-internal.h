@@ -158,6 +158,9 @@ typedef enum vcodec_prop{
 	VCODEC_PROP_VUI_TIMING,		/* gen1 H.264: VUI timing info, fixed frame rate, on or off */
 	VCODEC_PROP_QP_RANGE,		/* two words: min, max, for every frame type */
 	VCODEC_PROP_FRAME_QP,		/* three words: I, P, B; gen1 the initial QPs */
+	VCODEC_PROP_LTR_COUNT,		/* long-term references the session keeps (manual marking) */
+	VCODEC_PROP_LTR_MARK,		/* the next frame becomes long-term reference n */
+	VCODEC_PROP_LTR_USE,		/* the next frame refers only to the references of this mask */
 	VCODEC_PROP_COUNT,
 }vcodec_prop;
 
@@ -169,6 +172,9 @@ typedef enum vcodec_prop{
 /* 8-bit QPs both generations take (Linux venus and iris: 1 to 51). */
 #define VCODEC_QP_MIN 1U
 #define VCODEC_QP_MAX 51U
+/* Long-term references (Linux iris MAX_LTR_FRAME_COUNT_GEN1, _GEN2; venus MAX_LTR_FRAME_COUNT). */
+#define VCODEC_LTR_MAX_GEN1 4U
+#define VCODEC_LTR_MAX_GEN2 2U
 
 /* Neutral values: the gen2 numbers, so gen2 passes them through. */
 #define VCODEC_COLOR_NV12 1U

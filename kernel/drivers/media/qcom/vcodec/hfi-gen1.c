@@ -648,6 +648,23 @@ static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 			memcpy(v,value,3*sizeof(*v));
 			v[3]=7U;
 			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,v,4);
+		case VCODEC_PROP_LTR_COUNT:
+			/* mode, count, trust mode (venus venc_set_properties, iris_set_ltr_count_gen1) */
+			if(n!=1||value[0]>VCODEC_LTR_MAX_GEN1)return EINVAL;
+			v[0]=HFI1_LTR_MODE_MANUAL;
+			v[1]=value[0];
+			v[2]=1;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_LTRMODE,v,3);
+		case VCODEC_PROP_LTR_MARK:
+			if(n!=1||value[0]>=VCODEC_LTR_MAX_GEN1)return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_MARKLTRFRAME,value,1);
+		case VCODEC_PROP_LTR_USE:
+			/* the references, constrained, no frame count (venus venc_op_s_ctrl) */
+			if(n!=1||!value[0]||value[0]>=1U<<VCODEC_LTR_MAX_GEN1)return EINVAL;
+			v[0]=value[0];
+			v[1]=1;
+			v[2]=0;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_USELTRFRAME,v,3);
 		default:
 			return ENOTSUP;
 	}

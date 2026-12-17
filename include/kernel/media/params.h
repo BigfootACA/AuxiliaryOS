@@ -8,6 +8,7 @@
 #ifndef _KERNEL_MEDIA_PARAMS_H
 #define _KERNEL_MEDIA_PARAMS_H
 
+#include<stddef.h>
 #include<stdint.h>
 
 #define AUX_MEDIA_PARAM_VERSION 1U
@@ -41,16 +42,56 @@ enum aux_media_param_type{
 
 /*
  * An encoder's dynamic parameters (media design §6.9.7), the payload of an
- * AUX_MEDIA_PARAM_ENC_FRAME block on SET_PARAMS or with an ENCODE: flags
- * say which fields count; what the others stand for keeps its value. A
- * field whose flag is clear must be zero, and a bitrate whose flag is set
- * must not be: either is EINVAL. 0 never means "keep".
+ * AUX_MEDIA_PARAM_ENC_FRAME block on SET_PARAMS or with an ENCODE, from
+ * that frame on. flags say which fields count; what the others stand for
+ * keeps its value. Any encoder driver may take the block; each one names
+ * the flags it implements in its capability row's features:
+ *   AUX_MEDIA_ENC_BITRATE    "dynamic-bitrate"
+ *   AUX_MEDIA_ENC_KEYFRAME   "force-keyframe"
+ *   AUX_MEDIA_ENC_FRAMERATE  "dynamic-framerate"
+ *   AUX_MEDIA_ENC_QP_DELTA   "qp-delta"
+ *   AUX_MEDIA_ENC_QP_RANGE   "qp-range"
+ *   AUX_MEDIA_ENC_ROI        "roi"
+ *   AUX_MEDIA_ENC_LTR_MARK and AUX_MEDIA_ENC_LTR_USE  "ltr"
+ * A flag it does not implement, or one the session's Config rules out, is
+ * ENOTSUP. EINVAL, checked first: an unknown flag; a field whose flag is
+ * clear and is not zero; a reserved field or byte that is not zero; a
+ * value out of its range. 0 never means "keep": a field whose flag is set
+ * is the new value, and where 0 would mean nothing (bitrate, framerate,
+ * ltr_use) it is EINVAL. Nothing of a refused block is applied.
  */
-#define AUX_MEDIA_ENC_BITRATE 0x1U	/* bitrate, bits per second, from this frame on */
+#define AUX_MEDIA_ENC_BITRATE 0x1U	/* bitrate, bits per second */
 #define AUX_MEDIA_ENC_KEYFRAME 0x2U	/* the next frame coded is a key frame */
+#define AUX_MEDIA_ENC_FRAMERATE 0x4U	/* framerate_num / framerate_den frames per second */
+/* qp_delta added to Config's rc.qp I, P and B QPs (rc mode "cqp"); 0 is back to them; each sum 1..51 */
+#define AUX_MEDIA_ENC_QP_DELTA 0x8U
+#define AUX_MEDIA_ENC_QP_RANGE 0x10U	/* qp_min..qp_max (1..51) every frame's QP stays in */
+/* roi[0, roi_count) replace the regions of interest; a count of 0 drops them all */
+#define AUX_MEDIA_ENC_ROI 0x20U
+/* this frame becomes long-term reference ltr_mark, below Config's ltr.count */
+#define AUX_MEDIA_ENC_LTR_MARK 0x40U
+/* this frame refers only to the long-term references whose bits ltr_use sets (not 0) */
+#define AUX_MEDIA_ENC_LTR_USE 0x80U
+#define AUX_MEDIA_ENC_FLAGS 0xffU
+#define AUX_MEDIA_ENC_ROI_MAX 8U
+
+/* One region of interest: a rectangle of the coded frame, inside it and not empty. */
+typedef struct aux_media_enc_roi{
+	uint16_t x,y,width,height;	/* pixels */
+	int16_t qp_offset;		/* added to the QP the encoder picks there, -51..51 */
+	uint16_t reserved;		/* 0 */
+}aux_media_enc_roi;
+
 typedef struct aux_media_enc_frame{
-	uint32_t flags;
+	uint32_t flags;			/* AUX_MEDIA_ENC_* */
 	uint32_t bitrate;
+	uint32_t framerate_num,framerate_den;
+	int32_t qp_delta;
+	uint32_t qp_min,qp_max;
+	uint32_t ltr_mark,ltr_use;
+	uint32_t roi_count;
+	uint32_t reserved[2];		/* 0 */
+	aux_media_enc_roi roi[AUX_MEDIA_ENC_ROI_MAX];	/* past roi_count: 0 */
 }aux_media_enc_frame;
 
 /* sizeof() of the corresponding struct v4l2_ctrl_* in Linux UAPI. */
@@ -112,7 +153,10 @@ _Static_assert(AUX_MEDIA_LINUX_VP9_FRAME_SIZE==168,
 	"VP9 frame layout changed");
 _Static_assert(AUX_MEDIA_LINUX_AV1_FRAME_SIZE==1784,
 	"AV1 frame layout changed");
-_Static_assert(sizeof(aux_media_enc_frame)==8,
+_Static_assert(sizeof(aux_media_enc_roi)==12,
+	"an encoder region of interest has an ABI-fixed size");
+_Static_assert(offsetof(aux_media_enc_frame,roi)==48&&
+	sizeof(aux_media_enc_frame)==144,
 	"the encoder frame block has an ABI-fixed size");
 
 #endif

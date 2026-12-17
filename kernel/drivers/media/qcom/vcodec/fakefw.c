@@ -54,6 +54,7 @@ typedef struct fake_session{
 	unsigned ndecoded;
 	bool first_frame_sent;
 	bool enc,force_key;		/* an encoder; a key frame was asked for */
+	uint32_t ltr_count;		/* long-term references the host set */
 }fake_session;
 
 typedef struct fake_dec{
@@ -150,6 +151,13 @@ static bool pop_buf(fake_buf*list,unsigned*n,fake_buf*b){
 	memmove(list,list+1,(*n-1U)*sizeof(*list));
 	(*n)--;
 	return true;
+}
+
+/* A long-term reference marked or used: inside the count the session set, a use naming one at least. */
+static void ltr(vcodec_fakefw*fw,fake_session*s,bool mark,uint32_t v){
+	if(mark?v>=s->ltr_count:!v||v>=1U<<s->ltr_count)fw->stats.bad_ltr++;
+	else if(mark)fw->stats.ltr_marks++;
+	else fw->stats.ltr_uses++;
 }
 
 /* gen2 messages */
@@ -341,6 +349,12 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 		case HFI2_PROP_REQUEST_SYNC_FRAME:
 			s->force_key=true;
 			return false;
+		case HFI2_PROP_LTR_COUNT:
+			if(payload&&n>=4)s->ltr_count=*(const uint32_t*)payload;
+			return false;
+		case HFI2_PROP_LTR_MARK:case HFI2_PROP_LTR_USE:
+			if(payload&&n>=4)ltr(fw,s,pkt->type==HFI2_PROP_LTR_MARK,*(const uint32_t*)payload);
+			return false;
 		case HFI2_CMD_BUFFER:{
 			hfi2_buffer hb;
 			fake_buf b;
@@ -417,6 +431,10 @@ static bool dec1(vcodec_fakefw*fw,uint32_t session_id,const uint32_t*w,size_t by
 			return false;
 		case HFI1_CMD_SESSION_SET_PROPERTY:
 			if(bytes>=20&&w[4]==HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME)s->force_key=true;
+			/* LTRMODE: mode, count, trust mode; MARKLTRFRAME: the index; USELTRFRAME: the mask first. */
+			if(bytes>=32&&w[4]==HFI1_PROPERTY_PARAM_VENC_LTRMODE)s->ltr_count=w[6];
+			if(bytes>=24&&(w[4]==HFI1_PROPERTY_CONFIG_VENC_MARKLTRFRAME||w[4]==HFI1_PROPERTY_CONFIG_VENC_USELTRFRAME))
+				ltr(fw,s,w[4]==HFI1_PROPERTY_CONFIG_VENC_MARKLTRFRAME,w[5]);
 			if(bytes>=32&&w[4]==HFI1_PROPERTY_PARAM_FRAME_SIZE&&w[5]==HFI1_BUFFER_OUTPUT2){
 				s->host_width=w[6];
 				s->host_height=w[7];

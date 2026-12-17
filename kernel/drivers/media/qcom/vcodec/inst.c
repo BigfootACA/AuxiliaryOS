@@ -111,6 +111,7 @@ typedef struct vcodec_dec{
 	uint32_t rc,bitrate,gop,fps_q16,profile,level;
 	uint32_t qp[3],qp_min,qp_max;	/* I, P, B; the range for every type */
 	bool qp_set,qp_range_set;	/* Config named them */
+	uint32_t ltr_count;		/* long-term references Config asked for */
 	uint32_t core_id;		/* gen1: the video core it runs on, 0 before */
 	uint64_t core_mbps;		/* and the load it put there */
 	uint32_t raw_need,bs_need;
@@ -829,7 +830,12 @@ static int enc_parse_qp(vcodec_dec*d,ipcbus_view m){
 	return d->qp_min>d->qp_max?EINVAL:0;
 }
 
-/* Config (media design §6.9.7): framerate {num,den}, gop {length}, rc {mode,bitrate,qp}, profile, level. */
+/* A frame rate both Config and the parameter block take: num / den, 1 to 480 frames a second. */
+static bool fps_ok(uint32_t num,uint32_t den){
+	return den&&num>=den&&num<=480ULL*den;
+}
+
+/* Config (media design §6.9.7): framerate {num,den}, gop {length}, rc {mode,bitrate,qp}, ltr {count}, profile, level. */
 static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row){
 	static const char*const modes[]={[VCODEC_RC_VBR]="vbr",[VCODEC_RC_CBR]="cbr",[VCODEC_RC_CQ]="cq",[VCODEC_RC_OFF]="cqp"};
 	uint32_t num=30,den=1;
@@ -842,9 +848,9 @@ static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row
 	d->rc=VCODEC_RC_VBR;
 	enc_parse_qp(d,(ipcbus_view){0});
 	if((m=ipcbus_view_get(config,"framerate")).at){
-		if((r=view_u32(m,"num",1,480,&num))||(r=view_u32(m,"den",1,1000,&den)))return r;
+		if((r=view_u32(m,"num",1,UINT32_MAX,&num))||(r=view_u32(m,"den",1,UINT32_MAX,&den)))return r;
 	}
-	if(num/den<1||num/den>480)return EINVAL;
+	if(!fps_ok(num,den))return EINVAL;
 	d->fps_q16=(uint32_t)(((uint64_t)num<<16)/den);
 	d->gop=2U*(num/den)-1U;
 	if((m=ipcbus_view_get(config,"gop")).at&&(r=view_u32(m,"length",1,UINT16_MAX,&d->gop)))return r;
@@ -858,6 +864,12 @@ static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row
 		}
 		if((r=enc_parse_qp(d,ipcbus_view_get(m,"qp"))))return r;
 	}
+	/* ltr {count}: references marked by hand, at most what the generation keeps (Linux iris, venus). */
+	d->ltr_count=0;
+	if((m=ipcbus_view_get(config,"ltr")).at&&(r=view_u32(m,"count",0,UINT16_MAX,&d->ltr_count)))return r;
+	if(d->ltr_count>(gen1(d)?VCODEC_LTR_MAX_GEN1:VCODEC_LTR_MAX_GEN2))return ENOTSUP;
+	/* Iris keeps them only under CBR or without rate control (iris_set_ltr_count_gen2, fixed in e7d68d33b975). */
+	if(d->ltr_count&&!gen1(d)&&d->rc!=VCODEC_RC_CBR&&d->rc!=VCODEC_RC_OFF)return ENOTSUP;
 	d->inst.enc=(vcodec_enc_geom){
 		.codec=vcodec_codec_of(d->inst.codec),.width=d->width,.height=d->height,
 		.num_vpp=d->inst.core->soc->num_vpp,.rc=d->rc,.vpu33=d->inst.core->soc->quirks&VCODEC_Q_VPU33_BUFFERS,
@@ -909,6 +921,9 @@ static int enc_set_stream(vcodec_dec*d){
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_GOP,&d->gop,1)))return r;
 	if(d->rc!=VCODEC_RC_CQ&&d->rc!=VCODEC_RC_OFF&&
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&d->bitrate,1)))return r;
+	/* Venus sets the LTR mode always, its count 0 by default; iris only a count to keep. */
+	if((gen1(d)||d->ltr_count)&&
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_LTR_COUNT,&d->ltr_count,1)))return r;
 	return enc_set_qp(d);
 }
 
@@ -985,37 +1000,101 @@ static int enc_start_gen1(vcodec_dec*d){
 }
 
 /*
- * SET_PARAMS, or the parameter block of an ENCODE: one exact
- * AUX_MEDIA_PARAM_ENC_FRAME block (media design §6.9.6), applied before
- * the frame goes. A key frame may also be asked for with AUX_SQE_KEYFRAME.
+ * The parameter block of SET_PARAMS or an ENCODE: one exact
+ * AUX_MEDIA_PARAM_ENC_FRAME block (media design §6.9.6), checked as
+ * params.h says, EINVAL before ENOTSUP, nothing sent. A key frame may also
+ * be asked for with AUX_SQE_KEYFRAME.
  */
-static int enc_params_locked(vcodec_dec*d,media_job*job){
-	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
-	const aux_media_sqe*sqe=media_job_sqe(job);
+static int enc_params_check(vcodec_dec*d,media_job*job,aux_media_enc_frame*p,bool*key){
+	static const aux_media_enc_roi none;
 	size_t size;
 	const uint8_t*block=media_job_param(job,&size);
 	aux_media_param hdr;
-	aux_media_enc_frame p={0};
-	bool key=sqe->flags&AUX_SQE_KEYFRAME;
-	int r;
-	if(block&&size){
-		if(size!=sizeof(hdr)+sizeof(p))return EINVAL;
-		memcpy(&hdr,block,sizeof(hdr));
-		memcpy(&p,block+sizeof(hdr),sizeof(p));
-		if(hdr.type!=AUX_MEDIA_PARAM_ENC_FRAME||hdr.size!=sizeof(p)||hdr.version!=AUX_MEDIA_PARAM_VERSION||hdr.flags||
-		   p.flags&~(AUX_MEDIA_ENC_BITRATE|AUX_MEDIA_ENC_KEYFRAME))return EINVAL;
-		/* A field whose flag is clear is zero (params.h). */
-		if(!(p.flags&AUX_MEDIA_ENC_BITRATE)&&p.bitrate)return EINVAL;
+	uint32_t f;
+	*key=media_job_sqe(job)->flags&AUX_SQE_KEYFRAME;
+	memset(p,0,sizeof(*p));
+	if(!block||!size)return 0;
+	if(size!=sizeof(hdr)+sizeof(*p))return EINVAL;
+	memcpy(&hdr,block,sizeof(hdr));
+	memcpy(p,block+sizeof(hdr),sizeof(*p));
+	f=p->flags;
+	if(hdr.type!=AUX_MEDIA_PARAM_ENC_FRAME||hdr.size!=sizeof(*p)||hdr.version!=AUX_MEDIA_PARAM_VERSION||hdr.flags||
+	   f&~AUX_MEDIA_ENC_FLAGS||p->reserved[0]||p->reserved[1])return EINVAL;
+	/* A field whose flag is clear is zero. */
+	if((!(f&AUX_MEDIA_ENC_BITRATE)&&p->bitrate)||(!(f&AUX_MEDIA_ENC_FRAMERATE)&&(p->framerate_num||p->framerate_den))||
+	   (!(f&AUX_MEDIA_ENC_QP_DELTA)&&p->qp_delta)||(!(f&AUX_MEDIA_ENC_QP_RANGE)&&(p->qp_min||p->qp_max))||
+	   (!(f&AUX_MEDIA_ENC_LTR_MARK)&&p->ltr_mark)||(!(f&AUX_MEDIA_ENC_LTR_USE)&&p->ltr_use)||
+	   (!(f&AUX_MEDIA_ENC_ROI)&&p->roi_count)||p->roi_count>AUX_MEDIA_ENC_ROI_MAX)return EINVAL;
+	/* Regions inside the frame and not empty; past the count, nothing. */
+	for(unsigned i=0;i<AUX_MEDIA_ENC_ROI_MAX;i++){
+		const aux_media_enc_roi*q=&p->roi[i];
+		if(i>=p->roi_count){
+			if(memcmp(q,&none,sizeof(*q)))return EINVAL;
+			continue;
+		}
+		if(q->reserved||!q->width||!q->height||(uint32_t)q->x+q->width>d->width||(uint32_t)q->y+q->height>d->height||
+		   q->qp_offset<-(int)VCODEC_QP_MAX||q->qp_offset>(int)VCODEC_QP_MAX)return EINVAL;
 	}
-	if(p.flags&AUX_MEDIA_ENC_BITRATE){
-		if(!p.bitrate)return EINVAL;
-		if(d->rc==VCODEC_RC_CQ||d->rc==VCODEC_RC_OFF)return ENOTSUP;	/* no target to move */
-		if((r=ops->session_set_prop(&d->inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&p.bitrate,1)))return r;
-		d->bitrate=p.bitrate;
+	/* Values in their ranges; 0 never means "keep". */
+	if((f&AUX_MEDIA_ENC_BITRATE&&!p->bitrate)||(f&AUX_MEDIA_ENC_FRAMERATE&&!fps_ok(p->framerate_num,p->framerate_den))||
+	   (f&AUX_MEDIA_ENC_QP_RANGE&&(p->qp_min<VCODEC_QP_MIN||p->qp_min>p->qp_max||p->qp_max>VCODEC_QP_MAX))||
+	   (f&AUX_MEDIA_ENC_LTR_USE&&!p->ltr_use))return EINVAL;
+	for(unsigned i=0;f&AUX_MEDIA_ENC_QP_DELTA&&i<3;i++){
+		int64_t qp=(int64_t)d->qp[i]+p->qp_delta;
+		if(qp<VCODEC_QP_MIN||qp>VCODEC_QP_MAX)return EINVAL;
 	}
-	if(p.flags&AUX_MEDIA_ENC_KEYFRAME)key=true;
-	if(key&&(r=ops->session_set_prop(&d->inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_REQUEST_KEYFRAME,NULL,0)))return r;
+	if(d->ltr_count&&((f&AUX_MEDIA_ENC_LTR_MARK&&p->ltr_mark>=d->ltr_count)||
+	   (f&AUX_MEDIA_ENC_LTR_USE&&p->ltr_use>=1U<<d->ltr_count)))return EINVAL;
+	/*
+	 * What the firmware or the session cannot do: a bitrate without a target
+	 * to move, QPs rate control picks, or HFI 4xx's which are set before the
+	 * start only; a QP range after the start; regions of interest, which
+	 * both generations take only in per-frame metadata buffers; long-term
+	 * references Config did not ask for (caps.c says which).
+	 */
+	if((f&AUX_MEDIA_ENC_BITRATE&&(d->rc==VCODEC_RC_CQ||d->rc==VCODEC_RC_OFF))||
+	   (f&AUX_MEDIA_ENC_QP_DELTA&&(gen1(d)||d->rc!=VCODEC_RC_OFF))||f&(AUX_MEDIA_ENC_QP_RANGE|AUX_MEDIA_ENC_ROI)||
+	   (f&(AUX_MEDIA_ENC_LTR_MARK|AUX_MEDIA_ENC_LTR_USE)&&!d->ltr_count))return ENOTSUP;
+	if(f&AUX_MEDIA_ENC_KEYFRAME)*key=true;
 	return 0;
+}
+
+/*
+ * A checked block to the firmware, before the frame it comes with: frame
+ * rate (Q16, the port it was set on), bitrate, frame QPs on the raw port,
+ * long-term references on the raw port (Linux iris), then the key frame.
+ */
+static int enc_params_apply(vcodec_dec*d,const aux_media_enc_frame*p,bool key){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	vcodec_inst*inst=&d->inst;
+	int r;
+	if(p->flags&AUX_MEDIA_ENC_FRAMERATE){
+		uint32_t q16=(uint32_t)(((uint64_t)p->framerate_num<<16)/p->framerate_den);
+		if((r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_FRAME_RATE,&q16,1)))return r;
+		d->fps_q16=q16;
+	}
+	if(p->flags&AUX_MEDIA_ENC_BITRATE){
+		if((r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&p->bitrate,1)))return r;
+		d->bitrate=p->bitrate;
+	}
+	if(p->flags&AUX_MEDIA_ENC_QP_DELTA){
+		uint32_t qp[3];
+		for(unsigned i=0;i<3;i++)qp[i]=(uint32_t)((int64_t)d->qp[i]+p->qp_delta);
+		if((r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_FRAME_QP,qp,3)))return r;
+	}
+	if(p->flags&AUX_MEDIA_ENC_LTR_USE&&(r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_LTR_USE,&p->ltr_use,1)))
+		return r;
+	if(p->flags&AUX_MEDIA_ENC_LTR_MARK&&(r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_LTR_MARK,&p->ltr_mark,1)))
+		return r;
+	if(key&&(r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_REQUEST_KEYFRAME,NULL,0)))return r;
+	return 0;
+}
+
+static int enc_params_locked(vcodec_dec*d,media_job*job){
+	aux_media_enc_frame p;
+	bool key;
+	int r=enc_params_check(d,job,&p,&key);
+	return r?r:enc_params_apply(d,&p,key);
 }
 
 /*

@@ -40,6 +40,8 @@ typedef struct vcodec_fakefw_stats{
 	unsigned dma_after_unmap;	/* buffers handed back after the host unmapped them */
 	unsigned maps,unmaps,bad_unmaps,maps_read_only,maps_write_only;
 	unsigned allocs,frees;
+	/* Encoder long-term references: marks and uses taken, and those past the count the session set. */
+	unsigned ltr_marks,ltr_uses,bad_ltr;
 }vcodec_fakefw_stats;
 
 typedef struct vcodec_fakefw vcodec_fakefw;

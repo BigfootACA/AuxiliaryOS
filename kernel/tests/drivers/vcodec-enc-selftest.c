@@ -191,7 +191,7 @@ static int submit_raw(harness*h,uint8_t opcode,uint16_t slot0,uint16_t slot1,uin
 		sqe.param_offset=h->param_at;
 		sqe.param_size=(uint32_t)size;
 		memcpy((uint8_t*)s->param+h->param_at,block,size);
-		h->param_at=(h->param_at+64U)%4096U;
+		h->param_at=(h->param_at+256U)%4096U;
 	}
 	*user=sqe.user_data;
 	memcpy((uint8_t*)s->sq+(uint64_t)(tail&(s->hdr->sq_entries-1))*AUX_MEDIA_SQE_SIZE,&sqe,sizeof(sqe));
@@ -240,6 +240,8 @@ static const char*want_codec="h264",*want_profile="high",*want_level="4.1";
 /* Its rate control, and rc.qp {i,p,b,min,max}: a negative value is left out, NULL no qp at all. */
 static const char*want_rc="vbr";
 static const int*want_qp;
+/* ltr {count}, when not negative. */
+static int want_ltr=-1;
 
 static bool create_session(harness*h,const char*fourcc){
 	static uint8_t reply[1024];
@@ -264,6 +266,12 @@ static bool create_session(harness*h,const char*fourcc){
 	ipcbus_write_key(&w,"num");ipcbus_write_int(&w,30);
 	ipcbus_write_key(&w,"den");ipcbus_write_int(&w,1);
 	ipcbus_write_map_end(&w);
+	if(want_ltr>=0){
+		ipcbus_write_key(&w,"ltr");
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"count");ipcbus_write_int(&w,want_ltr);
+		ipcbus_write_map_end(&w);
+	}
 	ipcbus_write_key(&w,"gop");
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"length");ipcbus_write_int(&w,30);
@@ -539,11 +547,15 @@ static void format_tests(void){
 		if(strcmp(rows[i].direction,"encode"))continue;
 		if(rows[i].nraw!=1||strcmp(rows[i].raw[0].fourcc,"NV12"))nv12_only=false;
 		for(const char*const*p=rows[i].profiles;p&&*p;p++)if(!strcmp(*p,"main10"))no_main10=false;
-		if(!rows[i].features||strcmp(rows[i].features[0],"dynamic-bitrate")||strcmp(rows[i].features[1],"force-keyframe"))
+		/* What dynamic_tests() shows each generation does, and no more (params.h names them). */
+		if(!rows[i].features||strcmp(rows[i].features[0],"dynamic-bitrate")||strcmp(rows[i].features[1],"force-keyframe")||
+		   strcmp(rows[i].features[2],"dynamic-framerate")||
+		   strcmp(rows[i].features[3],g->soc->hfi==VCODEC_HFI_GEN1?"ltr":"qp-delta")||
+		   (g->soc->hfi==VCODEC_HFI_GEN1?rows[i].features[4]!=NULL:strcmp(rows[i].features[4],"ltr")||rows[i].features[5]))
 			features=false;
 	}
 	CHECK(nv12_only&&no_main10,"encode rows offer NV12 only, and no 10-bit profile");
-	CHECK(features,"encode rows offer dynamic bitrate and forced key frames");
+	CHECK(features,"encode rows offer what the encoder takes: no QP range, no regions of interest");
 	close_harness(&h);
 }
 
@@ -709,24 +721,60 @@ static void session_error_tests(void){
 	close_harness(&h);
 }
 
-/* SET_PARAMS takes exactly one encoder frame block (media design §6.9.6); anything else is refused. */
+/* One SET_PARAMS with block b of len bytes; its result. */
+static int set_params_raw(harness*h,const uint8_t*b,size_t len){
+	aux_media_cqe c[8];
+	uint64_t user;
+	unsigned n;
+	submit_raw(h,AUX_MEDIA_OP_SET_PARAMS,AUX_MEDIA_SLOT_NONE,AUX_MEDIA_SLOT_NONE,0,0,b,len,&user);
+	n=reap(h,c,ARRAY_SIZE(c),1);
+	return n==1&&by_user(c,n,user)?by_user(c,n,user)->result:-EPIPE;
+}
+
+static int set_params(harness*h,const aux_media_enc_frame*p){
+	uint8_t b[BLOCK_SIZE];
+	block_of(b,AUX_MEDIA_PARAM_ENC_FRAME,sizeof(*p),AUX_MEDIA_PARAM_VERSION,p);
+	return set_params_raw(h,b,sizeof(b));
+}
+
+#define ROI(_x,_y,_w,_h,_q) {.x=(_x),.y=(_y),.width=(_w),.height=(_h),.qp_offset=(_q)}
+
+/* SET_PARAMS takes exactly one encoder frame block (media design §6.9.6, params.h); anything else is refused. */
 static void param_tests(void){
-	static const struct{uint16_t type,size,version;uint32_t flags,bitrate;size_t len;const char*what;}bad[]={
-		{AUX_MEDIA_PARAM_H264_SPS,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,AUX_MEDIA_ENC_BITRATE,1000000,BLOCK_SIZE,
-			"a block of another type"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,4,AUX_MEDIA_PARAM_VERSION,AUX_MEDIA_ENC_BITRATE,1000000,BLOCK_SIZE,
-			"a size that is not the payload's"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),2,AUX_MEDIA_ENC_BITRATE,1000000,BLOCK_SIZE,"another version"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,0x80,1000000,BLOCK_SIZE,"an unknown flag"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,AUX_MEDIA_ENC_BITRATE,1000000,BLOCK_SIZE-4,
-			"a block cut short"},
-		/* A field whose flag is clear is zero; a bitrate of 0 never means "keep". */
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,AUX_MEDIA_ENC_KEYFRAME,1000000,BLOCK_SIZE,
-			"a bitrate without its flag"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,0,1000000,BLOCK_SIZE,
-			"a bitrate with no flag at all"},
-		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,AUX_MEDIA_ENC_BITRATE,0,BLOCK_SIZE,
-			"a zero bitrate with its flag"},
+	static const struct{uint16_t type,size,version;size_t len;const char*what;}bad_hdr[]={
+		{AUX_MEDIA_PARAM_H264_SPS,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,BLOCK_SIZE,"a block of another type"},
+		{AUX_MEDIA_PARAM_ENC_FRAME,8,AUX_MEDIA_PARAM_VERSION,BLOCK_SIZE,"a size that is not the payload's"},
+		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),2,BLOCK_SIZE,"another version"},
+		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,BLOCK_SIZE-4,"a block cut short"},
+		{AUX_MEDIA_PARAM_ENC_FRAME,sizeof(aux_media_enc_frame),AUX_MEDIA_PARAM_VERSION,sizeof(aux_media_param)+8,
+			"the old two-word block"},
+	};
+	static const struct{aux_media_enc_frame p;const char*what;}bad[]={
+		{{.flags=0x100,.bitrate=1000000},"an unknown flag"},
+		/* A field whose flag is clear is zero; 0 never means "keep". */
+		{{.flags=AUX_MEDIA_ENC_KEYFRAME,.bitrate=1000000},"a bitrate without its flag"},
+		{{.bitrate=1000000},"a bitrate with no flag at all"},
+		{{.flags=AUX_MEDIA_ENC_BITRATE},"a zero bitrate with its flag"},
+		{{.framerate_num=30,.framerate_den=1},"a frame rate without its flag"},
+		{{.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=30},"a frame rate of zero denominator"},
+		{{.flags=AUX_MEDIA_ENC_FRAMERATE},"a zero frame rate"},
+		{{.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=481,.framerate_den=1},"a frame rate past 480"},
+		{{.qp_delta=-2},"a QP delta without its flag"},
+		{{.flags=AUX_MEDIA_ENC_QP_DELTA,.qp_delta=30},"a QP delta past QP 51"},
+		{{.qp_min=10,.qp_max=40},"a QP range without its flag"},
+		{{.flags=AUX_MEDIA_ENC_QP_RANGE,.qp_min=40,.qp_max=10},"a QP range upside down"},
+		{{.flags=AUX_MEDIA_ENC_QP_RANGE,.qp_min=0,.qp_max=10},"a QP range from 0"},
+		{{.ltr_mark=1},"an LTR mark without its flag"},
+		{{.ltr_use=1},"an LTR use without its flag"},
+		{{.flags=AUX_MEDIA_ENC_LTR_USE},"an LTR use of no reference"},
+		{{.roi_count=1,.roi={ROI(0,0,16,16,-4)}},"a region count without its flag"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=AUX_MEDIA_ENC_ROI_MAX+1},"more regions than the block holds"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=1,.roi={ROI(WIDTH-8,0,16,16,-4)}},"a region past the frame"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=1,.roi={ROI(0,0,0,16,-4)}},"an empty region"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=1,.roi={ROI(0,0,16,16,52)}},"a region QP offset past 51"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=1,.roi={ROI(0,0,16,16,-4),ROI(0,0,16,16,-4)}},"a region past the count"},
+		{{.flags=AUX_MEDIA_ENC_ROI,.roi_count=1,.roi={{.width=16,.height=16,.reserved=1}}},"a region's reserved field"},
+		{{.flags=AUX_MEDIA_ENC_KEYFRAME,.reserved={0,1}},"a reserved word"},
 	};
 	harness h;
 	aux_media_cqe c[8];
@@ -735,22 +783,130 @@ static void param_tests(void){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for parameter blocks");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	sets=vcodec_fakefw_count(h.fw);
-	for(size_t i=0;i<ARRAY_SIZE(bad);i++){
+	for(size_t i=0;i<ARRAY_SIZE(bad_hdr);i++){
 		uint8_t b[BLOCK_SIZE];
-		const aux_media_enc_frame p={.flags=bad[i].flags,.bitrate=bad[i].bitrate};
-		block_of(b,bad[i].type,bad[i].size,bad[i].version,&p);
-		submit_raw(&h,AUX_MEDIA_OP_SET_PARAMS,AUX_MEDIA_SLOT_NONE,AUX_MEDIA_SLOT_NONE,0,0,b,bad[i].len,&user);
-		n=reap(&h,c,ARRAY_SIZE(c),1);
-		CHECK(n==1&&by_user(c,n,user)&&by_user(c,n,user)->result==-EINVAL,bad[i].what);
+		const aux_media_enc_frame p={.flags=AUX_MEDIA_ENC_BITRATE,.bitrate=1000000};
+		block_of(b,bad_hdr[i].type,bad_hdr[i].size,bad_hdr[i].version,&p);
+		CHECK(set_params_raw(&h,b,bad_hdr[i].len)==-EINVAL,bad_hdr[i].what);
 	}
+	for(size_t i=0;i<ARRAY_SIZE(bad);i++)CHECK(set_params(&h,&bad[i].p)==-EINVAL,bad[i].what);
 	CHECK(vcodec_fakefw_count(h.fw)==sets,"and none of them reaches the firmware");
+	/* Well formed, but what this session or firmware cannot do; nothing of the block goes, the frame rate neither. */
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_FRAMERATE|AUX_MEDIA_ENC_ROI,.framerate_num=25,
+		.framerate_den=1,.roi_count=1,.roi={ROI(0,0,64,64,-6)}})==-ENOTSUP,"regions of interest are not supported");
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_RANGE,.qp_min=10,.qp_max=40})==-ENOTSUP,
+		"a QP range after the start is not supported");
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_DELTA,.qp_delta=-2})==-ENOTSUP,
+		"a QP delta while rate control picks the QPs is not supported");
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_LTR_MARK})==-ENOTSUP,
+		"a long-term reference the session did not ask for is not supported");
+	CHECK(vcodec_fakefw_count(h.fw)==sets,"nor do they reach the firmware");
 	/* The same block with an ENCODE: the frame is refused with it, never given. */
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),AUX_MEDIA_SLOT_NONE,0,1000,
 		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_KEYFRAME,.bitrate=1000000},&user);
 	n=reap(&h,c,ARRAY_SIZE(c),1);
 	CHECK(n==1&&by_user(c,n,user)&&by_user(c,n,user)->result==-EINVAL&&vcodec_fakefw_count(h.fw)==sets,
 		"an ENCODE whose block has a bitrate without its flag is refused before the firmware sees it");
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),AUX_MEDIA_SLOT_NONE,0,1000,
+		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_ROI},&user);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&by_user(c,n,user)&&by_user(c,n,user)->result==-ENOTSUP&&vcodec_fakefw_count(h.fw)==sets,
+		"an ENCODE asking for what the encoder cannot do is refused before the firmware sees it");
 	close_harness(&h);
+}
+
+/*
+ * The dynamic parameters each generation takes, as the firmware gets them:
+ * frame rate and bitrate on both; long-term references marked and used,
+ * within the count Config asked for; gen2 moves constant QPs by a delta
+ * from Config's, gen1 sets QPs before the start only.
+ */
+static void dynamic_tests(void){
+	static const int qp[]={30,32,34,-1,-1};
+	static const struct{const char*mode;bool gen2;}ltr_rc[]={{"cbr",true},{"cqp",true},{"vbr",false},{"cq",false}};
+	bool gen1=g->soc->hfi==VCODEC_HFI_GEN1;
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t bs,frame;
+	const aux_media_cqe*e;
+	uint32_t v=0;
+	unsigned n;
+	/* CBR: gen2 keeps long-term references only there or without rate control. */
+	want_ltr=2;
+	want_rc="cbr";
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for dynamic parameters");close_harness(&h);goto out;}
+	CHECK(!configure(&h),"configure two long-term references");
+	CHECK(fw_sent(&h,gen1?HFI1_PROPERTY_PARAM_VENC_LTRMODE:HFI2_PROP_LTR_COUNT,&v)==1&&v==(gen1?HFI1_LTR_MODE_MANUAL:2U),
+		"the long-term references are set up");
+	CHECK(!set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=25,.framerate_den=1})&&
+		fw_sent(&h,gen1?HFI1_PROPERTY_CONFIG_FRAME_RATE:HFI2_PROP_FRAME_RATE,&v)==2&&v==(gen1?HFI1_BUFFER_OUTPUT:25U<<16),
+		"SET_PARAMS moves the frame rate");
+	CHECK(!set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=30000,.framerate_den=1001})&&
+		(gen1||(fw_sent(&h,HFI2_PROP_FRAME_RATE,&v)==3&&v==(uint32_t)((30000ULL<<16)/1001U))),"and to a fraction, in Q16");
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_LTR_MARK,.ltr_mark=2})==-EINVAL&&
+		set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_LTR_USE,.ltr_use=4})==-EINVAL,
+		"a long-term reference past the count is refused");
+	/* Mark reference 1 with a frame, then code one that uses it only. */
+	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),AUX_MEDIA_SLOT_NONE,0,1000,
+		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_LTR_MARK,.ltr_mark=1},&frame);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK(by_user(c,n,frame)&&!by_user(c,n,frame)->result&&(e=by_user(c,n,bs))&&(e->flags&AUX_CQE_FRAME),
+		"a frame marked as a long-term reference codes");
+	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,1,0,&bs);
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),AUX_MEDIA_SLOT_NONE,0,2000,
+		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_LTR_USE|AUX_MEDIA_ENC_BITRATE,.ltr_use=2,.bitrate=3000000},&frame);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK(by_user(c,n,frame)&&!by_user(c,n,frame)->result&&by_user(c,n,bs),"and one using only it");
+	CHECK(vcodec_fakefw_get_stats(h.fw).ltr_marks==1&&vcodec_fakefw_get_stats(h.fw).ltr_uses==1&&
+		!vcodec_fakefw_get_stats(h.fw).bad_ltr&&
+		fw_sent(&h,gen1?HFI1_PROPERTY_CONFIG_VENC_MARKLTRFRAME:HFI2_PROP_LTR_MARK,&v)==1&&v==1&&
+		fw_sent(&h,gen1?HFI1_PROPERTY_CONFIG_VENC_USELTRFRAME:HFI2_PROP_LTR_USE,&v)==1&&v==2&&
+		fw_sent(&h,g->bitrate,&v)==2&&v==3000000,"the firmware got the mark, the use and the bitrate, each once");
+	close_harness(&h);
+	/* Constant QP: the delta moves Config's QPs, 0 back to them; gen1 cannot. */
+	want_ltr=-1;
+	want_rc="cqp";
+	want_qp=qp;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a constant-QP session");close_harness(&h);goto out;}
+	CHECK(!configure(&h),"configure constant QPs");
+	if(gen1){
+		CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_DELTA,.qp_delta=-4})==-ENOTSUP&&
+			fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,NULL)==1,"HFI 4xx moves no QP after the start");
+	}else{
+		CHECK(!set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_DELTA,.qp_delta=-4})&&
+			fw_sent(&h,HFI2_PROP_QP_PACKED,&v)==2&&v==(PACK3(26,28,30)|7U<<24),"a QP delta moves every frame QP");
+		CHECK(!set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_DELTA})&&
+			fw_sent(&h,HFI2_PROP_QP_PACKED,&v)==3&&v==(PACK3(30,32,34)|7U<<24),"a delta of 0 is back to Config's QPs");
+		CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_QP_DELTA,.qp_delta=-30})==-EINVAL,
+			"a delta below QP 1 is refused");
+	}
+	CHECK(set_params(&h,&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_BITRATE,.bitrate=1000000})==-ENOTSUP,
+		"no bitrate to move without rate control");
+	close_harness(&h);
+	/* Config: more long-term references than the generation keeps. */
+	want_qp=NULL;
+	want_rc="cbr";
+	want_ltr=(int)(gen1?VCODEC_LTR_MAX_GEN1:VCODEC_LTR_MAX_GEN2)+1;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session with too many references");close_harness(&h);goto out;}
+	CHECK(configure(&h)==ENOTSUP,"more long-term references than the firmware keeps are not supported");
+	close_harness(&h);
+	/* Iris keeps them under CBR and constant QP only (iris_set_ltr_count_gen2); HFI 4xx under any. */
+	want_ltr=1;
+	for(size_t i=0;i<ARRAY_SIZE(ltr_rc);i++){
+		char what[96];
+		bool ok=gen1||ltr_rc[i].gen2;
+		want_rc=ltr_rc[i].mode;
+		snprintf(what,sizeof(what),"a long-term reference under %s is %s",ltr_rc[i].mode,ok?"taken":"not supported");
+		if(!open_harness(&h,"NV12")){CHECK(false,"open a session with a reference");close_harness(&h);goto out;}
+		CHECK(ok?!configure(&h)&&fw_sent(&h,gen1?HFI1_PROPERTY_PARAM_VENC_LTRMODE:HFI2_PROP_LTR_COUNT,NULL)==1:
+			configure(&h)==ENOTSUP&&!fw_sent(&h,HFI2_PROP_LTR_COUNT,NULL),what);
+		close_harness(&h);
+	}
+out:
+	want_ltr=-1;
+	want_rc="vbr";
+	want_qp=NULL;
 }
 
 /* Profile and level as the capability row offers them: gen2 H.264 to 6.0, gen1 to 5.2; "5.0" is "5". */
@@ -985,6 +1141,7 @@ static int vcodec_enc_selftest(void){
 		session_tests();
 		setup_tests();
 		param_tests();
+		dynamic_tests();
 		level_tests();
 		bad_event_tests(false);
 		bad_event_tests(true);
