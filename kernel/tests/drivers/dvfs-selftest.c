@@ -1005,6 +1005,7 @@ static int fast_set(cpufreq_domain*d,unsigned index){
 
 static unsigned event_index;
 static task*event_caller;
+static wait_queue event_floor_wait=wait_queue_initiator("dvfs-event-floor");
 
 static int event_get(cpufreq_domain*d,unsigned*index){
 	(void)d;
@@ -1022,6 +1023,7 @@ static int event_fast_switch(cpufreq_domain*d,unsigned index){
 	(void)d;
 	__atomic_store_n(&event_caller,task_current(),__ATOMIC_RELEASE);
 	__atomic_store_n(&event_index,index,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&event_floor_wait);
 	return 0;
 }
 
@@ -1094,9 +1096,13 @@ static void fast_idle_event_test(void){
 		check(!cpufreq_domain_set_opp(domain,1),
 			"raise the fast-switch domain before its idle event");
 		cpufreq_sched_idle(offline);
-		check(!__atomic_load_n(&event_index,__ATOMIC_ACQUIRE)&&
-			__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)==self,
-			"an idle event lowers the fast-switch domain before deferred work");
+		check(__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)!=self,
+			"an idle event keeps the frequency up for the next short burst");
+		int wait=wait_event_timeout(
+			&event_floor_wait,!__atomic_load_n(&event_index,__ATOMIC_ACQUIRE),
+			selftest_wait_budget());
+		check(!wait&&__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)!=self,
+			"deferred work lowers the fast-switch domain after an idle event");
 		check(!cpufreq_domain_unregister(domain),"unregister the idle event domain");
 	}
 	offline->index=saved_index;

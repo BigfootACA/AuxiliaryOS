@@ -88,11 +88,10 @@ unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
 
 static uint64_t sugov_frequency(cpufreq_policy*p){
 	unsigned util=0;
-	uint64_t frequency=p->domain->opps[p->domain->current_opp].frequency_hz;
 	for(size_t i=0;i<p->domain->cpu_count;i++)
 		util=MAX(util,p->domain->samples[i].util);
-	/* Hardware readback in cur must not reset the selected OPP's headroom. */
-	return dvfs_scale(frequency+frequency/4,util,1024);
+	/* Scale busy-time utilisation against max frequency with headroom to ramp. */
+	return dvfs_scale(p->max+p->max/4,util,1024);
 }
 
 static int sugov_limits(cpufreq_policy*p){
@@ -229,21 +228,13 @@ void cpufreq_sched_update(cpu*processor){
 
 void cpufreq_sched_idle(cpu*processor){
 	cpufreq_domain*d=cpufreq_domain_acquire_cpu(processor);
-	uintn_t flags;
 	if(!d)return;
-	flags=irq_save();
+	/* Not lowered here: the next short burst must find the frequency still up. */
 	if(__atomic_load_n(&d->policy_idle_needed,__ATOMIC_ACQUIRE)&&
-		sugov_domain_idle(d,NULL)){
-		/* Lower now; publishing to IPCBUS still needs task context. */
-		if(!mutex_trylock(&d->lock)){
-			if(d->policy_live)sugov_apply_idle(d);
-			mutex_unlock(&d->lock);
-		}
-		if(!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
-			(void)schedule_delayed_work(&d->policy_work,0);
-	}
+		sugov_domain_idle(d,NULL)&&
+		!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
+		(void)schedule_delayed_work(&d->policy_work,50);
 	cpufreq_domain_release_cpu(d);
-	irq_restore(flags);
 }
 
 static int set_governor(cpufreq_domain*d,const char*name){
