@@ -14,17 +14,7 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/sections.h>
 #include<kernel/soc/firmware/psci.h>
-
-static const char*panic_psci_method(void){
-	const char*method;
-	int node,length;
-	if(unlikely(!fdt_address||fdt_check_header(fdt_address)!=0))return NULL;
-	if((node=fdt_path_offset(fdt_address,"/psci"))<0)return NULL;
-	method=fdt_getprop(fdt_address,node,"method",&length);
-	if(!method||length<4)return NULL;
-	if(!strcmp(method,"smc")||!strcmp(method,"hvc"))return method;
-	return NULL;
-}
+#include<psci-reset.h>
 
 bool arch_panic_counter_get(uint64_t*frequency){
 	uint64_t value=arm_read_cntfrq();
@@ -54,11 +44,11 @@ uint64_t arch_panic_counter_read(void){
 }
 
 bool arch_reset_fallback_supported(void){
-	return panic_psci_method()!=NULL;
+	return panic_psci_method(fdt_address)!=NULL;
 }
 
 bool arch_reset_fallback(void){
-	const char*method=panic_psci_method();
+	const char*method=panic_psci_method(fdt_address);
 	arm_smccc_res result;
 	if(!method)return false;
 	log_emerg("request PSCI SYSTEM_RESET via %s",method);

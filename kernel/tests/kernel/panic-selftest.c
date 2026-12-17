@@ -9,6 +9,9 @@
 #include<kernel/core/reboot.h>
 #include<kernel/tests/selftest.h>
 #include"../../kernel/panic-private.h"
+#ifdef __aarch64__
+#include<psci-reset.h>
+#endif
 
 static unsigned passed,failed;
 
@@ -17,6 +20,55 @@ static bool check(bool success,const char*description){
 	else failed++,log_error("FAIL: %s",description);
 	return success;
 }
+
+#ifdef __aarch64__
+/* QEMU can inject a root PSCI node into a supplied DTB. Use a private tree. */
+static void check_psci_method(void){
+	uint64_t tree[128]={0};
+	int bus,node,error;
+	const char*method;
+	check(!panic_psci_method(NULL),"ignore a missing device tree");
+	check(!panic_psci_method(tree),"ignore an invalid FDT header");
+	error=fdt_create_empty_tree(tree,sizeof(tree));
+	if(!check(!error,"create PSCI fixture"))return;
+	bus=fdt_add_subnode(tree,0,"soc");
+	if(!check(bus>=0,"create PSCI parent bus"))return;
+	node=fdt_add_subnode(tree,bus,"psci");
+	if(!check(node>=0,"create nested PSCI node"))return;
+	error=fdt_setprop_string(tree,node,"compatible","arm,psci-1.0");
+	if(!check(!error,"set nested PSCI binding"))return;
+	error=fdt_setprop_string(tree,node,"method","smc");
+	if(!check(!error,"set SMC conduit"))return;
+	method=panic_psci_method(tree);
+	check(method&&!strcmp(method,"smc"),"find /soc/psci");
+	error=fdt_setprop_string(tree,node,"method","bad");
+	if(!check(!error,"set invalid method"))return;
+	check(!panic_psci_method(tree),"reject unknown PSCI method");
+	error=fdt_setprop_string(tree,node,"method","hvc");
+	if(!check(!error,"set HVC conduit"))return;
+	error=fdt_setprop_string(tree,node,"compatible","arm,psci-0.1");
+	if(!check(!error,"set legacy PSCI binding"))return;
+	check(!panic_psci_method(tree),"PSCI 0.1 has no standard SYSTEM_RESET");
+	error=fdt_setprop_string(tree,node,"compatible","arm,psci-0.2");
+	if(!check(!error,"set PSCI 0.2 binding"))return;
+	method=panic_psci_method(tree);
+	check(method&&!strcmp(method,"hvc"),"find HVC reset conduit");
+
+	/* libfdt inserts the new root child before the existing bus. */
+	node=fdt_add_subnode(tree,0,"psci");
+	if(!check(node>=0,"create root PSCI node"))return;
+	error=fdt_setprop_string(tree,node,"compatible","arm,psci-0.2");
+	if(!check(!error,"set root PSCI binding"))return;
+	error=fdt_setprop_string(tree,node,"method","smc");
+	if(!check(!error,"set root SMC conduit"))return;
+	method=panic_psci_method(tree);
+	check(method&&!strcmp(method,"smc"),"find /psci first");
+	error=fdt_setprop_string(tree,node,"status","disabled");
+	if(!check(!error,"disable first PSCI node"))return;
+	method=panic_psci_method(tree);
+	check(method&&!strcmp(method,"hvc"),"skip disabled node and find enabled sibling bus");
+}
+#endif
 
 static uint64_t fake_counter;
 
@@ -67,6 +119,7 @@ static int panic_selftest(void){
 	);
 #ifdef __aarch64__
 	uint64_t frequency=0,cycles;
+	check_psci_method();
 	check(
 		arch_panic_counter_get(&frequency)&&frequency,
 		"the architecture counter works before any clocksource"

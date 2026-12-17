@@ -1,3 +1,4 @@
+#include<kernel/soc/firmware/psci-dt.h>
 #ifdef ACPI_DT_HOST
 #include<kernel/firmware/acpi-dt.h>
 #else
@@ -155,9 +156,9 @@ static int psci_probe(device*dev){
 static of_match psci_of_match[]={
 	OF_MATCH("arm,psci",&psci_0_1),
 	OF_MATCH("arm,psci-0.1",&psci_0_1),
-	OF_MATCH("arm,psci-0.2",&psci_0_2),
-	OF_MATCH("arm,psci-1.0",&psci_1_0),
-	OF_MATCH("arm,psci-1.1",&psci_1_0),
+#define PSCI_DEVICE_MATCH(name,version) OF_MATCH(name,&version),
+	PSCI_RESET_DT_MATCHES(PSCI_DEVICE_MATCH)
+#undef PSCI_DEVICE_MATCH
 	{NULL,NULL},
 };
 
