@@ -77,9 +77,9 @@ static bool compositor_axis_clip(
 	return true;
 }
 
-/* Crops are supported in this phase; scaling remains a deliberate fallback. */
-static int compositor_geometry(const display_layer_view *layer,
-			       display_layer_geometry *geometry)
+/* Normalizes layer geometry while permitting scaled destinations for GPU composition. */
+static int compositor_geometry_normalized(const display_layer_view *layer,
+					  display_layer_geometry *geometry)
 {
 	if (!layer || !geometry)
 		return EINVAL;
@@ -87,8 +87,24 @@ static int compositor_geometry(const display_layer_view *layer,
 	if (display_layer_geometry_normalize(geometry, layer->info.width,
 			layer->info.height))
 		return EINVAL;
-	if (geometry->source_width != geometry->destination_width ||
-		geometry->source_height != geometry->destination_height)
+	return 0;
+}
+
+static bool compositor_geometry_scaled(const display_layer_geometry *geometry)
+{
+	return geometry &&
+		(geometry->source_width != geometry->destination_width ||
+		 geometry->source_height != geometry->destination_height);
+}
+
+/* Crops are supported on CPU fallback; scaling uses the GPU path. */
+static int compositor_geometry(const display_layer_view *layer,
+			       display_layer_geometry *geometry)
+{
+	int r = compositor_geometry_normalized(layer, geometry);
+	if (r)
+		return r;
+	if (compositor_geometry_scaled(geometry))
 		return ENOTSUP;
 	return 0;
 }
@@ -136,7 +152,7 @@ static bool compositor_layer_dest(
 	display_layer_geometry geometry;
 	if(!layer||!layer->info.state.visible||!layer->info.state.opacity||!layer->buffer)
 		return false;
-	if (compositor_geometry(layer, &geometry))
+	if(compositor_geometry_normalized(layer,&geometry))
 		return false;
 	if(!compositor_axis_clip(
 		layer->info.state.x,geometry.destination_width,output->width,
@@ -288,8 +304,9 @@ static bool compositor_layer_cover(
 	uint64_t bottom,strip;
 	display_layer_geometry geometry;
 	if(!compositor_layer_dest(output,layer,clip,cover))return false;
-	if (compositor_geometry(layer, &geometry))
+	if(compositor_geometry_normalized(layer,&geometry))
 		return false;
+	if(compositor_geometry_scaled(&geometry))return false;
 	if(!layer->info.state.corner_radius)return true;
 	strip=layer->info.state.corner_radius;
 	bottom=(uint64_t)layer->info.state.y+geometry.destination_height;
@@ -303,11 +320,44 @@ static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const
 	gfx_bo*source,gfx_bo*destination,bool copy,gfx2d_op*op){
 	uint64_t sx,sy,dx,dy,w,h;
 	display_layer_geometry geometry;
-	if(compositor_geometry(layer, &geometry))return false;
+	if(compositor_geometry_normalized(layer,&geometry))return false;
 	if(!compositor_axis_clip(layer->info.state.x,geometry.destination_width,output->width,
 		clip->s.x,clip->d.x,&sx,&dx,&w)||
 		!compositor_axis_clip(layer->info.state.y,geometry.destination_height,output->height,
 		clip->s.y,clip->d.y,&sy,&dy,&h))return false;
+	if(compositor_geometry_scaled(&geometry)){
+		int64_t mx,my,tx,ty;
+		uint32_t flags=GFX2D_SRC_STRAIGHT;
+		if(source->format!=FORMAT_BGRA8888||destination->format!=FORMAT_BGRA8888)
+			return false;
+		if(!geometry.destination_width||!geometry.destination_height)return false;
+		mx=((int64_t)geometry.source_width<<16)/(int64_t)geometry.destination_width;
+		my=((int64_t)geometry.source_height<<16)/(int64_t)geometry.destination_height;
+		tx=((int64_t)geometry.source_x<<16)-layer->info.state.x*mx;
+		ty=((int64_t)geometry.source_y<<16)-layer->info.state.y*my;
+		if(mx<INT32_MIN||mx>INT32_MAX||my<INT32_MIN||my>INT32_MAX||
+			tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX)
+			return false;
+		if((layer->info.state.opaque&&!layer->info.state.corner_radius)||
+			!compositor_format_has_alpha(source->format))flags=0U;
+		*op=(gfx2d_op){
+			.src=source,
+			.dst=destination,
+			.cmd={
+				.op=GFX2D_AFFINE,
+				.from={geometry.source_x,geometry.source_y,
+					geometry.source_width,geometry.source_height},
+				.to={(uint32_t)dx,(uint32_t)dy,(uint32_t)w,(uint32_t)h},
+				.alpha=layer->info.state.opacity,
+				.flags=flags,
+			},
+		};
+		op->cmd.paint.matrix[0]=(int32_t)mx;
+		op->cmd.paint.matrix[2]=(int32_t)tx;
+		op->cmd.paint.matrix[4]=(int32_t)my;
+		op->cmd.paint.matrix[5]=(int32_t)ty;
+		return true;
+	}
 	sx+=geometry.source_x;
 	sy+=geometry.source_y;
 	*op=(gfx2d_op){.src=source,.dst=destination,.cmd={
@@ -390,7 +440,10 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 		area dest,cover,vis[16];
 		size_t vis_count=1;
 		bool opaque=compositor_layer_opaque(layer);
+		bool scaled=false;
 		if(!compositor_layer_dest(output,layer,clip,&dest))continue;
+		if(compositor_geometry_normalized(layer,&geometry))goto out;
+		scaled=compositor_geometry_scaled(&geometry);
 		vis[0]=dest;
 		for(size_t j=i+1;clear&&j<count&&vis_count;j++)if(compositor_layer_opaque(&layers[j])&&
 			compositor_layer_cover(output,&layers[j],clip,&cover))
@@ -409,25 +462,28 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 				gfx_bo_alias(layer->bo,destination))goto out;
 			bo=layer->bo;
 		}
-		size_t max_new=vis_count*(opaque&&layer->info.state.corner_radius?2U:1U);
+		size_t max_new=vis_count*(!scaled&&opaque&&layer->info.state.corner_radius?2U:1U);
 		if(used+max_new>ops_cap){
 			vis[0]=dest;
 			vis_count=1;
-			max_new=opaque&&layer->info.state.corner_radius?2U:1U;
+			max_new=!scaled&&opaque&&layer->info.state.corner_radius?2U:1U;
 			if(used+max_new>ops_cap)goto out;
 		}
 		for(size_t v=0;v<vis_count;v++){
 			area sub=vis[v];
-			if(opaque&&layer->info.state.corner_radius){
+			if(!scaled&&opaque&&layer->info.state.corner_radius){
 				uint64_t edge;
 				area body=sub,strip=sub;
-				if(compositor_geometry(layer,&geometry))goto out;
 				edge=(uint64_t)layer->info.state.y+geometry.destination_height;
 				edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
 				body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
 				if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,destination,true,&ops[used]))used++;
 				if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,destination,false,&ops[used]))used++;
-			}else if(compositor_gfx_op(output,layer,&sub,bo,destination,opaque,&ops[used]))used++;
+			}else if(compositor_gfx_op(output,layer,&sub,bo,destination,opaque,&ops[used])){
+				used++;
+			}else if(scaled){
+				goto out;
+			}
 		}
 	}
 	for(size_t i=0;i<used;i++)if(gfx2d_validate(&ops[i]))goto out;
@@ -558,6 +614,62 @@ static int compositor_copy_opaque(
 	return r;
 }
 
+static int compositor_blend_scaled(
+	screen*output,const display_layer_view*layer,const area*dirty,
+	const display_layer_geometry*geometry
+){
+	uint64_t rel_x,rel_y,dest_x,dest_y,width,height;
+	size_t source_bytes,output_bytes;
+	uint8_t*row_buf=NULL;
+	color source[COMPOSITOR_CHUNK_PIXELS],dest[COMPOSITOR_CHUNK_PIXELS];
+	bool has_alpha;
+	int r=0;
+	if(!compositor_axis_clip(layer->info.state.x,geometry->destination_width,output->width,
+		dirty->s.x,dirty->d.x,&rel_x,&dest_x,&width)||
+		!compositor_axis_clip(layer->info.state.y,geometry->destination_height,output->height,
+		dirty->s.y,dirty->d.y,&rel_y,&dest_y,&height))RET(0);
+	source_bytes=color_format_bytes(layer->info.format);
+	output_bytes=color_format_bytes(output->format);
+	if(unlikely(!source_bytes||!output_bytes||width>SIZE_MAX/source_bytes))RET(ENOTSUP);
+	if(!(row_buf=malloc((size_t)width*source_bytes)))RET(ENOMEM);
+	has_alpha=(!layer->info.state.opaque||layer->info.state.corner_radius)&&
+		compositor_format_has_alpha(layer->info.format);
+	for(uint64_t row=0;row<height;row++){
+		uint64_t sy=geometry->source_y+
+			((rel_y+row)*geometry->source_height)/geometry->destination_height;
+		const uint8_t*src_row=(const uint8_t*)layer->buffer+sy*layer->info.stride;
+		uint8_t*dst_row=(uint8_t*)output->buffer+(dest_y+row)*output->stride+dest_x*output_bytes;
+		for(uint64_t col=0;col<width;col++){
+			uint64_t sx=geometry->source_x+
+				((rel_x+col)*geometry->source_width)/geometry->destination_width;
+			memcpy(row_buf+(size_t)col*source_bytes,src_row+sx*source_bytes,source_bytes);
+		}
+		for(uint64_t col=0;col<width;col+=COMPOSITOR_CHUNK_PIXELS){
+			size_t count=(size_t)MIN(width-col,(uint64_t)COMPOSITOR_CHUNK_PIXELS);
+			r=color_convert(count,1,layer->info.format,row_buf+col*source_bytes,
+				FORMAT_ARGB8888,source,NULL);
+			if(r)goto out;
+			r=color_convert(count,1,output->format,dst_row+col*output_bytes,
+				FORMAT_ARGB8888,dest,NULL);
+			if(r)goto out;
+			for(size_t i=0;i<count;i++){
+				uint16_t alpha=has_alpha?source[i].alpha:255;
+				alpha=(uint16_t)((alpha*layer->info.state.opacity+127)/255);
+				dest[i].red=compositor_blend_channel(source[i].red,dest[i].red,alpha);
+				dest[i].green=compositor_blend_channel(source[i].green,dest[i].green,alpha);
+				dest[i].blue=compositor_blend_channel(source[i].blue,dest[i].blue,alpha);
+				dest[i].alpha=255;
+			}
+			r=color_convert(count,1,FORMAT_ARGB8888,dest,output->format,
+				dst_row+col*output_bytes,NULL);
+			if(r)goto out;
+		}
+	}
+out:
+	free(row_buf);
+	return r;
+}
+
 static int compositor_blend_layer(
 	screen*output,const display_layer_view*layer,const area*dirty
 ){
@@ -568,13 +680,15 @@ static int compositor_blend_layer(
 	bool has_alpha,x_visible,y_visible,overlap;
 	display_layer_geometry geometry;
 	int alpha_byte,r;
-	CHKRET(compositor_geometry(layer, &geometry));
+	CHKRET(compositor_geometry_normalized(layer,&geometry));
 	if(!layer->info.state.visible||!layer->info.state.opacity)RET(0);
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
 	if(unlikely(r||required>layer->info.buffer_size))RET(EINVAL);
 	CHKRET(gfx_bo_cpu_acquire(layer->bo));
 	CHKRET(screen_prepare_cpu_locked(output));
+	if(compositor_geometry_scaled(&geometry))
+		return compositor_blend_scaled(output,layer,dirty,&geometry);
 	if(compositor_layer_opaque(layer)){
 		area body,strip;
 		uint64_t edge;
@@ -687,7 +801,6 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 	size_t start;
 	int r;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
-	CHKRET(compositor_geometry_supported(layers,layer_count));
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);

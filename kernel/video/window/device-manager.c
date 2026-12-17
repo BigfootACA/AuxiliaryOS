@@ -718,7 +718,8 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	}
 	if(!strcmp(action,"move")){
 		uint32_t opacity=UINT8_MAX;
-		bool have_opacity=false;
+		uint32_t dst_w=0,dst_h=0;
+		bool have_opacity=false,have_scale=false;
 		if((r=window_arg_require(window_arg_int(request,"x",&x)))||
 			(r=window_arg_require(window_arg_int(request,"y",&y)))||
 			(r=window_manager_flag(request,"defer",&flag)))return r;
@@ -727,7 +728,13 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			if(opacity>UINT8_MAX)return EINVAL;
 			have_opacity=true;
 		}else if(r!=ENOENT)return r;
-		if(have_opacity)return window_move_opacity(target->win,x,y,(uint8_t)opacity,flag);
+		r=window_arg_u32(request,"width",&dst_w);
+		if(!r){
+			if((r=window_arg_require(window_arg_u32(request,"height",&dst_h))))return r;
+			have_scale=true;
+		}else if(r!=ENOENT)return r;
+		if(have_opacity||have_scale)
+			return window_transform(target->win,x,y,dst_w,dst_h,(uint8_t)opacity,flag);
 		/*
 		 * Hold this move's damage back so the paired move of a framed
 		 * window composes both rectangles at once.

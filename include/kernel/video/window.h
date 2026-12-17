@@ -123,6 +123,11 @@ extern int window_move(window*win,int64_t x,int64_t y);
 extern int window_move_deferred(window*win,int64_t x,int64_t y,bool defer);
 /* Atomically update position and opacity in one layer state transaction. */
 extern int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer);
+/* Atomically update position, scaled destination size (0 resets 1:1), and opacity. */
+extern int window_transform(
+	window*win,int64_t x,int64_t y,uint32_t width,uint32_t height,
+	uint8_t opacity,bool defer
+);
 extern int window_resize(window*win,size_t width,size_t height);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);

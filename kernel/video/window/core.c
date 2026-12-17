@@ -1018,10 +1018,14 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	return 0;
 }
 
-int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer){
+int window_transform(
+	window*win,int64_t x,int64_t y,uint32_t width,uint32_t height,
+	uint8_t opacity,bool defer
+){
 	int r;
 	unsigned spins=0;
 	bool changed=false;
+	display_layer_info info;
 	display_layer_state state;
 	window_compositor*compositor=win?win->compositor:NULL;
 	area old_area;
@@ -1031,16 +1035,28 @@ int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defe
 	for(;;){
 		r=window_begin_update(win,&compositor);
 		if(!r){
-			r=window_read_layer_state(win,&state);
+			r=display_layer_get_info(win->layer,&info);
 			if(!r){
+				display_layer_geometry geo={0};
 				bool opaque=opacity==255&&!win->input_ignore;
+				state=info.state;
+				if(width&&height&&(width!=info.width||height!=info.height)){
+					geo=(display_layer_geometry){
+						.source_width=(uint32_t)info.width,
+						.source_height=(uint32_t)info.height,
+						.destination_width=width,
+						.destination_height=height,
+					};
+				}
 				changed=state.x!=x||state.y!=y||
-					state.opacity!=opacity||state.opaque!=opaque;
+					state.opacity!=opacity||state.opaque!=opaque||
+					memcmp(&state.geometry,&geo,sizeof(geo))!=0;
 				if(changed){
 					state.x=x;
 					state.y=y;
 					state.opacity=opacity;
 					state.opaque=opaque;
+					state.geometry=geo;
 					r=display_layer_set_state(win->layer,&state);
 				}
 			}
@@ -1055,6 +1071,10 @@ int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defe
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r==ERANGE)return 0;
 	return r;
+}
+
+int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer){
+	return window_transform(win,x,y,0,0,opacity,defer);
 }
 
 int window_set_cursor(window*win,bool cursor){
