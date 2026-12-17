@@ -277,11 +277,14 @@ struct display_device{
 	struct display_endpoint*endpoint;
 	struct display_frame_clock*frame_clock;
 	struct display_present_queue*present_queue;
-	/* Two retained scanout buffers used by the native fenced compositor. */
+	/* Three retained scanout buffers used by the native fenced compositor. */
+#define DISPLAY_FENCED_SLOTS 3U
 	struct gfx2d_queue*fenced_gfx_queue;
-	struct gfx_bo*fenced_bo[2];
-	struct display_present*fenced_present[2];
-	void*fenced_snapshot_hold[2];
+	struct gfx_bo*fenced_bo[DISPLAY_FENCED_SLOTS];
+	struct display_present*fenced_present[DISPLAY_FENCED_SLOTS];
+	void*fenced_snapshot_hold[DISPLAY_FENCED_SLOTS];
+	area fenced_dirty[DISPLAY_FENCED_SLOTS];
+	bool fenced_dirty_valid[DISPLAY_FENCED_SLOTS];
 	unsigned fenced_slot;
 	uint64_t fenced_generation;
 	size_t fenced_width,fenced_height,fenced_stride;

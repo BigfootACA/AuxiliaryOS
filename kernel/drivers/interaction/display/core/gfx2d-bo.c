@@ -18,9 +18,11 @@ struct gfx_bo_reservation{
 	uint64_t offset,size;
 	page**pages;
 	size_t npages,page_offset;
+	struct gfx_bo_page_span*page_index;
+	size_t page_index_count;
 	struct gfx2d_queue*writer_queue;
 	uint64_t writer_sequence;
-	bool present_held;
+	bool present_held,exact;
 };
 
 static mutex gfx_bo_reservations_lock=mutex_initiator("gfx2d-reservations");
@@ -111,16 +113,21 @@ static void gfx_bo_index_pages(gfx_bo*bo){
 	bo->page_index_count=count;
 }
 
-static bool gfx_bo_page_index_overlap(const gfx_bo*a,const gfx_bo*b){
-	const struct gfx_bo_page_span*left=a->page_index,*right=b->page_index;
+static bool gfx_bo_spans_overlap(
+	const struct gfx_bo_page_span*left,size_t left_count,
+	const struct gfx_bo_page_span*right,size_t right_count
+){
 	size_t i=0,j=0;
-	while(i<a->page_index_count&&j<b->page_index_count){
+	if(!left||!right||!left_count||!right_count)return false;
+	if((uintptr_t)left[left_count-1U].page<(uintptr_t)right[0].page||
+		(uintptr_t)right[right_count-1U].page<(uintptr_t)left[0].page)return false;
+	while(i<left_count&&j<right_count){
 		uintptr_t l=(uintptr_t)left[i].page,r=(uintptr_t)right[j].page;
 		size_t left_end=i,right_end=j;
 		if(l<r){i++;continue;}
 		if(r<l){j++;continue;}
-		while(left_end<a->page_index_count&&left[left_end].page==left[i].page)left_end++;
-		while(right_end<b->page_index_count&&right[right_end].page==right[j].page)right_end++;
+		while(left_end<left_count&&left[left_end].page==left[i].page)left_end++;
+		while(right_end<right_count&&right[right_end].page==right[j].page)right_end++;
 		for(size_t x=i;x<left_end;x++)
 			for(size_t y=j;y<right_end;y++)
 				if(MAX(left[x].begin,right[y].begin)<MIN(left[x].end,right[y].end))return true;
@@ -129,11 +136,41 @@ static bool gfx_bo_page_index_overlap(const gfx_bo*a,const gfx_bo*b){
 	return false;
 }
 
+static bool gfx_bo_page_index_overlap(const gfx_bo*a,const gfx_bo*b){
+	return gfx_bo_spans_overlap(a->page_index,a->page_index_count,
+		b->page_index,b->page_index_count);
+}
+
+static struct gfx_bo_page_span*gfx_bo_build_spans(
+	page*const*pages,size_t npages,size_t page_offset,size_t size,size_t*out_count
+){
+	uint64_t first=page_offset,last=first+size;
+	struct gfx_bo_page_span*spans;
+	size_t count=0;
+	*out_count=0;
+	if(!pages||!npages)return NULL;
+	spans=calloc(npages,sizeof(*spans));
+	if(!spans)return NULL;
+	for(size_t i=0;i<npages;i++){
+		uint64_t start=(uint64_t)i*PAGE_SIZE;
+		uint64_t begin=MAX(first,start),end=MIN(last,start+PAGE_SIZE);
+		if(begin>=end)continue;
+		spans[count++]=(struct gfx_bo_page_span){
+			.page=pages[i],.begin=(uint32_t)(begin-start),.end=(uint32_t)(end-start),
+		};
+	}
+	gfx_bo_page_span_sort(spans,count);
+	*out_count=count;
+	return spans;
+}
+
 static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
 	dma_buffer_view*dma_owner,uint64_t offset,uint64_t size,
 	page*const*pages,size_t npages,size_t page_offset){
 	gfx_bo_reservation*reservation;
 	file*key=gfx_bo_reservation_file(memfd);
+	size_t span_count=0;
+	struct gfx_bo_page_span*spans=gfx_bo_build_spans(pages,npages,page_offset,size,&span_count);
 	mutex_lock_uninterruptible(&gfx_bo_reservations_lock);
 	for(reservation=gfx_bo_reservations;reservation;reservation=reservation->next){
 		bool match;
@@ -146,13 +183,28 @@ static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
 				reservation->offset < size + offset &&
 				offset < reservation->offset + reservation->size;
 		/* Pinned pages are the exporter contract shared by DMA and SHM. */
-		if(!match&&pages)
-			match=gfx_bo_page_ranges_overlap(
-				reservation->pages,reservation->npages,reservation->page_offset,
-				reservation->size,pages,npages,page_offset,size);
+		if(!match&&pages){
+			if(spans&&reservation->page_index)
+				match=gfx_bo_spans_overlap(reservation->page_index,
+					reservation->page_index_count,spans,span_count);
+			else
+				match=gfx_bo_page_ranges_overlap(
+					reservation->pages,reservation->npages,reservation->page_offset,
+					reservation->size,pages,npages,page_offset,size);
+		}
 		if(match){
+			bool same=dma_owner?
+				(reservation->dma_owner&&
+				 reservation->dma_owner->owner==dma_owner->owner&&
+				 reservation->size==size&&reservation->npages==npages):
+				(!reservation->dma_owner&&reservation->memfd==key&&
+				 reservation->offset==offset&&reservation->size==size&&
+				 reservation->npages==npages&&
+				 reservation->page_offset==page_offset);
+			if(!same)__atomic_store_n(&reservation->exact,false,__ATOMIC_RELEASE);
 			reservation->refs++;
 			mutex_unlock(&gfx_bo_reservations_lock);
+			free(spans);
 			return reservation;
 		}
 	}
@@ -160,18 +212,23 @@ static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
 	if(reservation){
 		spinlock_init(&reservation->lock);
 		reservation->refs = 1;
+		reservation->exact = true;
 		reservation->memfd = key;
 		reservation->dma_owner = dma_owner;
 		reservation->offset = offset;
 		reservation->size = size;
 		reservation->page_offset = page_offset;
 		reservation->npages = npages;
+		reservation->page_index = spans;
+		reservation->page_index_count = span_count;
+		spans = NULL;
 		reservation->next = gfx_bo_reservations;
 		dma_buffer_get(dma_owner);
 		if(npages){
 			reservation->pages=calloc(npages,sizeof(*reservation->pages));
 			if(!reservation->pages){
 				dma_buffer_put(dma_owner);
+				free(reservation->page_index);
 				free(reservation);
 				reservation=NULL;
 			}else memcpy(reservation->pages,pages,npages*sizeof(*pages));
@@ -179,6 +236,7 @@ static gfx_bo_reservation*gfx_bo_reservation_get(file*memfd,
 		if(reservation)gfx_bo_reservations=reservation;
 	}
 	mutex_unlock(&gfx_bo_reservations_lock);
+	free(spans);
 	return reservation;
 }
 
@@ -190,6 +248,7 @@ static void gfx_bo_reservation_put(gfx_bo_reservation*reservation){
 			if(*at==reservation){*at=reservation->next;break;}
 		mutex_unlock(&gfx_bo_reservations_lock);
 		free(reservation->pages);
+		free(reservation->page_index);
 		if(reservation->dma_owner)dma_buffer_put(reservation->dma_owner);
 		free(reservation);
 		return;
@@ -529,6 +588,10 @@ void gfx_bo_put(gfx_bo*bo){
 bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b){
 	if(!a||!b)return false;
 	if(a==b)return true;
+	if(a->reservation&&b->reservation&&a->reservation!=b->reservation&&
+		__atomic_load_n(&a->reservation->exact,__ATOMIC_ACQUIRE)&&
+		__atomic_load_n(&b->reservation->exact,__ATOMIC_ACQUIRE))
+		return false;
 	if(a->page_index&&b->page_index){
 		if(gfx_bo_page_index_overlap(a,b))return true;
 	}else if(gfx_bo_page_ranges_overlap(a->pages,a->npages,a->offset%PAGE_SIZE,

@@ -360,9 +360,11 @@ static void present_work(work_struct*work){
 			if(replaced)q->count--;
 			if(replaced_next)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
-			/* Kept on the present: this commit's own done pulse clears q->error. */
-			if(q->head&&q->head->eligible<=state.sequence&&
-				present_next_sequence(state.sequence,&q->head->eligible))q->head->exhausted=true;
+			if(q->head&&(!q->head->kernel_scene||q->head->target)&&
+				q->head->eligible<=state.sequence){
+				int next_error=present_next_sequence(state.sequence,&q->head->eligible);
+				if(next_error)q->error=next_error,q->head->exhausted=true;
+			}
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(error&&!entered){
@@ -486,15 +488,19 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	p->producer.signal=present_producer_signal;
 	r=0;
 	uint64_t eligible=0;
+	unsigned limit=kernel_scene?DISPLAY_FENCED_SLOTS:2U;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
 	else if(generation!=q->clock.generation)r=ESTALE;
 	else if(q->quarantine_next)r=EAGAIN;
 	else if(q->error&&!present_error_recovered_locked(q))r=q->error;
-	else if(q->count+q->debt>=(q->quarantine?3U:2U))r=EAGAIN;
+	/* A timed-out present keeps its own slot, so one successor can replace it. */
+	else if(q->count+q->debt>=limit+(q->quarantine?1U:0U))r=EAGAIN;
 	else if(!q->next_id||present_next_sequence(q->clock.sequence,&eligible))r=EOVERFLOW;
 	else{
-		p->id=q->next_id++,p->target=target_sequence,p->eligible=target_sequence?:eligible;
+		/* Kernel scenes rely on the display pipeline's own VSync/TE latch. */
+		p->id=q->next_id++,p->target=target_sequence;
+		p->eligible=target_sequence?:(kernel_scene?0:eligible);
 		for(display_present*at=q->head;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		for(display_present*at=q->producers;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		if(q->active&&gfx_bo_alias(q->active->bo,bo))r=EBUSY;

@@ -1896,7 +1896,9 @@ int display_output_init(
 initialize:
 	output->pipeline=pipeline,output->dev=dev,output->plane=plane,output->crtc=crtc;
 	output->dma_dev=display_output_dma_device(dev,plane);
-	output->display.dma_dev=output->dma_dev;
+	/* Fenced/client scanout buffers belong to the plane's DMA device for zero-copy bind. */
+	output->display.dma_dev=(plane&&plane->ops&&plane->ops->dma_device?
+		plane->ops->dma_device(plane):NULL)?:output->dma_dev;
 	output->encoder=encoder,output->connector=connector;
 	output->timings=owned_timings,output->modes=owned_modes;
 	output->scanout_dma=UINT64_MAX;

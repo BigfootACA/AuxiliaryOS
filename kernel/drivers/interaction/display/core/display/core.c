@@ -1690,12 +1690,17 @@ static int display_fenced_bo_alloc(display_device*display,unsigned slot,const sc
 
 static int display_fenced_prepare(display_device*display){
 	screen*scr=&display->screen;
-	if(display->fenced_gfx_queue&&display->fenced_bo[0]&&display->fenced_bo[1]&&
+	bool all_bos=true,any_bo=false;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_bo);i++){
+		if(display->fenced_bo[i])any_bo=true;
+		else all_bos=false;
+	}
+	if(display->fenced_gfx_queue&&all_bos&&
 		display->fenced_generation==scr->generation&&
 		display->fenced_width==scr->width&&display->fenced_height==scr->height&&
 		display->fenced_stride==scr->stride&&display->fenced_format==scr->format)
 		return 0;
-	if(display->fenced_gfx_queue||display->fenced_bo[0]||display->fenced_bo[1]){
+	if(display->fenced_gfx_queue||any_bo){
 		display_fenced_release_completed(display);
 		for(unsigned i=0;i<ARRAYLEN(display->fenced_present);i++)
 			if(display->fenced_present[i])return ENOTSUP;
@@ -1714,10 +1719,21 @@ static int display_fenced_prepare(display_device*display){
 		}
 	}
 	display->fenced_slot=0;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_dirty);i++){
+		display->fenced_dirty[i]=(area){{0,0},{scr->width,scr->height}};
+		display->fenced_dirty_valid[i]=true;
+	}
 	display->fenced_generation=scr->generation;
 	display->fenced_width=scr->width,display->fenced_height=scr->height;
 	display->fenced_stride=scr->stride,display->fenced_format=scr->format;
 	return 0;
+}
+
+static void display_area_union(area*dst,const area*src){
+	dst->s.x=MIN(dst->s.x,src->s.x);
+	dst->s.y=MIN(dst->s.y,src->s.y);
+	dst->d.x=MAX(dst->d.x,src->d.x);
+	dst->d.y=MAX(dst->d.y,src->d.y);
 }
 
 static int display_fenced_flush(display_device*display,
@@ -1727,11 +1743,12 @@ static int display_fenced_flush(display_device*display,
 	display_present_queue*queue;
 	display_present*present=NULL;
 	display_fence*acquire=NULL;
-	area full;
+	area full,frame_dirty,compose_dirty;
 	screen target;
 	gfx_bo*bo=NULL;
 	display_snapshot_hold*hold=NULL;
 	bool hold_installed=false;
+	bool composed_slot=false;
 	uint64_t sequence=0;
 	unsigned slot=0;
 	int r;
@@ -1751,10 +1768,22 @@ static int display_fenced_flush(display_device*display,
 	hold=calloc(1,sizeof(*hold));
 	if(!hold)return ENOMEM;
 	full=(area){{0,0},{display->screen.width,display->screen.height}};
-	r=display_gfx2d_compose_queue(display->fenced_gfx_queue,views,count,&full,bo,&sequence);
+	frame_dirty=composed?*composed:full;
+	area_fix(&frame_dirty);
+	if(frame_dirty.s.x>=full.d.x||frame_dirty.s.y>=full.d.y)frame_dirty=full;
+	else{
+		frame_dirty.d.x=MIN(frame_dirty.d.x,full.d.x);
+		frame_dirty.d.y=MIN(frame_dirty.d.y,full.d.y);
+		if(frame_dirty.s.x>=frame_dirty.d.x||frame_dirty.s.y>=frame_dirty.d.y)
+			frame_dirty=full;
+	}
+	compose_dirty=frame_dirty;
+	if(display->fenced_dirty_valid[slot])
+		display_area_union(&compose_dirty,&display->fenced_dirty[slot]);
+	r=display_gfx2d_compose_queue(display->fenced_gfx_queue,views,count,&compose_dirty,bo,&sequence);
 	if(r==ENOTSUP){
 		r=screen_init(&target,bo->cpu,bo->size,bo->width,bo->height,bo->stride,bo->format);
-		if(!r)r=display_software_compose(&target,views,count,&full);
+		if(!r)r=display_software_compose(&target,views,count,&compose_dirty);
 		if(!r){
 			acquire=display_fence_create();
 			if(!acquire)r=ENOMEM;
@@ -1765,6 +1794,7 @@ static int display_fenced_flush(display_device*display,
 		}
 	}else if(!r)r=gfx2d_queue_fence(display->fenced_gfx_queue,sequence,&acquire);
 	if(r)goto out;
+	composed_slot=true;
 	queue=display_present_queue_get_display(display);
 	if(!queue){r=errno?:ENODEV;goto out;}
 	r=display_frame_get(display->dev,&clock);
@@ -1777,11 +1807,21 @@ static int display_fenced_flush(display_device*display,
 		goto out;
 	}
 	display->fenced_present[slot]=present;
+	display->fenced_dirty_valid[slot]=false;
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_dirty);i++){
+		if(i==slot)continue;
+		if(display->fenced_dirty_valid[i])
+			display_area_union(&display->fenced_dirty[i],&frame_dirty);
+		else{
+			display->fenced_dirty[i]=frame_dirty;
+			display->fenced_dirty_valid[i]=true;
+		}
+	}
 	display->fenced_slot=(slot+1)%ARRAYLEN(display->fenced_present);
-	if(composed)*composed=full;
+	if(composed)*composed=compose_dirty;
 	if(snapshots&&*snapshots){
 		hold->display=display,hold->snapshots=*snapshots,
-			hold->count=snapshot_count,hold->composed=full;
+			hold->count=snapshot_count,hold->composed=compose_dirty;
 		atomic_set(&hold->refs,2);
 		atomic_set(&hold->released,0);
 		hold->fence=acquire;
@@ -1818,6 +1858,10 @@ static int display_fenced_flush(display_device*display,
 	present=NULL;
 	r=0;
 out:
+	if(r&&composed_slot){
+		display->fenced_dirty[slot]=full;
+		display->fenced_dirty_valid[slot]=true;
+	}
 	if(hold&&!hold_installed)free(hold);
 	if(r&&acquire)(void)display_fence_wait(acquire,-1);
 	display_fence_put(acquire);
@@ -1859,7 +1903,9 @@ static int display_fenced_destroy(display_device*display){
 			display_fence_put(rel);
 		}
 	}
-	if(had_resources||display->fenced_bo[0]||display->fenced_bo[1]){
+	for(unsigned i=0;i<ARRAYLEN(display->fenced_bo);i++)
+		if(display->fenced_bo[i])had_resources=true;
+	if(had_resources){
 		flush_workqueue(system_wq);
 		if(display->present_queue)
 			display_present_queue_flush(display->present_queue);

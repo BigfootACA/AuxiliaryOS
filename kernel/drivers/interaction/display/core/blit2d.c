@@ -333,8 +333,17 @@ int gfx2d_check_batch(const gfx2d_op*ops,size_t count){
 	for(size_t i=0;i<n;i++){
 		gfx2d_engine*e=engines[i];
 		bool supported=e->validated&&e->ops->check_op&&e->ops->batch;
-		for(size_t j=0;supported&&j<count;j++)
-			supported=!gfx_bo_alias(ops[j].src,ops[j].dst)&&gfx2d_engine_supports(e,&ops[j]);
+		const gfx_bo*last_src=NULL,*last_dst=NULL;
+		for(size_t j=0;supported&&j<count;j++){
+			bool distinct=ops[j].src&&ops[j].dst&&
+				(ops[j].src!=last_src||ops[j].dst!=last_dst);
+			if(distinct&&gfx_bo_alias(ops[j].src,ops[j].dst)){
+				supported=false;
+				break;
+			}
+			if(distinct)last_src=ops[j].src,last_dst=ops[j].dst;
+			supported=gfx2d_engine_supports(e,&ops[j]);
+		}
 		if(supported)r=0;
 		blit2d_engine_callback_put(e);
 	}
@@ -421,10 +430,14 @@ int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count){
 	bool alias=false;
 	if(!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
 	gfx2d_ops_get(ops,count);
+	const gfx_bo*last_src=NULL,*last_dst=NULL;
 	for(size_t i=0;i<count;i++){
 		int err=gfx2d_validate(&ops[i]);
 		if(err){r=err;goto out;}
-		alias|=gfx_bo_alias(ops[i].src,ops[i].dst);
+		if(ops[i].src&&ops[i].dst&&(ops[i].src!=last_src||ops[i].dst!=last_dst)){
+			if(gfx_bo_alias(ops[i].src,ops[i].dst))alias=true;
+			else last_src=ops[i].src,last_dst=ops[i].dst;
+		}
 	}
 	n=gfx2d_engines_get(engines);
 	for(size_t i=0;i<n;i++){

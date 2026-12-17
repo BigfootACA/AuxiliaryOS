@@ -322,6 +322,43 @@ static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const
 	return true;
 }
 
+static size_t compositor_subtract_rect(
+	area*rects,size_t count,size_t capacity,const area*cover
+){
+	area next[16];
+	size_t out=0;
+	if(capacity>ARRAY_SIZE(next))capacity=ARRAY_SIZE(next);
+	for(size_t i=0;i<count;i++){
+		area r=rects[i];
+		if(r.d.x<=cover->s.x||cover->d.x<=r.s.x||
+			r.d.y<=cover->s.y||cover->d.y<=r.s.y){
+			if(out>=capacity)return count;
+			next[out++]=r;
+			continue;
+		}
+		uint64_t mid_y0=MAX(r.s.y,cover->s.y);
+		uint64_t mid_y1=MIN(r.d.y,cover->d.y);
+		if(cover->s.y>r.s.y){
+			if(out>=capacity)return count;
+			next[out++]=(area){{r.s.x,r.s.y},{r.d.x,cover->s.y}};
+		}
+		if(cover->d.y<r.d.y){
+			if(out>=capacity)return count;
+			next[out++]=(area){{r.s.x,cover->d.y},{r.d.x,r.d.y}};
+		}
+		if(cover->s.x>r.s.x&&mid_y0<mid_y1){
+			if(out>=capacity)return count;
+			next[out++]=(area){{r.s.x,mid_y0},{cover->s.x,mid_y1}};
+		}
+		if(cover->d.x<r.d.x&&mid_y0<mid_y1){
+			if(out>=capacity)return count;
+			next[out++]=(area){{cover->d.x,mid_y0},{r.d.x,mid_y1}};
+		}
+	}
+	for(size_t i=0;i<out;i++)rects[i]=next[i];
+	return out;
+}
+
 static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 	const display_layer_view*layers,size_t count,const area*clip,bool clear,
 	gfx_bo*destination,uint64_t*release){
@@ -330,12 +367,14 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 	gfx_bo local_destination={.cpu=output->buffer,.size=output->buffer_size,
 		.width=output->width,.height=output->height,.stride=output->stride,
 		.format=output->format,.writable=true};
-	size_t used=0,start=SIZE_MAX;
+	size_t used=0,start=SIZE_MAX,ops_cap;
 	int r=ENOTSUP;
 	if(!destination)destination=&local_destination;
 	if(release)*release=0;
 	if(count>(GFX2D_MAX_OPS-1U)/2U||output->width>UINT32_MAX||output->height>UINT32_MAX)return ENOTSUP;
-	if(!(ops=calloc(count*2U+1U,sizeof(*ops))))return ENOMEM;
+	ops_cap=MIN((size_t)GFX2D_MAX_OPS,count*8U+1U);
+	ops=calloc(ops_cap,sizeof(*ops));
+	if(!ops)return ENOMEM;
 	if(count&&!(source=calloc(count,sizeof(*source)))){r=ENOMEM;goto out;}
 	if(clear)for(size_t i=count;i>0;i--){
 		area cover;
@@ -348,14 +387,15 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 	for(size_t i=start;i<count;i++){
 		const display_layer_view*layer=&layers[i];
 		display_layer_geometry geometry;
-		area dest,cover,body=*clip,strip=*clip;
-		bool hidden=false,opaque=compositor_layer_opaque(layer);
+		area dest,cover,vis[16];
+		size_t vis_count=1;
+		bool opaque=compositor_layer_opaque(layer);
 		if(!compositor_layer_dest(output,layer,clip,&dest))continue;
-		for(size_t j=i+1;clear&&j<count;j++)if(compositor_layer_opaque(&layers[j])&&
-			compositor_layer_cover(output,&layers[j],clip,&cover)&&compositor_area_contains(&cover,&dest)){
-			hidden=true;break;
-		}
-		if(hidden)continue;
+		vis[0]=dest;
+		for(size_t j=i+1;clear&&j<count&&vis_count;j++)if(compositor_layer_opaque(&layers[j])&&
+			compositor_layer_cover(output,&layers[j],clip,&cover))
+			vis_count=compositor_subtract_rect(vis,vis_count,ARRAY_SIZE(vis),&cover);
+		if(!vis_count)continue;
 		if(layer->info.width>UINT32_MAX||layer->info.height>UINT32_MAX||
 			compositor_buffers_overlap(layer->buffer,layer->info.buffer_size,
 				destination->cpu,destination->size))goto out;
@@ -369,15 +409,26 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 				gfx_bo_alias(layer->bo,destination))goto out;
 			bo=layer->bo;
 		}
-		if(opaque&&layer->info.state.corner_radius){
-			uint64_t edge;
-			if(compositor_geometry(layer,&geometry))goto out;
-			edge=(uint64_t)layer->info.state.y+geometry.destination_height;
-			edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
-			body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
-			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,destination,true,&ops[used]))used++;
-			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,destination,false,&ops[used]))used++;
-		}else if(compositor_gfx_op(output,layer,clip,bo,destination,opaque,&ops[used]))used++;
+		size_t max_new=vis_count*(opaque&&layer->info.state.corner_radius?2U:1U);
+		if(used+max_new>ops_cap){
+			vis[0]=dest;
+			vis_count=1;
+			max_new=opaque&&layer->info.state.corner_radius?2U:1U;
+			if(used+max_new>ops_cap)goto out;
+		}
+		for(size_t v=0;v<vis_count;v++){
+			area sub=vis[v];
+			if(opaque&&layer->info.state.corner_radius){
+				uint64_t edge;
+				area body=sub,strip=sub;
+				if(compositor_geometry(layer,&geometry))goto out;
+				edge=(uint64_t)layer->info.state.y+geometry.destination_height;
+				edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
+				body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
+				if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,destination,true,&ops[used]))used++;
+				if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,destination,false,&ops[used]))used++;
+			}else if(compositor_gfx_op(output,layer,&sub,bo,destination,opaque,&ops[used]))used++;
+		}
 	}
 	for(size_t i=0;i<used;i++)if(gfx2d_validate(&ops[i]))goto out;
 	if(!used)r=0;
