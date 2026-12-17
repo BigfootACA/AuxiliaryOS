@@ -383,6 +383,8 @@ static int shell_ime_build_controls(shell_ime*ime){
 	if(!screen){errno=EINVAL;return -1;}
 	ime->textarea=lv_textarea_create(screen);
 	if(!ime->textarea){errno=ENOMEM;return -1;}
+	lv_obj_set_style_anim_duration(ime->textarea,0,LV_PART_CURSOR);
+	lv_anim_delete(ime->textarea,NULL);
 	lv_textarea_set_one_line(ime->textarea,true);
 	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
 	ime->keyboard=lv_keyboard_create(screen);
@@ -549,6 +551,7 @@ void shell_ime_hide(shell_ime*ime){
 	ime->visible=false;
 	ime->target_window=0;
 	ime->target_birth=0;
+	if(ime->textarea)lv_anim_delete(ime->textarea,NULL);
 	if(!ime->window)return;
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,14);
 	(void)gui_window_client_restack(
