@@ -31,7 +31,9 @@ static const vcodec_queue_layout fake_layout1={
  * settings change before any frame of it; frames go out as output buffers
  * come in; a drain ends with an empty last frame; a stop or flush hands
  * every buffer back before its answer. hold keeps them all, as a firmware
- * that stalls would.
+ * that stalls would. An encoder session (vcodec_fakefw_encoder) turns each
+ * raw frame into one coded frame of enc_bytes, a key frame first and after
+ * each request, and gives the raw frame back at once.
  */
 #define FAKE_SESSIONS 4U
 #define FAKE_BUFS 64U
@@ -51,11 +53,15 @@ typedef struct fake_session{
 	uint64_t decoded[FAKE_BUFS];
 	unsigned ndecoded;
 	bool first_frame_sent;
+	bool enc,force_key;		/* an encoder; a key frame was asked for */
 }fake_session;
 
 typedef struct fake_dec{
 	bool on,hold;
 	uint32_t width,height,frame_bytes;
+	uint32_t enc_bytes,enc_out_req;	/* encoder: a coded frame; gen1: the OUTPUT size it asks for */
+	bool enc_overflow;		/* the next coded frame overflows its slot */
+	uint32_t info_next;		/* gen2: an information packet the next buffer message carries */
 	fake_session s[FAKE_SESSIONS];
 }fake_dec;
 
@@ -161,6 +167,9 @@ static void buffer2(vcodec_fakefw*fw,fake_session*s,uint32_t type,uint32_t port,
 		.timestamp=b->ts,.flags=flags};
 	check_mapped(fw,b->addr);
 	hfi2_begin(fw->out,sizeof(fw->out),s->id,++fw->header_id);
+	if(fw->dec.info_next)hfi2_append(fw->out,sizeof(fw->out),&(hfi2_packet){.type=fw->dec.info_next,
+		.flags=HFI2_FW_INFORMATION},NULL,0);
+	fw->dec.info_next=0;
 	if(picture)hfi2_append(fw->out,sizeof(fw->out),&(hfi2_packet){.type=HFI2_PROP_PICTURE_TYPE,
 		.payload_info=HFI2_PAYLOAD_U32,.port=HFI2_PORT_RAW},&picture,4);
 	hfi2_append(fw->out,sizeof(fw->out),&(hfi2_packet){.type=HFI2_CMD_BUFFER,.port=port,
@@ -219,6 +228,41 @@ static void fbd1(vcodec_fakefw*fw,fake_session*s,bool output2,const fake_buf*b,u
 	put1(fw,irq);
 }
 
+/* The encoder's compressed form: 18 words. */
+static void fbd1c(vcodec_fakefw*fw,fake_session*s,const fake_buf*b,uint32_t data,uint32_t flags,uint32_t picture,
+	uint32_t error,uint32_t*irq){
+	uint32_t*o=fw->out;
+	check_mapped(fw,b->addr);
+	memset(o,0,72);
+	o[0]=72;o[1]=HFI1_MSG_SESSION_FILL_BUFFER;o[2]=s->id;
+	o[3]=(uint32_t)(b->ts>>32);o[4]=(uint32_t)b->ts;o[5]=error;o[6]=flags;o[11]=b->size;o[12]=data;
+	o[14]=b->index;o[15]=picture;o[16]=(uint32_t)b->addr;
+	put1(fw,irq);
+}
+
+/* An output buffer back: a decoded frame, or a coded one. */
+static void out_buf(vcodec_fakefw*fw,fake_session*s,const fake_buf*b,uint32_t data,bool last,uint32_t picture,
+	uint32_t*irq){
+	bool overflow=s->enc&&data&&fw->dec.enc_overflow;
+	if(overflow)fw->dec.enc_overflow=false;
+	if(overflow&&!fw->gen1)fw->dec.info_next=HFI2_INFO_BUFFER_OVERFLOW;
+	if(fw->gen1){
+		if(s->enc)fbd1c(fw,s,b,data,last?HFI1_BUFFERFLAG_EOS:0,picture,overflow?HFI1_ERR_SESSION_ENC_OVERFLOW:0,irq);
+		else fbd1(fw,s,true,b,data,last?HFI1_BUFFERFLAG_EOS:0,picture,irq);
+	}else if(s->enc){
+		buffer2(fw,s,HFI2_BUFFER_BITSTREAM,HFI2_PORT_BITSTREAM,b,data,last?HFI2_BUF_FW_LAST:0,picture,irq);
+	}else{
+		buffer2(fw,s,HFI2_BUFFER_RAW,HFI2_PORT_RAW,b,data,last?HFI2_BUF_FW_LAST:0,picture,irq);
+	}
+}
+
+/* An input buffer back: a bitstream consumed, or a raw frame. */
+static void in_buf(vcodec_fakefw*fw,fake_session*s,const fake_buf*b,uint32_t*irq){
+	if(fw->gen1)ebd1(fw,s,b,irq);
+	else if(s->enc)buffer2(fw,s,HFI2_BUFFER_RAW,HFI2_PORT_RAW,b,0,0,0,irq);
+	else buffer2(fw,s,HFI2_BUFFER_BITSTREAM,HFI2_PORT_BITSTREAM,b,0,0,0,irq);
+}
+
 static void seq1(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 	uint32_t*o=fw->out;
 	const uint32_t body[]={
@@ -242,35 +286,29 @@ static void seq1(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 static void emit_frames(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 	fake_buf b;
 	while(s->ndecoded&&s->nout&&!fw->dec.hold){
-		uint32_t picture;
+		bool key=!s->first_frame_sent||s->force_key;
+		uint32_t picture=fw->gen1?key?HFI1_PICTURE_IDR:HFI1_PICTURE_P:key?HFI2_PICTURE_IDR:HFI2_PICTURE_P;
 		pop_buf(s->out,&s->nout,&b);
 		b.ts=s->decoded[0];
 		memmove(s->decoded,s->decoded+1,(s->ndecoded-1U)*sizeof(*s->decoded));
 		s->ndecoded--;
-		if(fw->gen1){
-			picture=s->first_frame_sent?HFI1_PICTURE_P:HFI1_PICTURE_IDR;
-			fbd1(fw,s,true,&b,fw->dec.frame_bytes,0,picture,irq);
-		}else{
-			picture=s->first_frame_sent?HFI2_PICTURE_P:HFI2_PICTURE_IDR;
-			buffer2(fw,s,HFI2_BUFFER_RAW,HFI2_PORT_RAW,&b,fw->dec.frame_bytes,0,picture,irq);
-		}
+		out_buf(fw,s,&b,s->enc?fw->dec.enc_bytes:fw->dec.frame_bytes,false,picture,irq);
 		s->first_frame_sent=true;
+		s->force_key=false;
 		fw->stats.frames++;
 	}
 	if(!s->drain||s->ndecoded||s->nin||fw->dec.hold)return;
 	if(s->nout){
 		pop_buf(s->out,&s->nout,&b);
-		if(fw->gen1)fbd1(fw,s,true,&b,0,HFI1_BUFFERFLAG_EOS,0,irq);
-		else buffer2(fw,s,HFI2_BUFFER_RAW,HFI2_PORT_RAW,&b,0,HFI2_BUF_FW_LAST,0,irq);
-	}else if(!fw->gen1){
+		out_buf(fw,s,&b,0,true,0,irq);
+	}else if(!fw->gen1&&!s->enc){
 		info2(fw,s,HFI2_INFO_DRAIN_LAST,irq);
 	}else return;
 	s->drain=false;
 }
 
 static void decode_one(vcodec_fakefw*fw,fake_session*s,const fake_buf*b,uint32_t*irq){
-	if(fw->gen1)ebd1(fw,s,b,irq);
-	else buffer2(fw,s,HFI2_BUFFER_BITSTREAM,HFI2_PORT_BITSTREAM,b,0,0,0,irq);
+	in_buf(fw,s,b,irq);
 	if(s->ndecoded<FAKE_BUFS)s->decoded[s->ndecoded++]=b->ts;
 }
 
@@ -283,14 +321,8 @@ static void run_pending(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 /* Everything of a port back, empty: a stop, flush or close. */
 static void return_all(vcodec_fakefw*fw,fake_session*s,bool input,bool output,uint32_t*irq){
 	fake_buf b;
-	while(input&&pop_buf(s->in,&s->nin,&b)){
-		if(fw->gen1)ebd1(fw,s,&b,irq);
-		else buffer2(fw,s,HFI2_BUFFER_BITSTREAM,HFI2_PORT_BITSTREAM,&b,0,0,0,irq);
-	}
-	while(output&&pop_buf(s->out,&s->nout,&b)){
-		if(fw->gen1)fbd1(fw,s,true,&b,0,0,0,irq);
-		else buffer2(fw,s,HFI2_BUFFER_RAW,HFI2_PORT_RAW,&b,0,0,0,irq);
-	}
+	while(input&&pop_buf(s->in,&s->nin,&b))in_buf(fw,s,&b,irq);
+	while(output&&pop_buf(s->out,&s->nout,&b))out_buf(fw,s,&b,0,false,0,irq);
 	while(output&&fw->gen1&&pop_buf(s->dpb,&s->ndpb,&b))fbd1(fw,s,false,&b,0,0,0,irq);
 	if(output)s->ndecoded=0;
 }
@@ -302,6 +334,13 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 	const void*payload=hfi2_payload(pkt,&n);
 	if(!fw->dec.on||!session_id||!(s=fake_find(fw,session_id)))return false;
 	switch(pkt->type){
+		case HFI2_PROP_CODEC:
+			if(payload&&n>=4)s->enc=*(const uint32_t*)payload==HFI2_CODEC_ENCODE_AVC||
+				*(const uint32_t*)payload==HFI2_CODEC_ENCODE_HEVC;
+			return false;
+		case HFI2_PROP_REQUEST_SYNC_FRAME:
+			s->force_key=true;
+			return false;
 		case HFI2_CMD_BUFFER:{
 			hfi2_buffer hb;
 			fake_buf b;
@@ -309,6 +348,14 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			memcpy(&hb,payload,sizeof(hb));
 			b=(fake_buf){.index=hb.index,.size=hb.data_size,.addr=hb.base_address,.ts=hb.timestamp};
 			if(hb.flags&HFI2_BUF_HOST_RELEASE)return false;
+			if(s->enc){
+				/* Raw frames in, bitstream slots out; nothing to announce. */
+				if(hb.type==HFI2_BUFFER_BITSTREAM)push_buf(s->out,&s->nout,&b);
+				else if(hb.type==HFI2_BUFFER_RAW)push_buf(s->in,&s->nin,&b);
+				else return false;
+				run_pending(fw,s,irq);
+				return true;
+			}
 			if(hb.type==HFI2_BUFFER_RAW){
 				push_buf(s->out,&s->nout,&b);
 				emit_frames(fw,s,irq);
@@ -334,7 +381,7 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			return true;
 		}
 		case HFI2_CMD_START:case HFI2_CMD_RESUME:
-			if(pkt->port==HFI2_PORT_RAW)s->output_running=true;
+			if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW))s->output_running=true;
 			run_pending(fw,s,irq);
 			return false;
 		case HFI2_CMD_DRAIN:
@@ -342,8 +389,10 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			emit_frames(fw,s,irq);
 			return false;
 		case HFI2_CMD_STOP:
-			if(action!=VCODEC_FAKEFW_DROP)return_all(fw,s,pkt->port==HFI2_PORT_BITSTREAM,pkt->port==HFI2_PORT_RAW,irq);
-			if(pkt->port==HFI2_PORT_RAW)s->output_running=false;
+			if(action!=VCODEC_FAKEFW_DROP)
+				return_all(fw,s,pkt->port==(s->enc?HFI2_PORT_RAW:HFI2_PORT_BITSTREAM),
+					pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW),irq);
+			if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW))s->output_running=false;
 			return false;
 		case HFI2_CMD_CLOSE:
 			if(action!=VCODEC_FAKEFW_DROP){
@@ -363,7 +412,11 @@ static bool dec1(vcodec_fakefw*fw,uint32_t session_id,const uint32_t*w,size_t by
 	fake_buf b;
 	if(!fw->dec.on||!session_id||!(s=fake_find(fw,session_id)))return false;
 	switch(w[1]){
+		case HFI1_CMD_SYS_SESSION_INIT:
+			s->enc=bytes>=16&&w[3]==HFI1_DOMAIN_ENCODER;
+			return false;
 		case HFI1_CMD_SESSION_SET_PROPERTY:
+			if(bytes>=20&&w[4]==HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME)s->force_key=true;
 			if(bytes>=32&&w[4]==HFI1_PROPERTY_PARAM_FRAME_SIZE&&w[5]==HFI1_BUFFER_OUTPUT2){
 				s->host_width=w[6];
 				s->host_height=w[7];
@@ -373,6 +426,19 @@ static bool dec1(vcodec_fakefw*fw,uint32_t session_id,const uint32_t*w,size_t by
 			s->output_running=true;
 			return false;
 		case HFI1_CMD_SESSION_EMPTY_BUFFER:
+			if(s->enc){
+				/* The uncompressed plane 0 form: a view id first, the tag and address later. */
+				b=(fake_buf){.index=w[12],.size=w[10],.addr=w[13],.ts=(uint64_t)w[4]<<32|w[5]};
+				if(w[6]&HFI1_BUFFERFLAG_EOS){
+					ebd1(fw,s,&b,irq);
+					s->drain=true;
+					emit_frames(fw,s,irq);
+					return true;
+				}
+				push_buf(s->in,&s->nin,&b);
+				run_pending(fw,s,irq);
+				return true;
+			}
 			b=(fake_buf){.index=w[11],.size=w[10],.addr=w[12],.ts=(uint64_t)w[3]<<32|w[4]};
 			if(fw->dec.hold){
 				push_buf(s->in,&s->nin,&b);
@@ -399,7 +465,7 @@ static bool dec1(vcodec_fakefw*fw,uint32_t session_id,const uint32_t*w,size_t by
 			return true;
 		case HFI1_CMD_SESSION_FILL_BUFFER:
 			b=(fake_buf){.index=w[7],.size=w[5],.addr=w[8]};
-			if(w[3])push_buf(s->out,&s->nout,&b);
+			if(w[3]||s->enc)push_buf(s->out,&s->nout,&b);
 			else push_buf(s->dpb,&s->ndpb,&b);
 			emit_frames(fw,s,irq);
 			return true;
@@ -579,10 +645,18 @@ static int reply1(vcodec_fakefw*fw,const uint32_t*cmd,uint32_t session_id,vcodec
 			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,0,1,1,1,4096},
 			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,0,1,1,1,4096},
 		};
+		/* An encoder: raw frames on INPUT, bitstream slots on OUTPUT as large as asked. */
+		const uint32_t enc_req[][8]={
+			{HFI1_BUFFER_INPUT,0,0,0,4,4,1,4096},
+			{HFI1_BUFFER_OUTPUT,fw->dec.enc_out_req,0,0,4,4,1,4096},
+			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,0,1,1,1,4096},
+			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,0,1,1,1,4096},
+		};
 		o[2]=session_id;
 		o[3]=1;
 		o[4]=cmd[4];
-		memcpy(o+5,req,sizeof(req));
+		if(fs&&fs->enc)memcpy(o+5,enc_req,sizeof(enc_req));
+		else memcpy(o+5,req,sizeof(req));
 		n=5+sizeof(req)/4;
 	}else if(session){
 		o[2]=session_id;
@@ -847,6 +921,17 @@ void vcodec_fakefw_decoder(vcodec_fakefw*fw,uint32_t width,uint32_t height,uint3
 	fw->dec.width=width;
 	fw->dec.height=height;
 	fw->dec.frame_bytes=frame_bytes?:1;
+}
+
+void vcodec_fakefw_encoder(vcodec_fakefw*fw,uint32_t coded_bytes,uint32_t out_req){
+	if(!fw)return;
+	fw->dec.on=true;
+	fw->dec.enc_bytes=coded_bytes;
+	fw->dec.enc_out_req=out_req;
+}
+
+void vcodec_fakefw_encoder_overflow(vcodec_fakefw*fw){
+	if(fw)fw->dec.enc_overflow=true;
 }
 
 void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height){

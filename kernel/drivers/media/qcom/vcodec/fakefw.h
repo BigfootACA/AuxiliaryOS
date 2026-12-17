@@ -73,6 +73,10 @@ extern vcodec_fakefw_stats vcodec_fakefw_get_stats(vcodec_fakefw*fw);
  * close hands every buffer back before it is answered.
  */
 extern void vcodec_fakefw_decoder(vcodec_fakefw*fw,uint32_t width,uint32_t height,uint32_t frame_bytes);
+/* Encoder sessions: every raw frame codes to coded_bytes; gen1 asks for out_req per bitstream slot. */
+extern void vcodec_fakefw_encoder(vcodec_fakefw*fw,uint32_t coded_bytes,uint32_t out_req);
+/* The next coded frame overflows its slot: gen1 says so in the frame's error, gen2 with an information packet. */
+extern void vcodec_fakefw_encoder_overflow(vcodec_fakefw*fw);
 /* What the following bitstreams decode to: a new size is a settings change mid-stream. */
 extern void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height);
 /* Keep every buffer, as a stalled firmware does; a DROP on STOP keeps them past it. */
