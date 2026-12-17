@@ -75,7 +75,7 @@ static int wm_apply_mobile_inset(
 	wm_state*state,const gui_window_manager_window*window
 );
 static bool wm_transitions_enabled(const wm_state*state);
-static void wm_transition_finish(wm_state*state);
+static void wm_transition_finish(wm_state*state,bool force);
 static void wm_transition_start_open(wm_state*state,const gui_window_manager_window*window);
 static bool wm_transition_start_close(wm_state*state,const gui_window_manager_window*window);
 static bool wm_transition_start_close_to(
@@ -2878,11 +2878,11 @@ static int wm_manager_transform_ref(
 static bool wm_transition_apply(
 	wm_state*state,wm_window_ref target,int64_t x,int64_t y,
 	uint32_t width,uint32_t height,uint8_t opacity,uint32_t corner_radius,
-	bool geom_changed,bool opa_changed
+	bool geom_changed,bool opa_changed,bool defer
 ){
 	if(!geom_changed&&!opa_changed)return true;
 	if(wm_manager_transform_ref(
-		state,target,x,y,width,height,opacity,corner_radius,false,6U
+		state,target,x,y,width,height,opacity,corner_radius,defer,1U
 	)==0){
 		if(!state->transition.first_cookie)
 			state->transition.first_cookie=state->cookie;
@@ -2897,22 +2897,53 @@ static bool wm_transition_apply(
 	return false;
 }
 
-static void wm_transition_finish(wm_state*state){
+static void wm_transition_request_frame(wm_state*state){
+	uint64_t cookie;
+	if(!state||!state->transition.active||state->manager.frame_pending)return;
+	cookie=++state->transition.frame_cookie;
+	if(!cookie)cookie=++state->transition.frame_cookie;
+	if(gui_window_client_request_frame(
+		&state->manager,state->manager.frame_clock_generation,cookie,0,NULL
+	)==0){
+		state->transition.next_frame_ms=wm_now_ms()+24U;
+	}else{
+		state->transition.next_frame_ms=wm_now_ms()+16U;
+	}
+}
+
+static void wm_transition_finish(wm_state*state,bool force){
 	struct wm_window_transition tr;
+	unsigned spins=force?120U:2U;
+	int r;
 	if(!state||!state->transition.active)return;
 	tr=state->transition;
-	state->transition=(struct wm_window_transition){0};
-	state->scene_dirty=true;
 	if(tr.closing){
-		(void)wm_manager_set_visible_ref(state,tr.target,false);
-		(void)wm_manager_transform_ref(
-			state,tr.target,tr.start_x,tr.start_y,0,0,255U,0,false,20U
+		r=wm_manager_set_visible_ref(state,tr.target,false);
+		if(r<0&&!wm_target_gone(errno)&&!force){
+			state->transition.finishing=true;
+			state->transition.next_frame_ms=wm_now_ms()+2U;
+			return;
+		}
+		r=wm_manager_transform_ref(
+			state,tr.target,tr.reset_x,tr.reset_y,0,0,255U,0,false,spins
 		);
+	}else{
+		r=wm_manager_transform_ref(
+			state,tr.target,tr.end_x,tr.end_y,0,0,tr.end_opacity,0,false,spins
+		);
+	}
+	/* Never silently drop the final unscaled transform on EBUSY. */
+	if(r<0&&!wm_target_gone(errno)&&!force){
+		state->transition.finishing=true;
+		state->transition.next_frame_ms=wm_now_ms()+2U;
 		return;
 	}
-	(void)wm_manager_transform_ref(
-		state,tr.target,tr.end_x,tr.end_y,0,0,tr.end_opacity,0,false,20U
-	);
+	if(state->manager.frame_pending&&state->manager.frame_request_cookie)
+		(void)gui_window_client_cancel_frame(
+			&state->manager,state->manager.frame_request_cookie
+		);
+	state->transition=(struct wm_window_transition){0};
+	state->scene_dirty=true;
 }
 
 static void wm_transition_start_open(
@@ -2928,7 +2959,7 @@ static void wm_transition_start_open(
 	bool from_icon=false,cold_origin=false;
 	if(!wm_transition_eligible_window(state,window))return;
 	if(window->flags&WINDOW_STATE_VISIBLE)return;
-	wm_transition_finish(state);
+	wm_transition_finish(state,true);
 	ref=(wm_window_ref){window->id,window->birth};
 	if(wm_safe_area_window_geometry(
 		state,window,wm_is_fullscreen(state,ref),&target
@@ -3014,6 +3045,8 @@ static void wm_transition_start_open(
 		.start_y=start_y,
 		.end_x=target.x,
 		.end_y=target.y,
+		.reset_x=target.x,
+		.reset_y=target.y,
 		.last_x=start_x,
 		.last_y=start_y,
 		.start_w=start_w,
@@ -3029,12 +3062,14 @@ static void wm_transition_start_open(
 		.end_opacity=255U,
 		.last_opacity=start_opa,
 		.start_ms=(!need_frame&&now>=8U)?now-8U:now,
-		.next_frame_ms=need_frame?now+4U:now+14U,
+		.next_frame_ms=need_frame?now+4U:now+16U,
 		.duration_ms=duration_ms,
 	};
+	/* Caller immediately makes the window visible; defer avoids an extra pre-show flush. */
 	wm_transition_apply(
-		state,ref,start_x,start_y,start_w,start_h,start_opa,start_radius,true,true
+		state,ref,start_x,start_y,start_w,start_h,start_opa,start_radius,true,true,true
 	);
+	if(!need_frame)wm_transition_request_frame(state);
 }
 
 static bool wm_transition_start_close_to(
@@ -3042,9 +3077,10 @@ static bool wm_transition_start_close_to(
 	bool recents,int64_t target_x,int64_t target_y,uint32_t target_w,uint32_t target_h
 ){
 	wm_window_ref ref;
+	wm_frame_geometry rest={0};
 	struct wm_window_origin origin={0};
 	uint32_t full_w,full_h,end_w,end_h,card_radius,end_radius,duration_ms;
-	int64_t end_x,end_y;
+	int64_t end_x,end_y,reset_x,reset_y;
 	uint8_t start_opa;
 	uint64_t now;
 	if(!wm_transition_eligible_window(state,window))return false;
@@ -3053,8 +3089,17 @@ static bool wm_transition_start_close_to(
 	full_h=window->height;
 	if(!full_w||!full_h)return false;
 	card_radius=wm_transition_card_radius(full_w);
-	wm_transition_finish(state);
+	wm_transition_finish(state,true);
 	ref=(wm_window_ref){window->id,window->birth};
+	if(wm_safe_area_window_geometry(
+		state,window,wm_is_fullscreen(state,ref),&rest
+	)==0){
+		reset_x=rest.x;
+		reset_y=rest.y;
+	}else{
+		reset_x=window->x;
+		reset_y=window->y;
+	}
 	if(recents&&target_w&&target_h){
 		end_w=target_w>full_w?full_w:target_w;
 		end_h=target_h>full_h?full_h:target_h;
@@ -3082,8 +3127,8 @@ static bool wm_transition_start_close_to(
 		end_h=full_h/4U;
 		if(end_w<64U)end_w=64U;
 		if(end_h<64U)end_h=64U;
-		end_x=window->x+(int64_t)((full_w-end_w)/2U);
-		end_y=window->y+(int64_t)(((full_h-end_h)*2U)/3U);
+		end_x=reset_x+(int64_t)((full_w-end_w)/2U);
+		end_y=reset_y+(int64_t)(((full_h-end_h)*2U)/3U);
 		end_radius=card_radius;
 		duration_ms=175U;
 	}
@@ -3094,12 +3139,14 @@ static bool wm_transition_start_close_to(
 		.closing=true,
 		.recents=recents&&target_w&&target_h,
 		.target=ref,
-		.start_x=window->x,
-		.start_y=window->y,
+		.start_x=reset_x,
+		.start_y=reset_y,
 		.end_x=end_x,
 		.end_y=end_y,
-		.last_x=window->x,
-		.last_y=window->y,
+		.reset_x=reset_x,
+		.reset_y=reset_y,
+		.last_x=reset_x,
+		.last_y=reset_y,
 		.start_w=full_w,
 		.start_h=full_h,
 		.end_w=end_w,
@@ -3113,9 +3160,10 @@ static bool wm_transition_start_close_to(
 		.end_opacity=0U,
 		.last_opacity=start_opa,
 		.start_ms=now>=8U?now-8U:0,
-		.next_frame_ms=now,
+		.next_frame_ms=now+24U,
 		.duration_ms=duration_ms,
 	};
+	wm_transition_request_frame(state);
 	return true;
 }
 
@@ -3136,6 +3184,10 @@ static void wm_transition_step(wm_state*state){
 	tr=&state->transition;
 	now=wm_now_ms();
 	if(now<tr->next_frame_ms)return;
+	if(tr->finishing){
+		wm_transition_finish(state,false);
+		return;
+	}
 	if(tr->waiting_first_frame){
 		gui_window_manager_window fresh;
 		if(gui_window_client_manager_window(
@@ -3154,7 +3206,7 @@ static void wm_transition_step(wm_state*state){
 	}
 	elapsed=now>tr->start_ms?now-tr->start_ms:0;
 	if(elapsed>=tr->duration_ms){
-		wm_transition_finish(state);
+		wm_transition_finish(state,false);
 		return;
 	}
 	u=(elapsed*1024ULL)/tr->duration_ms;
@@ -3191,7 +3243,7 @@ static void wm_transition_step(wm_state*state){
 	opa_changed=next_opa!=tr->last_opacity;
 	if(wm_transition_apply(
 		state,tr->target,next_x,next_y,next_w,next_h,next_opa,next_radius,
-		geom_changed,opa_changed
+		geom_changed,opa_changed,false
 	)){
 		tr->last_x=next_x;
 		tr->last_y=next_y;
@@ -3202,10 +3254,10 @@ static void wm_transition_step(wm_state*state){
 		if(!tr->closing&&next_x==tr->end_x&&next_y==tr->end_y&&
 			next_w==tr->end_w&&next_h==tr->end_h&&
 			next_radius==tr->end_radius&&next_opa==tr->end_opacity){
-			wm_transition_finish(state);
+			wm_transition_finish(state,false);
 			return;
 		}
-		tr->next_frame_ms=tr->next_frame_ms+14U>now?tr->next_frame_ms+14U:now+14U;
+		wm_transition_request_frame(state);
 	}else{
 		tr->next_frame_ms=now+2U;
 	}
@@ -4985,8 +5037,23 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 			return wm_bus_error(call,saved);
 		}
 	}else{
-		wm_transition_start_open(state,&window);
 		bool was_minimized=wm_minimized_remove(state,target);
+		if(state->transition.active&&state->transition.target.id==id){
+			wm_transition_finish(state,true);
+			if(wm_user_target(state,message,id,shell,&window)<0)
+				return wm_bus_error(call,errno);
+		}
+		if(!(window.flags&WINDOW_STATE_VISIBLE))wm_transition_start_open(state,&window);
+		else if(wm_transition_eligible_window(state,&window)){
+			wm_frame_geometry target_geometry={0};
+			wm_window_ref ref={window.id,window.birth};
+			if(wm_safe_area_window_geometry(
+				state,&window,wm_is_fullscreen(state,ref),&target_geometry
+			)==0&&(window.x!=target_geometry.x||window.y!=target_geometry.y))
+				(void)wm_manager_transform_ref(
+					state,ref,target_geometry.x,target_geometry.y,0,0,255U,0,false,60U
+				);
+		}
 		if(wm_manager_set_visible(state,id,true)<0){
 			if(was_minimized)(void)wm_minimized_add(state,target);
 			return wm_bus_error(call,errno);
@@ -7653,6 +7720,10 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
 			wm_state_note_activity(state,&event);
 			if(wm_handle_global_input(state,&event)<0&&!wm_target_gone(errno))return -1;
+			if(event.type==WINDOW_EVENT_FRAME_OPPORTUNITY){
+				if(state->transition.active&&!state->transition.waiting_first_frame)
+					state->transition.next_frame_ms=0;
+			}
 			if(event.type==WINDOW_EVENT_KEYBOARDS_CHANGED){
 				wm_set_keyboards(state,event.keyboards.count);
 				configuration_refresh=true;

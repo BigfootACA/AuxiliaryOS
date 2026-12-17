@@ -350,6 +350,7 @@ struct wm_window_transition{
 	bool active;
 	bool closing;
 	bool recents;
+	bool finishing;
 	bool waiting_first_frame;
 	uint64_t wait_frame;
 	wm_window_ref target;
@@ -357,6 +358,8 @@ struct wm_window_transition{
 	int64_t start_y;
 	int64_t end_x;
 	int64_t end_y;
+	int64_t reset_x;
+	int64_t reset_y;
 	int64_t last_x;
 	int64_t last_y;
 	uint32_t start_w;
@@ -377,6 +380,7 @@ struct wm_window_transition{
 	uint64_t first_cookie;
 	uint64_t last_move_cookie;
 	uint64_t last_opacity_cookie;
+	uint64_t frame_cookie;
 };
 
 struct wm_state{
