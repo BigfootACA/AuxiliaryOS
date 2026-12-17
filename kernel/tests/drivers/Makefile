@@ -462,6 +462,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-remoteproc-binding
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smem-state-selftest.c.o
 ifeq ($(CONFIG_QCOM_SOC),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-boot-memory-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-glink-acpi-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-binding-selftest.c.o

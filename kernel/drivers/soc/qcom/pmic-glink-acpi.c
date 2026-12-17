@@ -25,7 +25,16 @@
 /* A charger-managed variant: the gauges and charge pump sit on the I2C buses. */
 #define MCA_COMPATIBLE "xiaomi,mca-pmic-glink"
 #define MCA_GAUGE_COMPATIBLE "ti,bq27z561"
-#define MCA_PUMP_COMPATIBLE "southchip,sc8541"
+/*
+ * Windows' PMIC GLINK driver drives the last I2C device in PMGK _CRS as an
+ * SC8541 charge pump, whatever it is. Only a pump it supports goes there;
+ * with any other pump, or none, PMGK carries no pump I2C and asks for
+ * buck-only charging through this _DSD property instead.
+ */
+#define MCA_MODE_PROPERTY "qcom,mca-mode"
+#define MCA_MODE_BUCK_ONLY "buck-only"
+static const char*const mca_supported_pumps[]={"southchip,sc8541"};
+static const char*const mca_other_pumps[]={"sc8585_master","southchip,sc8585"};
 #define MCA_MAX_GAUGES 2
 #define MCA_DEFAULT_SPEED 100000
 #define PMGK_MAX_DEPS 8
@@ -272,11 +281,19 @@ static bool pmic_glink_add_i2c_device(aml_bytes*resources,acpi_dt_context*contex
 	return true;
 }
 
+/* The first enabled node of any listed compatible, or -1. */
+static int mca_find_pump(acpi_dt_context*context,const char*const*compatibles,size_t count){
+	for(size_t i=0;i<count;i++)
+		for(int node=acpi_dt_next_compatible(context->fdt,-1,compatibles[i]);node>=0;
+			node=acpi_dt_next_compatible(context->fdt,node,compatibles[i]))
+			if(acpi_dt_is_enabled(context->fdt,node))return node;
+	return -1;
+}
+
 /* The gauge sharing the pump's bus is the primary one. */
 static size_t pmic_glink_find_gauges(acpi_dt_context*context,int*gauges,int*pump){
 	size_t gauge_count=0;
-	*pump=acpi_dt_find_compatible(context->fdt,MCA_PUMP_COMPATIBLE);
-	if(*pump>=0&&!acpi_dt_is_enabled(context->fdt,*pump))*pump=-1;
+	*pump=mca_find_pump(context,mca_supported_pumps,ARRAY_SIZE(mca_supported_pumps));
 	for(
 		int node=acpi_dt_next_compatible(context->fdt,-1,MCA_GAUGE_COMPATIBLE);node>=0&&gauge_count<MCA_MAX_GAUGES;
 		node=acpi_dt_next_compatible(context->fdt,node,MCA_GAUGE_COMPATIBLE)
@@ -317,12 +334,36 @@ static void pmic_glink_add_gauges(aml_bytes*scope,acpi_dt_context*context){
 	}
 }
 
-static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*context,const char**dependencies,size_t*count){
+/* *buck_only: no supported pump went into the resources. */
+static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*context,const char**dependencies,size_t*count,
+	bool*buck_only){
 	int gauges[MCA_MAX_GAUGES],pump;
+	*buck_only=false;
 	if(!pmic_glink_find_gauges(context,gauges,&pump))return false;
-	if(pump>=0&&!pmic_glink_add_i2c_device(resources,context,pump,dependencies,count))
+	if(pump>=0&&!pmic_glink_add_i2c_device(resources,context,pump,dependencies,count)){
 		acpi_dt_warn("%s is not on a published bus",fdt_get_name(context->fdt,pump,NULL));
+		pump=-1;
+	}
+	if(pump<0){
+		int other=mca_find_pump(context,mca_other_pumps,ARRAY_SIZE(mca_other_pumps));
+		*buck_only=true;
+		acpi_dt_info("%s: charge pump %s not supported, %s",PMGK_DEVICE_NAME,
+			other>=0?fdt_get_name(context->fdt,other,NULL):"absent or",MCA_MODE_BUCK_ONLY);
+	}
 	return true;
+}
+
+/* _DSD { Device Properties UUID, { { "qcom,mca-mode", "buck-only" } } } */
+static void pmic_glink_add_buck_only(aml_bytes*device){
+	aml_bytes properties,pair;
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,MCA_MODE_PROPERTY);
+	aml_gen_string(&pair,MCA_MODE_BUCK_ONLY);
+	aml_bytes_init(&properties);
+	aml_gen_package(&properties,2,&pair);
+	dsdt_add_properties(device,&properties,1);
+	aml_bytes_free(&properties);
+	aml_bytes_free(&pair);
 }
 
 static void pmic_glink_add_ports(aml_bytes*device){
@@ -452,7 +493,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	aml_bytes device,resources;
 	const char*dependencies[PMGK_MAX_DEPS];
 	size_t count;
-	bool gauges=false,ucsi,altmode;
+	bool gauges=false,buck_only=false,ucsi,altmode;
 	uint64_t mailbox=0;
 	int node=pmic_glink_node;
 	if(node<0)return;
@@ -461,7 +502,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	for(count=0;count<ARRAY_SIZE(pmgk_dependencies);count++)dependencies[count]=pmgk_dependencies[count];
 	aml_bytes_init(&resources);
 	if(acpi_dt_is_compatible(context->fdt,node,MCA_COMPATIBLE)){
-		gauges=pmic_glink_add_mca_resources(&resources,context,dependencies,&count);
+		gauges=pmic_glink_add_mca_resources(&resources,context,dependencies,&count,&buck_only);
 		if(!gauges)acpi_dt_warn("%s has no published fuel gauge; charging stays with firmware",fdt_get_name(context->fdt,node,NULL));
 	}
 	aml_bytes_init(&device);
@@ -473,6 +514,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	dsdt_add_dependencies(&device,dependencies,count);
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
+	if(gauges&&buck_only)pmic_glink_add_buck_only(&device);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);
 	pmic_glink_add_link_state(&device,gauges&&ucsi?UCSI_PATH:PMBM_PATH,!gauges&&ucsi?UCSI_PATH:NULL);
