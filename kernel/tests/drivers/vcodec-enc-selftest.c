@@ -237,6 +237,9 @@ static uint32_t frame_bytes(void){
 
 /* What the next session asks for: the codec, the profile and level, or none of either. */
 static const char*want_codec="h264",*want_profile="high",*want_level="4.1";
+/* Its rate control, and rc.qp {i,p,b,min,max}: a negative value is left out, NULL no qp at all. */
+static const char*want_rc="vbr";
+static const int*want_qp;
 
 static bool create_session(harness*h,const char*fourcc){
 	static uint8_t reply[1024];
@@ -267,8 +270,16 @@ static bool create_session(harness*h,const char*fourcc){
 	ipcbus_write_map_end(&w);
 	ipcbus_write_key(&w,"rc");
 	ipcbus_write_map_begin(&w);
-	ipcbus_write_key(&w,"mode");ipcbus_write_string(&w,"vbr");
+	ipcbus_write_key(&w,"mode");ipcbus_write_string(&w,want_rc);
 	ipcbus_write_key(&w,"bitrate");ipcbus_write_int(&w,4000000);
+	if(want_qp){
+		static const char*const keys[]={"i","p","b","min","max"};
+		ipcbus_write_key(&w,"qp");
+		ipcbus_write_map_begin(&w);
+		for(unsigned i=0;i<ARRAY_SIZE(keys);i++)
+			if(want_qp[i]>=0){ipcbus_write_key(&w,keys[i]);ipcbus_write_int(&w,want_qp[i]);}
+		ipcbus_write_map_end(&w);
+	}
 	ipcbus_write_map_end(&w);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
@@ -322,6 +333,100 @@ static bool fw_saw(harness*h,uint32_t cmd,bool check_value,uint32_t value){
 		if(id==cmd&&(!check_value||v==value))return true;
 	}
 	return false;
+}
+
+/* How many times the firmware was sent cmd (a property id for properties), and the last value it carried. */
+static unsigned fw_sent(harness*h,uint32_t cmd,uint32_t*last){
+	unsigned n=vcodec_fakefw_count(h->fw),k=0;
+	for(unsigned i=0;i<n;i++){
+		const vcodec_fakefw_cmd*c=vcodec_fakefw_cmd_at(h->fw,i);
+		bool gen1=g->soc->hfi==VCODEC_HFI_GEN1;
+		uint32_t id;
+		if(!c)continue;
+		id=gen1&&c->type==HFI1_CMD_SESSION_SET_PROPERTY?c->arg[0]:c->type;
+		if(id!=cmd)continue;
+		k++;
+		if(last)*last=gen1?c->arg[1]:c->arg[0];
+	}
+	return k;
+}
+
+#define PACK3(a,b,c) ((uint32_t)(a)|(uint32_t)(b)<<8|(uint32_t)(c)<<16)
+
+/*
+ * Session setup as Linux sets it: gen1 (venus venc_set_properties) work
+ * mode, video core, VUI timing, IDR period, header mode, the QP range always
+ * and the initial QPs Config names; gen2 (iris) the QPs Config names, the
+ * frame QPs always without rate control. Out-of-range QPs are refused.
+ */
+static void setup_tests(void){
+	static const int qp[]={30,32,34,10,40},bad_range[]={-1,-1,-1,40,10},bad_qp[]={52,-1,-1,-1,-1};
+	bool gen1=g->soc->hfi==VCODEC_HFI_GEN1;
+	harness h;
+	uint32_t v=0;
+	want_qp=qp;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for its setup");close_harness(&h);goto out;}
+	CHECK(!configure(&h),"configure with QPs");
+	if(gen1){
+		CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_WORK_MODE,&v)==1&&v==2,"work mode 2");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_CONFIG_VIDEOCORES_USAGE,&v)==1&&v==VCODEC_CORE_1,"the first encoder runs on core 1");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_H264_VUI_TIMING_INFO,&v)==1&&v==1,"H.264 VUI timing info on");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_CONFIG_VENC_IDR_PERIOD,&v)==1&&v==1,"every intra frame an IDR");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER,&v)==1&&v==1,
+			"parameter sets with every sync frame");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2,&v)==1&&v==PACK3(10,10,10),"the QP range, min first");
+		CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,&v)==1&&v==30,"the initial QPs, I first");
+	}else{
+		CHECK(fw_sent(&h,HFI2_PROP_MIN_QP_PACKED,&v)==1&&v==(PACK3(10,10,10)|7U<<24),"the lowest QP, every type");
+		CHECK(fw_sent(&h,HFI2_PROP_MAX_QP_PACKED,&v)==1&&v==(PACK3(40,40,40)|7U<<24),"the highest QP, every type");
+		CHECK(fw_sent(&h,HFI2_PROP_QP_PACKED,&v)==1&&v==(PACK3(30,32,34)|7U<<24),"the frame QPs I, P, B");
+	}
+	if(gen1){
+		/* A second encoder goes to the other core while the first runs; a third to the emptier one. */
+		media_session*first=h.session;
+		file*ring=h.ring;
+		uint32_t at;
+		vcodec_fakefw_reset_log(h.fw);
+		CHECK(create_session(&h,"NV12")&&!configure(&h)&&
+			fw_sent(&h,HFI1_PROPERTY_CONFIG_VIDEOCORES_USAGE,&at)==1&&at==VCODEC_CORE_2,"a second encoder runs on core 2");
+		media_session_close(h.session);
+		file_unref(h.ring);
+		vcodec_fakefw_reset_log(h.fw);
+		CHECK(create_session(&h,"NV12")&&!configure(&h)&&
+			fw_sent(&h,HFI1_PROPERTY_CONFIG_VIDEOCORES_USAGE,&at)==1&&at==VCODEC_CORE_2,
+			"and once it closed, the next one takes core 2 again");
+		media_session_close(h.session);
+		file_unref(h.ring);
+		h.session=first;
+		h.ring=ring;
+	}
+	close_harness(&h);
+	/* Without qp: gen1 sends venus' default range, nothing else; gen2 nothing; without rate control the QPs go. */
+	want_qp=NULL;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session without QPs");close_harness(&h);goto out;}
+	CHECK(!configure(&h),"configure without QPs");
+	if(gen1)CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2,&v)==1&&v==PACK3(1,1,1)&&
+		!fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,NULL),"the default QP range only");
+	else CHECK(!fw_sent(&h,HFI2_PROP_MIN_QP_PACKED,NULL)&&!fw_sent(&h,HFI2_PROP_QP_PACKED,NULL),"no QPs");
+	close_harness(&h);
+	want_rc="cqp";
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a constant-QP session");close_harness(&h);goto out;}
+	CHECK(!configure(&h),"configure constant QP");
+	if(gen1)CHECK(fw_sent(&h,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,&v)==1&&v==26,"constant QP: venus' default QPs");
+	else CHECK(fw_sent(&h,HFI2_PROP_QP_PACKED,&v)==1&&v==(PACK3(26,28,30)|7U<<24),"constant QP: the default QPs");
+	close_harness(&h);
+	want_rc="vbr";
+	want_qp=bad_range;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session with a bad QP range");close_harness(&h);goto out;}
+	CHECK(configure(&h)==EINVAL,"a QP range whose min is above its max is refused");
+	close_harness(&h);
+	want_qp=bad_qp;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session with a bad QP");close_harness(&h);goto out;}
+	CHECK(configure(&h)==EINVAL,"a QP above 51 is refused");
+	close_harness(&h);
+out:
+	want_qp=NULL;
+	want_rc="vbr";
 }
 
 /* configure -> frames in -> bitstreams out, a key frame first -> bitrate -> key frame -> drain -> close. */
@@ -878,6 +983,7 @@ static int vcodec_enc_selftest(void){
 	for(size_t i=0;i<ARRAY_SIZE(gens);i++){
 		g=&gens[i];
 		session_tests();
+		setup_tests();
 		param_tests();
 		level_tests();
 		bad_event_tests(false);

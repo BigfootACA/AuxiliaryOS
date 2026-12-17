@@ -105,7 +105,7 @@ int hfi1_cmd_sys_pc_prep(void*buf,size_t cap){
 }
 
 int hfi1_cmd_property(void*buf,size_t cap,uint32_t session_id,uint32_t prop,const uint32_t*value,unsigned n){
-	uint32_t w[16];
+	uint32_t w[24];
 	size_t at=0;
 	if((n&&!value)||n>ARRAY_SIZE(w)-3)return EINVAL;
 	if(session_id)w[at++]=session_id;
@@ -432,7 +432,7 @@ static int session_cmd(vcodec_inst*inst,uint32_t type){
 }
 
 static int set_prop(vcodec_inst*inst,uint32_t prop,const uint32_t*value,unsigned n){
-	uint32_t buf[24];
+	uint32_t buf[32];
 	int r;
 	if((r=hfi1_cmd_property(buf,sizeof(buf),inst->session_id,prop,value,n)))return r;
 	return call(inst->core,inst->session_id,buf,false);
@@ -527,7 +527,7 @@ static int gen1_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
 }
 
 static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n){
-	uint32_t v[4],type;
+	uint32_t v[16],type;
 	if(!session_ok(inst)||(n&&!value))return EINVAL;
 	type=port_buffer(inst,port);
 	switch(prop){
@@ -611,6 +611,43 @@ static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_INTRA_PERIOD,v,2);
 		case VCODEC_PROP_REQUEST_KEYFRAME:
 			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,NULL,0);
+		case VCODEC_PROP_HEADER_MODE:
+			/* Parameter sets with every sync frame, or apart (venus V4L2_CID_MPEG_VIDEO_HEADER_MODE). */
+			if(n!=1)return EINVAL;
+			v[0]=value[0]==VCODEC_HEADER_WITH_KEYFRAME;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER,v,1);
+		case VCODEC_PROP_CORE_USAGE:
+			if(n!=1||(value[0]!=VCODEC_CORE_1&&value[0]!=VCODEC_CORE_2))return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VIDEOCORES_USAGE,value,1);
+		case VCODEC_PROP_IDR_PERIOD:
+			if(n!=1)return EINVAL;
+			return set_prop(inst,HFI1_PROPERTY_CONFIG_VENC_IDR_PERIOD,value,1);
+		case VCODEC_PROP_VUI_TIMING:
+			/* enable, fixed frame rate, time scale in ns (venus venc_set_properties) */
+			if(n!=1)return EINVAL;
+			v[0]=v[1]=value[0]!=0;
+			v[2]=1000000000U;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_H264_VUI_TIMING_INFO,v,3);
+		case VCODEC_PROP_QP_RANGE:
+			/*
+			 * QP_RANGE_V2 (HFI 4xx; SESSION_QP_RANGE is not): {qp_packed,
+			 * layer_id, enable, reserved[3]} for min then max, and 4 words
+			 * reserved; one QP for I, P and B, all layers (venus hfi_cmds.c).
+			 */
+			if(n!=2||value[0]>value[1]||value[1]>0xffU)return EINVAL;
+			memset(v,0,sizeof(v));
+			for(unsigned i=0;i<2;i++){
+				v[i*6]=value[i]|value[i]<<8|value[i]<<16;
+				v[i*6+1]=0xffU;
+				v[i*6+2]=7U;
+			}
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2,v,16);
+		case VCODEC_PROP_FRAME_QP:
+			/* HFI 4xx takes no SESSION_QP: the initial QPs, I, P and B enabled. */
+			if(n!=3||value[0]>0xffU||value[1]>0xffU||value[2]>0xffU)return EINVAL;
+			memcpy(v,value,3*sizeof(*v));
+			v[3]=7U;
+			return set_prop(inst,HFI1_PROPERTY_PARAM_VENC_INITIAL_QP,v,4);
 		default:
 			return ENOTSUP;
 	}

@@ -109,6 +109,10 @@ typedef struct vcodec_dec{
 	uint32_t dpb_count;
 	/* Encoder: the stream Config asked for, and what a slot must hold. */
 	uint32_t rc,bitrate,gop,fps_q16,profile,level;
+	uint32_t qp[3],qp_min,qp_max;	/* I, P, B; the range for every type */
+	bool qp_set,qp_range_set;	/* Config named them */
+	uint32_t core_id;		/* gen1: the video core it runs on, 0 before */
+	uint64_t core_mbps;		/* and the load it put there */
 	uint32_t raw_need,bs_need;
 	bool enc_ready;			/* set up and started: a failed start stays failed */
 	/* Raw frames queued, and their count when the pipeline was last empty (jobs_lock). */
@@ -800,7 +804,32 @@ static int view_u32(ipcbus_view m,const char*key,uint32_t min,uint32_t max,uint3
 	return 0;
 }
 
-/* Config (media design §6.9.7): framerate {num,den}, gop {length}, rc {mode,bitrate}, profile, level. */
+/*
+ * rc {qp {i,p,b,min,max}}: the I, P and B QPs (constant with "cqp", the
+ * first ones otherwise) and the range rate control keeps every frame in;
+ * defaults as Linux venus sets them (26, 28, 30; 1 to 51).
+ */
+static int enc_parse_qp(vcodec_dec*d,ipcbus_view m){
+	static const char*const keys[]={"i","p","b"};
+	int r;
+	d->qp[0]=26;
+	d->qp[1]=28;
+	d->qp[2]=30;
+	d->qp_min=VCODEC_QP_MIN;
+	d->qp_max=VCODEC_QP_MAX;
+	d->qp_set=d->qp_range_set=false;
+	if(!m.at)return 0;
+	for(unsigned i=0;i<ARRAY_SIZE(keys);i++){
+		if(ipcbus_view_get(m,keys[i]).at)d->qp_set=true;
+		if((r=view_u32(m,keys[i],VCODEC_QP_MIN,VCODEC_QP_MAX,&d->qp[i])))return r;
+	}
+	d->qp_range_set=ipcbus_view_get(m,"min").at||ipcbus_view_get(m,"max").at;
+	if((r=view_u32(m,"min",VCODEC_QP_MIN,VCODEC_QP_MAX,&d->qp_min))||
+	   (r=view_u32(m,"max",VCODEC_QP_MIN,VCODEC_QP_MAX,&d->qp_max)))return r;
+	return d->qp_min>d->qp_max?EINVAL:0;
+}
+
+/* Config (media design §6.9.7): framerate {num,den}, gop {length}, rc {mode,bitrate,qp}, profile, level. */
 static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row){
 	static const char*const modes[]={[VCODEC_RC_VBR]="vbr",[VCODEC_RC_CBR]="cbr",[VCODEC_RC_CQ]="cq",[VCODEC_RC_OFF]="cqp"};
 	uint32_t num=30,den=1;
@@ -811,6 +840,7 @@ static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row
 	if(d->color!=VCODEC_COLOR_NV12)return ENOTSUP;	/* neither generation encodes from P010 */
 	d->bitrate=20000000;
 	d->rc=VCODEC_RC_VBR;
+	enc_parse_qp(d,(ipcbus_view){0});
 	if((m=ipcbus_view_get(config,"framerate")).at){
 		if((r=view_u32(m,"num",1,480,&num))||(r=view_u32(m,"den",1,1000,&den)))return r;
 	}
@@ -826,6 +856,7 @@ static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row
 			if(i==ARRAY_SIZE(modes))return ENOTSUP;
 			d->rc=i;
 		}
+		if((r=enc_parse_qp(d,ipcbus_view_get(m,"qp"))))return r;
 	}
 	d->inst.enc=(vcodec_enc_geom){
 		.codec=vcodec_codec_of(d->inst.codec),.width=d->width,.height=d->height,
@@ -847,6 +878,22 @@ static void enc_sizes(vcodec_dec*d){
 	}
 }
 
+/*
+ * QPs: the range when Config named one, gen1 always (venus sets it with
+ * its defaults); the frame QPs when Config named them or there is no rate
+ * control to pick them (Linux iris_set_frame_qp). Iris takes the frame
+ * QPs on the raw port, the range on the bitstream port.
+ */
+static int enc_set_qp(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	uint32_t range[2]={d->qp_min,d->qp_max};
+	int r;
+	if((d->qp_range_set||gen1(d))&&
+	   (r=ops->session_set_prop(&d->inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_QP_RANGE,range,2)))return r;
+	if(d->qp_set||d->rc==VCODEC_RC_OFF)return ops->session_set_prop(&d->inst,VCODEC_PORT_RAW,VCODEC_PROP_FRAME_QP,d->qp,3);
+	return 0;
+}
+
 /* The stream: the same properties on both generations, each in its own words. */
 static int enc_set_stream(vcodec_dec*d){
 	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
@@ -862,7 +909,7 @@ static int enc_set_stream(vcodec_dec*d){
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_GOP,&d->gop,1)))return r;
 	if(d->rc!=VCODEC_RC_CQ&&d->rc!=VCODEC_RC_OFF&&
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&d->bitrate,1)))return r;
-	return 0;
+	return enc_set_qp(d);
 }
 
 /* Gen2 (Linux iris_venc streamon input then output): layout, pipes, buffers, START on both ports. */
@@ -888,11 +935,49 @@ static int enc_start_gen2(vcodec_dec*d){
 	return ops->session_start(inst,VCODEC_PORT_BITSTREAM);
 }
 
-/* Gen1 (venus venc): the stream, then the firmware's buffer list, then the session starts. */
+/*
+ * Gen1: the video core with less encode load on it, core 1 when even
+ * (Linux venus decide_core and min_loaded_core, non-legacy binding; the
+ * load is macroblocks per second). Its share is given back at free.
+ */
+static uint32_t enc_pick_core(vcodec_dec*d){
+	vcodec_core*core=d->inst.core;
+	uint64_t fps=d->fps_q16>>16?:1U;
+	d->core_mbps=(uint64_t)(round_up(d->width,16U)/16U)*(round_up(d->height,16U)/16U)*fps;
+	mutex_lock(&core->inst_lock);
+	d->core_id=core->core_load[0]<=core->core_load[1]?VCODEC_CORE_1:VCODEC_CORE_2;
+	core->core_load[d->core_id-1U]+=d->core_mbps;
+	mutex_unlock(&core->inst_lock);
+	return d->core_id;
+}
+
+static void enc_release_core(vcodec_dec*d){
+	vcodec_core*core=d->inst.core;
+	if(!d->core_id)return;
+	mutex_lock(&core->inst_lock);
+	core->core_load[d->core_id-1U]-=MIN(core->core_load[d->core_id-1U],d->core_mbps);
+	mutex_unlock(&core->inst_lock);
+	d->core_id=0;
+}
+
+/*
+ * Gen1 (venus venc_set_properties for HFI 4xx): work mode 2, the video
+ * core, H.264 VUI timing, the IDR period, parameter sets with each sync
+ * frame, and the stream; then the firmware's buffer list and the start.
+ * Venus sets an IDR period of 0 (only the first intra frame IDR); 1 here,
+ * so every key frame a CQE flags decodes on its own, as gen2's do.
+ */
 static int enc_start_gen1(vcodec_dec*d){
 	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
 	vcodec_inst*inst=&d->inst;
+	uint32_t mode=2,core_id=enc_pick_core(d),idr=1,vui=1,header=VCODEC_HEADER_WITH_KEYFRAME;
 	int r;
+	if((r=ops->session_set_prop(inst,VCODEC_PORT_NONE,VCODEC_PROP_STAGE,&mode,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_NONE,VCODEC_PROP_CORE_USAGE,&core_id,1))||
+	   (inst->enc.codec==VCODEC_CODEC_H264&&
+	    (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_VUI_TIMING,&vui,1)))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_IDR_PERIOD,&idr,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_HEADER_MODE,&header,1)))return r;
 	if((r=enc_set_stream(d))||
 	   (r=ops->session_requirements(inst,inst->req,ARRAY_SIZE(inst->req),&inst->nreq))||
 	   (r=vcodec_buffers_alloc_internal(inst))||(r=queue_internal(d,(vcodec_buf_kind)-1)))return r;
@@ -1408,6 +1493,7 @@ static void dec_flush(struct media_session*s){
 }
 
 static void dec_free(vcodec_dec*d){
+	enc_release_core(d);
 	vcodec_buffers_free_internal(&d->inst);
 	free(d);
 }

@@ -152,12 +152,23 @@ typedef enum vcodec_prop{
 	VCODEC_PROP_GOP,		/* frames from one key frame to the next */
 	VCODEC_PROP_REQUEST_KEYFRAME,	/* no value */
 	VCODEC_PROP_RAW_RESOLUTION,	/* encoder input: width << 16 | height */
-	VCODEC_PROP_HEADER_MODE,	/* gen2: VCODEC_HEADER_* */
+	VCODEC_PROP_HEADER_MODE,	/* VCODEC_HEADER_*; gen1: parameter sets with sync frames or not */
+	VCODEC_PROP_CORE_USAGE,		/* gen1: VCODEC_CORE_* the session runs on */
+	VCODEC_PROP_IDR_PERIOD,		/* gen1: every n-th intra frame is IDR, 0 only the first */
+	VCODEC_PROP_VUI_TIMING,		/* gen1 H.264: VUI timing info, fixed frame rate, on or off */
+	VCODEC_PROP_QP_RANGE,		/* two words: min, max, for every frame type */
+	VCODEC_PROP_FRAME_QP,		/* three words: I, P, B; gen1 the initial QPs */
 	VCODEC_PROP_COUNT,
 }vcodec_prop;
 
 /* Where the encoder puts its parameter sets: before every key frame (gen2 SEQ_HEADER_MODE). */
 #define VCODEC_HEADER_WITH_KEYFRAME 4U
+/* Gen1 video cores (HFI 4xx VIDEOCORES_USAGE). */
+#define VCODEC_CORE_1 1U
+#define VCODEC_CORE_2 2U
+/* 8-bit QPs both generations take (Linux venus and iris: 1 to 51). */
+#define VCODEC_QP_MIN 1U
+#define VCODEC_QP_MAX 51U
 
 /* Neutral values: the gen2 numbers, so gen2 passes them through. */
 #define VCODEC_COLOR_NV12 1U
@@ -481,6 +492,7 @@ struct vcodec_core{
 	uint32_t next_session;
 	struct vcodec_dec*zombies;	/* closed with buffers the VPU may still touch (inst_lock) */
 	unsigned halts;			/* VPU halts the sessions were told of (inst_lock) */
+	uint64_t core_load[2];		/* gen1: macroblocks per second encoders put on each video core (inst_lock) */
 	char media_name[16];
 	struct media_caps*caps;
 	size_t ncaps;

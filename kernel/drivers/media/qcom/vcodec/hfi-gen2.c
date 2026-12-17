@@ -30,6 +30,9 @@ static const struct{uint32_t prop,payload;}props[]={
 	{HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_PIC_ORDER_CNT_TYPE,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_RATE_CONTROL,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_QP_PACKED,HFI2_PAYLOAD_32_PACKED},
+	{HFI2_PROP_MIN_QP_PACKED,HFI2_PAYLOAD_32_PACKED},
+	{HFI2_PROP_MAX_QP_PACKED,HFI2_PAYLOAD_32_PACKED},
 	{HFI2_PROP_TOTAL_BITRATE,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_MAX_GOP_FRAMES,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_SIGNAL_COLOR_INFO,HFI2_PAYLOAD_32_PACKED},
@@ -532,6 +535,22 @@ static int gen2_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 		if(n!=2||!value)return EINVAL;
 		if((r=set_prop(inst,port,HFI2_PROP_PROFILE,value,1)))return r;
 		return set_prop(inst,port,HFI2_PROP_LEVEL,value+1,1);
+	}
+	if(prop==VCODEC_PROP_QP_RANGE){
+		/* One QP for I, P and B, all three enabled in the top byte (Linux iris_set_min_qp, iris_set_max_qp). */
+		uint32_t lo,hi;
+		if(n!=2||!value||value[0]>value[1]||value[1]>0xffU)return EINVAL;
+		lo=value[0]|value[0]<<8|value[0]<<16|7U<<24;
+		hi=value[1]|value[1]<<8|value[1]<<16|7U<<24;
+		if((r=set_prop(inst,port,HFI2_PROP_MIN_QP_PACKED,&lo,1)))return r;
+		return set_prop(inst,port,HFI2_PROP_MAX_QP_PACKED,&hi,1);
+	}
+	if(prop==VCODEC_PROP_FRAME_QP){
+		/* I, P, B packed by bytes, all enabled (Linux iris_set_frame_qp). */
+		uint32_t qp;
+		if(n!=3||!value||value[0]>0xffU||value[1]>0xffU||value[2]>0xffU)return EINVAL;
+		qp=value[0]|value[1]<<8|value[2]<<16|7U<<24;
+		return set_prop(inst,port,HFI2_PROP_QP_PACKED,&qp,1);
 	}
 	if(prop==VCODEC_PROP_REQUEST_KEYFRAME){
 		/* With its parameter sets, so the frame decodes on its own (Linux iris_set_req_sync_frame). */
