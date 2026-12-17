@@ -19,6 +19,7 @@
 #define FP 65536
 #define ATLAS_SIZE 512U
 #define CACHE_SIZE 16U
+#define GLYPH_BUCKETS 256U
 #define LAYER_BUCKETS 256U
 #define LAYER_CACHE_COUNT 512U
 #define LAYER_CACHE_BYTES (64U*1024U*1024U)
@@ -34,6 +35,7 @@ typedef struct aux_gfx_image{
 
 typedef struct aux_gfx_glyph{
 	struct aux_gfx_glyph*next;
+	struct aux_gfx_glyph*hash_next;
 	const lv_font_t*font;
 	uint32_t index,x,y,w,h;
 	bool valid;
@@ -65,6 +67,7 @@ typedef struct aux_gfx_target{
 	void(*layer_deinit)(lv_display_t*display,lv_layer_t*layer);
 	aux_gfx_image images[CACHE_SIZE];
 	aux_gfx_glyph*glyphs;
+	aux_gfx_glyph*glyph_buckets[GLYPH_BUCKETS];
 	unsigned image_next,atlas_x,atlas_y,atlas_row;
 	void*pixels;
 	uint64_t generation,hardware,software;
@@ -479,12 +482,97 @@ static int record(aux_gfx_unit*u,const struct gfx2d_cmd*c){
 	return 0;
 }
 
+static int fill_piece(
+	aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*box,
+	const lv_area_t*piece,bool solid
+){
+	struct gfx2d_cmd c={0};
+	lv_area_t clip;
+	if(!lv_area_intersect(&clip,&u->task->clip_area,piece)||
+		!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return 0;
+	c.dst=u->dest->id;
+	c.to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
+		lv_area_get_width(&clip),lv_area_get_height(&clip)};
+	c.argb=argb(d->color);
+	c.alpha=255U;
+	if(solid){
+		c.op=GFX2D_FILL;
+		c.flags=0;
+	}else{
+		c.op=GFX2D_ROUND_RECT;
+		c.flags=GFX2D_DST_STRAIGHT;
+		c.paint.box[0]=(box->x1-u->layer->buf_area.x1)*FP;
+		c.paint.box[1]=(box->y1-u->layer->buf_area.y1)*FP;
+		c.paint.box[2]=lv_area_get_width(box)*FP;
+		c.paint.box[3]=lv_area_get_height(box)*FP;
+		radius(&c,d->radius);
+	}
+	return record(u,&c);
+}
+
 static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 	struct gfx2d_cmd c={.op=GFX2D_ROUND_RECT};
+	uint8_t opa=d->opa>=LV_OPA_MAX?255U:d->opa;
+	if(opa<=LV_OPA_MIN&&d->grad.dir==LV_GRAD_DIR_NONE)return 0;
+	if(d->radius>0&&opa==255U&&d->grad.dir==LV_GRAD_DIR_NONE){
+		int32_t w=lv_area_get_width(area),h=lv_area_get_height(area);
+		if(w>0&&h>0){
+			int32_t limit=LV_MIN(w,h)*FP/2;
+			int32_t r_fp=d->radius>=LV_RADIUS_CIRCLE?limit:LV_MIN(d->radius*FP,limit);
+			int32_t r=(r_fp+FP-1)/FP;
+			if(r>0&&2*r<=w&&2*r<=h){
+				uint64_t interior=(uint64_t)(w-2*r)*(uint64_t)h+
+					(uint64_t)(h-2*r)*(uint64_t)(2*r);
+				if(interior>=4096U){
+					lv_area_t p;
+					if(h>2*r){
+						p=(lv_area_t){area->x1,area->y1+r,area->x2,area->y2-r};
+						if(fill_piece(u,d,area,&p,true)<0)return -1;
+					}
+					if(w>2*r){
+						if(h==2*r){
+							p=(lv_area_t){area->x1+r,area->y1,area->x2-r,area->y2};
+							if(fill_piece(u,d,area,&p,true)<0)return -1;
+						}else{
+							p=(lv_area_t){area->x1+r,area->y1,area->x2-r,area->y1+r-1};
+							if(fill_piece(u,d,area,&p,true)<0)return -1;
+							p=(lv_area_t){area->x1+r,area->y2-r+1,area->x2-r,area->y2};
+							if(fill_piece(u,d,area,&p,true)<0)return -1;
+						}
+					}
+					p=(lv_area_t){area->x1,area->y1,area->x1+r-1,area->y1+r-1};
+					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					p=(lv_area_t){area->x2-r+1,area->y1,area->x2,area->y1+r-1};
+					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					p=(lv_area_t){area->x1,area->y2-r+1,area->x1+r-1,area->y2};
+					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					p=(lv_area_t){area->x2-r+1,area->y2-r+1,area->x2,area->y2};
+					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					return 0;
+				}
+			}else if(r>0&&2*r<w&&(uint64_t)(w-2*r)*(uint64_t)h>=4096U){
+				lv_area_t p={area->x1+r,area->y1,area->x2-r,area->y2};
+				if(fill_piece(u,d,area,&p,true)<0)return -1;
+				p=(lv_area_t){area->x1,area->y1,area->x1+r-1,area->y2};
+				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				p=(lv_area_t){area->x2-r+1,area->y1,area->x2,area->y2};
+				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				return 0;
+			}else if(r>0&&2*r<h&&(uint64_t)(h-2*r)*(uint64_t)w>=4096U){
+				lv_area_t p={area->x1,area->y1+r,area->x2,area->y2-r};
+				if(fill_piece(u,d,area,&p,true)<0)return -1;
+				p=(lv_area_t){area->x1,area->y1,area->x2,area->y1+r-1};
+				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				p=(lv_area_t){area->x1,area->y2-r+1,area->x2,area->y2};
+				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				return 0;
+			}
+		}
+	}
 	if(!command(u,&c,area))return 0;
-	c.argb=argb(d->color),c.alpha=d->opa;
+	c.argb=argb(d->color),c.alpha=opa;
 	radius(&c,d->radius),gradient(&c,&d->grad);
-	if(!d->radius&&d->opa==255&&d->grad.dir==LV_GRAD_DIR_NONE)
+	if(!d->radius&&opa==255U&&d->grad.dir==LV_GRAD_DIR_NONE)
 		c.op=GFX2D_FILL,c.flags=0;
 	return record(u,&c);
 }
@@ -538,10 +626,16 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img){
 	return &cache->bo;
 }
 
+static unsigned glyph_bucket(const lv_font_t*font,uint32_t index){
+	uintptr_t key=(uintptr_t)font;
+	return (unsigned)(((key>>4)^(key>>12)^(index*2654435761U))&(GLYPH_BUCKETS-1U));
+}
+
 static int atlas_reset(aux_gfx_unit*u){
 	aux_gfx_target*t=u->active;
 	if(source_sync(u,&t->atlas,0,0,ATLAS_SIZE,ATLAS_SIZE)<0)return -1;
 	while(t->glyphs){aux_gfx_glyph*g=t->glyphs;t->glyphs=g->next;free(g);}
+	memset(t->glyph_buckets,0,sizeof(t->glyph_buckets));
 	t->atlas_x=t->atlas_y=t->atlas_row=0;
 	return 0;
 }
@@ -633,8 +727,9 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 	if(!w||!h)return;
 	if(bo_get(t,&t->atlas,ATLAS_SIZE,ATLAS_SIZE,FORMAT_A8)<0){u->error=errno;return;}
 	if(!t->atlas_shadow&&!(t->atlas_shadow=malloc(ATLAS_SIZE*ATLAS_SIZE))){u->error=ENOMEM;return;}
+	unsigned bucket=glyph_bucket(g->g->resolved_font,g->g->gid.index);
 	aux_gfx_glyph*cached;
-	for(cached=t->glyphs;cached;cached=cached->next)
+	for(cached=t->glyph_buckets[bucket];cached;cached=cached->hash_next)
 		if(cached->font==g->g->resolved_font&&cached->index==g->g->gid.index&&cached->w==w&&cached->h==h)break;
 	uint8_t*shadow=cached?t->atlas_shadow+cached->y*ATLAS_SIZE+cached->x:NULL;
 	bool changed=!source_equal(t,&t->glyph_profile,!cached||!cached->valid,shadow,ATLAS_SIZE,
@@ -644,9 +739,11 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 		if(t->atlas_x+w>ATLAS_SIZE)t->atlas_x=0,t->atlas_y+=t->atlas_row,t->atlas_row=0;
 		if(t->atlas_y+h>ATLAS_SIZE&&atlas_reset(u)<0){u->error=errno;return;}
 		if(!(cached=calloc(1,sizeof(*cached)))){u->error=ENOMEM;return;}
-		*cached=(aux_gfx_glyph){.next=t->glyphs,.font=g->g->resolved_font,.index=g->g->gid.index,
+		*cached=(aux_gfx_glyph){.next=t->glyphs,.hash_next=t->glyph_buckets[bucket],
+			.font=g->g->resolved_font,.index=g->g->gid.index,
 			.x=t->atlas_x,.y=t->atlas_y,.w=w,.h=h};
-		t->glyphs=cached,t->atlas_x+=w,t->atlas_row=LV_MAX(t->atlas_row,h);
+		t->glyphs=cached,t->glyph_buckets[bucket]=cached;
+		t->atlas_x+=w,t->atlas_row=LV_MAX(t->atlas_row,h);
 		shadow=t->atlas_shadow+cached->y*ATLAS_SIZE+cached->x;
 	}
 	if(changed){
@@ -670,6 +767,32 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 	(void)record(u,&c);
 }
 
+static int border_piece(
+	aux_gfx_unit*u,const struct gfx2d_cmd*base,const lv_area_t*real_area,
+	const lv_area_t*piece,bool solid
+){
+	lv_area_t clip;
+	struct gfx2d_cmd c;
+	if(!lv_area_intersect(&clip,real_area,piece)||
+		!lv_area_intersect(&clip,&clip,&u->task->clip_area)||
+		!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return 0;
+	if(solid){
+		c=(struct gfx2d_cmd){
+			.op=GFX2D_FILL,
+			.dst=u->dest->id,
+			.argb=base->argb,
+			.alpha=255,
+			.to={clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
+				lv_area_get_width(&clip),lv_area_get_height(&clip)},
+		};
+	}else{
+		c=*base;
+		c.to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
+			lv_area_get_width(&clip),lv_area_get_height(&clip)};
+	}
+	return record(u,&c);
+}
+
 static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 	struct gfx2d_cmd c={0};
 	if(!command(u,&c,&task->_real_area))return 0;
@@ -680,12 +803,61 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 	switch(task->type){
 		case LV_DRAW_TASK_TYPE_BORDER:{
 			lv_draw_border_dsc_t*d=task->draw_dsc;
-			c.op=GFX2D_BORDER,c.argb=argb(d->color),c.alpha=d->opa,p->width=d->width*FP;
+			uint8_t opa=d->opa>=LV_OPA_MAX?255U:d->opa;
+			if(opa<=LV_OPA_MIN||d->width<=0)return 0;
+			c.op=GFX2D_BORDER,c.argb=argb(d->color),c.alpha=opa,p->width=d->width*FP;
 			if(d->side&LV_BORDER_SIDE_TOP)p->sides|=GFX2D_BORDER_TOP;
 			if(d->side&LV_BORDER_SIDE_RIGHT)p->sides|=GFX2D_BORDER_RIGHT;
 			if(d->side&LV_BORDER_SIDE_BOTTOM)p->sides|=GFX2D_BORDER_BOTTOM;
 			if(d->side&LV_BORDER_SIDE_LEFT)p->sides|=GFX2D_BORDER_LEFT;
-			radius(&c,d->radius);break;
+			radius(&c,d->radius);
+			int32_t w=lv_area_get_width(&task->area),h=lv_area_get_height(&task->area);
+			int32_t bw=d->width;
+			if(bw>0&&w>0&&h>0&&p->sides){
+				int32_t limit=LV_MIN(w,h)*FP/2;
+				int32_t r_fp=d->radius>=LV_RADIUS_CIRCLE?limit:LV_MIN(d->radius*FP,limit);
+				int32_t r=(r_fp+FP-1)/FP;
+				int32_t band=LV_MAX(r,bw)+1;
+				if(w>2*band&&h>2*band&&(uint64_t)(w-2*band)*(uint64_t)(h-2*band)>=4096U){
+					const lv_area_t*a=&task->area;
+					bool solid=opa==255U;
+					lv_area_t piece;
+					if(p->sides&(GFX2D_BORDER_TOP|GFX2D_BORDER_LEFT)){
+						piece=(lv_area_t){a->x1,a->y1,a->x1+band-1,a->y1+band-1};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+					}
+					if(p->sides&(GFX2D_BORDER_TOP|GFX2D_BORDER_RIGHT)){
+						piece=(lv_area_t){a->x2-band+1,a->y1,a->x2,a->y1+band-1};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+					}
+					if(p->sides&(GFX2D_BORDER_BOTTOM|GFX2D_BORDER_LEFT)){
+						piece=(lv_area_t){a->x1,a->y2-band+1,a->x1+band-1,a->y2};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+					}
+					if(p->sides&(GFX2D_BORDER_BOTTOM|GFX2D_BORDER_RIGHT)){
+						piece=(lv_area_t){a->x2-band+1,a->y2-band+1,a->x2,a->y2};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+					}
+					if(p->sides&GFX2D_BORDER_TOP){
+						piece=(lv_area_t){a->x1+band,a->y1,a->x2-band,a->y1+bw-1};
+						if(border_piece(u,&c,&task->_real_area,&piece,solid)<0)return -1;
+					}
+					if(p->sides&GFX2D_BORDER_BOTTOM){
+						piece=(lv_area_t){a->x1+band,a->y2-bw+1,a->x2-band,a->y2};
+						if(border_piece(u,&c,&task->_real_area,&piece,solid)<0)return -1;
+					}
+					if(p->sides&GFX2D_BORDER_LEFT){
+						piece=(lv_area_t){a->x1,a->y1+band,a->x1+bw-1,a->y2-band};
+						if(border_piece(u,&c,&task->_real_area,&piece,solid)<0)return -1;
+					}
+					if(p->sides&GFX2D_BORDER_RIGHT){
+						piece=(lv_area_t){a->x2-bw+1,a->y1+band,a->x2,a->y2-band};
+						if(border_piece(u,&c,&task->_real_area,&piece,solid)<0)return -1;
+					}
+					return 0;
+				}
+			}
+			break;
 		}
 		case LV_DRAW_TASK_TYPE_BOX_SHADOW:{
 			lv_draw_box_shadow_dsc_t*d=task->draw_dsc;
@@ -997,6 +1169,7 @@ static void target_release(aux_gfx_target*t){
 		free(t->images[i].shadow);
 	}
 	while(t->glyphs){aux_gfx_glyph*g=t->glyphs;t->glyphs=g->next;free(g);}
+	memset(t->glyph_buckets,0,sizeof(t->glyph_buckets));
 }
 
 static void cache_profile(const char*name,const aux_gfx_cache_profile*p){
