@@ -1390,9 +1390,12 @@ static bool connect_network(unsigned akm_type,unsigned timeout,bool expect_succe
 	return token->status==EFI_SUCCESS&&token->result_code==connect_failed_reason_unspecified;
 }
 
+static const u8 efi_wifi_bssid[6] = { 2, 0, 0, 0, 0, 4 };
+
 static bool create_peer(bool secure,bool sae){
 	struct wireless_peer*peer=secure?wireless_peer_create_secure():wireless_peer_create();
 	if(!peer)return false;
+	memcpy(peer->addr, efi_wifi_bssid, sizeof(efi_wifi_bssid));
 	if(sae){
 		peer->sae_mode=true;
 		peer->igtk=(struct ieee80211_key){.valid=true,.conf={.cipher=WLAN_CIPHER_SUITE_AES_CMAC,.keyidx=4,.keylen=16}};
@@ -1406,7 +1409,7 @@ static bool create_peer(bool secure,bool sae){
 	return true;
 }
 static struct ieee80211_hw*hw;
-static uint8_t station[6]={2,0,0,0,0,2};
+static u8 station[6] = { 2, 0, 0, 0, 0, 3 };
 
 static bool scan_idle(void){
 	selftest_wait_while(__atomic_load_n(&hw->wiphy->scanning,__ATOMIC_ACQUIRE)){
