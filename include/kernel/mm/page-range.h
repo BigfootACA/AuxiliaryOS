@@ -42,6 +42,12 @@ extern bool mm_page_range_is_quarantined(uintn_t phys);
 /* Explicit EXACT-only compaction: preserves movable private user mappings
  * before claiming their former physical pages. Kernel/pinned pages stay busy. */
 extern mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request);
+/*
+ * FIRST allocation followed by bounded compaction of candidate exact windows.
+ * May sleep and migrate user mappings from a kernel helper task. Call only
+ * from sleepable context with no spinlock, mm lock or PTE pointer held.
+ */
+extern mm_page_range*mm_page_range_alloc_compact_any(const mm_page_range_request*request);
 /* Takes every currently free page of a physical window out of the allocator in
  * one atomic step. Bit i of map (pages bits) is set for each page taken; the
  * count is returned. A taken run is then wrapped with mm_page_range_adopt_claimed

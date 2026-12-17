@@ -17,6 +17,9 @@ typedef struct migration_alias{
 
 static mutex migration_lock=mutex_initiator("numa-migration");
 static void(*migration_test_hook)(void);
+#ifdef CONFIG_MM_SELFTEST
+static void(*migration_wait_test_hook)(void);
+#endif
 
 #ifdef CONFIG_MM_SELFTEST
 static void(*mm_mempolicy_test_hook)(mm_struct*,uintn_t);
@@ -33,6 +36,20 @@ void mm_mempolicy_test_after_unlock(mm_struct*mm,uintn_t address){
 void mm_migration_test_set_hook(void(*hook)(void)){
 	migration_test_hook=hook;
 }
+
+#ifdef CONFIG_MM_SELFTEST
+void mm_migration_test_set_wait_hook(void(*hook)(void)){
+	migration_wait_test_hook=hook;
+}
+
+int mm_migration_test_lock(void){
+	return mutex_lock_uninterruptible(&migration_lock);
+}
+
+void mm_migration_test_unlock(void){
+	mutex_unlock(&migration_lock);
+}
+#endif
 
 static bool alias_excluded(const vm_area*a){
 	return a->flags&(VM_PINNED|VM_PINNED_CACHE|VM_LOCKED|VM_PFNMAP);
@@ -225,6 +242,9 @@ int mm_migrate_user_page_to(
 	bool target=false,shared=false,locked=false,protected=false,flush=false;
 	bool migrating=false;
 	if(!mm||!mm->root)RET(EINVAL);
+#ifdef CONFIG_MM_SELFTEST
+	if(migration_wait_test_hook)migration_wait_test_hook();
+#endif
 	if(mutex_lock(&migration_lock))RET(EINTR);
 	spinlock_lock(&mm->lock);
 	vm_area*a=find_area_locked(mm,va);

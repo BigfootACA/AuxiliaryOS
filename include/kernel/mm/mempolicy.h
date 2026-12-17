@@ -90,6 +90,10 @@ extern int mempolicy_check_vma(
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_mempolicy_test_set_unlock_hook(void(*hook)(struct mm_struct*,uintn_t));
 extern void mm_mempolicy_test_after_unlock(struct mm_struct*mm,uintn_t address);
+extern void mm_migration_test_set_hook(void(*hook)(void));
+extern void mm_migration_test_set_wait_hook(void(*hook)(void));
+extern int mm_migration_test_lock(void);
+extern void mm_migration_test_unlock(void);
 #endif
 
 #endif

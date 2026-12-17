@@ -45,7 +45,7 @@ static int owner_worker(void*data){
 	return 0;
 }
 
-static void movable_test(void){
+static void movable_test(bool compact_any){
 	owner_fixture fixture={.wait=wait_queue_initiator("range-owner"),.lock=spinlock_initiator};
 	mm_struct*mm=mm_new();
 	task*worker=NULL;
@@ -61,7 +61,13 @@ static void movable_test(void){
 	table_desc*pte=mmu_lookup_map_in(mm->root,address,&level);
 	if(!check(pte&&pte->valid&&level==MMU_LAST_LEVEL,"resolve the original physical backing of the private mapping"))goto done;
 	uintn_t original=ADDR_FROM_PAGE(pte->page);
-	mm_page_range_request request=exact(original,1);
+	mm_page_range_request request={
+		.pages=1,
+		.minimum=original,
+		.maximum=original+PAGE_SIZE-1,
+		.alignment_pages=1,
+		.policy=compact_any?MM_PAGE_RANGE_FIRST:MM_PAGE_RANGE_EXACT,
+	};
 	check(!mm_page_range_alloc(&request),"the ordinary range allocator never acquires another owner's live page");
 	worker=task_create_kernel_ex("range-owner",owner_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
 	if(!check(worker!=NULL,"create a real task retaining the address-space owner"))goto done;
@@ -79,8 +85,12 @@ static void movable_test(void){
 		}while(((!idle) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
 	}
 	if(!check(idle,"the owner reaches an actual stopped-MM migration boundary"))goto done;
-	region=mm_pinned_alloc_range_compact(&request);
-	if(!check(region&&mm_pinned_phys(region)==original,"compaction acquires the exact former physical page without stealing its old mapping"))goto done;
+	region=compact_any?mm_pinned_alloc_range_compact_any(&request):
+		mm_pinned_alloc_range_compact(&request);
+	if(!check(region&&mm_pinned_phys(region)==original,
+		compact_any?
+		"FIRST compaction acquires the former physical page without stealing its old mapping":
+		"EXACT compaction acquires the former physical page without stealing its old mapping"))goto done;
 	pte=mmu_lookup_map_in(mm->root,address,&level);
 	check(pte&&pte->valid&&ADDR_FROM_PAGE(pte->page)!=original,"the owner's unchanged virtual address now refers to different physical backing");
 	check(!mm_copy_from_user(mm,&value,address,sizeof(value))&&value==marker,"user contents survive the physical migration");
@@ -180,12 +190,65 @@ static void arbitrary_test(void){
 	mm_pinned_unref(region);
 }
 
+static void compact_any_bounds_test(void){
+	mm_pinned_region*regions[128]={0},*range=NULL;
+	size_t count=0,guard_index=SIZE_MAX,outside_index=SIZE_MAX;
+	uintn_t guard_phys=0,outside_phys=0;
+	for(;count<ARRAYLEN(regions);count++){
+		regions[count]=mm_pinned_alloc(4);
+		if(!regions[count])break;
+		uintn_t physical=mm_pinned_phys(regions[count]);
+		for(size_t j=0;j<count;j++){
+			uintn_t previous=mm_pinned_phys(regions[j]);
+			if(previous+16*PAGE_SIZE==physical)
+				guard_index=j,outside_index=count;
+			else if(physical+16*PAGE_SIZE==previous)
+				guard_index=count,outside_index=j;
+			if(guard_index!=SIZE_MAX)break;
+		}
+		if(guard_index!=SIZE_MAX){
+			count++;
+			break;
+		}
+	}
+	if(!check(guard_index!=SIZE_MAX,"allocate adjacent pinned and free order-4 windows"))goto done;
+	guard_phys=mm_pinned_phys(regions[guard_index]);
+	outside_phys=mm_pinned_phys(regions[outside_index]);
+	mm_pinned_unref(regions[outside_index]);
+	regions[outside_index]=NULL;
+	check(outside_phys>guard_phys&&outside_phys<(mem_map_end_pfn<<PAGE_SIZE_BITS),
+		"keep the out-of-bounds probe below the managed RAM end");
+	mm_page_range_request request={
+		.pages=1,
+		.minimum=outside_phys-2*PAGE_SIZE,
+		.maximum=outside_phys-PAGE_SIZE-1,
+		.alignment_pages=16,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	range=mm_pinned_alloc_range_compact_any(&request);
+	check(!range&&errno==ENOMEM,
+		"reject a request whose aligned start rounds beyond its maximum");
+	mm_pinned_unref(range);
+	range=NULL;
+	request.minimum=guard_phys;
+	request.maximum=guard_phys+PAGE_SIZE-1;
+	range=mm_pinned_alloc_range_compact_any(&request);
+	check(!range&&errno==ENOMEM,
+		"stop after a failed window advances beyond the request maximum");
+	mm_pinned_unref(range);
+	range=NULL;
+done:
+	for(size_t i=0;i<count;i++)mm_pinned_unref(regions[i]);
+}
+
 static int selftest(void){
 	passed=failed=0;
-	movable_test();
+	movable_test(false);
+	movable_test(true);
 	rejection_tests();
 	transient_test();
 	arbitrary_test();
+	compact_any_bounds_test();
 	log_info("range compaction self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

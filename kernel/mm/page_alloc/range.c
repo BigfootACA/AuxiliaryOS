@@ -8,6 +8,10 @@
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
+/* At 4 KiB page alignment, 2^18 candidate starts span 1 GiB. */
+#define MM_COMPACT_ANY_MAX_WINDOWS (1U<<18)
+#define MM_COMPACT_ANY_MAX_ATTEMPTS 32U
+
 struct mm_page_range{
 	uintn_t start;
 	size_t pages;
@@ -364,13 +368,9 @@ mm_page_range*mm_page_range_adopt_claimed(uintn_t start,size_t pages){
 	return publish_range(start>>PAGE_SIZE_BITS,pages);
 }
 
-mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
-	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
-	mm_page_range*range=mm_page_range_alloc(request);
-	if(range||errno==EINVAL)return range;
-	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
-	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
-	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS))EPRET(EBUSY);
+static mm_page_range*finish_compact_range(
+	const mm_page_range_request*request,uintn_t first,uint64_t deadline
+){
 	int error;
 	while((error=mm_compact_migrate_range(first,request->pages))==EBUSY&&timer_read_milliseconds()<deadline)
 		task_msleep(1);
@@ -395,6 +395,108 @@ mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 		EPRET(error?:EBUSY);
 	}
 	return publish_range(first,request->pages);
+}
+
+mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
+	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
+	mm_page_range*range=mm_page_range_alloc(request);
+	if(range||errno==EINVAL)return range;
+	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
+	uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
+	if(!mm_page_compact_range_isolate(first,request->pages,MM_COMPACT_EXACT_WAIT_MS))EPRET(EBUSY);
+	return finish_compact_range(request,first,deadline);
+}
+
+static bool compact_any_watermark_possible(size_t pages){
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
+	bool possible=free_pages_count>=pages&&free_pages_count-pages>=page_watermarks.min;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	return possible;
+}
+
+static mm_page_range*compact_any_scan(
+	const mm_page_range_request*request,int*error_out
+){
+	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
+	if(request->minimum%PAGE_SIZE)first++;
+	uintn_t end=(request->maximum>>PAGE_SIZE_BITS)+1;
+	if(request->maximum%PAGE_SIZE!=PAGE_SIZE-1)end--;
+	first=MAX(first,mem_map_start_pfn);
+	end=MIN(end,mem_map_end_pfn);
+	if(first>=end||request->pages>end-first){
+		*error_out=ENOMEM;
+		return NULL;
+	}
+	if(!aligned_first(first,request->alignment_pages,&first)){
+		*error_out=EOVERFLOW;
+		return NULL;
+	}
+	if(first>=end||request->pages>end-first){
+		*error_out=ENOMEM;
+		return NULL;
+	}
+	/* Compaction cannot succeed below the same minimum watermark as claiming. */
+	if(!compact_any_watermark_possible(request->pages)){
+		*error_out=ENOMEM;
+		return NULL;
+	}
+	int last_error=ENOMEM;
+	size_t windows=0;
+	unsigned attempts=0;
+	while(first<end&&request->pages<=end-first&&
+		windows<MM_COMPACT_ANY_MAX_WINDOWS&&attempts<MM_COMPACT_ANY_MAX_ATTEMPTS){
+		windows++;
+		if(mm_page_compact_range_candidate(first,request->pages)){
+			mm_page_range_request exact=*request;
+			exact.minimum=first<<PAGE_SIZE_BITS;
+			exact.maximum=((first+request->pages)<<PAGE_SIZE_BITS)-1;
+			exact.policy=MM_PAGE_RANGE_EXACT;
+			attempts++;
+			uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
+			mm_page_range*range=finish_compact_range(&exact,first,deadline);
+			if(range)return range;
+			last_error=errno?:EBUSY;
+		}
+		if(first>UINTN_MAX-request->alignment_pages)break;
+		first+=request->alignment_pages;
+	}
+	*error_out=last_error;
+	return NULL;
+}
+
+typedef struct compact_any_job{
+	mm_page_range_request request;
+	mm_page_range*range;
+	int error;
+}compact_any_job;
+
+static int compact_any_worker(void*argument){
+	compact_any_job*job=argument;
+	job->range=compact_any_scan(&job->request,&job->error);
+	return 0;
+}
+
+mm_page_range*mm_page_range_alloc_compact_any(const mm_page_range_request*request){
+	if(!request||request->policy!=MM_PAGE_RANGE_FIRST)EPRET(EINVAL);
+	mm_page_range*range=mm_page_range_alloc(request);
+	if(range||errno==EINVAL)return range;
+	if(!compact_any_watermark_possible(request->pages))EPRET(ENOMEM);
+	compact_any_job job={.request=*request,.error=ENOMEM};
+	task*worker=task_create_kernel_ex(
+		"mm-range-compact",compact_any_worker,&job,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker)EPRET(ENOMEM);
+	int error=task_start(worker);
+	if(error){
+		task_free(worker);
+		EPRET(error);
+	}
+	int code=0;
+	error=task_join(worker,&code);
+	if(error)EPRET(error);
+	if(code)EPRET(code);
+	if(job.range)return job.range;
+	EPRET(job.error?:ENOMEM);
 }
 
 mm_page_range*mm_page_range_ref(mm_page_range*range){

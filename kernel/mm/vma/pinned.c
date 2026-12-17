@@ -68,6 +68,12 @@ mm_pinned_region*mm_pinned_alloc_range_compact(const mm_page_range_request*reque
 	return allocate_range(request,true);
 }
 
+mm_pinned_region*mm_pinned_alloc_range_compact_any(const mm_page_range_request*request){
+	mm_page_range*range=mm_page_range_alloc_compact_any(request);
+	if(!range)return NULL;
+	return wrap_range(range);
+}
+
 mm_pinned_region*mm_pinned_alloc(unsigned order){
 	mm_pinned_region*region;
 	if(order>=MAX_ORDER)EPRET(EINVAL);

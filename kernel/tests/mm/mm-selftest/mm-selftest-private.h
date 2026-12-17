@@ -129,7 +129,6 @@ extern void mm_user_page_test_set_map_hooks(completion*entered,completion*resume
 extern void mm_nofault_test_set_map_hooks(completion*entered,completion*resume);
 extern void mm_nofault_test_set_lock_probe(bool*held);
 #endif
-extern void mm_migration_test_set_hook(void(*hook)(void));
 extern void mm_vma_test_track_area_accesses(mm_struct*mm,bool enable);
 extern size_t mm_vma_test_unlocked_area_accesses(void);
 extern void test_vma(void);
