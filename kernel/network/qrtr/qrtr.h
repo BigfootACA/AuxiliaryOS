@@ -50,6 +50,7 @@ struct qrtr_client{
 
 extern mutex qrtr_lock;
 extern qrtr_node*qrtr_nodes;
+extern qrtr_server*qrtr_local_servers;
 extern void qrtr_ns_remove(qrtr_node*node);
 extern int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt);
 

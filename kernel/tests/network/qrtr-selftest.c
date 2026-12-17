@@ -135,6 +135,15 @@ static int qrtr_selftest(void){
 		if((r=qrtr_lookup(0x46,1,2,&service,&count)))goto out;
 		if(count!=1||service.address.node!=7||service.address.port!=43){r=EIO;goto out;}
 	}
+	/* Local server publication, lookup, and loopback delivery. */
+	if((r=qrtr_server_publish(client,0x777,1,3)))goto out;
+	if(qrtr_server_publish(client,0x777,1,3)!=EEXIST){r=EIO;goto out;}
+	count=1;
+	if((r=qrtr_lookup(0x777,1,3,&service,&count)))goto out;
+	if(count!=1||service.address.node!=QRTR_LOCAL_NODE||service.address.port!=local.port){r=EIO;goto out;}
+	if((r=qrtr_server_unpublish(client,0x777,1,3)))goto out;
+	count=1;
+	if(qrtr_lookup(0x777,1,3,&service,&count)||count){r=EIO;goto out;}
 	r=0;
 out:
 	qrtr_client_close(client);

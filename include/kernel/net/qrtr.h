@@ -54,6 +54,8 @@ extern int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len);
 extern int qrtr_client_open(qrtr_client**out,qrtr_receive_fn receive,void*priv);
 extern void qrtr_client_close(qrtr_client*client);
 extern qrtr_address qrtr_client_address(const qrtr_client*client);
+extern int qrtr_server_publish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance);
+extern int qrtr_server_unpublish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance);
 extern int qrtr_send(qrtr_client*client,const qrtr_address*dest,const void*data,size_t len);
 /* Zero filters match all; count is capacity on entry and match count on return. */
 extern int qrtr_lookup(uint32_t service,uint32_t version,uint32_t instance,qrtr_service*out,size_t*count);

@@ -6,7 +6,9 @@
 
 mutex qrtr_lock=mutex_initiator("qrtr");
 qrtr_node*qrtr_nodes;
+qrtr_server*qrtr_local_servers;
 static unsigned qrtr_num_nodes;
+static unsigned qrtr_num_local_servers;
 static DEFINE_IDR(qrtr_ports);
 
 static void qrtr_ref_done(struct kref*ref){
@@ -71,6 +73,55 @@ static int qrtr_hello(qrtr_node*node){
 	qrtr_address from={QRTR_LOCAL_NODE,QRTR_PORT_CTRL},to={node->nid,QRTR_PORT_CTRL};
 	qrtr_ctrl_pkt pkt={.cmd=htole32(QRTR_TYPE_HELLO)};
 	return qrtr_node_xmit(node,QRTR_TYPE_HELLO,&from,&to,&pkt,sizeof(pkt),false);
+}
+
+static void qrtr_send_server_ctrl(qrtr_node*node,unsigned type,const qrtr_service*svc){
+	qrtr_address from={QRTR_LOCAL_NODE,QRTR_PORT_CTRL},to={node->nid,QRTR_PORT_CTRL};
+	qrtr_ctrl_pkt pkt={
+		.cmd=htole32(type),
+		.server={
+			.service=htole32(svc->service),
+			.instance=htole32((svc->instance<<8)|(svc->version&0xffU)),
+			.node=htole32(svc->address.node),
+			.port=htole32(svc->address.port),
+		},
+	};
+	(void)qrtr_node_xmit(node,type,&from,&to,&pkt,sizeof(pkt),false);
+}
+
+static void qrtr_announce_local_servers(qrtr_node*node,uint32_t filter_svc,uint32_t filter_inst){
+	qrtr_service*list=NULL;
+	unsigned count=0;
+	if(mutex_lock(&qrtr_lock))return;
+	if(qrtr_num_local_servers)list=calloc(qrtr_num_local_servers,sizeof(*list));
+	if(list)for(qrtr_server*s=qrtr_local_servers;s;s=s->next){
+		uint32_t combined=(s->service.instance<<8)|(s->service.version&0xffU);
+		if((filter_svc&&s->service.service!=filter_svc)||
+			(filter_inst&&combined!=filter_inst))continue;
+		list[count++]=s->service;
+	}
+	mutex_unlock(&qrtr_lock);
+	for(unsigned i=0;i<count;i++)
+		qrtr_send_server_ctrl(node,QRTR_TYPE_NEW_SERVER,&list[i]);
+	free(list);
+}
+
+static void qrtr_broadcast_server_ctrl(unsigned type,const qrtr_service*svc){
+	qrtr_node**nodes;
+	unsigned count=0;
+	nodes=calloc(QRTR_MAX_NODES,sizeof(*nodes));
+	if(!nodes)return;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	for(qrtr_node*n=qrtr_nodes;n;n=n->next)if(n->hello&&count<QRTR_MAX_NODES){
+		kref_get(&n->ref.ref);
+		nodes[count++]=n;
+	}
+	mutex_unlock(&qrtr_lock);
+	for(unsigned i=0;i<count;i++){
+		qrtr_send_server_ctrl(nodes[i],type,svc);
+		qrtr_ref_put(&nodes[i]->ref);
+	}
+	free(nodes);
 }
 
 int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
@@ -146,11 +197,22 @@ int qrtr_client_open(qrtr_client**out,qrtr_receive_fn receive,void*priv){
 
 void qrtr_client_close(qrtr_client*client){
 	qrtr_node**nodes;
-	unsigned count=0;
+	qrtr_service*removed=NULL;
+	unsigned count=0,removed_count=0;
 	if(!client)return;
 	nodes=calloc(QRTR_MAX_NODES,sizeof(*nodes));
 	(void)mutex_lock_uninterruptible(&qrtr_lock);
 	idr_remove(&qrtr_ports,client->address.port);
+	if(qrtr_num_local_servers)removed=calloc(qrtr_num_local_servers,sizeof(*removed));
+	for(qrtr_server**at=&qrtr_local_servers;*at;){
+		if((*at)->service.address.port==client->address.port){
+			qrtr_server*s=*at;
+			*at=s->next;
+			qrtr_num_local_servers--;
+			if(removed)removed[removed_count++]=s->service;
+			free(s);
+		}else at=&(*at)->next;
+	}
 	if(nodes)for(qrtr_node*node=qrtr_nodes;node;node=node->next){
 		kref_get(&node->ref.ref);
 		nodes[count++]=node;
@@ -158,6 +220,8 @@ void qrtr_client_close(qrtr_client*client){
 	mutex_unlock(&qrtr_lock);
 	qrtr_ref_drain(&client->ref);
 	for(unsigned i=0;i<count;i++){
+		for(unsigned j=0;j<removed_count;j++)
+			qrtr_send_server_ctrl(nodes[i],QRTR_TYPE_DEL_SERVER,&removed[j]);
 		qrtr_address from={QRTR_LOCAL_NODE,QRTR_PORT_CTRL},to={nodes[i]->nid,QRTR_PORT_CTRL};
 		qrtr_ctrl_pkt pkt={
 			.cmd=htole32(QRTR_TYPE_DEL_CLIENT),
@@ -166,8 +230,71 @@ void qrtr_client_close(qrtr_client*client){
 		(void)qrtr_node_xmit(nodes[i],QRTR_TYPE_DEL_CLIENT,&from,&to,&pkt,sizeof(pkt),false);
 		qrtr_ref_put(&nodes[i]->ref);
 	}
+	free(removed);
 	free(nodes);
 	free(client);
+}
+
+int qrtr_server_publish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance){
+	uint32_t combined;
+	qrtr_service svc;
+	qrtr_server*s;
+	int r=0;
+	if(!client||!service)return EINVAL;
+	combined=version|(instance<<8);
+	svc=(qrtr_service){
+		.service=service,
+		.version=combined&0xffU,
+		.instance=combined>>8,
+		.address=client->address,
+	};
+	if((r=mutex_lock(&qrtr_lock)))return r;
+	for(s=qrtr_local_servers;s;s=s->next)
+		if(s->service.address.port==svc.address.port&&
+			s->service.service==svc.service&&
+			s->service.version==svc.version&&
+			s->service.instance==svc.instance){
+			mutex_unlock(&qrtr_lock);
+			return EEXIST;
+		}
+	if(qrtr_num_local_servers>=QRTR_MAX_SERVERS){mutex_unlock(&qrtr_lock);return ENOSPC;}
+	if(!(s=zalloc(sizeof(*s)))){mutex_unlock(&qrtr_lock);return ENOMEM;}
+	s->service=svc;
+	s->next=qrtr_local_servers;
+	qrtr_local_servers=s;
+	qrtr_num_local_servers++;
+	mutex_unlock(&qrtr_lock);
+	qrtr_broadcast_server_ctrl(QRTR_TYPE_NEW_SERVER,&svc);
+	log_debug("publish local svc=%#x ver=%u inst=%u port=%u",
+		svc.service,svc.version,svc.instance,svc.address.port);
+	return 0;
+}
+
+int qrtr_server_unpublish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance){
+	uint32_t combined;
+	qrtr_service svc={0};
+	bool found=false;
+	int r;
+	if(!client||!service)return EINVAL;
+	combined=version|(instance<<8);
+	if((r=mutex_lock(&qrtr_lock)))return r;
+	for(qrtr_server**at=&qrtr_local_servers;*at;at=&(*at)->next)
+		if((*at)->service.address.port==client->address.port&&
+			(*at)->service.service==service&&
+			(*at)->service.version==(combined&0xffU)&&
+			(*at)->service.instance==(combined>>8)){
+			qrtr_server*s=*at;
+			svc=s->service;
+			*at=s->next;
+			qrtr_num_local_servers--;
+			free(s);
+			found=true;
+			break;
+		}
+	mutex_unlock(&qrtr_lock);
+	if(!found)return ENOENT;
+	qrtr_broadcast_server_ctrl(QRTR_TYPE_DEL_SERVER,&svc);
+	return 0;
 }
 
 qrtr_address qrtr_client_address(const qrtr_client*client){
@@ -182,6 +309,15 @@ int qrtr_send(qrtr_client*client,const qrtr_address*dest,const void*data,size_t 
 	int r;
 	if(!client||!dest||!data||!len||len>QRTR_MAX_PAYLOAD||dest->port>=QRTR_PORT_CTRL)return EINVAL;
 	if((r=mutex_lock(&qrtr_lock)))return r;
+	if(dest->node==QRTR_LOCAL_NODE){
+		qrtr_client*target=idr_find(&qrtr_ports,dest->port);
+		if(!target){mutex_unlock(&qrtr_lock);return ENOENT;}
+		kref_get(&target->ref.ref);
+		mutex_unlock(&qrtr_lock);
+		target->receive(target->priv,&client->address,data,len);
+		qrtr_ref_put(&target->ref);
+		return 0;
+	}
 	node=qrtr_find_node(dest->node);
 	if(!node){mutex_unlock(&qrtr_lock);return ENODEV;}
 	for(flow=node->flows;flow&&flow->port!=dest->port;flow=flow->next){}
@@ -223,7 +359,8 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	qrtr_ctrl_pkt pkt;
 	size_t header,size;
 	unsigned type;
-	bool confirm,hello=false;
+	bool confirm,hello=false,announce=false,lookup=false;
+	uint32_t lookup_svc=0,lookup_inst=0;
 	int r;
 	if(!ep||!data||len<16||(len&3))return EINVAL;
 	if(p[0]==1){
@@ -292,9 +429,18 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	}else if(type==QRTR_TYPE_HELLO){
 		hello=!node->hello;
 		node->hello=true;
+		announce=true;
+	}else if(type==QRTR_TYPE_NEW_LOOKUP){
+		lookup=true;
+		lookup_svc=le32toh(pkt.server.service);
+		lookup_inst=le32toh(pkt.server.instance);
+		log_debug("new lookup from=%u:%u svc=%#x inst=%#x",
+			from.node,from.port,lookup_svc,lookup_inst);
 	}else r=qrtr_ns_message(node,type,&pkt);
 	mutex_unlock(&qrtr_lock);
 	if(hello)r=qrtr_hello(node);
+	if(announce&&!r)qrtr_announce_local_servers(node,0,0);
+	if(lookup)qrtr_announce_local_servers(node,lookup_svc,lookup_inst);
 	if(client){
 		client->receive(client->priv,&from,p+header,size);
 		qrtr_ref_put(&client->ref);

@@ -85,6 +85,12 @@ int qrtr_lookup(uint32_t service,uint32_t version,uint32_t instance,qrtr_service
 	if(!count||(!out&&*count))return EINVAL;
 	capacity=*count;
 	if((r=mutex_lock(&qrtr_lock)))return r;
+	for(qrtr_server*s=qrtr_local_servers;s;s=s->next){
+		if((service&&s->service.service!=service)||(version&&s->service.version!=version)||
+			(instance&&s->service.instance!=instance))continue;
+		if(found<capacity)out[found]=s->service;
+		found++;
+	}
 	for(qrtr_node*node=qrtr_nodes;node;node=node->next)
 		for(qrtr_server*s=node->servers;s;s=s->next){
 			if((service&&s->service.service!=service)||(version&&s->service.version!=version)||
