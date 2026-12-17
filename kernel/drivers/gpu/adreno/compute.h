@@ -13,6 +13,7 @@ typedef struct adreno_shader{
 }adreno_shader;
 typedef struct adreno_compute_state{
 	const adreno_shader*shader;uint64_t address;bool lpac;
+	bool skip_pre_sync,skip_post_flush;
 }adreno_compute_state;
 
 extern int adreno_compute_emit(const adreno_shader*shader,uint64_t address,uint64_t scratch,

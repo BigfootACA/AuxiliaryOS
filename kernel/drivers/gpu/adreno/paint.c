@@ -159,10 +159,12 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 			(op->cmd.to.w+radius*2U+x-1U)/x,(op->cmd.to.h+radius*2U+y-1U)/y,1,
 			output,ARRAY_SIZE(output),&first,cache);
 		if(error)return error;
+		if(cache)cache->skip_pre_sync=false;
 		params[12]=1;
 		error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,
 			w,(op->cmd.to.h+radius*2U+y-1U)/y,1,output+first,ARRAY_SIZE(output)-first,&second,cache);
 		if(error)return error;
+		if(cache)cache->skip_pre_sync=false;
 		params[12]=2;
 		error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,addresses->lpac,params,w,h,1,
 			output+first+second,ARRAY_SIZE(output)-first-second,&third,cache);

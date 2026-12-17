@@ -16,6 +16,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/soc/qcom/scm.h>
+#include<kernel/soc/qcom/llcc.h>
 #include<kernel/soc/qcom/mdt-loader.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/power/regulator.h>
@@ -60,6 +61,10 @@ typedef struct adreno_platform{
 	regulator*cx_reg,*gx_reg;
 	bool cx_on,gx_on;
 	icc_path*bus;
+	void*cx_misc;
+	size_t cx_misc_size;
+	llcc_slice_desc*llc_slice,*htw_llc_slice;
+	bool llc_on,htw_llc_on;
 	qcom_scm_pas_context zap;
 	remoteproc*zap_remote;
 	void*zap_memory;

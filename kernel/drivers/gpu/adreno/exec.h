@@ -13,6 +13,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include"adreno.h"
 #include"regs.h"
 
@@ -94,6 +95,9 @@ struct adreno_exec{
 	bool irq_wake;
 	wait_queue fence_wait;
 	bool pixel_validated,render_validated;
+	bool gmu_active;
+	uint64_t activity_seq;
+	delayed_work idle_work;
 };
 typedef struct adreno_exec_timing{
 	uint64_t lock_us,wake_us,submit_us,wait_us,idle_us;

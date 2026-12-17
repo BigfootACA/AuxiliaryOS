@@ -86,6 +86,19 @@ uint64_t adreno_now(adreno_exec*exec){
 }
 /* Re-check period of a sleeping waiter: bounds a fence IRQ that never latched. */
 #define ADRENO_FENCE_RECHECK_MS 2U
+#define ADRENO_GMU_IDLE_MS 100U
+static int lock_exec(adreno_exec*exec);
+static void gmu_idle_work(work_struct*work){
+	adreno_exec*exec=container_of_work(to_delayed_work(work),adreno_exec,idle_work.work);
+	uint64_t seq=__atomic_load_n(&exec->activity_seq,__ATOMIC_ACQUIRE);
+	if(lock_exec(exec))return;
+	if(exec->gmu_active&&__atomic_load_n(&exec->activity_seq,__ATOMIC_ACQUIRE)==seq&&
+		exec->state==ADRENO_EXEC_RUNNING&&exec->power_on&&
+		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		if(!adreno_gmu_active(exec,false))exec->gmu_active=false;
+	}
+	mutex_unlock(&exec->lock);
+}
 static void fence_sleep(adreno_exec*exec,uint64_t ms){
 	if(exec->config->ops->sleep)exec->config->ops->sleep(exec->config->context,&exec->fence_wait,ms);
 	else if(wait_queue_wait_timeout(&exec->fence_wait,ms))task_yield_if_safe();
@@ -150,6 +163,7 @@ int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*cfg){
 	mutex_init(&exec->lock,"adreno-exec");
 	spinlock_init(&exec->ring_lock);
 	exec->fence_wait=(wait_queue)wait_queue_initiator("adreno-fence");
+	INIT_DELAYED_WORK(&exec->idle_work,gmu_idle_work);
 	for(unsigned i=0;i<backend->required_count;i++)
 		if(!reg_address(exec,backend->required[i]))return ERANGE;
 	return 0;
@@ -482,6 +496,8 @@ static int shutdown(adreno_exec*exec,bool force){
 	if(gmu_error&&!force)return gmu_error;
 	if((error=exec->config->ops->power(exec->config->context,false))!=0)return gmu_error?:error;
 	exec->power_on=false,exec->state=ADRENO_EXEC_STOPPED;
+	exec->gmu_active=false;
+	__atomic_add_fetch(&exec->activity_seq,1U,__ATOMIC_ACQ_REL);
 	__atomic_store_n(&exec->retired,exec->submitted,__ATOMIC_RELEASE);
 	return gmu_error;
 }
@@ -514,6 +530,7 @@ int adreno_exec_zap_release(adreno_exec*exec){
 int adreno_exec_handoff(adreno_exec*exec){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=shutdown(exec,false);
 	if(!error)error=zap_release(exec);
@@ -532,6 +549,7 @@ int adreno_exec_start(adreno_exec*exec){
 static int stop(adreno_exec*exec,bool force){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=shutdown(exec,force);
 	mutex_unlock(&exec->lock);
@@ -542,6 +560,7 @@ int adreno_exec_abort(adreno_exec*exec){return stop(exec,true);}
 int adreno_exec_recover(adreno_exec*exec){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
+	if(!exec->config->emulated)cancel_delayed_work_sync(&exec->idle_work);
 	if((error=lock_exec(exec)))return error;
 	error=recover(exec);
 	mutex_unlock(&exec->lock);
@@ -658,7 +677,13 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		mutex_unlock(&exec->lock);
 		return EIO;
 	}
-	error=adreno_gmu_active(exec,true);
+	bool defer_idle=!exec->config->emulated&&!exec->config->ops->sleep;
+	if(defer_idle)__atomic_add_fetch(&exec->activity_seq,1U,__ATOMIC_ACQ_REL);
+	if(defer_idle&&exec->gmu_active)error=0;
+	else{
+		error=adreno_gmu_active(exec,true);
+		if(!error)exec->gmu_active=true;
+	}
 	gmu_failed=error!=0;
 	if(timing){
 		timing->wake_us=elapsed(&stamp);
@@ -677,10 +702,16 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 	}
 	if(!gmu_failed&&exec->state==ADRENO_EXEC_RUNNING&&
 		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
-		int idle=adreno_gmu_active(exec,false);
-		if(idle)gmu_failed=true;
-		if(timing)timing->idle_us=elapsed(&stamp);
-		if(!error&&idle)stage="gmu-idle",error=idle;
+		if(defer_idle){
+			(void)mod_delayed_work(system_wq,&exec->idle_work,ADRENO_GMU_IDLE_MS);
+			if(timing)timing->idle_us=elapsed(&stamp);
+		}else{
+			int idle=adreno_gmu_active(exec,false);
+			if(idle)gmu_failed=true;
+			else exec->gmu_active=false;
+			if(timing)timing->idle_us=elapsed(&stamp);
+			if(!error&&idle)stage="gmu-idle",error=idle;
+		}
 	}
 	if(error)log_err("adreno: indirect %s: %s target %u fence %u/%u memstore %u "
 		"IRQ %#x state %u power %u failed %u recoveries %u wptr %u retries %u timeouts %u",

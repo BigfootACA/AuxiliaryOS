@@ -339,5 +339,8 @@ int adreno_resources_put(adreno_platform*gpu){
 	if(gpu->cx_reg)regulator_put(gpu->cx_reg),gpu->cx_reg=NULL;
 	if(gpu->gx_reg)regulator_put(gpu->gx_reg),gpu->gx_reg=NULL;
 	if(gpu->bus)icc_put(gpu->bus),gpu->bus=NULL;
+	if(gpu->llc_slice)llcc_slice_putd(gpu->llc_slice),gpu->llc_slice=NULL;
+	if(gpu->htw_llc_slice)llcc_slice_putd(gpu->htw_llc_slice),gpu->htw_llc_slice=NULL;
+	gpu->cx_misc=NULL,gpu->cx_misc_size=0;
 	return 0;
 }

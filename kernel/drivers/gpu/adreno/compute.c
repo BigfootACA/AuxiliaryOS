@@ -42,17 +42,22 @@ int adreno_compute_emit_grid_cached(const adreno_shader*shader,uint64_t address,
 		groups_x>65535U||groups_y>65535U||!groups_z||groups_z>65535U||!shader->local_x||!shader->local_y||
 		shader->local_x>64U||shader->local_y>64U||shader->local_x*shader->local_y!=64U)return EINVAL;
 	bool cached=state&&state->shader==shader&&state->address==address&&state->lpac==lpac;
-	if(!cached){
-		if(isa!=6U){emit(&out,adreno_pkt7(AD_CP_THREAD,1));emit(&out,BIT(27)|1U);}
-		flush(&out,isa,scratch);
+	bool skip_pre=state&&state->skip_pre_sync;
+	bool skip_post=state&&state->skip_post_flush;
+	if(!cached&&isa!=6U){emit(&out,adreno_pkt7(AD_CP_THREAD,1));emit(&out,BIT(27)|1U);}
+	if(!skip_pre){
+		if(skip_post){
+			emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
+			flush(&out,isa,scratch);
+		}else if(!cached)flush(&out,isa,scratch);
+		event(&out,isa==6U?0x31U:0x33U);
+		emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
 	}
-	event(&out,isa==6U?0x31U:0x33U);
-	emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
-	if(isa&&shader->instrlen>(isa==6U?64U:127U)){
-		/* Branch cache misses can use the other context's fragment length. */
-		reg(&out,0xab05U,shader->instrlen);event(&out,0x3fU);
-	}
 	if(!cached){
+		if(isa&&shader->instrlen>(isa==6U?64U:127U)){
+			/* Branch cache misses can use the other context's fragment length. */
+			reg(&out,0xab05U,shader->instrlen);event(&out,0x3fU);
+		}
 		reg(&out,0xab00U,5U);
 		reg(&out,isa==6U?0xbb08U:0xab1fU,isa?0xffU:0x3fU);
 		reg(&out,isa==6U?0xb987U:0xa9cdU,0x100U|((shader->constlen+3U)/4U));
@@ -108,9 +113,11 @@ int adreno_compute_emit_grid_cached(const adreno_shader*shader,uint64_t address,
 	}
 	emit(&out,adreno_pkt7(0x33U,4));
 	emit(&out,0);emit(&out,groups_x);emit(&out,groups_y);emit(&out,groups_z);
-	emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
-	flush(&out,isa,scratch);
-	emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
+	if(!skip_post){
+		emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
+		flush(&out,isa,scratch);
+		emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
+	}
 	if(out.count>capacity)return ENOSPC;
 	memcpy(words,out.words,out.count*4U);
 	*count=out.count;

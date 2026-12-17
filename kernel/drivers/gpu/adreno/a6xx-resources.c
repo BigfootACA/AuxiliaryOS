@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
 #include<kernel/core/kernel.h>
+#include<kernel/core/of.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/mm/page.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
+#include<libfdt.h>
 
 static int cx_power(adreno_platform*gpu,bool on){
 	if(gpu->binding.legacy)return on?regulator_enable(gpu->cx_reg):regulator_disable(gpu->cx_reg);
@@ -150,6 +153,20 @@ static int resources(adreno_platform*gpu){
 			return adreno_resource_error(gpu->dev,"DMA","shaders",error);
 		adreno_paint_library_copy(isa,gpu->shaders.cpu,gpu->shader_offsets);
 	}
+	if(!block){
+		fdt tree=of_node_get_fdt(&gpu->dev->of);
+		int index=tree?fdt_stringlist_search(tree,gpu->dev->of.node,"reg-names","cx_misc"):-1;
+		uint64_t address=0,size=0;
+		if(index>=0&&of_get_reg(&gpu->dev->of,(unsigned)index,&address,&size)&&size>=12U){
+			adreno_dt_region region={.address=address,.size=size};
+			gpu->cx_misc=adreno_region_map(gpu->dev,&region);
+			if(gpu->cx_misc){
+				gpu->cx_misc_size=(size_t)size;
+				gpu->llc_slice=llcc_slice_getd(LLCC_GPU);
+				gpu->htw_llc_slice=llcc_slice_getd(LLCC_GPUHTW);
+			}
+		}
+	}
 	memcpy(cfg->sqe.cpu,gpu->fw[1]->data+4U,gpu->fw[1]->size-4U);
 	cfg->firmware=gpu->fw[0]->data,cfg->firmware_size=gpu->fw[0]->size;
 	adreno_barrier();
@@ -172,13 +189,48 @@ static int power(void*context,bool on){
 			if((error=clk_prepare_enable(gpu->clocks[gpu->clocks_enabled])))goto unwind;
 			gpu->clocks_enabled++;
 		}
-		if(!(error=icc_set_bw(gpu->bus,0U,gpu->boot_bw)))return 0;
+		error=icc_set_bw(gpu->bus,0U,gpu->boot_bw);
+		if(error)goto unwind;
+		if(gpu->cx_misc&&(gpu->llc_slice||gpu->htw_llc_slice)){
+			uint32_t cntl1=0;
+			if(gpu->llc_slice&&!llcc_slice_activate(gpu->llc_slice)){
+				uint32_t scid=(uint32_t)llcc_get_slice_id(gpu->llc_slice)&0x1fU;
+				gpu->llc_on=true;
+				cntl1|=scid|(scid<<5)|(scid<<10)|(scid<<15)|(scid<<20);
+			}
+			if(gpu->htw_llc_slice&&!llcc_slice_activate(gpu->htw_llc_slice)){
+				uint32_t scid=(uint32_t)llcc_get_slice_id(gpu->htw_llc_slice)&0x1fU;
+				gpu->htw_llc_on=true;
+				cntl1|=scid<<25;
+			}
+			if(cntl1){
+				uint32_t cntl0=mmio_read32((uint8_t*)gpu->cx_misc+4U);
+				mmio_write32((uint8_t*)gpu->cx_misc+8U,cntl1);
+				mmio_write32((uint8_t*)gpu->cx_misc+4U,(cntl0&~0xfU)|0x3U);
+				adreno_barrier();
+				dev_dbg(gpu->dev,"Adreno LLCC active gpu=%u htw=%u cntl0=%#x cntl1=%#x bw=%u",
+					gpu->llc_on,gpu->htw_llc_on,
+					mmio_read32((uint8_t*)gpu->cx_misc+4U),
+					mmio_read32((uint8_t*)gpu->cx_misc+8U),gpu->boot_bw);
+			}
+		}
+		return 0;
 unwind:
+		if(gpu->htw_llc_on){(void)llcc_slice_deactivate(gpu->htw_llc_slice);gpu->htw_llc_on=false;}
+		if(gpu->llc_on){(void)llcc_slice_deactivate(gpu->llc_slice);gpu->llc_on=false;}
 		(void)icc_set_bw(gpu->bus,0U,0U);
 		while(gpu->clocks_enabled)clk_disable_unprepare(gpu->clocks[--gpu->clocks_enabled]);
 		if(gpu->gx_on&&!gx_power(gpu,false))gpu->gx_on=false;
 		if(gpu->cx_on&&!cx_power(gpu,false))gpu->cx_on=false;
 		return error;
+	}
+	if(gpu->htw_llc_on){
+		(void)llcc_slice_deactivate(gpu->htw_llc_slice);
+		gpu->htw_llc_on=false;
+	}
+	if(gpu->llc_on){
+		(void)llcc_slice_deactivate(gpu->llc_slice);
+		gpu->llc_on=false;
 	}
 	if(gpu->gx_on){
 		if((error=gx_power(gpu,false)))first=error;

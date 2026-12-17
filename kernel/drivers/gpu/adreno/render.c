@@ -26,6 +26,10 @@ typedef struct adreno_gfx_batch{
 	uint64_t iova;
 	bool safe;
 }adreno_gfx_batch;
+typedef struct adreno_write_span{
+	const gfx_bo*bo;
+	struct gfx2d_rect rect;
+}adreno_write_span;
 static struct{
 	adreno_exec*exec;
 	device*dev;
@@ -36,11 +40,12 @@ static struct{
 	adreno_exec_timing last_execution;
 	size_t hint_size;
 	uint32_t checkpoint_sequence;
-	adreno_mem scratch[2];
-	adreno_mem retired[6];
+	adreno_mem scratch[3];
+	adreno_mem retired[7];
 	bool retired_active;
 	adreno_gfx_imports imports;
 	delayed_work retire_work;
+	adreno_write_span written[512];
 }backend;
 
 static uint64_t microseconds(void){
@@ -75,7 +80,7 @@ static void defer_memory(adreno_mem*memory,bool active){
 		schedule_delayed_work(&backend.retire_work,100);
 		return;
 	}
-	/* One failed batch owns four allocations and two old cached buffers. */
+	/* One failed batch owns four allocations and three old cached buffers. */
 	assert(false);
 }
 
@@ -240,10 +245,32 @@ static unsigned mask_run(const gfx2d_binding*ops,size_t count,unsigned*width,uns
 static size_t command_size(const gfx2d_op*op){
 	return op->cmd.op==GFX2D_MASK?offsetof(struct gfx2d_cmd,paint):sizeof(struct gfx2d_cmd);
 }
+static bool rect_overlap(const struct gfx2d_rect*a,const struct gfx2d_rect*b){
+	return a->x<(uint64_t)b->x+b->w&&b->x<(uint64_t)a->x+a->w&&
+		a->y<(uint64_t)b->y+b->h&&b->y<(uint64_t)a->y+a->h;
+}
+static bool span_hazard(const gfx2d_binding*ops,unsigned n,const adreno_write_span*written,
+	unsigned count,bool overflow){
+	if(overflow)return true;
+	for(unsigned k=0;k<n;k++){
+		const gfx2d_op*op=ops[k].op;
+		for(unsigned w=0;w<count;w++){
+			if(op->src&&(op->src==written[w].bo||gfx_bo_alias(op->src,written[w].bo))&&
+				rect_overlap(&op->cmd.from,&written[w].rect))return true;
+			if((op->dst==written[w].bo||gfx_bo_alias(op->dst,written[w].bo))&&
+				rect_overlap(&op->cmd.to,&written[w].rect))return true;
+		}
+	}
+	return false;
+}
 static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	adreno_mem memory[4]={{0}};
 	adreno_gfx_batch imported={.safe=true};
 	adreno_compute_state state={0};
+	unsigned written_count=0;
+	bool written_overflow=false;
+	bool prefer_compute=backend.exec->config->info->blit_eco&&
+		backend.exec->config->info->backend->paint&&backend.gpu->paint_validated;
 	adreno_exec_timing execution={0};
 	unsigned used=0,ends[16],buffers=0,start=0;
 	uint32_t fence=0;
@@ -293,21 +320,31 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	stage="emit";
 	if(counters){
 		uint32_t*head=memory[0].cpu;
-		if((error=adreno_write(backend.exec,0x460U,1U))||
-			(error=adreno_write(backend.exec,0x8d0U,1U)))goto out;
-		head[0]=adreno_pkt7(AD_CP_THREAD,1U),head[1]=BIT(27)|1U;
-		used=2U;
-		used+=timestamp(head+used,0x8e9U,memory[3].iova);
-		used+=timestamp(head+used,0x1b0U,memory[3].iova+16U);
+		bool gen8=backend.exec->config->info->family==ADRENO_8XX_GEN1;
+		uint32_t aon_reg=gen8?0x8e9U:0x980U;
+		uint32_t cyc_reg=gen8?0x1b0U:0x400U;
+		if(gen8){
+			error=adreno_write(backend.exec,0x460U,1U);
+			if(!error)error=adreno_write(backend.exec,0x8d0U,1U);
+			if(error)goto out;
+			head[0]=adreno_pkt7(AD_CP_THREAD,1U),head[1]=BIT(27)|1U;
+			used=2U;
+		}
+		used+=timestamp(head+used,aon_reg,memory[3].iova);
+		used+=timestamp(head+used,cyc_reg,memory[3].iova+16U);
 	}
 	for(size_t i=0;i<count;){
 		adreno_2d_op command;
 		uint32_t words[ADRENO_PAINT_WORDS+4U];
 		unsigned emitted=0,width,height,n=mask_run(ops+i,count-i,&width,&height);
 		size_t size=command_size(ops[i].op);
-		error=build(ops[i].op,ops[i].src,ops[i].dst,&command);
+		bool use_compute=prefer_compute&&
+			(ops[i].op->cmd.op==GFX2D_FILL||ops[i].op->cmd.op==GFX2D_COPY)&&
+			!adreno_paint_check(ops[i].op);
+		error=use_compute?ENOTSUP:build(ops[i].op,ops[i].src,ops[i].dst,&command);
 		if(!error){
 			state=(adreno_compute_state){0};
+			written_count=0,written_overflow=false;
 			if(backend.exec->config->checkpoints){
 				if(backend.checkpoint_sequence==0xffffffU){error=EOVERFLOW;goto out;}
 				command.checkpoint=++backend.checkpoint_sequence<<8;
@@ -324,6 +361,11 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 				.scratch=backend.exec->config->memstore.iova+16U,
 				.destination=destination->iova,.command=memory[1].iova+packed,
 				.temporary=memory[2].iova};
+			bool hazard=written_count==0&&!written_overflow?false:
+				span_hazard(ops+i,n,backend.written,written_count,written_overflow);
+			state.skip_pre_sync=!hazard&&i>0;
+			state.skip_post_flush=true;
+			if(hazard)written_count=0,written_overflow=false;
 			for(unsigned j=0;j<n;j++)memcpy((uint8_t*)memory[1].cpu+packed+j*size,
 				&ops[i+j].op->cmd,size);
 			uint64_t shader=backend.gpu->shaders.iova+backend.gpu->shader_offsets[ops[i].op->cmd.op];
@@ -331,11 +373,20 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 				words,ARRAY_SIZE(words),&emitted,&state);
 			else error=adreno_paint_emit_cached(ops[i].op,shader,&addresses,
 				words,ARRAY_SIZE(words),&emitted,&state);
+			if(!error){
+				for(unsigned j=0;j<n;j++){
+					if(written_count<ARRAY_SIZE(backend.written))
+						backend.written[written_count++]=(adreno_write_span){
+							.bo=ops[i+j].op->dst,.rect=ops[i+j].op->cmd.to};
+					else written_overflow=true;
+				}
+			}
 		}
 		if(error){if(error==EINVAL)error=ENOTSUP;goto out;}
 		if(counters){
+			uint32_t aon_reg=backend.exec->config->info->family==ADRENO_8XX_GEN1?0x8e9U:0x980U;
 			if(emitted>ARRAY_SIZE(words)-4U){error=E2BIG;goto out;}
-			emitted+=timestamp(words+emitted,0x8e9U,memory[3].iova+64U+(i+n-1U)*8U);
+			emitted+=timestamp(words+emitted,aon_reg,memory[3].iova+64U+(i+n-1U)*8U);
 		}
 		if(used-start+emitted>0xfffffU){
 			if(buffers==ARRAY_SIZE(ends)-1U){error=E2BIG;goto out;}
@@ -348,14 +399,17 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		i+=n;
 	}
 	if(counters){
+		bool gen8=backend.exec->config->info->family==ADRENO_8XX_GEN1;
+		uint32_t aon_reg=gen8?0x8e9U:0x980U;
+		uint32_t cyc_reg=gen8?0x1b0U:0x400U;
 		if(used-start+9U>0xfffffU){
 			if(buffers==ARRAY_SIZE(ends)-1U){error=E2BIG;goto out;}
 			ends[buffers++]=used,start=used;
 		}
 		uint32_t*tail=(uint32_t*)memory[0].cpu+used;
 		tail[0]=adreno_pkt7(AD_CP_WAIT_IDLE,0);
-		used+=1U+timestamp(tail+1,0x8e9U,memory[3].iova+8U);
-		used+=timestamp((uint32_t*)memory[0].cpu+used,0x1b0U,memory[3].iova+24U);
+		used+=1U+timestamp(tail+1,aon_reg,memory[3].iova+8U);
+		used+=timestamp((uint32_t*)memory[0].cpu+used,cyc_reg,memory[3].iova+24U);
 	}
 	ends[buffers++]=used;
 	prepared=microseconds();
@@ -425,7 +479,7 @@ out:
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
 		/* Only completed jobs may return private command storage to the cache. */
-		if(!error&&i<ARRAY_SIZE(backend.scratch)&&memory[i].size<=4U*1024U*1024U){
+		if(!error&&i<ARRAY_SIZE(backend.scratch)&&memory[i].size<=8U*1024U*1024U){
 			adreno_mem*old=&backend.scratch[i];
 			int cleanup=old->cpu?dma_free_coherent_checked(backend.dev,old->size,old->cpu,old->iova):0;
 			if(!cleanup){*old=memory[i];continue;}
@@ -545,8 +599,10 @@ static int prepare_engine(adreno_exec*exec,device*dev){
 		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
+	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.imports=(adreno_gfx_imports){.dev=dev,.profile=cmdline_lookup("adreno_profile")>=0,
-		.coherent=dma_is_coherent(dev),.coherent_valid=true};
+		.coherent=dma_is_coherent(dev),.coherent_valid=true,
+		.sys_cache=backend.gpu->llc_slice!=NULL};
 	backend.last_execution=(adreno_exec_timing){0};
 	memzero(backend.retired,sizeof(backend.retired));
 	backend.retired_active=false;
@@ -554,7 +610,6 @@ static int prepare_engine(adreno_exec*exec,device*dev){
 	backend.hint_size=0,backend.last_profile=0;
 	backend.checkpoint_sequence=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
-	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,.validated=true,
 		.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY)|GFX2D_CAP(GFX2D_SCALE)|GFX2D_CAP(GFX2D_CONVERT),
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};

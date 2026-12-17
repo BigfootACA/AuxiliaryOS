@@ -313,7 +313,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 			m->dcvs_aborts++,m->dcvs_phase=0U,m->dcvs_pending=false;
 			m->regs[AD_GMU_INTR_INFO]&=~BIT(31);
 		}else if(reg==0x1cbfcU){
-			if(m->dcvs_phase||value!=1U)m->bad++;
+			if(m->dcvs_phase||value!=0U)m->bad++;
 			m->dcvs_phase=1U;
 		}else if(reg==0x1cbfdU){
 			if(m->dcvs_phase!=1U||(value>>28)!=3U||(value&0xffffU)>=m->cfg.gx_count)m->bad++;
@@ -402,7 +402,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 		if(value==BIT(23)){
 			m->dcvs_requests++;
 			if(m->delay_dcvs){
-				if(m->regs[0x1cbfcU]!=1U)m->bad++;
+				if(m->regs[0x1cbfcU]!=0U)m->bad++;
 				m->dcvs_pending=true,m->dcvs_ack_at=m->time+m->dcvs_delay;
 			}else m->regs[AD_GMU_INTR_INFO]|=BIT(31);
 		}

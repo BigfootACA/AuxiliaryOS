@@ -114,10 +114,11 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	}
 	prepared=imports->profile?microseconds():0;
 	if(!error){
+		unsigned prot=IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|
+			(imports->coherent?IOMMU_CACHE:(imports->sys_cache?IOMMU_SYS_CACHE:0));
 		stage="map";
 		error=iommu_map_sg_device(imports->dev,mapping->base,sg,count,
-			IOMMU_READ|(write?IOMMU_WRITE:0)|IOMMU_NOEXEC|(imports->coherent?IOMMU_CACHE:0),
-			&mapping->mapped,imports->profile?&stats:NULL);
+			prot,&mapping->mapped,imports->profile?&stats:NULL);
 	}
 	freed=imports->profile?microseconds():0;
 	free(sg);

@@ -24,9 +24,9 @@ int adreno_gen6_active(adreno_exec*exec,bool active){
 	unsigned level=cfg->fixed_gx?:active?cfg->gx_count-1U:1U;
 	uint32_t result;
 	int error;
-	if(cfg->fixed_gx&&exec->active_gx==level&&exec->active_bw==0xffU)return 0;
+	if((!cfg->emulated||cfg->fixed_gx)&&exec->active_gx==level&&exec->active_bw==0xffU)return 0;
 	/* Complete each transition before publishing GPU work. */
-	if((error=adreno_write(exec,0x1cbfcU,1U))||
+	if((error=adreno_write(exec,0x1cbfcU,0U))||
 		(error=adreno_write(exec,0x1cbfdU,(3U<<28)|level))||
 		(error=adreno_write(exec,0x1cbfeU,0xffU))||
 		(error=oob(exec,23U,31U,31U,true,1000U))||
