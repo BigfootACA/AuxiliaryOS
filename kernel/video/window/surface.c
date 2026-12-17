@@ -429,9 +429,10 @@ int window_surface_snapshot(
 	uint8_t*converted=NULL;
 	size_t*x_map=NULL;
 	color_format source_format=FORMAT_NONE;
-	size_t source_width=0,source_height=0,source_stride=0,source_buffer_size=0;
+	size_t source_width=0,source_height=0,source_stride=0,source_buffer_size=0,border=0;
 	size_t source_required,output_bytes,row_size,required;
 	uint64_t captured_frame=0;
+	gfx_bo*source_bo=NULL;
 	uintn_t flags;
 	bool flushing=false,direct_copy=false;
 	int r=0;
@@ -454,9 +455,56 @@ int window_surface_snapshot(
 		source_buffer_size=win->content.buffer_size;
 		source_format=win->content.format;
 		captured_frame=win->content.frame;
+		border=win->border_width;
+		source_bo=win->bo;
 	}
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto out;
+	if(source_bo&&source_bo->format==FORMAT_BGRA8888&&format==FORMAT_BGRA8888&&
+		source_width>0&&source_height>0&&
+		source_width<=16384U&&source_height<=16384U&&
+		width<=16384U&&height<=16384U&&
+		border<=16384U-source_width&&border<=16384U-source_height&&
+		border+source_width<=source_bo->width&&border+source_height<=source_bo->height){
+		gfx_bo*dst_bo=NULL;
+		if(gfx_bo_create_cached((uint32_t)width,(uint32_t)height,0,format,&dst_bo)==0){
+			gfx2d_op ops[2]={
+				{
+					.dst=dst_bo,
+					.cmd={
+						.op=GFX2D_FILL,
+						.argb=0x00000000U,
+						.to={0,0,(uint32_t)width,(uint32_t)height},
+					},
+				},
+				{
+					.src=source_bo,
+					.dst=dst_bo,
+					.cmd={
+						.op=GFX2D_AFFINE,
+						.from={(uint32_t)border,(uint32_t)border,
+							(uint32_t)source_width,(uint32_t)source_height},
+						.to={0,0,(uint32_t)width,(uint32_t)height},
+						.alpha=255U,
+						.flags=GFX2D_SRC_STRAIGHT|GFX2D_DST_STRAIGHT|GFX2D_BILINEAR,
+					},
+				},
+			};
+			ops[1].cmd.paint.matrix[0]=(int32_t)(((uint64_t)source_width<<16)/width);
+			ops[1].cmd.paint.matrix[2]=(int32_t)((uint64_t)border<<16);
+			ops[1].cmd.paint.matrix[4]=(int32_t)(((uint64_t)source_height<<16)/height);
+			ops[1].cmd.paint.matrix[5]=(int32_t)((uint64_t)border<<16);
+			if(gfx2d_accelerate_batch(ops,2)==0&&gfx_bo_cpu_acquire(dst_bo)==0){
+				for(size_t y=0;y<height;y++)
+					memcpy((uint8_t*)buffer+y*stride,
+						(const uint8_t*)dst_bo->cpu+y*dst_bo->stride,row_size);
+				gfx_bo_put(dst_bo);
+				if(frame)*frame=captured_frame;
+				goto release;
+			}
+			gfx_bo_put(dst_bo);
+		}
+	}
 	if((r=gfx_bo_cpu_acquire(win->bo)))goto release;
 	if(unlikely(!source_buffer||!source_width||!source_height||
 		source_width>SIZE_MAX/output_bytes)){
@@ -472,9 +520,15 @@ int window_surface_snapshot(
 	}
 	direct_copy=source_format==format&&window_surface_format_has_alpha(source_format);
 	if(!(direct_copy&&width==source_width)){
-		converted=malloc(source_width*output_bytes);
+		if(!(direct_copy&&output_bytes==sizeof(uint32_t))){
+			converted=malloc(source_width*output_bytes);
+			if(unlikely(!converted)){
+				r=ENOMEM;
+				goto release;
+			}
+		}
 		x_map=malloc(width*sizeof(*x_map));
-		if(unlikely(!converted||!x_map)){
+		if(unlikely(!x_map)){
 			r=ENOMEM;
 			goto release;
 		}
@@ -488,6 +542,12 @@ int window_surface_snapshot(
 		uint8_t*destination=(uint8_t*)buffer+y*stride;
 		if(direct_copy&&width==source_width){
 			memcpy(destination,source,row_size);
+			continue;
+		}
+		if(direct_copy&&output_bytes==sizeof(uint32_t)){
+			const uint32_t*src32=(const uint32_t*)source;
+			uint32_t*dst32=(uint32_t*)destination;
+			for(size_t x=0;x<width;x++)dst32[x]=src32[x_map[x]];
 			continue;
 		}
 		if(direct_copy){

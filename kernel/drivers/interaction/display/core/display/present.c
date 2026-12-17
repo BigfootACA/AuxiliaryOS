@@ -170,6 +170,7 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	if(r)return r;
 	display_device*display=access.device->data;
 	const display_driver*driver=(const display_driver*)access.device->driver;
+	bool mark_flushing=!p->kernel_scene;
 	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
 	if(display->unregistering)r=ENODEV;
 	/* The output may have turned since submit: it then only shows composed layers. */
@@ -177,7 +178,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	else if(access.screen->changing||
 		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
 	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;
-	else screen_set_flushing_locked(access.screen,true),access.screen->flush_nonblocking=false;
+	else if(mark_flushing)
+		screen_set_flushing_locked(access.screen,true),access.screen->flush_nonblocking=false;
 	spinlock_unlock_irqrestore(&access.screen->lock,flags);
 	if(!r){
 		r=display_frame_get(access.device,state);
@@ -185,9 +187,11 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 		if(!r){
 			r=driver->ops->present(access.device,p->bo,&p->damage,state,entered);
 		}
-		flags=spinlock_lock_irqsave(&access.screen->lock);
-		screen_set_flushing_locked(access.screen,false);
-		spinlock_unlock_irqrestore(&access.screen->lock,flags);
+		if(mark_flushing){
+			flags=spinlock_lock_irqsave(&access.screen->lock);
+			screen_set_flushing_locked(access.screen,false);
+			spinlock_unlock_irqrestore(&access.screen->lock,flags);
+		}
 	}
 	display_endpoint_access_end(&access);
 	return r;
@@ -374,8 +378,10 @@ static void present_work(work_struct*work){
 		}
 		present_signal(p,false,error,&state);
 		if(retired){
+			bool wake_scene=retired->kernel_scene;
 			present_signal(retired,true,0,&state);
 			display_present_put(retired);
+			if(wake_scene)display_compose_event(display_from_device(q->dev));
 		}
 		if(replaced){
 			present_signal(replaced,true,replaced_error,&state);

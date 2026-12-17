@@ -372,7 +372,9 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
-	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
+	else if(unlikely(display->screen.changing||display->screen.flushing||layer->screen.changing||
+		(layer->screen.flushing&&!display->composing)||
+		(display->composing&&(layer->primary||layer->state.overlay||next.overlay))))r=EBUSY;
 	else if((r=display_layer_check_allocation(display,layer,state,layer->screen.width,layer->screen.height,false,owner))!=0){}
 	else if(!display_layer_state_equal(&layer->state,&next)){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
@@ -677,7 +679,8 @@ int display_layer_swap_bo(display_layer*layer,gfx_bo*bo,const area*dirty){
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||
-		display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
+		layer->screen.changing||(layer->screen.flushing&&!display->composing)||
+		(bo==layer->bo&&display->composing)))r=EBUSY;
 	else if(unlikely(bo->width!=layer->screen.width||bo->height!=layer->screen.height||
 		bo->stride!=layer->screen.stride||bo->format!=layer->screen.format||
 		bo->size<layer->screen.height*layer->screen.stride))r=EINVAL;

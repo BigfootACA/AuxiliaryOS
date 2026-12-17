@@ -19,6 +19,7 @@
 typedef struct display_layer_snapshot{
 	display_layer*layer;
 	gfx_bo*bo;
+	uint64_t generation;
 	area dirty;
 	/*
 	 * Whether this compose acquired the layer's flushing flag, rather than
@@ -1477,7 +1478,7 @@ static void display_snapshot_release(
 			display_layer_map_area(display,snapshots[i].layer,&snapshots[i].dirty,&mapped))
 			covered=display_area_contains(composed,&mapped);
 		if(covered){
-			scr->dirty_valid=false;
+			if(scr->generation==snapshots[i].generation)scr->dirty_valid=false;
 			scr->frame++;
 		}
 		if(snapshots[i].owns_flushing)screen_set_flushing_locked(scr,false);
@@ -1545,6 +1546,7 @@ static int display_snapshot_prepare(
 		if(unlikely(!snapshot->layer->registered||!screen_check_locked(scr)||scr->changing))r=EBUSY;
 		else{
 			snapshot->owns_flushing=!scr->flushing;
+			snapshot->generation=scr->generation;
 			snapshot->dirty_valid=scr->dirty_valid;
 			if(scr->dirty_valid)snapshot->dirty=scr->dirty;
 			screen_set_flushing_locked(scr,true);

@@ -261,6 +261,7 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 	uint64_t frames_total,prev_ts=0,first_in=0,last_in=0,sum_delta=0;
 	uint64_t last_frame_ns=0,max_frame_ns=0,jank_frames=0,in_window=0,intervals=0;
 	uint64_t burst_sum_delta=0,burst_max_ns=0,burst_jank=0,burst_intervals=0;
+	uint64_t last_burst_sum=0,last_burst_max=0,last_burst_jank=0,last_burst_intervals=0,last_burst_end=0;
 	const uint64_t idle_gap_ns=150000000ULL;
 	uint32_t target_rate;
 	unsigned head,count;
@@ -304,7 +305,14 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 				if(delta>max_frame_ns)max_frame_ns=delta;
 				if(delta>jank_threshold_ns)jank_frames++;
 				if(delta>idle_gap_ns){
-					/* Idle pause between separate animations: start fresh burst stats. */
+					/* Keep the last completed burst so an isolated UI tick does not wipe it. */
+					if(burst_intervals>=1){
+						last_burst_sum=burst_sum_delta;
+						last_burst_max=burst_max_ns;
+						last_burst_jank=burst_jank;
+						last_burst_intervals=burst_intervals;
+						last_burst_end=prev_ts;
+					}
 					burst_sum_delta=0;
 					burst_max_ns=0;
 					burst_jank=0;
@@ -327,12 +335,19 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 		uint64_t idle_ns=now>last_in?now-last_in:0;
 		uint64_t span_ns;
 		uint64_t num_frames;
-		if(burst_intervals>=1&&burst_sum_delta&&idle_ns<=350000000ULL){
+		if(burst_intervals>=1&&burst_sum_delta&&idle_ns<=600000000ULL){
 			span_ns=burst_sum_delta;
 			num_frames=burst_intervals;
 			out_avg_ns=burst_sum_delta/burst_intervals;
 			out_max_ns=burst_max_ns;
 			out_jank=burst_jank;
+		}else if(last_burst_intervals>=1&&last_burst_sum&&
+			now>=last_burst_end&&now-last_burst_end<=600000000ULL){
+			span_ns=last_burst_sum;
+			num_frames=last_burst_intervals;
+			out_avg_ns=last_burst_sum/last_burst_intervals;
+			out_max_ns=last_burst_max;
+			out_jank=last_burst_jank;
 		}else if(idle_ns<=250000000ULL&&last_in>first_in){
 			span_ns=last_in-first_in;
 			num_frames=in_window-1ULL;
