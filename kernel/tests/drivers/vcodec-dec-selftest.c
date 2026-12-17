@@ -395,6 +395,65 @@ static void flush_tests(void){
 	close_harness(&h);
 }
 
+/*
+ * Gen2: a DECODE queued while a drain runs waits in the host and goes after
+ * it, behind the RESUME of the frames' port the drain paused (Linux iris);
+ * a flush ends one still waiting, once.
+ */
+static void drain_defer_tests(void){
+	harness h;
+	aux_media_cqe c[16];
+	uint64_t dec[4],frame[2],drain;
+	const aux_media_cqe*e;
+	vcodec_fakefw_stats st;
+	int d_at=-1,r_at=-1,b_at=-1;
+	unsigned n;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to drain");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	/* A picture with no frame to go to: the DRAIN waits for one. */
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&dec[0]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&by_user(c,n,dec[0]),"the bitstream is consumed");
+	vcodec_fakefw_reset_log(h.fw);
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,0,&drain);
+	submit(&h,AUX_MEDIA_OP_DECODE,1,1000,2000,&dec[1]);
+	task_msleep(20);
+	CHECK(!cq_has(&h,1)&&!vcodec_fakefw_get_stats(h.fw).input_mid_drain,"a DECODE during a drain waits in the host");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame[0]);
+	n=reap(&h,c,ARRAY_SIZE(c),3);
+	CHECK((e=by_user(c,n,frame[0]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==1000&&(e=by_user(c,n,drain))&&!e->result&&
+		(e->flags&AUX_CQE_EOS),"the drain ends with the picture before it");
+	CHECK((e=by_user(c,n,dec[1]))&&!e->result,"then the waiting bitstream goes");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(1),0,0,&frame[1]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK((e=by_user(c,n,frame[1]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==2000,"and decodes");
+	for(unsigned i=0;i<vcodec_fakefw_count(h.fw);i++){
+		const vcodec_fakefw_cmd*cmd=vcodec_fakefw_cmd_at(h.fw,i);
+		if(!cmd)continue;
+		if(cmd->type==HFI2_CMD_DRAIN&&d_at<0)d_at=(int)i;
+		if(cmd->type==HFI2_CMD_RESUME&&cmd->arg[0]==HFI2_CMD_DRAIN)r_at=r_at<0&&cmd->port==HFI2_PORT_RAW?(int)i:INT32_MAX;
+		if(cmd->type==HFI2_CMD_BUFFER&&cmd->arg[0]==HFI2_BUFFER_BITSTREAM&&b_at<0)b_at=(int)i;
+	}
+	CHECK(d_at>=0&&r_at>d_at&&r_at!=INT32_MAX&&b_at>r_at,"after the drain: one RESUME of the frames' port, then the bitstream");
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(!st.input_mid_drain&&!st.bad_resume&&!st.bad_commands,"no input reached a draining firmware, no stray RESUME");
+	submit(&h,AUX_MEDIA_OP_DECODE,2,1000,3000,&dec[2]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,0,&drain);
+	submit(&h,AUX_MEDIA_OP_DECODE,3,1000,4000,&dec[3]);
+	task_msleep(20);
+	CHECK(!flush(&h),"Flush");
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,dec[3]))&&e->result==-ECANCELED&&(e=by_user(c,n,drain))&&e->result==-ECANCELED,
+		"a flush ends the waiting DECODE and the DRAIN, once");
+	media_session_close(h.session);
+	h.session=NULL;
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(wait_until(maps_at,&h,0)&&!st.dma_after_unmap&&!st.bad_unmaps,"everything is unmapped once");
+	close_harness(&h);
+}
+
 /* Review item 5: the owner dies while the firmware holds buffers. */
 static void owner_death_tests(bool stuck){
 	harness h;
@@ -823,6 +882,7 @@ static int vcodec_dec_selftest(void){
 		small_tests();
 		drc_tests();
 		flush_tests();
+		drain_defer_tests();
 		owner_death_tests(false);
 		owner_death_tests(true);
 		sys_error_tests();

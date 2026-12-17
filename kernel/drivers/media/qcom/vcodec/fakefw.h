@@ -42,6 +42,8 @@ typedef struct vcodec_fakefw_stats{
 	unsigned allocs,frees;
 	/* Encoder long-term references: marks and uses taken, and those past the count the session set. */
 	unsigned ltr_marks,ltr_uses,bad_ltr;
+	/* Gen2: input taken while a drain ran, and RESUMEs of a drain for a port it did not pause. */
+	unsigned input_mid_drain,bad_resume;
 }vcodec_fakefw_stats;
 
 typedef struct vcodec_fakefw vcodec_fakefw;
@@ -72,7 +74,8 @@ extern vcodec_fakefw_stats vcodec_fakefw_get_stats(vcodec_fakefw*fw);
  * Decode: each bitstream becomes one frame of frame_bytes at width x height,
  * the size announced as a settings change first; frames leave as output
  * buffers arrive, a drain ends with an empty last frame, a stop, flush or
- * close hands every buffer back before it is answered.
+ * close hands every buffer back before it is answered. Gen2: a drain's end
+ * pauses the output port until RESUME with CMD_DRAIN on it, or its stop.
  */
 extern void vcodec_fakefw_decoder(vcodec_fakefw*fw,uint32_t width,uint32_t height,uint32_t frame_bytes);
 /* Encoder sessions: every raw frame codes to coded_bytes; gen1 asks for out_req per bitstream slot. */

@@ -272,7 +272,7 @@ typedef struct vcodec_hfi_ops{
 		const vcodec_prop*props,unsigned n);
 	/* Every buffer back from both ports before it answers; gen2 stops the ports, which start again. */
 	int(*session_flush)(vcodec_inst*inst);
-	/* Gen2: take input again after a drain. */
+	/* Gen2: resume the output port a finished drain paused, before more input. */
 	int(*session_continue)(vcodec_inst*inst);
 	/* Gen1: the buffers the firmware wants for the current settings; ENOTSUP on gen2. */
 	int(*session_requirements)(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count);

@@ -55,6 +55,7 @@ typedef struct fake_session{
 	bool first_frame_sent;
 	bool enc,force_key;		/* an encoder; a key frame was asked for */
 	uint32_t ltr_count;		/* long-term references the host set */
+	bool out_paused;		/* gen2: the drain ended, the output port waits for RESUME */
 }fake_session;
 
 typedef struct fake_dec{
@@ -293,7 +294,7 @@ static void seq1(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 /* Frames out while both a decoded picture and an output buffer wait; then the drain's end. */
 static void emit_frames(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 	fake_buf b;
-	while(s->ndecoded&&s->nout&&!fw->dec.hold){
+	while(s->ndecoded&&s->nout&&!fw->dec.hold&&!s->out_paused){
 		bool key=!s->first_frame_sent||s->force_key;
 		uint32_t picture=fw->gen1?key?HFI1_PICTURE_IDR:HFI1_PICTURE_P:key?HFI2_PICTURE_IDR:HFI2_PICTURE_P;
 		pop_buf(s->out,&s->nout,&b);
@@ -313,6 +314,8 @@ static void emit_frames(vcodec_fakefw*fw,fake_session*s,uint32_t*irq){
 		info2(fw,s,HFI2_INFO_DRAIN_LAST,irq);
 	}else return;
 	s->drain=false;
+	/* Gen2: DRAIN_LAST pauses the output port (Linux iris sets OUTPUT_PAUSE). */
+	if(!fw->gen1)s->out_paused=true;
 }
 
 static void decode_one(vcodec_fakefw*fw,fake_session*s,const fake_buf*b,uint32_t*irq){
@@ -333,6 +336,8 @@ static void return_all(vcodec_fakefw*fw,fake_session*s,bool input,bool output,ui
 	while(output&&pop_buf(s->out,&s->nout,&b))out_buf(fw,s,&b,0,false,0,irq);
 	while(output&&fw->gen1&&pop_buf(s->dpb,&s->ndpb,&b))fbd1(fw,s,false,&b,0,0,0,irq);
 	if(output)s->ndecoded=0;
+	/* A drain the stop cut short is over: nothing is left to end it. */
+	s->drain=false;
 }
 
 /* Gen2: one command packet. true when it is fully handled (no default answer). */
@@ -362,6 +367,8 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			memcpy(&hb,payload,sizeof(hb));
 			b=(fake_buf){.index=hb.index,.size=hb.data_size,.addr=hb.base_address,.ts=hb.timestamp};
 			if(hb.flags&HFI2_BUF_HOST_RELEASE)return false;
+			/* Input while the pipeline drains: what a host must hold back. */
+			if(s->drain&&hb.type==(s->enc?HFI2_BUFFER_RAW:HFI2_BUFFER_BITSTREAM))fw->stats.input_mid_drain++;
 			if(s->enc){
 				/* Raw frames in, bitstream slots out; nothing to announce. */
 				if(hb.type==HFI2_BUFFER_BITSTREAM)push_buf(s->out,&s->nout,&b);
@@ -394,7 +401,16 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			run_pending(fw,s,irq);
 			return true;
 		}
-		case HFI2_CMD_START:case HFI2_CMD_RESUME:
+		case HFI2_CMD_RESUME:
+			if(payload&&n>=4&&*(const uint32_t*)payload==HFI2_CMD_DRAIN){
+				/* Only the port the drain paused resumes from it. */
+				if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW)&&s->out_paused)s->out_paused=false;
+				else fw->stats.bad_resume++;
+				run_pending(fw,s,irq);
+				return false;
+			}
+			/* fall through */
+		case HFI2_CMD_START:
 			if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW))s->output_running=true;
 			run_pending(fw,s,irq);
 			return false;
@@ -406,7 +422,7 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			if(action!=VCODEC_FAKEFW_DROP)
 				return_all(fw,s,pkt->port==(s->enc?HFI2_PORT_RAW:HFI2_PORT_BITSTREAM),
 					pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW),irq);
-			if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW))s->output_running=false;
+			if(pkt->port==(s->enc?HFI2_PORT_BITSTREAM:HFI2_PORT_RAW))s->output_running=s->out_paused=false;
 			return false;
 		case HFI2_CMD_CLOSE:
 			if(action!=VCODEC_FAKEFW_DROP){

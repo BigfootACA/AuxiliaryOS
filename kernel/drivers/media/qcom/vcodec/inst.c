@@ -31,7 +31,9 @@ typedef struct dec_job{
 	vcodec_buf_kind kind;
 	uint16_t slot;
 	bool held;			/* the firmware has it */
-	bool parked;			/* a frame waiting for the output port */
+	bool parked;			/* a frame waiting for the output port, or deferred input */
+	bool deferred;			/* gen2 input queued during a drain: sent once it ended */
+	uint32_t seq;			/* the order deferred input came in */
 	bool done;			/* ended: complete_done() completes it */
 	int result;
 	uint32_t flags,aux32;
@@ -59,7 +61,10 @@ typedef struct dec_job{
  *   free -> owned      take_tag(), by the control path under lock
  *   owned -> held      queue_job(), before the send; a failed send makes it
  *                      owned again, unless a halt ended it meanwhile
- *   owned <-> parked   queue_frame_locked(), unpark_locked(), under lock
+ *   owned <-> parked   queue_frame_locked(), unpark_locked(), under lock; and
+ *                      gen2 input (ENCODE, DECODE) submitted while a drain
+ *                      runs: defer_locked(), then undefer_locked() once the
+ *                      drain ended, before any later input, under lock
  *   held -> held       the worker sends back a frame not to be shown
  *   held -> done       the worker when the firmware gives it back; the halt
  *   parked -> done     cancel_parked(); the halt after a failure
@@ -118,6 +123,7 @@ typedef struct vcodec_dec{
 	bool enc_ready;			/* set up and started: a failed start stays failed */
 	/* Raw frames queued, and their count when the pipeline was last empty (jobs_lock). */
 	uint32_t enc_frames,enc_idle_at,enc_drain_at;
+	uint32_t defer_seq;		/* the last deferred input's order (jobs_lock) */
 	struct vcodec_dec*next_zombie;
 }vcodec_dec;
 
@@ -144,6 +150,7 @@ static uint32_t bitstream_size(const vcodec_dec*d){
 }
 
 static int queue_frame_locked(vcodec_dec*d,unsigned index);
+static void undefer_locked(vcodec_dec*d);
 
 /* Failed, as the control side sees it: by its own hand, or recorded by the worker or the core. */
 static bool failed(vcodec_dec*d){
@@ -334,6 +341,40 @@ static int queue_internal(vcodec_dec*d,vcodec_buf_kind kind){
 	return 0;
 }
 
+/*
+ * Gen2: a drain the firmware has not finished (jobs_lock). Input queued now
+ * would reach a pipeline being emptied; it waits in the host instead.
+ */
+static bool draining_locked(vcodec_dec*d){
+	return !gen1(d)&&d->drain&&!d->drain_done;
+}
+
+/* Owned -> parked until the drain ends, after every input deferred before it (jobs_lock). */
+static void defer_locked(vcodec_dec*d,unsigned index){
+	dec_job*j=job_at(d,index);
+	j->parked=j->deferred=true;
+	j->seq=++d->defer_seq;
+}
+
+/*
+ * After a gen2 drain the firmware's output port waits for RESUME with
+ * CMD_DRAIN (Linux iris_venc_start_cmd and iris_vdec_start_cmd resume
+ * the port DRAIN_LAST paused): sent before the next input, under lock.
+ */
+static int resume_drained_locked(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
+	bool drained=d->drained;
+	int r;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	if(!drained)return 0;
+	r=ops->session_continue?ops->session_continue(&d->inst):0;
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	if(!r)d->drained=false;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	return r;
+}
+
 static void update_geom(vcodec_dec*d){
 	vcodec_core*core=d->inst.core;
 	d->inst.geom.width=d->width;
@@ -441,7 +482,7 @@ static void unpark_locked(vcodec_dec*d){
 	uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
 	for(unsigned i=0;i<JOBS;i++){
 		dec_job*j=job_at(d,i);
-		if(j->job&&j->parked&&!j->done)j->parked=false,parked|=1ULL<<i;
+		if(j->job&&j->parked&&!j->deferred&&!j->done)j->parked=false,parked|=1ULL<<i;
 	}
 	spinlock_unlock_irqrestore(&d->jobs_lock,f);
 	for(unsigned i=0;i<JOBS;i++){
@@ -538,6 +579,8 @@ static void dec_work(work_struct*work){
 	}
 	if(pending&&!d->failed&&d->opened)r=settings_locked(d,&ev,&change,&min);
 	if(r)d->failed=true;
+	/* A drain ended: the input deferred meanwhile goes now. */
+	undefer_locked(d);
 	mutex_unlock(&d->lock);
 	/* Media core calls take its session lock: never under ours. */
 	if(change)r=media_session_source_change(d->session,ev.width,ev.height,min);
@@ -1098,14 +1141,44 @@ static int enc_params_locked(vcodec_dec*d,media_job*job){
 }
 
 /*
+ * Give an ENCODE's owned entries to the firmware, under lock: the RESUME a
+ * finished drain needs, its parameters, the bitstream half (the frame may
+ * come back encoded at once), then the raw frame. On an error both are
+ * still the caller's, unless *bs_given: the bitstream half is the
+ * firmware's then, and the caller ends the raw half.
+ */
+static int enc_send(vcodec_dec*d,media_job*job,unsigned raw,bool have_bs,unsigned bs,bool*bs_given){
+	aux_media_enc_frame p;
+	bool key;
+	uintn_t f;
+	int r;
+	*bs_given=false;
+	if((r=enc_params_check(d,job,&p,&key))||(r=resume_drained_locked(d))||(r=enc_params_apply(d,&p,key)))return r;
+	if(have_bs){
+		if((r=queue_job(d,bs,0,0)))return r;
+		*bs_given=true;
+	}
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_submit_hook)vcodec_test_submit_hook(&d->inst);
+#endif
+	if((r=queue_job(d,raw,d->raw_need,media_job_sqe(job)->pts)))return r;
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	d->enc_frames++;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	return 0;
+}
+
+/*
  * ENCODE: the raw frame read-only, the optional bitstream slot paired with
  * it. Both entries are the submit's until queue_job() gives them; once the
  * bitstream half is given, a raw half that cannot follow is ended by the
- * submit (owned -> done) and the pair completes when both are done.
+ * submit (owned -> done) and the pair completes when both are done. While
+ * a gen2 drain runs the pair is checked and deferred, both halves parked.
  */
 static int submit_encode(vcodec_dec*d,media_job*job){
 	const aux_media_sqe*sqe=media_job_sqe(job);
-	bool paired=sqe->nr_slots>1&&sqe->slots[1]!=AUX_MEDIA_SLOT_NONE,have_bs=false,bs_given=false,drained;
+	bool paired=sqe->nr_slots>1&&sqe->slots[1]!=AUX_MEDIA_SLOT_NONE,have_bs=false,bs_given=false,deferred=false,key;
+	aux_media_enc_frame p;
 	unsigned raw,bs=0;
 	uintn_t f;
 	int r;
@@ -1117,32 +1190,25 @@ static int submit_encode(vcodec_dec*d,media_job*job){
 		have_bs=true;
 		r=map_tag(d,job,bs,sqe->slots[1],true,d->bs_need);
 	}
-	f=spinlock_lock_irqsave(&d->jobs_lock);
-	/* One job, two tags: it completes once both are done (complete_done). */
-	if(!r&&have_bs){
-		job_at(d,raw)->pair=(uint8_t)(bs+1U);
-		job_at(d,bs)->pair=(uint8_t)(raw+1U);
-	}
-	drained=d->drained;
-	spinlock_unlock_irqrestore(&d->jobs_lock,f);
-	if(!r&&drained){
-		r=d->inst.core->hfi_ops->session_continue?d->inst.core->hfi_ops->session_continue(&d->inst):0;
-		f=spinlock_lock_irqsave(&d->jobs_lock);
-		if(!r)d->drained=false;
-		spinlock_unlock_irqrestore(&d->jobs_lock,f);
-	}
-	if(!r)r=enc_params_locked(d,job);
-	/* The bitstream slot first: the frame may come back encoded at once. */
-	if(!r&&have_bs&&!(r=queue_job(d,bs,0,0)))bs_given=true;
-#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
-	if(!r&&vcodec_test_submit_hook)vcodec_test_submit_hook(&d->inst);
-#endif
-	if(!r)r=queue_job(d,raw,d->raw_need,sqe->pts);
+	/* Refused now, not when it would have gone. */
+	if(!r)r=enc_params_check(d,job,&p,&key);
 	if(!r){
+		/* Earlier deferred input first, unless the drain still runs. */
+		undefer_locked(d);
 		f=spinlock_lock_irqsave(&d->jobs_lock);
-		d->enc_frames++;
+		/* One job, two tags: it completes once both are done (complete_done). */
+		if(have_bs){
+			job_at(d,raw)->pair=(uint8_t)(bs+1U);
+			job_at(d,bs)->pair=(uint8_t)(raw+1U);
+		}
+		if(draining_locked(d)){
+			defer_locked(d,raw);
+			if(have_bs)defer_locked(d,bs);
+			deferred=true;
+		}
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
-		return 0;
+		if(deferred)return 0;
+		if(!(r=enc_send(d,job,raw,have_bs,bs,&bs_given)))return 0;
 	}
 	if(bs_given){
 		/* The bitstream half is not ours any more: the job completes with r once it is done too. */
@@ -1262,6 +1328,8 @@ static int enc_drain(vcodec_dec*d,media_job*job){
 	uintn_t f;
 	int r;
 	mutex_lock(&d->lock);
+	/* Input deferred before this DRAIN is drained with it. */
+	undefer_locked(d);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	r=d->drain?EBUSY:d->failed||d->hw_failed||(d->opened&&!d->enc_ready)?EIO:0;
 	idle=!d->opened||d->enc_frames==d->enc_idle_at;
@@ -1421,15 +1489,18 @@ static int submit_decode(vcodec_dec*d,media_job*job){
 #endif
 	if(!r&&!sqe->bytes)r=EINVAL;
 	if(!r){
-		uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
-		bool drained=d->drained;
-		spinlock_unlock_irqrestore(&d->jobs_lock,f);
-		if(drained){
-			r=d->inst.core->hfi_ops->session_continue?d->inst.core->hfi_ops->session_continue(&d->inst):0;
-			f=spinlock_lock_irqsave(&d->jobs_lock);
-			if(!r)d->drained=false;
-			spinlock_unlock_irqrestore(&d->jobs_lock,f);
+		/* While a gen2 drain runs it waits, after what waits already. */
+		bool deferred=false;
+		uintn_t f;
+		undefer_locked(d);
+		f=spinlock_lock_irqsave(&d->jobs_lock);
+		if(draining_locked(d)){
+			defer_locked(d,index);
+			deferred=true;
 		}
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+		if(deferred)return 0;
+		r=resume_drained_locked(d);
 	}
 	if(!r&&!d->input_started&&!gen1(d)){
 		r=start_input_gen2(d);
@@ -1451,6 +1522,67 @@ static int submit_frame(vcodec_dec*d,media_job*job){
 	if(!r)r=queue_frame_locked(d,index);
 	if(r)drop_tag(d,index);
 	return r;
+}
+
+/*
+ * A gen2 drain ended (or was cancelled): the input deferred meanwhile goes
+ * to the firmware in the order it came, under lock, before any later
+ * input. Parked -> owned for all of it at once, then each is sent; one
+ * that cannot go is ended by its owner here (owned -> done), completed
+ * with the error. A failed session leaves them parked: flush, close or the
+ * halt end them.
+ */
+static void undefer_locked(vcodec_dec*d){
+	unsigned order[JOBS],n=0;
+	uintn_t f;
+	if(gen1(d)||!d->opened||failed(d))return;
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	if(!draining_locked(d)){
+		for(unsigned i=0;i<JOBS;i++){
+			dec_job*j=job_at(d,i);
+			unsigned k=n++;
+			if(!j->job||!j->parked||!j->deferred||j->done){
+				n--;
+				continue;
+			}
+			/* In the order they came. */
+			for(;k&&job_at(d,order[k-1U])->seq>j->seq;k--)order[k]=order[k-1U];
+			order[k]=i;
+		}
+		for(unsigned k=0;k<n;k++){
+			dec_job*j=job_at(d,order[k]);
+			j->parked=j->deferred=false;
+		}
+	}
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	for(unsigned k=0;k<n;k++){
+		unsigned i=order[k];
+		bool bs_given=false,have_bs;
+		media_job*job;
+		dec_job j;
+		int r;
+		f=spinlock_lock_irqsave(&d->jobs_lock);
+		j=*job_at(d,i);
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+		if(!j.job||j.done)continue;
+		job=j.job;
+		if(d->inst.direction!=VCODEC_ENCODE){
+			r=resume_drained_locked(d);
+			if(!r&&!d->input_started){
+				r=start_input_gen2(d);
+				if(!r)d->input_started=true;
+			}
+			if(!r)r=queue_job(d,i,media_job_sqe(job)->bytes,media_job_sqe(job)->pts);
+			if(r)finish(d,i,-r,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+			continue;
+		}
+		/* An ENCODE goes with its raw half; its bitstream half with it. */
+		if(j.kind!=VCODEC_BUF_RAW)continue;
+		have_bs=j.pair!=0;
+		if(!(r=enc_send(d,job,i,have_bs,have_bs?j.pair-1U:0U,&bs_given)))continue;
+		finish(d,i,-r,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+		if(have_bs&&!bs_given)finish(d,j.pair-1U,-r,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+	}
 }
 
 static int dec_submit(struct media_session*s,media_job*job){
@@ -1485,6 +1617,7 @@ static int dec_drain(struct media_session*s,media_job*job){
 	if(!d)return EINVAL;
 	if(d->inst.direction==VCODEC_ENCODE)return enc_drain(d,job);
 	mutex_lock(&d->lock);
+	undefer_locked(d);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	r=d->drain?EBUSY:d->failed||d->hw_failed?EIO:0;
 	/* The firmware may hold pictures back with no bitstream left: only an idle input is drained already. */
@@ -1545,6 +1678,12 @@ static int stop_ports(vcodec_dec*d){
 	d->input_started=d->output_started=false;
 	/* Review M3: only stops that answered gave the internal buffers back; else they wait for the halt. */
 	if(!r)for(unsigned i=0;i<d->inst.nibuf;i++)d->inst.ibuf[i].queued=false;
+	/* Stopped ports start again with START: nothing paused by a drain is left to resume. */
+	if(!r){
+		uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
+		d->drained=false;
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	}
 	return r;
 }
 

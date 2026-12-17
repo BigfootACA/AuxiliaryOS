@@ -149,6 +149,14 @@ static int configure(harness*h){
 	return call(h,"Configure",&w);
 }
 
+static int flush(harness*h){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	return call(h,"Flush",&w);
+}
+
 static int register_slot(harness*h,uint16_t index,size_t size){
 	static uint8_t reply[256];
 	ipcbus_writer w;
@@ -993,6 +1001,103 @@ static void start_fail_tests(void){
 	close_harness(&h);
 }
 
+/* Where in the firmware's log a command of type (on port, with first word arg) is, from at on; -1 for nowhere. */
+static int fw_find(harness*h,int at,uint32_t type,uint32_t port,uint32_t arg){
+	for(unsigned i=(unsigned)at;i<vcodec_fakefw_count(h->fw);i++){
+		const vcodec_fakefw_cmd*c=vcodec_fakefw_cmd_at(h->fw,i);
+		if(c&&c->type==type&&c->port==port&&c->arg[0]==arg)return (int)i;
+	}
+	return -1;
+}
+
+/*
+ * Gen2: ENCODEs queued while a drain runs wait in the host, their parameter
+ * blocks with them, and go after it in order, behind the RESUME of the
+ * bitstream port the drain paused (Linux iris); a flush and a halt end one
+ * still waiting, once. Gen1 drains with an EOS buffer and takes input on.
+ */
+static void drain_defer_tests(void){
+	harness h;
+	aux_media_cqe c[16];
+	uint64_t bs[4],frame[6],drain;
+	const aux_media_cqe*e;
+	vcodec_fakefw_stats st;
+	int d_at,r_at,f_at,b_at;
+	unsigned n;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session to drain");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_fakefw_reset_log(h.fw);
+	/* A frame in, no bitstream slot: the DRAIN waits for one. */
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1000,&frame[0]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK(n==1&&by_user(c,n,frame[0]),"the frame is taken");
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),AUX_MEDIA_SLOT_NONE,0,2000,
+		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=25,.framerate_den=1},&frame[1]);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(2),3000,&frame[2]);
+	task_msleep(20);
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(!cq_has(&h,1)&&!st.input_mid_drain&&!fw_sent(&h,HFI2_PROP_FRAME_RATE,NULL),
+		"ENCODEs during a drain wait in the host, their frame rate too");
+	for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,(uint16_t)i,0,&bs[i]);
+	n=reap(&h,c,ARRAY_SIZE(c),5);
+	CHECK((e=by_user(c,n,bs[0]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==1000&&(e=by_user(c,n,bs[1]))&&
+		(e->flags&AUX_CQE_EOS)&&!(e->flags&AUX_CQE_FRAME)&&(e=by_user(c,n,drain))&&!e->result,
+		"the drain ends with what came before it");
+	CHECK(by_user(c,n,frame[1])&&!by_user(c,n,frame[1])->result&&by_user(c,n,frame[2])&&!by_user(c,n,frame[2])->result,
+		"then the waiting frames go");
+	for(unsigned i=2;i<4;i++)submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,(uint16_t)i,0,&bs[i]);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,bs[2]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==2000&&(e=by_user(c,n,bs[3]))&&
+		(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==3000,"and code in the order they came");
+	d_at=fw_find(&h,0,HFI2_CMD_DRAIN,HFI2_PORT_RAW,0);
+	r_at=fw_find(&h,0,HFI2_CMD_RESUME,HFI2_PORT_BITSTREAM,HFI2_CMD_DRAIN);
+	f_at=fw_find(&h,0,HFI2_PROP_FRAME_RATE,HFI2_PORT_BITSTREAM,25U<<16);
+	b_at=fw_find(&h,d_at<0?0:d_at,HFI2_CMD_BUFFER,HFI2_PORT_RAW,HFI2_BUFFER_RAW);
+	CHECK(d_at>=0&&r_at>d_at&&f_at>r_at&&b_at>f_at&&fw_find(&h,r_at+1,HFI2_CMD_RESUME,HFI2_PORT_BITSTREAM,HFI2_CMD_DRAIN)<0&&
+		fw_find(&h,0,HFI2_CMD_RESUME,HFI2_PORT_RAW,HFI2_CMD_DRAIN)<0,
+		"after the drain: one RESUME of the bitstream port, the frame rate, then the frame");
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(!st.input_mid_drain&&!st.bad_resume&&!st.bad_commands,"no input reached a draining firmware, no stray RESUME");
+	/* A pair waiting for a drain, then a flush: it ends once, cancelled; encoding goes on. */
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(3),4000,&frame[3]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(4),0,0,5000,NULL,&frame[4]);
+	task_msleep(20);
+	CHECK(!cq_has(&h,1)&&vcodec_fakefw_live_maps(h.fw)>=2,"a pair waits for the drain, mapped");
+	CHECK(!flush(&h),"Flush");
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,frame[4]))&&e->result==-ECANCELED&&count_user(c,n,frame[4])==1&&
+		(e=by_user(c,n,drain))&&e->result==-ECANCELED,"the flush ends the waiting pair and the DRAIN, once");
+	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,1,0,&bs[1]);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(5),6000,&frame[5]);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,bs[1]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==6000&&!vcodec_fakefw_get_stats(h.fw).bad_resume,
+		"frames code after the flush, nothing resumed that the flush had stopped");
+	/* One waiting when the VPU fails: neither completed nor unmapped before the halt, then ended once. */
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),7000,&frame[0]);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),8000,&frame[1]);
+	task_msleep(20);
+	mutex_lock(&h.core->lock);
+	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK(event(c,n,AUX_MEDIA_EVENT_ERROR)&&by_user(c,n,drain)&&by_user(c,n,drain)->result==-ECANCELED&&
+		!by_user(c,n,frame[1]),"a system error cancels the DRAIN; the waiting frame waits for the halt");
+	mutex_unlock(&h.core->lock);
+	flush_work(&h.core->fail_work);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	CHECK((e=by_user(c,n,frame[1]))&&e->result==-ESHUTDOWN&&count_user(c,n,frame[1])==1,"after the halt it ends, once");
+	media_session_close(h.session);
+	h.session=NULL;
+	st=vcodec_fakefw_get_stats(h.fw);
+	CHECK(wait_until(maps_at,&h,0)&&!st.dma_after_unmap&&!st.bad_unmaps,"everything is unmapped once");
+	close_harness(&h);
+}
+
 /* Review M2: the job entries were only ever touched with jobs_lock held (job_at() counts the others). */
 extern unsigned vcodec_test_jobs_unlocked;
 extern void(*vcodec_test_submit_hook)(vcodec_inst*inst);
@@ -1142,6 +1247,7 @@ static int vcodec_enc_selftest(void){
 		setup_tests();
 		param_tests();
 		dynamic_tests();
+		drain_defer_tests();
 		level_tests();
 		bad_event_tests(false);
 		bad_event_tests(true);

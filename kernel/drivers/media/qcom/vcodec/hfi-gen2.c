@@ -626,8 +626,12 @@ static int gen2_session_flush(vcodec_inst*inst){
 }
 
 static int gen2_session_continue(vcodec_inst*inst){
-	/* The input port paused at the drain: the bitstream's for a decoder, the frames' for an encoder. */
-	unsigned port=inst&&inst->direction==VCODEC_ENCODE?VCODEC_PORT_RAW:VCODEC_PORT_BITSTREAM;
+	/*
+	 * DRAIN_LAST pauses the output port: the frames' for a decoder, the
+	 * bitstream's for an encoder (Linux iris_inst_sub_state_change_drain_last
+	 * sets OUTPUT_PAUSE, iris_*_start_cmd resumes that port).
+	 */
+	unsigned port=inst&&inst->direction==VCODEC_ENCODE?VCODEC_PORT_BITSTREAM:VCODEC_PORT_RAW;
 	return session_cmd(inst,HFI2_CMD_RESUME,port,HFI2_CMD_DRAIN,true);
 }
 
