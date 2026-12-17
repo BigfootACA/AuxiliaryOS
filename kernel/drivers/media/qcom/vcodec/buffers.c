@@ -161,13 +161,24 @@ static const vcodec_buf_kind gen1_kinds[]={
 	VCODEC_BUF_SCRATCH,VCODEC_BUF_SCRATCH_1,VCODEC_BUF_SCRATCH_2,VCODEC_BUF_PERSIST,VCODEC_BUF_PERSIST_1,
 };
 
+/* Linux sm8550 tables: VPSS on the input, the rest on the output, ARP persistent. */
+static const vcodec_buf_kind gen2_enc_kinds[]={
+	VCODEC_BUF_ARP,VCODEC_BUF_VPSS,VCODEC_BUF_BIN,VCODEC_BUF_COMV,VCODEC_BUF_NON_COMV,VCODEC_BUF_LINE,VCODEC_BUF_SCRATCH_2,
+};
+
 int vcodec_buffers_alloc_internal(vcodec_inst*inst){
 	static const vcodec_buf_kind gen2_kinds[]={
 		VCODEC_BUF_BIN,VCODEC_BUF_COMV,VCODEC_BUF_NON_COMV,VCODEC_BUF_LINE,VCODEC_BUF_PERSIST,
 	};
 	int r=0;
 	if(!inst||!inst->core)return EINVAL;
-	if(inst->core->soc->hfi==VCODEC_HFI_GEN2){
+	if(inst->core->soc->hfi==VCODEC_HFI_GEN2&&inst->direction==VCODEC_ENCODE){
+		/* One each (iris_vpu_buf_count); an empty kind, VPSS without scaling, is not given. */
+		for(size_t i=0;!r&&i<ARRAY_SIZE(gen2_enc_kinds);i++){
+			uint32_t size=vcodec_gen2_enc_size(&inst->enc,gen2_enc_kinds[i]);
+			if(size)r=ibuf_add(inst,gen2_enc_kinds[i],size);
+		}
+	}else if(inst->core->soc->hfi==VCODEC_HFI_GEN2){
 		for(size_t i=0;!r&&i<ARRAY_SIZE(gen2_kinds);i++)
 			for(uint32_t n=vcodec_gen2_dec_count(&inst->geom,gen2_kinds[i]);!r&&n;n--)
 				r=ibuf_add(inst,gen2_kinds[i],vcodec_gen2_dec_size(&inst->geom,gen2_kinds[i]));

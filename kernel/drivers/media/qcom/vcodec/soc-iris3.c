@@ -46,8 +46,9 @@ static const char*const h264_dec[]={"baseline","constrained-baseline","main","hi
 static const char*const hevc_dec[]={"main","main-still-picture","main10",NULL};
 static const char*const vp9_dec[]={"profile0","profile2",NULL};
 static const char*const av1_dec[]={"main",NULL};
-static const char*const h264_enc[]={"baseline","constrained-baseline","main","high","constrained-high",NULL};
-static const char*const hevc_enc[]={"main","main10",NULL};
+/* What the encoder sets up from NV12 (inst.c): no 10-bit profile, no constrained high. */
+static const char*const h264_enc[]={"baseline","constrained-baseline","main","high",NULL};
+static const char*const hevc_enc[]={"main",NULL};
 
 static const vcodec_caps_row caps[]={
 	{"h264",VCODEC_DECODE,h264_dec,"6.2",96,8192,96,8192,true},
@@ -98,7 +99,7 @@ const vcodec_soc vcodec_soc_sm8650={
 	.resets=resets_sm8650,
 	.controller_resets=controller_resets_sm8650,
 	.freq=freq_sm8650,
-	.quirks=VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_NOC_CORE_RESET,	/* iris_vpu33_ops */
+	.quirks=VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_NOC_CORE_RESET|VCODEC_Q_VPU33_BUFFERS,	/* iris_vpu33_ops */
 	IRIS3_COMMON,
 };
 
@@ -108,6 +109,6 @@ const vcodec_soc vcodec_soc_sm8750={
 	.clocks=clocks_vpu35,
 	.resets=resets_sm8750,
 	.freq=freq_sm8750,
-	.quirks=VCODEC_Q_VPU35_SPARE|VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_FREERUN_CLOCKS,	/* iris_vpu35_ops */
+	.quirks=VCODEC_Q_VPU35_SPARE|VCODEC_Q_NOC_LPI_RETRY|VCODEC_Q_FREERUN_CLOCKS|VCODEC_Q_VPU33_BUFFERS,	/* iris_vpu35_ops */
 	IRIS3_COMMON,
 };

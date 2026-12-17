@@ -29,14 +29,22 @@ static unsigned sizes(const media_range*r,uint32_t*out){
 	return n;
 }
 
-/* Review M6: the largest bitstream slot a decode session of the row may need, by search. */
-static uint32_t dec_bitstream_need(const vcodec_soc*soc,const media_caps*row){
+/* The slot one frame of a row needs: a decoder's, or a coder's with rate control CQ. */
+static uint32_t frame_slot(const vcodec_soc*soc,const media_caps*row,uint32_t w,uint32_t h){
+	vcodec_dec_geom dg={.codec=vcodec_codec_of(row->codec),.width=w,.height=h};
+	vcodec_enc_geom eg={.codec=dg.codec,.width=w,.height=h,.rc=VCODEC_RC_CQ};
+	if(soc->hfi==VCODEC_HFI_GEN1)return vcodec_gen1_bitstream_size(w,h);
+	return strcmp(row->direction,"encode")?vcodec_gen2_bitstream_size(&dg,soc->max_mbpf):vcodec_gen2_enc_bitstream_size(&eg);
+}
+
+/* Review M6: the largest bitstream slot a session of the row may need, by search, not by the driver's reasoning. */
+static uint32_t bitstream_need(const vcodec_soc*soc,const media_caps*row){
 	static uint32_t w[SIZES],h[SIZES];
 	unsigned nw=sizes(&row->width,w),nh=sizes(&row->height,h);
 	uint32_t m=0;
 	for(unsigned i=0;i<nw;i++)for(unsigned j=0;j<nh;j++){
-		vcodec_dec_geom g={.codec=vcodec_codec_of(row->codec),.width=w[i],.height=h[j]};
-		m=MAX(m,soc->hfi==VCODEC_HFI_GEN1?vcodec_gen1_bitstream_size(w[i],h[j]):vcodec_gen2_bitstream_size(&g,soc->max_mbpf));
+		uint32_t v=frame_slot(soc,row,w[i],h[j]);
+		m=MAX(m,v);
 	}
 	return m;
 }
@@ -56,12 +64,22 @@ static int vcodec_caps_selftest(void){
 		n=vcodec_caps_export(soc,rows,ARRAY_SIZE(rows));
 		CHECK(n==5,"five rows are published: H.264, HEVC and VP9 decode, H.264 and HEVC encode");
 		for(size_t r=0;r<n;r++){
-			CHECK(rows[r].max_mbps==soc->max_mbps&&rows[r].nraw==2&&!strcmp(rows[r].raw[0].fourcc,"NV12")&&
+			bool enc=!strcmp(rows[r].direction,"encode"),profiles=true;
+			CHECK(rows[r].max_mbps==soc->max_mbps&&rows[r].nraw==(enc?1U:2U)&&!strcmp(rows[r].raw[0].fourcc,"NV12")&&
 				rows[r].coded_formats&&rows[r].coded_formats[0]&&!strcmp(rows[r].model,"stateful"),
-				"a published row carries the load limit, linear NV12/P010 and its coded format");
-			if(!strcmp(rows[r].direction,"decode"))
-				CHECK(rows[r].max_bitstream_size==dec_bitstream_need(soc,&rows[r]),
+				"a published row carries the load limit, linear NV12 (and P010 to decode) and its coded format");
+			if(!enc)
+				CHECK(rows[r].max_bitstream_size==bitstream_need(soc,&rows[r]),
 					"a decode row advertises the largest bitstream slot any of its sizes needs");
+			else{
+				uint32_t need=bitstream_need(soc,&rows[r]);
+				CHECK(rows[r].max_bitstream_size==need,"an encode row advertises the largest slot any of its frames needs");
+				CHECK(soc->hfi!=VCODEC_HFI_GEN1||need>frame_slot(soc,&rows[r],rows[r].width.max,rows[r].height.max),
+					"gen1: a narrow frame needs more than the largest one");
+			}
+			for(const char*const*p=rows[r].profiles;enc&&p&&*p;p++)
+				if(!vcodec_enc_profile_supported(rows[r].codec,*p))profiles=false;
+			CHECK(profiles,"an encode row offers only the profiles the encoder sets up");
 			CHECK(strcmp(rows[r].codec,"av1")&&strcmp(rows[r].codec,"vp8")&&strcmp(rows[r].codec,"mpeg2"),
 				"disabled codecs are not published");
 		}

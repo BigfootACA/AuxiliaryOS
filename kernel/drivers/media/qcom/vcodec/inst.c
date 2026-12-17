@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Decode sessions on the media core (design §1, §7.2). One HFI session per
- * media session: Configure opens it and starts the input port, DECODE and
- * GIVE_FRAME hand slots to the firmware, DRAIN empties the pipeline, and the
- * firmware's messages complete the jobs. A job's slot stays mapped for the
- * VPU until the firmware gave the buffer back, or the VPU is halted (review
- * item 5); until then the job is not completed, so the media core keeps
- * the slot's pages. Encode is work package E, recovery F.
+ * Decode and encode sessions on the media core (design §1, §7.2). One HFI
+ * session per media session: Configure opens it and starts it, DECODE and
+ * GIVE_FRAME (or ENCODE and GIVE_BITSTREAM) hand slots to the firmware,
+ * DRAIN empties the pipeline, and the firmware's messages complete the
+ * jobs. A job's slot stays mapped for the VPU until the firmware gave the
+ * buffer back, or the VPU is halted (review item 5); until then the job is
+ * not completed, so the media core keeps the slot's pages. Recovery is F.
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>
@@ -16,6 +16,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/media/core.h>
+#include<kernel/media/params.h>
 #include"bufsize.h"
 
 #define JOBS 64U
@@ -36,6 +37,7 @@ typedef struct dec_job{
 	uint32_t flags,aux32;
 	uint64_t pts;
 	uint16_t cqe_slot;
+	uint8_t pair;			/* ENCODE with a bitstream slot: the other half's tag */
 }dec_job;
 
 /*
@@ -61,9 +63,11 @@ typedef struct dec_job{
  *   held -> held       the worker sends back a frame not to be shown
  *   held -> done       the worker when the firmware gives it back; the halt
  *   parked -> done     cancel_parked(); the halt after a failure
- *   owned -> done      its owner, when it cannot give it (unpark)
+ *   owned -> done      its owner, when it cannot give it (unpark, or an
+ *                      ENCODE whose bitstream half the firmware has)
  *   owned -> free      drop_tag(), its owner; the media core completes it
- *   done -> free       complete_done() alone, which completes the job
+ *   done -> free       complete_done() alone, which completes the job; an
+ *                      ENCODE's pair of entries once both are done
  * Only its owner ends an owned entry, so every job is completed once.
  *
  * Close and the halt: core->halts, under inst_lock, is odd while a halt
@@ -101,6 +105,12 @@ typedef struct vcodec_dec{
 	bool zombie;			/* closed, buffers wait for the VPU halt */
 	uint32_t width,height,color;	/* the output the client configured */
 	uint32_t dpb_count;
+	/* Encoder: the stream Config asked for, and what a slot must hold. */
+	uint32_t rc,bitrate,gop,fps_q16,profile,level;
+	uint32_t raw_need,bs_need;
+	bool enc_ready;			/* set up and started: a failed start stays failed */
+	/* Raw frames queued, and their count when the pipeline was last empty (jobs_lock). */
+	uint32_t enc_frames,enc_idle_at,enc_drain_at;
 	struct vcodec_dec*next_zombie;
 }vcodec_dec;
 
@@ -211,15 +221,27 @@ static void complete_done(vcodec_dec*d){
 	int drain_result=0;
 	uintn_t f;
 	for(unsigned i=0;i<JOBS;i++){
-		dec_job j;
+		dec_job j,p={0};
+		const dec_job*out;
 		f=spinlock_lock_irqsave(&d->jobs_lock);
 		j=*job_at(d,i);
-		if(j.job&&j.done)*job_at(d,i)=(dec_job){0};
+		/* A pair completes once, when both halves are done. */
+		if(j.job&&j.done&&j.pair&&!job_at(d,j.pair-1U)->done)j.done=false;
+		if(j.job&&j.done){
+			if(j.pair){
+				p=*job_at(d,j.pair-1U);
+				*job_at(d,j.pair-1U)=(dec_job){0};
+			}
+			*job_at(d,i)=(dec_job){0};
+		}
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
 		if(!j.job||!j.done)continue;
 		/* The firmware gave it back, or the VPU is halted: unmap, then let the core unpin. */
 		vcodec_buffers_unmap_slot(&d->inst,&j.map);
-		media_job_complete(j.job,j.result,j.flags,j.pts,j.cqe_slot,0,j.aux32);
+		if(p.job)vcodec_buffers_unmap_slot(&d->inst,&p.map);
+		out=p.job&&p.kind==VCODEC_BUF_BITSTREAM?&p:&j;
+		media_job_complete(j.job,j.result<0?j.result:p.result<0?p.result:out->result,out->flags,out->pts,
+			out->cqe_slot,0,out->aux32);
 	}
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	if(d->drain_done){
@@ -532,10 +554,16 @@ static void finish_drain(vcodec_dec*d,int result){
 }
 
 /* One translated firmware message, from the HFI worker: never waits for the control lock. */
+static void enc_on_event(vcodec_dec*d,const vcodec_event*ev);
+
 static void on_event(vcodec_inst*inst,const vcodec_event*ev){
 	vcodec_dec*d=dec_of(inst);
 	uintn_t f;
 	int i;
+	if(inst->direction==VCODEC_ENCODE){
+		enc_on_event(d,ev);
+		return;
+	}
 	switch(ev->kind){
 		case VCODEC_EV_BUFFER:{
 			uint32_t flags=0;
@@ -665,10 +693,10 @@ static int parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row){
 }
 
 /* The capability row the session is held to, as published; false when there is none. */
-static bool codec_row(vcodec_core*core,const char*codec,media_caps*out){
+static bool codec_row(vcodec_core*core,const char*codec,const char*direction,media_caps*out){
 	media_caps rows[16];
 	size_t n=vcodec_caps_export_core(core,rows,ARRAY_SIZE(rows));
-	for(size_t i=0;i<n;i++)if(!strcmp(rows[i].codec,codec)&&!strcmp(rows[i].direction,"decode")){
+	for(size_t i=0;i<n;i++)if(!strcmp(rows[i].codec,codec)&&!strcmp(rows[i].direction,direction)){
 		*out=rows[i];
 		return true;
 	}
@@ -697,22 +725,483 @@ static int open_session(vcodec_dec*d){
 	return 0;
 }
 
+/*
+ * Encode sessions (design §1): Configure opens the HFI session, sets the
+ * stream up and starts both ports; ENCODE gives a raw frame (and, when it
+ * names one, a bitstream slot it completes with), GIVE_BITSTREAM an empty
+ * bitstream slot, SET_PARAMS and an ENCODE's parameter block change the
+ * bitrate or ask for a key frame. Raw frames are mapped read-only for the
+ * VPU, bitstream slots writable; both as large as the firmware needs.
+ */
+
+static const struct{const char*codec,*name;uint32_t gen2,gen1;}enc_profiles[]={
+	{"h264","baseline",0,0x1},{"h264","constrained-baseline",1,0x20},
+	{"h264","main",2,0x2},{"h264","high",4,0x4},{"hevc","main",0,0x1},
+};
+/*
+ * In V4L2 order: gen2 takes the index, gen1 one bit per level (HFI 4xx
+ * stops at 5.2 for H.264). "5" and "5.0" are the same level.
+ */
+static const char*const h264_levels[]={
+	"1","1b","1.1","1.2","1.3","2","2.1","2.2","3","3.1","3.2","4","4.1","4.2","5","5.1","5.2","6","6.1","6.2",NULL,
+};
+static const char*const hevc_levels[]={"1","2","2.1","3","3.1","4","4.1","5","5.1","5.2","6","6.1","6.2",NULL};
+#define GEN1_H264_LEVELS 17U
+
+bool vcodec_enc_profile_supported(const char*codec,const char*profile){
+	for(size_t i=0;i<ARRAY_SIZE(enc_profiles);i++)
+		if(!strcmp(enc_profiles[i].codec,codec)&&!strcmp(enc_profiles[i].name,profile))return true;
+	return false;
+}
+
+/* A level's place in the table, -1 when it is none. */
+static int level_index(const char*const*levels,const char*level){
+	size_t n=strlen(level);
+	for(int i=0;levels[i];i++){
+		size_t m=strlen(levels[i]);
+		if(!strcmp(levels[i],level)||(n==m+2&&!strncmp(level,levels[i],m)&&!strcmp(level+m,".0")))return i;
+	}
+	return -1;
+}
+
+/* Profile and level: offered by the capability row, and no higher than its level (review M6). */
+static int enc_profile_level(vcodec_dec*d,const char*profile,const char*level,const media_caps*row){
+	const char*const*levels=d->inst.enc.codec==VCODEC_CODEC_HEVC?hevc_levels:h264_levels;
+	const vcodec_soc*soc=d->inst.core->soc;
+	bool g1=gen1(d),offered=false;
+	int max=-1,at;
+	size_t i;
+	/* Linux iris defaults: high 5.0 for H.264, main 5 for HEVC. */
+	if(!profile)profile=d->inst.enc.codec==VCODEC_CODEC_HEVC?"main":"high";
+	if(!level)level="5";
+	for(const char*const*p=row->profiles;p&&*p;p++)if(!strcmp(*p,profile))offered=true;
+	for(i=0;i<ARRAY_SIZE(enc_profiles);i++)
+		if(!strcmp(enc_profiles[i].codec,d->inst.codec)&&!strcmp(enc_profiles[i].name,profile))break;
+	if(!offered||i==ARRAY_SIZE(enc_profiles))return ENOTSUP;
+	d->profile=g1?enc_profiles[i].gen1:enc_profiles[i].gen2;
+	for(i=0;levels[i];i++)max=(int)i;
+	if(g1&&levels==h264_levels)max=GEN1_H264_LEVELS-1;
+	for(i=0;i<soc->ncaps;i++)
+		if(soc->caps[i].direction==VCODEC_ENCODE&&!strcmp(soc->caps[i].codec,d->inst.codec)&&soc->caps[i].max_level&&
+		   (at=level_index(levels,soc->caps[i].max_level))>=0&&at<max)max=at;
+	if((at=level_index(levels,level))<0||at>max)return ENOTSUP;
+	d->level=g1?1U<<at:(uint32_t)at;
+	return 0;
+}
+
+static int view_u32(ipcbus_view m,const char*key,uint32_t min,uint32_t max,uint32_t*out){
+	ipcbus_view v=ipcbus_view_get(m,key);
+	int64_t x;
+	if(!v.at)return 0;
+	if(!ipcbus_view_int(v,&x)||x<(int64_t)min||x>(int64_t)max)return EINVAL;
+	*out=(uint32_t)x;
+	return 0;
+}
+
+/* Config (media design §6.9.7): framerate {num,den}, gop {length}, rc {mode,bitrate}, profile, level. */
+static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row){
+	static const char*const modes[]={[VCODEC_RC_VBR]="vbr",[VCODEC_RC_CBR]="cbr",[VCODEC_RC_CQ]="cq",[VCODEC_RC_OFF]="cqp"};
+	uint32_t num=30,den=1;
+	ipcbus_view m;
+	const char*mode;
+	int r;
+	if((r=parse_config(d,config,row)))return r;
+	if(d->color!=VCODEC_COLOR_NV12)return ENOTSUP;	/* neither generation encodes from P010 */
+	d->bitrate=20000000;
+	d->rc=VCODEC_RC_VBR;
+	if((m=ipcbus_view_get(config,"framerate")).at){
+		if((r=view_u32(m,"num",1,480,&num))||(r=view_u32(m,"den",1,1000,&den)))return r;
+	}
+	if(num/den<1||num/den>480)return EINVAL;
+	d->fps_q16=(uint32_t)(((uint64_t)num<<16)/den);
+	d->gop=2U*(num/den)-1U;
+	if((m=ipcbus_view_get(config,"gop")).at&&(r=view_u32(m,"length",1,UINT16_MAX,&d->gop)))return r;
+	if((m=ipcbus_view_get(config,"rc")).at){
+		if((r=view_u32(m,"bitrate",1,UINT32_MAX,&d->bitrate)))return r;
+		if((mode=ipcbus_view_string(ipcbus_view_get(m,"mode"),NULL))){
+			uint32_t i;
+			for(i=0;i<ARRAY_SIZE(modes)&&strcmp(modes[i],mode);i++);
+			if(i==ARRAY_SIZE(modes))return ENOTSUP;
+			d->rc=i;
+		}
+	}
+	d->inst.enc=(vcodec_enc_geom){
+		.codec=vcodec_codec_of(d->inst.codec),.width=d->width,.height=d->height,
+		.num_vpp=d->inst.core->soc->num_vpp,.rc=d->rc,.vpu33=d->inst.core->soc->quirks&VCODEC_Q_VPU33_BUFFERS,
+	};
+	return enc_profile_level(d,ipcbus_view_string(ipcbus_view_get(config,"profile"),NULL),
+		ipcbus_view_string(ipcbus_view_get(config,"level"),NULL),row);
+}
+
+/* What a raw frame and a bitstream slot must hold: the host's size, or more when the firmware asks. */
+static void enc_sizes(vcodec_dec*d){
+	vcodec_inst*inst=&d->inst;
+	/* The frame as its stride and scanlines lay it out, as the decoder's frames (frame_size). */
+	d->raw_need=vcodec_frame_layout_of(inst->core->soc->hfi,d->color,d->width,d->height).size;
+	d->bs_need=gen1(d)?vcodec_gen1_bitstream_size(d->width,d->height):vcodec_gen2_enc_bitstream_size(&inst->enc);
+	for(unsigned i=0;i<inst->nreq;i++){
+		if(inst->req[i].kind==VCODEC_BUF_RAW)d->raw_need=MAX(d->raw_need,inst->req[i].size);
+		if(inst->req[i].kind==VCODEC_BUF_BITSTREAM)d->bs_need=MAX(d->bs_need,inst->req[i].size);
+	}
+}
+
+/* The stream: the same properties on both generations, each in its own words. */
+static int enc_set_stream(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	vcodec_inst*inst=&d->inst;
+	uint32_t res=d->width<<16|d->height,color=d->color,pl[2]={d->profile,d->level};
+	int r;
+	if((r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_COLOR_FORMAT,&color,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_RAW_RESOLUTION,&res,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_RESOLUTION,&res,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_FRAME_RATE,&d->fps_q16,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_PROFILE_LEVEL,pl,2))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_RATE_CONTROL,&d->rc,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_GOP,&d->gop,1)))return r;
+	if(d->rc!=VCODEC_RC_CQ&&d->rc!=VCODEC_RC_OFF&&
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&d->bitrate,1)))return r;
+	return 0;
+}
+
+/* Gen2 (Linux iris_venc streamon input then output): layout, pipes, buffers, START on both ports. */
+static int enc_start_gen2(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	vcodec_inst*inst=&d->inst;
+	vcodec_frame_layout l=vcodec_frame_layout_of(VCODEC_HFI_GEN2,d->color,d->width,d->height);
+	/* The byte stride of both planes and their scanlines, the chroma half as tall (review M4). */
+	uint32_t stride[2]={l.stride<<16|l.scanlines,l.stride<<16|(l.scanlines/2U)};
+	uint32_t align=inst->enc.codec==VCODEC_CODEC_HEVC?32U:16U,stage=2,pipes=inst->core->soc->num_vpp?:1U;
+	uint32_t crop[2]={0,((uint32_t)round_up(d->width,align)-d->width)<<16|((uint32_t)round_up(d->height,align)-d->height)};
+	uint32_t header=VCODEC_HEADER_WITH_KEYFRAME;
+	int r;
+	if((r=enc_set_stream(d))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_STRIDE_SCANLINE,stride,2))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_CROP,crop,2))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_NONE,VCODEC_PROP_STAGE,&stage,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_NONE,VCODEC_PROP_PIPE,&pipes,1))||
+	   (r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_HEADER_MODE,&header,1)))return r;
+	if(!inst->nibuf&&(r=vcodec_buffers_alloc_internal(inst)))return r;
+	if((r=queue_internal(d,(vcodec_buf_kind)-1)))return r;
+	if((r=ops->session_start(inst,VCODEC_PORT_RAW)))return r;
+	return ops->session_start(inst,VCODEC_PORT_BITSTREAM);
+}
+
+/* Gen1 (venus venc): the stream, then the firmware's buffer list, then the session starts. */
+static int enc_start_gen1(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	vcodec_inst*inst=&d->inst;
+	int r;
+	if((r=enc_set_stream(d))||
+	   (r=ops->session_requirements(inst,inst->req,ARRAY_SIZE(inst->req),&inst->nreq))||
+	   (r=vcodec_buffers_alloc_internal(inst))||(r=queue_internal(d,(vcodec_buf_kind)-1)))return r;
+	return ops->session_start(inst,VCODEC_PORT_BITSTREAM);
+}
+
+/*
+ * SET_PARAMS, or the parameter block of an ENCODE: one exact
+ * AUX_MEDIA_PARAM_ENC_FRAME block (media design §6.9.6), applied before
+ * the frame goes. A key frame may also be asked for with AUX_SQE_KEYFRAME.
+ */
+static int enc_params_locked(vcodec_dec*d,media_job*job){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	const aux_media_sqe*sqe=media_job_sqe(job);
+	size_t size;
+	const uint8_t*block=media_job_param(job,&size);
+	aux_media_param hdr;
+	aux_media_enc_frame p={0};
+	bool key=sqe->flags&AUX_SQE_KEYFRAME;
+	int r;
+	if(block&&size){
+		if(size!=sizeof(hdr)+sizeof(p))return EINVAL;
+		memcpy(&hdr,block,sizeof(hdr));
+		memcpy(&p,block+sizeof(hdr),sizeof(p));
+		if(hdr.type!=AUX_MEDIA_PARAM_ENC_FRAME||hdr.size!=sizeof(p)||hdr.version!=AUX_MEDIA_PARAM_VERSION||hdr.flags||
+		   p.flags&~(AUX_MEDIA_ENC_BITRATE|AUX_MEDIA_ENC_KEYFRAME))return EINVAL;
+		/* A field whose flag is clear is zero (params.h). */
+		if(!(p.flags&AUX_MEDIA_ENC_BITRATE)&&p.bitrate)return EINVAL;
+	}
+	if(p.flags&AUX_MEDIA_ENC_BITRATE){
+		if(!p.bitrate)return EINVAL;
+		if(d->rc==VCODEC_RC_CQ||d->rc==VCODEC_RC_OFF)return ENOTSUP;	/* no target to move */
+		if((r=ops->session_set_prop(&d->inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_BITRATE,&p.bitrate,1)))return r;
+		d->bitrate=p.bitrate;
+	}
+	if(p.flags&AUX_MEDIA_ENC_KEYFRAME)key=true;
+	if(key&&(r=ops->session_set_prop(&d->inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_REQUEST_KEYFRAME,NULL,0)))return r;
+	return 0;
+}
+
+/*
+ * ENCODE: the raw frame read-only, the optional bitstream slot paired with
+ * it. Both entries are the submit's until queue_job() gives them; once the
+ * bitstream half is given, a raw half that cannot follow is ended by the
+ * submit (owned -> done) and the pair completes when both are done.
+ */
+static int submit_encode(vcodec_dec*d,media_job*job){
+	const aux_media_sqe*sqe=media_job_sqe(job);
+	bool paired=sqe->nr_slots>1&&sqe->slots[1]!=AUX_MEDIA_SLOT_NONE,have_bs=false,bs_given=false,drained;
+	unsigned raw,bs=0;
+	uintn_t f;
+	int r;
+	if(sqe->nr_slots<1)return EINVAL;
+	if((r=take_tag(d,job,VCODEC_BUF_RAW,sqe->slots[0],&raw)))return r;
+	/* Review item 4: the VPU only reads a raw frame, and it must hold what the firmware needs. */
+	r=map_tag(d,job,raw,sqe->slots[0],false,d->raw_need);
+	if(!r&&paired&&!(r=take_tag(d,job,VCODEC_BUF_BITSTREAM,sqe->slots[1],&bs))){
+		have_bs=true;
+		r=map_tag(d,job,bs,sqe->slots[1],true,d->bs_need);
+	}
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	/* One job, two tags: it completes once both are done (complete_done). */
+	if(!r&&have_bs){
+		job_at(d,raw)->pair=(uint8_t)(bs+1U);
+		job_at(d,bs)->pair=(uint8_t)(raw+1U);
+	}
+	drained=d->drained;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	if(!r&&drained){
+		r=d->inst.core->hfi_ops->session_continue?d->inst.core->hfi_ops->session_continue(&d->inst):0;
+		f=spinlock_lock_irqsave(&d->jobs_lock);
+		if(!r)d->drained=false;
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	}
+	if(!r)r=enc_params_locked(d,job);
+	/* The bitstream slot first: the frame may come back encoded at once. */
+	if(!r&&have_bs&&!(r=queue_job(d,bs,0,0)))bs_given=true;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(!r&&vcodec_test_submit_hook)vcodec_test_submit_hook(&d->inst);
+#endif
+	if(!r)r=queue_job(d,raw,d->raw_need,sqe->pts);
+	if(!r){
+		f=spinlock_lock_irqsave(&d->jobs_lock);
+		d->enc_frames++;
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+		return 0;
+	}
+	if(bs_given){
+		/* The bitstream half is not ours any more: the job completes with r once it is done too. */
+		finish(d,raw,-r,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+		return 0;
+	}
+	/* Not with the firmware: unmapped here, completed by the core with r. */
+	if(have_bs)drop_tag(d,bs);
+	drop_tag(d,raw);
+	return r;
+}
+
+/* GIVE_BITSTREAM: an empty bitstream slot, writable by the VPU, for the next coded frame. */
+static int submit_bitstream(vcodec_dec*d,media_job*job){
+	const aux_media_sqe*sqe=media_job_sqe(job);
+	unsigned index;
+	int r;
+	if(sqe->nr_slots<1)return EINVAL;
+	if((r=take_tag(d,job,VCODEC_BUF_BITSTREAM,sqe->slots[0],&index)))return r;
+	r=map_tag(d,job,index,sqe->slots[0],true,d->bs_need);
+	if(!r)r=queue_job(d,index,0,0);
+	if(r)drop_tag(d,index);
+	return r;
+}
+
+/* After a flush (gen2 stopped both ports): the internal buffers back, both ports started again. */
+static int enc_restart(vcodec_dec*d){
+	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
+	int r;
+	if(d->input_started||gen1(d))return 0;
+	if((r=queue_internal(d,(vcodec_buf_kind)-1))||(r=ops->session_start(&d->inst,VCODEC_PORT_RAW))||
+	   (r=ops->session_start(&d->inst,VCODEC_PORT_BITSTREAM)))return r;
+	d->input_started=d->output_started=true;
+	return 0;
+}
+
+/* The encoder drained: what was queued before the DRAIN is out (jobs_lock taken here). */
+static void enc_drained(vcodec_dec*d){
+	uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
+	if(d->drain&&!d->drain_done)d->enc_idle_at=d->enc_drain_at;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	finish_drain(d,0);
+}
+
+/*
+ * One firmware message for an encoder: a raw frame consumed, or a bitstream
+ * filled. What an encoder never gets (a settings change, a gen1 reference
+ * release) is a firmware fault, as a buffer that is not the one queued.
+ */
+static void enc_on_event(vcodec_dec*d,const vcodec_event*ev){
+	vcodec_inst*inst=&d->inst;
+	uintn_t f;
+	int i;
+	switch(ev->kind){
+		case VCODEC_EV_BUFFER:{
+			bool raw=ev->buf==VCODEC_BUF_RAW,eos=ev->flags&VCODEC_EVF_EOS;
+			uint32_t flags=0;
+			int result=0;
+			/* Internal buffers come back only with their release. */
+			if(!raw&&ev->buf!=VCODEC_BUF_BITSTREAM)break;
+			/* Gen1's drain marker carries no buffer of a job. */
+			if(ev->index==UINT32_MAX&&raw)break;
+			if(!raw){
+				if(ev->flags&VCODEC_EVF_KEY)flags|=AUX_CQE_KEYFRAME;
+				if(ev->data_size)flags|=AUX_CQE_FRAME;
+				else if(!eos)result=-ECANCELED;
+				/* An overflow or a failed frame: what the slot holds is no stream. */
+				if(ev->flags&VCODEC_EVF_CORRUPT)result=-EIO,flags&=~(uint32_t)AUX_CQE_FRAME;
+				if(eos)flags|=AUX_CQE_EOS;
+			}
+			f=spinlock_lock_irqsave(&d->jobs_lock);
+			i=find_tag(d,ev->index);
+			if(i>=0){
+				const dec_job*j=job_at(d,(unsigned)i);
+				/* The buffer must be the one queued under that tag, its data inside it (review M5). */
+				if(!j->held||j->kind!=ev->buf||(uint32_t)j->map.iova!=(uint32_t)ev->iova||
+				   (uint64_t)ev->data_offset+ev->data_size>j->map.size)i=-2;
+				/* Held -> done in one step (review M2): a raw frame consumed, a bitstream filled. */
+				else if(raw)finish_locked(d,(unsigned)i,0,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+				else finish_locked(d,(unsigned)i,result,flags,ev->timestamp,JOB_SLOT,ev->data_size);
+			}
+			spinlock_unlock_irqrestore(&d->jobs_lock,f);
+			if(i<0){
+				vcodec_hfi_session_fault(inst->core,EPROTO);
+				break;
+			}
+			if(!raw&&eos)enc_drained(d);
+			queue_work(system_wq,&d->work);
+			break;
+		}
+		case VCODEC_EV_DRAIN_DONE:
+			enc_drained(d);
+			queue_work(system_wq,&d->work);
+			break;
+		case VCODEC_EV_ERROR:
+			f=spinlock_lock_irqsave(&d->jobs_lock);
+			d->hw_failed=true;
+			if(!d->fail_error)d->fail_error=ev->error?:EIO;
+			spinlock_unlock_irqrestore(&d->jobs_lock,f);
+			/* Review M1: a DRAIN in flight ends now, once. */
+			finish_drain(d,-ECANCELED);
+			queue_work(system_wq,&d->work);
+			break;
+		default:
+			vcodec_hfi_session_fault(inst->core,EPROTO);
+			break;
+	}
+}
+
+/*
+ * DRAIN for an encoder: nothing queued since the pipeline was last empty
+ * (opened, flushed, drained) is drained already, and ends at once; the
+ * firmware would answer it only with a bitstream slot it may never get.
+ */
+static int enc_drain(vcodec_dec*d,media_job*job){
+	bool idle;
+	uintn_t f;
+	int r;
+	mutex_lock(&d->lock);
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	r=d->drain?EBUSY:d->failed||d->hw_failed||(d->opened&&!d->enc_ready)?EIO:0;
+	idle=!d->opened||d->enc_frames==d->enc_idle_at;
+	if(!r&&!idle){
+		d->drain=job;
+		d->enc_drain_at=d->enc_frames;
+	}
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	if(!r&&!idle&&(r=d->inst.core->hfi_ops->session_drain(&d->inst))){
+		f=spinlock_lock_irqsave(&d->jobs_lock);
+		d->drain=NULL;
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	}
+	mutex_unlock(&d->lock);
+	if(!r&&idle)media_job_complete(job,0,AUX_CQE_EOS,media_job_sqe(job)->pts,AUX_MEDIA_SLOT_NONE,0,0);
+	return r;
+}
+
+static int enc_open(vcodec_dec*d){
+	vcodec_inst*inst=&d->inst;
+	int r;
+	inst->session_id=next_session_id(inst->core);
+	inst->hfi_msg=hfi_msg;
+	vcodec_hfi_attach(inst->core,inst);
+	if((r=inst->core->hfi_ops->session_open(inst))){
+		vcodec_hfi_detach(inst->core,inst);
+		return r;
+	}
+	d->opened=true;
+	r=gen1(d)?enc_start_gen1(d):enc_start_gen2(d);
+	if(!r)d->input_started=d->output_started=d->enc_ready=true;
+	enc_sizes(d);
+	return r;
+}
+
+/* After a flush the pipeline is empty: a DRAIN now ends at once. */
+static void enc_flushed(vcodec_dec*d){
+	uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
+	d->enc_idle_at=d->enc_frames;
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+}
+
+/* The counts both sides keep in flight: four (Linux MIN_BUFFERS), or what the firmware asks. */
+static uint32_t enc_count(vcodec_dec*d,vcodec_buf_kind kind){
+	for(unsigned i=0;i<d->inst.nreq;i++)
+		if(d->inst.req[i].kind==kind&&d->inst.req[i].count_min)return MAX(d->inst.req[i].count_min,4U);
+	return 4;
+}
+
+/*
+ * Configure for an encoder: the first call opens and starts it, later ones
+ * keep the stream (Config is fixed at CreateSession). A session whose start
+ * failed stays failed: its firmware session is closed at close.
+ */
+static int enc_configure_locked(vcodec_dec*d,ipcbus_view config,const media_caps*row,media_format*out){
+	int r=0;
+	if(!d->opened){
+		if((r=enc_parse_config(d,config,row)))return r;
+		if((r=vcodec_core_start(d->inst.core)))return r;
+		if(failed(d))return EIO;
+		r=enc_open(d);
+	}else if(failed(d)||!d->enc_ready){
+		r=EIO;
+	}
+	if(!r){
+		*out=(media_format){
+			.width=d->width,.height=d->height,.coded_min_buffers=enc_count(d,VCODEC_BUF_BITSTREAM),
+			.raw_min_buffers=enc_count(d,VCODEC_BUF_RAW),.coded_format=NULL,.raw_fourcc="NV12",
+		};
+	}
+	return r;
+}
+
+static int enc_submit_locked(vcodec_dec*d,media_job*job){
+	int r;
+	switch(media_job_sqe(job)->opcode){
+		case AUX_MEDIA_OP_ENCODE:
+			if((r=enc_restart(d)))return r;
+			return submit_encode(d,job);
+		case AUX_MEDIA_OP_GIVE_BITSTREAM:
+			if((r=enc_restart(d)))return r;
+			return submit_bitstream(d,job);
+		case AUX_MEDIA_OP_SET_PARAMS:
+			/* Applied now; completed by the caller, out of the lock. */
+			return (r=enc_params_locked(d,job))?r:-1;
+		default:
+			return ENOTSUP;
+	}
+}
+
 static int dec_configure(struct media_session*s,ipcbus_view config,media_format*out){
 	vcodec_core*core=media_device_priv(media_session_device(s));
 	vcodec_dec*d=media_session_priv(s);
 	const char*codec=media_session_codec(s);
+	bool encode=!strcmp(media_session_direction(s),"encode");
 	media_caps row;
 	int r;
 	if(!core)return ENODEV;
-	if(strcmp(media_session_direction(s),"decode"))return ENOTSUP;	/* work package E */
-	if(!codec_row(core,codec,&row))return ENOTSUP;
+	if(!codec_row(core,codec,encode?"encode":"decode",&row))return ENOTSUP;
 	if(!d){
 		if(!(d=calloc(1,sizeof(*d))))return ENOMEM;
 		d->session=s;
 		d->inst.core=core;
 		d->inst.session=s;
 		d->inst.codec=codec;
-		d->inst.direction=VCODEC_DECODE;
+		d->inst.direction=encode?VCODEC_ENCODE:VCODEC_DECODE;
 		d->inst.geom.codec=vcodec_codec_of(codec);
 		mutex_init(&d->lock,"vcodec-dec");
 		spinlock_init(&d->jobs_lock);
@@ -720,6 +1209,10 @@ static int dec_configure(struct media_session*s,ipcbus_view config,media_format*
 		media_session_set_priv(s,d);
 	}
 	mutex_lock(&d->lock);
+	if(encode){
+		r=enc_configure_locked(d,config,&row,out);
+		goto out;
+	}
 	if((r=parse_config(d,config,&row)))goto out;
 	/* The core is brought up for the first session (design D3); a FAILED one waits out its backoff. */
 	if((r=vcodec_core_start(core)))goto out;
@@ -800,6 +1293,7 @@ static int dec_submit(struct media_session*s,media_job*job){
 	if(!d)return EINVAL;
 	mutex_lock(&d->lock);
 	if(failed(d))r=EIO;
+	else if(d->inst.direction==VCODEC_ENCODE)r=enc_submit_locked(d,job);
 	else switch(media_job_sqe(job)->opcode){
 		case AUX_MEDIA_OP_DECODE:r=submit_decode(d,job);break;
 		case AUX_MEDIA_OP_GIVE_FRAME:r=submit_frame(d,job);break;
@@ -823,6 +1317,7 @@ static int dec_drain(struct media_session*s,media_job*job){
 	uintn_t f;
 	int r;
 	if(!d)return EINVAL;
+	if(d->inst.direction==VCODEC_ENCODE)return enc_drain(d,job);
 	mutex_lock(&d->lock);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	r=d->drain?EBUSY:d->failed||d->hw_failed?EIO:0;
@@ -905,6 +1400,7 @@ static void dec_flush(struct media_session*s){
 		vcodec_hfi_sys_error(d->inst.core,r==ETIMEDOUT?ETIMEDOUT:EPROTO);
 	}
 	finish_drain(d,-ECANCELED);
+	if(d->inst.direction==VCODEC_ENCODE)enc_flushed(d);
 	mutex_unlock(&d->lock);
 	complete_done(d);
 }

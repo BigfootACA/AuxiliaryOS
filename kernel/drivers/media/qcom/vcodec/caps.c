@@ -13,6 +13,10 @@ static const media_caps_raw raw[]={
 	{"NV12",linear},
 	{"P010",linear},
 };
+/* Neither generation encodes from P010 (Linux iris and venus take NV12 only). */
+static const media_caps_raw raw_enc[]={
+	{"NV12",linear},
+};
 static const char*const fmt_h264[]={"h264-annexb",NULL};
 static const char*const fmt_hevc[]={"hevc-annexb",NULL};
 static const char*const fmt_vp9[]={"vp9-frame",NULL};
@@ -34,10 +38,16 @@ static const char*const*coded_formats(const char*codec){
 /* Rows step by two pixels, as published below. */
 #define ROW_STEP 2U
 
-static uint32_t dec_bitstream(const vcodec_soc*soc,const vcodec_caps_row*row,uint32_t w,uint32_t h){
-	vcodec_dec_geom g={.codec=vcodec_codec_of(row->codec),.width=w,.height=h};
+/* Gen2 gives a coded frame less room per 32x32 block past these areas. */
+static const uint32_t enc_steps[]={1280U*720U,4096U*2176U};
+
+/* The slot one frame of the row needs, as its session sizes it; an encoder's with rate control CQ, the most room. */
+static uint32_t frame_bitstream(const vcodec_soc*soc,const vcodec_caps_row*row,uint32_t w,uint32_t h){
+	vcodec_dec_geom dg={.codec=vcodec_codec_of(row->codec),.width=w,.height=h};
+	vcodec_enc_geom eg={.codec=dg.codec,.width=w,.height=h,.rc=VCODEC_RC_CQ};
 	if(soc->hfi==VCODEC_HFI_GEN1)return vcodec_gen1_bitstream_size(w,h);
-	return vcodec_gen2_bitstream_size(&g,soc->max_mbpf);
+	if(row->direction==VCODEC_ENCODE)return vcodec_gen2_enc_bitstream_size(&eg);
+	return vcodec_gen2_bitstream_size(&dg,soc->max_mbpf);
 }
 
 /* The row's largest size under limit; its smallest when none is. */
@@ -46,19 +56,36 @@ static uint32_t below(uint32_t min,uint32_t max,uint32_t limit){
 	return v<min?min:min+(v-min)/ROW_STEP*ROW_STEP;
 }
 
+/* The most a frame w wide needs: the row's tallest, shortest and under-720 heights, and the tallest under each area step. */
+static uint32_t width_bitstream(const vcodec_soc*soc,const vcodec_caps_row*row,uint32_t w){
+	uint32_t aw=(uint32_t)round_up(w,32U),m=0;
+	uint32_t h[3+ARRAY_SIZE(enc_steps)]={row->height_max,below(row->height_min,row->height_max,720),row->height_min};
+	for(size_t s=0;s<ARRAY_SIZE(enc_steps);s++)h[3+s]=below(row->height_min,row->height_max,enc_steps[s]/aw/32U*32U+1U);
+	for(size_t i=0;i<ARRAY_SIZE(h);i++){
+		uint32_t v=frame_bitstream(soc,row,w,h[i]);
+		m=MAX(m,v);
+	}
+	return m;
+}
+
 /*
- * Review M6: a decoder's bitstream slot must hold what the driver sizes for
- * any frame of the row, not only its largest: gen1 gives frames under
- * 1280x720 eight times the room, gen2 a fixed size up to 4096x2176 and
- * another past it. Each formula grows with the size between those steps,
- * so its maximum is at a corner of them. The encoder's is work package E.
+ * Review M6: a bitstream slot must hold what the driver sizes for any frame
+ * of the row, decoded or coded, not only its largest. No formula grows with
+ * the frame everywhere: gen1 gives frames narrower than 1280 or shorter
+ * than 720 eight times the room; gen2 decode a fixed size up to 4096x2176
+ * and another past it; gen2 encode less room per 32x32 block past 1280x720
+ * and past 4096x2176. Between those steps each grows with the size, so the
+ * maximum is at a corner of them: the widest width in every 32-pixel
+ * column, the narrowest and the widest under 1280, each with the heights
+ * width_bitstream() tries.
  */
 static uint32_t max_bitstream(const vcodec_soc*soc,const vcodec_caps_row*row){
-	uint32_t w[3]={row->width_max,below(row->width_min,row->width_max,1280),row->width_min};
-	uint32_t h[3]={row->height_max,below(row->height_min,row->height_max,720),row->height_min};
-	uint32_t m=0;
-	if(row->direction==VCODEC_ENCODE)return 8U<<20;
-	for(unsigned i=0;i<3;i++)for(unsigned j=0;j<3;j++)m=MAX(m,dec_bitstream(soc,row,w[i],h[j]));
+	uint32_t m=width_bitstream(soc,row,row->width_min),v=width_bitstream(soc,row,below(row->width_min,row->width_max,1280));
+	m=MAX(m,v);
+	for(uint32_t a=(uint32_t)round_up(row->width_min,32U);a<row->width_max+32U;a+=32U){
+		v=width_bitstream(soc,row,below(row->width_min,row->width_max,a+1U));
+		m=MAX(m,v);
+	}
 	return m;
 }
 
@@ -76,8 +103,8 @@ size_t vcodec_caps_export(const vcodec_soc*soc,media_caps*out,size_t max){
 			.profiles=row->profiles,
 			.coded_formats=formats,
 			.max_bitstream_size=max_bitstream(soc,row),
-			.raw=raw,
-			.nraw=ARRAY_SIZE(raw),
+			.raw=row->direction==VCODEC_ENCODE?raw_enc:raw,
+			.nraw=row->direction==VCODEC_ENCODE?ARRAY_SIZE(raw_enc):ARRAY_SIZE(raw),
 			.width={row->width_min,row->width_max,2},
 			.height={row->height_min,row->height_max,2},
 			.max_mbps=soc->max_mbps,

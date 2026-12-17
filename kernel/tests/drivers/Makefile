@@ -33,7 +33,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/qcom-vcodec-selftest.c.o \
 	$(O)/kernel/tests/drivers/vcodec-hfi-selftest.c.o $(O)/kernel/tests/drivers/vcodec-caps-selftest.c.o \
 	$(O)/kernel/tests/drivers/vcodec-core-selftest.c.o $(O)/kernel/tests/drivers/vcodec-bufsize-selftest.c.o \
-	$(O)/kernel/tests/drivers/vcodec-dec-selftest.c.o)
+	$(O)/kernel/tests/drivers/vcodec-dec-selftest.c.o $(O)/kernel/tests/drivers/vcodec-enc-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/vcodec-resources-selftest.c.o \
 	$(O)/kernel/tests/drivers/vcodec-binding.dtb.o)
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/vcodec-power-selftest.c.o)

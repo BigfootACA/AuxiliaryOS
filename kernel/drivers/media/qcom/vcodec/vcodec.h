@@ -85,6 +85,7 @@ typedef struct vcodec_vpu_ops{
 #define VCODEC_Q_NOC_LPI_RETRY BIT(1)	/* retry the NOC LPI handshake on power off */
 #define VCODEC_Q_NOC_CORE_RESET BIT(2)	/* VPU 3.3: reset the MVP NoC with the controller resets on power off */
 #define VCODEC_Q_FREERUN_CLOCKS BIT(3)	/* VPU 3.5: free-running core clocks, video-ctl NoC handshake */
+#define VCODEC_Q_VPU33_BUFFERS BIT(4)	/* VPU 3.3 and later: the encoder line buffer of iris_vpu33_buf_size */
 
 extern const vcodec_vpu_ops vcodec_vpu_iris3;
 extern const vcodec_vpu_ops vcodec_vpu_venus4;

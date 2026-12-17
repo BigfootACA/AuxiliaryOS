@@ -491,6 +491,7 @@ struct vcodec_inst{
 	void(*hfi_msg)(vcodec_inst*inst,const void*msg,size_t size);
 	vcodec_inst*hfi_next;
 	vcodec_dec_geom geom;
+	vcodec_enc_geom enc;		/* an encoder's */
 	vcodec_ibuf ibuf[VCODEC_MAX_IBUFS];
 	unsigned nibuf;
 	vcodec_buf_req req[11];
@@ -552,6 +553,8 @@ extern int vcodec_buffers_map_slot(vcodec_inst*inst,struct media_job*job,uint16_
 	uint64_t need,vcodec_slot_map*out);
 extern void vcodec_buffers_unmap_slot(vcodec_inst*inst,vcodec_slot_map*m);
 /* inst.c (design §1, §7.2; work packages D and E) */
+/* Whether the encoder sets up this profile (the SoC tables publish no other). */
+extern bool vcodec_enc_profile_supported(const char*codec,const char*profile);
 extern const struct media_device_ops vcodec_media_ops;
 /* inst.c: sessions on a system error, and after the VPU is halted. */
 extern void vcodec_inst_sys_error(vcodec_core*core,int error);
