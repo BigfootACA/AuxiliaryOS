@@ -96,11 +96,15 @@ static void shared_runtime_test(fat_test_disk*disk,efi_domain*first,uintn_t firs
 	efi_media_test_interfaces interfaces;
 	uintn_t scratch=0,filesystem=0,root=0,file=0;
 	if(!efi_block_test_check(peer&&!efi_execution_tables_create(peer),"discover FAT in a second Runtime while the first keeps writable files open"))goto done;
-	if(!efi_block_test_check(
-		efi_block_test_interfaces(peer,disk->disk.registry_id,&interfaces)&&
-		!efi_protocol_lookup(peer,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem),
-		"a shared live anonymous superblock remains discoverable to other Runtime views"
-	))goto done;
+	bool media_found=efi_block_test_interfaces(peer,disk->disk.registry_id,&interfaces);
+	efi_status filesystem_status=media_found?
+		efi_protocol_lookup(peer,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem):EFI_NOT_FOUND;
+	if(!media_found)log_error("peer Runtime cannot find the block media interfaces");
+	else if(filesystem_status!=EFI_SUCCESS)
+		log_error("peer Runtime SimpleFilesystem lookup returned 0x%llx",
+			(unsigned long long)filesystem_status);
+	if(!efi_block_test_check(media_found&&filesystem_status==EFI_SUCCESS,
+		"a shared live anonymous superblock remains discoverable to other Runtime views"))goto done;
 	if(efi_domain_allocate_owned(peer,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))goto done;
 	root=open_root(peer,filesystem,scratch);
 	if(!efi_block_test_check(root!=0,"another Runtime opens FAT without fighting the first Runtime's exclusive claim"))goto done;
