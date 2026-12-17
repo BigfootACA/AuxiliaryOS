@@ -58,6 +58,8 @@ static int qcom_pas_assign(qcom_pas*pas,uint64_t physical,size_t size,uint64_t*o
 int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id){
 	#ifdef CONFIG_FULL_SELFTEST
 	if(pas->test_shutdown)return pas->test_shutdown(pas,pas_id);
+	#else
+	(void)pas;
 	#endif
 	return qcom_scm_pas_shutdown(pas_id);
 }
