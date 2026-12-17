@@ -106,6 +106,8 @@ extern int media_device_register(const media_device_desc*desc,
 	struct media_device**out);
 extern void media_device_unregister(struct media_device*dev);
 extern struct media_device*media_device_find(const char*name);
+/* The priv its descriptor registered, for callbacks that start from a session. */
+extern void*media_device_priv(struct media_device*dev);
 extern int media_device_create_session(struct media_device*dev,
 	ipcbus_kcall*call);
 

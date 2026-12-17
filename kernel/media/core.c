@@ -367,6 +367,10 @@ media_device*media_device_find(const char*name){
 	return found;
 }
 
+void*media_device_priv(media_device*dev){
+	return dev?dev->desc.priv:NULL;
+}
+
 void media_device_fail(media_device*dev,int error){
 	if(!dev)return;
 	mutex_lock_uninterruptible(&dev->lock);
