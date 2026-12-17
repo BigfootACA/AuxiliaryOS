@@ -325,6 +325,26 @@ struct wm_configuration_entry{
 	gui_window_configuration_bus bus;
 };
 
+#define WM_WINDOW_ORIGIN_CAPACITY 16U
+
+struct wm_launch_origin{
+	bool valid;
+	bool cold;
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+	uint64_t stamp_ms;
+};
+
+struct wm_window_origin{
+	wm_window_ref target;
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+};
+
 struct wm_window_transition{
 	bool active;
 	bool closing;
@@ -337,6 +357,12 @@ struct wm_window_transition{
 	int64_t end_y;
 	int64_t last_x;
 	int64_t last_y;
+	uint32_t start_w;
+	uint32_t start_h;
+	uint32_t end_w;
+	uint32_t end_h;
+	uint32_t last_w;
+	uint32_t last_h;
 	uint8_t start_opacity;
 	uint8_t end_opacity;
 	uint8_t last_opacity;
@@ -557,6 +583,9 @@ struct wm_state{
 	bool bottom_edge_armed;
 	bool ctrl_pressed;
 	struct wm_window_transition transition;
+	struct wm_launch_origin launch_origin;
+	struct wm_window_origin window_origins[WM_WINDOW_ORIGIN_CAPACITY];
+	size_t window_origin_next;
 	bool running;
 	bool once;
 	gui_window_client migration_clients[WM_MIGRATION_CLIENT_MAX];
