@@ -480,7 +480,7 @@ static int alarmd_reprogram(alarmd_service*service){
 	int64_t now,rtc_now,offset,hardware=0,deadline=0,after=0;
 	uint64_t generation=0,applied=0;
 	size_t index;
-	bool software=false,due=false;
+	bool software=false,horizon_wake=false;
 	int r;
 	alarmd_rtc_save(service,&old);
 	if(service->rtc_permanent){
@@ -524,22 +524,48 @@ static int alarmd_reprogram(alarmd_service*service){
 				software=true;
 				break;
 			}
-			if(service->rtc_horizon_sec&&hardware>rtc_now&&
-				(uint64_t)(hardware-rtc_now)>
-				(uint64_t)service->rtc_horizon_sec){
+			if(service->rtc_horizon_sec&&hardware>rtc_now){
+				int64_t horizon_limit;
+				if(__builtin_add_overflow(rtc_now,
+					(int64_t)service->rtc_horizon_sec,&horizon_limit)){
+					software=true;
+					break;
+				}
+				if(hardware>horizon_limit){
+					hardware=horizon_limit;
+					if(service->rtc_granularity_sec>1){
+						uint64_t granularity=service->rtc_granularity_sec;
+						uint64_t remainder=hardware<0?0:
+							(uint64_t)hardware%granularity;
+						hardware-=(int64_t)remainder;
+					}
+					if(hardware<=rtc_now||
+						__builtin_sub_overflow(hardware,offset,
+							&service->rtc_horizon_wake_deadline)){
+						software=true;
+						break;
+					}
+					horizon_wake=true;
+				}
+				if(hardware<service->rtc_range_min_sec||
+					hardware>service->rtc_range_max_sec){
+					service->rtc_horizon_wake_deadline=0;
+					software=true;
+					break;
+				}
+			}
+			if(hardware<=rtc_now){
+				service->rtc_horizon_wake_deadline=0;
 				software=true;
-					service->rtc_horizon_wake_deadline=deadline-
-						(int64_t)service->rtc_horizon_sec;
 				break;
 			}
-			if(hardware<=rtc_now){due=true;break;}
 			generation=service->arm_generation+1;
 			if(!generation||generation>INT64_MAX)generation=1;
 			service->arm_generation=generation;
 			break;
 		}
 	}
-	if(software||due||index==service->count){
+	if(software||index==service->count){
 		r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
 		if(r){
 			if(alarmd_error_is_permanent(r)){
@@ -549,9 +575,8 @@ static int alarmd_reprogram(alarmd_service*service){
 			return alarmd_rollback(service,&old,r);
 		}
 		alarmd_rtc_clear(service);
-		if(software||due){
+		if(software){
 			service->rtc_software_deadline=deadline;
-			if(due)service->rtc_due_deadline=deadline;
 		}
 		return 0;
 	}
@@ -571,7 +596,7 @@ static int alarmd_reprogram(alarmd_service*service){
 		if(!retry_r&&retry_now>=hardware){
 			alarmd_rtc_clear(service);
 			service->rtc_software_deadline=deadline;
-			service->rtc_due_deadline=deadline;
+			if(horizon_wake)service->rtc_need_reprogram=true;
 			return 0;
 		}
 		if(!retry_r)r=service->backend->set_alarm(service->backend_opaque,true,
@@ -593,7 +618,10 @@ static int alarmd_reprogram(alarmd_service*service){
 	if(service->backend->read_time){
 		r=service->backend->read_time(service->backend_opaque,&after);
 		if(r)alarmd_service_note_transient(service,r);
-		else if(hardware<=after)service->rtc_due_deadline=deadline;
+		else if(hardware<=after){
+			service->rtc_due_deadline=deadline;
+			if(horizon_wake)service->rtc_need_reprogram=true;
+		}
 	}
 	return 0;
 }
@@ -1102,10 +1130,7 @@ int alarmd_service_tick(alarmd_service*service){
 	}
 	int first_error=0;
 	for(unsigned pass=0;pass<ALARMD_ALARMS+2;pass++){
-		bool forced=service->rtc_due_deadline!=0;
-		int64_t forced_deadline=service->rtc_due_deadline;
-		while(service->count&&(now>=service->alarms[0].unix_sec||
-			(forced&&service->alarms[0].unix_sec<=forced_deadline))){
+		while(service->count&&now>=service->alarms[0].unix_sec){
 			bool commit_failed=false;
 			int event_r=alarmd_fire_index(service,0,&commit_failed);
 			if(commit_failed){
@@ -1193,10 +1218,21 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 		}
 		if(rtc_now<service->rtc_hw_deadline){
 			service->rtc_need_reprogram=true;
-			return 0;
+			return alarmd_service_tick(service);
 		}
 	}
+	if(service->rtc_horizon_wake_deadline){
+		service->rtc_horizon_wake_deadline=0;
+		service->rtc_need_reprogram=true;
+		return alarmd_service_tick(service);
+	}
 	deadline=service->rtc_deadline;
+	int64_t now;
+	if(int r=alarmd_now_unix(&now))return r;
+	if(now<deadline){
+		service->rtc_need_reprogram=true;
+		return alarmd_service_tick(service);
+	}
 	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
 		int r=alarmd_fire_index(service,index,&commit_failed);
 		if(commit_failed){

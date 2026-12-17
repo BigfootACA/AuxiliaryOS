@@ -60,12 +60,17 @@ alarm, with 0 meaning no relative horizon limit. Day-of-month-only alarms
 (HYM8563, DS1337, RX8130) advertise a 28 day horizon, time-of-day alarms
 (RS5C372) one day, and month/day alarms (M41T80, MCP794XX) one year. Alarm
 deadlines are aligned up to the RTC granularity for hardware programming. Set
-rejects deadlines outside the absolute RTC range with `ERANGE`; alarms within
-that range but outside the horizon use the userspace timer without
-programming the RTC. Alarmd wakes once at the horizon boundary and then
-programs the deadline into the RTC. After programming the RTC, alarmd reads
-the RTC time again and fires immediately if the hardware deadline has already
-been reached.
+rejects deadlines outside the absolute RTC range with `ERANGE`. For deadlines
+outside the RTC horizon, alarmd programs a one-shot wake no later than the
+current RTC time plus that horizon, then re-evaluates and re-arms after every
+wake until the deadline fits. Intermediate RTC targets are rounded down to the
+provider's granularity, and the matching userspace timer uses that boundary so
+coarse RTCs do not cause repeated immediate reprogramming. This wake can resume
+a system suspended while the alarm is pending. If a safe boundary cannot be
+represented by the RTC's absolute range, alarmd tracks it with the userspace
+timer instead. After programming the RTC, alarmd reads the RTC time again and
+re-evaluates if the hardware deadline has already been reached; it only
+delivers the alarm once wall time reaches its deadline.
 An `AlarmEvents` event is delivered only after the RTC time reaches the armed
 hardware deadline.
 

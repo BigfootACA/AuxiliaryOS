@@ -144,6 +144,12 @@ static void fake_time_reach(fake_rtc*rtc,int64_t unix_sec){
 	rtc->time_offset=unix_sec-(int64_t)time(NULL);
 }
 
+static bool fake_wall_reach(int64_t unix_sec,struct timespec*original){
+	struct timespec future={.tv_sec=unix_sec};
+	return !clock_gettime(CLOCK_REALTIME,original)&&
+		!clock_settime(CLOCK_REALTIME,&future);
+}
+
 static int fake_set_cancel(void*opaque,bool enabled,int64_t unix_sec,
 	uint64_t generation,uint64_t*applied){
 	fake_cancel_calls++;
@@ -455,6 +461,8 @@ static void test_reprogram_rollback(void){
 	alarmd_alarm alarm;
 	int r;
 	int64_t hardware;
+	struct timespec original={0};
+	bool wall_stepped=false;
 
 	memset(&rtc,0,sizeof(rtc));
 	memset(&service,0,sizeof(service));
@@ -478,13 +486,17 @@ static void test_reprogram_rollback(void){
 		"disable rollback service arms");
 	hardware=rtc.unix_sec;
 	rtc.disable_error=EIO;
-	fake_time_reach(&rtc,hardware);
+	wall_stepped=fake_wall_reach(hardware,&original);
+	check(wall_stepped,"advance realtime to the failed-disarm deadline");
+	if(wall_stepped)fake_time_reach(&rtc,hardware);
 	r=alarm_event_for_test(&service,hardware);
 	check(r==EIO&&service.count==0&&!service.rtc_armed&&service.rtc_need_reprogram&&
 		!service.rtc_deadline&&!service.rtc_generation&&
 		rtc.enabled&&rtc.unix_sec==hardware,
 		"a failed empty disarm never re-arms the fired alarm");
 	alarmd_service_destroy(&service);
+	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+	wall_stepped=false;
 
 	memset(&rtc,0,sizeof(rtc));
 	memset(&service,0,sizeof(service));
@@ -526,7 +538,9 @@ static void test_reprogram_rollback(void){
 		alarmd_service_set(&service,&first)==0&&alarmd_service_set(&service,&second)==0,
 		"alarm-event rollback service arms");
 	hardware=rtc.unix_sec;
-	fake_time_reach(&rtc,hardware);
+	wall_stepped=fake_wall_reach(hardware,&original);
+	check(wall_stepped,"advance realtime to the first alarm-event deadline");
+	if(wall_stepped)fake_time_reach(&rtc,hardware);
 	rtc.time_calls=0;
 	rtc.time_error=EIO;
 	rtc.time_error_call=2;
@@ -536,6 +550,7 @@ static void test_reprogram_rollback(void){
 		!rtc.enabled,
 		"an alarm event disarms after failing to arm the next deadline");
 	alarmd_service_destroy(&service);
+	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static void test_clock_realign(void){
@@ -1429,6 +1444,8 @@ static int rtc_delayed_provider(int ready_fd){
 static void test_delayed_alarm_event(void){
 	int ready[2];
 	char byte=0;
+	struct timespec original={0};
+	bool wall_stepped=false;
 	if(pipe(ready)<0){printf("FAIL: delayed RTC provider pipe\n");failed++;return;}
 	pid_t child=fork();
 	if(child==0){
@@ -1464,6 +1481,8 @@ static void test_delayed_alarm_event(void){
 	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetFakeTime",
 		"offset",service.rtc_hw_deadline-(int64_t)time(NULL)+1,NULL,0),
 		"move the delayed RTC past the armed deadline");
+	wall_stepped=fake_wall_reach(alarm.unix_sec+1,&original);
+	check(wall_stepped,"advance realtime with the delayed RTC event");
 	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"EmitAlarmEvent",
 		"unix_sec",service.rtc_hw_deadline,"generation",
 		(int64_t)service.rtc_generation),
@@ -1484,6 +1503,7 @@ close:
 	alarmd_rtc_close(&service);
 	kill(child,SIGKILL);
 	waitpid(child,NULL,0);
+	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static void test_stale_alarm_generation(void){
@@ -1944,6 +1964,8 @@ out:
 static void test_early_alarm_event_ignored(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
+	struct timespec original={0};
+	bool wall_stepped=false;
 	alarmd_service_config config={
 		.path=TEST_PROPS_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
 	};
@@ -1957,13 +1979,17 @@ static void test_early_alarm_event_ignored(void){
 	if(!check(watch>=0,"early event client watches Events"))goto out;
 	int64_t hardware=service.rtc_hw_deadline;
 	fake_time_reach(&rtc,hardware-30);
+	int calls=fake_set_calls;
 	check(!alarm_event_for_test(&service,hardware)&&service.count==1&&
-		!service.pending_error,
-		"an RTC alarm event before the hardware deadline is ignored");
+		!service.pending_error&&service.rtc_armed&&
+		service.rtc_hw_deadline>hardware&&fake_set_calls>=calls+2,
+		"an early RTC alarm event re-arms the final deadline");
 	(void)ipcbus_poll(client,0);
 	check(events.count==0,"the early RTC event does not deliver the alarm");
-	fake_time_reach(&rtc,hardware+1);
-	check(!alarm_event_for_test(&service,hardware)&&service.count==0,
+	wall_stepped=fake_wall_reach(alarm.unix_sec+1,&original);
+	check(wall_stepped,"advance realtime to the final alarm deadline");
+	fake_time_reach(&rtc,service.rtc_hw_deadline+1);
+	check(!alarm_event_for_test(&service,service.rtc_hw_deadline)&&service.count==0,
 		"the RTC alarm event delivers after the hardware deadline");
 	(void)ipcbus_poll(client,0);
 	check(events.count==1,"the due RTC event emits one alarm");
@@ -1971,17 +1997,27 @@ out:
 	if(watch>=0)ipcbus_close(watch);
 	if(client>=0)ipcbus_destroy(client);
 	alarmd_service_destroy(&service);
+	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static void test_rtc_horizon_fallback(void){
 	bool previous_auto=delayed_provider_auto;
 	uint32_t previous_horizon=delayed_provider_horizon;
+	struct timespec original={0},future={0};
+	bool stepped=false;
 	int ready[2];
 	char byte=0;
 	pid_t child;
+	if(!check(!clock_gettime(CLOCK_REALTIME,&original),
+		"horizon test samples realtime"))return;
 	delayed_provider_auto=false;
-	delayed_provider_horizon=3600;
-	if(pipe(ready)<0){printf("FAIL: horizon provider pipe\n");failed++;return;}
+	delayed_provider_horizon=24*60*60;
+	if(pipe(ready)<0){
+		printf("FAIL: horizon provider pipe\n");failed++;
+		delayed_provider_auto=previous_auto;
+		delayed_provider_horizon=previous_horizon;
+		return;
+	}
 	child=fork();
 	if(child==0){
 		close(ready[0]);
@@ -2001,20 +2037,35 @@ static void test_rtc_horizon_fallback(void){
 	close(ready[0]);
 	alarmd_service service={0};
 	alarmd_service_config config={.path=TEST_HORIZON_SERVICE_PATH};
-	alarmd_alarm outside={.unix_sec=time(NULL)+7200,.name="outside-horizon"};
-	alarmd_alarm inside={.unix_sec=time(NULL)+1800,.name="inside-horizon"};
+	alarmd_alarm outside={.unix_sec=time(NULL)+2*(int64_t)delayed_provider_horizon,
+		.name="outside-horizon"};
+	alarmd_alarm inside={.name="inside-horizon"};
 	int client=ipcbus_create();
 	if(!check(!alarmd_service_init(&service,&config)&&
 		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
 		"horizon service opens"))goto close;
 	check(!alarmd_service_set(&service,&outside)&&service.count==1&&
-		!service.rtc_armed&&service.rtc_software_deadline==outside.unix_sec&&
-		service.rtc_horizon_wake_deadline>time(NULL),
-		"an alarm outside the RTC horizon uses the software timer");
+		service.rtc_armed&&service.rtc_deadline==outside.unix_sec&&
+		service.rtc_horizon_wake_deadline==
+			outside.unix_sec-(int64_t)delayed_provider_horizon&&
+		service.rtc_hw_deadline==service.rtc_horizon_wake_deadline+
+			service.rtc_offset,
+		"an outside-horizon alarm arms a one-shot RTC wake at the boundary");
+	int64_t wake_hardware=service.rtc_hw_deadline;
+	uint64_t wake_generation=service.rtc_generation;
+	future=original;
+	future.tv_sec+=delayed_provider_horizon+2;
+	stepped=!clock_settime(CLOCK_REALTIME,&future);
+	check(stepped,"simulate resume after the horizon RTC wake");
 	check(client>=0&&!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetFakeTime",
-		"offset",4000,NULL,0)&&!alarmd_service_clock_changed(&service)&&
-		service.rtc_armed&&service.rtc_deadline==outside.unix_sec,
-		"an alarm entering the RTC horizon is reprogrammed for wakeup");
+		"offset",0,NULL,0)&&!test_method_call(client,TEST_RTC_DELAYED_PATH,
+		"EmitAlarmEvent","unix_sec",wake_hardware,"generation",
+		(int64_t)wake_generation)&&alarmd_backend_rtc_poll(service.backend_opaque)>=0&&
+		service.count==1&&service.rtc_armed&&service.rtc_deadline==outside.unix_sec&&
+		!service.rtc_horizon_wake_deadline&&
+		service.rtc_hw_deadline==outside.unix_sec+service.rtc_offset,
+		"the RTC wake after suspend re-arms the final in-horizon deadline");
+	inside.unix_sec=time(NULL)+1800;
 	check(!alarmd_service_set(&service,&inside)&&service.count==2&&
 		service.rtc_armed,
 		"a nearer alarm inside the RTC horizon is programmed");
@@ -2023,7 +2074,7 @@ static void test_rtc_horizon_fallback(void){
 		int64_t horizon=0;
 		bool ok=!ipcbus_read_property(client,config.path,"Capabilities",&caps)&&
 			ipcbus_view_int(ipcbus_view_get(caps.value,"horizon_sec"),&horizon)&&
-			horizon==3600;
+			horizon==(int64_t)delayed_provider_horizon;
 		ipcbus_result_release(client,&caps);
 		check(ok,"alarmd Capabilities reports the RTC horizon");
 		ipcbus_destroy(client);
@@ -2032,8 +2083,126 @@ close:
 	alarmd_service_destroy(&service);
 	alarmd_rtc_close(&service);
 	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 	delayed_provider_auto=previous_auto;
 	delayed_provider_horizon=previous_horizon;
+}
+
+static void test_rtc_horizon_iterative(void){
+	static const int64_t horizon=3600;
+	struct timespec original={0},future={0};
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_HORIZON_SERVICE_PATH,.backend=&fake_time_backend,
+		.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.name="three-horizons"};
+	bool stepped=false,initialized=false;
+	if(!check(!clock_gettime(CLOCK_REALTIME,&original),
+		"iterative horizon samples realtime"))return;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"iterative horizon service opens"))goto out;
+	initialized=true;
+	service.rtc_horizon_sec=(uint32_t)horizon;
+	service.rtc_granularity_sec=60;
+	service.rtc_range_min_sec=0;
+	service.rtc_range_max_sec=UINT32_MAX;
+	alarm.unix_sec=(int64_t)time(NULL)+3*horizon+30;
+	if(alarm.unix_sec%60==0)alarm.unix_sec++;
+	reset_fake_backend();
+	if(!check(!alarmd_service_set(&service,&alarm),
+		"alarm at least three horizons away is accepted"))goto out;
+	check(service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		service.rtc_hw_deadline>(int64_t)time(NULL)&&
+		service.rtc_hw_deadline-(int64_t)time(NULL)<=horizon&&
+		service.rtc_hw_deadline%60==0&&
+		service.rtc_horizon_wake_deadline==
+			service.rtc_hw_deadline-service.rtc_offset,
+		"a three-horizon deadline first arms an aligned RTC target within one horizon");
+	int64_t first_hardware=service.rtc_hw_deadline;
+	int first_calls=fake_set_calls;
+	check(!alarm_event_for_test(&service,first_hardware)&&
+		fake_set_calls>=first_calls+2&&service.rtc_armed&&
+		service.rtc_hw_deadline-(int64_t)time(NULL)<=horizon,
+		"an early RTC wake immediately re-arms inside the hardware horizon");
+	future.tv_sec=service.rtc_horizon_wake_deadline+1;
+	stepped=!clock_settime(CLOCK_REALTIME,&future);
+	if(!check(stepped,"advance to the aligned intermediate RTC wake"))goto out;
+	first_calls=fake_set_calls;
+	check(!alarmd_service_tick(&service)&&
+		fake_set_calls-first_calls<=2&&service.rtc_armed&&
+		service.rtc_horizon_wake_deadline>(int64_t)time(NULL)&&
+		service.rtc_hw_deadline-(int64_t)time(NULL)<=horizon,
+		"a 60-second RTC granularity reprograms once at each horizon wake");
+	first_calls=fake_set_calls;
+	for(unsigned i=0;i<8;i++)(void)alarmd_service_tick(&service);
+	check(fake_set_calls==first_calls,
+		"a 60-second RTC granularity does not spin reprogramming at the boundary");
+out:
+	if(initialized)alarmd_service_destroy(&service);
+	if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+}
+
+static void test_horizon_boundary_not_due(void){
+	static const int64_t horizon=3600;
+	fake_rtc rtc={.enable_offset_jump=horizon+120};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=(int64_t)time(NULL)+horizon+30,
+		.name="horizon-boundary"};
+	if(alarm.unix_sec%60==0)alarm.unix_sec++;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"horizon boundary service opens"))return;
+	service.rtc_horizon_sec=(uint32_t)horizon;
+	service.rtc_granularity_sec=60;
+	service.rtc_range_min_sec=0;
+	service.rtc_range_max_sec=UINT32_MAX;
+	check(!alarmd_service_set(&service,&alarm)&&service.count==1&&
+		service.rtc_due_deadline==alarm.unix_sec,
+		"an intermediate RTC target crossed during programming requests a recheck");
+	check(!alarmd_service_tick(&service)&&service.count==1&&
+		(int64_t)time(NULL)<alarm.unix_sec&&service.rtc_armed&&
+		service.rtc_hw_deadline-(int64_t)time(NULL)-rtc.time_offset<=horizon,
+		"crossing an intermediate RTC target never delivers the final alarm early");
+	alarmd_service_destroy(&service);
+}
+
+static void test_final_alarm_never_fires_early(void){
+	struct timespec original={0},future={0};
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.name="final-deadline"};
+	bool stepped=false,initialized=false;
+	if(!check(!clock_gettime(CLOCK_REALTIME,&original),
+		"final deadline samples realtime"))return;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"final deadline service opens"))goto out;
+	initialized=true;
+	service.rtc_granularity_sec=60;
+	service.rtc_range_min_sec=0;
+	service.rtc_range_max_sec=UINT32_MAX;
+	alarm.unix_sec=(int64_t)time(NULL)+180;
+	if(alarm.unix_sec%60==0)alarm.unix_sec++;
+	check(!alarmd_service_set(&service,&alarm)&&service.rtc_armed,
+		"final deadline is programmed in the RTC");
+	int64_t hardware=service.rtc_hw_deadline;
+	rtc.time_offset=3600;
+	check(!alarm_event_for_test(&service,hardware)&&service.count==1,
+		"an RTC that is ahead cannot deliver the final alarm before its wall deadline");
+	rtc.time_offset=0;
+	future.tv_sec=alarm.unix_sec+1;
+	stepped=!clock_settime(CLOCK_REALTIME,&future);
+	check(stepped&&!alarmd_service_tick(&service)&&service.count==0,
+		"the final alarm fires after its wall deadline");
+out:
+	if(initialized)alarmd_service_destroy(&service);
+	if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static __attribute__((noinline)) bool fill_tmpfs(const char*dir){
@@ -2792,18 +2961,26 @@ out:
 static void test_arm_due_race(void){
 	fake_rtc rtc={.enable_offset_jump=5};
 	alarmd_service service={0};
+	struct timespec original={0},future={0};
 	alarmd_service_config config={
 		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
 	};
 	alarmd_alarm alarm={.unix_sec=time(NULL)+3,.name="arm-race"};
+	check(!clock_gettime(CLOCK_REALTIME,&original),
+		"arm race samples realtime");
 	check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
 		"arm race service opens");
 	check(!alarmd_service_set(&service,&alarm)&&service.count==1&&
 		service.rtc_due_deadline==alarm.unix_sec,
-		"arming rereads RTC time and marks an already reached deadline due");
-	check(!alarmd_service_tick(&service)&&service.count==0,
-		"an alarm whose hardware deadline was already reached fires immediately");
+		"arming rereads RTC time and schedules an already reached target for recheck");
+	check(!alarmd_service_tick(&service)&&service.count==1,
+		"an RTC target reached ahead of wall time does not fire the alarm early");
+	future.tv_sec=alarm.unix_sec+1;
+	check(!clock_settime(CLOCK_REALTIME,&future)&&
+		!alarmd_service_tick(&service)&&service.count==0,
+		"the alarm fires after its wall deadline");
 	alarmd_service_destroy(&service);
+	(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static volatile sig_atomic_t idle_signal_seen;
@@ -3072,7 +3249,9 @@ static __attribute__((noinline)) void alarmd_run_tests(void){
 		test_read_error_software_delivery,test_retry_no_busy_poll,
 		test_retry_backoff_and_log,test_permanent_error_fallback,
 		test_request_error_does_not_demote_rtc,test_early_alarm_event_ignored,
-		test_rtc_horizon_fallback,test_enospc_delivery,
+		test_rtc_horizon_fallback,test_rtc_horizon_iterative,
+		test_horizon_boundary_not_due,
+		test_final_alarm_never_fires_early,test_enospc_delivery,
 		test_timerfd_only_wakeup,test_deadline_wakeup_without_rtc_event,
 	};
 	for(size_t index=0;index<sizeof(tests)/sizeof(*tests);index++)tests[index]();
