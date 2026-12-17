@@ -4,6 +4,7 @@
 #include<draw/lv_draw_private.h>
 #include<draw/lv_draw_label_private.h>
 #include<draw/lv_draw_mask_private.h>
+#include<font/lv_font_fmt_txt.h>
 #include<display/lv_display_private.h>
 #include<misc/lv_area_private.h>
 #include<core/lv_refr_private.h>
@@ -18,6 +19,8 @@
 #define AUX_GFX_UNIT 2
 #define FP 65536
 #define ATLAS_SIZE 512U
+#define SOLID_MASK_W 512U
+#define SOLID_MASK_H 256U
 #define CACHE_SIZE 64U
 #define GLYPH_BUCKETS 256U
 #define LAYER_BUCKETS 256U
@@ -61,7 +64,7 @@ typedef struct aux_gfx_target{
 	struct aux_gfx_target*next;
 	lv_display_t*display;
 	gui_window_client*client;
-	gui_gfx_bo dest,atlas;
+	gui_gfx_bo dest,atlas,solid_mask;
 	uint8_t*atlas_shadow;
 	aux_gfx_layer*layers;
 	aux_gfx_layer*layer_buckets[LAYER_BUCKETS];
@@ -110,6 +113,7 @@ typedef struct aux_gfx_unit{
 }aux_gfx_unit;
 
 static aux_gfx_unit*unit;
+extern bool aux_lv_font_bitmap_immutable(const lv_font_t*font);
 static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w,unsigned h);
 static aux_gfx_layer*layer_find(aux_gfx_target*t,lv_layer_t*layer);
 static void layer_copyback(aux_gfx_target*t,aux_gfx_layer*entry);
@@ -491,19 +495,53 @@ static int record(aux_gfx_unit*u,const struct gfx2d_cmd*c){
 	return 0;
 }
 
+static int fill_translucent_solid(
+	aux_gfx_unit*u,uint32_t color,uint8_t opa,const lv_area_t*clip
+){
+	aux_gfx_target*t=u->active;
+	if(!t->solid_mask.id){
+		if(gui_gfx2d_bo_create(t->client,SOLID_MASK_W,SOLID_MASK_H,0,FORMAT_A8,&t->solid_mask)<0)
+			return -1;
+		memset(t->solid_mask.cpu,0xff,(size_t)t->solid_mask.stride*SOLID_MASK_H);
+	}
+	int32_t x0=clip->x1-u->layer->buf_area.x1;
+	int32_t y0=clip->y1-u->layer->buf_area.y1;
+	int32_t w=lv_area_get_width(clip),h=lv_area_get_height(clip);
+	for(int32_t ty=0;ty<h;ty+=(int32_t)SOLID_MASK_H){
+		uint32_t th=(uint32_t)LV_MIN((int32_t)SOLID_MASK_H,h-ty);
+		for(int32_t tx=0;tx<w;tx+=(int32_t)SOLID_MASK_W){
+			uint32_t tw=(uint32_t)LV_MIN((int32_t)SOLID_MASK_W,w-tx);
+			struct gfx2d_cmd c={
+				.op=GFX2D_MASK,
+				.src=t->solid_mask.id,
+				.dst=u->dest->id,
+				.flags=GFX2D_DST_STRAIGHT,
+				.argb=color,
+				.alpha=opa,
+				.from={0,0,tw,th},
+				.to={(uint32_t)(x0+tx),(uint32_t)(y0+ty),tw,th},
+			};
+			if(record(u,&c)<0)return -1;
+		}
+	}
+	return 0;
+}
+
 static int fill_piece(
 	aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*box,
-	const lv_area_t*piece,bool solid
+	const lv_area_t*piece,bool solid,uint8_t opa
 ){
 	struct gfx2d_cmd c={0};
 	lv_area_t clip;
 	if(!lv_area_intersect(&clip,&u->task->clip_area,piece)||
 		!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return 0;
+	if(solid&&opa<255U)
+		return fill_translucent_solid(u,argb(d->color),opa,&clip);
 	c.dst=u->dest->id;
 	c.to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
 		lv_area_get_width(&clip),lv_area_get_height(&clip)};
 	c.argb=argb(d->color);
-	c.alpha=255U;
+	c.alpha=opa;
 	if(solid){
 		c.op=GFX2D_FILL;
 		c.flags=0;
@@ -523,7 +561,7 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 	struct gfx2d_cmd c={.op=GFX2D_ROUND_RECT};
 	uint8_t opa=d->opa>=LV_OPA_MAX?255U:d->opa;
 	if(opa<=LV_OPA_MIN&&d->grad.dir==LV_GRAD_DIR_NONE)return 0;
-	if(d->radius>0&&opa==255U&&d->grad.dir==LV_GRAD_DIR_NONE){
+	if(d->radius>0&&d->grad.dir==LV_GRAD_DIR_NONE){
 		int32_t w=lv_area_get_width(area),h=lv_area_get_height(area);
 		if(w>0&&h>0){
 			int32_t limit=LV_MIN(w,h)*FP/2;
@@ -536,47 +574,54 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 					lv_area_t p;
 					if(h>2*r){
 						p=(lv_area_t){area->x1,area->y1+r,area->x2,area->y2-r};
-						if(fill_piece(u,d,area,&p,true)<0)return -1;
+						if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 					}
 					if(w>2*r){
 						if(h==2*r){
 							p=(lv_area_t){area->x1+r,area->y1,area->x2-r,area->y2};
-							if(fill_piece(u,d,area,&p,true)<0)return -1;
+							if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 						}else{
 							p=(lv_area_t){area->x1+r,area->y1,area->x2-r,area->y1+r-1};
-							if(fill_piece(u,d,area,&p,true)<0)return -1;
+							if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 							p=(lv_area_t){area->x1+r,area->y2-r+1,area->x2-r,area->y2};
-							if(fill_piece(u,d,area,&p,true)<0)return -1;
+							if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 						}
 					}
 					p=(lv_area_t){area->x1,area->y1,area->x1+r-1,area->y1+r-1};
-					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 					p=(lv_area_t){area->x2-r+1,area->y1,area->x2,area->y1+r-1};
-					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 					p=(lv_area_t){area->x1,area->y2-r+1,area->x1+r-1,area->y2};
-					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 					p=(lv_area_t){area->x2-r+1,area->y2-r+1,area->x2,area->y2};
-					if(fill_piece(u,d,area,&p,false)<0)return -1;
+					if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 					return 0;
 				}
 			}else if(r>0&&2*r<w&&(uint64_t)(w-2*r)*(uint64_t)h>=4096U){
 				lv_area_t p={area->x1+r,area->y1,area->x2-r,area->y2};
-				if(fill_piece(u,d,area,&p,true)<0)return -1;
+				if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 				p=(lv_area_t){area->x1,area->y1,area->x1+r-1,area->y2};
-				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 				p=(lv_area_t){area->x2-r+1,area->y1,area->x2,area->y2};
-				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 				return 0;
 			}else if(r>0&&2*r<h&&(uint64_t)(h-2*r)*(uint64_t)w>=4096U){
 				lv_area_t p={area->x1,area->y1+r,area->x2,area->y2-r};
-				if(fill_piece(u,d,area,&p,true)<0)return -1;
+				if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 				p=(lv_area_t){area->x1,area->y1,area->x2,area->y1+r-1};
-				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 				p=(lv_area_t){area->x1,area->y2-r+1,area->x2,area->y2};
-				if(fill_piece(u,d,area,&p,false)<0)return -1;
+				if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 				return 0;
 			}
 		}
+	}
+	if(!d->radius&&opa<255U&&d->grad.dir==LV_GRAD_DIR_NONE){
+		lv_area_t clip;
+		if(!lv_area_intersect(&clip,&u->task->clip_area,area)||
+			!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return 0;
+		if((uint64_t)lv_area_get_width(&clip)*(uint64_t)lv_area_get_height(&clip)>=4096U)
+			return fill_translucent_solid(u,argb(d->color),opa,&clip);
 	}
 	if(!command(u,&c,area))return 0;
 	c.argb=argb(d->color),c.alpha=opa;
@@ -762,7 +807,13 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 	for(cached=t->glyph_buckets[bucket];cached;cached=cached->hash_next)
 		if(cached->font==g->g->resolved_font&&cached->index==g->g->gid.index&&cached->w==w&&cached->h==h)break;
 	uint8_t*shadow=cached?t->atlas_shadow+cached->y*ATLAS_SIZE+cached->x:NULL;
-	bool changed=!source_equal(t,&t->glyph_profile,!cached||!cached->valid,shadow,ATLAS_SIZE,
+	bool immutable=cached&&cached->valid&&
+		aux_lv_font_bitmap_immutable(g->g->resolved_font);
+	bool changed;
+	if(immutable){
+		changed=false;
+		if(t->profile)t->glyph_profile.hits++;
+	}else changed=!source_equal(t,&t->glyph_profile,!cached||!cached->valid,shadow,ATLAS_SIZE,
 		buf->data,buf->header.stride,w,h);
 	if(changed&&cached&&list_reads(&u->list,&t->atlas,cached->x,cached->y,w,h))cached=NULL;
 	if(!cached){
@@ -1172,10 +1223,12 @@ static void render_begin(lv_event_t*event){
 	bool found=false;
 	if(t->profile)t->callbacks++;
 	if(t->automatic&&t->enabled){
-		bool available=false;
-		uint64_t start=t->profile?now_us():0;
-		t->available=!gui_gfx2d_available(t->client,&available)&&available;
-		if(t->profile)t->available_us+=now_us()-start;
+		if(!t->available){
+			bool available=false;
+			uint64_t start=t->profile?now_us():0;
+			t->available=!gui_gfx2d_available(t->client,&available)&&available;
+			if(t->profile)t->available_us+=now_us()-start;
+		}
 		t->frame_software=!t->available;
 		if(!t->available)return;
 	}
@@ -1216,6 +1269,7 @@ static void target_release(aux_gfx_target*t){
 		free(entry);
 	}
 	if(t->atlas.id)(void)gui_gfx2d_bo_release(t->client,&t->atlas);
+	if(t->solid_mask.id)(void)gui_gfx2d_bo_release(t->client,&t->solid_mask);
 	free(t->atlas_shadow);
 	for(unsigned i=0;i<CACHE_SIZE;i++){
 		if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);

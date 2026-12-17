@@ -167,7 +167,7 @@ static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
 	gui_window_answer answer={0};
 	int64_t seq;
 	bool valid;
-	int fd=-1,result,saved;
+	int result,saved;
 	size_t size;
 	if(!client||!list||!list->ops||!list->count||list->count>GFX2D_MAX_OPS||(!check_only&&!release)||
 		(!acquire&&point)||(acquire&&(!acquire->id||strcmp(client->path,acquire->path)))){
@@ -176,12 +176,20 @@ static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
 	if(gfx2d_begin(client,&w)<0)return -1;
 	size=list->count*sizeof(*list->ops);
 	if(size>65536U){
-		void*data;
-		if((fd=ipcbus_shm_create("gfx2d-commands",size,&data))<0)goto fail;
-		memcpy(data,list->ops,size);
-		if(munmap(data,size)<0)goto fail;
+		if(client->scratch.fd<0||client->scratch.size<size||!client->scratch_mapping){
+			size_t cap=(size+65535U)&~65535U;
+			void*data=NULL;
+			int nfd=ipcbus_shm_create("gfx2d-commands",cap,&data);
+			if(nfd<0)goto fail;
+			if(client->scratch_mapping)
+				(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
+			if(client->scratch.fd>=0)(void)close(client->scratch.fd);
+			client->scratch=(ipcbus_shm_ref){.fd=nfd,.size=cap,.writable=true};
+			client->scratch_mapping=data;
+		}
+		memcpy(client->scratch_mapping,list->ops,size);
 		ipcbus_write_key(&w,"ops_shm");
-		ipcbus_write_shm(&w,fd,0,size,false);
+		ipcbus_write_shm(&w,client->scratch.fd,0,size,false);
 	}else{
 		ipcbus_write_key(&w,"ops");
 		ipcbus_write_blob(&w,list->ops,size);
@@ -193,7 +201,6 @@ static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
 	}
 	result=gfx2d_call(client,check_only?"Check":"Submit",&w,&answer);
 	saved=errno;
-	if(fd>=0)(void)close(fd);
 	if(result<0||check_only){gui_window_answer_release(client,&answer);errno=saved;return result;}
 	valid=ipcbus_view_int(ipcbus_view_get(answer.value,"seq"),&seq);
 	gui_window_answer_release(client,&answer);
@@ -202,7 +209,6 @@ static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
 	return 0;
 fail:
 	saved=errno;
-	if(fd>=0)(void)close(fd);
 	ipcbus_writer_fini(&w);
 	errno=saved;
 	return -1;

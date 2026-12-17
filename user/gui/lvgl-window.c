@@ -2258,7 +2258,15 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 }
 
 static int aux_lv_ms_since(const struct timespec*then,const struct timespec*now){
-	return (int)((now->tv_sec-then->tv_sec)*1000L+(now->tv_nsec-then->tv_nsec)/1000000L);
+	int64_t diff_ns=(int64_t)(now->tv_sec-then->tv_sec)*1000000000LL+
+		(int64_t)(now->tv_nsec-then->tv_nsec);
+	return diff_ns<=0?0:(int)(diff_ns/1000000LL);
+}
+
+static void aux_lv_advance_tick_at(struct timespec*ts,int dt_ms){
+	int64_t nsec=(int64_t)ts->tv_nsec+(int64_t)dt_ms*1000000LL;
+	ts->tv_sec+=nsec/1000000000LL;
+	ts->tv_nsec=(long)(nsec%1000000000LL);
 }
 
 static bool aux_lv_event_needs_indev_sync(uint32_t type){
@@ -2561,7 +2569,7 @@ static int aux_lv_dispatch_input_event(
  * handler that moves windows, and replaying each queued position one by one
  * fell seconds behind the finger and starved the rest of the caller's loop.
  */
-static int aux_lv_dispatch_queued_first(
+static int aux_lv_dispatch_queued_first_count(
 	aux_lv_window*window,bool skip_frames,const struct window_event*first
 ){
 	struct window_event event;
@@ -2569,12 +2577,14 @@ static int aux_lv_dispatch_queued_first(
 	unsigned drained=0,skipped=0;
 
 	window->coalescing=true;
-	if(first&&(!skip_frames||first->type!=WINDOW_EVENT_FRAME)){
+	if(first&&(!skip_frames||(first->type!=WINDOW_EVENT_FRAME&&
+		(window->eink_policy||first->type!=WINDOW_EVENT_COMMIT_DONE)))){
 		r=aux_lv_dispatch_input_event(window,first);
 		drained++;
 	}
 	while(!r&&window->alive&&(ready=gui_window_client_next_event(&window->client,&event))>0){
-		if(skip_frames&&event.type==WINDOW_EVENT_FRAME){
+		if(skip_frames&&(event.type==WINDOW_EVENT_FRAME||
+			(!window->eink_policy&&event.type==WINDOW_EVENT_COMMIT_DONE))){
 			if(++skipped>=128U)break;
 			continue;
 		}
@@ -2591,7 +2601,13 @@ static int aux_lv_dispatch_queued_first(
 		errno=saved;
 		return -1;
 	}
-	return 0;
+	return (int)drained;
+}
+
+static int aux_lv_dispatch_queued_first(
+	aux_lv_window*window,bool skip_frames,const struct window_event*first
+){
+	return aux_lv_dispatch_queued_first_count(window,skip_frames,first)<0?-1:0;
 }
 
 static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames){
@@ -2717,6 +2733,9 @@ void aux_lv_window_consume_input(aux_lv_window *window)
 static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
 	int wait=next_timer==LV_NO_TIMER_READY?-1:(int)next_timer;
 	wait=aux_lv_window_wait_limit(window,wait);
+	if(window->client.activity&&window->client.frame_pending&&!window->needs_present&&
+		next_timer<=window->refresh_period_ms&&wait<(int)window->refresh_period_ms+8)
+		wait=(int)window->refresh_period_ms+8;
 	if(remaining>=0&&(wait<0||wait>remaining))wait=remaining;
 	if(window->needs_present&&window->present_interval_ms&&window->present_at_valid){
 		struct timespec now;
@@ -2733,15 +2752,20 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	struct timespec now;
 	uint64_t earliest=0,cookie;
+	bool continuous;
 	int r;
 	if(!window->client.activity||!window->client.mapping||
 		!window_activity_draws(window->client.activity)||
 		next_timer==LV_NO_TIMER_READY||window->needs_present||window->client.frame_pending)return 0;
-	clock_gettime(CLOCK_MONOTONIC,&now);
-	earliest=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
-	if((uint64_t)next_timer>UINT64_MAX/1000000ULL-
-		earliest/1000000ULL)earliest=UINT64_MAX;
-	else earliest+=((uint64_t)next_timer)*1000000ULL;
+	continuous=next_timer<=window->refresh_period_ms||lv_anim_count_running()>0||
+		(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)));
+	if(!continuous){
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		earliest=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
+		if((uint64_t)next_timer>UINT64_MAX/1000000ULL-
+			earliest/1000000ULL)earliest=UINT64_MAX;
+		else earliest+=((uint64_t)next_timer)*1000000ULL;
+	}
 	cookie=++window->frame_cookie;
 	if(!cookie)cookie=++window->frame_cookie;
 	r=gui_window_client_request_frame(&window->client,
@@ -2808,11 +2832,21 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;
 		else{
 			dt=aux_lv_ms_since(&window->last_tick_at,&now);
-			if(dt<1)dt=1;
-			/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
-			if(dt>(int)AUX_LV_IDLE_WAIT_MS)dt=(int)AUX_LV_IDLE_WAIT_MS;
-			window->last_tick_at=now;
-			aux_lv_tick((uint32_t)dt);
+			if(dt<1){
+				if(window->client.activity&&window->client.frame_pending&&timeout_ms!=0){
+					dt=0;
+				}else{
+					dt=1;
+					window->last_tick_at=now;
+				}
+			}else if(dt>(int)AUX_LV_IDLE_WAIT_MS){
+				/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
+				dt=(int)AUX_LV_IDLE_WAIT_MS;
+				window->last_tick_at=now;
+			}else{
+				aux_lv_advance_tick_at(&window->last_tick_at,dt);
+			}
+			if(dt>0)aux_lv_tick((uint32_t)dt);
 			aux_lv_continue_scroll(window);
 			aux_lv_continue_transients(window);
 			next_timer=aux_lv_timer_handler();
@@ -2833,8 +2867,13 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		dt=aux_lv_ms_since(&window->last_tick_at,&now);
 		if(!paused&&dt>0){
 			uint32_t elapsed=(uint32_t)dt;
-			aux_lv_tick(elapsed>AUX_LV_IDLE_WAIT_MS?AUX_LV_IDLE_WAIT_MS:elapsed);
-			window->last_tick_at=now;
+			if(elapsed>AUX_LV_IDLE_WAIT_MS){
+				elapsed=AUX_LV_IDLE_WAIT_MS;
+				window->last_tick_at=now;
+			}else{
+				aux_lv_advance_tick_at(&window->last_tick_at,dt);
+			}
+			aux_lv_tick(elapsed);
 			next_timer=next_timer>elapsed?next_timer-elapsed:0;
 		}
 		if(!window->alive)return 0;
@@ -2850,13 +2889,30 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		 */
 		wait_ms=aux_lv_wait_ms(window,next_timer,
 			wait_once?(int)AUX_LV_IDLE_WAIT_MS:timeout_ms<0?-1:remaining);
-		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
-		if(ready>0){
-			if(aux_lv_dispatch_queued_first(window,true,&event)<0)return -1;
-			if(!window->alive)return 0;
-			if(aux_lv_dispatch_transient_events(window)<0)return -1;
-			if(!window->alive)return 0;
-		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+		{
+			struct timespec wait_start;
+			clock_gettime(CLOCK_MONOTONIC,&wait_start);
+			for(;;){
+				int left=wait_ms-aux_lv_ms_since(&wait_start,&now);
+				if(left<1)left=1;
+				ready=gui_window_client_wait_event(&window->client,&event,left);
+				if(ready>0){
+					bool only_frame=event.type==WINDOW_EVENT_FRAME||
+						(!window->eink_policy&&event.type==WINDOW_EVENT_COMMIT_DONE);
+					bool had_pending=window->client.frame_pending;
+					int dispatched=aux_lv_dispatch_queued_first_count(window,true,&event);
+					if(dispatched<0)return -1;
+					if(!window->alive)return 0;
+					if(aux_lv_dispatch_transient_events(window)<0)return -1;
+					if(!window->alive)return 0;
+					if(only_frame&&dispatched==0&&had_pending&&window->client.frame_pending){
+						clock_gettime(CLOCK_MONOTONIC,&now);
+						if(aux_lv_ms_since(&wait_start,&now)<wait_ms)continue;
+					}
+				}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
+				break;
+			}
+		}
 		if(wait_once)return 0;
 		if(timeout_ms!=0){
 			clock_gettime(CLOCK_MONOTONIC,&now);

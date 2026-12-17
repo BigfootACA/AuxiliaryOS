@@ -9,6 +9,7 @@
 #include<stdint.h>
 #include<unistd.h>
 #include<misc/lv_fs_private.h>
+#include<font/lv_font_fmt_txt.h>
 #include<themes/lv_theme_private.h>
 
 #if LV_USE_FREETYPE
@@ -146,18 +147,29 @@ static uint32_t aux_lv_fonts_dpi;
 static void aux_lv_fonts_apply_obj(lv_obj_t*obj);
 static void aux_lv_fonts_apply_display(lv_display_t*display);
 
+static const void*(*aux_lv_ft_bitmap_cb)(lv_font_glyph_dsc_t*,lv_draw_buf_t*);
+
+bool aux_lv_font_bitmap_immutable(const lv_font_t*font){
+	if(!font||!font->get_glyph_bitmap)return false;
+	return font->get_glyph_bitmap==lv_font_get_bitmap_fmt_txt||
+		(aux_lv_ft_bitmap_cb&&font->get_glyph_bitmap==aux_lv_ft_bitmap_cb);
+}
+
 static lv_font_t*aux_lv_font_create(
 	const uint8_t*data,const uint8_t*end,uint32_t size
 ){
 	lv_fs_path_ex_t path;
+	lv_font_t*font;
 	if(!data||!end||end<=data)return NULL;
 	lv_fs_make_path_from_buffer(
 		&path,LV_FS_MEMFS_LETTER,data,(uint32_t)(end-data)
 	);
-	return lv_freetype_font_create(
+	font=lv_freetype_font_create(
 		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,size,
 		LV_FREETYPE_FONT_STYLE_NORMAL
 	);
+	if(font&&!aux_lv_ft_bitmap_cb)aux_lv_ft_bitmap_cb=font->get_glyph_bitmap;
+	return font;
 }
 
 static void aux_lv_font_faces_delete(aux_lv_font_faces*faces){
@@ -592,6 +604,10 @@ const lv_font_t*aux_lv_font_normal(void){
 
 const lv_font_t*aux_lv_font_large(void){
 	return LV_FONT_DEFAULT;
+}
+
+bool aux_lv_font_bitmap_immutable(const lv_font_t*font){
+	return font&&font->get_glyph_bitmap==lv_font_get_bitmap_fmt_txt;
 }
 
 #endif /* LV_USE_FREETYPE */
