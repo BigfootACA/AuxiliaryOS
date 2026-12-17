@@ -314,13 +314,15 @@ struct power_domain_handle;
 
 /*
  * What the device tree calls each resource the SoC table lists, in table
- * order (resources.c). An upstream binding uses the table's names; the
- * downstream qcom,msm-vidc binding has its own clock names, GDSC supplies
- * in place of power domains, msm-bus ids in place of interconnects, and no
- * OPP domains.
+ * order (resources.c). An upstream binding uses the table's names. A vendor
+ * binding has its own names and no OPP domains: qcom,msm-vidc powers the
+ * cores through GDSC supplies and votes msm-bus ids, qcom,sm8750-vidc-v2
+ * names power domains and interconnect paths of its own.
  */
 typedef struct vcodec_res_names{
-	bool downstream;
+	bool downstream;				/* a vendor binding */
+	bool supplies;					/* domains are GDSC supplies */
+	bool msm_bus;					/* paths are msm-bus ids */
 	unsigned nclocks,ndomains,nopp,nresets,ncontroller_resets,nicc;
 	const char*clock[VCODEC_MAX_CLOCKS];
 	const char*domain[VCODEC_MAX_DOMAINS];		/* power-domain-names, or supply names */
@@ -329,7 +331,8 @@ typedef struct vcodec_res_names{
 	const char*controller_reset[VCODEC_MAX_RESETS];
 	struct{
 		const char*name;			/* the table's name, also the legacy route name */
-		uint32_t master,slave;			/* downstream only */
+		const char*tree;			/* interconnect-names entry, without msm-bus */
+		uint32_t master,slave;			/* msm-bus only */
 	}icc[VCODEC_MAX_ICC];
 }vcodec_res_names;
 

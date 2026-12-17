@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Resource names and OPP tables resolved against device tree fixtures: the
- * SDM845 MTP vendor qcom,msm-vidc node first, then the upstream bindings.
+ * SDM845 MTP vendor qcom,msm-vidc node, the SM8750 vendor
+ * qcom,sm8750-vidc-v2 node, then the upstream bindings.
  */
 #define TAG "vcodec-res-test"
 #include<defines.h>
@@ -78,6 +79,77 @@ static void downstream_tests(void){
 	CHECK(!fdt_setprop(tree,node,"clock-names","core_clk\0iface_clk",sizeof("core_clk\0iface_clk"))&&
 		vcodec_resources_names(tree,node,&vcodec_soc_sdm845,&names,&missing)==ENOENT&&same(missing,"bus"),
 		"a missing vendor clock names the table's clock");
+}
+
+/* iommus SID of a context bank node: the first cell after the phandle. */
+static uint32_t sid_of(void*tree,int node){
+	int length;
+	const fdt32_t*iommus=fdt_getprop(tree,node,"iommus",&length);
+	return iommus&&length>=(int)(2*sizeof(*iommus))?fdt32_to_cpu(iommus[1]):UINT32_MAX;
+}
+
+static void sm8750_vendor_tests(void){
+	static const char*const clocks[]={
+		"gcc_video_axi0_clk","video_cc_mvs0c_clk","video_cc_mvs0_clk",
+		"gcc_video_axi1_clk","video_cc_mvs0c_freerun_clk","video_cc_mvs0_freerun_clk",
+	};
+	static const char*const resets[]={
+		"video_axi0_reset","video_axi1_reset","video_mvs0c_freerun_reset","video_mvs0_freerun_reset",
+	};
+	vcodec_res_names names;
+	vcodec_opp_table opps;
+	const char*missing=NULL;
+	void*tree=fresh();
+	fdt handle=tree;
+	device dev;
+	of_node nodes[4];
+	unsigned count=0;
+	int node=tree?node_by(tree,"qcom,sm8750-vidc-v2"):-1;
+	bool ok;
+	CHECK(node>=0,"open the SM8750 vendor qcom,sm8750-vidc-v2 fixture");
+	if(node<0)return;
+	CHECK(!vcodec_resources_names(tree,node,&vcodec_soc_sm8750,&names,&missing)&&names.downstream&&
+		!names.supplies&&!names.msm_bus&&!missing,"the vendor node resolves every SM8750 table resource");
+	ok=names.nclocks==ARRAY_SIZE(clocks);
+	for(unsigned i=0;ok&&i<names.nclocks;i++)ok=same(names.clock[i],clocks[i]);
+	CHECK(ok,"table clocks map to the vendor gcc_video_axi and video_cc_mvs0 clock-names");
+	CHECK(names.ndomains==2&&same(names.domain[0],"iris-ctl")&&same(names.domain[1],"vcodec")&&!names.nopp,
+		"venus and vcodec0 map to the iris-ctl and vcodec power domains, without mxc or mmcx");
+	ok=names.nresets==ARRAY_SIZE(resets)&&!names.ncontroller_resets;
+	for(unsigned i=0;ok&&i<names.nresets;i++)ok=same(names.reset[i],resets[i]);
+	CHECK(ok,"bus0, bus1, core and vcodec0_core map to the vendor reset-names");
+	CHECK(names.nicc==2&&same(names.icc[0].name,"cpu-cfg")&&same(names.icc[0].tree,"venus-cnoc")&&
+		same(names.icc[1].name,"video-mem")&&same(names.icc[1].tree,"venus-ddr")&&!names.icc[1].master,
+		"the table paths map to venus-cnoc and venus-ddr by interconnect-names");
+	CHECK(fdt_stringlist_count(tree,node,"interconnect-names")==3&&
+		fdt_stringlist_search(tree,node,"interconnect-names","venus-llcc")==2,
+		"the vendor node lists a third, venus-llcc path the table has no role for");
+	CHECK(!vcodec_opp_parse(tree,node,&vcodec_soc_sm8750,&names,&opps)&&opps.count==7&&!opps.levels&&
+		opps.opp[0].hz==240000000&&opps.opp[6].hz==630000000,
+		"without OPP domains the SM8750 fallback rates apply, carrying no level");
+	memzero(&dev,sizeof(dev));
+	dev.of=(of_node){.fdt=&handle,.node=node};
+	CHECK(!vcodec_iommu_sources(&dev,nodes,ARRAY_SIZE(nodes),&count)&&count==2&&
+		nodes[0].node==fdt_subnode_offset(tree,node,"non_secure_cb")&&sid_of(tree,nodes[0].node)==0x1940&&
+		nodes[1].node==fdt_subnode_offset(tree,node,"non_secure_pixel_cb")&&sid_of(tree,nodes[1].node)==0x1947,
+		"vendor DMA goes through the cb-ns SID 0x1940 and cb-ns-pxl SID 0x1947 banks, not the secure ones");
+	CHECK(vcodec_iommu_sources(&dev,nodes,1,&count)==E2BIG,"two context banks do not fit one source slot");
+	CHECK(!fdt_setprop_string(tree,fdt_subnode_offset(tree,node,"non_secure_pixel_cb"),"status","disabled")&&
+		!vcodec_iommu_sources(&dev,nodes,ARRAY_SIZE(nodes),&count)&&count==1&&sid_of(tree,nodes[0].node)==0x1940,
+		"a disabled context bank is left out");
+	CHECK(!fdt_setprop(tree,node,"power-domain-names","iris-ctl",sizeof("iris-ctl"))&&
+		vcodec_resources_names(tree,node,&vcodec_soc_sm8750,&names,&missing)==ENOENT&&same(missing,"vcodec0"),
+		"a missing vendor power domain names the table's domain");
+	tree=fresh();
+	node=node_by(tree,"qcom,sm8750-vidc-v2");
+	CHECK(!fdt_setprop(tree,node,"reset-names","video_axi1_reset\0video_axi0_reset",
+			sizeof("video_axi1_reset\0video_axi0_reset"))&&
+		vcodec_resources_names(tree,node,&vcodec_soc_sm8750,&names,&missing)==ENOENT&&same(missing,"core"),
+		"a missing vendor reset names the table's reset");
+	tree=fresh();
+	node=node_by(tree,"qcom,sm8750-vidc-v2");
+	CHECK(vcodec_resources_names(tree,node,&vcodec_soc_sm8550,&names,&missing)==ENOENT&&same(missing,"bus"),
+		"a table reset the vendor map does not know is missing, not guessed");
 }
 
 static void iommu_tests(void){
@@ -164,6 +236,7 @@ static void upstream_iris_tests(void){
 static int vcodec_resources_selftest(void){
 	passed=failed=0;
 	downstream_tests();
+	sm8750_vendor_tests();
 	iommu_tests();
 	upstream_venus_tests();
 	upstream_iris_tests();

@@ -2,9 +2,11 @@
 /*
  * Clocks, power domains (OPP domains included), resets and interconnect
  * paths, all by the names the SoC table lists (design §3, §11). Upstream
- * bindings use those names. The downstream qcom,msm-vidc binding (SDM845
- * vendor trees) names its clocks differently, powers the cores through GDSC
- * supplies and votes msm-bus master/slave ids; the map below translates.
+ * bindings use those names. A vendor binding names them its own way: the
+ * qcom,msm-vidc one (SDM845 vendor trees) powers the cores through GDSC
+ * supplies and votes msm-bus master/slave ids, the qcom,sm8750-vidc-v2 one
+ * names its own clocks, power domains, resets and paths and leaves the
+ * rails to the video clock controller; the maps below translate.
  * The rates come from the node's OPP table with one level per OPP domain.
  */
 #define TAG "qcom-vcodec"
@@ -50,7 +52,85 @@ static const vcodec_name_map downstream_buses[]={
 	{"cpu-cfg","cnoc"},
 };
 
+/*
+ * qcom,sm8750-vidc-v2 vendor node: its clock-names, power-domain-names,
+ * reset-names and interconnect-names for the iris_platform_sm8750.h roles.
+ * The interconnect-names venus-llcc path has no table role and stays unvoted.
+ */
+static const vcodec_name_map sm8750_v2_clocks[]={
+	{"iface","gcc_video_axi0_clk"},
+	{"core","video_cc_mvs0c_clk"},
+	{"vcodec0_core","video_cc_mvs0_clk"},
+	{"iface1","gcc_video_axi1_clk"},
+	{"core_freerun","video_cc_mvs0c_freerun_clk"},
+	{"vcodec0_core_freerun","video_cc_mvs0_freerun_clk"},
+};
+static const vcodec_name_map sm8750_v2_domains[]={
+	{"venus","iris-ctl"},
+	{"vcodec0","vcodec"},
+};
+static const vcodec_name_map sm8750_v2_resets[]={
+	{"bus0","video_axi0_reset"},
+	{"bus1","video_axi1_reset"},
+	{"core","video_mvs0c_freerun_reset"},
+	{"vcodec0_core","video_mvs0_freerun_reset"},
+};
+static const vcodec_name_map sm8750_v2_buses[]={
+	{"cpu-cfg","venus-cnoc"},
+	{"video-mem","venus-ddr"},
+};
+
+/* A child node DMA goes through: its compatible and, where several share one, its label. */
+typedef struct vcodec_context_bank{
+	const char*compatible,*label;
+}vcodec_context_bank;
+
+static const vcodec_context_bank msm_vidc_banks[]={
+	{"qcom,msm-vidc,context-bank","venus_ns"},
+};
+/* The non-secure and non-secure pixel banks: the two SIDs upstream lists in iommus. */
+static const vcodec_context_bank sm8750_v2_banks[]={
+	{"qcom,vidc,cb-ns",NULL},
+	{"qcom,vidc,cb-ns-pxl",NULL},
+};
+
+#define NAMES(m) m,ARRAY_SIZE(m)
+
+/* A vendor binding; a NULL map keeps the table's names for that resource. */
+typedef struct vcodec_vendor{
+	const char*compatible;
+	const vcodec_name_map*clocks;
+	size_t nclocks;
+	const vcodec_name_map*domains;
+	size_t ndomains;
+	const vcodec_name_map*resets;
+	size_t nresets;
+	const vcodec_name_map*buses;
+	size_t nbuses;
+	const vcodec_context_bank*banks;
+	size_t nbanks;
+	bool supplies,msm_bus;
+}vcodec_vendor;
+
+static const vcodec_vendor vendors[]={
+	{
+		"qcom,msm-vidc",NAMES(downstream_clocks),NAMES(downstream_supplies),NULL,0,
+		NAMES(downstream_buses),NAMES(msm_vidc_banks),true,true,
+	},
+	{
+		"qcom,sm8750-vidc-v2",NAMES(sm8750_v2_clocks),NAMES(sm8750_v2_domains),NAMES(sm8750_v2_resets),
+		NAMES(sm8750_v2_buses),NAMES(sm8750_v2_banks),false,false,
+	},
+};
+
+static const vcodec_vendor*vendor_of(const void*tree,int node){
+	for(size_t i=0;i<ARRAY_SIZE(vendors);i++)
+		if(!fdt_node_check_compatible(tree,node,vendors[i].compatible))return &vendors[i];
+	return NULL;
+}
+
 static const char*map_name(const vcodec_name_map*map,size_t count,const char*name){
+	if(!map)return name;
 	for(size_t i=0;i<count;i++)if(!strcmp(map[i].table,name))return map[i].tree;
 	return NULL;
 }
@@ -91,21 +171,23 @@ static int downstream_bus(const void*tree,int node,const char*label,uint32_t*mas
 
 static int names_list(
 	const void*tree,int node,const char*property,const char*const*list,unsigned max,
-	const char**out,unsigned*count,const char**missing
+	const vcodec_name_map*map,size_t nmap,const char**out,unsigned*count,const char**missing
 ){
 	int r=count_list(list,max,count);
 	if(r)return r;
 	for(unsigned i=0;i<*count;i++){
-		if(!listed(tree,node,property,list[i])){
+		const char*name=map_name(map,nmap,list[i]);
+		if(!listed(tree,node,property,name)){
 			*missing=list[i];
 			return ENOENT;
 		}
-		out[i]=list[i];
+		out[i]=name;
 	}
 	return 0;
 }
 
 int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_res_names*out,const char**missing){
+	const vcodec_vendor*vendor;
 	const char*unused;
 	vcodec_res_names n;
 	int r;
@@ -113,25 +195,22 @@ int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_
 	*missing=NULL;
 	if(!tree||node<0||!soc||!out)return EINVAL;
 	memzero(&n,sizeof(n));
-	n.downstream=!fdt_node_check_compatible(tree,node,"qcom,msm-vidc");
-	if((r=count_list(soc->clocks,VCODEC_MAX_CLOCKS,&n.nclocks)))return r;
-	for(unsigned i=0;i<n.nclocks;i++){
-		const char*name=soc->clocks[i];
-		if(n.downstream)name=map_name(downstream_clocks,ARRAY_SIZE(downstream_clocks),name);
-		if(!listed(tree,node,"clock-names",name)){
-			*missing=soc->clocks[i];
-			return ENOENT;
-		}
-		n.clock[i]=name;
-	}
+	vendor=vendor_of(tree,node);
+	n.downstream=vendor!=NULL;
+	n.supplies=vendor&&vendor->supplies;
+	n.msm_bus=vendor&&vendor->msm_bus;
+	r=names_list(
+		tree,node,"clock-names",soc->clocks,VCODEC_MAX_CLOCKS,vendor?vendor->clocks:NULL,
+		vendor?vendor->nclocks:0,n.clock,&n.nclocks,missing
+	);
+	if(r)return r;
 	if((r=count_list(soc->power_domains,VCODEC_MAX_DOMAINS,&n.ndomains)))return r;
 	for(unsigned i=0;i<n.ndomains;i++){
 		const char*name=soc->power_domains[i];
 		bool present;
-		if(n.downstream){
-			name=map_name(downstream_supplies,ARRAY_SIZE(downstream_supplies),name);
-			present=name&&has_supply(tree,node,name);
-		}else present=listed(tree,node,"power-domain-names",name);
+		if(vendor)name=map_name(vendor->domains,vendor->ndomains,name);
+		if(n.supplies)present=name&&has_supply(tree,node,name);
+		else present=listed(tree,node,"power-domain-names",name);
 		if(!present){
 			*missing=soc->power_domains[i];
 			return ENOENT;
@@ -139,29 +218,33 @@ int vcodec_resources_names(const void*tree,int node,const vcodec_soc*soc,vcodec_
 		n.domain[i]=name;
 	}
 	/* A vendor tree votes the rail through its clock driver: no OPP domains. */
-	if(!n.downstream){
-		r=names_list(tree,node,"power-domain-names",soc->opp_domains,VCODEC_MAX_DOMAINS,n.opp,&n.nopp,missing);
+	if(!vendor){
+		r=names_list(tree,node,"power-domain-names",soc->opp_domains,VCODEC_MAX_DOMAINS,NULL,0,n.opp,&n.nopp,missing);
 		if(r)return r;
 	}
-	r=names_list(tree,node,"reset-names",soc->resets,VCODEC_MAX_RESETS,n.reset,&n.nresets,missing);
+	r=names_list(
+		tree,node,"reset-names",soc->resets,VCODEC_MAX_RESETS,vendor?vendor->resets:NULL,
+		vendor?vendor->nresets:0,n.reset,&n.nresets,missing
+	);
 	if(r)return r;
 	r=names_list(
-		tree,node,"reset-names",soc->controller_resets,VCODEC_MAX_RESETS,
-		n.controller_reset,&n.ncontroller_resets,missing
+		tree,node,"reset-names",soc->controller_resets,VCODEC_MAX_RESETS,vendor?vendor->resets:NULL,
+		vendor?vendor->nresets:0,n.controller_reset,&n.ncontroller_resets,missing
 	);
 	if(r)return r;
 	for(n.nicc=0;soc->icc&&soc->icc[n.nicc].name;n.nicc++){
-		const char*name=soc->icc[n.nicc].name;
+		const char*name=soc->icc[n.nicc].name,*tree_name=name;
 		if(n.nicc>=VCODEC_MAX_ICC)return E2BIG;
 		n.icc[n.nicc].name=name;
-		if(!n.downstream){
-			if(listed(tree,node,"interconnect-names",name))continue;
+		if(vendor)tree_name=map_name(vendor->buses,vendor->nbuses,name);
+		if(!n.msm_bus){
+			n.icc[n.nicc].tree=tree_name;
+			if(listed(tree,node,"interconnect-names",tree_name))continue;
 			*missing=name;
 			return ENOENT;
 		}
-		const char*label=map_name(downstream_buses,ARRAY_SIZE(downstream_buses),name);
 		r=ENOENT;
-		if(label)r=downstream_bus(tree,node,label,&n.icc[n.nicc].master,&n.icc[n.nicc].slave);
+		if(tree_name)r=downstream_bus(tree,node,tree_name,&n.icc[n.nicc].master,&n.icc[n.nicc].slave);
 		if(r){
 			*missing=name;
 			return r;
@@ -198,7 +281,7 @@ int vcodec_res_domain(vcodec_core*core,const char*name,bool on){
 	if(core->io&&core->io->resource)return core->io->resource(core->io->context,VCODEC_RES_DOMAIN,name,on);
 	if(!res||(i=index_of(core->soc->power_domains,name))<0)return ENOENT;
 	if(res->domain_on[i]==on)return 0;
-	if(res->names.downstream){
+	if(res->names.supplies){
 		if(!res->supply[i])return ENOENT;
 		if(on)r=regulator_enable(res->supply[i]);
 		else r=regulator_disable(res->supply[i]);
@@ -373,7 +456,7 @@ int vcodec_resources_get(vcodec_core*core){
 	for(unsigned i=0;i<res->names.ndomains;i++){
 		missing=res->names.domain[i];
 		errno=0;
-		if(res->names.downstream)r=got(res->supply[i]=regulator_get(core->dev,missing));
+		if(res->names.supplies)r=got(res->supply[i]=regulator_get(core->dev,missing));
 		else r=got(res->domain[i]=power_domain_get(core->dev,missing));
 		if(r)goto fail;
 	}
@@ -397,8 +480,11 @@ int vcodec_resources_get(vcodec_core*core){
 	for(unsigned i=0;i<res->names.nicc;i++){
 		missing=res->names.icc[i].name;
 		errno=0;
-		if(res->names.downstream)res->icc[i]=qcom_icc_get_legacy(core->dev,res->names.icc[i].master,res->names.icc[i].slave,missing);
-		else res->icc[i]=icc_get(core->dev,missing);
+		if(res->names.msm_bus)res->icc[i]=qcom_icc_get_legacy(core->dev,res->names.icc[i].master,res->names.icc[i].slave,missing);
+		else{
+			missing=res->names.icc[i].tree;
+			res->icc[i]=icc_get(core->dev,missing);
+		}
 		if((r=got(res->icc[i])))goto fail;
 	}
 	what="OPP table";
@@ -411,19 +497,30 @@ fail:
 	return r;
 }
 
-/* DMA from a vendor tree's node goes through its non-secure context bank. */
+/* DMA from a vendor tree's node goes through its non-secure context banks, in the binding's order. */
 int vcodec_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count){
+	const vcodec_vendor*vendor;
 	fdt tree;
 	int child,length;
 	if(!dev||!nodes||!capacity||!count)return EINVAL;
 	*count=1;
 	nodes[0]=dev->of;
 	if(of_read_bool(&dev->of,"iommus")||!(tree=of_node_get_fdt(&dev->of)))return 0;
-	fdt_for_each_subnode(child,tree,dev->of.node){
-		const char*label=fdt_getprop(tree,child,"label",&length);
-		if(fdt_node_check_compatible(tree,child,"qcom,msm-vidc,context-bank")||!label||strcmp(label,"venus_ns"))continue;
-		nodes[0]=(of_node){.fdt=dev->of.fdt,.node=child};
-		return 0;
+	if(!(vendor=vendor_of(tree,dev->of.node)))return 0;
+	*count=0;
+	for(size_t i=0;i<vendor->nbanks;i++){
+		const vcodec_context_bank*bank=&vendor->banks[i];
+		fdt_for_each_subnode(child,tree,dev->of.node){
+			const char*label=fdt_getprop(tree,child,"label",&length);
+			if(fdt_node_check_compatible(tree,child,bank->compatible)||!node_enabled(tree,child))continue;
+			if(bank->label&&(!label||strcmp(label,bank->label)))continue;
+			if(*count>=capacity)return E2BIG;
+			nodes[(*count)++]=(of_node){.fdt=dev->of.fdt,.node=child};
+		}
+	}
+	if(!*count){
+		*count=1;
+		nodes[0]=dev->of;
 	}
 	return 0;
 }

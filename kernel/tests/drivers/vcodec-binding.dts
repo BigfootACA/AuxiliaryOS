@@ -2,8 +2,10 @@
 /*
  * Video codec binding fixtures. The qcom,msm-vidc node is an excerpt of the
  * SDM845 MTP vendor device tree (qcom,vidc@aa00000 and its qcom,venus
- * PAS node); the others follow the upstream sdm845, sm8550, sm8650 and
- * sm8750 dtsi video-codec nodes.
+ * PAS node); the qcom,sm8750-vidc-v2 node is an excerpt of the SM8750
+ * vendor_boot device tree (qcom,vidc@aa00000, moved to a free unit
+ * address, interrupts dropped); the others follow the
+ * upstream sdm845, sm8550, sm8650 and sm8750 dtsi video-codec nodes.
  */
 /dts-v1/;
 
@@ -21,6 +23,12 @@
 
 	pd: power-controller {
 		#power-domain-cells = <1>;
+	};
+
+	videocc: clock-controller-video {
+		#clock-cells = <1>;
+		#power-domain-cells = <1>;
+		#reset-cells = <1>;
 	};
 
 	smmu: iommu {
@@ -147,6 +155,38 @@
 			iommus = <&smmu 0x10a4 0x08>, <&smmu 0x10b4 0x00>;
 			virtual-addr-pool = <0x1000000 0x24800000>;
 			qcom,secure-context-bank;
+		};
+	};
+
+	qcom,vidc@af00000 {
+		reset-names = "video_axi1_reset", "video_axi0_reset", "video_mvs0c_freerun_reset", "video_mvs0_freerun_reset";
+		resets = <&rst 0x20>, <&rst 0x1f>, <&videocc 0x05>, <&videocc 0x02>;
+		interconnect-names = "venus-cnoc", "venus-ddr", "venus-llcc";
+		interconnects = <&noc 0x02 0 &noc 0x222 0>, <&noc 0x03 0 &noc 0x201 0>, <&noc 0x21 0 &noc 0x229 0>;
+		clock-names = "gcc_video_axi1_clk", "gcc_video_axi0_clk", "video_cc_mvs0c_freerun_clk",
+			"video_cc_mvs0_freerun_clk", "video_cc_mvs0c_clk", "video_cc_mvs0_clk", "video_cc_mvs0_clk_src";
+		clocks = <&clk 0xa9>, <&clk 0xa8>, <&videocc 0x09>, <&videocc 0x05>, <&videocc 0x07>, <&videocc 0x02>,
+			<&videocc 0x03>;
+		power-domain-names = "iris-ctl", "vcodec";
+		power-domains = <&videocc 0x01>, <&videocc 0x00>;
+		reg = <0xaf00000 0xf0000>;
+		status = "okay";
+		compatible = "qcom,sm8750-vidc-v2";
+
+		non_secure_pixel_cb {
+			iommus = <&smmu 0x1947 0x00>;
+			compatible = "qcom,vidc,cb-ns-pxl";
+		};
+
+		non_secure_cb {
+			iommus = <&smmu 0x1940 0x00>;
+			compatible = "qcom,vidc,cb-ns";
+		};
+
+		secure_non_pixel_cb {
+			qcom,secure-context-bank;
+			iommus = <&smmu 0x1944 0x00>;
+			compatible = "qcom,vidc,cb-sec-non-pxl";
 		};
 	};
 
