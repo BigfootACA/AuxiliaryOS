@@ -252,6 +252,49 @@ static void lifecycle_tests(void){
 	free(m);
 }
 
+/*
+ * The GPU zap at a started GPU's handoff stop: the zap AuxOS loaded and the
+ * one a previous OS may have left are each shut down once (PAS 13); with
+ * neither there is no SCM call; a refusal only warns, the handoff goes on.
+ */
+static unsigned zap_calls;
+static int zap_error;
+static int fake_pas_shutdown(uint32_t pas_id){
+	zap_calls+=pas_id==13U;
+	return zap_error;
+}
+static void zap_handoff_tests(void){
+	static device dev,gmu;
+	static adreno_gmu_host host;
+	static const struct{bool loaded,inherited;int error;unsigned calls;const char*what;}cases[]={
+		{true,false,0,1U,"the zap AuxOS loaded is shut down at the handoff"},
+		{false,true,0,1U,"a zap the previous OS left is shut down at the handoff"},
+		{false,false,0,0U,"without a zap of either kind no SCM call is made"},
+		{false,true,EINVAL,1U,"a refused zap shutdown warns and the handoff stop still succeeds"},
+	};
+	lifecycle_model*m=zalloc(sizeof(*m));
+	check(m!=NULL,"allocate the zap handoff fixture");
+	if(!m)return;
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		memzero(m,sizeof(*m));
+		dev.dma_stopped=gmu.dma_stopped=false;
+		host.dev=&gmu;
+		m->gpu.dev=&dev;m->gpu.gmu=&host;m->gpu.lifecycle=&lifecycle;
+		m->gpu.exec.state=ADRENO_EXEC_RUNNING;m->gpu.exec.power_on=true;m->registered=true;
+		m->gpu.exec.zap_on=cases[i].loaded;m->gpu.zap_inherited=cases[i].inherited;
+		m->gpu.pas_shutdown=fake_pas_shutdown;
+		zap_calls=0,zap_error=cases[i].error;
+		adreno_handoff_setup(&m->gpu);
+		device_handoff_participant*p=&m->gpu.handoff;
+		void*prepared=NULL;
+		int error=p->ops->prepare(p,&prepared);
+		if(!error)error=p->ops->drain(p,prepared);
+		if(!error)error=p->ops->stop(p,prepared);
+		check(!error&&zap_calls==cases[i].calls&&!m->gpu.zap_inherited&&dev.dma_stopped&&gmu.dma_stopped,cases[i].what);
+	}
+	free(m);
+}
+
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){
 	fdt32_t data[32];
 	if(count>ARRAY_SIZE(data))return -FDT_ERR_NOSPACE;
@@ -686,6 +729,7 @@ static int adreno_platform_selftest(void){
 		"internal Pcodes wider than the combined ABI field are rejected");
 	missing_partition_test();
 	remoteproc_firmware_state_test();
+	zap_handoff_tests();
 	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
 	paint_format_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);

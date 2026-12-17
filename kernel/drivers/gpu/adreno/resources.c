@@ -95,6 +95,8 @@ int adreno_zap_resources(adreno_platform*gpu){
 	if(!gpu->zap_name&&adreno_zap_override()[0])gpu->zap_name=strdup(adreno_zap_override());
 	if(!gpu->zap_name&&gpu->config.info->firmware[ADRENO_FW_ZAP])
 		gpu->zap_name=strdup(gpu->config.info->firmware[ADRENO_FW_ZAP]);
+	/* Without a zap image of its own, the zap a previous OS loaded keeps the region locked. */
+	gpu->zap_inherited=gpu->zap_name==NULL;
 	if(!gpu->zap_name)return 0;
 	if((error=of_parse_phandle_with_fixed_args(&node,"memory-region",0,0,&args))!=0)return error;
 	if((error=of_reserved_memory_claim(&args.node))!=0)return error;
@@ -120,15 +122,24 @@ int adreno_native_secure(void*context){
 	if(error)return error;
 	return qcom_scm_gpu_init_regs(QCOM_SCM_GPU_ALWAYS_EN_REQ|QCOM_SCM_GPU_TSENSE_EN_REQ);
 }
+static int zap_shutdown(adreno_platform*gpu){
+	if(gpu->zap_remote)return remoteproc_shutdown(gpu->zap_remote);
+	return gpu->pas_shutdown?gpu->pas_shutdown(13U):qcom_scm_pas_shutdown(13U);
+}
 int adreno_native_zap(void*context,bool on){
 	adreno_platform*gpu=context;
 	int error;
-	if(!on)return gpu->zap_remote?
-		remoteproc_shutdown(gpu->zap_remote):qcom_scm_pas_shutdown(13U);
+	if(!on){
+		error=zap_shutdown(gpu);
+		if(error)dev_warn(gpu->dev,"GPU zap release (PAS 13) failed: %s",strerror(error));
+		else dev_dbg(gpu->dev,"GPU zap released (PAS 13)");
+		return error;
+	}
 	if(gpu->exec.zap_on){
 		if(!gpu->config.info->zap_resume)return 0;
 		error=qcom_scm_set_remote_state(0U,13U);
-		if(!error)dev_dbg(gpu->dev,"GPU zap PAS resumed");
+		if(error)dev_warn(gpu->dev,"GPU zap resume (PAS 13) failed: %s",strerror(error));
+		else dev_dbg(gpu->dev,"GPU zap resumed (PAS 13)");
 		return error;
 	}
 	if(gpu->zap_remote)error=remoteproc_boot(gpu->zap_remote);
@@ -137,8 +148,30 @@ int adreno_native_zap(void*context,bool on){
 			gpu->zap_memory,&gpu->zap_relocation);
 		if(!error)error=qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
 	}
-	if(!error)dev_dbg(gpu->dev,"GPU zap PAS loaded");
+	if(error)dev_warn(gpu->dev,"GPU zap load (PAS 13) failed: %s",strerror(error));
+	else dev_dbg(gpu->dev,"GPU zap loaded (PAS 13)");
 	return error;
+}
+
+/*
+ * At the handoff, with the GPU powered off: the next OS loads its own zap
+ * into the same region, which TZ keeps locked while PAS 13 is up. Shut down
+ * the zap AuxOS loaded, then, once, the one a previous OS may have left when
+ * AuxOS has no zap image of its own. Only SCM calls; the region is never
+ * touched from the CPU. A failure warns and the handoff goes on.
+ */
+void adreno_handoff_zap(adreno_platform*gpu){
+	int error;
+	if(gpu->exec.zap_on){
+		if((error=adreno_native_zap(gpu,false))!=0)
+			dev_warn(gpu->dev,"GPU zap (PAS 13) still up at the handoff: %s",strerror(error));
+		else gpu->exec.zap_on=false;
+	}
+	if(!gpu->zap_inherited)return;
+	gpu->zap_inherited=false;
+	error=zap_shutdown(gpu);
+	dev_info(gpu->dev,"GPU zap left by the previous OS shut down (PAS 13): r=%d",error);
+	if(error)dev_warn(gpu->dev,"GPU zap of the previous OS not shut down: %s (none may have been loaded)",strerror(error));
 }
 
 static int firmware_get(const firmware**out,device*dev,const char*name){

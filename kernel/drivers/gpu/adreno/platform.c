@@ -123,12 +123,11 @@ static bool handoff_owns(device_handoff_participant*participant,void*prepared,de
 }
 static int handoff_stop(device_handoff_participant*participant,void*prepared){
 	adreno_platform*gpu=prepared;
-	int error;
 	(void)participant;
 	if(gpu->drain_stage!=ADRENO_DRAIN_DONE||gpu->exec.power_on)return EBUSY;
-	if(gpu->exec.zap_on&&(error=adreno_exec_zap_release(&gpu->exec)))return error;
 	__atomic_store_n(&gpu->dev->dma_stopped,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&gpu->gmu->dev->dma_stopped,true,__ATOMIC_RELEASE);
+	adreno_handoff_zap(gpu);
 	return adreno_native_release(gpu);
 }
 static const device_handoff_ops handoff_ops={

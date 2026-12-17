@@ -65,6 +65,10 @@ typedef struct adreno_platform{
 	void*zap_memory;
 	char*zap_name;
 	uint64_t zap_relocation;
+	/* A zap-shader region but no image of our own: the previous OS's zap may hold it. */
+	bool zap_inherited;
+	/* The PAS shutdown SCM call; a test replaces it (NULL: qcom_scm_pas_shutdown). */
+	int(*pas_shutdown)(uint32_t pas_id);
 	uint32_t bw_table[160];
 	uint32_t boot_gmu_khz,boot_hub_khz,boot_bw;
 	unsigned irq[3],irq_count;
@@ -87,6 +91,7 @@ extern int adreno_zap_resources(adreno_platform*gpu);
 extern int adreno_native_secure(void*context);
 extern int adreno_native_aperture(void*context);
 extern int adreno_native_zap(void*context,bool on);
+extern void adreno_handoff_zap(adreno_platform*gpu);
 extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);
