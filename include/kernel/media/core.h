@@ -81,8 +81,10 @@ typedef enum media_event{
  * will complete it, a positive errno means the core completes it with
  * that error right away. Drain is optional and takes DRAIN jobs the same
  * way, for a device whose pipeline holds frames back until told to empty
- * it; it completes them with AUX_CQE_EOS. Without it the core completes a
- * DRAIN once every earlier job has completed.
+ * it; it completes them with AUX_CQE_EOS, or with an error from flush,
+ * close or a failure, exactly once. Without it the core completes a DRAIN
+ * once every earlier job has completed, or with ECANCELED as soon as the
+ * session fails or closes.
  */
 typedef struct media_device_ops{
 	int(*configure)(struct media_session*,ipcbus_view config,media_format*out);

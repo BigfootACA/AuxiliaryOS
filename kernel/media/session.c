@@ -560,26 +560,31 @@ static int media_worker(void*arg){
 			if(error)media_job_complete(job,-error,0,job->sqe.pts,
 				AUX_MEDIA_SLOT_NONE,0,0);
 		}else if(job->sqe.opcode==AUX_MEDIA_OP_DRAIN){
+			/* Earlier work done, the session closing, or failed. */
 			for(;;){
 				mutex_lock_uninterruptible(&session->lock);
-				bool ready=session->active_jobs<=1||session->worker_exit;
+				bool ready=session->active_jobs<=1||session->worker_exit||
+					session->state==MEDIA_SESSION_FAILED;
 				mutex_unlock(&session->lock);
 				if(ready)break;
 				wait_event(&session->queue_wait,
 					__atomic_load_n(&session->active_jobs,
 						__ATOMIC_ACQUIRE)<=1||
 					__atomic_load_n(&session->worker_exit,
-						__ATOMIC_ACQUIRE));
+						__ATOMIC_ACQUIRE)||
+					__atomic_load_n(&session->state,
+						__ATOMIC_ACQUIRE)==MEDIA_SESSION_FAILED);
 			}
 			mutex_lock_uninterruptible(&session->lock);
 			bool closed=session->worker_exit;
+			bool failed=session->state==MEDIA_SESSION_FAILED;
 			mutex_unlock(&session->lock);
-			if(closed)
-				media_job_complete(job,-ECANCELED,0,job->sqe.pts,
-					AUX_MEDIA_SLOT_NONE,0,0);
+			if(closed||failed)
+				media_job_complete(job,-ECANCELED,0,
+					job->sqe.pts,AUX_MEDIA_SLOT_NONE,0,0);
 			else
-			media_job_complete(job,0,AUX_CQE_EOS,job->sqe.pts,
-				AUX_MEDIA_SLOT_NONE,0,0);
+				media_job_complete(job,0,AUX_CQE_EOS,job->sqe.pts,
+					AUX_MEDIA_SLOT_NONE,0,0);
 		}else{
 			error=ops&&ops->submit?ops->submit(session,job):ENOSYS;
 			if(error)media_job_complete(job,-error,0,job->sqe.pts,
@@ -1287,9 +1292,13 @@ void media_session_fail(media_session*session,int error){
 	mutex_unlock(&session->lock);
 	session_event_publish(session,AUX_MEDIA_EVENT_ERROR,(uint32_t)error,
 		error);
+	/* A DRAIN the core holds ends with the failure. */
+	wait_queue_wake_all(&session->queue_wait);
 	while(queue){
 		media_job*next=queue->next;
-		media_job_complete(queue,-error,0,queue->sqe.pts,
+		/* A DRAIN is cancelled; work fails with the session's error. */
+		media_job_complete(queue,queue->sqe.opcode==AUX_MEDIA_OP_DRAIN?
+			-ECANCELED:-error,0,queue->sqe.pts,
 			AUX_MEDIA_SLOT_NONE,0,0);
 		queue=next;
 	}
