@@ -67,6 +67,12 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 			*matched=driver;
 			break;
 		}
+		/* A live writable volume is already a successful media probe. */
+		if(r==EROFS){
+			*matched=driver;
+			r=0;
+			break;
+		}
 		if(r==ENOMEM)break;
 		if(r==EBUSY||r==EAGAIN||r==ESTALE||r==ENOMEDIUM||r==ENODEV)*retry=true;
 		r=0;
