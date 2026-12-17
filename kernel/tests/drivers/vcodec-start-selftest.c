@@ -577,6 +577,64 @@ static void collapse_tests(void){
 	close_core();
 }
 
+extern void(*vcodec_test_timeout_hook)(vcodec_core*core,vcodec_hfi_wait*w);
+
+/* As the call gives up, the answer arrives: the worker takes the waiter first. */
+static void answer_at_timeout(vcodec_core*c,vcodec_hfi_wait*w){
+	vcodec_hfi_resp resp={.session_id=w->session_id,.type=w->type,.port=w->port,.packet_id=w->packet_id};
+	vcodec_test_timeout_hook=NULL;
+	(void)vcodec_hfi_complete(c,&resp);
+}
+
+/* Design §7.2: three commands in a row unanswered are a system error; an answer in between resets the count. */
+static void timeout_escalation_tests(void){
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts");
+	core->hfi.timeout_ms=20;
+	vcodec_fakefw_expect(fw,g->version,VCODEC_FAKEFW_DROP,2);
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->hfi_ops->sys_image_version(core)==ETIMEDOUT,
+		"two commands go unanswered");
+	CHECK(!core->sys_errors&&core->state==VCODEC_CORE_ON,"two timeouts are not yet a system error");
+	CHECK(!core->hfi_ops->sys_image_version(core),"an answered command");
+	vcodec_fakefw_expect(fw,g->version,VCODEC_FAKEFW_DROP,3);
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&
+		!core->sys_errors,"resets the count: two more are still none");
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING,
+		"the third in a row is a system error, and the core recovers");
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==1,"up again");
+	/* Review G2-1: an answer that lands as the call gives up still ends the run. */
+	core->hfi.timeout_ms=20;
+	vcodec_fakefw_expect(fw,g->version,VCODEC_FAKEFW_DROP,4);
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->hfi_ops->sys_image_version(core)==ETIMEDOUT,
+		"two more go unanswered");
+	vcodec_test_timeout_hook=answer_at_timeout;
+	(void)core->hfi_ops->sys_image_version(core);
+	vcodec_test_timeout_hook=NULL;
+	CHECK(!core->hfi.timeouts_in_row,"one answered as its caller gave up resets the count");
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->sys_errors==1&&core->state==VCODEC_CORE_ON,
+		"so the next timeout is the first again, no system error");
+	/* Review G2-2: the collapse command's timeout is not counted; the collapse's failure is the one system error. */
+	vcodec_fakefw_expect(fw,g->version,VCODEC_FAKEFW_DROP,1);
+	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->hfi.timeouts_in_row==2,"two in a row");
+	*reg(g->pc_status)|=g->pc_bit;
+	*reg(g->wfi_reg)|=g->wfi_bit;
+	vcodec_fakefw_expect(fw,g->collapse,VCODEC_FAKEFW_DROP,1);
+	flush_delayed_work(&core->collapse_work);
+	if(g->soc->hfi==VCODEC_HFI_GEN1){
+		CHECK(core->hfi.timeouts_in_row==2&&core->sys_errors==2&&core->state==VCODEC_CORE_RECOVERING,
+			"an unanswered SYS_PC_PREP is not the third: the failed collapse is the one system error");
+	}else{
+		CHECK(core->hfi.timeouts_in_row==2&&core->sys_errors==1&&core->state==VCODEC_CORE_COLLAPSED,
+			"gen2 waits for no answer to POWER_COLLAPSE: collapsed, the count untouched");
+	}
+	close_core();
+}
+
 static int vcodec_start_selftest(void){
 	log_backend*backend;
 	passed=failed=0;
@@ -595,6 +653,7 @@ static int vcodec_start_selftest(void){
 		stale_up_tests();
 		sfr_tests();
 		collapse_tests();
+		timeout_escalation_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

@@ -504,7 +504,11 @@ static int collapse_locked(vcodec_core*core){
 	uintn_t flags;
 	bool on;
 	int r;
-	if((r=core->hfi_ops->sys_power_collapse(core))||(r=core->vpu->prepare_collapse(core)))return r;
+	/* Its timeout is the collapse's failure, reported once by collapse_work, not a timeout streak (review G2-2). */
+	__atomic_store_n(&core->hfi.streak_off,true,__ATOMIC_RELEASE);
+	r=core->hfi_ops->sys_power_collapse(core);
+	__atomic_store_n(&core->hfi.streak_off,false,__ATOMIC_RELEASE);
+	if(r||(r=core->vpu->prepare_collapse(core)))return r;
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 	if(vcodec_test_collapse_hook)vcodec_test_collapse_hook(core);
 #endif

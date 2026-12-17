@@ -28,6 +28,8 @@ typedef struct vcodec_inst vcodec_inst;
 
 /* Every command that is answered gets this long (design §7.2, appendix A). */
 #define VCODEC_HFI_TIMEOUT_MS 1000U
+/* Commands in a row that time out before the core is taken for crashed (design §7.2). */
+#define VCODEC_HFI_TIMEOUTS_MAX 3U
 
 /* A command waiting for its answer; it lives on the sender's stack. */
 typedef struct vcodec_hfi_wait{
@@ -36,6 +38,7 @@ typedef struct vcodec_hfi_wait{
 	completion done;
 	int result;		/* 0, EIO when refused, ESHUTDOWN after a system error */
 	void*reply;		/* optional copy of the answering packet */
+	bool answered;		/* completed by the firmware's answer, not cancelled */
 	size_t cap,len;
 }vcodec_hfi_wait;
 
@@ -61,6 +64,8 @@ typedef struct vcodec_hfi{
 	bool collapsed;				/* the VPU is power collapsed: nothing is sent (core.c, core->lock) */
 	int error;				/* system error: the queues are closed */
 	int session_fault;			/* a session message was malformed: raised once it is delivered */
+	unsigned timeouts_in_row;		/* commands timed out since one was answered (atomic) */
+	bool streak_off;			/* the collapse command: its timeout is not counted (core.c, core->lock) */
 	mutex send_lock;			/* the command queue and the doorbell */
 	mutex session_lock;			/* sessions, and deliveries to them */
 	spinlock lock;				/* waiters */

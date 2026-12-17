@@ -107,6 +107,8 @@ bool vcodec_hfi_complete(vcodec_core*core,const vcodec_hfi_resp*resp){
 	spinlock_unlock(&hfi->lock);
 	if(!w)return false;
 	w->result=resp->result;
+	/* The firmware answered: not a cancellation by a system error (review G2-1). */
+	w->answered=true;
 	w->len=0;
 	if(w->reply&&resp->pkt){
 		w->len=MIN(resp->size,w->cap);
@@ -138,6 +140,16 @@ int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
 	return r;
 }
 
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* Selftests: runs as a call gives up waiting, before it takes its waiter back. */
+void(*vcodec_test_timeout_hook)(vcodec_core*core,vcodec_hfi_wait*w);
+#endif
+
+/* An answer, even a refusal, ends a run of timeouts; a waiter a system error cancelled is none (review G2-1). */
+static void answered(vcodec_hfi*hfi,const vcodec_hfi_wait*w){
+	if(w->answered)__atomic_store_n(&hfi->timeouts_in_row,0,__ATOMIC_RELAXED);
+}
+
 int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t bytes){
 	vcodec_hfi*hfi;
 	vcodec_hfi_wait**at;
@@ -152,7 +164,13 @@ int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t byt
 	spinlock_unlock(&hfi->lock);
 	r=vcodec_hfi_send(core,pkt,bytes);
 	if(!r)r=wait_for_completion_timeout(&w->done,hfi->timeout_ms?hfi->timeout_ms:VCODEC_HFI_TIMEOUT_MS);
-	if(!r)return w->result;
+	if(!r){
+		answered(hfi,w);
+		return w->result;
+	}
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(r==ETIMEDOUT&&vcodec_test_timeout_hook)vcodec_test_timeout_hook(core,w);
+#endif
 	spinlock_lock(&hfi->lock);
 	for(at=&hfi->waiters;*at;at=&(*at)->next)if(*at==w){
 		*at=w->next;
@@ -163,9 +181,22 @@ int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t byt
 	if(!waiting){
 		/* Answered while giving up: the worker holds it until it completes. */
 		wait_for_completion(&w->done);
+		answered(hfi,w);
 		return w->result;
 	}
-	if(r==ETIMEDOUT)__atomic_add_fetch(&hfi->stats.timeouts,1,__ATOMIC_RELAXED);
+	if(r==ETIMEDOUT){
+		__atomic_add_fetch(&hfi->stats.timeouts,1,__ATOMIC_RELAXED);
+		/*
+		 * Design §7.2: three commands in a row unanswered, the firmware is
+		 * gone: a system error (§8). Not the collapse command: a collapse
+		 * that fails is its own system error (review G2-2).
+		 */
+		if(!__atomic_load_n(&hfi->streak_off,__ATOMIC_ACQUIRE)&&
+		   __atomic_add_fetch(&hfi->timeouts_in_row,1,__ATOMIC_ACQ_REL)>=VCODEC_HFI_TIMEOUTS_MAX){
+			__atomic_store_n(&hfi->timeouts_in_row,0,__ATOMIC_RELAXED);
+			vcodec_hfi_sys_error(core,ETIMEDOUT);
+		}
+	}
 	return r;
 }
 
@@ -353,6 +384,7 @@ int vcodec_hfi_init(vcodec_core*core){
 	hfi->waiters=NULL;
 	hfi->error=0;
 	hfi->collapsed=false;
+	hfi->timeouts_in_row=0;
 	hfi->irq=0;
 	if(!hfi->timeout_ms)hfi->timeout_ms=VCODEC_HFI_TIMEOUT_MS;
 	INIT_WORK(&hfi->work,hfi_work);
