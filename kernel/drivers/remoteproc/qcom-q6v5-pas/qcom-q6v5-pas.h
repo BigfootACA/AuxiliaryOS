@@ -117,6 +117,8 @@ typedef struct qcom_pas{
 	uint64_t region_assign_phys[QCOM_PAS_MAX_ASSIGN_COUNT];
 	size_t region_assign_size[QCOM_PAS_MAX_ASSIGN_COUNT];
 	uint64_t region_assign_owners[QCOM_PAS_MAX_ASSIGN_COUNT];
+	/* Shared by a previous system with owners only it knew (owners 0). */
+	bool region_assign_kept[QCOM_PAS_MAX_ASSIGN_COUNT];
 	unsigned assigned_count;
 	bool resources_on;
 	bool mem_iommu_mapped;

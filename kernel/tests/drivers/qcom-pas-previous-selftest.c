@@ -414,6 +414,51 @@ static int qcom_pas_previous_selftest(void){
 	r=qcom_pas_stop_previous(&f->pas);
 	check(!r&&!f->assigns,"a shared region, whose owners are not known, is not offered back");
 
+	/* A shared region a previous system shared with owners only it knew is kept as it is. */
+	fixture_init(f,&shared_desc,false);
+	f->assign_errors[0]=EINVAL;
+	r=qcom_pas_assign_memory(&f->pas);
+	check(!r&&f->assigns==1&&f->assign_source[0]==hlos&&
+		f->assign_dest[0]==(hlos|(UINT64_C(1)<<QCOM_SCM_VMID_CDSP))&&
+		f->pas.assigned_count==1&&!f->pas.region_assign_owners[0],
+		"TZ refusing a shared region from HLOS keeps the previous sharing");
+	r=qcom_pas_unassign_memory(&f->pas);
+	check(!r&&f->assigns==2&&f->assign_source[1]==(hlos|(UINT64_C(1)<<QCOM_SCM_VMID_CDSP))&&f->assign_dest[1]==hlos&&
+		!f->pas.region_assign_kept[0]&&!f->pas.assigned_count,
+		"a shared region the previous OS assigned is returned to HLOS on handoff");
+	fixture_init(f,&shared_desc,false);
+	f->assign_errors[0]=EINVAL,f->assign_errors[1]=EINVAL;
+	r=qcom_pas_assign_memory(&f->pas);
+	if(!r)r=qcom_pas_unassign_memory(&f->pas);
+	check(!r&&f->assigns==2&&f->pas.region_assign_kept[0]&&!f->pas.assigned_count,
+		"a refused return keeps the previous sharing after one attempt");
+	fixture_init(f,&shared_desc,false);
+	f->assign_errors[0]=EINVAL;
+	r=qcom_pas_assign_memory(&f->pas);
+	f->pas.main_started=true;
+	if(!r)r=qcom_pas_unassign_memory(&f->pas);
+	check(r==EBUSY&&f->assigns==1&&f->pas.region_assign_kept[0]&&f->pas.assigned_count==1,
+		"a kept region is not returned while the remote runs and stays tracked");
+	f->pas.main_started=false,f->pas.dtb_started=true;
+	r=qcom_pas_unassign_memory(&f->pas);
+	check(r==EBUSY&&f->assigns==1&&f->pas.assigned_count==1,"nor while its DTB image runs");
+	f->pas.dtb_started=false;
+	r=qcom_pas_unassign_memory(&f->pas);
+	check(!r&&f->assigns==2&&f->assign_source[1]==(hlos|(UINT64_C(1)<<QCOM_SCM_VMID_CDSP))&&f->assign_dest[1]==hlos&&
+		!f->pas.region_assign_kept[0]&&!f->pas.assigned_count,
+		"once the remote has stopped, the kept region is returned exactly once");
+	r=qcom_pas_unassign_memory(&f->pas);
+	check(!r&&f->assigns==2,"and is not returned again");
+	fixture_init(f,&shared_desc,false);
+	f->assign_errors[0]=EIO;
+	r=qcom_pas_assign_memory(&f->pas);
+	check(r==EIO&&!f->pas.assigned_count,"any other refusal of a shared region still fails the load");
+	fixture_init(f,&owned_desc,false);
+	f->pas.previous_reclaimed=true;
+	f->assign_errors[0]=EINVAL;
+	r=qcom_pas_assign_memory(&f->pas);
+	check(r==EINVAL&&!f->pas.assigned_count,"a non-shared region TZ refuses is not kept");
+
 	legacy_ready_cases(f);
 	ready_line_cases(f);
 

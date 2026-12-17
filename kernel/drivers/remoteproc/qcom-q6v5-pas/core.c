@@ -92,6 +92,23 @@ void qcom_pas_unmap_memory(qcom_pas*pas){
 }
 
 /*
+ * A region kept as a previous system shared it goes back once our remote has
+ * stopped, from the owner set Linux leaves on a shared PAS region (HLOS and
+ * the remote, both RW), so the next OS can assign it from HLOS alone. One
+ * attempt: if TZ refuses that owner set, the region stays as it is.
+ */
+static void qcom_pas_return_kept(qcom_pas*pas,unsigned index,const qcom_scm_vmperm*hlos){
+	uint64_t owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS|UINT64_C(1)<<pas->desc->region_assign_vmid;
+	int r=qcom_pas_assign(pas,pas->region_assign_phys[index],pas->region_assign_size[index],&owners,hlos,1);
+	if(r){
+		dev_warn(pas->dev,"memory-region %u kept from a previous system stays shared: %s",index,strerror(r));
+		return;
+	}
+	pas->region_assign_kept[index]=false;
+	dev_info(pas->dev,"memory-region %u kept from a previous system returned to HLOS",index);
+}
+
+/*
  * A shared region is returned as well. Whoever loads the remote next, a later
  * load or the next OS, assigns it anew from HLOS alone, as firmware left it.
  */
@@ -102,8 +119,18 @@ int qcom_pas_unassign_memory(qcom_pas*pas){
 	};
 	int first=0,r;
 	if(!pas)return 0;
+	/* A running remote still uses them: nothing is dropped until it has stopped. */
+	if(pas->assigned_count&&(pas->main_started||pas->dtb_started)){
+		dev_info(pas->dev,"memory-regions not returned: remote still running");
+		return EBUSY;
+	}
 	while(pas->assigned_count){
 		unsigned index=pas->assigned_count-1U;
+		if(!pas->region_assign_owners[index]){
+			if(pas->region_assign_kept[index])qcom_pas_return_kept(pas,index,&hlos);
+			pas->assigned_count--;
+			continue;
+		}
 		r=qcom_pas_assign(
 			pas,
 			pas->region_assign_phys[index],
@@ -133,6 +160,7 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 		r=qcom_pas_region(pas,pas->desc->region_assign_idx+index,&pas->region_assign_phys[index],&pas->region_assign_size[index]);
 		if(r)goto fail;
 		pas->region_assign_owners[index]=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
+		pas->region_assign_kept[index]=false;
 		count=0;
 		if(pas->desc->region_assign_shared)permissions[count++]=
 			(qcom_scm_vmperm){QCOM_SCM_VMID_HLOS,QCOM_SCM_PERM_RW};
@@ -147,6 +175,18 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 			permissions,
 			count
 		);
+		if(r==EINVAL&&pas->desc->region_assign_shared){
+			/*
+			 * A previous system that jumped here may have shared this region
+			 * with an owner set only it knew, so HLOS alone is not its owner
+			 * and TZ refuses the call. Keep that sharing (owners 0) until our
+			 * remote stops: qcom_pas_return_kept() hands it back then.
+			 */
+			dev_info(pas->dev,"memory-region %u is already shared by a previous system; keeping it",index);
+			pas->region_assign_owners[index]=0;
+			pas->region_assign_kept[index]=true;
+			r=0;
+		}
 		if(r)goto fail;
 		pas->assigned_count++;
 	}
