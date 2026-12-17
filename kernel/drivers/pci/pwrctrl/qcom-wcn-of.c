@@ -23,6 +23,13 @@ static bool wlan(fdt tree, int node)
 		compatible(tree, node, "pci17cb,110e");
 }
 
+/* Vendor WLAN nodes that are their own power sequencer, found by qcom,wlan-rc-num. */
+static bool legacy(fdt tree, int node)
+{
+	return compatible(tree, node, "qcom,cnss-peach") ||
+		compatible(tree, node, "qcom,cnss-kiwi");
+}
+
 static int read_index(fdt tree, int node, const char *name, uint32_t *index)
 {
 	int length;
@@ -79,7 +86,7 @@ int qcom_wcn_pmu_for_target(const of_node *target, of_node *pmu)
 			return r;
 		for (int node = fdt_next_node(tree, -1, NULL); node >= 0;
 		     node = fdt_next_node(tree, node, NULL)) {
-			if (!compatible(tree, node, "qcom,cnss-peach") || !enabled(tree, node))
+			if (!legacy(tree, node) || !enabled(tree, node))
 				continue;
 			r = read_index(tree, node, "qcom,wlan-rc-num", &root);
 			if (r)
@@ -108,7 +115,7 @@ int qcom_wcn_pmu_target(const of_node *pmu, of_node *target)
 		return EINVAL;
 	if (!enabled(tree, source.node))
 		return ENODEV;
-	if (compatible(tree, source.node, "qcom,cnss-peach")) {
+	if (legacy(tree, source.node)) {
 		uint32_t root;
 
 		r = read_index(tree, source.node, "qcom,wlan-rc-num", &root);

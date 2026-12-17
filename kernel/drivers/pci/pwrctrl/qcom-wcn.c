@@ -31,11 +31,28 @@
 #define WCN_PMU_MAX_SUPPLIES  8U
 #define WCN_PMU_MAX_CONSUMERS 4U
 
+/*
+ * A vendor binding puts the RF clock on the Bluetooth node; it is the one
+ * whose @gpio repeats the WLAN node's @pmu_gpio and, when @aon names it,
+ * whose AON supply is the WLAN node's. Where the WLAN node names no
+ * Bluetooth enable line, @enable is the Bluetooth node's own. With @strict,
+ * a node of @compatible that does not pair is an error, not an absence.
+ */
+struct wcn_pmu_bt {
+	const char *compatible;
+	const char *pmu_gpio;
+	const char *gpio;
+	const char *aon;
+	const char *enable;
+	bool strict;
+};
+
 struct wcn_pmu_data {
 	const char *const *supplies;
 	unsigned int supply_count;
 	unsigned int power_up_delay_ms;
 	bool legacy;
+	const struct wcn_pmu_bt *bt;
 };
 
 struct wcn_pmu;
@@ -80,10 +97,29 @@ static const char *const wcn7860_legacy_supplies[] = {
 	"vdd-wlan-ant-share",
 };
 
+/* The WCN7850 inputs in its PMU's order, then the antenna-share switch. */
+static const char *const wcn7850_legacy_supplies[] = {
+	"vdd-wlan", "vdd-wlan-io", "vdd-wlan-io12", "vdd-wlan-aon",
+	"vdd-wlan-dig", "vdd-wlan-rfa2", "vdd-wlan-rfa1",
+	"vdd-wlan-ant-share",
+};
+
+static const struct wcn_pmu_bt wcn7860_bt = {
+	.compatible = "qcom,peach-bt", .pmu_gpio = "qcom,bt-en-gpio",
+	.gpio = "qcom,bt-reset-gpio", .aon = "qcom,bt-vdd-wlan-aon-supply",
+};
+
+/* This Bluetooth binding has no enable line of the WLAN node's; it shares its reset. */
+static const struct wcn_pmu_bt wcn7850_bt = {
+	.compatible = "qcom,kiwi", .pmu_gpio = "wlan-en-gpio",
+	.gpio = "qcom,wl-reset-gpio", .enable = "qcom,bt-reset", .strict = true,
+};
+
+/* A WCN7850 powered Bluetooth first loses its first HCI command before 100 ms. */
 static const struct wcn_pmu_data wcn7850_data = {
 	.supplies = wcn7850_supplies,
 	.supply_count = ARRAY_SIZE(wcn7850_supplies),
-	.power_up_delay_ms = 50,
+	.power_up_delay_ms = 100,
 };
 
 static const struct wcn_pmu_data wcn7860_data = {
@@ -97,12 +133,22 @@ static const struct wcn_pmu_data wcn7860_legacy_data = {
 	.supply_count = ARRAY_SIZE(wcn7860_legacy_supplies),
 	.power_up_delay_ms = 50,
 	.legacy = true,
+	.bt = &wcn7860_bt,
+};
+
+static const struct wcn_pmu_data wcn7850_legacy_data = {
+	.supplies = wcn7850_legacy_supplies,
+	.supply_count = ARRAY_SIZE(wcn7850_legacy_supplies),
+	.power_up_delay_ms = 100,
+	.legacy = true,
+	.bt = &wcn7850_bt,
 };
 
 static const of_match wcn_pmu_matches[] = {
 	{"qcom,wcn7850-pmu", &wcn7850_data},
 	{"qcom,wcn7860-pmu", &wcn7860_data},
 	{"qcom,cnss-peach", &wcn7860_legacy_data},
+	{"qcom,cnss-kiwi", &wcn7850_legacy_data},
 	{NULL, NULL},
 };
 
@@ -356,35 +402,48 @@ static bool wcn_pmu_supply_node(fdt tree, int pmu, int node)
 	return supply >= 0 && fdt_parent_offset(tree, supply) == pmu;
 }
 
-static bool wcn_pmu_legacy_node(fdt tree, int pmu, int node)
+static bool wcn_pmu_legacy_node(fdt tree, const struct wcn_pmu_bt *bt, int pmu, int node)
 {
 	const void *a, *b;
 	int alen, blen;
 
-	if (fdt_node_check_compatible(tree, node, "qcom,peach-bt"))
+	if (!bt || fdt_node_check_compatible(tree, node, bt->compatible))
 		return false;
-	a = fdt_getprop(tree, pmu, "qcom,bt-en-gpio", &alen);
-	b = fdt_getprop(tree, node, "qcom,bt-reset-gpio", &blen);
+	a = fdt_getprop(tree, pmu, bt->pmu_gpio, &alen);
+	b = fdt_getprop(tree, node, bt->gpio, &blen);
 	if (!a || !b || alen < 12 || alen != blen || memcmp(a, b, alen))
 		return false;
+	if (!bt->aon)
+		return true;
 	a = fdt_getprop(tree, pmu, "vdd-wlan-aon-supply", &alen);
-	b = fdt_getprop(tree, node, "qcom,bt-vdd-wlan-aon-supply", &blen);
+	b = fdt_getprop(tree, node, bt->aon, &blen);
 	return a && b && alen == 4 && blen == 4 && !memcmp(a, b, 4);
 }
 
 static int wcn_pmu_bt_node(struct wcn_pmu *pmu)
 {
+	const struct wcn_pmu_bt *bt = pmu->data->bt;
 	fdt tree = of_node_get_fdt(&pmu->dev->of);
-	int found = -FDT_ERR_NOTFOUND;
+	int found = -FDT_ERR_NOTFOUND, unpaired = -1;
 	int node = -1;
 
-	while ((node = fdt_node_offset_by_compatible(tree, node, "qcom,peach-bt")) >= 0) {
-		if (!fdt_is_enabled(tree, node) ||
-		    !wcn_pmu_legacy_node(tree, pmu->dev->of.node, node))
+	if (!bt)
+		return found;
+	while ((node = fdt_node_offset_by_compatible(tree, node, bt->compatible)) >= 0) {
+		if (!fdt_is_enabled(tree, node))
 			continue;
+		if (!wcn_pmu_legacy_node(tree, bt, pmu->dev->of.node, node)) {
+			unpaired = node;
+			continue;
+		}
 		if (found >= 0)
 			return -FDT_ERR_BADVALUE;
 		found = node;
+	}
+	if (found < 0 && bt->strict && unpaired >= 0) {
+		dev_err(pmu->dev, "%s %s: %s does not repeat %s",
+			bt->compatible, fdt_get_name(tree, unpaired, NULL), bt->gpio, bt->pmu_gpio);
+		return -FDT_ERR_BADVALUE;
 	}
 	return found;
 }
@@ -397,7 +456,8 @@ static int wcn_pmu_match(struct pwrseq_device *sequence, device *consumer)
 	return tree == of_node_get_fdt(&consumer->of) &&
 		(wcn_pmu_supply_node(tree, pmu->dev->of.node, consumer->of.node) ||
 		 (pmu->data->legacy && (consumer->of.node == pmu->dev->of.node ||
-		  wcn_pmu_legacy_node(tree, pmu->dev->of.node, consumer->of.node))));
+		  wcn_pmu_legacy_node(tree, pmu->data->bt, pmu->dev->of.node,
+				      consumer->of.node))));
 }
 
 static int wcn_pmu_get_bt_gpio(struct wcn_pmu *pmu)
@@ -409,7 +469,16 @@ static int wcn_pmu_get_bt_gpio(struct wcn_pmu *pmu)
 	if (pmu->bt_enable || (errno && errno != ENODEV))
 		return pmu->bt_enable ? 0 : errno;
 	if (pmu->data->legacy) {
+		of_node target = {.fdt = pmu->dev->of.fdt};
+
 		pmu->bt_enable = gpiod_get_optional(pmu->dev, "qcom,bt-en", 0);
+		if (pmu->bt_enable || errno != ENODEV || !pmu->data->bt || !pmu->data->bt->enable)
+			return pmu->bt_enable || errno == ENODEV ? 0 : errno;
+		target.node = wcn_pmu_bt_node(pmu);
+		if (target.node < 0)
+			return target.node == -FDT_ERR_NOTFOUND ? 0 : EINVAL;
+		pmu->bt_enable = gpiod_get_optional_from_node(pmu->dev, &target,
+							   pmu->data->bt->enable, 0);
 		return pmu->bt_enable || errno == ENODEV ? 0 : errno;
 	}
 	pmu->bt_enable = gpiod_get_optional(pmu->dev, "qcom,bt-reset", 0);
