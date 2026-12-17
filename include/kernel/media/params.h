@@ -3,7 +3,7 @@
  * Native stateless parameter block envelope. The payload layouts are the
  * Linux V4L2 stateless control payloads, unchanged; the constants below
  * are checked at build time so the V4L2 compatibility layer cannot drift
- * from the native ABI.
+ * from the native ABI. The encoder's frame block is native.
  */
 #ifndef _KERNEL_MEDIA_PARAMS_H
 #define _KERNEL_MEDIA_PARAMS_H
@@ -36,7 +36,22 @@ enum aux_media_param_type{
 	AUX_MEDIA_PARAM_AV1_TILE_GROUP_ENTRY,
 	AUX_MEDIA_PARAM_AV1_FRAME,
 	AUX_MEDIA_PARAM_AV1_FILM_GRAIN,
+	AUX_MEDIA_PARAM_ENC_FRAME=0x1000,
 };
+
+/*
+ * An encoder's dynamic parameters (media design §6.9.7), the payload of an
+ * AUX_MEDIA_PARAM_ENC_FRAME block on SET_PARAMS or with an ENCODE: flags
+ * say which fields count; what the others stand for keeps its value. A
+ * field whose flag is clear must be zero, and a bitrate whose flag is set
+ * must not be: either is EINVAL. 0 never means "keep".
+ */
+#define AUX_MEDIA_ENC_BITRATE 0x1U	/* bitrate, bits per second, from this frame on */
+#define AUX_MEDIA_ENC_KEYFRAME 0x2U	/* the next frame coded is a key frame */
+typedef struct aux_media_enc_frame{
+	uint32_t flags;
+	uint32_t bitrate;
+}aux_media_enc_frame;
 
 /* sizeof() of the corresponding struct v4l2_ctrl_* in Linux UAPI. */
 #define AUX_MEDIA_LINUX_H264_SPS_SIZE 1048U
@@ -97,5 +112,7 @@ _Static_assert(AUX_MEDIA_LINUX_VP9_FRAME_SIZE==168,
 	"VP9 frame layout changed");
 _Static_assert(AUX_MEDIA_LINUX_AV1_FRAME_SIZE==1784,
 	"AV1 frame layout changed");
+_Static_assert(sizeof(aux_media_enc_frame)==8,
+	"the encoder frame block has an ABI-fixed size");
 
 #endif
