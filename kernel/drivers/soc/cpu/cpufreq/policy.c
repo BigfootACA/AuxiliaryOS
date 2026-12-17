@@ -77,8 +77,10 @@ unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
 	if(s->valid&&now>s->time&&busy>=s->busy){
 		uint64_t elapsed=now-s->time;
 		uint64_t used=MIN(busy-s->busy,elapsed);
+		unsigned sample;
 		while(elapsed>UINT32_MAX){elapsed>>=1;used>>=1;}
-		s->util=(s->util+(unsigned)(used*1024/elapsed))/2;
+		sample=(unsigned)(used*1024/elapsed);
+		s->util=sample>s->util?sample:(s->util*3+sample)/4;
 	}
 	s->time=now;
 	s->busy=busy;
@@ -90,8 +92,8 @@ static uint64_t sugov_frequency(cpufreq_policy*p){
 	unsigned util=0;
 	for(size_t i=0;i<p->domain->cpu_count;i++)
 		util=MAX(util,p->domain->samples[i].util);
-	/* Scale busy-time utilisation against max frequency with headroom to ramp. */
-	return dvfs_scale(p->max+p->max/4,util,1024);
+	/* Scale busy-time utilisation against max frequency with interactive headroom. */
+	return dvfs_scale(p->max*2,util,1024);
 }
 
 static int sugov_limits(cpufreq_policy*p){
@@ -188,8 +190,8 @@ static void policy_work(work_struct*w){
 static void sugov_sample(cpufreq_domain*d,uint64_t now){
 	cpufreq_policy*p=&d->policy;
 	size_t requested,effective;
+	__atomic_store_n(&d->policy_idle_requested,false,__ATOMIC_RELEASE);
 	if(!p->governor->update||d->policy_pending||
-		__atomic_load_n(&d->policy_idle_requested,__ATOMIC_ACQUIRE)||
 		now<d->policy_sampled||now<p->last_update||
 		now-d->policy_sampled<p->rate_limit_ms||
 		now-p->last_update<p->rate_limit_ms)return;
@@ -233,7 +235,7 @@ void cpufreq_sched_idle(cpu*processor){
 	if(__atomic_load_n(&d->policy_idle_needed,__ATOMIC_ACQUIRE)&&
 		sugov_domain_idle(d,NULL)&&
 		!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
-		(void)schedule_delayed_work(&d->policy_work,50);
+		(void)schedule_delayed_work(&d->policy_work,100);
 	cpufreq_domain_release_cpu(d);
 }
 
@@ -411,7 +413,7 @@ int cpufreq_policy_init(cpufreq_domain*d){
 	dvfs_status s;
 	int r,cleanup;
 	INIT_DELAYED_WORK(&d->policy_work,policy_work);
-	*p=(cpufreq_policy){.domain=d,.rate_limit_ms=20,
+	*p=(cpufreq_policy){.domain=d,.rate_limit_ms=4,
 		.user_min=d->opps[0].frequency_hz,
 		.user_max=d->opps[d->opp_count-1].frequency_hz,
 		.cur=d->opps[d->current_opp].frequency_hz,
