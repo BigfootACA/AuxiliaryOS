@@ -316,6 +316,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-dr
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES security-capability"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
@@ -3894,6 +3895,13 @@ if [ "${CONFIG_SELFTEST:-n}" = y ]&&group_selected devpm;then
 		expect_in "$profile" "$LOGDIR/$profile.log" 'devpm self test done: [1-9][0-9]* passed, 0 failed' \
 			"device suspend order, rollback and lifecycle window"
 	done
+fi
+
+if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_matches_case s2idle-pmic-rtc;then
+	run_case "s2idle-pmic-rtc" 1 yes "loglevel=6 s2idle_backend driver_selftest=qcom-pmic-rtc kernel_only_test"
+	expect_in "s2idle-pmic-rtc" "$LOGDIR/s2idle-pmic-rtc.log" \
+		'Qualcomm PMIC RTC: [1-9][0-9]* passed, 0 failed, wake checked' \
+		"a usable PMIC alarm arms, signals once and withdraws its wake IRQ"
 fi
 
 # Preserve the complete kernel test context while userspace runs separately.

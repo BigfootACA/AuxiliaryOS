@@ -28,6 +28,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/reboot.h>
 #include<kernel/time/rtc.h>
+#include<kernel/power/suspend.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/storage/eeprom.h>
 #include<kernel/firmware/efi-rt.h>
@@ -78,6 +79,7 @@ typedef struct pm8xxx_rtc{
 	uint32_t reference;
 	bool calibrated;
 	unsigned alarm_irq;
+	wake_source*wake;
 	mutex op_lock;
 	spinlock hw_lock;
 	bool allow_set_time;
@@ -443,6 +445,7 @@ static int pm8xxx_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 	r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl,rtc->regs->alarm_en,0);
 	if(!r)r=pm8xxx_write(rtc,rtc->regs->alarm_rw,value,sizeof(value));
 	if(!r&&alarm->enabled)r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl,rtc->regs->alarm_en,rtc->regs->alarm_en);
+	wake_source_arm_irq(rtc->wake,!r&&alarm->enabled);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	mutex_unlock(&rtc->op_lock);
 	return r;
@@ -460,6 +463,7 @@ static int pm8xxx_rtc_alarm_enable(device*dev,bool enable){
 	r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl,rtc->regs->alarm_en,enable?rtc->regs->alarm_en:0);
 	if(!r&&!enable)
 		r=pm8xxx_write(rtc,rtc->regs->alarm_rw,clear,sizeof(clear));
+	wake_source_arm_irq(rtc->wake,!r&&enable);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	mutex_unlock(&rtc->op_lock);
 	return r;
@@ -476,6 +480,8 @@ const rtc_ops pm8xxx_ops={
 static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 	pm8xxx_rtc*rtc=arg;
 	uint8_t clear=PM8XXX_ALARM_CLEAR;
+	wake_source*wake;
+	uint64_t event=0;
 	uintn_t flags;
 	int r;
 	(void)irq;
@@ -485,13 +491,21 @@ static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 	if(!r&&rtc->regs==&rtc->downstream_regs)
 		r=pm8xxx_write(rtc,rtc->regs->alarm_ctrl2,&clear,1);
 	else if(!r)r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl2,PM8XXX_ALARM_CLEAR,0);
+	wake=rtc->wake;
+	/* The alarm is one-shot: a signal disarms the source until re-armed. */
+	event=wake_source_signal_irq(wake);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
-	if(!r)rtc_alarm_notify(rtc->dev);
+	if(r)dev_warn(rtc->dev,"failed to clear the alarm: %s",strerror(r));
+	else dev_dbg(rtc->dev,"alarm fired, wake event %"FMT_U64,event);
+	rtc_alarm_notify_wakeup(rtc->dev,wake,event);
 	return true;
 }
 
 static void pm8xxx_cleanup(pm8xxx_rtc*rtc){
+	wake_source*wake;
+	uintn_t flags;
 	if(!rtc)return;
+	wake_source_set_irq(rtc->wake,false);
 	if(rtc->dev)(void)rtc_unregister(rtc->dev);
 	if(rtc->notifier_registered){
 		(void)kern_reboot_notify_unregister(
@@ -502,8 +516,33 @@ static void pm8xxx_cleanup(pm8xxx_rtc*rtc){
 	if(rtc->irq_registered)
 		irq_unregister_handler(rtc->alarm_irq,pm8xxx_alarm_irq,rtc);
 	rtc->irq_registered=false;
+	flags=spinlock_lock_irqsave(&rtc->hw_lock);
+	wake=rtc->wake;
+	rtc->wake=NULL;
+	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
+	if(wake)(void)wake_source_unregister(wake);
 	if(rtc->offset_cell)nvmem_cell_put(rtc->offset_cell);
 	rtc->offset_cell=NULL;
+}
+
+/* As Linux rtc-pm8xxx, a usable alarm always wakes; wakeup-source is not needed.
+ * Register it as an s2idle wake IRQ, as pl031 does, once its IRQ is live. */
+static void pm8xxx_register_wake(pm8xxx_rtc*rtc){
+	wake_source*wake;
+	uint8_t ctrl=0;
+	uintn_t flags;
+	int r;
+	if(!rtc->has_alarm||!rtc->irq_registered||!suspend_wake_irq_enabled())return;
+	if((r=wake_source_register("rtc",&wake))!=0){
+		dev_warn(rtc->dev,"failed to register the alarm wake source: %s",strerror(r));
+		return;
+	}
+	flags=spinlock_lock_irqsave(&rtc->hw_lock);
+	rtc->wake=wake;
+	wake_source_set_irq(wake,true);
+	r=pm8xxx_read(rtc,rtc->regs->alarm_ctrl,&ctrl,1);
+	wake_source_arm_irq(wake,!r&&(ctrl&rtc->regs->alarm_en));
+	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 }
 
 static int pm8xxx_request_alarm_irq(pm8xxx_rtc*rtc,of_node*node){
@@ -694,7 +733,9 @@ static int pm8xxx_probe(device*dev){
 		r=register_r;
 		goto fail;
 	}
-	dev_info(dev,"Qualcomm PM8xxx RTC%s%s",rtc->has_alarm?" with alarm":" without alarm",register_r==EEXIST?" (secondary)":"");
+	if(!register_r)pm8xxx_register_wake(rtc);
+	dev_info(dev,"Qualcomm PM8xxx RTC%s%s%s",rtc->has_alarm?" with alarm":" without alarm",
+		rtc->wake?", wake source":"",register_r==EEXIST?" (secondary)":"");
 	return 0;
 fail:
 	pm8xxx_cleanup(rtc);

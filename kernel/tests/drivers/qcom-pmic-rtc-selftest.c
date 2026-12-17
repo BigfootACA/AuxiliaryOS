@@ -16,7 +16,9 @@
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/storage/eeprom.h>
 #include<kernel/time/rtc.h>
+#include<kernel/power/wakeup.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/power/suspend-private.h"
 #undef TAG
 #define TAG "qcom-pmic-rtc-test"
 #include"qcom-pmic-fixture.h"
@@ -33,6 +35,7 @@
 
 extern void pm8xxx_rtc_reboot_notify(kern_reboot_notify_data*data);
 extern const rtc_ops pm8xxx_ops;
+extern void rtc_ipcbus_test_flush_alarm(void);
 
 typedef struct rtc_nvmem{
 	uint8_t data[32];
@@ -86,6 +89,12 @@ static bool rtc_shadow_mid;
 static device*host_rtc;
 static bool host_rtc_detached;
 static unsigned passed,failed;
+static bool wake_checked;
+
+/* Only the primary RTC registers a wake IRQ, and only with the s2idle backend. */
+static bool wake_expected(void){
+	return host_rtc_detached&&suspend_wake_irq_enabled();
+}
 
 static void check(bool ok,const char*what){
 	if(ok)passed++;
@@ -270,6 +279,13 @@ static int build_tree(void){
 		add_reg(node,RTC_BASE,0,false)||
 		fdt_setprop(tree,node,"qcom,no-alarm",NULL,0)||
 		fdt_setprop(tree,node,"qcom,uefi-rtc-info",NULL,0))return EIO;
+	if((node=add_node("/spmi@0/pmic@0","rtc-wake","qcom,pm8941-rtc"))<0||
+		add_reg(node,RTC_BASE,0,false)||
+		add_irq(node,0x57,IRQ_TYPE_EDGE_RISING)||
+		fdt_setprop(tree,node,"wakeup-source",NULL,0))return EIO;
+	if((node=add_node("/spmi@0/pmic@0","rtc-wake-k","qcom,pmk8350-rtc"))<0||
+		add_reg(node,0x6100,0x6200,true)||
+		add_irq(node,0x58,IRQ_TYPE_EDGE_RISING))return EIO;
 	if((node=add_node("/spmi@0/pmic@0","rtc-observer","qcom,pmk8350-rtc"))<0||
 		add_reg(node,0x6100,0x6200,true)||add_irq(node,0x56,IRQ_TYPE_EDGE_RISING))return EIO;
 	if(add_qpnp("qpnp-rtc@6000",0x6000,0x6100,true,0x53)<0||
@@ -478,6 +494,7 @@ static int test_pm8941(void){
 	uint32_t value;
 	uint64_t events;
 	uint8_t ctrl,alarm_ctrl;
+	size_t sources=wake_source_count();
 	bool started=false;
 	int node,r=EIO;
 	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-main"))<0)goto out;
@@ -490,6 +507,8 @@ static int test_pm8941(void){
 	started=true;
 	check(rtc_test_irq_type==IRQ_TYPE_EDGE_RISING,
 		"program an unspecified alarm IRQ as rising edge");
+	check(wake_source_count()==sources+(wake_expected()?1:0),
+		"register a usable alarm as a wake source without wakeup-source");
 	check(writes_at(ALARM_CTRL)==0,
 		"leave the mainline alarm control untouched during probe");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
@@ -576,18 +595,122 @@ out:
 	return r;
 }
 
+typedef struct wake_layout{
+	const char*path;
+	uint32_t hwirq;
+	uint16_t ctrl,read,alarm_rw,alarm_ctrl,alarm_sts,other_alarm;
+}wake_layout;
+
+static unsigned armed_count(void){
+	return __atomic_load_n(&wake_armed_count,__ATOMIC_ACQUIRE);
+}
+
+static uint64_t rtc_wake_events(void){
+	suspend_status status;
+	suspend_get_status(&status);
+	return status.rtc_events;
+}
+
+static int wake_case(const wake_layout*layout){
+	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
+	device*dev=NULL;
+	timespec time={0};
+	rtc_alarm alarm={.time={.tv_sec=3000},.enabled=true};
+	suspend_status status;
+	size_t sources=wake_source_count();
+	unsigned armed=armed_count(),irqs=wake_irq_count;
+	uint64_t events,active;
+	uint32_t value;
+	uint8_t ctrl;
+	bool started=false,expect;
+	int node,r=EIO;
+	if(!drv||(node=fdt_path_offset(tree,layout->path))<0)goto out;
+	if(fill8(layout->ctrl,0x80)||fill8(layout->alarm_ctrl,0)||
+		fill8(layout->alarm_sts,0)||fill32(layout->read,1000)||
+		fill32(layout->alarm_rw,0)||fill32(layout->other_alarm,0))goto out;
+	if(!(dev=new_dev(node,drv,layout->path)))goto out;
+	check(drv->probe(dev)==0,"probe an alarm-capable PMIC RTC");
+	started=true;
+	expect=wake_expected();
+	check(wake_source_count()==sources+(expect?1:0),
+		"register one wake source only when s2idle can use it");
+	check(pm8xxx_ops.read_time(dev,&time)==0&&near_seconds(1000,time.tv_sec),
+		"read the counter through the match-data layout");
+	qcom_pmic_fixture_clear_events(fixture);
+	check(pm8xxx_ops.set_alarm(dev,&alarm)==0&&
+		!read32(layout->alarm_rw,&value)&&value==3000&&
+		!read(layout->alarm_ctrl,&ctrl,1)&&(ctrl&0x80)&&
+		writes_at(layout->other_alarm)==0,
+		"program the alarm through the match-data layout");
+	if(!expect){
+		r=0;
+		goto out;
+	}
+	wake_checked=true;
+	suspend_get_status(&status);
+	check(status.supported&&wake_irq_count==irqs+1,
+		"offer s2idle once the alarm wake IRQ is live");
+	check(armed_count()==armed+1,"arm the wake source with the alarm");
+	if(fill8(layout->alarm_sts,1))goto out;
+	events=rtc_wake_events();
+	active=wake_active_count();
+	check(irq_dispatch_domain(root,layout->hwirq,0),
+		"dispatch the wake alarm IRQ");
+	check(!read(layout->alarm_ctrl,&ctrl,1)&&!(ctrl&0x80)&&
+		!read(layout->alarm_sts,&ctrl,1)&&ctrl==0,
+		"mask the alarm and clear its status before waking");
+	check(rtc_wake_events()==events+1&&armed_count()==armed,
+		"signal the wake once and disarm the source");
+	check(irq_dispatch_domain(root,layout->hwirq,0)&&
+		rtc_wake_events()==events+1,
+		"ignore a repeated alarm IRQ until the alarm is re-armed");
+	rtc_ipcbus_test_flush_alarm();
+	check(wake_active_count()==active,
+		"release the wake hold once the alarm is published");
+	check(pm8xxx_ops.set_alarm(dev,&alarm)==0&&armed_count()==armed+1&&
+		pm8xxx_ops.alarm_enable(dev,false)==0&&armed_count()==armed,
+		"disarm the wake source with the alarm");
+	alarm.enabled=false;
+	check(pm8xxx_ops.set_alarm(dev,&alarm)==0&&armed_count()==armed,
+		"keep the wake source unarmed for a disabled alarm");
+	check(pm8xxx_ops.alarm_enable(dev,true)==0&&armed_count()==armed+1,
+		"re-arm the wake source with the alarm");
+	r=drop_dev(dev,drv,true);
+	dev=NULL,started=false;
+	check(!r&&wake_source_count()==sources&&wake_irq_count==irqs&&
+		armed_count()==armed,"withdraw the wake source on remove");
+out:
+	if(dev)drop_dev(dev,drv,started);
+	return r;
+}
+
+static int test_wake(void){
+	static const wake_layout layouts[]={
+		{"/spmi@0/pmic@0/rtc-wake",0x57,RTC_CTRL,RTC_READ,
+			ALARM_RW,ALARM_CTRL,ALARM_STS,0x6240},
+		{"/spmi@0/pmic@0/rtc-wake-k",0x58,0x6146,0x6148,
+			0x6240,0x6246,0x6248,ALARM_RW},
+	};
+	int r;
+	for(size_t i=0;i<ARRAY_SIZE(layouts);i++)
+		if((r=wake_case(&layouts[i]))!=0)return r;
+	return 0;
+}
+
 static int test_no_alarm(void){
 	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
 	device*dev=NULL;
 	rtc_alarm alarm={.time={.tv_sec=1},.enabled=true};
 	timespec time={0};
 	bool started=false;
+	size_t sources=wake_source_count();
 	int node,r=EIO;
 	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-no-alarm"))<0)goto out;
 	if(fill8(ALARM_CTRL,0x80)||fill32(ALARM_RW,1000))goto out;
 	if(!(dev=new_dev(node,drv,"rtc-no-alarm")))goto out;
 	check(drv->probe(dev)==0,"probe a PMK8350 RTC without an alarm");
 	started=true;
+	check(wake_source_count()==sources,"register no wake source for qcom,no-alarm");
 	check(pm8xxx_ops.read_alarm(dev,&alarm)==ENOTSUP&&
 		pm8xxx_ops.set_alarm(dev,&alarm)==ENOTSUP&&
 		pm8xxx_ops.alarm_enable(dev,true)==ENOTSUP,
@@ -715,6 +838,7 @@ static int test_qpnp(void){
 	uint32_t value;
 	uint64_t events;
 	uint8_t ctrl,status;
+	size_t sources=wake_source_count();
 	bool started=false,ro_started=false;
 	int node,alarm_path,r=EIO;
 	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc@6000"))<0)
@@ -732,6 +856,9 @@ static int test_qpnp(void){
 		"program an unspecified qpnp alarm IRQ as rising edge");
 	check(writes_at(ALARM_CTRL)==1,
 		"issue the single downstream probe alarm-abort write");
+	check(wake_source_count()==sources+
+		(wake_expected()?1:0),
+		"register the qpnp alarm child as a wake source");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
 		"require an enabled qpnp RTC counter");
 	check(!read(ALARM_CTRL,&ctrl,1)&&(ctrl&1),
@@ -765,7 +892,8 @@ static int test_qpnp(void){
 		"write one to clear the qpnp alarm status");
 	if(host_rtc_detached)check(rtc_alarm_events()==events+1,
 		"notify the RTC core for the qpnp alarm");
-	check(drv->remove(dev)==0,"remove the writable qpnp RTC");
+	check(drv->remove(dev)==0&&wake_source_count()==sources,
+		"remove the writable qpnp RTC and its wake source");
 	started=false;
 	check(!irq||!irq_has_action(irq),"release the qpnp alarm IRQ");
 	if(host_rtc_detached)check(rtc_read_time(&time)==ENODEV,
@@ -812,6 +940,7 @@ static int observer_case(const driver*drv,int node,uint32_t raw,uint32_t expecte
 		return EIO;
 	}
 	unsigned writes=observer_writes;
+	size_t sources=wake_source_count();
 	int r=drv->probe(dev);
 	if(r){
 		log_error("observer probe failed: %d",r);
@@ -822,6 +951,7 @@ static int observer_case(const driver*drv,int node,uint32_t raw,uint32_t expecte
 		info.can_set_time&&!info.can_read_alarm&&!info.can_set_alarm&&
 		!info.can_toggle_alarm,"registered observer exposes time only");
 	check(rtc_test_irq_type==IRQ_TYPE_NONE,"observer does not claim an alarm IRQ");
+	check(wake_source_count()==sources,"register no wake source without an owned alarm page");
 	if(expected)check(!rtc_read_time(&t)&&near_seconds(expected,t.tv_sec),"observer UTC time");
 	else check(rtc_read_time(&t)==ENODATA,"uncalibrated observer rejects raw time");
 	if(runtime){
@@ -847,6 +977,7 @@ static int observer_alarm_case(const driver*drv,int node){
 	unsigned irq=0;
 	uint32_t value;
 	uint8_t ctrl,status;
+	size_t sources=0;
 	bool started=false;
 	int r=EIO;
 	if(!dev)return ENOMEM;
@@ -856,6 +987,7 @@ static int observer_alarm_case(const driver*drv,int node){
 	rtc_test_irq_type=IRQ_TYPE_NONE;
 	counter_page_writes=0;
 	qcom_pmic_fixture_clear_events(fixture);
+	sources=wake_source_count();
 	if((r=drv->probe(dev))!=0){
 		log_error("observer alarm probe failed: %d",r);
 		goto out;
@@ -865,6 +997,8 @@ static int observer_alarm_case(const driver*drv,int node){
 		"probe a secure counter without writing the RTC pages");
 	check(rtc_test_irq_type==IRQ_TYPE_EDGE_RISING,
 		"claim the alarm IRQ when this EE owns the alarm page");
+	check(wake_source_count()==sources+(wake_expected()?1:0),
+		"register the owned alarm page as a wake source");
 	if(host_rtc_detached)check(!rtc_info_get(&info)&&info.can_read_alarm&&
 		info.can_set_alarm&&info.can_toggle_alarm,
 		"expose the owned alarm of an observed counter");
@@ -903,6 +1037,7 @@ static int observer_alarm_case(const driver*drv,int node){
 	if(host_rtc_detached)check(!rtc_info_get(&info)&&info.present&&
 		!info.can_set_alarm,"drop the alarm without its IRQ");
 	check(!irq_has_action(irq),"leave a foreign alarm IRQ unclaimed");
+	check(wake_source_count()==sources,"register no wake source for a foreign alarm IRQ");
 	r=drop_dev(dev,drv,true);
 	dev=NULL,started=false;
 out:
@@ -989,6 +1124,7 @@ static int qcom_pmic_rtc_test(void){
 	if((r=test_carry()))goto out;
 	if((r=test_pm8941()))goto out;
 	if((r=test_no_alarm()))goto out;
+	if((r=test_wake()))goto out;
 	if((r=test_qpnp()))goto out;
 	if((r=test_uefi()))goto out;
 	memzero(&nvmem,sizeof(nvmem));
@@ -1017,7 +1153,8 @@ out:
 	}
 	free(tree),tree=NULL;
 	if(failed)r=EIO;
-	log_info("Qualcomm PMIC RTC: %u passed, %u failed",passed,failed);
+	log_info("Qualcomm PMIC RTC: %u passed, %u failed, wake %s",
+		passed,failed,wake_checked?"checked":"skipped");
 	return r;
 }
 
