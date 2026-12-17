@@ -14,6 +14,7 @@
 #include<crc.h>
 #include<asm/hwcap.h>
 #include<kernel/core/feature.h>
+#include <reference/cpacr.h>
 #include<reference/id_aa64pfr0.h>
 
 static uint64_t hwcap,hwcap2;
@@ -73,6 +74,16 @@ static void hwcap_read(uint64_t*cap,uint64_t*cap2){
 void arm_hwcap_note(void){
 	uint64_t c,c2;
 	hwcap_read(&c,&c2);
+	/* Ensure secondary CPUs also un-trap EL1 SVE and pin ZCR_EL1 to 128-bit VL. */
+	if (c & HWCAP_SVE) {
+		cpacr_data cpacr = arm_read_cpacr_el1();
+		if (cpacr.ZEN != CPACR_4BIT_TRAP_EL0 &&
+		    cpacr.ZEN != CPACR_4BIT_NO_TRAPPED) {
+			cpacr.ZEN = CPACR_4BIT_TRAP_EL0;
+			arm_write_cpacr_el1(cpacr);
+		}
+		asm volatile(".arch_extension sve\n\tmsr zcr_el1, xzr\n\tisb");
+	}
 	if(!__atomic_load_n(&hwcap_noted,__ATOMIC_ACQUIRE)){
 		__atomic_store_n(&hwcap,c,__ATOMIC_RELAXED);
 		__atomic_store_n(&hwcap2,c2,__ATOMIC_RELAXED);
