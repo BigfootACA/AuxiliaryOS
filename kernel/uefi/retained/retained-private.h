@@ -23,6 +23,9 @@ extern efi_retained_runtime*efi_retained_create(void);
 extern void efi_retained_destroy(efi_retained_runtime*runtime);
 extern efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,efi_clock_counter source);
 extern uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method);
+/* Overwrite a snapshotted variable's data in place, same size, without allocating. */
+extern efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_guid*guid,const char16*name,
+	const void*data,size_t size);
 extern efi_status efi_retained_invoke(
 	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 );

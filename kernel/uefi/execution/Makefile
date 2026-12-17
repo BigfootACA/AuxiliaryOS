@@ -32,6 +32,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/retained-binding.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/retained-activation.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/boot-exit.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/boot-exit-backend.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/handoff-results.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/vm-platform.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/vm-acpi.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/vm-handoff.c.o

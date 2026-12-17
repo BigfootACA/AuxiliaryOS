@@ -7,9 +7,11 @@
 #include<kernel/firmware/efi-variable.h>
 #include"../../uefi/retained/retained-private.h"
 #include"../../uefi/lib/time-conversion.h"
+#include"../../uefi/execution/handoff-results.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 
 static unsigned passed,failed;
 
@@ -142,9 +144,101 @@ static void test_set_time(efi_retained_runtime*runtime){
 	runtime->state->clock=saved;
 }
 
+/*
+ * The handoff results reach the next OS: the variable is created before the
+ * Runtime snapshot, the results are written into the retained copy after the
+ * device stops, and the retained GetVariable returns them.
+ */
+static void test_handoff_results(void){
+	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
+	efi_retained_runtime*runtime=efi_retained_create();
+	uint8_t data[EFI_HANDOFF_RESULTS_SIZE];
+	uintn_t size=sizeof(data);
+	uint32_t attributes=0;
+	if(!check(domain&&runtime,"set up a Runtime for the handoff results"))goto done;
+	check(efi_handoff_results_reserve(domain)==EFI_SUCCESS,"create the handoff results variable before the snapshot");
+	check(efi_retained_refresh(runtime,domain,EFI_CLOCK_VIRTUAL_COUNTER)==EFI_SUCCESS,"snapshot it into the retained Runtime");
+	device_handoff_report("gpu-zap",true,EINVAL);
+	device_handoff_report("not-attempted",false,0);
+	check(efi_handoff_results_publish(runtime)==EFI_SUCCESS,"write the results into the retained copy after the stops");
+	runtime->state->phase=EFI_RETAINED_PHYSICAL;
+	efi_status status=efi_retained_invoke(runtime,EFI_RETAINED_GET_VARIABLE,(uintn_t)efi_handoff_results_name,
+		(uintn_t)&efi_handoff_results_guid,(uintn_t)&attributes,(uintn_t)&size,(uintn_t)data);
+	check(status==EFI_SUCCESS&&size==sizeof(data)&&attributes==EFI_VARIABLE_ATTRIBUTE_BS_RT&&
+		data[0]=='A'&&data[1]=='X'&&data[2]=='H'&&data[3]=='R'&&data[4]==2&&!data[5]&&data[6]==2&&!data[7],
+		"the next OS reads the results variable with both entries");
+	check(!strcmp((const char*)data+8,"gpu-zap")&&data[8+24]==1&&data[8+28]==EINVAL&&
+		!strcmp((const char*)data+40,"not-attempted")&&!data[40+24],
+		"each entry carries its name, whether it was attempted and its result");
+done:
+	device_handoff_results_clear();
+	efi_retained_destroy(runtime);
+	if(domain){
+		efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
+/* Leave a pattern where the next report keeps its name copy. */
+static __attribute__((noinline)) void dirty_stack(void){
+	volatile uint8_t junk[512];
+	for(size_t i=0;i<sizeof(junk);i++)junk[i]=0xa5;
+}
+
+static __attribute__((noinline)) void report_after_dirty(const char*name,bool attempted,int rc){
+	dirty_stack();
+	device_handoff_report(name,attempted,rc);
+}
+
+/* Every byte the next OS reads is defined: names NUL padded, reserved bytes and unused entries zero. */
+static void test_handoff_results_padding(void){
+	uint8_t data[EFI_HANDOFF_RESULTS_SIZE];
+	const unsigned reports=DEVICE_HANDOFF_RESULT_MAX+6U;
+	char name[40];
+	bool clean=true;
+	device_handoff_results_clear();
+	report_after_dirty("gpu-zap",true,EINVAL);
+	memset(name,'x',sizeof(name)-1U),name[sizeof(name)-1U]=0;
+	report_after_dirty(name,false,0);
+	/* reports names in all: the table keeps 16, the rest are dropped and counted. */
+	for(unsigned i=0;i<reports-2U;i++){
+		char extra[8];
+		snprintf(extra,sizeof(extra),"r%u",i);
+		report_after_dirty(extra,false,(int)i);
+	}
+	memset(data,0xa5,sizeof(data));
+	size_t count=efi_handoff_results_encode(data,sizeof(data));
+	check(count==DEVICE_HANDOFF_RESULT_MAX&&data[4]==2&&data[6]==DEVICE_HANDOFF_RESULT_MAX,"reports past the limit are dropped");
+	check(data[7]==reports-DEVICE_HANDOFF_RESULT_MAX&&device_handoff_results_dropped()==reports-DEVICE_HANDOFF_RESULT_MAX,
+		"the header counts every dropped report");
+	for(size_t i=0;i<DEVICE_HANDOFF_RESULT_MAX;i++){
+		const uint8_t*entry=data+8U+i*EFI_HANDOFF_RESULTS_ENTRY;
+		size_t len=strnlen((const char*)entry,DEVICE_HANDOFF_RESULT_NAME);
+		if(len==DEVICE_HANDOFF_RESULT_NAME)clean=false;
+		for(size_t b=len;b<DEVICE_HANDOFF_RESULT_NAME;b++)if(entry[b])clean=false;
+		for(size_t b=26;b<28;b++)if(entry[b])clean=false;
+	}
+	check(clean,"every name is NUL padded and every reserved byte is zero");
+	check(strnlen((const char*)data+40,DEVICE_HANDOFF_RESULT_NAME)==DEVICE_HANDOFF_RESULT_NAME-1U&&
+		!memcmp(data+40,name,DEVICE_HANDOFF_RESULT_NAME-1U),"a long name is truncated to fit with its NUL");
+	clean=data[40+25]==1;
+	for(size_t i=0;i<DEVICE_HANDOFF_RESULT_MAX;i++)if(i!=1&&data[8U+i*EFI_HANDOFF_RESULTS_ENTRY+25])clean=false;
+	check(clean,"only the truncated name is marked truncated");
+	device_handoff_results_clear();
+	report_after_dirty("gpu-zap",true,0);
+	memset(data,0xa5,sizeof(data));
+	efi_handoff_results_encode(data,sizeof(data));
+	clean=data[6]==1&&!data[7]&&!data[8+25];
+	for(size_t b=8U+EFI_HANDOFF_RESULTS_ENTRY;b<sizeof(data);b++)if(data[b])clean=false;
+	check(clean,"unused entries are all zero");
+	device_handoff_results_clear();
+}
+
 static int retained_selftest(void){
 	passed=failed=0;
 	test_counter_midpoint();
+	test_handoff_results();
+	test_handoff_results_padding();
 	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
 	efi_retained_runtime*runtime=efi_retained_create();
 	if(!check(domain&&runtime,"load a separately linked runtime image into owned executable memory"))goto done;

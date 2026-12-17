@@ -34,6 +34,30 @@ typedef enum device_handoff_phase{
 	DEVICE_HANDOFF_CLOCK_POWER,
 }device_handoff_phase;
 
+/*
+ * What a participant did at its stop, kept for the next OS: report from the
+ * stop (allocation-free); a later report under the same name replaces it.
+ * A name longer than DEVICE_HANDOFF_RESULT_NAME-1 bytes is truncated and
+ * the entry marked truncated; the field is always NUL padded. A report under
+ * a new name once DEVICE_HANDOFF_RESULT_MAX names are kept is dropped and
+ * counted (device_handoff_results_dropped), so the next OS can tell the
+ * table is incomplete. The record it reads is described in
+ * kernel/uefi/execution/handoff-results.h (version 2: dropped count in the
+ * header, truncated flag in each entry).
+ */
+#define DEVICE_HANDOFF_RESULT_MAX 16U
+#define DEVICE_HANDOFF_RESULT_NAME 24U
+typedef struct device_handoff_result{
+	char name[DEVICE_HANDOFF_RESULT_NAME];
+	bool attempted;
+	bool truncated;
+	int rc;
+}device_handoff_result;
+extern void device_handoff_report(const char*name,bool attempted,int rc);
+extern size_t device_handoff_results(device_handoff_result*out,size_t max);
+extern size_t device_handoff_results_dropped(void);
+extern void device_handoff_results_clear(void);
+
 typedef struct device_handoff_ops{
 	/* Prepare retains resources only; release handles partial preparation. */
 	int(*prepare)(device_handoff_participant*participant,void**prepared);

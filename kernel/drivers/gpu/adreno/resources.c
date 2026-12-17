@@ -74,6 +74,17 @@ void*adreno_region_map(device*dev,const adreno_dt_region*region){
 	}
 	return NULL;
 }
+int adreno_zap_describe(const adreno_platform*gpu,const char*none_reason,char*buffer,size_t size){
+	if(gpu->zap_remote)return snprintf(buffer,size,"own (zap remoteproc)");
+	if(gpu->zap_name)return snprintf(buffer,size,"own (%s)",gpu->zap_name);
+	if(gpu->zap_inherited)return snprintf(buffer,size,"inherited (zap-shader memory-region, no zap image)");
+	return snprintf(buffer,size,"none (%s)",none_reason?:"no zap configured");
+}
+static void zap_classified(adreno_platform*gpu,const char*none_reason){
+	char kind[96];
+	adreno_zap_describe(gpu,none_reason,kind,sizeof(kind));
+	dev_info(gpu->dev,"GPU zap: %s",kind);
+}
 int adreno_zap_resources(adreno_platform*gpu){
 	fdt tree=of_node_get_fdt(&gpu->dev->of);
 	of_node node;
@@ -81,15 +92,24 @@ int adreno_zap_resources(adreno_platform*gpu){
 	uint64_t physical,size;
 	int child=fdt_subnode_offset(tree,gpu->dev->of.node,"zap-shader"),error;
 	if(child<0&&gpu->binding.legacy){
-		if((error=adreno_dt_legacy_zap(&gpu->dev->of,&node)))
-			return error==ENOENT&&!adreno_zap_override()[0]?0:error;
+		if((error=adreno_dt_legacy_zap(&gpu->dev->of,&node))){
+			if(error!=ENOENT||adreno_zap_override()[0])return error;
+			zap_classified(gpu,"no zap-shader node");
+			return 0;
+		}
 		device*owner=device_find_by_node(tree,node.node);
 		if(!owner||owner->status!=DEVICE_STARTED)
 			return adreno_resource_error(gpu->dev,"zap remoteproc",fdt_get_name(tree,node.node,NULL),EPROBE_DEFER);
 		gpu->zap_remote=remoteproc_get_by_device(owner);
-		return gpu->zap_remote?0:adreno_resource_error(gpu->dev,"zap remoteproc",owner->id,EPROBE_DEFER);
+		if(!gpu->zap_remote)return adreno_resource_error(gpu->dev,"zap remoteproc",owner->id,EPROBE_DEFER);
+		zap_classified(gpu,NULL);
+		return 0;
 	}
-	if(child<0)return adreno_zap_override()[0]?ENOENT:0;
+	if(child<0){
+		if(adreno_zap_override()[0])return ENOENT;
+		zap_classified(gpu,"no zap-shader node");
+		return 0;
+	}
 	node=(of_node){.fdt=&tree,.node=child};
 	gpu->zap_name=of_read_string(&node,"firmware-name",NULL);
 	if(!gpu->zap_name&&adreno_zap_override()[0])gpu->zap_name=strdup(adreno_zap_override());
@@ -97,14 +117,18 @@ int adreno_zap_resources(adreno_platform*gpu){
 		gpu->zap_name=strdup(gpu->config.info->firmware[ADRENO_FW_ZAP]);
 	/* Without a zap image of its own, the zap a previous OS loaded keeps the region locked. */
 	gpu->zap_inherited=gpu->zap_name==NULL;
-	if(!gpu->zap_name)return 0;
+	if(!gpu->zap_name){
+		zap_classified(gpu,NULL);
+		return 0;
+	}
 	if((error=of_parse_phandle_with_fixed_args(&node,"memory-region",0,0,&args))!=0)return error;
 	if((error=of_reserved_memory_claim(&args.node))!=0)return error;
 	if(!of_get_reg(&args.node,0,&physical,&size)||!size||size>SIZE_MAX||physical>UINTN_MAX)return ERANGE;
 	gpu->zap_memory=vmap_phys((uintn_t)physical,(size_t)size,MEM_RESERVED,(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
 	if(!gpu->zap_memory)return errno?:ENOMEM;
 	if((error=qcom_scm_pas_context_init(&gpu->zap,gpu->dev,13U,physical,(size_t)size))!=0)return error;
-	return adreno_firmware_get(gpu,3U,gpu->zap_name);
+	if((error=adreno_firmware_get(gpu,3U,gpu->zap_name))==0)zap_classified(gpu,NULL);
+	return error;
 }
 int adreno_native_aperture(void*context){
 	adreno_platform*gpu=context;
@@ -161,17 +185,24 @@ int adreno_native_zap(void*context,bool on){
  * touched from the CPU. A failure warns and the handoff goes on.
  */
 void adreno_handoff_zap(adreno_platform*gpu){
-	int error;
+	bool attempted=false;
+	int error,first=0;
 	if(gpu->exec.zap_on){
-		if((error=adreno_native_zap(gpu,false))!=0)
+		attempted=true;
+		if((error=adreno_native_zap(gpu,false))!=0){
 			dev_warn(gpu->dev,"GPU zap (PAS 13) still up at the handoff: %s",strerror(error));
-		else gpu->exec.zap_on=false;
+			first=error;
+		}else gpu->exec.zap_on=false;
 	}
-	if(!gpu->zap_inherited)return;
-	gpu->zap_inherited=false;
-	error=zap_shutdown(gpu);
-	dev_info(gpu->dev,"GPU zap left by the previous OS shut down (PAS 13): r=%d",error);
-	if(error)dev_warn(gpu->dev,"GPU zap of the previous OS not shut down: %s (none may have been loaded)",strerror(error));
+	if(gpu->zap_inherited){
+		attempted=true;
+		gpu->zap_inherited=false;
+		error=zap_shutdown(gpu);
+		dev_info(gpu->dev,"GPU zap left by the previous OS shut down (PAS 13): r=%d",error);
+		if(error)dev_warn(gpu->dev,"GPU zap of the previous OS not shut down: %s (none may have been loaded)",strerror(error));
+		if(!first)first=error;
+	}
+	device_handoff_report("gpu-zap",attempted,first);
 }
 
 static int firmware_get(const firmware**out,device*dev,const char*name){

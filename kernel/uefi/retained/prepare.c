@@ -116,6 +116,28 @@ efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,e
 	return EFI_SUCCESS;
 }
 
+efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_guid*guid,const char16*name,
+	const void*data,size_t size){
+	size_t name_size=0;
+	if(!runtime||!runtime->state||!guid||!name||!data)return EFI_INVALID_PARAMETER;
+	while(name[name_size])name_size++;
+	name_size=(name_size+1)*sizeof(char16);
+	efi_retained_state*state=runtime->state;
+	for(size_t at=0;at+sizeof(efi_retained_variable)<=state->variable_bytes;){
+		efi_retained_variable*record=(void*)(state->variables+at);
+		if(!record->record_bytes||record->record_bytes>state->variable_bytes-at)break;
+		if(!memcmp(&record->guid,guid,sizeof(*guid))&&record->name_bytes==name_size&&!memcmp(record+1,name,name_size)){
+			uint8_t*target=(uint8_t*)(record+1)+name_size;
+			if(record->data_bytes!=size)return EFI_BAD_BUFFER_SIZE;
+			memcpy(target,data,size);
+			cache_wb_data(target,size);
+			return EFI_SUCCESS;
+		}
+		at+=record->record_bytes;
+	}
+	return EFI_NOT_FOUND;
+}
+
 uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_method method){
 	if(!runtime||method>=EFI_RETAINED_METHOD_COUNT)return 0;
 	return runtime->state->wrappers+method*EFI_RETAINED_WRAPPER_SIZE;

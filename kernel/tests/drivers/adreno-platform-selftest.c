@@ -289,10 +289,34 @@ static void zap_handoff_tests(void){
 		void*prepared=NULL;
 		int error=p->ops->prepare(p,&prepared);
 		if(!error)error=p->ops->drain(p,prepared);
+		device_handoff_results_clear();
 		if(!error)error=p->ops->stop(p,prepared);
 		check(!error&&zap_calls==cases[i].calls&&!m->gpu.zap_inherited&&dev.dma_stopped&&gmu.dma_stopped,cases[i].what);
+		device_handoff_result result[DEVICE_HANDOFF_RESULT_MAX];
+		size_t count=device_handoff_results(result,ARRAY_SIZE(result));
+		check(count==1&&!strcmp(result[0].name,"gpu-zap")&&result[0].attempted==(cases[i].calls!=0)&&
+			result[0].rc==cases[i].error,"the handoff stop reports the zap outcome in the handoff results");
 	}
+	device_handoff_results_clear();
 	free(m);
+}
+
+/* The probe names what holds the zap: an image of our own, one a previous OS left, or none. */
+static void zap_describe_tests(void){
+	adreno_platform*gpu=zalloc(sizeof(*gpu));
+	char kind[96];
+	check(gpu!=NULL,"allocate a zap classification fixture");
+	if(!gpu)return;
+	gpu->zap_name="gen80000_zap.mbn";
+	adreno_zap_describe(gpu,NULL,kind,sizeof(kind));
+	check(!strcmp(kind,"own (gen80000_zap.mbn)"),"a zap image of our own is classified own");
+	gpu->zap_name=NULL,gpu->zap_inherited=true;
+	adreno_zap_describe(gpu,NULL,kind,sizeof(kind));
+	check(!strcmp(kind,"inherited (zap-shader memory-region, no zap image)"),"a zap region without an image is classified inherited");
+	gpu->zap_inherited=false;
+	adreno_zap_describe(gpu,"no zap-shader node",kind,sizeof(kind));
+	check(!strcmp(kind,"none (no zap-shader node)"),"no zap-shader node is classified none with its reason");
+	free(gpu);
 }
 
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){
@@ -776,6 +800,7 @@ static int adreno_platform_selftest(void){
 	missing_partition_test();
 	remoteproc_firmware_state_test();
 	zap_handoff_tests();
+	zap_describe_tests();
 	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
 	paint_format_tests();
 	failed_probe_tests();

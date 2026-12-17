@@ -7,6 +7,7 @@
 #include<platform.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
+#include"handoff-results.h"
 
 static int prepare(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
@@ -132,6 +133,7 @@ static void commit(kexec_plan*plan,void*context){
 		panic("EFI handoff failed to stop DMA producer %s: %d",failed?:"?",error);
 	}
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_DMA,EFI_SUCCESS,0,exit->key);
+	(void)efi_handoff_results_publish(exit->runtime->runtime);
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);

@@ -92,6 +92,8 @@ extern int adreno_native_secure(void*context);
 extern int adreno_native_aperture(void*context);
 extern int adreno_native_zap(void*context,bool on);
 extern void adreno_handoff_zap(adreno_platform*gpu);
+/* "own (<image>)", "inherited (...)" or "none (<reason>)": what holds the GPU zap. */
+extern int adreno_zap_describe(const adreno_platform*gpu,const char*none_reason,char*buffer,size_t size);
 extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);

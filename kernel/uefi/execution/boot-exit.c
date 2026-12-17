@@ -9,6 +9,7 @@
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 #include"vm-handoff.h"
+#include"handoff-results.h"
 #include<kernel/firmware/efi-memory-attribute.h>
 
 int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target){
@@ -123,6 +124,9 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	efi_status status=efi_execution_retained_prepare(image->domain);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_RUNTIME,status,0,cpu->x1);
 	if(status!=EFI_SUCCESS)return status;
+	/* Created now so the Runtime snapshot carries it; filled in after the devices stop. */
+	efi_status results=efi_handoff_results_reserve(image->domain);
+	if(results!=EFI_SUCCESS)log_warn("handoff results variable not created: %#llx",(unsigned long long)results);
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
