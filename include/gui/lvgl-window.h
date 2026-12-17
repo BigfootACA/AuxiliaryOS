@@ -83,6 +83,8 @@ extern void aux_lv_deinit(void);
 extern void aux_lv_tick(uint32_t milliseconds);
 /* Runs LVGL's due timers; returns the milliseconds until the next one. */
 extern uint32_t aux_lv_timer_handler(void);
+/* Returns the milliseconds until LVGL's next due timer without running it. */
+extern uint32_t aux_lv_timer_next_ms(void);
 
 extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
 extern void aux_lv_window_destroy(aux_lv_window*window);

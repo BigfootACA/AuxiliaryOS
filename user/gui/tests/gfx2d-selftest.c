@@ -14,6 +14,8 @@
 #include<fcntl.h>
 #include<sys/mman.h>
 
+#define GFX_FAKE_BUFFERS 96U
+
 typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
@@ -21,7 +23,7 @@ typedef struct gfx_fake{
 	unsigned interruptions;
 	unsigned checks;
 	unsigned images;
-	uint32_t image_values[64];
+	uint32_t image_values[GFX_FAKE_BUFFERS];
 	uint8_t mask_values[16];
 	bool validated,limited,reject_check,revoke_release,real_revoke;
 	bool fail_bo_create,fail_bo_import,fail_wait;
@@ -33,7 +35,7 @@ typedef struct gfx_fake{
 		uint8_t*data;
 		size_t size,stride;
 		uint32_t format;
-	}buffers[32];
+	}buffers[GFX_FAKE_BUFFERS];
 }gfx_fake;
 
 static unsigned passed,failed;
@@ -148,7 +150,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			return gfx_error_answer(answer,&state->bo_create_error_fd,"gfx-fail-create");
 		}
 		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
-			!window_fake_arg_int(args,"format",&format)||state->creates>=30)return -1;
+			!window_fake_arg_int(args,"format",&format)||state->creates>=94)return -1;
 		state->creates++;
 		unsigned id=state->creates+1;
 		state->buffers[id].stride=width*(format==FORMAT_A8?1:4);
@@ -208,7 +210,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		ops=data;
 		for(size_t i=0;i<length/sizeof(*ops);i++){
 			const struct gfx2d_cmd*op=&ops[i];
-			if(op->dst>=32||(!state->buffers[op->dst].data&&op->dst!=state->bo)){errno=EINVAL;return -1;}
+			if(op->dst>=96||(!state->buffers[op->dst].data&&op->dst!=state->bo)){errno=EINVAL;return -1;}
 			uint8_t*destination=op->dst==state->bo?fake->pixels:state->buffers[op->dst].data;
 			size_t stride=op->dst==state->bo?fake->info.stride:state->buffers[op->dst].stride;
 			size_t height=op->dst==state->bo?fake->info.height:state->buffers[op->dst].size/stride;
@@ -216,12 +218,23 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			if(op->op==GFX2D_FILL||op->op==GFX2D_ROUND_RECT)
 				for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
 					memcpy(destination+(op->to.y+y)*stride+(op->to.x+x)*4,&op->argb,4);
+			if(op->op==GFX2D_COPY){
+				if(op->src>=96||!state->buffers[op->src].data){errno=EINVAL;return -1;}
+				if(op->from.w!=op->to.w||op->from.h!=op->to.h){errno=EINVAL;return -1;}
+				if(state->images<96)memcpy(&state->image_values[state->images],
+					state->buffers[op->src].data+op->from.y*state->buffers[op->src].stride+op->from.x*4,4);
+				state->images++;
+				for(uint32_t y=0;y<op->to.h;y++)
+					memcpy(destination+(op->to.y+y)*stride+op->to.x*4,
+						state->buffers[op->src].data+(op->from.y+y)*state->buffers[op->src].stride+op->from.x*4,
+						op->to.w*4);
+			}
 			if(op->op==GFX2D_AFFINE){
 				if(op->paint.matrix[0]!=65536||op->paint.matrix[4]!=65536||op->paint.matrix[1]||
 					op->paint.matrix[3]){errno=EINVAL;return -1;}
 				int32_t sx=op->to.x+op->paint.matrix[2]/65536,sy=op->to.y+op->paint.matrix[5]/65536;
 				if(sx<0||sy<0||(uint32_t)sx+op->to.w>op->from.w||(uint32_t)sy+op->to.h>op->from.h)return -1;
-				if(state->images<64)memcpy(&state->image_values[state->images],
+				if(state->images<96)memcpy(&state->image_values[state->images],
 					state->buffers[op->src].data+sy*state->buffers[op->src].stride+sx*4,4);
 				state->images++;
 				for(uint32_t y=0;y<op->to.h;y++)
@@ -495,7 +508,7 @@ destroy:
 out:
 	window_fake_fini(fake);
 	free(fake);
-	for(unsigned i=0;i<sizeof(gfx.buffers)/sizeof(gfx.buffers[0]);i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 	if(gfx.bo_create_error_fd>=0)close(gfx.bo_create_error_fd);
@@ -602,7 +615,7 @@ static void test_nested_layers(bool failure,bool software){
 out:
 	window_fake_fini(fake);
 	free(fake);
-	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 }
@@ -654,7 +667,7 @@ static void test_refresh_frame(bool partial){
 out:
 	window_fake_fini(fake);
 	free(fake);
-	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 }
@@ -756,7 +769,7 @@ static void test_tiled_rgb(void){
 out:
 	window_fake_fini(fake);
 	free(fake);
-	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 }
@@ -766,8 +779,8 @@ static void test_image_cache(void){
 	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
-	uint32_t(*data)[16]=calloc(17,sizeof(*data));
-	lv_image_dsc_t images[17];
+	uint32_t(*data)[16]=calloc(65,sizeof(*data));
+	lv_image_dsc_t images[65];
 	lv_area_t full={0,0,15,15},area={0,0,1,1};
 	memset(&gfx, 0, sizeof(gfx));
 	if(!fake||!data){check(false,"allocates image cache test state");free(fake);free(data);return;}
@@ -781,7 +794,7 @@ static void test_image_cache(void){
 	root->draw_buf=display->buf_act,root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
 	lv_draw_image_dsc_t draw;
 	lv_draw_image_dsc_init(&draw);
-	for(unsigned i=0;i<17;i++){
+	for(unsigned i=0;i<65;i++){
 		for(unsigned p=0;p<16;p++)data[i][p]=0xff123400+i;
 		images[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
 			.w=2,.h=2,.stride=16},.data_size=sizeof(data[i]),.data=(const uint8_t*)data[i]};
@@ -789,10 +802,10 @@ static void test_image_cache(void){
 		lv_draw_image(root,&draw,&area);
 		if(!i)data[0][0]=0xffabcdef;
 	}
-	check(gfx.submits==1&&gfx.images==16&&gfx.image_values[0]==0xff123400,
+	check(gfx.submits==1&&gfx.images==64&&gfx.image_values[0]==0xff123400,
 		"cache eviction completes queued readers before reusing their image BO");
 	finish(root);
-	check(gfx.creates==16&&gfx.images==17&&gfx.image_values[16]==0xff123410,
+	check(gfx.creates==64&&gfx.images==65&&gfx.image_values[64]==0xff123440,
 		"image eviction bounds BO storage and uploads the replacement source");
 	draw.src=&images[0];
 	lv_draw_image(root,&draw,&area);finish(root);
@@ -838,7 +851,7 @@ static void test_image_cache(void){
 	aux_lv_window_destroy(window);
 out:
 	window_fake_fini(fake);free(fake);free(data);
-	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 }
@@ -913,7 +926,7 @@ static void test_glyph_cache(void){
 	aux_lv_window_destroy(window);
 out:
 	window_fake_fini(fake);free(fake);
-	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+	for(unsigned i=0;i<GFX_FAKE_BUFFERS;i++)if(gfx.buffers[i].data){
 		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
 	}
 }

@@ -36,6 +36,7 @@
 static void scroll_x_anim(void * obj, int32_t v);
 static void scroll_y_anim(void * obj, int32_t v);
 static void scroll_end_cb(lv_anim_t * a);
+static int32_t scroll_anim_path_quad_out(const lv_anim_t * a);
 static void scroll_area_into_view(const lv_area_t * area, lv_obj_t * child, lv_point_t * scroll_value,
                                   lv_anim_enable_t anim_en);
 
@@ -314,13 +315,15 @@ void lv_obj_scroll_by(lv_obj_t * obj, int32_t dx, int32_t dy, lv_anim_enable_t a
         lv_anim_set_deleted_cb(&a, scroll_end_cb);
 
         if(dx) {
-            uint32_t t = lv_anim_speed_clamped((lv_display_get_horizontal_resolution(d)) >> 1, SCROLL_ANIM_TIME_MIN,
+            int32_t dist = LV_ABS(dx);
+            uint32_t t = lv_anim_speed_clamped((lv_display_get_horizontal_resolution(d)) >> 1,
+                                               dist < 120 ? (uint32_t)LV_MAX(64, dist * 2) : SCROLL_ANIM_TIME_MIN,
                                                SCROLL_ANIM_TIME_MAX);
             lv_anim_set_duration(&a, t);
             int32_t sx = lv_obj_get_scroll_x(obj);
             lv_anim_set_values(&a, -sx, -sx + dx);
             lv_anim_set_exec_cb(&a, scroll_x_anim);
-            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_set_path_cb(&a, scroll_anim_path_quad_out);
 
             lv_result_t res;
             res = lv_obj_send_event(obj, LV_EVENT_SCROLL_BEGIN, &a);
@@ -329,13 +332,15 @@ void lv_obj_scroll_by(lv_obj_t * obj, int32_t dx, int32_t dy, lv_anim_enable_t a
         }
 
         if(dy) {
-            uint32_t t = lv_anim_speed_clamped((lv_display_get_vertical_resolution(d)) >> 1, SCROLL_ANIM_TIME_MIN,
+            int32_t dist = LV_ABS(dy);
+            uint32_t t = lv_anim_speed_clamped((lv_display_get_vertical_resolution(d)) >> 1,
+                                               dist < 120 ? (uint32_t)LV_MAX(64, dist * 2) : SCROLL_ANIM_TIME_MIN,
                                                SCROLL_ANIM_TIME_MAX);
             lv_anim_set_duration(&a, t);
             int32_t sy = lv_obj_get_scroll_y(obj);
             lv_anim_set_values(&a, -sy, -sy + dy);
             lv_anim_set_exec_cb(&a,  scroll_y_anim);
-            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_set_path_cb(&a, scroll_anim_path_quad_out);
 
             lv_result_t res;
             res = lv_obj_send_event(obj, LV_EVENT_SCROLL_BEGIN, &a);
@@ -668,6 +673,18 @@ void lv_obj_readjust_scroll(lv_obj_t * obj, lv_anim_enable_t anim_en)
 /**********************
  *   STATIC FUNCTIONS
  **********************/
+
+static int32_t scroll_anim_path_quad_out(const lv_anim_t * a)
+{
+    uint32_t dur = a->duration ? a->duration : 1;
+    uint32_t t = a->act_time < 0 ? 0 : (uint32_t)a->act_time;
+    if(t >= dur) return a->end_value;
+    uint64_t u = ((uint64_t)t * 1024ULL) / dur;
+    uint64_t inv = 1024ULL - u;
+    uint64_t ease = 1024ULL - ((inv * inv) >> 10);
+    int64_t diff = (int64_t)a->end_value - (int64_t)a->start_value;
+    return a->start_value + (int32_t)((diff * (int64_t)ease) / 1024);
+}
 
 static void scroll_x_anim(void * obj, int32_t v)
 {
