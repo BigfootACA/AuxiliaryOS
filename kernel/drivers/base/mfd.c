@@ -12,6 +12,7 @@
 #include<kernel/core/mfd.h>
 #include<kernel/core/spinlock.h>
 #include"bus-private.h"
+#include"pm-private.h"
 
 typedef struct mfd_device mfd_device;
 struct mfd_device{
@@ -175,6 +176,15 @@ fail:
 	mfd_end(&operation);
 	device_bus_put(parent);
 	return r;
+}
+
+bool mfd_cells_suspended(device*parent){
+	bool suspended=false;
+	spinlock_lock(&mfd_lock);
+	for(mfd_device*entry=mfd_devices;entry&&!suspended;entry=entry->next)
+		if(entry->parent==parent)suspended=device_links_pm_suspended(entry->child);
+	spinlock_unlock(&mfd_lock);
+	return suspended;
 }
 
 int mfd_remove_begin(device*parent){

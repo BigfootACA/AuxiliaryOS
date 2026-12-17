@@ -30,8 +30,11 @@ typedef enum device_status device_status;
 typedef int(*driver_probe)(device*dev);
 typedef int(*driver_remove)(device*dev);
 typedef bool(*driver_of_check)(fdt fdt,int node,const of_match*match);
+typedef int(*driver_suspend)(device*dev);
+typedef int(*driver_resume)(device*dev);
 #define HAVE_driver_probe
 #define HAVE_driver_remove
+#define HAVE_driver_suspend
 
 #if defined(UINT64_MAX)
 enum driver_type{
@@ -163,6 +166,11 @@ struct driver{
 	driver_of_check of_check;
 	/* Binding aliases may keep DMA streams on separate context-bank nodes. */
 	int(*iommu_sources)(device*dev,of_node*nodes,unsigned capacity,unsigned*count);
+	/* System suspend (s2idle), both or neither: device_register refuses one.
+	 * Called on a STARTED device from task context, may sleep, must bound its
+	 * own waits; see include/kernel/core/device-pm.h for the rules. */
+	driver_suspend suspend;
+	driver_resume resume;
 };
 #define HAVE_driver
 #endif
@@ -233,6 +241,8 @@ struct device{
 	bool probe_running;
 	/* Dependency reservations are protected by the device-links lock. */
 	bool link_owned,link_probing,link_removing,link_blocked,link_listed;
+	/* Suspended by the device phase of system suspend, under the links lock. */
+	bool link_suspended;
 	device*link_next;
 	bool bus_registered;
 	bool bus_unbound;

@@ -561,6 +561,7 @@ VALID_GROUPS="$VALID_GROUPS vdisk"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
+VALID_GROUPS="$VALID_GROUPS devpm"
 
 VALID_GROUPS="$VALID_GROUPS kexec-unusable"
 VALID_GROUPS="$VALID_GROUPS fmreclaim"
@@ -3884,6 +3885,14 @@ if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_selected s2idle;then
 	for profile in s2idle-smp1 s2idle-smp4 s2idle-no-backend;do
 		expect_in "$profile" "$LOGDIR/$profile.log" 'ktest: [1-9][0-9]* passed, 0 failed' \
 			"suspend bus ownership, quotas and failure paths"
+	done
+fi
+
+if [ "${CONFIG_SELFTEST:-n}" = y ]&&group_selected devpm;then
+	for profile in devpm-smp1 devpm-smp4;do
+		run_case "$profile" "${profile#devpm-smp}" yes "loglevel=6 driver_selftest=devpm kernel_only_test"
+		expect_in "$profile" "$LOGDIR/$profile.log" 'devpm self test done: [1-9][0-9]* passed, 0 failed' \
+			"device suspend order, rollback and lifecycle window"
 	done
 fi
 

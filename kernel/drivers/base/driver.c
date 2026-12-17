@@ -38,6 +38,7 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/time/timer.h>
 #include"bus-private.h"
+#include"pm-private.h"
 
 typedef struct driver_match_index{
 	list node;
@@ -590,8 +591,10 @@ int driver_retry_clock_defaults(device*dev){
 	int r=device_handoff_mutation_begin();
 	if(r)return r;
 	if(!dev){device_handoff_mutation_end();return EINVAL;}
+	/* A suspended device gets its clock defaults after resume kicks a pass. */
+	bool suspended=device_links_pm_suspended(dev);
 	spinlock_lock(&dev->lock);
-	if(!dev->clocks_deferred||dev->status!=DEVICE_STARTED||dev->unregistering||dev->remove_pending){
+	if(suspended||!dev->clocks_deferred||dev->status!=DEVICE_STARTED||dev->unregistering||dev->remove_pending){
 		spinlock_unlock(&dev->lock);
 		device_handoff_mutation_end();
 		return 0;

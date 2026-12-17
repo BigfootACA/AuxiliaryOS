@@ -3,7 +3,9 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<kernel/core/of-tree.h>
+#include<kernel/core/kernel.h>
 #include"bus-private.h"
+#include"pm-private.h"
 
 static spinlock links_lock=spinlock_initiator;
 static device*devices;
@@ -106,7 +108,7 @@ int device_links_remove_begin(device*dev){
 	int r=0;
 	spinlock_lock(&links_lock);
 	dependency_check check={.target=dev};
-	if(dev->link_probing||dev->link_removing)check.busy=true;
+	if(dev->link_probing||dev->link_removing||dev->link_suspended)check.busy=true;
 	for(device*p=devices;p&&!check.busy;p=p->link_next){
 		if(p==dev||!p->link_owned)continue;
 		if(p->parent==dev)check.busy=true;
@@ -128,4 +130,28 @@ void device_links_remove_end(device*dev){
 	dev->link_removing=false;
 	spinlock_unlock(&links_lock);
 	device_sync_state_changed(dev);
+}
+
+void device_links_pm_suspend(device*dev){
+	spinlock_lock(&links_lock);
+	dev->link_suspended=true;
+	block_supplier(dev,true);
+	spinlock_unlock(&links_lock);
+}
+
+void device_links_pm_resume(device*dev){
+	spinlock_lock(&links_lock);
+	/* Only a started device is suspended, and probe end had unblocked it. */
+	bool marked=dev->link_suspended&&dev->link_blocked;
+	block_supplier(dev,false);
+	dev->link_suspended=false;
+	spinlock_unlock(&links_lock);
+	WARN_ON(!marked);
+}
+
+bool device_links_pm_suspended(device*dev){
+	spinlock_lock(&links_lock);
+	bool suspended=dev->link_suspended;
+	spinlock_unlock(&links_lock);
+	return suspended;
 }

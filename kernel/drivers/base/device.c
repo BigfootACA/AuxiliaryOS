@@ -40,6 +40,7 @@
 #include<kernel/task/sync.h>
 #include"observation-private.h"
 #include"bus-private.h"
+#include"pm-private.h"
 #include<kernel/task/task.h>
 #include<kernel/task/workqueue.h>
 
@@ -328,6 +329,10 @@ static int device_register_impl(device*parent,device*dev){
 	int err;
 	if(unlikely(!dev||!dev->driver||!dev->id[0]))RET(EINVAL);
 	if(unlikely(!parent&&dev!=drv_system))RET(EINVAL);
+	if(unlikely(!dev->driver->suspend!=!dev->driver->resume)){
+		log_err("%s: driver %s has only one of suspend and resume",dev->id,dev->driver->id);
+		RET(EINVAL);
+	}
 	spinlock_lock(&dev->lock);
 	if(unlikely(device_find_by_id_locked(dev->id))){
 		if((!device_parent_name(parent,dev,name,sizeof(name))||device_find_by_id_locked(name))&&
@@ -450,6 +455,12 @@ int device_unregister(device*dev){
 	if(!dev||!dev->driver||dev==drv_system)return SETERR(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return SETERR(error);
+	/* Refuse a suspended device, or the parent of a suspended MFD cell,
+	 * before any cell goes away. */
+	if(device_links_pm_suspended(dev)||mfd_cells_suspended(dev)){
+		device_handoff_mutation_end();
+		return SETERR(EBUSY);
+	}
 	if((error=mfd_remove_begin(dev))!=0){
 		device_handoff_mutation_end();
 		return SETERR(error);
@@ -545,6 +556,22 @@ device**device_observation_copy(size_t*count){
 	}
 	*count=used;
 	return snapshot;
+}
+
+size_t device_find_all_by_of_node(of_node*node,device**out,size_t capacity){
+	size_t count=0;
+	if(!of_node_is_valid(node))return 0;
+	spinlock_lock(&devs_lock);
+	device**slot=of_node_device_slot(node);
+	if(slot){
+		for(device*dev=*slot;dev;dev=dev->of_hash_next)
+			if(dev->driver&&count<capacity)out[count++]=dev;
+	}else for(list_ext*l=list_first_ext(drv_devices);l;l=list_next_ext(l)){
+		device*dev=l->data;
+		if(dev&&dev->driver&&of_node_equal(node,&dev->of)&&count<capacity)out[count++]=dev;
+	}
+	spinlock_unlock(&devs_lock);
+	return count;
 }
 
 device*device_find_by_type_locked(driver_type type){
@@ -791,17 +818,49 @@ static void device_report_not_started(void){
  * this has already detached, so a device no longer started gives the
  * attachment back.
  */
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static device*attach_hold_dev;
+static completion*attach_hold_entered,*attach_hold_release;
+
+void device_test_attach_hold(device*dev,completion*entered,completion*release){
+	attach_hold_entered=entered;
+	attach_hold_release=release;
+	__atomic_store_n(&attach_hold_dev,dev,__ATOMIC_RELEASE);
+}
+#endif
+
+/*
+ * The attach runs as a lifecycle mutation: a suspend pass, which observes
+ * the device set, cannot start between the suspended check and the attach.
+ * Refused, it waits for the pass the next observation end kicks.
+ */
 static void attach_deferred_domains(device**devices,size_t total){
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
 		bool started;
 		int r;
 		if(!dev||!dev->domains_deferred||dev->status!=DEVICE_STARTED)continue;
-		if((r=power_domain_attach_all(dev))==EPROBE_DEFER)continue;
+		if(device_handoff_mutation_begin())continue;
+		if(device_links_pm_suspended(dev)){
+			device_handoff_mutation_end();
+			continue;
+		}
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+		if(__atomic_load_n(&attach_hold_dev,__ATOMIC_ACQUIRE)==dev){
+			__atomic_store_n(&attach_hold_dev,NULL,__ATOMIC_RELEASE);
+			complete(attach_hold_entered);
+			while(wait_for_completion(attach_hold_release))task_yield();
+		}
+#endif
+		if((r=power_domain_attach_all(dev))==EPROBE_DEFER){
+			device_handoff_mutation_end();
+			continue;
+		}
 		spinlock_lock(&dev->lock);
 		started=dev->status==DEVICE_STARTED;
 		dev->domains_deferred=false;
 		spinlock_unlock(&dev->lock);
+		device_handoff_mutation_end();
 		if(r)dev_warn(dev,"attach power domains failed: %s",strerror(r));
 		else if(!started)(void)power_domain_detach_all(dev);
 		else dev_debug(dev,"power domains attached");
