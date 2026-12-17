@@ -214,7 +214,7 @@ int alarmd_service_refresh_capabilities(alarmd_service*service){
 
 static bool alarmd_error_is_permanent(int error){
 	return error==EOPNOTSUPP||error==ENOSYS||error==EPERM||
-		error==EACCES||error==EINVAL||error==ERANGE;
+		error==EACCES;
 }
 
 static void alarmd_service_clear_retry(alarmd_service*service){
@@ -240,6 +240,7 @@ static void alarmd_service_permanent_failure(alarmd_service*service,int error){
 	service->rtc_armed=false;
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
+	service->rtc_horizon_wake_deadline=0;
 	service->rtc_due_deadline=0;
 	service->rtc_generation=0;
 	service->rtc_offset_valid=false;
@@ -491,6 +492,7 @@ static int alarmd_reprogram(alarmd_service*service){
 	if(!service->backend||!service->backend->set_alarm)return ENODEV;
 	service->rtc_due_deadline=0;
 	service->rtc_software_deadline=0;
+	service->rtc_horizon_wake_deadline=0;
 	index=service->count;
 	if(service->count){
 		if((r=alarmd_now_unix(&now)))return alarmd_rollback(service,&old,r);
@@ -526,6 +528,8 @@ static int alarmd_reprogram(alarmd_service*service){
 				(uint64_t)(hardware-rtc_now)>
 				(uint64_t)service->rtc_horizon_sec){
 				software=true;
+					service->rtc_horizon_wake_deadline=deadline-
+						(int64_t)service->rtc_horizon_sec;
 				break;
 			}
 			if(hardware<=rtc_now){due=true;break;}
@@ -561,6 +565,18 @@ static int alarmd_reprogram(alarmd_service*service){
 	}
 	r=service->backend->set_alarm(service->backend_opaque,true,hardware,
 		generation,&applied);
+	if((r==EINVAL||r==ERANGE)&&service->backend->read_time){
+		int64_t retry_now=0;
+		int retry_r=service->backend->read_time(service->backend_opaque,&retry_now);
+		if(!retry_r&&retry_now>=hardware){
+			alarmd_rtc_clear(service);
+			service->rtc_software_deadline=deadline;
+			service->rtc_due_deadline=deadline;
+			return 0;
+		}
+		if(!retry_r)r=service->backend->set_alarm(service->backend_opaque,true,
+			hardware,generation,&applied);
+	}
 	if(r){
 		if(alarmd_error_is_permanent(r)){
 			alarmd_service_permanent_failure(service,r);
@@ -877,6 +893,7 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
 	service->rtc_software_deadline=0;
+	service->rtc_horizon_wake_deadline=0;
 	service->rtc_due_deadline=0;
 	service->rtc_offset=0;
 	service->rtc_offset_valid=false;
@@ -936,8 +953,12 @@ static void alarmd_close_bus(alarmd_service*service){
 static int alarmd_service_start(alarmd_service*service,const char*rtc_path){
 	if(!service||service->bus>=0)return service?EEXIST:EINVAL;
 	int r;
+	service->storage_error=false;
 	if(service->state_path&&!strcmp(service->state_path,ALARMD_STATE_PATH)&&
-		(r=alarmd_prepare_storage()))return r;
+		(r=alarmd_prepare_storage())){
+		service->storage_error=true;
+		return r;
+	}
 	r=service->state_path?alarmd_service_load_state(service,service->state_path):0;
 	if(r==EBADMSG||r==EFBIG){
 		fprintf(stderr,"alarmd: invalid state: %s\n",strerror(r));
@@ -1074,6 +1095,11 @@ int alarmd_service_tick(alarmd_service*service){
 	}
 	int64_t now;
 	if(int r=alarmd_now_unix(&now))return r;
+	if(service->rtc_horizon_wake_deadline&&
+		now>=service->rtc_horizon_wake_deadline){
+		service->rtc_horizon_wake_deadline=0;
+		service->rtc_need_reprogram=true;
+	}
 	int first_error=0;
 	for(unsigned pass=0;pass<ALARMD_ALARMS+2;pass++){
 		bool forced=service->rtc_due_deadline!=0;
@@ -1241,6 +1267,7 @@ static int alarmd_recover_backend(alarmd_service*service){
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
 	service->rtc_software_deadline=0;
+	service->rtc_horizon_wake_deadline=0;
 	service->rtc_due_deadline=0;
 	service->rtc_offset_valid=false;
 	service->rtc_generation=0;
@@ -1258,6 +1285,19 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 	if(service->count){
 		struct timespec now;
 		if(!clock_gettime(CLOCK_REALTIME,&now)){
+			if(service->rtc_horizon_wake_deadline){
+				int64_t wake=service->rtc_horizon_wake_deadline;
+				bool future=wake>now.tv_sec;
+				if(!retrying||future){
+					if(future){
+						int64_t seconds=wake-now.tv_sec;
+						delta=seconds>INT_MAX/1000?INT_MAX:
+							seconds*1000-now.tv_nsec/1000000;
+						if(delta<0)delta=0;
+					}else delta=0;
+					if(best<0||delta<best)best=delta;
+				}
+			}
 			int64_t deadline=service->alarms[0].unix_sec;
 			bool future=deadline>now.tv_sec;
 			if(!retrying||future){

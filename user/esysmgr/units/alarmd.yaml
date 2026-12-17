@@ -9,8 +9,9 @@ timeout:
   stopping: 10
 restart:
   mode: failed
-  delay: 2
-  limit: 0
+  delay: 30
+  limit: 5
+  interval: 3600
 service:
   mode: foreground
   security:

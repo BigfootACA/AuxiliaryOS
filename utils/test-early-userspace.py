@@ -230,6 +230,11 @@ def boot(directory, cpus, archive, degraded=False, real_config=False,
             if degraded:
                 receive(b'kernel boot completed')
             if not degraded:
+                try:
+                    json_call('/system/esysmgr', 'DaemonReload', 'ALARM_RELOAD')
+                except RuntimeError as error:
+                    raise RuntimeError(
+                        f'{name}: esysmgr parser rejected alarmd during DaemonReload: {error}') from error
                 if not without_rtc:
                     before = query_unit('alarmd')
                     if (before.get('status') != 'start-waiting' or
@@ -280,9 +285,14 @@ def boot(directory, cpus, archive, degraded=False, real_config=False,
                     if ('dropbox-storage-ready' not in deps.get('requires', []) or
                             'dropbox-storage-ready' not in deps.get('after', [])):
                         raise RuntimeError(f'{name}: alarmd storage gate order is wrong: {deps}')
+                    alarmd = query_unit('alarmd')
+                    if (alarmd.get('status') not in ('running', 'started') or
+                            alarmd.get('result') != 'success' or alarmd.get('reason')):
+                        raise RuntimeError(f'{name}: alarmd did not survive esysmgr parsing its unit: {alarmd}')
                     unit_text = shell_output(
                         'cat /kifs/etc/esysmgr/units/alarmd.yaml', 'ALARMUNIT')
-                    if (b'limit: 0' not in unit_text or b'delay: 2' not in unit_text or
+                    if (b'limit: 5' not in unit_text or b'delay: 30' not in unit_text or
+                            b'interval: 3600' not in unit_text or
                             b'conditions:' in unit_text):
                         raise RuntimeError(f'{name}: alarmd restart policy or RTC condition is wrong')
                     alarms = json_property('/system/alarm', 'Alarms', 'ALARMALARMS')

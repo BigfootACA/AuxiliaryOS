@@ -1920,6 +1920,27 @@ out:
 	alarmd_service_destroy(&service);
 }
 
+static void test_request_error_does_not_demote_rtc(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="request-error"};
+	reset_fake_backend();
+	fake_set_error=EINVAL;
+	fake_set_error_call=2;
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"request error service opens"))goto out;
+	check(!alarmd_service_set(&service,&alarm)&&service.count==1&&
+		service.rtc_armed&&!service.rtc_permanent,
+		"a one-request EINVAL retries without demoting the RTC");
+out:
+	fake_set_error=0;
+	fake_set_error_call=0;
+	alarmd_service_destroy(&service);
+}
+
 static void test_early_alarm_event_ignored(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
@@ -1982,16 +2003,21 @@ static void test_rtc_horizon_fallback(void){
 	alarmd_service_config config={.path=TEST_HORIZON_SERVICE_PATH};
 	alarmd_alarm outside={.unix_sec=time(NULL)+7200,.name="outside-horizon"};
 	alarmd_alarm inside={.unix_sec=time(NULL)+1800,.name="inside-horizon"};
+	int client=ipcbus_create();
 	if(!check(!alarmd_service_init(&service,&config)&&
 		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
 		"horizon service opens"))goto close;
 	check(!alarmd_service_set(&service,&outside)&&service.count==1&&
-		!service.rtc_armed&&service.rtc_software_deadline==outside.unix_sec,
+		!service.rtc_armed&&service.rtc_software_deadline==outside.unix_sec&&
+		service.rtc_horizon_wake_deadline>time(NULL),
 		"an alarm outside the RTC horizon uses the software timer");
+	check(client>=0&&!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetFakeTime",
+		"offset",4000,NULL,0)&&!alarmd_service_clock_changed(&service)&&
+		service.rtc_armed&&service.rtc_deadline==outside.unix_sec,
+		"an alarm entering the RTC horizon is reprogrammed for wakeup");
 	check(!alarmd_service_set(&service,&inside)&&service.count==2&&
 		service.rtc_armed,
 		"a nearer alarm inside the RTC horizon is programmed");
-	int client=ipcbus_create();
 	if(client>=0){
 		ipcbus_result caps={0};
 		int64_t horizon=0;
@@ -2010,9 +2036,9 @@ close:
 	delayed_provider_horizon=previous_horizon;
 }
 
-static bool fill_tmpfs(const char*dir){
+static __attribute__((noinline)) bool fill_tmpfs(const char*dir){
 	char path[512];
-	char buffer[4096];
+	static char buffer[4096];
 	int fd;
 	if(snprintf(path,sizeof(path),"%s/fill",dir)>=(int)sizeof(path))return false;
 	memset(buffer,'x',sizeof(buffer));
@@ -2422,32 +2448,90 @@ static void test_rtc_one_second_failure(void){
 
 static void test_timerfd_cancel_on_set(void){
 	int fd=timerfd_create(CLOCK_REALTIME,TFD_NONBLOCK|TFD_CLOEXEC);
+	int block_fd=-1,ready[2]={-1,-1};
 	struct timespec original={0},later={0};
 	struct itimerspec spec={0};
+	struct itimerspec remaining={0};
 	struct pollfd pfd={.fd=fd,.events=POLLIN};
 	uint64_t expirations=0;
-	bool armed=false,stepped=false;
+	bool armed=false,expired=false,stepped=false,blocked_stepped=false;
 	ssize_t result=-1;
 	int saved=0;
+	pid_t child=-1;
 	if(!check(fd>=0&&!clock_gettime(CLOCK_REALTIME,&original),
 		"timerfd cancel service opens"))goto out;
 	spec.it_value=original;
-	spec.it_value.tv_sec+=600;
+	spec.it_value.tv_nsec+=50000000;
+	if(spec.it_value.tv_nsec>=1000000000){
+		spec.it_value.tv_sec++;
+		spec.it_value.tv_nsec-=1000000000;
+	}
+	spec.it_interval.tv_sec=60;
 	armed=!timerfd_settime(fd,TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET,
 		&spec,NULL);
 	check(armed,"arm an absolute realtime CANCEL_ON_SET timerfd");
-	later=original;
-	later.tv_sec+=60;
+	if(!armed)goto out;
+	expired=armed&&poll(&pfd,1,1000)==1;
+	check(expired,
+		"an absolute realtime periodic timer expires before the clock step");
+	if(!expired)goto out;
+	if(!check(!clock_gettime(CLOCK_REALTIME,&later),
+		"read realtime after the periodic timer expires"))goto out;
+	later.tv_sec++;
 	stepped=!clock_settime(CLOCK_REALTIME,&later);
-	check(stepped&&poll(&pfd,1,0)==1,"a realtime step makes the timerfd ready");
+	check(stepped&&poll(&pfd,1,0)==1,"a realtime step makes the expired timerfd ready");
 	errno=0;
 	result=read(fd,&expirations,sizeof(expirations));
 	saved=errno;
 	check(result<0&&saved==ECANCELED,
 		"a CANCEL_ON_SET timerfd reports ECANCELED after a clock step");
+	check(!timerfd_gettime(fd,&remaining)&&remaining.it_interval.tv_sec==60&&
+		(remaining.it_value.tv_sec||remaining.it_value.tv_nsec),
+		"ECANCELED keeps a periodic timer armed");
+	errno=0;
+	check(read(fd,&expirations,sizeof(expirations))<0&&errno==EAGAIN,
+		"ECANCELED clears expired timer ticks");
+	if(!check(!pipe(ready),"create the blocked timer reader pipe"))goto out;
+	block_fd=timerfd_create(CLOCK_REALTIME,TFD_CLOEXEC);
+	if(!check(block_fd>=0,"create the blocked timer reader"))goto out;
+	child=fork();
+	if(!check(child>=0,"start the blocked timer reader"))goto out;
+	if(!child){
+		uint64_t blocked_expirations;
+		int code;
+		ssize_t bytes=read(block_fd,&blocked_expirations,
+			sizeof(blocked_expirations));
+		code=bytes<0&&errno==ECANCELED?0:1;
+		(void)write(ready[1],&code,sizeof(code));
+		_exit(code);
+	}
+	usleep(100000);
+	spec.it_value=original;
+	spec.it_value.tv_sec+=600;
+	check(!timerfd_settime(block_fd,TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET,
+		&spec,NULL),"enable CANCEL_ON_SET after the reader blocks");
+	later=original;
+	later.tv_sec+=120;
+	blocked_stepped=!clock_settime(CLOCK_REALTIME,&later);
+	int reader_code=1;
+	struct pollfd reader_poll={.fd=ready[0],.events=POLLIN};
+	int reader_status=blocked_stepped?poll(&reader_poll,1,5000):0;
+	bool reader_done=reader_status==1&&
+		read(ready[0],&reader_code,sizeof(reader_code))==
+		(ssize_t)sizeof(reader_code);
+	check(blocked_stepped&&reader_done&&reader_code==0,
+		"a blocked reader wakes when CANCEL_ON_SET is enabled then stepped");
+	if(child>0){
+		if(!reader_done)kill(child,SIGKILL);
+		waitpid(child,NULL,0);child=-1;
+	}
 out:
+	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(block_fd>=0)close(block_fd);
 	if(fd>=0){
-		if(stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+		if(stepped||blocked_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 		close(fd);
 	}
 }
@@ -2878,19 +2962,21 @@ static void test_missing_state_volume(void){
 		"create volatile state directory without a mount"))return;
 	int r=alarmd_service_init(&service,&config);
 	if(!r)r=alarmd_service_open(&service);
-	check(r==ENODEV&&rtc.enabled&&service.bus<0,
+	check(r==ENODEV&&service.storage_error&&rtc.enabled&&service.bus<0,
 		"missing persistent storage keeps the service offline and leaves the RTC armed");
 	alarmd_service_destroy(&service);
 	rmdir(ALARMD_STATE_PARENT "/alarmd");
 	rmdir(ALARMD_STATE_PARENT);
 }
 
-static int reboot_test(const char*cmdline){
+static __attribute__((noinline)) int reboot_test(const char*cmdline){
 	bool readback=strstr(cmdline,"alarmd-recover")!=NULL;
 	const char *name="across-reboot";
 	alarmd_service service;
 	alarmd_service_config config={.path=TEST_VALIDATE_PATH,.state_path=ALARMD_STATE_PATH};
-	char unit[2048]={0},mounts[4096]={0};
+	static char unit[2048],mounts[4096];
+	memset(unit,0,sizeof(unit));
+	memset(mounts,0,sizeof(mounts));
 	int fd=open("/kifs/etc/esysmgr/units/alarmd.yaml",O_RDONLY|O_CLOEXEC);
 	ssize_t bytes=fd>=0?read(fd,unit,sizeof(unit)-1):-1;
 	if(fd>=0)close(fd);
@@ -2898,11 +2984,11 @@ static int reboot_test(const char*cmdline){
 		strstr(unit,"requires: [base, dropbox-storage-ready]")&&
 		strstr(unit,"after: [base, dropbox-storage-ready]")&&
 		!strstr(unit,"conditions:")&&!strstr(unit,"bus-object:")&&
-		strstr(unit,"mode: failed")&&strstr(unit,"delay: 2")&&
-		strstr(unit,"limit: 0")&&
+		strstr(unit,"mode: failed")&&strstr(unit,"delay: 30")&&
+		strstr(unit,"limit: 5")&&strstr(unit,"interval: 3600")&&
 		strstr(unit,"starting: 30")&&strstr(unit,"user: root")&&
 		!strstr(unit,"alarmd-state"),
-		"shipped alarmd unit uses the storage gate and unlimited restart policy");
+		"shipped alarmd unit uses the storage gate and bounded restart policy");
 	check(access("/kifs/etc/esysmgr/units/alarmd-state.yaml",F_OK)<0&&errno==ENOENT,
 		"shipped KIFS has no independent alarmd state mount unit");
 	int r=mkdir(ALARMD_STATE_MOUNT,0755);
@@ -2961,6 +3047,37 @@ static void cleanup_test_dir(const char*path){
 	rmdir(path);
 }
 
+typedef void(*alarmd_test_fn)(void);
+static __attribute__((noinline)) void alarmd_run_tests(void){
+	static const alarmd_test_fn tests[]={
+		test_fake_backend,test_client_api,test_alarms_property,
+		test_capabilities_range,test_cross_uid_event_denied,test_rtc_backend,
+		test_invalid_requests,test_schedule_rules,test_pending_latch_clear,
+		test_rollback_same_deadline,test_earlier_rollback,
+		test_cancel_transaction,test_cancel_failure_state,
+		test_two_alarm_consecutive_ticks,test_event_read_error,test_error_latch,
+		test_reprogram_rollback,test_clock_realign,test_restart_recovery,
+		test_restart_recovery_rtc_rearm,test_restart_arm_generation,
+		test_restart_recovery_state,test_rollback_failure_state,
+		test_fired_state_recovery,test_overdue_batch,test_arm_due_race,
+		test_idle_no_poll,test_boot_overdue_delivery,test_fire_at_least_once,
+		test_bad_state_recovery,test_legacy_state_permissions,
+		test_missing_state_volume,test_state_transactions,test_state_format,
+		test_method_modes,test_startup_pipe,test_inactive_future_alarm,
+		test_rtc_process,test_timerfd_cancel_on_set,test_rtc_clock_step,
+		test_rtc_clock_step_failure,test_rtc_one_second_failure,
+		test_delayed_alarm_event,test_stale_alarm_generation,
+		test_same_alarm_rearm_generation,test_changed_lost_refresh,
+		test_alarm_lost_resync,test_rtc_backend_recover,
+		test_read_error_software_delivery,test_retry_no_busy_poll,
+		test_retry_backoff_and_log,test_permanent_error_fallback,
+		test_request_error_does_not_demote_rtc,test_early_alarm_event_ignored,
+		test_rtc_horizon_fallback,test_enospc_delivery,
+		test_timerfd_only_wakeup,test_deadline_wakeup_without_rtc_event,
+	};
+	for(size_t index=0;index<sizeof(tests)/sizeof(*tests);index++)tests[index]();
+}
+
 int alarmd_selftest_main(int argc,char**argv){
 	(void)argc,(void)argv;
 	char cmdline[2048];
@@ -2975,63 +3092,7 @@ int alarmd_selftest_main(int argc,char**argv){
 		}
 	}
 	if(mkdir("/tmp/alarmd-selftest",0700)&&errno!=EEXIST)return 1;
-	test_fake_backend();
-	test_client_api();
-	test_alarms_property();
-	test_capabilities_range();
-	test_cross_uid_event_denied();
-	test_rtc_backend();
-	test_invalid_requests();
-	test_schedule_rules();
-	test_pending_latch_clear();
-	test_rollback_same_deadline();
-	test_earlier_rollback();
-	test_cancel_transaction();
-	test_cancel_failure_state();
-	test_two_alarm_consecutive_ticks();
-	test_event_read_error();
-	test_error_latch();
-	test_reprogram_rollback();
-	test_clock_realign();
-	test_restart_recovery();
-	test_restart_recovery_rtc_rearm();
-	test_restart_arm_generation();
-	test_restart_recovery_state();
-	test_rollback_failure_state();
-	test_fired_state_recovery();
-	test_overdue_batch();
-	test_arm_due_race();
-	test_idle_no_poll();
-	test_boot_overdue_delivery();
-	test_fire_at_least_once();
-	test_bad_state_recovery();
-	test_legacy_state_permissions();
-	test_missing_state_volume();
-	test_state_transactions();
-	test_state_format();
-	test_method_modes();
-	test_startup_pipe();
-	test_inactive_future_alarm();
-	test_rtc_process();
-	test_timerfd_cancel_on_set();
-	test_rtc_clock_step();
-	test_rtc_clock_step_failure();
-	test_rtc_one_second_failure();
-	test_delayed_alarm_event();
-	test_stale_alarm_generation();
-	test_same_alarm_rearm_generation();
-	test_changed_lost_refresh();
-	test_alarm_lost_resync();
-	test_rtc_backend_recover();
-	test_read_error_software_delivery();
-	test_retry_no_busy_poll();
-	test_retry_backoff_and_log();
-	test_permanent_error_fallback();
-	test_early_alarm_event_ignored();
-	test_rtc_horizon_fallback();
-	test_enospc_delivery();
-	test_timerfd_only_wakeup();
-	test_deadline_wakeup_without_rtc_event();
+	alarmd_run_tests();
 	cleanup_test_dir("/tmp/alarmd-selftest");
 	check(access("/tmp/alarmd-selftest",F_OK)<0&&errno==ENOENT,
 		"selftest temp files are removed");

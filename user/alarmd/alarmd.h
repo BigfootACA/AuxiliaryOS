@@ -75,6 +75,7 @@ typedef struct alarmd_service{
 	int64_t rtc_deadline;
 	int64_t rtc_hw_deadline;
 	int64_t rtc_software_deadline;
+	int64_t rtc_horizon_wake_deadline;
 	int64_t rtc_due_deadline;
 	int64_t rtc_offset;
 	bool rtc_offset_valid;
@@ -85,6 +86,7 @@ typedef struct alarmd_service{
 	int64_t rtc_range_max_sec;
 	uint32_t rtc_horizon_sec;
 	const char*state_path;
+	bool storage_error;
 	uint64_t next_id;
 	uint64_t sequence;
 	bool running;

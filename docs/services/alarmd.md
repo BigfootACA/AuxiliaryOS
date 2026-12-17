@@ -19,14 +19,18 @@ Alarmd does not wait for `/kernel/rtc`, because that bus root always exists.
 Boards without RTC alarm support start the unit, log one
 `no RTC alarm support` line, and exit 0, leaving the unit stopped/success
 without a restart. The unit has a 30 second start timeout and 10 second stop
-timeout, and restarts a failed daemon after 2 seconds without a retry limit.
+timeout, and retries a failed daemon five times in one hour with a 30 second
+delay; a persistent failure then remains explicitly failed without a respawn
+loop.
+A missing, read-only, or non-ext `/data` volume is a storage failure and
+returns a failed unit result; it is not reported as missing RTC support.
 
 Transient RTC errors, including `IPCBUS_MSG_LOST`, `IPCBUS_MSG_HANGUP`, and
 failed RTC reads or writes, are retried with exponential backoff from 100 ms
 to 30 seconds and the backend is rebuilt instead of terminating the daemon.
 Repeated occurrences of the same error are logged once until a success resets
-the backoff. Permanent RTC errors (`EOPNOTSUPP`, `EPERM`, `EACCES`, `EINVAL`,
-`ERANGE`, `ENOSYS`) switch the daemon to its userspace timer so queued alarms
+the backoff. Permanent RTC capability errors (`EOPNOTSUPP`, `EPERM`, `EACCES`,
+`ENOSYS`) switch the daemon to its userspace timer so queued alarms
 continue to fire without further hardware retries. Fatal state failures other
 than `ENOSPC` still exit so the manager can restart the service. An `ENOSPC`
 commit during delivery keeps the daemon running, backs off, and does not send
@@ -58,8 +62,10 @@ alarm, with 0 meaning no relative horizon limit. Day-of-month-only alarms
 deadlines are aligned up to the RTC granularity for hardware programming. Set
 rejects deadlines outside the absolute RTC range with `ERANGE`; alarms within
 that range but outside the horizon use the userspace timer without
-programming the RTC. After programming the RTC, alarmd reads the RTC time
-again and fires immediately if the hardware deadline has already been reached.
+programming the RTC. Alarmd wakes once at the horizon boundary and then
+programs the deadline into the RTC. After programming the RTC, alarmd reads
+the RTC time again and fires immediately if the hardware deadline has already
+been reached.
 An `AlarmEvents` event is delivered only after the RTC time reaches the armed
 hardware deadline.
 
@@ -84,4 +90,8 @@ delivery path.
 The Events channel does not acknowledge delivery: with no subscriber an event
 is currently treated as delivered. Keeping missed alarms until an explicit
 acknowledgement must be added before autosleep policy depends on this
-interface.
+interface. Boot-time expired alarms with no subscriber are sent after the
+channel is created and then removed, so they are dropped when nobody is
+listening; durable missed-alarm retention and acknowledgement remain a
+follow-up before autosleep uses this interface. Subscribers must deduplicate
+at-least-once Events by their alarm `id`.

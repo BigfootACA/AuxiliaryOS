@@ -31,7 +31,9 @@ Alarmd is the single owner of the RTC alarm. Until autosleep policy is routed
 through `/system/alarm` in a follow-up, the low-level RTC `SetAlarm` path is
 only a kernel test facility; new userspace policy must not program the RTC
 directly. The current `/system/alarm` Events channel has no acknowledgement,
-so missed-alarm state must be added before autosleep relies on it. Without an
+so missed-alarm state must be added before autosleep relies on it. Boot-time
+expired alarms with no subscriber are dropped after their unacknowledged
+event is treated as delivered. Without an
 armed alarm, autosleep waits awake. After the last hold is released, the
 worker checks the wake epoch, freezes tasks, parks the secondary CPUs and
 checks eligibility again. A confirmed RTC IRQ records the wake and keeps a

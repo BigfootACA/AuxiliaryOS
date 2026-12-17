@@ -24,7 +24,7 @@ int alarmd_main(int argc,char**argv){
 	r=alarmd_service_init(&service,&(alarmd_service_config){.path=path,.state_path=state_path});
 	if(r){fprintf(stderr,"alarmd: %s\n",strerror(r));return 1;}
 	if((r=alarmd_service_open_rtc(&service,rtc_path))){
-		if(r==ENODEV||r==EOPNOTSUPP){
+		if(!service.storage_error&&(r==ENODEV||r==EOPNOTSUPP)){
 			fprintf(stderr,"alarmd: no RTC alarm support: %s\n",strerror(r));
 			(void)alarmd_service_ready();
 			r=0;
