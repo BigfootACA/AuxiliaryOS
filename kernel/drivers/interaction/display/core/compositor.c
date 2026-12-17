@@ -294,9 +294,41 @@ static void compositor_blend_row_direct(
 	}
 }
 
+#define COMPOSITOR_ROUND_STRIPS 8U
+
+static uint64_t compositor_isqrt(uint64_t n){
+	uint64_t x=n,y=(x+1U)>>1;
+	while(y<x){
+		x=y;
+		y=(x+n/x)>>1;
+	}
+	return x;
+}
+
+static uint64_t compositor_corner_inset(uint64_t radius,uint64_t edge_dist){
+	uint64_t rad2,dy,dy2,dx2;
+	if(!radius||edge_dist>=radius)return 0;
+	rad2=4U*radius*radius;
+	dy=2U*radius-2U*edge_dist-1U;
+	dy2=dy*dy;
+	dx2=rad2>dy2?compositor_isqrt(rad2-dy2):0;
+	return 2U*radius>dx2?(2U*radius-dx2)/2U:0;
+}
+
+static bool compositor_clip_i64_area(
+	const area*sub,int64_t x0,int64_t y0,int64_t x1,int64_t y1,area*out
+){
+	if(x1<=x0||y1<=y0||x1<=0||y1<=0)return false;
+	out->s.x=x0>0?MAX(sub->s.x,(uint64_t)x0):sub->s.x;
+	out->s.y=y0>0?MAX(sub->s.y,(uint64_t)y0):sub->s.y;
+	out->d.x=MIN(sub->d.x,(uint64_t)x1);
+	out->d.y=MIN(sub->d.y,(uint64_t)y1);
+	return out->s.x<out->d.x&&out->s.y<out->d.y;
+}
+
 /*
- * The area a layer can be relied on to cover. Rounded bottom corners make the
- * last rows partly transparent, so they are not claimed as covering.
+ * The area a layer can be relied on to cover. Rounded corners make the
+ * corner rows partly transparent, so they are not claimed as covering.
  */
 static bool compositor_layer_cover(
 	const screen*output,const display_layer_view*layer,const area*clip,area*cover
@@ -306,7 +338,16 @@ static bool compositor_layer_cover(
 	if(!compositor_layer_dest(output,layer,clip,cover))return false;
 	if(compositor_geometry_normalized(layer,&geometry))
 		return false;
-	if(compositor_geometry_scaled(&geometry))return false;
+	if(compositor_geometry_scaled(&geometry)){
+		uint64_t radius=MIN((uint64_t)layer->info.state.corner_radius,
+			MIN(geometry.destination_width,geometry.destination_height)/2U);
+		int64_t top_edge=layer->info.state.y+(int64_t)radius;
+		int64_t bot_edge=layer->info.state.y+(int64_t)(geometry.destination_height-radius);
+		if(bot_edge<=0)return false;
+		if(top_edge>0&&(uint64_t)top_edge>cover->s.y)cover->s.y=(uint64_t)top_edge;
+		if((uint64_t)bot_edge<cover->d.y)cover->d.y=(uint64_t)bot_edge;
+		return cover->s.y<cover->d.y&&cover->s.x<cover->d.x;
+	}
 	if(!layer->info.state.corner_radius)return true;
 	strip=layer->info.state.corner_radius;
 	bottom=(uint64_t)layer->info.state.y+geometry.destination_height;
@@ -331,6 +372,30 @@ static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const
 		if(source->format!=FORMAT_BGRA8888||destination->format!=FORMAT_BGRA8888)
 			return false;
 		if(!geometry.destination_width||!geometry.destination_height)return false;
+		if(copy&&layer->info.state.opacity==255U&&
+			source->format==destination->format&&
+			w==geometry.destination_width&&h>=16U){
+			uint64_t sub_sy0=geometry.source_y+
+				(sy*geometry.source_height)/geometry.destination_height;
+			uint64_t sub_sy1=geometry.source_y+
+				((sy+h)*geometry.source_height)/geometry.destination_height;
+			if(sub_sy1>geometry.source_y+geometry.source_height)
+				sub_sy1=geometry.source_y+geometry.source_height;
+			if(sub_sy1>sub_sy0){
+				*op=(gfx2d_op){
+					.src=source,
+					.dst=destination,
+					.cmd={
+						.op=GFX2D_SCALE,
+						.from={geometry.source_x,(uint32_t)sub_sy0,
+							geometry.source_width,(uint32_t)(sub_sy1-sub_sy0)},
+						.to={(uint32_t)dx,(uint32_t)dy,(uint32_t)w,(uint32_t)h},
+						.alpha=255U,
+					},
+				};
+				return true;
+			}
+		}
 		mx=((int64_t)geometry.source_width<<16)/(int64_t)geometry.destination_width;
 		my=((int64_t)geometry.source_height<<16)/(int64_t)geometry.destination_height;
 		tx=((int64_t)geometry.source_x<<16)-layer->info.state.x*mx;
@@ -338,7 +403,7 @@ static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const
 		if(mx<INT32_MIN||mx>INT32_MAX||my<INT32_MIN||my>INT32_MAX||
 			tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX)
 			return false;
-		if((layer->info.state.opaque&&!layer->info.state.corner_radius)||
+		if(layer->info.state.opaque||
 			!compositor_format_has_alpha(source->format))flags=0U;
 		*op=(gfx2d_op){
 			.src=source,
@@ -422,7 +487,7 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 	if(!destination)destination=&local_destination;
 	if(release)*release=0;
 	if(count>(GFX2D_MAX_OPS-1U)/2U||output->width>UINT32_MAX||output->height>UINT32_MAX)return ENOTSUP;
-	ops_cap=MIN((size_t)GFX2D_MAX_OPS,count*8U+1U);
+	ops_cap=MIN((size_t)GFX2D_MAX_OPS,count*(COMPOSITOR_ROUND_STRIPS*2U+2U)+1U);
 	ops=calloc(ops_cap,sizeof(*ops));
 	if(!ops)return ENOMEM;
 	if(count&&!(source=calloc(count,sizeof(*source)))){r=ENOMEM;goto out;}
@@ -462,16 +527,59 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 				gfx_bo_alias(layer->bo,destination))goto out;
 			bo=layer->bo;
 		}
-		size_t max_new=vis_count*(!scaled&&opaque&&layer->info.state.corner_radius?2U:1U);
+		uint64_t scaled_radius=0;
+		size_t per_vis=1U;
+		if(scaled&&layer->info.state.corner_radius){
+			scaled_radius=MIN((uint64_t)layer->info.state.corner_radius,
+				MIN(geometry.destination_width,geometry.destination_height)/2U);
+			if(scaled_radius)per_vis=COMPOSITOR_ROUND_STRIPS*2U+1U;
+		}else if(!scaled&&opaque&&layer->info.state.corner_radius){
+			per_vis=2U;
+		}
+		size_t max_new=vis_count*per_vis;
 		if(used+max_new>ops_cap){
 			vis[0]=dest;
 			vis_count=1;
-			max_new=!scaled&&opaque&&layer->info.state.corner_radius?2U:1U;
+			max_new=per_vis;
 			if(used+max_new>ops_cap)goto out;
 		}
 		for(size_t v=0;v<vis_count;v++){
 			area sub=vis[v];
-			if(!scaled&&opaque&&layer->info.state.corner_radius){
+			if(scaled&&scaled_radius){
+				int64_t lx=layer->info.state.x,ly=layer->info.state.y;
+				int64_t dw=(int64_t)geometry.destination_width;
+				int64_t dh=(int64_t)geometry.destination_height;
+				uint64_t strips=MIN(scaled_radius,(uint64_t)COMPOSITOR_ROUND_STRIPS);
+				area part;
+				for(uint64_t s=0;s<strips;s++){
+					int64_t y0=ly+(int64_t)((s*scaled_radius)/strips);
+					int64_t y1=ly+(int64_t)(((s+1U)*scaled_radius)/strips);
+					uint64_t mid=(uint64_t)(((y0+y1)/2)-ly);
+					int64_t inset=(int64_t)compositor_corner_inset(scaled_radius,mid);
+					if(!compositor_clip_i64_area(&sub,lx+inset,y0,lx+dw-inset,y1,&part))
+						continue;
+					if(!compositor_gfx_op(output,layer,&part,bo,destination,false,&ops[used]))
+						goto out;
+					used++;
+				}
+				if(compositor_clip_i64_area(&sub,lx,ly+(int64_t)scaled_radius,
+					lx+dw,ly+dh-(int64_t)scaled_radius,&part)){
+					if(!compositor_gfx_op(output,layer,&part,bo,destination,opaque,&ops[used]))
+						goto out;
+					used++;
+				}
+				for(uint64_t s=0;s<strips;s++){
+					int64_t y0=ly+dh-(int64_t)scaled_radius+(int64_t)((s*scaled_radius)/strips);
+					int64_t y1=ly+dh-(int64_t)scaled_radius+(int64_t)(((s+1U)*scaled_radius)/strips);
+					uint64_t mid=(uint64_t)((ly+dh-1)-((y0+y1)/2));
+					int64_t inset=(int64_t)compositor_corner_inset(scaled_radius,mid);
+					if(!compositor_clip_i64_area(&sub,lx+inset,y0,lx+dw-inset,y1,&part))
+						continue;
+					if(!compositor_gfx_op(output,layer,&part,bo,destination,false,&ops[used]))
+						goto out;
+					used++;
+				}
+			}else if(!scaled&&opaque&&layer->info.state.corner_radius){
 				uint64_t edge;
 				area body=sub,strip=sub;
 				edge=(uint64_t)layer->info.state.y+geometry.destination_height;
@@ -632,20 +740,32 @@ static int compositor_blend_scaled(
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes||width>SIZE_MAX/source_bytes))RET(ENOTSUP);
 	if(!(row_buf=malloc((size_t)width*source_bytes)))RET(ENOMEM);
-	has_alpha=(!layer->info.state.opaque||layer->info.state.corner_radius)&&
+	uint64_t radius=MIN((uint64_t)layer->info.state.corner_radius,
+		MIN(geometry->destination_width,geometry->destination_height)/2U);
+	has_alpha=!layer->info.state.opaque&&
 		compositor_format_has_alpha(layer->info.format);
 	for(uint64_t row=0;row<height;row++){
+		uint64_t ly=rel_y+row;
+		uint64_t inset=0,lx0,lx1,col_start,col_end;
+		if(radius&&ly<radius)inset=compositor_corner_inset(radius,ly);
+		else if(radius&&ly>=geometry->destination_height-radius)
+			inset=compositor_corner_inset(radius,geometry->destination_height-1U-ly);
+		lx0=inset;
+		lx1=geometry->destination_width-inset;
+		if(lx0>=lx1||rel_x+width<=lx0||rel_x>=lx1)continue;
+		col_start=lx0>rel_x?lx0-rel_x:0;
+		col_end=MIN(width,lx1-rel_x);
 		uint64_t sy=geometry->source_y+
-			((rel_y+row)*geometry->source_height)/geometry->destination_height;
+			(ly*geometry->source_height)/geometry->destination_height;
 		const uint8_t*src_row=(const uint8_t*)layer->buffer+sy*layer->info.stride;
 		uint8_t*dst_row=(uint8_t*)output->buffer+(dest_y+row)*output->stride+dest_x*output_bytes;
-		for(uint64_t col=0;col<width;col++){
+		for(uint64_t col=col_start;col<col_end;col++){
 			uint64_t sx=geometry->source_x+
 				((rel_x+col)*geometry->source_width)/geometry->destination_width;
 			memcpy(row_buf+(size_t)col*source_bytes,src_row+sx*source_bytes,source_bytes);
 		}
-		for(uint64_t col=0;col<width;col+=COMPOSITOR_CHUNK_PIXELS){
-			size_t count=(size_t)MIN(width-col,(uint64_t)COMPOSITOR_CHUNK_PIXELS);
+		for(uint64_t col=col_start;col<col_end;col+=COMPOSITOR_CHUNK_PIXELS){
+			size_t count=(size_t)MIN(col_end-col,(uint64_t)COMPOSITOR_CHUNK_PIXELS);
 			r=color_convert(count,1,layer->info.format,row_buf+col*source_bytes,
 				FORMAT_ARGB8888,source,NULL);
 			if(r)goto out;

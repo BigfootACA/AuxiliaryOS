@@ -718,8 +718,8 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	}
 	if(!strcmp(action,"move")){
 		uint32_t opacity=UINT8_MAX;
-		uint32_t dst_w=0,dst_h=0;
-		bool have_opacity=false,have_scale=false;
+		uint32_t dst_w=0,dst_h=0,radius=0;
+		bool have_opacity=false,have_scale=false,have_radius=false;
 		if((r=window_arg_require(window_arg_int(request,"x",&x)))||
 			(r=window_arg_require(window_arg_int(request,"y",&y)))||
 			(r=window_manager_flag(request,"defer",&flag)))return r;
@@ -733,8 +733,11 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			if((r=window_arg_require(window_arg_u32(request,"height",&dst_h))))return r;
 			have_scale=true;
 		}else if(r!=ENOENT)return r;
-		if(have_opacity||have_scale)
-			return window_transform(target->win,x,y,dst_w,dst_h,(uint8_t)opacity,flag);
+		r=window_arg_u32(request,"radius",&radius);
+		if(!r)have_radius=true;
+		else if(r!=ENOENT)return r;
+		if(have_opacity||have_scale||have_radius)
+			return window_transform(target->win,x,y,dst_w,dst_h,(uint8_t)opacity,radius,flag);
 		/*
 		 * Hold this move's damage back so the paired move of a framed
 		 * window composes both rectangles at once.

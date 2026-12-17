@@ -1020,7 +1020,7 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 
 int window_transform(
 	window*win,int64_t x,int64_t y,uint32_t width,uint32_t height,
-	uint8_t opacity,bool defer
+	uint8_t opacity,uint32_t corner_radius,bool defer
 ){
 	int r;
 	unsigned spins=0;
@@ -1039,6 +1039,9 @@ int window_transform(
 			if(!r){
 				display_layer_geometry geo={0};
 				bool opaque=opacity==255&&!win->input_ignore;
+				uint32_t radius=corner_radius?:(uint32_t)window_surface_corner_radius(
+					info.width,info.height,win->border_width,info.format
+				);
 				state=info.state;
 				if(width&&height&&(width!=info.width||height!=info.height)){
 					geo=(display_layer_geometry){
@@ -1050,12 +1053,14 @@ int window_transform(
 				}
 				changed=state.x!=x||state.y!=y||
 					state.opacity!=opacity||state.opaque!=opaque||
+					state.corner_radius!=radius||
 					memcmp(&state.geometry,&geo,sizeof(geo))!=0;
 				if(changed){
 					state.x=x;
 					state.y=y;
 					state.opacity=opacity;
 					state.opaque=opaque;
+					state.corner_radius=radius;
 					state.geometry=geo;
 					r=display_layer_set_state(win->layer,&state);
 				}
@@ -1074,7 +1079,7 @@ int window_transform(
 }
 
 int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer){
-	return window_transform(win,x,y,0,0,opacity,defer);
+	return window_transform(win,x,y,0,0,opacity,0,defer);
 }
 
 int window_set_cursor(window*win,bool cursor){
