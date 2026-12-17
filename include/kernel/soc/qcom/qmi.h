@@ -11,6 +11,9 @@
 #define QMI_RESPONSE 2
 #define QMI_INDICATION 4
 #define QMI_COMMON_TLV_TYPE 0
+#define QMI_SERVICE_ID_RMTFS 14U
+#define QMI_SERVICE_ID_SERVREG_LOC 0x40U
+#define QMI_SERVICE_ID_SERVREG_NOTIF 0x42U
 #define QMI_SERVICE_ID_WLFW 0x45
 #define QMI_RESULT_SUCCESS_V01 0
 #define QMI_RESULT_FAILURE_V01 1
@@ -86,6 +89,10 @@ typedef struct qmi_txn{
 }qmi_txn;
 
 typedef void(*qmi_indication_fn)(void*priv,unsigned msg_id,const void*data,size_t len);
+typedef void(*qmi_request_fn)(
+	qmi_handle*qmi,const qrtr_address*source,uint16_t txn_id,
+	unsigned msg_id,const void*data,size_t len,void*priv
+);
 
 /* One caller serializes lifecycle, transactions and poll; QRTR RX only queues.
  * Indication data is borrowed and valid only during its callback. Response
@@ -106,5 +113,11 @@ extern void qmi_txn_cancel(qmi_txn*txn);
 extern int qmi_txn_result(const qmi_txn*txn);
 /* Delivers indications and completes responses/timeouts; does not block. */
 extern int qmi_handle_poll(qmi_handle*qmi,uint64_t now);
+extern int qmi_handle_set_request_handler(qmi_handle*qmi,qmi_request_fn handler,void*priv);
+extern int qmi_add_server(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance);
+extern int qmi_send_response(
+	qmi_handle*qmi,const qrtr_address*dest,uint16_t txn_id,unsigned msg_id,
+	size_t max_len,const qmi_elem_info*ei,const void*response
+);
 
 #endif

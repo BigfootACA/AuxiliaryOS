@@ -4,6 +4,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/soc/qcom/qmi.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 
 #define QMI_MAX_PENDING 32U
@@ -16,12 +17,38 @@ struct qmi_handle{
 	struct sk_buff_head rx;
 	qmi_txn*pending;
 	qmi_indication_fn indication;
+	qmi_request_fn request_handler;
 	void*priv;
+	void*request_priv;
+	workqueue*server_wq;
+	work_struct server_work;
 	size_t max_msg_len;
 	unsigned next_id,count;
 	int rx_error;
 	bool connected;
+	bool server_mode;
 };
+
+static void qmi_server_dispatch(work_struct*work){
+	qmi_handle*qmi=container_of(work,qmi_handle,server_work);
+	struct sk_buff*skb;
+	while((skb=skb_dequeue(&qmi->rx))){
+		qmi_header hdr;
+		qrtr_address source;
+		memcpy(&hdr,skb->data,sizeof(hdr));
+		memcpy(&source,skb->cb,sizeof(source));
+		if(hdr.type==QMI_REQUEST&&
+			le16toh(hdr.msg_len)==skb->len-sizeof(hdr)&&
+			qmi->request_handler){
+			qmi->request_handler(
+				qmi,&source,le16toh(hdr.txn_id),
+				le16toh(hdr.msg_id),skb->data,skb->len,
+				qmi->request_priv
+			);
+		}
+		kfree_skb(skb);
+	}
+}
 
 static void qmi_receive(void*priv,const qrtr_address*source,const void*data,size_t len){
 	qmi_handle*qmi=priv;
@@ -33,13 +60,19 @@ static void qmi_receive(void*priv,const qrtr_address*source,const void*data,size
 			memcpy(skb->cb,source,sizeof(*source));
 		}
 	}
+	bool schedule_server=false;
 	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
 	if(qmi->connected&&source->node==qmi->service.address.node&&source->port==qmi->service.address.port){
 		if(!skb)qmi->rx_error=len>qmi->max_msg_len?EMSGSIZE:len<sizeof(qmi_header)?EBADMSG:ENOMEM;
 		else if(qmi->rx.qlen==QMI_MAX_RX)qmi->rx_error=ENOBUFS;
 		else{__skb_queue_tail(&qmi->rx,skb);skb=NULL;}
+	}else if(qmi->server_mode&&skb&&qmi->rx.qlen<QMI_MAX_RX){
+		__skb_queue_tail(&qmi->rx,skb);
+		skb=NULL;
+		schedule_server=true;
 	}
 	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);
+	if(schedule_server&&qmi->server_wq)queue_work(qmi->server_wq,&qmi->server_work);
 	kfree_skb(skb);
 }
 
@@ -85,8 +118,45 @@ void qmi_handle_release(qmi_handle*qmi){
 	if(!qmi)return;
 	qmi_disconnect(qmi,ENOTCONN);
 	qrtr_client_close(qmi->client);
+	if(qmi->server_wq){
+		flush_workqueue(qmi->server_wq);
+		destroy_workqueue(qmi->server_wq);
+	}
 	skb_queue_purge(&qmi->rx);
 	free(qmi);
+}
+
+int qmi_handle_set_request_handler(qmi_handle*qmi,qmi_request_fn handler,void*priv){
+	if(!qmi||!handler)return EINVAL;
+	if(qmi->connected||qmi->server_mode)return EBUSY;
+	qmi->server_wq=alloc_ordered_workqueue("qmi-server",0);
+	if(!qmi->server_wq)return ENOMEM;
+	INIT_WORK(&qmi->server_work,qmi_server_dispatch);
+	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
+	qmi->request_handler=handler;
+	qmi->request_priv=priv;
+	qmi->server_mode=true;
+	spinlock_unlock_irqrestore(&qmi->rx.lock,flags);
+	return 0;
+}
+
+int qmi_add_server(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance){
+	if(!qmi||!service||!qmi->server_mode)return EINVAL;
+	return qrtr_server_publish(qmi->client,service,version,instance);
+}
+
+int qmi_send_response(
+	qmi_handle*qmi,const qrtr_address*dest,uint16_t txn_id,unsigned msg_id,
+	size_t max_len,const qmi_elem_info*ei,const void*response
+){
+	void*msg=NULL;
+	size_t len=max_len;
+	int r;
+	if(!qmi||!dest||max_len>qmi->max_msg_len-sizeof(qmi_header))return EINVAL;
+	if((r=qmi_encode_message(&msg,QMI_RESPONSE,msg_id,&len,txn_id,ei,response)))return r;
+	r=qrtr_send(qmi->client,dest,msg,len);
+	free(msg);
+	return r;
 }
 
 static int qmi_find_service(uint32_t id,uint32_t version,uint32_t instance,uint32_t node,qrtr_service*out){
