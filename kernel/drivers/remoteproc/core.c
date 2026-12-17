@@ -784,6 +784,22 @@ int remoteproc_shutdown(remoteproc*rproc){
 	return r;
 }
 
+static int remoteproc_failed_handoff_locked(remoteproc*rproc){
+	int r;
+	if(!rproc->ops->holds_resources||!rproc->ops->holds_resources(rproc))return 0;
+	if((r=rproc->ops->stop(rproc))!=0){
+		dev_error(
+			rproc->dev,
+			"remoteproc %s failed handoff cleanup failed: %s",
+			rproc->name,strerror(r)
+		);
+		return r;
+	}
+	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
+	dev_info(rproc->dev,"remote processor %s released failed boot resources for the handoff",rproc->name);
+	return 0;
+}
+
 static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	remoteproc*rproc=container_of(hook,remoteproc,handoff);
 	remoteproc_state state;
@@ -791,6 +807,11 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	rproc->handoff_resume=false;
 	state=remoteproc_get_state(rproc);
+	if(state==REMOTEPROC_FAILED){
+		r=remoteproc_failed_handoff_locked(rproc);
+		mutex_unlock(&rproc->operation_lock);
+		return r;
+	}
 	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_LOADING){
 		mutex_unlock(&rproc->operation_lock);
 		return 0;

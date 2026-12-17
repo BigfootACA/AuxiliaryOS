@@ -208,6 +208,78 @@ static void test_remoteproc_handoff_refs(unsigned*passed,unsigned*failed){
 	#undef handoff_check
 }
 
+static unsigned handoff_stop_count;
+static bool handoff_load_holds,handoff_held;
+
+static int handoff_load(remoteproc*rproc,const firmware*fw){
+	(void)rproc;(void)fw;
+	handoff_held=handoff_load_holds;
+	return 0;
+}
+
+static int handoff_start(remoteproc*rproc){
+	(void)rproc;
+	return EIO;
+}
+
+static int handoff_stop(remoteproc*rproc){
+	(void)rproc;
+	handoff_stop_count++;
+	handoff_held=false;
+	return 0;
+}
+
+static bool handoff_has_resources(remoteproc*rproc){
+	(void)rproc;
+	return handoff_held;
+}
+
+static const remoteproc_ops handoff_ops={
+	.request_firmware=request_test_firmware,
+	.load=handoff_load,.start=handoff_start,.stop=handoff_stop,
+	.holds_resources=handoff_has_resources,
+};
+
+static void test_remoteproc_failed_handoff(unsigned*passed,unsigned*failed){
+	device held_dev={0},empty_dev={0};
+	remoteproc held={0},empty={0};
+	bool held_ok=false,empty_ok=false;
+	int error;
+	#define handoff_result(c,s) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",s);}}while(0)
+	test_firmware_available=true;
+	handoff_stop_count=0,handoff_load_holds=true,handoff_held=false;
+	error=remoteproc_init(&held,&held_dev,"remoteproc-handoff-held",&handoff_ops,"unused.mdt",NULL,false);
+	if(!error)error=remoteproc_register(&held);
+	handoff_result(!error,"register a failed processor holding resources");
+	if(!error){
+		error=remoteproc_boot(&held);
+		handoff_result(error==EIO&&remoteproc_get_state(&held)==REMOTEPROC_FAILED&&handoff_held,
+			"a failed boot keeps resources the driver reports");
+		handoff_result(!held.handoff.offline(&held.handoff)&&!handoff_held&&handoff_stop_count==1U,
+			"handoff releases resources retained by a failed boot");
+		handoff_result(!held.handoff.offline(&held.handoff)&&handoff_stop_count==1U,
+			"handoff releases failed boot resources exactly once");
+		held_ok=!remoteproc_unregister(&held);
+		handoff_result(held_ok,"remove the held-resource handoff processor");
+	}
+	if(!held_ok&&held.registered)(void)remoteproc_unregister(&held);
+	handoff_stop_count=0,handoff_load_holds=false,handoff_held=true;
+	error=remoteproc_init(&empty,&empty_dev,"remoteproc-handoff-empty",&handoff_ops,"unused.mdt",NULL,false);
+	if(!error)error=remoteproc_register(&empty);
+	handoff_result(!error,"register a failed processor holding nothing");
+	if(!error){
+		error=remoteproc_boot(&empty);
+		handoff_result(error==EIO&&remoteproc_get_state(&empty)==REMOTEPROC_FAILED&&!handoff_held,
+			"a failed boot reports no retained resources");
+		handoff_result(!empty.handoff.offline(&empty.handoff)&&handoff_stop_count==0U,
+			"handoff does not stop a failed processor holding nothing");
+		empty_ok=!remoteproc_unregister(&empty);
+		handoff_result(empty_ok,"remove the empty-resource handoff processor");
+	}
+	if(!empty_ok&&empty.registered)(void)remoteproc_unregister(&empty);
+	#undef handoff_result
+}
+
 struct firmware_errors{
 	const char*name;
 	unsigned missing;
@@ -685,6 +757,7 @@ static int remoteproc_reference_selftest(void){
 			check(!remoteproc_unregister(&rproc),"remove the at-sign identity");
 		}
 	}
+	test_remoteproc_failed_handoff(&passed,&failed);
 	test_remoteproc_handoff_refs(&passed,&failed);
 	log_info("Remoteproc reference self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
