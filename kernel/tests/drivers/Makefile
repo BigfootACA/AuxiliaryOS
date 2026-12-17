@@ -133,6 +133,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pas-votes-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pas-previous-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pas-handoff-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pas-kept-selftest.c.o
 ifeq ($(CONFIG_QCOM_FASTRPC),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-fastrpc-selftest.c.o
 endif
