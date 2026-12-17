@@ -42,6 +42,8 @@ REGISTER_COLOR_CONVERTOR(bgr888_to_rgb888){
 
 static int conv_32_swap(color_convertor_ctx*ctx){
 	size_t ta=1,tp=0,fa=1,fp=0;
+	bool set_alpha = false;
+	uint8_t alpha = 0;
 	if(unlikely(!ctx||!ctx->conv))RET(EINVAL);
 	if(unlikely(color_format_bits(ctx->conv->from)!=32))RET(EINVAL);
 	if(unlikely(color_format_bits(ctx->conv->to)!=32))RET(EINVAL);
@@ -50,11 +52,15 @@ static int conv_32_swap(color_convertor_ctx*ctx){
 	if(ctx->conv->to==FORMAT_RGBA8888)ta=0,tp=3;
 	if(ctx->conv->from==FORMAT_BGRA8888)fa=0,fp=3;
 	if(ctx->conv->from==FORMAT_RGBA8888)fa=0,fp=3;
+	if (ctx->arg && ctx->arg->add_alpha)
+		set_alpha = true, alpha = ctx->arg->alpha;
 	for(size_t i=0;i<ctx->width*ctx->height;i++){
-		dst[ta+0]=src[fa+2];
-		dst[ta+1]=src[fa+1];
-		dst[ta+2]=src[fa+0];
-		dst[tp]=src[fp];
+		uint8_t c0 = src[fa + 2], c1 = src[fa + 1], c2 = src[fa + 0];
+		uint8_t ca = set_alpha ? alpha : src[fp];
+		dst[ta + 0] = c0;
+		dst[ta + 1] = c1;
+		dst[ta + 2] = c2;
+		dst[tp] = ca;
 		dst+=4,src+=4;
 	}
 	RET(0);

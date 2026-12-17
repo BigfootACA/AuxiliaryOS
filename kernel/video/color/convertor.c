@@ -14,16 +14,29 @@
 #include<list.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include <kernel/core/spinlock.h>
 #include<kernel/video/color.h>
+
+#define COLOR_CONVERTOR_MAX 128U
+
+struct color_convertor_slot {
+	color_convertor *conv;
+	uint64_t priority;
+};
 
 static color_format mid_fmts[]={
 	FORMAT_ARGB8888,
 };
 
-static list_ext*color_convertors=NULL;
+static struct color_convertor_slot color_slots[COLOR_CONVERTOR_MAX];
+static size_t color_slot_count;
+static bool color_initialized;
+static spinlock color_lock = spinlock_initiator;
 
 void color_convertor_reset(void){
-	color_convertors=NULL;
+	color_slot_count = 0;
+	color_initialized = false;
+	spinlock_init(&color_lock);
 }
 
 struct packed_layout{
@@ -187,35 +200,177 @@ static int packed_convert(color_convertor_ctx*ctx){
 	RET(0);
 }
 
-static color_convertor packed_convertor={
-	.from=FORMAT_NONE,
-	.to=FORMAT_NONE,
-	.priority=UINT64_MAX,
-	.func=packed_convert,
+static color_convertor packed_convertor = {
+	.name = "packed",
+	.from = FORMAT_NONE,
+	.to = FORMAT_NONE,
+	.priority = UINT64_MAX,
+	.flags = COLOR_CONVERTOR_FLAG_SCALAR,
+	.func = packed_convert,
 };
 
-void color_convertor_init(void){
-	if(color_convertors)return;
+static void color_slots_sort_locked(void)
+{
+	for (size_t i = 1; i < color_slot_count; i++) {
+		struct color_convertor_slot key = color_slots[i];
+		size_t j = i;
+		while (j > 0 && color_slots[j - 1].priority > key.priority) {
+			color_slots[j] = color_slots[j - 1];
+			j--;
+		}
+		color_slots[j] = key;
+	}
+}
+
+static int color_convertor_register_locked(color_convertor *conv)
+{
+	if (unlikely(!conv || !conv->func))
+		RET(EINVAL);
+	if (conv->from != FORMAT_NONE && color_format_bits(conv->from) == 0)
+		RET(EINVAL);
+	if (conv->to != FORMAT_NONE && color_format_bits(conv->to) == 0)
+		RET(EINVAL);
+	for (size_t i = 0; i < color_slot_count; i++)
+		if (color_slots[i].conv == conv)
+			return 0;
+	if (unlikely(color_slot_count >= COLOR_CONVERTOR_MAX))
+		RET(ENOSPC);
+	color_slots[color_slot_count++] = (struct color_convertor_slot){
+		.conv = conv,
+		.priority = conv->priority,
+	};
+	color_slots_sort_locked();
+	return 0;
+}
+
+static void color_convertor_init_locked(void)
+{
+	if (color_initialized)
+		return;
+	color_initialized = true;
 	FOREACH_INITDATA(INITDATA_COLOR_CONVERTOR,i)
-		color_convertor_register(i.data->value);
+	(void)color_convertor_register_locked(i.data->value);
+}
+
+void color_convertor_init(void)
+{
+	uintn_t flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	spinlock_unlock_irqrestore(&color_lock, flags);
 }
 
 int color_convertor_register(color_convertor*conv){
+	uintn_t flags;
+	int r;
 	if(unlikely(!conv||!conv->func))RET(EINVAL);
 	if(conv->from!=FORMAT_NONE&&color_format_bits(conv->from)==0)RET(EINVAL);
 	if(conv->to!=FORMAT_NONE&&color_format_bits(conv->to)==0)RET(EINVAL);
-	return list_obj_add_new(&color_convertors,conv);
+	flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	r = color_convertor_register_locked(conv);
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	return r;
 }
 
-int color_convertor_call(
-	color_convertor*conv,
-	size_t w,size_t h,
-	color_format from_fmt,
-	const void*from_buff,
-	color_format to_fmt,
-	void*to_buff,
-	color_convertor_arg*arg
-){
+int color_convertor_set_priority(const color_convertor *conv, uint64_t priority)
+{
+	uintn_t flags;
+	int r = ENOENT;
+	if (unlikely(!conv))
+		RET(EINVAL);
+	flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	for (size_t i = 0; i < color_slot_count; i++) {
+		if (color_slots[i].conv != conv)
+			continue;
+		color_slots[i].priority = priority;
+		color_slots_sort_locked();
+		r = 0;
+		break;
+	}
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	return r;
+}
+
+int color_convertor_get_priority(const color_convertor *conv,
+				 uint64_t *priority)
+{
+	uintn_t flags;
+	int r = ENOENT;
+	if (unlikely(!conv || !priority))
+		RET(EINVAL);
+	flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	for (size_t i = 0; i < color_slot_count; i++) {
+		if (color_slots[i].conv != conv)
+			continue;
+		*priority = color_slots[i].priority;
+		r = 0;
+		break;
+	}
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	return r;
+}
+
+size_t color_convertor_list(color_convertor **out, uint64_t *priorities,
+			    size_t max_count)
+{
+	uintn_t flags;
+	size_t n;
+	flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	n = color_slot_count;
+	if (out || priorities) {
+		size_t copy = MIN(n, max_count);
+		for (size_t i = 0; i < copy; i++) {
+			if (out)
+				out[i] = color_slots[i].conv;
+			if (priorities)
+				priorities[i] = color_slots[i].priority;
+		}
+	}
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	return n;
+}
+
+static bool color_convertor_match(color_convertor *v, color_format from_fmt,
+				  color_format to_fmt)
+{
+	if (unlikely(!v || !v->func))
+		return false;
+	if (v->from != FORMAT_NONE && from_fmt != v->from)
+		return false;
+	if (v->to != FORMAT_NONE && to_fmt != v->to)
+		return false;
+	if (v->is_accept && !v->is_accept(v, from_fmt, to_fmt))
+		return false;
+	return true;
+}
+
+static size_t color_convertor_collect(color_format from_fmt,
+				      color_format to_fmt,
+				      color_convertor **out, size_t max_count,
+				      const color_convertor *skip)
+{
+	uintn_t flags;
+	size_t count = 0;
+	flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	for (size_t i = 0; i < color_slot_count && count < max_count; i++) {
+		color_convertor *v = color_slots[i].conv;
+		if (v == skip || !color_convertor_match(v, from_fmt, to_fmt))
+			continue;
+		out[count++] = v;
+	}
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	return count;
+}
+
+int color_convertor_call_direct(color_convertor *conv, size_t w, size_t h,
+				color_format from_fmt, const void *from_buff,
+				color_format to_fmt, void *to_buff,
+				color_convertor_arg *arg)
+{
 	color_convertor_ctx ctx;
 	bool invalid_size;
 	if(unlikely(!conv||!conv->func||w<=0||h<=0))RET(EINVAL);
@@ -230,25 +385,73 @@ int color_convertor_call(
 	return conv->func(&ctx);
 }
 
-color_convertor*color_convertor_get(color_format from_fmt,color_format to_fmt){
-	list_ext*l;
-	bool found=true;
-	color_convertor*conv;
-	uint64_t cur_prio,next_prio=0;
-	color_convertor_init();
-	while(found){
-		cur_prio=next_prio,next_prio=UINT64_MAX,found=false;
-		if((l=list_first_ext(color_convertors)))do{
-			LIST_DATA_DECLARE(v,l,color_convertor*);
-			if(unlikely(!v||!v->func))continue;
-			if(v->from!=FORMAT_NONE&&from_fmt!=v->from)continue;
-			if(v->to!=FORMAT_NONE&&to_fmt!=v->to)continue;
-			if(v->is_accept&&!v->is_accept(v,from_fmt,to_fmt))continue;
-			found=true;
-			if(v->priority==cur_prio)return v;
-			else next_prio=MIN(next_prio,v->priority);
-		}while((l=list_next_ext(l)));
+static int color_convert_fallback(size_t w, size_t h, color_format from_fmt,
+				  const void *from_buff, color_format to_fmt,
+				  void *to_buff, color_convertor_arg *arg,
+				  const color_convertor *skip)
+{
+	color_convertor *candidates[32];
+	size_t count = color_convertor_collect(from_fmt, to_fmt, candidates,
+					       ARRAYLEN(candidates), skip);
+	int r = ENOTSUP;
+	for (size_t i = 0; i < count; i++) {
+		r = color_convertor_call_direct(candidates[i], w, h, from_fmt,
+						from_buff, to_fmt, to_buff,
+						arg);
+		if (r != ENOTSUP && r != EBUSY)
+			return r;
+	}
+	if (skip != &packed_convertor &&
+	    packed_convert_accept(from_fmt, to_fmt)) {
+		return color_convertor_call_direct(&packed_convertor, w, h,
+						   from_fmt, from_buff, to_fmt,
+						   to_buff, arg);
+	}
+	for (size_t i = 0; i < ARRAYLEN(mid_fmts); i++) {
+		color_convertor *conv;
+		if (from_fmt == mid_fmts[i] || to_fmt == mid_fmts[i])
+			continue;
+		conv = color_convertor_create_middle_by(from_fmt, to_fmt,
+							mid_fmts[i]);
+		if (conv) {
+			if (conv == skip)
+				continue;
+			return color_convertor_call_direct(conv, w, h, from_fmt,
+							   from_buff, to_fmt,
+							   to_buff, arg);
 		}
+	}
+	XERET(ENOTSUP);
+}
+
+int color_convertor_call(color_convertor *conv, size_t w, size_t h,
+			 color_format from_fmt, const void *from_buff,
+			 color_format to_fmt, void *to_buff,
+			 color_convertor_arg *arg)
+{
+	int r = color_convertor_call_direct(conv, w, h, from_fmt, from_buff,
+					    to_fmt, to_buff, arg);
+	if ((r == ENOTSUP || r == EBUSY) && conv != &packed_convertor) {
+		return color_convert_fallback(w, h, from_fmt, from_buff, to_fmt,
+					      to_buff, arg, conv);
+	}
+	return r;
+}
+
+color_convertor*color_convertor_get(color_format from_fmt,color_format to_fmt){
+	color_convertor *conv = NULL;
+	uintn_t flags = spinlock_lock_irqsave(&color_lock);
+	color_convertor_init_locked();
+	for (size_t i = 0; i < color_slot_count; i++) {
+		if (color_convertor_match(color_slots[i].conv, from_fmt,
+					  to_fmt)) {
+			conv = color_slots[i].conv;
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&color_lock, flags);
+	if (conv)
+		return conv;
 	if(packed_convert_accept(from_fmt,to_fmt))return &packed_convertor;
 	for(size_t i=0;i<ARRAYLEN(mid_fmts);i++){
 		if(from_fmt==mid_fmts[i]||to_fmt==mid_fmts[i])continue;
@@ -267,19 +470,29 @@ int color_convert(
 	void*to_buff,
 	color_convertor_arg*arg
 ){
-	color_convertor*conv;
 	bool invalid_size;
 	if(unlikely(w<=0||h<=0||!from_buff||!to_buff))RET(EINVAL);
 	size_t from_size,to_size;
 	invalid_size=!color_image_size(from_fmt,w,h,&from_size);
 	invalid_size|=!color_image_size(to_fmt,w,h,&to_size);
 	if(unlikely(invalid_size))RET(EOVERFLOW);
-	conv=color_convertor_get(from_fmt,to_fmt);
-	if(unlikely(!conv))XERET(ENOTSUP);
-	return color_convertor_call(
-		conv,w,h,
-		from_fmt,from_buff,
-		to_fmt,to_buff,
-		arg
-	);
+	return color_convert_fallback(w, h, from_fmt, from_buff, to_fmt,
+				      to_buff, arg, NULL);
+}
+
+int color_convert_reference(size_t w, size_t h, color_format from_fmt,
+			    const void *from_buff, color_format to_fmt,
+			    void *to_buff, color_convertor_arg *arg)
+{
+	size_t size;
+	if (unlikely(w <= 0 || h <= 0 || !from_buff || !to_buff))
+		RET(EINVAL);
+	if (from_fmt == to_fmt) {
+		if (unlikely(!color_image_size(from_fmt, w, h, &size)))
+			RET(EOVERFLOW);
+		memmove(to_buff, from_buff, size);
+		return 0;
+	}
+	return color_convertor_call_direct(&packed_convertor, w, h, from_fmt,
+					   from_buff, to_fmt, to_buff, arg);
 }

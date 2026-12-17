@@ -159,6 +159,26 @@ bool gfx2d_hardware_available(void){
 	return available;
 }
 
+bool gfx2d_hardware_supports_convert(color_format from, color_format to)
+{
+	struct gfx2d_engine *engines[GFX2D_MAX_ENGINES];
+	size_t count;
+	bool supported = false;
+	if (from == to || from == FORMAT_NONE || to == FORMAT_NONE)
+		return false;
+	count = gfx2d_engines_get(engines);
+	for (size_t i = 0; i < count; i++) {
+		gfx2d_engine *engine = engines[i];
+		if (engine->validated && engine->ops && engine->ops->batch &&
+		    (engine->caps & GFX2D_CAP(GFX2D_CONVERT)) &&
+		    (engine->formats & GFX2D_FORMAT(from)) &&
+		    (engine->formats & GFX2D_FORMAT(to)))
+			supported = true;
+		blit2d_engine_callback_put(engine);
+	}
+	return supported;
+}
+
 void gfx2d_engines_write(ipcbus_writer*writer){
 	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
 	size_t count=gfx2d_engines_get(engines);

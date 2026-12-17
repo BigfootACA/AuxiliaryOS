@@ -327,6 +327,7 @@ static DECLARE_WORK(window_gfx2d_work,window_gfx2d_update);
 
 void gfx2d_engines_changed(void){
 	(void)schedule_work(&window_gfx2d_work);
+	color_convertor_schedule_benchmark();
 }
 
 int window_gfx2d_register(window_device*dev){

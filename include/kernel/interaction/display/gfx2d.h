@@ -181,6 +181,7 @@ extern void gfx2d_engine_unregister(gfx2d_engine*engine);
 extern void gfx2d_engines_write(ipcbus_writer*writer);
 extern void gfx2d_profiles_write(ipcbus_writer*writer);
 extern bool gfx2d_hardware_available(void);
+extern bool gfx2d_hardware_supports_convert(color_format from, color_format to);
 extern void gfx2d_engines_changed(void);
 extern gfx2d_queue*gfx2d_queue_create(void);
 /* References pin a queue while its owner detaches or seals it. */

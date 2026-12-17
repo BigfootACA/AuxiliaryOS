@@ -31,9 +31,11 @@ static bool conv_direct_accept(
 }
 
 REGISTER_COLOR_CONVERTOR(direct){
+	.name = "direct",
 	.from = FORMAT_NONE,
 	.to = FORMAT_NONE,
 	.is_accept = conv_direct_accept,
-	.priority = 0x1000,
+	.priority = COLOR_CONVERTOR_PRIO_DIRECT,
+	.flags = COLOR_CONVERTOR_FLAG_DIRECT,
 	.func = conv_direct,
 };

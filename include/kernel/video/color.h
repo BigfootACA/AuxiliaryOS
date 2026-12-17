@@ -38,11 +38,29 @@ typedef bool(*color_convertor_accept)(
 	color_format from,
 	color_format to
 );
+#define COLOR_CONVERTOR_FLAG_HW (1U << 0)
+#define COLOR_CONVERTOR_FLAG_SIMD (1U << 1)
+#define COLOR_CONVERTOR_FLAG_SCALAR (1U << 2)
+#define COLOR_CONVERTOR_FLAG_DIRECT (1U << 3)
+#define COLOR_CONVERTOR_FLAG_BENCH (1U << 4)
+
+#define COLOR_CONVERTOR_PRIO_DIRECT 0x1000ULL
+#define COLOR_CONVERTOR_PRIO_SVE2 0x2000ULL
+#define COLOR_CONVERTOR_PRIO_AVX2 0x2200ULL
+#define COLOR_CONVERTOR_PRIO_SVE 0x2400ULL
+#define COLOR_CONVERTOR_PRIO_SSSE3 0x2600ULL
+#define COLOR_CONVERTOR_PRIO_NEON 0x2800ULL
+#define COLOR_CONVERTOR_PRIO_SSE2 0x2a00ULL
+#define COLOR_CONVERTOR_PRIO_GFX2D 0x3000ULL
+#define COLOR_CONVERTOR_PRIO_SCALAR 0x8000ULL
+
 struct color_convertor{
+	const char *name;
 	color_format from;
 	color_format to;
 	color_convertor_accept is_accept;
 	uint64_t priority;
+	uint32_t flags;
 	color_convertor_func func;
 };
 #define HAVE_color_convertor
@@ -81,6 +99,12 @@ extern int color_gen_pixel(color_format fmt,color color,void*buffer);
 extern void color_convertor_init(void);
 extern void color_convertor_reset(void);
 extern int color_convertor_register(color_convertor*conv);
+extern int color_convertor_set_priority(const color_convertor *conv,
+					uint64_t priority);
+extern int color_convertor_get_priority(const color_convertor *conv,
+					uint64_t *priority);
+extern size_t color_convertor_list(color_convertor **out, uint64_t *priorities,
+				   size_t max_count);
 extern color_convertor*color_convertor_get(color_format from_fmt,color_format to_fmt);
 extern color_convertor*color_convertor_create_middle_by(
 	color_format from,
@@ -88,6 +112,11 @@ extern color_convertor*color_convertor_create_middle_by(
 	color_format middle
 );
 extern color_convertor*color_convertor_create_middle(color_convertor*from,color_convertor*to,color_format middle);
+extern int color_convertor_call_direct(color_convertor *conv, size_t w,
+				       size_t h, color_format from_fmt,
+				       const void *from_buff,
+				       color_format to_fmt, void *to_buff,
+				       color_convertor_arg *arg);
 extern int color_convertor_call(
 	color_convertor*conv,
 	size_t w,size_t h,
@@ -105,6 +134,11 @@ extern int color_convert(
 	void*to_buff,
 	color_convertor_arg*arg
 );
+extern int color_convert_reference(size_t w, size_t h, color_format from_fmt,
+				   const void *from_buff, color_format to_fmt,
+				   void *to_buff, color_convertor_arg *arg);
+extern void color_convertor_schedule_benchmark(void);
+extern int color_convertor_benchmark_now(void);
 
 extern size_t color_format_bits(color_format format);
 extern bool color_image_size(
