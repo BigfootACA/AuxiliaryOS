@@ -260,6 +260,8 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 	uint64_t now,window_ns=1000000000ULL,cutoff,jank_threshold_ns=25000000ULL;
 	uint64_t frames_total,prev_ts=0,first_in=0,last_in=0,sum_delta=0;
 	uint64_t last_frame_ns=0,max_frame_ns=0,jank_frames=0,in_window=0,intervals=0;
+	uint64_t burst_sum_delta=0,burst_max_ns=0,burst_jank=0,burst_intervals=0;
+	const uint64_t idle_gap_ns=150000000ULL;
 	uint32_t target_rate;
 	unsigned head,count;
 	bool connected;
@@ -301,16 +303,37 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 				intervals++;
 				if(delta>max_frame_ns)max_frame_ns=delta;
 				if(delta>jank_threshold_ns)jank_frames++;
+				if(delta>idle_gap_ns){
+					/* Idle pause between separate animations: start fresh burst stats. */
+					burst_sum_delta=0;
+					burst_max_ns=0;
+					burst_jank=0;
+					burst_intervals=0;
+				}else{
+					burst_sum_delta+=delta;
+					burst_intervals++;
+					if(delta>burst_max_ns)burst_max_ns=delta;
+					if(delta>jank_threshold_ns)burst_jank++;
+				}
 			}
 		}
 		prev_ts=ts;
 	}
 	uint32_t fps_millihz=0;
+	uint64_t out_avg_ns=intervals?sum_delta/intervals:0;
+	uint64_t out_max_ns=max_frame_ns;
+	uint64_t out_jank=jank_frames;
 	if(in_window>=2){
 		uint64_t idle_ns=now>last_in?now-last_in:0;
 		uint64_t span_ns;
 		uint64_t num_frames;
-		if(idle_ns<=250000000ULL&&last_in>first_in){
+		if(burst_intervals>=1&&burst_sum_delta&&idle_ns<=350000000ULL){
+			span_ns=burst_sum_delta;
+			num_frames=burst_intervals;
+			out_avg_ns=burst_sum_delta/burst_intervals;
+			out_max_ns=burst_max_ns;
+			out_jank=burst_jank;
+		}else if(idle_ns<=250000000ULL&&last_in>first_in){
 			span_ns=last_in-first_in;
 			num_frames=in_window-1ULL;
 		}else{
@@ -330,9 +353,9 @@ int display_frame_stats_get(device*dev,display_frame_stats*stats){
 		.window_frames=in_window,
 		.window_ns=window_ns,
 		.last_frame_ns=last_frame_ns,
-		.avg_frame_ns=intervals?sum_delta/intervals:0,
-		.max_frame_ns=max_frame_ns,
-		.jank_frames=jank_frames,
+		.avg_frame_ns=out_avg_ns,
+		.max_frame_ns=out_max_ns,
+		.jank_frames=out_jank,
 		.fps_millihz=fps_millihz,
 		.target_rate_millihz=target_rate,
 		.timestamp_ns=now,
