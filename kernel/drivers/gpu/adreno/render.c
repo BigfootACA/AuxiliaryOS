@@ -601,8 +601,7 @@ static int prepare_engine(adreno_exec*exec,device*dev){
 	backend.exec=exec,backend.dev=dev;
 	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.imports=(adreno_gfx_imports){.dev=dev,.profile=cmdline_lookup("adreno_profile")>=0,
-		.coherent=dma_is_coherent(dev),.coherent_valid=true,
-		.sys_cache=backend.gpu->llc_slice!=NULL};
+		.coherent=dma_is_coherent(dev),.coherent_valid=true};
 	backend.last_execution=(adreno_exec_timing){0};
 	memzero(backend.retired,sizeof(backend.retired));
 	backend.retired_active=false;

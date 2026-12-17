@@ -54,6 +54,7 @@ int adreno_compute_emit_grid_cached(const adreno_shader*shader,uint64_t address,
 		emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
 	}
 	if(!cached){
+		if(skip_pre)emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0));
 		if(isa&&shader->instrlen>(isa==6U?64U:127U)){
 			/* Branch cache misses can use the other context's fragment length. */
 			reg(&out,0xab05U,shader->instrlen);event(&out,0x3fU);
