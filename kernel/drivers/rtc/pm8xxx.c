@@ -69,6 +69,7 @@ static_assert(
 typedef struct pm8xxx_rtc{
 	device*dev;
 	spmi_device spmi;
+	spmi_device alarm_spmi;
 	const pm8xxx_rtc_regs*regs;
 	pm8xxx_rtc_regs downstream_regs;
 	nvmem_cell*offset_cell;
@@ -82,6 +83,7 @@ typedef struct pm8xxx_rtc{
 	bool allow_set_time;
 	bool use_uefi;
 	bool has_alarm;
+	bool alarm_split;
 	bool irq_registered;
 	bool notifier_registered;
 	bool offset_dirty;
@@ -139,22 +141,34 @@ static void put_le32(uint8_t*value,uint32_t data){
 	value[2]=(uint8_t)(data>>16),value[3]=(uint8_t)(data>>24);
 }
 
+/* A secure counter page may still leave its alarm page to this EE. */
+static spmi_device*pm8xxx_bus(pm8xxx_rtc*rtc,uint16_t reg){
+	if(rtc->alarm_split&&(reg&0xff00U)==(rtc->regs->alarm_rw&0xff00U))
+		return &rtc->alarm_spmi;
+	return &rtc->spmi;
+}
+
 static int pm8xxx_read(pm8xxx_rtc*rtc,uint16_t reg,void*data,size_t len){
 	if((uint32_t)reg+len>UINT16_MAX+1U)return ERANGE;
-	return spmi_read(&rtc->spmi,reg,data,len);
+	return spmi_read(pm8xxx_bus(rtc,reg),reg,data,len);
 }
 
 static int pm8xxx_write(
 	pm8xxx_rtc*rtc,uint16_t reg,const void*data,size_t len
 ){
 	if((uint32_t)reg+len>UINT16_MAX+1U)return ERANGE;
-	return spmi_write(&rtc->spmi,reg,data,len);
+	return spmi_write(pm8xxx_bus(rtc,reg),reg,data,len);
 }
 
 static int pm8xxx_update(
 	pm8xxx_rtc*rtc,uint16_t reg,uint8_t mask,uint8_t value
 ){
-	return spmi_update_bits(&rtc->spmi,reg,mask,value);
+	return spmi_update_bits(pm8xxx_bus(rtc,reg),reg,mask,value);
+}
+
+/* An observed counter has no UTC offset until something calibrates it. */
+static bool pm8xxx_offset_known(pm8xxx_rtc*rtc){
+	return !rtc->spmi.observer||rtc->offset_cell||rtc->use_uefi||rtc->calibrated;
 }
 
 static int pm8xxx_enable_counter(pm8xxx_rtc *rtc)
@@ -386,6 +400,10 @@ static int pm8xxx_rtc_read_alarm(device*dev,rtc_alarm*alarm){
 	if(unlikely(!dev||!(rtc=dev->data)||!alarm))return EINVAL;
 	if(!rtc->has_alarm)return ENOTSUP;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
+	if(!pm8xxx_offset_known(rtc)){
+		mutex_unlock(&rtc->op_lock);
+		return ENODATA;
+	}
 	flags=spinlock_lock_irqsave(&rtc->hw_lock);
 	r=pm8xxx_read(rtc,rtc->regs->alarm_rw,value,sizeof(value));
 	if(!r)r=pm8xxx_read(rtc,rtc->regs->alarm_ctrl,&ctrl,1);
@@ -415,6 +433,10 @@ static int pm8xxx_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 	if(unlikely(alarm->time.tv_sec<0||(uint64_t)alarm->time.tv_sec>UINT32_MAX||alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L))return EINVAL;
 	if(!rtc->has_alarm)return ENOTSUP;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
+	if(!pm8xxx_offset_known(rtc)){
+		mutex_unlock(&rtc->op_lock);
+		return ENODATA;
+	}
 	seconds=(uint32_t)alarm->time.tv_sec-rtc->offset;
 	put_le32(value,seconds);
 	flags=spinlock_lock_irqsave(&rtc->hw_lock);
@@ -482,6 +504,18 @@ static void pm8xxx_cleanup(pm8xxx_rtc*rtc){
 	rtc->irq_registered=false;
 	if(rtc->offset_cell)nvmem_cell_put(rtc->offset_cell);
 	rtc->offset_cell=NULL;
+}
+
+static int pm8xxx_request_alarm_irq(pm8xxx_rtc*rtc,of_node*node){
+	irq_type type;
+	int r;
+	if((r=of_irq_get(node,0,&rtc->alarm_irq,&type))!=0)return r;
+	if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_RISING;
+	if((r=irq_set_type(rtc->alarm_irq,type))!=0)return r;
+	if((r=irq_register(rtc->alarm_irq,pm8xxx_alarm_irq,rtc,"pm8xxx-rtc-alarm"))!=0)return r;
+	rtc->irq_registered=true;
+	irq_enable(rtc->alarm_irq);
+	return 0;
 }
 
 static int pm8xxx_parse_qpnp_binding(pm8xxx_rtc*rtc,of_node*alarm_node){
@@ -583,7 +617,6 @@ static int pm8xxx_probe(device*dev){
 	pm8xxx_rtc*rtc;
 	fdt tree;
 	of_node alarm_node={0};
-	irq_type type;
 	uint8_t control;
 	bool qpnp_binding;
 	int len,r,register_r;
@@ -605,7 +638,11 @@ static int pm8xxx_probe(device*dev){
 	}
 	if(rtc->spmi.observer){
 		rtc->allow_set_time=false;
-		rtc->has_alarm=false;
+		/* Only the alarm page is written, and only if this EE owns it. */
+		if(rtc->has_alarm&&spmi_device_init_at(
+			dev,&rtc->alarm_spmi,(uint16_t)(rtc->regs->alarm_rw&0xff00U)
+		)==0)rtc->alarm_split=true;
+		else rtc->has_alarm=false;
 	}
 	if(!rtc->allow_set_time&&(r=pm8xxx_probe_offset(rtc))!=0)goto fail;
 	if(!rtc->allow_set_time&&(rtc->offset_cell||rtc->use_uefi)){
@@ -633,13 +670,14 @@ static int pm8xxx_probe(device*dev){
 		if (r)
 			goto fail;
 	}
-	if(rtc->has_alarm){
-		if((r=of_irq_get(qpnp_binding?&alarm_node:&dev->of,0,&rtc->alarm_irq,&type))!=0)goto fail;
-		if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_RISING;
-		if((r=irq_set_type(rtc->alarm_irq,type))!=0)goto fail;
-		if((r=irq_register(rtc->alarm_irq,pm8xxx_alarm_irq,rtc,"pm8xxx-rtc-alarm"))!=0)goto fail;
-		rtc->irq_registered=true;
-		irq_enable(rtc->alarm_irq);
+	if(rtc->has_alarm&&(r=pm8xxx_request_alarm_irq(
+		rtc,qpnp_binding?&alarm_node:&dev->of
+	))!=0){
+		if(!rtc->alarm_split)goto fail;
+		/* The counter stays usable when its alarm IRQ is not ours. */
+		dev_notice(dev,"alarm IRQ unavailable: %s",strerror(r));
+		rtc->has_alarm=false;
+		rtc->alarm_split=false;
 	}
 	dev_debug(dev,"RTC offset %u from %s",rtc->offset,
 		rtc->allow_set_time?"the writable counter":rtc->offset_cell?"NVMEM":

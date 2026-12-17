@@ -51,9 +51,11 @@ static fdt tree;
 static qcom_pmic_fixture*fixture;
 static irq_domain*root;
 static irq_type rtc_test_irq_type;
+static int rtc_test_type_error;
 
 static int rtc_test_set_type(irq_data*data,irq_type type){
 	(void)data;
+	if(rtc_test_type_error)return rtc_test_type_error;
 	rtc_test_irq_type=type;
 	return 0;
 }
@@ -110,7 +112,7 @@ static int rtc_test_read(
 	return qcom_pmic_fixture_read(controller->private,sid,address,buffer,length);
 }
 
-static unsigned observer_writes;
+static unsigned observer_writes,counter_page_writes;
 static int rtc_test_write(
 	spmi_controller*controller,uint8_t opcode,uint8_t sid,
 	uint16_t address,const uint8_t*buffer,size_t length
@@ -119,6 +121,7 @@ static int rtc_test_write(
 	int r;
 	(void)opcode;
 	if(address>=0x6100&&address<0x6300)observer_writes++;
+	if(address>=0x6100&&address<0x6200)counter_page_writes++;
 	if(address==RTC_WRITE){
 		if(length==1&&!rtc_shadow_mid)
 			qcom_pmic_fixture_read(
@@ -142,10 +145,12 @@ static int rtc_test_write(
 	return r;
 }
 
-static bool observer_fixture;
+static bool observer_fixture,observer_alarm_owned;
 static bool rtc_owner(spmi_controller*c,uint8_t sid,uint16_t address){
 	(void)c;(void)sid;
-	return !observer_fixture||address!=0x6100;
+	if(!observer_fixture)return true;
+	if((address&0xff00U)==0x6200U)return observer_alarm_owned;
+	return (address&0xff00U)!=0x6100U;
 }
 static bool rtc_observable(spmi_controller*c,uint8_t sid,uint16_t address){
 	(void)c;
@@ -833,6 +838,80 @@ static int observer_case(const driver*drv,int node,uint32_t raw,uint32_t expecte
 	return drop_dev(dev,drv,true);
 }
 
+static int observer_alarm_case(const driver*drv,int node){
+	device*dev=new_dev(node,drv,"rtc-observer-alarm");
+	rtc_alarm alarm={.time={.tv_sec=1700000100},.enabled=true},readback={0};
+	timespec t={0};
+	rtc_info info={0};
+	irq_type type;
+	unsigned irq=0;
+	uint32_t value;
+	uint8_t ctrl,status;
+	bool started=false;
+	int r=EIO;
+	if(!dev)return ENOMEM;
+	if(fill8(0x6146,0x80)||fill32(0x6148,1000)||fill8(0x6246,0)||
+		fill8(0x6248,0)||fill32(0x6240,0))goto out;
+	observer_alarm_owned=true;
+	rtc_test_irq_type=IRQ_TYPE_NONE;
+	counter_page_writes=0;
+	qcom_pmic_fixture_clear_events(fixture);
+	if((r=drv->probe(dev))!=0){
+		log_error("observer alarm probe failed: %d",r);
+		goto out;
+	}
+	started=true;
+	check(!counter_page_writes&&writes_at(0x6246)==0,
+		"probe a secure counter without writing the RTC pages");
+	check(rtc_test_irq_type==IRQ_TYPE_EDGE_RISING,
+		"claim the alarm IRQ when this EE owns the alarm page");
+	if(host_rtc_detached)check(!rtc_info_get(&info)&&info.can_read_alarm&&
+		info.can_set_alarm&&info.can_toggle_alarm,
+		"expose the owned alarm of an observed counter");
+	check(pm8xxx_ops.set_alarm(dev,&alarm)==ENODATA&&
+		pm8xxx_ops.read_alarm(dev,&readback)==ENODATA,
+		"refuse alarms until the observed counter is calibrated");
+	t=(timespec){.tv_sec=1700000000};
+	check(!pm8xxx_ops.set_time(dev,&t),"calibrate the observed counter");
+	check(!pm8xxx_ops.set_alarm(dev,&alarm)&&!read32(0x6240,&value)&&
+		value==1100&&!read(0x6246,&ctrl,1)&&(ctrl&0x80),
+		"program the owned alarm page in counter units");
+	check(!pm8xxx_ops.read_alarm(dev,&readback)&&
+		readback.time.tv_sec==1700000100&&readback.enabled,
+		"read the owned alarm back in UTC");
+	if(fill8(0x6248,1))goto out;
+	check(of_irq_get(&dev->of,0,&irq,&type)==0&&
+		irq_dispatch_domain(root,0x56,0),
+		"dispatch the observed RTC alarm IRQ");
+	check(!read(0x6246,&ctrl,1)&&!(ctrl&0x80)&&
+		!read(0x6248,&status,1)&&status==0,
+		"mask and clear the alarm through the alarm page");
+	check(!counter_page_writes,"never write the secure counter page");
+	r=drop_dev(dev,drv,true);
+	dev=NULL,started=false;
+	check(!irq||!irq_has_action(irq),"release the observed RTC alarm IRQ");
+	if(r||!(dev=new_dev(node,drv,"rtc-observer-noirq")))goto out;
+	rtc_test_type_error=EPERM;
+	r=drv->probe(dev);
+	rtc_test_type_error=0;
+	check(!r,"keep an observed counter when its alarm IRQ is not ours");
+	if(r){
+		r=0;
+		goto out;
+	}
+	started=true;
+	if(host_rtc_detached)check(!rtc_info_get(&info)&&info.present&&
+		!info.can_set_alarm,"drop the alarm without its IRQ");
+	check(!irq_has_action(irq),"leave a foreign alarm IRQ unclaimed");
+	r=drop_dev(dev,drv,true);
+	dev=NULL,started=false;
+out:
+	observer_alarm_owned=false;
+	rtc_test_type_error=0;
+	if(dev)drop_dev(dev,drv,started);
+	return r;
+}
+
 static int test_observer(void){
 	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
 	int node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-observer");
@@ -844,6 +923,7 @@ static int test_observer(void){
 	cmdline_set("rtc-observer-test",0);
 	int r=EIO;
 	if(!drv||node<0)goto out;
+	if(observer_alarm_case(drv,node))goto out;
 	if(observer_case(drv,node,1000,0,true))goto out;
 	static const struct {uint32_t count,utc,raw,want;int bytes;} cases[]={
 		{999,1700000000,1000,1700000001,8},{990,1000,1000,1010,8},
