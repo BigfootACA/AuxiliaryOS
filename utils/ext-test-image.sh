@@ -33,7 +33,8 @@ REVOKE64_PARTITION_START=903680
 DIRNLINK_PARTITION_START=936448
 ORPHAN_QUOTA_PARTITION_START=969216
 ORPHAN_QUOTA_BAD_PARTITION_START=1001984
-DISK_SECTORS=1034752
+OWNED_CHOWN_PARTITION_START=1034752
+DISK_SECTORS=1067520
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -160,7 +161,8 @@ with open(sys.argv[1], "wb") as acl_file:
 		"$REVOKE64_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
 		"$DIRNLINK_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
 		"$ORPHAN_QUOTA_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
-		"$ORPHAN_QUOTA_BAD_PARTITION_START,$SECTORS_PER_IMAGE,linux" | \
+		"$ORPHAN_QUOTA_BAD_PARTITION_START,$SECTORS_PER_IMAGE,linux" \
+		"$OWNED_CHOWN_PARTITION_START,$SECTORS_PER_IMAGE,linux" | \
 		sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
@@ -382,7 +384,8 @@ with open(sys.argv[1], "wb") as acl_file:
 	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
 		-O "$quota_features" "$image"
 	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
-	for type in owned-write owned-del owned-victim;do
+	for type in owned-write owned-del owned-victim owned-chown-uid \
+		owned-chown-gid owned-chown-both;do
 		debugfs -w -R "write $payload /$type" "$image" >/dev/null 2>&1
 		orphan_ino=$(debugfs -R "stat /$type" "$image" 2>/dev/null|\
 			awk '/Inode:/{print $2;exit}')
@@ -393,8 +396,35 @@ with open(sys.argv[1], "wb") as acl_file:
 	debugfs -w -R "write $payload /owned-keep" "$image" >/dev/null 2>&1
 	e2fsck -fy "$image" >/dev/null 2>&1||:
 	e2fsck -fn "$image" >/dev/null
+	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
+	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	[ -n "$uino" ]&&[ -n "$gino" ]
+	python3 "$TOPDIR/utils/ext-quota-gap.py" "$image" "$uino" "$gino"
+	e2fsck -fn "$image" >/dev/null
 	dd if="$image" of="$disk" bs=512 \
 		seek="$OWNED_PARTITION_START" conv=notrunc status=none
+	image="$work/owned-chown.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O "$quota_features" "$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	for type in chown-uid chown-gid chown-both chown-trunc;do
+		debugfs -w -R "write $payload /$type" "$image" >/dev/null 2>&1
+		orphan_ino=$(debugfs -R "stat /$type" "$image" 2>/dev/null|\
+			awk '/Inode:/{print $2;exit}')
+		[ -n "$orphan_ino" ]
+		debugfs -w -R "sif <$orphan_ino> uid 1000" "$image" >/dev/null 2>&1
+		debugfs -w -R "sif <$orphan_ino> gid 1000" "$image" >/dev/null 2>&1
+	done
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
+	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
+	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	[ -n "$uino" ]&&[ -n "$gino" ]
+	python3 "$TOPDIR/utils/ext-quota-gap.py" "$image" "$uino" "$gino" dangling
+	e2fsck -fn "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$OWNED_CHOWN_PARTITION_START" conv=notrunc status=none
 	image="$work/casefold.img"
 	create_casefold_image "$image" "$payload"
 	dd if="$image" of="$disk" bs=512 \
@@ -584,16 +614,32 @@ offset = block * 1024
 if offset + 1024 > len(data):
     print("missing")
     sys.exit(0)
-count = struct.unpack_from("<H", data, offset + 8)[0]
-for index in range(count):
+slots = (1024 - 16) // 72
+for index in range(slots):
     entry = offset + 16 + index * 72
-    if struct.unpack_from("<I", data, entry)[0] == qid:
+    raw = data[entry:entry + 72]
+    if not any(raw):
+        continue
+    if struct.unpack_from("<I", raw, 0)[0] == qid:
         inodes = struct.unpack_from("<Q", data, entry + 24)[0]
         space = struct.unpack_from("<Q", data, entry + 48)[0]
         print(f"{inodes} {space}")
         sys.exit(0)
 print("missing")
 PY
+}
+
+verify_clean_e2fsck(){
+	local image="$1" label="$2" log r
+	log=$(mktemp)
+	e2fsck -fn "$image" >"$log" 2>&1
+	r=$?
+	if [ "$r" != 0 ];then
+		cat "$log" >&2
+		echo "$label verification failed" >&2
+	fi
+	rm -f "$log"
+	return "$r"
 }
 
 verify_disk(){
@@ -622,14 +668,18 @@ verify_disk(){
 		if [ "$type" = ext4 ];then
 			htree_first="$(printf 'htree-000-%0220d' 0)"
 			htree_last="$(printf 'htree-8999-%0220d' 8999)"
-			for entry in /htree/created "/htree/$htree_first" \
-				"/htree/$htree_last" /tail/last;do
+			for entry in /htree/created "/htree/$htree_last" /tail/last;do
 				if ! debugfs -R "stat $entry" "$image" 2>/dev/null|\
 					grep -q '^Inode:';then
 					echo "ext4 regression fixture $entry is missing" >&2
 					status=1
 				fi
 			done
+			if debugfs -R "stat /htree/$htree_first" "$image" 2>/dev/null|\
+				grep -q '^Inode:';then
+				echo "deleted ext4 HTree fixture /htree/$htree_first is still present" >&2
+				status=1
+			fi
 			if debugfs -R 'ea_list caps-remove' "$image" 2>/dev/null|\
 				grep -q 'security.capability';then
 				echo "ext4 removexattr fixture still has a capability" >&2
@@ -710,10 +760,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$REVOKE_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "revoke image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "revoke image"||status=1
 	if ! python3 "$TOPDIR/utils/ext-revoke-check.py" "$image";then
 		echo "journal revoke ignored the later block reuse" >&2
 		status=1
@@ -722,26 +769,35 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$PROJECT_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "project quota image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "project quota image"||status=1
 	image="$work/owned.img"
 	dd if="$disk" of="$image" bs=512 \
 		skip="$OWNED_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "non-root quota image verification failed" >&2
+	verify_clean_e2fsck "$image" "non-root quota image"||status=1
+	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *0([^0-9]|$)';then
+		echo "chowned and truncated quota fixture state was lost" >&2
 		status=1
 	fi
-	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
-		grep -q '^User: *1000';then
-		echo "non-root quota write fixture ownership was lost" >&2
+	if ! debugfs -R 'stat /owned-new' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *4096([^0-9]|$)';then
+		echo "root quota fixture was charged to the wrong entry" >&2
 		status=1
 	fi
-	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
-		grep -Eq 'Size: *8192([^0-9]|$)';then
-		echo "non-root quota write fixture size was not updated" >&2
+	if ! debugfs -R 'stat /owned-chown-uid' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *1000[[:space:]]';then
+		echo "uid-only quota chown did not persist" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned-chown-gid' "$image" 2>/dev/null|\
+		grep -Eq '^User: *1000[[:space:]].*Group: *0[[:space:]]';then
+		echo "gid-only quota chown did not persist" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /owned-chown-both' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
+		echo "combined quota chown did not persist" >&2
 		status=1
 	fi
 	if debugfs -R 'stat /owned-del' "$image" 2>/dev/null|grep -q '^Inode:';then
@@ -753,26 +809,68 @@ verify_disk(){
 		status=1
 	fi
 	if ! debugfs -R 'stat /owned-victim' "$image" 2>/dev/null|\
-		grep -q '^User: *0';then
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
 		echo "non-root quota rename victim was not replaced" >&2
 		status=1
 	fi
 	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
 	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	uq=$(quota_usage "$image" "$uino" 0 "$work/uq.bin")
+	gq=$(quota_usage "$image" "$gino" 0 "$work/gq.bin")
+	if [ "$uq" != "7 36864" ]||[ "$gq" != "7 36864" ];then
+		echo "root quota usage after chown was not accounted (user=$uq group=$gq)" >&2
+		status=1
+	fi
 	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
 	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
-	if [ "$uq" != "1 8192" ]||[ "$gq" != "1 8192" ];then
+	if [ "$uq" != "1 4096" ]||[ "$gq" != "1 4096" ];then
 		echo "non-root quota usage was not accounted (user=$uq group=$gq)" >&2
+		status=1
+	fi
+	image="$work/owned-chown.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$OWNED_CHOWN_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	verify_clean_e2fsck "$image" "chown quota image"||status=1
+	if ! debugfs -R 'stat /chown-uid' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *1000[[:space:]]';then
+		echo "uid-only chown fixture state was lost" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /chown-gid' "$image" 2>/dev/null|\
+		grep -Eq '^User: *1000[[:space:]].*Group: *0[[:space:]]';then
+		echo "gid-only chown fixture state was lost" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /chown-both' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
+		echo "combined chown fixture state was lost" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /chown-trunc' "$image" 2>/dev/null|\
+		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *0([^0-9]|$)';then
+		echo "chowned quota fixture was not truncated" >&2
+		status=1
+	fi
+	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
+	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
+	uq=$(quota_usage "$image" "$uino" 0 "$work/uq.bin")
+	gq=$(quota_usage "$image" "$gino" 0 "$work/gq.bin")
+	if [ "$uq" != "5 28672" ]||[ "$gq" != "5 28672" ];then
+		echo "transferred quota usage for root was not accounted (user=$uq group=$gq)" >&2
+		status=1
+	fi
+	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
+	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
+	if [ "$uq" != "1 4096" ]||[ "$gq" != "1 4096" ];then
+		echo "old owner quota usage after chown was not debited (user=$uq group=$gq)" >&2
 		status=1
 	fi
 	image="$work/casefold.img"
 	dd if="$disk" of="$image" bs=512 \
 		skip="$CASEFOLD_PARTITION_START" count="$CASEFOLD_SECTORS" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "casefold image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "casefold image"||status=1
 	if ! dumpe2fs -h "$image" 2>/dev/null|grep -Eq \
 		'^Filesystem features:.*[[:space:]]casefold([[:space:]]|$)';then
 		echo "casefold image is missing the casefold feature" >&2
@@ -792,10 +890,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$ORPHAN_RECOVERY_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "orphan recovery image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "orphan recovery image"||status=1
 	for entry in /orphan-a /orphan-b;do
 		if debugfs -R "stat $entry" "$image" 2>/dev/null|grep -q '^Inode:';then
 			echo "orphan recovery left $entry allocated" >&2
@@ -818,10 +913,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$INODE128_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "128-byte inode image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "128-byte inode image"||status=1
 	if [ "$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Inode size: *//p')" != 128 ];then
 		echo "128-byte inode fixture lost its inode size" >&2
 		status=1
@@ -834,10 +926,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$UUID_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "tune2fs UUID image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "tune2fs UUID image"||status=1
 	if ! debugfs -R 'stat /before-uuid' "$image" 2>/dev/null|grep -q '^Inode:';then
 		echo "UUID fixture is missing /before-uuid" >&2
 		status=1
@@ -846,10 +935,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$NOLARGE_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "no-large-file image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "no-large-file image"||status=1
 	if ! debugfs -R 'stat /small' "$image" 2>/dev/null|grep -q '^Inode:';then
 		echo "no-large-file fixture is missing /small" >&2
 		status=1
@@ -858,10 +944,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$REVOKE64_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "64-bit revoke image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "64-bit revoke image"||status=1
 	if ! python3 "$TOPDIR/utils/ext-revoke-check.py" "$image";then
 		echo "64-bit journal revoke verification failed" >&2
 		status=1
@@ -870,10 +953,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$DIRNLINK_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "DIR_NLINK image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "DIR_NLINK image"||status=1
 	if ! debugfs -R 'stat /overflow' "$image" 2>/dev/null|\
 		grep -Eq '^Links: *1([^0-9]|$)';then
 		echo "DIR_NLINK sentinel link count was not preserved" >&2
@@ -902,10 +982,7 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$ORPHAN_QUOTA_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
-		echo "non-root orphan quota image verification failed" >&2
-		status=1
-	fi
+	verify_clean_e2fsck "$image" "non-root orphan quota image"||status=1
 	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
 	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
 	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")

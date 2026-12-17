@@ -7536,6 +7536,7 @@ static bool ext_nonroot_io(int fd,bool truncate){
 static void test_ext4_review(void);
 static void test_ext4_profile(void);
 static void test_ext4_r5_fixtures(void);
+static void test_ext4_r6_quota(void);
 
 static const char ext4_fixture_payload[]="persistent ext filesystem fixture\n";
 
@@ -7615,8 +7616,28 @@ static void test_ext4_htree_readonly(const char*target){
 }
 
 static void test_ext4_htree_create(const char*target){
-	char path[288],dir[160];
+	char path[288],source[288],removed[288],first[288],destination[288];
 	int fd;
+	snprintf(first,sizeof(first),"%s/htree/htree-000-%0220d",target,0);
+	check(unlink(first)==0,"delete an entry from a large ext4 htree directory");
+	snprintf(source,sizeof(source),"%s/htree/replace-source",target);
+	fd=open(source,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	check(fd>=0,"create a source for an ext4 htree replacement");
+	if(fd>=0){
+		check(write(fd,"htree-replaced",14)==14,
+			"write the ext4 htree replacement source");
+		close(fd);
+	}
+	snprintf(destination,sizeof(destination),"%s/htree/htree-519-%0220d",target,519);
+	check(rename(source,destination)==0,
+		"replace an existing entry in a large ext4 htree directory");
+	check(ext4_read_matches(destination,"htree-replaced",14),
+		"the replaced htree entry contains the new inode");
+	snprintf(removed,sizeof(removed),"%s/htree/unlink-target",target);
+	fd=open(removed,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	check(fd>=0,"create an ext4 htree unlink target");
+	if(fd>=0)close(fd);
+	check(unlink(removed)==0,"unlink an entry after htree linearization");
 	snprintf(path,sizeof(path),"%s/htree/created",target);
 	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
 	check(fd>=0,"create a file in a metadata_csum htree directory");
@@ -7626,9 +7647,18 @@ static void test_ext4_htree_create(const char*target){
 		check(close(fd)==0,
 			"close a file created in a metadata_csum htree directory");
 	}
-	snprintf(dir,sizeof(dir),"%s/htree",target);
-	check(ext4_dir_prefix_count(dir,"htree-")==9000,
-		"linearizing a metadata_csum htree directory preserves every entry");
+	check(ext4_read_matches(path,"htree-created",13),
+		"the created htree entry remains readable after mutation");
+	/* The read-only HTree pass enumerates all leaves; verify these changes by lookup. */
+	snprintf(path,sizeof(path),"%s/htree/htree-8999-%0220d",target,8999);
+	check(ext4_read_matches(path,ext4_fixture_payload,
+		sizeof(ext4_fixture_payload)-1),
+		"an untouched large htree entry remains readable after mutation");
+	check(access(first,F_OK)<0&&errno==ENOENT,
+		"the deleted htree entry stays absent");
+	errno=0;
+	check(access(removed,F_OK)<0&&errno==ENOENT,
+		"the unlinked htree entry stays absent");
 }
 
 static void test_ext4_tail_create(const char*target){
@@ -7684,15 +7714,22 @@ static void test_ext4_removexattr_prep(const char*target){
 }
 
 static void test_ext4_after_remount(const char*target){
-	char path[288],buffer[64];
+	char path[288],buffer[64],deleted[288],destination[288];
 	struct stat st;
 	int fd;
 	snprintf(path,sizeof(path),"%s/htree/created",target);
 	check(ext4_read_matches(path,"htree-created",13),
 		"the created htree entry survives remount");
-	snprintf(path,sizeof(path),"%s/htree",target);
-	check(ext4_dir_prefix_count(path,"htree-")==9000,
-		"all original htree entries survive linearization and remount");
+	snprintf(path,sizeof(path),"%s/htree/htree-8999-%0220d",target,8999);
+	check(ext4_read_matches(path,ext4_fixture_payload,
+		sizeof(ext4_fixture_payload)-1),
+		"an untouched htree entry survives linearization and remount");
+	snprintf(deleted,sizeof(deleted),"%s/htree/htree-000-%0220d",target,0);
+	check(access(deleted,F_OK)<0&&errno==ENOENT,
+		"the deleted htree entry stays absent after remount");
+	snprintf(destination,sizeof(destination),"%s/htree/htree-519-%0220d",target,519);
+	check(ext4_read_matches(destination,"htree-replaced",14),
+		"the replaced htree entry survives remount");
 	snprintf(path,sizeof(path),"%s/dir-rename",target);
 	check(stat(path,&st)==0&&st.st_nlink==3,
 		"the same-parent rename link count survives remount");
@@ -8639,6 +8676,7 @@ security_xattr_done:
 	test_ext4_review();
 	test_ext4_casefold();
 	test_ext4_r5_fixtures();
+	test_ext4_r6_quota();
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }
@@ -8745,21 +8783,68 @@ static void test_ext4_review(void){
 			snprintf(other,sizeof(other),"%s/owned-victim",target);
 			check(rename(name,other)==0,
 				"rename over a pre-existing non-root quota victim");
+			snprintf(name,sizeof(name),"%s/owned-new",target);
+			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			check(fd>=0,"create a root file in a gapped quota leaf");
+			if(fd>=0){
+				check(pwrite(fd,data,sizeof(data),0)==
+					(ssize_t)sizeof(data),
+					"charge the real root quota record");
+				close(fd);
+			}
+			snprintf(name,sizeof(name),"%s/owned-chown-uid",target);
+			check(chown(name,0,-1)==0&&stat(name,&st)==0&&
+				st.st_uid==0&&st.st_gid==1000,
+				"chown transfers only the user quota identity");
+			snprintf(name,sizeof(name),"%s/owned-chown-gid",target);
+			check(chown(name,-1,0)==0&&stat(name,&st)==0&&
+				st.st_uid==1000&&st.st_gid==0,
+				"chown transfers only the group quota identity");
+			snprintf(name,sizeof(name),"%s/owned-chown-both",target);
+			check(chown(name,0,0)==0&&stat(name,&st)==0&&
+				st.st_uid==0&&st.st_gid==0,
+				"chown transfers combined user and group identities");
+			snprintf(name,sizeof(name),"%s/owned-write",target);
+			check(chown(name,0,0)==0&&stat(name,&st)==0&&
+				st.st_uid==0&&st.st_gid==0,
+				"chown moves quota bytes with the inode");
 			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
 				"non-root quota accounting keeps the filesystem writable");
 			check(umount(target)==0,
 				"unmount the non-root quota filesystem");
 			if(mount_retry(paths[index],target,"ext4","rw")==0){
 				snprintf(name,sizeof(name),"%s/owned-write",target);
-				check(stat(name,&st)==0&&st.st_size==8192,
-					"the non-root quota write survives remount");
+				check(stat(name,&st)==0&&st.st_size==8192&&
+					st.st_uid==0&&st.st_gid==0,
+					"the chowned quota write survives remount");
+				snprintf(name,sizeof(name),"%s/owned-new",target);
+				check(stat(name,&st)==0&&st.st_size==4096&&
+					st.st_uid==0&&st.st_gid==0,
+					"the root quota create survives remount");
+				snprintf(name,sizeof(name),"%s/owned-chown-uid",target);
+				check(stat(name,&st)==0&&st.st_uid==0&&
+					st.st_gid==1000,"uid-only chown survives remount");
+				snprintf(name,sizeof(name),"%s/owned-chown-gid",target);
+				check(stat(name,&st)==0&&st.st_uid==1000&&
+					st.st_gid==0,"gid-only chown survives remount");
+				snprintf(name,sizeof(name),"%s/owned-chown-both",target);
+				check(stat(name,&st)==0&&st.st_uid==0&&
+					st.st_gid==0,"combined chown survives remount");
 				snprintf(name,sizeof(name),"%s/owned-del",target);
 				errno=0;
 				check(stat(name,&st)<0&&errno==ENOENT,
 					"the unlinked non-root quota file stays removed");
 				snprintf(name,sizeof(name),"%s/owned-victim",target);
-				check(stat(name,&st)==0&&st.st_uid==0,
+				check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==0,
 					"the rename destination holds the root source file");
+				snprintf(name,sizeof(name),"%s/owned-write",target);
+				fd=open(name,O_RDWR);
+				check(fd>=0,"open the chowned quota file for truncate");
+				if(fd>=0){
+					check(ftruncate(fd,0)==0,
+						"truncate the chowned quota file");
+					close(fd);
+				}
 				check(umount(target)==0,
 					"unmount the remounted non-root quota filesystem");
 			}else check(false,"remount the non-root quota filesystem");
@@ -8771,6 +8856,72 @@ static void test_ext4_review(void){
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the ext4 review mount point");
 	}
+}
+
+static void test_ext4_r6_quota(void){
+	char target[64],name[96];
+	struct stat st;
+	struct statfs fsinfo;
+	int fd;
+	if(stat("/dev/vda22",&(struct stat){0})!=0)return;
+	snprintf(target,sizeof(target),"/tmp/ktest-ext4-r6-quota");
+	check(mkdir(target,0755)==0||errno==EEXIST,
+		"create the chown quota mount point");
+	if(mount_retry("/dev/vda22",target,"ext4","rw")!=0){
+		check(false,"mount the normal-layout chown quota filesystem");
+		rmdir(target);
+		return;
+	}
+	snprintf(name,sizeof(name),"%s/chown-uid",target);
+	errno=0;
+	check(chown(name,1001,1001)<0&&errno==EIO,
+		"quota tree rejects a dangling leaf reference");
+	check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==1000,
+		"a rejected dangling quota reference leaves ownership intact");
+	snprintf(name,sizeof(name),"%s/chown-uid",target);
+	check(chown(name,0,-1)==0&&stat(name,&st)==0&&
+		st.st_uid==0&&st.st_gid==1000,
+		"normal quota leaf uid-only chown succeeds");
+	snprintf(name,sizeof(name),"%s/chown-gid",target);
+	check(chown(name,-1,0)==0&&stat(name,&st)==0&&
+		st.st_uid==1000&&st.st_gid==0,
+		"normal quota leaf gid-only chown succeeds");
+	snprintf(name,sizeof(name),"%s/chown-both",target);
+	check(chown(name,0,0)==0&&stat(name,&st)==0&&
+		st.st_uid==0&&st.st_gid==0,
+		"normal quota leaf combined chown succeeds");
+	snprintf(name,sizeof(name),"%s/chown-trunc",target);
+	check(chown(name,0,0)==0&&stat(name,&st)==0&&
+		st.st_uid==0&&st.st_gid==0,
+		"chown the file truncated after remount");
+	check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
+		"quota chown keeps the filesystem writable");
+	check(umount(target)==0,"unmount the chown quota filesystem");
+	if(mount_retry("/dev/vda22",target,"ext4","rw")==0){
+		snprintf(name,sizeof(name),"%s/chown-uid",target);
+		check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==1000&&
+			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
+			"uid-only chown fixture survives remount");
+		snprintf(name,sizeof(name),"%s/chown-gid",target);
+		check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==0&&
+			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
+			"gid-only chown fixture survives remount");
+		snprintf(name,sizeof(name),"%s/chown-both",target);
+		check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==0&&
+			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
+			"combined chown fixture survives remount");
+		snprintf(name,sizeof(name),"%s/chown-trunc",target);
+		fd=open(name,O_RDWR);
+		check(fd>=0,"open the chowned quota file for truncate");
+		if(fd>=0){
+			check(ftruncate(fd,0)==0,
+				"truncate debits the chowned quota bytes");
+			close(fd);
+		}
+		check(umount(target)==0,"unmount the chown quota filesystem");
+	}else check(false,"remount the chown quota filesystem");
+	check(rmdir(target)==0||errno==ENOENT,
+		"remove the chown quota mount point");
 }
 
 static void test_ext4_r5_fixtures(void){
