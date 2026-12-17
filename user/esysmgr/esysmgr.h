@@ -24,7 +24,7 @@
 // where session scopes are made and managed
 #define ESYSMGR_SESSIONS_PATH ESYSMGR_BUS_PATH "/sessions"
 // one owner may hold this many, and a service this many; each is a connection's channels
-#define ESYSMGR_SCOPES_PER_OWNER 8
+#define ESYSMGR_SCOPES_PER_OWNER 64
 #define ESYSMGR_SCOPES_PER_SERVICE 256
 // where each unit's control group is
 #define ESYSMGR_CGROUP "/sys/fs/cgroup/system"
