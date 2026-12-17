@@ -25,10 +25,12 @@
 #define ARM_LPAE_SH_OSH     (2ULL<<8)
 #define ARM_LPAE_AP_UNPRIV  BIT(6)
 #define ARM_LPAE_AP_RO      BIT(7)
-#define ARM_LPAE_ATTR_DEVICE (0ULL<<2)
-#define ARM_LPAE_ATTR_NORMAL (1ULL<<2)
-#define ARM_LPAE_ATTR_NC     (2ULL<<2)
-#define ARM_LPAE_MAIR        0x000000000044ff04ULL
+#define ARM_LPAE_ATTR_DEVICE    (0ULL<<2)
+#define ARM_LPAE_ATTR_NORMAL    (1ULL<<2)
+#define ARM_LPAE_ATTR_NC        (2ULL<<2)
+#define ARM_LPAE_ATTR_SYS_CACHE (3ULL<<2)
+/* Index 3 (0xf4): Inner Non-Cacheable, Outer Write-Back RWA (system cache / LLCC). */
+#define ARM_LPAE_MAIR           0x00000000f444ff04ULL
 #define ARM_LPAE_MAIR_ARM32  UINT64_C(0xf404ff44)
 #define ARM_LPAE_PXN        BIT(53)
 #define ARM_LPAE_UXN        BIT(54)
@@ -44,6 +46,7 @@ struct arm_lpae_page{
 	uint64_t*entries;
 	dma_addr_t dma;
 	arm_lpae_page*next;
+	bool cpu_coherent;
 };
 
 struct arm_lpae_pgtable{
@@ -82,5 +85,6 @@ extern uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable *table,uint64_t iova);
  * EINVAL or ERANGE for arguments arm_lpae_map would refuse.
  */
 extern int arm_lpae_mapping_matches(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
+extern size_t arm_lpae_unmapped_span(arm_lpae_pgtable *table,uint64_t iova,size_t max_size);
 
 #endif

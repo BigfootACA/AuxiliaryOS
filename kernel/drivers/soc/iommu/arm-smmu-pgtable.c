@@ -15,6 +15,8 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
+#include<platform.h>
+#include<kernel/mm/cache.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/iommu.h>
 #include "arm-smmu-pgtable.h"
@@ -59,7 +61,17 @@ static arm_lpae_page*arm_lpae_alloc_page(arm_lpae_pgtable*table){
 	}
 	page->entries=entries;
 	page->dma=dma;
+	page->cpu_coherent=dma_is_coherent(table->dev)||
+		dma_coherent_is_cpu_coherent(table->dev,entries);
 	return page;
+}
+
+static void arm_lpae_sync_entries(
+	const arm_lpae_page*page,unsigned index,size_t count
+){
+	if(!count)return;
+	if(page->cpu_coherent)mem_barrier();
+	else cache_wb_data(&page->entries[index],count*sizeof(uint64_t));
 }
 
 static void arm_lpae_free_page(arm_lpae_pgtable*table,arm_lpae_page*page){
@@ -174,9 +186,7 @@ static int arm_lpae_leaf(
 			arm_lpae_link_page(table,child);
 			descriptor=(child->dma&ARM_LPAE_ADDR_MASK)|ARM_LPAE_VALID|ARM_LPAE_TABLE;
 			page->entries[at]=descriptor;
-			dma_sync_single_for_device(
-				table->dev,page->dma+(dma_addr_t)at*sizeof(uint64_t),sizeof(uint64_t),DMA_TO_DEVICE
-			);
+			arm_lpae_sync_entries(page,at,1U);
 		}else{
 			if((descriptor&(ARM_LPAE_VALID|ARM_LPAE_TABLE))!=(ARM_LPAE_VALID|ARM_LPAE_TABLE))return EEXIST;
 			child=arm_lpae_find_page(table,descriptor&ARM_LPAE_ADDR_MASK);
@@ -231,9 +241,11 @@ static uint64_t arm_lpae_pte(
 	pte|=(prot&IOMMU_CACHE)?ARM_LPAE_SH_ISH:ARM_LPAE_SH_OSH;
 	if(!(prot&IOMMU_PRIV))pte|=ARM_LPAE_AP_UNPRIV;
 	if(table->format==ARM_LPAE_FORMAT_ARM_32_LPAE_S1)
-		pte|=((prot&IOMMU_MMIO)?2U:(prot&IOMMU_CACHE)?1U:0U)<<2;
+		pte|=((prot&IOMMU_MMIO)?2U:(prot&IOMMU_CACHE)?1U:
+			(prot&IOMMU_SYS_CACHE)?3U:0U)<<2;
 	else pte|=(prot&IOMMU_MMIO)?ARM_LPAE_ATTR_DEVICE:
-		(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:ARM_LPAE_ATTR_NC;
+		(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:
+		(prot&IOMMU_SYS_CACHE)?ARM_LPAE_ATTR_SYS_CACHE:ARM_LPAE_ATTR_NC;
 	if(!(prot&IOMMU_WRITE))pte|=ARM_LPAE_AP_RO;
 	if(prot&IOMMU_NOEXEC)pte|=ARM_LPAE_PXN|ARM_LPAE_UXN;
 	return pte;
@@ -258,10 +270,7 @@ static size_t arm_lpae_clear(arm_lpae_pgtable*table,uint64_t iova,size_t size){
 			leaf->entries[index+n]=0;
 		}
 		if(!n)break;
-		dma_sync_single_for_device(
-			table->dev,leaf->dma+(dma_addr_t)index*sizeof(uint64_t),
-			n*sizeof(uint64_t),DMA_TO_DEVICE
-		);
+		arm_lpae_sync_entries(leaf,index,n);
 		done+=n*block;
 		table->last_leaf=NULL,table->last_base=UINT64_MAX;
 	}
@@ -322,11 +331,8 @@ retry_level:
 			);
 		}
 		if(n){
-			table->last_leaf=NULL,table->last_base=UINT64_MAX;
-			dma_sync_single_for_device(
-				table->dev,leaf->dma+(dma_addr_t)index*sizeof(uint64_t),
-				n*sizeof(uint64_t),DMA_TO_DEVICE
-			);
+			if(level<3U)table->last_leaf=NULL,table->last_base=UINT64_MAX;
+			arm_lpae_sync_entries(leaf,index,n);
 		}
 		done+=n*block;
 		if(n!=limit){
@@ -458,4 +464,51 @@ int arm_lpae_mapping_matches(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr
 	spinlock_unlock(&table->lock);
 	arm_lpae_put(table);
 	return r;
+}
+
+size_t arm_lpae_unmapped_span(arm_lpae_pgtable*table,uint64_t iova,size_t max_size){
+	size_t done=0;
+	if(!table||!max_size||(iova&(ARM_LPAE_PAGE_SIZE-1U))||!arm_lpae_get(table))
+		return 0;
+	max_size=round_down(max_size,ARM_LPAE_PAGE_SIZE);
+	spinlock_lock(&table->lock);
+	if(!table->root)goto out;
+	while(done<max_size){
+		uint64_t at=iova+done;
+		arm_lpae_page*page=table->root;
+		bool mapped=false;
+		for(unsigned level=table->start_level;level<=3U;level++){
+			unsigned index=arm_lpae_index(at,level);
+			uint64_t descriptor=page->entries[index];
+			if(!(descriptor&ARM_LPAE_VALID)){
+				if(level==3U){
+					while(index<ARM_LPAE_ENTRIES&&done<max_size&&
+						!(page->entries[index]&ARM_LPAE_VALID)){
+						done+=ARM_LPAE_PAGE_SIZE;
+						index++;
+					}
+				}else{
+					uint64_t block=arm_lpae_size(level);
+					uint64_t step=block-(at&(block-1U));
+					size_t rem=max_size-done;
+					done+=step<rem?(size_t)step:rem;
+				}
+				break;
+			}
+			if(level==3U||!(descriptor&ARM_LPAE_TABLE)){
+				mapped=true;
+				break;
+			}
+			page=arm_lpae_find_page(table,descriptor);
+			if(!page){
+				mapped=true;
+				break;
+			}
+		}
+		if(mapped)break;
+	}
+out:
+	spinlock_unlock(&table->lock);
+	arm_lpae_put(table);
+	return done;
 }

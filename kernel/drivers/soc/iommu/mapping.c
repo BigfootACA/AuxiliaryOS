@@ -53,6 +53,22 @@ retry:
 		start=round_up(next,PAGE_SIZE);
 		goto retry;
 	}
+	if(domain->provider->ops->unmapped_span){
+		size_t span=domain->provider->ops->unmapped_span(domain,start,size);
+		if(span>=size){
+			*iova=start;
+			r=0;
+			goto out;
+		}
+		at=start+span;
+		do{
+			if(at>=end||at>UINT64_MAX-PAGE_SIZE){r=ENOSPC;goto out;}
+			at+=PAGE_SIZE;
+			if(!(++scanned&63U))task_yield_if_safe();
+		}while(iova_to_phys(domain,at)!=UINT64_MAX);
+		start=at;
+		goto retry;
+	}
 	for(at=start;at-start<size;at+=PAGE_SIZE){
 		if(!(++scanned&63U))task_yield_if_safe();
 		if(iova_to_phys(domain,at)==UINT64_MAX)continue;

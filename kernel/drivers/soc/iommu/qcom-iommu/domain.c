@@ -348,6 +348,16 @@ static int qcom_iommu_mapping_matches(iommu_domain*core,uint64_t iova,uint64_t p
 	return r;
 }
 
+static size_t qcom_iommu_unmapped_span(iommu_domain*core,uint64_t iova,size_t max_size){
+	qcom_iommu_domain*domain=core?core->private:NULL;
+	size_t span=0;
+	if(!domain||!domain->hw||!domain->table_ready||qcom_iommu_lock(domain->hw))
+		return 0;
+	span=arm_lpae_unmapped_span(&domain->table,iova,max_size);
+	mutex_unlock(&domain->hw->lock);
+	return span;
+}
+
 static void qcom_iommu_flush_all(iommu_domain*core){
 	qcom_iommu_domain*domain=core?core->private:NULL;
 	int r;
@@ -366,5 +376,6 @@ const iommu_ops qcom_iommu_ops={
 	.unmap=qcom_iommu_unmap,
 	.iova_to_phys=qcom_iommu_iova_to_phys,
 	.mapping_matches=qcom_iommu_mapping_matches,
+	.unmapped_span=qcom_iommu_unmapped_span,
 	.flush_all=qcom_iommu_flush_all,
 };

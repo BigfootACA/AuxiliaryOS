@@ -436,6 +436,12 @@ static int smmuv3_mapping_matches(iommu_domain*core,uint64_t iova,uint64_t paddr
 	return arm_lpae_mapping_matches(&domain->table,iova,paddr,size,prot);
 }
 
+static size_t smmuv3_unmapped_span(iommu_domain*core,uint64_t iova,size_t max_size){
+	smmuv3_domain*domain=core?core->private:NULL;
+	if(domain)return arm_lpae_unmapped_span(&domain->table,iova,max_size);
+	return 0;
+}
+
 const iommu_ops smmuv3_ops={
 	.domain_alloc=smmuv3_domain_alloc,
 	.domain_free=smmuv3_domain_free,
@@ -445,6 +451,7 @@ const iommu_ops smmuv3_ops={
 	.unmap=smmuv3_unmap,
 	.iova_to_phys=smmuv3_iova_to_phys,
 	.mapping_matches=smmuv3_mapping_matches,
+	.unmapped_span=smmuv3_unmapped_span,
 	.flush_all=smmuv3_flush_all,
 };
 

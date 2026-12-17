@@ -219,6 +219,8 @@ struct device{
 	unsigned dma_map_traces;
 	bool dma_requester_valid;
 	bool dma_iova_reserved_warned;
+	bool dma_coherent_valid;
+	bool dma_coherent_cached;
 	bool unregistering;
 	bool mfd_closing;
 	/* Its MFD cells nest too deep for removal: said once, under the MFD lock. */

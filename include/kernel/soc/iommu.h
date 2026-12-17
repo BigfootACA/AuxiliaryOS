@@ -26,6 +26,7 @@ union of_node;
 #define IOMMU_PAGE_ONLY  BIT(4)
 #define IOMMU_MMIO       BIT(5)
 #define IOMMU_PRIV       BIT(6)
+#define IOMMU_SYS_CACHE  BIT(7)
 
 #if defined(HAVE_device)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&\
 	defined(HAVE_size_t)&&defined(HAVE_bool)
@@ -74,6 +75,7 @@ struct iommu_ops{
 	int(*mapping_matches)(iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
 	/* Complete a retained provider transaction before changing ownership. */
 	int(*recover)(iommu_domain*domain);
+	size_t(*unmapped_span)(iommu_domain*domain,uint64_t iova,size_t max_size);
 	void(*flush_all)(iommu_domain*domain);
 	/* Hardware only: the consumer's streams as firmware left them. */
 	int(*handoff_release)(iommu_domain*domain,device*consumer);

@@ -1588,13 +1588,24 @@ static uint64_t dma_to_phys(device*dev,dma_addr_t dma){
 bool dma_is_coherent(device*dev){
 	fdt tree;
 	int node,len;
+	bool coherent=false,cacheable;
 	if(unlikely(!dev||(tree=device_get_fdt_locked(dev))==NULL))return false;
+	cacheable=dev->status==DEVICE_STARTED||dev->status==DEVICE_PROBING;
+	if(cacheable&&__atomic_load_n(&dev->dma_coherent_valid,__ATOMIC_ACQUIRE))
+		return dev->dma_coherent_cached;
 	node=dev->of.node;
 	while(node>=0){
-		if(fdt_getprop(tree,node,"dma-coherent",&len))return true;
+		if(fdt_getprop(tree,node,"dma-coherent",&len)){
+			coherent=true;
+			break;
+		}
 		node=fdt_parent_offset(tree,node);
 	}
-	return false;
+	if(cacheable){
+		dev->dma_coherent_cached=coherent;
+		__atomic_store_n(&dev->dma_coherent_valid,true,__ATOMIC_RELEASE);
+	}
+	return coherent;
 }
 
 void dma_for_device(device*dev,void*cpu,size_t size,dma_direction dir){
