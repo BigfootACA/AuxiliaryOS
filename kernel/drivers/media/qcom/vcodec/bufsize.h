@@ -3,7 +3,8 @@
  * Buffer sizes the firmware expects (design §9.2). Gen2 computes its
  * internal decoder buffers on the host from the Linux iris formulas
  * (iris/iris_vpu_buffer.c, iris/iris_buffer.c); the decoder part is the
- * same for VPU 3.0 and 3.3, whose formulas differ for the encoder only.
+ * same for VPU 3.0 and 3.3, whose formulas differ in the encoder's line
+ * buffer only (bufsize-gen2-enc.c).
  * Gen1 asks the firmware for its internal buffers and only needs the
  * frame and bitstream sizes of venus/helpers.c. All arithmetic stays in
  * 32 bits, as in Linux, so the numbers match bit for bit.
@@ -27,6 +28,11 @@ extern uint32_t vcodec_gen2_bitstream_size(const vcodec_dec_geom*g,uint64_t max_
 /* Gen2: a linear NV12 or P010 frame (VCODEC_COLOR_*), and the UBWC DPB frame. */
 extern uint32_t vcodec_gen2_frame_size(uint32_t color,uint32_t width,uint32_t height);
 extern uint32_t vcodec_gen2_dpb_size(bool ten_bit,uint32_t width,uint32_t height);
+
+/* Gen2: internal encoder buffers (BIN, COMV, NON_COMV, LINE, ARP, VPSS, SCRATCH_2), one each; 0 for none. */
+extern uint32_t vcodec_gen2_enc_size(const vcodec_enc_geom*g,vcodec_buf_kind kind);
+/* Gen2: an output bitstream slot (iris_enc_bitstream_buffer_size). */
+extern uint32_t vcodec_gen2_enc_bitstream_size(const vcodec_enc_geom*g);
 
 /* Gen1: a linear frame, the UBWC DPB frame (NV12 or TP10), and an input bitstream buffer. */
 extern uint32_t vcodec_gen1_frame_size(uint32_t color,uint32_t width,uint32_t height);

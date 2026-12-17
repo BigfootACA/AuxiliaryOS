@@ -172,6 +172,15 @@ typedef enum vcodec_codec{
 	VCODEC_CODEC_AV1,
 }vcodec_codec;
 
+/* What the encoder buffer sizes depend on (bufsize.h): no scaling, rotation, B frames or layers. */
+typedef struct vcodec_enc_geom{
+	vcodec_codec codec;
+	uint32_t width,height;		/* of the coded stream */
+	uint32_t num_vpp;
+	uint32_t rc;			/* VCODEC_RC_* */
+	bool vpu33;			/* VPU 3.3 and later: their own line buffer */
+}vcodec_enc_geom;
+
 /* What the decoder buffer sizes depend on (bufsize.h). */
 typedef struct vcodec_dec_geom{
 	vcodec_codec codec;
