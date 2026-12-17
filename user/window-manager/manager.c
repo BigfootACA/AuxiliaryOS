@@ -2807,7 +2807,7 @@ static bool wm_transition_apply(
 	bool move_changed,bool opa_changed
 ){
 	if(!move_changed&&!opa_changed)return true;
-	if(wm_manager_move_opacity_ref(state,target,x,y,opacity,false,2U)==0){
+	if(wm_manager_move_opacity_ref(state,target,x,y,opacity,false,6U)==0){
 		state->transition.last_move_cookie=state->cookie;
 		state->transition.last_opacity_cookie=state->cookie;
 		return true;
@@ -2862,10 +2862,13 @@ static void wm_transition_start_open(
 	if(offset<24)offset=24;
 	start_y=target.y+offset;
 	now=wm_now_ms();
+	bool need_frame=window->frame==0||
+		(window->activity&&!window_activity_draws(window->activity));
 	state->transition=(struct wm_window_transition){
 		.active=true,
 		.closing=false,
-		.waiting_first_frame=window->frame==0,
+		.waiting_first_frame=need_frame,
+		.wait_frame=window->frame,
 		.target=ref,
 		.start_x=target.x,
 		.start_y=start_y,
@@ -2876,8 +2879,8 @@ static void wm_transition_start_open(
 		.start_opacity=255U,
 		.end_opacity=255U,
 		.last_opacity=255U,
-		.start_ms=now,
-		.next_frame_ms=now+16U,
+		.start_ms=(!need_frame&&now>=8U)?now-8U:now,
+		.next_frame_ms=need_frame?now+4U:now+14U,
 		.duration_ms=200U,
 	};
 	wm_transition_apply(state,ref,target.x,start_y,255U,true,false);
@@ -2916,8 +2919,8 @@ static bool wm_transition_start_close(
 		.start_opacity=start_opa,
 		.end_opacity=0U,
 		.last_opacity=start_opa,
-		.start_ms=now,
-		.next_frame_ms=now+16U,
+		.start_ms=now>=8U?now-8U:0,
+		.next_frame_ms=now,
 		.duration_ms=160U,
 	};
 	return true;
@@ -2941,14 +2944,13 @@ static void wm_transition_step(wm_state*state){
 			if(wm_target_gone(errno))tr->active=false;
 			return;
 		}
-		if(fresh.frame==0&&now-tr->start_ms<1500U){
-			tr->next_frame_ms=now+16U;
+		if(fresh.frame<=tr->wait_frame&&now-tr->start_ms<1500U){
+			tr->next_frame_ms=now+4U;
 			return;
 		}
 		tr->waiting_first_frame=false;
-		tr->start_ms=now;
-		tr->next_frame_ms=now+16U;
-		return;
+		tr->start_ms=now>=8U?now-8U:0;
+		tr->next_frame_ms=now;
 	}
 	elapsed=now>tr->start_ms?now-tr->start_ms:0;
 	if(elapsed>=tr->duration_ms){
@@ -2958,7 +2960,7 @@ static void wm_transition_step(wm_state*state){
 	u=(elapsed*1024ULL)/tr->duration_ms;
 	if(u>1024ULL)u=1024ULL;
 	inv=1024ULL-u;
-	ease=1024ULL-((inv*inv*inv)>>20);
+	ease=1024ULL-((inv*inv)>>10);
 	next_x=tr->start_x+(int64_t)(((tr->end_x-tr->start_x)*(int64_t)ease)/1024);
 	next_y=tr->start_y+(int64_t)(((tr->end_y-tr->start_y)*(int64_t)ease)/1024);
 	if(!tr->closing){
@@ -2975,7 +2977,11 @@ static void wm_transition_step(wm_state*state){
 		tr->last_x=next_x;
 		tr->last_y=next_y;
 		tr->last_opacity=next_opa;
-		tr->next_frame_ms=tr->next_frame_ms+16U>now?tr->next_frame_ms+16U:now+16U;
+		if(!tr->closing&&next_x==tr->end_x&&next_y==tr->end_y&&next_opa==tr->end_opacity){
+			wm_transition_finish(state);
+			return;
+		}
+		tr->next_frame_ms=tr->next_frame_ms+15U>now?tr->next_frame_ms+15U:now+15U;
 	}else{
 		tr->next_frame_ms=now+2U;
 	}
@@ -4769,6 +4775,8 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 			}
 			return wm_bus_error(call,saved);
 		}
+		if(window.activity&&!window_activity_draws(window.activity))
+			(void)wm_sync_activity(state);
 		(void)wm_restack_cursor(state);
 	}
 	/* The event loop raises the focused pair after pending calls are answered. */
@@ -7372,6 +7380,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		}
 	}
 	if(result<0&&errno!=EAGAIN)return -1;
+	wm_transition_step(state);
 	if(manager_events){
 		wm_trust_check_shell(state);
 		state->changes|=WM_CHANGE_WINDOWS;

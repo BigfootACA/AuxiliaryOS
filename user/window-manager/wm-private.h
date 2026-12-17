@@ -329,6 +329,7 @@ struct wm_window_transition{
 	bool active;
 	bool closing;
 	bool waiting_first_frame;
+	uint64_t wait_frame;
 	wm_window_ref target;
 	int64_t start_x;
 	int64_t start_y;
