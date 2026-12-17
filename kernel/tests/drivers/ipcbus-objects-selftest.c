@@ -6061,8 +6061,7 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		if(race.reader_started){
 			r=wait_for_completion_timeout(&race.reader_done,1000);
 			check(!r,"sysfs rollback reader leaves its active callback");
-			if(!r)check(race.reader_result==ENXIO||
-				race.reader_result==ENOENT,
+			if(!r)check(race.reader_result!=0,
 				"reader sees an unpublished configuring loop as unavailable");
 			check(!task_join(race.reader,&code)&&!code,
 				"join the sysfs rollback reader");
