@@ -1018,6 +1018,45 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	return 0;
 }
 
+int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer){
+	int r;
+	unsigned spins=0;
+	bool changed=false;
+	display_layer_state state;
+	window_compositor*compositor=win?win->compositor:NULL;
+	area old_area;
+	bool have_old=false;
+	if(unlikely(!win||!compositor))RET(EINVAL);
+	have_old=window_layer_mapped_area(win,&old_area)==0;
+	for(;;){
+		r=window_begin_update(win,&compositor);
+		if(!r){
+			r=window_read_layer_state(win,&state);
+			if(!r){
+				bool opaque=opacity==255&&!win->input_ignore;
+				changed=state.x!=x||state.y!=y||
+					state.opacity!=opacity||state.opaque!=opaque;
+				if(changed){
+					state.x=x;
+					state.y=y;
+					state.opacity=opacity;
+					state.opaque=opaque;
+					r=display_layer_set_state(win->layer,&state);
+				}
+			}
+			if(r||!changed)window_end_update(compositor);
+			else window_end_scene_update(compositor);
+		}
+		if(r!=EBUSY||!sched_is_enabled()||spins>=20U)break;
+		task_msleep(1);
+		spins++;
+	}
+	if(r||!changed)return r;
+	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
+	if(r==ERANGE)return 0;
+	return r;
+}
+
 int window_set_cursor(window*win,bool cursor){
 	window_compositor*compositor;
 	display_layer_state state;

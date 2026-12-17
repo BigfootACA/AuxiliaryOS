@@ -662,6 +662,50 @@ int display_layer_set_bo(display_layer*layer,gfx_bo*bo){
 		bo->width,bo->height,bo->stride,bo->format,false,NULL,bo);
 }
 
+int display_layer_swap_bo(display_layer*layer,gfx_bo*bo,const area*dirty){
+	int r=0;
+	area clipped;
+	uintn_t flags,layer_flags,screen_flags;
+	display_device*display;
+	gfx_bo*old_bo=NULL;
+	if(unlikely(!bo||!bo->cpu||!bo->size||!dirty||!display_layer_valid(layer)))RET(EINVAL);
+	if(unlikely(layer->primary))RET(ENOTSUP);
+	display=layer->display;
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+	if(unlikely(!layer->registered))r=ENODEV;
+	else if(unlikely(display->screen.changing||display->screen.flushing||
+		display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
+	else if(unlikely(bo->width!=layer->screen.width||bo->height!=layer->screen.height||
+		bo->stride!=layer->screen.stride||bo->format!=layer->screen.format||
+		bo->size<layer->screen.height*layer->screen.stride))r=EINVAL;
+	else{
+		clipped=*dirty;
+		area_fix(&clipped);
+		clipped.d.x=MIN(clipped.d.x,layer->screen.width);
+		clipped.d.y=MIN(clipped.d.y,layer->screen.height);
+		if(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y)
+			clipped=(area){{0,0},{layer->screen.width,layer->screen.height}};
+		old_bo=layer->bo;
+		gfx_bo_get(bo);
+		layer->bo=bo;
+		layer->screen.buffer=bo->cpu;
+		layer->screen.buffer_size=bo->size;
+		layer->screen.generation++;
+		r=screen_mark_dirty_locked(&layer->screen,&clipped);
+		if(!r)r=display_damage_layer_locked(display,layer,&clipped);
+	}
+	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	mutex_unlock(&display->overlay_lock);
+	if(old_bo)gfx_bo_put(old_bo);
+	if(!r)display_clients_schedule(display);
+	return r;
+}
+
 int display_layer_set_owned_surface(
 	display_layer*layer,void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format,bool preserve,

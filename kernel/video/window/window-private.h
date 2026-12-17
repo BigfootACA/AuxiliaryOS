@@ -126,7 +126,7 @@ extern size_t window_surface_corner_radius(
 );
 extern int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty,gfx_bo*bo
+	size_t stride,const area*dirty,gfx_bo*bo,bool swap
 );
 extern int window_surface_snapshot(
 	window*win,void*buffer,size_t buffer_size,size_t width,size_t height,

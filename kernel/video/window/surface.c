@@ -317,7 +317,7 @@ int window_surface_destroy(window*win){
 
 int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty,gfx_bo*bo
+	size_t stride,const area*dirty,gfx_bo*bo,bool swap
 ){
 	area clipped,frame;
 	window_surface_layout layout;
@@ -338,41 +338,43 @@ int window_surface_upload(
 	if(unlikely(clipped.s.x>SIZE_MAX/bytes||clipped.d.x>SIZE_MAX/bytes))RET(EOVERFLOW);
 	row_bytes=(clipped.d.x-clipped.s.x)*bytes;
 	if(unlikely(clipped.d.y>SIZE_MAX/stride))RET(EOVERFLOW);
-	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
-	bool zero_copy=!win->border_width&&!win->cpu_exposed&&bo&&bo->uncached&&
+	if(swap&&!win->border_width&&!win->cpu_exposed&&bo&&bo->uncached&&
 		bo->width==win->content.width&&bo->height==win->content.height&&
 		bo->stride==win->content.stride&&bo->format==win->content.format&&
-		bo->size>=win->content.height*win->content.stride;
-	if(zero_copy&&win->bo!=bo){
-		display_put_screen(layer_screen);
+		bo->size>=win->content.height*win->content.stride){
 		flags=spinlock_lock_irqsave(&win->content.lock);
 		if(unlikely(win->content.changing||win->content.flushing))r=EBUSY;
 		else screen_set_changing_locked(&win->content,true);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 		if(r)return r;
-		r=display_layer_set_bo(win->layer,bo);
+		r=display_layer_swap_bo(win->layer,bo,&frame);
 		if(r){
 			flags=spinlock_lock_irqsave(&win->content.lock);
 			screen_set_changing_locked(&win->content,false);
 			spinlock_unlock_irqrestore(&win->content.lock,flags);
 			return r;
 		}
-		gfx_bo_get(bo);
+		gfx_bo*old_bo=NULL;
+		void*old_buffer=NULL;
+		if(win->bo!=bo)gfx_bo_get(bo);
 		flags=spinlock_lock_irqsave(&win->content.lock);
-		gfx_bo*old_bo=win->bo;
-		void*old_buffer=win->buffer;
-		win->bo=bo;
-		win->buffer=bo->cpu;
-		win->buffer_size=bo->size;
-		win->content.buffer=bo->cpu;
-		win->content.buffer_size=bo->size;
-		win->content.generation++;
+		if(win->bo!=bo){
+			old_bo=win->bo;
+			old_buffer=win->buffer;
+			win->bo=bo;
+			win->buffer=bo->cpu;
+			win->buffer_size=bo->size;
+			win->content.buffer=bo->cpu;
+			win->content.buffer_size=bo->size;
+			win->content.generation++;
+		}
 		r=screen_mark_dirty_locked(&win->content,&clipped);
 		screen_set_changing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
-		window_surface_free(old_buffer,old_bo);
+		if(old_bo||old_buffer)window_surface_free(old_buffer,old_bo);
 		return r;
 	}
+	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
 	layer_flags=spinlock_lock_irqsave(&layer_screen->lock);
 	if(unlikely(layer_screen->changing||layer_screen->flushing))r=EBUSY;
 	else screen_set_changing_locked(layer_screen,true);
@@ -386,9 +388,7 @@ int window_surface_upload(
 	else screen_set_changing_locked(&win->content,true);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto out_layer;
-	if(zero_copy&&win->bo==bo){
-		r=0;
-	}else if(bo&&win->bo){
+	if(bo&&win->bo){
 		gfx2d_op op={.src=bo,.dst=win->bo,.cmd={.op=GFX2D_COPY,
 			.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
 			.to={frame.s.x,frame.s.y,frame.d.x-frame.s.x,frame.d.y-frame.s.y}}};

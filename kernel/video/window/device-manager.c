@@ -717,9 +717,17 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		return window_set_cursor(target->win,flag);
 	}
 	if(!strcmp(action,"move")){
+		uint32_t opacity=UINT8_MAX;
+		bool have_opacity=false;
 		if((r=window_arg_require(window_arg_int(request,"x",&x)))||
 			(r=window_arg_require(window_arg_int(request,"y",&y)))||
 			(r=window_manager_flag(request,"defer",&flag)))return r;
+		r=window_arg_u32(request,"opacity",&opacity);
+		if(!r){
+			if(opacity>UINT8_MAX)return EINVAL;
+			have_opacity=true;
+		}else if(r!=ENOENT)return r;
+		if(have_opacity)return window_move_opacity(target->win,x,y,(uint8_t)opacity,flag);
 		/*
 		 * Hold this move's damage back so the paired move of a framed
 		 * window composes both rectangles at once.

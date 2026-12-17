@@ -923,7 +923,18 @@ int window_method_damage(window_request*request){
 	/* Damage comes from the current buffer: the one a resize replaced is done with. */
 	window_client_staging_settled(client);
 	uint64_t begin=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0;
-	r=window_client_upload(client,&dirty);
+	uint32_t bo_id=0;
+	r=window_arg_u32(request,"bo",&bo_id);
+	if(!r&&bo_id){
+		gfx_bo*bo=NULL;
+		r=window_gfx2d_bo_ref(client,bo_id,&bo);
+		if(!r){
+			r=window_upload_bo_swap(client->win,bo,&dirty);
+			gfx_bo_put(bo);
+		}
+	}else if(r==ENOENT||(!r&&!bo_id)){
+		r=window_client_upload(client,&dirty);
+	}
 	if(begin){
 		static uint64_t last;
 		uint64_t end=timer_read_tick(),freq=timer_read_freq(),second=end/freq;

@@ -121,6 +121,8 @@ extern int window_get_info(window*win,window_info*info);
 extern int window_move(window*win,int64_t x,int64_t y);
 /* Move without flushing; the next non-deferred move composes both rectangles. */
 extern int window_move_deferred(window*win,int64_t x,int64_t y,bool defer);
+/* Atomically update position and opacity in one layer state transaction. */
+extern int window_move_opacity(window*win,int64_t x,int64_t y,uint8_t opacity,bool defer);
 extern int window_resize(window*win,size_t width,size_t height);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);
@@ -140,6 +142,7 @@ extern int window_upload(
 	size_t stride,const area*dirty
 );
 extern int window_upload_bo(window*win,struct gfx_bo*bo,const area*dirty);
+extern int window_upload_bo_swap(window*win,struct gfx_bo*bo,const area*dirty);
 
 /* A successfully created desktop also returns one caller-owned reference. */
 extern int window_desktop_create(

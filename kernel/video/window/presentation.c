@@ -40,14 +40,14 @@ int window_damage(window*win,const area*dirty){
 
 static int window_upload_int(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty,gfx_bo*bo
+	size_t stride,const area*dirty,gfx_bo*bo,bool swap
 ){
 	window_compositor*compositor;
 	unsigned retries=0;
 	int r,wait;
 	for(;;){
 		if((r=window_begin_update(win,&compositor))==0){
-			r=window_surface_upload(win,buffer,buffer_size,stride,dirty,bo);
+			r=window_surface_upload(win,buffer,buffer_size,stride,dirty,bo,swap);
 			window_end_update(compositor);
 		}
 		if(r!=EBUSY)return r;
@@ -56,12 +56,17 @@ static int window_upload_int(
 }
 
 int window_upload(window*win,const void*buffer,size_t size,size_t stride,const area*dirty){
-	return window_upload_int(win,buffer,size,stride,dirty,NULL);
+	return window_upload_int(win,buffer,size,stride,dirty,NULL,false);
 }
 
 int window_upload_bo(window*win,gfx_bo*bo,const area*dirty){
 	if(!bo)return EINVAL;
-	return window_upload_int(win,bo->cpu,bo->size,bo->stride,dirty,bo);
+	return window_upload_int(win,bo->cpu,bo->size,bo->stride,dirty,bo,false);
+}
+
+int window_upload_bo_swap(window*win,gfx_bo*bo,const area*dirty){
+	if(!bo)return EINVAL;
+	return window_upload_int(win,bo->cpu,bo->size,bo->stride,dirty,bo,true);
 }
 
 int window_begin_commit(
