@@ -447,16 +447,23 @@ out:
 }
 
 static int selftest(void){
-	int error;
-
+	virt_bus_test_scope scope;
+	int error,restore;
+	virt_bus_test_scope_begin(&scope);
 	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
-	if (error)
-		return error == ENOTSUP ? ENODEV : error;
+	if(error)goto out;
 	pl011_test();
 	ns16550_test();
+out:
 	virt_bus_test_flush();
+	restore=virt_bus_test_scope_end(&scope);
+	if(restore){
+		check(false,"restore the virtual bus provider and namespace");
+		error=restore;
+	}
+	if(error==ENODEV||error==ENOTSUP)return error;
 	log_info("virt UART self test done: %u passed, %u failed",passed,failed);
-	return failed?1:0;
+	return failed?EIO:error;
 }
 
 REGISTER_DRIVER_SELFTEST(virt_uart,"virt-uart",

@@ -42,6 +42,8 @@ struct virt_vcpu{
 };
 
 extern const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,virt_engine_info*info);
+extern virt_vm*virt_vm_create_selected(const virt_engine*engine,
+	const virt_engine_info*info,unsigned ipa_bits);
 extern int virt_vm_install_memory_locked(virt_vm*vm,virt_memory_view*next);
 extern virt_vm*virt_vcpu_vm(virt_vcpu*vcpu);
 

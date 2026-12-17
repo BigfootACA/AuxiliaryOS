@@ -18,7 +18,7 @@
 #include<string.h>
 #include<stdio.h>
 
-static unsigned passed,failed;
+static unsigned passed,failed,skipped;
 static uint64_t request_words[64];
 static uint64_t reply_words[64];
 static uint64_t value_words[1024];
@@ -161,6 +161,47 @@ static void create_failure_test(ipcbus_kconn*conn){
 				"closing the recovered capability releases it once");
 		}
 	}
+}
+
+static void no_provider_create_test(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len=0;
+	int status=0,r;
+	r=ipcbus_namespace_prepare(VIRT_BUS_ROOT);
+	if(r){
+		skipped++;
+		log_info("SKIP: Create after provider loss: provider preparation failed: %s",
+			strerror(r));
+		return;
+	}
+	const char*provider=virt_bus_test_provider_name();
+	if(!provider){
+		skipped++;
+		log_info("SKIP: Create after provider loss: no provider was selected");
+		return;
+	}
+	if(strcmp(provider,"virt-selftest")){
+		skipped++;
+		log_info("SKIP: Create after provider loss: selected provider is %s",provider);
+		return;
+	}
+	if(!check(!ipcbus_kconn_create(64*1024,&conn),
+		"create a connection for the provider-loss check"))return;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	build_create(&w,1,"provider-gone",1);
+	if(!check(!ipcbus_writer_finish(&w,&data,&len),
+		"build a Create request for the provider-loss check"))goto out;
+	virt_bus_test_disable_fake_engine();
+	r=call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status);
+	check((r==ENOTSUP||r==ENODEV||status==-ENOTSUP||status==-ENODEV),
+		"Create reports an unavailable provider after it is disabled");
+	check(!virt_bus_test_provider_name(),
+		"the namespace is invalidated when its provider disappears");
+out:
+	ipcbus_writer_fini(&w);
+	ipcbus_kconn_destroy(conn);
 }
 
 static void release_all(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ents,size_t n){
@@ -522,11 +563,12 @@ out:
 }
 
 static int bus_selftest(void){
+	virt_bus_test_scope scope;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
-	int error;
-
-	virt_bus_test_enable_fake_engine();
+	int error=0,restore;
+	passed=failed=skipped=0;
+	virt_bus_test_scope_begin(&scope);
 	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
 	if (error)
 		goto out;
@@ -551,7 +593,7 @@ static int bus_selftest(void){
 	int status;
 	int64_t r;
 	file*cap=NULL;
-	if(!check(!ipcbus_kconn_create(64*1024,&conn),"create a kernel connection"))return 0;
+	if(!check(!ipcbus_kconn_create(64*1024,&conn),"create a kernel connection"))goto out;
 	check(!ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,VALUE_CAP,&len,NULL)&&
 		ipcbus_view_int(ipcbus_view_root(value_words,len,NULL),&r)&&r==1,"root Version is 1");
 	platform_test(VIRT_BUS_ROOT,"Platform");
@@ -730,14 +772,22 @@ static int bus_selftest(void){
 			ipcbus_writer_fini(&w);
 		}
 	}
-	ipcbus_ksub_destroy(sub);
-	ipcbus_kconn_destroy(conn);
-	virt_bus_test_disable_fake_engine();
-	log_info("virt bus self test done: %u passed, %u failed",passed,failed);
-	return failed?1:0;
-	out:
-	virt_bus_test_disable_fake_engine();
-	return error == ENOTSUP ? ENODEV : error;
+	if(sub){ipcbus_ksub_destroy(sub);sub=NULL;}
+	if(conn){ipcbus_kconn_destroy(conn);conn=NULL;}
+	no_provider_create_test();
+out:
+	virt_bus_test_flush();
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	restore=virt_bus_test_scope_end(&scope);
+	if(restore){
+		check(false,"restore the virtual bus provider and namespace");
+		error=restore;
+	}
+	if(error==ENODEV||error==ENOTSUP)return error;
+	log_info("virt bus self test done: %u passed, %u failed, %u skipped",
+		passed,failed,skipped);
+	return failed?1:error;
 }
 
 REGISTER_DRIVER_SELFTEST(virt_bus,"virt-bus",

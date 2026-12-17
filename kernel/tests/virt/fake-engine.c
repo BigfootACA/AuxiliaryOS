@@ -14,6 +14,7 @@ static bool enabled;
 typedef struct fake_vm{
 	void*memory;
 	size_t size;
+	bool booted;
 }fake_vm;
 
 typedef struct fake_cpu{
@@ -25,13 +26,13 @@ static const char*const fake_formats[]={"image"};
 static const virt_platform fake_platform={
 	.architecture="arm64",.provider="virt-selftest",.max_vcpus=4,
 	.min_ipa_bits=32,.max_ipa_bits=40,.max_memory_size=16U<<20,
-	.run_model="bounded",.max_budget_us=1000,
+	.run_model="bounded",.max_budget_us=10000,
 	.page_size=4096,.allocation_alignment=4096,.image_alignment=4096,
 	.dtb_capacity=1U<<20,.ram_base_min=0x40000000,
 	.ram_base_max=0x40000000,.ram_base_default=0x40000000,
 	.ram_alignment=4096,.shared_alignment=4096,.shared_min_size=4096,
 	.shared_max_size=16U<<20,.max_devices=4,
-	.mmio_base=0x09000000,.mmio_size=0x10000,.mmio_alignment=0x10000,
+	.mmio_base=0x09000000,.mmio_size=0x40000,.mmio_alignment=0x10000,
 	.gic={.version=3,.dist_base=0x08000000,.dist_size=0x10000,
 		.redist_base=0x080a0000,.redist_size=0x80000,.redist_stride=0x20000},
 	.spi_first=32,.spi_count=224,.psci_conduit="hvc",
@@ -41,18 +42,20 @@ static const virt_platform fake_platform={
 	.boot_formats_count=1,
 };
 
-void virt_bus_test_enable_fake_engine(void){enabled=true;}
-void virt_bus_test_disable_fake_engine(void){enabled=false;}
+void virt_bus_test_enable_fake_engine(void){__atomic_store_n(&enabled,true,__ATOMIC_RELEASE);}
+void virt_bus_test_disable_fake_engine(void){__atomic_store_n(&enabled,false,__ATOMIC_RELEASE);}
+bool virt_bus_test_fake_engine_enabled(void){return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE);}
 
 static int probe(virt_engine_info*info){
-	if(!enabled)return ENODEV;
+	if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return ENODEV;
 	*info=(virt_engine_info){
 		.platform=&fake_platform,.name="virt-selftest",.kind=VIRT_ENGINE_ARM64_NVHE,
 		.architecture=VIRT_ARCH_ARM64,.features=VIRT_ENGINE_BOUNDED_RUN,
-		.capabilities=VIRT_CAP_DEDICATED_MEMORY,
+		.capabilities=VIRT_CAP_DEDICATED_MEMORY|VIRT_CAP_IMAGE_BOOT|
+			VIRT_CAP_MEMORY_SHARE,
 		.run_model=VIRT_RUN_BOUNDED,
 		.max_vcpus=fake_platform.max_vcpus,.min_ipa_bits=fake_platform.min_ipa_bits,
-		.max_ipa_bits=fake_platform.max_ipa_bits,.max_budget_us=1000,
+		.max_ipa_bits=fake_platform.max_ipa_bits,.max_budget_us=10000,
 		.max_memory_size=fake_platform.max_memory_size,
 	};
 	return 0;
@@ -94,7 +97,12 @@ static int set_state_unavailable(void*backend,const void*state){
 	(void)backend;(void)state;return ENOTSUP;
 }
 static int run(void*backend,unsigned budget,virt_exit*exit){
-	(void)backend;(void)budget;exit->reason=VIRT_EXIT_SHUTDOWN;return 0;
+	fake_vm*vm=backend;
+	(void)budget;
+	if(!vm||!exit)return EINVAL;
+	if(!vm->booted)return EBUSY;
+	exit->reason=VIRT_EXIT_SHUTDOWN;
+	return 0;
 }
 static void stop(void*backend){(void)backend;}
 static int alloc_memory(void*backend,size_t size){
@@ -112,14 +120,27 @@ static int copy_memory(void*backend,size_t offset,void*data,size_t size,bool wri
 	return 0;
 }
 static int boot(void*backend,const virt_boot*config){
-	(void)backend;(void)config;return 0;
+	fake_vm*vm=backend;
+	if(!vm||!config||!config->dtb_size)return EINVAL;
+	vm->booted=true;
+	return 0;
 }
-static int halt(void*backend){(void)backend;return 0;}
-static int reset(void*backend){(void)backend;return 0;}
+static int halt(void*backend){
+	fake_vm*vm=backend;
+	if(!vm)return EINVAL;
+	vm->booted=false;
+	return 0;
+}
+static int reset(void*backend){
+	fake_vm*vm=backend;
+	if(!vm)return EINVAL;
+	vm->booted=false;
+	return 0;
+}
 static int reclaim(void*backend){
 	fake_vm*vm=backend;
 	if(!vm)return EINVAL;
-	free(vm->memory);vm->memory=NULL;vm->size=0;return 0;
+	free(vm->memory);vm->memory=NULL;vm->size=0;vm->booted=false;return 0;
 }
 static int complete(void*backend,uint64_t data,bool fault){
 	(void)backend;(void)data;(void)fault;return 0;

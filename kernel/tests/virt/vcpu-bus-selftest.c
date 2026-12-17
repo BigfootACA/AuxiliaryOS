@@ -641,14 +641,12 @@ static int prepare_budget(void){
 }
 
 static int run_page_selftest(void){
-	int error;
-
+	virt_bus_test_scope scope;
+	int error,restore;
+	virt_bus_test_scope_begin(&scope);
 	error = ipcbus_namespace_prepare(VIRT_BUS_ROOT);
-	if (error)
-		return error == ENOTSUP ? ENODEV : error;
-	error = prepare_budget();
-	if (error)
-		return error;
+	if(error)goto out;
+	if((error=prepare_budget()))goto out;
 	abi_test();
 	validation_test();
 	sequence_test();
@@ -658,7 +656,11 @@ static int run_page_selftest(void){
 	completion_shape_test();
 	stop_fence_test();
 	teardown_race_test();
+out:
 	virt_bus_test_flush();
+	restore=virt_bus_test_scope_end(&scope);
+	if(restore)error=restore;
+	if(error)return error;
 	log_info("virt run page self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;
 }

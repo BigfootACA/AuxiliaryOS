@@ -5,6 +5,7 @@
 
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 
 #define VIRT_BUS_ROOT "/kernel/virt"
 #define VIRT_BUS_VMS VIRT_BUS_ROOT "/vms"
@@ -84,5 +85,13 @@ extern int virt_bus_test_alloc_with_mm(struct mm_struct*mm);
 /* Enable the deterministic full-selftest provider before namespace prepare. */
 extern void virt_bus_test_enable_fake_engine(void);
 extern void virt_bus_test_disable_fake_engine(void);
+extern bool virt_bus_test_fake_engine_enabled(void);
+typedef struct virt_bus_test_scope{
+	bool fake_enabled;
+	bool namespace_prepared;
+}virt_bus_test_scope;
+extern void virt_bus_test_scope_begin(virt_bus_test_scope*scope);
+extern int virt_bus_test_scope_end(virt_bus_test_scope*scope);
+extern const char*virt_bus_test_provider_name(void);
 
 #endif

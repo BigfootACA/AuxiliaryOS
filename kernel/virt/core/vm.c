@@ -23,10 +23,10 @@ static void vm_quarantine(virt_vm*vm){
 	log_warn("VM teardown retained in quarantine (%u pending)",count);
 }
 
-virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
-	virt_engine_info info;
-	const virt_engine*engine=virt_engine_select(kind,ipa_bits,&info);
-	if(!engine)return NULL;
+virt_vm*virt_vm_create_selected(const virt_engine*engine,
+	const virt_engine_info*info,unsigned ipa_bits){
+	if(!engine||!info||engine->kind!=info->kind)EPRET(EINVAL);
+	if(ipa_bits<info->min_ipa_bits||ipa_bits>info->max_ipa_bits)EPRET(ENOTSUP);
 	virt_memory*memory=virt_memory_create(ipa_bits);
 	if(!memory)return NULL;
 	virt_vm*vm=zalloc(sizeof(*vm));
@@ -36,7 +36,7 @@ virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
 	}
 	vm->refs=1;
 	vm->engine=engine;
-	vm->info=info;
+	vm->info=*info;
 	vm->memory=virt_memory_acquire(memory);
 	virt_memory_unref(memory);
 	mutex_init(&vm->control,"virt-vm-control");
@@ -49,6 +49,13 @@ virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
 		EPRET(result);
 	}
 	return vm;
+}
+
+virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
+	virt_engine_info info;
+	const virt_engine*engine=virt_engine_select(kind,ipa_bits,&info);
+	if(!engine)return NULL;
+	return virt_vm_create_selected(engine,&info,ipa_bits);
 }
 
 void virt_vm_set_owner(virt_vm*vm,void*owner){

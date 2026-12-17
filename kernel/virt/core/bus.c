@@ -9,6 +9,7 @@
 
 #define TAG "virt-bus"
 #include"bus-private.h"
+#include"vm-objects.h"
 #include<kernel/virt/bus.h>
 #include<kernel/virt/vm.h>
 #include<kernel/ipc/ipcbus.h>
@@ -26,7 +27,11 @@
 static mutex virt_bus_lock;
 static workqueue*virt_bus_wq;
 static bool virt_bus_prepared;
+static bool virt_bus_provider_lost,virt_bus_unpreparing;
+static int virt_bus_unprepare(void);
 static uint64_t virt_bus_next_id;
+static const virt_engine*virt_bus_engine;
+static virt_engine_info virt_bus_engine_info;
 static const virt_platform*virt_bus_platform;
 static void*virt_bus_platform_value;
 static size_t virt_bus_platform_len;
@@ -456,6 +461,7 @@ static void vm_underlying_release(virt_bus_vm*vm){
 static void vm_unpublish(virt_bus_vm*vm,bool keep_method){
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	bool announced=vm->announced;
+	bool remove_namespace;
 	vm->announced=false;
 	vm->published=false;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
@@ -479,11 +485,14 @@ static void vm_unpublish(virt_bus_vm*vm,bool keep_method){
 	for(virt_bus_vm**link=&virt_bus_vms;*link;link=&(*link)->next)
 		if(*link==vm){*link=vm->next;break;}
 	vm->next=NULL;
+	remove_namespace=virt_bus_provider_lost&&!virt_bus_vms&&
+		!__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE);
 	mutex_unlock(&virt_bus_lock);
 	if(vm->publish_ref){
 		vm->publish_ref=false;
 		virt_bus_vm_put(vm);
 	}
+	if(remove_namespace)(void)virt_bus_unprepare();
 }
 
 static void virt_bus_cleanup_work(work_struct*work){
@@ -1167,7 +1176,9 @@ static file*virt_bus_cap_create(virt_bus_vm*vm,bool client){
 }
 
 static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
-	uid_t uid,gid_t gid,struct mm_struct*mm){
+	uid_t uid,gid_t gid,struct mm_struct*mm,const virt_engine*engine,
+	const virt_engine_info*info,const virt_platform*platform,
+	const void*platform_value,size_t platform_len){
 	virt_bus_vm*vm=zalloc(sizeof(*vm));
 	if(!vm)return NULL;
 	vm->refs=1;
@@ -1182,18 +1193,18 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	vm->state=VIRT_BUS_CONFIGURED;
 	mutex_init(&vm->control,"virt-bus-vm");
 	mutex_init(&vm->devices_control, "virt-bus-devices");
-	vm->platform=virt_bus_platform;
+	vm->platform=platform;
 	spinlock_init(&vm->lock);
 	spinlock_init(&vm->ioevent_lock);
 	INIT_WORK(&vm->cleanup,virt_bus_cleanup_work);
-	if(!virt_bus_platform_value){free(vm);errno=ENODEV;return NULL;}
+	if(!engine||!info||!platform||!platform_value){free(vm);errno=ENODEV;return NULL;}
 	vm->platform_value=virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_PLATFORM?NULL:
-		malloc(virt_bus_platform_len);
+		malloc(platform_len);
 	if(!vm->platform_value){free(vm);errno=ENOMEM;return NULL;}
-	memcpy(vm->platform_value,virt_bus_platform_value,virt_bus_platform_len);
-	vm->platform_len=virt_bus_platform_len;
+	memcpy(vm->platform_value,platform_value,platform_len);
+	vm->platform_len=platform_len;
 	if(mm)vm->mm=mm_ref(mm);
-	vm->vm=virt_vm_create(VIRT_ENGINE_AUTO,virt_bus_platform->min_ipa_bits);
+	vm->vm=virt_vm_create_selected(engine,info,platform->min_ipa_bits);
 	if(vm->vm){
 		virt_vm_set_owner(vm->vm,vm);
 		virt_vm_set_owner_ref(vm->vm,virt_bus_owner_ref);
@@ -1223,6 +1234,106 @@ static void vm_create_rollback(virt_bus_vm*vm,file*cap){
 	virt_bus_vm_put(vm);
 }
 
+static int virt_bus_unprepare(void){
+	ipcbus_kmethod*console,*create;
+	ipcbus_kchannel*events;
+	ipcbus_kproperty*platform,*version;
+	void*platform_value;
+	mutex_lock(&virt_bus_lock);
+	if(virt_bus_vms||__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE)){
+		virt_bus_provider_lost=true;
+		mutex_unlock(&virt_bus_lock);
+		return EBUSY;
+	}
+	if(virt_bus_unpreparing){
+		mutex_unlock(&virt_bus_lock);
+		return EAGAIN;
+	}
+	if(!virt_bus_prepared){
+		virt_bus_provider_lost=false;
+		virt_bus_engine=NULL;
+		memset(&virt_bus_engine_info,0,sizeof(virt_bus_engine_info));
+		virt_bus_platform=NULL;
+		platform_value=virt_bus_platform_value;
+		virt_bus_platform_value=NULL;
+		virt_bus_platform_len=0;
+		mutex_unlock(&virt_bus_lock);
+		free(platform_value);
+		return 0;
+	}
+	virt_bus_unpreparing=true;
+	virt_bus_prepared=false;
+	virt_bus_provider_lost=false;
+	console=virt_bus_console_method;
+	create=virt_bus_create_method;
+	events=virt_bus_events;
+	platform=virt_bus_platform_prop;
+	version=virt_bus_version;
+	platform_value=virt_bus_platform_value;
+	virt_bus_console_method=NULL;
+	virt_bus_create_method=NULL;
+	virt_bus_events=NULL;
+	virt_bus_platform_prop=NULL;
+	virt_bus_version=NULL;
+	virt_bus_platform_value=NULL;
+	virt_bus_platform_len=0;
+	virt_bus_engine=NULL;
+	memset(&virt_bus_engine_info,0,sizeof(virt_bus_engine_info));
+	virt_bus_platform=NULL;
+	mutex_unlock(&virt_bus_lock);
+	if(console)ipcbus_kmethod_destroy(console);
+	if(create)ipcbus_kmethod_destroy(create);
+	if(events)ipcbus_kchannel_destroy(events);
+	if(platform)ipcbus_kproperty_destroy(platform);
+	if(version)ipcbus_kproperty_destroy(version);
+	free(platform_value);
+	mutex_lock(&virt_bus_lock);
+	virt_bus_unpreparing=false;
+	mutex_unlock(&virt_bus_lock);
+	return 0;
+}
+
+static int virt_bus_provider_unavailable(int error){
+	if(error==EPERM)error=ENOTSUP;
+	int cleanup=virt_bus_unprepare();
+	if(cleanup==EBUSY)return 0;
+	return cleanup?:error;
+}
+
+static int virt_bus_provider_lost_error(int error){
+	bool remove_namespace;
+	if(error==EPERM)error=ENOTSUP;
+	mutex_lock(&virt_bus_lock);
+	virt_bus_provider_lost=true;
+	remove_namespace=!virt_bus_vms&&
+		!__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE);
+	mutex_unlock(&virt_bus_lock);
+	if(remove_namespace){
+		int cleanup=virt_bus_unprepare();
+		if(cleanup&&cleanup!=EBUSY&&cleanup!=EAGAIN)return cleanup;
+	}
+	return error;
+}
+
+static bool virt_bus_same_provider(const virt_engine*engine,
+	const virt_engine_info*info,const void*platform_value,size_t platform_len){
+	return virt_bus_prepared&&engine==virt_bus_engine&&
+		info->platform==virt_bus_engine_info.platform&&
+		info->kind==virt_bus_engine_info.kind&&
+		info->architecture==virt_bus_engine_info.architecture&&
+		info->features==virt_bus_engine_info.features&&
+		info->capabilities==virt_bus_engine_info.capabilities&&
+		info->run_model==virt_bus_engine_info.run_model&&
+		info->max_vcpus==virt_bus_engine_info.max_vcpus&&
+		info->min_ipa_bits==virt_bus_engine_info.min_ipa_bits&&
+		info->max_ipa_bits==virt_bus_engine_info.max_ipa_bits&&
+		info->max_budget_us==virt_bus_engine_info.max_budget_us&&
+		info->state_size==virt_bus_engine_info.state_size&&
+		info->max_memory_size==virt_bus_engine_info.max_memory_size&&
+		platform_len==virt_bus_platform_len&&
+		(!platform_len||!memcmp(platform_value,virt_bus_platform_value,platform_len));
+}
+
 static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	static const char*const keys[]={"version","name","platform-generation"};
 	ipcbus_view request=ipcbus_kcall_request(call);
@@ -1235,6 +1346,11 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	bool retire;
 	uid_t uid;
 	gid_t gid;
+	const virt_engine*engine;
+	virt_engine_info engine_info;
+	const virt_platform*platform;
+	void*platform_value;
+	size_t platform_len;
 	file*cap=NULL;
 	virt_bus_vm*vm=NULL;
 	int r;
@@ -1248,11 +1364,32 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	if(version!=1)return -ENOTSUP;
 	if(since!=VM_PLATFORM_GENERATION)return -EAGAIN;
 	if(!valid_vm_name(name,name_len))return -EINVAL;
-	if(!virt_bus_prepared)return -ENODEV;
+	engine=virt_engine_select(VIRT_ENGINE_AUTO,0,&engine_info);
+	if(!engine)return -virt_bus_provider_lost_error(errno?:ENOTSUP);
+	platform=engine_info.platform;
+	if(!platform)return -virt_bus_provider_lost_error(ENOTSUP);
+	if((r=virt_platform_validate(platform)))
+		return -virt_bus_provider_lost_error(r);
+	if((r=platform_encode(platform,&platform_value,&platform_len)))return -r;
 	mutex_lock(&virt_bus_lock);
+	if(!virt_bus_prepared||!virt_bus_engine||!virt_bus_platform||
+		!virt_bus_platform_value||!virt_bus_platform_len||virt_bus_provider_lost){
+		r=virt_bus_provider_lost?ENOTSUP:ENODEV;
+		mutex_unlock(&virt_bus_lock);
+		free(platform_value);
+		return -r;
+	}
+	if(!virt_bus_same_provider(engine,&engine_info,platform_value,platform_len)){
+		virt_bus_provider_lost=true;
+		mutex_unlock(&virt_bus_lock);
+		free(platform_value);
+		return -virt_bus_provider_lost_error(EAGAIN);
+	}
 	generation=++virt_bus_next_id;
 	mutex_unlock(&virt_bus_lock);
-	vm=vm_alloc((uint64_t)generation,name,name_len,uid,gid,ipcbus_kcall_mm(call));
+	vm=vm_alloc((uint64_t)generation,name,name_len,uid,gid,
+		ipcbus_kcall_mm(call),engine,&engine_info,platform,platform_value,platform_len);
+	free(platform_value);
 	if(!vm)return -(errno?:ENOMEM);
 	/* Not published yet: a close or bus loss here cannot start cleanup. */
 	if((r=vm_publish_objects(vm)))goto rollback;
@@ -1327,29 +1464,53 @@ rollback:
 }
 
 static int virt_bus_prepare(void){
-	virt_engine_info info;
+	virt_engine_info info={0};
+	const virt_engine*engine;
 	const virt_platform*platform;
 	void*platform_value=NULL;
 	size_t platform_len=0;
 	int r;
-	if(virt_bus_prepared)return 0;
-	if((r=virt_engine_query(VIRT_ENGINE_AUTO,&info)))return r;
-	if(!(platform=info.platform))return ENOTSUP;
-	if((r=virt_platform_validate(platform)))return r;
+	engine=virt_engine_select(VIRT_ENGINE_AUTO,0,&info);
+	if(!engine)return virt_bus_provider_unavailable(errno?:ENOTSUP);
+	if(!(platform=info.platform))return virt_bus_provider_unavailable(ENOTSUP);
+	if((r=virt_platform_validate(platform)))return virt_bus_provider_unavailable(r);
 	/* The description and the probed engine must agree, or the published
 	 * layout would promise what the engine cannot do. */
 	if(platform->max_vcpus>info.max_vcpus||platform->min_ipa_bits<info.min_ipa_bits||
 		platform->max_ipa_bits>info.max_ipa_bits||
 		(platform->max_memory_size>info.max_memory_size&&info.max_memory_size)||
-		(!strcmp(platform->run_model,"proxy")!=(info.run_model==VIRT_RUN_PROXY)))return EPROTO;
-	if((r=platform_encode(platform,&platform_value,&platform_len)))return r;
+		(!strcmp(platform->run_model,"proxy")!=(info.run_model==VIRT_RUN_PROXY)))
+		return virt_bus_provider_unavailable(EPROTO);
+	if((r=platform_encode(platform,&platform_value,&platform_len)))
+		return virt_bus_provider_unavailable(r);
+
+retry:
 	mutex_lock(&virt_bus_lock);
-	if(virt_bus_prepared){
+	if(virt_bus_unpreparing){
 		mutex_unlock(&virt_bus_lock);
 		free(platform_value);
-		return 0;
+		return EAGAIN;
+	}
+	if(virt_bus_prepared){
+		if(virt_bus_same_provider(engine,&info,platform_value,platform_len)){
+			virt_bus_provider_lost=false;
+			mutex_unlock(&virt_bus_lock);
+			free(platform_value);
+			return 0;
+		}
+		if(virt_bus_vms||__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE)){
+			virt_bus_provider_lost=true;
+			mutex_unlock(&virt_bus_lock);
+			free(platform_value);
+			return 0;
+		}
+		mutex_unlock(&virt_bus_lock);
+		if((r=virt_bus_unprepare())){free(platform_value);return r;}
+		goto retry;
 	}
 	if(!virt_bus_wq&&!(virt_bus_wq=alloc_ordered_workqueue("virt-bus",0))){r=ENOMEM;goto fail;}
+	virt_bus_engine=engine;
+	virt_bus_engine_info=info;
 	virt_bus_platform=platform;
 	virt_bus_platform_value=platform_value;
 	virt_bus_platform_len=platform_len;
@@ -1370,6 +1531,7 @@ static int virt_bus_prepare(void){
 	if((r=ipcbus_kmethod_set_perm(virt_bus_console_method,0,0,0700,NULL,0)))
 		goto fail;
 	virt_bus_prepared=true;
+	virt_bus_provider_lost=false;
 	mutex_unlock(&virt_bus_lock);
 	return 0;
 fail:
@@ -1393,6 +1555,13 @@ fail:
 		ipcbus_kproperty_destroy(virt_bus_version);
 		virt_bus_version=NULL;
 	}
+	virt_bus_engine=NULL;
+	memset(&virt_bus_engine_info,0,sizeof(virt_bus_engine_info));
+	virt_bus_platform=NULL;
+	virt_bus_platform_value=NULL;
+	virt_bus_platform_len=0;
+	virt_bus_prepared=false;
+	virt_bus_provider_lost=false;
 	free(platform_value);
 	mutex_unlock(&virt_bus_lock);
 	return r;
@@ -1519,6 +1688,37 @@ void virt_bus_test_flush(void){
 	if(virt_bus_wq)flush_workqueue(virt_bus_wq);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+const char*virt_bus_test_provider_name(void){
+	const char*name=NULL;
+	mutex_lock(&virt_bus_lock);
+	if(virt_bus_engine)name=virt_bus_engine->name;
+	mutex_unlock(&virt_bus_lock);
+	return name;
+}
+
+void virt_bus_test_scope_begin(virt_bus_test_scope*scope){
+	if(!scope)return;
+	scope->fake_enabled=virt_bus_test_fake_engine_enabled();
+	mutex_lock(&virt_bus_lock);
+	scope->namespace_prepared=virt_bus_prepared;
+	mutex_unlock(&virt_bus_lock);
+	virt_bus_test_enable_fake_engine();
+}
+
+int virt_bus_test_scope_end(virt_bus_test_scope*scope){
+	uint8_t value[32];
+	size_t len;
+	if(!scope)return EINVAL;
+	if(scope->fake_enabled)virt_bus_test_enable_fake_engine();
+	else virt_bus_test_disable_fake_engine();
+	if(!scope->namespace_prepared)return virt_bus_unprepare();
+	int result=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value,sizeof(value),&len,NULL);
+	if(result==ENOTSUP||result==ENODEV)return 0;
+	return result;
+}
+#endif
+
 void virt_bus_test_fail_create(virt_bus_test_failure failure){
 	virt_bus_test_create_failure=failure;
 }
@@ -1550,7 +1750,9 @@ int virt_bus_test_alloc_with_mm(struct mm_struct*mm){
 	id=++virt_bus_next_id;
 	mutex_unlock(&virt_bus_lock);
 	virt_bus_test_create_failure=VIRT_BUS_TEST_FAIL_PLATFORM;
-	vm=vm_alloc(id,"mm-failure",10,0,0,mm);
+	vm=vm_alloc(id,"mm-failure",10,0,0,mm,virt_bus_engine,
+		&virt_bus_engine_info,virt_bus_platform,virt_bus_platform_value,
+		virt_bus_platform_len);
 	error=errno?:ENOMEM;
 	virt_bus_test_create_failure=saved;
 	if(vm){virt_bus_vm_put(vm);return EPROTO;}
