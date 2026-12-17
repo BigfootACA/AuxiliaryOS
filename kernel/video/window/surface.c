@@ -391,12 +391,13 @@ int window_surface_snapshot(
 	color_convertor_arg*argument=NULL;
 	const uint8_t*source_buffer=NULL;
 	uint8_t*converted=NULL;
+	size_t*x_map=NULL;
 	color_format source_format=FORMAT_NONE;
 	size_t source_width=0,source_height=0,source_stride=0,source_buffer_size=0;
 	size_t source_required,output_bytes,row_size,required;
 	uint64_t captured_frame=0;
 	uintn_t flags;
-	bool flushing=false;
+	bool flushing=false,direct_copy=false;
 	int r=0;
 	if(unlikely(!win||!buffer||!width||!height||!stride))RET(EINVAL);
 	output_bytes=color_format_bytes(format);
@@ -433,24 +434,43 @@ int window_surface_snapshot(
 		r=EFAULT;
 		goto release;
 	}
-	converted=malloc(source_width*output_bytes);
-	if(unlikely(!converted)){
-		r=ENOMEM;
-		goto release;
+	direct_copy=source_format==format&&window_surface_format_has_alpha(source_format);
+	if(!(direct_copy&&width==source_width)){
+		converted=malloc(source_width*output_bytes);
+		x_map=malloc(width*sizeof(*x_map));
+		if(unlikely(!converted||!x_map)){
+			r=ENOMEM;
+			goto release;
+		}
+		for(size_t x=0;x<width;x++)
+			x_map[x]=(x/width)*source_width+(x%width)*source_width/width;
 	}
 	if(!window_surface_format_has_alpha(source_format))argument=&alpha;
 	for(size_t y=0;y<height&&!r;y++){
 		size_t source_y=(y/height)*source_height+(y%height)*source_height/height;
 		const uint8_t*source=source_buffer+source_y*source_stride;
 		uint8_t*destination=(uint8_t*)buffer+y*stride;
-		r=color_convert(
-			source_width,1,source_format,source,
-			format,converted,argument
-		);
-		if(r)break;
-		for(size_t x=0;x<width;x++){
-			size_t source_x=(x/width)*source_width+(x%width)*source_width/width;
-			memcpy(destination+x*output_bytes,converted+source_x*output_bytes,output_bytes);
+		if(direct_copy&&width==source_width){
+			memcpy(destination,source,row_size);
+			continue;
+		}
+		if(direct_copy){
+			memcpy(converted,source,source_width*output_bytes);
+		}else{
+			r=color_convert(
+				source_width,1,source_format,source,
+				format,converted,argument
+			);
+			if(r)break;
+		}
+		if(output_bytes==sizeof(uint32_t)){
+			const uint32_t*src32=(const uint32_t*)converted;
+			uint32_t*dst32=(uint32_t*)destination;
+			for(size_t x=0;x<width;x++)dst32[x]=src32[x_map[x]];
+		}else{
+			for(size_t x=0;x<width;x++)
+				memcpy(destination+x*output_bytes,
+					converted+x_map[x]*output_bytes,output_bytes);
 		}
 	}
 	if(!r&&frame)*frame=captured_frame;
@@ -461,6 +481,7 @@ release:
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 	}
 out:
+	free(x_map);
 	free(converted);
 	return r;
 }
