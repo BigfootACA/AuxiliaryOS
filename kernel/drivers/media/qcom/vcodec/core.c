@@ -16,7 +16,8 @@
  * Recovery (design §8): a runtime system error takes the core down in
  * fail_work, every session failed and every job the firmware held ended,
  * then recover_work brings it up again 10 ms, 100 ms and 1 s later; the
- * core stays RECOVERING in between. Up again, the media device recovers;
+ * core stays RECOVERING in between, the media device "recovering" after a
+ * FirmwareCrashed event. Up again, the media device recovers (Recovered);
  * after the third failure the core is FAILED with that error, and the next
  * session's start retries it after the backoff.
  *
@@ -157,7 +158,9 @@ static bool enter_failed(vcodec_core*core,int error){
 
 void vcodec_core_fail(vcodec_core*core,int error){
 	if(!core||!core->soc||!enter_failed(core,error))return;
+	mutex_lock(&core->pub_lock);
 	if(core->media)media_device_fail(core->media,error);
+	mutex_unlock(&core->pub_lock);
 	if(error==ENOENT||error==ENOTDIR)
 		dev_warn(core->dev,"%s video codec unavailable: firmware %s missing",core->soc->name,firmware_name(core));
 	else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
@@ -288,17 +291,67 @@ void vcodec_core_init(vcodec_core*core){
 	mutex_init(&core->lock,"vcodec-core");
 	mutex_init(&core->map_lock,"vcodec-map");
 	mutex_init(&core->inst_lock,"vcodec-inst");
+	mutex_init(&core->pub_lock,"vcodec-pub");
 	INIT_WORK(&core->fail_work,fail_work);
 	INIT_DELAYED_WORK(&core->recover_work,recover_work);
 	INIT_DELAYED_WORK(&core->collapse_work,collapse_work);
 }
 
+/*
+ * The media device's State and Events follow the core (review G1-1): every
+ * publication is under pub_lock. A crash publishes "recovering" once per
+ * crash generation (crash_gen, bumped under state_lock on the way to
+ * RECOVERING); a bring-up publishes "on" only if the core is still ON with
+ * no crash since it began, and "recovering" for a crash that came before
+ * the media device existed.
+ */
+static void publish_crash(vcodec_core*core,unsigned gen,int error){
+	mutex_lock(&core->pub_lock);
+	if(core->media&&gen>core->pub_gen){
+		media_device_recovering(core->media,error);
+		core->pub_gen=gen;
+	}
+	mutex_unlock(&core->pub_lock);
+}
+
+static void publish_up(vcodec_core*core,unsigned gen){
+	vcodec_core_state state;
+	unsigned now;
+	uintn_t flags;
+	int error;
+	mutex_lock(&core->pub_lock);
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	state=core->state;
+	now=core->crash_gen;
+	error=core->error;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(core->media&&state==VCODEC_CORE_ON&&now==gen)media_device_recover(core->media);
+	else if(core->media&&state==VCODEC_CORE_RECOVERING&&now>core->pub_gen){
+		media_device_recovering(core->media,error);
+		core->pub_gen=now;
+	}
+	mutex_unlock(&core->pub_lock);
+}
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* Selftests: run after a bring-up succeeded, before the media device hears of it. */
+void(*vcodec_test_up_hook)(vcodec_core*core);
+#endif
+
+static void up_hook(vcodec_core*core){
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_up_hook)vcodec_test_up_hook(core);
+#else
+	(void)core;
+#endif
+}
+
 void vcodec_core_sys_error(vcodec_core*core,int error){
 	bool warn=false,work=false,booting=false;
+	unsigned gen=0;
 	uintn_t flags;
 	if(!core)return;
 	__atomic_add_fetch(&core->sys_errors,1,__ATOMIC_RELAXED);
-	if(core->media)media_device_fail(core->media,ESHUTDOWN);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	switch(core->state){
 		case VCODEC_CORE_BOOTING:
@@ -311,6 +364,7 @@ void vcodec_core_sys_error(vcodec_core*core,int error){
 				/* Not FAILED until the teardown is done: a start waits (EAGAIN). */
 				core->state=VCODEC_CORE_RECOVERING;
 				core->error=error;
+				gen=++core->crash_gen;
 				work=true;
 				break;
 			}
@@ -323,6 +377,17 @@ void vcodec_core_sys_error(vcodec_core*core,int error){
 			break;
 	}
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	/*
+	 * State.power: recovering, FirmwareCrashed on Events, when the recovery
+	 * follows; failed without a state machine. A start (or a recovery
+	 * attempt) that sees it settles the state itself.
+	 */
+	if(work)publish_crash(core,gen,error);
+	else if(warn&&!booting){
+		mutex_lock(&core->pub_lock);
+		if(core->media)media_device_fail(core->media,ESHUTDOWN);
+		mutex_unlock(&core->pub_lock);
+	}
 	/* Every session fails now; what the firmware holds stays mapped until the VPU is halted. */
 	if(work||(warn&&!booting))vcodec_inst_sys_error(core,error);
 	if(work){
@@ -378,6 +443,7 @@ static void recover_work(work_struct*work){
 	vcodec_core*core=container_of(to_delayed_work(work),vcodec_core,recover_work);
 	uintn_t flags;
 	bool recovering;
+	unsigned gen;
 	int r;
 	mutex_lock(&core->lock);
 	flags=spinlock_lock_irqsave(&core->state_lock);
@@ -386,6 +452,7 @@ static void recover_work(work_struct*work){
 		core->state=VCODEC_CORE_BOOTING;
 		core->boot_error=0;
 	}
+	gen=core->crash_gen;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
 	if(!recovering){
 		mutex_unlock(&core->lock);
@@ -393,7 +460,8 @@ static void recover_work(work_struct*work){
 	}
 	if(!(r=bring_up(core))){
 		dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
-		if(core->media)media_device_recover(core->media);
+		up_hook(core);
+		publish_up(core,gen);
 		if(!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))arm_collapse(core);
 	}else if(++core->recover_tries<ARRAY_SIZE(recover_delay_ms)){
 		set_state(core,VCODEC_CORE_RECOVERING);
@@ -476,6 +544,7 @@ static void collapse_work(work_struct*work){
 /* The start state machine under core->lock: up, woken, or why not. */
 static int start_locked(vcodec_core*core){
 	bool was_failed;
+	unsigned gen;
 	uintn_t flags;
 	int r=0;
 	flags=spinlock_lock_irqsave(&core->state_lock);
@@ -492,6 +561,7 @@ static int start_locked(vcodec_core*core){
 		core->state=VCODEC_CORE_BOOTING;
 		core->boot_error=0;
 	}
+	gen=core->crash_gen;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
 	if(r==-2)return wake_locked(core);
 	if(r)return r<0?0:r;
@@ -500,8 +570,11 @@ static int start_locked(vcodec_core*core){
 	dev_info(core->dev,"%s video codec ready: firmware %s, %s",core->soc->name,firmware_name(core),
 		core->fw_version[0]?core->fw_version:"version unknown");
 	/* The media device appears with the first start and stays, failed or on, until remove. */
+	up_hook(core);
 	if((r=vcodec_media_up(core)))dev_warn(core->dev,"%s video codec: media device not registered: %s",
 		core->soc->name,strerror(r));
+	/* On, unless a system error came since the bring-up: then it is recovering. */
+	publish_up(core,gen);
 	return 0;
 fail:
 	if(r==EPROBE_DEFER){

@@ -145,7 +145,17 @@ extern int media_session_source_change(struct media_session*session,
 	uint32_t width,uint32_t height,uint32_t min_buffers);
 extern void media_session_fail(struct media_session*session,int error);
 extern uint32_t media_session_generation(struct media_session*session);
+/*
+ * Device power state (media design §6.1, State.power and Events):
+ * fail: "failed" with the error, until a recover;
+ * recovering: its firmware crashed and the device brings it back:
+ * "recovering" with the error (a positive errno; 0 or less is reported as
+ * EIO, with a warning), FirmwareCrashed with that error on Events;
+ * recover: "on" again, Recovered on Events when it was not on.
+ * Each event goes out with its State change, in the same order.
+ */
 extern void media_device_fail(struct media_device*dev,int error);
+extern void media_device_recovering(struct media_device*dev,int error);
 extern void media_device_recover(struct media_device*dev);
 
 /* Built-in QEMU media devices; media core calls these once. */

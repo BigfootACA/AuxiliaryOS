@@ -831,6 +831,77 @@ static bool check_account_limits(media_session*session,file*ring,
 		"global shmem and parameter limits reject excess work");
 }
 
+/* The test device's State: its power and error. */
+static bool device_state(const char*power,int64_t error){
+	static uint8_t value[256];
+	ipcbus_view view;
+	const char*p;
+	int64_t e=1;
+	if(property_get("/kernel/media/mediatest0","State",value,sizeof(value),&view))return false;
+	p=ipcbus_view_string(ipcbus_view_get(view,"power"),NULL);
+	return p&&!strcmp(p,power)&&ipcbus_view_int(ipcbus_view_get(view,"error"),&e)&&e==error;
+}
+
+/* The device events queued now, as a comma list of type or type:error; empty for none. */
+static void device_events(ipcbus_kconn*conn,char*out,size_t cap){
+	struct ipcbus_recv_ent entries[8];
+	uint32_t handles[8];
+	size_t count=0,released=0;
+	out[0]=0;
+	if(ipcbus_kconn_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),100,&count))return;
+	for(size_t i=0;i<count;i++){
+		ipcbus_view value=ipcbus_kconn_value(conn,&entries[i]);
+		const char*type=ipcbus_view_string(ipcbus_view_get(value,"type"),NULL);
+		int64_t error=0;
+		if(entries[i].handle)handles[released++]=entries[i].handle;
+		if(!type)continue;
+		if(out[0])strlcat(out,",",cap);
+		strlcat(out,type,cap);
+		if(ipcbus_view_int(ipcbus_view_get(value,"error"),&error)){
+			char number[24];
+			snprintf(number,sizeof(number),":%lld",(long long)error);
+			strlcat(out,number,cap);
+		}
+	}
+	if(released)ipcbus_kconn_recv(conn,handles,released,NULL,0,0,&released);
+}
+
+/* Media design §6.1: a device's power on State, its firmware crash and recovery on Events. */
+static void device_power_tests(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	char events[128];
+	if(!check(!ipcbus_kconn_create(0,&conn)&&!ipcbus_kconn_subscribe(conn,"/kernel/media/mediatest0","Events",9,&sub),
+		"subscribe to the device events"))goto out;
+	media_device_recovering(test_dev,ETIMEDOUT);
+	check(device_state("recovering",-ETIMEDOUT),"a device whose firmware crashed is recovering, with the error");
+	device_events(conn,events,sizeof(events));
+	check(!strcmp(events,"FirmwareCrashed:-110"),"and posts FirmwareCrashed with the error");
+	media_device_recover(test_dev);
+	check(device_state("on",0),"recovered it is on, without an error");
+	device_events(conn,events,sizeof(events));
+	check(!strcmp(events,"Recovered"),"and posts Recovered");
+	media_device_recover(test_dev);
+	device_events(conn,events,sizeof(events));
+	check(device_state("on",0)&&!events[0],"recovering a device that is on posts nothing");
+	media_device_fail(test_dev,EIO);
+	device_events(conn,events,sizeof(events));
+	check(device_state("failed",-EIO)&&!events[0],"a failed device is failed, on State only");
+	media_device_recover(test_dev);
+	device_events(conn,events,sizeof(events));
+	check(device_state("on",0)&&!strcmp(events,"Recovered"),"and posts Recovered when it is back");
+	/* Review G1-2: a crash always carries an errno; one without is EIO. */
+	media_device_recovering(test_dev,0);
+	device_events(conn,events,sizeof(events));
+	check(device_state("recovering",-EIO)&&!strcmp(events,"FirmwareCrashed:-5"),"a crash without an errno is EIO, on State and Events");
+	media_device_recover(test_dev);
+	device_events(conn,events,sizeof(events));
+	check(device_state("on",0)&&!strcmp(events,"Recovered"),"and recovers as any other");
+out:
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+}
+
 static int selftest_run(void){
 	static uint8_t property_value[16384];
 	static uint8_t reply[4096];
@@ -887,6 +958,7 @@ static int selftest_run(void){
 	check(!property_get("/kernel/media/mediatest0","State",property_value,
 		sizeof(property_value),&view)&&ipcbus_view_type(view)==IPCBUS_TYPE_MAP,
 		"State property is a map");
+	device_power_tests();
 	static ipcbus_writer w;
 	const void*data;
 	size_t len;

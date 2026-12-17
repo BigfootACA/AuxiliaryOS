@@ -1870,10 +1870,8 @@ int vcodec_media_up(vcodec_core*core){
 	media_device_desc desc;
 	int r;
 	if(!core||!core->soc)return EINVAL;
-	if(core->media){
-		media_device_recover(core->media);
-		return 0;
-	}
+	/* Registered already: the start publishes its State (core.c publish_up). */
+	if(core->media)return 0;
 	if(!core->caps&&!(core->caps=calloc(CAPS_MAX,sizeof(media_caps))))return ENOMEM;
 	if(!core->info&&!(core->info=calloc(1,sizeof(media_device_info))))return ENOMEM;
 	/* Rows the firmware rules out are not published (design §10). */

@@ -371,6 +371,24 @@ void*media_device_priv(media_device*dev){
 	return dev?dev->desc.priv:NULL;
 }
 
+/* One device event on its Events channel (media design §6.1): {type, error}. */
+static void device_event_publish(media_device*dev,const char*type,int error){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	if(!dev->events)return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,type);
+	if(error)ipcbus_write_key(&w,"error"),ipcbus_write_int(&w,-error);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kchannel_send(dev->events,data,len);
+	ipcbus_writer_fini(&w);
+	if(r)log_warn("media: cannot publish a device event: %s",strerror(r));
+}
+
 void media_device_fail(media_device*dev,int error){
 	if(!dev)return;
 	mutex_lock_uninterruptible(&dev->lock);
@@ -379,10 +397,28 @@ void media_device_fail(media_device*dev,int error){
 	mutex_unlock(&dev->lock);
 }
 
+/* Events go out under dev->lock with the State they describe, so they keep its order. */
+void media_device_recovering(media_device*dev,int error){
+	if(!dev)return;
+	if(error<=0){
+		/* The event must carry an errno: an unknown one is EIO. */
+		log_warn("media: %s: firmware crash without an errno (%d), reported as EIO",dev->path,error);
+		error=EIO;
+	}
+	mutex_lock_uninterruptible(&dev->lock);
+	dev->power="recovering";
+	dev->error=-error;
+	device_event_publish(dev,"FirmwareCrashed",error);
+	mutex_unlock(&dev->lock);
+}
+
 void media_device_recover(media_device*dev){
+	bool was_on;
 	if(!dev)return;
 	mutex_lock_uninterruptible(&dev->lock);
+	was_on=!dev->power||!strcmp(dev->power,"on");
 	dev->power="on";
 	dev->error=0;
+	if(!was_on)device_event_publish(dev,"Recovered",0);
 	mutex_unlock(&dev->lock);
 }

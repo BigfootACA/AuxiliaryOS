@@ -16,9 +16,12 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/media/core.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/media/qcom/vcodec/fakefw.h"
 #include"../../drivers/media/qcom/vcodec/hfi-gen1.h"
@@ -341,21 +344,112 @@ static void sys_error_tests(vcodec_fakefw_action action,int error,const char*wha
 	close_core();
 }
 
+/* The media device's State: its power and error. */
+static bool media_state(const char*power,int64_t error){
+	static uint8_t value[256];
+	char path[64];
+	size_t length=0;
+	ipcbus_view view;
+	const char*p;
+	int64_t e=1;
+	snprintf(path,sizeof(path),"/kernel/media/%s",core->media_name);
+	if(ipcbus_kproperty_get(path,"State",value,sizeof(value),&length,NULL))return false;
+	view=ipcbus_view_root(value,length,NULL);
+	p=ipcbus_view_string(ipcbus_view_get(view,"power"),NULL);
+	return p&&!strcmp(p,power)&&ipcbus_view_int(ipcbus_view_get(view,"error"),&e)&&e==error;
+}
+
+/* The media device events queued now, their types as a comma list. */
+static void media_events(ipcbus_kconn*conn,char*out,size_t cap){
+	struct ipcbus_recv_ent entries[8];
+	uint32_t handles[8];
+	size_t count=0,released=0;
+	out[0]=0;
+	if(!conn||ipcbus_kconn_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),100,&count))return;
+	for(size_t i=0;i<count;i++){
+		const char*type=ipcbus_view_string(ipcbus_view_get(ipcbus_kconn_value(conn,&entries[i]),"type"),NULL);
+		if(entries[i].handle)handles[released++]=entries[i].handle;
+		if(!type)continue;
+		if(out[0])strlcat(out,",",cap);
+		strlcat(out,type,cap);
+	}
+	if(released)ipcbus_kconn_recv(conn,handles,released,NULL,0,0,&released);
+}
+
+extern void(*vcodec_test_up_hook)(vcodec_core*core);
+
+/* After a bring-up, before the media device hears of it: the firmware crashes again. */
+static void crash_after_up(vcodec_core*c){
+	vcodec_test_up_hook=NULL;
+	vcodec_hfi_sys_error(c,EIO);
+}
+
+/* Review G1-1: a crash after a bring-up but before its publication leaves the media device recovering. */
+static void stale_up_tests(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	char path[64],events[128];
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	/* The first start: the crash comes before the media device is registered. */
+	vcodec_test_up_hook=crash_after_up;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_RECOVERING&&core->media,"the core crashed right after its start");
+	vcodec_test_up_hook=NULL;
+	CHECK(media_state("recovering",-EIO),"the new media device is registered recovering, not on");
+	snprintf(path,sizeof(path),"/kernel/media/%s",core->media_name);
+	CHECK(!ipcbus_kconn_create(0,&conn)&&!ipcbus_kconn_subscribe(conn,path,"Events",4,&sub),"subscribe to the device events");
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	media_events(conn,events,sizeof(events));
+	CHECK(core->state==VCODEC_CORE_ON&&media_state("on",0)&&!strcmp(events,"Recovered"),"its recovery posts Recovered");
+	/* A recovery: the crash comes after its bring-up, before it publishes on. */
+	vcodec_core_sys_error(core,ETIMEDOUT);
+	flush_work(&core->fail_work);
+	media_events(conn,events,sizeof(events));
+	CHECK(!strcmp(events,"FirmwareCrashed"),"a crash");
+	vcodec_test_up_hook=crash_after_up;
+	flush_delayed_work(&core->recover_work);
+	vcodec_test_up_hook=NULL;
+	media_events(conn,events,sizeof(events));
+	CHECK(core->state==VCODEC_CORE_RECOVERING&&media_state("recovering",-EIO)&&!strcmp(events,"FirmwareCrashed"),
+		"a crash during the recovery's publication: recovering with the newer error, no stale Recovered");
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	media_events(conn,events,sizeof(events));
+	CHECK(core->state==VCODEC_CORE_ON&&media_state("on",0)&&!strcmp(events,"Recovered"),"then the real recovery posts Recovered");
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+	close_core();
+}
+
 /* Design §8: after a runtime system error the core comes back by itself, or is FAILED after three attempts. */
 static void recovery_tests(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	char path[64],events[128];
 	unsigned commands;
 	if(!open_core()){
 		CHECK(false,"set up the core and the fake firmware");
 		return;
 	}
 	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts");
+	snprintf(path,sizeof(path),"/kernel/media/%s",core->media_name);
+	CHECK(!ipcbus_kconn_create(0,&conn)&&!ipcbus_kconn_subscribe(conn,path,"Events",3,&sub),"subscribe to the device events");
+	CHECK(media_state("on",0),"the media device is on");
 	vcodec_core_sys_error(core,EIO);
+	media_events(conn,events,sizeof(events));
+	CHECK(media_state("recovering",-EIO)&&!strcmp(events,"FirmwareCrashed"),
+		"a system error makes the media device recovering and posts FirmwareCrashed");
 	flush_work(&core->fail_work);
 	CHECK(core->state==VCODEC_CORE_RECOVERING&&!core->powered&&fake.unloads==1&&fake.recover_asked==1&&fake.recover_ms[0]==10,
 		"down after the system error, the first attempt asked for in 10 ms");
 	flush_delayed_work(&core->recover_work);
 	CHECK(core->state==VCODEC_CORE_ON&&core->hfi.running&&fake.loads==2&&fake.recovered==1&&fake.recover_asked==1,
 		"it is up again by itself, with one WARN");
+	media_events(conn,events,sizeof(events));
+	CHECK(media_state("on",0)&&!strcmp(events,"Recovered"),"the media device is on again and posts Recovered");
 	CHECK(!vcodec_core_start(core)&&fake.loads==2,"a session's start finds it ON");
 	/* Every attempt fails: 10 ms, 100 ms, 1 s, then FAILED. */
 	fake.recover_asked=0;
@@ -367,16 +461,24 @@ static void recovery_tests(void){
 		"a failed attempt tries again in 100 ms");
 	flush_delayed_work(&core->recover_work);
 	CHECK(core->state==VCODEC_CORE_RECOVERING&&fake.recover_asked==3&&fake.recover_ms[2]==1000,"then in 1 s");
+	media_events(conn,events,sizeof(events));
+	CHECK(media_state("recovering",-ETIMEDOUT)&&!strcmp(events,"FirmwareCrashed"),"recovering all through the attempts");
 	CHECK(!fake.failed_starts&&!core->powered&&!core->hfi.running,"silently, and down between");
 	flush_delayed_work(&core->recover_work);
 	CHECK(core->state==VCODEC_CORE_FAILED&&core->error==EIO&&fake.recover_asked==3&&fake.failed_starts==1,
 		"the third failure is FAILED with its error, one WARN, no fourth attempt");
+	media_events(conn,events,sizeof(events));
+	CHECK(media_state("failed",-EIO)&&!events[0],"the media device is failed with that error");
 	commands=vcodec_fakefw_count(fw);
 	CHECK(vcodec_core_start(core)==EAGAIN&&fake.loads==5&&vcodec_fakefw_count(fw)==commands,
 		"a session's start waits out the backoff, touching nothing");
 	fake.load_error=0;
 	fake.now=core->retry_at_ms;
 	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.recovered==2,"after it the start recovers the core");
+	media_events(conn,events,sizeof(events));
+	CHECK(media_state("on",0)&&!strcmp(events,"Recovered"),"and the media device, Recovered");
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
 	/* A stop while it recovers: nothing comes back after it. */
 	vcodec_core_sys_error(core,EIO);
 	flush_work(&core->fail_work);
@@ -490,6 +592,7 @@ static int vcodec_start_selftest(void){
 		sys_error_tests(VCODEC_FAKEFW_SYS_ERROR,EIO,"a system error packet during SYS_INIT fails the start");
 		sys_error_tests(VCODEC_FAKEFW_WATCHDOG,ETIMEDOUT,"a watchdog during SYS_INIT fails the start");
 		recovery_tests();
+		stale_up_tests();
 		sfr_tests();
 		collapse_tests();
 	}

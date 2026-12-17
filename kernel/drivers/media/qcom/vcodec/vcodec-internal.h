@@ -465,6 +465,9 @@ struct vcodec_core{
 	work_struct fail_work;		/* a runtime system error takes the core down here */
 	delayed_work recover_work;	/* then brings it up again (design §8) */
 	unsigned recover_tries;		/* attempts that failed since the system error (core->lock) */
+	unsigned crash_gen;		/* runtime system errors that started a recovery (state_lock) */
+	mutex pub_lock;			/* the media device's State and Events: after core->lock, before dev->lock */
+	unsigned pub_gen;		/* the crash the media device last showed as recovering (pub_lock) */
 	unsigned users;			/* sessions holding the core up (atomic; taken under core->lock) */
 	delayed_work collapse_work;	/* power collapse once none holds it (design §11) */
 	unsigned sys_errors;
