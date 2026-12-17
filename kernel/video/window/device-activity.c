@@ -116,7 +116,8 @@ static void window_client_frame_notify(display_frame_listener*listener,
 		/* The generation is the only clock identity an app may retain. */
 		frame.frame=client->frame_generation;
 		window_client_queue_event_data(client,&frame);
-		(void)window_client_frame_clock_publish_locked(client,state);
+		if(client->activity)
+			(void)window_client_frame_clock_publish_locked(client,state);
 	}else if(event==DISPLAY_FRAME_GRANT){
 		/* A delayed grant belongs to the request which supplied its cookie. */
 		if(client->frame_pending&&cookie==client->frame_cookie){
@@ -132,7 +133,8 @@ static void window_client_frame_notify(display_frame_listener*listener,
 			window_client_queue_event_data(client,&frame);
 			/* This callback may carry an older snapshot; publish the current
 			 * clock rather than regressing the property generation. */
-			(void)window_client_frame_clock_publish_locked(client,NULL);
+			if(client->activity)
+				(void)window_client_frame_clock_publish_locked(client,NULL);
 		}
 		mutex_unlock(&client->frame_lock);
 		return;
@@ -147,10 +149,12 @@ static void window_client_frame_notify(display_frame_listener*listener,
 		frame.frame=client->frame_generation;
 		frame.cookie=old_cookie;
 		window_client_queue_event_data(client,&frame);
-		(void)window_client_frame_clock_publish_locked(client,state);
+		if(client->activity)
+			(void)window_client_frame_clock_publish_locked(client,state);
 	}else if(event!=DISPLAY_FRAME_DONE){
 		client->frame_pending=false;
-		(void)window_client_frame_clock_publish_locked(client,state);
+		if(client->activity)
+			(void)window_client_frame_clock_publish_locked(client,state);
 	}
 	mutex_unlock(&client->frame_lock);
 }
@@ -295,11 +299,19 @@ int window_method_request_frame(window_request*request){
 	uint64_t generation,cookie,earliest=0;
 	uint64_t request_serial;
 	int r;
-	if(!client->activity||!window_activity_draws(client->activity))return EAGAIN;
+	if(client->activity&&!window_activity_draws(client->activity))return EAGAIN;
 	if((r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation)))!=0)return r;
 	if((r=window_arg_require(window_arg_uint(request,"cookie",UINT64_MAX,&cookie)))!=0)return r;
 	if((r=window_arg_uint(request,"earliestNs",UINT64_MAX,&earliest))&&r!=ENOENT)return r;
 	mutex_lock_uninterruptible(&client->frame_lock);
+	if(!client->frame_listening){
+		client->frame_listener.notify=window_client_frame_notify;
+		client->frame_listener.private=client;
+		if(!client->frame_generation)client->frame_generation=1;
+		if((r=display_frame_listen(client->device->display,&client->frame_listener))!=0)
+			goto out;
+		client->frame_listening=true;
+	}
 	if((r=display_frame_get(client->device->display,&state))!=0)goto out;
 	if(!state.connected||state.error){r=state.error?state.error:ENODEV;goto out;}
 	if(!generation)generation=client->frame_generation;
@@ -335,7 +347,8 @@ int window_method_request_frame(window_request*request){
 		goto out;
 	}
 	window_reply_uint(request,"generation",client->frame_generation);
-	(void)window_client_frame_clock_publish_locked(client,&state);
+	if(client->activity)
+		(void)window_client_frame_clock_publish_locked(client,&state);
 	out:
 	mutex_unlock(&client->frame_lock);
 	return r;

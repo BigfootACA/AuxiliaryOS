@@ -468,33 +468,19 @@ int window_surface_snapshot(
 		border+source_width<=source_bo->width&&border+source_height<=source_bo->height){
 		gfx_bo*dst_bo=NULL;
 		if(gfx_bo_create_cached((uint32_t)width,(uint32_t)height,0,format,&dst_bo)==0){
-			gfx2d_op ops[2]={
-				{
-					.dst=dst_bo,
-					.cmd={
-						.op=GFX2D_FILL,
-						.argb=0x00000000U,
-						.to={0,0,(uint32_t)width,(uint32_t)height},
-					},
-				},
-				{
-					.src=source_bo,
-					.dst=dst_bo,
-					.cmd={
-						.op=GFX2D_AFFINE,
-						.from={(uint32_t)border,(uint32_t)border,
-							(uint32_t)source_width,(uint32_t)source_height},
-						.to={0,0,(uint32_t)width,(uint32_t)height},
-						.alpha=255U,
-						.flags=GFX2D_SRC_STRAIGHT|GFX2D_DST_STRAIGHT|GFX2D_BILINEAR,
-					},
+			gfx2d_op op={
+				.src=source_bo,
+				.dst=dst_bo,
+				.cmd={
+					.op=GFX2D_SCALE,
+					.from={(uint32_t)border,(uint32_t)border,
+						(uint32_t)source_width,(uint32_t)source_height},
+					.to={0,0,(uint32_t)width,(uint32_t)height},
+					.alpha=255U,
+					.flags=GFX2D_BILINEAR,
 				},
 			};
-			ops[1].cmd.paint.matrix[0]=(int32_t)(((uint64_t)source_width<<16)/width);
-			ops[1].cmd.paint.matrix[2]=(int32_t)((uint64_t)border<<16);
-			ops[1].cmd.paint.matrix[4]=(int32_t)(((uint64_t)source_height<<16)/height);
-			ops[1].cmd.paint.matrix[5]=(int32_t)((uint64_t)border<<16);
-			if(gfx2d_accelerate_batch(ops,2)==0&&gfx_bo_cpu_acquire(dst_bo)==0){
+			if(gfx2d_accelerate_batch(&op,1)==0&&gfx_bo_cpu_acquire(dst_bo)==0){
 				for(size_t y=0;y<height;y++)
 					memcpy((uint8_t*)buffer+y*stride,
 						(const uint8_t*)dst_bo->cpu+y*dst_bo->stride,row_size);

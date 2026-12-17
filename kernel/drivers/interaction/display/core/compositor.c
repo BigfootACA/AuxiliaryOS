@@ -294,7 +294,7 @@ static void compositor_blend_row_direct(
 	}
 }
 
-#define COMPOSITOR_ROUND_STRIPS 8U
+#define COMPOSITOR_ROUND_STRIPS 4U
 
 static uint64_t compositor_isqrt(uint64_t n){
 	uint64_t x=n,y=(x+1U)>>1;
