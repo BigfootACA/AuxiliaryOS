@@ -325,6 +325,27 @@ struct wm_configuration_entry{
 	gui_window_configuration_bus bus;
 };
 
+struct wm_window_transition{
+	bool active;
+	bool closing;
+	bool waiting_first_frame;
+	wm_window_ref target;
+	int64_t start_x;
+	int64_t start_y;
+	int64_t end_x;
+	int64_t end_y;
+	int64_t last_x;
+	int64_t last_y;
+	uint8_t start_opacity;
+	uint8_t end_opacity;
+	uint8_t last_opacity;
+	uint64_t start_ms;
+	uint64_t next_frame_ms;
+	uint32_t duration_ms;
+	uint64_t last_move_cookie;
+	uint64_t last_opacity_cookie;
+};
+
 struct wm_state{
 	unsigned output;
 	char bus_path[WM_BUS_PATH_MAX];
@@ -382,6 +403,7 @@ struct wm_state{
 	uint32_t ime_h;
 	bool mobile_layout;
 	bool tablet_layout;
+	bool fullscreen_nav_override;
 	bool ime_visible;
 	uint32_t ime_target;
 	uint64_t ime_target_birth;
@@ -533,6 +555,7 @@ struct wm_state{
 	bool gesture_touches_cancelled;
 	bool bottom_edge_armed;
 	bool ctrl_pressed;
+	struct wm_window_transition transition;
 	bool running;
 	bool once;
 	gui_window_client migration_clients[WM_MIGRATION_CLIENT_MAX];
@@ -559,6 +582,8 @@ extern int32_t wm_on_inject_key(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 );
 extern bool wm_is_global_chrome(const gui_window_manager_window*window);
+extern bool wm_window_is_fullscreen(const wm_state*state,uint32_t id,uint64_t birth);
+extern int wm_exit_fullscreen_window(wm_state*state,uint32_t id);
 
 /* Validate and return an application's process group before stopping it. */
 extern int wm_handheld_pause_group_for(

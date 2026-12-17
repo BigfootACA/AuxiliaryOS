@@ -237,17 +237,26 @@ static int wm_gesture_select_window_config(
 ){
 	wm_gesture_config config;
 	gui_window_manager_window window;
-	bool immersive;
+	bool immersive,fullscreen;
+	shell_prefs_nav target_nav;
 	if(!state||!gesture||gesture->active)return 0;
 	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO)return 0;
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,window_id,0,&window
 	)<0)return errno==ENOENT?0:-1;
 	wm_navigation_sync_window(state,&window);
-	immersive=window.navigation_immersive;
-	if(gesture->config.immersive==immersive)return 0;
+	fullscreen=state->mobile_layout&&wm_window_is_fullscreen(state,window.id,window.birth);
+	immersive=window.navigation_immersive||fullscreen;
+	target_nav=fullscreen?SHELL_PREFS_NAV_GESTURES:
+		(state->fullscreen_nav_override?state->prefs.nav:gesture->config.nav);
+	if(gesture->config.immersive==immersive&&gesture->config.nav==target_nav){
+		if(!fullscreen)state->fullscreen_nav_override=false;
+		return 0;
+	}
 	config=gesture->config;
 	config.immersive=immersive;
+	config.nav=target_nav;
+	state->fullscreen_nav_override=fullscreen&&state->prefs.nav!=SHELL_PREFS_NAV_GESTURES;
 	return wm_gesture_set_config(gesture,&config);
 }
 
@@ -295,7 +304,8 @@ int wm_gesture_apply_regions(wm_state*state){
 	wm_gesture_rect regions[4];
 	uint32_t edge,bottom,top;
 	if(!state){errno=EINVAL;return -1;}
-	if(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)
+	if(!state->mobile_layout||(state->prefs.nav!=SHELL_PREFS_NAV_GESTURES&&
+		!state->fullscreen_count))
 		return gui_window_client_manager_gesture_regions(&state->manager,NULL,0,false);
 	/* A one-pixel output cannot contain both a navigation band and a
 	 * non-empty side/content band; disable the candidate regions cleanly. */
@@ -307,6 +317,16 @@ int wm_gesture_apply_regions(wm_state*state){
 	if(edge>state->output_width)edge=state->output_width;
 	if(bottom>=state->output_height)bottom=state->output_height-1U;
 	if(top>=state->output_height)top=state->output_height-1U;
+	if(state->prefs.nav!=SHELL_PREFS_NAV_GESTURES){
+		/* Fullscreen apps in buttons mode still allow top/bottom edge reveal. */
+		regions[0]=(wm_gesture_rect){.x=0,.y=(int64_t)(state->output_height-bottom),
+			.width=state->output_width,.height=bottom};
+		regions[1]=(wm_gesture_rect){.x=0,.y=0,.width=state->output_width,
+			.height=top};
+		return gui_window_client_manager_gesture_regions(
+			&state->manager,regions,2,false
+		);
+	}
 	regions[0]=(wm_gesture_rect){.x=0,.y=(int64_t)(state->output_height-bottom),
 		.width=state->output_width,.height=bottom};
 	regions[1]=(wm_gesture_rect){.x=0,.y=0,.width=edge,
@@ -422,6 +442,7 @@ static int wm_gesture_dispatch(
 		if(wm_gesture_quick_switch(state,result->action==WM_GESTURE_QUICK_NEXT)<0)return -1;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_REVEAL:
+		(void)wm_exit_fullscreen_window(state,event->window_id);
 		wm_navigation_publish_edge(
 			state,WM_NAV_ACTION_REVEAL,event->window_id,result->edge
 		);
