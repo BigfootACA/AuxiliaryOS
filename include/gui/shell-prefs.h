@@ -95,6 +95,7 @@ typedef struct shell_prefs{
 	char language[SHELL_PREFS_LANGUAGE_MAX];
 	uint32_t brightness;
 	uint32_t pointer_speed;
+	bool show_fps;
 }shell_prefs;
 
 extern void shell_prefs_init(shell_prefs*prefs);

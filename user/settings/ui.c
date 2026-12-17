@@ -683,6 +683,14 @@ static void settings_gesture_immersive_toggled(lv_event_t*event){
 	settings_commit(&previous);
 }
 
+static void settings_show_fps_toggled(lv_event_t*event){
+	lv_obj_t*control=lv_event_get_target(event);
+	shell_prefs previous=settings_main.prefs;
+	settings_main.prefs.show_fps=lv_obj_has_state(control,LV_STATE_CHECKED);
+	if(settings_main.prefs.show_fps==previous.show_fps)return;
+	settings_commit(&previous);
+}
+
 static void settings_choose_language(uintptr_t value){
 	const gui_i18n_locale_info*locale=gui_i18n_locale_at((size_t)value);
 	shell_prefs previous=settings_main.prefs;
@@ -1377,6 +1385,11 @@ static void settings_page_display(lv_obj_t*root){
 		item=aux_m3_list_item(list,NULL,_("Clear cutout"),NULL);
 		lv_obj_add_event_cb(item,settings_clear_cutout,LV_EVENT_CLICKED,NULL);
 	}
+	(void)aux_m3_section(page,_("Performance"));
+	list=aux_m3_list(page);
+	item=aux_m3_list_item(list,NULL,_("Show FPS counter"),_("Display live frame rate overlay"));
+	lv_obj_t*fps_switch=aux_m3_list_item_switch(item,settings_main.prefs.show_fps);
+	lv_obj_add_event_cb(fps_switch,settings_show_fps_toggled,LV_EVENT_VALUE_CHANGED,NULL);
 }
 
 static void settings_page_backlight(lv_obj_t*root){

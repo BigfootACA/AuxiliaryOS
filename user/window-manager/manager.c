@@ -2857,7 +2857,9 @@ static int wm_manager_restack(wm_state*state,uint32_t id){
 }
 
 static int wm_restack_cursor(wm_state*state){
-	if(!state||!state->cursor_id)return 0;
+	if(!state)return 0;
+	if(state->fps_overlay_id)(void)wm_manager_restack(state,state->fps_overlay_id);
+	if(!state->cursor_id)return 0;
 	if(wm_manager_restack(state,state->cursor_id)<0){
 		if(errno==EBUSY||errno==EAGAIN){
 			state->cursor_restack_pending=true;
@@ -3523,6 +3525,7 @@ int wm_sync_all(wm_state*state){
 		wm_ime_sync_focus(
 			state,previous_ime_window_id,before.focused_id,focused_ime_window
 		);
+		uint32_t fps_overlay_id=0;
 		apps_launcher_id=0;
 		shell_window_id=0;
 		shell_window_birth=0;
@@ -3546,6 +3549,9 @@ int wm_sync_all(wm_state*state){
 			}
 			if(wm_is_system_window(&windows[index],WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
+			if(!windows[index].owner_uid&&windows[index].role==WINDOW_ROLE_SHELL&&
+				!strcmp(windows[index].title,"FPS Counter"))
+				fps_overlay_id=windows[index].id;
 			if(windows[index].role==WINDOW_ROLE_IME)
 				wm_note_ime_window(state,&windows[index]);
 			if(wm_window_holds_screen(&windows[index]))locked=true;
@@ -3562,7 +3568,11 @@ int wm_sync_all(wm_state*state){
 			wm_ime_clear_target(state);
 		}
 		state->locked=locked;
+		uint32_t previous_fps_overlay_id=state->fps_overlay_id;
 		state->apps_launcher_id=apps_launcher_id;
+		state->fps_overlay_id=fps_overlay_id;
+		if(fps_overlay_id&&fps_overlay_id!=previous_fps_overlay_id)
+			(void)wm_manager_restack(state,fps_overlay_id);
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
 		else if(state->cursor_id)state->cursor_restack_pending=true;
 		if(wm_select_shell_window(

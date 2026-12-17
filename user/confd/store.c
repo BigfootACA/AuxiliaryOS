@@ -705,6 +705,7 @@ int confd_settings_permissions(confd_store*store,gid_t gid){
 		"/desktop/shell/idle_lock_sec","/desktop/shell/language",
 		"/desktop/shell/brightness","/desktop/shell/pointer_speed",
 		"/desktop/shell/watch_shape","/desktop/shell/watch_input",
+		"/desktop/shell/show_fps",
 	};
 	confd_store next;
 	int result=-1,saved;

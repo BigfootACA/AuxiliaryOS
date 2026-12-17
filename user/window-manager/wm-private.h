@@ -509,6 +509,7 @@ struct wm_state{
 	aux_lv_window*cursor_window;
 	lv_obj_t*cursor_image;
 	uint32_t cursor_id;
+	uint32_t fps_overlay_id;
 	int64_t cursor_x;
 	int64_t cursor_y;
 	bool cursor_ready;

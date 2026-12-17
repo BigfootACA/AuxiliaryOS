@@ -93,6 +93,8 @@
 /* The pull-down shade's own window over an application; the window manager knows it by this title. */
 #define SHELL_SHADE_TITLE "Quick Settings"
 #define SHELL_HANDHELD_OVERLAY_TITLE "Handheld Overlay"
+#define SHELL_FPS_OVERLAY_TITLE "FPS Counter"
+#define SHELL_FPS_POLL_MS 250U
 #define SHELL_LAUNCHER_WIDTH shell_prefs_px(432U)
 #define SHELL_LAUNCHER_HEIGHT shell_prefs_px(480U)
 #define SHELL_LAUNCHER_X ((int32_t)shell_prefs_px(8U))
@@ -458,6 +460,14 @@ typedef struct shell_state{
 	aux_lv_window*shade_window;
 	lv_obj_t*shade_panel;
 	lv_obj_t*shade_home;
+	aux_lv_window*fps_window;
+	lv_obj_t*fps_pill;
+	lv_obj_t*fps_label;
+	char fps_output_path[96];
+	char fps_text[48];
+	uint64_t fps_poll_after_ms;
+	uint64_t fps_last_frames_total;
+	uint64_t fps_self_frames;
 	int32_t shade_limit;
 	bool shade_dragging;
 	int32_t shade_press_y;
@@ -1031,6 +1041,7 @@ static bool shell_is_shell_surface(const char*title){
 		!strcmp(title,"Apps Launcher")||
 		!strcmp(title,SHELL_SHADE_TITLE)||
 		!strcmp(title,SHELL_HANDHELD_OVERLAY_TITLE)||
+		!strcmp(title,SHELL_FPS_OVERLAY_TITLE)||
 		!strcmp(title,"Session")||
 		!strcmp(title,"Pointer Cursor")
 	);
@@ -7369,6 +7380,198 @@ static void shell_shade_close_now(shell_state*state){
 	shell_shade_set_progress(state,0,true);
 }
 
+static void shell_destroy_fps_overlay(shell_state*state){
+	if(!state)return;
+	if(state->fps_window)aux_lv_window_destroy(state->fps_window);
+	state->fps_window=NULL;
+	state->fps_pill=NULL;
+	state->fps_label=NULL;
+	state->fps_text[0]=0;
+	state->fps_poll_after_ms=0;
+	state->fps_last_frames_total=0;
+	state->fps_self_frames=0;
+}
+
+static bool shell_resolve_fps_output(shell_state*state,int bus){
+	ipcbus_result result={.timeout_ms=100};
+	if(!state||bus<0)return false;
+	if(state->fps_output_path[0])return true;
+	snprintf(state->fps_output_path,sizeof(state->fps_output_path),
+		"/kernel/display/output%u",state->output);
+	if(ipcbus_read_property(bus,state->fps_output_path,"FrameStats",&result)==0){
+		bool ok=result.status==0;
+		ipcbus_result_release(bus,&result);
+		if(ok)return true;
+	}
+	state->fps_output_path[0]=0;
+	result=(ipcbus_result){.timeout_ms=100};
+	if(ipcbus_call_method(bus,"/kernel/display","Outputs",NULL,&result)<0)return false;
+	if(result.status==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_ARRAY){
+		size_t n=ipcbus_view_count(result.value);
+		for(size_t i=0;i<n;i++){
+			ipcbus_view item=ipcbus_view_at(result.value,i);
+			const char*path=NULL;
+			size_t len=0;
+			bool connected=false;
+			int64_t id=-1;
+			(void)ipcbus_view_bool(ipcbus_view_get(item,"connected"),&connected);
+			path=ipcbus_view_string(ipcbus_view_get(item,"path"),&len);
+			if(path&&len>0&&len<sizeof(state->fps_output_path)&&(connected||!state->fps_output_path[0])){
+				memcpy(state->fps_output_path,path,len);
+				state->fps_output_path[len]=0;
+				if(connected)break;
+			}else if(ipcbus_view_int(ipcbus_view_get(item,"id"),&id)&&id>=0&&
+				(connected||!state->fps_output_path[0])){
+				snprintf(state->fps_output_path,sizeof(state->fps_output_path),
+					"/kernel/display/output%lld",(long long)id);
+				if(connected)break;
+			}
+		}
+	}
+	ipcbus_result_release(bus,&result);
+	return state->fps_output_path[0]!=0;
+}
+
+static void shell_present_fps_overlay(shell_state*state){
+	lv_display_t*display;
+	if(!state||!state->fps_window)return;
+	display=(lv_display_t*)aux_lv_window_display(state->fps_window);
+	if(display)lv_refr_now(display);
+	(void)aux_lv_window_present(state->fps_window);
+}
+
+static int shell_create_fps_overlay(shell_state*state){
+	uint32_t dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT;
+	uint32_t pill_w=shell_prefs_scale(152U,dpi);
+	uint32_t pill_h=shell_prefs_scale(28U,dpi);
+	uint32_t margin=shell_prefs_scale(8U,dpi);
+	uint32_t top=state->status_h?state->status_h:state->published_workarea_top;
+	int64_t x=state->width>pill_w+margin?(int64_t)(state->width-pill_w-margin):0;
+	int64_t y=(int64_t)(top+margin);
+	struct aux_lv_window_create options={
+		.output=state->output,
+		.x=x,
+		.y=y,
+		.width=pill_w,
+		.height=pill_h,
+		.dpi=dpi,
+		.title=SHELL_FPS_OVERLAY_TITLE,
+		.role=WINDOW_ROLE_SHELL,
+		.decorated=false,
+		.disable_keypad=true,
+		.disable_cursor=true,
+		.no_input=true,
+		.no_keyboard_focus=true,
+		.transparent=true,
+	};
+	lv_obj_t*screen,*pill,*label;
+	if(state->fps_window)return 0;
+	if(!(state->fps_window=aux_lv_window_create(&options)))return -1;
+	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->fps_window))){
+		shell_destroy_fps_overlay(state);
+		return -1;
+	}
+	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(screen,0,0);
+	lv_obj_set_style_pad_all(screen,0,0);
+	lv_obj_set_scrollbar_mode(screen,LV_SCROLLBAR_MODE_OFF);
+	pill=lv_obj_create(screen);
+	lv_obj_set_size(pill,(int32_t)pill_w,(int32_t)pill_h);
+	lv_obj_align(pill,LV_ALIGN_CENTER,0,0);
+	lv_obj_set_style_radius(pill,(int32_t)(pill_h/2U),0);
+	lv_obj_set_style_bg_color(pill,lv_color_hex(0x0f172a),0);
+	lv_obj_set_style_bg_opa(pill,LV_OPA_80,0);
+	lv_obj_set_style_border_width(pill,1,0);
+	lv_obj_set_style_border_color(pill,lv_color_hex(0x475569),0);
+	lv_obj_set_style_border_opa(pill,LV_OPA_70,0);
+	lv_obj_set_style_pad_all(pill,0,0);
+	lv_obj_set_scrollbar_mode(pill,LV_SCROLLBAR_MODE_OFF);
+	label=lv_label_create(pill);
+	aux_lv_label_setup_ttf(label,aux_lv_font_small(),0,"0.0 FPS | idle");
+	lv_obj_set_style_text_color(label,lv_color_hex(0x94a3b8),0);
+	lv_obj_center(label);
+	state->fps_pill=pill;
+	state->fps_label=label;
+	snprintf(state->fps_text,sizeof(state->fps_text),"0.0 FPS | idle");
+	shell_present_fps_overlay(state);
+	state->fps_self_frames=1;
+	return 0;
+}
+
+static void shell_update_fps_overlay(shell_state*state,uint64_t now){
+	int bus;
+	ipcbus_result result={.timeout_ms=50};
+	int64_t fps_millihz=0,fps_x10=0,target_rate=60000,frames_total=0,avg_us=0,jank=0;
+	char next_text[48];
+	uint32_t color=0x94a3b8;
+	if(!state)return;
+	if(!state->prefs.show_fps||state->locked){
+		if(state->fps_window)shell_destroy_fps_overlay(state);
+		return;
+	}
+	if(!state->fps_window){
+		if(shell_create_fps_overlay(state)<0){
+			state->fps_poll_after_ms=now+1000U;
+			return;
+		}
+		state->fps_poll_after_ms=now+SHELL_FPS_POLL_MS;
+		return;
+	}
+	if(state->fps_poll_after_ms&&now<state->fps_poll_after_ms)return;
+	state->fps_poll_after_ms=now+SHELL_FPS_POLL_MS;
+	bus=gui_bus_current();
+	if(bus<0||!shell_resolve_fps_output(state,bus))return;
+	if(ipcbus_read_property(bus,state->fps_output_path,"FrameStats",&result)<0){
+		state->fps_output_path[0]=0;
+		return;
+	}
+	if(result.status!=0){
+		ipcbus_result_release(bus,&result);
+		state->fps_output_path[0]=0;
+		return;
+	}
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"fps_millihz"),&fps_millihz);
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"fps_x10"),&fps_x10);
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"target_rate"),&target_rate);
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"frames_total"),&frames_total);
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"avg_frame_us"),&avg_us);
+	(void)ipcbus_view_int(ipcbus_view_get(result.value,"jank_frames"),&jank);
+	ipcbus_result_release(bus,&result);
+	if(target_rate<=0)target_rate=60000;
+	uint64_t delta_frames=(uint64_t)frames_total>=state->fps_last_frames_total?
+		(uint64_t)frames_total-state->fps_last_frames_total:0;
+	bool only_self=delta_frames<=state->fps_self_frames;
+	state->fps_last_frames_total=(uint64_t)frames_total;
+	state->fps_self_frames=0;
+	if(only_self&&fps_millihz<=4500){
+		fps_x10=0;
+		fps_millihz=0;
+	}
+	if(fps_x10<=0){
+		snprintf(next_text,sizeof(next_text),"0.0 FPS | idle");
+		color=0x94a3b8;
+	}else{
+		unsigned tenths=(unsigned)fps_x10;
+		unsigned ms_x10=(unsigned)((avg_us+50)/100);
+		if(jank>0)
+			snprintf(next_text,sizeof(next_text),"%u.%u FPS | %u.%ums!",
+				tenths/10U,tenths%10U,ms_x10/10U,ms_x10%10U);
+		else
+			snprintf(next_text,sizeof(next_text),"%u.%u FPS | %u.%ums",
+				tenths/10U,tenths%10U,ms_x10/10U,ms_x10%10U);
+		if(fps_millihz*10>=target_rate*9)color=0x4ade80;
+		else if(fps_millihz*10>=target_rate*6)color=0xfbbf24;
+		else color=0xf87171;
+	}
+	if(!strcmp(state->fps_text,next_text))return;
+	snprintf(state->fps_text,sizeof(state->fps_text),"%s",next_text);
+	lv_label_set_text(state->fps_label,state->fps_text);
+	lv_obj_set_style_text_color(state->fps_label,lv_color_hex(color),0);
+	lv_obj_set_style_border_color(state->fps_pill,lv_color_hex(color),0);
+	shell_present_fps_overlay(state);
+	state->fps_self_frames=1;
+}
+
 static void shell_shade_settle(shell_state*state,bool open,bool drag){
 	if(!state->mobile_shade)return;
 	if(open&&state->mobile_view==SHELL_MOBILE_APP&&!state->shade_overlay)shell_set_shade_overlay(state,true);
@@ -8345,17 +8548,20 @@ static void shell_build_mobile_home(shell_state*state){
 	if(dock_count){
 		lv_obj_t*dock=shell_create_mobile_layer(state->mobile_workspace);
 		uint32_t slot_w=MIN(avail/SHELL_MOBILE_DOCK_SLOTS,shell_prefs_scale(SHELL_MOBILE_DOCK_SLOT_WIDTH,dpi));
-		uint32_t dock_w=MIN(avail,(uint32_t)dock_count*slot_w+edge*2U);
-		dock_h=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE+24U,dpi);
+		uint32_t dock_vpad=shell_prefs_scale(6U,dpi);
+		uint32_t dock_w=MIN(avail,(uint32_t)dock_count*slot_w+edge*2U+dock_vpad*2U);
+		dock_h=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE+28U,dpi);
+		uint32_t btn_h=dock_h>dock_vpad*2U?dock_h-dock_vpad*2U:dock_h;
 		lv_obj_set_size(dock,(int32_t)dock_w,(int32_t)dock_h);
 		lv_obj_align(dock,LV_ALIGN_BOTTOM_MID,0,-(int32_t)(edge/2U));
 		lv_obj_set_style_radius(dock,(int32_t)shell_prefs_scale(SHELL_MOBILE_DOCK_RADIUS,dpi),0);
+		lv_obj_set_style_pad_hor(dock,(int32_t)dock_vpad,0);
 		lv_obj_set_style_bg_color(dock,lv_color_white(),0);
 		lv_obj_set_style_bg_opa(dock,state->prefs.theme==SHELL_PREFS_THEME_LIGHT?LV_OPA_50:LV_OPA_20,0);
 		lv_obj_set_flex_flow(dock,LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(dock,LV_FLEX_ALIGN_SPACE_EVENLY,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 		for(size_t slot=0;slot<dock_count;slot++)
-			(void)shell_create_mobile_app(state,dock,state->apps.filtered[slot],slot_w,dock_h,false);
+			(void)shell_create_mobile_app(state,dock,state->apps.filtered[slot],slot_w,btn_h,false);
 		state->mobile_dock=dock;
 	}
 	grid_apps=calloc(state->apps.filtered_count?:1U,sizeof(*grid_apps));
@@ -11963,6 +12169,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
+		if(state->prefs.show_fps&&state->fps_poll_after_ms)
+			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
@@ -12139,6 +12347,7 @@ static void shell_check_prefs_reload(shell_state*state){
 		if(state->session_menu.window)
 			shell_session_menu_refresh_i18n(&state->session_menu);
 		shell_place_ime(state);
+		shell_destroy_fps_overlay(state);
 	}
 	shell_apply_pointer_scale(state);
 	(void)shell_present_blit(state->window);
@@ -12679,6 +12888,7 @@ int desktop_shell_main(int argc,char**argv){
 		}
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
+		shell_update_fps_overlay(&shell_main,ms);
 		shell_publish_workarea(&shell_main,false);
 		shell_publish_rotation_lock(&shell_main);
 		shell_update_dock_occlusion(&shell_main,ms);
@@ -12807,6 +13017,7 @@ close_shell:
 	shell_destroy_desktop_launcher(&shell_main);
 	shell_destroy_shade_window(&shell_main);
 	gui_motion_adapter_destroy(shell_main.motion);
+	shell_destroy_fps_overlay(&shell_main);
 	aux_lv_window_destroy(shell_main.window);
 	desktop_shell_task_preview_cache_destroy(&shell_main.task_previews);
 	desktop_shell_production_accessibility_destroy(&shell_main.accessibility);

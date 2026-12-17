@@ -43,7 +43,7 @@ static void test_defaults_and_round_trip(const char*path){
 		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_AUTO&&
 		first.gesture_sensitivity==1&&first.gesture_edge_width_dp==24&&
 		first.gesture_handle_visible&& !first.gesture_immersive&&
-		!first.rotation_locked,
+		!first.rotation_locked&&!first.show_fps,
 		"defaults are stable");
 	check(shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,0)==SHELL_PREFS_DPI_DEFAULT&&
 		shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,340)==340&&
@@ -82,6 +82,7 @@ static void test_defaults_and_round_trip(const char*path){
 	strcpy(first.language,"en-US");
 	first.brightness=65;
 	first.pointer_speed=140;
+	first.show_fps=true;
 	strcpy(first.lock_pin_hash,"stored");
 	check(shell_prefs_save(&first,path)==0,"preferences save succeeds");
 	shell_prefs_init(&second);
@@ -170,6 +171,9 @@ static void test_parser_errors(const char*path){
 	check(write_text(path,"version=1\nrotation_locked=maybe\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),
 		"an invalid rotation lock boolean is rejected");
+	check(write_text(path,"version=1\nshow_fps=maybe\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),
+		"an invalid show_fps boolean is rejected");
 	check(write_text(path,"version=1\nbrightness=200\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"out-of-range brightness is rejected");
 	check(write_text(path,"version=1\npointer_speed=5\n")<0||

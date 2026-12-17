@@ -32,6 +32,7 @@ void shell_prefs_init(shell_prefs*prefs){
 	prefs->idle_lock_sec=60;
 	prefs->brightness=SHELL_PREFS_BRIGHTNESS_DEFAULT;
 	prefs->pointer_speed=SHELL_PREFS_POINTER_SPEED_DEFAULT;
+	prefs->show_fps=false;
 	memcpy(prefs->language,GUI_I18N_DEFAULT_LOCALE,strlen(GUI_I18N_DEFAULT_LOCALE)+1);
 }
 
@@ -267,6 +268,7 @@ bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
 		old->cutout_h!=new->cutout_h||
 		old->rotation_locked!=new->rotation_locked||
+		old->show_fps!=new->show_fps||
 		old->lock_enabled!=new->lock_enabled||
 		old->idle_lock_sec!=new->idle_lock_sec||
 		strcmp(old->language,new->language)||
@@ -406,6 +408,7 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"rotation_locked"))field=1U<<19;
 	else if(!strcmp(key,"brightness"))field=1U<<20;
 	else if(!strcmp(key,"pointer_speed"))field=1U<<21;
+	else if(!strcmp(key,"show_fps"))field=1U<<22;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
@@ -499,6 +502,12 @@ static int shell_prefs_set_kv(
 		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_POINTER_SPEED_MAX,&number)<0||
 			number<SHELL_PREFS_POINTER_SPEED_MIN){errno=EINVAL;return -1;}
 		prefs->pointer_speed=(uint32_t)number;
+		return 0;
+	}
+	if(!strcmp(key,"show_fps")){
+		if(!strcmp(value,"1")||!strcmp(value,"true"))prefs->show_fps=true;
+		else if(!strcmp(value,"0")||!strcmp(value,"false"))prefs->show_fps=false;
+		else{errno=EINVAL;return -1;}
 		return 0;
 	}
 	return 0;
@@ -677,7 +686,8 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"idle_lock_sec",ipcbus_value_int(prefs->idle_lock_sec))<0||
 		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0||
 		ipcbus_value_set(value,"brightness",ipcbus_value_int(prefs->brightness))<0||
-		ipcbus_value_set(value,"pointer_speed",ipcbus_value_int(prefs->pointer_speed))<0)
+		ipcbus_value_set(value,"pointer_speed",ipcbus_value_int(prefs->pointer_speed))<0||
+		ipcbus_value_set(value,"show_fps",ipcbus_value_bool(prefs->show_fps))<0)
 		goto done;
 	if((bus=ipcbus_create())<0)goto done;
 	r=0;
@@ -774,7 +784,8 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"idle_lock_sec=%u\n"
 		"language=%s\n"
 		"brightness=%u\n"
-		"pointer_speed=%u\n",
+		"pointer_speed=%u\n"
+		"show_fps=%u\n",
 		(unsigned)SHELL_PREFS_FORMAT_VERSION,
 		shell_prefs_mode_name(prefs->mode),
 		gui_watch_shape_name(prefs->watch_shape),
@@ -798,7 +809,8 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		(unsigned)prefs->idle_lock_sec,
 		prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE,
 		(unsigned)prefs->brightness,
-		(unsigned)prefs->pointer_speed
+		(unsigned)prefs->pointer_speed,
+		prefs->show_fps?1U:0U
 	);
 	if(written<0||fflush(file)<0||fsync(fileno(file))<0){
 		saved=errno?errno:EIO;
