@@ -71,6 +71,9 @@ extern int gui_wm_client_split(
 extern int gui_wm_client_set_split_ratio(const char*path,uint32_t ratio);
 extern int gui_wm_client_float(const char*path,uint32_t window_id);
 extern int gui_wm_client_show_desktop(const char*path);
+extern int gui_wm_client_set_launch_origin(
+	const char*path,int32_t x,int32_t y,uint32_t width,uint32_t height,bool cold
+);
 extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
 extern int gui_wm_client_exit_kiosk(const char*path);
 typedef struct gui_wm_kiosk_status{

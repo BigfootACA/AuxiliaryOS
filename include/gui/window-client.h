@@ -661,6 +661,10 @@ extern int gui_window_client_manager_move_opacity(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint8_t opacity,
 	uint64_t cookie,bool defer
 );
+extern int gui_window_client_manager_transform(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,
+	uint32_t width,uint32_t height,uint8_t opacity,uint64_t cookie,bool defer
+);
 extern int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,
 	uint64_t cookie

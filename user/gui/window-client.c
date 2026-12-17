@@ -3043,6 +3043,23 @@ int gui_window_client_manager_move_opacity(
 	return gui_window_manager_act(client,&args);
 }
 
+int gui_window_client_manager_transform(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,
+	uint32_t width,uint32_t height,uint8_t opacity,uint64_t cookie,bool defer
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"move",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"x",x);
+	gui_window_arg_int(&args,"y",y);
+	gui_window_arg_int(&args,"opacity",opacity);
+	if(width&&height){
+		gui_window_arg_int(&args,"width",width);
+		gui_window_arg_int(&args,"height",height);
+	}
+	if(defer)gui_window_arg_bool(&args,"defer",true);
+	return gui_window_manager_act(client,&args);
+}
+
 int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,
 	uint64_t cookie
