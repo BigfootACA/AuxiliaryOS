@@ -26,7 +26,7 @@ write-through.
 | 64-bit block numbers (`64bit`) | yes | yes | 64-byte descriptors |
 | `flex_bg` | yes | yes | block placement is not optimised |
 | `large_file`, `huge_file` | yes | yes | `i_size_high` follows `large_file`; the feature is enabled when a file grows past 2 GiB |
-| `dir_index` | yes | yes | htree lookup and readdir are supported; mutation converts non-overflowed directories to linear format |
+| `dir_index` | yes | yes | htree lookup, readdir and leaf insertion are supported; mutation converts non-overflowed directories to linear format |
 | `dir_nlink` | yes | yes | indexed overflowed directories keep the `i_links_count=1` sentinel; mutations refuse before linearization |
 | `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging with pre/post-commit flushes |
 | `resize_inode` | yes | yes | reserved GDT blocks and inode 7 are protected; online resize is not implemented |
@@ -47,17 +47,24 @@ write-through.
 
 `dir_index` lookup and readdir traverse the htree leaves, verify the dx root
 and index checksums when `metadata_csum` is enabled, and reject malformed
-trees. The first mutation rewrites a non-overflowed directory into a valid
-linear layout before changing it, so large directories can become slower
-after a write. Indexed directories carrying the `dir_nlink` sentinel
+trees. The first mutation that cannot fit in an indexed leaf rewrites a
+non-overflowed directory into a valid linear layout before changing it, so
+large directories can become slower after a write. The rewrite is one journal
+transaction and is limited by `EXT_TX_MAX_BLOCKS` (2048 blocks, including inode
+metadata) and the 64 MiB linearization allocation cap; a directory beyond
+either limit returns `ENOSPC` or `E2BIG` before it is changed. Indexed
+directories carrying the `dir_nlink` sentinel
 (`i_links_count=1`) refuse mkdir, rmdir and cross-parent rename before
 linearization so the sentinel and index flag stay intact. User and group
 quota entries are preflighted for every affected inode owner, including
 directory growth, rename victims and xattr block release; supported owners
 are accounted by their actual uid/gid, while missing owners return
 `EOPNOTSUPP` without changing the mount state. Project quota writes are
-refused. Ext2 volumes marked unclean and without a journal remain read-only
-because the driver cannot replay them.
+refused. Quota leaf scans cover every slot, skip all-zero entries and reject
+dangling leaf references; changing uid or gid transfers the charged inode
+and space between the old and new records with rollback. Ext2 volumes marked
+unclean and without a journal remain read-only because the driver cannot
+replay them.
 
 The driver maintains the standard `s_last_orphan`/`i_dtime` orphan chain for
 unlinked inodes that remain open. A writable mount walks and frees a clean
@@ -70,6 +77,10 @@ filesystem is marked clean only after cleanup completes and checkpoints are
 durable. If cleanup fails or an orphan owner is unsupported, the mount logs
 the failure and falls back to read-only without writing metadata. A
 filesystem already marked with `ERROR_FS` is not used for orphan recovery.
+Orphan preflight verifies each inode's allocation bitmap checksum and bit
+before dirtying the volume; a stale orphan with a clear bit falls back to
+read-only with unchanged counters, data and chain, and release requires an
+allocated-to-free transition.
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,
@@ -103,6 +114,14 @@ with a 32-bit journal tag fails with `EFBIG` instead of truncating. JBD2 64-bit
 revoke records are decoded as one big-endian u64 per block and partial
 records are rejected. Replay charges descriptor payload blocks against the
 usable journal ring and rejects overruns before applying any prefix.
+Internal journal block ranges are protected from ordinary allocation and
+inode mappings while the journal inode retains access to its own log; replay
+validates every non-revoked home block and rejects destinations overlapping
+the journal before applying any write. A journal `s_errno` or home `ERROR_FS`
+marks the filesystem damaged: the driver persists `ERROR_FS` before replay,
+preserves it across replayed superblock images, clears the journal error only
+after that state is durable, skips orphan recovery and keeps the volume
+read-only pending repair.
 
 Replay accepts JBD2 descriptor, commit and revoke blocks. Journal checksum
 features, async commit and fast commit are not implemented; volumes carrying
@@ -133,14 +152,22 @@ journal has insufficient space; these capacity errors return `ENOSPC` or
 metadata journal just like plain file data. 128-byte inodes preserve the high
 16 bits of uid and gid in `osd2`. It does not implement online resize,
 indexed extent insertion, delayed allocation, quota entry creation for
-unknown owners, general extended-attribute mutation, indexed htree insertion
-or external journals. A failed transaction keeps the committed inode and
+unknown owners, general extended-attribute mutation or external journals. Htree
+leaf insertion is supported while a leaf has room; a full leaf uses the
+linearization limit above. A failed transaction keeps the committed inode and
 mapping size, discards staged metadata, and rejects later folio faults and
 reads with `EIO`. Reserved-block accounting, per-group allocation hints, and
 free-then-allocate reuse within one transaction remain follow-up work.
 No current write path frees and reallocates a block within the same
 transaction; splitting a large write into one transaction per block is also a
-follow-up.
+follow-up. Unaligned truncation stages the modified tail block in the
+transaction, including ciphertext when encrypted, so a failed commit or
+interruption preserves committed bytes. Loop devices report flush as
+unsupported and cached definitions require an explicit stack capability
+check; writable journal mounts on such stacks fall back to read-only.
+Explicit close returns the final release error while deferred drops log it.
+Primary superblock writes at mount/unmount and label changes are not
+journaled; a torn primary update may require offline repair.
 
 ## Automatic-install profile API
 
