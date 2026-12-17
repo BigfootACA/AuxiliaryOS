@@ -18,7 +18,7 @@
 #define AUX_GFX_UNIT 2
 #define FP 65536
 #define ATLAS_SIZE 512U
-#define CACHE_SIZE 16U
+#define CACHE_SIZE 64U
 #define GLYPH_BUCKETS 256U
 #define LAYER_BUCKETS 256U
 #define LAYER_CACHE_COUNT 512U
@@ -29,6 +29,7 @@ typedef struct aux_gfx_image{
 	gui_gfx_bo bo,raw;
 	uint8_t*shadow;
 	size_t shadow_size;
+	uint64_t used;
 	unsigned format,stride;
 	bool valid;
 }aux_gfx_image;
@@ -68,9 +69,10 @@ typedef struct aux_gfx_target{
 	aux_gfx_image images[CACHE_SIZE];
 	aux_gfx_glyph*glyphs;
 	aux_gfx_glyph*glyph_buckets[GLYPH_BUCKETS];
-	unsigned image_next,atlas_x,atlas_y,atlas_row;
+	unsigned atlas_x, atlas_y, atlas_row;
 	void*pixels;
 	uint64_t generation,hardware,software;
+	uint64_t image_clock;
 	uint64_t layer_clock,layer_hits,layer_misses,layer_evictions;
 	uint64_t frame_submits;
 	uint64_t dispatch_us,record_us,available_us,check_us,submit_us,wait_us,scan_steps;
@@ -244,9 +246,16 @@ static bool source_equal(aux_gfx_target*t,aux_gfx_cache_profile*p,bool fresh,
 	const uint8_t*shadow,unsigned stride,const uint8_t*data,unsigned row,unsigned w,unsigned h){
 	uint64_t start=t->profile?now_us():0,bytes=0;
 	bool equal=!fresh;
-	for(unsigned y=0;y<h&&equal;y++){
-		bytes+=w;
-		equal=!memcmp(shadow+y*stride,data+y*row,w);
+	if (equal) {
+		if (stride == w && row == w) {
+			bytes = (uint64_t)w * h;
+			equal = !memcmp(shadow, data, (size_t)bytes);
+		} else
+			for (unsigned y = 0; y < h && equal; y++) {
+				bytes += w;
+				equal = !memcmp(shadow + y * stride,
+						data + y * row, w);
+			}
 	}
 	if(t->profile){
 		p->compare_us+=now_us()-start,p->compare_bytes+=bytes;
@@ -585,15 +594,34 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img){
 			(source>=destination?source-destination<target->dest.shm.size:destination-source<img->data_size)&&
 			flush_target(target)<0)return NULL;
 	}
-	aux_gfx_image*cache=NULL;
-	for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==img->data){cache=&t->images[i];break;}
-	if(!cache)cache=&t->images[t->image_next++%CACHE_SIZE];
+	struct aux_gfx_image *cache = NULL;
+	struct aux_gfx_image *lru = NULL;
+	for (unsigned i = 0; i < CACHE_SIZE; i++) {
+		if (t->images[i].key == img->data) {
+			cache = &t->images[i];
+			break;
+		}
+		if (!t->images[i].valid && !lru)
+			lru = &t->images[i];
+	}
+	if (!cache) {
+		cache = lru;
+		if (!cache) {
+			cache = &t->images[0];
+			for (unsigned i = 1; i < CACHE_SIZE; i++)
+				if (t->images[i].used < cache->used)
+					cache = &t->images[i];
+		}
+	}
 	unsigned bytes=img->header.cf==LV_COLOR_FORMAT_RGB565?2U:4U,row=img->header.w*bytes;
 	size_t size=(size_t)row*img->header.h;
 	bool fresh=!cache->valid||cache->key!=img->data||cache->bo.width!=img->header.w||
 		cache->bo.height!=img->header.h||cache->format!=img->header.cf||cache->stride!=img->header.stride;
-	if(source_equal(t,&t->image_profile,fresh,cache->shadow,row,img->data,
-		img->header.stride,row,img->header.h))return &cache->bo;
+	if (source_equal(t, &t->image_profile, fresh, cache->shadow, row,
+			 img->data, img->header.stride, row, img->header.h)) {
+		cache->used = ++t->image_clock;
+		return &cache->bo;
+	}
 	cache->valid=false;
 	if(cache->shadow_size!=size){
 		uint8_t*shadow=malloc(size);
@@ -622,7 +650,9 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img){
 			.from={0,0,img->header.w,img->header.h},.to={0,0,img->header.w,img->header.h}};
 		if(record(u,&c)<0)return NULL;
 	}
-	cache->key=img->data,cache->format=img->header.cf,cache->stride=img->header.stride,cache->valid=true;
+	cache->key = img->data, cache->format = img->header.cf,
+	cache->stride = img->header.stride;
+	cache->used = ++t->image_clock, cache->valid = true;
 	return &cache->bo;
 }
 
