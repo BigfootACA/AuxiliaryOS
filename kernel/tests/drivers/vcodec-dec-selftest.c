@@ -190,8 +190,9 @@ static uint32_t bitstream_bytes(void){
 	return vcodec_gen2_bitstream_size(&geom,g->soc->max_mbpf);
 }
 
+/* A frame slot: the layout's size, and on gen1 the page more the fake firmware asks for OUTPUT2 (review M7). */
 static uint32_t frame_bytes(uint32_t w,uint32_t h){
-	return vcodec_frame_layout_of(g->soc->hfi,VCODEC_COLOR_NV12,w,h).size;
+	return vcodec_frame_layout_of(g->soc->hfi,VCODEC_COLOR_NV12,w,h).size+(g->soc->hfi==VCODEC_HFI_GEN1?4096U:0U);
 }
 
 static const char*harness_fourcc="NV12";
@@ -276,6 +277,12 @@ static void session_tests(void){
 	CHECK(!by_user(c,n,frame[3]),"the fourth frame waits for a picture");
 	CHECK(wait_until(maps_at,&h,h.core->hfi.sessions?h.core->hfi.sessions->nibuf+1U:1U),
 		"only the waiting frame and the internal buffers stay mapped");
+	{
+		vcodec_inst*in=h.core->hfi.sessions;
+		unsigned dpb=0;
+		for(unsigned i=0;in&&i<in->nibuf;i++)if(in->ibuf[i].kind==VCODEC_BUF_DPB&&in->ibuf[i].queued)dpb++;
+		CHECK(dpb>=4,"the DPB the firmware asked for is queued");
+	}
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,0,&drain);
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK(n==2&&(e=by_user(c,n,frame[3]))&&(e->flags&AUX_CQE_EOS)&&!(e->flags&AUX_CQE_FRAME),

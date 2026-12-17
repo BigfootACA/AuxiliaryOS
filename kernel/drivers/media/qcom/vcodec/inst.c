@@ -112,9 +112,12 @@ static bool gen1(const vcodec_dec*d){
 	return d->inst.core->soc->hfi==VCODEC_HFI_GEN1;
 }
 
-/* The format the frames are written in. */
+/* The format the frames are written in, at least as large as gen1's OUTPUT2 requirement (review M7). */
 static uint32_t frame_size(const vcodec_dec*d){
-	return vcodec_frame_layout_of(d->inst.core->soc->hfi,d->color,d->width,d->height).size;
+	uint32_t size=vcodec_frame_layout_of(d->inst.core->soc->hfi,d->color,d->width,d->height).size;
+	for(unsigned i=0;gen1(d)&&i<d->inst.nreq;i++)
+		if(d->inst.req[i].kind==VCODEC_BUF_RAW_SECONDARY)size=MAX(size,d->inst.req[i].size);
+	return size;
 }
 
 /* The smallest bitstream slot the firmware is told about (iris and venus sizeimage). */
@@ -372,7 +375,7 @@ static int start_gen1(vcodec_dec*d,bool resume){
 	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
 	vcodec_inst*inst=&d->inst;
 	uint32_t res=d->width<<16|d->height,color=d->color,dpb=d->color==VCODEC_COLOR_P010?VCODEC_COLOR_TP10_UBWC:VCODEC_COLOR_NV12_UBWC;
-	uint32_t off[2]={0,0},on[2]={1,1},dpb_count=0;
+	uint32_t off[2]={0,0},on[2]={1,1},dpb_count=0,dpb_size=vcodec_gen1_dpb_size(color==VCODEC_COLOR_P010,d->width,d->height);
 	int r;
 	if((r=ops->session_set_prop(inst,VCODEC_PORT_BITSTREAM,VCODEC_PROP_RESOLUTION,&res,1))||
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_RAW,VCODEC_PROP_STREAM_ENABLE,off,2))||
@@ -382,14 +385,22 @@ static int start_gen1(vcodec_dec*d,bool resume){
 	   (r=ops->session_set_prop(inst,VCODEC_PORT_RAW_SECONDARY,VCODEC_PROP_RESOLUTION,&res,1)))return r;
 	if(!resume&&(r=ops->session_subscribe(inst,VCODEC_PORT_BITSTREAM,true,NULL,0)))return r;
 	if((r=ops->session_requirements(inst,inst->req,ARRAY_SIZE(inst->req),&inst->nreq)))return r;
-	for(unsigned i=0;i<inst->nreq;i++)if(inst->req[i].kind==VCODEC_BUF_RAW)dpb_count=inst->req[i].count_actual?:inst->req[i].count_min;
+	/* Without the frames' requirement no slot can be checked against it: the answer is incomplete. */
+	r=EPROTO;
+	for(unsigned i=0;i<inst->nreq;i++)if(inst->req[i].kind==VCODEC_BUF_RAW_SECONDARY)r=0;
+	if(r)return r;
+	/* OUTPUT carries the DPB in split mode: as many as the firmware asks, at least as large. */
+	for(unsigned i=0;i<inst->nreq;i++)if(inst->req[i].kind==VCODEC_BUF_DPB){
+		dpb_count=inst->req[i].count_actual?:inst->req[i].count_min;
+		dpb_size=MAX(dpb_size,inst->req[i].size);
+	}
 	if(!resume){
 		if((r=vcodec_buffers_alloc_internal(inst))||(r=queue_internal(d,(vcodec_buf_kind)-1)))return r;
 		if((r=ops->session_start(inst,VCODEC_PORT_BITSTREAM)))return r;
 	}
 	for(unsigned i=0;i<inst->nibuf;i++)if(inst->ibuf[i].kind==VCODEC_BUF_DPB&&inst->ibuf[i].queued)return EBUSY;
 	vcodec_buffers_free_kind(inst,VCODEC_BUF_DPB);
-	if((r=vcodec_buffers_alloc_dpb(inst,dpb_count,vcodec_gen1_dpb_size(color==VCODEC_COLOR_P010,d->width,d->height)))||
+	if((r=vcodec_buffers_alloc_dpb(inst,dpb_count,dpb_size))||
 	   (r=queue_internal(d,VCODEC_BUF_DPB)))return r;
 	__atomic_store_n(&d->hold_dpb,false,__ATOMIC_RELEASE);
 	return resume?ops->session_resume(inst,VCODEC_PORT_RAW):0;

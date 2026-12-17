@@ -7,6 +7,7 @@
 #include"fakefw.h"
 #include"hfi-gen1.h"
 #include"hfi-gen2.h"
+#include"bufsize.h"
 #include<kernel/soc/iommu.h>
 
 #define RULES 16U
@@ -569,9 +570,12 @@ static int reply1(vcodec_fakefw*fw,const uint32_t*cmd,uint32_t session_id,vcodec
 		n=4+128/4;
 	}else if(type==HFI1_MSG_SESSION_PROPERTY_INFO){
 		/* BUFFER_REQUIREMENTS: the DPB on OUTPUT, frames on OUTPUT2, two internal buffers. */
-		static const uint32_t req[][8]={
+		/* Frames a page larger than the host's formula, so a slot of only that size is short (review M7). */
+		fake_session*fs=fw->dec.on?fake_find(fw,session_id):NULL;
+		const uint32_t frames=fs&&fs->host_width?vcodec_gen1_frame_size(VCODEC_COLOR_NV12,fs->host_width,fs->host_height)+4096U:0;
+		const uint32_t req[][8]={
 			{HFI1_BUFFER_OUTPUT,0,0,0,4,4,1,4096},
-			{HFI1_BUFFER_OUTPUT2,0,0,0,4,4,1,4096},
+			{HFI1_BUFFER_OUTPUT2,frames,0,0,4,4,1,4096},
 			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,0,1,1,1,4096},
 			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,0,1,1,1,4096},
 		};
