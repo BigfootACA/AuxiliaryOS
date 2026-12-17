@@ -22,9 +22,11 @@ target-flags-libs-tinycc-upstream-lib-libtcc1.c.o += \
 target-flags-libs-tinycc-upstream-lib-builtin.c.o += \
 	$(call clang-only,-Wno-attribute-alias)
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
+target-flags-libs-tinycc-builtin.c.o += -fno-stack-protector
 $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
 	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \
-	$(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])
+	$(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch]) \
+	$(wildcard $(TOPDIR)/libs/tinycc/upstream/lib/*.[ch])
 	$(guard-output)
 	@rm -rf $(tinycc-src)
 	@mkdir -p $(tinycc-src)/upstream
@@ -52,9 +54,16 @@ $(target-libs-tinycc): $(tinycc-src)/adapter.c $(O)/include/config.h $(build-opt
 	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 $(O)/libs/tinycc.a: $(target-libs-tinycc)
+$(O)/libs/tinycc/builtin.c.o: $(tinycc-src)/upstream/lib/builtin.c $(O)/include/config.h $(build-options-stamp)
+	@DIR=$$(dirname $@);mkdir -p $${DIR}
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
+	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 tcc-runtime := $(if $(filter arm64,$(tcc-target)),lib-arm64,libtcc1)
 tcc-runtime-objects := $(O)/libs/tinycc/upstream/lib/$(tcc-runtime).c.o \
-	$(O)/libs/tinycc/upstream/lib/builtin.c.o $(O)/libs/tinycc/upstream/lib/alloca.S.o \
+	$(O)/libs/tinycc/builtin.c.o $(O)/libs/tinycc/upstream/lib/alloca.S.o \
 	$(if $(filter x86_64,$(tcc-target)),$(O)/libs/tinycc/upstream/lib/va_list.c.o)
 $(tcc-runtime-objects): $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/compat.h
 $(O)/libs/tinycc/libtcc1.a: $(tcc-runtime-objects)

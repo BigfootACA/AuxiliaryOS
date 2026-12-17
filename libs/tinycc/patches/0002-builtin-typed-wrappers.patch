@@ -1,0 +1,49 @@
+From: AuxiliaryOS Developers <auxiliaryos@classfun.cn>
+Subject: [PATCH] builtin: replace mismatched long/long-long aliases with typed wrappers
+
+On LP64 targets, long and long long have the same width but remain distinct
+incompatible C types, so aliasing long-parameter builtins to long-long
+definitions triggers -Wattribute-alias. Forward with typed wrapper functions
+matching each parameter type on both ILP32 and LP64.
+---
+ upstream/lib/builtin.c | 24 ++++++++++++------------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+--- a/upstream/lib/builtin.c
++++ b/upstream/lib/builtin.c
+@@ -80 +80 @@
+-int BUILTIN(ffsl) (long x) __attribute__((alias(BUILTINN(ffs))));
++int BUILTIN(ffsl) (long x) { return BUILTIN(ffs)((int)x); }
+@@ -82 +82 @@
+-int BUILTIN(ffsl) (long x) __attribute__((alias(BUILTINN(ffsll))));
++int BUILTIN(ffsl) (long x) { return BUILTIN(ffsll)((long long)x); }
+@@ -90 +90 @@
+-int BUILTIN(clzl) (unsigned long x) __attribute__((alias(BUILTINN(clz))));
++int BUILTIN(clzl) (unsigned long x) { return BUILTIN(clz)((unsigned int)x); }
+@@ -92 +92 @@
+-int BUILTIN(clzl) (unsigned long x) __attribute__((alias(BUILTINN(clzll))));
++int BUILTIN(clzl) (unsigned long x) { return BUILTIN(clzll)((unsigned long long)x); }
+@@ -100 +100 @@
+-int BUILTIN(ctzl) (unsigned long x) __attribute__((alias(BUILTINN(ctz))));
++int BUILTIN(ctzl) (unsigned long x) { return BUILTIN(ctz)((unsigned int)x); }
+@@ -102 +102 @@
+-int BUILTIN(ctzl) (unsigned long x) __attribute__((alias(BUILTINN(ctzll))));
++int BUILTIN(ctzl) (unsigned long x) { return BUILTIN(ctzll)((unsigned long long)x); }
+@@ -111 +111 @@
+-int BUILTIN(clrsbl) (long x) __attribute__((alias(BUILTINN(clrsb))));
++int BUILTIN(clrsbl) (long x) { return BUILTIN(clrsb)((int)x); }
+@@ -113 +113 @@
+-int BUILTIN(clrsbl) (long x) __attribute__((alias(BUILTINN(clrsbll))));
++int BUILTIN(clrsbl) (long x) { return BUILTIN(clrsbll)((long long)x); }
+@@ -120 +120 @@
+-int BUILTIN(popcountl) (unsigned long x) __attribute__((alias(BUILTINN(popcount))));
++int BUILTIN(popcountl) (unsigned long x) { return BUILTIN(popcount)((unsigned int)x); }
+@@ -122 +122 @@
+-int BUILTIN(popcountl ) (unsigned long x) __attribute__((alias(BUILTINN(popcountll))));
++int BUILTIN(popcountl) (unsigned long x) { return BUILTIN(popcountll)((unsigned long long)x); }
+@@ -129 +129 @@
+-int BUILTIN(parityl) (unsigned long x) __attribute__((alias(BUILTINN(parity))));
++int BUILTIN(parityl) (unsigned long x) { return BUILTIN(parity)((unsigned int)x); }
+@@ -131 +131 @@
+-int BUILTIN(parityl) (unsigned long x) __attribute__((alias(BUILTINN(parityll))));
++int BUILTIN(parityl) (unsigned long x) { return BUILTIN(parityll)((unsigned long long)x); }

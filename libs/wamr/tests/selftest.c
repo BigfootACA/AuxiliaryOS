@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <sys/time.h>
 
+#define WAMR_SLICE_SELFTEST 1
 #include "../slice.c"
 
 #define RSS_LIMIT_KB (144 * 1024)

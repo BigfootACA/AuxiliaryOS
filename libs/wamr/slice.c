@@ -29,7 +29,16 @@ static union{
 	uint8_t bytes[WAMR_HEAP_LIMIT];
 }arena;
 static struct block*blocks=(struct block*)arena.bytes;
+#ifdef WAMR_SLICE_SELFTEST
 static size_t heap_used;
+#define heap_used_reset() (heap_used=0)
+#define heap_used_add(n) (heap_used+=(n))
+#define heap_used_sub(n) (heap_used-=(n))
+#else
+#define heap_used_reset() ((void)0)
+#define heap_used_add(n) ((void)(n))
+#define heap_used_sub(n) ((void)(n))
+#endif
 static bool active;
 static pthread_mutex_t arena_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t arena_cond=PTHREAD_COND_INITIALIZER;
@@ -89,7 +98,7 @@ static void arena_reset(void){
 	blocks->size=WAMR_HEAP_LIMIT;
 	blocks->next=NULL;
 	blocks->used=false;
-	heap_used=0;
+	heap_used_reset();
 }
 
 static void*slice_alloc(mem_alloc_usage_t usage,unsigned int size){
@@ -110,7 +119,7 @@ static void*slice_alloc(mem_alloc_usage_t usage,unsigned int size){
 			b->next=next;
 		}
 		b->used=true;
-		heap_used+=b->size;
+		heap_used_add(b->size);
 		return block_data(b);
 	}
 	return NULL;
@@ -121,7 +130,7 @@ static void slice_release(mem_alloc_usage_t usage,void*ptr){
 	(void)usage;
 	if(!ptr)return;
 	b=block_of(ptr);
-	b->used=false;heap_used-=b->size;
+	b->used=false;heap_used_sub(b->size);
 	arena_coalesce();
 }
 
@@ -146,7 +155,7 @@ static void*slice_realloc(mem_alloc_usage_t usage,bool mapped,void*ptr,unsigned 
 			next->next=b->next;
 			b->next=next;
 			b->size=total;
-			heap_used-=old-total;
+			heap_used_sub(old-total);
 			arena_coalesce();
 		}
 		return block_data(b);
@@ -161,11 +170,11 @@ static void*slice_realloc(mem_alloc_usage_t usage,bool mapped,void*ptr,unsigned 
 			q->next=next->next;
 			b->next=q;
 			b->size=total;
-			heap_used+=take;
+			heap_used_add(take);
 		}else{
 			b->size=old+next->size;
 			b->next=next->next;
-			heap_used+=next->size;
+			heap_used_add(next->size);
 		}
 		arena_coalesce();
 		return block_data(b);
