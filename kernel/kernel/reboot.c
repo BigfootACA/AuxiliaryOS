@@ -366,6 +366,7 @@ int kern_reboot_timeout_cancel(void){
 	__atomic_store_n(&reboot_timeout,0U,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
 	(void)wait_queue_wake_all(&reboot_timeout_wait);
+	wake_irq_reevaluate();
 	log_info("boot deadline cancelled with %llu ms left",
 		(unsigned long long)(deadline-now));
 	return 0;
@@ -403,6 +404,7 @@ int kern_reboot_timeout_test_arm(unsigned seconds){
 	}
 	__atomic_store_n(&reboot_timeout,seconds,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	wake_irq_reevaluate();
 	return 0;
 }
 

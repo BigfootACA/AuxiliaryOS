@@ -72,12 +72,16 @@ void suspend_test_retry_reset(void){
 }
 #endif
 
-bool suspend_wake_irq_enabled(void){
+bool suspend_wake_irq_configured(void){
 #if defined(__aarch64__)
-	return backend_enabled&&!kern_reboot_watchdog_enabled();
+	return backend_enabled;
 #else
 	return false;
 #endif
+}
+
+bool suspend_wake_irq_enabled(void){
+	return suspend_wake_irq_configured()&&!kern_reboot_watchdog_enabled();
 }
 
 static bool supported_locked(void){

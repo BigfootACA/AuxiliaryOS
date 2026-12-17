@@ -3900,7 +3900,7 @@ fi
 if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_matches_case s2idle-pmic-rtc;then
 	run_case "s2idle-pmic-rtc" 1 yes "loglevel=6 s2idle_backend driver_selftest=qcom-pmic-rtc kernel_only_test"
 	expect_in "s2idle-pmic-rtc" "$LOGDIR/s2idle-pmic-rtc.log" \
-		'Qualcomm PMIC RTC: [1-9][0-9]* passed, 0 failed, wake checked' \
+		'Qualcomm PMIC RTC: [1-9][0-9]* passed, 0 failed, wake checked, deadline checked' \
 		"a usable PMIC alarm arms, signals once and withdraws its wake IRQ"
 fi
 

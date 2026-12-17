@@ -18,8 +18,12 @@ struct wake_source {
 	bool registered;
 	bool active;
 	uint64_t holds;
+	/* Effective state, counted in wake_irq_count and wake_armed_count. */
 	bool irq;
 	bool armed;
+	/* The driver's request, kept while suspend_wake_irq_enabled() is false. */
+	bool irq_wanted;
+	bool arm_wanted;
 	uint64_t irq_event;
 	char name[WAKE_TAG_MAX + 1U];
 };
@@ -394,41 +398,89 @@ int wake_source_relax(wake_source *source)
 	return 0;
 }
 
-void wake_source_set_irq(wake_source*source,bool available)
+/*
+ * Make one source's effective IRQ state follow its request while wake IRQs
+ * are enabled, and withdraw it while they are not. Returns whether anything
+ * changed; *reason is the suspend reason the change implies.
+ */
+static bool wake_irq_apply_locked(wake_source *source, enum suspend_reason *reason)
 {
-	if (!source)
-		return;
-	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
-	if (source->registered && source->irq != available) {
-		source->irq = available;
-		if (available)
+	bool irq = source->registered && source->irq_wanted &&
+		suspend_wake_irq_enabled();
+	bool armed = irq && source->arm_wanted;
+	bool changed = false, lost = false;
+
+	*reason = SUSPEND_NONE;
+	if (source->armed != armed) {
+		source->armed = armed;
+		changed = true;
+		if (armed)
+			wake_armed_count++;
+		else {
+			wake_armed_count--;
+			lost = true;
+			*reason = SUSPEND_SOURCE_LOST;
+		}
+	}
+	if (source->irq != irq) {
+		source->irq = irq;
+		changed = true;
+		if (irq)
 			wake_irq_count++;
 		else {
 			wake_irq_count--;
-			if (source->armed)
-				wake_armed_count--;
-			source->armed = false;
-			wake_epoch_advance_locked();
+			lost = true;
+			*reason = !wake_irq_count ? SUSPEND_SOURCE_LOST : SUSPEND_NONE;
 		}
-		suspend_changed_locked(!available && !wake_irq_count ? SUSPEND_SOURCE_LOST : SUSPEND_NONE);
+	}
+	if (lost)
+		wake_epoch_advance_locked();
+	return changed;
+}
+
+void wake_irq_reevaluate(void)
+{
+	enum suspend_reason reason, lost = SUSPEND_NONE;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+
+	for (unsigned i = 0; i < WAKE_SOURCE_LIMIT; i++) {
+		if (wake_sources[i].registered &&
+			wake_irq_apply_locked(&wake_sources[i], &reason) && reason)
+			lost = reason;
+	}
+	/* Publish the new support state even when no source changed. */
+	suspend_changed_locked(lost);
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+}
+
+void wake_source_set_irq(wake_source*source,bool available)
+{
+	enum suspend_reason reason;
+
+	if (!source)
+		return;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	if (source->registered && source->irq_wanted != available) {
+		source->irq_wanted = available;
+		if (!available)
+			source->arm_wanted = false;
+		if (wake_irq_apply_locked(source, &reason))
+			suspend_changed_locked(reason);
 	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 }
 
 void wake_source_arm_irq(wake_source*source,bool armed)
 {
+	enum suspend_reason reason;
+
 	if (!source)
 		return;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
-	if (source->registered && source->irq && source->armed != armed) {
-		source->armed = armed;
-		if (armed)
-			wake_armed_count++;
-		else {
-			wake_armed_count--;
-			wake_epoch_advance_locked();
-		}
-		suspend_changed_locked(armed ? SUSPEND_NONE : SUSPEND_SOURCE_LOST);
+	if (source->registered && source->irq_wanted && source->arm_wanted != armed) {
+		source->arm_wanted = armed;
+		if (wake_irq_apply_locked(source, &reason))
+			suspend_changed_locked(reason);
 	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 }
@@ -440,6 +492,9 @@ uint64_t wake_source_signal_irq(wake_source*source)
 	uint64_t event = 0;
 	bool had_irq;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	/* The alarm is consumed even while its wake IRQ is withdrawn. */
+	if (source->registered && source->irq_wanted && source->arm_wanted)
+		source->arm_wanted = false;
 	if (source->registered && source->irq && source->armed) {
 		source->armed = false;
 		wake_armed_count--;

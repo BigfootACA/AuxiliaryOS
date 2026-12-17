@@ -532,7 +532,7 @@ static void pm8xxx_register_wake(pm8xxx_rtc*rtc){
 	uint8_t ctrl=0;
 	uintn_t flags;
 	int r;
-	if(!rtc->has_alarm||!rtc->irq_registered||!suspend_wake_irq_enabled())return;
+	if(!rtc->has_alarm||!rtc->irq_registered||!suspend_wake_irq_configured())return;
 	if((r=wake_source_register("rtc",&wake))!=0){
 		dev_warn(rtc->dev,"failed to register the alarm wake source: %s",strerror(r));
 		return;

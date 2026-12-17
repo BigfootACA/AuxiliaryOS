@@ -6,8 +6,20 @@
 #include<stdint.h>
 #include<kernel/power/wakeup.h>
 
-/* Call after the IRQ is live; withdraw before shutting the IRQ down. */
+/*
+ * IRQ wake sources. A driver registers its source once, at probe, when
+ * suspend_wake_irq_configured() holds (s2idle_backend), and requests the IRQ
+ * with wake_source_set_irq() after the IRQ is live; it withdraws before
+ * shutting the IRQ down. The request and its arm state count for s2idle only
+ * while suspend_wake_irq_enabled(), which the reboot deadline (reboot_timeout=)
+ * keeps false. wake_irq_reevaluate() runs whenever the deadline is cancelled
+ * or armed again: cancelling applies every kept request once; arming again
+ * withdraws them but keeps them, so the next cancel restores them. Drivers
+ * are never asked to register twice.
+ */
+extern bool suspend_wake_irq_configured(void);
 extern bool suspend_wake_irq_enabled(void);
+extern void wake_irq_reevaluate(void);
 extern void wake_source_set_irq(wake_source*source,bool available);
 extern void wake_source_arm_irq(wake_source*source,bool armed);
 extern uint64_t wake_source_signal_irq(wake_source*source);

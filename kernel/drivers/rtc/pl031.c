@@ -165,7 +165,7 @@ static int pl031_probe(device*dev){
 	state->rtc_registered=!r;
 	irq_enable(state->irq);
 	wake_source*wake;
-	if(state->rtc_registered&&suspend_wake_irq_enabled()&&!wake_source_register("rtc",&wake)){
+	if(state->rtc_registered&&suspend_wake_irq_configured()&&!wake_source_register("rtc",&wake)){
 		uintn_t flags=spinlock_lock_irqsave(&state->lock);
 		state->wake=wake;
 		wake_source_set_irq(wake,true);

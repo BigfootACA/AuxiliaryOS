@@ -17,6 +17,7 @@
 #include<kernel/storage/eeprom.h>
 #include<kernel/time/rtc.h>
 #include<kernel/power/wakeup.h>
+#include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/power/suspend-private.h"
 #undef TAG
@@ -89,11 +90,11 @@ static bool rtc_shadow_mid;
 static device*host_rtc;
 static bool host_rtc_detached;
 static unsigned passed,failed;
-static bool wake_checked;
+static bool wake_checked,deadline_checked;
 
 /* Only the primary RTC registers a wake IRQ, and only with the s2idle backend. */
 static bool wake_expected(void){
-	return host_rtc_detached&&suspend_wake_irq_enabled();
+	return host_rtc_detached&&suspend_wake_irq_configured();
 }
 
 static void check(bool ok,const char*what){
@@ -697,6 +698,81 @@ static int test_wake(void){
 	return 0;
 }
 
+/* reboot_timeout= keeps wake IRQs deferred; cancelling applies them once. */
+static int test_deadline(void){
+	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
+	device*dev=NULL;
+	rtc_alarm alarm={.time={.tv_sec=3000},.enabled=true};
+	suspend_status status;
+	size_t sources=wake_source_count();
+	unsigned armed=armed_count(),irqs=wake_irq_count;
+	unsigned until=(unsigned)(timer_read_milliseconds()/1000U)+86400U;
+	uint64_t events;
+	bool started=false,deadline=false;
+	int node,r=EIO;
+	if(!wake_expected()||kern_reboot_timeout_remaining_ms()){
+		log_info("skip the boot deadline wake test");
+		return 0;
+	}
+	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-wake"))<0)goto out;
+	if(fill8(RTC_CTRL,0x80)||fill8(ALARM_CTRL,0x80)||fill8(ALARM_STS,0)||
+		fill32(RTC_READ,1000)||fill32(ALARM_RW,3000))goto out;
+	if(kern_reboot_timeout_test_arm(until))goto out;
+	deadline=true;
+	if(!(dev=new_dev(node,drv,"rtc-deadline")))goto out;
+	check(drv->probe(dev)==0,"probe an alarm RTC under a boot deadline");
+	started=true;
+	deadline_checked=true;
+	suspend_get_status(&status);
+	check(wake_source_count()==sources+1&&wake_irq_count==irqs&&
+		armed_count()==armed&&!status.supported,
+		"defer the wake IRQ while the boot deadline is armed");
+	check(!kern_reboot_timeout_cancel(),"cancel the boot deadline");
+	deadline=false;
+	suspend_get_status(&status);
+	check(wake_source_count()==sources+1&&wake_irq_count==irqs+1&&
+		armed_count()==armed+1&&status.supported,
+		"apply the deferred wake IRQ and its alarm on cancel");
+	check(kern_reboot_timeout_cancel()==ENOENT&&wake_source_count()==sources+1&&
+		wake_irq_count==irqs+1&&armed_count()==armed+1,
+		"reject a second cancel without touching the wake IRQ");
+	wake_irq_reevaluate();
+	wake_irq_reevaluate();
+	suspend_get_status(&status);
+	check(wake_source_count()==sources+1&&wake_irq_count==irqs+1&&
+		armed_count()==armed+1&&status.supported,
+		"apply the deferred wake IRQ exactly once on re-evaluation");
+	check(!kern_reboot_timeout_test_arm(until),"arm the boot deadline again");
+	deadline=true;
+	suspend_get_status(&status);
+	check(wake_source_count()==sources+1&&wake_irq_count==irqs&&
+		armed_count()==armed&&!status.supported,
+		"withdraw but keep the wake IRQ when the deadline returns");
+	if(fill8(ALARM_STS,1))goto out;
+	events=rtc_wake_events();
+	check(irq_dispatch_domain(root,0x57,0)&&rtc_wake_events()==events,
+		"consume an alarm without a wake while the deadline is armed");
+	rtc_ipcbus_test_flush_alarm();
+	check(!kern_reboot_timeout_cancel(),"cancel the boot deadline again");
+	deadline=false;
+	check(wake_irq_count==irqs+1&&armed_count()==armed,
+		"restore the wake IRQ without re-arming a consumed alarm");
+	wake_irq_reevaluate();
+	check(wake_source_count()==sources+1&&wake_irq_count==irqs+1&&
+		armed_count()==armed,
+		"keep a restored, consumed wake IRQ stable on re-evaluation");
+	check(pm8xxx_ops.set_alarm(dev,&alarm)==0&&armed_count()==armed+1,
+		"arm the restored wake IRQ with a new alarm");
+	r=drop_dev(dev,drv,true);
+	dev=NULL,started=false;
+	check(!r&&wake_source_count()==sources&&wake_irq_count==irqs&&
+		armed_count()==armed,"withdraw the restored wake source on remove");
+out:
+	if(dev)drop_dev(dev,drv,started);
+	if(deadline)(void)kern_reboot_timeout_cancel();
+	return r;
+}
+
 static int test_no_alarm(void){
 	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
 	device*dev=NULL;
@@ -1125,6 +1201,7 @@ static int qcom_pmic_rtc_test(void){
 	if((r=test_pm8941()))goto out;
 	if((r=test_no_alarm()))goto out;
 	if((r=test_wake()))goto out;
+	if((r=test_deadline()))goto out;
 	if((r=test_qpnp()))goto out;
 	if((r=test_uefi()))goto out;
 	memzero(&nvmem,sizeof(nvmem));
@@ -1153,8 +1230,9 @@ out:
 	}
 	free(tree),tree=NULL;
 	if(failed)r=EIO;
-	log_info("Qualcomm PMIC RTC: %u passed, %u failed, wake %s",
-		passed,failed,wake_checked?"checked":"skipped");
+	log_info("Qualcomm PMIC RTC: %u passed, %u failed, wake %s, deadline %s",
+		passed,failed,wake_checked?"checked":"skipped",
+		deadline_checked?"checked":"skipped");
 	return r;
 }
 
