@@ -3,6 +3,7 @@
 #include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 #include"../fs/fat-selftest/fat-selftest-private.h"
+#include<kernel/fs/block-volume.h>
 #include<kernel/storage/block-registry.h>
 #undef TAG
 #define TAG "efi-block-filesystem-test"
@@ -94,11 +95,28 @@ static bool wait_filesystem(efi_domain*domain,uintn_t handle,uintn_t previous,ui
 static void shared_runtime_test(fat_test_disk*disk,efi_domain*first,uintn_t first_file,uintn_t first_scratch){
 	efi_domain*peer=efi_domain_create(9,EFI_EXECUTION_EL0);
 	efi_media_test_interfaces interfaces;
-	uintn_t scratch=0,filesystem=0,root=0,file=0;
+	uintn_t scratch=0,filesystem=0,root=0,file_handle=0;
 	if(!efi_block_test_check(peer&&!efi_execution_tables_create(peer),"discover FAT in a second Runtime while the first keeps writable files open"))goto done;
 	bool media_found=efi_block_test_interfaces(peer,disk->disk.registry_id,&interfaces);
 	efi_status filesystem_status=media_found?
 		efi_protocol_lookup(peer,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem):EFI_NOT_FOUND;
+	if(media_found&&filesystem_status!=EFI_SUCCESS){
+		int refresh=efi_providers_refresh(peer);
+		efi_status after=efi_protocol_lookup(peer,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&filesystem);
+		bool fat_match=false;
+		int fat_status=fat_probe(&disk->disk,&fat_match);
+		file*probe_root=NULL;
+		int open_status=file_open_block_volume(&fat_driver,disk->disk.registry_id,true,&probe_root);
+		if(probe_root)file_unref(probe_root);
+		uintn_t filesystem_handles[32]={0};
+		size_t handle_count=efi_protocol_handles(peer,&gEfiSimpleFileSystemProtocolGuid,
+			filesystem_handles,ARRAY_SIZE(filesystem_handles));
+		log_error("peer Runtime block handle 0x%llx; rediscovery %d; FAT probe %d/%u; read-only volume open %d; SimpleFilesystem count %zu; lookup 0x%llx",
+			(unsigned long long)interfaces.handle,refresh,fat_status,(unsigned)fat_match,open_status,
+			efi_protocol_count(peer,&gEfiSimpleFileSystemProtocolGuid),(unsigned long long)after);
+		for(size_t i=0;i<handle_count;i++)log_error("peer Runtime SimpleFilesystem handle %zu: 0x%llx%s",
+			i,(unsigned long long)filesystem_handles[i],filesystem_handles[i]==interfaces.handle?" (block media)":"");
+	}
 	if(!media_found)log_error("peer Runtime cannot find the block media interfaces");
 	else if(filesystem_status!=EFI_SUCCESS)
 		log_error("peer Runtime SimpleFilesystem lookup returned 0x%llx",
@@ -108,13 +126,13 @@ static void shared_runtime_test(fat_test_disk*disk,efi_domain*first,uintn_t firs
 	if(efi_domain_allocate_owned(peer,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))goto done;
 	root=open_root(peer,filesystem,scratch);
 	if(!efi_block_test_check(root!=0,"another Runtime opens FAT without fighting the first Runtime's exclusive claim"))goto done;
-	file=create_file(peer,root,scratch);
-	if(!efi_block_test_check(file!=0,"independent Runtime File handles share a coherent FAT inode"))goto done;
+	file_handle=create_file(peer,root,scratch);
+	if(!efi_block_test_check(file_handle!=0,"independent Runtime File handles share a coherent FAT inode"))goto done;
 	const char payload[]="EFI FAT peer";
 	uintn_t bytes=sizeof(payload);
 	(void)mm_copy_to_user(peer->mm,scratch+64,&bytes,sizeof(bytes));
 	(void)mm_copy_to_user(peer->mm,scratch+PAGE_SIZE,payload,sizeof(payload));
-	uint64_t args[8]={file,scratch+64,scratch+PAGE_SIZE};
+	uint64_t args[8]={file_handle,scratch+64,scratch+PAGE_SIZE};
 	efi_block_test_check(!file_call(peer,EFI_FILE_WRITE,args),"a second Runtime writes through the shared anonymous FAT superblock");
 	args[0]=first_file,args[1]=0;
 	efi_block_test_check(!file_call(first,EFI_FILE_SET_POSITION,args),"shared inode handles preserve independent file positions");
@@ -128,8 +146,8 @@ static void shared_runtime_test(fat_test_disk*disk,efi_domain*first,uintn_t firs
 	);
 done:
 	if(peer){
-		uint64_t args[8]={file};
-		if(file)(void)file_call(peer,EFI_FILE_CLOSE,args);
+		uint64_t args[8]={file_handle};
+			if(file_handle)(void)file_call(peer,EFI_FILE_CLOSE,args);
 		args[0]=root;
 		if(root)(void)file_call(peer,EFI_FILE_CLOSE,args);
 		if(scratch)(void)efi_domain_free_owned(peer,scratch,2);
