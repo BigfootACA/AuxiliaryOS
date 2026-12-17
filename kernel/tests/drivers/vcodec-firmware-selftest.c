@@ -39,6 +39,9 @@ static int fake_boot(vcodec_core*core){(void)core;fake.boots++;return fake.boot_
 static int fake_init(vcodec_core*core){(void)core;fake.inits++;return fake.init_error;}
 static uint64_t fake_now(void){return fake.now;}
 
+/* The idle collapse (design §11) never comes during a test; a started core is stopped before it goes. */
+static uint64_t hold_idle(vcodec_core*core,uint64_t ms){(void)core;(void)ms;return 3600000;}
+
 static const vcodec_core_steps steps={
 	.power_on=fake_power_on,
 	.power_off=fake_power_off,
@@ -49,6 +52,7 @@ static const vcodec_core_steps steps={
 	.boot=fake_boot,
 	.sys_init=fake_init,
 	.now_ms=fake_now,
+	.idle_delay=hold_idle,
 };
 
 static bool capture(log_level level,const char*str,size_t length,void*data){
@@ -108,6 +112,7 @@ static void missing_tests(void){
 	vcodec_core_stop(&core);
 	CHECK(core.state==VCODEC_CORE_OFF&&fake.unloads==1&&fake.closes==1,"stop closes HFI, unloads the image and powers off");
 	CHECK(!vcodec_core_start(&core)&&fake.warnings==2,"a normal start logs no WARN");
+	vcodec_core_stop(&core);
 	vcodec_media_down(&core);
 }
 
@@ -123,6 +128,8 @@ static void bad_image_tests(void){
 		"storage that is not there yet keeps FAILED quietly");
 	fake.load_error=0;
 	CHECK(!retry(&core)&&fake.warnings==2&&fake.recovered==1,"a later good start recovers once");
+	vcodec_core_stop(&core);
+	vcodec_media_down(&core);
 	setup(&core,&dev);
 	fake.load_error=EPROBE_DEFER;
 	CHECK(vcodec_core_start(&core)==EPROBE_DEFER&&core.state==VCODEC_CORE_OFF&&!fake.warnings,
@@ -147,6 +154,7 @@ static void boot_tests(void){
 	CHECK(core.state==VCODEC_CORE_FAILED&&fake.warnings==3,"a later failure enters FAILED with one WARN again");
 	vcodec_core_fail(&core,EIO);
 	CHECK(fake.warnings==3,"failing again while FAILED is silent");
+	vcodec_core_stop(&core);
 	vcodec_media_down(&core);
 }
 

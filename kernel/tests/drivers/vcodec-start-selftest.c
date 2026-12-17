@@ -33,11 +33,15 @@ typedef struct gen{
 	uint32_t init,version;			/* the SYS_INIT and image version command types */
 	uint32_t doorbell,ctrl_init,ctrl_status,intr_status;
 	uint32_t msg_bit,wd_bit;
+	uint32_t collapse;			/* the power collapse command */
+	uint32_t pc_status,pc_bit,wfi_reg,wfi_bit;	/* PC_READY and WFI, as the collapse polls them */
 }gen;
 
 static const gen gens[]={
-	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_INIT,HFI2_PROP_IMAGE_VERSION,0xa0150,0xa0048,0xa004c,0xb000c,BIT(2),BIT(3)},
-	{"gen1",&vcodec_soc_sdm845,HFI1_CMD_SYS_INIT,HFI1_CMD_SYS_GET_PROPERTY,0xdf018,0xd2048,0xd204c,0xe000c,0x4,0x10},
+	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_INIT,HFI2_PROP_IMAGE_VERSION,0xa0150,0xa0048,0xa004c,0xb000c,BIT(2),BIT(3),
+		HFI2_CMD_POWER_COLLAPSE,0xa004c,BIT(8),0xc0010,BIT(0)},
+	{"gen1",&vcodec_soc_sdm845,HFI1_CMD_SYS_INIT,HFI1_CMD_SYS_GET_PROPERTY,0xdf018,0xd2048,0xd204c,0xe000c,0x4,0x10,
+		HFI1_CMD_SYS_PC_PREP,0xd204c,BIT(8),0xe2014,BIT(0)},
 };
 
 typedef struct start_fake{
@@ -58,6 +62,8 @@ typedef struct start_fake{
 	unsigned failed_starts;			/* WARNs of a start that failed */
 	uint64_t recover_ms[8];			/* the delays the recovery asked for */
 	unsigned sfr_lines;			/* system error lines that carried the SFR text, cut at 128 bytes */
+	uint64_t idle_ms;			/* the idle delay the core asked for */
+	unsigned idle_asked;
 	unsigned recover_asked;
 }start_fake;
 
@@ -142,6 +148,13 @@ static uint64_t fake_recover_delay(vcodec_core*c,uint64_t ms){
 }
 
 /* Power, queues, VPU boot and HFI are the real ones; only the PAS boot is faked. */
+static uint64_t fake_idle_delay(vcodec_core*c,uint64_t ms){
+	(void)c;
+	fake.idle_ms=ms;
+	fake.idle_asked++;
+	return 3600000;
+}
+
 static const vcodec_core_steps steps={
 	.firmware_load=fake_load,
 	.firmware_unload=fake_unload,
@@ -149,6 +162,7 @@ static const vcodec_core_steps steps={
 	.hfi_free=fake_free,
 	.now_ms=fake_now,
 	.recover_delay=fake_recover_delay,
+	.idle_delay=fake_idle_delay,
 };
 
 /* The reason the SFR tests wrote, masked: the short one whole, or the long one cut at 128 bytes. */
@@ -220,6 +234,15 @@ static bool sent(uint32_t type){
 		if(c&&c->type==type)return true;
 	}
 	return false;
+}
+
+static unsigned sent_count(uint32_t type){
+	unsigned n=0;
+	for(unsigned i=0;i<vcodec_fakefw_count(fw);i++){
+		const vcodec_fakefw_cmd*c=vcodec_fakefw_cmd_at(fw,i);
+		if(c&&c->type==type)n++;
+	}
+	return n;
 }
 
 static void ready_tests(void){
@@ -390,6 +413,68 @@ static void sfr_tests(void){
 	close_core();
 }
 
+extern void(*vcodec_test_collapse_hook)(vcodec_core*core);
+
+/* In the collapse, the VPU ready for it: the firmware fails now. */
+static void error_in_collapse(vcodec_core*c){
+	vcodec_test_collapse_hook=NULL;
+	vcodec_hfi_sys_error(c,EIO);
+}
+
+/* Design §11: idle, the VPU is collapsed and powered off; a session wakes it without reloading the firmware. */
+static void collapse_tests(void){
+	unsigned doorbells;
+	bool held=false;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	*reg(g->pc_status)|=g->pc_bit;
+	*reg(g->wfi_reg)|=g->wfi_bit;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.idle_asked==1&&fake.idle_ms==2000,
+		"up with no session holding it, a collapse is due in 2 s");
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->state==VCODEC_CORE_COLLAPSED&&!core->powered&&core->hfi.collapsed&&sent_count(g->collapse)==1,
+		"idle, the collapse command goes out and the VPU powers off");
+	CHECK(fake.loads==1&&!fake.unloads&&core->hfi.running,"the firmware stays loaded, the transport set up");
+	doorbells=fake.doorbells;
+	CHECK(core->hfi_ops->sys_image_version(core)==EAGAIN&&fake.doorbells==doorbells,"nothing is sent to a collapsed VPU");
+	*reg(g->ctrl_init)=0;
+	CHECK(!vcodec_core_use(core,&held)&&held&&core->state==VCODEC_CORE_ON&&core->powered&&!core->hfi.collapsed,
+		"a session's hold wakes it");
+	CHECK(*reg(g->ctrl_init)==1&&fake.loads==1&&sent_count(g->init)==1,"with the boot registers, no reload, no SYS_INIT");
+	CHECK(!core->hfi_ops->sys_image_version(core)&&fake.doorbells>doorbells,"and the firmware answers again");
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->state==VCODEC_CORE_ON&&core->powered,"a held core does not collapse");
+	vcodec_core_release(core,&held);
+	CHECK(!held&&fake.idle_asked>=2,"the last release starts the idle time again");
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->state==VCODEC_CORE_COLLAPSED&&sent_count(g->collapse)==2,"then it collapses again");
+	/* A VPU that never says it is ready to collapse: a system error, then the recovery. */
+	CHECK(!vcodec_core_use(core,&held)&&core->state==VCODEC_CORE_ON,"woken once more");
+	vcodec_core_release(core,&held);
+	*reg(g->pc_status)&=~g->pc_bit;
+	*reg(g->wfi_reg)&=~g->wfi_bit;
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed,
+		"a collapse that fails is a system error");
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==1&&fake.loads==2,"and the core recovers");
+	/* Review F r2 R2-2: a system error that lands in the collapse is not overwritten by it. */
+	*reg(g->pc_status)|=g->pc_bit;
+	*reg(g->wfi_reg)|=g->wfi_bit;
+	vcodec_test_collapse_hook=error_in_collapse;
+	flush_delayed_work(&core->collapse_work);
+	vcodec_test_collapse_hook=NULL;
+	CHECK(core->sys_errors==2&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed,
+		"a system error during the collapse leaves the core recovering, not collapsed");
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==2&&fake.loads==3&&core->hfi.running,"and the recovery brings it back");
+	close_core();
+}
+
 static int vcodec_start_selftest(void){
 	log_backend*backend;
 	passed=failed=0;
@@ -406,6 +491,7 @@ static int vcodec_start_selftest(void){
 		sys_error_tests(VCODEC_FAKEFW_WATCHDOG,ETIMEDOUT,"a watchdog during SYS_INIT fails the start");
 		recovery_tests();
 		sfr_tests();
+		collapse_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

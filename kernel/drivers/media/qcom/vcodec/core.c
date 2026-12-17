@@ -19,6 +19,17 @@
  * core stays RECOVERING in between. Up again, the media device recovers;
  * after the third failure the core is FAILED with that error, and the next
  * session's start retries it after the backoff.
+ *
+ * Idle power collapse (design §11): a session holds the core from its
+ * first Configure to its close (vcodec_core_use, vcodec_core_release);
+ * users counts the holds. Once none is held for 2 s, and no closed session
+ * waits for a halt, collapse_work sends the collapse command, waits for
+ * PC_READY and WFI, and powers off: COLLAPSED, the firmware still loaded.
+ * The next hold powers on and rewrites the boot registers. While collapsed
+ * nothing is sent and the interrupt is not read (hfi.collapsed). A collapse
+ * or a wake that fails is a system error. users is atomic: a hold is taken
+ * under core->lock with the start, released without it (close may run
+ * under core->lock in the halt); the collapse rechecks it under core->lock.
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>
@@ -40,6 +51,9 @@
 
 #define RETRY_FIRST_MS 1000U
 #define RETRY_MAX_MS 60000U
+
+/* Idle time before a power collapse (design §11, §16 item 5). */
+#define IDLE_COLLAPSE_MS 2000U
 
 /* Recovery attempts after a runtime system error (design §8). */
 static const unsigned recover_delay_ms[]={10,100,1000};
@@ -179,6 +193,8 @@ static void sys_error_line(vcodec_core*core,int error){
 static bool vcodec_irq(unsigned irq,void*arg){
 	vcodec_core*core=arg;
 	(void)irq;
+	/* Collapsed: the VPU is off, its registers are not read. */
+	if(__atomic_load_n(&core->hfi.collapsed,__ATOMIC_ACQUIRE))return true;
 	if(__atomic_load_n(&core->hfi.running,__ATOMIC_ACQUIRE))vcodec_hfi_irq(core);
 	else if(core->powered)(void)core->vpu->irq_status(core);
 	return true;
@@ -225,6 +241,19 @@ static void teardown(vcodec_core*core){
 }
 
 static void recover_work(work_struct*work);
+static void collapse_work(work_struct*work);
+
+/* The idle delay; a selftest may see it and wait longer, to run the work itself. */
+static uint64_t idle_delay(vcodec_core*core){
+	uint64_t ms=IDLE_COLLAPSE_MS;
+	if(core->steps&&core->steps->idle_delay)ms=core->steps->idle_delay(core,ms);
+	return ms;
+}
+
+/* No session holds the core: it collapses once that lasts the idle time. */
+static void arm_collapse(vcodec_core*core){
+	(void)mod_delayed_work(system_wq,&core->collapse_work,idle_delay(core));
+}
 
 /* The next attempt's delay; a selftest may see it and wait longer, to run the work itself. */
 static uint64_t recover_delay(vcodec_core*core){
@@ -261,6 +290,7 @@ void vcodec_core_init(vcodec_core*core){
 	mutex_init(&core->inst_lock,"vcodec-inst");
 	INIT_WORK(&core->fail_work,fail_work);
 	INIT_DELAYED_WORK(&core->recover_work,recover_work);
+	INIT_DELAYED_WORK(&core->collapse_work,collapse_work);
 }
 
 void vcodec_core_sys_error(vcodec_core*core,int error){
@@ -364,6 +394,7 @@ static void recover_work(work_struct*work){
 	if(!(r=bring_up(core))){
 		dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
 		if(core->media)media_device_recover(core->media);
+		if(!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))arm_collapse(core);
 	}else if(++core->recover_tries<ARRAY_SIZE(recover_delay_ms)){
 		set_state(core,VCODEC_CORE_RECOVERING);
 		queue_delayed_work(system_wq,&core->recover_work,recover_delay(core));
@@ -375,15 +406,82 @@ static void recover_work(work_struct*work){
 	mutex_unlock(&core->lock);
 }
 
-int vcodec_core_start(vcodec_core*core){
+/* COLLAPSED to ON, core->lock held: power, then the boot registers; the firmware stayed loaded. */
+static int wake_locked(vcodec_core*core){
+	int r;
+	if(!(r=do_power_on(core))&&!(r=do_boot(core))){
+		__atomic_store_n(&core->hfi.collapsed,false,__ATOMIC_RELEASE);
+		set_state(core,VCODEC_CORE_ON);
+		return 0;
+	}
+	/* It did not come back: a system error (design §11, §8); the caller waits for the recovery. */
+	vcodec_hfi_sys_error(core,r==EAGAIN?ETIMEDOUT:r);
+	return EAGAIN;
+}
+
+/* ON to COLLAPSED, core->lock held: the collapse command, PC_READY and WFI, then power off. */
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* Selftests: runs in a collapse once the VPU is ready for it, before the state changes. */
+void(*vcodec_test_collapse_hook)(vcodec_core*core);
+#endif
+
+/*
+ * ON to COLLAPSED, core->lock held: the collapse command, PC_READY and WFI,
+ * then power off. A system error may land meanwhile without core->lock (the
+ * HFI worker): the state changes to COLLAPSED only from ON, under
+ * state_lock, and otherwise the collapse yields to the recovery that error
+ * queued (review F r2 R2-2).
+ */
+static int collapse_locked(vcodec_core*core){
+	uintn_t flags;
+	bool on;
+	int r;
+	if((r=core->hfi_ops->sys_power_collapse(core))||(r=core->vpu->prepare_collapse(core)))return r;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_collapse_hook)vcodec_test_collapse_hook(core);
+#endif
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	if((on=core->state==VCODEC_CORE_ON))core->state=VCODEC_CORE_COLLAPSED;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	if(!on)return 0;
+	__atomic_store_n(&core->hfi.collapsed,true,__ATOMIC_RELEASE);
+	do_power_off(core);
+	return 0;
+}
+
+static vcodec_core_state get_state(vcodec_core*core){
+	vcodec_core_state state;
+	uintn_t flags=spinlock_lock_irqsave(&core->state_lock);
+	state=core->state;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	return state;
+}
+
+/* Idle for the idle time: collapse, unless held again, failed or stopped meanwhile. */
+static void collapse_work(work_struct*work){
+	vcodec_core*core=container_of(to_delayed_work(work),vcodec_core,collapse_work);
+	bool zombies;
+	int r=0;
+	mutex_lock(&core->lock);
+	mutex_lock(&core->inst_lock);
+	zombies=core->zombies!=NULL;
+	mutex_unlock(&core->inst_lock);
+	if(get_state(core)==VCODEC_CORE_ON&&core->live&&!zombies&&!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))
+		r=collapse_locked(core);
+	mutex_unlock(&core->lock);
+	/* A collapse that fails is a system error (design §11, §8). */
+	if(r)vcodec_hfi_sys_error(core,r==EAGAIN?ETIMEDOUT:r);
+}
+
+/* The start state machine under core->lock: up, woken, or why not. */
+static int start_locked(vcodec_core*core){
 	bool was_failed;
 	uintn_t flags;
 	int r=0;
-	if(!core||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
-	mutex_lock(&core->lock);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	switch(core->state){
-		case VCODEC_CORE_ON:case VCODEC_CORE_COLLAPSED:r=-1;break;
+		case VCODEC_CORE_ON:r=-1;break;
+		case VCODEC_CORE_COLLAPSED:r=-2;break;
 		case VCODEC_CORE_BOOTING:case VCODEC_CORE_RECOVERING:r=EAGAIN;break;
 		case VCODEC_CORE_FAILED:if(now_ms(core)<core->retry_at_ms)r=EAGAIN;break;
 		default:break;
@@ -395,10 +493,8 @@ int vcodec_core_start(vcodec_core*core){
 		core->boot_error=0;
 	}
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
-	if(r){
-		mutex_unlock(&core->lock);
-		return r<0?0:r;
-	}
+	if(r==-2)return wake_locked(core);
+	if(r)return r<0?0:r;
 	if((r=bring_up(core)))goto fail;
 	if(was_failed)dev_warn(core->dev,"%s video codec recovered with firmware %s",core->soc->name,firmware_name(core));
 	dev_info(core->dev,"%s video codec ready: firmware %s, %s",core->soc->name,firmware_name(core),
@@ -406,13 +502,11 @@ int vcodec_core_start(vcodec_core*core){
 	/* The media device appears with the first start and stays, failed or on, until remove. */
 	if((r=vcodec_media_up(core)))dev_warn(core->dev,"%s video codec: media device not registered: %s",
 		core->soc->name,strerror(r));
-	mutex_unlock(&core->lock);
 	return 0;
 fail:
 	if(r==EPROBE_DEFER){
 		/* Not a failure of the codec: storage or a provider is not there yet. */
 		set_state(core,was_failed?VCODEC_CORE_FAILED:VCODEC_CORE_OFF);
-		mutex_unlock(&core->lock);
 		return r;
 	}
 	/* A retry that fails again stays FAILED: silent, the backoff doubles. */
@@ -421,8 +515,37 @@ fail:
 		/* A system error during this start said so already: FAILED with its error, silently. */
 		(void)enter_failed(core,core->boot_error);
 	}else vcodec_core_fail(core,r);
+	return r;
+}
+
+int vcodec_core_start(vcodec_core*core){
+	int r;
+	if(!core||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
+	mutex_lock(&core->lock);
+	/* Up with no session holding it (probe): collapsed after the idle time. */
+	if(!(r=start_locked(core))&&!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))arm_collapse(core);
 	mutex_unlock(&core->lock);
 	return r;
+}
+
+int vcodec_core_use(vcodec_core*core,bool*held){
+	int r;
+	if(!core||!held||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
+	mutex_lock(&core->lock);
+	if(!(r=start_locked(core))&&!*held){
+		__atomic_add_fetch(&core->users,1,__ATOMIC_ACQ_REL);
+		*held=true;
+		/* A collapse due from before is not wanted now; one already running rechecks the holds under core->lock. */
+		cancel_delayed_work(&core->collapse_work);
+	}
+	mutex_unlock(&core->lock);
+	return r;
+}
+
+void vcodec_core_release(vcodec_core*core,bool*held){
+	if(!core||!held||!*held)return;
+	*held=false;
+	if(!__atomic_sub_fetch(&core->users,1,__ATOMIC_ACQ_REL))arm_collapse(core);
 }
 
 void vcodec_core_stop(vcodec_core*core){
@@ -436,6 +559,7 @@ void vcodec_core_stop(vcodec_core*core){
 	/* A system error's teardown or a recovery still queued finds the core stopped and does nothing. */
 	cancel_work_sync(&core->fail_work);
 	cancel_delayed_work_sync(&core->recover_work);
+	cancel_delayed_work_sync(&core->collapse_work);
 }
 
 static int irq_get(vcodec_core*core){

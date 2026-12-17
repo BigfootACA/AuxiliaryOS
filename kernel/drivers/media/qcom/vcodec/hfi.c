@@ -124,6 +124,8 @@ int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
 	hfi=&core->hfi;
 	if(!hfi->running)return ENODEV;
 	if(hfi_failed(hfi))return ESHUTDOWN;
+	/* A collapsed VPU is off: no doorbell for it (design §11). */
+	if(__atomic_load_n(&hfi->collapsed,__ATOMIC_ACQUIRE))return EAGAIN;
 	mutex_lock(&hfi->send_lock);
 	r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
 	/* The queue write ends with a barrier, so the index is visible before the doorbell. */
@@ -350,6 +352,7 @@ int vcodec_hfi_init(vcodec_core*core){
 	spinlock_init(&hfi->lock);
 	hfi->waiters=NULL;
 	hfi->error=0;
+	hfi->collapsed=false;
 	hfi->irq=0;
 	if(!hfi->timeout_ms)hfi->timeout_ms=VCODEC_HFI_TIMEOUT_MS;
 	INIT_WORK(&hfi->work,hfi_work);

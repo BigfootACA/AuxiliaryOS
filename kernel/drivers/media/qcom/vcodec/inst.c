@@ -103,6 +103,8 @@ typedef struct vcodec_dec{
 	bool failed;
 	bool hold_dpb;			/* gen1: a returned DPB stays out until the settings or a stop settle */
 	bool zombie;			/* closed, buffers wait for the VPU halt */
+	bool closing;			/* close took over the internal buffers (lock) */
+	bool core_held;			/* holds the core up, from Configure to close (design §11) */
 	uint32_t width,height,color;	/* the output the client configured */
 	uint32_t dpb_count;
 	/* Encoder: the stream Config asked for, and what a slot must hold. */
@@ -515,8 +517,8 @@ static void dec_work(work_struct*work){
 	if(hw)d->failed=true;
 	/* Halted: nothing internal is the firmware's any more. */
 	for(unsigned i=0;halted&&i<d->inst.nibuf;i++)d->inst.ibuf[i].queued=false;
-	/* Gen1: the DPB the firmware gave back goes straight back, unless a change holds it. */
-	for(unsigned i=0;!halted&&back&&i<d->inst.nibuf;i++){
+	/* Gen1: the DPB the firmware gave back goes straight back, unless a change holds it or close took it. */
+	for(unsigned i=0;!halted&&!d->closing&&back&&i<d->inst.nibuf;i++){
 		vcodec_ibuf*ib=&d->inst.ibuf[i];
 		vcodec_hfi_buf b={.type=ib->kind,.index=i,.iova=ib->iova,.size=ib->size};
 		if(!(back&BIT(i)))continue;
@@ -1154,7 +1156,7 @@ static int enc_configure_locked(vcodec_dec*d,ipcbus_view config,const media_caps
 	int r=0;
 	if(!d->opened){
 		if((r=enc_parse_config(d,config,row)))return r;
-		if((r=vcodec_core_start(d->inst.core)))return r;
+		if((r=vcodec_core_use(d->inst.core,&d->core_held)))return r;
 		if(failed(d))return EIO;
 		r=enc_open(d);
 	}else if(failed(d)||!d->enc_ready){
@@ -1214,8 +1216,8 @@ static int dec_configure(struct media_session*s,ipcbus_view config,media_format*
 		goto out;
 	}
 	if((r=parse_config(d,config,&row)))goto out;
-	/* The core is brought up for the first session (design D3); a FAILED one waits out its backoff. */
-	if((r=vcodec_core_start(core)))goto out;
+	/* The core is brought up, or woken, for the session (design D3, §11); a FAILED one waits out its backoff. */
+	if((r=vcodec_core_use(core,&d->core_held)))goto out;
 	if(failed(d)){
 		r=EIO;
 		goto out;
@@ -1425,12 +1427,15 @@ static void dec_close(struct media_session*s){
 	vcodec_core*core;
 	const vcodec_hfi_ops*ops;
 	unsigned halts;
+	bool held;
 	int r=0;
 	if(!d)return;
 	core=d->inst.core;
 	ops=core->hfi_ops;
 	cancel_work_sync(&d->work);
 	mutex_lock(&d->lock);
+	/* The flush's DPB comes back to close, not to the work. */
+	d->closing=true;
 	/* Nothing is given to the firmware from here on: a halt running now or later leaves it nothing of ours. */
 	mutex_lock(&core->inst_lock);
 	halts=core->halts;
@@ -1443,6 +1448,14 @@ static void dec_close(struct media_session*s){
 		if(!r)r=ops->session_close(&d->inst);
 	}
 	if(d->opened)vcodec_hfi_detach(core,&d->inst);
+	/*
+	 * The hold goes once the session is a zombie or freed, never before:
+	 * a collapse in between would power off under buffers the firmware may
+	 * still have, with no zombie yet to stop it (review F M2). Taken here,
+	 * as a halt may free a published zombie at once.
+	 */
+	held=d->core_held;
+	d->core_held=false;
 	finish_drain(d,-ECANCELED);
 	media_session_set_priv(s,NULL);
 	if(!r&&d->opened&&!d->failed)for(unsigned i=0;i<d->inst.nibuf;i++)d->inst.ibuf[i].queued=false;
@@ -1468,17 +1481,20 @@ static void dec_close(struct media_session*s){
 			d->next_zombie=core->zombies;
 			core->zombies=d;
 			mutex_unlock(&core->inst_lock);
+			vcodec_core_release(core,&held);
 			return;
 		}
 		mutex_unlock(&core->inst_lock);
 		/* A halt ran or was running since: it may have found it in neither list, nothing waits for another. */
 		end_closed(d);
+		vcodec_core_release(core,&held);
 		return;
 	}
 	mutex_unlock(&d->lock);
 	cancel_work_sync(&d->work);
 	complete_done(d);
 	dec_free(d);
+	vcodec_core_release(core,&held);
 }
 
 /* After the VPU is halted (vcodec_core_stop, recovery): nothing it held is reachable any more. */

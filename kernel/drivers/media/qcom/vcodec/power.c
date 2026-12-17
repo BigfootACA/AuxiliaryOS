@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Load model, OPP and bandwidth selection, and the power-on and power-off
- * order around the VPU sequences (design §11). The idle collapse timer and
- * system suspend are work package F: they call vcodec_power_off() and
- * vcodec_power_on() and nothing here polls (review item 6).
+ * order around the VPU sequences (design §11). The idle power collapse
+ * (core.c) powers the VPU down with vcodec_power_off() after the collapse
+ * handshake and up again with vcodec_power_on() before the boot registers
+ * are rewritten; nothing here polls (review item 6).
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>

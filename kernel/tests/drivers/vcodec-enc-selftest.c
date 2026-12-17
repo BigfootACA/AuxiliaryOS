@@ -73,9 +73,12 @@ static void step_none(vcodec_core*core){(void)core;}
 static int step_hfi_open(vcodec_core*core){return vcodec_hfi_init(core);}
 static void step_hfi_close(vcodec_core*core){vcodec_hfi_deinit(core);}
 
+/* The idle collapse (design §11) runs when a test flushes it. */
+static uint64_t hold_idle(vcodec_core*core,uint64_t ms){(void)core;(void)ms;return 3600000;}
+
 static const vcodec_core_steps steps={
 	.power_on=step_ok,.power_off=step_none,.firmware_load=step_ok,.firmware_unload=step_none,
-	.hfi_open=step_hfi_open,.hfi_close=step_hfi_close,
+	.hfi_open=step_hfi_open,.hfi_close=step_hfi_close,.idle_delay=hold_idle,
 };
 
 static bool wait_until(bool(*cond)(harness*h,unsigned n),harness*h,unsigned n){

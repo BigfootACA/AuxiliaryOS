@@ -65,10 +65,13 @@ static void step_none(vcodec_core*core){(void)core;}
 static int step_hfi_open(vcodec_core*core){return vcodec_hfi_init(core);}
 static void step_hfi_close(vcodec_core*core){vcodec_hfi_deinit(core);}
 
+/* The idle collapse runs when a test flushes it. */
+static uint64_t hold_idle(vcodec_core*core,uint64_t ms){(void)core;(void)ms;return 3600000;}
+
 /* Power and the PAS boot are not there; the transport and the fake firmware are real. */
 static const vcodec_core_steps steps={
 	.power_on=step_ok,.power_off=step_none,.firmware_load=step_ok,.firmware_unload=step_none,
-	.hfi_open=step_hfi_open,.hfi_close=step_hfi_close,
+	.hfi_open=step_hfi_open,.hfi_close=step_hfi_close,.idle_delay=hold_idle,
 };
 
 static bool wait_until(bool(*cond)(harness*h,unsigned n),harness*h,unsigned n){
@@ -684,6 +687,90 @@ static void recovery_tests(void){
 	close_harness(&h);
 }
 
+/* Gen1: the DPB the close's flush brings back is the close's; it is no stray buffer of a system error. */
+static void close_dpb_tests(void){
+	harness h;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to close");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	drop_session(&h);
+	CHECK(!h.core->sys_errors&&h.core->state==VCODEC_CORE_ON,"closing a configured session is no system error");
+	close_harness(&h);
+}
+
+static vcodec_core*collapse_hook_core;
+static int collapse_hook_state=-1;
+
+/* In the close, detached and not yet a zombie: the idle collapse, if it is due, runs now. */
+static void collapse_in_close(vcodec_inst*inst){
+	(void)inst;
+	vcodec_test_close_hook=NULL;
+	flush_delayed_work(&collapse_hook_core->collapse_work);
+	collapse_hook_state=(int)collapse_hook_core->state;
+}
+
+/* Review F M2: a session the firmware failed closes into a zombie; the core stays up until then, and after. */
+static void close_collapse_tests(void){
+	harness h;
+	uint32_t msg[64];
+	uint64_t user;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to fail and close");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_fakefw_hold(h.fw,true);
+	for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(i),0,0,&user);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&user);
+	task_msleep(20);
+	/* The firmware fails the session, not the core: it keeps the buffers it has. */
+	memset(msg,0,sizeof(msg));
+	if(g->soc->hfi==VCODEC_HFI_GEN2){
+		if(hfi2_begin(msg,sizeof(msg),h.core->hfi.sessions->session_id,88)||
+		   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_ERROR_FATAL,.payload_info=HFI2_PAYLOAD_NONE,
+			.port=HFI2_PORT_NONE},NULL,0))CHECK(false,"build a session error");
+	}else{
+		msg[0]=24;msg[1]=HFI1_MSG_EVENT_NOTIFY;msg[2]=h.core->hfi.sessions->session_id;
+		msg[3]=HFI1_EVENT_SESSION_ERROR;msg[4]=HFI1_ERR_SESSION_FATAL;
+	}
+	if(vcodec_fakefw_push(h.fw,msg,msg[0],true))CHECK(false,"push a session error");
+	task_msleep(20);
+	CHECK(h.core->state==VCODEC_CORE_ON&&!h.core->sys_errors&&vcodec_fakefw_live_maps(h.fw)>=3,
+		"the session failed, the core is on and the firmware holds three buffers");
+	collapse_hook_core=h.core;
+	collapse_hook_state=-1;
+	vcodec_test_close_hook=collapse_in_close;
+	drop_session(&h);
+	vcodec_test_close_hook=NULL;
+	CHECK(collapse_hook_state==VCODEC_CORE_ON,"between its detach and its zombie the closing session keeps the core up");
+	flush_delayed_work(&h.core->collapse_work);
+	CHECK(h.core->zombies&&h.core->state==VCODEC_CORE_ON&&vcodec_fakefw_live_maps(h.fw)>=3,
+		"and the zombie keeps it up after, its buffers mapped");
+	close_harness(&h);
+}
+
+/* Design §11: with no session the VPU collapses; a session's Configure wakes it and decoding goes on. */
+static void idle_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	uint64_t frame,dec;
+	const aux_media_cqe*e;
+	unsigned n,doorbells;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to go idle after");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	flush_delayed_work(&h.core->collapse_work);
+	CHECK(h.core->state==VCODEC_CORE_ON,"a configured session keeps the core up");
+	drop_session(&h);
+	flush_delayed_work(&h.core->collapse_work);
+	CHECK(h.core->state==VCODEC_CORE_COLLAPSED&&h.core->hfi.collapsed,"with the last session closed it collapses");
+	doorbells=vcodec_fakefw_get_stats(h.fw).doorbells;
+	if(!new_session(&h,WIDTH,HEIGHT)){CHECK(false,"a session on the collapsed core");close_harness(&h);return;}
+	CHECK(h.core->state==VCODEC_CORE_COLLAPSED&&vcodec_fakefw_get_stats(h.fw).doorbells==doorbells,
+		"creating a session alone does not wake it");
+	CHECK(!configure(&h)&&h.core->state==VCODEC_CORE_ON&&!h.core->hfi.collapsed,"its Configure wakes it");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,9000,&dec);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,frame))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==9000,"and it decodes");
+	close_harness(&h);
+}
+
 extern void(*vcodec_test_halt_hook)(vcodec_core*core);
 static harness*halt_hook_harness;
 static bool halt_hook_ran;
@@ -747,6 +834,9 @@ static int vcodec_dec_selftest(void){
 		close_halt_tests();
 		halt_close_tests();
 		recovery_tests();
+		close_dpb_tests();
+		idle_tests();
+		close_collapse_tests();
 		CHECK(!vcodec_test_jobs_unlocked,"every job entry was read and written under jobs_lock");
 	}
 	task_current()->files=old;

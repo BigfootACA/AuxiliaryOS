@@ -58,6 +58,7 @@ typedef struct vcodec_hfi{
 	const vcodec_queue_layout*layout;	/* from the SoC unless set before init */
 	uint32_t timeout_ms;
 	bool running;
+	bool collapsed;				/* the VPU is power collapsed: nothing is sent (core.c, core->lock) */
 	int error;				/* system error: the queues are closed */
 	int session_fault;			/* a session message was malformed: raised once it is delivered */
 	mutex send_lock;			/* the command queue and the doorbell */
@@ -383,6 +384,7 @@ typedef struct vcodec_core_steps{
 	void(*hfi_free)(vcodec_core*core);	/* in place of freeing the queue memory, once the VPU is halted */
 	uint64_t(*now_ms)(void);
 	uint64_t(*recover_delay)(vcodec_core*core,uint64_t ms);	/* sees a recovery attempt's delay, returns the one used */
+	uint64_t(*idle_delay)(vcodec_core*core,uint64_t ms);	/* the same for the idle power collapse */
 }vcodec_core_steps;
 
 /* Aggregate clock and bandwidth vote of all sessions (power.c). */
@@ -446,6 +448,8 @@ struct vcodec_core{
 	work_struct fail_work;		/* a runtime system error takes the core down here */
 	delayed_work recover_work;	/* then brings it up again (design §8) */
 	unsigned recover_tries;		/* attempts that failed since the system error (core->lock) */
+	unsigned users;			/* sessions holding the core up (atomic; taken under core->lock) */
+	delayed_work collapse_work;	/* power collapse once none holds it (design §11) */
 	unsigned sys_errors;
 	char fw_version[128];
 	vcodec_fw_caps fw_caps;
@@ -571,6 +575,9 @@ extern size_t vcodec_caps_export_core(vcodec_core*core,struct media_caps*out,siz
 /* Locks and the failure work of a zeroed core, before anything else touches it. */
 extern void vcodec_core_init(vcodec_core*core);
 extern int vcodec_core_start(vcodec_core*core);
+/* A session's hold: the core started, or woken from a collapse, and kept up until released (design §11). */
+extern int vcodec_core_use(vcodec_core*core,bool*held);
+extern void vcodec_core_release(vcodec_core*core,bool*held);
 extern void vcodec_core_stop(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
 /*
