@@ -17,4 +17,5 @@ target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/q
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-kaanapali-gpu.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/kaanapali-gpu.dtb.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sm8550-gpu.c.o
+target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sm8750-video.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-display.c.o
