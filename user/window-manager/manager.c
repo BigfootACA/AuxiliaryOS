@@ -78,6 +78,10 @@ static bool wm_transitions_enabled(const wm_state*state);
 static void wm_transition_finish(wm_state*state);
 static void wm_transition_start_open(wm_state*state,const gui_window_manager_window*window);
 static bool wm_transition_start_close(wm_state*state,const gui_window_manager_window*window);
+static bool wm_transition_start_close_to(
+	wm_state*state,const gui_window_manager_window*window,
+	bool recents,int64_t target_x,int64_t target_y,uint32_t target_w,uint32_t target_h
+);
 static void wm_transition_step(wm_state*state);
 
 static bool wm_target_gone(int error){
@@ -1980,7 +1984,10 @@ static int wm_apply_mobile_inset(
 	return 0;
 }
 
-static int wm_show_desktop(wm_state*state){
+static int wm_show_desktop_target(
+	wm_state*state,bool recents,int64_t target_x,int64_t target_y,
+	uint32_t target_w,uint32_t target_h
+){
 	gui_window_manager_status status;
 	gui_window_manager_window window,top_app={0};
 	wm_window_ref*hide_refs=NULL;
@@ -2026,10 +2033,14 @@ static int wm_show_desktop(wm_state*state){
 	}
 	free(hide_refs);
 	if(r<0)return -1;
-	if(have_top_app&&!wm_transition_start_close(state,&top_app)){
+	if(have_top_app&&!wm_transition_start_close_to(
+		state,&top_app,recents,target_x,target_y,target_w,target_h
+	)){
 		wm_window_ref top_ref={top_app.id,top_app.birth};
 		if(wm_manager_set_visible_ref(state,top_ref,false)<0&&!wm_target_gone(errno))
 			return -1;
+		state->scene_dirty=true;
+		(void)wm_scene_publish(state);
 	}
 	return 0;
 }
@@ -2041,6 +2052,10 @@ static int wm_target_focus_serial(wm_state*state,uint32_t id,uint64_t*serial){
 	if(id&&status.focused_id!=id){errno=ESTALE;return -1;}
 	*serial=status.focus_serial;
 	return 0;
+	}
+
+static int wm_show_desktop(wm_state*state){
+	return wm_show_desktop_target(state,false,0,0,0,0);
 }
 
 static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
@@ -2869,6 +2884,8 @@ static bool wm_transition_apply(
 	if(wm_manager_transform_ref(
 		state,target,x,y,width,height,opacity,corner_radius,false,6U
 	)==0){
+		if(!state->transition.first_cookie)
+			state->transition.first_cookie=state->cookie;
 		state->transition.last_move_cookie=state->cookie;
 		state->transition.last_opacity_cookie=state->cookie;
 		return true;
@@ -2928,12 +2945,15 @@ static void wm_transition_start_open(
 	now=wm_now_ms();
 	if(state->launch_origin.valid&&now-state->launch_origin.stamp_ms<5000U&&
 		state->launch_origin.width&&state->launch_origin.height){
+		bool recents_origin=state->launch_origin.recents;
 		int64_t icon_cx=(int64_t)state->launch_origin.x+(int64_t)(state->launch_origin.width/2U);
 		int64_t icon_cy=(int64_t)state->launch_origin.y+(int64_t)(state->launch_origin.height/2U);
-		wm_window_origin_save(
-			state,ref,state->launch_origin.x,state->launch_origin.y,
-			state->launch_origin.width,state->launch_origin.height
-		);
+		if(!recents_origin){
+			wm_window_origin_save(
+				state,ref,state->launch_origin.x,state->launch_origin.y,
+				state->launch_origin.width,state->launch_origin.height
+			);
+		}
 		cold_origin=state->launch_origin.cold;
 		state->launch_origin.valid=false;
 		from_icon=true;
@@ -2946,6 +2966,16 @@ static void wm_transition_start_open(
 			start_opa=255U;
 			start_radius=card_radius/2U;
 			duration_ms=105U;
+		}else if(recents_origin){
+			start_w=state->launch_origin.width;
+			start_h=state->launch_origin.height;
+			if(start_w>full_w)start_w=full_w;
+			if(start_h>full_h)start_h=full_h;
+			start_x=state->launch_origin.x;
+			start_y=state->launch_origin.y;
+			start_opa=255U;
+			start_radius=card_radius/2U;
+			duration_ms=155U;
 		}else{
 			start_w=state->launch_origin.width;
 			start_h=state->launch_origin.height;
@@ -3007,12 +3037,13 @@ static void wm_transition_start_open(
 	);
 }
 
-static bool wm_transition_start_close(
-	wm_state*state,const gui_window_manager_window*window
+static bool wm_transition_start_close_to(
+	wm_state*state,const gui_window_manager_window*window,
+	bool recents,int64_t target_x,int64_t target_y,uint32_t target_w,uint32_t target_h
 ){
 	wm_window_ref ref;
 	struct wm_window_origin origin={0};
-	uint32_t full_w,full_h,end_w,end_h,card_radius;
+	uint32_t full_w,full_h,end_w,end_h,card_radius,end_radius,duration_ms;
 	int64_t end_x,end_y;
 	uint8_t start_opa;
 	uint64_t now;
@@ -3024,7 +3055,16 @@ static bool wm_transition_start_close(
 	card_radius=wm_transition_card_radius(full_w);
 	wm_transition_finish(state);
 	ref=(wm_window_ref){window->id,window->birth};
-	if(wm_window_origin_find(state,ref,&origin)){
+	if(recents&&target_w&&target_h){
+		end_w=target_w>full_w?full_w:target_w;
+		end_h=target_h>full_h?full_h:target_h;
+		if(end_w<64U)end_w=64U;
+		if(end_h<64U)end_h=64U;
+		end_x=target_x;
+		end_y=target_y;
+		end_radius=card_radius/2U;
+		duration_ms=160U;
+	}else if(wm_window_origin_find(state,ref,&origin)){
 		int64_t icon_cx=(int64_t)origin.x+(int64_t)(origin.width/2U);
 		int64_t icon_cy=(int64_t)origin.y+(int64_t)(origin.height/2U);
 		end_w=origin.width;
@@ -3035,6 +3075,8 @@ static bool wm_transition_start_close(
 		if(end_h>full_h)end_h=full_h;
 		end_x=icon_cx-(int64_t)(end_w/2U);
 		end_y=icon_cy-(int64_t)(end_h/2U);
+		end_radius=card_radius;
+		duration_ms=175U;
 	}else{
 		end_w=full_w/4U;
 		end_h=full_h/4U;
@@ -3042,12 +3084,15 @@ static bool wm_transition_start_close(
 		if(end_h<64U)end_h=64U;
 		end_x=window->x+(int64_t)((full_w-end_w)/2U);
 		end_y=window->y+(int64_t)(((full_h-end_h)*2U)/3U);
+		end_radius=card_radius;
+		duration_ms=175U;
 	}
 	start_opa=(uint8_t)(window->opacity?window->opacity:255U);
 	now=wm_now_ms();
 	state->transition=(struct wm_window_transition){
 		.active=true,
 		.closing=true,
+		.recents=recents&&target_w&&target_h,
 		.target=ref,
 		.start_x=window->x,
 		.start_y=window->y,
@@ -3062,16 +3107,22 @@ static bool wm_transition_start_close(
 		.last_w=full_w,
 		.last_h=full_h,
 		.start_radius=0U,
-		.end_radius=card_radius,
+		.end_radius=end_radius,
 		.last_radius=0U,
 		.start_opacity=start_opa,
 		.end_opacity=0U,
 		.last_opacity=start_opa,
 		.start_ms=now>=8U?now-8U:0,
 		.next_frame_ms=now,
-		.duration_ms=175U,
+		.duration_ms=duration_ms,
 	};
 	return true;
+}
+
+static bool wm_transition_start_close(
+	wm_state*state,const gui_window_manager_window*window
+){
+	return wm_transition_start_close_to(state,window,false,0,0,0,0);
 }
 
 static void wm_transition_step(wm_state*state){
@@ -3124,11 +3175,14 @@ static void wm_transition_step(wm_state*state){
 		uint64_t opa_u=(u*3ULL)/2ULL;
 		if(opa_u>1024ULL)opa_u=1024ULL;
 		opa_ease=opa_u;
-	}else if(u<560ULL){
-		opa_ease=0ULL;
 	}else{
-		opa_ease=((u-560ULL)*1024ULL)/(1024ULL-560ULL);
-		if(opa_ease>1024ULL)opa_ease=1024ULL;
+		uint64_t fade_start=tr->recents?760ULL:560ULL;
+		if(u<fade_start){
+			opa_ease=0ULL;
+		}else{
+			opa_ease=((u-fade_start)*1024ULL)/(1024ULL-fade_start);
+			if(opa_ease>1024ULL)opa_ease=1024ULL;
+		}
 	}
 	next_opa=(uint8_t)((int64_t)tr->start_opacity+
 		(((int64_t)tr->end_opacity-(int64_t)tr->start_opacity)*(int64_t)opa_ease)/1024);
@@ -4951,6 +5005,8 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	}
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
+	state->scene_dirty=true;
+	(void)wm_scene_publish(state);
 	return 0;
 }
 
@@ -5184,6 +5240,8 @@ static int wm_show_window(wm_state*state,uint32_t id){
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	if(!frame)(void)wm_restack_cursor(state);
 	state->raised_focus_id=0;
+	state->scene_dirty=true;
+	(void)wm_scene_publish(state);
 	return 0;
 }
 
@@ -5833,6 +5891,21 @@ static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*
 	return wm_show_desktop(userdata)<0?wm_bus_error(call,errno):0;
 }
 
+static int32_t wm_on_show_recents(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	int64_t x,y;
+	uint32_t width,height;
+	(void)bus;
+	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
+		x<INT32_MIN||x>INT32_MAX||y<INT32_MIN||y>INT32_MAX||
+		wm_bus_number(message,"width",16384U,&width)<0||
+		wm_bus_number(message,"height",16384U,&height)<0)
+		return wm_bus_error(call,EINVAL);
+	return wm_show_desktop_target(state,true,x,y,width,height)<0?wm_bus_error(call,errno):0;
+}
+
 static int32_t wm_on_set_launch_origin(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
@@ -5852,6 +5925,34 @@ static int32_t wm_on_set_launch_origin(
 	state->launch_origin=(struct wm_launch_origin){
 		.valid=width>0&&height>0,
 		.cold=cold,
+		.recents=false,
+		.x=(int32_t)x,
+		.y=(int32_t)y,
+		.width=width,
+		.height=height,
+		.stamp_ms=wm_now_ms(),
+	};
+	return 0;
+}
+
+static int32_t wm_on_set_recents_origin(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	int64_t x,y;
+	uint32_t width,height;
+	(void)bus;
+	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
+		x<INT32_MIN||x>INT32_MAX||y<INT32_MIN||y>INT32_MAX||
+		wm_bus_number(message,"width",16384U,&width)<0||
+		wm_bus_number(message,"height",16384U,&height)<0)
+		return wm_bus_error(call,EINVAL);
+	state->launch_origin=(struct wm_launch_origin){
+		.valid=width>0&&height>0,
+		.cold=false,
+		.recents=true,
 		.x=(int32_t)x,
 		.y=(int32_t)y,
 		.width=width,
@@ -6777,7 +6878,9 @@ int wm_bus_open(wm_state*state){
 		{"SnapBottomRight",wm_on_snap_bottom_right,false,true,2},
 		{"RestoreOrMinimize",wm_on_restore_or_minimize,false,true,2},
 		{"ShowDesktop",wm_on_show_desktop,false,true,0},
+		{"ShowRecents",wm_on_show_recents,false,true,4},
 		{"SetLaunchOrigin",wm_on_set_launch_origin,false,true,5},
+		{"SetRecentsOrigin",wm_on_set_recents_origin,false,true,4},
 		{"SetWorkarea",wm_on_set_workarea,false,true,3},
 		{"ImeShow",wm_on_ime_show,true,false,1},
 		{"ImeHide",wm_on_ime_hide,true,false,1},
@@ -7566,8 +7669,9 @@ int wm_state_step(wm_state*state,int timeout_ms){
 				}else if(event.type==WINDOW_EVENT_MANAGER_CHANGED&&
 					state->transition.active&&
 					event.window_id==state->transition.target.id&&event.cookie&&
-					(event.cookie==state->transition.last_move_cookie||
-						event.cookie==state->transition.last_opacity_cookie)){
+					state->transition.first_cookie&&
+					event.cookie>=state->transition.first_cookie&&
+					event.cookie<=state->transition.last_move_cookie){
 					if(event.manager.generation)
 						state->manager_generation=event.manager.generation;
 				}else{

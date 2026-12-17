@@ -392,6 +392,24 @@ int gui_wm_client_show_desktop(const char*path){
 	return wm_call(path,"ShowDesktop",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+int gui_wm_client_show_recents(
+	const char*path,int32_t x,int32_t y,uint32_t width,uint32_t height
+){
+	ipcbus_writer args;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"x");
+	ipcbus_write_int(&args,x);
+	ipcbus_write_key(&args,"y");
+	ipcbus_write_int(&args,y);
+	ipcbus_write_key(&args,"width");
+	ipcbus_write_int(&args,width);
+	ipcbus_write_key(&args,"height");
+	ipcbus_write_int(&args,height);
+	ipcbus_write_map_end(&args);
+	return wm_call(path,"ShowRecents",&args,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_set_launch_origin(
 	const char*path,int32_t x,int32_t y,uint32_t width,uint32_t height,bool cold
 ){
@@ -410,6 +428,24 @@ int gui_wm_client_set_launch_origin(
 	ipcbus_write_bool(&args,cold);
 	ipcbus_write_map_end(&args);
 	return wm_call(path,"SetLaunchOrigin",&args,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+int gui_wm_client_set_recents_origin(
+	const char*path,int32_t x,int32_t y,uint32_t width,uint32_t height
+){
+	ipcbus_writer args;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"x");
+	ipcbus_write_int(&args,x);
+	ipcbus_write_key(&args,"y");
+	ipcbus_write_int(&args,y);
+	ipcbus_write_key(&args,"width");
+	ipcbus_write_int(&args,width);
+	ipcbus_write_key(&args,"height");
+	ipcbus_write_int(&args,height);
+	ipcbus_write_map_end(&args);
+	return wm_call(path,"SetRecentsOrigin",&args,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
 int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id){

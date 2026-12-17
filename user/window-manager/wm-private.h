@@ -330,6 +330,7 @@ struct wm_configuration_entry{
 struct wm_launch_origin{
 	bool valid;
 	bool cold;
+	bool recents;
 	int32_t x;
 	int32_t y;
 	uint32_t width;
@@ -348,6 +349,7 @@ struct wm_window_origin{
 struct wm_window_transition{
 	bool active;
 	bool closing;
+	bool recents;
 	bool waiting_first_frame;
 	uint64_t wait_frame;
 	wm_window_ref target;
@@ -372,6 +374,7 @@ struct wm_window_transition{
 	uint64_t start_ms;
 	uint64_t next_frame_ms;
 	uint32_t duration_ms;
+	uint64_t first_cookie;
 	uint64_t last_move_cookie;
 	uint64_t last_opacity_cookie;
 };
