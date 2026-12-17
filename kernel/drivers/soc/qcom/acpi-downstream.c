@@ -61,6 +61,7 @@ static const downstream_alias aliases[]={
 	{.compatible="ti,bq27z561_slave",.upstream="ti,bq27z561"},
 	{.compatible="qcom,peach-bt",.upstream="qcom,wcn7860-bt"},
 	{.compatible="qcom,cnss-peach",.upstream="qcom,wcn7860-pmu"},
+	{.compatible="qcom,cnss-kiwi",.upstream="qcom,wcn7850-pmu"},
 	{.soc="qcom,sun",.compatible="qcom,pci-msm",.upstream="qcom,pcie-sm8750"},
 	/* Upstream PMIC GPIO blocks all carry the generic fallback; the vendor tree leaves it out. */
 	{.compatible="qcom,pm*-gpio",.upstream="qcom,spmi-gpio"},
@@ -106,6 +107,9 @@ static const struct{
 	{.compatible="qcom,wcn7860-pmu",.property="wlan-enable-gpios",.vendor="wlan-en-gpio"},
 	{.compatible="qcom,wcn7860-pmu",.property="bt-enable-gpios",.vendor="qcom,bt-en-gpio"},
 	{.compatible="qcom,wcn7860-pmu",.property="clocks",.vendor="clocks",.holder="qcom,peach-bt"},
+	/* QPMX names the WCN7850 binding's supplies as it does; the enable line and RF clock it maps. */
+	{.compatible="qcom,wcn7850-pmu",.property="wlan-enable-gpios",.vendor="wlan-en-gpio"},
+	{.compatible="qcom,wcn7850-pmu",.property="clocks",.vendor="clocks",.holder="qcom,kiwi"},
 };
 
 /* A property by its upstream name, else by the vendor binding's name for it. */

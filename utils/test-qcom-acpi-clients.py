@@ -21,9 +21,24 @@ AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
 AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
 DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
 DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
+WCN_KIWI = TOP / "tests/acpi/qcom-wcn-kiwi.dts"
+WCN_KIWI_NODE = "/soc/qcom,cnss-kiwi@b0000000"
 WCN_PEACH = TOP / "tests/acpi/qcom-wcn-peach.dts"
 WCN_PEACH_GOLDEN = TOP / "tests/acpi/qcom-wcn-peach.golden"
 PEP_METHODS = ("PEPH", "PPPM", "PPRR", "CTPM", "QPMX", "BPMX", "STND", "OPMD")
+# The WCN7850 fixture's rails in QPMX order: supply, PEP resource, vreg type and
+# the floor its qcom,<supply>-config gives. Its PMIC K antenna-share rail is not one.
+KIWI_RAILS = (
+    ("vdd-wlan", "SMPS5_F", 2, 932000),
+    ("vdd-wlan-io", "LDO3_F", 1, 1800000),
+    ("vdd-wlan-io12", "LDO2_F", 1, 1200000),
+    ("vdd-wlan-aon", "SMPS4_D", 2, 976000),
+    ("vdd-wlan-dig", "SMPS1_D", 2, 916000),
+    ("vdd-wlan-rfa2", "SMPS7_I", 2, 1316000),
+    ("vdd-wlan-rfa1", "SMPS3_G", 2, 1860000),
+)
+# A WCN7850 settles 100 ms after its enable line, as its PMU waits.
+KIWI_POWER_UP_MS = 100
 LIBFDT = ("fdt.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
 
 
@@ -46,6 +61,21 @@ def evaluate(output, path):
     if " returned object " not in header:
         raise ValueError(header)
     return aml_object(iter(line.strip() for line in body.splitlines()))
+
+
+def aml_tree(lines):
+    line = next(lines)
+    if package := re.fullmatch(r"\[Package\] Contains ([0-9]+) Elements:", line):
+        return [aml_tree(lines) for _ in range(int(package[1]))]
+    return aml_object(iter((line,)))
+
+
+def evaluate_tree(output, path):
+    block = output.split(f"Evaluating {path}\n", 1)[1].split("\n\n", 1)[0]
+    header, _, body = block.partition("\n")
+    if " returned object " not in header:
+        return None
+    return aml_tree(line.strip() for line in body.splitlines() if line.strip())
 
 
 def aml_methods(aml, names):
@@ -893,7 +923,44 @@ def camss(source, output):
     return cases.run()
 
 
-def wcn_check(source, directory, dtb, golden=None, expected=None, resources=None):
+def wcn_sequence(rails):
+    """QPMX's WCN power-up: each rail at full power, the RF clock, then the enable line."""
+    return [["PMICVREGVOTE", [f"PPP_RESOURCE_ID_{name}", kind, microvolt, 1, 7, 0]]
+            for _, name, kind, microvolt in rails] + [
+        ["PMICVREGVOTE", ["PPP_RESOURCE_ID_CXO_BUFFERS_RFCLK1_A", 6, 1]],
+        ["DELAY", [1]],
+        ["TLMMGPIO", [16, 1, 0, 1, 1, 3]],
+        ["DELAY", [KIWI_POWER_UP_MS]],
+    ]
+
+
+def wcn_problems(qpmx, pppm, pprr, rails):
+    if not qpmx:
+        return ["no QPMX"]
+    sequence = wcn_sequence(rails)
+    on = qpmx[0][3][2:]
+    problems = []
+    if on[:len(sequence)] != sequence:
+        problems.append(f"QPMX starts {on[:len(sequence)]!r}, expected {sequence!r}")
+    if on[len(sequence):len(sequence) + 1] != [["FOOTSWITCH", ["gcc_pcie_0_gdsc", 1]]]:
+        problems.append("QPMX has more before the PCIe footswitches")
+    names = [entry[1][0] for entry in on if entry[0] == "PMICVREGVOTE"]
+    problems += [f"QPMX votes {name}, which is on PMIC K" for name in names if name.endswith("_K")]
+    problems += [f"PPPM lists {name[0]}, which is on PMIC K" for name in pppm or () if name[0].endswith("_K")]
+    ranges = {pprr[i]: (pprr[i + 1], pprr[i + 2]) for i in range(0, len(pprr or ()) - 2, 3)}
+    for name in names:
+        if [name] not in (pppm or ()):
+            problems.append(f"PPPM does not list {name}")
+        rail = re.fullmatch(r"PPP_RESOURCE_ID_(SMPS|LDO)([0-9]+)_([A-Z])", name)
+        bank = f"PPP_RESOURCE_RANGE_INFO_{rail[1]}_{rail[3]}" if rail else "PPP_RESOURCE_RANGE_INFO_CXO_BUFFERS_A"
+        if bank not in ranges:
+            problems.append(f"PPRR has no {bank} for {name}")
+        elif rail and not int(rail[2]) <= int(re.search(r"([0-9]+)_[A-Z]$", ranges[bank][1])[1]):
+            problems.append(f"PPRR {bank} ends before {name}")
+    return problems
+
+
+def wcn_check(source, directory, dtb, rails=None, golden=None, expected=None, resources=None):
     log, dsl = generate(source, directory, dtb)
     paths = [f"\\_SB.PEP0.{name}" for name in ("QPMX", "PPPM", "PPRR")]
     named = [f"\\_SB.{name}" for name in expected or ()]
@@ -908,6 +975,8 @@ def wcn_check(source, directory, dtb, golden=None, expected=None, resources=None
         block = device_block(dsl, device) or ""
         problems += [f"{device} has no resource matching {pattern!r}" for pattern in patterns
                      if not re.search(pattern, block)]
+    if rails is not None:
+        problems += wcn_problems(*(evaluate_tree(output, path) for path in paths), rails)
     if golden is not None:
         digests = method_digests((directory / "DSDT.aml").read_bytes())
         (directory / "methods.digest").write_text("".join(f"{name} {digests.get(name)}\n" for name in PEP_METHODS))
@@ -921,13 +990,22 @@ def wcn_check(source, directory, dtb, golden=None, expected=None, resources=None
 
 
 def wcn(source, output):
-    """The WCN7860's PEP0 methods stay as they were."""
+    """QPMX powers the WCN from the vendor WLAN node, and the WCN7860's tables stay as they were."""
+    cases = Cases(source, output, WCN_KIWI)
+    cases.add("wcn7850-qpmx", None, rails=KIWI_RAILS)
+
+    def voltages(dtb):
+        fdtput(dtb, "-t", "u", WCN_KIWI_NODE, "qcom,vdd-wlan-dig-config", "904000", "1000000", "0", "0", "1")
+        fdtput(dtb, "-t", "u", WCN_KIWI_NODE, "qcom,vdd-wlan-config", "948000", "1000000", "0", "0", "1")
+    cases.add("wcn7850-qpmx-dt-voltages", voltages, rails=tuple(
+        (supply, name, kind, {"vdd-wlan-dig": 904000, "vdd-wlan": 948000}.get(supply, microvolt))
+        for supply, name, kind, microvolt in KIWI_RAILS))
     golden = dict(line.split(" ", 1) for line in WCN_PEACH_GOLDEN.read_text().splitlines()
                   if line and not line.startswith("#"))
     peach = Cases(source, output, WCN_PEACH)
     peach.add("wcn7860-unchanged", None, golden=golden, expected={"BTH0._HID": "QCOMF18C"})
     failed = checked = 0
-    for group in (peach,):
+    for group in (cases, peach):
         for directory, dtb, arguments, keywords in group.cases:
             failed += wcn_check(source, directory, dtb, *arguments, **keywords)
             checked += 1

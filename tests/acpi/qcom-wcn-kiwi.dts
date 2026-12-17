@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/include/ "qcom-wcn.dtsi"
+
+/*
+ * A WCN7850 described by the vendor binding: no PMU node of its own, eight
+ * input rails on the WLAN node, the antenna-share rail on PMIC K, and the RF
+ * clock on the Bluetooth node that shares the WLAN reset line. That node's
+ * own reset is a PMIC GPIO: gpio3 of the pm8550ve block at SID 5.
+ */
+&apps_rsc {
+	rpmh-regulator-smpd1 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpd1";
+
+		wlan_dig: regulator-pm-v8d-s1 {
+			regulator-name = "pm_v8d_s1";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1000000>;
+		};
+	};
+
+	rpmh-regulator-smpd4 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpd4";
+
+		wlan_aon: regulator-pm-v8d-s4 {
+			regulator-name = "pm_v8d_s4";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1100000>;
+		};
+	};
+
+	rpmh-regulator-smpf5 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpf5";
+
+		wlan_vdd: regulator-pm-v8f-s5 {
+			regulator-name = "pm_v8f_s5";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1000000>;
+		};
+	};
+
+	rpmh-regulator-smpg3 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpg3";
+
+		wlan_rfa1: regulator-pm-v8g-s3 {
+			regulator-name = "pm_v8g_s3";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2000000>;
+		};
+	};
+
+	rpmh-regulator-smpi7 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpi7";
+
+		wlan_rfa2: regulator-pm-v8i-s7 {
+			regulator-name = "pm_v8i_s7";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1400000>;
+		};
+	};
+
+	rpmh-regulator-ldof2 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "ldof2";
+
+		wlan_io12: regulator-pm-v8f-l2 {
+			regulator-name = "pm_v8f_l2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+	};
+
+	rpmh-regulator-ldof3 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "ldof3";
+
+		wlan_io: regulator-pm-v8f-l3 {
+			regulator-name = "pm_v8f_l3";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+
+	rpmh-regulator-ldok6 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "ldok6";
+
+		wlan_ant: regulator-pmr-nalojr-l6 {
+			regulator-name = "pmr_nalojr_l6";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+/ {
+	soc {
+		spmi@c42d000 {
+			compatible = "qcom,spmi-pmic-arb";
+			reg = <0x0c42d000 0x4000>, <0x0c400000 0x3000>, <0x0c500000 0x400000>,
+			      <0x0c440000 0x80000>, <0x0c4c0000 0x10000>;
+			reg-names = "cnfg", "core", "chnls", "obsrvr", "intr";
+			interrupts = <0 1 4>;
+			interrupt-names = "periph_irq";
+			interrupt-controller;
+			#interrupt-cells = <4>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+			qcom,channel = <0>;
+			qcom,ee = <0>;
+
+			pmic@5 {
+				compatible = "qcom,pm8550ve", "qcom,spmi-pmic";
+				reg = <5 0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				pm8550ve_f_gpios: pinctrl@8800 {
+					compatible = "qcom,pm8550ve-gpio";
+					reg = <0x8800>;
+					gpio-controller;
+					#gpio-cells = <2>;
+					interrupt-controller;
+					#interrupt-cells = <2>;
+				};
+			};
+		};
+
+		wlan: qcom,cnss-kiwi@b0000000 {
+			compatible = "qcom,cnss-kiwi";
+			reg = <0xb0000000 0x10000>;
+			reg-names = "smmu_iova_ipa";
+			supported-ids = <0x1107>;
+			qcom,wlan;
+			qcom,wlan-rc-num = <0>;
+			wlan-en-gpio = <&tlmm 16 0>;
+			qcom,sw-ctrl-gpio = <&tlmm 18 0>;
+			qcom,wlan-sw-ctrl-gpio = <&tlmm 19 0>;
+			vdd-wlan-io-supply = <&wlan_io>;
+			qcom,vdd-wlan-io-config = <1800000 1800000 30000 0 1>;
+			vdd-wlan-io12-supply = <&wlan_io12>;
+			qcom,vdd-wlan-io12-config = <1200000 1200000 30000 0 1>;
+			vdd-wlan-dig-supply = <&wlan_dig>;
+			qcom,vdd-wlan-dig-config = <916000 1000000 0 0 1>;
+			vdd-wlan-aon-supply = <&wlan_aon>;
+			qcom,vdd-wlan-aon-config = <976000 1036000 0 0 1>;
+			vdd-wlan-rfa1-supply = <&wlan_rfa1>;
+			qcom,vdd-wlan-rfa1-config = <1860000 2000000 0 0 1>;
+			vdd-wlan-rfa2-supply = <&wlan_rfa2>;
+			qcom,vdd-wlan-rfa2-config = <1316000 1350000 0 0 1>;
+			vdd-wlan-ant-share-supply = <&wlan_ant>;
+			qcom,vdd-wlan-ant-share-config = <1800000 1800000 0 0 1>;
+			vdd-wlan-supply = <&wlan_vdd>;
+			qcom,vdd-wlan-config = <932000 1000000 0 0 1>;
+		};
+
+		bt_kiwi {
+			compatible = "qcom,kiwi";
+			qcom,bt-reset-gpio = <&pm8550ve_f_gpios 3 0>;
+			qcom,wl-reset-gpio = <&tlmm 16 0>;
+			qcom,bt-sw-ctrl-gpio = <&tlmm 18 0>;
+			clocks = <&rpmhcc 6>;
+			clock-names = "bt_rf_clk1";
+		};
+	};
+};

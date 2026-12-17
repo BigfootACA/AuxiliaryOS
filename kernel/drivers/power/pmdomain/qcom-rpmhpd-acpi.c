@@ -111,12 +111,28 @@ static const char*const pep_wcn_supplies[]={
 	"vddrfa1p8-supply",
 };
 
+/*
+ * The WCN7850 vendor binding has one input more, vdd-wlan; QPMX raises its
+ * rails in the order its PMU does. The antenna-share switch is left out: it
+ * sits on PMIC K, a bank the PEP has no range for.
+ */
+static const char*const pep_wcn7850_supplies[]={
+	"vdd-wlan-supply",
+	"vdd-wlan-io-supply",
+	"vdd-wlan-io12-supply",
+	"vdd-wlan-aon-supply",
+	"vdd-wlan-dig-supply",
+	"vdd-wlan-rfa2-supply",
+	"vdd-wlan-rfa1-supply",
+};
+
 #define PEP_OCP_NOTIFIER "qcom,regulator-ocp-notifier"
 #define PEP_PCIE_METHOD "QPMX"
 #define PEP_PCIE_STND "XMPQ"
 #define PEP_PCIE_WLAN_ENABLE "wlan-enable-gpios"
 #define PEP_PCIE_SETTLE_MS 1
 #define PEP_PCIE_POWER_UP_MS 50
+#define PEP_WCN7850_POWER_UP_MS 100
 #define PEP_CLOCK_ENABLE 1
 #define PEP_CLOCK_DISABLE 2
 #define PEP_CLOCK_EN_SETFREQ 8
@@ -126,6 +142,24 @@ static const char*const pep_wcn_supplies[]={
 #define PEP_TLMM_OUTPUT 1
 #define PEP_TLMM_PULL_DOWN 1
 #define PEP_TLMM_8MA 3
+
+typedef struct pep_wcn_pmu{
+	const char*compatible;
+	const char*const*supplies;
+	size_t supply_count;
+	uint64_t power_up_ms;
+}pep_wcn_pmu;
+
+/*
+ * The rails QPMX raises for a WLAN power sequencer, and how long it settles
+ * after the enable line: the first entry it is compatible with. A WCN7850
+ * needs 100 ms, as its PMU waits.
+ */
+static const pep_wcn_pmu pep_wcn_pmus[]={
+	{"qcom,cnss-kiwi",pep_wcn7850_supplies,ARRAY_SIZE(pep_wcn7850_supplies),PEP_WCN7850_POWER_UP_MS},
+	{"qcom,wcn7860-pmu",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies),PEP_PCIE_POWER_UP_MS},
+	{"qcom,wcn7850-pmu",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies),PEP_WCN7850_POWER_UP_MS},
+};
 
 static const char*const pep_pcie_footswitches[]={
 	"gcc_pcie_0_gdsc",
@@ -663,6 +697,12 @@ static size_t pep_add_listed_supplies(aml_bytes*elements,const void*fdt,int node
 	return added;
 }
 
+static const pep_wcn_pmu*pep_wcn_pmu_of(const void*fdt,int node){
+	for(size_t i=0;i<ARRAY_SIZE(pep_wcn_pmus);i++)
+		if(acpi_dt_is_compatible(fdt,node,pep_wcn_pmus[i].compatible))return &pep_wcn_pmus[i];
+	return NULL;
+}
+
 static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	aml_bytes on,off,fields;
 	size_t on_count=0;
@@ -674,8 +714,9 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	int pmu=pcie_wcn_pmu(fdt);
 	pep_dstate(&on,0);
 	if(phy>=0)on_count+=pep_add_node_supplies(&on,fdt,phy);
-	if(pmu>=0){
-		on_count+=pep_add_listed_supplies(&on,fdt,pmu,pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies));
+	const pep_wcn_pmu*wcn=pmu>=0?pep_wcn_pmu_of(fdt,pmu):NULL;
+	if(wcn){
+		on_count+=pep_add_listed_supplies(&on,fdt,pmu,wcn->supplies,wcn->supply_count);
 		uint32_t clock=pep_rf_clock(fdt,pmu);
 		if(clock){
 			pep_add_clock_vote(&on,clock,true);
@@ -685,7 +726,7 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 		on_count++;
 		if(pep_add_tlmm_output(&on,fdt,pmu,PEP_PCIE_WLAN_ENABLE)){
 			on_count++;
-			pep_add_delay(&on,PEP_PCIE_POWER_UP_MS);
+			pep_add_delay(&on,wcn->power_up_ms);
 			on_count++;
 		}
 	}
