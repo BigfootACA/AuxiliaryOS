@@ -285,6 +285,9 @@ typedef struct shell_state{
 	uint32_t nav_h;
 	shell_lock lock;
 	shell_session_menu session_menu;
+	uint64_t session_menu_prewarm_at;
+	bool session_menu_prewarmed;
+	bool mobile_tasks_enter_anim;
 	shell_ime ime;
 	/* The window manager has the current rotation lock preference. */
 	/* The rotation the window manager shows the shell in. */
@@ -2051,6 +2054,14 @@ static uint64_t shell_now_ms(void){
 
 static void shell_anim_opa(void*object,int32_t value){
 	if(object)lv_obj_set_style_opa(object,(lv_opa_t)value,0);
+}
+
+static void shell_anim_bg_opa(void*object,int32_t value){
+	if(object)lv_obj_set_style_bg_opa(object,(lv_opa_t)value,0);
+}
+
+static void shell_anim_translate_y(void*object,int32_t value){
+	if(object)lv_obj_set_style_translate_y(object,value,0);
 }
 
 static bool shell_motion_enabled(const shell_state*state){
@@ -5377,7 +5388,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(panel,0,0);
 	lv_obj_set_style_radius(panel,(int32_t)shell_prefs_scale(28U,state->prefs.dpi),0);
-	lv_obj_set_style_shadow_width(panel,margin,0);
+	lv_obj_set_style_shadow_width(panel,margin>48?48:margin,0);
 	lv_obj_set_style_shadow_offset_y(panel,margin/4,0);
 	lv_obj_set_style_shadow_color(panel,lv_color_black(),0);
 	lv_obj_set_style_shadow_opa(panel,LV_OPA_40,0);
@@ -6120,6 +6131,7 @@ static void shell_nav_tasks(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 		return;
 	}
+	shell_main.mobile_tasks_enter_anim=true;
 	shell_refresh_mobile_workspace(&shell_main);
 	(void)shell_present_blit(shell_main.window);
 	if(gui_wm_client_show_desktop(shell_main.wm_path)<0)
@@ -8882,6 +8894,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 	int32_t card_pad=(int32_t)shell_prefs_scale(12,dpi);
 	int32_t text_h=(int32_t)shell_prefs_scale(32,dpi);
 	int32_t edge=(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE*2U,dpi),first_w=0,last_w=0;
+	bool animate=state->mobile_tasks_enter_anim&&shell_motion_enabled(state);
+	state->mobile_tasks_enter_anim=false;
 	state->mobile_app_grid=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
@@ -8897,7 +8911,13 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->mobile_dock=NULL;
 	/* Recents dim the wallpaper behind the cards rather than hiding it. */
 	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
-	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
+	if(animate){
+		lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
+		shell_start_animation(
+			state,state->mobile_workspace,shell_anim_bg_opa,
+			LV_OPA_TRANSP,LV_OPA_40,180U
+		);
+	}else lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
 	#ifdef CONFIG_FULL_SELFTEST
 	if(shell_test_windows){
 		count=shell_test_window_count;
@@ -9122,6 +9142,17 @@ static void shell_build_mobile_tasks(shell_state*state){
 		}
 		/* Recents open on the application that was in front. */
 		if(active_snap)lv_obj_scroll_to_view(active_snap,LV_ANIM_OFF);
+		if(animate&&content){
+			int32_t slide_y=(int32_t)shell_prefs_scale(40U,dpi);
+			lv_obj_set_style_opa(content,LV_OPA_TRANSP,0);
+			lv_obj_set_style_translate_y(content,slide_y,0);
+			shell_start_animation(
+				state,content,shell_anim_opa,LV_OPA_TRANSP,LV_OPA_COVER,180U
+			);
+			shell_start_animation(
+				state,content,shell_anim_translate_y,slide_y,0,180U
+			);
+		}
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
@@ -9129,6 +9160,12 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_label_set_text(empty,_("No open applications"));
 		lv_obj_add_flag(empty,LV_OBJ_FLAG_EVENT_BUBBLE|LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(empty);
+		if(animate){
+			lv_obj_set_style_opa(empty,LV_OPA_TRANSP,0);
+			shell_start_animation(
+				state,empty,shell_anim_opa,LV_OPA_TRANSP,LV_OPA_COVER,180U
+			);
+		}
 	}
 	free(windows);
 }
@@ -9297,6 +9334,7 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 }
 
 static void shell_refresh_mobile_workspace(shell_state*state){
+	if(state->mobile_workspace)shell_cancel_animation(state->mobile_workspace);
 	if(state->mobile_view!=SHELL_MOBILE_APP){
 		state->gesture_chrome_revealed=false;
 		state->gesture_chrome_revealed_until_ms=0;
@@ -12187,6 +12225,9 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
 		if(state->prefs.show_fps&&state->fps_poll_after_ms)
 			shell_limit_wait(&timeout,now,state->fps_poll_after_ms);
+		if(!state->session_menu_prewarmed&&!state->session_menu.window&&
+			state->session_menu_prewarm_at)
+			shell_limit_wait(&timeout,now,state->session_menu_prewarm_at);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
@@ -12801,6 +12842,7 @@ int desktop_shell_main(int argc,char**argv){
 		return 1;
 	}
 	shell_main.last_input_ms=shell_now_ms();
+	shell_main.session_menu_prewarm_at=shell_main.last_input_ms+1500U;
 	shell_main.wait_fds=calloc(shell_main.input_count+1,sizeof(*shell_main.wait_fds));
 	if(!shell_main.wait_fds){
 		fprintf(stderr,"desktop-shell: poll descriptors: %s\n",strerror(errno));
@@ -12904,6 +12946,11 @@ int desktop_shell_main(int argc,char**argv){
 		}
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
+		if(!shell_main.session_menu_prewarmed&&!shell_main.session_menu.window&&
+			shell_main.session_menu_prewarm_at&&ms>=shell_main.session_menu_prewarm_at){
+			shell_main.session_menu_prewarmed=true;
+			(void)shell_ensure_session_menu(&shell_main);
+		}
 		shell_update_fps_overlay(&shell_main,ms);
 		shell_publish_workarea(&shell_main,false);
 		shell_publish_rotation_lock(&shell_main);

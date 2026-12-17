@@ -118,10 +118,41 @@ static int shell_session_accessibility_publish(shell_session_menu*menu){
 	);
 }
 
+#define SHELL_SESSION_ANIM_MS 180U
+
+static void shell_session_anim_bg_opa(void*object,int32_t value){
+	if(object)lv_obj_set_style_bg_opa(object,(lv_opa_t)value,0);
+}
+
+static void shell_session_anim_opa(void*object,int32_t value){
+	if(object)lv_obj_set_style_opa(object,(lv_opa_t)value,0);
+}
+
+static void shell_session_anim_translate_y(void*object,int32_t value){
+	if(object)lv_obj_set_style_translate_y(object,value,0);
+}
+
+static void shell_session_start_anim(
+	lv_obj_t*object,lv_anim_exec_xcb_t callback,int32_t from,int32_t to,
+	uint32_t duration
+){
+	lv_anim_t anim;
+	if(!object||!callback)return;
+	lv_anim_delete(object,callback);
+	lv_anim_init(&anim);
+	lv_anim_set_var(&anim,object);
+	lv_anim_set_exec_cb(&anim,callback);
+	lv_anim_set_values(&anim,from,to);
+	lv_anim_set_duration(&anim,duration);
+	lv_anim_set_path_cb(&anim,lv_anim_path_ease_out);
+	lv_anim_start(&anim);
+}
+
 static int shell_session_menu_present(shell_session_menu*menu){
 	if(!menu||!menu->window){errno=EINVAL;return -1;}
 	aux_lv_tick(16);
 	aux_lv_timer_handler();
+	lv_refr_now(aux_lv_window_display(menu->window));
 	if(shell_session_accessibility_publish(menu)<0)return -1;
 	return aux_lv_window_present(menu->window);
 }
@@ -311,6 +342,9 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	aux_m3_scheme_for(&scheme,menu->theme);
 	menu->root=screen;
 	lv_obj_clean(screen);
+	lv_obj_set_style_bg_opa(
+		lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0
+	);
 	/* The desktop shows dimmed through a scrim, and a tap on it closes the menu. */
 	lv_obj_set_style_bg_color(screen,scheme.scrim,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_50,0);
@@ -328,8 +362,15 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_set_style_radius(menu->panel,shell_session_px(menu,28),0);
 	lv_obj_set_style_pad_all(menu->panel,shell_session_px(menu,24),0);
 	lv_obj_set_style_pad_row(menu->panel,shell_session_px(menu,16),0);
-	lv_obj_set_style_shadow_width(menu->panel,shell_session_px(menu,24),0);
-	lv_obj_set_style_shadow_offset_y(menu->panel,shell_session_px(menu,8),0);
+	{
+		/* Keep shadow width within the GPU 2D shadow shader limit (<= 64 px). */
+		int32_t shadow_w=shell_session_px(menu,16);
+		int32_t shadow_y=shell_session_px(menu,6);
+		if(shadow_w>48)shadow_w=48;
+		if(shadow_y>16)shadow_y=16;
+		lv_obj_set_style_shadow_width(menu->panel,shadow_w,0);
+		lv_obj_set_style_shadow_offset_y(menu->panel,shadow_y,0);
+	}
 	lv_obj_set_style_shadow_color(menu->panel,lv_color_black(),0);
 	lv_obj_set_style_shadow_opa(menu->panel,LV_OPA_40,0);
 	lv_obj_set_flex_flow(menu->panel,LV_FLEX_FLOW_COLUMN);
@@ -427,6 +468,7 @@ int shell_session_menu_open(
 		.title="Session",
 		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
+		.start_hidden=true,
 		.transparent=true,
 		.own_accessibility=true,
 		.event_observer=shell_session_window_event,
@@ -436,9 +478,10 @@ int shell_session_menu_open(
 	if(!menu->window)return -1;
 	menu->theme=shell_session_saved_theme();
 	shell_session_menu_build(menu);
-	if(gui_window_client_set_visible(
-		aux_lv_window_client(menu->window),false,++menu->cookie
-	)<0){shell_session_menu_close(menu);return -1;}
+	/* Pre-warm GPU BO mapping and glyph atlas while hidden so opening is instant. */
+	aux_lv_window_skip_flush_damage(menu->window,true);
+	lv_refr_now(aux_lv_window_display(menu->window));
+	aux_lv_window_skip_flush_damage(menu->window,false);
 	aux_lv_window_set_refresh(menu->window,false);
 	return 0;
 }
@@ -461,6 +504,26 @@ int shell_session_menu_show(shell_session_menu*menu){
 	menu->focused_id=SHELL_SESSION_ACCESSIBILITY_ACTION_BASE+SHELL_SESSION_ACTION_LOCK;
 	shell_session_menu_update(menu);
 	lv_group_focus_obj(menu->option_buttons[0]);
+	if(menu->root&&menu->panel){
+		int32_t offset_y=shell_session_px(menu,28);
+		lv_anim_delete(menu->root,NULL);
+		lv_anim_delete(menu->panel,NULL);
+		lv_obj_set_style_bg_opa(menu->root,LV_OPA_TRANSP,0);
+		lv_obj_set_style_opa(menu->panel,LV_OPA_TRANSP,0);
+		lv_obj_set_style_translate_y(menu->panel,offset_y,0);
+		shell_session_start_anim(
+			menu->root,shell_session_anim_bg_opa,
+			LV_OPA_TRANSP,LV_OPA_50,SHELL_SESSION_ANIM_MS
+		);
+		shell_session_start_anim(
+			menu->panel,shell_session_anim_opa,
+			LV_OPA_TRANSP,LV_OPA_COVER,SHELL_SESSION_ANIM_MS
+		);
+		shell_session_start_anim(
+			menu->panel,shell_session_anim_translate_y,
+			offset_y,0,SHELL_SESSION_ANIM_MS
+		);
+	}
 	if(gui_window_client_set_visible(
 		aux_lv_window_client(menu->window),true,++menu->cookie
 	)<0)goto fail;
@@ -473,6 +536,8 @@ int shell_session_menu_show(shell_session_menu*menu){
 	return shell_session_menu_present(menu);
 fail:
 	menu->active=false;
+	if(menu->root)lv_anim_delete(menu->root,NULL);
+	if(menu->panel)lv_anim_delete(menu->panel,NULL);
 	(void)gui_window_client_set_visible(
 		aux_lv_window_client(menu->window),false,++menu->cookie
 	);
@@ -483,6 +548,15 @@ fail:
 void shell_session_menu_hide(shell_session_menu*menu){
 	if(!menu||!menu->window)return;
 	menu->active=false,menu->pending=SHELL_SESSION_ACTION_NONE;
+	if(menu->root){
+		lv_anim_delete(menu->root,NULL);
+		lv_obj_set_style_bg_opa(menu->root,LV_OPA_50,0);
+	}
+	if(menu->panel){
+		lv_anim_delete(menu->panel,NULL);
+		lv_obj_set_style_opa(menu->panel,LV_OPA_COVER,0);
+		lv_obj_set_style_translate_y(menu->panel,0,0);
+	}
 	(void)aux_lv_window_set_secure_input(menu->window,false);
 	menu->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 	menu->accessibility_generation=0;
