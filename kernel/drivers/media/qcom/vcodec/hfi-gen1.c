@@ -540,7 +540,7 @@ static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 			else if(value[0]==VCODEC_COLOR_TP10_UBWC)v[1]=HFI1_COLOR_FORMAT_YUV420_TP10_UBWC;
 			else return EINVAL;
 			return set_prop(inst,HFI1_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SELECT,v,2);
-		case VCODEC_PROP_RESOLUTION:
+		case VCODEC_PROP_RESOLUTION:case VCODEC_PROP_RAW_RESOLUTION:
 			if(n!=1||!type)return EINVAL;
 			v[0]=type;
 			v[1]=value[0]>>16;
@@ -636,11 +636,12 @@ static int gen1_session_flush(vcodec_inst*inst){
 	return call(inst->core,inst->session_id,buf,true);
 }
 
-static vcodec_buf_kind gen1_kind(uint32_t type){
+static vcodec_buf_kind gen1_kind(const vcodec_inst*inst,uint32_t type){
 	switch(type){
-		case HFI1_BUFFER_INPUT:return VCODEC_BUF_BITSTREAM;
-		/* Split mode only: OUTPUT carries the DPB, OUTPUT2 the frames. */
-		case HFI1_BUFFER_OUTPUT:return VCODEC_BUF_DPB;
+		/* An encoder takes frames in and gives bitstreams out. */
+		case HFI1_BUFFER_INPUT:return encoder(inst)?VCODEC_BUF_RAW:VCODEC_BUF_BITSTREAM;
+		/* A decoder in split mode: OUTPUT carries the DPB, OUTPUT2 the frames. */
+		case HFI1_BUFFER_OUTPUT:return encoder(inst)?VCODEC_BUF_BITSTREAM:VCODEC_BUF_DPB;
 		case HFI1_BUFFER_OUTPUT2:return VCODEC_BUF_RAW_SECONDARY;
 		case HFI1_BUFFER_INTERNAL_PERSIST:return VCODEC_BUF_PERSIST;
 		case HFI1_BUFFER_INTERNAL_PERSIST_1:return VCODEC_BUF_PERSIST_1;
@@ -668,7 +669,7 @@ static int gen1_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigne
 	if(w.len<20||reply[4]!=HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS)return EPROTO;
 	words=MIN(w.len,(size_t)reply[0])/4U;
 	for(size_t at=5;at+8<=words&&n<max;at+=8){
-		vcodec_buf_kind kind=gen1_kind(reply[at]);
+		vcodec_buf_kind kind=gen1_kind(inst,reply[at]);
 		if((int)kind<0)continue;
 		req[n++]=(vcodec_buf_req){
 			.kind=kind,.size=reply[at+1],.hold_count=reply[at+3],.count_min=reply[at+4],.count_actual=reply[at+5],
@@ -717,14 +718,30 @@ static void gen1_session_events(vcodec_inst*inst,const void*msg,size_t size,
 	vcodec_event ev={0};
 	switch(w[1]){
 		case HFI1_MSG_SESSION_EMPTY_BUFFER:
-			/* shdr, error, offset, filled, input tag, packet buffer */
-			ev=(vcodec_event){.kind=VCODEC_EV_BUFFER,.buf=VCODEC_BUF_BITSTREAM,.index=w[6],.iova=w[7],.data_size=w[5]};
+			/* shdr, error, offset, filled, input tag, packet buffer: a bitstream, or an encoder's frame */
+			ev=(vcodec_event){.kind=VCODEC_EV_BUFFER,.buf=encoder(inst)?VCODEC_BUF_RAW:VCODEC_BUF_BITSTREAM,.index=w[6],
+				.iova=w[7],.data_size=w[5]};
 			if(w[3])ev.flags|=VCODEC_EVF_CORRUPT;
 			emit(inst,&ev);
 			break;
 		case HFI1_MSG_SESSION_FILL_BUFFER:{
-			/* The decoder's uncompressed plane 0 answer: 100 bytes. */
 			uint32_t flags,picture;
+			if(encoder(inst)){
+				/* The compressed answer: shdr, timestamp, error, flags, ... filled, tags, picture, address. */
+				if(words<18){
+					vcodec_hfi_session_fault(inst->core,EPROTO);
+					break;
+				}
+				ev=(vcodec_event){
+					.kind=VCODEC_EV_BUFFER,.buf=VCODEC_BUF_BITSTREAM,.index=w[14],.iova=w[16],
+					.data_offset=w[10],.data_size=w[12],.timestamp=((uint64_t)w[3]<<32|w[4])*1000U,
+				};
+				if(w[6]&HFI1_BUFFERFLAG_EOS)ev.flags|=VCODEC_EVF_EOS;
+				if(w[5])ev.flags|=VCODEC_EVF_CORRUPT;
+				if(w[15]&(HFI1_PICTURE_I|HFI1_PICTURE_IDR))ev.flags|=VCODEC_EVF_KEY;
+				emit(inst,&ev);
+				break;
+			}
 			/* Review M5: a decoder's answer short of its form is a firmware fault, not nothing. */
 			if(words<25){
 				vcodec_hfi_session_fault(inst->core,EPROTO);

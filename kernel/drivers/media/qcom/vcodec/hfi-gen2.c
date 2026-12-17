@@ -40,6 +40,8 @@ static const struct{uint32_t prop,payload;}props[]={
 	{HFI2_PROP_WORST_COMPRESSION_RATIO,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_WORST_COMPLEXITY_FACTOR,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_RAW_RESOLUTION,HFI2_PAYLOAD_32_PACKED},
+	{HFI2_PROP_REQUEST_SYNC_FRAME,HFI2_PAYLOAD_U32_ENUM},
+	{HFI2_PROP_SEQ_HEADER_MODE,HFI2_PAYLOAD_U32_ENUM},
 	{HFI2_PROP_OPB_ENABLE,HFI2_PAYLOAD_U32},
 	{HFI2_PROP_COMV_BUFFER_COUNT,HFI2_PAYLOAD_U32},
 };
@@ -446,6 +448,9 @@ static const uint32_t gen2_props[]={
 	[VCODEC_PROP_BITRATE]=HFI2_PROP_TOTAL_BITRATE,
 	[VCODEC_PROP_RATE_CONTROL]=HFI2_PROP_RATE_CONTROL,
 	[VCODEC_PROP_GOP]=HFI2_PROP_MAX_GOP_FRAMES,
+	[VCODEC_PROP_REQUEST_KEYFRAME]=HFI2_PROP_REQUEST_SYNC_FRAME,
+	[VCODEC_PROP_RAW_RESOLUTION]=HFI2_PROP_RAW_RESOLUTION,
+	[VCODEC_PROP_HEADER_MODE]=HFI2_PROP_SEQ_HEADER_MODE,
 };
 
 static uint32_t gen2_prop(vcodec_prop prop){
@@ -528,7 +533,12 @@ static int gen2_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 		if((r=set_prop(inst,port,HFI2_PROP_PROFILE,value,1)))return r;
 		return set_prop(inst,port,HFI2_PROP_LEVEL,value+1,1);
 	}
-	if(!id)return (unsigned)prop<=VCODEC_PROP_REQUEST_KEYFRAME?ENOTSUP:EINVAL;
+	if(prop==VCODEC_PROP_REQUEST_KEYFRAME){
+		/* With its parameter sets, so the frame decodes on its own (Linux iris_set_req_sync_frame). */
+		static const uint32_t with_headers=HFI2_SYNC_FRAME_WITH_PREFIX_SEQ_HDR;
+		return set_prop(inst,port,id,&with_headers,1);
+	}
+	if(!id)return (unsigned)prop<VCODEC_PROP_COUNT?ENOTSUP:EINVAL;
 	return set_prop(inst,port,id,value,n);
 }
 
@@ -557,6 +567,8 @@ static const struct{uint32_t type;uint8_t dec,enc;}gen2_bufs[]={
 	[VCODEC_BUF_PERSIST]={HFI2_BUFFER_PERSIST,VCODEC_PORT_NONE,VCODEC_PORT_NONE},
 	[VCODEC_BUF_VPSS]={HFI2_BUFFER_VPSS,VCODEC_PORT_RAW,VCODEC_PORT_RAW},
 	[VCODEC_BUF_PARTIAL]={HFI2_BUFFER_PARTIAL_DATA,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
+	/* The encoder's reconstruction buffers travel as a DPB (iris_hfi_gen2_get_buffer_type). */
+	[VCODEC_BUF_SCRATCH_2]={HFI2_BUFFER_DPB,VCODEC_PORT_BITSTREAM,VCODEC_PORT_BITSTREAM},
 };
 
 static int gen2_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
@@ -588,7 +600,9 @@ static int gen2_session_flush(vcodec_inst*inst){
 }
 
 static int gen2_session_continue(vcodec_inst*inst){
-	return session_cmd(inst,HFI2_CMD_RESUME,VCODEC_PORT_BITSTREAM,HFI2_CMD_DRAIN,true);
+	/* The input port paused at the drain: the bitstream's for a decoder, the frames' for an encoder. */
+	unsigned port=inst&&inst->direction==VCODEC_ENCODE?VCODEC_PORT_RAW:VCODEC_PORT_BITSTREAM;
+	return session_cmd(inst,HFI2_CMD_RESUME,port,HFI2_CMD_DRAIN,true);
 }
 
 static int gen2_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count){
@@ -677,7 +691,8 @@ static void gen2_session_events(vcodec_inst*inst,const void*msg,size_t size,
 			ev.data_size=b.data_size;
 			ev.timestamp=b.timestamp;
 			if(b.flags&HFI2_BUF_FW_RELEASE_DONE)ev.flags|=VCODEC_EVF_RELEASED;
-			if(ev.buf==VCODEC_BUF_RAW){
+			/* The frame's information and the last flag ride on the output: frames decoded, bitstreams coded. */
+			if(ev.buf==(inst->direction==VCODEC_ENCODE?VCODEC_BUF_BITSTREAM:VCODEC_BUF_RAW)){
 				ev.flags|=frame;
 				if(b.flags&HFI2_BUF_FW_LAST){
 					ev.flags|=VCODEC_EVF_EOS;

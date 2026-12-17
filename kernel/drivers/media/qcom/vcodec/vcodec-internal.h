@@ -150,7 +150,13 @@ typedef enum vcodec_prop{
 	VCODEC_PROP_RATE_CONTROL,	/* VCODEC_RC_* */
 	VCODEC_PROP_GOP,		/* frames from one key frame to the next */
 	VCODEC_PROP_REQUEST_KEYFRAME,	/* no value */
+	VCODEC_PROP_RAW_RESOLUTION,	/* encoder input: width << 16 | height */
+	VCODEC_PROP_HEADER_MODE,	/* gen2: VCODEC_HEADER_* */
+	VCODEC_PROP_COUNT,
 }vcodec_prop;
+
+/* Where the encoder puts its parameter sets: before every key frame (gen2 SEQ_HEADER_MODE). */
+#define VCODEC_HEADER_WITH_KEYFRAME 4U
 
 /* Neutral values: the gen2 numbers, so gen2 passes them through. */
 #define VCODEC_COLOR_NV12 1U

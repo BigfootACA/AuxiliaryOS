@@ -490,6 +490,32 @@ static void event_tests(void){
 		CHECK(nevents==1&&events[0].min_buffers==0&&events[0].bit_depth==10,
 			"gen1: a property cut short is not read past the message");
 	}
+	/* An encoder: the coded frame carries the picture type and the last flag; the raw frame comes back as input. */
+	inst.direction=VCODEC_ENCODE;
+	b=(hfi2_buffer){.type=HFI2_BUFFER_BITSTREAM,.index=3,.base_address=0x80000000,.data_size=4321,.timestamp=99,
+		.flags=HFI2_BUF_FW_LAST};
+	nevents=0;
+	if(hfi2_begin(msg,sizeof(msg),0x51,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_PROP_PICTURE_TYPE,.payload_info=HFI2_PAYLOAD_U32},&pic,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_CMD_BUFFER,.payload_info=HFI2_PAYLOAD_STRUCTURE,
+		.port=HFI2_PORT_BITSTREAM,.flags=HFI2_FW_SUCCESS},&b,sizeof(b)))CHECK(false,"build a coded frame message");
+	vcodec_hfi_gen2_ops.session_events(&inst,msg,msg[0],collect);
+	CHECK(nevents==1&&events[0].buf==VCODEC_BUF_BITSTREAM&&events[0].index==3&&events[0].data_size==4321&&
+		events[0].timestamp==99&&events[0].flags==(VCODEC_EVF_KEY|VCODEC_EVF_EOS),"gen2: a coded key frame, the last");
+	memset(msg,0,sizeof(msg));
+	msg[0]=36;msg[1]=HFI1_MSG_SESSION_EMPTY_BUFFER;msg[2]=0x51;msg[6]=4;msg[7]=0x91000000;
+	nevents=0;
+	vcodec_hfi_gen1_ops.session_events(&inst,msg,36,collect);
+	CHECK(nevents==1&&events[0].buf==VCODEC_BUF_RAW&&events[0].index==4,"gen1: an encoder's frame comes back as input");
+	memset(msg,0,sizeof(msg));
+	msg[0]=72;msg[1]=HFI1_MSG_SESSION_FILL_BUFFER;msg[2]=0x51;msg[4]=42;msg[6]=HFI1_BUFFERFLAG_EOS;msg[12]=4321;
+	msg[14]=8;msg[15]=HFI1_PICTURE_IDR;msg[16]=0x92000000;
+	nevents=0;
+	vcodec_hfi_gen1_ops.session_events(&inst,msg,72,collect);
+	CHECK(nevents==1&&events[0].buf==VCODEC_BUF_BITSTREAM&&events[0].index==8&&events[0].timestamp==42000&&
+		events[0].data_size==4321&&events[0].iova==0x92000000&&events[0].flags==(VCODEC_EVF_EOS|VCODEC_EVF_KEY),
+		"gen1: a coded frame in the compressed form");
+	inst.direction=VCODEC_DECODE;
 }
 
 static int vcodec_hfi_selftest(void){
