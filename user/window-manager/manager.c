@@ -2858,8 +2858,27 @@ static int wm_manager_restack(wm_state*state,uint32_t id){
 
 static int wm_restack_cursor(wm_state*state){
 	if(!state)return 0;
-	if(state->fps_overlay_id)(void)wm_manager_restack(state,state->fps_overlay_id);
-	if(!state->cursor_id)return 0;
+	if(state->fps_overlay_id){
+		gui_window_manager_window fps_window;
+		if(wm_manager_restack(state,state->fps_overlay_id)<0){
+			if(errno==EBUSY||errno==EAGAIN){
+				state->cursor_restack_pending=true;
+				return 0;
+			}
+			if(errno==ENOENT){
+				state->fps_overlay_id=0;
+				state->fps_overlay_z=0;
+			}
+		}else if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,state->fps_overlay_id,0,&fps_window
+		)==0){
+			state->fps_overlay_z=fps_window.z;
+		}
+	}
+	if(!state->cursor_id){
+		state->cursor_restack_pending=false;
+		return 0;
+	}
 	if(wm_manager_restack(state,state->cursor_id)<0){
 		if(errno==EBUSY||errno==EAGAIN){
 			state->cursor_restack_pending=true;
@@ -3048,6 +3067,8 @@ static void wm_raise_if_focus_changed(wm_state*state){
 	if(focus_id==state->raised_focus_id&&!transferred)return;
 	if(!focused){
 		state->raised_focus_id=focus_id;
+		if(state->fps_overlay_id&&focus_id!=state->fps_overlay_id)
+			(void)wm_restack_cursor(state);
 		return;
 	}
 	if(wm_restack_frame(state,focused)==0){
@@ -4452,6 +4473,7 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 			}
 			return wm_bus_error(call,saved);
 		}
+		(void)wm_restack_cursor(state);
 	}
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
@@ -4681,6 +4703,7 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
 	}
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
+	if(!frame)(void)wm_restack_cursor(state);
 	state->raised_focus_id=0;
 	return 0;
 }
@@ -4805,6 +4828,7 @@ int wm_kiosk_enforce(wm_state*state){
 	if(!(window.flags&WINDOW_STATE_VISIBLE)&&wm_manager_set_visible(state,window.id,true)<0)return -1;
 	if(wm_manager_activate(state,window.id,true)<0)return -1;
 	if(wm_manager_restack(state,window.id)<0&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+	(void)wm_restack_cursor(state);
 	state->raised_focus_id=window.id;
 	return 0;
 }
