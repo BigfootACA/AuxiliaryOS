@@ -891,7 +891,31 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 			p->box[0]=(d->area.x1-u->layer->buf_area.x1)*FP;
 			p->box[1]=(d->area.y1-u->layer->buf_area.y1)*FP;
 			p->box[2]=lv_area_get_width(&d->area)*FP,p->box[3]=lv_area_get_height(&d->area)*FP;
-			radius(&c,d->radius);break;
+			radius(&c,d->radius);
+			if(task->_real_area.x1>=d->area.x1&&task->_real_area.y1>=d->area.y1&&
+				task->_real_area.x2<=d->area.x2&&task->_real_area.y2<=d->area.y2){
+				int32_t w=lv_area_get_width(&d->area),h=lv_area_get_height(&d->area);
+				if(d->radius<=0)return 0;
+				if(w>0&&h>0){
+					int32_t limit=LV_MIN(w,h)*FP/2;
+					int32_t r_fp=d->radius>=LV_RADIUS_CIRCLE?limit:LV_MIN(d->radius*FP,limit);
+					int32_t r=(r_fp+FP-1)/FP+1;
+					if(2*r<w&&2*r<h&&(uint64_t)(w-2*r)*(uint64_t)h>=4096U){
+						const lv_area_t*a=&d->area;
+						lv_area_t piece;
+						piece=(lv_area_t){a->x1,a->y1,a->x1+r-1,a->y1+r-1};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+						piece=(lv_area_t){a->x2-r+1,a->y1,a->x2,a->y1+r-1};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+						piece=(lv_area_t){a->x1,a->y2-r+1,a->x1+r-1,a->y2};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+						piece=(lv_area_t){a->x2-r+1,a->y2-r+1,a->x2,a->y2};
+						if(border_piece(u,&c,&task->_real_area,&piece,false)<0)return -1;
+						return 0;
+					}
+				}
+			}
+			break;
 		}
 		case LV_DRAW_TASK_TYPE_ARC:{
 			lv_draw_arc_dsc_t*d=task->draw_dsc;

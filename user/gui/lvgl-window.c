@@ -18,6 +18,7 @@
 #include<unistd.h>
 #include<lvgl.h>
 #include<core/lv_global.h>
+#include<display/lv_display_private.h>
 #include<misc/lv_event_private.h>
 #include<sys/window.h>
 #include<linux/input-event-codes.h>
@@ -158,6 +159,8 @@ struct aux_lv_window{
 	unsigned present_interval_ms;
 	uint64_t present_at_ms;
 	bool present_at_valid;
+	struct timespec last_tick_at;
+	bool last_tick_valid;
 	uint64_t present_cookie;
 	bool secure_input;
 	lv_display_rotation_t rotation;
@@ -2465,7 +2468,7 @@ static int aux_lv_dispatch_input_event(
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)
 			(void)aux_lv_accessibility_perform(window->accessibility,screen,window->group,event);
-		if(window->client.activity&&window->client.mapping&&
+		if(!window->coalescing&&window->client.activity&&window->client.mapping&&
 			window_activity_draws(window->client.activity))lv_refr_now(window->display);
 		return 0;
 	}
@@ -2482,7 +2485,7 @@ static int aux_lv_dispatch_input_event(
 		aux_lv_window_inject_key(
 			window,event->input.input_code,event->input.input_value
 		);
-		if(window->client.activity&&window->client.mapping&&
+		if(!window->coalescing&&window->client.activity&&window->client.mapping&&
 			window_activity_draws(window->client.activity))lv_refr_now(window->display);
 		return 0;
 	}
@@ -2548,22 +2551,8 @@ static int aux_lv_dispatch_input_event(
 		if(window->pointer_pressed&&aux_lv_press_should_cancel(window,false))
 			aux_lv_pointer_cancel(window,true);
 	}
-	if(window->client.activity&&window->client.mapping&&
+	if(!window->coalescing&&window->client.activity&&window->client.mapping&&
 		window_activity_draws(window->client.activity))lv_refr_now(window->display);
-	return 0;
-}
-
-static int aux_lv_dispatch_window_event(aux_lv_window*window,const struct window_event*event){
-	if(event->type==WINDOW_EVENT_FRAME)return 0;
-	if(aux_lv_dispatch_input_event(window,event)<0)return -1;
-	if(!window->alive)return 0;
-	if(window->client.activity&&!window->client.mapping)return 0;
-	if(!window->pointer&&!window->keypad)return 0;
-	if(window->client.activity==WINDOW_ACTIVITY_PAUSED)return 0;
-	aux_lv_stop_animations(window);
-	aux_lv_tick(1);
-	aux_lv_timer_handler();
-	aux_lv_stop_animations(window);
 	return 0;
 }
 
@@ -2572,13 +2561,19 @@ static int aux_lv_dispatch_window_event(aux_lv_window*window,const struct window
  * handler that moves windows, and replaying each queued position one by one
  * fell seconds behind the finger and starved the rest of the caller's loop.
  */
-static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames){
+static int aux_lv_dispatch_queued_first(
+	aux_lv_window*window,bool skip_frames,const struct window_event*first
+){
 	struct window_event event;
-	int ready,r=0,saved;
+	int ready=0,r=0,saved=0;
 	unsigned drained=0,skipped=0;
 
 	window->coalescing=true;
-	while((ready=gui_window_client_next_event(&window->client,&event))>0){
+	if(first&&(!skip_frames||first->type!=WINDOW_EVENT_FRAME)){
+		r=aux_lv_dispatch_input_event(window,first);
+		drained++;
+	}
+	while(!r&&window->alive&&(ready=gui_window_client_next_event(&window->client,&event))>0){
 		if(skip_frames&&event.type==WINDOW_EVENT_FRAME){
 			if(++skipped>=128U)break;
 			continue;
@@ -2599,22 +2594,12 @@ static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames){
 	return 0;
 }
 
-static int aux_lv_drain_window_events(aux_lv_window*window){
-	struct window_event event;
-	int ready;
-	unsigned drained=0,skipped=0;
+static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames){
+	return aux_lv_dispatch_queued_first(window,skip_frames,NULL);
+}
 
-	while((ready=gui_window_client_next_event(&window->client,&event))>0){
-		if(event.type==WINDOW_EVENT_FRAME){
-			if(++skipped>=128U)break;
-			continue;
-		}
-		if(aux_lv_dispatch_window_event(window,&event)<0)return -1;
-		if(!window->alive)break;
-		if(++drained>=128U)break;
-	}
-	if(ready<0&&errno!=EAGAIN)return -1;
-	return 0;
+static int aux_lv_drain_window_events(aux_lv_window*window){
+	return aux_lv_dispatch_queued_first(window,true,NULL);
 }
 
 static int aux_lv_dispatch_transient_events_depth(aux_lv_window*parent,unsigned depth){
@@ -2710,9 +2695,13 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 
 int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
-	if(window->needs_present&&window->present_timeouts&&
-		(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS))
-		timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
+	if(window->needs_present){
+		if(!window->present_timeouts&&!window->present_interval_ms)return 0;
+		if(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS)
+			timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
+	}
+	if(lv_anim_count_running()>0&&(timeout_ms<0||timeout_ms>16))
+		timeout_ms=16;
 	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&
 		(timeout_ms<0||timeout_ms>16))timeout_ms=16;
 	if(aux_lv_accessibility_pending(window->accessibility)&&
@@ -2767,7 +2756,7 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
-	struct timespec start,now,tick_at,iter_at;
+	struct timespec start,now,iter_at;
 	int remaining=timeout_ms;
 	int dt,wait_ms;
 	uint32_t next_timer;
@@ -2778,7 +2767,10 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	clock_gettime(CLOCK_MONOTONIC,&start);
-	tick_at=start;
+	if(!window->last_tick_valid){
+		window->last_tick_at=start;
+		window->last_tick_valid=true;
+	}
 	for(;;){
 		clock_gettime(CLOCK_MONOTONIC,&iter_at);
 		if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
@@ -2813,19 +2805,23 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(!window->alive)return 0;
 		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED;
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		if(paused)next_timer=LV_NO_TIMER_READY,tick_at=now;
+		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;
 		else{
-			dt=aux_lv_ms_since(&tick_at,&now);
+			dt=aux_lv_ms_since(&window->last_tick_at,&now);
 			if(dt<1)dt=1;
 			/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
 			if(dt>(int)AUX_LV_IDLE_WAIT_MS)dt=(int)AUX_LV_IDLE_WAIT_MS;
-			tick_at=now;
+			window->last_tick_at=now;
 			aux_lv_tick((uint32_t)dt);
 			aux_lv_continue_scroll(window);
 			aux_lv_continue_transients(window);
 			next_timer=aux_lv_timer_handler();
 		}
 		aux_lv_stop_animations(window);
+		if(!paused&&window->client.activity&&window->client.mapping&&
+			window_activity_draws(window->client.activity)&&
+			window->display&&window->display->inv_p>0)
+			lv_refr_now(window->display);
 		if(observer_wait<next_timer)next_timer=observer_wait;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if((ready=aux_lv_window_present(window))<0)return -1;
@@ -2834,11 +2830,11 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		dt=aux_lv_ms_since(&tick_at,&now);
+		dt=aux_lv_ms_since(&window->last_tick_at,&now);
 		if(!paused&&dt>0){
 			uint32_t elapsed=(uint32_t)dt;
 			aux_lv_tick(elapsed>AUX_LV_IDLE_WAIT_MS?AUX_LV_IDLE_WAIT_MS:elapsed);
-			tick_at=now;
+			window->last_tick_at=now;
 			next_timer=next_timer>elapsed?next_timer-elapsed:0;
 		}
 		if(!window->alive)return 0;
@@ -2856,10 +2852,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			wait_once?(int)AUX_LV_IDLE_WAIT_MS:timeout_ms<0?-1:remaining);
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
-			if(event.type!=WINDOW_EVENT_FRAME&&
-				aux_lv_dispatch_window_event(window,&event)<0)return -1;
+			if(aux_lv_dispatch_queued_first(window,true,&event)<0)return -1;
 			if(!window->alive)return 0;
-			if(aux_lv_drain_window_events(window)<0)return -1;
 			if(aux_lv_dispatch_transient_events(window)<0)return -1;
 			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
