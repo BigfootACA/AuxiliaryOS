@@ -150,6 +150,59 @@ static int qcom_scm_cleanup(qcom_scm_state*scm,bool preserve_on_error){
 	return first_error;
 }
 
+/*
+ * qcom_scm.handoff_release=1 (default 0: the handoff leaves SCM as it is).
+ * The next OS sets up TZ shared memory and the wait queue itself; the SHM
+ * bridges this boot registered would still point at pages it reuses. With
+ * the option, the SCM handoff stop deletes them and frees the wait-queue IRQ.
+ */
+static bool handoff_release;
+REGISTER_CMDLINE(qcom_scm_handoff_release){
+	.key="qcom_scm.handoff_release=",.type=cmd_cb_bool,
+	.target.boolean=&handoff_release,.val_len=sizeof(handoff_release),
+};
+
+int qcom_scm_handoff_release_state(qcom_scm_state*scm){
+	unsigned bridges=0,before;
+	size_t held=0;
+	bool pool_released=false;
+	int r;
+	if(unlikely(!scm))return EINVAL;
+	if(scm->handoff_retained){
+		dev_warning(scm->dev,"handoff release skipped: %s retained a TZ context; SCM state kept",scm->handoff_retained);
+		return 0;
+	}
+	r=qcom_scm_state_close_for_handoff(scm);
+	if(r==EBUSY){
+		dev_error(scm->dev,"handoff release: a call is parked on a TZ wait queue; not tearing down under it");
+		return EBUSY;
+	}
+	if(r){
+		dev_warning(scm->dev,"handoff release skipped: SCM still in use; state kept");
+		return 0;
+	}
+	before=qcom_tzmem_scm_bridges(scm,&held);
+	if((r=qcom_tzmem_scm_can_release(scm,scm->ext_pool?1U:0U))!=0)
+		dev_warning(scm->dev,"keeping the TZ memory pool: %u external pool(s), %zu allocation(s) still held",
+			qcom_tzmem_state_external_count(scm),held);
+	else if((r=qcom_scm_release_ext_pool(scm))!=0||(r=qcom_scm_release_tzmem_pool(scm))!=0)
+		dev_warning(scm->dev,"keeping the TZ memory pool: release failed: %s",strerror(r));
+	else pool_released=true,bridges=before;
+	if((r=qcom_scm_release_waitq(scm))!=0)
+		dev_warning(scm->dev,"wait-queue IRQ kept: %s",strerror(r));
+	dev_info(scm->dev,"handoff release: %u SHM bridge(s) deleted, TZ memory pool %s, wait-queue IRQ %s",
+		bridges,pool_released?"released":"kept",scm->waitq?"kept":"released");
+	return 0;
+}
+
+bool qcom_scm_handoff_release_enabled(void){
+	return handoff_release;
+}
+
+static int qcom_scm_handoff_stop(device*dev){
+	return qcom_scm_handoff_release_state(dev?dev->data:NULL);
+}
+
 static int qcom_scm_probe(device*dev){
 	qcom_scm_state*scm;
 	bool fallback;
@@ -208,7 +261,15 @@ static int qcom_scm_probe(device*dev){
 		scm->convention==QCOM_SCM_CONVENTION_ARM_64?"ARM64":scm->convention==QCOM_SCM_CONVENTION_ARM_32?"ARM32":"legacy",
 		scm->irq_registered?" with wait-queue IRQ":""
 	);
-	if((r=device_dma_handoff_register(&scm->handoff,dev,NULL))!=0)goto fail;
+	/*
+	 * With handoff_release the stop runs in the IOMMU phase, after every
+	 * producer (include/kernel/core/device-handoff.h): PAS remoteprocs, UFS
+	 * ICE, rmtfs and FastRPC register as producers and may still call SCM
+	 * while they stop. Without it, the stop is empty as before.
+	 */
+	if(handoff_release)r=device_dma_handoff_register_translator(&scm->handoff,dev,qcom_scm_handoff_stop);
+	else r=device_dma_handoff_register(&scm->handoff,dev,NULL);
+	if(r)goto fail;
 	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0){
 		scm->reboot_registered=true;
 		qcom_scm_early_release();

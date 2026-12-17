@@ -86,6 +86,24 @@ void qcom_scm_state_quiesce(qcom_scm_state*scm){
 	}while(r==EINTR);
 }
 
+int qcom_scm_state_close_for_handoff(qcom_scm_state*scm){
+	int r=0;
+	uintn_t flags=spinlock_lock_irqsave(&qcom_scm_state_lock);
+	if(__atomic_load_n(&scm->waitq_waiters,__ATOMIC_ACQUIRE))r=EBUSY;
+	else if(scm->active_calls)r=EAGAIN;
+	else scm->ready=false,scm->removing=true;
+	spinlock_unlock_irqrestore(&qcom_scm_state_lock,flags);
+	return r;
+}
+
+void qcom_scm_handoff_retain(qcom_scm_state*scm,const char*owner){
+	uintn_t flags;
+	if(!scm)return;
+	flags=spinlock_lock_irqsave(&qcom_scm_state_lock);
+	if(!scm->handoff_retained)scm->handoff_retained=owner?:"a TZ client";
+	spinlock_unlock_irqrestore(&qcom_scm_state_lock,flags);
+}
+
 void qcom_scm_state_resume(qcom_scm_state*scm){
 	uintn_t flags;
 	completion_reinit(&scm->idle);

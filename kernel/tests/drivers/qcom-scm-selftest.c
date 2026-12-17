@@ -780,6 +780,44 @@ out:
 	return r;
 }
 
+/*
+ * qcom_scm.handoff_release: the stop deletes the pool's SHM bridges and frees
+ * the wait queue (case 0); a retained TZ context keeps everything (case 1);
+ * a call parked on a TZ wait queue refuses the stop (case 2).
+ */
+static __attribute__((noinline)) int qcom_scm_test_handoff_release(void){
+	for(unsigned c=0;c<3U;c++){
+		qcom_scm_test_fixture*test=qcom_scm_test_fixture_new();
+		qcom_tzmem_pool*pool=NULL;
+		qcom_scm_state*scm=NULL;
+		bool good=false;
+		int stop;
+		if(!test)return ENOMEM;
+		if(qcom_scm_test_tzmem_setup(test,&pool,&scm)||qcom_tzmem_scm_alloc(scm,PAGE_SIZE,true,&scm->ext_pool)||
+			!(scm->waitq=zalloc(sizeof(*scm->waitq)))){
+			if(pool)(void)qcom_tzmem_test_pool_destroy(pool);
+			free(test);
+			return EIO;
+		}
+		scm->waitq_count=1;
+		completion_init(&scm->waitq[0],"scm-test-handoff");
+		if(c==1U)qcom_scm_handoff_retain(scm,"the handoff test");
+		if(c==2U)scm->waitq_waiters=1;
+		stop=qcom_scm_handoff_release_state(scm);
+		if(c==0U)good=!stop&&test->tz_bridge_creates&&test->tz_bridge_deletes==test->tz_bridge_creates&&
+			test->tz_frees==test->tz_allocs&&!scm->waitq&&!scm->waitq_count&&!scm->ext_pool&&scm->removing;
+		else good=(c==1U?!stop:stop==EBUSY)&&!test->tz_bridge_deletes&&scm->waitq&&scm->ext_pool&&!scm->removing;
+		if(c==0U)free(scm);
+		else{
+			free(scm->waitq);
+			if(qcom_tzmem_test_free(pool,scm->ext_pool)||qcom_tzmem_test_pool_destroy(pool))good=false;
+		}
+		free(test);
+		if(!good)return EIO;
+	}
+	return 0;
+}
+
 static __attribute__((noinline)) int qcom_scm_test_no_provider(void){
 	qcom_scm_desc desc=qcom_scm_test_desc(0);
 	if(qcom_scm_state_get(true))return 0;
@@ -800,6 +838,8 @@ static int qcom_scm_selftest(void){
 	CHECK(!qcom_scm_test_waitq_completion(),"waitq completion context validation and wakeup");
 	CHECK(!qcom_scm_test_video_var(),"video content-protection windows pack as four values");
 	CHECK(!qcom_scm_test_no_provider(),"public calls defer when no SCM provider is ready");
+	CHECK(!qcom_scm_handoff_release_enabled(),"handoff release is off unless qcom_scm.handoff_release=1");
+	CHECK(!qcom_scm_test_handoff_release(),"handoff release deletes bridges, keeps retained contexts, refuses parked calls");
 	CHECK(qcom_scm_remap_error(QCOM_SCM_EOPNOTSUPP)==ENOTSUP&&
 		qcom_scm_result_status(0)==0&&qcom_scm_result_status(1)==EIO&&
 		qcom_scm_result_status((uint64_t)(int64_t)-7)==7,

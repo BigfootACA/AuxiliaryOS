@@ -59,6 +59,8 @@ typedef struct qcom_scm_state{
 	uint64_t ext_slots;
 	unsigned waitq_count;
 	unsigned waitq_irq;
+	/* Callers sleeping until TZ wakes their wait queue. */
+	unsigned waitq_waiters;
 	unsigned active_calls;
 	unsigned bw_users;
 	unsigned tzmem_external_pools;
@@ -79,6 +81,8 @@ typedef struct qcom_scm_state{
 	bool reboot_registered;
 	bool panic_registered;
 	bool dload_service_available;
+	/* Who kept a TZ context SCM state must outlive (none: NULL). */
+	const char*handoff_retained;
 }qcom_scm_state;
 
 extern qcom_scm_state*qcom_scm_state_get(bool require_ready);
@@ -89,6 +93,14 @@ extern void qcom_scm_state_unpublish(qcom_scm_state*scm);
 extern void qcom_scm_state_set_ready(qcom_scm_state*scm,bool ready);
 extern void qcom_scm_state_quiesce(qcom_scm_state*scm);
 extern void qcom_scm_state_resume(qcom_scm_state*scm);
+/* Close SCM to new callers for the handoff: EBUSY while a call sleeps on a TZ
+ * wait queue, EAGAIN while another holder still uses SCM. */
+extern int qcom_scm_state_close_for_handoff(qcom_scm_state*scm);
+/* A context TZ may still reference: the handoff keeps SCM state for it. */
+extern void qcom_scm_handoff_retain(qcom_scm_state*scm,const char*owner);
+/* qcom_scm.handoff_release=1: return the SHM bridges and wait-queue IRQ. */
+extern int qcom_scm_handoff_release_state(qcom_scm_state*scm);
+extern bool qcom_scm_handoff_release_enabled(void);
 
 extern int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,bool atomic,bool clocks);
 extern int qcom_scm_call_state_with_transport(

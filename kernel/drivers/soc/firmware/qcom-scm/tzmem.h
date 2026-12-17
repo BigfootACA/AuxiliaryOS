@@ -80,6 +80,8 @@ extern int qcom_tzmem_scm_to_phys(
 	qcom_scm_state*scm,const void*address,uint64_t*physical
 );
 extern int qcom_tzmem_scm_can_release(qcom_scm_state*scm,unsigned active_allowed);
+/* SHM bridges the SCM's own pool holds, and its live allocations. */
+extern unsigned qcom_tzmem_scm_bridges(qcom_scm_state*scm,size_t*allocations);
 
 extern int qcom_tzmem_test_pool_create(
 	device*dev,const qcom_tzmem_pool_config*config,const qcom_tzmem_ops*ops,

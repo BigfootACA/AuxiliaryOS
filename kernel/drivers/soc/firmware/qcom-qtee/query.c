@@ -175,6 +175,7 @@ out:
 	if(native->session.in.data||native->session.out.data){
 		/* QTEE may still own a suspended invocation or a shared region. */
 		log_error("retaining query context; do not continue with TEE calls or firmware handoff");
+		qcom_scm_handoff_retain(native->scm,"the QTEE query");
 		return;
 	}
 	qcom_scm_state_release(native->scm);

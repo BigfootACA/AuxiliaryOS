@@ -510,6 +510,19 @@ int qcom_tzmem_scm_can_release(qcom_scm_state*scm,unsigned active_allowed){
 	return 0;
 }
 
+unsigned qcom_tzmem_scm_bridges(qcom_scm_state*scm,size_t*allocations){
+	qcom_tzmem_pool*pool;
+	unsigned bridges=0;
+	uintn_t flags;
+	if(allocations)*allocations=0;
+	if(unlikely(!scm)||!(pool=qcom_tzmem_internal_pool(scm)))return 0;
+	flags=spinlock_lock_irqsave(&pool->lock);
+	for(qcom_tzmem_area*area=pool->areas;area;area=area->next)if(area->shared)bridges++;
+	if(allocations)*allocations=pool->active_count;
+	spinlock_unlock_irqrestore(&pool->lock,flags);
+	return bridges;
+}
+
 static qcom_scm_state*qcom_tzmem_pool_acquire(qcom_tzmem_pool*pool){
 	qcom_scm_state*scm=qcom_scm_state_acquire(true);
 	if(!scm)return NULL;

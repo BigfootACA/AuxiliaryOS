@@ -28,9 +28,11 @@ int qcom_scm_wait_for_wq_completion_state(qcom_scm_state*scm,uint32_t wq_ctx){
 	int r;
 	if(unlikely(!scm||!scm->irq_registered))return ENOTSUP;
 	if(unlikely(wq_ctx>=scm->waitq_count||!scm->waitq))return EINVAL;
+	__atomic_add_fetch(&scm->waitq_waiters,1U,__ATOMIC_ACQ_REL);
 	do{
 		r=wait_for_completion(&scm->waitq[wq_ctx]);
 	}while(r==EINTR);
+	__atomic_sub_fetch(&scm->waitq_waiters,1U,__ATOMIC_ACQ_REL);
 	return r;
 }
 
