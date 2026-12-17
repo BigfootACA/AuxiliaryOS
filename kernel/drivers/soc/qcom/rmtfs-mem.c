@@ -227,7 +227,16 @@ static int rmtfs_read_bool(of_node*node,const char*name,bool*value){
 }
 
 static void rmtfs_unmap(qcom_rmtfs_mem*mem){
-	if(!mem||!mem->base)return;
+	if(!mem)return;
+	if(mem->dma_cpu){
+		dma_free_coherent(mem->dev,mem->dma_size,mem->dma_cpu,mem->dma_addr);
+		mem->dma_cpu=NULL;
+		mem->dma_addr=0;
+		mem->dma_size=0;
+		mem->base=NULL;
+		return;
+	}
+	if(!mem->base)return;
 	vfree(mem->base);
 	mem->base=NULL;
 }
@@ -240,6 +249,7 @@ static int rmtfs_failed_probe_cleanup(qcom_rmtfs_mem*mem){
 	uint64_t hlos_mask=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
 	int r;
 	if(unlikely(!mem))return EINVAL;
+	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
 	if(mem->assignment_active&&mem->ownership!=hlos_mask){
 		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
@@ -270,6 +280,7 @@ static int rmtfs_probe(device*dev){
 	uint32_t vmids[RMTFS_MAX_VMIDS];
 	uintn_t state_flags;
 	bool guard_pages=false;
+	bool sharedmem_uio=false;
 	int vmid_count;
 	int vmid_length=0;
 	int r;
@@ -284,6 +295,11 @@ static int rmtfs_probe(device*dev){
 	spinlock_init(&mem->lock);
 	mem->dev=dev;
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of))))return ENODEV;
+	sharedmem_uio=of_is_compatible(&dev->of,"qcom,sharedmem-uio");
+	if(sharedmem_uio){
+		const char*reg_name=of_property_string(&dev->of,"reg-names",0,NULL);
+		if(!reg_name||strcmp(reg_name,"rmtfs"))return ENODEV;
+	}
 	if(unlikely(!of_get_reg(&dev->of,0,&physical,&size)||!size||of_get_reg(&dev->of,1,NULL,NULL)))
 		e_dev_err(EINVAL,dev,"invalid remote-filesystem memory region");
 	if(
@@ -296,7 +312,11 @@ static int rmtfs_probe(device*dev){
 		e_dev_err(ERANGE,dev,"memory region exceeds the architecture address range");
 	if((r=rmtfs_read_bool(&dev->of,"qcom,use-guard-pages",&guard_pages))!=0)
 		e_dev_err(r,dev,"invalid qcom,use-guard-pages property");
-	if(guard_pages){
+	if(!guard_pages&&sharedmem_uio){
+		if((r=rmtfs_read_bool(&dev->of,"qcom,guard-memory",&guard_pages))!=0)
+			e_dev_err(r,dev,"invalid qcom,guard-memory property");
+	}
+	if(guard_pages&&!(sharedmem_uio&&!physical)){
 		if(unlikely(size<=2U*PAGE_SIZE))e_dev_err(ERANGE,dev,"memory region is too small for guard pages");
 		physical+=PAGE_SIZE;
 		size-=2U*PAGE_SIZE;
@@ -318,7 +338,24 @@ static int rmtfs_probe(device*dev){
 		if(unlikely(vmids[i]>=64U||vmids[i]==QCOM_SCM_VMID_HLOS))e_dev_err(ERANGE,dev,"invalid remote VMID %u",vmids[i]);
 		for(int j=0;j<i;j++)if(unlikely(vmids[j]==vmids[i]))e_dev_err(EINVAL,dev,"duplicate remote VMID %u",vmids[i]);
 	}
+	if(!vmid_count&&sharedmem_uio){
+		vmids[0]=QCOM_SCM_VMID_MSS_MSA;
+		vmid_count=1;
+	}
 	if(vmid_count&&unlikely(!qcom_scm_is_available()))return EPROBE_DEFER;
+	if(sharedmem_uio&&!physical){
+		size_t alloc_size=(size_t)size+(guard_pages?2U*PAGE_SIZE:0U);
+		dma_addr_t dma_addr=0;
+		void*cpu;
+		(void)dma_set_mask_and_coherent(dev,UINT32_MAX);
+		cpu=dma_alloc_coherent(dev,alloc_size,&dma_addr);
+		if(!cpu)return ENOMEM;
+		mem->dma_cpu=cpu;
+		mem->dma_addr=dma_addr;
+		mem->dma_size=alloc_size;
+		physical=(uint64_t)dma_addr+(guard_pages?PAGE_SIZE:0U);
+		mem->base=(uint8_t*)cpu+(guard_pages?PAGE_SIZE:0U);
+	}
 	mem->physical=physical;
 	mem->size=(size_t)size;
 	mem->client_id=client_id;
@@ -335,12 +372,17 @@ static int rmtfs_probe(device*dev){
 		};
 	}
 	written=snprintf(mem->name,sizeof(mem->name),"qcom_rmtfs_mem%u",client_id);
-	if(unlikely(written<=0||(size_t)written>=sizeof(mem->name)))return EINVAL;
-	mem->base=vmap_phys((uintn_t)physical,mem->size,MEM_KERNEL,map_flags);
-	if(unlikely(!mem->base)){
-		r=errno;
-		if(!r)r=ENOMEM;
-		return r;
+	if(unlikely(written<=0||(size_t)written>=sizeof(mem->name))){
+		r=EINVAL;
+		goto fail;
+	}
+	if(!mem->base){
+		mem->base=vmap_phys((uintn_t)physical,mem->size,MEM_KERNEL,map_flags);
+		if(unlikely(!mem->base)){
+			r=errno;
+			if(!r)r=ENOMEM;
+			return r;
+		}
 	}
 	r=devfs_register(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,client_id),S_IRUSR|S_IWUSR,&rmtfs_fops,mem);
 	if(r)goto fail;
@@ -357,6 +399,7 @@ static int rmtfs_probe(device*dev){
 		dev_warn(dev,"failed to publish remote-filesystem object: %s",
 			strerror(r));
 	}
+	(void)rmtfs_service_register(mem);
 	dev_info(
 		dev,"remote-filesystem client %u memory 0x%"FMT_H64"-0x%"FMT_H64" exposed as /dev/%s%s",
 		client_id,physical,physical+size-1U,mem->name,vmid_count?", SCM protected":""
@@ -395,6 +438,7 @@ static int rmtfs_remove(device*dev){
 		return EBUSY;
 	}
 	spinlock_unlock_irqrestore(&mem->lock,flags);
+	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
 	if(mem->assignment_active&&mem->ownership!=hlos_mask){
 		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
@@ -435,6 +479,7 @@ restore:
 
 static const of_match rmtfs_matches[]={
 	{"qcom,rmtfs-mem",NULL},
+	{"qcom,sharedmem-uio",NULL},
 	{NULL,NULL},
 };
 

@@ -23,8 +23,11 @@ include $(TOPDIR)/kernel/drivers/soc/qcom/qcom-stats/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-qcom-stats)
 include $(TOPDIR)/kernel/drivers/soc/qcom/spm/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-spm)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/pd-mapper.c.o
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-mem.c.o
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-ipcbus.c.o
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-service.c.o
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/tqftp.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/smem/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-smem)
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/smem-state.c.o
