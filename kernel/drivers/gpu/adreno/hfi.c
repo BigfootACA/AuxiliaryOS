@@ -5,7 +5,8 @@ int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message
 	uint32_t*reply,unsigned capacity,unsigned*reply_words){
 	uint32_t sequence,response[32],request;
 	uint64_t start;
-	unsigned count;
+	unsigned count,skipped=0;
+	uint32_t last=0;
 	int error;
 	if(reply_words)*reply_words=0;
 	if(!exec||!exec->config||!exec->config->info||(!reply&&capacity))return EINVAL;
@@ -24,7 +25,11 @@ int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message
 				count?response[0]:0U,count>1U?response[1]:0U,count>2U?response[2]:0U);
 			return EPROTO;
 		}
-		if(((response[1]>>20)&0xfffU)!=sequence)continue;
+		if(((response[1]>>20)&0xfffU)!=sequence){
+			last=response[1];
+			skipped++;
+			continue;
+		}
 			uint32_t mask=version==1U?0xfff000ffU:~(uint32_t)BIT(19);
 		if((response[1]&mask)!=(request&mask)||(version==1U&&(response[0]&255U)!=126U)){
 			log_debug("HFI command %u ACK %#x return %#x expected %#x status %#x",
@@ -41,6 +46,13 @@ int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message
 		if(reply_words)*reply_words=count-3U;
 		return 0;
 	}while(adreno_now(exec)-start<1000U);
+	/* Sample shared memory before the caller resets the GMU. */
+	const volatile adreno_hfi_queue_header*tx=exec->hfi.queues[0].header;
+	const volatile adreno_hfi_queue_header*rx=exec->hfi.queues[1].header;
+	adreno_barrier();
+	log_error("HFI timeout id=%u seq=%u request=%#x tx r/w=%u/%u rx r/w=%u/%u dropped=%u skipped=%u last=%#x",
+		id,sequence,request,tx->read_index,tx->write_index,rx->read_index,
+		rx->write_index,rx->dropped,skipped,last);
 	return ETIMEDOUT;
 }
 int adreno_hfi_command(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words){

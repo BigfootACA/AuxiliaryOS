@@ -266,7 +266,9 @@ fail:
 	log_err("adreno: start failed in %s: %s wptr retries %u timeouts %u",
 		stage,strerror(error),exec->wptr_retries,exec->wptr_timeouts);
 	exec->state=ADRENO_EXEC_FAULT;
-	(void)shutdown(exec,true);
+	int cleanup=shutdown(exec,true);
+	if(cleanup)log_error("adreno: cleanup after %s failed: %s power_on=%u",
+		stage,strerror(cleanup),(unsigned)exec->power_on);
 	return error;
 }
 static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*fence,
