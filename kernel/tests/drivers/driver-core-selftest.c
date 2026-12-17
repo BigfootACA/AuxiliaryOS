@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/spinlock.h>
@@ -462,6 +463,62 @@ out:
 	return error;
 }
 
+/* Mailbox, SMEM state, NVMEM cell and reserved region references join the
+ * same supplier relation as clocks: removal waits for the consumer and an
+ * unbound supplier defers the consumer's probe. */
+static int supplier_reference_selftest(void){
+	static const struct{const char*property,*id;bool cells,cell_node;}cases[]={
+		{"mboxes","driver-selftest-ref-mboxes",true,false},
+		{"qcom,smem-states","driver-selftest-ref-smem-states",true,false},
+		{"nvmem-cells","driver-selftest-ref-nvmem-cells",false,true},
+		{"memory-region","driver-selftest-ref-memory-region",false,true},
+	};
+	uint64_t storage[256];
+	fdt tree=storage;
+	int failed=0,supplier_node,cell;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EIO;
+	supplier_node=fdt_add_subnode(tree,0,"supplier");
+	if(supplier_node<0||fdt_setprop_u32(tree,supplier_node,"phandle",1U)||
+		fdt_setprop_u32(tree,supplier_node,"#mbox-cells",1U)||
+		fdt_setprop_u32(tree,supplier_node,"#qcom,smem-state-cells",1U))return EIO;
+	cell=fdt_add_subnode(tree,supplier_node,"cell");
+	if(cell<0||fdt_setprop_u32(tree,cell,"phandle",2U))return EIO;
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		fdt32_t with_cell[]={cpu_to_fdt32(1U),0U},to_cell[]={cpu_to_fdt32(2U)};
+		int node=fdt_add_subnode(tree,0,cases[i].id);
+		if(node<0)return EIO;
+		if(cases[i].cells?fdt_setprop(tree,node,cases[i].property,with_cell,sizeof(with_cell)):
+			fdt_setprop(tree,node,cases[i].property,to_cell,sizeof(to_cell)))return EIO;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		device*supplier=driver_lifecycle_device("driver-selftest-ref-supplier");
+		device*consumer=driver_lifecycle_device(cases[i].id);
+		bool ok=supplier&&consumer;
+		if(ok){
+			supplier->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/supplier")};
+			char path[64];
+			snprintf(path,sizeof(path),"/%s",cases[i].id);
+			consumer->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
+			ok=!device_register(drv_system,supplier)&&!device_register(drv_system,consumer)&&
+				!driver_call_probe(supplier)&&!driver_call_probe(consumer);
+		}
+		ok=ok&&device_bus_has_supplier(consumer,supplier);
+		if(!ok)log_error("driver self-test: %s names its supplier",cases[i].property);
+		bool removal=ok&&driver_call_remove(supplier)==EBUSY&&supplier->status==DEVICE_STARTED;
+		if(!removal)log_error("driver self-test: a %s consumer keeps its supplier bound",cases[i].property);
+		bool gating=ok&&!driver_call_remove(consumer)&&!driver_call_remove(supplier)&&
+			driver_call_probe(consumer)==EPROBE_DEFER&&consumer->status==DEVICE_DEFERRED&&
+			!driver_call_probe(supplier)&&!driver_call_probe(consumer);
+		if(!gating)log_error("driver self-test: an unbound supplier defers a %s consumer",cases[i].property);
+		if(!ok||!removal||!gating)failed++;
+		driver_lifecycle_dispose(consumer);
+		driver_lifecycle_dispose(supplier);
+	}
+	if(failed)return EIO;
+	log_info("supplier reference self-test: mboxes, smem states, nvmem cells and memory regions gate removal and probe");
+	return 0;
+}
+
 static int driver_lifecycle_selftest(void){
 	device*ordinary=NULL,*retry=NULL,*parent=NULL,*child=NULL;
 	device*root=NULL,*subtree=NULL,*outside=NULL;
@@ -731,7 +788,7 @@ static int fdt_selftest(void){
 		goto bad;
 	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
 	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0||assigned_clock_probe_selftest()!=0||
-	   deferred_condition_selftest()!=0)return EIO;
+	   deferred_condition_selftest()!=0||supplier_reference_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
 bad:

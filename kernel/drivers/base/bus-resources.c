@@ -19,6 +19,8 @@ static enum supplier_reference_kind supplier_reference_kind(const char*name){
 	if(!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9')
 		return SUPPLIER_REF_FIXED_LIST;
 	if(!strcmp(name,"extcon"))return SUPPLIER_REF_FIXED_LIST;
+	/* A cell of an NVMEM provider, or a reserved region a driver owns. */
+	if(!strcmp(name,"nvmem-cells")||!strcmp(name,"memory-region"))return SUPPLIER_REF_FIXED_LIST;
 	if(!strcmp(name,"qcom,gmu"))return SUPPLIER_REF_FIXED_ONE;
 	return SUPPLIER_REF_NONE;
 }
@@ -49,6 +51,7 @@ static int for_each_reference(of_node*node,device_reference_fn fn,void*data,bool
 		{"dmas","#dma-cells"},{"phys","#phy-cells"},
 		{"pwms","#pwm-cells"},{"io-channels","#io-channel-cells"},
 		{"interrupts-extended","#interrupt-cells"},
+		{"mboxes","#mbox-cells"},{"qcom,smem-states","#qcom,smem-state-cells"},
 	};
 	if(!of_node_is_valid(node))return ENODEV;
 	for(unsigned i=0;i<ARRAY_SIZE(refs);i++){
