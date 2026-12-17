@@ -120,14 +120,6 @@ static int shell_session_accessibility_publish(shell_session_menu*menu){
 
 #define SHELL_SESSION_ANIM_MS 180U
 
-static void shell_session_anim_bg_opa(void*object,int32_t value){
-	if(object)lv_obj_set_style_bg_opa(object,(lv_opa_t)value,0);
-}
-
-static void shell_session_anim_opa(void*object,int32_t value){
-	if(object)lv_obj_set_style_opa(object,(lv_opa_t)value,0);
-}
-
 static void shell_session_anim_translate_y(void*object,int32_t value){
 	if(object)lv_obj_set_style_translate_y(object,value,0);
 }
@@ -362,17 +354,12 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_set_style_radius(menu->panel,shell_session_px(menu,28),0);
 	lv_obj_set_style_pad_all(menu->panel,shell_session_px(menu,24),0);
 	lv_obj_set_style_pad_row(menu->panel,shell_session_px(menu,16),0);
-	{
-		/* Keep shadow width within the GPU 2D shadow shader limit (<= 64 px). */
-		int32_t shadow_w=shell_session_px(menu,16);
-		int32_t shadow_y=shell_session_px(menu,6);
-		if(shadow_w>48)shadow_w=48;
-		if(shadow_y>16)shadow_y=16;
-		lv_obj_set_style_shadow_width(menu->panel,shadow_w,0);
-		lv_obj_set_style_shadow_offset_y(menu->panel,shadow_y,0);
-	}
-	lv_obj_set_style_shadow_color(menu->panel,lv_color_black(),0);
-	lv_obj_set_style_shadow_opa(menu->panel,LV_OPA_40,0);
+	/* Use a crisp border instead of a multi-megabyte full-dialog blur shadow. */
+	lv_obj_set_style_shadow_width(menu->panel, 0, 0);
+	lv_obj_set_style_border_width(menu->panel, shell_session_px(menu, 1),
+				      0);
+	lv_obj_set_style_border_color(menu->panel, scheme.outline_variant, 0);
+	lv_obj_set_style_border_opa(menu->panel, LV_OPA_60, 0);
 	lv_obj_set_flex_flow(menu->panel,LV_FLEX_FLOW_COLUMN);
 	lv_obj_center(menu->panel);
 	menu->title=lv_label_create(menu->panel);
@@ -505,20 +492,12 @@ int shell_session_menu_show(shell_session_menu*menu){
 	shell_session_menu_update(menu);
 	lv_group_focus_obj(menu->option_buttons[0]);
 	if(menu->root&&menu->panel){
-		int32_t offset_y=shell_session_px(menu,28);
+		int32_t offset_y = shell_session_px(menu, 48);
 		lv_anim_delete(menu->root,NULL);
 		lv_anim_delete(menu->panel,NULL);
-		lv_obj_set_style_bg_opa(menu->root,LV_OPA_TRANSP,0);
-		lv_obj_set_style_opa(menu->panel,LV_OPA_TRANSP,0);
+		lv_obj_set_style_bg_opa(menu->root, LV_OPA_50, 0);
+		lv_obj_set_style_opa(menu->panel, LV_OPA_COVER, 0);
 		lv_obj_set_style_translate_y(menu->panel,offset_y,0);
-		shell_session_start_anim(
-			menu->root,shell_session_anim_bg_opa,
-			LV_OPA_TRANSP,LV_OPA_50,SHELL_SESSION_ANIM_MS
-		);
-		shell_session_start_anim(
-			menu->panel,shell_session_anim_opa,
-			LV_OPA_TRANSP,LV_OPA_COVER,SHELL_SESSION_ANIM_MS
-		);
 		shell_session_start_anim(
 			menu->panel,shell_session_anim_translate_y,
 			offset_y,0,SHELL_SESSION_ANIM_MS

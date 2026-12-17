@@ -2056,10 +2056,6 @@ static void shell_anim_opa(void*object,int32_t value){
 	if(object)lv_obj_set_style_opa(object,(lv_opa_t)value,0);
 }
 
-static void shell_anim_bg_opa(void*object,int32_t value){
-	if(object)lv_obj_set_style_bg_opa(object,(lv_opa_t)value,0);
-}
-
 static void shell_anim_translate_y(void*object,int32_t value){
 	if(object)lv_obj_set_style_translate_y(object,value,0);
 }
@@ -8911,14 +8907,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->mobile_dock=NULL;
 	/* Recents dim the wallpaper behind the cards rather than hiding it. */
 	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
-	if(animate){
-		lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
-		shell_start_animation(
-			state,state->mobile_workspace,shell_anim_bg_opa,
-			LV_OPA_TRANSP,LV_OPA_40,180U
-		);
-	}else lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
-	#ifdef CONFIG_FULL_SELFTEST
+	lv_obj_set_style_bg_opa(state->mobile_workspace, LV_OPA_40, 0);
+#ifdef CONFIG_FULL_SELFTEST
 	if(shell_test_windows){
 		count=shell_test_window_count;
 		windows=malloc(count*sizeof(*windows));
@@ -9143,12 +9133,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 		/* Recents open on the application that was in front. */
 		if(active_snap)lv_obj_scroll_to_view(active_snap,LV_ANIM_OFF);
 		if(animate&&content){
-			int32_t slide_y=(int32_t)shell_prefs_scale(40U,dpi);
-			lv_obj_set_style_opa(content,LV_OPA_TRANSP,0);
+			int32_t slide_y = (int32_t)shell_prefs_scale(48U, dpi);
 			lv_obj_set_style_translate_y(content,slide_y,0);
-			shell_start_animation(
-				state,content,shell_anim_opa,LV_OPA_TRANSP,LV_OPA_COVER,180U
-			);
 			shell_start_animation(
 				state,content,shell_anim_translate_y,slide_y,0,180U
 			);
