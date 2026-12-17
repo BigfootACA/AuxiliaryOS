@@ -9,6 +9,7 @@
 #include"../../drivers/media/qcom/vcodec/hfi-queue.h"
 #include"../../drivers/media/qcom/vcodec/hfi-gen1.h"
 #include"../../drivers/media/qcom/vcodec/hfi-gen2.h"
+#include"../../drivers/media/qcom/vcodec/vcodec-internal.h"
 
 #define CHECK(cond,what) do{if(cond)passed++;else{failed++;log_error("FAIL: %s",what);}}while(0)
 
@@ -388,6 +389,109 @@ static void gen2_check_tests(void){
 		"the payload of a packet, and none for a bare one");
 }
 
+static vcodec_event events[8];
+static unsigned nevents;
+
+static void collect(vcodec_inst*inst,const vcodec_event*ev){
+	(void)inst;
+	if(nevents<ARRAY_SIZE(events))events[nevents]=*ev;
+	nevents++;
+}
+
+/* Session messages as the instance sees them, both generations. */
+static void event_tests(void){
+	uint32_t msg[64];
+	vcodec_inst inst={0};
+	const uint32_t res=1920U<<16|1088,min=6,depth=10U<<16|10U,pic=HFI2_PICTURE_IDR;
+	hfi2_buffer b={.type=HFI2_BUFFER_RAW,.index=5,.base_address=0x80000000,.data_size=3133440,.timestamp=77,
+		.flags=HFI2_BUF_FW_LAST};
+	/* gen2: the frame's picture type beside its buffer */
+	nevents=0;
+	if(hfi2_begin(msg,sizeof(msg),0x51,1)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_PROP_PICTURE_TYPE,.payload_info=HFI2_PAYLOAD_U32},&pic,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_CMD_BUFFER,.payload_info=HFI2_PAYLOAD_STRUCTURE,
+		.port=HFI2_PORT_RAW,.flags=HFI2_FW_SUCCESS},&b,sizeof(b)))CHECK(false,"build a frame message");
+	vcodec_hfi_gen2_ops.session_events(&inst,msg,msg[0],collect);
+	CHECK(nevents==1&&events[0].kind==VCODEC_EV_BUFFER&&events[0].buf==VCODEC_BUF_RAW&&events[0].index==5&&
+		events[0].data_size==3133440&&events[0].timestamp==77&&
+		events[0].flags==(VCODEC_EVF_KEY|VCODEC_EVF_EOS),"gen2: a key frame, the last of a drain");
+	/* gen2: settings as properties before SETTINGS_CHANGE */
+	nevents=0;
+	if(hfi2_begin(msg,sizeof(msg),0x51,2)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_PROP_BITSTREAM_RESOLUTION,.payload_info=HFI2_PAYLOAD_U32},&res,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT,.payload_info=HFI2_PAYLOAD_U32},
+		&min,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_PROP_LUMA_CHROMA_BIT_DEPTH,.payload_info=HFI2_PAYLOAD_U32},
+		&depth,4)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_CMD_SETTINGS_CHANGE,.port=HFI2_PORT_BITSTREAM,
+		.flags=HFI2_FW_SUCCESS},NULL,0))CHECK(false,"build a settings message");
+	vcodec_hfi_gen2_ops.session_events(&inst,msg,msg[0],collect);
+	CHECK(nevents==1&&events[0].kind==VCODEC_EV_SETTINGS&&events[0].width==1920&&events[0].height==1088&&
+		events[0].min_buffers==6&&events[0].bit_depth==10,"gen2: a settings change with its properties");
+	nevents=0;
+	if(hfi2_begin(msg,sizeof(msg),0x51,3)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_INFO_DRAIN_LAST,.flags=HFI2_FW_INFORMATION},NULL,0)||
+	   hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_ERROR_FATAL},NULL,0))CHECK(false,"build a drain message");
+	vcodec_hfi_gen2_ops.session_events(&inst,msg,msg[0],collect);
+	CHECK(nevents==2&&events[0].kind==VCODEC_EV_ERROR&&events[1].kind==VCODEC_EV_DRAIN_DONE,
+		"gen2: a session error, and a drain that ended without a frame");
+	/* gen1: a decoded frame on OUTPUT2, and the DPB coming back on OUTPUT */
+	memset(msg,0,sizeof(msg));
+	msg[0]=100;msg[1]=HFI1_MSG_SESSION_FILL_BUFFER;msg[2]=0x51;msg[3]=1;msg[6]=0;msg[7]=42;msg[8]=HFI1_BUFFERFLAG_EOS;
+	msg[13]=0x1000;msg[21]=9;msg[22]=HFI1_PICTURE_IDR;msg[23]=0x90000000;
+	nevents=0;
+	vcodec_hfi_gen1_ops.session_events(&inst,msg,100,collect);
+	CHECK(nevents==1&&events[0].buf==VCODEC_BUF_RAW_SECONDARY&&events[0].index==9&&events[0].timestamp==42000&&
+		events[0].data_size==0x1000&&events[0].flags==(VCODEC_EVF_EOS|VCODEC_EVF_KEY),"gen1: a frame, µs made ns");
+	msg[3]=0;
+	nevents=0;
+	vcodec_hfi_gen1_ops.session_events(&inst,msg,100,collect);
+	CHECK(nevents==1&&events[0].buf==VCODEC_BUF_DPB,"gen1: OUTPUT carries the split-mode DPB");
+	nevents=0;
+	{
+		/* A core to take the system error a malformed message raises. */
+		static vcodec_core core;
+		vcodec_core_init(&core);
+		mutex_init(&core.hfi.session_lock,"vcodec-test-sessions");
+		spinlock_init(&core.hfi.lock);
+		inst.core=&core;
+		vcodec_hfi_gen1_ops.session_events(&inst,msg,72,collect);
+		CHECK(!nevents&&core.hfi.session_fault==EPROTO,
+			"gen1: a frame answer short of the decoder's form is a system error, no event");
+		core.hfi.session_fault=0;
+		{
+			uint32_t m2[64];
+			nevents=0;
+			if(hfi2_begin(m2,sizeof(m2),0x51,9)||
+			   hfi2_append(m2,sizeof(m2),&(hfi2_packet){.type=HFI2_PROP_PICTURE_TYPE},NULL,0)||
+			   hfi2_append(m2,sizeof(m2),&(hfi2_packet){.type=HFI2_CMD_BUFFER,.payload_info=HFI2_PAYLOAD_STRUCTURE,
+				.port=HFI2_PORT_RAW,.flags=HFI2_FW_SUCCESS},&b,sizeof(b)))CHECK(false,"build a frame without its type");
+			vcodec_hfi_gen2_ops.session_events(&inst,m2,m2[0],collect);
+			CHECK(!nevents&&core.hfi.session_fault==EPROTO,
+				"gen2: a frame property without its value is a system error, no event");
+		}
+		inst.core=NULL;
+	}
+	/* gen1: a sequence change: frame size, bit depth, buffer requirements */
+	{
+		const uint32_t seq[]={0,HFI1_MSG_EVENT_NOTIFY,0x51,HFI1_EVENT_SEQUENCE_CHANGED,
+			HFI1_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT,3,
+			HFI1_PROPERTY_PARAM_FRAME_SIZE,HFI1_BUFFER_OUTPUT2,1280,720,
+			HFI1_PROPERTY_PARAM_VDEC_PIXEL_BITDEPTH,HFI1_BUFFER_OUTPUT2,HFI1_BITDEPTH_10,
+			HFI1_PROPERTY_PARAM_VDEC_DPB_COUNTS,4,4,4,4,7};
+		memcpy(msg,seq,sizeof(seq));
+		msg[0]=sizeof(seq);
+		nevents=0;
+		vcodec_hfi_gen1_ops.session_events(&inst,msg,sizeof(seq),collect);
+		CHECK(nevents==1&&events[0].kind==VCODEC_EV_SETTINGS&&!events[0].sufficient&&events[0].width==1280&&
+			events[0].height==720&&events[0].bit_depth==10&&events[0].min_buffers==7,"gen1: a sequence change");
+		nevents=0;
+		vcodec_hfi_gen1_ops.session_events(&inst,msg,sizeof(seq)-4*5,collect);
+		CHECK(nevents==1&&events[0].min_buffers==0&&events[0].bit_depth==10,
+			"gen1: a property cut short is not read past the message");
+	}
+}
+
 static int vcodec_hfi_selftest(void){
 	passed=failed=0;
 	queue_tests();
@@ -395,6 +499,7 @@ static int vcodec_hfi_selftest(void){
 	gen1_tests();
 	gen1_encode_tests();
 	gen1_caps_tests();
+	event_tests();
 	gen2_tests();
 	gen2_encode_tests();
 	gen2_check_tests();

@@ -15,26 +15,6 @@
 #include<stdint.h>
 #include"vcodec-internal.h"
 
-typedef enum vcodec_codec{
-	VCODEC_CODEC_NONE,
-	VCODEC_CODEC_H264,
-	VCODEC_CODEC_HEVC,
-	VCODEC_CODEC_VP9,
-	VCODEC_CODEC_VP8,
-	VCODEC_CODEC_MPEG2,
-	VCODEC_CODEC_AV1,
-}vcodec_codec;
-
-/* What the decoder buffer sizes depend on. */
-typedef struct vcodec_dec_geom{
-	vcodec_codec codec;
-	uint32_t width,height;		/* of the stream */
-	uint32_t num_vpp;		/* the SoC's video pipes */
-	uint32_t fw_min_count;		/* the firmware's minimum output count, 0 before it said */
-	bool ten_bit;
-	bool split;			/* DPB internal, the user frames written as OPB */
-}vcodec_dec_geom;
-
 extern vcodec_codec vcodec_codec_of(const char*name);
 
 /* Gen2: internal decoder buffers (BIN, COMV, NON_COMV, LINE, PERSIST, DPB); 0 for one the codec has none of. */

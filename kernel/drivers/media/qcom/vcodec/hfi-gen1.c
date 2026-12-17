@@ -415,6 +415,7 @@ static bool encoder(const vcodec_inst*inst){
 static uint32_t port_buffer(const vcodec_inst*inst,unsigned port){
 	if(port==VCODEC_PORT_BITSTREAM)return encoder(inst)?HFI1_BUFFER_OUTPUT:HFI1_BUFFER_INPUT;
 	if(port==VCODEC_PORT_RAW)return encoder(inst)?HFI1_BUFFER_INPUT:HFI1_BUFFER_OUTPUT;
+	if(port==VCODEC_PORT_RAW_SECONDARY)return encoder(inst)?0:HFI1_BUFFER_OUTPUT2;
 	return 0;
 }
 
@@ -515,7 +516,9 @@ static int gen1_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
 	if((b->type==VCODEC_BUF_BITSTREAM&&!encoder(inst))||(b->type==VCODEC_BUF_RAW&&encoder(inst))){
 		f.buffer_type=HFI1_BUFFER_INPUT;
 		r=hfi1_cmd_empty_buffer(buf,sizeof(buf),inst->session_id,encoder(inst),&f);
-	}else if(b->type==VCODEC_BUF_RAW||b->type==VCODEC_BUF_BITSTREAM||b->type==VCODEC_BUF_RAW_SECONDARY){
+	}else if(b->type==VCODEC_BUF_RAW||b->type==VCODEC_BUF_BITSTREAM||b->type==VCODEC_BUF_RAW_SECONDARY||
+		 b->type==VCODEC_BUF_DPB){
+		/* Split mode: the driver's DPB is filled on OUTPUT like a frame. */
 		f.buffer_type=b->type==VCODEC_BUF_RAW_SECONDARY?HFI1_BUFFER_OUTPUT2:HFI1_BUFFER_OUTPUT;
 		r=hfi1_cmd_fill_buffer(buf,sizeof(buf),inst->session_id,&f);
 	}else return EINVAL;
@@ -533,6 +536,8 @@ static int gen1_session_set_prop(vcodec_inst*inst,unsigned port,vcodec_prop prop
 			v[0]=type;
 			if(value[0]==VCODEC_COLOR_NV12)v[1]=HFI1_COLOR_FORMAT_NV12;
 			else if(value[0]==VCODEC_COLOR_P010)v[1]=HFI1_COLOR_FORMAT_P010;
+			else if(value[0]==VCODEC_COLOR_NV12_UBWC)v[1]=HFI1_COLOR_FORMAT_NV12_UBWC;
+			else if(value[0]==VCODEC_COLOR_TP10_UBWC)v[1]=HFI1_COLOR_FORMAT_YUV420_TP10_UBWC;
 			else return EINVAL;
 			return set_prop(inst,HFI1_PROPERTY_PARAM_UNCOMPRESSED_FORMAT_SELECT,v,2);
 		case VCODEC_PROP_RESOLUTION:
@@ -622,6 +627,137 @@ static int gen1_session_subscribe(vcodec_inst*inst,unsigned port,bool settings_c
 	return set_prop(inst,HFI1_PROPERTY_PARAM_VDEC_ENABLE_SUFFICIENT_SEQCHANGE_EVENT,&on,1);
 }
 
+static int gen1_session_flush(vcodec_inst*inst){
+	uint32_t buf[4];
+	int r;
+	if(!session_ok(inst))return EINVAL;
+	if((r=hfi1_cmd_flush(buf,sizeof(buf),inst->session_id,HFI1_FLUSH_ALL)))return r;
+	/* Answered once every buffer is back. */
+	return call(inst->core,inst->session_id,buf,true);
+}
+
+static vcodec_buf_kind gen1_kind(uint32_t type){
+	switch(type){
+		case HFI1_BUFFER_INPUT:return VCODEC_BUF_BITSTREAM;
+		/* Split mode only: OUTPUT carries the DPB, OUTPUT2 the frames. */
+		case HFI1_BUFFER_OUTPUT:return VCODEC_BUF_DPB;
+		case HFI1_BUFFER_OUTPUT2:return VCODEC_BUF_RAW_SECONDARY;
+		case HFI1_BUFFER_INTERNAL_PERSIST:return VCODEC_BUF_PERSIST;
+		case HFI1_BUFFER_INTERNAL_PERSIST_1:return VCODEC_BUF_PERSIST_1;
+		case HFI1_BUFFER_INTERNAL_SCRATCH:return VCODEC_BUF_SCRATCH;
+		case HFI1_BUFFER_INTERNAL_SCRATCH_1:return VCODEC_BUF_SCRATCH_1;
+		case HFI1_BUFFER_INTERNAL_SCRATCH_2:return VCODEC_BUF_SCRATCH_2;
+		default:return (vcodec_buf_kind)-1;
+	}
+}
+
+/* BUFFER_REQUIREMENTS: {type, size, region, hold, count_min, count_actual, contiguous, alignment} each. */
+static int gen1_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count){
+	uint32_t cmd[8],reply[128];
+	vcodec_hfi_wait w;
+	size_t words;
+	unsigned n=0;
+	int r;
+	if(!session_ok(inst)||!req||!count)return EINVAL;
+	if((r=hfi1_cmd_get_property(cmd,sizeof(cmd),inst->session_id,HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS)))return r;
+	vcodec_hfi_wait_init(&w,inst->session_id,HFI1_MSG_SESSION_PROPERTY_INFO,VCODEC_PORT_ANY,0);
+	w.reply=reply;
+	w.cap=sizeof(reply);
+	if((r=vcodec_hfi_call(inst->core,&w,cmd,cmd[0])))return r;
+	/* shdr, num_properties, property, then the entries */
+	if(w.len<20||reply[4]!=HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS)return EPROTO;
+	words=MIN(w.len,(size_t)reply[0])/4U;
+	for(size_t at=5;at+8<=words&&n<max;at+=8){
+		vcodec_buf_kind kind=gen1_kind(reply[at]);
+		if((int)kind<0)continue;
+		req[n++]=(vcodec_buf_req){
+			.kind=kind,.size=reply[at+1],.hold_count=reply[at+3],.count_min=reply[at+4],.count_actual=reply[at+5],
+		};
+	}
+	*count=n;
+	return 0;
+}
+
+/* The properties of a SEQUENCE_CHANGED event, each id then its words (venus event_seq_changed). */
+static void seq_changed(const uint32_t*w,size_t words,uint32_t props,vcodec_event*ev){
+	size_t at=6;
+	while(props--&&at<words){
+		uint32_t id=w[at++];
+		size_t need;
+		switch(id){
+			case HFI1_PROPERTY_PARAM_FRAME_SIZE:need=3;break;
+			case HFI1_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT:need=2;break;
+			case HFI1_PROPERTY_PARAM_VDEC_PIXEL_BITDEPTH:need=2;break;
+			case HFI1_PROPERTY_PARAM_VDEC_PIC_STRUCT:case HFI1_PROPERTY_PARAM_VDEC_COLOUR_SPACE:
+			case HFI1_PROPERTY_CONFIG_VDEC_ENTROPY:need=1;break;
+			case HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS:need=8;break;
+			case HFI1_INDEX_EXTRADATA_INPUT_CROP:need=7;break;
+			case HFI1_PROPERTY_PARAM_VDEC_DPB_COUNTS:need=5;break;
+			default:need=0;break;
+		}
+		if(words-at<need)return;
+		if(id==HFI1_PROPERTY_PARAM_FRAME_SIZE){
+			ev->width=w[at+1];
+			ev->height=w[at+2];
+		}else if(id==HFI1_PROPERTY_PARAM_VDEC_PIXEL_BITDEPTH){
+			ev->bit_depth=w[at+1]==HFI1_BITDEPTH_10?10:8;
+		}else if(id==HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS){
+			if(w[at+4]>ev->min_buffers)ev->min_buffers=w[at+4];
+		}else if(id==HFI1_PROPERTY_PARAM_VDEC_DPB_COUNTS){
+			if(w[at+4]>ev->min_buffers)ev->min_buffers=w[at+4];
+		}
+		at+=need;
+	}
+}
+
+static void gen1_session_events(vcodec_inst*inst,const void*msg,size_t size,
+	void(*emit)(vcodec_inst*inst,const vcodec_event*ev)){
+	const uint32_t*w=msg;
+	size_t words=size/4U;
+	vcodec_event ev={0};
+	switch(w[1]){
+		case HFI1_MSG_SESSION_EMPTY_BUFFER:
+			/* shdr, error, offset, filled, input tag, packet buffer */
+			ev=(vcodec_event){.kind=VCODEC_EV_BUFFER,.buf=VCODEC_BUF_BITSTREAM,.index=w[6],.iova=w[7],.data_size=w[5]};
+			if(w[3])ev.flags|=VCODEC_EVF_CORRUPT;
+			emit(inst,&ev);
+			break;
+		case HFI1_MSG_SESSION_FILL_BUFFER:{
+			/* The decoder's uncompressed plane 0 answer: 100 bytes. */
+			uint32_t flags,picture;
+			/* Review M5: a decoder's answer short of its form is a firmware fault, not nothing. */
+			if(words<25){
+				vcodec_hfi_session_fault(inst->core,EPROTO);
+				break;
+			}
+			flags=w[8];
+			picture=w[22];
+			ev=(vcodec_event){
+				.kind=VCODEC_EV_BUFFER,.buf=w[3]?VCODEC_BUF_RAW_SECONDARY:VCODEC_BUF_DPB,.index=w[21],.iova=w[23],
+				.data_offset=w[14],.data_size=w[13],.timestamp=((uint64_t)w[6]<<32|w[7])*1000U,
+			};
+			if(flags&HFI1_BUFFERFLAG_EOS)ev.flags|=VCODEC_EVF_EOS;
+			if(flags&HFI1_BUFFERFLAG_DATACORRUPT||w[5])ev.flags|=VCODEC_EVF_CORRUPT;
+			if(picture&(HFI1_PICTURE_I|HFI1_PICTURE_IDR))ev.flags|=VCODEC_EVF_KEY;
+			emit(inst,&ev);
+			break;
+		}
+		case HFI1_MSG_EVENT_NOTIFY:
+			if(w[3]==HFI1_EVENT_SEQUENCE_CHANGED){
+				ev=(vcodec_event){.kind=VCODEC_EV_SETTINGS,.sufficient=w[4]==HFI1_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT};
+				seq_changed(w,words,w[5],&ev);
+				if(ev.width&&ev.height)emit(inst,&ev);
+			}else if(w[3]==HFI1_EVENT_SESSION_ERROR&&!benign(w[4])){
+				emit(inst,&(vcodec_event){.kind=VCODEC_EV_ERROR,.error=EIO});
+			}else if(w[3]==HFI1_EVENT_RELEASE_BUFFER_REFERENCE&&words>=9){
+				emit(inst,&(vcodec_event){.kind=VCODEC_EV_RELEASE,.iova=w[6],.index=w[8]});
+			}
+			break;
+		default:
+			break;
+	}
+}
+
 const vcodec_hfi_ops vcodec_hfi_gen1_ops={
 	.sys_init=gen1_sys_init,
 	.sys_image_version=gen1_sys_image_version,
@@ -635,6 +771,9 @@ const vcodec_hfi_ops vcodec_hfi_gen1_ops={
 	.session_queue=gen1_session_queue,
 	.session_set_prop=gen1_session_set_prop,
 	.session_subscribe=gen1_session_subscribe,
+	.session_flush=gen1_session_flush,
+	.session_requirements=gen1_session_requirements,
+	.session_events=gen1_session_events,
 	.parse_msg=gen1_parse_msg,
 	.debug_text=gen1_debug_text,
 };

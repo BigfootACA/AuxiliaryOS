@@ -581,6 +581,121 @@ static int gen2_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
 	return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,false);
 }
 
+static int gen2_session_flush(vcodec_inst*inst){
+	int r=session_cmd(inst,HFI2_CMD_STOP,VCODEC_PORT_BITSTREAM,0,true),e;
+	if((e=session_cmd(inst,HFI2_CMD_STOP,VCODEC_PORT_RAW,0,true))&&!r)r=e;
+	return r;
+}
+
+static int gen2_session_continue(vcodec_inst*inst){
+	return session_cmd(inst,HFI2_CMD_RESUME,VCODEC_PORT_BITSTREAM,HFI2_CMD_DRAIN,true);
+}
+
+static int gen2_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count){
+	(void)inst;(void)req;(void)max;(void)count;
+	/* Gen2 sizes its buffers on the host (bufsize-gen2.c). */
+	return ENOTSUP;
+}
+
+static vcodec_buf_kind gen2_kind(uint32_t type){
+	static const struct{uint32_t type;vcodec_buf_kind kind;}map[]={
+		{HFI2_BUFFER_BITSTREAM,VCODEC_BUF_BITSTREAM},{HFI2_BUFFER_RAW,VCODEC_BUF_RAW},
+		{HFI2_BUFFER_DPB,VCODEC_BUF_DPB},{HFI2_BUFFER_BIN,VCODEC_BUF_BIN},{HFI2_BUFFER_LINE,VCODEC_BUF_LINE},
+		{HFI2_BUFFER_ARP,VCODEC_BUF_ARP},{HFI2_BUFFER_COMV,VCODEC_BUF_COMV},{HFI2_BUFFER_NON_COMV,VCODEC_BUF_NON_COMV},
+		{HFI2_BUFFER_PERSIST,VCODEC_BUF_PERSIST},{HFI2_BUFFER_VPSS,VCODEC_BUF_VPSS},
+		{HFI2_BUFFER_PARTIAL_DATA,VCODEC_BUF_PARTIAL},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(map);i++)if(map[i].type==type)return map[i].kind;
+	return (vcodec_buf_kind)-1;
+}
+
+static bool prop_u32(const hfi2_packet*pkt,uint32_t*v){
+	size_t n;
+	const void*p=hfi2_payload(pkt,&n);
+	if(!p||n<4)return false;
+	memcpy(v,p,4);
+	return true;
+}
+
+/*
+ * A gen2 session message (Linux iris_hfi_gen2_handle_session_response):
+ * the frame's information and the settings come as property and info
+ * packets beside the buffer or the SETTINGS_CHANGE they belong to.
+ */
+static void gen2_session_events(vcodec_inst*inst,const void*msg,size_t size,
+	void(*emit)(vcodec_inst*inst,const vcodec_event*ev)){
+	const hfi2_header*hdr=msg;
+	const hfi2_packet*pkt;
+	vcodec_event settings={.kind=VCODEC_EV_SETTINGS,.sufficient=true};
+	uint32_t frame=0,v;
+	bool drain_last=false,last_seen=false,bad=false;
+	size_t at;
+	for(at=sizeof(*hdr);!bad&&(pkt=hfi2_packet_at(msg,size,&at));){
+		/* Review M5: the properties a session message carries must carry their value. */
+		switch(pkt->type){
+			case HFI2_PROP_PICTURE_TYPE:case HFI2_PROP_BITSTREAM_RESOLUTION:
+			case HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT:case HFI2_PROP_LUMA_CHROMA_BIT_DEPTH:
+				if(!prop_u32(pkt,&v))bad=true;
+				break;
+			default:break;
+		}
+		if(bad)break;
+		switch(pkt->type){
+			case HFI2_PROP_PICTURE_TYPE:
+				if(v&(HFI2_PICTURE_IDR|HFI2_PICTURE_I|HFI2_PICTURE_CRA|HFI2_PICTURE_BLA))frame|=VCODEC_EVF_KEY;
+				if(v&HFI2_PICTURE_NOSHOW)frame|=VCODEC_EVF_NOSHOW;
+				break;
+			case HFI2_INFO_DATA_CORRUPT:case HFI2_INFO_BUFFER_OVERFLOW:frame|=VCODEC_EVF_CORRUPT;break;
+			case HFI2_INFO_DRAIN_LAST:drain_last=true;break;
+			case HFI2_PROP_BITSTREAM_RESOLUTION:
+				settings.width=v>>16;
+				settings.height=v&0xffffU;
+				break;
+			case HFI2_PROP_BUFFER_FW_MIN_OUTPUT_COUNT:settings.min_buffers=v;break;
+			case HFI2_PROP_LUMA_CHROMA_BIT_DEPTH:settings.bit_depth=v>>16;break;
+			default:break;
+		}
+	}
+	if(bad){
+		vcodec_hfi_session_fault(inst->core,EPROTO);
+		return;
+	}
+	for(at=sizeof(*hdr);(pkt=hfi2_packet_at(msg,size,&at));){
+		uint32_t class=HFI2_TYPE_CLASS(pkt->type);
+		if(class==HFI2_CLASS_SESSION_ERROR){
+			emit(inst,&(vcodec_event){.kind=VCODEC_EV_ERROR,.error=EIO});
+			continue;
+		}
+		if(pkt->type==HFI2_CMD_BUFFER&&pkt->payload_info==HFI2_PAYLOAD_STRUCTURE){
+			hfi2_buffer b;
+			vcodec_event ev={.kind=VCODEC_EV_BUFFER};
+			memcpy(&b,hfi2_payload(pkt,NULL),sizeof(b));
+			ev.buf=gen2_kind(b.type);
+			ev.index=b.index;
+			ev.iova=b.base_address;
+			ev.data_offset=b.data_offset;
+			ev.data_size=b.data_size;
+			ev.timestamp=b.timestamp;
+			if(b.flags&HFI2_BUF_FW_RELEASE_DONE)ev.flags|=VCODEC_EVF_RELEASED;
+			if(ev.buf==VCODEC_BUF_RAW){
+				ev.flags|=frame;
+				if(b.flags&HFI2_BUF_FW_LAST){
+					ev.flags|=VCODEC_EVF_EOS;
+					last_seen=true;
+				}
+				if(b.flags&HFI2_BUF_FW_PSC_LAST)ev.flags|=VCODEC_EVF_SEQ_LAST;
+			}
+			emit(inst,&ev);
+			continue;
+		}
+		if(pkt->type==HFI2_CMD_SETTINGS_CHANGE&&pkt->port==HFI2_PORT_BITSTREAM&&settings.width&&settings.height)
+			emit(inst,&settings);
+		if(pkt->flags&HFI2_FW_SESSION_ERROR&&class==HFI2_CLASS_CMD&&pkt->type!=HFI2_CMD_BUFFER)
+			emit(inst,&(vcodec_event){.kind=VCODEC_EV_ERROR,.error=EIO});
+	}
+	if(drain_last&&!last_seen)emit(inst,&(vcodec_event){.kind=VCODEC_EV_DRAIN_DONE});
+}
+
 const vcodec_hfi_ops vcodec_hfi_gen2_ops={
 	.sys_init=gen2_sys_init,
 	.sys_image_version=gen2_sys_image_version,
@@ -594,6 +709,10 @@ const vcodec_hfi_ops vcodec_hfi_gen2_ops={
 	.session_queue=gen2_session_queue,
 	.session_set_prop=gen2_session_set_prop,
 	.session_subscribe=gen2_session_subscribe,
+	.session_flush=gen2_session_flush,
+	.session_continue=gen2_session_continue,
+	.session_requirements=gen2_session_requirements,
+	.session_events=gen2_session_events,
 	.parse_msg=gen2_parse_msg,
 	.debug_text=gen2_debug_text,
 };

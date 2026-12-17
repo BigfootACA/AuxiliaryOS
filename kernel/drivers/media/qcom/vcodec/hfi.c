@@ -189,6 +189,12 @@ void vcodec_hfi_detach(vcodec_core*core,vcodec_inst*inst){
 	vcodec_hfi_fail_session(core,inst->session_id,ESHUTDOWN);
 }
 
+void vcodec_hfi_session_fault(vcodec_core*core,int error){
+	int none=0;
+	if(core&&error)(void)__atomic_compare_exchange_n(&core->hfi.session_fault,&none,error,false,__ATOMIC_ACQ_REL,
+		__ATOMIC_ACQUIRE);
+}
+
 bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,size_t size){
 	vcodec_inst*inst;
 	bool found=false;
@@ -200,6 +206,10 @@ bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,
 		break;
 	}
 	mutex_unlock(&core->hfi.session_lock);
+	{
+		int fault=__atomic_exchange_n(&core->hfi.session_fault,0,__ATOMIC_ACQ_REL);
+		if(fault)vcodec_hfi_sys_error(core,fault);
+	}
 	if(!found){
 		__atomic_add_fetch(&core->hfi.stats.orphans,1,__ATOMIC_RELAXED);
 		hfi_debug(core,"message for unknown session %#x dropped",session_id);

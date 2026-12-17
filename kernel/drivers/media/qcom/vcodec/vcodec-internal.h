@@ -23,6 +23,7 @@ typedef struct vcodec_inst vcodec_inst;
 #define VCODEC_PORT_NONE 0U
 #define VCODEC_PORT_BITSTREAM 1U
 #define VCODEC_PORT_RAW 2U
+#define VCODEC_PORT_RAW_SECONDARY 3U	/* gen1: OUTPUT2, where split-mode frames go */
 #define VCODEC_PORT_ANY 0xffffffffU	/* a waiter that takes the answer on any port */
 
 /* Every command that is answered gets this long (design §7.2, appendix A). */
@@ -58,6 +59,7 @@ typedef struct vcodec_hfi{
 	uint32_t timeout_ms;
 	bool running;
 	int error;				/* system error: the queues are closed */
+	int session_fault;			/* a session message was malformed: raised once it is delivered */
 	mutex send_lock;			/* the command queue and the doorbell */
 	mutex session_lock;			/* sessions, and deliveries to them */
 	spinlock lock;				/* waiters */
@@ -152,11 +154,68 @@ typedef enum vcodec_prop{
 
 /* Neutral values: the gen2 numbers, so gen2 passes them through. */
 #define VCODEC_COLOR_NV12 1U
+#define VCODEC_COLOR_NV12_UBWC 2U
 #define VCODEC_COLOR_P010 3U
+#define VCODEC_COLOR_TP10_UBWC 4U
 #define VCODEC_RC_VBR 0U
 #define VCODEC_RC_CBR 1U
 #define VCODEC_RC_CQ 2U
 #define VCODEC_RC_OFF 3U
+
+typedef enum vcodec_codec{
+	VCODEC_CODEC_NONE,
+	VCODEC_CODEC_H264,
+	VCODEC_CODEC_HEVC,
+	VCODEC_CODEC_VP9,
+	VCODEC_CODEC_VP8,
+	VCODEC_CODEC_MPEG2,
+	VCODEC_CODEC_AV1,
+}vcodec_codec;
+
+/* What the decoder buffer sizes depend on (bufsize.h). */
+typedef struct vcodec_dec_geom{
+	vcodec_codec codec;
+	uint32_t width,height;		/* of the stream */
+	uint32_t num_vpp;		/* the SoC's video pipes */
+	uint32_t fw_min_count;		/* the firmware's minimum output count, 0 before it said */
+	bool ten_bit;
+	bool split;			/* DPB internal, the user frames written as OPB */
+}vcodec_dec_geom;
+
+/* What a session message means for the instance, in either generation's words. */
+typedef enum vcodec_event_kind{
+	VCODEC_EV_BUFFER,		/* a buffer came back */
+	VCODEC_EV_SETTINGS,		/* the stream's settings, at its start or changed */
+	VCODEC_EV_DRAIN_DONE,		/* the drain ended without a buffer marking it */
+	VCODEC_EV_ERROR,		/* the firmware failed the session */
+	VCODEC_EV_RELEASE,		/* gen1: a returned buffer is no longer referenced */
+}vcodec_event_kind;
+
+#define VCODEC_EVF_KEY BIT(0)
+#define VCODEC_EVF_EOS BIT(1)		/* the last frame of a drain */
+#define VCODEC_EVF_CORRUPT BIT(2)
+#define VCODEC_EVF_SEQ_LAST BIT(3)	/* the last frame before a settings change */
+#define VCODEC_EVF_RELEASED BIT(4)	/* an internal buffer released */
+#define VCODEC_EVF_NOSHOW BIT(5)	/* decoded, not to be shown */
+
+typedef struct vcodec_event{
+	vcodec_event_kind kind;
+	vcodec_buf_kind buf;
+	uint32_t index;			/* the index the buffer was queued with */
+	uint64_t iova;
+	uint32_t data_offset,data_size;
+	uint32_t flags;			/* VCODEC_EVF_* */
+	uint64_t timestamp;		/* as queued */
+	uint32_t width,height,min_buffers,bit_depth;
+	bool sufficient;		/* gen1: the buffers in place still fit */
+	int error;
+}vcodec_event;
+
+/* Gen1: one buffer type's requirements as the firmware states them. */
+typedef struct vcodec_buf_req{
+	vcodec_buf_kind kind;
+	uint32_t size,count_min,count_actual,hold_count;
+}vcodec_buf_req;
 
 /* Packet layer of one HFI generation (design §6). */
 typedef struct vcodec_hfi_ops{
@@ -178,6 +237,15 @@ typedef struct vcodec_hfi_ops{
 	int(*session_set_prop)(vcodec_inst*inst,unsigned port,vcodec_prop prop,const uint32_t*value,unsigned n);
 	int(*session_subscribe)(vcodec_inst*inst,unsigned port,bool settings_change,
 		const vcodec_prop*props,unsigned n);
+	/* Every buffer back from both ports before it answers; gen2 stops the ports, which start again. */
+	int(*session_flush)(vcodec_inst*inst);
+	/* Gen2: take input again after a drain. */
+	int(*session_continue)(vcodec_inst*inst);
+	/* Gen1: the buffers the firmware wants for the current settings; ENOTSUP on gen2. */
+	int(*session_requirements)(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count);
+	/* A session's message as events, in order; from the HFI worker. */
+	void(*session_events)(vcodec_inst*inst,const void*msg,size_t size,
+		void(*emit)(vcodec_inst*inst,const vcodec_event*ev));
 	/* A copied message: 0, EPROTO when malformed, EIO for a firmware system error. */
 	int(*parse_msg)(vcodec_core*core,const void*msg,size_t size);
 	/* The text of a copied debug packet, terminated in place; NULL for none. */
@@ -455,6 +523,11 @@ extern void vcodec_hfi_attach(vcodec_core*core,vcodec_inst*inst);
 extern void vcodec_hfi_detach(vcodec_core*core,vcodec_inst*inst);
 /* Close the queues for good (until a reset) and report error to the core. */
 extern void vcodec_hfi_sys_error(vcodec_core*core,int error);
+/*
+ * A session's message is malformed (review M5): from its delivery, which
+ * holds the session lock a system error takes, so it is raised right after.
+ */
+extern void vcodec_hfi_session_fault(vcodec_core*core,int error);
 /* The interrupt handler's half; it may run in interrupt context. */
 extern void vcodec_hfi_irq(vcodec_core*core);
 /* A submitter's request to look at the queues. */
