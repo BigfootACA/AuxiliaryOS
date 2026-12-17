@@ -81,6 +81,24 @@ int adreno_gen8_levels(adreno_platform*gpu,uint32_t speed,uint32_t soc){
 	return adreno_bus_table(gpu,gx,ng);
 }
 
+static void trace_arc(const char*name){
+	const void*data;
+	size_t size;
+	int error=qcom_cmd_db_read_aux_data(name,&data,&size);
+	if(error){
+		log_debug("Adreno ARC %s error=%d",name,error);
+		return;
+	}
+	if(!size||size>512U||(size&1U))return;
+	for(unsigned i=0;i<size/2U;i+=8U){
+		char line[64]={0};
+		unsigned n=0;
+		for(unsigned j=i;j<i+8U&&j<size/2U;j++)
+			n+=snprintf(line+n,sizeof(line)-n," %u",(unsigned)le16((const uint8_t*)data+2U*j));
+		log_debug("Adreno ARC %s[%u]%s",name,i,line);
+	}
+}
+
 static int speed_bin(device*dev,uint32_t*speed){
 	nvmem_cell*cell;
 	uint8_t*data;
@@ -143,6 +161,13 @@ static int resources(adreno_platform*gpu){
 		dev_dbg(gpu->dev,"GPU speed bin %#x SoC code %#x",speed,soc);
 	}
 	if((error=adreno_gen8_levels(gpu,speed,soc)))return error;
+	trace_arc("gfx.lvl");
+	trace_arc("gmxc.lvl");
+	trace_arc("mx.lvl");
+	trace_arc("cx.lvl");
+	log_debug("HFI id=3 levels=%u CN0=%#x SH0=%#x MC0=%#x ACV=%#x bw0=%#x/%#x/%#x",
+		gpu->bw_table[1],gpu->bw_table[6],gpu->bw_table[24],gpu->bw_table[25],
+		gpu->bw_table[26],gpu->bw_table[32],gpu->bw_table[33],gpu->bw_table[34]);
 	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,2U,cfg->info->firmware[ADRENO_FW_AQE]))!=0)return error;

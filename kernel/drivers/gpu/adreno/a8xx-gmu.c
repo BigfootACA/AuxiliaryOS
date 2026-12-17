@@ -19,6 +19,8 @@ int adreno_gen8_active(adreno_exec*exec,bool active){
 		if(cfg->bw_table&&cfg->bw_words>1U&&cfg->bw_table[1])vote[3]=cfg->bw_table[1]-1U;
 	}
 	int error=adreno_hfi_command(exec,30U,vote,ARRAY_SIZE(vote));
+	if(!active)log_debug("HFI id=30 ack_type=%u freq=%u bw=%u result=%d",
+		vote[1],vote[2],vote[3],error);
 	if(!error&&active)exec->active_gx=vote[2],exec->active_bw=vote[3];
 	return error;
 }
@@ -42,7 +44,20 @@ static int hfi_start(adreno_exec*exec){
 	if((error=feature(exec,9U,false))!=0)return error;
 	if((error=adreno_hfi_command(exec,14U,core,ARRAY_SIZE(core)))!=0)return error;
 	if((error=adreno_hfi_command(exec,10U,start,ARRAY_SIZE(start)))!=0)return error;
-	return adreno_gmu_active(exec,false);
+	error=adreno_gmu_active(exec,false);
+	if(error==ETIMEDOUT){
+		uint32_t status,busy;
+		if(!adreno_read(exec,AD_RSCC_STATUS,&status)&&!adreno_read(exec,AD_RSCC_BUSY,&busy))
+			log_error("GMU vote timeout RSCC status=%#x busy=%#x",status,busy);
+	}
+	/* Leave the command sequence free of table logging. */
+	log_debug("HFI id=15 words=%u gx=%u cx=%u",n,cfg->gx_count,cfg->cx_count);
+	for(unsigned i=0;i<cfg->gx_count;i++)
+		log_debug("HFI GX[%u] vote=%#x dep=%#x kHz=%u",i,
+			cfg->gx[i].vote,cfg->gx[i].dependency,cfg->gx[i].khz);
+	for(unsigned i=0;i<cfg->cx_count;i++)
+		log_debug("HFI CX[%u] vote=%#x kHz=%u",i,cfg->cx[i].vote,cfg->cx[i].khz);
+	return error;
 }
 
 static int fw_write(void*context,unsigned region,size_t offset,const void*data,size_t size){
@@ -126,6 +141,7 @@ int adreno_gen8_gmu_start(adreno_exec*exec){
 	if(!exec->sleeping){
 		uint32_t status;
 		if((error=adreno_read(exec,AD_RSCC_STATUS,&status))!=0)return error;
+		log_debug("GMU pre-boot RSCC status=%#x",status);
 		exec->sleeping=(status&cfg->info->rscc_sleep)!=0;
 	}
 	if(exec->sleeping){

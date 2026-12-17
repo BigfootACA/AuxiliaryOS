@@ -321,6 +321,8 @@ int adreno_dt_levels(of_node*node,bool gx,uint32_t speed_bin,uint32_t soc_code,
 		table=args.node;
 	}else if(gx){
 		if((error=power_bin(node,speed_bin,soc_code,&table)))return error;
+		log_debug("Adreno speed=%u soc=%u bin=%s",speed_bin,soc_code,
+			fdt_get_name(of_node_get_fdt(&table),table.node,NULL)?:"?");
 	}else{
 		int cells=of_count_u32(node,"qcom,gmu-freq-table");
 		if(cells<=0||cells%2)return EINVAL;
