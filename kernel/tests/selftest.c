@@ -32,7 +32,7 @@
 static char driver_selectors[SELFTEST_SELECTOR_MAX];
 static char memtest_argument[64];
 static bool driver_selftest_requested;
-static unsigned selftest_passed,selftest_failed;
+static unsigned selftest_passed,selftest_failed,selftest_skipped;
 static bool mm_selftest_requested;
 static bool fs_selftest_requested;
 static bool sched_selftest_requested;
@@ -306,8 +306,8 @@ static int selftest_run_one(const selftest_entry*entry){
 		return 0;
 	}
 	if((r==ENODEV&&(entry->flags&SELFTEST_ALLOW_ENODEV))||(r==ENOTSUP&&(entry->flags&SELFTEST_ALLOW_ENOTSUP))){
-		selftest_passed++;
-		log_debug("%s skipped: %s",entry->description,strerror(r));
+		selftest_skipped++;
+		log_info("SKIP: %s: %s",entry->description,strerror(r));
 		return 0;
 	}
 	selftest_failed++;
@@ -347,6 +347,7 @@ static int selftest_deferred_task(void*arg){
 			(void)selftest_run_one(entry);
 	}
 	log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
+	if(selftest_skipped)log_info("selftests skipped: %u",selftest_skipped);
 	return 0;
 }
 
@@ -372,6 +373,7 @@ static void selftest_run_requested(void){
 	bool deferred=false;
 	selftest_passed=0;
 	selftest_failed=0;
+	selftest_skipped=0;
 
 #ifndef CONFIG_FULL_SELFTEST
 #ifndef CONFIG_EFI_STORAGE_PASSTHRU_SELFTEST
@@ -403,9 +405,12 @@ static void selftest_run_requested(void){
 		if(!worker||task_start(worker)){
 			log_error("cannot start deferred selftests");
 			log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
+			if(selftest_skipped)log_info("selftests skipped: %u",selftest_skipped);
 		}
-	}else
+	}else{
 		log_info("selftest summary: %u passed, %u failed",selftest_passed,selftest_failed);
+		if(selftest_skipped)log_info("selftests skipped: %u",selftest_skipped);
+	}
 }
 
 REGISTER_PROBE_INIT(selftest_run_requested);
