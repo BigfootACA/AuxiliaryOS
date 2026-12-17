@@ -4,6 +4,7 @@
 #include<lvgl.h>
 
 #define AUX_LV_GFX2D_TASK_TYPES 32U
+#define AUX_LV_IMAGE_FLAG_IMMUTABLE LV_IMAGE_FLAGS_USER1
 
 typedef struct aux_lv_gfx2d_stats{
 	uint64_t gpu_tasks,cpu_tasks,software_tasks,unknown_tasks,gpu_ops,cpu_ops;
@@ -16,6 +17,8 @@ extern void aux_lv_gfx2d_display_attach(void*display,void*client);
 extern void aux_lv_gfx2d_display_destroy(void*display);
 extern int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out);
 extern int aux_lv_gfx2d_flush(void*display);
+extern uint32_t aux_lv_gfx2d_commit_bo(void*display);
+extern void aux_lv_gfx2d_swap_bo(void*display,bool ok);
 extern bool aux_lv_gfx2d_active(void*display);
 extern void aux_lv_gfx2d_release_image(void*display,const void*data);
 extern void aux_lv_gfx2d_set_enabled(void*display,bool enabled);

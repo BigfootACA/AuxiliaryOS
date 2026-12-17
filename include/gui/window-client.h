@@ -516,6 +516,9 @@ extern int gui_window_client_restack(
 extern int gui_window_client_damage(
 	gui_window_client*client,const gui_rect*rect,uint64_t cookie
 );
+extern int gui_window_client_damage_bo(
+	gui_window_client*client,const gui_rect*rect,uint32_t bo,uint64_t cookie
+);
 extern int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 );
@@ -653,6 +656,10 @@ extern int gui_window_client_manager_move(
 extern int gui_window_client_manager_move_deferred(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie,
 	bool defer
+);
+extern int gui_window_client_manager_move_opacity(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint8_t opacity,
+	uint64_t cookie,bool defer
 );
 extern int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,

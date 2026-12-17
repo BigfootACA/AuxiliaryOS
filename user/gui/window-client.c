@@ -1658,8 +1658,8 @@ static int gui_window_args_rect(ipcbus_writer*args,const gui_rect*rect){
 	return 0;
 }
 
-int gui_window_client_damage(
-	gui_window_client*client,const gui_rect*rect,uint64_t cookie
+int gui_window_client_damage_bo(
+	gui_window_client*client,const gui_rect*rect,uint32_t bo,uint64_t cookie
 ){
 	ipcbus_writer args;
 	int saved;
@@ -1676,6 +1676,7 @@ int gui_window_client_damage(
 		ipcbus_writer_fini(&args);
 		return -1;
 	}
+	if(bo)gui_window_arg_int(&args,"bo",(int64_t)bo);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
 	if(gui_window_call(client,"Damage",&args,NULL)==0){
 		if(gui_window_client_eink_merge_damage(client,rect)<0)return -1;
@@ -1698,6 +1699,12 @@ int gui_window_client_damage(
 	}
 	errno=saved;
 	return -1;
+}
+
+int gui_window_client_damage(
+	gui_window_client*client,const gui_rect*rect,uint64_t cookie
+){
+	return gui_window_client_damage_bo(client,rect,0,cookie);
 }
 
 typedef struct gui_window_present_result{
@@ -3019,6 +3026,19 @@ int gui_window_client_manager_move_deferred(
 	if(gui_window_manager_action(client,&args,"move",id,cookie)<0)return -1;
 	gui_window_arg_int(&args,"x",x);
 	gui_window_arg_int(&args,"y",y);
+	if(defer)gui_window_arg_bool(&args,"defer",true);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_move_opacity(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint8_t opacity,
+	uint64_t cookie,bool defer
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"move",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"x",x);
+	gui_window_arg_int(&args,"y",y);
+	gui_window_arg_int(&args,"opacity",opacity);
 	if(defer)gui_window_arg_bool(&args,"defer",true);
 	return gui_window_manager_act(client,&args);
 }

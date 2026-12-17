@@ -204,6 +204,8 @@ typedef struct aux_lv_scene_animation{
 
 static bool aux_lv_ready;
 static bool aux_lv_timers_paused;
+static struct timespec aux_lv_clock_at;
+static bool aux_lv_clock_valid;
 static aux_lv_window*aux_lv_windows;
 
 static uint64_t aux_lv_now_us(void){
@@ -298,6 +300,7 @@ int aux_lv_init(void){
 	lv_init();
 	(void)aux_lv_gfx2d_init();
 	aux_lv_timers_paused=false;
+	aux_lv_clock_valid=false;
 	aux_lv_ready=true;
 	return 0;
 }
@@ -307,6 +310,7 @@ void aux_lv_deinit(void){
 	aux_lv_fonts_deinit();
 	lv_deinit();
 	aux_lv_timers_paused=false;
+	aux_lv_clock_valid=false;
 	aux_lv_ready=false;
 }
 
@@ -462,8 +466,16 @@ flush_complete:
 	 */
 	window->needs_present=window->frame_authority&&!window->skip_flush_damage;
 	lv_display_flush_ready(display);
-	if(window->needs_present)
-		(void)gui_window_client_damage(&window->client,&damage,0);
+	if(window->needs_present){
+		uint32_t bo=!window->partial?aux_lv_gfx2d_commit_bo(display):0U;
+		if(bo){
+			int dr=gui_window_client_damage_bo(&window->client,&damage,bo,0);
+			aux_lv_gfx2d_swap_bo(display,dr==0);
+			if(dr<0)(void)gui_window_client_damage(&window->client,&damage,0);
+		}else{
+			(void)gui_window_client_damage(&window->client,&damage,0);
+		}
+	}
 	if(window->profile){
 		uint64_t end=aux_lv_now_us();
 		window->profile_flushes++,window->profile_gpu_us+=rendered-begin;
@@ -636,7 +648,9 @@ static bool aux_lv_press_should_cancel(aux_lv_window*window,bool release){
 	object=window->press_object;
 	if(!aux_lv_press_is_clickable(object))return false;
 	if(!release&&aux_lv_press_has_pressing_handler(object))return false;
+	if(!release&&window->pointer&&lv_indev_get_scroll_obj(window->pointer))return false;
 	direction=aux_lv_press_scroll_directions(window);
+	if(!release&&direction!=LV_DIR_NONE)return false;
 	if(delta_x>slop&&(direction&LV_DIR_HOR))delta_x=0;
 	if(delta_y>slop&&(direction&LV_DIR_VER))delta_y=0;
 	if(delta_x>slop||delta_y>slop)return true;
@@ -685,6 +699,7 @@ static void aux_lv_press_release(aux_lv_window*window){
 static void aux_lv_read_pointer(aux_lv_window*window);
 
 static void aux_lv_pointer_cancel(aux_lv_window*window,bool pressed){
+	lv_obj_t*cancelled=window?window->press_object:NULL;
 	aux_lv_pointer_park(window);
 	if(!window||!window->pointer)return;
 	if(!pressed){
@@ -698,6 +713,9 @@ static void aux_lv_pointer_cancel(aux_lv_window*window,bool pressed){
 	}
 	lv_indev_wait_release(window->pointer);
 	aux_lv_sync_pointer(window,false);
+	if(cancelled&&lv_obj_is_valid(cancelled)&&
+		aux_lv_press_has_pressing_handler(cancelled))
+		lv_obj_send_event(cancelled,LV_EVENT_PRESS_LOST,window->pointer);
 }
 
 static void aux_lv_pointer_read(lv_indev_t*indev,lv_indev_data_t*data){
@@ -2795,6 +2813,10 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		window->last_tick_at=start;
 		window->last_tick_valid=true;
 	}
+	if(!aux_lv_clock_valid){
+		aux_lv_clock_at=start;
+		aux_lv_clock_valid=true;
+	}
 	for(;;){
 		clock_gettime(CLOCK_MONOTONIC,&iter_at);
 		if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
@@ -2831,21 +2853,24 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;
 		else{
-			dt=aux_lv_ms_since(&window->last_tick_at,&now);
+			/* LVGL shares one global tick clock across all windows in a process. */
+			dt=aux_lv_ms_since(&aux_lv_clock_at,&now);
 			if(dt<1){
-				if(window->client.activity&&window->client.frame_pending&&timeout_ms!=0){
+				if((window->client.activity&&window->client.frame_pending&&timeout_ms!=0)||
+					lv_anim_count_running()>0){
 					dt=0;
 				}else{
 					dt=1;
-					window->last_tick_at=now;
+					aux_lv_clock_at=now;
 				}
 			}else if(dt>(int)AUX_LV_IDLE_WAIT_MS){
 				/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
 				dt=(int)AUX_LV_IDLE_WAIT_MS;
-				window->last_tick_at=now;
+				aux_lv_clock_at=now;
 			}else{
-				aux_lv_advance_tick_at(&window->last_tick_at,dt);
+				aux_lv_advance_tick_at(&aux_lv_clock_at,dt);
 			}
+			window->last_tick_at=aux_lv_clock_at;
 			if(dt>0)aux_lv_tick((uint32_t)dt);
 			aux_lv_continue_scroll(window);
 			aux_lv_continue_transients(window);
@@ -2864,15 +2889,16 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		dt=aux_lv_ms_since(&window->last_tick_at,&now);
+		dt=aux_lv_ms_since(&aux_lv_clock_at,&now);
 		if(!paused&&dt>0){
 			uint32_t elapsed=(uint32_t)dt;
 			if(elapsed>AUX_LV_IDLE_WAIT_MS){
 				elapsed=AUX_LV_IDLE_WAIT_MS;
-				window->last_tick_at=now;
+				aux_lv_clock_at=now;
 			}else{
-				aux_lv_advance_tick_at(&window->last_tick_at,dt);
+				aux_lv_advance_tick_at(&aux_lv_clock_at,dt);
 			}
+			window->last_tick_at=aux_lv_clock_at;
 			aux_lv_tick(elapsed);
 			next_timer=next_timer>elapsed?next_timer-elapsed:0;
 		}
