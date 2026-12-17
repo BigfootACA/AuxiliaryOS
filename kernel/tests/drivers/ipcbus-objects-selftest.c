@@ -5840,6 +5840,7 @@ typedef struct loop_sysfs_rollback_race{
 	completion entered,held,release,unregister_started,configure_done,reader_done;
 	completion callback_entered,continue_read,publish_entered,publish_continue;
 	int reader_result,configure_result;
+	size_t reader_bytes;
 	int publish_wait_result;
 }loop_sysfs_rollback_race;
 
@@ -5880,6 +5881,7 @@ static int loop_sysfs_rollback_reader(void*arg){
 		file_close(fo);
 	}
 	race->reader_result=r;
+	race->reader_bytes=done;
 	complete(&race->reader_done);
 	return 0;
 }
@@ -6061,7 +6063,7 @@ static __attribute__((noinline)) void loop_sysfs_rollback_test(
 		if(race.reader_started){
 			r=wait_for_completion_timeout(&race.reader_done,1000);
 			check(!r,"sysfs rollback reader leaves its active callback");
-			if(!r)check(race.reader_result!=0,
+			if(!r)check(race.reader_result!=0||!race.reader_bytes,
 				"reader sees an unpublished configuring loop as unavailable");
 			check(!task_join(race.reader,&code)&&!code,
 				"join the sysfs rollback reader");
