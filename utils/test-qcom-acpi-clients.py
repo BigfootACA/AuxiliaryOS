@@ -3,6 +3,7 @@
 """Generate and evaluate Qualcomm DSDT client devices from downstream trees; requires dtc and ACPICA tools."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,9 @@ AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
 AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
 DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
 DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
+WCN_PEACH = TOP / "tests/acpi/qcom-wcn-peach.dts"
+WCN_PEACH_GOLDEN = TOP / "tests/acpi/qcom-wcn-peach.golden"
+PEP_METHODS = ("PEPH", "PPPM", "PPRR", "CTPM", "QPMX", "BPMX", "STND", "OPMD")
 LIBFDT = ("fdt.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
 
 
@@ -42,6 +46,33 @@ def evaluate(output, path):
     if " returned object " not in header:
         raise ValueError(header)
     return aml_object(iter(line.strip() for line in body.splitlines()))
+
+
+def aml_methods(aml, names):
+    """Each named method's AML, from its MethodOp through the end of its PkgLength."""
+    methods = {}
+    for name in names:
+        found = []
+        at = aml.find(name.encode())
+        while at >= 0:
+            for size in range(1, 5):
+                start = at - 1 - size
+                if start < 0 or aml[start] != 0x14 or (aml[start + 1] >> 6) + 1 != size:
+                    continue
+                lead = aml[start + 1]
+                length = lead & 0x3f if size == 1 else lead & 0x0f
+                for i in range(1, size):
+                    length |= aml[start + 1 + i] << (4 + 8 * (i - 1))
+                found.append(aml[start:start + 1 + length])
+            at = aml.find(name.encode(), at + 1)
+        if len(found) == 1:
+            methods[name] = found[0]
+    return methods
+
+
+def method_digests(aml):
+    return {name: f"{len(body)} {hashlib.sha256(body).hexdigest()}"
+            for name, body in aml_methods(aml, PEP_METHODS).items()}
 
 
 def fdtput(dtb, *arguments):
@@ -862,6 +893,47 @@ def camss(source, output):
     return cases.run()
 
 
+def wcn_check(source, directory, dtb, golden=None, expected=None, resources=None):
+    log, dsl = generate(source, directory, dtb)
+    paths = [f"\\_SB.PEP0.{name}" for name in ("QPMX", "PPPM", "PPRR")]
+    named = [f"\\_SB.{name}" for name in expected or ()]
+    output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths + named),
+                                      "DSDT.aml"], cwd=directory, text=True, stderr=subprocess.STDOUT)
+    (directory / "evaluate.log").write_text(output)
+    problems = [f"compiler: {line}" for line in log.splitlines() if re.search(r"\b(warning|error):", line)]
+    for name, value in (expected or {}).items():
+        if (actual := evaluate(output, f"\\_SB.{name}")) != value:
+            problems.append(f"{name} is {actual!r}, expected {value!r}")
+    for device, patterns in (resources or {}).items():
+        block = device_block(dsl, device) or ""
+        problems += [f"{device} has no resource matching {pattern!r}" for pattern in patterns
+                     if not re.search(pattern, block)]
+    if golden is not None:
+        digests = method_digests((directory / "DSDT.aml").read_bytes())
+        (directory / "methods.digest").write_text("".join(f"{name} {digests.get(name)}\n" for name in PEP_METHODS))
+        problems += [f"{name} is {digests.get(name)}, golden {value}" for name, value in golden.items()
+                     if digests.get(name) != value]
+    if problems:
+        print(f"FAIL {directory.name}: " + "; ".join(problems))
+        return 1
+    print(f"PASS {directory.name}")
+    return 0
+
+
+def wcn(source, output):
+    """The WCN7860's PEP0 methods stay as they were."""
+    golden = dict(line.split(" ", 1) for line in WCN_PEACH_GOLDEN.read_text().splitlines()
+                  if line and not line.startswith("#"))
+    peach = Cases(source, output, WCN_PEACH)
+    peach.add("wcn7860-unchanged", None, golden=golden, expected={"BTH0._HID": "QCOMF18C"})
+    failed = checked = 0
+    for group in (peach,):
+        for directory, dtb, arguments, keywords in group.cases:
+            failed += wcn_check(source, directory, dtb, *arguments, **keywords)
+            checked += 1
+    return failed, checked
+
+
 def dispatch(source, output):
     directory = output / "dispatch"
     directory.mkdir(parents=True, exist_ok=True)
@@ -900,7 +972,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss):
+    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn):
         failed, run = group(source, output)
         failures += failed
         checks += run

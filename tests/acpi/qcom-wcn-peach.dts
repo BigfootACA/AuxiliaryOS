@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/include/ "qcom-wcn.dtsi"
+
+/*
+ * A WCN7860 described by the vendor binding: six input rails on the WLAN
+ * node, the RF clock and the Bluetooth enable on the Bluetooth node, which
+ * draws from the same rails.
+ */
+&apps_rsc {
+	rpmh-regulator-smpd4 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpd4";
+
+		wlan_aon: regulator-pm-v8d-s4 {
+			regulator-name = "pm_v8d_s4";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1100000>;
+		};
+	};
+
+	rpmh-regulator-smpf5 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpf5";
+
+		wlan_dig: regulator-pm-v8f-s5 {
+			regulator-name = "pm_v8f_s5";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1000000>;
+		};
+	};
+
+	rpmh-regulator-smpg3 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpg3";
+
+		wlan_rfa1: regulator-pm-v8g-s3 {
+			regulator-name = "pm_v8g_s3";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2000000>;
+		};
+	};
+
+	rpmh-regulator-smpi7 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "smpi7";
+
+		wlan_rfa2: regulator-pm-v8i-s7 {
+			regulator-name = "pm_v8i_s7";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1400000>;
+		};
+	};
+
+	rpmh-regulator-ldof2 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "ldof2";
+
+		wlan_io12: regulator-pm-v8f-l2 {
+			regulator-name = "pm_v8f_l2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+	};
+
+	rpmh-regulator-ldof3 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "ldof3";
+
+		wlan_io: regulator-pm-v8f-l3 {
+			regulator-name = "pm_v8f_l3";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+/ {
+	soc {
+		qcom,cnss-peach@b0000000 {
+			compatible = "qcom,cnss-peach";
+			reg = <0xb0000000 0x10000>;
+			reg-names = "smmu_iova_ipa";
+			supported-ids = <0x110e>;
+			qcom,wlan;
+			qcom,wlan-rc-num = <0>;
+			wlan-en-gpio = <&tlmm 16 0>;
+			qcom,bt-en-gpio = <&tlmm 3 0>;
+			qcom,sw-ctrl-gpio = <&tlmm 18 0>;
+			qcom,wlan-sw-ctrl-gpio = <&tlmm 19 0>;
+			vdd-wlan-rfa2-supply = <&wlan_rfa2>;
+			qcom,vdd-wlan-rfa2-config = <1312000 1340000 0 0 1>;
+			vdd-wlan-rfa1-supply = <&wlan_rfa1>;
+			qcom,vdd-wlan-rfa1-config = <1860000 2000000 0 0 1>;
+			vdd-wlan-dig-supply = <&wlan_dig>;
+			qcom,vdd-wlan-dig-config = <876000 1000000 0 0 1>;
+			vdd-wlan-aon-supply = <&wlan_aon>;
+			qcom,vdd-wlan-aon-config = <876000 1036000 0 0 1>;
+			vdd-wlan-io12-supply = <&wlan_io12>;
+			qcom,vdd-wlan-io12-config = <1200000 1200000 30000 0 1>;
+			vdd-wlan-io-supply = <&wlan_io>;
+			qcom,vdd-wlan-io-config = <1800000 1800000 30000 0 1>;
+		};
+
+		bt_peach {
+			compatible = "qcom,peach-bt";
+			qcom,bt-reset-gpio = <&tlmm 3 0>;
+			qcom,wl-reset-gpio = <&tlmm 16 0>;
+			qcom,bt-sw-ctrl-gpio = <&tlmm 18 0>;
+			qcom,bt-vdd-wlan-aon-supply = <&wlan_aon>;
+			qcom,bt-vdd-aon-supply = <&wlan_dig>;
+			qcom,bt-vdd12-io-supply = <&wlan_io12>;
+			qcom,bt-vdd18-aon-supply = <&wlan_io>;
+			qcom,bt-vdd-rfa1p25-supply = <&wlan_rfa2>;
+			qcom,bt-vdd-rfa1p8-supply = <&wlan_rfa1>;
+			clocks = <&rpmhcc 6>;
+			clock-names = "bt_rf_clk1";
+		};
+	};
+};

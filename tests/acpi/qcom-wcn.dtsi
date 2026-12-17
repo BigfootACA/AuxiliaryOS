@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/*
+ * A vendor tree's WCN paths: RPMh rails, the RF clock and TLMM behind the
+ * WCN node, the PCIe bridge its qcom,wlan-rc-num names, and the hsuart0 port
+ * Bluetooth sits on. The chip fixtures add the WCN and Bluetooth nodes and
+ * their supply rails.
+ */
+
+/ {
+	compatible = "qcom,sun-qrd", "qcom,sun";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	aliases {
+		hsuart0 = "/soc/geniqup@8c0000/qcom,qup_uart@898000";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0 0x17000000 0 0x10000>, <0 0x170a0000 0 0x100000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0 0 0xffffffff>;
+
+		tlmm: pinctrl@f100000 {
+			compatible = "qcom,sun-tlmm";
+			reg = <0x0f100000 0x300000>;
+			interrupts = <0 208 4>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		gpi_dma2: dma-controller@800000 {
+			compatible = "qcom,gpi-dma";
+			reg = <0x00800000 0x60000>;
+			interrupts = <0 588 4>;
+			dma-channels = <1>;
+			dma-channel-mask = <1>;
+			#dma-cells = <5>;
+		};
+
+		geniqup@8c0000 {
+			compatible = "qcom,qupv3-geni-se";
+			reg = <0x008c0000 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			qcom,qup_uart@898000 {
+				compatible = "qcom,msm-geni-serial-hs";
+				reg = <0x00898000 0x4000>;
+				reg-names = "se_phys";
+				interrupts = <0 461 4>;
+				qcom,wakeup-byte = <0xfd>;
+			};
+
+			i2c@89c000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x0089c000 0x4000>;
+				interrupts = <0 462 4>;
+				dmas = <&gpi_dma2 0 7 3 64 0>, <&gpi_dma2 1 7 3 64 0>;
+				dma-names = "tx", "rx";
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+		};
+
+		apps_rsc: rsc@17a00000 {
+			label = "apps_rsc";
+			compatible = "qcom,rpmh-rsc";
+			reg = <0x17a00000 0x10000>, <0x17a10000 0x10000>, <0x17a20000 0x10000>;
+			reg-names = "drv-0", "drv-1", "drv-2";
+			interrupts = <0 3 4>, <0 4 4>, <0 5 4>;
+			qcom,drv-id = <2>;
+
+			rpmhcc: clock-controller {
+				compatible = "qcom,sun-rpmh-clk";
+				#clock-cells = <1>;
+			};
+		};
+
+		pcie@1c00000 {
+			compatible = "qcom,pci-msm";
+			device_type = "pci";
+			reg = <0x01c00000 0x3000>, <0x40000000 0xf1d>, <0x40100000 0x100000>;
+			reg-names = "parf", "dm_core", "conf";
+			cell-index = <0>;
+			linux,pci-domain = <0>;
+			bus-range = <0 0xff>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges = <0x01000000 0 0x40200000 0x40200000 0 0x100000>,
+				 <0x02000000 0 0x40300000 0x40300000 0 0x3d00000>;
+			interrupts = <0 140 4>;
+			interrupt-names = "int_msi";
+			perst-gpio = <&tlmm 94 0>;
+
+			pcie0_rp {
+				reg = <0 0 0 0 0>;
+				#address-cells = <3>;
+				#size-cells = <2>;
+
+				wlan_pci {
+					reg = <0 0 0 0 0>;
+				};
+			};
+		};
+	};
+};
