@@ -466,8 +466,9 @@ static void owner_death_tests(bool stuck){
 			"a firmware that keeps them past its stop is a system error; the buffers stay mapped");
 		mutex_unlock(&h.core->lock);
 		flush_work(&h.core->fail_work);
-		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&h.core->state==VCODEC_CORE_FAILED,
-			"once the VPU is halted they are unmapped");
+		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&
+			(h.core->state==VCODEC_CORE_RECOVERING||h.core->state==VCODEC_CORE_ON),
+			"once the VPU is halted they are unmapped, and the core recovers");
 	}
 	CHECK(!vcodec_fakefw_get_stats(h.fw).dma_after_unmap&&!vcodec_fakefw_get_stats(h.fw).bad_unmaps,
 		"the firmware never had an unmapped buffer");

@@ -197,7 +197,8 @@ static uint32_t frame_bytes(uint32_t w,uint32_t h){
 
 static const char*harness_fourcc="NV12";
 
-static bool open_harness(harness*h,uint32_t width,uint32_t height){
+/* A session on the harness's media device, its ring mapped and its slots registered. */
+static bool new_session(harness*h,uint32_t width,uint32_t height){
 	static uint8_t reply[1024];
 	char path[64];
 	ipcbus_writer w;
@@ -205,14 +206,6 @@ static bool open_harness(harness*h,uint32_t width,uint32_t height){
 	size_t len=0,handles=0;
 	ipcbus_khandle out[1];
 	int status=0,r;
-	memset(h,0,sizeof(*h));
-	if(!(h->core=calloc(1,sizeof(*h->core))))return false;
-	h->core->soc=g->soc;
-	if(!(h->fw=vcodec_fakefw_create(h->core)))return false;
-	h->core->steps=&steps;
-	h->core->hfi.timeout_ms=300;
-	vcodec_fakefw_decoder(h->fw,WIDTH,HEIGHT,FRAME_BYTES);
-	if(vcodec_core_start(h->core)||!h->core->media)return false;
 	snprintf(path,sizeof(path),"/kernel/media/%s",h->core->media_name);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -238,12 +231,32 @@ static bool open_harness(harness*h,uint32_t width,uint32_t height){
 	return true;
 }
 
-static void close_harness(harness*h){
+static bool open_harness(harness*h,uint32_t width,uint32_t height){
+	memset(h,0,sizeof(*h));
+	if(!(h->core=calloc(1,sizeof(*h->core))))return false;
+	h->core->soc=g->soc;
+	if(!(h->fw=vcodec_fakefw_create(h->core)))return false;
+	h->core->steps=&steps;
+	h->core->hfi.timeout_ms=300;
+	vcodec_fakefw_decoder(h->fw,WIDTH,HEIGHT,FRAME_BYTES);
+	if(vcodec_core_start(h->core)||!h->core->media)return false;
+	return new_session(h,width,height);
+}
+
+/* The session closed and everything of it let go; the core and the fake firmware stay. */
+static void drop_session(harness*h){
 	if(h->session)media_session_close(h->session);
 	h->session=NULL;
 	if(h->ring)file_unref(h->ring);
+	h->ring=NULL;
 	for(unsigned i=0;i<AUX_MEDIA_SLOT_MAX;i++)if(h->slot[i])file_unref(h->slot[i]);
+	memset(h->slot,0,sizeof(h->slot));
 	if(h->mm)mm_unref(h->mm);
+	h->mm=NULL;
+}
+
+static void close_harness(harness*h){
+	drop_session(h);
 	if(h->core){
 		vcodec_core_stop(h->core);
 		vcodec_media_down(h->core);
@@ -409,8 +422,9 @@ static void owner_death_tests(bool stuck){
 			"a firmware that keeps them past its stop is a system error; the buffers stay mapped");
 		mutex_unlock(&h.core->lock);
 		flush_work(&h.core->fail_work);
-		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&h.core->state==VCODEC_CORE_FAILED,
-			"once the VPU is halted they are unmapped");
+		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&
+			(h.core->state==VCODEC_CORE_RECOVERING||h.core->state==VCODEC_CORE_ON),
+			"once the VPU is halted they are unmapped, and the core recovers");
 	}
 	CHECK(!vcodec_fakefw_get_stats(h.fw).dma_after_unmap&&!vcodec_fakefw_get_stats(h.fw).bad_unmaps,
 		"the firmware never had an unmapped buffer");
@@ -638,6 +652,38 @@ static void close_halt_tests(void){
 	close_harness(&h);
 }
 
+/* Design §8: after a watchdog the core comes back by itself; its sessions stay failed, a new one decodes. */
+static void recovery_tests(void){
+	harness h;
+	aux_media_cqe c[16];
+	uint64_t frame,dec,user;
+	const aux_media_cqe*e;
+	unsigned n;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to recover under");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_fakefw_hold(h.fw,true);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&user);
+	task_msleep(20);
+	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	flush_work(&h.core->fail_work);
+	flush_delayed_work(&h.core->recover_work);
+	CHECK(h.core->state==VCODEC_CORE_ON&&h.core->hfi.running,"the core is up again after the watchdog");
+	n+=reap(&h,c+n,ARRAY_SIZE(c)-n,n>=2?0:2-n);
+	CHECK(event(c,n,AUX_MEDIA_EVENT_ERROR)&&(e=by_user(c,n,user))&&e->result==-ESHUTDOWN,
+		"the session failed and its job ended once, with ESHUTDOWN");
+	CHECK(configure(&h)!=0,"the failed session stays failed");
+	drop_session(&h);
+	vcodec_fakefw_hold(h.fw,false);
+	if(!new_session(&h,WIDTH,HEIGHT)){CHECK(false,"a new session after the recovery");close_harness(&h);return;}
+	CHECK(!configure(&h),"a new session configures on the recovered firmware");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,7000,&dec);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,frame))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==7000,"and decodes a frame");
+	close_harness(&h);
+}
+
 extern void(*vcodec_test_halt_hook)(vcodec_core*core);
 static harness*halt_hook_harness;
 static bool halt_hook_ran;
@@ -700,6 +746,7 @@ static int vcodec_dec_selftest(void){
 		owned_halt_tests();
 		close_halt_tests();
 		halt_close_tests();
+		recovery_tests();
 		CHECK(!vcodec_test_jobs_unlocked,"every job entry was read and written under jobs_lock");
 	}
 	task_current()->files=old;

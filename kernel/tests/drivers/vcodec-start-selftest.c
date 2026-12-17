@@ -6,7 +6,9 @@
  * the doorbell writes and answers through the interrupt status register.
  * start -> VPU boot -> HFI init -> SYS_INIT -> image version -> ON, then
  * the failures: missing firmware, SYS_INIT timeout, a system error and a
- * watchdog during the start, each with exactly one WARN.
+ * watchdog during the start, each with exactly one WARN; and the recovery
+ * after a runtime system error (design §8): up again, or FAILED after the
+ * third attempt.
  */
 #define TAG "vcodec-start-test"
 #include<defines.h>
@@ -53,6 +55,9 @@ typedef struct start_fake{
 	bool running_at_quiesce;		/* review I3: the interrupt goes while the transport still runs */
 	unsigned frees;
 	bool halted_at_free;			/* r2 item 4: the queue memory goes after unload and power off */
+	unsigned failed_starts;			/* WARNs of a start that failed */
+	uint64_t recover_ms[8];			/* the delays the recovery asked for */
+	unsigned recover_asked;
 }start_fake;
 
 static const gen*g;
@@ -127,6 +132,13 @@ static void fake_quiesce(vcodec_core*c){
 }
 static void fake_unload(vcodec_core*c){(void)c;fake.unloads++;}
 static uint64_t fake_now(void){return fake.now;}
+/* The delay is recorded; the test runs the attempt itself. */
+static uint64_t fake_recover_delay(vcodec_core*c,uint64_t ms){
+	(void)c;
+	if(fake.recover_asked<ARRAY_SIZE(fake.recover_ms))fake.recover_ms[fake.recover_asked]=ms;
+	fake.recover_asked++;
+	return 3600000;
+}
 
 /* Power, queues, VPU boot and HFI are the real ones; only the PAS boot is faked. */
 static const vcodec_core_steps steps={
@@ -135,6 +147,7 @@ static const vcodec_core_steps steps={
 	.irq_quiesce=fake_quiesce,
 	.hfi_free=fake_free,
 	.now_ms=fake_now,
+	.recover_delay=fake_recover_delay,
 };
 
 static bool capture(log_level level,const char*str,size_t length,void*data){
@@ -146,6 +159,7 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 	if(strstr(str,"missing"))fake.missing++;
 	if(strstr(str,"system error"))fake.sys_error_lines++;
 	if(strstr(str,"recovered"))fake.recovered++;
+	if(strstr(str,"failed to start"))fake.failed_starts++;
 	return true;
 }
 
@@ -269,24 +283,70 @@ static void sys_error_tests(vcodec_fakefw_action action,int error,const char*wha
 	fake.now=core->retry_at_ms;
 	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.warnings==2&&fake.recovered==1,
 		"a later start brings the transport back and recovers once");
-	/* Review I2: a runtime system error takes the core down before it shows FAILED. */
+	/* Review I2: a runtime system error takes the core down before the recovery. */
 	fake.quiesces=0;
 	fake.frees=0;
 	vcodec_core_sys_error(core,EIO);
-	CHECK(core->state==VCODEC_CORE_RECOVERING||core->state==VCODEC_CORE_FAILED,"a system error while ON stops the core");
-	CHECK(vcodec_core_start(core)==EAGAIN,"no start while it goes down, nor before the backoff");
+	CHECK(core->state==VCODEC_CORE_RECOVERING,"a system error while ON stops the core");
+	CHECK(vcodec_core_start(core)==EAGAIN,"no start while it goes down");
 	flush_work(&core->fail_work);
-	CHECK(core->state==VCODEC_CORE_FAILED&&fake.warnings==3&&fake.sys_error_lines==2,
-		"then it is FAILED, with one WARN");
+	CHECK(core->state==VCODEC_CORE_RECOVERING&&fake.warnings==3&&fake.sys_error_lines==2,
+		"then it is RECOVERING, with one WARN");
 	CHECK(!core->hfi.running&&!core->powered&&fake.unloads==2&&fake.quiesces&&fake.running_at_quiesce,
 		"interrupt, transport, firmware and power all went down, the interrupt first");
 	CHECK(fake.frees==1&&fake.halted_at_free,"and the queue memory after the halt");
-	fake.now=core->retry_at_ms;
-	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.recovered==2&&core->hfi.running,
-		"the retry boots it again");
+	CHECK(vcodec_core_start(core)==EAGAIN,"no start while it recovers");
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==2&&core->hfi.running&&fake.loads==3,
+		"the recovery boots it again");
 	vcodec_core_stop(core);
 	CHECK(core->state==VCODEC_CORE_OFF&&!core->hfi.running&&!core->powered&&fake.unloads==3,
 		"and a stop (remove) leaves nothing running");
+	close_core();
+}
+
+/* Design §8: after a runtime system error the core comes back by itself, or is FAILED after three attempts. */
+static void recovery_tests(void){
+	unsigned commands;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts");
+	vcodec_core_sys_error(core,EIO);
+	flush_work(&core->fail_work);
+	CHECK(core->state==VCODEC_CORE_RECOVERING&&!core->powered&&fake.unloads==1&&fake.recover_asked==1&&fake.recover_ms[0]==10,
+		"down after the system error, the first attempt asked for in 10 ms");
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON&&core->hfi.running&&fake.loads==2&&fake.recovered==1&&fake.recover_asked==1,
+		"it is up again by itself, with one WARN");
+	CHECK(!vcodec_core_start(core)&&fake.loads==2,"a session's start finds it ON");
+	/* Every attempt fails: 10 ms, 100 ms, 1 s, then FAILED. */
+	fake.recover_asked=0;
+	vcodec_core_sys_error(core,ETIMEDOUT);
+	flush_work(&core->fail_work);
+	fake.load_error=EIO;
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_RECOVERING&&core->recover_tries==1&&fake.recover_asked==2&&fake.recover_ms[1]==100,
+		"a failed attempt tries again in 100 ms");
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_RECOVERING&&fake.recover_asked==3&&fake.recover_ms[2]==1000,"then in 1 s");
+	CHECK(!fake.failed_starts&&!core->powered&&!core->hfi.running,"silently, and down between");
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_FAILED&&core->error==EIO&&fake.recover_asked==3&&fake.failed_starts==1,
+		"the third failure is FAILED with its error, one WARN, no fourth attempt");
+	commands=vcodec_fakefw_count(fw);
+	CHECK(vcodec_core_start(core)==EAGAIN&&fake.loads==5&&vcodec_fakefw_count(fw)==commands,
+		"a session's start waits out the backoff, touching nothing");
+	fake.load_error=0;
+	fake.now=core->retry_at_ms;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&fake.recovered==2,"after it the start recovers the core");
+	/* A stop while it recovers: nothing comes back after it. */
+	vcodec_core_sys_error(core,EIO);
+	flush_work(&core->fail_work);
+	vcodec_core_stop(core);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_OFF&&!core->powered&&fake.loads==6,"a stop while it recovers cancels the recovery");
 	close_core();
 }
 
@@ -304,6 +364,7 @@ static int vcodec_start_selftest(void){
 		timeout_tests();
 		sys_error_tests(VCODEC_FAKEFW_SYS_ERROR,EIO,"a system error packet during SYS_INIT fails the start");
 		sys_error_tests(VCODEC_FAKEFW_WATCHDOG,ETIMEDOUT,"a watchdog during SYS_INIT fails the start");
+		recovery_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

@@ -382,6 +382,7 @@ typedef struct vcodec_core_steps{
 	void(*irq_quiesce)(vcodec_core*core);	/* in place of unregistering the handler */
 	void(*hfi_free)(vcodec_core*core);	/* in place of freeing the queue memory, once the VPU is halted */
 	uint64_t(*now_ms)(void);
+	uint64_t(*recover_delay)(vcodec_core*core,uint64_t ms);	/* sees a recovery attempt's delay, returns the one used */
 }vcodec_core_steps;
 
 /* Aggregate clock and bandwidth vote of all sessions (power.c). */
@@ -443,6 +444,8 @@ struct vcodec_core{
 	uint32_t backoff_ms;
 	bool live;			/* started: power, firmware, transport and interrupt are up */
 	work_struct fail_work;		/* a runtime system error takes the core down here */
+	delayed_work recover_work;	/* then brings it up again (design §8) */
+	unsigned recover_tries;		/* attempts that failed since the system error (core->lock) */
 	unsigned sys_errors;
 	char fw_version[128];
 	vcodec_fw_caps fw_caps;
