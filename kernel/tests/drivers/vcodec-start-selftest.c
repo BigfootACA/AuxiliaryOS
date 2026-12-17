@@ -57,6 +57,7 @@ typedef struct start_fake{
 	bool halted_at_free;			/* r2 item 4: the queue memory goes after unload and power off */
 	unsigned failed_starts;			/* WARNs of a start that failed */
 	uint64_t recover_ms[8];			/* the delays the recovery asked for */
+	unsigned sfr_lines;			/* system error lines that carried the SFR text, cut at 128 bytes */
 	unsigned recover_asked;
 }start_fake;
 
@@ -150,14 +151,26 @@ static const vcodec_core_steps steps={
 	.recover_delay=fake_recover_delay,
 };
 
+/* The reason the SFR tests wrote, masked: the short one whole, or the long one cut at 128 bytes. */
+static bool sfr_line(const char*str,size_t length){
+	const char*sfr=strstr(str,"; SFR: "),*end=str+length;
+	size_t n;
+	if(!sfr)return false;
+	sfr+=7;
+	if(end-sfr>=22&&!strncmp(sfr,"VPU fault at fw.c:42.\"",22))return true;
+	for(n=0;sfr+n<end&&sfr[n]=='x';n++);
+	return n==128&&(sfr+n==end||sfr[n]!='x');
+}
+
 static bool capture(log_level level,const char*str,size_t length,void*data){
-	(void)length;(void)data;
+	(void)data;
 	if(!strstr(str,DEVICE_ID))return true;
 	if(level==LOG_INFO&&strstr(str,"ready"))fake.ready++;
 	if(level!=LOG_WARNING)return true;
 	fake.warnings++;
 	if(strstr(str,"missing"))fake.missing++;
 	if(strstr(str,"system error"))fake.sys_error_lines++;
+	if(sfr_line(str,length))fake.sfr_lines++;
 	if(strstr(str,"recovered"))fake.recovered++;
 	if(strstr(str,"failed to start"))fake.failed_starts++;
 	return true;
@@ -350,6 +363,33 @@ static void recovery_tests(void){
 	close_core();
 }
 
+/* Design §8: the system error line carries the start of the firmware's SFR text. */
+static void sfr_tests(void){
+	char*text;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	if(vcodec_core_start(core)||!core->sfr_mem){
+		CHECK(false,"the core starts with an SFR");
+		close_core();
+		return;
+	}
+	text=(char*)core->sfr_mem+sizeof(uint32_t);
+	strcpy(text,"VPU fault at fw.c:42\x01\"");
+	vcodec_core_sys_error(core,EIO);
+	flush_work(&core->fail_work);
+	CHECK(fake.sys_error_lines==1&&fake.sfr_lines==1,"the WARN names the firmware's reason, control bytes masked");
+	flush_delayed_work(&core->recover_work);
+	text=(char*)core->sfr_mem+sizeof(uint32_t);
+	memset(text,'x',300);
+	text[300]=0;
+	vcodec_core_sys_error(core,EIO);
+	flush_work(&core->fail_work);
+	CHECK(fake.sys_error_lines==2&&fake.sfr_lines==2,"a long reason is cut at 128 bytes");
+	close_core();
+}
+
 static int vcodec_start_selftest(void){
 	log_backend*backend;
 	passed=failed=0;
@@ -365,6 +405,7 @@ static int vcodec_start_selftest(void){
 		sys_error_tests(VCODEC_FAKEFW_SYS_ERROR,EIO,"a system error packet during SYS_INIT fails the start");
 		sys_error_tests(VCODEC_FAKEFW_WATCHDOG,ETIMEDOUT,"a watchdog during SYS_INIT fails the start");
 		recovery_tests();
+		sfr_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

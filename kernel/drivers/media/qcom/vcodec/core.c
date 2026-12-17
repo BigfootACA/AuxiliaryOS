@@ -149,8 +149,30 @@ void vcodec_core_fail(vcodec_core*core,int error){
 	else dev_warn(core->dev,"%s video codec failed to start with firmware %s: %s",core->soc->name,firmware_name(core),strerror(error));
 }
 
+/* The SFR bytes a system error line carries (design §8): the start of the firmware's own reason. */
+#define SFR_LOG_BYTES 128U
+
+/* The text after the SFR's size word, up to its NUL, printable bytes only; empty without one. */
+static void sfr_text(vcodec_core*core,char*out,size_t cap){
+	const volatile uint8_t*text;
+	size_t n=0;
+	if(core->sfr_mem){
+		text=(const volatile uint8_t*)core->sfr_mem+sizeof(uint32_t);
+		for(;n+1<cap&&n<SFR_LOG_BYTES;n++){
+			uint8_t c=text[n];
+			if(!c)break;
+			out[n]=c>=0x20&&c<0x7f?(char)c:'.';
+		}
+	}
+	out[n]=0;
+}
+
+/* Before the teardown: the SFR goes with the queue memory. */
 static void sys_error_line(vcodec_core*core,int error){
-	if(core->dev)dev_warn(core->dev,"firmware system error %d: video codec stopped",error);
+	char sfr[SFR_LOG_BYTES+1];
+	if(!core->dev)return;
+	sfr_text(core,sfr,sizeof(sfr));
+	dev_warn(core->dev,"firmware system error %d: video codec stopped%s%s",error,sfr[0]?"; SFR: ":"",sfr);
 }
 
 /* The transport takes the interrupt once it runs; before, a powered VPU only has it cleared. */

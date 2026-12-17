@@ -809,6 +809,8 @@ static const vcodec_vpu_ops fake_vpu={
 	.prepare_collapse=fake_prepare_collapse,
 };
 
+#define FAKE_SFR_BYTES 4096U
+
 vcodec_fakefw*vcodec_fakefw_create(vcodec_core*core){
 	vcodec_fakefw*fw;
 	bool gen1=core&&core->soc&&core->soc->hfi==VCODEC_HFI_GEN1;
@@ -816,7 +818,8 @@ vcodec_fakefw*vcodec_fakefw_create(vcodec_core*core){
 	size_t size=vcodec_queue_mem_size(layout);
 	if(!core||!core->soc||core->queue_mem)return NULL;
 	if(!(fw=calloc(1,sizeof(*fw))))return NULL;
-	if(!(core->queue_mem=calloc(1,size))){
+	/* The queues, then an SFR as the real memory has one (design §8). */
+	if(!(core->queue_mem=calloc(1,size+FAKE_SFR_BYTES))){
 		free(fw);
 		return NULL;
 	}
@@ -830,6 +833,9 @@ vcodec_fakefw*vcodec_fakefw_create(vcodec_core*core){
 	core->map=&fw->map_ops;
 	core->queue_size=size;
 	core->queue_iova=0x40000000U;
+	core->sfr_mem=(uint8_t*)core->queue_mem+size;
+	core->sfr_iova=core->queue_iova+size;
+	vcodec_sfr_init(core->sfr_mem);
 	core->hfi.layout=layout;
 	core->vpu=&fake_vpu;
 	core->vpu_data=fw;
@@ -843,7 +849,7 @@ void vcodec_fakefw_destroy(vcodec_fakefw*fw){
 	core=fw->core;
 	vcodec_hfi_deinit(core);
 	free(core->queue_mem);
-	core->queue_mem=NULL;
+	core->queue_mem=core->sfr_mem=NULL;
 	core->vpu=NULL;
 	core->vpu_data=NULL;
 	core->map=NULL;
