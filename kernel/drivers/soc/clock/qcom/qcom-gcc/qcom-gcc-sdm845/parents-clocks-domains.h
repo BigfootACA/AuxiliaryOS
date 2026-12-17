@@ -379,9 +379,9 @@ static const qcom_gcc_clock_desc sdm845_clocks[202]={
 	[159]={"gcc_usb3_sec_phy_pipe_clk",QCOM_CLK_BRANCH,0,0U,0x10054U,0x1U,0x0U,0x0U,0x0U,0U,0U,0U,3U,0U,2U,0U,0U,0U,185U,0U},
 	[160]={"gcc_usb3_sec_phy_com_aux_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x10050U,0x1U,0x10050U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,184U,1U},
 	[161]={"gcc_usb_phy_cfg_ahb2phy_clk",QCOM_CLK_BRANCH,0,0U,0x6a004U,0x1U,0x6a004U,0x6a004U,0x0U,0U,0U,0U,0U,1U,2U,0U,0U,0U,185U,0U},
-	[162]={"gcc_video_ahb_clk",QCOM_CLK_BRANCH,0,0U,0xb004U,0x1U,0xb004U,0xb004U,0x0U,0U,0U,0U,0U,1U,2U,0U,0U,0U,188U,0U},
+	[162]={"gcc_video_ahb_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0xb004U,0x1U,0xb004U,0xb004U,0x0U,0U,0U,0U,0U,1U,2U,0U,0U,0U,188U,0U},
 	[163]={"gcc_video_axi_clk",QCOM_CLK_BRANCH,0,0U,0xb01cU,0x1U,0xb01cU,0x0U,0x0U,0U,0U,0U,128U,0U,2U,0U,0U,0U,188U,0U},
-	[164]={"gcc_video_xo_clk",QCOM_CLK_BRANCH,0,0U,0xb028U,0x1U,0xb028U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,188U,0U},
+	[164]={"gcc_video_xo_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0xb028U,0x1U,0xb028U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,188U,0U},
 	[165]={"gpll0",QCOM_CLK_PLL,QCOM_CLK_PLL_FIXED,0U,0x0U,0x1U,0x0U,0x0U,0x52000U,1U,16U,0U,0U,0U,0U,0U,0U,0U,194U,1U},
 	[166]={"gpll0_out_even",QCOM_CLK_PLL_POSTDIV,0,0U,0xcU,0x0U,0x0U,0x0U,0x0U,8U,4U,0U,0U,0U,0U,0U,0U,4U,195U,1U},
 	[168]={"gcc_gpu_iref_clk",QCOM_CLK_BRANCH,0,0U,0x8c010U,0x1U,0x8c010U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,35U,0U},
@@ -465,6 +465,6 @@ static const uint16_t sdm845_gdsc_resets[]={
 };
 static const qcom_gcc_profile sdm845_profile={"qcom,gcc-sdm845",sdm845_clocks,202U,sdm845_parents,211U,sdm845_rates,ARRAY_SIZE(sdm845_rates),
 	sdm845_dividers,ARRAY_SIZE(sdm845_dividers),sdm845_resets,26U,sdm845_gdscs,13U,sdm845_gdsc_cxcs,0U,sdm845_gdsc_resets,0U,
-	NULL,0U,sdm845_inits,2U,1U,false};
+	NULL,0U,sdm845_inits,ARRAY_SIZE(sdm845_inits),1U,false};
 
 #endif

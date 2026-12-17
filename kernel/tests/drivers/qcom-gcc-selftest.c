@@ -2111,6 +2111,55 @@ done:
 	return failed?EIO:0;
 }
 
+/*
+ * gcc_video_ahb_clk and gcc_video_xo_clk feed VIDEO_CC: Linux gcc-sdm845.c
+ * marks them CLK_IS_CRITICAL, and without them the venus GDSC does not
+ * power up. They are switched on at probe and never switched off.
+ */
+static int qcom_gcc_sdm845_critical_selftest(void){
+	static const struct{const char*name;uint32_t reg;}critical[]={
+		{"gcc_video_ahb_clk",0xb004U},{"gcc_video_xo_clk",0xb028U},
+	};
+	const qcom_gcc_profile*profile=qcom_gcc_find_compatible_profile(&qcom_gcc_sdm845_profiles,"qcom,gcc-sdm845-v2");
+	const size_t size=0x72000U;
+	uint32_t*regs=calloc(1,size);
+	qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=size};
+	qcom_gcc_data data={.profile=profile,.banks=&bank,.num_banks=1};
+	unsigned passed=0,failed=0;
+	#define check(cond,message)do{\
+		if(cond){passed++;log_debug("pass: %s",message);}\
+		else{failed++;log_error("FAIL: %s",message);}\
+	}while(0)
+	check(profile&&!strcmp(profile->compatible,"qcom,gcc-sdm845"),"resolve the vendor SDM845 GCC profile");
+	if(!profile||!regs){
+		check(regs!=NULL,"allocate the SDM845 GCC register model");
+		goto done;
+	}
+	check(!qcom_gcc_initialize(&data),"run the SDM845 GCC probe initialization");
+	for(unsigned i=0;i<ARRAY_SIZE(critical);i++){
+		const qcom_gcc_clock_desc*desc=NULL;
+		for(unsigned id=0;id<profile->num_clocks;id++)
+			if(profile->clocks[id].name&&!strcmp(profile->clocks[id].name,critical[i].name))desc=&profile->clocks[id];
+		check(desc&&desc->reg==critical[i].reg&&(desc->flags&QCOM_CLK_NO_DISABLE),"keep a video GCC clock critical");
+		check(regs[critical[i].reg/sizeof(uint32_t)]&1U,"switch a critical video GCC clock on at probe");
+		if(desc){
+			qcom_gcc_clock clock={.owner=&data,.desc=desc};
+			clk_hw hw={.name=desc->name,.private=&clock,.ops=qcom_clock_ops(desc->type)};
+			if(hw.ops&&hw.ops->disable)hw.ops->disable(&hw);
+			check(regs[critical[i].reg/sizeof(uint32_t)]&1U,"leave a critical video GCC clock on when released");
+		}
+	}
+	for(unsigned id=0;id<profile->num_clocks;id++)
+		if(profile->clocks[id].name&&!strcmp(profile->clocks[id].name,"gcc_video_axi_clk"))
+			check(!(profile->clocks[id].flags&QCOM_CLK_NO_DISABLE)&&!(regs[0xb01cU/sizeof(uint32_t)]&1U),
+				"leave gcc_video_axi_clk to its consumer");
+done:
+	log_info("=== Qualcomm SDM845 critical GCC clock self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	free(regs);
+	return failed?EIO:0;
+}
+
 static int qcom_gcc_selftest(void){
 	if(!qcom_gcc_gdsc_handoff_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
@@ -2119,11 +2168,12 @@ static int qcom_gcc_selftest(void){
 	int park=qcom_gcc_shared_park_selftest();
 	int handoff=qcom_gcc_handoff_selftest();
 	int rcg=qcom_gcc_rcg_audit_test();
+	int sdm845_critical=qcom_gcc_sdm845_critical_selftest();
 	if(park)
 		return park;
 	if(handoff)
 		return handoff;
-	return sdm660?sdm660:dispcc?dispcc:sm8650?sm8650:rcg;
+	return sdm660?sdm660:dispcc?dispcc:sm8650?sm8650:rcg?rcg:sdm845_critical;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_selftest,SELFTEST_DEFAULT);

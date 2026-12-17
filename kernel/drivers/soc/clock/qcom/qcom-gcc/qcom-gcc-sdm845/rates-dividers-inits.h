@@ -331,8 +331,11 @@ static const qcom_gcc_divider sdm845_dividers[]={
 	{3U,4U},
 	{7U,8U},
 };
+/* gcc_video_ahb_clk and gcc_video_xo_clk stay on, as CLK_IS_CRITICAL in Linux. */
 static const qcom_gcc_reg_init sdm845_inits[]={
 	{0U,0x9ffcU,0x3U,0x3U},
 	{0U,0x71028U,0x3U,0x3U},
+	{0U,0xb004U,0x1U,0x1U},
+	{0U,0xb028U,0x1U,0x1U},
 };
 #endif
