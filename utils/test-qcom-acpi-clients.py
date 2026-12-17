@@ -993,6 +993,10 @@ def wcn(source, output):
     """QPMX powers the WCN from the vendor WLAN node, and the WCN7860's tables stay as they were."""
     cases = Cases(source, output, WCN_KIWI)
     cases.add("wcn7850-qpmx", None, rails=KIWI_RAILS)
+    cases.add("wcn7850-bluetooth", None, expected={"BTH0._HID": "QCOMF18C"},
+              resources={"BTH0": (r'UartSerialBusV2 \(0x0001C200,(?s:.*?)"\\\\_SB_\.UR15"',
+                                  r'GpioIo \((?s:.*?)"\\\\_SB\.PM01",(?s:.*?)0x0010\s*\}',
+                                  r'Name \(_DEP, Package \(0x03\)(?s:.*?)\\_SB\.PM01\s*\}\)')})
 
     def voltages(dtb):
         fdtput(dtb, "-t", "u", WCN_KIWI_NODE, "qcom,vdd-wlan-dig-config", "904000", "1000000", "0", "0", "1")

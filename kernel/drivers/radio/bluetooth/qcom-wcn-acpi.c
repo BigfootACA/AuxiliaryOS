@@ -133,7 +133,9 @@ const driver_acpi_ops qcom_bluetooth_acpi={
 
 static of_match qcom_bluetooth_matches[]={
 	{"qcom,wcn7850-bt",NULL},{"qcom,wcn7860-bt",NULL},
-	{"qcom,peach-bt",NULL},{NULL,NULL},
+	{"qcom,peach-bt",NULL},
+	/* The WCN7850 vendor binding names the Bluetooth half by its chip. */
+	{"qcom,kiwi",NULL},{NULL,NULL},
 };
 
 ACPI_DRIVER_HOST(qcom_bluetooth_acpi,qcom_bluetooth_matches,true);
