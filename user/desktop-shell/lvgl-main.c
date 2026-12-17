@@ -465,9 +465,17 @@ typedef struct shell_state{
 	 */
 	bool shade_overlay;
 	bool shade_overlay_shown;
+	aux_lv_window*shade_scrim_window;
 	aux_lv_window*shade_window;
 	lv_obj_t*shade_panel;
 	lv_obj_t*shade_home;
+	int32_t shade_window_x;
+	uint8_t shade_scrim_opa;
+	bool launch_origin_valid;
+	int32_t launch_origin_x;
+	int32_t launch_origin_y;
+	uint32_t launch_origin_w;
+	uint32_t launch_origin_h;
 	aux_lv_window*fps_window;
 	lv_obj_t*fps_pill;
 	lv_obj_t*fps_label;
@@ -4702,6 +4710,14 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	/* A phone keeps one of each: an application already open comes back to the front. */
 	if(!fullscreen&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
 		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
+		if(shell_main.launch_origin_valid){
+			(void)gui_wm_client_set_launch_origin(
+				shell_main.wm_path,shell_main.launch_origin_x,
+				shell_main.launch_origin_y,shell_main.launch_origin_w,
+				shell_main.launch_origin_h,false
+			);
+			shell_main.launch_origin_valid=false;
+		}
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
 	}
@@ -4857,6 +4873,12 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		shell_now_ms()+SHELL_TASKBAR_PENDING_TIMEOUT_MS
 	);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+		if(shell_main.launch_origin_valid)
+			(void)gui_wm_client_set_launch_origin(
+				shell_main.wm_path,shell_main.launch_origin_x,
+				shell_main.launch_origin_y,shell_main.launch_origin_w,
+				shell_main.launch_origin_h,true
+			);
 		/* The search that found it is done with the keyboard; an app that types asks again. */
 		(void)gui_wm_client_ime_hide(shell_main.wm_path,0);
 		for(size_t index=0;index<shell_main.apps.count;index++)
@@ -4960,7 +4982,25 @@ static void shell_poll_kiosk(shell_state*state){
 	free(windows);
 }
 
+static void shell_capture_launch_origin(shell_state*state,lv_obj_t*target){
+	lv_obj_t*tile;
+	lv_area_t area;
+	if(!state)return;
+	state->launch_origin_valid=false;
+	if(!target||state->ui_mode!=SHELL_MODE_MOBILE)return;
+	tile=lv_obj_get_child(target,0)?:target;
+	lv_obj_get_coords(tile,&area);
+	if(area.x2>area.x1&&area.y2>area.y1){
+		state->launch_origin_valid=true;
+		state->launch_origin_x=area.x1;
+		state->launch_origin_y=area.y1;
+		state->launch_origin_w=(uint32_t)(area.x2-area.x1+1);
+		state->launch_origin_h=(uint32_t)(area.y2-area.y1+1);
+	}
+}
+
 static void shell_launch(lv_event_t*event){
+	shell_capture_launch_origin(&shell_main,lv_event_get_current_target(event));
 	shell_start_app(lv_event_get_user_data(event));
 }
 
@@ -5241,6 +5281,26 @@ static void shell_pause_overlay_input(aux_lv_window*window){
 	}
 }
 
+static void shell_resume_overlay_input(aux_lv_window*window){
+	lv_obj_t*screen;
+	lv_display_t*display;
+	lv_indev_t*indev;
+	lv_timer_t*timer;
+	if(!window)return;
+	screen=(lv_obj_t*)aux_lv_window_screen(window);
+	if(!screen)return;
+	display=lv_obj_get_display(screen);
+	if(!display)return;
+	indev=lv_indev_get_next(NULL);
+	while(indev){
+		if(lv_indev_get_display(indev)==display){
+			timer=lv_indev_get_read_timer(indev);
+			if(timer)lv_timer_resume(timer);
+		}
+		indev=lv_indev_get_next(indev);
+	}
+}
+
 static int shell_publish_launcher_accessibility(shell_state*state);
 static int shell_set_launcher_visible(shell_state*state,bool visible);
 static void shell_ensure_desktop_launcher(shell_state*state);
@@ -5435,6 +5495,7 @@ static int shell_set_overlay_visible(aux_lv_window*window,bool visible){
 	if(!client)return -1;
 	if(visible){
 		aux_lv_window_set_refresh(window,true);
+		shell_resume_overlay_input(window);
 		shell_raise_overlay_window(window);
 	}
 	for(tries=0;tries<32U;tries++){
@@ -7205,47 +7266,85 @@ static void shell_shade_scrim_clicked(lv_event_t*event){
 	if(state)shell_set_shade_open(state,false);
 }
 
-static void shell_shade_window_click(lv_event_t*event){
-	if(shell_main.shade_dragging)return;
-	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
-	shell_shade_close_pending=true;
-}
-
-/*
- * The panel follows a finger pushing its grab strip up. The strip sits near the
- * screen's top edge, so a short push is enough: let go past one, or tap the
- * strip, and it closes; short of that it springs back. Closing waits like a
- * tap on the dim, since it may destroy this window.
- */
-static void shell_shade_grab_event(lv_event_t*event){
+static void shell_shade_window_drag(lv_event_t*event){
 	static bool moved;
-	static int32_t last_y,last_dy;
+	static int32_t start_shade_y,press_screen_y,last_screen_y,last_dy;
 	lv_event_code_t code=lv_event_get_code(event);
 	lv_indev_t*indev=lv_indev_active();
-	int32_t top=(int32_t)shell_main.status_h,y;
+	lv_obj_t*target=lv_event_get_target(event);
+	lv_obj_t*current=lv_event_get_current_target(event);
+	int32_t top=(int32_t)shell_main.status_h,screen_y,y;
+	bool is_scrim=lv_event_get_user_data(event)!=NULL;
 	lv_point_t point;
 	if(!shell_main.mobile_shade||!shell_main.shade_open)return;
+	if(target!=current)return;
 	if(code==LV_EVENT_PRESSED&&indev){
 		shell_cancel_animation(shell_main.mobile_shade);
 		lv_indev_get_point(indev,&point);
-		shell_main.shade_press_y=point.y;
-		last_y=point.y;
+		start_shade_y=shell_main.shade_overlay?shell_main.shade_y:
+			lv_obj_get_y(shell_main.mobile_shade);
+		press_screen_y=is_scrim?point.y:point.y+start_shade_y;
+		last_screen_y=press_screen_y;
 		last_dy=0;
 		moved=false;
 	}else if(code==LV_EVENT_PRESSING&&indev){
-		int32_t screen_y;
 		lv_indev_get_point(indev,&point);
-		screen_y=shell_main.shade_overlay?point.y+(shell_main.shade_y-top):point.y;
-		if(screen_y!=last_y)last_dy=screen_y-last_y;
-		last_y=screen_y;
-		y=top+screen_y-shell_main.shade_press_y;
+		screen_y=is_scrim?point.y:point.y+shell_main.shade_y;
+		if(screen_y!=last_screen_y)last_dy=screen_y-last_screen_y;
+		last_screen_y=screen_y;
+		y=start_shade_y+(screen_y-press_screen_y);
+		if(y>top)y=top;
+		if(press_screen_y-screen_y>(int32_t)shell_prefs_scale(8U,shell_main.prefs.dpi)||
+			screen_y-press_screen_y>(int32_t)shell_prefs_scale(8U,shell_main.prefs.dpi))
+			moved=true;
+		if(moved)shell_shade_apply_progress(&shell_main,y);
+	}else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
+		int32_t cur_y=shell_main.shade_overlay?shell_main.shade_y:
+			lv_obj_get_y(shell_main.mobile_shade);
+		if(!moved||last_dy<-3||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
+			shell_shade_close_pending=true;
+			return;
+		}
+		shell_shade_animate_to(&shell_main,top,false);
+	}
+}
+
+/*
+ * The panel follows a finger pushing its grab strip up. Pushing past a short
+ * distance, flicking up, or tapping the strip closes it; short of that it
+ * springs back cleanly.
+ */
+static void shell_shade_grab_event(lv_event_t*event){
+	static bool moved;
+	static int32_t start_shade_y,press_screen_y,last_screen_y,last_dy;
+	lv_event_code_t code=lv_event_get_code(event);
+	lv_indev_t*indev=lv_indev_active();
+	int32_t top=(int32_t)shell_main.status_h,screen_y,y;
+	lv_point_t point;
+	if(!shell_main.mobile_shade||!shell_main.shade_open)return;
+	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
+	if(code==LV_EVENT_PRESSED&&indev){
+		shell_cancel_animation(shell_main.mobile_shade);
+		lv_indev_get_point(indev,&point);
+		start_shade_y=shell_main.shade_overlay?shell_main.shade_y:
+			lv_obj_get_y(shell_main.mobile_shade);
+		press_screen_y=shell_main.shade_overlay?point.y+start_shade_y:point.y;
+		last_screen_y=press_screen_y;
+		last_dy=0;
+		moved=false;
+	}else if(code==LV_EVENT_PRESSING&&indev){
+		lv_indev_get_point(indev,&point);
+		screen_y=shell_main.shade_overlay?point.y+shell_main.shade_y:point.y;
+		if(screen_y!=last_screen_y)last_dy=screen_y-last_screen_y;
+		last_screen_y=screen_y;
+		y=start_shade_y+(screen_y-press_screen_y);
 		if(y>top)y=top;
 		if(top-y>(int32_t)shell_prefs_scale(8U,shell_main.prefs.dpi))moved=true;
 		shell_shade_apply_progress(&shell_main,y);
 	}else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
 		int32_t cur_y=shell_main.shade_overlay?shell_main.shade_y:
 			lv_obj_get_y(shell_main.mobile_shade);
-		if(last_dy<-4||top-cur_y>(int32_t)shell_prefs_scale(32U,shell_main.prefs.dpi)){
+		if(last_dy<-3||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
 			shell_shade_close_pending=true;
 			return;
 		}
@@ -7271,11 +7370,30 @@ static void shell_shade_gesture(lv_event_t*event){
  * is made on the first opening and only hidden after.
  */
 static int shell_create_shade_window(shell_state*state){
-	struct aux_lv_window_create options={
+	uint32_t dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT;
+	uint32_t panel_w=MIN(state->width,shell_prefs_scale(SHELL_MOBILE_SHADE_MAX_WIDTH,dpi));
+	uint32_t panel_h=state->shade_limit>0?(uint32_t)state->shade_limit:state->height;
+	struct aux_lv_window_create scrim_opts={
 		.output=state->output,
 		.width=state->width,
 		.height=state->height,
-		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
+		.dpi=dpi,
+		.title=SHELL_SHADE_TITLE,
+		.role=WINDOW_ROLE_SHELL,
+		.decorated=false,
+		.disable_keypad=true,
+		.disable_cursor=true,
+		.transparent=false,
+		.partial_flush=false,
+		.eink_policy=state->eink_mode,
+		.disable_animations=true,
+		.start_hidden=true,
+	};
+	struct aux_lv_window_create options={
+		.output=state->output,
+		.width=panel_w?:1U,
+		.height=panel_h?:1U,
+		.dpi=dpi,
 		.title=SHELL_SHADE_TITLE,
 		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
@@ -7288,40 +7406,60 @@ static int shell_create_shade_window(shell_state*state){
 		.activity=state->watch_mode,
 		.start_hidden=true,
 	};
-	lv_obj_t*screen;
-	if(!(state->shade_window=aux_lv_window_create(&options)))return -1;
+	lv_obj_t*screen,*scrim_screen;
+	state->shade_window_x=(int32_t)((state->width>panel_w?(state->width-panel_w):0U)/2U);
+	state->shade_scrim_opa=0U;
+	if(!(state->shade_scrim_window=aux_lv_window_create(&scrim_opts)))return -1;
+	if(shell_apply_eink_policy(state->shade_scrim_window,state->eink_mode)<0){
+		shell_destroy_shade_window(state);
+		return -1;
+	}
+	if(!(scrim_screen=(lv_obj_t*)aux_lv_window_screen(state->shade_scrim_window))){
+		shell_destroy_shade_window(state);
+		errno=ENODEV;
+		return -1;
+	}
+	lv_obj_set_style_bg_color(scrim_screen,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(scrim_screen,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(scrim_screen,0,0);
+	lv_obj_set_style_pad_all(scrim_screen,0,0);
+	shell_harden_chrome(scrim_screen);
+	lv_obj_add_flag(scrim_screen,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(scrim_screen,shell_shade_window_drag,LV_EVENT_ALL,(void*)1);
+	lv_refr_now(lv_obj_get_display(scrim_screen));
+	(void)aux_lv_window_present(state->shade_scrim_window);
+	(void)gui_window_client_set_opacity(
+		aux_lv_window_client(state->shade_scrim_window),0U,++shell_restack_cookie
+	);
+	if(!(state->shade_window=aux_lv_window_create(&options))){
+		shell_destroy_shade_window(state);
+		return -1;
+	}
 	if(shell_apply_eink_policy(state->shade_window,state->eink_mode)<0){
 		shell_destroy_shade_window(state);
 		return -1;
 	}
 	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window))){
-		aux_lv_window_destroy(state->shade_window);
-		state->shade_window=NULL;
+		shell_destroy_shade_window(state);
 		errno=ENODEV;
 		return -1;
 	}
 	shell_apply_display_theme(state,screen);
-	/*
-	 * Setting a theme on a display with no objects yet styles its first screen,
-	 * which is the bottom layer, as an opaque screen: clear it again, or it
-	 * hides the application behind the dim.
-	 */
+	/* Keep shade_window clear around the rounded panel so shade_scrim_window owns the dim. */
 	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0);
-	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
 	shell_harden_chrome(screen);
 	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(screen,shell_shade_window_click,LV_EVENT_CLICKED,NULL);
+	lv_obj_add_event_cb(screen,shell_shade_window_drag,LV_EVENT_ALL,NULL);
 	state->shade_panel=shell_create_shade_panel(state,screen);
 	if(state->shade_panel){
 		lv_obj_t*saved_shade=state->mobile_shade;
 		state->mobile_shade=state->shade_panel;
 		lv_obj_clear_flag(state->shade_panel,LV_OBJ_FLAG_HIDDEN);
 		shell_refresh_shade(state);
-		lv_obj_set_y(state->shade_panel,(int32_t)state->status_h);
-		lv_obj_set_style_bg_opa(screen,SHELL_SHADE_SCRIM_OPA,0);
+		lv_obj_set_y(state->shade_panel,0);
 		lv_refr_now(lv_obj_get_display(screen));
 		(void)aux_lv_window_present(state->shade_window);
 		state->mobile_shade=saved_shade;
@@ -7331,16 +7469,28 @@ static int shell_create_shade_window(shell_state*state){
 
 static void shell_set_shade_overlay_show(shell_state*state,bool overlay,bool show_now){
 	if(overlay==state->shade_overlay){
-		if(overlay&&show_now&&state->shade_window)
-			(void)shell_set_overlay_visible(state->shade_window,true);
+		if(overlay&&show_now){
+			if(state->shade_scrim_window)
+				(void)shell_set_overlay_visible(state->shade_scrim_window,true);
+			if(state->shade_window)
+				(void)shell_set_overlay_visible(state->shade_window,true);
+		}
 		return;
 	}
 	if(!overlay){
 		state->shade_overlay=false;
+		state->shade_scrim_opa=0U;
 		if(state->shade_home)state->mobile_shade=state->shade_home;
 		state->shade_home=NULL;
 		if(state->shade_overlay_shown)(void)shell_set_overlay_visible(state->shade_window,false);
 		state->shade_overlay_shown=false;
+		if(state->shade_window)(void)shell_set_overlay_visible(state->shade_window,false);
+		if(state->shade_scrim_window){
+			(void)gui_window_client_set_opacity(
+				aux_lv_window_client(state->shade_scrim_window),0U,++shell_restack_cookie
+			);
+			(void)shell_set_overlay_visible(state->shade_scrim_window,false);
+		}
 		if(state->shade_scrim&&state->shade_open)
 			lv_obj_clear_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
 		return;
@@ -7355,9 +7505,16 @@ static void shell_set_shade_overlay_show(shell_state*state,bool overlay,bool sho
 	if(show_now){
 		int32_t closed_y=shell_shade_closed_y(state);
 		state->shade_y=closed_y;
+		state->shade_scrim_opa=0U;
+		if(state->shade_scrim_window){
+			(void)gui_window_client_set_opacity(
+				aux_lv_window_client(state->shade_scrim_window),0U,++shell_restack_cookie
+			);
+			(void)shell_set_overlay_visible(state->shade_scrim_window,true);
+		}
 		(void)gui_window_client_move(
-			aux_lv_window_client(state->shade_window),0,
-			closed_y-(int32_t)state->status_h,++shell_restack_cookie
+			aux_lv_window_client(state->shade_window),state->shade_window_x,
+			closed_y,++shell_restack_cookie
 		);
 		(void)shell_set_overlay_visible(state->shade_window,true);
 	}
@@ -7371,10 +7528,13 @@ static void shell_set_shade_overlay(shell_state*state,bool overlay){
 static void shell_destroy_shade_window(shell_state*state){
 	shell_close_shade_immediate(state);
 	if(state->shade_window)aux_lv_window_destroy(state->shade_window);
+	if(state->shade_scrim_window)aux_lv_window_destroy(state->shade_scrim_window);
 	state->shade_window=NULL;
+	state->shade_scrim_window=NULL;
 	state->shade_panel=NULL;
 	state->shade_prewarmed=false;
 	state->shade_signature_valid=false;
+	state->shade_scrim_opa=0U;
 }
 
 static void shell_shade_set_progress(shell_state*state,int32_t value,bool settled){
@@ -7727,7 +7887,7 @@ static int32_t shell_shade_closed_y(const shell_state*state){
 }
 
 static void shell_shade_apply_progress(shell_state*state,int32_t y){
-	int32_t top,bottom;
+	int32_t top,bottom,span;
 	lv_opa_t opa;
 	if(!state||!state->mobile_shade)return;
 	top=(int32_t)state->status_h;
@@ -7735,15 +7895,23 @@ static void shell_shade_apply_progress(shell_state*state,int32_t y){
 	if(y>top)y=top;
 	if(y<bottom)y=bottom;
 	state->shade_y=y;
+	span=top-bottom;
+	opa=span>0?(lv_opa_t)(((int64_t)(y-bottom)*SHELL_SHADE_SCRIM_OPA)/span):0;
 	if(state->shade_overlay&&state->shade_window){
-		int32_t win_y=y-top;
 		gui_window_client*client=aux_lv_window_client(state->shade_window);
-		if(client)(void)gui_window_client_move(client,0,win_y,++shell_restack_cookie);
+		if(state->shade_scrim_window&&opa!=state->shade_scrim_opa){
+			state->shade_scrim_opa=opa;
+			(void)gui_window_client_set_opacity(
+				aux_lv_window_client(state->shade_scrim_window),
+				opa,++shell_restack_cookie
+			);
+		}
+		if(client)(void)gui_window_client_move(
+			client,state->shade_window_x,y,++shell_restack_cookie
+		);
 		return;
 	}
 	lv_obj_set_y(state->mobile_shade,y);
-	/* Keep the full-screen dim static while sliding so only the shade panel redraws. */
-	opa=y>bottom?SHELL_SHADE_SCRIM_OPA:LV_OPA_TRANSP;
 	if(state->shade_scrim){
 		bool hidden=lv_obj_has_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
 		if(opa>0){
@@ -7860,12 +8028,8 @@ static void shell_set_shade_open(shell_state*state,bool open){
 		if(state->shade_overlay&&state->shade_window){
 			lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window);
 			lv_display_t*disp=screen?lv_obj_get_display(screen):NULL;
-			if(lv_obj_get_y(state->mobile_shade)!=(int32_t)state->status_h){
-				lv_obj_set_y(state->mobile_shade,(int32_t)state->status_h);
-				shade_dirty=true;
-			}
-			if(screen&&lv_obj_get_style_bg_opa(screen,0)!=SHELL_SHADE_SCRIM_OPA){
-				lv_obj_set_style_bg_opa(screen,SHELL_SHADE_SCRIM_OPA,0);
+			if(lv_obj_get_y(state->mobile_shade)!=0){
+				lv_obj_set_y(state->mobile_shade,0);
 				shade_dirty=true;
 			}
 			if(shade_dirty&&disp){
@@ -7874,18 +8038,24 @@ static void shell_set_shade_open(shell_state*state,bool open){
 			}
 		}
 		panel_h=shell_shade_panel_height(state);
-		closed_y=(int32_t)state->status_h-panel_h;
+		closed_y=-panel_h;
 		start_y=(was_visible&&prev_y>closed_y)?prev_y:closed_y;
 		if(state->shade_overlay&&!had_overlay&&shell_motion_enabled(state)&&
 			start_y<(int32_t)state->status_h){
 			int32_t first_step=((int32_t)state->status_h-start_y)/12;
 			if(first_step<1)first_step=1;
 			shell_shade_apply_progress(state,start_y+first_step);
+			if(state->shade_scrim_window)
+				(void)shell_set_overlay_visible(state->shade_scrim_window,true);
 			(void)shell_set_overlay_visible(state->shade_window,true);
 		}else{
 			shell_shade_apply_progress(state,start_y);
-			if(state->shade_overlay&&!had_overlay&&state->shade_window)
-				(void)shell_set_overlay_visible(state->shade_window,true);
+			if(state->shade_overlay&&!had_overlay){
+				if(state->shade_scrim_window)
+					(void)shell_set_overlay_visible(state->shade_scrim_window,true);
+				if(state->shade_window)
+					(void)shell_set_overlay_visible(state->shade_window,true);
+			}
 		}
 		shell_shade_animate_to(state,(int32_t)state->status_h,false);
 	}else{
@@ -8135,23 +8305,6 @@ static bool shell_refresh_shade(shell_state*state){
 	state->shade_clear=NULL;
 	state->shade_session=NULL;
 	shell_clear_children(state->mobile_shade);
-	/* The grab strip across the top: the bar marks where the panel is pushed back up. */
-	grab=lv_obj_create(state->mobile_shade);
-	lv_obj_set_size(grab,LV_PCT(100),(int32_t)shell_prefs_scale(20U,dpi));
-	lv_obj_set_style_bg_opa(grab,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(grab,0,0);
-	lv_obj_set_style_pad_all(grab,0,0);
-	shell_harden_chrome(grab);
-	lv_obj_add_flag(grab,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(grab,shell_shade_grab_event,LV_EVENT_ALL,NULL);
-	handle=lv_obj_create(grab);
-	lv_obj_set_size(handle,(int32_t)shell_prefs_scale(36U,dpi),(int32_t)shell_prefs_scale(4U,dpi));
-	lv_obj_set_style_bg_color(handle,state->theme.muted,0);
-	lv_obj_set_style_radius(handle,LV_RADIUS_CIRCLE,0);
-	lv_obj_set_style_border_width(handle,0,0);
-	lv_obj_set_style_pad_all(handle,0,0);
-	lv_obj_clear_flag(handle,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_center(handle);
 	row=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(row,LV_PCT(100));
 	lv_obj_set_height(row,LV_SIZE_CONTENT);
@@ -8372,6 +8525,25 @@ static bool shell_refresh_shade(shell_state*state){
 		lv_label_set_text(empty,_("No notifications"));
 		lv_obj_set_style_text_color(empty,state->theme.muted,0);
 	}
+	lv_obj_add_flag(list,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(list,shell_shade_grab_event,LV_EVENT_ALL,NULL);
+	/* Bottom drag handle so a thumb can smoothly pull the shade back up from its lower edge. */
+	grab=lv_obj_create(state->mobile_shade);
+	handle=lv_obj_create(grab);
+	lv_obj_set_size(grab,LV_PCT(100),(int32_t)shell_prefs_scale(28U,dpi));
+	lv_obj_set_style_bg_opa(grab,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(grab,0,0);
+	lv_obj_set_style_pad_all(grab,0,0);
+	shell_harden_chrome(grab);
+	lv_obj_add_flag(grab,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(grab,shell_shade_grab_event,LV_EVENT_ALL,NULL);
+	lv_obj_set_size(handle,(int32_t)shell_prefs_scale(44U,dpi),(int32_t)shell_prefs_scale(4U,dpi));
+	lv_obj_set_style_bg_color(handle,state->theme.muted,0);
+	lv_obj_set_style_radius(handle,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_border_width(handle,0,0);
+	lv_obj_set_style_pad_all(handle,0,0);
+	lv_obj_clear_flag(handle,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_center(handle);
 	/* Its height follows the content; the slide in and out goes by what it is now. */
 	lv_obj_update_layout(state->mobile_shade);
 	state->shade_height=lv_obj_get_height(state->mobile_shade)?:1;
@@ -8422,12 +8594,8 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 				if(shell_main.shade_overlay&&shell_main.shade_window){
 					lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(shell_main.shade_window);
 					lv_display_t*disp=screen?lv_obj_get_display(screen):NULL;
-					if(lv_obj_get_y(shell_main.mobile_shade)!=(int32_t)shell_main.status_h){
-						lv_obj_set_y(shell_main.mobile_shade,(int32_t)shell_main.status_h);
-						shade_dirty=true;
-					}
-					if(screen&&lv_obj_get_style_bg_opa(screen,0)!=SHELL_SHADE_SCRIM_OPA){
-						lv_obj_set_style_bg_opa(screen,SHELL_SHADE_SCRIM_OPA,0);
+					if(lv_obj_get_y(shell_main.mobile_shade)!=0){
+						lv_obj_set_y(shell_main.mobile_shade,0);
 						shade_dirty=true;
 					}
 					if(shade_dirty&&disp){
@@ -8440,8 +8608,7 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 		if(shell_main.shade_drag_moved){
 			int32_t panel_h=shell_shade_panel_height(&shell_main);
 			int32_t base=shell_main.shade_open?
-				(int32_t)shell_main.status_h:
-				(int32_t)shell_main.status_h-panel_h;
+				(int32_t)shell_main.status_h:-panel_h;
 			shell_shade_apply_progress(&shell_main,base+delta);
 		}
 		return;
@@ -8454,7 +8621,7 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 				lv_obj_get_y(shell_main.mobile_shade);
 			int32_t top=(int32_t)shell_main.status_h;
 			int32_t panel_h=shell_shade_panel_height(&shell_main);
-			int32_t bottom=top-panel_h;
+			int32_t bottom=-panel_h;
 			int32_t pull_min=(int32_t)shell_prefs_scale(96U,shell_main.prefs.dpi);
 			int32_t quarter=panel_h/4;
 			int32_t open_thresh=bottom+(quarter<pull_min?quarter:pull_min);
@@ -9295,12 +9462,9 @@ static void shell_build_mobile_tasks(shell_state*state){
 		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	shell_clear_children(state->mobile_workspace);
 	state->mobile_dock=NULL;
-	/* Opaque dark backdrop avoids redrawing wallpaper + full-screen alpha every frame. */
-	lv_obj_set_style_bg_color(
-		state->mobile_workspace,
-		lv_color_mix(lv_color_black(),state->theme.background,LV_OPA_60),0
-	);
-	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
+	/* Translucent dark scrim keeps the wallpaper visible behind recents cards. */
+	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_50,0);
 	shell_mobile_mru_update(state,windows,count);
 	grid=lv_obj_create(state->mobile_workspace);
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
@@ -9587,23 +9751,50 @@ static void shell_abort_launch(shell_state*state,const char*reason){
 		shell_go_home(state);
 }
 
+static void shell_anim_launch_expand(void*object,int32_t value){
+	lv_obj_t*overlay=object;
+	int32_t ws_w,ws_h,ox,oy,ow,oh,r0,x,y,w,h,r;
+	if(!overlay||overlay!=shell_main.launch_overlay)return;
+	ws_w=(int32_t)shell_main.width;
+	ws_h=(int32_t)(shell_main.height>shell_main.status_h+shell_main.nav_h?
+		shell_main.height-shell_main.status_h-shell_main.nav_h:shell_main.height);
+	ox=shell_main.launch_origin_x;
+	oy=shell_main.launch_origin_y-(int32_t)shell_main.status_h;
+	ow=(int32_t)shell_main.launch_origin_w;
+	oh=(int32_t)shell_main.launch_origin_h;
+	r0=(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS,shell_main.prefs.dpi);
+	x=ox+(int32_t)(((int64_t)(0-ox)*value)/1024);
+	y=oy+(int32_t)(((int64_t)(0-oy)*value)/1024);
+	w=ow+(int32_t)(((int64_t)(ws_w-ow)*value)/1024);
+	h=oh+(int32_t)(((int64_t)(ws_h-oh)*value)/1024);
+	r=r0-(int32_t)(((int64_t)r0*value)/1024);
+	if(w<1)w=1;
+	if(h<1)h=1;
+	if(r<0)r=0;
+	lv_obj_set_pos(overlay,x,y);
+	lv_obj_set_size(overlay,w,h);
+	lv_obj_set_style_radius(overlay,r,0);
+}
+
 static void shell_show_launch_overlay(shell_state*state){
 	lv_obj_t*icon,*title;
+	int32_t ws_w,ws_h;
 	if(!state||!state->mobile_workspace||!state->launch_waiting||
 		!state->launch_program[0])return;
 	shell_hide_launch_overlay(state);
 	state->launch_overlay=lv_obj_create(state->mobile_workspace);
 	if(!state->launch_overlay)return;
 	shell_track_owned_object(state,state->launch_overlay);
-	lv_obj_set_size(
-		state->launch_overlay,(int32_t)state->width,(int32_t)(state->height-
-			state->status_h-state->nav_h)
-	);
-	lv_obj_align(state->launch_overlay,LV_ALIGN_TOP_LEFT,0,0);
+	ws_w=(int32_t)state->width;
+	ws_h=(int32_t)(state->height>state->status_h+state->nav_h?
+		state->height-state->status_h-state->nav_h:state->height);
+	lv_obj_set_size(state->launch_overlay,ws_w,ws_h);
+	lv_obj_set_pos(state->launch_overlay,0,0);
 	lv_obj_set_style_bg_color(state->launch_overlay,state->theme.surface,0);
 	lv_obj_set_style_bg_opa(state->launch_overlay,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(state->launch_overlay,0,0);
 	lv_obj_set_style_radius(state->launch_overlay,0,0);
+	lv_obj_set_style_clip_corner(state->launch_overlay,true,0);
 	lv_obj_set_style_pad_all(state->launch_overlay,0,0);
 	lv_obj_set_flex_flow(state->launch_overlay,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(
@@ -9616,23 +9807,36 @@ static void shell_show_launch_overlay(shell_state*state){
 		shell_prefs_scale(64U,state->prefs.dpi)
 	);
 	state->launch_overlay_icon=icon;
-	title=lv_label_create(state->launch_overlay);
-	aux_lv_label_setup_ttf(title,aux_lv_font_normal(),0,state->active_title[0]?
-		state->active_title:_("Launching application"));
-	lv_obj_set_style_text_color(title,state->theme.foreground,0);
-	lv_obj_set_style_pad_top(title,(int32_t)shell_prefs_scale(16U,state->prefs.dpi),0);
-	state->launch_overlay_title=title;
-	/* Keep the launch surface opaque from frame 0 so the screen never flashes empty wallpaper. */
+	state->launch_overlay_title=NULL;
 	lv_obj_set_style_opa(state->launch_overlay,LV_OPA_COVER,0);
-	if(shell_motion_enabled(state)){
-		int32_t slide_y=(int32_t)shell_prefs_scale(28U,state->prefs.dpi);
-		if(icon){
-			lv_obj_set_style_translate_y(icon,slide_y,0);
-			shell_start_animation(state,icon,shell_anim_translate_y,slide_y,0,180U);
-		}
-		if(title){
-			lv_obj_set_style_translate_y(title,slide_y,0);
-			shell_start_animation(state,title,shell_anim_translate_y,slide_y,0,180U);
+	if(shell_motion_enabled(state)&&state->launch_origin_valid&&
+		state->launch_origin_w&&state->launch_origin_h){
+		lv_anim_t anim;
+		shell_anim_launch_expand(state->launch_overlay,128);
+		lv_anim_init(&anim);
+		lv_anim_set_var(&anim,state->launch_overlay);
+		lv_anim_set_exec_cb(&anim,shell_anim_launch_expand);
+		lv_anim_set_values(&anim,128,1024);
+		lv_anim_set_duration(&anim,200U);
+		lv_anim_set_path_cb(&anim,shell_anim_path_quad_out);
+		lv_anim_start(&anim);
+	}else{
+		title=lv_label_create(state->launch_overlay);
+		aux_lv_label_setup_ttf(title,aux_lv_font_normal(),0,state->active_title[0]?
+			state->active_title:_("Launching application"));
+		lv_obj_set_style_text_color(title,state->theme.foreground,0);
+		lv_obj_set_style_pad_top(title,(int32_t)shell_prefs_scale(16U,state->prefs.dpi),0);
+		state->launch_overlay_title=title;
+		if(shell_motion_enabled(state)){
+			int32_t slide_y=(int32_t)shell_prefs_scale(28U,state->prefs.dpi);
+			if(icon){
+				lv_obj_set_style_translate_y(icon,slide_y,0);
+				shell_start_animation(state,icon,shell_anim_translate_y,slide_y,0,180U);
+			}
+			if(title){
+				lv_obj_set_style_translate_y(title,slide_y,0);
+				shell_start_animation(state,title,shell_anim_translate_y,slide_y,0,180U);
+			}
 		}
 	}
 }
@@ -9650,12 +9854,15 @@ static lv_color_t shell_mobile_overlay_color(const shell_state*state){
  */
 static void shell_refresh_mobile_nav(shell_state*state){
 	bool solid=state->mobile_view==SHELL_MOBILE_APP;
+	bool recents=state->mobile_view==SHELL_MOBILE_TASKS;
 	lv_color_t ink=solid?state->theme.foreground:shell_mobile_overlay_color(state);
+	lv_color_t bar_bg=recents?lv_color_black():state->theme.surface;
+	lv_opa_t bar_opa=solid?LV_OPA_COVER:(recents?LV_OPA_50:LV_OPA_TRANSP);
 	lv_obj_t*bars[]={state->mobile_status,state->mobile_nav};
 	for(size_t bar=0;bar<ARRAY_SIZE(bars);bar++){
 		if(!bars[bar])continue;
-		lv_obj_set_style_bg_color(bars[bar],state->theme.surface,0);
-		lv_obj_set_style_bg_opa(bars[bar],solid?LV_OPA_COVER:LV_OPA_TRANSP,0);
+		lv_obj_set_style_bg_color(bars[bar],bar_bg,0);
+		lv_obj_set_style_bg_opa(bars[bar],bar_opa,0);
 	}
 	if(state->clock_label)lv_obj_set_style_text_color(state->clock_label,ink,0);
 	if(state->status_icons)lv_obj_set_style_text_color(state->status_icons,ink,0);
@@ -12241,7 +12448,8 @@ static int shell_dispatch(shell_state*state){
 	else if(state->handheld_overlay_window&&
 		state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE)
 		target=state->handheld_overlay_window;
-	else if(state->shade_overlay&&state->shade_window)target=state->shade_window;
+	else if(state->shade_overlay&&state->shade_window&&!state->shade_dragging)
+		target=state->shade_window;
 	count=shell_poll_inputs_to(state,target);
 	if(count>0)state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,shell_now_ms()
@@ -12264,7 +12472,10 @@ static int shell_dispatch(shell_state*state){
 	result=aux_lv_window_poll(state->window,0);
 	if(result<0&&errno==EINTR)return 0;
 	if(result<0)return result;
-	if(state->shade_overlay&&state->shade_window)(void)shell_dispatch_launcher(state->shade_window);
+	if(state->shade_overlay&&state->shade_scrim_window)
+		(void)shell_dispatch_launcher(state->shade_scrim_window);
+	if(state->shade_overlay&&state->shade_window)
+		(void)shell_dispatch_launcher(state->shade_window);
 	if(shell_shade_close_pending){
 		shell_shade_close_pending=false;
 		shell_set_shade_open(state,false);
@@ -12574,6 +12785,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			state->window,state->ime.visible?state->ime.window:NULL,
 			state->launcher_open?state->launcher_window:NULL,
 			state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE?state->handheld_overlay_window:NULL,
+			state->shade_overlay?state->shade_scrim_window:NULL,
 			state->shade_overlay?state->shade_window:NULL,
 		};
 		for(size_t i=0;i<sizeof(windows)/sizeof(windows[0]);i++){
