@@ -45,6 +45,19 @@ struct display_frame_listener{
 extern int display_frame_interval_ns(uint32_t rate_millihz,uint64_t*out);
 extern int display_frame_delay_ms(uint32_t rate_millihz,bool hardware,uint64_t*out);
 
+typedef struct display_frame_stats{
+	uint64_t frames_total;
+	uint64_t window_frames;
+	uint64_t window_ns;
+	uint64_t last_frame_ns;
+	uint64_t avg_frame_ns;
+	uint64_t max_frame_ns;
+	uint64_t jank_frames;
+	uint32_t fps_millihz;
+	uint32_t target_rate_millihz;
+	uint64_t timestamp_ns;
+}display_frame_stats;
+
 /* Callers hold output lifetime; listeners outlive successful unlisten. */
 extern int display_frame_listen(device*dev,display_frame_listener*listener);
 extern void display_frame_unlisten(display_frame_listener*listener);
@@ -52,6 +65,7 @@ extern int display_frame_request(display_frame_listener*listener,uint64_t genera
 	uint64_t cookie,uint64_t earliest_ns);
 extern void display_frame_cancel(display_frame_listener*listener,uint64_t cookie);
 extern int display_frame_get(device*dev,display_frame_state*state);
+extern int display_frame_stats_get(device*dev,display_frame_stats*stats);
 /* Publish the output-specific panel/backlight power state without touching scanout. */
 extern int display_frame_power_set(device*dev,bool on);
 /* Notify present clients that the active output rate changed at a safe boundary. */

@@ -4,9 +4,14 @@
 
 #include<kernel/interaction/display/display-frame.h>
 
+#define DISPLAY_FRAME_STATS_SAMPLES 128U
+
 struct display_frame_clock{
 	spinlock lock;
 	display_frame_state state;
+	uint64_t done_times[DISPLAY_FRAME_STATS_SAMPLES];
+	unsigned done_head;
+	unsigned done_samples;
 	display_frame_listener*listeners;
 	work_struct work;
 	delayed_work fallback;

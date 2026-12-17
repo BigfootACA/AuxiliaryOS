@@ -49,6 +49,7 @@ struct frame_bus{
 	ipcbus_kproperty*state_property;
 	/* Clockwise output rotation in degrees, watched for layout changes. */
 	ipcbus_kproperty*rotation_property;
+	ipcbus_kproperty*stats_property;
 	frame_bus_property*properties;
 	frame_present_method*present_methods;
 };
@@ -206,6 +207,29 @@ static int frame_bus_state_write(ipcbus_writer*w,
 	ipcbus_write_array_end(w);
 	ipcbus_write_map_end(w);
 	free(modes);
+	return 0;
+}
+
+static int frame_bus_stats_write(ipcbus_writer*w,
+	const ipcbus_kread*read,void*private){
+	frame_bus*output=private;
+	display_frame_stats stats;
+	(void)read;
+	int r=display_frame_stats_get(output->dev,&stats);
+	if(r)return r;
+	ipcbus_write_map_begin(w);
+	frame_bus_number(w,"frames_total",stats.frames_total);
+	frame_bus_number(w,"window_frames",stats.window_frames);
+	frame_bus_number(w,"window_ms",stats.window_ns/1000000ULL);
+	frame_bus_number(w,"fps_millihz",stats.fps_millihz);
+	frame_bus_number(w,"fps_x10",(stats.fps_millihz+50U)/100U);
+	frame_bus_number(w,"target_rate",stats.target_rate_millihz);
+	frame_bus_number(w,"last_frame_us",stats.last_frame_ns/1000ULL);
+	frame_bus_number(w,"avg_frame_us",stats.avg_frame_ns/1000ULL);
+	frame_bus_number(w,"max_frame_us",stats.max_frame_ns/1000ULL);
+	frame_bus_number(w,"jank_frames",stats.jank_frames);
+	frame_bus_number(w,"timestamp_ns",frame_bus_time(stats.timestamp_ns));
+	ipcbus_write_map_end(w);
 	return 0;
 }
 
@@ -563,6 +587,7 @@ static void frame_bus_release(frame_bus*output){
 	ipcbus_kmethod_destroy(output->rate);
 	ipcbus_kproperty_destroy(output->state_property);
 	ipcbus_kproperty_destroy(output->rotation_property);
+	ipcbus_kproperty_destroy(output->stats_property);
 	while(output->properties){
 		frame_bus_property*property=output->properties;
 		output->properties=property->next;
@@ -623,6 +648,8 @@ static int frame_bus_add(device*dev){
 	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"State",IPCBUS_PROP_READONLY,0444,
 		NULL,frame_bus_state_write,output,&output->state_property);
 	if(!r)r=frame_bus_rotation_publish(output);
+	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"FrameStats",IPCBUS_PROP_READONLY,0444,
+		NULL,frame_bus_stats_write,output,&output->stats_property);
 #define PROPERTY(_name,_key) do{if(!r)r=frame_bus_property_add(output,_name,_key);}while(0)
 	PROPERTY("Generation","generation");
 	PROPERTY("CurrentMode","current_mode");

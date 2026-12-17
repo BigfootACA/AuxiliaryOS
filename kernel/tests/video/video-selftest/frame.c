@@ -733,6 +733,25 @@ void test_display_frame_bus(void){
 	flush_work(&f->display.display.frame_clock->work);
 	check(!display_frame_get(&f->dev,&ceiling_state)&&ceiling_state.error==ERANGE,
 		"frame source rollback after UINT64_MAX is rejected");
+	{
+		display_frame_stats stats;
+		uint64_t now=display_frame_now_ns();
+		uint64_t base=now>200000000ULL?now-200000000ULL:1000000ULL;
+		uintn_t sflags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+		f->display.display.frame_clock->done_head=0;
+		f->display.display.frame_clock->done_samples=0;
+		f->display.display.frame_clock->state.rate_millihz=60000;
+		spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,sflags);
+		check(!display_frame_stats_get(&f->dev,&stats)&&stats.fps_millihz==0&&!stats.window_frames,
+			"frame stats reports 0 FPS when idle");
+		for(unsigned i=0;i<10;i++)
+			display_frame_done(&f->dev,base+(uint64_t)i*16666667ULL,0);
+		display_frame_done(&f->dev,base+9ULL*16666667ULL+40000000ULL,0);
+		check(!display_frame_stats_get(&f->dev,&stats)&&stats.window_frames==11&&
+			stats.fps_millihz>=40000&&stats.fps_millihz<=65000&&
+			stats.max_frame_ns>=39000000ULL&&stats.jank_frames==1,
+			"frame stats tracks rolling FPS, max frame time, and jank count");
+	}
 	frame_test_irq_delivery(f,conn);
 out:
 	ipcbus_ksub_destroy(subscription);

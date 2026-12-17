@@ -253,6 +253,93 @@ int display_frame_get(device*dev,display_frame_state*state){
 	return state->connected?0:ENODEV;
 }
 
+int display_frame_stats_get(device*dev,display_frame_stats*stats){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	uint64_t samples[DISPLAY_FRAME_STATS_SAMPLES];
+	uint64_t now,window_ns=1000000000ULL,cutoff,jank_threshold_ns=25000000ULL;
+	uint64_t frames_total,prev_ts=0,first_in=0,last_in=0,sum_delta=0;
+	uint64_t last_frame_ns=0,max_frame_ns=0,jank_frames=0,in_window=0,intervals=0;
+	uint32_t target_rate;
+	unsigned head,count;
+	bool connected;
+	if(!stats)return EINVAL;
+	memzero(stats,sizeof(*stats));
+	if(!clock)return ENODEV;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	connected=clock->state.connected;
+	frames_total=clock->state.done_count;
+	target_rate=clock->state.rate_millihz;
+	head=clock->done_head;
+	count=clock->done_samples;
+	if(count)memcpy(samples,clock->done_times,sizeof(samples));
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	if(!connected)return ENODEV;
+	now=display_frame_now_ns();
+	cutoff=now>window_ns?now-window_ns:0;
+	if(target_rate){
+		uint64_t interval_ns=0;
+		if(!display_frame_interval_ns(target_rate,&interval_ns)&&interval_ns)
+			jank_threshold_ns=interval_ns+(interval_ns/2ULL);
+	}
+	unsigned start=(head+DISPLAY_FRAME_STATS_SAMPLES-count)%DISPLAY_FRAME_STATS_SAMPLES;
+	for(unsigned i=0;i<count;i++){
+		uint64_t ts=samples[(start+i)%DISPLAY_FRAME_STATS_SAMPLES];
+		if(ts>now)continue;
+		if(ts<cutoff){
+			prev_ts=ts;
+			continue;
+		}
+		if(!in_window)first_in=ts;
+		last_in=ts;
+		in_window++;
+		if(prev_ts&&ts>prev_ts){
+			uint64_t delta=ts-prev_ts;
+			if(delta<=window_ns){
+				last_frame_ns=delta;
+				sum_delta+=delta;
+				intervals++;
+				if(delta>max_frame_ns)max_frame_ns=delta;
+				if(delta>jank_threshold_ns)jank_frames++;
+			}
+		}
+		prev_ts=ts;
+	}
+	uint32_t fps_millihz=0;
+	if(in_window>=2){
+		uint64_t idle_ns=now>last_in?now-last_in:0;
+		uint64_t span_ns;
+		uint64_t num_frames;
+		if(idle_ns<=250000000ULL&&last_in>first_in){
+			span_ns=last_in-first_in;
+			num_frames=in_window-1ULL;
+		}else{
+			span_ns=now>first_in?now-first_in:window_ns;
+			if(span_ns<window_ns)span_ns=window_ns;
+			num_frames=in_window;
+		}
+		if(span_ns){
+			uint64_t fps=(num_frames*1000000000000ULL)/span_ns;
+			fps_millihz=fps>UINT32_MAX?UINT32_MAX:(uint32_t)fps;
+		}
+	}else if(in_window==1){
+		fps_millihz=1000U;
+	}
+	*stats=(display_frame_stats){
+		.frames_total=frames_total,
+		.window_frames=in_window,
+		.window_ns=window_ns,
+		.last_frame_ns=last_frame_ns,
+		.avg_frame_ns=intervals?sum_delta/intervals:0,
+		.max_frame_ns=max_frame_ns,
+		.jank_frames=jank_frames,
+		.fps_millihz=fps_millihz,
+		.target_rate_millihz=target_rate,
+		.timestamp_ns=now,
+	};
+	return 0;
+}
+
 int display_frame_power_set(device*dev,bool on){
 	display_device*display=display_from_device(dev);
 	struct display_frame_clock*clock=display?display->frame_clock:NULL;
@@ -380,7 +467,13 @@ void display_frame_done(device*dev,uint64_t timestamp_ns,int error){
 	if(!clock->stopping){
 		if(error)frame_cancel_pending(clock);
 		clock->state.error=error;
-		if(!error)clock->state.done_count++,clock->state.done_ns=timestamp_ns;
+		if(!error){
+			clock->state.done_count++;
+			clock->state.done_ns=timestamp_ns;
+			clock->done_times[clock->done_head]=timestamp_ns;
+			clock->done_head=(clock->done_head+1U)%DISPLAY_FRAME_STATS_SAMPLES;
+			if(clock->done_samples<DISPLAY_FRAME_STATS_SAMPLES)clock->done_samples++;
+		}
 		frame_advance(clock);
 		if(clock->listeners)queue_work(system_wq,&clock->work);
 	}
