@@ -42,5 +42,23 @@ safety recovery. `aborts` counts attempts that never entered idle.
 `idle_ms` accumulates time from idle entry through thaw. There is a
 retry delay after each attempt.
 
-Device power states, firmware suspend and clock accounting are unchanged.
-The backend does not advertise eligibility from a device tree label alone.
+Before the freeze, drivers that implement both `suspend` and `resume`
+quiesce their devices, consumers and children before their suppliers and
+parents; after the thaw they resume in the reverse order. A device whose
+running consumer or child has no callbacks is skipped and stays up. A
+refusal or failure aborts the attempt with `last_reason=device`, the
+callback's errno and `last_device` naming the device; the devices already
+suspended resume first. A resume error, in that rollback or after idle,
+stops autosleep and names the device in `last_device`;
+`device_resume_errors` and `device_skipped` count the last attempt. The
+`Transitions` event carries the same `device`. See
+`include/kernel/core/device-pm.h` for the driver rules.
+
+A machine transition waits for a running attempt, its device phase
+included: kexec and EFI ExitBootServices give up with EBUSY after 10 s, a
+suspend request through reboot fails with EBUSY, and other reboot modes log
+the device still in its callback and proceed. In that case reboot notifiers
+run while devices may still be suspended or inside a callback.
+
+Firmware suspend and clock accounting are unchanged. The backend does not
+advertise eligibility from a device tree label alone.

@@ -3,7 +3,9 @@
 #define TAG "suspend"
 #include<errno.h>
 #include<limits.h>
+#include<string.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/device-pm.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
@@ -19,6 +21,8 @@
 #define SAFETY_MS 30000U
 #define RETRY_MS 500U
 #define MAX_RETRY_MS 8000U
+#define DEVICE_PHASE_MS 5000U
+#define TRANSITION_MS 10000U
 
 static wait_queue suspend_wait=wait_queue_initiator("suspend");
 static suspend_status status;
@@ -29,6 +33,7 @@ static uint64_t retry_at;
 static unsigned retry_ms=RETRY_MS;
 static unsigned inhibitors;
 static enum suspend_reason interrupted;
+static uint64_t transition_ms=TRANSITION_MS;
 
 REGISTER_EARLY_CMDLINE(s2idle_backend){
 	.key="s2idle_backend",
@@ -52,6 +57,18 @@ unsigned suspend_test_inhibitors(void){
 	value=inhibitors;
 	spinlock_unlock_irqrestore(&wake_lock,flags);
 	return value;
+}
+
+void suspend_test_transition_ms(uint64_t ms){
+	__atomic_store_n(&transition_ms,ms?:TRANSITION_MS,__ATOMIC_RELEASE);
+}
+
+void suspend_test_retry_reset(void){
+	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
+	retry_ms=RETRY_MS;
+	retry_at=0;
+	suspend_changed_locked(SUSPEND_NONE);
+	spinlock_unlock_irqrestore(&wake_lock,flags);
 }
 #endif
 
@@ -136,13 +153,31 @@ void suspend_disconnect(uint64_t owner,bool*gone){
 	spinlock_unlock_irqrestore(&wake_lock,flags);
 }
 
-void suspend_inhibit(void){
+int suspend_inhibit_timeout(uint64_t timeout_ms){
+	uint64_t deadline=timeout_ms?timer_read_milliseconds()+timeout_ms:0;
+	int r=0;
 	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
 	inhibitors++;
 	suspend_changed_locked(SUSPEND_CONFLICT);
-	while(status.phase!=SUSPEND_AWAKE)
-		(void)sched_handoff_wait_uninterruptible(&suspend_wait,&wake_lock,&flags,0);
+	while(status.phase!=SUSPEND_AWAKE){
+		uint64_t wait=0;
+		if(deadline){
+			uint64_t now=timer_read_milliseconds();
+			if(now>=deadline){r=ETIMEDOUT;break;}
+			wait=deadline-now;
+		}
+		(void)sched_handoff_wait_uninterruptible(&suspend_wait,&wake_lock,&flags,wait);
+	}
 	spinlock_unlock_irqrestore(&wake_lock,flags);
+	return r;
+}
+
+void suspend_inhibit(void){
+	(void)suspend_inhibit_timeout(0);
+}
+
+int suspend_inhibit_transition(void){
+	return suspend_inhibit_timeout(__atomic_load_n(&transition_ms,__ATOMIC_ACQUIRE));
 }
 
 void suspend_allow(void){
@@ -167,12 +202,19 @@ static int enter_idle(sched_handoff*handoff,uint64_t deadline){
 	return sched_handoff_freeze_until(handoff,deadline,cancelled,NULL);
 }
 
-static void suspend_cycle(uint64_t epoch,uint64_t deadline){
+static void suspend_cycle(uint64_t epoch){
 	uint64_t started=0;
-	bool entered=false;
+	bool entered=false,stopped=false;
 	enum suspend_reason reason=SUSPEND_NONE;
-	sched_handoff*handoff=sched_handoff_prepare();
-	int error=handoff?enter_idle(handoff,deadline):(errno?:ENOMEM);
+	sched_handoff*handoff=NULL;
+	device_pm_report devices;
+	/* Devices quiesce while every task and workqueue still runs. */
+	device_pm_cycle*pm=device_pm_suspend_all(DEVICE_PHASE_MS,cancelled,NULL,&devices);
+	int error=pm?0:devices.error?:EIO;
+	if(pm){
+		handoff=sched_handoff_prepare();
+		error=handoff?enter_idle(handoff,timer_read_milliseconds()+PREPARE_MS):(errno?:ENOMEM);
+	}
 #ifdef CONFIG_SELFTEST
 	void(*prepared)(void)=__atomic_load_n(&test_prepared,__ATOMIC_ACQUIRE);
 	void(*sample)(sched_handoff*,bool)=__atomic_load_n(&test_sample,__ATOMIC_ACQUIRE);
@@ -180,6 +222,7 @@ static void suspend_cycle(uint64_t epoch,uint64_t deadline){
 #endif
 	uintn_t flags=spinlock_lock_irqsave(&wake_lock);
 	reason=__atomic_load_n(&interrupted,__ATOMIC_RELAXED);
+	if(!reason&&!pm)reason=SUSPEND_DEVICE;
 	if(!reason&&(!status.autosleep||inhibitors))reason=inhibitors?SUSPEND_CONFLICT:SUSPEND_DISABLED;
 	if(!reason&&(!supported_locked()||!wake_armed_count))reason=SUSPEND_SOURCE_LOST;
 	if(!reason&&(wake_active_locked()||wake_epoch_value!=epoch))reason=SUSPEND_HELD;
@@ -222,6 +265,8 @@ static void suspend_cycle(uint64_t epoch,uint64_t deadline){
 		sched_handoff_cancel(handoff);
 		sched_handoff_destroy(handoff);
 	}
+	/* Thawed: device resume may again use workqueues and other tasks. */
+	if(pm)(void)device_pm_resume_all(pm,&devices);
 	flags=spinlock_lock_irqsave(&wake_lock);
 	if(entered){
 		status.resumes++;
@@ -236,8 +281,14 @@ static void suspend_cycle(uint64_t epoch,uint64_t deadline){
 		case SUSPEND_SOURCE_LOST:error=ENODEV;break;
 		case SUSPEND_FREEZE_TIMEOUT:
 		case SUSPEND_SAFETY_TIMEOUT:error=ETIMEDOUT;break;
+		case SUSPEND_DEVICE:error=devices.error?:EIO;break;
 		default:error=error?:EIO;
 	}
+	strlcpy(status.last_device,devices.device[0]?devices.device:devices.resume_device,sizeof(status.last_device));
+	status.device_resume_errors=devices.resume_errors;
+	status.device_skipped=devices.skipped;
+	/* A device in an unknown state must not be cycled again on its own. */
+	if(devices.resume_errors&&status.autosleep)status.autosleep=false,stopped=true;
 	status.reason=reason;
 	status.error=error;
 	status.entered=entered;
@@ -247,6 +298,7 @@ static void suspend_cycle(uint64_t epoch,uint64_t deadline){
 	suspend_changed_locked(SUSPEND_NONE);
 	suspend_status result=snapshot_locked();
 	spinlock_unlock_irqrestore(&wake_lock,flags);
+	if(stopped)log_warn("autosleep stopped: %s failed to resume",devices.resume_device);
 	suspend_bus_publish(&result,true);
 }
 
@@ -274,7 +326,7 @@ static int suspend_worker(void*arg){
 				__atomic_store_n(&interrupted,SUSPEND_NONE,__ATOMIC_RELAXED);
 				suspend_changed_locked(SUSPEND_NONE);
 				spinlock_unlock_irqrestore(&wake_lock,flags);
-				suspend_cycle(epoch,now+PREPARE_MS);
+				suspend_cycle(epoch);
 				flags=spinlock_lock_irqsave(&wake_lock);
 				continue;
 			}

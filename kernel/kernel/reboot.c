@@ -25,6 +25,7 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/device-pm.h>
 #include<kernel/core/panic.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
@@ -166,7 +167,17 @@ static int reboot_request(kern_reboot_mode mode, const void *arg, size_t len,
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
 	if(mode==REBOOT_SUSPEND)__atomic_store_n(&reboot_suspend_error,0,__ATOMIC_RELEASE);
-	if(inhibited)suspend_inhibit();
+	if(inhibited&&suspend_inhibit_transition()){
+		char id[64]="";
+		bool running=device_pm_current(id,sizeof(id));
+		/* A suspend request returns: it must not overlap a running device phase. */
+		if(mode==REBOOT_SUSPEND){
+			suspend_allow();
+			__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
+			RET(EBUSY);
+		}
+		log_err("pm: %s callback still running, rebooting anyway",running?id:"suspend cycle");
+	}
 	reboot_trace(mode==REBOOT_REBOOT_WARM?"warm reset begin":
 		mode==REBOOT_REBOOT_COLD?"cold reset begin":
 		mode==REBOOT_SUSPEND?"suspend begin":"shutdown begin",0,NULL);

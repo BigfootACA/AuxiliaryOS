@@ -10,6 +10,7 @@ enum suspend_phase{SUSPEND_AWAKE,SUSPEND_PREPARING,SUSPEND_IDLE,SUSPEND_RESUMING
 enum suspend_reason{
 	SUSPEND_NONE,SUSPEND_RTC,SUSPEND_HELD,SUSPEND_DISABLED,SUSPEND_CONFLICT,
 	SUSPEND_SOURCE_LOST,SUSPEND_FREEZE_TIMEOUT,SUSPEND_SAFETY_TIMEOUT,SUSPEND_ERROR,
+	SUSPEND_DEVICE,
 };
 
 typedef struct suspend_status{
@@ -18,6 +19,10 @@ typedef struct suspend_status{
 	enum suspend_phase phase;
 	enum suspend_reason reason;
 	int error;
+	/* Device phase of the last cycle: the device that refused suspend or,
+	 * failing that, the first that failed to resume. */
+	char last_device[64];
+	unsigned device_resume_errors,device_skipped;
 }suspend_status;
 
 extern spinlock wake_lock;
@@ -40,6 +45,10 @@ extern bool wake_lease_exists(uint64_t owner,wake_lease_id id);
 #ifdef CONFIG_SELFTEST
 extern void suspend_test_hooks(void(*prepared)(void),void(*sample)(sched_handoff*,bool));
 extern unsigned suspend_test_inhibitors(void);
+/* Zero restores the 10 s machine transition bound. */
+extern void suspend_test_transition_ms(uint64_t ms);
+/* Forget the abort backoff, so the next armed wake starts a cycle at once. */
+extern void suspend_test_retry_reset(void);
 #endif
 
 #endif

@@ -5,6 +5,7 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
 #include<kernel/power/suspend.h>
+#include<kernel/core/device-pm.h>
 
 static uint32_t required_capabilities(const kexec_target*target){
 	uint32_t needed=KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF;
@@ -53,8 +54,13 @@ int kexec_plan_prepare(kexec_plan*plan,const kexec_backend_ops*backend,void*cont
 	}
 	mutex_unlock(&plan->lock);
 	if(error)return error;
-	suspend_inhibit();
-	error=kexec_moves_build(plan);
+	/* Boot-exit prepares through here too: no capture while devices sleep. */
+	if(suspend_inhibit_transition()){
+		char id[64]="";
+		bool running=device_pm_current(id,sizeof(id));
+		log_warn("cannot prepare while a suspend cycle runs%s%s",running?": ":"",id);
+		error=EBUSY;
+	}else error=kexec_moves_build(plan);
 	if(!error){
 		__atomic_store_n(&plan->moves_available,true,__ATOMIC_RELEASE);
 		plan->backend=backend;

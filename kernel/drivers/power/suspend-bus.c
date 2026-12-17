@@ -199,6 +199,7 @@ static const char*reason_name(enum suspend_reason reason){
 		case SUSPEND_FREEZE_TIMEOUT:return "freeze_timeout";
 		case SUSPEND_SAFETY_TIMEOUT:return "safety_timeout";
 		case SUSPEND_ERROR:return "error";
+		case SUSPEND_DEVICE:return "device";
 		default:return "none";
 	}
 }
@@ -227,6 +228,9 @@ static void write_status(ipcbus_writer*w,const suspend_status*s){
 	ipcbus_write_key(w,"phase");ipcbus_write_string(w,phase_name(s->phase));
 	ipcbus_write_key(w,"last_reason");ipcbus_write_string(w,reason_name(s->reason));
 	ipcbus_write_key(w,"last_errno");ipcbus_write_int(w,s->error);
+	ipcbus_write_key(w,"last_device");ipcbus_write_string(w,s->last_device);
+	ipcbus_write_key(w,"device_resume_errors");ipcbus_write_int(w,s->device_resume_errors);
+	ipcbus_write_key(w,"device_skipped");ipcbus_write_int(w,s->device_skipped);
 	ipcbus_write_map_end(w);
 }
 
@@ -251,6 +255,7 @@ void suspend_bus_publish(const suspend_status*s,bool completed){
 		ipcbus_write_key(&w,"result");ipcbus_write_string(&w,s->entered?"resumed":"aborted");
 		ipcbus_write_key(&w,"reason");ipcbus_write_string(&w,reason_name(s->reason));
 		ipcbus_write_key(&w,"errno");ipcbus_write_int(&w,s->error);
+		ipcbus_write_key(&w,"device");ipcbus_write_string(&w,s->last_device);
 		ipcbus_write_map_end(&w);
 		if(!ipcbus_writer_finish(&w,&data,&len))ipcbus_kchannel_send(transitions,data,len);
 	}else{

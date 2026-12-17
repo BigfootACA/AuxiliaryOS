@@ -15,6 +15,16 @@ extern void wake_source_finish_irq(wake_source*source,uint64_t event);
 
 /* Bracket machine transitions before touching devices or firmware. */
 extern void suspend_inhibit(void);
+/*
+ * As suspend_inhibit(), but gives up with ETIMEDOUT once timeout_ms pass
+ * (0: never) while a cycle, its device phase included, still runs. The
+ * inhibitor is taken either way, so the caller always calls suspend_allow().
+ */
+extern int suspend_inhibit_timeout(uint64_t timeout_ms);
+/* The bound kexec, boot-exit and reboot wait for a running cycle: 10 s.
+ * Past it, a reboot or power-off proceeds while devices may still be
+ * suspended or in a callback; its notifiers must not rely on them. */
+extern int suspend_inhibit_transition(void);
 extern void suspend_allow(void);
 
 #endif
