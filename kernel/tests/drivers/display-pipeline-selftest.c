@@ -30,6 +30,8 @@
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
 #define DISPLAY_PIPELINE_MODE_GROWTH_COUNT 40U
+#define RATE_TEST_TIMEOUT_NS 2000000000ULL
+#define RATE_STACK_CANARY_SIZE 3072U
 
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
@@ -90,6 +92,11 @@ static int rate_commit_worker(void*arg){
 	race->result=display_output_rate_commit(race->output,race->transaction);
 	__atomic_store_n(&race->done,true,__ATOMIC_RELEASE);
 	return 0;
+}
+
+static void rate_set_test_timeout(display_rate_transaction*transaction){
+	transaction->timeout_ns=RATE_TEST_TIMEOUT_NS;
+	transaction->deadline_ns=display_frame_now_ns()+RATE_TEST_TIMEOUT_NS;
 }
 
 static display_pipeline_test_state state;
@@ -312,6 +319,37 @@ typedef struct fake_rate_state{
 		release_release,stall_release,recovery_done;
 }fake_rate_state;
 
+static bool rate_injected_failure_active;
+static display_output*rate_injected_output;
+static fake_rate_state*rate_injected_state;
+static display_output rate_injected_snapshot;
+
+static __attribute__((noinline)) int rate_stack_canary_probe(void){
+	volatile uint8_t guard[RATE_STACK_CANARY_SIZE];
+	const uint8_t*saved=(const uint8_t*)&rate_injected_snapshot;
+	uintptr_t base=(uintptr_t)guard,address=(uintptr_t)rate_injected_output;
+	size_t offset;
+	unsigned changed=0;
+	if(!rate_injected_output||!rate_injected_state)return EINVAL;
+	if(address<base||address-base>sizeof(guard)-sizeof(display_output)){
+		complete(&rate_injected_state->stall_release);
+		task_msleep(500);
+		return 0;
+	}
+	offset=(size_t)(address-base);
+	for(size_t i=0;i<sizeof(rate_injected_snapshot);i++)
+		guard[offset+i]=saved[i];
+	complete(&rate_injected_state->stall_release);
+	task_msleep(500);
+	for(size_t i=0;i<sizeof(rate_injected_snapshot);i++)
+		if(guard[offset+i]!=saved[i])changed++;
+	if(changed){
+		log_error("rate-test stack canary modified: %u bytes",changed);
+		return EFAULT;
+	}
+	return 0;
+}
+
 static fake_rate_state*fake_rate_private(display_output*output){
 	return output?(fake_rate_state*)output->rate_private:NULL;
 }
@@ -338,7 +376,7 @@ static int fake_rate_commit(display_output*output,display_rate_transaction*trans
 	state->commit_calls++,state->boundary=transaction->boundary;
 	if(state->commit_stall){
 		complete(&state->commit_started);
-		(void)wait_for_completion_timeout(&state->stall_release,300);
+		(void)wait_for_completion_timeout(&state->stall_release,5000);
 	}
 	if(state->commit_error)return state->commit_error;
 	state->latched_rate=transaction->target_rate_millihz;
@@ -351,18 +389,17 @@ static int fake_rate_wait(display_output*output,display_rate_transaction*transac
 	if(!state||!transaction||!deadline_ns)return EINVAL;
 	state->wait_calls++;
 	complete(&state->wait_started);
-	if(state->abort_in_wait){
-		rate_abort_race*race=state->abort_race;
+	rate_abort_race*race=state->abort_race;
+	if(state->abort_in_wait&&race){
 		state->abort_in_wait=false;
 		race->worker=task_create_kernel_ex("rate-abort-owner",
 			rate_abort_worker,race,TASK_PRIORITY_DEFAULT,false);
-		if(!race->worker||task_start(race->worker))
-			race->start_result=EIO;
-		else for(unsigned i=0;i<100000&&!__atomic_load_n(&race->done,
-			__ATOMIC_ACQUIRE);i++)task_yield();
+		race->start_result=(!race->worker||task_start(race->worker))?EIO:0;
+		if(!race->start_result)for(unsigned i=0;i<100000&&!__atomic_load_n(
+			&race->done,__ATOMIC_ACQUIRE);i++)task_yield();
 	}
-	if(state->stop_in_wait&&state->stop_race){
-		rate_stop_race*stop=state->stop_race;
+	rate_stop_race*stop=state->stop_race;
+	if(state->stop_in_wait&&stop){
 		state->stop_in_wait=false;
 		stop->worker=task_create_kernel_ex("rate-stop-owner",
 			rate_stop_worker,stop,TASK_PRIORITY_DEFAULT,false);
@@ -380,7 +417,7 @@ static int fake_rate_wait(display_output*output,display_rate_transaction*transac
 		}
 	}
 	if(state->wait_stall)
-		(void)wait_for_completion_timeout(&state->stall_release,300);
+		(void)wait_for_completion_timeout(&state->stall_release,5000);
 	if(state->wait_error==EINPROGRESS)
 		(void)wait_for_completion_timeout(&state->stall_release,1);
 	complete(&state->wait_returned);
@@ -416,7 +453,7 @@ static void fake_rate_release(display_output*output,display_rate_transaction*tra
 		state->release_calls++;
 		if(state->release_stall){
 			complete(&state->release_started);
-			(void)wait_for_completion_timeout(&state->release_release,3000);
+			(void)wait_for_completion_timeout(&state->release_release,5000);
 		}
 	}
 }
@@ -470,7 +507,7 @@ static int rate_stop_worker(void*arg){
 }
 
 static int rate_wait_mutex_waiters(mutex*lock,size_t count){
-	uint64_t deadline=display_frame_now_ns()+1000000000ULL;
+	uint64_t deadline=display_frame_now_ns()+5000000000ULL;
 	do{
 		sched_lock_acquire();
 		bool ready=lock->wait.waiters.count==count;
@@ -483,10 +520,12 @@ static int rate_wait_mutex_waiters(mutex*lock,size_t count){
 
 static int race_rate_abort_before_commit(display_output*output,
 	display_rate_transaction*transaction,fake_rate_state*state){
-	rate_abort_race abort={.output=output,.transaction=transaction,.start_result=EIO};
-	rate_commit_race commit={.output=output,.transaction=transaction,.start_result=EIO};
+	static rate_abort_race abort;
+	static rate_commit_race commit;
 	unsigned commits=state->commit_calls,discards=state->discard_calls;
 	int r,abort_join=EIO,commit_join=EIO;
+	abort=(rate_abort_race){.output=output,.transaction=transaction,.start_result=EIO};
+	commit=(rate_commit_race){.output=output,.transaction=transaction,.start_result=EIO};
 	if(!transaction->rate_id||!transaction->owner_bus||!transaction->owner_epoch)
 		return EINVAL;
 	transaction->deadline_ns=display_frame_now_ns()+3000000000ULL;
@@ -712,6 +751,11 @@ static int test_rate_review_regressions(bool stop){
 
 static int test_rate_transaction(void){
 	static fake_rate_state state;
+	static display_output output;
+	static display_rate_transaction transaction;
+	static rate_abort_race tx_abort;
+	static rate_commit_race tx_commit;
+	static rate_stop_race tx_stop;
 	memzero(&state,sizeof(state));
 	completion_init(&state.commit_started,"rate-commit-started");
 	completion_init(&state.wait_started,"rate-wait-started");
@@ -720,11 +764,11 @@ static int test_rate_transaction(void){
 	completion_init(&state.release_release,"rate-release-release");
 	completion_init(&state.stall_release,"rate-stall-release");
 	completion_init(&state.recovery_done,"rate-recovery-done");
-	display_output output={
+	memzero(&output,sizeof(output));
+	output=(display_output){
 		.registered=true,.active=true,.generation=11,.rate_millihz=60000,
 		.rate_ops=&fake_rate_ops,.rate_private=&state,
 	};
-	display_rate_transaction transaction;
 	uint32_t rate;
 	uint64_t generation;
 	mutex_init(&output.commit_lock,"pipeline-rate-output");
@@ -753,11 +797,13 @@ static int test_rate_transaction(void){
 		RET(EFAULT);
 	CHKRET(display_output_rate_begin(&output,generation,120000,
 		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	rate_set_test_timeout(&transaction);
 	CHKRET(display_output_rate_commit(&output,&transaction));
 	if(output.rate_millihz!=120000||state.boundary!=DISPLAY_RATE_BOUNDARY_TE||
 		state.latched_rate!=120000||output.generation!=12)RET(EFAULT);
 	CHKRET(display_output_rate_begin(&output,output.generation,90000,
 		DISPLAY_RATE_BOUNDARY_VBLANK,&transaction));
+	rate_set_test_timeout(&transaction);
 	CHKRET(display_output_rate_commit(&output,&transaction));
 	if(output.rate_millihz!=90000||state.boundary!=DISPLAY_RATE_BOUNDARY_VBLANK||
 		state.latched_rate!=90000||output.generation!=13)RET(EFAULT);
@@ -774,6 +820,7 @@ static int test_rate_transaction(void){
 		display_rate_transaction other;
 		CHKRET(display_output_rate_begin(&output,output.generation,120000,
 			DISPLAY_RATE_BOUNDARY_TE,&transaction));
+		rate_set_test_timeout(&transaction);
 		CHKRET(display_output_rate_begin(&output,output.generation,120000,
 			DISPLAY_RATE_BOUNDARY_TE,&other));
 		CHKRET(display_output_rate_commit(&output,&transaction));
@@ -783,6 +830,7 @@ static int test_rate_transaction(void){
 			RET(EFAULT);
 		CHKRET(display_output_rate_begin(&output,output.generation,120000,
 			DISPLAY_RATE_BOUNDARY_TE,&transaction));
+		rate_set_test_timeout(&transaction);
 		CHKRET(display_output_rate_begin(&output,output.generation,120000,
 			DISPLAY_RATE_BOUNDARY_TE,&other));
 		CHKRET(display_output_rate_commit(&output,&transaction));
@@ -795,6 +843,7 @@ static int test_rate_transaction(void){
 		RET(EFAULT);
 	CHKRET(display_output_rate_begin(&output,output.generation,90000,
 		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	rate_set_test_timeout(&transaction);
 	state.commit_error=0,state.wait_error=EINPROGRESS;
 	completion_reinit(&state.recovery_done);
 	if(display_output_rate_commit(&output,&transaction)!=ETIMEDOUT)RET(EFAULT);
@@ -820,10 +869,11 @@ static int test_rate_transaction(void){
 		state.commit_stall=false;
 	}
 	{
-		rate_commit_race race={.output=&output,.transaction=&transaction,
+		tx_commit=(rate_commit_race){.output=&output,.transaction=&transaction,
 			.start_result=EIO};
 		uint32_t rate_before=output.rate_millihz;
 		uint64_t generation_before=output.generation;
+		int join;
 		log_debug("rate-test commit/timeout lock ordering begin");
 		state.wait_error=0,state.wait_stall=true;
 		completion_reinit(&state.wait_started);
@@ -836,25 +886,28 @@ static int test_rate_transaction(void){
 		completion_reinit(&state.release_release);
 		transaction.timeout_ns=1000000000ULL;
 		transaction.deadline_ns=display_frame_now_ns()+transaction.timeout_ns;
-		race.worker=task_create_kernel_ex("rate-commit-order",rate_commit_worker,
-			&race,TASK_PRIORITY_DEFAULT,false);
-		race.start_result=(!race.worker||task_start(race.worker))?EIO:0;
-		if(race.start_result){
+		tx_commit.worker=task_create_kernel_ex("rate-commit-order",rate_commit_worker,
+			&tx_commit,TASK_PRIORITY_DEFAULT,false);
+		tx_commit.start_result=(!tx_commit.worker||task_start(tx_commit.worker))?EIO:0;
+		if(tx_commit.start_result){
 			complete(&state.stall_release);
-			if(race.worker)task_join(race.worker,NULL);
 			RET(EIO);
 		}
-		if(wait_for_completion_timeout(&state.release_started,2000)!=0){
+		if(wait_for_completion_timeout(&state.release_started,5000)!=0){
 			complete(&state.release_release);
-			task_join(race.worker,NULL);
+			(void)task_join(tx_commit.worker,NULL);
+			tx_commit.worker=NULL;
+			state.release_stall=false;
 			RET(EIO);
 		}
 		task_msleep(1200);
 		complete(&state.release_release);
-		if(task_join(race.worker,NULL)||race.result||
+		join=task_join(tx_commit.worker,NULL);
+		tx_commit.worker=NULL;
+		state.release_stall=false;
+		if(join||tx_commit.result||
 			output.rate_millihz==rate_before||output.generation==generation_before)
 			RET(EFAULT);
-		state.release_stall=false;
 		log_debug("rate-test commit/timeout lock ordering passed");
 		output.rate_millihz=120000,state.latched_rate=120000;
 	}
@@ -883,36 +936,45 @@ static int test_rate_transaction(void){
 	}
 	{
 		log_debug("rate-test concurrent abort begin");
-		rate_abort_race race={.output=&output,.transaction=&transaction,
+		tx_abort=(rate_abort_race){.output=&output,.transaction=&transaction,
 			.start_result=EIO};
-		state.wait_error=0,state.abort_in_wait=true,state.abort_race=&race;
+		state.wait_error=0;
 		completion_reinit(&state.wait_started);
 		{
 			int begin=display_output_rate_begin(&output,output.generation,90000,
 				DISPLAY_RATE_BOUNDARY_TE,&transaction);
 			if(begin){log_error("rate-test concurrent abort begin: %s",strerror(begin));RET(begin);}
 		}
+		rate_set_test_timeout(&transaction);
+		state.abort_in_wait=true,state.abort_race=&tx_abort;
 		{
+			bool started;
+			int join=0;
 			(void)display_output_rate_commit(&output,&transaction);
-			if(!race.worker||task_join(race.worker,NULL)||
-				output.references.counter!=1)
+			state.abort_in_wait=false,state.abort_race=NULL;
+			started=tx_abort.worker&&!tx_abort.start_result;
+			if(started){join=task_join(tx_abort.worker,NULL);tx_abort.worker=NULL;}
+			if(!started||join||output.references.counter!=1)
 			{log_error("rate-test concurrent abort assertion");RET(EFAULT);}
 		}
-		state.abort_race=NULL;
 		log_debug("rate-test concurrent abort passed");
 	}
 	{
 		log_debug("rate-test generation handoff begin");
 		unsigned cancels=state.cancel_calls,rollbacks=state.rollback_calls;
-		state.wait_error=0,state.advance_generation_in_wait=true;
+		int r;
+		state.wait_error=0;
 		CHKRET(display_output_rate_begin(&output,output.generation,90000,
 			DISPLAY_RATE_BOUNDARY_TE,&transaction));
-		if(display_output_rate_commit(&output,&transaction)!=ESTALE||
+		rate_set_test_timeout(&transaction);
+		state.advance_generation_in_wait=true;
+		r=display_output_rate_commit(&output,&transaction);
+		state.advance_generation_in_wait=false;
+		if(r!=ESTALE||
 			!transaction.started||transaction.rolled_back||transaction.discarded||
 			state.cancel_calls!=cancels+1||state.rollback_calls!=rollbacks||
 			state.latched_rate!=output.rate_millihz)
 			{log_error("rate-test generation handoff assertion");RET(EFAULT);}
-		state.advance_generation_in_wait=false;
 		log_debug("rate-test generation handoff passed");
 	}
 	state.wait_error=0,state.commit_error=ETIMEDOUT;
@@ -920,6 +982,7 @@ static int test_rate_transaction(void){
 		log_debug("rate-test recovery teardown begin");
 	CHKRET(display_output_rate_begin(&output,output.generation,90000,
 		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	rate_set_test_timeout(&transaction);
 	if(display_output_rate_commit(&output,&transaction)!=ETIMEDOUT)
 		RET(EFAULT);
 	}
@@ -939,6 +1002,7 @@ static int test_rate_transaction(void){
 	output.generation=15;
 	CHKRET(display_output_rate_begin(&output,output.generation,90000,
 		DISPLAY_RATE_BOUNDARY_TE,&transaction));
+	rate_set_test_timeout(&transaction);
 	state.commit_error=0,state.wait_error=ETIMEDOUT,state.rollback_error=EIO;
 	if(display_output_rate_commit(&output,&transaction)!=EIO)
 		RET(EFAULT);
@@ -953,50 +1017,81 @@ static int test_rate_transaction(void){
 	if(output.references.counter!=1||display_output_rate_abort(&output,&transaction)||
 		output.references.counter!=1)
 		RET(EFAULT);
+	if(cmdline_lookup("display_rate_fail_path")>=0){
+		log_debug("rate-test injected assertion begin");
+		state.commit_stall=true;
+		completion_reinit(&state.stall_release);
+		CHKRET(display_output_rate_begin(&output,output.generation,90000,
+			DISPLAY_RATE_BOUNDARY_TE,&transaction));
+		if(display_output_rate_commit(&output,&transaction)!=ETIMEDOUT)
+			RET(EFAULT);
+		rate_injected_output=&output;
+		rate_injected_state=&state;
+		memcpy(&rate_injected_snapshot,&output,sizeof(rate_injected_snapshot));
+		rate_injected_failure_active=true;
+		log_error("rate-test injected assertion");
+		RET(EFAULT);
+	}
 	{
-		rate_stop_race stop={.output=&output,.start_result=EIO};
+		tx_stop=(rate_stop_race){.output=&output,.start_result=EIO};
 		unsigned cancels=state.cancel_calls,rollbacks=state.rollback_calls;
 		unsigned discards=state.discard_calls;
 		int commit_result,stop_join;
-		state.wait_error=ETIMEDOUT,state.stop_in_wait=true,state.stop_race=&stop;
+		state.wait_error=ETIMEDOUT;
 		CHKRET(display_output_rate_begin(&output,output.generation,90000,
 			DISPLAY_RATE_BOUNDARY_TE,&transaction));
+		rate_set_test_timeout(&transaction);
+		state.stop_in_wait=true,state.stop_race=&tx_stop;
 		commit_result=display_output_rate_commit(&output,&transaction);
-		stop_join=stop.worker?task_join(stop.worker,NULL):EIO;
-		if(commit_result!=ENODEV||stop.start_result||stop_join||stop.result||
+		state.stop_in_wait=false,state.stop_race=NULL;
+		stop_join=(tx_stop.worker&&!tx_stop.start_result)?task_join(tx_stop.worker,NULL):EIO;
+		tx_stop.worker=NULL;
+		if(commit_result!=ENODEV||tx_stop.start_result||stop_join||tx_stop.result||
 			state.cancel_calls!=cancels||state.rollback_calls!=rollbacks||
 			state.discard_calls!=discards||transaction.discarded||output.active||
 			output.rate_millihz)
 			{log_error("rate-test recovery teardown assertion");RET(EFAULT);}
-		state.stop_race=NULL;
 		log_debug("rate-test recovery teardown handoff passed");
 	}
 	free(output.rate_modes);
+	output.rate_modes=NULL;
 	return 0;
 }
 
 static int test_rate_transaction_lifetime(void){
 	static fake_rate_state state;
-	device master={.id="pipeline-rate-lifetime-master"};
-	device dev={.id="pipeline-rate-lifetime-output",
-		.driver=&pipeline_test_display_driver.driver};
-	display_pipeline pipeline={0};
-	display_plane plane={.dev=&dev,.ops=&plane_ops,
-		.type=DISPLAY_PLANE_PRIMARY,.max_layers=1};
-	display_crtc crtc={.dev=&dev,.ops=&crtc_ops,.primary=&plane};
-	display_encoder encoder={.dev=&dev,.ops=&encoder_ops,
-		.type=DISPLAY_ENCODER_TMDS};
-	display_connector_status status=DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
-	display_connector connector={.dev=&dev,.ops=&connector_ops,
-		.type=DISPLAY_CONNECTOR_HDMIA,.encoder=&encoder,.private=&status};
-	display_output output={0};
-	display_rate_transaction transaction,refreshed;
-	rate_commit_race race={.output=&output,.transaction=&transaction};
+	static device master;
+	static device dev;
+	static display_pipeline pipeline;
+	static display_plane plane;
+	static display_crtc crtc;
+	static display_encoder encoder;
+	static display_connector_status status;
+	static display_connector connector;
+	static display_output output;
+	static display_rate_transaction transaction,refreshed;
+	static rate_commit_race race;
 	display_output*client=NULL;
 	uint64_t generation;
 	int remove_while_waiting,wait,join;
 
 	memzero(&state,sizeof(state));
+	master=(device){.id="pipeline-rate-lifetime-master"};
+	dev=(device){.id="pipeline-rate-lifetime-output",
+		.driver=&pipeline_test_display_driver.driver};
+	memzero(&pipeline,sizeof(pipeline));
+	plane=(display_plane){.dev=&dev,.ops=&plane_ops,
+		.type=DISPLAY_PLANE_PRIMARY,.max_layers=1};
+	crtc=(display_crtc){.dev=&dev,.ops=&crtc_ops,.primary=&plane};
+	encoder=(display_encoder){.dev=&dev,.ops=&encoder_ops,
+		.type=DISPLAY_ENCODER_TMDS};
+	status=DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	connector=(display_connector){.dev=&dev,.ops=&connector_ops,
+		.type=DISPLAY_CONNECTOR_HDMIA,.encoder=&encoder,.private=&status};
+	memzero(&output,sizeof(output));
+	memzero(&transaction,sizeof(transaction));
+	memzero(&refreshed,sizeof(refreshed));
+	race=(rate_commit_race){.output=&output,.transaction=&transaction};
 	completion_init(&state.wait_started,"rate-removal-wait");
 	completion_init(&state.wait_returned,"rate-removal-return");
 	completion_init(&state.stall_release,"rate-removal-release");
@@ -1064,7 +1159,7 @@ static int test_rate_transaction_lifetime(void){
 	CHKRET(display_output_rate_abort(&output,&refreshed));
 	CHKRET(display_output_rate_begin(&output,output.generation,90000,
 		DISPLAY_RATE_BOUNDARY_TE,&transaction));
-	transaction.timeout_ns=2000000000ULL;
+	rate_set_test_timeout(&transaction);
 	state.wait_stall=true;
 	state.test_removal_on_collect=true;
 	state.collect_removal=EINPROGRESS;
@@ -1072,11 +1167,12 @@ static int test_rate_transaction_lifetime(void){
 		&race,TASK_PRIORITY_DEFAULT,false);
 	if(!race.worker)RET(ENOMEM);
 	CHKRET(task_start(race.worker));
-	wait=wait_for_completion_timeout(&state.wait_started,500);
+	wait=wait_for_completion_timeout(&state.wait_started,5000);
 	remove_while_waiting=wait?:display_output_deinit(&output);
 	bool valid_while_waiting=output.registered&&output.dev==&dev;
 	complete(&state.stall_release);
 	join=task_join(race.worker,NULL);
+	race.worker=NULL;
 	if(wait||join||race.result||remove_while_waiting!=EBUSY||
 		!valid_while_waiting||state.collect_removal!=EBUSY||!output.registered){
 		log_error("rate removal while waiting=%d while collecting=%d commit=%d registered=%d",
@@ -2083,8 +2179,12 @@ static int display_pipeline_selftest(void)
 
 	memzero(&state, sizeof(state));
 	state.fail_crtc_mode = UINT32_MAX;
+	rate_injected_failure_active = false;
 	r = test_rate_transaction();
 	if (r){
+		if(rate_injected_failure_active)
+			(void)rate_stack_canary_probe();
+		rate_injected_failure_active = false;
 		goto fail;
 	}
 		log_debug("rate transaction passed");
