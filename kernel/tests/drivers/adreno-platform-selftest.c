@@ -699,6 +699,52 @@ static void paint_format_tests(void)
 		"allow BGR565 conversion through its unpack shader");
 }
 
+/* A probe whose cleanup powered the GPU off marks GPU and GMU DMA-stopped; nothing else does. */
+static void failed_probe_tests(void){
+	static device dev,gmu;
+	dev.dma_stopped=gmu.dma_stopped=false;
+	adreno_failed_probe_stopped(&dev,&gmu,ETIMEDOUT,true);
+	check(dev.dma_stopped&&gmu.dma_stopped,"a failed start that powered off stops GPU and GMU DMA");
+	dev.dma_stopped=gmu.dma_stopped=false;
+	adreno_failed_probe_stopped(&dev,&gmu,EPROBE_DEFER,true);
+	check(!dev.dma_stopped&&!gmu.dma_stopped,"a deferred probe keeps DMA usable for its retry");
+	adreno_failed_probe_stopped(&dev,&gmu,ETIMEDOUT,false);
+	check(!dev.dma_stopped&&!gmu.dma_stopped,"a probe that never started the GPU proves nothing stopped");
+}
+/*
+ * A started GPU at handoff: drained and powered off, its handoff stop marks
+ * GPU and GMU DMA-stopped (the SMMU stop then unmaps their streams); a GPU
+ * that could not be drained refuses the stop and keeps both live.
+ */
+static void handoff_stop_tests(void){
+	static device dev,gmu;
+	static adreno_gmu_host host;
+	lifecycle_model*m=zalloc(sizeof(*m));
+	check(m!=NULL,"allocate the started-GPU handoff fixture");
+	if(!m)return;
+	for(unsigned fail=0;fail<2U;fail++){
+		memzero(m,sizeof(*m));
+		dev.dma_stopped=gmu.dma_stopped=false;
+		host.dev=&gmu;
+		m->gpu.dev=&dev;m->gpu.gmu=&host;m->gpu.lifecycle=&lifecycle;
+		m->gpu.exec.state=ADRENO_EXEC_RUNNING;m->gpu.exec.power_on=true;m->registered=true;
+		m->fail=fail;
+		adreno_handoff_setup(&m->gpu);
+		device_handoff_participant*p=&m->gpu.handoff;
+		void*prepared=NULL;
+		int error=p->ops->prepare(p,&prepared);
+		if(!error)error=p->ops->drain(p,prepared);
+		int stopped=p->ops->stop(p,prepared);
+		if(!fail)check(!error&&!stopped&&dev.dma_stopped&&gmu.dma_stopped,
+			"a started GPU drained at handoff stops GPU and GMU DMA");
+		else{
+			check(error&&stopped==EBUSY&&!dev.dma_stopped&&!gmu.dma_stopped,
+				"a GPU that cannot be drained refuses the stop and keeps its DMA live");
+			p->ops->rollback(p,prepared);
+		}
+	}
+	free(m);
+}
 static int adreno_platform_selftest(void){
 	passed=failed=0;
 	adreno_level rates[]={{.khz=600000U},{.dependency=UINT32_MAX},
@@ -732,6 +778,8 @@ static int adreno_platform_selftest(void){
 	zap_handoff_tests();
 	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
 	paint_format_tests();
+	failed_probe_tests();
+	handoff_stop_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

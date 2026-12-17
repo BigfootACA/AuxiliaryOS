@@ -185,6 +185,20 @@ static int stop_irqs(adreno_platform*gpu){
 	}
 	return 0;
 }
+/*
+ * A probe that failed after starting the GPU stopped it and cut its power on
+ * the way out (gpu_remove() returns 0 only then): neither the GPU nor its GMU
+ * masters any more. Mark both DMA-stopped, as the handoff stop does for a
+ * running GPU, so the SMMU handoff unmaps the streams this boot created for
+ * them instead of keeping them in bypass contexts. Not for a deferred probe,
+ * which comes back, nor for one that failed before the GPU was started.
+ */
+void adreno_failed_probe_stopped(device*dev,device*gmu,int error,bool powered_off){
+	if(!dev||error==EPROBE_DEFER||!powered_off)return;
+	__atomic_store_n(&dev->dma_stopped,true,__ATOMIC_RELEASE);
+	if(gmu)__atomic_store_n(&gmu->dma_stopped,true,__ATOMIC_RELEASE);
+	dev_info(dev,"GPU and GMU stopped after the failed probe; their SMMU streams are released at handoff");
+}
 static int gpu_remove(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
 	int error;
@@ -278,8 +292,10 @@ fail:
 		if(error!=EPROBE_DEFER)
 			dev_err(dev,"validation/probe failed: %s; using software rendering",strerror(error));
 		gpu->exec.pixel_validated=false,gpu->exec.render_validated=false;
+		bool started=gpu->initialized;
 		int cleanup=gpu_remove(dev);
 		if(cleanup){dev->remove_pending=true;return cleanup;}
+		adreno_failed_probe_stopped(dev,gmu,error,started);
 	}
 	return error;
 }
