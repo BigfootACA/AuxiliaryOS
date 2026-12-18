@@ -12,6 +12,7 @@ static int present_check_locked(display_output*output,const gfx_bo*bo,display_la
 		!output->crtc->ops->atomic_flush||!output->plane||!output->plane->ops||
 		!output->plane->ops->syncs_scanout||!output->plane->ops->check||
 		!output->plane->ops->commit)return ENOTSUP;
+	if(!output->timings||output->current_mode>=output->mode_count)return ENODEV;
 	const display_timing*timing=&output->timings[output->current_mode];
 	struct gfx2d_rect full={.w=bo->width,.h=bo->height};
 	if(bo->width!=timing->hdisplay||bo->height!=timing->vdisplay||
@@ -27,10 +28,10 @@ static int present_check_locked(display_output*output,const gfx_bo*bo,display_la
 int display_pipeline_present_check(device*dev,const gfx_bo*bo){
 	display_output*output=dev?dev->data:NULL;
 	if(!output||!bo)return EINVAL;
-	CHKRET(mutex_lock(&output->commit_lock));
+	CHKRET(mutex_lock(&output->present_check_lock));
 	display_layer_view view;
 	int r=present_check_locked(output,bo,&view);
-	mutex_unlock(&output->commit_lock);
+	mutex_unlock(&output->present_check_lock);
 	return r;
 }
 

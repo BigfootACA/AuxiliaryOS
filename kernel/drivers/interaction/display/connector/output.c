@@ -275,10 +275,13 @@ static int display_output_stop_locked(display_output *output, bool checked)
 
 	if (!output)
 		return EINVAL;
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	if (checked && (!output->crtc || !output->crtc->ops ||
 	    !output->crtc->ops->atomic_disable_checked || !output->plane ||
-	    !output->plane->ops || !output->plane->ops->disable_checked))
-		return ENOTSUP;
+	    !output->plane->ops || !output->plane->ops->disable_checked)) {
+		r = ENOTSUP;
+		goto out;
+	}
 	bridge = output->connector ? output->connector->bridge : NULL;
 	changed = output->active || output->hardware_composed ||
 		(output->crtc && output->crtc->enabled) ||
@@ -288,7 +291,7 @@ static int display_output_stop_locked(display_output *output, bool checked)
 			r = output->crtc->ops->atomic_disable_checked(output->crtc);
 			if (r) {
 				output->stop_error = r;
-				return r;
+				goto out;
 			}
 		} else if (output->crtc->ops->atomic_disable) {
 			output->crtc->ops->atomic_disable(output->crtc);
@@ -300,7 +303,7 @@ static int display_output_stop_locked(display_output *output, bool checked)
 			r = output->plane->ops->disable_checked(output->plane, output->crtc);
 			if (r) {
 				output->stop_error = r;
-				return r;
+				goto out;
 			}
 		} else if (output->plane->ops->disable) {
 			output->plane->ops->disable(output->plane, output->crtc);
@@ -338,7 +341,10 @@ static int display_output_stop_locked(display_output *output, bool checked)
 	if(output->plane&&output->plane->ops&&output->plane->ops->disable_checked&&
 		output->crtc&&output->crtc->ops&&output->crtc->ops->atomic_disable_checked)
 		display_present_quiesced(output->dev);
-	return 0;
+	r = 0;
+out:
+	mutex_unlock(&output->present_check_lock);
+	return r;
 }
 
 int display_output_disable_locked(display_output *output)
@@ -447,8 +453,10 @@ int display_output_enable_locked(display_output*output,size_t index){
 	const display_timing*mode=&output->timings[index];
 	display_bridge*bridge=output->connector->bridge;
 	int r;
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	if((r=display_bridge_pre_enable(bridge,mode))!=0){
 		display_bridge_disable(bridge);
+		mutex_unlock(&output->present_check_lock);
 		return r;
 	}
 	if(output->encoder->ops&&output->encoder->ops->atomic_enable){
@@ -466,6 +474,7 @@ int display_output_enable_locked(display_output*output,size_t index){
 	output->rate_millihz=output->modes[index].refresh_millihz;
 	output->active=true;
 	output->generation++;
+	mutex_unlock(&output->present_check_lock);
 	return 0;
 fail_crtc:
 	if (output->crtc->ops && output->crtc->ops->atomic_disable_checked) {
@@ -473,6 +482,7 @@ fail_crtc:
 
 		if (stop) {
 			output->stop_error = stop;
+			mutex_unlock(&output->present_check_lock);
 			return stop;
 		}
 	} else if (output->crtc->ops && output->crtc->ops->atomic_disable) {
@@ -485,6 +495,7 @@ fail_encoder:
 	output->encoder->enabled=false;
 fail_bridge:
 	display_bridge_disable(bridge);
+	mutex_unlock(&output->present_check_lock);
 	return r;
 }
 
@@ -586,9 +597,11 @@ static void display_output_rate_release_locked(display_rate_transaction*transact
 
 static void display_output_rate_recovery_failed(display_output*output,
 	display_rate_transaction*transaction,int error){
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	transaction->rollback_error=error;
 	output->stop_error=error;
 	if(output->generation!=UINT64_MAX)output->generation++;
+	mutex_unlock(&output->present_check_lock);
 }
 
 static int display_output_rate_rollback_locked(display_output*output,
@@ -1386,6 +1399,7 @@ int display_output_refresh_link(display_output *output,
 		.size = output->scanout_size,
 	};
 	old_owned = output->owns_modes;
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	output->timings = next.timings;
 	output->modes = next.modes;
 	output->mode_count = next.count;
@@ -1395,6 +1409,7 @@ int display_output_refresh_link(display_output *output,
 	output->scanout_size = next.size;
 	output->owns_modes = true;
 	output->generation++;
+	mutex_unlock(&output->present_check_lock);
 	error = next.count ? display_output_enable_locked(output, next.selected) : 0;
 	mutex_unlock(&output->commit_lock);
 	if (!old_owned) {
@@ -1816,6 +1831,7 @@ int display_output_deinit(display_output*output){
 	plane=output->plane,crtc=output->crtc,encoder=output->encoder;
 	route_owned=output->route_owned;
 	if(route_owned)(void)display_pipeline_route_remove(plane,crtc,encoder);
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX,output->scanout_size=0;
 	output->timings=NULL,output->modes=NULL,output->owns_modes=false;
 	rate_modes=output->rate_modes,output->rate_modes=NULL;
@@ -1829,6 +1845,7 @@ int display_output_deinit(display_output*output){
 	output->display.dev=NULL,output->display.modes=NULL;
 	output->display.dma_dev=NULL;
 	output->display.screen.buffer=NULL,output->display.screen.buffer_size=0;
+	mutex_unlock(&output->present_check_lock);
 	if(scanout)dma_free_coherent(dma_dev,scanout_size,scanout,scanout_dma);
 	if(owns_modes){
 		free(timings);
@@ -1918,6 +1935,7 @@ initialize:
 	output->registered=false,output->unregistering=false,output->route_owned=false,output->owns_modes=true;
 	atomic_set(&output->references,0);
 	mutex_init(&output->commit_lock,"pipeline-output-commit");
+	mutex_init(&output->present_check_lock,"pipeline-output-present-check");
 	for(size_t i=0;i<mode_count;i++){
 		if((r=display_output_timing_check(&owned_timings[i]))!=0)goto fail_uninitialized;
 		if (display_link_mode_valid(output, &owned_timings[i]))

@@ -83,14 +83,22 @@ int display_output_register(display_output*output){
 	uintn_t flags;
 	int r;
 	if(unlikely(!output||!(pipeline=output->pipeline)))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 retry:
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	if((r=display_output_validate_locked(output))==0&&pipeline->output_count>=pipeline->registry_capacity){
 		if(unlikely(pipeline->output_count==SIZE_MAX))r=EOVERFLOW;
 		else required=pipeline->output_count+1U;
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
-		if(r)return r;
-		if((r=display_pipeline_reserve(pipeline,required))!=0)return r;
+		if(r){
+			mutex_unlock(&output->present_check_lock);
+			return r;
+		}
+		r=display_pipeline_reserve(pipeline,required);
+		if(r!=0){
+			mutex_unlock(&output->present_check_lock);
+			return r;
+		}
 		goto retry;
 	}
 	if(!r){
@@ -103,6 +111,7 @@ retry:
 		pipeline->output_generation++;
 	}
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	mutex_unlock(&output->present_check_lock);
 	return r;
 }
 
@@ -115,6 +124,7 @@ int display_output_unregister_locked(display_output*output){
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!output||!(pipeline=output->pipeline)))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(index=0;index<pipeline->output_count&&pipeline->outputs[index]!=output;index++);
 	if(!output->registered||index==pipeline->output_count)r=ENOENT;
@@ -145,6 +155,7 @@ int display_output_unregister_locked(display_output*output){
 		}
 	}
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	mutex_unlock(&output->present_check_lock);
 	return r;
 }
 
@@ -153,6 +164,7 @@ int display_output_begin_unregister_locked(display_output*output){
 	size_t index;
 	uintn_t flags;
 	int r=0;
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(index=0;index<pipeline->output_count&&pipeline->outputs[index]!=output;index++);
 	if(!output->registered||index==pipeline->output_count)r=ENOENT;
@@ -161,6 +173,7 @@ int display_output_begin_unregister_locked(display_output*output){
 		r = EBUSY;
 	else output->unregistering=true;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	mutex_unlock(&output->present_check_lock);
 	return r;
 }
 
@@ -168,9 +181,11 @@ void display_output_cancel_unregister_locked(display_output*output){
 	display_pipeline*pipeline=output->pipeline;
 	uintn_t flags;
 	if(unlikely(!pipeline))return;
+	(void)mutex_lock_uninterruptible(&output->present_check_lock);
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	if(output->registered)output->unregistering=false;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	mutex_unlock(&output->present_check_lock);
 }
 
 int display_output_unregister(display_output*output){

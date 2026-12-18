@@ -366,6 +366,8 @@ struct display_output{
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
 	mutex commit_lock;
+	/* Serializes config/lifecycle changes with present_check without waiting on atomic_wait. */
+	mutex present_check_lock;
 	int stop_error;
 	size_t composition_layers,software_layers;
 	bool composition_logged;
