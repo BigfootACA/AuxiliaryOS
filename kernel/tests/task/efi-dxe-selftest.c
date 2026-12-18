@@ -328,19 +328,21 @@ static void native(bool fault,bool secure){
 			else if(driver->state==EFI_DXE_UNLOADED)unloaded++;
 			else if(driver->state==EFI_DXE_FAILED)failed_count++;
 		}
-		if(started!=9||waiting!=1||unloaded!=1||failed_count!=1)
+		bool states_expected=secure?(!started&&!unloaded&&failed_count):
+			(started==9&&waiting==1&&unloaded==1&&failed_count==1);
+		if(!states_expected)
 			log_error("EFI DXE driver states: started=%u waiting=%u unloaded=%u failed=%u",
 				started,waiting,unloaded,failed_count);
-		if(started!=9||waiting!=1||unloaded!=1||failed_count!=1)for(list*l=list_first(state->drivers);l;l=list_next(l)){
+		if(!states_expected)for(list*l=list_first(state->drivers);l;l=list_next(l)){
 			container_val(driver,l,efi_dxe_driver,node);
 			log_error("EFI DXE file=%02x type=%u state=%u result=0x%llx priority=%u no_depex=%d ready=%d requested=%d",
 				(unsigned)driver->name.data4[7],(unsigned)driver->file_type,
 				(unsigned)driver->state,(unsigned long long)driver->result,
 				driver->priority,driver->no_dependency,driver->ready,driver->requested);
 		}
-		if(secure)check(!started&&!unloaded&&failed_count,
+		if(secure)check(states_expected,
 			"Secure Boot leaves unsigned drivers failed and none started");
-		else check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
+		else check(states_expected,
 			"driver states retain PE/TE success, unloading, architecture barrier and failed entry");
 		/* RAM may take any of its cache capabilities but is mapped write-back. */
 		uint64_t types=EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB;
