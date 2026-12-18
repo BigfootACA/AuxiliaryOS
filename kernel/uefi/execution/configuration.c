@@ -65,6 +65,8 @@ static int publish_runtime_properties(efi_domain*domain,uintn_t*copies,size_t*pa
 	efi_clock_snapshot clock;
 	efi_service_time_snapshot(&clock,EFI_CLOCK_VIRTUAL_COUNTER);
 	if(!clock.valid)table->runtime_services_supported&=~EFI_RT_SUPPORTED_GET_TIME;
+	/* Runtime SetTime only needs the counter the snapshot anchors to. */
+	if(clock.frequency&&clock.counter_mask)table->runtime_services_supported|=EFI_RT_SUPPORTED_SET_TIME;
 	return 0;
 }
 

@@ -58,7 +58,7 @@ static void configuration_tables(efi_domain*domain){
 			efi_rt_properties_table value={0};
 			reset_handoff_state reset={0};
 			bool reset_supported=!reset_handoff_capture(&reset)&&efi_configuration_reset_supported(&reset);
-			uint32_t expected=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_GET_VARIABLE|
+			uint32_t expected=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_SET_TIME|EFI_RT_SUPPORTED_GET_VARIABLE|
 				EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
 				EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO;
 			if(reset_supported)expected|=EFI_RT_SUPPORTED_RESET_SYSTEM;

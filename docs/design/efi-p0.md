@@ -5,9 +5,13 @@ GetVariable, GetNextVariableName, GetNextHighMonotonicCount and QueryVariableInf
 are advertised. GetTime is advertised when a platform RTC snapshot is available.
 The retained implementation snapshots
 runtime variables and maintains its own clock and monotonic counter.
-SetTime, SetWakeupTime and SetVariable are write-protected stubs after the
-handoff and are not advertised. GetWakeupTime depends on a cached platform
-alarm and is not advertised. Capsule calls are unsupported.
+SetTime is advertised when the retained counter is readable. It re-anchors the
+retained clock to the given time, keeps its TimeZone and Daylight, and also
+starts a clock that had no RTC snapshot. The time lasts for the current boot
+only and is not written back to the RTC. SetWakeupTime and SetVariable are
+write-protected stubs after the handoff and are not advertised. GetWakeupTime
+depends on a cached platform alarm and is not advertised. Capsule calls are
+unsupported.
 
 SetVirtualAddressMap and ConvertPointer are not advertised by this contract.
 Linux therefore selects `novamap` and keeps an identity runtime map. The

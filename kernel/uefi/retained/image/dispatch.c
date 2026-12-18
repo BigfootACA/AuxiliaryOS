@@ -22,7 +22,7 @@ efi_status efi_retained_dispatch(
 	}
 	switch(method){
 		case EFI_RETAINED_GET_TIME:status=efi_retained_get_time(state,(void*)a0,(void*)a1);break;
-		case EFI_RETAINED_SET_TIME:status=a0?EFI_WRITE_PROTECTED:EFI_INVALID_PARAMETER;break;
+		case EFI_RETAINED_SET_TIME:status=efi_retained_set_time(state,(const void*)a0);break;
 		case EFI_RETAINED_GET_WAKEUP_TIME:status=efi_retained_get_alarm(state,(void*)a0,(void*)a1,(void*)a2);break;
 		case EFI_RETAINED_SET_WAKEUP_TIME:status=EFI_WRITE_PROTECTED;break;
 		case EFI_RETAINED_CONVERT_POINTER:status=efi_retained_convert(state,a0,(void*)a1);break;

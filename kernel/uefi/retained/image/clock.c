@@ -28,6 +28,25 @@ efi_status efi_retained_get_time(efi_retained_state*state,efi_time*value,efi_tim
 	return status;
 }
 
+/* The OS owns the clock after ExitBootServices. Re-anchor the snapshot so
+ * every later GetTime, physical or virtual, continues from the time it set. */
+efi_status efi_retained_set_time(efi_retained_state*state,const efi_time*value){
+	efi_retained_clock*clock=&state->clock;
+	timespec utc;
+	uint64_t counter;
+	if(!value||!efi_time_to_timespec(value,&utc))return EFI_INVALID_PARAMETER;
+	if(!clock->frequency||!clock->counter_mask)return EFI_DEVICE_ERROR;
+	if(!efi_clock_counter_read(clock->counter_source,&counter))return EFI_DEVICE_ERROR;
+	clock->utc=utc;
+	clock->counter=counter&clock->counter_mask;
+	clock->timezone=value->timezone;
+	clock->daylight=value->daylight;
+	clock->capabilities.resolution=1;
+	clock->status=EFI_SUCCESS;
+	clock->valid=true;
+	return EFI_SUCCESS;
+}
+
 efi_status efi_retained_get_alarm(efi_retained_state*state,bool*enabled,bool*pending,efi_time*value){
 	if(!enabled||!pending||!value)return EFI_INVALID_PARAMETER;
 	if(!state->clock.alarm_valid)return EFI_UNSUPPORTED;

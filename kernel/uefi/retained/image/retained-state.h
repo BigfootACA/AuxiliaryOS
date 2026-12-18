@@ -131,6 +131,7 @@ extern void efi_retained_lock(efi_retained_state*state);
 extern void efi_retained_unlock(efi_retained_state*state);
 extern efi_status efi_retained_now(const efi_retained_clock*clock,uint64_t counter,efi_time*value);
 extern efi_status efi_retained_get_time(efi_retained_state*state,efi_time*value,efi_time_capabilities*caps);
+extern efi_status efi_retained_set_time(efi_retained_state*state,const efi_time*value);
 extern efi_status efi_retained_get_alarm(efi_retained_state*state,bool*enabled,bool*pending,efi_time*value);
 extern efi_status efi_retained_variable_get(
 	efi_retained_state*state,const char16*name,const efi_guid*guid,uint32_t*attributes,uintn_t*size,void*data

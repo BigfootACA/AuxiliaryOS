@@ -6,6 +6,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/firmware/efi-variable.h>
 #include"../../uefi/retained/retained-private.h"
+#include"../../uefi/lib/time-conversion.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -74,6 +75,73 @@ static void test_counter_midpoint(void){
 	);
 }
 
+static int64_t time_after_ns(const efi_time*value,const timespec*base){
+	timespec actual;
+	if(!efi_time_to_timespec(value,&actual))return INT64_MIN;
+	return (actual.tv_sec-base->tv_sec)*INT64_C(1000000000)+(actual.tv_nsec-base->tv_nsec);
+}
+
+static void wait_counter(const efi_retained_runtime*runtime,uint64_t ticks){
+	uint64_t start,now;
+	if(!efi_clock_counter_read(runtime->state->clock.counter_source,&start))return;
+	do{
+		if(!efi_clock_counter_read(runtime->state->clock.counter_source,&now))return;
+	}while(((now-start)&EFI_ARM64_COUNTER_MASK)<ticks);
+}
+
+/* An OS sets the clock after ExitBootServices and reads it back later in the
+ * same boot, before or after SetVirtualAddressMap. */
+static void test_set_time(efi_retained_runtime*runtime){
+	efi_retained_clock saved=runtime->state->clock;
+	const int64_t second=INT64_C(1000000000);
+	efi_time target={
+		.year=2031,.month=5,.day=6,.hour=7,.minute=8,.second=9,.nanosecond=250000000,
+		.timezone=-480,.daylight=EFI_TIME_ADJUST_DAYLIGHT,
+	},value={0};
+	timespec expected;
+	efi_time_capabilities caps={0};
+	int64_t first=INT64_MIN,later=INT64_MIN;
+	if(!check(efi_time_to_timespec(&target,&expected),"convert the SetTime fixture"))return;
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,(uintn_t)&target,0,0,0,0)==EFI_SUCCESS,
+		"SetTime after ExitBootServices accepts a valid time"
+	);
+	if(efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&value,(uintn_t)&caps,0,0,0)==EFI_SUCCESS)
+		first=time_after_ns(&value,&expected);
+	check(
+		first>=0&&first<second&&value.timezone==target.timezone&&value.daylight==target.daylight&&caps.resolution==1,
+		"GetTime after a runtime SetTime returns the set time and its timezone"
+	);
+	wait_counter(runtime,runtime->state->clock.frequency/50);
+	if(efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&value,0,0,0,0)==EFI_SUCCESS)
+		later=time_after_ns(&value,&expected);
+	check(first!=INT64_MIN&&later>first&&later<5*second,"the runtime-set time keeps advancing with the counter");
+	efi_time invalid=target;
+	invalid.month=13;
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,(uintn_t)&invalid,0,0,0,0)==EFI_INVALID_PARAMETER&&
+		efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,0,0,0,0,0)==EFI_INVALID_PARAMETER,
+		"SetTime rejects an invalid or missing time"
+	);
+	later=INT64_MIN;
+	if(efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&value,0,0,0,0)==EFI_SUCCESS)
+		later=time_after_ns(&value,&expected);
+	check(later>=first&&later<5*second,"a rejected SetTime keeps the runtime clock");
+	/* No RTC time at ExitBootServices: the OS may still provide one. */
+	runtime->state->clock.valid=false;
+	runtime->state->clock.status=EFI_DEVICE_ERROR;
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&value,0,0,0,0)==EFI_DEVICE_ERROR,
+		"an unset runtime clock reports its RTC error"
+	);
+	first=INT64_MIN;
+	if(efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,(uintn_t)&target,0,0,0,0)==EFI_SUCCESS&&
+		efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&value,0,0,0,0)==EFI_SUCCESS)
+		first=time_after_ns(&value,&expected);
+	check(first>=0&&first<second,"SetTime starts a runtime clock that had no RTC time");
+	runtime->state->clock=saved;
+}
+
 static int retained_selftest(void){
 	passed=failed=0;
 	test_counter_midpoint();
@@ -137,7 +205,7 @@ static int retained_selftest(void){
 		efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,(uintn_t)&caps,0,0,0)==EFI_SUCCESS&&time.year>=1900&&caps.resolution==1,
 		"copied code reads time from an actual RTC and counter snapshot"
 	);
-	check(efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,(uintn_t)&time,0,0,0,0)==EFI_WRITE_PROTECTED,"RTC writes are protected");
+	test_set_time(runtime);
 	efi_time saved=time;
 	runtime->state->clock.counter_source=(efi_clock_counter)UINT_MAX;
 	check(
@@ -180,6 +248,7 @@ static int retained_selftest(void){
 			efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,0,0,0,0)==EFI_SUCCESS,
 			"post-transition reads keep using the retained clock snapshot"
 		);
+		test_set_time(runtime);
 	}
 done:
 	efi_retained_destroy(runtime);
