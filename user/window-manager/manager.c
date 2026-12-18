@@ -1411,7 +1411,7 @@ static void wm_apply_eink_window_policy(wm_state*state,aux_lv_window*window){
 	if(!window)return;
 	if(aux_lv_window_set_eink_policy(window,eink)<0)return;
 	aux_lv_window_set_disable_animations(window,eink);
-	aux_lv_window_set_present_interval(window,eink?1000U/1U:16U);
+	aux_lv_window_set_present_interval(window,eink?1000U/1U:0U);
 }
 
 int wm_state_reload_prefs(wm_state*state){
@@ -1447,7 +1447,7 @@ void wm_state_apply_layout(wm_state*state){
 		}else{
 				(void)aux_lv_window_set_eink_policy(state->resize_preview_window,false);
 			aux_lv_window_set_disable_animations(state->resize_preview_window,false);
-			aux_lv_window_set_present_interval(state->resize_preview_window,16U);
+			aux_lv_window_set_present_interval(state->resize_preview_window,0U);
 		}
 	}
 	for(size_t index=0;index<state->frame_count;index++)

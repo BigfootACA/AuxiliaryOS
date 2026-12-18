@@ -3176,7 +3176,7 @@ static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 	if(aux_lv_window_set_eink_policy(window,enabled)<0)return -1;
 	aux_lv_window_set_disable_animations(window,enabled);
 	aux_lv_window_set_present_interval(window,enabled?
-		1000U/GUI_EINK_DEFAULT_REFRESH_HZ:16U);
+		1000U/GUI_EINK_DEFAULT_REFRESH_HZ:0U);
 	return 0;
 }
 

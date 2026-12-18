@@ -834,19 +834,40 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 		(uint64_t)shell_prefs_px(TERMINAL_BAR_HEIGHT_DP);
 	if(caps->width&&width>caps->width)width=caps->width;
 	if(caps->height&&height>caps->height)height=caps->height;
+	int64_t win_x=caps->width?(int64_t)(caps->width-width)/2:0;
+	int64_t win_y=caps->height?(int64_t)(caps->height-height)/2:0;
+	bool decorated=true;
+	if(ui->phone&&!ui->app.window_ops&&caps->width&&caps->height&&ui->wm_socket[0]){
+		uint32_t left=0,right=caps->width,top=0,bottom=0;
+		gui_safe_insets safe={0};
+		bool have_work=gui_wm_client_workarea(ui->wm_socket,&top,&bottom)==0;
+		if(gui_wm_client_safe_area(ui->wm_socket,&safe)==0){
+			left=safe.left;
+			right=caps->width>safe.right?caps->width-safe.right:0;
+			if(top<safe.top)top=safe.top;
+			if(bottom<safe.bottom)bottom=safe.bottom;
+		}
+		if(have_work&&right>left&&caps->height>top+bottom){
+			win_x=(int64_t)left;
+			win_y=(int64_t)top;
+			width=right-left;
+			height=caps->height-top-bottom;
+			decorated=false;
+		}
+	}
 	create=(struct aux_lv_window_create){
 		.output=ui->app.output,
-		.x=caps->width?(int64_t)(caps->width-width)/2:0,
-		.y=caps->height?(int64_t)(caps->height-height)/2:0,
+		.x=win_x,
+		.y=win_y,
 		.width=(uint32_t)width,
 		.height=(uint32_t)height,
 		.dpi=dpi,
 		.title=ui->app.title,
 		.application="terminal",
-		.decorated=true,
+		.decorated=decorated,
 		.disable_keypad=true,
 		.disable_cursor=true,
-		.partial_flush=true,
+		.partial_flush=caps&&caps->eink,
 		.start_hidden=true,
 		.activity=ui->app.window_ops==NULL,
 		.own_accessibility=true,

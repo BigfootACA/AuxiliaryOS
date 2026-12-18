@@ -463,6 +463,7 @@ int shell_ime_open(
 	aux_lv_window_set_refresh(ime->window,false);
 	ime->visible=false;
 	shell_ime_layout(ime);
+	if(ime->textarea)lv_anim_delete(ime->textarea,NULL);
 	return 0;
 }
 
