@@ -639,6 +639,7 @@ typedef struct shell_state{
 	bool accessibility_dirty;
 	uint64_t accessibility_due_ms;
 	uint64_t wm_transition_quiet_until_ms;
+	uint64_t mobile_app_bars_due_ms;
 	desktop_shell_input_specs pending_inputs;
 	pid_t supervisor_pid;
 	struct{
@@ -3206,6 +3207,7 @@ static int shell_resolve_mode(shell_state*state){
 	if(shell_is_handheld(state)){
 		state->ui_mode=SHELL_MODE_MOBILE;
 		state->mobile_view=SHELL_MOBILE_HOME;
+		state->mobile_app_bars_due_ms=0;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
 		return 0;
 	}
@@ -3218,6 +3220,7 @@ static int shell_resolve_mode(shell_state*state){
 		SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
 	if(state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=SHELL_MOBILE_HOME;
+		state->mobile_app_bars_due_ms=0;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
 	}
 	return 0;
@@ -4380,6 +4383,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 		(void)gui_wm_client_ime_hide(state->wm_path,0);
 	}
 	state->mobile_view=SHELL_MOBILE_HOME;
+	state->mobile_app_bars_due_ms=0;
 	state->mobile_home_enter_anim=false;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -4536,6 +4540,8 @@ static void shell_flush_recents_cleanup(shell_state*state){
 static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,const char*title){
 	bool from_recents=state->mobile_view==SHELL_MOBILE_TASKS&&
 		(state->mobile_task_grid||state->mobile_task_empty);
+	bool from_home=state->mobile_view==SHELL_MOBILE_HOME&&
+		!state->launch_overlay&&!state->mobile_task_grid&&!state->mobile_task_empty;
 	/* Always return to Home when an application exits, never back to Recents. */
 	desktop_shell_mobile_history_clear(&state->mobile_history);
 	if(desktop_shell_mobile_history_push(&state->mobile_history,(uint32_t)SHELL_MOBILE_HOME)<0)
@@ -4564,9 +4570,17 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	/* Keep Recents painted behind the zoom; Home restores when leaving the app. */
 	if(from_recents&&window_id&&state->window&&shell_motion_enabled(state)){
 		state->recents_cleanup_due_ms=0;
+		state->mobile_app_bars_due_ms=0;
+		return 0;
+	}
+	/* Keep Home's wallpaper bars behind a warm-open zoom; switch once the app settles. */
+	if(from_home&&window_id&&state->window&&shell_motion_enabled(state)){
+		state->recents_cleanup_due_ms=0;
+		state->mobile_app_bars_due_ms=shell_now_ms()+440U;
 		return 0;
 	}
 	state->recents_cleanup_due_ms=0;
+	state->mobile_app_bars_due_ms=0;
 	shell_refresh_mobile_workspace(state);
 	if(!window_id&&!lv_anim_count_running())
 		(void)shell_present_blit(state->window);
@@ -5861,7 +5875,7 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 			return -1;
 		}
 		if(shell_motion_enabled(&shell_main))
-			shell_main.wm_transition_quiet_until_ms=shell_now_ms()+220U;
+			shell_main.wm_transition_quiet_until_ms=shell_now_ms()+340U;
 		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){
 			free(windows);
 			return -1;
@@ -10107,6 +10121,7 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	state->task_dismissing=false;
 	state->task_dismiss_id=0;
 	state->task_dismiss_birth=0;
+	state->mobile_app_bars_due_ms=0;
 	shell_hide_launch_overlay(state);
 	shell_clear_mobile_tasks_layer(state);
 	if(state->mobile_home_snapshot_img)
@@ -13670,6 +13685,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
 		if(state->recents_cleanup_due_ms)
 			shell_limit_wait(&timeout,now,state->recents_cleanup_due_ms);
+		if(state->mobile_app_bars_due_ms)
+			shell_limit_wait(&timeout,now,state->mobile_app_bars_due_ms);
 		if(state->accessibility_dirty&&state->accessibility_due_ms){
 			uint64_t due=state->accessibility_due_ms;
 
@@ -14481,6 +14498,14 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 			if(shell_main.recents_cleanup_due_ms&&ms>=shell_main.recents_cleanup_due_ms)
 				shell_flush_recents_cleanup(&shell_main);
+			if(shell_main.mobile_app_bars_due_ms&&ms>=shell_main.mobile_app_bars_due_ms){
+				shell_main.mobile_app_bars_due_ms=0;
+				if(shell_main.mobile_view==SHELL_MOBILE_APP&&!shell_main.launch_waiting){
+					shell_refresh_mobile_nav(&shell_main);
+					shell_refresh_status_bar(&shell_main);
+					(void)shell_present_blit(shell_main.window);
+				}
+			}
 			bool chrome_expired=shell_main.gesture_chrome_revealed&&
 				shell_main.gesture_chrome_revealed_until_ms&&
 				ms>=shell_main.gesture_chrome_revealed_until_ms;
