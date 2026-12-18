@@ -10,6 +10,8 @@
 
 static unsigned passed,failed;
 
+#define SHMEM_EXEC_REUSE_SAMPLE_LIMIT 8192U
+
 static uint64_t active_mair(void){
 	uint64_t value;
 	__asm__ volatile("mrs %0,mair_el1":"=r"(value));
@@ -105,28 +107,39 @@ static void executable_reuse(void){
 	unsigned completed=0;
 	for(unsigned cycle=0;cycle<64&&valid;cycle++){
 		file*memory=NULL;
-		page*pages[64],*target=NULL,*buddy=NULL;
+		page**pages=NULL,*target=NULL,*buddy=NULL;
 		void*code=NULL;
 		const char*failure=NULL;
-		size_t attempts=0,remaining=0;
-		valid=!shmem_file_create_uncached("dma-exec",64*PAGE_SIZE,FILE_READ|FILE_WRITE,&memory);
-		if(!valid)failure="create uncached backing";
-		for(unsigned i=0;i<64&&valid;i++){
+		size_t attempts=0,remaining=0,mapped=0;
+		size_t sample_pages=mm_page_free_count();
+		if(sample_pages>SHMEM_EXEC_REUSE_SAMPLE_LIMIT)
+			sample_pages=SHMEM_EXEC_REUSE_SAMPLE_LIMIT;
+		if(sample_pages<2){
+			valid=false,failure="insufficient free pages for buddy sample";
+		}else if(!(pages=calloc(sample_pages,sizeof(*pages))))
+			valid=false,failure="allocate buddy page index";
+		if(valid){
+			int r=shmem_file_create_uncached("dma-exec",sample_pages*PAGE_SIZE,
+				FILE_READ|FILE_WRITE,&memory);
+			if(r)valid=false,failure="create uncached backing";
+		}
+		for(size_t i=0;i<sample_pages&&valid&&!target;i++){
 			uintptr_t address=0;
 			valid=!file_map(memory,&address,i*PAGE_SIZE,PAGE_SIZE,FILE_WRITE);
 			if(!valid){failure="map uncached page";break;}
 			memset((void*)address,0xa5,PAGE_SIZE);
 			pages[i]=phys_to_page(mm_virt_to_phys(address));
-		}
-		for(unsigned i=0;i<64&&valid&&!target;i++)for(unsigned j=i+1;j<64;j++)
-			if((page_to_pfn(pages[i])^1U)==page_to_pfn(pages[j])){
-				target=pages[i],buddy=pages[j];
-				valid=page_ref_inc(buddy)>0;
-				if(!valid)failure="pin adjacent buddy page";
+			if(!pages[i]){valid=false,failure="translate uncached page";break;}
+			mapped=i+1;
+			for(size_t j=0;j<i;j++)if((page_to_pfn(pages[j])^1U)==page_to_pfn(pages[i])){
+				if(page_ref_inc(pages[i])>0)target=pages[j],buddy=pages[i];
+				else valid=false,failure="pin adjacent buddy page";
 				break;
 			}
-		if(valid&&!target){valid=false;failure="find adjacent buddy pages";}
-		file_unref(memory);
+		}
+		if(valid&&!target){valid=false,failure="find adjacent buddy pages";}
+		if(memory)file_unref(memory);
+		free(pages);
 		valid=valid&&target&&buddy;
 		page*reused=NULL;
 		if(valid)remaining=mm_page_free_count();
@@ -154,8 +167,9 @@ static void executable_reuse(void){
 			valid=code&&!failure;
 			if(valid)completed++;
 		}
-		if(!valid)log_error("NC-to-exec generation %u failed at %s after %zu allocations",
-			cycle,failure?failure:"unknown stage",attempts);
+		if(!valid)log_error(
+			"NC-to-exec generation %u failed at %s after %zu mapped pages and %zu allocations",
+			cycle,failure?failure:"unknown stage",mapped,attempts);
 		if(code)vfree(code);
 		if(reused)free_page(reused);
 		if(buddy&&page_ref_dec(buddy)==0)free_page(buddy);
