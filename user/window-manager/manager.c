@@ -1961,12 +1961,8 @@ static int wm_apply_mobile_inset(
 	}else if(extra&&window->id==extra->float_id){
 		target=extra->float_geometry;
 	}
-	resized=window->width!=target.width||window->height!=target.height;
-	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
-	if(resized&&gui_window_client_manager_resize(
-		&state->manager,window->id,target.width,target.height,++state->cookie
-	)<0)return -1;
-	if(state->transition.active&&state->transition.target.id==window->id&&
+	if(state->transition.active&&
+		state->transition.target.id==window->id&&
 		state->transition.target.birth==window->birth){
 		if(!state->transition.closing){
 			state->transition.end_x=target.x;
@@ -1978,6 +1974,11 @@ static int wm_apply_mobile_inset(
 		}
 		return 0;
 	}
+	resized=window->width!=target.width||window->height!=target.height;
+	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
+	if(resized&&gui_window_client_manager_resize(
+		&state->manager,window->id,target.width,target.height,++state->cookie
+	)<0)return -1;
 	if((window->x!=target.x||window->y!=target.y)&&gui_window_client_manager_move(
 		&state->manager,window->id,target.x,target.y,++state->cookie
 	)<0)return -1;
@@ -2041,6 +2042,19 @@ static int wm_show_desktop_target(
 			return -1;
 		state->scene_dirty=true;
 		(void)wm_scene_publish(state);
+	}
+	if(state->ime_visible||state->ime_target||state->ime_target_active||
+		state->ime_focus_active||state->ime_h){
+		state->ime_visible=false;
+		state->ime_target=0;
+		state->ime_target_birth=0;
+		state->ime_target_active=false;
+		state->ime_focus_active=false;
+		state->ime_requested=false;
+		state->changes|=WM_CHANGE_IME;
+		wm_recompute_layout(state);
+		wm_ime_request_test_hook(state->ime_requested);
+		wm_bus_ime_update(state);
 	}
 	return 0;
 }
@@ -2944,6 +2958,15 @@ static void wm_transition_finish(wm_state*state,bool force){
 		);
 	state->transition=(struct wm_window_transition){0};
 	state->scene_dirty=true;
+	if(!tr.closing&&state->mobile_layout){
+		gui_window_manager_window window;
+		bool ime_pending=!state->ime_visible&&!state->keyboards&&
+			tr.target.id==state->ime_last_target&&
+			tr.target.birth==state->ime_last_birth;
+		if(!ime_pending&&wm_manager_query_ref(state,tr.target,&window)==0&&
+			(window.flags&WINDOW_STATE_VISIBLE))
+			(void)wm_apply_mobile_inset(state,&window);
+	}
 }
 
 static void wm_transition_start_open(
@@ -2969,6 +2992,11 @@ static void wm_transition_start_open(
 		target.width=window->width;
 		target.height=window->height;
 	}
+	if(!state->ime_visible&&!state->keyboards&&
+		window->id==state->ime_last_target&&
+		window->birth==state->ime_last_birth&&
+		window->height>0&&window->height<target.height)
+		target.height=window->height;
 	full_w=target.width?target.width:window->width;
 	full_h=target.height?target.height:window->height;
 	if(!full_w||!full_h)return;
@@ -4274,7 +4302,8 @@ int wm_sync_all(wm_state*state){
 				continue;
 			}else{
 				wm_remove_client(state,window->id);
-				if(wm_apply_mobile_inset(state,window)<0){
+				if((window->flags&WINDOW_STATE_VISIBLE)&&
+					wm_apply_mobile_inset(state,window)<0){
 					free(windows);
 					return -1;
 				}
@@ -5038,13 +5067,17 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 		}
 	}else{
 		bool was_minimized=wm_minimized_remove(state,target);
-		if(state->transition.active&&state->transition.target.id==id){
+		bool opening_same=state->transition.active&&!state->transition.closing&&
+			state->transition.target.id==id&&
+			state->transition.target.birth==window.birth;
+		if(state->transition.active&&state->transition.target.id==id&&!opening_same){
 			wm_transition_finish(state,true);
 			if(wm_user_target(state,message,id,shell,&window)<0)
 				return wm_bus_error(call,errno);
 		}
-		if(!(window.flags&WINDOW_STATE_VISIBLE))wm_transition_start_open(state,&window);
-		else if(wm_transition_eligible_window(state,&window)){
+		if(!opening_same&&!(window.flags&WINDOW_STATE_VISIBLE)){
+			wm_transition_start_open(state,&window);
+		}else if(!opening_same&&wm_transition_eligible_window(state,&window)){
 			wm_frame_geometry target_geometry={0};
 			wm_window_ref ref={window.id,window.birth};
 			if(wm_safe_area_window_geometry(
@@ -5054,7 +5087,7 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 					state,ref,target_geometry.x,target_geometry.y,0,0,255U,0,false,60U
 				);
 		}
-		if(wm_manager_set_visible(state,id,true)<0){
+		if(!opening_same&&wm_manager_set_visible(state,id,true)<0){
 			if(was_minimized)(void)wm_minimized_add(state,target);
 			return wm_bus_error(call,errno);
 		}
@@ -6134,6 +6167,9 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birt
 	uint64_t restore_birth=0;
 	gui_window_manager_window window;
 	gui_window_manager_status status;
+	if(state&&!visible&&!state->ime_visible&&!state->ime_target&&
+		!state->ime_target_active&&!state->ime_focus_active&&!state->ime_h&&
+		!state->ime_window_shown)return;
 	if(state&&!visible&&state->ime_visible&&state->ime_target&&
 		state->ime_window_id&&state->ime_window_shown&&
 		gui_window_client_manager_status(&state->manager,&status)==0&&
@@ -6174,7 +6210,6 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
 	state->ime_target_active=true;
 	wm_set_ime(state,true,id,window.birth);
-	wm_bus_ime_update(state);
 	return 0;
 }
 
@@ -6189,7 +6224,6 @@ static int32_t wm_on_ime_hide(int bus,ipcbus_call*call,const ipcbus_message*mess
 		if(id!=state->ime_target||window.birth!=state->ime_target_birth)return 0;
 	}
 	wm_set_ime(state,false,0,0);
-	wm_bus_ime_update(state);
 	return 0;
 }
 
