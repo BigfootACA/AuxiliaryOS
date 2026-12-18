@@ -476,9 +476,10 @@ void shell_ime_close(shell_ime*ime){
 void shell_ime_set_geometry(
 	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
 ){
-	bool changed,dpi_changed;
+	bool changed,y_changed,dpi_changed;
 	if(!ime||!ime->window)return;
 	changed=ime->width!=width||ime->height!=height;
+	y_changed=ime->y!=y;
 	ime->width=width;
 	ime->height=height;
 	ime->y=y;
@@ -494,10 +495,11 @@ void shell_ime_set_geometry(
 			(void)shell_ime_controller_build(ime,screen);
 		}
 	}
-	(void)gui_window_client_move(
-		aux_lv_window_client(ime->window),0,(int64_t)y,10
-	);
-	(void)aux_lv_window_resize(ime->window,width,height,11);
+	if(y_changed)
+		(void)gui_window_client_move(
+			aux_lv_window_client(ime->window),0,(int64_t)y,10
+		);
+	if(changed)(void)aux_lv_window_resize(ime->window,width,height,11);
 	if(dpi_changed&&!ime->controller){
 		lv_obj_t*screen;
 		screen=(lv_obj_t*)aux_lv_window_screen(ime->window);

@@ -378,6 +378,11 @@ typedef struct shell_state{
 	lv_obj_t*mobile_nav;
 	lv_obj_t*mobile_workspace;
 	lv_obj_t*mobile_home_layer;
+	lv_obj_t*mobile_home_snapshot_img;
+	lv_image_dsc_t mobile_home_snapshot_dsc;
+	uint64_t mobile_home_snapshot_sig;
+	bool mobile_home_snapshot_valid;
+	bool mobile_home_snapshot_restore_pending;
 	lv_obj_t*mobile_tasks_layer;
 	lv_obj_t*mobile_app_label;
 	lv_obj_t*mobile_app_grid;
@@ -2399,6 +2404,7 @@ static int shell_refresh_wallpaper(shell_state*state){
 	/* A static transition must invalidate a live frame deadline even before the
 	 * window has been created. */
 	shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
+	state->mobile_home_snapshot_valid=false;
 	if(!state->window)return 0;
 	if(state->wallpaper_object){
 		const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
@@ -2434,6 +2440,7 @@ static void shell_teardown_live_wallpaper(shell_state*state){
 	if(!state)return;
 	if(state->wallpaper_object){
 		lv_obj_t*screen=state->window?(lv_obj_t*)aux_lv_window_screen(state->window):NULL;
+		state->mobile_home_snapshot_valid=false;
 		old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
 		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
 		lv_obj_del(state->wallpaper_object);
@@ -4363,7 +4370,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->gesture_chrome_revealed_edge=0;
 	bool from_app=state->mobile_view==SHELL_MOBILE_APP;
 	if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
-	if(from_app)(void)gui_wm_client_ime_hide(state->wm_path,0);
+	if(from_app&&defer_present)(void)gui_wm_client_ime_hide(state->wm_path,0);
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->mobile_home_enter_anim=false;
 	state->active_task=SIZE_MAX;
@@ -4387,6 +4394,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	}else{
 		(void)shell_present_blit(state->window);
 		(void)gui_wm_client_show_desktop(state->wm_path);
+		if(from_app)(void)gui_wm_client_ime_hide(state->wm_path,0);
 	}
 }
 
@@ -4545,7 +4553,8 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	}
 	state->recents_cleanup_due_ms=0;
 	shell_refresh_mobile_workspace(state);
-	(void)shell_present_blit(state->window);
+	if(!window_id&&!lv_anim_count_running())
+		(void)shell_present_blit(state->window);
 	return 0;
 }
 
@@ -5830,20 +5839,13 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 		}
 	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-		bool from_home=shell_main.mobile_view==SHELL_MOBILE_HOME;
 		if(shell_main.mobile_view==SHELL_MOBILE_TASKS)
 			shell_set_recents_origin_for_window(&shell_main,id,birth);
-		/* Update shell bars before starting a warm zoom so WM runs uncontended. */
-		if(from_home&&shell_go_app(&shell_main,id,birth,title?:"App")<0){
-			free(windows);
-			return -1;
-		}
 		if(gui_wm_client_activate(shell_main.wm_path,id,birth)<0){
-			if(from_home)shell_go_home_immediate(&shell_main);
 			free(windows);
 			return -1;
 		}
-		if(!from_home&&shell_go_app(&shell_main,id,birth,title?:"App")<0){
+		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){
 			free(windows);
 			return -1;
 		}
@@ -6623,7 +6625,8 @@ static void shell_nav_tasks(lv_event_t*event){
 	}
 	shell_main.mobile_tasks_enter_anim=true;
 	shell_refresh_mobile_workspace(&shell_main);
-	(void)shell_present_blit(shell_main.window);
+	if(from_app||!lv_anim_count_running())
+		(void)shell_present_blit(shell_main.window);
 	if(from_app&&shell_main.mobile_tasks_active_w&&shell_main.mobile_tasks_active_h){
 		if(gui_wm_client_show_recents(
 			shell_main.wm_path,shell_main.mobile_tasks_active_x,
@@ -7577,9 +7580,15 @@ static void shell_owned_object_deleted(lv_event_t*event){
 	if(state->mobile_status==object)state->mobile_status=NULL;
 	if(state->mobile_nav==object)state->mobile_nav=NULL;
 	if(state->mobile_workspace==object)state->mobile_workspace=NULL;
+	if(state->mobile_home_snapshot_img==object){
+		state->mobile_home_snapshot_img=NULL;
+		state->mobile_home_snapshot_restore_pending=false;
+	}
 	if(state->mobile_home_layer==object){
 		state->mobile_home_layer=NULL;
 		state->mobile_home_signature_valid=false;
+		state->mobile_home_snapshot_valid=false;
+		state->mobile_home_snapshot_restore_pending=false;
 		state->mobile_app_grid=NULL;
 		state->mobile_dock=NULL;
 		state->mobile_app_previous=NULL;
@@ -9515,6 +9524,41 @@ static uint64_t shell_mobile_home_signature(const shell_state*state){
  * straight on the wallpaper, and a frosted dock of favourites at the bottom.
  * A search shows every match in the grid and puts the dock away.
  */
+static void shell_invalidate_mobile_home_snapshot(shell_state*state){
+	if(!state)return;
+	state->mobile_home_snapshot_valid=false;
+	state->mobile_home_snapshot_restore_pending=false;
+	if(state->mobile_home_snapshot_img)
+		lv_obj_add_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+}
+
+static void shell_capture_mobile_home_snapshot(shell_state*state){
+	lv_display_t*disp;
+	uint32_t workspace_h;
+	if(!state||state->ui_mode!=SHELL_MODE_MOBILE||
+		state->mobile_view!=SHELL_MOBILE_HOME||!state->window||
+		!state->mobile_home_layer||
+		lv_obj_has_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN)||
+		!state->mobile_home_signature_valid||state->mobile_home_snapshot_valid||
+		state->mobile_home_snapshot_restore_pending||
+		state->shade_open||state->shade_closing||state->launch_overlay||
+		state->search_query_length||state->home_drag_locked||
+		state->wallpaper_runtime.next_frame_ms||
+		lv_anim_count_running()>0)return;
+	disp=aux_lv_window_display(state->window);
+	if(!disp||!aux_lv_gfx2d_active(disp)||!aux_lv_gfx2d_display_clean(disp))return;
+	workspace_h=state->height>state->status_h+state->nav_h?
+		state->height-state->status_h-state->nav_h:0U;
+	if(!state->width||!workspace_h)return;
+	if(aux_lv_gfx2d_capture_rect(
+		disp,0,state->status_h,state->width,workspace_h,
+		&state->mobile_home_snapshot_dsc
+	)==0){
+		state->mobile_home_snapshot_sig=state->mobile_home_signature;
+		state->mobile_home_snapshot_valid=true;
+	}
+}
+
 static void shell_build_mobile_home(shell_state*state){
 	uint32_t dpi=state->prefs.dpi;
 	uint32_t edge=shell_prefs_scale(SHELL_MOBILE_EDGE,dpi);
@@ -9542,6 +9586,31 @@ static void shell_build_mobile_home(shell_state*state){
 		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	if(state->mobile_home_layer&&state->mobile_home_signature_valid&&
 		state->mobile_home_signature==home_sig&&!animate_home&&!page_anim_dir){
+		if(lv_obj_has_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN)&&
+			state->mobile_home_snapshot_valid&&
+			state->mobile_home_snapshot_sig==home_sig&&
+			!state->search_query_length&&state->mobile_workspace){
+			if(!state->mobile_home_snapshot_img){
+				state->mobile_home_snapshot_img=lv_image_create(state->mobile_workspace);
+				if(state->mobile_home_snapshot_img){
+					shell_track_owned_object(state,state->mobile_home_snapshot_img);
+					lv_obj_clear_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_CLICKABLE);
+					lv_obj_align(state->mobile_home_snapshot_img,LV_ALIGN_TOP_LEFT,0,0);
+				}
+			}
+			if(state->mobile_home_snapshot_img){
+				lv_image_set_src(
+					state->mobile_home_snapshot_img,&state->mobile_home_snapshot_dsc
+				);
+				lv_obj_clear_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+				state->mobile_home_snapshot_restore_pending=true;
+				shell_set_recents_scrim(state,LV_OPA_TRANSP);
+				return;
+			}
+		}
+		if(state->mobile_home_snapshot_img)
+			lv_obj_add_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+		state->mobile_home_snapshot_restore_pending=false;
 		lv_obj_clear_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
 		if(state->mobile_app_grid){
 			lv_obj_set_style_translate_x(state->mobile_app_grid,0,0);
@@ -9550,6 +9619,7 @@ static void shell_build_mobile_home(shell_state*state){
 		shell_set_recents_scrim(state,LV_OPA_TRANSP);
 		return;
 	}
+	shell_invalidate_mobile_home_snapshot(state);
 	if(state->mobile_home_layer){
 		lv_obj_delete(state->mobile_home_layer);
 		state->mobile_home_layer=NULL;
@@ -9992,6 +10062,9 @@ static bool shell_build_mobile_tasks(shell_state*state){
 	state->task_dismiss_birth=0;
 	shell_hide_launch_overlay(state);
 	shell_clear_mobile_tasks_layer(state);
+	if(state->mobile_home_snapshot_img)
+		lv_obj_add_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+	state->mobile_home_snapshot_restore_pending=false;
 	if(state->mobile_home_layer)
 		lv_obj_add_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
 	state->mobile_tasks_signature=tasks_sig;
@@ -10287,6 +10360,9 @@ static bool shell_build_mobile_tasks(shell_state*state){
 static void shell_build_mobile_app(shell_state*state){
 	shell_hide_launch_overlay(state);
 	shell_clear_mobile_tasks_layer(state);
+	if(state->mobile_home_snapshot_img)
+		lv_obj_add_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+	state->mobile_home_snapshot_restore_pending=false;
 	if(state->mobile_home_layer)
 		lv_obj_clear_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
 	state->mobile_app_label=NULL;
@@ -13087,6 +13163,28 @@ static int shell_dispatch(shell_state*state){
 	result=aux_lv_window_poll(state->window,0);
 	if(result<0&&errno==EINTR)return 0;
 	if(result<0)return result;
+	if(state->mobile_home_snapshot_restore_pending&&state->window){
+		lv_display_t*disp=aux_lv_window_display(state->window);
+		if(disp&&aux_lv_gfx2d_display_clean(disp)){
+			bool prev_inv=lv_display_is_invalidation_enabled(disp);
+			state->mobile_home_snapshot_restore_pending=false;
+			(void)aux_lv_gfx2d_sync_back_buffer(disp);
+			lv_display_enable_invalidation(disp,false);
+			if(state->mobile_home_snapshot_img)
+				lv_obj_add_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+			if(state->mobile_home_layer){
+				lv_obj_clear_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
+				if(state->mobile_app_grid){
+					lv_obj_set_style_translate_x(state->mobile_app_grid,0,0);
+					lv_obj_set_style_translate_y(state->mobile_app_grid,0,0);
+				}
+			}
+			lv_display_enable_invalidation(disp,prev_inv);
+			state->accessibility_dirty=true;
+			state->accessibility_due_ms=shell_now_ms();
+		}
+	}
+	shell_capture_mobile_home_snapshot(state);
 	if(state->shade_overlay&&state->shade_scrim_window)
 		(void)shell_dispatch_launcher(state->shade_scrim_window);
 	if(state->shade_overlay&&state->shade_window)
