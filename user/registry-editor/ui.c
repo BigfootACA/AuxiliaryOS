@@ -1313,10 +1313,11 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	});
 	if(!app->open&&!app->key_count){
 		lv_obj_t*empty=aux_m3_list_item(tree,LV_SYMBOL_DIRECTORY,_("No hive open"),
-			_("Open a hive from the menu"));
+			_("Tap to open a hive"));
 		lv_obj_set_height(empty,LV_SIZE_CONTENT);
 		lv_obj_set_style_pad_ver(empty,aux_m3_dp(12),0);
-		lv_obj_remove_flag(empty,LV_OBJ_FLAG_CLICKABLE);
+		aux_m3_list_item_chevron(empty);
+		lv_obj_add_event_cb(empty,registry_open_clicked,LV_EVENT_CLICKED,app);
 	}
 	values=aux_m3_list(panes);
 	lv_obj_set_height(values,LV_PCT(100));

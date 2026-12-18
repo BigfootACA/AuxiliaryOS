@@ -1125,10 +1125,11 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	app->list=list;
 	if(!app->open){
 		item=aux_m3_list_item(list,LV_SYMBOL_DIRECTORY,_("No store open"),
-			_("Open a BCD store from the menu"));
+			_("Tap to open a BCD store"));
 		lv_obj_set_height(item,LV_SIZE_CONTENT);
 		lv_obj_set_style_pad_ver(item,aux_m3_dp(12),0);
-		lv_obj_remove_flag(item,LV_OBJ_FLAG_CLICKABLE);
+		aux_m3_list_item_chevron(item);
+		lv_obj_add_event_cb(item,boot_open_clicked,LV_EVENT_CLICKED,app);
 	}
 	for(size_t i=0;i<app->order_count;i++){
 		char*description=bcd_object_description(app->order[i]);
