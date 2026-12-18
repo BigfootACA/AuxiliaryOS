@@ -759,6 +759,7 @@ static int dpu_start(
 	int r;
 	if(unlikely(!dpu||!dev||!mdss||!variant||length<variant->maximum_offset||irq>=IRQ_COUNT))return EINVAL;
 	dpu->dev=dev,dpu->mdss=mdss,dpu->variant=variant,dpu->base=(uint8_t*)base;
+	dpu->length=length;
 	dpu->perf_required = qcom_mdss_uses_dynamic_perf(mdss);
 	for (unsigned int i = 0; i < variant->pipe_count; i++)
 		dpu->pipes[i].dpu = dpu;

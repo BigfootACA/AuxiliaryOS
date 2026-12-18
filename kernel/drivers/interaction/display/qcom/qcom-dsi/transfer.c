@@ -124,6 +124,34 @@ static void dsi_clear_pending_errors(qcom_dsi*d){
 	if(intr&(DSI_IRQ_CMD_DMA_DONE|DSI_IRQ_VIDEO_DONE|DSI_IRQ_ERROR))dsi_write(d,DSI_INTR_CTRL,intr);
 }
 
+/*
+ * At handoff the next owner enables and acknowledges only the bits it knows.
+ * Mask every DSI interrupt, then clear what is latched, including the error
+ * sources behind DSI_IRQ_ERROR, which an acknowledge alone leaves asserted.
+ * As Linux dsi_error(): each error register goes back whole, not masked.
+ */
+void dsi_handoff_quiesce_irqs(qcom_dsi*d){
+	qcom_dsi_error_snapshot error;
+	uint32_t phy,clock,status;
+	dsi_write(d,DSI_INTR_CTRL,dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL);
+	mem_barrier();
+	phy=dsi_read(d,DSI_DLN0_PHY_ERR);
+	clock=dsi_read(d,DSI_CLK_STATUS);
+	status=dsi_read(d,DSI_STATUS0);
+	error=(qcom_dsi_error_snapshot){
+		.ack=dsi_read(d,DSI_ACK_ERR_STATUS),
+		.timeout=dsi_read(d,DSI_TIMEOUT_STATUS),
+		.phy=phy&DSI_DLN0_PHY_ERROR_MASK?phy:0,
+		.fifo=dsi_read(d,DSI_FIFO_STATUS),
+		.clock=clock&DSI_CLK_ERROR_MASK?clock:0,
+		.status=status&DSI_STATUS_ERROR_MASK?status:0,
+	};
+	dsi_clear_errors(d,&error);
+	status=dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL;
+	if(status)dsi_write(d,DSI_INTR_CTRL,status);
+	mem_barrier();
+}
+
 static int dsi_check_command_errors(qcom_dsi*d){
 	qcom_dsi_error_snapshot error,command;
 	uint32_t intr=dsi_read(d,DSI_INTR_CTRL);

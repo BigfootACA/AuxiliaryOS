@@ -34,6 +34,12 @@ struct qcom_mdss_bus;
 #define DPU_TOP_INTR_EN             0x010U
 #define DPU_TOP_INTR_STATUS         0x014U
 #define DPU_TOP_INTR_CLEAR          0x018U
+#define DPU_TOP_INTR2_EN            0x008U
+#define DPU_TOP_INTR2_STATUS        0x00cU
+#define DPU_TOP_INTR2_CLEAR         0x02cU
+#define DPU_TOP_HIST_INTR_EN        0x01cU
+#define DPU_TOP_HIST_INTR_STATUS    0x020U
+#define DPU_TOP_HIST_INTR_CLEAR     0x024U
 /* The frame interrupt of a stalled output comes late: 35 to 95 ms were measured at boot on a 120 Hz panel. */
 #define DPU_COMMIT_TIMEOUT_MS       300U
 #define DPU_TOP_SSPP_SPARE          0x028U
@@ -184,6 +190,10 @@ struct qcom_mdss_bus;
 #define INTF_FRAME_LINE_COUNT_EN    0x0a8U
 #define INTF_FRAME_COUNT            0x0acU
 #define INTF_LINE_COUNT             0x0b0U
+/* DPU 7+: each interface's own interrupt block. */
+#define INTF_INTR_EN                0x1c0U
+#define INTF_INTR_STATUS            0x1c4U
+#define INTF_INTR_CLEAR             0x1c8U
 #define INTF_MUX                    0x25cU
 #define INTF_WD_TIMER_CTL            0x230U
 #define INTF_WD_TIMER_CTL2           0x234U
@@ -338,6 +348,7 @@ struct qcom_dpu{
 	qcom_mdss*mdss;
 	const qcom_dpu_variant*variant;
 	uint8_t*base;
+	size_t length;
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
 	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
 	struct qcom_dpu_perf *perf;
@@ -446,6 +457,7 @@ extern struct dpu_irq dpu_underrun_irq(qcom_dpu_pipe *pipe);
 extern int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only,
 			   uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_handoff_from_firmware(qcom_dpu *dpu);
+extern void dpu_irq_quiesce(qcom_dpu *dpu);
 extern void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern bool dpu_irq_raised(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT], bool enable);

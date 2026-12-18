@@ -137,8 +137,14 @@
 #define DSI_IRQ_MASK_VIDEO_DONE        BIT(17)
 #define DSI_IRQ_ERROR                  BIT(24)
 #define DSI_IRQ_MASK_ERROR             BIT(25)
-/* Latched status bits, written back to acknowledge them; the bit above each enables it. */
-#define DSI_IRQ_STATUS_ALL             (BIT(0)|BIT(8)|BIT(16)|BIT(20)|BIT(24))
+/*
+ * Latched status bits, written back to acknowledge them; the bit above each
+ * enables it. As downstream dsi_ctrl_hw_cmn_get_interrupt_status(): command
+ * DMA, MDP and stream 0-2 frame done, video done, BTA, error, dynamic refresh
+ * and deskew done.
+ */
+#define DSI_IRQ_STATUS_ALL             (BIT(0)|BIT(8)|BIT(10)|BIT(12)|BIT(14)|BIT(16)|BIT(20)|\
+					BIT(24)|BIT(28)|BIT(30))
 
 #define DSI_CMD_DMA_BROADCAST          BIT(31)
 #define DSI_CMD_DMA_BROADCAST_MASTER   BIT(30)
@@ -463,5 +469,6 @@ extern int qcom_dsi_refresh_init(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);
 extern void dsi_reprogram_controller(qcom_dsi*d);
 extern bool dsi_irq_handler(unsigned irq,void*arg);
+extern void dsi_handoff_quiesce_irqs(qcom_dsi*d);
 
 #endif

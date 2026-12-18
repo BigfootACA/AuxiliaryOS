@@ -482,6 +482,44 @@ static int video_compat_tests(void)
 	return 0;
 }
 
+extern qcom_dsi_error_snapshot dsi_test_cleared;
+
+/* Interrupt state firmware or this kernel left behind for the next owner. */
+static void irq_quiesce_tests(struct handoff_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	/* Downstream DSI_INT_CTRL: status at the even bits, each enable above it. */
+	static const unsigned int status_bits[] = { 0, 8, 10, 12, 14, 16, 20, 24, 28, 30 };
+	uint32_t masks = 0, latched = 0;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(status_bits); i++) {
+		latched |= BIT(status_bits[i]);
+		masks |= BIT(status_bits[i] + 1);
+	}
+	d->base = (uint8_t *)f->controller;
+	d->length = sizeof(f->controller);
+	dsi_write(d, DSI_INTR_CTRL, masks | latched);
+	/* Bits downstream clears that the command-error masks leave out. */
+	dsi_write(d, DSI_ACK_ERR_STATUS, 0x10000010U);
+	dsi_write(d, DSI_TIMEOUT_STATUS, 0x1U);
+	dsi_write(d, DSI_DLN0_PHY_ERR, 0x1000U);
+	dsi_write(d, DSI_FIFO_STATUS, 0x80000100U);
+	dsi_write(d, DSI_CLK_STATUS, 0x10001U);
+	dsi_write(d, DSI_STATUS0, 0x80000001U);
+	dsi_test_cleared = (qcom_dsi_error_snapshot){0};
+	dsi_handoff_quiesce_irqs(d);
+	check(!(dsi_read(d, DSI_INTR_CTRL) & masks),
+	      "DSI handoff masks every interrupt enable");
+	check(dsi_read(d, DSI_INTR_CTRL) == latched,
+	      "DSI handoff acknowledges every latched interrupt status");
+	check(dsi_test_cleared.ack == 0x10000010U && dsi_test_cleared.timeout == 0x1U &&
+	      dsi_test_cleared.phy == 0x1000U && dsi_test_cleared.fifo == 0x80000100U &&
+	      dsi_test_cleared.clock == 0x10001U && dsi_test_cleared.status == 0x80000001U &&
+	      !dsi_read(d, DSI_ACK_ERR_STATUS),
+	      "DSI handoff writes every latched error register back whole");
+	memset(f->controller, 0, sizeof(f->controller));
+}
+
 static int handoff_selftest(void)
 {
 	struct handoff_fixture *f = zalloc(sizeof(*f));
@@ -490,6 +528,7 @@ static int handoff_selftest(void)
 	if (!f)
 		return ENOMEM;
 	passed = failed = 0;
+	irq_quiesce_tests(f);
 	controller_tests(f);
 	r = phy_tests(f);
 	if (!r)

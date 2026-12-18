@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/* A command-mode handoff stops firmware TE autorefresh around its rebinding. */
+/*
+ * A command-mode handoff stops firmware TE autorefresh around its rebinding,
+ * and every handoff leaves no display interrupt enabled or latched.
+ */
 #define TAG "qcom-dpu-refresh-test"
 #include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
@@ -12,10 +15,34 @@
 #define REFRESH_PIPE        4U
 #define REFRESH_INTF        0x35000U
 #define REFRESH_LINE_COUNT  0x2b0U
-#define REFRESH_TOP2_STATUS 0x00cU
-#define REFRESH_PP4_DONE    BIT(30)
 #define REFRESH_FIRMWARE    (BIT(31) | 5U)
 #define REFRESH_SOURCE      0x5a5a0000U
+
+/* SM8750 interrupt registers as Linux DPU names them, relative to the MDP. */
+static const struct {
+	uint32_t enable, clear;
+	unsigned int group;
+} irq_blocks[] = {
+	{ 0x010, 0x018, 0 },     /* MDP_SSPP_TOP0_INTR */
+	{ 0x008, 0x02c, 0 },     /* MDP_SSPP_TOP0_INTR2 */
+	{ 0x01c, 0x024, 0 },     /* MDP_SSPP_TOP0_HIST_INTR */
+	{ 0x35800, 0x35808, 1 }, /* MDP_INTF1_TEAR_INTR */
+	{ 0x36800, 0x36808, 1 }, /* MDP_INTF2_TEAR_INTR */
+	{ 0x341c0, 0x341c8, 2 }, /* MDP_INTF0_INTR */
+	{ 0x351c0, 0x351c8, 2 }, /* MDP_INTF1_INTR */
+	{ 0x361c0, 0x361c8, 2 }, /* MDP_INTF2_INTR */
+	{ 0x371c0, 0x371c8, 2 }, /* MDP_INTF3_INTR */
+};
+
+static const unsigned int legacy_top_enable[] = {
+	DPU_TOP_INTR_EN, DPU_TOP_INTR2_EN, DPU_TOP_HIST_INTR_EN,
+};
+static const unsigned int legacy_top_status[] = {
+	DPU_TOP_INTR_STATUS, DPU_TOP_INTR2_STATUS, DPU_TOP_HIST_INTR_STATUS,
+};
+static const unsigned int legacy_top_clear[] = {
+	DPU_TOP_INTR_CLEAR, DPU_TOP_INTR2_CLEAR, DPU_TOP_HIST_INTR_CLEAR,
+};
 
 struct refresh_fixture {
 	qcom_dpu dpu;
@@ -73,6 +100,8 @@ static int refresh_worker(void *arg)
 	qcom_dpu *dpu = &f->dpu;
 	qcom_dpu_pipe *pipe = &dpu->pipes[REFRESH_PIPE];
 	uint32_t ctl = dpu->variant->ctl[REFRESH_PIPE];
+	struct dpu_irq frame;
+	const struct dpu_irq_regs *bank;
 
 	complete(&f->worker_ready);
 	selftest_wait_while_state(!__atomic_load_n(&f->stop_worker, __ATOMIC_ACQUIRE),
@@ -93,6 +122,8 @@ static int refresh_worker(void *arg)
 				dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, 0);
 		}
 		if (pipe->frame_pending) {
+			frame = dpu_frame_irq(pipe);
+			bank = dpu_irq_bank(dpu, frame.bank);
 			if (reg(f, ctl + CTL_START) & 1U) {
 				f->kicks++;
 				if (!f->first_kick)
@@ -102,10 +133,13 @@ static int refresh_worker(void *arg)
 			}
 			dpu_block_write(dpu, ctl, CTL_FLUSH, 0);
 			dpu_block_write(dpu, ctl, CTL_START, 0);
-			dpu_write(dpu, REFRESH_TOP2_STATUS, REFRESH_PP4_DONE);
-			(void)dpu_irq_handler(0, dpu);
-			/* RAM does not clear the status on write. */
-			dpu_write(dpu, REFRESH_TOP2_STATUS, 0);
+			/* PP done for a command pipe, vsync for a video one */
+			if (bank) {
+				dpu_write(dpu, bank->status, BIT(frame.bit));
+				(void)dpu_irq_handler(0, dpu);
+				/* RAM does not clear the status on write. */
+				dpu_write(dpu, bank->status, 0);
+			}
 		}
 		task_msleep(1);
 	}
@@ -180,6 +214,189 @@ static void finish(struct refresh_fixture *f, void *prepared)
 	dpu_crtc_handoff_ops.release(&pipe->crtc, prepared);
 }
 
+/*
+ * Firmware and this kernel enabled every interrupt bit and nothing was
+ * cleared. The handoff stop must mask each block, then clear it, and write
+ * nothing else: the scanout and its autorefresh stay as committed.
+ */
+static void irq_quiesce_case(struct refresh_fixture *f, const char *label)
+{
+	qcom_dpu *dpu = &f->dpu;
+	size_t size = dpu->length;
+	uint32_t saved[ARRAY_SIZE(irq_blocks)];
+	bool groups[3] = { true, true, true };
+	uint8_t *before = malloc(size);
+	char message[160];
+	int r;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(irq_blocks); i++) {
+		saved[i] = reg(f, irq_blocks[i].enable);
+		dpu_write(dpu, irq_blocks[i].enable, UINT32_MAX);
+		dpu_write(dpu, irq_blocks[i].clear, 0);
+	}
+	if (before)
+		memcpy(before, f->registers, size);
+	r = dpu_handoff_stop(dpu);
+	for (unsigned int i = 0; i < ARRAY_SIZE(irq_blocks); i++) {
+		uint32_t enable = irq_blocks[i].enable, clear = irq_blocks[i].clear;
+
+		if (reg(f, enable) || reg(f, clear) != UINT32_MAX)
+			groups[irq_blocks[i].group] = false;
+		if (before) {
+			memcpy(before + enable, f->registers + enable, 4);
+			memcpy(before + clear, f->registers + clear, 4);
+		}
+	}
+	snprintf(message, sizeof(message), "%s handoff stop masks and clears the MDP top banks", label);
+	check(!r && groups[0], message);
+	snprintf(message, sizeof(message), "%s handoff stop masks and clears both INTF tear banks", label);
+	check(!r && groups[1], message);
+	snprintf(message, sizeof(message), "%s handoff stop masks and clears every INTF interrupt block",
+		 label);
+	check(!r && groups[2], message);
+	snprintf(message, sizeof(message), "%s handoff stop writes nothing but interrupt registers", label);
+	check(before && !memcmp(before, f->registers, size), message);
+	for (unsigned int i = 0; i < ARRAY_SIZE(irq_blocks); i++) {
+		dpu_write(dpu, irq_blocks[i].enable, saved[i]);
+		dpu_write(dpu, irq_blocks[i].clear, 0);
+	}
+	free(before);
+}
+
+static bool legacy_intfs_quiet(qcom_dpu *dpu)
+{
+	for (unsigned int i = 0; i < dpu->variant->intf_count &&
+	     i < ARRAY_SIZE(dpu->variant->intf); i++) {
+		uint32_t base = dpu->variant->intf[i];
+
+		if (base && (dpu_read(dpu, base + INTF_INTR_EN) ||
+			     dpu_read(dpu, base + INTF_INTR_CLEAR) != UINT32_MAX))
+			return false;
+	}
+	return true;
+}
+
+static bool legacy_top_irqs_quiet(qcom_dpu *dpu)
+{
+	for (unsigned int i = 0; i < 3; i++) {
+		if (dpu_read(dpu, legacy_top_enable[i]) ||
+		    dpu_read(dpu, legacy_top_clear[i]) != UINT32_MAX)
+			return false;
+	}
+	return true;
+}
+
+/* Legacy DPU catalogs also have TOP2, HIST and per-interface interrupt blocks. */
+static void legacy_irq_case(const qcom_dpu_variant *variant)
+{
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	size_t length = variant->maximum_offset + sizeof(uint32_t);
+	uint8_t *registers;
+	bool raised = false;
+	char message[160];
+
+	snprintf(message, sizeof(message), "allocate the %s DPU fixture", variant->name);
+	check(dpu != NULL, message);
+	if (!dpu)
+		return;
+	dpu->variant = variant;
+	for (unsigned int i = 0; i < variant->intf_count && i < ARRAY_SIZE(variant->intf); i++)
+		if (variant->intf[i])
+			length = MAX(length, (size_t)variant->intf[i] + INTF_INTR_CLEAR + sizeof(uint32_t));
+	registers = zalloc(length);
+	snprintf(message, sizeof(message),
+		 "allocate the %s DPU resource including its TOP2, HIST and INTF interrupt blocks",
+		 variant->name);
+	check(registers != NULL, message);
+	if (!registers) {
+		free(dpu);
+		return;
+	}
+	dpu->base = registers;
+	dpu->length = length;
+	for (unsigned int i = 0; i < 3; i++) {
+		dpu_write(dpu, legacy_top_enable[i], BIT(0));
+		dpu_write(dpu, legacy_top_status[i], BIT(0));
+		dpu_write(dpu, legacy_top_clear[i], 0);
+		raised = true;
+	}
+	for (unsigned int i = 0; i < variant->intf_count && i < ARRAY_SIZE(variant->intf); i++) {
+		uint32_t base = variant->intf[i];
+
+		if (!base)
+			continue;
+		dpu_write(dpu, base + INTF_INTR_EN, BIT(0));
+		dpu_write(dpu, base + INTF_INTR_STATUS, BIT(0));
+		dpu_write(dpu, base + INTF_INTR_CLEAR, 0);
+		raised = true;
+	}
+	dpu_irq_handoff_from_firmware(dpu);
+	snprintf(message, sizeof(message),
+		 "%s firmware handoff retires TOP2, HIST and per-INTF interrupts", variant->name);
+	check(raised && dpu->irq_consumed && legacy_top_irqs_quiet(dpu) && legacy_intfs_quiet(dpu),
+	      message);
+	for (unsigned int i = 0; i < 3; i++) {
+		dpu_write(dpu, legacy_top_enable[i], BIT(0));
+		dpu_write(dpu, legacy_top_status[i], BIT(0));
+		dpu_write(dpu, legacy_top_clear[i], 0);
+	}
+	for (unsigned int i = 0; i < variant->intf_count && i < ARRAY_SIZE(variant->intf); i++) {
+		uint32_t base = variant->intf[i];
+
+		if (!base)
+			continue;
+		dpu_write(dpu, base + INTF_INTR_EN, BIT(0));
+		dpu_write(dpu, base + INTF_INTR_STATUS, BIT(0));
+		dpu_write(dpu, base + INTF_INTR_CLEAR, 0);
+	}
+	dpu_irq_quiesce(dpu);
+	snprintf(message, sizeof(message),
+		 "%s outgoing handoff clears TOP2, HIST and per-INTF interrupt blocks", variant->name);
+	check(legacy_top_irqs_quiet(dpu) && legacy_intfs_quiet(dpu), message);
+	free(registers);
+	free(dpu);
+}
+/* A video pipe hands over exactly as before: commit writes no register. */
+static int video_case(struct refresh_fixture *f, mm_pinned_region *memory)
+{
+	qcom_dpu *dpu = &f->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[REFRESH_PIPE];
+	size_t size = dpu->variant->maximum_offset + 4;
+	uint8_t *before = malloc(size);
+	void *prepared = NULL;
+	int r, stopped;
+
+	if (!before)
+		return ENOMEM;
+	pipe->video_mode = true;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	check(!r && pipe->mode_on, "enable the same interface as a video pipe");
+	if (!r)
+		r = prepare(f, memory, &prepared);
+	if (!r)
+		r = dpu_crtc_handoff_ops.drain(&pipe->crtc, prepared);
+	check(!r && pipe->handoff_bound && source_address(f) == (uint32_t)mm_pinned_phys(memory),
+	      "drain rebinds the video source to the retained frame");
+	if (!r) {
+		memcpy(before, f->registers, size);
+		f->kicks = 0;
+		r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
+		check(!r && !memcmp(before, f->registers, size) && !f->kicks,
+		      "a video handoff commit writes no DPU register");
+	}
+	if (!r)
+		irq_quiesce_case(f, "video");
+	finish(f, prepared);
+	if (pipe->mode_on) {
+		stopped = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+		if (!r)
+			r = stopped;
+	}
+	pipe->video_mode = false;
+	free(before);
+	return r;
+}
+
 static int refresh_cases(struct refresh_fixture *f)
 {
 	qcom_dpu *dpu = &f->dpu;
@@ -218,6 +435,8 @@ static int refresh_cases(struct refresh_fixture *f)
 		r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
 	check(!r && reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) == (BIT(31) | 1U),
 	      "commit arms autorefresh on the retained frame");
+	if (!r)
+		irq_quiesce_case(f, "command");
 	finish(f, prepared);
 	prepared = NULL;
 	check(!pipe->handoff_bound && source_address(f) == REFRESH_SOURCE &&
@@ -266,6 +485,8 @@ stop:
 		if (!r)
 			r = stopped;
 	}
+	if (!r)
+		r = video_case(f, memory);
 out:
 	if (f->worker) {
 		int joined = join_worker(f);
@@ -291,7 +512,8 @@ static int qcom_dpu_refresh_selftest(void)
 		return ENOMEM;
 	dpu = &f->dpu;
 	dpu->variant = &dpu_v12_0_sm8750;
-	f->registers = zalloc(dpu->variant->maximum_offset + 4);
+	dpu->length = dpu->variant->maximum_offset + 4;
+	f->registers = zalloc(dpu->length);
 	if (!f->registers) {
 		free(f);
 		return ENOMEM;
@@ -319,6 +541,10 @@ static int qcom_dpu_refresh_selftest(void)
 	r = dma_set_mask_and_coherent(&f->dev, UINT32_MAX);
 	if (!r)
 		r = refresh_cases(f);
+	if (!r)
+		legacy_irq_case(&dpu_v6_3_sm6115);
+	if (!r)
+		legacy_irq_case(&dpu_v13_0_kaanapali);
 	cleanup = dpu_scanout_release(&dpu->pipes[REFRESH_PIPE]);
 	if (cleanup || f->worker) {
 		retained = f;

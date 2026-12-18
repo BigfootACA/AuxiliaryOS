@@ -2008,14 +2008,7 @@ int dpu_handoff_stop(qcom_dpu *dpu)
 {
 	int r = dpu_handoff_drain(dpu);
 
-	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
-		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
-
-		if (!regs)
-			continue;
-		dpu_write(dpu, regs->enable, 0);
-		dpu_write(dpu, regs->clear, UINT32_MAX);
-	}
+	dpu_irq_quiesce(dpu);
 	return r;
 }
 

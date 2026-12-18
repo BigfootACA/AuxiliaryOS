@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "internal.h"
+#include <platform.h>
 
 const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank)
 {
@@ -8,15 +9,31 @@ const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank)
 	    .status = DPU_TOP_INTR_STATUS,
 	    .clear = DPU_TOP_INTR_CLEAR,
 	};
+	static const struct dpu_irq_regs top2 = {
+	    .enable = DPU_TOP_INTR2_EN,
+	    .status = DPU_TOP_INTR2_STATUS,
+	    .clear = DPU_TOP_INTR2_CLEAR,
+	};
 	const struct dpu_irq_regs *regs;
 
 	if (!dpu || !dpu->variant)
 		return NULL;
 	if (!bank || bank >= DPU_IRQ_BANK_COUNT)
 		return NULL;
-	if (!dpu->variant->irq_banks)
-		return bank == DPU_IRQ_TOP0 ? &top0 : NULL;
-	regs = &dpu->variant->irq_banks[bank];
+	if (!dpu->variant->irq_banks) {
+		if (bank == DPU_IRQ_TOP0)
+			regs = &top0;
+		else if (bank == DPU_IRQ_TOP2)
+			regs = &top2;
+		else
+			return NULL;
+		if (dpu->length < sizeof(uint32_t) ||
+		    regs->enable > dpu->length - sizeof(uint32_t) ||
+		    regs->status > dpu->length - sizeof(uint32_t) ||
+		    regs->clear > dpu->length - sizeof(uint32_t))
+			return NULL;
+	} else
+		regs = &dpu->variant->irq_banks[bank];
 	if (!regs->enable || !regs->status || !regs->clear ||
 	    ((regs->enable | regs->status | regs->clear) & 3) ||
 	    regs->enable > dpu->variant->maximum_offset ||
@@ -29,6 +46,27 @@ const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank)
 bool dpu_irq_valid(qcom_dpu *dpu, struct dpu_irq irq)
 {
 	return irq.bit < 32 && dpu_irq_bank(dpu, irq.bank);
+}
+
+static bool dpu_irq_intf_regs(qcom_dpu *dpu, unsigned int index,
+			      uint32_t *enable, uint32_t *status, uint32_t *clear)
+{
+	const qcom_dpu_variant *v = dpu->variant;
+	uint64_t base, end;
+
+	if (index >= v->intf_count || index >= ARRAY_SIZE(v->intf) || !v->intf[index])
+		return false;
+	base = v->intf[index];
+	if (base + INTF_INTR_CLEAR > UINT32_MAX)
+		return false;
+	end = base + INTF_INTR_CLEAR;
+	/* maximum_offset validates the catalog; length bounds the mapped resource. */
+	if (dpu->length < sizeof(uint32_t) || end > dpu->length - sizeof(uint32_t))
+		return false;
+	*enable = (uint32_t)(base + INTF_INTR_EN);
+	*status = (uint32_t)(base + INTF_INTR_STATUS);
+	*clear = (uint32_t)end;
+	return true;
 }
 
 static struct dpu_irq dpu_video_irq(qcom_dpu_pipe *pipe)
@@ -135,7 +173,68 @@ void dpu_irq_handoff_from_firmware(qcom_dpu *dpu)
 		dpu_write(dpu, regs->enable, 0);
 		dpu_write(dpu, regs->clear, UINT32_MAX);
 	}
+	if (dpu->length >= sizeof(uint32_t) &&
+	    DPU_TOP_HIST_INTR_CLEAR <= dpu->length - sizeof(uint32_t)) {
+		if (dpu_read(dpu, DPU_TOP_HIST_INTR_STATUS) &
+		    dpu_read(dpu, DPU_TOP_HIST_INTR_EN))
+			raised = true;
+		dpu_write(dpu, DPU_TOP_HIST_INTR_EN, 0);
+		dpu_write(dpu, DPU_TOP_HIST_INTR_CLEAR, UINT32_MAX);
+	}
+	for (unsigned int i = 0; i < dpu->variant->intf_count &&
+	     i < ARRAY_SIZE(dpu->variant->intf); i++) {
+		uint32_t enable, status, clear;
+
+		if (!dpu_irq_intf_regs(dpu, i, &enable, &status, &clear))
+			continue;
+		if (dpu_read(dpu, status) & dpu_read(dpu, enable))
+			raised = true;
+		dpu_write(dpu, enable, 0);
+		dpu_write(dpu, clear, UINT32_MAX);
+	}
 	dpu->irq_consumed = raised;
+}
+
+/*
+ * The next OS enables only the interrupt bits it knows and acknowledges only
+ * those, so a handoff leaves none enabled or latched. As Linux does before it
+ * installs a handler: the catalog banks, the histogram bank and, from DPU 7
+ * on, each interface's own block. Mask them all first, then clear them.
+ */
+void dpu_irq_quiesce(qcom_dpu *dpu)
+{
+	const qcom_dpu_variant *v = dpu->variant;
+	uint32_t enable[DPU_IRQ_BANK_COUNT + ARRAY_SIZE(v->intf)];
+	uint32_t clear[ARRAY_SIZE(enable)];
+	unsigned int count = 0;
+
+	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
+		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
+
+		if (!regs)
+			continue;
+		enable[count] = regs->enable;
+		clear[count++] = regs->clear;
+	}
+	if (dpu->length >= sizeof(uint32_t) &&
+	    DPU_TOP_HIST_INTR_CLEAR <= dpu->length - sizeof(uint32_t)) {
+		enable[count] = DPU_TOP_HIST_INTR_EN;
+		clear[count++] = DPU_TOP_HIST_INTR_CLEAR;
+	}
+	for (unsigned int i = 0; i < v->intf_count && i < ARRAY_SIZE(v->intf); i++) {
+		uint32_t intf_enable, intf_status, intf_clear;
+
+		if (!dpu_irq_intf_regs(dpu, i, &intf_enable, &intf_status, &intf_clear))
+			continue;
+		enable[count] = intf_enable;
+		clear[count++] = intf_clear;
+	}
+	for (unsigned int i = 0; i < count; i++)
+		dpu_write(dpu, enable[i], 0);
+	mem_barrier();
+	for (unsigned int i = 0; i < count; i++)
+		dpu_write(dpu, clear[i], UINT32_MAX);
+	mem_barrier();
 }
 
 /* Whether a masked interrupt is raised and enabled, so it drives the line. */

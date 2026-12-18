@@ -132,7 +132,7 @@ static int dsi_dma_handoff_stop(device*dev){
 	qcom_dsi*d=dev?dev->data:NULL;
 	if(!d||!d->powered)return 0;
 	if(d->transfer_active)return EBUSY;
-	dsi_write(d,DSI_INTR_CTRL,dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL);
+	dsi_handoff_quiesce_irqs(d);
 	return 0;
 }
 
