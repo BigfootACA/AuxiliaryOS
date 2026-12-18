@@ -81,6 +81,10 @@ typedef struct efi_display_device{
 	/* The GOP buffer is the scanout itself, not a mirror the worker
 	 * presents until ExitBootServices. */
 	bool native_framebuffer;
+	/* The framebuffer whose scanout addresses the endpoint reserved for
+	 * handoff, referenced until they are given back: regions are cleared
+	 * before the provider is destroyed. */
+	mm_pinned_region*reserved_framebuffer;
 }efi_display_device;
 
 typedef struct efi_display_state{

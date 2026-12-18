@@ -19,6 +19,15 @@ typedef struct handoff_fixture{
 	bool fail_prepare;
 	bool fail_drain;
 	bool fail_rollback;
+	/* The first refuse_count framebuffers offered for reservation fail with refuse_error. */
+	unsigned refuse_count;
+	int refuse_error;
+	unsigned prepares;
+	unsigned reserves;
+	unsigned unreserves;
+	uint64_t refused;
+	uint64_t reserved;
+	uint64_t unreserved;
 }handoff_fixture;
 
 typedef struct scanout_snapshot{
@@ -42,6 +51,7 @@ static int prepare(device*dev,const display_handoff_frame*frame,void**prepared){
 	handoff_fixture*fixture=fixture_from(dev);
 	scanout_snapshot*snapshot=zalloc(sizeof(*snapshot));
 	if(!snapshot)return ENOMEM;
+	fixture->prepares++;
 	snapshot->original=fixture->scanout;
 	snapshot->target=mm_pinned_data(frame->memory);
 	*prepared=snapshot;
@@ -80,7 +90,27 @@ static int set_mode(device*dev,const display_mode*mode){
 	return 0;
 }
 
-static const display_handoff_ops handoff_ops={.prepare=prepare,.drain=drain,.rollback=rollback,.release=release,.commit=commit};
+static int reserve(device*dev,mm_pinned_region*memory){
+	handoff_fixture*fixture=fixture_from(dev);
+	if(fixture->reserves++<fixture->refuse_count){
+		fixture->refused=mm_pinned_phys(memory);
+		return fixture->refuse_error;
+	}
+	fixture->reserved=mm_pinned_phys(memory);
+	return 0;
+}
+
+static int unreserve(device*dev,mm_pinned_region*memory){
+	handoff_fixture*fixture=fixture_from(dev);
+	fixture->unreserves++;
+	fixture->unreserved=mm_pinned_phys(memory);
+	return 0;
+}
+
+static const display_handoff_ops handoff_ops={
+	.prepare=prepare,.drain=drain,.rollback=rollback,.release=release,.commit=commit,
+	.reserve=reserve,.unreserve=unreserve,
+};
 static const display_ops display_methods={.set_mode=set_mode,.handoff=&handoff_ops};
 static display_driver test_driver={.driver={.id="display-handoff-test",.type=DRIVER_DISPLAY},.ops=&display_methods};
 static const display_mode modes[]={
@@ -134,7 +164,11 @@ static void provider_reservations(handoff_fixture*fixture){
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	if(!check(domain!=NULL,"create a Runtime for actual provider handoff reservation"))return;
 	efi_provider_handoff*handoff=NULL;
+	fixture->refuse_count=1;
+	fixture->refuse_error=EBUSY;
 	if(!check(!efi_execution_tables_create(domain),"create real GOP and the other Runtime providers"))goto done;
+	check(fixture->reserves==2&&fixture->refused&&fixture->reserved&&fixture->reserved<fixture->refused,
+		"a GOP framebuffer whose scanout addresses are in use is allocated again below them and reserved");
 	efi_provider_discovery_stop(domain);
 	efi_provider_instance*timer=NULL;
 	mutex_lock_uninterruptible(&domain->provider_lock);
@@ -199,6 +233,32 @@ done:
 	(void)efi_providers_handoff_release(handoff);
 	check(!efi_domain_destroy(domain),"destroy the Runtime after handoff cancellation without retaining provider calls");
 	efi_domain_unref(domain);
+	check(fixture->unreserves==1&&fixture->unreserved==fixture->reserved,
+		"destroying the GOP gives back exactly the scanout addresses it reserved");
+}
+
+/* A GOP whose scanout addresses cannot be reserved is published, but never
+ * promised for native scanout across handoff. */
+static void scratch_fallback(handoff_fixture*fixture,uint64_t id,int error,unsigned count,unsigned expected,const char*description){
+	efi_domain*domain=efi_domain_create(id,EFI_EXECUTION_EL0);
+	efi_provider_handoff*handoff=NULL;
+	if(!check(domain!=NULL,"create a Runtime for a scratch GOP fallback"))return;
+	fixture->refuse_count=count;
+	fixture->refuse_error=error;
+	fixture->reserves=fixture->unreserves=fixture->prepares=0;
+	fixture->reserved=fixture->refused=0;
+	if(check(!efi_execution_tables_create(domain),description)){
+		check(fixture->reserves==expected&&!fixture->reserved&&fixture->refused,
+			"the GOP stops offering framebuffers once reservation cannot succeed");
+		efi_provider_discovery_stop(domain);
+		check(!efi_providers_handoff_prepare(domain,&handoff)&&!fixture->prepares,
+			"handoff does not scan a GOP framebuffer it could not reserve");
+		check(!efi_providers_handoff_release(handoff),"release the scratch GOP handoff");
+	}
+	check(!efi_domain_destroy(domain),"destroy the Runtime with a scratch GOP");
+	efi_domain_unref(domain);
+	check(!fixture->unreserves,"a scratch GOP gives back no scanout reservation");
+	fixture->refuse_count=0;
 }
 
 static int selftest(void){
@@ -217,6 +277,8 @@ static int selftest(void){
 	check(display_endpoint_handoff_supported(fixture->display.endpoint),"native framebuffer support requires a complete backend lifecycle");
 	transactions(fixture,memory);
 	provider_reservations(fixture);
+	scratch_fallback(fixture,10,ENOMEM,1,1,"a reservation error other than in-use publishes a scratch GOP");
+	scratch_fallback(fixture,11,EBUSY,~0U,8,"a GOP still in use after every retry is published as scratch");
 	check(!display_device_unregister(&fixture->display),"remove the recovered display without leaking a hardware reference");
 done:
 	mm_pinned_unref(memory);

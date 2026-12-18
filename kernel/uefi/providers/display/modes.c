@@ -34,6 +34,59 @@ static efi_status query_mode(efi_display_state*state,efi_display_device*device,c
 	return EFI_SUCCESS;
 }
 
+/* Allocation attempts below the previous one before the framebuffer is
+ * published as a scratch scanout instead. */
+#define NATIVE_FRAMEBUFFER_TRIES 8
+
+/*
+ * A buffer the endpoint does not scan across handoff: the GOP stays usable
+ * and the endpoint's device handoff retires it, as for any other backend.
+ */
+static efi_status allocate_scratch(efi_display_state*state,efi_display_device*device,efi_memory_type type,size_t size){
+	device->native_framebuffer=false;
+	return efi_domain_allocate_region(state->domain,type,size,VM_READ|VM_WRITE,&device->region);
+}
+
+/*
+ * A native framebuffer is scanned at its physical address after handoff,
+ * so the endpoint reserves those addresses in its own address space now;
+ * memory it reports in use is given back and the next try goes below it.
+ * When no buffer can be reserved, none is promised for native handoff.
+ */
+static efi_status allocate_native(efi_display_state*state,efi_display_device*device,efi_memory_type type,size_t size){
+	/* Scanout engines often fetch through 32-bit addresses only. */
+	uint64_t limit=UINT32_MAX;
+	for(unsigned attempt=0;;attempt++){
+		efi_status status=efi_domain_allocate_region_below(state->domain,type,size,VM_READ|VM_WRITE,limit,&device->region);
+		if(status!=EFI_SUCCESS&&!attempt)return status;
+		if(status!=EFI_SUCCESS){
+			log_warn("GOP framebuffer: no memory below %#llx, not scanned across handoff",(unsigned long long)limit+1);
+			return allocate_scratch(state,device,type,size);
+		}
+		mm_pinned_region*memory=device->region->memory;
+		uint64_t base=mm_pinned_phys(memory);
+		int r=display_endpoint_handoff_reserve(device->endpoint,memory);
+		if(!r){
+			device->reserved_framebuffer=mm_pinned_ref(memory);
+			if(device->reserved_framebuffer)return EFI_SUCCESS;
+			/* Without a reference it could not be given back: undo it now. */
+			(void)display_endpoint_handoff_unreserve(device->endpoint,memory);
+			r=ENOMEM;
+		}
+		bool retry=r==EBUSY&&attempt+1<NATIVE_FRAMEBUFFER_TRIES&&base>VIRT_USER_START;
+		status=efi_domain_release_region(state->domain,device->region);
+		if(status!=EFI_SUCCESS)return status;
+		device->region=NULL;
+		if(!retry){
+			log_warn("GOP framebuffer %#llx: scanout addresses not reserved (%s), not scanned across handoff",
+				(unsigned long long)base,strerror(r));
+			return allocate_scratch(state,device,type,size);
+		}
+		log_debug("GOP framebuffer %#llx is in use for scanout, allocating below it",(unsigned long long)base);
+		limit=base-1;
+	}
+}
+
 static efi_status prepare_mode(efi_display_state*state,efi_display_device*device,size_t index,bool foreground){
 	if(index>=device->record.mode_count)return EFI_UNSUPPORTED;
 	display_mode mode;
@@ -51,9 +104,8 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 		/* A published buffer outlives Boot Services and is mapped by the OS as
 		 * a device buffer. LoaderData would let its page allocator reuse it. */
 		efi_memory_type type=efi_reserved_memory_type;
-		/* Scanout engines often fetch through 32-bit addresses only. */
 		efi_status status=device->native_framebuffer?
-			efi_domain_allocate_region_below(state->domain,type,maximum,VM_READ|VM_WRITE,UINT32_MAX,&device->region):
+			allocate_native(state,device,type,maximum):
 			efi_domain_allocate_region(state->domain,type,maximum,VM_READ|VM_WRITE,&device->region);
 		if(status!=EFI_SUCCESS)return status;
 	}

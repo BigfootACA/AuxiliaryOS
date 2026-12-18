@@ -113,6 +113,10 @@ void efi_display_destroy_device(efi_display_state*state,efi_display_device*devic
 	if(device->handle)efi_protocol_remove_handle(state->domain,device->handle);
 	efi_display_edid_device_destroy(state,device);
 	if(device->backing)(void)efi_domain_free_owned(state->domain,device->backing,1);
+	if(device->reserved_framebuffer){
+		(void)display_endpoint_handoff_unreserve(device->endpoint,device->reserved_framebuffer);
+		mm_pinned_unref(device->reserved_framebuffer);
+	}
 	display_endpoint_put(device->endpoint);
 	free(device);
 }
