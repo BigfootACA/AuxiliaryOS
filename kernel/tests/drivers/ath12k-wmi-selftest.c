@@ -138,7 +138,8 @@ static int wmi_selftest(void){
 	check(ath12k_wmi_event(caps,packet,length*4)==EBADMSG);
 	caps->target_flags=2;
 	check(!ath12k_wmi_init_command(&ath12k_dp_wcn7860,caps,command,sizeof(command),&length));
-	check(word(command,308)==(BIT(18)|BIT(9)|(1U<<4))&&word(command,312)==BIT(4));
+	/* Service 365 (V1A/V1B support) selects peer metadata V1A whatever the target flags. */
+	check(word(command,308)==(BIT(18)|BIT(9)|(2U<<4))&&word(command,312)==BIT(4));
 	caps->service.rf_chains=0;
 	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,sizeof(command),&length)==EINVAL);
 	caps->service.rf_chains=2;

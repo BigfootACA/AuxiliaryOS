@@ -22,7 +22,8 @@ void ath12k_wmi_resources_wcn7850(const struct ath12k_dp_config*c,
 		/* Next-DTIM count calculation; firmware AST indication disabled. */
 		.flags2=BIT(9)|BIT(18),
 	};
-	unsigned metadata=ath12k_wmi_service_supported(caps,365)?1:caps->target_flags&3;
+	/* Peer metadata V1A (2) when the firmware supports V1A/V1B, else what it reports. */
+	unsigned metadata=ath12k_wmi_service_supported(caps,365)?2:caps->target_flags&3;
 	r->flags2|=metadata<<4;
 	if(ath12k_wmi_service_supported(caps,281))r->host_service_flags|=BIT(4);
 }
