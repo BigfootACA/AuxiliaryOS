@@ -1,13 +1,144 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"fat-selftest-private.h"
+#include<kernel/mm/shmem.h>
+#include<kernel/storage/block.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 #include<sys/statfs.h>
+#include"../../../drivers/storage/block/loop-private.h"
 
 static bool fat_gate_check(bool ok,const char*what){
 	if(!ok)log_error("FAT write gate: FAIL: %s",what);
 	return ok;
+}
+
+typedef struct fat_gate_loop_copy{
+	file*backing;
+	char name[LO_NAME_SIZE];
+	int result;
+	completion done;
+}fat_gate_loop_copy;
+
+static int fat_gate_loop_copy_worker(void*arg){
+	fat_gate_loop_copy*copy=arg;
+	struct loop_device_config config={
+		.backing=copy->backing,
+		.private_copy=true,
+	};
+	copy->result=loop_configure_slot(1,&config,copy->name,sizeof(copy->name));
+	complete(&copy->done);
+	return 0;
+}
+
+static int fat_gate_loop_backed_private_copy(void){
+	static uint8_t contents[4096];
+	static uint8_t chunk[4096];
+	fat_test_disk*td=NULL;
+	fat_test_mount mount={0};
+	fat_gate_loop_copy copy={0};
+	struct loop_device_config raw_config={0};
+	struct loop_backing_info info;
+	file*source_file=NULL,*image=NULL,*folder=NULL;
+	filesystem*fs=NULL;
+	gendisk*disk=NULL;
+	task*worker=NULL;
+	char raw_loop[LO_NAME_SIZE]={0};
+	size_t done;
+	uint64_t image_bytes;
+	bool raw_loop_configured=false,private_loop_configured=false;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!(td=zalloc(sizeof(*td))))return ENOMEM;
+	if(loop_backing_info("loop0",&info)||info.configured||
+		loop_backing_info("loop1",&info)||info.configured){
+		ok&=fat_gate_check(false,"loop0 and loop1 are free for the nested read test");
+		r=EBUSY;
+		goto out;
+	}
+	if((r=fat_test_disk_init(td,FAT_KIND_16)))goto out;
+	if((r=fat_test_mount_open_options(td,&mount,"rw")))goto out;
+	if((r=fat_test_create(mount.root,"loop-page.bin",&source_file)))goto close_seed;
+	for(size_t i=0;i<sizeof(contents);i++)contents[i]=(uint8_t)(i*29U+7U);
+	r=file_write(source_file,contents,sizeof(contents),&done);
+	ok&=fat_gate_check(!r&&done==sizeof(contents),
+		"write an unread FAT source file before the loop-backed mount");
+	file_unref(source_file),source_file=NULL;
+	if(!ok){r=EIO;goto close_seed;}
+	r=fat_test_mount_close(&mount);
+	if(r)goto out;
+	image_bytes=td->disk.capacity*BLOCK_SECTOR_SIZE;
+	if(image_bytes>SIZE_MAX){r=EOVERFLOW;goto out;}
+	if((r=shmem_file_create("fat-loop-private-image",(size_t)image_bytes,
+		FILE_READ|FILE_WRITE,&image)))goto out;
+	for(uint64_t offset=0;offset<image_bytes;offset+=sizeof(chunk)){
+		size_t length=(size_t)MIN((uint64_t)sizeof(chunk),image_bytes-offset);
+		if((r=fat_test_image_read(td,offset,chunk,length))||
+			(r=file_pwrite(image,(off_t)offset,chunk,length)))goto out;
+	}
+	shmem_allow_sealing(image);
+	if((r=shmem_add_seals(image,
+		SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW|SHMEM_SEAL_SEAL)))goto out;
+	image->flags=FILE_READ;
+	raw_config.backing=image,raw_config.read_only=true;
+	if((r=loop_configure_slot(0,&raw_config,raw_loop,sizeof(raw_loop))))goto out;
+	raw_loop_configured=true;
+	ok&=fat_gate_check(!strcmp(raw_loop,"loop0"),
+		"mount the uncached source filesystem from loop0");
+	if(!ok){r=EIO;goto out;}
+	disk=blk_disk_get_by_name("loop0");
+	if(!disk){r=ENODEV;goto out;}
+	if((r=file_mkdir(filesystem_get_root(),&folder,"fat-loop-private-ro",0755)))
+		goto out;
+	r=filesystem_mount_ex(folder,"fat","fat-loop-private-ro",disk,
+		MS_RDONLY,"ro",&fs);
+	blk_disk_put(disk),disk=NULL;
+	if(r)goto out;
+	r=file_open(folder,&source_file,"loop-page.bin",FILE_READ);
+	if(r)goto out;
+	completion_init(&copy.done,"fat-loop-private-copy");
+	copy.backing=source_file;
+	worker=task_create_kernel_ex("fat-loop-private-copy",
+		fat_gate_loop_copy_worker,&copy,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){r=ENOMEM;goto out;}
+	if((r=task_start(worker)))goto out;
+	if(!wait_for_completion_timeout(&copy.done,5000)){
+		ok&=fat_gate_check(!copy.result,
+			"loop1 private copy reads an uncached file from the loop0 filesystem");
+		if(copy.result){r=copy.result;goto out;}
+		private_loop_configured=true;
+		ok&=fat_gate_check(!strcmp(copy.name,"loop1"),
+			"configure loop1 from the loop0-backed source file");
+		r=loop_detach("loop1");
+		ok&=fat_gate_check(!r,"detach the private loop after nested source reads");
+		if(!r)private_loop_configured=false;
+	}else{
+		fat_gate_check(false,
+			"loop1 private copy completes without a loop-lock self-deadlock");
+		/* The blocked worker owns loop_lock; let this isolated guest shut down. */
+		return ETIMEDOUT;
+	}
+	r=ok?0:EIO;
+out:
+	if(disk)blk_disk_put(disk);
+	if(private_loop_configured)(void)loop_detach("loop1");
+	if(source_file)file_unref(source_file);
+	if(fs&&folder)(void)filesystem_umount(folder);
+	if(folder){
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	if(raw_loop_configured)(void)loop_detach("loop0");
+	if(image)file_unref(image);
+	if(mount.fs)(void)fat_test_mount_close(&mount);
+	if(td)fat_test_disk_destroy(td),free(td);
+	return r;
+close_seed:
+	if(source_file)file_unref(source_file),source_file=NULL;
+	if(mount.fs)(void)fat_test_mount_close(&mount);
+	goto out;
 }
 
 static int fat_gate_mount(
@@ -370,6 +501,7 @@ static int fat_gate_selftest(void){
 	if((e=fat_gate_remount_claim_failure())&&!r)r=e;
 	if((e=fat_gate_poison())&&!r)r=e;
 	if((e=fat_gate_nongated())&&!r)r=e;
+	if((e=fat_gate_loop_backed_private_copy())&&!r)r=e;
 	log_info("FAT write gate self test: %s",r?"failed":"passed");
 	return r;
 }
