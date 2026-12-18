@@ -25,15 +25,90 @@ static bool dpu_handoff_supported(display_crtc *crtc, const display_timing *timi
 	       pipe->timing.vdisplay == timing->vdisplay;
 }
 
+/*
+ * The first page of [address, address + size) the DPU's domain translates
+ * other than to itself, or UINT64_MAX when every page is unmapped or an
+ * identity mapping.
+ */
+static uint64_t dpu_handoff_foreign(device *dma_dev, uint64_t address, uint64_t size)
+{
+	for (uint64_t at = address; at - address < size; at += PAGE_SIZE) {
+		uint64_t pa = iommu_iova_to_phys_device(dma_dev, at);
+
+		if (pa != UINT64_MAX && pa != at)
+			return at;
+	}
+	return UINT64_MAX;
+}
+
+/* The DMA device whose domain scans a handoff frame, NULL when it bypasses. */
+static device *dpu_handoff_translated(qcom_dpu_pipe *pipe)
+{
+	device *dma_dev = dpu_dma_device(pipe->dpu);
+
+	if (!dma_dev || !iommu_device_is_attached(dma_dev))
+		return NULL;
+	return iommu_device_dma_direct(dma_dev) ? NULL : dma_dev;
+}
+
+/*
+ * The frame is scanned through an identity mapping at handoff. The firmware
+ * allocates it late, so keep its addresses out of the DPU domain's dynamic
+ * IOVA space as soon as it exists; never replace a mapping already there.
+ */
+static int dpu_handoff_reserve(display_crtc *crtc, mm_pinned_region *memory)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	uint64_t address, size, foreign;
+	device *dma_dev;
+	int r;
+
+	if (!pipe || !memory)
+		return EINVAL;
+	dma_dev = dpu_handoff_translated(pipe);
+	if (!dma_dev)
+		return 0;
+	address = mm_pinned_phys(memory);
+	size = round_up(mm_pinned_size(memory), PAGE_SIZE);
+	if (address > UINT32_MAX || size > (uint64_t)UINT32_MAX + 1 - address)
+		return EBUSY;
+	r = iommu_reserve_iova_device(dma_dev, address, size);
+	if (r == EBUSY) {
+		foreign = dpu_handoff_foreign(dma_dev, address, size);
+		dev_dbg(pipe->dpu->dev,
+			"handoff frame %#llx+%#llx is in use in %s's IOVA space%s%#llx",
+			 (unsigned long long)address, (unsigned long long)size, dma_dev->id,
+			 foreign == UINT64_MAX ? " (reserved or claimed)" : " from ",
+			 (unsigned long long)(foreign == UINT64_MAX ? 0 : foreign));
+	}
+	return r;
+}
+
+static int dpu_handoff_unreserve(display_crtc *crtc, mm_pinned_region *memory)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	device *dma_dev;
+	int r;
+
+	if (!pipe || !memory)
+		return EINVAL;
+	dma_dev = dpu_handoff_translated(pipe);
+	if (!dma_dev)
+		return 0;
+	r = iommu_unreserve_iova_device(dma_dev, mm_pinned_phys(memory),
+					round_up(mm_pinned_size(memory), PAGE_SIZE));
+	return r == ENOENT ? 0 : r;
+}
+
 static int dpu_handoff_prepare(display_crtc *crtc, const display_timing *timing,
 			       const display_handoff_frame *frame, void **prepared)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	const display_mode *mode = frame ? &frame->mode : NULL;
 	dpu_handoff *handoff;
-	uint64_t address, size;
+	uint64_t address, size, foreign;
 	device *dma_dev;
-	int r;
+	int r, matches;
 
 	*prepared = NULL;
 	if (!frame || !frame->memory || !dpu_handoff_supported(crtc, timing))
@@ -63,9 +138,27 @@ static int dpu_handoff_prepare(display_crtc *crtc, const display_timing *timing,
 	if (!iommu_device_is_attached(dma_dev))
 		return 0;
 	r = iommu_map_device(dma_dev, address, address, handoff->size, IOMMU_READ);
-	if (!r)
+	if (!r) {
 		handoff->mapped = true;
-	return r;
+		return 0;
+	}
+	if (r != EEXIST)
+		return r;
+	/* Already scanned through this very identity mapping: use it, never unmap it. */
+	matches = iommu_mapping_matches_device(dma_dev, address, address, handoff->size, IOMMU_READ);
+	if (!matches)
+		return 0;
+	foreign = dpu_handoff_foreign(dma_dev, address, handoff->size);
+	if (foreign != UINT64_MAX)
+		dev_warn(pipe->dpu->dev, "handoff frame %#llx+%#zx overlaps %s's mapping at %#llx",
+			 (unsigned long long)address, handoff->size, dma_dev->id,
+			 (unsigned long long)foreign);
+	else
+		dev_warn(pipe->dpu->dev, "handoff frame %#llx+%#zx is already mapped in %s: %s",
+			 (unsigned long long)address, handoff->size, dma_dev->id,
+			 matches == EEXIST ? "identity with other attributes" :
+			 matches == ENOENT ? "partly" : "cannot confirm the attributes");
+	return EEXIST;
 }
 
 static int dpu_handoff_drain(display_crtc *crtc, void *prepared)
@@ -135,4 +228,6 @@ const display_crtc_handoff_ops dpu_crtc_handoff_ops = {
 	.rollback = dpu_handoff_rollback,
 	.release = dpu_handoff_release,
 	.commit = dpu_handoff_commit,
+	.reserve = dpu_handoff_reserve,
+	.unreserve = dpu_handoff_unreserve,
 };

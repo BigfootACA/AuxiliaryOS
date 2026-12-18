@@ -330,6 +330,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lcd-bias-backlight-self
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-display-descriptor-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdp-format-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-scanout-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-handoff-iova-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-zc-review-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-large-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-fetch-selftest.c.o
