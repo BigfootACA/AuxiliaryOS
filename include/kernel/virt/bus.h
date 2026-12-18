@@ -86,6 +86,7 @@ extern int virt_bus_test_alloc_with_mm(struct mm_struct*mm);
 extern void virt_bus_test_enable_fake_engine(void);
 extern void virt_bus_test_disable_fake_engine(void);
 extern bool virt_bus_test_fake_engine_enabled(void);
+extern void virt_bus_test_fake_engine_drop_during_create(void);
 typedef struct virt_bus_test_scope{
 	bool fake_enabled;
 	bool namespace_prepared;

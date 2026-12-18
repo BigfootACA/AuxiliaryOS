@@ -13,6 +13,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -23,6 +24,16 @@ static uint64_t request_words[64];
 static uint64_t reply_words[64];
 static uint64_t value_words[1024];
 static uint64_t list_words[64];
+
+typedef struct provider_create_call{
+	ipcbus_kconn*conn;
+	const void*data;
+	size_t len,reply_len;
+	int status,result;
+	completion done;
+}provider_create_call;
+
+static provider_create_call lost_provider_create;
 
 static bool check(bool ok,const char*message){
 	if(ok)passed++;
@@ -41,6 +52,14 @@ static int build_create(ipcbus_writer*w,int64_t version,const char*name,int64_t 
 
 static int call_create(ipcbus_kconn*c,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status){
 	return selftest_wait_call(c,VIRT_BUS_ROOT,"Create",data,len,reply,cap,reply_len,status,0);
+}
+
+static int provider_create_worker(void*context){
+	provider_create_call*call=context;
+	call->result=call_create(call->conn,call->data,call->len,reply_words,
+		sizeof(reply_words),&call->reply_len,&call->status);
+	complete(&call->done);
+	return 0;
 }
 
 #define VALUE_CAP sizeof(value_words)
@@ -163,47 +182,67 @@ static void create_failure_test(ipcbus_kconn*conn){
 	}
 }
 
-static void no_provider_create_test(void){
+static bool no_provider_create_test(void){
 	ipcbus_kconn*conn=NULL;
+	task*thread=NULL;
 	ipcbus_writer w;
 	const void*data;
-	size_t len,reply_len=0;
-	int status=0,r;
+	size_t len;
+	int status=0,r,code=-1;
 	r=ipcbus_namespace_prepare(VIRT_BUS_ROOT);
 	if(r){
 		skipped++;
 		log_info("SKIP: Create after provider loss: provider preparation failed: %s",
 			strerror(r));
-		return;
+		return false;
 	}
 	const char*provider=virt_bus_test_provider_name();
 	if(!provider){
 		skipped++;
 		log_info("SKIP: Create after provider loss: no provider was selected");
-		return;
+		return false;
 	}
 	if(strcmp(provider,"virt-selftest")){
 		skipped++;
 		log_info("SKIP: Create after provider loss: selected provider is %s",provider);
-		return;
+		return false;
 	}
 	if(!check(!ipcbus_kconn_create(64*1024,&conn),
-		"create a connection for the provider-loss check"))return;
+		"create a connection for the provider-loss check"))return false;
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	build_create(&w,1,"provider-gone",1);
 	if(!check(!ipcbus_writer_finish(&w,&data,&len),
 		"build a Create request for the provider-loss check"))goto out;
-	virt_bus_test_disable_fake_engine();
-	r=call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status);
-	check((r==ENOTSUP||r==ENODEV||status==-ENOTSUP||status==-ENODEV),
-		"Create reports an unavailable provider after it is disabled");
+	lost_provider_create=(provider_create_call){.conn=conn,.data=data,.len=len};
+	completion_init(&lost_provider_create.done,"virt-provider-loss-create");
+	virt_bus_test_fake_engine_drop_during_create();
+	thread=task_create_kernel_ex("virt-provider-loss-create",provider_create_worker,
+		&lost_provider_create,TASK_PRIORITY_DEFAULT,false);
+	if(!check(thread&&!task_start(thread),
+		"start Create with a provider drop after method lookup"))goto out;
+	r=wait_for_completion_timeout(&lost_provider_create.done,1000);
+	if(r){
+		check(false,"Create returns after the provider drops inside its handler");
+		log_error("provider-loss Create timed out waiting for its handler");
+		/* The red tree deadlocks in method revocation; do not re-enter that namespace. */
+		return true;
+	}
+	r=task_join(thread,&code);
+	if(!r)thread=NULL;
+	check(!r&&!code,"the provider-loss Create worker exits");
+	status=lost_provider_create.status;
+	check(!lost_provider_create.result&&
+		(status==-ENOTSUP||status==-ENODEV),
+		"Create reports the service's honest no-provider error");
 	r=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
 		VALUE_CAP,&len,NULL);
 	check(r==ENOTSUP||r==ENODEV,
-		"namespace property access detects provider loss after Create");
+		"the next namespace use re-prepares after Create loses its provider");
 out:
+	if(thread)task_free(thread);
 	ipcbus_writer_fini(&w);
-	ipcbus_kconn_destroy(conn);
+	if(conn)ipcbus_kconn_destroy(conn);
+	return false;
 }
 
 static void release_all(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ents,size_t n){
@@ -776,7 +815,11 @@ static int bus_selftest(void){
 	}
 	if(sub){ipcbus_ksub_destroy(sub);sub=NULL;}
 	if(conn){ipcbus_kconn_destroy(conn);conn=NULL;}
-	no_provider_create_test();
+	if(no_provider_create_test()){
+		log_info("virt bus self test done: %u passed, %u failed, %u skipped",
+			passed,failed,skipped);
+		return EIO;
+	}
 out:
 	virt_bus_test_flush();
 	if(sub)ipcbus_ksub_destroy(sub);

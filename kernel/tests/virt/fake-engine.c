@@ -10,6 +10,7 @@
 #include<string.h>
 
 static bool enabled;
+static unsigned drop_after_probes;
 
 typedef struct fake_vm{
 	void*memory;
@@ -42,12 +43,27 @@ static const virt_platform fake_platform={
 	.boot_formats_count=1,
 };
 
-void virt_bus_test_enable_fake_engine(void){__atomic_store_n(&enabled,true,__ATOMIC_RELEASE);}
-void virt_bus_test_disable_fake_engine(void){__atomic_store_n(&enabled,false,__ATOMIC_RELEASE);}
+void virt_bus_test_enable_fake_engine(void){
+	__atomic_store_n(&drop_after_probes,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&enabled,true,__ATOMIC_RELEASE);
+}
+void virt_bus_test_disable_fake_engine(void){
+	__atomic_store_n(&drop_after_probes,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&enabled,false,__ATOMIC_RELEASE);
+}
 bool virt_bus_test_fake_engine_enabled(void){return __atomic_load_n(&enabled,__ATOMIC_ACQUIRE);}
+void virt_bus_test_fake_engine_drop_during_create(void){
+	/* Namespace preparation probes once; Create must observe the lost provider next. */
+	__atomic_store_n(&drop_after_probes,2,__ATOMIC_RELEASE);
+}
 
 static int probe(virt_engine_info*info){
 	if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return ENODEV;
+	unsigned remaining=__atomic_load_n(&drop_after_probes,__ATOMIC_ACQUIRE);
+	if(remaining&&__atomic_sub_fetch(&drop_after_probes,1,__ATOMIC_ACQ_REL)==0){
+		__atomic_store_n(&enabled,false,__ATOMIC_RELEASE);
+		return ENODEV;
+	}
 	*info=(virt_engine_info){
 		.platform=&fake_platform,.name="virt-selftest",.kind=VIRT_ENGINE_ARM64_NVHE,
 		.architecture=VIRT_ARCH_ARM64,.features=VIRT_ENGINE_BOUNDED_RUN,
