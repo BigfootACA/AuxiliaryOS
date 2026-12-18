@@ -345,7 +345,7 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	))goto done;
 	if(!efi_block_test_check(
 		!efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,SECTOR_BASE),
-		"hold the first FIFO read in its actual driver"
+		"arm an actual-driver gate for the known FIFO head"
 	))goto done;
 	unsigned before_reads[PRODUCERS]={0},reads=0;
 	for(unsigned i=0;i<PRODUCERS;i++)if(
@@ -354,7 +354,35 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		(void)efi_block_test_check(false,"snapshot dedicated FIFO sectors in the physical driver");
 		goto done;
 	}
-	for(unsigned i=0;i<PRODUCERS;i++){
+	unsigned i=1;
+	if(efi_event_create(domain,0,0,0,0,&events[i])){
+		(void)efi_block_test_check(false,"create the sector-201 completion event");
+		goto done;
+	}
+	calls[i]=(media_control_call){.domain=domain,.method=EFI_BLOCK_READ_EX,.gate=&gate};
+	calls[i].args[0]=interfaces.block2;
+	calls[i].args[1]=interfaces.media.media_id;
+	calls[i].args[2]=SECTOR_BASE+i;
+	calls[i].args[3]=write_token(domain,scratch+i*TOKEN_STRIDE,events[i]);
+	calls[i].args[4]=512;
+	calls[i].args[5]=scratch+PAGE_SIZE+i*512;
+	threads[i]=task_create_kernel_ex("efi-media-producer",control_worker,&calls[i],TASK_PRIORITY_DEFAULT,false);
+	if(!threads[i]||task_start(threads[i])){
+		if(threads[i])task_free(threads[i]);
+		threads[i]=NULL;
+		(void)efi_block_test_check(false,"start sector 201 before the other FIFO producers");
+		goto done;
+	}
+	complete_all(&gate);
+	bool submitted=true;
+	int first_code=-1;
+	if(task_join(threads[i],&first_code)||first_code||calls[i].status)submitted=false;
+	threads[i]=NULL;
+	efi_block_test_check(submitted,"the known sector-201 FIFO head is accepted before later producers");
+	bool head_held=efi_block_test_wait_gate(fixture,BLOCK_PARENT_512);
+	efi_block_test_check(head_held,"the first sector-201 read reaches the physical gate before later producers enqueue");
+	for(i=0;i<PRODUCERS;i++){
+		if(i==1)continue;
 		if(efi_event_create(domain,0,0,0,0,&events[i]))break;
 		calls[i]=(media_control_call){.domain=domain,.method=EFI_BLOCK_READ_EX,.gate=&gate};
 		calls[i].args[0]=interfaces.block2;
@@ -372,8 +400,8 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		}
 	}
 	complete_all(&gate);
-	bool submitted=true;
-	for(unsigned i=0;i<PRODUCERS;i++){
+	for(i=0;i<PRODUCERS;i++){
+		if(i==1)continue;
 		int code=-1;
 		if(!threads[i]||task_join(threads[i],&code)||code||calls[i].status)submitted=false;
 		threads[i]=NULL;
