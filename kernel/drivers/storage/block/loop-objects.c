@@ -24,7 +24,7 @@ struct loop_leaf{
 	char path[256];
 	uint32_t instance;
 	uint64_t generation;
-	bool configured;
+	bool configured,ever_configured;
 	ipcbus_kproperty*instance_prop;
 	ipcbus_kproperty*generation_prop;
 	ipcbus_kproperty*backing;
@@ -490,7 +490,7 @@ void loop_object_configured(const char*name){
 	struct loop_leaf*leaf;
 	if(loop_objects_init())return;
 	if(!(leaf=loop_leaf_find(name)))return;
-	if(__atomic_load_n(&leaf->generation,__ATOMIC_ACQUIRE)>2){
+	if(__atomic_exchange_n(&leaf->ever_configured,true,__ATOMIC_ACQ_REL)){
 		uint32_t instance=__atomic_add_fetch(&leaf->instance,1,__ATOMIC_ACQ_REL);
 		if(!instance)__atomic_store_n(&leaf->instance,1,__ATOMIC_RELEASE);
 	}
