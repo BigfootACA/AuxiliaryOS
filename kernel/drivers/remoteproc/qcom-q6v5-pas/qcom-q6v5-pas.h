@@ -147,6 +147,7 @@ typedef struct qcom_pas{
 		uint64_t*owners,const qcom_scm_vmperm*perm,unsigned count);
 	int(*test_region)(struct qcom_pas*pas,unsigned index,uint64_t*physical,size_t*size);
 	int(*test_shutdown)(struct qcom_pas*pas,uint32_t pas_id);
+	size_t(*test_iommu_unmap)(struct qcom_pas*pas,uint64_t physical,size_t size);
 	#endif
 }qcom_pas;
 
@@ -169,7 +170,7 @@ extern int qcom_pas_get_power_domains(qcom_pas*pas);
 extern int qcom_pas_enable_resources(qcom_pas*pas);
 extern void qcom_pas_disable_resources(qcom_pas*pas);
 extern void qcom_pas_handover(qcom_q6v5*q6);
-extern void qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped);
+extern int qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped);
 extern void qcom_pas_release_metadata(remoteproc*rproc);
 extern int qcom_pas_stop_previous(qcom_pas*pas);
 extern int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id);

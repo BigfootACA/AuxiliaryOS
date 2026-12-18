@@ -43,8 +43,15 @@ int qcom_pas_stop(remoteproc*rproc){
 		}else pas->dtb_started=false;
 	}
 	if(pas->main_started||pas->dtb_started)return first?:EBUSY;
-	qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped);
-	qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped);
+	if(pas->previous_main_pending||pas->previous_dtb_pending){
+		if((r=qcom_pas_stop_previous(pas))!=0){
+			if(!first)first=r;
+			return first;
+		}
+	}
+	if((r=qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped))!=0&&!first)first=r;
+	if((r=qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped))!=0&&!first)first=r;
+	if(pas->mem_iommu_mapped||pas->dtb_iommu_mapped)return first?:EIO;
 	if((r=qcom_pas_unassign_memory(pas))!=0&&!first)first=r;
 	if(pas->q6_initialized&&(r=qcom_q6v5_unprepare(&pas->q6v5))!=0&&!first)first=r;
 	qcom_pas_disable_resources(pas);
@@ -272,7 +279,8 @@ static int qcom_pas_remove(device*dev){
 		pas->rproc_registered=pas->rproc.registered;
 		if(r&&pas->rproc_registered)return r;
 	}
-	if(pas->main_started||pas->dtb_started||pas->resources_on)
+	if(pas->main_started||pas->dtb_started||pas->resources_on||
+	   pas->previous_main_pending||pas->previous_dtb_pending)
 		if((r=qcom_pas_stop(&pas->rproc))!=0)return r;
 	if((r=qcom_smd_remoteproc_deinit(&pas->rproc,&pas->smd))!=0)return r;
 	if((r=qcom_glink_remoteproc_deinit(&pas->rproc,&pas->glink))!=0)return r;

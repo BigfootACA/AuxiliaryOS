@@ -430,8 +430,8 @@ static int qcom_pas_previous_selftest(void){
 	f->assign_errors[0]=EINVAL,f->assign_errors[1]=EINVAL;
 	r=qcom_pas_assign_memory(&f->pas);
 	if(!r)r=qcom_pas_unassign_memory(&f->pas);
-	check(!r&&f->assigns==2&&f->pas.region_assign_kept[0]&&!f->pas.assigned_count,
-		"a refused return keeps the previous sharing after one attempt");
+	check(r==EINVAL&&f->assigns==2&&f->pas.region_assign_kept[0]&&f->pas.assigned_count==1,
+		"a refused return keeps the previous sharing and stays tracked");
 	fixture_init(f,&shared_desc,false);
 	f->assign_errors[0]=EINVAL;
 	r=qcom_pas_assign_memory(&f->pas);

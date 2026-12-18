@@ -112,15 +112,16 @@ void qcom_pas_unmap_memory(qcom_pas*pas){
  * the remote, both RW), so the next OS can assign it from HLOS alone. One
  * attempt: if TZ refuses that owner set, the region stays as it is.
  */
-static void qcom_pas_return_kept(qcom_pas*pas,unsigned index,const qcom_scm_vmperm*hlos){
+static int qcom_pas_return_kept(qcom_pas*pas,unsigned index,const qcom_scm_vmperm*hlos){
 	uint64_t owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS|UINT64_C(1)<<pas->desc->region_assign_vmid;
 	int r=qcom_pas_assign(pas,pas->region_assign_phys[index],pas->region_assign_size[index],&owners,hlos,1);
 	if(r){
 		dev_warn(pas->dev,"memory-region %u kept from a previous system stays shared: %s",index,strerror(r));
-		return;
+		return r;
 	}
 	pas->region_assign_kept[index]=false;
 	dev_info(pas->dev,"memory-region %u kept from a previous system returned to HLOS",index);
+	return 0;
 }
 
 /*
@@ -142,7 +143,10 @@ int qcom_pas_unassign_memory(qcom_pas*pas){
 	while(pas->assigned_count){
 		unsigned index=pas->assigned_count-1U;
 		if(!pas->region_assign_owners[index]){
-			if(pas->region_assign_kept[index])qcom_pas_return_kept(pas,index,&hlos);
+			if(pas->region_assign_kept[index]&&(r=qcom_pas_return_kept(pas,index,&hlos))!=0){
+				if(!first)first=r;
+				break;
+			}
 			pas->assigned_count--;
 			continue;
 		}
@@ -474,11 +478,20 @@ static int qcom_pas_iommu_map(qcom_pas*pas,uint64_t physical,size_t size,bool*ma
 	return 0;
 }
 
-void qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped){
-	if(!*mapped)return;
-	if(iommu_unmap_device(pas->dev,physical,size)!=size)
+int qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped){
+	size_t done;
+	if(!*mapped)return 0;
+	#ifdef CONFIG_FULL_SELFTEST
+	if(pas->test_iommu_unmap)done=pas->test_iommu_unmap(pas,physical,size);
+	else
+	#endif
+	done=iommu_unmap_device(pas->dev,physical,size);
+	if(done!=size){
 		dev_err(pas->dev,"failed to fully unmap PAS carveout 0x%"FMT_H64,physical);
+		return EIO;
+	}
 	*mapped=false;
+	return 0;
 }
 
 void qcom_pas_release_metadata(remoteproc*rproc){
@@ -493,12 +506,15 @@ void qcom_pas_release_metadata(remoteproc*rproc){
 bool qcom_pas_holds_resources(remoteproc*rproc){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	if(!pas)return false;
+	for(unsigned index=0;index<QCOM_PAS_MAX_ASSIGN_COUNT;index++)
+		if(pas->region_assign_kept[index])return true;
 	return pas->assigned_count||pas->resources_on||
 		pas->proxy_clock_enabled_mask||pas->proxy_regulator_enabled_mask||
 		pas->main_started||pas->dtb_started||
 		pas->mem_iommu_mapped||pas->dtb_iommu_mapped||
 		(pas->q6_initialized&&pas->q6v5.prepared)||
 		pas->firmware||pas->boot_lock_held||
+		pas->previous_main_pending||pas->previous_dtb_pending||
 		pas->pas_context.metadata||pas->dtb_context.metadata;
 }
 
@@ -788,7 +804,10 @@ stop_main:
 	}
 	pas->main_started=false;
 unmap_main:
-	qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped);
+	if((cleanup=qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped))!=0){
+		r=cleanup;
+		goto retain_resources;
+	}
 release_main_metadata:
 	qcom_scm_pas_metadata_release(&pas->pas_context);
 stop_dtb:
@@ -801,7 +820,10 @@ stop_dtb:
 		pas->dtb_started=false;
 	}
 unmap_dtb:
-	qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped);
+	if((cleanup=qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped))!=0){
+		r=cleanup;
+		goto retain_resources;
+	}
 	qcom_scm_pas_metadata_release(&pas->dtb_context);
 disable_resources:
 	qcom_pas_disable_resources(pas);

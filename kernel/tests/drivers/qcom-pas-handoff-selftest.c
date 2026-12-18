@@ -3,18 +3,24 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/remoteproc/qcom-q6v5-pas/qcom-q6v5-pas.h"
 
-#define PAS_HANDOFF_ASSIGN_MAX 4U
+#define PAS_HANDOFF_ASSIGN_MAX 8U
 
 typedef struct pas_handoff_fixture{
 	qcom_pas pas;
 	device dev;
 	unsigned assigns,shutdowns,stops;
+	int assign_errors[PAS_HANDOFF_ASSIGN_MAX];
 	uint64_t assign_source[PAS_HANDOFF_ASSIGN_MAX];
 	uint64_t assign_dest[PAS_HANDOFF_ASSIGN_MAX];
 	uint64_t assign_phys[PAS_HANDOFF_ASSIGN_MAX];
 	size_t assign_size[PAS_HANDOFF_ASSIGN_MAX];
 	uint32_t last_shutdown;
 	bool main_available;
+	bool previous_running;
+	int previous_left_error,previous_main_error,previous_dtb_error;
+	unsigned previous_stops,previous_main_calls,previous_dtb_calls,previous_smem_calls;
+	size_t unmap_results[4];
+	unsigned unmap_calls;
 }pas_handoff_fixture;
 
 static pas_handoff_fixture*pas_handoff_fixture_of(remoteproc*rproc){
@@ -37,6 +43,7 @@ static int pas_handoff_assign(qcom_pas*pas,uint64_t physical,size_t size,
 	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
 	uint64_t dest=0;
 	unsigned index;
+	int r;
 	if(f->assigns>=PAS_HANDOFF_ASSIGN_MAX)return EOVERFLOW;
 	index=f->assigns++;
 	for(unsigned i=0;i<count;i++)dest|=UINT64_C(1)<<perm[i].vmid;
@@ -44,6 +51,7 @@ static int pas_handoff_assign(qcom_pas*pas,uint64_t physical,size_t size,
 	f->assign_dest[index]=dest;
 	f->assign_phys[index]=physical;
 	f->assign_size[index]=size;
+	if((r=f->assign_errors[index])!=0)return r;
 	*owners=dest;
 	return 0;
 }
@@ -62,6 +70,13 @@ static int pas_handoff_shutdown(qcom_pas*pas,uint32_t pas_id){
 	return 0;
 }
 
+static size_t pas_handoff_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size){
+	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
+	unsigned index=f->unmap_calls++;
+	(void)physical;
+	return index<ARRAY_SIZE(f->unmap_results)&&f->unmap_results[index]?f->unmap_results[index]:size;
+}
+
 static int pas_handoff_stop(remoteproc*rproc){
 	pas_handoff_fixture*f=pas_handoff_fixture_of(rproc);
 	if(f)f->stops++;
@@ -73,23 +88,30 @@ static bool pas_handoff_holds_resources(remoteproc*rproc){
 }
 
 static int pas_handoff_previous_left_running(qcom_pas*pas,bool*running){
-	(void)pas;
-	*running=false;
-	return 0;
+	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
+	*running=f->previous_running;
+	return f->previous_left_error;
 }
 
 static int pas_handoff_previous_stop(qcom_pas*pas){
-	(void)pas;
+	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
+	f->previous_stops++;
 	return 0;
 }
 
 static int pas_handoff_previous_shutdown(qcom_pas*pas,unsigned pas_id){
-	(void)pas;(void)pas_id;
-	return 0;
+	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
+	if(pas_id==pas->desc->dtb_pas_id){
+		f->previous_dtb_calls++;
+		return f->previous_dtb_calls==1U?f->previous_dtb_error:0;
+	}
+	f->previous_main_calls++;
+	return f->previous_main_calls==1U?f->previous_main_error:0;
 }
 
 static int pas_handoff_previous_release_smem(qcom_pas*pas){
-	(void)pas;
+	pas_handoff_fixture*f=container_of(pas,pas_handoff_fixture,pas);
+	f->previous_smem_calls++;
 	return 0;
 }
 
@@ -136,6 +158,7 @@ static int pas_handoff_init(pas_handoff_fixture*f,const char*name,bool main_avai
 	f->pas.test_assign_mem=pas_handoff_assign;
 	f->pas.test_region=pas_handoff_region;
 	f->pas.test_shutdown=pas_handoff_shutdown;
+	f->pas.test_iommu_unmap=pas_handoff_iommu_unmap;
 	if((r=remoteproc_init(&f->pas.rproc,&f->dev,name,&pas_handoff_ops,
 		f->pas.firmware_name,&f->pas,false))!=0)return r;
 	return remoteproc_register(&f->pas.rproc);
@@ -206,6 +229,98 @@ static int qcom_pas_handoff_selftest(void){
 		"handoff auth-stops failed hardware that actually started");
 	check(f->assign_source[0]==(hlos|cdsp)&&f->assign_dest[0]==hlos,
 		"the started hardware region returns to HLOS after its PAS stop");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-prev-probe",true))!=0){
+		check(false,"initialize an unreadable previous PAS fixture");
+		goto out;
+	}
+	f->previous_left_error=EIO;
+	r=remoteproc_boot(&f->pas.rproc);
+	check(r==EIO&&remoteproc_get_state(&f->pas.rproc)==REMOTEPROC_FAILED&&
+		f->pas.previous_main_pending&&f->pas.previous_dtb_pending&&
+		f->previous_main_calls==0U&&f->previous_dtb_calls==0U,
+		"an unreadable previous PAS stays pending for fail-closed cleanup");
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->stops==1U&&f->previous_stops==0U&&
+		f->previous_main_calls==1U&&f->previous_dtb_calls==1U&&f->previous_smem_calls==1U&&
+		!f->pas.previous_main_pending&&!f->pas.previous_dtb_pending,
+		"handoff shuts down a previous PAS whose ready state could not be read");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-short-unmap",true))!=0){
+		check(false,"initialize a short-unmap PAS handoff fixture");
+		goto out;
+	}
+	f->pas.mem_iommu_mapped=true;
+	f->pas.rproc.state=REMOTEPROC_FAILED;
+	f->unmap_results[0]=0x1000;
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(r==EIO&&f->stops==1U&&f->unmap_calls==1U&&f->pas.mem_iommu_mapped&&
+		qcom_pas_holds_resources(&f->pas.rproc),
+		"a short unmap keeps the mapping held and fails handoff");
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->stops==2U&&f->unmap_calls==2U&&!f->pas.mem_iommu_mapped&&
+		!qcom_pas_holds_resources(&f->pas.rproc),
+		"a later handoff retries and completes the short unmap");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-prev-main",true))!=0){
+		check(false,"initialize a pending previous PAS fixture");
+		goto out;
+	}
+	f->previous_running=true;
+	f->previous_main_error=EIO;
+	r=remoteproc_boot(&f->pas.rproc);
+	check(r==EIO&&remoteproc_get_state(&f->pas.rproc)==REMOTEPROC_FAILED&&
+		f->pas.previous_main_pending&&f->pas.previous_dtb_pending&&
+		!f->pas.assigned_count&&f->assigns==0U&&
+		f->previous_stops==1U&&f->previous_main_calls==1U,
+		"a previous PAS shutdown failure stays pending before assignment");
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->stops==1U&&
+		!f->pas.previous_main_pending&&!f->pas.previous_dtb_pending&&
+		f->previous_main_calls==2U&&f->previous_dtb_calls==1U&&
+		f->previous_smem_calls==1U&&f->previous_stops==1U&&
+		f->assigns==0U&&!f->pas.assigned_count,
+		"handoff stops pending previous PAS state without new SCM assignments");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-prev-dtb",true))!=0){
+		check(false,"initialize a pending previous DTB PAS fixture");
+		goto out;
+	}
+	f->previous_running=true;
+	f->previous_dtb_error=EBUSY;
+	r=remoteproc_boot(&f->pas.rproc);
+	check(r==EBUSY&&remoteproc_get_state(&f->pas.rproc)==REMOTEPROC_FAILED&&
+		!f->pas.previous_main_pending&&f->pas.previous_dtb_pending&&
+		!f->pas.assigned_count&&f->assigns==0U&&f->previous_dtb_calls==1U,
+		"a pending previous DTB shutdown stays tracked before assignment");
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->stops==1U&&!f->pas.previous_dtb_pending&&
+		f->previous_dtb_calls==2U&&f->assigns==0U&&!f->pas.assigned_count,
+		"handoff retries a pending previous DTB shutdown once");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-kept",true))!=0){
+		check(false,"initialize a kept-region PAS handoff fixture");
+		goto out;
+	}
+	f->assign_errors[0]=EINVAL;
+	r=remoteproc_boot(&f->pas.rproc);
+	check(r==ENOENT&&remoteproc_get_state(&f->pas.rproc)==REMOTEPROC_FAILED&&
+		f->pas.assigned_count==1U&&f->pas.region_assign_kept[0]&&f->assigns==1U,
+		"a TZ-refused shared assignment leaves a kept region tracked");
+	f->assign_errors[1]=EIO;
+	r=qcom_pas_unassign_memory(&f->pas);
+	check(r==EIO&&f->assigns==2U&&f->pas.assigned_count==1U&&f->pas.region_assign_kept[0]&&
+		qcom_pas_holds_resources(&f->pas.rproc),
+		"a refused kept-region return stays held and returns the error");
+	f->assign_errors[2]=EIO;
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(r==EIO&&f->stops==1U&&f->assigns==3U&&f->pas.assigned_count==1U&&
+		f->pas.region_assign_kept[0]&&qcom_pas_holds_resources(&f->pas.rproc),
+		"handoff makes one kept-region attempt and reports refusal");
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->stops==2U&&f->assigns==4U&&!f->pas.assigned_count&&
+		!f->pas.region_assign_kept[0]&&!qcom_pas_holds_resources(&f->pas.rproc),
+		"a later handoff returns the kept region once TZ accepts it");
 	pas_handoff_cleanup(f);
 out:
 	free(f);
