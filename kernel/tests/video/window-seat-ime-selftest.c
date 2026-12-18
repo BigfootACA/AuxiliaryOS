@@ -17,6 +17,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<sys/window.h>
 #ifdef INPUT_IME_ROLE_BIT
 #include"../../video/window/device-private.h"
@@ -206,11 +207,15 @@ static bool test_modes_has_id(const char*path,uint64_t wanted){
 static bool test_window_key(ipcbus_kconn*connection,unsigned code){
 	struct ipcbus_recv_ent entry;
 	size_t count=0;
+	uint64_t start=timer_read_milliseconds();
+	uint32_t budget=selftest_wait_budget();
 	int r;
-	for(unsigned attempt=0;attempt<4;attempt++){
+	for(;;){
+		uint64_t elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=budget)return false;
 		count=0;
 		r=ipcbus_kconn_recv(connection,NULL,0,&entry,1,
-			(int)selftest_wait_budget(),&count);
+			(int)(budget-elapsed),&count);
 		if(r==ETIMEDOUT||r==EAGAIN)return false;
 		if(r||!count)continue;
 		if(entry.type==IPCBUS_MSG_EVENT){
