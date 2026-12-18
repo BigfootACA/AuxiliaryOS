@@ -635,6 +635,10 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 			ui->pointer_captured=false;
 			terminal_app_input_lost(&ui->app);
 		}
+		if (event->activity.state == WINDOW_ACTIVITY_STOPPED ||
+		    event->activity.state == WINDOW_ACTIVITY_DESTROYED ||
+		    (event->flags & WINDOW_EVENT_OVERFLOW))
+			ui->presented = false;
 		if(event->activity.state==WINDOW_ACTIVITY_STARTED)ui->app.dirty=true;
 		return;
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
@@ -744,7 +748,11 @@ static void terminal_ui_sync(terminal_ui*ui){
 }
 
 static void terminal_ui_sync_ime(terminal_ui*ui){
-	bool requested=terminal_app_wants_ime(&ui->app);
+	bool requested;
+
+	if (!ui->presented)
+		return;
+	requested = terminal_app_wants_ime(&ui->app);
 	/* With no window manager named there is nobody to show it. */
 	if(requested==ui->ime_visible||!ui->wm_socket[0])return;
 	if(requested)(void)gui_wm_client_ime_show(ui->wm_socket,aux_lv_window_id(ui->window));
@@ -910,6 +918,11 @@ int terminal_ui_start(terminal_ui*ui){
 	 * shorten the PTY grid before the window is shown. */
 	ui->started=true;
 	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0)return -1;
+	if (!ui->app.client->activity) {
+		ui->presented = true;
+		if (ui->app.client->mapping)
+			ui->rendered_generation = ui->app.client->mapped_info.generation;
+	}
 	/* The manager shows the window with its frame; without one, it shows itself. */
 	if(!ui->wm_socket[0]){
 		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
@@ -971,13 +984,23 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		ui->ticked=terminal_now_ms();
 		return app->running?1:0;
 	}
-	terminal_ui_sync_ime(ui);
 	if(ui->prefs_due){
 		ui->prefs_due=false;
 		terminal_prefs_check(ui);
 	}
 	if(active&&terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
 	terminal_ui_sync(ui);
+	/* Render and present immediately on first map or resume. */
+	if (app->client->mapping &&
+	    (!ui->presented || app->client->mapped_info.generation != ui->rendered_generation)) {
+		lv_obj_invalidate(ui->screen);
+		lv_refr_now(lv_obj_get_display(ui->screen));
+		if (aux_lv_window_present(ui->window) < 0)
+			return errno == ENODEV ? 0 : -1;
+		ui->rendered_generation = app->client->mapped_info.generation;
+		ui->presented = true;
+	}
+	terminal_ui_sync_ime(ui);
 	/* The shell may have exited with output still queued for the frame; draw and
 	 * publish it before the loop returns and the window is torn down. */
 	if(!app->running){

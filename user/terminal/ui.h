@@ -45,8 +45,10 @@ struct terminal_ui{
 	shell_prefs_theme theme;
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	uint64_t ticked;
+	uint64_t rendered_generation;
 	int error;
 	bool started;
+	bool presented;
 	bool pointer_captured;
 	bool ime_visible;
 	bool again;
