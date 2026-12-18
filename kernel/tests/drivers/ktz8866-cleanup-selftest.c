@@ -7,6 +7,8 @@
 #include <libfdt.h>
 #include <kernel/core/kernel.h>
 #include <kernel/core/log.h>
+#include <kernel/task/signal.h>
+#include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 
 struct bias_state {
@@ -37,6 +39,17 @@ struct cleanup_fixture {
 static struct cleanup_fixture *retained;
 static unsigned int passed, failed;
 
+struct cleanup_lock_gate {
+	completion entered, release;
+	ktz8866_cleanup_test_point point;
+};
+
+struct cleanup_call {
+	ktz8866_data *chip;
+	completion done;
+	int result;
+};
+
 static void check(bool good, const char *message)
 {
 	if (good)
@@ -45,6 +58,107 @@ static void check(bool good, const char *message)
 		failed++;
 		log_error("FAIL: %s", message);
 	}
+}
+
+static void cleanup_lock_hook(void *context, ktz8866_cleanup_test_point point)
+{
+	struct cleanup_lock_gate *gate = context;
+
+	if (point != gate->point)
+		return;
+	complete_all(&gate->entered);
+	(void)wait_for_completion_uninterruptible(&gate->release);
+}
+
+static int cleanup_worker(void *context)
+{
+	struct cleanup_call *call = context;
+	task *current = task_current();
+
+	call->result = ktz8866_cleanup(call->chip);
+	if (current && current->signals)
+		current->signals->pending = 0;
+	complete_all(&call->done);
+	return 0;
+}
+
+static void interrupted_cleanup_case(ktz8866_cleanup_test_point point, const char *description)
+{
+	struct cleanup_fixture *f = zalloc(sizeof(*f));
+	struct cleanup_lock_gate gate = {.point = point};
+	struct cleanup_call call = {0};
+	task *worker = NULL;
+	backlight_device *target = NULL;
+	int r, cleanup;
+	bool started = false, entered = false, locked = false, signaled = false;
+
+	if (!f) {
+		check(false, description);
+		return;
+	}
+	completion_init(&gate.entered, "ktz-cleanup-lock-entered");
+	completion_init(&gate.release, "ktz-cleanup-lock-release");
+	completion_init(&call.done, "ktz-cleanup-worker-done");
+	r = fixture_init(f);
+	if (r) {
+		check(false, "set up the isolated KTZ8866 interrupted-cleanup fixture");
+		goto out;
+	}
+	call.chip = &f->chips[0];
+	f->transfer_error[0] = EIO;
+	worker = task_create_kernel_ex("ktz-cleanup-worker", cleanup_worker, &call,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker || !(worker->signals = signal_state_new())) {
+		check(false, "create a signalable KTZ8866 cleanup worker");
+		goto out;
+	}
+	ktz8866_test_set_cleanup_hook(cleanup_lock_hook, &gate);
+	if (task_start(worker)) {
+		check(false, "start the KTZ8866 cleanup worker");
+		goto out;
+	}
+	started = true;
+	entered = !selftest_wait_completion(&gate.entered);
+	if (entered)
+		locked = !ktz8866_test_lock_registry();
+	if (locked)
+		signaled = !signal_send(worker, SIGUSR1, SI_KERNEL, 0);
+	check(entered && locked && signaled,
+	      "inject SIGUSR1 while a helper holds the KTZ8866 registry mutex after unregister");
+	complete_all(&gate.release);
+	int blocked_result = locked ? wait_for_completion_timeout(&call.done, 50) : EINVAL;
+	if (locked)
+		ktz8866_test_unlock_registry();
+	if (started) {
+		(void)selftest_wait_completion(&call.done);
+		(void)task_join(worker, NULL);
+		started = false;
+	}
+	ktz8866_test_set_cleanup_hook(NULL, NULL);
+	errno = 0;
+	target = backlight_get_by_phandle(&f->consumer, "backlight");
+	check(entered && locked && signaled && blocked_result == ETIMEDOUT && call.result == EIO &&
+		f->chips[0].listed && f->chips[0].backlight_registered &&
+		f->chips[0].backlight.registered && !f->chips[0].retiring &&
+		!f->chips[0].quiesced && target == &f->chips[0].backlight,
+	      description);
+	if (target)
+		(void)backlight_put(target);
+out:
+	complete_all(&gate.release);
+	ktz8866_test_set_cleanup_hook(NULL, NULL);
+	if (started && worker)
+		(void)task_join(worker, NULL);
+	if (worker)
+		task_free(worker);
+	f->transfer_error[0] = 0;
+	cleanup = fixture_cleanup(f);
+	if (cleanup) {
+		retained = f;
+		check(false, "clean up the interrupted KTZ8866 fixture");
+		return;
+	}
+	free(f);
 }
 
 static int bias_enable(regulator_dev *rdev)
@@ -290,6 +404,8 @@ static void cleanup_cases(struct cleanup_fixture *f)
 		p->backlight.registered && p->vddpos_enabled && f->transfers == transfers,
 	      "an active panel consumer rejects removal before unlink or hardware writes");
 	if (f->consumer_backlight) {
+		r = backlight_disable(f->consumer_backlight);
+		check(!r, "disable the backlight before testing a stop-write failure");
 		r = backlight_put(f->consumer_backlight);
 		if (r) {
 			check(false, "release the native backlight consumer");
@@ -410,6 +526,12 @@ static int ktz8866_cleanup_selftest(void)
 		return cleanup;
 	}
 	free(f);
+	if (!r) {
+		interrupted_cleanup_case(KTZ8866_CLEANUP_TEST_QUIESCE,
+			"a signaled quiesce-lock wait restores the unregistered backlight");
+		interrupted_cleanup_case(KTZ8866_CLEANUP_TEST_RESTORE,
+			"a signaled restore-lock wait clears retiring after republishing");
+	}
 	log_info("KTZ8866 cleanup self test done: %u passed, %u failed", passed, failed);
 	return r ? r : (failed ? EIO : 0);
 }

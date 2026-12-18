@@ -270,6 +270,31 @@ static backlight_scale ktz8866_scale(void){
 backlight_scale ktz8866_test_scale(void){
 	return ktz8866_scale();
 }
+
+static ktz8866_cleanup_test_hook ktz8866_cleanup_test_callback;
+static void *ktz8866_cleanup_test_context;
+
+void ktz8866_test_set_cleanup_hook(ktz8866_cleanup_test_hook hook, void *context)
+{
+	ktz8866_cleanup_test_callback = hook;
+	ktz8866_cleanup_test_context = context;
+}
+
+static void ktz8866_cleanup_test_checkpoint(ktz8866_cleanup_test_point point)
+{
+	if (ktz8866_cleanup_test_callback)
+		ktz8866_cleanup_test_callback(ktz8866_cleanup_test_context, point);
+}
+
+int ktz8866_test_lock_registry(void)
+{
+	return mutex_lock_uninterruptible(&ktz8866_lock);
+}
+
+void ktz8866_test_unlock_registry(void)
+{
+	mutex_unlock(&ktz8866_lock);
+}
 #endif
 
 static int ktz_release(ktz8866_data *ktz)
@@ -340,6 +365,9 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 		restore_backlight = true;
 	}
 	if (ktz->configured && !ktz->quiesced) {
+#ifdef CONFIG_FULL_SELFTEST
+		ktz8866_cleanup_test_checkpoint(KTZ8866_CLEANUP_TEST_QUIESCE);
+#endif
 		r = mutex_lock(&ktz8866_lock);
 		if (r)
 			return r;
@@ -353,6 +381,9 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 
 					if (!restore) {
 						ktz->backlight_registered = true;
+#ifdef CONFIG_FULL_SELFTEST
+						ktz8866_cleanup_test_checkpoint(KTZ8866_CLEANUP_TEST_RESTORE);
+#endif
 						if (!mutex_lock(&ktz8866_lock)) {
 							ktz->retiring = false;
 							mutex_unlock(&ktz8866_lock);

@@ -39,4 +39,15 @@ extern const backlight_ops ktz_backlight_ops;
 extern int ktz8866_publish(ktz8866_data *ktz);
 extern int ktz8866_cleanup(ktz8866_data *ktz);
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef enum ktz8866_cleanup_test_point {
+	KTZ8866_CLEANUP_TEST_QUIESCE,
+	KTZ8866_CLEANUP_TEST_RESTORE,
+} ktz8866_cleanup_test_point;
+typedef void (*ktz8866_cleanup_test_hook)(void *context, ktz8866_cleanup_test_point point);
+extern void ktz8866_test_set_cleanup_hook(ktz8866_cleanup_test_hook hook, void *context);
+extern int ktz8866_test_lock_registry(void);
+extern void ktz8866_test_unlock_registry(void);
+#endif
+
 #endif
