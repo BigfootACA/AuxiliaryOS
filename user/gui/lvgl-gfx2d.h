@@ -24,4 +24,10 @@ extern bool aux_lv_gfx2d_active(void*display);
 extern void aux_lv_gfx2d_release_image(void*display,const void*data);
 extern void aux_lv_gfx2d_set_enabled(void*display,bool enabled);
 extern void aux_lv_gfx2d_prewarm_tint(void*display,const void*data,uint32_t recolor,uint8_t opa);
+extern int aux_lv_gfx2d_capture_rect(
+	void*display,uint32_t x,uint32_t y,uint32_t w,uint32_t h,lv_image_dsc_t*out
+);
+extern int aux_lv_gfx2d_sync_back_buffer(void*display);
+extern bool aux_lv_gfx2d_display_clean(void*display);
+extern void aux_lv_gfx2d_release_snapshot(void*display);
 #endif

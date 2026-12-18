@@ -19,7 +19,8 @@
 #define AUX_GFX_UNIT 2
 #define FP 65536
 #define ATLAS_SIZE 512U
-#define SOLID_MASK_W 512U
+#define ATLAS_SIZE_LARGE 1024U
+#define SOLID_MASK_W 1024U
 #define SOLID_MASK_H 256U
 #define CACHE_SIZE 64U
 #define GLYPH_BUCKETS 256U
@@ -79,7 +80,7 @@ typedef struct aux_gfx_target{
 	struct aux_gfx_target*next;
 	lv_display_t*display;
 	gui_window_client*client;
-	gui_gfx_bo dest[2],atlas,solid_mask;
+	gui_gfx_bo dest[2],atlas,solid_mask,snapshot;
 	unsigned back;
 	bool double_buffered,swap_disabled,swapped_once,prev_dirty_valid,cur_dirty_valid;
 	lv_area_t prev_dirty[DIRTY_RECT_MAX],cur_dirty[DIRTY_RECT_MAX];
@@ -91,7 +92,7 @@ typedef struct aux_gfx_target{
 	aux_gfx_image images[CACHE_SIZE];
 	aux_gfx_glyph*glyphs;
 	aux_gfx_glyph*glyph_buckets[GLYPH_BUCKETS];
-	unsigned atlas_x, atlas_y, atlas_row;
+	unsigned atlas_x, atlas_y, atlas_row, atlas_size;
 	void*pixels;
 	uint64_t generation,hardware,software;
 	uint64_t image_clock;
@@ -584,11 +585,18 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 	return &entry->bo;
 }
 
+static bool target_dst_opaque(const aux_gfx_unit*u){
+	return u->layer->color_format==LV_COLOR_FORMAT_XRGB8888||
+		(!u->layer->parent&&u->active&&u->active->opaque);
+}
+
 static bool command(aux_gfx_unit*u,struct gfx2d_cmd*c,const lv_area_t*area){
 	lv_area_t clip;
 	if(!lv_area_intersect(&clip,&u->task->clip_area,area)||
 		!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return false;
-	c->dst=u->dest->id,c->alpha=255,c->flags=GFX2D_DST_STRAIGHT;
+	c->dst=u->dest->id;
+	c->alpha=255;
+	c->flags=target_dst_opaque(u)?0U:GFX2D_DST_STRAIGHT;
 	c->to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
 		lv_area_get_width(&clip),lv_area_get_height(&clip)};
 	c->paint.box[0]=(area->x1-u->layer->buf_area.x1)*FP;
@@ -638,7 +646,7 @@ static int fill_translucent_solid(
 				.op=GFX2D_MASK,
 				.src=t->solid_mask.id,
 				.dst=u->dest->id,
-				.flags=GFX2D_DST_STRAIGHT,
+				.flags=target_dst_opaque(u)?0U:GFX2D_DST_STRAIGHT,
 				.argb=color,
 				.alpha=opa,
 				.from={0,0,tw,th},
@@ -670,7 +678,7 @@ static int fill_piece(
 		c.flags=0;
 	}else{
 		c.op=GFX2D_ROUND_RECT;
-		c.flags=GFX2D_DST_STRAIGHT;
+		c.flags=target_dst_opaque(u)?0U:GFX2D_DST_STRAIGHT;
 		c.paint.box[0]=(box->x1-u->layer->buf_area.x1)*FP;
 		c.paint.box[1]=(box->y1-u->layer->buf_area.y1)*FP;
 		c.paint.box[2]=lv_area_get_width(box)*FP;
@@ -757,6 +765,9 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img,aux_gfx_image**entry_out){
 	aux_gfx_target*t=u->active;
 	if(entry_out)*entry_out=NULL;
+	if(t->snapshot.id&&img->data==t->snapshot.cpu&&
+		t->snapshot.width==img->header.w&&t->snapshot.height==img->header.h)
+		return &t->snapshot;
 	for(aux_gfx_target*target=u->targets;target;target=target->next){
 		unsigned slot=target->double_buffered?target->back:0U;
 		void*base=dest_cpu(target,slot);
@@ -856,9 +867,19 @@ static unsigned glyph_bucket(const lv_font_t*font,uint32_t index){
 	return (unsigned)(((key>>4)^(key>>12)^(index*2654435761U))&(GLYPH_BUCKETS-1U));
 }
 
+static unsigned target_atlas_size(aux_gfx_target*t){
+	if(!t->atlas_size){
+		int32_t w=t->display?lv_display_get_horizontal_resolution(t->display):0;
+		int32_t h=t->display?lv_display_get_vertical_resolution(t->display):0;
+		t->atlas_size=(w>=720||h>=720)?ATLAS_SIZE_LARGE:ATLAS_SIZE;
+	}
+	return t->atlas_size;
+}
+
 static int atlas_reset(aux_gfx_unit*u){
 	aux_gfx_target*t=u->active;
-	if(source_sync(u,&t->atlas,0,0,ATLAS_SIZE,ATLAS_SIZE)<0)return -1;
+	unsigned size=target_atlas_size(t);
+	if(source_sync(u,&t->atlas,0,0,size,size)<0)return -1;
 	while(t->glyphs){aux_gfx_glyph*g=t->glyphs;t->glyphs=g->next;free(g);}
 	memset(t->glyph_buckets,0,sizeof(t->glyph_buckets));
 	t->atlas_x=t->atlas_y=t->atlas_row=0;
@@ -883,8 +904,7 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 		if(sx>=0&&sy>=0&&
 			(uint64_t)sx+c.to.w<=img->header.w&&
 			(uint64_t)sy+c.to.h<=img->header.h){
-			bool opaque_dst=u->layer->color_format==LV_COLOR_FORMAT_XRGB8888||
-				(!u->layer->parent&&u->active&&u->active->opaque);
+			bool opaque_dst=target_dst_opaque(u);
 			c.src=source->id;
 			c.from=(struct gfx2d_rect){(uint32_t)sx,(uint32_t)sy,c.to.w,c.to.h};
 			c.flags=fast_copy?0U:((opaque_src?GFX2D_SRC_OPAQUE:GFX2D_ZERO_PASSTHROUGH)|
@@ -1087,37 +1107,41 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 		u->error=ENOTSUP;return;
 	}
 	const lv_draw_buf_t*buf=g->glyph_data;
+	unsigned atlas_size=target_atlas_size(t);
 	unsigned w=lv_area_get_width(g->letter_coords),h=lv_area_get_height(g->letter_coords);
-	if(buf->header.cf!=LV_COLOR_FORMAT_A8||w>ATLAS_SIZE||h>ATLAS_SIZE||buf->header.stride<w){
+	if(buf->header.cf!=LV_COLOR_FORMAT_A8||w>atlas_size||h>atlas_size||buf->header.stride<w){
 		u->error=ENOTSUP;return;
 	}
 	if(!w||!h)return;
-	if(bo_get(t,&t->atlas,ATLAS_SIZE,ATLAS_SIZE,FORMAT_A8)<0){u->error=errno;return;}
-	if(!t->atlas_shadow&&!(t->atlas_shadow=malloc(ATLAS_SIZE*ATLAS_SIZE))){u->error=ENOMEM;return;}
+	if(bo_get(t,&t->atlas,atlas_size,atlas_size,FORMAT_A8)<0){u->error=errno;return;}
+	if(!t->atlas_shadow){
+		t->atlas_shadow=malloc((size_t)atlas_size*atlas_size);
+		if(!t->atlas_shadow){u->error=ENOMEM;return;}
+	}
 	unsigned bucket=glyph_bucket(g->g->resolved_font,g->g->gid.index);
 	aux_gfx_glyph*cached;
 	for(cached=t->glyph_buckets[bucket];cached;cached=cached->hash_next)
 		if(cached->font==g->g->resolved_font&&cached->index==g->g->gid.index&&cached->w==w&&cached->h==h)break;
-	uint8_t*shadow=cached?t->atlas_shadow+cached->y*ATLAS_SIZE+cached->x:NULL;
+	uint8_t*shadow=cached?t->atlas_shadow+(size_t)cached->y*atlas_size+cached->x:NULL;
 	bool immutable=cached&&cached->valid&&
 		aux_lv_font_bitmap_immutable(g->g->resolved_font);
 	bool changed;
 	if(immutable){
 		changed=false;
 		if(t->profile)t->glyph_profile.hits++;
-	}else changed=!source_equal(t,&t->glyph_profile,!cached||!cached->valid,shadow,ATLAS_SIZE,
+	}else changed=!source_equal(t,&t->glyph_profile,!cached||!cached->valid,shadow,atlas_size,
 		buf->data,buf->header.stride,w,h);
 	if(changed&&cached&&list_reads(&u->list,&t->atlas,cached->x,cached->y,w,h))cached=NULL;
 	if(!cached){
-		if(t->atlas_x+w>ATLAS_SIZE)t->atlas_x=0,t->atlas_y+=t->atlas_row,t->atlas_row=0;
-		if(t->atlas_y+h>ATLAS_SIZE&&atlas_reset(u)<0){u->error=errno;return;}
+		if(t->atlas_x+w>atlas_size)t->atlas_x=0,t->atlas_y+=t->atlas_row,t->atlas_row=0;
+		if(t->atlas_y+h>atlas_size&&atlas_reset(u)<0){u->error=errno;return;}
 		if(!(cached=calloc(1,sizeof(*cached)))){u->error=ENOMEM;return;}
 		*cached=(aux_gfx_glyph){.next=t->glyphs,.hash_next=t->glyph_buckets[bucket],
 			.font=g->g->resolved_font,.index=g->g->gid.index,
 			.x=t->atlas_x,.y=t->atlas_y,.w=w,.h=h};
 		t->glyphs=cached,t->glyph_buckets[bucket]=cached;
 		t->atlas_x+=w,t->atlas_row=LV_MAX(t->atlas_row,h);
-		shadow=t->atlas_shadow+cached->y*ATLAS_SIZE+cached->x;
+		shadow=t->atlas_shadow+(size_t)cached->y*atlas_size+cached->x;
 	}
 	if(changed){
 		cached->valid=false;
@@ -1125,7 +1149,7 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 		uint64_t start=t->profile?now_us():0;
 		rows((uint8_t*)t->atlas.cpu+cached->y*t->atlas.stride+cached->x,t->atlas.stride,
 			buf->data,buf->header.stride,w,h);
-		rows(shadow,ATLAS_SIZE,buf->data,buf->header.stride,w,h);
+		rows(shadow,atlas_size,buf->data,buf->header.stride,w,h);
 		cached->valid=true;
 		if(t->profile){
 			t->glyph_profile.upload_us+=now_us()-start;
@@ -1682,6 +1706,7 @@ static void target_release(aux_gfx_target*t){
 	}
 	if(t->atlas.id)(void)gui_gfx2d_bo_release(t->client,&t->atlas);
 	if(t->solid_mask.id)(void)gui_gfx2d_bo_release(t->client,&t->solid_mask);
+	if(t->snapshot.id)(void)gui_gfx2d_bo_release(t->client,&t->snapshot);
 	free(t->atlas_shadow);
 	for(unsigned i=0;i<CACHE_SIZE;i++){
 		if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
@@ -1886,6 +1911,114 @@ void aux_lv_gfx2d_prewarm_tint(void*display,const void*data,uint32_t recolor,uin
 		gui_gfx2d_fini(&list);
 		return;
 	}
+}
+
+void aux_lv_gfx2d_release_snapshot(void*display){
+	if(!unit||!display)return;
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if(t->snapshot.id){
+			(void)flush_target(t);
+			(void)gui_gfx2d_bo_release(t->client,&t->snapshot);
+		}
+		return;
+	}
+}
+
+bool aux_lv_gfx2d_display_clean(void*display){
+	lv_display_t*disp=display;
+	if(!disp||disp->inv_p)return false;
+	if(unit)for(aux_gfx_target*t=unit->targets;t;t=t->next)
+		if(t->display==display)return !t->pending.count;
+	return true;
+}
+
+int aux_lv_gfx2d_capture_rect(
+	void*display,uint32_t x,uint32_t y,uint32_t w,uint32_t h,lv_image_dsc_t*out
+){
+	if(!unit||!display||!out||!w||!h){errno=EINVAL;return -1;}
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if((t->automatic&&!t->available)||t->failed||t->frame_software){
+			errno=ENOTSUP;
+			return -1;
+		}
+		if(t->display&&t->display->inv_p){errno=EAGAIN;return -1;}
+		if(flush_target(t)<0)return -1;
+		unsigned front=(t->double_buffered&&t->swapped_once)?(t->back^1U):0U;
+		gui_gfx_bo*src=&t->dest[front];
+		if(!src->id||x>=src->width||y>=src->height||
+			w>src->width-x||h>src->height-y){
+			errno=EINVAL;
+			return -1;
+		}
+		if(bo_get(t,&t->snapshot,w,h,FORMAT_BGRA8888)<0)return -1;
+		gui_gfx2d_list list={0};
+		struct gfx2d_cmd copy={
+			.op=GFX2D_COPY,
+			.src=src->id,
+			.dst=t->snapshot.id,
+			.from={x,y,w,h},
+			.to={0,0,w,h},
+		};
+		uint64_t seq=0;
+		int r=gui_gfx2d_record(&list,&copy)==0&&
+			gui_gfx2d_submit(t->client,&list,NULL,0,&seq)==0?0:-1;
+		gui_gfx2d_fini(&list);
+		if(r<0)return -1;
+		*out=(lv_image_dsc_t){
+			.header={
+				.magic=LV_IMAGE_HEADER_MAGIC,
+				.cf=LV_COLOR_FORMAT_XRGB8888,
+				.flags=AUX_LV_IMAGE_FLAG_IMMUTABLE,
+				.w=w,
+				.h=h,
+				.stride=t->snapshot.stride,
+			},
+			.data_size=(uint32_t)((uint64_t)t->snapshot.stride*h),
+			.data=(const uint8_t*)t->snapshot.cpu,
+		};
+		return 0;
+	}
+	errno=ENOENT;
+	return -1;
+}
+
+int aux_lv_gfx2d_sync_back_buffer(void*display){
+	if(!unit||!display){errno=EINVAL;return -1;}
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if(!t->double_buffered||!t->swapped_once||
+			!t->prev_dirty_valid||!t->prev_dirty_count)return 0;
+		if((t->automatic&&!t->available)||t->failed||t->frame_software){
+			errno=ENOTSUP;
+			return -1;
+		}
+		if(flush_target(t)<0)return -1;
+		unsigned front=t->back^1U;
+		gui_gfx_bo*src=&t->dest[front];
+		gui_gfx_bo*dst=&t->dest[t->back];
+		if(!src->id||!dst->id||src->width!=dst->width||src->height!=dst->height){
+			errno=EINVAL;
+			return -1;
+		}
+		gui_gfx2d_list list={0};
+		struct gfx2d_cmd copy={
+			.op=GFX2D_COPY,
+			.src=src->id,
+			.dst=dst->id,
+			.from={0,0,src->width,src->height},
+			.to={0,0,dst->width,dst->height},
+		};
+		uint64_t seq=0;
+		int r=gui_gfx2d_record(&list,&copy)==0&&
+			gui_gfx2d_submit(t->client,&list,NULL,0,&seq)==0&&
+			gui_gfx2d_wait(t->client,seq,5000)==0?0:-1;
+		gui_gfx2d_fini(&list);
+		if(r<0)return -1;
+		t->prev_dirty_valid=false;
+		t->prev_dirty_count=0;
+		return 0;
+	}
+	errno=ENOENT;
+	return -1;
 }
 
 void aux_lv_gfx2d_release_image(void*display,const void*data){
