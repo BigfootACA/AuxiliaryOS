@@ -324,6 +324,18 @@ static task*start_control(media_control_call*call){
 	return thread;
 }
 
+static bool wait_fifo_head_gate(efi_block_fixture*fixture,block_fixture_slot slot,
+	sector_t sector,unsigned before_reads){
+	uint64_t started=timer_read_milliseconds();
+	for(;;){
+		unsigned reads=0;
+		if(efi_block_fixture_gate_entered(fixture,slot))return true;
+		if(efi_block_fixture_sector_reads(fixture,slot,sector,&reads)||reads>before_reads)return false;
+		if(timer_read_milliseconds()-started>=5000)return false;
+		task_msleep(1);
+	}
+}
+
 static void worker_reuse_test(efi_block_fixture*fixture){
 	enum{PRODUCERS=8,TOKEN_STRIDE=32,SECTOR_BASE=200};
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
@@ -379,8 +391,8 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	if(task_join(threads[i],&first_code)||first_code||calls[i].status)submitted=false;
 	threads[i]=NULL;
 	efi_block_test_check(submitted,"the known sector-201 FIFO head is accepted before later producers");
-	bool head_held=efi_block_test_wait_gate(fixture,BLOCK_PARENT_512);
-	efi_block_test_check(head_held,"the first sector-201 read reaches the physical gate before later producers enqueue");
+	bool head_held=wait_fifo_head_gate(fixture,BLOCK_PARENT_512,SECTOR_BASE+1,before_reads[1]);
+	efi_block_test_check(head_held,"the sector-201 FIFO head is held before later producers enqueue");
 	for(i=0;i<PRODUCERS;i++){
 		if(i==1)continue;
 		if(efi_event_create(domain,0,0,0,0,&events[i]))break;
