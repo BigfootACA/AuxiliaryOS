@@ -423,6 +423,7 @@ typedef struct shell_state{
 	size_t launcher_page;
 	size_t launcher_selection;
 	desktop_shell_car_layout car_layout;
+	bool mobile_keyboard_focus_visible;
 	shell_launcher_layout launcher_layout;
 	size_t desktop_shortcut_page;
 	size_t desktop_shortcut_selection;
@@ -6942,6 +6943,17 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	aux_lv_window*input_window;
 	desktop_shell_handheld_event handheld_event;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
+	if(pressed&&state->ui_mode==SHELL_MODE_MOBILE&&
+		state->mobile_view==SHELL_MOBILE_HOME&&
+		!state->mobile_keyboard_focus_visible&&
+		(code==KEY_LEFT||code==KEY_RIGHT||code==KEY_UP||code==KEY_DOWN||
+		 code==KEY_TAB||code==KEY_HOME||code==KEY_END||
+		 code==KEY_PAGEUP||code==KEY_PAGEDOWN||
+		 code==BTN_DPAD_LEFT||code==BTN_DPAD_RIGHT||
+		 code==BTN_DPAD_UP||code==BTN_DPAD_DOWN)){
+		state->mobile_keyboard_focus_visible=true;
+		shell_refresh_mobile_workspace(state);
+	}
 	if(state->touchpad_wm_path&&desktop_shell_touchpad_escape_key(code,value)){
 		shell_touchpad_stop(state,NULL,false);
 		return 0;
@@ -9267,15 +9279,23 @@ static lv_obj_t*shell_create_mobile_app(
 	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
 	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
 	lv_obj_set_style_outline_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_width(
+		button,
+		(state->mobile_keyboard_focus_visible||shell_is_handheld(state))?
+			SHELL_PX(2U):0,
+		LV_STATE_FOCUS_KEY
+	);
 	lv_obj_set_style_outline_pad(button,SHELL_PX(1U),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_radius(button,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS+4U,dpi),0);
 	lv_obj_set_style_border_width(button,0,0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_pad_all(button,inset,0);
-	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(6U,dpi),0);
+	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(caption?4U:6U,dpi),0);
 	lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(button,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_flex_align(
+		button,caption?LV_FLEX_ALIGN_START:LV_FLEX_ALIGN_CENTER,
+		LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+	);
 	lv_obj_set_user_data(button,(void*)(uintptr_t)(app_index+1U));
 	/* A swipe that starts on an icon still turns the page. */
 	lv_obj_add_flag(button,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -9288,10 +9308,12 @@ static lv_obj_t*shell_create_mobile_app(
 		lv_obj_set_style_border_width(tile,0,0);
 	}
 	if(caption){
+		const lv_font_t*font=aux_lv_font_px(12);
 		lv_obj_t*label=lv_label_create(button);
-		aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)width-inset*2,desktop_shell_launcher_app_title(app));
-		/* One line ending in an ellipsis, as phones caption icons; a wrapped name would lift its icon. */
-		lv_obj_set_height(label,lv_font_get_line_height(aux_lv_font_small()));
+		aux_lv_label_setup_ttf(label,font,(int32_t)width-inset*2,desktop_shell_launcher_app_title(app));
+		/* Up to two centered lines; top-aligned flex keeps every icon on the same row. */
+		lv_obj_set_height(label,lv_font_get_line_height(font)*2);
+		lv_obj_set_style_text_line_space(label,0,0);
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(label,shell_mobile_overlay_color(state),0);
@@ -9510,6 +9532,7 @@ static uint64_t shell_mobile_home_signature(const shell_state*state){
 	MIX(state->prefs.theme);
 	MIX(state->launcher_page);
 	MIX(state->launcher_selection);
+	MIX(state->mobile_keyboard_focus_visible);
 	MIX(state->search_query_length);
 	for(size_t i=0;i<state->search_query_length&&query[i];i++)MIX((uint8_t)query[i]);
 	MIX(state->apps.count);
