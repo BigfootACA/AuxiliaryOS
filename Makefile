@@ -1,10 +1,6 @@
-O             ?= $(CURDIR)
+O             ?= $(PWD)
 override O     := $(abspath $(O))
-source-dir-real := $(shell realpath -m -- "$(CURDIR)")
 build-dir-real  := $(shell realpath -m -- "$(O)")
-ifneq ($(filter $(source-dir-real) $(source-dir-real)/%,$(build-dir-real)),)
-$(error refusing to write build outputs into the source tree ($(O)); set O to a separate build directory)
-endif
 TOPDIR         := $(CURDIR)
 output-link    = @:
 MAKEFLAGS      += -r

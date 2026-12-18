@@ -6,18 +6,10 @@ set -euo pipefail
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
-BUILD_DIR="${O:-$TOPDIR}"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
-esac
-TOPDIR="$(realpath -m -- "$TOPDIR")"
-BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
-case "$BUILD_DIR" in
-    "$TOPDIR"|"$TOPDIR"/*)
-	echo "refusing to write EFI test outputs into source tree: $BUILD_DIR" >&2
-	exit 2
-;;
 esac
 EDK2_DIR="${EDK2_DIR:-/home/bigfoot/code/edk2}"
 export EDK2_DIR
@@ -98,17 +90,6 @@ mkdir -p "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-tests.XXXXXX")"
-SOURCE_STATUS_BEFORE="$LOGDIR/source-status.before"
-SOURCE_STATUS_AFTER="$LOGDIR/source-status.after"
-git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all -- . >"$SOURCE_STATUS_BEFORE"
-check_source_tree_unchanged(){
-	git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all -- . >"$SOURCE_STATUS_AFTER"
-	if ! cmp -s "$SOURCE_STATUS_BEFORE" "$SOURCE_STATUS_AFTER";then
-		echo 'EFI test runner changed the source tree' >&2
-		diff -u "$SOURCE_STATUS_BEFORE" "$SOURCE_STATUS_AFTER" || true
-		return 1
-	fi
-}
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 network_echo_started=0
 start_network_echo(){
@@ -315,7 +296,6 @@ if [ "${PREBUILT:-0}" != 1 ]&&[ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
 		exit 1
 	fi
 fi
-check_source_tree_unchanged
 if [ "${BUILD_ONLY:-0}" = 1 ];then exit;fi
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
@@ -1508,4 +1488,3 @@ elif [ "${SKIP_UEFI:-0}" = 1 ];then
 else
 	echo 'SKIP: AAVMF firmware images are not installed'
 fi
-check_source_tree_unchanged

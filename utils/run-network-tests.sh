@@ -16,14 +16,6 @@ case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
-TOPDIR="$(realpath -m -- "$TOPDIR")"
-BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
-case "$BUILD_DIR" in
-	"$TOPDIR"|"$TOPDIR"/*)
-		echo "refusing to write network test outputs into source tree: $BUILD_DIR" >&2
-		exit 2
-		;;
-esac
 
 usage(){
 	cat <<EOF

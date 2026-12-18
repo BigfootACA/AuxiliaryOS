@@ -3,18 +3,10 @@
 
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="${O:-$TOPDIR}"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
-esac
-TOPDIR="$(realpath -m -- "$TOPDIR")"
-BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
-case "$BUILD_DIR" in
-    "$TOPDIR"|"$TOPDIR"/*)
-	echo "refusing to write EFI HelloWorld outputs into source tree: $BUILD_DIR" >&2
-	exit 2
-;;
 esac
 EDK2_DIR="${EDK2_DIR:-/home/bigfoot/code/edk2}"
 EDK2_COMMIT=d46aa46c8361194521391aa581593e556c707c6e

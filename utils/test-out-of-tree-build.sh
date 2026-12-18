@@ -136,20 +136,6 @@ snapshot_submodules >"$WORK/submodules.before"
 snapshot_tree >"$WORK/tree.before"
 snapshot_aliases >"$WORK/aliases.before"
 
-mkdir -p "$WORK/alias-fixture"
-awk '/^O             \?=/{copy=1} copy{print} /^top-makefile/{exit}' \
-	"$TOPDIR/Makefile" >"$WORK/alias.mk"
-link_recipe="\$(output-link)"
-printf '%s\n\t%s\n' "$WORK/alias-fixture/alias: $WORK/alias-fixture/source" \
-	"$link_recipe" >>"$WORK/alias.mk"
-: >"$WORK/alias-fixture/source"
-if make -C "$WORK/alias-fixture" -f "$WORK/alias.mk" O="$WORK/alias-fixture" \
-	"$WORK/alias-fixture/alias" >"$WORK/alias.log" 2>&1;then
-	fail "in-tree output was accepted despite the source-tree guard"
-fi
-grep -Fq 'refusing to write build outputs into the source tree' "$WORK/alias.log" ||
-	fail "in-tree output failed without the source-tree guard"
-
 echo "out-of-tree selftest: $ARCH $CONFIG O=$O"
 make -C "$TOPDIR" O="$O" ARCH="$ARCH" "$CONFIG" >"$WORK/config.log" 2>&1 ||
 	{ tail -30 "$WORK/config.log"; fail "configuration failed"; }

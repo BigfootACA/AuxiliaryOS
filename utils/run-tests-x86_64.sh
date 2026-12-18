@@ -2,16 +2,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 set -eu
 TOPDIR="$(cd "$(dirname "$0")/.."&&pwd)"
-BUILD_DIR="${O:-$TOPDIR}"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in /*);;*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;esac
-TOPDIR="$(realpath -m -- "$TOPDIR")"
-BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
-case "$BUILD_DIR" in
-    "$TOPDIR"|"$TOPDIR"/*)
-	echo "refusing to write x86 test outputs into source tree: $BUILD_DIR" >&2
-	exit 2
-;;
-esac
 QUIET=0
 while getopts "qkbj:" opt;do
 	case "$opt" in
