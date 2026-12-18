@@ -482,32 +482,45 @@ void uefi_dxe_ui_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,uefi_dxe_refresh_clicked,LV_EVENT_CLICKED,ui);
 	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_width(ui->status,LV_PCT(100));
 	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(4),0);
+	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
 	page=aux_m3_page(screen);
 	lv_obj_set_flex_grow(page,1);
 	aux_m3_section(page,_("Runtime"));
 	ui->list=aux_m3_list(page);
 	lv_obj_set_width(ui->list,LV_PCT(100));
 	aux_m3_section(page,_("EFI image"));
-	field=aux_m3_text_field(page,_("EFI image"),"/efi/app.efi");
+	field=aux_m3_text_field(page,_("Image path"),"/efi/app.efi");
 	ui->path=aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->path,LV_PCT(100));
 	if(ui->initial_path[0])lv_textarea_set_text(ui->path,ui->initial_path);
 	(void)aux_lv_set_accessible_name(ui->path,_("EFI image"));
-	button=aux_m3_button(page,AUX_M3_BUTTON_OUTLINED,_("Browse"),NULL);
-	lv_obj_add_event_cb(button,uefi_dxe_browse_clicked,LV_EVENT_CLICKED,ui);
-	ui->browse_button=button;
-	button=aux_m3_button(page,AUX_M3_BUTTON_OUTLINED,_("UEFI Shell"),NULL);
-	lv_obj_add_event_cb(button,uefi_dxe_shell_clicked,LV_EVENT_CLICKED,ui);
-	aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
-		_("Choose an EFI image or open the UEFI Shell."));
+	{
+		lv_obj_t*actions=lv_obj_create(page);
+		lv_obj_remove_style_all(actions);
+		lv_obj_set_size(actions,LV_PCT(100),LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_style_pad_gap(actions,aux_m3_dp(8),0);
+		button=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,_("Browse"),NULL);
+		lv_obj_add_event_cb(button,uefi_dxe_browse_clicked,LV_EVENT_CLICKED,ui);
+		ui->browse_button=button;
+		button=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,_("UEFI Shell"),NULL);
+		lv_obj_add_event_cb(button,uefi_dxe_shell_clicked,LV_EVENT_CLICKED,ui);
+	}
+	{
+		lv_obj_t*hint=aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
+			_("Choose an EFI image or open the UEFI Shell."));
+		aux_m3_text_set_variant(hint);
+		lv_obj_set_width(hint,LV_PCT(100));
+	}
 	footer=lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
 	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,
 		LV_FLEX_ALIGN_CENTER);

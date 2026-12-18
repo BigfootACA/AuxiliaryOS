@@ -1265,9 +1265,12 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	toolbar=lv_obj_create(screen);
 	lv_obj_set_width(toolbar,LV_PCT(100));
 	lv_obj_set_height(toolbar,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_style_pad_all(toolbar,aux_m3_dp(4),0);
-	lv_obj_remove_flag(toolbar,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(toolbar,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_ver(toolbar,aux_m3_dp(6),0);
+	lv_obj_set_style_pad_column(toolbar,aux_m3_dp(4),0);
+	lv_obj_set_scroll_dir(toolbar,LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(toolbar,LV_SCROLLBAR_MODE_OFF);
 	registry_toolbar_button(toolbar,LV_SYMBOL_DOWNLOAD,_("Import"),
 		_("Import registry file"),registry_import_clicked,app);
 	registry_toolbar_button(toolbar,LV_SYMBOL_UPLOAD,_("Export"),
@@ -1291,12 +1294,13 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_width(panes,LV_PCT(100));
 	lv_obj_set_flex_grow(panes,1);
 	lv_obj_set_flex_flow(panes,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(panes,aux_m3_dp(12),0);
 	lv_obj_set_style_pad_gap(panes,aux_m3_dp(8),0);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_CLICKABLE);
 	tree=aux_m3_list(panes);
-	lv_obj_set_width(tree,LV_PCT(46));
-	lv_obj_set_height(tree,LV_PCT(100));
+	lv_obj_set_width(tree,app->open?LV_PCT(46):LV_PCT(100));
+	lv_obj_set_height(tree,app->open?LV_PCT(100):LV_SIZE_CONTENT);
 	app->tree=tree;
 	if(!app->epoch)app->epoch=1;
 	app->tree_recycler=aux_m3_recycler_create(tree,&(aux_m3_recycler_model){
@@ -1307,9 +1311,17 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 		.create=registry_tree_create,.bind=registry_tree_bind,
 		.unbind=registry_tree_unbind,.destroy=registry_tree_destroy,.opaque=app,
 	});
+	if(!app->open&&!app->key_count){
+		lv_obj_t*empty=aux_m3_list_item(tree,LV_SYMBOL_DIRECTORY,_("No hive open"),
+			_("Open a hive from the menu"));
+		lv_obj_set_height(empty,LV_SIZE_CONTENT);
+		lv_obj_set_style_pad_ver(empty,aux_m3_dp(12),0);
+		lv_obj_remove_flag(empty,LV_OBJ_FLAG_CLICKABLE);
+	}
 	values=aux_m3_list(panes);
 	lv_obj_set_height(values,LV_PCT(100));
 	lv_obj_set_flex_grow(values,1);
+	if(!app->open)lv_obj_add_flag(values,LV_OBJ_FLAG_HIDDEN);
 	app->value_list=values;
 	app->value_recycler=aux_m3_recycler_create(values,&(aux_m3_recycler_model){
 		.count=app->value_count,.epoch=app->epoch,.revision=app->revision,
@@ -1321,6 +1333,9 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	});
 	status=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(status);
+	lv_obj_set_width(status,LV_PCT(100));
+	lv_obj_set_style_pad_hor(status,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_ver(status,aux_m3_dp(8),0);
 	lv_label_set_long_mode(status,LV_LABEL_LONG_DOT);
 	app->status_label=status;
 	registry_update_status(app);

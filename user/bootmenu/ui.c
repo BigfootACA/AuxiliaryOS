@@ -633,7 +633,8 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	}
 
 	ui->page=aux_m3_page(column);
-	if(!ui->app)lv_obj_set_style_pad_hor(ui->page,0,0);
+	if(ui->app)lv_obj_set_style_pad_top(ui->page,aux_m3_dp(12),0);
+	else lv_obj_set_style_pad_hor(ui->page,0,0);
 	lv_obj_add_event_cb(ui->page,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 	ui->entries=lv_obj_create(ui->page);
 	lv_obj_set_size(ui->entries,LV_PCT(100),LV_SIZE_CONTENT);

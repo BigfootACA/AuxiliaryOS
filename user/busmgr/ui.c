@@ -876,19 +876,34 @@ static lv_obj_t*build_tree_pane(lv_obj_t*parent){
 	lv_obj_remove_flag(pane,LV_OBJ_FLAG_SCROLLABLE);
 	strip=lv_obj_create(pane);
 	lv_obj_set_size(strip,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(strip,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(strip,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_radius(strip,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_bg_color(strip,scheme->surface_container_high,0);
+	lv_obj_set_style_bg_opa(strip,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(strip,0,0);
+	lv_obj_set_style_pad_hor(strip,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_ver(strip,aux_m3_dp(2),0);
+	lv_obj_set_style_pad_column(strip,aux_m3_dp(10),0);
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
+	{
+		lv_obj_t*icon=aux_m3_text(strip,AUX_M3_TEXT_BODY,BUSMGR_ICON_SEARCH);
+		aux_m3_text_set_variant(icon);
+	}
 	busmgr_main.filter=lv_textarea_create(strip);
 	lv_textarea_set_one_line(busmgr_main.filter,true);
-	snprintf(placeholder,sizeof(placeholder),BUSMGR_ICON_SEARCH "  %s",_("Search objects"));
+	snprintf(placeholder,sizeof(placeholder),"%s",_("Search objects"));
 	lv_textarea_set_placeholder_text(busmgr_main.filter,placeholder);
 	lv_textarea_set_text(busmgr_main.filter,busmgr_main.model->filter);
-	lv_obj_set_width(busmgr_main.filter,LV_PCT(100));
-	lv_obj_set_style_radius(busmgr_main.filter,LV_RADIUS_CIRCLE,0);
-	lv_obj_set_style_bg_color(busmgr_main.filter,scheme->surface_container_high,0);
-	lv_obj_set_style_bg_opa(busmgr_main.filter,LV_OPA_COVER,0);
+	lv_obj_set_flex_grow(busmgr_main.filter,1);
+	lv_obj_set_style_bg_opa(busmgr_main.filter,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(busmgr_main.filter,0,0);
-	lv_obj_set_style_pad_ver(busmgr_main.filter,aux_m3_dp(10),0);
+	lv_obj_set_style_border_width(busmgr_main.filter,0,LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_width(busmgr_main.filter,0,LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_width(busmgr_main.filter,0,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_pad_hor(busmgr_main.filter,0,0);
+	lv_obj_set_style_pad_ver(busmgr_main.filter,aux_m3_dp(8),0);
 	lv_obj_add_event_cb(busmgr_main.filter,filter_changed,LV_EVENT_VALUE_CHANGED,NULL);
 	lv_obj_set_style_anim_duration(busmgr_main.filter,0,LV_PART_CURSOR);
 	busmgr_main.tree=aux_m3_page(pane);
@@ -904,6 +919,9 @@ static lv_obj_t*build_tree_pane(lv_obj_t*parent){
 	});
 	busmgr_main.tree_status=aux_m3_text(pane,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(busmgr_main.tree_status);
+	lv_obj_set_width(busmgr_main.tree_status,LV_PCT(100));
+	lv_obj_set_style_pad_hor(busmgr_main.tree_status,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_ver(busmgr_main.tree_status,aux_m3_dp(4),0);
 	lv_label_set_long_mode(busmgr_main.tree_status,LV_LABEL_LONG_DOT);
 	return pane;
 }

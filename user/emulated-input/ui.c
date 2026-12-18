@@ -160,6 +160,7 @@ void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_bg_color(screen,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	page=aux_m3_page(screen);
+	lv_obj_set_style_pad_top(page,aux_m3_dp(16),0);
 
 	card=aux_m3_card(page,AUX_M3_CARD_FILLED);
 	lv_obj_set_width(card,LV_PCT(100));
@@ -168,6 +169,7 @@ void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_pad_row(card,aux_m3_dp(6),0);
 	ui->device=aux_m3_text(card,AUX_M3_TEXT_TITLE,ui->ready?
 		_("Keyboard input is ready"):_("No keyboard input device"));
+	lv_obj_set_width(ui->device,LV_PCT(100));
 	if(ui->ready){
 		snprintf(text,sizeof(text),_("Device: %s"),ui->device_name);
 		ui->hint=aux_m3_text(card,AUX_M3_TEXT_BODY,
@@ -177,7 +179,9 @@ void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
 		ui->hint=aux_m3_text(card,AUX_M3_TEXT_BODY,
 			_("Start the input service and allow this user to open a keyboard."));
 	}
+	lv_obj_set_width(ui->hint,LV_PCT(100));
 	ui->status=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,text);
+	lv_obj_set_width(ui->status,LV_PCT(100));
 	aux_m3_text_set_variant(ui->hint);
 	if(!ui->ready)lv_obj_set_style_text_color(ui->status,scheme->error,0);
 
@@ -191,13 +195,13 @@ void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
 	for(size_t index=0;index<sizeof(key_specs)/sizeof(key_specs[0]);index++)
 		if(add_key(ui,row,&key_specs[index])<0)break;
 
-	ui->release=aux_m3_button(page,AUX_M3_BUTTON_TEXT,LV_SYMBOL_REFRESH,
+	row=action_row(page);
+	lv_obj_set_style_pad_top(row,aux_m3_dp(8),0);
+	ui->release=aux_m3_button(row,AUX_M3_BUTTON_TEXT,LV_SYMBOL_REFRESH,
 		_("Release modifiers"));
-	lv_obj_set_align(ui->release,LV_ALIGN_LEFT_MID);
 	lv_obj_add_event_cb(ui->release,release_clicked,LV_EVENT_CLICKED,ui);
 	if(!ui->ready)lv_obj_add_state(ui->release,LV_STATE_DISABLED);
-	ui->exit=aux_m3_button(page,AUX_M3_BUTTON_TEXT,LV_SYMBOL_CLOSE,_("Exit"));
-	lv_obj_set_align(ui->exit,LV_ALIGN_LEFT_MID);
+	ui->exit=aux_m3_button(row,AUX_M3_BUTTON_TEXT,LV_SYMBOL_CLOSE,_("Exit"));
 	(void)aux_lv_set_accessible_name(ui->exit,_("Exit"));
 	lv_obj_add_event_cb(ui->exit,exit_clicked,LV_EVENT_CLICKED,ui);
 }

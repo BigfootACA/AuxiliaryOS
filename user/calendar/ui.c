@@ -157,6 +157,7 @@ void calendar_ui_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_set_accessible_name(today,_("Today"));
 	lv_obj_add_event_cb(today,calendar_today_clicked,LV_EVENT_CLICKED,ui);
 	page=aux_m3_page(screen);
+	lv_obj_set_style_pad_top(page,aux_m3_dp(12),0);
 	lv_obj_set_flex_align(page,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	card=aux_m3_card(page,AUX_M3_CARD_FILLED);
 	lv_obj_set_width(card,LV_PCT(100));

@@ -1083,9 +1083,12 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	toolbar=lv_obj_create(screen);
 	lv_obj_set_width(toolbar,LV_PCT(100));
 	lv_obj_set_height(toolbar,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_style_pad_all(toolbar,aux_m3_dp(4),0);
-	lv_obj_remove_flag(toolbar,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(toolbar,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_ver(toolbar,aux_m3_dp(6),0);
+	lv_obj_set_style_pad_column(toolbar,aux_m3_dp(4),0);
+	lv_obj_set_scroll_dir(toolbar,LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(toolbar,LV_SCROLLBAR_MODE_OFF);
 	boot_toolbar_button(toolbar,LV_SYMBOL_PLUS,_("Add"),_("New boot entry"),
 		boot_add_clicked,app);
 	boot_toolbar_button(toolbar,LV_SYMBOL_COPY,_("Copy"),_("Copy boot entry"),
@@ -1112,13 +1115,21 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_width(panes,LV_PCT(100));
 	lv_obj_set_flex_grow(panes,1);
 	lv_obj_set_flex_flow(panes,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(panes,aux_m3_dp(12),0);
 	lv_obj_set_style_pad_gap(panes,aux_m3_dp(8),0);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_CLICKABLE);
 	list=aux_m3_list(panes);
-	lv_obj_set_width(list,LV_PCT(45));
-	lv_obj_set_height(list,LV_PCT(100));
+	lv_obj_set_width(list,app->open?LV_PCT(45):LV_PCT(100));
+	lv_obj_set_height(list,app->open?LV_PCT(100):LV_SIZE_CONTENT);
 	app->list=list;
+	if(!app->open){
+		item=aux_m3_list_item(list,LV_SYMBOL_DIRECTORY,_("No store open"),
+			_("Open a BCD store from the menu"));
+		lv_obj_set_height(item,LV_SIZE_CONTENT);
+		lv_obj_set_style_pad_ver(item,aux_m3_dp(12),0);
+		lv_obj_remove_flag(item,LV_OBJ_FLAG_CLICKABLE);
+	}
 	for(size_t i=0;i<app->order_count;i++){
 		char*description=bcd_object_description(app->order[i]);
 		item=aux_m3_list_item(list,LV_SYMBOL_POWER,
@@ -1134,6 +1145,7 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_grow(detail,1);
 	/* Rows past the bottom stay reachable: the pane scrolls to show them. */
 	lv_obj_add_flag(detail,LV_OBJ_FLAG_SCROLLABLE);
+	if(!app->open)lv_obj_add_flag(detail,LV_OBJ_FLAG_HIDDEN);
 	app->detail=detail;
 	selected=boot_selected(app);
 	if(selected){
@@ -1170,7 +1182,11 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 		lv_obj_add_event_cb(item,boot_edit_device_clicked,LV_EVENT_CLICKED,app);
 	}
 	item=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,
-		app->status[0]?app->status:app->selected);
+		app->status[0]?app->status:
+		(app->selected[0]?app->selected:_("Open a BCD store to begin")));
 	aux_m3_text_set_variant(item);
+	lv_obj_set_width(item,LV_PCT(100));
+	lv_obj_set_style_pad_hor(item,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_ver(item,aux_m3_dp(8),0);
 	lv_label_set_long_mode(item,LV_LABEL_LONG_DOT);
 }

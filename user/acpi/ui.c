@@ -90,9 +90,11 @@ static void acpi_build_rows(acpi_ui*ui){
 	acpi_clear_rows(ui);
 	if(!ui->count){
 		char text[96];
-		snprintf(text, sizeof(text), "%s", _("No ACPI tables found"));
-		acpi_set_status(ui,text,false);
-		aux_m3_list_item(ui->list,LV_SYMBOL_LIST,text,NULL);
+		lv_obj_t*empty;
+		snprintf(text,sizeof(text),"%s",_("No ACPI tables found"));
+		acpi_set_status(ui,_("0 tables"),false);
+		empty=aux_m3_list_item(ui->list,LV_SYMBOL_LIST,text,NULL);
+		if(empty)lv_obj_remove_flag(empty,LV_OBJ_FLAG_CLICKABLE);
 		return;
 	}
 	if(ui->count>ui->item_capacity){
@@ -145,8 +147,11 @@ static void acpi_reload(acpi_ui*ui){
 		summary=text;
 	}
 	acpi_clear_rows(ui);
-	acpi_set_status(ui,summary,error!=ENOENT);
-	aux_m3_list_item(ui->list,LV_SYMBOL_LIST,summary,NULL);
+	acpi_set_status(ui,error==ENOENT?_("0 tables"):summary,error!=ENOENT);
+	{
+		lv_obj_t*empty=aux_m3_list_item(ui->list,LV_SYMBOL_LIST,summary,NULL);
+		if(empty)lv_obj_remove_flag(empty,LV_OBJ_FLAG_CLICKABLE);
+	}
 }
 
 static void acpi_refresh_clicked(lv_event_t*event){

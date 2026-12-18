@@ -353,9 +353,10 @@ void clipboard_ui_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_set_accessible_name(button,_("Reload"));
 	lv_obj_add_event_cb(button,clipboard_reload_clicked,LV_EVENT_CLICKED,ui);
 	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_width(ui->status,LV_PCT(100));
 	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(4),0);
+	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
 	page=aux_m3_page(screen);
 	lv_obj_set_flex_grow(page,1);
 	ui->list=aux_m3_list(page);

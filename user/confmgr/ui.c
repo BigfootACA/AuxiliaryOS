@@ -375,6 +375,7 @@ static void page_begin(lv_obj_t*screen){
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_LIST,NULL);
 	lv_obj_add_event_cb(action,action_menu,LV_EVENT_CLICKED,NULL);
 	lv_obj_t*page=aux_m3_page(screen);
+	lv_obj_set_style_pad_top(page,aux_m3_dp(8),0);
 	if(confmgr.model.secret_error){
 		char text[192];
 		const aux_m3_scheme*scheme=aux_m3_scheme_current();

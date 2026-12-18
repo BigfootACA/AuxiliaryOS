@@ -52,8 +52,10 @@ static void mount_manager_build_rows(mount_manager_ui*ui){
 	size_t visible=mount_manager_visible_count(&ui->model);
 	mount_manager_clear_rows(ui);
 	if(!visible){
-		mount_manager_set_status(ui,_("No mount points found"));
-		aux_m3_list_item(ui->list,LV_SYMBOL_LIST,_("No mount points found"),NULL);
+		lv_obj_t*empty;
+		mount_manager_set_status(ui,_("0 mounts"));
+		empty=aux_m3_list_item(ui->list,LV_SYMBOL_LIST,_("No mount points found"),NULL);
+		if(empty)lv_obj_remove_flag(empty,LV_OBJ_FLAG_CLICKABLE);
 		return;
 	}
 	if(visible>ui->item_capacity){
@@ -464,6 +466,7 @@ void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	bool locked=ce_refresh(ui);
 	ui->status=aux_m3_text(footer,AUX_M3_TEXT_LABEL,"");
 	aux_m3_text_set_variant(ui->status);
+	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(ui->status,1);
 	lv_obj_set_style_text_align(ui->status,LV_TEXT_ALIGN_RIGHT,0);
 	page=aux_m3_page(screen);

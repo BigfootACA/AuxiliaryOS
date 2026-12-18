@@ -39,7 +39,7 @@ static lv_obj_t*abootimg_group(lv_obj_t*page,const char*title){
 	aux_m3_section(page,title);
 	box=lv_obj_create(page);
 	lv_obj_remove_style_all(box);
-	lv_obj_set_width(box,LV_PCT(100));
+	lv_obj_set_size(box,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(box,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(box,aux_m3_dp(12),0);
 	return box;
@@ -226,9 +226,10 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_set_accessible_name(button,_("New boot image"));
 	lv_obj_add_event_cb(button,abootimg_new_clicked,LV_EVENT_CLICKED,ui);
 	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_width(ui->status,LV_PCT(100));
 	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(4),0);
+	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
 	page=aux_m3_page(screen);
 	lv_obj_set_flex_grow(page,1);
 	area=abootimg_group(page,_("Image"));
@@ -241,13 +242,14 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 	{
 		lv_obj_t*row=lv_obj_create(area);
 		lv_obj_remove_style_all(row);
-		lv_obj_set_width(row,LV_PCT(100));
+		lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
 		lv_obj_set_style_pad_column(row,aux_m3_dp(12),0);
 		lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,
 			LV_FLEX_ALIGN_START);
 		lv_obj_t*column=lv_obj_create(row);
 		lv_obj_remove_style_all(column);
+		lv_obj_set_height(column,LV_SIZE_CONTENT);
 		lv_obj_set_flex_grow(column,1);
 		lv_obj_set_flex_flow(column,LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_style_pad_row(column,aux_m3_dp(4),0);
@@ -258,6 +260,7 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 		lv_obj_set_width(ui->version,LV_PCT(100));
 		column=lv_obj_create(row);
 		lv_obj_remove_style_all(column);
+		lv_obj_set_height(column,LV_SIZE_CONTENT);
 		lv_obj_set_flex_grow(column,1);
 		lv_obj_set_flex_flow(column,LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_style_pad_row(column,aux_m3_dp(4),0);

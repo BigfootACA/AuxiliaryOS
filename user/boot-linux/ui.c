@@ -118,9 +118,10 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_set_accessible_name(button,_("Boot Linux"));
 	lv_obj_add_event_cb(button,boot_linux_boot_clicked,LV_EVENT_CLICKED,ui);
 	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_width(ui->status,LV_PCT(100));
 	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(4),0);
+	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
 	page=aux_m3_page(screen);
 	lv_obj_set_flex_grow(page,1);
 	aux_m3_section(page,_("Kernel"));
@@ -135,6 +136,7 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	lv_textarea_set_text(ui->initrd,"/boot/initrd");
 	(void)aux_lv_set_accessible_name(ui->initrd,_("Ramdisk"));
 	ui->use_initrd=aux_m3_chip(page,NULL,_("Use ramdisk"),true);
+	lv_obj_add_state(ui->use_initrd,LV_STATE_CHECKED);
 	lv_obj_add_event_cb(ui->use_initrd,boot_linux_use_initrd_changed,
 		LV_EVENT_VALUE_CHANGED,ui);
 	aux_m3_section(page,_("Device tree"));
@@ -142,7 +144,7 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	ui->dtb=aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->dtb,LV_PCT(100));
 	(void)aux_lv_set_accessible_name(ui->dtb,_("Device tree blob"));
-	ui->use_dtb=aux_m3_chip(page,NULL,_("Use device tree"),false);
+	ui->use_dtb=aux_m3_chip(page,NULL,_("Use device tree"),true);
 	lv_obj_add_event_cb(ui->use_dtb,boot_linux_use_dtb_changed,
 		LV_EVENT_VALUE_CHANGED,ui);
 	lv_obj_set_style_opa(ui->dtb,LV_OPA_50,0);
@@ -151,6 +153,8 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	ui->cmdline=aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->cmdline,LV_PCT(100));
 	lv_textarea_set_one_line(ui->cmdline,false);
+	lv_obj_set_height(ui->cmdline,aux_m3_dp(76));
+	lv_obj_set_scrollbar_mode(ui->cmdline,LV_SCROLLBAR_MODE_AUTO);
 	(void)aux_lv_set_accessible_name(ui->cmdline,_("Command line"));
 	footer=lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
