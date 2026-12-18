@@ -356,8 +356,8 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		"allocate real FIFO buffers and completion tokens"
 	))goto done;
 	if(!efi_block_test_check(
-		!efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,SECTOR_BASE),
-		"arm an actual-driver gate for the known FIFO head"
+		!efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ),
+		"hold the known FIFO head on its first actual-driver read"
 	))goto done;
 	unsigned before_reads[PRODUCERS]={0},reads=0;
 	for(unsigned i=0;i<PRODUCERS;i++)if(
