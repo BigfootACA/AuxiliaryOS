@@ -2546,7 +2546,12 @@ static int aux_lv_dispatch_input_event(
 		if(event->activity.state==WINDOW_ACTIVITY_STOPPED||
 			event->activity.state==WINDOW_ACTIVITY_DESTROYED||(event->flags&WINDOW_EVENT_OVERFLOW)){
 			aux_lv_window_set_refresh(window,window->refresh_requested);
-			aux_lv_gfx2d_display_destroy(window->display);
+			/* On STOPPED, release swapchain BOs while keeping caches. */
+			if (event->activity.state == WINDOW_ACTIVITY_STOPPED &&
+			    !(event->flags & WINDOW_EVENT_OVERFLOW))
+				aux_lv_gfx2d_display_suspend(window->display);
+			else
+				aux_lv_gfx2d_display_destroy(window->display);
 			lv_display_set_draw_buffers(window->display,NULL,NULL);
 			free(window->partial);
 			window->partial=NULL,window->partial_bytes=0;

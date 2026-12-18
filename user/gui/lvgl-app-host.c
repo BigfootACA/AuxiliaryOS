@@ -29,6 +29,7 @@ struct aux_lv_app_observer_state{
 	bool quit;
 	bool back;
 	bool presented;
+	uint64_t presented_generation;
 	bool back_commit;
 	uint64_t back_gesture;
 	uint64_t back_revision;
@@ -81,8 +82,12 @@ static void aux_lv_app_presented(
 	void*opaque,aux_lv_window*window,uint64_t frame
 ){
 	aux_lv_app_observer_state*state=opaque;
-	(void)window;
+	gui_window_client *client;
+
 	if(!state||!state->host)return;
+	client = window ? aux_lv_window_client(window) : NULL;
+	if (client && client->mapping)
+		state->presented_generation = client->mapped_info.generation;
 	if(!state->presented){
 		state->presented=true;
 		fprintf(stdout,"lvgl-app: first present %s\n",state->host->title);
@@ -430,6 +435,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if(observer.quit||(host->once&&observer.presented)){result=0;break;}
 			if(!client->mapping)continue;
+			if (observer.presented_generation == client->mapped_info.generation)
+				rendered_generation = client->mapped_info.generation;
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
 			if ((!client->activity || client->activity == WINDOW_ACTIVITY_RESUMED) &&

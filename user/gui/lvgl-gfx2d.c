@@ -2052,6 +2052,38 @@ static int32_t destroy(lv_draw_unit_t*base){
 	return 0;
 }
 
+void aux_lv_gfx2d_display_suspend(void *display)
+{
+	aux_gfx_target *t;
+
+	if (!unit || !display)
+		return;
+	for (t = unit->targets; t; t = t->next) {
+		if (t->display != display)
+			continue;
+		generation_end(t);
+		(void)flush_target(t);
+		dest_release(t);
+		while (t->layers) {
+			aux_gfx_layer *entry = t->layers;
+
+			t->layers = entry->next;
+			if (entry->bo.id)
+				(void)gui_gfx2d_bo_release(t->client, &entry->bo);
+			free(entry);
+		}
+		memset(t->layer_buckets, 0, sizeof(t->layer_buckets));
+		t->pixels = NULL;
+		t->generation = 0;
+		t->cursor = NULL;
+		t->pending_tasks = 0;
+		t->pending_checkpoint = 0;
+		t->failed = false;
+		t->frame_software = false;
+		break;
+	}
+}
+
 void aux_lv_gfx2d_display_destroy(void*display){
 	if(unit)for(aux_gfx_target**link=&unit->targets;*link;link=&(*link)->next)if((*link)->display==display){
 		aux_gfx_target*t=*link;*link=t->next;
