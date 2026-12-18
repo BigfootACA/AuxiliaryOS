@@ -1943,6 +1943,24 @@ int wm_safe_area_window_geometry(
 	return 0;
 }
 
+static bool wm_window_presized_for_ime(const wm_state *state,
+				       const gui_window_manager_window *window,
+				       const wm_frame_geometry *target)
+{
+	uint32_t ime_h;
+
+	if (!state || !window || !target || !state->mobile_layout)
+		return false;
+	if (state->ime_visible || state->keyboards)
+		return false;
+	ime_h = shell_prefs_scale(220U, state->prefs.dpi);
+	if (!ime_h || target->height <= ime_h)
+		return false;
+	return window->x == target->x && window->y == target->y &&
+	       window->width == target->width &&
+	       window->height == target->height - ime_h;
+}
+
 static int wm_apply_mobile_inset(
 	wm_state*state,const gui_window_manager_window*window
 ){
@@ -1984,6 +2002,9 @@ static int wm_apply_mobile_inset(
 		}
 		return 0;
 	}
+	if (!(window->flags & WINDOW_STATE_VISIBLE) && !window->frame &&
+	    wm_window_presized_for_ime(state, window, &target))
+		target.height = window->height;
 	resized=window->width!=target.width||window->height!=target.height;
 	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
 	if(resized&&gui_window_client_manager_resize(
@@ -2054,7 +2075,7 @@ static int wm_show_desktop_target(
 		wm_window_ref top_ref={top_app.id,top_app.birth};
 		if(wm_manager_set_visible_ref(state,top_ref,false)<0&&!wm_target_gone(errno))
 			return -1;
-		state->scene_dirty=true;
+		state->scene_dirty = true;
 		(void)wm_scene_publish(state);
 	}
 	if(state->ime_visible||state->ime_target||state->ime_target_active||
@@ -2976,12 +2997,17 @@ static void wm_transition_finish(wm_state*state,bool force){
 	if(!tr.closing)wm_bus_ime_update(state);
 	if(!tr.closing&&state->mobile_layout){
 		gui_window_manager_window window;
+		wm_frame_geometry rest = {0};
 		bool ime_pending=!state->ime_visible&&!state->keyboards&&
 			tr.target.id==state->ime_last_target&&
 			tr.target.birth==state->ime_last_birth;
 		if(!ime_pending&&wm_manager_query_ref(state,tr.target,&window)==0&&
-			(window.flags&WINDOW_STATE_VISIBLE))
-			(void)wm_apply_mobile_inset(state,&window);
+			(window.flags&WINDOW_STATE_VISIBLE)) {
+			if (wm_safe_area_window_geometry(
+				state, &window, wm_is_fullscreen(state, tr.target), &rest
+			    ) != 0 || !wm_window_presized_for_ime(state, &window, &rest))
+				(void)wm_apply_mobile_inset(state, &window);
+		}
 	}
 }
 
@@ -3008,11 +3034,12 @@ static void wm_transition_start_open(
 		target.width=window->width;
 		target.height=window->height;
 	}
-	if(!state->ime_visible&&!state->keyboards&&
-		window->id==state->ime_last_target&&
-		window->birth==state->ime_last_birth&&
-		window->height>0&&window->height<target.height)
-		target.height=window->height;
+	if (!state->ime_visible && !state->keyboards &&
+	    ((window->id == state->ime_last_target &&
+	      window->birth == state->ime_last_birth &&
+	      window->height > 0 && window->height < target.height) ||
+	     (!window->frame && wm_window_presized_for_ime(state, window, &target))))
+		target.height = window->height;
 	full_w=target.width?target.width:window->width;
 	full_h=target.height?target.height:window->height;
 	if(!full_w||!full_h)return;
@@ -3245,11 +3272,11 @@ static void wm_transition_step(wm_state*state){
 			tr->next_frame_ms=now+4U;
 			return;
 		}
-		/* Frame 1 was just submitted by the client's Present; pace Frame 2 on next VSync. */
+		/* Advance immediately so no vsync is skipped if Frame 1 already scanned out. */
 		tr->waiting_first_frame=false;
-		tr->start_ms=now;
-		wm_transition_request_frame(state);
-		return;
+		tr->start_ms = now >= 10U ? now - 10U : 0;
+		state->scene_dirty = true;
+		(void)wm_scene_publish(state);
 	}
 	elapsed=now>tr->start_ms?now-tr->start_ms:0;
 	if(elapsed>=tr->duration_ms){
@@ -5357,7 +5384,11 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
 	}
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
-	if(!frame)(void)wm_restack_cursor(state);
+	if (!frame) {
+		if (window.activity && !window_activity_draws(window.activity))
+			(void)wm_sync_activity(state);
+		(void)wm_restack_cursor(state);
+	}
 	state->raised_focus_id=0;
 	state->scene_dirty=true;
 	(void)wm_scene_publish(state);
