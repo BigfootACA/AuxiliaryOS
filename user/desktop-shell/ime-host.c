@@ -384,6 +384,11 @@ static int shell_ime_build_controls(shell_ime*ime){
 	ime->textarea=lv_textarea_create(screen);
 	if(!ime->textarea){errno=ENOMEM;return -1;}
 	lv_obj_set_style_anim_duration(ime->textarea,0,LV_PART_CURSOR);
+	lv_obj_set_style_anim_duration(ime->textarea, 0,
+				       LV_PART_CURSOR | LV_STATE_FOCUSED);
+	lv_obj_set_style_anim_duration(ime->textarea, 0,
+				       LV_PART_CURSOR | LV_STATE_FOCUSED |
+				       LV_STATE_FOCUS_KEY);
 	lv_anim_delete(ime->textarea,NULL);
 	lv_textarea_set_one_line(ime->textarea,true);
 	lv_textarea_set_placeholder_text(ime->textarea,"Type here");
