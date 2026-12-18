@@ -358,6 +358,23 @@ static void token_publish_notify(void){
 #define token_publish_notify() ((void)0)
 #endif
 
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+static void(*finish_hook)(void*);
+static void*finish_hook_data;
+
+void efi_wifi_test_set_finish_hook(void(*hook)(void*),void*data){
+	__atomic_store_n(&finish_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&finish_hook,hook,__ATOMIC_RELEASE);
+}
+
+static void finish_notify(void){
+	void(*hook)(void*context)=__atomic_load_n(&finish_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(__atomic_load_n(&finish_hook_data,__ATOMIC_RELAXED));
+}
+#else
+#define finish_notify() ((void)0)
+#endif
+
 static bool token_range_writable_locked(efi_wifi_operation*operation,size_t offset,size_t size){
 	if(offset>operation->token_size||size>operation->token_size-offset||
 		!mm_user_pages_allows_write(operation->token_pages))return false;
@@ -620,6 +637,7 @@ static int operation_worker(void*data){
 		}
 	}
 done:
+	finish_notify();
 	if(!result.status&&operation->kind==EFI_WIFI_OPERATION_CONNECT&&
 		result.result!=connect_success&&result.result!=connect_failure_timeout)
 		result.status=EFI_SUCCESS;

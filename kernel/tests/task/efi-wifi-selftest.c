@@ -530,6 +530,11 @@ typedef enum wifi_cancel_reason{
 	WIFI_CANCEL_BUFFER,
 }wifi_cancel_reason;
 
+static void hold_wifi_operation_finish(void*data){
+	bool*release=data;
+	while(!__atomic_load_n(release,__ATOMIC_ACQUIRE))task_yield();
+}
+
 static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
 	if(!state||!wait_idle(state))return false;
@@ -552,8 +557,11 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 	}
 	unsigned pins=overlapping_notifiers(domain->mm,page,page+PAGE_SIZE);
 	uint64_t args[2]={wifi,scratch+OFF_TOKEN};
+	bool release=false;
+	efi_wifi_test_set_finish_hook(hold_wifi_operation_finish,&release);
 	efi_status start=invoke(EFI_WIFI_GET_NETWORKS,args);
 	if(start){
+		efi_wifi_test_set_finish_hook(NULL,NULL);
 		(void)efi_event_close(domain,event);
 		efi_event_release(domain,monitor);
 		return false;
@@ -583,7 +591,9 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 		unmapped=!mm_unmap_area(domain->mm,page,PAGE_SIZE);
 		break;
 	}
+	__atomic_store_n(&release,true,__ATOMIC_RELEASE);
 	bool idle=wait_idle(state);
+	efi_wifi_test_set_finish_hook(NULL,NULL);
 	if(image_marked){
 		spinlock_lock(&domain->event_lock);
 		monitor->image_record=NULL;
