@@ -8,6 +8,7 @@
 
 typedef struct thermal_service thermal_service;
 typedef struct thermal_trip_info thermal_trip_info;
+struct thermal_zone_log_state;
 struct thermal_notify_state{
 	char path[THERMAL_PATH_MAX];
 	uint32_t level;
@@ -41,6 +42,10 @@ struct thermal_service{
 	unsigned notification_hangup_count;
 	char (*notification_hangup_paths)[THERMAL_PATH_MAX];
 	struct thermal_notify_state*notified;
+	struct thermal_zone_log_state *zone_logs;
+	size_t zone_log_count;
+	size_t zone_log_capacity;
+	uint64_t zone_log_emitted;
 	int (*notification_state_write)(thermal_service*service,ipcbus_writer*writer);
 };
 

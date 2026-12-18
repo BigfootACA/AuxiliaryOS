@@ -2880,6 +2880,53 @@ close_service:
 	if(client>=0)ipcbus_destroy(client);
 }
 
+static void test_temperature_error_log_dedup(void)
+{
+	thermal_service service = {
+		.bus = -1, .events = -1, .names = -1,
+		.changed = -1, .status = -1, .notification_state = -1,
+	};
+	thermal_test_source source = {
+		.bus = -1, .info = -1, .temperature = -1, .trips = -1,
+	};
+	static const char *const types[] = {"passive"};
+	static const int64_t temperatures[] = {95000};
+	static const bool states[] = {false};
+
+	if (source_open(&source, 45000, types, temperatures, states, 1) ||
+	    write_temperature_error(source.temperature, ENODEV) ||
+	    open_service_path(&service, 60)) {
+		check(false, "the error-dedup source and service open");
+		goto out;
+	}
+	check(service.zone_log_emitted == 1,
+	      "an initial ENODEV temperature read logs once");
+	check(thermal_service_refresh(&service) == 0 &&
+	      thermal_service_refresh(&service) == 0 &&
+	      service.zone_log_emitted == 1,
+	      "repeated identical ENODEV polls suppress duplicate error logs");
+	check(write_temperature_error(source.temperature, EIO) == 0 &&
+	      thermal_service_refresh(&service) == 0 &&
+	      service.zone_log_emitted == 2,
+	      "a changed error code emits a new error log");
+	check(thermal_service_refresh(&service) == 0 &&
+	      service.zone_log_emitted == 2,
+	      "repeated polls with the new error code stay suppressed");
+	check(write_temperature(source.temperature, 45000) == 0 &&
+	      thermal_service_refresh(&service) == 0 &&
+	      service.zone_log_emitted == 2,
+	      "sensor recovery clears the latched error log state");
+	check(write_temperature_error(source.temperature, ENODEV) == 0 &&
+	      thermal_service_refresh(&service) == 0 &&
+	      service.zone_log_emitted == 3,
+	      "a subsequent ENODEV after recovery logs again");
+out:
+	if (service.active)
+		check(thermal_service_close(&service) == 0,
+		      "the error-dedup service closes");
+	source_close(&source);
+}
+
 int main(int argc,char**argv){
 	int result;
 	(void)argc;(void)argv;
@@ -2921,6 +2968,7 @@ int main(int argc,char**argv){
 	test_restart_sensor_failure_preserves_critical();
 	test_tombstone_retry_backoff();
 	test_real_provider_name_lifecycle();
+	test_temperature_error_log_dedup();
 	result=printf("thermal status selftest: %u passed, %u failed\n",
 		passed,failed);
 	if(result<0||fflush(stdout)||result<0)return 1;

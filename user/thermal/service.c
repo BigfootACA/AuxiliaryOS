@@ -23,6 +23,115 @@
 #define THERMAL_NOTIFY_RETRY_INITIAL_MS 250U
 #define THERMAL_NOTIFY_RETRY_MAX_MS 30000U
 
+enum thermal_zone_log_kind {
+	THERMAL_LOG_NONE = 0,
+	THERMAL_LOG_INFO_UNAVAILABLE,
+	THERMAL_LOG_MALFORMED_INFO,
+	THERMAL_LOG_PROPS_UNAVAILABLE,
+	THERMAL_LOG_MALFORMED_TRIPS,
+	THERMAL_LOG_MALFORMED_TEMPERATURE,
+	THERMAL_LOG_TEMP_READ_FAILED,
+	THERMAL_LOG_TEMP_UNAVAILABLE,
+	THERMAL_LOG_MALFORMED_TRIP,
+};
+
+struct thermal_zone_log_state {
+	char path[THERMAL_PATH_MAX];
+	enum thermal_zone_log_kind kind;
+	int64_t error;
+	bool seen;
+};
+
+static void zone_logs_begin(thermal_service *service)
+{
+	if (!service)
+		return;
+	for (size_t i = 0; i < service->zone_log_count; i++)
+		service->zone_logs[i].seen = false;
+}
+
+static void zone_logs_prune(thermal_service *service)
+{
+	size_t out = 0;
+
+	if (!service)
+		return;
+	for (size_t i = 0; i < service->zone_log_count; i++) {
+		if (!service->zone_logs[i].seen)
+			continue;
+		if (out != i)
+			service->zone_logs[out] = service->zone_logs[i];
+		out++;
+	}
+	service->zone_log_count = out;
+}
+
+static struct thermal_zone_log_state *zone_log_find(thermal_service *service,
+						    const char *path)
+{
+	if (!service || !path)
+		return NULL;
+	for (size_t i = 0; i < service->zone_log_count; i++) {
+		if (!strcmp(service->zone_logs[i].path, path))
+			return &service->zone_logs[i];
+	}
+	return NULL;
+}
+
+static void zone_log_clear(thermal_service *service, const char *path)
+{
+	struct thermal_zone_log_state *entry = zone_log_find(service, path);
+
+	if (!entry)
+		return;
+	entry->seen = true;
+	entry->kind = THERMAL_LOG_NONE;
+	entry->error = 0;
+}
+
+/* Suppress identical 1 Hz error repeats until the zone recovers or its error changes. */
+static bool zone_log_should_emit(thermal_service *service, const char *path,
+				 enum thermal_zone_log_kind kind, int64_t error)
+{
+	struct thermal_zone_log_state *entry;
+
+	if (!service || !path)
+		return true;
+	entry = zone_log_find(service, path);
+	if (!entry) {
+		if (service->zone_log_count >= THERMAL_TOTAL_MAX) {
+			service->zone_log_emitted++;
+			return true;
+		}
+		if (service->zone_log_count == service->zone_log_capacity) {
+			size_t cap = service->zone_log_capacity ?
+				service->zone_log_capacity * 2U : 16U;
+			struct thermal_zone_log_state *grown;
+
+			if (cap > THERMAL_TOTAL_MAX)
+				cap = THERMAL_TOTAL_MAX;
+			grown = realloc(service->zone_logs,
+					cap * sizeof(*grown));
+			if (!grown) {
+				service->zone_log_emitted++;
+				return true;
+			}
+			service->zone_logs = grown;
+			service->zone_log_capacity = cap;
+		}
+		entry = &service->zone_logs[service->zone_log_count++];
+		memset(entry, 0, sizeof(*entry));
+		strlcpy(entry->path, path, sizeof(entry->path));
+	}
+	entry->seen = true;
+	if (entry->kind == kind && entry->error == error)
+		return false;
+	entry->kind = kind;
+	entry->error = error;
+	service->zone_log_emitted++;
+	return true;
+}
+
 
 static uint64_t now_ms(void){
 	struct timespec time;
@@ -144,8 +253,12 @@ static bool status_order(const thermal_status*left,const thermal_status*right){
 	return strcmp(left->path,right->path)<0;
 }
 
-static void discover_page(int bus,const char*source,ipcbus_view listing,
-	thermal_snapshot*snapshot,const thermal_snapshot*previous){
+static void discover_page(thermal_service *service, ipcbus_view listing,
+			  thermal_snapshot *snapshot,
+			  const thermal_snapshot *previous)
+{
+	int bus = service->bus;
+	const char *source = service->source;
 	for(size_t index=0;index<ipcbus_view_count(listing);index++){
 		ipcbus_view entry=ipcbus_view_at(listing,index);
 		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
@@ -173,7 +286,9 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 				continue;
 			}
 			retain_unavailable(status,old);
-			fprintf(stderr,"thermal-status: Info unavailable for %s\n",path);
+			if (zone_log_should_emit(service, path,
+						 THERMAL_LOG_INFO_UNAVAILABLE, 0))
+				fprintf(stderr, "thermal-status: Info unavailable for %s\n", path);
 			goto append_status;
 		}
 		info=result_info.value;
@@ -184,7 +299,9 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 				continue;
 			}
 			retain_unavailable(status,old);
-			fprintf(stderr,"thermal-status: malformed Info for %s\n",path);
+			if (zone_log_should_emit(service, path,
+						 THERMAL_LOG_MALFORMED_INFO, 0))
+				fprintf(stderr, "thermal-status: malformed Info for %s\n", path);
 			goto append_status;
 		}
 		memcpy(status->zone,type,length);
@@ -199,20 +316,27 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 				*status=*old;
 				status->available=false;
 			}
-			fprintf(stderr,
-				"thermal-status: thermal properties unavailable for %s\n",path);
+			if (zone_log_should_emit(service, path,
+						 THERMAL_LOG_PROPS_UNAVAILABLE, 0))
+				fprintf(stderr,
+					"thermal-status: thermal properties unavailable for %s\n",
+					path);
 			goto append_status;
 		}
 		temperature=result_temperature.value,trips=result_trips.value;
 		if(ipcbus_view_type(trips)!=IPCBUS_TYPE_ARRAY){
 			retain_unavailable(status,old);
-			fprintf(stderr,"thermal-status: malformed Trips for %s\n",path);
+			if (zone_log_should_emit(service, path,
+						 THERMAL_LOG_MALFORMED_TRIPS, 0))
+				fprintf(stderr, "thermal-status: malformed Trips for %s\n", path);
 			goto append_status;
 		}
 		if(!integer(temperature,"error",&error)||error<INT_MIN||error>INT_MAX){
 			retain_unavailable(status,old);
-			fprintf(stderr,
-				"thermal-status: malformed Temperature for %s\n",path);
+			if (zone_log_should_emit(service, path,
+						 THERMAL_LOG_MALFORMED_TEMPERATURE, 0))
+				fprintf(stderr,
+					"thermal-status: malformed Temperature for %s\n", path);
 			goto append_status;
 		}
 		value_valid=ipcbus_view_type(ipcbus_view_get(temperature,"value_mc"))==
@@ -221,21 +345,29 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 			ipcbus_view_get(temperature,"value_mc"),&status->temperature_mc);
 		if(!status->available){
 			retain_unavailable(status,old);
-			if(error)
+			if (error) {
+				if (zone_log_should_emit(service, path,
+							 THERMAL_LOG_TEMP_READ_FAILED,
+							 error))
+					fprintf(stderr,
+						"thermal-status: temperature read failed for %s: error=%lld\n",
+						path, (long long)error);
+			} else if (zone_log_should_emit(service, path,
+							THERMAL_LOG_TEMP_UNAVAILABLE, 0)) {
 				fprintf(stderr,
-					"thermal-status: temperature read failed for %s: error=%lld\n",
-					path,(long long)error);
-			else
-				fprintf(stderr,
-					"thermal-status: temperature value unavailable for %s\n",path);
+					"thermal-status: temperature value unavailable for %s\n",
+					path);
+			}
 		}
 		for(size_t trip_index=0;trip_index<ipcbus_view_count(trips)&&status->available;trip_index++){
 			thermal_trip_info trip;
 			uint32_t level;
 			if(read_trip(trips,trip_index,&trip)){
 				retain_unavailable(status,old);
-				fprintf(stderr,
-					"thermal-status: malformed Trip for %s\n",path);
+				if (zone_log_should_emit(service, path,
+							 THERMAL_LOG_MALFORMED_TRIP, 0))
+					fprintf(stderr,
+						"thermal-status: malformed Trip for %s\n", path);
 				break;
 			}
 			if(!trip.tripped)continue;
@@ -245,6 +377,8 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 			strlcpy(status->trip,trip.type,sizeof(status->trip));
 			status->trip_index=trip_index;
 		}
+		if (status->available)
+			zone_log_clear(service, path);
 	append_status:
 		if(duplicate(snapshot,path)){
 			ipcbus_result_release(bus,&result_trips);
@@ -259,9 +393,13 @@ static void discover_page(int bus,const char*source,ipcbus_view listing,
 	}
 }
 
-static int discover(int bus,const char*source,thermal_snapshot*snapshot,
-	const thermal_snapshot*previous){
+static int discover(thermal_service *service, thermal_snapshot *snapshot,
+		    const thermal_snapshot *previous)
+{
+	int bus = service->bus;
+	const char *source = service->source;
 	ipcbus_list_cursor cursor={0};
+	zone_logs_begin(service);
 	memset(snapshot,0,sizeof(*snapshot));
 	snapshot->level=THERMAL_LEVEL_NONE;
 	while(!cursor.done){
@@ -275,9 +413,10 @@ static int discover(int bus,const char*source,thermal_snapshot*snapshot,
 			errno=result;
 			return -1;
 		}
-		discover_page(bus,source,listing.value,snapshot,previous);
+		discover_page(service, listing.value, snapshot, previous);
 		ipcbus_result_release(bus,&listing);
 	}
+	zone_logs_prune(service);
 	if(previous)
 		for(size_t index=0;index<previous->count;index++){
 			thermal_status retained;
@@ -1134,8 +1273,10 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 			goto fail;
 		}
 		seed_previous_snapshot(service,initial_previous);
-		if(discover(service->bus,service->source,service->snapshot,
-			initial_previous)){free(initial_previous);goto fail;}
+		if (discover(service, service->snapshot, initial_previous)) {
+			free(initial_previous);
+			goto fail;
+		}
 		free(initial_previous);
 	}
 	if(clear_hangup_notifications(service,service->snapshot))goto fail;
@@ -1199,7 +1340,7 @@ int thermal_service_refresh(thermal_service*service){
 		if(retry_notification)schedule_notification_retry(service);
 		return -1;
 	}
-	result=discover(service->bus,service->source,next,service->snapshot);
+	result = discover(service, next, service->snapshot);
 	if(result){
 		free(next);
 		if(retry_notification)schedule_notification_retry(service);
@@ -1268,6 +1409,11 @@ int thermal_service_close(thermal_service*service){
 	service->snapshot=NULL;
 	free(service->notified);
 	service->notified=NULL;
+	free(service->zone_logs);
+	service->zone_logs = NULL;
+	service->zone_log_count = 0;
+	service->zone_log_capacity = 0;
+	service->zone_log_emitted = 0;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
