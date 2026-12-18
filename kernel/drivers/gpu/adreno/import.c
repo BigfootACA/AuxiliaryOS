@@ -69,12 +69,18 @@ static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
 }
 
 static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32_t retired){
-	if(mapping->fence>retired)return false;
+	uint32_t fence = __atomic_load_n(&mapping->fence, __ATOMIC_ACQUIRE);
+
+	if (fence > retired)
+		return false;
 	while(mapping->mapped){
 		uint64_t address=mapping->base+mapping->span-mapping->mapped;
 		size_t done=iommu_unmap_device(imports->dev,address,mapping->mapped);
 		if(!done||done>mapping->mapped){
-			if(!mapping->failed)dev_warn(imports->dev,"import IOMMU retirement deferred at fence %u",mapping->fence);
+			if (!mapping->failed)
+				dev_warn(imports->dev,
+					 "import IOMMU retirement deferred at fence %u",
+					 fence);
 			mapping->failed=true;
 			return false;
 		}
@@ -89,7 +95,13 @@ static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32
 }
 
 void adreno_gfx_import_use(adreno_gfx_mapping*mapping,uint32_t fence){
-	if(fence>mapping->fence)mapping->fence=fence;
+	uint32_t prev = __atomic_load_n(&mapping->fence, __ATOMIC_RELAXED);
+
+	while (fence > prev) {
+		if (__atomic_compare_exchange_n(&mapping->fence, &prev, fence,
+						true, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+			break;
+	}
 }
 
 void adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping){

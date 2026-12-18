@@ -42,6 +42,8 @@ static struct{
 	adreno_platform*gpu;
 	gfx2d_engine engine;
 	mutex lock;
+	/* Protects backend.imports; lock order is lock -> import_lock. */
+	mutex import_lock;
 	uint64_t last_profile;
 	adreno_exec_timing last_execution;
 	size_t hint_size;
@@ -49,6 +51,7 @@ static struct{
 	adreno_mem scratch[3];
 	adreno_mem retired[7];
 	bool retired_active;
+	bool retire_blocked;
 	adreno_gfx_imports imports;
 	delayed_work retire_work;
 	adreno_write_span written[512];
@@ -75,10 +78,19 @@ static int format(color_format format,enum adreno_2d_format*out){
 	else return ENOTSUP;
 	return 0;
 }
-static bool pending_retirements(void){
-	if(adreno_gfx_import_busy(&backend.imports))return true;
-	for(unsigned i=0;i<ARRAY_SIZE(backend.retired);i++)if(backend.retired[i].cpu)return true;
+static bool pending_retired_memory(void)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(backend.retired); i++)
+		if (backend.retired[i].cpu)
+			return true;
 	return false;
+}
+
+static bool pending_retirements(void)
+{
+	if (__atomic_load_n(&backend.retire_blocked, __ATOMIC_ACQUIRE))
+		return true;
+	return pending_retired_memory();
 }
 
 static void defer_memory(adreno_mem*memory,bool active){
@@ -86,6 +98,7 @@ static void defer_memory(adreno_mem*memory,bool active){
 		backend.retired[i]=*memory;
 		*memory=(adreno_mem){0};
 		backend.retired_active|=active;
+		__atomic_store_n(&backend.retire_blocked, true, __ATOMIC_RELEASE);
 		schedule_delayed_work(&backend.retire_work,100);
 		return;
 	}
@@ -100,7 +113,14 @@ static int reap_retirements(void){
 		int error=adreno_exec_drain(backend.exec);
 		if(error&&error!=EBUSY)dev_warn(backend.dev,"DMA retirement drain: %s",strerror(error));
 	}
-	int error=adreno_gfx_import_reap(&backend.imports,__atomic_load_n(&backend.exec->retired,__ATOMIC_ACQUIRE));
+	uint32_t retired = __atomic_load_n(&backend.exec->retired, __ATOMIC_ACQUIRE);
+	bool import_busy;
+	int error;
+
+	mutex_lock_uninterruptible(&backend.import_lock);
+	error = adreno_gfx_import_reap(&backend.imports, retired);
+	import_busy = adreno_gfx_import_busy(&backend.imports);
+	mutex_unlock(&backend.import_lock);
 	if(backend.retired_active&&backend.exec->power_on)return EBUSY;
 	backend.retired_active=false;
 	for(unsigned i=0;i<ARRAY_SIZE(backend.retired);i++){
@@ -110,14 +130,21 @@ static int reap_retirements(void){
 		if(result)error=result;
 		else *memory=(adreno_mem){0};
 	}
+	__atomic_store_n(&backend.retire_blocked, import_busy || pending_retired_memory(),
+			 __ATOMIC_RELEASE);
 	return error;
 }
 
 static void retry_retirements(work_struct*work){
+	bool has_retired;
+
 	(void)work;
 	mutex_lock_uninterruptible(&backend.lock);
 	(void)reap_retirements();
-	if(pending_retirements()||backend.imports.retired)
+	mutex_lock_uninterruptible(&backend.import_lock);
+	has_retired = backend.imports.retired != NULL;
+	mutex_unlock(&backend.import_lock);
+	if (pending_retirements() || has_retired)
 		schedule_delayed_work(&backend.retire_work,100);
 	mutex_unlock(&backend.lock);
 }
@@ -130,10 +157,11 @@ static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	*out=NULL;
 	if(bo->cpu&&!bo->memfd&&!bo->mapping&&!bo->pages&&!bo->npages&&!bo->backing_valid)
 		return ENOTSUP;
-	mutex_lock_uninterruptible(&backend.lock);
-	if(pending_retirements()){
+	mutex_lock_uninterruptible(&backend.import_lock);
+	if (__atomic_load_n(&backend.retire_blocked, __ATOMIC_ACQUIRE) ||
+	    adreno_gfx_import_busy(&backend.imports)) {
 		dev_err(backend.dev,"import blocked by pending DMA retirement");
-		mutex_unlock(&backend.lock);
+		mutex_unlock(&backend.import_lock);
 		return EIO;
 	}
 	const adreno_info*info=backend.exec->config->info;
@@ -144,7 +172,7 @@ static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 		*out=mapping;
 	}
 	if(backend.imports.retired)schedule_delayed_work(&backend.retire_work,100);
-	mutex_unlock(&backend.lock);
+	mutex_unlock(&backend.import_lock);
 	return error;
 }
 
@@ -152,10 +180,10 @@ static void unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
 	adreno_gfx_mapping*mapping=private;
 	(void)engine;(void)bo;(void)write;
 	if(!mapping)return;
-	mutex_lock_uninterruptible(&backend.lock);
+	mutex_lock_uninterruptible(&backend.import_lock);
 	adreno_gfx_import_close(&backend.imports,mapping);
 	schedule_delayed_work(&backend.retire_work,1);
-	mutex_unlock(&backend.lock);
+	mutex_unlock(&backend.import_lock);
 }
 
 static bool retire(adreno_gfx_batch*batch){
@@ -638,6 +666,7 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	VALUE("icc_status",error);
 	VALUE("icc_average_kbps",average);
 	VALUE("icc_peak_kbps",peak);
+	mutex_lock_uninterruptible(&backend.import_lock);
 	VALUE("map_calls",backend.imports.timing.calls);
 	VALUE("map_failures",backend.imports.timing.failures);
 	VALUE("map_pages",backend.imports.timing.pages);
@@ -658,6 +687,7 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	VALUE("sg_free_us",backend.imports.timing.free_us);
 	VALUE("map_total_us",backend.imports.timing.total_us);
 	VALUE("map_max_us",backend.imports.timing.max_us);
+	mutex_unlock(&backend.import_lock);
 	#undef VALUE
 	mutex_unlock(&backend.lock);
 }
@@ -690,10 +720,12 @@ static int prepare_engine(adreno_exec*exec,device*dev){
 	backend.last_execution=(adreno_exec_timing){0};
 	memzero(backend.retired,sizeof(backend.retired));
 	backend.retired_active=false;
+	backend.retire_blocked = false;
 	INIT_DELAYED_WORK(&backend.retire_work,retry_retirements);
 	backend.hint_size=0,backend.last_profile=0;
 	backend.checkpoint_sequence=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
+	mutex_init(&backend.import_lock, "adreno-gfx2d-import");
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,.validated=true,
 		.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY)|GFX2D_CAP(GFX2D_SCALE)|GFX2D_CAP(GFX2D_CONVERT),
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};
