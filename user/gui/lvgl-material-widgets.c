@@ -178,10 +178,22 @@ static void aux_m3_app_bar_overflow(lv_event_t*event){
 		aux_m3_app_bar_restore_hidden_focus(state);
 }
 
+static void aux_m3_app_bar_panel_close(aux_m3_app_bar_state*state){
+	if(!state||!state->panel||lv_obj_has_flag(state->panel,LV_OBJ_FLAG_HIDDEN))return;
+	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	aux_m3_app_bar_hidden_focus(state,state->panel);
+}
+
+static void aux_m3_app_bar_item_clicked(lv_event_t*event){
+	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
+	if(state&&state->handheld)aux_m3_app_bar_panel_close(state);
+}
+
 static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 	lv_obj_t*child;
 	int32_t index;
-	bool controls=false;
+	bool controls=false,has_title=false;
+	const char*title_text;
 	if(!state||!state->bar||!state->panel)return;
 	/* Applications may add controls directly to the bar, so collect them too. */
 	for(index=0;index<(int32_t)lv_obj_get_child_count(state->bar);){
@@ -201,21 +213,21 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 		child=lv_obj_get_child(state->panel,index);
 		if(child!=state->actions)controls=true;
 	}
-	if(controls){
+	title_text=state->title?lv_label_get_text(state->title):NULL;
+	has_title=title_text&&title_text[0];
+	if(controls||has_title){
 		if(state->header){
 			if(state->title&&lv_obj_get_parent(state->title)!=state->header){
 				lv_obj_set_parent(state->title,state->header);
 				lv_obj_set_style_pad_left(state->title,0,0);
 			}
+			lv_obj_set_style_pad_right(
+				state->header,aux_m3_dp(controls?60:16),0
+			);
 			lv_obj_clear_flag(state->header,LV_OBJ_FLAG_HIDDEN);
 		}
 		aux_m3_app_bar_apply_pad(state,true);
-		lv_obj_clear_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
-		aux_m3_overflow_focus(state, true);
-		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
-		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
-		aux_m3_app_bar_hidden_focus(state, state->panel);
-	} else {
+	}else{
 		if(state->header){
 			if(state->title&&lv_obj_get_parent(state->title)==state->header){
 				lv_obj_set_parent(state->title,state->bar);
@@ -225,6 +237,14 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 			lv_obj_add_flag(state->header,LV_OBJ_FLAG_HIDDEN);
 		}
 		aux_m3_app_bar_apply_pad(state,false);
+	}
+	if(controls){
+		lv_obj_clear_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
+		aux_m3_overflow_focus(state, true);
+		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+		aux_m3_app_bar_hidden_focus(state, state->panel);
+	}else{
 		lv_obj_add_flag(state->overflow, LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
 	}
@@ -497,6 +517,8 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	lv_obj_align(state->overflow,LV_ALIGN_TOP_RIGHT,-aux_m3_dp(4),aux_m3_dp(4));
 	(void)aux_lv_set_accessible_name(state->overflow,_("More actions"));
 	lv_obj_add_event_cb(state->overflow,aux_m3_app_bar_overflow,LV_EVENT_CLICKED,state);
+	if(state->navigation)
+		lv_obj_add_event_cb(state->navigation,aux_m3_app_bar_item_clicked,LV_EVENT_CLICKED,state);
 	lv_obj_add_event_cb(bar,aux_m3_app_bar_deleted,LV_EVENT_DELETE,state);
 	state->handheld=false;
 	aux_m3_app_bar_link(state);
@@ -525,7 +547,10 @@ lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label){
 	lv_obj_t*button;
 	if(!actions)return NULL;
 	button=aux_m3_button(actions,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
-	if(state)aux_m3_app_bar_sync_mode(state);
+	if(state){
+		lv_obj_add_event_cb(button,aux_m3_app_bar_item_clicked,LV_EVENT_CLICKED,state);
+		aux_m3_app_bar_sync_mode(state);
+	}
 	return button;
 }
 
@@ -1678,8 +1703,14 @@ lv_obj_t*aux_m3_tabs(lv_obj_t*parent){
 
 lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text){
 	lv_obj_t*dialog=lv_msgbox_create(parent);
-	lv_obj_t*label;
-	lv_obj_set_width(dialog,LV_MIN(aux_m3_dp(400),lv_pct(90)));
+	lv_obj_t*label,*content=lv_msgbox_get_content(dialog);
+	lv_obj_set_width(dialog,LV_PCT(90));
+	lv_obj_set_style_max_width(dialog,aux_m3_dp(400),0);
+	lv_obj_set_style_max_height(dialog,LV_PCT(85),0);
+	if(content){
+		lv_obj_set_scroll_dir(content,LV_DIR_VER);
+		lv_obj_set_scrollbar_mode(content,LV_SCROLLBAR_MODE_AUTO);
+	}
 	if(title){
 		label=lv_msgbox_add_title(dialog,title);
 		aux_m3_text_set_role(label,AUX_M3_TEXT_TITLE);

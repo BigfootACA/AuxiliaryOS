@@ -305,6 +305,9 @@ aux_lv_dialog*aux_lv_dialog_show(
 	dialog->content=lv_obj_create(panel);
 	lv_obj_set_width(dialog->content,LV_PCT(100));
 	lv_obj_set_height(dialog->content,LV_SIZE_CONTENT);
+	lv_obj_set_style_max_height(dialog->content,LV_PCT(65),0);
+	lv_obj_set_scroll_dir(dialog->content,LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(dialog->content,LV_SCROLLBAR_MODE_AUTO);
 	lv_obj_set_style_pad_all(dialog->content,0,0);
 	lv_obj_set_style_border_width(dialog->content,0,0);
 	lv_obj_set_style_bg_opa(dialog->content,LV_OPA_TRANSP,0);
