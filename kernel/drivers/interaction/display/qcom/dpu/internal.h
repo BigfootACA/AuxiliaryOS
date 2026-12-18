@@ -326,6 +326,8 @@ typedef struct qcom_dpu_pipe{
 	bool crtc_registered;
 	/* Scans a retained framebuffer; handoff stop leaves it running. */
 	bool handoff_bound;
+	/* A refresh-stop failure leaves the interface explicitly quiesced. */
+	bool handoff_refresh_failed;
 	dpu_plane_plan planes;
 	uint32_t source_mask,source_retired,source_flush;
 	uint32_t plane_signature;

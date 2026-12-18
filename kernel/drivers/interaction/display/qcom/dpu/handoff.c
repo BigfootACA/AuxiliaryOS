@@ -232,15 +232,16 @@ static int dpu_handoff_commit(display_crtc *crtc, void *prepared)
 	if (!handoff || !pipe->handoff_bound)
 		return EINVAL;
 	/* A command panel gets one last frame and no autorefresh. A failure
-	 * leaves it at the frame drain sent; the handoff itself goes on. */
+	 * leaves the interface quiesced and aborts the handoff. */
 	if (!pipe->video_mode) {
 		r = dpu_handoff_last_frame(pipe);
-		if (r)
+		if (r) {
 			dev_warn(pipe->dpu->dev, "INTF_%u handoff: last command frame failed: %s",
 				 pipe->intf_id, strerror(r));
-		else
-			dev_dbg(pipe->dpu->dev, "INTF_%u handoff: autorefresh off, last frame sent",
-				pipe->intf_id);
+			return r;
+		}
+		dev_dbg(pipe->dpu->dev, "INTF_%u handoff: autorefresh off, last frame sent",
+			pipe->intf_id);
 	}
 	dma_dev = dpu_dma_device(pipe->dpu);
 	if (dma_dev)

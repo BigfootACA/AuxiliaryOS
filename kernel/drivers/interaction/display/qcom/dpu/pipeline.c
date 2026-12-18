@@ -1697,21 +1697,26 @@ static int dpu_handoff_stop_refresh(qcom_dpu_pipe *pipe, uint32_t *saved)
 		if (!line || line >= pipe->timing.vdisplay)
 			break;
 		if (timer_read_milliseconds() >= deadline) {
-			/* Still transferring: leave the pipeline as firmware ran it. */
+			/* Keep the interface in a known stopped state. A caller must not
+			 * restore the firmware snapshot after this failure. */
 			dpu_block_write(dpu, base, INTF_TE_SYNC_CONFIG, sync);
-			dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, value);
+			dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, value & ~BIT(31));
 			mem_barrier();
+			pipe->handoff_refresh_failed = true;
 			return ETIMEDOUT;
 		}
 		task_msleep(1);
 	}
 	dpu_block_write(dpu, base, INTF_TE_SYNC_CONFIG, sync);
+	*saved = value;
 	return 0;
 }
 
 static void dpu_handoff_restore_refresh(qcom_dpu_pipe *pipe, uint32_t value)
 {
 	if (pipe->video_mode)
+		return;
+	if (pipe->handoff_refresh_failed)
 		return;
 	dpu_block_write(pipe->dpu, pipe->dpu->variant->intf[pipe->intf_id], INTF_TE_AUTOREFRESH, value);
 	mem_barrier();
@@ -1744,8 +1749,10 @@ int dpu_handoff_last_frame(qcom_dpu_pipe *pipe)
 	base = dpu->variant->intf[pipe->intf_id];
 	deadline = timer_read_milliseconds() + DPU_REFRESH_STOP_MS;
 	while (dpu_read(dpu, base + INTF_TE_AUTOREFRESH_STATUS)) {
-		if (timer_read_milliseconds() >= deadline)
+		if (timer_read_milliseconds() >= deadline) {
+			pipe->handoff_refresh_failed = true;
 			return ETIMEDOUT;
+		}
 		task_msleep(1);
 	}
 	r = dpu_handoff_latch(pipe, 0, 0);
@@ -1755,6 +1762,8 @@ int dpu_handoff_last_frame(qcom_dpu_pipe *pipe)
 		pipe->frame_pending = false;
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	}
+	if (r)
+		pipe->handoff_refresh_failed = true;
 	return r;
 }
 
@@ -1778,6 +1787,7 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 
 	if (!pipe->mode_on || !dpu_handoff_can_refresh(pipe))
 		return ENOTSUP;
+	pipe->handoff_refresh_failed = false;
 	r = dpu_wait_for_frame(pipe);
 	if (r)
 		return r;
@@ -1830,6 +1840,7 @@ int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved)
 	if (!r) {
 		pipe->handoff_bound = false;
 		dpu_handoff_restore_refresh(pipe, saved->autorefresh);
+		pipe->handoff_refresh_failed = false;
 	}
 	return r;
 }

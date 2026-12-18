@@ -423,7 +423,7 @@ static int drained(struct refresh_fixture *f, mm_pinned_region *memory, void **p
 	return r;
 }
 
-/* A status that never clears: no kick over it; the handoff still commits. */
+/* A status that never clears: no kick over it; the handoff fails closed. */
 static int stuck_commit_case(struct refresh_fixture *f, mm_pinned_region *memory)
 {
 	qcom_dpu *dpu = &f->dpu;
@@ -440,14 +440,15 @@ static int stuck_commit_case(struct refresh_fixture *f, mm_pinned_region *memory
 	f->kicks = 0;
 	last = dpu_handoff_last_frame(pipe);
 	r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
-	check(last == ETIMEDOUT && !r && !f->kicks &&
+	check(last == ETIMEDOUT && r == ETIMEDOUT && !f->kicks &&
 	      !(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)),
-	      "a busy status that never clears is reported, never kicked over, and still commits");
+	      "a busy status that never clears fails the handoff and stays off");
 	dpu_block_write(dpu, REFRESH_INTF, REFRESH_STATUS, 0);
 	__atomic_store_n(&f->busy_stuck, false, __ATOMIC_RELEASE);
 	finish(f, prepared);
-	if (r)
-		return r;
+	check(!(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)),
+	      "rolling back a failed command handoff does not restore autorefresh");
+	r = 0;
 
 	/* the last kick starts but never completes */
 	r = drained(f, memory, &prepared);
@@ -460,6 +461,31 @@ static int stuck_commit_case(struct refresh_fixture *f, mm_pinned_region *memory
 	      "a last frame that never completes is reported and not left pending");
 	__atomic_store_n(&f->drop_done, false, __ATOMIC_RELEASE);
 	finish(f, prepared);
+	return 0;
+}
+
+/* The line count never reaches the idle range: commit must fail with refresh off. */
+static int stuck_line_commit_case(struct refresh_fixture *f, mm_pinned_region *memory)
+{
+	qcom_dpu *dpu = &f->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[REFRESH_PIPE];
+	void *prepared = NULL;
+	int r;
+
+	r = drained(f, memory, &prepared);
+	if (r)
+		return r;
+	__atomic_store_n(&f->stuck, true, __ATOMIC_RELEASE);
+	dpu_block_write(dpu, REFRESH_INTF, INTF_TE_AUTOREFRESH, BIT(31) | 1U);
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, mode.vdisplay / 2U);
+	r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
+	check(r == ETIMEDOUT && !(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)),
+	      "a line count that never becomes idle fails commit and disables autorefresh");
+	__atomic_store_n(&f->stuck, false, __ATOMIC_RELEASE);
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, 0);
+	finish(f, prepared);
+	check(!(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)),
+	      "rollback after a line-count timeout keeps autorefresh disabled");
 	return 0;
 }
 
@@ -577,6 +603,10 @@ static int refresh_cases(struct refresh_fixture *f)
 		r = stuck_commit_case(f, memory);
 	if (r)
 		goto stop;
+	if (!r)
+		r = stuck_line_commit_case(f, memory);
+	if (r)
+		goto stop;
 
 	/* the firmware transfer never ends */
 	firmware_refresh(f);
@@ -587,9 +617,9 @@ static int refresh_cases(struct refresh_fixture *f)
 	__atomic_store_n(&f->stuck, false, __ATOMIC_RELEASE);
 	check(r == ETIMEDOUT && !pipe->handoff_bound && !f->kicks &&
 	      source_address(f) == REFRESH_SOURCE &&
-	      reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) == REFRESH_FIRMWARE &&
+	      !(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)) &&
 	      (reg(f, REFRESH_INTF + INTF_TE_SYNC_CONFIG) & PP_VSYNC_EXTERNAL_TE),
-	      "a transfer that never ends fails the drain and leaves firmware autorefresh as it was");
+	      "a transfer that never ends fails the drain and leaves autorefresh disabled");
 	finish(f, prepared);
 	prepared = NULL;
 	dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, 0);
