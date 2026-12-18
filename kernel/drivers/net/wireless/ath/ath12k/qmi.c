@@ -193,6 +193,13 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 			break;
 		case ATH12K_QMI_TARGET_CAP:
 			if(!qmi->target.chip_valid||!qmi->target.soc_valid){r=EBADMSG;break;}
+			/* What board data is chosen by: the chip's OTP board ID, if it reports one. */
+			dev_debug(qmi->dev,"ath12k WLFW target: chip 0x%x family 0x%x board %s0x%x soc 0x%x fw 0x%x %s build %s",
+				qmi->target.chip.id,qmi->target.chip.family,
+				qmi->target.board_valid?"":"absent, default ",qmi->target.board_valid?qmi->target.board:0xffU,
+				qmi->target.soc,qmi->target.version_valid?qmi->target.version.number:0,
+				qmi->target.version_valid?qmi->target.version.timestamp:"-",
+				qmi->target.build_id_valid?qmi->target.build_id:"-");
 			if(!qmi->target.board_valid)qmi->target.board=0xff;
 			qmi->state=ATH12K_QMI_CAP_READY;
 			return 0;
