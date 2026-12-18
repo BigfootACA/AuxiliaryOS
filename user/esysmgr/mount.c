@@ -41,6 +41,7 @@ typedef struct mnt{
 	char*options;
 	char*data;
 	unsigned long flags;
+	bool explicit_rw;
 	// mounted by it and not let go, as one that was busy when it stopped
 	bool left;
 	/*
@@ -102,6 +103,24 @@ static const char*const refused[]={
 	"slave","rslave","unbindable","runbindable",
 };
 
+static bool mount_type_write_gated(const char*type){
+	return type&&(!strcmp(type,"fat")||!strcmp(type,"vfat")||
+		!strcmp(type,"msdos")||!strcmp(type,"f2fs")||
+		!strcmp(type,"ext2")||!strcmp(type,"ext3")||!strcmp(type,"ext4"));
+}
+
+static int mount_data_add(mnt*m,const char*option){
+	size_t used=m->data?strlen(m->data):0;
+	size_t length=strlen(option);
+	size_t needed=used+(used?1U:0U)+length+1U;
+	char*data;
+	if(!(data=realloc(m->data,needed)))return ENOMEM;
+	if(used)data[used++]=',';
+	memcpy(data+used,option,length+1U);
+	m->data=data;
+	return 0;
+}
+
 // one option of a list: "key", "key=value", or {key: key, value: value}
 static bool option_text(const cfg*c,char*buf,size_t len){
 	const char*key=NULL,*value=NULL;
@@ -139,6 +158,7 @@ static int sort_options(unit*u,mnt*m,const char*text,char*error,size_t len){
 		if(k<sizeof(flag_names)/sizeof(*flag_names)){
 			if(flag_names[k].clear)m->flags&=~flag_names[k].flag;
 			else m->flags|=flag_names[k].flag;
+			if(!strcmp(o,"rw"))m->explicit_rw=true;
 			continue;
 		}
 		used+=(size_t)snprintf(m->data+used,size-used,"%s%s",used?",":"",o);
@@ -227,6 +247,8 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(!m->source)FAIL("%s: a mount needs a source",u->name);
 	if(!m->target)FAIL("%s: a mount needs a target",u->name);
 	if(!m->fstype&&!(m->flags&MS_BIND))FAIL("%s: a mount needs an fstype, unless it binds",u->name);
+	if(m->explicit_rw&&mount_type_write_gated(m->fstype)&&
+		(r=mount_data_add(m,"rw")))return r;
 	return 0;
 }
 

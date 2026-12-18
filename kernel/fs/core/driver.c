@@ -211,6 +211,7 @@ bool filesystem_mount_has_option(const filesystem*fs,const char*option){
 
 bool filesystem_write_requested(const filesystem*fs){
 	if(unlikely(!fs||!fs->drv))return false;
+	if(fs->write_gate_required&&!filesystem_write_required(fs))return false;
 	if(fs->mount_flags&MS_RDONLY||fs->request_flags&MS_RDONLY||
 	   fs->fixed_flags&MS_RDONLY||
 	   __atomic_load_n(&fs->fs_readonly,__ATOMIC_RELAXED)||
@@ -2384,7 +2385,8 @@ static int filesystem_mount_ex_ns(
 	uint64_t old_mount_id;
 	fs_driver*drv;
 	mount_entry*e;
-	bool explicit_rw,explicit_ro,block_backed,requested_write,readonly_fixed=false;
+	bool explicit_rw,explicit_ro,block_backed,gated_block_backed;
+	bool requested_write,readonly_fixed=false;
 	bool volatile_source=false;
 	if(unlikely(!ns||!at||!driver))RET(EINVAL);
 	if(unlikely(at->type!=FILE_FOLDER))RET(ENOTDIR);
@@ -2393,14 +2395,15 @@ static int filesystem_mount_ex_ns(
 	explicit_ro=(flags&MS_RDONLY)||filesystem_options_has(options,"ro");
 	if(explicit_rw&&explicit_ro)RET(EROFS);
 	block_backed=drv->requires_device&&userdata!=NULL;
+	gated_block_backed=block_backed&&fs_driver_writable(drv);
 	volatile_source=userdata&&blk_disk_is_registered(userdata)&&
 		blk_disk_private_copy(userdata);
 	if(filesystem_options_has(options,"volatile")&&!volatile_source)RET(EINVAL);
-	if(block_backed&&!fs_driver_writable(drv)){
+	if(block_backed&&!gated_block_backed){
 		if(explicit_rw)RET(EROFS);
 		flags|=MS_RDONLY;
 		readonly_fixed=true;
-	}else if(explicit_ro)flags|=MS_RDONLY;
+	}else if(explicit_ro||(gated_block_backed&&!explicit_rw))flags|=MS_RDONLY;
 	requested_write=!(flags&MS_RDONLY);
 	if(unlikely(!(e=mount_entry_new())))RET(ENOMEM);
 	if(unlikely(!file_get_path(at,e->path,sizeof(e->path)))){
@@ -2431,7 +2434,7 @@ static int filesystem_mount_ex_ns(
 	fs->mount_flags=flags;
 	fs->request_flags=flags&~(uint64_t)MS_REMOUNT;
 	fs->explicit_rw=explicit_rw;
-	fs->write_gate_required=block_backed&&fs_driver_writable(drv);
+	fs->write_gate_required=gated_block_backed;
 	if(readonly_fixed)fs->fixed_flags|=MS_RDONLY;
 	fs->volatile_media=volatile_source;
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
@@ -2501,7 +2504,7 @@ static int filesystem_mount_ex_ns(
 			r=filesystem_write_gate_check(fs);
 			if(r){
 				const fs_write_gate*gate=drv->write_gate;
-				if(!explicit_rw&&gate&&gate->fallback){
+				if(r==EROFS&&!explicit_rw&&gate&&gate->fallback){
 					r=filesystem_write_fallback_driver(fs);
 				}
 			}

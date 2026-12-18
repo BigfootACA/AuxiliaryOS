@@ -2410,7 +2410,7 @@ static void test_dropbox_startup(void)
 	int mounted;
 	if(access("/dev/vda",F_OK)<0)return;
 	mkdir("/data",0755);
-	mounted=mount("/dev/vda","/data","ext4",0,NULL)==0;
+	mounted=mount("/dev/vda","/data","ext4",0,"rw")==0;
 	check(mounted,"the esysmgr Dropbox startup fixture mounts ext4 storage");
 	if(!mounted)return;
 	check(!call("DaemonReload",NULL)&&!call("Start","dropbox")&&

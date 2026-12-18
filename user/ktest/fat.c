@@ -596,7 +596,7 @@ static void fat_formatter_test(void){
 		"mkfs.fat creates a native FAT32 filesystem");
 	snprintf(path,sizeof(path),"/tmp/fat-native/16");
 	check(mkdir(path,0755)==0||errno==EEXIST,"create the native FAT16 mount point");
-	if(mount("/dev/vdc5",path,"fat",0,NULL)==0){
+	if(mount("/dev/vdc5",path,"fat",0,"rw")==0){
 		snprintf(path,sizeof(path),"/tmp/fat-native/16/formatted.txt");
 		check(fat_write_data(path,"native formatter\n",17)==0,
 			"write to the native FAT16 filesystem");
@@ -604,7 +604,7 @@ static void fat_formatter_test(void){
 	}else check(false,"mount the native FAT16 filesystem");
 	snprintf(path,sizeof(path),"/tmp/fat-native/32");
 	check(mkdir(path,0755)==0||errno==EEXIST,"create the native FAT32 mount point");
-	if(mount("/dev/vdc6",path,"fat",0,NULL)==0){
+	if(mount("/dev/vdc6",path,"fat",0,"rw")==0){
 		snprintf(path,sizeof(path),"/tmp/fat-native/32/formatted.txt");
 		check(fat_write_data(path,"native formatter\n",17)==0,
 			"write to the native FAT32 filesystem");
@@ -615,7 +615,7 @@ static void fat_formatter_test(void){
 		"mkfs.fat creates a native 1KiB-sector FAT16 filesystem");
 	snprintf(path,sizeof(path),"/tmp/fat-native/1k");
 	check(mkdir(path,0755)==0||errno==EEXIST,"create the native 1KiB mount point");
-	if(mount("/dev/vdc7",path,"fat",0,NULL)==0){
+	if(mount("/dev/vdc7",path,"fat",0,"rw")==0){
 		snprintf(path,sizeof(path),"/tmp/fat-native/1k/formatted.txt");
 		check(fat_write_data(path,"native formatter\n",17)==0,
 			"write to the native 1KiB-sector filesystem");
@@ -626,7 +626,7 @@ static void fat_formatter_test(void){
 		"mkfs.fat creates a native 2KiB-sector FAT16 filesystem");
 	snprintf(path,sizeof(path),"/tmp/fat-native/2k");
 	check(mkdir(path,0755)==0||errno==EEXIST,"create the native 2KiB mount point");
-	if(mount("/dev/vdc8",path,"fat",0,NULL)==0){
+	if(mount("/dev/vdc8",path,"fat",0,"rw")==0){
 		snprintf(path,sizeof(path),"/tmp/fat-native/2k/formatted.txt");
 		check(fat_write_data(path,"native formatter\n",17)==0,
 			"write to the native 2KiB-sector filesystem");
@@ -662,7 +662,7 @@ static void fat_stale_fsinfo_test(void){
 		"/dev/vdc9","/tmp/ktest-fat32-stale","fat",4,512
 	};
 	char path[160];
-	if(!fat_mount_disk(&disk,NULL))return;
+	if(!fat_mount_disk(&disk,"rw"))return;
 	snprintf(path,sizeof(path),"%s/stale.txt",disk.target);
 	check(fat_write_data(path,"stale fsinfo\n",13)==0,
 		"write to a clean volume with stale FSInfo free space");
@@ -686,7 +686,7 @@ void test_fat_filesystems(void){
 	}
 	fat_stale_fsinfo_test();
 	for(size_t i=0;i<sizeof(disks)/sizeof(disks[0]);i++){
-		if(!fat_mount_disk(&disks[i],NULL))continue;
+		if(!fat_mount_disk(&disks[i],i?"rw":NULL))continue;
 		if(disks[i].index==0){
 			struct statfs stats;
 			char path[160];
@@ -707,7 +707,7 @@ void test_fat_filesystems(void){
 			continue;
 		}
 		check(true,"cleanly unmount a FAT partition before remount");
-		if(!fat_mount_disk(&disks[i],NULL))continue;
+		if(!fat_mount_disk(&disks[i],"rw"))continue;
 		fat_verify_common(&disks[i]);
 		if(umount(disks[i].target)!=0)
 			check(false,"cleanly unmount the remounted FAT partition");
@@ -730,7 +730,7 @@ void test_fat_crash_write(void){
 	char path[128];
 	uint8_t*buffer=malloc(4096);
 	int fd;
-	if(!fat_mount_disk(&fat_crash_disk,NULL)){
+	if(!fat_mount_disk(&fat_crash_disk,"rw")){
 		write(STDOUT_FILENO,ready,sizeof(ready)-1);
 		for(;;)usleep(100000);
 	}
@@ -817,7 +817,7 @@ void test_fat_mount_timing(void){
 	static const fat_disk disk={
 		"/dev/vdc3","/tmp/ktest-fat32","fat",2,512
 	};
-	if(!fat_mount_disk(&disk,NULL))return;
+	if(!fat_mount_disk(&disk,"rw"))return;
 	check(umount(disk.target)==0,"unmount the FAT32 timing fixture");
 	printf("FAT mount timing: complete\n");
 }

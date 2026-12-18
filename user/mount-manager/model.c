@@ -169,8 +169,14 @@ static bool mount_manager_option_forbidden(const char*option){
 	return false;
 }
 
+static bool mount_manager_write_gated_type(const char*type){
+	return type&&(!strcmp(type,"fat")||!strcmp(type,"vfat")||
+		!strcmp(type,"msdos")||!strcmp(type,"f2fs")||
+		!strcmp(type,"ext2")||!strcmp(type,"ext3")||!strcmp(type,"ext4"));
+}
+
 int mount_manager_parse_options(
-	unsigned long*flags,char*data,size_t size,const char*text
+	unsigned long*flags,char*data,size_t size,const char*type,const char*text
 ){
 	char*copy,*save=NULL;
 	if(!flags||!data||!size){errno=EINVAL;return -1;}
@@ -186,7 +192,15 @@ int mount_manager_parse_options(
 		if(mount_manager_option_forbidden(option)){
 			free(copy);errno=EACCES;return -1;
 		}
-		if(!strcmp(option,"defaults")||!strcmp(option,"rw"))continue;
+		if(!strcmp(option,"defaults"))continue;
+		if(!strcmp(option,"rw")){
+			if(mount_manager_write_gated_type(type)&&!data[0]){
+				if(strlcpy(data,"rw",size)>=size){
+					free(copy);errno=EOVERFLOW;return -1;
+				}
+			}
+			continue;
+		}
 		if(!strcmp(option,"ro"))*flags|=MS_RDONLY;
 		else if(!strcmp(option,"nosuid"))*flags|=MS_NOSUID;
 		else if(!strcmp(option,"nodev"))*flags|=MS_NODEV;
@@ -332,7 +346,7 @@ int mount_manager_mount_local(
 	bool mounted=false;
 	created[0]=0;
 	if(mount_manager_validate(source,target,type)<0)return -1;
-	if(mount_manager_parse_options(&flags,data,sizeof(data),options)<0)return -1;
+	if(mount_manager_parse_options(&flags,data,sizeof(data),type,options)<0)return -1;
 	if(mount_manager_normalize_target(
 		target,normalized,sizeof(normalized)
 	)<0)return -1;

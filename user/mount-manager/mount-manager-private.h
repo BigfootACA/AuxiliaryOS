@@ -55,7 +55,7 @@ extern bool mount_manager_entry_visible(
 );
 extern size_t mount_manager_visible_count(const mount_manager_model*model);
 extern int mount_manager_parse_options(
-	unsigned long*flags,char*data,size_t size,const char*text
+	unsigned long*flags,char*data,size_t size,const char*type,const char*text
 );
 extern int mount_manager_validate(
 	const char*source,const char*target,const char*type

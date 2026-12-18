@@ -177,6 +177,9 @@ static int open_volume(
 		candidate->dev=record->dev;
 		candidate->mount_flags=wanted_flags;
 		candidate->request_flags=wanted_flags;
+		candidate->explicit_rw=!read_only;
+		if(!read_only)strlcpy(candidate->mount_options,"rw",
+			sizeof(candidate->mount_options));
 		candidate->write_gate_required=fs_driver_writable(driver);
 		strlcpy(candidate->name,record->name,sizeof(candidate->name));
 		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));

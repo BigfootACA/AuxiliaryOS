@@ -39,14 +39,18 @@ static void test_options(void){
 	unsigned long flags=0;
 	char data[128];
 	check(mount_manager_parse_options(
-		&flags,data,sizeof(data),"rw,noatime"
-	)==0&&(flags&MS_RDONLY)==0&&(flags&MS_NOATIME)&&!data[0],
-		"only the supported generic mount options are accepted");
+		&flags,data,sizeof(data),"ext4","rw,noatime"
+	)==0&&(flags&MS_RDONLY)==0&&(flags&MS_NOATIME)&&!strcmp(data,"rw"),
+		"explicit rw reaches block-backed filesystem mounts as consent");
 	check(mount_manager_parse_options(
-		&flags,data,sizeof(data),"data=journal"
+		&flags,data,sizeof(data),"tmpfs","rw,noatime"
+	)==0&&(flags&MS_RDONLY)==0&&(flags&MS_NOATIME)&&!data[0],
+		"rw stays out of non-gated filesystem option data");
+	check(mount_manager_parse_options(
+		&flags,data,sizeof(data),"ext4","data=journal"
 	)<0&&errno==EINVAL,"filesystem-specific mount options are refused");
 	check(mount_manager_parse_options(
-		&flags,data,sizeof(data),"ro,nosuid,nodev,noexec"
+		&flags,data,sizeof(data),"ext4","ro,nosuid,nodev,noexec"
 	)==0&&(flags&(MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC))==
 		(MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC)&&!data[0],
 		"read-only and permission flags are parsed together");
@@ -75,7 +79,8 @@ static void test_validation(void){
 	{
 		unsigned long flags;
 		char data[32];
-		check(mount_manager_parse_options(&flags,data,sizeof(data),"bind")<0&&
+		check(mount_manager_parse_options(
+			&flags,data,sizeof(data),"ext4","bind")<0&&
 			errno==EACCES,"mount propagation and bind options are refused");
 	}
 }

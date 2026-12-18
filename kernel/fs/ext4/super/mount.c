@@ -91,6 +91,18 @@ static int ext_validate_super(ext_super*sb){
 	return 0;
 }
 
+static int ext_validate_mount_options(const filesystem*fs){
+	const char*at=fs?fs->mount_options:NULL;
+	while(at&&*at){
+		const char*end=strchr(at,',');
+		size_t length=end?(size_t)(end-at):strlen(at);
+		if(!((length==2&&!memcmp(at,"rw",2))||
+			(length==2&&!memcmp(at,"ro",2))))return EOPNOTSUPP;
+		at=end?end+1:NULL;
+	}
+	return 0;
+}
+
 static int ext_mount_initial(filesystem*fs,file*root){
 	ext_super*sb;
 	ext_node*n,*next;
@@ -98,6 +110,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	uint16_t state;
 	int r;
 	if(unlikely(!fs||!root||!disk))RET(EINVAL);
+	if((r=ext_validate_mount_options(fs)))return r;
 	fs->dev=disk->dev;
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk,sb->fs=fs;
@@ -114,6 +127,12 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->claimed=true;
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
+	if(fs->explicit_rw&&(sb->compat&EXT_COMPAT_HAS_JOURNAL)){
+		log_warn("%s: explicit rw refused: JBD2 support is unavailable",
+			fs->source_name);
+		r=EROFS;
+		goto fail;
+	}
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
 	if(sb->mounted_dirty)

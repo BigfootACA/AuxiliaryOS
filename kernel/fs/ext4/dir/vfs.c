@@ -335,6 +335,7 @@ static int ext_write_snapshot(filesystem*fs,fs_write_features*out){
 static int ext_write_check(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	if(!sb||sb->read_only||sb->mounted_dirty)RET(EROFS);
+	if(sb->compat&EXT_COMPAT_HAS_JOURNAL)RET(EROFS);
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)RET(EROFS);
 	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))RET(EROFS);
 	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|EXT_RO_QUOTA|
@@ -391,6 +392,7 @@ static const fs_write_gate ext_write_gate={
 	.name=_name, \
 	.sign=EXT_MAGIC, \
 	.requires_device=true, \
+	.accepts_options=true, \
 	.write_gate=&ext_write_gate, \
 	.fs_probe=ext_probe, \
 	.fs_probe_metadata=ext_probe_metadata, \
