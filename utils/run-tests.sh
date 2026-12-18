@@ -182,7 +182,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 efi-configaccess bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
@@ -248,6 +248,7 @@ arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
 irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
+efi-wifi-smp1 efi-wifi-smp4
 video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
 compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
@@ -1131,7 +1132,7 @@ run_case(){
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
 		irq-route)memory=512;;
-		all-kernel-smp1|ipcbus|portal|cgroup-smp4)memory=512;;
+		all-kernel-smp1|ipcbus|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4)memory=512;;
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
@@ -3291,6 +3292,14 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	"EFI IPv6 configuration uses scoped native state"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
+
+for cpus in 1 4;do
+	run_case "efi-wifi-smp$cpus" "$cpus" no \
+		"loglevel=6 driver_selftest=efi-wifi kernel_only_test"
+	expect_in "efi-wifi-smp$cpus" "$LOGDIR/efi-wifi-smp$cpus.log" \
+		'EFI WiFi self test done: [1-9][0-9]* passed, 0 failed' \
+		"EFI WiFi multi-Runtime provider selftest passes at smp$cpus"
+done
 
 # NV needs the emulated max CPU and EL2 even when the other guests use KVM.
 run_case "efi-nv-smp1" 1 yes \
