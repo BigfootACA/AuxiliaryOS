@@ -121,6 +121,8 @@ static int cmd_db_validate(const cmd_db_header*header,size_t size){
 static int cmd_db_map_legacy(
 	device_mem*resource,const cmd_db_header**header,void**mapping,size_t*database_size
 ){
+	memory_map item;
+	mem_type type = MEM_RESERVED;
 	memory_map_flags flags={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
 	uint64_t physical,size,aligned,delta,total;
 	if(unlikely(!resource||!header||!mapping||!database_size||resource->length<8U))return EINVAL;
@@ -134,7 +136,14 @@ static int cmd_db_map_legacy(
 	if(total>SIZE_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
 	total=round_up((size_t)total,PAGE_SIZE);
 	if(aligned>UINTN_MAX||total>SIZE_MAX)return ERANGE;
-	*mapping=vmap_phys((uintn_t)aligned,(size_t)total,MEM_RESERVED,flags);
+	/* Match an existing MMIO mapping to avoid cache attribute conflict. */
+	if (mm_lookup_phy_map_item(&item, aligned) && item.type == MEM_MMIO &&
+	    aligned >= item.base && aligned - item.base <= item.size &&
+	    total <= item.size - (aligned - item.base)) {
+		type = MEM_MMIO;
+		flags.num = MEM_FLAG_RW;
+	}
+	*mapping = vmap_phys((uintn_t)aligned, (size_t)total, type, flags);
 	if(!*mapping)return errno?:ENOMEM;
 	*header=(const cmd_db_header*)((uint8_t*)*mapping+(size_t)delta);
 	*database_size=(size_t)size;
