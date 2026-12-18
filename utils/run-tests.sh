@@ -151,6 +151,7 @@ check_source_tree_clean(){
 }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
+VALID_GROUPS="$VALID_GROUPS virt-clients"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
@@ -248,7 +249,7 @@ arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
 irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
-efi-wifi-smp1 efi-wifi-smp4
+efi-wifi-smp1 efi-wifi-smp4 virt-clients-alone-smp1 virt-clients-after-bus-smp1
 video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
 compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
@@ -1132,7 +1133,8 @@ run_case(){
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
 		irq-route)memory=512;;
-		all-kernel-smp1|ipcbus|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4)memory=512;;
+		all-kernel-smp1|ipcbus|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4|\
+		virt-clients-alone-smp1|virt-clients-after-bus-smp1)memory=512;;
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
@@ -3275,6 +3277,34 @@ expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 	'qcom-scm dload probe fixture source=1 requested=0 mode=0' \
 	"SCM explicit off policy reaches a verified off probe"
+
+if group_explicit virt-clients;then
+	run_case "virt-clients-alone-smp1" 1 yes \
+		"loglevel=6 driver_selftest=virt-device-bus,virt-run-page,virt-uart poweroff_after_test"
+	expect_in "virt-clients-alone-smp1" "$LOGDIR/virt-clients-alone-smp1.log" \
+		'virt device bus self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt device-bus client test passes alone"
+	expect_in "virt-clients-alone-smp1" "$LOGDIR/virt-clients-alone-smp1.log" \
+		'virt run page self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt run-page client test passes alone"
+	expect_in "virt-clients-alone-smp1" "$LOGDIR/virt-clients-alone-smp1.log" \
+		'virt UART self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt UART client test passes alone"
+	run_case "virt-clients-after-bus-smp1" 1 yes \
+		"loglevel=6 driver_selftest=virt-bus,virt-device-bus,virt-run-page,virt-uart poweroff_after_test"
+	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
+		'virt bus self test done: [1-9][0-9]* passed, 0 failed, 0 skipped' \
+		"virt-bus passes before the three VM clients"
+	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
+		'virt device bus self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt device-bus client passes after virt-bus"
+	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
+		'virt run page self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt run-page client passes after virt-bus"
+	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
+		'virt UART self test done: [1-9][0-9]* passed, 0 failed' \
+		"virt UART client passes after virt-bus"
+fi
 
 run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression,efi-net-ip6-config kernel_only_test" net
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
