@@ -427,6 +427,48 @@ static void panel_reset_connection(panel_buffer*buffer,const void*fdt,int panel,
 	panel_put(buffer,"<Display1Reset1DelaysMs>%u,%u,%u</Display1Reset1DelaysMs>\n",initial,pre,post);
 }
 
+/* A tear-check number named by the timing or else by the panel. */
+static bool tear_check_value(const void*fdt,int panel,int timing,const char*name,uint32_t*value){
+	uint64_t raw;
+	if(acpi_dt_get_integer(fdt,timing,name,&raw)&&acpi_dt_get_integer(fdt,panel,name,&raw))return false;
+	if(raw>UINT32_MAX){
+		acpi_dt_info("%s %s does not fit 32 bits; left out",fdt_get_name(fdt,panel,NULL),name);
+		return false;
+	}
+	*value=(uint32_t)raw;
+	return true;
+}
+
+/*
+ * Tear check of a command-mode panel: on when the panel enables it and has
+ * no tear-check disable, fed by the TE pin when it uses hardware vsync.
+ * Only the tear-check numbers the tree names are written: the display driver
+ * derives the others from the timing. The start threshold is given as the
+ * divisor of the active height that yields it. The TE mode, the TE-on DCS
+ * insertion and the command triggers have no tag of their own.
+ */
+static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,const panel_timing*timing){
+	bool check=has(fdt,panel,"qcom,mdss-dsi-te-check-enable")&&!has(fdt,panel,"qcom,mdss-tear-check-disable");
+	uint32_t value;
+	panel_put(buffer," <DSITECheckEnable>%s</DSITECheckEnable>\n",boolean(check));
+	panel_put(buffer," <DSITEUsingDedicatedTEPin>%s</DSITEUsingDedicatedTEPin>\n",
+		boolean(has(fdt,panel,"qcom,mdss-dsi-te-using-te-pin")));
+	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-start-pos",&value))
+		panel_put(buffer," <DSITEvSyncStartPos>%u</DSITEvSyncStartPos>\n",value);
+	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-sync-threshold-continue",&value))
+		panel_put(buffer," <DSITEvSyncContinueLines>%u</DSITEvSyncContinueLines>\n",value);
+	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-sync-threshold-start",&value)){
+		if(value&&value<=timing->height)
+			panel_put(buffer," <DSITEvSyncStartLineDivisor>%u</DSITEvSyncStartLineDivisor>\n",timing->height/value);
+		else acpi_dt_info("%s tear-check start threshold %u is not within the %u active lines; left out",
+			fdt_get_name(fdt,panel,NULL),value,timing->height);
+	}
+	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-rd-ptr-trigger-intr",&value))
+		panel_put(buffer," <DSITEvSyncRdPtrIrqLine>%u</DSITEvSyncRdPtrIrqLine>\n",value);
+	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-sync-init-val",&value))
+		panel_put(buffer," <DSITEvSyncInitVal>%u</DSITEvSyncInitVal>\n",value);
+}
+
 static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel){
 	const char*control=fdt_getprop(fdt,panel,"qcom,mdss-dsi-bl-pmic-control-type",NULL);
 	uint32_t type;
@@ -569,6 +611,7 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 	panel_put(buffer," <DSIAVRSupported>%s</DSIAVRSupported>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-pan-enable-dynamic-fps")));
 	panel_put(buffer," <DSIPhyDCDCMode>True</DSIPhyDCDCMode>\n");
 	panel_put(buffer," <DSILP11AtInit>%s</DSILP11AtInit>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-lp11-init")));
+	if(!video)panel_tear_check(buffer,fdt,panel,timing);
 	if(controllers&&interfaces>1){
 		panel_put(buffer," <DSIControllerMapping>\n ");
 		for(uint32_t i=0;i<interfaces;i++){

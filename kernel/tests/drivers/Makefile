@@ -104,6 +104,7 @@ ifeq ($(CONFIG_DISPLAY_BRIDGE_NOVATEK_VIS),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/novatek-vis-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-display-dt-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-panel-xml-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-panel-reference-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-selftest.c.o
