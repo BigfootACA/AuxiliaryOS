@@ -205,7 +205,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload 
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
-VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates"
+VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
 VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
@@ -230,7 +230,7 @@ VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
-VALID_GROUPS="$VALID_GROUPS android-images"
+VALID_GROUPS="$VALID_GROUPS android-images android-images-fixtures"
 VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
@@ -316,7 +316,7 @@ case_group(){
 	case "$name" in
 		desktopd-wm-state) echo desktop-session;;
 		all-kernel-smp1) echo all-kernel;;
-		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
+		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat) echo all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
 		irq|irq-smp1|irq-smp4|irq-route) echo irq;;
 		all-smp4|sched|serial|verbose) echo all-smp4;;
@@ -345,7 +345,7 @@ case_group(){
 
 case_groups(){
 	local name="$1" group
-	local smp1_groups='all-smp1 bootmem initrd user socket init drivers fat ext exec fd signal pipe mmap mm logger plain debug irq'
+	local smp1_groups='all-smp1 bootmem initrd user socket init drivers fat exec fd signal pipe mmap mm logger plain debug irq'
 	local smp4_groups='all-smp4 sched serial verbose irq'
 	case "$name" in
 		all-kernel-smp1)
@@ -447,7 +447,7 @@ case_dependencies(){
 		all-smp1)printf '%s\n' all-kernel-smp1;return;;
 		all-smp4)return;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;return;;
-		bootmem|initrd|user|socket|init|drivers|fat|ext|exec|fd|signal|pipe|mmap|mm|logger|plain|debug|memtest)
+		bootmem|initrd|user|socket|init|drivers|fat|exec|fd|signal|pipe|mmap|mm|logger|plain|debug|memtest)
 			printf '%s\n' all-smp1;return;;
 		*)return;;
 	esac
@@ -725,6 +725,7 @@ group_runs_case(){
 	local name="$1" group selected
 	group_matches_case "$name"&&return 0
 	case "$name" in
+		dropbox)group_selected toolbox&&return 0;;
 		userdata-key-vector-*)group_selected userdata-key;return;;
 		gesture2)group_matches_case gesture; return;;
 	esac
@@ -1105,6 +1106,7 @@ NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 DXE_INITRAMFS="$LOGDIR/dxe-initramfs.cpio"
 ROFS_DISK="$LOGDIR/rofs-regression.img"
+EROFS_DISK="$LOGDIR/fsbench-erofs.img"
 	UFS_LU0_DISK="$LOGDIR/ufs-lu0.img"
 	UFS_LU1_DISK="$LOGDIR/ufs-lu1.img"
 	UFS_RO_DISK="$LOGDIR/ufs-ro.img"
@@ -1317,8 +1319,11 @@ run_case(){
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
 	local extra="" limit=90 memory=256 memory_override=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK" usb_disk="$USB_DISK"
+	local erofs_disk="$EROFS_DISK"
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override="" progress=0 boot_rc qmp="" smp="$cpus"
+	printf 'HEAD=%s\nTREE=%s\nTIME=%s\nCASE=%s\n' \
+		"$RUN_HEAD" "$RUN_TREE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >"$log"
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
 	case "$name" in
@@ -1496,6 +1501,14 @@ run_case(){
 			return 1
 		fi
 	fi
+	if [ "$name" = toolbox ]||[ "$name" = fsbench ]||[ "$name" = esysmgr ];then
+		fat_disk="$LOGDIR/$name.fat.img"
+		if ! cp --reflink=auto "$FAT_DISK" "$fat_disk";then
+			echo "FAIL toolbox: cannot copy the FAT consent disk"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+	fi
 	case "$name" in
 	fat-recover)fat_disk="$LOGDIR/fat-crash.img";;
 	esac
@@ -1506,6 +1519,24 @@ run_case(){
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$rofs_disk,format=raw,readonly=on,id=rofsdisk"
 		extra="$extra -device virtio-blk-pci,drive=rofsdisk"
+	fi
+	if [ "$storage" = erofs ];then
+		extra="$extra -drive if=none,file=$erofs_disk,format=raw,readonly=on,id=erofsdisk"
+		extra="$extra -device virtio-blk-pci,drive=erofsdisk"
+	fi
+	if [ "$storage" = esysmgr ];then
+		local esysmgr_gap_disk="$LOGDIR/esysmgr-middle.img"
+		if ! truncate -s 512 "$esysmgr_gap_disk";then
+			echo "FAIL $name: cannot create middle disk for the mount fixtures"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=esysmgr-data"
+		extra="$extra -device virtio-blk-pci,drive=esysmgr-data,addr=0x03"
+		extra="$extra -drive if=none,file=$esysmgr_gap_disk,format=raw,readonly=on,id=esysmgr-middle"
+		extra="$extra -device virtio-blk-pci,drive=esysmgr-middle,addr=0x04"
+		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=esysmgr-fat"
+		extra="$extra -device virtio-blk-pci,drive=esysmgr-fat,addr=0x05"
 	fi
 	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
@@ -1629,13 +1660,15 @@ run_case(){
 		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$smp" \
 			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-			-append "$boot_args" -serial "file:$log"
+			-append "$boot_args" -chardev "file,id=serial0,path=$log,append=on" \
+			-serial chardev:serial0
 		boot_rc=$?
 	else
 		boot_qemu "$log" "$limit" "$qmp" "$QEMU" "${machine[@]}" -smp "$smp" \
 			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-			-append "$boot_args" -serial "file:$log" \
+			-append "$boot_args" -chardev "file,id=serial0,path=$log,append=on" \
+			-serial chardev:serial0 \
 			${qmp:+-qmp unix:$qmp,server=on,wait=off}
 		boot_rc=$?
 	fi
@@ -2696,13 +2729,25 @@ fi
 if group_selected rofs;then
 	record_group_check rofs
 	fi
-if group_selected dropbox;then
+if group_selected dropbox||group_selected toolbox||group_selected esysmgr;then
 	if ! truncate -s 768M "$DROPBOX_DISK" ||
 	   ! mke2fs -q -F -t ext4 \
-		-O '^metadata_csum,^orphan_file,^dir_nlink' \
+		-O '^has_journal,^metadata_csum,^orphan_file,^dir_nlink' \
 		"$DROPBOX_DISK" >"$LOGDIR/dropbox-image.log" 2>&1;then
 		echo "FAIL: create Dropbox ext4 regression disk"
 		tail -30 "$LOGDIR/dropbox-image.log"
+		exit 1
+	fi
+fi
+if group_explicit fsbench;then
+	need mkfs.erofs
+	mkdir -p "$LOGDIR/fsbench-erofs-root"
+	if ! dd if=/dev/zero of="$LOGDIR/fsbench-erofs-root/fsbench-data.bin" \
+		bs=1M count=1 status=none||
+	   ! mkfs.erofs "$EROFS_DISK" "$LOGDIR/fsbench-erofs-root" \
+		>"$LOGDIR/fsbench-erofs-image.log" 2>&1;then
+		echo "FAIL: create fsbench EROFS image"
+		tail -30 "$LOGDIR/fsbench-erofs-image.log"
 		exit 1
 	fi
 fi
@@ -2752,7 +2797,8 @@ if group_selected ufs-write;then
 		exit 1
 	fi
 fi
-if group_selected fat||group_runs_case all-smp1;then
+if group_selected fat||group_selected toolbox||group_selected fsbench||
+	group_selected esysmgr||group_runs_case all-smp1;then
 	if ! python3 "$TOPDIR/utils/fat-test-image.py" create "$FAT_DISK" \
 		>"$LOGDIR/fat-image.log" 2>&1;then
 		echo "FAIL: create FAT regression disk"
@@ -4319,6 +4365,23 @@ run_case "dropbox" 2 yes \
 expect_in "dropbox" "$LOGDIR/dropbox.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"dropbox retains bounded reports and enforces root access"
+run_case "toolbox" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=applet:toolbox-rw-consent" fat
+expect_in "toolbox" "$LOGDIR/toolbox.log" \
+	'toolbox rw consent: -o rw and -w writes persisted' \
+	"toolbox -o rw and -w pass write consent to the FAT gate"
+if group_explicit fsbench;then
+	run_case "fsbench" 1 yes \
+		"loglevel=6 rdinit=/usr/bin/fsbench-init fsbench_fs=fat fsbench_drive=/dev/vda3 fsbench_mount=/mnt fsbench_metadata_files=8 poweroff_after_test" fat
+	expect_in "fsbench" "$LOGDIR/fsbench.log" \
+		'auxiliaryos-fsbench-v1' "fsbench mounts FAT writable and completes its benchmark"
+	run_case "fsbench-erofs" 1 yes \
+		"loglevel=6 rdinit=/usr/bin/fsbench-init fsbench_fs=erofs fsbench_drive=/dev/vda fsbench_mount=/mnt poweroff_after_test" erofs
+	expect_in "fsbench-erofs" "$LOGDIR/fsbench-erofs.log" \
+		'auxiliaryos-fsbench-v1' "fsbench mounts EROFS with read-only flags and no options"
+	expect_in "fsbench-erofs" "$LOGDIR/fsbench-erofs.log" \
+		'"filesystem":"erofs"' "fsbench returns an EROFS JSON result"
+fi
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
@@ -4473,6 +4536,23 @@ expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
 expect_in "rwfs-gates" "$LOGDIR/rwfs-gates.log" \
 	'selftest summary: 3 passed, 0 failed' \
 	"all per-filesystem write gate selftests pass"
+run_case "loop" 1 yes "loglevel=6 driver_selftest=ipcbus-loop kernel_only_test"
+expect_in "loop" "$LOGDIR/loop.log" \
+	'IPCBUS loop object self test done: [1-9][0-9]* passed, 0 failed' \
+	"loop lifetime and private guard selftests pass"
+run_case "f2fs" 1 yes "loglevel=6 driver_selftest=f2fs-gate kernel_only_test"
+expect_in "f2fs" "$LOGDIR/f2fs.log" \
+	'F2FS write gate self test: passed' "F2FS write gate admission and close checks pass"
+run_case "ext" 1 yes "loglevel=6 poweroff_after_test ktest_only=ext" ext
+expect_in "ext" "$LOGDIR/ext.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "focused ext filesystem checks pass"
+expect_in "ext" "$LOGDIR/ext.log" \
+	'journaled ext falls back to a readable read-only mount' \
+	"journaled ext remains readable after writable admission is refused"
+run_case "efi-block" 1 yes "loglevel=6 driver_selftest=efi-block kernel_only_test"
+expect_in "efi-block" "$LOGDIR/efi-block.log" \
+	'EFI block self test done: [1-9][0-9]* passed, 0 failed' \
+	"EFI read-write admission falls back to read-only when refused"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \
@@ -4855,7 +4935,7 @@ expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [1-9][0-9]* passed, 0 failed' \
 	"configuration calls and watches handle service lifetime and bounded waits"
 
-run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test"
+run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test" esysmgr
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'ktest esysmgr: [1-9][0-9]* passed, 0 failed' \
 	"service manager and boot gate regressions pass"
@@ -5827,9 +5907,11 @@ if group_selected all||group_selected all-smp1;then
 		'FAT integration: [1-9][0-9]* passed, 0 failed' \
 		"host-created FAT images round-trip through AuxiliaryOS"
 fi
-expect_in "ext" "$LOGDIR/all-smp1.log" \
-	'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
-	"the partitioned ext2/ext3/ext4 userspace regression passes"
+if group_selected all||group_selected all-smp1;then
+	expect_in "all-smp1" "$LOGDIR/all-smp1.log" \
+		'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
+		"the partitioned ext2/ext3/ext4 userspace regression passes"
+fi
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
 	"the PMU selftest passes"

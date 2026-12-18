@@ -405,6 +405,18 @@ static f2fs_gate_write_page*f2fs_gate_write_page_find(
 	return NULL;
 }
 
+static bool f2fs_gate_written_umount_checkpoint(f2fs_gate_disk*g){
+	static const uint32_t blocks[]={
+		F2FS_GATE_CP_BLK,F2FS_GATE_CP_BLK+7U,
+		F2FS_GATE_CP_BLK+512U,F2FS_GATE_CP_BLK+512U+7U,
+	};
+	for(size_t i=0;i<ARRAYLEN(blocks);i++){
+		f2fs_gate_write_page*page=f2fs_gate_write_page_find(g,blocks[i]);
+		if(page&&(optical_le32(page->data+132)&F2FS_CP_UMOUNT))return true;
+	}
+	return false;
+}
+
 static int f2fs_gate_submit(gendisk*disk,bio*b){
 	f2fs_gate_disk*g=disk->private;
 	if(!g||!b)return EINVAL;
@@ -567,8 +579,8 @@ static int f2fs_gate_readonly_fallback(void){
 	r=f2fs_gate_mount(g,"f2fs-gate-ro",NULL,&folder,&fs);
 	if(r)goto out;
 	ok&=f2fs_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
-		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
-		"checkpoint without UMOUNT falls back to read-only");
+		!fs->write_admitted,
+		"checkpoint without UMOUNT stays read-only without rw consent");
 	ok&=f2fs_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
 		"F2FS fallback statfs reports read-only");
 	ok&=f2fs_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
@@ -585,6 +597,44 @@ static int f2fs_gate_readonly_fallback(void){
 	(void)file_remove(folder);
 	if(folder)file_unref(folder);
 	folder=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	free(g);
+	return r;
+}
+
+static int f2fs_gate_default_readonly(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	g->fail_writes=false;
+	r=f2fs_gate_mount(g,"f2fs-gate-default",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=f2fs_gate_check((fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"clean F2FS mounts read-only without rw consent");
+	ok&=f2fs_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
+		"default read-only F2FS statfs reports ST_RDONLY");
+	ok&=f2fs_gate_check(!g->writes,
+		"default read-only F2FS mount does not write media");
+	r=file_create(folder,&fo,"blocked",FILE_RW,0600);
+	ok&=f2fs_gate_check(r==EROFS&&!fo,
+		"default read-only F2FS refuses metadata creation");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=f2fs_gate_check(!filesystem_umount(folder),
+		"unmount default read-only F2FS");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
@@ -619,18 +669,88 @@ static int f2fs_gate_forced_write(void){
 	r=f2fs_gate_mount(g,"f2fs-gate-force","rw,force",&folder,&fs);
 	ok&=f2fs_gate_check(r!=0&&!fs,
 		"F2FS force option cannot bypass the write gate");
-	r=f2fs_gate_mount(g,"f2fs-gate-user-volatile","volatile",
-		&folder,&fs);
-	ok&=f2fs_gate_check(r==EINVAL&&!fs,
-		"F2FS rejects user volatile on non-private media");
-	ok&=f2fs_gate_check(!blk_claimed(&g->disk),
-		"rejected F2FS volatile option takes no block claim");
 	r=ok?0:EIO;
 	if(fo)file_unref(fo);
 	if(folder){
 		if(fs)(void)filesystem_umount(folder);
 		(void)file_remove(folder);
 		file_unref(folder);
+	}
+	free(g);
+	return r;
+}
+
+static int f2fs_gate_volatile_media(void){
+	f2fs_gate_disk*g=zalloc(sizeof(*g));
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	bool published=false,ok=true;
+	int r=ENOMEM;
+	if(!g)return ENOMEM;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	strlcpy(g->disk.name,"f2fs-gate-volatile-ro",sizeof(g->disk.name));
+	g->disk.dev=makedev(246,4);
+	g->disk.private_copy=false;
+	g->disk.registered=false;
+	g->fail_writes=false;
+	r=blk_disk_test_publish(&g->disk);
+	if(r)goto out;
+	published=true;
+	blk_disk_probe_stop(&g->disk);
+	r=f2fs_gate_mount(g,"f2fs-gate-user-volatile","volatile",
+		&folder,&fs);
+	ok&=f2fs_gate_check(r==EINVAL&&!fs,
+		"registered non-private media rejects user volatile before claims");
+	ok&=f2fs_gate_check(!blk_claimed(&g->disk),
+		"rejected F2FS volatile mount acquires no block claim");
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
+	r=blk_disk_test_unpublish(&g->disk);
+	ok&=f2fs_gate_check(!r,"unpublish the non-private F2FS volatile fixture");
+	if(r)goto out;
+	published=false;
+	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
+	strlcpy(g->disk.name,"f2fs-gate-volatile",sizeof(g->disk.name));
+	g->disk.dev=makedev(246,5);
+	g->disk.private_copy=true;
+	g->disk.registered=false;
+	g->fail_writes=false;
+	r=blk_disk_test_publish(&g->disk);
+	if(r)goto out;
+	published=true;
+	blk_disk_probe_stop(&g->disk);
+	r=f2fs_gate_mount(g,"f2fs-gate-private-volatile","rw,volatile",
+		&folder,&fs);
+	if(r)goto out;
+	ok&=f2fs_gate_check(fs->volatile_media&&fs->write_admitted&&
+		filesystem_mount_has_option(fs,"volatile"),
+		"registered private F2FS media admits the kernel volatile option");
+	ok&=f2fs_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_VOLATILE),
+		"private volatile F2FS media is reported through statfs");
+	ok&=f2fs_gate_check(!g->writes,
+		"private volatile F2FS mount does not write before admission returns");
+	ok&=f2fs_gate_check(!filesystem_umount(folder),
+		"unmount private volatile F2FS");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	if(published){
+		blk_disk_probe_stop(&g->disk);
+		int unpublish=blk_disk_test_unpublish(&g->disk);
+		if(unpublish){
+			log_error("F2FS volatile test disk unpublish failed: %d",unpublish);
+			r=unpublish;
+		}
 	}
 	free(g);
 	return r;
@@ -644,7 +764,7 @@ static int f2fs_gate_poison(void){
 	int r=ENOMEM;
 	if(!g)return ENOMEM;
 	f2fs_gate_fixture(g,F2FS_CP_UMOUNT,F2FS_FEATURE_SB_CHKSUM);
-	r=f2fs_gate_mount(g,"f2fs-gate-poison",NULL,&folder,&fs);
+	r=f2fs_gate_mount(g,"f2fs-gate-poison","rw",&folder,&fs);
 	if(r)goto out;
 	ok&=f2fs_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean F2FS mounts writable through the gate");
@@ -705,6 +825,20 @@ static int f2fs_gate_crc_roundtrip(void){
 		"unmount after a CRC_RECOVERY checkpoint write");
 	(void)file_remove(folder);
 	file_unref(folder),folder=NULL,fs=NULL;
+	r=f2fs_gate_mount(g,"f2fs-gate-close-checkpoint","rw",&folder,&fs);
+	if(r)ok=false;
+	optical_super*closed_super=fs?fs->userdata:NULL;
+	f2fs_volume*closed_volume=closed_super?f2fs_volume_of(closed_super):NULL;
+	ok&=f2fs_gate_check(closed_volume&&
+		(closed_volume->cp_flags&F2FS_CP_UMOUNT)&&
+		f2fs_gate_written_umount_checkpoint(g),
+		"read back the UMOUNT checkpoint persisted by the closed writer");
+	if(folder){
+		if(filesystem_umount(folder))ok=false;
+		(void)file_remove(folder);
+		file_unref(folder);
+		folder=NULL,fs=NULL;
+	}
 	g->write_page_count=0;
 	f2fs_gate_checkpoint(g->cp[0],3,
 		F2FS_CP_UMOUNT|F2FS_CP_CRC_RECOVERY);
@@ -819,8 +953,10 @@ out:
 
 static int f2fs_gate_selftest(void){
 	int r=0,e;
+	if((e=f2fs_gate_default_readonly())&&!r)r=e;
 	if((e=f2fs_gate_readonly_fallback())&&!r)r=e;
 	if((e=f2fs_gate_forced_write())&&!r)r=e;
+	if((e=f2fs_gate_volatile_media())&&!r)r=e;
 	if((e=f2fs_gate_poison())&&!r)r=e;
 	if((e=f2fs_gate_crc_roundtrip())&&!r)r=e;
 	if((e=f2fs_gate_shared_attach())&&!r)r=e;

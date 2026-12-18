@@ -320,7 +320,7 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	EXT_INCOMPAT_64BIT|EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_ENCRYPT)
 #define EXT_WRITABLE_RO_COMPAT (EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|\
 	EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_EXTRA_ISIZE)
-/* Compat features are safe to ignore while writing; orphan_file is not. */
+/* The writer ignores compat features except orphan_file and has_journal. */
 #define EXT_WRITABLE_COMPAT (~(uint32_t)EXT_COMPAT_ORPHAN_FILE)
 
 static int ext_write_snapshot(filesystem*fs,fs_write_features*out){

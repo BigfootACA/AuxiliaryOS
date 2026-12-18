@@ -158,7 +158,7 @@ static bool bench_random(int fd,unsigned depth,double*out){
 	return ok;
 }
 
-static bool bench_metadata(const char*directory,result*result){
+static bool bench_metadata(const char*directory,result*result,unsigned files){
 	char path[512],name[32];
 	uint64_t start,elapsed;
 	struct stat st;
@@ -171,7 +171,7 @@ static bool bench_metadata(const char*directory,result*result){
 	bool ok=false;
 	if(!names)return false;
 	start=now_ns();
-	for(unsigned i=0;i<METADATA_FILES;i++){
+	for(unsigned i=0;i<files;i++){
 		snprintf(name,sizeof(name),"bench-%08u",i);
 		snprintf(path,sizeof(path),"%s/%s",directory,name);
 		int fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0644);
@@ -182,7 +182,7 @@ static bool bench_metadata(const char*directory,result*result){
 	elapsed=now_ns()-start;
 	result->create_10k_s=elapsed?(double)elapsed/1000000000.0:0;
 	start=now_ns();
-	for(unsigned i=0;i<METADATA_FILES;i++){
+	for(unsigned i=0;i<files;i++){
 		snprintf(name,sizeof(name),"bench-%08u",i);
 		snprintf(path,sizeof(path),"%s/%s",directory,name);
 		if(stat(path,&st)<0)goto out;
@@ -192,7 +192,8 @@ static bool bench_metadata(const char*directory,result*result){
 	dir=open(directory,O_RDONLY|O_DIRECTORY);
 	if(dir<0)goto out;
 	start=now_ns();
-	while(listed<5000){
+	unsigned list_target=files<5000U?files:5000U;
+	while(listed<list_target){
 		count=getdents64_call(dir,names,(size_t)8192);
 		if(count<0)goto out;
 		if(!count){errno=EIO;goto out;}
@@ -229,7 +230,8 @@ out:
 	return ok;
 }
 
-static bool bench_fs(const char*directory,bool read_only,result*result){
+static bool bench_fs(const char*directory,bool read_only,result*result,
+	unsigned metadata_files){
 	char work[384],path[512],fsync_path[512];
 	uint8_t*block=malloc(BLOCK_SIZE);
 	uint64_t start,elapsed,offset;
@@ -280,7 +282,7 @@ static bool bench_fs(const char*directory,bool read_only,result*result){
 			result->fsync_ms=elapsed/1000000.0;
 		}
 	}
-	if(ok&&!read_only)ok=bench_metadata(workspace,result);
+	if(ok&&!read_only)ok=bench_metadata(workspace,result,metadata_files);
 out:
 	if(!ok)error=errno?:EIO;
 	if(fsync_fd>=0&&close(fsync_fd)<0&&!error)error=errno?:EIO;
@@ -353,20 +355,32 @@ static bool self_check(void){
 }
 
 int fsbench_main(int argc,char**argv){
-	static const struct option options[]={{"filesystem",required_argument,NULL,'f'},{"self-check",no_argument,NULL,'s'},{"read-only",no_argument,NULL,'r'},{0,0,0,0}};
+	static const struct option options[]={{"filesystem",required_argument,NULL,'f'},
+		{"self-check",no_argument,NULL,'s'},{"read-only",no_argument,NULL,'r'},
+		{"metadata-files",required_argument,NULL,'m'},{0,0,0,0}};
 	const char*filesystem="unknown",*directory=NULL;
 	bool check=false,read_only=false;
+	unsigned metadata_files=METADATA_FILES;
 	int option;
-	while((option=getopt_long(argc,argv,"f:sr",options,NULL))!=-1)
+	while((option=getopt_long(argc,argv,"f:srm:",options,NULL))!=-1)
 		if(option=='f')filesystem=optarg;
 		else if(option=='s')check=true;
 		else if(option=='r')read_only=true;
+		else if(option=='m'){
+			char*end;
+			unsigned long value=strtoul(optarg,&end,10);
+			if(!*optarg||*end||value==0||value>METADATA_FILES){
+				fprintf(stderr,"fsbench: invalid metadata file count\n");
+				return 2;
+			}
+			metadata_files=(unsigned)value;
+		}
 		else return 2;
 	if(check)return self_check()?0:1;
 	if(optind>=argc){fprintf(stderr,"fsbench: DIRECTORY is required\n");return 2;}
 	directory=argv[optind];
 	result result={0};
-	if(!bench_fs(directory,read_only,&result)){
+	if(!bench_fs(directory,read_only,&result,metadata_files)){
 		fprintf(stderr,"fsbench: %s\n",strerror(errno));return 1;}
 	return emit_json(filesystem,directory,&result)?0:1;
 }

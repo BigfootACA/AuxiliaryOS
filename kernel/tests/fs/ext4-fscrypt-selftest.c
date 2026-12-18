@@ -14,6 +14,7 @@ typedef struct test_disk{
 	request_queue queue;
 	uint8_t*data;
 	unsigned flushes;
+	unsigned writes;
 	bool fail_write;
 }test_disk;
 
@@ -21,6 +22,7 @@ static int submit(gendisk*disk,bio*bio){
 	test_disk*test=disk->private;
 	size_t offset=bio->sector*512U;
 	if(bio->op!=BIO_READ&&bio->op!=BIO_WRITE)return EINVAL;
+	if(bio->op==BIO_WRITE)test->writes++;
 	if(bio->op==BIO_WRITE&&test->fail_write)return EIO;
 	for(size_t i=0;i<bio->vec_count;i++){
 		const bio_vec*vec=bio->vecs+i;
@@ -234,20 +236,62 @@ static int ext_gate_mount(
 	return 0;
 }
 
+static int ext_gate_default_readonly(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	unsigned writes_before;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	writes_before=test->writes;
+	r=ext_gate_mount(test,"ext-gate-default",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check((fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"clean ext4 mounts read-only without rw consent");
+	ok&=ext_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
+		"default read-only ext4 statfs reports ST_RDONLY");
+	r=file_create(folder,&fo,"blocked",FILE_RW,0600);
+	ok&=ext_gate_check(r==EROFS&&!fo,
+		"default read-only ext4 refuses metadata creation");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=ext_gate_check(test->writes==writes_before,
+		"default read-only ext4 mount and create do not write media");
+	ok&=ext_gate_check(!filesystem_umount(folder),
+		"unmount default read-only ext4");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	ext_gate_disk_free(test);
+	return r;
+}
+
 static int ext_gate_readonly_fallback(void){
 	test_disk*test=ext_gate_disk();
 	file*folder=NULL,*fo=NULL;
 	filesystem*fs=NULL;
 	struct statfs st;
+	unsigned writes_before;
 	bool ok=true;
 	int r=ENOMEM;
 	if(!test)return ENOMEM;
 	ext_put_le16(test->data+1024+58,0);
+	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-dirty",NULL,&folder,&fs);
 	if(r)goto out;
 	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
 		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
 		"dirty ext4 falls back to read-only");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"dirty read-only ext4 mount does not write media");
 	ok&=ext_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
 		"dirty ext4 statfs reports read-only");
 	ok&=ext_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
@@ -257,40 +301,61 @@ static int ext_gate_readonly_fallback(void){
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount dirty ext4");
 	(void)file_remove(folder);
 	if(folder)file_unref(folder);
-	folder=NULL;
+	folder=NULL,fs=NULL;
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
+	writes_before=test->writes;
+	ext_put_le32(test->data+1024+92,EXT_COMPAT_HAS_JOURNAL);
+	r=ext_gate_mount(test,"ext-gate-default-journal",NULL,&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"journaled ext4 stays read-only without rw consent");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"default read-only journaled ext4 mount does not write media");
+	ok&=ext_gate_check(!filesystem_umount(folder),
+		"unmount default read-only journaled ext4");
+	(void)file_remove(folder);
+	if(folder)file_unref(folder);
+	folder=NULL,fs=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
+	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-csum",NULL,&folder,&fs);
 	if(r)goto out;
-	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
-		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
-		"metadata_csum ext4 falls back to read-only");
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"metadata_csum ext4 is read-only without rw consent");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"default metadata_csum ext4 mount does not write media");
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount metadata_csum ext4");
 	(void)file_remove(folder);
 	if(folder)file_unref(folder);
-	folder=NULL;
+	folder=NULL,fs=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+96,EXT_INCOMPAT_RECOVER);
+	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-journal",NULL,&folder,&fs);
 	if(r)goto out;
-	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
-		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
-		"ext4 needing journal replay falls back to read-only");
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"ext4 needing journal replay is read-only without rw consent");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"default read-only ext4 recovery mount does not write media");
 	ok&=ext_gate_check(filesystem_umount(folder)==0,
 		"unmount ext4 with pending journal recovery");
 	(void)file_remove(folder);
 	if(folder)file_unref(folder);
-	folder=NULL;
+	folder=NULL,fs=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+100,EXT_RO_PROJECT);
+	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-project",NULL,&folder,&fs);
 	if(r)goto out;
-	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
-		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
-		"project-quota ext4 falls back to read-only through the gate");
+	ok&=ext_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"project-quota ext4 is read-only without rw consent");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"default read-only project-quota ext4 mount does not write media");
 	ok&=ext_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
 		"project-quota ext4 fallback cannot be remounted writable");
 	ok&=ext_gate_check(file_create(folder,&fo,"blocked",FILE_RW,0600)==EROFS,
@@ -305,7 +370,7 @@ static int ext_gate_readonly_fallback(void){
 	ok&=ext_gate_check(filesystem_umount(folder)==0,"unmount project-quota ext4");
 	(void)file_remove(folder);
 	if(folder)file_unref(folder);
-	folder=NULL;
+	folder=NULL,fs=NULL;
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
@@ -322,6 +387,7 @@ static int ext_gate_forced_write(void){
 	test_disk*test=ext_gate_disk();
 	file*folder=NULL;
 	filesystem*fs=NULL;
+	unsigned writes_before;
 	bool ok=true;
 	int r=ENOMEM;
 	if(!test)return ENOMEM;
@@ -360,10 +426,27 @@ static int ext_gate_forced_write(void){
 	}
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
+	ext_put_le32(test->data+1024+92,EXT_COMPAT_HAS_JOURNAL);
+	writes_before=test->writes;
+	r=ext_gate_mount(test,"ext-gate-rw-has-journal","rw",&folder,&fs);
+	ok&=ext_gate_check(r==EROFS&&!fs,
+		"JBD2 is required before explicit rw on a journaled ext volume");
+	ok&=ext_gate_check(test->writes==writes_before&&!blk_claimed(&test->disk),
+		"missing JBD2 rejects the journaled rw mount before writes or claims");
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
+	memzero(test->data,BLOCKS*BLOCK);
+	format(test);
 	ext_put_le32(test->data+1024+100,EXT_RO_PROJECT);
+	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-rw-project","rw",&folder,&fs);
 	ok&=ext_gate_check(r!=0&&!fs,
 		"project-quota ext4 rejects a writable mount through the gate");
+	ok&=ext_gate_check(test->writes==writes_before,
+		"ext write gate rejects project quota before the first media write");
 	ok&=ext_gate_check(!blk_claimed(&test->disk),
 		"failed project-quota mount releases its claim");
 	r=ok?0:EIO;
@@ -457,6 +540,7 @@ out:
 
 static int ext_gate_selftest(void){
 	int r=0,e;
+	if((e=ext_gate_default_readonly())&&!r)r=e;
 	if((e=ext_gate_readonly_fallback())&&!r)r=e;
 	if((e=ext_gate_forced_write())&&!r)r=e;
 	if((e=ext_gate_poison())&&!r)r=e;

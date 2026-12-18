@@ -2,13 +2,47 @@
 
 #include"fat-selftest-private.h"
 #include<kernel/mm/shmem.h>
+#include<kernel/mm/vma.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 #include<sys/statfs.h>
 #include"../../../drivers/storage/block/loop-private.h"
+
+extern void file_write_access_drop(file*fo);
+
+typedef struct fat_gate_remount_test_state{
+	gendisk*disk;
+	bool exclusive;
+	unsigned close_calls;
+}fat_gate_remount_test_state;
+
+static fs_driver fat_gate_remount_test_driver;
+
+static int fat_gate_remount_test_close(filesystem*fs){
+	fat_gate_remount_test_state*state=fs?fs->source:NULL;
+	if(!state)return EINVAL;
+	state->close_calls++;
+	return EIO;
+}
+
+static int fat_gate_remount_test_fallback(filesystem*fs){
+	fat_gate_remount_test_state*state=fs?fs->source:NULL;
+	int r;
+	if(!state||!state->disk)return EINVAL;
+	if(!state->exclusive)return 0;
+	r=blk_convert_range(state->disk,state,0,state->disk->capacity,true);
+	if(!r)state->exclusive=false;
+	return r;
+}
+
+static const fs_write_gate fat_gate_remount_test_write_gate={
+	.fallback=fat_gate_remount_test_fallback,
+	.remount_readonly=fat_gate_remount_test_close,
+};
 
 static bool fat_gate_check(bool ok,const char*what){
 	if(!ok)log_error("FAT write gate: FAIL: %s",what);
@@ -158,6 +192,124 @@ static int fat_gate_mount(
 	return 0;
 }
 
+static int fat_gate_default_readonly(fat_kind kind,const char*name){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	unsigned writes_before;
+	bool ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,kind);
+	if(r)goto out;
+	writes_before=td->submits-td->reads;
+	r=fat_gate_mount(td,name,NULL,0,&folder,&fs);
+	if(r)goto out;
+	ok&=fat_gate_check((fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
+		"clean FAT block mounts are read-only without rw consent");
+	ok&=fat_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
+		"default read-only FAT statfs reports ST_RDONLY");
+	r=file_create(folder,&fo,"blocked",FILE_RW,0600);
+	ok&=fat_gate_check(r==EROFS&&!fo,
+		"default read-only FAT refuses metadata creation");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=fat_gate_check(td->submits-td->reads==writes_before,
+		"default read-only FAT mount and blocked create do not write media");
+	ok&=fat_gate_check(!filesystem_umount(folder),
+		"unmount default read-only FAT");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+static int fat_gate_volatile_media(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	size_t done=0;
+	bool published=false,ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
+	td->disk.private_copy=false;
+	td->disk.registered=false;
+	r=blk_disk_test_publish(&td->disk);
+	if(r)goto out;
+	published=true;
+	blk_disk_probe_stop(&td->disk);
+	r=fat_gate_mount(td,"fat-gate-user-volatile","volatile",MS_RDONLY,
+		&folder,&fs);
+	ok&=fat_gate_check(r==EINVAL&&!fs,
+		"non-private block media rejects user volatile without a claim");
+	ok&=fat_gate_check(!blk_claimed(&td->disk),
+		"rejected volatile media acquires no block claim");
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder),folder=NULL,fs=NULL;
+	}
+	r=blk_disk_test_unpublish(&td->disk);
+	ok&=fat_gate_check(!r,"unpublish non-private volatile fixture");
+	if(r)goto out;
+	published=false;
+	fat_test_disk_destroy(td);
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
+	td->disk.registered=false;
+	r=blk_disk_test_publish(&td->disk);
+	if(r)goto out;
+	published=true;
+	blk_disk_probe_stop(&td->disk);
+	r=fat_gate_mount(td,"fat-gate-private-volatile","rw,volatile",0,
+		&folder,&fs);
+	if(r)goto out;
+	ok&=fat_gate_check(fs->volatile_media&&fs->write_admitted&&
+		filesystem_mount_has_option(fs,"volatile"),
+		"registered private media accepts the kernel volatile mount option");
+	ok&=fat_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_VOLATILE),
+		"private volatile media is reported through statfs");
+	ok&=fat_gate_check(!file_create(folder,&fo,"volatile",FILE_RW,0600)&&
+		!file_write_at(fo,0,"volatile",8,&done)&&done==8,
+		"private volatile FAT accepts an admitted write");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=fat_gate_check(!filesystem_umount(folder),
+		"unmount private volatile FAT");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	if(published){
+		blk_disk_probe_stop(&td->disk);
+		int unpublish=blk_disk_test_unpublish(&td->disk);
+		if(unpublish){
+			log_error("FAT volatile test disk unpublish failed: %d",unpublish);
+			r=unpublish;
+		}
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int fat_gate_readonly_fallback(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	file*folder=NULL,*fo=NULL;
@@ -218,17 +370,15 @@ static int fat_gate_forced_write(void){
 		folder=NULL;
 	}
 	/* A read-only device must also reject an explicit writable request. */
+	fat_test_disk_destroy(td);
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
 	td->disk.read_only=true;
 	r=fat_gate_mount(td,"fat-gate-media-rw","rw",0,&folder,&fs);
 	ok&=fat_gate_check(r==EROFS&&!fs,
 		"FAT rejects a writable mount on a read-only block device");
-	td->disk.private_copy=false;
-	r=fat_gate_mount(td,"fat-gate-user-volatile","volatile",MS_RDONLY,
-		&folder,&fs);
-	ok&=fat_gate_check(r==EINVAL&&!fs,
-		"user volatile option is rejected for non-private media");
 	ok&=fat_gate_check(!blk_claimed(&td->disk),
-		"rejected volatile option acquires no media claim");
+		"read-only FAT16 rejection acquires no block claim");
 	r=ok?0:EIO;
 out:
 	if(folder){
@@ -318,7 +468,7 @@ static int fat_gate_poison(void){
 	if(!td)return ENOMEM;
 	r=fat_test_disk_init(td,FAT_KIND_16);
 	if(r)goto out;
-	r=fat_gate_mount(td,"fat-gate-poison",NULL,0,&folder,&fs);
+	r=fat_gate_mount(td,"fat-gate-poison","rw",0,&folder,&fs);
 	if(r)goto out;
 	ok&=fat_gate_check(!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
 		"clean FAT16 mounts writable");
@@ -439,6 +589,89 @@ out:
 	return r;
 }
 
+static int fat_gate_remount_close_failure(void){
+	static const uintn_t map_address=0x3b100000U;
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_gate_remount_test_state state={0};
+	file*folder=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	mm_struct*mm=NULL;
+	unsigned char value=0x5a,readback=0;
+	size_t done=0;
+	int shared_token;
+	bool claimed=false,ok=true;
+	int r=ENOMEM;
+	if(!td)return ENOMEM;
+	r=fat_test_disk_init(td,FAT_KIND_16);
+	if(r)goto out;
+	state.disk=&td->disk;
+	r=blk_claim_range(&td->disk,&state,0,td->disk.capacity);
+	if(r)goto out;
+	claimed=state.exclusive=true;
+	r=file_mkdir(filesystem_get_root(),&folder,"fat-gate-remount-error",0755);
+	if(r)goto out;
+	r=filesystem_mount(folder,"tmpfs","fat-gate-remount-error",NULL,&fs);
+	if(r)goto out;
+	r=file_create(folder,&fo,"mapped",FILE_RW,0600);
+	if(r)goto out;
+	r=file_truncate(fo,PAGE_SIZE);
+	if(!r)r=file_write_at(fo,0,&value,sizeof(value),&done);
+	if(r||done!=sizeof(value))goto out;
+	mm=mm_new();
+	if(!mm){r=ENOMEM;goto out;}
+	r=mm_map_area(mm,map_address,PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0);
+	if(!r)r=mm_copy_from_user(mm,&readback,map_address,sizeof(readback));
+	ok&=fat_gate_check(!r&&readback==value&&mm->mapped_pages==1,
+		"populate a shared writable mapping before a failed remount");
+	if(!ok){r=EIO;goto out;}
+	file_write_access_drop(fo);
+	fo->flags=FILE_READ;
+	fs_driver*tmpfs=fs_driver_lookup("tmpfs");
+	if(!tmpfs){r=ENODEV;goto out;}
+	fat_gate_remount_test_driver=*tmpfs;
+	strlcpy(fat_gate_remount_test_driver.name,"fat-remount-test",
+		sizeof(fat_gate_remount_test_driver.name));
+	fat_gate_remount_test_driver.write_gate=&fat_gate_remount_test_write_gate;
+	fs->drv=&fat_gate_remount_test_driver;
+	fs->source=&state;
+	fs->explicit_rw=true;
+	fs->write_gate_required=true;
+	__atomic_store_n(&fs->write_admitted,true,__ATOMIC_RELEASE);
+	r=filesystem_remount(folder,MS_REMOUNT|MS_RDONLY);
+	ok&=fat_gate_check(r==EIO&&state.close_calls==1,
+		"core remount propagates one gate close failure");
+	ok&=fat_gate_check(fs->poisoned&&fs->write_stopped&&
+		(fs->mount_flags&MS_RDONLY),
+		"failed gate close commits a poisoned read-only mount");
+	ok&=fat_gate_check(!state.exclusive,
+		"failed gate close converts the exclusive media claim");
+	ok&=fat_gate_check(mm->mapped_pages==0,
+		"failed gate close revokes shared writable file mappings");
+	if(mm->mapped_pages==0)
+		ok&=fat_gate_check(mm_copy_to_user(mm,map_address,&value,sizeof(value))!=0,
+			"revoked writable mapping cannot refault after remount failure");
+	r=blk_claim_range_shared(&td->disk,&shared_token,0,td->disk.capacity);
+	ok&=fat_gate_check(!r,
+		"another reader can claim media after failed remount fallback");
+	if(!r)blk_release_range(&td->disk,&shared_token,0,td->disk.capacity);
+	r=ok?0:EIO;
+out:
+	if(mm){
+		(void)mm_unmap_area(mm,map_address,PAGE_SIZE);
+		mm_unref(mm);
+	}
+	if(fo)file_unref(fo);
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	if(claimed)blk_release_range(&td->disk,&state,0,td->disk.capacity);
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int fat_gate_remount_claim_failure(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	file*folder=NULL;
@@ -494,10 +727,14 @@ out:
 static int fat_gate_selftest(void){
 	int r=0,e;
 	if((e=fat_gate_readonly_fallback())&&!r)r=e;
+	if((e=fat_gate_default_readonly(FAT_KIND_16,"fat-gate-default16"))&&!r)r=e;
+	if((e=fat_gate_default_readonly(FAT_KIND_32,"fat-gate-default32"))&&!r)r=e;
 	if((e=fat_gate_forced_write())&&!r)r=e;
+	if((e=fat_gate_volatile_media())&&!r)r=e;
 	if((e=fat_gate_dirty_volume(FAT_KIND_16,"fat-gate-dirty16"))&&!r)r=e;
 	if((e=fat_gate_dirty_volume(FAT_KIND_32,"fat-gate-dirty32"))&&!r)r=e;
 	if((e=fat_gate_remount_readonly())&&!r)r=e;
+	if((e=fat_gate_remount_close_failure())&&!r)r=e;
 	if((e=fat_gate_remount_claim_failure())&&!r)r=e;
 	if((e=fat_gate_poison())&&!r)r=e;
 	if((e=fat_gate_nongated())&&!r)r=e;

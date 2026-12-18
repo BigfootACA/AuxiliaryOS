@@ -252,6 +252,23 @@ static bool selftest_selector_has(const char*value,const char*selector){
 	return false;
 }
 
+static bool selftest_selector_excludes(const char*value,const char*selector){
+	const char*token=value,*end;
+	size_t selector_length;
+	if(unlikely(!value||!selector||!*selector))return false;
+	selector_length=strlen(selector);
+	while(*token){
+		while(*token==',')token++;
+		if(!*token)break;
+		end=strchr(token,',');
+		size_t length=end?(size_t)(end-token):strlen(token);
+		if(length==selector_length+1&&token[0]=='-'&&
+			!strncmp(token+1,selector,selector_length))return true;
+		token=end?end+1:token+length;
+	}
+	return false;
+}
+
 static bool selftest_command_requested(const char*command){
 	if(!strcmp(command,"mm_selftest"))return mm_selftest_requested;
 	if(!strcmp(command,"fs_selftest"))return fs_selftest_requested;
@@ -318,11 +335,14 @@ static int selftest_run_one(const selftest_entry*entry){
 static bool selftest_all_drivers_selected(void){
 	if(!driver_selftest_requested)return false;
 	if(!driver_selectors[0])return true;
-	return !strcmp(driver_selectors,"all")||!strcmp(driver_selectors,"yes")||
-		!strcmp(driver_selectors,"1")||!strcmp(driver_selectors,"true");
+	return selftest_selector_has(driver_selectors,"all")||
+		selftest_selector_has(driver_selectors,"yes")||
+		selftest_selector_has(driver_selectors,"1")||
+		selftest_selector_has(driver_selectors,"true");
 }
 
 static bool selftest_driver_selected(const selftest_entry*entry,const char*selectors,bool all){
+	if(selftest_selector_excludes(selectors,entry->selector))return false;
 	return (all&&!(entry->flags&SELFTEST_EXPLICIT))||
 		selftest_selector_has(selectors,entry->selector);
 }
@@ -361,7 +381,10 @@ static int selftest_selection_test(void){
 		!selftest_driver_selected(&entry,"other,fault-probe,last",false))return EIO;
 	entry.flags=SELFTEST_DRIVER;
 	if(!selftest_driver_selected(&entry,"all",true))return EIO;
-	log_debug("selftest selection: 7 checks, 0 failures");
+	if(selftest_driver_selected(&entry,"all,-fault-probe",true))return EIO;
+	entry.selector="other-probe";
+	if(!selftest_driver_selected(&entry,"all,-fault-probe",true))return EIO;
+	log_debug("selftest selection: 9 checks, 0 failures");
 	return 0;
 }
 REGISTER_DRIVER_SELFTEST(selftest_selection,"selftest-selection","Explicit selftest selection",

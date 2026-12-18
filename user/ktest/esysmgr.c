@@ -32,6 +32,7 @@
 #include<sys/resource.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
+#include<sys/statfs.h>
 #include<sys/un.h>
 #include<sys/wait.h>
 #include<gui/live-wallpaper-client.h>
@@ -1502,6 +1503,46 @@ static void test_mounts(void){
 	check(!got[0],"goes when it stops");
 }
 
+static void test_mount_write_gate(void){
+	static const char*const units[]={
+		"test-gate-explicit-rw","test-gate-defaults","test-gate-rw-ro"
+	};
+	static const char*const options[]={"rw","defaults","rw,ro"};
+	char text[512],path[128],target[128];
+	const char*source=access("/dev/vdc1",F_OK)==0?"/dev/vdc1":"/dev/vda1";
+	struct statfs fs;
+	if(access(source,F_OK)<0)return;
+	mkdir("/run/esysmgr/units",0755);
+	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
+		snprintf(target,sizeof(target),"/run/%s",units[i]);
+		(void)mkdir(target,0755);
+		snprintf(path,sizeof(path),"/run/esysmgr/units/%s.yaml",units[i]);
+		snprintf(text,sizeof(text),"name: %s\ntype: mount\nmount:\n"
+			"  source: %s\n  target: %s\n  fstype: fat\n"
+			"  options: %s\n",units[i],source,target,options[i]);
+		check(write_file(path,text)==0,"write an eSysMgr gated mount unit");
+	}
+	check(!call("DaemonReload",NULL),"load eSysMgr gated mount fixtures");
+	check(!call("Start",units[0])&&reaches(units[0],"stopped",2000)&&
+		field_is(units[0],"result","failed")&&
+		field_has(units[0],"reason","Read-only file system"),
+		"an explicit rw mount fails closed when the FAT gate returns EROFS");
+	check(!call("Start",units[1])&&reaches(units[1],"running",2000)&&
+		statfs("/run/test-gate-defaults",&fs)==0&&(fs.f_flags&ST_RDONLY),
+		"defaults without rw follows the gate and mounts read-only");
+	check(!call("Start",units[2])&&reaches(units[2],"running",2000)&&
+		statfs("/run/test-gate-rw-ro",&fs)==0&&(fs.f_flags&ST_RDONLY),
+		"a later ro overrides explicit rw for an eSysMgr unit");
+	for(size_t i=1;i<sizeof(units)/sizeof(*units);i++){
+		(void)call("Stop",units[i]);
+		(void)reaches(units[i],"stopped",2000);
+	}
+	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
+		snprintf(path,sizeof(path),"/run/esysmgr/units/%s.yaml",units[i]);
+		unlink(path);
+	}
+	check(!call("DaemonReload",NULL),"remove eSysMgr gated mount fixtures");
+}
 // times on the monotonic clock beyond start and interval, and a calendar on a clock of its own
 static void test_timer_times(void){
 	char got[64];
@@ -2411,6 +2452,9 @@ static void test_dropbox_startup(void)
 	if(access("/dev/vda",F_OK)<0)return;
 	mkdir("/data",0755);
 	mounted=mount("/dev/vda","/data","ext4",0,"rw")==0;
+	if(!mounted)
+		fprintf(stderr,"esysmgr Dropbox fixture: ext4 rw mount failed: %s (%d)\n",
+			strerror(errno),errno);
 	check(mounted,"the esysmgr Dropbox startup fixture mounts ext4 storage");
 	if(!mounted)return;
 	check(!call("DaemonReload",NULL)&&!call("Start","dropbox")&&
@@ -2600,6 +2644,7 @@ void test_esysmgr(void){
 	test_capability_user();
 	test_privilege_failures();
 	test_mounts();
+	test_mount_write_gate();
 	test_timer_times();
 	test_netd_ownership();
 	test_service_accounts();

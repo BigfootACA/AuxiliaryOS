@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../multicall.h"
 #include<string.h>
+#include<unistd.h>
 
 int ff_provider_display_main(int argc,char**argv);
 int ff_lifetime_close_main(int argc,char**argv);
@@ -134,6 +135,14 @@ int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 int desktop_smoke_authorization_main(int argc, char **argv);
 
+static int toolbox_rw_consent_main(int argc,char**argv){
+	char*const child_argv[]={"sh","/tests/toolbox/rw-consent.sh",NULL};
+	char*const child_envp[]={"PATH=/bin:/usr/bin","HOME=/","TERM=linux",NULL};
+	(void)argc;(void)argv;
+	execve("/bin/sh",child_argv,child_envp);
+	return 127;
+}
+
 static const multicall_applet applets[]={
 	{"apphost-input", apphost_input_main},
 	{"adb-peer-test",adb_peer_test_main},
@@ -260,6 +269,7 @@ static const multicall_applet applets[]={
 	{"system-monitor-selftest",system_monitor_selftest_main},
 	{"tcp-mass-stress",tcp_mass_stress_main},
 	{"terminal-selftest",terminal_selftest_main},
+	{"toolbox-rw-consent",toolbox_rw_consent_main},
 	{"text-editor-selftest",text_editor_selftest_main},
 	{"touch-test",touch_test_main},
 	{"touch-test-benchmark",touch_test_benchmark_main},

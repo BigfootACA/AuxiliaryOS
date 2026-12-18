@@ -138,7 +138,7 @@ static void expect(bool ok,const char*description){
 }
 
 int main(int argc,char**argv){
-	char path[512],data_path[512],sync_path[512],first_path[512],last_path[512];
+	char data_path[512],sync_path[512],first_path[512],last_path[512];
 	char metadata_path[512],collision_path[512];
 	result measured={0};
 	double iops=-1;
@@ -176,7 +176,7 @@ int main(int argc,char**argv){
 		pwrite(fd,data_end,sizeof(data_end),DATA_SIZE-sizeof(data_end))!=
 			(ssize_t)sizeof(data_end)||chmod(argv[1],0555))return 2;
 	write_opens=0;
-	expect(bench_fs(argv[1],true,&measured)&&write_opens==0,
+	expect(bench_fs(argv[1],true,&measured,METADATA_FILES)&&write_opens==0,
 		"read-only workloads never attempt a write open");
 	expect(contents_match_at(data_path,data_start,sizeof(data_start),0)&&
 		contents_match_at(data_path,data_end,sizeof(data_end),DATA_SIZE-sizeof(data_end)),
@@ -192,7 +192,7 @@ int main(int argc,char**argv){
 	cJSON_Delete(root);free(text);
 	if(close(fd)||chmod(argv[1],0755))return 2;
 	write_opens=0;
-	expect(bench_fs(argv[1],false,&measured),
+	expect(bench_fs(argv[1],false,&measured,1024),
 		"writable benchmark uses a private scratch directory");
 	expect(contents_match(data_path,data_start,sizeof(data_start))&&
 		contents_match(sync_path,sync_data,sizeof(sync_data))&&
@@ -203,7 +203,7 @@ int main(int argc,char**argv){
 	snprintf(collision_path,sizeof(collision_path),"%s/bench-00000000",metadata_path);
 	if(mkdir(metadata_path,0755)||!create_contents(collision_path,collision_data,sizeof(collision_data)))return 2;
 	errno=0;
-	expect(!bench_metadata(metadata_path,&measured)&&errno==EEXIST&&
+	expect(!bench_metadata(metadata_path,&measured,METADATA_FILES)&&errno==EEXIST&&
 		contents_match(collision_path,collision_data,sizeof(collision_data)),
 		"metadata workload refuses and preserves a pre-existing benchmark file");
 	(void)unlink(collision_path);
@@ -211,13 +211,13 @@ int main(int argc,char**argv){
 	if(mkdir(metadata_path,0755))return 2;
 	for(enumeration_error=1;enumeration_error<=3;enumeration_error++){
 		errno=0;
-		expect(!bench_metadata(metadata_path,&measured)&&errno==EIO,
+		expect(!bench_metadata(metadata_path,&measured,METADATA_FILES)&&errno==EIO,
 			enumeration_error==1?"getdents EIO fails metadata workload":
 			enumeration_error==2?"early directory EOF fails metadata workload":
 			"malformed directory records fail metadata workload");
 	}
 	enumeration_error=0;
-	expect(bench_metadata(metadata_path,&measured),"metadata workload stats 5000 enumerated entries");
+	expect(bench_metadata(metadata_path,&measured,METADATA_FILES),"metadata workload stats 5000 enumerated entries");
 	expect(!rmdir(metadata_path),"metadata workload removes only its own files");
 	unlink(data_path),unlink(sync_path),unlink(first_path),unlink(last_path);
 	expect(!rmdir(argv[1]),"all success and failure workloads clean up their private files");
