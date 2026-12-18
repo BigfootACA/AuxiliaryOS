@@ -638,7 +638,10 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	/* A caller's access can change while a lazy getter runs. */
 	if(!r&&found){
 		spinlock_lock(&e->lock);
-		if(!e->prop||e->prop!=found)r=ENOENT;
+		/* A successful read owns a reference and its value; unlinking the
+		 * property after its getter ran must not revoke that in-flight result.
+		 * Callers that request a property handle still need a published entry. */
+		if(e->prop!=found&&prop)r=ENOENT;
 		else if(cred&&!property_allows(found,cred,want))r=EACCES;
 		else if(found->conn&&
 			__atomic_load_n(&found->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
