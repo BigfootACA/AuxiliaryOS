@@ -12,6 +12,8 @@ extern int efi_provider_discovery_start(efi_domain*domain);
 extern void efi_provider_discovery_schedule(efi_domain*domain);
 extern void efi_provider_discovery_request_stop(efi_domain*domain);
 extern void efi_provider_discovery_changed(void);
+/* As above, for every Runtime but self: what self released is news to others. */
+extern void efi_provider_discovery_changed_except(efi_domain*self);
 extern bool efi_provider_discovery_current(efi_domain*domain);
 /* The caller must leave dispatcher/provider/domain mutexes before waiting for this drain. */
 extern void efi_provider_discovery_stop(efi_domain*domain);

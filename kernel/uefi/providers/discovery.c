@@ -43,13 +43,17 @@ void efi_provider_discovery_schedule(efi_domain*domain){
 	if(ready)wait_queue_wake_all(&domain->discovery_wait);
 }
 
-void efi_provider_discovery_changed(void){
+void efi_provider_discovery_changed_except(efi_domain*self){
 	uintn_t flags=spinlock_lock_irqsave(&discovery_registry_lock);
 	for(list*l=list_first(discovery_domains);l;l=list_next(l)){
 		container_val(domain,l,efi_domain,discovery_node);
-		efi_provider_discovery_schedule(domain);
+		if(domain!=self)efi_provider_discovery_schedule(domain);
 	}
 	spinlock_unlock_irqrestore(&discovery_registry_lock,flags);
+}
+
+void efi_provider_discovery_changed(void){
+	efi_provider_discovery_changed_except(NULL);
 }
 
 static void blocks_changed(uint64_t generation,uint64_t id,blk_registry_event event){

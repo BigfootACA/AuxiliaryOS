@@ -123,6 +123,138 @@ static bool wait_wifi_protocols(void){
 	return false;
 }
 
+static bool domain_has_wifi(efi_domain*runtime){
+	efi_protocol_view view;
+	return !efi_protocol_view_first(runtime,&gEfiWiFi2ProtocolGuid,&view)&&view.interface;
+}
+
+static bool wait_domain_wifi(efi_domain*runtime,uint64_t timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	do{
+		if(domain_has_wifi(runtime))return true;
+		task_msleep(10);
+	}while(timer_read_milliseconds()<deadline);
+	return domain_has_wifi(runtime);
+}
+
+static efi_domain*wifi_runtime(void){
+	efi_domain*runtime=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(runtime&&efi_execution_tables_create(runtime)){
+		(void)efi_domain_destroy(runtime);
+		efi_domain_unref(runtime);
+		runtime=NULL;
+	}
+	return runtime;
+}
+
+static void drop_runtime(efi_domain**runtime,const char*what){
+	if(!*runtime)return;
+	check(!efi_domain_destroy(*runtime),what);
+	efi_domain_unref(*runtime);
+	*runtime=NULL;
+}
+
+/*
+ * Two Runtimes and one station, the first one made to win: the second stays
+ * quiet and exposes nothing, and takes the station when the owner releases it.
+ */
+static bool second_runtime_waits_for_owner(void){
+	drop_runtime(&domain,"release the suite's Runtime before the two-Runtime case");
+	efi_domain*first=wifi_runtime(),*second=NULL;
+	bool ok=check(first&&wait_domain_wifi(first,5000),"the first Runtime claims the station");
+	if(!ok)goto out;
+	unsigned failures=efi_wifi_test_discovery_failures();
+	second=wifi_runtime();
+	if(!(ok=check(second!=NULL,"create a second WiFi Runtime")))goto out;
+	/* Long past the second Runtime's discovery and its retries. */
+	task_msleep(1000);
+	ok=check(domain_has_wifi(first)&&!domain_has_wifi(second),"only the Runtime that owns the station exposes WiFi2");
+	ok=check(efi_wifi_test_discovery_failures()==failures,"a station owned elsewhere is skipped, not a discovery failure")&&ok;
+	drop_runtime(&first,"the owning Runtime releases the station");
+	ok=check(wait_domain_wifi(second,5000),"the waiting Runtime takes the released station")&&ok;
+out:
+	drop_runtime(&first,"destroy the first WiFi Runtime");
+	drop_runtime(&second,"destroy the second WiFi Runtime");
+	return ok;
+}
+
+static efi_domain*failing_runtime;
+static task*suite_task;
+static completion claim_entered,claim_release;
+static bool claim_held;
+
+/* Every start of the failing Runtime fails right after its Claim; the first
+ * one in its discovery worker holds the claim until released. A start in
+ * this suite's own task (tables creation may discover inline) never waits. */
+static int fail_after_claim(efi_domain*runtime){
+	if(runtime!=failing_runtime)return 0;
+	if(!claim_held&&task_current()!=suite_task){
+		claim_held=true;
+		complete(&claim_entered);
+		while(wait_for_completion(&claim_release))task_yield();
+	}
+	return EIO;
+}
+
+/* An owner whose start fails after its Claim still hands the station over. */
+static bool waiting_runtime_takes_over_failed_start(void){
+	completion_init(&claim_entered,"efi-wifi-claim-entered");
+	completion_init(&claim_release,"efi-wifi-claim-release");
+	claim_held=false;
+	suite_task=task_current();
+	efi_wifi_test_claimed_hook(fail_after_claim);
+	efi_domain*first=efi_domain_create(10,EFI_EXECUTION_EL0),*second=NULL;
+	failing_runtime=first;
+	bool ok=check(first&&!efi_execution_tables_create(first),"create a Runtime whose station start fails");
+	if(ok)ok=check(!wait_for_completion_timeout(&claim_entered,5000),"the failing Runtime holds the Claim");
+	if(!ok){complete(&claim_release);goto out;}
+	second=wifi_runtime();
+	if(!(ok=check(second!=NULL,"create a waiting Runtime"))){complete(&claim_release);goto out;}
+	task_msleep(1000);
+	ok=check(!domain_has_wifi(second),"the waiting Runtime leaves a claimed station alone");
+	complete(&claim_release);
+	ok=check(wait_domain_wifi(second,5000),"the waiting Runtime takes a station whose owner failed to start")&&ok;
+	ok=check(!domain_has_wifi(first),"the failing Runtime exposes nothing")&&ok;
+out:
+	efi_wifi_test_claimed_hook(NULL);
+	failing_runtime=NULL;
+	drop_runtime(&first,"destroy the failing Runtime");
+	drop_runtime(&second,"destroy the waiting Runtime");
+	return ok;
+}
+
+static efi_domain*failing_pair[2];
+
+static int both_fail_after_claim(efi_domain*runtime){
+	return runtime==failing_pair[0]||runtime==failing_pair[1]?EIO:0;
+}
+
+/* Two Runtimes whose starts always fail stop at their retry budgets instead
+ * of kicking each other forever. */
+static bool failing_runtimes_settle(void){
+	unsigned claims=efi_wifi_test_claims(),failures=efi_wifi_test_discovery_failures();
+	efi_wifi_test_claimed_hook(both_fail_after_claim);
+	bool ok=true;
+	for(unsigned i=0;i<2;i++){
+		failing_pair[i]=efi_domain_create(10,EFI_EXECUTION_EL0);
+		ok=check(failing_pair[i]&&!efi_execution_tables_create(failing_pair[i]),"create a Runtime whose starts all fail")&&ok;
+	}
+	task_msleep(3000);
+	unsigned settled=efi_wifi_test_claims();
+	task_msleep(1000);
+	unsigned later=efi_wifi_test_claims();
+	unsigned warned=efi_wifi_test_discovery_failures()-failures;
+	if(settled-claims>4*(EFI_WIFI_DISCOVERY_RETRIES+1)||later!=settled)
+		log_error("efi-wifi: failing Runtimes claimed %u times, %u more after settling, %u failures",
+			settled-claims,later-settled,warned);
+	ok=check(settled-claims<=4*(EFI_WIFI_DISCOVERY_RETRIES+1)&&warned<=4*(EFI_WIFI_DISCOVERY_RETRIES+1),
+		"failing Runtimes claim and warn a bounded number of times")&&ok;
+	ok=check(later==settled,"failing Runtimes stop claiming once their budgets are spent")&&ok;
+	efi_wifi_test_claimed_hook(NULL);
+	for(unsigned i=0;i<2;i++)drop_runtime(&failing_pair[i],"destroy a failing Runtime");
+	return ok;
+}
+
 static efi_status supplicant_data(efi_supplicant_data_type type,uint64_t data,uint64_t size){
 	uint64_t args[4]={supplicant,type,data,size};
 	return invoke(EFI_WIFI_SUPPLICANT_SET,args);
@@ -1408,6 +1540,9 @@ static int wifi_selftest(void){
 		"unmapping a scan token releases its page pin without signaling incomplete status"
 	);
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
+	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
+	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
+	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
 out:
 	if(domain){
 		check(!efi_domain_destroy(domain),"destroy the WiFi Runtime with every station released");

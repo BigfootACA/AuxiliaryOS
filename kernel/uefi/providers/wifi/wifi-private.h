@@ -18,6 +18,8 @@
 #include<efi/protocols/service_binding.h>
 
 #define EFI_WIFI_HIDDEN_LIMIT 10U
+/* Failed station starts a Runtime retries per netdev or release generation. */
+#define EFI_WIFI_DISCOVERY_RETRIES 3U
 #define EFI_WIFI_PASSPHRASE_LIMIT 256U
 #define EFI_WIFI_SCAN_TIMEOUT_MS 8000U
 #define EFI_WIFI_DISCONNECT_TIMEOUT_MS 3000U
@@ -145,6 +147,14 @@ struct efi_wifi_state{
 };
 
 extern int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state);
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+/* Station discoveries that failed for a reason other than another owner. */
+extern unsigned efi_wifi_test_discovery_failures(void);
+/* Claims attempted by station starts so far. */
+extern unsigned efi_wifi_test_claims(void);
+/* Runs in a start right after its Claim; nonzero fails the start there. */
+extern void efi_wifi_test_claimed_hook(int(*claimed)(efi_domain*domain));
+#endif
 extern void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state);
 extern void efi_wifi_station_put(efi_wifi_station*station);
 extern void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child);

@@ -6,7 +6,21 @@
 #include<kernel/core/log.h>
 #include<kernel/net/event.h>
 
+/* Bumped when a netdev comes or goes, or a held station is released:
+ * every Runtime's discovery gets a fresh retry budget. */
 static uint64_t wifi_netdev_generation;
+
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static unsigned discovery_failures,station_claims;
+
+unsigned efi_wifi_test_discovery_failures(void){
+	return __atomic_load_n(&discovery_failures,__ATOMIC_ACQUIRE);
+}
+
+unsigned efi_wifi_test_claims(void){
+	return __atomic_load_n(&station_claims,__ATOMIC_ACQUIRE);
+}
+#endif
 
 static void wifi_netdev_event(const netdev_event*event){
 	if(event->type==NETDEV_EVENT_ADD||event->type==NETDEV_EVENT_REMOVE){
@@ -108,6 +122,27 @@ void efi_wifi_credential_clear(efi_wifi_station*station){
 	if(station)crypto_memzero(&station->credential,sizeof(station->credential));
 }
 
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static int(*test_claimed)(efi_domain*domain);
+
+void efi_wifi_test_claimed_hook(int(*claimed)(efi_domain*domain)){
+	__atomic_store_n(&test_claimed,claimed,__ATOMIC_RELEASE);
+}
+#endif
+
+/*
+ * Every claim a Runtime gives up goes through here. The other Runtimes are
+ * kicked; this one is not. Releasing a station that was held renews every
+ * retry budget. A release from a failed start does not: a peer that keeps
+ * failing too stops at its own budget, so two failing Runtimes cannot
+ * ping-pong.
+ */
+static void release_claim(efi_domain*domain,efi_wifi_station*station,bool held){
+	(void)station_call(station->bus,station->path,"Release",NULL,NULL,0,NULL);
+	if(held)__atomic_add_fetch(&wifi_netdev_generation,1,__ATOMIC_RELEASE);
+	efi_provider_discovery_changed_except(domain);
+}
+
 static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	while(station->children){
 		container_val(child,list_first(station->children),efi_wifi_child,node);
@@ -116,7 +151,7 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		efi_wifi_child_put(domain,station->state,child);
 	}
 	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
-	if(station->bus)(void)station_call(station->bus,station->path,"Release",NULL,NULL,0,NULL);
+	if(station->bus)release_claim(domain,station,true);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
@@ -165,7 +200,7 @@ void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station){
 	mutex_unlock(&state->lock);
 }
 
-static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,uint64_t generation){
+static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,uint64_t generation,bool*foreign){
 	efi_wifi_station*station=zalloc(sizeof(*station));
 	if(!station)return ENOMEM;
 	station->state=state;
@@ -176,9 +211,18 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,
 	bool claimed=false;
 	int r=ipcbus_kconn_create(65536,&station->bus);
 	if(r)goto release;
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+	__atomic_add_fetch(&station_claims,1,__ATOMIC_RELEASE);
+#endif
 	r=station_call(station->bus,path,"Claim",NULL,NULL,0,NULL);
+	/* Another bus, such as another Runtime's station, owns it: not ours. */
+	if(r==EBUSY)*foreign=true;
 	if(r)goto release;
 	claimed=true;
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+	int(*hook)(efi_domain*)=__atomic_load_n(&test_claimed,__ATOMIC_ACQUIRE);
+	if(hook&&(r=hook(domain)))goto release;
+#endif
 	r=ipcbus_kconn_subscribe(station->bus,path,"Events",1,&station->events);
 	if(r)goto release;
 	r=prepare_protocols(domain,station);
@@ -198,7 +242,7 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,
 	mutex_unlock(&state->lock);
 	return 0;
 release:
-	if(claimed)(void)station_call(station->bus,path,"Release",NULL,NULL,0,NULL);
+	if(claimed)release_claim(domain,station,false);
 fail:
 	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
 	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
@@ -218,7 +262,7 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 	ipcbus_kconn*bus=NULL;
 	const void*data=NULL;
 	size_t length=0,reply_len=0;
-	bool found=false,station_failed=false,retry_discovery=false;
+	bool found=false,station_failed=false,retry_discovery=false,skipped=false;
 	int r;
 	mutex_lock_uninterruptible(&state->lock);
 	bool stopping=state->stopping;
@@ -252,6 +296,8 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 		state->netdev_generation=netdev_generation;
 		state->discovery_retries=0;
 	}
+	/* Out of retries for this generation: list, but claim nothing. */
+	bool spent=state->discovery_retries>=EFI_WIFI_DISCOVERY_RETRIES;
 	uint64_t generation=++state->discovery_generation;
 	if(!generation){
 		generation=state->discovery_generation=1;
@@ -282,10 +328,21 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 		}
 		mutex_unlock(&state->lock);
 		if(existing)continue;
-		int start=start_station(domain,state,parent,generation);
-		if(start&&start!=ECANCELED){
-			log_warn("wifi: station discovery %s failed: %s",parent,strerror(start));
+		if(spent){
+			skipped=true;
+			continue;
+		}
+		bool foreign=false;
+		int start=start_station(domain,state,parent,generation,&foreign);
+		/* No retry for an owned device: its release triggers discovery. */
+		if(foreign)log_debug("wifi: Runtime %llu leaves %s to its owner",(unsigned long long)domain->id,parent);
+		else if(start&&start!=ECANCELED){
+			log_warn("wifi: Runtime %llu station discovery %s failed: %s",
+				(unsigned long long)domain->id,parent,strerror(start));
 			station_failed=true;
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+			__atomic_add_fetch(&discovery_failures,1,__ATOMIC_RELEASE);
+#endif
 		}
 	}
 	for(;;){
@@ -321,10 +378,11 @@ int efi_wifi_discover(efi_domain*domain,efi_wifi_state*state){
 		state->netdev_generation=latest_netdev_generation;
 		state->discovery_retries=0;
 	}
-	if(!state->stopping&&(station_failed||(!found&&!state->stations))&&state->discovery_retries<3){
+	if(!state->stopping&&(station_failed||(!found&&!state->stations))&&
+		state->discovery_retries<EFI_WIFI_DISCOVERY_RETRIES){
 		state->discovery_retries++;
 		retry_discovery=true;
-	}else if(!state->stopping&&found&&!station_failed)state->discovery_retries=0;
+	}else if(!state->stopping&&found&&!station_failed&&!skipped)state->discovery_retries=0;
 	mutex_unlock(&state->lock);
 	r=retry_discovery?EAGAIN:0;
 out:
