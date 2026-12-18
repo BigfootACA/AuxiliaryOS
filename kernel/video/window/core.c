@@ -181,7 +181,8 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 			old_logical=win->layer_state_old_visible;
 			update=(display_layer_visibility){
 				.layer=win->layer,
-				.visible=win->visible&&win->desktop==compositor->active_desktop,
+				.visible = win->visible && !win->content_pending &&
+					   win->desktop == compositor->active_desktop,
 			};
 			old_visible=update.visible;
 			spinlock_unlock_irqrestore(&compositor->lock,flags);
@@ -1126,7 +1127,8 @@ int window_set_modal(window*win,bool modal){
 	return window_refresh_transition(win,NULL);
 }
 
-int window_set_visible(window*win,bool visible){
+static int window_set_visible_int(window *win, bool visible, bool flush)
+{
 	int r=0;
 	uintn_t flags;
 	bool need_flush=false;
@@ -1211,7 +1213,8 @@ int window_set_visible(window*win,bool visible){
 		goto update_error;
 	}
 	window_end_scene_update(transaction);
-	if(!need_flush)return 0;
+	if (!need_flush || !flush)
+		return 0;
 	/*
 	 * Force a compose of this window's mapped rect. Relying on leftover
 	 * output dirty misses hides after an earlier full-screen flush.
@@ -1241,25 +1244,39 @@ update_error:
 	return r;
 }
 
-int window_set_content_pending(window*win,bool pending){
+int window_set_visible(window *win, bool visible)
+{
+	return window_set_visible_int(win, visible, true);
+}
+
+int window_set_content_pending_flush(window *win, bool pending, bool flush)
+{
 	uintn_t flags;
-	bool visible=false,changed=false;
-	window_compositor*owner=win?win->compositor:NULL;
-	if(unlikely(!win||!owner))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&owner->lock);
-	if(unlikely(!owner->registered||!window_valid_locked(win,owner))){
-		spinlock_unlock_irqrestore(&owner->lock,flags);
+	bool visible = false, changed = false;
+	window_compositor *owner = win ? win->compositor : NULL;
+
+	if (unlikely(!win || !owner))
+		RET(EINVAL);
+	flags = spinlock_lock_irqsave(&owner->lock);
+	if (unlikely(!owner->registered || !window_valid_locked(win, owner))) {
+		spinlock_unlock_irqrestore(&owner->lock, flags);
 		RET(ENODEV);
 	}
-	if(win->content_pending!=pending){
-		win->content_pending=pending;
-		changed=true;
+	if (win->content_pending != pending) {
+		win->content_pending = pending;
+		changed = true;
 	}
-	visible=win->visible;
-	spinlock_unlock_irqrestore(&owner->lock,flags);
+	visible = win->visible;
+	spinlock_unlock_irqrestore(&owner->lock, flags);
 	/* A hidden window's layer is already off; showing it later applies the gate. */
-	if(!changed||!visible)return 0;
-	return window_set_visible(win,true);
+	if (!changed || !visible)
+		return 0;
+	return window_set_visible_int(win, true, flush);
+}
+
+int window_set_content_pending(window *win, bool pending)
+{
+	return window_set_content_pending_flush(win, pending, true);
 }
 
 int window_set_secure_input(window*win,bool secure){

@@ -157,10 +157,10 @@ static int display_refresh_output(device*dev,bool nonblocking){
 	else for(layer=display->layers;layer;layer=layer->next){
 		screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 		if(unlikely(!screen_check_locked(&layer->screen)))r=EINVAL;
-		else if(layer->screen.dirty_valid&&!layer->screen.flushing){
-			if(layer->state.visible&&display_layer_map_scanout(display,layer,&layer->screen.dirty,&mapped))
+	else if(layer->screen.dirty_valid&&!layer->screen.flushing&&layer->state.visible){
+		if(display_layer_map_scanout(display,layer,&layer->screen.dirty,&mapped))
 				r=screen_mark_dirty_locked(&display->screen,&mapped);
-			else layer->screen.dirty_valid=false,layer->screen.frame++;
+		else layer->screen.dirty_valid=false,layer->screen.frame++;
 		}
 		spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 		if(r)break;

@@ -979,7 +979,8 @@ int window_method_present(window_request*request){
 		dirty=(area){{0,0},{info.config.width,info.config.height}};
 		r=window_client_upload(client,&dirty);
 		/* Composed only now that the buffer holds the client's frame. */
-		if(!r&&client->activity)r=window_set_content_pending(client->win,false);
+		if (!r && client->activity)
+			r = window_set_content_pending_flush(client->win, false, false);
 		if(!r){
 			if(eink_reserved)r=window_compositor_commit_full(client->device->compositor);
 			else r=window_present(client->win,&dirty);
@@ -991,8 +992,11 @@ int window_method_present(window_request*request){
 		 * dirty; that is a full-scene present, not a window flip.
 		 */
 		screen*scr=window_surface_screen(client->win);
-		if(client->activity&&(r=window_set_content_pending(client->win,false))!=0)
-			goto fail_eink;
+		if (client->activity) {
+			r = window_set_content_pending_flush(client->win, false, false);
+			if (r != 0)
+				goto fail_eink;
+		}
 		if(scr&&screen_get_dirty(scr,&dirty))r=window_present(client->win,&dirty);
 		else r=window_present(client->win,NULL);
 	}

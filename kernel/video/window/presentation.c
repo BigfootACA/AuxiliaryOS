@@ -133,7 +133,16 @@ int window_present(window*win,const area*dirty){
 	unsigned retries=0;
 	int r,wait;
 	if(unlikely(!scr))RET(ENODEV);
-	(void)window_apply_pending_layer_states(win->compositor);
+	/* Ensure any pending visibility unmask finishes before this present composes. */
+	while (__atomic_load_n(&win->layer_state_pending, __ATOMIC_ACQUIRE)) {
+		(void)window_apply_pending_layer_states(win->compositor);
+		if (!__atomic_load_n(&win->layer_state_pending, __ATOMIC_ACQUIRE))
+			break;
+		wait = window_present_retry_wait(&retries);
+		if (wait != 0)
+			return wait;
+	}
+	retries = 0;
 	if(!dirty){
 		full=(area){{0,0},{scr->width,scr->height}};
 		dirty=&full;

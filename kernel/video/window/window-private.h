@@ -100,6 +100,7 @@ extern int window_begin_update(window*win,window_compositor**result);
 extern void window_end_update(window_compositor*compositor);
 extern void window_end_scene_update(window_compositor*compositor);
 extern bool window_apply_pending_layer_states(window_compositor*compositor);
+extern int window_set_content_pending_flush(window *win, bool pending, bool flush);
 extern void window_present_pending(window_compositor*compositor);
 extern int window_layer_mapped_area(window*win,area*mapped);
 /* The output's screen info at its logical size, which a rotation may swap. */

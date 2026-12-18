@@ -29,6 +29,7 @@ typedef struct display_layer_snapshot{
 	 */
 	bool owns_flushing;
 	bool dirty_valid;
+	bool visible;
 }display_layer_snapshot;
 
 typedef struct display_snapshot_hold{
@@ -1474,11 +1475,14 @@ static void display_snapshot_release(
 		bool covered;
 		flags=spinlock_lock_irqsave(&scr->lock);
 		covered=false;
-		if(committed&&composed&&snapshots[i].dirty_valid&&snapshots[i].owns_flushing&&
-			display_layer_map_area(display,snapshots[i].layer,&snapshots[i].dirty,&mapped))
-			covered=display_area_contains(composed,&mapped);
-		if(covered){
-			if(scr->generation==snapshots[i].generation)scr->dirty_valid=false;
+		if (committed && composed && snapshots[i].visible &&
+		    snapshots[i].dirty_valid && scr->dirty_valid &&
+		    scr->generation == snapshots[i].generation &&
+		    display_layer_map_area(display, snapshots[i].layer,
+					   &snapshots[i].dirty, &mapped))
+			covered = display_area_contains(composed, &mapped);
+		if (covered) {
+			scr->dirty_valid = false;
 			scr->frame++;
 		}
 		if(snapshots[i].owns_flushing)screen_set_flushing_locked(scr,false);
@@ -1548,6 +1552,7 @@ static int display_snapshot_prepare(
 			snapshot->owns_flushing=!scr->flushing;
 			snapshot->generation=scr->generation;
 			snapshot->dirty_valid=scr->dirty_valid;
+			snapshot->visible = snapshot->layer->state.visible;
 			if(scr->dirty_valid)snapshot->dirty=scr->dirty;
 			screen_set_flushing_locked(scr,true);
 			views[prepared]=(display_layer_view){
