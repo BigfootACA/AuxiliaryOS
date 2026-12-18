@@ -39,6 +39,8 @@ struct cleanup_fixture {
 static struct cleanup_fixture *retained;
 static unsigned int passed, failed;
 
+static int fixture_cleanup(struct cleanup_fixture *f);
+
 struct cleanup_lock_gate {
 	completion entered, release;
 	ktz8866_cleanup_test_point point;
