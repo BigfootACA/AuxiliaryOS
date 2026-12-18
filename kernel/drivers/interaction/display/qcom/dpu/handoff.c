@@ -3,7 +3,6 @@
 
 #define TAG "qcom-dpu"
 #include "internal.h"
-#include <platform.h>
 #include <stdlib.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/interaction/display/display-handoff.h>
@@ -225,22 +224,25 @@ static void dpu_handoff_release(display_crtc *crtc, void *prepared)
 static int dpu_handoff_commit(display_crtc *crtc, void *prepared)
 {
 	dpu_handoff *handoff = prepared;
+	qcom_dpu_pipe *pipe = handoff ? handoff->pipe : NULL;
 	device *dma_dev;
+	int r;
 
 	(void)crtc;
-	if (!handoff || !handoff->pipe->handoff_bound)
+	if (!handoff || !pipe->handoff_bound)
 		return EINVAL;
-	/* Drain already completed a normal transfer of the retained frame.
-	 * Only arm periodic refresh at irreversible commit, so rollback never
-	 * competes with automatic DMA. No CTL_START is needed in this mode. */
-	if (!handoff->pipe->video_mode) {
-		qcom_dpu *dpu = handoff->pipe->dpu;
-		uint32_t base = dpu->variant->intf[handoff->pipe->intf_id];
-
-		dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, BIT(31) | 1U);
-		mem_barrier();
+	/* A command panel gets one last frame and no autorefresh. A failure
+	 * leaves it at the frame drain sent; the handoff itself goes on. */
+	if (!pipe->video_mode) {
+		r = dpu_handoff_last_frame(pipe);
+		if (r)
+			dev_warn(pipe->dpu->dev, "INTF_%u handoff: last command frame failed: %s",
+				 pipe->intf_id, strerror(r));
+		else
+			dev_dbg(pipe->dpu->dev, "INTF_%u handoff: autorefresh off, last frame sent",
+				pipe->intf_id);
 	}
-	dma_dev = dpu_dma_device(handoff->pipe->dpu);
+	dma_dev = dpu_dma_device(pipe->dpu);
 	if (dma_dev)
 		__atomic_store_n(&dma_dev->dma_handoff_retained, true, __ATOMIC_RELEASE);
 	return 0;

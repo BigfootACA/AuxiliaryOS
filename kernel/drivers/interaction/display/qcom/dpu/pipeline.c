@@ -1716,6 +1716,47 @@ static void dpu_handoff_restore_refresh(qcom_dpu_pipe *pipe, uint32_t value)
 	mem_barrier();
 }
 
+/*
+ * The next OS's command path expects an idle MDP, so a command handoff
+ * leaves no autorefresh running. As Linux does when it takes over a
+ * firmware autorefresh: detach TE, clear the enable but keep the frame
+ * count, let the transfer in flight end by its line count, attach TE again.
+ * Then, as SDE before a kick, wait until the whole autorefresh status word
+ * reads zero (_sde_encoder_phys_wait_for_vsync_on_autorefresh_busy()), and
+ * send the retained frame once. TE stays configured; nothing runs, and the
+ * panel shows that frame from its own memory until a driver kicks.
+ */
+int dpu_handoff_last_frame(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t base, armed;
+	uint64_t deadline;
+	uintn_t flags;
+	int r;
+
+	if (pipe->video_mode)
+		return 0;
+	/* A transfer that never ends leaves autorefresh as it was. */
+	r = dpu_handoff_stop_refresh(pipe, &armed);
+	if (r)
+		return r;
+	base = dpu->variant->intf[pipe->intf_id];
+	deadline = timer_read_milliseconds() + DPU_REFRESH_STOP_MS;
+	while (dpu_read(dpu, base + INTF_TE_AUTOREFRESH_STATUS)) {
+		if (timer_read_milliseconds() >= deadline)
+			return ETIMEDOUT;
+		task_msleep(1);
+	}
+	r = dpu_handoff_latch(pipe, 0, 0);
+	if (r == ETIMEDOUT) {
+		/* Nothing waits for it after commit: a late done must not retire it. */
+		flags = spinlock_lock_irqsave(&dpu->irq_lock);
+		pipe->frame_pending = false;
+		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	}
+	return r;
+}
+
 /* Scans a full-screen BGRA framebuffer at a DMA address equal to its PA. */
 int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 		     qcom_dpu_handoff_saved *saved)

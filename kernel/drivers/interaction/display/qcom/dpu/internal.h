@@ -209,6 +209,8 @@ struct qcom_mdss_bus;
 #define INTF_TE_RDPTR               0x2a4U
 #define INTF_TE_LINE_COUNT          0x2b0U
 #define INTF_TE_AUTOREFRESH         0x2b4U
+/* SDE INTF_TEAR_AUTOREFRESH_STATUS: nonzero while autorefresh is busy. */
+#define INTF_TE_AUTOREFRESH_STATUS  0x2c0U
 #define INTF_CFG_ACTIVE_H_EN        BIT(29)
 #define INTF_CFG_ACTIVE_V_EN        BIT(30)
 #define INTF_CFG2_DATABUS_WIDEN     BIT(0)
@@ -395,6 +397,7 @@ extern bool dpu_handoff_can_refresh(const qcom_dpu_pipe *pipe);
 extern int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 			    qcom_dpu_handoff_saved *saved);
 extern int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved);
+extern int dpu_handoff_last_frame(qcom_dpu_pipe *pipe);
 extern uint32_t dpu_read(qcom_dpu*dpu,unsigned reg);
 extern void dpu_write(qcom_dpu*dpu,unsigned reg,uint32_t value);
 extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t value);

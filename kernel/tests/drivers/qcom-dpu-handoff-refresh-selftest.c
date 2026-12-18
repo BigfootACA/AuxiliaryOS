@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /*
  * A command-mode handoff stops firmware TE autorefresh around its rebinding,
- * and every handoff leaves no display interrupt enabled or latched.
+ * commits with autorefresh off and one last frame, and every handoff leaves
+ * no display interrupt enabled or latched.
  */
 #define TAG "qcom-dpu-refresh-test"
 #include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
@@ -17,6 +18,9 @@
 #define REFRESH_LINE_COUNT  0x2b0U
 #define REFRESH_FIRMWARE    (BIT(31) | 5U)
 #define REFRESH_SOURCE      0x5a5a0000U
+/* Autorefresh status word: SDE reads any nonzero value as busy. Not bit 0 here. */
+#define REFRESH_STATUS      0x2c0U
+#define REFRESH_BUSY        BIT(4)
 
 /* SM8750 interrupt registers as Linux DPU names them, relative to the MDP. */
 static const struct {
@@ -54,8 +58,13 @@ struct refresh_fixture {
 	bool stop_worker;
 	/* the transfer the firmware started never finishes */
 	bool stuck;
+	/* autorefresh status: busy for this many polls once it is off, or forever */
+	unsigned int busy_polls;
+	bool busy_stuck;
+	/* kicks start, but their PP done never comes */
+	bool drop_done;
 	/* what the hardware model saw, in order */
-	unsigned int kicks, kicks_refreshing, stops, stops_rebound, stops_attached;
+	unsigned int kicks, kicks_refreshing, kicks_busy, stops, stops_rebound, stops_attached;
 	unsigned int first_stop, first_kick, events;
 };
 
@@ -108,6 +117,7 @@ static int refresh_worker(void *arg)
 		"stop_worker=0 frame_pending=%u", (unsigned int)pipe->frame_pending) {
 		uint32_t line = reg(f, REFRESH_INTF + REFRESH_LINE_COUNT);
 		uint32_t refresh = reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH);
+		uint32_t busy = reg(f, REFRESH_INTF + REFRESH_STATUS);
 
 		if (line && !(refresh & BIT(31))) {
 			/* autorefresh is off: the started transfer may now complete */
@@ -130,16 +140,25 @@ static int refresh_worker(void *arg)
 					f->first_kick = ++f->events;
 				if (refresh & BIT(31))
 					f->kicks_refreshing++;
+				if (busy || (line && line < mode.vdisplay))
+					f->kicks_busy++;
 			}
 			dpu_block_write(dpu, ctl, CTL_FLUSH, 0);
 			dpu_block_write(dpu, ctl, CTL_START, 0);
 			/* PP done for a command pipe, vsync for a video one */
-			if (bank) {
+			if (bank && !__atomic_load_n(&f->drop_done, __ATOMIC_ACQUIRE)) {
 				dpu_write(dpu, bank->status, BIT(frame.bit));
 				(void)dpu_irq_handler(0, dpu);
 				/* RAM does not clear the status on write. */
 				dpu_write(dpu, bank->status, 0);
 			}
+		}
+		/* the transfer autorefresh started ends a few polls after it is off */
+		if (busy && !(refresh & BIT(31)) && !__atomic_load_n(&f->busy_stuck, __ATOMIC_ACQUIRE)) {
+			if (f->busy_polls)
+				f->busy_polls--;
+			else
+				dpu_block_write(dpu, REFRESH_INTF, REFRESH_STATUS, 0);
 		}
 		task_msleep(1);
 	}
@@ -183,7 +202,8 @@ static void firmware_refresh(struct refresh_fixture *f)
 	dpu_block_write(dpu, REFRESH_INTF, INTF_TE_AUTOREFRESH, REFRESH_FIRMWARE);
 	dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, mode.vdisplay / 2U);
 	dpu_block_write(dpu, dpu->variant->sspp[REFRESH_PIPE], SSPP_SRC0_ADDR, REFRESH_SOURCE);
-	f->kicks = f->kicks_refreshing = f->stops = f->stops_rebound = f->stops_attached = 0;
+	f->kicks = f->kicks_refreshing = f->kicks_busy = 0;
+	f->stops = f->stops_rebound = f->stops_attached = 0;
 	f->first_stop = f->first_kick = f->events = 0;
 }
 
@@ -356,6 +376,93 @@ static void legacy_irq_case(const qcom_dpu_variant *variant)
 	free(registers);
 	free(dpu);
 }
+/*
+ * Autorefresh still runs a transfer when commit starts. As Linux: TE detached,
+ * enable cleared with the frame count kept, the line count waited out, TE
+ * attached again; then the status word reads zero and the frame goes once.
+ */
+static int commit_case(struct refresh_fixture *f, void *prepared)
+{
+	qcom_dpu *dpu = &f->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[REFRESH_PIPE];
+	uint64_t frames = pipe->frame_events;
+	int r;
+
+	dpu_block_write(dpu, REFRESH_INTF, INTF_TE_AUTOREFRESH, BIT(31) | 1U);
+	f->busy_polls = 3;
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_STATUS, REFRESH_BUSY);
+	f->kicks = f->kicks_refreshing = f->kicks_busy = 0;
+	f->stops = f->stops_rebound = f->stops_attached = 0;
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_LINE_COUNT, mode.vdisplay / 2U);
+	r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
+	check(!r && reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) == 1U,
+	      "commit clears the autorefresh enable and keeps its frame count");
+	check(!r && f->stops == 1 && !f->stops_attached &&
+	      (reg(f, REFRESH_INTF + INTF_TE_SYNC_CONFIG) & PP_VSYNC_EXTERNAL_TE),
+	      "commit detaches the external TE until the transfer ends, then attaches it");
+	check(!r && !f->kicks_busy && !f->kicks_refreshing && !reg(f, REFRESH_INTF + REFRESH_STATUS),
+	      "commit waits for the line count and the whole status word before its last kick");
+	check(!r && f->kicks == 1 && !pipe->frame_pending && pipe->frame_events > frames,
+	      "commit sends exactly one last frame and waits until it is done");
+	check(!r && (reg(f, REFRESH_INTF + INTF_TE_ENABLE) & 1U),
+	      "commit leaves the interface TE configured");
+	return r;
+}
+
+static int drained(struct refresh_fixture *f, mm_pinned_region *memory, void **prepared)
+{
+	qcom_dpu_pipe *pipe = &f->dpu.pipes[REFRESH_PIPE];
+	int r = prepare(f, memory, prepared);
+
+	if (!r)
+		r = dpu_crtc_handoff_ops.drain(&pipe->crtc, *prepared);
+	if (r) {
+		finish(f, *prepared);
+		*prepared = NULL;
+	}
+	return r;
+}
+
+/* A status that never clears: no kick over it; the handoff still commits. */
+static int stuck_commit_case(struct refresh_fixture *f, mm_pinned_region *memory)
+{
+	qcom_dpu *dpu = &f->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[REFRESH_PIPE];
+	void *prepared = NULL;
+	int r, last;
+
+	r = drained(f, memory, &prepared);
+	if (r)
+		return r;
+	__atomic_store_n(&f->busy_stuck, true, __ATOMIC_RELEASE);
+	dpu_block_write(dpu, REFRESH_INTF, INTF_TE_AUTOREFRESH, BIT(31) | 1U);
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_STATUS, REFRESH_BUSY);
+	f->kicks = 0;
+	last = dpu_handoff_last_frame(pipe);
+	r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
+	check(last == ETIMEDOUT && !r && !f->kicks &&
+	      !(reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) & BIT(31)),
+	      "a busy status that never clears is reported, never kicked over, and still commits");
+	dpu_block_write(dpu, REFRESH_INTF, REFRESH_STATUS, 0);
+	__atomic_store_n(&f->busy_stuck, false, __ATOMIC_RELEASE);
+	finish(f, prepared);
+	if (r)
+		return r;
+
+	/* the last kick starts but never completes */
+	r = drained(f, memory, &prepared);
+	if (r)
+		return r;
+	__atomic_store_n(&f->drop_done, true, __ATOMIC_RELEASE);
+	f->kicks = 0;
+	last = dpu_handoff_last_frame(pipe);
+	check(last == ETIMEDOUT && f->kicks == 1 && !pipe->frame_pending,
+	      "a last frame that never completes is reported and not left pending");
+	__atomic_store_n(&f->drop_done, false, __ATOMIC_RELEASE);
+	finish(f, prepared);
+	return 0;
+}
+
 /* A video pipe hands over exactly as before: commit writes no register. */
 static int video_case(struct refresh_fixture *f, mm_pinned_region *memory)
 {
@@ -378,11 +485,20 @@ static int video_case(struct refresh_fixture *f, mm_pinned_region *memory)
 	check(!r && pipe->handoff_bound && source_address(f) == (uint32_t)mm_pinned_phys(memory),
 	      "drain rebinds the video source to the retained frame");
 	if (!r) {
+		uint32_t ctl = dpu->variant->ctl[REFRESH_PIPE];
+		uint64_t events = pipe->frame_events;
+
+		/* A frame push rewrites these write-only triggers: poison them. */
+		dpu_block_write(dpu, ctl, CTL_INTF_FLUSH, 0);
+		dpu_block_write(dpu, ctl, CTL_DSC_FLUSH, 0);
+		for (unsigned int i = 0; i < ARRAY_SIZE(irq_blocks); i++)
+			dpu_write(dpu, irq_blocks[i].clear, 0);
 		memcpy(before, f->registers, size);
 		f->kicks = 0;
 		r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
-		check(!r && !memcmp(before, f->registers, size) && !f->kicks,
-		      "a video handoff commit writes no DPU register");
+		check(!r && !memcmp(before, f->registers, size) && !f->kicks &&
+		      pipe->frame_events == events,
+		      "a video handoff commit writes no DPU register and pushes no frame");
 	}
 	if (!r)
 		irq_quiesce_case(f, "video");
@@ -432,9 +548,7 @@ static int refresh_cases(struct refresh_fixture *f)
 	      (reg(f, REFRESH_INTF + INTF_TE_SYNC_CONFIG) & PP_VSYNC_EXTERNAL_TE),
 	      "autorefresh stays off until commit and the external TE is attached again");
 	if (!r)
-		r = dpu_crtc_handoff_ops.commit(&pipe->crtc, prepared);
-	check(!r && reg(f, REFRESH_INTF + INTF_TE_AUTOREFRESH) == (BIT(31) | 1U),
-	      "commit arms autorefresh on the retained frame");
+		r = commit_case(f, prepared);
 	if (!r)
 		irq_quiesce_case(f, "command");
 	finish(f, prepared);
@@ -459,6 +573,8 @@ static int refresh_cases(struct refresh_fixture *f)
 	      "rollback restores the saved source before the autorefresh snapshot");
 	finish(f, prepared);
 	prepared = NULL;
+	if (!r)
+		r = stuck_commit_case(f, memory);
 	if (r)
 		goto stop;
 
