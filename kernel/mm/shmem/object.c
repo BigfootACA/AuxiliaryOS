@@ -683,6 +683,76 @@ static void shmem_kmapping_drop(shmem_kmapping*m,size_t held){
 	free(m);
 }
 
+/* Pre-populate fresh large shmem objects with contiguous blocks for IOMMU L2 mappings. */
+static void shmem_populate_contig(shmem_object*object,size_t count){
+	if(!object||object->uncached||object->mempolicy||count<16U)return;
+#ifdef CONFIG_MM_SELFTEST
+	if(__atomic_load_n(&shmem_test_fail_page,__ATOMIC_ACQUIRE))return;
+#endif
+	spinlock_lock(&object->lock);
+	if(object->page_slots||count*PAGE_SIZE>round_up(object->size,PAGE_SIZE)){
+		spinlock_unlock(&object->lock);
+		return;
+	}
+	if(shmem_ensure_slots(object,count-1U)!=0){
+		spinlock_unlock(&object->lock);
+		return;
+	}
+	spinlock_unlock(&object->lock);
+	for(size_t i=0;i<count;){
+		size_t rem=count-i,block,charged=0;
+		unsigned max_order=MIN(9U,(unsigned)(MAX_ORDER-1U));
+		unsigned order=0;
+		page*p=NULL;
+		bool can_install=false;
+		while(order<max_order&&(UL(1)<<(order+1U))<=rem)order++;
+		while(order>0){
+			p=alloc_pages_flags(order,0);
+			if(p)break;
+			order--;
+		}
+		if(!p)break;
+		block=UL(1)<<order;
+		page_split(p,order);
+		memzero(page_to_virt(p),block*PAGE_SIZE);
+		for(;charged<block;charged++)
+			if(unlikely(cgroup_memory_charge_page(&p[charged],CGROUP_MEMORY_FILE)))break;
+		if(unlikely(charged<block)){
+			for(size_t k=0;k<block;k++)free_page(&p[k]);
+			break;
+		}
+		spinlock_lock(&object->lock);
+		if(i+block<=object->page_slots&&
+			(i+block)*PAGE_SIZE<=round_up(object->size,PAGE_SIZE)){
+			can_install=true;
+			for(size_t k=0;k<block;k++)
+				if(object->pages[i+k]||mm_file_cache_peek(object,i+k,NULL)){
+					can_install=false;
+					break;
+				}
+		}
+		if(can_install){
+			spinlock_lock(&object->refs_lock);
+			object->refs+=block;
+			object->charge_refs+=block;
+			spinlock_unlock(&object->refs_lock);
+			for(size_t k=0;k<block;k++){
+				cgroup_memory_set_file_reclaim_ref_active(
+					&p[k],shmem_drop_page,object,shmem_object_reclaim_get,
+					shmem_object_reclaim_put,shmem_object_reclaim_active_put
+				);
+				object->pages[i+k]=&p[k];
+			}
+		}
+		spinlock_unlock(&object->lock);
+		if(!can_install){
+			for(size_t k=0;k<block;k++)free_page(&p[k]);
+			break;
+		}
+		i+=block;
+	}
+}
+
 int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping**out,void**addr){
 	shmem_object*object=shmem_file_object(fo);
 	memory_map_flags flags={.num=writable?MEM_FLAG_RW:MEM_FLAG_RO};
@@ -697,6 +767,7 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	if(unlikely((uint64_t)size>SHMEM_SIZE_MAX-offset||size>SIZE_MAX-map_offset))RET(EINVAL);
 	first=map_offset/PAGE_SIZE;
 	n=((map_offset%PAGE_SIZE+size-1U)/PAGE_SIZE)+1U;
+	if(!first)shmem_populate_contig(object,n);
 	if(unlikely(!(m=malloc(sizeof(*m)+n*sizeof(page*)))))RET(ENOMEM);
 	m->npages=n;
 	file_ref(fo);
@@ -804,15 +875,30 @@ int shmem_file_create_uncached(const char*name,size_t size,file_flag flags,file*
 	if(!(object->pages=calloc(count,sizeof(*object->pages)))||
 		!(ranges=calloc(count,sizeof(*ranges)))){error=ENOMEM;goto fail;}
 	object->page_slots=count;
-	for(size_t i=0;i<count;i++){
-		page*p=alloc_pages_flags(0,0);
+	size_t range_count=0;
+	for(size_t i=0;i<count;){
+		size_t rem=count-i,block;
+		unsigned max_order=MIN(9U,(unsigned)(MAX_ORDER-1U));
+		unsigned order=0;
+		page*p=NULL;
+		/* Prefer contiguous blocks up to 2 MiB for IOMMU L2 mappings. */
+		while(order<max_order&&(UL(1)<<(order+1U))<=rem)order++;
+		for(;;){
+			p=alloc_pages_flags(order,0);
+			if(p||!order)break;
+			order--;
+		}
 		if(!p){error=ENOMEM;goto fail;}
-		object->pages[i]=p;
-		ranges[i]=(cache_range){.addr=page_to_virt(p),.len=PAGE_SIZE};
-		memzero(ranges[i].addr,PAGE_SIZE);
+		block=UL(1)<<order;
+		if(order)page_split(p,order);
+		for(size_t k=0;k<block;k++)object->pages[i+k]=&p[k];
+		ranges[range_count]=(cache_range){.addr=page_to_virt(p),.len=block*PAGE_SIZE};
+		memzero(ranges[range_count].addr,ranges[range_count].len);
+		range_count++;
+		i+=block;
 	}
 	/* Retire the allocator's cached alias before exposing uncached aliases. */
-	cache_wb_inv_ranges(ranges,count);
+	cache_wb_inv_ranges(ranges,range_count);
 	for(size_t i=0;i<count;i++)object->pages[i]->flags|=PAGE_FLAG_UNCACHED;
 	memory_map_flags mapping={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
 	if(!(object->uncached=vmap_pages(object->pages,count,mapping))){error=errno?:ENOMEM;goto fail;}

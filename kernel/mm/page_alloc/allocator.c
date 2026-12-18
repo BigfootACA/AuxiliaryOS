@@ -502,6 +502,31 @@ page*alloc_pages(unsigned order){
 	return alloc_pages_flags(order,MM_ALLOC_DEFAULT);
 }
 
+void page_split(page*p,unsigned order){
+	size_t count;
+	uint32_t keep;
+	uintn_t flags;
+	if(unlikely(!p||!order||order>=MAX_ORDER))return;
+	count=UL(1)<<order;
+	flags=spinlock_lock_irqsave(&page_lock);
+	if(WARN_ON((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE|PAGE_FLAG_SLAB))||
+		!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)){
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		return;
+	}
+	keep=p->flags&PAGE_FLAG_UNCACHED;
+	mm_inventory_write_begin();
+	spinlock_lock(&refcount_lock);
+	for(size_t i=0;i<count;i++){
+		p[i].flags=PAGE_FLAG_HEAD|keep;
+		p[i].refcount=1;
+		p[i].order=0;
+	}
+	spinlock_unlock(&refcount_lock);
+	mm_inventory_write_end();
+	spinlock_unlock_irqrestore(&page_lock,flags);
+}
+
 void free_pages(page*p,unsigned order){
 	bool bad=false;
 	size_t before=0,after=0;

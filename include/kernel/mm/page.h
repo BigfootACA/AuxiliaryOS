@@ -209,6 +209,9 @@ extern page*alloc_pages_policy_node(
 // kernel/mm/page_alloc.c: release a block obtained from alloc_pages
 extern void free_pages(page*p,unsigned order);
 
+// kernel/mm/page_alloc.c: split a higher-order block into independent order-0 pages
+extern void page_split(page*p,unsigned order);
+
 /*
  * kernel/mm/page_alloc.c: reference counting for shared pages.
  *
