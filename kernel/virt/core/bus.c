@@ -1301,17 +1301,11 @@ static int virt_bus_provider_unavailable(int error){
 }
 
 static int virt_bus_provider_lost_error(int error){
-	bool remove_namespace;
 	if(error==EPERM)error=ENOTSUP;
 	mutex_lock(&virt_bus_lock);
 	virt_bus_provider_lost=true;
-	remove_namespace=!virt_bus_vms&&
-		!__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE);
 	mutex_unlock(&virt_bus_lock);
-	if(remove_namespace){
-		int cleanup=virt_bus_unprepare();
-		if(cleanup&&cleanup!=EBUSY&&cleanup!=EAGAIN)return cleanup;
-	}
+	/* Create cannot revoke its active method; the next lookup re-probes and retires it. */
 	return error;
 }
 
