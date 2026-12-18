@@ -378,3 +378,36 @@ uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable*table,uint64_t iova){
 	arm_lpae_put(table);
 	return phys;
 }
+
+int arm_lpae_mapping_matches(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	arm_lpae_page*leaf;
+	uint64_t at,base,block,expected;
+	unsigned index,level;
+	int r=0;
+	/* The same arguments arm_lpae_map would refuse never match. */
+	if(!table||!size||((iova|paddr|size)&(ARM_LPAE_PAGE_SIZE-1U)))return EINVAL;
+	if(!(prot&(IOMMU_READ|IOMMU_WRITE)))return EINVAL;
+	if(iova>UINT64_MAX-(size-1U)||paddr>UINT64_MAX-(size-1U))return ERANGE;
+	if(!arm_lpae_address_valid(table,iova+size-1U,paddr+size-1U))return ERANGE;
+	if(!arm_lpae_get(table))return EINVAL;
+	spinlock_lock(&table->lock);
+	for(at=iova;at-iova<size;at=base+block){
+		if(!table->root){
+			r=ENOENT;
+			break;
+		}
+		r=arm_lpae_lookup(table,at,&leaf,&index,&level);
+		if(r)break;
+		block=arm_lpae_size(level);
+		base=at&~(block-1U);
+		expected=arm_lpae_pte(table,paddr+(base-iova),prot,level);
+		if(leaf->entries[index]!=expected){
+			r=EEXIST;
+			break;
+		}
+		if(base>UINT64_MAX-block)break;
+	}
+	spinlock_unlock(&table->lock);
+	arm_lpae_put(table);
+	return r;
+}

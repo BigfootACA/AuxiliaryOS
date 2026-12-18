@@ -101,6 +101,23 @@ static int arm_smmu_pgtable_selftest(void)
 			r = EIO;
 			goto destroy;
 		}
+		/* An exact mapping matches; another target, other attributes or a hole do not. */
+		if(
+			arm_lpae_mapping_matches(&table,iova,rw_phys,page_size,
+				IOMMU_READ|IOMMU_WRITE|IOMMU_CACHE|IOMMU_NOEXEC)||
+			arm_lpae_mapping_matches(&table,iova+page_size,ro_phys,page_size,IOMMU_READ|IOMMU_NOEXEC)||
+			arm_lpae_mapping_matches(&table,iova,ro_phys,page_size,
+				IOMMU_READ|IOMMU_WRITE|IOMMU_CACHE|IOMMU_NOEXEC)!=EEXIST||
+			arm_lpae_mapping_matches(&table,iova,rw_phys,page_size,IOMMU_READ)!=EEXIST||
+			arm_lpae_mapping_matches(&table,iova+page_size,ro_phys,page_size,IOMMU_READ)!=EEXIST||
+			arm_lpae_mapping_matches(&table,iova+4*page_size,rw_phys,page_size,IOMMU_READ)!=ENOENT||
+			arm_lpae_mapping_matches(&table,iova+3*page_size,ro_phys,2*page_size,
+				IOMMU_READ|IOMMU_WRITE|IOMMU_MMIO)!=ENOENT||
+			arm_lpae_mapping_matches(&table,iova+1,rw_phys,page_size,IOMMU_READ)!=EINVAL
+		){
+			r = EIO;
+			goto destroy;
+		}
 		if(
 			arm_lpae_unmap(&table,iova,4*page_size)!=4*page_size||
 			arm_lpae_iova_to_phys(&table,iova)!=UINT64_MAX||
@@ -135,6 +152,16 @@ static __attribute__((noinline)) int arm_smmu_block_selftest(void)
 	if ((table.root->entries[1] & 3) != ARM_LPAE_VALID ||
 	    arm_lpae_iova_to_phys(&table, large + 12345) != 2 * large + 12345 ||
 	    arm_lpae_iova_to_phys(&table, block + 12345) != 0x20000000 + 12345 ||
+	    /* Level 1 and level 2 blocks match whole or from their middle. */
+	    arm_lpae_mapping_matches(&table, large, 2 * large, large, prot) ||
+	    arm_lpae_mapping_matches(&table, large + block, 2 * large + block, block, prot) ||
+	    arm_lpae_mapping_matches(&table, block + PAGE_SIZE, 0x20000000 + PAGE_SIZE,
+				     block - PAGE_SIZE, prot) ||
+	    arm_lpae_mapping_matches(&table, large, 2 * large + PAGE_SIZE, PAGE_SIZE,
+				     prot) != EEXIST ||
+	    arm_lpae_mapping_matches(&table, block, 0x20000000, block,
+				     IOMMU_READ | IOMMU_NOEXEC) != EEXIST ||
+	    arm_lpae_mapping_matches(&table, block, 0x20000000, 2 * block, prot) != ENOENT ||
 	    arm_lpae_unmap(&table, block + PAGE_SIZE, PAGE_SIZE) ||
 	    arm_lpae_iova_to_phys(&table, block + PAGE_SIZE) != 0x20000000 + PAGE_SIZE ||
 	    arm_lpae_map(&table, block - PAGE_SIZE, 0x11ff000, 2 * PAGE_SIZE, prot) != EEXIST ||
@@ -150,6 +177,10 @@ static __attribute__((noinline)) int arm_smmu_block_selftest(void)
 	if (arm_lpae_unmap(&table, 2 * block, PAGE_SIZE) != PAGE_SIZE ||
 	    arm_lpae_map(&table, 0, 0x10000000, 3 * block, prot) ||
 	    arm_lpae_iova_to_phys(&table, 2 * block + 123) != 0x10000000 + 2 * block + 123 ||
+	    /* From the middle of one block across the next into a third. */
+	    arm_lpae_mapping_matches(&table, block / 2, 0x10000000 + block / 2, 2 * block, prot) ||
+	    arm_lpae_mapping_matches(&table, block / 2, 0x10000000 + block / 2, 3 * block, prot) !=
+		    ENOENT ||
 	    arm_lpae_unmap(&table, 0, 3 * block) != 3 * block ||
 	    arm_lpae_map(&table, 0, 0x10000000, block, prot | IOMMU_PAGE_ONLY) ||
 	    arm_lpae_unmap(&table, 0, PAGE_SIZE) != PAGE_SIZE ||
@@ -212,6 +243,13 @@ static __attribute__((noinline)) int arm_smmu_lifecycle_selftest(void)
 	errno = EDOM;
 	if (arm_lpae_map(&table, iova + 1, 0x10000000, page, prot) != EINVAL ||
 	    arm_lpae_map(&table, UINT64_C(1) << 32, 0x10000000, page, prot) != ERANGE ||
+	    /* What map refuses never matches: permissions, overflow, IOVA and PA width. */
+	    arm_lpae_mapping_matches(&table, iova, 0x10000000, page, 0) != EINVAL ||
+	    arm_lpae_mapping_matches(&table, iova, 0x10000000, page, IOMMU_NOEXEC) != EINVAL ||
+	    arm_lpae_mapping_matches(&table, iova, UINT64_MAX & ~(page - 1), 2 * page, prot) !=
+		    ERANGE ||
+	    arm_lpae_mapping_matches(&table, UINT64_C(1) << 32, 0x10000000, page, prot) != ERANGE ||
+	    arm_lpae_mapping_matches(&table, iova, UINT64_C(1) << 48, page, prot) != ERANGE ||
 	    errno != EDOM || table.lifecycle) {
 		r = EIO;
 		goto destroy;

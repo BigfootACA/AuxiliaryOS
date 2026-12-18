@@ -71,5 +71,12 @@ extern int arm_lpae_map(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,siz
 /* The returned prefix ends before an absent mapping or a partial block. */
 extern size_t arm_lpae_unmap(arm_lpae_pgtable *table,uint64_t iova,size_t size);
 extern uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable *table,uint64_t iova);
+/*
+ * 0 when every page of [iova, iova + size) translates to paddr at the same
+ * offset with exactly the entry a map with prot writes; ENOENT when a page
+ * is unmapped, EEXIST when one translates elsewhere or with other attributes;
+ * EINVAL or ERANGE for arguments arm_lpae_map would refuse.
+ */
+extern int arm_lpae_mapping_matches(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
 
 #endif

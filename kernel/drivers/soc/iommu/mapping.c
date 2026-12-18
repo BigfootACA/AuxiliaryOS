@@ -266,6 +266,26 @@ uint64_t iommu_iova_to_phys_device(device*consumer,uint64_t iova){
 	return phys;
 }
 
+int iommu_mapping_matches_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	iommu_attachment**attachments;
+	iommu_attachment*attachment;
+	size_t count=0;
+	int error;
+	if(!consumer||!size||(iova|paddr|size)%PAGE_SIZE||!(prot&(IOMMU_READ|IOMMU_WRITE)))return EINVAL;
+	if(iova>UINT64_MAX-(size-1U)||paddr>UINT64_MAX-(size-1U))return ERANGE;
+	if((error=iommu_attachment_snapshot_get(consumer,&attachments,&count)))return error;
+	if(count!=1U){
+		iommu_attachment_snapshot_put(attachments,count);
+		return ENOTSUP;
+	}
+	attachment=attachments[0];
+	if(!mapping_valid(attachment->domain,iova,size))error=ERANGE;
+	else if(attachment->domain->dma_direct||!attachment->provider->ops->mapping_matches)error=ENOTSUP;
+	else error=attachment->provider->ops->mapping_matches(attachment->domain,iova,paddr,size,prot);
+	iommu_attachment_snapshot_put(attachments,count);
+	return error;
+}
+
 int iommu_device_context_bank(device*consumer,unsigned*bank){
 	iommu_attachment**attachments;
 	size_t count=0;

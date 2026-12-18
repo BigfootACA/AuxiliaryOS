@@ -338,6 +338,16 @@ static uint64_t qcom_iommu_iova_to_phys(iommu_domain*core,uint64_t iova){
 	return physical;
 }
 
+static int qcom_iommu_mapping_matches(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	qcom_iommu_domain*domain=core?core->private:NULL;
+	int r;
+	if(!domain||!domain->hw||!domain->table_ready)return ENOENT;
+	if((r=qcom_iommu_lock(domain->hw)))return r;
+	r=arm_lpae_mapping_matches(&domain->table,iova,paddr,size,prot);
+	mutex_unlock(&domain->hw->lock);
+	return r;
+}
+
 static void qcom_iommu_flush_all(iommu_domain*core){
 	qcom_iommu_domain*domain=core?core->private:NULL;
 	int r;
@@ -355,5 +365,6 @@ const iommu_ops qcom_iommu_ops={
 	.map=qcom_iommu_map,
 	.unmap=qcom_iommu_unmap,
 	.iova_to_phys=qcom_iommu_iova_to_phys,
+	.mapping_matches=qcom_iommu_mapping_matches,
 	.flush_all=qcom_iommu_flush_all,
 };

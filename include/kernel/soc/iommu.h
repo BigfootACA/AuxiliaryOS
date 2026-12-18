@@ -60,6 +60,8 @@ struct iommu_ops{
 	);
 	size_t(*unmap)(iommu_domain*domain,uint64_t iova,size_t size);
 	uint64_t(*iova_to_phys)(iommu_domain*domain,uint64_t iova);
+	/* Optional: 0 when the range is mapped to paddr exactly as map(prot) would. */
+	int(*mapping_matches)(iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
 	void(*flush_all)(iommu_domain*domain);
 	/* Hardware only: the consumer's streams as firmware left them. */
 	int(*handoff_release)(iommu_domain*domain,device*consumer);
@@ -108,6 +110,13 @@ extern int iommu_firmware_translates(device*consumer,bool*translates);
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);
 extern bool iommu_device_dma_direct(device*consumer);
+/*
+ * 0 when the consumer's domain maps [iova, iova + size) to paddr with exactly
+ * the attributes prot gives; ENOENT for an unmapped page, EEXIST for another
+ * translation or other attributes, ENOTSUP when this cannot be confirmed,
+ * EINVAL or ERANGE for arguments iommu_map_device would refuse.
+ */
+extern int iommu_mapping_matches_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
 /* MSI pages remain mapped until the domain's last consumer detaches. */
 extern int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address);
 extern int iommu_map_device(

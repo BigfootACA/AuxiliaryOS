@@ -350,6 +350,13 @@ static uint64_t smmu_iova_to_phys(iommu_domain*core,uint64_t iova){
 	return UINT64_MAX;
 }
 
+static int smmu_mapping_matches(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	if(!domain)return EINVAL;
+	if(domain->core.dma_direct)return ENOTSUP;
+	return arm_lpae_mapping_matches(&domain->table,iova,paddr,size,prot);
+}
+
 static int smmu_get_resv_regions(device*consumer,iommu_resv_region**regions,size_t*count){
 	fdt tree;
 	of_node region;
@@ -492,6 +499,7 @@ const iommu_ops smmu_ops={
 	.map=smmu_map,
 	.unmap=smmu_unmap,
 	.iova_to_phys=smmu_iova_to_phys,
+	.mapping_matches=smmu_mapping_matches,
 	.flush_all=smmu_flush_all,
 	.get_resv_regions=smmu_get_resv_regions,
 	.context_bank=smmu_context_bank,
