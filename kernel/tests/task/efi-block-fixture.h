@@ -7,6 +7,8 @@
 #include<kernel/firmware/efi-domain.h>
 #include"../../../utils/efi-fixtures/block-contract.h"
 
+#define EFI_FIXTURE_DISK_BLOCKS 256U
+
 typedef enum efi_block_fixture_backend_slot{
 	EFI_BLOCK_FIXTURE_512,
 	EFI_BLOCK_FIXTURE_4096,
@@ -33,11 +35,14 @@ typedef struct efi_block_fixture_backend{
 	spinlock lock;
 	wait_queue gate_wait;
 	efi_block_fixture_counters counters;
+	unsigned sector_reads[EFI_FIXTURE_DISK_BLOCKS];
 	bio_op delay_op;
+	sector_t gate_sector;
 	bool gate_armed;
 	bool gate_entered;
 	bool gate_waiting;
 	bool gate_released;
+	bool gate_sector_valid;
 	bool notify_on_reset;
 	sector_t failure_sector;
 	bool fail_read;
@@ -61,8 +66,14 @@ extern efi_status efi_block_fixture_markers_remove(efi_block_fixture*fixture,efi
 /* Remove markers and drain provider requests before destroying the backing disks. */
 extern int efi_block_fixture_destroy(efi_block_fixture*fixture);
 extern int efi_block_fixture_gate_arm(efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation);
+extern int efi_block_fixture_gate_arm_sector(
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,sector_t sector
+);
 extern bool efi_block_fixture_gate_entered(efi_block_fixture*fixture,block_fixture_slot slot);
 extern void efi_block_fixture_gate_release(efi_block_fixture*fixture,block_fixture_slot slot);
 extern int efi_block_fixture_counts(efi_block_fixture*fixture,block_fixture_slot slot,efi_block_fixture_counters*counts);
+extern int efi_block_fixture_sector_reads(
+	efi_block_fixture*fixture,block_fixture_slot slot,sector_t sector,unsigned*reads
+);
 
 #endif

@@ -325,7 +325,7 @@ static task*start_control(media_control_call*call){
 }
 
 static void worker_reuse_test(efi_block_fixture*fixture){
-	enum{PRODUCERS=8,TOKEN_STRIDE=32};
+	enum{PRODUCERS=8,TOKEN_STRIDE=32,SECTOR_BASE=200};
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	efi_media_test_interfaces interfaces;
 	uintn_t scratch=0,events[PRODUCERS]={0};
@@ -343,15 +343,23 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		!efi_domain_allocate_owned(domain,efi_bs_data,3,VM_READ|VM_WRITE,&scratch),
 		"allocate real FIFO buffers and completion tokens"
 	))goto done;
-	if(!efi_block_test_check(!efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ),"hold the first FIFO read in its actual driver"))goto done;
-	efi_block_fixture_counters before={0},held={0};
-	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&before);
+	if(!efi_block_test_check(
+		!efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,SECTOR_BASE),
+		"hold the first FIFO read in its actual driver"
+	))goto done;
+	unsigned before_reads[PRODUCERS]={0},reads=0;
+	for(unsigned i=0;i<PRODUCERS;i++)if(
+		efi_block_fixture_sector_reads(fixture,BLOCK_PARENT_512,SECTOR_BASE+i,&before_reads[i])
+	){
+		(void)efi_block_test_check(false,"snapshot dedicated FIFO sectors in the physical driver");
+		goto done;
+	}
 	for(unsigned i=0;i<PRODUCERS;i++){
 		if(efi_event_create(domain,0,0,0,0,&events[i]))break;
 		calls[i]=(media_control_call){.domain=domain,.method=EFI_BLOCK_READ_EX,.gate=&gate};
 		calls[i].args[0]=interfaces.block2;
 		calls[i].args[1]=interfaces.media.media_id;
-		calls[i].args[2]=8;
+		calls[i].args[2]=SECTOR_BASE+i;
 		calls[i].args[3]=write_token(domain,scratch+i*TOKEN_STRIDE,events[i]);
 		calls[i].args[4]=512;
 		calls[i].args[5]=scratch+PAGE_SIZE+i*512;
@@ -372,8 +380,11 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	}
 	efi_block_test_check(submitted,"parallel protocol callers enqueue every token while the driver remains blocked");
 	efi_block_test_check(efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),"one FIFO worker reaches the blocked first read");
-	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
-	efi_block_test_check(held.reads==before.reads,"later accepted reads cannot overtake the blocked FIFO head");
+	bool blocked=true;
+	for(unsigned i=0;i<PRODUCERS;i++)blocked&=
+		!efi_block_fixture_sector_reads(fixture,BLOCK_PARENT_512,SECTOR_BASE+i,&reads)&&
+		reads==before_reads[i];
+	efi_block_test_check(blocked,"later accepted reads cannot overtake the blocked FIFO head");
 	state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
 	if(!efi_block_test_check(state!=NULL,"find the FIFO worker before releasing its driver"))goto done;
 	arm_idle_gate(state,&idle);
@@ -382,11 +393,17 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		efi_block_test_check(efi_block_test_wait_status(domain,scratch+i*TOKEN_STRIDE,EFI_SUCCESS),"each parallel request publishes completion");
 		efi_block_test_check(!efi_event_check(domain,events[i]),"each completed request signals its own retained event");
 	}
-	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
-	if(held.reads!=before.reads+PRODUCERS)
-		log_error("FIFO physical reads: before=%u after=%u accepted=%u",
-			before.reads,held.reads,PRODUCERS);
-	efi_block_test_check(held.reads==before.reads+PRODUCERS,"every accepted FIFO read reaches the physical driver exactly once");
+	bool exactly_once=true;
+	for(unsigned i=0;i<PRODUCERS;i++){
+		unsigned after=0;
+		if(efi_block_fixture_sector_reads(fixture,BLOCK_PARENT_512,SECTOR_BASE+i,&after)||
+			after!=before_reads[i]+1){
+			log_error("FIFO physical reads: sector=%u before=%u after=%u",
+				SECTOR_BASE+i,before_reads[i],after);
+			exactly_once=false;
+		}
+	}
+	efi_block_test_check(exactly_once,"every accepted FIFO read reaches the physical driver exactly once");
 	/* A completed burst retains a sleeping consumer, with no request or
 	 * disk pins, instead of creating another task for the next call. */
 	(void)selftest_wait_completion(&idle.entered);

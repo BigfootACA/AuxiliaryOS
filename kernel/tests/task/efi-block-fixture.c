@@ -10,7 +10,6 @@
 #include<efi/protocols/partition_info.h>
 #include<crc.h>
 
-#define EFI_FIXTURE_DISK_BLOCKS 256U
 #define EFI_FIXTURE_PARTITION_START 32U
 #define EFI_FIXTURE_PARTITION_BLOCKS 64U
 #define EFI_FIXTURE_SCRATCH_LBA 8U
@@ -52,10 +51,11 @@ static const efi_block_fixture_backend_slot slot_backends[BLOCK_FIXTURE_COUNT]={
 	EFI_BLOCK_FIXTURE_CLAIMED,
 };
 
-static int gate_wait(efi_block_fixture_backend*backend,bio_op operation){
+static int gate_wait(efi_block_fixture_backend*backend,bio_op operation,sector_t sector){
 	int r=0;
 	spinlock_lock(&backend->lock);
-	if(backend->gate_armed&&backend->delay_op==operation){
+	if(backend->gate_armed&&backend->delay_op==operation&&
+		(!backend->gate_sector_valid||backend->gate_sector==sector)){
 		backend->gate_armed=false;
 		backend->gate_entered=true;
 		backend->gate_waiting=true;
@@ -88,7 +88,7 @@ static int memory_submit(gendisk*disk,bio*request){
 	}
 	spinlock_unlock(&backend->lock);
 	if(fail)return EIO;
-	int r=gate_wait(backend,request->op);
+	int r=gate_wait(backend,request->op,request->sector);
 	if(r)return r;
 	for(size_t i=0;i<request->vec_count;i++){
 		bio_vec*vector=&request->vecs[i];
@@ -103,6 +103,8 @@ static int memory_submit(gendisk*disk,bio*request){
 	}else{
 		backend->counters.reads++;
 		backend->counters.largest_read=MAX(backend->counters.largest_read,request->bytes);
+		if(request->sector<ARRAY_SIZE(backend->sector_reads))
+			backend->sector_reads[request->sector]++;
 	}
 	spinlock_unlock(&backend->lock);
 	bio_endio(request,0);
@@ -112,7 +114,7 @@ static int memory_submit(gendisk*disk,bio*request){
 static int memory_flush(gendisk*disk){
 	efi_block_fixture_backend*backend=disk?disk->private:NULL;
 	if(!backend||!backend->data)return EINVAL;
-	int r=gate_wait(backend,BIO_FLUSH);
+	int r=gate_wait(backend,BIO_FLUSH,0);
 	if(r)return r;
 	spinlock_lock(&backend->lock);
 	backend->counters.flushes++;
@@ -123,7 +125,7 @@ static int memory_flush(gendisk*disk){
 static int memory_reset(gendisk*disk,bool extended){
 	efi_block_fixture_backend*backend=disk?disk->private:NULL;
 	if(!backend||!backend->data)return EINVAL;
-	int r=gate_wait(backend,BIO_RESET);
+	int r=gate_wait(backend,BIO_RESET,0);
 	if(r)return r;
 	if(extended&&backend->disk.capacity!=backend->bytes/BLOCK_SECTOR_SIZE)return EIO;
 	spinlock_lock(&backend->lock);
@@ -309,21 +311,36 @@ static efi_block_fixture_backend*slot_backend(efi_block_fixture*fixture,block_fi
 	return backend;
 }
 
-int efi_block_fixture_gate_arm(efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation){
+static int gate_arm(
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,bool sector_valid,sector_t sector
+){
 	efi_block_fixture_backend*backend=slot_backend(fixture,slot);
 	if(!backend)return EINVAL;
 	if(operation!=BIO_READ&&operation!=BIO_WRITE&&operation!=BIO_FLUSH&&operation!=BIO_RESET)return EINVAL;
+	if(sector_valid&&sector>=EFI_FIXTURE_DISK_BLOCKS)return EINVAL;
 	spinlock_lock(&backend->lock);
 	if(backend->gate_armed||backend->gate_waiting){
 		spinlock_unlock(&backend->lock);
 		return EBUSY;
 	}
 	backend->delay_op=operation;
+	backend->gate_sector=sector;
+	backend->gate_sector_valid=sector_valid;
 	backend->gate_armed=true;
 	backend->gate_entered=false;
 	backend->gate_released=false;
 	spinlock_unlock(&backend->lock);
 	return 0;
+}
+
+int efi_block_fixture_gate_arm(efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation){
+	return gate_arm(fixture,slot,operation,false,0);
+}
+
+int efi_block_fixture_gate_arm_sector(
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,sector_t sector
+){
+	return gate_arm(fixture,slot,operation,true,sector);
 }
 
 bool efi_block_fixture_gate_entered(efi_block_fixture*fixture,block_fixture_slot slot){
@@ -341,6 +358,7 @@ void efi_block_fixture_gate_release(efi_block_fixture*fixture,block_fixture_slot
 	spinlock_lock(&backend->lock);
 	backend->gate_released=true;
 	backend->gate_armed=false;
+	backend->gate_sector_valid=false;
 	wait_queue_wake_all(&backend->gate_wait);
 	spinlock_unlock(&backend->lock);
 }
@@ -350,6 +368,17 @@ int efi_block_fixture_counts(efi_block_fixture*fixture,block_fixture_slot slot,e
 	if(!backend||!counts)return EINVAL;
 	spinlock_lock(&backend->lock);
 	*counts=backend->counters;
+	spinlock_unlock(&backend->lock);
+	return 0;
+}
+
+int efi_block_fixture_sector_reads(
+	efi_block_fixture*fixture,block_fixture_slot slot,sector_t sector,unsigned*reads
+){
+	efi_block_fixture_backend*backend=slot_backend(fixture,slot);
+	if(!backend||!reads||sector>=EFI_FIXTURE_DISK_BLOCKS)return EINVAL;
+	spinlock_lock(&backend->lock);
+	*reads=backend->sector_reads[sector];
 	spinlock_unlock(&backend->lock);
 	return 0;
 }
