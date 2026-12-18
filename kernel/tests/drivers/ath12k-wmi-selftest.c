@@ -114,7 +114,8 @@ static int wmi_selftest(void){
 	check(word(command,40)==4&&word(command,44)==16&&word(command,60)==32);
 	check(word(command,68)==3&&word(command,72)==3&&word(command,92)==1);
 	check(word(command,212)==(BIT(5)|BIT(18))&&word(command,264)==1);
-	check(word(command,308)==0x210&&!word(command,312));
+	/* flags2: peer metadata 1 (target flags), next-DTIM count, AST indication off. */
+	check(word(command,308)==(BIT(18)|BIT(9)|(1U<<4))&&!word(command,312));
 	memset(command,0xa5,sizeof(command));
 	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,331,&length)==EMSGSIZE&&
 		!length&&command[0]==0xa5);
@@ -137,7 +138,7 @@ static int wmi_selftest(void){
 	check(ath12k_wmi_event(caps,packet,length*4)==EBADMSG);
 	caps->target_flags=2;
 	check(!ath12k_wmi_init_command(&ath12k_dp_wcn7860,caps,command,sizeof(command),&length));
-	check(word(command,308)==0x210&&word(command,312)==BIT(4));
+	check(word(command,308)==(BIT(18)|BIT(9)|(1U<<4))&&word(command,312)==BIT(4));
 	caps->service.rf_chains=0;
 	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,sizeof(command),&length)==EINVAL);
 	caps->service.rf_chains=2;

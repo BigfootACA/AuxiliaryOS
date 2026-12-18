@@ -18,7 +18,9 @@ void ath12k_wmi_resources_wcn7850(const struct ath12k_dp_config*c,
 		.gtk_offload_max_vdev=2,.num_msdu_desc=0x400,.max_frag_entries=10,
 		.num_tdls_vdevs=1,.num_tdls_conn_table_entries=8,.beacon_tx_offload_max_vdev=2,
 		.num_multicast_filter_entries=32,.num_wow_filters=22,.use_pdev_id=1,
-		.peer_map_unmap_version=1,.flag1=BIT(5)|BIT(18),.flags2=BIT(9),
+		.peer_map_unmap_version=1,.flag1=BIT(5)|BIT(18),
+		/* Next-DTIM count calculation; firmware AST indication disabled. */
+		.flags2=BIT(9)|BIT(18),
 	};
 	unsigned metadata=ath12k_wmi_service_supported(caps,365)?1:caps->target_flags&3;
 	r->flags2|=metadata<<4;
