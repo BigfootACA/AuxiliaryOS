@@ -26,6 +26,8 @@ typedef struct vpu_fake{
 	char trace[1536];
 	size_t length;
 	const char*fail_resource;
+	bool codec_domain[2];	/* the Venus codec GDSCs, under software control */
+	bool codec_status_dead;	/* the wrapper never reports a codec powered */
 }vpu_fake;
 
 static unsigned passed,failed;
@@ -45,15 +47,18 @@ static void emit(vpu_fake*f,const char*fmt,const char*name,uint32_t a,uint32_t b
 	if(n>0)f->length+=(size_t)n;
 }
 
-/* The NoC reset acknowledges what was requested; a Venus codec reports power while the host holds it. */
+/*
+ * The NoC reset acknowledges what was requested. A Venus codec's wrapper
+ * power status follows its GDSC, which software keeps on: the MMCC power
+ * control register cannot collapse it (or, codec_status_dead, the wrapper
+ * never reports it at all).
+ */
 static uint32_t fake_read(void*context,uint32_t offset){
 	vpu_fake*f=context;
 	uint32_t*value;
 	if(offset==0x1f004U)offset=0x1f000U;
-	else if(offset==0xe0090U||offset==0xe0110U){
-		value=reg(f,offset+4U);
-		return value&&!*value?BIT(1):0;
-	}
+	else if(offset==0xe0090U||offset==0xe0110U)
+		return !f->codec_status_dead&&f->codec_domain[offset==0xe0110U]?BIT(1):0;
 	value=reg(f,offset);
 	return value?*value:0;
 }
@@ -75,6 +80,8 @@ static int fake_resource(void*context,vcodec_res_kind kind,const char*name,bool 
 	vpu_fake*f=context;
 	char fmt[16];
 	if(on&&f->fail_resource&&!strcmp(f->fail_resource,name))return EIO;
+	if(kind==VCODEC_RES_DOMAIN&&!strncmp(name,"vcodec",6)&&(name[6]=='0'||name[6]=='1')&&!name[7])
+		f->codec_domain[name[6]-'0']=on;
 	snprintf(fmt,sizeof(fmt),"%c%s %%s ",on?'+':'-',kinds[kind]);
 	emit(f,fmt,name,0,0);
 	return 0;
@@ -213,16 +220,16 @@ static void venus_tests(void){
 	CHECK(vpu==&vcodec_vpu_venus4&&vpu->regs_min<=0xff000U,"SDM845 uses the Venus 4xx VPU within the upstream window");
 	if(vpu!=&vcodec_vpu_venus4)return;
 	setup(&core,&vcodec_soc_sdm845);
-	CHECK(!vpu->power_on(&core),"Venus powers on");
-	expect("+pd venus +clk core +clk iface +clk bus +pd vcodec0 w e0094=0 +clk vcodec0_core +clk vcodec0_bus w e0094=1 "
-		"+pd vcodec1 w e0114=0 +clk vcodec1_core +clk vcodec1_bus w e0114=1 ",
-		"Venus power on: controller, then each codec held while its clocks start");
+	CHECK(!vpu->power_on(&core),"Venus powers on with its codec GDSCs under software control");
+	expect("+pd venus +clk core +clk iface +clk bus +pd vcodec0 +clk vcodec0_core +clk vcodec0_bus "
+		"+pd vcodec1 +clk vcodec1_core +clk vcodec1_bus ",
+		"Venus power on: controller, then each codec's domain and clocks, no MMCC power hand-off");
 	CHECK(!vpu->boot(&core),"Venus boots");
 	expect("w d2064=40000000 w d2068=300000 w d2054=40000000 w d2050=1 w d205c=40500000 w e0010=8 w d2048=1 ",
 		"Venus boot: UC region, queue table, SFR, interrupt mask, CTRL_INIT");
 	vpu->power_off(&core);
-	expect("w e2008=10000 w e0094=0 -clk vcodec0_bus -clk vcodec0_core w e0094=1 -pd vcodec0 "
-		"w e0114=0 -clk vcodec1_bus -clk vcodec1_core w e0114=1 -pd vcodec1 -clk bus -clk iface -clk core -pd venus ",
+	expect("w e2008=10000 -clk vcodec0_bus -clk vcodec0_core -pd vcodec0 "
+		"-clk vcodec1_bus -clk vcodec1_core -pd vcodec1 -clk bus -clk iface -clk core -pd venus ",
 		"Venus power off: AXI halt, codecs, then the controller");
 	vpu->raise_doorbell(&core);
 	expect("w df018=8000 ","the Venus doorbell is CPU_IC bit 15");
@@ -236,6 +243,10 @@ static void venus_tests(void){
 	CHECK(!vpu->prepare_collapse(&core),"WFI and PC_READY allow the collapse");
 	*reg(&fake,0xe2014)=0;
 	CHECK(vpu->prepare_collapse(&core)==EAGAIN,"no WFI, no collapse");
+	setup(&core,&vcodec_soc_sdm845);
+	fake.codec_status_dead=true;
+	CHECK(!vpu->power_on(&core)&&!strstr(fake.trace,"w e0"),
+		"a codec the wrapper never reports powered does not fail the power on");
 	setup(&core,&vcodec_soc_sdm845);
 	fake.fail_resource="vcodec1_core";
 	CHECK(vpu->power_on(&core)==EIO,"a failing codec clock fails the power on");

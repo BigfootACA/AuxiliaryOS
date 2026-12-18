@@ -94,10 +94,8 @@ static uint32_t io_read(void*context,uint32_t offset){
 		if(status&VCODEC_IRQ_WATCHDOG)bits|=g->wd_bit;
 		return bits;
 	}
-	if(offset==0xe0090U||offset==0xe0110U){
-		value=reg(offset+4U);
-		return value&&!*value?BIT(1):0;
-	}
+	/* A Venus codec GDSC stays on under software control: the wrapper reports it powered. */
+	if(offset==0xe0090U||offset==0xe0110U)return BIT(1);
 	value=reg(offset);
 	return value?*value:0;
 }

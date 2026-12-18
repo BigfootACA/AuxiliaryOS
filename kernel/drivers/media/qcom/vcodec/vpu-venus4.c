@@ -4,8 +4,12 @@
  * power collapse and the AXI halt. Offsets and order: Linux venus
  * hfi_venus_io.h, hfi_venus.c (venus_run, venus_boot_core, venus_isr,
  * venus_halt_axi, venus_suspend_3xx) and pm_helpers.c (core_power_v4,
- * poweron_coreid, poweroff_coreid, vcodec_control_v4 without GDSC hardware
- * mode, which the power-domain API here does not offer).
+ * poweron_coreid, poweroff_coreid). The codec GDSCs stay in software mode
+ * here (no domain or supply is switched to hardware mode), and the MMCC
+ * POWER_CONTROL hand-off of vcodec_control_v4 only works on a GDSC in
+ * hardware mode (Linux 14423fc3a4a2): in software mode the codec never
+ * reports the collapse it asks for. So, as Linux with a mode it can set,
+ * nothing is written there; the codecs stay powered while the VPU is.
  */
 #define TAG "qcom-vcodec"
 #include<defines.h>
@@ -42,10 +46,6 @@
 #define WRAPPER_INTR_MASK (WRAPPER+0x10U)
 #define WRAPPER_INTR_MASK_A2HVCODEC 0x8U
 #define WRAPPER_INTR_CLEAR (WRAPPER+0x14U)
-#define WRAPPER_VCODEC0_MMCC_POWER_STATUS (WRAPPER+0x90U)
-#define WRAPPER_VCODEC0_MMCC_POWER_CONTROL (WRAPPER+0x94U)
-#define WRAPPER_VCODEC1_MMCC_POWER_STATUS (WRAPPER+0x110U)
-#define WRAPPER_VCODEC1_MMCC_POWER_CONTROL (WRAPPER+0x114U)
 #define WRAPPER_CPU_AXI_HALT (WRAPPER+0x2008U)
 #define WRAPPER_CPU_AXI_HALT_HALT BIT(16)
 #define WRAPPER_CPU_AXI_HALT_STATUS (WRAPPER+0x200cU)
@@ -61,37 +61,24 @@ static const char*const core_clocks[]={"core","iface","bus"};
 
 typedef struct venus4_codec{
 	const char*domain,*clocks[2];
-	uint32_t control,status;
 }venus4_codec;
 
 static const venus4_codec codecs[]={
-	{"vcodec0",{"vcodec0_core","vcodec0_bus"},WRAPPER_VCODEC0_MMCC_POWER_CONTROL,WRAPPER_VCODEC0_MMCC_POWER_STATUS},
-	{"vcodec1",{"vcodec1_core","vcodec1_bus"},WRAPPER_VCODEC1_MMCC_POWER_CONTROL,WRAPPER_VCODEC1_MMCC_POWER_STATUS},
+	{"vcodec0",{"vcodec0_core","vcodec0_bus"}},
+	{"vcodec1",{"vcodec1_core","vcodec1_bus"}},
 };
 
-/* vcodec_control_v4: the host holds the codec power (0) or hands it to the firmware (1). */
-static int codec_hold(vcodec_core*core,const venus4_codec*c,bool hold){
-	uint32_t value;
-	vcodec_writel(core,c->control,hold?0:1);
-	return vcodec_poll(core,c->status,BIT(1),hold?BIT(1):0,1,100,&value);
-}
-
 static void codec_off(vcodec_core*core,const venus4_codec*c){
-	(void)codec_hold(core,c,true);
 	(void)vcodec_res_clock(core,c->clocks[1],false);
 	(void)vcodec_res_clock(core,c->clocks[0],false);
-	(void)codec_hold(core,c,false);
 	(void)vcodec_res_domain(core,c->domain,false);
 }
 
+/* poweron_coreid with the GDSC left in software mode: its domain, then its clocks. */
 static int codec_on(vcodec_core*core,const venus4_codec*c){
 	int r;
 	if((r=vcodec_res_domain(core,c->domain,true)))return r;
-	if((r=codec_hold(core,c,true)))goto off;
-	if((r=vcodec_res_clock(core,c->clocks[0],true)))goto off;
-	if((r=vcodec_res_clock(core,c->clocks[1],true)))goto off;
-	if(!(r=codec_hold(core,c,false)))return 0;
-off:
+	if(!(r=vcodec_res_clock(core,c->clocks[0],true))&&!(r=vcodec_res_clock(core,c->clocks[1],true)))return 0;
 	codec_off(core,c);
 	return r;
 }
