@@ -737,7 +737,8 @@ static void run1(vcodec_fakefw*fw,uint32_t*irq){
 		scripted=!rule_for(fw,w[1],&action);
 		record1(fw,w,bytes,session_id,session);
 		if(dec1(fw,session_id,w,bytes,action,irq))continue;
-		if(!scripted&&!hfi1_answer(w[1]))continue;
+		/* Venus 3xx/4xx never answer SYS_PC_PREP (Linux venus_suspend_3xx does not wait for it). */
+		if(!scripted&&(!hfi1_answer(w[1])||w[1]==HFI1_CMD_SYS_PC_PREP))continue;
 		if(action==VCODEC_FAKEFW_DROP)continue;
 		if(action==VCODEC_FAKEFW_WATCHDOG){
 			*irq|=VCODEC_IRQ_WATCHDOG;

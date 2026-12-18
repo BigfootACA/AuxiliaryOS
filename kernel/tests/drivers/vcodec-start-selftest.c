@@ -623,13 +623,9 @@ static void timeout_escalation_tests(void){
 	*reg(g->wfi_reg)|=g->wfi_bit;
 	vcodec_fakefw_expect(fw,g->collapse,VCODEC_FAKEFW_DROP,1);
 	flush_delayed_work(&core->collapse_work);
-	if(g->soc->hfi==VCODEC_HFI_GEN1){
-		CHECK(core->hfi.timeouts_in_row==2&&core->sys_errors==2&&core->state==VCODEC_CORE_RECOVERING,
-			"an unanswered SYS_PC_PREP is not the third: the failed collapse is the one system error");
-	}else{
-		CHECK(core->hfi.timeouts_in_row==2&&core->sys_errors==1&&core->state==VCODEC_CORE_COLLAPSED,
-			"gen2 waits for no answer to POWER_COLLAPSE: collapsed, the count untouched");
-	}
+	/* Venus 3xx/4xx and Iris signal readiness in registers (Linux venus_suspend_3xx, iris_vpu_prepare_pc). */
+	CHECK(core->hfi.timeouts_in_row==2&&core->sys_errors==1&&core->state==VCODEC_CORE_COLLAPSED,
+		"no answer to the collapse command is waited for: collapsed, the count untouched");
 	close_core();
 }
 

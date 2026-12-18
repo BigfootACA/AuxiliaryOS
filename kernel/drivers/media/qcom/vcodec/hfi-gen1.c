@@ -309,11 +309,12 @@ static int gen1_sys_image_version(vcodec_core*core){
 	return call(core,0,buf,true);
 }
 
+/* Venus 3xx/4xx do not answer it: WFI and PC_READY say it is ready (Linux venus_suspend_3xx). */
 static int gen1_sys_power_collapse(vcodec_core*core){
 	uint32_t buf[4];
 	int r;
 	if((r=hfi1_cmd_sys_pc_prep(buf,sizeof(buf))))return r;
-	return call(core,0,buf,true);
+	return call(core,0,buf,false);
 }
 
 /* Errors a session can carry on with (Linux venus event_session_error). */
