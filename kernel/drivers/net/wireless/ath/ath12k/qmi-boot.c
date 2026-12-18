@@ -93,16 +93,35 @@ out:
 	return r;
 }
 
-static int fetch_data(struct ath12k_qmi*q,struct ath12k_board_data*bd,bool regdb){
-	int r;
-	if(!q->firmware||q->firmware->layout!=ATH12K_FW_CNSS)
-		return ath12k_board_fetch(bd,q->dev,q->hw,&q->identity,regdb);
-	r=ath12k_fw_load(q->firmware,regdb?ATH12K_FW_REGDB:ATH12K_FW_BDF,
+static int fetch_cnss(struct ath12k_qmi*q,struct ath12k_board_data*bd,bool regdb){
+	const char*base;
+	int r=ath12k_fw_load(q->firmware,regdb?ATH12K_FW_REGDB:ATH12K_FW_BDF,
 		q->identity.chip,q->identity.board,&bd->fw);
 	if(r)return r;
 	bd->data=bd->fw->data,bd->size=bd->fw->size;
+	base=bd->fw->name?strrchr(bd->fw->name,'/'):NULL;
+	strlcpy(bd->source,base?base+1:bd->fw->name?:"(unnamed)",sizeof(bd->source));
+	return 0;
+}
+
+/*
+ * The Linux layout selects as ath12k_core_fetch_bdf does. The CNSS layout
+ * names its board data by QMI board ID (bdwlan.*); only a board that declares
+ * a calibration variant, as Linux reads it, gets its board-2.bin entry first.
+ */
+int ath12k_qmi_fetch_board(struct ath12k_qmi*q,struct ath12k_board_data*bd,bool regdb){
+	int r;
+	if(!q->firmware||q->firmware->layout!=ATH12K_FW_CNSS)
+		r=ath12k_board_fetch(bd,q->dev,q->hw,&q->identity,regdb);
+	else{
+		r=regdb?ENOENT:ath12k_board_fetch_chain(bd,q->dev,q->hw,&q->identity,false,ATH12K_BOARD_VARIANT);
+		if(r)r=fetch_cnss(q,bd,regdb);
+	}
+	if(r)return r;
 	if(!bd->size||bd->size>UINT32_MAX)return EFBIG;
-	if(!regdb&&(bd->size<4||memcmp(bd->data,"\177ELF",4)))return EBADMSG;
+	if(!regdb&&(bd->size<4||memcmp(bd->data,"\177ELF",4))&&q->firmware&&q->firmware->layout==ATH12K_FW_CNSS)
+		return EBADMSG;
+	dev_debug(q->dev,"ath12k %s data: %s (%zu bytes)",regdb?"regdb":"board",bd->source,bd->size);
 	return 0;
 }
 
@@ -118,8 +137,8 @@ int ath12k_qmi_boot_step(struct ath12k_qmi*q,uint64_t now){
 	}
 	if(q->state==ATH12K_QMI_CAP_READY){
 		q->identity.chip=q->target.chip.id,q->identity.board=q->target.board;
-		if((r=fetch_data(q,&q->bdf,false)))return r;
-		if((r=fetch_data(q,&q->regdb,true)))return r;
+		if((r=ath12k_qmi_fetch_board(q,&q->bdf,false)))return r;
+		if((r=ath12k_qmi_fetch_board(q,&q->regdb,true)))return r;
 		q->state=ATH12K_QMI_REGDB;
 		r=send_chunk(q);
 		return r?:EAGAIN;

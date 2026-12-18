@@ -88,6 +88,25 @@ int ath12k_board_smbios(const void*data,size_t size,char*variant,size_t capacity
 	return ENOENT;
 }
 
+/*
+ * Linux ath11k core.c ath11k_core_check_dt (ath12k binding qcom,ath12k-wsi.yaml):
+ * qcom,calibration-variant, else the deprecated per-driver name.
+ */
+int ath12k_board_variant_dt(of_node*node,char*variant,size_t capacity){
+	static const char*const names[]={"qcom,calibration-variant","qcom,ath12k-calibration-variant"};
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		int len,r=0;
+		if(!of_get_property(node,names[i],&len))continue;
+		/* Present wins, even empty: Linux then has bdf_ext[0] == 0, no variant. */
+		char*value=of_read_string(node,names[i],NULL);
+		if(value&&strlen(value)>=capacity)r=E2BIG;
+		else strlcpy(variant,value?:"",capacity);
+		free(value);
+		return r;
+	}
+	return ENOENT;
+}
+
 int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 	firmware_table*table;
 	void*copy;
@@ -97,14 +116,11 @@ int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 		.subvendor=pdev->subsystem_vendor,.subdevice=pdev->subsystem_device};
 	if(pdev->function_of_state==PCI_FUNCTION_OF_AVAILABLE){
 		of_node node={.fdt=&pdev->function_of_fdt,.node=pdev->function_of_node};
-		char*variant=of_read_string(&node,"qcom,ath12k-calibration-variant",NULL);
-		if(variant){
-			if(strlen(variant)>=sizeof(id->variant))r=E2BIG;
-			else strlcpy(id->variant,variant,sizeof(id->variant));
-			free(variant);
-			return r;
-		}
+		r=ath12k_board_variant_dt(&node,id->variant,sizeof(id->variant));
+		if(r!=ENOENT)return r;
+		r=0;
 	}
+	/* Linux core.c ath12k_core_check_smbios: type 0xf8, "BDF_<variant>". */
 	table=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
 	if(!table)table=firmware_table_get(FIRMWARE_TABLE_SMBIOS2);
 	if(!table)return 0;
@@ -128,30 +144,66 @@ int ath12k_firmware_request(const firmware**fw,device*dev,const struct ath12k_hw
 	return r;
 }
 
-int ath12k_board_fetch(struct ath12k_board_data*bd,device*dev,const struct ath12k_hw_params*hw,
-	const struct ath12k_board_id*id,bool regdb){
-	char name[256];
+/* Linux core.c ath12k_core_fetch_board_data_api_n for one board name. */
+static int fetch_api_n(struct ath12k_board_data*bd,device*dev,const struct ath12k_hw_params*hw,
+	const char*name,bool regdb){
+	const firmware*fw=NULL;
+	int r=request_firmware_in(&fw,hw->fw_dir,"board-2.bin",dev);
+	if(r){
+		dev_debug(dev,"ath12k %s/board-2.bin: %s",hw->fw_dir,strerror(r));
+		return r;
+	}
+	r=ath12k_board_parse(fw->data,fw->size,name,regdb,&bd->data,&bd->size);
+	dev_debug(dev,"ath12k board-2.bin %s entry '%s': %s",regdb?"regdb":"board",name,r?strerror(r):"found");
+	if(r){
+		release_firmware(fw);
+		bd->data=NULL,bd->size=0;
+		return r;
+	}
+	bd->fw=fw;
+	snprintf(bd->source,sizeof(bd->source),"board-2.bin %s",name);
+	return 0;
+}
+
+/* Linux core.c ath12k_core_fetch_board_data_api_1. */
+static int fetch_api_1(struct ath12k_board_data*bd,device*dev,const struct ath12k_hw_params*hw,
+	const char*file){
+	int r=request_firmware_in(&bd->fw,hw->fw_dir,file,dev);
+	dev_debug(dev,"ath12k %s/%s: %s",hw->fw_dir,file,r?strerror(r):"found");
+	if(r)return r;
+	bd->data=bd->fw->data,bd->size=bd->fw->size;
+	strlcpy(bd->source,file,sizeof(bd->source));
+	return 0;
+}
+
+/*
+ * Linux core.c ath12k_core_fetch_bdf: board-2.bin by the full board name
+ * (ath12k_core_create_board_name), then by the name without the variant
+ * (ath12k_core_create_fallback_board_name), then board.bin. regdb follows
+ * ath12k_core_fetch_regdb: the full name, "bus=pci"
+ * (ath12k_core_create_bus_type_board_name), then regdb.bin. Any failure of
+ * one step, a malformed board-2.bin included, moves on to the next.
+ */
+int ath12k_board_fetch_chain(struct ath12k_board_data*bd,device*dev,const struct ath12k_hw_params*hw,
+	const struct ath12k_board_id*id,bool regdb,enum ath12k_board_chain chain){
+	char name[ATH12K_BOARD_NAME_SIZE],fallback[ATH12K_BOARD_NAME_SIZE];
 	int r;
 	*bd=(struct ath12k_board_data){0};
+	if(!id||!hw||!hw->fw_dir)return EINVAL;
+	if(chain==ATH12K_BOARD_VARIANT&&!id->variant[0])return ENOENT;
 	if((r=ath12k_board_name(id,name,sizeof(name),true)))return r;
-	r=ath12k_firmware_request(&bd->fw,dev,hw,"board-2.bin");
-	if(!r){
-		r=ath12k_board_parse(bd->fw->data,bd->fw->size,name,regdb,&bd->data,&bd->size);
-		if(r==ENOENT&&id->variant[0]){
-			ath12k_board_name(id,name,sizeof(name),false);
-			r=ath12k_board_parse(bd->fw->data,bd->fw->size,name,regdb,&bd->data,&bd->size);
-		}
-		if(r==ENOENT&&regdb){
-			strlcpy(name,"bus=pci",sizeof(name));
-			r=ath12k_board_parse(bd->fw->data,bd->fw->size,name,1,&bd->data,&bd->size);
-		}
-		if(!r){dev_info(dev,"ath12k %s selected %s (%zu bytes)",regdb?"regdb":"board-2",name,bd->size);return 0;}
-		release_firmware(bd->fw),bd->fw=NULL;
-	}
-	if(regdb&&firmware_missing(r)){
-		r=ath12k_firmware_request(&bd->fw,dev,hw,"regdb.bin");
-		if(!r){bd->data=bd->fw->data,bd->size=bd->fw->size;return 0;}
-	}
-	dev_warn(dev,"ath12k %s selection %s: %s",regdb?"regdb":"board-2",name,strerror(r));
+	if(!(r=fetch_api_n(bd,dev,hw,name,regdb)))return 0;
+	if(chain==ATH12K_BOARD_VARIANT)return r;
+	if(regdb)strlcpy(fallback,"bus=pci",sizeof(fallback));
+	else if((r=ath12k_board_name(id,fallback,sizeof(fallback),false)))return r;
+	if(strcmp(fallback,name)&&!(r=fetch_api_n(bd,dev,hw,fallback,regdb)))return 0;
+	if(!(r=fetch_api_1(bd,dev,hw,regdb?"regdb.bin":"board.bin")))return 0;
+	dev_warn(dev,"ath12k %s data for '%s' not in %s/board-2.bin or %s: %s",regdb?"regdb":"board",
+		name,hw->fw_dir,regdb?"regdb.bin":"board.bin",strerror(r));
 	return r;
+}
+
+int ath12k_board_fetch(struct ath12k_board_data*bd,device*dev,const struct ath12k_hw_params*hw,
+	const struct ath12k_board_id*id,bool regdb){
+	return ath12k_board_fetch_chain(bd,dev,hw,id,regdb,ATH12K_BOARD_LINUX);
 }

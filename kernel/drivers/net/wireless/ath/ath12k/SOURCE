@@ -9,6 +9,15 @@ The native loader tries the generic Qualcomm modem partition and the chip's
 CNSS directory before the Linux layout, and keeps the selected layout for
 the session. Revision 2 uses amss20.bin, phy_ucode20.elf (M3_INFO payload),
 aux_ucode20.elf and qdss_trace_config_v2.cfg; BDF names follow the QMI ID.
+Board data follows core.c ath12k_core_fetch_bdf: board-2.bin by the
+BUS_AND_BOARD name (__ath12k_core_create_board_name; wifi7/pci.c sets that
+mode for WCN7850/WCN7860) with the variant, without it, then board.bin;
+regdb by the name, "bus=pci", then regdb.bin (ath12k_core_fetch_regdb). The
+variant comes from DT qcom,calibration-variant, else the deprecated
+qcom,ath12k-calibration-variant (ath11k_core_check_dt order), else SMBIOS
+type 0xf8 "BDF_" (ath12k_core_check_smbios). The CNSS layout keeps its QMI
+board ID names; a board that declares a variant gets its board-2.bin entry
+first. No vendor BDF file name is derived in code.
 
 Native BSD-3-Clause-Clear implementation using the kernel's MHI, QRTR, QMI,
 DMA and firmware services. WCN7850/WCN7860 revision 2 parameters follow the

@@ -70,6 +70,8 @@ struct ath12k_qmi{
 extern int ath12k_qmi_init(struct ath12k_qmi*qmi,device*dev,const struct ath12k_hw_params*hw,uint32_t node);
 extern int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now);
 extern int ath12k_qmi_boot_step(struct ath12k_qmi*qmi,uint64_t now);
+/* The board data or regdb for q->identity, from the layout q->firmware chose. */
+extern int ath12k_qmi_fetch_board(struct ath12k_qmi*qmi,struct ath12k_board_data*bd,bool regdb);
 extern int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_info*ei,
 	const void*req,const qmi_elem_info*resp_ei,void*resp);
 extern int ath12k_qmi_response_result(struct ath12k_qmi*qmi,const qmi_response_type_v01*resp);

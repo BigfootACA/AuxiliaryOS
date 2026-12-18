@@ -310,6 +310,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_PCI_QCOM),$(O)/kernel/tests/drivers
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-slot-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-pci-power-selftest.c.o)
+target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-bdf-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-srng-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-transport-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-wmi-selftest.c.o)
