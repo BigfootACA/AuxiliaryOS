@@ -342,7 +342,10 @@ static int command_panel_case(struct mdss_fixture *fixture,
 		};
 
 		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &compressed);
-		require_panel(!r && dpu_read(dpu, 0x69000 + PP_DSC_MODE) == 1 &&
+		/* DSC 1.2: the encoder binds itself; the ping-pong has no DSC mode. */
+		require_panel(!r && !dpu_read(dpu, 0x69000 + PP_DSC_MODE) &&
+			(dpu_read(dpu, 0x80000 + DSC_CTL_BASE_EVEN + DSC_CFG) & BIT(0)) &&
+			!dpu_read(dpu, 0x80000 + DSC_CTL_BASE_EVEN + DSC_CTL) &&
 			(dpu_read(dpu, 0x35000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) ==
 			(BIT(0) | BIT(12)),
 			"compression uses the first DSC engine and its matching interface pixel bus");

@@ -112,6 +112,12 @@ typedef struct qcom_dpu_variant{
 	/* Pingpong latency buffer lines; PP_PPB_FIFO_SIZE is programmed when set. */
 	uint8_t ppb_lines;
 	bool dsc_native_42x;
+	/*
+	 * Ping-pong holds PP_DSC_MODE and PP_DCE_DATA_OUT_SWAP, as Linux gives
+	 * the PP DSC ops to cores before 7. A DSC 1.2 ping-pong has neither:
+	 * the encoder binds itself through its own DSC_CTL input mux.
+	 */
+	bool pingpong_dsc;
 	bool dsc_wide_bus;
 	const struct dpu_perf_cfg *perf;
 	const struct dpu_fetch_cfg *fetch;

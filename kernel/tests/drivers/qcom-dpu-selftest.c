@@ -5,7 +5,7 @@
 #include<kernel/tests/selftest.h>
 #include<stdlib.h>
 
-#define DPU_TEST_REG_SIZE 0x81000U
+#define DPU_TEST_REG_SIZE 0x82000U
 
 static const qcom_dpu_variant dpu_command_test_variant={
 	.name="SDM845 command test",
@@ -27,6 +27,7 @@ static const qcom_dpu_variant dpu_command_test_variant={
 	.dsc_base=0x80000,
 	.dsc_stride=0x400,
 	.dsc_count=4,
+	.pingpong_dsc=true,
 	.intf={[2]=0x6b000},
 	.intf_type={[2]=DPU_INTF_DSI},
 	.maximum_offset=0x80d40,
@@ -596,8 +597,11 @@ static void dpu_dsc_topology_selftest(uint8_t *registers, const display_timing *
 						   !dpu_read(dpu, DPU_TOP_PPB1_CONFIG),
 						   "DSC topology keeps interface split separate from PP output split",
 						   passed, failed);
-				dpu_selftest_check(dpu_read(dpu, v->pingpong[0] + PP_DSC_MODE) == 1 &&
-						   dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE) == bonded,
+				dpu_selftest_check(v->pingpong_dsc ?
+						   dpu_read(dpu, v->pingpong[0] + PP_DSC_MODE) == 1 &&
+						   dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE) == bonded :
+						   !dpu_read(dpu, v->pingpong[0] + PP_DSC_MODE) &&
+						   !dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE),
 						   "DSC topology enables only its own pingpong encoders", passed, failed);
 				if (modern) {
 					dpu_selftest_check(dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE) ==
@@ -622,6 +626,24 @@ static void dpu_dsc_topology_selftest(uint8_t *registers, const display_timing *
 				dpu_selftest_check(dpu_firmware_route_valid(pipe),
 						   "adopt the matching DSC topology in command and video mode",
 						   passed, failed);
+				if (modern && bonded) {
+					uint32_t odd = 0x80000U + DSC_CTL_BASE_ODD + DSC_CFG;
+					uint32_t config = dpu_read(dpu, odd);
+
+					/* Hardware reads a DSC 1.2 ping-pong's DSC registers as 0. */
+					for (unsigned int i = 0; i < 2; i++) {
+						dpu_write(dpu, v->pingpong[i] + PP_DSC_MODE, 0);
+						dpu_write(dpu, v->pingpong[i] + PP_DCE_DATA_OUT_SWAP, 0);
+					}
+					dpu_selftest_check(dpu_firmware_route_valid(pipe),
+							   "adopt a split DSC 1.2 topology from its encoders",
+							   passed, failed);
+					dpu_write(dpu, odd, config & ~BIT(0));
+					dpu_selftest_check(!dpu_firmware_route_valid(pipe),
+							   "reject a split DSC topology with one encoder off",
+							   passed, failed);
+					dpu_write(dpu, odd, config);
+				}
 				if (bonded) {
 					top = dpu_read(dpu, v->ctl[1] + CTL_TOP);
 					active = dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE);
@@ -641,6 +663,198 @@ static void dpu_dsc_topology_selftest(uint8_t *registers, const display_timing *
 						   !dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE),
 						   "disable every DSC topology route", passed, failed);
 			}
+	free(dpu);
+}
+
+/* The DPU "mdp" region starts one page into MDSS, as Linux maps it. */
+#define DPU_TEST_MDP_IN_MDSS 0x1000U
+
+/*
+ * Ping-pong bases from the Linux dpu1 catalogs (dpu_4_0_sdm845.h,
+ * dpu_9_0_sm8550.h, dpu_12_0_sm8750.h, dpu_12_4_eliza.h), all relative to
+ * the "mdp" region. The downstream SDM845 variant maps MDSS itself, so its
+ * bases sit one page higher. Only cores before 7 carry PP_DSC_MODE.
+ */
+static void dpu_pingpong_catalog_selftest(int *passed, int *failed)
+{
+	static const struct {
+		const qcom_dpu_variant *variant;
+		uint32_t shift, first, stride;
+		unsigned int count;
+		bool pingpong_dsc;
+	} tables[] = {
+		{&dpu_v4_0_sdm845, 0, 0x70000, 0x800, 4, true},
+		{&dpu_v4_0_sdm845_downstream, DPU_TEST_MDP_IN_MDSS, 0x70000, 0x800, 4, true},
+		{&dpu_v9_0_sm8550, 0, 0x69000, 0x1000, 6, false},
+		{&dpu_v12_0_sm8750, 0, 0x69000, 0x1000, 8, false},
+		{&dpu_v12_4_eliza, 0, 0x69000, 0x1000, 4, false},
+	};
+	bool bases = true, features = true, generations = true;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(tables); i++) {
+		const qcom_dpu_variant *v = tables[i].variant;
+
+		for (unsigned int j = 0; j < QCOM_DPU_MAX_PIPES; j++) {
+			uint32_t expected = j < tables[i].count ?
+				tables[i].shift + tables[i].first + j * tables[i].stride : 0;
+
+			if (v->pingpong[j] != expected) {
+				log_error("%s pingpong %u at %#x, expected %#x",
+					  v->name, j, v->pingpong[j], expected);
+				bases = false;
+			}
+		}
+		if (v->pingpong_dsc != tables[i].pingpong_dsc) {
+			log_error("%s pingpong DSC registers %u", v->name, v->pingpong_dsc);
+			features = false;
+		}
+	}
+	dpu_selftest_check(bases, "catalog ping-pong bases follow the Linux MDP-relative tables",
+			   passed, failed);
+	dpu_selftest_check(dpu_v12_0_sm8750.pingpong[0] + DPU_TEST_MDP_IN_MDSS == 0x6a000U &&
+			   dpu_v12_0_sm8750.pingpong[1] + DPU_TEST_MDP_IN_MDSS == 0x6b000U,
+			   "SM8750 ping-pong 0 and 1 sit at MDSS 0x6a000 and 0x6b000", passed, failed);
+	dpu_selftest_check(features, "catalog marks ping-pong DSC registers per generation",
+			   passed, failed);
+	for (const of_match *m = qcom_dpu_of_match; m->compatible; m++) {
+		const qcom_dpu_variant *v = m->data;
+		bool legacy = v->core_major < 7U && v->pingpong[0];
+
+		if (v->pingpong_dsc != (legacy && v->dsc_count)) {
+			log_error("%s pingpong DSC registers %u on core %u",
+				  v->name, v->pingpong_dsc, v->core_major);
+			generations = false;
+		}
+	}
+	dpu_selftest_check(generations, "only DSC targets before core 7 have ping-pong DSC registers",
+			   passed, failed);
+}
+
+/*
+ * DSC enable and disable touch PP_DSC_MODE and PP_DCE_DATA_OUT_SWAP only
+ * where the ping-pong has them; DSC 1.2 adoption reads the encoder instead.
+ */
+static void dpu_pingpong_dsc_selftest(uint8_t *registers, int *passed, int *failed)
+{
+	static const struct {
+		const qcom_dpu_variant *variant;
+		bool pingpong_dsc;
+	} variants[] = {
+		{&dpu_v4_0_sdm845, true}, {&dpu_v4_0_sdm845_downstream, true},
+		{&dpu_v9_0_sm8550, false}, {&dpu_v12_0_sm8750, false},
+		{&dpu_v12_4_eliza, false},
+	};
+	uint32_t enc = 0x80000U + DSC_ENC_BASE_EVEN, size;
+	const uint32_t sentinel = 0x5a5a0000U;
+	const uint32_t control = 0x80000U + DSC_CTL_BASE_EVEN;
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	qcom_dpu_pipe *pipe;
+	uint32_t mux;
+
+	if (!dpu) {
+		dpu_selftest_check(false, "allocate ping-pong DSC fixture", passed, failed);
+		return;
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(variants); i++) {
+		const qcom_dpu_variant *v = variants[i].variant;
+		bool expect = variants[i].pingpong_dsc;
+		bool enabled = true, disabled = true, bound = true;
+
+		memzero(registers, DPU_TEST_REG_SIZE);
+		memzero(dpu, sizeof(*dpu));
+		dpu->base = registers;
+		dpu->variant = v;
+		for (unsigned int p = 0; p < 2; p++) {
+			uint32_t pp = v->pingpong[p];
+
+			pipe = &dpu->pipes[p];
+			pipe->dpu = dpu;
+			pipe->dsc = dpu_command_test_dsc;
+			pipe->dsc.dsc_version_minor = v->core_major < 5U ? 1 : 2;
+			pipe->dsc_video = true;
+			dpu_write(dpu, pp + PP_DSC_MODE, sentinel);
+			dpu_write(dpu, pp + PP_DCE_DATA_OUT_SWAP, sentinel);
+			dpu_dsc_enable(pipe);
+			if (expect)
+				enabled &= dpu_read(dpu, pp + PP_DSC_MODE) == 1 &&
+					dpu_read(dpu, pp + PP_DCE_DATA_OUT_SWAP) == (sentinel | BIT(18));
+			else
+				enabled &= dpu_read(dpu, pp + PP_DSC_MODE) == sentinel &&
+					dpu_read(dpu, pp + PP_DCE_DATA_OUT_SWAP) == sentinel;
+			if (v->core_major >= 5U)
+				bound &= dpu_read(dpu, control + (p ? DSC_CTL_BASE_ODD - DSC_CTL_BASE_EVEN : 0) +
+						  DSC_CTL) == (v->lm_id[p] & 7U);
+			dpu_dsc_disable(pipe);
+			if (expect)
+				disabled &= !dpu_read(dpu, pp + PP_DSC_MODE) &&
+					dpu_read(dpu, pp + PP_DCE_DATA_OUT_SWAP) == sentinel;
+			else
+				disabled &= dpu_read(dpu, pp + PP_DSC_MODE) == sentinel &&
+					dpu_read(dpu, pp + PP_DCE_DATA_OUT_SWAP) == sentinel;
+		}
+		if (!enabled || !disabled || !bound)
+			log_error("%s ping-pong DSC enable %u disable %u bind %u",
+				  v->name, enabled, disabled, bound);
+		dpu_selftest_check(enabled, expect ?
+				   "DSC enable routes the ping-pong DSC registers" :
+				   "DSC 1.2 enable leaves the ping-pong alone", passed, failed);
+		dpu_selftest_check(disabled, expect ?
+				   "DSC disable clears the ping-pong DSC registers" :
+				   "DSC 1.2 disable leaves the ping-pong alone", passed, failed);
+		if (v->core_major >= 5U)
+			dpu_selftest_check(bound, "DSC 1.2 binds its encoder to the pipe's ping-pong",
+					   passed, failed);
+	}
+
+	memzero(registers, DPU_TEST_REG_SIZE);
+	memzero(dpu, sizeof(*dpu));
+	dpu->base = registers;
+	dpu->variant = &dpu_v12_0_sm8750;
+	pipe = &dpu->pipes[0];
+	pipe->dpu = dpu;
+	pipe->dsc = dpu_command_test_dsc;
+	pipe->dsc.dsc_version_minor = 2;
+	pipe->dsc_video = true;
+	pipe->dsc_configured = true;
+	dpu_dsc_enable(pipe);
+	/* The hardware reads these back as zero: there is nothing there. */
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DSC_MODE, 0);
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DCE_DATA_OUT_SWAP, 0);
+	dpu_selftest_check(dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption reads the encoder state, not the ping-pong", passed, failed);
+	/* A PP_DSC_MODE of 1 must not vouch for an encoder fed elsewhere. */
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DSC_MODE, 1);
+	mux = dpu_read(dpu, control + DSC_CTL);
+	dpu_write(dpu, control + DSC_CTL, mux ^ 1U);
+	dpu_selftest_check(!dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption rejects an encoder fed by another ping-pong", passed, failed);
+	dpu_write(dpu, control + DSC_CTL, mux);
+	size = dpu_read(dpu, enc + DSC_SLICE_SIZE);
+	dpu_write(dpu, enc + DSC_SLICE_SIZE, size + 1U);
+	dpu_selftest_check(!dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption rejects a different slice size", passed, failed);
+	dpu_write(dpu, enc + DSC_SLICE_SIZE, size);
+	size = dpu_read(dpu, enc + DSC_PICTURE_SIZE);
+	dpu_write(dpu, enc + DSC_PICTURE_SIZE, size + 1U);
+	dpu_selftest_check(!dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption rejects a different picture size", passed, failed);
+	dpu_write(dpu, enc + DSC_PICTURE_SIZE, size);
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DSC_MODE, 0);
+	pipe->dsc_configured = false;
+	dpu_selftest_check(!dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption rejects a running encoder on a plain pipe", passed, failed);
+	dpu_write(dpu, control + DSC_CFG, 0);
+	dpu_selftest_check(dpu_dsc_firmware_valid(pipe),
+			   "DSC 1.2 adoption accepts a plain pipe with its encoder off", passed, failed);
+
+	memzero(registers, DPU_TEST_REG_SIZE);
+	dpu->variant = &dpu_v4_0_sdm845;
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DSC_MODE, 1);
+	dpu_selftest_check(!dpu_dsc_firmware_valid(pipe),
+			   "ping-pong DSC adoption still reads PP_DSC_MODE", passed, failed);
+	dpu_write(dpu, dpu->variant->pingpong[0] + PP_DSC_MODE, 0);
+	dpu_selftest_check(dpu_dsc_firmware_valid(pipe),
+			   "ping-pong DSC adoption accepts a plain pipe", passed, failed);
 	free(dpu);
 }
 
@@ -861,6 +1075,8 @@ static int qcom_dpu_command_selftest(void)
 			   "video DSC merge clears stale output splits and retains multiplexing", &passed, &failed);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
 	dpu_modern_dsc_selftest(registers, &passed, &failed);
+	dpu_pingpong_catalog_selftest(&passed, &failed);
+	dpu_pingpong_dsc_selftest(registers, &passed, &failed);
 	dpu_piano_dsc_selftest(registers, &passed, &failed);
 	dpu_piano_ctl_selftest(registers, &passed, &failed);
 	dpu_dsc_topology_selftest(registers, &mode, &passed, &failed);

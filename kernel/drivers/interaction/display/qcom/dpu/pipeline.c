@@ -493,7 +493,7 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 				dev_dbg(dpu->dev, "frame wait INTF_%u CTL %#x TOP %#x START %#x PP %#x DSC %#x",
 					 pipe->intf_id, ctl, dpu_read(dpu, ctl + CTL_TOP),
 					 dpu_read(dpu, ctl + CTL_START), pp,
-					 dpu_read(dpu, pp + PP_DSC_MODE));
+					 dpu_dsc_route_state(pipe));
 				if (irq)
 					dev_dbg(dpu->dev, "frame IRQ bank %u bit %u enabled %#x status %#x TE %#x sync %#x",
 						 frame.bank, frame.bit, dpu_read(dpu, irq->enable),

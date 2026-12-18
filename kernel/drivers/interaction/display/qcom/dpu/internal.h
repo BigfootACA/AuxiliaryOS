@@ -399,6 +399,7 @@ extern uint32_t dpu_ctl_top_config(unsigned intf_id,bool video);
 extern int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values);
 extern void dpu_dsc_enable(qcom_dpu_pipe*pipe);
 extern bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe);
+extern uint32_t dpu_dsc_route_state(qcom_dpu_pipe*pipe);
 extern bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
 	uint32_t offset, uint32_t mask, uint32_t expected);
 extern void dpu_dsc_disable(qcom_dpu_pipe*pipe);

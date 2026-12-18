@@ -106,13 +106,51 @@ static uint32_t dpu_dsc_control(qcom_dpu_pipe*pipe){
 		DSC_CTL_BASE_ODD:DSC_CTL_BASE_EVEN);
 }
 
+/* The ping-pong feeding a DSC 1.2 encoder, as Linux dsc_bind_pingpong_blk. */
+static uint32_t dpu_dsc_input(qcom_dpu_pipe*pipe){
+	return pipe->dpu->variant->lm_id[(unsigned)(pipe-pipe->dpu->pipes)]&7U;
+}
+
+static bool dpu_dsc_has_encoder(qcom_dpu_pipe*pipe){
+	const qcom_dpu_variant*v=pipe->dpu->variant;
+	return v->core_major>=5U&&dpu_dsc_id(pipe)<v->dsc_count;
+}
+
+uint32_t dpu_dsc_route_state(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	if(v->pingpong_dsc)
+		return dpu_read(dpu,v->pingpong[(unsigned)(pipe-dpu->pipes)]+PP_DSC_MODE);
+	if(!dpu_dsc_has_encoder(pipe))return 0;
+	return dpu_read(dpu,dpu_dsc_control(pipe)+DSC_CFG)&BIT(0);
+}
+
+/*
+ * Whether DSC feeds this pipe: PP_DSC_MODE where the ping-pong has it, else
+ * the DSC 1.2 encoder's own enable and input mux (Linux dpu_hw_dsc_1_2).
+ */
+static bool dpu_dsc_route_firmware_valid(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	uint32_t control;
+	if(v->pingpong_dsc)
+		return dpu_firmware_value_valid(pipe,"PP DSC mode",
+			v->pingpong[(unsigned)(pipe-dpu->pipes)]+PP_DSC_MODE,
+			1,pipe->dsc_configured?1:0);
+	if(!dpu_dsc_has_encoder(pipe))return !pipe->dsc_configured;
+	control=dpu_dsc_control(pipe);
+	if(!dpu_firmware_value_valid(pipe,"DSC enable",control+DSC_CFG,BIT(0),
+		pipe->dsc_configured?BIT(0):0))
+		return false;
+	return !pipe->dsc_configured||
+		dpu_firmware_value_valid(pipe,"DSC input",control+DSC_CTL,0xfU,dpu_dsc_input(pipe));
+}
+
 bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe->dpu;
 	const display_dsc_config*c=&pipe->dsc;
-	unsigned index=(unsigned)(pipe-dpu->pipes);
 	uint32_t base,format,config,mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
-	if(!dpu_firmware_value_valid(pipe,"PP DSC mode",dpu->variant->pingpong[index]+PP_DSC_MODE,
-		1,pipe->dsc_configured?1:0))
+	if(!dpu_dsc_route_firmware_valid(pipe))
 		return false;
 	if(!pipe->dsc_configured)return true;
 	if(pipe->split_peer||pipe->split_owner)mode|=DSC_MODE_SPLIT_PANEL;
@@ -307,8 +345,10 @@ static void dpu_dsc_enable_legacy(qcom_dpu_pipe*pipe){
 		dpu_block_write(dpu,base,DSC_LEGACY_RANGE_MAX_QP+i*4U,c->rc_range_params[i].range_max_qp);
 		dpu_block_write(dpu,base,DSC_LEGACY_RANGE_BPG_OFFSET+i*4U,c->rc_range_params[i].range_bpg_offset);
 	}
-	dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)|BIT(18));
-	dpu_block_write(dpu,pp,PP_DSC_MODE,1);
+	if(v->pingpong_dsc){
+		dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)|BIT(18));
+		dpu_block_write(dpu,pp,PP_DSC_MODE,1);
+	}
 	pipe->dsc_hw_on=true;
 }
 
@@ -421,9 +461,11 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 		dpu_block_write(dpu,control,DSC_4HS_MERGE_CFG,0);
 		dpu_block_write(dpu,control,DSC_4HS_MERGE_EN,0);
 	}
-	dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)|BIT(18));
-	dpu_block_write(dpu,control,DSC_CTL,v->lm_id[index]&7U);
-	dpu_block_write(dpu,pp,PP_DSC_MODE,1);
+	dpu_block_write(dpu,control,DSC_CTL,dpu_dsc_input(pipe));
+	if(v->pingpong_dsc){
+		dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)|BIT(18));
+		dpu_block_write(dpu,pp,PP_DSC_MODE,1);
+	}
 	dpu_block_write(dpu,v->ctl[ctl_index],CTL_DSC_ACTIVE,dpu_read(dpu,v->ctl[ctl_index]+CTL_DSC_ACTIVE)|BIT(id));
 	pipe->dsc_hw_on=true;
 }
@@ -435,10 +477,12 @@ void dpu_dsc_disable(qcom_dpu_pipe*pipe){
 	unsigned ctl_index=dpu_pipe_ctl_index(pipe);
 	uint32_t enc=dpu_dsc_encoder(pipe),control=dpu_dsc_control(pipe);
 	if(!pipe->dsc_hw_on)return;
-	if(dpu->variant->core_major<5U){
+	if(v->pingpong_dsc){
 		uint32_t pp=v->pingpong[index];
 		dpu_block_write(dpu,pp,PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,pp+PP_DCE_DATA_OUT_SWAP)&~BIT(18));
 		dpu_block_write(dpu,pp,PP_DSC_MODE,0);
+	}
+	if(dpu->variant->core_major<5U){
 		dpu_block_write(dpu,dpu_dsc_legacy_base(pipe),DSC_LEGACY_COMMON_MODE,0);
 		pipe->dsc_hw_on=false;
 		return;
@@ -446,8 +490,6 @@ void dpu_dsc_disable(qcom_dpu_pipe*pipe){
 	dpu_block_write(dpu,control,DSC_CFG,0);
 	dpu_block_write(dpu,enc,DSC_ENC_DF_CTRL,0);
 	dpu_block_write(dpu,enc,DSC_MAIN_CONF,0);
-	dpu_block_write(dpu,v->pingpong[index],PP_DCE_DATA_OUT_SWAP,dpu_read(dpu,v->pingpong[index]+PP_DCE_DATA_OUT_SWAP)&~BIT(18));
-	dpu_block_write(dpu,v->pingpong[index],PP_DSC_MODE,0);
 	dpu_block_write(dpu,control,DSC_CTL,0xfU);
 	dpu_block_write(dpu,v->ctl[ctl_index],CTL_DSC_ACTIVE,dpu_read(dpu,v->ctl[ctl_index]+CTL_DSC_ACTIVE)&~BIT(id));
 	dpu_block_write(dpu,v->ctl[ctl_index],CTL_DSC_FLUSH,BIT(id));
