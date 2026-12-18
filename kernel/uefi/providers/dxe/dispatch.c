@@ -118,6 +118,8 @@ static void failed(dxe_dispatch_operation*operation,efi_status status){
 
 static efi_status start(efi_provider_call*call,dxe_dispatch_operation*operation){
 	efi_dxe_driver*driver=operation->driver;
+	efi_status status=efi_security_image_policy(operation->state->domain);
+	if(status!=EFI_SUCCESS)return status;
 	if(!driver->image||driver->image->state!=EFI_IMAGE_LOADED)return EFI_MEDIA_CHANGED;
 	driver->image_handle=driver->image->metadata;
 	operation->phase=DXE_START_IMAGE;
@@ -180,6 +182,7 @@ efi_status efi_dxe_dispatch_advance(efi_provider_call*call,dxe_dispatch_operatio
 		operation->instance=0;
 		efi_status status=EFI_MEDIA_CHANGED;
 		if(efi_dxe_volume_unchanged(state,&driver->source))status=prepare_path(operation);
+		if(status==EFI_SUCCESS)status=efi_security_image_policy(state->domain);
 		if(status==EFI_SUCCESS){
 			if(driver->image&&driver->trusted)status=start(call,operation);
 			else{
@@ -228,6 +231,10 @@ static efi_status resume(efi_provider_call*call,void*data,void*context,efi_statu
 		efi_protocol_view view;
 		if(efi_protocol_view_get(operation->state->domain,operation->security.handle,&gEfiSecurityArchProtocolGuid,&view)!=EFI_SUCCESS||
 			view.interface!=operation->security.interface||view.sequence!=operation->security.sequence)status=EFI_MEDIA_CHANGED;
+		if(efi_security_image_policy(operation->state->domain)!=EFI_SUCCESS){
+			status=EFI_SECURITY_VIOLATION;
+			goto done;
+		}
 		if(status==EFI_SECURITY_VIOLATION&&driver->image){
 			driver->state=EFI_DXE_UNTRUSTED;
 			driver->result=status;

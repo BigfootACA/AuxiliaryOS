@@ -8,6 +8,7 @@ static const efi_guid control_guid=DXE_CONTROL_GUID;
 static const efi_guid token_guid=DXE_TOKEN_GUID;
 static const efi_guid security_guid=EFI_SECURITY_ARCH_PROTOCOL_GUID;
 static const efi_guid dispatch_guid={0x7081e22f,0xcac6,0x4053,{0x94,0x68,0x67,0x57,0x82,0xcf,0x88,0xe5}};
+static const efi_guid global_guid={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
 static efi_system_table*table;
 static dxe_fixture_control control;
 static efi_security_file_authentication original;
@@ -39,6 +40,13 @@ static bool check(bool success,const char16*message){
 	return false;
 }
 
+static bool secure_boot(void){
+	uint8_t value=0;
+	uintn_t size=sizeof(value);
+	return table->runtime_services->get_var(L"SecureBoot",&global_guid,NULL,&size,&value)==EFI_SUCCESS&&
+		size==sizeof(value)&&value;
+}
+
 static unsigned position(unsigned id){
 	for(unsigned i=0;i<control.count;i++)if(control.entries[i]==id)return i;
 	return UINT32_MAX;
@@ -47,6 +55,12 @@ static unsigned position(unsigned id){
 static efi_handle driver_image(unsigned id){
 	unsigned at=position(id);
 	return at==UINT32_MAX?NULL:control.images[at];
+}
+
+static void restore(efi_security_arch_protocol*security,efi_event event,efi_handle image){
+	security->file_authentication_state=original;
+	(void)table->boot_services->close_event(event);
+	(void)table->boot_services->uninstall_proto_interface(image,&control_guid,&control);
 }
 
 static efi_status efiapi authenticate(const efi_security_arch_protocol*protocol,uint32_t authentication,const efi_device_path_protocol*path){
@@ -192,6 +206,14 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	(void)boot->free_pool(source);
 	if(!check(status==EFI_SUCCESS&&volume,L"ProcessFirmwareVolume publishes an independent immutable snapshot"))
 		return EFI_VOLUME_CORRUPTED;
+	if(secure_boot()){
+		status=control.services->dispatch();
+		bool refused=check(status==EFI_NOT_FOUND&&!control.count&&!control.authentication_calls,
+			L"Secure Boot refuses to dispatch unsigned firmware volume drivers");
+		restore(security,event,image);
+		if(!refused)return EFI_SECURITY_VIOLATION;
+		return table->con_stdout->output_string(table->con_stdout,L"EFI DXE Secure Boot dispatch refusal passed\r\n");
+	}
 	status=control.services->dispatch();
 	if(status!=EFI_SUCCESS){
 		char16 text[]=L"DXE status: 0x0000000000000000\r\n";
@@ -222,8 +244,6 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!check(control.services->dispatch()==EFI_NOT_FOUND,L"stable dispatch finishes with EFI_NOT_FOUND"))return EFI_DEVICE_ERROR;
 	if(!driver_lifecycle(control.count))return EFI_DEVICE_ERROR;
 	if(!te_source(image,volume))return EFI_LOAD_ERROR;
-	security->file_authentication_state=original;
-	(void)boot->close_event(event);
-	(void)boot->uninstall_proto_interface(image,&control_guid,&control);
+	restore(security,event,image);
 	return table->con_stdout->output_string(table->con_stdout,L"EFI DXE Services, GCD and real dependency dispatch passed\r\n");
 }

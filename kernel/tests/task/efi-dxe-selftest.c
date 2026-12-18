@@ -7,6 +7,9 @@
 #endif
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/firmware/efi-variable.h>
+
+extern const efi_guid gEfiGlobalVariableGuid;
 
 static unsigned passed,failed;
 
@@ -275,12 +278,19 @@ static void release_context(void*context){
 	efi_domain_unref(context);
 }
 
-static void native(bool fault){
+static void native(bool fault,bool secure){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	if(!check(domain&&!efi_execution_tables_create(domain),"create a fresh real DXE Runtime"))goto done;
 	log_debug("EFI DXE native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	efi_dxe_state*state=efi_provider_state(domain,EFI_PROVIDER_DXE);
 	if(!check(state&&state->backing&&!state->core,"real service table is published before lazy core startup"))goto done;
+	if(secure){
+		uint8_t enabled=1;
+		efi_status status=efi_variable_set(
+			domain,L"SecureBoot",&gEfiGlobalVariableGuid,EFI_VARIABLE_ATTRIBUTE_BS_RT,sizeof(enabled),&enabled
+		);
+		if(!check(status==EFI_SUCCESS,"enable Secure Boot in the fresh Runtime"))goto done;
+	}
 	char*argv[]={fault?"/efi/dxe-fault.efi":"/efi/dxe-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-dxe-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	if(!check(child!=NULL,"load native ProcessFirmwareVolume/Dispatch/GCD caller"))goto done;
@@ -297,6 +307,8 @@ static void native(bool fault){
 				result,code,pin->image_status_valid,
 				(unsigned long long)pin->image_status);
 		if(fault)check(!result&&code!=0,"a patched security callback fault terminates the whole EFI Runtime");
+		else if(secure)check(!result&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+			"Secure Boot refuses to dispatch the unsigned drivers of an actual firmware volume");
 		else check(!result&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
 			"actual upstream-packed drivers execute with real PI ordering, trust and ownership");
 	}
@@ -326,7 +338,9 @@ static void native(bool fault){
 				(unsigned)driver->state,(unsigned long long)driver->result,
 				driver->priority,driver->no_dependency,driver->ready,driver->requested);
 		}
-		check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
+		if(secure)check(!started&&!unloaded&&failed_count,
+			"Secure Boot leaves unsigned drivers failed and none started");
+		else check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
 			"driver states retain PE/TE success, unloading, architecture barrier and failed entry");
 		/* RAM may take any of its cache capabilities but is mapped write-back. */
 		uint64_t types=EFI_MEMORY_UC|EFI_MEMORY_WC|EFI_MEMORY_WT|EFI_MEMORY_WB;
@@ -369,10 +383,13 @@ static int dxe_selftest(void){
 	dependency_model();
 	gcd_model();
 	size_t vmalloc_before=vmalloc_reserved();
-	native(false);
+	native(false,false);
 	check(vmalloc_reserved()==vmalloc_before,
 		"apriori and DEPEX dispatch release every vmalloc reservation");
-	native(true);
+	native(false,true);
+	check(vmalloc_reserved()==vmalloc_before,
+		"refused Secure Boot dispatch releases every vmalloc reservation");
+	native(true,false);
 	log_info("EFI DXE self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

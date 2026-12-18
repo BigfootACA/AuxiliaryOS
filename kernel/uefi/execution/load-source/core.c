@@ -119,6 +119,7 @@ void efi_image_source_finish_bytes(
 ){
 #if defined(HAVE_cpu_context_aarch64)
 	if(status==EFI_SUCCESS&&!unchanged(operation))status=EFI_MEDIA_CHANGED;
+	if(status==EFI_SUCCESS)status=efi_security_image_policy(operation->domain);
 	if(status==EFI_SUCCESS){
 		if(!efi_protocol_handle_valid(operation->domain,operation->parent->metadata))status=EFI_INVALID_PARAMETER;
 		else status=efi_image_load_bytes(
@@ -192,6 +193,8 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 	operation->kind=EFI_IMAGE_SOURCE_FILESYSTEM;
 	operation->parent=efi_image_find_get(domain,args[1]);
 	if(!operation->parent)goto done;
+	status=efi_security_image_policy(domain);
+	if(status!=EFI_SUCCESS)goto done;
 	if(args[2]){
 		status=efi_protocol_read_path(domain,args[2],&operation->path,&operation->path_size);
 		if(status!=EFI_SUCCESS)goto done;

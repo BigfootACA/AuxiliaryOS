@@ -2,8 +2,39 @@
 
 #include"../provider-private.h"
 #include<kernel/firmware/efi-protocol.h>
+#include<kernel/firmware/efi-variable.h>
 #include<efi/protocols/security_arch.h>
 #include<efi/pi_firmware.h>
+
+extern const efi_guid gEfiGlobalVariableGuid;
+extern const efi_guid gEfiImageSecurityDatabaseGuid;
+
+static bool secure_boot_enabled(efi_domain*domain){
+	static const char16 name[]=L"SecureBoot";
+	uint8_t value=0;
+	uintn_t size=sizeof(value);
+	efi_status status=efi_variable_get(domain,name,&gEfiGlobalVariableGuid,NULL,&size,&value);
+	if(status==EFI_NOT_FOUND)return false;
+	if(status!=EFI_SUCCESS||size!=sizeof(value))return true;
+	return value!=0;
+}
+
+static bool image_security_database_present(efi_domain*domain){
+	static const char16 name[]=L"db";
+	uintn_t size=0;
+	efi_status status=efi_variable_get(domain,name,&gEfiImageSecurityDatabaseGuid,NULL,&size,NULL);
+	if(status==EFI_NOT_FOUND)return false;
+	if(status==EFI_BUFFER_TOO_SMALL)return size!=0;
+	if(status==EFI_SUCCESS)return size!=0;
+	return true;
+}
+
+efi_status efi_security_image_policy(efi_domain*domain){
+	/* This runtime has no signature verifier or platform-owned firmware volume. */
+	if(secure_boot_enabled(domain)||image_security_database_present(domain))
+		return EFI_SECURITY_VIOLATION;
+	return EFI_SUCCESS;
+}
 
 typedef struct efi_security_state{
 	uintn_t backing;
@@ -19,8 +50,7 @@ typedef enum efi_security_method{
 efi_status efi_security_authentication_status(uint32_t authentication){
 	uint32_t status=authentication&EFI_AUTH_STATUS_ALL;
 	status|=(authentication&EFI_AUTH_STATUS_LOCAL_MASK)>>EFI_AUTH_STATUS_LOCAL_SHIFT;
-	if(!(status&(EFI_AUTH_STATUS_IMAGE_SIGNED|EFI_AUTH_STATUS_PLATFORM_OVERRIDE))||
-		(status&EFI_AUTH_STATUS_NOT_TESTED)||
+	if((status&EFI_AUTH_STATUS_NOT_TESTED)||
 		((status&EFI_AUTH_STATUS_TEST_FAILED)&&!(status&EFI_AUTH_STATUS_PLATFORM_OVERRIDE)))
 		return EFI_SECURITY_VIOLATION;
 	return EFI_SUCCESS;
@@ -71,11 +101,8 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 		free(path);
 		if(status!=EFI_SUCCESS)return status;
 	}
-	efi_status status=efi_security_authentication_status(args[1]);
-	if(status!=EFI_SUCCESS)return status;
-	/* The default unsigned-boot policy accepts unsigned images; this protocol
-	 * does not advertise authenticated-variable or Secure Boot key services. */
-	return EFI_SUCCESS;
+	efi_status status=efi_security_image_policy(domain);
+	return status==EFI_SUCCESS?efi_security_authentication_status(args[1]):status;
 }
 
 static const efi_provider_ops security_provider={
