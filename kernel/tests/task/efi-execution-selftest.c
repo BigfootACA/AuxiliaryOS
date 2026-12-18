@@ -14,6 +14,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
+#include"../../uefi/execution/execution-private.h"
 #include"../../uefi/execution/service-trace.h"
 #include"../../uefi/execution/service-delay.h"
 #include<platform.h>
@@ -68,6 +69,34 @@ static void execute_explicit(efi_domain*domain,const char*path,int wanted_code,u
 	check(!task_join_handoff(child,&code)&&code==wanted_code,"authorized EFI boot entry produces the expected exit code");
 	check(pin->image_status==wanted_status,"authorized EFI boot entry preserves the complete return status");
 	task_put(pin);
+}
+
+static void execute_noalloc_exit_probe(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	if(!domain){
+		check(false,"create a fresh Runtime without a retained binding");
+		return;
+	}
+	int error=efi_execution_tables_create(domain);
+	check(!error,"prepare the fresh Runtime tables");
+	if(error){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+		return;
+	}
+	execute_explicit(domain,"/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
+#if defined(HAVE_cpu_context_aarch64)
+	efi_domain_info info={0};
+	efi_service_trace_record last={0};
+	check(
+		!efi_domain_query(domain,&info)&&!efi_service_trace_latest_handoff(&last)&&last.domain==info.id&&
+		last.phase==EFI_SERVICE_TRACE_HANDOFF&&last.handoff_stage==EFI_HANDOFF_TRACE_REQUEST_MAP&&
+		last.handoff_status==EFI_INVALID_PARAMETER&&last.timestamp&&!last.memory_map_key,
+		"real timestamped direct-EBS failure survives EFI service polling"
+	);
+#endif
+	check(!efi_domain_destroy(domain),"destroy the direct-EBS test Runtime");
+	efi_domain_unref(domain);
 }
 
 static void execute_from_shell(void){
@@ -134,18 +163,9 @@ static int efi_execution_selftest(void){
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
 	uint64_t started=timer_read_milliseconds();
-	execute_explicit(domain,"/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
+	execute_noalloc_exit_probe();
 	log_debug("EFI boot exit validation probe elapsed: %llums",
 		(unsigned long long)(timer_read_milliseconds()-started));
-#if defined(HAVE_cpu_context_aarch64)
-	efi_service_trace_record last={0};
-	check(
-		!efi_domain_query(domain,&before)&&!efi_service_trace_latest_handoff(&last)&&last.domain==before.id&&
-		last.phase==EFI_SERVICE_TRACE_HANDOFF&&last.handoff_stage==EFI_HANDOFF_TRACE_REQUEST_MAP&&
-		last.handoff_status==EFI_INVALID_PARAMETER&&last.timestamp&&!last.memory_map_key,
-		"real timestamped boot-exit failure survives later EFI service polling without full tracing"
-	);
-#endif
 	zero_stall(domain);
 	execute("/efi/runtime.efi",0,EFI_SUCCESS);
 	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);

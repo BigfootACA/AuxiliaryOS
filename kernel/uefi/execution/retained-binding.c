@@ -25,9 +25,8 @@ static void release_binding(efi_domain_attachment*attachment){
 	free(binding);
 }
 
-efi_status efi_execution_retained_prepare(efi_domain*domain){
-	if(!domain)return EFI_INVALID_PARAMETER;
-	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+static efi_status retained_prepare_locked(efi_domain*domain,bool*created){
+	if(created)*created=false;
 	efi_status status=EFI_SUCCESS;
 	if(efi_domain_attachment_find(domain,&retained_key))goto done;
 	mutex_lock_uninterruptible(&domain->lock);
@@ -131,12 +130,29 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		log_warn("EFI Runtime retained preparation could not publish binding: status %#llx",(unsigned long long)status);
 		goto fail;
 	}
+	if(created)*created=true;
 	goto done;
 fail:
 	release_binding(&binding->attachment);
 done:
+	return status;
+}
+
+efi_status efi_execution_retained_prepare(efi_domain*domain){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_status status=retained_prepare_locked(domain,NULL);
 	mutex_unlock(&domain->lifecycle_lock);
 	return status;
+}
+
+efi_status efi_execution_retained_prepare_for_exit(efi_domain*domain){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	bool created=false;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_status status=retained_prepare_locked(domain,&created);
+	mutex_unlock(&domain->lifecycle_lock);
+	return status==EFI_SUCCESS&&created?EFI_INVALID_PARAMETER:status;
 }
 
 uintn_t efi_execution_retained_vectors(const efi_retained_binding*binding){

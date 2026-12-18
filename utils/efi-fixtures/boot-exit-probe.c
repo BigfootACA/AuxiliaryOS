@@ -19,6 +19,7 @@ static volatile unsigned exit_notify_count;
 static volatile efi_status exit_alloc_status;
 static void*exit_pool;
 static void*before_exit_pool;
+static efi_memory_descriptor direct_ebs_map[4096];
 static const efi_guid before_exit_group={0x8be0e274,0x3970,0x4b44,{0x80,0xc5,0x1a,0xb9,0x50,0x2f,0x3b,0xfc}};
 static const efi_guid exit_group={0x27abf055,0xb1b8,0x4c26,{0x80,0x48,0x74,0x8f,0x37,0xba,0xa2,0xdf}};
 static const efi_guid before_exit_variable_guid={0x0f5f1f44,0x71d8,0x4a1c,{0x9d,0x4a,0x4e,0x0f,0x7f,0x43,0x2a,0x16}};
@@ -34,6 +35,43 @@ void*memset(void*destination,int value,size_t size){
 	volatile uint8_t*out=destination;
 	for(size_t i=0;i<size;i++)out[i]=(uint8_t)value;
 	return destination;
+}
+
+static efi_status direct_ebs_noalloc_probe(efi_handle image,efi_system_table*system){
+	efi_boot_services*boot=system->boot_services;
+	uintn_t size=sizeof(direct_ebs_map),key=0,stride=0;
+	uint32_t version=0;
+	efi_status status=boot->get_mem_map(&size,direct_ebs_map,&key,&stride,&version);
+	if(status!=EFI_SUCCESS||!size||!stride){
+		system->con_stdout->output_string(
+			system->con_stdout,L"EFI_NOALLOC_DIRECT_EBS_FAIL: initial GetMemoryMap failed\r\n"
+		);
+		return EFI_DEVICE_ERROR;
+	}
+	status=boot->exit_boot_services(image,key);
+	if(status!=EFI_INVALID_PARAMETER){
+		if(status==EFI_NOT_READY)
+			system->con_stdout->output_string(
+				system->con_stdout,L"EFI_NOALLOC_DIRECT_EBS_RED: EBS returned EFI_NOT_READY without prior AllocatePages/Pool\r\n"
+			);
+		else system->con_stdout->output_string(
+			system->con_stdout,L"EFI_NOALLOC_DIRECT_EBS_FAIL: first EBS did not request a map retry\r\n"
+		);
+		return EFI_DEVICE_ERROR;
+	}
+	uintn_t retry_size=sizeof(direct_ebs_map),retry_key=0,retry_stride=0;
+	uint32_t retry_version=0;
+	status=boot->get_mem_map(&retry_size,direct_ebs_map,&retry_key,&retry_stride,&retry_version);
+	if(status!=EFI_SUCCESS||retry_key==key||!retry_size||!retry_stride){
+		system->con_stdout->output_string(
+			system->con_stdout,L"EFI_NOALLOC_DIRECT_EBS_FAIL: retry GetMemoryMap did not refresh the key\r\n"
+		);
+		return EFI_DEVICE_ERROR;
+	}
+	system->con_stdout->output_string(
+		system->con_stdout,L"EFI_NOALLOC_DIRECT_EBS_PASS: direct EBS requested a refreshed map key\r\n"
+	);
+	return EFI_SUCCESS;
 }
 
 static void efiapi before_exit_notify(efi_event event,void*context){
@@ -59,6 +97,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	system->con_stdout->output_string(system->con_stdout,L"EFI boot exit validation probe starting\r\n");
 	efi_boot_services*boot=system->boot_services;
 	efi_runtime_services*runtime=system->runtime_services;
+	if(direct_ebs_noalloc_probe(image,system)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	efi_event before_exit_event=NULL;
 	efi_event exit_event=NULL;
 	exit_boot=boot;

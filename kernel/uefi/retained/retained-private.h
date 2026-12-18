@@ -26,6 +26,7 @@ typedef struct efi_retained_runtime{
  * mutable targets live in a separate RW/NX page converted before the public
  * table is published. The EBS adapter retains every mapped resource. */
 extern efi_retained_runtime*efi_retained_create(void);
+extern efi_retained_runtime*efi_retained_create_range(uintn_t minimum,uintn_t maximum);
 extern void efi_retained_destroy(efi_retained_runtime*runtime);
 extern void efi_retained_fault_sync(efi_retained_runtime*runtime);
 extern efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,efi_clock_counter source);

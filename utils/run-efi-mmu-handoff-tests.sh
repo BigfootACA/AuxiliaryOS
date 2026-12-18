@@ -59,6 +59,7 @@ case "$DEVICE_TOPOLOGY" in
 esac
 EFI_HANDOFF_TRACE="${EFI_HANDOFF_TRACE:-0}"
 EFI_HANDOFF_CASE="${EFI_HANDOFF_CASE:-}"
+EFI_HANDOFF_MEMORY="${EFI_HANDOFF_MEMORY:-256M}"
 EFI_RUNTIME_VECTOR_ONLY="${EFI_RUNTIME_VECTOR_ONLY:-0}"
 EFI_RUNTIME_RESET="${EFI_RUNTIME_RESET:-0}"
 case "$EFI_RUNTIME_RESET" in
@@ -76,6 +77,10 @@ esac
 case "$EFI_HANDOFF_TRACE" in
 	0|1);;
 	*)echo 'EFI_HANDOFF_TRACE must be0 or1' >&2;exit 2;;
+esac
+case "$EFI_HANDOFF_MEMORY" in
+	256M|512M);;
+	*)echo 'EFI_HANDOFF_MEMORY must be 256M or 512M' >&2;exit 2;;
 esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-mmu-handoff.XXXXXX")"
@@ -135,7 +140,7 @@ fi
 if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
 	case_dir="$LOGDIR/runtime-vector"
 	mkdir -p "$case_dir"
-	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 1 -m 256M
+	machine=(-machine "virt,virtualization=off,gic-version=2" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 1 -m "$EFI_HANDOFF_MEMORY"
 		-display none -monitor none -nic none)
 	if [ "$EFI_RUNTIME_RESET" = 0 ];then machine+=(-no-reboot);fi
 	if [ "$EFI_RUNTIME_RESET" = 1 ];then machine+=(-S);fi
@@ -168,7 +173,7 @@ for mmu in on off;do
 	if [ "$handoff_context" = hvc ];then diagnostics+=(--hvc-boot-exit);fi
 	if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then diagnostics+=(--el2-context);fi
 	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version"
-		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 256M
+		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m "$EFI_HANDOFF_MEMORY"
 		-display none -monitor none -no-reboot -nic none)
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240);fi
 	if [ "$virtualization" = on ];then

@@ -8,9 +8,11 @@
 
 typedef struct efi_retained_binding efi_retained_binding;
 
-/* Preparation publishes resources before GetMemoryMap. Live service entries
- * continue to use SVC until the irreversible handoff activation. */
+/* Prepare retained services before EBS. Live service entries keep using SVC
+ * until the irreversible handoff activation. */
 extern efi_status efi_execution_retained_prepare(efi_domain*domain);
+/* EBS callers retry the map after this returns EFI_INVALID_PARAMETER. */
+extern efi_status efi_execution_retained_prepare_for_exit(efi_domain*domain);
 /* A successful hold pins the domain. Destroy a partially populated plan on
  * failure; release the borrowed binding when a handoff is canceled. */
 extern efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**binding);

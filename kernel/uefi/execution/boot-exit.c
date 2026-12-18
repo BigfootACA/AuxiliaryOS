@@ -294,7 +294,8 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	/* Runtime PE relocation snapshots must be available before retiring the
 	 * loader which applied their physical relocations. */
 	if(runtime_driver)return EFI_UNSUPPORTED;
-	efi_status status=EFI_SUCCESS;
+	efi_status status=efi_execution_retained_prepare_for_exit(image->domain);
+	if(status!=EFI_SUCCESS)return status;
 	/* Created now so the Runtime snapshot carries it; filled in after the devices stop. */
 	efi_status results=efi_handoff_results_reserve(image->domain);
 	if(results!=EFI_SUCCESS)log_warn("handoff results variable not created: %#llx",(unsigned long long)results);

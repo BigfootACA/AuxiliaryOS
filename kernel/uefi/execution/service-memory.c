@@ -2,10 +2,28 @@
 
 #include"execution-private.h"
 #include"service-trace.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"retained-binding.h"
+#endif
 
 static bool output_pointer(mm_struct*mm,uintn_t address,uintn_t*old){
 	return !mm_copy_from_user(mm,old,address,sizeof(*old))&&!mm_copy_to_user(mm,address,old,sizeof(*old));
 }
+
+#if defined(HAVE_cpu_context_aarch64)
+static efi_status prepare_retained_allocation(efi_execution*image,efi_service_id service,uintn_t address,size_t pages){
+	efi_status status=efi_execution_retained_prepare(image->domain);
+	if(status==EFI_SUCCESS)return status;
+	log_warn("EFI allocation could not prepare retained Runtime: status %#llx",(unsigned long long)status);
+	efi_status rollback=service==EFI_SVC_ALLOCATE_PAGES?
+		efi_domain_free_pages(image->domain,address,pages):efi_domain_free_pool(image->domain,address);
+	if(rollback!=EFI_SUCCESS)
+		log_warn("EFI allocation could not roll back after retained preparation failure: status %#llx",
+			(unsigned long long)rollback);
+	efi_events_signal_group(image->domain,&gEfiEventMemoryMapChangeGuid);
+	return EFI_OUT_OF_RESOURCES;
+}
+#endif
 
 efi_status efi_service_memory(
 	efi_execution*image,efi_service_id service,const uint64_t*args,
@@ -31,6 +49,10 @@ efi_status efi_service_memory(
 			status=efi_domain_allocate_pool(image->domain,args[0],args[1],&address);
 		}
 		if(status!=EFI_SUCCESS)return status;
+#if defined(HAVE_cpu_context_aarch64)
+		status=prepare_retained_allocation(image,service,address,args[2]);
+		if(status!=EFI_SUCCESS)return status;
+#endif
 		if(mm_copy_to_user(mm,output,&address,sizeof(address))){
 			if(service==EFI_SVC_ALLOCATE_PAGES)efi_domain_free_pages(image->domain,address,args[2]);
 			else efi_domain_free_pool(image->domain,address);

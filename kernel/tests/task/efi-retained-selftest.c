@@ -4,6 +4,11 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
+#include<kernel/mm/page-range.h>
+#include<kernel/mm/pinned-range.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/firmware/efi-variable.h>
 #include"../../uefi/retained/retained-private.h"
 #include"../../uefi/lib/time-conversion.h"
@@ -12,6 +17,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
+#include<mmu.h>
 
 static unsigned passed,failed;
 
@@ -351,6 +357,196 @@ static void test_handoff_results_padding(void){
 	device_handoff_results_clear();
 }
 
+typedef struct retained_fragment_job{
+	mm_struct*mm;
+	uintn_t minimum,maximum,address,physical;
+	uint64_t marker;
+	efi_retained_runtime*runtime;
+	volatile bool done;
+	int result;
+}retained_fragment_job;
+
+static int retained_fragment_worker(void*argument){
+	retained_fragment_job*job=argument;
+	job->runtime=efi_retained_create_range(job->minimum,job->maximum);
+	if(!job->runtime)job->result=ENOMEM;
+	uint64_t value=0;
+	if(!job->result&&
+		(mm_copy_from_user(job->mm,&value,job->address,sizeof(value))||value!=job->marker))
+		job->result=EIO;
+	if(!job->result){
+		uint8_t level=0;
+		table_desc*pte=mmu_lookup_map_in(job->mm->root,job->address,&level);
+		if(!pte||!pte->valid||level!=MMU_LAST_LEVEL||ADDR_FROM_PAGE(pte->page)==job->physical)
+			job->result=EIO;
+	}
+	__atomic_store_n(&job->done,true,__ATOMIC_RELEASE);
+	return job->result;
+}
+
+static bool retained_fragment_prepare(retained_fragment_job*job){
+	size_t data_pages=round_up(sizeof(efi_retained_state)+PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
+	size_t pages=MIN((size_t)4096,mm_page_free_count()/8);
+	pages=MAX(pages,data_pages*4);
+	if(!check(data_pages&&pages>data_pages,"reserve bounded space to populate movable user pages"))return false;
+	job->mm=mm_new();
+	if(!check(job->mm!=NULL,"create the user address space for the fragmented retained range"))return false;
+	uintn_t base=VIRT_USER_MMAP_BASE;
+	size_t bytes=pages*PAGE_SIZE;
+	if(!check(!mm_map_area(job->mm,base,bytes,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0),
+		"map anonymous user pages for compaction"))return false;
+	vm_area*area=mm_find_area(job->mm,base);
+	if(!check(area!=NULL,"find the user range to populate"))return false;
+	size_t run=0;
+	uintn_t previous=0,run_physical=0,run_address=0;
+	for(size_t i=0;i<pages;i++){
+		uintn_t address=base+i*PAGE_SIZE;
+		if(mm_populate_page(job->mm,area,address))break;
+		uint8_t level=0;
+		table_desc*pte=mmu_lookup_map_in(job->mm->root,address,&level);
+		if(!pte||!pte->valid||level!=MMU_LAST_LEVEL)break;
+		uintn_t physical=ADDR_FROM_PAGE(pte->page);
+		if(run&&physical==previous+PAGE_SIZE)run++;
+		else run=1,run_physical=physical,run_address=address;
+		if(run>=data_pages)break;
+		previous=physical;
+	}
+	if(!check(run>=data_pages,"populate one contiguous movable user run as large as retained state"))return false;
+	uintn_t maximum=run_physical+data_pages*PAGE_SIZE-1;
+	if(!check(run_physical>=VIRT_USER_START&&maximum<VIRT_USER_END,"keep the fragmented physical run in the EFI user range"))return false;
+	job->marker=UINT64_C(0x21a7d83c5e9046bf);
+	if(!check(!mm_copy_to_user(job->mm,run_address,&job->marker,sizeof(job->marker)),
+		"write a marker into the user page to be migrated"))return false;
+	mm_page_range_request request={
+		.pages=data_pages,
+		.minimum=run_physical,
+		.maximum=maximum,
+		.alignment_pages=1,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	mm_page_range*plain=mm_page_range_alloc(&request);
+	int plain_error=errno;
+	mm_page_range_unref(plain);
+	if(!check(!plain&&plain_error==ENOMEM,"plain FIRST cannot allocate the fully mapped retained-state window"))return false;
+	job->minimum=run_physical;
+	job->maximum=maximum;
+	job->address=run_address;
+	job->physical=run_physical;
+	return true;
+}
+
+static int retained_fragmentation_selftest(void){
+	passed=failed=0;
+	retained_fragment_job job={0};
+	if(retained_fragment_prepare(&job)){
+		task*worker=task_create_kernel_ex(
+			"retained-fragment",retained_fragment_worker,&job,TASK_PRIORITY_DEFAULT,false
+		);
+		if(check(worker!=NULL,"create the current-task compaction caller")){
+			worker->mm=mm_ref(job.mm);
+			if(check(!task_start(worker),"start the retained allocation from its owning user mm")){
+				int exit=EINTR,result;
+				do result=task_join(worker,&exit);while(result==EINTR);
+				check(!result&&!exit&&job.runtime,
+					"retained allocation compacts the fragmented window without deadlock");
+			}else task_free(worker);
+		}else if(worker)task_free(worker);
+	}
+	if(job.runtime)efi_retained_destroy(job.runtime);
+	if(job.mm)mm_unref(job.mm);
+	log_info("EFI retained fragmentation self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+#if defined(CONFIG_MM_SELFTEST)
+typedef struct retained_migration_contention{
+	volatile bool lock_held,release_lock,waiter_entered,done;
+	int error;
+}retained_migration_contention;
+
+static retained_migration_contention*retained_migration_active;
+static retained_fragment_job retained_contention_job;
+
+static void retained_migration_wait_start(void){
+	retained_migration_contention*fixture=retained_migration_active;
+	if(fixture)__atomic_store_n(&fixture->waiter_entered,true,__ATOMIC_RELEASE);
+}
+
+static int retained_migration_holder(void*argument){
+	retained_migration_contention*fixture=argument;
+	fixture->error=mm_migration_test_lock();
+	if(!fixture->error){
+		__atomic_store_n(&fixture->lock_held,true,__ATOMIC_RELEASE);
+		while(!__atomic_load_n(&fixture->release_lock,__ATOMIC_ACQUIRE))task_msleep(1);
+		mm_migration_test_unlock();
+	}
+	__atomic_store_n(&fixture->done,true,__ATOMIC_RELEASE);
+	return fixture->error;
+}
+
+static bool retained_wait_flag(volatile bool*flag){
+	for(unsigned i=0;i<1000;i++){
+		if(__atomic_load_n(flag,__ATOMIC_ACQUIRE))return true;
+		task_msleep(1);
+	}
+	return __atomic_load_n(flag,__ATOMIC_ACQUIRE);
+}
+
+static int retained_fragmentation_contention_selftest(void){
+	passed=failed=0;
+	retained_migration_contention fixture={0};
+	retained_fragment_job*job=&retained_contention_job;
+	memzero(job,sizeof(*job));
+	retained_migration_active=&fixture;
+	task*holder=NULL,*worker=NULL;
+	bool holder_started=false,worker_started=false,worker_done=false;
+	int holder_code=-1,worker_code=-1;
+	if(!retained_fragment_prepare(job))goto cleanup;
+	holder=task_create_kernel_ex(
+		"retained-lock-holder",retained_migration_holder,&fixture,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!check(holder!=NULL,"create the migration-lock holder"))goto cleanup;
+	if(!check(!task_start(holder),"start the task that holds migration_lock"))goto cleanup;
+	holder_started=true;
+	bool lock_held=retained_wait_flag(&fixture.lock_held);
+	check(lock_held,"the holder owns migration_lock before retained compaction starts");
+	if(!lock_held)goto cleanup;
+	mm_migration_test_set_wait_hook(retained_migration_wait_start);
+	worker=task_create_kernel_ex(
+		"retained-contended",retained_fragment_worker,job,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!check(worker!=NULL,"create the fragmented retained compaction caller"))goto cleanup;
+	worker->mm=mm_ref(job->mm);
+	if(!check(!task_start(worker),"start retained compaction while migration_lock is held"))goto cleanup;
+	worker_started=true;
+	bool waiting=retained_wait_flag(&fixture.waiter_entered);
+	check(waiting,"the retained compaction reaches migration_lock while it is held");
+	if(waiting)task_msleep(50);
+	__atomic_store_n(&fixture.release_lock,true,__ATOMIC_RELEASE);
+	bool holder_done=retained_wait_flag(&fixture.done);
+	check(holder_done&&!fixture.error,"the holder releases migration_lock after the contention window");
+	worker_done=retained_wait_flag(&job->done);
+	check(worker_done&&job->result==0&&job->runtime,
+		"retained compaction resumes after migration_lock contention");
+	if(worker_done)check(!task_join(worker,&worker_code)&&!worker_code,
+		"the retained compaction worker exits after the lock is released");
+cleanup:
+	__atomic_store_n(&fixture.release_lock,true,__ATOMIC_RELEASE);
+	mm_migration_test_set_wait_hook(NULL);
+	retained_migration_active=NULL;
+	if(holder_started)check(!task_join(holder,&holder_code)&&!holder_code,
+		"the migration-lock holder exits");
+	else if(holder)task_free(holder);
+	if(worker_started&&!worker_done)
+		log_warn("EFI retained contention worker remains blocked; stopping this QEMU test guest");
+	else if(worker&&!worker_started)task_free(worker);
+	if(job->runtime)efi_retained_destroy(job->runtime);
+	if(job->mm)mm_unref(job->mm);
+	log_info("EFI retained contention self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+#endif
+
 static int retained_selftest(void){
 	passed=failed=0;
 	test_counter_midpoint();
@@ -540,3 +736,10 @@ done:
 }
 
 REGISTER_DRIVER_SELFTEST(efi_retained,"efi-retained","independent retained Runtime Services",retained_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(efi_retained_fragmentation,"efi-retained-fragmentation",
+	"retained state compacts a fragmented movable user range",retained_fragmentation_selftest,SELFTEST_EXPLICIT);
+#if defined(CONFIG_MM_SELFTEST)
+REGISTER_DRIVER_SELFTEST(efi_retained_contention,"efi-retained-contention",
+	"retained compaction resumes after migration-lock contention",
+	retained_fragmentation_contention_selftest,SELFTEST_EXPLICIT);
+#endif

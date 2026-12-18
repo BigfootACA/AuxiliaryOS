@@ -2,7 +2,6 @@
 
 #include"execution-private.h"
 #include"image-handler.h"
-#include"retained-binding.h"
 #include"../providers/provider-private.h"
 #include<te.h>
 #if defined(__aarch64__)
@@ -68,12 +67,6 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	if((r=efi_variables_seed_globals(image->domain))!=EFI_SUCCESS)return r==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 #if defined(__aarch64__)
 	if((r=prepare_step("CPU state",efi_arm64_cpu_prepare(image->domain))))return r;
-	efi_status retained=efi_execution_retained_prepare(image->domain);
-	if(retained!=EFI_SUCCESS){
-		log_warn("EFI image preparation: retained Runtime failed: status %#llx",
-			(unsigned long long)retained);
-		return retained==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
-	}
 #endif
 	result->mm=efi_domain_mm_get(image->domain);
 	if(!result->mm)return ECANCELED;

@@ -40,17 +40,48 @@ void efi_retained_fault_sync(efi_retained_runtime*runtime){
 	cache_wb_data(page,EFI_RETAINED_PAGE_SIZE);
 }
 
-efi_retained_runtime*efi_retained_create(void){
+static mm_pinned_region*retained_alloc_order(unsigned order){
+	if(order>=MAX_ORDER)EPRET(EINVAL);
+	mm_pinned_region*region=mm_pinned_alloc(order);
+	if(region)return region;
+	size_t pages=UL(1)<<order;
+	mm_page_range_request request={
+		.pages=pages,
+		.minimum=VIRT_USER_START,
+		.maximum=VIRT_USER_END-1,
+		.alignment_pages=pages,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	return mm_pinned_alloc_range_compact_any(&request);
+}
+
+efi_retained_runtime*efi_retained_create_range(uintn_t minimum,uintn_t maximum){
 	const efi_retained_image_header*header=image_header();
 	if(!header)EPRET(ENOEXEC);
+	if(minimum<VIRT_USER_START||maximum>=VIRT_USER_END||minimum>maximum)EPRET(EINVAL);
 	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
 	if(!runtime){
 		log_warn("EFI retained Runtime allocation failed: runtime descriptor");
 		return NULL;
 	}
+	size_t data_pages=round_up(sizeof(efi_retained_state)+PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
+	mm_page_range_request data_request={
+		.pages=data_pages,
+		.minimum=minimum,
+		.maximum=maximum,
+		.alignment_pages=1,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	runtime->data=mm_pinned_alloc_range_compact_any(&data_request);
+	if(!runtime->data){
+		int error=errno;
+		log_warn("EFI retained Runtime allocation failed: data pages %zu, compact error %d, free %zu/%zu",
+			data_pages,error,mm_page_free_count(),mm_page_total_count());
+		goto fail;
+	}
 	unsigned image_order=0;
 	while(image_order<MAX_ORDER&&((size_t)PAGE_SIZE<<image_order)<header->bytes)image_order++;
-	if(image_order<MAX_ORDER)runtime->image=mm_pinned_alloc(image_order);
+	if(image_order<MAX_ORDER)runtime->image=retained_alloc_order(image_order);
 	if(runtime->image){
 		runtime->code=mm_pinned_slice(runtime->image,0,header->code_bytes);
 		runtime->dispatch=mm_pinned_slice(
@@ -58,21 +89,11 @@ efi_retained_runtime*efi_retained_create(void){
 		);
 	}
 #if defined(CONFIG_SELFTEST)
-	runtime->thunks=mm_pinned_alloc(0);
+	runtime->thunks=retained_alloc_order(0);
 #endif
-	size_t data_pages=round_up(sizeof(efi_retained_state)+PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
-	mm_page_range_request data_request={
-		.pages=data_pages,
-		.minimum=VIRT_USER_START,
-		.maximum=VIRT_USER_END-1,
-		.alignment_pages=1,
-		.policy=MM_PAGE_RANGE_FIRST,
-	};
-	runtime->data=mm_pinned_alloc_range(&data_request);
-	if(!runtime->image||!runtime->code||!runtime->dispatch||!runtime->data){
-		log_warn("EFI retained Runtime allocation failed: image order %u, data pages %zu, image=%u code=%u dispatch=%u data=%u",
-			image_order,data_pages,runtime->image!=NULL,runtime->code!=NULL,
-			runtime->dispatch!=NULL,runtime->data!=NULL);
+	if(!runtime->image||!runtime->code||!runtime->dispatch){
+		log_warn("EFI retained Runtime allocation failed: image order %u, image=%u code=%u dispatch=%u",
+			image_order,runtime->image!=NULL,runtime->code!=NULL,runtime->dispatch!=NULL);
 		goto fail;
 	}
 #if defined(CONFIG_SELFTEST)
@@ -82,7 +103,7 @@ efi_retained_runtime*efi_retained_create(void){
 	}
 #endif
 	for(size_t i=0;i<EFI_RETAINED_VARIABLE_BLOCK_COUNT;i++)
-		if(!(runtime->variable_blocks[i]=mm_pinned_alloc(EFI_RETAINED_VARIABLE_BLOCK_ORDER))){
+		if(!(runtime->variable_blocks[i]=retained_alloc_order(EFI_RETAINED_VARIABLE_BLOCK_ORDER))){
 			log_warn("EFI retained Runtime allocation failed: variable block %zu of %u",
 				i,EFI_RETAINED_VARIABLE_BLOCK_COUNT);
 			goto fail;
@@ -122,6 +143,10 @@ efi_retained_runtime*efi_retained_create(void){
 fail:
 	efi_retained_destroy(runtime);
 	EPRET(ENOMEM);
+}
+
+efi_retained_runtime*efi_retained_create(void){
+	return efi_retained_create_range(VIRT_USER_START,VIRT_USER_END-1);
 }
 
 void efi_retained_destroy(efi_retained_runtime*runtime){
