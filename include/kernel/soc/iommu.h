@@ -123,6 +123,8 @@ extern int iommu_find_iova_device(
 extern int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next);
 /* Exclude device-local addresses before DMA starts; released at detach. */
 extern int iommu_reserve_iova_device(device*consumer,uint64_t start,size_t size);
+/* Gives back exactly what iommu_reserve_iova_device reserved; ENOENT if not reserved. */
+extern int iommu_unreserve_iova_device(device*consumer,uint64_t start,size_t size);
 /* On error, mapped reports the prefix which the caller must retire. */
 extern int iommu_map_sg_device(
 	device*consumer,uint64_t iova,const struct dma_sg*sg,unsigned count,

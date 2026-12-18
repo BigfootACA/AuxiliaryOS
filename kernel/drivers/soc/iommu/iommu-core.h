@@ -65,6 +65,8 @@ extern int iommu_find_iova_domain(
 	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );
 extern int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
+/* Drops the reservation exactly [start,end] that attachment made; ENOENT if none. */
+extern int iommu_attachment_unreserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
 extern int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
 	bool allow_owner,iommu_iova_claim*claim);
 extern void iommu_mapping_release(iommu_iova_claim*claim);

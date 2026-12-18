@@ -725,6 +725,26 @@ int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uin
 	return r;
 }
 
+int iommu_attachment_unreserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end){
+	iommu_iova_reservation**at;
+	iommu_iova_reservation*region=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);
+	for(at=&attachment->reserved;*at;at=&(*at)->next)
+		if((*at)->start==start&&(*at)->end==end&&!(*at)->pending){
+			region=*at;
+			*at=region->next;
+			break;
+		}
+	if(region){
+		for(at=&iommu_reservations;*at&&*at!=region;at=&(*at)->global_next);
+		if(*at)*at=region->global_next;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	if(!region)return ENOENT;
+	free(region);
+	return 0;
+}
+
 int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
 	bool allow_owner,iommu_iova_claim*claim){
 	uintn_t flags;

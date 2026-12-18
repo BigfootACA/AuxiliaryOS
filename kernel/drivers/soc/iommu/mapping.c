@@ -102,6 +102,18 @@ out:
 	return error;
 }
 
+int iommu_unreserve_iova_device(device*consumer,uint64_t start,size_t size){
+	iommu_attachment**items;
+	size_t count;
+	int error;
+	if(!consumer||!size||(start|size)%PAGE_SIZE||start>UINT64_MAX-(size-1U))return EINVAL;
+	if((error=iommu_attachment_snapshot_get(consumer,&items,&count)))return error;
+	if(count!=1U)error=ENOTSUP;
+	else error=iommu_attachment_unreserve_iova(items[0],start,start+size-1U);
+	iommu_attachment_snapshot_put(items,count);
+	return error;
+}
+
 int iommu_map_sg_device(
 	device*consumer,uint64_t iova,const struct dma_sg*sg,unsigned count,
 	unsigned prot,size_t*mapped,iommu_map_stats*stats

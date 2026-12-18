@@ -1069,6 +1069,15 @@ static int reserved_iova_case(struct coherent_test *test)
 	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
 		"retire the noncontiguous allocation above the low reservation");
 	test->cpu = NULL;
+	require(test, iommu_unreserve_iova_device(dev, 0x1000000, 2 * PAGE_SIZE) == ENOENT &&
+		      !iommu_unreserve_iova_device(dev, 0x1000000, PAGE_SIZE) &&
+		      iommu_unreserve_iova_device(dev, 0x1000000, PAGE_SIZE) == ENOENT,
+		"unreserve gives back exactly one earlier reservation, once");
+	require(test, !iommu_find_iova_device(dev, 0, 0x100ffff, PAGE_SIZE, &address) &&
+		      address == 0x1000000,
+		"IOVA search uses an address again once its reservation is given back");
+	require(test, iommu_find_iova_device(dev, 0, 0xffffff, PAGE_SIZE, &address) == ENOSPC,
+		"the low 16 MiB reservation is untouched by the other unreserve");
 	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
 		"detach releases the low reservation before the aperture test");
 	require(test, !dma_set_mask_and_coherent(dev, 0xfffff), "constrain reserved IOVA allocation");
