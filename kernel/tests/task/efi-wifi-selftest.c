@@ -137,6 +137,19 @@ static bool wait_domain_wifi(efi_domain*runtime,uint64_t timeout_ms){
 	return domain_has_wifi(runtime);
 }
 
+/*
+ * Earlier suites leave the default Runtime with live providers; its WiFi
+ * discovery would race this suite for the station. Retire it: the next user
+ * gets a fresh default Runtime.
+ */
+static bool retire_default_runtime(void){
+	efi_domain*runtime=efi_domain_default_get();
+	if(!runtime)return false;
+	int r=efi_domain_destroy(runtime);
+	efi_domain_unref(runtime);
+	return !r||r==EALREADY;
+}
+
 static efi_domain*wifi_runtime(void){
 	efi_domain*runtime=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(runtime&&efi_execution_tables_create(runtime)){
@@ -1390,6 +1403,7 @@ static int wifi_selftest(void){
 	domain=NULL;
 	hw=NULL;
 	efi_wifi_peer=NULL;
+	check(retire_default_runtime(),"no earlier Runtime keeps WiFi discovery running");
 	if(!check(create_peer(false,false),"create a plain hwsim access point fixture"))goto out;
 	if(!check((domain=efi_domain_create(10,EFI_EXECUTION_EL0))!=NULL,"create an EFI Runtime for wireless protocols"))goto out;
 	if(!check(!efi_execution_tables_create(domain),"publish the EFI wireless protocols"))goto out;
