@@ -291,6 +291,11 @@ static void native(bool fault){
 	}else{
 		int code=-1;
 		int result=task_join(child,&code);
+		if(!fault&&(result||code||!pin->image_status_valid||
+		   pin->image_status!=EFI_SUCCESS))
+			log_error("EFI DXE probe outcome: join=%d exit=%d image_valid=%u status=0x%llx",
+				result,code,pin->image_status_valid,
+				(unsigned long long)pin->image_status);
 		if(fault)check(!result&&code!=0,"a patched security callback fault terminates the whole EFI Runtime");
 		else check(!result&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
 			"actual upstream-packed drivers execute with real PI ordering, trust and ownership");
@@ -310,6 +315,16 @@ static void native(bool fault){
 			else if(driver->state==EFI_DXE_WAITING)waiting++;
 			else if(driver->state==EFI_DXE_UNLOADED)unloaded++;
 			else if(driver->state==EFI_DXE_FAILED)failed_count++;
+		}
+		if(started!=9||waiting!=1||unloaded!=1||failed_count!=1)
+			log_error("EFI DXE driver states: started=%u waiting=%u unloaded=%u failed=%u",
+				started,waiting,unloaded,failed_count);
+		if(started!=9||waiting!=1||unloaded!=1||failed_count!=1)for(list*l=list_first(state->drivers);l;l=list_next(l)){
+			container_val(driver,l,efi_dxe_driver,node);
+			log_error("EFI DXE file=%02x type=%u state=%u result=0x%llx priority=%u no_depex=%d ready=%d requested=%d",
+				(unsigned)driver->name.data4[7],(unsigned)driver->file_type,
+				(unsigned)driver->state,(unsigned long long)driver->result,
+				driver->priority,driver->no_dependency,driver->ready,driver->requested);
 		}
 		check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
 			"driver states retain PE/TE success, unloading, architecture barrier and failed entry");

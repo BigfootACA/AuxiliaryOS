@@ -1006,7 +1006,9 @@ static void fast_idle_test(void){
 		check(__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)==1,
 			"busy scheduler CPU raises the fast-switch frequency");
 		task_msleep(80);
-		check(!__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE),
+		unsigned idle_index=__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE);
+		if(idle_index)log_error("DVFS fast-idle index remained at %u after idle",idle_index);
+		check(!idle_index,
 			"fast-switch domain returns to its floor after its CPU goes idle");
 		check(!cpufreq_domain_unregister(domain),"unregister the fast-switch domain");
 	}

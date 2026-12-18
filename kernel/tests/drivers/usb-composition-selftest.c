@@ -313,27 +313,35 @@ static bool counter_read_race_run(const char*path,ipcbus_kproperty*property,
 		.path=path,.property=property,.destroy=destroy,.owner=owner,
 	};
 	int reader_code=0,destroyer_code=0;
+	int entered_result=-1,destroy_wait=-1,done_wait=-1,destroyed_wait=-1;
+	int reader_join=0,destroyer_join=0;
 	bool good=false;
 	property->test_read_wait=counter_read_wait;
 	property->test_read_data=&race;
 	race.reader=task_create_kernel_ex("counter-reader",counter_reader,&race,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!race.reader||task_start(race.reader))goto out;
-	if(selftest_wait_completion(&race.entered))goto out;
+	entered_result=selftest_wait_completion(&race.entered);
+	if(entered_result)goto out;
 	race.destroyer=task_create_kernel_ex("counter-destroyer",counter_destroyer,&race,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!race.destroyer||task_start(race.destroyer))goto out;
 	/* The getter is finished, but its reader still holds the private context. */
 	task_msleep(20);
-	if(wait_for_completion_timeout(&race.destroyed,100)!=ETIMEDOUT)goto out;
+	destroy_wait=wait_for_completion_timeout(&race.destroyed,100);
+	if(destroy_wait!=ETIMEDOUT)goto out;
 	complete(&race.release_read);
-	if(selftest_wait_completion(&race.done)||
-	   selftest_wait_completion(&race.destroyed))goto out;
+	done_wait=selftest_wait_completion(&race.done);
+	destroyed_wait=selftest_wait_completion(&race.destroyed);
+	if(done_wait||destroyed_wait)goto out;
 	good=!race.result;
 out:
 	complete(&race.release_read);
-	if(race.reader&&task_join(race.reader,&reader_code))reader_code=-1;
-	if(race.destroyer&&task_join(race.destroyer,&destroyer_code))destroyer_code=-1;
+	if(race.reader&&(reader_join=task_join(race.reader,&reader_code)))reader_code=-1;
+	if(race.destroyer&&(destroyer_join=task_join(race.destroyer,&destroyer_code)))destroyer_code=-1;
+	if(!good)log_error("USB counter lifetime: entered=%d blocked-destroy=%d done=%d destroyed=%d joins=%d/%d workers=%d/%d callback=%d",
+		entered_result,destroy_wait,done_wait,destroyed_wait,
+		reader_join,destroyer_join,reader_code,destroyer_code,race.result);
 	return good&&!reader_code&&!destroyer_code;
 }
 

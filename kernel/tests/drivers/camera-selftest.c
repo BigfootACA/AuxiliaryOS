@@ -580,9 +580,16 @@ static int camera_selftest(void){
 			dying=NULL;
 		}
 		ipcbus_stats_get(&after);
-		check(error==ECONNRESET&&!other&&!sensor.active&&staged_path[0]&&session_names()==names&&
-			before.properties==after.properties&&before.values==after.values&&
-			before.subs==after.subs&&before.conns==after.conns+1,
+		size_t names_after=session_names();
+		bool clean=error==ECONNRESET&&!other&&!sensor.active&&staged_path[0]&&
+			names_after==names&&before.properties==after.properties&&
+			before.values==after.values&&before.subs==after.subs&&
+			before.conns==after.conns+1;
+		if(!clean)log_error("camera bus-death cleanup: error=%d other=%d active=%p staged=%d names=%zu/%zu properties=%u/%u values=%u/%u subs=%u/%u connections=%u/%u",
+			error,other!=NULL,(void*)sensor.active,staged_path[0]!=0,names_after,names,
+			before.properties,after.properties,before.values,after.values,
+			before.subs,after.subs,before.conns,after.conns);
+		check(clean,
 			"bus death before publication releases session names and IPCBus references");
 		if(other){file_unref(other);other=NULL;}
 	}

@@ -1288,7 +1288,12 @@ static void lifetime_tests(void){
 		task_msleep(5);
 		check(!__atomic_load_n(&t.done,__ATOMIC_ACQUIRE),"helper teardown waits for an active getter or method");
 		complete_all(&t.release);
-		check(!task_join(reader,NULL)&&!task_join(remover,NULL)&&!t.read_result,"callbacks drain before owner storage is released");
+		int reader_code=-1,remover_code=-1;
+		int reader_join=task_join(reader,&reader_code);
+		int remover_join=task_join(remover,&remover_code);
+		log_info("kobject bus lifetime iteration %u: joins=%d/%d results=%d/%d callback=%d",
+			method,reader_join,remover_join,reader_code,remover_code,t.read_result);
+		check(!reader_join&&!remover_join&&!t.read_result,"callbacks drain before owner storage is released");
 	}
 }
 

@@ -630,7 +630,8 @@ out:
 static void smd_test_autostart(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
 	regulator *s1=NULL,*l4=NULL;
-	int r;
+	int r,disable_boot,disable_always;
+	unsigned transfers;
 
 	r=smd_test_init(fixture);
 	check(r==0,"build the boot-on regulator fixture");
@@ -663,10 +664,18 @@ static void smd_test_autostart(void){
 	      regulator_is_enabled(l4)==1,
 		"both boot-time rails start enabled");
 	if(!s1||!l4)goto out;
-	check(regulator_disable(s1)==0,
+	disable_boot=regulator_disable(s1);
+	if(disable_boot)log_error("RPM-SMD boot-on disable: error=%d enabled=%d transfers=%u use_count=%u",
+		disable_boot,regulator_is_enabled(s1),qcom_smd_rpm_fake_count(&smd_test_rpm[0]),
+		s1->rdev->use_count);
+	check(disable_boot==0,
 		"a boot-on rail can still be disabled later");
-	check(regulator_disable(l4)==EPERM&&
-	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==3,
+	disable_always=regulator_disable(l4);
+	transfers=qcom_smd_rpm_fake_count(&smd_test_rpm[0]);
+	if(disable_always!=EPERM||transfers!=3)
+		log_error("RPM-SMD always-on disable: error=%d enabled=%d transfers=%u use_count=%u",
+			disable_always,regulator_is_enabled(l4),transfers,l4->rdev->use_count);
+	check(disable_always==EPERM&&transfers==3,
 		"an always-on rail refuses to disable");
 	/* Release the test reference held by boot-time registration. */
 	l4->rdev->use_count=0;
