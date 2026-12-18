@@ -3282,7 +3282,7 @@ expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 
 if group_explicit virt-clients;then
 	run_case "virt-clients-alone-smp1" 1 yes \
-		"loglevel=6 driver_selftest=virt-device-bus,virt-run-page,virt-uart poweroff_after_test"
+		"loglevel=6 driver_selftest=virt-device-bus,virt-run-page,virt-uart kernel_only_test poweroff_after_test"
 	expect_in "virt-clients-alone-smp1" "$LOGDIR/virt-clients-alone-smp1.log" \
 		'virt device bus self test done: [1-9][0-9]* passed, 0 failed' \
 		"virt device-bus client test passes alone"
@@ -3293,7 +3293,7 @@ if group_explicit virt-clients;then
 		'virt UART self test done: [1-9][0-9]* passed, 0 failed' \
 		"virt UART client test passes alone"
 	run_case "virt-clients-after-bus-smp1" 1 yes \
-		"loglevel=6 driver_selftest=virt-bus,virt-device-bus,virt-run-page,virt-uart poweroff_after_test"
+		"loglevel=6 driver_selftest=virt-bus,virt-device-bus,virt-run-page,virt-uart kernel_only_test poweroff_after_test"
 	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
 		'virt bus self test done: [1-9][0-9]* passed, 0 failed, 0 skipped' \
 		"virt-bus passes before the three VM clients"
