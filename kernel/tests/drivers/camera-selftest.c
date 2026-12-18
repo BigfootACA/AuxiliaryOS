@@ -160,6 +160,13 @@ static int kill_bus(void*arg){
 static task*death_thread;
 static ipcbus_kconn*staged_observer;
 static char staged_path[256];
+static completion staged_cleanup;
+
+static void finish_staged_create(void*data){
+	(void)data;
+	complete_all(&staged_cleanup);
+}
+
 static size_t session_names(void){
 	size_t total=0;
 	ipcbus_entry_collect("/kernel/camera/mtcam0/sessions",true,NULL,0,&total);
@@ -568,17 +575,22 @@ static int camera_selftest(void){
 		ipcbus_stats before,after;
 		ipcbus_stats_get(&before);
 		staged_observer=b;
+		completion_init(&staged_cleanup,"camera-create-cleanup");
 		sensor.before_publish=die_before_publish;
+		sensor.test_after_create=finish_staged_create;
 		sensor.test_data=dying;
 		error=create(dying,&sensor,2,&other,sizeof(answer));
 		sensor.before_publish=NULL;
-		sensor.test_data=NULL;
 		if(death_thread){
 			int code;
 			task_join(death_thread,&code);
 			death_thread=NULL;
 			dying=NULL;
 		}
+		check(!selftest_wait_completion(&staged_cleanup),
+			"staged create cleanup completes after owner bus death");
+		sensor.test_after_create=NULL;
+		sensor.test_data=NULL;
 		ipcbus_stats_get(&after);
 		size_t names_after=session_names();
 		bool clean=error==ECONNRESET&&!other&&!sensor.active&&staged_path[0]&&

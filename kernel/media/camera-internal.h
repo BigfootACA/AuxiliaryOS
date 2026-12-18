@@ -79,6 +79,7 @@ typedef struct camera_device{
 	uint64_t graph_gen;
 	struct camera_session*active;
 	void(*before_publish)(ipcbus_kcall*call,void*data);
+	void(*test_after_create)(void*data);
 	void*test_data;
 }camera_device;
 
