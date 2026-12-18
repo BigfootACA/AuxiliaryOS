@@ -171,6 +171,7 @@ static int peer_reply(struct ath12k_peer*p){
 	p->pending=false;
 	if(id==p->reject)body[3]=1,body[5]=id==0x57?QMI_ERR_NOT_SUPPORTED_V01:1;
 	if(id==0x57){uint8_t phys=1;size+=add_tlv(body+size,0x10,&phys,1);}
+	if(id==0x34&&(!(v=tlv(p,0x13,&n))||n!=1||v[0]!=0x0e))return EBADMSG;
 	if(id==0x24){
 		uint32_t chip[]={htole32(1),htole32(1)},board=htole32(2),soc=htole32(3);
 		uint64_t memory[]={htole64(0x1000000),htole64(0x100000),0,0,0,0,0,0};
@@ -229,6 +230,39 @@ static int peer_reply(struct ath12k_peer*p){
 		return peer_message(p,QMI_INDICATION,0x38,body,size);
 	}
 	return 0;
+}
+
+/* Encoded host-cap TLV 0x13 (nm_modem): its byte, -1 when omitted, -2 on error. */
+static int host_cap_nm_modem(const struct ath12k_hw_params*hw){
+	struct ath12k_qmi_host_cap req;
+	struct ath12k_peer*p=zalloc(sizeof(*p));
+	void*msg=NULL;
+	size_t len=128,n;
+	int value=-2;
+	if(!p)return value;
+	ath12k_qmi_host_cap_init(&req,hw);
+	if(!qmi_encode_message(&msg,QMI_REQUEST,0x34,&len,1,ath12k_qmi_host_cap_ei,&req)&&len<=sizeof(p->request)){
+		memcpy(p->request,msg,p->size=len);
+		const uint8_t*v=tlv(p,0x13,&n);
+		value=!v?-1:n==1?v[0]:-2;
+	}
+	free(msg),free(p);
+	return value;
+}
+
+static int host_cap(void){
+	/* Linux v7.3 ath12k_qmi_host_cap_send(): HOST_CSTATE|SLEEP_CLOCK|PCIE_GLOBAL_RESET. */
+	const int linux_nm_modem=0x0e;
+	struct ath12k_hw_params qcn9274;
+	int r=0;
+	CHECK(host_cap_nm_modem(ath12k_hw_params_find(0x17cb,0x1107,2))==linux_nm_modem);
+	CHECK(host_cap_nm_modem(ath12k_hw_params_find(0x17cb,0x110e,2))==linux_nm_modem);
+	/* QCN9274-style parameters (internal_sleep_clock=false) omit the TLV. */
+	qcn9274=*ath12k_hw_params_find(0x17cb,0x1107,2);
+	qcn9274.internal_sleep_clock=false;
+	CHECK(host_cap_nm_modem(&qcn9274)==-1);
+out:
+	return r;
 }
 
 static int negotiation(unsigned reject,bool timeout,bool cnss,bool board_missing){
@@ -368,6 +402,7 @@ static int ath12k_selftest(void){
 	CHECK(ath12k_board_parse(data,len,"key",0,&out_data,&n)==ENOENT);
 	CHECK(!fixtures());
 	CHECK(!firmware_rules());
+	CHECK(!host_cap());
 	CHECK(!negotiation(0,false,false,false));
 	CHECK(!negotiation(0x57,false,false,false));
 	CHECK(!negotiation(0x25,false,false,false));

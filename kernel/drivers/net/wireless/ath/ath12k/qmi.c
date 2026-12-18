@@ -31,12 +31,25 @@ static const qmi_elem_info ind_ei[]={
 	U8(0x18,ath12k_qmi_ind_register,init_done),U8(0x1b,ath12k_qmi_ind_register,cal_done),END,
 };
 
-static const qmi_elem_info host_ei[]={
-	U32(0x10,ath12k_qmi_host_cap,num_clients),U8(0x13,ath12k_qmi_host_cap,nm_modem),
+const qmi_elem_info ath12k_qmi_host_cap_ei[]={
+	U32(0x10,ath12k_qmi_host_cap,num_clients),
+	OPT(0x13,ath12k_qmi_host_cap,nm_modem_valid),U8(0x13,ath12k_qmi_host_cap,nm_modem),
 	U8(0x14,ath12k_qmi_host_cap,bdf_support),U8(0x16,ath12k_qmi_host_cap,m3_support),
 	U8(0x17,ath12k_qmi_host_cap,m3_cache),U8(0x1a,ath12k_qmi_host_cap,cal_done),
 	U8(0x1c,ath12k_qmi_host_cap,mem_mode),U64(0x27,ath12k_qmi_host_cap,features),END,
 };
+
+void ath12k_qmi_host_cap_init(struct ath12k_qmi_host_cap*req,const struct ath12k_hw_params*hw){
+	*req=(struct ath12k_qmi_host_cap){
+		.num_clients=1,.bdf_support=1,.m3_support=1,.m3_cache=1,.features=hw->cnss_features,
+	};
+	/* Linux ath12k_qmi_host_cap_send() keys all three bits on internal_sleep_clock. */
+	if(hw->internal_sleep_clock){
+		req->nm_modem_valid=1;
+		req->nm_modem=ATH12K_QMI_NM_MODEM_HOST_CSTATE|
+			ATH12K_QMI_NM_MODEM_SLEEP_CLOCK_INTERNAL|ATH12K_QMI_NM_MODEM_PCIE_GLOBAL_RESET;
+	}
+}
 
 struct ath12k_qmi_init_done{
 	uint8_t offset_valid,length_valid,features_valid;
@@ -166,10 +179,9 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 			break;
 		}
 		case ATH12K_QMI_IND_REGISTER:{
-			struct ath12k_qmi_host_cap req={
-				.num_clients=1,.nm_modem=7,.bdf_support=1,.m3_support=1,.m3_cache=1,.features=qmi->hw->cnss_features,
-			};
-			r=ath12k_qmi_send(qmi,0x34,128,host_ei,&req,response_ei,&qmi->response);
+			struct ath12k_qmi_host_cap req;
+			ath12k_qmi_host_cap_init(&req,qmi->hw);
+			r=ath12k_qmi_send(qmi,0x34,128,ath12k_qmi_host_cap_ei,&req,response_ei,&qmi->response);
 			qmi->state=ATH12K_QMI_HOST_CAP;
 			break;
 		}

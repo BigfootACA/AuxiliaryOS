@@ -13,6 +13,8 @@ struct ath12k_hw_params{
 	uint32_t sram_start,sram_end,sbl_log_size;
 	size_t rddm_size;
 	uint64_t cnss_features;
+	/* Linux hw_params->internal_sleep_clock: send the WLFW nm_modem caps. */
+	bool internal_sleep_clock;
 	bool download_aux_ucode,single_pdev,current_cc;
 	const mhi_controller_config*mhi_config;
 	const struct ath12k_ce_config*ce;

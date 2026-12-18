@@ -31,9 +31,14 @@ struct ath12k_qmi_ind_register{
 	uint32_t client_id;
 };
 
+/* WLFW host-capability nm_modem (TLV 0x13) bits, as named by Linux ath12k. */
+#define ATH12K_QMI_NM_MODEM_SLEEP_CLOCK_INTERNAL BIT(1)
+#define ATH12K_QMI_NM_MODEM_HOST_CSTATE BIT(2)
+#define ATH12K_QMI_NM_MODEM_PCIE_GLOBAL_RESET BIT(3)
+
 struct ath12k_qmi_host_cap{
 	uint32_t num_clients;
-	uint8_t nm_modem,bdf_support,m3_support,m3_cache,cal_done,mem_mode;
+	uint8_t nm_modem_valid,nm_modem,bdf_support,m3_support,m3_cache,cal_done,mem_mode;
 	uint64_t features;
 };
 
@@ -67,6 +72,8 @@ struct ath12k_qmi{
 	struct ath_wlfw_mem_chunk mem[ATH12K_QMI_MAX_MEM_SEG];
 };
 
+extern const qmi_elem_info ath12k_qmi_host_cap_ei[];
+extern void ath12k_qmi_host_cap_init(struct ath12k_qmi_host_cap*req,const struct ath12k_hw_params*hw);
 extern int ath12k_qmi_init(struct ath12k_qmi*qmi,device*dev,const struct ath12k_hw_params*hw,uint32_t node);
 extern int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now);
 extern int ath12k_qmi_boot_step(struct ath12k_qmi*qmi,uint64_t now);
