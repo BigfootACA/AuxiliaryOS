@@ -488,6 +488,7 @@ void shell_ime_set_geometry(
 		ime->dpi=shell_prefs_ui_dpi();
 		aux_lv_window_set_dpi(ime->window,ime->dpi);
 	}
+	if(changed||dpi_changed)ime->rendered=false;
 	if((changed||dpi_changed)&&ime->controller){
 		lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
 		if(screen){
@@ -512,7 +513,21 @@ void shell_ime_set_geometry(
 	if(!ime->controller)shell_ime_layout(ime);
 }
 
+void shell_ime_prewarm(shell_ime*ime){
+	lv_display_t*prev;
+	if(!ime||!ime->window||ime->controller||ime->rendered||ime->visible)return;
+	prev=lv_display_get_default();
+	aux_lv_window_set_refresh(ime->window,true);
+	aux_lv_window_become_default(ime->window);
+	aux_lv_tick(16);
+	aux_lv_timer_handler();
+	if(aux_lv_window_present(ime->window)==0)ime->rendered=true;
+	aux_lv_window_set_refresh(ime->window,false);
+	if(prev)lv_display_set_default(prev);
+}
+
 void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
+	bool need_present;
 	if(!ime||!ime->window)return;
 	if(ime->visible&&ime->target_window==target_window&&ime->target_birth==birth)return;
 	if(ime->visible&&ime->target_window!=target_window)
@@ -529,6 +544,7 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	ime->visible=true;
 	ime->target_window=target_window;
 	ime->target_birth=birth;
+	need_present=!ime->rendered||ime->controller;
 	if(target_window&&!ime->controller)
 		(void)gui_wm_client_activate(ime->wm_path,target_window,birth);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
@@ -536,10 +552,12 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 		aux_lv_window_client(ime->window),WINDOW_RESTACK_RAISE,13
 	);
 	aux_lv_window_set_refresh(ime->window,true);
-	aux_lv_window_become_default(ime->window);
-	aux_lv_tick(16);
-	aux_lv_timer_handler();
-	(void)aux_lv_window_present(ime->window);
+	if(need_present){
+		aux_lv_window_become_default(ime->window);
+		aux_lv_tick(16);
+		aux_lv_timer_handler();
+		if(aux_lv_window_present(ime->window)==0)ime->rendered=true;
+	}
 	if(ime->controller)(void)gui_wm_client_activate(
 		ime->wm_path,aux_lv_window_id(ime->window),0
 	);
@@ -557,9 +575,6 @@ void shell_ime_hide(shell_ime*ime){
 	if(ime->textarea)lv_anim_delete(ime->textarea,NULL);
 	if(!ime->window)return;
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),false,14);
-	(void)gui_window_client_restack(
-		aux_lv_window_client(ime->window),WINDOW_RESTACK_LOWER,15
-	);
 	aux_lv_window_set_refresh(ime->window,false);
 }
 

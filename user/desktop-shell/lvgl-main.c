@@ -4370,8 +4370,11 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->gesture_chrome_revealed_until_ms=0;
 	state->gesture_chrome_revealed_edge=0;
 	bool from_app=state->mobile_view==SHELL_MOBILE_APP;
-	if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
-	if(from_app&&defer_present)(void)gui_wm_client_ime_hide(state->wm_path,0);
+	if(!from_app&&state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
+	if(from_app&&defer_present){
+		if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
+		(void)gui_wm_client_ime_hide(state->wm_path,0);
+	}
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->mobile_home_enter_anim=false;
 	state->active_task=SIZE_MAX;
@@ -4395,7 +4398,10 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	}else{
 		(void)shell_present_blit(state->window);
 		(void)gui_wm_client_show_desktop(state->wm_path);
-		if(from_app)(void)gui_wm_client_ime_hide(state->wm_path,0);
+		if(from_app){
+			if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
+			(void)gui_wm_client_ime_hide(state->wm_path,0);
+		}
 	}
 }
 
@@ -9579,6 +9585,13 @@ static void shell_capture_mobile_home_snapshot(shell_state*state){
 	)==0){
 		state->mobile_home_snapshot_sig=state->mobile_home_signature;
 		state->mobile_home_snapshot_valid=true;
+		if(state->wm_available&&!state->ime.window&&
+			state->requested_mode!=SHELL_MODE_HANDHELD){
+			if(shell_ensure_ime(state)==0){
+				shell_ime_prewarm(&state->ime);
+				aux_lv_window_become_default(state->window);
+			}
+		}
 	}
 }
 

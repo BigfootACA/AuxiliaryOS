@@ -44,6 +44,7 @@ struct shell_ime{
 	unsigned columns;
 	unsigned rows;
 	bool visible;
+	bool rendered;
 	bool controller;
 	bool upper;
 	bool symbols;
@@ -64,6 +65,7 @@ extern int shell_ime_open(
 	uint32_t y,const char*wm_path,bool controller
 );
 extern void shell_ime_close(shell_ime*ime);
+extern void shell_ime_prewarm(shell_ime*ime);
 extern void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth);
 extern void shell_ime_hide(shell_ime*ime);
 extern int shell_ime_poll(shell_ime*ime,int timeout_ms);
