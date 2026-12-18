@@ -1408,6 +1408,133 @@ static bool create_peer(bool secure,bool sae){
 static struct ieee80211_hw*hw;
 static uint8_t station[6]={2,0,0,0,0,2};
 
+static bool scan_idle(void){
+	selftest_wait_while(__atomic_load_n(&hw->wiphy->scanning,__ATOMIC_ACQUIRE)){
+		task_yield();
+	}
+	return true;
+}
+
+/* Keeps the station's running software scan from finishing until release_scan(). */
+static bool hold_scan(int64_t*cookie){
+	struct wiphy*p=hw->wiphy;
+	selftest_wait_while(!__atomic_load_n(&p->scanning,__ATOMIC_ACQUIRE)){
+		task_yield();
+	}
+	mutex_lock_uninterruptible(&p->lock);
+	bool running=p->scanning;
+	*cookie=(int64_t)p->scan_cookie;
+	hw_to_local(hw)->scan_due=timer_read_milliseconds()+60000;
+	mutex_unlock(&p->lock);
+	return running;
+}
+
+static void release_scan(void){
+	struct ieee80211_local*l=hw_to_local(hw);
+	mutex_lock_uninterruptible(&hw->wiphy->lock);
+	l->scan_due=0;
+	mutex_unlock(&hw->wiphy->lock);
+	mod_delayed_work(l->workqueue,&l->scan_work,0);
+}
+
+static uintn_t start_scan(bool hidden){
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	uintn_t event=make_event();
+	if(!event)return 0;
+	memzero(token,sizeof(*token));
+	token->event=(efi_event)event;
+	token->status=EFI_NOT_READY;
+	if(hidden){
+		efi_80211_get_networks_data*data=at(OFF_DATA);
+		memzero(data,sizeof(*data));
+		data->num_of_ssid=1;
+		data->ssid_list[0].ssid_len=9;
+		memcpy(data->ssid_list[0].ssid,"aux-hwsim",9);
+		token->data=(void*)(scratch+OFF_DATA);
+	}
+	uint64_t args[2]={wifi,scratch+OFF_TOKEN};
+	if(invoke(EFI_WIFI_GET_NETWORKS,args)){
+		(void)efi_event_close(domain,event);
+		return 0;
+	}
+	return event;
+}
+
+/* Cancels a GetNetworks while its cfg80211 scan runs, leaving that scan held. */
+static bool cancel_running_scan(efi_wifi_state*state,int64_t*cookie){
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	if(!state||!wait_idle(state)||!scan_idle())return false;
+	uintn_t event=start_scan(false);
+	if(!event)return false;
+	bool held=hold_scan(cookie);
+	bool closed=efi_event_close(domain,event)==EFI_SUCCESS;
+	return held&&closed&&wait_idle(state)&&token->status==EFI_ABORTED;
+}
+
+/* Waits for the scan token, frees its result and reports whether it listed the access point. */
+static bool scan_found_peer(efi_wifi_state*state,uintn_t event){
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	bool done=wait_token(&token->status,event)&&wait_idle(state);
+	bool found=false;
+	if(done&&token->status==EFI_SUCCESS&&token->result){
+		efi_80211_get_networks_result*result=(void*)mm_phys_to_virt((uintn_t)token->result);
+		for(unsigned i=0;i<result->num_of_network_desc;i++){
+			efi_80211_ssid*ssid=&result->network_desc[i].network.ssid;
+			if(ssid->ssid_len==9&&!memcmp(ssid->ssid,"aux-hwsim",9))found=true;
+		}
+		found&=efi_domain_free_pool(domain,(uintn_t)token->result)==EFI_SUCCESS;
+		token->result=NULL;
+	}
+	(void)efi_event_close(domain,event);
+	return found;
+}
+
+/* A hidden SSID joins too, then still runs the one scan that probes for it. */
+static bool scan_joins_cancelled_scan(bool hidden){
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	int64_t cookie=0;
+	if(!cancel_running_scan(state,&cookie)){
+		release_scan();
+		return false;
+	}
+	unsigned joins=__atomic_load_n(&efi_wifi_test_scan_joins,__ATOMIC_ACQUIRE);
+	uintn_t event=start_scan(hidden);
+	if(!event){
+		release_scan();
+		return false;
+	}
+	selftest_wait_while(__atomic_load_n(&efi_wifi_test_scan_joins,__ATOMIC_ACQUIRE)==joins&&
+		__atomic_load_n(&token->status,__ATOMIC_ACQUIRE)==EFI_NOT_READY){
+		task_yield();
+	}
+	bool pending=__atomic_load_n(&token->status,__ATOMIC_ACQUIRE)==EFI_NOT_READY;
+	release_scan();
+	bool found=scan_found_peer(state,event);
+	return pending&&found&&(int64_t)hw->wiphy->scan_cookie==cookie+(hidden?1:0);
+}
+
+static bool stale_scan_done_ignored(void){
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_80211_get_networks_token*token=at(OFF_TOKEN);
+	int64_t first=0,second=0;
+	bool cancelled=cancel_running_scan(state,&first);
+	release_scan();
+	if(!cancelled||!scan_idle())return false;
+	unsigned stale=__atomic_load_n(&efi_wifi_test_stale_scan_events,__ATOMIC_ACQUIRE);
+	uintn_t event=start_scan(false);
+	if(!event)return false;
+	bool held=hold_scan(&second)&&second!=first;
+	selftest_wait_while(__atomic_load_n(&efi_wifi_test_stale_scan_events,__ATOMIC_ACQUIRE)==stale&&
+		__atomic_load_n(&token->status,__ATOMIC_ACQUIRE)==EFI_NOT_READY){
+		task_yield();
+	}
+	bool pending=__atomic_load_n(&token->status,__ATOMIC_ACQUIRE)==EFI_NOT_READY;
+	release_scan();
+	bool found=scan_found_peer(state,event);
+	return held&&pending&&found;
+}
+
 static int wifi_selftest(void){
 	passed=failed=0;
 	domain=NULL;
@@ -1563,6 +1690,9 @@ static int wifi_selftest(void){
 		cancelled_scan_releases_resources(WIFI_CANCEL_BUFFER),
 		"unmapping a scan token releases its page pin without signaling incomplete status"
 	);
+	check(scan_joins_cancelled_scan(false),"a scan request joins the scan a cancelled request left running");
+	check(scan_joins_cancelled_scan(true),"a hidden SSID scan joins a running scan and then probes on its own");
+	check(stale_scan_done_ignored(),"a cancelled scan's late ScanDone does not complete the next scan");
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
 	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
 	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");

@@ -22,6 +22,7 @@
 #define EFI_WIFI_DISCOVERY_RETRIES 3U
 #define EFI_WIFI_PASSPHRASE_LIMIT 256U
 #define EFI_WIFI_SCAN_TIMEOUT_MS 8000U
+#define EFI_WIFI_SCAN_ATTEMPTS 3U
 #define EFI_WIFI_DISCONNECT_TIMEOUT_MS 3000U
 #define EFI_WIFI_DEFAULT_CONNECT_TIMEOUT_MS 15000U
 #define EFI_WIFI_POLL_MS 100U
@@ -182,6 +183,7 @@ extern void efi_wifi_test_set_token_publish_hook(void(*hook)(void*),void*data);
 #endif
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 extern void efi_wifi_test_set_finish_hook(void(*hook)(void*),void*data);
+extern unsigned efi_wifi_test_scan_joins,efi_wifi_test_stale_scan_events;
 #endif
 extern void efi_wifi_test_finish_operation(
 	efi_wifi_operation*operation,efi_status status,efi_80211_connect_network_result_code result
