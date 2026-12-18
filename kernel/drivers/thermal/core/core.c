@@ -219,6 +219,8 @@ static int thermal_zone_parse(fdt tree,fdt*holder,int node,thermal_zone**out){
 	*out=NULL;
 	zone_node=(of_node){.fdt=holder,.node=node};
 	if((r=of_parse_phandle_with_args(&zone_node,"thermal-sensors","#thermal-sensor-cells",0,&sensor))!=0)return r;
+	if (!of_is_enabled(&sensor.node))
+		return ENODEV;
 	if(sensor.args_count<0||sensor.args_count>1)return EINVAL;
 	zone=zalloc(sizeof(*zone));
 	if(unlikely(!zone))return ENOMEM;

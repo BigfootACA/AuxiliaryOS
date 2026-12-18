@@ -390,10 +390,15 @@ static bool qcom_lmh_has_cpus(device*dev){
 }
 
 static int qcom_lmh_downstream_probe(device*dev){
-	qcom_lmh*lmh=dev->data;
-	fdt tree=device_get_fdt(dev);
+	qcom_lmh *lmh;
+	fdt tree;
 	uint32_t affinity,high=0,arm=0;
 	int depth=0,r;
+	if (unlikely(!dev || !dev->data))
+		return EINVAL;
+	lmh = dev->data;
+	tree = device_get_fdt(dev);
+	memzero(lmh, sizeof(*lmh));
 	lmh->dev=dev;
 	if(!qcom_lmh_has_cpus(dev)){
 		r=qcom_lmh_reference(lmh,0,"isens_vref_1p8","isens-vref-1p8-settings");
