@@ -30,6 +30,12 @@ typedef struct adreno_write_span{
 	const gfx_bo*bo;
 	struct gfx2d_rect rect;
 }adreno_write_span;
+typedef struct adreno_op_box{
+	const void*dst,*src;
+	uint32_t dx1,dy1,dx2,dy2;
+	uint32_t sx1,sy1,sx2,sy2;
+	uint8_t op;
+}adreno_op_box;
 static struct{
 	adreno_exec*exec;
 	device*dev;
@@ -46,6 +52,9 @@ static struct{
 	adreno_gfx_imports imports;
 	delayed_work retire_work;
 	adreno_write_span written[512];
+	gfx2d_binding reordered[512];
+	adreno_op_box boxes[512];
+	uint16_t wave[512],order[512];
 }backend;
 
 static uint64_t microseconds(void){
@@ -228,17 +237,27 @@ static int build(const gfx2d_op*op,void*src,void*dst,adreno_2d_op*out){
 static unsigned mask_run(const gfx2d_binding*ops,size_t count,unsigned*width,unsigned*height){
 	const struct gfx2d_cmd*first=&ops[0].op->cmd;
 	unsigned n=1;
+	uint64_t sum_grid;
 	*width=first->to.w,*height=first->to.h;
 	if(first->op!=GFX2D_MASK)return n;
+	sum_grid=(uint64_t)round_up(first->to.w,8U)*round_up(first->to.h,8U);
 	for(;n<count&&n<64U;n++){
 		const struct gfx2d_cmd*c=&ops[n].op->cmd;
+		unsigned nw,nh;
+		uint64_t next_cell,merged_grid;
 		if(c->op!=GFX2D_MASK||ops[n].src!=ops[0].src||ops[n].dst!=ops[0].dst)break;
+		nw=MAX(*width,c->to.w);
+		nh=MAX(*height,c->to.h);
+		next_cell=(uint64_t)round_up(c->to.w,8U)*round_up(c->to.h,8U);
+		merged_grid=(uint64_t)round_up(nw,8U)*round_up(nh,8U)*(n+1U);
+		if((nw>32U||nh>32U)&&merged_grid>(sum_grid+next_cell)*3U)break;
 		for(unsigned j=0;j<n;j++){
 			const struct gfx2d_rect*r=&ops[j].op->cmd.to;
 			if(c->to.x<(uint64_t)r->x+r->w&&r->x<(uint64_t)c->to.x+c->to.w&&
 				c->to.y<(uint64_t)r->y+r->h&&r->y<(uint64_t)c->to.y+c->to.h)return n;
 		}
-		*width=MAX(*width,c->to.w),*height=MAX(*height,c->to.h);
+		*width=nw,*height=nh;
+		sum_grid+=next_cell;
 	}
 	return n;
 }
@@ -248,6 +267,68 @@ static size_t command_size(const gfx2d_op*op){
 static bool rect_overlap(const struct gfx2d_rect*a,const struct gfx2d_rect*b){
 	return a->x<(uint64_t)b->x+b->w&&b->x<(uint64_t)a->x+a->w&&
 		a->y<(uint64_t)b->y+b->h&&b->y<(uint64_t)a->y+a->h;
+}
+/* Group independent ops into dependency-preserving shader waves to cut waits. */
+static const gfx2d_binding*reorder_waves(
+	const gfx2d_binding*ops,size_t count,gfx2d_binding*out
+){
+	uint16_t*wave=backend.wave;
+	uint16_t*order=backend.order;
+	adreno_op_box*boxes=backend.boxes;
+	unsigned max_wave=0;
+	if(count<=2U||count>ARRAY_SIZE(backend.reordered))return ops;
+	for(size_t i=0;i<count;i++){
+		const struct gfx2d_cmd*c=&ops[i].op->cmd;
+		boxes[i]=(adreno_op_box){
+			.dst=ops[i].dst,.src=ops[i].src,
+			.dx1=c->to.x,.dy1=c->to.y,
+			.dx2=c->to.x+c->to.w,.dy2=c->to.y+c->to.h,
+			.sx1=c->from.x,.sy1=c->from.y,
+			.sx2=c->from.x+c->from.w,.sy2=c->from.y+c->from.h,
+			.op=(uint8_t)c->op,
+		};
+	}
+	for(size_t i=0;i<count;i++){
+		const adreno_op_box*bi=&boxes[i];
+		bool bi_shadow=bi->op==GFX2D_SHADOW;
+		unsigned w=0;
+		for(size_t j=0;j<i;j++){
+			if((unsigned)wave[j]+1U<=w)continue;
+			const adreno_op_box*bj=&boxes[j];
+			bool conflict=bi_shadow||bj->op==GFX2D_SHADOW||
+				(bj->dst==bi->dst&&
+				 bj->dx1<bi->dx2&&bi->dx1<bj->dx2&&
+				 bj->dy1<bi->dy2&&bi->dy1<bj->dy2)||
+				(bi->src&&bj->dst==bi->src&&
+				 bj->dx1<bi->sx2&&bi->sx1<bj->dx2&&
+				 bj->dy1<bi->sy2&&bi->sy1<bj->dy2)||
+				(bj->src&&bj->src==bi->dst&&
+				 bj->sx1<bi->dx2&&bi->dx1<bj->sx2&&
+				 bj->sy1<bi->dy2&&bi->dy1<bj->sy2);
+			if(conflict)w=(unsigned)wave[j]+1U;
+		}
+		wave[i]=(uint16_t)w;
+		order[i]=(uint16_t)i;
+		if(w>max_wave)max_wave=w;
+	}
+	if(max_wave+1U>=count)return ops;
+	for(size_t i=1;i<count;i++){
+		uint16_t key=order[i];
+		unsigned kw=wave[key],kop=boxes[key].op;
+		const void*ksrc=boxes[key].src;
+		size_t j=i;
+		while(j>0){
+			uint16_t prev=order[j-1U];
+			unsigned pw=wave[prev],pop=boxes[prev].op;
+			if(pw<kw)break;
+			if(pw==kw&&(pop<kop||(pop==kop&&boxes[prev].src<=ksrc)))break;
+			order[j]=prev;
+			j--;
+		}
+		order[j]=key;
+	}
+	for(size_t i=0;i<count;i++)out[i]=ops[order[i]];
+	return out;
 }
 static bool span_hazard(const gfx2d_binding*ops,unsigned n,const adreno_write_span*written,
 	unsigned count,bool overflow){
@@ -291,6 +372,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)){
 		error=EIO;goto unlock;
 	}
+	ops=reorder_waves(ops,count,backend.reordered);
 	memory[0].size=32U*4U;
 	stage="command-allocate";
 	if(counters)memory[3].size=64U+count*8U;
@@ -338,8 +420,11 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		uint32_t words[ADRENO_PAINT_WORDS+4U];
 		unsigned emitted=0,width,height,n=mask_run(ops+i,count-i,&width,&height);
 		size_t size=command_size(ops[i].op);
+		/* Route very large copies (>= 1M px, e.g. full-screen wallpaper) to 2D blitter; keep fills/smaller copies in compute waves. */
 		bool use_compute=prefer_compute&&
-			(ops[i].op->cmd.op==GFX2D_FILL||ops[i].op->cmd.op==GFX2D_COPY)&&
+			(ops[i].op->cmd.op==GFX2D_FILL||
+			 (ops[i].op->cmd.op==GFX2D_COPY&&
+			  (uint64_t)ops[i].op->cmd.to.w*ops[i].op->cmd.to.h<1048576U))&&
 			!adreno_paint_check(ops[i].op);
 		error=use_compute?ENOTSUP:build(ops[i].op,ops[i].src,ops[i].dst,&command);
 		if(!error){
