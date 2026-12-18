@@ -89,6 +89,7 @@ extern bool virt_bus_test_fake_engine_enabled(void);
 typedef struct virt_bus_test_scope{
 	bool fake_enabled;
 	bool namespace_prepared;
+	const void* engine;
 }virt_bus_test_scope;
 extern void virt_bus_test_scope_begin(virt_bus_test_scope*scope);
 extern int virt_bus_test_scope_end(virt_bus_test_scope*scope);

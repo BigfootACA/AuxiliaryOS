@@ -1702,20 +1702,44 @@ void virt_bus_test_scope_begin(virt_bus_test_scope*scope){
 	scope->fake_enabled=virt_bus_test_fake_engine_enabled();
 	mutex_lock(&virt_bus_lock);
 	scope->namespace_prepared=virt_bus_prepared;
+	scope->engine=virt_bus_engine;
 	mutex_unlock(&virt_bus_lock);
 	virt_bus_test_enable_fake_engine();
 }
 
 int virt_bus_test_scope_end(virt_bus_test_scope*scope){
+	const char*provider;
+	bool restored;
 	uint8_t value[32];
 	size_t len;
+	int result;
 	if(!scope)return EINVAL;
+	result=virt_bus_unprepare();
+	if(result){
+		provider=virt_bus_test_provider_name();
+		if(scope->fake_enabled||
+			(provider&&!strcmp(provider,"virt-selftest")))
+			virt_bus_test_enable_fake_engine();
+		else virt_bus_test_disable_fake_engine();
+		return result;
+	}
 	if(scope->fake_enabled)virt_bus_test_enable_fake_engine();
 	else virt_bus_test_disable_fake_engine();
-	if(!scope->namespace_prepared)return virt_bus_unprepare();
-	int result=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value,sizeof(value),&len,NULL);
-	if(result==ENOTSUP||result==ENODEV)return 0;
-	return result;
+	if(virt_bus_test_fake_engine_enabled()!=scope->fake_enabled)return EIO;
+	if(!scope->namespace_prepared){
+		mutex_lock(&virt_bus_lock);
+		restored=!virt_bus_prepared;
+		mutex_unlock(&virt_bus_lock);
+		return restored?0:EBUSY;
+	}
+	if((result=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value,
+		sizeof(value),&len,NULL)))return result;
+	mutex_lock(&virt_bus_lock);
+	restored=virt_bus_prepared&&virt_bus_engine==scope->engine;
+	mutex_unlock(&virt_bus_lock);
+	if(restored)return 0;
+	result=virt_bus_unprepare();
+	return result?:EAGAIN;
 }
 #endif
 

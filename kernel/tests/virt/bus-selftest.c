@@ -197,8 +197,10 @@ static void no_provider_create_test(void){
 	r=call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status);
 	check((r==ENOTSUP||r==ENODEV||status==-ENOTSUP||status==-ENODEV),
 		"Create reports an unavailable provider after it is disabled");
-	check(!virt_bus_test_provider_name(),
-		"the namespace is invalidated when its provider disappears");
+	r=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
+		VALUE_CAP,&len,NULL);
+	check(r==ENOTSUP||r==ENODEV,
+		"namespace property access detects provider loss after Create");
 out:
 	ipcbus_writer_fini(&w);
 	ipcbus_kconn_destroy(conn);
