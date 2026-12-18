@@ -70,6 +70,7 @@ ifneq ($(strip $(toolchain-info-goal)),)
 -include $(toolchain-info-mk)
 endif
 LINK          ?= linux
+.DEFAULT_GOAL := all
 include $(TOPDIR)/scripts/Makefile.compiler
 include $(TOPDIR)/scripts/Makefile.warn
 
