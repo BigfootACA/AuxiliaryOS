@@ -160,12 +160,6 @@ static int kill_bus(void*arg){
 static task*death_thread;
 static ipcbus_kconn*staged_observer;
 static char staged_path[256];
-static completion staged_cleanup;
-
-static void finish_staged_create(void*data){
-	(void)data;
-	complete_all(&staged_cleanup);
-}
 
 static size_t session_names(void){
 	size_t total=0;
@@ -575,9 +569,7 @@ static int camera_selftest(void){
 		ipcbus_stats before,after;
 		ipcbus_stats_get(&before);
 		staged_observer=b;
-		completion_init(&staged_cleanup,"camera-create-cleanup");
 		sensor.before_publish=die_before_publish;
-		sensor.test_after_create=finish_staged_create;
 		sensor.test_data=dying;
 		error=create(dying,&sensor,2,&other,sizeof(answer));
 		sensor.before_publish=NULL;
@@ -587,12 +579,21 @@ static int camera_selftest(void){
 			death_thread=NULL;
 			dying=NULL;
 		}
-		check(!selftest_wait_completion(&staged_cleanup),
-			"staged create cleanup completes after owner bus death");
-		sensor.test_after_create=NULL;
-		sensor.test_data=NULL;
 		ipcbus_stats_get(&after);
 		size_t names_after=session_names();
+		/* The active IPCBus call drops its staged publication references on return. */
+		if(error==ECONNRESET)selftest_wait_while_state(
+			sensor.active||names_after!=names||before.properties!=after.properties||
+			before.values!=after.values||before.subs!=after.subs||before.conns!=after.conns+1,
+			"active=%p names=%zu/%zu properties=%u/%u values=%u/%u subs=%u/%u connections=%u/%u",
+			(void*)sensor.active,names_after,names,before.properties,after.properties,
+			before.values,after.values,before.subs,after.subs,before.conns,after.conns
+		){
+			task_msleep(1);
+			ipcbus_stats_get(&after);
+			names_after=session_names();
+		}
+		sensor.test_data=NULL;
 		bool clean=error==ECONNRESET&&!other&&!sensor.active&&staged_path[0]&&
 			names_after==names&&before.properties==after.properties&&
 			before.values==after.values&&before.subs==after.subs&&

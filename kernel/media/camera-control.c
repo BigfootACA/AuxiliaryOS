@@ -452,7 +452,6 @@ static int create_session(ipcbus_kcall*call,void*priv){
 	mutex_unlock(&devices_lock);
 	if(error){
 		camera_session_put(s);
-		if(device->test_after_create)device->test_after_create(device->test_data);
 		return -error;
 	}
 	snprintf(s->path,sizeof(s->path),"%s/sessions/%llu",device->path,(unsigned long long)s->gen);
@@ -477,7 +476,6 @@ static int create_session(ipcbus_kcall*call,void*priv){
 	if(error)ipcbus_kcall_reply_discard(call);
 	if(ring)file_unref(ring);
 	camera_session_put(s);
-	if(device->test_after_create)device->test_after_create(device->test_data);
 	return -error;
 }
 
