@@ -27,13 +27,19 @@
  *	                androidboot.serialno, androidboot.slot_suffix,
  *	                msm_drm.dsi_display0 and mem, which AuxOS reads from the
  *	                bootloader's command line
+ *	  -k DIR        the RTC AuxOS's clock is calibrated against: its counter
+ *	                (DIR/since_epoch) and CLOCK_REALTIME, read together, go on
+ *	                its node (DIR/device/of_node) as auxos,rtc-reference
+ *	                (default /sys/class/rtc/rtc0; "none" to skip)
+ *	  -C SECONDS    test only: CLOCK_REALTIME reads SECONDS
  *	  -n            plan and check only; do not touch /dev/auxkexec
  *	  -f            test only: skip the loader's own destination checks, so
  *	                the module's are what stops a bad plan
  *	  -d            disarm /dev/auxkexec and exit
  *
  * It edits the tree's /chosen (bootargs, initrd range; this boot's seeds,
- * EFI and crash-kernel pointers dropped), places the three payloads the way
+ * EFI and crash-kernel pointers dropped) and gives rtc0's node this boot's
+ * RTC reference when Android's clock is set, places the three payloads the way
  * the bootloader does, checks every destination against the tree's memory
  * and reserved regions, then declares, streams and arms. A dynamic
  * reserved-memory node it cannot place is refused, not guessed. The jump itself is `setprop sys.powerctl reboot,auxkexec`.
@@ -51,6 +57,7 @@
 #include <unistd.h>
 #include <libfdt.h>
 #include "auxkexec.h"
+#include "auxkexec-rtc.h"
 
 #define SZ_4K 0x1000ULL
 #define SZ_2M 0x200000ULL
@@ -742,7 +749,8 @@ int main(int argc, char **argv)
 {
 	const char *cmdline = NULL, *live_path = "/sys/firmware/fdt", *tree_path = NULL, *out_path = NULL;
 	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
-	const char *iomem = "/proc/iomem";
+	const char *iomem = "/proc/iomem", *rtc_dir = "/sys/class/rtc/rtc0";
+	long long rtc_clock = -1;
 	const char *keys[16] = { "androidboot.serialno", "androidboot.slot_suffix",
 				 "msm_drm.dsi_display0", "mem" };
 	int key_count = 4;
@@ -757,7 +765,7 @@ int main(int argc, char **argv)
 	int opt, r, chosen, fd, kfd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:r:Rnfd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:k:C:r:Rnfd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
@@ -777,6 +785,8 @@ int main(int argc, char **argv)
 			if (key_count < 16)
 				keys[key_count++] = optarg;
 			break;
+		case 'k': rtc_dir = optarg; break;
+		case 'C': rtc_clock = strtoll(optarg, NULL, 0); break;
 		case 'r': ram_mb = strtoull(optarg, NULL, 0); break;
 		case 'R': full_mem = true; break;
 		case 'n': dry_run = true; break;
@@ -885,6 +895,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	sanitize_chosen(fdt, chosen);
+	rtc_reference(fdt, rtc_dir, rtc_clock);
 	fdt_pack(fdt);
 	/*
 	 * The tree goes in the 2 MB block below the initramfs's own: destination

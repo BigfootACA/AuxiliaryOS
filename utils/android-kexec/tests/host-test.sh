@@ -204,5 +204,73 @@ EOF
 check "-R tree: /memory kept, marker and the unusable-memory bitmap room" python3 "$work/fullmem.py" "$work/out" "$work/out.dtb" "$work/base.dtb"
 check "-R with -a auto leaves the placement to the module" run base good -a auto -R
 
+# The RTC reference: rtc0's counter and CLOCK_REALTIME, read together, on
+# rtc0's own node of the handed-over tree. -C fixes the clock for the test.
+cp "$work/base.dtb" "$work/rtc.dtb"
+fdtput -c "$work/rtc.dtb" /pmic /pmic/rtc@6100
+fdtput -t s "$work/rtc.dtb" /pmic/rtc@6100 compatible qcom,pmk8350-rtc
+rtc_dir() {	# rtc_dir NAME COUNT [NODE]: a sysfs-like rtc directory
+	mkdir -p "$work/$1/device" "$work/devicetree/base${3:-/pmic/rtc@6100}"
+	printf '%s\n' "$2" > "$work/$1/since_epoch"
+	[ "${3-x}" = "" ] || ln -sfn "$work/devicetree/base${3:-/pmic/rtc@6100}" "$work/$1/device/of_node"
+}
+rtc_dir rtc0 146473
+rtc_ref() { prop -t u /pmic/rtc@6100 auxos,rtc-reference; }
+no_ref() { [ -z "$(rtc_ref)" ] && has "rtc       no reference: $1"; }
+check "a set clock plans with rtc0" run rtc good -k "$work/rtc0" -C 1797602183
+check "rtc0's node gets its counter and UTC" sh -c "[ \"\$(fdtget -t u '$work/out.dtb' /pmic/rtc@6100 auxos,rtc-reference)\" = '146473 1797602183' ]"
+check "the loader names the reference" has "rtc       reference 146473,1797602183 on /pmic/rtc@6100"
+check "AuxOS's raw counter plus the pair's offset is UTC" \
+	sh -c "set -- \$(fdtget -t u '$work/out.dtb' /pmic/rtc@6100 auxos,rtc-reference) && [ \$((146533 + \$2 - \$1)) -eq 1797602243 ]"
+check "the source tree keeps no reference" fails fdtget "$work/rtc.dtb" /pmic/rtc@6100 auxos,rtc-reference
+check "/chosen gets no RTC property" sh -c "! fdtget -l '$work/out.dtb' /chosen | grep -q rtc && ! fdtget -p '$work/out.dtb' /chosen | grep -q rtc"
+check "the real clock is sampled" run rtc good -k "$work/rtc0"
+check "the sampled UTC is now" sh -c "set -- \$(fdtget -t u '$work/out.dtb' /pmic/rtc@6100 auxos,rtc-reference) && now=\$(date +%s) && [ \$1 -eq 146473 ] && [ \$2 -ge \$((now - 10)) ] && [ \$2 -le \$now ]"
+check "a clock before the build year plans without a reference" run rtc good -k "$work/rtc0" -C 1600000000
+check "a clock before the build year is not a reference" no_ref "CLOCK_REALTIME 1600000000 is before"
+check "a clock past 32 bits plans without a reference" run rtc good -k "$work/rtc0" -C 4294967296
+check "the 32-bit limit is the reason" no_ref "CLOCK_REALTIME 4294967296 does not fit"
+rtc_dir ahead 1797700000
+check "a counter ahead of UTC is not a reference" run rtc good -k "$work/ahead" -C 1797602183
+check "a counter ahead of UTC names the negative offset" no_ref "rtc0 counter 1797700000 is past UTC"
+rtc_dir garbage 12ab
+check "an unreadable counter is not a reference" run rtc good -k "$work/garbage" -C 1797602183
+check "an unreadable counter is named" no_ref "cannot read"
+rtc_dir wide 4294967296
+check "a counter past 32 bits is not a reference" run rtc good -k "$work/wide" -C 1797602183
+check "a counter past 32 bits is named" no_ref "cannot read"
+rtc_dir nonode 146473 ""
+check "an rtc0 without a tree node is not a reference" run rtc good -k "$work/nonode" -C 1797602183
+check "an rtc0 without a tree node is named" no_ref "rtc0 has no device tree node"
+rtc_dir elsewhere 146473 /soc/rtc@0
+check "an rtc0 node missing from the tree is not a reference" run rtc good -k "$work/elsewhere" -C 1797602183
+check "an rtc0 node missing from the tree is named" no_ref "rtc0's node /soc/rtc@0 is not in the tree"
+check "no rtc0 plans without a reference" run rtc good -k "$work/missing" -C 1797602183
+check "no rtc0 is named" no_ref "cannot read"
+check "-k none plans without a reference" run rtc good -k none -C 1797602183
+check "-k none adds no reference" sh -c "[ -z \"\$(fdtget -t u '$work/out.dtb' /pmic/rtc@6100 auxos,rtc-reference 2>/dev/null)\" ] && ! grep -q '^rtc ' '$work/out'"
+fdtput "$work/rtc.dtb" /pmic/rtc@6100 qcom,uefi-rtc-info
+check "a firmware offset keeps its own calibration" run rtc good -k "$work/rtc0" -C 1797602183
+check "a firmware offset is named" no_ref "/pmic/rtc@6100 has its own offset"
+fdtput -d "$work/rtc.dtb" /pmic/rtc@6100 qcom,uefi-rtc-info
+fdtput -t s "$work/rtc.dtb" /pmic/rtc@6100 nvmem-cell-names offset
+check "an NVMEM offset keeps its own calibration" run rtc good -k "$work/rtc0" -C 1797602183
+check "an NVMEM offset is named" no_ref "/pmic/rtc@6100 has its own offset"
+fdtput -d "$work/rtc.dtb" /pmic/rtc@6100 nvmem-cell-names
+fdtput -t u "$work/rtc.dtb" /pmic/rtc@6100 auxos,rtc-reference 1 2
+check "a stale reference plans" run rtc good -k "$work/rtc0" -C 1797602183
+check "a stale reference gives way to this sample" sh -c "[ \"\$(fdtget -t u '$work/out.dtb' /pmic/rtc@6100 auxos,rtc-reference)\" = '146473 1797602183' ]"
+fdtput -d "$work/rtc.dtb" /pmic/rtc@6100 auxos,rtc-reference
+# a read that takes longer than the window, every try: a FIFO's writer waits
+mkdir -p "$work/slow/device"
+ln -sfn "$work/devicetree/base/pmic/rtc@6100" "$work/slow/device/of_node"
+mkfifo "$work/slow/since_epoch"
+( for _ in 1 2 3 4; do { sleep 0.3; echo 146473; } > "$work/slow/since_epoch"; done ) &
+slow_writer=$!
+check "a slow rtc0 read is not a reference" run rtc good -k "$work/slow" -C 1797602183
+check "a slow rtc0 read is named" no_ref "rtc0 read took"
+kill "$slow_writer" 2>/dev/null
+wait "$slow_writer" 2>/dev/null
+
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

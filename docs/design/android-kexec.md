@@ -155,6 +155,13 @@ Debug module parameters (revision 4), none needed for a normal jump:
      `kaslr-seed`, `rng-seed`, `linux,uefi-*`, `linux,elfcorehdr` and
      `linux,usable-memory*` are removed; the rest (`stdout-path` and the
      like) is the bootloader's description of the board and stays.
+   - rtc0's node (its `device/of_node`) gets `auxos,rtc-reference` =
+     <counter utc>: rtc0's `since_epoch` (a read-only PMIC counter, no
+     offset) and `CLOCK_REALTIME` at the middle of that read. AuxOS's
+     PM8xxx driver takes `utc - counter` as its offset. No reference, with
+     an `rtc` line giving the reason, when the clock is before the build
+     year, the read is slower than 100 ms three times, or the node has an
+     offset of its own (`qcom,uefi-rtc-info`, an `offset` NVMEM cell).
    - Every `/reserved-memory` node without `reg` gets `reg` = Android's
      placement and loses `alloc-ranges`. The placement is the running
      kernel's own `reserved_mem` record, asked of the module

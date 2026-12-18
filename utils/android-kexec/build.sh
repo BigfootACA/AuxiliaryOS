@@ -17,8 +17,10 @@ cp "$out/mod/auxkexec-mod.ko" "$out/"
 fdt=$top/libs/libfdt/upstream/libfdt
 srcs=("$here/auxkexec-load.c" "$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
 	"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c)
-aarch64-linux-gnu-gcc -O2 -static -Wall -I"$fdt" -I"$here" -o "$out/auxkexec-load" "${srcs[@]}"
-cc -O2 -Wall -I"$fdt" -I"$here" -o "$out/auxkexec-load-host" "${srcs[@]}"
+# no RTC reference from a clock before this build's year
+floor=-DAUXKEXEC_TIME_FLOOR=$(date -u -d "$(date -u +%Y)-01-01" +%s)LL
+aarch64-linux-gnu-gcc -O2 -static -Wall "$floor" -I"$fdt" -I"$here" -o "$out/auxkexec-load" "${srcs[@]}"
+cc -O2 -Wall "$floor" -I"$fdt" -I"$here" -o "$out/auxkexec-load-host" "${srcs[@]}"
 ls -l "$out/auxkexec-mod.ko" "$out/auxkexec-load" "$out/auxkexec-load-host"
 # the kexec test payload: waits, then PSCI SYSTEM_RESET
 clang --target=aarch64-linux-gnu -c "$here/hello-payload.S" -o "$out/hello.o"
