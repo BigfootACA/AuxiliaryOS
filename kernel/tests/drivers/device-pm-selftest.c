@@ -9,6 +9,7 @@
 #include<kernel/core/boot.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/core/device-snapshot.h>
 #include<kernel/core/device-pm.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
@@ -23,6 +24,7 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/base/bus-private.h"
 #include"../../drivers/base/pm-private.h"
+#include"../../drivers/base/observation-private.h"
 #include<stdio.h>
 
 #define LOG_MAX 64
@@ -159,6 +161,14 @@ static const driver cell_driver={
 	.features={.manual_power=true},.suspend=fake_suspend,.resume=fake_resume,
 };
 REGISTER_DRIVER(cell_driver);
+
+/* A cell without callbacks, which can be an MFD parent of its own. */
+static const driver plain_cell_driver={
+	.id="devpm-selftest-mfd-plain-cell",.name="Device suspend MFD cell without callbacks",.type=DRIVER_GENERIC,
+	.data_size=sizeof(pm_fake),.probe=fake_probe,.remove=fake_remove,
+	.features={.manual_power=true},
+};
+REGISTER_DRIVER(plain_cell_driver);
 
 static of_node node_at(const char*path){
 	return (of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
@@ -742,6 +752,192 @@ out:
 	check(!mfd_remove_devices(q),"mfd parent: remove the cells");
 }
 
+/* Make the deferred device ready and run a pass that must be refused. */
+static bool refused_pass(device*dev,const char*what){
+	fake(dev)->probe_error=0;
+	device_schedule_deferred_probe();
+	device_flush_deferred_probe();
+	return check(dev->status==DEVICE_DEFERRED,what);
+}
+
+static void observer_kick_case(void){
+	device*deferred=make(&plain_driver,NULL,"devpm-observer-deferred",NULL);
+	device*attach=started(&fake_driver,NULL,"devpm-observer-attach",NULL);
+	if(!check(deferred&&attach,"observer kick: register a deferred device and an attach"))return;
+	fake(deferred)->probe_error=EPROBE_DEFER;
+	check(driver_call_probe(deferred)==EPROBE_DEFER,"observer kick: the device defers");
+	spinlock_lock(&attach->lock);
+	attach->domains_deferred=true;
+	spinlock_unlock(&attach->lock);
+	device_snapshot*snapshot=device_snapshot_take();
+	if(!check(snapshot!=NULL,"observer kick: take a device snapshot"))return;
+	refused_pass(deferred,"observer kick: the pass during the snapshot was refused");
+	check(attach->domains_deferred,"observer kick: the domain attach was refused too");
+	device_snapshot_release(snapshot);
+	device_flush_deferred_probe();
+	check(deferred->status==DEVICE_STARTED,"observer kick: releasing the snapshot reruns the refused probe");
+	check(!attach->domains_deferred,"observer kick: and the refused domain attach");
+	device*held=make(&plain_driver,NULL,"devpm-reservation-deferred",NULL);
+	if(!check(held!=NULL,"reservation kick: register a deferred device"))return;
+	fake(held)->probe_error=EPROBE_DEFER;
+	check(driver_call_probe(held)==EPROBE_DEFER,"reservation kick: the device defers");
+	device_handoff_plan*plan=device_handoff_prepare();
+	if(!check(plan!=NULL,"reservation kick: capture a handoff plan"))return;
+	refused_pass(held,"reservation kick: the pass during the capture was refused");
+	check(!device_handoff_destroy(plan),"reservation kick: roll the capture back");
+	device_flush_deferred_probe();
+	check(held->status==DEVICE_STARTED,"reservation kick: a rolled back capture reruns the refused probe");
+}
+
+/* A cycle that refused nothing queues no probe pass. */
+static void quiet_cycle_case(void){
+	device_pm_report report;
+	device_flush_deferred_probe();
+	unsigned before=device_test_deferred_passes();
+	device_pm_cycle*cycle=suspend_all(&report);
+	if(check(cycle&&!report.suspended,"quiet cycle: nothing to suspend"))(void)device_pm_resume_all(cycle,&report);
+	device_flush_deferred_probe();
+	check(device_test_deferred_passes()==before,"quiet cycle: no probe pass is queued for a cycle that refused nothing");
+}
+
+/* A rollback with nothing suspended still kicks a probe it refused. */
+static void rollback_kick_case(void){
+	device_pm_report report;
+	device*refuser=started(&fake_driver,NULL,"devpm-rollback-refuser",NULL);
+	kick_dev=make(&plain_driver,NULL,"devpm-rollback-deferred",NULL);
+	if(!check(refuser&&kick_dev,"rollback kick: start a refusing device and a deferred one"))return;
+	fake(refuser)->suspend_error=EBUSY;
+	fake(kick_dev)->probe_error=EPROBE_DEFER;
+	check(driver_call_probe(kick_dev)==EPROBE_DEFER,"rollback kick: the device defers");
+	device_pm_test_hooks(kick_observed,NULL);
+	device_pm_cycle*cycle=suspend_all(&report);
+	device_pm_test_hooks(NULL,NULL);
+	check(!cycle&&report.error==EBUSY&&!report.suspended,"rollback kick: the first callback refuses");
+	if(cycle)(void)device_pm_resume_all(cycle,&report);
+	device_flush_deferred_probe();
+	check(kick_dev->status==DEVICE_STARTED,"rollback kick: the probe refused before the rollback runs afterwards");
+}
+
+/* The suspended cell of a nested MFD parent also refuses the outer unregister. */
+static void mfd_nested_case(void){
+	static const mfd_cell outer[]={
+		{.driver_id="devpm-selftest-mfd-plain-cell",.of_compatible="aux,devpm-selftest-plain-cell"},
+		{.driver_id="devpm-selftest-mfd-cell",.of_compatible="aux,devpm-selftest-cell"},
+	};
+	static const mfd_cell inner[]={{.driver_id="devpm-selftest-mfd-cell",.of_compatible="aux,devpm-selftest-cell"}};
+	device_pm_report report;
+	bool built=add_node("/","n",0)&&add_node("/n","x",0)&&add_node("/n","a",0)&&add_node("/n","z",0)&&add_node("/n/a","g",0);
+	built=built&&!fdt_setprop_string(tree,fdt_path_offset(tree,"/n/x"),"compatible","aux,devpm-selftest-cell")&&
+		!fdt_setprop_string(tree,fdt_path_offset(tree,"/n/a"),"compatible","aux,devpm-selftest-plain-cell")&&
+		!fdt_setprop_string(tree,fdt_path_offset(tree,"/n/z"),"compatible","aux,devpm-selftest-cell")&&
+		!fdt_setprop_string(tree,fdt_path_offset(tree,"/n/a/g"),"compatible","aux,devpm-selftest-cell");
+	if(!check(built,"mfd nested: build an MFD cell that is an MFD parent"))return;
+	device*p=started(&plain_driver,NULL,"devpm-mfd-outer","/n");
+	if(!check(p&&!mfd_add_devices(p,outer,2),"mfd nested: create the outer cells"))return;
+	device*a=NULL,*g=NULL;
+	int at=fdt_path_offset(tree,"/n/a");
+	spinlock_lock(&p->lock);
+	for(list_ext*l=list_first_ext(p->children);l;l=list_next_ext(l))
+		if(((device*)l->data)->of.node==at)a=l->data;
+	spinlock_unlock(&p->lock);
+	if(!check(a&&!driver_call_probe(a)&&!mfd_add_devices(a,inner,1),"mfd nested: start the inner MFD parent"))goto out;
+	spinlock_lock(&a->lock);
+	list_ext*first=list_first_ext(a->children);
+	g=first?first->data:NULL;
+	spinlock_unlock(&a->lock);
+	if(!check(g&&!driver_call_probe(g),"mfd nested: start the inner cell"))goto out;
+	device_pm_cycle*cycle=suspend_all(&report);
+	if(check(cycle&&position(g,'S')==0&&report.suspended==1,"mfd nested: only the inner cell is suspended")){
+		size_t outer_cells=0;
+		check(device_unregister(p)==EBUSY,"mfd nested: the outer unregister is refused");
+		spinlock_lock(&p->lock);
+		for(list_ext*l=list_first_ext(p->children);l;l=list_next_ext(l))outer_cells++;
+		spinlock_unlock(&p->lock);
+		check(outer_cells==3,"mfd nested: no outer cell is removed before the refusal");
+		(void)device_pm_resume_all(cycle,&report);
+	}
+out:
+	if(a)check(!mfd_remove_devices(a),"mfd nested: remove the inner cell");
+	check(!mfd_remove_devices(p),"mfd nested: remove the outer cells");
+}
+
+static device*capture_dev;
+
+/* Inside the reservation: run a pass that is refused, then fail the capture. */
+static int capture_refuse_then_fail(void){
+	refused_pass(capture_dev,"capture fail kick: the pass during the reservation was refused");
+	return EIO;
+}
+
+/* A capture that fails after reserving still kicks the probes it refused. */
+static void capture_fail_kick_case(void){
+	capture_dev=make(&plain_driver,NULL,"devpm-capture-fail-deferred",NULL);
+	if(!check(capture_dev!=NULL,"capture fail kick: register a deferred device"))return;
+	fake(capture_dev)->probe_error=EPROBE_DEFER;
+	check(driver_call_probe(capture_dev)==EPROBE_DEFER,"capture fail kick: the device defers");
+	device_handoff_test_capture_hook(capture_refuse_then_fail);
+	errno=0;
+	device_handoff_plan*plan=device_handoff_prepare();
+	device_handoff_test_capture_hook(NULL);
+	check(!plan&&errno==EIO,"capture fail kick: the capture fails after reserving");
+	if(plan)(void)device_handoff_destroy(plan);
+	device_flush_deferred_probe();
+	check(capture_dev->status==DEVICE_STARTED,"capture fail kick: the refused probe runs after the failed capture");
+}
+
+/* Build a chain of nested MFD parents, one cell each, levels below /d. */
+static device*mfd_chain(device*top,unsigned levels,device**cells){
+	static const mfd_cell cell[]={{.driver_id="devpm-selftest-mfd-plain-cell",.of_compatible="aux,devpm-selftest-plain-cell"}};
+	device*parent=top;
+	for(unsigned i=0;i<levels;i++){
+		if(mfd_add_devices(parent,cell,1))return NULL;
+		spinlock_lock(&parent->lock);
+		list_ext*first=list_first_ext(parent->children);
+		cells[i]=first?first->data:NULL;
+		spinlock_unlock(&parent->lock);
+		if(!cells[i])return NULL;
+		parent=cells[i];
+	}
+	return parent;
+}
+
+/* Nesting past the bound refuses removal, distinct from a suspended cell:
+ * nothing is suspended here. */
+static void mfd_depth_case(void){
+	static device*cells[9];
+	char path[64]="/d";
+	bool built=add_node("/","d",0);
+	for(unsigned i=0;built&&i<9;i++){
+		built=add_node(path,"c",0);
+		strlcat(path,"/c",sizeof(path));
+		built=built&&!fdt_setprop_string(tree,fdt_path_offset(tree,path),"compatible","aux,devpm-selftest-plain-cell");
+	}
+	if(!check(built,"mfd depth: build nine nested cells"))return;
+	device*top=started(&plain_driver,NULL,"devpm-mfd-depth","/d");
+	memset(cells,0,sizeof(cells));
+	if(!check(top&&mfd_chain(top,9,cells)!=NULL,"mfd depth: create nine levels of MFD cells"))goto out;
+	unsigned warnings=mfd_test_depth_warnings();
+	check(device_unregister(top)==EBUSY&&top->bus_registered&&cells[8]->bus_registered,
+		"mfd depth: nine levels refuse removal although no cell is suspended");
+	check(device_unregister(top)==EBUSY&&device_unregister(top)==EBUSY,"mfd depth: retried removals are refused too");
+	check(mfd_test_depth_warnings()==warnings+1,"mfd depth: the too-deep tree is reported once, not per retry");
+	check(!mfd_remove_devices(cells[7])&&mfd_chain(cells[7],1,&cells[8])!=NULL,"mfd depth: rebuild the ninth level");
+	check(device_unregister(top)==EBUSY&&device_unregister(top)==EBUSY,"mfd depth: the rebuilt tree is refused too");
+	check(mfd_test_depth_warnings()==warnings+2,"mfd depth: a rebuilt too-deep tree is reported once again");
+	check(!mfd_remove_devices(cells[7]),"mfd depth: drop the ninth level");
+	cells[8]=NULL;
+	check(!device_unregister(top),"mfd depth: eight levels are removed in one unregister");
+	if(!top->bus_registered){
+		for(size_t i=0;i<made_count;i++)if(made[i]==top)made[i]=made[--made_count];
+		device_mem_free_all(top);
+		free(top->data);free(top);
+		return;
+	}
+out:
+	for(unsigned i=9;i-->0;)if(cells[i]&&i)(void)mfd_remove_devices(cells[i-1]);
+	if(top)(void)mfd_remove_devices(top);
+}
+
 /* A callback past the watch bound is reported while it runs. */
 static void watch_case(void){
 	device_pm_report report;
@@ -784,6 +980,12 @@ static int devpm_selftest(void){
 	run_case("kick",kick_case);
 	run_case("unpin",unpin_case);
 	run_case("mfd-parent",mfd_parent_case);
+	run_case("observer-kick",observer_kick_case);
+	run_case("quiet-cycle",quiet_cycle_case);
+	run_case("rollback-kick",rollback_kick_case);
+	run_case("mfd-nested",mfd_nested_case);
+	run_case("capture-fail-kick",capture_fail_kick_case);
+	run_case("mfd-depth",mfd_depth_case);
 	suspend_allow();
 	log_info("devpm self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

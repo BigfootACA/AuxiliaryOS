@@ -15,6 +15,8 @@ static unsigned observers;
 static unsigned observe_waiters;
 static unsigned capture_pins;
 static bool mutation_reserved;
+/* A lifecycle mutation was refused while observed or reserved. */
+static bool mutation_refused;
 static wait_queue observe_wait=wait_queue_initiator("device-observe");
 
 bool device_handoff_reservation_held(void){
@@ -27,11 +29,38 @@ bool device_handoff_reservation_held(void){
 int device_handoff_mutation_begin(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
 	int error=mutation_reserved||observers?EBUSY:0;
+	if(error)mutation_refused=true;
 	if(!error&&mutations==UINT_MAX)error=EOVERFLOW;
 	if(!error)mutations++;
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
 	return error;
 }
+
+/* Under mutation_lock: once nothing excludes mutations, report (once)
+ * whether one was refused meanwhile. */
+static bool refused_locked(void){
+	bool refused=mutation_refused&&!observers&&!mutation_reserved;
+	if(refused)mutation_refused=false;
+	return refused;
+}
+
+/* Every end of a capture reservation, failed or rolled back, goes here; the
+ * caller kicks the refused probes once it holds no registry lock. */
+static bool release_reservation(void){
+	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
+	mutation_reserved=false;
+	bool refused=refused_locked();
+	spinlock_unlock_irqrestore(&mutation_lock,flags);
+	return refused;
+}
+
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static int(*test_reserved)(void);
+
+void device_handoff_test_capture_hook(int(*reserved)(void)){
+	__atomic_store_n(&test_reserved,reserved,__ATOMIC_RELEASE);
+}
+#endif
 
 void device_handoff_mutation_end(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
@@ -84,11 +113,13 @@ void device_observation_unpin(void){
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
 }
 
-void device_observation_end(void){
+bool device_observation_end(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
 	PANIC_IF(!observers,"unbalanced device observation");
 	observers--;
+	bool refused=refused_locked();
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
+	return refused;
 }
 
 static bool valid_participant(const device_handoff_participant*participant){
@@ -196,6 +227,10 @@ int device_handoff_capture(device_handoff_plan*plan){
 		else reserved=mutation_reserved=true;
 	}
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+	int(*hook)(void)=__atomic_load_n(&test_reserved,__ATOMIC_ACQUIRE);
+	if(!error&&hook)error=hook();
+#endif
 	for(device_handoff_participant*p=participants;!error&&p;p=p->registry_next){
 		if(!valid_participant(p))error=EINVAL;
 		else if(plan->count==DEVICE_HANDOFF_PARTICIPANT_LIMIT)error=E2BIG;
@@ -217,24 +252,22 @@ int device_handoff_capture(device_handoff_plan*plan){
 		active_plan=plan;
 		plan->claimed=true;
 	}
-	if(error&&reserved){
-		flags=spinlock_lock_irqsave(&mutation_lock);
-		mutation_reserved=false;
-		spinlock_unlock_irqrestore(&mutation_lock,flags);
-	}
+	bool refused=error&&reserved&&release_reservation();
 	mutex_unlock(&registry_lock);
+	if(refused)device_schedule_deferred_probe();
 	return error;
 }
 
 void device_handoff_unclaim(device_handoff_plan*plan){
+	bool refused=false;
 	mutex_lock_uninterruptible(&registry_lock);
 	if(plan->claimed){
 		for(size_t i=0;i<plan->count;i++)plan->records[i].participant->pins--;
 		if(active_plan==plan)active_plan=NULL;
 		plan->claimed=false;
-		uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
-		mutation_reserved=false;
-		spinlock_unlock_irqrestore(&mutation_lock,flags);
+		refused=release_reservation();
 	}
 	mutex_unlock(&registry_lock);
+	/* A rolled back capture: retry the probes it refused. */
+	if(refused)device_schedule_deferred_probe();
 }

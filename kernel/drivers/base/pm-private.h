@@ -18,6 +18,10 @@ extern void device_links_pm_resume(device*dev);
 extern bool device_links_pm_suspended(device*dev);
 /* Whether a cell an MFD parent created is suspended. */
 extern bool mfd_cells_suspended(device*parent);
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+/* Too-deep MFD warnings printed so far. */
+extern unsigned mfd_test_depth_warnings(void);
+#endif
 
 #if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
 /* Zero restores the default capture bound or stuck-callback warning. */
@@ -27,6 +31,8 @@ extern void device_pm_test_hooks(void(*observed)(void),void(*unpinned)(device*de
 /* Holds a deferred probe pass on dev between its suspended check and the
  * domain attach, with the pass's lifecycle mutation held. */
 extern void device_test_attach_hold(device*dev,completion*entered,completion*release);
+/* Deferred-probe passes run so far. */
+extern unsigned device_test_deferred_passes(void);
 #endif
 
 #endif

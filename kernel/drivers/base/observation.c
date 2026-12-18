@@ -5,6 +5,11 @@
 #include<stdlib.h>
 #include<kernel/core/device-snapshot.h>
 
+/* Probes and domain attaches refused while observed get another pass. */
+static void observation_end(void){
+	if(device_observation_end())device_schedule_deferred_probe();
+}
+
 struct device_snapshot{
 	device**devices;
 	size_t count;
@@ -15,7 +20,7 @@ device_snapshot*device_snapshot_take(void){
 	if(error)EPRET(error);
 	device_snapshot*snapshot=zalloc(sizeof(*snapshot));
 	if(!snapshot){
-		device_observation_end();
+		observation_end();
 		return NULL;
 	}
 	errno=0;
@@ -23,7 +28,7 @@ device_snapshot*device_snapshot_take(void){
 	if(!snapshot->devices&&errno){
 		error=errno;
 		free(snapshot);
-		device_observation_end();
+		observation_end();
 		EPRET(error);
 	}
 	return snapshot;
@@ -41,5 +46,5 @@ void device_snapshot_release(device_snapshot*snapshot){
 	if(!snapshot)return;
 	free(snapshot->devices);
 	free(snapshot);
-	device_observation_end();
+	observation_end();
 }

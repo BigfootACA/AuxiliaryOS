@@ -221,6 +221,8 @@ struct device{
 	bool dma_iova_reserved_warned;
 	bool unregistering;
 	bool mfd_closing;
+	/* Its MFD cells nest too deep for removal: said once, under the MFD lock. */
+	bool mfd_depth_warned;
 	bool remove_pending;
 	bool remove_detach_only;
 	bool remove_running;

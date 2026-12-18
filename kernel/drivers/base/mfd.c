@@ -26,6 +26,8 @@ typedef struct mfd_operation{
 	struct mfd_operation*next;
 }mfd_operation;
 
+#define MFD_DEPTH_MAX 8U
+
 static mfd_device*mfd_devices;
 static mfd_operation*mfd_operations;
 static spinlock mfd_lock=spinlock_initiator;
@@ -72,10 +74,24 @@ static of_match*mfd_find_match(const driver*drv,of_node*node){
 	return NULL;
 }
 
+/* Under mfd_lock: the cell tree above dev changed (a cell added or
+ * removed; unregister removes every cell), so a later too-deep refusal of
+ * any parent up the chain is news again. */
+static void tree_changed_locked(device*dev){
+	for(unsigned depth=0;dev&&depth<=MFD_DEPTH_MAX+1;depth++){
+		dev->mfd_depth_warned=false;
+		device*up=NULL;
+		for(mfd_device*entry=mfd_devices;entry;entry=entry->next)
+			if(entry->child==dev){up=entry->parent;break;}
+		dev=up;
+	}
+}
+
 static void mfd_store(mfd_device*entry){
 	spinlock_lock(&mfd_lock);
 	entry->next=mfd_devices;
 	mfd_devices=entry;
+	tree_changed_locked(entry->parent);
 	spinlock_unlock(&mfd_lock);
 }
 
@@ -178,13 +194,42 @@ fail:
 	return r;
 }
 
+enum{CELLS_RUNNING,CELLS_SUSPENDED,CELLS_TOO_DEEP};
+
+/* A cell may be an MFD parent itself: its unregister would refuse too. */
+static int cells_suspended_locked(device*parent,unsigned depth){
+	if(depth>MFD_DEPTH_MAX)return CELLS_TOO_DEEP;
+	for(mfd_device*entry=mfd_devices;entry;entry=entry->next){
+		if(entry->parent!=parent)continue;
+		if(device_links_pm_suspended(entry->child))return CELLS_SUSPENDED;
+		int r=cells_suspended_locked(entry->child,depth+1);
+		if(r!=CELLS_RUNNING)return r;
+	}
+	return CELLS_RUNNING;
+}
+
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static unsigned depth_warnings;
+
+unsigned mfd_test_depth_warnings(void){
+	return __atomic_load_n(&depth_warnings,__ATOMIC_ACQUIRE);
+}
+#endif
+
 bool mfd_cells_suspended(device*parent){
-	bool suspended=false;
 	spinlock_lock(&mfd_lock);
-	for(mfd_device*entry=mfd_devices;entry&&!suspended;entry=entry->next)
-		if(entry->parent==parent)suspended=device_links_pm_suspended(entry->child);
+	int r=cells_suspended_locked(parent,0);
+	/* Removal of the same tree may be retried; say why only once. */
+	bool warn=r==CELLS_TOO_DEEP&&!parent->mfd_depth_warned;
+	if(warn)parent->mfd_depth_warned=true;
 	spinlock_unlock(&mfd_lock);
-	return suspended;
+	if(warn){
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+		__atomic_add_fetch(&depth_warnings,1,__ATOMIC_RELEASE);
+#endif
+		dev_warn(parent,"MFD cells nest deeper than %u levels; refusing removal",MFD_DEPTH_MAX);
+	}
+	return r!=CELLS_RUNNING;
 }
 
 int mfd_remove_begin(device*parent){
@@ -213,7 +258,10 @@ int mfd_remove_devices(device*parent){
 		spinlock_lock(&mfd_lock);
 		for(at=&mfd_devices;*at&&(*at)->parent!=parent;at=&(*at)->next);
 		entry=*at;
-		if(entry)*at=entry->next;
+		if(entry){
+			*at=entry->next;
+			tree_changed_locked(parent);
+		}
 		spinlock_unlock(&mfd_lock);
 		if(!entry){r=0;break;}
 		entry->next=NULL;

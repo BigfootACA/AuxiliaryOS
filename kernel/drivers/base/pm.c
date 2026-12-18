@@ -539,9 +539,8 @@ device_pm_cycle*device_pm_suspend_all(uint64_t timeout_ms,bool(*cancelled)(void*
 		report->error=error;
 		log_debug("suspend aborted: %s",strerror(error));
 		while(cycle->count)(void)pm_resume_one(cycle->devices[--cycle->count],report);
-		device_observation_end();
 		/* Probes refused while the devices were observed get another pass. */
-		device_schedule_deferred_probe();
+		if(device_observation_end())device_schedule_deferred_probe();
 		free(cycle->devices);
 		free(cycle);
 		mutex_unlock(&device_pm_lock);
@@ -549,8 +548,7 @@ device_pm_cycle*device_pm_suspend_all(uint64_t timeout_ms,bool(*cancelled)(void*
 	}
 	/* Keep a handoff capture out while devices stay suspended. */
 	if((cycle->pinned=cycle->count>0))device_observation_pin();
-	device_observation_end();
-	device_schedule_deferred_probe();
+	if(device_observation_end())device_schedule_deferred_probe();
 	log_debug("suspended %u devices, skipped %u",report->suspended,report->skipped);
 	return cycle;
 }

@@ -938,9 +938,20 @@ size_t device_probe_all_locked(void){
  * such an event happens. Queuing is idempotent: one pending pass covers
  * every trigger that arrived while it had not run yet, and a trigger that
  * arrives while it runs queues exactly one more pass. */
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+static unsigned deferred_passes;
+
+unsigned device_test_deferred_passes(void){
+	return __atomic_load_n(&deferred_passes,__ATOMIC_ACQUIRE);
+}
+#endif
+
 static void deferred_probe_workfn(work_struct*work){
 	size_t cnt=0;
 	(void)work;
+#if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
+	__atomic_add_fetch(&deferred_passes,1,__ATOMIC_RELEASE);
+#endif
 	probe_pass(false,&cnt);
 	if(cnt)log_verbose("deferred probe retry started %zu devices",cnt);
 }
