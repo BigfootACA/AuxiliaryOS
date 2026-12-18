@@ -129,11 +129,19 @@ static void dsi_clear_pending_errors(qcom_dsi*d){
  * Mask every DSI interrupt, then clear what is latched, including the error
  * sources behind DSI_IRQ_ERROR, which an acknowledge alone leaves asserted.
  * As Linux dsi_error(): each error register goes back whole, not masked.
+ * The next owner may enable DSI_IRQ_ERROR again yet ack only the summary
+ * bit, while an idle link keeps its lanes' HS FIFO underflows latched:
+ * those four sources are left masked; every other mask bit stays as is.
  */
 void dsi_handoff_quiesce_irqs(qcom_dsi*d){
 	qcom_dsi_error_snapshot error;
 	uint32_t phy,clock,status;
-	dsi_write(d,DSI_INTR_CTRL,dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL);
+	uint32_t before[4]={
+		dsi_read(d,DSI_ERR_INT_MASK0),dsi_read(d,DSI_FIFO_STATUS),
+		dsi_read(d,DSI_INTR_CTRL),dsi_read(d,DSI_STATUS0),
+	};
+	dsi_write(d,DSI_INTR_CTRL,before[2]&DSI_IRQ_STATUS_ALL);
+	dsi_write(d,DSI_ERR_INT_MASK0,before[0]|DSI_ERR_MASK_HS_FIFO_UNDERFLOW);
 	mem_barrier();
 	phy=dsi_read(d,DSI_DLN0_PHY_ERR);
 	clock=dsi_read(d,DSI_CLK_STATUS);
@@ -150,6 +158,9 @@ void dsi_handoff_quiesce_irqs(qcom_dsi*d){
 	status=dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL;
 	if(status)dsi_write(d,DSI_INTR_CTRL,status);
 	mem_barrier();
+	dev_dbg(d->dev,"handoff IRQs: ERR_INT_MASK0 %#x->%#x FIFO %#x->%#x INTR_CTRL %#x->%#x STATUS0 %#x->%#x",
+		before[0],dsi_read(d,DSI_ERR_INT_MASK0),before[1],dsi_read(d,DSI_FIFO_STATUS),
+		before[2],dsi_read(d,DSI_INTR_CTRL),before[3],dsi_read(d,DSI_STATUS0));
 }
 
 static int dsi_check_command_errors(qcom_dsi*d){

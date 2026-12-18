@@ -484,7 +484,31 @@ static int video_compat_tests(void)
 
 extern qcom_dsi_error_snapshot dsi_test_cleared;
 
-/* Interrupt state firmware or this kernel left behind for the next owner. */
+/* DSI 6G registers by their raw offsets, as downstream dsi_ctrl_reg.h numbers them. */
+#define RAW_STATUS0         0x008U
+#define RAW_FIFO_STATUS     0x00cU
+#define RAW_ACK_ERR_STATUS  0x068U
+#define RAW_DLN0_PHY_ERR    0x0b4U
+#define RAW_TIMEOUT_STATUS  0x0c0U
+#define RAW_ERR_INT_MASK0   0x10cU
+#define RAW_INT_CTRL        0x110U
+#define RAW_CLK_STATUS      0x120U
+
+static uint32_t raw_read(struct handoff_fixture *f, uint32_t offset)
+{
+	return f->controller[offset / 4];
+}
+
+static void raw_write(struct handoff_fixture *f, uint32_t offset, uint32_t value)
+{
+	f->controller[offset / 4] = value;
+}
+
+/*
+ * Interrupt state firmware or this kernel left behind for the next owner, as
+ * read on a 6G controller whose next driver storms on DSI_IRQ_ERROR: the
+ * error mask this driver programs, every HS lane FIFO underflow latched.
+ */
 static void irq_quiesce_tests(struct handoff_fixture *f)
 {
 	qcom_dsi *d = &f->host;
@@ -496,28 +520,43 @@ static void irq_quiesce_tests(struct handoff_fixture *f)
 		latched |= BIT(status_bits[i]);
 		masks |= BIT(status_bits[i] + 1);
 	}
-	d->base = (uint8_t *)f->controller;
-	d->length = sizeof(f->controller);
-	dsi_write(d, DSI_INTR_CTRL, masks | latched);
+	d->dev = &f->dev;
+	d->is_6g = true;
+	d->raw_base = (uint8_t *)f->controller;
+	d->raw_length = sizeof(f->controller);
+	d->base = d->raw_base + DSI_6G_REG_SHIFT;
+	d->length = d->raw_length - DSI_6G_REG_SHIFT;
+	raw_write(f, RAW_INT_CTRL, masks | latched);
+	raw_write(f, RAW_ERR_INT_MASK0, 0x13ff3fe0U);
 	/* Bits downstream clears that the command-error masks leave out. */
-	dsi_write(d, DSI_ACK_ERR_STATUS, 0x10000010U);
-	dsi_write(d, DSI_TIMEOUT_STATUS, 0x1U);
-	dsi_write(d, DSI_DLN0_PHY_ERR, 0x1000U);
-	dsi_write(d, DSI_FIFO_STATUS, 0x80000100U);
-	dsi_write(d, DSI_CLK_STATUS, 0x10001U);
-	dsi_write(d, DSI_STATUS0, 0x80000001U);
+	raw_write(f, RAW_ACK_ERR_STATUS, 0x10000010U);
+	raw_write(f, RAW_TIMEOUT_STATUS, 0x1U);
+	raw_write(f, RAW_DLN0_PHY_ERR, 0x1000U);
+	raw_write(f, RAW_FIFO_STATUS, 0x99991090U);
+	raw_write(f, RAW_CLK_STATUS, 0x10001U);
+	raw_write(f, RAW_STATUS0, 0x80000001U);
 	dsi_test_cleared = (qcom_dsi_error_snapshot){0};
 	dsi_handoff_quiesce_irqs(d);
-	check(!(dsi_read(d, DSI_INTR_CTRL) & masks),
+	/* 1 = masked; lanes 0-3 HS FIFO underflow at bits 26, 27, 29, 30 */
+	check((raw_read(f, RAW_ERR_INT_MASK0) & 0x6c000000U) == 0x6c000000U,
+	      "DSI handoff masks the four lane HS FIFO underflow error sources");
+	check((raw_read(f, RAW_ERR_INT_MASK0) & ~0x6c000000U) == (0x13ff3fe0U & ~0x6c000000U),
+	      "DSI handoff leaves every other error mask bit as it was");
+	check(!(raw_read(f, RAW_INT_CTRL) & masks),
 	      "DSI handoff masks every interrupt enable");
-	check(dsi_read(d, DSI_INTR_CTRL) == latched,
-	      "DSI handoff acknowledges every latched interrupt status");
+	check(raw_read(f, RAW_INT_CTRL) == latched,
+	      "DSI handoff acknowledges every latched interrupt status, ERROR included");
+	check(dsi_test_cleared.fifo == 0x99991090U,
+	      "DSI handoff writes the latched FIFO status back whole");
 	check(dsi_test_cleared.ack == 0x10000010U && dsi_test_cleared.timeout == 0x1U &&
-	      dsi_test_cleared.phy == 0x1000U && dsi_test_cleared.fifo == 0x80000100U &&
-	      dsi_test_cleared.clock == 0x10001U && dsi_test_cleared.status == 0x80000001U &&
-	      !dsi_read(d, DSI_ACK_ERR_STATUS),
-	      "DSI handoff writes every latched error register back whole");
+	      dsi_test_cleared.phy == 0x1000U && dsi_test_cleared.clock == 0x10001U &&
+	      dsi_test_cleared.status == 0x80000001U && !raw_read(f, RAW_ACK_ERR_STATUS),
+	      "DSI handoff writes every other latched error register back whole");
 	memset(f->controller, 0, sizeof(f->controller));
+	d->raw_base = d->base = NULL;
+	d->raw_length = d->length = 0;
+	d->is_6g = false;
+	d->dev = NULL;
 }
 
 static int handoff_selftest(void)

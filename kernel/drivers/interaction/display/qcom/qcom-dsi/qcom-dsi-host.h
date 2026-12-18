@@ -92,6 +92,12 @@
 #define DSI_CLKOUT_TIMING_CTRL         0x0c0U
 #define DSI_EOT_PACKET_CTRL            0x0c8U
 #define DSI_ERR_INT_MASK0              0x108U
+/*
+ * ERR_INT_MASK0 bits are masks: 1 keeps that error source out of
+ * DSI_IRQ_ERROR (downstream dsi_ctrl_hw_cmn_enable_error_interrupts()
+ * clears a bit to enable its source). Lanes 0-3 HS FIFO underflow.
+ */
+#define DSI_ERR_MASK_HS_FIFO_UNDERFLOW (BIT(26)|BIT(27)|BIT(29)|BIT(30))
 #define DSI_INTR_CTRL                  0x10cU
 #define DSI_RESET                      0x114U
 #define DSI_CLK_CTRL                   0x118U
