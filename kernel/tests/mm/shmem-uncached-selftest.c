@@ -101,19 +101,20 @@ static void retained_alias(void){
 }
 
 static void executable_reuse(void){
-	page**taken=calloc(1024,sizeof(*taken));
-	bool valid=taken!=NULL;
+	bool valid=true;
 	unsigned completed=0;
 	for(unsigned cycle=0;cycle<64&&valid;cycle++){
 		file*memory=NULL;
 		page*pages[64],*target=NULL,*buddy=NULL;
 		void*code=NULL;
-		size_t held=0;
+		const char*failure=NULL;
+		size_t attempts=0,remaining=0;
 		valid=!shmem_file_create_uncached("dma-exec",64*PAGE_SIZE,FILE_READ|FILE_WRITE,&memory);
+		if(!valid)failure="create uncached backing";
 		for(unsigned i=0;i<64&&valid;i++){
 			uintptr_t address=0;
 			valid=!file_map(memory,&address,i*PAGE_SIZE,PAGE_SIZE,FILE_WRITE);
-			if(!valid)break;
+			if(!valid){failure="map uncached page";break;}
 			memset((void*)address,0xa5,PAGE_SIZE);
 			pages[i]=phys_to_page(mm_virt_to_phys(address));
 		}
@@ -121,34 +122,46 @@ static void executable_reuse(void){
 			if((page_to_pfn(pages[i])^1U)==page_to_pfn(pages[j])){
 				target=pages[i],buddy=pages[j];
 				valid=page_ref_inc(buddy)>0;
+				if(!valid)failure="pin adjacent buddy page";
 				break;
 			}
+		if(valid&&!target){valid=false;failure="find adjacent buddy pages";}
 		file_unref(memory);
 		valid=valid&&target&&buddy;
 		page*reused=NULL;
-		while(valid&&held<1024&&!reused){
+		if(valid)remaining=mm_page_free_count();
+		while(valid&&remaining&&!reused){
 			page*p=alloc_pages_flags(0,0);
-			if(!p){valid=false;break;}
-			taken[held++]=p;
+			attempts++;
+			remaining--;
+			if(!p){valid=false;failure="allocate while searching for recycled page";break;}
 			if(p==target)reused=p;
+			else free_page(p);
 		}
-		valid=valid&&reused&&!(reused->flags&PAGE_FLAG_UNCACHED);
+		if(valid&&!reused){valid=false;failure="recycle target before exhausting free pages";}
+		if(valid&&(reused->flags&PAGE_FLAG_UNCACHED)){
+			valid=false;
+			failure="clear uncached state before reuse";
+		}
 		if(valid){
 			uint32_t instructions[]={0x52800000U|((cycle+1U)<<5),0xd65f03c0U};
 			memcpy(page_to_virt(reused),instructions,sizeof(instructions));
 			cache_inv_ins(page_to_virt(reused),PAGE_SIZE);
 			memory_map_flags flags={.num=MEM_FLAG_ROX};
 			code=vmap_phys(page_to_phys(reused),PAGE_SIZE,MEM_KERNEL,flags);
-			valid=code&&((unsigned(*)(void))code)()==cycle+1U;
+			if(!code)failure="map recycled page executable";
+			else if(((unsigned(*)(void))code)()!=cycle+1U)failure="execute recycled code generation";
+			valid=code&&!failure;
 			if(valid)completed++;
 		}
+		if(!valid)log_error("NC-to-exec generation %u failed at %s after %zu allocations",
+			cycle,failure?failure:"unknown stage",attempts);
 		if(code)vfree(code);
-		for(size_t i=0;i<held;i++)free_page(taken[i]);
+		if(reused)free_page(reused);
 		if(buddy&&page_ref_dec(buddy)==0)free_page(buddy);
 	}
 	check(valid&&completed==64,"recycle the same NC physical page into executable code for 64 generations");
 	log_debug("NC-to-exec same-page generations: %u",completed);
-	free(taken);
 }
 
 static int shmem_uncached_selftest(void){
