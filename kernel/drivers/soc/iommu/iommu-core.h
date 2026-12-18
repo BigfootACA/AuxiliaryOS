@@ -106,6 +106,9 @@ extern int iommu_parse_pci_map(
 extern int iommu_find_iova_domain(
 	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );
+extern int iommu_find_iova_domain_aligned(
+	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t align,uint64_t*iova
+);
 extern int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
 /* Drops the reservation exactly [start,end] that attachment made; ENOENT if none. */
 extern int iommu_attachment_unreserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);

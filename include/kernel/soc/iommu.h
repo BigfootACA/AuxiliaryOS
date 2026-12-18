@@ -173,6 +173,9 @@ extern int iommu_find_iova_pinned(
 	const iommu_domain*domain,iommu_domain_pin*pin,
 	uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );
+extern int iommu_find_iova_aligned_device(
+	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t align,uint64_t*iova
+);
 extern int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next);
 extern int iommu_reserved_iova_next_pinned(
 	const iommu_domain*domain,iommu_domain_pin*pin,

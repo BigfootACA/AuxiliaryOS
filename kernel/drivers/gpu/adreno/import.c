@@ -12,17 +12,60 @@ static uint64_t microseconds(void){
 	return ticks/frequency*1000000U+(ticks%frequency)*1000000U/frequency;
 }
 
-static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
-	size_t span,uint64_t*out){
-	uint64_t start=imports->next_iova;
+#define ADRENO_L2_BLOCK_SIZE (2U*1024U*1024U)
+
+static bool sg_large_phase(const dma_sg*sg,size_t count,size_t*phase){
+	size_t offset=0;
+	for(size_t i=0;i<count;i++){
+		uint64_t addr=sg[i].addr,rem=addr&(ADRENO_L2_BLOCK_SIZE-1U);
+		uint64_t lead=rem?ADRENO_L2_BLOCK_SIZE-rem:0;
+		if(sg[i].len>=lead+ADRENO_L2_BLOCK_SIZE){
+			size_t p=(offset+(size_t)lead)&(ADRENO_L2_BLOCK_SIZE-1U);
+			*phase=p?ADRENO_L2_BLOCK_SIZE-p:0;
+			return true;
+		}
+		offset+=sg[i].len;
+	}
+	return false;
+}
+
+static int find_iova_cursor(adreno_gfx_imports*imports,uint64_t*cursor,
+	uint64_t first,uint64_t last,size_t span,uint64_t align,uint64_t*out){
+	uint64_t start=*cursor;
 	int error;
 	if(start<first||start>last)start=first;
-	error=iommu_find_iova_device(imports->dev,start,last,span,out);
+	error=iommu_find_iova_aligned_device(imports->dev,start,last,span,align,out);
 	if(error==ENOSPC&&start!=first){
 		if(imports->profile)imports->timing.wraps++;
-		error=iommu_find_iova_device(imports->dev,first,last,span,out);
+		error=iommu_find_iova_aligned_device(imports->dev,first,last,span,align,out);
 	}
 	return error;
+}
+
+static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
+	size_t span,const dma_sg*sg,size_t count,uint64_t*out,bool*used_large,uint64_t*large_base){
+	size_t phase=0;
+	bool split=last>first&&last-first>=(uint64_t)ADRENO_L2_BLOCK_SIZE*256U;
+	uint64_t large_first=split?round_up(first+(last-first)/4U,(uint64_t)ADRENO_L2_BLOCK_SIZE):first;
+	*used_large=false;
+	*large_base=large_first;
+	/* Keep 2 MiB-aligned imports out of L2 slots already populated with L3 tables. */
+	if(sg_large_phase(sg,count,&phase)&&span<=SIZE_MAX-phase){
+		uint64_t base=0;
+		int error=find_iova_cursor(imports,&imports->next_large_iova,large_first,last,
+			span+phase,ADRENO_L2_BLOCK_SIZE,&base);
+		if(!error){
+			*out=base+phase;
+			*used_large=true;
+			return 0;
+		}
+	}
+	if(split&&large_first>first){
+		int error=find_iova_cursor(imports,&imports->next_iova,first,large_first-1U,
+			span,PAGE_SIZE,out);
+		if(!error)return 0;
+	}
+	return find_iova_cursor(imports,&imports->next_iova,first,last,span,PAGE_SIZE,out);
 }
 
 static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32_t retired){
@@ -75,7 +118,8 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	dma_sg*sg;
 	size_t count=0;
 	iommu_map_stats stats={0};
-	uint64_t begin,allocated,pinned,found,prepared,freed;
+	uint64_t begin,allocated,pinned,found,prepared,freed,large_base=first;
+	bool used_large=false;
 	int error=0;
 	const char*stage="pin";
 	if(!imports||!imports->dev||!bo||!out)return EINVAL;
@@ -105,7 +149,8 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	pinned=imports->profile?microseconds():0;
 	if(!error){
 		stage="find-iova";
-		error=find_iova(imports,first,last,mapping->span,&mapping->base);
+		error=find_iova(imports,first,last,mapping->span,sg,count,
+			&mapping->base,&used_large,&large_base);
 	}
 	found=imports->profile?microseconds():0;
 	if(!imports->coherent_valid){
@@ -142,7 +187,13 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		return error;
 	}
 	mapping->iova=mapping->base+bo->offset%PAGE_SIZE;
-	imports->next_iova=mapping->span>UINT64_MAX-mapping->base?first:mapping->base+mapping->span;
+	if(used_large){
+		uint64_t end=mapping->span>UINT64_MAX-mapping->base?last:mapping->base+mapping->span;
+		imports->next_large_iova=(end>last||end>UINT64_MAX-(ADRENO_L2_BLOCK_SIZE-1U))?
+			large_base:round_up(end,(uint64_t)ADRENO_L2_BLOCK_SIZE);
+	}else{
+		imports->next_iova=mapping->span>UINT64_MAX-mapping->base?first:mapping->base+mapping->span;
+	}
 	*out=mapping;
 	return 0;
 }

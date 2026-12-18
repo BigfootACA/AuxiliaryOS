@@ -30,27 +30,28 @@ static bool mapping_valid(iommu_domain*domain,uint64_t iova,size_t size){
 
 static int iommu_find_iova(
 	iommu_domain*domain,iommu_domain_pin*pin,
-	uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+	uint64_t minimum,uint64_t limit,size_t size,uint64_t align,uint64_t*iova
 ){
 	uint64_t(*iova_to_phys)(iommu_domain*,uint64_t);
 	uint64_t start,end,at,next,scanned=0;
 	int r;
 
-	if(!domain||!iova||!size||size%PAGE_SIZE)return EINVAL;
+	if(!domain||!iova||!size||size%PAGE_SIZE||!align||align<PAGE_SIZE||(align&(align-1U)))
+		return EINVAL;
 	if(domain->dma_direct||!domain->provider||!domain->provider->ops||
 		!(iova_to_phys=domain->provider->ops->iova_to_phys))return ENOTSUP;
 	start=MAX(MAX(minimum,(uint64_t)PAGE_SIZE),domain->aperture_start);
 	end=MIN(limit,domain->aperture_end);
-	if(start>UINT64_MAX-(PAGE_SIZE-1)){r=ENOSPC;goto out;}
-	start=round_up(start,PAGE_SIZE);
+	if(start>UINT64_MAX-(align-1U)){r=ENOSPC;goto out;}
+	start=round_up(start,align);
 retry:
 	if(start>end||size-1>end-start){r=ENOSPC;goto out;}
 	if(pin)r=iommu_reserved_iova_next_pinned(domain,pin,start,size,&next);
 	else r=iommu_reserved_iova_next(domain,start,size,&next);
 	if(r)goto out;
 	if(next!=start){
-		if(next>UINT64_MAX-(PAGE_SIZE-1)){r=ENOSPC;goto out;}
-		start=round_up(next,PAGE_SIZE);
+		if(next>UINT64_MAX-(align-1U)){r=ENOSPC;goto out;}
+		start=round_up(next,align);
 		goto retry;
 	}
 	if(domain->provider->ops->unmapped_span){
@@ -66,7 +67,8 @@ retry:
 			at+=PAGE_SIZE;
 			if(!(++scanned&63U))task_yield_if_safe();
 		}while(iova_to_phys(domain,at)!=UINT64_MAX);
-		start=at;
+		if(at>UINT64_MAX-(align-1U)){r=ENOSPC;goto out;}
+		start=round_up(at,align);
 		goto retry;
 	}
 	for(at=start;at-start<size;at+=PAGE_SIZE){
@@ -78,7 +80,8 @@ retry:
 			at+=PAGE_SIZE;
 			if(!(++scanned&63U))task_yield_if_safe();
 		}while(iova_to_phys(domain,at)!=UINT64_MAX);
-		start=at;
+		if(at>UINT64_MAX-(align-1U)){r=ENOSPC;goto out;}
+		start=round_up(at,align);
 		goto retry;
 	}
 	*iova=start;
@@ -90,7 +93,13 @@ out:
 int iommu_find_iova_domain(
 	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 ){
-	return iommu_find_iova(domain,NULL,minimum,limit,size,iova);
+	return iommu_find_iova(domain,NULL,minimum,limit,size,PAGE_SIZE,iova);
+}
+
+int iommu_find_iova_domain_aligned(
+	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t align,uint64_t*iova
+){
+	return iommu_find_iova(domain,NULL,minimum,limit,size,align,iova);
 }
 
 int iommu_find_iova_pinned(
@@ -98,22 +107,29 @@ int iommu_find_iova_pinned(
 	uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 ){
 	if(!domain||!pin)return EINVAL;
-	return iommu_find_iova((iommu_domain*)domain,pin,minimum,limit,size,iova);
+	return iommu_find_iova((iommu_domain*)domain,pin,minimum,limit,size,PAGE_SIZE,iova);
 }
 
-int iommu_find_iova_device(
-	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+int iommu_find_iova_aligned_device(
+	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t align,uint64_t*iova
 ){
 	iommu_attachment**items;
 	size_t count;
 	int r;
 
-	if(!consumer||!iova||!size||size%PAGE_SIZE)return EINVAL;
+	if(!consumer||!iova||!size||size%PAGE_SIZE||!align||align<PAGE_SIZE||(align&(align-1U)))
+		return EINVAL;
 	if((r=iommu_attachment_snapshot_get(consumer,&items,&count)))return r;
 	if(count!=1)r=ENOTSUP;
-	else r=iommu_find_iova_domain(items[0]->domain,minimum,limit,size,iova);
+	else r=iommu_find_iova_domain_aligned(items[0]->domain,minimum,limit,size,align,iova);
 	iommu_attachment_snapshot_put(items,count);
 	return r;
+}
+
+int iommu_find_iova_device(
+	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+){
+	return iommu_find_iova_aligned_device(consumer,minimum,limit,size,PAGE_SIZE,iova);
 }
 
 int iommu_reserve_iova_device(device*consumer,uint64_t start,size_t size){
