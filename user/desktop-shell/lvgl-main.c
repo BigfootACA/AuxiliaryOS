@@ -450,6 +450,7 @@ typedef struct shell_state{
 	char launch_application[WINDOW_APPLICATION_ID_MAX];
 	uint64_t launch_started_ms;
 	bool launch_waiting;
+	bool launch_overlay_cleanup_pending;
 	bool launch_measure_logged;
 	char kiosk_program[256];
 	bool kiosk_pending;
@@ -637,6 +638,7 @@ typedef struct shell_state{
 	bool accessibility_ready;
 	bool accessibility_dirty;
 	uint64_t accessibility_due_ms;
+	uint64_t wm_transition_quiet_until_ms;
 	desktop_shell_input_specs pending_inputs;
 	pid_t supervisor_pid;
 	struct{
@@ -1921,7 +1923,9 @@ static bool shell_motion_busy(const shell_state*state){
 	if(!state||state->once||state->ui_mode!=SHELL_MODE_MOBILE)return false;
 	return lv_anim_count_running()>0||state->home_drag_locked||
 		state->shade_dragging||state->mobile_task_scroll.active||
-		state->mobile_tasks_exiting;
+		state->mobile_tasks_exiting||state->launch_waiting||
+		(state->wm_transition_quiet_until_ms&&
+		 shell_now_ms()<state->wm_transition_quiet_until_ms);
 }
 
 static int shell_present_blit(aux_lv_window*window){
@@ -4384,7 +4388,9 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	shell_close_shade_immediate(state);
 	shell_hide_launch_overlay(state);
 	if(from_app&&state->mobile_home_layer&&
-		!lv_obj_has_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN)&&
+		(!lv_obj_has_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN)||
+		 (state->mobile_home_snapshot_img&&
+		  !lv_obj_has_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN)))&&
 		!state->mobile_task_grid&&!state->mobile_task_empty&&
 		!state->search_query_length){
 		shell_refresh_mobile_nav(state);
@@ -4392,6 +4398,8 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	}else{
 		shell_refresh_mobile_workspace(state);
 	}
+	if(from_app&&shell_motion_enabled(state))
+		state->wm_transition_quiet_until_ms=shell_now_ms()+220U;
 	if(defer_present){
 		state->accessibility_dirty=true;
 		state->accessibility_due_ms=shell_now_ms()+180U;
@@ -5852,6 +5860,8 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 			free(windows);
 			return -1;
 		}
+		if(shell_motion_enabled(&shell_main))
+			shell_main.wm_transition_quiet_until_ms=shell_now_ms()+220U;
 		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){
 			free(windows);
 			return -1;
@@ -9632,6 +9642,7 @@ static void shell_build_mobile_home(shell_state*state){
 					shell_track_owned_object(state,state->mobile_home_snapshot_img);
 					lv_obj_clear_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_CLICKABLE);
 					lv_obj_align(state->mobile_home_snapshot_img,LV_ALIGN_TOP_LEFT,0,0);
+					lv_obj_move_to_index(state->mobile_home_snapshot_img,0);
 				}
 			}
 			if(state->mobile_home_snapshot_img){
@@ -10409,12 +10420,16 @@ static void shell_build_mobile_app(shell_state*state){
 
 static void shell_hide_launch_overlay(shell_state*state){
 	if(!state)return;
+	state->launch_overlay_cleanup_pending=false;
 	if(!state->launch_overlay)return;
 	shell_cancel_animation(state->launch_overlay);
 	lv_obj_delete(state->launch_overlay);
 	state->launch_overlay=NULL;
 	state->launch_overlay_icon=NULL;
 	state->launch_overlay_title=NULL;
+	if(state->mobile_home_snapshot_img&&
+		!lv_obj_has_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN))
+		state->mobile_home_snapshot_restore_pending=true;
 }
 
 static void shell_abort_launch(shell_state*state,const char*reason){
@@ -10456,6 +10471,38 @@ static void shell_anim_launch_expand(void*object,int32_t value){
 	lv_obj_set_style_radius(overlay,r,0);
 }
 
+static void shell_use_mobile_home_snapshot(shell_state *state){
+	lv_display_t *disp;
+	bool prev_inv;
+
+	if(!state||!state->mobile_workspace||!state->mobile_home_layer||
+		!state->mobile_home_snapshot_valid||state->search_query_length||
+		!state->mobile_home_signature_valid||
+		state->mobile_home_snapshot_sig!=state->mobile_home_signature)
+		return;
+	disp=state->window?aux_lv_window_display(state->window):NULL;
+	prev_inv=disp?lv_display_is_invalidation_enabled(disp):false;
+	if(disp)
+		lv_display_enable_invalidation(disp,false);
+	if(!state->mobile_home_snapshot_img){
+		state->mobile_home_snapshot_img=lv_image_create(state->mobile_workspace);
+		if(state->mobile_home_snapshot_img){
+			shell_track_owned_object(state,state->mobile_home_snapshot_img);
+			lv_obj_clear_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_CLICKABLE);
+			lv_obj_align(state->mobile_home_snapshot_img,LV_ALIGN_TOP_LEFT,0,0);
+			lv_obj_move_to_index(state->mobile_home_snapshot_img,0);
+		}
+	}
+	if(state->mobile_home_snapshot_img){
+		lv_obj_add_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
+		lv_image_set_src(state->mobile_home_snapshot_img,&state->mobile_home_snapshot_dsc);
+		lv_obj_clear_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN);
+		state->mobile_home_snapshot_restore_pending=false;
+	}
+	if(disp)
+		lv_display_enable_invalidation(disp,prev_inv);
+}
+
 static void shell_show_launch_overlay(shell_state*state){
 	lv_obj_t*icon,*title;
 	int32_t ws_w,ws_h;
@@ -10463,6 +10510,8 @@ static void shell_show_launch_overlay(shell_state*state){
 	if(!state||!state->mobile_workspace||!state->launch_waiting||
 		!state->launch_program[0])return;
 	shell_hide_launch_overlay(state);
+	/* Swap the cached Home snapshot behind launch_overlay to avoid redrawing 16 icons per frame. */
+	shell_use_mobile_home_snapshot(state);
 	state->launch_overlay=lv_obj_create(state->mobile_workspace);
 	if(!state->launch_overlay)return;
 	shell_track_owned_object(state,state->launch_overlay);
@@ -10471,12 +10520,16 @@ static void shell_show_launch_overlay(shell_state*state){
 	ws_w=(int32_t)state->width;
 	ws_h=(int32_t)(state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:state->height);
-	lv_obj_set_size(state->launch_overlay,ws_w,ws_h);
-	lv_obj_set_pos(state->launch_overlay,0,0);
+	if(from_icon){
+		shell_anim_launch_expand(state->launch_overlay,160);
+	}else{
+		lv_obj_set_size(state->launch_overlay,ws_w,ws_h);
+		lv_obj_set_pos(state->launch_overlay,0,0);
+		lv_obj_set_style_radius(state->launch_overlay,0,0);
+	}
 	lv_obj_set_style_bg_color(state->launch_overlay,state->theme.surface,0);
 	lv_obj_set_style_bg_opa(state->launch_overlay,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(state->launch_overlay,0,0);
-	lv_obj_set_style_radius(state->launch_overlay,0,0);
 	lv_obj_set_style_pad_all(state->launch_overlay,0,0);
 	if(!from_icon){
 		lv_obj_set_flex_flow(state->launch_overlay,LV_FLEX_FLOW_COLUMN);
@@ -10485,10 +10538,11 @@ static void shell_show_launch_overlay(shell_state*state){
 		);
 	}
 	shell_harden_chrome(state->launch_overlay);
+	/* Reuse the already-cached Home icon size to avoid synchronous icon IPC/decode on launch. */
 	icon=shell_create_icon_tile(
 		state,state->launch_overlay,state->launch_program,
-		shell_prefs_scale(96U,state->prefs.dpi),
-		shell_prefs_scale(64U,state->prefs.dpi)
+		shell_prefs_scale(SHELL_MOBILE_ICON_SIZE,state->prefs.dpi),
+		shell_prefs_scale(32U,state->prefs.dpi)
 	);
 	state->launch_overlay_icon=icon;
 	state->launch_overlay_title=NULL;
@@ -10496,7 +10550,6 @@ static void shell_show_launch_overlay(shell_state*state){
 	if(from_icon){
 		lv_anim_t anim;
 		if(icon)lv_obj_center(icon);
-		shell_anim_launch_expand(state->launch_overlay,160);
 		lv_anim_init(&anim);
 		lv_anim_set_var(&anim,state->launch_overlay);
 		lv_anim_set_exec_cb(&anim,shell_anim_launch_expand);
@@ -10966,16 +11019,21 @@ static bool shell_refresh_tasks(shell_state*state){
 				state->active_title[sizeof(state->active_title)-1]=0;
 			}
 			state->launch_waiting=false;
+			if(shell_motion_enabled(state))
+				state->wm_transition_quiet_until_ms=shell_now_ms()+220U;
 			if(!state->launch_measure_logged){
 				uint64_t elapsed=shell_now_ms()-state->launch_started_ms;
 				fprintf(stderr,"desktop-shell: app first frame %s %llu ms\n",
 					state->launch_program,(unsigned long long)elapsed);
 				state->launch_measure_logged=true;
 			}
-			/* Leave the covered overlay parked until leaving the app to avoid hidden redraws. */
-			if(state->launch_overlay&&shell_motion_enabled(state))
+			/* Keep the covered overlay parked across the zoom, then clear it while occluded. */
+			if(state->launch_overlay&&shell_motion_enabled(state)){
 				shell_cancel_animation(state->launch_overlay);
-			else shell_hide_launch_overlay(state);
+				state->launch_overlay_cleanup_pending=true;
+			}else{
+				shell_hide_launch_overlay(state);
+			}
 			break;
 		}
 	}
@@ -13199,7 +13257,13 @@ static int shell_dispatch(shell_state*state){
 	result=aux_lv_window_poll(state->window,0);
 	if(result<0&&errno==EINTR)return 0;
 	if(result<0)return result;
-	if(state->mobile_home_snapshot_restore_pending&&state->window){
+	if(state->launch_overlay_cleanup_pending&&!state->launch_waiting&&
+		state->window&&!shell_motion_busy(state)){
+		shell_hide_launch_overlay(state);
+		(void)shell_present_blit(state->window);
+	}
+	if(state->mobile_home_snapshot_restore_pending&&state->window&&
+		!shell_motion_busy(state)){
 		lv_display_t*disp=aux_lv_window_display(state->window);
 		if(disp&&aux_lv_gfx2d_display_clean(disp)){
 			bool prev_inv=lv_display_is_invalidation_enabled(disp);
@@ -13217,7 +13281,7 @@ static int shell_dispatch(shell_state*state){
 			}
 			lv_display_enable_invalidation(disp,prev_inv);
 			state->accessibility_dirty=true;
-			state->accessibility_due_ms=shell_now_ms();
+			state->accessibility_due_ms=shell_now_ms()+120U;
 		}
 	}
 	shell_capture_mobile_home_snapshot(state);
@@ -13606,9 +13670,20 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
 		if(state->recents_cleanup_due_ms)
 			shell_limit_wait(&timeout,now,state->recents_cleanup_due_ms);
-		if(state->accessibility_dirty&&state->accessibility_due_ms&&
-			!shell_motion_busy(state))
-			shell_limit_wait(&timeout,now,state->accessibility_due_ms);
+		if(state->accessibility_dirty&&state->accessibility_due_ms){
+			uint64_t due=state->accessibility_due_ms;
+
+			if(state->wm_transition_quiet_until_ms>due)
+				due=state->wm_transition_quiet_until_ms;
+			if(!shell_motion_busy(state))
+				shell_limit_wait(&timeout,now,due);
+			else if(state->wm_transition_quiet_until_ms>now)
+				shell_limit_wait(&timeout,now,state->wm_transition_quiet_until_ms);
+		}
+		if((state->mobile_home_snapshot_restore_pending||
+			state->launch_overlay_cleanup_pending)&&
+			state->wm_transition_quiet_until_ms>now)
+			shell_limit_wait(&timeout,now,state->wm_transition_quiet_until_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
 		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
