@@ -15,6 +15,9 @@ typedef int (*desktop_shell_task_preview_fetch)(
 	void*opaque,uint32_t id,uint64_t birth,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
 );
+typedef void (*desktop_shell_task_preview_release)(
+	void*opaque,const void*pixels
+);
 
 struct desktop_shell_task_preview{
 	desktop_shell_task_preview*next;
@@ -32,10 +35,16 @@ struct desktop_shell_task_preview{
 struct desktop_shell_task_preview_cache{
 	desktop_shell_task_preview*entries;
 	size_t count;
+	desktop_shell_task_preview_release release;
+	void*release_opaque;
 };
 
 extern void desktop_shell_task_preview_cache_init(
 	desktop_shell_task_preview_cache*cache
+);
+extern void desktop_shell_task_preview_cache_set_release(
+	desktop_shell_task_preview_cache*cache,
+	desktop_shell_task_preview_release release,void*opaque
 );
 extern void desktop_shell_task_preview_cache_destroy(
 	desktop_shell_task_preview_cache*cache

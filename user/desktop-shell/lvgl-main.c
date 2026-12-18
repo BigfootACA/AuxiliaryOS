@@ -323,6 +323,8 @@ typedef struct shell_state{
 	uint64_t task_dismiss_birth;
 	uint64_t mobile_tasks_signature;
 	bool mobile_tasks_signature_valid;
+	uint64_t mobile_home_signature;
+	bool mobile_home_signature_valid;
 	shell_ime ime;
 	/* The window manager has the current rotation lock preference. */
 	/* The rotation the window manager shows the shell in. */
@@ -375,6 +377,8 @@ typedef struct shell_state{
 	lv_obj_t*notif_badge;
 	lv_obj_t*mobile_nav;
 	lv_obj_t*mobile_workspace;
+	lv_obj_t*mobile_home_layer;
+	lv_obj_t*mobile_tasks_layer;
 	lv_obj_t*mobile_app_label;
 	lv_obj_t*mobile_app_grid;
 	/* Favourite applications under the grid; its buttons carry app indices as the grid's do. */
@@ -726,7 +730,7 @@ static int shell_panel_page_tasks(int steps);
 static int shell_wait(shell_state*state,uint64_t clock_due);
 static void shell_enter_locked_ambient(shell_state*state,uint64_t ms);
 static void shell_check_idle_lock(shell_state*state,uint64_t ms);
-static void shell_build_mobile_tasks(shell_state*state);
+static bool shell_build_mobile_tasks(shell_state*state);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
@@ -1035,10 +1039,14 @@ static int shell_fetch_task_preview(
 	);
 }
 
+static void shell_task_preview_release_gpu(void*opaque,const void*pixels){
+	shell_state*state=opaque;
+	if(state&&state->window&&pixels)
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),pixels);
+}
+
 static void shell_task_preview_descriptor_delete(lv_event_t*event){
 	lv_image_dsc_t*desc=lv_event_get_user_data(event);
-	if(desc&&shell_main.window)
-		aux_lv_gfx2d_release_image(aux_lv_window_display(shell_main.window),desc->data);
 	free(desc);
 }
 
@@ -2417,6 +2425,7 @@ static int shell_refresh_wallpaper(shell_state*state){
 	}
 	state->wallpaper_object=next;
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
+	lv_obj_set_style_bg_opa(screen,next?LV_OPA_TRANSP:LV_OPA_COVER,0);
 	return 0;
 }
 
@@ -2424,10 +2433,12 @@ static void shell_teardown_live_wallpaper(shell_state*state){
 	const lv_image_dsc_t*old;
 	if(!state)return;
 	if(state->wallpaper_object){
+		lv_obj_t*screen=state->window?(lv_obj_t*)aux_lv_window_screen(state->window):NULL;
 		old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
 		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
 		lv_obj_del(state->wallpaper_object);
 		state->wallpaper_object=NULL;
+		if(screen)lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	}
 	shell_wallpaper_release();
 }
@@ -2483,6 +2494,7 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 		lv_obj_clear_flag(state->wallpaper_object,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_align(state->wallpaper_object,LV_ALIGN_TOP_LEFT,0,0);
 		lv_obj_move_to_index(state->wallpaper_object,0);
+		lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
 	}
 	lv_image_set_src(state->wallpaper_object,source);
 	lv_obj_invalidate(state->wallpaper_object);
@@ -3141,6 +3153,7 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 		lv_obj_move_to_index(img,0);
 		state->wallpaper_object=img;
 	}
+	lv_obj_set_style_bg_opa(screen,state->wallpaper_object?LV_OPA_TRANSP:LV_OPA_COVER,0);
 }
 
 static shell_prefs_mode shell_read_fold_mode(shell_state*state){
@@ -4349,6 +4362,8 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->gesture_chrome_revealed_until_ms=0;
 	state->gesture_chrome_revealed_edge=0;
 	bool from_app=state->mobile_view==SHELL_MOBILE_APP;
+	if(state->ime.visible&&state->ime.window)shell_ime_hide(&state->ime);
+	if(from_app)(void)gui_wm_client_ime_hide(state->wm_path,0);
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->mobile_home_enter_anim=false;
 	state->active_task=SIZE_MAX;
@@ -4356,7 +4371,9 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 	state->active_window_birth=0;
 	state->active_title[0]=0;
 	shell_close_shade_immediate(state);
-	if(from_app&&state->mobile_app_grid&&!state->launch_overlay&&
+	shell_hide_launch_overlay(state);
+	if(from_app&&state->mobile_home_layer&&
+		!lv_obj_has_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN)&&
 		!state->mobile_task_grid&&!state->mobile_task_empty&&
 		!state->search_query_length){
 		shell_refresh_mobile_nav(state);
@@ -4401,10 +4418,9 @@ static void shell_go_home(shell_state*state){
 		if(state->window&&shell_motion_enabled(state)&&
 			(state->mobile_task_content||state->mobile_task_empty)){
 			lv_obj_t*target=state->mobile_task_content?:state->mobile_task_empty;
-			uint32_t ws_h=state->height>state->status_h+state->nav_h?
-				state->height-state->status_h-state->nav_h:state->height;
 			int32_t slide_y=state->mobile_task_content?
-				(int32_t)(ws_h/2U):(int32_t)shell_prefs_scale(88U,state->prefs.dpi);
+				(int32_t)shell_prefs_scale(140U,state->prefs.dpi):
+				(int32_t)shell_prefs_scale(88U,state->prefs.dpi);
 			int32_t cur_y=lv_obj_get_style_translate_y(target,0);
 			int32_t scrim_opa=state->wallpaper_object?
 				lv_obj_get_style_image_recolor_opa(state->wallpaper_object,0):
@@ -4522,12 +4538,9 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		state->wm_path,window_id,birth
 	)<0)return -1;
 	shell_close_shade_immediate(state);
-	/* Keep Recents painted behind the opening zoom, then swap to Home once covered. */
+	/* Keep Recents painted behind the zoom; Home restores when leaving the app. */
 	if(from_recents&&window_id&&state->window&&shell_motion_enabled(state)){
-		state->recents_cleanup_due_ms=shell_now_ms()+450U;
-		shell_refresh_mobile_nav(state);
-		shell_refresh_status_bar(state);
-		(void)shell_present_blit(state->window);
+		state->recents_cleanup_due_ms=0;
 		return 0;
 	}
 	state->recents_cleanup_due_ms=0;
@@ -5817,13 +5830,23 @@ static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title){
 		}
 	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+		bool from_home=shell_main.mobile_view==SHELL_MOBILE_HOME;
 		if(shell_main.mobile_view==SHELL_MOBILE_TASKS)
 			shell_set_recents_origin_for_window(&shell_main,id,birth);
-		if(gui_wm_client_activate(shell_main.wm_path,id,birth)<0){
+		/* Update shell bars before starting a warm zoom so WM runs uncontended. */
+		if(from_home&&shell_go_app(&shell_main,id,birth,title?:"App")<0){
 			free(windows);
 			return -1;
 		}
-		if(shell_go_app(&shell_main,id,birth,title?:"App")<0){free(windows);return -1;}
+		if(gui_wm_client_activate(shell_main.wm_path,id,birth)<0){
+			if(from_home)shell_go_home_immediate(&shell_main);
+			free(windows);
+			return -1;
+		}
+		if(!from_home&&shell_go_app(&shell_main,id,birth,title?:"App")<0){
+			free(windows);
+			return -1;
+		}
 		(void)desktop_shell_mobile_mru_note(
 			&shell_main.mobile_mru,id,birth
 		);
@@ -6129,7 +6152,9 @@ static void shell_task_card_gesture(lv_event_t*event){
 /* Bubble clicks from the retained row and classify padding as empty space. */
 static desktop_shell_mobile_tap_target shell_mobile_tap_target(lv_obj_t*target){
 	if(!target)return DESKTOP_SHELL_MOBILE_TAP_TASK_GRID;
-	if(target==shell_main.mobile_workspace)
+	if(target==shell_main.mobile_workspace||
+		target==shell_main.mobile_home_layer||
+		target==shell_main.mobile_tasks_layer)
 		return DESKTOP_SHELL_MOBILE_TAP_WORKSPACE;
 	if(target==shell_main.mobile_task_empty)
 		return DESKTOP_SHELL_MOBILE_TAP_EMPTY_LABEL;
@@ -7552,6 +7577,24 @@ static void shell_owned_object_deleted(lv_event_t*event){
 	if(state->mobile_status==object)state->mobile_status=NULL;
 	if(state->mobile_nav==object)state->mobile_nav=NULL;
 	if(state->mobile_workspace==object)state->mobile_workspace=NULL;
+	if(state->mobile_home_layer==object){
+		state->mobile_home_layer=NULL;
+		state->mobile_home_signature_valid=false;
+		state->mobile_app_grid=NULL;
+		state->mobile_dock=NULL;
+		state->mobile_app_previous=NULL;
+		state->mobile_app_page=NULL;
+		state->mobile_app_next=NULL;
+		state->search_field=NULL;
+	}
+	if(state->mobile_tasks_layer==object){
+		state->mobile_tasks_layer=NULL;
+		state->mobile_tasks_signature_valid=false;
+		state->mobile_task_grid=NULL;
+		state->mobile_task_content=NULL;
+		state->mobile_task_scroll_extent=NULL;
+		state->mobile_task_empty=NULL;
+	}
 	if(state->mobile_shade==object)state->mobile_shade=NULL;
 	if(state->shade_panel==object)state->shade_panel=NULL;
 	if(state->shade_home==object)state->shade_home=NULL;
@@ -9391,11 +9434,12 @@ static void shell_build_car_home(shell_state*state){
 
 /* Page dots between two quiet arrows, which keep a keyboard and accessibility way through the pages. */
 static void shell_build_mobile_pager(
-	shell_state*state,const desktop_shell_launcher_page*page,int32_t y,uint32_t width,uint32_t height
+	shell_state*state,lv_obj_t*parent,const desktop_shell_launcher_page*page,
+	int32_t y,uint32_t width,uint32_t height
 ){
 	uint32_t dpi=state->prefs.dpi;
 	lv_color_t ink=shell_mobile_overlay_color(state);
-	lv_obj_t*footer=shell_create_mobile_layer(state->mobile_workspace),*dots;
+	lv_obj_t*footer=shell_create_mobile_layer(parent),*dots;
 	lv_obj_t*arrows[2];
 	int32_t dot=(int32_t)shell_prefs_scale(7U,dpi);
 	lv_obj_set_size(footer,(int32_t)width,(int32_t)height);
@@ -9431,6 +9475,41 @@ static void shell_build_mobile_pager(
 	state->mobile_app_next=arrows[1];
 }
 
+static void shell_clear_mobile_tasks_layer(shell_state*state){
+	if(!state)return;
+	if(state->mobile_tasks_layer){
+		lv_obj_delete(state->mobile_tasks_layer);
+		state->mobile_tasks_layer=NULL;
+	}
+	state->mobile_tasks_signature_valid=false;
+	state->mobile_task_grid=NULL;
+	state->mobile_task_content=NULL;
+	state->mobile_task_scroll_extent=NULL;
+	state->mobile_task_empty=NULL;
+	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+}
+
+static uint64_t shell_mobile_home_signature(const shell_state*state){
+	uint64_t h=UINT64_C(14695981039346656037);
+	const char*query=desktop_shell_search_query_text(state->search_query);
+	#define MIX(v) do{h^=(uint64_t)(v);h*=UINT64_C(1099511628211);}while(0)
+	MIX(state->width);
+	MIX(state->height);
+	MIX(state->status_h);
+	MIX(state->nav_h);
+	MIX(state->prefs.dpi);
+	MIX(state->prefs.theme);
+	MIX(state->launcher_page);
+	MIX(state->launcher_selection);
+	MIX(state->search_query_length);
+	for(size_t i=0;i<state->search_query_length&&query[i];i++)MIX((uint8_t)query[i]);
+	MIX(state->apps.count);
+	MIX(state->apps.filtered_count);
+	for(size_t i=0;i<state->apps.filtered_count;i++)MIX(state->apps.filtered[i]);
+	#undef MIX
+	return h;
+}
+
 /*
  * The home screen as Android and iOS draw it: a search pill, a page of icons
  * straight on the wallpaper, and a frosted dock of favourites at the bottom.
@@ -9452,30 +9531,45 @@ static void shell_build_mobile_home(shell_state*state){
 	size_t*grid_apps;
 	desktop_shell_launcher_page page;
 	lv_color_t ink=shell_mobile_overlay_color(state);
-	lv_obj_t*grid,*search;
+	lv_obj_t*home,*grid,*search;
 	bool animate_home=state->mobile_home_enter_anim&&shell_motion_enabled(state);
 	int32_t page_anim_dir=state->home_page_anim_dir;
+	uint64_t home_sig=shell_mobile_home_signature(state);
 	state->mobile_home_enter_anim=false;
 	state->home_page_anim_dir=0;
-	state->mobile_tasks_signature_valid=false;
+	shell_clear_mobile_tasks_layer(state);
+	if(state->window)
+		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
+	if(state->mobile_home_layer&&state->mobile_home_signature_valid&&
+		state->mobile_home_signature==home_sig&&!animate_home&&!page_anim_dir){
+		lv_obj_clear_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
+		if(state->mobile_app_grid){
+			lv_obj_set_style_translate_x(state->mobile_app_grid,0,0);
+			lv_obj_set_style_translate_y(state->mobile_app_grid,0,0);
+		}
+		shell_set_recents_scrim(state,LV_OPA_TRANSP);
+		return;
+	}
+	if(state->mobile_home_layer){
+		lv_obj_delete(state->mobile_home_layer);
+		state->mobile_home_layer=NULL;
+	}
+	state->mobile_home_signature_valid=false;
 	state->mobile_app_grid=NULL;
 	state->mobile_dock=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
-	state->mobile_task_grid=NULL;
-	state->mobile_task_content=NULL;
-	state->mobile_task_scroll_extent=NULL;
-	state->mobile_task_empty=NULL;
-	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
-	if(state->window)
-		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	if(columns<3U)columns=3U;
 	if(columns>6U)columns=6U;
 	cell_w=avail/columns?:1U;
-	shell_clear_children(state->mobile_workspace);
 	shell_set_recents_scrim(state,LV_OPA_TRANSP);
-	search=lv_textarea_create(state->mobile_workspace);
+	home=shell_create_mobile_layer(state->mobile_workspace);
+	lv_obj_set_size(home,LV_PCT(100),LV_PCT(100));
+	lv_obj_align(home,LV_ALIGN_TOP_LEFT,0,0);
+	shell_track_owned_object(state,home);
+	state->mobile_home_layer=home;
+	search=lv_textarea_create(home);
 	lv_obj_set_size(search,(int32_t)MIN(avail,shell_prefs_scale(SHELL_MOBILE_SEARCH_MAX_WIDTH,dpi)),(int32_t)search_h);
 	lv_obj_align(search,LV_ALIGN_TOP_MID,0,(int32_t)(edge/2U));
 	lv_textarea_set_one_line(search,true);
@@ -9504,7 +9598,7 @@ static void shell_build_mobile_home(shell_state*state){
 	state->search_field=search;
 	dock_count=searching?0:MIN(MIN((size_t)SHELL_MOBILE_DOCK_SLOTS,(size_t)columns),state->apps.filtered_count);
 	if(dock_count){
-		lv_obj_t*dock=shell_create_mobile_layer(state->mobile_workspace);
+		lv_obj_t*dock=shell_create_mobile_layer(home);
 		uint32_t slot_w=MIN(avail/SHELL_MOBILE_DOCK_SLOTS,shell_prefs_scale(SHELL_MOBILE_DOCK_SLOT_WIDTH,dpi));
 		uint32_t dock_vpad=shell_prefs_scale(6U,dpi);
 		uint32_t dock_w=MIN(avail,(uint32_t)dock_count*slot_w+edge*2U+dock_vpad*2U);
@@ -9540,7 +9634,7 @@ static void shell_build_mobile_home(shell_state*state){
 		dock_count+page.first,page.shown,state->apps.filtered_count,
 		state->search_query,&state->search_query_length,&state->launcher_selection
 	);
-	grid=shell_create_mobile_layer(state->mobile_workspace);
+	grid=shell_create_mobile_layer(home);
 	lv_obj_set_size(grid,(int32_t)avail,(int32_t)MIN((uint64_t)rows*cell_h,(uint64_t)INT32_MAX));
 	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)grid_top);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW_WRAP);
@@ -9550,14 +9644,16 @@ static void shell_build_mobile_home(shell_state*state){
 		(void)shell_create_mobile_app(state,grid,grid_apps[page.first+slot],cell_w,cell_h,true);
 	free(grid_apps);
 	if(page.paged)shell_build_mobile_pager(
-		state,&page,(int32_t)(grid_bottom>pager_h?grid_bottom-pager_h:0),avail,pager_h
+		state,home,&page,(int32_t)(grid_bottom>pager_h?grid_bottom-pager_h:0),avail,pager_h
 	);
 	if(!state->apps.filtered_count){
-		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
+		lv_obj_t*empty=lv_label_create(home);
 		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),0,_("No applications"));
 		lv_obj_set_style_text_color(empty,ink,0);
 		lv_obj_align(empty,LV_ALIGN_CENTER,0,0);
 	}
+	state->mobile_home_signature=shell_mobile_home_signature(state);
+	state->mobile_home_signature_valid=true;
 	if(page_anim_dir&&shell_motion_enabled(state)&&state->mobile_app_grid){
 		int32_t start_x=page_anim_dir>0?(int32_t)(state->width/3U):-(int32_t)(state->width/3U);
 		lv_obj_set_style_translate_x(state->mobile_app_grid,start_x,0);
@@ -9839,7 +9935,7 @@ static uint64_t shell_mobile_tasks_list_signature(
 	return sig;
 }
 
-static void shell_build_mobile_tasks(shell_state*state){
+static bool shell_build_mobile_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	lv_obj_t*grid,*content,*extent;
@@ -9885,10 +9981,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 		(state->mobile_task_content||state->mobile_task_empty)){
 		shell_mobile_mru_update(state,windows,count);
 		free(windows);
-		return;
+		return false;
 	}
-	state->mobile_tasks_signature=tasks_sig;
-	state->mobile_tasks_signature_valid=true;
 	state->task_drag_active=false;
 	state->task_drag_locked=false;
 	state->task_drag_card=NULL;
@@ -9896,25 +9990,27 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->task_dismissing=false;
 	state->task_dismiss_id=0;
 	state->task_dismiss_birth=0;
-	state->mobile_app_grid=NULL;
-	state->mobile_app_previous=NULL;
-	state->mobile_app_page=NULL;
-	state->mobile_app_next=NULL;
-	state->mobile_task_grid=NULL;
-	state->mobile_task_content=NULL;
-	state->mobile_task_scroll_extent=NULL;
-	state->mobile_task_empty=NULL;
-	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
+	shell_hide_launch_overlay(state);
+	shell_clear_mobile_tasks_layer(state);
+	if(state->mobile_home_layer)
+		lv_obj_add_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
+	state->mobile_tasks_signature=tasks_sig;
+	state->mobile_tasks_signature_valid=true;
 	if(state->window)
 		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
-	shell_clear_children(state->mobile_workspace);
-	state->mobile_dock=NULL;
 	/* Dim the wallpaper directly when present to avoid full-screen alpha-blend overdraw. */
-	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
-	shell_set_recents_scrim(state,animate?LV_OPA_TRANSP:LV_OPA_50);
-	state->mobile_tasks_scrim_anim=animate;
+	{
+		bool anim_scrim=animate&&!from_app;
+		lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
+		shell_set_recents_scrim(state,anim_scrim?LV_OPA_TRANSP:LV_OPA_50);
+		state->mobile_tasks_scrim_anim=anim_scrim;
+	}
 	shell_mobile_mru_update(state,windows,count);
-	grid=lv_obj_create(state->mobile_workspace);
+	state->mobile_tasks_layer=shell_create_mobile_layer(state->mobile_workspace);
+	lv_obj_set_size(state->mobile_tasks_layer,LV_PCT(100),LV_PCT(100));
+	lv_obj_align(state->mobile_tasks_layer,LV_ALIGN_TOP_LEFT,0,0);
+	shell_track_owned_object(state,state->mobile_tasks_layer);
+	grid=lv_obj_create(state->mobile_tasks_layer);
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
@@ -9947,7 +10043,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->mobile_task_content=content;
 	state->mobile_task_scroll_extent=extent;
 	if(state->layout_chooser_mode){
-		lv_obj_t*chooser=lv_label_create(state->mobile_workspace);
+		lv_obj_t*chooser=lv_label_create(state->mobile_tasks_layer);
 		lv_label_set_text(chooser,
 			state->layout_chooser_mode==WM_LAYOUT_MODE_FLOAT?
 				_("Choose an app to float"):
@@ -10167,7 +10263,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		}
 	}
 	if(!count){
-		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
+		lv_obj_t*empty=lv_label_create(state->mobile_tasks_layer);
 		state->mobile_task_empty=empty;
 		lv_label_set_text(empty,_("No open applications"));
 		lv_obj_add_flag(empty,LV_OBJ_FLAG_EVENT_BUBBLE|LV_OBJ_FLAG_CLICKABLE);
@@ -10185,30 +10281,23 @@ static void shell_build_mobile_tasks(shell_state*state){
 		}
 	}
 	free(windows);
+	return true;
 }
 
 static void shell_build_mobile_app(shell_state*state){
 	shell_hide_launch_overlay(state);
-	shell_clear_children(state->mobile_workspace);
-	state->mobile_tasks_signature_valid=false;
-	state->search_field=NULL;
+	shell_clear_mobile_tasks_layer(state);
+	if(state->mobile_home_layer)
+		lv_obj_clear_flag(state->mobile_home_layer,LV_OBJ_FLAG_HIDDEN);
 	state->mobile_app_label=NULL;
-	state->mobile_app_grid=NULL;
-	state->mobile_app_previous=NULL;
-	state->mobile_app_page=NULL;
-	state->mobile_app_next=NULL;
-	state->mobile_task_grid=NULL;
-	state->mobile_task_content=NULL;
-	state->mobile_task_scroll_extent=NULL;
-	state->mobile_task_empty=NULL;
-	state->mobile_task_scroll=(desktop_shell_mobile_scroll_state){0};
 	if(state->window)
 		(void)aux_lv_window_set_accessibility_suspended(state->window,false);
 	shell_set_recents_scrim(state,LV_OPA_TRANSP);
 }
 
 static void shell_hide_launch_overlay(shell_state*state){
-	if(!state||!state->launch_overlay)return;
+	if(!state)return;
+	if(!state->launch_overlay)return;
 	shell_cancel_animation(state->launch_overlay);
 	lv_obj_delete(state->launch_overlay);
 	state->launch_overlay=NULL;
@@ -10451,8 +10540,9 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	}
 	if(state->mobile_view==SHELL_MOBILE_HOME&&state->car_mode)shell_build_car_home(state);
 	else if(state->mobile_view==SHELL_MOBILE_HOME)shell_build_mobile_home(state);
-	else if(state->mobile_view==SHELL_MOBILE_TASKS)shell_build_mobile_tasks(state);
-	else if(state->mobile_task_grid||state->mobile_task_empty)
+	else if(state->mobile_view==SHELL_MOBILE_TASKS){
+		if(!shell_build_mobile_tasks(state))return;
+	}else if(state->mobile_task_grid||state->mobile_task_empty)
 		shell_build_mobile_home(state);
 	else if((!state->active_window_id&&!state->launch_waiting)||
 		(state->launch_waiting&&!state->mobile_app_grid))shell_build_mobile_app(state);
@@ -10770,7 +10860,10 @@ static bool shell_refresh_tasks(shell_state*state){
 					state->launch_program,(unsigned long long)elapsed);
 				state->launch_measure_logged=true;
 			}
-			shell_hide_launch_overlay(state);
+			/* Leave the covered overlay parked until leaving the app to avoid hidden redraws. */
+			if(state->launch_overlay&&shell_motion_enabled(state))
+				shell_cancel_animation(state->launch_overlay);
+			else shell_hide_launch_overlay(state);
 			break;
 		}
 	}
@@ -13011,6 +13104,9 @@ static int shell_dispatch(shell_state*state){
 		if(state->mobile_tasks_exiting){
 			state->mobile_tasks_exiting=false;
 			shell_go_home_apply(state,true);
+			/* Schedule Home on the next vsync so it does not collide with the final Recents frame. */
+			if(state->window&&aux_lv_window_schedule_frame(state->window)<0)
+				(void)shell_present_blit(state->window);
 		}
 	}
 	if(state->task_dismiss_done){
@@ -13735,6 +13831,9 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.volume_watch=-1;
 	shell_main.touchpad_wm_watch=-1;
 	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
+	desktop_shell_task_preview_cache_set_release(
+		&shell_main.task_previews,shell_task_preview_release_gpu,&shell_main
+	);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
 	shell_main.notification_path=NOTIFICATION_BUS_PATH;
@@ -14116,6 +14215,15 @@ int desktop_shell_main(int argc,char**argv){
 			ms>=shell_main.session_menu_prewarm_at+400U){
 			shell_main.shade_prewarmed=true;
 			(void)shell_create_shade_window(&shell_main);
+			if(shell_main.window&&shell_main.wallpaper_object){
+				static const uint8_t scrim_steps[]={32U,64U,96U,LV_OPA_50};
+				const lv_image_dsc_t*wp=(const lv_image_dsc_t*)
+					lv_image_get_src(shell_main.wallpaper_object);
+				uint32_t black=lv_color_to_u32(lv_color_black());
+				void*disp=aux_lv_window_display(shell_main.window);
+				if(wp&&wp->data)for(size_t i=0;i<ARRAY_SIZE(scrim_steps);i++)
+					aux_lv_gfx2d_prewarm_tint(disp,wp->data,black,scrim_steps[i]);
+			}
 		}
 		shell_update_fps_overlay(&shell_main,ms);
 		shell_publish_workarea(&shell_main,false);

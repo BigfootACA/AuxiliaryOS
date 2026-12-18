@@ -6,8 +6,12 @@
 #include<string.h>
 #include<sys/param.h>
 
-static void desktop_shell_task_preview_free(desktop_shell_task_preview*preview){
+static void desktop_shell_task_preview_free(
+	desktop_shell_task_preview_cache*cache,desktop_shell_task_preview*preview
+){
 	if(!preview)return;
+	if(cache&&cache->release&&preview->pixels)
+		cache->release(cache->release_opaque,preview->pixels);
 	free(preview->pixels);
 	free(preview);
 }
@@ -18,6 +22,15 @@ void desktop_shell_task_preview_cache_init(
 	if(cache)memset(cache,0,sizeof(*cache));
 }
 
+void desktop_shell_task_preview_cache_set_release(
+	desktop_shell_task_preview_cache*cache,
+	desktop_shell_task_preview_release release,void*opaque
+){
+	if(!cache)return;
+	cache->release=release;
+	cache->release_opaque=opaque;
+}
+
 void desktop_shell_task_preview_cache_destroy(
 	desktop_shell_task_preview_cache*cache
 ){
@@ -25,7 +38,7 @@ void desktop_shell_task_preview_cache_destroy(
 	if(!cache)return;
 	for(entry=cache->entries;entry;entry=next){
 		next=entry->next;
-		desktop_shell_task_preview_free(entry);
+		desktop_shell_task_preview_free(cache,entry);
 	}
 	memset(cache,0,sizeof(*cache));
 }
@@ -52,7 +65,7 @@ void desktop_shell_task_preview_cache_finish(
 		}
 		*link=entry->next;
 		cache->count--;
-		desktop_shell_task_preview_free(entry);
+		desktop_shell_task_preview_free(cache,entry);
 	}
 }
 
@@ -171,6 +184,8 @@ desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 		cache->entries=entry;
 		cache->count++;
 	}
+	if(cache->release&&entry->pixels)
+		cache->release(cache->release_opaque,entry->pixels);
 	free(entry->pixels);
 	entry->pixels=pixels;
 	entry->size=size;

@@ -7,12 +7,20 @@
 
 typedef struct preview_mock{
 	unsigned calls;
+	unsigned releases;
+	const void*last_released;
 	uint64_t frame;
 	uint8_t value;
 	int error;
 }preview_mock;
 
 static unsigned failures;
+
+static void preview_release(void*opaque,const void*pixels){
+	preview_mock*mock=opaque;
+	mock->releases++;
+	mock->last_released=pixels;
+}
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -58,6 +66,7 @@ int main(void){
 	struct wm_window_info portrait={.id=8,.width=1080,.height=1920,.birth=8,.revision=1};
 	uint32_t width=0,height=0;
 	desktop_shell_task_preview_cache_init(&cache);
+	desktop_shell_task_preview_cache_set_release(&cache,preview_release,&mock);
 	check(desktop_shell_task_preview_size(1920,1080,256,144,&width,&height)==0&&
 		width==256&&height==144,"wide previews fill matching bounded geometry");
 	check(desktop_shell_task_preview_size(1080,1920,256,144,&width,&height)==0&&
@@ -89,13 +98,13 @@ int main(void){
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
-	check(preview&&cache.count==1&&mock.calls==1&&preview->width==256&&
+	check(preview&&cache.count==1&&mock.calls==1&&mock.releases==0&&preview->width==256&&
 		preview->height==144&&preview->frame==5&&preview->pixels[0]==0x11,
 		"preview cache captures a first frame with bounded storage");
 	desktop_shell_task_preview_cache_begin(&cache);
 	check(desktop_shell_task_preview_cache_get(
 		&cache,&wide,256,144,preview_fetch,&mock
-	)==preview&&mock.calls==1,"matching window frames reuse cached pixels");
+	)==preview&&mock.calls==1&&mock.releases==0,"matching window frames reuse cached pixels");
 	desktop_shell_task_preview_cache_finish(&cache);
 	wide.revision=6;
 	mock.frame=6;
@@ -103,7 +112,7 @@ int main(void){
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
-	check(preview&&mock.calls==2&&preview->frame==6&&preview->pixels[0]==0x22,
+	check(preview&&mock.calls==2&&mock.releases==1&&preview->frame==6&&preview->pixels[0]==0x22,
 		"changed window frames replace cached pixels");
 	stale=preview;
 	wide.revision=7;
@@ -111,7 +120,7 @@ int main(void){
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
-	check(preview==stale&&mock.calls==3&&preview->frame==6&&preview->pixels[0]==0x22,
+	check(preview==stale&&mock.calls==3&&mock.releases==1&&preview->frame==6&&preview->pixels[0]==0x22,
 		"busy surfaces keep their last complete preview");
 	wide.birth++;
 	check(!desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock),
@@ -122,7 +131,7 @@ int main(void){
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&portrait,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
-	check(preview&&cache.count==1&&preview->id==8&&preview->width==81&&
+	check(preview&&cache.count==1&&mock.releases==2&&preview->id==8&&preview->width==81&&
 		preview->height==144,"cache pruning removes previews for closed windows");
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&portrait,1200,2000,preview_fetch,&mock);
@@ -130,7 +139,8 @@ int main(void){
 	check(preview&&preview->width==288&&preview->height==WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT,
 		"a card larger than the manager's limit captures at that limit");
 	desktop_shell_task_preview_cache_destroy(&cache);
-	check(!cache.entries&&!cache.count,"preview cache destruction releases all entries");
+	check(!cache.entries&&!cache.count&&mock.releases==4,
+		"preview cache destruction releases all entries");
 	if(failures){
 		printf("task preview selftest: %u failure(s)\n",failures);
 		return 1;
