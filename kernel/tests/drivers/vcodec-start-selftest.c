@@ -71,6 +71,7 @@ typedef struct start_fake{
 	unsigned recover_asked;
 	unsigned cmd_lines;			/* system error lines naming the unanswered command */
 	unsigned collapse_lines;		/* system error lines naming the failed collapse */
+	unsigned give_ups;			/* ERROR lines: crashed too often, given up */
 }start_fake;
 
 static const gen*g;
@@ -183,6 +184,7 @@ static bool sfr_line(const char*str,size_t length){
 static bool capture(log_level level,const char*str,size_t length,void*data){
 	(void)data;
 	if(!strstr(str,DEVICE_ID))return true;
+	if(level==LOG_ERROR&&strstr(str,"giving up"))fake.give_ups++;
 	if(level==LOG_INFO&&strstr(str,"ready"))fake.ready++;
 	if(level!=LOG_WARNING)return true;
 	fake.warnings++;
@@ -636,6 +638,55 @@ static void timeout_escalation_tests(void){
 	close_core();
 }
 
+/*
+ * A firmware that crashes again soon after every recovery: three crashes
+ * in a row recover, the fourth leaves the core FAILED for good with one
+ * ERROR line and no WARN, and nothing starts it again. Crashes a minute
+ * after the last start each begin a new run.
+ */
+static void crash_cap_tests(void){
+	unsigned loads,warnings;
+	bool held=false;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts");
+	fake.now+=60000;
+	for(unsigned i=0;i<3;i++){
+		vcodec_core_sys_error(core,ETIMEDOUT);
+		flush_work(&core->fail_work);
+		flush_delayed_work(&core->recover_work);
+		fake.now+=3500;
+	}
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==3&&!fake.give_ups,"three crashes in a row recover");
+	loads=fake.loads;
+	warnings=fake.warnings;
+	vcodec_core_sys_error(core,ETIMEDOUT);
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_FAILED&&core->error==ETIMEDOUT&&fake.loads==loads&&!core->powered&&
+		!core->hfi.running&&fake.unloads==fake.loads,"the fourth is given up: down and FAILED, no recovery");
+	CHECK(fake.give_ups==1&&fake.warnings==warnings,"with one ERROR line and no WARN");
+	fake.now+=3600000;
+	CHECK(vcodec_core_use(core,&held)&&!held&&fake.loads==loads&&core->state==VCODEC_CORE_FAILED&&
+		fake.give_ups==1&&fake.warnings==warnings,"a session later starts nothing and logs nothing");
+	close_core();
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	CHECK(!vcodec_core_start(core),"the core starts again");
+	for(unsigned i=0;i<5;i++){
+		fake.now+=61000;
+		vcodec_core_sys_error(core,ETIMEDOUT);
+		flush_work(&core->fail_work);
+		flush_delayed_work(&core->recover_work);
+	}
+	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==5&&!fake.give_ups,"crashes a minute apart always recover");
+	close_core();
+}
+
 static int vcodec_start_selftest(void){
 	log_backend*backend;
 	passed=failed=0;
@@ -655,6 +706,7 @@ static int vcodec_start_selftest(void){
 		sfr_tests();
 		collapse_tests();
 		timeout_escalation_tests();
+		crash_cap_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

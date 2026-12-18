@@ -477,6 +477,9 @@ struct vcodec_core{
 	delayed_work recover_work;	/* then brings it up again (design §8) */
 	unsigned recover_tries;		/* attempts that failed since the system error (core->lock) */
 	unsigned crash_gen;		/* runtime system errors that started a recovery (state_lock) */
+	unsigned crash_streak;		/* crashes, each soon after the bring-up before it (core->lock) */
+	uint64_t up_at_ms;		/* the last bring-up (core->lock) */
+	bool given_up;			/* FAILED for good: it crashed too often (state_lock) */
 	mutex pub_lock;			/* the media device's State and Events: after core->lock, before dev->lock */
 	unsigned pub_gen;		/* the crash the media device last showed as recovering (pub_lock) */
 	unsigned users;			/* sessions holding the core up (atomic; taken under core->lock) */

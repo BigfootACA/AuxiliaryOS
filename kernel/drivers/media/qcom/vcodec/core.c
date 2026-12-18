@@ -60,6 +60,13 @@
 /* Recovery attempts after a runtime system error (design §8). */
 static const unsigned recover_delay_ms[]={10,100,1000};
 
+/*
+ * Crashes in a row that are still recovered, each within STABLE_MS of the
+ * bring-up before it; the next one leaves the core FAILED for good.
+ */
+#define CRASHES_MAX 3U
+#define STABLE_MS 60000U
+
 static uint64_t now_ms(vcodec_core*core){
 	if(core->steps&&core->steps->now_ms)return core->steps->now_ms();
 	return timer_read_milliseconds();
@@ -288,6 +295,26 @@ static uint64_t recover_delay(vcodec_core*core){
 	return ms;
 }
 
+/* Crashed again soon after each of the last recoveries: down, FAILED for good, one ERROR line. */
+static void give_up(vcodec_core*core,int error){
+	char sfr[SFR_LOG_BYTES+1],cause[CAUSE_BYTES];
+	uintn_t flags;
+	error_cause(core,error,cause,sizeof(cause));
+	sfr_text(core,sfr,sizeof(sfr));
+	teardown(core);
+	vcodec_inst_vpu_halted(core);
+	flags=spinlock_lock_irqsave(&core->state_lock);
+	core->state=VCODEC_CORE_FAILED;
+	core->error=error;
+	core->given_up=true;
+	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	mutex_lock(&core->pub_lock);
+	if(core->media)media_device_fail(core->media,error);
+	mutex_unlock(&core->pub_lock);
+	dev_error(core->dev,"firmware system error %d%s: video codec crashed %u times within %u s of starting, giving up%s%s",
+		error,cause,core->crash_streak,STABLE_MS/1000U,sfr[0]?"; SFR: ":"",sfr);
+}
+
 /* A runtime system error: one WARN, everything down, then the recovery after its first delay. */
 static void fail_work(work_struct*work){
 	vcodec_core*core=container_of(work,vcodec_core,fail_work);
@@ -298,12 +325,16 @@ static void fail_work(work_struct*work){
 	error=core->state==VCODEC_CORE_RECOVERING&&core->live?core->error:0;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
 	if(error){
-		sys_error_line(core,error);
-		teardown(core);
-		/* Halted: the buffers the firmware held can go (review item 5). */
-		vcodec_inst_vpu_halted(core);
-		core->recover_tries=0;
-		queue_delayed_work(system_wq,&core->recover_work,recover_delay(core));
+		core->crash_streak=now_ms(core)-core->up_at_ms<STABLE_MS?core->crash_streak+1:1;
+		if(core->crash_streak>CRASHES_MAX)give_up(core,error);
+		else{
+			sys_error_line(core,error);
+			teardown(core);
+			/* Halted: the buffers the firmware held can go (review item 5). */
+			vcodec_inst_vpu_halted(core);
+			core->recover_tries=0;
+			queue_delayed_work(system_wq,&core->recover_work,recover_delay(core));
+		}
 	}
 	mutex_unlock(&core->lock);
 }
@@ -445,6 +476,7 @@ static int bring_up(vcodec_core*core){
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
 	if(!r){
 		__atomic_store_n(&core->fail_step,NULL,__ATOMIC_RELEASE);
+		core->up_at_ms=now_ms(core);
 		return 0;
 	}
 close:
@@ -586,7 +618,11 @@ static int start_locked(vcodec_core*core){
 		case VCODEC_CORE_ON:r=-1;break;
 		case VCODEC_CORE_COLLAPSED:r=-2;break;
 		case VCODEC_CORE_BOOTING:case VCODEC_CORE_RECOVERING:r=EAGAIN;break;
-		case VCODEC_CORE_FAILED:if(now_ms(core)<core->retry_at_ms)r=EAGAIN;break;
+		/* Given up: nothing starts it again until the device is bound again. */
+		case VCODEC_CORE_FAILED:
+			if(core->given_up)r=core->error?:EIO;
+			else if(now_ms(core)<core->retry_at_ms)r=EAGAIN;
+			break;
 		default:break;
 	}
 	was_failed=core->state==VCODEC_CORE_FAILED;
