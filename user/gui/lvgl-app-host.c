@@ -243,12 +243,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	struct aux_lv_window_create create;
 	aux_lv_app_observer_state observer={.host=host};
 	shell_prefs prefs;
+	gui_window_caps caps={0};
 	aux_lv_window*window;
 	gui_window_client*client;
 	lv_obj_t*screen;
 	aux_theme_pack*pack;
 	uint64_t rendered_generation=0;
-	uint32_t dpi,output_dpi=0;
+	uint32_t dpi,output_dpi=0,win_w,win_h;
+	int64_t win_x,win_y;
+	bool decorated,have_caps=false;
 	const char*application;
 	int result=1;
 	bool window_live=false;
@@ -269,21 +272,63 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	gui_i18n_init_from_prefs(&prefs);
 	dpi=host->dpi?host->dpi:prefs.dpi;
 	/* An automatic dpi follows the density the target output reports. */
-	if(gui_window_output_dpi(host->output,&output_dpi)<0)output_dpi=0;
+	if(!host->window_ops&&gui_window_output_caps(host->output,&caps)==0){
+		have_caps=true;
+		if(gui_window_caps_dpi(&caps,&output_dpi)<0)output_dpi=0;
+	}else if(gui_window_output_dpi(host->output,&output_dpi)<0){
+		output_dpi=0;
+	}
 	dpi=shell_prefs_resolve_dpi(dpi,output_dpi);
 	shell_prefs_set_ui_dpi(dpi);
+	win_x=host->x;
+	win_y=host->y;
+	win_w=host->width;
+	win_h=host->height;
+	decorated=!host->fullscreen;
+	/* Pre-size mobile windows to the WM workarea to avoid an immediate post-show resize. */
+	if(!host->window_ops&&!host->fullscreen&&have_caps&&caps.width&&caps.height&&
+		shell_prefs_output_is_mobile(
+			(shell_prefs_form_factor)caps.form_factor,
+			caps.width,caps.height,caps.width_mm,caps.height_mm,prefs.mode
+		)){
+		char wm_path[GUI_WINDOW_PATH_MAX];
+		uint32_t left=0,right=caps.width,top=0,bottom=0;
+		gui_safe_insets safe={0};
+		bool have_work=false;
+		if(gui_wm_client_path(host->output,wm_path,sizeof(wm_path))==0){
+			have_work=gui_wm_client_workarea(wm_path,&top,&bottom)==0;
+			if(gui_wm_client_safe_area(wm_path,&safe)==0){
+				left=safe.left;
+				right=caps.width>safe.right?caps.width-safe.right:0;
+				if(top<safe.top)top=safe.top;
+				if(bottom<safe.bottom)bottom=safe.bottom;
+			}
+		}
+		if(!have_work){
+			shell_prefs_safe_area(&prefs,caps.width,caps.height,0,&top,&bottom);
+			if(top<safe.top)top=safe.top;
+			if(bottom<safe.bottom)bottom=safe.bottom;
+		}
+		if(right>left&&caps.height>top+bottom){
+			win_x=(int64_t)left;
+			win_y=(int64_t)top;
+			win_w=right-left;
+			win_h=caps.height-top-bottom;
+			decorated=false;
+		}
+	}
 	application=host->application;
 	if(!application||!application[0])application=getenv("AUXILIARYOS_APPLICATION_ID");
 	create=(struct aux_lv_window_create){
 		.output=host->output,
-		.x=host->x,
-		.y=host->y,
-		.width=host->width,
-		.height=host->height,
+		.x=win_x,
+		.y=win_y,
+		.width=win_w,
+		.height=win_h,
 		.dpi=dpi,
 		.title=_(host->title),
 		.application=application,
-		.decorated=!host->fullscreen,
+		.decorated=decorated,
 		.fullscreen=host->fullscreen,
 		.capabilities=host->capabilities?host->capabilities:
 			(host->fullscreen?0U:WINDOW_WINDOW_CAPABILITY_RESIZE|

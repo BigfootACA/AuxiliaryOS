@@ -112,7 +112,7 @@ typedef struct aux_gfx_target{
 	unsigned pending_tasks;
 	size_t pending_checkpoint;
 	uint32_t reported_fallback,reported_software;
-	bool failed,generating,automatic,available,frame_software;
+	bool failed,generating,automatic,available,frame_software,opaque;
 	bool enabled;
 }aux_gfx_target;
 
@@ -883,9 +883,12 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 		if(sx>=0&&sy>=0&&
 			(uint64_t)sx+c.to.w<=img->header.w&&
 			(uint64_t)sy+c.to.h<=img->header.h){
+			bool opaque_dst=u->layer->color_format==LV_COLOR_FORMAT_XRGB8888||
+				(!u->layer->parent&&u->active&&u->active->opaque);
 			c.src=source->id;
 			c.from=(struct gfx2d_rect){(uint32_t)sx,(uint32_t)sy,c.to.w,c.to.h};
-			c.flags=fast_copy?0U:(opaque_src?GFX2D_SRC_OPAQUE:0U);
+			c.flags=fast_copy?0U:((opaque_src?GFX2D_SRC_OPAQUE:GFX2D_ZERO_PASSTHROUGH)|
+				(opaque_dst?GFX2D_DST_OPAQUE:0U));
 			c.alpha=fast_copy?0U:d->opa;
 			memset(&c.paint,0,sizeof(c.paint));
 			return record(u,&c);
@@ -1922,6 +1925,12 @@ void aux_lv_gfx2d_display_destroy(void*display){
 		(void)lv_display_remove_event_cb_with_user_data(t->display,frame,t);
 		target_release(t);free(t);break;
 	}
+}
+
+void aux_lv_gfx2d_set_opaque(void*display,bool opaque){
+	if(!unit||!display)return;
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)
+		if(t->display==display){t->opaque=opaque;return;}
 }
 
 void aux_lv_gfx2d_display_attach(void*display,void*client){

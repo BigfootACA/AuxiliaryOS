@@ -172,6 +172,8 @@ struct aux_lv_window{
 	bool transparent;
 	uint8_t*partial;
 	uint32_t partial_bytes;
+	gui_rect pending_damage;
+	bool pending_damage_valid;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
 	aux_lv_window_event_observer input_observer;
@@ -431,11 +433,14 @@ static void aux_lv_flush(
 	lv_area_t physical;
 	uint64_t begin=0,rendered=0,copied=0;
 	if(!window||!window->alive||!area||!window->client.mapping){
+		if(window)window->pending_damage_valid=false;
 		lv_display_flush_ready(display);
 		return;
 	}
+	bool defer_direct=!window->partial&&!lv_display_flush_is_last(display);
 	if(window->profile)begin=aux_lv_now_us();
-	if(aux_lv_gfx2d_flush(display)<0){
+	if(!defer_direct&&aux_lv_gfx2d_flush(display)<0){
+		window->pending_damage_valid=false;
 		lv_display_flush_ready(display);
 		return;
 	}
@@ -443,11 +448,35 @@ static void aux_lv_flush(
 	if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
 		area->x2>=lv_display_get_horizontal_resolution(display)||
 		area->y2>=lv_display_get_vertical_resolution(display)){
+		if(!defer_direct)window->pending_damage_valid=false;
 		lv_display_flush_ready(display);
 		return;
 	}
 	physical=*area;
 	lv_display_rotate_area(display,&physical);
+	if(defer_direct){
+		damage=(gui_rect){
+			.x=physical.x1,
+			.y=physical.y1,
+			.width=(uint32_t)(physical.x2-physical.x1+1),
+			.height=(uint32_t)(physical.y2-physical.y1+1),
+		};
+		if(!window->pending_damage_valid){
+			window->pending_damage=damage;
+			window->pending_damage_valid=true;
+		}else{
+			int32_t x1=MIN(window->pending_damage.x,damage.x);
+			int32_t y1=MIN(window->pending_damage.y,damage.y);
+			int32_t x2=MAX(window->pending_damage.x+(int32_t)window->pending_damage.width,
+				damage.x+(int32_t)damage.width);
+			int32_t y2=MAX(window->pending_damage.y+(int32_t)window->pending_damage.height,
+				damage.y+(int32_t)damage.height);
+			window->pending_damage=(gui_rect){x1,y1,(uint32_t)(x2-x1),(uint32_t)(y2-y1)};
+		}
+		window->needs_present=window->frame_authority&&!window->skip_flush_damage;
+		lv_display_flush_ready(display);
+		return;
+	}
 	if(window->partial&&px_map&&area){
 		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
 		const uint8_t*src=px_map;
@@ -496,6 +525,16 @@ flush_complete:
 		.width=(uint32_t)(physical.x2-physical.x1+1),
 		.height=(uint32_t)(physical.y2-physical.y1+1),
 	};
+	if(!window->partial&&window->pending_damage_valid){
+		int32_t x1=MIN(window->pending_damage.x,damage.x);
+		int32_t y1=MIN(window->pending_damage.y,damage.y);
+		int32_t x2=MAX(window->pending_damage.x+(int32_t)window->pending_damage.width,
+			damage.x+(int32_t)damage.width);
+		int32_t y2=MAX(window->pending_damage.y+(int32_t)window->pending_damage.height,
+			damage.y+(int32_t)damage.height);
+		damage=(gui_rect){x1,y1,(uint32_t)(x2-x1),(uint32_t)(y2-y1)};
+		window->pending_damage_valid=false;
+	}
 	/*
 	 * DIRECT single-buffer waits with `while(flushing)` unless a wait cb
 	 * exists. Mark ready before the damage call so a re-entered refresh cannot
@@ -931,6 +970,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		if(!window->alive||aux_lv_buffers(window)<0)goto fail;
 		if(window->client.activity){
 			aux_lv_gfx2d_display_attach(window->display,&window->client);
+			aux_lv_gfx2d_set_opaque(window->display,!window->transparent);
 			aux_lv_window_set_refresh(window,window->refresh_requested);
 		}
 		lv_obj_invalidate((lv_obj_t*)lv_display_get_screen_active(window->display));
@@ -1212,6 +1252,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	}
 	if(!options->activity){
 		aux_lv_gfx2d_display_attach(window->display,&window->client);
+		aux_lv_gfx2d_set_opaque(window->display,!window->transparent);
 		window->gpu_enabled=aux_lv_gfx2d_active((void*)window->display);
 	}
 	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
@@ -2094,7 +2135,6 @@ void aux_lv_window_set_refresh_rate(aux_lv_window*window,uint32_t hz){
 
 void aux_lv_window_set_present_interval(aux_lv_window*window,unsigned milliseconds){
 	if(!window)return;
-	if(!milliseconds)milliseconds=16U;
 	if(milliseconds>60000U)milliseconds=60000U;
 	window->present_interval_ms=milliseconds;
 }
@@ -2278,6 +2318,7 @@ int aux_lv_window_set_gpu_enabled(aux_lv_window*window,bool enabled){
 	if(window->gpu_enabled==enabled)return 0;
 	if(enabled){
 		aux_lv_gfx2d_display_attach(window->display,&window->client);
+		aux_lv_gfx2d_set_opaque(window->display,!window->transparent);
 		if(!aux_lv_gfx2d_active(window->display)){errno=ENOTSUP;return -1;}
 	}else aux_lv_gfx2d_display_destroy(window->display);
 	window->gpu_enabled=enabled;
@@ -2994,12 +3035,15 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 				!window->client.frame_pending&&
 				lv_anim_count_running()>0&&lv_anim_get_timer())
 				lv_timer_ready(lv_anim_get_timer());
-			if(!window->client.activity&&!window->eink_policy&&
-				!window->frame_clock_unsupported&&window->refresh_requested&&window->display){
+			if((window->client.activity||(!window->eink_policy&&
+				!window->frame_clock_unsupported&&window->refresh_requested))&&
+				window->display){
 				lv_timer_t*refr=lv_display_get_refr_timer(window->display);
 				if(refr){
-					if(window->client.frame_pending)lv_timer_reset(refr);
-					else if(!window->display->inv_p)lv_timer_pause(refr);
+					lv_timer_reset(refr);
+					if(!window->client.activity&&!window->client.frame_pending&&
+						!window->needs_present&&!window->display->inv_p)
+						lv_timer_pause(refr);
 				}
 			}
 			next_timer=aux_lv_timer_handler();
