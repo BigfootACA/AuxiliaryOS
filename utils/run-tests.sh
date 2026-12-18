@@ -250,6 +250,7 @@ arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
 irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
 efi-wifi-smp1 efi-wifi-smp4 virt-clients-alone-smp1 virt-clients-after-bus-smp1
+ktz8866-smp1
 video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
 compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
 esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
@@ -482,7 +483,7 @@ validate_of_selection(){
 			esac
 	done
 }
-VALID_GROUPS="$VALID_GROUPS partmgr"
+VALID_GROUPS="$VALID_GROUPS partmgr ktz8866"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
@@ -1135,6 +1136,7 @@ run_case(){
 		irq-route)memory=512;;
 		all-kernel-smp1|ipcbus|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4|\
 		virt-clients-alone-smp1|virt-clients-after-bus-smp1)memory=512;;
+		ktz8866-smp1)memory=512;;
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
@@ -3304,6 +3306,14 @@ if group_explicit virt-clients;then
 	expect_in "virt-clients-after-bus-smp1" "$LOGDIR/virt-clients-after-bus-smp1.log" \
 		'virt UART self test done: [1-9][0-9]* passed, 0 failed' \
 		"virt UART client passes after virt-bus"
+fi
+
+if group_explicit ktz8866;then
+	run_case "ktz8866-smp1" 1 yes \
+		"loglevel=6 driver_selftest=ktz8866-cleanup kernel_only_test poweroff_after_test"
+	expect_in "ktz8866-smp1" "$LOGDIR/ktz8866-smp1.log" \
+		'KTZ8866 cleanup self test done: [1-9][0-9]* passed, 0 failed' \
+		"KTZ8866 cleanup restores the published target after a stop failure"
 fi
 
 run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression,efi-net-ip6-config kernel_only_test" net
