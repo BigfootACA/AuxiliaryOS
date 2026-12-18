@@ -217,6 +217,16 @@ static int screen_console_prints(void*arg){
 	return 0;
 }
 
+static int screen_console_wait_completion(completion*c,uint64_t timeout){
+	uint64_t deadline=timer_read_milliseconds()+timeout;
+	for(;;){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline)return ETIMEDOUT;
+		int result=wait_for_completion_timeout(c,deadline-now);
+		if(result!=EINTR)return result;
+	}
+}
+
 static bool screen_console_capture(log_level level,const char*text,size_t length,void*arg){
 	screen_console_test*f=arg;
 	(void)level;(void)length;
@@ -303,7 +313,7 @@ static int screen_console_selftest(void){
 		started++;
 	}
 	for(unsigned i=0;i<started;i++)
-		check(!wait_for_completion_timeout(&writers[i].done,10000),
+		check(!screen_console_wait_completion(&writers[i].done,10000),
 			"log producer finishes while display remains stalled");
 	log_flush_sync();
 	check(f->captured==started*128U,"synchronous capture receives every concurrent producer record");
