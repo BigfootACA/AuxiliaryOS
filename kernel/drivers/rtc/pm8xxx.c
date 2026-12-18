@@ -641,6 +641,9 @@ static int pm8xxx_probe(device*dev){
 		rtc->irq_registered=true;
 		irq_enable(rtc->alarm_irq);
 	}
+	dev_debug(dev,"RTC offset %u from %s",rtc->offset,
+		rtc->allow_set_time?"the writable counter":rtc->offset_cell?"NVMEM":
+		rtc->use_uefi?"UEFI RTCInfo":rtc->calibrated?"a boot reference":"nowhere");
 	rtc_ops ops=pm8xxx_ops;
 	ops.require_live_time=rtc->spmi.observer&&!rtc->offset_cell&&!rtc->use_uefi;
 	if(!rtc->has_alarm){

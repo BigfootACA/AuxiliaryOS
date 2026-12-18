@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#define TAG "efi-time"
 #include"execution-private.h"
 #include"service-time.h"
 #include<kernel/time/rtc.h>
+#include<kernel/core/log.h>
 
 /* All domains access one platform RTC, including its timezone context. */
 static mutex time_lock=mutex_initiator("efi-time");
@@ -51,6 +53,8 @@ void efi_service_time_snapshot(efi_clock_snapshot*snapshot,efi_clock_counter sou
 	if(!status&&!snapshot->frequency)status=ENOTSUP;
 	snapshot->status=rtc_status(status);
 	snapshot->valid=!status;
+	log_debug("runtime clock %lld.%09lld from the RTC, status %d",
+		(long long)snapshot->utc.tv_sec,(long long)snapshot->utc.tv_nsec,status);
 	rtc_alarm alarm;
 	status=rtc_read_alarm(&alarm);
 	if(!status&&efi_time_from_timespec(&alarm.time,alarm_timezone,alarm_daylight,&snapshot->alarm)){
