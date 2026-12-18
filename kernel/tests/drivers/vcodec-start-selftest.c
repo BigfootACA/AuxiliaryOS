@@ -37,14 +37,15 @@ typedef struct gen{
 	uint32_t doorbell,ctrl_init,ctrl_status,intr_status;
 	uint32_t msg_bit,wd_bit;
 	uint32_t collapse;			/* the power collapse command */
+	const char*version_cmd;			/* the image version command, as a system error line names it */
 	uint32_t pc_status,pc_bit,wfi_reg,wfi_bit;	/* PC_READY and WFI, as the collapse polls them */
 }gen;
 
 static const gen gens[]={
 	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_INIT,HFI2_PROP_IMAGE_VERSION,0xa0150,0xa0048,0xa004c,0xb000c,BIT(2),BIT(3),
-		HFI2_CMD_POWER_COLLAPSE,0xa004c,BIT(8),0xc0010,BIT(0)},
+		HFI2_CMD_POWER_COLLAPSE,"IMAGE_VERSION",0xa004c,BIT(8),0xc0010,BIT(0)},
 	{"gen1",&vcodec_soc_sdm845,HFI1_CMD_SYS_INIT,HFI1_CMD_SYS_GET_PROPERTY,0xdf018,0xd2048,0xd204c,0xe000c,0x4,0x10,
-		HFI1_CMD_SYS_PC_PREP,0xd204c,BIT(8),0xe2014,BIT(0)},
+		HFI1_CMD_SYS_PC_PREP,"SYS_GET_PROPERTY",0xd204c,BIT(8),0xe2014,BIT(0)},
 };
 
 typedef struct start_fake{
@@ -68,6 +69,8 @@ typedef struct start_fake{
 	uint64_t idle_ms;			/* the idle delay the core asked for */
 	unsigned idle_asked;
 	unsigned recover_asked;
+	unsigned cmd_lines;			/* system error lines naming the unanswered command */
+	unsigned collapse_lines;		/* system error lines naming the failed collapse */
 }start_fake;
 
 static const gen*g;
@@ -185,6 +188,8 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 	fake.warnings++;
 	if(strstr(str,"missing"))fake.missing++;
 	if(strstr(str,"system error"))fake.sys_error_lines++;
+	if(g&&strstr(str,"cmd=")&&strstr(str,g->version_cmd)&&strstr(str,"unanswered"))fake.cmd_lines++;
+	if(strstr(str,"power collapse failed"))fake.collapse_lines++;
 	if(sfr_line(str,length))fake.sfr_lines++;
 	if(strstr(str,"recovered"))fake.recovered++;
 	if(strstr(str,"failed to start"))fake.failed_starts++;
@@ -559,6 +564,7 @@ static void collapse_tests(void){
 	CHECK(core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed,
 		"a collapse that fails is a system error");
 	flush_work(&core->fail_work);
+	CHECK(fake.collapse_lines==1,"its line says the power collapse failed");
 	flush_delayed_work(&core->recover_work);
 	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==1&&fake.loads==2,"and the core recovers");
 	/* Review F r2 R2-2: a system error that lands in the collapse is not overwritten by it. */
@@ -603,6 +609,7 @@ static void timeout_escalation_tests(void){
 	CHECK(core->hfi_ops->sys_image_version(core)==ETIMEDOUT&&core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING,
 		"the third in a row is a system error, and the core recovers");
 	flush_work(&core->fail_work);
+	CHECK(fake.cmd_lines==1,"its line names the command that went unanswered");
 	flush_delayed_work(&core->recover_work);
 	CHECK(core->state==VCODEC_CORE_ON&&fake.recovered==1,"up again");
 	/* Review G2-1: an answer that lands as the call gives up still ends the run. */

@@ -359,6 +359,26 @@ static int gen2_sys_power_collapse(vcodec_core*core){
 	return vcodec_hfi_send(core,buf,((hfi2_header*)buf)->size);
 }
 
+/* A waiter waits for its command's own type (or the property asked for). */
+static const char*gen2_cmd_name(uint32_t waited){
+	switch(waited){
+		case HFI2_CMD_INIT:return "INIT";
+		case HFI2_CMD_POWER_COLLAPSE:return "POWER_COLLAPSE";
+		case HFI2_CMD_OPEN:return "OPEN";
+		case HFI2_CMD_CLOSE:return "CLOSE";
+		case HFI2_CMD_START:return "START";
+		case HFI2_CMD_STOP:return "STOP";
+		case HFI2_CMD_DRAIN:return "DRAIN";
+		case HFI2_CMD_RESUME:return "RESUME";
+		case HFI2_CMD_BUFFER:return "BUFFER";
+		case HFI2_CMD_SUBSCRIBE_MODE:return "SUBSCRIBE_MODE";
+		case HFI2_CMD_SETTINGS_CHANGE:return "SETTINGS_CHANGE";
+		case HFI2_CMD_PAUSE:return "PAUSE";
+		case HFI2_PROP_IMAGE_VERSION:return "IMAGE_VERSION";
+		default:return NULL;
+	}
+}
+
 /* The version string, NULs and control bytes turned into spaces. */
 static void store_version(vcodec_core*core,const hfi2_packet*pkt){
 	size_t n;
@@ -745,6 +765,7 @@ const vcodec_hfi_ops vcodec_hfi_gen2_ops={
 	.sys_init=gen2_sys_init,
 	.sys_image_version=gen2_sys_image_version,
 	.sys_power_collapse=gen2_sys_power_collapse,
+	.cmd_name=gen2_cmd_name,
 	.session_open=gen2_session_open,
 	.session_close=gen2_session_close,
 	.session_start=gen2_session_start,

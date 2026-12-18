@@ -66,6 +66,7 @@ typedef struct vcodec_hfi{
 	int session_fault;			/* a session message was malformed: raised once it is delivered */
 	unsigned timeouts_in_row;		/* commands timed out since one was answered (atomic) */
 	bool streak_off;			/* the collapse command: its timeout is not counted (core.c, core->lock) */
+	uint32_t timed_out;			/* what the last unanswered command waited for; 0 once one is answered (atomic) */
 	mutex send_lock;			/* the command queue and the doorbell */
 	mutex session_lock;			/* sessions, and deliveries to them */
 	spinlock lock;				/* waiters */
@@ -288,6 +289,8 @@ typedef struct vcodec_hfi_ops{
 	int(*parse_msg)(vcodec_core*core,const void*msg,size_t size);
 	/* The text of a copied debug packet, terminated in place; NULL for none. */
 	const char*(*debug_text)(void*pkt,size_t size);
+	/* The command a waiter of this type sent, for the system error line; NULL when unknown. */
+	const char*(*cmd_name)(uint32_t waited);
 }vcodec_hfi_ops;
 
 extern const vcodec_hfi_ops vcodec_hfi_gen1_ops;
@@ -479,6 +482,7 @@ struct vcodec_core{
 	unsigned users;			/* sessions holding the core up (atomic; taken under core->lock) */
 	delayed_work collapse_work;	/* power collapse once none holds it (design §11) */
 	unsigned sys_errors;
+	const char*fail_step;		/* what failed, for the system error line, if no command timed out (atomic) */
 	char fw_version[128];
 	vcodec_fw_caps fw_caps;
 	vcodec_queue queues[VCODEC_QUEUES];

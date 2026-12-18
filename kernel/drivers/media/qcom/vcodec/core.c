@@ -38,6 +38,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<errno.h>
+#include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
@@ -184,12 +185,29 @@ static void sfr_text(vcodec_core*core,char*out,size_t cap){
 	out[n]=0;
 }
 
+#define CAUSE_BYTES 64U
+
+/* What the error came from, once: the step that failed, else the command no answer came for. */
+static void error_cause(vcodec_core*core,int error,char*out,size_t cap){
+	const char*step=__atomic_exchange_n(&core->fail_step,NULL,__ATOMIC_ACQ_REL);
+	uint32_t cmd=__atomic_exchange_n(&core->hfi.timed_out,0,__ATOMIC_ACQ_REL);
+	const char*name;
+	out[0]=0;
+	if(step)snprintf(out,cap," (%s failed)",step);
+	else if(error==ETIMEDOUT&&cmd){
+		name=core->hfi_ops&&core->hfi_ops->cmd_name?core->hfi_ops->cmd_name(cmd):NULL;
+		if(name)snprintf(out,cap," (cmd=%s unanswered)",name);
+		else snprintf(out,cap," (cmd=%#x unanswered)",cmd);
+	}
+}
+
 /* Before the teardown: the SFR goes with the queue memory. */
 static void sys_error_line(vcodec_core*core,int error){
-	char sfr[SFR_LOG_BYTES+1];
+	char sfr[SFR_LOG_BYTES+1],cause[CAUSE_BYTES];
 	if(!core->dev)return;
+	error_cause(core,error,cause,sizeof(cause));
 	sfr_text(core,sfr,sizeof(sfr));
-	dev_warn(core->dev,"firmware system error %d: video codec stopped%s%s",error,sfr[0]?"; SFR: ":"",sfr);
+	dev_warn(core->dev,"firmware system error %d%s: video codec stopped%s%s",error,cause,sfr[0]?"; SFR: ":"",sfr);
 }
 
 /* The transport takes the interrupt once it runs; before, a powered VPU only has it cleared. */
@@ -207,13 +225,18 @@ static bool vcodec_irq(unsigned irq,void*arg){
 static int irq_activate(vcodec_core*core){
 	int r;
 	if(!core->irq_valid||core->irq_active)return 0;
-	if((r=irq_register(core->irq,vcodec_irq,core,"qcom-vcodec")))return r;
+	if((r=irq_register(core->irq,vcodec_irq,core,"qcom-vcodec"))){
+		dev_warn(core->dev,"interrupt %u: %s",core->irq,strerror(r));
+		return r;
+	}
 	if((r=irq_set_type(core->irq,(irq_type)core->irq_flow))){
+		dev_warn(core->dev,"interrupt %u trigger %u: %s",core->irq,core->irq_flow,strerror(r));
 		(void)irq_unregister_handler(core->irq,vcodec_irq,core);
 		return r;
 	}
 	core->irq_active=true;
 	irq_enable(core->irq);
+	dev_debug(core->dev,"interrupt %u registered as qcom-vcodec",core->irq);
 	return 0;
 }
 
@@ -420,7 +443,10 @@ static int bring_up(vcodec_core*core){
 		core->live=true;
 	}
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
-	if(!r)return 0;
+	if(!r){
+		__atomic_store_n(&core->fail_step,NULL,__ATOMIC_RELEASE);
+		return 0;
+	}
 close:
 	/* The VPU may have booted: halt it before its queue memory goes. */
 	irq_quiesce(core);
@@ -483,6 +509,7 @@ static int wake_locked(vcodec_core*core){
 		return 0;
 	}
 	/* It did not come back: a system error (design §11, §8); the caller waits for the recovery. */
+	__atomic_store_n(&core->fail_step,"wake",__ATOMIC_RELEASE);
 	vcodec_hfi_sys_error(core,r==EAGAIN?ETIMEDOUT:r);
 	return EAGAIN;
 }
@@ -542,7 +569,10 @@ static void collapse_work(work_struct*work){
 		r=collapse_locked(core);
 	mutex_unlock(&core->lock);
 	/* A collapse that fails is a system error (design §11, §8). */
-	if(r)vcodec_hfi_sys_error(core,r==EAGAIN?ETIMEDOUT:r);
+	if(r){
+		__atomic_store_n(&core->fail_step,"power collapse",__ATOMIC_RELEASE);
+		vcodec_hfi_sys_error(core,r==EAGAIN?ETIMEDOUT:r);
+	}
 }
 
 /* The start state machine under core->lock: up, woken, or why not. */
@@ -643,7 +673,10 @@ static int irq_get(vcodec_core*core){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if((r=of_irq_get(&core->dev->of,0,&irq,&type)))return r;
+	if((r=of_irq_get(&core->dev->of,0,&irq,&type))){
+		dev_warn(core->dev,"no interrupt: %s",strerror(r));
+		return r;
+	}
 	core->irq=irq;
 	core->irq_flow=(unsigned)type;
 	core->irq_valid=true;

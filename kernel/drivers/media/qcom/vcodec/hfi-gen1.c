@@ -317,6 +317,30 @@ static int gen1_sys_power_collapse(vcodec_core*core){
 	return call(core,0,buf,false);
 }
 
+/* By the message a waiter waits for: the command that asked for it. */
+static const char*gen1_cmd_name(uint32_t waited){
+	switch(waited){
+		case HFI1_MSG_SYS_INIT:return "SYS_INIT";
+		case HFI1_MSG_SYS_PC_PREP:return "SYS_PC_PREP";
+		case HFI1_MSG_SYS_RELEASE_RESOURCE:return "SYS_RELEASE_RESOURCE";
+		case HFI1_MSG_SYS_PROPERTY_INFO:return "SYS_GET_PROPERTY";
+		case HFI1_MSG_SYS_SESSION_INIT:return "SYS_SESSION_INIT";
+		case HFI1_MSG_SYS_SESSION_END:return "SYS_SESSION_END";
+		case HFI1_MSG_SYS_SESSION_ABORT:return "SYS_SESSION_ABORT";
+		case HFI1_MSG_SYS_PING_ACK:return "SYS_PING";
+		case HFI1_MSG_SESSION_LOAD_RESOURCES:return "SESSION_LOAD_RESOURCES";
+		case HFI1_MSG_SESSION_START:return "SESSION_START";
+		case HFI1_MSG_SESSION_STOP:return "SESSION_STOP";
+		case HFI1_MSG_SESSION_EMPTY_BUFFER:return "SESSION_EMPTY_BUFFER";
+		case HFI1_MSG_SESSION_FILL_BUFFER:return "SESSION_FILL_BUFFER";
+		case HFI1_MSG_SESSION_FLUSH:return "SESSION_FLUSH";
+		case HFI1_MSG_SESSION_PROPERTY_INFO:return "SESSION_GET_PROPERTY";
+		case HFI1_MSG_SESSION_RELEASE_BUFFERS:return "SESSION_RELEASE_BUFFERS";
+		case HFI1_MSG_SESSION_RELEASE_RESOURCES:return "SESSION_RELEASE_RESOURCES";
+		default:return NULL;
+	}
+}
+
 /* Errors a session can carry on with (Linux venus event_session_error). */
 static bool benign(uint32_t error){
 	switch(error){
@@ -834,6 +858,7 @@ const vcodec_hfi_ops vcodec_hfi_gen1_ops={
 	.sys_init=gen1_sys_init,
 	.sys_image_version=gen1_sys_image_version,
 	.sys_power_collapse=gen1_sys_power_collapse,
+	.cmd_name=gen1_cmd_name,
 	.session_open=gen1_session_open,
 	.session_close=gen1_session_close,
 	.session_start=gen1_session_start,

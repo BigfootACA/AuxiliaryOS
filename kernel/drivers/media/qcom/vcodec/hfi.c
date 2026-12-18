@@ -147,7 +147,9 @@ void(*vcodec_test_timeout_hook)(vcodec_core*core,vcodec_hfi_wait*w);
 
 /* An answer, even a refusal, ends a run of timeouts; a waiter a system error cancelled is none (review G2-1). */
 static void answered(vcodec_hfi*hfi,const vcodec_hfi_wait*w){
-	if(w->answered)__atomic_store_n(&hfi->timeouts_in_row,0,__ATOMIC_RELAXED);
+	if(!w->answered)return;
+	__atomic_store_n(&hfi->timeouts_in_row,0,__ATOMIC_RELAXED);
+	__atomic_store_n(&hfi->timed_out,0,__ATOMIC_RELAXED);
 }
 
 int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t bytes){
@@ -186,6 +188,8 @@ int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t byt
 	}
 	if(r==ETIMEDOUT){
 		__atomic_add_fetch(&hfi->stats.timeouts,1,__ATOMIC_RELAXED);
+		/* The system error line names it (core.c error_cause). */
+		__atomic_store_n(&hfi->timed_out,w->type,__ATOMIC_RELAXED);
 		/*
 		 * Design §7.2: three commands in a row unanswered, the firmware is
 		 * gone: a system error (§8). Not the collapse command: a collapse
@@ -339,7 +343,10 @@ static void hfi_work(work_struct*work){
 	uint32_t irq=__atomic_exchange_n(&hfi->irq,0,__ATOMIC_ACQ_REL);
 	bool more;
 	__atomic_add_fetch(&hfi->stats.runs,1,__ATOMIC_RELAXED);
-	if(irq&VCODEC_IRQ_WATCHDOG)vcodec_hfi_sys_error(core,ETIMEDOUT);
+	if(irq&VCODEC_IRQ_WATCHDOG){
+		__atomic_store_n(&core->fail_step,"watchdog",__ATOMIC_RELEASE);
+		vcodec_hfi_sys_error(core,ETIMEDOUT);
+	}
 	more=drain(core,VCODEC_QUEUE_MSG);
 	/* The debug queue is read after a system error too: it holds the last words. */
 	more|=drain(core,VCODEC_QUEUE_DBG);
@@ -385,6 +392,7 @@ int vcodec_hfi_init(vcodec_core*core){
 	hfi->error=0;
 	hfi->collapsed=false;
 	hfi->timeouts_in_row=0;
+	hfi->timed_out=0;
 	hfi->irq=0;
 	if(!hfi->timeout_ms)hfi->timeout_ms=VCODEC_HFI_TIMEOUT_MS;
 	INIT_WORK(&hfi->work,hfi_work);
