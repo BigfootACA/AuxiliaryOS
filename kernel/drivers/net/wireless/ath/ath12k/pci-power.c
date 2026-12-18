@@ -28,9 +28,9 @@ static int update_target(struct ath12k_pci*ar,unsigned off,uint32_t clear,uint32
 	return (check&(clear|set))==set?0:ath12k_pci_record_error(ar,off,check,EIO);
 }
 
-static int target_reset(struct ath12k_pci*ar){
-	static const unsigned vectors[]={0x360,0x368,0x394,0x39c};
-	uint32_t value,warm,cause;
+/* Linux ath12k_pci_sw_reset, power-on half: LTSSM, hot reset and interrupt clear. */
+static int target_power_on(struct ath12k_pci*ar){
+	uint32_t value;
 	int r;
 	ar->stage="PCIe LTSSM";
 	for(unsigned i=0;i<5;i++){
@@ -51,6 +51,16 @@ static int target_reset(struct ath12k_pci*ar){
 	ar->stage="target interrupt clear";
 	if((r=write_target(ar,0x1e08228,UINT32_MAX))||
 		(r=update_target(ar,0x1f8031c,BIT(2),0)))return r;
+	return 0;
+}
+
+/* Linux ath12k_pci_sw_reset, common half: MHI vectors, debug registers, SoC
+ * global reset and MHICTRL reset. It leaves the chip in PBL, also from RDDM. */
+static int target_sw_reset(struct ath12k_pci*ar){
+	static const unsigned vectors[]={0x360,0x368,0x394,0x39c};
+	uint32_t value,warm,cause;
+	int r;
+	ar->stage="target vector clear";
 	for(unsigned i=0;i<ARRAY_SIZE(vectors);i++)if((r=write_target(ar,vectors[i],0)))return r;
 	ar->stage="target warm entry clear";
 	if((r=read_mhi(ar,0x1f80504,&warm)))return r;
@@ -73,6 +83,42 @@ static int target_reset(struct ath12k_pci*ar){
 	if(value&BIT(0))return ath12k_pci_record_error(ar,0x3008,value,EIO);
 	ar->stage="MHI controller reset";
 	return ar->mhi.reset(&ar->mhi);
+}
+
+static int target_reset(struct ath12k_pci*ar){
+	int r=target_power_on(ar);
+	return r?:target_sw_reset(ar);
+}
+
+int ath12k_pci_target_state(struct ath12k_pci*ar,uint32_t*ee,uint32_t*status){
+	uint32_t bhi;
+	int r;
+	if((r=read_mhi(ar,0x28,&bhi)))return r;
+	if(!bhi||(bhi&3)||ar->mhi.reg_len<0x34||bhi>ar->mhi.reg_len-0x34)
+		return ath12k_pci_record_error(ar,0x28,bhi,ERANGE);
+	if((r=read_mhi(ar,bhi+0x28,ee)))return r;
+	return read_mhi(ar,0x48,status);
+}
+
+/* Linux ath12k_pci_power_down: the SoC reset half of ath12k_pci_sw_reset and
+ * ath12k_pci_aspm_restore. The chip stays powered and on the link, in PBL. */
+int ath12k_pci_power_down(struct ath12k_pci*ar){
+	uint32_t ee,status;
+	int r;
+	if(!ar||!ar->hw||!ar->mhi.reset)return EINVAL;
+	ar->mmio_error=0;
+	if((r=target_sw_reset(ar)))return r;
+	ar->stage="power down state";
+	if((r=ath12k_pci_target_state(ar,&ee,&status)))return r;
+	dev_debug(ar->mhi.cntrl_dev,"ath12k power down: EE %u status 0x%08x",ee,status);
+	/* Only PBL is what the next driver starts from: AMSS, SBL, WFW, EDL or RDDM is not. */
+	if(ee!=MHI_EE_PBL||(status&4)||((status>>8)&255)==MHI_STATE_SYS_ERR)
+		return ath12k_pci_record_error(ar,0x48,status,EIO);
+	if(ar->aspm_saved&&ar->pdev->pcie_cap){
+		ar->stage="PCIe ASPM restore";
+		if((r=pci_write_config_word(ar->pdev,ar->pdev->pcie_cap+0x10,ar->link_control)))return r;
+	}
+	return 0;
 }
 
 static int enable_msi(struct ath12k_pci*ar){

@@ -32,6 +32,19 @@ before coherent memory is freed.
 Secure memory and MLO requests are rejected until their dependencies exist.
 
 PCI startup requires ath12k_start=1 before endpoint register accesses.
+Shutdown follows pci.c ath12k_pci_shutdown/ath12k_pci_power_down, mhi.c
+ath12k_mhi_stop and pm.c mhi_power_down: graceful MHI stop for a running
+firmware, forced without MHI reset in RDDM or SYS_ERR, then IRQ/MSI release,
+bus master off and ath12k_pci_sw_reset's SoC global and MHICTRL reset, which
+leaves PBL. A never-started chip is left as found, as without INIT_DONE. The
+chip stays powered and linked: the PCIe handoff keeps PERST and supplies.
+It runs from a handoff offline hook, before the device plan is captured, and
+from the reboot notifier; an abandoned handoff restarts a non-crashed device.
+Those entries and .quiesce share one lock. .quiesce keeps the handoff hook
+and reboot notifier attached while it shuts down, and detaches them only
+once the device is down (EBUSY while a handoff holds it offline), so remove
+cannot fail afterwards; an abandoned handoff does not restart a device that
+is being quiesced. Power down succeeds only in PBL.
 Cold PCI power-up follows the CNSS MHI path: enable memory and bus mastering,
 disable ASPM, enable MSI, then prepare and start MHI. The cold path omits the
 legacy GCC/global-reset sequence; this still requires hardware validation.
