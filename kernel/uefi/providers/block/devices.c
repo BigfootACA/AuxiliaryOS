@@ -254,6 +254,7 @@ static int create_block(efi_domain*domain,void**output){
 	if(!state)return ENOMEM;
 	state->domain=domain;
 	mutex_init(&state->devices_lock,"efi-media-devices");
+	mutex_init(&state->worker_start_lock,"efi-media-worker-start");
 	spinlock_init(&state->queue_lock);
 	state->changed=(wait_queue)wait_queue_initiator("efi-media-requests");
 	if(efi_provider_stubs_create(domain,EFI_PROVIDER_BLOCK,EFI_BLOCK_METHOD_COUNT,&state->stubs)!=EFI_SUCCESS){

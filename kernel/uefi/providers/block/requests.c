@@ -99,17 +99,21 @@ static int request_worker(void*data){
 
 efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool asynchronous){
 	task*worker=NULL;
+	int r;
 	completion_init(&request->done,"efi-media-request");
+	if((r=mutex_lock(&state->worker_start_lock))!=0)return efi_block_errno(r);
 	spinlock_lock(&state->queue_lock);
 	bool start=!state->worker_present;
 	if(state->stopping||state->request_count>=EFI_BLOCK_REQUEST_LIMIT){
 		spinlock_unlock(&state->queue_lock);
+		mutex_unlock(&state->worker_start_lock);
 		return state->stopping?EFI_ABORTED:EFI_OUT_OF_RESOURCES;
 	}
 	if(request->token)for(list*l=list_first(state->requests);l;l=list_next(l)){
 		container_val(pending,l,efi_block_request,node);
 		if(pending->token==request->token){
 			spinlock_unlock(&state->queue_lock);
+			mutex_unlock(&state->worker_start_lock);
 			return EFI_INVALID_PARAMETER;
 		}
 	}
@@ -121,11 +125,13 @@ efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool
 		wait_queue_wake_all(&state->changed);
 	}
 	spinlock_unlock(&state->queue_lock);
+	if(!start)mutex_unlock(&state->worker_start_lock);
 	if(start){
 		efi_domain_ref(state->domain);
 		worker=task_create_kernel("efi-media",request_worker,state);
 		if(!worker){
 			efi_domain_unref(state->domain);
+			mutex_unlock(&state->worker_start_lock);
 			return EFI_OUT_OF_RESOURCES;
 		}
 		(void)task_set_oom_score_adj(worker,OOM_SCORE_ADJ_MIN);
@@ -150,8 +156,10 @@ efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool
 		task_free(worker);
 		efi_block_request_put(request);
 		efi_domain_unref(state->domain);
+		mutex_unlock(&state->worker_start_lock);
 		return EFI_OUT_OF_RESOURCES;
 	}
+	if(start)mutex_unlock(&state->worker_start_lock);
 	if(asynchronous)return EFI_SUCCESS;
 	while(wait_for_completion(&request->done))task_yield();
 	return request->status;

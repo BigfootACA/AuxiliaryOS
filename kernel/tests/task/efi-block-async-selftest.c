@@ -383,6 +383,9 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 		efi_block_test_check(!efi_event_check(domain,events[i]),"each completed request signals its own retained event");
 	}
 	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
+	if(held.reads!=before.reads+PRODUCERS)
+		log_error("FIFO physical reads: before=%u after=%u accepted=%u",
+			before.reads,held.reads,PRODUCERS);
 	efi_block_test_check(held.reads==before.reads+PRODUCERS,"every accepted FIFO read reaches the physical driver exactly once");
 	/* A completed burst retains a sleeping consumer, with no request or
 	 * disk pins, instead of creating another task for the next call. */
