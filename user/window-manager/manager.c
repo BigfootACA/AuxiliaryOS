@@ -1335,6 +1335,16 @@ static bool wm_ime_wanted(const wm_state*state){
 	return state->ime_visible&&(state->ime_requested||!state->keyboards);
 }
 
+static bool wm_ime_visible_now(const wm_state*state){
+	if(!wm_ime_wanted(state))return false;
+	/* Hold IME reveal until an open zoom targeting the same window lands. */
+	if(state->transition.active&&!state->transition.closing&&
+		state->transition.target.id==state->ime_target&&
+		state->transition.target.birth==state->ime_target_birth)
+		return false;
+	return true;
+}
+
 static void wm_recompute_layout(wm_state*state){
 	gui_display_info info;
 	gui_watch_display watch_display;
@@ -2009,6 +2019,10 @@ static int wm_show_desktop_target(
 			&state->manager,0,index,0,status.generation,&window
 		)<0)continue;
 		if(!(window.flags&WINDOW_STATE_VISIBLE))continue;
+		if(window.role==WINDOW_ROLE_IME){
+			hide_refs[hide_count++]=(wm_window_ref){window.id,window.birth};
+			continue;
+		}
 		if(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_MANAGER))continue;
 		if(wm_is_frame_window(state,window.id))continue;
 		if(wm_transitions_enabled(state)&&!wm_find_frame(state,window.id)){
@@ -2958,6 +2972,7 @@ static void wm_transition_finish(wm_state*state,bool force){
 		);
 	state->transition=(struct wm_window_transition){0};
 	state->scene_dirty=true;
+	if(!tr.closing)wm_bus_ime_update(state);
 	if(!tr.closing&&state->mobile_layout){
 		gui_window_manager_window window;
 		bool ime_pending=!state->ime_visible&&!state->keyboards&&
@@ -4913,7 +4928,7 @@ static void wm_bus_ime_status(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"id",state->ime_target);
 	wm_bus_int(writer,"birth",(int64_t)state->ime_target_birth);
-	wm_bus_bool(writer,"visible",wm_ime_wanted(state));
+	wm_bus_bool(writer,"visible",wm_ime_visible_now(state));
 	wm_bus_bool(writer,"touch",state->touch_typing||state->ime_requested);
 	wm_bus_bool(writer,"field",state->ime_visible);
 	wm_bus_bool(writer,"keyboard",state->keyboards!=0);
@@ -4932,7 +4947,7 @@ void wm_bus_ime_update(wm_state*state){
 	ipcbus_writer writer;
 	bool visible,touch,field,keyboard;
 	if(!state||state->ime_property<0)return;
-	visible=wm_ime_wanted(state);
+	visible=wm_ime_visible_now(state);
 	touch=state->touch_typing||state->ime_requested;
 	field=state->ime_visible;
 	keyboard=state->keyboards!=0;
@@ -6280,7 +6295,7 @@ static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*me
 	ipcbus_write_map_begin(&writer);
 	wm_bus_int(&writer,"id",state->ime_target);
 	wm_bus_int(&writer,"birth",(int64_t)state->ime_target_birth);
-	wm_bus_bool(&writer,"visible",wm_ime_wanted(state));
+	wm_bus_bool(&writer,"visible",wm_ime_visible_now(state));
 	wm_bus_bool(&writer,"touch",state->touch_typing||state->ime_requested);
 	wm_bus_bool(&writer,"field",state->ime_visible);
 	wm_bus_bool(&writer,"keyboard",state->keyboards!=0);
@@ -7062,7 +7077,7 @@ int wm_bus_open(wm_state*state){
 		if(state->ime_property<0||wm_bus_session_only(state->ime_property)<0)return -1;
 		state->ime_shown_target=state->ime_target;
 		state->ime_shown_birth=state->ime_target_birth;
-		state->ime_shown_visible=wm_ime_wanted(state);
+		state->ime_shown_visible=wm_ime_visible_now(state);
 		state->ime_shown_touch=state->touch_typing||state->ime_requested;
 		state->ime_shown_field=state->ime_visible;
 		state->ime_shown_keyboard=state->keyboards!=0;
