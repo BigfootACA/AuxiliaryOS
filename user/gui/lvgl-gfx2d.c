@@ -27,6 +27,7 @@
 #define LAYER_CACHE_COUNT 512U
 #define LAYER_CACHE_BYTES (64U*1024U*1024U)
 #define TINT_CACHE_SLOTS 4U
+#define DIRTY_RECT_MAX 16U
 
 typedef struct aux_gfx_tint{
 	gui_gfx_bo bo;
@@ -81,7 +82,8 @@ typedef struct aux_gfx_target{
 	gui_gfx_bo dest[2],atlas,solid_mask;
 	unsigned back;
 	bool double_buffered,swap_disabled,swapped_once,prev_dirty_valid,cur_dirty_valid;
-	lv_area_t prev_dirty,cur_dirty;
+	lv_area_t prev_dirty[DIRTY_RECT_MAX],cur_dirty[DIRTY_RECT_MAX];
+	unsigned prev_dirty_count,cur_dirty_count;
 	uint8_t*atlas_shadow;
 	aux_gfx_layer*layers;
 	aux_gfx_layer*layer_buckets[LAYER_BUCKETS];
@@ -191,7 +193,83 @@ fail:
 	return -1;
 }
 
+static void cull_occluded(gui_gfx2d_list*list){
+	if(!list||list->count<2U||list->count>1024U)return;
+	struct gfx2d_cmd*ops=list->ops;
+	size_t count=list->count;
+	bool dropped=false;
+	for(size_t j=1U;j<count;j++){
+		const struct gfx2d_cmd*occ=&ops[j];
+		if(!occ->to.w||!occ->to.h||occ->flags)continue;
+		if(occ->op!=GFX2D_FILL&&occ->op!=GFX2D_COPY)continue;
+		if(occ->op==GFX2D_COPY&&occ->src==occ->dst)continue;
+		if((uint64_t)occ->to.w*occ->to.h<16384U)continue;
+		uint32_t d=occ->dst;
+		uint32_t rx1=occ->to.x,ry1=occ->to.y;
+		uint32_t rx2=rx1+occ->to.w,ry2=ry1+occ->to.h;
+		for(size_t i=j;i-- >0;){
+			struct gfx2d_cmd*prev=&ops[i];
+			if(!prev->to.w)continue;
+			if(prev->src==d||(prev->dst==d&&prev->op==GFX2D_SHADOW))break;
+			if(prev->dst!=d)continue;
+			uint32_t px1=prev->to.x,py1=prev->to.y;
+			uint32_t px2=px1+prev->to.w,py2=py1+prev->to.h;
+			if(px1>=rx1&&py1>=ry1&&px2<=rx2&&py2<=ry2){
+				prev->to.w=0;
+				dropped=true;
+				continue;
+			}
+			if(prev->flags||(prev->op!=GFX2D_FILL&&prev->op!=GFX2D_COPY))continue;
+			uint32_t ox1=px1>rx1?px1:rx1,oy1=py1>ry1?py1:ry1;
+			uint32_t ox2=px2<rx2?px2:rx2,oy2=py2<ry2?py2:ry2;
+			if(ox2<=ox1||oy2<=oy1)continue;
+			uint64_t area=(uint64_t)prev->to.w*prev->to.h;
+			uint64_t ov=(uint64_t)(ox2-ox1)*(oy2-oy1);
+			bool split=(prev->op==GFX2D_FILL&&area>=65536U&&ov*5U>=area*2U)||
+				(prev->op==GFX2D_COPY&&area>=262144U&&ov*2U>=area);
+			if(!split)continue;
+			struct gfx2d_rect strips[4];
+			unsigned nstrips=0;
+			if(py1<oy1)strips[nstrips++]=(struct gfx2d_rect){px1,py1,px2-px1,oy1-py1};
+			if(py2>oy2)strips[nstrips++]=(struct gfx2d_rect){px1,oy2,px2-px1,py2-oy2};
+			if(px1<ox1)strips[nstrips++]=(struct gfx2d_rect){px1,oy1,ox1-px1,oy2-oy1};
+			if(px2>ox2)strips[nstrips++]=(struct gfx2d_rect){ox2,oy1,px2-ox2,oy2-oy1};
+			if(!nstrips){
+				prev->to.w=0;
+				dropped=true;
+				continue;
+			}
+			if(nstrips>1U&&count+(nstrips-1U)>list->capacity)continue;
+			struct gfx2d_cmd base=*prev;
+			if(nstrips>1U){
+				size_t extra=nstrips-1U;
+				memmove(&ops[i+1U+extra],&ops[i+1U],(count-i-1U)*sizeof(*ops));
+				count+=extra;
+				j+=extra;
+				list->count=count;
+			}
+			for(unsigned s=0;s<nstrips;s++){
+				struct gfx2d_cmd piece=base;
+				piece.to=strips[s];
+				if(piece.op==GFX2D_COPY){
+					piece.from.x=base.from.x+(strips[s].x-base.to.x);
+					piece.from.y=base.from.y+(strips[s].y-base.to.y);
+					piece.from.w=strips[s].w;
+					piece.from.h=strips[s].h;
+				}
+				ops[i+s]=piece;
+			}
+		}
+	}
+	if(!dropped)return;
+	size_t out=0;
+	for(size_t i=0;i<count;i++)if(ops[i].to.w)ops[out++]=ops[i];
+	list->count=out;
+}
+
 static int flush_target(aux_gfx_target*t){
+	if(!t->pending.count)return 0;
+	cull_occluded(&t->pending);
 	if(!t->pending.count)return 0;
 	uint64_t cpu=t->stats.cpu_tasks;
 	int r=submit(t,&t->pending,t->pending_tasks);
@@ -345,13 +423,19 @@ static int32_t evaluate(lv_draw_unit_t*base,lv_draw_task_t*task){
 	return 0;
 }
 
+static unsigned bo_stride(unsigned w,unsigned format){
+	if(format==FORMAT_BGR565)return (w*2U+3U)&~3U;
+	/* Align 32bpp GPU BOs to 128 bytes so hardware 2D blitters accept them. */
+	if(format==FORMAT_BGRA8888&&w>=32U)return (w*4U+127U)&~127U;
+	return 0U;
+}
+
 static int bo_get(aux_gfx_target*t,gui_gfx_bo*bo,unsigned w,unsigned h,unsigned format){
 	if(bo->id&&(bo->width!=w||bo->height!=h||bo->format!=format)){
 		if(flush_target(t)<0)return -1;
 		if(gui_gfx2d_bo_release(t->client,bo)<0)return -1;
 	}
-	unsigned stride=format==FORMAT_BGR565?(w*2+3)&~3U:0;
-	return bo->id?0:gui_gfx2d_bo_create(t->client,w,h,stride,format,bo);
+	return bo->id?0:gui_gfx2d_bo_create(t->client,w,h,bo_stride(w,format),format,bo);
 }
 
 static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w,unsigned h){
@@ -442,6 +526,8 @@ static void dest_release(aux_gfx_target*t){
 	t->swapped_once=false;
 	t->prev_dirty_valid=false;
 	t->cur_dirty_valid=false;
+	t->prev_dirty_count=0;
+	t->cur_dirty_count=0;
 }
 
 static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
@@ -479,14 +565,16 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 			entry->next=t->layers,t->layers=entry;
 			t->layer_misses++;
 		}
-		if(!entry->bo.id&&gui_gfx2d_bo_create(t->client,w,h,0,FORMAT_BGRA8888,&entry->bo)<0)return NULL;
+		if(!entry->bo.id&&gui_gfx2d_bo_create(t->client,w,h,
+			bo_stride(w,FORMAT_BGRA8888),FORMAT_BGRA8888,&entry->bo)<0)return NULL;
 		layer_bind(t,entry,layer);
 		entry->upload=true;
 	}
 	if(entry->bo.width!=w||entry->bo.height!=h){
 		if(flush_target(t)<0)return NULL;
 		if(gui_gfx2d_bo_release(t->client,&entry->bo)<0||
-			gui_gfx2d_bo_create(t->client,w,h,0,FORMAT_BGRA8888,&entry->bo)<0)return NULL;
+			gui_gfx2d_bo_create(t->client,w,h,
+				bo_stride(w,FORMAT_BGRA8888),FORMAT_BGRA8888,&entry->bo)<0)return NULL;
 		entry->upload=true;
 	}
 	if(entry->bo.shm.fd>=0){close(entry->bo.shm.fd);entry->bo.shm.fd=-1;}
@@ -780,10 +868,15 @@ static int atlas_reset(aux_gfx_unit*u){
 static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_image_dsc_t*img,
 	const gui_gfx_bo*source,aux_gfx_image*entry,const lv_area_t*origin,const lv_area_t*coverage){
 	if(!d->rotation&&d->scale_x==LV_SCALE_NONE&&d->scale_y==LV_SCALE_NONE&&
-		!d->recolor_opa&&d->opa==LV_OPA_COVER&&
-		source->format==u->dest->format&&
-		(img->header.cf==LV_COLOR_FORMAT_XRGB8888||img->header.cf==LV_COLOR_FORMAT_RGB565)){
-		struct gfx2d_cmd c={.op=GFX2D_COPY};
+		!d->recolor_opa&&source->format==u->dest->format&&
+		!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED)&&
+		(img->header.cf==LV_COLOR_FORMAT_ARGB8888||
+		 img->header.cf==LV_COLOR_FORMAT_XRGB8888||
+		 img->header.cf==LV_COLOR_FORMAT_RGB565)){
+		bool opaque_src=img->header.cf==LV_COLOR_FORMAT_XRGB8888||
+			img->header.cf==LV_COLOR_FORMAT_RGB565;
+		bool fast_copy=opaque_src&&d->opa==LV_OPA_COVER;
+		struct gfx2d_cmd c={.op=fast_copy?GFX2D_COPY:GFX2D_BLEND};
 		if(!command(u,&c,coverage))return 0;
 		int32_t sx=(int32_t)c.to.x+u->layer->buf_area.x1-origin->x1;
 		int32_t sy=(int32_t)c.to.y+u->layer->buf_area.y1-origin->y1;
@@ -792,8 +885,8 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 			(uint64_t)sy+c.to.h<=img->header.h){
 			c.src=source->id;
 			c.from=(struct gfx2d_rect){(uint32_t)sx,(uint32_t)sy,c.to.w,c.to.h};
-			c.flags=0;
-			c.alpha=0;
+			c.flags=fast_copy?0U:(opaque_src?GFX2D_SRC_OPAQUE:0U);
+			c.alpha=fast_copy?0U:d->opa;
 			memset(&c.paint,0,sizeof(c.paint));
 			return record(u,&c);
 		}
@@ -1414,9 +1507,10 @@ static void generation_done(lv_event_t*event){
 static void render_begin(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
 	lv_display_t*display=t->display;
-	lv_area_t bounds={0};
-	unsigned last=0;
-	bool found=false;
+	lv_area_t bounds={0},rects[DIRTY_RECT_MAX];
+	unsigned last=0,rcount=0;
+	uint64_t sum_area=0;
+	bool found=false,overflow=false;
 	if(t->profile)t->callbacks++;
 	if(t->automatic&&t->enabled){
 		if(!t->available){
@@ -1432,13 +1526,25 @@ static void render_begin(lv_event_t*event){
 		t->client->info.format!=WINDOW_FORMAT_BGRA8888||
 		lv_obj_has_flag(lv_display_get_layer_sys(display),LV_OBJ_FLAG_HIDDEN))return;
 	for(unsigned i=0;i<display->inv_p;i++)if(!display->inv_area_joined[i]){
-		if(!found)bounds=display->inv_areas[i];
-		else lv_area_join(&bounds,&bounds,&display->inv_areas[i]);
+		const lv_area_t*a=&display->inv_areas[i];
+		if(!found)bounds=*a;
+		else lv_area_join(&bounds,&bounds,a);
+		if(rcount<DIRTY_RECT_MAX)rects[rcount++]=*a;
+		else overflow=true;
+		int32_t aw=lv_area_get_width(a),ah=lv_area_get_height(a);
+		if(aw>0&&ah>0)sum_area+=(uint64_t)aw*(uint64_t)ah;
 		found=true,last=i;
 	}
 	if(!found)return;
-	for(unsigned i=0;i<display->inv_p;i++)display->inv_area_joined[i]=1;
-	display->inv_areas[last]=bounds,display->inv_area_joined[last]=0;
+	uint64_t bounds_area=(uint64_t)LV_MAX(0,lv_area_get_width(&bounds))*
+		(uint64_t)LV_MAX(0,lv_area_get_height(&bounds));
+	bool keep_separate=!overflow&&rcount>1U&&bounds_area>sum_area*2U;
+	if(!keep_separate){
+		for(unsigned i=0;i<display->inv_p;i++)display->inv_area_joined[i]=1;
+		display->inv_areas[last]=bounds,display->inv_area_joined[last]=0;
+		rects[0]=bounds;
+		rcount=1U;
+	}
 	gui_window_client*c=t->client;
 	if(c->mapping&&display->buf_act&&!t->swap_disabled&&
 		!(c->eink_output&&c->eink_output->enabled)&&
@@ -1467,31 +1573,64 @@ static void render_begin(lv_event_t*event){
 				t->double_buffered=true;
 				display->buf_act->data=pixels;
 				display->buf_act->unaligned_data=pixels;
-				if(t->prev_dirty_valid){
+				if(t->prev_dirty_valid&&t->prev_dirty_count){
 					int32_t w=(int32_t)c->mapped_info.width;
 					int32_t h=(int32_t)c->mapped_info.height;
-					int32_t px1=LV_CLAMP(0,t->prev_dirty.x1,w-1);
-					int32_t py1=LV_CLAMP(0,t->prev_dirty.y1,h-1);
-					int32_t px2=LV_CLAMP(0,t->prev_dirty.x2,w-1);
-					int32_t py2=LV_CLAMP(0,t->prev_dirty.y2,h-1);
-					int32_t bx1=LV_CLAMP(0,bounds.x1,w-1);
-					int32_t by1=LV_CLAMP(0,bounds.y1,h-1);
-					int32_t bx2=LV_CLAMP(0,bounds.x2,w-1);
-					int32_t by2=LV_CLAMP(0,bounds.y2,h-1);
-					if(px2>=px1&&py2>=py1){
+					for(unsigned p=0;p<t->prev_dirty_count;p++){
+						int32_t px1=LV_CLAMP(0,t->prev_dirty[p].x1,w-1);
+						int32_t py1=LV_CLAMP(0,t->prev_dirty[p].y1,h-1);
+						int32_t px2=LV_CLAMP(0,t->prev_dirty[p].x2,w-1);
+						int32_t py2=LV_CLAMP(0,t->prev_dirty[p].y2,h-1);
+						if(px2<px1||py2<py1)continue;
+						bool covered=false;
+						int best=-1;
+						uint64_t best_ov=0;
+						for(unsigned k=0;k<rcount;k++){
+							int32_t cx1=LV_CLAMP(0,rects[k].x1,w-1);
+							int32_t cy1=LV_CLAMP(0,rects[k].y1,h-1);
+							int32_t cx2=LV_CLAMP(0,rects[k].x2,w-1);
+							int32_t cy2=LV_CLAMP(0,rects[k].y2,h-1);
+							if(cx1<=px1&&cy1<=py1&&cx2>=px2&&cy2>=py2){
+								covered=true;
+								break;
+							}
+							int32_t ox1=LV_MAX(px1,cx1),oy1=LV_MAX(py1,cy1);
+							int32_t ox2=LV_MIN(px2,cx2),oy2=LV_MIN(py2,cy2);
+							if(ox2>=ox1&&oy2>=oy1){
+								uint64_t ov=(uint64_t)(ox2-ox1+1)*(uint64_t)(oy2-oy1+1);
+								if(ov>best_ov)best_ov=ov,best=(int)k;
+							}
+						}
+						if(covered)continue;
 						lv_area_t strips[4];
 						unsigned nstrips=0;
-						if(bx2<px1||bx1>px2||by2<py1||by1>py2){
+						if(best<0){
 							strips[nstrips++]=(lv_area_t){px1,py1,px2,py2};
 						}else{
-							int32_t my1=LV_MAX(py1,by1);
-							int32_t my2=LV_MIN(py2,by2);
+							int32_t bx1=LV_CLAMP(0,rects[best].x1,w-1);
+							int32_t by1=LV_CLAMP(0,rects[best].y1,h-1);
+							int32_t bx2=LV_CLAMP(0,rects[best].x2,w-1);
+							int32_t by2=LV_CLAMP(0,rects[best].y2,h-1);
+							int32_t my1=LV_MAX(py1,by1),my2=LV_MIN(py2,by2);
 							if(py1<by1)strips[nstrips++]=(lv_area_t){px1,py1,px2,by1-1};
 							if(py2>by2)strips[nstrips++]=(lv_area_t){px1,by2+1,px2,py2};
 							if(px1<bx1&&my2>=my1)strips[nstrips++]=(lv_area_t){px1,my1,bx1-1,my2};
 							if(px2>bx2&&my2>=my1)strips[nstrips++]=(lv_area_t){bx2+1,my1,px2,my2};
 						}
 						for(unsigned s=0;s<nstrips;s++){
+							bool strip_covered=false;
+							for(unsigned k=0;k<rcount;k++){
+								int32_t cx1=LV_CLAMP(0,rects[k].x1,w-1);
+								int32_t cy1=LV_CLAMP(0,rects[k].y1,h-1);
+								int32_t cx2=LV_CLAMP(0,rects[k].x2,w-1);
+								int32_t cy2=LV_CLAMP(0,rects[k].y2,h-1);
+								if(cx1<=strips[s].x1&&cy1<=strips[s].y1&&
+									cx2>=strips[s].x2&&cy2>=strips[s].y2){
+									strip_covered=true;
+									break;
+								}
+							}
+							if(strip_covered)continue;
 							uint32_t sx=(uint32_t)strips[s].x1;
 							uint32_t sy=(uint32_t)strips[s].y1;
 							uint32_t sw=(uint32_t)(strips[s].x2-strips[s].x1+1);
@@ -1510,7 +1649,8 @@ static void render_begin(lv_event_t*event){
 			}
 		}
 	}
-	t->cur_dirty=bounds;
+	memcpy(t->cur_dirty,rects,rcount*sizeof(*rects));
+	t->cur_dirty_count=rcount;
 	t->cur_dirty_valid=true;
 	if(!t->generating)lv_draw_dispatch_suspend(display);
 	t->generating=true;
@@ -1658,15 +1798,19 @@ void aux_lv_gfx2d_swap_bo(void*display,bool ok){
 		if(!t->double_buffered)return;
 		if(ok){
 			if(!t->swapped_once){
-				t->prev_dirty=(lv_area_t){0,0,
+				t->prev_dirty[0]=(lv_area_t){0,0,
 					(int32_t)t->client->mapped_info.width-1,
 					(int32_t)t->client->mapped_info.height-1};
+				t->prev_dirty_count=1U;
 				t->swapped_once=true;
 			}else{
-				t->prev_dirty=t->cur_dirty;
+				memcpy(t->prev_dirty,t->cur_dirty,
+					t->cur_dirty_count*sizeof(*t->cur_dirty));
+				t->prev_dirty_count=t->cur_dirty_count;
 			}
 			t->prev_dirty_valid=true;
 			t->cur_dirty_valid=false;
+			t->cur_dirty_count=0;
 			t->back^=1U;
 			void*pixels=dest_cpu(t,t->back);
 			if(pixels&&t->display->buf_act){
@@ -1679,12 +1823,64 @@ void aux_lv_gfx2d_swap_bo(void*display,bool ok){
 			t->back=0U;
 			t->prev_dirty_valid=false;
 			t->cur_dirty_valid=false;
+			t->prev_dirty_count=0;
+			t->cur_dirty_count=0;
 			void*pixels=gui_window_client_pixels(t->client);
 			if(pixels&&t->display->buf_act){
 				t->display->buf_act->data=pixels;
 				t->display->buf_act->unaligned_data=pixels;
 			}
 		}
+		return;
+	}
+}
+
+void aux_lv_gfx2d_prewarm_tint(void*display,const void*data,uint32_t recolor,uint8_t opa){
+	if(!unit||!data||!opa)return;
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if((t->automatic&&!t->available)||flush_target(t)<0)return;
+		aux_gfx_image*entry=NULL;
+		for(unsigned i=0;i<CACHE_SIZE;i++)
+			if(t->images[i].valid&&t->images[i].bo.id&&t->images[i].key==data){
+				entry=&t->images[i];
+				break;
+			}
+		if(!entry||entry->bo.width>4096U||entry->bo.height>4096U)return;
+		aux_gfx_tint*lru=&entry->tints[0];
+		for(unsigned i=0;i<TINT_CACHE_SLOTS;i++){
+			aux_gfx_tint*cand=&entry->tints[i];
+			if(cand->valid&&cand->bo.id&&
+				cand->recolor==recolor&&cand->recolor_opa==opa)return;
+			if(!cand->valid||!cand->bo.id){
+				if(lru->valid&&lru->bo.id)lru=cand;
+			}else if(lru->valid&&lru->bo.id&&cand->used<lru->used){
+				lru=cand;
+			}
+		}
+		if(bo_get(t,&lru->bo,entry->bo.width,entry->bo.height,FORMAT_BGRA8888)<0)return;
+		gui_gfx2d_list list={0};
+		struct gfx2d_cmd pre={
+			.op=GFX2D_AFFINE,
+			.src=entry->bo.id,
+			.dst=lru->bo.id,
+			.from={0,0,entry->bo.width,entry->bo.height},
+			.to={0,0,entry->bo.width,entry->bo.height},
+			.alpha=255,
+		};
+		pre.paint.recolor=recolor;
+		pre.paint.recolor_alpha=opa;
+		pre.paint.matrix[0]=FP;
+		pre.paint.matrix[4]=FP;
+		uint64_t seq=0;
+		if(gui_gfx2d_record(&list,&pre)==0&&
+			gui_gfx2d_submit(t->client,&list,NULL,0,&seq)==0&&
+			gui_gfx2d_wait(t->client,seq,5000)==0){
+			lru->recolor=recolor;
+			lru->recolor_opa=opa;
+			lru->used=++entry->tint_clock;
+			lru->valid=true;
+		}
+		gui_gfx2d_fini(&list);
 		return;
 	}
 }

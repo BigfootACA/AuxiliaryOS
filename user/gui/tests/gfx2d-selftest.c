@@ -218,7 +218,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			if(op->op==GFX2D_FILL||op->op==GFX2D_ROUND_RECT)
 				for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
 					memcpy(destination+(op->to.y+y)*stride+(op->to.x+x)*4,&op->argb,4);
-			if(op->op==GFX2D_COPY){
+			if(op->op==GFX2D_COPY||op->op==GFX2D_BLEND){
 				if(op->src>=96||!state->buffers[op->src].data){errno=EINVAL;return -1;}
 				if(op->from.w!=op->to.w||op->from.h!=op->to.h){errno=EINVAL;return -1;}
 				if(state->images<96)memcpy(&state->image_values[state->images],

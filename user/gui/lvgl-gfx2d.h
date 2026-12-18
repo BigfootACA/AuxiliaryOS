@@ -22,4 +22,5 @@ extern void aux_lv_gfx2d_swap_bo(void*display,bool ok);
 extern bool aux_lv_gfx2d_active(void*display);
 extern void aux_lv_gfx2d_release_image(void*display,const void*data);
 extern void aux_lv_gfx2d_set_enabled(void*display,bool enabled);
+extern void aux_lv_gfx2d_prewarm_tint(void*display,const void*data,uint32_t recolor,uint8_t opa);
 #endif

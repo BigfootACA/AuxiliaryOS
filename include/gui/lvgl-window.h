@@ -134,6 +134,7 @@ extern void aux_lv_window_consume_input(aux_lv_window *window);
 /* The same destroyed result as aux_lv_window_poll() is returned here. */
 extern int aux_lv_window_dispatch_transients(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
+extern int aux_lv_window_schedule_frame(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
 /* Ambient owner present: ordinary application frame authority stays revoked. */
 extern int aux_lv_window_present_ambient(aux_lv_window*window);

@@ -2895,6 +2895,22 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	return r;
 }
 
+int aux_lv_window_schedule_frame(aux_lv_window*window){
+	if(!window||!window->alive){
+		errno=EINVAL;
+		return -1;
+	}
+	if(aux_lv_request_frame(window,0)<0)return -1;
+	if(!window->client.frame_pending&&window->display){
+		lv_timer_t*refr=lv_display_get_refr_timer(window->display);
+		if(refr){
+			lv_timer_reset(refr);
+			lv_timer_resume(refr);
+		}
+	}
+	return 0;
+}
+
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
