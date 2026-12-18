@@ -200,6 +200,25 @@ static unsigned next_rx_ring(unsigned ring){
 	return ring+1;
 }
 
+static uint32_t init_word(const uint8_t*command,size_t length,size_t offset){
+	uint32_t value=0;
+	if(offset+4<=length)memcpy(&value,command+offset,4);
+	return le32toh(value);
+}
+
+/* The whole WMI INIT as sent, eight words per line, plus the inputs that choose its flags. */
+static void dump_init(device*dev,const struct ath12k_wmi_caps*caps,const uint8_t*command,size_t length){
+	dev_dbg(dev,"ath12k WMI INIT inputs: rf_chains %u target_flags %#x service 281 %u 365 %u 421 %u",
+		caps->service.rf_chains,caps->target_flags,ath12k_wmi_service_supported(caps,281),
+		ath12k_wmi_service_supported(caps,365),ath12k_wmi_service_supported(caps,421));
+	for(size_t i=0;i<length;i+=32)
+		dev_dbg(dev,"ath12k WMI INIT +%03zx: %08x %08x %08x %08x %08x %08x %08x %08x",i,
+			init_word(command,length,i),init_word(command,length,i+4),
+			init_word(command,length,i+8),init_word(command,length,i+12),
+			init_word(command,length,i+16),init_word(command,length,i+20),
+			init_word(command,length,i+24),init_word(command,length,i+28));
+}
+
 static int step(struct ath12k_transport*t,uint64_t now){
 	struct ath12k_qmi*qmi=&t->ar->qmi;
 	int r;
@@ -291,6 +310,7 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			if((r=ath12k_wmi_init_command(t->dp->config,&t->wmi,
 				command,sizeof(command),&length)))return r;
 			t->wmi.ready=false;
+			dump_init(qmi->dev,&t->wmi,command,length);
 			if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command,length)))return r;
 			t->state=ATH12K_TRANSPORT_INIT;
 			dev_debug(qmi->dev,"ath12k datapath resources prepared; WMI INIT sent");
