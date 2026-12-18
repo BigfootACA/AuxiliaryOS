@@ -69,6 +69,8 @@ struct loop_device_config{
 };
 extern int loop_backing_info(const char*name,struct loop_backing_info*out);
 extern int loop_detach(const char*name);
+extern int loop_configure(const struct loop_device_config*config,
+	char*name,size_t name_size);
 extern int loop_configure_slot(unsigned index,const struct loop_device_config*config,
 	char*name,size_t name_size);
 extern void loop_set_detach_test_hook(void(*hook)(gendisk*disk,void*private),void*private);
@@ -5767,6 +5769,63 @@ static int loop_object_create_loop(file*backing,char*out_path,size_t out_size,
 	return 0;
 }
 
+static void loop_private_guard_detach_test(file*backing){
+	char parent_path[64]={0},parent_device[64]={0};
+	char child_name[FILE_NAME_MAX]={0},child_path[64]={0};
+	int64_t parent_instance=0;
+	file*parent_file=NULL;
+	struct loop_device_config config={0};
+	int r;
+	if(!backing)return;
+	r=loop_object_create_loop(backing,parent_path,sizeof(parent_path),
+		&parent_instance);
+	check(!r,"create a loop-backed source for the private guard release test");
+	if(r)goto out;
+	if(snprintf(parent_device,sizeof(parent_device),"/dev/%s",
+		parent_path+strlen(loop_object_root)+1)>=(int)sizeof(parent_device)){
+		check(false,"name the loop-backed private source");
+		goto out;
+	}
+	r=file_open(NULL,&parent_file,parent_device,FILE_READ);
+	check(!r&&parent_file,"open the loop-backed private source");
+	if(r)goto out;
+	config.backing=parent_file;
+	config.private_copy=true;
+	r=loop_configure(&config,child_name,sizeof(child_name));
+	check(!r&&child_name[0],
+		"loop_configure without a slot configures a private copy");
+	if(r)goto out;
+	if(snprintf(child_path,sizeof(child_path),"%s/%s",loop_object_root,
+		child_name)>=(int)sizeof(child_path)){
+		check(false,"name the direct-configured private loop");
+		goto out;
+	}
+	check(loop_object_configured(child_path),
+		"direct loop_configure publishes its private loop leaf");
+	/* The child guard now owns the only reference to the parent loop file. */
+	file_unref(parent_file),parent_file=NULL;
+	r=loop_detach(child_name);
+	check(!r,"detach releases the final private guard outside loop_lock");
+	if(!r){
+		r=loop_detach(parent_path+strlen(loop_object_root)+1);
+		check(!r,"final guard unref closes the loop-backed source file");
+	}
+	check(!loop_object_configured(parent_path),
+		"the loop-backed source detaches after its final guard unref");
+out:
+	if(parent_file)file_unref(parent_file);
+	if(child_name[0]){
+		for(unsigned retry=0;retry<500;retry++){
+			r=loop_detach(child_name);
+			if(!r||r==ENODEV)break;
+			if(r!=EBUSY)break;
+			task_msleep(1);
+		}
+	}
+	if(parent_path[0]&&loop_object_configured(parent_path))
+		(void)loop_object_detach_retry(parent_path,parent_instance);
+}
+
 typedef struct loop_aux_io{
 	char path[FILE_PATH_MAX];
 	int64_t index;
@@ -8396,6 +8455,7 @@ static void ipcbus_loop_object_tests(void){
 	loop_hook_atomic_test(backing);
 	if(!loop_remove_open_failed)loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
+	loop_private_guard_detach_test(backing);
 
 	if(unaligned_source){
 		files[0]=unaligned_source;
