@@ -212,8 +212,8 @@ static int build(const gfx2d_op*op,void*src,void*dst,adreno_2d_op*out){
 	command.dst=(adreno_2d_surface){.iova=destination->iova,.size=op->dst->size,
 		.width=op->dst->width,.height=op->dst->height,.stride=op->dst->stride};
 	bool bgra=command.opcode==ADRENO_2D_FILL&&op->dst->format==FORMAT_BGRA8888;
-	bool raw=command.opcode==ADRENO_2D_COPY&&op->src&&
-		op->src->format==op->dst->format&&
+	bool raw=(command.opcode==ADRENO_2D_COPY||command.opcode==ADRENO_2D_SCALE)&&
+		op->src&&op->src->format==op->dst->format&&
 		(op->dst->format==FORMAT_RGBA8888||op->dst->format==FORMAT_BGRA8888);
 	if(bgra||raw)command.dst.format=ADRENO_2D_RGBA8888;
 	else if((error=format(op->dst->format,&command.dst.format)))return error;
@@ -420,11 +420,11 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		uint32_t words[ADRENO_PAINT_WORDS+4U];
 		unsigned emitted=0,width,height,n=mask_run(ops+i,count-i,&width,&height);
 		size_t size=command_size(ops[i].op);
-		/* Route very large copies (>= 1M px, e.g. full-screen wallpaper) to 2D blitter; keep fills/smaller copies in compute waves. */
+		/* Route large fills (>= 128K px) and copies (>= 256K px) to the 2D blitter; keep smaller ops in compute waves. */
+		uint64_t op_pixels=(uint64_t)ops[i].op->cmd.to.w*ops[i].op->cmd.to.h;
 		bool use_compute=prefer_compute&&
-			(ops[i].op->cmd.op==GFX2D_FILL||
-			 (ops[i].op->cmd.op==GFX2D_COPY&&
-			  (uint64_t)ops[i].op->cmd.to.w*ops[i].op->cmd.to.h<1048576U))&&
+			((ops[i].op->cmd.op==GFX2D_FILL&&op_pixels<131072U)||
+			 (ops[i].op->cmd.op==GFX2D_COPY&&op_pixels<262144U))&&
 			!adreno_paint_check(ops[i].op);
 		error=use_compute?ENOTSUP:build(ops[i].op,ops[i].src,ops[i].dst,&command);
 		if(!error){
