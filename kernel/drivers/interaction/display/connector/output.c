@@ -1636,6 +1636,28 @@ static int display_pipeline_handoff_commit(device*dev,void*prepared){
 	return handoff->crtc->ops->handoff->commit(handoff->crtc,handoff->prepared);
 }
 
+static int display_pipeline_handoff_reservation(device*dev,mm_pinned_region*memory,bool reserve){
+	display_output*output=dev?dev->data:NULL;
+	const display_crtc_handoff_ops*ops=pipeline_handoff_ops(output);
+	int(*method)(display_crtc*,mm_pinned_region*);
+	int r;
+	if(!ops)return 0;
+	method=reserve?ops->reserve:ops->unreserve;
+	if(!method)return 0;
+	mutex_lock_uninterruptible(&output->commit_lock);
+	r=method(output->crtc,memory);
+	mutex_unlock(&output->commit_lock);
+	return r;
+}
+
+static int display_pipeline_handoff_reserve(device*dev,mm_pinned_region*memory){
+	return display_pipeline_handoff_reservation(dev,memory,true);
+}
+
+static int display_pipeline_handoff_unreserve(device*dev,mm_pinned_region*memory){
+	return display_pipeline_handoff_reservation(dev,memory,false);
+}
+
 static const display_handoff_ops display_pipeline_handoff_ops={
 	.supported=display_pipeline_handoff_supported,
 	.prepare=display_pipeline_handoff_prepare,
@@ -1643,6 +1665,8 @@ static const display_handoff_ops display_pipeline_handoff_ops={
 	.rollback=display_pipeline_handoff_rollback,
 	.release=display_pipeline_handoff_release,
 	.commit=display_pipeline_handoff_commit,
+	.reserve=display_pipeline_handoff_reserve,
+	.unreserve=display_pipeline_handoff_unreserve,
 };
 
 static void display_refresh_drop_custom(display_refresh_modes*modes,size_t at){

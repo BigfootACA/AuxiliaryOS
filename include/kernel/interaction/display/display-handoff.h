@@ -23,6 +23,11 @@ typedef struct display_handoff_ops{
 	void(*release)(device*dev,void*prepared);
 	/* Confirm retained native scanout; no allocation or kernel worker is allowed. */
 	int(*commit)(device*dev,void*prepared);
+	/* Optional: keep the addresses a later prepare will scan memory at free
+	 * from now on. EBUSY: they are already in use, choose other memory. */
+	int(*reserve)(device*dev,mm_pinned_region*memory);
+	/* Optional: undo reserve when memory is given back before a handoff. */
+	int(*unreserve)(device*dev,mm_pinned_region*memory);
 }display_handoff_ops;
 
 /* The caller preserves memory in its kexec plan. The display pin prevents
@@ -35,6 +40,10 @@ extern int display_handoff_rollback(display_handoff*handoff);
 extern int display_handoff_release(display_handoff*handoff);
 extern int display_handoff_commit(display_handoff*handoff);
 extern bool display_endpoint_handoff_supported(display_endpoint*endpoint);
+/* For memory that may become a handoff frame: 0 when the backend has nothing
+ * to reserve, EBUSY when the memory cannot be scanned out natively. */
+extern int display_endpoint_handoff_reserve(display_endpoint*endpoint,mm_pinned_region*memory);
+extern int display_endpoint_handoff_unreserve(display_endpoint*endpoint,mm_pinned_region*memory);
 /* Transfer a failed reversible lease to its endpoint without dropping pins.
  * The former owner must no longer access it; recovery takes that ownership. */
 extern void display_handoff_abandon(display_handoff*handoff);

@@ -36,6 +36,27 @@ bool display_endpoint_handoff_supported(display_endpoint*endpoint){
 	return supported;
 }
 
+static int handoff_reservation(display_endpoint*endpoint,mm_pinned_region*memory,bool reserve){
+	if(!endpoint||!memory)return EINVAL;
+	display_access access;
+	int error=display_endpoint_access_begin(endpoint,&access);
+	if(error)return error;
+	display_driver*driver=(display_driver*)access.device->driver;
+	const display_handoff_ops*ops=driver&&driver->ops?driver->ops->handoff:NULL;
+	int(*method)(device*,mm_pinned_region*)=!ops?NULL:reserve?ops->reserve:ops->unreserve;
+	error=method?method(access.device,memory):0;
+	display_endpoint_access_end(&access);
+	return error;
+}
+
+int display_endpoint_handoff_reserve(display_endpoint*endpoint,mm_pinned_region*memory){
+	return handoff_reservation(endpoint,memory,true);
+}
+
+int display_endpoint_handoff_unreserve(display_endpoint*endpoint,mm_pinned_region*memory){
+	return handoff_reservation(endpoint,memory,false);
+}
+
 int display_handoff_prepare(display_endpoint*endpoint,const display_handoff_frame*frame,display_handoff**out){
 	if(!endpoint||!frame||!frame->memory||!out)return EINVAL;
 	*out=NULL;

@@ -29,6 +29,7 @@ typedef struct display_plane_ops display_plane_ops;
 typedef struct display_crtc_ops display_crtc_ops;
 typedef struct display_crtc_handoff_ops display_crtc_handoff_ops;
 struct display_handoff_frame;
+struct mm_pinned_region;
 typedef struct display_encoder_ops display_encoder_ops;
 typedef struct display_connector_ops display_connector_ops;
 typedef struct display_bridge_ops display_bridge_ops;
@@ -127,6 +128,9 @@ struct display_crtc_handoff_ops{
 	int(*rollback)(display_crtc*crtc,void*prepared);
 	void(*release)(display_crtc*crtc,void*prepared);
 	int(*commit)(display_crtc*crtc,void*prepared);
+	/* Optional, as display_handoff_ops reserve and unreserve. */
+	int(*reserve)(display_crtc*crtc,struct mm_pinned_region*memory);
+	int(*unreserve)(display_crtc*crtc,struct mm_pinned_region*memory);
 };
 
 struct display_encoder_ops{
