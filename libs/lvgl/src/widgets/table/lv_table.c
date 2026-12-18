@@ -841,8 +841,14 @@ static void draw_main(lv_event_t * e)
                 lv_area_t label_clip_area;
                 bool label_mask_ok;
                 label_mask_ok = lv_area_intersect(&label_clip_area, &clip_area, &cell_area);
+                if(label_mask_ok && crop) {
+                    label_clip_area.x1 = LV_MAX(label_clip_area.x1, txt_area.x1);
+                    label_clip_area.x2 = LV_MIN(label_clip_area.x2, txt_area.x2);
+                    label_mask_ok = label_clip_area.x1 <= label_clip_area.x2;
+                }
                 if(label_mask_ok) {
                     layer->_clip_area = label_clip_area;
+                    label_dsc_act.flag = txt_flags;
                     label_dsc_act.text = table->cell_data[cell]->txt;
                     lv_draw_label(layer, &label_dsc_act, &txt_area);
                     layer->_clip_area = clip_area;
