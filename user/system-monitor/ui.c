@@ -216,15 +216,25 @@ static void sysmon_table_draw(lv_event_t*event){
 	}
 }
 
-/* Name takes what the fixed columns leave. */
+/* Name takes what the fixed columns leave; hide State on narrow portrait screens. */
 static void sysmon_columns(lv_obj_t*table){
-	static const int32_t widths[SYSMON_COLUMN_COUNT]={0,80,104,112,80};
+	static const int32_t wide[SYSMON_COLUMN_COUNT]={0,80,104,112,80};
+	static const int32_t compact[SYSMON_COLUMN_COUNT]={0,62,82,96,0};
 	int32_t fixed=0,width=lv_obj_get_content_width(table);
-	for(uint32_t column=1;column<SYSMON_COLUMN_COUNT;column++){
+	const int32_t*widths=width>0&&width<aux_m3_dp(520)?compact:wide;
+	uint32_t cols=widths==compact?SYSMON_COLUMN_COUNT-1U:SYSMON_COLUMN_COUNT;
+	uint32_t prev=lv_table_get_column_count(table);
+	if(widths==compact)lv_obj_set_style_pad_hor(table,aux_m3_dp(6),LV_PART_ITEMS);
+	else lv_obj_remove_local_style_prop(table,LV_STYLE_PAD_LEFT,LV_PART_ITEMS),
+		lv_obj_remove_local_style_prop(table,LV_STYLE_PAD_RIGHT,LV_PART_ITEMS);
+	if(prev!=cols)lv_table_set_column_count(table,cols);
+	for(uint32_t column=1;column<cols;column++){
 		lv_table_set_column_width(table,column,aux_m3_dp(widths[column]));
 		fixed+=aux_m3_dp(widths[column]);
 	}
-	lv_table_set_column_width(table,SYSMON_COLUMN_NAME,width>fixed+aux_m3_dp(96)?width-fixed:aux_m3_dp(96));
+	lv_table_set_column_width(table,SYSMON_COLUMN_NAME,
+		width>fixed+aux_m3_dp(96)?width-fixed:aux_m3_dp(96));
+	if(prev!=cols&&sysmon_main.screen)sysmon_schedule();
 }
 
 static void sysmon_table_resized(lv_event_t*event){
@@ -422,8 +432,10 @@ static void sysmon_draw_header(void){
 		[SYSTEM_MONITOR_SORT_NAME]=SYSMON_COLUMN_NAME,
 	};
 	const system_monitor_model*model=&sysmon_main.model;
+	uint32_t cols=lv_table_get_column_count(sysmon_main.header);
 	char text[48];
-	for(uint32_t column=0;column<SYSMON_COLUMN_COUNT;column++){
+	if(cols>SYSMON_COLUMN_COUNT)cols=SYSMON_COLUMN_COUNT;
+	for(uint32_t column=0;column<cols;column++){
 		if(column==active[model->sort])snprintf(
 			text,sizeof(text),"%s %s",_(labels[column]),
 			model->ascending?LV_SYMBOL_UP:LV_SYMBOL_DOWN
@@ -446,20 +458,22 @@ static void sysmon_draw_rows(void){
 	lv_obj_t*table=sysmon_main.table;
 	lv_display_t*display=lv_obj_get_display(table);
 	uint32_t rows=(uint32_t)(model->view_count?:1U);
+	uint32_t cols=lv_table_get_column_count(table);
 	bool partial=lv_display_is_invalidation_enabled(display);
 	char text[48];
+	if(cols>SYSMON_COLUMN_COUNT)cols=SYSMON_COLUMN_COUNT;
 	if(lv_table_get_row_count(table)!=rows)lv_table_set_row_count(table,rows);
 	if(!model->view_count){
 		sysmon_cell(0,SYSMON_COLUMN_NAME,model->valid?_("No processes"):"...");
-		for(uint32_t column=1;column<SYSMON_COLUMN_COUNT;column++)sysmon_cell(0,column,"");
+		for(uint32_t column=1;column<cols;column++)sysmon_cell(0,column,"");
 		return;
 	}
 	if(partial)lv_display_enable_invalidation(display,false);
 	for(size_t row=0;row<model->view_count;row++){
 		const system_monitor_process*process=&model->snapshot.processes[model->view[row]];
 		char state[2]={process->state?process->state:'?',0};
-		uint32_t first=SYSMON_COLUMN_COUNT,last=0;
-		bool changed[SYSMON_COLUMN_COUNT];
+		uint32_t first=cols,last=0;
+		bool changed[SYSMON_COLUMN_COUNT]={0};
 		changed[SYSMON_COLUMN_NAME]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_NAME,process->identity.name);
 		snprintf(text,sizeof(text),"%d",(int)process->identity.pid);
 		changed[SYSMON_COLUMN_PID]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_PID,text);
@@ -467,14 +481,15 @@ static void sysmon_draw_rows(void){
 		changed[SYSMON_COLUMN_CPU]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_CPU,text);
 		sysmon_size_text(process->rss_kib,text,sizeof(text));
 		changed[SYSMON_COLUMN_MEMORY]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_MEMORY,text);
-		changed[SYSMON_COLUMN_STATE]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_STATE,state);
+		if(cols>SYSMON_COLUMN_STATE)
+			changed[SYSMON_COLUMN_STATE]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_STATE,state);
 		if(!partial)continue;
-		for(uint32_t column=0;column<SYSMON_COLUMN_COUNT;column++){
+		for(uint32_t column=0;column<cols;column++){
 			if(!changed[column])continue;
-			if(first==SYSMON_COLUMN_COUNT)first=column;
+			if(first==cols)first=column;
 			last=column;
 		}
-		if(first==SYSMON_COLUMN_COUNT)continue;
+		if(first==cols)continue;
 		lv_display_enable_invalidation(display,true);
 		sysmon_invalidate_cells((uint32_t)row,first,last);
 		lv_display_enable_invalidation(display,false);
@@ -620,19 +635,35 @@ static lv_obj_t*sysmon_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t cal
 	return button;
 }
 
-static void sysmon_build_cards(lv_obj_t*parent){
-	const aux_m3_scheme*scheme=aux_m3_scheme_current();
-	lv_obj_t*row=lv_obj_create(parent),*extra;
-	sysmon_main.card_count=0;
-	sysmon_main.cards_collapsed=false;
+static lv_obj_t*sysmon_card_row(lv_obj_t*parent){
+	lv_obj_t*row=lv_obj_create(parent);
 	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_style_pad_gap(row,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_hor(row,aux_m3_dp(16),0);
+	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(row,aux_m3_dp(12),0);
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
+	return row;
+}
 
-	extra=sysmon_card(row,"CPU",&sysmon_main.cpu_value);
+static void sysmon_build_cards(lv_obj_t*parent){
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	lv_display_t*disp=lv_obj_get_display(parent);
+	bool narrow=disp&&lv_display_get_horizontal_resolution(disp)<aux_m3_dp(680);
+	lv_obj_t*container,*row1,*row2,*extra;
+	sysmon_main.card_count=0;
+	sysmon_main.cards_collapsed=false;
+	container=lv_obj_create(parent);
+	lv_obj_set_size(container,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(container,narrow?LV_FLEX_FLOW_COLUMN:LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_gap(container,aux_m3_dp(10),0);
+	lv_obj_set_style_pad_hor(container,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_top(container,aux_m3_dp(8),0);
+	lv_obj_remove_flag(container,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(container,LV_OBJ_FLAG_CLICKABLE);
+	row1=narrow?sysmon_card_row(container):container;
+	row2=narrow?sysmon_card_row(container):container;
+
+	extra=sysmon_card(row1,"CPU",&sysmon_main.cpu_value);
 	sysmon_main.cpu_chart=lv_chart_create(extra);
 	lv_obj_set_size(sysmon_main.cpu_chart,LV_PCT(100),LV_PCT(100));
 	lv_chart_set_type(sysmon_main.cpu_chart,LV_CHART_TYPE_LINE);
@@ -648,18 +679,18 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	lv_obj_remove_flag(sysmon_main.cpu_chart,LV_OBJ_FLAG_CLICKABLE);
 	sysmon_main.cpu_series=lv_chart_add_series(sysmon_main.cpu_chart,scheme->primary,LV_CHART_AXIS_PRIMARY_Y);
 
-	extra=sysmon_card(row,_("Memory"),&sysmon_main.memory_value);
+	extra=sysmon_card(row1,_("Memory"),&sysmon_main.memory_value);
 	sysmon_main.memory_bar=lv_bar_create(extra);
 	lv_obj_set_size(sysmon_main.memory_bar,LV_PCT(100),aux_m3_dp(8));
 	lv_bar_set_range(sysmon_main.memory_bar,0,100);
 	sysmon_main.memory_detail=sysmon_detail(extra);
 
-	extra=sysmon_card(row,_("Load"),&sysmon_main.load_value);
+	extra=sysmon_card(row2,_("Load"),&sysmon_main.load_value);
 	/* Three averages take a smaller face; the line keeps the headline's height. */
 	aux_m3_text_set_role(sysmon_main.load_value,AUX_M3_TEXT_TITLE);
 	sysmon_main.uptime=sysmon_detail(extra);
 
-	extra=sysmon_card(row,_("Processes"),&sysmon_main.process_value);
+	extra=sysmon_card(row2,_("Processes"),&sysmon_main.process_value);
 	sysmon_main.process_detail=sysmon_detail(extra);
 }
 
@@ -709,17 +740,36 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_pad_hor(strip,aux_m3_dp(16),0);
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
-	sysmon_main.filter=lv_textarea_create(strip);
-	lv_textarea_set_one_line(sysmon_main.filter,true);
-	snprintf(placeholder,sizeof(placeholder),SYSMON_ICON_SEARCH "  %s",_("Process filter"));
-	lv_textarea_set_placeholder_text(sysmon_main.filter,placeholder);
-	lv_textarea_set_text(sysmon_main.filter,system_monitor_model_filter_text(&sysmon_main.model));
-	lv_obj_set_width(sysmon_main.filter,LV_PCT(100));
-	lv_obj_set_style_radius(sysmon_main.filter,LV_RADIUS_CIRCLE,0);
-	lv_obj_set_style_bg_color(sysmon_main.filter,scheme->surface_container_high,0);
-	lv_obj_set_style_bg_opa(sysmon_main.filter,LV_OPA_COVER,0);
-	lv_obj_set_style_border_width(sysmon_main.filter,0,0);
-	lv_obj_set_style_pad_ver(sysmon_main.filter,aux_m3_dp(10),0);
+	{
+		lv_obj_t*pill=lv_obj_create(strip),*icon;
+		lv_obj_set_size(pill,LV_PCT(100),LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(pill,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(pill,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_radius(pill,LV_RADIUS_CIRCLE,0);
+		lv_obj_set_style_bg_color(pill,scheme->surface_container_high,0);
+		lv_obj_set_style_bg_opa(pill,LV_OPA_COVER,0);
+		lv_obj_set_style_border_width(pill,0,0);
+		lv_obj_set_style_pad_hor(pill,aux_m3_dp(16),0);
+		lv_obj_set_style_pad_ver(pill,aux_m3_dp(2),0);
+		lv_obj_set_style_pad_column(pill,aux_m3_dp(10),0);
+		lv_obj_remove_flag(pill,LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(pill,LV_OBJ_FLAG_CLICKABLE);
+		icon=aux_m3_text(pill,AUX_M3_TEXT_BODY,SYSMON_ICON_SEARCH);
+		aux_m3_text_set_variant(icon);
+		sysmon_main.filter=lv_textarea_create(pill);
+		lv_textarea_set_one_line(sysmon_main.filter,true);
+		snprintf(placeholder,sizeof(placeholder),"%s",_("Process filter"));
+		lv_textarea_set_placeholder_text(sysmon_main.filter,placeholder);
+		lv_textarea_set_text(sysmon_main.filter,system_monitor_model_filter_text(&sysmon_main.model));
+		lv_obj_set_flex_grow(sysmon_main.filter,1);
+		lv_obj_set_style_bg_opa(sysmon_main.filter,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(sysmon_main.filter,0,0);
+		lv_obj_set_style_border_width(sysmon_main.filter,0,LV_STATE_FOCUSED);
+		lv_obj_set_style_outline_width(sysmon_main.filter,0,LV_STATE_FOCUSED);
+		lv_obj_set_style_outline_width(sysmon_main.filter,0,LV_STATE_FOCUS_KEY);
+		lv_obj_set_style_pad_hor(sysmon_main.filter,0,0);
+		lv_obj_set_style_pad_ver(sysmon_main.filter,aux_m3_dp(8),0);
+	}
 	lv_obj_add_event_cb(sysmon_main.filter,sysmon_filter_changed,LV_EVENT_VALUE_CHANGED,NULL);
 	/*
 	 * The filter keeps the focus for as long as the window is open; a blinking
