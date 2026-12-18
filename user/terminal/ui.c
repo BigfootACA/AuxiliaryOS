@@ -848,6 +848,11 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 			if(bottom<safe.bottom)bottom=safe.bottom;
 		}
 		if(have_work&&right>left&&caps->height>top+bottom){
+			gui_wm_ime_status ime_status={0};
+			if(gui_wm_client_ime_status(ui->wm_socket,&ime_status)==0&&!ime_status.keyboard){
+				uint32_t ime_h=shell_prefs_scale(220U,dpi);
+				if(caps->height>top+bottom+ime_h)bottom+=ime_h;
+			}
 			win_x=(int64_t)left;
 			win_y=(int64_t)top;
 			width=right-left;
@@ -966,6 +971,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		ui->ticked=terminal_now_ms();
 		return app->running?1:0;
 	}
+	terminal_ui_sync_ime(ui);
 	if(ui->prefs_due){
 		ui->prefs_due=false;
 		terminal_prefs_check(ui);
