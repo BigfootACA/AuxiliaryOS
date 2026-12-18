@@ -2972,6 +2972,7 @@ static void wm_transition_finish(wm_state*state,bool force){
 		);
 	state->transition=(struct wm_window_transition){0};
 	state->scene_dirty=true;
+	state->activity_pending=true;
 	if(!tr.closing)wm_bus_ime_update(state);
 	if(!tr.closing&&state->mobile_layout){
 		gui_window_manager_window window;
@@ -3076,8 +3077,9 @@ static void wm_transition_start_open(
 		start_radius=card_radius;
 		duration_ms=150U;
 	}
-	/* Only cold windows with no rendered frame wait before starting the zoom. */
-	bool need_frame=window->frame==0;
+	/* Cold windows and stopped activity windows have content_pending until Present. */
+	bool need_frame=window->frame==0||
+		(window->activity&&!window_activity_draws(window->activity));
 	state->transition=(struct wm_window_transition){
 		.active=true,
 		.closing=false,
@@ -3243,9 +3245,11 @@ static void wm_transition_step(wm_state*state){
 			tr->next_frame_ms=now+4U;
 			return;
 		}
+		/* Frame 1 was just submitted by the client's Present; pace Frame 2 on next VSync. */
 		tr->waiting_first_frame=false;
-		tr->start_ms=now>=8U?now-8U:0;
-		tr->next_frame_ms=now;
+		tr->start_ms=now;
+		wm_transition_request_frame(state);
+		return;
 	}
 	elapsed=now>tr->start_ms?now-tr->start_ms:0;
 	if(elapsed>=tr->duration_ms){
@@ -7788,13 +7792,17 @@ int wm_state_step(wm_state*state,int timeout_ms){
 					if(wm_handle_manager_event(state,&event)<0)return -1;
 				}else if(event.type==WINDOW_EVENT_MANAGER_CHANGED&&
 					state->transition.active&&
-					event.window_id==state->transition.target.id&&event.cookie&&
-					state->transition.first_cookie&&
-					event.cookie>=state->transition.first_cookie&&
-					event.cookie<=state->transition.last_move_cookie){
+					((event.window_id==state->transition.target.id&&event.cookie&&
+					  state->transition.first_cookie&&
+					  event.cookie>=state->transition.first_cookie&&
+					  event.cookie<=state->transition.last_move_cookie)||
+					 (state->fps_overlay_id&&event.window_id==state->fps_overlay_id))){
 					if(event.manager.generation)
 						state->manager_generation=event.manager.generation;
 				}else{
+					if(state->transition.active&&state->transition.waiting_first_frame&&
+						event.window_id==state->transition.target.id)
+						state->transition.next_frame_ms=0;
 					if(!manager_events)manager_event=event;
 					manager_events++;
 				}
@@ -7832,7 +7840,10 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_raise_if_focus_changed(state);
 	if(state->activity_pending||(state->changes&WM_CHANGE_WINDOWS)){
-		state->activity_pending=wm_sync_activity(state)<0;
+		if(state->transition.active&&!state->transition.waiting_first_frame)
+			state->activity_pending=true;
+		else
+			state->activity_pending=wm_sync_activity(state)<0;
 	}
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
