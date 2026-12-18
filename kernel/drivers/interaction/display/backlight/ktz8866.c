@@ -355,7 +355,7 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 	if (ktz->backlight_registered) {
 		r = backlight_device_unregister(&ktz->backlight);
 		if (r) {
-			if (!mutex_lock(&ktz8866_lock)) {
+			if (!mutex_lock_uninterruptible(&ktz8866_lock)) {
 				ktz->retiring = false;
 				mutex_unlock(&ktz8866_lock);
 			}
@@ -368,39 +368,39 @@ int ktz8866_cleanup(ktz8866_data *ktz)
 #ifdef CONFIG_FULL_SELFTEST
 		ktz8866_cleanup_test_checkpoint(KTZ8866_CLEANUP_TEST_QUIESCE);
 #endif
-		r = mutex_lock(&ktz8866_lock);
+		r = mutex_lock_uninterruptible(&ktz8866_lock);
 		if (r)
 			return r;
 		r = ktz->follower ? ktz_set_pair_locked(ktz, 0) : ktz_set_one(ktz, 0);
 		if (!r)
 			ktz->quiesced = true;
 		mutex_unlock(&ktz8866_lock);
-			if (r) {
-				if (restore_backlight) {
-					int restore = backlight_device_register(&ktz->backlight);
+		if (r) {
+			if (restore_backlight) {
+				int restore = backlight_device_register(&ktz->backlight);
 
-					if (!restore) {
-						ktz->backlight_registered = true;
+				if (!restore) {
+					ktz->backlight_registered = true;
 #ifdef CONFIG_FULL_SELFTEST
-						ktz8866_cleanup_test_checkpoint(KTZ8866_CLEANUP_TEST_RESTORE);
+					ktz8866_cleanup_test_checkpoint(KTZ8866_CLEANUP_TEST_RESTORE);
 #endif
-						if (!mutex_lock(&ktz8866_lock)) {
-							ktz->retiring = false;
-							mutex_unlock(&ktz8866_lock);
+					if (!mutex_lock_uninterruptible(&ktz8866_lock)) {
+						ktz->retiring = false;
+						mutex_unlock(&ktz8866_lock);
 					}
-					} else {
-						dev_warn(&ktz->dev,
-							 "backlight restore after stop failure failed: %s",
-							 strerror(restore));
+				} else {
+					dev_warn(&ktz->dev,
+						 "backlight restore after stop failure failed: %s",
+						 strerror(restore));
 				}
 			}
-				return r;
-			}
+			return r;
+		}
 	}
 	r = ktz_release(ktz);
 	if (r)
 		return r;
-	r = mutex_lock(&ktz8866_lock);
+	r = mutex_lock_uninterruptible(&ktz8866_lock);
 	if (r)
 		return r;
 	if (ktz->follower) {
