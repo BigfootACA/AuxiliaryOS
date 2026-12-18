@@ -24,6 +24,7 @@
 #include<kernel/firmware/firmware.h>
 #include<kernel/soc/qcom/firmware.h>
 #include<kernel/soc/qcom/mdt-loader.h>
+#include<kernel/soc/qcom/scm.h>
 #include"vcodec-internal.h"
 
 static int lookup_partitions(remoteproc*rproc,const firmware**fw,const char*name){
@@ -147,6 +148,11 @@ int vcodec_firmware_load(vcodec_core*core){
 		vcodec_firmware_unload(core);
 	}
 	return r;
+}
+
+/* Linux qcom_pas_set_remote_state: state 1 resumes, 0 suspends. */
+int vcodec_firmware_set_state(bool resume,uint32_t id){
+	return qcom_scm_set_remote_state(resume?1U:0U,id);
 }
 
 void vcodec_firmware_unload(vcodec_core*core){

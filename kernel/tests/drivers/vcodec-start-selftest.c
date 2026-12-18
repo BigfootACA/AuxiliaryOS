@@ -72,6 +72,11 @@ typedef struct start_fake{
 	unsigned cmd_lines;			/* system error lines naming the unanswered command */
 	unsigned collapse_lines;		/* system error lines naming the failed collapse */
 	unsigned give_ups;			/* ERROR lines: crashed too often, given up */
+	char events[256];			/* controller domain on/off, TrustZone resume/suspend, VPU boot, in order */
+	size_t nev;
+	uint32_t tz_id;				/* the id the last TrustZone call named */
+	int resume_error,suspend_error;		/* what TrustZone answers */
+	unsigned tz_warnings;			/* WARN lines: TrustZone refused */
 }start_fake;
 
 static const gen*g;
@@ -104,10 +109,21 @@ static uint32_t io_read(void*context,uint32_t offset){
 	return value?*value:0;
 }
 
+static void event(const char*what){
+	int n=snprintf(fake.events+fake.nev,sizeof(fake.events)-fake.nev,"%s ",what);
+	if(n>0&&fake.nev+(size_t)n<sizeof(fake.events))fake.nev+=(size_t)n;
+}
+
+static void events_reset(void){
+	fake.nev=0;
+	fake.events[0]=0;
+}
+
 static void io_write(void*context,uint32_t offset,uint32_t data){
 	uint32_t*value=reg(offset);
 	(void)context;
 	if(value)*value=data;
+	if(offset==g->ctrl_init&&data==1)event("boot");
 	if(offset==g->doorbell){
 		fake.doorbells++;
 		fake.firmware->raise_doorbell(core);
@@ -119,8 +135,16 @@ static void io_delay(void*context,unsigned microseconds){
 }
 
 static int io_resource(void*context,vcodec_res_kind kind,const char*name,bool on){
-	(void)context;(void)kind;(void)name;(void)on;
+	(void)context;
+	if(kind==VCODEC_RES_DOMAIN&&!strcmp(name,"venus"))event(on?"on":"off");
 	return 0;
+}
+
+static int fake_set_state(vcodec_core*c,bool resume,uint32_t id){
+	(void)c;
+	fake.tz_id=id;
+	event(resume?"resume":"suspend");
+	return resume?fake.resume_error:fake.suspend_error;
 }
 
 static const vcodec_io io={
@@ -168,6 +192,7 @@ static const vcodec_core_steps steps={
 	.now_ms=fake_now,
 	.recover_delay=fake_recover_delay,
 	.idle_delay=fake_idle_delay,
+	.set_state=fake_set_state,
 };
 
 /* The reason the SFR tests wrote, masked: the short one whole, or the long one cut at 128 bytes. */
@@ -192,6 +217,7 @@ static bool capture(log_level level,const char*str,size_t length,void*data){
 	if(strstr(str,"system error"))fake.sys_error_lines++;
 	if(g&&strstr(str,"cmd=")&&strstr(str,g->version_cmd)&&strstr(str,"unanswered"))fake.cmd_lines++;
 	if(strstr(str,"power collapse failed"))fake.collapse_lines++;
+	if(strstr(str,"TrustZone"))fake.tz_warnings++;
 	if(sfr_line(str,length))fake.sfr_lines++;
 	if(strstr(str,"recovered"))fake.recovered++;
 	if(strstr(str,"failed to start"))fake.failed_starts++;
@@ -687,6 +713,69 @@ static void crash_cap_tests(void){
 	close_core();
 }
 
+/*
+ * TrustZone's state of the VPU, as Linux sets it: Venus (id 0) resumes
+ * before every boot, the first included, a resume refused with EINVAL
+ * being no error (venus_power_on, venus_set_hw_state); both generations
+ * suspend after PC_READY before the power goes, and resume after power
+ * on before the boot on a wake; Iris (its PAS id) only around a collapse
+ * (iris_hfi_pm_suspend, iris_hfi_pm_resume).
+ */
+static void remote_state_tests(void){
+	bool venus=g->soc->hfi==VCODEC_HFI_GEN1,held=false;
+	uint32_t id=venus?0:g->soc->pas_id;
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	*reg(g->pc_status)|=g->pc_bit;
+	*reg(g->wfi_reg)|=g->wfi_bit;
+	CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"the core starts");
+	CHECK(!strcmp(fake.events,venus?"on resume boot ":"on boot ")&&(!venus||!fake.tz_id),
+		venus?"Venus: TrustZone resume (id 0) after power on, before the boot":"Iris: no TrustZone call at the first boot");
+	events_reset();
+	fake.tz_id=~0U;
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->state==VCODEC_CORE_COLLAPSED&&!strcmp(fake.events,"suspend off ")&&fake.tz_id==id,
+		"the collapse suspends the VPU in TrustZone, then powers it off");
+	events_reset();
+	fake.tz_id=~0U;
+	CHECK(!vcodec_core_use(core,&held)&&held&&core->state==VCODEC_CORE_ON&&!strcmp(fake.events,"on resume boot ")&&
+		fake.tz_id==id,"the wake powers on, resumes the VPU in TrustZone, then boots it");
+	vcodec_core_release(core,&held);
+	CHECK(!fake.tz_warnings,"no WARN on the way");
+	/* A suspend TrustZone refuses fails the collapse: a system error, the VPU not powered off. */
+	events_reset();
+	fake.suspend_error=EIO;
+	flush_delayed_work(&core->collapse_work);
+	CHECK(core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed&&
+		!strcmp(fake.events,"suspend "),"a refused suspend fails the collapse before the power goes");
+	CHECK(fake.tz_warnings==1,"with one WARN naming TrustZone");
+	fake.suspend_error=0;
+	flush_work(&core->fail_work);
+	flush_delayed_work(&core->recover_work);
+	CHECK(core->state==VCODEC_CORE_ON,"and the core recovers");
+	close_core();
+	/* Venus: a resume refused with EINVAL is no error (venus_set_hw_state); Iris has no such exception. */
+	if(!open_core()){
+		CHECK(false,"set up the core and the fake firmware");
+		return;
+	}
+	fake.resume_error=EINVAL;
+	if(venus)CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON&&!fake.tz_warnings,
+		"Venus: a resume refused with EINVAL still boots, silently");
+	else{
+		*reg(g->pc_status)|=g->pc_bit;
+		*reg(g->wfi_reg)|=g->wfi_bit;
+		CHECK(!vcodec_core_start(core)&&core->state==VCODEC_CORE_ON,"Iris starts without TrustZone");
+		flush_delayed_work(&core->collapse_work);
+		CHECK(core->state==VCODEC_CORE_COLLAPSED,"and collapses");
+		CHECK(vcodec_core_use(core,&held)&&!held&&core->sys_errors==1&&fake.tz_warnings==1,
+			"Iris: a refused resume fails the wake with one WARN naming TrustZone");
+	}
+	close_core();
+}
+
 static int vcodec_start_selftest(void){
 	log_backend*backend;
 	passed=failed=0;
@@ -707,6 +796,7 @@ static int vcodec_start_selftest(void){
 		collapse_tests();
 		timeout_escalation_tests();
 		crash_cap_tests();
+		remote_state_tests();
 	}
 	(void)log_unregister_flush_cb(backend);
 	log_info("vcodec start: %u passed, %u failed",passed,failed);

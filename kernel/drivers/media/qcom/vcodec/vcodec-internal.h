@@ -413,6 +413,7 @@ typedef struct vcodec_core_steps{
 	uint64_t(*now_ms)(void);
 	uint64_t(*recover_delay)(vcodec_core*core,uint64_t ms);	/* sees a recovery attempt's delay, returns the one used */
 	uint64_t(*idle_delay)(vcodec_core*core,uint64_t ms);	/* the same for the idle power collapse */
+	int(*set_state)(vcodec_core*core,bool resume,uint32_t id);	/* in place of TrustZone's set_remote_state */
 }vcodec_core_steps;
 
 /* Aggregate clock and bandwidth vote of all sessions (power.c). */
@@ -574,6 +575,8 @@ extern int vcodec_firmware_get(vcodec_core*core);
 extern void vcodec_firmware_put(vcodec_core*core);
 extern int vcodec_firmware_load(vcodec_core*core);
 extern void vcodec_firmware_unload(vcodec_core*core);
+/* TrustZone's state of the VPU it booted (SCM set_remote_state). */
+extern int vcodec_firmware_set_state(bool resume,uint32_t id);
 extern int vcodec_firmware_protect(const vcodec_soc*soc);
 /* power.c (design §11; work packages C and F) */
 extern uint64_t vcodec_load_mbps(const vcodec_load*load);

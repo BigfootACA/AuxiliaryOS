@@ -119,6 +119,28 @@ static void do_hfi_free(vcodec_core*core){
 	if(!core->steps||!core->steps->hfi_open)vcodec_hfi_memory_put(core);
 }
 
+/*
+ * TrustZone's view of the VPU around a power collapse, as Linux keeps it
+ * (venus_set_hw_state, venus/firmware.c:57-66; iris_set_hw_state,
+ * iris/iris_firmware.c:337-342): Venus with id 0, Iris with its PAS id.
+ * Venus resumes before every venus_run, the first included
+ * (venus_power_on, hfi_venus.c:666-690, through hfi_core_resume,
+ * venus/core.c:144,527), and a resume refused with EINVAL is no error
+ * there; Iris only around a collapse (iris_hfi_common.c:147-211). A
+ * selftest's steps stand in for TrustZone, or leave it out.
+ */
+static int set_remote_state(vcodec_core*core,bool resume){
+	bool venus=core->soc->hfi==VCODEC_HFI_GEN1;
+	uint32_t id=venus?0U:core->soc->pas_id;
+	int r;
+	if(core->steps)r=core->steps->set_state?core->steps->set_state(core,resume,id):0;
+	else r=vcodec_firmware_set_state(resume,id);
+	dev_debug(core->dev,"TrustZone %s, id %u: %d",resume?"resume":"suspend",id,r);
+	if(r==EINVAL&&resume&&venus)return 0;
+	if(r)dev_warn(core->dev,"TrustZone %s of the VPU refused: %s",resume?"resume":"suspend",strerror(r));
+	return r;
+}
+
 static int do_boot(vcodec_core*core){
 	if(core->steps&&core->steps->boot)return core->steps->boot(core);
 	return core->vpu->boot(core);
@@ -466,6 +488,8 @@ static int bring_up(vcodec_core*core){
 	if((r=do_power_on(core)))goto irq_off;
 	if((r=do_firmware_load(core)))goto power_off;
 	if((r=do_hfi_open(core)))goto unload;
+	/* Venus resumes before every boot (venus_power_on); Iris boots right after the PAS one. */
+	if(core->soc->hfi==VCODEC_HFI_GEN1&&(r=set_remote_state(core,true)))goto close;
 	if((r=do_boot(core))||(r=do_sys_init(core)))goto close;
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	if(!(r=core->boot_error)){
@@ -532,10 +556,15 @@ static void recover_work(work_struct*work){
 	mutex_unlock(&core->lock);
 }
 
-/* COLLAPSED to ON, core->lock held: power, then the boot registers; the firmware stayed loaded. */
+/*
+ * COLLAPSED to ON, core->lock held: power, TrustZone resume, then the boot
+ * registers; the firmware stayed loaded. Linux venus_resume runs
+ * venus_run, CTRL_INIT included (hfi_venus.c:533-557), and Iris
+ * iris_vpu_boot_firmware, after the resume (iris_hfi_common.c:182-186).
+ */
 static int wake_locked(vcodec_core*core){
 	int r;
-	if(!(r=do_power_on(core))&&!(r=do_boot(core))){
+	if(!(r=do_power_on(core))&&!(r=set_remote_state(core,true))&&!(r=do_boot(core))){
 		__atomic_store_n(&core->hfi.collapsed,false,__ATOMIC_RELEASE);
 		set_state(core,VCODEC_CORE_ON);
 		return 0;
@@ -571,6 +600,8 @@ static int collapse_locked(vcodec_core*core){
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 	if(vcodec_test_collapse_hook)vcodec_test_collapse_hook(core);
 #endif
+	/* Ready: TrustZone suspends the VPU before its power goes (venus_power_off, iris_hfi_pm_suspend). */
+	if((r=set_remote_state(core,false)))return r;
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	if((on=core->state==VCODEC_CORE_ON))core->state=VCODEC_CORE_COLLAPSED;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
