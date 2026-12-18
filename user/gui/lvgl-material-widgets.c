@@ -16,6 +16,7 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t*navigation;
 	lv_obj_t*title;
 	lv_obj_t*actions;
+	lv_obj_t*header;
 	lv_obj_t*panel;
 	lv_obj_t*overflow;
 	lv_display_t*display;
@@ -24,6 +25,8 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t **hidden_focus;
 	size_t hidden_focus_count;
 	size_t hidden_focus_capacity;
+	int32_t saved_pad_top;
+	bool pad_applied;
 	bool handheld;
 	int prefs_watch;
 	struct aux_m3_app_bar_state*next;
@@ -130,9 +133,23 @@ void aux_m3_app_bar_remove_focus(lv_obj_t*object){
 	if(lv_obj_get_group(object))lv_group_remove_obj(object);
 }
 
+static void aux_m3_app_bar_apply_pad(aux_m3_app_bar_state*state,bool enable){
+	lv_obj_t*parent=state&&state->bar?lv_obj_get_parent(state->bar):NULL;
+	if(!parent)return;
+	if(enable&&!state->pad_applied){
+		state->saved_pad_top=lv_obj_get_style_pad_top(parent,0);
+		lv_obj_set_style_pad_top(parent,state->saved_pad_top+aux_m3_dp(56),0);
+		state->pad_applied=true;
+	}else if(!enable&&state->pad_applied){
+		lv_obj_set_style_pad_top(parent,state->saved_pad_top,0);
+		state->pad_applied=false;
+	}
+}
+
 static void aux_m3_app_bar_deleted(lv_event_t*event){
 	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
 	if(!state)return;
+	aux_m3_app_bar_apply_pad(state,false);
 	aux_m3_app_bar_unlink(state);
 	if(state->prefs_watch>=0){
 		(void)ipcbus_close(state->prefs_watch);
@@ -141,6 +158,7 @@ static void aux_m3_app_bar_deleted(lv_event_t*event){
 	/* The display deletes its top layer before its screen. */
 	if(state->display&&state->layer&&
 		lv_display_get_layer_top(state->display)==state->layer){
+		if(state->header)lv_obj_delete(state->header);
 		if(state->panel)lv_obj_delete(state->panel);
 		if(state->overflow)lv_obj_delete(state->overflow);
 	}
@@ -184,12 +202,29 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 		if(child!=state->actions)controls=true;
 	}
 	if(controls){
+		if(state->header){
+			if(state->title&&lv_obj_get_parent(state->title)!=state->header){
+				lv_obj_set_parent(state->title,state->header);
+				lv_obj_set_style_pad_left(state->title,0,0);
+			}
+			lv_obj_clear_flag(state->header,LV_OBJ_FLAG_HIDDEN);
+		}
+		aux_m3_app_bar_apply_pad(state,true);
 		lv_obj_clear_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, true);
 		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		aux_m3_app_bar_hidden_focus(state, state->panel);
 	} else {
+		if(state->header){
+			if(state->title&&lv_obj_get_parent(state->title)==state->header){
+				lv_obj_set_parent(state->title,state->bar);
+				if(!state->navigation)
+					lv_obj_set_style_pad_left(state->title,aux_m3_dp(8),0);
+			}
+			lv_obj_add_flag(state->header,LV_OBJ_FLAG_HIDDEN);
+		}
+		aux_m3_app_bar_apply_pad(state,false);
 		lv_obj_add_flag(state->overflow, LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
 	}
@@ -199,6 +234,15 @@ static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
 	lv_obj_t*child;
 	int32_t target;
 	if(!state||!state->bar||!state->panel)return;
+	if(state->header){
+		if(state->title&&lv_obj_get_parent(state->title)==state->header){
+			lv_obj_set_parent(state->title,state->bar);
+			if(!state->navigation)
+				lv_obj_set_style_pad_left(state->title,aux_m3_dp(8),0);
+		}
+		lv_obj_add_flag(state->header,LV_OBJ_FLAG_HIDDEN);
+	}
+	aux_m3_app_bar_apply_pad(state,false);
 	target=state->navigation?1:0;
 	while(lv_obj_get_child_count(state->panel)){
 		child=lv_obj_get_child(state->panel,0);
@@ -404,8 +448,28 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 		free(state);
 		return bar;
 	}
+	state->header=lv_obj_create(state->layer);
+	if(!state->header){
+		free(state);
+		return bar;
+	}
+	lv_obj_set_size(state->header,LV_PCT(100),aux_m3_dp(56));
+	lv_obj_set_style_bg_color(state->header,aux_m3_scheme_current()->surface,0);
+	lv_obj_set_style_bg_opa(state->header,LV_OPA_COVER,0);
+	lv_obj_set_style_border_side(state->header,LV_BORDER_SIDE_BOTTOM,0);
+	lv_obj_set_style_border_width(state->header,1,0);
+	lv_obj_set_style_border_color(state->header,aux_m3_scheme_current()->outline_variant,0);
+	lv_obj_set_style_pad_left(state->header,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_right(state->header,aux_m3_dp(60),0);
+	lv_obj_set_style_pad_ver(state->header,0,0);
+	lv_obj_set_flex_flow(state->header,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(state->header,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_remove_flag(state->header,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_flag(state->header,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
+	lv_obj_align(state->header,LV_ALIGN_TOP_MID,0,0);
 	state->panel=lv_obj_create(state->layer);
 	if(!state->panel){
+		lv_obj_delete(state->header);
 		free(state);
 		return bar;
 	}
@@ -419,9 +483,10 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	lv_obj_set_style_pad_all(state->panel,aux_m3_dp(8),0);
 	lv_obj_set_style_pad_column(state->panel,aux_m3_dp(4),0);
 	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
-	lv_obj_align(state->panel,LV_ALIGN_TOP_MID,0,aux_m3_dp(52));
+	lv_obj_align(state->panel,LV_ALIGN_TOP_MID,0,aux_m3_dp(56));
 	state->overflow=aux_m3_button(state->layer,AUX_M3_BUTTON_ICON,LV_SYMBOL_BARS,NULL);
 	if(!state->overflow){
+		lv_obj_delete(state->header);
 		lv_obj_delete(state->panel);
 		free(state);
 		return bar;
