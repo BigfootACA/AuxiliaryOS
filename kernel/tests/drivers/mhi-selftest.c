@@ -14,6 +14,7 @@ typedef struct mhi_test{
 	unsigned completed,cancelled,qmi_received;
 	/* Doorbells the host rang for the event rings and for device wake. */
 	unsigned erdb_writes,wake_writes;
+	unsigned dma_stops;
 	bool deny_reset,bad_result;
 }mhi_test;
 
@@ -66,6 +67,12 @@ static int mhi_test_reset(mhi_controller*c){
 	t->regs[(0x100+BHI_INTVEC)/4]=UINT32_MAX;
 	t->regs[CHDBOFF/4]=0x400;
 	t->regs[ERDBOFF/4]=0x800;
+	return 0;
+}
+
+static int mhi_test_stop_dma(mhi_controller*c){
+	mhi_test*t=c->priv;
+	t->dma_stops++;
 	return 0;
 }
 
@@ -211,7 +218,18 @@ static int mhi_test_rddm(mhi_test*t){
 out:
 	if(fo){file_remove(fo);file_unref(fo);}
 	if(r)return r;
-	return mhi_power_down(&t->cntrl);
+	/* RDDM does not answer MHI reset; Linux skips it there, and so does the forced path. */
+	t->deny_reset=true;
+	if(mhi_power_down_forced(&t->cntrl)!=EOPNOTSUPP||!h->started||!h->prepared){r=EIO;goto reset;}
+	t->cntrl.stop_dma=mhi_test_stop_dma;
+	if((r=mhi_power_down_forced(&t->cntrl)))goto reset;
+	if(t->dma_stops!=1||h->started||h->prepared||h->rddm||h->chan_ctxt.buf||
+		dma_device_has_mappings(&t->dev))r=EIO;
+reset:
+	t->deny_reset=false;
+	t->cntrl.stop_dma=NULL;
+	/* What the controller's SoC reset leaves for the next boot. */
+	return r?:mhi_test_reset(&t->cntrl);
 }
 
 static int mhi_test_combined_image(mhi_test*t){

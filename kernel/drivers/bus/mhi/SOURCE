@@ -15,3 +15,6 @@ RDDM collection or PCI binding. Call mhi_process_events from a serialized task
 on IRQ and periodically during boot, until ready or error. The controller reset
 callback must stop DMA before power_down can retire allocations. Failed DMA
 retirement retains allocations for retry. Transfers use coherent bounce buffers.
+A device in RDDM or SYS_ERR does not complete MHI reset; pm.c
+mhi_pm_disable_transition skips it there. mhi_power_down_forced does the same
+and relies on the controller's stop_dma (bus mastering off) before freeing.

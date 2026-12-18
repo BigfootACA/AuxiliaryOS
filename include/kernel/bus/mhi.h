@@ -80,6 +80,9 @@ struct mhi_controller{
 	int(*write_reg)(mhi_controller*cntrl,uint32_t offset,uint32_t value);
 	/* Success guarantees that the endpoint can no longer DMA. */
 	int(*reset)(mhi_controller*cntrl);
+	/* Optional, for mhi_power_down_forced: the same guarantee without the
+	 * MHI reset handshake, such as bus mastering off. */
+	int(*stop_dma)(mhi_controller*cntrl);
 	void*priv;
 	mhi_host*host;
 };
@@ -94,6 +97,9 @@ extern int mhi_process_events(mhi_controller*cntrl);
 extern bool mhi_is_ready(mhi_controller*cntrl);
 extern bool mhi_is_quiesced(mhi_controller*cntrl);
 extern int mhi_power_down(mhi_controller*cntrl);
+/* As Linux mhi_power_down(cntrl, false) for a device in RDDM or SYS_ERR,
+ * which does not complete MHI reset: stop_dma, not reset, ends its DMA. */
+extern int mhi_power_down_forced(mhi_controller*cntrl);
 extern int mhi_prepare_for_transfer(mhi_controller*cntrl,unsigned channel,mhi_xfer_cb cb);
 /* Success transfers buffer ownership until its completion/cancellation callback. */
 extern int mhi_queue_buf(mhi_controller*cntrl,unsigned channel,void*buf,size_t len,void*cookie);

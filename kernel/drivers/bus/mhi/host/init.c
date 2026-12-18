@@ -168,14 +168,15 @@ int mhi_init_mmio(mhi_controller*c){
 	return 0;
 }
 
-int mhi_power_down(mhi_controller*c){
+static int power_down(mhi_controller*c,bool graceful){
 	mhi_host*h=c?c->host:NULL;
 	int first=0,r;
 	if(!h)return EINVAL;
+	if(!graceful&&!c->stop_dma)return EOPNOTSUPP;
 	if((r=mutex_lock(&h->lock)))return r;
 	h->phase=MHI_BOOT_OFF;
 	if(h->started){
-		r=c->reset(c);
+		r=graceful?c->reset(c):c->stop_dma(c);
 		if(r){mhi_fail(h,r);mutex_unlock(&h->lock);return r;}
 		h->started=false;
 	}
@@ -211,6 +212,14 @@ int mhi_power_down(mhi_controller*c){
 	h->error=first;
 	mutex_unlock(&h->lock);
 	return first;
+}
+
+int mhi_power_down(mhi_controller*c){
+	return power_down(c,true);
+}
+
+int mhi_power_down_forced(mhi_controller*c){
+	return power_down(c,false);
 }
 
 int mhi_unregister_controller(mhi_controller*c){
