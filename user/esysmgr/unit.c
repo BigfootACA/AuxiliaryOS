@@ -230,6 +230,11 @@ size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap){
 	return n;
 }
 
+unit*unit_dep_at(const unit*u,dep_kind kind,bool reverse,size_t index){
+	return index<LINKS(u,kind,reverse).n?
+		LINKS(u,kind,reverse).v[index]:NULL;
+}
+
 /*
  * For each unit other that u names in deps of kind, or that names u with
  * reverse. Two loops: a break in the body only ends the inner one, so a
@@ -293,7 +298,7 @@ static void unit_timers(unit*u){
 	u->condition_timer.ctx=u;
 }
 
-static void mark_start(unit*u,unsigned depth);
+static void mark_start(unit*u,unsigned depth,unit_start_origin origin);
 
 // the unit whose start is being asked for, and what it failed with
 static unit*starting;
@@ -306,7 +311,7 @@ static void walk_begin(unsigned depth){
 	if(!depth&&!++walk_serial)walk_serial=1;
 }
 
-static void mark_stop(unit*u,unsigned flags,unsigned depth){
+static void mark_stop(unit*u,unsigned flags,unsigned depth,unit_start_origin origin){
 	if(depth>64)return;
 	walk_begin(depth);
 	/*
@@ -344,13 +349,17 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 		case STAT_STARTING:
 		case STAT_RUNNING:
 		case STAT_STARTED:
-			if(flags&FLAG_RESTART)u->restart_after_stop=true;
+			if(flags&FLAG_RESTART){
+				u->restart_after_stop=true;
+				u->restart_origin=origin;
+			}
 			set_status(u,STAT_STOP_WAITING);
 			break;
 		case STAT_STOP_WAITING:
 		case STAT_STOPPING:
 			// a stop asked for while it stops anyway is no restart; a restart is one
 			u->restart_after_stop=(flags&FLAG_RESTART)!=0;
+			if(u->restart_after_stop)u->restart_origin=origin;
 			/*
 			 * A stop still takes down what requires it: run again by itself,
 			 * it stopped without them, and they cannot stay up once it is
@@ -361,10 +370,12 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 		default:return;
 	}
 	// what requires it goes down first, and comes back with it on a restart, unless it alone is run again
-	if(!(flags&FLAG_ALONE))FOR_LINKS(other,u,DEP_REQUIRES,true)mark_stop(other,flags,depth+1);
+	if(!(flags&FLAG_ALONE))FOR_LINKS(other,u,DEP_REQUIRES,true)
+		if(origin!=UNIT_START_LEASE||!lease_unit_tracked(other))
+			mark_stop(other,flags,depth+1,origin);
 }
 
-static void mark_start(unit*u,unsigned depth){
+static void mark_start(unit*u,unsigned depth,unit_start_origin origin){
 	if(depth>64)return;
 	/*
 	 * Ending the system, nothing but an action starts, not even as what
@@ -372,6 +383,10 @@ static void mark_start(unit*u,unsigned depth){
 	 * the end would wait on it until its deadline.
 	 */
 	if(shutting_down()&&u->type!=UNIT_ACTION)return;
+	if (origin == UNIT_START_EXTERNAL)
+		lease_external_start(u);
+	else
+		lease_start(u, origin);
 	walk_begin(depth);
 	u->stop_walk=0;
 	u->wanted=true;
@@ -379,6 +394,7 @@ static void mark_start(unit*u,unsigned depth){
 	if(u->status==STAT_STOP_WAITING||u->status==STAT_STOPPING){
 		// up again once it is down
 		u->restart_after_stop=true;
+		u->restart_origin=origin;
 		return;
 	}
 	if(u->status!=STAT_STOPPED)return;
@@ -390,29 +406,47 @@ static void mark_start(unit*u,unsigned depth){
 	free(u->reason);
 	u->reason=NULL;
 	set_status(u,STAT_START_WAITING);
-	FOR_LINKS(other,u,DEP_REQUIRES,false)mark_start(other,depth+1);
-	FOR_LINKS(other,u,DEP_WANTS,false)mark_start(other,depth+1);
+	FOR_LINKS(other,u,DEP_REQUIRES,false)mark_start(other,depth+1,origin);
+	FOR_LINKS(other,u,DEP_WANTS,false)mark_start(other,depth+1,origin);
 	// a conflict goes, whichever of the two names the other
-	FOR_LINKS(other,u,DEP_CONFLICTS,false)mark_stop(other,0,depth+1);
-	FOR_LINKS(other,u,DEP_CONFLICTS,true)mark_stop(other,0,depth+1);
+	FOR_LINKS(other,u,DEP_CONFLICTS,false)mark_stop(other,0,depth+1,UNIT_START_EXTERNAL);
+	FOR_LINKS(other,u,DEP_CONFLICTS,true)mark_stop(other,0,depth+1,UNIT_START_EXTERNAL);
 }
 
-int unit_start(unit*u){
+static int unit_start_internal(unit *u, unit_start_origin origin)
+{
 	unit*prev=starting;
 	int prev_error=starting_error,e;
 	if(!u)return ENOENT;
 	if(shutting_down()&&u->type!=UNIT_ACTION)return ESHUTDOWN;
 	starting=u,starting_error=0;
-	mark_start(u,0);
+	mark_start(u,0,origin);
 	unit_dispatch();
 	e=starting_error;
 	starting=prev,starting_error=prev_error;
 	return e;
 }
 
+int unit_start(unit *u)
+{
+	return unit_start_internal(u, UNIT_START_EXTERNAL);
+}
+
+int unit_start_for_lease(unit *u)
+{
+	return unit_start_internal(u, UNIT_START_LEASE);
+}
+
 int unit_stop(unit*u){
 	if(!u)return ENOENT;
-	mark_stop(u,0,0);
+	mark_stop(u,0,0,UNIT_START_EXTERNAL);
+	unit_dispatch();
+	return 0;
+}
+
+int unit_stop_for_lease(unit*u){
+	if(!u)return ENOENT;
+	mark_stop(u,0,0,UNIT_START_LEASE);
 	unit_dispatch();
 	return 0;
 }
@@ -431,12 +465,12 @@ int unit_activate(unit*u,bool*started){
 			// a run-once service that ran runs again, by itself; a group up stays up
 			if((go=u->type==UNIT_SERVICE)){
 				u->wanted=true;
-				mark_stop(u,FLAG_RESTART|FLAG_ALONE,0);
+				mark_stop(u,FLAG_RESTART|FLAG_ALONE,0,UNIT_START_ACTIVATION);
 				unit_dispatch();
 			}
 			break;
 		default:
-			r=unit_start(u);
+			r=unit_start_internal(u, UNIT_START_ACTIVATION);
 	}
 	if(started)*started=go&&!r;
 	return r;
@@ -446,7 +480,7 @@ void unit_stop_all(void){
 	// marking frees nothing, so the walk is safe; the dispatch after it may
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
-		if(u->type!=UNIT_ACTION)mark_stop(u,0,0);
+		if(u->type!=UNIT_ACTION)mark_stop(u,0,0,UNIT_START_EXTERNAL);
 	}
 	unit_dispatch();
 }
@@ -461,17 +495,29 @@ int unit_restart(unit*u){
 	 */
 	if(unit_active(u)&&u->ops->restart&&u->loaded&&!u->pending&&!shutting_down()){
 		int r=u->ops->restart(u);
-		if(r!=ENOTSUP)return r;
+		if(r!=ENOTSUP){
+			if(!r)lease_external_start(u);
+			return r;
+		}
 	}
 	return unit_cycle(u);
 }
 
-int unit_cycle(unit*u){
+static int unit_cycle_internal(unit*u,unit_start_origin origin){
 	if(!u)return ENOENT;
+	if(origin==UNIT_START_EXTERNAL)lease_external_start(u);
 	u->wanted=true;
-	mark_stop(u,FLAG_RESTART,0);
+	mark_stop(u,FLAG_RESTART,0,origin);
 	unit_dispatch();
 	return 0;
+}
+
+int unit_cycle(unit*u){
+	return unit_cycle_internal(u,UNIT_START_EXTERNAL);
+}
+
+int unit_cycle_for_activation(unit*u){
+	return unit_cycle_internal(u,UNIT_START_ACTIVATION);
 }
 
 int unit_reload(unit*u){
@@ -780,6 +826,7 @@ static bool restart_due(unit*u,unit_result result){
 
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	bool failing=u->failing,again_start=u->restart_after_stop,restart;
+	unit_start_origin origin=u->restart_origin;
 	if(u->status==STAT_STOPPED&&result==RES_NONE)return;
 	timer_cancel(&u->timeout_timer);
 	if(reason)unit_set_reason(u,"%s",reason);
@@ -811,7 +858,7 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	// a reload kept its new form for when it is down: whatever comes next is in it
 	if(u->loaded&&u->pending)unit_apply_pending(u);
 	if(again_start){
-		mark_start(u,0);
+		mark_start(u,0,origin);
 		unit_dispatch();
 		return;
 	}
@@ -823,7 +870,8 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		 * be; a stop asked for took them down with it already.
 		 */
 		if(u->result==RES_FAILED)FOR_LINKS(other,u,DEP_REQUIRES,true)
-			if(other->status==STAT_STARTING||unit_active(other))mark_stop(other,0,0);
+			if(other->status==STAT_STARTING||unit_active(other))
+				mark_stop(other,0,0,UNIT_START_EXTERNAL);
 	}
 	if(!u->loaded){
 		forget(u);
@@ -837,7 +885,7 @@ static void restart_fire(mgr_timer*t){
 	if(!u->restarting)return;
 	u->restarting=false;
 	mgr_log(LOG_INFO,"%s: restarting",u->name);
-	mark_start(u,0);
+	mark_start(u,0,UNIT_START_RESTART);
 	unit_dispatch();
 }
 
@@ -855,7 +903,7 @@ static void timeout_fire(mgr_timer*t){
 		else unit_set_stopped(u,RES_FAILED,NULL);
 	}else if(unit_active(u)){
 		unit_set_reason(u,"it ran for its %llu ms",(unsigned long long)u->timeout_running);
-		mark_stop(u,0,0);
+		mark_stop(u,0,0,UNIT_START_EXTERNAL);
 		unit_dispatch();
 	}
 }

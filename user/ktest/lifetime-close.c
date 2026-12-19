@@ -42,6 +42,11 @@ static uint64_t now_ms(void){
 	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
 }
 
+static void sleep_ms(unsigned ms){
+	struct timespec delay={.tv_sec=ms/1000,.tv_nsec=(long)(ms%1000)*1000000};
+	while(nanosleep(&delay,&delay)<0&&errno==EINTR);
+}
+
 static int32_t lifetime(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	(void)bus;(void)call;(void)msg;(void)data;
 	return 0;
@@ -379,6 +384,7 @@ int ff_lifetime_close_main(int argc,char**argv){
 	check(&state,watch_client(client,state.epoch)==0,
 		"the manager accepts a client death link");
 	if(state.failed)goto out;
+	sleep_ms(10100);
 	check(&state,watch_client(client,state.epoch)==-EBUSY,
 		"a duplicate client watch is rejected");
 	link=ipcbus_link_to_death(observer,LIFE_PATH,LIFE_MEMBER,state.epoch,death_cleanup,&state);
@@ -389,7 +395,8 @@ int ff_lifetime_close_main(int argc,char**argv){
 	state.saw_death=false;
 	race_test(&state,observer);
 	if(state.failed)goto out;
-	check(&state,unit_call(client,"StartBound")==0,"the bound unit starts");
+	check(&state,unit_call(client,"StartBound")==0,
+		"a root client watch remains valid beyond the ten-second idle expiry");
 	if(state.failed)goto out;
 	check(&state,wait_status(observer,"running",5000),"the unit reaches running");
 	if(state.failed)goto out;

@@ -1,0 +1,17 @@
+name: test-lease-restart-native
+type: service
+service:
+  mode: foreground
+  lease-idle: 2
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-restart-native]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root
+    restart:
+      command: /bin/true
+      user: root

@@ -68,7 +68,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	clipboard-selftest pointer-test-selftest \
 	emulated-input-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
-	ff-provider-input ff-provider-reservation ff-lifetime-close \
+	ff-provider-input ff-provider-reservation ff-lifetime-close ff-service-idle-race \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \
 	bluetoothd-secret-selftest bluetoothd-selftest boot-config-selftest \
 	bootmenu-selftest \

@@ -1,0 +1,14 @@
+name: test-lease-capability
+type: service
+service:
+  mode: foreground
+  lease-idle: 0.25
+  lease-allow:
+    capabilities: [net_bind_service]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-capability]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root

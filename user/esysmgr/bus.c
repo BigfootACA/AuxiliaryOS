@@ -16,6 +16,11 @@
  *   Shutdown {action}          root: poweroff, reboot or halt
  *   WatchClient {path, member, ownerEpoch}
  *                              root: watch one client's lifetime method
+ *   WatchLeaseClient {path, member, ownerEpoch}
+ *                              anyone: watch this call's lease lifetime
+ *   AcquireLease {path}        a watched client: wait for a service lease
+ *   ReleaseLease {path, lease} release one lease owned by the caller
+ *   ReleaseLeases {}           release every lease owned by the caller
  *   UnitChanged                a channel: {name, status, result} on every change
  *   ClientDeath                a channel: {bus} when that client is gone
  *
@@ -77,6 +82,9 @@ typedef struct activation{
 // how many times a unit that ended well without serving what it was started for is started again for it
 #define ACTIVATION_AGAIN_MAX 2
 #define CLIENT_LINK_MAX 16
+#define CLIENT_LINK_UID_MAX 2
+#define CLIENT_LINK_UNPRIV_MAX 12
+#define CLIENT_LINK_IDLE_MS 10000
 
 static int bus=-1;
 static int changed=-1;
@@ -88,7 +96,9 @@ static list_queue activations=list_queue_initiator;
 typedef struct client_link{
 	list node;
 	uint64_t bus;
+	uid_t uid;
 	int watch;
+	mgr_timer timer;
 }client_link;
 
 static list_queue client_links=list_queue_initiator;
@@ -103,17 +113,33 @@ static client_link*find_client_link(uint64_t owner){
 	return NULL;
 }
 
+static void client_link_expire(mgr_timer*timer){
+	client_link*link=timer->ctx;
+	if(find_client_link(link->bus)==link)
+		bus_client_unlink(link->bus);
+}
+
 static void remove_client_link(client_link*link){
+	timer_cancel(&link->timer);
 	list_queue_remove(&client_links,&link->node);
 	client_link_count--;
 }
 
 bool bus_client_watched(uint64_t owner){return find_client_link(owner)!=NULL;}
 
+void bus_client_hold(uint64_t owner){
+	client_link*link=find_client_link(owner);
+	if(link)timer_cancel(&link->timer);
+}
+
 /* A normal stop releases the link: the client may bind a fresh one later. */
 void bus_client_unlink(uint64_t owner){
 	client_link*link=find_client_link(owner);
 	if(!link)return;
+	if(lease_owner_has(owner)||service_client_bound(owner)){
+		timer_cancel(&link->timer);
+		return;
+	}
 	remove_client_link(link);
 	if(link->watch>=0)ipcbus_unlink_to_death(link->watch);
 	free(link);
@@ -145,6 +171,7 @@ static void client_gone(void*userdata){
 		ipcbus_writer_fini(&w);
 	}
 	service_client_died(owner);
+	lease_client_died(owner);
 	free(link);
 }
 
@@ -363,9 +390,13 @@ static int32_t on_watch_client(int connection,ipcbus_call*call,const ipcbus_mess
 	const char*path,*member;
 	int64_t epoch;
 	client_link*link;
+	size_t owned = 0, unprivileged = 0;
 	int watch;
-	(void)connection;(void)userdata;
-	if(!from_root(call,msg))return 0;
+	(void)connection;
+	if (!userdata && !from_root(call, msg))
+		return 0;
+	if (userdata && !service_lease_watch_authorized(msg))
+		return reply_error(call, EACCES, "caller is not authorized for a leased service");
 	if(ipcbus_view_count(msg->value)!=3||
 		!(path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),NULL))||!*path||
 		!(member=ipcbus_view_string(ipcbus_view_get(msg->value,"member"),NULL))||!*member||
@@ -375,10 +406,21 @@ static int32_t on_watch_client(int connection,ipcbus_call*call,const ipcbus_mess
 	if(find_client_link(msg->bus)){
 		return reply_error(call,EBUSY,"that client is watched already");
 	}
-	if(client_link_count>=CLIENT_LINK_MAX)
+	for (list *node = client_links.head; node; node = list_next(node)) {
+		client_link *existing = container_of(node, client_link, node);
+
+		if (existing->uid == msg->uid)
+			owned++;
+		if (existing->uid)
+			unprivileged++;
+	}
+	if (client_link_count >= CLIENT_LINK_MAX ||
+	    (msg->uid && (owned >= CLIENT_LINK_UID_MAX ||
+			  unprivileged >= CLIENT_LINK_UNPRIV_MAX)))
 		return reply_error(call,ENOSPC,"too many client lifetime watches");
 	if(!(link=calloc(1,sizeof(*link))))return reply_error(call,ENOMEM,NULL);
 	link->bus=msg->bus;
+	link->uid = msg->uid;
 	watch=ipcbus_link_to_death(bus,path,member,msg->bus,client_gone,link);
 	if(watch<0){
 		int error=errno;
@@ -386,8 +428,11 @@ static int32_t on_watch_client(int connection,ipcbus_call*call,const ipcbus_mess
 		return reply_error(call,error,strerror(error));
 	}
 	link->watch=watch;
+	link->timer.fn=client_link_expire;
+	link->timer.ctx=link;
 	list_queue_push(&client_links,&link->node);
 	client_link_count++;
+	if(userdata)timer_arm_in(&link->timer,CLIENT_LINK_IDLE_MS);
 	return 0;
 }
 
@@ -885,6 +930,7 @@ void bus_sync_activators(void){
 
 void bus_unit_changed(unit*u){
 	ipcbus_writer w;
+	lease_unit_changed(u);
 	if(changed>=0){
 		ipcbus_writer_init(&w,NULL,0);
 		ipcbus_write_map_begin(&w);
@@ -960,7 +1006,7 @@ bool bus_object_exists(const char*path){
 }
 
 int bus_init(void){
-	int e;
+	int e, lease_method;
 	if(bus>=0)return 0;
 	if((bus=ipcbus_create())<0){
 		e=errno;
@@ -972,6 +1018,21 @@ int bus_init(void){
 		mgr_log(LOG_WARN,"cannot keep %s to root: %s",ESYSMGR_BUS_PATH,strerror(errno));
 	ipcbus_set_mode(bus,0777);
 	if((e=method("List",on_list,NULL))||(e=method("Get",on_get,NULL)))goto fail;
+	e = method("WatchLeaseClient", on_watch_client, (void *)1);
+	if (e)
+		goto fail;
+	e = method("ReleaseLease", lease_release, NULL);
+	if (e)
+		goto fail;
+	e = method("ReleaseLeases", lease_release_all, NULL);
+	if (e)
+		goto fail;
+	lease_method = ipcbus_create_method_ex(bus, ESYSMGR_BUS_PATH, "AcquireLease",
+					       IPCBUS_REG_CANCEL, lease_acquire, NULL);
+	if (lease_method < 0 || ipcbus_method_on_cancel(lease_method, lease_cancel) < 0) {
+		e = errno;
+		goto fail;
+	}
 	if((changed=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,"UnitChanged"))<0){
 		e=errno;
 		mgr_log(LOG_ERR,"cannot send %s UnitChanged: %s",ESYSMGR_BUS_PATH,strerror(e));

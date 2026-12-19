@@ -170,6 +170,7 @@ check_source_tree_clean(){
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS window-safe-area"
+VALID_GROUPS="$VALID_GROUPS ff-service-idle-race"
 VALID_GROUPS="$VALID_GROUPS virt-clients"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
@@ -5381,6 +5382,12 @@ expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'bootlogo handoff complete: all layers released' \
 	'bootlogo-to-desktop handoff leaves no bootlogo-owned layers'
+
+run_case "ff-service-idle-race" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=applet:ff-service-idle-race"
+expect_in "ff-service-idle-race" "$LOGDIR/ff-service-idle-race.log" \
+	'ff-service-idle-race: [1-9][0-9]* checks, 0 failures' \
+	'leases keep a service alive until its idle timeout'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \

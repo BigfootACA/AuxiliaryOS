@@ -1,0 +1,6 @@
+name: test-lease-dependency-socket
+type: socket
+socket:
+  service: test-lease-dependency
+  accept: true
+  listen: unix://@test-lease-dependency-socket

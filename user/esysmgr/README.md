@@ -50,6 +50,54 @@ even at boot when invalid unit files may otherwise be skipped. This fails
 closed: no service starts with an unprotected bus namespace. Boot enters the
 emergency shell; a failed reload keeps the previously loaded units.
 
+Foreground and daemon services may opt in to connection leases with
+`service.lease-idle`, a duration in seconds, and a `bus-own` entry naming an
+`/apps/<package>` path. Each client
+first publishes a lifetime method on its own IPCBUS connection and calls
+`/system/esysmgr` `WatchLeaseClient` with `{path, member, ownerEpoch}` for that
+method and its connection ID. It then calls `AcquireLease` with the service
+`{path}` and keeps the returned `lease` integer. The call completes once the
+service is running, or fails if startup fails. `ReleaseLease` takes `{path,
+lease}` on the same connection. `ReleaseLeases {}` releases every lease owned
+by that connection, including one whose reply was lost. Disconnecting the
+connection also releases all of its leases. Failed or canceled acquisitions
+release their watch; a watch with no lease or bound service expires after ten
+seconds. Register a new watch before acquiring again. A removed watch no longer
+sends `ClientDeath` when the connection closes. A UID may hold at most 32
+leases per service. Each non-root UID may hold at most two client watches;
+the non-root watch pool holds 12 clients total, leaving four of the 16 global
+slots for root. Per service, 224 non-root leases leave 32 of the 256 global
+leases for root. `AcquireLease` checks permissions for the named service:
+root and callers with the `service` role are allowed by default. Other
+non-root roles, including `accessibility`, `manager` and `admin`, need an
+explicit `service.lease-allow` rule. Root remains authorized regardless of
+role. A service may add callers under `service.lease-allow`, with `uids`,
+`groups` and `capabilities` lists. `WatchLeaseClient` allows root, the
+`service` role, or a caller authorized for at least one loaded lease-managed
+service. `/system/esysmgr` `List` remains public and returns unit names, types,
+statuses, results, descriptions and wanted state. When the
+last lease goes away, a service started by a lease stops after the configured
+idle time, once every active `requires` unit has stopped. A dependency started
+by a lease is also reclaimed after its own idle time. An explicit root start
+or restart keeps it running; a socket or bus activation does not take it over.
+An acquisition while it is stopping waits for a replacement to start.
+Services without `lease-idle` retain their existing lifecycle. A service that
+must publish its endpoint before clients proceed should use `startup-pipe` for
+readiness.
+
+For example, a test service can allow one UID in addition to root and system
+roles:
+
+```yaml
+service:
+  lease-idle: 5
+  lease-allow:
+    uids: [1001]
+```
+
+The lists may instead name groups or effective capabilities. Entries are
+additive; they do not remove the root and system-role defaults.
+
 Product programs, libraries and base configuration are linked into the
 kernel under `/kifs/bin`, `/kifs/lib` and `/kifs/etc`. Writable root directories
 contain links preserving `/usr/bin`, `/usr/lib`, `/bin`, `/lib` and `/etc`.

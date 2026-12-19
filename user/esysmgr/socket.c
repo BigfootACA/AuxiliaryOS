@@ -596,7 +596,10 @@ static void sock_stop(unit*u){
 	 * listens anew, as its going down waits on its processes and this
 	 * comes back at once.
 	 */
-	if(!s->accept&&svc&&!service_idle(svc))(void)(u->restart_after_stop?unit_cycle(svc):unit_stop(svc));
+	if(!s->accept&&svc&&!service_idle(svc))
+		(void)(u->restart_after_stop?
+			(u->restart_origin==UNIT_START_EXTERNAL?unit_cycle(svc):
+			 unit_cycle_for_activation(svc)):unit_stop(svc));
 	sock_close(s);
 	unit_set_stopped(u,RES_SUCCESS,NULL);
 }

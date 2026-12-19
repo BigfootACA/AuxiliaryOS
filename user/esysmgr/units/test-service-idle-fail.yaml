@@ -1,0 +1,16 @@
+name: test-service-idle-fail
+type: service
+description: A lease service that cannot start
+service:
+  mode: foreground
+  lease-idle: 0.25
+  security:
+    role: service
+  bus-own: [/apps/test-service-idle-fail]
+  actions:
+    start-pre:
+      command: /bin/sleep 2
+      user: root
+    start:
+      command: /bin/no-such-lease-test-program
+      user: root

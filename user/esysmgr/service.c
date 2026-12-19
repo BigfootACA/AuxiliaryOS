@@ -138,6 +138,12 @@ typedef struct service{
 	bool session_scopes;
 	char**bus_own;
 	bool bus_lease;
+	bool lease_managed;
+	uint64_t lease_idle;
+	uid_t lease_uids[16];
+	gid_t lease_gids[16];
+	size_t lease_uid_count,lease_gid_count;
+	uint64_t lease_capabilities;
 	uint64_t lease_bus;
 	/* The authenticated client bus that keeps this bound service alive. */
 	uint64_t client_bus;
@@ -156,6 +162,7 @@ typedef struct service{
 	 * it runs as, would otherwise hold the manager still.
 	 */
 	int stage_exec_fd,main_exec_fd;
+	watch*exec_w;
 	/*
 	 * What a child said on that pipe, kept so that a child that has already
 	 * said it is told of again when it is reaped.
@@ -218,6 +225,7 @@ static void service_free(unit*u){
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_watchdog(s);
+	unwatch(s->exec_w);
 	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
 	if(s->main_exec_fd>=0)close(s->main_exec_fd);
 	free(s->told);
@@ -367,6 +375,70 @@ static int parse_capabilities(unit*u,service*s,const cfg*c,char*error,
 	return 0;
 }
 
+static int parse_lease_allow(unit*u,service*s,const cfg*c,char*error,size_t len){
+	bool declared=false;
+	if(c->kind!=CFG_MAP)FAIL("%s: lease-allow is a map",u->name);
+	for(size_t i=0;i<c->count;i++){
+		const cfg*values=c->items[i];
+		if(values->kind!=CFG_LIST||!values->count)
+			FAIL("%s: lease-allow %s is a nonempty list",u->name,c->keys[i]);
+		declared=true;
+		if(!strcmp(c->keys[i],"uids")){
+			for(size_t j=0;j<values->count;j++){
+				uid_t uid;
+				long number;
+				const char*name=cfg_str(values->items[j]);
+				if(s->lease_uid_count>=sizeof(s->lease_uids)/sizeof(*s->lease_uids))
+					FAIL("%s: lease-allow has too many UIDs",u->name);
+				if(cfg_long(values->items[j],&number)){
+					if(number<0||(unsigned long)number>=UINT32_MAX)
+						FAIL("%s: lease-allow UID is out of range",u->name);
+					uid=(uid_t)number;
+				}else if(!name||lookup_user(name,&uid,NULL,NULL))
+					FAIL("%s: lease-allow UID %s is unknown",u->name,name?:"(missing)");
+				s->lease_uids[s->lease_uid_count++]=uid;
+			}
+		}else if(!strcmp(c->keys[i],"groups")){
+			for(size_t j=0;j<values->count;j++){
+				gid_t gid;
+				long number;
+				const char*name=cfg_str(values->items[j]);
+				if(s->lease_gid_count>=sizeof(s->lease_gids)/sizeof(*s->lease_gids))
+					FAIL("%s: lease-allow has too many groups",u->name);
+				if(cfg_long(values->items[j],&number)){
+					if(number<0||(unsigned long)number>=UINT32_MAX)
+						FAIL("%s: lease-allow group is out of range",u->name);
+					gid=(gid_t)number;
+				}else if(!name||lookup_group(name,&gid))
+					FAIL("%s: lease-allow group %s is unknown",u->name,name?:"(missing)");
+				s->lease_gids[s->lease_gid_count++]=gid;
+			}
+		}else if(!strcmp(c->keys[i],"capabilities")){
+			char**names=cfg_strings(values);
+			if(!names)FAIL("%s: lease-allow capabilities is a list of names",u->name);
+			for(size_t j=0;names[j];j++){
+				size_t k;
+				for(k=0;k<sizeof(capability_names)/sizeof(*capability_names);k++)
+					if(!strcmp(names[j],capability_names[k].name))break;
+				if(k==sizeof(capability_names)/sizeof(*capability_names)){
+					char unknown[64];
+					strlcpy(unknown,names[j],sizeof(unknown));
+					strv_free(names);
+					FAIL("%s: lease-allow has no capability %s",u->name,unknown);
+				}
+				if(capability_names[k].number>=64){
+					strv_free(names);
+					FAIL("%s: lease-allow capability is out of range",u->name);
+				}
+				s->lease_capabilities|=UINT64_C(1)<<capability_names[k].number;
+			}
+			strv_free(names);
+		}else FAIL("%s: lease-allow has no %s",u->name,c->keys[i]);
+	}
+	if(!declared)FAIL("%s: lease-allow must name a UID, group or capability",u->name);
+	return 0;
+}
+
 static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	service*s;
 	const char*mode;
@@ -450,6 +522,12 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!(s->bus_own=cfg_strings(v))||!s->bus_own[0])FAIL("%s: bus-own is a nonempty path list",u->name);
 		}else if(!strcmp(key,"bus-lease")){
 			if(!cfg_bool(v,&s->bus_lease))FAIL("%s: bus-lease is true or false",u->name);
+		} else if (!strcmp(key, "lease-idle")) {
+			if (!cfg_seconds(v, &s->lease_idle))
+				FAIL("%s: lease-idle is seconds", u->name);
+			s->lease_managed = true;
+		} else if (!strcmp(key, "lease-allow")) {
+			if((r=parse_lease_allow(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "security")) {
 			const char *role;
 			char **grants;
@@ -519,6 +597,16 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	}
 	if(s->bus_own&&!s->role_service)FAIL("%s: bus-own requires a trusted service role",u->name);
 	if(s->bus_lease&&(!s->role_service||!s->bus_own))FAIL("%s: bus-lease requires a service-owned path",u->name);
+	if (s->lease_managed && (!s->bus_own || s->bus_lease || s->mode == MODE_ONCE))
+		FAIL("%s: lease-idle requires an unbound long-running service", u->name);
+	if (s->lease_managed)
+		for (size_t index = 0; s->bus_own[index]; index++) {
+			const char *path = s->bus_own[index];
+			if (strncmp(path, "/apps/", 6) || !path[6] || strchr(path + 6, '/'))
+				FAIL("%s: lease-idle requires /apps/<package> paths", u->name);
+		}
+	if((s->lease_uid_count||s->lease_gid_count||s->lease_capabilities)&&!s->lease_managed)
+		FAIL("%s: lease-allow requires lease-idle",u->name);
 	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;
 	return 0;
 }
@@ -550,6 +638,39 @@ int service_bus_account(unit*u,uid_t*uid,gid_t*gid){
 
 char**service_bus_owned(unit*target){
 	return target->type==UNIT_SERVICE&&SVC(target)?SVC(target)->bus_own:NULL;
+}
+
+bool service_lease_idle(unit *target, uint64_t *idle)
+{
+	service *state = target->type == UNIT_SERVICE ? SVC(target) : NULL;
+	if (!state || !state->lease_managed)
+		return false;
+	if (idle)
+		*idle = state->lease_idle;
+	return true;
+}
+
+bool service_lease_authorized(unit*target,const ipcbus_message*msg){
+	service*state=target&&target->type==UNIT_SERVICE?SVC(target):NULL;
+	if(!state||!state->lease_managed||!msg)return false;
+	if(service_lease_role_default_allowed(msg))return true;
+	for(size_t i=0;i<state->lease_uid_count;i++)
+		if(msg->uid==state->lease_uids[i])return true;
+	for(size_t i=0;i<state->lease_gid_count;i++)
+		if(ipcbus_peer_in_group(msg,state->lease_gids[i]))return true;
+	for(unsigned cap=0;cap<64;cap++)
+		if((state->lease_capabilities&(UINT64_C(1)<<cap))&&ipcbus_peer_capable(msg,cap))return true;
+	return false;
+}
+
+bool service_lease_watch_authorized(const ipcbus_message*msg){
+	if(!msg)return false;
+	if(!msg->uid)return true;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*target=container_of(l,unit,node);
+		if(service_lease_authorized(target,msg))return true;
+	}
+	return false;
 }
 
 int service_start_bound(unit*target,uint64_t lease_bus){
@@ -1216,6 +1337,7 @@ static int start_main(unit*u);
 static int start_done(unit*u);
 static void stop_continue(unit*u);
 static void stop_finish(unit*u);
+static int exec_error(int *fd,int *said);
 
 // run stage, or go straight on when the service has no such action; what it failed with
 static int run_stage(unit*u,int stage){
@@ -1352,6 +1474,25 @@ static void watchdog_fire(unit*u){
 	stop_continue(u);
 }
 
+static void on_exec(void *ctx, uint32_t events)
+{
+	unit *u = ctx;
+	service *s = SVC(u);
+	int error;
+	(void)events;
+	unwatch(s->exec_w);
+	s->exec_w = NULL;
+	error = exec_error(&s->main_exec_fd, &s->main_exec_error);
+	if (u->status != STAT_STARTING)
+		return;
+	if (error) {
+		s->main_exec_error = error;
+		unit_set_reason(u, "start: %s: %s", s->actions[ST_START]->argv[0], strerror(error));
+		fail_start(u);
+	} else
+		start_done(u);
+}
+
 static int start_main(unit*u){
 	service*s=SVC(u);
 	int e=spawn(u,ST_START,true);
@@ -1368,7 +1509,20 @@ static int start_main(unit*u){
 	if(s->mode!=MODE_FOREGROUND)return 0;
 	if(s->ready_fd>=0){
 		s->ready_len=0;
-		if(!(s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u)))close_ready(s);
+		s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u);
+		if(!s->ready_w&&s->lease_managed){
+			unit_set_reason(u,"cannot watch readiness: %s",strerror(errno));
+			close_ready(s);
+			fail_start(u);
+		}
+		return 0;
+	}
+	if(s->lease_managed&&s->main_exec_fd>=0){
+		s->exec_w=watch_fd(s->main_exec_fd,EPOLLIN|EPOLLHUP,on_exec,u);
+		if(!s->exec_w){
+			unit_set_reason(u,"cannot watch start: %s",strerror(errno));
+			fail_start(u);
+		}
 		return 0;
 	}
 	return start_done(u);
@@ -1574,6 +1728,8 @@ static void stop_finish(unit*u){
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_watchdog(s);
+	unwatch(s->exec_w);
+	s->exec_w = NULL;
 	close_ready(s);
 	// what the children said about their exec is of no use to a service that is down
 	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
@@ -1732,11 +1888,19 @@ static void stage_exited(unit*u,int status,int exec_e){
 static void on_child(void*ctx,pid_t pid,int status){
 	unit*u=ctx;
 	service*s=SVC(u);
-	if(pid==s->main_pid)main_exited(u,status,exec_error(&s->main_exec_fd,&s->main_exec_error));
-	else if(pid==s->stage_pid)stage_exited(u,status,exec_error(&s->stage_exec_fd,&s->stage_exec_error));
+	if(pid==s->main_pid){
+		int error=s->main_exec_error;
+		unwatch(s->exec_w);
+		s->exec_w=NULL;
+		if(!error)error=exec_error(&s->main_exec_fd,&s->main_exec_error);
+		s->main_exec_error=0;
+		main_exited(u,status,error);
+	}else if(pid==s->stage_pid)
+		stage_exited(u,status,exec_error(&s->stage_exec_fd,&s->stage_exec_error));
 }
 
-static bool service_client_bound(uint64_t owner){
+bool service_client_bound(uint64_t owner)
+{
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		service*s=u->type==UNIT_SERVICE?SVC(u):NULL;
@@ -1750,6 +1914,7 @@ static bool service_client_bound(uint64_t owner){
 static int service_start(unit*u){
 	service*s=SVC(u);
 	s->outcome=RES_NONE;
+	s->main_exec_error = 0;
 	s->stopping=false;
 	s->stop_sent=false;
 	s->stage_cut=false;

@@ -1,0 +1,10 @@
+name: test-service-idle-dependent
+type: service
+description: A service requiring the lease service
+requires: [test-service-idle]
+after: [test-service-idle]
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

@@ -1,0 +1,9 @@
+name: test-lease-wait-blocker
+type: service
+service:
+  mode: foreground
+  actions:
+    start-pre:
+      command: /bin/sleep 2
+    start:
+      command: /bin/sleep 1000

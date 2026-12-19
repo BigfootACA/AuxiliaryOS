@@ -1,0 +1,17 @@
+name: test-lease-stopping
+type: service
+service:
+  mode: foreground
+  lease-idle: 0.05
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-stopping]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root
+    stop:
+      command: /bin/sleep 3
+      user: root

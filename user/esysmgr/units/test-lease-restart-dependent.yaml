@@ -1,0 +1,21 @@
+name: test-lease-restart-dependent
+type: service
+requires: [test-service-idle]
+after: [test-service-idle]
+restart:
+  mode: always
+  delay: 2
+  limit: 5
+  interval: 10
+service:
+  mode: foreground
+  lease-idle: 1
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-restart-dependent]
+  actions:
+    start:
+      command: /bin/sleep 0.5
+      user: root

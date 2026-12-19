@@ -5,6 +5,7 @@
 
 int ff_provider_display_main(int argc,char**argv);
 int ff_lifetime_close_main(int argc,char**argv);
+int ff_service_idle_race_main(int argc, char **argv);
 int ff_provider_topology_main(int argc,char**argv);
 int ff_provider_policy_main(int argc,char**argv);
 int ff_provider_input_main(int argc,char**argv);
@@ -148,6 +149,7 @@ static const multicall_applet applets[]={
 	{"adb-peer-test",adb_peer_test_main},
 	{"ff-provider-display",ff_provider_display_main},
 	{"ff-lifetime-close",ff_lifetime_close_main},
+	{"ff-service-idle-race", ff_service_idle_race_main},
 	{"ff-provider-topology",ff_provider_topology_main},
 	{"ff-provider-policy",ff_provider_policy_main},
 	{"ff-provider-input",ff_provider_input_main},

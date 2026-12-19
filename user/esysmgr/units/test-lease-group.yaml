@@ -1,0 +1,14 @@
+name: test-lease-group
+type: service
+service:
+  mode: foreground
+  lease-idle: 0.25
+  lease-allow:
+    groups: [2000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-group]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root

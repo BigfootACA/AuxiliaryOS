@@ -1,0 +1,14 @@
+name: test-lease-restart-fallback
+type: service
+service:
+  mode: foreground
+  lease-idle: 2
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-restart-fallback]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root

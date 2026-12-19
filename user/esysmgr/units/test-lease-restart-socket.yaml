@@ -1,0 +1,5 @@
+name: test-lease-restart-socket
+type: socket
+socket:
+  service: test-lease-restart-fallback
+  listen: unix://@test-lease-restart-socket

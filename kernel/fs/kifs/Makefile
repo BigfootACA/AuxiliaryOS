@@ -31,7 +31,14 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	ktest-run desktop-session-test handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	desktop-shell-input-session \
-	test-role-app-events test-role-no-app-events test-role-app-events-hold
+	test-role-app-events test-role-no-app-events test-role-app-events-hold \
+	test-service-idle test-service-idle-fail \
+	test-lease-allowed test-lease-root-only test-lease-group test-lease-capability \
+	test-lease-restart-dependent test-lease-restart-fallback test-lease-restart-native \
+	test-lease-dependency test-lease-auto \
+	test-lease-dependency-socket test-lease-stopping \
+	test-lease-wait-blocker test-lease-waiting \
+	test-lease-restart-error
 kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest
 kifs-test-programs += emulated-input-selftest
 ifeq ($(TEST_PROVIDERS),1)

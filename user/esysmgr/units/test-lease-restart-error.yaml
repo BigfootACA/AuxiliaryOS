@@ -1,0 +1,20 @@
+name: test-lease-restart-error
+type: service
+service:
+  mode: foreground
+  lease-idle: 0.05
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-restart-error]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root
+    reload:
+      command: /bin/sleep 2
+      user: root
+    restart:
+      command: /bin/no-such-lease-restart
+      user: root

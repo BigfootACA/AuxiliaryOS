@@ -18,6 +18,7 @@
 #include<stddef.h>
 #include<sys/types.h>
 #include<list.h>
+#include<ipcbus.h>
 
 #define ESYSMGR_BUS_PATH "/system/esysmgr"
 // where session scopes are made and managed
@@ -165,6 +166,14 @@ typedef enum unit_status{
 	STAT_COUNT,
 }unit_status;
 
+// why a unit is being started, kept across a stop that delays it
+typedef enum unit_start_origin{
+	UNIT_START_EXTERNAL,
+	UNIT_START_LEASE,
+	UNIT_START_RESTART,
+	UNIT_START_ACTIVATION,
+}unit_start_origin;
+
 typedef enum unit_result{
 	RES_NONE,
 	RES_SUCCESS,
@@ -261,6 +270,8 @@ struct unit{
 	bool stop_asked;
 	// stopping as part of a restart, or asked to start while stopping
 	bool restart_after_stop;
+	// where a start delayed by that stop came from
+	unit_start_origin restart_origin;
 	// the walk of marks that last marked it to stop, how and how deep: once is enough in one walk
 	unsigned stop_walk,stop_flags,stop_depth;
 	// stopping because it did not start in time: it failed
@@ -301,10 +312,14 @@ extern bool unit_active(const unit*u);
 extern bool unit_inactive(const unit*u);
 // ask for a unit to be started or stopped, with what goes along: 0, or an errno
 extern int unit_start(unit*u);
+extern int unit_start_for_lease(unit *u);
 extern int unit_stop(unit*u);
+extern int unit_stop_for_lease(unit*u);
 extern int unit_restart(unit*u);
 // a stop and a start, whatever restart action it has, with what requires it going down and back too
 extern int unit_cycle(unit*u);
+// the same for a socket or bus activation, which does not take a leased unit over
+extern int unit_cycle_for_activation(unit*u);
 // for a shutdown: every unit but the actions
 extern void unit_stop_all(void);
 /*
@@ -330,6 +345,7 @@ extern bool service_role_path_valid(const char *source,const char *name);
 extern void unit_apply_pending(unit*u);
 // whom a unit names in its deps of a kind, or who names it
 extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap);
+extern unit*unit_dep_at(const unit*u,dep_kind kind,bool reverse,size_t index);
 // units or dependencies were added or taken away: the index is built again when next used
 extern void unit_index_invalidate(void);
 // new forms put in place leave the index be while held, the holder making it dirty after
@@ -363,9 +379,27 @@ extern char**service_bus_prefixes(unit*u);
 // service.c: whose those prefixes are, the account its start action runs as
 extern int service_bus_account(unit*u,uid_t*uid,gid_t*gid);
 extern char**service_bus_owned(unit*target);
+extern bool service_lease_idle(unit *target, uint64_t *idle);
+extern bool service_lease_authorized(unit *target,const ipcbus_message *msg);
+extern bool service_lease_watch_authorized(const ipcbus_message *msg);
+extern bool service_lease_role_default_allowed(const ipcbus_message *msg);
+extern bool service_lease_quota_reached(size_t total,size_t owned,size_t unprivileged,uid_t uid);
+extern int32_t lease_acquire(int bus, ipcbus_call *call, const ipcbus_message *msg, void *userdata);
+extern int32_t lease_release(int bus, ipcbus_call *call, const ipcbus_message *msg, void *userdata);
+extern int32_t lease_release_all(int bus, ipcbus_call *call, const ipcbus_message *msg, void *userdata);
+extern void lease_cancel(int bus, int handle, const ipcbus_message *msg, void *userdata);
+extern bool lease_owner_has(uint64_t owner);
+extern bool lease_unit_tracked(unit *target);
+extern void lease_client_died(uint64_t owner);
+extern void lease_unit_changed(unit *target);
+extern void lease_recheck_all(void);
+extern void lease_start(unit *target, unit_start_origin origin);
+extern void lease_external_start(unit *target);
 extern int service_start_bound(unit*target,uint64_t lease_bus);
 extern void service_client_died(uint64_t bus);
+extern bool service_client_bound(uint64_t owner);
 extern bool bus_client_watched(uint64_t owner);
+extern void bus_client_hold(uint64_t owner);
 extern void bus_client_unlink(uint64_t owner);
 extern void service_test_before_start_bound(uint64_t lease_bus);
 extern void bus_test_client_gone(uint64_t owner);

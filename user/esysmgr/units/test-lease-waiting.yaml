@@ -1,0 +1,16 @@
+name: test-lease-waiting
+type: service
+requires: [test-lease-wait-blocker]
+after: [test-lease-wait-blocker]
+service:
+  mode: foreground
+  lease-idle: 0.05
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-waiting]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root

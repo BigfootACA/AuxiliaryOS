@@ -693,6 +693,7 @@ int load_units(char*error,size_t len,bool keep_going){
 		return r;
 	}
 	commit(&ld);
+	lease_recheck_all();
 	bus_reserve_units();
 	unit_dispatch();
 	return 0;

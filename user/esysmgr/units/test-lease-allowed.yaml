@@ -1,0 +1,14 @@
+name: test-lease-allowed
+type: service
+service:
+  mode: foreground
+  lease-idle: 0.25
+  lease-allow:
+    uids: [1001]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-allowed]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root

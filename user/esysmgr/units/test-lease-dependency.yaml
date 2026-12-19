@@ -1,0 +1,16 @@
+name: test-lease-dependency
+type: service
+requires: [test-service-idle]
+after: [test-service-idle]
+service:
+  mode: foreground
+  lease-idle: 0.25
+  lease-allow:
+    uids: [1000]
+  security:
+    role: service
+  bus-own: [/apps/test-lease-dependency]
+  actions:
+    start:
+      command: /bin/sleep 1000
+      user: root
