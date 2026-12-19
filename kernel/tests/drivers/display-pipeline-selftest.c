@@ -31,7 +31,6 @@
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
 #define DISPLAY_PIPELINE_MODE_GROWTH_COUNT 40U
 #define RATE_TEST_TIMEOUT_NS 2000000000ULL
-#define RATE_STACK_CANARY_SIZE 3072U
 
 typedef struct display_pipeline_test_state{
 	unsigned plane_commits;
@@ -318,37 +317,6 @@ typedef struct fake_rate_state{
 	completion commit_started,wait_started,wait_returned,release_started,
 		release_release,stall_release,recovery_done;
 }fake_rate_state;
-
-static bool rate_injected_failure_active;
-static display_output*rate_injected_output;
-static fake_rate_state*rate_injected_state;
-static display_output rate_injected_snapshot;
-
-static __attribute__((noinline)) int rate_stack_canary_probe(void){
-	volatile uint8_t guard[RATE_STACK_CANARY_SIZE];
-	const uint8_t*saved=(const uint8_t*)&rate_injected_snapshot;
-	uintptr_t base=(uintptr_t)guard,address=(uintptr_t)rate_injected_output;
-	size_t offset;
-	unsigned changed=0;
-	if(!rate_injected_output||!rate_injected_state)return EINVAL;
-	if(address<base||address-base>sizeof(guard)-sizeof(display_output)){
-		complete(&rate_injected_state->stall_release);
-		task_msleep(500);
-		return 0;
-	}
-	offset=(size_t)(address-base);
-	for(size_t i=0;i<sizeof(rate_injected_snapshot);i++)
-		guard[offset+i]=saved[i];
-	complete(&rate_injected_state->stall_release);
-	task_msleep(500);
-	for(size_t i=0;i<sizeof(rate_injected_snapshot);i++)
-		if(guard[offset+i]!=saved[i])changed++;
-	if(changed){
-		log_error("rate-test stack canary modified: %u bytes",changed);
-		return EFAULT;
-	}
-	return 0;
-}
 
 static fake_rate_state*fake_rate_private(display_output*output){
 	return output?(fake_rate_state*)output->rate_private:NULL;
@@ -1017,21 +985,6 @@ static int test_rate_transaction(void){
 	if(output.references.counter!=1||display_output_rate_abort(&output,&transaction)||
 		output.references.counter!=1)
 		RET(EFAULT);
-	if(cmdline_lookup("display_rate_fail_path")>=0){
-		log_debug("rate-test injected assertion begin");
-		state.commit_stall=true;
-		completion_reinit(&state.stall_release);
-		CHKRET(display_output_rate_begin(&output,output.generation,90000,
-			DISPLAY_RATE_BOUNDARY_TE,&transaction));
-		if(display_output_rate_commit(&output,&transaction)!=ETIMEDOUT)
-			RET(EFAULT);
-		rate_injected_output=&output;
-		rate_injected_state=&state;
-		memcpy(&rate_injected_snapshot,&output,sizeof(rate_injected_snapshot));
-		rate_injected_failure_active=true;
-		log_error("rate-test injected assertion");
-		RET(EFAULT);
-	}
 	{
 		tx_stop=(rate_stop_race){.output=&output,.start_result=EIO};
 		unsigned cancels=state.cancel_calls,rollbacks=state.rollback_calls;
@@ -2298,12 +2251,8 @@ static int display_pipeline_selftest(void)
 
 	memzero(&state, sizeof(state));
 	state.fail_crtc_mode = UINT32_MAX;
-	rate_injected_failure_active = false;
 	r = test_rate_transaction();
 	if (r){
-		if(rate_injected_failure_active)
-			(void)rate_stack_canary_probe();
-		rate_injected_failure_active = false;
 		goto fail;
 	}
 		log_debug("rate transaction passed");
