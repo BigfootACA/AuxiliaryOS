@@ -605,11 +605,17 @@ bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode)
 			DSI_COMPRESSION_PKTS((d->dsc->slice_count / per_packet) >> 1U);
 		expected |= DSI_COMPRESSION_DATATYPE(video ? MIPI_DSI_COMPRESSED_PIXEL_STREAM :
 						    MIPI_DSI_DCS_LONG_WRITE);
-		if (video)
+		if (video) {
 			expected |= DSI_COMPRESSION_WORD_COUNT(d->dsc->slice_chunk_size * per_packet);
-		else if (!dsi_firmware_value_valid(d, "compression chunk",
-			dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL2), d->dsc->slice_chunk_size))
-			return false;
+		} else {
+			uint32_t chunk = dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL2);
+			bool single_packet = d->dsc->slice_count <= per_packet;
+
+			if ((!single_packet || chunk) &&
+			    !dsi_firmware_value_valid(d, "compression chunk",
+						      chunk, d->dsc->slice_chunk_size))
+				return false;
+		}
 	}
 	compression = dsi_read(d, video ? DSI_VIDEO_COMPRESSION_CTRL : DSI_COMMAND_COMPRESSION_CTRL);
 	/* Disabled compression can retain datatype fields for either stream. */

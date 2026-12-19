@@ -642,7 +642,8 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 {
 	qcom_dsi_phy *peer = d->config.usecase == QCOM_DSI_PHY_MASTER ? dsi_phy_pll_peer(d) : NULL;
 	bool v7 = d->variant->generation == QCOM_DSI_PHY_7NM;
-	unsigned int bit_div, pixel_div, pixel_mux, running_pixel_div, running_mux;
+	unsigned int bit_div, pixel_div, pixel_mux, running_out_div, running_bit_div;
+	unsigned int running_pixel_div, running_mux, total_div;
 	uint32_t dec, frac, running_dec, running_frac, running_dividers, lock;
 	uint64_t input, scaled, vco, bit, byte, pixel, host_pixel, wanted_pixel = d->pixel_rate;
 	int64_t vco_ppm = 0, byte_ppm = 0, pixel_ppm = 0;
@@ -658,7 +659,10 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	running_frac = (pll_read(d, v7 ? 0xe4 : 0xd0) & 0xffU) |
 		((pll_read(d, v7 ? 0xe8 : 0xd4) & 0xffU) << 8) |
 		((pll_read(d, v7 ? 0xec : 0xd8) & 3U) << 16);
+	running_out_div = 1U << (pll_read(d, v7 ? 0x154 : 0x140) & 3U);
 	running_dividers = phy_read(d, 0x10);
+	running_bit_div = running_dividers & 0xfU;
+	total_div = running_bit_div ? running_out_div * running_bit_div : 0U;
 	running_pixel_div = (running_dividers >> 4) & 0xfU;
 	running_mux = phy_read(d, 0x14) & 3U;
 	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
@@ -666,14 +670,14 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	if (v7 && d->config.video_mode) {
 		if (!dsi_phy_firmware_value(d, "video PLL lock", lock, BIT(0), BIT(0)) ||
 		    !dsi_phy_firmware_value(d, "video PLL multiplier", running_dec, UINT32_MAX, dec) ||
-		    !dsi_phy_firmware_value(d, "video bit divider", running_dividers, 0xf, bit_div))
+		    !dsi_phy_firmware_value(d, "video bit divider", total_div, UINT32_MAX, bit_div))
 			return ENXIO;
 		if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
 			dev_dbg(d->dev, "firmware video pixel divider actual %u expected 1..15, mux actual %u expected %s",
 				 running_pixel_div, running_mux, d->cphy ? "0 or 3" : "0 or 1");
 			return ENXIO;
 		}
-		input = running_mux == 3U ? d->vco_rate * 2 / 7 : d->bit_rate;
+		input = running_mux == 3U ? (d->vco_rate / running_out_div) * 2 / 7 : d->bit_rate;
 		d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
 		if (peer)
 			peer->pixel_rate = d->pixel_rate;
@@ -683,15 +687,15 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	dev_dbg(d->dev, "firmware PLL: power %#x enable %#x ready %#x lock %#x mux %u",
 		 phy_read(d, 0x24), phy_read(d, v7 ? 0x3c : 0x38),
 		 phy_read(d, v7 ? 0x140 : 0xec), lock, running_mux);
-	dev_dbg(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x dividers %#x bit divider %u",
-		 running_dec, dec, running_frac, frac, running_dividers, bit_div);
-	/* Both PHY modes can use the bit clock; C-PHY also has VCO * 2/7. */
+	dev_dbg(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x outdiv %u dividers %#x bit divider %u",
+		 running_dec, dec, running_frac, frac, running_out_div, running_dividers, bit_div);
+	/* Both PHY modes can use the bit clock; C-PHY also has VCO / outdiv * 2/7. */
 	if (!dsi_phy_firmware_value(d, "PLL enable", phy_read(d, v7 ? 0x3c : 0x38), BIT(0), BIT(0)) ||
 	    !dsi_phy_firmware_value(d, "PHY power", phy_read(d, 0x24), BIT(5), BIT(5)) ||
 	    !dsi_phy_firmware_value(d, "PHY ready", phy_read(d, v7 ? 0x140 : 0xec), BIT(0), BIT(0)) ||
 	    !dsi_phy_firmware_value(d, "PLL lock", lock, BIT(0), BIT(0)) ||
 	    !dsi_phy_firmware_value(d, "PLL multiplier", running_dec, UINT32_MAX, dec) ||
-	    !dsi_phy_firmware_value(d, "bit divider", running_dividers, 0xf, bit_div))
+	    !dsi_phy_firmware_value(d, "bit divider", total_div, UINT32_MAX, bit_div))
 		return ENXIO;
 	if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
 		dev_dbg(d->dev, "firmware pixel divider actual %u expected 1..15, mux actual %u expected %s",
@@ -699,9 +703,9 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 		return ENXIO;
 	}
 	vco = (((uint64_t)running_dec << 18) | running_frac) * (DSI_PHY_REF_RATE * 2U) / BIT(18);
-	bit = vco / bit_div;
+	bit = vco / total_div;
 	byte = bit / (d->cphy ? 7U : 8U);
-	input = running_mux == 3U ? vco * 2 / 7 : bit;
+	input = running_mux == 3U ? (vco / running_out_div) * 2 / 7 : bit;
 	pixel = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
 	rates_valid = dsi_phy_rate_matches(vco, d->vco_rate, &vco_ppm);
 	rates_valid &= dsi_phy_rate_matches(byte, d->bit_rate / (d->cphy ? 7U : 8U), &byte_ppm);

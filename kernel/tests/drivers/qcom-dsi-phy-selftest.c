@@ -307,6 +307,65 @@ out:
 	return valid;
 }
 
+static bool qcom_dsi_phy_test_10nm_outdiv(void)
+{
+	const qcom_dsi_phy_variant variant = {
+		.name = "10nm outdiv selftest",
+		.generation = QCOM_DSI_PHY_10NM,
+		.min_pll_rate = 1000000000ULL,
+		.max_pll_rate = 3500000000ULL,
+	};
+	struct {
+		qcom_dsi_phy phy;
+		uint32_t registers[0x400 / sizeof(uint32_t)];
+	} *f = zalloc(sizeof(*f));
+	device dev = { .id = "dsi-phy-10nm-outdiv-test" };
+	uint64_t scaled;
+	uint32_t dec, frac;
+	bool valid = false;
+
+	if (!f)
+		return false;
+	f->phy.dev = &dev;
+	f->phy.variant = &variant;
+	f->phy.base = (uint8_t *)f->registers;
+	f->phy.base_length = 0x200;
+	f->phy.pll_base = f->phy.base + 0x200;
+	f->phy.pll_length = 0x200;
+	f->phy.bit_rate = 737466000ULL;
+	f->phy.byte_rate = f->phy.bit_rate / 8U;
+	f->phy.pixel_rate = 245822000ULL;
+	f->phy.config = (qcom_dsi_phy_config) {
+		.bit_rate = f->phy.bit_rate,
+		.pixel_rate = f->phy.pixel_rate,
+		.lanes = 4,
+		.usecase = QCOM_DSI_PHY_STANDALONE,
+		.adopt = true,
+	};
+	scaled = (f->phy.bit_rate * 2U) * BIT(18) / (DSI_PHY_REF_RATE * 2U);
+	dec = (uint32_t)(scaled >> 18);
+	frac = (uint32_t)(scaled & BITMASK(18));
+	phy_write(&f->phy, 0x10, 0x31);
+	phy_write(&f->phy, 0x14, 0x20);
+	phy_write(&f->phy, 0x24, BIT(5));
+	phy_write(&f->phy, 0x38, 1);
+	phy_write(&f->phy, 0xec, 1);
+	pll_write(&f->phy, 0xcc, dec);
+	pll_write(&f->phy, 0xd0, frac & 0xffU);
+	pll_write(&f->phy, 0xd4, (frac >> 8) & 0xffU);
+	pll_write(&f->phy, 0xd8, (frac >> 16) & 3U);
+	pll_write(&f->phy, 0x140, 1);
+	pll_write(&f->phy, 0x1a0, 1);
+	valid = !dsi_phy_check_adoption(&f->phy, &f->phy.config) &&
+		!dsi_phy_adopt_pll(&f->phy) &&
+		f->phy.bit_rate >= 737000000ULL &&
+		f->phy.bit_rate <= 738000000ULL;
+	pll_write(&f->phy, 0x140, 2);
+	valid = valid && dsi_phy_check_adoption(&f->phy, &f->phy.config) == ENXIO;
+	free(f);
+	return valid;
+}
+
 static bool qcom_dsi_phy_test_cold_pixel(void){
 	qcom_dsi_phy_variant variant={
 		.generation=QCOM_DSI_PHY_7NM,.supports_cphy=true,
@@ -384,6 +443,8 @@ static int qcom_dsi_phy_clock_selftest(void){
 		"a 7.2 D-PHY without panel clk-strength keeps STR_SWI_CAL 0 and 0x88");
 	check(qcom_dsi_phy_test_v72_strength(1500000000ULL,0x99,false,1,0x99),
 		"panel clk-strength at 1.5 Gbps selects STR_SWI_CAL 1 and that strength");
+	check(qcom_dsi_phy_test_10nm_outdiv(),
+		"10nm firmware adoption combines PLL_OUTDIV_RATE with CMN_CLK_CFG0 bit divider");
 	check(qcom_dsi_phy_test_v72_strength(1120861296ULL,0x99,true,7,0x99),
 		"de-emphasis with panel clk-strength selects STR_SWI_CAL 7");
 	check(qcom_dsi_phy_test_v72_strength(1500000001ULL,0x99,true,0,0x88),

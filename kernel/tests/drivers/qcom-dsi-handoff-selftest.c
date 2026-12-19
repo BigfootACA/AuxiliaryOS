@@ -166,6 +166,15 @@ static void controller_tests(struct handoff_fixture *f)
 		  DSI_COMPRESSION_DATATYPE(MIPI_DSI_DCS_LONG_WRITE));
 	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL2, 17);
 	check(!dsi_firmware_mode_valid(d, &mode), "reject an incompatible compression chunk");
+	d->downstream_slices_per_packet = 2;
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, DSI_COMPRESSION_ENABLE |
+		  DSI_COMPRESSION_EOL(2) |
+		  DSI_COMPRESSION_DATATYPE(MIPI_DSI_DCS_LONG_WRITE));
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL2, 0);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, (33U << 16) | MIPI_DSI_DCS_LONG_WRITE);
+	check(dsi_firmware_mode_valid(d, &mode),
+	      "adopt single-packet command DSC when firmware leaves CTRL2 zero");
+	d->downstream_slices_per_packet = 0;
 	check(dsi_read(d, DSI_RESET) == 0xa5 && dsi_read(d, DSI_PHY_RESET) == 0x5a,
 	      "adoption validation never resets the controller or PHY");
 	d->dsc = NULL;
