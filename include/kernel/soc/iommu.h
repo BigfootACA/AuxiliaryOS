@@ -122,7 +122,7 @@ extern int iommu_firmware_translates(device*consumer,bool*translates);
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);
 extern int iommu_device_aperture(device*consumer,uint64_t*start,uint64_t*end);
-/* An attachment remains published until the returned pin is released. */
+/* A pin keeps its attachment and domain alive while detach drains operations. */
 extern int iommu_device_domain_pin(
 	device*consumer,const iommu_domain**domain,iommu_domain_pin**pin
 );
@@ -144,6 +144,11 @@ extern int iommu_mapping_matches_device(device*consumer,uint64_t iova,uint64_t p
 extern int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address);
 extern int iommu_map_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot
+);
+/* The caller holds a domain pin for the lifetime of this mapping operation. */
+extern int iommu_map_pinned_device(
+	device*consumer,const iommu_domain*domain,uint64_t iova,uint64_t paddr,
+	size_t size,unsigned prot
 );
 extern int iommu_remap_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,

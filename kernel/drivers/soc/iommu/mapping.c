@@ -166,12 +166,34 @@ out:
 	return r;
 }
 
+static int iommu_map_domain(
+	device*consumer,iommu_domain*domain,iommu_provider*provider,
+	uint64_t iova,uint64_t paddr,size_t size,unsigned prot
+){
+	iommu_iova_claim claim;
+	const char*reason="provider";
+	int r;
+	if(unlikely(!consumer||!domain||!provider||!provider->ops||
+		!provider->ops->map||!size||!(prot&(IOMMU_READ|IOMMU_WRITE))))
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,"arguments",EINVAL);
+	if(!mapping_valid(domain,iova,size)){
+		reason="aperture";
+		r=ERANGE;
+		goto out;
+	}
+	if((r=iommu_mapping_claim(domain,consumer,iova,size,true,&claim)))goto out;
+	/* Streaming aliases retire at page granularity. */
+	r=provider->ops->map(domain,iova,paddr,size,prot|IOMMU_PAGE_ONLY);
+	iommu_mapping_release(&claim);
+	if(!r&&provider->ops->flush_all)provider->ops->flush_all(domain);
+out:
+	return r?iommu_map_rejected(consumer,iova,paddr,size,prot,reason,r):0;
+}
+
 int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
 	iommu_attachment**attachments;
-	iommu_iova_claim claim;
-	size_t count=0,mapped=0;
-	const char*reason="provider";
-	int r=ENODEV;
+	size_t count=0;
+	int r;
 	if(unlikely(!consumer||!size||!(prot&(IOMMU_READ|IOMMU_WRITE))))
 		return iommu_map_rejected(consumer,iova,paddr,size,prot,"arguments",EINVAL);
 	if((r=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)
@@ -181,45 +203,22 @@ int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,un
 		return iommu_map_rejected(consumer,iova,paddr,size,prot,"no attachment",ENODEV);
 	}
 	/* Partial rollback across providers needs a separate transaction ledger. */
-	if (count > 1) {
-		iommu_attachment_snapshot_put(attachments, count);
-		return iommu_map_rejected(consumer,iova,paddr,size,prot,
-			"multiple attachments",ENOTSUP);
-	}
-	for(size_t i=0;i<count;i++){
-		iommu_attachment*attachment=attachments[i];
-		if(!mapping_valid(attachment->domain,iova,size)){
-			reason="aperture";
-			r=ERANGE;
-			goto rollback;
-		}
-		if((r=iommu_mapping_claim(attachment->domain,consumer,iova,size,true,&claim)))goto rollback;
-		/* Streaming aliases retire at page granularity. */
-		r=attachment->provider->ops->map(
-			attachment->domain,
-			iova,
-			paddr,
-			size,
-			prot|IOMMU_PAGE_ONLY
-		);
-		iommu_mapping_release(&claim);
-		if(r)goto rollback;
-		if(attachment->provider->ops->flush_all)
-			attachment->provider->ops->flush_all(attachment->domain);
-		mapped++;
-		r=0;
-	}
+	if(count>1)r=iommu_map_rejected(consumer,iova,paddr,size,prot,
+		"multiple attachments",ENOTSUP);
+	else r=iommu_map_domain(consumer,attachments[0]->domain,attachments[0]->provider,
+		iova,paddr,size,prot);
 	iommu_attachment_snapshot_put(attachments,count);
 	return r;
-rollback:
-	for(size_t i=0;i<mapped;i++){
-		iommu_attachment*attachment=attachments[i];
-		(void)attachment->provider->ops->unmap(attachment->domain,iova,size);
-		if(attachment->provider->ops->flush_all)
-			attachment->provider->ops->flush_all(attachment->domain);
-	}
-	iommu_attachment_snapshot_put(attachments,count);
-	return iommu_map_rejected(consumer,iova,paddr,size,prot,reason,r);
+}
+
+int iommu_map_pinned_device(
+	device*consumer,const iommu_domain*domain,uint64_t iova,uint64_t paddr,
+	size_t size,unsigned prot
+){
+	if(unlikely(!consumer||!domain||!size||!(prot&(IOMMU_READ|IOMMU_WRITE))))
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,"arguments",EINVAL);
+	return iommu_map_domain(consumer,(iommu_domain*)domain,domain->provider,
+		iova,paddr,size,prot);
 }
 
 int iommu_remap_device(
