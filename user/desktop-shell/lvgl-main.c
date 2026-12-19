@@ -11527,6 +11527,8 @@ static int shell_run_launcher_exercise(shell_state*state){
 	state->launcher_page = 0;
 	state->launcher_selection = DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+	state->mode_set = true;
+	state->output_mode = SHELL_PREFS_MODE_DESKTOP;
 	state->prefs.mode = SHELL_PREFS_MODE_DESKTOP;
 	state->requested_mode = SHELL_MODE_DESKTOP;
 	if (shell_build_ui(state) < 0)
