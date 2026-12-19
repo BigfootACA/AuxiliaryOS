@@ -232,7 +232,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
 VALID_GROUPS="$VALID_GROUPS desktop-motion-panel"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
-VALID_GROUPS="$VALID_GROUPS media audio"
+VALID_GROUPS="$VALID_GROUPS media audio audio-media-session"
 VALID_GROUPS="$VALID_GROUPS camera"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
@@ -316,6 +316,7 @@ memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-self
 bootmgrd-writer bootmgrd-shutdown bootmgrd-warm bootmgrd-cold ff-fold-session'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio-media-session"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
@@ -1452,6 +1453,9 @@ run_case(){
 		machine=(-machine "virt,virtualization=on,gic-version=3,its=off" -accel tcg -cpu "$cpu_override"
 			-display none -no-reboot -device virtio-rng-pci)
 	fi
+	case "$name" in
+		audio-media-session)machine+=(-device virtio-keyboard-pci);;
+	esac
 	case "$args" in
 		*poweroff_after_test*)limit=$FULL_BOOT_LIMIT;progress=1;;
 		*driver_selftest=of-api-conformance*)limit=1200;;
@@ -4612,6 +4616,12 @@ expect_in "audio" "$LOGDIR/audio.log" \
 expect_in "audio" "$LOGDIR/audio.log" \
 	'audiod self test: [1-9][0-9]* passed, 0 failed' \
 	'audiod mixing, policy, reclaim and ALSA pass'
+
+run_case "audio-media-session" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=media-session"
+expect_in "audio-media-session" "$LOGDIR/audio-media-session.log" \
+	'media session self test: [1-9][0-9]* passed, 0 failed' \
+	'media session focus, evdev keys, ownership and disconnect cleanup pass'
 
 run_case "backlight" 1 yes "loglevel=6 driver_selftest=ipcbus-backlight kernel_only_test"
 expect_in "backlight" "$LOGDIR/backlight.log" \

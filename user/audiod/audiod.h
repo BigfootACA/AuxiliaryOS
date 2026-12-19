@@ -88,7 +88,7 @@ struct audiod_client{
 	uint64_t mixed_frames,captured_frames;
 	uint32_t status_seq;
 	int volume;
-	int state_prop,volume_prop,focus_prop;
+	int state_prop,volume_prop,focus_prop,owner_uid_prop,owner_bus_prop;
 	int methods[8];
 	bool focus_requested;
 	enum audiod_focus_state focus;

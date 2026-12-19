@@ -289,6 +289,8 @@ void audiod_client_close(audiod*a,audiod_client*c){
 	if(c->state_prop>=0)ipcbus_close(c->state_prop);
 	if(c->volume_prop>=0)ipcbus_close(c->volume_prop);
 	if(c->focus_prop>=0)ipcbus_close(c->focus_prop);
+	if(c->owner_uid_prop>=0)ipcbus_close(c->owner_uid_prop);
+	if(c->owner_bus_prop>=0)ipcbus_close(c->owner_bus_prop);
 	if(c->ring_map)munmap(c->ring_map,c->ring_size);
 	if(c->status_map)munmap(c->status_map,AUDIOD_PAGE_SIZE);
 	if(c->ring_fd>=0)close(c->ring_fd);
@@ -297,6 +299,7 @@ void audiod_client_close(audiod*a,audiod_client*c){
 	memset(c,0,sizeof(*c));
 	c->ring_fd=c->status_fd=c->lease_fd=-1;
 	c->state_prop=c->volume_prop=c->focus_prop=-1;
+	c->owner_uid_prop=c->owner_bus_prop=-1;
 	for(i=0;i<(int)(sizeof(c->methods)/sizeof(c->methods[0]));i++)
 		c->methods[i]=-1;
 	audiod_focus_update(a);
@@ -455,6 +458,7 @@ static int create_client_ring(audiod_client*c){
 static int client_create_objects(audiod_client*c){
 	ipcbus_writer w;
 	c->state_prop=c->volume_prop=c->focus_prop=-1;
+	c->owner_uid_prop=c->owner_bus_prop=-1;
 	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
 		c->methods[i]=-1;
 	snprintf(c->path,sizeof(c->path),AUDIOD_STREAM_PREFIX "%llu",
@@ -477,10 +481,23 @@ static int client_create_objects(audiod_client*c){
 	c->focus_prop=ipcbus_create_property_writer(audio.bus,c->path,"Focus",
 		IPCBUS_PROP_READONLY,&w,NULL,NULL);
 	ipcbus_writer_fini(&w);
-	if(c->state_prop<0||c->volume_prop<0||c->focus_prop<0)return errno;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,c->owner_uid);
+	c->owner_uid_prop=ipcbus_create_property_writer(audio.bus,c->path,
+		"OwnerUid",IPCBUS_PROP_READONLY,&w,NULL,NULL);
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,(int64_t)c->owner_bus);
+	c->owner_bus_prop=ipcbus_create_property_writer(audio.bus,c->path,
+		"OwnerBus",IPCBUS_PROP_READONLY,&w,NULL,NULL);
+	ipcbus_writer_fini(&w);
+	if(c->state_prop<0||c->volume_prop<0||c->focus_prop<0||
+	   c->owner_uid_prop<0||c->owner_bus_prop<0)return errno;
 	if(ipcbus_chmod(c->state_prop,0444)<0)return errno;
 	if(ipcbus_chmod(c->volume_prop,0666)<0)return errno;
 	if(ipcbus_chmod(c->focus_prop,0444)<0)return errno;
+	if(ipcbus_chmod(c->owner_uid_prop,0444)<0)return errno;
+	if(ipcbus_chmod(c->owner_bus_prop,0444)<0)return errno;
 	c->methods[0]=ipcbus_create_method(audio.bus,c->path,"Start",
 		client_method_start,c);
 	c->methods[1]=ipcbus_create_method(audio.bus,c->path,"Stop",
@@ -590,6 +607,7 @@ static int open_stream(int bus,ipcbus_call*call,
 		if(r)goto fail;
 	}
 	c->state_prop=c->volume_prop=c->focus_prop=-1;
+	c->owner_uid_prop=c->owner_bus_prop=-1;
 	r=client_create_objects(c);
 	if(r)goto fail;
 	audiod_client_state(a,c,"prepared");
@@ -956,7 +974,10 @@ int main(int argc,char**argv){
 	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
 		audio.clients[i].ring_fd=audio.clients[i].status_fd=-1;
 		audio.clients[i].lease_fd=audio.clients[i].state_prop=-1;
-		audio.clients[i].volume_prop=audio.clients[i].focus_prop=-1;
+		audio.clients[i].volume_prop=-1;
+		audio.clients[i].focus_prop=-1;
+		audio.clients[i].owner_uid_prop=-1;
+		audio.clients[i].owner_bus_prop=-1;
 		for(unsigned j=0;j<sizeof(audio.clients[i].methods)/
 		   sizeof(audio.clients[i].methods[0]);j++)
 			audio.clients[i].methods[j]=-1;

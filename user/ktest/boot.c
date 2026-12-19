@@ -625,6 +625,10 @@ int ktest_boot(void){
 			char*const audio_argv[]={"/bin/audiod-selftest",NULL};
 			return run(audio_argv[0],audio_argv);
 		}
+		if(arg&&!strcmp(arg,"media-session")){
+			char*const media_argv[]={"/bin/media-session-selftest",NULL};
+			return run(media_argv[0],media_argv);
+		}
 		// some groups alone, when the kernel was told which
 		char*const test_argv[]={"/bin/ktest",arg?"--only":NULL,(char*)arg,NULL};
 		return run("/bin/ktest",test_argv);

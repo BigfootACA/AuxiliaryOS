@@ -1,0 +1,27 @@
+name: media-sessiond
+type: service
+description: Media session focus and media key service
+wanted-by:
+  - desktop-session
+after:
+  - logd
+  - audiod
+requires:
+  - audiod
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/media/sessions
+  actions:
+    start:
+      user: root
+      group: input-control
+      command: /bin/media-sessiond
