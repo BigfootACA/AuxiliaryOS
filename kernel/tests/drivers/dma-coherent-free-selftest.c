@@ -14,6 +14,7 @@
 #include <kernel/mm/memory.h>
 #include <kernel/mm/cache.h>
 #include <kernel/mm/page.h>
+#include <kernel/mm/fault.h>
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-buffer.h>
 #include <kernel/soc/iommu.h>
@@ -1386,6 +1387,186 @@ out:
 	return r;
 }
 
+static int streaming_write(device *dev, dma_addr_t address, size_t size,
+			   uint64_t physical, volatile uint8_t *alias, uint8_t value)
+{
+	for (size_t i = 0; i < size; i++) {
+		uint64_t at = !iommu_device_is_attached(dev) || iommu_device_dma_direct(dev) ?
+			address + i : iommu_iova_to_phys_device(dev, address + i);
+
+		if (at < physical || at - physical >= 4 * PAGE_SIZE)
+			return EFAULT;
+		alias[at - physical] = value;
+	}
+	mem_barrier();
+	return 0;
+}
+
+static int streaming_cache_ranges(struct coherent_test *test, device *dev,
+				 volatile uint8_t *alias, uint64_t physical)
+{
+	static const size_t offsets[] = {3, 129, PAGE_SIZE - 4};
+	static const size_t lengths[] = {1, 64, 128};
+	volatile uint8_t *cpu = test->stream;
+	dma_sg sg[ARRAY_SIZE(offsets)] = {0};
+	dma_addr_t address = UINT64_MAX;
+	size_t length = 0;
+	unsigned int mapped = 0, stale = 0;
+	struct page *owner = virt_to_page(test->stream);
+	uint32_t owner_flags = owner->flags;
+	int32_t owner_refs = owner->refcount;
+	int r = EIO;
+
+	for (unsigned int o = 0; o < ARRAY_SIZE(offsets); o++)
+		for (unsigned int l = 0; l < ARRAY_SIZE(lengths); l++) {
+			size_t offset = offsets[o];
+
+			length = lengths[l];
+			memset(test->stream, 0x11, 4 * PAGE_SIZE);
+			address = dma_map_single(dev, (void *)(cpu + offset),
+						length, DMA_FROM_DEVICE);
+			require(test, address != UINT64_MAX, "map noncoherent receive bytes");
+			/* Model clean cache lines refilled speculatively while DMA owns RAM. */
+			for (size_t i = 0; i < length; i++)
+				require(test, cpu[offset + i] == 0x11,
+					"seed clean stale receive lines");
+			require(test, !streaming_write(dev, address, length, physical, alias, 0x66),
+				"device writes through the current DMA translation into uncached RAM");
+			stale += cpu[offset] == 0x11;
+			if (l & 1)
+				dma_sync_single_for_cpu(dev, address, length, DMA_FROM_DEVICE);
+			else {
+				dma_unmap_single(dev, address, length, DMA_FROM_DEVICE);
+				address = UINT64_MAX;
+			}
+			for (size_t i = 0; i < length; i++)
+				require(test, cpu[offset + i] == 0x66,
+					"CPU reads every device byte after receive sync or unmap");
+			require(test, cpu[offset - 1] == 0x11 && cpu[offset + length] == 0x11,
+				"sub-page cache maintenance preserves the surrounding bytes");
+			if (address != UINT64_MAX)
+				dma_unmap_single(dev, address, length, DMA_FROM_DEVICE);
+			address = UINT64_MAX;
+		}
+	memset(test->stream, 0x22, 4 * PAGE_SIZE);
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		sg[i] = (dma_sg) {.cpu = (void *)(cpu + offsets[i]), .len = lengths[i]};
+	mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+	require(test, mapped == ARRAY_SIZE(sg), "map disjoint receive entries sharing a page");
+	for (unsigned int i = 0; i < mapped; i++) {
+		require(test, cpu[offsets[i]] == 0x22, "seed each SG receive cache line");
+		require(test, !streaming_write(dev, sg[i].addr, sg[i].len, physical, alias, 0x77),
+			"device writes unaligned and crossing SG receive entries");
+	}
+	dma_sync_sg_for_cpu(dev, sg, mapped, DMA_FROM_DEVICE);
+	for (unsigned int i = 0; i < mapped; i++)
+		for (size_t j = 0; j < sg[i].len; j++)
+			require(test, cpu[offsets[i] + j] == 0x77,
+				"SG receive sync exposes device data");
+	dma_sync_sg_for_device(dev, sg, mapped, DMA_FROM_DEVICE);
+	for (unsigned int i = 0; i < mapped; i++)
+		require(test, !streaming_write(dev, sg[i].addr, sg[i].len, physical, alias, 0x88),
+			"return SG ownership for a second device completion");
+	dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	mapped = 0;
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		for (size_t j = 0; j < sg[i].len; j++)
+			require(test, cpu[offsets[i] + j] == 0x88,
+				"SG unmap exposes the final completion");
+	require(test, !dma_device_has_mappings(dev), "receive unmap releases mappings only");
+	require(test, owner->flags == owner_flags && owner->refcount == owner_refs,
+		"map, sync and unmap preserve the caller's physical page ownership");
+	if (iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev)) {
+		cpu[offsets[0]] = 0x99;
+		require(test,
+			streaming_write(dev, sg[0].addr, 1, physical, alias, 0xaa) == EFAULT &&
+			cpu[offsets[0]] == 0x99,
+			"a retired translation rejects a delayed write to caller-owned memory");
+	}
+	log_debug("DMA receive cache ranges: 9 singles, 3 SG entries, %u stale observations", stale);
+	r = 0;
+out:
+	if (address != UINT64_MAX)
+		dma_unmap_single(dev, address, length, DMA_FROM_DEVICE);
+	if (mapped)
+		dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	return r;
+}
+
+static int streaming_cache(struct coherent_test *test, uint64_t physical)
+{
+	struct page *pages[4];
+	memory_map_flags flags = {.num = MEM_FLAG_RW | MEM_FLAG_UNCACHED};
+	device direct = {.dma_mask = UINT64_MAX};
+	uint64_t mask = test->consumer_dev->dma_mask;
+	void *alias;
+	int r;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(pages); i++)
+		pages[i] = virt_to_page((uint8_t *)test->stream + i * PAGE_SIZE);
+	cache_wb_inv_data(test->stream, 4 * PAGE_SIZE);
+	alias = vmap_pages(pages, ARRAY_SIZE(pages), flags);
+	if (!alias)
+		return ENOMEM;
+	r = streaming_cache_ranges(test, test->consumer_dev, alias, physical);
+	if (!r) {
+		test->domain->core.dma_direct = true;
+		test->consumer_dev->dma_mask = UINT64_MAX;
+		r = streaming_cache_ranges(test, test->consumer_dev, alias, physical);
+		test->domain->core.dma_direct = false;
+		test->consumer_dev->dma_mask = mask;
+	}
+	if (!r)
+		r = streaming_cache_ranges(test, &direct, alias, physical);
+	vfree(alias);
+	return r;
+}
+
+static int streaming_discontiguous(struct coherent_test *test)
+{
+	struct page *pages[] = {virt_to_page(test->stream),
+		virt_to_page((uint8_t *)test->stream + 2 * PAGE_SIZE)};
+	memory_map_flags flags = {.num = MEM_FLAG_RW};
+	device direct = {.dma_mask = UINT64_MAX};
+	device *dev = test->consumer_dev;
+	uint64_t mask = dev->dma_mask;
+	void *view = vmap_pages(pages, ARRAY_SIZE(pages), flags);
+	int r = EIO;
+
+	require(test, view, "create a virtually contiguous view of nonadjacent physical pages");
+	for (unsigned int kind = 0; kind < 3; kind++) {
+		dma_addr_t address;
+		int error;
+		bool rejected;
+
+		dev = kind == 2 ? &direct : test->consumer_dev;
+		test->domain->core.dma_direct = kind == 1;
+		dev->dma_mask = UINT64_MAX;
+		address = dma_map_single(dev, view, 2 * PAGE_SIZE, DMA_FROM_DEVICE);
+		error = errno;
+		rejected = address == UINT64_MAX;
+		if (!rejected)
+			dma_unmap_single(dev, address, 2 * PAGE_SIZE, DMA_FROM_DEVICE);
+		require(test, rejected && error == EINVAL && !dma_device_has_mappings(dev),
+			"a single DMA range cannot include another physical page's owner");
+		dma_sg sg[] = {{.cpu = test->stream, .len = 16},
+			{.cpu = view, .len = 2 * PAGE_SIZE}};
+		unsigned int mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+
+		if (mapped)
+			dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+		require(test, !mapped && errno == EINVAL && !dma_device_has_mappings(dev),
+			"SG rejection rolls back entries before a discontiguous CPU range");
+	}
+	r = 0;
+out:
+	test->domain->core.dma_direct = false;
+	test->consumer_dev->dma_mask = mask;
+	if (view)
+		vfree(view);
+	return r;
+}
+
 static int streaming_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -1406,6 +1587,13 @@ static int streaming_case(struct coherent_test *test)
 	require(test, !dma_set_mask(dev, end - 1), "use the finite streaming DMA mask");
 	r = streaming_small_ranges(test, physical);
 	require(test, !r, "sub-page mappings and sync/unmap complete before larger transfers");
+	if (test->uncached) {
+		r = streaming_discontiguous(test);
+		require(test, !r, "streaming APIs reject discontiguous single-buffer backing");
+		r = streaming_cache(test, physical);
+		require(test, !r,
+			"translated, bypass and direct receive patterns survive cache transitions");
+	}
 	first = dma_map_single(dev, (uint8_t *)test->stream + 31,
 			       2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
 	require(test, !iommu_device_aperture(dev, &aperture_start, &aperture_end) &&

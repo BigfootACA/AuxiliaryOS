@@ -108,6 +108,7 @@ extern int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_ad
 /* Retry allocations that returned no CPU address but retained live mappings. */
 extern int dma_cleanup_failed_coherent(device *dev);
 extern void dma_free_coherent(device*dev,size_t size,void*cpu,dma_addr_t dma);
+/* Single-buffer mappings require physically contiguous backing. */
 extern dma_addr_t dma_map_single(device*dev,void*cpu,size_t size,dma_direction dir);
 extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern dma_addr_t dma_map_page(device*dev,struct page*page,size_t offset,size_t size,dma_direction dir);

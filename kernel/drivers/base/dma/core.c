@@ -2072,6 +2072,31 @@ static dma_addr_t dma_map_rejected(device*dev,void*cpu,size_t size,dma_direction
 	return UINT64_MAX;
 }
 
+static int dma_contiguous_range(device *dev, void *cpu, uintn_t physical, size_t size)
+{
+	uintn_t address = (uintn_t)cpu;
+	size_t offset = PAGE_SIZE - (physical & (PAGE_SIZE - 1U));
+
+	if (size - 1U > UINTN_MAX - address)
+		return EOVERFLOW;
+	if (address == mm_phys_to_virt(physical))
+		return 0;
+	while (offset < size) {
+		uintn_t at = mm_virt_to_phys(address + offset);
+
+		if (at != physical + offset) {
+			log_error("noncontiguous DMA dev=%s VA=%p first_PA=%#llx offset=%zu next_PA=%#llx",
+				dev ? dev->id : "none", cpu, (unsigned long long)physical,
+				offset, (unsigned long long)at);
+			return at == UINTN_MAX ? EFAULT : EINVAL;
+		}
+		if (size - offset <= PAGE_SIZE)
+			break;
+		offset += PAGE_SIZE;
+	}
+	return 0;
+}
+
 static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, dma_direction dir)
 {
 	dma_coherent_mapping *cpu_pin, *physical_pin;
@@ -2112,6 +2137,9 @@ static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, d
 			phys==UINTN_MAX?EFAULT:EOVERFLOW);
 	}
 	address = phys;
+	r = dma_contiguous_range(dev, cpu, phys, size);
+	if (r)
+		goto out;
 	r = dma_coherent_map_begin(dev, cpu, phys, true, size, &physical_pin);
 	if (r)
 		goto out;
