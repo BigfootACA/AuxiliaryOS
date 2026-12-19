@@ -380,7 +380,7 @@ static int window_seat_ime_selftest(void){
 	int r;
 
 	failures=0;
-	r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&connection);
+	r=ipcbus_kconn_create_window(IPCBUS_POOL_MIN,&connection);
 	check(!r,"production IPCBus connection opens for IME role test");
 	if(r)return EIO;
 	memzero(&test_fixture,sizeof(test_fixture));
