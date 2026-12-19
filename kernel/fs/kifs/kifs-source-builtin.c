@@ -9,7 +9,7 @@
 #include<compress.h>
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
-#include<kernel/mm/fault.h>
+#include <kernel/mm/pinned.h>
 
 extern const uint8_t kifs_zstd_data[];
 extern const uint64_t kifs_zstd_size, kifs_payload_size;
@@ -122,20 +122,25 @@ int kifs_unpack_zstd(const void *input, size_t input_size, void *output,
 
 static int builtin_unpack(void)
 {
+	static mm_pinned_region *backing;
 	uint64_t start = system_sample_ns();
 	uint8_t *data;
 	int r;
 
+	if (backing)
+		return 0;
 #if SIZE_MAX < UINT64_MAX
 	if (kifs_payload_size > SIZE_MAX || kifs_zstd_size > SIZE_MAX)
 		return EOVERFLOW;
 #endif
-	data = vmalloc(kifs_payload_size);
-	if (!data)
+	backing = mm_pinned_alloc_scattered(kifs_payload_size / PAGE_SIZE);
+	if (!backing)
 		return ENOMEM;
+	data = mm_pinned_data(backing);
 	r = kifs_unpack_zstd(kifs_zstd_data, kifs_zstd_size, data, kifs_payload_size);
 	if (r) {
-		vfree(data);
+		mm_pinned_unref(backing);
+		backing = NULL;
 		return r;
 	}
 	/* Offsets and lengths come from the assembler that laid out the files. */
