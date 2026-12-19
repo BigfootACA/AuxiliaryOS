@@ -1368,6 +1368,8 @@ static int mst_port_selftest(void)
 	dp->dev = &fixture->dev;
 	dp->aux_registered = true;
 	dp->mst_only = true;
+	dp->ahb.length = REG_DP_INTR_STATUS5 + sizeof(uint32_t);
+	dp->link_regs.length = REG_DP_MST_ACT + sizeof(uint32_t);
 	display_dp_mst_init(&dp->mst, &fixture->aux);
 	error = display_dp_mst_enable(&dp->mst, true);
 	if (!error)
