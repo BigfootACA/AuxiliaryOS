@@ -50,7 +50,8 @@ static int shape(const acpi_object_description*object){
 			return span(object->uart.base,object->uart.size)&&object->uart.gsi>=32?0:EINVAL;
 		case ACPI_OBJECT_PCI_ROOT:
 			if(object->pci_root.first_bus>object->pci_root.last_bus||!span(object->pci_root.ecam,object->pci_root.size))return EINVAL;
-			if(object->pci_root.ecam%((uint64_t)1<<20))return EINVAL;
+			/* MCFG only requires page alignment, not a whole megabyte. */
+			if(object->pci_root.ecam%((uint64_t)1<<12))return EINVAL;
 			if(object->pci_root.ecam<((uint64_t)object->pci_root.first_bus<<20))return EINVAL;
 			uint64_t required=((uint64_t)object->pci_root.last_bus-object->pci_root.first_bus+1)<<20;
 			return required<=object->pci_root.size?0:EINVAL;

@@ -217,6 +217,59 @@ static bool uart_irq_flags(const acpi_header*dsdt,uint32_t gsi,uint8_t*flags){
 	}
 	return false;
 }
+static acpi_description_builder*ecam_fixture(uint8_t first_bus,uint8_t last_bus,uint64_t base,uint64_t size){
+	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=8,.major=6,.minor=6};
+	acpi_description_builder*builder=acpi_description_create(&context);
+	if(!builder)return NULL;
+	int error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_GIC,
+		.gic={.version=ACPI_GIC_V3,.distributor=0x8000000,.distributor_size=0x10000,
+			.redistributor=0x80a0000,.redistributor_size=0x100000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_FIRMWARE,.firmware={.psci=ACPI_PSCI_HVC}});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_TIMER,
+		.timer={.gsi={29,30,27,26},.flags={ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON}},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_CPU,.uid=0,.name="C000",.cpu={.mpidr=0,.enabled=true}});
+	acpi_object_token root;
+	if(!error)error=acpi_description_add(builder,&(acpi_object_description){
+		.kind=ACPI_OBJECT_PCI_ROOT,.name="PCI0",
+		.pci_root={.ecam=base+((uint64_t)first_bus<<20),.size=size,.segment=0,.first_bus=first_bus,.last_bus=last_bus,.coherent=true},
+	},&root);
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_PCI_WINDOW,.pci_window={.parent=root,.type=ACPI_PCI_MEMORY,.bus=0x10000000,.cpu=0x10000000,.size=0x10000},
+	});
+	if(!error)error=acpi_description_seal(builder);
+	if(error){
+		acpi_description_destroy(builder);
+		EPRET(error);
+		return NULL;
+	}
+	return builder;
+}
+
+static void ecam_tests(void){
+	acpi_description_builder*builder=ecam_fixture(1,1,UINT64_C(0x10000),UINT64_C(0x100000));
+	check(builder!=NULL,"accept a page-aligned ECAM whose first bus is non-zero");
+	if(builder){
+		acpi_snapshot*snapshot=acpi_arm_generate(builder);
+		check(snapshot!=NULL,"generate a table set for the page-aligned ECAM");
+		acpi_description_destroy(builder);
+		if(snapshot){
+			acpi_region regions[ACPI_REGION_COUNT]={0};
+			check(!acpi_test_materialize(snapshot,0x63000000,regions),"materialize the page-aligned ECAM table set");
+			acpi_header*mcfg=find_table(regions,"MCFG");
+			acpi_mcfg_entry*entry=mcfg?(void*)((uint8_t*)mcfg+sizeof(*mcfg)+8):NULL;
+			check(entry&&entry->base==UINT64_C(0x10000)&&entry->first_bus==1&&entry->last_bus==1,
+				"the generated MCFG keeps the 0x10000 base and non-zero first bus");
+			free(regions[ACPI_REGION_RECLAIM].data);
+			free(regions[ACPI_REGION_NVS].data);
+			acpi_snapshot_unref(snapshot);
+		}
+	}
+}
+
 static bool bytes_contain(const void*data,size_t size,const char*text){
 	size_t length=strlen(text);
 	if(length>size)return false;
@@ -753,6 +806,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, false, false);
 	generated_tests(true, true, false);
 	generated_tests(true, false, true);
+	ecam_tests();
 	pl01x_trigger_tests();
 	console_tests();
 	guest_view_tests();
