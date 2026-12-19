@@ -131,7 +131,12 @@ MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
-mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
+if [ -n "${RUN_TESTS_LOGDIR:-}" ];then
+	LOGDIR="$RUN_TESTS_LOGDIR"
+	mkdir -p "$LOGDIR"||{ echo "cannot create log directory: $LOGDIR" >&2;exit 2; }
+else
+	mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
+fi
 SOURCE_STATUS_BEFORE="$LOGDIR/source-status.before"
 SOURCE_STATUS_TRACKED=0
 : >"$SOURCE_STATUS_BEFORE"
@@ -921,7 +926,10 @@ cleanup(){
 		kill "$NETWORK_ECHO_PID" 2>/dev/null||true
 		wait "$NETWORK_ECHO_PID" 2>/dev/null||true
 	fi
-	[ "$KEEP" = 1 ]&&{ echo "logs kept in $LOGDIR";return; }
+	if [ "$KEEP" = 1 ]||[ -n "${RUN_TESTS_LOGDIR:-}" ];then
+		echo "logs kept in $LOGDIR"
+		return
+	fi
 	rm -rf "$LOGDIR"
 }
 trap cleanup EXIT
