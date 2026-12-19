@@ -527,8 +527,11 @@ if 'QEMU_CPU' in os.environ:
     raise SystemExit('host QEMU inherited QEMU_CPU')
 args = sys.argv[1:]
 for arg in args:
-    if arg.startswith('dumpdtb='):
-        subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', arg.split('=', 1)[1]],
+    if 'dumpdtb=' in arg:
+        with open(os.environ['FAKE_BOOTS'] + '.dumps', 'a') as log:
+            log.write(json.dumps(args) + '\n')
+        output = arg.split('dumpdtb=', 1)[1]
+        subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', output],
                        input='/dts-v1/; / {};\n', text=True, check=True)
         sys.exit(0)
 with open(os.environ['FAKE_BOOTS'], 'a') as log:
@@ -1405,8 +1408,8 @@ import sys
 import time
 
 for arg in sys.argv[1:]:
-    if arg.startswith('dumpdtb='):
-        Path(arg.split('=', 1)[1]).write_bytes(b'\0')
+    if 'dumpdtb=' in arg:
+        Path(arg.split('dumpdtb=', 1)[1]).write_bytes(b'\0')
         raise SystemExit
 
 for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -1501,6 +1504,13 @@ while True:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(len(boots), 1)
+        dumps = [json.loads(line) for line in
+                 Path(str(self.boots) + '.dumps').read_text().splitlines()]
+        self.assertEqual(len(dumps), 1)
+        dump_machine = dumps[0][dumps[0].index('-machine') + 1]
+        self.assertIn('gic-version=3', dump_machine)
+        self.assertIn('dumpdtb=', dump_machine)
+        self.assertNotIn('-cpu', dumps[0])
         args = boots[0]
         for option, value in [('-accel', 'tcg'), ('-cpu', 'max,sve=off,sme=off'),
                               ('-smp', '1')]:
@@ -1526,6 +1536,13 @@ while True:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(len(boots), 1)
+        dumps = [json.loads(line) for line in
+                 Path(str(self.boots) + '.dumps').read_text().splitlines()]
+        self.assertEqual(len(dumps), 1)
+        dump_machine = dumps[0][dumps[0].index('-machine') + 1]
+        self.assertIn('gic-version=3', dump_machine)
+        self.assertIn('dumpdtb=', dump_machine)
+        self.assertNotIn('-cpu', dumps[0])
         args = boots[0]
         for option, value in [('-accel', 'tcg'), ('-cpu', 'max'), ('-smp', '4')]:
             self.assertEqual(args[args.index(option) + 1], value)
