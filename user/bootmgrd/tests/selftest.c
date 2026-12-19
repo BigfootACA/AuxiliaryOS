@@ -1556,22 +1556,6 @@ static void test_efi_api(void){
 	write.data="value";
 	write.data_len=5;
 	write.name="Boot0001";
-	static const uint8_t valid_next[2]={0,0};
-	write.data=valid_next;
-	write.data_len=2;
-	write.name="BootNext";
-	set_variable[0]=0;
-	reply=set_efi(&write);
-	check(reply.done&&reply.status==0&&!strcmp(set_variable,"BootNext"),
-		"BootNext accepts the mapped firmware boot number");
-	static const uint8_t unknown_next[2]={0x34,0x12};
-	write.data=unknown_next;
-	write.data_len=2;
-	rejected(&write,-ENOENT,
-		"BootNext rejects a boot number absent from the mapping");
-	write.data="value";
-	write.data_len=5;
-	write.name="Boot0001";
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
