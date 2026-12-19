@@ -120,7 +120,13 @@ extern void geni_spi_write(geni_spi*d,unsigned reg,uint32_t value);
 extern bool geni_spi_has_property(geni_spi*d,const char*name);
 extern int geni_spi_alias_id(of_node*node);
 extern size_t geni_spi_word_count(spi_transfer*transfer,unsigned bits);
+extern unsigned geni_spi_pack_words(unsigned fifo_width_bits,unsigned bits);
+extern bool geni_spi_fragmentation(const spi_transfer*transfer);
 extern int geni_spi_clock_config(geni_spi*d,uint32_t speed,unsigned*clock_index,unsigned*clock_divider);
+extern int geni_spi_gpi_config(
+	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,
+	unsigned clock_index,unsigned clock_divider,gpi_spi_config*peripheral
+);
 extern int geni_spi_config_word(geni_spi*d,unsigned bits,uint32_t mode);
 extern int geni_spi_prepare_message(spi_controller*controller,spi_message*message);
 extern int geni_spi_setup(spi_device*spi);

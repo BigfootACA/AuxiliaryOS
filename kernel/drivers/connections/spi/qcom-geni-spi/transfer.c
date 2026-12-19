@@ -66,8 +66,7 @@ static int geni_spi_prepare_internal(
 		command|=GENI_SPI_RX_ONLY;
 		geni_spi_write(d,SE_SPI_RX_TRANS_LEN,(uint32_t)words);
 	}
-	if(transfer->next?!transfer->cs_change:transfer->cs_change)
-		params|=GENI_SPI_FRAGMENTATION;
+	if(geni_spi_fragmentation(transfer))params|=GENI_SPI_FRAGMENTATION;
 	flags=spinlock_lock_irqsave(&d->state_lock);
 	d->current=transfer,d->active_mode=mode,d->error=0,d->busy=true;
 	d->tx_remaining=transfer->tx_buf?transfer->len:0;
@@ -206,20 +205,10 @@ static int geni_spi_transfer_gpi(
 	if(r)goto out;
 	stage="payload allocation";
 	if((r=geni_spi_gpi_alloc_buffers(d,transfer))!=0)goto out;
-	peripheral.set_config=true;
-	peripheral.loopback_en=!!(spi->mode&SPI_LOOP);
-	peripheral.clock_pol_high=!!(spi->mode&SPI_CPOL);
-	peripheral.data_pol_high=!!(spi->mode&SPI_CPHA);
-	peripheral.pack_en=true;
-	peripheral.word_len=(uint8_t)(bits-GENI_SPI_MIN_WORD_LEN);
-	peripheral.fragmentation=transfer->next?!transfer->cs_change:
-		transfer->cs_change;
-	peripheral.cs=(uint8_t)spi->chip_select;
-	peripheral.clk_div=divider,peripheral.clk_src=index;
-	peripheral.rx_len=(uint32_t)words;
-	if(transfer->tx_buf&&transfer->rx_buf)peripheral.cmd=SPI_DUPLEX;
-	else if(transfer->tx_buf)peripheral.cmd=SPI_TX;
-	else peripheral.cmd=SPI_RX;
+	stage="transfer configuration";
+	if((r=geni_spi_gpi_config(
+		d,spi,transfer,bits,index,divider,&peripheral
+	))!=0)goto out;
 	config.peripheral_config=&peripheral;
 	config.peripheral_size=sizeof(peripheral);
 	if(transfer->rx_buf){

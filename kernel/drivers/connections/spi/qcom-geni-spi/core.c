@@ -66,6 +66,16 @@ size_t geni_spi_word_count(spi_transfer*transfer,unsigned bits){
 	return transfer->len/(bits/8U+1U);
 }
 
+unsigned geni_spi_pack_words(unsigned fifo_width_bits,unsigned bits){
+	if(!bits||fifo_width_bits%bits)return 1U;
+	return fifo_width_bits/bits;
+}
+
+bool geni_spi_fragmentation(const spi_transfer*transfer){
+	/* Keep CS asserted between chained transfers, or after a flagged last one. */
+	return transfer->next?!transfer->cs_change:transfer->cs_change;
+}
+
 static unsigned geni_spi_fifo_bytes(geni_spi*d,unsigned bits){
 	if(d->fifo_width_bits%bits)
 		return geni_spi_round_pow2((bits+7U)/8U);
@@ -96,13 +106,38 @@ int geni_spi_clock_config(
 }
 
 int geni_spi_config_word(geni_spi*d,unsigned bits,uint32_t mode){
-	unsigned packed=d->fifo_width_bits%bits?1U:d->fifo_width_bits/bits;
+	unsigned packed=geni_spi_pack_words(d->fifo_width_bits,bits);
 	int r=geni_se_config_packing(&d->se,bits,packed,!(mode&SPI_LSB_FIRST),true,true);
 	/* Linux leaves the firmware packing unchanged for sub-byte modes. */
 	if(r&&!(r==ERANGE&&bits<8U))return r;
 	geni_spi_write(d,SE_SPI_WORD_LEN,(bits-GENI_SPI_MIN_WORD_LEN)&GENI_SPI_WORD_LEN_MASK);
 	d->bits_per_word=bits;
 	d->bytes_per_fifo_word=geni_spi_fifo_bytes(d,bits);
+	return 0;
+}
+
+int geni_spi_gpi_config(
+	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,
+	unsigned clock_index,unsigned clock_divider,gpi_spi_config*peripheral
+){
+	size_t words=transfer?geni_spi_word_count(transfer,bits):0;
+	if(!d||!spi||!transfer||!peripheral||!bits||!words||
+		words>GENI_SPI_LENGTH_MASK)return ERANGE;
+	*peripheral=(gpi_spi_config){
+		.set_config=true,
+		.loopback_en=!!(spi->mode&SPI_LOOP),
+		.clock_pol_high=!!(spi->mode&SPI_CPOL),
+		.data_pol_high=!!(spi->mode&SPI_CPHA),
+		.pack_en=true,
+		.word_len=(uint8_t)(bits-GENI_SPI_MIN_WORD_LEN),
+		.fragmentation=geni_spi_fragmentation(transfer),
+		.cs=(uint8_t)spi->chip_select,
+		.clk_div=clock_divider,
+		.clk_src=clock_index,
+		.cmd=transfer->tx_buf?(transfer->rx_buf?SPI_DUPLEX:SPI_TX):SPI_RX,
+	};
+	/* Mainline asks GPI for an RX count on read-only transfers only. */
+	if(peripheral->cmd==SPI_RX)peripheral->rx_len=(uint32_t)words;
 	return 0;
 }
 
