@@ -25,6 +25,7 @@ enum{
 };
 
 enum{
+	VIRTIO_SND_R_JACK_INFO=1,
 	VIRTIO_SND_R_PCM_INFO=0x0100,
 	VIRTIO_SND_R_PCM_SET_PARAMS,
 	VIRTIO_SND_R_PCM_PREPARE,
@@ -79,6 +80,12 @@ struct virtio_snd_query_info{
 
 struct virtio_snd_info{uint32_t hda_fn_nid;};
 
+struct virtio_snd_jack_info{
+	struct virtio_snd_info hdr;
+	uint32_t features,hda_reg_defconf,hda_reg_caps;
+	uint8_t connected,padding[7];
+};
+
 struct virtio_snd_pcm_hdr{
 	struct virtio_snd_hdr hdr;
 	uint32_t stream_id;
@@ -110,6 +117,7 @@ struct virtio_snd_event{
 
 _Static_assert(sizeof(struct virtio_snd_config)==16,"virtio snd config");
 _Static_assert(sizeof(struct virtio_snd_query_info)==16,"virtio snd query");
+_Static_assert(sizeof(struct virtio_snd_jack_info)==24,"virtio snd jack info");
 _Static_assert(sizeof(struct virtio_snd_pcm_info)==32,"virtio snd pcm info");
 _Static_assert(sizeof(struct virtio_snd_pcm_set_params)==24,
 	"virtio snd set params");

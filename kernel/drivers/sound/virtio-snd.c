@@ -20,6 +20,7 @@
 
 #define VSND_CTL_TIMEOUT_MS 2000
 #define VSND_MAX_STREAMS 16U
+#define VSND_MAX_EVENTS 64U
 #define VSND_MAX_PERIOD_BYTES (64U*1024U)
 #define VSND_MAX_SGS 20U
 
@@ -27,6 +28,14 @@ typedef struct vsnd_device vsnd_device;
 typedef struct vsnd_stream vsnd_stream;
 typedef struct vsnd_pcm vsnd_pcm;
 typedef struct vsnd_pcm_msg vsnd_pcm_msg;
+typedef struct vsnd_event_buf vsnd_event_buf;
+
+struct vsnd_event_buf{
+	vsnd_device*snd;
+	struct virtio_snd_event event;
+	work_struct work;
+	uint32_t used;
+};
 
 struct vsnd_pcm_msg{
 	vsnd_pcm*pcm;
@@ -70,6 +79,11 @@ struct vsnd_device{
 	uint8_t response[4096];
 	uint32_t jacks,nstreams,chmaps,controls;
 	vsnd_stream*streams;
+	struct virtio_snd_jack_info*jack_info;
+	vsnd_event_buf*events;
+	unsigned nevents;
+	workqueue*event_wq;
+	spinlock event_lock;
 	vsnd_pcm*pcms;
 	audio_card*card;
 	unsigned refs;
@@ -90,6 +104,8 @@ static void vsnd_device_put(vsnd_device*snd){
 	if(!snd)return;
 	if(__atomic_sub_fetch(&snd->refs,1,__ATOMIC_ACQ_REL))return;
 	free(snd->streams);
+	free(snd->jack_info);
+	free(snd->events);
 	free(snd);
 }
 
@@ -132,10 +148,11 @@ static int vsnd_ctl_call(vsnd_device*snd,const void*request,
 		}
 	}
 	if(!r)cookie=virtio_queue_get_buf(snd->control,&used);
+	if(!r&&(!cookie||used<sizeof(struct virtio_snd_hdr)))r=EIO;
+	if(!r&&used<response_size&&vsnd_le32(((struct virtio_snd_hdr*)
+	   snd->response)->code)==VIRTIO_SND_S_OK)r=EIO;
 	mutex_unlock(&snd->control_lock);
-	if(r)return r;
-	if(!cookie||used<sizeof(struct virtio_snd_hdr))return EIO;
-	return 0;
+	return r;
 }
 
 static int vsnd_status_code(const void*response,size_t size){
@@ -175,6 +192,27 @@ static int vsnd_query_pcm_info(vsnd_device*snd){
 		stream->id=i;
 	}
 	return 0;
+}
+
+static int vsnd_query_jacks(vsnd_device*snd){
+	struct virtio_snd_query_info query={
+		.hdr.code=vsnd_cpu32(VIRTIO_SND_R_JACK_INFO),
+		.count=vsnd_cpu32(snd->jacks),
+		.size=vsnd_cpu32(sizeof(struct virtio_snd_jack_info)),
+	};
+	size_t bytes=sizeof(*snd->jack_info)*snd->jacks;
+	size_t response_size=sizeof(struct virtio_snd_hdr)+bytes;
+	int r;
+	if(!snd->jacks)return 0;
+	if(snd->jacks>AUDIO_MAX_JACKS||response_size>sizeof(snd->response))
+		return EOVERFLOW;
+	snd->jack_info=zalloc(bytes);
+	if(!snd->jack_info)return ENOMEM;
+	r=vsnd_ctl_call(snd,&query,sizeof(query),response_size);
+	if(!r)r=vsnd_status_code(snd->response,response_size);
+	if(!r)memcpy(snd->jack_info,snd->response+
+		sizeof(struct virtio_snd_hdr),bytes);
+	return r;
 }
 
 static int vsnd_stream_params(vsnd_pcm*pcm,const audio_params*params){
@@ -344,18 +382,69 @@ static bool vsnd_pcm_irq(virtio_queue*vq){
 	return true;
 }
 
+static void vsnd_handle_event(vsnd_device*snd,
+	const struct virtio_snd_event*event,size_t used){
+	uint32_t code,index;
+	if(!snd||!event||used<sizeof(*event)||!snd->card)return;
+	code=vsnd_le32(event->hdr.code);
+	index=vsnd_le32(event->data);
+	if(index>=snd->jacks)return;
+	if(code==VIRTIO_SND_EVT_JACK_CONNECTED)
+		(void)audio_card_jack_set(snd->card,index,true);
+	else if(code==VIRTIO_SND_EVT_JACK_DISCONNECTED)
+		(void)audio_card_jack_set(snd->card,index,false);
+}
+
+static void vsnd_event_work(work_struct*work){
+	vsnd_event_buf*buffer=container_of(work,vsnd_event_buf,work);
+	vsnd_device*snd=buffer->snd;
+	unsigned long flags;
+	virtio_sg sg={.addr=&buffer->event,.length=sizeof(buffer->event),
+		.device_writes=true};
+	if(__atomic_load_n(&snd->removing,__ATOMIC_ACQUIRE))return;
+	vsnd_handle_event(snd,&buffer->event,buffer->used);
+	flags=spinlock_lock_irqsave(&snd->event_lock);
+	if(!__atomic_load_n(&snd->removing,__ATOMIC_ACQUIRE)&&
+	   !virtio_queue_add(snd->event,&sg,1,buffer))
+		virtio_queue_kick(snd->event);
+	spinlock_unlock_irqrestore(&snd->event_lock,flags);
+}
+
 static bool vsnd_event_irq(virtio_queue*vq){
 	vsnd_device*snd=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	unsigned long flags;
 	if(!snd)return false;
+	flags=spinlock_lock_irqsave(&snd->event_lock);
 	for(;;){
 		uint32_t used=0;
-		struct virtio_snd_event*event=virtio_queue_get_buf(vq,&used);
-		if(!event)break;
-		virtio_sg sg={.addr=event,.length=sizeof(*event),
-			.device_writes=true};
-		if(!virtio_queue_add(vq,&sg,1,event))virtio_queue_kick(vq);
+		vsnd_event_buf*buffer=virtio_queue_get_buf(vq,&used);
+		if(!buffer)break;
+		buffer->used=used;
+		queue_work(snd->event_wq,&buffer->work);
 	}
+	spinlock_unlock_irqrestore(&snd->event_lock,flags);
 	return true;
+}
+
+static int vsnd_start_events(vsnd_device*snd,unsigned count){
+	if(!snd->jacks)return 0;
+	if(!snd->event||!count)return ENODEV;
+	if(count>VSND_MAX_EVENTS)count=VSND_MAX_EVENTS;
+	snd->event_wq=alloc_ordered_workqueue("virtio-snd-events",0);
+	if(!snd->event_wq)return ENOMEM;
+	snd->events=zalloc(sizeof(*snd->events)*count);
+	if(!snd->events)return ENOMEM;
+	snd->nevents=count;
+	for(unsigned i=0;i<count;i++){
+		vsnd_event_buf*buffer=&snd->events[i];
+		virtio_sg sg={.addr=&buffer->event,.length=sizeof(buffer->event),
+			.device_writes=true};
+		buffer->snd=snd;
+		INIT_WORK(&buffer->work,vsnd_event_work);
+		int r=virtio_queue_add(snd->event,&sg,1,buffer);
+		if(r)return r;
+	}
+	return 0;
 }
 
 static int vsnd_open_endpoint(audio_stream*audio){
@@ -522,8 +611,40 @@ static uint32_t vsnd_rate_for_bit(unsigned bit){
 	return bit<ARRAY_SIZE(rates)?rates[bit]:0;
 }
 
+static const char*vsnd_jack_type(uint32_t defconf){
+	unsigned device=(defconf>>20)&15;
+	unsigned location=(defconf>>24)&63;
+	switch(device){
+		case 0:return "line-out";
+		case 1:return "speaker";
+		case 2:return "headphone";
+		case 4:
+		case 5:return location==0x18?"hdmi":"digital-out";
+		case 8:return "line-in";
+		case 9:return "aux";
+		case 10:return "microphone";
+		default:return "other";
+	}
+}
+
+static const char*vsnd_jack_endpoint(vsnd_device*snd,unsigned index){
+	const char*endpoint=NULL;
+	unsigned matches=0;
+	uint32_t nid=vsnd_le32(snd->jack_info[index].hdr.hda_fn_nid);
+	for(unsigned i=0;i<snd->nstreams;i++){
+		vsnd_stream*stream=&snd->streams[i];
+		if(vsnd_le32(stream->info.hdr.hda_fn_nid)==nid){
+			matches++;
+			endpoint=stream->name[0]?stream->name:NULL;
+		}
+	}
+	return matches==1?endpoint:NULL;
+}
+
 static int vsnd_build_card(vsnd_device*snd){
 	audio_endpoint_desc*endpoints;
+	audio_jack_desc jacks[AUDIO_MAX_JACKS];
+	char names[AUDIO_MAX_JACKS][32];
 	unsigned count=0;
 	int r;
 	if(!snd->nstreams)return ENODEV;
@@ -567,6 +688,16 @@ static int vsnd_build_card(vsnd_device*snd){
 		count++;
 	}
 	if(!count){free(endpoints);return ENODEV;}
+	for(unsigned i=0;i<snd->jacks;i++){
+		snprintf(names[i],sizeof(names[i]),"jack%u",i);
+		jacks[i]=(audio_jack_desc){
+			.name=names[i],
+			.endpoint=vsnd_jack_endpoint(snd,i),
+			.type=vsnd_jack_type(vsnd_le32(
+				snd->jack_info[i].hda_reg_defconf)),
+			.connected=snd->jack_info[i].connected!=0,
+		};
+	}
 	audio_card_desc desc={
 		.name="virtio-snd0",
 		.driver="virtio-snd",
@@ -574,6 +705,8 @@ static int vsnd_build_card(vsnd_device*snd){
 		.components="playback capture",
 		.endpoints=endpoints,
 		.nendpoints=count,
+		.jacks=jacks,
+		.njacks=snd->jacks,
 	};
 	r=audio_card_register(&desc,&snd->card);
 	free(endpoints);
@@ -585,6 +718,7 @@ static int vsnd_probe(virtio_device*vdev){
 	uint32_t config[4];
 	uint16_t size;
 	int r;
+	unsigned long flags;
 	if(!vdev||!vdev->dev||vdev->device_id!=VIRTIO_ID_SOUND)return EINVAL;
 	if(!(snd=zalloc(sizeof(*snd))))return ENOMEM;
 	snd->refs=1;
@@ -593,6 +727,7 @@ static int vsnd_probe(virtio_device*vdev){
 	mutex_init(&snd->control_lock,"virtio-snd-control");
 	mutex_init(&snd->pcm_lock,"virtio-snd-pcm-list");
 	mutex_init(&snd->remove_lock,"virtio-snd-remove");
+	spinlock_init(&snd->event_lock);
 	completion_init(&snd->control_done,"virtio-snd-control");
 	if((r=virtio_negotiate_features(vdev,0)))goto fail;
 	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_CONTROL);
@@ -606,9 +741,6 @@ static int vsnd_probe(virtio_device*vdev){
 	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_EVENT);
 	if(size){
 		snd->event=virtio_queue_create(vdev,VIRTIO_SND_VQ_EVENT,size);
-		if(snd->event){
-			virtio_queue_set_callback(snd->event,vsnd_event_irq);
-		}
 	}
 	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_TX);
 	if(size){
@@ -620,8 +752,6 @@ static int vsnd_probe(virtio_device*vdev){
 		snd->rx=virtio_queue_create(vdev,VIRTIO_SND_VQ_RX,size);
 		if(snd->rx)virtio_queue_set_callback(snd->rx,vsnd_pcm_irq);
 	}
-	r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK);
-	if(r){dev_err(vdev->dev,"driver ok failed: %s",strerror(r));goto fail;}
 	memzero(config,sizeof(config));
 	r=vdev->ops->read_config(vdev,0,config,sizeof(config));
 	if(r){dev_err(vdev->dev,"config read failed: %s",strerror(r));goto fail;}
@@ -629,6 +759,12 @@ static int vsnd_probe(virtio_device*vdev){
 	snd->nstreams=vsnd_le32(config[1]);
 	snd->chmaps=vsnd_le32(config[2]);
 	snd->controls=vsnd_le32(config[3]);
+	r=vsnd_start_events(snd,vdev->ops->get_queue_size(vdev,
+		VIRTIO_SND_VQ_EVENT));
+	if(r){dev_err(vdev->dev,"event queue failed: %s",strerror(r));goto fail;}
+	r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK);
+	if(r){dev_err(vdev->dev,"driver ok failed: %s",strerror(r));goto fail;}
+	if(snd->jacks)virtio_queue_kick(snd->event);
 	if(!snd->nstreams||snd->nstreams>VSND_MAX_STREAMS){
 		r=ENODEV;
 		dev_err(vdev->dev,"invalid stream count %u",snd->nstreams);
@@ -643,22 +779,33 @@ static int vsnd_probe(virtio_device*vdev){
 		dev_err(vdev->dev,"PCM info query failed: %s",strerror(r));
 		goto fail;
 	}
+	r=vsnd_query_jacks(snd);
+	if(r){dev_err(vdev->dev,"jack info query failed: %s",strerror(r));goto fail;}
 	for(uint32_t i=0;i<snd->nstreams;i++)snd->streams[i].snd=snd;
 	r=vsnd_build_card(snd);
 	if(r){dev_err(vdev->dev,"card build failed: %s",strerror(r));goto fail;}
+	if(snd->jacks){
+		virtio_queue_set_callback(snd->event,vsnd_event_irq);
+		vsnd_event_irq(snd->event);
+	}
 	vsnd_current=snd;
 	snd->ready=true;
 	dev_info(vdev->dev,"registered %u VirtIO PCM streams",snd->nstreams);
 	return 0;
 fail:
 	vsnd_current=NULL;
+	flags=spinlock_lock_irqsave(&snd->event_lock);
+	__atomic_store_n(&snd->removing,true,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&snd->event_lock,flags);
+	virtio_reset_device(vdev);
+	virtio_synchronize_interrupts(vdev);
+	if(snd->event_wq)destroy_workqueue(snd->event_wq);
 	if(snd->card)audio_card_unregister(snd->card);
 	snd->card=NULL;
 	if(snd->control)virtio_queue_delete(snd->control);
 	if(snd->event)virtio_queue_delete(snd->event);
 	if(snd->tx)virtio_queue_delete(snd->tx);
 	if(snd->rx)virtio_queue_delete(snd->rx);
-	virtio_reset_device(vdev);
 	vdev->driver_data=NULL;
 	vsnd_device_put(snd);
 	return r;
@@ -690,12 +837,16 @@ static void vsnd_drain_pcms(vsnd_device*snd){
 
 static void vsnd_remove(virtio_device*vdev){
 	vsnd_device*snd=vdev?vdev->driver_data:NULL;
+	unsigned long flags;
 	if(!snd)return;
 	mutex_lock_uninterruptible(&snd->remove_lock);
-	snd->removing=true;
+	flags=spinlock_lock_irqsave(&snd->event_lock);
+	__atomic_store_n(&snd->removing,true,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&snd->event_lock,flags);
 	if(vsnd_current==snd)vsnd_current=NULL;
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
+	if(snd->event_wq)destroy_workqueue(snd->event_wq),snd->event_wq=NULL;
 	vsnd_drain_pcms(snd);
 	if(snd->card)audio_card_unregister(snd->card);
 	snd->card=NULL;
@@ -729,6 +880,24 @@ KERNEL_CONSTRUCTOR(vsnd_register);
 
 #ifdef CONFIG_SELFTEST
 static unsigned vsnd_passed,vsnd_failed;
+static vsnd_device vsnd_fixture;
+static ipcbus_kmethod*vsnd_fixture_method;
+
+static int vsnd_fixture_set_jack(ipcbus_kcall*call,void*private){
+	vsnd_device*fixture=private;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	struct virtio_snd_event event={0};
+	bool connected;
+	uid_t uid;
+	ipcbus_kcall_creds(call,&uid,NULL);
+	if(uid)return -EACCES;
+	if(!ipcbus_view_bool(ipcbus_view_get(request,"connected"),&connected))
+		return -EINVAL;
+	event.hdr.code=vsnd_cpu32(connected?VIRTIO_SND_EVT_JACK_CONNECTED:
+		VIRTIO_SND_EVT_JACK_DISCONNECTED);
+	vsnd_handle_event(fixture,&event,sizeof(event));
+	return 0;
+}
 
 static bool vsnd_check(bool good,const char*message){
 	if(good)vsnd_passed++;
@@ -737,6 +906,119 @@ static bool vsnd_check(bool good,const char*message){
 		log_error("FAIL: virtio-snd: %s",message);
 	}
 	return good;
+}
+
+static void vsnd_jack_test(void){
+	audio_endpoint*loop=audio_endpoint_find("mtaudio0","playback");
+	audio_endpoint_desc endpoint={.name="playback0"};
+	const audio_jack_desc jack={
+		.name="jack0",.type="headphone",.endpoint="playback0",
+	};
+	const audio_card_desc desc={
+		.name="vsnd-jack-test",.driver="virtio-snd",
+		.model="VirtIO sound test",.endpoints=&endpoint,.nendpoints=1,
+		.jacks=&jack,.njacks=1,
+	};
+	audio_card*card=NULL;
+	ipcbus_kconn*bus=NULL;
+	ipcbus_ksub*sub=NULL;
+	struct ipcbus_recv_ent notice;
+	struct virtio_snd_event event={
+		.hdr.code=vsnd_cpu32(VIRTIO_SND_EVT_JACK_CONNECTED),
+		.data=vsnd_cpu32(0),
+	};
+	uint64_t buffer[128];
+	size_t len=0,count=0;
+	bool connected=false;
+	ipcbus_view root,jack_view;
+	int r;
+	vsnd_stream streams[2]={0};
+	struct virtio_snd_jack_info info={.hdr.hda_fn_nid=vsnd_cpu32(2)};
+	vsnd_device mapping={.streams=streams,.nstreams=2,.jack_info=&info};
+	strlcpy(streams[0].name,"playback0",sizeof(streams[0].name));
+	strlcpy(streams[1].name,"playback1",sizeof(streams[1].name));
+	streams[0].info.hdr.hda_fn_nid=vsnd_cpu32(2);
+	streams[1].info.hdr.hda_fn_nid=vsnd_cpu32(3);
+	vsnd_check(vsnd_jack_endpoint(&mapping,0)==streams[0].name,
+		"associate a unique function group endpoint");
+	streams[1].info.hdr.hda_fn_nid=vsnd_cpu32(2);
+	vsnd_check(!vsnd_jack_endpoint(&mapping,0),
+		"leave an ambiguous function group unassociated");
+	streams[1].name[0]=0;
+	vsnd_check(!vsnd_jack_endpoint(&mapping,0),
+		"count unsupported PCM streams when checking ambiguity");
+	info.hdr.hda_fn_nid=vsnd_cpu32(4);
+	vsnd_check(!vsnd_jack_endpoint(&mapping,0),
+		"leave a function group without a PCM unassociated");
+	vsnd_check(!strcmp(vsnd_jack_type(2U<<20),"headphone")&&
+		!strcmp(vsnd_jack_type((0x18U<<24)|(4U<<20)),"hdmi")&&
+		!strcmp(vsnd_jack_type(0),"line-out"),
+		"decode the HDA jack type and location");
+	if(!vsnd_check(loop!=NULL,"find the loopback test endpoint"))return;
+	endpoint.caps=loop->caps;
+	endpoint.ops=loop->ops;
+	endpoint.priv=loop->priv;
+	r=audio_card_register(&desc,&card);
+	if(!vsnd_check(!r&&card,"register a jack fixture"))return;
+	r=ipcbus_kconn_create(65536,&bus);
+	if(!r)r=ipcbus_kconn_subscribe(bus,card->path,"Events",1,&sub);
+	if(!vsnd_check(!r,"subscribe to fixture events"))goto fail;
+	r=ipcbus_kconn_recv(bus,NULL,0,&notice,1,0,&count);
+	if(!vsnd_check(!r&&count==1&&notice.type==IPCBUS_MSG_UP,
+	   "observe the fixture event channel"))goto fail;
+	vsnd_fixture.card=card;
+	vsnd_fixture.jacks=1;
+	vsnd_handle_event(&vsnd_fixture,&event,sizeof(event)-1);
+	event.data=vsnd_cpu32(1);
+	vsnd_handle_event(&vsnd_fixture,&event,sizeof(event));
+	event.data=vsnd_cpu32(0);
+	vsnd_check(ipcbus_kconn_recv(bus,NULL,0,&notice,1,0,&count)==EAGAIN,
+		"reject truncated events and invalid jack indices");
+	vsnd_handle_event(&vsnd_fixture,&event,sizeof(event));
+	r=ipcbus_kproperty_get(card->path,"Jacks",buffer,sizeof(buffer),
+		&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	jack_view=ipcbus_view_get(root,"jack0");
+	vsnd_check(!r&&ipcbus_view_bool(ipcbus_view_get(jack_view,"connected"),
+		&connected)&&connected,"a connect event sets the jack state");
+	r=ipcbus_kconn_recv(bus,NULL,0,&notice,1,0,&count);
+	root=count?ipcbus_kconn_value(bus,&notice):(ipcbus_view){0};
+	const char*type=ipcbus_view_string(ipcbus_view_get(root,"type"),NULL);
+	const char*name=ipcbus_view_string(ipcbus_view_get(root,"jack"),NULL);
+	vsnd_check(!r&&count==1&&type&&!strcmp(type,"JackChanged")&&
+		name&&!strcmp(name,"jack0")&&ipcbus_view_bool(
+		ipcbus_view_get(root,"connected"),&connected)&&connected,
+		"a connect event publishes jack identity and state");
+	if(count){
+		uint32_t handle=notice.handle;
+		(void)ipcbus_kconn_recv(bus,&handle,1,NULL,0,0,&count);
+	}
+	event.hdr.code=vsnd_cpu32(VIRTIO_SND_EVT_JACK_DISCONNECTED);
+	vsnd_handle_event(&vsnd_fixture,&event,sizeof(event));
+	r=ipcbus_kproperty_get(card->path,"Jacks",buffer,sizeof(buffer),
+		&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	jack_view=ipcbus_view_get(root,"jack0");
+	vsnd_check(!r&&ipcbus_view_bool(ipcbus_view_get(jack_view,"connected"),
+		&connected)&&!connected,"a disconnect event clears the jack state");
+	r=ipcbus_kconn_recv(bus,NULL,0,&notice,1,0,&count);
+	root=count?ipcbus_kconn_value(bus,&notice):(ipcbus_view){0};
+	name=ipcbus_view_string(ipcbus_view_get(root,"jack"),NULL);
+	vsnd_check(!r&&count==1&&name&&!strcmp(name,"jack0")&&
+		ipcbus_view_bool(ipcbus_view_get(root,"connected"),&connected)&&
+		!connected,"a disconnect event publishes jack identity and state");
+	ipcbus_kconn_destroy(bus);
+	bus=NULL;
+	r=ipcbus_kmethod_create_mode("/kernel/audio/fixture","SetJack",0,0700,
+		vsnd_fixture_set_jack,&vsnd_fixture,&vsnd_fixture_method);
+	if(!vsnd_check(!r,"publish the jack test control")){
+		goto fail;
+	}
+	return;
+fail:
+	if(bus)ipcbus_kconn_destroy(bus);
+	vsnd_fixture.card=NULL;
+	audio_card_unregister(card);
 }
 
 typedef struct vsnd_close_race{
@@ -765,6 +1047,7 @@ static int vsnd_selftest(void){
 		.rate=48000,.channels=2,
 		.period_frames=480,.periods=4,
 	};
+	vsnd_jack_test();
 	if(!snd||!snd->ready){
 		log_info("virtio-snd self test skipped: no device");
 		return 0;
