@@ -38,6 +38,7 @@ KIFS_TEST_UNIT(unit_test_role_app_events,test-role-app-events,test-role-app-even
 KIFS_TEST_UNIT(unit_test_role_no_app_events,test-role-no-app-events,test-role-no-app-events)
 KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-role-app-events-hold)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
+KIFS_TEST_BIN(role_probe2,role-probe2,role-probe2)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 KIFS_TEST_BIN(ktests,ktests,ktests)
 KIFS_TEST_BIN(apphost_input, apphost-input, ktests)

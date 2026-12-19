@@ -109,6 +109,7 @@ include $(TOPDIR)/user/sh/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 ifeq ($(CONFIG_SELFTEST),y)
 include $(TOPDIR)/user/role-probe/Makefile
+include $(TOPDIR)/user/role-probe2/Makefile
 endif
 include $(TOPDIR)/user/bcdedit/Makefile
 include $(TOPDIR)/user/regedit/Makefile

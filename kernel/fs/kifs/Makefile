@@ -32,7 +32,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	desktop-shell-input-session \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold
-kifs-test-programs := role-probe role-probe-other ktests android-images-selftest
+kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest
 kifs-test-programs += emulated-input-selftest
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
