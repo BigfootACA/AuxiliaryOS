@@ -189,7 +189,7 @@ VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
 VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
-VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
+VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload gunyah-wdt-early"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
@@ -473,7 +473,7 @@ case_is_selectable(){
 		[ "$known" = "$name" ]&&return 0
 	done
 	case "$name" in
-		nomap-smp[14]|arm64-register-smp[14]|riscv-task-irq-smp[14]|smccc-smp[14]|irq-action-race-smp[14]|dvfs-smp[14]|qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1|uas-*)
+		nomap-smp[14]|arm64-register-smp[14]|riscv-task-irq-smp[14]|smccc-smp[14]|irq-action-race-smp[14]|dvfs-smp[14]|qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1|gunyah-wdt-early-smp1|uas-*)
 			return 0;;
 		of-api-*-smp[14])return 0;;
 	esac
@@ -768,6 +768,7 @@ group_runs_case(){
 		efi-el1-vhe-smp4)group_matches_case efi-el1;;
 		uas-*)group_matches_case uas;;
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
+		gunyah-wdt-early-smp1)group_matches_case gunyah-wdt-early;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
 		bootmgrd-ovmf-firmware)
@@ -3609,6 +3610,11 @@ expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 	'qcom-scm dload probe fixture source=1 requested=0 mode=0' \
 	"SCM explicit off policy reaches a verified off probe"
+run_case "gunyah-wdt-early-smp1" 1 yes \
+	"loglevel=7 driver_selftest=gunyah-wdt-early kernel_only_test"
+expect_in "gunyah-wdt-early-smp1" "$LOGDIR/gunyah-wdt-early-smp1.log" \
+	'Gunyah watchdog and SCM early hooks self test: [1-9][0-9]* passed, 0 failed' \
+	"Gunyah watchdog early arm and SCM early reboot hook execute without failures"
 
 if group_explicit virt-clients;then
 	run_case "virt-clients-alone-smp1" 1 yes \

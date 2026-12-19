@@ -138,6 +138,9 @@ extern int qcom_scm_power_call_state_with_transport(qcom_scm_state*scm,uint32_t 
 extern int qcom_scm_disable_pmic_arbiter(void);
 extern int qcom_scm_deassert_ps_hold(void);
 extern void qcom_scm_reboot(kern_reboot_notify_data*data);
+extern int qcom_scm_early_attach_with(device*dev,const qcom_scm_test_transport*transport);
+extern qcom_scm_state*qcom_scm_early_state(void);
+extern void qcom_scm_early_release(void);
 
 extern int qcom_scm_pas_auth_and_reset_state(qcom_scm_state*scm,uint32_t pas_id);
 extern int qcom_scm_assign_mem_state_with_transport(

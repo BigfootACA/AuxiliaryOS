@@ -181,3 +181,38 @@ int gunyah_watchdog_register(device*dev){
 	};
 	return watchdog_register(&gunyah_wdt);
 }
+
+bool gunyah_watchdog_dt_present(const void*tree){
+	(void)tree;
+	return false;
+}
+
+gunyah_watchdog_smc gunyah_watchdog_set_smc(gunyah_watchdog_smc smc){
+	(void)smc;
+	return NULL;
+}
+
+int gunyah_watchdog_early_arm_with(const void*tree,gunyah_watchdog_smc smc){
+	(void)tree;
+	(void)smc;
+	return ENOSYS;
+}
+
+bool gunyah_watchdog_early_armed(void){
+	return false;
+}
+
+int gunyah_watchdog_early_hand_over(void){
+	return ENOSYS;
+}
+
+void gunyah_watchdog_early_reset(void){
+}
+
+device_handoff_participant*gunyah_watchdog_early_handoff(void){
+	return NULL;
+}
+
+int gunyah_watchdog_early_handoff_register(void){
+	return ENOSYS;
+}
