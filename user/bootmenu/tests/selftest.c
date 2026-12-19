@@ -652,14 +652,8 @@ static void test_card_input_focus(void){
 	lv_display_t*display;
 	static lv_color32_t pixels[64*64];
 	lv_obj_t*cards[3];
-	int init_result;
 	size_t selected=0,next;
-	init_result=aux_lv_init();
-	check(init_result==0,"LVGL initializes for card input tests");
-	if(init_result<0){
-		bootmenu_list_clear(&list);
-		return;
-	}
+	lv_init();
 	display=lv_display_create(64,64);
 	check(display!=NULL,"LVGL creates a software display for card tests");
 	if(display){
@@ -689,4 +683,5 @@ static void test_card_input_focus(void){
 	lv_group_delete(group);
 	if(display)lv_display_delete(display);
 	bootmenu_list_clear(&list);
+	lv_deinit();
 }
