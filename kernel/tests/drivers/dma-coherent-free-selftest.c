@@ -74,7 +74,8 @@ struct coherent_test {
 	unsigned int fragmented_reuses, fragmented_reservations;
 
 	completion map_entered, map_release;
-	int provider_node, consumer_node;
+	int provider_node, provider_owner_node, consumer_node;
+	bool mixed_owner_decoded;
 	bool reenter, reentered, alias_live, duplicate_live, nested_live, deny_unmap, uncached;
 	bool partial_unmap, retained_failure, batch_unmap;
 	bool failed_cleanup_reentry;
@@ -412,6 +413,50 @@ static const driver coherent_consumer_driver = {
 	.probe = coherent_consumer_probe, .remove = coherent_consumer_remove,
 };
 
+static int coherent_provider_owner_case(struct coherent_test *test)
+{
+	uint64_t before_address, inside_address, after_address;
+	device *dev = device_create_by_driver(&coherent_consumer_driver);
+	bool decoded = false, registered = false;
+	int r, cleanup;
+
+	if (!dev)
+		return ENOMEM;
+	test->consumer_dev = dev;
+	((struct coherent_private *)dev->data)->test = test;
+	dev->of.fdt = &test->tree;
+	dev->of.node = test->provider_owner_node;
+	snprintf(dev->id, sizeof(dev->id), "coherent-owner-%u", coherent_serial++);
+	r = device_register(drv_system, dev);
+	if (r)
+		goto out;
+	registered = true;
+	r = driver_call_probe(dev);
+	if (r)
+		goto out;
+	decoded = !iommu_find_iova_device(dev, 0xf000, 0x1ffff,
+					  PAGE_SIZE, &before_address) &&
+		before_address == 0xf000 &&
+		!iommu_find_iova_device(dev, 0x10000, 0x1ffff,
+					PAGE_SIZE, &inside_address) &&
+		inside_address == 0x10000 + PAGE_SIZE &&
+		!iommu_find_iova_device(dev, 0x10000 + PAGE_SIZE, 0x1ffff,
+					PAGE_SIZE, &after_address) &&
+		after_address == 0x10000 + PAGE_SIZE;
+out:
+	cleanup = registered ? device_unregister(dev) : 0;
+	if (!r)
+		r = cleanup;
+	test->consumer_dev = NULL;
+	if (r)
+		return r;
+	if (test->allocs != test->frees || test->attaches != test->detaches)
+		return EIO;
+	test->allocs = test->frees = test->attaches = test->detaches = 0;
+	test->mixed_owner_decoded = decoded;
+	return 0;
+}
+
 static int coherent_start_provider(struct coherent_test *test)
 {
 	device *dev = device_create_by_driver(&coherent_provider_driver);
@@ -474,6 +519,13 @@ static int coherent_fixture(struct coherent_test *test)
 		if (consumer_parent < 0 ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells", 2) ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#size-cells", 2))
+			return EINVAL;
+	}
+	if (test->streaming == 4) {
+		if (fdt_add_subnode(test->tree, 0, "provider-owner") < 0)
+			return EINVAL;
+		consumer_parent = fdt_path_offset(test->tree, "/usb");
+		if (consumer_parent < 0)
 			return EINVAL;
 	}
 	if (fdt_add_subnode(test->tree, consumer_parent, "consumer") < 0)
@@ -539,7 +591,7 @@ static int coherent_fixture(struct coherent_test *test)
 			cpu_to_fdt32(2 * PAGE_SIZE),
 		};
 		fdt32_t mixed[] = {
-			cpu_to_fdt32(1), cpu_to_fdt32(0x10000), cpu_to_fdt32(PAGE_SIZE),
+			cpu_to_fdt32(3), cpu_to_fdt32(0x10000), cpu_to_fdt32(PAGE_SIZE),
 			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(base),
 			cpu_to_fdt32(2), 0, cpu_to_fdt32(end),
 			cpu_to_fdt32(upper >> 32), cpu_to_fdt32(upper),
@@ -547,22 +599,28 @@ static int coherent_fixture(struct coherent_test *test)
 		int parent, region;
 
 		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
-		    fdt_setprop_u32(test->tree, node, "memory-region", 3))
+		    fdt_setprop_u32(test->tree, node, "memory-region",
+				    test->streaming == 4 ? 4 : 3))
 			return EINVAL;
 		parent = fdt_add_subnode(test->tree, 0, "reserved-memory");
 		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 1) ||
 		    fdt_setprop_u32(test->tree, parent, "#size-cells", 1))
 			return EINVAL;
 		region = fdt_add_subnode(test->tree, parent, "dma-window");
-		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
+		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle",
+						    test->streaming == 4 ? 4 : 3) ||
 		    fdt_setprop(test->tree, region, "iommu-addresses",
 				test->streaming == 4 ? mixed : test->streaming == 3 ? reserved64 : reserved32,
 				test->streaming == 4 ? sizeof(mixed) :
 				test->streaming == 3 ? sizeof(reserved64) : sizeof(reserved32)))
 			return EINVAL;
 		if (test->streaming == 4) {
-			node = fdt_path_offset(test->tree, "/provider");
-			if (node < 0 || fdt_setprop_u32(test->tree, node, "memory-region", 3))
+			node = fdt_path_offset(test->tree, "/provider-owner");
+			if (node < 0 || fdt_setprop_u32(test->tree, node, "phandle", 3) ||
+			    fdt_setprop_u32(test->tree, node, "memory-region", 4) ||
+			    fdt_setprop(test->tree, node, "iommus", spec, 2 * sizeof(*spec)) ||
+			    (!test->uncached &&
+			     fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
 				return EINVAL;
 		}
 	} else if (test->scattered || test->windowed) {
@@ -599,9 +657,16 @@ static int coherent_fixture(struct coherent_test *test)
 	}
 	test->provider_node = fdt_path_offset(test->tree, "/provider");
 	test->consumer_node = fdt_path_offset(test->tree, consumer_path);
+	test->provider_owner_node = test->streaming == 4 ?
+		fdt_path_offset(test->tree, "/provider-owner") : -1;
 	r = coherent_start_provider(test);
 	if (r)
 		return r;
+	if (test->streaming == 4) {
+		r = coherent_provider_owner_case(test);
+		if (r)
+			return r;
+	}
 	if (test->peer) {
 		test->peer->tree = test->tree;
 		test->peer->provider_node = fdt_path_offset(test->tree, "/provider-peer");
@@ -1868,20 +1933,9 @@ static int streaming_case(struct coherent_test *test)
 	int r = EIO;
 
 	if (test->streaming == 4) {
-		uint64_t before, inside, after;
-		int node = dev->of.node;
-		bool decoded;
-
-		dev->of.node = test->provider_node;
-		decoded = !iommu_find_iova_device(dev, 0xf000, 0x1ffff, PAGE_SIZE, &before) &&
-			before == 0xf000 &&
-			!iommu_find_iova_device(dev, 0x10000, 0x1ffff, PAGE_SIZE, &inside) &&
-			inside == 0x10000 + PAGE_SIZE &&
-			!iommu_find_iova_device(dev, 0x10000 + PAGE_SIZE, 0x1ffff,
-					PAGE_SIZE, &after) && after == 0x10000 + PAGE_SIZE;
-		dev->of.node = node;
-		require(test, decoded,
-			"mixed-owner reservations decode the foreign 1/1 address and length");
+		require(test, dev->of.node == test->consumer_node &&
+			test->mixed_owner_decoded,
+			"temporary owner lookup decodes 1/1 cells before foreign 2/2 cells");
 	}
 	test->stream = mm_mem_alloc_align(PAGE_SIZE, 4 * PAGE_SIZE);
 	require(test, test->stream, "allocate contiguous streaming backing");
@@ -2719,8 +2773,9 @@ static int iommu_address_case(struct coherent_test *test)
 					      PAGE_SIZE, &iova) && iova == 0x10000,
 			"the untranslated child address does not reserve an unrelated IOVA");
 		require(test, iommu_unmap_device(test->consumer_dev, 0x80001000, PAGE_SIZE) ==
-			PAGE_SIZE,
-			"the direct DMA-parent fixture releases its temporary mapping");
+			0 && iommu_iova_to_phys_device(test->consumer_dev, 0x80001000) ==
+			0x80001000,
+			"an untracked unmap preserves the attachment-owned direct region");
 	} else if (test->address_mode == 2) {
 		require(test, !iommu_find_iova_device(dev, 0x10000, UINT64_MAX,
 					      PAGE_SIZE, &iova) && iova == 0x11000,
