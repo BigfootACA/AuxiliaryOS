@@ -60,6 +60,10 @@ typedef struct qcom_gcc_clock {
 	bool handoff_hold;
 	/* Our vote on a voted PLL taken to park a root; held until unbind. */
 	clk park_vote;
+	/* A consumer has programmed a rate since registration. */
+	bool rate_requested;
+	/* Enabled once while still parked on the safe source with no rate. */
+	bool parked_enable_noted;
 } qcom_gcc_clock;
 
 typedef struct qcom_gcc_domain {

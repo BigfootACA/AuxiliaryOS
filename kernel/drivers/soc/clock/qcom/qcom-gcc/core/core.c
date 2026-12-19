@@ -786,6 +786,12 @@ int qcom_rcg_enable(clk_hw*hw){
 		return 0;
 	}
 	if(unlikely(!clock->parked_valid))return EINVAL;
+	/* From our own state only: the consumer gets the safe source's rate. */
+	if(clock->parked&&!clock->rate_requested&&!clock->parked_enable_noted&&
+	   clock->parked_cfg==((uint32_t)clock->desc->safe_src<<8)){
+		clock->parked_enable_noted=true;
+		dev_dbg(clock->owner->dev,"%s enabled on its safe source: no consumer set a rate",clock->desc->name);
+	}
 	if((r=qcom_rcg_commit_cfg(clock,clock->parked_cfg,true))==0){
 		clock->parked=false;
 		clock->handoff_hold=false;

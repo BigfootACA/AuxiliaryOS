@@ -263,6 +263,7 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 		if(!r)r=clear;
 	}
 	if(!r){
+		clock->rate_requested=true;
 		clock->cached_rate=(uint32_t)MIN(cached_rate,UINT32_MAX);
 		if(shared){
 			clock->parked_cfg=cfg;

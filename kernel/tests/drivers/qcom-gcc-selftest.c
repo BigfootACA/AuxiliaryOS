@@ -975,6 +975,11 @@ static __attribute__((noinline)) void qcom_gcc_park_voted_pll_test(clk_hw*xo,uns
 	check((f->regs[PARK_TEST_KEPT_PLL_B/4U]&BIT(0))&&owned[0].park_vote.hw==&owned[0].hw&&
 		owned[0].hw.enable_count==1U,
 		"keep our vote on a voted PLL after the park");
+	r=owned[1].hw.ops->enable(&owned[1].hw);
+	check(!r&&owned[1].parked_enable_noted,
+		"note a parked root a consumer enables before anyone set its rate");
+	if(!r)
+		owned[1].hw.ops->disable(&owned[1].hw);
 	if(owned[0].park_vote.hw)
 		clk_disable_unprepare(&owned[0].park_vote);
 done:
@@ -1090,6 +1095,7 @@ static int qcom_gcc_shared_park_selftest(void){
 		check(!r&&(*cfg&QCOM_RCG_CFG_SRC_SEL_MASK)==(PARK_TEST_PLL_SOURCE<<8)&&
 			(*cfg&qcom_mask(clocks[0].width))==3U&&f->pll_on&&!f->pll_off_at_switch,
 			"start the PLL before switching the root to the requested PLL rate");
+		check(!rcg.parked_enable_noted,"stay quiet about a parked root whose rate a consumer set");
 		if(!r)
 			clk_disable_unprepare(&handle);
 		check(!r&&*cfg==((uint32_t)clocks[0].safe_src<<8)&&!f->pll_on,
