@@ -448,10 +448,6 @@ static int bootmgrd_map_boot_numbers(bootmgrd*state,bootmenu_list*list){
 	if((r=state->ops->efi_variables(state->bus,&raw))<0)goto done;
 	if(raw.error){r=-raw.error;goto done;}
 	variables=ipcbus_view_get(ipcbus_view_root(raw.buf,raw.len,NULL),"Variables");
-	if(list->count) {
-		list->entries[0].boot_number=0;
-		list->entries[0].boot_number_valid=true;
-	}
 	for(size_t at=0;ipcbus_view_type(variables)==IPCBUS_TYPE_ARRAY&&at<ipcbus_view_count(variables);at++){
 		const char*name;
 		char name_buffer[32];
