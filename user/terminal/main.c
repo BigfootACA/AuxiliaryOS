@@ -217,7 +217,11 @@ int main(int argc,char**argv){
 	}
 	dpi=aux_lv_app_output_dpi(config.output,prefs.dpi,&caps);
 	shell_prefs_set_ui_dpi(dpi);
-	ui->phone=shell_prefs_mode_is_mobile(prefs.mode,caps.width,caps.height);
+	ui->phone = shell_prefs_output_is_mobile(
+		(shell_prefs_form_factor)caps.form_factor,
+		caps.width, caps.height, caps.width_mm, caps.height_mm,
+		prefs.mode
+	);
 	snprintf(ui->theme_pack,sizeof(ui->theme_pack),"%s",prefs.theme_pack);
 	if(terminal_ui_open(ui,dpi,&caps,prefs.theme)<0||terminal_ui_start(ui)<0)saved=errno?:EIO;
 	else if(terminal_ui_run(ui)<0)saved=errno;

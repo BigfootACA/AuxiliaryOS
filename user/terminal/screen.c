@@ -123,7 +123,9 @@ void terminal_app_apply_palette(terminal_app*app){
 	if(!app)return;
 	app->screen.default_foreground=app->theme.foreground;
 	app->screen.default_background=app->theme.background;
-	app->age=0,app->dirty=true;
+	app->age = 0;
+	app->dirty = true;
+	app->content_mutated = true;
 }
 
 int terminal_app_resize_screen(terminal_app*app,size_t columns,size_t rows){
@@ -157,6 +159,8 @@ int terminal_app_resize_screen(terminal_app*app,size_t columns,size_t rows){
 	app->screen.cell_count=app->screen.primary_cell_count=columns*rows;
 	app->screen.scroll_top=0,app->screen.scroll_bottom=rows;
 	terminal_app_selection_cancel(app);
+	app->scroll_pixels = 0;
+	app->scroll_frac = 0;
 	terminal_app_sync_screen(app);
 	terminal_app_apply_palette(app);
 	return 0;
@@ -209,9 +213,14 @@ int terminal_app_feed_output(terminal_app*app,const void*data,size_t length){
 	app->write_error=0;
 	tsm_vte_input(app->vte,data,length);
 	terminal_app_sync_screen(app);
+	if (app->screen.alternate_active || !app->history_count) {
+		app->scroll_pixels = 0;
+		app->scroll_frac = 0;
+	}
 	if(!terminal_selection_available(app))terminal_app_selection_cancel(app);
 	if(terminal_app_search_refresh(app)<0)return -1;
-	app->dirty=true;
+	app->dirty = true;
+	app->content_mutated = true;
 	if(app->write_error){errno=app->write_error;return -1;}
 	return 0;
 }
@@ -220,6 +229,8 @@ int terminal_app_scroll(terminal_app*app,int64_t rows){
 	if(!app||!app->tsm){errno=EINVAL;return -1;}
 	if(rows>0)tsm_screen_sb_up(app->tsm,(unsigned)(rows>UINT_MAX?UINT_MAX:rows));
 	else if(rows<0)tsm_screen_sb_down(app->tsm,(unsigned)(rows<-(int64_t)UINT_MAX?UINT_MAX:-rows));
+	app->scroll_pixels = 0;
+	app->scroll_frac = 0;
 	terminal_app_sync_screen(app);
 	app->dirty=true;
 	return 0;

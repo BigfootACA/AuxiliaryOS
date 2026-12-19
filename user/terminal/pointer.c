@@ -17,8 +17,8 @@ static void terminal_pointer_cell(
 	const terminal_app*app,const struct window_event_input*input,
 	unsigned*column,unsigned*row
 ){
-	int64_t x=input->local_x-app->terminal_frame.x;
-	int64_t y=input->local_y-app->terminal_frame.y;
+	int64_t x = input->local_x - app->terminal_frame.x;
+	int64_t y = input->local_y - app->terminal_frame.y - app->scroll_pixels;
 	uint64_t cell_column,cell_row;
 	if(x<0)x=0;
 	if(y<0)y=0;
@@ -160,8 +160,10 @@ static bool terminal_touch_handle(terminal_app*app,int64_t x,int64_t y){
 	uint64_t top=app->history_sequence-app->view_offset;
 	for(unsigned i=0;i<2;i++){
 		if(points[i].line<top||points[i].line>=top+app->screen.rows)continue;
-		int64_t hx=app->terminal_frame.x+(int64_t)(points[i].column+(i?1:0))*app->cell_width;
-		int64_t hy=app->terminal_frame.y+(int64_t)(points[i].line-top+1)*app->cell_height;
+		int64_t hx = app->terminal_frame.x +
+			(int64_t)(points[i].column + (i ? 1 : 0)) * app->cell_width;
+		int64_t hy = app->terminal_frame.y + app->scroll_pixels +
+			(int64_t)(points[i].line - top + 1) * app->cell_height;
 		if(llabs(x-hx)<=app->cell_height&&llabs(y-hy)<=app->cell_height){
 			app->handle_anchor=!i;
 			return true;
@@ -170,29 +172,76 @@ static bool terminal_touch_handle(terminal_app*app,int64_t x,int64_t y){
 	return false;
 }
 
-static int terminal_touch_scroll(terminal_app*app,int64_t pixels){
-	app->scroll_pixels+=pixels;
-	int64_t rows=app->scroll_pixels/(int64_t)app->cell_height;
-	app->scroll_pixels-=rows*app->cell_height;
-	if(!rows)return 0;
-	size_t before=app->view_offset;
-	int r=terminal_app_scroll(app,rows);
-	if(before==app->view_offset)app->velocity=0,app->scroll_pixels=0;
-	return r;
+static int terminal_touch_scroll(terminal_app *app, int64_t pixels)
+{
+	int64_t cell_h = (int64_t)app->cell_height;
+	int64_t max_px, cur_px, next_px, target_sub;
+	size_t target_offset;
+
+	if (!cell_h || !pixels)
+		return 0;
+	max_px = (app->screen.alternate_active || !app->history_count) ? 0 :
+		 (int64_t)app->history_count * cell_h;
+	cur_px = (int64_t)app->view_offset * cell_h + app->scroll_pixels;
+	next_px = cur_px + pixels;
+	if (next_px < 0)
+		next_px = 0;
+	if (next_px > max_px)
+		next_px = max_px;
+	if (next_px == cur_px) {
+		app->velocity = 0;
+		app->scroll_frac = 0;
+		return 0;
+	}
+	target_offset = (size_t)(next_px / cell_h);
+	target_sub = next_px % cell_h;
+	if (target_offset != app->view_offset) {
+		int64_t saved_frac = app->scroll_frac;
+		int r = terminal_app_scroll(app,
+					    (int64_t)target_offset - (int64_t)app->view_offset);
+		if (r < 0)
+			return r;
+		if (app->view_offset != target_offset) {
+			app->velocity = 0;
+			app->scroll_pixels = 0;
+			app->scroll_frac = 0;
+			return 0;
+		}
+		app->scroll_frac = saved_frac;
+	}
+	app->scroll_pixels = target_sub;
+	app->dirty = true;
+	return 0;
 }
 
-int terminal_app_touch_tick(terminal_app*app,uint64_t now){
-	if(app->touch_time&&!app->touch_moved&&!app->touch_multi&&now-app->touch_time>=500){
-		for(unsigned i=0;i<2;i++)if(app->touch[i].down)return terminal_touch_select(app,i);
+int terminal_app_touch_tick(terminal_app *app, uint64_t now)
+{
+	if (app->touch_time && !app->touch_moved && !app->touch_multi &&
+	    now - app->touch_time >= 500) {
+		for (unsigned i = 0; i < 2; i++)
+			if (app->touch[i].down)
+				return terminal_touch_select(app, i);
 	}
-	if(!app->velocity||app->touch[0].down||app->touch[1].down)return 0;
-	uint64_t elapsed=now-app->touch_tick;
-	if(elapsed<16)return 0;
-	if(elapsed>50)elapsed=50;
-	app->touch_tick=now;
-	int r=terminal_touch_scroll(app,app->velocity*(int64_t)elapsed/1000);
-	app->velocity=app->velocity*(int64_t)(1000-elapsed*5)/1000;
-	if(llabs(app->velocity)<40)app->velocity=0;
+	if (!app->velocity || app->touch[0].down || app->touch[1].down)
+		return 0;
+	uint64_t elapsed = now > app->touch_tick ? now - app->touch_tick : 0;
+
+	if (elapsed < 8)
+		return 0;
+	if (elapsed > 50)
+		elapsed = 50;
+	app->touch_tick = now;
+	app->scroll_frac += app->velocity * (int64_t)elapsed;
+	int64_t px = app->scroll_frac / 1000;
+
+	app->scroll_frac -= px * 1000;
+	int r = px ? terminal_touch_scroll(app, px) : 0;
+
+	app->velocity = app->velocity * (int64_t)(1000 - elapsed * 5) / 1000;
+	if (llabs(app->velocity) < 70) {
+		app->velocity = 0;
+		app->scroll_frac = 0;
+	}
 	return r;
 }
 
@@ -211,13 +260,18 @@ int terminal_app_touch_event(terminal_app*app,const struct window_event*event){
 		app->touch[index].down=true,app->touch[index].slot=input->slot;
 		app->touch[index].x=app->touch[index].start_x=input->local_x;
 		app->touch[index].y=app->touch[index].start_y=input->local_y;
-		app->velocity=0,app->touch_tick=now;
-		if(count){
-			app->touch_multi=true,app->touch_moved=true,app->tap_time=0;
+		app->velocity = 0;
+		app->scroll_frac = 0;
+		app->touch_tick = now;
+		if (count) {
+			app->touch_multi = true;
+			app->touch_moved = true;
+			app->tap_time = 0;
 			terminal_app_selection_cancel(app);
 			return 0;
 		}
-		app->touch_multi=false,app->touch_moved=false,app->scroll_pixels=0;
+		app->touch_multi = false;
+		app->touch_moved = false;
 		app->touch_time=now;
 		if(terminal_touch_handle(app,input->local_x,input->local_y)){
 			app->selecting=app->touch_selecting=true,app->selection_slot=input->slot;
@@ -242,16 +296,37 @@ int terminal_app_touch_event(terminal_app*app,const struct window_event*event){
 			llabs(input->local_x-app->touch[index].start_x)<8&&
 			llabs(input->local_y-app->touch[index].start_y)<8)return 0;
 		app->touch_moved=true,app->tap_time=0;
-		if(count==2)delta/=2;
-		uint64_t elapsed=now-app->touch_tick;
-		if(elapsed<16)elapsed=16;
-		app->velocity=delta*1000/(int64_t)elapsed,app->touch_tick=now;
-		return terminal_touch_scroll(app,delta);
+		if (count == 2)
+			delta /= 2;
+		uint64_t elapsed = now > app->touch_tick ? now - app->touch_tick : 0;
+
+		if (elapsed < 8)
+			elapsed = 8;
+		if (elapsed > 64)
+			elapsed = 64;
+		if (delta) {
+			int64_t sample = delta * 1000 / (int64_t)elapsed;
+
+			if (sample > 12000)
+				sample = 12000;
+			if (sample < -12000)
+				sample = -12000;
+			if (app->velocity && ((app->velocity > 0) == (sample > 0)))
+				app->velocity = (app->velocity * 3 + sample) / 4;
+			else
+				app->velocity = sample;
+			app->touch_tick = now;
+		}
+		return terminal_touch_scroll(app, delta);
 	}
-	if(event->type==WINDOW_EVENT_TOUCH_UP||event->type==WINDOW_EVENT_TOUCH_CANCEL){
-		app->touch[index].down=false,app->touch_time=0;
-		if(event->type==WINDOW_EVENT_TOUCH_CANCEL){
-			app->velocity=0,app->tap_time=0;
+	if (event->type == WINDOW_EVENT_TOUCH_UP ||
+	    event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+		app->touch[index].down = false;
+		app->touch_time = 0;
+		if (event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+			app->velocity = 0;
+			app->scroll_frac = 0;
+			app->tap_time = 0;
 			terminal_app_selection_cancel(app);
 		}else if(app->selecting){
 			app->selecting=false,app->touch_selecting=false,app->handle_anchor=false;

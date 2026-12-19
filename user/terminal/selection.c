@@ -28,7 +28,8 @@ void terminal_selection_bounds(
 
 static terminal_selection_point terminal_point_at(terminal_app*app,int64_t x,int64_t y){
 	int64_t column=(x-app->terminal_frame.x)/(int64_t)app->cell_width;
-	int64_t row=(y-app->terminal_frame.y)/(int64_t)app->cell_height;
+	int64_t row = (y - app->terminal_frame.y - app->scroll_pixels) /
+		(int64_t)app->cell_height;
 	if(column<0)column=0;
 	if((uint64_t)column>=app->screen.columns)column=(int64_t)app->screen.columns-1;
 	if(row<0)row=0;

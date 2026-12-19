@@ -162,7 +162,7 @@ struct terminal_app{
 		bool down;
 	}touch[2];
 	uint64_t touch_time,touch_tick,tap_time;
-	int64_t tap_x,tap_y,scroll_pixels;
+	int64_t tap_x, tap_y, scroll_pixels, scroll_frac;
 	int64_t velocity;
 	bool touch_moved,touch_multi,handle_anchor,selection_handles;
 	unsigned output;
@@ -177,6 +177,7 @@ struct terminal_app{
 	bool serial_mode;
 	bool serial_request;
 	bool dirty;
+	bool content_mutated;
 	bool title_is_default;
 	bool focused;
 	bool shift;

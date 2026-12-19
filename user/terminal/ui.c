@@ -11,6 +11,7 @@
 #include<linux/input-event-codes.h>
 #include<poll.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 
@@ -71,6 +72,7 @@ static void terminal_ui_apply_scheme(terminal_ui*ui){
 	ui->app.theme.accent=terminal_gui(scheme->primary_container);
 	ui->app.theme.accent_text=terminal_gui(scheme->on_primary_container);
 	terminal_app_apply_palette(&ui->app);
+	ui->drawn_valid = false;
 	ui->app.dirty=true;
 }
 
@@ -169,68 +171,110 @@ static bool terminal_draw_line_cell(
  * colour so the face lays it out once, and anything wider or stranger cell by
  * cell at its own column.
  */
-static void terminal_draw_row(
-	terminal_ui*ui,lv_layer_t*layer,const gui_terminal*view,size_t row,int32_t x0,int32_t y,lv_color_t base
-){
-	int32_t width=(int32_t)ui->app.cell_width,height=(int32_t)ui->app.cell_height;
-	int32_t stroke=aux_m3_dp(1)?:1;
-	size_t column=0;
-	while(column<view->columns){
-		lv_color_t foreground,background,next_foreground,next_background;
-		size_t start=column;
-		terminal_cell_colors(view,gui_terminal_cell_at(view,column,row),&foreground,&background);
-		while(++column<view->columns){
-			terminal_cell_colors(view,gui_terminal_cell_at(view,column,row),&next_foreground,&next_background);
-			if(!lv_color_eq(next_background,background))break;
+static void terminal_draw_cells(terminal_ui *ui, lv_layer_t *layer,
+				const gui_terminal *view,
+				const gui_terminal_cell *cells,
+				int32_t x0, int32_t y, lv_color_t base)
+{
+	int32_t width = (int32_t)ui->app.cell_width;
+	int32_t height = (int32_t)ui->app.cell_height;
+	int32_t stroke = aux_m3_dp(1) ?: 1;
+	size_t column = 0;
+	bool has_decor = false;
+
+	while (column < view->columns) {
+		lv_color_t foreground, background, next_foreground, next_background;
+		size_t start = column;
+
+		terminal_cell_colors(view, &cells[column], &foreground, &background);
+		while (++column < view->columns) {
+			terminal_cell_colors(view, &cells[column],
+					     &next_foreground, &next_background);
+			if (!lv_color_eq(next_background, background))
+				break;
 		}
-		if(!lv_color_eq(background,base))terminal_fill(
-			layer,x0+(int32_t)start*width,y,x0+(int32_t)column*width-1,y+height-1,background,LV_OPA_COVER,0
-		);
+		if (!lv_color_eq(background, base))
+			terminal_fill(layer, x0 + (int32_t)start * width, y,
+				      x0 + (int32_t)column * width - 1, y + height - 1,
+				      background, LV_OPA_COVER, 0);
 	}
-	column=0;
-	while(column<view->columns){
-		const gui_terminal_cell*cell=gui_terminal_cell_at(view,column,row);
-		lv_color_t foreground,background;
-		size_t start=column,used=0;
-		terminal_cell_colors(view,cell,&foreground,&background);
-		if(cell->continuation||(cell->attributes&GUI_TERMINAL_HIDDEN)){column++;continue;}
-		if(terminal_cell_plain(cell)){
-			while(column<view->columns&&used+1U<sizeof(ui->run)){
-				const gui_terminal_cell*next=gui_terminal_cell_at(view,column,row);
-				lv_color_t next_foreground,next_background;
-				if(!terminal_cell_plain(next)||(next->attributes&GUI_TERMINAL_HIDDEN))break;
-				terminal_cell_colors(view,next,&next_foreground,&next_background);
-				if(!lv_color_eq(next_foreground,foreground))break;
-				ui->run[used++]=next->code?(char)next->code:' ';
+	column = 0;
+	while (column < view->columns) {
+		const gui_terminal_cell *cell = &cells[column];
+		lv_color_t foreground, background;
+		size_t start, used = 0;
+
+		if (cell->attributes & (GUI_TERMINAL_UNDERLINE | GUI_TERMINAL_STRIKETHROUGH))
+			has_decor = true;
+		if (cell->continuation || (cell->attributes & GUI_TERMINAL_HIDDEN) ||
+		    (!cell->combining_count && (!cell->code || cell->code == ' '))) {
+			column++;
+			continue;
+		}
+		start = column;
+		terminal_cell_colors(view, cell, &foreground, &background);
+		if (terminal_cell_plain(cell)) {
+			while (column < view->columns && used + 1U < sizeof(ui->run)) {
+				const gui_terminal_cell *next = &cells[column];
+				lv_color_t next_foreground, next_background;
+
+				if (next->attributes &
+				    (GUI_TERMINAL_UNDERLINE | GUI_TERMINAL_STRIKETHROUGH))
+					has_decor = true;
+				if (!terminal_cell_plain(next) ||
+				    (next->attributes & GUI_TERMINAL_HIDDEN))
+					break;
+				if (!next->code || next->code == ' ') {
+					ui->run[used++] = ' ';
+					column++;
+					continue;
+				}
+				terminal_cell_colors(view, next,
+						     &next_foreground, &next_background);
+				if (!lv_color_eq(next_foreground, foreground))
+					break;
+				ui->run[used++] = (char)next->code;
 				column++;
 			}
-			while(used&&ui->run[used-1U]==' ')used--;
-			if(used){
-				ui->run[used]=0;
-				terminal_text(ui,layer,x0+(int32_t)start*width,y,ui->run,used,foreground);
+			while (used && ui->run[used - 1U] == ' ')
+				used--;
+			if (used) {
+				ui->run[used] = 0;
+				terminal_text(ui, layer, x0 + (int32_t)start * width,
+					      y, ui->run, used, foreground);
 			}
 			continue;
 		}
-		if(!terminal_draw_line_cell(ui,layer,x0+(int32_t)column*width,y,cell->code,foreground)){
-			char text[5+4*GUI_TERMINAL_MAX_COMBINING];
-			size_t length=terminal_encode(cell->code,text);
-			for(size_t index=0;index<cell->combining_count;index++)
-				length+=terminal_encode(cell->combining[index],text+length);
-			terminal_text(ui,layer,x0+(int32_t)column*width,y,text,2,foreground);
+		if (!terminal_draw_line_cell(ui, layer, x0 + (int32_t)column * width,
+					     y, cell->code, foreground)) {
+			char text[5 + 4 * GUI_TERMINAL_MAX_COMBINING];
+			size_t length = terminal_encode(cell->code, text);
+
+			for (size_t index = 0; index < cell->combining_count; index++)
+				length += terminal_encode(cell->combining[index], text + length);
+			terminal_text(ui, layer, x0 + (int32_t)column * width,
+				      y, text, 2, foreground);
 		}
 		column++;
 	}
-	for(column=0;column<view->columns;column++){
-		const gui_terminal_cell*cell=gui_terminal_cell_at(view,column,row);
-		lv_color_t foreground,background;
-		int32_t x=x0+(int32_t)column*width;
-		if(!(cell->attributes&(GUI_TERMINAL_UNDERLINE|GUI_TERMINAL_STRIKETHROUGH))||
-			(cell->attributes&GUI_TERMINAL_HIDDEN))continue;
-		terminal_cell_colors(view,cell,&foreground,&background);
-		if(cell->attributes&GUI_TERMINAL_UNDERLINE)
-			terminal_fill(layer,x,y+height-stroke-1,x+width-1,y+height-2,foreground,LV_OPA_COVER,0);
-		if(cell->attributes&GUI_TERMINAL_STRIKETHROUGH)
-			terminal_fill(layer,x,y+height/2,x+width-1,y+height/2+stroke-1,foreground,LV_OPA_COVER,0);
+	if (!has_decor)
+		return;
+	for (column = 0; column < view->columns; column++) {
+		const gui_terminal_cell *cell = &cells[column];
+		lv_color_t foreground, background;
+		int32_t x = x0 + (int32_t)column * width;
+
+		if (!(cell->attributes & (GUI_TERMINAL_UNDERLINE | GUI_TERMINAL_STRIKETHROUGH)) ||
+		    (cell->attributes & GUI_TERMINAL_HIDDEN))
+			continue;
+		terminal_cell_colors(view, cell, &foreground, &background);
+		if (cell->attributes & GUI_TERMINAL_UNDERLINE)
+			terminal_fill(layer, x, y + height - stroke - 1,
+				      x + width - 1, y + height - 2, foreground, LV_OPA_COVER, 0);
+		if (cell->attributes & GUI_TERMINAL_STRIKETHROUGH)
+			terminal_fill(layer, x, y + height / 2,
+				      x + width - 1, y + height / 2 + stroke - 1,
+				      foreground, LV_OPA_COVER, 0);
 	}
 }
 
@@ -275,48 +319,97 @@ static void terminal_draw_scrollbar(terminal_ui*ui,lv_layer_t*layer,const lv_are
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	const terminal_app*app=&ui->app;
 	uint64_t total=(uint64_t)app->history_count+app->screen.rows;
+	uint64_t max_px = (uint64_t)app->history_count * (uint64_t)app->cell_height;
+	uint64_t cur_px = (uint64_t)app->view_offset * (uint64_t)app->cell_height +
+		(uint64_t)(app->scroll_pixels > 0 ? app->scroll_pixels : 0);
 	int32_t track=(int32_t)(app->screen.rows*app->cell_height),thumb,top,x2;
-	if(!app->history_count||!total||track<=0)return;
+
+	if (!app->history_count || !total || !max_px || track <= 0)
+		return;
+	if (cur_px > max_px)
+		cur_px = max_px;
 	thumb=(int32_t)((uint64_t)track*app->screen.rows/total);
 	if(thumb<aux_m3_dp(TERMINAL_SCROLLBAR_MIN))thumb=aux_m3_dp(TERMINAL_SCROLLBAR_MIN);
 	if(thumb>track)thumb=track;
-	top=(int32_t)((uint64_t)(track-thumb)*(app->history_count-app->view_offset)/app->history_count);
+	top = (int32_t)((uint64_t)(track - thumb) * (max_px - cur_px) / max_px);
 	x2=area->x2-aux_m3_dp(4);
 	terminal_fill(
-		layer,x2-aux_m3_dp(TERMINAL_SCROLLBAR_WIDTH)+1,area->y1+ui->pad+top,x2,area->y1+ui->pad+top+thumb-1,
-		scheme->on_surface_variant,app->view_offset?LV_OPA_60:LV_OPA_30,LV_RADIUS_CIRCLE
+		layer, x2 - aux_m3_dp(TERMINAL_SCROLLBAR_WIDTH) + 1,
+		area->y1 + ui->pad + top, x2, area->y1 + ui->pad + top + thumb - 1,
+		scheme->on_surface_variant,
+		(app->view_offset || app->scroll_pixels) ? LV_OPA_60 : LV_OPA_30,
+		LV_RADIUS_CIRCLE
 	);
 }
 
-static void terminal_view_draw(lv_event_t*event){
-	terminal_ui*ui=lv_event_get_user_data(event);
-	lv_layer_t*layer=lv_event_get_layer(event);
-	const gui_terminal*view=&ui->view_cells;
-	lv_area_t area;
+static void terminal_view_draw(lv_event_t *event)
+{
+	terminal_ui *ui = lv_event_get_user_data(event);
+	lv_layer_t *layer = lv_event_get_layer(event);
+	const gui_terminal *view = &ui->view_cells;
+	lv_area_t area, saved_clip, grid_area, grid_clip;
 	lv_color_t base;
-	int32_t x0,y0,height=(int32_t)ui->app.cell_height;
-	if(!ui->view_valid||!view->columns||!view->rows)return;
-	lv_obj_get_coords(ui->view,&area);
-	x0=area.x1+ui->pad,y0=area.y1+ui->pad;
-	base=terminal_lv(view->reverse_video?view->default_foreground:view->default_background);
-	terminal_fill(layer,area.x1,area.y1,area.x2,area.y2,base,LV_OPA_COVER,0);
-	for(size_t row=0;row<view->rows;row++){
-		int32_t y=y0+(int32_t)row*height;
-		if(y+height<=layer->_clip_area.y1||y>layer->_clip_area.y2)continue;
-		terminal_draw_row(ui,layer,view,row,x0,y,base);
+	int32_t x0, y0, grid_x2, grid_y2, sub;
+	int32_t height = (int32_t)ui->app.cell_height;
+
+	if (!ui->view_valid || !view->columns || !view->rows)
+		return;
+	lv_obj_get_coords(ui->view, &area);
+	x0 = area.x1 + ui->pad;
+	y0 = area.y1 + ui->pad;
+	grid_x2 = x0 + (int32_t)(view->columns * ui->app.cell_width) - 1;
+	grid_y2 = y0 + (int32_t)(view->rows * ui->app.cell_height) - 1;
+	sub = (int32_t)ui->app.scroll_pixels;
+	base = terminal_lv(view->reverse_video ? view->default_foreground : view->default_background);
+	terminal_fill(layer, area.x1, area.y1, area.x2, area.y2, base, LV_OPA_COVER, 0);
+	saved_clip = layer->_clip_area;
+	grid_area = (lv_area_t){ x0, y0, grid_x2, grid_y2 };
+	grid_clip = (lv_area_t){
+		.x1 = saved_clip.x1 > grid_area.x1 ? saved_clip.x1 : grid_area.x1,
+		.y1 = saved_clip.y1 > grid_area.y1 ? saved_clip.y1 : grid_area.y1,
+		.x2 = saved_clip.x2 < grid_area.x2 ? saved_clip.x2 : grid_area.x2,
+		.y2 = saved_clip.y2 < grid_area.y2 ? saved_clip.y2 : grid_area.y2,
+	};
+	if (grid_clip.x2 >= grid_clip.x1 && grid_clip.y2 >= grid_clip.y1) {
+		layer->_clip_area = grid_clip;
+		if (sub > 0 && ui->peek_valid && ui->peek_row &&
+		    ui->peek_columns == view->columns) {
+			int32_t py = y0 + sub - height;
+
+			if (py + height > grid_clip.y1 && py <= grid_clip.y2)
+				terminal_draw_cells(ui, layer, view, ui->peek_row,
+						    x0, py, base);
+		}
+		for (size_t row = 0; row < view->rows; row++) {
+			int32_t y = y0 + sub + (int32_t)row * height;
+
+			if (y + height <= grid_clip.y1 || y > grid_clip.y2)
+				continue;
+			terminal_draw_cells(ui, layer, view,
+					    gui_terminal_cell_at(view, 0, row),
+					    x0, y, base);
+		}
+		terminal_draw_cursor(ui, layer, view, x0, y0 + sub);
+		layer->_clip_area = saved_clip;
 	}
-	terminal_draw_cursor(ui,layer,view,x0,y0);
-	terminal_draw_scrollbar(ui,layer,&area);
-	if(ui->app.selection_handles&&terminal_selection_available(&ui->app)){
-		terminal_selection_point points[2]={ui->app.selection_anchor,ui->app.selection_focus};
-		uint64_t top=ui->app.history_sequence-ui->app.view_offset;
-		int32_t radius=(int32_t)ui->app.cell_height/3;
-		for(unsigned i=0;i<2;i++){
-			if(points[i].line<top||points[i].line>=top+view->rows)continue;
-			int32_t x=x0+(int32_t)(points[i].column+(i?1:0))*ui->app.cell_width;
-			int32_t y=y0+(int32_t)(points[i].line-top+1)*height;
-			terminal_fill(layer,x-radius,y-radius,x+radius,y+radius,
-				aux_m3_scheme_current()->primary,LV_OPA_COVER,LV_RADIUS_CIRCLE);
+	if (saved_clip.x2 >= area.x2 - ui->pad)
+		terminal_draw_scrollbar(ui, layer, &area);
+	if (ui->app.selection_handles && terminal_selection_available(&ui->app)) {
+		terminal_selection_point points[2] = {
+			ui->app.selection_anchor, ui->app.selection_focus
+		};
+		uint64_t top = ui->app.history_sequence - ui->app.view_offset;
+		int32_t radius = (int32_t)ui->app.cell_height / 3;
+
+		for (unsigned i = 0; i < 2; i++) {
+			if (points[i].line < top || points[i].line >= top + view->rows)
+				continue;
+			int32_t x = x0 + (int32_t)(points[i].column + (i ? 1 : 0)) * ui->app.cell_width;
+			int32_t y = y0 + sub + (int32_t)(points[i].line - top + 1) * height;
+
+			terminal_fill(layer, x - radius, y - radius, x + radius, y + radius,
+				      aux_m3_scheme_current()->primary,
+				      LV_OPA_COVER, LV_RADIUS_CIRCLE);
 		}
 	}
 }
@@ -345,6 +438,8 @@ static void terminal_ui_regrid(terminal_ui*ui){
 	}
 	/* The cells drawn from were reallocated; take them again before anything draws. */
 	ui->view_valid=terminal_app_build_view(app,&ui->view_cells)==0;
+	ui->drawn_valid = false;
+	ui->peek_valid = false;
 	app->dirty=true;
 }
 
@@ -617,6 +712,52 @@ static void terminal_ui_back(terminal_ui*ui){
 	if(ui->phone&&ui->wm_socket[0])(void)gui_wm_client_minimize(ui->wm_socket,aux_lv_window_id(ui->window),0);
 }
 
+static void terminal_ui_sync(terminal_ui *ui);
+
+static bool terminal_ui_scrolling(const terminal_ui *ui)
+{
+	const terminal_app *app = &ui->app;
+
+	return app->touch[0].down || app->touch[1].down || app->velocity != 0;
+}
+
+static bool terminal_ui_continuous(const terminal_ui *ui, uint64_t now)
+{
+	if (terminal_ui_scrolling(ui))
+		return true;
+	return !ui->app.window_ops && ui->activity_burst_until_ms &&
+	       now < ui->activity_burst_until_ms;
+}
+
+static void terminal_ui_snapshot_cells(terminal_ui *ui)
+{
+	const terminal_app *app = &ui->app;
+	size_t count = app->screen.columns * app->screen.rows;
+
+	if (!count || !app->view_cells)
+		return;
+	if (ui->prev_cell_count != count) {
+		gui_terminal_cell *grown = realloc(ui->prev_cells, count * sizeof(*grown));
+
+		if (!grown)
+			return;
+		ui->prev_cells = grown;
+		ui->prev_cell_count = count;
+	}
+	memcpy(ui->prev_cells, app->view_cells, count * sizeof(*ui->prev_cells));
+}
+
+static void terminal_ui_flush_accessibility(terminal_ui *ui)
+{
+	if (!ui->accessibility_dirty)
+		return;
+	ui->accessibility_dirty = false;
+	if (terminal_accessibility_publish(&ui->app) < 0)
+		terminal_ui_fail(ui);
+	else
+		ui->last_a11y_ms = terminal_now_ms();
+}
+
 /*
  * Keys reach the terminal untranslated; LVGL has no keypad here. Pointer
  * input is shared with the search bar, and the rest is the model's.
@@ -628,6 +769,16 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 	if(!ui->started||ui->error)return;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)ui->pointer_captured=false;
 	switch(event->type){
+	case WINDOW_EVENT_FRAME_OPPORTUNITY:
+		if (!ui->app.client->activity ||
+		    window_activity_accepts_input(ui->app.client->activity)) {
+			if (terminal_app_touch_tick(&ui->app, terminal_now_ms()) < 0) {
+				terminal_ui_fail(ui);
+				return;
+			}
+		}
+		terminal_ui_sync(ui);
+		return;
 	case WINDOW_EVENT_ACTIVITY:
 		if(event->activity.state==WINDOW_ACTIVITY_PAUSED||
 			event->activity.state==WINDOW_ACTIVITY_STOPPED||
@@ -637,8 +788,10 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 		}
 		if (event->activity.state == WINDOW_ACTIVITY_STOPPED ||
 		    event->activity.state == WINDOW_ACTIVITY_DESTROYED ||
-		    (event->flags & WINDOW_EVENT_OVERFLOW))
+		    (event->flags & WINDOW_EVENT_OVERFLOW)) {
 			ui->presented = false;
+			ui->drawn_valid = false;
+		}
 		if(event->activity.state==WINDOW_ACTIVITY_STARTED)ui->app.dirty=true;
 		return;
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
@@ -685,66 +838,276 @@ static void terminal_ui_search_layout(terminal_ui*ui){
 }
 
 /* Bring the widgets in line with the terminal after anything changed it. */
-static void terminal_ui_sync(terminal_ui*ui){
-	const aux_m3_scheme*scheme=aux_m3_scheme_current();
-	terminal_app*app=&ui->app;
-	if(!app->dirty&&!app->serial_request)return;
-	app->dirty=false;
-	if(ui->serial_action){
+static void terminal_ui_sync(terminal_ui *ui)
+{
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	terminal_app *app = &ui->app;
+	lv_area_t area;
+	int32_t x0, y0, grid_w, grid_h;
+	int64_t new_pos_px, dy;
+	bool scroll_blitted = false;
+	bool cursor_now;
+
+	if (!app->dirty && !app->serial_request)
+		return;
+	app->dirty = false;
+	if (ui->serial_action) {
 		lv_area_t action;
-		lv_obj_get_coords(ui->serial_action,&action);
-		app->serial_action_frame=(gui_rect){
-			action.x1,action.y1,
-			(uint32_t)lv_area_get_width(&action),(uint32_t)lv_area_get_height(&action)
-		};
+
+		lv_obj_get_coords(ui->serial_action, &action);
+		app->serial_action_frame.x = action.x1;
+		app->serial_action_frame.y = action.y1;
+		app->serial_action_frame.width = (uint32_t)lv_area_get_width(&action);
+		app->serial_action_frame.height = (uint32_t)lv_area_get_height(&action);
 	}
-	if(app->serial_request){
-		app->serial_request=false;
+	if (app->serial_request) {
+		app->serial_request = false;
+		ui->drawn_valid = false;
 		terminal_serial_dialog_open(ui);
 	}
-	if(ui->title)lv_label_set_text(ui->title,app->title);
-	ui->view_valid=terminal_app_build_view(app,&ui->view_cells)==0;
-	lv_area_t area;
-	lv_obj_get_coords(ui->view,&area);
-	for(size_t row=0;row<app->screen.rows;row++)if(app->damage[row]){
-		lv_area_t damage=area;
-		damage.y1=area.y1+ui->pad+(int32_t)(row*app->cell_height);
-		damage.y2=damage.y1+(int32_t)app->cell_height-1;
-		lv_obj_invalidate_area(ui->view,&damage);
-		app->damage[row]=false;
+	if (ui->title && strcmp(lv_label_get_text(ui->title), app->title))
+		lv_label_set_text(ui->title, app->title);
+	ui->view_valid = terminal_app_build_view(app, &ui->view_cells) == 0;
+	if (ui->view_valid && app->scroll_pixels > 0 &&
+	    app->view_offset < app->history_count && app->screen.columns) {
+		if (ui->peek_columns != app->screen.columns) {
+			gui_terminal_cell *grown = realloc(
+				ui->peek_row, app->screen.columns * sizeof(*grown)
+			);
+			if (grown) {
+				ui->peek_row = grown;
+				ui->peek_columns = app->screen.columns;
+			}
+		}
+		if (ui->peek_row && ui->peek_columns == app->screen.columns) {
+			uint64_t peek_seq = app->history_sequence - app->view_offset - 1U;
+			const gui_terminal_cell *line = terminal_line_at(app, peek_seq);
+
+			if (line) {
+				memcpy(ui->peek_row, line,
+				       app->screen.columns * sizeof(*ui->peek_row));
+				ui->peek_valid = true;
+			} else {
+				ui->peek_valid = false;
+			}
+		} else {
+			ui->peek_valid = false;
+		}
+	} else {
+		ui->peek_valid = false;
 	}
-	lv_area_t scrollbar=area;
-	scrollbar.x1=area.x2-ui->pad+1;
-	lv_obj_invalidate_area(ui->view,&scrollbar);
-	for(unsigned i=0;i<ui->handle_count;i++)lv_obj_invalidate_area(ui->view,&ui->handles[i]);
-	ui->handle_count=0;
-	if(app->selection_handles&&terminal_selection_available(app)){
-		terminal_selection_point points[2]={app->selection_anchor,app->selection_focus};
-		uint64_t top=app->history_sequence-app->view_offset;
-		int32_t radius=(int32_t)app->cell_height/3;
-		for(unsigned i=0;i<2;i++){
-			if(points[i].line<top||points[i].line>=top+app->screen.rows)continue;
-			int32_t x=area.x1+ui->pad+(int32_t)(points[i].column+(i?1:0))*app->cell_width;
-			int32_t y=area.y1+ui->pad+(int32_t)(points[i].line-top+1)*app->cell_height;
-			ui->handles[ui->handle_count]=(lv_area_t){x-radius,y-radius,x+radius,y+radius};
-			lv_obj_invalidate_area(ui->view,&ui->handles[ui->handle_count++]);
+	lv_obj_get_coords(ui->view, &area);
+	x0 = area.x1 + ui->pad;
+	y0 = area.y1 + ui->pad;
+	grid_w = (int32_t)(app->screen.columns * app->cell_width);
+	grid_h = (int32_t)(app->screen.rows * app->cell_height);
+	uint64_t new_top = app->history_sequence - app->view_offset;
+	new_pos_px = (int64_t)new_top * (int64_t)app->cell_height - app->scroll_pixels;
+	dy = ui->drawn_pos_px - new_pos_px;
+	cursor_now = !app->view_offset && !app->search_active && app->screen.cursor_visible;
+	bool can_blit_base = ui->drawn_valid && ui->presented &&
+		!app->search_active && !app->selection_valid && !app->selection_handles &&
+		!ui->serial_dialog && !ui->handle_count && !app->screen.alternate_active &&
+		app->screen.columns == ui->drawn_cols && app->screen.rows == ui->drawn_rows &&
+		grid_w > 0 && grid_h > 0 && dy != 0 && llabs(dy) < (int64_t)grid_h;
+	if (can_blit_base && !app->content_mutated &&
+	    app->history_sequence == ui->drawn_history_sequence &&
+	    aux_lv_window_scroll_rect(ui->window, x0, y0,
+				      (uint32_t)grid_w, (uint32_t)grid_h, (int32_t)dy) == 0) {
+		lv_area_t strip = {
+			.x1 = x0,
+			.x2 = x0 + grid_w - 1,
+			.y1 = dy > 0 ? y0 : y0 + grid_h + (int32_t)dy,
+			.y2 = dy > 0 ? y0 + (int32_t)dy - 1 : y0 + grid_h - 1,
+		};
+
+		lv_obj_invalidate_area(ui->view, &strip);
+		if (ui->drawn_cursor_visible) {
+			int32_t cy1 = y0 + (int32_t)ui->drawn_scroll_pixels +
+				      (int32_t)(ui->drawn_cursor_row * app->cell_height) +
+				      (int32_t)dy;
+			int32_t cy2 = cy1 + (int32_t)app->cell_height - 1;
+
+			if (cy1 < y0)
+				cy1 = y0;
+			if (cy2 > y0 + grid_h - 1)
+				cy2 = y0 + grid_h - 1;
+			if (cy2 >= cy1) {
+				lv_area_t c = { x0, cy1, x0 + grid_w - 1, cy2 };
+				lv_obj_invalidate_area(ui->view, &c);
+			}
+		}
+		if (cursor_now) {
+			int32_t cy1 = y0 + (int32_t)app->scroll_pixels +
+				      (int32_t)(app->screen.cursor_row * app->cell_height);
+			int32_t cy2 = cy1 + (int32_t)app->cell_height - 1;
+
+			if (cy1 < y0)
+				cy1 = y0;
+			if (cy2 > y0 + grid_h - 1)
+				cy2 = y0 + grid_h - 1;
+			if (cy2 >= cy1) {
+				lv_area_t c = { x0, cy1, x0 + grid_w - 1, cy2 };
+				lv_obj_invalidate_area(ui->view, &c);
+			}
+		}
+		memset(app->damage, 0, app->screen.rows * sizeof(*app->damage));
+		scroll_blitted = true;
+	} else if (can_blit_base && !app->view_offset && !app->scroll_pixels &&
+		   !ui->drawn_scroll_pixels && new_top > ui->drawn_top &&
+		   (new_top - ui->drawn_top) < app->screen.rows &&
+		   ui->prev_cells &&
+		   ui->prev_cell_count == app->screen.columns * app->screen.rows &&
+		   aux_lv_window_scroll_rect(ui->window, x0, y0,
+					     (uint32_t)grid_w, (uint32_t)grid_h,
+					     (int32_t)dy) == 0) {
+		size_t shift_rows = (size_t)(new_top - ui->drawn_top);
+		size_t keep_rows = app->screen.rows - shift_rows;
+		size_t row_bytes = app->screen.columns * sizeof(gui_terminal_cell);
+		lv_area_t strip = {
+			.x1 = x0,
+			.x2 = x0 + grid_w - 1,
+			.y1 = y0 + (int32_t)(keep_rows * app->cell_height),
+			.y2 = y0 + grid_h - 1,
+		};
+
+		lv_obj_invalidate_area(ui->view, &strip);
+		for (size_t row = 0; row < keep_rows; row++) {
+			bool row_changed = memcmp(
+				&app->view_cells[row * app->screen.columns],
+				&ui->prev_cells[(row + shift_rows) * app->screen.columns],
+				row_bytes
+			) != 0;
+			bool old_cursor = ui->drawn_cursor_visible &&
+					  ui->drawn_cursor_row == row + shift_rows;
+			bool new_cursor = cursor_now && app->screen.cursor_row == row;
+
+			if (!row_changed && !old_cursor && !new_cursor)
+				continue;
+			lv_area_t r = {
+				x0,
+				y0 + (int32_t)(row * app->cell_height),
+				x0 + grid_w - 1,
+				y0 + (int32_t)((row + 1U) * app->cell_height) - 1,
+			};
+			lv_obj_invalidate_area(ui->view, &r);
+		}
+		memset(app->damage, 0, app->screen.rows * sizeof(*app->damage));
+		scroll_blitted = true;
+	}
+	if (!scroll_blitted) {
+		if (!ui->drawn_valid || app->scroll_pixels != ui->drawn_scroll_pixels) {
+			lv_area_t full = {
+				area.x1, y0, area.x2, y0 + grid_h - 1
+			};
+
+			if (full.y2 >= full.y1)
+				lv_obj_invalidate_area(ui->view, &full);
+			memset(app->damage, 0, app->screen.rows * sizeof(*app->damage));
+		} else {
+			for (size_t row = 0; row < app->screen.rows; row++) {
+				if (!app->damage[row])
+					continue;
+				lv_area_t damage = area;
+
+				damage.y1 = y0 + (int32_t)app->scroll_pixels +
+					    (int32_t)(row * app->cell_height);
+				damage.y2 = damage.y1 + (int32_t)app->cell_height - 1;
+				if (damage.y1 < y0)
+					damage.y1 = y0;
+				if (damage.y2 > y0 + grid_h - 1)
+					damage.y2 = y0 + grid_h - 1;
+				if (damage.y2 >= damage.y1)
+					lv_obj_invalidate_area(ui->view, &damage);
+				app->damage[row] = false;
+			}
 		}
 	}
-	if(app->search_active){
-		bool empty=!app->search_length;
-		lv_obj_remove_flag(ui->search,LV_OBJ_FLAG_HIDDEN);
-		lv_label_set_text(ui->search_text,empty?_("Search scrollback"):app->search_query);
-		lv_obj_set_style_text_color(ui->search_text,empty?scheme->on_surface_variant:scheme->on_surface,0);
-		lv_obj_move_to_index(ui->search_caret,empty?0:-1);
-		lv_label_set_text(ui->search_status,app->search_not_found?_("No matches"):"");
-		lv_obj_update_layout(ui->screen);
-		lv_obj_scroll_to_x(ui->search_field,LV_COORD_MAX,LV_ANIM_OFF);
-		terminal_ui_search_layout(ui);
-	}else{
-		lv_obj_add_flag(ui->search,LV_OBJ_FLAG_HIDDEN);
-		app->search_layout=(terminal_search_layout){0};
+	if (app->history_count || ui->drawn_had_history) {
+		lv_area_t scrollbar = area;
+
+		scrollbar.x1 = area.x2 - ui->pad + 1;
+		lv_obj_invalidate_area(ui->view, &scrollbar);
 	}
-	if(terminal_accessibility_publish(app)<0)terminal_ui_fail(ui);
+	if (ui->presented) {
+		ui->drawn_pos_px = new_pos_px;
+		ui->drawn_scroll_pixels = app->scroll_pixels;
+		ui->drawn_history_sequence = app->history_sequence;
+		ui->drawn_top = new_top;
+		ui->drawn_cols = app->screen.columns;
+		ui->drawn_rows = app->screen.rows;
+		ui->drawn_cursor_visible = cursor_now;
+		ui->drawn_cursor_row = app->screen.cursor_row;
+		ui->drawn_had_history = app->history_count != 0;
+		ui->drawn_valid = ui->view_valid && !app->search_active && !ui->serial_dialog;
+		if (ui->drawn_valid)
+			terminal_ui_snapshot_cells(ui);
+	}
+	if (!app->window_ops && (dy != 0 || app->content_mutated))
+		ui->activity_burst_until_ms = terminal_now_ms() + 60U;
+	app->content_mutated = false;
+	for (unsigned i = 0; i < ui->handle_count; i++)
+		lv_obj_invalidate_area(ui->view, &ui->handles[i]);
+	ui->handle_count = 0;
+	if (app->selection_handles && terminal_selection_available(app)) {
+		terminal_selection_point points[2] = {
+			app->selection_anchor, app->selection_focus
+		};
+		uint64_t top = app->history_sequence - app->view_offset;
+		int32_t radius = (int32_t)app->cell_height / 3;
+
+		for (unsigned i = 0; i < 2; i++) {
+			if (points[i].line < top || points[i].line >= top + app->screen.rows)
+				continue;
+			int32_t x = x0 + (int32_t)(points[i].column + (i ? 1 : 0)) * app->cell_width;
+			int32_t y = y0 + (int32_t)app->scroll_pixels +
+				    (int32_t)(points[i].line - top + 1) * app->cell_height;
+
+			ui->handles[ui->handle_count] = (lv_area_t){
+				x - radius, y - radius, x + radius, y + radius
+			};
+			lv_obj_invalidate_area(ui->view, &ui->handles[ui->handle_count++]);
+		}
+	}
+	if (app->search_active) {
+		bool empty = !app->search_length;
+
+		lv_obj_remove_flag(ui->search, LV_OBJ_FLAG_HIDDEN);
+		lv_label_set_text(ui->search_text,
+				  empty ? _("Search scrollback") : app->search_query);
+		lv_obj_set_style_text_color(ui->search_text,
+					    empty ? scheme->on_surface_variant : scheme->on_surface,
+					    0);
+		lv_obj_move_to_index(ui->search_caret, empty ? 0 : -1);
+		lv_label_set_text(ui->search_status,
+				  app->search_not_found ? _("No matches") : "");
+		lv_obj_update_layout(ui->screen);
+		lv_obj_scroll_to_x(ui->search_field, LV_COORD_MAX, LV_ANIM_OFF);
+		terminal_ui_search_layout(ui);
+	} else {
+		lv_obj_add_flag(ui->search, LV_OBJ_FLAG_HIDDEN);
+		memset(&app->search_layout, 0, sizeof(app->search_layout));
+	}
+	if (!app->window_ops && app->running && !app->search_active) {
+		uint64_t now = terminal_now_ms();
+
+		if (terminal_ui_continuous(ui, now) ||
+		    (ui->last_a11y_ms && now >= ui->last_a11y_ms &&
+		     now - ui->last_a11y_ms < 200U)) {
+			ui->accessibility_dirty = true;
+			ui->accessibility_due_ms = now + 200U;
+		} else {
+			ui->accessibility_dirty = false;
+			if (terminal_accessibility_publish(app) < 0)
+				terminal_ui_fail(ui);
+			else
+				ui->last_a11y_ms = now;
+		}
+	} else {
+		ui->accessibility_dirty = false;
+		if (terminal_accessibility_publish(app) < 0)
+			terminal_ui_fail(ui);
+	}
 }
 
 static void terminal_ui_sync_ime(terminal_ui*ui){
@@ -770,29 +1133,31 @@ static aux_theme_pack*terminal_ui_pack(terminal_ui*ui,shell_prefs_theme kind){
 	return pack;
 }
 
-static void terminal_ui_apply_pack_css(terminal_ui*ui){
-	aux_theme_pack*pack=terminal_ui_pack(ui,ui->theme);
-	if(pack&&aux_theme_pack_sheet(pack)&&
-		aux_css_apply(aux_theme_pack_sheet(pack),ui->screen)<0)
-		fprintf(stderr,"terminal: theme %s: %s\n",aux_theme_pack_id(pack),strerror(errno));
-	aux_theme_pack_release(pack);
+static void terminal_ui_apply_pack_sheet(terminal_ui *ui, aux_theme_pack *pack)
+{
+	if (pack && aux_theme_pack_sheet(pack) &&
+	    aux_css_apply(aux_theme_pack_sheet(pack), ui->screen) < 0)
+		fprintf(stderr, "terminal: theme %s: %s\n",
+			aux_theme_pack_id(pack), strerror(errno));
 }
 
-static void terminal_ui_apply_theme(terminal_ui*ui,shell_prefs_theme kind){
-	lv_display_t*display=lv_obj_get_display(ui->screen);
-	aux_theme_pack*pack=terminal_ui_pack(ui,kind);
-	if(!(pack?aux_m3_theme_init_pack(display,pack):aux_m3_theme_init(display,kind))){
+static void terminal_ui_apply_theme(terminal_ui *ui, shell_prefs_theme kind)
+{
+	lv_display_t *display = lv_obj_get_display(ui->screen);
+	aux_theme_pack *pack = terminal_ui_pack(ui, kind);
+
+	if (!(pack ? aux_m3_theme_init_pack(display, pack) : aux_m3_theme_init(display, kind))) {
 		aux_theme_pack_release(pack);
 		return;
 	}
-	aux_theme_pack_release(pack);
 	aux_lv_fonts_apply(display);
-	ui->theme=kind;
-	if(ui->view){
+	ui->theme = kind;
+	if (ui->view) {
 		terminal_ui_style(ui);
 		terminal_ui_apply_scheme(ui);
-		terminal_ui_apply_pack_css(ui);
+		terminal_ui_apply_pack_sheet(ui, pack);
 	}
+	aux_theme_pack_release(pack);
 }
 
 /* The saved theme and language, looked at when the session says they changed. */
@@ -830,6 +1195,8 @@ static void terminal_prefs_tick(lv_timer_t*timer){
  */
 int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shell_prefs_theme theme){
 	struct aux_lv_window_create create;
+	aux_theme_pack *pack;
+	lv_display_t *display;
 	uint64_t width,height;
 	if(!ui||!caps||!ui->app.initialized){errno=EINVAL;return -1;}
 	if(aux_lv_init()<0||aux_lv_fonts_init()<0)return -1;
@@ -855,17 +1222,33 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 			if(top<safe.top)top=safe.top;
 			if(bottom<safe.bottom)bottom=safe.bottom;
 		}
-		if(have_work&&right>left&&caps->height>top+bottom){
-			gui_wm_ime_status ime_status={0};
-			if(gui_wm_client_ime_status(ui->wm_socket,&ime_status)==0&&!ime_status.keyboard){
-				uint32_t ime_h=shell_prefs_scale(220U,dpi);
-				if(caps->height>top+bottom+ime_h)bottom+=ime_h;
+		if (!have_work) {
+			shell_prefs prefs;
+
+			shell_prefs_init(&prefs);
+			(void)shell_prefs_load(&prefs, NULL);
+			prefs.dpi = dpi;
+			shell_prefs_safe_area(&prefs, caps->width, caps->height, 0, &top, &bottom);
+			if (top < safe.top)
+				top = safe.top;
+			if (bottom < safe.bottom)
+				bottom = safe.bottom;
+		}
+		if (right > left && caps->height > top + bottom) {
+			gui_wm_ime_status ime_status = { 0 };
+			bool ime_unknown = gui_wm_client_ime_status(ui->wm_socket, &ime_status) < 0;
+
+			if (ime_unknown || !ime_status.keyboard) {
+				uint32_t ime_h = shell_prefs_scale(220U, dpi);
+
+				if (caps->height > top + bottom + ime_h)
+					bottom += ime_h;
 			}
-			win_x=(int64_t)left;
-			win_y=(int64_t)top;
-			width=right-left;
-			height=caps->height-top-bottom;
-			decorated=false;
+			win_x = (int64_t)left;
+			win_y = (int64_t)top;
+			width = right - left;
+			height = caps->height - top - bottom;
+			decorated = false;
 		}
 	}
 	create=(struct aux_lv_window_create){
@@ -894,10 +1277,17 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	ui->app.window_alive=true;
 	aux_lv_window_set_refresh(ui->window,false);
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
-	terminal_ui_apply_theme(ui,theme);
+	display = lv_obj_get_display(ui->screen);
+	pack = terminal_ui_pack(ui, theme);
+	if (pack ? aux_m3_theme_init_pack(display, pack) :
+		   aux_m3_theme_init(display, theme)) {
+		aux_lv_fonts_apply(display);
+		ui->theme = theme;
+	}
 	lv_theme_apply(ui->screen);
 	terminal_build(ui);
-	terminal_ui_apply_pack_css(ui);
+	terminal_ui_apply_pack_sheet(ui, pack);
+	aux_theme_pack_release(pack);
 	lv_obj_update_layout(ui->screen);
 	terminal_ui_regrid(ui);
 	terminal_ui_apply_scheme(ui);
@@ -948,6 +1338,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	bool draw=!app->client->activity||window_activity_draws(app->client->activity);
 	bool active=!app->client->activity||
 		window_activity_accepts_input(app->client->activity);
+	bool scrolling;
 	uint64_t now;
 	int ready;
 	if(ui->error){errno=ui->error;return -1;}
@@ -960,12 +1351,26 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	 * dispatched already wait in its queue, not on the bus.
 	 */
 	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+	now = terminal_now_ms();
+	scrolling = draw && active && terminal_ui_continuous(ui, now);
+	aux_lv_window_set_continuous_frame(ui->window, scrolling);
 	if(gui_window_client_has_events(app->client))ui->again=true;
 	if(ui->again)timeout_ms=0;
 	if(draw&&active){
 		uint32_t next=lv_timer_get_time_until_next();
 		if((uint32_t)timeout_ms>next)timeout_ms=(int)next;
-	if(active&&(app->touch[0].down||app->touch[1].down||app->velocity)&&timeout_ms>16)timeout_ms=16;
+		if (scrolling) {
+			int cap = app->client->frame_pending ? 24 : 16;
+
+			if (timeout_ms < 0 || timeout_ms > cap)
+				timeout_ms = cap;
+		} else if (ui->accessibility_dirty) {
+			int rem = ui->accessibility_due_ms > now ?
+				  (int)(ui->accessibility_due_ms - now) : 0;
+
+			if (timeout_ms < 0 || timeout_ms > rem)
+				timeout_ms = rem;
+		}
 	}
 	ready=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
 	if(ready<0)return errno==EINTR?1:-1;
@@ -978,6 +1383,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		draw=window_activity_draws(app->client->activity)&&app->client->mapping;
 	}
 	if(!draw){
+		aux_lv_window_set_continuous_frame(ui->window, false);
 		ui->again=false;
 		if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 		ui->ime_visible=false;
@@ -988,22 +1394,53 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 		ui->prefs_due=false;
 		terminal_prefs_check(ui);
 	}
-	if(active&&terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
-	terminal_ui_sync(ui);
+	now = terminal_now_ms();
+	scrolling = active && terminal_ui_continuous(ui, now);
+	aux_lv_window_set_continuous_frame(ui->window, scrolling);
+	if (!(scrolling && app->client->frame_pending)) {
+		if (active && terminal_app_touch_tick(app, now) < 0)
+			return -1;
+		scrolling = active && terminal_ui_continuous(ui, now);
+		aux_lv_window_set_continuous_frame(ui->window, scrolling);
+		terminal_ui_sync(ui);
+	}
+	if (!terminal_ui_continuous(ui, terminal_now_ms()) &&
+	    ui->accessibility_dirty &&
+	    terminal_now_ms() >= ui->accessibility_due_ms)
+		terminal_ui_flush_accessibility(ui);
 	/* Render and present immediately on first map or resume. */
 	if (app->client->mapping &&
 	    (!ui->presented || app->client->mapped_info.generation != ui->rendered_generation)) {
+		ui->drawn_valid = false;
 		lv_obj_invalidate(ui->screen);
 		lv_refr_now(lv_obj_get_display(ui->screen));
 		if (aux_lv_window_present(ui->window) < 0)
 			return errno == ENODEV ? 0 : -1;
-		ui->rendered_generation = app->client->mapped_info.generation;
-		ui->presented = true;
+		if (!aux_lv_window_needs_present(ui->window)) {
+			ui->rendered_generation = app->client->mapped_info.generation;
+			ui->presented = true;
+			ui->drawn_top = app->history_sequence - app->view_offset;
+			ui->drawn_pos_px =
+				(int64_t)ui->drawn_top * (int64_t)app->cell_height -
+				app->scroll_pixels;
+			ui->drawn_scroll_pixels = app->scroll_pixels;
+			ui->drawn_history_sequence = app->history_sequence;
+			ui->drawn_cols = app->screen.columns;
+			ui->drawn_rows = app->screen.rows;
+			ui->drawn_cursor_visible = !app->view_offset && !app->search_active &&
+						   app->screen.cursor_visible;
+			ui->drawn_cursor_row = app->screen.cursor_row;
+			ui->drawn_had_history = app->history_count != 0;
+			ui->drawn_valid = ui->view_valid && !app->search_active && !ui->serial_dialog;
+			if (ui->drawn_valid)
+				terminal_ui_snapshot_cells(ui);
+		}
 	}
 	terminal_ui_sync_ime(ui);
 	/* The shell may have exited with output still queued for the frame; draw and
 	 * publish it before the loop returns and the window is torn down. */
 	if(!app->running){
+		terminal_ui_flush_accessibility(ui);
 		lv_obj_invalidate(ui->screen);
 		lv_refr_now(lv_obj_get_display(ui->screen));
 		if(aux_lv_window_present(ui->window)<0)return -1;
@@ -1022,7 +1459,8 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	/* An accessibility activation queued above asks for the serial dialog now. */
 	if(app->serial_request)terminal_ui_sync(ui);
 	/* Input LVGL just delivered may have changed the grid; draw that before sleeping. */
-	ui->again=app->dirty;
+	scrolling = active && terminal_ui_continuous(ui, terminal_now_ms());
+	ui->again = app->dirty && !(scrolling && app->client->frame_pending);
 	terminal_ui_sync_ime(ui);
 	if(ui->error){errno=ui->error;return -1;}
 	return app->running&&aux_lv_window_alive(ui->window)?1:0;
@@ -1046,8 +1484,18 @@ int terminal_ui_close(terminal_ui*ui){
 	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 	ui->ime_visible=false;
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
+	free(ui->peek_row);
+	ui->peek_row = NULL;
+	ui->peek_columns = 0;
+	ui->peek_valid = false;
+	free(ui->prev_cells);
+	ui->prev_cells = NULL;
+	ui->prev_cell_count = 0;
 	if(ui->window)aux_lv_window_destroy(ui->window);
-	ui->window=NULL,ui->view_valid=false,ui->started=false;
+	ui->window = NULL;
+	ui->view_valid = false;
+	ui->started = false;
+	ui->drawn_valid = false;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }

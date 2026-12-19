@@ -37,6 +37,11 @@ struct terminal_ui{
 	/* The grid as it is drawn, built once per change rather than once per stripe. */
 	gui_terminal view_cells;
 	bool view_valid;
+	gui_terminal_cell *peek_row;
+	size_t peek_columns;
+	bool peek_valid;
+	gui_terminal_cell *prev_cells;
+	size_t prev_cell_count;
 	lv_area_t handles[2];
 	unsigned handle_count;
 	int32_t pad;
@@ -46,9 +51,23 @@ struct terminal_ui{
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	uint64_t ticked;
 	uint64_t rendered_generation;
+	uint64_t accessibility_due_ms;
+	uint64_t last_a11y_ms;
+	uint64_t activity_burst_until_ms;
+	int64_t drawn_pos_px;
+	int64_t drawn_scroll_pixels;
+	uint64_t drawn_history_sequence;
+	uint64_t drawn_top;
+	size_t drawn_cols;
+	size_t drawn_rows;
+	size_t drawn_cursor_row;
 	int error;
 	bool started;
 	bool presented;
+	bool drawn_valid;
+	bool drawn_cursor_visible;
+	bool drawn_had_history;
+	bool accessibility_dirty;
 	bool pointer_captured;
 	bool ime_visible;
 	bool again;

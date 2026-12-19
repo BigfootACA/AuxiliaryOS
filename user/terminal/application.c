@@ -177,6 +177,11 @@ void terminal_app_input_lost(terminal_app*app){
 	app->pointer_buttons=0;
 	memset(app->touch,0,sizeof(app->touch));
 	app->velocity=0,app->tap_time=0;
+	if (app->scroll_pixels) {
+		app->scroll_pixels = 0;
+		app->dirty = true;
+	}
+	app->scroll_frac = 0;
 }
 
 int terminal_app_handle_event(terminal_app*app,const struct window_event*event){
