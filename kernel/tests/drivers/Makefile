@@ -147,6 +147,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-spi-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-bam-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-uartdm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-i2c-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-uart-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-serial-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-resources-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/qcom-serial-fixtures/Makefile
