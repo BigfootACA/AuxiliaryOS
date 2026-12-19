@@ -181,6 +181,33 @@ static void import_and_allocate(void){
 	efi_runtime_fill_fdt();mm_scan_memory_uefi();mm_phy_map_sort();
 	inventory_and_allocator(false);
 }
+static void duplicate_table_reservation(void){
+	memory_map extra,item;
+	setup(true,1);
+	efi_runtime_fill_fdt();
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	extra=(memory_map){
+		.name="uefi-rt",.base=0x2000000,.size=PAGE_SIZE,
+		.type=MEM_FIRMWARE,.flags.num=MEM_FLAG_READABLE,
+	};
+	efi_capacity_extra[0]=extra;
+	efi_capacity_extra_count=1;
+	assert(!mm_add_phy_mem(&extra));
+	if(setjmp(failure)){
+		fprintf(stderr,"FAIL: duplicate EFI table reservation panicked: %s\n",
+			panic_message);
+		exit(1);
+	}
+	panic_armed=true;
+	mm_scan_memory_uefi();
+	panic_armed=false;
+	assert(efi_rt.map_valid&&efi_rt.map.map);
+	assert(mm_lookup_phy_map_item(&item,extra.base));
+	assert(item.type==MEM_FIRMWARE&&item.flags.num==MEM_FLAG_READABLE);
+	assert(mm_lookup_phy_map_item(&item,descriptors[0].physical_start.uintn));
+	assert(item.type==MEM_AVAILABLE);
+	puts("duplicate EFI table reservation is accepted");
+}
 static void scan(void);
 static void trigger_unexpected_panic(void)
 {
@@ -908,6 +935,7 @@ int main(int argc,char**argv){
 		return 0;
 	}
 	kernel_inside_loader_memory();
+	duplicate_table_reservation();
 	for(unsigned scenario=0;scenario<5;scenario++){
 		setup(false,4);
 		for(unsigned i=0;i<4;i++)descriptors[i].type=(efi_memory_type)(efi_loader_code+i);

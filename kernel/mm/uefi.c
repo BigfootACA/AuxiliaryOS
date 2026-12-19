@@ -95,12 +95,17 @@ static bool kernel_image_range(uint64_t*start,uint64_t*end){
 	return true;
 }
 
+static int add_phy_range(memory_map*item){
+	int r=mm_add_phy_mem(item);
+	return r==EEXIST?0:r;
+}
+
 static int reserve_dma(const memory_map*item,uint64_t base,uint64_t size){
 	memory_map part=*item;
 	part.base=base,part.size=size,part.type=MEM_RESERVED;
 	memzero(part.name,sizeof(part.name));
 	strncpy(part.name,"uefi-dma",sizeof(part.name)-1);
-	return mm_add_phy_mem(&part);
+	return add_phy_range(&part);
 }
 
 /* Reserve a loader or boot-services range, except where the kernel image sits. */
@@ -114,7 +119,7 @@ static int add_dma_reservation(const memory_map*item){
 	if(end<last&&(r=reserve_dma(item,end,last-end)))return r;
 	part.base=MAX(item->base,start);
 	part.size=MIN(last,end)-part.base;
-	return mm_add_phy_mem(&part);
+	return add_phy_range(&part);
 }
 
 static void capacity_dma_part(memory_map*part,uint64_t base,uint64_t size){
@@ -230,7 +235,7 @@ void mm_scan_memory_uefi(void){
 			MEM_MAP_MAX);
 	}
 	for(size_t i=0;i<extra_count;i++){
-		int r=mm_add_phy_mem(&((memory_map*)extra)[i]);
+		int r=add_phy_range(&((memory_map*)extra)[i]);
 		if(!r)continue;
 		if(pending){
 			efi_runtime_clear_handoff(true);
@@ -265,7 +270,7 @@ void mm_scan_memory_uefi(void){
 		}
 		strncpy(map.name,tag,sizeof(map.name)-1);
 		int r=efi_memory_keep_dma(d->type,stopped==1)?
-			add_dma_reservation(&map):mm_add_phy_mem(&map);
+			add_dma_reservation(&map):add_phy_range(&map);
 		if(unlikely(r))log_warn("cannot register UEFI reservation at 0x%"FMT_H64": %s",
 			map.base,strerror(r));
 		PANIC_IF(pending&&r,"PCI DMA not stopped: cannot import EFI memory reservation (%d)",r);
