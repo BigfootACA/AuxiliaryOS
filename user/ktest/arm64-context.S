@@ -145,7 +145,7 @@ DECL_ASM_FUNC(ktest_arm64_context_probe)
 	tbnz x9, #63, .Lno_io
 	ldr x9, [sp, #384]
 	cbnz x9, .Lblock_io
-	mov x9, #4
+	mov x9, #24
 	str x9, [sp, #456]
 .Ltransaction:
 	mov x9, #128

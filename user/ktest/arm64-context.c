@@ -134,20 +134,6 @@ static void cpu_sample(const char*phase){
 	fflush(stdout);
 }
 
-static int context_socket(void){
-	int fd=socket(AF_INET,SOCK_DGRAM,0);
-	struct sockaddr_in peer={.sin_family=AF_INET,.sin_port=htons(24444),
-		.sin_addr={.s_addr=inet_addr("10.0.2.2")}};
-	struct timeval timeout={2,0};
-	if(fd<0)return -1;
-	if(connect(fd,(void*)&peer,sizeof(peer))||
-		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))){
-		close(fd);
-		return -1;
-	}
-	return fd;
-}
-
 int ktest_arm64_context_worker(void){
 	if(ktest_arm64_context_tlb||ktest_arm64_context_external)cpu_sample("start");
 	int got=ktest_arm64_got_check();
@@ -156,7 +142,15 @@ int ktest_arm64_context_worker(void){
 	pid_t self=getpid(),sender;
 	int fd=-1,child_fd=-1;
 	if(ktest_arm64_context_block)fd=child_fd=open("/dev/vda",O_RDONLY);
-	else if(!ktest_arm64_context_external){fd=context_socket();child_fd=context_socket();}
+	else if(!ktest_arm64_context_external){
+		int sockets[2];
+		if(socketpair(AF_UNIX,SOCK_DGRAM,0,sockets)){
+			fprintf(stderr,"arm64 context: socketpair failed: %s\n",strerror(errno));
+			return 1;
+		}
+		fd=sockets[0];
+		child_fd=sockets[1];
+	}
 	void*pages=mmap(NULL,32*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	void*shared=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	if(((!ktest_arm64_context_external||ktest_arm64_context_block)&&(fd<0||child_fd<0))||pages==MAP_FAILED||
