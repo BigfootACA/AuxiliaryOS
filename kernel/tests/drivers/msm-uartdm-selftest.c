@@ -24,6 +24,7 @@ typedef struct uartdm_fixture{
 	bool provider_registered;
 	bool active[2];
 	bool fail_enable;
+	bool fail_core_enable;
 	bool fail_disable;
 }uartdm_fixture;
 
@@ -41,7 +42,8 @@ static void check(bool success,const char*description){
 static int uartdm_clock_enable(clk_hw*clock){
 	uartdm_fixture*fixture=clock->private;
 	fixture->active[clock==&fixture->clocks[1]]=true;
-	return fixture->fail_enable?EIO:0;
+	return fixture->fail_enable||
+		(fixture->fail_core_enable&&clock==&fixture->clocks[0])?EIO:0;
 }
 
 static uint64_t clock_rate(clk_hw*clock,uint64_t parent){
@@ -215,7 +217,7 @@ static void test_failed_cleanup(void){
 	if(fixture_init(fixture)){
 		check(false,"initialize clock rollback fixture");goto done;
 	}
-	fixture->fail_enable=true;
+	fixture->fail_core_enable=true;
 	fixture->fail_disable=true;
 	device*port=fixture->port;
 	check(port->driver->probe(port)==EBUSY&&port->remove_pending&&fixture->active[0],
