@@ -597,9 +597,9 @@ static unsigned dma_iommu_mapping_prot_locked(
 }
 
 static int dma_iommu_remap(
-	device*dev,dma_iommu_mapping*mapping,unsigned prot
+	iommu_domain_pin*pin,dma_iommu_mapping*mapping,unsigned prot
 ){
-	return iommu_remap_device(dev,mapping->iova,mapping->paddr,PAGE_SIZE,
+	return iommu_remap_guarded(pin,mapping->iova,mapping->paddr,PAGE_SIZE,
 		mapping->prot,prot);
 }
 
@@ -714,7 +714,11 @@ static int dma_iommu_map_page(
 			found->changing=true;
 			unsigned target_mapping=found->prot|prot;
 			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-			r=target_mapping==found->prot?0:dma_iommu_remap(dev,found,target_mapping);
+			r=iommu_owned_get_guarded(domain_pin,iova,paddr);
+			if(!r&&target_mapping!=found->prot){
+				r=dma_iommu_remap(domain_pin,found,target_mapping);
+				if(r)(void)iommu_unmap_pinned_device(dev,domain,domain_pin,iova,PAGE_SIZE);
+			}
 			flags=spinlock_lock_irqsave(&dma_iommu_lock);
 			if(r){
 				page->changing=false;
@@ -736,16 +740,18 @@ static int dma_iommu_map_page(
 			unsigned target_mapping;
 			if(mapping->changing)goto wait;
 			if(mapping->paddr!=paddr){r=EBUSY;goto fail;}
+			if(mapping->refs==UINT_MAX){r=EOVERFLOW;goto fail;}
 			target_mapping=mapping->prot|prot;
-			if(target_mapping!=mapping->prot){
-				mapping->changing=true;
-				spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-				r=dma_iommu_remap(dev,mapping,target_mapping);
-				flags=spinlock_lock_irqsave(&dma_iommu_lock);
-				if(r){mapping->changing=false;goto fail;}
-				mapping->prot=target_mapping;
+			mapping->changing=true;
+			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+			r=iommu_owned_get_guarded(domain_pin,iova,paddr);
+			if(!r&&target_mapping!=mapping->prot){
+				r=dma_iommu_remap(domain_pin,mapping,target_mapping);
+				if(r)(void)iommu_unmap_pinned_device(dev,domain,domain_pin,iova,PAGE_SIZE);
 			}
-			if(mapping->refs==UINT_MAX){r=EOVERFLOW;goto fail_with_mapping;}
+			flags=spinlock_lock_irqsave(&dma_iommu_lock);
+			if(r){mapping->changing=false;goto fail;}
+			mapping->prot=target_mapping;
 			page=allocated_page,allocated_page=NULL;
 			page->dev=dev,page->domain=domain,page->mapping=mapping;
 			page->iova=iova,page->paddr=paddr,page->prot=prot,page->refs=1;
@@ -793,8 +799,6 @@ wait:
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 		cpu_relax();
 		continue;
-fail_with_mapping:
-		mapping->changing=false;
 fail:
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 out:
@@ -805,7 +809,8 @@ out:
 	}
 }
 
-static bool dma_iommu_unmap_page(device*dev,uint64_t iova){
+static bool dma_iommu_unmap_page_pinned(device*dev,const iommu_domain*domain,
+	iommu_domain_pin*pin,uint64_t iova){
 	dma_iommu_page**at,*page;
 	dma_iommu_mapping*mapping;
 	unsigned target;
@@ -833,9 +838,9 @@ static bool dma_iommu_unmap_page(device*dev,uint64_t iova){
 		mapping->changing=true;
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 		if(target&&target!=mapping->prot)
-			r=dma_iommu_remap(dev,mapping,target);
-		else if(!target)
-			r=iommu_unmap_device(dev,iova,PAGE_SIZE)==PAGE_SIZE?0:EIO;
+			r=dma_iommu_remap(pin,mapping,target);
+		if(!r)
+			r=iommu_unmap_pinned_device(dev,domain,pin,iova,PAGE_SIZE)==PAGE_SIZE?0:EIO;
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
 		if(r){
 			page->changing=false;
@@ -857,6 +862,21 @@ static bool dma_iommu_unmap_page(device*dev,uint64_t iova){
 		if(!target)free(mapping);
 		return true;
 	}
+}
+
+static bool dma_iommu_unmap_page(device*dev,uint64_t iova){
+	const iommu_domain*domain;
+	iommu_domain_pin*pin;
+	bool done;
+	if(iommu_device_domain_pin(dev,&domain,&pin))return false;
+	if(iommu_mapping_guard_lock(pin)){
+		iommu_domain_pin_put(pin);
+		return false;
+	}
+	done=dma_iommu_unmap_page_pinned(dev,domain,pin,iova);
+	iommu_mapping_guard_unlock(pin);
+	iommu_domain_pin_put(pin);
+	return done;
 }
 
 /* Every IOMMU unmap ends with a full TLB flush, too costly to pay for each page
@@ -1068,15 +1088,16 @@ int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch){
 	if((r=iommu_device_domain_pin(dev,&domain,&pin)))return r;
 	dma_iommu_test_notify(dev,DMA_IOMMU_TEST_DOMAIN_PINNED);
 	dma_iommu_test_notify(dev,DMA_IOMMU_TEST_MAP_STARTED);
+	if((r=iommu_mapping_guard_lock(pin))){
+		iommu_domain_pin_put(pin);
+		return r;
+	}
 	if(batch){
 		r=dma_iommu_map_batch(dev,domain,pin,iova,iova,PAGE_SIZE,IOMMU_READ,
 			"selftest",&used,&reserved);
 		if(!r&&reserved)r=EBUSY;
 	}else r=dma_iommu_map_page(dev,domain,pin,iova,iova,IOMMU_READ);
-	if(!r&&used)
-		dma_iommu_unmap_range(dev,iova,PAGE_SIZE);
-	else if(!r&&!batch)
-		(void)dma_iommu_unmap_page(dev,iova);
+	iommu_mapping_guard_unlock(pin);
 	iommu_domain_pin_put(pin);
 	return r;
 }
@@ -1085,12 +1106,20 @@ int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch){
 static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 	dma_iommu_batch*batch=NULL;
 	dma_iommu_mapping**mappings=NULL;
+	const iommu_domain*domain;
+	iommu_domain_pin*pin;
 	size_t count=size/PAGE_SIZE;
 	size_t done=0,first=count,unmapped;
 	uintn_t flags;
 	bool eligible=true,resumed=false;
 	if(!size||size%PAGE_SIZE)return false;
-	if(!(mappings=calloc(count,sizeof(*mappings))))return false;
+	if(iommu_device_domain_pin(dev,&domain,&pin))return false;
+	if(iommu_mapping_guard_lock(pin)){iommu_domain_pin_put(pin);return false;}
+	if(!(mappings=calloc(count,sizeof(*mappings)))){
+		iommu_mapping_guard_unlock(pin);
+		iommu_domain_pin_put(pin);
+		return false;
+	}
 	flags=spinlock_lock_irqsave(&dma_iommu_lock);
 	for(size_t index=0;index<count;index++){
 		dma_iommu_page*page=*dma_iommu_find_locked(dev,start+(uint64_t)index*PAGE_SIZE);
@@ -1107,6 +1136,8 @@ static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 			else if(batch->unmapping){
 				spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 				free(mappings);
+				iommu_mapping_guard_unlock(pin);
+				iommu_domain_pin_put(pin);
 				return true;
 			}
 		}
@@ -1126,12 +1157,18 @@ static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 	}
 	if(eligible)batch->unmapping=true;
 	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-	if(!eligible){free(mappings);return false;}
+	if(!eligible){
+		free(mappings);
+		iommu_mapping_guard_unlock(pin);
+		iommu_domain_pin_put(pin);
+		return false;
+	}
 	done=first*PAGE_SIZE;
 	while(done<size){
 		first=done/PAGE_SIZE;
 		size_t last;
-		unmapped=iommu_unmap_device(dev,start+(uint64_t)done,size-done);
+		unmapped=iommu_unmap_pinned_device(dev,domain,pin,
+			start+(uint64_t)done,size-done);
 		if(!unmapped||unmapped>size-done||unmapped%PAGE_SIZE)break;
 		last=(done+unmapped)/PAGE_SIZE;
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
@@ -1162,6 +1199,8 @@ static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 	}
 	free(mappings);
+	iommu_mapping_guard_unlock(pin);
+	iommu_domain_pin_put(pin);
 	return true;
 }
 
@@ -1176,7 +1215,7 @@ static int dma_iommu_map_pages(
 		if((r=dma_iommu_map_page(dev,domain,pin,iova+mapped,
 			physical+mapped,prot)))break;
 	for(size_t offset=0;r&&offset<mapped;offset+=PAGE_SIZE)
-		(void)dma_iommu_unmap_page(dev,iova+offset);
+		(void)dma_iommu_unmap_page_pinned(dev,domain,pin,iova+offset);
 	return r;
 }
 
@@ -1221,6 +1260,10 @@ int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t limit,
 	if((r=iommu_device_domain_pin(dev,&domain,&pin)))return r;
 	dma_iommu_test_notify(dev,DMA_IOMMU_TEST_DOMAIN_PINNED);
 	dma_iommu_test_notify(dev,DMA_IOMMU_TEST_MAP_STARTED);
+	if((r=iommu_mapping_guard_lock(pin))){
+		iommu_domain_pin_put(pin);
+		return r;
+	}
 	identity=start>=domain->aperture_start&&start<=limit&&
 		mapped_size-1U<=limit-start&&
 		last<=domain->aperture_end&&PAGE_SIZE-1U<=domain->aperture_end-last;
@@ -1275,6 +1318,7 @@ int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t limit,
 		break;
 	}
 out:
+	iommu_mapping_guard_unlock(pin);
 	iommu_domain_pin_put(pin);
 	return r;
 }
@@ -1314,16 +1358,6 @@ static bool dma_iommu_outside_aperture(device*dev,uint64_t paddr,size_t size){
 	return start<domain->aperture_start||end>domain->aperture_end;
 }
 
-/* No page of the domain, from any device, may already use these IOVAs. */
-static bool dma_iommu_domain_free_locked(const iommu_domain*domain,uint64_t start,size_t count){
-	for(size_t index=0;index<count;index++){
-		uint64_t iova=start+(uint64_t)index*PAGE_SIZE;
-		for(dma_iommu_page*p=*dma_iommu_bucket(iova);p;p=p->hash_next)
-			if(p->domain==domain&&p->iova==iova)return false;
-	}
-	return true;
-}
-
 /* Tries of one translated map before a range that keeps being taken fails it. */
 #define DMA_IOMMU_MAP_TRIES 16U
 
@@ -1352,120 +1386,70 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 	const iommu_domain*domain;
 	iommu_domain_pin*domain_pin;
 	uint64_t start=round_down(paddr,PAGE_SIZE);
-	uint64_t last=round_down(paddr+size-1,PAGE_SIZE);
-	size_t mapped_size=(size_t)(last-start)+PAGE_SIZE;
-	size_t count=mapped_size/PAGE_SIZE;
+	uint64_t last,offset,minimum=PAGE_SIZE,iova=0;
+	size_t mapped_size;
 	unsigned prot=IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC;
-	uint64_t minimum=PAGE_SIZE,iova=0;
-	dma_iommu_batch*batch;
-	uintn_t flags;
-	bool claimed=false;
-	unsigned tries=0;
+	bool used,reserved;
 	int r;
+	if(!dma)return EINVAL;
+	*dma=UINT64_MAX;
+	if(!size||paddr>UINT64_MAX-(size-1))return EOVERFLOW;
+	start=round_down(paddr,PAGE_SIZE);
+	last=round_down(paddr+size-1,PAGE_SIZE);
+	mapped_size=(size_t)(last-start)+PAGE_SIZE;
+	offset=paddr-start;
 	if((r=iommu_device_domain_pin(dev,&domain,&domain_pin))!=0)
 		return r==ENODEV?ENOTSUP:r;
+	if((r=iommu_mapping_guard_lock(domain_pin))){
+		iommu_domain_pin_put(domain_pin);
+		return r;
+	}
 	if(dma_is_coherent(dev))prot|=IOMMU_CACHE;
-	if(count>(SIZE_MAX-sizeof(*batch))/sizeof(batch->pages[0])){
-		iommu_domain_pin_put(domain_pin);
-		return EOVERFLOW;
-	}
-	batch=zalloc(sizeof(*batch)+count*sizeof(batch->pages[0]));
-	if(!batch){
-		iommu_domain_pin_put(domain_pin);
-		return ENOMEM;
-	}
-	batch->live=count;
-	batch->streaming=true;
-search:
-	if(++tries>DMA_IOMMU_MAP_TRIES){
-		r=EBUSY;
-		goto failed;
-	}
-	while(!claimed){
+	for(unsigned tries=0;tries<DMA_IOMMU_MAP_TRIES;tries++){
 		r=iommu_find_iova_pinned(domain,domain_pin,minimum,
 			dma_streaming_mask(dev),mapped_size,&iova);
 		if(r)break;
-		/*
-		 * A hole the consumer reserves after the search is not refused by the
-		 * map, so reservations are checked again with the DMA layer's pages.
-		 */
-		uint64_t next=iova;
-		flags=spinlock_lock_irqsave(&dma_iommu_lock);
-		r=iommu_reserved_iova_next_pinned(domain,domain_pin,iova,mapped_size,&next);
-		if(r){
-			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-			break;
+		r=dma_iommu_map_batch(dev,domain,domain_pin,iova,start,mapped_size,
+				      prot,__func__,&used,&reserved);
+		if(!r&&used){
+			*dma=iova+offset;
+			iommu_mapping_guard_unlock(domain_pin);
+			iommu_domain_pin_put(domain_pin);
+			return 0;
 		}
-		if(next==iova&&dma_iommu_domain_free_locked(domain,iova,count)){
-			batch->iova=iova;
-			batch->size=mapped_size;
-			for(size_t index=0;index<count;index++){
-				dma_iommu_page*page=&batch->pages[index];
-				page->dev=dev;
-				page->domain=domain;
-				page->iova=iova+(uint64_t)index*PAGE_SIZE;
-				page->paddr=start+(uint64_t)index*PAGE_SIZE;
-				page->prot=prot;
-				page->refs=1;
-				page->changing=true;
-				page->batch=batch;
-				dma_iommu_link_locked(page);
-			}
-			claimed=true;
-		}
-		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-		/* A reservation or another DMA mapping holds it: search past what holds it. */
-		if(!claimed&&next>iova)minimum=next;
-		else if(!claimed&&!dma_iommu_search_past(iova,mapped_size,&minimum)){
-			r=ENOSPC;
-			break;
-		}
-	}
-	if(claimed){
-		r=0;
-#ifdef CONFIG_FULL_SELFTEST
-		int(*hook)(device*,uint64_t,size_t)=__atomic_load_n(&dma_iommu_map_test_hook,__ATOMIC_ACQUIRE);
-		if(hook){
-			log_debug("DMA IOMMU translated selftest hook at %#llx size %zu",
-				(unsigned long long)iova,mapped_size);
-			r=hook(dev,iova,mapped_size);
-		}
-#endif
-		if(!r)r=iommu_map_pinned_device(dev,domain,domain_pin,iova,start,mapped_size,prot);
-		flags=spinlock_lock_irqsave(&dma_iommu_lock);
-		for(size_t index=0;index<count;index++){
-			dma_iommu_page*page=&batch->pages[index];
-			if(r)dma_iommu_unlink_locked(page);
-			else page->changing=false;
-		}
-		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-		/*
-		 * Only a range taken outside the DMA layer since the search is retried:
-		 * a new search proves it by finding another place. A refusal the range
-		 * still looks free for, such as a detaching attachment, fails here.
-		 */
+		/* A reserved or already claimed DMA range is skipped before retrying. */
 		if(r==EBUSY||r==EEXIST){
 			uint64_t again=iova;
 			if(!iommu_find_iova_pinned(domain,domain_pin,iova,
 				dma_streaming_mask(dev),mapped_size,&again)&&
 				again!=iova){
-				claimed=false;
 				minimum=again;
-				goto search;
+				minimum=again;
+				continue;
 			}
+			break;
 		}
+		if(!r&&(!used||reserved)){
+			r=EBUSY;
+			if(!dma_iommu_search_past(iova,mapped_size,&minimum)){
+				r=ENOSPC;
+				break;
+			}
+			continue;
+		}
+		break;
 	}
-failed:
 	if(r){
-		free(batch);
 		if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
 			log_warn("translated DMA map for %s failed: %s",dev->id,strerror(r));
+		iommu_mapping_guard_unlock(domain_pin);
 		iommu_domain_pin_put(domain_pin);
 		return r;
 	}
-	*dma=iova+(paddr-start);
+	r=EBUSY;
+	iommu_mapping_guard_unlock(domain_pin);
 	iommu_domain_pin_put(domain_pin);
-	return 0;
+	return r;
 }
 
 #ifdef CONFIG_SELFTEST
