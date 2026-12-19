@@ -1262,65 +1262,86 @@ static void settings_entry_display(lv_obj_t*parent,const char*value,const char*f
 	}
 }
 
-static void settings_page_home(lv_obj_t*root){
-	char line[96],clock[16]="--:--",zone[SETTINGS_DATETIME_ZONE_TEXT_MAX]="";
-	time_t now=time(NULL);
+static void settings_page_home(lv_obj_t *root)
+{
+	char line[96], clock[16] = "--:--", zone[SETTINGS_DATETIME_ZONE_TEXT_MAX] = "";
+	time_t now = time(NULL);
 	struct tm local;
 	int32_t minutes;
-	lv_obj_t*page=settings_page_begin(root,_("Settings"),SETTINGS_VIEW_HOME);
-	lv_obj_t*list;
-	(void)aux_m3_section(page,_("Display"));
-	list=aux_m3_list(page);
-	(void)settings_link(
-		list,LV_SYMBOL_TINT,_("Theme"),
-		settings_theme_pack_label(),SETTINGS_VIEW_THEME
-	);
-	(void)settings_link(
-		list,LV_SYMBOL_IMAGE,_("Wallpaper"),
-		settings_wallpaper_label(settings_main.prefs.wallpaper),SETTINGS_VIEW_WALLPAPER
-	);
-	snprintf(
-		line,sizeof(line),"%s, %u dpi",settings_mode_label(settings_main.prefs.mode),
-		(unsigned)settings_effective_dpi()
-	);
-	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Display"),line,SETTINGS_VIEW_DISPLAY);
-	settings_backlight_label(settings_main.prefs.brightness,line,sizeof(line));
-	(void)settings_link(list,LV_SYMBOL_IMAGE,_("Backlight"),line,SETTINGS_VIEW_BACKLIGHT);
-	(void)settings_link(
-		list,LV_SYMBOL_HOME,_("Navigation"),
-		settings_nav_label(settings_main.prefs.nav),SETTINGS_VIEW_NAV
-	);
-	(void)aux_m3_section(page,_("System"));
-	list=aux_m3_list(page);
-	(void)settings_link(
-		list,SETTINGS_ICON_GLOBE,_("Language"),
-		gui_i18n_locale_label(settings_main.prefs.language),SETTINGS_VIEW_LANGUAGE
-	);
-	if(localtime_r(&now,&local))(void)strftime(clock,sizeof(clock),"%H:%M",&local);
-	if(settings_datetime_current_zone(&minutes)==0)settings_datetime_zone_label(minutes,zone,sizeof(zone));
-	snprintf(line,sizeof(line),"%s, %s",clock,zone);
-	(void)settings_link(list,SETTINGS_ICON_CLOCK,_("Date & time"),line,SETTINGS_VIEW_DATETIME);
-	(void)settings_link(list,LV_SYMBOL_BELL,_("Notifications"),NULL,SETTINGS_VIEW_NOTIFICATIONS);
-	(void)settings_link(list,SETTINGS_ICON_LOCK,_("Security"),NULL,SETTINGS_VIEW_SECURITY);
-	(void)settings_link(list,LV_SYMBOL_LIST,_("Logging"),NULL,SETTINGS_VIEW_LOGGING);
-	(void)settings_link(list,LV_SYMBOL_DRIVE,_("Boot entries"),NULL,SETTINGS_VIEW_BOOT);
-	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Firmware"),NULL,SETTINGS_VIEW_FIRMWARE);
-	(void)settings_link(list,LV_SYMBOL_DIRECTORY,_("Storage"),NULL,SETTINGS_VIEW_STORAGE);
-	(void)aux_m3_section(page,_("Device"));
-	list=aux_m3_list(page);
-	(void)settings_link(list,LV_SYMBOL_KEYBOARD,_("Input devices"),NULL,SETTINGS_VIEW_INPUT);
-	snprintf(line,sizeof(line),"%u%%",(unsigned)settings_main.prefs.pointer_speed);
-	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("Pointer"),line,SETTINGS_VIEW_POINTER);
+	lv_obj_t *page = settings_page_begin(root, _("Settings"), SETTINGS_VIEW_HOME);
+	lv_obj_t *list;
+
+	(void)aux_m3_section(page, _("Network & internet"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, LV_SYMBOL_WIFI, _("Wi-Fi"), NULL, SETTINGS_VIEW_WIFI);
+	(void)settings_link(list, SETTINGS_ICON_GLOBE, _("Network"), NULL, SETTINGS_VIEW_NETWORK);
+
+	(void)aux_m3_section(page, _("Connected devices"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, LV_SYMBOL_BLUETOOTH, _("Bluetooth"), NULL, SETTINGS_VIEW_BLUETOOTH);
+	(void)settings_link(list, LV_SYMBOL_KEYBOARD, _("Input devices"), NULL, SETTINGS_VIEW_INPUT);
+	snprintf(line, sizeof(line), "%u%%", (unsigned)settings_main.prefs.pointer_speed);
+	(void)settings_link(list, LV_SYMBOL_SETTINGS, _("Pointer"), line, SETTINGS_VIEW_POINTER);
+	(void)settings_link(list,LV_SYMBOL_USB,_("USB Gadget"),NULL,SETTINGS_VIEW_USB);
 	(void)settings_link(list,LV_SYMBOL_PLAY,_("Vibration test"),
 		settings_vibration_available()?_("Available"):_("Unavailable"),
 		SETTINGS_VIEW_VIBRATION);
-	(void)settings_link(list,LV_SYMBOL_WIFI,_("Wi-Fi"),NULL,SETTINGS_VIEW_WIFI);
-	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
-	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
-	(void)settings_link(list,LV_SYMBOL_BLUETOOTH,_("Bluetooth"),NULL,SETTINGS_VIEW_BLUETOOTH);
-	(void)settings_link(list,LV_SYMBOL_USB,_("USB Gadget"),NULL,SETTINGS_VIEW_USB);
-	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("System"),NULL,SETTINGS_VIEW_SYSTEM);
-	(void)settings_link(list,SETTINGS_ICON_INFO,_("About"),NULL,SETTINGS_VIEW_ABOUT);
+
+	(void)aux_m3_section(page, _("Notifications"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, LV_SYMBOL_BELL, _("Notifications"), NULL, SETTINGS_VIEW_NOTIFICATIONS);
+
+	(void)aux_m3_section(page, _("Display & appearance"));
+	list = aux_m3_list(page);
+	snprintf(
+		line, sizeof(line), "%s, %u dpi", settings_mode_label(settings_main.prefs.mode),
+		(unsigned)settings_effective_dpi()
+	);
+	(void)settings_link(list, SETTINGS_ICON_DESKTOP, _("Display"), line, SETTINGS_VIEW_DISPLAY);
+	settings_backlight_label(settings_main.prefs.brightness, line, sizeof(line));
+	(void)settings_link(list, LV_SYMBOL_IMAGE, _("Backlight"), line, SETTINGS_VIEW_BACKLIGHT);
+	(void)settings_link(
+		list, LV_SYMBOL_IMAGE, _("Wallpaper"),
+		settings_wallpaper_label(settings_main.prefs.wallpaper), SETTINGS_VIEW_WALLPAPER
+	);
+	(void)settings_link(
+		list, LV_SYMBOL_TINT, _("Theme"),
+		settings_theme_pack_label(), SETTINGS_VIEW_THEME
+	);
+
+	(void)aux_m3_section(page, _("Storage & performance"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, LV_SYMBOL_DIRECTORY, _("Storage"), NULL, SETTINGS_VIEW_STORAGE);
+	(void)settings_link(list, LV_SYMBOL_PLAY, _("Performance"), NULL, SETTINGS_VIEW_PERFORMANCE);
+
+	(void)aux_m3_section(page, _("Security & privacy"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, SETTINGS_ICON_LOCK, _("Security"), NULL, SETTINGS_VIEW_SECURITY);
+
+	(void)aux_m3_section(page, _("System"));
+	list = aux_m3_list(page);
+	(void)settings_link(
+		list, SETTINGS_ICON_GLOBE, _("Language"),
+		gui_i18n_locale_label(settings_main.prefs.language), SETTINGS_VIEW_LANGUAGE
+	);
+	if (localtime_r(&now, &local))
+		(void)strftime(clock, sizeof(clock), "%H:%M", &local);
+	if (settings_datetime_current_zone(&minutes) == 0)
+		settings_datetime_zone_label(minutes, zone, sizeof(zone));
+	snprintf(line, sizeof(line), "%s, %s", clock, zone);
+	(void)settings_link(list, SETTINGS_ICON_CLOCK, _("Date & time"), line, SETTINGS_VIEW_DATETIME);
+	(void)settings_link(
+		list, LV_SYMBOL_HOME, _("Navigation"),
+		settings_nav_label(settings_main.prefs.nav), SETTINGS_VIEW_NAV
+	);
+	(void)settings_link(list, LV_SYMBOL_LIST, _("Logging"), NULL, SETTINGS_VIEW_LOGGING);
+	(void)settings_link(list, LV_SYMBOL_DRIVE, _("Boot entries"), NULL, SETTINGS_VIEW_BOOT);
+	(void)settings_link(list, SETTINGS_ICON_DESKTOP, _("Firmware"), NULL, SETTINGS_VIEW_FIRMWARE);
+	(void)settings_link(list, LV_SYMBOL_SETTINGS, _("System"), NULL, SETTINGS_VIEW_SYSTEM);
+
+	(void)aux_m3_section(page, _("About device"));
+	list = aux_m3_list(page);
+	(void)settings_link(list, SETTINGS_ICON_INFO, _("About"), NULL, SETTINGS_VIEW_ABOUT);
 }
 
 static void settings_page_theme(lv_obj_t*root){

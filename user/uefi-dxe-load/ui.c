@@ -14,16 +14,58 @@
 #include<unistd.h>
 #include<sys/wait.h>
 
-static void uefi_dxe_shell_clicked(lv_event_t*event){
-	uefi_dxe_ui*ui=lv_event_get_user_data(event);
-	if(ui->shell_pid>0)return;
-	pid_t child=fork();
-	if(!child){
-		char*arguments[]={"/kifs/bin/uefi-dxe-load","--shell",NULL};
-		execv(arguments[0],arguments);
+static const char *uefi_dxe_find_shell_image(uefi_dxe_ui *ui)
+{
+	static const char *const candidates[] = {
+		"/efi/Shell.efi",
+		"/efi/BOOT/Shell.efi",
+		"/kifs/efi/Shell.efi",
+		"/boot/efi/Shell.efi",
+	};
+
+	if (ui && ui->path) {
+		const char *typed = lv_textarea_get_text(ui->path);
+
+		if (typed && typed[0] && access(typed, R_OK) == 0)
+			return typed;
+	}
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(*candidates); i++) {
+		if (access(candidates[i], R_OK) == 0)
+			return candidates[i];
+	}
+	return NULL;
+}
+
+static void uefi_dxe_set_status(uefi_dxe_ui *ui, const char *text, bool error);
+
+static void uefi_dxe_shell_clicked(lv_event_t *event)
+{
+	uefi_dxe_ui *ui = lv_event_get_user_data(event);
+	const char *image;
+	pid_t child;
+
+	if (ui->shell_pid > 0)
+		return;
+	image = uefi_dxe_find_shell_image(ui);
+	if (!image) {
+		uefi_dxe_set_status(
+			ui,
+			_("UEFI Shell image not found (/efi/Shell.efi). Mount ESP or select an image."),
+			true
+		);
+		return;
+	}
+	child = fork();
+	if (!child) {
+		char *arguments[] = {
+			"/kifs/bin/uefi-dxe-load", "--shell", (char *)image, NULL
+		};
+
+		execv(arguments[0], arguments);
 		_exit(127);
 	}
-	if(child>0)ui->shell_pid=child;
+	if (child > 0)
+		ui->shell_pid = child;
 }
 
 static void uefi_dxe_set_status(uefi_dxe_ui*ui,const char*text,bool error){

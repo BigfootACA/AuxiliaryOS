@@ -34,6 +34,13 @@ struct terminal_ui{
 	lv_obj_t*search_status;
 	lv_obj_t*search_buttons[3];
 	const lv_font_t*font;
+	uint32_t font_px;
+	bool pinch_active;
+	uint32_t pinch_start_dist;
+	uint32_t pinch_start_px;
+	int64_t tap_x;
+	int64_t tap_y;
+	bool tap_candidate;
 	/* The grid as it is drawn, built once per change rather than once per stripe. */
 	gui_terminal view_cells;
 	bool view_valid;

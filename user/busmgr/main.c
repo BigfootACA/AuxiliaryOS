@@ -118,7 +118,8 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(self_test)return busmgr_selftest(bus);
-	if(busmgr_model_init(model,bus)<0){
+	if ((host.once ? busmgr_model_init(model, bus) :
+	     busmgr_model_init_deferred(model, bus)) < 0) {
 		fprintf(stderr,"busmgr: %s\n",strerror(errno));
 		busmgr_model_destroy(model);
 		free(model);

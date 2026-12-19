@@ -13,6 +13,7 @@
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<ipcbus.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -482,19 +483,54 @@ static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus)
 	return selected;
 }
 
-static void bootmenu_ui_back(lv_event_t*event){
-	bootmenu_ui*ui=lv_event_get_user_data(event);
+static void bootmenu_ui_back_step(bootmenu_ui *ui)
+{
 	char previous[BOOTMENU_ID_MAX];
-	strlcpy(previous,ui->folder,sizeof(previous));
-	ui->folder[0]=0;
-	for(size_t index=0;index<ui->list.count;index++)
-		if(!strcmp(ui->list.entries[index].id,previous)){
-			strlcpy(ui->folder,ui->list.entries[index].parent,sizeof(ui->folder));
+
+	strlcpy(previous, ui->folder, sizeof(previous));
+	ui->folder[0] = 0;
+	for (size_t index = 0; index < ui->list.count; index++)
+		if (!strcmp(ui->list.entries[index].id, previous)) {
+			strlcpy(ui->folder, ui->list.entries[index].parent, sizeof(ui->folder));
 			break;
 		}
 	bootmenu_ui_cancel_countdown(ui);
 	ui->chosen=true;
 	(void)bootmenu_ui_folder(ui,previous,true);
+}
+
+static void bootmenu_ui_handle_back(bootmenu_ui *ui)
+{
+	char path[GUI_WINDOW_PATH_MAX];
+	if(!ui||!ui->window)return;
+	if(aux_m3_handle_back(aux_lv_window_display(ui->window)))return;
+	if(ui->folder[0]){
+		bootmenu_ui_back_step(ui);
+		return;
+	}
+	if(ui->app&&gui_wm_client_path(ui->output,path,sizeof(path))==0)
+		(void)gui_wm_client_minimize(path,aux_lv_window_id(ui->window),0);
+}
+
+static void bootmenu_ui_observe(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	bootmenu_ui*ui=opaque;
+	if(!ui||!event)return;
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
+		event->input.input_code==KEY_BACK&&event->input.input_value==1){
+		bootmenu_ui_handle_back(ui);
+		return;
+	}
+	if(event->type==WINDOW_EVENT_GESTURE&&
+		event->gesture.action==WINDOW_GESTURE_ACTION_BACK_COMMIT){
+		bootmenu_ui_handle_back(ui);
+		if(window){
+			gui_window_client*client=aux_lv_window_client(window);
+			(void)gui_window_client_complete_back(client,client->info.navigation_epoch,
+				event->gesture.gesture,event->gesture.revision,true);
+		}
+	}
 }
 
 static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
@@ -1109,6 +1145,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.map_volume_keys=true,
 		/* At boot the window shows itself, faded in once painted; the app is shown with its frame. */
 		.start_hidden=true,
+		.event_observer = bootmenu_ui_observe,
+		.event_opaque = ui,
 	};
 	if(!(ui->window=aux_lv_window_create(&options)))return -1;
 	aux_lv_window_become_default(ui->window);
@@ -1125,6 +1163,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	if(!ui->app)bootmenu_ui_take_screen(ui);
 	else bootmenu_ui_show_app(ui);
+	aux_lv_window_set_refresh(ui->window, true);
 	/* bootmgrd's entries come with the next poll, and again each time disks come or go. */
 	if((bus=gui_bus())<0||(ui->entries_watch=ipcbus_watch_property(
 		bus,BOOTMGR_BUS_PATH,BOOTMGR_ENTRIES,bootmenu_ui_on_entries,ui

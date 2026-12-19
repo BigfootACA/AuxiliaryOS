@@ -87,6 +87,13 @@ struct log_viewer_ui{
 	size_t matching;
 	bool pager_updating;
 	uint64_t epoch;
+	uint32_t font_px;
+	int32_t pinch_ids[2];
+	int32_t pinch_x[2];
+	int32_t pinch_y[2];
+	uint8_t pinch_count;
+	uint32_t pinch_start_dist;
+	uint32_t pinch_start_font;
 	char summary[64];
 };
 

@@ -336,7 +336,8 @@ static void on_name(int bus,int watch,const ipcbus_message*message,void*opaque){
 		if(message->type==IPCBUS_MSG_HANGUP){
 			if(++model->source_epoch==0)model->source_epoch=1;
 		}
-		model->refresh_due=true;
+		if(!model->count)model->refresh_due=true;
+		else model->bg_refresh_due=true;
 	}
 }
 
@@ -345,9 +346,12 @@ static void on_property(int bus,int watch,const ipcbus_message*message,void*opaq
 	busmgr_value_state state;
 	char*value=NULL;
 	(void)bus,(void)watch;
-	if(message->type==IPCBUS_MSG_LOST){
-		message_log(model,message);
-		model->refresh_due=true;
+	if (message->type == IPCBUS_MSG_LOST) {
+		message_log(model, message);
+		if (!model->count)
+			model->refresh_due = true;
+		else
+			model->bg_refresh_due = true;
 		return;
 	}
 	if(message->type!=IPCBUS_MSG_CHANGED||!message->name||!message->path||
@@ -540,7 +544,8 @@ int busmgr_refresh(busmgr_model*model){
 	for(size_t i=0;i<old_count;i++)free(old_entries[i].description);
 	free(old_entries);
 	sort_entries(model);
-	model->refresh_due=false;
+	model->refresh_due = false;
+	model->bg_refresh_due = false;
 	model->error=BUSMGR_ERROR_NONE,model->error_code=0;
 	path=model->path[0]?model->path:default_path(model);
 	(void)busmgr_select_path(model,path);
@@ -689,7 +694,8 @@ const char*busmgr_log_text(const busmgr_model*model){
 	return text;
 }
 
-int busmgr_model_init(busmgr_model*model,int bus){
+static int busmgr_model_init_common(busmgr_model *model, int bus, bool immediate)
+{
 	int r;
 	if(!model||bus<0){errno=EINVAL;return -1;}
 	memset(model,0,sizeof(*model));
@@ -704,8 +710,24 @@ int busmgr_model_init(busmgr_model*model,int bus){
 		errno=r;
 		return -1;
 	}
-	if(busmgr_refresh(model)<0)return -1;
+	if(immediate){
+		if (busmgr_refresh(model) < 0)
+			return -1;
+	}else{
+		model->refresh_due = true;
+		model->tree_dirty = true;
+	}
 	return 0;
+}
+
+int busmgr_model_init(busmgr_model *model, int bus)
+{
+	return busmgr_model_init_common(model, bus, true);
+}
+
+int busmgr_model_init_deferred(busmgr_model *model, int bus)
+{
+	return busmgr_model_init_common(model, bus, false);
 }
 
 void busmgr_model_destroy(busmgr_model*model){

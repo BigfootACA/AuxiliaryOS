@@ -874,13 +874,20 @@ static void files_draw_dialog(void){
 	lv_obj_add_event_cb(button,files_dialog_accept,LV_EVENT_CLICKED,NULL);
 }
 
-static void files_sync_ime(void){
-	bool requested=files_main.dialog_kind==FILES_DIALOG_PROMPT&&files_main.focused&&
-		files_main.window_id!=WINDOW_UAPI_ID_AUTO;
-	if(requested==files_main.ime_visible)return;
-	if(requested)(void)gui_wm_client_ime_show(files_main.socket_path,files_main.window_id);
-	else (void)gui_wm_client_ime_hide(files_main.socket_path,files_main.window_id);
-	files_main.ime_visible=requested;
+static void files_sync_ime(void)
+{
+	bool requested = files_main.dialog_kind == FILES_DIALOG_PROMPT &&
+		files_main.window_id != WINDOW_UAPI_ID_AUTO;
+
+	if (requested) {
+		(void)gui_wm_client_ime_show(files_main.socket_path,
+					     files_main.window_id);
+		files_main.ime_visible = true;
+	} else if (files_main.ime_visible) {
+		(void)gui_wm_client_ime_hide(files_main.socket_path,
+					     files_main.window_id);
+		files_main.ime_visible = false;
+	}
 }
 
 static void files_set_enabled(lv_obj_t*button,bool enabled){
@@ -1021,14 +1028,17 @@ void files_build(lv_obj_t*screen,void*opaque){
 	files_main.title=aux_m3_app_bar_title(bar);
 	files_main.back=aux_m3_app_bar_navigation(bar);
 	aux_m3_app_bar_remove_focus(files_main.back);
+	(void)aux_lv_set_accessible_name(files_main.back, _("Back"));
 	lv_obj_add_event_cb(files_main.back,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_BACK);
 	files_main.forward=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_RIGHT,NULL);
 	lv_obj_move_to_index(files_main.forward,1);
 	aux_m3_app_bar_remove_focus(files_main.forward);
+	(void)aux_lv_set_accessible_name(files_main.forward, _("Forward"));
 	lv_obj_add_event_cb(files_main.forward,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_FORWARD);
 	files_main.up=aux_m3_button(bar,AUX_M3_BUTTON_ICON,LV_SYMBOL_UP,NULL);
 	lv_obj_move_to_index(files_main.up,2);
 	aux_m3_app_bar_remove_focus(files_main.up);
+	(void)aux_lv_set_accessible_name(files_main.up, _("Up"));
 	lv_obj_add_event_cb(files_main.up,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_UP);
 	(void)files_bar_action(
 		bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,N_("New folder")

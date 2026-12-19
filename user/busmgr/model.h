@@ -90,7 +90,8 @@ typedef struct busmgr_model{
 	int name_watch,property_watch,channel_watch,call_handle;
 	int paged;
 	int64_t selected_kind;
-	bool refresh_due,tree_dirty,tree_selection_dirty,details_dirty,log_dirty,call_dirty;
+	bool refresh_due, bg_refresh_due, tree_dirty, tree_selection_dirty,
+		details_dirty, log_dirty, call_dirty;
 	bool call_pending;
 	bool channel_listening;
 	uint64_t source_epoch;
@@ -98,6 +99,7 @@ typedef struct busmgr_model{
 }busmgr_model;
 
 extern int busmgr_model_init(busmgr_model*model,int bus);
+extern int busmgr_model_init_deferred(busmgr_model *model, int bus);
 extern void busmgr_model_destroy(busmgr_model*model);
 extern int busmgr_refresh(busmgr_model*model);
 extern int busmgr_set_filter(busmgr_model*model,const char*filter);

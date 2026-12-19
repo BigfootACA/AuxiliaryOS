@@ -160,6 +160,8 @@ void calculator_ui_build(lv_obj_t*screen,void*opaque){
 		aux_m3_text_set_role(aux_m3_button_label(key),AUX_M3_TEXT_HEADLINE);
 		calculator_key_colors(key,button->action);
 		lv_obj_set_style_pad_all(key,0,0);
+		lv_obj_remove_flag(key, LV_OBJ_FLAG_SCROLL_CHAIN);
+		lv_obj_set_ext_click_area(key, aux_m3_dp(4));
 		lv_obj_set_grid_cell(
 			key,LV_GRID_ALIGN_STRETCH,(int32_t)(index%CALCULATOR_BUTTON_COLUMNS),1,
 			LV_GRID_ALIGN_STRETCH,(int32_t)(index/CALCULATOR_BUTTON_COLUMNS),1

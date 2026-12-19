@@ -143,9 +143,11 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
-	manager.dialog=aux_m3_dialog(screen,"Manage boot items",NULL);
-	manager.status=aux_m3_text(manager.dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	manager.select=lv_dropdown_create(manager.dialog);
+	manager.dialog = aux_m3_dialog(screen, "Manage boot items", NULL);
+	manager.status = aux_m3_text(lv_msgbox_get_content(manager.dialog),
+				     AUX_M3_TEXT_BODY_SMALL, "");
+	manager.list_view = lv_obj_create(lv_msgbox_get_content(manager.dialog));
+	manager.selected = SIZE_MAX;
 	strcpy(folder.id,"gui-folder");
 	strcpy(folder.name,"GUI folder");
 	folder.mode=BOOT_ITEM_FOLDER;

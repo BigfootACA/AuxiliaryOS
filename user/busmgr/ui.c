@@ -51,10 +51,14 @@ struct busmgr_call_dialog{
 	bool closed;
 };
 
-struct busmgr_tree_row{
-	const busmgr_entry*entry;
+struct busmgr_tree_row {
+	const busmgr_entry *entry;
 	bool header;
 	uint64_t key;
+	bool is_folder;
+	char folder_name[BUSMGR_NAME_MAX];
+	char folder_path[BUSMGR_PATH_MAX];
+	size_t child_count;
 };
 
 struct busmgr_ui{
@@ -63,6 +67,7 @@ struct busmgr_ui{
 	lv_obj_t*navigation;
 	lv_obj_t*tree_pane;
 	lv_obj_t*details_pane;
+	lv_obj_t *crumbs;
 	lv_obj_t*tree;
 	aux_m3_recycler*tree_recycler;
 	busmgr_tree_row*tree_rows;
@@ -70,6 +75,9 @@ struct busmgr_ui{
 	uint64_t tree_revision;
 	lv_obj_t*tree_press_holder;
 	uint64_t tree_press_key,tree_press_ticket;
+	char current_dir[BUSMGR_PATH_MAX];
+	uint64_t tree_structure_hash;
+	bool tree_structure_valid;
 	lv_obj_t*filter;
 	lv_obj_t*tree_status;
 	lv_obj_t*path_label;
@@ -85,6 +93,9 @@ struct busmgr_ui{
 };
 
 static busmgr_ui busmgr_main;
+
+static void busmgr_enter_dir(const char*path);
+static int refresh_tree(void);
 static lv_timer_t*busmgr_timer;
 static FILE*trace_file;
 
@@ -191,19 +202,30 @@ static const char*kind_name(int64_t kind){
 	}
 }
 
-static void apply_mode(void){
-	bool show_details=!busmgr_main.model->mobile||busmgr_main.details_open;
-	if(busmgr_main.model->mobile){
-		if(show_details)lv_obj_add_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
-		else lv_obj_remove_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
-		if(show_details)lv_obj_remove_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
-		else lv_obj_add_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
-		if(busmgr_main.details_open)lv_obj_remove_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
-		else lv_obj_add_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
-	}else{
-		lv_obj_remove_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
-		lv_obj_remove_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
-		lv_obj_add_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
+static void apply_mode(void)
+{
+	bool show_details = !busmgr_main.model->mobile || busmgr_main.details_open;
+	bool in_subdir = busmgr_main.current_dir[0] && strcmp(busmgr_main.current_dir, "/") != 0;
+	bool show_nav = (busmgr_main.model->mobile && busmgr_main.details_open) || in_subdir;
+
+	if (busmgr_main.model->mobile) {
+		if (show_details)
+			lv_obj_add_flag(busmgr_main.tree_pane, LV_OBJ_FLAG_HIDDEN);
+		else
+			lv_obj_remove_flag(busmgr_main.tree_pane, LV_OBJ_FLAG_HIDDEN);
+		if (show_details)
+			lv_obj_remove_flag(busmgr_main.details_pane, LV_OBJ_FLAG_HIDDEN);
+		else
+			lv_obj_add_flag(busmgr_main.details_pane, LV_OBJ_FLAG_HIDDEN);
+	} else {
+		lv_obj_remove_flag(busmgr_main.tree_pane, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(busmgr_main.details_pane, LV_OBJ_FLAG_HIDDEN);
+	}
+	if (busmgr_main.navigation) {
+		if (show_nav)
+			lv_obj_remove_flag(busmgr_main.navigation, LV_OBJ_FLAG_HIDDEN);
+		else
+			lv_obj_add_flag(busmgr_main.navigation, LV_OBJ_FLAG_HIDDEN);
 	}
 }
 
@@ -236,6 +258,10 @@ static void tree_target_clicked(lv_event_t*event){
 	busmgr_main.tree_press_holder=NULL;
 	row=&busmgr_main.tree_rows[index];
 	if(key!=row->key)return;
+	if(row->is_folder){
+		busmgr_enter_dir(row->folder_path);
+		return;
+	}
 	if(row->header)busmgr_select_path(busmgr_main.model,row->entry->path);
 	else busmgr_select_object(
 		busmgr_main.model,row->entry->path,row->entry->name,row->entry->kind
@@ -308,6 +334,11 @@ static int tree_row_bind(
 	if(index>=ui->tree_row_count||key==0)return -(errno=EINVAL);
 	row=&ui->tree_rows[index];
 	if(row->key!=key)return -(errno=EAGAIN);
+	if(row->is_folder){
+		tree_row_labels(item,LV_SYMBOL_DIRECTORY,row->folder_name,NULL,
+			row->folder_path,NULL,false);
+		return 0;
+	}
 	if(row->header)selected=!model->name[0]&&!strcmp(model->path,row->entry->path);
 	else selected=!strcmp(model->path,row->entry->path)&&!strcmp(model->name,row->entry->name)&&
 		model->selected_kind==row->entry->kind;
@@ -360,6 +391,26 @@ static void add_tree_descriptor(const busmgr_entry*entry,bool header){
 	};
 }
 
+static void add_folder_descriptor(const char*name,const char*path,size_t count){
+	busmgr_tree_row*grown;
+	size_t capacity;
+	if(busmgr_main.tree_row_count==busmgr_main.tree_row_capacity){
+		capacity=busmgr_main.tree_row_capacity?busmgr_main.tree_row_capacity*2U:256U;
+		if(!(grown=realloc(busmgr_main.tree_rows,capacity*sizeof(*grown))))return;
+		busmgr_main.tree_rows=grown,busmgr_main.tree_row_capacity=capacity;
+	}
+	busmgr_main.tree_rows[busmgr_main.tree_row_count++]=(busmgr_tree_row){
+		.is_folder=true,.child_count=count,
+	};
+	busmgr_tree_row*row=&busmgr_main.tree_rows[busmgr_main.tree_row_count-1];
+	snprintf(row->folder_name,sizeof(row->folder_name),"%s",name);
+	snprintf(row->folder_path,sizeof(row->folder_path),"%s",path);
+	row->key=UINT64_C(1469598103934665603);
+	for(const char*text=row->folder_path;*text;text++)
+		row->key=(row->key^(unsigned char)*text)*UINT64_C(1099511628211);
+	if(!row->key)row->key=1;
+}
+
 static uint64_t tree_row_key(size_t index,void*opaque){
 	busmgr_ui*ui=opaque;
 	return index<ui->tree_row_count?ui->tree_rows[index].key:UINT64_MAX;
@@ -375,6 +426,58 @@ static int tree_row_find(uint64_t key,size_t*index,void*opaque){
 	return -(errno=ENOENT);
 }
 
+static void busmgr_enter_dir(const char*path){
+	if(!path||!path[0])path="/";
+	snprintf(busmgr_main.current_dir,sizeof(busmgr_main.current_dir),"%s",path);
+	busmgr_main.details_open=false;
+	if(busmgr_main.tree)lv_obj_scroll_to_y(busmgr_main.tree,0,LV_ANIM_OFF);
+	if(busmgr_main.crumbs)lv_obj_clean(busmgr_main.crumbs);
+	apply_mode();
+	(void)refresh_tree();
+	busmgr_schedule();
+}
+
+static bool busmgr_go_up(void){
+	char*slash;
+	if(!busmgr_main.current_dir[0]||!strcmp(busmgr_main.current_dir,"/"))return false;
+	slash=strrchr(busmgr_main.current_dir,'/');
+	if(!slash||slash==busmgr_main.current_dir)
+		snprintf(busmgr_main.current_dir,sizeof(busmgr_main.current_dir),"/");
+	else *slash=0;
+	busmgr_enter_dir(busmgr_main.current_dir);
+	return true;
+}
+
+static void crumb_clicked(lv_event_t*event){
+	const char*path=lv_event_get_user_data(event);
+	if(path)busmgr_enter_dir(path);
+}
+
+static void refresh_breadcrumbs(void){
+	lv_obj_t*button;
+	if(!busmgr_main.crumbs)return;
+	lv_obj_clean(busmgr_main.crumbs);
+	button=aux_m3_button(busmgr_main.crumbs,AUX_M3_BUTTON_TEXT,LV_SYMBOL_HOME,"/");
+	if(button){
+		char*path=strdup("/");
+		if(path){
+			lv_obj_add_event_cb(button,crumb_clicked,LV_EVENT_CLICKED,path);
+			lv_obj_add_event_cb(button,target_free,LV_EVENT_DELETE,path);
+		}
+	}
+	if(busmgr_main.current_dir[0]&&strcmp(busmgr_main.current_dir,"/")){
+		button=aux_m3_button(busmgr_main.crumbs,AUX_M3_BUTTON_TONAL,NULL,
+			busmgr_main.current_dir);
+		if(button){
+			char*path=strdup(busmgr_main.current_dir);
+			if(path){
+				lv_obj_add_event_cb(button,crumb_clicked,LV_EVENT_CLICKED,path);
+				lv_obj_add_event_cb(button,target_free,LV_EVENT_DELETE,path);
+			}
+		}
+	}
+}
+
 
 static int refresh_tree(void){
 	busmgr_model*model=busmgr_main.model;
@@ -382,17 +485,51 @@ static int refresh_tree(void){
 	char status[160];
 	int result=0;
 	if(!busmgr_main.tree)return -(errno=EINVAL);
+	if(!busmgr_main.current_dir[0])snprintf(busmgr_main.current_dir,
+		sizeof(busmgr_main.current_dir),"/");
+	refresh_breadcrumbs();
 	busmgr_main.tree_row_count=0;
 	busmgr_main.tree_shown=0;
-	for(size_t i=0;i<model->count;i++){
-		busmgr_entry*entry=&model->entries[i];
-		if(!busmgr_entry_visible(model,entry))continue;
-		if(!last_path||strcmp(last_path,entry->path)){
-			last_path=entry->path;
-			add_tree_descriptor(entry,true);
+	if(model->filter[0]){
+		for(size_t i=0;i<model->count;i++){
+			busmgr_entry*entry=&model->entries[i];
+			if(!busmgr_entry_visible(model,entry))continue;
+			if(!last_path||strcmp(last_path,entry->path)){
+				last_path=entry->path;
+				add_tree_descriptor(entry,true);
+			}
+			add_tree_descriptor(entry,false);
+			busmgr_main.tree_shown++;
 		}
-		add_tree_descriptor(entry,false);
-		busmgr_main.tree_shown++;
+	}else{
+		const char*dir=busmgr_main.current_dir;
+		size_t dir_len=!strcmp(dir,"/")?0U:strlen(dir);
+		for(size_t i=0;i<model->count;i++){
+			busmgr_entry*entry=&model->entries[i];
+			const char*rest,*slash;
+			char folder[BUSMGR_NAME_MAX],path[BUSMGR_PATH_MAX];
+			size_t length;
+			if(!busmgr_entry_visible(model,entry))continue;
+			if(!strcmp(entry->path,dir)){
+				add_tree_descriptor(entry,false),busmgr_main.tree_shown++;
+				continue;
+			}
+			if(dir_len&&!strncmp(entry->path,dir,dir_len)&&entry->path[dir_len]=='/')
+				rest=entry->path+dir_len+1U;
+			else if(!dir_len&&entry->path[0]=='/')rest=entry->path+1;
+			else continue;
+			if(!*rest)continue;
+			slash=strchr(rest,'/');
+			length=slash?(size_t)(slash-rest):strlen(rest);
+			if(length>=sizeof(folder))length=sizeof(folder)-1U;
+			memcpy(folder,rest,length),folder[length]=0;
+			snprintf(path,sizeof(path),dir_len?"%s/%s":"/%s",dir,folder);
+			bool exists=false;
+			for(size_t row=0;row<busmgr_main.tree_row_count;row++)
+				if(busmgr_main.tree_rows[row].is_folder&&!strcmp(
+					busmgr_main.tree_rows[row].folder_path,path)){exists=true;break;}
+			if(!exists)add_folder_descriptor(folder,path,1),busmgr_main.tree_shown++;
+		}
 	}
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
 	if(busmgr_main.tree_recycler&&aux_m3_recycler_set_model(busmgr_main.tree_recycler,&(aux_m3_recycler_model){
@@ -830,12 +967,29 @@ static void busmgr_sync(void*unused){
 	}
 }
 
-static void tick(lv_timer_t*timer){
-	busmgr_model*model=busmgr_main.model;
+static void tick(lv_timer_t *timer)
+{
+	static uint32_t last_bg_refresh_ms;
+	busmgr_model *model = busmgr_main.model;
+	uint32_t now;
+
 	(void)timer;
-	if(!model)return;
-	if(model->refresh_due||model->tree_dirty||model->tree_selection_dirty||
-		model->details_dirty||model->log_dirty||model->call_dirty)busmgr_schedule();
+	if (!model)
+		return;
+	if (model->bg_refresh_due && !model->refresh_due) {
+		now = lv_tick_get();
+		if (!last_bg_refresh_ms)
+			last_bg_refresh_ms = now;
+		else if (now - last_bg_refresh_ms >= 10000U) {
+			last_bg_refresh_ms = now;
+			model->bg_refresh_due = false;
+			model->refresh_due = true;
+		}
+	}
+	if (model->refresh_due || model->tree_dirty ||
+	    model->tree_selection_dirty || model->details_dirty ||
+	    model->log_dirty || model->call_dirty)
+		busmgr_schedule();
 }
 
 static void filter_changed(lv_event_t*event){
@@ -850,10 +1004,15 @@ static void refresh_clicked(lv_event_t*event){
 	busmgr_schedule();
 }
 
-static void back_clicked(lv_event_t*event){
+static void back_clicked(lv_event_t *event)
+{
 	(void)event;
-	busmgr_main.details_open=false;
-	apply_mode();
+	if (busmgr_main.model && busmgr_main.model->mobile && busmgr_main.details_open) {
+		busmgr_main.details_open = false;
+		apply_mode();
+		return;
+	}
+	(void)busmgr_go_up();
 }
 
 static lv_obj_t*bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback){
@@ -906,6 +1065,16 @@ static lv_obj_t*build_tree_pane(lv_obj_t*parent){
 	lv_obj_set_style_pad_ver(busmgr_main.filter,aux_m3_dp(8),0);
 	lv_obj_add_event_cb(busmgr_main.filter,filter_changed,LV_EVENT_VALUE_CHANGED,NULL);
 	lv_obj_set_style_anim_duration(busmgr_main.filter,0,LV_PART_CURSOR);
+	busmgr_main.crumbs = lv_obj_create(pane);
+	lv_obj_remove_style_all(busmgr_main.crumbs);
+	lv_obj_set_size(busmgr_main.crumbs, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(busmgr_main.crumbs, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(busmgr_main.crumbs, LV_FLEX_ALIGN_START,
+			      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(busmgr_main.crumbs, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_ver(busmgr_main.crumbs, aux_m3_dp(2), 0);
+	lv_obj_set_scroll_dir(busmgr_main.crumbs, LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(busmgr_main.crumbs, LV_SCROLLBAR_MODE_OFF);
 	busmgr_main.tree=aux_m3_page(pane);
 	lv_obj_set_flex_flow(busmgr_main.tree,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(busmgr_main.tree,aux_m3_dp(2),0);
@@ -964,6 +1133,7 @@ static lv_obj_t*build_details_pane(lv_obj_t*parent){
 void busmgr_ui_init(busmgr_model*model){
 	memset(&busmgr_main,0,sizeof(busmgr_main));
 	busmgr_main.model=model;
+	snprintf(busmgr_main.current_dir, sizeof(busmgr_main.current_dir), "/");
 }
 
 void busmgr_ui_destroy(void){
@@ -989,6 +1159,7 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	busmgr_main.tree_recycler=NULL;
 	busmgr_main.tree_rows=NULL;
 	busmgr_main.tree_row_count=busmgr_main.tree_row_capacity=0;
+	busmgr_main.tree_structure_valid = false;
 	busmgr_main.screen=screen;
 	/* A rebuild cleans the screen, but dialogs live on the top layer. */
 	if(busmgr_main.call&&busmgr_main.call->dialog)aux_lv_dialog_close(busmgr_main.call->dialog);
@@ -1001,8 +1172,10 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	bar=aux_m3_app_bar(screen,LV_SYMBOL_LEFT,_("Bus Manager"));
 	busmgr_main.navigation=aux_m3_app_bar_navigation(bar);
+	(void)aux_lv_set_accessible_name(busmgr_main.navigation, _("Back"));
 	lv_obj_add_event_cb(busmgr_main.navigation,back_clicked,LV_EVENT_CLICKED,NULL);
-	(void)bar_action(bar,LV_SYMBOL_REFRESH,refresh_clicked);
+	(void)aux_lv_set_accessible_name(bar_action(bar, LV_SYMBOL_REFRESH, refresh_clicked),
+					 _("Refresh"));
 	body=lv_obj_create(screen);
 	lv_obj_set_width(body,LV_PCT(100));
 	lv_obj_set_flex_grow(body,1);
@@ -1014,7 +1187,10 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	busmgr_main.details_pane=build_details_pane(body);
 	(void)refresh_tree();
 	refresh_details();
-	busmgr_main.model->tree_dirty=busmgr_main.model->details_dirty=false;
+	if (busmgr_main.model->refresh_due)
+		busmgr_schedule();
+	else
+		busmgr_main.model->tree_dirty = busmgr_main.model->details_dirty = false;
 	apply_mode();
 	lv_obj_update_layout(screen);
 	trace("build path=%s mobile=%d screen=%d,%d tree=%d,%d",busmgr_main.model->path,
@@ -1030,7 +1206,11 @@ int busmgr_ui_event(const struct window_event*event,void*opaque){
 		if(busmgr_main.model->mobile&&busmgr_main.details_open){
 			busmgr_main.details_open=false;
 			apply_mode();
-		}else if(busmgr_main.filter)lv_textarea_set_text(busmgr_main.filter,"");
+		} else if (busmgr_main.filter && lv_textarea_get_text(busmgr_main.filter)[0]) {
+			lv_textarea_set_text(busmgr_main.filter, "");
+		} else {
+			(void)busmgr_go_up();
+		}
 	}
 	return AUX_LV_APP_EVENT_NONE;
 }
@@ -1042,5 +1222,11 @@ enum aux_lv_app_back_result busmgr_ui_back(void*opaque){
 		apply_mode();
 		return AUX_LV_APP_BACK_HANDLED;
 	}
+	if (busmgr_main.filter && lv_textarea_get_text(busmgr_main.filter)[0]) {
+		lv_textarea_set_text(busmgr_main.filter, "");
+		return AUX_LV_APP_BACK_HANDLED;
+	}
+	if (busmgr_go_up())
+		return AUX_LV_APP_BACK_HANDLED;
 	return AUX_LV_APP_BACK_UNHANDLED;
 }

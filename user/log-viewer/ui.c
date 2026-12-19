@@ -15,6 +15,26 @@
 
 #define LOG_VIEWER_TIME_WIDTH_DP 112
 #define LOG_VIEWER_FONT_PX 13U
+#define LOG_VIEWER_FONT_MIN_PX 8U
+#define LOG_VIEWER_FONT_MAX_PX 26U
+
+static uint32_t log_viewer_isqrt(uint64_t value)
+{
+	uint64_t res = 0, bit = 1ULL << 62;
+
+	while (bit > value)
+		bit >>= 2;
+	while (bit) {
+		if (value >= res + bit) {
+			value -= res + bit;
+			res = (res >> 1) + bit;
+		} else {
+			res >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)res;
+}
 
 static const char*const log_viewer_filter_names[LOG_VIEWER_FILTER_COUNT]={N_("All"),N_("Warnings"),N_("Errors")};
 
@@ -88,6 +108,18 @@ static aux_m3_recycler_model log_viewer_recycler_model(log_viewer_ui*ui){
 		.create=log_viewer_row_create,.bind=log_viewer_row_bind,
 		.unbind=log_viewer_row_unbind,.destroy=log_viewer_row_destroy,.opaque=ui,
 	};
+}
+
+static void log_viewer_apply_font(log_viewer_ui*ui,uint32_t px){
+	if(!ui||!ui->table)return;
+	if(px<LOG_VIEWER_FONT_MIN_PX)px=LOG_VIEWER_FONT_MIN_PX;
+	if(px>LOG_VIEWER_FONT_MAX_PX)px=LOG_VIEWER_FONT_MAX_PX;
+	if(ui->font_px==px)return;
+	ui->font_px=px;
+	lv_obj_set_style_text_font(ui->table,aux_lv_font_mono_px(px),0);
+	lv_obj_update_layout(ui->table);
+	if(ui->recycler)(void)aux_m3_recycler_invalidate(ui->recycler);
+	lv_obj_invalidate(ui->table);
 }
 
 static void log_viewer_pager_update(log_viewer_ui*ui){
@@ -303,6 +335,7 @@ void log_viewer_ui_init(log_viewer_ui*ui,const char*path){
 	memset(ui,0,sizeof(*ui));
 	ui->path=path?path:LOG_VIEWER_DEFAULT_PATH;
 	ui->page=1;
+	ui->font_px = LOG_VIEWER_FONT_PX;
 	log_viewer_settings_load(&ui->per_page);
 }
 
@@ -370,6 +403,7 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_radius(ui->table,0,0);
 	lv_obj_set_style_pad_bottom(ui->table,aux_m3_dp(6),0);
 	lv_obj_set_style_pad_all(ui->table,0,0);
+	lv_obj_set_style_text_font(ui->table,aux_lv_font_mono_px(ui->font_px?:LOG_VIEWER_FONT_PX),0);
 	{
 		aux_m3_recycler_model recycler_model;
 		recycler_model=log_viewer_recycler_model(ui);
@@ -404,12 +438,93 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	(void)log_viewer_ui_reload(ui);
 }
 
-/* Escape closes the window, as in the other tools. */
-int log_viewer_ui_event(const struct window_event*event,void*opaque){
-	log_viewer_ui*ui=opaque;
-	if(event&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
-		event->input.input_code==KEY_ESC&&event->input.input_value==1){
-		if(ui&&ui->control_dialog){
+static uint32_t log_viewer_pinch_dist(const log_viewer_ui *ui)
+{
+	int64_t dx = (int64_t)ui->pinch_x[1] - (int64_t)ui->pinch_x[0];
+	int64_t dy = (int64_t)ui->pinch_y[1] - (int64_t)ui->pinch_y[0];
+
+	return log_viewer_isqrt((uint64_t)(dx * dx + dy * dy));
+}
+
+/* Escape closes the window; two-finger pinch zooms the log font size. */
+int log_viewer_ui_event(const struct window_event *event, void *opaque)
+{
+	log_viewer_ui *ui = opaque;
+
+	if (!event)
+		return AUX_LV_APP_EVENT_NONE;
+	if (ui && event->type == WINDOW_EVENT_TOUCH_DOWN) {
+		int32_t id = (int32_t)event->input.slot;
+		int slot = -1;
+
+		for (int i = 0; i < (int)ui->pinch_count; i++)
+			if (ui->pinch_ids[i] == id)
+				slot = i;
+		if (slot < 0 && ui->pinch_count < 2U)
+			slot = (int)ui->pinch_count++;
+		if (slot >= 0) {
+			ui->pinch_ids[slot] = id;
+			ui->pinch_x[slot] = (int32_t)event->input.local_x;
+			ui->pinch_y[slot] = (int32_t)event->input.local_y;
+		}
+		if (ui->pinch_count == 2U) {
+			ui->pinch_start_dist = log_viewer_pinch_dist(ui);
+			ui->pinch_start_font = ui->font_px ?: LOG_VIEWER_FONT_PX;
+		}
+		return AUX_LV_APP_EVENT_NONE;
+	}
+	if (ui && event->type == WINDOW_EVENT_TOUCH_MOTION) {
+		int32_t id = (int32_t)event->input.slot;
+
+		for (int i = 0; i < (int)ui->pinch_count; i++) {
+			if (ui->pinch_ids[i] == id) {
+				ui->pinch_x[i] = (int32_t)event->input.local_x;
+				ui->pinch_y[i] = (int32_t)event->input.local_y;
+			}
+		}
+		if (ui->pinch_count == 2U && ui->pinch_start_dist >= 24U) {
+			uint32_t dist = log_viewer_pinch_dist(ui);
+
+			if (dist >= 16U) {
+				uint32_t target = (uint32_t)(
+					((uint64_t)ui->pinch_start_font * dist +
+					 ui->pinch_start_dist / 2U) / ui->pinch_start_dist
+				);
+
+				if (target != ui->font_px) {
+					log_viewer_apply_font(ui, target);
+					return AUX_LV_APP_EVENT_REDRAW;
+				}
+			}
+		}
+		return AUX_LV_APP_EVENT_NONE;
+	}
+	if (ui && (event->type == WINDOW_EVENT_TOUCH_UP ||
+		   event->type == WINDOW_EVENT_TOUCH_CANCEL)) {
+		if (event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+			ui->pinch_count = 0;
+			ui->pinch_start_dist = 0;
+		} else {
+			int32_t id = (int32_t)event->input.slot;
+
+			for (int i = 0; i < (int)ui->pinch_count; i++) {
+				if (ui->pinch_ids[i] == id) {
+					if (i == 0 && ui->pinch_count == 2U) {
+						ui->pinch_ids[0] = ui->pinch_ids[1];
+						ui->pinch_x[0] = ui->pinch_x[1];
+						ui->pinch_y[0] = ui->pinch_y[1];
+					}
+					ui->pinch_count--;
+					ui->pinch_start_dist = 0;
+					break;
+				}
+			}
+		}
+		return AUX_LV_APP_EVENT_NONE;
+	}
+	if (event->type == WINDOW_EVENT_KEYBOARD_KEY && event->input.input_type == EV_KEY &&
+	    event->input.input_code == KEY_ESC && event->input.input_value == 1) {
+		if (ui && ui->control_dialog) {
 			log_viewer_control_close(ui);
 			return AUX_LV_APP_EVENT_NONE;
 		}

@@ -40,6 +40,7 @@ typedef struct confmgr_ui_state{
 	gui_file_chooser_call*chooser;
 	int chooser_fd;
 	int chooser_dirfd;
+	char current_dir[CONF_PATH_MAX];
 	char selected[CONF_PATH_MAX];
 	char socket_path[UNIX_PATH_MAX];
 	char status[192];
@@ -304,51 +305,196 @@ static void refresh_clicked(lv_event_t*event){
 
 static void row_clicked(lv_event_t*event);
 
-static lv_obj_t*add_row(lv_obj_t*list,confmgr_node*node){
-	char value[160],supporting[256];
-	lv_obj_t*item,*trailing,*control;
-	(void)confmgr_node_text(node,value,sizeof(value));
-	if(node->kind==CONFMGR_DIRECTORY)
-		snprintf(supporting,sizeof(supporting),"%s  %s",
-			_(node->unavailable?"Unavailable":"Directory"),value);
-	else if(node->secret)snprintf(supporting,sizeof(supporting),"%s  %s",_("Secret"),_("Masked"));
-	else snprintf(supporting,sizeof(supporting),"%s  %s",_(confmgr_kind_name(node->kind)),value);
-	item=aux_m3_list_item(list,node_icon(node->kind),node->name,supporting);
-	lv_obj_set_style_pad_left(item,aux_m3_dp(16+20*(int32_t)node->depth),0);
-	lv_obj_set_user_data(item,node);
-	lv_obj_add_event_cb(item,row_clicked,LV_EVENT_CLICKED,NULL);
-	aux_m3_list_item_set_selected(item,!strcmp(confmgr.selected,node->path));
-	trailing=aux_m3_list_item_trailing(item);
-	if(node->kind==CONFMGR_DIRECTORY){
-		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,node->expanded?LV_SYMBOL_DOWN:LV_SYMBOL_RIGHT);
+static void confmgr_go_dir(const char *path)
+{
+	if (!path || !path[0])
+		path = "/";
+	copy_text(confmgr.current_dir, sizeof(confmgr.current_dir), path);
+	confmgr.selected[0] = 0;
+	schedule_render();
+}
+
+static void confmgr_go_up(void)
+{
+	char parent[CONF_PATH_MAX];
+
+	if (!confmgr.current_dir[0] || !strcmp(confmgr.current_dir, "/"))
+		return;
+	if (confmgr_parent_path(parent, sizeof(parent), confmgr.current_dir) < 0 || !parent[0])
+		copy_text(parent, sizeof(parent), "/");
+	confmgr_go_dir(parent);
+}
+
+static void confmgr_nav_up_clicked(lv_event_t *event)
+{
+	(void)event;
+	confmgr_go_up();
+}
+
+static void confmgr_crumb_free(lv_event_t *event)
+{
+	free(lv_event_get_user_data(event));
+}
+
+static void confmgr_crumb_clicked(lv_event_t *event)
+{
+	const char *path = lv_event_get_user_data(event);
+
+	if (path)
+		confmgr_go_dir(path);
+}
+
+static void draw_breadcrumbs(lv_obj_t *page)
+{
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	const char *dir = confmgr.current_dir[0] ? confmgr.current_dir : "/";
+	lv_obj_t *bar = lv_obj_create(page);
+	lv_obj_t *btn;
+	char prefix[CONF_PATH_MAX] = "";
+	const char *p;
+
+	lv_obj_remove_style_all(bar);
+	lv_obj_set_size(bar, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(bar, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_ver(bar, aux_m3_dp(4), 0);
+	lv_obj_set_scroll_dir(bar, LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(bar, LV_SCROLLBAR_MODE_OFF);
+
+	btn = aux_m3_button(bar, !strcmp(dir, "/") ? AUX_M3_BUTTON_TONAL : AUX_M3_BUTTON_TEXT,
+			    LV_SYMBOL_HOME, "/");
+	lv_obj_set_height(btn, aux_m3_dp(34));
+	{
+		char *target = strdup("/");
+
+		if (target) {
+			lv_obj_add_event_cb(btn, confmgr_crumb_clicked, LV_EVENT_CLICKED, target);
+			lv_obj_add_event_cb(btn, confmgr_crumb_free, LV_EVENT_DELETE, target);
+		}
+	}
+	p = dir;
+	while (*p == '/')
+		p++;
+	while (*p) {
+		const char *slash = strchr(p, '/');
+		size_t len = slash ? (size_t)(slash - p) : strlen(p);
+		char seg[128];
+		bool last = !slash || !slash[1];
+		lv_obj_t *sep;
+
+		if (len >= sizeof(seg))
+			len = sizeof(seg) - 1U;
+		memcpy(seg, p, len);
+		seg[len] = 0;
+		strlcat(prefix, "/", sizeof(prefix));
+		strlcat(prefix, seg, sizeof(prefix));
+
+		sep = aux_m3_text(bar, AUX_M3_TEXT_BODY_SMALL, LV_SYMBOL_RIGHT);
+		if (scheme)
+			lv_obj_set_style_text_color(sep, scheme->on_surface_variant, 0);
+
+		btn = aux_m3_button(bar, last ? AUX_M3_BUTTON_TONAL : AUX_M3_BUTTON_TEXT, NULL, seg);
+		lv_obj_set_height(btn, aux_m3_dp(34));
+		{
+			char *target = strdup(prefix);
+
+			if (target) {
+				lv_obj_add_event_cb(btn, confmgr_crumb_clicked, LV_EVENT_CLICKED, target);
+				lv_obj_add_event_cb(btn, confmgr_crumb_free, LV_EVENT_DELETE, target);
+			}
+		}
+		if (!slash)
+			break;
+		p = slash + 1;
+		while (*p == '/')
+			p++;
+	}
+}
+
+static lv_obj_t *add_row(lv_obj_t *list, confmgr_node *node, bool searching)
+{
+	char value[160], supporting[256];
+	lv_obj_t *item, *trailing, *control;
+
+	(void)confmgr_node_text(node, value, sizeof(value));
+	if (node->kind == CONFMGR_DIRECTORY)
+		snprintf(supporting, sizeof(supporting), "%s  %s",
+			 _(node->unavailable ? "Unavailable" : "Folder"), value);
+	else if (node->secret)
+		snprintf(supporting, sizeof(supporting), "%s  %s", _("Secret"), _("Masked"));
+	else if (searching && node->path)
+		snprintf(supporting, sizeof(supporting), "%s · %s", node->path, value);
+	else
+		snprintf(supporting, sizeof(supporting), "%s  %s",
+			 _(confmgr_kind_name(node->kind)), value);
+	item = aux_m3_list_item(list, node_icon(node->kind), node->name, supporting);
+	lv_obj_set_user_data(item, node);
+	lv_obj_add_event_cb(item, row_clicked, LV_EVENT_CLICKED, NULL);
+	aux_m3_list_item_set_selected(item, !strcmp(confmgr.selected, node->path));
+	trailing = aux_m3_list_item_trailing(item);
+	if (node->kind == CONFMGR_DIRECTORY) {
+		control = aux_m3_text(trailing, AUX_M3_TEXT_BODY, LV_SYMBOL_RIGHT);
 		aux_m3_text_set_variant(control);
-	}else if(node->kind==CONFMGR_BOOL&&confmgr_editing_enabled()&&confmgr_node_editable(node)){
-		bool checked=false;
-		(void)ipcbus_value_as_bool(node->value,&checked);
-		control=lv_switch_create(trailing);
-		lv_obj_remove_flag(control,LV_OBJ_FLAG_CLICKABLE);
-		if(checked)lv_obj_add_state(control,LV_STATE_CHECKED);
-	}else if(node->secret){
-		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,LV_SYMBOL_EYE_CLOSE);
+	} else if (node->kind == CONFMGR_BOOL && confmgr_editing_enabled() &&
+		   confmgr_node_editable(node)) {
+		bool checked = false;
+
+		(void)ipcbus_value_as_bool(node->value, &checked);
+		control = lv_switch_create(trailing);
+		lv_obj_remove_flag(control, LV_OBJ_FLAG_CLICKABLE);
+		if (checked)
+			lv_obj_add_state(control, LV_STATE_CHECKED);
+	} else if (node->secret) {
+		control = aux_m3_text(trailing, AUX_M3_TEXT_BODY, LV_SYMBOL_EYE_CLOSE);
 		aux_m3_text_set_variant(control);
-	}else if(confmgr_editing_enabled()&&confmgr_node_editable(node)){
-		control=aux_m3_text(trailing,AUX_M3_TEXT_BODY,LV_SYMBOL_RIGHT);
+	} else if (confmgr_editing_enabled() && confmgr_node_editable(node)) {
+		control = aux_m3_text(trailing, AUX_M3_TEXT_BODY, LV_SYMBOL_RIGHT);
 		aux_m3_text_set_variant(control);
 	}
-	if(node->unavailable)lv_obj_set_style_text_color(item,aux_m3_scheme_current()->error,0);
+	if (node->unavailable)
+		lv_obj_set_style_text_color(item, aux_m3_scheme_current()->error, 0);
 	return item;
 }
 
-static void draw_rows(lv_obj_t*page){
-	confmgr.list=aux_m3_list(page);
-	if(!confmgr.model.row_count){
-		lv_obj_t*text=aux_m3_text(confmgr.list,AUX_M3_TEXT_BODY,
-			confmgr.model.search[0]?_("No matching keys"):_("No configuration keys"));
-		aux_m3_text_set_variant(text);
-		lv_obj_set_style_pad_all(text,aux_m3_dp(24),0);
+static void draw_rows(lv_obj_t *page)
+{
+	confmgr.list = aux_m3_list(page);
+	if (confmgr.model.search[0]) {
+		if (!confmgr.model.row_count) {
+			lv_obj_t *text = aux_m3_text(confmgr.list, AUX_M3_TEXT_BODY,
+						     _("No matching keys"));
+
+			aux_m3_text_set_variant(text);
+			lv_obj_set_style_pad_all(text, aux_m3_dp(24), 0);
+			return;
+		}
+		for (size_t i = 0; i < confmgr.model.row_count; i++)
+			add_row(confmgr.list, confmgr.model.rows[i], true);
 		return;
 	}
-	for(size_t i=0;i<confmgr.model.row_count;i++)add_row(confmgr.list,confmgr.model.rows[i]);
+	confmgr_node *dir = confmgr_model_node(
+		&confmgr.model, confmgr.current_dir[0] ? confmgr.current_dir : "/"
+	);
+	if (!dir || dir->kind != CONFMGR_DIRECTORY) {
+		copy_text(confmgr.current_dir, sizeof(confmgr.current_dir), "/");
+		dir = confmgr.model.root;
+	}
+	if (!dir || !dir->count) {
+		lv_obj_t *text = aux_m3_text(confmgr.list, AUX_M3_TEXT_BODY,
+					     _("Empty folder"));
+
+		aux_m3_text_set_variant(text);
+		lv_obj_set_style_pad_all(text, aux_m3_dp(24), 0);
+		return;
+	}
+	/* Show folders first, then leaf keys, like File Manager. */
+	for (size_t i = 0; i < dir->count; i++)
+		if (dir->children[i]->kind == CONFMGR_DIRECTORY)
+			add_row(confmgr.list, dir->children[i], false);
+	for (size_t i = 0; i < dir->count; i++)
+		if (dir->children[i]->kind != CONFMGR_DIRECTORY)
+			add_row(confmgr.list, dir->children[i], false);
 }
 
 static void action_add(lv_event_t*event){
@@ -362,10 +508,19 @@ static void action_menu(lv_event_t*event){
 }
 
 static void page_begin(lv_obj_t*screen){
+	bool can_up = confmgr.current_dir[0] && strcmp(confmgr.current_dir, "/") != 0;
 	confmgr.screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	lv_obj_t*bar=aux_m3_app_bar(screen,NULL,_("Configuration"));
+	lv_obj_t *bar = aux_m3_app_bar(screen, can_up ? LV_SYMBOL_LEFT : NULL,
+				       _("Configuration"));
+	if (can_up) {
+		lv_obj_t *nav = aux_m3_app_bar_navigation(bar);
+
+		if (nav)
+			lv_obj_add_event_cb(nav, confmgr_nav_up_clicked,
+					    LV_EVENT_CLICKED, NULL);
+	}
 	lv_obj_t*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	lv_obj_add_event_cb(action,refresh_clicked,LV_EVENT_CLICKED,NULL);
 	if(confmgr_editing_enabled()){
@@ -434,6 +589,8 @@ static void page_begin(lv_obj_t*screen){
 	lv_obj_add_event_cb(confmgr.search, search_ready, LV_EVENT_READY, NULL);
 	lv_obj_add_event_cb(confmgr.search, focus_changed, LV_EVENT_FOCUSED, NULL);
 	lv_obj_add_event_cb(confmgr.search, focus_changed, LV_EVENT_DEFOCUSED, NULL);
+	if (!confmgr.model.search[0])
+		draw_breadcrumbs(page);
 	draw_rows(page);
 }
 
@@ -567,10 +724,10 @@ static void row_clicked(lv_event_t*event){
 			set_status(_("This key is unavailable"),0);
 			test_notify("row unavailable");schedule_render();return;
 		}
-		if(confmgr_model_expand(&confmgr.model,node->path,!node->expanded)<0)
-			set_status(_("Expand failed"),errno);
-		else test_notify_path("row expand",node->path);
-		schedule_render();
+		if (confmgr.model.search[0])
+			(void)confmgr_model_search(&confmgr.model, "");
+		confmgr_go_dir(node->path);
+		test_notify_path("row expand", node->path);
 	}else if(node->kind==CONFMGR_SECRET){
 		set_status(_("Secrets are read-only"),0);
 		test_notify("row secret readonly");
@@ -1146,7 +1303,12 @@ int confmgr_event(const struct window_event*event,void*opaque){
 				lv_textarea_set_text(confmgr.search,"");
 				(void)confmgr_model_search(&confmgr.model,"");
 				schedule_render();
-			}else return AUX_LV_APP_EVENT_QUIT;
+			} else if (confmgr.current_dir[0] &&
+				   strcmp(confmgr.current_dir, "/") != 0) {
+				confmgr_go_up();
+			} else {
+				return AUX_LV_APP_EVENT_QUIT;
+			}
 		}else if(event->input.input_code==KEY_F5)refresh_clicked(NULL);
 		else if(event->input.input_code==KEY_F12)test_state();
 		break;
@@ -1163,11 +1325,16 @@ enum aux_lv_app_back_result confmgr_back_step(void*opaque){
 		schedule_render();
 		return AUX_LV_APP_BACK_HANDLED;
 	}
+	if (confmgr.current_dir[0] && strcmp(confmgr.current_dir, "/") != 0) {
+		confmgr_go_up();
+		return AUX_LV_APP_BACK_HANDLED;
+	}
 	return AUX_LV_APP_BACK_UNHANDLED;
 }
 
 int confmgr_ui_init(unsigned output){
 	memset(&confmgr,0,sizeof(confmgr));
+	copy_text(confmgr.current_dir, sizeof(confmgr.current_dir), "/");
 	test_logging=getenv("CONFMGR_TEST_LOG")!=NULL;
 	test_revision=0;
 	test_frame=0;

@@ -746,15 +746,63 @@ static bool terminal_point_in(lv_obj_t*obj,int64_t x,int64_t y){
 	return x>=area.x1&&x<=area.x2&&y>=area.y1&&y<=area.y2;
 }
 
+static uint32_t terminal_pinch_distance(const terminal_app *app)
+{
+	int64_t dx = app->touch[0].x - app->touch[1].x;
+	int64_t dy = app->touch[0].y - app->touch[1].y;
+	uint64_t sq = (uint64_t)(dx * dx + dy * dy);
+	uint64_t r = 0, bit = 1ULL << 62;
+
+	while (bit > sq)
+		bit >>= 2;
+	while (bit) {
+		if (sq >= r + bit) {
+			sq -= r + bit;
+			r = (r >> 1) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)r;
+}
+
+static void terminal_ui_set_font_px(terminal_ui *ui, uint32_t px)
+{
+	if (px < 8U)
+		px = 8U;
+	if (px > 28U)
+		px = 28U;
+	if (px == ui->font_px && ui->font)
+		return;
+	ui->font_px = px;
+	ui->font = aux_lv_font_mono_px(px);
+	ui->app.cell_width = (uint32_t)lv_font_get_glyph_width(ui->font, 'M', 0) ?: 1U;
+	ui->app.cell_height = (uint32_t)lv_font_get_line_height(ui->font) ?: 1U;
+	ui->drawn_valid = false;
+	ui->peek_valid = false;
+	terminal_ui_regrid(ui);
+	ui->app.dirty = true;
+	lv_obj_invalidate(ui->view);
+}
+
 /* The search bar is LVGL's to answer; everything else on the grid is the terminal's. */
 static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 	const struct window_event_input*input=&event->input;
-	bool inside=!ui->serial_dialog&&terminal_point_in(ui->view,input->local_x,input->local_y)&&
-		!terminal_point_in(ui->search,input->local_x,input->local_y);
+	bool overlay = ui->screen && aux_m3_overlay_open(lv_obj_get_display(ui->screen));
+	bool inside = !overlay && !ui->serial_dialog &&
+		terminal_point_in(ui->view, input->local_x, input->local_y) &&
+		!terminal_point_in(ui->search, input->local_x, input->local_y);
 	bool touch=event->type>=WINDOW_EVENT_TOUCH_DOWN&&event->type<=WINDOW_EVENT_TOUCH_CANCEL;
 	int result;
 	bool press=event->type==WINDOW_EVENT_TOUCH_DOWN||
 		(event->type==WINDOW_EVENT_POINTER_BUTTON&&input->input_value);
+	if (overlay) {
+		ui->pointer_captured = false;
+		ui->pinch_active = false;
+		ui->tap_candidate = false;
+		return;
+	}
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_ENTER:return;
 	/* A press on the grid keeps the pointer until it lifts, wherever it goes meanwhile. */
@@ -762,6 +810,12 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		if(press){
 			if(!inside)return;
 			ui->pointer_captured=true;
+			if (event->type == WINDOW_EVENT_TOUCH_DOWN && !ui->app.touch[0].down &&
+			    !ui->app.touch[1].down) {
+				ui->tap_x = input->local_x;
+				ui->tap_y = input->local_y;
+				ui->tap_candidate = true;
+			}
 		}else{
 			if(!ui->pointer_captured)return;
 			if(!touch)ui->pointer_captured=false;
@@ -769,20 +823,66 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		break;
 	case WINDOW_EVENT_POINTER_MOTION:case WINDOW_EVENT_TOUCH_MOTION:
 		if(!inside&&!ui->pointer_captured)return;
+		if (event->type == WINDOW_EVENT_TOUCH_MOTION && ui->tap_candidate) {
+			int64_t dx = input->local_x - ui->tap_x;
+			int64_t dy = input->local_y - ui->tap_y;
+			int64_t limit = (int64_t)aux_m3_dp(14);
+
+			if (dx * dx + dy * dy > limit * limit)
+				ui->tap_candidate = false;
+		}
 		break;
 	case WINDOW_EVENT_POINTER_AXIS:
 		if(!inside)return;
 		break;
 	default:
 		ui->pointer_captured=false;
+		ui->pinch_active = false;
+		ui->tap_candidate = false;
 		break;
 	}
 	result=touch?terminal_app_touch_event(&ui->app,event):terminal_app_pointer_event(&ui->app,event);
-	if(touch)ui->pointer_captured=ui->app.touch[0].down||ui->app.touch[1].down;
+	if (touch) {
+		bool two = ui->app.touch[0].down && ui->app.touch[1].down;
+
+		if (two) {
+			uint32_t dist = terminal_pinch_distance(&ui->app);
+
+			ui->tap_candidate = false;
+			if (!ui->pinch_active) {
+				if (dist >= 20U) {
+					ui->pinch_active = true;
+					ui->pinch_start_dist = dist;
+					ui->pinch_start_px = ui->font_px ?: TERMINAL_FONT_PX;
+					ui->app.velocity = 0;
+				}
+			} else if (ui->pinch_start_dist > 0U && dist > 0U) {
+				uint32_t target_px = (uint32_t)(((uint64_t)ui->pinch_start_px *
+								 dist + ui->pinch_start_dist / 2U) /
+								ui->pinch_start_dist);
+				terminal_ui_set_font_px(ui, target_px);
+			}
+		} else {
+			if (ui->pinch_active && !ui->app.touch[0].down && !ui->app.touch[1].down)
+				ui->pinch_active = false;
+			if (event->type == WINDOW_EVENT_TOUCH_UP && ui->tap_candidate &&
+			    !ui->pinch_active && !ui->app.touch[0].down && !ui->app.touch[1].down &&
+			    ui->wm_socket[0]) {
+				(void)gui_wm_client_ime_show(ui->wm_socket,
+							     aux_lv_window_id(ui->window));
+				ui->ime_visible = true;
+			}
+			if (!ui->app.touch[0].down && !ui->app.touch[1].down)
+				ui->tap_candidate = false;
+		}
+		ui->pointer_captured = ui->app.touch[0].down || ui->app.touch[1].down;
+	}
 	if(result<0)terminal_ui_fail(ui);
 }
 
 static void terminal_ui_back(terminal_ui*ui){
+	if (aux_m3_handle_back(aux_lv_window_display(ui->window)))
+		return;
 	if(ui->app.search_active){
 		terminal_app_search_close(&ui->app);
 		return;
@@ -983,7 +1083,8 @@ static void terminal_ui_sync(terminal_ui *ui)
 	new_pos_px = (int64_t)new_top * (int64_t)app->cell_height - app->scroll_pixels;
 	dy = ui->drawn_pos_px - new_pos_px;
 	cursor_now = !app->view_offset && !app->search_active && app->screen.cursor_visible;
-	bool can_blit_base = ui->drawn_valid && ui->presented &&
+	bool overlay_open = ui->screen && aux_m3_overlay_open(lv_obj_get_display(ui->screen));
+	bool can_blit_base = ui->drawn_valid && ui->presented && !overlay_open &&
 		!app->search_active && !app->selection_valid && !app->selection_handles &&
 		!ui->serial_dialog && !ui->handle_count && !app->screen.alternate_active &&
 		app->screen.columns == ui->drawn_cols && app->screen.rows == ui->drawn_rows &&
@@ -1129,7 +1230,8 @@ static void terminal_ui_sync(terminal_ui *ui)
 		ui->drawn_cursor_visible = cursor_now;
 		ui->drawn_cursor_row = app->screen.cursor_row;
 		ui->drawn_had_history = app->history_count != 0;
-		ui->drawn_valid = ui->view_valid && !app->search_active && !ui->serial_dialog;
+		ui->drawn_valid = ui->view_valid && !app->search_active &&
+			!ui->serial_dialog && !overlay_open;
 		if (ui->drawn_valid && !app->screen.alternate_active)
 			terminal_ui_snapshot_cells(ui);
 	}
@@ -1290,7 +1392,8 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	uint64_t width,height;
 	if(!ui||!caps||!ui->app.initialized){errno=EINVAL;return -1;}
 	if(aux_lv_init()<0||aux_lv_fonts_init()<0)return -1;
-	ui->font=aux_lv_font_mono_px(TERMINAL_FONT_PX);
+	ui->font_px = TERMINAL_FONT_PX;
+	ui->font = aux_lv_font_mono_px(ui->font_px);
 	ui->app.cell_width=(uint32_t)lv_font_get_glyph_width(ui->font,'M',0)?:1U;
 	ui->app.cell_height=(uint32_t)lv_font_get_line_height(ui->font)?:1U;
 	ui->pad=(int32_t)shell_prefs_px(TERMINAL_PAD);
@@ -1527,7 +1630,9 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 						   app->screen.cursor_visible;
 			ui->drawn_cursor_row = app->screen.cursor_row;
 			ui->drawn_had_history = app->history_count != 0;
-			ui->drawn_valid = ui->view_valid && !app->search_active && !ui->serial_dialog;
+			ui->drawn_valid = ui->view_valid && !app->search_active &&
+				!ui->serial_dialog &&
+				!aux_m3_overlay_open(lv_obj_get_display(ui->screen));
 			if (ui->drawn_valid)
 				terminal_ui_snapshot_cells(ui);
 		}

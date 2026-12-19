@@ -20,10 +20,13 @@
 #define SYSMON_COLUMN_COUNT 5U
 #define SYSMON_TICK_MS 200U
 #define SYSMON_CARD_COUNT 4U
-/* The chart, bar or detail under each card's value; hidden while the table is scrolled. */
-#define SYSMON_CARD_EXTRA_HEIGHT 40
+/* The chart, bar or detail under each card's value; kept compact and hidden while scrolled. */
+#define SYSMON_CARD_EXTRA_HEIGHT 18
 /* How far the table scrolls before the cards fold away. */
-#define SYSMON_COLLAPSE_SCROLL 24
+#define SYSMON_COLLAPSE_SCROLL 20
+#define SYSMON_TABLE_FONT_DEFAULT_PX 13U
+#define SYSMON_TABLE_FONT_MIN_PX 9U
+#define SYSMON_TABLE_FONT_MAX_PX 22U
 
 typedef enum sysmon_column{
 	SYSMON_COLUMN_NAME,
@@ -70,6 +73,13 @@ typedef struct sysmon_ctx{
 	bool chart_flush_pending;
 	bool follow_selection;
 	bool shift;
+	uint32_t table_font_px;
+	int32_t pinch_ids[2];
+	int32_t pinch_x[2];
+	int32_t pinch_y[2];
+	uint8_t pinch_count;
+	uint32_t pinch_start_dist;
+	uint32_t pinch_start_font;
 }sysmon_ctx;
 
 static sysmon_ctx sysmon_main;
@@ -263,29 +273,33 @@ static lv_obj_t*sysmon_table(lv_obj_t*parent,bool header){
  * an extra strip of fixed height. They share the row's width equally, so the
  * cards line up and a changing value never reflows the window.
  */
-static lv_obj_t*sysmon_card(lv_obj_t*parent,const char*title,lv_obj_t**value){
-	lv_obj_t*card=aux_m3_card(parent,AUX_M3_CARD_FILLED),*extra;
-	lv_obj_set_width(card,aux_m3_dp(180));
-	lv_obj_set_flex_grow(card,1);
-	lv_obj_set_height(card,LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_row(card,aux_m3_dp(4),0);
-	aux_m3_text_set_variant(aux_m3_text(card,AUX_M3_TEXT_LABEL,title));
-	*value=aux_m3_text(card,AUX_M3_TEXT_HEADLINE,"--");
-	lv_obj_set_width(*value,LV_PCT(100));
-	lv_obj_set_height(*value,lv_font_get_line_height(lv_obj_get_style_text_font(*value,0)));
-	lv_label_set_long_mode(*value,LV_LABEL_LONG_DOT);
-	extra=lv_obj_create(card);
-	lv_obj_set_size(extra,LV_PCT(100),aux_m3_dp(SYSMON_CARD_EXTRA_HEIGHT));
-	lv_obj_set_style_bg_opa(extra,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(extra,0,0);
-	lv_obj_set_style_pad_all(extra,0,0);
-	lv_obj_set_style_pad_row(extra,aux_m3_dp(6),0);
-	lv_obj_set_flex_flow(extra,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(extra,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
-	lv_obj_remove_flag(extra,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_remove_flag(extra,LV_OBJ_FLAG_CLICKABLE);
-	if(sysmon_main.card_count<SYSMON_CARD_COUNT)
-		sysmon_main.card_extras[sysmon_main.card_count++]=extra;
+static lv_obj_t *sysmon_card(lv_obj_t *parent, const char *title, lv_obj_t **value)
+{
+	lv_obj_t *card = aux_m3_card(parent, AUX_M3_CARD_FILLED), *extra;
+
+	lv_obj_set_width(card, 0);
+	lv_obj_set_flex_grow(card, 1);
+	lv_obj_set_height(card, LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(card, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_ver(card, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_row(card, aux_m3_dp(2), 0);
+	aux_m3_text_set_variant(aux_m3_text(card, AUX_M3_TEXT_LABEL, title));
+	*value = aux_m3_text(card, AUX_M3_TEXT_TITLE, "--");
+	lv_obj_set_width(*value, LV_PCT(100));
+	lv_obj_set_height(*value, lv_font_get_line_height(lv_obj_get_style_text_font(*value, 0)));
+	lv_label_set_long_mode(*value, LV_LABEL_LONG_DOT);
+	extra = lv_obj_create(card);
+	lv_obj_set_size(extra, LV_PCT(100), aux_m3_dp(SYSMON_CARD_EXTRA_HEIGHT));
+	lv_obj_set_style_bg_opa(extra, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(extra, 0, 0);
+	lv_obj_set_style_pad_all(extra, 0, 0);
+	lv_obj_set_style_pad_row(extra, aux_m3_dp(2), 0);
+	lv_obj_set_flex_flow(extra, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(extra, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	lv_obj_remove_flag(extra, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(extra, LV_OBJ_FLAG_CLICKABLE);
+	if (sysmon_main.card_count < SYSMON_CARD_COUNT)
+		sysmon_main.card_extras[sysmon_main.card_count++] = extra;
 	return extra;
 }
 
@@ -637,9 +651,10 @@ static lv_obj_t*sysmon_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t cal
 
 static lv_obj_t*sysmon_card_row(lv_obj_t*parent){
 	lv_obj_t*row=lv_obj_create(parent);
+	lv_obj_remove_style_all(row);
 	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_column(row,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_column(row, aux_m3_dp(8), 0);
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
 	return row;
@@ -653,11 +668,12 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	sysmon_main.card_count=0;
 	sysmon_main.cards_collapsed=false;
 	container=lv_obj_create(parent);
+	lv_obj_remove_style_all(container);
 	lv_obj_set_size(container,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(container,narrow?LV_FLEX_FLOW_COLUMN:LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_gap(container,aux_m3_dp(10),0);
-	lv_obj_set_style_pad_hor(container,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_top(container,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_gap(container, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_hor(container, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_top(container, aux_m3_dp(4), 0);
 	lv_obj_remove_flag(container,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(container,LV_OBJ_FLAG_CLICKABLE);
 	row1=narrow?sysmon_card_row(container):container;
@@ -681,13 +697,12 @@ static void sysmon_build_cards(lv_obj_t*parent){
 
 	extra=sysmon_card(row1,_("Memory"),&sysmon_main.memory_value);
 	sysmon_main.memory_bar=lv_bar_create(extra);
-	lv_obj_set_size(sysmon_main.memory_bar,LV_PCT(100),aux_m3_dp(8));
+	lv_obj_set_size(sysmon_main.memory_bar, LV_PCT(100), aux_m3_dp(4));
 	lv_bar_set_range(sysmon_main.memory_bar,0,100);
 	sysmon_main.memory_detail=sysmon_detail(extra);
 
 	extra=sysmon_card(row2,_("Load"),&sysmon_main.load_value);
-	/* Three averages take a smaller face; the line keeps the headline's height. */
-	aux_m3_text_set_role(sysmon_main.load_value,AUX_M3_TEXT_TITLE);
+	aux_m3_text_set_role(sysmon_main.load_value, AUX_M3_TEXT_BODY);
 	sysmon_main.uptime=sysmon_detail(extra);
 
 	extra=sysmon_card(row2,_("Processes"),&sysmon_main.process_value);
@@ -728,7 +743,9 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	if(!sysmon_ticker)sysmon_ticker=lv_timer_create(sysmon_tick,SYSMON_TICK_MS,NULL);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(screen,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(screen, aux_m3_dp(4), 0);
+	if (!sysmon_main.table_font_px)
+		sysmon_main.table_font_px = SYSMON_TABLE_FONT_DEFAULT_PX;
 
 	bar=aux_m3_app_bar(screen,NULL,_("System Monitor"));
 	sysmon_main.pause=sysmon_bar_action(bar,LV_SYMBOL_PAUSE,sysmon_pause_clicked);
@@ -785,11 +802,15 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	sysmon_main.header=sysmon_table(screen,true);
 	lv_table_set_row_count(sysmon_main.header,1);
 	lv_obj_set_style_border_side(sysmon_main.header,LV_BORDER_SIDE_BOTTOM,LV_PART_ITEMS);
-	lv_obj_set_style_pad_hor(sysmon_main.header,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_hor(sysmon_main.header, aux_m3_dp(12), 0);
+	lv_obj_set_style_text_font(sysmon_main.header,
+				   aux_lv_font_px(sysmon_main.table_font_px), LV_PART_ITEMS);
 	lv_obj_remove_flag(sysmon_main.header,LV_OBJ_FLAG_SCROLLABLE);
 	sysmon_main.table=sysmon_table(screen,false);
 	lv_obj_set_flex_grow(sysmon_main.table,1);
-	lv_obj_set_style_pad_hor(sysmon_main.table,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_hor(sysmon_main.table, aux_m3_dp(12), 0);
+	lv_obj_set_style_text_font(sysmon_main.table,
+				   aux_lv_font_px(sysmon_main.table_font_px), LV_PART_ITEMS);
 	lv_obj_set_style_border_width(sysmon_main.table,0,LV_PART_ITEMS);
 	lv_obj_add_event_cb(sysmon_main.table,sysmon_table_scrolled,LV_EVENT_SCROLL,NULL);
 
@@ -854,10 +875,130 @@ static void sysmon_key(uint16_t code){
 	}
 }
 
+static uint32_t sysmon_isqrt(uint64_t value)
+{
+	uint64_t res = 0, bit = 1ULL << 62;
+
+	while (bit > value)
+		bit >>= 2;
+	while (bit) {
+		if (value >= res + bit) {
+			value -= res + bit;
+			res = (res >> 1) + bit;
+		} else {
+			res >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)res;
+}
+
+static uint32_t sysmon_pinch_dist(void)
+{
+	int64_t dx = (int64_t)sysmon_main.pinch_x[1] - (int64_t)sysmon_main.pinch_x[0];
+	int64_t dy = (int64_t)sysmon_main.pinch_y[1] - (int64_t)sysmon_main.pinch_y[0];
+
+	return sysmon_isqrt((uint64_t)(dx * dx + dy * dy));
+}
+
+static void sysmon_apply_table_font(uint32_t px)
+{
+	const lv_font_t *font;
+
+	if (px < SYSMON_TABLE_FONT_MIN_PX)
+		px = SYSMON_TABLE_FONT_MIN_PX;
+	if (px > SYSMON_TABLE_FONT_MAX_PX)
+		px = SYSMON_TABLE_FONT_MAX_PX;
+	if (sysmon_main.table_font_px == px)
+		return;
+	sysmon_main.table_font_px = px;
+	font = aux_lv_font_px(px);
+	if (sysmon_main.header) {
+		lv_obj_set_style_text_font(sysmon_main.header, font, LV_PART_ITEMS);
+		sysmon_columns(sysmon_main.header);
+	}
+	if (sysmon_main.table) {
+		lv_obj_set_style_text_font(sysmon_main.table, font, LV_PART_ITEMS);
+		sysmon_columns(sysmon_main.table);
+		lv_obj_update_layout(sysmon_main.table);
+		lv_obj_invalidate(sysmon_main.table);
+	}
+}
+
 int sysmon_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	switch(event->type){
+	case WINDOW_EVENT_TOUCH_DOWN: {
+		int32_t id = (int32_t)event->input.slot;
+		int slot = -1;
+
+		for (int i = 0; i < (int)sysmon_main.pinch_count; i++)
+			if (sysmon_main.pinch_ids[i] == id)
+				slot = i;
+		if (slot < 0 && sysmon_main.pinch_count < 2U)
+			slot = (int)sysmon_main.pinch_count++;
+		if (slot >= 0) {
+			sysmon_main.pinch_ids[slot] = id;
+			sysmon_main.pinch_x[slot] = (int32_t)event->input.local_x;
+			sysmon_main.pinch_y[slot] = (int32_t)event->input.local_y;
+		}
+		if (sysmon_main.pinch_count == 2U) {
+			sysmon_main.pinch_start_dist = sysmon_pinch_dist();
+			sysmon_main.pinch_start_font =
+				sysmon_main.table_font_px ?: SYSMON_TABLE_FONT_DEFAULT_PX;
+		}
+		break;
+	}
+	case WINDOW_EVENT_TOUCH_MOTION: {
+		int32_t id = (int32_t)event->input.slot;
+
+		for (int i = 0; i < (int)sysmon_main.pinch_count; i++) {
+			if (sysmon_main.pinch_ids[i] == id) {
+				sysmon_main.pinch_x[i] = (int32_t)event->input.local_x;
+				sysmon_main.pinch_y[i] = (int32_t)event->input.local_y;
+			}
+		}
+		if (sysmon_main.pinch_count == 2U && sysmon_main.pinch_start_dist >= 24U) {
+			uint32_t dist = sysmon_pinch_dist();
+
+			if (dist >= 16U) {
+				uint32_t target = (uint32_t)(
+					((uint64_t)sysmon_main.pinch_start_font * dist +
+					 sysmon_main.pinch_start_dist / 2U) /
+					sysmon_main.pinch_start_dist
+				);
+
+				if (target != sysmon_main.table_font_px) {
+					sysmon_apply_table_font(target);
+					return AUX_LV_APP_EVENT_REDRAW;
+				}
+			}
+		}
+		break;
+	}
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		if (event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+			sysmon_main.pinch_count = 0;
+			sysmon_main.pinch_start_dist = 0;
+		} else {
+			int32_t id = (int32_t)event->input.slot;
+
+			for (int i = 0; i < (int)sysmon_main.pinch_count; i++) {
+				if (sysmon_main.pinch_ids[i] == id) {
+					if (i == 0 && sysmon_main.pinch_count == 2U) {
+						sysmon_main.pinch_ids[0] = sysmon_main.pinch_ids[1];
+						sysmon_main.pinch_x[0] = sysmon_main.pinch_x[1];
+						sysmon_main.pinch_y[0] = sysmon_main.pinch_y[1];
+					}
+					sysmon_main.pinch_count--;
+					sysmon_main.pinch_start_dist = 0;
+					break;
+				}
+			}
+		}
+		break;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 	case WINDOW_EVENT_KEYBOARD_RESET:
 		sysmon_main.shift=false;
