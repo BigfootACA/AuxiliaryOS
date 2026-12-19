@@ -94,7 +94,13 @@ static struct test_initdata_value test_reserver;
 		test_reserver.value)?&test_reserver:NULL};n.data;n.data=NULL)
 static inline void mm_inventory_write_begin(void){}
 static inline void mm_inventory_write_end(void){}
-typedef struct device_mem{uintn_t base,real,length;struct device_mem*next;}device_mem;
+/*
+ * The host probe bypasses driver.h and page.h because they pull in
+ * kernel-only driver, sysfs, of and page allocator dependencies. Keep the
+ * layouts and prototypes used by included mm sources in sync with those
+ * headers instead.
+ */
+typedef struct device_mem{struct device_mem*next;uint64_t base,real,length;uint32_t flags;void*mapping;}device_mem;
 typedef struct driver{struct{bool write_combine;}features;}driver;
 typedef struct device{driver*driver;char id[40];device_mem*res;spinlock lock;
 	struct{fdt*fdt;int node;}of;
@@ -108,4 +114,5 @@ extern void*fdt_phy_address,*fdt_virt_address,*image_phy_start;
 #define fdt_address fdt_virt_address
 extern uint8_t kernel_start[],kernel_end[],setupheap_start[],setupheap_end[];
 extern void mm_early_reset(void);
+extern uintn_t mm_early_try_reserve_phys(const char*name,size_t size,size_t align);
 #endif

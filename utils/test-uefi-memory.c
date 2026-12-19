@@ -11,6 +11,10 @@
 #ifndef UEFI_FDT_SOURCE
 #define UEFI_FDT_SOURCE "../kernel/uefi/runtime/fdt.c"
 #endif
+/* Exercise the real unusable-memory bitmap and CRC implementation. */
+#include "../libc/crypt/crc32.c"
+#include "../kernel/mm/unusable.c"
+#undef TAG
 #include PHY_MEMORY_SOURCE
 #undef TAG
 #include UEFI_MEMORY_SOURCE
@@ -104,11 +108,6 @@ int kexec_reserve_physical(uint64_t base,size_t size){
 	return 0;
 }
 void mm_print_phy_map(void){}
-uint32_t crc32(const void*p,size_t n){
-	const uint8_t*b=p;uint32_t value=~0U;
-	while(n--){value^=*b++;for(unsigned i=0;i<8;i++)value=(value>>1)^((0U-(value&1))&0xedb88320U);}
-	return ~value;
-}
 static void setup(bool stopped,unsigned count){
 	assert(count <= TEST_MAP_COUNT);
 	mm_phy_map_reset();memzero(&efi_rt,sizeof(efi_rt));memzero(descriptors,sizeof(descriptors));
@@ -674,14 +673,14 @@ static void assert_unallocatable(uint64_t base,uint64_t size,unsigned expected){
 	assert(count==expected);
 }
 
-static void assert_invalid_range(uint64_t base, uint64_t size)
+static void assert_invalid_range(uint64_t base, uint64_t size, int expected)
 {
 	if(!setjmp(failure)){
 		panic_armed=true;
 		int ret = mm_add_phy_mem_simple("invalid", MEM_AVAILABLE, base, size,
 			MEM_FLAG_RW);
 		panic_armed=false;
-		assert(ret == EINVAL);
+		assert(ret == expected);
 	}else assert(strstr(panic_message,"physical memory reservation failed"));
 }
 static void fdt_reservation_failures(void){
@@ -729,9 +728,9 @@ static void fdt_reservation_failures(void){
 		assert(item.type == MEM_RESERVED);
 		assert(item.base == reserved);
 		assert(item.size == PAGE_SIZE);
-		assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE);
-		assert_invalid_range(0x2000000, UINT64_MAX);
-		assert_invalid_range(top, 2 * PAGE_SIZE);
+		assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE, EINVAL);
+		assert_invalid_range(0x2000000, UINT64_MAX, ERANGE);
+		assert_invalid_range(top, 2 * PAGE_SIZE, EINVAL);
 		/* A failed independent insertion must not discard the earlier legal one. */
 		test_reserver.value=NULL;
 		assert_unallocatable(0x1002000,PAGE_SIZE,4097);
@@ -821,6 +820,7 @@ static void fdt_reserved_reg(unsigned scenario,unsigned order){
 static void kernel_reservation_failures(void){
 	for(unsigned target=0;target<2;target++)for(unsigned stopped=0;stopped<2;stopped++){
 		setup(stopped,1);descriptors[0].type=efi_conventional_memory;descriptors[0].pages=4096;
+		descriptors[0].physical_start.uintn=0x2000000;
 		efi_runtime_fill_fdt();
 		image_phy_start=(void*)0x1004000;fdt_phy_address=tree;
 		refused_name=target?"fdt":"kernel";test_reserver.value=(void*)reject_fdt_reservation;
