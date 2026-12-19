@@ -46,6 +46,7 @@ typedef struct bootmgrd_ops{
 	int(*read_items)(int bus,ipcbus_writer*writer);
 	const char*efi;
 	const char*devices;
+	const char*block;
 }bootmgrd_ops;
 
 extern const bootmgrd_ops bootmgrd_default_ops;
@@ -88,10 +89,10 @@ typedef struct bootmgrd{
 	const char*path;
 	int bus;
 	int entries;
-	int state;
 	int runtimes;
 	int devices_watch;
 	int config_watch;
+	int config_method_watch;
 	/* The kernel's EFI change channel, and whether runtimes came since. */
 	int runtimes_watch;
 	bool runtimes_dirty;
@@ -115,6 +116,7 @@ extern void bootmgrd_close(bootmgrd*state);
 extern int bootmgrd_step(bootmgrd*state,int timeout_ms);
 /* Scans now and publishes what changed. */
 extern int bootmgrd_scan(bootmgrd*state);
+extern int bootmgrd_set_policy(bootmgrd*state,const bootmenu_view_policy*policy);
 extern int bootmgrd_run(bootmgrd*state,volatile sig_atomic_t*stopping);
 /* Starts an entry from a child; 0, or -errno. */
 extern int bootmgrd_start(bootmgrd*state,const bootmenu_entry*entry);

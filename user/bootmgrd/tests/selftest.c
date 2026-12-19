@@ -5,18 +5,25 @@
 #include<bcdedit.h>
 #include<efi/efi_types.h>
 #include<efi/boot-variable.h>
+#include<efi/protocols/device_path.h>
 #include"../../../libs/hivex/include/hivex.h"
+#include<conf.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
+#include<pthread.h>
+#include<stdatomic.h>
 #include<unistd.h>
 
 #define TEST_PATH "/test/bootmgr"
 #define TEST_DEVICES "/test/bootmgr-devices"
 #define TEST_EFI "/test/bootmgr-efi"
+#define TEST_BLOCK "/test/bootmgr-block"
+#define TEST_CONF_CHANGED_PATH CONF_NAMESPACE_PATH_PREFIX "73797374656d"
 
 static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
@@ -37,25 +44,29 @@ static unsigned item_reads;
 static unsigned set_failure;
 static bool fake_bad_option;
 static bool fake_many_options;
+static bool fake_same_loader;
+static bool fake_wrong_partition;
+static int fake_mbr_disk=-1;
+static int fake_unpartitioned_disk=-1;
+static int fake_option0_disk;
 static bool fake_variable_read_failure;
 static bool fake_rollback_failure;
 static char set_names[32][16];
 static unsigned set_names_count;
+static unsigned scan_calls;
+static bool fake_conf_ready;
+static int fake_conf_changed=-1;
+static int fake_conf_bus=-1;
+static atomic_bool fake_conf_stop;
+static pthread_t fake_conf_thread;
+static bool fake_conf_thread_started;
+static char fake_conf_order[BOOTMENU_TEXT_MAX*4U];
+static char fake_conf_hidden[BOOTMENU_TEXT_MAX*4U];
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
 static int runtimes=-1;
 static int efi_changed=-1;
-
-static bool read_state(bool*booting){
-	ipcbus_result result={0};
-	bool ok=false;
-	if(ipcbus_read_property(client,TEST_PATH,"State",&result)<0)return false;
-	ok=ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP&&
-		ipcbus_view_bool(ipcbus_view_get(result.value,"booting"),booting);
-	ipcbus_result_release(client,&result);
-	return ok;
-}
 
 static void check(bool condition,const char*message){
 	if(condition){printf("PASS: %s\n",message);return;}
@@ -63,16 +74,116 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+typedef struct cdecl_attr(packed) fake_disk_path{
+	efi_device_path_protocol header;
+	efi_guid guid;
+	uint64_t id;
+	uint64_t dev;
+}fake_disk_path;
+
+static size_t fake_load_option(uint8_t*buffer,const char*path,unsigned disk){
+	static const efi_guid disk_guid={0x8aa3cf85,0x81b8,0x4c8f,
+		{0xa4,0x56,0x5a,0x1d,0xc8,0x59,0x47,0xa8}};
+	size_t chars=strlen(path),node_length=4U+(chars+1U)*2U;
+	bool mbr=(int)disk==fake_mbr_disk;
+	bool has_partition=(int)disk!=fake_unpartitioned_disk;
+	size_t path_length=sizeof(fake_disk_path)+(has_partition?sizeof(harddrive_device_path):0U)+
+		node_length+4U;
+	size_t offset=10U;
+	fake_disk_path vendor={
+		.header={HARDWARE_DEVICE_PATH,HW_VENDOR_DP,sizeof(vendor)},.guid=disk_guid,
+		.id=100U+disk,.dev=(uint64_t)makedev(250U,disk),
+	};
+	harddrive_device_path partition={
+		.header={MEDIA_DEVICE_PATH,MEDIA_HARDDRIVE_DP,sizeof(partition)},
+		.part_number=disk+1U,.part_start=2048U+disk,.part_size=4096U+disk,
+		.mbr_type=mbr?1:2,.signature_type=mbr?1:2,
+	};
+	if(mbr){
+		uint32_t signature=0x12345678U+disk;
+		for(size_t index=0;index<sizeof(signature);index++)
+			partition.signature[index]=(uint8_t)(signature>>(index*8U));
+	}else partition.signature[0]=(uint8_t)(disk+1U);
+	memset(buffer,0,10U+path_length);
+	buffer[0]=1,buffer[4]=(uint8_t)path_length,buffer[5]=(uint8_t)(path_length>>8);
+	buffer[6]='X';
+	memcpy(buffer+offset,&vendor,sizeof(vendor));offset+=sizeof(vendor);
+	if(has_partition)memcpy(buffer+offset,&partition,sizeof(partition)),offset+=sizeof(partition);
+	buffer[offset]=4,buffer[offset+1U]=4;
+	buffer[offset+2U]=(uint8_t)node_length,buffer[offset+3U]=(uint8_t)(node_length>>8);
+	for(size_t index=0;index<=chars;index++){
+		buffer[offset+4U+index*2U]=(uint8_t)path[index];
+		buffer[offset+5U+index*2U]=(uint8_t)(path[index]>>8);
+	}
+	offset+=node_length;
+	buffer[offset]=0x7f,buffer[offset+1U]=0xff,buffer[offset+2U]=4;
+	return 10U+path_length;
+}
+
+static int fake_block(unsigned disk,bool parent){
+	char path[64];
+	ipcbus_writer writer;
+	int result;
+	snprintf(path,sizeof(path),TEST_BLOCK "/vd%c%s",'a'+(char)disk,parent?"":"1");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"parent");
+	if(parent)ipcbus_write_null(&writer);
+	else{
+		char parent_path[64];
+		snprintf(parent_path,sizeof(parent_path),TEST_BLOCK "/vd%c",'a'+(char)disk);
+		ipcbus_write_string(&writer,parent_path);
+	}
+	ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,parent?100LL+disk:200LL+disk);
+	ipcbus_write_key(&writer,"major");ipcbus_write_int(&writer,250);
+	ipcbus_write_key(&writer,"minor");ipcbus_write_int(&writer,(int64_t)disk+!parent);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_create_property_writer(client,path,"Info",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(result<0)return result;
+	if(parent&&(int)disk!=fake_unpartitioned_disk)return 0;
+	if(!parent&&(int)disk==fake_unpartitioned_disk)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"partition_number");ipcbus_write_int(&writer,parent?0:(int64_t)disk+1);
+	ipcbus_write_key(&writer,"start_lba");ipcbus_write_int(&writer,parent?0:2048LL+disk);
+	ipcbus_write_key(&writer,"size_lba");ipcbus_write_int(&writer,parent?0:4096LL+disk);
+	ipcbus_write_key(&writer,"gpt");ipcbus_write_bool(&writer,(int)disk!=fake_mbr_disk);
+	ipcbus_write_key(&writer,"mbr_disk_signature");
+	ipcbus_write_int(&writer,(int64_t)(0x12345678U+disk));
+	ipcbus_write_key(&writer,"partition_guid");
+	{
+		uint8_t guid[16]={0};
+		guid[0]=(uint8_t)(disk+1U);
+		ipcbus_write_blob(&writer,guid,sizeof(guid));
+	}
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_create_property_writer(client,path,"Identity",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 static int fake_scan(bootmenu_list*list){
+	scan_calls++;
 	for(unsigned index=0;index<disks;index++){
 		bootmenu_entry*entry=bootmenu_list_add(list);
+		char device[16];
+		char suffix[4];
 		if(!entry)return -1;
+		snprintf(device,sizeof(device),"vd%c",'a'+(char)index);
+		strlcpy(suffix,(int)index==fake_unpartitioned_disk?"":"1",sizeof(suffix));
 		snprintf(entry->id,sizeof(entry->id),"disk%u",index);
 		snprintf(entry->title,sizeof(entry->title),"Disk %u",index);
 		snprintf(entry->detail,sizeof(entry->detail),"vd%c1 /EFI/BOOT/BOOTAA64.EFI",'a'+(char)index);
 		strlcpy(entry->backend,"uefi",sizeof(entry->backend));
 		strlcpy(entry->icon,"distributor-logo-debian",sizeof(entry->icon));
-		snprintf(entry->path,sizeof(entry->path),"/fake/disk%u",index);
+		if((int)index==fake_option0_disk)
+			snprintf(entry->path,sizeof(entry->path),
+				"fat://[block:kernel:%s%s]/EFI/BOOT/loader.efi",device,suffix);
+		else if(index==1)snprintf(entry->path,sizeof(entry->path),
+			"fat://[block:kernel:vdb1]/EFI/%s/loader.efi",fake_same_loader?"BOOT":"TOOLS");
+		else snprintf(entry->path,sizeof(entry->path),
+			"fat://[block:kernel:%s%s]/EFI/BOOT/unmatched.efi",device,suffix);
 		entry->action=BOOTMENU_ACTION_EFI;
 	}
 	return 0;
@@ -92,10 +203,8 @@ static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*statu
 
 static int fake_variables(int bus,ipcbus_writer*writer){
 	static const uint8_t guid[16]={0};
-	static const uint8_t valid_option[]={
-		0x01,0x00,0x00,0x00,0x04,0x00,
-		'X',0,0,0,0x7f,0xff,0x04,0x00,
-	};
+	uint8_t valid_option[64],boot_option0[256],boot_option1[256],boot_option2[256];
+	size_t boot_option0_len,boot_option1_len,boot_option2_len;
 	static const uint8_t boot_name[]={
 		'B',0,'o',0,'o',0,'t',0,'0',0,'0',0,'0',0,'0',0,0,0,
 	};
@@ -111,10 +220,33 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	static const uint8_t boot_order[]={1,0,0,0};
 	static const uint8_t driver_order[]={1,0};
 	(void)bus;
+	boot_option0_len=fake_load_option(boot_option0,"\\EFI\\BOOT\\loader.efi",
+		fake_wrong_partition?1U:(unsigned)fake_option0_disk);
+	boot_option1_len=fake_load_option(boot_option1,
+		fake_same_loader?"\\EFI\\BOOT\\loader.efi":"\\EFI\\TOOLS\\loader.efi",1);
+	boot_option2_len=fake_load_option(boot_option2,"\\EFI\\BOOT\\unmatched.efi",2);
+	/* Load-option attributes are separate from EFI variable attributes. */
+	boot_option0[0]=boot_option1[0]=EFI_LOAD_OPTION_ACTIVE;
+	memset(valid_option,0,sizeof(valid_option));
+	valid_option[0]=1;valid_option[4]=4;valid_option[6]='X';
+	valid_option[10]=0x7f;valid_option[11]=0xff;valid_option[12]=4;
 	if(fake_variable_read_failure)return -EIO;
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Variables");
 	ipcbus_write_array_begin(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"BootNext");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	{
+		static const uint8_t next[]={0,0};
+		ipcbus_write_blob(writer,next,sizeof(next));
+	}
+	ipcbus_write_map_end(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
 	ipcbus_write_blob(writer,boot_name,sizeof(boot_name));
@@ -123,7 +255,27 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_key(writer,"Attributes");
 	ipcbus_write_int(writer,7);
 	ipcbus_write_key(writer,"Data");
-	ipcbus_write_blob(writer,valid_option,sizeof(valid_option));
+	ipcbus_write_blob(writer,boot_option0,boot_option0_len);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"Boot0001");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,boot_option1,boot_option1_len);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"Boot000a");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,boot_option2,boot_option2_len);
 	ipcbus_write_map_end(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
@@ -266,6 +418,59 @@ static int fake_read_items(int bus,ipcbus_writer*writer){
 	return writer->error?-writer->error:0;
 }
 
+static int32_t fake_conf_get(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	ipcbus_value*value=ipcbus_value_map();
+	int result;
+	(void)bus,(void)message,(void)userdata;
+	if(!value)return -ENOMEM;
+	if(ipcbus_value_set(value,"order",ipcbus_value_string(fake_conf_order))||
+	   ipcbus_value_set(value,"hidden",ipcbus_value_string(fake_conf_hidden))||
+	   ipcbus_value_set(value,"next_id",ipcbus_value_string(""))){
+		ipcbus_value_free(value);
+		return -ENOMEM;
+	}
+	result=ipcbus_reply(call,0,value);
+	ipcbus_value_free(value);
+	return result<0?-errno:0;
+}
+
+static int32_t fake_conf_watch(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call,(void)message,(void)userdata;
+	return ipcbus_reply(call,0,NULL)<0?-errno:0;
+}
+
+static int fake_conf_start(void){
+	if(fake_conf_ready)return 0;
+	if((fake_conf_bus=ipcbus_create())<0||
+	   ipcbus_create_method(fake_conf_bus,CONF_BUS_PATH,"Get",fake_conf_get,NULL)<0||
+	   ipcbus_create_method(fake_conf_bus,CONF_BUS_PATH,"WatchNamespace",fake_conf_watch,NULL)<0||
+	   (fake_conf_changed=ipcbus_create_channel(
+		fake_conf_bus,TEST_CONF_CHANGED_PATH,"Changed"
+	))<0)return -1;
+	fake_conf_ready=true;
+	return 0;
+}
+
+static void*fake_conf_pump(void*userdata){
+	(void)userdata;
+	while(!atomic_load_explicit(&fake_conf_stop,memory_order_relaxed))
+		if(ipcbus_poll(fake_conf_bus,20)<0&&errno!=EINTR)break;
+	return NULL;
+}
+
+static int fake_conf_publish(const char*path){
+	ipcbus_value*event=ipcbus_value_map();
+	int result;
+	if(!event)return -1;
+	if(ipcbus_value_set(event,"path",ipcbus_value_string(path))){
+		ipcbus_value_free(event);
+		return -1;
+	}
+	result=ipcbus_send_channel(fake_conf_changed,event);
+	ipcbus_value_free(event);
+	return result;
+}
+
 static const bootmgrd_ops fake_ops={
 	.scan=fake_scan,
 	.boot=fake_boot,
@@ -275,6 +480,7 @@ static const bootmgrd_ops fake_ops={
 	.read_items=fake_read_items,
 	.efi=TEST_EFI,
 	.devices=TEST_DEVICES,
+	.block=TEST_BLOCK,
 };
 
 static int set_devices(int64_t generation){
@@ -351,6 +557,27 @@ static int read_entries(bootmenu_list*list,uint64_t*generation){
 static uint64_t wait_generation(uint64_t wanted){
 	test_wait_while(server.generation<wanted)if(bootmgrd_step(&server,-1)<0)break;
 	return server.generation;
+}
+
+static void test_config_watch(void){
+	bootmenu_list list={0};
+	uint64_t generation=0;
+	unsigned scans=scan_calls;
+	strlcpy(fake_conf_order,"disk2,disk0",sizeof(fake_conf_order));
+	strlcpy(fake_conf_hidden,"disk1",sizeof(fake_conf_hidden));
+	check(server.config_watch>=0&&fake_conf_publish("/boot/menu/hidden")==0,
+		"bootmgrd subscribes to system configuration changes");
+	check(bootmgrd_step(&server,100)==0&&scan_calls>scans,
+		"a /boot/menu event wakes bootmgrd and rescans entries");
+	check(read_entries(&list,&generation)==0&&
+		!strcmp(list.order,"disk2,disk0")&&!strcmp(list.hidden,"disk1"),
+		"runtime order and hidden policy reach published Entries");
+	bootmenu_list_clear(&list);
+	fake_conf_order[0]=fake_conf_hidden[0]=0;
+	scans=scan_calls;
+	(void)fake_conf_publish("/boot/menu/order");
+	(void)bootmgrd_step(&server,100);
+	check(scan_calls>scans,"clearing menu policy also wakes bootmgrd");
 }
 
 typedef struct call_reply{
@@ -636,8 +863,19 @@ static void rejected(const efi_write*write,int status,const char*what){
 static void test_entries(void){
 	bootmenu_list list={0};
 	uint64_t generation=0;
+	call_reply next_reply;
 	disks=1;
+	for(unsigned disk=0;disk<3;disk++){
+		check(fake_block(disk,true)>=0&&fake_block(disk,false)>=0,
+			"the test publishes a disk and partition identity");
+	}
 	check(set_devices(1)==0,"the test counts its own devices");
+	check(fake_conf_start()==0,"the test provides confd's Get and WatchNamespace methods");
+	if(!fake_conf_thread_started){
+		atomic_store_explicit(&fake_conf_stop,false,memory_order_relaxed);
+		if(!pthread_create(&fake_conf_thread,NULL,fake_conf_pump,NULL))fake_conf_thread_started=true;
+	}
+	check(fake_conf_thread_started,"the fake configuration service is ready for synchronous watches");
 	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,"the daemon serves once its first scan is done");
 	{
 		ipcbus_result result={0};
@@ -654,16 +892,79 @@ static void test_entries(void){
 		list.entries[0].action==BOOTMENU_ACTION_EFI&&!list.entries[0].path[0],
 		"an entry carries what a menu shows of it, and not its image's path"
 	);
-	disks=2;
+	check(list.count==1&&list.entries[0].boot_number_valid&&list.entries[0].boot_number==0,
+		"the daemon maps the firmware boot number");
+	check(bootmgrd_set_policy(&server,&(bootmenu_view_policy){
+		.order="disk1,disk0",.hidden="disk2",.next_id="disk1"
+	})==0&&read_entries(&list,&generation)==0&&
+		!strcmp(list.order,"disk1,disk0")&&!strcmp(list.hidden,"disk2")&&
+		!strcmp(list.next_id,"disk1"),
+		"bootmgrd publishes one source policy with its entries");
+	check(list.count==1&&list.entries[0].boot_number_valid&&
+		list.entries[0].boot_number==0,
+		"policy refresh preserves the firmware boot number");
+	disks=3;
 	check(set_devices(2)==0&&wait_generation(2)==2,"a device coming makes it scan again");
-	check(read_entries(&list,&generation)==0&&generation==2&&list.count==2,"what the new scan found is published");
+	check(read_entries(&list,&generation)==0&&generation==2&&list.count==3,
+		"what the new scan found is published");
+	check(list.count==3&&list.entries[0].boot_number_valid&&list.entries[0].boot_number==0&&
+		list.entries[1].boot_number_valid&&list.entries[1].boot_number==1&&
+		!list.entries[2].boot_number_valid,
+		"complete paths map their firmware number and leave unmatched entries unnumbered");
+	fake_wrong_partition=true;
+	set_calls=0,set_variable[0]=0;
+	next_reply=call("SetNextBoot","disk0");
+	check(next_reply.done&&next_reply.status==-ENOENT&&!set_calls&&!set_variable[0],
+		"SetNextBoot rejects a stale mapping after Boot0000 changes partition");
+	fake_wrong_partition=false;
+	(void)call("Rescan",NULL);
+	check(!list.entries[2].boot_number_valid,
+		"lowercase Boot hex does not alias an uppercase firmware variable");
+	disks=2;
+	fake_same_loader=true;
+	(void)call("Rescan",NULL);
+	check(read_entries(&list,&generation)==0&&list.count==2&&
+		list.entries[0].boot_number_valid&&list.entries[0].boot_number==0&&
+		list.entries[1].boot_number_valid&&list.entries[1].boot_number==1,
+		"same loader paths on two partitions retain distinct firmware numbers");
+	fake_same_loader=false;
+	disks=1;
+	fake_wrong_partition=true;
+	(void)call("Rescan",NULL);
+	check(read_entries(&list,&generation)==0&&list.count==1&&!list.entries[0].boot_number_valid,
+		"the same loader path on another partition is not mapped");
+	fake_wrong_partition=false;
+	(void)call("Rescan",NULL);
+	disks=3;
+	(void)call("Rescan",NULL);
 	check(set_devices(3)==0&&!bootmgrd_step(&server,20)&&!bootmgrd_step(&server,20)&&server.generation==2&&
 		!server.rescan,"a scan that finds the same entries publishes nothing new");
 	disks=0;
 	check(call("Rescan",NULL).status==0&&server.generation==3&&read_entries(&list,&generation)==0&&!list.count,
 		"Rescan scans when asked");
-	disks=2;
+	disks=3;
 	(void)call("Rescan",NULL);
+	check(bootmgrd_set_policy(&server,&(bootmenu_view_policy){.next_id="disk0"})==0&&
+		call("SetNextBoot","disk0").status==0&&!strcmp(set_variable,"BootNext")&&
+		set_data_len==2&&!set_data[0]&&!set_data[1]&&!server.list.next_id[0],
+		"SetNextBoot writes the mapped number through bootmgrd and consumes its matching next ID");
+	fake_mbr_disk=3,fake_option0_disk=3,disks=4;
+	check(fake_block(3,true)>=0&&fake_block(3,false)>=0,
+		"the test publishes MBR partition identity");
+	(void)call("Rescan",NULL);
+	check(read_entries(&list,&generation)==0&&list.count==4&&
+		list.entries[3].boot_number_valid&&list.entries[3].boot_number==0,
+		"a complete MBR device path maps to its firmware number");
+	fake_mbr_disk=-1,fake_unpartitioned_disk=4,fake_option0_disk=4,disks=5;
+	check(fake_block(4,true)>=0&&fake_block(4,false)>=0,
+		"the test publishes an unpartitioned FAT disk identity");
+	(void)call("Rescan",NULL);
+	check(read_entries(&list,&generation)==0&&list.count==5&&
+		list.entries[4].boot_number_valid&&list.entries[4].boot_number==0,
+		"an unpartitioned FAT device path maps without an HD node");
+	fake_unpartitioned_disk=-1,fake_option0_disk=0,disks=3;
+	(void)call("Rescan",NULL);
+	test_config_watch();
 	bootmenu_list_clear(&list);
 }
 
@@ -787,11 +1088,6 @@ static void test_shutdown(void){
 		"ResetSystem shutdown stops the EFI domain without restarting it");
 }
 
-static void test_state_property(void){
-	bool booting=true;
-	check(read_state(&booting)&&!booting,"State exposes an idle service");
-}
-
 static void test_malformed_runtime(void){
 	ipcbus_writer raw,filtered;
 	ipcbus_writer_init(&raw,NULL,0);
@@ -912,8 +1208,8 @@ static void test_efi_api(void){
 	};
 	call_reply reply=call("EfiVariables",NULL);
 	uid_t saved;
-	check(reply.done&&reply.status==0&&reply.variable_count==2&&reply.order_variable&&
-		!strcmp(reply.variable,"Boot0000")&&
+	check(reply.done&&reply.status==0&&reply.variable_count==4&&reply.order_variable&&
+		!strcmp(reply.variable,"BootNext")&&
 		!reply.variable_data&&!reply.vendor_variable,
 		"the menu sees boot variables, without vendor data or payloads");
 	set_variable[0]=0;
@@ -1129,6 +1425,17 @@ static void test_efi_api(void){
 		reply=set_efi(&order);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"DriverOrder rejects a missing firmware option");
+		order.name="BootNext";
+		order.data=existing;
+		set_calls=0;
+		reply=set_efi_batch(&option,&order);
+		check(reply.done&&reply.status==0&&set_calls==2,
+			"EfiSetVariables accepts a mapped BootNext alongside a load option");
+		order.data=missing;
+		set_calls=0;
+		reply=set_efi_batch(&option,&order);
+		check(reply.done&&reply.status==-ENOENT&&!set_calls,
+			"EfiSetVariables rejects an unmapped BootNext before writing");
 		order.name="BootOrder";
 		order.data=missing;
 		set_names_count=0;
@@ -1210,9 +1517,24 @@ static void test_efi_api(void){
 	write.data_len=1;
 	write.name="BootNext";
 	rejected(&write,-EINVAL,"a one-shot boot choice needs its two-byte payload");
+	static const uint8_t valid_next[2]={0,0};
+	write.data=valid_next;
+	write.data_len=2;
+	set_variable[0]=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"BootNext"),
+		"BootNext accepts the mapped firmware boot number");
+	static const uint8_t unknown_next[2]={0x34,0x12};
+	write.data=unknown_next;
+	write.data_len=2;
+	rejected(&write,-ENOENT,
+		"BootNext rejects a boot number absent from the mapping");
 	write.data_string=true;
 	rejected(&write,-EINVAL,"a one-shot boot choice rejects text payloads");
 	write.data_string=false;
+	write.data="value";
+	write.data_len=5;
+	write.name="Boot0001";
 	write.data="value";
 	write.data_len=5;
 	write.name="Boot0001";
@@ -1288,8 +1610,18 @@ static void test_efi_api(void){
 	check(restore_root(),"the test restores its own user");
 	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
 	reply=call("EfiVariables",NULL);
-	check(reply.done&&reply.status==0&&reply.variable_count==2&&!reply.variable_data,
+	check(reply.done&&reply.status==0&&reply.variable_count==3&&!reply.variable_data,
 		"reads the boot namespace without the variable payloads");
+	{
+		static const uint8_t next[2]={0,0};
+		write.data=next;
+		write.data_len=2;
+		write.name="BootNext";
+		set_variable[0]=0;
+		reply=set_efi(&write);
+		check(reply.done&&reply.status==-EACCES&&!set_variable[0],
+			"only root may write the one-shot boot choice");
+	}
 	write.name="Boot0001";
 	set_variable[0]=0;
 	set_calls=0;
@@ -1487,6 +1819,23 @@ static void test_missing_watch(void){
 	efi_changed=ipcbus_create_channel(client,TEST_EFI,"Changed");
 	(void)bootmgrd_step(&server,0);
 	check(server.runtimes_watch>=0,"bootmgrd retries the Changed subscription");
+	ipcbus_close(server.runtimes_watch);
+	server.runtimes_watch=-1;
+	server.runtimes_dirty=false;
+	(void)ipcbus_poll(server.bus,0);
+	{
+		pid_t child=fork();
+		int status;
+		pid_t done;
+		if(child==0)_exit(bootmgrd_step(&server,-1)<0);
+		check(child>0,"fork the daemon idle waiter");
+		if(child<0)return;
+		usleep(1200000);
+		done=waitpid(child,&status,WNOHANG);
+		check(done==0,"bootmgrd without a runtime watch stays asleep while idle");
+		if(done==0)kill(child,SIGKILL);
+		while(waitpid(child,&status,0)<0&&errno==EINTR);
+	}
 }
 
 static const char*dma_roots[2];
@@ -1855,7 +2204,6 @@ int main(void){
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));
 	test_entries();
 	test_boot();
-	test_state_property();
 	test_efi_api();
 	test_payloads();
 	test_boot_group();
@@ -1867,6 +2215,11 @@ int main(void){
 	test_reset();
 	test_shutdown();
 	bootmgrd_close(&server);
+	if(fake_conf_thread_started){
+		atomic_store_explicit(&fake_conf_stop,true,memory_order_relaxed);
+		pthread_join(fake_conf_thread,NULL);
+	}
+	if(fake_conf_bus>=0)ipcbus_destroy(fake_conf_bus);
 	(void)ipcbus_destroy(client);
 	if(failures){
 		printf("bootmgrd selftest: %u failure(s)\n",failures);

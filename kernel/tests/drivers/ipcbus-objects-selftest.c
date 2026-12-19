@@ -1621,6 +1621,11 @@ static void block_object_tests(void){
 		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
 		"diskseq"),&diskseq)&&diskseq>0,
 		"block Identity is exposed as a framework property");
+	int64_t mbr_signature=-1;
+	check(!ipcbus_kproperty_get(path,"Identity",value,sizeof(value),&len,NULL)&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
+		"mbr_disk_signature"),&mbr_signature)&&mbr_signature==0,
+		"block Identity reports the MBR disk signature alongside partition geometry");
 	check(!ipcbus_kproperty_get(path,"Media",value,sizeof(value),&len,NULL)&&
 		ipcbus_view_bool(ipcbus_view_get(ipcbus_view_root(value,len,NULL),
 		"supported"),&media_supported)&&media_supported,

@@ -21,6 +21,18 @@ typedef struct bootmenu_bls_scan{
 	char directory[AUX_EFI_PATH_MAX];
 }bootmenu_bls_scan;
 
+int bootmenu_bls_entry_id(char*out,size_t size,const char*device,const char*kind,
+	const char*name,size_t suffix){
+	size_t length;
+	if(!out||!size||!device||!kind||!name||(length=strlen(name))<suffix){errno=EINVAL;return -1;}
+	length-=suffix;
+	if(snprintf(out,size,"%s:%s:%.*s",device,kind,(int)length,name)>=(int)size){
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	return 0;
+}
+
 static void bootmenu_copy_range(char*out,size_t size,const char*text,size_t length){
 	if(!size)return;
 	if(length>=size)length=size-1U;
@@ -249,11 +261,11 @@ static int bootmenu_bls_type1_entry(
 	if(conf->architecture[0]&&strcasecmp(conf->architecture,BOOTMENU_EFI_ARCH))return 0;
 	image=conf->efi_path[0]?conf->efi_path:conf->linux_path;
 	if(!image[0])return 0;
-	if(!(entry=bootmenu_list_add(scan->list)))return -1;
+	if(!(entry=bootmenu_list_add(scan->list)))return errno==E2BIG?0:-1;
 	strlcpy(entry->backend,bootmenu_backend_bls.name,sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_EFI;
-	strlcpy(entry->id,name,sizeof(entry->id));
-	entry->id[strlen(entry->id)-5U]=0;
+	if(bootmenu_bls_entry_id(entry->id,sizeof(entry->id),scan->volume->device,"bls",name,5U)<0)
+		goto drop;
 	bootmenu_strip_boot_counter(entry->id,&entry->bad);
 	strlcpy(entry->title,conf->title[0]?conf->title:entry->id,sizeof(entry->title));
 	strlcpy(entry->version,conf->version,sizeof(entry->version));
@@ -313,11 +325,13 @@ static int bootmenu_bls_type2(const char*name,void*opaque){
 	if(!r)r=bootmenu_os_release_parse(text,done,&release);
 	free(text);
 	if(r<0)return 0;
-	if(!(entry=bootmenu_list_add(scan->list)))return -1;
+	if(!(entry=bootmenu_list_add(scan->list)))return errno==E2BIG?0:-1;
 	strlcpy(entry->backend,bootmenu_backend_bls.name,sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_EFI;
-	strlcpy(entry->id,name,sizeof(entry->id));
-	entry->id[strlen(entry->id)-4U]=0;
+	if(bootmenu_bls_entry_id(entry->id,sizeof(entry->id),scan->volume->device,"uki",name,4U)<0){
+		scan->list->count--;
+		return 0;
+	}
 	bootmenu_strip_boot_counter(entry->id,&entry->bad);
 	strlcpy(
 		entry->title,release.pretty_name[0]?release.pretty_name:

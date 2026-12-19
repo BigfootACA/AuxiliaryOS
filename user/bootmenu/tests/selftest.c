@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../bootmenu-private.h"
+#include"../bootmenu-ui.h"
 #include"../boot-item.h"
 #include"../boot-item-form.h"
+#include<gui/lvgl-window.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<string.h>
@@ -63,12 +65,23 @@ static void test_boot_counter(void){
 	check(!strcmp(name,"a+1x"),"a counter must end the name");
 }
 
+static void test_bls_ids_include_volume(void){
+	char first[BOOTMENU_ID_MAX],second[BOOTMENU_ID_MAX],third[BOOTMENU_ID_MAX];
+	check(bootmenu_bls_entry_id(first,sizeof(first),"vda1","bls","auxiliaryos.conf",5)==0&&
+		bootmenu_bls_entry_id(second,sizeof(second),"vdb1","bls","auxiliaryos.conf",5)==0&&
+		bootmenu_bls_entry_id(third,sizeof(third),"vda1","uki","auxiliaryos.efi",4)==0&&
+		strcmp(first,second)&&strcmp(first,third)&&strcmp(first,BOOTMENU_ID_AUXILIARYOS)&&
+		!strcmp(first,"vda1:bls:auxiliaryos"),
+		"BLS IDs include volume and entry kind without colliding with built-in IDs");
+}
+
 static void test_view_policy(void){
 	bootmenu_list list={0};
-	bootmenu_entry*entry;
-	bootmenu_view_policy policy={.order="disk2,disk0",.hidden="disk1",.next_id="disk2"};
+	bootmenu_entry *entry;
+	bootmenu_view_policy policy={.order="disk2,disk2,disk0",.hidden="disk1",.next_id="disk2"};
 	uint8_t payload[2];
 	size_t length=sizeof(payload);
+	size_t selected_next=0;
 	const char*ids[]={"disk0","disk1","disk2"};
 	for(size_t at=0;at<3;at++){
 		entry=bootmenu_list_add(&list);
@@ -79,21 +92,244 @@ static void test_view_policy(void){
 		"the item order and hidden policy are applied");
 	check(bootmenu_view_default_index(&list,"disk0",&policy)==0,
 		"the one-shot item takes precedence over the default");
-	check(bootmenu_view_key(LV_KEY_RIGHT,0,2,&length)&&length==1,"arrow navigation wraps");
-	check(bootmenu_view_is_error_key(LV_KEY_ESC),"escape selects fallback");
-	check(bootmenu_view_countdown_key(LV_KEY_ENTER)&&bootmenu_view_countdown_key(LV_KEY_LEFT)&&
-		!bootmenu_view_countdown_key('x'),"navigation and action keys abort the countdown");
+	list.entries[0].boot_number=0x1234;
+	list.entries[0].boot_number_valid=true;
+	list.entries[1].boot_number=7;
+	list.entries[1].boot_number_valid=true;
+	check(bootmenu_view_key(LV_KEY_RIGHT,0,2,&selected_next)&&selected_next==1,
+		"arrow navigation wraps");
+	check(!bootmenu_view_is_error_key(LV_KEY_ESC)&&bootmenu_view_is_error_key(LV_KEY_BACKSPACE),
+		"escape cancels selection while backspace requests fallback");
+	check(bootmenu_view_countdown_key(LV_KEY_ENTER)&&bootmenu_view_countdown_key(LV_KEY_ESC)&&
+		bootmenu_view_countdown_key(LV_KEY_LEFT)&&!bootmenu_view_countdown_key('x'),
+		"navigation, cancel and action keys abort the countdown");
 	check(bootmenu_view_one_shot_payload(&list.entries[0],payload,&length)==0&&
-		payload[0]==0x02&&payload[1]==0&&length==2,"BootNext is encoded from a validated id");
+		payload[0]==0x34&&payload[1]==0x12&&length==2,"BootNext uses the entry's boot number");
 	length=sizeof(payload);
+	strlcpy(list.entries[1].id,"windows:sda1",sizeof(list.entries[1].id));
+	check(bootmenu_view_one_shot_payload(&list.entries[1],payload,&length)==0&&
+		payload[0]==7&&payload[1]==0,"a Windows UEFI entry id uses its boot number");
+	length=sizeof(payload);
+	list.entries[1].boot_number_valid=false;
 	check(bootmenu_view_one_shot_payload(&list.entries[1],payload,&length)<0,
-		"an invalid one-shot id is rejected");
+		"an entry without a boot number is rejected");
 	policy.next_once=true;
 	bootmenu_view_finish_one_shot(&policy,-EIO);
 	check(policy.next_once,"a failed one-shot request stays pending");
 	bootmenu_view_finish_one_shot(&policy,0);
 	check(!policy.next_once,"a successful one-shot request is consumed");
 	bootmenu_list_clear(&list);
+}
+
+static void test_view_policy_duplicate_order(void){
+	bootmenu_list list={0};
+	bootmenu_entry*entry;
+	const char*ids[]={"first","second","third"};
+	for(size_t at=0;at<3;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+	}
+	bootmenu_view_policy policy={.order="first,second,first"};
+	bootmenu_view_apply(&list,&policy);
+	check(list.count==3&&!strcmp(list.entries[0].id,"first")&&
+	      !strcmp(list.entries[1].id,"second")&&!strcmp(list.entries[2].id,"third"),
+		"duplicate order tokens neither overflow nor duplicate entries");
+	bootmenu_list_clear(&list);
+}
+
+static void test_wire_policy(void){
+	bootmenu_list source={0},copy={0};
+	bootmenu_entry*entry=bootmenu_list_add(&source);
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	uint64_t generation;
+	strlcpy(source.order,"disk1,disk0",sizeof(source.order));
+	strlcpy(source.hidden,"disk2",sizeof(source.hidden));
+	strlcpy(source.next_id,"disk1",sizeof(source.next_id));
+	strlcpy(entry->id,"disk1",sizeof(entry->id));
+	entry->boot_number=7;
+	entry->boot_number_valid=true;
+	ipcbus_writer_init(&writer,NULL,0);
+	bootmenu_wire_write(&writer,42,&source);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,&generation,&copy)==0&&generation==42&&
+		!strcmp(copy.order,source.order)&&!strcmp(copy.hidden,source.hidden)&&
+		!strcmp(copy.next_id,source.next_id)&&copy.entries[0].boot_number==7,
+		"wire preserves the boot policy and boot number");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&copy);
+}
+
+static void test_wire_bounds(void){
+	bootmenu_list list={0};
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
+	for(size_t at=0;at<BOOTMENU_ENTRY_MAX+1U;at++){
+		char id[16];
+		snprintf(id,sizeof(id),"item%zu",at);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+		ipcbus_write_key(&writer,"parent");ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,id);
+		ipcbus_write_key(&writer,"detail");ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"backend");ipcbus_write_string(&writer,"test");
+		ipcbus_write_key(&writer,"badge");ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"action");ipcbus_write_int(&writer,BOOTMENU_ACTION_EFI);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,NULL,&list)==0&&list.count==BOOTMENU_ENTRY_MAX,
+		"wire truncates an entry list above the bound");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&list);
+}
+
+static void test_wire_rejects_truncation(void){
+	bootmenu_list copy={0};
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	char long_id[BOOTMENU_TEXT_MAX+2U];
+	memset(long_id,'x',sizeof(long_id)-1U);
+	long_id[sizeof(long_id)-1U]=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,long_id);
+	ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,"Long");
+	ipcbus_write_key(&writer,"detail");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"backend");ipcbus_write_string(&writer,"UEFI");
+	ipcbus_write_key(&writer,"badge");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"boot_number_valid");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"boot_number");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"bad");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"action");ipcbus_write_int(&writer,BOOTMENU_ACTION_EFI);
+	ipcbus_write_map_end(&writer);ipcbus_write_array_end(&writer);
+	ipcbus_write_key(&writer,"order");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"hidden");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"next_id");ipcbus_write_string(&writer,"");
+	ipcbus_write_map_end(&writer);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,NULL,&copy)==0&&!copy.count,
+		"wire drops an entry whose ID would be truncated");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&copy);
+}
+
+static void test_wire_rejects_duplicate_ids(void){
+	bootmenu_list list={0},copy={0};
+	bootmenu_entry *entry;
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	for(size_t at=0;at<2;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,"duplicate",sizeof(entry->id));
+		entry->boot_number=(uint16_t)at;
+		entry->boot_number_valid=true;
+	}
+	bootmenu_wire_write(&writer,1,&list);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,NULL,&copy)==0&&copy.count==1,
+		"wire drops a duplicate entry ID without rejecting the list");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&copy);
+	bootmenu_list_clear(&list);
+}
+
+static void test_wire_preserves_missing_boot_number(void){
+	bootmenu_list source={0},copy={0};
+	bootmenu_entry*entry=bootmenu_list_add(&source);
+	ipcbus_writer writer={0};
+	ipcbus_view value;
+	if(!entry){check(false,"allocate continuation entry");return;}
+	strlcpy(entry->id,BOOTMENU_ID_AUXILIARYOS,sizeof(entry->id));
+	entry->action=BOOTMENU_ACTION_CONTINUE;
+	ipcbus_writer_init(&writer,NULL,0);
+	bootmenu_wire_write(&writer,1,&source);
+	value=ipcbus_view_root(writer.buf,writer.len,NULL);
+	check(bootmenu_wire_read(value,NULL,&copy)==0&&copy.count==1&&
+		!copy.entries[0].boot_number_valid&&
+		copy.entries[0].action==BOOTMENU_ACTION_CONTINUE,
+		"wire preserves a continuation without a firmware boot number");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&source);
+	bootmenu_list_clear(&copy);
+}
+
+static void test_view_selection(void){
+	bootmenu_list list={0};
+	bootmenu_entry *entry;
+	bootmenu_view_policy policy={.next_id="next"};
+	size_t index=99;
+	const char*ids[]={"default","next","fallback"};
+	for(size_t at=0;at<3;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+	}
+	list.entries[0].bad=true;
+	check(bootmenu_view_select(false,NULL,0,"default",&policy,&list,&index)&&index==1,
+		"unloaded policy selection keeps the one-shot item over the default");
+	list.entries[1].bad=true;
+	check(bootmenu_view_select(false,NULL,0,"default",&policy,&list,&index)&&index==2,
+		"bad default and next items fall back to a usable item");
+	list.entries[1].bad=false;
+	check(bootmenu_view_select(true,"default",1,"default",&policy,&list,&index)&&index==0,
+		"interactive selection survives a data update");
+	check(bootmenu_view_select(true,NULL,2,"default",&policy,&list,&index)&&index==2,
+		"keyboard and remote selections share the same index");
+	bootmenu_list_clear(&list);
+}
+
+static void test_fallback_once(void){
+	bootmenu_list list={0};
+	bootmenu_entry *entry;
+	size_t next=99;
+	const char*ids[]={"bad","first","other-folder","second"};
+	for(size_t at=0;at<4;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+		if(at==2)strlcpy(entry->parent,"folder2",sizeof(entry->parent));
+		else strlcpy(entry->parent,"folder",sizeof(entry->parent));
+	}
+	list.entries[0].bad=true;
+	check(bootmenu_view_fallback(&list,0,&next)&&next==1,"fallback advances one usable item");
+	next=99;
+	check(bootmenu_view_fallback(&list,1,&next)&&next==3,
+		"fallback skips usable items hidden in another folder");
+	next=99;
+	check(bootmenu_view_fallback(&list,3,&next)&&next==1,"fallback wraps once among visible siblings");
+	bootmenu_list_clear(&list);
+}
+
+static void test_fallback_single_usable(void){
+	bootmenu_list list={0};
+	bootmenu_entry*entry=bootmenu_list_add(&list);
+	size_t next=99;
+	strlcpy(entry->id,"only",sizeof(entry->id));
+	check(!bootmenu_view_fallback(&list,0,&next),"a single usable item does not jump");
+	bootmenu_list_clear(&list);
+}
+
+static void test_countdown_starts_after_entries(void){
+	check(bootmenu_view_start_timeout(false,false,10),
+		"timeout has a fallback before the first entries update");
+	check(bootmenu_view_start_timeout(true,false,10),
+		"timeout starts after the first entries update");
+	check(!bootmenu_view_start_timeout(true,true,10),
+		"interaction before the timeout suppresses automatic boot");
+	check(!bootmenu_view_start_timeout(true,false,-1),
+		"negative timeout waits for a choice");
 }
 
 static void test_fallback_policy(void){
@@ -369,7 +605,18 @@ int main(void){
 	test_guid();
 	test_version_compare();
 	test_boot_counter();
+	test_bls_ids_include_volume();
 	test_view_policy();
+	test_view_policy_duplicate_order();
+	test_wire_policy();
+	test_wire_bounds();
+	test_wire_rejects_truncation();
+	test_wire_rejects_duplicate_ids();
+	test_wire_preserves_missing_boot_number();
+	test_view_selection();
+	test_fallback_once();
+	test_fallback_single_usable();
+	test_countdown_starts_after_entries();
 	test_fallback_policy();
 	test_bls_conf();
 	test_os_release();

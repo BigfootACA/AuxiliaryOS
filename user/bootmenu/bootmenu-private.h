@@ -9,6 +9,9 @@
 #include<ipcbus-value.h>
 #include<aux/efi.h>
 
+typedef struct lv_obj_t lv_obj_t;
+struct lv_group_t;
+
 /* bootmgrd: Entries holds what it found, as bootmenu_wire_write puts it, and Boot starts one by id. */
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
 #define BOOTMGR_ENTRIES "Entries"
@@ -18,6 +21,7 @@
 #define BOOTMENU_DEVICE_MAX 32U
 #define BOOTMENU_TEXT_MAX 128U
 #define BOOTMENU_ID_MAX (BOOTMENU_TEXT_MAX+8U)
+#define BOOTMENU_ENTRY_MAX 256U
 #define BOOTMENU_NAME_MAX 16U
 #define BOOTMENU_ICON_MAX 128U
 #define BOOTMENU_FILE_LIMIT (64U*1024U)
@@ -78,6 +82,8 @@ typedef struct bootmenu_entry{
 	char sort_key[64];
 	char machine_id[40];
 	char version[64];
+	uint16_t boot_number;
+	bool boot_number_valid;
 	bool bad;
 	char path[AUX_EFI_PATH_MAX];
 	/* NUL-separated LoadOptions words for the EFI bus client. */
@@ -89,6 +95,9 @@ typedef struct bootmenu_list{
 	bootmenu_entry*entries;
 	size_t count;
 	size_t capacity;
+	char order[BOOTMENU_TEXT_MAX*4U];
+	char hidden[BOOTMENU_TEXT_MAX*4U];
+	char next_id[BOOTMENU_TEXT_MAX];
 }bootmenu_list;
 
 /* Explicit item policy and the one-shot choice used by the boot menu. */
@@ -132,6 +141,8 @@ typedef struct bootmenu_os_release{
 extern const bootmenu_backend bootmenu_backend_bls;
 extern int bootmenu_backend_register(const bootmenu_backend*backend);
 extern const bootmenu_backend bootmenu_backend_uefi;
+extern int bootmenu_bls_entry_id(char*out,size_t size,const char*device,const char*kind,
+	const char*name,size_t suffix);
 
 extern bootmenu_entry*bootmenu_list_add(bootmenu_list*list);
 extern void bootmenu_list_clear(bootmenu_list*list);
@@ -139,16 +150,27 @@ extern void bootmenu_list_clear(bootmenu_list*list);
 extern const char*bootmenu_resolve_default(
 	const bootmenu_list*list,const char*requested,bool settled
 );
+extern int bootmenu_list_set_policy(bootmenu_list*list,const bootmenu_view_policy*policy);
 extern int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument);
 extern int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words);
 extern int bootmenu_version_compare(const char*first,const char*second);
 extern void bootmenu_sort_bls(bootmenu_entry*entries,size_t count);
 extern void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy);
+extern void bootmenu_view_policy_merge(bootmenu_view_policy*target,const bootmenu_view_policy*source,
+	const bootmenu_view_policy*defaults);
 extern bool bootmenu_view_key(uint32_t key,size_t selected,size_t count,size_t*next);
 extern bool bootmenu_view_is_error_key(uint32_t key);
 extern bool bootmenu_view_countdown_key(uint32_t key);
+extern int bootmenu_policy_read_conf(int bus,char*order,size_t order_size,
+	char*hidden,size_t hidden_size,char*next_id,size_t next_id_size);
 extern size_t bootmenu_view_default_index(const bootmenu_list*list,const char*default_id,const bootmenu_view_policy*policy);
+extern bool bootmenu_view_select(bool interactive,const char*selected_id,size_t selected_index,
+	const char*default_id,const bootmenu_view_policy*policy,const bootmenu_list*list,
+	size_t*index);
+extern bool bootmenu_view_fallback(const bootmenu_list*list,size_t selected,size_t*next);
+extern bool bootmenu_view_start_timeout(bool entries_loaded,bool chosen,int timeout);
 extern int bootmenu_view_one_shot_payload(const bootmenu_entry*entry,void*data,size_t*length);
+extern int bootmenu_view_one_shot_number(const void*data,size_t length,uint16_t*number);
 extern void bootmenu_view_finish_one_shot(bootmenu_view_policy*policy,int status);
 extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 

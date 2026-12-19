@@ -93,7 +93,10 @@ int bootmgrd_scan_items(int bus,bootmenu_list*entries){
 			parent=next;
 		}
 		if(!visible)continue;
-		if(!(entry=bootmenu_list_add(entries)))goto done;
+		if(!(entry=bootmenu_list_add(entries))){
+			if(errno==E2BIG)continue;
+			goto done;
+		}
 		if(snprintf(entry->id,sizeof(entry->id),"item:%s",item->id)>=(int)sizeof(entry->id)||
 		   (item->parent[0]&&snprintf(entry->parent,sizeof(entry->parent),"item:%s",item->parent)>=(int)sizeof(entry->parent))){
 			errno=ENAMETOOLONG;goto done;

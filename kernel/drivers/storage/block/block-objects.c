@@ -201,6 +201,8 @@ static void block_write_identity(ipcbus_writer*w,const blk_disk_record*record){
 		record->logical_block_size?:BLOCK_SECTOR_SIZE);
 	ipcbus_write_key(w,"gpt");ipcbus_write_bool(w,
 		record->partition.scheme==BLK_PARTITION_GPT);
+	ipcbus_write_key(w,"mbr_disk_signature");ipcbus_write_int(w,
+		record->partition.mbr_disk_signature);
 	ipcbus_write_key(w,"disk_guid");ipcbus_write_blob(w,
 		record->partition.disk_guid,sizeof(record->partition.disk_guid));
 	ipcbus_write_key(w,"partition_guid");ipcbus_write_blob(w,

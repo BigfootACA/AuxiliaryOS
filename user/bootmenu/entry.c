@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-private.h"
+#include<conf.h>
 #include<ctype.h>
 #include<errno.h>
 #include<limits.h> /* SIZE_MAX */
@@ -10,6 +11,7 @@
 bootmenu_entry*bootmenu_list_add(bootmenu_list*list){
 	bootmenu_entry*entry;
 	if(!list){errno=EINVAL;return NULL;}
+	if(list->count>=BOOTMENU_ENTRY_MAX){errno=E2BIG;return NULL;}
 	if(list->count==list->capacity){
 		size_t capacity=list->capacity?list->capacity*2U:8U;
 		bootmenu_entry*next;
@@ -38,6 +40,20 @@ const char*bootmenu_resolve_default(
 			if(!strcmp(list->entries[index].id,requested))return requested;
 	if(!settled)return NULL;
 	return BOOTMENU_ID_AUXILIARYOS;
+}
+
+int bootmenu_list_set_policy(bootmenu_list*list,const bootmenu_view_policy*policy){
+	const char*values[3];
+	if(!list||!policy){errno=EINVAL;return -1;}
+	values[0]=policy->order?:"",values[1]=policy->hidden?:"";
+	values[2]=policy->next_id?:"";
+	if(strlen(values[0])>=sizeof(list->order)||
+	   strlen(values[1])>=sizeof(list->hidden)||
+	   strlen(values[2])>=sizeof(list->next_id)){errno=E2BIG;return -1;}
+	strlcpy(list->order,values[0],sizeof(list->order));
+	strlcpy(list->hidden,values[1],sizeof(list->hidden));
+	strlcpy(list->next_id,values[2],sizeof(list->next_id));
+	return 0;
 }
 
 int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument){
@@ -155,6 +171,50 @@ static bool bootmenu_policy_has(const char*ids,const char*id){
 	return false;
 }
 
+void bootmenu_view_policy_merge(bootmenu_view_policy*target,const bootmenu_view_policy*source,
+	const bootmenu_view_policy*defaults){
+	if(!target)return;
+	if(!target->order){
+		if(source&&source->order)target->order=source->order;
+		else if(defaults&&defaults->order)target->order=defaults->order;
+	}
+	if(!target->hidden){
+		if(source&&source->hidden)target->hidden=source->hidden;
+		else if(defaults&&defaults->hidden)target->hidden=defaults->hidden;
+	}
+	if(!target->next_id){
+		if(source&&source->next_id)target->next_id=source->next_id;
+		else if(defaults&&defaults->next_id)target->next_id=defaults->next_id;
+	}
+	if(target->next_id&&!target->next_once)target->next_once=true;
+}
+
+int bootmenu_policy_read_conf(int bus,char*order,size_t order_size,
+	char*hidden,size_t hidden_size,char*next_id,size_t next_id_size){
+	ipcbus_value*value=NULL;
+	ipcbus_value*item;
+	const char*text;
+	if(!order||!hidden||!next_id||bus<0){errno=EINVAL;return -1;}
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,"/boot/menu",&value)<0){
+		order[0]=hidden[0]=next_id[0]=0;
+		return errno==ENOENT?0:-1;
+	}
+	item=ipcbus_value_get(value,"order");
+	text=item?ipcbus_value_as_string(item,NULL):NULL;
+	if(text&&strlen(text)>=order_size){ipcbus_value_free(value);order[0]=hidden[0]=next_id[0]=0;errno=E2BIG;return -1;}
+	strlcpy(order,text?:"",order_size);
+	item=ipcbus_value_get(value,"hidden");
+	text=item?ipcbus_value_as_string(item,NULL):NULL;
+	if(text&&strlen(text)>=hidden_size){ipcbus_value_free(value);order[0]=hidden[0]=next_id[0]=0;errno=E2BIG;return -1;}
+	strlcpy(hidden,text?:"",hidden_size);
+	item=ipcbus_value_get(value,"next_id");
+	text=item?ipcbus_value_as_string(item,NULL):NULL;
+	if(text&&strlen(text)>=next_id_size){ipcbus_value_free(value);order[0]=hidden[0]=next_id[0]=0;errno=E2BIG;return -1;}
+	strlcpy(next_id,text?:"",next_id_size);
+	ipcbus_value_free(value);
+	return 1;
+}
+
 /* Keeps policy out of the scanner: callers supply an order and hidden-id list. */
 void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
 	if(!list||!policy)return;
@@ -171,10 +231,13 @@ void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
 		if(!sorted)return;
 		for(const char*cursor=policy->order;*cursor;){
 			size_t length=strcspn(cursor,",");
+			bool present=false;
 			for(size_t at=0;at<list->count;at++){
 				if(length==strlen(list->entries[at].id)&&
 				   !memcmp(cursor,list->entries[at].id,length)){
-					sorted[used++]=list->entries[at];
+					for(size_t done=0;done<used;done++)
+						if(!strcmp(sorted[done].id,list->entries[at].id)){present=true;break;}
+					if(!present&&used<list->count)sorted[used++]=list->entries[at];
 					break;
 				}
 			}
@@ -196,27 +259,66 @@ size_t bootmenu_view_default_index(const bootmenu_list*list,const char*default_i
 	if(!list||!list->count)return 0;
 	if(policy&&policy->next_id)
 		for(size_t at=0;at<list->count;at++)
-			if(!strcmp(list->entries[at].id,policy->next_id))return at;
+			if(!list->entries[at].bad&&!strcmp(list->entries[at].id,policy->next_id))return at;
 	if(default_id)
 		for(size_t at=0;at<list->count;at++)
-			if(!strcmp(list->entries[at].id,default_id))return at;
+			if(!list->entries[at].bad&&!strcmp(list->entries[at].id,default_id))return at;
 	for(size_t at=0;at<list->count;at++)if(!list->entries[at].bad)return at;
 	return 0;
 }
+
+bool bootmenu_view_select(bool interactive,const char*selected_id,size_t selected_index,
+	const char*default_id,const bootmenu_view_policy*policy,const bootmenu_list*list,
+	size_t*index){
+	if(!list||!index||!list->count)return false;
+	if(interactive&&selected_id){
+		for(size_t at=0;at<list->count;at++)
+			if(!strcmp(list->entries[at].id,selected_id)){*index=at;return true;}
+	}
+	if(interactive&&selected_index<list->count){*index=selected_index;return true;}
+	*index=bootmenu_view_default_index(list,default_id,policy);
+	return true;
+}
+
+bool bootmenu_view_fallback(const bootmenu_list*list,size_t selected,size_t*next){
+	const char*parent;
+	if(!list||!next||!list->count||selected>=list->count)return false;
+	parent=list->entries[selected].parent;
+	for(size_t at=selected+1U;at<list->count;at++)
+		if(!list->entries[at].bad&&!strcmp(list->entries[at].parent,parent)){
+			*next=at;return true;
+		}
+	for(size_t at=0;at<selected;at++)
+		if(!list->entries[at].bad&&!strcmp(list->entries[at].parent,parent)){
+			*next=at;return true;
+		}
+	return false;
+}
+
+bool bootmenu_view_start_timeout(bool entries_loaded,bool chosen,int timeout){
+	(void)entries_loaded;
+	return !chosen&&timeout>=0;
+}
+
 
 /*
  * BootNext is two little-endian bytes. Keeping the encoding beside the policy
  * lets every write pass through bootmgrd's checked EFI method.
  */
 int bootmenu_view_one_shot_payload(const bootmenu_entry*entry,void*data,size_t*length){
-	unsigned long number;
-	char*end;
-	if(!entry||!data||!length||*length<2U)return -1;
-	number=strtoul(entry->id,&end,16);
-	if(!*entry->id||*end||number>UINT16_MAX)return -1;
+	uint16_t number;
+	if(!entry||!data||!length||*length<2U||!entry->boot_number_valid||entry->boot_number>UINT16_MAX)return -1;
+	number=entry->boot_number;
 	((uint8_t*)data)[0]=(uint8_t)number;
 	((uint8_t*)data)[1]=(uint8_t)(number>>8);
 	*length=2U;
+	return 0;
+}
+
+int bootmenu_view_one_shot_number(const void*data,size_t length,uint16_t*number){
+	const uint8_t*bytes=data;
+	if(!bytes||length!=2U||!number)return -1;
+	*number=(uint16_t)bytes[0]|(uint16_t)bytes[1]<<8;
 	return 0;
 }
 
