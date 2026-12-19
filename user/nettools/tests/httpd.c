@@ -866,7 +866,6 @@ static bool config_timeout_close(int bus){
 	permissions=ipcbus_value_array();
 	if(!routes||!route||!map_bool(route,"trusted",true)||
 		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||
-		!map_integer(route,"uid",0)||
 		!permissions||
 		ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
 		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
@@ -875,7 +874,7 @@ static bool config_timeout_close(int bus){
 	route=script_route("/timeout-early","c",HTTPD_TEST_ROOT "/timeout-early.c");
 	permissions=ipcbus_value_array();
 	if(!route||!permissions||!map_bool(route,"trusted",true)||
-		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||!map_integer(route,"uid",0)||
+		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||
 		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
 		!map_set(route,"permissions",permissions)||
 		!map_set(routes,"timeout-early",route))goto fail;
@@ -883,12 +882,12 @@ static bool config_timeout_close(int bus){
 	permissions=ipcbus_value_array();
 	if(!route||!permissions||!map_bool(route,"trusted",true)||
 		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||
-		!map_integer(route,"max_response",1)||!map_integer(route,"uid",0)||
+		!map_integer(route,"max_response",1)||
 		ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
 		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
 		!map_set(route,"permissions",permissions)||
 		!map_set(routes,"timeout-large",route))goto fail;
-	return config_publish(bus,root);
+	return config_publish(bus,root)&&reload_accepted&&!reload_error;
 fail:
 	ipcbus_value_free(root);return false;
 }
@@ -1616,9 +1615,19 @@ typedef struct timeout_log_wait{
 	bool seen;
 }timeout_log_wait;
 
+typedef struct timeout_error_log_wait{
+	const char*reason;
+	bool seen;
+}timeout_error_log_wait;
+
 static void match_timeout_log(const aux_log_record*record,void*opaque){
 	timeout_log_wait*wait=opaque;
 	if(!strcmp(record->message,wait->message))wait->seen=true;
+}
+
+static void match_timeout_error_log(const aux_log_record*record,void*opaque){
+	timeout_error_log_wait*wait=opaque;
+	if(!strcmp(record->tag,"httpd")&&strstr(record->message,wait->reason))wait->seen=true;
 }
 
 static bool wait_timeout_log(int bus,aux_log_query*query,const char*message,
@@ -1628,6 +1637,19 @@ static bool wait_timeout_log(int bus,aux_log_query*query,const char*message,
 		timeout_log_wait wait={.message=message};
 		uint64_t lost=0;
 		(void)aux_log_read(bus,query,match_timeout_log,&wait,&lost);
+		if(wait.seen)return true;
+		usleep(10000);
+	}while(now_ms()<deadline);
+	return false;
+}
+
+static bool wait_timeout_error_log(int bus,const char*reason,unsigned timeout_ms){
+	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+	uint64_t deadline=now_ms()+timeout_ms;
+	do{
+		timeout_error_log_wait wait={.reason=reason};
+		uint64_t lost=0;
+		(void)aux_log_read(bus,&query,match_timeout_error_log,&wait,&lost);
 		if(wait.seen)return true;
 		usleep(10000);
 	}while(now_ms()<deadline);
@@ -2481,6 +2503,9 @@ static void test_script_timeout_large(int bus,pid_t httpd){
 	check(configured&&armed&&sent&&ready&&stopped&&released&&finished&&responded&&
 		response_a.status==500,
 		"an oversized worker frame near the deadline remains an HTTP 500");
+	check(response_a.status==500&&
+		wait_timeout_error_log(bus,"timeout-large.c: File too large",1000),
+		"an oversized worker frame keeps its error reason in the log");
 	if(fd>=0)close(fd);
 	(void)conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,ipcbus_value_string("allowed-value"));
 	check(config_with_extra(bus,false),"restore routes after the oversized frame test");
