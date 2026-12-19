@@ -3712,7 +3712,8 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 
 run_case "efi-net-bootstrap" 1 no "loglevel=6 driver_selftest=network kernel_only_test"
 expect_in "efi-net-bootstrap" "$LOGDIR/efi-net-bootstrap.log" \
-	'network framework self test passed' "IPv4 bootstrap routing and socket regressions pass"
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
+	"IPv4 bootstrap routing and socket regressions pass"
 
 for cpus in 1 4;do
 	run_case "efi-wifi-smp$cpus" "$cpus" no \
@@ -4819,7 +4820,7 @@ expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
 expect_in "netdevice-ipv6-idle" "$LOGDIR/netdevice-ipv6-idle.log" \
 	'Task view idle self test passed' "task views skip refresh and serve late subscribers"
 expect_in "netdevice" "$LOGDIR/netdevice.log" \
-	'network framework self test passed' \
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	"the network interface and socket core selftest passes"
 
 run_case "nettools-smp2" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
@@ -5686,7 +5687,7 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'input self test passed' \
 	"the input framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'network framework self test passed' \
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	"the network interface and socket core selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'USB self test passed' \

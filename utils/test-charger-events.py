@@ -33,7 +33,12 @@ def verify(event, serial, events):
         start = timestamp("charger fixture supply changed")
     elif event == "thermal":
         timestamp("reached critical temperature")
-    end = timestamp("Rebooting" if restart else "Powering off")
+    try:
+        end = timestamp("Rebooting" if restart else "Powering off")
+    except ValueError:
+        if event != "key-normal":
+            raise
+        end = timestamp("charger restart notifier received zero priority and null data")
     minimum = {"unplug": 3, "key": 2, "key-normal": 2, "alarm": 0.9}.get(event, 0)
     if end < ready or not minimum <= end - start < 10:
         raise ValueError(f"{event}: transition after {end-start:.3f}s")

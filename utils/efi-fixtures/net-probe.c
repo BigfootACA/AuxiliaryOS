@@ -1023,6 +1023,15 @@ static bool test_dns4(net_interface *nic)
 		return false;
 	memset(&token, 0, sizeof(token));
 	token.event = event;
+	if (!require(dns->configure(dns, NULL) == EFI_SUCCESS,
+			     "reset Dns4 before cancellation"))
+		return false;
+	efi_ipv4_address blackhole = { .Addr = { 10, 0, 2, 254 } };
+	config.dns_server_list = &blackhole;
+	config.dns_server_list_count = 1;
+	if (!require(dns->configure(dns, &config) == EFI_SUCCESS,
+			     "configure Dns4 cancellation server"))
+		return false;
 	if (!require(dns->host_name_to_ip(dns, absent, &token) == EFI_SUCCESS &&
 			     dns->cancel(dns, &token) == EFI_SUCCESS &&
 			     wait_event(event, "Dns4 cancel completion") &&
