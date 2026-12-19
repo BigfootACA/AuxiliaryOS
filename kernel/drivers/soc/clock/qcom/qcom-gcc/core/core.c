@@ -572,6 +572,101 @@ static int qcom_rcg_park(qcom_gcc_clock*clock){
 	return r;
 }
 
+/* The single table parent of one of this controller's clocks, if also ours. */
+static clk_hw*qcom_table_parent(qcom_gcc_data*data,clk_hw*hw){
+	qcom_gcc_clock*clock;
+	clk_hw*parent;
+	uintptr_t first;
+	uintptr_t end;
+	uintptr_t at;
+	if(!hw||!data->clocks)
+		return NULL;
+	first=(uintptr_t)data->clocks;
+	end=(uintptr_t)(data->clocks+data->profile->num_clocks);
+	at=(uintptr_t)hw->private;
+	if(at<first||at>=end)
+		return NULL;
+	clock=hw->private;
+	if(&clock->hw!=hw||!clock->desc||clock->desc->parent_count!=1)
+		return NULL;
+	if(qcom_parent_get(clock,0,&parent)!=0)
+		return NULL;
+	at=(uintptr_t)parent->private;
+	if(at<first||at>=end)
+		return NULL;
+	return parent;
+}
+
+/* Two sources share a clock when one is, or derives from, a clock of the other. */
+static bool qcom_sources_share_clock(qcom_gcc_data*data,clk_hw*first,clk_hw*second){
+	clk_hw*left=first;
+	for(unsigned i=0;left&&i<8U;i++){
+		clk_hw*right=second;
+		for(unsigned j=0;right&&j<8U;j++){
+			if(left==right)
+				return true;
+			right=qcom_table_parent(data,right);
+		}
+		left=qcom_table_parent(data,left);
+	}
+	return false;
+}
+
+/* A source a boot-protected or NO_INIT_PARK root can select stays as it is. */
+static bool qcom_rcg_source_kept(qcom_gcc_clock*clock,clk_hw*source){
+	qcom_gcc_data*data=clock->owner;
+	if(clk_hw_boot_protected(source))
+		return true;
+	for(unsigned id=0;data->clocks&&id<data->profile->num_clocks;id++){
+		qcom_gcc_clock*other=&data->clocks[id];
+		bool kept;
+		if(other==clock||!other->desc||!qcom_is_rcg(other->desc->type))
+			continue;
+		kept=(other->desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)||clk_hw_boot_protected(&other->hw);
+		if(!kept)
+			continue;
+		for(unsigned index=0;index<other->desc->parent_count;index++){
+			clk_hw*parent;
+			if(qcom_parent_get(other,index,&parent)!=0)
+				continue;
+			if(qcom_sources_share_clock(data,source,parent))
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * An RCG switches only while its old and new sources both run, and nothing
+ * says which source firmware left selected, so run every source of our table.
+ */
+static int qcom_rcg_park_at_registration(qcom_gcc_clock*clock){
+	const qcom_gcc_clock_desc*desc=clock->desc;
+	clk*sources;
+	int r;
+	sources=zalloc(sizeof(*sources)*(desc->parent_count?:1U));
+	if(!sources)
+		return ENOMEM;
+	for(unsigned index=0;index<desc->parent_count;index++){
+		clk_hw*parent;
+		if(qcom_parent_get(clock,index,&parent)!=0)
+			continue;
+		if(qcom_rcg_source_kept(clock,parent))
+			continue;
+		sources[index].hw=parent;
+		if(clk_prepare_enable(&sources[index])!=0)
+			sources[index].hw=NULL;
+	}
+	r=qcom_rcg_park(clock);
+	for(unsigned index=desc->parent_count;index>0;index--)
+		if(sources[index-1U].hw)
+			clk_disable_unprepare(&sources[index-1U]);
+	free(sources);
+	if(r)
+		dev_warn(clock->owner->dev,"%s cannot park at registration: %s",desc->name,strerror(r));
+	return r;
+}
+
 /* Snapshot boot state only for profiles that explicitly retain the handoff. */
 int qcom_gcc_handoff_hold(qcom_gcc_data*data){
 	if(unlikely(!data||!data->profile))return EINVAL;
@@ -628,7 +723,7 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 	if(clock->dfs_enabled||!qcom_rcg_shared(clock))return 0;
 	if(!(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)){
 		/* Firmware may leave the root on a source nobody keeps running. */
-		r=qcom_rcg_park(clock);
+		r=qcom_rcg_park_at_registration(clock);
 		if(r)
 			return r;
 		dev_dbg(clock->owner->dev,"%s firmware CFG %#x, parked on source %u",
