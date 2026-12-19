@@ -99,7 +99,8 @@ def dhcp(peer, message, requested=None):
     data += b"\0" * max(0, 300 - len(data))
     peer.send(BROADCAST, 0x0800, udp_packet(bytes(4), b"\xff" * 4, 68, 67, data))
     response = peer.receive_udp(Wait(f"DHCP reply to {message}"),
-                                lambda udp: udp[2:4] == (67, 68) and len(udp[5]) >= 240)
+                                lambda udp: udp[0] == GATEWAY and udp[2:4] == (67, 68)
+                                and len(udp[5]) >= 240 and udp[5][4:8] == data[4:8])
     reply = response[5]
     assert response[0] == GATEWAY and reply[4:8] == data[4:8]
     options = {}
