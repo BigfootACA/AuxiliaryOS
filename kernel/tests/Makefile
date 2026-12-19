@@ -85,5 +85,11 @@ include $(TOPDIR)/kernel/tests/kernel/kexec-selftest/Makefile
 target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-kernel-kexec))
 include $(TOPDIR)/kernel/tests/kernel/handoff-selftest/Makefile
 target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-kernel-handoff))
+ifeq ($(CONFIG_SELFTEST),y)
+ifeq ($(CONFIG_QCOM_SOC),y)
+target-kernel-tests += $(O)/kernel/tests/drivers/qcom-bam-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/qcom-serial-dt-selftest.c.o
+endif
+endif
 $(O)/kernel/tests/builtin.a: $(target-kernel-tests)
 target-kernel += $(O)/kernel/tests/builtin.a

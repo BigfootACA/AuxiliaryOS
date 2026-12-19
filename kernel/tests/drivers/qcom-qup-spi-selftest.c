@@ -9,6 +9,7 @@ typedef struct qup_spi_sim{
 	uint32_t qup_error;
 	uint32_t spi_error;
 	uint32_t config;
+	uint32_t operational_mask;
 	uint32_t spi_config;
 	uint32_t io_control;
 	uint32_t out_count;
@@ -25,6 +26,7 @@ typedef struct qup_spi_sim{
 	unsigned seed;
 	bool fifo_mode;
 	bool fail_timeout;
+	bool fail_run_state;
 	bool bus_error;
 }qup_spi_sim;
 
@@ -112,6 +114,7 @@ static void sim_write(qup_spi*d,unsigned reg,uint32_t value){
 		case 0x008:s->io_mode=value;break;
 		case 0x018:s->operational&=~value;break;
 		case 0x01c:s->qup_error&=~value;break;
+		case 0x028:s->operational_mask=value;break;
 		case 0x000:
 			s->config=value;
 			s->w_size=((value&QUP_SPI_CONFIG_N_MASK)+1U+7U)/8U;
@@ -141,6 +144,8 @@ static void sim_write(qup_spi*d,unsigned reg,uint32_t value){
 
 static int sim_set_state(qup_spi*d,uint32_t state,uint64_t deadline){
 	(void)deadline;
+	if(state==QUP_RUN_STATE&&d->io_data&&
+		((qup_spi_sim*)d->io_data)->fail_run_state)return EIO;
 	sim_write(d,0x004,state);
 	return 0;
 }
@@ -157,6 +162,175 @@ static const qup_spi_io sim_io={
 	.set_state=sim_set_state,
 	.reset=sim_reset,
 };
+
+static const spi_controller_ops sim_controller_ops={
+	.setup=qup_spi_setup,
+	.prepare_message=qup_spi_prepare_message,
+	.set_cs=qup_spi_set_cs,
+	.transfer_one=qup_spi_transfer_one,
+};
+
+typedef struct qup_spi_dma_sim{
+	dma_async_tx_descriptor rx_desc;
+	dma_async_tx_descriptor tx_desc;
+	dma_slave_config rx_config;
+	dma_slave_config tx_config;
+	unsigned maps;
+	unsigned unmaps;
+	unsigned configs;
+	unsigned submits;
+	unsigned issues;
+	unsigned freed;
+	unsigned terminations;
+	unsigned tx_len;
+	unsigned rx_len;
+	unsigned rx_offset;
+	unsigned submit_order[4];
+	unsigned issue_order[4];
+	unsigned callback_order[4];
+	unsigned callbacks;
+	uint8_t tx_bytes[1024];
+	device*mapped_dev;
+	bool tx_prepared;
+	bool rx_prepared;
+	bool tx_issued;
+	bool rx_issued;
+	bool defer_callbacks;
+	bool fail_tx_prep;
+	bool fail_rx_prep;
+	bool fail_tx_submit;
+	bool fail_rx_submit;
+	bool fail_map;
+	bool fail_free_desc;
+}qup_spi_dma_sim;
+
+static dma_addr_t fake_map(
+	qup_spi*d,void*cpu,size_t len,dma_direction dir
+){
+	qup_spi_dma_sim*f=d->dma_data;
+	(void)len;
+	(void)dir;
+	f->maps++;
+	if(f->fail_map)return UINT64_MAX;
+	f->mapped_dev=d->dev;
+	return (dma_addr_t)(uintptr_t)cpu;
+}
+
+static void fake_unmap(
+	qup_spi*d,dma_addr_t addr,size_t len,dma_direction dir
+){
+	qup_spi_dma_sim*f=d->dma_data;
+	(void)addr;
+	(void)len;
+	(void)dir;
+	f->unmaps++;
+}
+
+static dma_async_tx_descriptor*fake_prep(
+	qup_spi*d,dma_chan*chan,const dma_sg*sg,unsigned count,
+	dma_transfer_direction direction,unsigned flags
+){
+	qup_spi_dma_sim*f=d->dma_data;
+	(void)chan;
+	(void)flags;
+	if(direction==DMA_DEV_TO_MEM){
+		if(f->fail_rx_prep)return NULL;
+		f->rx_prepared=true;
+		for(unsigned i=0;i<count;i++){
+			uint8_t*buf=(uint8_t*)(uintptr_t)sg[i].addr;
+			for(size_t j=0;j<sg[i].len;j++)
+				buf[j]=(uint8_t)(0x20+f->rx_offset++);
+			f->rx_len+=sg[i].len;
+		}
+		return &f->rx_desc;
+	}
+	if(f->fail_tx_prep)return NULL;
+	f->tx_prepared=true;
+	for(unsigned i=0;i<count;i++){
+		const uint8_t*buf=(const uint8_t*)(uintptr_t)sg[i].addr;
+		for(size_t j=0;j<sg[i].len;j++)
+			if(f->tx_len<sizeof(f->tx_bytes))
+				f->tx_bytes[f->tx_len++]=buf[j];
+	}
+	return &f->tx_desc;
+}
+
+static dma_cookie_t fake_submit(
+	qup_spi*d,dma_async_tx_descriptor*desc
+){
+	qup_spi_dma_sim*f=d->dma_data;
+	bool rx=desc==&f->rx_desc;
+	f->submit_order[f->submits++]=rx?1:2;
+	if(rx?f->fail_rx_submit:f->fail_tx_submit)return DMA_COOKIE_INVALID;
+	return f->submits;
+}
+
+static void fake_issue(qup_spi*d,dma_chan*chan){
+	qup_spi_dma_sim*f=d->dma_data;
+	bool rx=chan==d->rx_channel;
+	f->issue_order[f->issues++]=rx?1:2;
+	if(rx)f->rx_issued=true;
+	else f->tx_issued=true;
+	if(f->defer_callbacks)return;
+	if(f->rx_prepared&&!f->rx_issued)return;
+	if(f->tx_prepared&&!f->tx_issued)return;
+	if(f->rx_prepared&&f->rx_desc.callback){
+		f->callback_order[f->callbacks++]=1;
+		f->rx_desc.callback(f->rx_desc.callback_param);
+	}
+	if(f->tx_prepared&&f->tx_desc.callback){
+		f->callback_order[f->callbacks++]=2;
+		f->tx_desc.callback(f->tx_desc.callback_param);
+	}
+}
+
+static int fake_terminate(qup_spi*d,dma_chan*chan){
+	qup_spi_dma_sim*f=d->dma_data;
+	(void)d;
+	(void)chan;
+	f->terminations++;
+	return 0;
+}
+
+static int fake_config(
+	qup_spi*d,dma_chan*chan,const dma_slave_config*config
+){
+	qup_spi_dma_sim*f=d->dma_data;
+	f->configs++;
+	if(chan==d->rx_channel)f->rx_config=*config;
+	else f->tx_config=*config;
+	return 0;
+}
+
+static int fake_free_desc(qup_spi*d,dma_async_tx_descriptor*desc){
+	qup_spi_dma_sim*f=d->dma_data;
+	(void)d;
+	(void)desc;
+	f->freed++;
+	if(f->fail_free_desc)return ENOTSUP;
+	return 0;
+}
+
+static const qup_spi_dma_ops fake_dma_ops={
+	.map=fake_map,
+	.unmap=fake_unmap,
+	.prep=fake_prep,
+	.submit=fake_submit,
+	.issue=fake_issue,
+	.terminate=fake_terminate,
+	.config=fake_config,
+	.free_desc=fake_free_desc,
+};
+
+static void fake_init(qup_spi*d,qup_spi_dma_sim*f){
+	static dma_chan tx,rx;
+	memzero(f,sizeof(*f));
+	d->dma_ops=&fake_dma_ops;
+	d->dma_data=f;
+	d->tx_channel=&tx;
+	d->rx_channel=&rx;
+	d->dma_enabled=true;
+}
 
 static void test_init(qup_spi*d,qup_spi_sim*s){
 	memzero(d,sizeof(*d));
@@ -353,6 +527,206 @@ static int qcom_qup_spi_selftest(void){
 	check(r==ETIMEDOUT,"time out when the controller never completes");
 	check(!run_checked(&d,&sim,tx,rx,17,8,SPI_MODE_0),
 		"recover after a controller timeout");
+
+	{
+		static qup_spi_dma_sim fake;
+		static device fake_dev;
+		static device_mem fake_mem;
+		spi_transfer transfer;
+		spi_message message;
+		qup_spi_dma_wait*active;
+		uint8_t*unaligned=tx+1;
+		int failed_transfer;
+
+		memzero(&fake_dev,sizeof(fake_dev));
+		memzero(&fake_mem,sizeof(fake_mem));
+		fake_mem.real=0x12345000ULL;
+		fake_mem.base=0xffff000012345000ULL;
+		fake_mem.length=0x1000;
+		fake_dev.res=&fake_mem;
+		d.dev=&fake_dev;
+		d.qup.dev=&fake_dev;
+		fake_init(&d,&fake);
+		check(!qup_spi_bam_configure(&d)&&fake.configs==2&&
+			fake.rx_config.direction==DMA_DEV_TO_MEM&&
+			fake.rx_config.src_addr==fake_mem.real+QUP_SPI_INPUT_FIFO&&
+			fake.rx_config.src_maxburst==d.in_block&&
+			fake.tx_config.direction==DMA_MEM_TO_DEV&&
+			fake.tx_config.dst_addr==fake_mem.real+QUP_SPI_OUTPUT_FIFO&&
+			fake.tx_config.dst_maxburst==d.out_block,
+			"configure BAM with physical FIFO addresses");
+
+		fake_init(&d,&fake);
+		check(!run_transfer(&d,&sim,tx,NULL,16,8,1000000,
+			SPI_MODE_0,0)&&!fake.submits&&fake.maps==0,
+			"keep short transfers out of DMA");
+		fake_init(&d,&fake);
+		check(!run_transfer(&d,&sim,unaligned,NULL,300,8,1000000,
+			SPI_MODE_0,0)&&!fake.submits&&fake.maps==0&&
+			sim.out_len==300&&!memcmp(sim.out_bytes,unaligned,300),
+			"fall back to PIO for an unaligned DMA buffer");
+		fake_init(&d,&fake);
+		fake.fail_map=true;
+		check(!run_transfer(&d,&sim,tx,NULL,300,8,1000000,
+			SPI_MODE_0,0)&&!fake.submits&&fake.maps==1&&
+			!d.use_dma&&sim.out_len==300,
+			"fall back to PIO when DMA mapping fails");
+
+		fake_init(&d,&fake);
+		r=run_transfer(&d,&sim,tx,NULL,300,8,1000000,SPI_MODE_0,0);
+		check(!r&&fake.maps==1&&fake.unmaps==1&&
+			fake.submits==1&&fake.submit_order[0]==2&&
+			fake.callbacks==1&&fake.callback_order[0]==2&&
+			fake.tx_len==300&&!memcmp(fake.tx_bytes,tx,300)&&
+			fake.mapped_dev==&fake_dev,
+			"run a TX-only BAM transfer on the mapping device");
+		check(((sim.io_mode>>QUP_SPI_MODE_SHIFT_INPUT)&3U)==
+			QUP_SPI_MODE_BAM&&
+			((sim.io_mode>>QUP_SPI_MODE_SHIFT_OUTPUT)&3U)==
+			QUP_SPI_MODE_BAM&&
+			(sim.io_mode&(QUP_SPI_PACK_EN|QUP_SPI_UNPACK_EN))==
+			(QUP_SPI_PACK_EN|QUP_SPI_UNPACK_EN)&&
+			(sim.config&QUP_SPI_CONFIG_NO_INPUT)&&
+			!(sim.config&QUP_SPI_CONFIG_NO_OUTPUT)&&
+			sim.operational_mask==QUP_SPI_BAM_IRQ_MASK&&
+			!sim.in_count&&!sim.out_count,
+			"program BAM mode, packing and the TX-only direction");
+
+		memset(rx,0xaa,sizeof(rx));
+		fake_init(&d,&fake);
+		check(!run_transfer(&d,&sim,NULL,rx,300,8,1000000,
+			SPI_MODE_0,0)&&fake.maps==1&&fake.unmaps==1&&
+			fake.rx_len==300&&fake.submits==1&&
+			fake.submit_order[0]==1&&fake.callbacks==1&&
+			fake.callback_order[0]==1,
+			"run an RX-only BAM transfer");
+		for(unsigned i=0;i<300;i++)if(rx[i]!=(uint8_t)(0x20+i))r=-1;
+		check(!r&&(sim.config&QUP_SPI_CONFIG_NO_OUTPUT)&&
+			!(sim.config&QUP_SPI_CONFIG_NO_INPUT)&&
+			sim.in_count==300&&!sim.out_count,
+			"complete the RX payload and program its direction");
+
+		fake_init(&d,&fake);
+		memset(rx,0x55,sizeof(rx));
+		check(!run_transfer(&d,&sim,tx,rx,300,8,1000000,
+			SPI_MODE_0,0)&&fake.maps==2&&fake.unmaps==2&&
+			fake.submit_order[0]==1&&fake.submit_order[1]==2&&
+			fake.issue_order[0]==1&&fake.issue_order[1]==2&&
+			fake.callbacks==2&&fake.callback_order[0]==1&&
+			fake.callback_order[1]==2&&fake.tx_len==300&&
+			!memcmp(fake.tx_bytes,tx,300)&&
+			!(sim.config&(QUP_SPI_CONFIG_NO_INPUT|
+			QUP_SPI_CONFIG_NO_OUTPUT))&&
+			!sim.in_count&&!sim.out_count,
+			"run a full-duplex BAM transfer with ordered callbacks");
+		for(unsigned i=0;i<300;i++)if(rx[i]!=(uint8_t)(0x20+i))r=-1;
+		check(!r,"complete the full-duplex RX payload");
+
+		fake_init(&d,&fake);
+		fake.fail_tx_submit=true;
+		sim_clear(&sim);
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==EIO&&fake.terminations==2&&fake.maps==fake.unmaps&&
+			!sim.out_len,
+			"stop both DMA channels after a TX submit failure");
+		fake_init(&d,&fake);
+		fake.fail_rx_submit=true;
+		sim_clear(&sim);
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==EIO&&fake.terminations==2&&fake.maps==fake.unmaps&&
+			!sim.out_len,
+			"stop both DMA channels after an RX submit failure");
+
+		fake_init(&d,&fake);
+		fake.fail_tx_prep=true;
+		sim_clear(&sim);
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==EIO&&fake.freed==1&&fake.maps==fake.unmaps&&
+			!d.dma_stale,"free the unsubmitted RX descriptor after TX preparation fails");
+		fake_init(&d,&fake);
+		sim.fail_run_state=true;
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==EIO&&fake.freed==2&&fake.maps==fake.unmaps&&
+			!d.dma_stale,"free both unsubmitted descriptors after run-state failure");
+		sim.fail_run_state=false;
+		fake_init(&d,&fake);
+		fake.fail_tx_prep=true;
+		fake.fail_free_desc=true;
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==ENOTSUP&&fake.freed==1,"report an unsubmitted descriptor cleanup failure");
+
+		fake_init(&d,&fake);
+		fake.defer_callbacks=true;
+		d.timeout_ms=10;
+		sim_clear(&sim);
+		r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+		check(r==ETIMEDOUT&&fake.terminations==2&&
+			fake.maps==fake.unmaps&&!d.dma_wait&&!sim.out_len,
+			"time out, stop both DMA channels and avoid PIO replay");
+		check(!d.dma_stale,"reclaim a timed-out transfer wait after termination");
+		fake_init(&d,&fake);
+		d.timeout_ms=100;
+		check(!run_transfer(&d,&sim,tx,rx,300,8,1000000,
+			SPI_MODE_0,0)&&fake.callbacks==2,
+			"reuse the controller after a DMA timeout");
+
+		fake_init(&d,&fake);
+		fake.fail_tx_prep=true;
+		for(unsigned i=0;i<16;i++){
+			r=run_transfer(&d,&sim,tx,rx,300,8,1000000,SPI_MODE_0,0);
+			if(r!=EIO)break;
+		}
+		check(!d.dma_stale&&!d.dma_wait,
+			"bound heap retention across repeated DMA preparation failures");
+
+		{
+			spi_device bus={
+				.controller=&d.controller,
+				.chip_select=0,
+				.max_speed_hz=50000000,
+				.mode=SPI_MODE_0,
+				.bits_per_word=8,
+				.registered=true,
+			};
+			d.controller.num_chipselect=1;
+			d.controller.mode_bits=SPI_CPOL|SPI_CPHA|SPI_CS_HIGH|
+				SPI_LOOP;
+			d.controller.bits_per_word_mask=UINT32_MAX;
+			d.controller.ops=&sim_controller_ops;
+			d.controller.registered=true;
+			mutex_init(&d.controller.bus_lock,"qcom-qup-spi-test");
+			fake_init(&d,&fake);
+			transfer=(spi_transfer){
+				.tx_buf=tx,.rx_buf=rx,.len=300,.speed_hz=1000000,
+			};
+			spi_message_init(&message);
+			spi_message_add_tail(&transfer,&message);
+			r=spi_sync(&bus,&message);
+			check(!r&&message.actual_length==300&&fake.callbacks==2,
+				"account a completed DMA transfer in actual_length");
+			fake_init(&d,&fake);
+			fake.fail_tx_submit=true;
+			spi_message_init(&message);
+			spi_message_add_tail(&transfer,&message);
+			failed_transfer=spi_sync(&bus,&message);
+			check(failed_transfer==EIO&&!message.actual_length,
+				"leave actual_length empty after a DMA failure");
+			d.controller.registered=false;
+		}
+
+		fake_init(&d,&fake);
+		active=zalloc(sizeof(*active));
+		check(active!=NULL,"allocate an active DMA wait context");
+		if(active){
+			active->d=&d;
+			active->active=true;
+			d.dma_wait=active;
+		}
+		qup_spi_bam_release(&d);
+		check(fake.terminations==2&&!d.dma_wait&&!d.dma_stale&&
+			!d.tx_channel&&!d.rx_channel&&!d.dma_enabled,
+			"stop active DMA and drop wait contexts on removal");
+	}
 
 	log_info("=== Qualcomm QUP SPI self test: %u passed, %u failed ===",
 		passed,failed);

@@ -82,6 +82,13 @@ int qup_spi_configure(qup_spi*d,spi_device*spi){
 		qup_spi_write(d,0x150U,d->n_words);
 		qup_spi_write(d,0x200U,0);
 		qup_spi_write(d,0x100U,0);
+	}else if(d->mode==QUP_SPI_MODE_BAM){
+		qup_spi_write(d,0x200U,d->n_words);
+		qup_spi_write(d,0x100U,d->n_words);
+		qup_spi_write(d,0x208U,0);
+		qup_spi_write(d,0x150U,0);
+		qup_spi_write(d,0x200U,d->tx_buf?0:d->n_words);
+		qup_spi_write(d,0x100U,0);
 	}else{
 		qup_spi_write(d,0x200U,d->n_words);
 		qup_spi_write(d,0x100U,d->n_words);
@@ -89,7 +96,9 @@ int qup_spi_configure(qup_spi*d,spi_device*spi){
 		qup_spi_write(d,0x150U,0);
 	}
 	iomode=qup_spi_read(d,d->qup.variant->regs->io_mode);
-	iomode&=~(QUP_SPI_MODE_MASK|QUP_SPI_INPUT_MODE_MASK);
+	iomode&=~(QUP_SPI_MODE_MASK|QUP_SPI_INPUT_MODE_MASK|
+		QUP_SPI_UNPACK_EN|QUP_SPI_PACK_EN);
+	if(d->mode==QUP_SPI_MODE_BAM)iomode|=QUP_SPI_UNPACK_EN|QUP_SPI_PACK_EN;
 	iomode|=d->mode<<QUP_SPI_MODE_SHIFT_OUTPUT;
 	iomode|=d->mode<<QUP_SPI_MODE_SHIFT_INPUT;
 	qup_spi_write(d,d->qup.variant->regs->io_mode,iomode);
@@ -112,10 +121,15 @@ int qup_spi_configure(qup_spi*d,spi_device*spi){
 	config=qup_spi_read(d,d->qup.variant->regs->config);
 	config&=~(QUP_SPI_CONFIG_NO_INPUT|QUP_SPI_CONFIG_NO_OUTPUT|
 		QUP_SPI_CONFIG_N_MASK);
+	if(d->mode==QUP_SPI_MODE_BAM){
+		if(!d->tx_buf)config|=QUP_SPI_CONFIG_NO_OUTPUT;
+		if(!d->rx_buf)config|=QUP_SPI_CONFIG_NO_INPUT;
+	}
 	config|=((d->bits_per_word-1U)&QUP_SPI_CONFIG_N_MASK);
 	config|=QUP_SPI_CONFIG_SPI_MODE;
 	qup_spi_write(d,d->qup.variant->regs->config,config);
-	qup_spi_write(d,d->qup.variant->regs->operational_mask,0);
+	qup_spi_write(d,d->qup.variant->regs->operational_mask,
+		d->mode==QUP_SPI_MODE_BAM?QUP_SPI_BAM_IRQ_MASK:0);
 	return 0;
 }
 
@@ -297,6 +311,7 @@ int qup_spi_transfer_one(
 	spi_controller*controller,spi_device*spi,spi_transfer*transfer
 ){
 	qup_spi*d;
+	qup_spi_dma_plan plan={0};
 	uint32_t speed;
 	unsigned bits,words,chunk,offset=0;
 	uint64_t deadline;
@@ -321,27 +336,43 @@ int qup_spi_transfer_one(
 	while(offset<words){
 		chunk=MIN(words-offset,QUP_SPI_MAX_XFER/d->w_size);
 		deadline=timer_read_milliseconds()+d->timeout_ms;
-		if((r=qup_spi_select_mode(d,(size_t)chunk*d->w_size,bits))!=0)
-			return r;
 		d->tx_bytes=d->rx_bytes=0;
 		d->tx_expected=d->rx_expected=chunk*d->w_size;
 		d->tx_buf=transfer->tx_buf?
 			(const uint8_t*)transfer->tx_buf+(size_t)offset*d->w_size:NULL;
 		d->rx_buf=transfer->rx_buf?
 			(uint8_t*)transfer->rx_buf+(size_t)offset*d->w_size:NULL;
+		if((r=qup_spi_select_transfer_mode(
+			d,(size_t)chunk*d->w_size,bits))!=0)return r;
+		if(d->use_dma&&qup_spi_dma_map(d,(void*)d->tx_buf,d->rx_buf,
+			(size_t)chunk*d->w_size,&plan)!=0){
+			d->use_dma=false;
+			d->mode=QUP_SPI_MODE_BLOCK;
+		}
 		d->done=false;
 		d->error=0;
-		if((r=d->io->reset(d,deadline))!=0)return r;
-		if((r=qup_spi_configure(d,spi))!=0)return r;
-		if((r=d->io->set_state(d,QUP_RUN_STATE,deadline))!=0)return r;
-		if((r=d->io->set_state(d,QUP_PAUSE_STATE,deadline))!=0)return r;
-		if(d->fifo_mode)qup_spi_write_locked(d);
-		if((r=d->io->set_state(d,QUP_RUN_STATE,deadline))!=0)return r;
-		r=qup_spi_wait(d,deadline);
-		(void)d->io->set_state(d,QUP_RESET_STATE,
-			timer_read_milliseconds()+d->timeout_ms);
+		if((r=d->io->reset(d,deadline))!=0)goto fail;
+		if((r=qup_spi_configure(d,spi))!=0)goto fail;
+		if(d->use_dma){
+			r=qup_spi_dma_xfer(d,&plan,deadline);
+			qup_spi_dma_plan_free(d,&plan);
+		}else{
+			if((r=d->io->set_state(d,QUP_RUN_STATE,deadline))!=0)
+				goto fail;
+			if((r=d->io->set_state(d,QUP_PAUSE_STATE,deadline))!=0)
+				goto fail;
+			if(d->fifo_mode)qup_spi_write_locked(d);
+			if((r=d->io->set_state(d,QUP_RUN_STATE,deadline))!=0)
+				goto fail;
+			r=qup_spi_wait(d,deadline);
+			(void)d->io->set_state(d,QUP_RESET_STATE,
+				timer_read_milliseconds()+d->timeout_ms);
+		}
 		if(r)return r;
 		offset+=chunk;
 	}
 	return 0;
+fail:
+	qup_spi_dma_plan_free(d,&plan);
+	return r;
 }

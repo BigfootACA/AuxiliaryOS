@@ -46,6 +46,7 @@ static int qup_spi_release(qup_spi*d){
 			r!=ENOENT&&!first)first=r;
 		d->irq_claimed=d->irq_armed=false;
 	}
+	qup_spi_bam_release(d);
 	qup_resources_put(&d->qup);
 	return first;
 }
@@ -106,6 +107,7 @@ int qup_spi_probe(device*dev){
 	qup_spi_write(d,QUP_SPI_CONFIG,0);
 	qup_spi_write(d,QUP_SPI_IO_CONTROL,QUP_SPI_IO_NO_TRI_STATE);
 	spinlock_init(&d->state_lock);
+	if((r=qup_spi_bam_init(d))!=0)goto fail;
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
 	if((r=irq_register(irq,qup_spi_irq_handler,d,"qcom-qup-spi"))!=0)goto fail;
 	d->irq=irq,d->irq_type=type,d->irq_claimed=true;
@@ -135,9 +137,9 @@ int qup_spi_probe(device*dev){
 	d->controller.of_node=&dev->of;
 	if((r=spi_register_controller(&d->controller))!=0)goto fail;
 	dev_info(
-		dev,"QUP SPI at 0x%"FMT_H64" (%u Hz, IN %u/%u OUT %u/%u)",
+		dev,"QUP SPI at 0x%"FMT_H64" (%u Hz, IN %u/%u OUT %u/%u%s)",
 		dev->res->real,max_hz,d->in_block,d->in_fifo,
-		d->out_block,d->out_fifo
+		d->out_block,d->out_fifo,d->dma_enabled?", BAM":""
 	);
 	return 0;
 fail:

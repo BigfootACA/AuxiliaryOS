@@ -404,6 +404,7 @@ case_groups(){
 }
 
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
+VALID_GROUPS="$VALID_GROUPS qcom-bam qcom-serial-dt"
 VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS arm64-reloc"
 VALID_GROUPS="$VALID_GROUPS battmgr-handoff"
@@ -1426,6 +1427,7 @@ run_case(){
 		fi;;
 	esac
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
+	[ "$initrd" = driver ]&&extra="-initrd $DRIVER_INITRAMFS"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	[ "$initrd" = mac ]&&extra="-initrd $BUILD_DIR/test-mac-initramfs.cpio"
 	[ "$initrd" = sync-file ]&&extra="-initrd $SYNC_FILE_INITRAMFS"
@@ -2521,16 +2523,35 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_runs_case all-kernel-smp1||group_selected efi-nv||
 	group_selected efi-el1||group_selected efi-storage-passthru||
 	group_selected efi-configaccess||group_selected display-present||
+	group_selected qcom-bam||group_selected qcom-serial-dt||
 	group_selected efi-block-teardown;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
-	elif ! env -u QEMU_CPU O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
-		"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
-		echo "FAIL: driver selftest fixtures"
-		tail -30 "$LOGDIR/driver-initramfs.log"
-		exit 1
+	else
+		vdisk_fixtures=0
+		if group_selected vdisk;then vdisk_fixtures=1;fi
+		qcom_serial_dt_fixtures=0
+		if group_selected qcom-serial-dt;then
+			if ! make -r -C "$TOPDIR" \
+				-f kernel/tests/drivers/qcom-serial-fixtures/Makefile \
+				TOPDIR="$TOPDIR" O="$BUILD_DIR" qcom-serial-dt-cpio \
+				>"$LOGDIR/qcom-serial-dt-fixtures.log" 2>&1;then
+				echo "FAIL: Qualcomm serial DT fixture build"
+				tail -30 "$LOGDIR/qcom-serial-dt-fixtures.log"
+				exit 1
+			fi
+			qcom_serial_dt_fixtures=1
+		fi
+		if ! O="$BUILD_DIR" VDISK_FIXTURES="$vdisk_fixtures" \
+			QCOM_SERIAL_DT_FIXTURES="$qcom_serial_dt_fixtures" \
+			bash utils/driver-selftest-initramfs.sh \
+			"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
+			echo "FAIL: driver selftest fixtures"
+			tail -30 "$LOGDIR/driver-initramfs.log"
+			exit 1
+		fi
 	fi
 fi
 
@@ -4101,6 +4122,22 @@ if group_selected qcom-dsi;then
 	expect_in "qcom-dsi" "$LOGDIR/qcom-dsi.log" \
 		'=== Qualcomm display DT self test: [1-9][0-9]* passed, 0 failed ===' \
 		"downstream display DT resources remain supported"
+fi
+
+if group_selected qcom-bam;then
+	run_case "qcom-bam" 1 yes \
+		"loglevel=6 driver_selftest=qcom-bam kernel_only_test"
+	expect_in "qcom-bam" "$LOGDIR/qcom-bam.log" \
+		'=== Qualcomm BAM self test: [1-9][0-9]* passed, 0 failed ===' \
+		"BAM termination waits until callbacks no longer use transfer contexts"
+fi
+
+if group_selected qcom-serial-dt;then
+	run_case "qcom-serial-dt" 1 driver \
+		"loglevel=6 driver_selftest=qcom-serial-dt qcom_serial_dt_fixture=/fixtures/PLATFORMS kernel_only_test"
+	expect_in "qcom-serial-dt" "$LOGDIR/qcom-serial-dt.log" \
+		'Qualcomm serial DT check: [1-9][0-9]* parsed, 0 drivers missing, 0 errors' \
+		"the serial DT fixture set passes resource validation"
 fi
 
 if group_runs_case qcom-dpu-large-smp1;then

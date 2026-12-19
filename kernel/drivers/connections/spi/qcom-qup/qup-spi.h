@@ -25,6 +25,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/soc/dma.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/soc/qcom/qup.h>
@@ -36,6 +37,8 @@
 #define QUP_SPI_IO_CONTROL             0x304U
 #define QUP_SPI_ERROR_FLAGS            0x308U
 #define QUP_SPI_ERROR_FLAGS_EN         0x30cU
+#define QUP_SPI_OUTPUT_FIFO            0x110U
+#define QUP_SPI_INPUT_FIFO             0x218U
 
 #define QUP_SPI_CONFIG_SPI_MODE        (1U<<8)
 #define QUP_SPI_CONFIG_INPUT_FIRST     BIT(9)
@@ -77,10 +80,13 @@
 
 #define QUP_SPI_MODE_FIFO              0U
 #define QUP_SPI_MODE_BLOCK             1U
+#define QUP_SPI_MODE_BAM               3U
 #define QUP_SPI_MODE_MASK              (3U<<10)
 #define QUP_SPI_INPUT_MODE_MASK        (3U<<12)
 #define QUP_SPI_MODE_SHIFT_OUTPUT      10U
 #define QUP_SPI_MODE_SHIFT_INPUT       12U
+#define QUP_SPI_UNPACK_EN              BIT(14)
+#define QUP_SPI_PACK_EN                BIT(15)
 
 #define QUP_SPI_MAX_RATE               50000000U
 #define QUP_SPI_HS_MIN_RATE            26000000U
@@ -90,8 +96,12 @@
 #define QUP_SPI_MAX_BPW                32U
 #define QUP_SPI_DEFAULT_TIMEOUT_MS     2000U
 #define QUP_SPI_POLL_SPINS             4000000U
+#define QUP_SPI_DMA_ALIGNMENT          4U
+#define QUP_SPI_BAM_IRQ_MASK           (QUP_SPI_OP_IN_SERVICE|\
+	QUP_SPI_OP_OUT_SERVICE)
 
 typedef struct qup_spi qup_spi;
+typedef struct qup_spi_dma_wait qup_spi_dma_wait;
 
 typedef struct qup_spi_io{
 	uint32_t(*read)(qup_spi*d,unsigned reg);
@@ -100,11 +110,55 @@ typedef struct qup_spi_io{
 	int(*reset)(qup_spi*d,uint64_t deadline_ms);
 }qup_spi_io;
 
+typedef struct qup_spi_dma_buf{
+	void*cpu;
+	size_t len;
+	dma_direction dir;
+	dma_addr_t addr;
+	bool mapped;
+}qup_spi_dma_buf;
+
+typedef struct qup_spi_dma_plan{
+	qup_spi_dma_buf tx;
+	qup_spi_dma_buf rx;
+	dma_sg tx_sg;
+	dma_sg rx_sg;
+}qup_spi_dma_plan;
+
+typedef struct qup_spi_dma_ops{
+	dma_addr_t(*map)(qup_spi*d,void*cpu,size_t len,dma_direction dir);
+	void(*unmap)(qup_spi*d,dma_addr_t addr,size_t len,dma_direction dir);
+	dma_async_tx_descriptor*(*prep)(
+		qup_spi*d,dma_chan*chan,const dma_sg*sg,unsigned count,
+		dma_transfer_direction direction,unsigned flags
+	);
+	dma_cookie_t(*submit)(qup_spi*d,dma_async_tx_descriptor*desc);
+	void(*issue)(qup_spi*d,dma_chan*chan);
+	int(*terminate)(qup_spi*d,dma_chan*chan);
+	int(*config)(qup_spi*d,dma_chan*chan,const dma_slave_config*config);
+	int(*free_desc)(qup_spi*d,dma_async_tx_descriptor*desc);
+}qup_spi_dma_ops;
+
+struct qup_spi_dma_wait{
+	qup_spi*d;
+	qup_spi_dma_wait*next;
+	completion complete;
+	unsigned expected;
+	unsigned done;
+	bool active;
+};
+
 struct qup_spi{
 	device*dev;
 	qup_device qup;
 	const qup_spi_io*io;
 	void*io_data;
+	const qup_spi_dma_ops*dma_ops;
+	void*dma_data;
+	dma_chan*tx_channel;
+	dma_chan*rx_channel;
+	qup_spi_dma_wait*dma_wait;
+	qup_spi_dma_wait*dma_stale;
 	spi_controller controller;
 	spi_device*spi;
 	spinlock state_lock;
@@ -129,6 +183,8 @@ struct qup_spi{
 	uint8_t*rx_buf;
 	int error;
 	bool fifo_mode;
+	bool dma_enabled;
+	bool use_dma;
 	bool busy;
 	bool done;
 	bool irq_claimed;
@@ -141,6 +197,8 @@ extern void qup_spi_write(qup_spi*d,unsigned reg,uint32_t value);
 extern unsigned qup_spi_word_size(unsigned bits);
 extern unsigned qup_spi_word_count(size_t length,unsigned bits);
 extern int qup_spi_select_mode(qup_spi*d,size_t length,unsigned bits);
+extern int qup_spi_select_transfer_mode(
+	qup_spi*d,size_t length,unsigned bits);
 extern int qup_spi_apply_speed(qup_spi*d,uint32_t speed);
 extern int qup_spi_configure(qup_spi*d,spi_device*spi);
 extern int qup_spi_transfer_one(
@@ -151,5 +209,14 @@ extern void qup_spi_set_cs(spi_device*spi,bool active);
 extern bool qup_spi_irq_handler(unsigned irq,void*arg);
 extern int qup_spi_probe(device*dev);
 extern int qup_spi_remove(device*dev);
+extern int qup_spi_bam_init(qup_spi*d);
+extern void qup_spi_bam_release(qup_spi*d);
+extern int qup_spi_bam_configure(qup_spi*d);
+extern bool qup_spi_bam_should_use(qup_spi*d,size_t length,unsigned bits);
+extern int qup_spi_dma_map(
+	qup_spi*d,void*tx,void*rx,size_t length,qup_spi_dma_plan*plan);
+extern void qup_spi_dma_plan_free(qup_spi*d,qup_spi_dma_plan*plan);
+extern int qup_spi_dma_xfer(
+	qup_spi*d,qup_spi_dma_plan*plan,uint64_t deadline);
 
 #endif
