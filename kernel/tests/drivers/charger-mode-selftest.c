@@ -87,6 +87,9 @@ static int charger_policy_test(void)
 	if (charger_step(&state, &sample, &key, true, false, 28000) != CHARGER_WAIT ||
 	    charger_step(&state, &sample, &key, false, true, 28000) != CHARGER_BOOT)
 		return EIO;
+	key.held_ms = 2001;
+	if (charger_step(&state, &sample, &key, true, false, 28500) != CHARGER_BOOT)
+		return EIO;
 	data.level = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
 	charger_sample_supply(&bat, &sample);
 	if (charger_step(&state, &sample, &key, false, true, 29000) != CHARGER_POWEROFF)

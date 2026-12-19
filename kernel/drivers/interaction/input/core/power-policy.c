@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/core/reboot.h>
+#include <kernel/core/boot.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
@@ -68,6 +69,8 @@ static input_handler input_power_handler={
 int input_power_policy_init(void){
 	task*worker;
 	int r;
+	if (kernel_charger_mode())
+		return 0;
 	if((r=mutex_lock(&input_power_init_lock))!=0)return r;
 	if(!input_power_task){
 		worker=task_create_kernel_ex(

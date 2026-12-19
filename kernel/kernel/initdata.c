@@ -20,6 +20,7 @@
 #include<kernel/core/debugging.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
+#include <kernel/core/boot.h>
 
 static bool constructor_run=false;
 static bool task_init_run=false;
@@ -76,7 +77,10 @@ size_t initdata_get_count(void){
 }
 
 initdata_item*initdata_get_item(size_t index){
+	static initdata_item inactive;
 	initdata_item*entries=(initdata_item*)&initdata_start;
 	if(index>=initdata_get_count())return NULL;
+	if (entries[index].normal_boot_only && kernel_charger_mode())
+		return &inactive;
 	return &entries[index];
 }

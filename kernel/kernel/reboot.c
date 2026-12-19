@@ -142,11 +142,12 @@ static void reboot_busy_test_panic(void){
 	panic("deliberate notifier busy panic test");
 }
 
-int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
+static int reboot_request(kern_reboot_mode mode, const void *arg, size_t len,
+			  const char *fallback)
+{
 	list_ext*l,*f;
 	uint64_t cp,np=0;
 	uint64_t expected=0;
-	kern_reboot_notify_data d;
 	bool panicking=kern_panic_in_progress();
 	bool inhibited=!panicking;
 	bool action=false;
@@ -155,6 +156,13 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT&&mode!=REBOOT_SUSPEND)
 		RET(ENOTSUP);
 	unsigned flags=kern_reboot_watchdog_flags(mode,kern_reboot_watchdog_expired(),panicking);
+	kern_reboot_notify_data d = {
+		.mode = mode,
+		.arg = arg,
+		.len = len,
+		.fallback = fallback,
+		.flags = flags,
+	};
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
 	if(mode==REBOOT_SUSPEND)__atomic_store_n(&reboot_suspend_error,0,__ATOMIC_RELEASE);
@@ -194,7 +202,6 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		}
 		reboot_trace("filesystem sync returned",0,NULL);
 	}
-	d.mode=mode,d.arg=arg,d.len=len,d.flags=flags;
 	/* Registration freezes at reboot_exec; callbacks can sleep without this lock. */
 	if(panicking){
 		if(spinlock_trylock(&reboot_lock)!=0){
@@ -243,6 +250,18 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	kernel_running=false;
 	cpu_freeze();
 	RET(0);
+}
+
+int kern_restart_with_fallback(const char *reason, const char *fallback)
+{
+	if (!reason || !fallback)
+		return EINVAL;
+	return reboot_request(REBOOT_REBOOT_WARM, reason, strlen(reason), fallback);
+}
+
+int kern_reboot_with(kern_reboot_mode mode, const void *arg, size_t len)
+{
+	return reboot_request(mode, arg, len, NULL);
 }
 
 int kern_reboot(kern_reboot_mode mode){

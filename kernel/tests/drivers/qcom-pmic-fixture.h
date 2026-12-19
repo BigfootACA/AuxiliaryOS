@@ -61,6 +61,7 @@ typedef struct qcom_pmic_fixture{
 
 int qcom_pmic_fixture_init(qcom_pmic_fixture*fixture,fdt tree,int node,const char*name);
 int qcom_pmic_fixture_register(qcom_pmic_fixture*fixture);
+int charger_fixture_pon(bool has_normal);
 int qcom_pmic_fixture_unregister(qcom_pmic_fixture*fixture);
 void qcom_pmic_fixture_clear_events(qcom_pmic_fixture*fixture);
 int qcom_pmic_fixture_set_fault(

@@ -192,7 +192,10 @@ void qcom_pon_reboot_mode_notify(kern_reboot_notify_data*data){
 	int r;
 	if(unlikely(!pon||!pon->reason_shift||(data->mode!=REBOOT_REBOOT_COLD&&data->mode!=REBOOT_REBOOT_WARM)))return;
 	mode=qcom_pon_find_mode(pon,data->arg,data->len);
-	if(!mode||!mode->magic)return;
+	if (!mode && data->fallback)
+		mode = qcom_pon_find_mode(pon, data->fallback, strlen(data->fallback));
+	if (!mode || (!mode->magic && !data->fallback))
+		return;
 	mask=(uint8_t)(UINT8_MAX<<pon->reason_shift);
 	value=(uint8_t)(mode->magic<<pon->reason_shift);
 	r=spmi_update_bits(&pon->spmi,(uint16_t)(pon->base+PON_SOFT_RB_SPARE),mask,value);

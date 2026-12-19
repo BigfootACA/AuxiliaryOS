@@ -84,13 +84,14 @@ enum initdata_type{
 	INITDATA_SECURITY_MODULE    = 0x10000043,
 	INITDATA_SECURITY_BRANCH    = 0x10000044,
 	INITDATA_TPM_OBSERVER       = 0x10000045,
-	INITDATA_TYPE_MAX          = UINTN_MAX,
+	INITDATA_TYPE_MAX          = UINTN_MAX >> 1,
 };
 #define HAVE_initdata_type
 #endif
 #if defined(HAVE_initdata_type)
 struct initdata_item{
-	initdata_type type:BIT_LEN;
+	initdata_type type:BIT_LEN - 1;
+	unsigned int normal_boot_only:1;
 	void*value;
 };
 #define HAVE_initdata_item
@@ -106,8 +107,14 @@ extern initdata_item*initdata_get_item(size_t index);
 	((_loop).data=initdata_get_item((_loop).i));(_loop).i++\
 )if((_loop).data->type==(_type))
 #if defined(cdecl_attr)&&defined(HAVE_initdata_item)
+#if defined(NORMAL_BOOT_DRIVER) && !defined(CHARGER_BOOT_PROVIDER)
+#define INITDATA_NORMAL_ONLY 1
+#else
+#define INITDATA_NORMAL_ONLY 0
+#endif
 #define INITDATA(_name,_type,_value) cdecl_attr(section(".init.data"),used) \
-	initdata_item _initdata_##_name={.type=_type,.value=(void*)(_value)}
+	initdata_item _initdata_##_name = { .type = _type, .value = (void *)(_value), \
+		.normal_boot_only = INITDATA_NORMAL_ONLY }
 #define KERNEL_CONSTRUCTOR(_func) INITDATA(_func,INITDATA_FUNC_CONSTRUCTOR,_func)
 #define REGISTER_TASK_INIT(_func) INITDATA(_func,INITDATA_TASK_INIT,_func)
 #define REGISTER_PROBE_INIT(_func) INITDATA(_func,INITDATA_PROBE_INIT,_func)

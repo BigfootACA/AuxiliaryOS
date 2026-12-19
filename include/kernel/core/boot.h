@@ -11,6 +11,7 @@ extern void kernel_check_fdt(void);
 extern void kernel_fdt_import_cmdline(fdt tree);
 extern void kernel_main(void);
 extern bool kernel_boot_completed(void);
+extern bool kernel_charger_mode(void);
 /* Milliseconds from boot to the "completed" state, 0 before it is reached. */
 extern uint64_t kernel_boot_completed_ms(void);
 /* Sleep until boot completes or timeout expires: 0 when it completed, ETIMEDOUT otherwise. */

@@ -26,3 +26,7 @@ include $(TOPDIR)/kernel/network/bluetooth/Makefile
 include $(TOPDIR)/kernel/network/switchdev/Makefile
 $(O)/kernel/network/builtin.a: $(target-kernel-network)
 target-kernel += $(O)/kernel/network/builtin.a
+network-normal-boot := arp bluetooth can ipv4 ipv6 link mac80211 netdevice packet \
+	switchdev tcp udp vsock wireless loopback.c.o
+$(foreach subsystem,$(network-normal-boot),\
+	$(eval target-flags-kernel-network-$(subsystem) += -DNORMAL_BOOT_DRIVER))

@@ -152,7 +152,10 @@ static void nvmem_reboot_notify(kern_reboot_notify_data*notify){
 	int r;
 	if(unlikely(!reboot||(notify->mode!=REBOOT_REBOOT_COLD&&notify->mode!=REBOOT_REBOOT_WARM)))return;
 	mode=nvmem_reboot_find_mode(reboot,notify->arg,notify->len);
-	if(!mode||!mode->magic)return;
+	if (!mode && notify->fallback)
+		mode = nvmem_reboot_find_mode(reboot, notify->fallback, strlen(notify->fallback));
+	if (!mode || (!mode->magic && !notify->fallback))
+		return;
 	if((r=nvmem_reboot_write(reboot,mode->magic))!=0)
 		dev_err(reboot->dev,"failed to store reboot mode %s: %s",mode->name,strerror(r));
 }

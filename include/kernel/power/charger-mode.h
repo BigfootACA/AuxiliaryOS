@@ -23,6 +23,7 @@ struct charger_state {
 
 struct charger_key {
 	uint64_t pressed_ms, sequence;
+	uint64_t held_ms;
 	bool down;
 };
 
@@ -32,4 +33,5 @@ enum charger_action charger_step(struct charger_state *state,
 	bool key_changed, bool alarm, uint64_t now);
 void charger_mode_run(void);
 void charger_mode_thermal_trip(void);
+void charger_display_update(const struct charger_sample *sample, bool on, uint64_t ms);
 #endif

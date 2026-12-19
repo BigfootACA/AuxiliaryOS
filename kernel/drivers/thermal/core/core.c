@@ -3,6 +3,8 @@
 
 #define TAG "thermal"
 #include "thermal-core.h"
+#include <kernel/core/boot.h>
+#include <kernel/power/charger-mode.h>
 
 mutex thermal_registry_lock=mutex_initiator("thermal-registry");
 thermal_cooling_device*thermal_cooling_devices;
@@ -499,6 +501,8 @@ failed:
 		}
 		if(active&&trip->type==THERMAL_TRIP_PASSIVE)passive=true;
 		if(active&&trip->type==THERMAL_TRIP_CRITICAL){
+			if (kernel_charger_mode())
+				charger_mode_thermal_trip();
 			if(!trip->critical_reported){
 				log_crit("zone %s reached critical temperature: %d mC",zone->name,temperature);
 				trip->critical_reported=true;

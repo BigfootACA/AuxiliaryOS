@@ -159,6 +159,41 @@ static int read8(uint16_t address,uint8_t*value){
 	return qcom_pmic_fixture_read(fixture,0,address,value,1);
 }
 
+/* Inspect the PMIC after the reboot-mode driver has handled the real restart. */
+static void charger_pon_readback(kern_reboot_notify_data *notify)
+{
+	uint8_t value;
+
+	if (notify->mode == REBOOT_REBOOT_WARM && !read8(PON_BASE + PON_SOFT_RB_SPARE, &value))
+		log_info("charger fixture PON spare=%#x", value);
+}
+
+int charger_fixture_pon(bool has_normal)
+{
+	const driver *drv = driver_find_by_id("qcom-pon");
+	device *dev;
+	int node, r;
+
+	if (!drv)
+		return ENODEV;
+	r = build_tree();
+	if (r)
+		return r;
+	node = fdt_path_offset(tree, "/spmi@0/pmic@0/pon@800");
+	if (node < 0 || fdt_setprop_u32(tree, node, "mode-rtc", 0x17) ||
+	    (has_normal && fdt_setprop_u32(tree, node, "mode-normal", 0x06)))
+		return EIO;
+	dev = new_dev(node, drv, "charger-pon");
+	if (!dev)
+		return ENODEV;
+	r = drv->probe(dev);
+	if (!r)
+		r = fill8(PON_BASE + PON_SOFT_RB_SPARE, 0x01);
+	if (!r)
+		r = kern_reboot_notify_register(REBOOT_PRIO_PRE, charger_pon_readback, NULL);
+	return r;
+}
+
 static bool saw_event(qcom_pmic_fixture_event_type type,uint16_t address){
 	for(size_t i=0;i<fixture->event_count;i++)
 		if(fixture->events[i].type==type&&fixture->events[i].address==address)

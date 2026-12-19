@@ -74,7 +74,8 @@ enum charger_action charger_step(struct charger_state *state,
 	if (s->critical || (s->batteries && !s->capacity_sum && s->discharging) ||
 	    (source == CHARGER_OFFLINE && now - state->unplugged_ms >= CHARGER_UNPLUG_MS))
 		return CHARGER_POWEROFF;
-	if (alarm || (key->down && now - key->pressed_ms >= CHARGER_KEY_HOLD_MS))
+	if (alarm || key->held_ms >= CHARGER_KEY_HOLD_MS ||
+	    (key->down && now - key->pressed_ms >= CHARGER_KEY_HOLD_MS))
 		return CHARGER_BOOT;
 	return CHARGER_WAIT;
 }

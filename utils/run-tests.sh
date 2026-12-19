@@ -180,6 +180,7 @@ VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
+VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS libinstall"
@@ -1366,7 +1367,7 @@ run_case(){
 		window-manager|window-caps|window-latency)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
-		fuse)memory=256;;
+		charger-mode-policy|fuse)memory=256;;
 		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
 		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
@@ -2021,6 +2022,42 @@ run_panic_busy_case(){
 		return 1
 	fi
 	say "  ok   panic-busy (held notifier registry reaches firmware reset)"
+}
+
+run_charger_mode_case(){
+	local name=charger-mode log="$LOGDIR/charger-mode.log" dtb="$LOGDIR/charger-mode.dtb"
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	# The production charger target persists. A normal boot deadline ends the guest.
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 512 ||
+	   ! timeout 120 "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -dtb "$dtb" \
+		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-append "androidboot.mode=charger loglevel=6 reboot_timeout=30" \
+		-serial "file:$log" >"$LOGDIR/charger-mode-qemu.log" 2>&1 ||
+	   ! grep -aq 'charger target started' "$log" ||
+	   ! grep -aq '30 seconds since boot elapsed' "$log" ||
+	   grep -aqE 'init: starting|desktop-session: started|PANIC:' "$log";then
+		echo "FAIL charger-mode: charger target must run alone until reset"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   charger-mode (charger target active, no normal init or desktop)"
+	local event prefix args="androidboot.mode=charger loglevel=6 driver_selftest=charger-events"
+	for event in key key-normal alarm unplug battery thermal;do
+		prefix="$LOGDIR/charger-mode-$event"
+		record_case_log "charger-mode-$event" "$prefix.log"
+		TESTS=$((TESTS+1))
+		if ! python3 "$TOPDIR/utils/test-charger-events.py" "$event" "$prefix" \
+			"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 -dtb "$dtb" \
+			-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+			-append "$args charger_event=$event";then
+			echo "FAIL charger-mode-$event"
+			FAILURES=$((FAILURES+1))
+		fi
+	done
 }
 
 run_reboot_no_action_case(){
@@ -4089,6 +4126,15 @@ if group_selected "panic-busy";then
 fi
 if group_selected "reboot-no-action";then
 	run_reboot_no_action_case
+fi
+if group_selected charger-mode;then
+	run_charger_mode_case
+	run_case "charger-mode-policy" 1 yes \
+		"loglevel=6 driver_selftest=charger-mode,cmdline kernel_only_test"
+	expect_in "charger-mode-policy" "$LOGDIR/charger-mode-policy.log" \
+		'charger policy selftest passed' "charger supply and exit policy passes"
+	expect_in "charger-mode-policy" "$LOGDIR/charger-mode-policy.log" \
+		'selftest summary: 2 passed, 0 failed' "charger state and DT command line tests pass"
 fi
 
 # Build an exponential 32-process tree, dirty private pages in every process,

@@ -21,6 +21,7 @@
 #include<list.h>
 #include<kernel/core/log.h>
 #include<kernel/core/boot.h>
+#include <kernel/power/charger-mode.h>
 #include<kernel/core/boot-info.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
@@ -156,6 +157,12 @@ static void kernel_init_root(void){
 }
 
 static bool core_ready;
+static bool charger_mode;
+
+bool kernel_charger_mode(void)
+{
+	return charger_mode;
+}
 static bool boot_completed;
 static uint64_t boot_completed_ms;
 static wait_queue boot_wait=wait_queue_initiator("boot-complete");
@@ -245,7 +252,7 @@ static int kernel_init_task(void*arg){
 	late=init_mode[0]||selftest_requested()||cmdline_lookup("kernel_only_test")>=0||
 		!kernel_core_wait||(cmdline_lookup("rdinit")>=0&&cmdline_lookup("init.core_wait")<0);
 	/* Test userspace still follows all device-dependent kernel self tests. */
-	if(!late){
+	if (!charger_mode && !late) {
 		init=kernel_start_init(init_argv,init_envp,init_mode);
 		r=wait_event_timeout(&core_wait,__atomic_load_n(&core_ready,__ATOMIC_ACQUIRE),kernel_core_timeout);
 		if(r==ETIMEDOUT)log_warn("PID 1 core-ready timed out; continuing device probing");
@@ -274,6 +281,10 @@ static int kernel_init_task(void*arg){
 	__atomic_store_n(&boot_completed,true,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&boot_wait);
 	device_schedule_deferred_probe();
+	if (charger_mode) {
+		charger_mode_run();
+		return 0;
+	}
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();
@@ -322,6 +333,7 @@ void kernel_main(void){
 
 	// validate device tree
 	kernel_check_fdt();
+	charger_mode = cmdline_charger_mode();
 	/* Apply only the immutable boot policy captured before userspace exists. */
 	PANIC_IF(kiosk_guard_boot_init()!=0,"initialize kiosk boot policy failed: %s",strerr);
 

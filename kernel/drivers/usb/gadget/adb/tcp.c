@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <kernel/core/boot.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/initdata.h>
 #include <kernel/core/log.h>
@@ -434,6 +435,8 @@ static void adb_tcp_init(void)
 {
 	ipcbus_kmethod *method;
 	uint64_t null = IPCBUS_TYPE_NULL;
+	if (kernel_charger_mode())
+		return;
 	tcp_control_queue = alloc_workqueue("adb-tcp-control", WQ_ORDERED, 1);
 	if (!tcp_control_queue)
 		return;

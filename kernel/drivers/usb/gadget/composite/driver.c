@@ -14,6 +14,7 @@
 #include<kernel/usb/usb-composite.h>
 #include"composite.h"
 #include <kernel/core/cmdline.h>
+#include <kernel/core/boot.h>
 #include<kernel/time/timer.h>
 
 static usb_composite_state composite;
@@ -516,7 +517,13 @@ int usb_composite_set_functions(const char*selection){
 }
 
 static void composite_register(void){
-	int r=usb_gadget_register_driver(&composite_driver);
+	int r;
+
+	if (kernel_charger_mode() && strcmp(function_selection, "adb")) {
+		composition_enabled = false;
+		return;
+	}
+	r = usb_gadget_register_driver(&composite_driver);
 	if(r&&r!=EEXIST)log_error("register composite gadget failed: %s",strerror(r));
 }
 

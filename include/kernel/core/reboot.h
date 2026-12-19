@@ -25,6 +25,7 @@ enum kern_reboot_mode{
 extern int kern_reboot(kern_reboot_mode mode);
 /* Flush filesystem and delayed writeback state before an orderly shutdown. */
 extern int kern_reboot_sync_filesystems(void);
+extern int kern_restart_with_fallback(const char *reason, const char *fallback);
 /* A firmware action reports whether a reversible suspend was accepted. */
 extern void kern_reboot_suspend_result(int error);
 #if defined(HAVE_bool)
@@ -53,6 +54,8 @@ struct kern_reboot_notify_data{
 	uint64_t priority;
 	const void*arg;
 	size_t len;
+	/* Alternate name for restart-mode providers that lack the primary mapping. */
+	const char *fallback;
 	void*data;
 	unsigned flags;
 };
