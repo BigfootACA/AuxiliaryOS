@@ -19,6 +19,13 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static void test_card_input_focus(void);
+
+static void test_flush_ready(lv_display_t*display,const lv_area_t*area,uint8_t*map){
+	(void)area,(void)map;
+	lv_display_flush_ready(display);
+}
+
 static void test_guid(void){
 	static const uint8_t esp[16]={
 		0x28,0x73,0x2a,0xc1,0x1f,0xf8,0xd2,0x11,0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b,
@@ -617,6 +624,7 @@ int main(void){
 	test_fallback_once();
 	test_fallback_single_usable();
 	test_countdown_starts_after_entries();
+	test_card_input_focus();
 	test_fallback_policy();
 	test_bls_conf();
 	test_os_release();
@@ -635,4 +643,49 @@ int main(void){
 	}
 	printf("bootmenu selftest: all checks passed\n");
 	return 0;
+}
+
+static void test_card_input_focus(void){
+	bootmenu_list list={0};
+	lv_group_t*group;
+	lv_display_t*display;
+	static lv_color32_t pixels[64*64];
+	lv_obj_t*cards[3];
+	int init_result;
+	size_t selected=0,next;
+	init_result=aux_lv_init();
+	check(init_result==0,"LVGL initializes for card input tests");
+	if(init_result<0){
+		bootmenu_list_clear(&list);
+		return;
+	}
+	display=lv_display_create(64,64);
+	check(display!=NULL,"LVGL creates a software display for card tests");
+	if(display){
+		lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),
+			LV_DISPLAY_RENDER_MODE_DIRECT);
+		lv_display_set_flush_cb(display,test_flush_ready);
+	}
+	group=lv_group_create();
+	for(size_t at=0;at<3;at++){
+		bootmenu_entry*entry=bootmenu_list_add(&list);
+		snprintf(entry->id,sizeof(entry->id),"item%zu",at);
+		cards[at]=lv_obj_create(NULL);
+		lv_group_add_obj(group,cards[at]);
+	}
+	lv_group_focus_obj(cards[0]);
+	check(bootmenu_view_key(bootmenu_view_focus_key(LV_KEY_NEXT),selected,3,&next)&&next==1,
+		"volume down maps to the boot card's next selection");
+	selected=next;
+	check(bootmenu_view_sync_focus(selected,cards,group,3)&&lv_group_get_focused(group)==cards[1],
+		"remote selection and LVGL card focus stay synchronized");
+	check(bootmenu_view_key(bootmenu_view_focus_key(LV_KEY_PREV),selected,3,&next)&&next==0,
+		"volume up maps to the boot card's previous selection");
+	selected=next;
+	check(bootmenu_view_sync_focus(selected,cards,group,3)&&lv_group_get_focused(group)==cards[0],
+		"keyboard, remote and touch selection share one state");
+	for(size_t at=0;at<3;at++)lv_obj_delete(cards[at]);
+	lv_group_delete(group);
+	if(display)lv_display_delete(display);
+	bootmenu_list_clear(&list);
 }

@@ -34,6 +34,13 @@ typedef struct bootmenu_ui{
 	int timeout;
 	const char*default_id;
 	bootmenu_view_policy policy;
+	bootmenu_view_policy cli_policy;
+	char policy_order[BOOTMENU_TEXT_MAX*4U];
+	char policy_hidden[BOOTMENU_TEXT_MAX*4U];
+	char policy_next_id[BOOTMENU_TEXT_MAX];
+	char cli_order[BOOTMENU_TEXT_MAX*4U];
+	char cli_hidden[BOOTMENU_TEXT_MAX*4U];
+	char cli_next_id[BOOTMENU_TEXT_MAX];
 	aux_lv_window*window;
 	lv_group_t*group;
 	lv_obj_t*screen;
@@ -60,24 +67,33 @@ typedef struct bootmenu_ui{
 	bootmenu_ui_icon icons[BOOTMENU_UI_ICONS];
 	size_t icon_count;
 	lv_timer_t*countdown;
+	lv_timer_t*deferred_wakeup;
+	lv_timer_t*continue_timeout;
 	bootmenu_list list;
 	size_t selected;
-	size_t booting_index;
 	/* What Boot was asked to start, for the status once it answers. */
 	char booting_title[BOOTMENU_TEXT_MAX];
+	char booting_id[BOOTMENU_ID_MAX];
+	char boot_error[BOOTMENU_TEXT_MAX+128U];
+	char one_shot_error[BOOTMENU_TEXT_MAX+128U];
+	char entries_error[BOOTMENU_TEXT_MAX+128U];
 	int remaining;
 	bool running;
 	bool booting;
 	bool boot_requested;
+	bool automatic_boot_requested;
 	bool fallback_requested;
+	bool entries_loaded;
+	bool countdown_armed;
+	bool next_consumed;
 	/* Someone picked an entry: new entries keep it selected rather than the default. */
 	bool chosen;
+	bool focus_programmatic;
 	/* An invalid startup default has been reported and replaced with AuxiliaryOS. */
 	bool default_fallback_warned;
 	/* The desktop was chosen: the menu stays up until the session says a shell shows. */
 	bool continuing;
 	bool desktop_shown;
-	unsigned continue_polls;
 	int shown_watch;
 	bool transitioning;
 	bool transition_done;
@@ -85,5 +101,10 @@ typedef struct bootmenu_ui{
 
 extern int bootmenu_ui_run(bootmenu_ui*ui);
 extern void bootmenu_ui_destroy(bootmenu_ui*ui);
+extern void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
+	char*order,char*hidden,char*next_id,const bootmenu_view_policy*source);
+extern uint32_t bootmenu_view_focus_key(uint32_t key);
+extern bool bootmenu_view_sync_focus(size_t selected,lv_obj_t*const*cards,
+	struct lv_group_t*group,size_t count);
 
 #endif

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-private.h"
+#include<errno.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -24,7 +25,7 @@ static int bootmenu_uefi_add(
 	const char*id,const char*title,const char*badge,const char*icon,const char*path
 ){
 	bootmenu_entry*entry;
-	if(!(entry=bootmenu_list_add(list)))return -1;
+	if(!(entry=bootmenu_list_add(list)))return errno==E2BIG?0:-1;
 	strlcpy(entry->backend,bootmenu_backend_uefi.name,sizeof(entry->backend));
 	strlcpy(entry->badge,badge,sizeof(entry->badge));
 	strlcpy(entry->icon,icon,sizeof(entry->icon));

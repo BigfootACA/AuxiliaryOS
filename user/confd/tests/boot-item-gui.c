@@ -310,7 +310,7 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 		}
 		ok=menu.list.count==2&&bootmenu_ui_add_cards(&menu,0)==0;
 		if(ok){
-			bootmenu_ui_folder(&menu,NULL);
+			bootmenu_ui_folder(&menu,NULL,false);
 			ok=menu.selected==0&&lv_obj_has_flag(menu.cards[1],LV_OBJ_FLAG_HIDDEN);
 			bootmenu_ui_boot(&menu);
 			ok=ok&&!strcmp(menu.folder,"item:folder")&&menu.selected==1&&

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-ui.h"
+#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/shell-prefs.h>
 #include<gui/window-client.h>
@@ -157,9 +158,9 @@ int main(int argc,char**argv){
 	int option,r;
 	while((option=getopt_long(argc,argv,"d:st:D:lh",options,NULL))!=-1){
 		switch(option){
-			case 1:ui->policy.order=optarg;break;
-			case 2:ui->policy.hidden=optarg;break;
-			case 3:ui->policy.next_id=optarg;ui->policy.next_once=true;break;
+			case 1:strlcpy(ui->cli_order,optarg,sizeof(ui->cli_order));break;
+			case 2:strlcpy(ui->cli_hidden,optarg,sizeof(ui->cli_hidden));break;
+			case 3:strlcpy(ui->cli_next_id,optarg,sizeof(ui->cli_next_id));break;
 			case 'd':
 				if(bootmenu_parse_display(optarg,&display)<0)goto usage;
 				break;
@@ -182,6 +183,29 @@ int main(int argc,char**argv){
 	if(startup&&bootmenu_already_shown()){
 		free(ui);
 		return 0;
+	}
+	ui->cli_policy=(bootmenu_view_policy){
+		.order=ui->cli_order[0]?ui->cli_order:NULL,
+		.hidden=ui->cli_hidden[0]?ui->cli_hidden:NULL,
+		.next_id=ui->cli_next_id[0]?ui->cli_next_id:NULL,
+		.next_once=ui->cli_next_id[0],
+	};
+	{
+		char order[BOOTMENU_TEXT_MAX*4U]={0},hidden[BOOTMENU_TEXT_MAX*4U]={0};
+		char next_id[BOOTMENU_TEXT_MAX]={0};
+		int loaded=bootmenu_policy_read_conf(
+			gui_bus(),order,sizeof(order),hidden,sizeof(hidden),next_id,sizeof(next_id)
+		);
+		bootmenu_view_policy merged={0};
+		if(loaded<0&&errno!=ENOENT)
+			fprintf(stderr,"bootmenu: config: %s\n",strerror(errno));
+		bootmenu_view_policy_merge(&merged,&ui->cli_policy,
+			&(bootmenu_view_policy){
+				.order=order[0]?order:NULL,.hidden=hidden[0]?hidden:NULL,
+				.next_id=next_id[0]?next_id:NULL,
+			});
+		bootmenu_ui_policy_copy(&ui->policy,ui->policy_order,ui->policy_hidden,
+			ui->policy_next_id,&merged);
 	}
 	if(!startup)ui->timeout=-1;
 	setvbuf(stderr,NULL,_IONBF,0);
