@@ -598,6 +598,16 @@ async def main(args):
                            check=True)
         case = json.loads((root / "case.json").read_text())
         catalog = Catalog(root, stack)
+        manifest_plan = json.loads(catalog.manifest.split(b"\n", 5)[5][:-64].decode())
+        module, = (item for item in manifest_plan["files"] if item["role"] == "module")
+        module_metadata_ok = (module["partition_bytes"] == module["plain_size"] and
+                              module["partition_sha256"] == module["image_sha256"])
+        if module_metadata_ok:
+            print("PASS prepared module partition metadata matches plaintext", flush=True)
+        else:
+            print("FAIL prepared module partition metadata: "
+                  f"partition_bytes={module['partition_bytes']} "
+                  f"plain_size={module['plain_size']}", flush=True)
         # The same plan at the next version, when the bundle has one.
         newer = Catalog(root, stack, root / "newer.manifest") if (root / "newer.manifest").is_file() else None
         item = file_name(case["interrupt_file"])
