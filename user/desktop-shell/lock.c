@@ -122,7 +122,7 @@ static void shell_lock_gesture(lv_event_t*event){
 		lock->drag_start_y=point.y;
 		return;
 	}
-	if(code==LV_EVENT_RELEASED&&lock->dragging){
+	if((code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST)&&lock->dragging){
 		lock->dragging=false;
 		if(!indev)return;
 		lv_indev_get_point(indev,&point);

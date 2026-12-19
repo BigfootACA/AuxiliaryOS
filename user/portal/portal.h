@@ -85,7 +85,7 @@ typedef struct portal_uri_grant{
 
 typedef struct portal{
 	int bus,backend,events;
-	uint64_t next_id,shown,last_tick,adb_check;
+	uint64_t next_id,shown,last_tick;
 	portal_item items[PORTAL_QUEUE_MAX];
 	size_t count;
 	aux_lv_window*window;

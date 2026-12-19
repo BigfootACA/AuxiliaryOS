@@ -356,9 +356,9 @@ static int32_t test_inspect(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!i&&s->window);
 		ipcbus_write_key(&w,"uid");ipcbus_write_int(&w,item->uid);
 		ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,item->pid);
-		char origin[64]="";
-		if(item->adb_port)
-			snprintf(origin,sizeof(origin),PORTAL_ADB_PATH "/%u",item->adb_port);
+		const char *origin=item->adb_port?PORTAL_ADB_PATH:"";
+		ipcbus_write_key(&w,"backend");ipcbus_write_string(&w,origin);
+		ipcbus_write_key(&w,"port");ipcbus_write_int(&w,item->adb_port);
 		ipcbus_write_key(&w,"origin");ipcbus_write_string(&w,origin);
 		ipcbus_write_key(&w,"source_id");ipcbus_write_int(&w,item->adb_id);
 		ipcbus_write_key(&w,"remaining");ipcbus_write_int(&w,item->deadline>now?item->deadline-now:0);
@@ -472,10 +472,11 @@ int portal_step(portal*s,int timeout){
 	portal_uri_expire(s,now);
 	struct pollfd fds[2]={{.fd=s->bus,.events=POLLIN}};
 	nfds_t count=1;
-	if(!s->ops&&(s->adb_dirty||now>=s->adb_check)){
-		s->adb_dirty=false;(void)portal_adb_refresh(s);
+	if(s->adb_dirty){
+		s->adb_dirty=false;
+		if(!s->ops)
+			(void)portal_adb_refresh(s);
 		portal_notify_flush(s);
-		now=portal_now();s->adb_check=now+1000;
 	}
 	for(size_t i=s->count;i>0;i--)if(now>=s->items[i-1].deadline)
 		portal_finish(s,i-1,0,false,"timeout");
@@ -493,8 +494,6 @@ int portal_step(portal*s,int timeout){
 		fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(aux_lv_window_client(s->window)),.events=POLLIN};
 		if(timeout<0||timeout>16)timeout=16;
 	}
-	int check=s->adb_check>now?(int)(s->adb_check-now):0;
-	if(timeout<0||check<timeout)timeout=check;
 	for(size_t i=0;i<s->count;i++){
 		int remain=s->items[i].deadline>now?(int)(s->items[i].deadline-now):0;
 		if(timeout<0||remain<timeout)timeout=remain;
