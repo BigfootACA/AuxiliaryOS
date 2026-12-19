@@ -251,6 +251,9 @@ restore_collapse:
 				 failed_gdscr, gdscr_read, failed_cfg, cfg_read);
 		if (report)
 			qcom_gdsc_report(gdsc, &snapshot);
+		/* The domain is neither on nor off; callers must not treat it as off. */
+		if (cleanup)
+			r = ENOTRECOVERABLE;
 	}
 disable_supply:
 	if(enabled_here)(void)qcom_gdsc_supply_disable(gdsc);

@@ -932,6 +932,17 @@ static int qcom_gcc_shared_park_selftest(void){
 	}
 	r=qcom_gdsc_ops.power_off(&gdsc.domain);
 	check(!r&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE),"power the domain down");
+	/* A root left on the stopped PLL keeps the domain from finishing power-up. */
+	*cfg=0x101U;
+	f->power_down_seen=false;
+	r=qcom_gdsc_ops.power_on(&gdsc.domain);
+	check(r==ETIMEDOUT&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE)&&f->power_down_seen,
+		"wait for power-down to complete after a failed power-up");
+	f->power_down_completes=false;
+	f->power_down_seen=false;
+	r=qcom_gdsc_ops.power_on(&gdsc.domain);
+	check(r==ENOTRECOVERABLE&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE)&&!f->power_down_seen,
+		"report an unrecoverable domain when power-down does not complete after a failed power-up");
 done:
 	if(rcg_registered&&clk_hw_unregister(&rcg.hw)!=0)
 		failed++;
