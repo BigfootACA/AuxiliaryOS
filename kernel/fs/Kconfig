@@ -76,6 +76,32 @@ config KIFS_BUILTIN
 	  /userspace in the boot ramdisk named by kifs.root=. Inline configuration text
 	  remains built in either way.
 
+choice
+	prompt "Built-in KIFS compression"
+	depends on KIFS_BUILTIN
+	default KIFS_COMPRESS_NONE
+	help
+	  Choose how built-in KIFS file data is stored in the boot image.
+	  The file inventory, permissions and page alignment are the same
+	  for both formats. An external KIFS tree uses its ramdisk format.
+
+config KIFS_COMPRESS_NONE
+	bool "None"
+	help
+	  Map files directly from the uncompressed image. This avoids
+	  allocating a separate backing store and decoding the files at boot.
+
+config KIFS_COMPRESS_ZSTD
+	bool "Zstandard"
+	select COMPRESS_ZSTD
+	help
+	  Use the host zstd tool to compress the page-aligned files at build
+	  time. KIFS verifies the frame checksum and expands the contents
+	  into memory once, before the root filesystem is mounted. The
+	  resulting pages back file reads and mappings for the mount lifetime.
+
+endchoice
+
 config INITRAMFS_BUILTIN
 	bool "Link the initramfs into the kernel"
 	depends on KIFS_BUILTIN

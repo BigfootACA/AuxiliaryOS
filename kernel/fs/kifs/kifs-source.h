@@ -38,6 +38,10 @@ typedef struct kifs_cpio kifs_cpio;
 
 extern const kifs_source kifs_source_builtin;
 extern const kifs_source kifs_source_cpio;
+#ifdef CONFIG_KIFS_COMPRESS_ZSTD
+int kifs_unpack_zstd(const void *input, size_t input_size, void *output,
+		     size_t output_size);
+#endif
 
 int kifs_cpio_create(const void*image,size_t size,const char*root,
 	kifs_cpio**out);

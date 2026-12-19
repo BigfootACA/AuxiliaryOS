@@ -110,7 +110,20 @@ $(O)/include/generated/fs-config.h: $(kifs-manifest) $(kifs-fs-config) \
 $(O)/.kifs-fs-config-check: $(O)/include/generated/fs-config.h
 	@touch $@
 $(O)/kernel/fs/kifs/builtin.S.o: $(O)/.kifs-fs-config-check
+ifeq ($(CONFIG_KIFS_COMPRESS_ZSTD),y)
+kifs-obj := $(O)/kernel/fs/kifs
+-include $(kifs-obj)/builtin.S.d
+$(kifs-obj)/index.o: $(kifs-obj)/builtin.S.o
+	@$(OBJCOPY) --remove-section=.kifs.raw $< $@
+$(kifs-obj)/payload.zst: $(kifs-obj)/builtin.S.o
+	@$(OBJCOPY) -O binary --only-section=.kifs.raw $< $@.raw
+	@zstd -q -f -T1 -12 --check --zstd=wlog=20 $@.raw -o $@.new
+	@mv $@.new $@ && rm -f $@.raw
+$(kifs-obj)/packed.S.o: $(kifs-obj)/payload.zst
+target-kernel-fs-kifs += $(kifs-obj)/index.o $(kifs-obj)/packed.S.o
+else
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
+endif
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-builtin.c.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-cpio.c.o

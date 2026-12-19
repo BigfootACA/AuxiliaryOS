@@ -269,8 +269,12 @@ int kifs_init(void){
 #else
 	primary=&kifs_source_cpio;
 	fallback=&kifs_source_builtin;
-	if(primary->init&&(r=primary->init()))return r;
 #endif
+	if (primary->init) {
+		r = primary->init();
+		if (r)
+			return r;
+	}
 	if(!(node=node_by_path("/"))){
 		log_error("the selected source has no root directory");
 		RET(ENOENT);
