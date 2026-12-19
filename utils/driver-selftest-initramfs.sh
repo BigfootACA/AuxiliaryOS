@@ -76,5 +76,13 @@ if [ -n "${USB_DT_FIXTURES:-}" ]&&[ -d "$BUILD_DIR/usb-fixtures" ];then
 	mkdir -p "$root/usb-fixtures"
 	cp -a "$BUILD_DIR/usb-fixtures/." "$root/usb-fixtures/"
 fi
+if [ "${QCOM_SERIAL_DT_FIXTURES:-0}" = 1 ];then
+	serial_fixtures="$BUILD_DIR/kernel/tests/drivers/qcom-serial-fixtures/serial-fixtures.cpio"
+	[ -s "$serial_fixtures" ]||{
+		echo "missing Qualcomm serial DT fixtures: $serial_fixtures" >&2
+		exit 1
+	}
+	(cd "$root" && cpio -idmu --quiet <"$serial_fixtures")
+fi
 (cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$output"
 rm -rf "$root"
