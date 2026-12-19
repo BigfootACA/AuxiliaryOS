@@ -6,6 +6,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<libfdt.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/tty/serial.h>
 
 typedef struct geni_resource_fixture{
 	fdt tree;
@@ -220,6 +222,7 @@ static int resource_init(geni_resource_fixture*test){
 static int qcom_geni_resources_selftest(void){
 	geni_resource_fixture*test;
 	geni_se generic;
+	uint8_t*registers=NULL,*snapshot=NULL;
 	unsigned passed=0,failed=0;
 	int r=0;
 	#define check(test_expr,message) do{ \
@@ -236,6 +239,50 @@ static int qcom_geni_resources_selftest(void){
 		log_error("GENI resource self test: fixture initialization failed");
 		goto out;
 	}
+	registers=zalloc(0x2000);
+	snapshot=malloc(0x2000);
+	require(registers&&snapshot,"allocate console handoff registers");
+	of_match*match=NULL;
+	const driver*uart=driver_find_by_compatible("qcom,geni-uart",
+		sizeof("qcom,geni-uart")-1,&match);
+	require(uart&&match,"resolve the production ordinary UART match");
+	geni_port*port=&test->ports_data[0];
+	device*dev=&test->ports[0];
+	device_mem resource={.base=(uintptr_t)registers,.length=0x2000};
+	dev->driver=uart,dev->of.match=match,dev->data=port,dev->res=&resource;
+	dev->features.early=true;
+	mmio_write32(registers+GENI_FW_REVISION_RO,GENI_SE_UART<<FW_REV_PROTOCOL_SHFT);
+	require(!uart->probe(dev),"probe the early console using the ordinary UART binding");
+	check(port->early_configured&&!port->dma_mode&&!port->rx_dma_buf&&
+		dev->features.console&&!mmio_read32(registers+SE_GENI_DMA_MODE_EN),
+		"early probing selects FIFO even on a DMA-capable binding");
+	(void)serial_ring_put(&port->rx,'R');
+	mmio_write32(registers+SE_GENI_RX_FIFO_STATUS,1);
+	memcpy(snapshot,registers,0x2000);
+	dev->features.early=false;
+	require(!msm_geni_uart_prepare_runtime(dev,port),"acquire early console runtime resources");
+	check(port->runtime_ready&&port->resources_on&&!port->dma_mode&&
+		!port->rx_dma_buf&&!memcmp(snapshot,registers,0x2000)&&
+		!serial_ring_empty(&port->rx),
+		"handoff acquires clocks and ICC without resetting FIFO or dropping pending RX");
+	uint8_t line[80];
+	memset(line,'x',sizeof(line));
+	line[sizeof(line)-1]='\n';
+	mmio_write32(registers+SE_GENI_M_IRQ_STATUS,M_TX_FIFO_WATERMARK_EN|M_CMD_DONE_EN);
+		ssize_t written=serial_call_write_flags(
+			dev,false,line,sizeof(line),SERIAL_WRITE_ONLCR
+		);
+	check(written==(ssize_t)sizeof(line)&&!port->tx_dma_active&&!port->rx_dma_buf&&
+		!mmio_read32(registers+SE_DMA_TX_LEN)&&
+		mmio_read32(registers+0x270U)==sizeof(line)+1&&
+		!(mmio_read32(registers+SE_GENI_M_IRQ_EN)&M_TX_FIFO_WATERMARK_EN),
+		"a complete console line uses synchronous FIFO TX after handoff");
+	msm_geni_uart_release_resources(port);
+	port->se.base=NULL;
+	port->early_configured=false;
+	dev->features.console=false;
+	dev->features.logger=false;
+	dev->res=NULL;
 	r=msm_geni_uart_prepare_resources(&test->ports_data[0]);
 	require(!r,"prepare UART resources");
 	check(test->ports_data[0].se.icc_paths[0]&&test->ports_data[0].se.icc_paths[1]&&
@@ -294,6 +341,8 @@ static int qcom_geni_resources_selftest(void){
 
 out:
 	resource_free(test);
+	free(snapshot);
+	free(registers);
 	free(test);
 	log_info("=== Qualcomm GENI resource self test: %u passed, %u failed ===",passed,failed);
 	#undef require

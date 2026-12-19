@@ -43,10 +43,16 @@
 #define UART_POLL_RETRIES       20000U
 #define UART_POLL_TIMEOUT_MS    20U
 #define UART_FRAME_BITS         10U
-static const geni_uart_desc uart_msm_geni_uart={.name="Qualcomm QUP GENI UART",.se_dma=true};
-static const geni_uart_desc uart_msm_geni_legacy_uart={.name="Qualcomm MSM GENI UART",.rfr_open=true,.se_dma=true};
-static const geni_uart_desc uart_msm_geni_debug={.name="Qualcomm QUP GENI Debug UART",.debug=true};
-static const geni_uart_desc uart_msm_geni_console={.name="Qualcomm QUP GENI Console",.console=true,.rfr_open=true};
+static const geni_uart_desc uart_msm_geni_uart={.name="Qualcomm QUP GENI UART",.mode=GENI_SE_DMA};
+static const geni_uart_desc uart_msm_geni_legacy_uart={
+	.name="Qualcomm MSM GENI UART",.rfr_open=true,.mode=GENI_SE_FIFO,
+};
+static const geni_uart_desc uart_msm_geni_debug={
+	.name="Qualcomm QUP GENI Debug UART",.debug=true,.mode=GENI_SE_FIFO,
+};
+static const geni_uart_desc uart_msm_geni_console={
+	.name="Qualcomm QUP GENI Console",.console=true,.rfr_open=true,.mode=GENI_SE_FIFO,
+};
 static bool geni_poll_bit_timeout(geni_port*port,unsigned offset,uint32_t field,bool set,uint64_t timeout_ms){
 	uint64_t frequency=arm_read_cntfrq();
 	uint64_t timeout_ticks=frequency*timeout_ms/1000U,start=arm_read_cntpct();
@@ -147,7 +153,8 @@ static int geni_setup(geni_port*port){
 	int r;
 	if(geni_se_read_proto(&port->se)!=GENI_SE_UART)return ENXIO;
 	if(port->rx_dma_active)msm_geni_uart_dma_stop_rx(port,false);
-	port->dma_mode=port->dma_capable&&!port->serdev;
+	port->dma_mode=port->dma_capable&&!port->serdev&&
+		!msm_geni_uart_fifo_required(port);
 	status=mmio_read32(port->se.base+SE_GENI_STATUS);
 	if((status&M_GENI_CMD_ACTIVE)&&!msm_geni_uart_cancel_tx(port))return ETIMEDOUT;
 	if((status&S_GENI_CMD_ACTIVE)&&!msm_geni_uart_abort_rx(port))return ETIMEDOUT;
@@ -431,7 +438,8 @@ static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flag
 		if(wire_length==UINT32_MAX)return geni_write_error(ERANGE);
 		wire_length++;
 	}
-	if(port->dma_mode&&!flags&&wire_length>=MSM_GENI_TX_DMA_MIN){
+	if(port->dma_mode&&!flags&&!msm_geni_uart_fifo_required(port)&&
+		wire_length>=MSM_GENI_TX_DMA_MIN){
 		r=msm_geni_uart_dma_tx(port,wire,wire_length,&dma_done);
 		if(!r&&dma_done==wire_length){
 			errno=0;
@@ -489,6 +497,10 @@ static int geni_probe(device*dev){
 	port->se.dev=dev;
 	port->se.base=(uint8_t*)(uintptr_t)dev->res->base;
 	port->rfr_open=desc->rfr_open;
+	port->early_configured=dev->features.early;
+	dev->features.console=dev->features.console||dev->features.early||
+		desc->console||desc->debug;
+	dev->features.logger=dev->features.console;
 	port->dma_capable=msm_geni_uart_dma_enabled(
 		desc,dev->features.early,dev->features.console);
 	msm_geni_uart_runtime_init(port);
@@ -507,9 +519,6 @@ static int geni_probe(device*dev){
 		msm_geni_uart_release_resources(port);
 		return r;
 	}
-	port->early_configured=dev->features.early;
-	dev->features.logger=dev->features.early||desc->console||desc->debug;
-	dev->features.console=dev->features.logger;
 	if(!dev->features.console&&(serdev_controller_has_children(dev)||qca_serdev_has_controller(dev))){
 		if((r=msm_geni_uart_serdev_add(port))){
 			if(msm_geni_uart_stop_io(port)){

@@ -30,7 +30,7 @@ typedef struct geni_uart_desc{
 	bool debug;
 	bool console;
 	bool rfr_open;
-	bool se_dma;
+	geni_se_xfer_mode mode;
 }geni_uart_desc;
 
 typedef struct geni_port geni_port;
@@ -130,6 +130,7 @@ struct geni_uart_dma_ops{
 extern bool msm_geni_uart_dma_enabled(
 	const geni_uart_desc*desc,bool early,bool console
 );
+extern bool msm_geni_uart_fifo_required(const geni_port*port);
 extern bool msm_geni_uart_setup_tx(geni_port*port,uint32_t length);
 extern bool msm_geni_uart_cancel_tx(geni_port*port);
 extern int msm_geni_uart_prepare_runtime(device*dev,geni_port*port);

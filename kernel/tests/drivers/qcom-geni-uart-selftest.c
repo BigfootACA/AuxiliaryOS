@@ -84,11 +84,11 @@ static bool geni_uart_pop_string(geni_port*port,const char*expected){
 }
 
 static int qcom_geni_uart_selftest(void){
-	const geni_uart_desc regular={.name="regular",.se_dma=true};
-	const geni_uart_desc legacy={.name="legacy",.rfr_open=true,.se_dma=true};
-	const geni_uart_desc debug={.name="debug",.debug=true,.se_dma=true};
-	const geni_uart_desc console={.name="console",.console=true,.se_dma=true};
-	const geni_uart_desc fifo={.name="fifo"};
+	const geni_uart_desc regular={.name="regular",.mode=GENI_SE_DMA};
+	const geni_uart_desc legacy={.name="legacy",.rfr_open=true,.mode=GENI_SE_FIFO};
+	const geni_uart_desc debug={.name="debug",.debug=true,.mode=GENI_SE_DMA};
+	const geni_uart_desc console={.name="console",.console=true,.mode=GENI_SE_DMA};
+	const geni_uart_desc fifo={.name="fifo",.mode=GENI_SE_FIFO};
 	geni_uart_dma_sim sim={0};
 	geni_port port;
 	geni_wrapper wrapper;
@@ -114,8 +114,8 @@ static int qcom_geni_uart_selftest(void){
 	msm_geni_uart_runtime_init(&port);
 	port.baud_rate=115200;
 	check(msm_geni_uart_dma_enabled(&regular,false,false)&&
-		msm_geni_uart_dma_enabled(&legacy,false,false),
-		"ordinary mainline and legacy UART nodes select SE DMA");
+		!msm_geni_uart_dma_enabled(&legacy,false,false),
+		"only the mainline ordinary UART profile selects SE DMA");
 	check(!msm_geni_uart_dma_enabled(&debug,false,false)&&
 		!msm_geni_uart_dma_enabled(&console,false,false)&&
 		!msm_geni_uart_dma_enabled(&regular,true,false)&&
@@ -124,6 +124,35 @@ static int qcom_geni_uart_selftest(void){
 		"debug, console, early and FIFO-only nodes never select SE DMA");
 	check(geni_se_dma_device(&port.se)==&wrapper_dev,
 		"SE DMA streams through the wrapper DMA device");
+	of_match*match=NULL;
+	const driver*drv=driver_find_by_compatible("qcom,msm-geni-serial-hs",
+		sizeof("qcom,msm-geni-serial-hs")-1,&match);
+	check(drv&&match&&!msm_geni_uart_dma_enabled(match->data,false,false),
+		"the downstream legacy binding preserves its FIFO mode");
+	drv=driver_find_by_compatible("qcom,geni-uart",sizeof("qcom,geni-uart")-1,&match);
+	check(drv&&match&&msm_geni_uart_dma_enabled(match->data,false,false),
+		"the mainline ordinary UART binding selects SE DMA");
+	port.dma_capable=true;
+	port.runtime_ready=true;
+	port.resources_on=true;
+	se.features.console=true;
+	mmio_write32(mmio+GENI_FW_REVISION_RO,GENI_SE_UART<<FW_REV_PROTOCOL_SHFT);
+	(void)msm_geni_uart_start_io(&port);
+	check(!port.dma_mode&&!port.rx_dma_active&&!sim.allocs&&
+		!mmio_read32(mmio+SE_GENI_DMA_MODE_EN),
+		"console ownership overrides a DMA-capable ordinary UART at setup");
+	msm_geni_uart_dma_release(&port);
+	port.early_configured=true;
+	se.features.console=false;
+	(void)msm_geni_uart_start_io(&port);
+	check(!port.dma_mode&&!port.rx_dma_active&&
+		!mmio_read32(mmio+SE_GENI_DMA_MODE_EN),
+		"an early console retains FIFO mode during runtime handoff");
+	msm_geni_uart_dma_release(&port);
+	port.early_configured=false;
+	port.resources_on=port.runtime_ready=false;
+	memzero(mmio,0x2000);
+	memzero(&sim,sizeof(sim));
 	port.dma_mode=true;
 	port.rx_dma_active=true;
 	check(msm_geni_uart_dma_init(&port)==0&&sim.allocs==1&&

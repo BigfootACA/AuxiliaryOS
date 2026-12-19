@@ -17,7 +17,14 @@
 bool msm_geni_uart_dma_enabled(
 	const geni_uart_desc*desc,bool early,bool console
 ){
-	return desc&&desc->se_dma&&!desc->debug&&!desc->console&&!early&&!console;
+	return desc&&desc->mode==GENI_SE_DMA&&!desc->debug&&!desc->console&&
+		!early&&!console;
+}
+
+bool msm_geni_uart_fifo_required(const geni_port*port){
+	return !port||port->early_configured||(port->se.dev&&
+		(port->se.dev->features.early||port->se.dev->features.console||
+		port->se.dev->features.logger));
 }
 
 static int geni_uart_dma_alloc_default(
@@ -133,7 +140,7 @@ int msm_geni_uart_dma_init(geni_port*port){
 	const geni_uart_dma_ops*ops;
 	int r;
 	if(!port||!port->se.base)return EINVAL;
-	if(!port->dma_mode)return 0;
+	if(!port->dma_mode||msm_geni_uart_fifo_required(port))return 0;
 	if(port->rx_dma_buf)return 0;
 	if(!(ops=geni_uart_dma_ops_get(port))||!ops->alloc_rx||!ops->free_rx)
 		return ENODEV;
@@ -159,7 +166,7 @@ void msm_geni_uart_dma_release(geni_port*port){
 int msm_geni_uart_dma_start_rx(geni_port*port){
 	int r;
 	if(!port||!port->se.base)return EINVAL;
-	if(!port->dma_mode)return ENOTSUP;
+	if(!port->dma_mode||msm_geni_uart_fifo_required(port))return ENOTSUP;
 	if(port->rx_dma_active)return 0;
 	if((r=msm_geni_uart_dma_init(port))!=0)return r;
 	mmio_write32(port->se.base+SE_DMA_RX_IRQ_CLR,UINT32_MAX);
@@ -256,7 +263,8 @@ int msm_geni_uart_dma_tx(
 	int r=0;
 	if(completed)*completed=0;
 	if(!port||!buffer||!length||!completed)return EINVAL;
-	if(!port->dma_mode||!port->se.base)return ENOTSUP;
+	if(!port->dma_mode||!port->se.base||msm_geni_uart_fifo_required(port))
+		return ENOTSUP;
 	if(!sched_can_block())return EBUSY;
 	if(length>UINT32_MAX)return ERANGE;
 	if(!(ops=geni_uart_dma_ops_get(port))||!ops->map_tx||!ops->unmap_tx)
