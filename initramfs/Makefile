@@ -292,7 +292,7 @@ ifneq ($(script-wasm),)
 	@cp $(TOPDIR)/libs/wamr/upstream/LICENSE \
 		$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md $(INITRAMFS_DIR)/usr/share/licenses/wamr/
 endif
-	@cp $(filter $(TOPDIR)/user/%,$(filter %.desktop,$(initramfs-deps))) \
+	@cp $(sort $(filter $(TOPDIR)/user/%,$(filter %.desktop,$(initramfs-deps)))) \
 		$(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 ifeq ($(CONFIG_MODULES),y)
