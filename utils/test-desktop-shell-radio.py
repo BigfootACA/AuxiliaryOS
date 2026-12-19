@@ -11,7 +11,6 @@ import time
 
 from test_wait import Wait
 
-
 def load_desktop():
     path = Path(__file__).with_name("test-confd-desktop.py")
     spec = importlib.util.spec_from_file_location("desktop_fixture", path)
@@ -214,9 +213,10 @@ def accessibility(guest):
 
 def pull_down_status_bar(guest):
     x = 512 * 32767 // 1023
+    start_y = 50
     guest.control("input-send-event", {"events": [
         {"type": "abs", "data": {"axis": "x", "value": x}},
-        {"type": "abs", "data": {"axis": "y", "value": 15 * 32767 // 767}},
+        {"type": "abs", "data": {"axis": "y", "value": start_y * 32767 // 767}},
         {"type": "btn", "data": {"down": True, "button": "left"}},
     ]})
     time.sleep(0.1)
@@ -239,6 +239,14 @@ def tile_line(tree, name):
 def assert_tile_value(tree, name, value):
     line = tile_line(tree, name)
     assert line and f'" value "{value}"' in line, (name, value, tree)
+
+
+def click_at(guest, x, y):
+    # Desktop.click emits the absolute coordinates and button press in the
+    # same input frame, which is the production pointer path used by the
+    # other desktop fixtures.  Splitting those events across commands lets
+    # the asynchronous input worker route the button at the old position.
+    guest.click(x, y)
 
 
 def wifi_tile_value(snapshot):
@@ -347,18 +355,25 @@ def open_mobile_shade(guest):
             time.sleep(0.1)
     else:
         raise AssertionError("configuration mode update returned malformed JSON")
-    time.sleep(0.5)
-    pull_down_status_bar(guest)
-    guest.control("screendump", {
-        "filename": str(guest.output / "radio-shade.ppm")
-    })
     tree = ""
-    for _ in Wait("desktop-shell quick settings tree").poll(
-            guest.wait_diagnostics):
-        tree = accessibility(guest)
-        if 'button "Theme' in tree:
-            return tree
-        guest.command("true")
+    for attempt in range(4):
+        time.sleep(0.5)
+        pull_down_status_bar(guest)
+        try:
+            for _ in Wait("desktop-shell quick settings tree", timeout=5).poll(
+                    guest.wait_diagnostics):
+                tree = accessibility(guest)
+                if 'button "Theme' in tree:
+                    guest.control("screendump", {
+                        "filename": str(guest.output / "radio-shade.ppm")
+                    })
+                    return tree
+                guest.command("true")
+        except TimeoutError:
+            if attempt == 3:
+                raise
+        if attempt < 3:
+            guest.command("true")
     raise AssertionError(f"desktop-shell accessibility tree did not appear: {tree}")
 
 
@@ -461,7 +476,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
-            guest.click(300, 100)
+            click_at(guest, 318, 180)
             for _ in Wait("WiFi quick setting method and event", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
@@ -475,7 +490,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("WiFi quick setting did not change rfkill state")
-            guest.click(300, 100)
+            click_at(guest, 318, 180)
             for _ in Wait("WiFi quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
@@ -546,7 +561,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             assert adapters, initial
             before = adapters[0]["Powered"]
             assert_tile_value(tree, "Bluetooth", bluetooth_tile_value(initial))
-            guest.click(300, 100)
+            click_at(guest, 318, 180)
             for _ in Wait("Bluetooth quick setting method", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
@@ -558,7 +573,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("Bluetooth quick setting did not change Powered")
-            guest.click(300, 100)
+            click_at(guest, 318, 180)
             for _ in Wait("Bluetooth quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
@@ -611,7 +626,8 @@ def main():
             Desktop, build, args.output / "bluetooth-fixture", "bluetooth-fixture",
             cmdline="loglevel=6 bluetooth_vhci",
         )
-    print("desktop-shell-radio: all named fixtures passed", flush=True)
+    if not args.case:
+        print("desktop-shell-radio: all named fixtures passed", flush=True)
 
 
 if __name__ == "__main__":
