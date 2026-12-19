@@ -176,6 +176,7 @@ VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS libinstall"
+VALID_GROUPS="$VALID_GROUPS file-lock-kernel"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -4920,6 +4921,14 @@ expect_in "partmgr-flock" "$LOGDIR/partmgr-flock.log" \
 run_case "partmgr-rescan" 1 yes "loglevel=6 driver_selftest=block-rescan kernel_only_test"
 expect_in "partmgr-rescan" "$LOGDIR/partmgr-rescan.log" \
 	'block rescan self test: [1-9][0-9]* passed, 0 failed' "rescan and mount exclusion"
+
+if group_selected file-lock-kernel;then
+	run_case "file-lock-kernel" 1 yes \
+		"loglevel=6 driver_selftest=file-lock kernel_only_test"
+	expect_in "file-lock-kernel" "$LOGDIR/file-lock-kernel.log" \
+		'file lock self test: [1-9][0-9]* passed, 0 failed' \
+		"file locks release when the last descriptor closes"
+fi
 
 run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
 expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
