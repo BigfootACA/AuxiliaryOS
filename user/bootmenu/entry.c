@@ -182,9 +182,10 @@ void bootmenu_view_policy_merge(bootmenu_view_policy*target,const bootmenu_view_
 		if(source&&source->hidden)target->hidden=source->hidden;
 		else if(defaults&&defaults->hidden)target->hidden=defaults->hidden;
 	}
-	if(!target->next_id){
+	if(!target->next_cli){
 		if(source&&source->next_id)target->next_id=source->next_id;
-		else if(defaults&&defaults->next_id)target->next_id=defaults->next_id;
+		else if(defaults&&defaults->next_id&&!target->next_id)
+			target->next_id=defaults->next_id;
 	}
 	if(target->next_id&&!target->next_once)target->next_once=true;
 }

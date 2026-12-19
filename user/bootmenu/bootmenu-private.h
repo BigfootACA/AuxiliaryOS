@@ -106,6 +106,7 @@ typedef struct bootmenu_view_policy{
 	const char*hidden;
 	const char*next_id;
 	bool next_once;
+	bool next_cli;
 }bootmenu_view_policy;
 
 typedef struct bootmenu_backend{

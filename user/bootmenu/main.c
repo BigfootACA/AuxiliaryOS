@@ -188,7 +188,7 @@ int main(int argc,char**argv){
 		.order=ui->cli_order[0]?ui->cli_order:NULL,
 		.hidden=ui->cli_hidden[0]?ui->cli_hidden:NULL,
 		.next_id=ui->cli_next_id[0]?ui->cli_next_id:NULL,
-		.next_once=ui->cli_next_id[0],
+		.next_once=ui->cli_next_id[0],.next_cli=ui->cli_next_id[0],
 	};
 	{
 		char order[BOOTMENU_TEXT_MAX*4U]={0},hidden[BOOTMENU_TEXT_MAX*4U]={0};

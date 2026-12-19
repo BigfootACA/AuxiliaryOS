@@ -193,7 +193,7 @@ unsigned bootmenu_ui_selftest(void){
 	ui->theme_pack=SHELL_PREFS_THEME_PACK_DEFAULT;
 	ui->default_id=BOOTMENU_ID_AUXILIARYOS,ui->timeout=-1;
 	ui->cli_policy=(bootmenu_view_policy){
-		.next_id="windows:sda7",.next_once=true,
+		.next_id="windows:sda7",.next_once=true,.next_cli=true,
 	};
 	ui->entries_watch=-1,ui->shown_watch=-1;
 	window_fake_init(fake,800,600);
@@ -278,6 +278,7 @@ unsigned bootmenu_ui_selftest(void){
 			}
 			ui->policy.next_id=NULL,ui->policy.next_once=false;
 			ui->cli_policy.next_id=NULL,ui->cli_policy.next_once=false;
+			ui->cli_policy.next_cli=false;
 			ui->chosen=false;
 			ui->countdown_armed=false;
 			ui->timeout=7;

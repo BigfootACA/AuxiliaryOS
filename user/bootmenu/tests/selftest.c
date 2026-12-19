@@ -357,13 +357,13 @@ static void test_fallback_policy(void){
 }
 
 static void test_policy_merge_keeps_explicit_next(void){
-	bootmenu_view_policy target={.next_id="cli",.next_once=true};
+	bootmenu_view_policy target={.next_id="cli",.next_once=true,.next_cli=true};
 	bootmenu_view_policy source={.next_id="conf",.next_once=true};
 	bootmenu_view_policy defaults={.next_id="default"};
 	bootmenu_view_policy_merge(&target,&source,&defaults);
-	check(target.next_id&&!strcmp(target.next_id,"conf")&&target.next_once,
-		"confd one-shot selection overrides the CLI when data arrives");
-	target=(bootmenu_view_policy){.next_id="cli",.next_once=true};
+	check(target.next_id&&!strcmp(target.next_id,"cli")&&target.next_once,
+		"an explicit one-shot is not replaced by confd's stale one-shot");
+	target=(bootmenu_view_policy){.next_id="cli",.next_once=true,.next_cli=true};
 	source=(bootmenu_view_policy){.order="conf",.hidden="hidden"};
 	defaults=(bootmenu_view_policy){.next_id="default"};
 	bootmenu_view_policy_merge(&target,&source,&defaults);

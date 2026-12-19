@@ -146,6 +146,7 @@ void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
 	target->hidden=hidden[0]?hidden:NULL;
 	target->next_id=next_id[0]?next_id:NULL;
 	target->next_once=source&&source->next_once;
+	target->next_cli=source&&source->next_cli;
 }
 
 static void bootmenu_ui_mark_state(bootmenu_ui*ui,size_t selected){
@@ -705,7 +706,7 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 		bootmenu_ui_policy_copy(&ui->policy,ui->policy_order,ui->policy_hidden,
 			ui->policy_next_id,&merged);
 	}
-	if(list.next_id[0]&&!ui->cli_policy.next_id)ui->policy.next_once=true;
+	if(list.next_id[0]&&!ui->policy.next_cli)ui->policy.next_once=true;
 	if(!ui->app&&!ui->chosen){
 		const char*requested=ui->default_id?:BOOTMENU_ID_AUXILIARYOS;
 		if(ui->policy.hidden&&bootmenu_ui_policy_has_id(ui->policy.hidden,requested)){
