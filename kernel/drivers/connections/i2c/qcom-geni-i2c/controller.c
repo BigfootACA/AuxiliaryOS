@@ -183,7 +183,7 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	peripheral.clk_div=d->timing->divider;
 	peripheral.addr=(uint8_t)msg->addr;
 	peripheral.stretch=!last;
-	peripheral.rx_len=msg->len;
+	peripheral.rx_len=read?msg->len:0;
 	config.peripheral_config=&peripheral;
 	config.peripheral_size=sizeof(peripheral);
 	if((r=geni_i2c_gpi_alloc_buffer(d,msg->len,read))!=0)return r;
@@ -309,7 +309,7 @@ out:
 	return r;
 }
 
-static int geni_i2c_gpi_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done){
+int geni_i2c_gpi_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done){
 	int r;
 	if(!sched_can_block())
 		return EAGAIN;

@@ -131,6 +131,7 @@ extern void geni_i2c_disarm_irq(geni_i2c*d);
 extern device*geni_i2c_dma_device(geni_i2c*d);
 extern int geni_i2c_probe_check(device*dev);
 extern int geni_i2c_gpi_recover(geni_i2c*d);
+extern int geni_i2c_gpi_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done);
 extern int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie);
 extern int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read);
 extern int geni_i2c_fifo_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done);

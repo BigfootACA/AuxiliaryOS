@@ -21,6 +21,67 @@ static dma_status geni_i2c_test_status(dma_chan*chan,dma_cookie_t cookie,dma_tx_
 	return DMA_TX_ERROR;
 }
 
+typedef struct geni_i2c_xfer_test{
+	gpi_i2c_config configs[6];
+	dma_async_tx_descriptor desc[2];
+	unsigned config_count,preps[2],issues[2];
+	geni_i2c*controller;
+	bool wrong_payload;
+}geni_i2c_xfer_test;
+
+static int geni_i2c_test_config(dma_chan*chan,const dma_slave_config*config){
+	geni_i2c_xfer_test*test=chan->private;
+	if(config->peripheral_size!=sizeof(gpi_i2c_config)||
+		test->config_count>=ARRAY_SIZE(test->configs))return EINVAL;
+	test->configs[test->config_count++]=*(const gpi_i2c_config*)config->peripheral_config;
+	return 0;
+}
+
+static dma_async_tx_descriptor*geni_i2c_test_prep(
+	dma_chan*chan,const dma_sg*sg,unsigned count,
+	dma_transfer_direction direction,unsigned flags
+){
+	geni_i2c_xfer_test*test=chan->private;
+	geni_i2c*controller=test->controller;
+	bool read=direction==DMA_DEV_TO_MEM;
+	(void)flags;
+	if(count!=1)return NULL;
+	test->preps[chan->id]++;
+	if(read){
+		if(sg->addr!=controller->gpi_address)test->wrong_payload=true;
+		memset(controller->gpi_buffer,0x63,sg->len);
+	}else if(sg->addr&&memcmp(controller->gpi_buffer,"write",sg->len))
+		test->wrong_payload=true;
+	test->desc[chan->id]=(dma_async_tx_descriptor){.chan=chan};
+	return &test->desc[chan->id];
+}
+
+static void geni_i2c_test_issue(dma_chan*chan){
+	geni_i2c_xfer_test*test=chan->private;
+	test->issues[chan->id]++;
+	if(chan->id)return;
+	for(unsigned index=0;index<ARRAY_SIZE(test->desc);index++){
+		dma_async_tx_descriptor*desc=&test->desc[index];
+		if(desc->callback)desc->callback(desc->callback_param);
+	}
+}
+
+static dma_status geni_i2c_test_complete(
+	dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state
+){
+	(void)chan;
+	(void)cookie;
+	(void)state;
+	return DMA_TX_COMPLETE;
+}
+
+static const dma_device_ops geni_i2c_xfer_ops={
+	.config=geni_i2c_test_config,
+	.prep_slave_sg=geni_i2c_test_prep,
+	.issue_pending=geni_i2c_test_issue,
+	.tx_status=geni_i2c_test_complete,
+};
+
 static int geni_i2c_test_supplier(unsigned cells,bool enabled,bool known){
 	fdt tree=zalloc(2048);
 	if(!tree)return ENOMEM;
@@ -54,8 +115,18 @@ out:
 static int qcom_geni_i2c_selftest(void){
 	const dma_device_ops ops={.terminate_all=geni_i2c_test_stop,.tx_status=geni_i2c_test_status};
 	dma_device engine={.ops=&ops};
+	fdt dma_tree=zalloc(1024);
+	int wrapper_node;
+	if(!dma_tree)return ENOMEM;
+	if(fdt_create_empty_tree(dma_tree,1024)||
+		(wrapper_node=fdt_add_subnode(dma_tree,0,"wrapper"))<0||
+		fdt_setprop(dma_tree,wrapper_node,"dma-coherent",NULL,0)){
+		free(dma_tree);
+		return EINVAL;
+	}
 	geni_i2c_stop_test tx_stop={.result=EIO},rx_stop={0};
-	device wrapper={0},provider={0},se={.parent=&wrapper};
+	device wrapper={.of={.fdt=&dma_tree,.node=wrapper_node}},
+		provider={0},se={.parent=&wrapper};
 	engine.dev=&provider;
 	dma_chan tx={.dev=&provider,.device=&engine,.private=&tx_stop};
 	dma_chan rx={.dev=&provider,.device=&engine,.private=&rx_stop};
@@ -139,9 +210,14 @@ static int qcom_geni_i2c_selftest(void){
 	i2c.se.wrapper=&wrapper_data;
 	wrapper.dma_mask=UINT32_MAX;
 	provider.dma_mask=0xffff;
-	if(geni_i2c_gpi_alloc_buffer(&i2c,16,false)!=0)return ENOMEM;
+	if(geni_i2c_gpi_alloc_buffer(&i2c,16,false)!=0){
+		free(dma_tree);
+		return ENOMEM;
+	}
 	void*buffer=i2c.gpi_buffer;
 	check(i2c.gpi_address<=UINT32_MAX-15U,"coherent allocation obeys the SE wrapper's mask");
+	check(dma_coherent_is_cpu_coherent(&wrapper,buffer),
+		"the synthetic SE wrapper declares coherent DMA memory");
 	check(!((uintptr_t)buffer&(PAGE_SIZE-1U)),"DMA read cache lines cannot overlap another heap object");
 	memset(buffer,0x5a,16);
 	check(geni_i2c_gpi_recover(&i2c)==EIO&&i2c.gpi_buffer&&
@@ -162,7 +238,10 @@ static int qcom_geni_i2c_selftest(void){
 	task*current=task_current();
 	signal_state*saved=current->signals;
 	signal_state*signals=signal_state_new();
-	if(!signals)return ENOMEM;
+	if(!signals){
+		free(dma_tree);
+		return ENOMEM;
+	}
 	signals->pending=sigmask(SIGUSR1);
 	current->signals=signals;
 	/* Match syscall masking without opening an irq_save() atomic section. */
@@ -190,8 +269,50 @@ static int qcom_geni_i2c_selftest(void){
 	tx_stop.result=EPROTO;
 	complete(&i2c.complete);
 	check(geni_i2c_wait_gpi(&i2c,1)==EPROTO,"preserve a DMA protocol error separately");
+	geni_i2c_xfer_test transfer={.controller=&i2c};
+	dma_device xfer_engine={.dev=&provider,.ops=&geni_i2c_xfer_ops};
+	dma_chan xfer_tx={.dev=&provider,.allocated=true,.device=&xfer_engine,.private=&transfer};
+	dma_chan xfer_rx={
+		.dev=&provider,.allocated=true,.device=&xfer_engine,.private=&transfer,.id=1,
+	};
+	uint8_t write_buf[]="write",read_buf[5]={0};
+	i2c_msg combined[]={
+		{.addr=0x50,.buf=write_buf,.len=5},
+		{.addr=0x50,.buf=read_buf,.len=5,.flags=I2C_M_RD},
+	};
+	i2c.tx_channel=&xfer_tx;
+	i2c.rx_channel=&xfer_rx;
+	i2c.current=NULL;
+	i2c.timing=timing;
+	i2c.shared=true;
+	int done=0;
+	r=geni_i2c_gpi_xfer(&i2c,combined,2,&done);
+	if(r||done!=2||transfer.config_count!=3)
+		log_error("GENI I2C GPI fixture: transfer=%d done=%d configs=%u buffer=%u",
+			r,done,transfer.config_count,i2c.gpi_buffer!=NULL);
+	check(!r&&done==2&&transfer.config_count==3,
+		"complete write/read messages through the GPI transfer path");
+	check(transfer.configs[0].op==I2C_WRITE&&!transfer.configs[0].rx_len&&
+		transfer.configs[0].stretch&&transfer.configs[0].lock_bus&&
+		!transfer.configs[0].unlock_bus,
+		"a TX-only GPI message publishes no RX count and holds the bus");
+	check(transfer.configs[1].op==I2C_READ&&transfer.configs[1].rx_len==5&&
+		transfer.configs[2].op==I2C_WRITE&&transfer.configs[2].rx_len==5&&
+		transfer.configs[2].multi_msg&&!transfer.configs[2].stretch&&
+		transfer.configs[2].unlock_bus,
+		"the read descriptor and its TX GO retain the read count and release the bus");
+	check(!transfer.wrong_payload&&read_buf[0]==0x63&&read_buf[4]==0x63&&
+		transfer.preps[0]==2&&transfer.preps[1]==1&&!i2c.gpi_buffer,
+		"GPI transfers preserve payloads and retire their wrapper mappings");
+	done=0;
+	r=geni_i2c_gpi_xfer(&i2c,combined,1,&done);
+	check(!r&&done==1&&transfer.config_count==4&&
+		!transfer.configs[3].rx_len&&!transfer.configs[3].stretch&&
+		geni_i2c_dma_device(&i2c)==&wrapper&&geni_i2c_dma_device(&i2c)!=&provider,
+		"a write after a read clears RX length and keeps the wrapper DMA owner");
 	log_info("=== Qualcomm GENI I2C self test: %u passed, %u failed ===",passed,failed);
 	#undef check
+	free(dma_tree);
 	return failed?EIO:0;
 }
 
