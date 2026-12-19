@@ -613,6 +613,8 @@ static int window_seat_ime_selftest(void){
 	input_set_attached(&test_remote,true);
 	input_report_key(&test_remote,KEY_LEFT,true);
 	input_sync(&test_remote);
+	for(unsigned attempt=0;attempt<64&&!test_modes_has_role(window_path,"remote");attempt++)
+		task_yield();
 	check(test_info_has_role(remote_path,"remote")&&
 		test_modes_has_role(window_path,"remote"),
 		"reattached input restores its role after a fresh routed event");
