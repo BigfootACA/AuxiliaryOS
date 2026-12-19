@@ -155,6 +155,7 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"desktop",2);
 	put_int(writer,"pid",42);
 	put_int(writer,"ownerTgid",40);
+	put_int(writer,"ownerSid",40);
 	put_int(writer,"ownerUid",1001);
 	put_int(writer,"ownerGid",1001);
 	put_bool(writer,"noKeyboardFocus",false);

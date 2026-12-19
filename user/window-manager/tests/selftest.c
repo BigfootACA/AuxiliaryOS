@@ -1205,6 +1205,7 @@ static int wm_mock_window_answer(
 	WM_MOCK_INT("desktop",window->desktop_id);
 	WM_MOCK_INT("pid",window->owner_pid);
 	WM_MOCK_INT("ownerTgid",window->owner_tgid);
+	WM_MOCK_INT("ownerSid",window->owner_sid);
 	WM_MOCK_INT("ownerUid",window->owner_uid);
 	WM_MOCK_INT("ownerGid",window->owner_gid);
 	WM_MOCK_INT("ownerBus",window->owner_bus);
@@ -1464,6 +1465,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,window->desktop_id);
 		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
 		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
+		wm_test_put_int(writer,"ownerSid",window->owner_sid);
 		wm_test_put_int(writer,"ownerUid",window->owner_uid);
 		wm_test_put_int(writer,"ownerGid",window->owner_gid);
 		wm_test_put_int(writer,"ownerBus",window->owner_bus);
@@ -1501,6 +1503,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"desktop",window->desktop_id);
 		wm_test_put_int(writer,"pid",window->owner_pid);
 		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
+		wm_test_put_int(writer,"ownerSid",window->owner_sid);
 		wm_test_put_int(writer,"ownerUid",window->owner_uid);
 		wm_test_put_int(writer,"ownerGid",window->owner_gid);
 		wm_test_put_int(writer,"ownerBus",window->owner_bus);
