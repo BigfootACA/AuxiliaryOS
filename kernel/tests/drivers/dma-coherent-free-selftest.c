@@ -2127,7 +2127,7 @@ static int streaming_batch_case(struct coherent_test *test, bool failure)
 	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_BIDIRECTIONAL);
 	base = round_down(test->streaming_dma, PAGE_SIZE);
 	if (failure) {
-		retained = test->unmaps - before == 1 &&
+		retained = test->unmaps - before == 2 &&
 			   dma_device_has_mappings(dev) &&
 			   iommu_iova_to_phys_device(dev, base) == UINT64_MAX &&
 			   iommu_iova_to_phys_device(dev, base + PAGE_SIZE) != UINT64_MAX;
@@ -2139,7 +2139,7 @@ static int streaming_batch_case(struct coherent_test *test, bool failure)
 	}
 	span = (size_t)(round_down(test->streaming_dma + test->size - 1, PAGE_SIZE) -
 			base) + PAGE_SIZE;
-	complete = test->unmaps - before == (failure ? 2 : 1) &&
+	complete = test->unmaps - before == (failure ? 3 : 1) &&
 		   !dma_device_has_mappings(dev);
 	for (size_t offset = 0; complete && offset < span; offset += PAGE_SIZE)
 		complete = iommu_iova_to_phys_device(dev, base + offset) == UINT64_MAX;

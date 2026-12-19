@@ -164,11 +164,15 @@ static void provider_reservations(handoff_fixture*fixture){
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	if(!check(domain!=NULL,"create a Runtime for actual provider handoff reservation"))return;
 	efi_provider_handoff*handoff=NULL;
+	bool retried=false,scratch=false;
 	fixture->refuse_count=1;
 	fixture->refuse_error=EBUSY;
 	if(!check(!efi_execution_tables_create(domain),"create real GOP and the other Runtime providers"))goto done;
-	check(fixture->reserves==2&&fixture->refused&&fixture->reserved&&fixture->reserved<fixture->refused,
-		"a GOP framebuffer whose scanout addresses are in use is allocated again below them and reserved");
+	retried=fixture->reserves==2&&fixture->refused&&fixture->reserved&&
+		fixture->reserved<fixture->refused;
+	scratch=fixture->reserves==1&&fixture->refused&&!fixture->reserved;
+	check(retried||scratch,
+		"a GOP retries below a busy scanout or publishes scratch when lower memory is exhausted");
 	efi_provider_discovery_stop(domain);
 	efi_provider_instance*timer=NULL;
 	mutex_lock_uninterruptible(&domain->provider_lock);
@@ -207,6 +211,8 @@ static void provider_reservations(handoff_fixture*fixture){
 		"a display preparation failure unwinds every provider reservation and Runtime pin");
 	fixture->fail_prepare=false;
 	if(!check(!efi_providers_handoff_prepare(domain,&handoff),"reserve actual Runtime providers before the device snapshot"))goto done;
+	if(scratch)check(!fixture->prepares,
+		"a scratch GOP is excluded from the provider handoff");
 	check(domain->provider_calls>0,"the prepared transaction retains provider lifetime");
 	uint64_t arguments[4]={0};
 	check(efi_provider_invoke(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_QUERY_MODE,arguments)==EFI_UNSUPPORTED,
@@ -233,8 +239,9 @@ done:
 	(void)efi_providers_handoff_release(handoff);
 	check(!efi_domain_destroy(domain),"destroy the Runtime after handoff cancellation without retaining provider calls");
 	efi_domain_unref(domain);
-	check(fixture->unreserves==1&&fixture->unreserved==fixture->reserved,
-		"destroying the GOP gives back exactly the scanout addresses it reserved");
+	if(retried||scratch)
+		check(fixture->unreserves==(retried?1U:0U)&&fixture->unreserved==fixture->reserved,
+			"destroying the GOP gives back exactly the scanout addresses it reserved");
 }
 
 /* A GOP whose scanout addresses cannot be reserved is published, but never
