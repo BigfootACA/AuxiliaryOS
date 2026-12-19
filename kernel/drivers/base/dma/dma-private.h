@@ -24,11 +24,18 @@ extern spinlock dma_devices_lock;
 extern dma_device*dma_devices;
 
 typedef struct dma_iommu_batch dma_iommu_batch;
-extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size);
+extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t limit,
+	size_t alignment,const char*caller,dma_addr_t*dma);
 #ifdef CONFIG_SELFTEST
 extern void dma_iommu_test_fail_batch_alloc(device*dev);
+extern int dma_iommu_map_test_range(device*dev,uint64_t paddr,size_t size,
+	uint64_t limit,size_t alignment,const char*caller,dma_addr_t*dma);
+extern int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch);
 #endif
 extern void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
+extern int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
+	uint64_t*reserved_start,uint64_t*reserved_end,char*owner_id,size_t owner_size);
+extern bool iommu_reserved_iova_warn_once(device*consumer);
 extern int dma_iommu_reserve(device*dev,uint64_t limit,size_t size,
 	uint64_t alignment,uint64_t offset,uint64_t required,
 	dma_iommu_batch**out,uint64_t*address);
@@ -49,6 +56,7 @@ extern void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir);
 typedef enum dma_iommu_test_event{
 	DMA_IOMMU_TEST_DOMAIN_PINNED,
 	DMA_IOMMU_TEST_RESERVATION_UNLINKED,
+	DMA_IOMMU_TEST_MAP_STARTED,
 }dma_iommu_test_event;
 typedef void(*dma_iommu_test_hook)(device*dev,dma_iommu_test_event event,void*data);
 extern void dma_iommu_test_set_hook(dma_iommu_test_hook hook,void*data);

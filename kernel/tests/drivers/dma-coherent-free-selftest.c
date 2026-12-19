@@ -2048,6 +2048,55 @@ out:
 	return r;
 }
 
+static int reserved_identity_backing_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	page *backing = NULL;
+	uint64_t physical = UINT64_MAX, address = UINT64_MAX, next;
+	bool mapped = false;
+	int r = EIO;
+
+	test->size = 3 * PAGE_SIZE;
+	test->domain->core.aperture_start = PAGE_SIZE;
+	test->domain->core.aperture_end = UINT64_MAX;
+	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX),
+		"allow alternate IOVA allocation for reserved physical backing");
+	backing = alloc_pages(2);
+	require(test, backing, "allocate a real backing page for the fake IOMMU");
+	physical = page_to_phys(backing);
+	require(test, !iommu_reserve_iova_device(dev, physical, test->size),
+		"reserve the identity IOVAs containing the backing pages");
+	require(test, !dma_iommu_map_test_range(dev, physical, test->size, UINT64_MAX,
+		4 * PAGE_SIZE, __func__, &address),
+		"map reserved physical backing through an alternate IOVA");
+	mapped = true;
+	require(test, address != physical && !(address & (4 * PAGE_SIZE - 1U)),
+		"alternate IOVA preserves the coherent allocation alignment");
+	for (size_t offset = 0; offset < test->size; offset += PAGE_SIZE)
+		require(test, iommu_iova_to_phys_device(dev, address + offset) ==
+			      physical + offset,
+		"alternate IOVA resolves to the reserved physical backing page");
+	require(test, iommu_iova_to_phys_device(dev, physical) == UINT64_MAX &&
+		      !iommu_reserved_iova_next(&test->domain->core, physical, test->size, &next) &&
+		      next != physical,
+		"reserved identity hole remains unmapped while the backing is live");
+	require(test, !iommu_reserved_iova_next(&test->domain->core, address, test->size, &next) &&
+		      next == address,
+		"allocated IOVA remains outside the reserved range");
+	dma_iommu_unmap_range(dev, address, test->size);
+	mapped = false;
+	require(test, iommu_iova_to_phys_device(dev, address) == UINT64_MAX &&
+		      iommu_iova_to_phys_device(dev, physical) == UINT64_MAX,
+		"unmap alternate IOVA without weakening the reserved hole");
+	r = 0;
+out:
+	if (mapped)
+		dma_iommu_unmap_range(dev, address, test->size);
+	if (backing)
+		free_pages(backing, 2);
+	return r;
+}
+
 static int streaming_batch_case(struct coherent_test *test, bool failure)
 {
 	device *dev = test->consumer_dev;
@@ -2791,6 +2840,10 @@ static int coherent_run(unsigned int mode)
 		r = coherent_payload_ownership(test);
 		goto out;
 	}
+	if (mode == 34) {
+		r = reserved_identity_backing_case(test);
+		goto out;
+	}
 	if (test->top_boundary) {
 		r = top_boundary_case(test);
 		goto out;
@@ -3062,7 +3115,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 33; mode++) {
+	for (unsigned int mode = 0; mode <= 34; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

@@ -95,6 +95,7 @@ struct iommu_attachment{
 	bool detaching;
 	bool rollback_failed;
 	bool streams_detached;
+	bool dma_reserved_warned;
 	iommu_attachment*next;
 };
 
@@ -109,6 +110,9 @@ extern int iommu_find_iova_domain(
 extern int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
 /* Drops the reservation exactly [start,end] that attachment made; ENOENT if none. */
 extern int iommu_attachment_unreserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
+extern int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
+	uint64_t*reserved_start,uint64_t*reserved_end,char*owner_id,size_t owner_size);
+extern bool iommu_reserved_iova_warn_once(device*consumer);
 extern int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
 	bool allow_owner,iommu_iova_claim*claim);
 extern void iommu_mapping_release(iommu_iova_claim*claim);

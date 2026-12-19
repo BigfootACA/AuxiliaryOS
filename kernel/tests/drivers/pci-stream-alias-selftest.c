@@ -109,11 +109,13 @@ static int alias_tree(alias_fixture*t,bool masked){
 /* Exercise the shared coherent ledger; streaming maps reserve separate IOVAs. */
 static dma_addr_t alias_shared_map(device*dev,void*cpu,size_t size,dma_direction dir){
 	uintn_t physical=mm_virt_to_phys((uintn_t)cpu);
-	int r=dma_iommu_map_range(dev,physical,size);
+	dma_addr_t address;
+	uint64_t mask=dev->dma_mask?dev->dma_mask:UINT64_MAX;
+	int r=dma_iommu_map_range(dev,physical,size,mask,PAGE_SIZE,__func__,&address);
 
 	(void)dir;
 	if(r){SETERR(r);return UINT64_MAX;}
-	return physical;
+	return address;
 }
 
 static void alias_shared_unmap(device*dev,dma_addr_t dma,size_t size,dma_direction dir){

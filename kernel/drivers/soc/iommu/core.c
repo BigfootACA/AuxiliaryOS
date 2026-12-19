@@ -913,6 +913,65 @@ int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t siz
 	return iommu_reserved_iova_visit(domain,iommu_iova_skip,&skip);
 }
 
+int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
+	uint64_t*reserved_start,uint64_t*reserved_end,char*owner_id,size_t owner_size){
+	uintn_t flags;
+	uint64_t end;
+	int r=ENOENT;
+
+	if(!domain||!size||!reserved_start||!reserved_end||!owner_id||!owner_size||
+		start>UINT64_MAX-(size-1U))return EINVAL;
+	end=start+size-1U;
+	owner_id[0]=0;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_iova_reservation*region=iommu_reservations;region;region=region->global_next)
+		if(region->owner&&region->owner->domain==domain&&
+			region->start<=end&&start<=region->end){
+			const char*name=region->owner->consumer?
+				region->owner->consumer->id:"unknown";
+			size_t length=MIN(strlen(name),owner_size-1U);
+			*reserved_start=region->start;
+			*reserved_end=region->end;
+			memcpy(owner_id,name,length);
+			owner_id[length]=0;
+			r=0;
+			goto out;
+		}
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
+		if(a->domain!=domain)continue;
+		for(size_t i=0;i<a->dt_reserved_count;i++){
+			uint64_t region_start=a->dt_reserved[i][0];
+			uint64_t region_end=a->dt_reserved[i][1];
+			if(region_start>end||region_end<start)continue;
+			const char*name=a->consumer?a->consumer->id:"unknown";
+			size_t length=MIN(strlen(name),owner_size-1U);
+			*reserved_start=region_start;
+			*reserved_end=region_end;
+			memcpy(owner_id,name,length);
+			owner_id[length]=0;
+			r=0;
+			goto out;
+		}
+	}
+out:
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return r;
+}
+
+bool iommu_reserved_iova_warn_once(device*consumer){
+	uintn_t flags;
+	bool report=false;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next)
+		if(a->consumer==consumer){
+			report=!a->dma_reserved_warned;
+			a->dma_reserved_warned=true;
+			break;
+		}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return report;
+}
+
 static bool iommu_dma_stats;
 
 REGISTER_CMDLINE(iommu_dma_stats){
