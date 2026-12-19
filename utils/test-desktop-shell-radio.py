@@ -305,7 +305,12 @@ def restart_without_assistive(guest):
             raise AssertionError("old desktop-shell could not be stopped")
     guest.command("desktop-session --no-assistive &")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
-        if guest.command("pidof desktop-shell || true").strip():
+        shells = [
+            pid for pid in guest.command(
+                "pidof desktop-shell || true"
+            ).split() if pid.isdigit()
+        ]
+        if shells:
             return
         time.sleep(0.1)
     raise TimeoutError("replacement desktop did not appear")
