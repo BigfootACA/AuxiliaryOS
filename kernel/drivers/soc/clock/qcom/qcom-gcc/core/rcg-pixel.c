@@ -7,6 +7,8 @@ unsigned qcom_rcg_get_parent(clk_hw*hw){
 	uint32_t cfg,selector;
 	if (!clock || !clock->owner || !clock->desc)
 		return UINT_MAX;
+	if(qcom_rcg_unclaimed(clock))
+		return UINT_MAX;
 	if(qcom_rcg_shared(clock)&&clock->parked&&clock->parked_valid)
 		cfg=clock->parked_cfg;
 	else if (qcom_gcc_read(clock->owner, clock->desc->bank,
@@ -47,6 +49,7 @@ int qcom_rcg_set_parent(clk_hw*hw,unsigned index){
 		clock->parked_cfg=cfg;
 		clock->parked_valid=true;
 	}
+	clock->software_cfg_ready=true;
 	clock->cached_rate=0;
 	(void)qcom_parent_resolve(clock,index);
 	return 0;
@@ -132,6 +135,7 @@ uint64_t qcom_rcg_recalc_rate(clk_hw*hw,uint64_t parent_rate){
 	profile=clock->owner->profile;
 	end=(unsigned)desc->rate_start+desc->rate_count;
 	if(end>profile->num_rates)return 0;
+	if(qcom_rcg_unclaimed(clock))return 0;
 	if(qcom_rcg_shared(clock)&&clock->parked&&clock->parked_valid)
 		cfg=clock->parked_cfg;
 	else if(qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg)!=0)return 0;
@@ -263,6 +267,7 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 		if(!r)r=clear;
 	}
 	if(!r){
+		clock->software_cfg_ready=true;
 		clock->rate_requested=true;
 		clock->cached_rate=(uint32_t)MIN(cached_rate,UINT32_MAX);
 		if(shared){
@@ -359,7 +364,8 @@ int qcom_rcg_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 	}
 	r=qcom_rcg_configure(clock,true,rate->source,rate->hid,rate->m,rate->n,rate->rate);
 	if(!r)return 0;
-	if(parent_changed){
+	/* A root with no known source has none to go back to. */
+	if(parent_changed&&old_index<clock->desc->parent_count){
 		clk_hw*old_parent;
 		rollback=qcom_parent_get(clock,old_index,&old_parent);
 		if(!rollback)rollback=clk_set_parent(&handle,old_parent);

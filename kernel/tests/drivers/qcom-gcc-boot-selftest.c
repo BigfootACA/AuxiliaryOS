@@ -323,7 +323,7 @@ done:
 }
 
 static int gcc_boot_selftest(void){
-	const qcom_gcc_clock_desc rcg={.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,.reg=0x100};
+	const qcom_gcc_clock_desc rcg={.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,.reg=0x100,.safe_src=2};
 	const qcom_gcc_clock_desc pll={.type=QCOM_CLK_PLL,.shift=QCOM_PLL_TYPE_ZONDA,.width=16};
 	const qcom_gcc_pll_config config={.type=QCOM_PLL_TYPE_ZONDA,.l=10};
 	const qcom_gcc_profile profile={.clocks=&pll,.num_clocks=1,.pll_configs=&config,.num_pll_configs=1};
@@ -347,7 +347,8 @@ static int gcc_boot_selftest(void){
 	regs[0x104/4]=0x10b;
 	memcpy(before,regs,4096);
 	check(!qcom_rcg_initialize(&clock)&&!memcmp(before,regs,4096),"register a live unowned RCG without changing its source");
-	check(clock.parked_valid&&!clock.parked&&clock.parked_cfg==0x10b,"cache the live configuration without claiming a completed park");
+	check(clock.parked_valid&&clock.parked&&!clock.software_cfg_ready&&clock.parked_cfg==((uint32_t)rcg.safe_src<<8),
+		"hold an AuxOS safe state instead of the live firmware configuration until a consumer claims the root");
 	clock.desc=&pll;
 	clock.hw=(clk_hw){.private=&clock,.ops=qcom_clock_ops(QCOM_CLK_PLL)};
 	data.clocks=&clock;

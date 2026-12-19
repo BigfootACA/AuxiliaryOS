@@ -148,7 +148,7 @@ static int rcg_running_parent_test(void){
 	};
 	static const qcom_gcc_rate rate={500000000U,1U,1U,0U,0U};
 	static const qcom_gcc_clock_desc desc={.name="rcg-parent-test",.type=QCOM_CLK_RCG2,
-		.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,.width=5,.parent_count=2,.rate_count=1};
+		.flags=QCOM_CLK_RCG_SHARED,.width=5,.parent_count=2,.rate_count=1};
 	static const qcom_gcc_profile profile={.parents=parents,.num_parents=2,
 		.rates=&rate,.num_rates=1,.num_clocks=3};
 	static const clk_ops ops={.enable=rcg_parent_enable,.disable=rcg_parent_disable,
@@ -157,12 +157,13 @@ static int rcg_running_parent_test(void){
 	clk_hw*parent_hws[2];
 	clk*parent_handles[2]={0};
 	qcom_gcc_bank bank;
+	device dev={0};
 	clk root;
 	int r=EIO;
 	if(!f)return ENOMEM;
 	bank=(qcom_gcc_bank){.base=(uint8_t*)f->regs,.size=sizeof(f->regs),
 		.read=rcg_hardware_read,.context=f};
-	f->data=(qcom_gcc_data){.profile=&profile,.clocks=f->clocks,.banks=&bank,.num_banks=1};
+	f->data=(qcom_gcc_data){.dev=&dev,.profile=&profile,.clocks=f->clocks,.banks=&bank,.num_banks=1};
 	spinlock_init(&f->data.lock);
 	for(unsigned i=0;i<2;i++){
 		f->parents[i].rate=i?500000000U:19200000U;
@@ -178,12 +179,16 @@ static int rcg_running_parent_test(void){
 	f->regs[0]=QCOM_RCG_CMD_UPDATE;
 	if(qcom_rcg_wait_update(&f->clocks[0])!=ETIMEDOUT||f->updates)goto out;
 	f->regs[0]=0;
-	if(qcom_rcg_initialize(&f->clocks[0]))goto out;
+	/* Registration runs every source, so the update that parks the root completes. */
+	if(qcom_rcg_initialize(&f->clocks[0])||!f->clocks[0].parked||f->updates!=1U||f->regs[0]||f->regs[1])goto out;
+	if(f->parents[0].running||f->parents[1].running)goto out;
+	/* A parked root writes nothing until it is enabled; the update then holds its source. */
+	if(clk_prepare_enable(&root)||f->clocks[0].parked||f->updates!=2U||!f->parents[0].running)goto out;
 	f->parents[1].error=EIO;
-	if(clk_set_rate(&root,500000000U)!=EIO||f->regs[0]||f->regs[1])goto out;
+	if(clk_set_rate(&root,500000000U)!=EIO||f->regs[0]||f->regs[1]||f->updates!=2U)goto out;
 	f->parents[1].error=0;
-	if(clk_set_rate(&root,500000000U)||f->updates!=2U||f->parents[1].running)goto out;
-	if(clk_prepare_enable(&root)||!f->parents[1].running)goto out;
+	if(clk_set_rate(&root,500000000U)||f->updates!=4U)goto out;
+	if(!f->parents[1].running||f->parents[0].running)goto out;
 	if(clk_set_parent(&root,parent_hws[0])||!f->parents[0].running||f->parents[1].running)goto out;
 	if(parent_hws[0]->enable_count!=1U||parent_hws[1]->enable_count)goto out;
 	r=0;

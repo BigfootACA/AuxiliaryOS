@@ -425,6 +425,16 @@ bool qcom_rcg_shared(qcom_gcc_clock*clock){
 	       (clock->desc->flags & QCOM_CLK_RCG_SHARED);
 }
 
+/*
+ * A NO_INIT_PARK root registered without a state of its own has no known source
+ * or rate until a consumer requests one: the clock core then cannot skip an
+ * explicit request that matches the safe source we merely hold for it.
+ */
+bool qcom_rcg_unclaimed(qcom_gcc_clock*clock){
+	return qcom_rcg_shared(clock)&&(clock->desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)&&
+	       clock->parked&&!clock->software_cfg_ready;
+}
+
 int qcom_branch_is_quiesced(clk_hw *hw, bool *quiesced)
 {
 	qcom_gcc_clock *clock = qcom_clock(hw), *parent_clock;
@@ -696,8 +706,16 @@ static int qcom_rcg_park_at_registration(qcom_gcc_clock*clock){
 		if(sources[index-1U].hw)
 			clk_disable_unprepare(&sources[index-1U]);
 	free(sources);
-	if(r)
-		dev_warn(clock->owner->dev,"%s cannot park at registration: %s",desc->name,strerror(r));
+	/* A parent that is not registered yet retries the probe: expected, not a warning. */
+	if(r==EPROBE_DEFER){
+		dev_dbg(clock->owner->dev,"%s parks after its parents register",desc->name);
+		return r;
+	}
+	if(r){
+		uint32_t cmd=0;
+		(void)qcom_gcc_read(clock->owner,desc->bank,desc->reg,&cmd);
+		dev_warn(clock->owner->dev,"%s cannot park at registration: %s, CMD_RCGR %#x",desc->name,strerror(r),cmd);
+	}
 	return r;
 }
 
@@ -758,6 +776,11 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 	if(!(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)){
 		/* Firmware may leave the root on a source nobody keeps running. */
 		r=qcom_rcg_park_at_registration(clock);
+		if(r==ETIMEDOUT){
+			clock->parked=false;
+			clock->parked_valid=false;
+			return r;
+		}
 		if(r)
 			return r;
 		dev_dbg(clock->owner->dev,"%s firmware CFG %#x, parked on source %u",
@@ -767,9 +790,10 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 		return 0;
 	}
 	/* A firmware consumer may still need this root before its driver probes. */
-	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
+	clock->parked_cfg=(uint32_t)desc->safe_src<<8;
 	clock->parked_valid=true;
-	clock->parked=false;
+	clock->parked=true;
+	clock->software_cfg_ready=false;
 	return 0;
 }
 
@@ -786,6 +810,8 @@ int qcom_rcg_enable(clk_hw*hw){
 		return 0;
 	}
 	if(unlikely(!clock->parked_valid))return EINVAL;
+	if((clock->desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)&&!clock->software_cfg_ready)
+		return EINVAL;
 	/* From our own state only: the consumer gets the safe source's rate. */
 	if(clock->parked&&!clock->rate_requested&&!clock->parked_enable_noted&&
 	   clock->parked_cfg==((uint32_t)clock->desc->safe_src<<8)){

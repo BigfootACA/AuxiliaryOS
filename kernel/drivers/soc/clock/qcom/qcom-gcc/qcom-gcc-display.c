@@ -11,11 +11,18 @@ static const qcom_gcc_profile*const profiles[]={
 	&sm8750_disp_profile,
 };
 
+/* Downstream bindings name the multimedia rails as supplies; ARC levels are LOW_SVS plus one. */
+static const qcom_gcc_supply registration_supplies[]={
+	{"vdd_mm",65U},{"vdd_mx",65U},
+};
+
 const qcom_gcc_profile_group qcom_gcc_display_profiles={
 	.profiles=profiles,
 	.count=ARRAY_SIZE(profiles),
 	.bindings=sm8750_disp_bindings,
 	.num_bindings=ARRAY_SIZE(sm8750_disp_bindings),
+	.registration_supplies=registration_supplies,
+	.num_registration_supplies=ARRAY_SIZE(registration_supplies),
 };
 
 static const qcom_gcc_profile*const sm8550_profiles[]={

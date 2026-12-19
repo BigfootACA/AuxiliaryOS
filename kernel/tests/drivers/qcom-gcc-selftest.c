@@ -738,6 +738,7 @@ done:
 #define PARK_TEST_RCG 0x00U
 #define PARK_TEST_BOOT 0x20U
 #define PARK_TEST_MARKED 0x40U
+#define PARK_TEST_STUCK 0x60U
 #define PARK_TEST_GDSCR 0x80U
 #define PARK_TEST_PLL_SOURCE 1U
 #define PARK_TEST_KEPT_PLL_A 0x200U
@@ -751,6 +752,8 @@ typedef struct qcom_gcc_park_fixture{
 	bool power_down_completes;
 	bool power_down_seen;
 	unsigned power_down_polls;
+	/* The stuck root finishes an update only once released. */
+	bool stuck_released;
 }qcom_gcc_park_fixture;
 
 /* The domain root has a clock only from XO or from a running PLL. */
@@ -784,6 +787,21 @@ static int qcom_gcc_park_read(void*context,uint32_t reg,uint32_t*value){
 				f->latched_source=source;
 			}
 		}
+		if(*cell&QCOM_RCG_CMD_ROOT_EN)
+			*cell&=~QCOM_RCG_CMD_ROOT_OFF;
+		else
+			*cell|=QCOM_RCG_CMD_ROOT_OFF;
+	}
+	if(reg==PARK_TEST_STUCK){
+		if(f->stuck_released)
+			*cell&=~QCOM_RCG_CMD_UPDATE;
+		if(*cell&QCOM_RCG_CMD_ROOT_EN)
+			*cell&=~QCOM_RCG_CMD_ROOT_OFF;
+		else
+			*cell|=QCOM_RCG_CMD_ROOT_OFF;
+	}
+	if(reg==PARK_TEST_MARKED){
+		*cell&=~QCOM_RCG_CMD_UPDATE;
 		if(*cell&QCOM_RCG_CMD_ROOT_EN)
 			*cell&=~QCOM_RCG_CMD_ROOT_OFF;
 		else
@@ -833,6 +851,88 @@ static const clk_ops qcom_gcc_park_pll_ops={
 	.is_enabled=qcom_gcc_park_pll_is_enabled,
 	.recalc_rate=qcom_gcc_park_pll_rate,
 };
+
+typedef struct unvote_rail{
+	bool enabled;
+	unsigned disable_failures;
+	unsigned disables;
+}unvote_rail;
+
+static int unvote_rail_enable(regulator_dev*rdev){
+	unvote_rail*rail=regulator_get_drvdata(rdev);
+	rail->enabled=true;
+	return 0;
+}
+
+static int unvote_rail_disable(regulator_dev*rdev){
+	unvote_rail*rail=regulator_get_drvdata(rdev);
+	rail->disables++;
+	if(rail->disable_failures){
+		rail->disable_failures--;
+		return EIO;
+	}
+	rail->enabled=false;
+	return 0;
+}
+
+static int unvote_rail_is_enabled(regulator_dev*rdev){
+	unvote_rail*rail=regulator_get_drvdata(rdev);
+	return rail->enabled;
+}
+
+static const regulator_ops unvote_rail_ops={
+	.enable=unvote_rail_enable,
+	.disable=unvote_rail_disable,
+	.is_enabled=unvote_rail_is_enabled,
+};
+
+/* A rail whose disable fails stays held, so the cleanup that follows can retry it. */
+static __attribute__((noinline)) bool qcom_gcc_registration_unvote_retry_test(void){
+	static device rail_dev;
+	static unvote_rail rail;
+	static const regulator_desc desc={
+		.name="qcom-gcc-unvote-rail",
+		.ops=&unvote_rail_ops,
+		.fixed_uV=800000,
+	};
+	regulator_config config={.dev=&rail_dev,.driver_data=&rail};
+	qcom_gcc_data data={0};
+	regulator_dev*rdev;
+	bool ok=false;
+	int first;
+	int second;
+	memset(&rail,0,sizeof(rail));
+	rdev=regulator_register(&desc,&config);
+	if(!rdev)
+		return false;
+	data.registration_supplies=zalloc(sizeof(*data.registration_supplies));
+	if(!data.registration_supplies)
+		goto out;
+	data.registration_supplies[0].reg=regulator_get(NULL,desc.name);
+	if(!data.registration_supplies[0].reg)
+		goto out;
+	data.num_registration_supplies=1;
+	if(regulator_enable(data.registration_supplies[0].reg)!=0)
+		goto out;
+	data.registration_supplies[0].enabled=true;
+	rail.disable_failures=1;
+	first=qcom_gcc_registration_unvote(&data);
+	if(first==0||data.num_registration_supplies!=1||!data.registration_supplies||
+		!data.registration_supplies[0].enabled||!rail.enabled)
+		goto out;
+	second=qcom_gcc_registration_unvote(&data);
+	ok=second==0&&data.num_registration_supplies==0&&!data.registration_supplies&&
+		!rail.enabled&&rail.disables==2;
+out:
+	if(data.num_registration_supplies){
+		rail.disable_failures=0;
+		(void)qcom_gcc_registration_unvote(&data);
+	}
+	free(data.registration_supplies);
+	if(regulator_unregister(rdev)!=0)
+		ok=false;
+	return ok;
+}
 
 /* PLLs a NO_INIT_PARK or boot-protected root can select keep their state across a park. */
 static __attribute__((noinline)) void qcom_gcc_park_kept_pll_test(clk_hw*xo,unsigned*passed,unsigned*failed){
@@ -1004,6 +1104,8 @@ static int qcom_gcc_shared_park_selftest(void){
 			.reg=PARK_TEST_BOOT,.width=5,.rate_count=2,.parent_count=2},
 		{.name="park-test-marked",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,
 			.reg=PARK_TEST_MARKED,.width=5,.rate_count=2,.parent_count=2},
+		{.name="park-test-stuck",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,
+			.reg=PARK_TEST_STUCK,.width=5,.rate_count=2,.parent_count=2},
 	};
 	static const qcom_gcc_gdsc_desc domain={
 		.name="park-test-gdsc",.gdscr=PARK_TEST_GDSCR,
@@ -1018,7 +1120,8 @@ static int qcom_gcc_shared_park_selftest(void){
 	device dev={0};
 	qcom_gcc_bank bank={0};
 	qcom_gcc_data data={0};
-	qcom_gcc_clock rcg={0},boot_root={0},marked_root={0};
+	qcom_gcc_clock rcg={0},boot_root={0},marked_root={0},stuck_root={0};
+	clk*stuck_handles[2]={NULL};
 	qcom_gcc_domain gdsc={0};
 	clk_fixed_rate xo={0};
 	clk_hw pll={0};
@@ -1057,8 +1160,8 @@ static int qcom_gcc_shared_park_selftest(void){
 	boot_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[1]};
 	boot_root.hw=(clk_hw){.name=clocks[1].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.private=&boot_root};
 	boot_root.hw.boot_handoff_count=1;
-	marked_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[2]};
-	marked_root.hw=(clk_hw){.name=clocks[2].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.private=&marked_root};
+	marked_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[2],.parent_hws=parent_hws,.parent_handles=parent_handles};
+	marked_root.hw=(clk_hw){.name=clocks[2].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.parents=parent_hws,.num_parents=2,.private=&marked_root};
 	f->regs[PARK_TEST_RCG/4U]=QCOM_RCG_CMD_ROOT_OFF;
 	f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=0x101U;
 	f->regs[PARK_TEST_BOOT/4U]=QCOM_RCG_CMD_ROOT_OFF;
@@ -1076,9 +1179,53 @@ static int qcom_gcc_shared_park_selftest(void){
 	check(!qcom_rcg_initialize(&boot_root)&&!boot_root.parked&&
 		f->regs[(PARK_TEST_BOOT+QCOM_RCG_CFG_REG)/4U]==0x101U,
 		"leave a boot-protected shared root unchanged during registration");
-	check(!qcom_rcg_initialize(&marked_root)&&!marked_root.parked&&
+	check(!qcom_rcg_initialize(&marked_root)&&marked_root.parked&&marked_root.parked_valid&&
+		marked_root.parked_cfg==((uint32_t)clocks[2].safe_src<<8)&&
 		f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]==0x101U,
-		"leave a NO_INIT_PARK shared root unchanged during registration");
+		"construct an AuxOS safe state without writing a NO_INIT_PARK root during registration");
+	r=marked_root.hw.ops->enable(&marked_root.hw);
+	check(r==EINVAL&&f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]==0x101U,
+		"refuse to write a NO_INIT_PARK root before a rate or parent transition");
+	r=qcom_rcg_configure(&marked_root,true,clocks[2].safe_src,0,0,0,19200000U);
+	check(!r&&marked_root.software_cfg_ready&&marked_root.rate_requested&&
+		f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]==0x101U,
+		"build the NO_INIT_PARK state from an explicit software rate");
+	r=marked_root.hw.ops->enable(&marked_root.hw);
+	check(!r&&f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]==
+		((uint32_t)clocks[2].safe_src<<8),
+		"write the NO_INIT_PARK root only after its software state is explicit");
+	if(!r)marked_root.hw.ops->disable(&marked_root.hw);
+	/* The clock core skips a request that matches what a root reports, so an unclaimed root reports nothing. */
+	if(clk_hw_register(&marked_root.hw)==0){
+		clk marked_handle={.hw=&marked_root.hw};
+		uint32_t*marked_cfg=&f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U];
+		uint32_t live;
+		r=qcom_rcg_initialize(&marked_root);
+		check(!r&&!clk_get_rate(&marked_handle)&&!clk_get_parent(&marked_handle),
+			"report a NO_INIT_PARK root nobody requested as having no rate and no source");
+		live=*marked_cfg;
+		r=clk_set_rate(&marked_handle,19200000U);
+		check(!r&&marked_root.software_cfg_ready&&*marked_cfg==live,
+			"claim a NO_INIT_PARK root by asking for the rate of its safe source");
+		r=clk_prepare_enable(&marked_handle);
+		check(!r&&*marked_cfg==((uint32_t)clocks[2].safe_src<<8),
+			"enable that root through the clock core after the request");
+		if(!r)
+			clk_disable_unprepare(&marked_handle);
+		r=qcom_rcg_initialize(&marked_root);
+		live=*marked_cfg;
+		check(!r&&!marked_root.software_cfg_ready,"return the NO_INIT_PARK root to its unclaimed state");
+		r=clk_set_parent(&marked_handle,xo_hw);
+		check(!r&&marked_root.software_cfg_ready&&*marked_cfg==live,
+			"claim a NO_INIT_PARK root by selecting the parent of its safe source");
+		r=clk_prepare_enable(&marked_handle);
+		check(!r&&*marked_cfg==((uint32_t)clocks[2].safe_src<<8),
+			"enable that root through the clock core after the parent request");
+		if(!r)
+			clk_disable_unprepare(&marked_handle);
+		if(clk_hw_unregister(&marked_root.hw)!=0)
+			failed++;
+	}else check(false,"register the NO_INIT_PARK root with the clock core");
 	gdsc=(qcom_gcc_domain){.owner=&data,.desc=&domain};
 	gdsc.domain=(power_domain){.name=domain.name,.ops=&qcom_gdsc_ops,.private=&gdsc};
 	r=qcom_gdsc_ops.power_on(&gdsc.domain);
@@ -1114,6 +1261,56 @@ static int qcom_gcc_shared_park_selftest(void){
 	r=qcom_gdsc_ops.power_on(&gdsc.domain);
 	check(r==ENOTRECOVERABLE&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE)&&!f->power_down_seen,
 		"report an unrecoverable domain when power-down does not complete after a failed power-up");
+	/* A root whose update never completes, as a CRM-owned camera root after Android. */
+	stuck_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[3],.parent_hws=parent_hws,.parent_handles=stuck_handles};
+	stuck_root.hw=(clk_hw){.name=clocks[3].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.parents=parent_hws,.num_parents=2,
+		.private=&stuck_root};
+	f->regs[PARK_TEST_STUCK/4U]=QCOM_RCG_CMD_ROOT_OFF;
+	f->regs[(PARK_TEST_STUCK+QCOM_RCG_CFG_REG)/4U]=0x101U;
+	r=qcom_rcg_initialize(&stuck_root);
+	check(r==ETIMEDOUT&&!stuck_root.parked&&!stuck_root.parked_valid&&
+		(f->regs[PARK_TEST_STUCK/4U]&QCOM_RCG_CMD_UPDATE),
+		"fail registration when a shared root leaves its update pending");
+	r=stuck_root.hw.ops->enable(&stuck_root.hw);
+	check(r==EINVAL,"refuse to enable a root left unknown before a consumer sets its rate");
+	f->stuck_released=true;
+	r=qcom_rcg_configure(&stuck_root,true,0,1U,0,0,19200000U);
+	check(!r&&f->regs[(PARK_TEST_STUCK+QCOM_RCG_CFG_REG)/4U]==1U&&stuck_root.parked_valid&&
+		stuck_root.parked_cfg==1U&&stuck_root.rate_requested,
+		"reprogram the source and divider of a root left unknown when a consumer sets its rate");
+	{
+		/* The downstream camera CRM owns these roots: software never parks them at registration. */
+		static const char*const crm_roots[]={
+			"cam_cc_camnoc_rt_axi_clk_src","cam_cc_cphy_rx_clk_src","cam_cc_csid_clk_src",
+			"cam_cc_tfe_0_clk_src","cam_cc_tfe_1_clk_src","cam_cc_tfe_2_clk_src",
+		};
+		const qcom_gcc_profile*camcc=qcom_gcc_find_compatible_profile(&qcom_gcc_sdm845_profiles,"qcom,sm8750-camcc");
+		const qcom_gcc_profile*legacy_disp=qcom_gcc_find_compatible_profile(&qcom_gcc_sdm845_profiles,"qcom,sdm845-dispcc");
+		const qcom_gcc_profile*dispcc=qcom_gcc_find_compatible_profile(&qcom_gcc_display_profiles,"qcom,sm8750-dispcc");
+		unsigned marked=0,legacy_marked=0,disp_marked=0;
+		for(unsigned i=0;camcc&&i<ARRAY_SIZE(crm_roots);i++)
+			for(unsigned id=0;id<camcc->num_clocks;id++)
+				if(camcc->clocks[id].name&&!strcmp(camcc->clocks[id].name,crm_roots[i])&&
+				   (camcc->clocks[id].flags&QCOM_CLK_RCG_NO_INIT_PARK))
+					marked++;
+		for(unsigned id=0;legacy_disp&&id<legacy_disp->num_clocks;id++)
+			if(legacy_disp->clocks[id].name&&!strcmp(legacy_disp->clocks[id].name,"disp_cc_mdss_mdp_clk_src")&&
+			   (legacy_disp->clocks[id].flags&QCOM_CLK_RCG_NO_INIT_PARK))
+				legacy_marked++;
+		for(unsigned id=0;dispcc&&id<dispcc->num_clocks;id++)
+			if(dispcc->clocks[id].name&&!strcmp(dispcc->clocks[id].name,"disp_cc_mdss_mdp_clk_src")&&
+			   (dispcc->clocks[id].flags&QCOM_CLK_RCG_NO_INIT_PARK))
+				disp_marked++;
+		check(camcc&&marked==ARRAY_SIZE(crm_roots)&&legacy_marked==1U&&disp_marked==1U,
+			"leave every retained camera and display root unparked at registration");
+		check(qcom_gcc_sdm845_profiles.num_registration_supplies==3&&
+			!strcmp(qcom_gcc_sdm845_profiles.registration_supplies[0].name,"vdd_mm")&&
+			qcom_gcc_display_profiles.num_registration_supplies==2&&
+			!strcmp(qcom_gcc_display_profiles.registration_supplies[0].name,"vdd_mm"),
+			"vote the multimedia rails of the SM8750 camera and display controllers while they register");
+		check(qcom_gcc_registration_unvote_retry_test(),
+			"keep a registration rail whose disable fails so the cleanup can retry it");
+	}
 	qcom_gcc_park_kept_pll_test(xo_hw,&passed,&failed);
 	qcom_gcc_park_voted_pll_test(xo_hw,&passed,&failed);
 done:

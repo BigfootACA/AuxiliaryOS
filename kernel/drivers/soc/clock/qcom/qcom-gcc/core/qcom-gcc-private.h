@@ -62,6 +62,8 @@ typedef struct qcom_gcc_clock {
 	clk park_vote;
 	/* A consumer has programmed a rate since registration. */
 	bool rate_requested;
+	/* A NO_INIT_PARK root has an AuxOS-owned rate or parent transition. */
+	bool software_cfg_ready;
 	/* Enabled once while still parked on the safe source with no rate. */
 	bool parked_enable_noted;
 } qcom_gcc_clock;
@@ -129,6 +131,8 @@ struct qcom_gcc_data {
 	power_domain_handle *parent_domain;
 	qcom_gcc_regulator*supplies;
 	unsigned num_supplies;
+	qcom_gcc_regulator*registration_supplies;
+	unsigned num_registration_supplies;
 	bool probe_cleanup_pending;
 	/* Checks the domains AuxOS touched after every other handoff participant. */
 	device_handoff_participant handoff;
@@ -179,6 +183,7 @@ extern int qcom_branch_is_quiesced(clk_hw *hw, bool *quiesced);
 extern uint64_t qcom_parent_rate(clk_hw *hw, uint64_t parent_rate);
 extern const qcom_gcc_rate *qcom_rcg_find_rate(qcom_gcc_clock *clock,uint64_t wanted);
 extern bool qcom_rcg_shared(qcom_gcc_clock *clock);
+extern bool qcom_rcg_unclaimed(qcom_gcc_clock *clock);
 extern int qcom_rcg_is_enabled(clk_hw *hw);
 extern int qcom_rcg_wait_update(qcom_gcc_clock *clock);
 extern int qcom_rcg_force_enable(qcom_gcc_clock *clock);
@@ -238,6 +243,7 @@ extern int qcom_gcc_configure_pll(qcom_gcc_data *data,const qcom_gcc_pll_config 
 extern int qcom_gcc_validate(qcom_gcc_data *data);
 extern int qcom_gcc_initialize(qcom_gcc_data *data);
 extern int qcom_gcc_release(qcom_gcc_data *data, bool provider_registered,bool reset_registered, bool domains_registered);
+extern int qcom_gcc_registration_unvote(qcom_gcc_data *data);
 extern int qcom_gcc_handoff_register(qcom_gcc_data *data);
 
 #endif

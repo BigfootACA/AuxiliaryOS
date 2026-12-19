@@ -13,6 +13,60 @@ static void qcom_gcc_probe_trace(qcom_gcc_data*data,const char*stage,const char*
 	if(trace_probe)dev_dbg(data->dev,"probe %s: %s",stage,name?:data->profile->compatible);
 }
 
+/* The group's registration supplies stay on until every root of the controller is parked. */
+static int qcom_gcc_registration_vote(qcom_gcc_data*data,const qcom_gcc_profile_group*group){
+	if(!group->num_registration_supplies)
+		return 0;
+	data->registration_supplies=zalloc(sizeof(*data->registration_supplies)*group->num_registration_supplies);
+	if(!data->registration_supplies)
+		return ENOMEM;
+	for(unsigned i=0;i<group->num_registration_supplies;i++){
+		const qcom_gcc_supply*desc=&group->registration_supplies[i];
+		regulator*supply=regulator_get_optional(data->dev,desc->name);
+		qcom_gcc_regulator*handle;
+		int voltage;
+		int r;
+		if(!supply){
+			r=errno;
+			errno=0;
+			if(!r||r==ENODEV||r==ENOENT)
+				continue;
+			return r;
+		}
+		handle=&data->registration_supplies[data->num_registration_supplies++];
+		handle->reg=supply;
+		voltage=regulator_get_voltage(supply);
+		r=regulator_set_voltage(supply,MAX(voltage,(int)desc->min_uV),INT_MAX);
+		if(!r)
+			r=regulator_enable(supply);
+		if(r)
+			return r;
+		handle->enabled=true;
+	}
+	return 0;
+}
+
+/* A handle leaves only once both its disable and its put succeeded, so a failed cleanup can be retried. */
+int qcom_gcc_registration_unvote(qcom_gcc_data*data){
+	int r;
+	while(data->num_registration_supplies){
+		qcom_gcc_regulator*supply=&data->registration_supplies[data->num_registration_supplies-1U];
+		if(supply->enabled){
+			r=regulator_disable(supply->reg);
+			if(r)
+				return r;
+			supply->enabled=false;
+		}
+		r=regulator_put_checked(supply->reg);
+		if(r)
+			return r;
+		data->num_registration_supplies--;
+	}
+	free(data->registration_supplies);
+	data->registration_supplies=NULL;
+	return 0;
+}
+
 static int qcom_gcc_probe(device*dev){
 	qcom_gcc_data*data;
 	const qcom_gcc_profile_group*group;
@@ -123,6 +177,9 @@ static int qcom_gcc_probe(device*dev){
 		    (r = qcom_gcc_handoff_hold(data)) != 0)
 			goto fail;
 	}
+	r = qcom_gcc_registration_vote(data, group);
+	if (r)
+		goto fail;
 	qcom_gcc_probe_trace(data,"keepalive",NULL);
 	r = qcom_gcc_initialize(data);
 	if (r)
@@ -143,6 +200,10 @@ static int qcom_gcc_probe(device*dev){
 		if((r=clk_hw_register(hw))!=0)goto fail;
 		data->registered_hws[data->registered_count++]=hw;
 	}
+	/* Every root is parked: drop the registration votes together. */
+	r = qcom_gcc_registration_unvote(data);
+	if (r)
+		goto fail;
 	if(profile->num_clocks){
 		qcom_gcc_probe_trace(data,"clock provider",NULL);
 		if((r=clk_provider_register(&data->clock_provider))!=0)goto fail;
@@ -225,7 +286,10 @@ no_memory:
 	r=ENOMEM;
 	fail:
 	{
+		int unvoted=qcom_gcc_registration_unvote(data);
 		int cleanup=qcom_gcc_release(data,provider_registered,reset_registered,data->domain_provider.registered);
+		if(!cleanup)
+			cleanup=unvoted;
 		if(cleanup){
 			data->probe_cleanup_pending=true;
 			dev->remove_pending=true;
@@ -242,6 +306,8 @@ static int qcom_gcc_remove(device*dev){
 	if(!data->probe_cleanup_pending)
 		for(unsigned id=0;data->domains&&id<data->profile->num_gdscs;id++)
 			if(data->domains[id].supply_enabled)return EBUSY;
+	if((r=qcom_gcc_registration_unvote(data))!=0)
+		return r;
 	r=qcom_gcc_release(data,data->clock_provider.registered,data->reset.registered,data->domain_provider.registered);
 	if(!r)data->probe_cleanup_pending=false;
 	return r;
