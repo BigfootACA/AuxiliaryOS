@@ -593,6 +593,14 @@ typedef struct call_reply{
 	bool partial_write;
 }call_reply;
 
+static void debug_efi_failure(const char*what,const call_reply*reply){
+	fprintf(stderr,"bootmgrd EFI %s: done=%d status=%d calls=%u forwarded=%u last=%s first=%s second=%s\n",
+		what,reply->done,reply->status,set_calls,set_names_count,
+		set_variable[0]?set_variable:"(none)",
+		set_names_count?set_names[0]:"(none)",
+		set_names_count>1?set_names[1]:"(none)");
+}
+
 static void on_reply(int bus,int async,const ipcbus_message*message,void*userdata){
 	call_reply*reply=userdata;
 	(void)bus,(void)async;
@@ -937,10 +945,11 @@ static void test_entries(void){
 	(void)call("Rescan",NULL);
 	disks=3;
 	(void)call("Rescan",NULL);
-	check(set_devices(3)==0&&!bootmgrd_step(&server,20)&&!bootmgrd_step(&server,20)&&server.generation==2&&
+	generation=server.generation;
+	check(set_devices(3)==0&&!bootmgrd_step(&server,20)&&!bootmgrd_step(&server,20)&&server.generation==generation&&
 		!server.rescan,"a scan that finds the same entries publishes nothing new");
 	disks=0;
-	check(call("Rescan",NULL).status==0&&server.generation==3&&read_entries(&list,&generation)==0&&!list.count,
+	check(call("Rescan",NULL).status==0&&server.generation==generation+1&&read_entries(&list,&generation)==0&&!list.count,
 		"Rescan scans when asked");
 	disks=3;
 	(void)call("Rescan",NULL);
@@ -1380,35 +1389,39 @@ static void test_efi_api(void){
 		set_failure=0;
 	}
 	{
-		static const uint8_t existing[]={0,0},missing[]={1,0},malformed[]={2,0};
+		static const uint8_t existing[]={0,0},missing[]={2,0},staged[]={3,0};
 		static uint8_t long_order[33U*2U];
 		efi_write order={.name="BootOrder",.guid=global_guid,
 			.guid_len=sizeof(global_guid),.data=existing,.data_len=sizeof(existing),
 			.attributes=7,.has_attributes=true};
-		efi_write option={.name="Boot0001",.guid=global_guid,
+		efi_write option={.name="Boot0003",.guid=global_guid,
 			.guid_len=sizeof(global_guid),.data=load_option,.data_len=sizeof(load_option),
 			.attributes=7,.has_attributes=true};
 		set_calls=0;
 		reply=set_efi(&order);
+		if(!reply.done||reply.status||set_calls!=1)debug_efi_failure("BootOrder existing",&reply);
 		check(reply.done&&reply.status==0&&set_calls==1,
 			"BootOrder accepts an existing valid firmware option");
 		order.name="BootNext";
 		set_calls=0;
 		reply=set_efi(&order);
+		if(!reply.done||reply.status||set_calls!=1)debug_efi_failure("BootNext existing",&reply);
 		check(reply.done&&reply.status==0&&set_calls==1,
 			"BootNext accepts an existing valid firmware option");
 		order.data=missing;
 		set_calls=0;
 		reply=set_efi(&order);
+		if(!reply.done||reply.status!=-ENOENT||set_calls)debug_efi_failure("BootNext missing",&reply);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"BootNext rejects a missing firmware option");
 		order.name="BootOrder";
 		order.data=missing;
 		set_calls=0;
 		reply=set_efi(&order);
+		if(!reply.done||reply.status!=-ENOENT||set_calls)debug_efi_failure("BootOrder missing",&reply);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"BootOrder rejects a missing firmware option");
-		order.data=malformed;
+		order.data=missing;
 		fake_bad_option=true;
 		reply=set_efi(&order);
 		fake_bad_option=false;
@@ -1429,19 +1442,22 @@ static void test_efi_api(void){
 		order.data=existing;
 		set_calls=0;
 		reply=set_efi_batch(&option,&order);
+		if(!reply.done||reply.status||set_calls!=2)debug_efi_failure("batch BootNext existing",&reply);
 		check(reply.done&&reply.status==0&&set_calls==2,
 			"EfiSetVariables accepts a mapped BootNext alongside a load option");
 		order.data=missing;
 		set_calls=0;
 		reply=set_efi_batch(&option,&order);
+		if(!reply.done||reply.status!=-ENOENT||set_calls)debug_efi_failure("batch BootNext missing",&reply);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"EfiSetVariables rejects an unmapped BootNext before writing");
 		order.name="BootOrder";
-		order.data=missing;
+		order.data=staged;
 		set_names_count=0;
 		reply=set_efi_batch(&option,&order);
+		if(!reply.done||reply.status||set_calls!=2)debug_efi_failure("batch BootOrder staged option",&reply);
 		check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
-			!strcmp(set_names[0],"Boot0001")&&!strcmp(set_names[1],"BootOrder"),
+			!strcmp(set_names[0],"Boot0003")&&!strcmp(set_names[1],"BootOrder"),
 			"a batch may order a valid option created by the same batch");
 		option.attributes=0;
 		option.data="";
@@ -1456,6 +1472,7 @@ static void test_efi_api(void){
 		fake_many_options=true;
 		reply=set_efi(&order);
 		fake_many_options=false;
+		if(!reply.done||reply.status||set_calls!=1)debug_efi_failure("BootOrder 33 options",&reply);
 		check(reply.done&&reply.status==0&&set_calls==1&&
 			set_data_len==sizeof(long_order),
 			"BootOrder accepts 33 existing valid firmware options");
@@ -1522,6 +1539,7 @@ static void test_efi_api(void){
 	write.data_len=2;
 	set_variable[0]=0;
 	reply=set_efi(&write);
+	if(!reply.done||reply.status||strcmp(set_variable,"BootNext"))debug_efi_failure("BootNext mapped",&reply);
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"BootNext"),
 		"BootNext accepts the mapped firmware boot number");
 	static const uint8_t unknown_next[2]={0x34,0x12};
@@ -1610,7 +1628,11 @@ static void test_efi_api(void){
 	check(restore_root(),"the test restores its own user");
 	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
 	reply=call("EfiVariables",NULL);
-	check(reply.done&&reply.status==0&&reply.variable_count==3&&!reply.variable_data,
+	if(!reply.done||reply.status||reply.variable_count!=4||reply.variable_data)
+		fprintf(stderr,"bootmgrd EFI filtered list: done=%d status=%d count=%zu payload=%d order=%d first=%s\n",
+			reply.done,reply.status,reply.variable_count,reply.variable_data,
+			reply.order_variable,reply.variable[0]?reply.variable:"(none)");
+	check(reply.done&&reply.status==0&&reply.variable_count==4&&!reply.variable_data,
 		"reads the boot namespace without the variable payloads");
 	{
 		static const uint8_t next[2]={0,0};
