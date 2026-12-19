@@ -178,18 +178,65 @@ static int check_gpi(fdt tree,int node,const char**problem){
 	const fdt32_t*cells=fdt_getprop(tree,node,"#dma-cells",NULL);
 	const fdt32_t*channels=fdt_getprop(tree,node,"dma-channels",NULL);
 	const fdt32_t*mask=fdt_getprop(tree,node,"dma-channel-mask",NULL);
-	uint32_t number,mask_value;
+	const fdt32_t*downstream_channels=fdt_getprop(tree,node,"qcom,max-num-gpii",NULL);
+	const fdt32_t*downstream_mask=fdt_getprop(tree,node,"qcom,gpii-mask",NULL);
+	const fdt32_t*statics=fdt_getprop(tree,node,"qcom,static-gpii-mask",NULL);
+	const fdt32_t*factor=fdt_getprop(tree,node,"qcom,ev-factor",NULL);
+	uint32_t number,mask_value,enabled=0,highest=0;
+	uint64_t base=0,size=0;
+	int length=0;
+	const void*irqs;
 	if(!cells||(fdt32_to_cpu(*cells)!=3&&fdt32_to_cpu(*cells)!=5)){
 		*problem="#dma-cells must be 3 or 5";
 		return EINVAL;
 	}
-	if(!channels||!mask){*problem="missing DMA channel capacity";return EINVAL;}
+	if((channels&&downstream_mask)||(downstream_channels&&mask)){
+		*problem="cannot mix the upstream and downstream GPI capacity properties";
+		return EINVAL;
+	}
+	if(fdt32_to_cpu(*cells)==5&&(!downstream_channels||!downstream_mask)){
+		*problem="5-cell requests require the downstream capacity properties";
+		return EINVAL;
+	}
+	if(fdt32_to_cpu(*cells)==3&&(!channels||!mask)){
+		*problem="3-cell requests require dma-channels and dma-channel-mask";
+		return EINVAL;
+	}
+	if(!channels){channels=downstream_channels;mask=downstream_mask;}
 	number=fdt32_to_cpu(*channels),mask_value=fdt32_to_cpu(*mask);
 	if(!number||number>32||!mask_value||(number<32&&(mask_value>>number))){
 		*problem="DMA channel mask exceeds the declared capacity";
 		return EINVAL;
 	}
-	return check_reg(tree,node,problem);
+	enabled=mask_value;
+	if(statics){
+		uint32_t static_value=fdt32_to_cpu(*statics);
+		if(static_value&(number<32?~((uint32_t)BIT(number)-1U):0)){
+			*problem="static instance mask exceeds the declared capacity";
+			return EINVAL;
+		}
+		enabled|=static_value;
+	}
+	if(factor){
+		uint32_t value=fdt32_to_cpu(*factor);
+		if(value>=32U||number>(UINT32_MAX>>value)){
+			*problem="event ring factor overflows the instance count";
+			return EINVAL;
+		}
+	}
+	for(unsigned bit=0;bit<32;bit++)if(enabled&BIT(bit))highest=bit+1U;
+	if(check_reg(tree,node,problem))return EINVAL;
+	if(!fdt_get_reg(tree,node,0,&base,&size)||size<0x4000ULL*highest){
+		*problem="register window does not cover every enabled instance";
+		return EINVAL;
+	}
+	if((irqs=fdt_getprop(tree,node,"interrupts",&length))){
+		if(!length||length%4||(unsigned)length/4U<highest){
+			*problem="interrupt list does not cover every enabled instance";
+			return EINVAL;
+		}
+	}
+	return 0;
 }
 
 static int check_bam(fdt tree,int node,const char**problem){
@@ -269,12 +316,18 @@ static void report_node(fdt tree,int node,serial_kind kind,const char*path){
 	if(kind==SERIAL_GPI){
 		const fdt32_t*channels=fdt_getprop(tree,node,"dma-channels",NULL);
 		const fdt32_t*mask=fdt_getprop(tree,node,"dma-channel-mask",NULL);
-		log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u channels=%u mask=%#x",
+		const fdt32_t*statics=fdt_getprop(tree,node,"qcom,static-gpii-mask",NULL);
+		if(!channels){
+			channels=fdt_getprop(tree,node,"qcom,max-num-gpii",NULL);
+			mask=fdt_getprop(tree,node,"qcom,gpii-mask",NULL);
+		}
+		log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u icc=%u dmas=%u channels=%u mask=%#x static=%#x",
 			path,serial_kind_name(kind),node_compatible(tree,node),
 			(unsigned long long)base,(unsigned long long)size,
 			property_words(tree,node,"interrupts"),property_words(tree,node,"clock-names"),
 			property_words(tree,node,"interconnects"),property_words(tree,node,"dmas"),
-			channels?fdt32_to_cpu(*channels):0U,mask?fdt32_to_cpu(*mask):0U);
+			channels?fdt32_to_cpu(*channels):0U,mask?fdt32_to_cpu(*mask):0U,
+			statics?fdt32_to_cpu(*statics):0U);
 	}else if(kind==SERIAL_BAM){
 		const fdt32_t*ee=fdt_getprop(tree,node,"qcom,ee",NULL);
 		log_info("%s: %s %s reg=%#llx+%#llx irq=%u clocks=%u dmas=%u ee=%u",

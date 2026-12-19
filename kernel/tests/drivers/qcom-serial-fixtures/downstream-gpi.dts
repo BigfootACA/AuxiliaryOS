@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Downstream GPI binding contract fixture. It is compiled standalone and is
+ * not a substitute for a real vendor device tree.
+ */
+/dts-v1/;
+#include <dt-bindings/dma/qcom-gpi.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "qcom,gpi-binding-contract";
+	interrupt-parent = <&intc>;
+
+	intc: interrupt-controller {
+		compatible = "qcom,test-interrupt-controller";
+		interrupt-controller;
+		#interrupt-cells = <3>;
+	};
+
+	clocks: clock-controller {
+		compatible = "qcom,test-clock-controller";
+		#clock-cells = <1>;
+	};
+
+	gpi_dma: dma-controller@800000 {
+		compatible = "qcom,gpi-dma";
+		reg = <0 0x00800000 0 0x70000>;
+		#dma-cells = <5>;
+		qcom,max-num-gpii = <10>;
+		qcom,gpii-mask = <0x3f>;
+		qcom,static-gpii-mask = <0x40>;
+		qcom,ev-factor = <2>;
+		qcom,gpi-ee-offset = <0>;
+		interrupts = <GIC_SPI 588 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 589 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 590 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 591 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 592 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 593 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 594 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	geniqup@8c0000 {
+		compatible = "qcom,geni-se-qup";
+		reg = <0 0x008c0000 0 0x6000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&clocks 4>, <&clocks 5>;
+		clock-names = "m-ahb", "s-ahb";
+
+		serial@8c0000 {
+			compatible = "qcom,geni-uart";
+			reg = <0 0x008c0000 0 0x4000>;
+			interrupts = <GIC_SPI 600 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clocks 0>, <&clocks 1>;
+			clock-names = "se", "se-clk";
+			dmas = <&gpi_dma 0 1 QCOM_GPI_UART 64 2>,
+			       <&gpi_dma 1 1 QCOM_GPI_UART 64 2>;
+			dma-names = "tx", "rx";
+		};
+
+		i2c@8c4000 {
+			compatible = "qcom,geni-i2c";
+			reg = <0 0x008c4000 0 0x4000>;
+			interrupts = <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clocks 2>, <&clocks 3>;
+			clock-names = "se", "se-clk";
+			dmas = <&gpi_dma 0 2 QCOM_GPI_I2C 64 1>,
+			       <&gpi_dma 1 2 QCOM_GPI_I2C 64 1>;
+			dma-names = "tx", "rx";
+		};
+	};
+};

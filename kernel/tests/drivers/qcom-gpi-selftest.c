@@ -335,6 +335,131 @@ static int qcom_gpi_selftest(void){
 	check(!qcom_gpi_probe_prep_nop(NULL)&&errno==EINVAL,
 		"reject a NOP probe without a GPI channel");
 	check(!qcom_gpi_channels_paired(NULL,NULL),"unrelated DMA channels cannot share GPI recovery");
+	{
+		gpi_device xlate={
+			.max_instances=4,.instance_mask=0x0f,.dynamic_instance_mask=0x0b,
+			.static_instance_mask=0x04,.downstream=true,
+		};
+		gpi_device upstream=xlate;
+		gpi_instance *xinstances;
+		dma_chan xchans[4][GPI_CHANNELS_PER_INSTANCE];
+		gpi_request request;
+		gpi_channel*selected=NULL;
+		const uint32_t cells3[]={0,1,QCOM_GPI_I2C};
+		const uint32_t sun[]={0,1,QCOM_GPI_I2C,64,0};
+		const uint32_t priority[]={0,1,QCOM_GPI_I2C,64,1};
+		const uint32_t unknown[]={0,1,QCOM_GPI_I2C,64,0x20};
+		const uint32_t static_bad[]={0,1,QCOM_GPI_I2C,64,2};
+		const uint32_t static_ok[]={0,1,QCOM_GPI_I2C,64,6};
+		const uint32_t wildcard[]={UINT32_MAX,1,QCOM_GPI_I2C,64,0};
+		const uint32_t chid_bad[]={2,1,QCOM_GPI_I2C,64,0};
+		const uint32_t seid_bad[]={0,8,QCOM_GPI_I2C,64,0};
+		const uint32_t proto_bad[]={0,1,QCOM_GPI_I2C+1,64,0};
+		const uint32_t zero_tres[]={0,1,QCOM_GPI_I2C,0,0};
+		const uint32_t odd_tres[]={0,1,QCOM_GPI_I2C,48,0};
+		const uint32_t large_tres[]={0,1,QCOM_GPI_I2C,128,0};
+		const uint32_t tx1[]={0,1,QCOM_GPI_I2C,64,0};
+		const uint32_t rx1[]={1,1,QCOM_GPI_I2C,64,0};
+		const uint32_t rx3[]={1,3,QCOM_GPI_I2C,64,0};
+		const uint32_t rx2_spi[]={1,2,QCOM_GPI_SPI,64,0};
+		const uint32_t tx5[]={0,5,QCOM_GPI_I2C,64,0};
+		#define reset_channels() do{ \
+			for(unsigned i=0;i<4;i++)for(unsigned c=0;c<GPI_CHANNELS_PER_INSTANCE;c++) \
+				xinstances[i].channels[c].chan->allocated=false; \
+		}while(0)
+		xinstances=zalloc(4U*sizeof(*xinstances));
+		if(!xinstances)return ENOMEM;
+		memzero(xchans,sizeof(xchans));
+		xlate.instances=xinstances;
+		upstream.downstream=false;
+		for(unsigned i=0;i<4;i++){
+			xinstances[i].gpi=&xlate;
+			xinstances[i].id=i;
+			xinstances[i].enabled=!!(xlate.instance_mask&BIT(i));
+			for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+				xinstances[i].channels[chid].instance=&xinstances[i];
+				xinstances[i].channels[chid].chid=chid;
+				xinstances[i].channels[chid].chan=&xchans[i][chid];
+				xchans[i][chid].private=&xinstances[i].channels[chid];
+			}
+		}
+		check(!gpi_request_parse(&upstream,cells3,3,&request)&&
+			request.tres==GPI_TRANSFER_ELEMENTS&&!request.priority&&
+			!request.static_selector,
+			"normalize a 3-cell upstream request");
+		check(gpi_request_parse(&xlate,cells3,3,&request)==EINVAL,
+			"reject 3-cell requests on a downstream controller");
+		check(gpi_request_parse(&upstream,sun,5,&request)==EINVAL,
+			"reject 5-cell requests on an upstream controller");
+		check(!gpi_request_parse(&xlate,sun,5,&request)&&request.tres==64&&
+			!request.priority&&!request.static_selector,
+			"accept the sun 64-TRE flags-0 request");
+		check(!gpi_request_parse(&xlate,priority,5,&request)&&request.priority,
+			"decode the downstream event priority bit");
+		check(gpi_request_parse(&xlate,unknown,5,&request)==EINVAL,
+			"reject unknown request flag bits instead of ignoring them");
+		check(gpi_request_parse(&xlate,static_bad,5,&request)==EINVAL,
+			"reject a static selector outside the static instance mask");
+		check(!gpi_request_parse(&xlate,static_ok,5,&request)&&request.static_selector==3,
+			"decode a valid one-based static selector");
+		check(!gpi_request_parse(&xlate,wildcard,5,&request)&&request.chid==UINT32_MAX,
+			"keep a wildcard channel id for selection");
+		check(gpi_request_parse(&xlate,chid_bad,5,&request)==EINVAL,
+			"reject a channel id beyond a GPII");
+		check(gpi_request_parse(&xlate,seid_bad,5,&request)==EINVAL,
+			"reject a serial engine id beyond the GPI range");
+		check(gpi_request_parse(&xlate,proto_bad,5,&request)==EINVAL,
+			"reject an unknown protocol");
+		check(gpi_request_parse(&xlate,zero_tres,5,&request)==EINVAL&&
+			gpi_request_parse(&xlate,odd_tres,5,&request)==EINVAL,
+			"require a nonzero power-of-two TRE count");
+		check(gpi_request_parse(&xlate,large_tres,5,&request)==E2BIG,
+			"reject a TRE count above the fixed ring instead of truncating it");
+		gpi_device tight=xlate;
+		tight.event_factor=3;
+		check(gpi_request_parse(&tight,sun,5,&request)==E2BIG,
+			"reject a TRE count whose event ring would overflow");
+		check(!gpi_request_parse(&xlate,tx1,5,&request)&&
+			!gpi_request_select(&xlate,&request,&selected)&&
+			selected==&xinstances[0].channels[0],
+			"place a dynamic TX request on the first enabled instance");
+		xinstances[0].channels[0].chan->allocated=true;
+		check(!gpi_request_parse(&xlate,rx1,5,&request)&&
+			!gpi_request_select(&xlate,&request,&selected)&&
+			selected==&xinstances[0].channels[1]&&selected->seid==1&&
+			selected->requested_tres==64&&!selected->priority&&
+			selected->protocol==QCOM_GPI_I2C,
+			"pair RX with the instance, SE and protocol of its TX");
+		xinstances[0].channels[1].chan->allocated=true;
+		check(!gpi_request_parse(&xlate,tx1,5,&request)&&
+			gpi_request_select(&xlate,&request,&selected)==EBUSY,
+			"refuse to allocate the same channel twice");
+		xinstances[1].channels[0].chan->allocated=true;
+		xinstances[1].channels[0].seid=2;
+		xinstances[1].channels[0].protocol=QCOM_GPI_I2C;
+		check(!gpi_request_parse(&xlate,rx3,5,&request)&&
+			gpi_request_select(&xlate,&request,&selected)==EINVAL,
+			"refuse to pair RX with a TX bound to another SE");
+		check(!gpi_request_parse(&xlate,rx2_spi,5,&request)&&
+			gpi_request_select(&xlate,&request,&selected)==EINVAL,
+			"refuse to pair RX with another protocol on the same SE");
+		reset_channels();
+		xinstances[1].channels[0].seid=0;
+		xinstances[1].channels[0].protocol=0;
+		for(unsigned i=0;i<4;i++){
+			if(i==2)continue;
+			for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++)
+				xinstances[i].channels[chid].chan->allocated=true;
+		}
+		check(!gpi_request_parse(&xlate,tx5,5,&request)&&
+			gpi_request_select(&xlate,&request,&selected)==ENODEV,
+			"never fall back to a static or masked-out instance");
+		check(!gpi_request_parse(&xlate,static_ok,5,&request)&&
+			!gpi_request_select(&xlate,&request,&selected)&&
+			selected==&xinstances[2].channels[0],
+			"allocate a reserved instance only through its static selector");
+		free(xinstances);
+	}
 	dma_chan core={.private=channel};
 	channel->chan=&core;
 	channel->resources=true;

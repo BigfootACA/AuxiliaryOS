@@ -379,48 +379,121 @@ bool gpi_poll_irq(gpi_instance*instance){
 	return gpi_handle_irq(instance,true);
 }
 
-static int gpi_find_instance(gpi_device*gpi,uint32_t seid){
-	for(unsigned i=0;i<gpi->max_instances;i++)if(gpi->instances[i].enabled){
+int gpi_request_parse(
+	const gpi_device*gpi,const uint32_t*args,unsigned count,gpi_request*request
+){
+	uint32_t flags=0;
+	if(!gpi||!args||!request)return EINVAL;
+	memzero(request,sizeof(*request));
+	if(gpi->downstream){
+		/*
+		 * Downstream requests add the ring size and a flags word whose low
+		 * bit selects the event priority and bits 1-4 a static instance.
+		 */
+		if(count!=5U)return EINVAL;
+		flags=args[4];
+		if(flags&~GPI_REQUEST_FLAGS_VALID)return EINVAL;
+		request->tres=args[3];
+		if(!request->tres||(request->tres&(request->tres-1U)))return EINVAL;
+		if(request->tres>GPI_TRANSFER_ELEMENTS)return E2BIG;
+		if(gpi->event_factor>=32U||request->tres>(GPI_EVENT_ELEMENTS>>gpi->event_factor))
+			return E2BIG;
+		request->priority=!!(flags&GPI_REQUEST_FLAGS_PRIORITY);
+		request->static_selector=
+			(flags&GPI_REQUEST_FLAGS_STATIC)>>GPI_REQUEST_FLAGS_SHIFT;
+		if(request->static_selector){
+			uint32_t mask=gpi->static_instance_mask;
+			if(!gpi->instances||request->static_selector>gpi->max_instances||
+				!(mask&BIT(request->static_selector-1U)))return EINVAL;
+		}
+	}else if(count==3U)request->tres=GPI_TRANSFER_ELEMENTS;
+	else return EINVAL;
+	request->chid=args[0];
+	request->seid=args[1];
+	request->protocol=args[2];
+	if((request->chid>=GPI_CHANNELS_PER_INSTANCE&&request->chid!=UINT32_MAX)||
+		request->seid>7U||request->protocol<QCOM_GPI_SPI||
+		request->protocol>QCOM_GPI_I2C)return EINVAL;
+	return 0;
+}
+
+static gpi_instance*gpi_dynamic_instance(gpi_device*gpi,const gpi_request*request){
+	unsigned i;
+	for(i=0;i<gpi->max_instances;i++){
 		gpi_instance*instance=&gpi->instances[i];
+		if(!instance->enabled||!(gpi->dynamic_instance_mask&BIT(i)))continue;
 		for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++)
-			if(instance->channels[chid].chan->allocated&&instance->channels[chid].seid==seid)return (int)i;
+			if(instance->channels[chid].chan->allocated&&
+				instance->channels[chid].seid==request->seid)return instance;
 	}
-	for(unsigned i=0;i<gpi->max_instances;i++)if(gpi->instances[i].enabled){
+	/*
+	 * An instance already carrying the other direction must own both, so a
+	 * request that cannot reuse it is reported as a mismatch, not placed on
+	 * a second GPII.
+	 */
+	for(i=0;i<gpi->max_instances;i++){
 		gpi_instance*instance=&gpi->instances[i];
-		if(!instance->channels[0].chan->allocated&&!instance->channels[1].chan->allocated)return (int)i;
+		unsigned chid=request->chid;
+		if(!instance->enabled||!(gpi->dynamic_instance_mask&BIT(i)))continue;
+		if(chid==UINT32_MAX)continue;
+		if(instance->channels[chid^1U].chan->allocated&&
+			!instance->channels[chid].chan->allocated)return instance;
 	}
-	return -1;
+	for(i=0;i<gpi->max_instances;i++){
+		gpi_instance*instance=&gpi->instances[i];
+		if(!instance->enabled||!(gpi->dynamic_instance_mask&BIT(i)))continue;
+		if(!instance->channels[0].chan->allocated&&
+			!instance->channels[1].chan->allocated)return instance;
+	}
+	return NULL;
+}
+
+static gpi_instance*gpi_request_instance(
+	gpi_device*gpi,const gpi_request*request
+){
+	if(request->static_selector){
+		gpi_instance*instance=&gpi->instances[request->static_selector-1U];
+		return instance->enabled?instance:NULL;
+	}
+	return gpi_dynamic_instance(gpi,request);
+}
+
+int gpi_request_select(
+	gpi_device*gpi,const gpi_request*request,gpi_channel**result
+){
+	gpi_instance*instance;
+	gpi_channel*channel,*peer;
+	uint32_t chid;
+	if(!gpi||!request||!result||!gpi->instances)return EINVAL;
+	if((instance=gpi_request_instance(gpi,request))==NULL)return ENODEV;
+	chid=request->chid;
+	if(chid==UINT32_MAX)
+		chid=!instance->channels[0].chan->allocated?GPI_TX_CHANNEL:GPI_RX_CHANNEL;
+	channel=&instance->channels[chid];
+	peer=&instance->channels[chid^1U];
+	if(channel->chan->allocated)return EBUSY;
+	if(peer->chan->allocated&&
+		(peer->seid!=request->seid||peer->protocol!=request->protocol))return EINVAL;
+	/* Nothing is published until every field has been validated. */
+	channel->seid=request->seid;
+	channel->protocol=request->protocol;
+	channel->requested_tres=request->tres;
+	channel->priority=request->priority;
+	*result=channel;
+	return 0;
 }
 
 static dma_chan*gpi_xlate(dma_device*engine,const uint32_t*args,unsigned count){
 	gpi_device*gpi=container_of(engine,gpi_device,engine);
-	uint32_t chid,seid,protocol;
-	int found;
-	/*
-	 * Downstream adds a ring size and an event priority. The rings here have
-	 * a fixed size, as in Linux, and the priority only chose whether events
-	 * complete in the interrupt; here they always complete outside it.
-	 */
-	if(gpi->downstream){
-		if(count!=5U||!args[3]||gpi->event_factor>=32U||GPI_TRANSFER_ELEMENTS>(GPI_EVENT_ELEMENTS>>gpi->event_factor))
-			return NULL;
-	}else if(count!=3U)return NULL;
-	chid=args[0];
-	seid=args[1];
-	protocol=args[2];
-	if((chid>=GPI_CHANNELS_PER_INSTANCE&&chid!=UINT32_MAX)||seid>7U||protocol<QCOM_GPI_SPI||protocol>QCOM_GPI_I2C)return NULL;
-	if((found=gpi_find_instance(gpi,seid))<0)return NULL;
-	if(chid==UINT32_MAX){
-		chid=!gpi->instances[found].channels[0].chan->allocated?0U:1U;
-		if(gpi->instances[found].channels[chid].chan->allocated)return NULL;
-	}
-	{
-		gpi_channel*channel=&gpi->instances[found].channels[chid];
-		if(channel->chan->allocated)return NULL;
-		channel->seid=seid;
-		channel->protocol=protocol;
-		return channel->chan;
-	}
+	gpi_channel*channel=NULL;
+	gpi_request request;
+	int r;
+	if((r=gpi_request_parse(gpi,args,count,&request))!=0)goto fail;
+	if((r=gpi_request_select(gpi,&request,&channel))!=0)goto fail;
+	return channel->chan;
+	fail:
+	errno=r;
+	return NULL;
 }
 
 static const dma_device_ops gpi_ops={
@@ -620,10 +693,20 @@ static int gpi_read_topology(gpi_device*gpi,const gpi_variant*variant){
 	if(!gpi->max_instances||gpi->max_instances>GPI_MAX_INSTANCES)return E2BIG;
 	if((r=gpi_read_u32_property(&gpi->dev->of,mask_name,&gpi->instance_mask))!=0)return r;
 	if(!gpi->instance_mask||(gpi->instance_mask&~((uint32_t)BIT(gpi->max_instances)-1U)))return EINVAL;
+	gpi->dynamic_instance_mask=gpi->instance_mask;
 	if(variant->downstream){
 		/* The downstream binding names the per-SoC EE offset the compatible implies upstream. */
 		if((r=gpi_read_u32_property(&gpi->dev->of,"qcom,gpi-ee-offset",&value))==0)gpi->ee_offset=value;
 		else if(r!=ENOENT)return r;
+		/*
+		 * Static instances are handed out only by selector and may sit
+		 * outside the dynamically allocated pool.
+		 */
+		if((r=gpi_read_u32_property(&gpi->dev->of,"qcom,static-gpii-mask",&value))==0){
+			if(value&~((uint32_t)BIT(gpi->max_instances)-1U))return EINVAL;
+			gpi->static_instance_mask=value;
+			gpi->instance_mask|=value;
+		}else if(r!=ENOENT)return r;
 		if((r=gpi_read_u32_property(&gpi->dev->of,"qcom,ev-factor",&value))!=0)return r;
 		if(value>=32U||GPI_TRANSFER_ELEMENTS>(GPI_EVENT_ELEMENTS>>value))return E2BIG;
 		gpi->event_factor=value;

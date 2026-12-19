@@ -50,6 +50,12 @@
 #define GPI_COMMAND_SPINS         1000000U
 #define GPI_TRE_MAX_LENGTH        0x00ffffffU
 
+/* Downstream request flags; upstream cells carry no flags word. */
+#define GPI_REQUEST_FLAGS_STATIC  (0x1eU)
+#define GPI_REQUEST_FLAGS_SHIFT   1U
+#define GPI_REQUEST_FLAGS_PRIORITY BIT(0)
+#define GPI_REQUEST_FLAGS_VALID   (GPI_REQUEST_FLAGS_STATIC|GPI_REQUEST_FLAGS_PRIORITY)
+
 #define GPI_TRE_NOP               0x01U
 #define GPI_TRE_DMA               0x10U
 #define GPI_TRE_IMMEDIATE_DMA     0x11U
@@ -204,6 +210,8 @@ struct gpi_channel{
 	unsigned chid;
 	uint32_t seid;
 	uint32_t protocol;
+	unsigned requested_tres;
+	bool priority;
 	gpi_ring ring;
 	spinlock lock;
 	dma_slave_config slave;
@@ -280,7 +288,10 @@ struct gpi_device{
 	unsigned max_instances;
 	unsigned public_channel_count;
 	unsigned event_factor;
+	/* Enabled instances, plus the pools dynamic and static requests draw from. */
 	uint32_t instance_mask;
+	uint32_t dynamic_instance_mask;
+	uint32_t static_instance_mask;
 	gpi_instance*instances;
 	dma_device engine;
 	device_dma_handoff handoff;
@@ -291,6 +302,15 @@ struct gpi_device{
 	void*test_data;
 #endif
 };
+
+typedef struct gpi_request{
+	uint32_t chid;
+	uint32_t seid;
+	uint32_t protocol;
+	unsigned tres;
+	unsigned static_selector;
+	bool priority;
+}gpi_request;
 
 typedef struct gpi_variant{
 	unsigned ee_offset;
@@ -319,6 +339,12 @@ extern void gpi_disable_interrupts(gpi_instance*instance);
 extern void gpi_disable_interrupts_locked(gpi_instance*instance);
 extern void gpi_program_channel(gpi_channel*channel);
 extern void gpi_purge_channel(gpi_channel*channel,bool error);
+extern int gpi_request_parse(
+	const gpi_device*gpi,const uint32_t*args,unsigned count,gpi_request*request
+);
+extern int gpi_request_select(
+	gpi_device*gpi,const gpi_request*request,gpi_channel**channel
+);
 extern int gpi_alloc_chan(dma_chan*chan);
 extern void gpi_free_chan(dma_chan*chan);
 extern int gpi_config(dma_chan*chan,const dma_slave_config*config);
