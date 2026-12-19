@@ -422,15 +422,9 @@ static void qcom_scm_dload_log(
 		scm->dload_address?"set":"-",bits_valid?"set":"-",pre,reason);
 }
 
-void qcom_scm_probe_download_mode(
-	qcom_scm_state*scm,const char*cmdline,const qcom_scm_test_transport*transport
-){
-	uint32_t mode,bits=UINT32_MAX,requested;
-	qcom_scm_dload_source source;
-	int r,rollback;
-	bool bits_valid;
-	if(unlikely(!scm))return;
-	source=qcom_scm_select_download_mode(cmdline,&mode);
+uint32_t qcom_scm_apply_download_policy(qcom_scm_state*scm,const char*cmdline){
+	uint32_t mode;
+	qcom_scm_dload_source source=qcom_scm_select_download_mode(cmdline,&mode);
 	scm->dload_source=source;
 	scm->dload_requested=source==QCOM_SCM_DLOAD_INVALID?QCOM_SCM_DLOAD_NODUMP:mode;
 	scm->dload_sdi_disable=scm->dload_requested==QCOM_SCM_DLOAD_NODUMP;
@@ -440,6 +434,19 @@ void qcom_scm_probe_download_mode(
 			(tree&&fdt_getprop(tree,scm->dev->of.node,
 			"qcom,sdi-enabled",NULL));
 	}
+	return mode;
+}
+
+void qcom_scm_probe_download_mode(
+	qcom_scm_state*scm,const char*cmdline,const qcom_scm_test_transport*transport
+){
+	uint32_t mode,bits=UINT32_MAX,requested;
+	qcom_scm_dload_source source;
+	int r,rollback;
+	bool bits_valid;
+	if(unlikely(!scm))return;
+	mode=qcom_scm_apply_download_policy(scm,cmdline);
+	source=scm->dload_source;
 	requested=scm->dload_requested;
 	scm->dload_panic_mode=0;
 #ifdef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY

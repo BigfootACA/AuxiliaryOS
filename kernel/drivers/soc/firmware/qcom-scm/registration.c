@@ -209,9 +209,10 @@ static int qcom_scm_probe(device*dev){
 		scm->irq_registered?" with wait-queue IRQ":""
 	);
 	if((r=device_dma_handoff_register(&scm->handoff,dev,NULL))!=0)goto fail;
-	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)
+	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0){
 		scm->reboot_registered=true;
-	else dev_error(dev,"failed to register reboot notifier: %s",strerror(r));
+		qcom_scm_early_release();
+	}else dev_error(dev,"failed to register reboot notifier: %s",strerror(r));
 	qcom_scm_probe_download_mode(scm,cmdline_get(),NULL);
 #ifndef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
 	if(scm->dload_address&&scm->dload_panic_mode){

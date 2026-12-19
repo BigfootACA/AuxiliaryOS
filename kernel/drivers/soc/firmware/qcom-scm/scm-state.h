@@ -108,6 +108,7 @@ extern int qcom_scm_parse_download_mode(const char*value,uint32_t*mode);
 extern qcom_scm_dload_source qcom_scm_select_download_mode(
 	const char*cmdline,uint32_t*mode
 );
+extern uint32_t qcom_scm_apply_download_policy(qcom_scm_state*scm,const char*cmdline);
 extern void qcom_scm_probe_download_mode(
 	qcom_scm_state*scm,const char*cmdline,const qcom_scm_test_transport*transport
 );
