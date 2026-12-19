@@ -66,6 +66,62 @@ static int qcom_geni_i2c_selftest(void){
 		if(test)passed++; \
 		else{failed++;log_error("GENI I2C self test: %s",message);} \
 	}while(0)
+	const geni_i2c_clock*timing=NULL;
+	check(!geni_i2c_timing_lookup(19200000U,100000U,&timing)&&timing&&
+		timing->divider==7U&&timing->high==10U&&timing->low==12U&&timing->cycle==26U,
+		"19.2 MHz standard mode timing matches the mainline table");
+	check(!geni_i2c_timing_lookup(19200000U,400000U,&timing)&&timing&&
+		timing->divider==2U&&timing->high==5U&&timing->low==11U&&timing->cycle==22U,
+		"19.2 MHz fast mode timing matches the mainline table");
+	check(!geni_i2c_timing_lookup(19200000U,1000000U,&timing)&&timing&&
+		timing->divider==1U&&timing->high==2U&&timing->low==8U&&timing->cycle==18U,
+		"19.2 MHz fast-plus timing matches the mainline table");
+	check(!geni_i2c_timing_lookup(32000000U,100000U,&timing)&&timing&&
+		timing->divider==12U&&timing->high==9U&&timing->low==10U&&timing->cycle==26U,
+		"32 MHz standard mode uses the mainline counters, not the legacy row");
+	check(!geni_i2c_timing_lookup(32000000U,400000U,&timing)&&timing&&
+		timing->divider==4U&&timing->high==3U&&timing->low==9U&&timing->cycle==19U,
+		"32 MHz fast mode timing matches the mainline table");
+	check(!geni_i2c_timing_lookup(32000000U,1000000U,&timing)&&timing&&
+		timing->divider==2U&&timing->high==3U&&timing->low==5U&&timing->cycle==15U,
+		"32 MHz fast-plus timing matches the mainline table");
+	check(geni_i2c_timing_lookup(19200000U,123456U,&timing)==EINVAL,
+		"unsupported bus frequency is rejected");
+	i2c_msg msgs[3]={{.addr=0x50},{.addr=0x51},{.addr=0x52}};
+	uint32_t first=geni_i2c_msg_params(&msgs[0],false);
+	uint32_t middle=geni_i2c_msg_params(&msgs[1],false);
+	uint32_t last=geni_i2c_msg_params(&msgs[2],true);
+	check((first&GENI_I2C_STOP_STRETCH)&&(middle&GENI_I2C_STOP_STRETCH)&&
+		!(last&GENI_I2C_STOP_STRETCH),
+		"only the last message releases the bus, giving repeated starts between messages");
+	check((first&GENI_I2C_SLV_ADDR_MASK)==((0x50U<<GENI_I2C_SLV_ADDR_SHIFT)&GENI_I2C_SLV_ADDR_MASK),
+		"message parameters carry the 7-bit slave address");
+	msgs[0].flags=I2C_M_IGNORE_NAK;
+	msgs[0].len=msgs[1].len=2;
+	check(geni_i2c_msg_params(&msgs[0],true)&GENI_I2C_IGNORE_ADDR_NACK,
+		"ignore-NACK is propagated into the command parameters");
+	check(geni_i2c_msg_opcode(&msgs[0])==GENI_I2C_WRITE,"write opcode is selected");
+	msgs[1].flags=I2C_M_RD;
+	check(geni_i2c_msg_opcode(&msgs[1])==GENI_I2C_READ,"read opcode is selected");
+	msgs[2].len=0;
+	check(geni_i2c_msg_opcode(&msgs[2])==GENI_I2C_ADDR_ONLY,
+		"zero-length message becomes an address-only command");
+	check(geni_i2c_status_error(M_GP_IRQ_1_EN,0,false)==ENXIO,
+		"an address NACK is reported as ENXIO");
+	check(geni_i2c_status_error(M_GP_IRQ_1_EN,4,false)==EIO,
+		"a write data NACK is distinct from an address NACK");
+	check(!geni_i2c_status_error(M_GP_IRQ_1_EN,4,true),
+		"a read data NACK follows the mainline completion path");
+	check(geni_i2c_status_error(M_GP_IRQ_4_EN,0,false)==EAGAIN,
+		"lost arbitration is retryable");
+	check(geni_i2c_status_error(M_GP_IRQ_3_EN,0,false)==EPROTO,
+		"bus protocol errors are reported as EPROTO");
+	check(geni_i2c_status_error(M_GP_IRQ_0_EN,0,false)==EIO&&
+		!geni_i2c_status_error(0,0,false),
+		"unknown and absent error bits are classified correctly");
+	check(geni_i2c_master_hub.master_hub&&geni_i2c_master_hub.no_internal_dma&&
+		geni_i2c_master_hub.fallback_tx_depth==16U,
+		"the master hub profile has no internal DMA profile and a fixed FIFO depth");
 	for(unsigned cells=3;cells<=5;cells+=2){
 		check(geni_i2c_test_supplier(cells,true,true)==EPROBE_DEFER,"wait for a declared DMA supplier before acquiring powered resources");
 		check(!geni_i2c_test_supplier(cells,false,true),"a disabled optional DMA supplier does not block FIFO probing");

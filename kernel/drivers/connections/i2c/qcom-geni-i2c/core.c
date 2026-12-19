@@ -14,7 +14,7 @@ static const geni_i2c_clock geni_i2c_19p2mhz[]={
 };
 
 static const geni_i2c_clock geni_i2c_32mhz[]={
-	{100000U,8U,14U,18U,38U},
+	{100000U,12U,9U,10U,26U},
 	{400000U,4U,3U,9U,19U},
 	{1000000U,2U,3U,5U,15U},
 };
@@ -79,8 +79,19 @@ int geni_i2c_alias_id(of_node*node){
 	return -1;
 }
 
-int geni_i2c_select_timing(geni_i2c*d){
+int geni_i2c_timing_lookup(uint64_t source,uint32_t bus_hz,const geni_i2c_clock**timing){
 	const geni_i2c_clock*table;
+	if(!timing||!bus_hz)return EINVAL;
+	/* Like Linux geni_i2c_clk_map_idx(): only a 32 MHz source uses its own table. */
+	table=source==32000000U?geni_i2c_32mhz:geni_i2c_19p2mhz;
+	for(unsigned i=0;i<ARRAYLEN(geni_i2c_19p2mhz);i++)if(table[i].bus_hz==bus_hz){
+		*timing=&table[i];
+		return 0;
+	}
+	return EINVAL;
+}
+
+int geni_i2c_select_timing(geni_i2c*d){
 	uint32_t bus_hz;
 	uint32_t configured=0;
 	uint64_t source;
@@ -100,14 +111,10 @@ int geni_i2c_select_timing(geni_i2c*d){
 	}
 	source=clk_get_rate(d->se.clock);
 	if(!source)return EPROBE_DEFER;
-	/* Like Linux geni_i2c_clk_map_idx(): only a 32 MHz source uses its own table. */
-	table=source==32000000U?geni_i2c_32mhz:geni_i2c_19p2mhz;
-	for(unsigned i=0;i<ARRAYLEN(geni_i2c_19p2mhz);i++)if(table[i].bus_hz==bus_hz){
-		d->timing=&table[i];
-		return 0;
-	}
-	return EINVAL;
+	return geni_i2c_timing_lookup(source,bus_hz,&d->timing);
 }
+
+static void geni_i2c_abort(geni_i2c*d);
 
 void geni_i2c_program_timing(geni_i2c*d){
 	const geni_i2c_clock*t=d->timing;
@@ -123,9 +130,13 @@ void geni_i2c_program_timing(geni_i2c*d){
 	);
 }
 
-static int geni_i2c_error_from_status(uint32_t status){
+int geni_i2c_status_error(uint32_t status,uint32_t gp_length,bool read){
 	if(status&M_GP_IRQ_4_EN)return EAGAIN;
-	if(status&M_GP_IRQ_1_EN)return ENXIO;
+	/* Mainline reports an address NACK only when no byte was transferred. */
+	if(status&M_GP_IRQ_1_EN){
+		if(!gp_length)return ENXIO;
+		return read?0:EIO;
+	}
 	if(status&M_GP_IRQ_3_EN)return EPROTO;
 	if(
 		status&(M_GP_IRQ_0_EN|M_GP_IRQ_2_EN|M_GP_IRQ_5_EN|
@@ -134,6 +145,19 @@ static int geni_i2c_error_from_status(uint32_t status){
 		M_TX_FIFO_RD_ERR_EN|M_TX_FIFO_WR_ERR_EN)
 	)return EIO;
 	return 0;
+}
+
+uint32_t geni_i2c_msg_params(const i2c_msg*msg,bool last){
+	uint32_t params=((uint32_t)msg->addr<<GENI_I2C_SLV_ADDR_SHIFT)&
+		GENI_I2C_SLV_ADDR_MASK;
+	if(!last)params|=GENI_I2C_STOP_STRETCH;
+	if(msg->flags&I2C_M_IGNORE_NAK)params|=GENI_I2C_IGNORE_ADDR_NACK;
+	return params;
+}
+
+uint32_t geni_i2c_msg_opcode(const i2c_msg*msg){
+	if(!msg->len)return GENI_I2C_ADDR_ONLY;
+	return msg->flags&I2C_M_RD?GENI_I2C_READ:GENI_I2C_WRITE;
 }
 
 static void geni_i2c_fill_tx_locked(geni_i2c*d){
@@ -177,7 +201,10 @@ static bool geni_i2c_service_locked(geni_i2c*d,bool*wake){
 	*wake=false;
 	if(!handled)return false;
 	if(d->busy){
-		if((error=geni_i2c_error_from_status(master))!=0&&!d->error)
+		if((error=geni_i2c_status_error(
+			master,geni_i2c_read(d,SE_GENI_M_GP_LENGTH),
+			d->current&&(d->current->flags&I2C_M_RD)
+		))!=0&&!d->error)
 			d->error=error;
 		if(d->active_mode==GENI_SE_FIFO&&d->current){
 			if(
@@ -261,6 +288,41 @@ static int geni_i2c_wait_poll(geni_i2c*d,unsigned timeout_ms){
 	return 0;
 }
 
+static void geni_i2c_cancel(geni_i2c*d){
+	uintn_t flags;
+	uint64_t deadline=timer_is_initialized()?
+		timer_read_milliseconds()+100U:0;
+	unsigned spins=400000U;
+	bool cancelled=false;
+	geni_i2c_disarm_irq(d);
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	if(!d->busy){
+		spinlock_unlock_irqrestore(&d->state_lock,flags);
+		return;
+	}
+	geni_i2c_write(d,SE_GENI_TX_WATERMARK_REG,0);
+	geni_se_cancel_m_cmd(&d->se);
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	while(true){
+		uint32_t status=geni_i2c_read(d,SE_GENI_M_IRQ_STATUS);
+		if(status&M_CMD_CANCEL_EN){
+			geni_i2c_write(d,SE_GENI_M_IRQ_CLEAR,status);
+			cancelled=true;
+			break;
+		}
+		if(
+			(deadline&&timer_read_milliseconds()>=deadline)||
+			(!deadline&&!--spins)
+		)break;
+		cpu_relax();
+	}
+	if(cancelled){
+		flags=spinlock_lock_irqsave(&d->state_lock);
+		d->busy=false;
+		spinlock_unlock_irqrestore(&d->state_lock,flags);
+	}else geni_i2c_abort(d);
+}
+
 static void geni_i2c_abort(geni_i2c*d){
 	uintn_t flags;
 	bool wake;
@@ -327,14 +389,11 @@ device*geni_i2c_dma_device(geni_i2c*d){
 
 static int geni_i2c_prepare_message(geni_i2c*d,i2c_msg*msg,bool last){
 	dma_addr_t address=UINT64_MAX;
-	uint32_t params=((uint32_t)msg->addr<<GENI_I2C_SLV_ADDR_SHIFT)&
-		GENI_I2C_SLV_ADDR_MASK;
+	uint32_t params=geni_i2c_msg_params(msg,last);
 	geni_se_xfer_mode mode=GENI_SE_FIFO;
 	bool read=msg->flags&I2C_M_RD;
 	uint32_t opcode;
 	int r;
-	if(!last)params|=GENI_I2C_STOP_STRETCH;
-	if(msg->flags&I2C_M_IGNORE_NAK)params|=GENI_I2C_IGNORE_ADDR_NACK;
 	if(!d->desc->no_internal_dma&&msg->len>=GENI_I2C_DMA_MIN){
 		address=dma_map_single(
 			geni_i2c_dma_device(d),msg->buf,msg->len,
@@ -353,7 +412,7 @@ static int geni_i2c_prepare_message(geni_i2c*d,i2c_msg*msg,bool last){
 	d->active_mode=mode,d->dma_address=address,d->dma_mapped=address!=UINT64_MAX;
 	d->dma_read=read,d->busy=true;
 	geni_i2c_write(d,read?SE_I2C_RX_TRANS_LEN:SE_I2C_TX_TRANS_LEN,msg->len);
-	opcode=msg->len?(read?GENI_I2C_READ:GENI_I2C_WRITE):GENI_I2C_ADDR_ONLY;
+	opcode=geni_i2c_msg_opcode(msg);
 	geni_se_setup_m_cmd(&d->se,opcode,params);
 	if(mode==GENI_SE_DMA){
 		if(read)geni_se_rx_init_dma(&d->se,address,msg->len);
@@ -367,7 +426,8 @@ static int geni_i2c_prepare_message(geni_i2c*d,i2c_msg*msg,bool last){
 
 static void geni_i2c_finish_message(geni_i2c*d,int result){
 	if(d->dma_mapped){
-		if(result)geni_i2c_reset_dma(d,d->dma_read);
+		/* An address NACK transfers no data, so its FSM needs no reset. */
+		if(result&&result!=ENXIO)geni_i2c_reset_dma(d,d->dma_read);
 		dma_unmap_single(
 			geni_i2c_dma_device(d),d->dma_address,d->current->len,
 			d->dma_read?DMA_FROM_DEVICE:DMA_TO_DEVICE
@@ -396,7 +456,7 @@ int geni_i2c_fifo_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done){
 		if(r&&d->busy){
 			if(!d->error)d->error=r;
 			spinlock_unlock_irqrestore(&d->state_lock,flags);
-			geni_i2c_abort(d);
+			geni_i2c_cancel(d);
 			flags=spinlock_lock_irqsave(&d->state_lock);
 		}
 		if(d->error)r=d->error;

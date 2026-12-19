@@ -439,14 +439,15 @@ static int geni_i2c_probe(device*dev){
 	if(d->desc==&geni_i2c_downstream&&geni_i2c_has_property(d,"qcom,i2c-hub"))d->desc=&geni_i2c_downstream_hub;
 	if((r=geni_se_resources_get(&d->se))!=0)return r;
 	if(d->desc->master_hub){
-		d->core_clock=clk_get(dev,"core");
-		if(!d->core_clock&&d->desc==&geni_i2c_downstream_hub)d->core_clock=clk_get(dev,"core-clk");
-		if(!d->core_clock){
-			r=errno?:EPROBE_DEFER;
-			goto fail;
+		/* Mainline treats the master hub's core clock as optional. */
+		d->core_clock=clk_get_optional(dev,"core");
+		if(!d->core_clock&&d->desc==&geni_i2c_downstream_hub)
+			d->core_clock=clk_get_optional(dev,"core-clk");
+		if(!d->core_clock&&errno){r=errno;goto fail;}
+		if(d->core_clock){
+			if((r=clk_prepare_enable(d->core_clock))!=0)goto fail;
+			d->core_clock_on=true;
 		}
-		if((r=clk_prepare_enable(d->core_clock))!=0)goto fail;
-		d->core_clock_on=true;
 	}
 	if((r=geni_i2c_select_timing(d))!=0)goto fail;
 	/* Legacy I2C requests 960 B/s average and 19.2 MHz * 4 B peak. */
