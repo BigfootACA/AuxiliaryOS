@@ -1334,7 +1334,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('22 checks, 5 failures', result.stdout)
+        self.assertIn('24 checks, 5 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         self.assertIn('ok   nettools-masquerade:', result.stdout)
