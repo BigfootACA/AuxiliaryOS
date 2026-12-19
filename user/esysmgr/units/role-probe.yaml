@@ -9,5 +9,5 @@ service:
   console: null
   actions:
     start:
-      command: /bin/role-probe /proc/self/status /run/role-probe
+      command: /bin/role-probe2 /proc/self/status /run/role-probe
       user: root

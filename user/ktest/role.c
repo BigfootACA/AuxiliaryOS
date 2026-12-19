@@ -267,6 +267,23 @@ out:
 	return result;
 }
 
+static bool role_probe_unit_uses_dedicated_binary(void)
+{
+	char text[1024];
+	ssize_t n;
+	int fd = open("/kifs/etc/esysmgr/units/role-probe.yaml",
+		O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return false;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+	text[n] = 0;
+	return strstr(text, "command: /bin/role-probe2 ") != NULL;
+}
+
 static void test_role_unit_paths(void)
 {
 	check(service_role_path_valid(
@@ -288,6 +305,8 @@ void test_roles(void)
 	int manager_role;
 
 	test_role_unit_paths();
+	check(role_probe_unit_uses_dedicated_binary(),
+		"the role transition unit invokes the dedicated role-probe2 binary");
 	check(child_exec(direct_exec) == 0, "ordinary exec starts with no role");
 	check(child_exec(pending_untrusted_exec) == 0,
 		"ordinary root cannot request a service role");
