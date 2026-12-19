@@ -879,6 +879,15 @@ static bool config_timeout_close(int bus){
 		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
 		!map_set(route,"permissions",permissions)||
 		!map_set(routes,"timeout-early",route))goto fail;
+	route=script_route("/timeout-large","c",HTTPD_TEST_ROOT "/timeout-large.c");
+	permissions=ipcbus_value_array();
+	if(!route||!permissions||!map_bool(route,"trusted",true)||
+		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||
+		!map_integer(route,"max_response",1)||!map_integer(route,"uid",0)||
+		ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
+		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
+		!map_set(route,"permissions",permissions)||
+		!map_set(routes,"timeout-large",route))goto fail;
 	return config_publish(bus,root);
 fail:
 	ipcbus_value_free(root);return false;
@@ -1692,6 +1701,44 @@ static bool fixture_files(void){
 		"\treturn rc;\n"
 		"}\n"
 		"int script_main(sys_context*c){return event(c);}\n";
+	static const char timeout_large[]=
+		"#include<script-sys.h>\n"
+		"#include<string.h>\n"
+		"static unsigned char body[70000];\n"
+		"static int event(sys_context*c,const char*message){\n"
+		"\tsys_value*args[3]={0},*out=0;\n"
+		"\targs[0]=sys.integer(c,6);\n"
+		"\targs[1]=sys.string(c,\"httpd-timeout\",13);\n"
+		"\targs[2]=sys.string(c,message,strlen(message));\n"
+		"\tif(!args[0]||!args[1]||!args[2])return 1;\n"
+		"\tint rc=sys.call(c,\"log\",3,args,&out);\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\tfor(unsigned i=0;i<3;i++)sys.drop(c,args[i]);\n"
+		"\treturn rc;\n"
+		"}\n"
+		"static int present(sys_context*c){\n"
+		"\tsys_value*arg=sys.string(c,\"/network/secret\",15),*out=0;\n"
+		"\tconst void*data=NULL;size_t length=0;int found=0;\n"
+		"\tif(!arg)return 0;\n"
+		"\tint rc=sys.call(c,\"conf.get\",1,&arg,&out);\n"
+		"\tif(!rc&&sys.bytes(c,out,&data,&length)==0&&length==4&&\n"
+		"\t\t!memcmp(data,\"wait\",4))found=1;\n"
+		"\tif(out)sys.drop(c,out);sys.drop(c,arg);return found;\n"
+		"}\n"
+		"int script_main(sys_context*c){\n"
+		"\tsys_value*response,*args[1],*out=0;\n"
+		"\tif(event(c,\"large-ready\"))return 1;\n"
+		"\twhile(!present(c))for(volatile unsigned i=0;i<10000;i++);\n"
+		"\tmemset(body,'x',sizeof(body));\n"
+		"\tif(event(c,\"large-done\"))return 2;\n"
+		"\tresponse=sys.map(c);if(!response)return 3;\n"
+		"\tif(sys.set(c,response,\"status\",sys.integer(c,200))||\n"
+		"\t\tsys.set(c,response,\"body\",sys.string(c,(const char*)body,sizeof(body))))\n"
+		"\t\treturn 4;\n"
+		"\targs[0]=response;\n"
+		"\tif(sys.call(c,\"http.response\",1,args,&out))return 5;\n"
+		"\tif(out)sys.drop(c,out);sys.drop(c,response);return 0;\n"
+		"}\n";
 	static const char memory[]=
 		"\"x\".repeat(64*1024*1024);"
 		"sys.call(\"http.response\",{status:200,body:\"allocated\"});\n";
@@ -1788,6 +1835,7 @@ static bool fixture_files(void){
 		write_fixture(HTTPD_TEST_ROOT "/slow.js",slow)&&
 		write_fixture(HTTPD_TEST_ROOT "/timeout-close.c",timeout_close)&&
 		write_fixture(HTTPD_TEST_ROOT "/timeout-early.c",timeout_early)&&
+		write_fixture(HTTPD_TEST_ROOT "/timeout-large.c",timeout_large)&&
 		write_fixture(HTTPD_TEST_ROOT "/memory.js",memory)&&
 		write_fixture(HTTPD_TEST_ROOT "/deny.js",deny)&&
 		write_fixture(HTTPD_TEST_ROOT "/allow.js",allow)&&
@@ -2335,6 +2383,10 @@ static void test_script_timeout_close(int bus,pid_t httpd){
 		httpd_script_read_error(EPIPE,1000,1000)==ETIMEDOUT&&
 		httpd_script_read_error(EPIPE,1000,999)==EPIPE,
 		"a worker EOF after the deadline is a timeout");
+	check(httpd_script_read_error(ECONNRESET,1000,1001)==ETIMEDOUT&&
+		httpd_script_read_error(EFBIG,1000,1001)==EFBIG&&
+		httpd_script_read_error(EPROTO,1000,1001)==EPROTO,
+		"only EOF-like errors become timeouts after the deadline");
 	aux_log_query logs={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd-timeout"};
 	uint64_t lost=0;
 	(void)aux_log_read(bus,&logs,NULL,NULL,&lost);
@@ -2383,6 +2435,55 @@ static void test_script_timeout_close(int bus,pid_t httpd){
 	if(fd>=0)close(fd);
 	(void)conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,ipcbus_value_string("allowed-value"));
 	check(config_with_extra(bus,false),"restore routes after the timeout close race");
+}
+
+static void test_script_timeout_large(int bus,pid_t httpd){
+	static const char gate[]="/network/secret";
+	static const char request[]=
+		"GET /timeout-large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	aux_log_query logs={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd-timeout"};
+	uint64_t lost=0,ready_at=0;
+	int fd=-1;
+	bool configured=config_timeout_close(bus);
+	bool armed=conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,
+		ipcbus_value_string("wait"))==0;
+	bool sent=false,ready=false,stopped=false,released=false,finished=false,responded=false;
+	(void)aux_log_read(bus,&logs,NULL,NULL,&lost);
+	check(configured,"publish a script route that returns an oversized response");
+	check(configured&&armed,"gate the oversized response fixture");
+	if(configured&&armed){
+		fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		sent=fd>=0&&send_all(fd,request,strlen(request));
+		ready=sent&&wait_timeout_log(bus,&logs,"large-ready",15000);
+		if(ready)ready_at=now_ms();
+		if(ready){
+			int status=0;
+			stopped=kill(httpd,SIGSTOP)==0;
+			if(stopped){
+				while(waitpid(httpd,&status,WUNTRACED)<0&&errno==EINTR);
+				stopped=WIFSTOPPED(status);
+			}
+		}
+		if(ready&&stopped){
+			while(now_ms()<ready_at+HTTPD_TEST_TIMEOUT_CLOSE_MS)usleep(10000);
+			released=conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,
+				ipcbus_value_string("go"))==0;
+			finished=released&&wait_timeout_log(bus,&logs,"large-done",20000);
+		}
+		if(stopped)kill(httpd,SIGCONT);
+		if(sent){
+			exchange_reader=(test_reader){.fd=fd};
+			responded=read_response(&exchange_reader,false,&response_a)==0;
+		}
+		if(!responded||response_a.status!=500)
+			dump_response("deadline oversized frame",&response_a);
+	}
+	check(configured&&armed&&sent&&ready&&stopped&&released&&finished&&responded&&
+		response_a.status==500,
+		"an oversized worker frame near the deadline remains an HTTP 500");
+	if(fd>=0)close(fd);
+	(void)conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,ipcbus_value_string("allowed-value"));
+	check(config_with_extra(bus,false),"restore routes after the oversized frame test");
 }
 
 static void test_body_preflight(int bus){
@@ -3565,6 +3666,7 @@ int main(int argc,char**argv){
 			test_write_progress(bus);
 			test_script_write_deadline(bus);
 			test_script_timeout_close(bus,httpd);
+			test_script_timeout_large(bus,httpd);
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
 			test_auth_budget(bus);

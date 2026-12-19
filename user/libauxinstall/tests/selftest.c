@@ -70,6 +70,13 @@ static const struct aux_install_bind_floor absent_floors = {
 	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_ABSENT,
 };
 
+static const struct aux_install_bind_floor lagging_meta_floor = {
+	.auxos_meta_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.auxos_meta_index = 2,
+	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.slot_manifest_install_id_index = 10,
+};
+
 #define VERIFY(data, size, floor) \
 	aux_install_manifest_verify(data, size, floor, lookup, (void *)v_manifest_public, &manifest)
 #define BIND(data, size, now) \
@@ -214,6 +221,10 @@ static void signatures(void)
 				     v_serial, sizeof(v_serial), 0, &slot_bind_floor, lookup,
 				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
 	      "persistent binding below slot manifest floor rejected");
+	check(aux_install_bind_verify(v_persistent_low_record, sizeof(v_persistent_low_record),
+				     v_serial, sizeof(v_serial), 0, &lagging_meta_floor, lookup,
+				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
+	      "the higher slot floor wins when metadata is behind");
 #if SIZE_MAX > UINT32_MAX
 	{
 		uint32_t offset;

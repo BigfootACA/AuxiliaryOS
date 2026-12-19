@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import struct
+from contextlib import ExitStack
 from types import SimpleNamespace
 
 from auxinstall_provider import MANIFEST, Provider, ProviderEOF, compact, frame
@@ -30,6 +31,8 @@ def conversation():
     exchange(6, 7, struct.pack("<QQI", 1, 13, 1025),
              [(7, 3, content[13:525]), (7, 3, content[525:1037]), (7, 1, content[1037:1038])])
     exchange(6, 4, struct.pack("<QQI", 1, len(content), 99), [(7, 1, b"")])
+    exchange(6, 8, struct.pack("<QQI", 1, len(content) - 1, 2),
+             [(0x7fff, 1, struct.pack("<I", 11) + b"read range past EOF")])
     exchange(10, 3, handle, [(11, 1, b"")])
     exchange(8, 5, handle, [(0x7fff, 1, struct.pack("<I", 9) + b"unknown handle")])
     exchange(4, 6, struct.pack("<I", 1) + b"../missing",
@@ -37,7 +40,23 @@ def conversation():
     return catalog, exchanges
 
 
+def check_large_manifest_limit(state):
+    root = state / "large-manifest"
+    root.mkdir(exist_ok=True)
+    body = compact({"install_id": "00112233-4455-6677-8899-aabbccddeeff",
+                    "files": [], "test_padding": "x" * (70 * 1024)})
+    envelope = (b"AUXINSTALL1\n0123456789abcdef\n1\n" + str(len(body)).encode()
+                + b"\n64\n" + body + bytes(64))
+    (root / MANIFEST).write_bytes(envelope)
+    with ExitStack() as stack:
+        catalog = Catalog(root, stack)
+        if catalog.manifest != envelope:
+            raise ValueError("large manifest changed while cataloging")
+    print("PASS provider catalog accepts a manifest larger than 64 KiB", flush=True)
+
+
 async def replay(adb, _reconnect):
+    check_large_manifest_limit(adb.state)
     catalog, exchanges = conversation()
     request_file = adb.state / "requests"
     request_file.write_bytes(b"".join(request for request, _ in exchanges))

@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <auxinstall/manifest.h>
 
 #define TEST_INSTALL_ID "00112233-4455-6677-8899-aabbccddeeff"
 #define TEST_SHA256 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -79,6 +80,21 @@ static int write_journal(const uint8_t *bytes, size_t size)
 	return written == (ssize_t)size;
 }
 
+static int write_floor_record(uint64_t floor)
+{
+	uint8_t record[AUXINSTALL_FLOOR_SIZE];
+	int fd;
+	ssize_t written;
+
+	aux_install_version_floor_encode(record, floor);
+	fd = open(AUXINSTALL_FLOOR_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return 0;
+	written = write(fd, record, sizeof(record));
+	close(fd);
+	return written == (ssize_t)sizeof(record);
+}
+
 static int start_journal(struct auxinstall_journal *journal)
 {
 	(void)unlink(AUXINSTALL_JOURNAL_PATH);
@@ -94,7 +110,11 @@ static void test_floor(void)
 
 	(void)unlink(AUXINSTALL_FLOOR_PATH);
 	(void)unlink(AUXINSTALL_FLOOR_PATH ".tmp");
-	check(!auxinstall_floor_read(&floor) && !floor, "a missing version floor reads as zero");
+	error = auxinstall_floor_read(&floor);
+	check(error == ENOENT, "a missing version floor is rejected");
+	check(write_floor_record(0) && !auxinstall_floor_read(&floor) && !floor,
+		"an explicit zero floor record marks first install");
+	(void)unlink(AUXINSTALL_FLOOR_PATH);
 	fd = open(AUXINSTALL_FLOOR_PATH ".tmp", O_WRONLY | O_CREAT | O_EXCL, 0600);
 	check(fd >= 0, "leave a stale temporary floor behind");
 	if (fd >= 0)
@@ -365,7 +385,8 @@ static void test_stop(void)
 
 int main(void)
 {
-	check(make_directory("/var") && make_directory("/var/lib") &&
+	check(make_directory("/auxos_meta") && make_directory("/auxos_meta/auxinstall") &&
+		make_directory("/var") && make_directory("/var/lib") &&
 		make_directory("/var/lib/auxinstall"), "create the state directory");
 	test_floor();
 	test_view();
