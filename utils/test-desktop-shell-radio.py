@@ -11,6 +11,30 @@ import time
 
 from test_wait import Wait
 
+RADIO_SESSION_UNIT = """name: desktop-session-radio
+type: service
+restart: none
+after: [system, confd, portald, live-wallpaperd]
+requires: [confd, portald, live-wallpaperd]
+conditions:
+  bus-object: /kernel/window/0
+  retry: 1
+service:
+  bus-activate: [/desktop/wm]
+  mode: foreground
+  session-scopes: true
+  environs:
+    AUX_DESKTOP_SESSION_UNIT: desktop-session-radio
+  security:
+    role: service
+    grants: [accessibility, app-events]
+  console: log
+  actions:
+    start:
+      command: /bin/desktopd desktop-session --display 0 --mode mobile --no-assistive --no-image-daemon
+      user: root
+"""
+
 
 def load_desktop():
     path = Path(__file__).with_name("test-confd-desktop.py")
@@ -303,21 +327,14 @@ def restart_without_assistive(guest):
                 time.sleep(0.05)
         if not stopped:
             raise AssertionError("old desktop-shell could not be stopped")
-    output = guest.command(
-        "desktop-session --display 0 --mode mobile --no-assistive "
-        "--no-image-daemon "
-        "> /run/desktop-radio-session.log 2>&1 & "
-        "echo RADIO_SESSION_PID:$!"
+    guest.command(
+        "mkdir -p /etc/esysmgr/units && printf '%s' "
+        f"{shlex.quote(RADIO_SESSION_UNIT)} "
+        "> /etc/esysmgr/units/desktop-session-radio.yaml"
     )
-    session_pid = None
-    for token in output.split():
-        if token.startswith("RADIO_SESSION_PID:"):
-            pid = token.rsplit(":", 1)[1]
-            if pid.isdigit():
-                session_pid = pid
-                break
-    if not session_pid:
-        raise AssertionError("replacement desktop-session did not start")
+    guest.command("esysctl daemon-reload")
+    guest.command("esysctl start desktop-session-radio")
+    wait_unit(guest, "desktop-session-radio", "running")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
         shells = [
             pid for pid in guest.command(
@@ -326,18 +343,6 @@ def restart_without_assistive(guest):
         ]
         if shells:
             return
-        state = guest.command(
-            f"if [ -e /proc/{session_pid} ]; then "
-            "echo RADIO_SESSION_LIVE; else echo RADIO_SESSION_GONE; fi"
-        )
-        state_lines = {line.strip() for line in state.splitlines()}
-        if "RADIO_SESSION_GONE" in state_lines:
-            output = guest.command(
-                "cat /run/desktop-radio-session.log 2>/dev/null || true"
-            )
-            raise AssertionError(
-                f"replacement desktop-session exited before shell: {output}"
-            )
         time.sleep(0.1)
     raise TimeoutError("replacement desktop did not appear")
 
