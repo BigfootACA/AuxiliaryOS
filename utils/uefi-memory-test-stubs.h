@@ -52,8 +52,12 @@ typedef uintptr_t uintn_t;
 #define _LIST_H
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
+#include<kernel/fs/fs-config.h>
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-rt.h>
+void fs_config_apply(const char*path,uid_t*uid,gid_t*gid,mode_t*mode){
+	(void)path;(void)uid;(void)gid;(void)mode;
+}
 int log_trace_errno(int r,const char*f,int l,const char*fn){
 	(void)f;(void)l;(void)fn;return r;
 }
