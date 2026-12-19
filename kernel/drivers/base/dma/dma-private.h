@@ -25,6 +25,9 @@ extern dma_device*dma_devices;
 
 typedef struct dma_iommu_batch dma_iommu_batch;
 extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size);
+#ifdef CONFIG_SELFTEST
+extern void dma_iommu_test_fail_batch_alloc(device*dev);
+#endif
 extern void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
 extern int dma_iommu_reserve(device*dev,uint64_t limit,size_t size,
 	uint64_t alignment,uint64_t offset,uint64_t required,

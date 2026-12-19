@@ -2655,6 +2655,36 @@ out:
 	return r;
 }
 
+static int mapping_batch_alloc_failure_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_addr_t address;
+	unsigned int before;
+	int error, r = EIO;
+
+	test->size = PAGE_SIZE;
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu, "allocate coherent backing before batch allocation failure");
+	before = test->maps;
+	dma_iommu_test_fail_batch_alloc(dev);
+	address = dma_map_single(dev, test->cpu, 32, DMA_TO_DEVICE);
+	error = errno;
+	if (address != UINT64_MAX)
+		dma_unmap_single(dev, address, 32, DMA_TO_DEVICE);
+	require(test, address == UINT64_MAX && error == ENOMEM && test->maps == before,
+		"batch allocation failure returns ENOMEM without publishing an alias");
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"failed batch allocation releases coherent backing without an extra reference");
+	test->cpu = NULL;
+	require(test, !dma_device_has_mappings(dev) &&
+		iommu_iova_to_phys_device(dev, test->dma) == UINT64_MAX,
+		"batch allocation failure leaves no mapping or domain pin");
+	r = 0;
+out:
+	dma_iommu_test_fail_batch_alloc(NULL);
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -2715,6 +2745,11 @@ static int coherent_run(unsigned int mode)
 	if (test->address_mode) {
 		r = iommu_address_case(test);
 		goto out;
+	}
+	if (!mode) {
+		r = mapping_batch_alloc_failure_case(test);
+		require(test, !r, "mapping batch allocation failure is propagated and rolled back");
+		test->maps = test->unmaps = test->flushes = 0;
 	}
 	if (test->windowed) {
 		uint64_t physical;
