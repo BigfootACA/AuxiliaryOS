@@ -2200,9 +2200,8 @@ queue_case(){
 			"$runner_pid" "$case_pid" &
 		watchdog=$!
 		trap 'finish_queued_case "$watchdog"' EXIT
-		run_case "$@" >"$output" 2>&1
+		run_case "$@" >"$result" 2>&1
 		status=$?
-		cp "$output" "$result"
 		printf '%s\n' "$status" >"$status_file"
 	)&
 	pid=$!
