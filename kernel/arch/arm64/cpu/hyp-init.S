@@ -14,11 +14,11 @@
 #include<limits.h>
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
 #include<arch/arm64/pan-asm.h>
 #include<hyp.h>
 
-#define HYP_MAX_CPUS             (PAGE_SIZE/8)
-#define HYP_STACKS_SIZE          (HYP_MAX_CPUS*PAGE_SIZE)
+#define HYP_STACKS_SIZE          (CPU_MAX_COUNT*PAGE_SIZE)
 #define HYP_CPU_RECORD_SIZE      0x10
 #define HYP_CPU_RECORD_MPIDR     0x00
 #define HYP_CPU_RECORD_READY     0x08
@@ -28,7 +28,7 @@
 .balign PAGE_SIZE
 DECL_ASM_SPACE(hyp_stacks,HYP_STACKS_SIZE)
 .balign 64
-DECL_ASM_SPACE(hyp_cpu_records,HYP_MAX_CPUS*HYP_CPU_RECORD_SIZE)
+DECL_ASM_SPACE(hyp_cpu_records,CPU_MAX_COUNT*HYP_CPU_RECORD_SIZE)
 
 .section .text,"ax",@progbits
 
@@ -39,7 +39,7 @@ DECL_ASM_FUNC(hyp_cpu_is_available)
 	and x0, x0, x1
 	adrp x1, hyp_cpu_records
 	add x1, x1, #:lo12:hyp_cpu_records
-	mov x2, #HYP_MAX_CPUS
+	mov x2, #CPU_MAX_COUNT
 .Lhyp_cpu_find:
 	ldp x3, x4, [x1], #HYP_CPU_RECORD_SIZE
 	cmp x3, x0
@@ -76,7 +76,7 @@ END_ASM_FUNC(arm64_host_is_vhe)
  */
 DECL_ASM_FUNC(hyp_init)
 	push2(x2,x3)
-	cmp x0, #HYP_MAX_CPUS
+	cmp x0, #CPU_MAX_COUNT
 	b.lo .Lhyp_index_valid
 	set_boot_failed(BOOT_STATUS_BAD_CPU)
 .Lhyp_index_valid:

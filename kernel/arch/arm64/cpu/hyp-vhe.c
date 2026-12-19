@@ -205,7 +205,10 @@ hyp_call_data*arm64_vhe_hyp_call(hyp_call_data*data){
 		}
 		case HYP_CALL_SCOPED:{
 			cpu*c=cpu_get_current();
-			if(!c||c->index>=PAGE_SIZE/8){data->res.error=ENOTSUP;break;}
+			if (!c || c->index >= CPU_MAX_COUNT) {
+				data->res.error = ENOTSUP;
+				break;
+			}
 			void*stack=hyp_stacks+(c->index+1)*PAGE_SIZE;
 			uint64_t physical=mm_virt_to_phys((uintn_t)stack-1)+1;
 			data->res.error=hyp_vhe_scoped(data,stack,physical);
