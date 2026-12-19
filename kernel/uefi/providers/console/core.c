@@ -89,6 +89,24 @@ static void console_input_release_domain(efi_domain*domain){
 	spinlock_unlock_irqrestore(&console_owner_lock,flags);
 }
 
+static void console_input_release_domain_except(
+	efi_domain*domain, uint64_t endpoint
+)
+{
+	uintn_t flags = spinlock_lock_irqsave(&console_owner_lock);
+	list *l = list_first(console_input_owners);
+
+	while (l) {
+		container_val(owner, l, console_input_owner, node);
+		l = list_next(l);
+		if (owner->domain != domain || owner->endpoint == endpoint)
+			continue;
+		list_obj_strip(&console_input_owners, &owner->node);
+		free(owner);
+	}
+	spinlock_unlock_irqrestore(&console_owner_lock, flags);
+}
+
 static efi_status console_standard_status(int error){
 	switch(error){
 		case 0:return EFI_SUCCESS;
@@ -423,6 +441,10 @@ void efi_console_quiesce(efi_domain*domain,void*data){
 		for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)if(device->wait_handles[wait])
 			(void)efi_event_set_readiness(state->domain,device->wait_handles[wait],NULL,NULL);
 	}
+	console_input_release_domain_except(
+		domain, state->standard_input ?
+			state->standard_input->input_owner_endpoint : 0
+	);
 	mutex_unlock(&state->devices_lock);
 }
 
