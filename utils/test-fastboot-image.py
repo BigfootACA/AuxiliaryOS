@@ -1365,12 +1365,18 @@ def run_usb_wire_daemon(args, work):
         wire_manifest(proxy.port, manifest, False)
         fastboot(args, port, "oem", "test-disconnect")
         time.sleep(0.5)
-        fastboot(args, port, "oem", "test-session-reset")
         fastboot(args, port, "erase", "small", expect=1)
         verify_partition(disk, 100352, pattern(128 * 512, 77))
+        fastboot(args, port, "oem", "test-session-reset")
         wire_manifest(proxy.port, manifest, False)
         fastboot(args, port, "erase", "small")
         verify_partition_zero(disk, 100352, 128 * 512)
+        try:
+            fastboot(args, port, "oem", "test-disconnect-pending", timeout=5)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(0.5)
+        fastboot(args, port, "oem", "test-pending-disconnect", timeout=5)
         fastboot_done(args, port)
         process.wait(timeout=60)
         text = log.read_text(errors="replace")

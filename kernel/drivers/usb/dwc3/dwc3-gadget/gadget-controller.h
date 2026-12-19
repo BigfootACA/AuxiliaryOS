@@ -337,8 +337,10 @@ struct dwc3_ep{
 	dwc3_request*pending_head;
 	dwc3_request*pending_tail;
 	dwc3_request*active;
+#ifdef CONFIG_SELFTEST
 	/* Test relay ownership keeps the event worker off a live payload. */
 	dwc3_request*relay_owner;
+#endif
 	char name[24];
 	uint16_t desired_packet;
 	uint8_t physical;
@@ -355,7 +357,9 @@ struct dwc3_ep{
 	bool hw_enabled;
 	bool transfer_started;
 	bool transfer_fault;
+#ifdef CONFIG_SELFTEST
 	bool relay_complete;
+#endif
 	bool restart_pending;
 	bool resource_allocated;
 	bool stream_capable;

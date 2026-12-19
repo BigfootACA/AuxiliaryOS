@@ -37,7 +37,7 @@ typedef struct fastboot_session {
 	size_t allowlist_count;
 	void (*lock)(void *), (*unlock)(void *);
 	void *lock_private;
-	bool install_mode, allowlist_set, downloading, ready;
+	bool install_mode, allowlist_set, downloading, ready, disconnecting;
 } fastboot_session;
 
 void fastboot_session_init(fastboot_session *, const fastboot_backend *,
@@ -58,6 +58,7 @@ const fastboot_backend *fastboot_bridge_backend(void);
 bool fastboot_bridge_claimed(void);
 int fastboot_bridge_bind_session(fastboot_session *);
 void fastboot_bridge_unbind_session(fastboot_session *);
+void fastboot_bridge_cancel_session(fastboot_session *);
 void fastboot_bridge_test_set_backend(const fastboot_backend *);
 void fastboot_bridge_test_authorize(const char *const *, size_t);
 #ifdef CONFIG_SELFTEST

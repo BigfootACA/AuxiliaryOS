@@ -138,6 +138,7 @@ void fastboot_session_clear(fastboot_session *s)
 	s->partition[0] = 0;
 	s->staged_token = 0;
 	s->cleanup_token = 0;
+	s->disconnecting = false;
 }
 
 bool fastboot_session_partition_allowed(fastboot_session *s, const char *name)

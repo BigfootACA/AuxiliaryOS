@@ -302,11 +302,13 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 		case DWC3_DEPEVT_XFERCOMPLETE:
 		case DWC3_DEPEVT_XFERINPROGRESS:
 			if(!ep->active)break;
+#ifdef CONFIG_SELFTEST
 			if(ep->relay_owner==ep->active){
 				if(!ep->relay_complete)break;
 				ep->relay_owner=NULL;
 				ep->relay_complete=false;
 			}
+#endif
 			if ((status & DWC3_DEPEVT_STATUS_BUSERR) &&
 			    dwc3_finite_transfer(ep->type, ep->stream_capable))
 				ep->transfer_fault = true;
@@ -333,10 +335,12 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 				     dwc3_finite_transfer(ep->type, ep->stream_capable)))
 					completion_status=EREMOTEIO;
 				ep->active=NULL;
+#ifdef CONFIG_SELFTEST
 				if(ep->relay_owner==request){
 					ep->relay_owner=NULL;
 					ep->relay_complete=false;
 				}
+#endif
 				if(keep_resource)
 					ep->next_trb=(request->first_trb+1U)%DWC3_TRB_USABLE;
 				else{

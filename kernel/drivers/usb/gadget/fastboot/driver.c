@@ -390,6 +390,7 @@ static int fastboot_disable(fastboot_state *state)
 	if (fastboot_test_state == state)
 		fastboot_test_state = NULL;
 #endif
+	fastboot_bridge_cancel_session(&state->session);
 	(void)cancel_work_sync(&state->work);
 	fastboot_session_discard(&state->session);
 	fastboot_bridge_unbind_session(&state->session);

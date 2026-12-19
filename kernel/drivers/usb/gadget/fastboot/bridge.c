@@ -692,6 +692,10 @@ static int bridge_request(fastboot_bridge *b, uint64_t token, uint64_t want_gene
 	if (length > FASTBOOT_BRIDGE_DATA_MAX)
 		return E2BIG;
 	spinlock_lock(&b->lock);
+	if (b->session && b->session->disconnecting) {
+		spinlock_unlock(&b->lock);
+		return ECONNRESET;
+	}
 	if (!b->owner_bus) {
 		spinlock_unlock(&b->lock);
 		return ENOTCONN;
@@ -1082,6 +1086,31 @@ void fastboot_bridge_unbind_session(fastboot_session *session)
 	if (owner)
 		(void)bridge_deliver_to(&bridge, owner, generation, "session-reset",
 				NULL, NULL, 0, 0, 0, 0);
+}
+
+void fastboot_bridge_cancel_session(fastboot_session *session)
+{
+	bool wake = false;
+	if (!session)
+		return;
+	spinlock_lock(&bridge.lock);
+	if (bridge.session == session) {
+		session->disconnecting = true;
+		if (bridge.pending_id) {
+			bridge.pending = true;
+			bridge.pending_status = ECANCELED;
+			strlcpy(bridge.pending_code, "FAIL",
+				sizeof(bridge.pending_code));
+			strlcpy(bridge.pending_value, strerror(ECANCELED),
+				sizeof(bridge.pending_value));
+			bridge.pending_cancelled = true;
+			bridge.progress_ms = 0;
+			wake = true;
+		}
+	}
+	spinlock_unlock(&bridge.lock);
+	if (wake)
+		wait_queue_wake_all(&bridge.wait);
 }
 
 static void fastboot_bridge_init(void)

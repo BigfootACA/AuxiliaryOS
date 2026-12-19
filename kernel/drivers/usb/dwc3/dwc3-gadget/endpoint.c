@@ -501,10 +501,12 @@ int dwc3_detach_endpoint_locked(dwc3_ep*ep,int status,dwc3_request**head,dwc3_re
 	if(ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)goto pending;
 	if((request=ep->active)){
 		size_t actual=dwc3_request_actual_locked(ep,request);
+#ifdef CONFIG_SELFTEST
 		if(ep->relay_owner==request){
 			ep->relay_owner=NULL;
 			ep->relay_complete=false;
 		}
+#endif
 		ep->active=NULL;
 		request->started=false;
 		dwc3_complete_append(head,tail,request,status,actual);
@@ -552,10 +554,12 @@ void dwc3_force_detach_all_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request*
 		dwc3_ep*ep=&g->eps[i];
 		if(ep->active){
 			request=ep->active;
-			if(ep->relay_owner==request){
+#ifdef CONFIG_SELFTEST
+		if(ep->relay_owner==request){
 				ep->relay_owner=NULL;
 				ep->relay_complete=false;
 			}
+#endif
 			ep->active=NULL;
 			request->started=false;
 			dwc3_complete_append(head,tail,request,ESHUTDOWN,dwc3_request_actual_locked(ep,request));

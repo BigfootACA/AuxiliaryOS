@@ -59,10 +59,12 @@ static int dwc3_ep_dequeue_op(usb_ep*usb_ep,usb_request*usb_request){
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(ep->active==request){
 		if((r=dwc3_end_transfer_locked(ep,true))!=0)goto out;
+#ifdef CONFIG_SELFTEST
 		if(ep->relay_owner==request){
 			ep->relay_owner=NULL;
 			ep->relay_complete=false;
 		}
+#endif
 		ep->active=NULL;
 		request->started=false;
 		dwc3_complete_append(&done,&tail,request,ECONNRESET,dwc3_request_actual_locked(ep,request));

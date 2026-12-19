@@ -17,6 +17,7 @@ typedef struct test_daemon {
 	int64_t last_activity;
 	bool test_authorization;
 	bool session_reset_checked;
+	bool pending_disconnect_fast;
 	int active_slot;
 } test_daemon;
 
@@ -110,16 +111,23 @@ static int daemon_bridge_abi(test_daemon *daemon)
 	return 0;
 }
 
-static int daemon_usb_disconnect(test_daemon *daemon)
+static int daemon_usb_disconnect(void)
 {
 	ipcbus_result result = {0};
-	int error = ipcbus_call_method(daemon->client.bus,
-				       "/test/usb/fastboot-wire",
-				       "Disconnect", NULL, &result);
-	if (error < 0)
+	int bus = ipcbus_create();
+	int error;
+	if (bus < 0)
 		return errno;
+	error = ipcbus_call_method(bus, "/test/usb/fastboot-wire",
+				   "Disconnect", NULL, &result);
+	if (error < 0) {
+		error = errno;
+		goto out;
+	}
 	error = result.status < 0 ? -result.status : 0;
-	ipcbus_result_release(daemon->client.bus, &result);
+	ipcbus_result_release(bus, &result);
+out:
+	ipcbus_destroy(bus);
 	return error;
 }
 
@@ -159,7 +167,7 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 			return reply_error;
 		}
 		usleep(100000);
-		int error = daemon_usb_disconnect(daemon);
+		int error = daemon_usb_disconnect();
 		if (error)
 			daemon->error = error;
 		return 0;
@@ -173,6 +181,34 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 						    error ? -error : 0,
 						    error ? "FAIL" : "OKAY",
 						    error ? "session reset did not revoke erase authorization" : "");
+		if (reply_error && reply_error != ESTALE)
+			daemon->error = reply_error;
+		return 0;
+	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-disconnect-pending")) {
+		int64_t started = monotonic_ms();
+		int error = daemon_usb_disconnect();
+		int64_t elapsed = monotonic_ms() - started;
+		daemon->pending_disconnect_fast = !error && elapsed < 1200;
+		if (event->id) {
+			reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						    -ECANCELED, "FAIL",
+						    "USB session disconnected");
+			if (reply_error && reply_error != ESTALE)
+				daemon->error = reply_error;
+		}
+		return 0;
+	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-pending-disconnect")) {
+		int error = daemon->pending_disconnect_fast ? 0 : ETIMEDOUT;
+		if (!event->id)
+			return error;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						    error ? -error : 0,
+						    error ? "FAIL" : "OKAY",
+						    error ? "USB disable waited for bridge timeout" : "");
 		if (reply_error && reply_error != ESTALE)
 			daemon->error = reply_error;
 		return 0;
