@@ -32,7 +32,7 @@ static int writer_test(void){
 	ipcbus_writer_init(&request,NULL,0);
 	ipcbus_write_map_begin(&request);
 	ipcbus_write_key(&request,"Name");
-	ipcbus_write_string(&request,"BootNext");
+	ipcbus_write_string(&request,"Boot0001");
 	ipcbus_write_key(&request,"Guid");
 	ipcbus_write_blob(&request,guid,sizeof(guid));
 	ipcbus_write_key(&request,"Attributes");
