@@ -8,7 +8,7 @@ import struct
 from contextlib import ExitStack
 from types import SimpleNamespace
 
-from auxinstall_provider import MANIFEST, Provider, ProviderEOF, compact, frame
+from auxinstall_provider import Catalog, MANIFEST, Provider, ProviderEOF, compact, frame
 
 
 def conversation():
