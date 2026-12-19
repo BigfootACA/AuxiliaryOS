@@ -2215,8 +2215,9 @@ extern void dma_iommu_test_set_map_hook(int (*hook)(device *dev, uint64_t iova, 
 static struct {
 	uint64_t target;
 	uint64_t taken[COLLIDE_MAX];
+	uint64_t observed;
 	unsigned int calls, collisions, taken_count;
-	int refusal;
+	int refusal, mapping_result;
 } collide;
 
 /*
@@ -2228,11 +2229,15 @@ static int collide_hook(device *dev, uint64_t iova, size_t size)
 {
 	(void)size;
 	collide.calls++;
-	if (collide.collisions && collide.taken_count < COLLIDE_MAX &&
-	    !iommu_map_device(dev, iova, collide.target, PAGE_SIZE, IOMMU_READ)) {
-		collide.collisions--;
-		collide.taken[collide.taken_count++] = iova;
-		return EBUSY;
+	if (collide.collisions && collide.taken_count < COLLIDE_MAX) {
+		collide.mapping_result = iommu_map_device(
+			dev, iova, collide.target, PAGE_SIZE, IOMMU_READ);
+		if (!collide.mapping_result) {
+			collide.collisions--;
+			collide.taken[collide.taken_count++] = iova;
+			collide.observed = iommu_iova_to_phys_device(dev, iova);
+			return EBUSY;
+		}
 	}
 	return collide.refusal;
 }
@@ -2278,11 +2283,17 @@ static int streaming_collision_case(struct coherent_test *test)
 	collide_reset((void *)round_up((uintptr_t)target, PAGE_SIZE));
 	collide.collisions = 1;
 	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
-	require(test, test->streaming_dma != UINT64_MAX && collide.calls == 2 &&
-		      collide.taken_count == 1 &&
-		      round_down(test->streaming_dma, PAGE_SIZE) >= collide.taken[0] + PAGE_SIZE &&
-		      iommu_iova_to_phys_device(dev, test->streaming_dma) == physical,
-		"a range taken between the search and the map is searched past");
+	require(test, collide.taken_count == 1 && collide.mapping_result == 0,
+		"inject one competing IOMMU mapping after the search");
+	require(test, collide.observed == collide.target,
+		"the competing IOMMU mapping remains visible");
+	require(test, test->streaming_dma != UINT64_MAX && collide.calls == 2,
+		"retry the DMA map after one range collision");
+	require(test, round_down(test->streaming_dma, PAGE_SIZE) >=
+		      collide.taken[0] + PAGE_SIZE,
+		"search past the IOVA range taken between search and map");
+	require(test, iommu_iova_to_phys_device(dev, test->streaming_dma) == physical,
+		"the retried DMA mapping reaches its physical buffer");
 	require(test, iommu_iova_to_phys_device(dev, collide.taken[0]) == collide.target,
 		"the range taken meanwhile keeps its own mapping");
 	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);

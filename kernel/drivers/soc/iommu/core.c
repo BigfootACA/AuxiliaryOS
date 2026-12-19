@@ -876,8 +876,12 @@ void iommu_mapping_release(iommu_iova_claim*claim){
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 }
 
-static int iommu_reserved_iova_visit(const iommu_domain*domain,dma_iova_visitor visit,void*context){
+static int iommu_reserved_iova_visit(
+	const iommu_domain*domain,dma_iova_visitor visit,void*context,
+	iommu_attachment*pinned
+){
 	uintn_t flags;
+	bool pinned_listed=false;
 	int r=0;
 
 	flags=spinlock_lock_irqsave(&iommu_lock);
@@ -887,10 +891,13 @@ static int iommu_reserved_iova_visit(const iommu_domain*domain,dma_iova_visitor 
 	}
 	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
 		if(r)break;
+		if(a==pinned)pinned_listed=true;
 		if(a->domain!=domain)continue;
 		r=consumer_reserved_iova_visit(a,visit,context);
 		if(r)break;
 	}
+	if(!r&&pinned&&!pinned_listed&&pinned->domain==domain)
+		r=consumer_reserved_iova_visit(pinned,visit,context);
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 	return r;
 }
@@ -908,9 +915,26 @@ static int iommu_iova_skip(void*context,uint64_t start,uint64_t end){
 }
 
 int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
-	struct iova_skip skip={.start=start,.end=start+size-1U,.next=next};
+	struct iova_skip skip;
+	if(!domain||!size||!next||start>UINT64_MAX-(size-1U))return EINVAL;
+	skip=(struct iova_skip){.start=start,.end=start+size-1U,.next=next};
 	*next=start;
-	return iommu_reserved_iova_visit(domain,iommu_iova_skip,&skip);
+	return iommu_reserved_iova_visit(domain,iommu_iova_skip,&skip,NULL);
+}
+
+int iommu_reserved_iova_next_pinned(
+	const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t start,size_t size,uint64_t*next
+){
+	struct iova_skip skip={.start=start,.end=0,.next=next};
+	iommu_attachment*attachment;
+	if(!domain||!pin||!pin->attachment||!size||!next||
+		start>UINT64_MAX-(size-1U))return EINVAL;
+	attachment=pin->attachment;
+	if(attachment->domain!=domain)return EINVAL;
+	skip.end=start+size-1U;
+	*next=start;
+	return iommu_reserved_iova_visit(domain,iommu_iova_skip,&skip,attachment);
 }
 
 int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,
@@ -1043,7 +1067,7 @@ static void iommu_dma_report(iommu_attachment*a,struct iova_sample*sample){
 	if(domain->dma_direct||a->rollback_failed)return;
 	for(unsigned retry=0;retry<3;retry++){
 		sample->count=0;
-		r=iommu_reserved_iova_visit(domain,iommu_iova_collect,sample);
+		r=iommu_reserved_iova_visit(domain,iommu_iova_collect,sample,NULL);
 		if(r)break;
 		dma_iommu_visit_iova(domain,dev,iommu_iova_collect,sample,&pages);
 		if(sample->count<=sample->capacity){

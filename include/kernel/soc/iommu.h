@@ -147,8 +147,13 @@ extern int iommu_map_device(
 );
 /* The caller holds a domain pin for the lifetime of this mapping operation. */
 extern int iommu_map_pinned_device(
-	device*consumer,const iommu_domain*domain,uint64_t iova,uint64_t paddr,
+	device*consumer,const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t iova,uint64_t paddr,
 	size_t size,unsigned prot
+);
+extern size_t iommu_unmap_pinned_device(
+	device*consumer,const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t iova,size_t size
 );
 extern int iommu_remap_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,
@@ -161,7 +166,16 @@ typedef struct iommu_map_stats{
 extern int iommu_find_iova_device(
 	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );
+/* Search while an admitted DMA operation holds a pin across detach. */
+extern int iommu_find_iova_pinned(
+	const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+);
 extern int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next);
+extern int iommu_reserved_iova_next_pinned(
+	const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t start,size_t size,uint64_t*next
+);
 /* Exclude device-local addresses before DMA starts; released at detach. */
 extern int iommu_reserve_iova_device(device*consumer,uint64_t start,size_t size);
 /* Gives back exactly what iommu_reserve_iova_device reserved; ENOENT if not reserved. */

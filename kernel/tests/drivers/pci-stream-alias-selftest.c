@@ -268,11 +268,15 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 	mapper=NULL;
 	check(t,!task_join(detacher,&status)&&!status,"join alias detach worker");
 	detacher=NULL;
-	check(t,!race.map_result&&race.detach_result==EBUSY&&
-		iommu_device_domain(b)==iommu_device_domain(a)&&
-		dma_device_has_mappings(a)&&dma_device_has_mappings(b)&&
-		iommu_iova_to_phys_device(a,race.dma+17)==page+0x180+17,
-		"detach waits for an in-flight peer publication");
+	check(t,!race.map_result,"finish a pinned DMA map during detach drain");
+	check(t,race.detach_result==EBUSY,
+		"detach rolls back when the pinned map publishes a DMA mapping");
+	check(t,iommu_device_domain(b)==iommu_device_domain(a),
+		"failed detach republishes the shared alias domain");
+	check(t,dma_device_has_mappings(a)&&dma_device_has_mappings(b),
+		"the in-flight map is visible in the DMA ledger after detach drain");
+	check(t,iommu_iova_to_phys_device(a,race.dma+17)==page+0x180+17,
+		"the peer sees the completed pinned DMA translation");
 	alias_shared_unmap(b,race.dma,128,DMA_BIDIRECTIONAL);
 	race.map_result=EIO;
 	race.dma=UINT64_MAX;
