@@ -227,6 +227,7 @@ extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
 extern int signal_send_noinfo(struct task*t,int sig);
 /* A process-directed charge, which may pick a live thread after the leader ends. */
 extern int signal_send_process(struct task*t,int sig,int code,uint64_t addr);
+extern bool signal_may_send(const struct task*sender,const struct task*target,int sig);
 
 // send to every live process in a process group, returning a positive errno
 extern int signal_send_pgrp(int pgid,int sig);
