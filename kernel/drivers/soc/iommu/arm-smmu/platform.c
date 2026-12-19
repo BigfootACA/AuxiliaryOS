@@ -577,6 +577,7 @@ static int smmu_report_faults(iommu_domain*core){
 const iommu_ops smmu_ops={
 	.domain_alloc=smmu_domain_alloc,
 	.domain_free=smmu_domain_free,
+	.streams_overlap=smmu_specs_overlap,
 	.attach_dev=smmu_attach,
 	.detach_dev=smmu_detach,
 	.handoff_release=smmu_handoff_release,

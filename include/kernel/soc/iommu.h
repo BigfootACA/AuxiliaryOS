@@ -49,6 +49,8 @@ typedef struct iommu_resv_region{
 struct iommu_ops{
 	iommu_domain*(*domain_alloc)(iommu_provider*provider,device*consumer,const iommu_fwspec*specs,unsigned int count);
 	void(*domain_free)(iommu_domain*domain);
+	/* Optional provider-specific stream match masks; otherwise compare specs. */
+	bool(*streams_overlap)(iommu_provider*provider,const iommu_fwspec*a,const iommu_fwspec*b);
 	int(*attach_dev)(
 		iommu_domain*domain,device*consumer,
 		const iommu_fwspec*specs,unsigned count
@@ -58,10 +60,19 @@ struct iommu_ops{
 		iommu_domain*domain,uint64_t iova,uint64_t paddr,
 		size_t size,unsigned prot
 	);
+	/* Replace a live mapping without removing its translation. */
+	int(*remap)(
+		iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,
+		unsigned old_prot,unsigned new_prot
+	);
 	size_t(*unmap)(iommu_domain*domain,uint64_t iova,size_t size);
+	/* True while an unmap transaction still awaits TLB invalidation. */
+	bool(*unmap_retained)(iommu_domain*domain);
 	uint64_t(*iova_to_phys)(iommu_domain*domain,uint64_t iova);
 	/* Optional: 0 when the range is mapped to paddr exactly as map(prot) would. */
 	int(*mapping_matches)(iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
+	/* Complete a retained provider transaction before changing ownership. */
+	int(*recover)(iommu_domain*domain);
 	void(*flush_all)(iommu_domain*domain);
 	/* Hardware only: the consumer's streams as firmware left them. */
 	int(*handoff_release)(iommu_domain*domain,device*consumer);

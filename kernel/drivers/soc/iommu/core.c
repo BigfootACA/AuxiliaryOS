@@ -26,6 +26,7 @@ static spinlock iommu_lock=spinlock_initiator;
 static mutex iommu_lifecycle_lock=mutex_initiator("iommu-lifecycle");
 static iommu_provider*iommu_providers;
 static iommu_attachment*iommu_attachments;
+static iommu_group*iommu_groups;
 static iommu_msi_page*iommu_msi_pages;
 static iommu_iova_claim*iommu_iova_claims;
 static iommu_iova_reservation*iommu_reservations;
@@ -365,6 +366,22 @@ const iommu_domain*iommu_device_domain(device*consumer){
 	return domain;
 }
 
+int iommu_mapping_guard_lock_attachment(iommu_attachment*attachment){
+	int r;
+	if(!attachment||!attachment->group)return EINVAL;
+	if((r=mutex_lock_uninterruptible(&attachment->group->mapping_lock)))return r;
+	if(attachment->provider->ops->recover&&
+		(r=attachment->provider->ops->recover(attachment->domain))){
+		mutex_unlock(&attachment->group->mapping_lock);
+		return r;
+	}
+	return 0;
+}
+
+void iommu_mapping_guard_unlock_attachment(iommu_attachment*attachment){
+	if(attachment&&attachment->group)mutex_unlock(&attachment->group->mapping_lock);
+}
+
 bool iommu_device_dma_direct(device*consumer){
 	iommu_attachment*attachment;
 	uintn_t flags;
@@ -519,7 +536,28 @@ static int iommu_address_invalid(device*consumer,of_node*region){
  * direct mapping, such as the scanout the firmware left running. It has to
  * be in the page table before the stream is switched to the domain.
  */
-static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
+static int release_direct_regions(iommu_attachment*attachment){
+	return iommu_owned_direct_put(attachment);
+}
+
+static int acquire_direct_region(iommu_attachment*attachment,uint64_t iova,
+	uint64_t physical,size_t size){
+	iommu_group*group=attachment->group;
+	iommu_domain*domain=group->domain;
+	if(!size||(iova|physical|size)%PAGE_SIZE||
+		iova<domain->aperture_start||iova>domain->aperture_end||
+		size-1>domain->aperture_end-iova||
+		physical>UINT64_MAX-(size-1))return EINVAL;
+	for(size_t offset=0;offset<size;offset+=PAGE_SIZE){
+		int r=iommu_owned_direct_get(attachment,iova+offset,physical+offset);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static int map_of_direct_regions(iommu_attachment*attachment){
+	device*consumer=attachment->consumer;
+	iommu_domain*domain=attachment->domain;
 	of_phandle_args args;
 	uint32_t self;
 	fdt tree;
@@ -547,51 +585,45 @@ static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_d
 			uint64_t iova,length;
 			uint32_t owner;
 			int r=iommu_address_read(region,&prop,end,&owner,&iova,&length);
-
 			if(r)return iommu_address_invalid(consumer,&args.node);
 			if(owner!=self||!length)continue;
 			if(iova!=base||length>size||(iova&(PAGE_SIZE-1))){
 				dev_warn(consumer,"IOMMU region %#"FMT_H64"+%#"FMT_H64" is not a direct mapping, ignored",iova,length);
 				continue;
 			}
+			if(length>UINT64_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
 			length=round_up(length,PAGE_SIZE);
-			r=iommu_map_claimed(provider,domain,consumer,iova,iova,(size_t)length,IOMMU_READ|IOMMU_WRITE);
-			/* A shared domain may already hold the same direct range. */
-			if(r&&r!=EEXIST)return r;
+			if(length>SIZE_MAX)return EOVERFLOW;
+			r=acquire_direct_region(attachment,iova,iova,(size_t)length);
+			if(r)return r;
 			dev_debug(consumer,"IOMMU direct mapping %#"FMT_H64"+%#"FMT_H64,iova,length);
 		}
 	}
 	return 0;
 }
 
-static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
+static int map_direct_regions(iommu_attachment*attachment){
+	device*consumer=attachment->consumer;
+	iommu_provider*provider=attachment->provider;
+	iommu_domain*domain=attachment->domain;
 	iommu_resv_region*regions=NULL;
 	size_t count=0;
-	int r=map_of_direct_regions(consumer,provider,domain);
-
+	int r=map_of_direct_regions(attachment);
 	if(r||domain->dma_direct||!provider->ops->get_resv_regions)return r;
 	r=provider->ops->get_resv_regions(consumer,&regions,&count);
 	for(size_t i=0;!r&&i<count;i++){
 		iommu_resv_region*p=&regions[i];
-
 		if(!p->size||p->size%PAGE_SIZE||p->iova%PAGE_SIZE||p->physical%PAGE_SIZE||
 			p->iova<domain->aperture_start||p->iova>domain->aperture_end||
-			p->size-1>domain->aperture_end-p->iova||p->physical>UINT64_MAX-(p->size-1)){
+			p->size-1>domain->aperture_end-p->iova||
+			p->physical>UINT64_MAX-(p->size-1)){
 			r=EINVAL;
 			break;
 		}
-		r=iommu_map_claimed(provider,domain,consumer,p->iova,p->physical,p->size,IOMMU_READ|IOMMU_WRITE);
-		if(r==EEXIST&&provider->ops->iova_to_phys){
-			r=0;
-			for(size_t off=0;off<p->size;off+=PAGE_SIZE)
-				if(provider->ops->iova_to_phys(domain,p->iova+off)!=
-					p->physical+off){
-					r=EBUSY;
-					break;
-				}
-		}
+		r=acquire_direct_region(attachment,p->iova,p->physical,p->size);
 	}
 	free(regions);
+	if(r)release_direct_regions(attachment);
 	return r;
 }
 
@@ -951,6 +983,47 @@ static int dma_geometry(of_node*binding,iommu_domain*domain){
 	return 0;
 }
 
+/* The lifecycle mutex serializes membership and default-domain references. */
+static int alias_group(device*consumer,iommu_provider*provider,
+	const iommu_fwspec*specs,unsigned count,iommu_group**group){
+	device*owner=NULL;
+	*group=NULL;
+	if(!consumer->dma_requester_valid)return 0;
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
+		bool alias=false;
+		if(a->provider!=provider||!a->consumer->dma_requester_valid)continue;
+		for(unsigned i=0;i<count&&!alias;i++)for(unsigned j=0;j<a->spec_count;j++){
+			const iommu_fwspec*x=&specs[i],*y=&a->specs[j];
+			if(provider->ops->streams_overlap)
+				alias=provider->ops->streams_overlap(provider,x,y);
+			else alias=x->args_count==y->args_count&&
+				!memcmp(x->args,y->args,x->args_count*sizeof(*x->args));
+			if(alias)break;
+		}
+		if(!alias)continue;
+		if(a->rollback_failed||a->detaching||(*group&&*group!=a->group))return EBUSY;
+		/* Do not inherit an identity policy from a different DMA owner. */
+		if(a->domain->dma_direct)return ENOTSUP;
+		*group=a->group;
+		owner=a->consumer;
+	}
+	if(owner)dev_dbg(consumer,"IOMMU stream alias shares default domain with %s",owner->id);
+	return 0;
+}
+
+static void group_put(iommu_group*group){
+	iommu_group**at;
+	if(--group->refs)return;
+	assert(iommu_owned_empty(group));
+	for(at=&iommu_groups;*at!=group;at=&(*at)->next);
+	*at=group->next;
+	release_msi_pages(group->domain);
+	/* Providers may return one refcounted domain for separate allocations. */
+	for(unsigned i=0;i<group->allocations;i++)
+		group->domain->provider->ops->domain_free(group->domain);
+	free(group);
+}
+
 static int attach_provider_group(
 	device*consumer,of_node*binding,parsed_iommu*parsed,unsigned count,unsigned first,
 	iommu_attachment**attached
@@ -958,6 +1031,7 @@ static int attach_provider_group(
 	iommu_attachment*attachment;
 	iommu_provider*provider=parsed[first].provider;
 	iommu_domain*domain;
+	iommu_group*group=NULL,*allocated=NULL;
 	unsigned i,n=0;
 	int attach_error,cleanup,r;
 	for(i=first;i<count;i++)if(parsed[i].provider==provider)n++;
@@ -977,17 +1051,50 @@ static int attach_provider_group(
 	if(r==ENOMEM)
 		goto fail;
 	attachment->dt_reserved_error=r;
-	domain=provider->ops->domain_alloc(provider,consumer,attachment->specs,n);
-	if(!domain){
-		r=errno?:ENOMEM;
-		goto fail;
+	if((r=alias_group(consumer,provider,attachment->specs,n,&group)))goto fail;
+	if(group){
+		iommu_domain geometry=*group->domain;
+		if((r=dma_geometry(binding,&geometry)))goto fail;
+		if(geometry.aperture_start!=group->domain->aperture_start||
+			geometry.aperture_end!=group->domain->aperture_end){r=EBUSY;goto fail;}
+		if(group->refs==UINT_MAX){r=EOVERFLOW;goto fail;}
+		domain=group->domain;
+		group->refs++;
+	}else{
+		if(!(allocated=zalloc(sizeof(*allocated)))){r=ENOMEM;goto fail;}
+		domain=provider->ops->domain_alloc(provider,consumer,attachment->specs,n);
+		if(!domain){free(allocated);r=errno?:ENOMEM;goto fail;}
+		domain->provider=provider;
+		if(!domain->aperture_end)domain->aperture_end=UINT64_MAX;
+		for(group=iommu_groups;group&&group->domain!=domain;group=group->next);
+		if(group){
+			iommu_domain geometry=*domain;
+			free(allocated);
+			if(group->refs==UINT_MAX||group->allocations==UINT_MAX){
+				provider->ops->domain_free(domain);r=EOVERFLOW;goto fail;
+			}
+			r=dma_geometry(binding,&geometry);
+			if(!r&&(geometry.aperture_start!=domain->aperture_start||
+				geometry.aperture_end!=domain->aperture_end))r=EBUSY;
+			if(r){provider->ops->domain_free(domain);goto fail;}
+		}else{
+			group=allocated;
+			mutex_init(&group->ownership_lock,"iommu-ownership");
+			mutex_init(&group->mapping_lock,"iommu-mapping");
+			group->domain=domain;
+			group->next=iommu_groups,iommu_groups=group;
+		}
+		group->refs++,group->allocations++;
+		if(group->refs==1&&(r=dma_geometry(binding,domain))){group_put(group);goto fail;}
 	}
-	domain->provider=provider;
-	if(!domain->aperture_end)domain->aperture_end=UINT64_MAX;
-	if((r=dma_geometry(binding,domain))||(r=map_direct_regions(consumer,provider,domain))){
-		provider->ops->domain_free(domain);
-		goto fail;
-	}
+	attachment->group=group;
+	attachment->consumer=consumer;
+	attachment->provider=provider;
+	attachment->domain=domain;
+	attachment->spec_count=n;
+	attachment->streams_detached=true;
+	if((r=map_direct_regions(attachment)))goto fail_direct;
+	attachment->streams_detached=false;
 	r=provider->ops->attach_dev(domain,consumer,attachment->specs,n);
 	if(!r&&provider->ops->flush_all)provider->ops->flush_all(domain);
 	if(r){
@@ -1003,17 +1110,23 @@ static int attach_provider_group(
 			*attached=attachment;
 			return cleanup;
 		}
-		provider->ops->domain_free(domain);
+		attachment->streams_detached=true;
 		r=attach_error;
-		goto fail;
+		goto fail_direct;
 	}
-	attachment->consumer=consumer;
-	attachment->provider=provider;
-	attachment->domain=domain;
-	attachment->spec_count=n;
+	attachment->streams_detached=false;
 	attachment->next=*attached;
 	*attached=attachment;
 	return 0;
+fail_direct:
+	cleanup=release_direct_regions(attachment);
+	if(cleanup){
+		attachment->rollback_failed=true;
+		attachment->next=*attached;
+		*attached=attachment;
+		return cleanup;
+	}
+	group_put(group);
 fail:
 	free(attachment->dt_reserved);
 	free(attachment->specs);
@@ -1026,11 +1139,15 @@ static int release_attachment(iommu_attachment*attachment){
 	uintn_t flags;
 	int r;
 	if(unlikely(!attachment))return EINVAL;
-	r=attachment->provider->ops->detach_dev(
-		attachment->domain,attachment->consumer
-	);
-	if(r)return r;
-	release_msi_pages(attachment->domain);
+	if((r=release_direct_regions(attachment)))return r;
+	if((r=iommu_owned_release_all(attachment)))return r;
+	if(!attachment->streams_detached){
+		r=attachment->provider->ops->detach_dev(
+			attachment->domain,attachment->consumer
+		);
+		if(r)return r;
+		attachment->streams_detached=true;
+	}
 	flags=spinlock_lock_irqsave(&iommu_lock);
 	reserved=attachment->reserved;
 	for(iommu_iova_reservation*region=reserved;region;region=region->next){
@@ -1039,12 +1156,12 @@ static int release_attachment(iommu_attachment*attachment){
 	}
 	attachment->reserved=NULL;
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
-	attachment->provider->ops->domain_free(attachment->domain);
 	while(reserved){
 		iommu_iova_reservation*region=reserved;
 		reserved=region->next;
 		free(region);
 	}
+	group_put(attachment->group);
 	free(attachment->dt_reserved);
 	free(attachment->specs);
 	free(attachment);

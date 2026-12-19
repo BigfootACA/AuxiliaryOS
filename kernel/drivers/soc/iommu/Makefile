@@ -7,6 +7,7 @@ include $(if $(CONFIG_QCOM_IOMMU),$(TOPDIR)/kernel/drivers/soc/iommu/qcom-iommu/
 endif
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/core.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/mapping.c.o
+target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/ownership.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/arm-smmu-pgtable.c.o
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-rockchip-iommu)
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-sun50i)

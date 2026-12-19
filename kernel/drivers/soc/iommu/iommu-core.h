@@ -25,6 +25,41 @@
 #include<kernel/pci/pci.h>
 
 typedef struct iommu_attachment iommu_attachment;
+typedef struct iommu_group iommu_group;
+
+typedef struct iommu_map_owner{
+	iommu_attachment*attachment;
+	unsigned refs,direct;
+	struct iommu_map_owner*next;
+}iommu_map_owner;
+
+typedef struct iommu_direct_page{
+	uint64_t iova,physical;
+	unsigned refs;
+	iommu_map_owner*owners;
+	struct iommu_direct_page*next;
+}iommu_direct_page;
+
+typedef struct iommu_direct_ref{
+	iommu_direct_page*page;
+	uint64_t iova;
+	struct iommu_direct_ref*next;
+}iommu_direct_ref;
+
+struct iommu_group{
+	iommu_domain*domain;
+	mutex ownership_lock;
+	iommu_direct_page*pages[512];
+	uint64_t retiring_iova;
+	size_t retiring_size;
+	size_t retiring_done,retiring_run;
+	iommu_attachment*retiring_attachment;
+	bool retiring_direct;
+	mutex mapping_lock;
+	unsigned refs,allocations;
+	iommu_group*next;
+};
+
 typedef struct iommu_iova_reservation{
 	uint64_t start,end;
 	bool pending;
@@ -43,8 +78,10 @@ struct iommu_attachment{
 	device*consumer;
 	iommu_provider*provider;
 	iommu_domain*domain;
+	iommu_group*group;
 	iommu_fwspec*specs;
 	iommu_iova_reservation*reserved;
+	iommu_direct_ref*direct;
 	/* The consumer's own iommu-addresses ranges, parsed once at attach. */
 	uint64_t(*dt_reserved)[2];
 	size_t dt_reserved_count;
@@ -53,6 +90,7 @@ struct iommu_attachment{
 	unsigned active;
 	bool detaching;
 	bool rollback_failed;
+	bool streams_detached;
 	iommu_attachment*next;
 };
 
@@ -70,5 +108,23 @@ extern int iommu_attachment_unreserve_iova(iommu_attachment*attachment,uint64_t 
 extern int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
 	bool allow_owner,iommu_iova_claim*claim);
 extern void iommu_mapping_release(iommu_iova_claim*claim);
+extern int iommu_mapping_guard_lock_attachment(iommu_attachment*attachment);
+extern void iommu_mapping_guard_unlock_attachment(iommu_attachment*attachment);
+extern int iommu_owned_map(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
+	size_t size,unsigned prot);
+extern size_t iommu_owned_unmap(iommu_attachment*attachment,uint64_t iova,size_t size,bool foreign);
+extern int iommu_owned_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical);
+extern int iommu_owned_release_all(iommu_attachment*attachment);
+extern int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical);
+extern int iommu_owned_direct_put(iommu_attachment*attachment);
+extern bool iommu_owned_empty(iommu_group*group);
+
+#ifdef CONFIG_SELFTEST
+typedef enum iommu_ownership_test_event{
+	IOMMU_OWNERSHIP_TEST_MAP_MAPPED,
+}iommu_ownership_test_event;
+typedef void(*iommu_ownership_test_hook)(iommu_ownership_test_event event,void*data);
+extern void iommu_ownership_test_set_hook(iommu_ownership_test_hook hook,void*data);
+#endif
 
 #endif

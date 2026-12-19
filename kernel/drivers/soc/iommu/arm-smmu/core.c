@@ -640,6 +640,24 @@ static int smmu_find_stream(arm_smmu_hw*hw,uint16_t sid,uint16_t mask){
 	return free_slot;
 }
 
+bool smmu_specs_overlap(iommu_provider*provider,const iommu_fwspec*a,const iommu_fwspec*b){
+	arm_smmu_hw*hw=provider->private;
+	uint32_t am,bm;
+	int first,second;
+	bool same;
+	if(!a->args_count||a->args_count>2||!b->args_count||b->args_count>2)return false;
+	am=a->args_count>1?a->args[1]:0,bm=b->args_count>1?b->args[1]:0;
+	if((a->args[0]|b->args[0])&~hw->streamid_mask||
+		(am|bm)&~hw->smr_mask_mask)return false;
+	if(smmu_lock(hw))return false;
+	same=smmu_streams_overlap(a->args[0],am,b->args[0],bm);
+	first=smmu_find_stream(hw,a->args[0]&~am,am);
+	second=smmu_find_stream(hw,b->args[0]&~bm,bm);
+	if(first>=0&&first==second&&hw->streams[first].valid)same=true;
+	mutex_unlock(&hw->lock);
+	return same;
+}
+
 int smmu_find_handoff_context(
 	arm_smmu_hw*hw,arm_smmu_domain*domain,const iommu_fwspec*specs,unsigned count
 ){
