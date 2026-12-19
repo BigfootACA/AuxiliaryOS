@@ -305,6 +305,7 @@ def restart_without_assistive(guest):
             raise AssertionError("old desktop-shell could not be stopped")
     output = guest.command(
         "desktop-session --display 0 --mode mobile --no-assistive "
+        "--no-image-daemon "
         "> /run/desktop-radio-session.log 2>&1 & "
         "echo RADIO_SESSION_PID:$!"
     )
