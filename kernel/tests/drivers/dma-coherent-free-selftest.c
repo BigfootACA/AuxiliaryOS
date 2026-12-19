@@ -1920,6 +1920,8 @@ static int streaming_case(struct coherent_test *test)
 	dma_sync_single_for_device(dev, first + 1, 16, DMA_BIDIRECTIONAL);
 	test->fail_unmap_at = test->unmaps + 1;
 	test->short_result = PAGE_SIZE;
+	test->partial_unmap = true;
+	test->retained_failure = false;
 	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
 	require(test, dma_device_has_mappings(dev) &&
 		iommu_iova_to_phys_device(dev, first) == UINT64_MAX &&
@@ -1929,6 +1931,8 @@ static int streaming_case(struct coherent_test *test)
 	before = test->unmaps;
 	test->flush_probe = true;
 	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	test->partial_unmap = false;
+	test->retained_failure = false;
 	require(test, test->unmap_trace[before] == base + PAGE_SIZE &&
 		test->probe_dma != UINT64_MAX && test->probe_dma != base,
 		"retry starts at the remaining prefix and nested flush cannot reuse retiring IOVA");
@@ -2030,6 +2034,7 @@ static int streaming_case(struct coherent_test *test)
 out:
 	test->fail_map_at = test->fail_unmap_at = 0;
 	test->deny_unmap = test->flush_probe = false;
+	test->partial_unmap = test->retained_failure = false;
 	if (first != UINT64_MAX)
 		dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
 	if (second != UINT64_MAX)
