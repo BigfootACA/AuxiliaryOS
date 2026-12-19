@@ -410,10 +410,11 @@ static void test_pe_section(void){
 	memcpy(image+0x80+24+0x10,".linux",6);
 	memcpy(image+0x80+24+0x10+40,".osrel",6);
 	image[0x80+24+0x10+40+8]=0x20;
+	image[0x80+24+0x10+40+12]=0x00,image[0x80+24+0x10+40+13]=0x04;
 	image[0x80+24+0x10+40+16]=0x00,image[0x80+24+0x10+40+17]=0x02;
-	image[0x80+24+0x10+40+20]=0x00,image[0x80+24+0x10+40+21]=0x04;
+	image[0x80+24+0x10+40+20]=0x00,image[0x80+24+0x10+40+21]=0x02;
 	check(
-		bootmenu_pe_section(image,sizeof(image),".osrel",&offset,&length)==0&&offset==0x400&&length==0x20,
+		bootmenu_pe_section(image,sizeof(image),".osrel",&offset,&length)==0&&offset==0x200&&length==0x20,
 		"a section is found with its file offset and data size"
 	);
 	check(bootmenu_pe_section(image,sizeof(image),".linux",&offset,&length)==0,"the first section is found");
