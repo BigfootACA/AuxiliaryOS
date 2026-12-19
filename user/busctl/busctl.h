@@ -23,4 +23,7 @@ extern int value_shm_finish(void);
 extern void text_print(FILE*f,const char*s);
 // the formatter regressions of the command itself
 extern int busctl_selftest(void);
+extern void busctl_test_record_writes_reset(void);
+extern unsigned busctl_test_record_writes(void);
+extern int busctl_test_json_answer(void);
 #endif

@@ -151,6 +151,32 @@ static void test_shm_out(void){
 	unlink(output);
 }
 
+static void test_json_record(void){
+	int saved=dup(STDOUT_FILENO);
+	char output[256]={0};
+	int pipefd[2];
+	ssize_t length;
+	unsigned writes;
+	check(saved>=0&&pipe(pipefd)==0,"opens output capture for JSON record");
+	if(saved<0||pipefd[1]<0)return;
+	fflush(stdout);
+	check(dup2(pipefd[1],STDOUT_FILENO)>=0,"captures JSON record output");
+	fflush(stdout);
+	busctl_test_record_writes_reset();
+	check(busctl_test_json_answer()==0,"formats one JSON answer record");
+	writes=busctl_test_record_writes();
+	fflush(stdout);
+	check(dup2(saved,STDOUT_FILENO)>=0,"restores selftest output");
+	close(saved);
+	close(pipefd[1]);
+	length=read(pipefd[0],output,sizeof(output)-1);
+	close(pipefd[0]);
+	check(length>0,"reads the JSON record");
+	check(!strcmp(output,"{\"value\":{\"record\":\"kept beside logs\"}}\n"),
+		"JSON envelope and value remain one record");
+	check(writes==1,"JSON record does not fragment around console records");
+}
+
 int busctl_selftest(void){
 	ipcbus_writer writer;
 	ipcbus_fdset fds;
@@ -166,6 +192,7 @@ int busctl_selftest(void){
 	test_parser_fds();
 	test_strict_json();
 	test_shm_out();
+	test_json_record();
 	if((fd=open("/dev/zero",O_RDONLY|O_CLOEXEC))<0){
 		check(false,"opens a descriptor for the SHM formatter test");
 		return 1;
