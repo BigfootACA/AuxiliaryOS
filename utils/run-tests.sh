@@ -737,7 +737,9 @@ group_runs_case(){
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
-		bootmgrd-*)group_matches_case bootmgrd||group_selected bootmgrd-firmware-result;;
+		bootmgrd-*)
+			group_matches_case bootmgrd&&return 0
+			group_selected bootmgrd-firmware-result&&return 0;;
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
