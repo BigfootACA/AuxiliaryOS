@@ -227,7 +227,10 @@ static void width_matrix(struct width_fixture *f)
 					ctrl2 |= DSI_CMD_MDP_DATABUS_WIDEN;
 				enable = dsi_read(d, DSI_CMD_MODE_MDP_CTRL2) == ctrl2;
 			}
-			if (c->bpc == 10)
+			if (c->bpc == 10 && c->video)
+				rates = width_request_rates(f, 53460000, 40095000, 320760000,
+							    160380000, 40095000);
+			else if (c->bpc == 10)
 				rates = width_request_rates(f, 53460000, 50118750, 400950000,
 							    200475000, 50118750);
 			else
@@ -464,14 +467,14 @@ static void width_bonded(struct width_fixture *f)
 	d->hw_version = DSI_6G_VERSION_2_5;
 	d->mode_flags = MIPI_DSI_MODE_VIDEO;
 	dsi_reprogram_controller(d);
-	rates = width_request_rates(f, 26797500, 25122657, 200981256, 100490625, 25122657);
+	rates = width_request_rates(f, 26797500, 20098125, 160785000, 80392500, 20098125);
 	check(rates && dsi_read(d, DSI_ACTIVE_H) == ((353U << 16) | 96U) &&
 		(dsi_read(d, DSI_TOTAL) & 0xffff) == 396,
 	      "bonded video rounds RGB depth per link and preserves the split porches");
 	width_check_video_handoff(f);
 	d->cphy = true;
 	d->lanes = 3;
-	check(width_request_rates(f, 26797500, 16748438, 117239066, 100490625, 16748438),
+	check(width_request_rates(f, 26797500, 13398750, 93791250, 80392500, 13398750),
 	      "bonded CPHY requests use 16-bit byte units and seven symbols per byte");
 	bool downstream = d->downstream;
 
@@ -490,9 +493,9 @@ static void width_bonded(struct width_fixture *f)
 /*
  * Xiaomi Pad 8 Pro: NT36532 3200x2136 at 120 Hz over two bonded 4-lane DSI 2.9
  * links, RGB101010 video, DSC 1.1 10 bpc/8 bpp with two 800x24 slices per link.
- * Linux dsi_host.c derives a 427 cycle compressed active width per link and
- * 1.1975 Gbps per lane; its floor rounding gives 159667101/149687907 Hz, one
- * and two Hz below the rounded-up requests here.
+ * The link has a 427 cycle compressed active width and its DSC video engine
+ * sends RGB888, so each lane runs at 0.958 Gbps; floor rounding gives
+ * 159667101/119750325 Hz, one and two Hz below the rounded-up requests here.
  */
 static void width_piano(struct width_fixture *f)
 {
@@ -524,8 +527,8 @@ static void width_piano(struct width_fixture *f)
 		(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN),
 	      "piano link sends two 800 byte packets per line on a widened bus");
 	width_check_video_handoff(f);
-	rates = width_request_rates(f, 159667102, 149687909, 1197503272, 598751632, 74843954);
-	check(rates, "piano link clocks run each lane at 1.1975 Gbps");
+	rates = width_request_rates(f, 159667102, 119750327, 958002616, 479001306, 59875163);
+	check(rates, "piano link clocks follow the depth its DSC video engine sends");
 }
 
 struct rollback_fixture {
