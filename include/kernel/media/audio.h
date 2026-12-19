@@ -24,6 +24,7 @@ typedef struct audio_stream audio_stream;
 #define AUDIO_FORMAT_S16LE BIT(0)
 #define AUDIO_MAX_CONTROLS 8U
 #define AUDIO_MAX_ENDPOINTS 8U
+#define AUDIO_MAX_JACKS 32U
 #define AUDIO_MAX_CARDS 8U
 #define AUDIO_MAX_STREAMS 64U
 #define AUDIO_MAX_STREAM_BYTES (4U*1024U*1024U)
@@ -50,6 +51,16 @@ typedef struct audio_control_desc{
 	bool writable;
 }audio_control_desc;
 
+typedef struct audio_jack_desc{
+	const char*name,*type,*endpoint;
+	bool connected;
+}audio_jack_desc;
+
+typedef struct audio_jack{
+	char name[32],type[32],endpoint[32];
+	bool connected;
+}audio_jack;
+
 struct audio_endpoint_ops{
 	int(*open)(audio_stream*stream);
 	int(*start)(audio_stream*stream);
@@ -74,6 +85,8 @@ typedef struct audio_card_desc{
 	unsigned ncontrols;
 	const audio_endpoint_desc*endpoints;
 	unsigned nendpoints;
+	const audio_jack_desc*jacks;
+	unsigned njacks;
 }audio_card_desc;
 
 struct audio_endpoint{
@@ -101,6 +114,8 @@ struct audio_card{
 	unsigned nendpoints;
 	audio_control_desc controls[AUDIO_MAX_CONTROLS];
 	unsigned ncontrols;
+	audio_jack jacks[AUDIO_MAX_JACKS];
+	unsigned njacks;
 	int32_t control_values[AUDIO_MAX_CONTROLS];
 	ipcbus_kproperty*control_props[AUDIO_MAX_CONTROLS];
 	ipcbus_kproperty *info_prop,*caps_prop,*controls_prop,*jacks_prop;
@@ -147,6 +162,7 @@ extern int audio_card_register(const audio_card_desc*desc,audio_card**out);
 extern void audio_card_unregister(audio_card*card);
 extern void audio_card_get(audio_card*card);
 extern void audio_card_put(audio_card*card);
+extern int audio_card_jack_set(audio_card*card,unsigned index,bool connected);
 extern audio_card*audio_card_find(const char*name);
 extern audio_endpoint*audio_endpoint_find(const char*card,const char*direction);
 #ifdef CONFIG_SELFTEST

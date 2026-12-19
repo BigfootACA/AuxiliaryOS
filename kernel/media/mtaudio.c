@@ -348,6 +348,105 @@ static bool mtaudio_check(bool good,const char*message){
 	return good;
 }
 
+static void mtaudio_jack_test(void){
+	const audio_jack_desc jack={
+		.name="headphone",.type="headphone",.connected=false,
+	};
+	audio_card_desc desc=mtaudio_card_desc;
+	audio_card*card=NULL;
+	ipcbus_kconn*bus=NULL;
+	ipcbus_ksub*sub=NULL;
+	struct ipcbus_recv_ent event;
+	uint64_t buffer[128];
+	size_t len=0,count=0;
+	bool connected=false;
+	ipcbus_view root,entry;
+	int r;
+	r=ipcbus_kproperty_get(mtcard.card->path,"Jacks",buffer,
+		sizeof(buffer),&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	mtaudio_check(!r&&ipcbus_view_type(root)==IPCBUS_TYPE_MAP&&
+		!ipcbus_view_count(root),"a card without jacks has no jacks");
+	desc.name="mtaudio-jack-test";
+	desc.jacks=&jack;
+	desc.njacks=1;
+	r=ipcbus_kconn_create(65536,&bus);
+	if(!r)r=ipcbus_kconn_subscribe(bus,"/kernel/audio/mtaudio-jack-test",
+		"Events",1,&sub);
+	if(!mtaudio_check(!r,"subscribe to jack events"))goto out;
+	r=audio_card_register(&desc,&card);
+	if(!mtaudio_check(!r&&card,"register a card with a jack"))goto out;
+	r=ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count);
+	if(!mtaudio_check(!r&&count==1&&event.type==IPCBUS_MSG_UP,
+	   "observe the jack event channel"))goto out;
+	r=ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count);
+	root=count?ipcbus_kconn_value(bus,&event):(ipcbus_view){0};
+	const char*type=ipcbus_view_string(ipcbus_view_get(root,"type"),NULL);
+	mtaudio_check(!r&&count==1&&type&&!strcmp(type,"CardAdded"),
+		"card registration emits an event after publication");
+	if(count){
+		uint32_t handle=event.handle;
+		(void)ipcbus_kconn_recv(bus,&handle,1,NULL,0,0,&count);
+	}
+	r=ipcbus_kproperty_get("/kernel/audio","Cards",buffer,sizeof(buffer),
+		&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	bool found=false;
+	for(size_t i=0;i<ipcbus_view_count(root);i++){
+		const char*path=ipcbus_view_string(ipcbus_view_at(root,i),NULL);
+		if(path&&!strcmp(path,card->path))found=true;
+	}
+	mtaudio_check(!r&&found,"the announced card is already enumerable");
+	r=audio_card_jack_set(card,0,true);
+	mtaudio_check(!r,"connect a jack");
+	r=ipcbus_kproperty_get(card->path,"Jacks",buffer,sizeof(buffer),
+		&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	entry=ipcbus_view_get(root,"headphone");
+	mtaudio_check(!r&&ipcbus_view_bool(ipcbus_view_get(entry,"connected"),
+		&connected)&&connected,"jack property reflects connection");
+	mtaudio_check(ipcbus_view_type(ipcbus_view_get(entry,"endpoint"))==
+		IPCBUS_TYPE_NULL,"an unknown jack endpoint is explicit");
+	r=ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count);
+	root=count?ipcbus_kconn_value(bus,&event):(ipcbus_view){0};
+	type=ipcbus_view_string(ipcbus_view_get(root,"type"),NULL);
+	mtaudio_check(!r&&count==1&&type&&!strcmp(type,"JackChanged"),
+		"jack connection emits an event");
+	if(count){
+		uint32_t handle=event.handle;
+		(void)ipcbus_kconn_recv(bus,&handle,1,NULL,0,0,&count);
+	}
+	r=audio_card_jack_set(card,0,true);
+	mtaudio_check(!r&&ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count)==EAGAIN,
+		"an unchanged jack does not emit an event");
+	(void)audio_card_jack_set(card,0,false);
+	r=ipcbus_kproperty_get(card->path,"Jacks",buffer,sizeof(buffer),
+		&len,NULL);
+	root=ipcbus_view_root(buffer,len,NULL);
+	entry=ipcbus_view_get(root,"headphone");
+	mtaudio_check(!r&&ipcbus_view_bool(ipcbus_view_get(entry,"connected"),
+		&connected)&&!connected,"jack property reflects disconnection");
+	mtaudio_check(audio_card_jack_set(card,1,true)==EINVAL,
+		"reject an invalid jack index");
+	r=ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count);
+	mtaudio_check(!r&&count==1&&event.type==IPCBUS_MSG_EVENT,
+		"jack disconnection emits an event");
+	if(count){
+		uint32_t handle=event.handle;
+		(void)ipcbus_kconn_recv(bus,&handle,1,NULL,0,0,&count);
+	}
+	audio_card_unregister(card);
+	card=NULL;
+	r=ipcbus_kconn_recv(bus,NULL,0,&event,1,0,&count);
+	root=count?ipcbus_kconn_value(bus,&event):(ipcbus_view){0};
+	type=ipcbus_view_string(ipcbus_view_get(root,"type"),NULL);
+	mtaudio_check(!r&&count==1&&type&&!strcmp(type,"CardRemoved"),
+		"card removal emits an event after unpublishing");
+out:
+	if(bus)ipcbus_kconn_destroy(bus);
+	audio_card_unregister(card);
+}
+
 static void mtaudio_snapshot(audio_stream*stream,uint64_t*frames,
 	uint64_t*mono_ns){
 	unsigned long flags=spinlock_lock_irqsave(&stream->stat_lock);
@@ -448,6 +547,7 @@ static int mtaudio_selftest(void){
 	int r=mtaudio_init();
 	if(!mtaudio_check(!r&&playback_endpoint&&capture_endpoint,
 	   "publish the loopback card"))goto out;
+	mtaudio_jack_test();
 	mtaudio_bounds_test();
 	mtaudio_check(mtaudio_open_fail_test(),
 		"failed OpenStream keeps the card alive");

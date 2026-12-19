@@ -869,10 +869,64 @@ static int audio_control_review(ipcbus_kproperty*prop,ipcbus_view value,
 
 static int audio_jacks_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv){
-	(void)read;(void)priv;
+	audio_card*card=priv;
+	(void)read;
+	mutex_lock_uninterruptible(&card->lock);
 	ipcbus_write_map_begin(w);
+	for(unsigned i=0;i<card->njacks;i++){
+		audio_jack*jack=&card->jacks[i];
+		ipcbus_write_key(w,jack->name);
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"type");ipcbus_write_string(w,jack->type);
+		ipcbus_write_key(w,"endpoint");
+		if(jack->endpoint[0])ipcbus_write_string(w,jack->endpoint);
+		else ipcbus_write_null(w);
+		ipcbus_write_key(w,"connected");
+		ipcbus_write_bool(w,jack->connected);
+		ipcbus_write_map_end(w);
+	}
 	ipcbus_write_map_end(w);
+	mutex_unlock(&card->lock);
 	return w->error;
+}
+
+static void audio_card_event(audio_card*card,const char*type){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	if(!card->events)return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,type);
+	ipcbus_write_map_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&len))
+		(void)ipcbus_kchannel_send(card->events,data,len);
+	ipcbus_writer_fini(&w);
+}
+
+int audio_card_jack_set(audio_card*card,unsigned index,bool connected){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r=0;
+	if(!card||index>=card->njacks)return EINVAL;
+	mutex_lock_uninterruptible(&card->lock);
+	if(card->removing){r=ENODEV;goto out;}
+	if(card->jacks[index].connected==connected)goto out;
+	card->jacks[index].connected=connected;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,"JackChanged");
+	ipcbus_write_key(&w,"jack");
+	ipcbus_write_string(&w,card->jacks[index].name);
+	ipcbus_write_key(&w,"connected");ipcbus_write_bool(&w,connected);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kchannel_send(card->events,data,len);
+	ipcbus_writer_fini(&w);
+out:
+	mutex_unlock(&card->lock);
+	return r;
 }
 
 static int audio_topology_read(ipcbus_writer*w,const ipcbus_kread*read,
@@ -931,7 +985,8 @@ int audio_card_register(const audio_card_desc*desc,audio_card**out){
 	if(out)*out=NULL;
 	if(!desc||!desc->name||!desc->driver||!desc->model||
 	   !desc->nendpoints||desc->nendpoints>AUDIO_MAX_ENDPOINTS||
-	   desc->ncontrols>AUDIO_MAX_CONTROLS||!desc->endpoints)return EINVAL;
+	   desc->ncontrols>AUDIO_MAX_CONTROLS||!desc->endpoints||
+	   desc->njacks>AUDIO_MAX_JACKS||(desc->njacks&&!desc->jacks))return EINVAL;
 	if(strlen(desc->name)>=sizeof(card->id))return ENAMETOOLONG;
 	r=audio_core_init();
 	if(r)return r;
@@ -944,6 +999,25 @@ int audio_card_register(const audio_card_desc*desc,audio_card**out){
 		sizeof(card->components));
 	snprintf(card->path,sizeof(card->path),"/kernel/audio/%s",card->id);
 	card->lock=(mutex)mutex_initiator("audio-card");
+	for(unsigned i=0;i<desc->njacks;i++){
+		const audio_jack_desc*source=&desc->jacks[i];
+		audio_jack*jack=&card->jacks[i];
+		if(!source->name||!source->name[0]||!source->type||
+		   !source->type[0]||strlen(source->name)>=sizeof(jack->name)||
+		   strlen(source->type)>=sizeof(jack->type)||
+		   (source->endpoint&&strlen(source->endpoint)>=
+		    sizeof(jack->endpoint))){r=EINVAL;goto fail;}
+		for(unsigned j=0;j<i;j++)
+			if(!strcmp(card->jacks[j].name,source->name)){
+				r=EINVAL;goto fail;
+			}
+		strlcpy(jack->name,source->name,sizeof(jack->name));
+		strlcpy(jack->type,source->type,sizeof(jack->type));
+		if(source->endpoint)strlcpy(jack->endpoint,source->endpoint,
+			sizeof(jack->endpoint));
+		jack->connected=source->connected;
+	}
+	card->njacks=desc->njacks;
 	for(unsigned i=0;i<desc->nendpoints;i++){
 		const audio_endpoint_desc*source=&desc->endpoints[i];
 		audio_endpoint*endpoint=&card->endpoints[i];
@@ -1008,6 +1082,7 @@ int audio_card_register(const audio_card_desc*desc,audio_card**out){
 	cards=card;
 	card->registered=true;
 	mutex_unlock(&audio_lock);
+	audio_card_event(card,"CardAdded");
 	if(audio_alsa_card_add)audio_alsa_card_add(card);
 	if(out)*out=card;
 	return 0;
@@ -1041,14 +1116,19 @@ static void audio_card_free_props(audio_card*card){
 }
 
 void audio_card_unregister(audio_card*card){
+	bool registered;
 	if(!card)return;
 	if(audio_alsa_card_remove)audio_alsa_card_remove(card);
 	mutex_lock_uninterruptible(&audio_lock);
 	for(audio_card**at=&cards;*at;at=&(*at)->next)
 		if(*at==card){*at=card->next;break;}
+	registered=card->registered;
 	card->registered=false;
+	mutex_lock_uninterruptible(&card->lock);
 	card->removing=true;
+	mutex_unlock(&card->lock);
 	mutex_unlock(&audio_lock);
+	if(registered)audio_card_event(card,"CardRemoved");
 	audio_card_free_props(card);
 	audio_card_put(card);
 }
