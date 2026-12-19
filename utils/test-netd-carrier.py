@@ -38,21 +38,19 @@ def main():
         links = guest.command("nettools netctl --json link list")
         link = next(item["id"] for item in links if item["name"] == "eth0")
         for carrier in (False, True, False, True):
-            generation = guest.property("/kernel/network", "Generation")
+            generation = guest.property("/system/network", "Generation")
             guest.control("set_link", {"name": "net0", "up": carrier})
             deadline = time.monotonic() + 8
             while True:
-                kernel = guest.property(f"/kernel/network/Links/{link}", "State")
                 links = guest.command("nettools netctl --json link list")
                 state = next(item for item in links if item["id"] == link)
                 prop = guest.property(f"/system/network/Links/{link}", "State")
-                if (kernel["carrier"] == carrier and state["carrier"] == carrier
-                        and prop["carrier"] == carrier):
+                if state["carrier"] == carrier and prop["carrier"] == carrier:
                     break
                 if time.monotonic() >= deadline:
-                    current = guest.property("/kernel/network", "Generation")
+                    current = guest.property("/system/network", "Generation")
                     raise RuntimeError(f"carrier={carrier}: generation={generation}->{current}, "
-                                       f"kernel={kernel}, netd={state}, property={prop}")
+                                       f"netd={state}, property={prop}")
                 time.sleep(0.1)
             print(f"PASS: carrier={carrier}", flush=True)
     finally:
