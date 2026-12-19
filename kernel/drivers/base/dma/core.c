@@ -651,19 +651,24 @@ static int dma_iommu_check_identity(
 }
 
 static int dma_iommu_map_page(
-	device*dev,uint64_t iova,uint64_t paddr,unsigned prot
+	device*dev,const iommu_domain*pinned_domain,iommu_domain_pin*pinned_pin,
+	uint64_t iova,uint64_t paddr,unsigned prot
 ){
-	const iommu_domain*domain;
-	iommu_domain_pin*domain_pin;
+	const iommu_domain*domain=pinned_domain;
+	iommu_domain_pin*domain_pin=pinned_pin;
 	dma_iommu_page**at,*page=NULL,*allocated_page=NULL;
 	dma_iommu_mapping**mapping_at,*mapping=NULL,*allocated_mapping=NULL;
+	bool own_pin=false;
 	unsigned target;
 	uintn_t flags;
 	int r;
-	if((r=iommu_device_domain_pin(dev,&domain,&domain_pin))!=0)return r;
-	dma_iommu_test_notify(dev,DMA_IOMMU_TEST_DOMAIN_PINNED);
+	if(!domain_pin){
+		if((r=iommu_device_domain_pin(dev,&domain,&domain_pin))!=0)return r;
+		own_pin=true;
+		dma_iommu_test_notify(dev,DMA_IOMMU_TEST_DOMAIN_PINNED);
+	}else if(!domain)return EINVAL;
 	if((r=dma_iommu_mapping_hash_ensure())){
-		iommu_domain_pin_put(domain_pin);
+		if(own_pin)iommu_domain_pin_put(domain_pin);
 		return r;
 	}
 	for(;;){
@@ -672,7 +677,7 @@ static int dma_iommu_map_page(
 			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 			free(allocated_page);
 			free(allocated_mapping);
-			iommu_domain_pin_put(domain_pin);
+			if(own_pin)iommu_domain_pin_put(domain_pin);
 			return r;
 		}
 		if(!allocated_page){
@@ -795,7 +800,7 @@ fail:
 out:
 		free(allocated_page);
 		free(allocated_mapping);
-		iommu_domain_pin_put(domain_pin);
+		if(own_pin)iommu_domain_pin_put(domain_pin);
 		return r;
 	}
 }
@@ -942,7 +947,11 @@ static int dma_iommu_map_test_notify(device*dev,uint64_t iova,size_t size){
 #ifdef CONFIG_FULL_SELFTEST
 	int(*hook)(device*,uint64_t,size_t)=
 		__atomic_load_n(&dma_iommu_map_test_hook,__ATOMIC_ACQUIRE);
-	if(hook)return hook(dev,iova,size);
+	if(hook){
+		log_debug("DMA IOMMU selftest map hook at %#llx size %zu",
+			(unsigned long long)iova,size);
+		return hook(dev,iova,size);
+	}
 #else
 	(void)dev;
 	(void)iova;
@@ -1063,7 +1072,7 @@ int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch){
 		r=dma_iommu_map_batch(dev,domain,pin,iova,iova,PAGE_SIZE,IOMMU_READ,
 			"selftest",&used,&reserved);
 		if(!r&&reserved)r=EBUSY;
-	}else r=dma_iommu_map_page(dev,iova,iova,IOMMU_READ);
+	}else r=dma_iommu_map_page(dev,domain,pin,iova,iova,IOMMU_READ);
 	if(!r&&used)
 		dma_iommu_unmap_range(dev,iova,PAGE_SIZE);
 	else if(!r&&!batch)
@@ -1156,13 +1165,16 @@ static bool dma_iommu_unmap_batch(device*dev,uint64_t start,size_t size){
 	return true;
 }
 
-static int dma_iommu_map_pages(device*dev,uint64_t iova,uint64_t physical,
-	size_t size,unsigned prot){
+static int dma_iommu_map_pages(
+	device*dev,const iommu_domain*domain,iommu_domain_pin*pin,
+	uint64_t iova,uint64_t physical,size_t size,unsigned prot
+){
 	size_t mapped=0;
 	int r=dma_iommu_map_test_notify(dev,iova,size);
 	if(r)return r;
 	for(;mapped<size;mapped+=PAGE_SIZE)
-		if((r=dma_iommu_map_page(dev,iova+mapped,physical+mapped,prot)))break;
+		if((r=dma_iommu_map_page(dev,domain,pin,iova+mapped,
+			physical+mapped,prot)))break;
 	for(size_t offset=0;r&&offset<mapped;offset+=PAGE_SIZE)
 		(void)dma_iommu_unmap_page(dev,iova+offset);
 	return r;
@@ -1247,7 +1259,7 @@ int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t limit,
 			r=0;
 			break;
 		}
-		r=dma_iommu_map_pages(dev,iova,start,mapped_size,prot);
+		r=dma_iommu_map_pages(dev,domain,pin,iova,start,mapped_size,prot);
 		if(!r){
 			*dma=iova+offset;
 			break;
@@ -1319,6 +1331,7 @@ static bool dma_iommu_domain_free_locked(const iommu_domain*domain,uint64_t star
 /* Selftests take or refuse the range here, between the claim and the map. */
 void dma_iommu_test_set_map_hook(int(*hook)(device*dev,uint64_t iova,size_t size)){
 	__atomic_store_n(&dma_iommu_map_test_hook,hook,__ATOMIC_RELEASE);
+	log_debug("DMA IOMMU selftest map hook %s",hook?"installed":"cleared");
 }
 #endif
 
@@ -1412,7 +1425,11 @@ search:
 		r=0;
 #ifdef CONFIG_FULL_SELFTEST
 		int(*hook)(device*,uint64_t,size_t)=__atomic_load_n(&dma_iommu_map_test_hook,__ATOMIC_ACQUIRE);
-		if(hook)r=hook(dev,iova,mapped_size);
+		if(hook){
+			log_debug("DMA IOMMU translated selftest hook at %#llx size %zu",
+				(unsigned long long)iova,mapped_size);
+			r=hook(dev,iova,mapped_size);
+		}
 #endif
 		if(!r)r=iommu_map_pinned_device(dev,domain,domain_pin,iova,start,mapped_size,prot);
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
