@@ -626,6 +626,17 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 		return 0;
 	}
 	if(clock->dfs_enabled||!qcom_rcg_shared(clock))return 0;
+	if(!(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)){
+		/* Firmware may leave the root on a source nobody keeps running. */
+		r=qcom_rcg_park(clock);
+		if(r)
+			return r;
+		dev_dbg(clock->owner->dev,"%s firmware CFG %#x, parked on source %u",
+			desc->name,clock->parked_cfg,desc->safe_src);
+		/* A consumer enables the rate it sets, never the firmware CFG. */
+		clock->parked_cfg=(uint32_t)desc->safe_src<<8;
+		return 0;
+	}
 	/* A firmware consumer may still need this root before its driver probes. */
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
 	clock->parked_valid=true;

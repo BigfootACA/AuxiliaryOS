@@ -148,7 +148,7 @@ static int rcg_running_parent_test(void){
 	};
 	static const qcom_gcc_rate rate={500000000U,1U,1U,0U,0U};
 	static const qcom_gcc_clock_desc desc={.name="rcg-parent-test",.type=QCOM_CLK_RCG2,
-		.flags=QCOM_CLK_RCG_SHARED,.width=5,.parent_count=2,.rate_count=1};
+		.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,.width=5,.parent_count=2,.rate_count=1};
 	static const qcom_gcc_profile profile={.parents=parents,.num_parents=2,
 		.rates=&rate,.num_rates=1,.num_clocks=3};
 	static const clk_ops ops={.enable=rcg_parent_enable,.disable=rcg_parent_disable,

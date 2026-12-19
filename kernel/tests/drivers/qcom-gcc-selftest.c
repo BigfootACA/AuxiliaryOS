@@ -734,11 +734,225 @@ done:
 	return failed?EIO:0;
 }
 
+#define PARK_TEST_RCG 0x00U
+#define PARK_TEST_BOOT 0x20U
+#define PARK_TEST_MARKED 0x40U
+#define PARK_TEST_GDSCR 0x80U
+#define PARK_TEST_PLL_SOURCE 1U
+
+typedef struct qcom_gcc_park_fixture{
+	uint32_t regs[0x100U/sizeof(uint32_t)];
+	bool pll_on;
+	bool pll_off_at_switch;
+	bool power_down_completes;
+	bool power_down_seen;
+	unsigned power_down_polls;
+}qcom_gcc_park_fixture;
+
+/* The domain root has a clock only from XO or from a running PLL. */
+static bool qcom_gcc_park_root_clocked(qcom_gcc_park_fixture*f){
+	uint32_t source=(f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U]&QCOM_RCG_CFG_SRC_SEL_MASK)>>8;
+	if(source==PARK_TEST_PLL_SOURCE)
+		return f->pll_on;
+	return source==0U;
+}
+
+/* An update completes at once; a GDSC finishes power-up only with a clocked root. */
+static int qcom_gcc_park_read(void*context,uint32_t reg,uint32_t*value){
+	qcom_gcc_park_fixture*f=context;
+	uint32_t*cell=&f->regs[reg/4U];
+	if(reg==PARK_TEST_RCG){
+		if(*cell&QCOM_RCG_CMD_UPDATE){
+			uint32_t source=(f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U]&QCOM_RCG_CFG_SRC_SEL_MASK)>>8;
+			if(source==PARK_TEST_PLL_SOURCE&&!f->pll_on)
+				f->pll_off_at_switch=true;
+			*cell&=~QCOM_RCG_CMD_UPDATE;
+		}
+		if(*cell&QCOM_RCG_CMD_ROOT_EN)
+			*cell&=~QCOM_RCG_CMD_ROOT_OFF;
+		else
+			*cell|=QCOM_RCG_CMD_ROOT_OFF;
+	}
+	if(reg==PARK_TEST_GDSCR+QCOM_GDSC_CFG_OFFSET){
+		bool collapsed=!!(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE);
+		*cell&=~(QCOM_GDSC_POWER_UP_COMPLETE|QCOM_GDSC_POWER_DOWN_COMPLETE);
+		if(!collapsed)
+			f->power_down_polls=0;
+		if(!collapsed&&qcom_gcc_park_root_clocked(f))
+			*cell|=QCOM_GDSC_POWER_UP_COMPLETE;
+		if(collapsed&&f->power_down_completes&&++f->power_down_polls>=3U){
+			*cell|=QCOM_GDSC_POWER_DOWN_COMPLETE;
+			f->power_down_seen=true;
+		}
+	}
+	*value=*cell;
+	return 0;
+}
+
+static int qcom_gcc_park_pll_enable(clk_hw*hw){
+	qcom_gcc_park_fixture*f=hw->private;
+	f->pll_on=true;
+	return 0;
+}
+
+static void qcom_gcc_park_pll_disable(clk_hw*hw){
+	qcom_gcc_park_fixture*f=hw->private;
+	f->pll_on=false;
+}
+
+static int qcom_gcc_park_pll_is_enabled(clk_hw*hw){
+	qcom_gcc_park_fixture*f=hw->private;
+	return f->pll_on;
+}
+
+static uint64_t qcom_gcc_park_pll_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)hw;
+	(void)parent_rate;
+	return 600000000U;
+}
+
+static const clk_ops qcom_gcc_park_pll_ops={
+	.enable=qcom_gcc_park_pll_enable,
+	.disable=qcom_gcc_park_pll_disable,
+	.is_enabled=qcom_gcc_park_pll_is_enabled,
+	.recalc_rate=qcom_gcc_park_pll_rate,
+};
+
+/* A video-like controller whose firmware left the root on a PLL it turned off. */
+static int qcom_gcc_shared_park_selftest(void){
+	static const qcom_gcc_parent_desc parents[]={
+		{.name="park-test-xo",.internal=-1,.input=-1,.config=0},
+		{.name="park-test-pll",.internal=-1,.input=-1,.config=PARK_TEST_PLL_SOURCE},
+	};
+	static const qcom_gcc_rate rates[]={
+		{.rate=19200000U,.source=0},
+		{.rate=300000000U,.source=PARK_TEST_PLL_SOURCE,.hid=3},
+	};
+	static const qcom_gcc_clock_desc clocks[]={
+		{.name="park-test-mvs0",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,
+			.reg=PARK_TEST_RCG,.width=5,.rate_count=2,.parent_count=2},
+		{.name="park-test-boot",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,
+			.reg=PARK_TEST_BOOT,.width=5,.rate_count=2,.parent_count=2},
+		{.name="park-test-marked",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,
+			.reg=PARK_TEST_MARKED,.width=5,.rate_count=2,.parent_count=2},
+	};
+	static const qcom_gcc_gdsc_desc domain={
+		.name="park-test-gdsc",.gdscr=PARK_TEST_GDSCR,
+		.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON,.flags=QCOM_GDSC_POLL_CFG,
+	};
+	static const qcom_gcc_profile profile={
+		.compatible="test,park-videocc",.clocks=clocks,.num_clocks=ARRAY_SIZE(clocks),
+		.parents=parents,.num_parents=ARRAY_SIZE(parents),.rates=rates,.num_rates=ARRAY_SIZE(rates),
+		.gdscs=&domain,.num_gdscs=1,
+	};
+	qcom_gcc_park_fixture*f=zalloc(sizeof(*f));
+	device dev={0};
+	qcom_gcc_bank bank={0};
+	qcom_gcc_data data={0};
+	qcom_gcc_clock rcg={0},boot_root={0},marked_root={0};
+	qcom_gcc_domain gdsc={0};
+	clk_fixed_rate xo={0};
+	clk_hw pll={0};
+	clk_hw*parent_hws[2]={NULL};
+	clk*parent_handles[2]={NULL};
+	clk handle={0};
+	clk_hw*xo_hw=NULL;
+	bool xo_registered=false,pll_registered=false,rcg_registered=false;
+	unsigned passed=0,failed=0;
+	uint32_t*cfg;
+	int r;
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	check(f!=NULL,"allocate the shared RCG park fixture");
+	if(!f)goto done;
+	bank=(qcom_gcc_bank){.base=(uint8_t*)f->regs,.size=sizeof(f->regs),.read=qcom_gcc_park_read,.context=f};
+	data=(qcom_gcc_data){.dev=&dev,.profile=&profile,.banks=&bank,.num_banks=1};
+	spinlock_init(&data.lock);
+	xo_hw=clk_fixed_rate_init(&xo,"park-test-xo",19200000U);
+	xo_registered=xo_hw&&clk_hw_register(xo_hw)==0;
+	pll=(clk_hw){.name="park-test-pll",.ops=&qcom_gcc_park_pll_ops,.private=f};
+	pll_registered=clk_hw_register(&pll)==0;
+	check(xo_registered&&pll_registered,"register the XO and PLL inputs");
+	if(!xo_registered||!pll_registered)goto done;
+	parent_hws[0]=xo_hw;
+	parent_hws[1]=&pll;
+	rcg=(qcom_gcc_clock){.owner=&data,.desc=&clocks[0],.parent_hws=parent_hws,.parent_handles=parent_handles};
+	rcg.hw=(clk_hw){.name=clocks[0].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.parents=parent_hws,.num_parents=2,.private=&rcg};
+	boot_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[1]};
+	boot_root.hw=(clk_hw){.name=clocks[1].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.private=&boot_root};
+	boot_root.hw.boot_handoff_count=1;
+	marked_root=(qcom_gcc_clock){.owner=&data,.desc=&clocks[2]};
+	marked_root.hw=(clk_hw){.name=clocks[2].name,.ops=qcom_clock_ops(QCOM_CLK_RCG2),.private=&marked_root};
+	f->regs[PARK_TEST_RCG/4U]=QCOM_RCG_CMD_ROOT_OFF;
+	f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=0x101U;
+	f->regs[PARK_TEST_BOOT/4U]=QCOM_RCG_CMD_ROOT_OFF;
+	f->regs[(PARK_TEST_BOOT+QCOM_RCG_CFG_REG)/4U]=0x101U;
+	f->regs[PARK_TEST_MARKED/4U]=QCOM_RCG_CMD_ROOT_OFF;
+	f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]=0x101U;
+	f->regs[PARK_TEST_GDSCR/4U]=QCOM_GDSC_SW_COLLAPSE;
+	f->power_down_completes=true;
+	cfg=&f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U];
+	r=qcom_rcg_initialize(&rcg);
+	check(!r&&*cfg==((uint32_t)clocks[0].safe_src<<8)&&rcg.parked&&rcg.parked_valid&&
+		rcg.parked_cfg==((uint32_t)clocks[0].safe_src<<8)&&!f->pll_on,
+		"park a shared root left on a stopped PLL at its safe source during registration");
+	check(!qcom_rcg_initialize(&boot_root)&&!boot_root.parked&&
+		f->regs[(PARK_TEST_BOOT+QCOM_RCG_CFG_REG)/4U]==0x101U,
+		"leave a boot-protected shared root unchanged during registration");
+	check(!qcom_rcg_initialize(&marked_root)&&!marked_root.parked&&
+		f->regs[(PARK_TEST_MARKED+QCOM_RCG_CFG_REG)/4U]==0x101U,
+		"leave a NO_INIT_PARK shared root unchanged during registration");
+	gdsc=(qcom_gcc_domain){.owner=&data,.desc=&domain};
+	gdsc.domain=(power_domain){.name=domain.name,.ops=&qcom_gdsc_ops,.private=&gdsc};
+	r=qcom_gdsc_ops.power_on(&gdsc.domain);
+	check(!r&&!(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE),
+		"power the domain up after its root was parked at registration");
+	rcg_registered=clk_hw_register(&rcg.hw)==0;
+	check(rcg_registered,"register the parked shared root");
+	if(rcg_registered){
+		handle=(clk){.hw=&rcg.hw};
+		r=clk_set_rate(&handle,300000000U);
+		check(!r&&*cfg==((uint32_t)clocks[0].safe_src<<8)&&!f->pll_on,
+			"keep a parked root on its safe source until a consumer enables it");
+		r=clk_prepare_enable(&handle);
+		check(!r&&(*cfg&QCOM_RCG_CFG_SRC_SEL_MASK)==(PARK_TEST_PLL_SOURCE<<8)&&
+			(*cfg&qcom_mask(clocks[0].width))==3U&&f->pll_on&&!f->pll_off_at_switch,
+			"start the PLL before switching the root to the requested PLL rate");
+		if(!r)
+			clk_disable_unprepare(&handle);
+		check(!r&&*cfg==((uint32_t)clocks[0].safe_src<<8)&&!f->pll_on,
+			"park the root again and release the PLL when the consumer disables it");
+	}
+	r=qcom_gdsc_ops.power_off(&gdsc.domain);
+	check(!r&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE),"power the domain down");
+done:
+	if(rcg_registered&&clk_hw_unregister(&rcg.hw)!=0)
+		failed++;
+	if(pll_registered&&clk_hw_unregister(&pll)!=0)
+		failed++;
+	if(xo_registered&&clk_hw_unregister(xo_hw)!=0)
+		failed++;
+	free(f);
+	log_info("=== Qualcomm shared RCG park self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
 static int qcom_gcc_selftest(void){
 	if(!qcom_gcc_gdsc_handoff_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
 	int sm8650=qcom_gcc_sm8650_selftest();
+	int park=qcom_gcc_shared_park_selftest();
+	if(park)
+		return park;
 	return sdm660?sdm660:dispcc?dispcc:sm8650;
 }
 

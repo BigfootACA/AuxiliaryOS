@@ -323,7 +323,7 @@ done:
 }
 
 static int gcc_boot_selftest(void){
-	const qcom_gcc_clock_desc rcg={.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,.reg=0x100};
+	const qcom_gcc_clock_desc rcg={.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK,.reg=0x100};
 	const qcom_gcc_clock_desc pll={.type=QCOM_CLK_PLL,.shift=QCOM_PLL_TYPE_ZONDA,.width=16};
 	const qcom_gcc_pll_config config={.type=QCOM_PLL_TYPE_ZONDA,.l=10};
 	const qcom_gcc_profile profile={.clocks=&pll,.num_clocks=1,.pll_configs=&config,.num_pll_configs=1};

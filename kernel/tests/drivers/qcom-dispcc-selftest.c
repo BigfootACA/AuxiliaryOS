@@ -39,8 +39,33 @@ struct dispcc_fixture{
 	clk_provider provider;
 	clk_fixed_rate fixed[ARRAY_SIZE(input_names)];
 	clk_hw*hws[ARRAY_SIZE(input_names)];
+	device*controller;
 	uint32_t regs[0x20000/sizeof(uint32_t)];
 };
+
+/* The scratch bank completes an RCG configuration update as the hardware does. */
+static int dispcc_bank_read(void*context,uint32_t reg,uint32_t*value){
+	struct dispcc_fixture*f=context;
+	qcom_gcc_data*data=f->controller->data;
+	for(unsigned id=0;id<data->profile->num_clocks;id++){
+		const qcom_gcc_clock_desc*desc=&data->profile->clocks[id];
+		if(desc->name&&qcom_is_rcg(desc->type)&&desc->reg==reg)
+			f->regs[reg/4]&=~QCOM_RCG_CMD_UPDATE;
+	}
+	*value=f->regs[reg/4];
+	return 0;
+}
+
+/* Inputs resolve during probe before any root is parked: attach the bank model then. */
+static clk_hw*dispcc_input_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
+	struct dispcc_fixture*f=container_of(provider,struct dispcc_fixture,provider);
+	qcom_gcc_data*data=f->controller?f->controller->data:NULL;
+	if(data&&data->profile&&data->banks&&!data->banks[0].read){
+		data->banks[0].read=dispcc_bank_read;
+		data->banks[0].context=f;
+	}
+	return clk_provider_simple_xlate(provider,args,count);
+}
 
 static bool dispcc_tree(struct dispcc_fixture*f,const char*compatible,bool eliza,bool downstream){
 	static const char names[]="bi_tcxo\0bi_tcxo_ao\0sleep_clk\0iface";
@@ -179,11 +204,12 @@ static const qcom_gcc_profile*dispcc_fixture_run(const char*compatible,bool eliz
 	strcpy(f->supplier.id,"dispcc-test-inputs");
 	f->provider=(clk_provider){.dev=&f->supplier,.of_fdt=f->tree,
 		.of_node=fdt_path_offset(f->tree,"/clock-inputs"),.of_node_valid=true,
-		.clocks=f->hws,.num_clocks=n,.clock_cells=1};
+		.clocks=f->hws,.num_clocks=n,.clock_cells=1,.xlate=dispcc_input_xlate};
 	if((r=clk_provider_register(&f->provider)))goto out;
 	r=ENOMEM;
 	if(!(dev=device_create_by_driver(drv)))goto out;
 	strcpy(dev->id,"dispcc-test-controller");
+	f->controller=dev;
 	dev->of=(of_node){.fdt=&f->tree,.node=node,.match=match};
 	f->resource=(device_mem){.base=(uintptr_t)f->regs,.length=size};
 	dev->res=&f->resource;
