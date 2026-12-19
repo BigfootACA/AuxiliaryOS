@@ -1645,6 +1645,8 @@ static void test_efi_api(void){
 			"only root may write the one-shot boot choice");
 	}
 	write.name="Boot0001";
+	write.data=load_option;
+	write.data_len=sizeof(load_option);
 	set_variable[0]=0;
 	set_calls=0;
 	reply=set_efi_batch(&write,&write);
@@ -1784,12 +1786,12 @@ static void test_read_boot_groups(void){
 		reply=call("Boot","missing");
 		check(reply.done&&reply.status==(allowed?-ENOENT:-EACCES),
 			"Boot uses primary or supplementary membership");
-		efi_write write={.name="BootNext",.guid=global_guid,.guid_len=16,
-			.data="\0\0",.data_len=2,.attributes=7,.has_attributes=true};
+			efi_write write={.name="Boot0001",.guid=global_guid,.guid_len=16,
+				.data=load_option,.data_len=sizeof(load_option),.attributes=7,.has_attributes=true};
 		set_variable[0]=0;
 		reply=set_efi(&write);
 		check(reply.done&&reply.status==(allowed?0:-EACCES)&&
-			(allowed?!strcmp(set_variable,"BootNext"):!set_variable[0]),
+				(allowed?!strcmp(set_variable,"Boot0001"):!set_variable[0]),
 			"EFI writes use primary or supplementary membership");
 		if(!allowed){
 			gid_t forged=BOOTMGRD_BOOT_GID;

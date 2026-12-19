@@ -729,6 +729,8 @@ static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbu
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	name=ipcbus_view_string(ipcbus_view_get(message->value,"Name"),NULL);
 	data=ipcbus_view_blob(ipcbus_view_get(message->value,"Data"),&data_len);
+	if(name&&!strcmp(name,"BootNext")&&message->uid)
+		return bootmgrd_reply_error(call,EACCES);
 	r=bootmgrd_validate_boot_next(state,name,data,data_len);
 	if(r)return bootmgrd_reply_error(call,r);
 	ipcbus_writer_init(&batch,NULL,0);
