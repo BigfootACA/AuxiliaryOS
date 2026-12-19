@@ -329,7 +329,7 @@ def open_mobile_shade(guest):
     else:
         raise AssertionError("configuration mode update returned malformed JSON")
     time.sleep(0.5)
-    guest.click(100, 15)
+    guest.click(512, 15)
     tree = ""
     for _ in Wait("desktop-shell quick settings tree").poll(
             guest.wait_diagnostics):
@@ -337,7 +337,7 @@ def open_mobile_shade(guest):
         if 'button "Theme' in tree:
             return tree
         guest.command("true")
-    raise AssertionError("desktop-shell accessibility tree did not appear")
+    raise AssertionError(f"desktop-shell accessibility tree did not appear: {tree}")
 
 
 def wait_unit(guest, name, status):
