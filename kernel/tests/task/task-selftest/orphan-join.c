@@ -6,7 +6,10 @@
 #include<stdbool.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
+#include<kernel/mm/page.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/tests/selftest.h>
 
 /* A driver thread started by a short-lived boot worker is joined by the
@@ -61,8 +64,99 @@ static int task_orphan_join_self_test(void){
 	return EIO;
 }
 
+typedef struct remote_join_state{
+	task*child;
+	task*waiter;
+	volatile bool release;
+	volatile bool waiter_blocked;
+}remote_join_state;
+
+static int remote_join_child(void*argument){
+	remote_join_state*state=argument;
+	while(!__atomic_load_n(&state->release,__ATOMIC_ACQUIRE))task_msleep(1);
+	return ORPHAN_CHILD_CODE;
+}
+
+static int remote_join_releaser(void*argument){
+	remote_join_state*state=argument;
+	for(unsigned int attempt=0;attempt<1000;attempt++){
+		bool waiting;
+		sched_lock_acquire();
+		waiting=state->waiter->waiting==&state->child->exited;
+		sched_lock_release();
+		if(waiting){
+			__atomic_store_n(&state->waiter_blocked,true,__ATOMIC_RELEASE);
+			break;
+		}
+		task_msleep(1);
+	}
+	__atomic_store_n(&state->release,true,__ATOMIC_RELEASE);
+	return __atomic_load_n(&state->waiter_blocked,__ATOMIC_ACQUIRE)?0:ETIMEDOUT;
+}
+
+static int task_remote_join_self_test(void){
+	task*waiter=task_current();
+	cpu*current_cpu=cpu_get_current(),*remote=NULL;
+	task*child=NULL,*releaser=NULL;
+	remote_join_state state={.waiter=waiter};
+	int old_binding=-1,child_code=-1,releaser_code=-1,result=EIO;
+	bool waiter_bound=false,child_started=false,releaser_started=false;
+	if(!waiter||!current_cpu)return ENODEV;
+	for(unsigned int index=0;index<CPU_MAX_COUNT;index++){
+		cpu*c=cpus_virt_map[index];
+		if(c&&c!=current_cpu&&c->status==CPU_RUNNING){
+			remote=c;
+			break;
+		}
+	}
+	if(!remote){
+		log_debug("task remote join wakeup selftest skipped without SMP");
+		return 0;
+	}
+	if(task_get_cpu_binding(waiter,&old_binding)||
+		task_bind_cpu(waiter,(int)current_cpu->index))return EIO;
+	waiter_bound=true;
+	child=task_create_kernel_ex("remote-join-child",remote_join_child,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	releaser=task_create_kernel_ex("remote-join-releaser",remote_join_releaser,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	if(!child||!releaser)goto out;
+	state.child=child;
+	if(task_bind_cpu(child,(int)remote->index)||
+		task_bind_cpu(releaser,(int)remote->index))goto out;
+	if(task_start(child))goto out;
+	child_started=true;
+	if(task_start(releaser))goto out;
+	releaser_started=true;
+	if(!task_join(child,&child_code)){
+		child=NULL;
+		child_started=false;
+	}
+	if(!task_join(releaser,&releaser_code)){
+		releaser=NULL;
+		releaser_started=false;
+	}
+	result=child_code==ORPHAN_CHILD_CODE&&!releaser_code&&
+		__atomic_load_n(&state.waiter_blocked,__ATOMIC_ACQUIRE)?0:EIO;
+	if(!result)log_debug("task remote join wakeup selftest passed");
+	else log_error("task remote join wakeup selftest failed");
+out:
+	__atomic_store_n(&state.release,true,__ATOMIC_RELEASE);
+	if(child_started&&task_join(child,NULL))task_free(child);
+	else if(child&&!child_started)task_free(child);
+	if(releaser_started&&task_join(releaser,NULL))task_free(releaser);
+	else if(releaser&&!releaser_started)task_free(releaser);
+	if(waiter_bound)(void)task_bind_cpu(waiter,old_binding);
+	return result;
+}
+
 REGISTER_SELFTEST(
 	task_orphan_join,"task-orphan-join","sched_selftest",
 	"orphaned kernel thread join self test",task_orphan_join_self_test,
+	SELFTEST_DEFAULT
+);
+REGISTER_SELFTEST(
+	task_remote_join,"task-remote-join","sched_selftest",
+	"cross-CPU joiner wakeup self test",task_remote_join_self_test,
 	SELFTEST_DEFAULT
 );

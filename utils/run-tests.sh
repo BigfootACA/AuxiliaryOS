@@ -4957,6 +4957,9 @@ if group_selected sched-joiner;then
 		"loglevel=7 sched_selftest kernel_only_test"
 	expect_in "sched-joiner" "$LOGDIR/sched-joiner.log" \
 		'task orphan join selftest passed' "SMP joiners wake after their child exits"
+	expect_in "sched-joiner" "$LOGDIR/sched-joiner.log" \
+		'task remote join wakeup selftest passed' \
+		"a remote CPU wakes the task joining its zombie child"
 fi
 
 run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
