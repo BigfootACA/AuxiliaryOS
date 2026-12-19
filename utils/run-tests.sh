@@ -158,6 +158,7 @@ check_source_tree_clean(){
 }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
+VALID_GROUPS="$VALID_GROUPS window-safe-area"
 VALID_GROUPS="$VALID_GROUPS virt-clients"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
@@ -277,6 +278,7 @@ KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES irq-smp1 irq-smp4 dmabuf-smp1 dmabuf-smp4
 irq-route
@@ -337,6 +339,7 @@ case_groups(){
 	case "$name" in
 		all-kernel-smp1)
 			printf '%s\n' all-kernel all-smp1;;
+		window-safe-area-smp4)printf '%s\n' window-safe-area;;
 		desktop-rotation)printf '%s\n' gui-rotation;;
 		all-smp1)printf '%s\n' $smp1_groups;;
 		all-smp4)printf '%s\n' $smp4_groups;;
@@ -1345,7 +1348,7 @@ run_case(){
 		ff-stopped-draw)memory=256;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
-		compress-kernel|compress-initramfs|httpd|video-memory)memory=256;;
+		compress-kernel|compress-initramfs|httpd|video-memory|window-safe-area-smp4)memory=256;;
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
 		ff-handheld|ff-handheld-smoke|bootlogo-handoff)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
@@ -4096,6 +4099,14 @@ expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'pixel format self test done: [1-9][0-9]* passed, 0 failed' \
 	'DRM formats and media layouts validate'
 
+if group_selected window-safe-area;then
+	run_case "window-safe-area-smp4" 4 yes \
+		"loglevel=6 bootlogo=0 driver_selftest=video kernel_only_test"
+	expect_in "window-safe-area-smp4" "$LOGDIR/window-safe-area-smp4.log" \
+		'video self test done: [1-9][0-9]* passed, 0 failed' \
+		'window safe-area Caps races execute on four CPUs'
+fi
+
 run_case "bootlogo-handoff" 1 yes \
 	"loglevel=6 bootlogo=1 bootlogo_handoff_test" gpu
 expect_in "bootlogo-handoff" "$LOGDIR/bootlogo-handoff.log" \
@@ -5430,7 +5441,7 @@ run_case "window-caps" 1 yes \
 	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
 expect_in "window-caps" "$LOGDIR/window-caps.log" \
 	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
-	'repeated Caps calls retain borrowed form-factor strings without memory growth'
+	"window lifecycle summary covers the Caps memory checks"
 
 run_case "window-seat-ime" 1 yes \
 	"loglevel=6 driver_selftest=window-seat-ime kernel_only_test"
