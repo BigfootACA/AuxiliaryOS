@@ -1223,9 +1223,6 @@ static void blk_progress_workfn(work_struct*work){
 	blk_run_queue(q);
 }
 
-static void blk_bio_exit(gendisk*disk);
-static int blk_bio_enter(gendisk*disk);
-
 int blk_disk_enter_tree(gendisk*disk){
 	int r;
 	if(unlikely(!disk))RET(EINVAL);
