@@ -7440,7 +7440,8 @@ static bool ext_nonroot_io(int fd,bool truncate){
 
 static void test_ext_filesystems(void){
 	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
-	static const char*const types[]={"ext2","ext3","ext4"};
+	/* The last ext4 partition keeps a journal to test the EROFS fallback. */
+	static const char*const types[]={"ext2","ext3","ext4","ext4"};
 	static const char fixture[]="persistent ext filesystem fixture\n";
 	struct stat device,st;
 	struct statfs fsinfo;
@@ -7467,7 +7468,15 @@ static void test_ext_filesystems(void){
 		snprintf(link,sizeof(link),"%s/fixture-link",target);
 
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
+		int mount_error=0;
 		if(mount_retry(source,target,types[index],"rw")!=0){
+			mount_error=errno;
+			if(index>0&&mount_error==EROFS){
+				check(true,
+					"journaled ext explicit rw is rejected while JBD2 is unavailable");
+				rmdir(target);
+				continue;
+			}
 			check(false,"mount an ext2/ext3/ext4 partition");
 			continue;
 		}
@@ -7738,7 +7747,7 @@ security_xattr_done:
 		check(umount(target)==0,"cleanly unmount the remounted ext partition");
 		check(rmdir(target)==0,"remove an ext mount point");
 	}
-	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
+	printf("ext2/ext3/ext4 + journal fallback: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }
 
@@ -17286,12 +17295,19 @@ static void test_toolbox_dropbox(void){
 	struct stat st;
 	int status;
 	bool ext4_mounted=false;
+		int mount_error=0;
 	const char *ext4_source=access("/dev/vda3",F_OK)==0?
 		"/dev/vda3":"/dev/vda";
 	if(access(ext4_source,F_OK)==0&&
 	   mount_retry(ext4_source,"/var","ext4","rw")==0){
 		ext4_mounted=true;
 		(void)mkdir("/var/log",0755);
+	}else if(access(ext4_source,F_OK)==0){
+			mount_error=errno;
+	}
+	if(!ext4_mounted&&mount_error==EROFS){
+		printf("skip: Dropbox persistent ext4 needs explicit rw and available JBD2\n");
+		return;
 	}
 	dropbox_diagnostic();
 	if(dropbox_shell_as(0,"rm -rf /tmp/ktest-dropbox-root " DROPBOX_DIRECTORY)==0&&

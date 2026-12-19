@@ -3,15 +3,15 @@
 # Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
 # SPDX-License-Identifier: LGPL-3.0-or-later
 #
-# Build or verify the partitioned ext2/ext3/ext4 regression disk used by the
-# one complete QEMU test run.  Keeping all three filesystems on one drive
-# exercises the real partition and block-device paths without adding boots.
+# Build or verify the partitioned ext2/ext3/ext4 regression disk.  The first
+# three filesystems exercise writable mounts; the last ext4 partition keeps a
+# journal to test the explicit-rw refusal and read-only fallback.
 
 set -eu
 
 SECTORS_PER_IMAGE=32768
-PARTITION_STARTS=(2048 34816 67584)
-FILESYSTEMS=(ext2 ext3 ext4)
+PARTITION_STARTS=(2048 34816 67584 100352)
+FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
 	echo "Usage: $0 create DISK" >&2
@@ -35,7 +35,7 @@ extract_partition(){
 }
 
 create_disk(){
-	local disk="$1" work cleanup payload acl image index type features block blocksize sectors
+	local disk="$1" work cleanup payload acl image index type mkfs_type features block blocksize sectors
 	local capdir
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
@@ -59,29 +59,40 @@ with open(sys.argv[1], "wb") as acl_file:
 		acl_file.write(struct.pack("<HHI", *entry))
 ' "$acl"
 
-	truncate -s 52M "$disk"
+	truncate -s 66M "$disk"
 	printf '%s\n' \
 		'label: dos' \
 		'unit: sectors' \
 		'' \
 		'2048,32768,83' \
 		'34816,32768,83' \
-		'67584,32768,83' | sfdisk --quiet "$disk"
+		'67584,32768,83' \
+		'100352,32768,83' | sfdisk --quiet "$disk"
 
-	for index in 0 1 2;do
+	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
+		mkfs_type="$type"
 		image="$work/$type.img"
 		truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
-		features='^dir_index'
+		# The integration test mounts every partition writable.  Keep the
+		# regression media journal-free until JBD2 is available.
+		features='^dir_index,^has_journal'
 		if [ "$type" = ext4 ];then
-			# Metadata checksums are separately accepted for read-only access;
-			# this image intentionally exercises the writable non-checksummed
+			# This image intentionally exercises the writable non-checksummed
 			# ext4 path, including extents and 64-bit group descriptors. Disable
 			# the checksum-dependent seed/orphan features and unlimited directory
 			# link counts as well so every metadata update remains verifiable.
+			features='^dir_index,^has_journal,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink'
+		fi
+		if [ "$type" = ext4-journal ];then
+			mkfs_type=ext4
 			features='^dir_index,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink'
 		fi
-		mke2fs -q -F -t "$type" -O "$features" "$image"
+		if [ -n "$features" ];then
+			mke2fs -q -F -t "$mkfs_type" -O "$features" "$image"
+		else
+			mke2fs -q -F -t "$mkfs_type" "$image"
+		fi
 		debugfs -w -R "write $payload fixture.txt" "$image" >/dev/null 2>&1
 		if [ "$type" = ext4 ];then
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
@@ -153,6 +164,18 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -R "ea_get -f $work/acl-verify acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
 			cmp "$acl" "$work/acl-verify"
 		fi
+		if [ "$type" = ext4-journal ];then
+			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
+				debugfs -w -R "write $O/user/ktests.stripped.elf caps-exec" "$image" >/dev/null 2>&1
+				debugfs -w -R 'sif caps-exec mode 0100755' "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/capability caps-exec security.capability" "$image" >/dev/null 2>&1
+			fi
+			debugfs -w -R 'ea_set fixture.txt security.auxlabel system_u:object_r:file_t:s0' "$image" >/dev/null 2>&1
+			debugfs -w -R "write $payload external.txt" "$image" >/dev/null 2>&1
+			debugfs -w -R "ea_set -f $work/label external.txt security.external" "$image" >/dev/null 2>&1
+			debugfs -R "ea_get -f $work/verify external.txt security.external" "$image" >/dev/null 2>&1
+			cmp "$work/label" "$work/verify"
+		fi
 		dd if="$image" of="$disk" bs=1M oflag=seek_bytes \
 			seek="$((PARTITION_STARTS[$index]*512))" \
 			conv=notrunc,sparse status=none
@@ -166,7 +189,7 @@ verify_disk(){
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
-	for index in 0 1 2;do
+	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
 		image="$work/$type.img"
 		extract_partition "$disk" "$index" "$image"
