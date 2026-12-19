@@ -1655,13 +1655,24 @@ static void dm_flush_propagation_test(unsigned*passed,unsigned*failed){
 		dm_target_destroy(&target);
 		goto out;
 	}
+	blk_disk_probe_stop(mapped);
+	fixture->flushes=fixture->submits=0;
 	verify(!blk_flush(mapped)&&fixture->flushes==1,
 		"plain DM flush reaches the lower disk");
-	verify(!blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_PREFLUSH)&&
-		fixture->flushes==2&&fixture->submits==1,
+	log_info("DM flush baseline flushes=%u submits=%u",fixture->flushes,fixture->submits);
+	unsigned flushes=fixture->flushes,submits=fixture->submits;
+	r=blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_PREFLUSH);
+	if(r||fixture->flushes!=flushes+1||fixture->submits!=submits+1)
+		log_error("DM PREFLUSH details rc=%d flushes=%u submits=%u",
+			r,fixture->flushes,fixture->submits);
+	verify(!r&&fixture->flushes==flushes+1&&fixture->submits==submits+1,
 		"DM PREFLUSH reaches the lower disk before its write");
-	verify(!blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_FUA)&&
-		fixture->flushes==3&&fixture->submits==2,
+	flushes=fixture->flushes,submits=fixture->submits;
+	r=blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_FUA);
+	if(r||fixture->flushes!=flushes+1||fixture->submits!=submits+1)
+		log_error("DM FUA details rc=%d flushes=%u submits=%u",
+			r,fixture->flushes,fixture->submits);
+	verify(!r&&fixture->flushes==flushes+1&&fixture->submits==submits+1,
 		"DM emulated FUA reaches the lower disk after its write");
 out:
 	if(mapped)dm_remove(mapped);

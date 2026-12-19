@@ -275,7 +275,7 @@ int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b){
 	return get_buffer(d,generation,sector,false,b);
 }
 
-static int write_mapping_buffers(struct buffer_writeback*wb,bool final);
+static int write_mapping_buffers(struct buffer_writeback*wb);
 
 static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,
 	void*holder,bool write,struct buffer_writeback*wb,size_t*done){
@@ -303,7 +303,7 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		if(write&&blk_write_protected_range_owner(d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
 		/* Drain under the mount mutex, before allocating or locking a folio. */
 		if(wb&&wb->dirtied>=wb->dirty_limit){
-			r=write_mapping_buffers(wb,false);
+			r=write_mapping_buffers(wb);
 			if(r){errseq_set(&wb->error,-r);break;}
 		}
 		r=write&&chunk==block?sb_getblk(d,generation,sector,&b):sb_bread(d,generation,sector,&b);
@@ -485,10 +485,11 @@ static int sync_range(struct buffer_writeback*wb,sector_t start,sector_t end,uns
 	return r;
 }
 
-static int write_mapping_buffers(struct buffer_writeback*wb,bool final){
-	if(!wb->pending)return 0;
+static int write_mapping_buffers(struct buffer_writeback*wb){
+	/* Reject stale mounts before the no-work path can flush a new medium. */
 	if(wb->diskseq!=blk_disk_sequence(wb->disk))return ESTALE;
-	if(!final&&wb->read_only&&*wb->read_only)return EROFS;
+	if(!wb->pending)return 0;
+	if(wb->read_only&&*wb->read_only)return EROFS;
 	bool barrier=whole_disk(wb->disk)->write_caching;
 	int r=barrier?blk_flush(wb->disk):0;
 	if(r)return r;
@@ -501,25 +502,8 @@ static int write_mapping_buffers(struct buffer_writeback*wb,bool final){
 }
 
 int sync_mapping_buffers(struct buffer_writeback*wb){
-	int r=write_mapping_buffers(wb,false);
+	int r=write_mapping_buffers(wb);
 	int previous=-errseq_check_and_advance(&wb->error,&wb->since);
-	return r?:previous;
-}
-
-int sync_mapping_buffers_final(struct buffer_writeback*wb){
-	int r=write_mapping_buffers(wb,true);
-	int previous=-errseq_check_and_advance(&wb->error,&wb->since);
-	return r?:previous;
-}
-
-int sync_mapping_buffers_final(struct buffer_writeback*wb){
-	const bool*read_only=wb?wb->read_only:NULL;
-	int r;
-	if(!wb)return EINVAL;
-	if(wb)wb->read_only=NULL;
-	r=write_mapping_buffers(wb);
-	if(wb)wb->read_only=read_only;
-	int previous=wb?-errseq_check_and_advance(&wb->error,&wb->since):0;
 	return r?:previous;
 }
 
@@ -534,7 +518,7 @@ int buffer_invalidate_buffers(struct buffer_writeback*wb){
 static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
 	mutex_lock_uninterruptible(wb->lock);
-	int r=write_mapping_buffers(wb,false);
+	int r=write_mapping_buffers(wb);
 	if(r){
 		bool read_only=wb->read_only&&*wb->read_only;
 		if(!(r==EROFS&&read_only))errseq_set(&wb->error,-r);

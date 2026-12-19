@@ -31,6 +31,15 @@ typedef struct disk_claim{
 }disk_claim;
 
 #ifdef CONFIG_FULL_SELFTEST
+static void disk_remove_test_trace(gendisk*d,const char*stage){
+	if(!d||strncmp(d->name,"deferred-part",13))return;
+	log_debug("del_disk %s: %s",d->name,stage);
+}
+#else
+#define disk_remove_test_trace(d,stage) do{}while(0)
+#endif
+
+#ifdef CONFIG_FULL_SELFTEST
 static int block_test_add_disk_error;
 static blk_test_hook disk_post_reserve_test_hook;
 static blk_test_hook disk_close_test_hook;
@@ -56,13 +65,17 @@ void blk_disk_test_set_close_hook(blk_disk_test_hook hook,void*private){
 
 static void disk_parent_open_put(gendisk*root){
 	void(*release)(gendisk*)=NULL;
+	uintn_t flags;
 	if(!root)return;
-	spinlock_lock(&root->lifetime_lock);
+	flags=spinlock_lock_irqsave(&root->lifetime_lock);
 	WARN_ON(!root->openers);
 	if(root->openers)root->openers--;
-	if(root->removal_pending&&!root->openers&&root->ops&&root->ops->release)
+	if(root->removal_pending&&!root->openers&&root->ops&&root->ops->release&&
+		!root->retry_active){
+		root->retry_active=true;
 		release=root->ops->release;
-	spinlock_unlock(&root->lifetime_lock);
+	}
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 	if(release)release(root);
 }
 
@@ -75,20 +88,20 @@ static int disk_open(file*fo,void*data){
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)&&!d->erase_read_only))RET(EROFS);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
 	for(gendisk*at=d->parent;at;at=at->parent){
-		spinlock_lock(&at->lifetime_lock);
+		uintn_t flags=spinlock_lock_irqsave(&at->lifetime_lock);
 		if(unlikely(!at->registered||at->removing||at->removal_pending))r=ENODEV;
-		spinlock_unlock(&at->lifetime_lock);
+		spinlock_unlock_irqrestore(&at->lifetime_lock,flags);
 		if(r)return r;
 	}
 	if(d->parent){
 		retry_root=d;
 		while(retry_root->parent)retry_root=retry_root->parent;
-		spinlock_lock(&retry_root->lifetime_lock);
+		uintn_t root_flags=spinlock_lock_irqsave(&retry_root->lifetime_lock);
 		if(unlikely(!retry_root->registered||retry_root->removing||
 			retry_root->removal_pending))r=ENODEV;
 		else if(unlikely(retry_root->openers==UINT_MAX))r=EOVERFLOW;
 		else retry_root->openers++,parent_ref=true;
-		spinlock_unlock(&retry_root->lifetime_lock);
+		spinlock_unlock_irqrestore(&retry_root->lifetime_lock,root_flags);
 		if(r)return r;
 	}
 	if(d->ops&&d->ops->open_reserve){
@@ -97,13 +110,15 @@ static int disk_open(file*fo,void*data){
 		blk_test_hook_call(&disk_post_reserve_test_hook,d);
 #endif
 	}else{
-		if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d))
-			RET(ENXIO);
-		spinlock_lock(&d->lifetime_lock);
+		if(d->ops&&d->ops->open_allowed&&!d->ops->open_allowed(d)){
+			r=ENXIO;
+			goto fail_parent;
+		}
+		uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
 		if(unlikely(!d->registered||d->removing))r=ENODEV;
 		else if(unlikely(d->openers==UINT_MAX||d->file_openers==UINT_MAX))r=EOVERFLOW;
 		else d->openers++,d->file_openers++;
-		spinlock_unlock(&d->lifetime_lock);
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(unlikely(r))goto fail_parent;
 	}
 	fo->private=d;
@@ -119,9 +134,9 @@ static int disk_get_size(file*fo,size_t*size){
 	gendisk*d=fo?fo->private:NULL;
 	sector_t capacity;
 	if(unlikely(!d||!size))RET(EINVAL);
-	spinlock_lock(&d->lifetime_lock);
+	uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
 	capacity=d->capacity;
-	spinlock_unlock(&d->lifetime_lock);
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	if(unlikely(capacity>SIZE_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	*size=(size_t)capacity*BLOCK_SECTOR_SIZE;
 	return 0;
@@ -387,21 +402,28 @@ static int disk_close(file*fo){
 			d->ops->close_release(d);
 		}else{
 			void(*release)(gendisk*disk)=NULL;
-			spinlock_lock(&d->lifetime_lock);
+			uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
 			WARN_ON(!d->file_openers);
 			if(d->file_openers){
 				d->file_openers--;
 				last=!d->file_openers;
 			}
 			WARN_ON(!d->openers);
-			if(d->openers)d->openers--;
-			if(last&&!d->parent&&d->ops&&!d->openers)release=d->ops->release;
-			spinlock_unlock(&d->lifetime_lock);
+			if(last&&d->ops&&
+				(!d->removal_pending||!d->retry_active)){
+				if(d->removal_pending)d->retry_active=true;
+				release=d->ops->release;
+			}
+			if(!release&&d->openers)d->openers--;
+			spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 			if(release){
 #ifdef CONFIG_FULL_SELFTEST
 				blk_test_hook_call(&disk_close_test_hook,d);
 #endif
 				release(d);
+				flags=spinlock_lock_irqsave(&d->lifetime_lock);
+				if(d->openers)d->openers--;
+				spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 			}
 		}
 	}
@@ -564,37 +586,50 @@ static int del_disk_internal(gendisk*d,bool notify){
 	bool unpublish=false;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
-	spinlock_lock(&d->lifetime_lock);
+	disk_remove_test_trace(d,"begin");
+	uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
 	if(d->remove_active){
-		spinlock_unlock(&d->lifetime_lock);
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		RET(EBUSY);
 	}
 	d->remove_active=true;
-	spinlock_unlock(&d->lifetime_lock);
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	blk_disk_probe_stop(d);
+	disk_remove_test_trace(d,"probe stopped");
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	if(d->registry_registered)d->removing=true;
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	/* A volume URL access left mounted holds a claim; removal ends it. */
 	file_url_forget_disk(d);
-	spinlock_lock(&d->lifetime_lock);
+	disk_remove_test_trace(d,"forgot disk URLs");
+	buffer_release_retry(d);
+	disk_remove_test_trace(d,"retried filesystem release");
+	buffer_written_flush(d);
+	disk_remove_test_trace(d,"drained deferred buffer writes");
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
 	if(d->registry_registered&&(d->openers||d->in_flight||
 		(d->parent?blk_range_claimed(d,0,d->capacity):blk_claimed(d)))){
 		d->probe_stopped=false;
 		completion_reinit(&d->probe_idle);
+		d->removing=false;
 		d->remove_active=false;
-		spinlock_unlock(&d->lifetime_lock);
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(notify)blk_registry_removing(d);
+		disk_remove_test_trace(d,"busy return");
 		RET(EBUSY);
 	}
 	if(d->registry_registered){
 		d->removing=true;
 		unpublish=true;
 	}
-	spinlock_unlock(&d->lifetime_lock);
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	/* Drain queues with a worker; never-queued fixtures have no work lifecycle. */
 	if(d->queue&&d->queue->work.wq)flush_work(&d->queue->work);
 	if(d->queue&&d->queue->progress_work.wq)
 		flush_work(&d->queue->progress_work);
 	if(d->queue&&d->queue->complete_work.wq)
 		flush_work(&d->queue->complete_work);
+	disk_remove_test_trace(d,"drained request queue");
 	/* Partitions own independent devfs entries and lifetime counters. */
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*p=d->partitions[i];
@@ -606,39 +641,48 @@ static int del_disk_internal(gendisk*d,bool notify){
 		}
 		else if(!first_error)first_error=r;
 	}
+	disk_remove_test_trace(d,"drained partitions");
 	if(first_error){
-		spinlock_lock(&d->lifetime_lock);
+		flags=spinlock_lock_irqsave(&d->lifetime_lock);
 		if(unpublish)d->removing=false;
 		d->remove_active=false;
-		spinlock_unlock(&d->lifetime_lock);
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		return first_error;
 	}
 	if(unpublish){
+		disk_remove_test_trace(d,"before devfs unregister");
 		r=devfs_unregister(d->name,FILE_BLOCK,d->dev);
-		spinlock_lock(&d->lifetime_lock);
+		disk_remove_test_trace(d,"after devfs unregister");
+		flags=spinlock_lock_irqsave(&d->lifetime_lock);
 		if(!r)d->registered=false;
 		else if(r!=EBUSY)d->removing=false;
-		spinlock_unlock(&d->lifetime_lock);
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(r){
-			spinlock_lock(&d->lifetime_lock);
+			flags=spinlock_lock_irqsave(&d->lifetime_lock);
 			d->remove_active=false;
-			spinlock_unlock(&d->lifetime_lock);
+			spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 			if(first_error)return first_error;
 			return r;
 		}
 	}
-	spinlock_lock(&d->lifetime_lock);
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
 	if(!d->registered&&d->removing){
 		if(d->openers||d->in_flight)r=EBUSY;
 		else d->removing=false,r=0;
 	}else if(d->registered&&d->removing)r=EBUSY;
 	else if(!d->registered)r=0;
 	d->remove_active=false;
-	spinlock_unlock(&d->lifetime_lock);
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	if(!r){
 		bool published=d->registry_registered;
+		disk_remove_test_trace(d,"before registry remove");
 		blk_registry_remove(d);
-		if(published)block_objects_flush();
+		disk_remove_test_trace(d,"after registry remove");
+		if(published){
+			disk_remove_test_trace(d,"before block object flush");
+			block_objects_flush();
+			disk_remove_test_trace(d,"after block object flush");
+		}
 	}
 	if(!r&&!first_error)blk_disk_stats_unpublish(d);
 	if(!r&&!first_error)blk_disk_identity_put(d);
@@ -647,6 +691,7 @@ static int del_disk_internal(gendisk*d,bool notify){
 		bdev_mapping_put(d);
 	}
 	if(first_error)return first_error;
+	disk_remove_test_trace(d,"finish");
 	return r;
 }
 
@@ -659,8 +704,11 @@ static int del_disk_notify(gendisk*d,bool notify){
 	int r;
 	if(!d)RET(EINVAL);
 	while(root->parent)root=root->parent;
+	disk_remove_test_trace(d,"before partition lock");
 	if((r=mutex_lock(&root->partition_lock)))return r;
+	disk_remove_test_trace(d,"after partition lock");
 	r=del_disk_internal(d,notify);
+	disk_remove_test_trace(d,"after internal removal");
 	mutex_unlock(&root->partition_lock);
 	return r;
 }

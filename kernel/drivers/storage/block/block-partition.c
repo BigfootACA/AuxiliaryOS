@@ -451,7 +451,7 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 		blk_disk_stats_unpublish(part);
 		free(part);
 	}
-	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 	disk->partition=scan->info;
 	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 	blk_disk_notify_policy_change(disk);

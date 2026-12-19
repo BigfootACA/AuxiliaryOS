@@ -379,6 +379,8 @@ static int final_put_test(void){
 	filesystem_unref(mount.fs);
 	if(!blk_claimed(d)||!t->failures)r=EIO;
 	__atomic_store_n(&t->fail,false,__ATOMIC_RELEASE);
+	/* Drive the deferred release after the injected write failure clears. */
+	buffer_release_retry(d);
 	if(wait_for_completion_timeout(&t->released,10000)){
 		/* The outstanding source still owns the fixture. */
 		log_error("FAIL: final put did not release the recovered device");

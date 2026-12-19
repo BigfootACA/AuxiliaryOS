@@ -15,6 +15,7 @@
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/ns/capable.h>
 #include<platform.h>
 #include<kernel/time/timer.h>
 #include<kernel/fs/sysfs.h>
