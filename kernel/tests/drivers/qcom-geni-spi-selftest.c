@@ -13,6 +13,22 @@ static int qcom_geni_spi_selftest(void){
 		if(test)passed++; \
 		else{failed++;log_error("GENI SPI self test: %s",message);} \
 	}while(0)
+	device wrapper_dev={0},provider_dev={0},se_dev={.parent=&wrapper_dev};
+	geni_wrapper wrapper={.dev=&wrapper_dev};
+	dma_device engine={.dev=&provider_dev};
+	dma_chan channel={.dev=&provider_dev,.device=&engine};
+	spi_data.se=(geni_se){.dev=&se_dev,.wrapper=&wrapper};
+	spi_data.tx_channel=spi_data.rx_channel=&channel;
+	check(geni_spi_dma_device(&spi_data)==&wrapper_dev,
+		"SE SPI payload uses the wrapper DMA device");
+	spi_data.gpi_mode=true;
+	spi_data.gpi_se_data=true;
+	check(geni_spi_dma_device(&spi_data)==&wrapper_dev&&
+		geni_spi_dma_device(&spi_data)!=&provider_dev,
+		"GPI SPI payload remains on the SE wrapper stream");
+	se_dev.parent=NULL;
+	check(geni_spi_dma_device(&spi_data)==&wrapper_dev,
+		"the resolved wrapper owns payload even with flattened downstream DT nesting");
 	spi_transfer count={.len=16};
 	check(geni_spi_word_count(&count,8)==16,"byte-aligned word count");
 	count.len=10;
