@@ -1537,7 +1537,7 @@ static void test_efi_api(void){
 	write.data_len=1;
 	write.name="BootNext";
 	rejected(&write,-EINVAL,"a one-shot boot choice needs its two-byte payload");
-	static const uint8_t valid_next_initial[2]={1,0};
+	static const uint8_t valid_next_initial[2]={0,0};
 	write.data=valid_next_initial;
 	write.data_len=2;
 	set_variable[0]=0;
