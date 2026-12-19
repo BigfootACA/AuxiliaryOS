@@ -190,6 +190,64 @@ void smmu_fault_stop(arm_smmu_hw*hw){
 	free(storms);
 }
 
+/*
+ * GFIE stays off (agents/codex/auxos-helper-smmu-gfie-rule-design.md), so a
+ * global fault is read at an event of this SMMU, recorded and cleared as
+ * smmu_fault_irq() does. now prints it at once together with one the worker
+ * has not shown yet: after handoff stop the worker may never run.
+ */
+void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
+	const char*name;
+	uint32_t gfsr;
+	uint32_t global=0;
+	uint32_t syn[3];
+	char line[256];
+	uintn_t flags;
+	if(!hw||!hw->fault_queue){
+		return;
+	}
+	flags=spinlock_lock_irqsave(&hw->fault_lock);
+	if(hw->fault_stopping&&!now){
+		spinlock_unlock_irqrestore(&hw->fault_lock,flags);
+		return;
+	}
+	gfsr=smmu_read(hw,SMMU_GR0_GFSR);
+	if(gfsr){
+		syn[0]=smmu_read(hw,SMMU_GR0_GFSYNR0);
+		syn[1]=smmu_read(hw,SMMU_GR0_GFSYNR1);
+		syn[2]=smmu_read(hw,SMMU_GR0_GFSYNR2);
+		smmu_write(hw,SMMU_GR0_GFSR,gfsr);
+		mem_barrier();
+	}
+	if(now){
+		global=gfsr|hw->global_fault;
+		if(!gfsr){
+			memcpy(syn,hw->global_syn,sizeof(syn));
+		}
+		hw->global_fault=0;
+	}else if(gfsr){
+		if(hw->global_fault&&hw->fault_dropped<UINT_MAX){
+			hw->fault_dropped++;
+		}
+		hw->global_fault|=gfsr;
+		memcpy(hw->global_syn,syn,sizeof(syn));
+		(void)queue_work(hw->fault_queue,&hw->fault_work);
+	}
+	spinlock_unlock_irqrestore(&hw->fault_lock,flags);
+	if(gfsr){
+		dev_debug(hw->dev,"global fault %#x read at %s",gfsr,event);
+	}
+	if(!global){
+		return;
+	}
+	name=hw->dev?hw->dev->id:"arm-smmu";
+	snprintf(line,sizeof(line),"ERROR: %s: global fault %#x syndrome %#x/%#x/%#x\n",
+		name,global,syn[0],syn[1],syn[2]);
+	for(unsigned tries=0;tries<SMMU_FAULT_STOP_TRIES&&!smmu_fault_line(hw,line);tries++){
+		usleep(100);
+	}
+}
+
 bool smmu_fault_irq(unsigned irq,void*arg){
 	arm_smmu_hw*hw=arg;
 	bool handled=false;

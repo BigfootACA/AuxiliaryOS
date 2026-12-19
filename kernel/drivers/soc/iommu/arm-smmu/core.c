@@ -212,6 +212,7 @@ static int smmu_tlb_sync(arm_smmu_hw*hw,uint32_t sync,uint32_t status){
 		if(!(smmu_read(hw,status)&SMMU_TLB_ACTIVE))return 0;
 		cpu_relax();
 	}
+	smmu_fault_check_global(hw,"TLB sync timeout",false);
 	return ETIMEDOUT;
 }
 

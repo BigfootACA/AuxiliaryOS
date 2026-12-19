@@ -134,6 +134,7 @@ out:
 			mem_barrier();
 		}
 	}
+	smmu_fault_check_global(hw,"attach",false);
 	mutex_unlock(&hw->lock);
 	if(!r)return 0;
 fail:
@@ -244,6 +245,7 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 		hw->context_active[domain->context_bank]=false;
 		mem_barrier();
 	}
+	smmu_fault_check_global(hw,"detach",false);
 	mutex_unlock(&hw->lock);
 	free(attachment->slots);
 	free(attachment);
@@ -278,10 +280,14 @@ static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,u
 		return smmu_map_rejected(core,"hardware lock",r);
 	if (domain->unmap_done) {
 		r = EBUSY;
+		smmu_fault_check_global(hw, "map failure", false);
 		mutex_unlock(&hw->lock);
 		return smmu_map_rejected(core,"pending unmap flush",r);
 	} else
 		r = arm_lpae_map(&domain->table, iova, paddr, size, prot);
+	if (r) {
+		smmu_fault_check_global(hw, "map failure", false);
+	}
 	mutex_unlock(&hw->lock);
 	return r;
 }
@@ -339,6 +345,9 @@ static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	}
 complete:
 out:
+	if (!done) {
+		smmu_fault_check_global(hw, "unmap failure", false);
+	}
 	mutex_unlock(&hw->lock);
 	return done;
 }
@@ -781,6 +790,9 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	if((r=smmu_apply_impl_reset(hw))!=0)return r;
 	scr0=smmu_read(hw,SMMU_GR0_SCR0);
 	scr0|=SMMU_SCR0_GFRE|SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
+	/* GFRE only: global faults are read at events, see smmu_fault_check_global() */
+	scr0&=~SMMU_SCR0_GFIE;
+	scr0&=~SMMU_SCR0_GCFGFIE;
 	scr0&=~(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG);
 	if(hw->vmid16)scr0|=SMMU_SCR0_VMID16EN;
 	scr0 &= ~SMMU_SCR0_EXIDENABLE;
@@ -788,6 +800,9 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		scr0 |= SMMU_SCR0_EXIDENABLE;
 	if (!hw->skip_init) {
 		r = smmu_global_sync(hw);
+		/* failing anyway: client port off like smmu_disable(), no global fault interrupts */
+		if (r)
+			smmu_write(hw, SMMU_GR0_SCR0, SMMU_SCR0_CLIENTPD);
 		if (r)
 			return r;
 	}
@@ -969,6 +984,7 @@ static int smmu_handoff_stop(device *dev)
 	if (next_owns_smmu || qcom_smmu)
 		smmu_handoff_reset_contexts(hw);
 	(void)smmu_global_flush(hw);
+	smmu_fault_check_global(hw, "handoff stop", true);
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
 			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);

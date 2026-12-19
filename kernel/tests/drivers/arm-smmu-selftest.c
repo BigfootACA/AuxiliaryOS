@@ -2,6 +2,7 @@
 #include"../../drivers/soc/iommu/iommu-core.h"
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 
 static int arm_smmu_test_leaf(arm_lpae_pgtable *table,uint64_t iova,uint64_t *pte){
 	arm_lpae_page *page = table->root, *child;
@@ -1268,6 +1269,253 @@ static int smmu_fault_storm_selftest(void){
 	return failed?EIO:0;
 }
 
+/*
+ * Global faults with GFIE off: the reset clears GFIE and GCFGFIE whatever
+ * firmware left, each event that reads GFSR reports a fault once and clears
+ * it, and nothing reads GFSR while no event happens.
+ */
+typedef struct smmu_gfsr_fixture{
+	arm_smmu_hw hw;
+	device dev,consumer;
+	work_struct blocker;
+	completion entered,release;
+	uint64_t tree[64];
+	fdt fdt;
+	uint32_t registers[0x3000U/sizeof(uint32_t)];
+	uint32_t scr0;
+	unsigned gfsr_reads;
+	bool sync_stuck;
+}smmu_gfsr_fixture;
+
+static unsigned gfsr_lines;
+static char gfsr_line[160];
+
+static bool smmu_gfsr_line(const char*line,size_t length){
+	(void)length;
+	gfsr_lines++;
+	strlcpy(gfsr_line,line,sizeof(gfsr_line));
+	return true;
+}
+
+static uint32_t smmu_gfsr_read(void*data,uint32_t offset){
+	smmu_gfsr_fixture*f=data;
+	uint32_t value;
+	if(offset>=sizeof(f->registers)){
+		return 0;
+	}
+	value=f->registers[offset/sizeof(uint32_t)];
+	if(offset==SMMU_GR0_GFSR){
+		f->gfsr_reads++;
+	}
+	if(offset==SMMU_GR0_TLBGSTATUS&&f->sync_stuck){
+		value|=SMMU_TLB_ACTIVE;
+	}
+	if(offset==smmu_context_base(&f->hw,0)+SMMU_CB_TLBSTATUS&&f->sync_stuck){
+		value|=SMMU_TLB_ACTIVE;
+	}
+	return value;
+}
+
+/* GFSR clears the bits written to it; SCR0 keeps the last value written. */
+static void smmu_gfsr_store(smmu_gfsr_fixture*f,uint32_t offset,uint32_t value){
+	if(offset>=sizeof(f->registers)){
+		return;
+	}
+	if(offset==SMMU_GR0_GFSR){
+		f->registers[offset/sizeof(uint32_t)]&=~value;
+		return;
+	}
+	if(offset==SMMU_GR0_SCR0){
+		f->scr0=value;
+	}
+	f->registers[offset/sizeof(uint32_t)]=value;
+}
+
+static void smmu_gfsr_write(void*data,uint32_t offset,uint64_t value,size_t size){
+	smmu_gfsr_fixture*f=data;
+	smmu_gfsr_store(f,offset,(uint32_t)value);
+	if(size==sizeof(uint64_t)){
+		smmu_gfsr_store(f,offset+4U,(uint32_t)(value>>32));
+	}
+}
+
+static const struct smmu_test_mmio smmu_gfsr_mmio={.read=smmu_gfsr_read,.write=smmu_gfsr_write};
+
+static void smmu_gfsr_blocker(work_struct*work){
+	smmu_gfsr_fixture*f=container_of_work(work,smmu_gfsr_fixture,blocker);
+	complete(&f->entered);
+	(void)selftest_wait_completion(&f->release);
+}
+
+/* A global fault the next event finds. */
+static void smmu_gfsr_arm(smmu_gfsr_fixture*f,uint32_t gfsr){
+	f->registers[SMMU_GR0_GFSR/sizeof(uint32_t)]=gfsr;
+	f->registers[SMMU_GR0_GFSYNR0/sizeof(uint32_t)]=0x11U;
+	gfsr_lines=0;
+	gfsr_line[0]=0;
+}
+
+/* Whether the fault was reported in exactly one line and cleared. */
+static bool smmu_gfsr_shown(smmu_gfsr_fixture*f,uint32_t gfsr){
+	char expected[48];
+	snprintf(expected,sizeof(expected),"global fault %#x syndrome 0x11/",gfsr);
+	if(f->registers[SMMU_GR0_GFSR/sizeof(uint32_t)]){
+		return false;
+	}
+	return gfsr_lines==1U&&strstr(gfsr_line,expected)!=NULL;
+}
+
+static bool smmu_gfsr_reported(smmu_gfsr_fixture*f,workqueue*queue,uint32_t gfsr){
+	flush_workqueue(queue);
+	return smmu_gfsr_shown(f,gfsr);
+}
+
+static __attribute__((noinline)) int smmu_global_fault_selftest(void){
+	static const arm_smmu_profile profile={.version=ARM_SMMU_V2};
+	driver private_driver={.features={.private_iommu=true}};
+	iommu_fwspec spec={.args_count=1U,.args={0x10U}};
+	smmu_gfsr_fixture*f=zalloc(sizeof(*f));
+	iommu_domain*core=NULL;
+	workqueue*queue;
+	unsigned passed=0;
+	unsigned failed=0;
+	size_t unmapped;
+	bool attached=false;
+	bool shown;
+	int error;
+	#define gfsr_check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: global fault: %s",w);}}while(0)
+	if(!f){
+		return ENOMEM;
+	}
+	queue=alloc_ordered_workqueue("smmu-gfsr-test",WQ_HIGHPRI);
+	if(!queue){
+		free(f);
+		return ENOMEM;
+	}
+	strlcpy(f->dev.id,"smmu-gfsr-test",sizeof(f->dev.id));
+	f->dev.data=&f->hw;
+	f->consumer.driver=&private_driver;
+	f->hw.dev=&f->dev;
+	f->hw.profile=&profile;
+	f->hw.base=(uint8_t*)f->registers;
+	f->hw.size=sizeof(f->registers);
+	f->hw.test_mmio=&smmu_gfsr_mmio;
+	f->hw.test_data=f;
+	f->hw.provider=(iommu_provider){.dev=&f->dev,.ops=&smmu_ops,.private=&f->hw};
+	mutex_init(&f->hw.lock,"smmu-gfsr-test");
+	smmu_fault_init(&f->hw);
+	f->hw.fault_queue=queue;
+	f->hw.fault_write=smmu_gfsr_line;
+	INIT_WORK(&f->blocker,smmu_gfsr_blocker);
+	completion_init(&f->entered,"smmu-gfsr-enter");
+	completion_init(&f->release,"smmu-gfsr-release");
+	f->fdt=f->tree;
+	if(fdt_create_empty_tree(f->fdt,sizeof(f->tree))||fdt_add_subnode(f->fdt,0,"smmu")<0){
+		gfsr_check(false,"build the provider node");
+		goto out;
+	}
+	f->dev.of=(of_node){.fdt=&f->fdt,.node=fdt_path_offset(f->fdt,"/smmu")};
+	f->registers[SMMU_GR0_ID0/sizeof(uint32_t)]=SMMU_ID0_S1TS|SMMU_ID0_SMS|SMMU_ID0_NUMSIDB|2U;
+	f->registers[SMMU_GR0_ID1/sizeof(uint32_t)]=1U;
+	f->registers[SMMU_GR0_ID2/sizeof(uint32_t)]=SMMU_ID2_PTFS_4K;
+	/* firmware left both global fault interrupts on and the client port open */
+	f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]=SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE;
+	/* a reset whose sync times out closes the client port and turns the interrupts off */
+	f->sync_stuck=true;
+	error=smmu_test_probe_config(&f->hw);
+	f->sync_stuck=false;
+	gfsr_check(error==ETIMEDOUT&&f->scr0==SMMU_SCR0_CLIENTPD&&
+		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]==SMMU_SCR0_CLIENTPD,
+		"a reset sync timeout writes sCR0 as CLIENTPD only");
+	free(f->hw.streams);
+	f->hw.streams=NULL;
+	f->scr0=0;
+	f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]=SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_CLIENTPD;
+	error=smmu_test_probe_config(&f->hw);
+	gfsr_check(!error&&(f->scr0&SMMU_SCR0_GFRE)&&(f->scr0&SMMU_SCR0_GCFGFRE)&&
+		!(f->scr0&(SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE)),
+		"reset writes sCR0 with GFRE and without the GFIE and GCFGFIE firmware left");
+	if(error){
+		goto out;
+	}
+	core=smmu_ops.domain_alloc(&f->hw.provider,&f->consumer,&spec,1U);
+	if(!core){
+		gfsr_check(false,"allocate a domain");
+		goto out;
+	}
+	smmu_gfsr_arm(f,0x2U);
+	error=smmu_ops.attach_dev(core,&f->consumer,&spec,1U);
+	attached=!error;
+	gfsr_check(!error&&smmu_gfsr_reported(f,queue,0x2U),"attach reports and clears a global fault");
+	if(error){
+		goto out;
+	}
+	f->gfsr_reads=0;
+	error=smmu_ops.map(core,0x4000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE);
+	unmapped=smmu_ops.unmap(core,0x4000U,PAGE_SIZE);
+	flush_workqueue(queue);
+	gfsr_check(!error&&unmapped==PAGE_SIZE&&!f->gfsr_reads,"GFSR is not read while no event happens");
+	smmu_gfsr_arm(f,0x4U);
+	error=smmu_ops.map(core,0x4001U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE);
+	gfsr_check(error&&smmu_gfsr_reported(f,queue,0x4U),"a failed map reports and clears a global fault");
+	smmu_gfsr_arm(f,0x8U);
+	unmapped=smmu_ops.unmap(core,0x8001U,PAGE_SIZE);
+	gfsr_check(!unmapped&&smmu_gfsr_reported(f,queue,0x8U),"a failed unmap reports and clears a global fault");
+	/* a flush that times out leaves the unmap pending, and map refuses */
+	error=smmu_ops.map(core,0xc000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE);
+	f->sync_stuck=true;
+	unmapped=smmu_ops.unmap(core,0xc000U,PAGE_SIZE);
+	f->sync_stuck=false;
+	flush_workqueue(queue);
+	shown=!error&&!unmapped&&((arm_smmu_domain*)core->private)->unmap_done;
+	smmu_gfsr_arm(f,0x100U);
+	error=smmu_ops.map(core,0x10000U,0x200000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE);
+	gfsr_check(shown&&error==EBUSY&&smmu_gfsr_reported(f,queue,0x100U),
+		"a map refused for a pending unmap reports and clears a global fault");
+	unmapped=smmu_ops.unmap(core,0xc000U,PAGE_SIZE);
+	gfsr_check(unmapped==PAGE_SIZE&&!((arm_smmu_domain*)core->private)->unmap_done,
+		"the pending unmap completes once its flush succeeds");
+	smmu_gfsr_arm(f,0x10U);
+	f->sync_stuck=true;
+	error=smmu_global_flush(&f->hw);
+	f->sync_stuck=false;
+	gfsr_check(error==ETIMEDOUT&&smmu_gfsr_reported(f,queue,0x10U),
+		"a TLB sync timeout reports and clears a global fault");
+	smmu_gfsr_arm(f,0x20U);
+	error=smmu_ops.attach_dev(core,&f->consumer,&spec,1U);
+	gfsr_check(error==EEXIST&&smmu_gfsr_reported(f,queue,0x20U),"a failed attach reports and clears a global fault");
+	smmu_gfsr_arm(f,0x40U);
+	error=smmu_ops.detach_dev(core,&f->consumer);
+	if(!error){
+		attached=false;
+	}
+	gfsr_check(!error&&smmu_gfsr_reported(f,queue,0x40U),"detach reports and clears a global fault");
+	/* the worker is held: handoff stop prints the fault itself */
+	gfsr_check(queue_work(queue,&f->blocker),"hold the fault worker");
+	gfsr_check(!selftest_wait_completion(&f->entered),"the fault worker is held");
+	smmu_gfsr_arm(f,0x80U);
+	error=smmu_test_handoff_stop(&f->hw);
+	shown=smmu_gfsr_shown(f,0x80U);
+	complete(&f->release);
+	flush_workqueue(queue);
+	gfsr_check(!error&&shown&&gfsr_lines==1U,"handoff stop prints and clears a global fault at once, and only once");
+out:
+	if(attached){
+		(void)smmu_ops.detach_dev(core,&f->consumer);
+	}
+	if(core){
+		smmu_ops.domain_free(core);
+	}
+	smmu_fault_stop(&f->hw);
+	flush_workqueue(queue);
+	destroy_workqueue(queue);
+	free(f->hw.streams);
+	free(f);
+	log_info("ARM SMMU global fault self test: %u passed, %u failed",passed,failed);
+	#undef gfsr_check
+	return failed?EIO:0;
+}
+
 static __attribute__((noinline)) int arm_smmu_qcom_count_selftest(void){
 	device dev={0};
 	/* static: the hw state outgrows a 4 KiB selftest stack frame */
@@ -1546,6 +1794,7 @@ static int arm_smmu_selftest(void){
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	check(smmu_fault_storm_selftest()==0,"a fault storm prints a bounded number of lines per context");
+	check(smmu_global_fault_selftest()==0,"global faults are read and cleared at events with GFIE off");
 	check(firmware_translation()==0,"only a firmware stream routed by its own S2CR to a context with its MMU on reads through the firmware's tables");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check

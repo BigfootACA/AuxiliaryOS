@@ -378,6 +378,7 @@ extern void smmu_release_irqs(arm_smmu_hw*hw);
 extern void smmu_fault_stop(arm_smmu_hw*hw);
 extern void smmu_fault_flush(arm_smmu_hw*hw);
 extern bool smmu_fault_irq(unsigned irq,void*arg);
+extern void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now);
 
 extern unsigned smmu_size_bits(unsigned value);
 extern unsigned smmu_limit_iova_bits(unsigned bits,bool three_level);
