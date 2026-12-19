@@ -26,7 +26,10 @@ int desktop_shell_handheld_wait_focus(
 		now=ops->now_ms(opaque);
 		if(now>=deadline){errno=ETIMEDOUT;return -1;}
 		remaining=deadline-now;
-		if(ops->wait_event(opaque,remaining)<0)return -1;
+		if(ops->wait_event(opaque,remaining)<0){
+			if(errno==EINTR)continue;
+			return -1;
+		}
 	}
 }
 

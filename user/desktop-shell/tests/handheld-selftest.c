@@ -44,6 +44,7 @@ typedef struct focus_fixture{
 	bool found;
 	bool focused;
 	bool focus_after_second_wait;
+	bool interrupt_first_wait;
 	bool interrupt_after_deadline;
 }focus_fixture;
 
@@ -66,6 +67,10 @@ static int focus_wait(void*opaque,uint64_t timeout_ms){
 	focus_fixture*fixture=opaque;
 	fixture->waits++;
 	if(fixture->waits<=2)fixture->waited_ms[fixture->waits-1U]=timeout_ms;
+	if(fixture->interrupt_first_wait&&fixture->waits==1){
+		errno=EINTR;
+		return -1;
+	}
 	if(fixture->focus_after_second_wait){
 		fixture->now_ms+=50;
 		if(fixture->waits==2)fixture->focused=true;
@@ -90,6 +95,14 @@ static void test_focus_wait(void){
 		fixture.waits==2&&fixture.waited_ms[0]==250&&
 		fixture.waited_ms[1]==200,
 		"focus wait wakes on a WM event before its deadline");
+	fixture=(focus_fixture){
+		.now_ms=100,.found=true,.focus_after_second_wait=true,
+		.interrupt_first_wait=true,
+	};
+	check(desktop_shell_handheld_wait_focus(&ops,&fixture,7,9,250)==0&&
+		fixture.waits==2&&fixture.waited_ms[0]==250&&
+		fixture.waited_ms[1]==250,
+		"focus wait retries an interrupted WM poll before its deadline");
 	fixture=(focus_fixture){
 		.now_ms=100,.found=true,.interrupt_after_deadline=true,
 	};
