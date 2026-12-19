@@ -2097,8 +2097,8 @@ run_reboot_no_action_case(){
 	say "  ok   reboot-no-action (architecture fallback never returns)"
 }
 
-# Each child publishes one atomic completion event. Bash reaps the child;
-# the event's sequence and status, not its wait cache, identify the result.
+# Each child writes an atomic completion status file. Bash reaps the child;
+# the case ID and status file identify the result.
 CASE_PENDING=()
 CASE_ORDER=()
 CASE_SEQUENCE=0
@@ -2117,13 +2117,15 @@ abort_cases(){
 	exit 1
 }
 reap_case(){
-	local deadline=$((SECONDS+${RUN_TESTS_REAP_LIMIT:-1800})) status
+	local deadline=$((SECONDS+${RUN_TESTS_REAP_LIMIT:-1800})) status id status_file
 	while [ "${#CASE_PENDING[@]}" -gt 0 ];do
-		local remaining=() id status_file reaped=0
+		local remaining=() reaped=0
 		for id in "${CASE_PENDING[@]}";do
 			status_file="$LOGDIR/status-$id-${CASE_NAMES[$id]}"
 			if [ -s "$status_file" ];then
 				status=$(cat "$status_file")
+				case "$status" in ''|*[!0-9]*)abort_cases;; esac
+				[ "$status" -le 255 ]||abort_cases
 				CASE_STATUS[$id]="$status"
 				reaped=1
 			else
