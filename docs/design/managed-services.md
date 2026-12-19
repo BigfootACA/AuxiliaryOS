@@ -16,23 +16,23 @@ kernel-captured role, unit and supplementary group membership.
 
 | Public path | Operation | Access |
 | --- | --- | --- |
-| /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; administrators and deviced receive full details, other callers receive only Id and Status; only administrators receive firmware serials |
+| /system/device | Devices, Get, Blocks, Firmware | Read-only. Admins and deviced see full details; others only Id/Status. Firmware serials are admin-only. |
 | /system/device | Events | Redacted hotplug event with sequence, action, device path and subsystem |
-| /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject with SYS_MODULE and method execution permission; Events invalidates a cached list |
+| /system/device/modules | List, Load, Probe, Unload, Events | Mutations require SYS_MODULE and a permitted service role; Events invalidates caches. |
 | /system/power | Policies, Devfreq, Backlight, Thermal, Cooling | Query arrays of devices and their current readings |
 | /system/power | Battery, Charger | Read-only arrays updated from native power supply events |
-| /system/power/thermal | Status, Changed, NotificationState | Read-only thermal severity published by thermal-status; powerd owns the parent /system/power bus |
+| /system/power/thermal | Status, Changed, NotificationState | thermal-status publishes severity on powerd's child bus. |
 | /system/power | SetChargeLimit | Set a provider's charge stop threshold (0–100 percent); requires a system role or the power group |
-| /system/power | SetGovernor, SetLimits, SetLevel, SetThermalPolicy | System subject or power group; the last operation casts a cooling vote and cannot lower a kernel trip |
+| /system/power | SetGovernor, SetLimits, SetLevel, SetThermalPolicy | System role or power group; thermal votes cannot lower kernel trips. |
 | /system/usb | Devices, Functions, SetComposition | Page host devices, inspect gadget functions or select adb; composition changes require an administrator |
 | /system/usb | Ports, SetAuthorized, SetDefaultAuthorized | Ports returns topology and admission state. Administrators, usbd, or portald may change admission |
-| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Administrators, usbd, or portald may inspect backing paths or change storage |
+| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Admins, usbd, portald: paths and storage changes. |
 | /system/usb/adb | Ports, Pending, Authorize | Only portald can inspect challenges or answer them; usbd alone calls the native ADB methods |
 | /system/network | SocketSnapshot, DhcpState | netd derives the client identity and manages network policy |
 | /system/network | HelperStatus | Reports which managed helpers have answered netd's control ping |
 | /system/network | RfkillList, SetRfkill | List radio switches; network administration is required to change a switch |
-| /system/network/Wifi/<radio> | Info, State, Scan, ScanResults, Join, Disconnect | Public status and regulatory information; netd owns scan and connection policy. Join takes credentials on a secret method and creates a temporary profile owned by the caller |
-| /system/network/{Dhcp,Dns,Modem}/Control | Service-specific control operations | Only the netd service can instruct the helper; each helper runs as its own unit |
+| /system/network/Wifi/<radio> | Info, State, Scan, Join | Public status; netd owns scans and connections. Join stores a temporary caller-owned profile. |
+| /system/network/{Dhcp,Dns,Modem}/Control | Helper operations | netd instructs each separately managed helper. |
 
 System-only kernel members are reachable only by an administrator or their
 mediating unit (bluetoothd, bootmgrd, deviced, netd, powerd, usbd). Other
