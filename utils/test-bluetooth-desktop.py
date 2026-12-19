@@ -191,7 +191,7 @@ def main():
                        cmdline="loglevel=6 bluetooth_vhci", initrd="test-initramfs.cpio",
                        smp=args.smp)
         state_events = EventStream(guest, "/tmp/bluetooth-state.events")
-        focus_events = EventStream(guest, "/tmp/bluetooth-focus.events")
+        focus_events = EventStream(guest, "/run/desktop-session-assistive.log")
         selftest = None
         for _ in Wait("vm-host self test completion").poll(guest.wait_diagnostics):
             selftest = re.search(
@@ -318,16 +318,6 @@ def main():
         guest.command("busctl --json watch /system/bluetooth State "
                       ">/tmp/bluetooth-state.events &")
         watch_state(lambda state: bool(state["Adapters"]))
-        assistive = guest.command("pidof assistive || true")
-        for pid in (pid for line in assistive.splitlines() for pid in line.split()
-                    if pid.isdigit()):
-            guest.command(f"kill {pid} 2>/dev/null || true")
-        for _ in Wait("replacement assistive service exits", 30).poll(guest.wait_diagnostics):
-            output = guest.command("pidof assistive || true")
-            if not any(re.fullmatch(r"[0-9 ]+", line.strip())
-                       for line in output.splitlines()):
-                break
-        guest.command("assistive --print >/tmp/bluetooth-focus.events 2>&1 &")
         focus_events.wait(lambda line: re.match(
             r"^claimed accessibility owner ", line),
                           "assistive claims accessibility")

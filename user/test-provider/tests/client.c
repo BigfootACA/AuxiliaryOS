@@ -122,27 +122,15 @@ int provider_test_open(struct provider_test*test,const char*kind){
 	char lease_path[96];
 	ipcbus_result state={0};
 	int64_t epoch;
-	uint64_t deadline;
 	if(provider_test_observe(test,kind)<0)return -1;
 	start_denials(test);
 	snprintf(lease_path,sizeof(lease_path),"/tests/desktop-lease/%llu",(unsigned long long)ipcbus_bus_id(test->bus));
 	if((test->lifetime=ipcbus_create_method(test->bus,lease_path,"Lifetime",lifetime,test))<0)return -1;
 	if(watch_client(test)<0)return -1;
 	if(manager_call(test,"StartBound")<0)return -1;
-	deadline=test_wait_now()+10000;
-	while(!test->ready&&!test->gone){
+	test_wait_while(!test->ready)
 		if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)return -1;
-		if(test_wait_now()>=deadline){
-			fprintf(stderr,"%s: timed out waiting for State (gone=%u)\n",
-				test->run,test->gone);
-			return -1;
-		}
-	}
-	if(!test->ready){
-		fprintf(stderr,"%s: provider exited before publishing State\n",test->run);
-		return -1;
-	}
-	if(ipcbus_read_property(test->bus,test->path,"State",&state)<0)return -1;
+	if(!test->ready||ipcbus_read_property(test->bus,test->path,"State",&state)<0)return -1;
 	bool valid=ipcbus_view_int(ipcbus_view_get(state.value,"epoch"),&epoch)&&epoch>0;
 	if(valid)test->epoch=(uint64_t)epoch;
 	ipcbus_result_release(test->bus,&state);

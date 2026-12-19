@@ -119,8 +119,9 @@ static void test_cli(void(*check)(bool,const char*)){
 	char out[512]={0};
 	unsigned long long ms=0,battery=0,cpu=0,backlight=0,other=0;
 	int status;
+	/* Backlight IPCBus instances use numeric collection IDs. */
 	char*good[]={"/bin/battstats","-b","battstats-gauge","-c","battstats-offline","-s","1",
-		"-p","100","-l","battstats-fixture","-m","500","100000",NULL};
+		"-p","100","-l","1","-m","500","100000",NULL};
 	char*plugged[]={"/bin/battstats","-b","battstats-gauge","-c","battstats-offline",
 		"-c","battstats-online","-p","100","100000",NULL};
 	char*missing[]={"/bin/battstats","-b","battstats-missing","-c","battstats-offline",

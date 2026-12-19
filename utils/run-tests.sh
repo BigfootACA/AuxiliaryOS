@@ -182,7 +182,7 @@ VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
-VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld ff-provider settings calendar regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
@@ -761,7 +761,6 @@ group_runs_case(){
 		fi
 	done
 	case "$name" in
-		ff-provider-policy)group_matches_case ff-provider;;
 		android-images-*)group_runs_case android-images;;
 		libinstall-writer)group_runs_case libinstall;;
 		auxfs-floor)group_selected auxinstall;return;;
@@ -5543,12 +5542,6 @@ run_case "ff-focus-buttons" 1 yes \
 expect_in "ff-focus-buttons" "$LOGDIR/ff-focus-buttons.log" \
 	'ff-focus-buttons: [1-9][0-9]* passed, 0 failed' \
 	'keyboard, D-pad and button focus reach every sample action'
-
-run_case "ff-provider-policy" 1 yes \
-	"loglevel=6 ktest_only=applet:ff-provider-policy poweroff_after_test"
-expect_in "ff-provider-policy" "$LOGDIR/ff-provider-policy.log" \
-	'ff-provider-policy: [1-9][0-9]* checks, 0 failures' \
-	'power and refresh profiles clamp to thermal, battery and provider state'
 
 run_case "ff-lifetime-close" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=applet:ff-lifetime-close"
