@@ -410,7 +410,8 @@ void efi_console_quiesce(efi_domain*domain,void*data){
 	efi_console_quiesce_inputs(state);
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
-		if(device->keys_rx){
+		/* Keep ConIn's subscription until a handoff is committed. */
+		if(device!=state->standard_input&&device->keys_rx){
 			tty_rx_unsubscribe(device->keys_rx);
 			device->keys_rx=NULL;
 		}
@@ -422,7 +423,6 @@ void efi_console_quiesce(efi_domain*domain,void*data){
 		for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)if(device->wait_handles[wait])
 			(void)efi_event_set_readiness(state->domain,device->wait_handles[wait],NULL,NULL);
 	}
-	console_input_release_domain(domain);
 	mutex_unlock(&state->devices_lock);
 }
 
