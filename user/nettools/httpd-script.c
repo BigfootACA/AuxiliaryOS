@@ -128,12 +128,15 @@ done:
 static int wait_readable(int fd,uint64_t deadline){
 	for(;;){
 		uint64_t now=script_now_ms();
-		if(now>=deadline){errno=ETIMEDOUT;return -1;}
-		uint64_t left=deadline-now;
+		bool expired=now>=deadline;
+		uint64_t left=expired?0:deadline-now;
 		struct pollfd pollfd={.fd=fd,.events=POLLIN};
 		int ready=poll(&pollfd,1,left>INT_MAX?INT_MAX:(int)left);
 		if(ready>0)return 0;
-		if(ready<0&&errno==EINTR)continue;
+		if(ready<0&&errno==EINTR){
+			if(expired){errno=ETIMEDOUT;return -1;}
+			continue;
+		}
 		if(!ready){errno=ETIMEDOUT;return -1;}
 		return -1;
 	}

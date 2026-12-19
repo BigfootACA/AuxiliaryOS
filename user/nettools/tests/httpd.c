@@ -1677,6 +1677,7 @@ static bool fixture_files(void){
 	static const char timeout_close[]=
 		"#include<script-sys.h>\n"
 		"#include<string.h>\n"
+		"#include<unistd.h>\n"
 		"static int event(sys_context*c,const char*message){\n"
 		"\tsys_value*args[3]={0},*out=0;\n"
 		"\targs[0]=sys.integer(c,6);\n"
@@ -1703,8 +1704,7 @@ static bool fixture_files(void){
 		"int script_main(sys_context*c){\n"
 		"\t(void)c;\n"
 		"\tif(event(c,\"ready\"))return 1;\n"
-		"\twhile(!present(c,\"/network/secret\",\"go\"))\n"
-		"\t\tfor(volatile unsigned i=0;i<10000;i++);\n"
+		"\twhile(!present(c,\"/network/secret\",\"go\"))usleep(1000);\n"
 		"\tif(event(c,\"done\"))return 2;\n"
 		"\treturn 3;\n"
 		"}\n";
