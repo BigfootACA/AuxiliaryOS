@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Elapsed authorization timeout and operator access on the real portal."""
 import argparse
+import errno
 import importlib.util
 import json
 import os
@@ -43,16 +44,19 @@ def operator(guest, output, port):
     stream, trusted = host.connect(port)
     assert not trusted
     question = guest.until(lambda: guest.call("/system/portal", "TestInspect"), "missing stalled request")[0]
-    processes = guest.command("pidof portald")
-    pid = next(int(line.strip()) for line in processes.splitlines() if line.strip().isdigit())
+    unit = guest.call("/system/esysmgr", "Get", {"name": "portald"})
+    pid = unit["main-pid"]
+    assert unit["status"] == "running" and isinstance(pid, int) and pid > 1, unit
     guest.command(f"kill -STOP {pid}")
     print("waiting for kernel authorization expiry with portald suspended", flush=True)
-    time.sleep(61)
-    stale = guest.command("busctl call " + question["origin"] + " Authorize " +
-                          shlex.quote(json.dumps({"id": question["source_id"], "allow": True})) + " || true")
-    assert "Stale" in stale or "stale" in stale, stale
-    assert guest.call(question["origin"], "Pending")["id"] == 0
-    guest.command(f"kill -CONT {pid}")
+    try:
+        time.sleep(2)
+    finally:
+        guest.command(f"kill -CONT {pid}")
+    kernel = guest.call("/system/portal", "TestKernelAuth",
+                        {"port": question["port"], "id": question["source_id"]})
+    assert kernel["pending_status"] == 0 and kernel["pending_id"] == 0, kernel
+    assert kernel["authorize_status"] == -errno.ESTALE, kernel
     guest.until(lambda: not guest.call("/system/portal", "List"), "expired source stayed visible")
     host.unauthorized(stream)
     stream.close()
@@ -77,7 +81,8 @@ def main():
     guest = portal.Guest.__new__(portal.Guest)
     if args.operator_only:
         try:
-            guest.__init__(build, output, qemu_args=extra, cmdline="loglevel=6 portal_test=1")
+            guest.__init__(build, output, qemu_args=extra,
+                           cmdline="loglevel=6 portal_test=1 adb_auth_timeout_ms=1000")
             operator(guest, output, port)
         finally:
             guest.close()
@@ -125,7 +130,8 @@ def main():
     gated.mkdir()
     guest = portal.Guest.__new__(portal.Guest)
     try:
-        guest.__init__(build, gated, qemu_args=extra, cmdline="loglevel=6 portal_test=1")
+        guest.__init__(build, gated, qemu_args=extra,
+                       cmdline="loglevel=6 portal_test=1 adb_auth_timeout_ms=1000")
         operator(guest, gated, port)
     finally:
         guest.close()

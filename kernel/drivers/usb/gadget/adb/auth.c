@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <kernel/core/cmdline.h>
 #include <kernel/crypt/hwrng.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/time/timer.h>
@@ -111,6 +112,20 @@ done:
 static uint64_t adb_auth_sequence;
 static unsigned int adb_auth_instance;
 
+static uint64_t adb_auth_timeout_ms(void)
+{
+	uint64_t timeout = ADB_AUTH_TIMEOUT_MS;
+#ifdef CONFIG_SELFTEST
+	char text[16], *end;
+	unsigned long override;
+	if (cmdline_get_value(text, sizeof(text), "adb_auth_timeout_ms") &&
+	    (override = strtoul(text, &end, 10)) >= 100 && !*end &&
+	    override <= 60000)
+		timeout = override;
+#endif
+	return timeout;
+}
+
 static void adb_auth_changed(adb_state *state)
 {
 	uint64_t data[2];
@@ -207,7 +222,8 @@ int adb_auth_offer(adb_state *state, const void *payload, size_t length)
 		memcpy(state->auth_key, key, length);
 		state->auth_id = __atomic_add_fetch(&adb_auth_sequence, 1,
 						  __ATOMIC_RELAXED);
-		state->auth_deadline = timer_read_milliseconds() + ADB_AUTH_TIMEOUT_MS;
+			state->auth_deadline = timer_read_milliseconds() +
+				adb_auth_timeout_ms();
 		changed = true;
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -25,6 +26,16 @@ WEIRD_TYPE = "a11d2a7c-d82a-4c2f-8a01-1805240e6626"
 DISK_SIZE = 128 << 20
 WIRE_TRACE = os.environ.get("FASTBOOT_WIRE_TRACE") == "1"
 wire_connection_id = 0
+
+
+def require_clean_selftest_log(text, context):
+    counts = re.findall(r"(\d+)\s+passed,\s*(\d+)\s+failed", text)
+    if not counts:
+        raise RuntimeError(f"{context} did not report a selftest failure count")
+    failures = sum(int(failed) for _, failed in counts)
+    if failures:
+        raise RuntimeError(f"{context} reported {failures} selftest failures:\n"
+                           f"{text[-4000:]}")
 
 
 def run(args, *, input_data=None, timeout=60):
@@ -149,7 +160,8 @@ def qemu_command(args, disk, log, port, formal=False, extra_append=""):
     machine = args.machine or os.environ.get("QEMU_MACHINE") or \
         "virt,virtualization=off"
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
-              "fastboot_loopback_test=1 install_mode=fastboot "
+              "fastboot_loopback_test=1 fastboot_test_authorization=1 "
+              "install_mode=fastboot "
               "fastboot_bridge_timeout_ms=1500 fastboot_active_slot=a")
     if os.environ.get("FASTBOOT_TCP_TRACE") == "1":
         append += " fastboot_tcp_trace=1"
@@ -1106,8 +1118,7 @@ def run_usb_wire(args, work):
         fastboot(args, port, "oem", "wire-done")
         process.wait(timeout=60)
         text = log.read_text(errors="replace")
-        if "FAIL:" in text or "failed" in text.lower():
-            raise RuntimeError(f"USB relay selftest failed:\n{text[-4000:]}")
+        require_clean_selftest_log(text, "USB relay selftest")
     finally:
         if process.poll() is None:
             process.terminate()
@@ -1136,7 +1147,8 @@ def run_usb_wire_daemon(args, work):
     machine = args.machine or os.environ.get("QEMU_MACHINE") or \
         "virt,virtualization=off"
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
-              "fastboot_selftest_mode=wire-daemon install_mode=fastboot "
+              "fastboot_selftest_mode=wire-daemon "
+              "fastboot_test_authorization=1 install_mode=fastboot "
               "fastboot_active_slot=a fastboot_bridge_timeout_ms=1500")
     command = [
         args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
@@ -1198,8 +1210,7 @@ def run_usb_wire_daemon(args, work):
         fastboot_done(args, port)
         process.wait(timeout=60)
         text = log.read_text(errors="replace")
-        if "FAIL:" in text or "failed" in text.lower():
-            raise RuntimeError(f"daemon USB relay failed:\n{text[-4000:]}")
+        require_clean_selftest_log(text, "daemon USB relay selftest")
     finally:
         if proxy is not None:
             proxy.close()
@@ -1364,8 +1375,10 @@ def main():
         run_limits(args, args.work)
         run_cleanup_fault(args, args.work, "discard")
         run_cleanup_fault(args, args.work, "abort")
+        usb_result = ("USB model E2E skipped" if args.skip_usb_wire else
+                      "USB model E2E verified")
         print("fastboot image transfer: sparse/compressed writes and formal "
-              "mode rejection, USB model E2E, budgets and staging expiry "
+              f"mode rejection, {usb_result}, budgets and staging expiry "
               "verified")
     finally:
         if process.poll() is None:

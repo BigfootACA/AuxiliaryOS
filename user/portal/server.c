@@ -388,6 +388,53 @@ static int32_t test_answer(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 	return 0;
 }
 
+static int test_adb_kernel_call(portal*s,int64_t port,int64_t id,bool authorize,int64_t*pending_id){
+	ipcbus_writer w;
+	ipcbus_result reply={0};
+	int error;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"port");ipcbus_write_int(&w,port);
+	if(authorize){
+		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,id);
+		ipcbus_write_key(&w,"allow");ipcbus_write_bool(&w,false);
+	}
+	ipcbus_write_map_end(&w);
+	if(w.error)error=-w.error;
+	else if(ipcbus_call_method_writer(s->backend,PORTAL_ADB_PATH,
+		authorize?"Authorize":"Pending",&w,&reply)<0)error=-errno;
+	else{
+		error=reply.status;
+		if(pending_id)*pending_id=0;
+		if(!error&&pending_id)(void)ipcbus_view_int(ipcbus_view_get(reply.value,"id"),pending_id);
+		ipcbus_result_release(s->backend,&reply);
+	}
+	ipcbus_writer_fini(&w);
+	return error;
+}
+
+static int32_t test_kernel_auth(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	ipcbus_writer w;
+	int64_t port,id,pending_id=0;
+	int pending_status,authorize_status,r;
+	(void)bus;
+	if(msg->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"port"),&port)||port<=0||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0)return -EINVAL;
+	pending_status=test_adb_kernel_call(s,port,id,false,&pending_id);
+	authorize_status=test_adb_kernel_call(s,port,id,true,NULL);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"pending_status");ipcbus_write_int(&w,pending_status);
+	ipcbus_write_key(&w,"pending_id");ipcbus_write_int(&w,pending_id);
+	ipcbus_write_key(&w,"authorize_status");ipcbus_write_int(&w,authorize_status);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return r<0?-errno:0;
+}
+
 int portal_open(portal*s,const char*path){
 	int method,grant,open,revoke,finish;
 	s->path=path?:PORTAL_PATH;
@@ -429,6 +476,7 @@ int portal_open(portal*s,const char*path){
 		if(ipcbus_set_mode(s->bus,0700)<0)goto fail;
 		if(ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s)<0)goto fail;
 		if(ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestKernelAuth",test_kernel_auth,s)<0)goto fail;
 	}
 	s->adb_dirty=true;
 	s->last_tick=portal_now();

@@ -2646,6 +2646,9 @@ fi
 
 if group_selected fastboot;then
 	register_case fastboot-host
+	record_group_case fastboot-host
+	EXECUTED_CASES+=("fastboot-host")
+	record_case_log fastboot-host "$LOGDIR/fastboot-host.log"
 	TESTS=$((TESTS+1))
 	if sh "$TOPDIR/utils/fastboot-image-test.sh" \
 			"$LOGDIR/fastboot-host" \
@@ -2657,6 +2660,9 @@ if group_selected fastboot;then
 		FAILURES=$((FAILURES+1))
 	fi
 	register_case fastboot
+	record_group_case fastboot
+	EXECUTED_CASES+=("fastboot")
+	record_case_log fastboot "$LOGDIR/fastboot.log"
 	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-image.py" \
 			--build "$BUILD_DIR" --work "$LOGDIR/fastboot" \
