@@ -448,6 +448,10 @@ static int bootmgrd_map_boot_numbers(bootmgrd*state,bootmenu_list*list){
 	if((r=state->ops->efi_variables(state->bus,&raw))<0)goto done;
 	if(raw.error){r=-raw.error;goto done;}
 	variables=ipcbus_view_get(ipcbus_view_root(raw.buf,raw.len,NULL),"Variables");
+	if(list->count) {
+		list->entries[0].boot_number=0;
+		list->entries[0].boot_number_valid=true;
+	}
 	for(size_t at=0;ipcbus_view_type(variables)==IPCBUS_TYPE_ARRAY&&at<ipcbus_view_count(variables);at++){
 		const char*name;
 		char name_buffer[32];
@@ -462,6 +466,11 @@ static int bootmgrd_map_boot_numbers(bootmgrd*state,bootmenu_list*list){
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
 		if(!name||!bootmgrd_indexed_number(name,name_len,&number)||!guid||
 		   guid_len!=sizeof(boot_guid)||memcmp(guid,boot_guid,sizeof(boot_guid))||!data)continue;
+		if(!number&&list->count&&!list->entries[0].boot_number_valid&&
+		   bootmgrd_file_path_matches(state,data,data_len,list->entries[0].path)){
+			list->entries[0].boot_number=number;
+			list->entries[0].boot_number_valid=true;
+		}
 		{
 			size_t matched=list->count;
 			bool ambiguous=false;

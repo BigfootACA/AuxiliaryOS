@@ -928,6 +928,8 @@ static void test_entries(void){
 	(void)call("Rescan",NULL);
 	check(!list.entries[2].boot_number_valid,
 		"lowercase Boot hex does not alias an uppercase firmware variable");
+	check(!list.entries[2].boot_number_valid&&!list.entries[2].boot_number,
+		"an unmatched backend entry does not invent a firmware number");
 	disks=2;
 	fake_same_loader=true;
 	(void)call("Rescan",NULL);
@@ -1454,6 +1456,16 @@ static void test_efi_api(void){
 		if(!reply.done||reply.status!=-ENOENT||set_calls)debug_efi_failure("batch BootNext missing",&reply);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"EfiSetVariables rejects an unmapped BootNext before writing");
+	order.data=existing;
+	set_calls=0;
+	{
+		size_t saved_count=server.list.count;
+		server.list.count=0;
+		reply=set_efi_batch(&option,&order);
+		server.list.count=saved_count;
+	}
+	check(reply.done&&reply.status==-ENOENT&&!set_calls,
+		"EfiSetVariables rejects zero without a mapped Boot0000");
 		order.name="BootOrder";
 		order.data=staged;
 		set_names_count=0;
@@ -1540,6 +1552,16 @@ static void test_efi_api(void){
 	static const uint8_t valid_next_initial[2]={0,0};
 	write.data=valid_next_initial;
 	write.data_len=2;
+	set_calls=0;
+	{
+		size_t saved_count=server.list.count;
+		server.list.count=0;
+		reply=set_efi(&write);
+		server.list.count=saved_count;
+	}
+	check(reply.done&&reply.status==-ENOENT&&!set_calls,
+		"BootNext rejects zero without a mapped Boot0000");
+	set_calls=0;
 	set_variable[0]=0;
 	reply=set_efi(&write);
 	if(!reply.done||reply.status||strcmp(set_variable,"BootNext"))debug_efi_failure("BootNext mapped",&reply);
