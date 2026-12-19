@@ -288,6 +288,75 @@ static int of_translate_bus_address(of_node*bus,uint64_t*address){
 	return index?ENOENT:EINVAL;
 }
 
+static int of_translate_dma_bus_address(of_node*bus,uint64_t*address){
+	const uint8_t*ranges;
+	uint64_t child,parent,length,delta;
+	of_node parent_node;
+	int ac,pc,sc,item,len,count;
+
+	if(of_get_parent(bus,&parent_node))return EINVAL;
+	ranges=of_get_property(bus,"dma-ranges",&len);
+	/* Linux treats a missing DMA ranges property as an identity mapping. */
+	if(!ranges)return len==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if(!len)return 0;
+	if(len<0)return EINVAL;
+	ac=of_get_address_cells(bus);
+	pc=of_get_address_cells(&parent_node);
+	sc=of_get_size_cells(bus);
+	if(ac<1||ac>2||pc<1||pc>2||sc<1||sc>2)return EINVAL;
+	item=(ac+pc+sc)*sizeof(uint32_t);
+	if(len<item||len%item)return EINVAL;
+	count=len/item;
+	for(int index=0;index<count;index++){
+		const uint8_t*cells=ranges+(size_t)index*item;
+
+		if(!read_cells(cells,ac,&child)||
+			!read_cells(cells+ac*sizeof(uint32_t),pc,&parent)||
+			!read_cells(cells+(ac+pc)*sizeof(uint32_t),sc,&length))
+			return EINVAL;
+		if(!length||*address<child)continue;
+		delta=*address-child;
+		if(delta>=length)continue;
+		if(parent>UINT64_MAX-delta)return EOVERFLOW;
+		*address=parent+delta;
+		return 0;
+	}
+	return ENOENT;
+}
+
+static int of_get_dma_parent(of_node*node,of_node*parent){
+	of_phandle_args args;
+
+	if(unlikely(!node||!parent||!of_node_is_valid(node)))
+		return EINVAL;
+	if(!of_parse_phandle_with_args_by_name(
+		node,"interconnects","#interconnect-cells",
+		"interconnect-names","dma-mem",&args
+	)){
+		*parent=args.node;
+		return 0;
+	}
+	return of_get_parent(node,parent)?ENOENT:0;
+}
+
+static int of_translate_dma_address(of_node*node,uint64_t*address){
+	of_node current,parent;
+	int r;
+
+	if(unlikely(!node||!address||!of_node_is_valid(node)))
+		return EINVAL;
+	current=*node;
+	for(unsigned depth=0;depth<64U;depth++){
+		if((r=of_get_dma_parent(&current,&parent))!=0)
+			return r==ENOENT?0:r;
+		if((r=of_translate_dma_bus_address(&parent,address))!=0)
+			return r;
+		if(of_node_equal(&parent,&current))return ELOOP;
+		current=parent;
+	}
+	return ELOOP;
+}
+
 int of_translate_address(of_node*node,uint64_t*address){
 	of_node bus,parent;
 	int r;
@@ -318,6 +387,29 @@ int of_address_to_resource(
 	if(base)*base=address;
 	if(size)*size=length;
 	return 0;
+}
+
+const uint32_t*of_translate_dma_region(
+	of_node*node,const uint32_t*cells,const uint32_t*end,
+	uint64_t*address,uint64_t*size
+){
+	of_node parent;
+	uint64_t translated;
+	int ac,sc,r;
+
+	if(address)*address=0;
+	if(size)*size=0;
+	if(unlikely(!node||!cells||!end||cells>end))return NULL;
+	if((r=of_get_dma_parent(node,&parent))!=0)return NULL;
+	ac=of_get_address_cells(&parent);
+	sc=of_get_size_cells(&parent);
+	if(ac<1||ac>2||sc<1||sc>2)return NULL;
+	if((size_t)(end-cells)<(unsigned)(ac+sc))return NULL;
+	if(!read_cells((const uint8_t*)cells,ac,&translated))return NULL;
+	if((r=of_translate_dma_address(node,&translated))!=0)return NULL;
+	if(address)*address=translated;
+	if(size&&!read_cells((const uint8_t*)(cells+ac),sc,size))return NULL;
+	return cells+ac+sc;
 }
 
 bool of_read_bool(of_node*node,const char*name){

@@ -58,6 +58,7 @@ struct coherent_test {
 	unsigned int checks, failed, unmaps, maps, fail_unmap_at, fail_map_at;
 	unsigned int allocs, frees, attaches, detaches;
 	unsigned int streaming, flushes;
+	unsigned int address_mode;
 	bool flush_probe;
 	void *stream;
 	dma_addr_t probe_dma;
@@ -422,19 +423,38 @@ static int coherent_fixture(struct coherent_test *test)
 	fdt32_t spec[] = {cpu_to_fdt32(1), cpu_to_fdt32(7),
 			 cpu_to_fdt32(2), cpu_to_fdt32(7)};
 	device *dev;
-	const char *consumer_path = test->windowed || test->streaming >= 3 ?
-		"/usb/consumer" : "/consumer";
+	const char *consumer_path = test->address_mode ? "/soc/consumer" :
+		(test->windowed || test->streaming >= 3) ? "/usb/consumer" : "/consumer";
 	int r, node, consumer_parent = 0;
 
 	test->tree = test->storage;
 	r = fdt_create_empty_tree(test->tree, sizeof(test->storage));
 	if (r)
 		return EINVAL;
-	if (fdt_setprop_u32(test->tree, 0, "#address-cells", 1) ||
-	    fdt_setprop_u32(test->tree, 0, "#size-cells", 1) ||
+	if (fdt_setprop_u32(test->tree, 0, "#address-cells", test->address_mode ? 2 : 1) ||
+	    fdt_setprop_u32(test->tree, 0, "#size-cells", test->address_mode ? 2 : 1) ||
 	    fdt_add_subnode(test->tree, 0, "provider") < 0)
 		return EINVAL;
-	if (test->windowed || test->streaming >= 3) {
+	if (test->address_mode) {
+		fdt32_t ranges[] = {
+			cpu_to_fdt32(test->address_mode == 3 ? 0x20000 : 0x10000),
+			0, cpu_to_fdt32(0x80001000), cpu_to_fdt32(PAGE_SIZE),
+		};
+
+		consumer_parent = fdt_add_subnode(test->tree, 0, "soc");
+		node = fdt_add_subnode(test->tree, 0, "dma-parent");
+		if (consumer_parent < 0 || node < 0 ||
+		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells",
+				    test->address_mode == 2 ? 1 : 2) ||
+		    fdt_setprop_u32(test->tree, consumer_parent, "#size-cells",
+				    test->address_mode == 2 ? 1 : 2) ||
+		    fdt_setprop_u32(test->tree, node, "phandle", 4) ||
+		    fdt_setprop_u32(test->tree, node, "#address-cells", 1) ||
+		    fdt_setprop_u32(test->tree, node, "#size-cells", 1) ||
+		    fdt_setprop_u32(test->tree, node, "#interconnect-cells", 1) ||
+		    fdt_setprop(test->tree, node, "dma-ranges", ranges, sizeof(ranges)))
+			return EINVAL;
+	} else if (test->windowed || test->streaming >= 3) {
 		consumer_parent = fdt_add_subnode(test->tree, 0, "usb");
 		if (consumer_parent < 0 ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells", 2) ||
@@ -460,7 +480,32 @@ static int coherent_fixture(struct coherent_test *test)
 			test->peer ? sizeof(spec) : 2 * sizeof(*spec)) ||
 	    (!test->uncached && fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
 		return EINVAL;
-	if (test->streaming) {
+	if (test->address_mode) {
+		fdt32_t link[] = {cpu_to_fdt32(4), cpu_to_fdt32(0)};
+		fdt32_t reserved[] = {
+			cpu_to_fdt32(2), cpu_to_fdt32(0x10000), cpu_to_fdt32(PAGE_SIZE),
+		};
+		fdt32_t reg[] = {0, cpu_to_fdt32(0x80001000), 0, cpu_to_fdt32(PAGE_SIZE)};
+		const char names[] = "dma-mem";
+		int parent, region;
+
+		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
+		    fdt_setprop_u32(test->tree, node, "memory-region", 3) ||
+		    fdt_setprop(test->tree, node, "interconnects", link, sizeof(link)) ||
+		    fdt_setprop_string(test->tree, node, "interconnect-names",
+					test->address_mode == 2 ? "cpu-mem" : names))
+			return EINVAL;
+		parent = fdt_add_subnode(test->tree, 0, "reserved-memory");
+		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 2) ||
+		    fdt_setprop_u32(test->tree, parent, "#size-cells", 2))
+			return EINVAL;
+		region = fdt_add_subnode(test->tree, parent, "dma-window");
+		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
+		    fdt_setprop(test->tree, region, "iommu-addresses", reserved, sizeof(reserved)) ||
+		    (test->address_mode == 1 && fdt_setprop(test->tree, region, "reg",
+							   reg, sizeof(reg))))
+			return EINVAL;
+	} else if (test->streaming) {
 		uint64_t base = test->streaming == 1 ? 0x100000 :
 			test->streaming == 2 ? 0x40000000 : 0x90000000;
 		uint64_t end = test->streaming == 1 ? 0x200000 :
@@ -2268,6 +2313,42 @@ out:
 }
 #endif
 
+static int iommu_address_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	uint64_t iova = UINT64_MAX;
+	int r = EIO;
+
+	if (test->address_mode == 1) {
+		require(test, iommu_iova_to_phys_device(test->consumer_dev, 0x80001000) ==
+			0x80001000,
+			"DMA-parent cells and dma-ranges translate a direct reservation");
+		require(test, !iommu_find_iova_device(dev, 0x80001000, UINT64_MAX,
+					      PAGE_SIZE, &iova) && iova == 0x80002000,
+			"the translated DMA reservation starts at the CPU physical address");
+		require(test, !iommu_find_iova_device(dev, 0x10000, UINT64_MAX,
+					      PAGE_SIZE, &iova) && iova == 0x10000,
+			"the untranslated child address does not reserve an unrelated IOVA");
+		require(test, iommu_unmap_device(test->consumer_dev, 0x80001000, PAGE_SIZE) ==
+			PAGE_SIZE,
+			"the direct DMA-parent fixture releases its temporary mapping");
+	} else if (test->address_mode == 2) {
+		require(test, !iommu_find_iova_device(dev, 0x10000, UINT64_MAX,
+					      PAGE_SIZE, &iova) && iova == 0x11000,
+			"a non-dma-mem interconnect falls back to identity translation");
+		require(test, !iommu_find_iova_device(dev, 0x80001000, UINT64_MAX,
+					      PAGE_SIZE, &iova) && iova == 0x80001000,
+			"the linked non-DMA parent does not translate the reservation");
+	} else {
+		require(test, iommu_find_iova_device(dev, 0x80001000, UINT64_MAX,
+					     PAGE_SIZE, &iova) == EINVAL,
+			"a DMA address outside dma-ranges is rejected");
+	}
+	r = 0;
+out:
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -2287,6 +2368,9 @@ static int coherent_run(unsigned int mode)
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
 	test->streaming = mode >= 23 && mode <= 26 ? mode - 22 : 0;
+	test->address_mode = mode >= 27 && mode <= 29 ? mode - 26 : 0;
+	if (test->address_mode)
+		test->streaming = 0;
 	test->probe_dma = UINT64_MAX;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
@@ -2315,6 +2399,10 @@ static int coherent_run(unsigned int mode)
 						     PAGE_SIZE, &found) == ENOSPC,
 			"the open-ended reservation still ends the search");
 		r = 0;
+		goto out;
+	}
+	if (test->address_mode) {
+		r = iommu_address_case(test);
 		goto out;
 	}
 	if (test->windowed) {
@@ -2610,7 +2698,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 26; mode++) {
+	for (unsigned int mode = 0; mode <= 29; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

@@ -86,6 +86,11 @@ extern int of_address_to_resource(
 );
 /* Translate an address on node's parent bus through every ancestor ranges map. */
 extern int of_translate_address(of_node*node,uint64_t*address);
+/* Translate a DMA address and size tuple through the consumer's DMA parent. */
+extern const uint32_t*of_translate_dma_region(
+	of_node*node,const uint32_t*cells,const uint32_t*end,
+	uint64_t*address,uint64_t*size
+);
 #endif
 /* Whether a property is present, as Linux of_property_read_bool(); its value is not looked at. */
 extern bool of_read_bool(of_node*node,const char*name);

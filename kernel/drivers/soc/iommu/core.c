@@ -577,33 +577,21 @@ fail:
 	return r;
 }
 
-static uint64_t read_cells(const fdt32_t*cells,int count){
-	uint64_t value=0;
-	for(int i=0;i<count;i++)value=(value<<32)|fdt32_to_cpu(cells[i]);
-	return value;
-}
-
 static int iommu_address_read(
-	fdt tree,const fdt32_t**cursor,const fdt32_t*end,
+	fdt tree,of_node*consumer,const fdt32_t**cursor,const fdt32_t*end,
 	uint32_t*owner,uint64_t*address,uint64_t*size
 ){
-	const fdt32_t*prop=*cursor;
-	int node,parent,ac,sc,stride;
+	const fdt32_t*prop=*cursor,*next;
+	int offset;
 
 	if(prop>=end)return EINVAL;
 	*owner=fdt32_to_cpu(*prop);
-	node=fdt_node_offset_by_phandle(tree,*owner);
-	if(node<0)return EINVAL;
-	parent=fdt_parent_offset(tree,node);
-	if(parent<0)return EINVAL;
-	ac=fdt_address_cells(tree,parent);
-	sc=fdt_size_cells(tree,parent);
-	if(ac<1||ac>2||sc<1||sc>2)return EINVAL;
-	stride=1+ac+sc;
-	if(end-prop<stride)return EINVAL;
-	*address=read_cells(prop+1,ac);
-	*size=read_cells(prop+1+ac,sc);
-	*cursor=prop+stride;
+	offset=fdt_node_offset_by_phandle(tree,*owner);
+	if(offset<0)return EINVAL;
+	/* iommu-addresses tuples use the consumer node's DMA parent. */
+	next=of_translate_dma_region(consumer,prop+1,end,address,size);
+	if(!next||next>end)return EINVAL;
+	*cursor=next;
 	return 0;
 }
 
@@ -667,7 +655,8 @@ static int map_of_direct_regions(iommu_attachment*attachment){
 		while(prop<end){
 			uint64_t iova,length;
 			uint32_t owner;
-			int r=iommu_address_read(region,&prop,end,&owner,&iova,&length);
+			int r=iommu_address_read(region,&consumer->of,&prop,end,
+					 &owner,&iova,&length);
 			if(r)return iommu_address_invalid(consumer,&args.node);
 			if(owner!=self||!length)continue;
 			if(iova!=base||length>size||(iova&(PAGE_SIZE-1))){
@@ -738,8 +727,8 @@ static int consumer_reserved_iova_load(device*consumer,iommu_attachment*attachme
 		while(prop<end){
 			uint64_t base,length,last;
 			uint32_t owner;
-			int r=iommu_address_read(region,&prop,end,&owner,&base,&length);
-
+			int r=iommu_address_read(region,&consumer->of,&prop,end,
+					 &owner,&base,&length);
 			if(r)return iommu_address_invalid(consumer,&args.node);
 			if(owner!=self||!length)continue;
 			if(base>UINT64_MAX-(length-1))
