@@ -56,7 +56,13 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 		 * block filesystems admit writes through the core gate. */
 		bool read_only=domain->handoff==EFI_HANDOFF_VM||
 			!fs_driver_writable(volume->driver);
-		return efi_file_open_block(volume->driver,volume->disk_id,read_only,root);
+		if(read_only)
+			return efi_file_open_block(volume->driver,volume->disk_id,true,root);
+		/* The driver feature set is only an upper bound: volume policy
+		 * can still deny RW (for example, journal replay without JBD2). */
+		r=efi_file_open_block(volume->driver,volume->disk_id,false,root);
+		if(r!=EROFS)return r;
+		return efi_file_open_block(volume->driver,volume->disk_id,true,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;
