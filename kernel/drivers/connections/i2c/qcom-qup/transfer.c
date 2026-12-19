@@ -131,8 +131,10 @@ static bool qup_i2c_service_locked(qup_i2c*d){
 		d->qup_err=(int)error;
 		d->last_error=(status&QUP_I2C_STATUS_NACK)?ENXIO:EIO;
 		d->done=true;
+		if(d->use_dma)complete(&d->complete);
 		return true;
 	}
+	if(d->use_dma)return false;
 	if(operational&QUP_I2C_OUT_SVC){
 		qup_i2c_write(d,QUP_I2C_OPERATIONAL,QUP_I2C_OUT_SVC);
 		if(operational&QUP_I2C_OUT_BLOCK_WRITE_REQ)
@@ -277,7 +279,8 @@ static int qup_i2c_xfer_msg(qup_i2c*d,i2c_msg*msg,unsigned msg_id,bool is_last){
 		if(smbus_first){
 			int tags=qup_i2c_build_smbus_tags(
 				msg,d->tx_stream,sizeof(d->tx_stream));
-			if(tags<0)return tags;
+			if(tags<0||(unsigned)tags>QUP_I2C_MAX_TAGS)
+				return tags>0?tags:EIO;
 			tag_len=(unsigned)tags;
 			d->tx_len=tag_len;
 			d->blk.total_tx_len=tag_len;
@@ -286,7 +289,8 @@ static int qup_i2c_xfer_msg(qup_i2c*d,i2c_msg*msg,unsigned msg_id,bool is_last){
 			int tags=qup_i2c_build_tags(
 				msg,pos,count,is_last,d->is_smbus_read,
 				d->tx_stream,sizeof(d->tx_stream),&data_len);
-			if(tags<0)return tags;
+			if(tags<0||(unsigned)tags>QUP_I2C_MAX_TAGS)
+				return tags>0?tags:EIO;
 			tag_len=(unsigned)tags;
 			d->tx_len=tag_len;
 			d->blk.cur_blk_len=data_len;
@@ -330,6 +334,15 @@ int qup_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	if((r=d->io->reset(d,deadline))!=0)return r;
 	qup_i2c_write(d,QUP_I2C_CONFIG,QUP_I2C_MINI_CORE|QUP_I2C_N_VAL_V2);
 	qup_i2c_write(d,QUP_I2C_MASTER_GEN,QUP_I2C_V2_TAGS_EN);
+	if(qup_i2c_bam_should_use(d,msgs,count)){
+		r=qup_i2c_bam_xfer(d,msgs,count);
+		if(!r)r=qup_i2c_wait_bus_idle(d);
+		if(!r)(void)d->io->set_state(d,QUP_RESET_STATE,
+			timer_read_milliseconds()+d->adapter.timeout_ms);
+		if(!r)*done=count;
+		return r;
+	}
+	qup_i2c_write(d,QUP_I2C_OPERATIONAL_MASK,0);
 	if((r=qup_i2c_select_mode(d,msgs,count))!=0)return r;
 	qup_i2c_conf_mode(d);
 	d->msg_count=(unsigned)count;

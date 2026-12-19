@@ -25,6 +25,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/soc/dma.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/soc/qcom/qup.h>
@@ -92,6 +93,11 @@
 #define QUP_I2C_MAX_STREAM             (QUP_I2C_MAX_BLOCK+QUP_I2C_MAX_TAGS)
 #define QUP_I2C_TIMEOUT_MS             2000U
 #define QUP_I2C_POLL_SPINS             4000000U
+#define QUP_I2C_BAM_READ_LIMIT         256U
+#define QUP_I2C_BAM_INPUT_EOT          0x93U
+#define QUP_I2C_BAM_FLUSH_STOP         0x96U
+#define QUP_I2C_BAM_MODE               0x3c00U
+#define QUP_I2C_BAM_IRQ_MASK           0x300U
 
 typedef struct qup_i2c qup_i2c;
 
@@ -123,11 +129,48 @@ typedef struct qup_i2c_io{
 	int(*reset)(qup_i2c*d,uint64_t deadline_ms);
 }qup_i2c_io;
 
+typedef struct qup_i2c_dma_buf{
+	void*cpu;
+	size_t len;
+	dma_direction dir;
+	dma_addr_t addr;
+	bool mapped;
+}qup_i2c_dma_buf;
+
+typedef struct qup_i2c_bam_plan{
+	qup_i2c_dma_buf*tx;
+	unsigned tx_count;
+	qup_i2c_dma_buf*rx;
+	unsigned rx_count;
+	dma_sg*tx_sg;
+	dma_sg*rx_sg;
+	uint8_t*tags;
+	uint8_t*rx_scratch;
+	uint8_t tail[2];
+	uint8_t rx_tail[1];
+}qup_i2c_bam_plan;
+
+typedef struct qup_i2c_dma_ops{
+	dma_addr_t(*map)(qup_i2c*d,void*cpu,size_t len,dma_direction dir);
+	void(*unmap)(qup_i2c*d,dma_addr_t addr,size_t len,dma_direction dir);
+	dma_async_tx_descriptor*(*prep)(
+		qup_i2c*d,dma_chan*chan,const dma_sg*sg,unsigned count,
+		dma_transfer_direction direction,unsigned flags
+	);
+	dma_cookie_t(*submit)(qup_i2c*d,dma_async_tx_descriptor*desc);
+	void(*issue)(qup_i2c*d,dma_chan*chan);
+	int(*terminate)(qup_i2c*d,dma_chan*chan);
+}qup_i2c_dma_ops;
+
 struct qup_i2c{
 	device*dev;
 	qup_device qup;
 	const qup_i2c_io*io;
 	void*io_data;
+	const qup_i2c_dma_ops*dma_ops;
+	void*dma_data;
+	dma_chan*tx_channel;
+	dma_chan*rx_channel;
 	i2c_adapter adapter;
 	spinlock state_lock;
 	completion complete;
@@ -150,6 +193,8 @@ struct qup_i2c{
 	bool done;
 	bool irq_claimed;
 	bool irq_armed;
+	bool dma_enabled;
+	bool use_dma;
 	int bus_err;
 	int qup_err;
 	int last_error;
@@ -167,6 +212,10 @@ extern int qup_i2c_build_tags(
 	bool smbus_second,uint8_t*tags,unsigned capacity,unsigned*data_len
 );
 extern int qup_i2c_build_smbus_tags(i2c_msg*msg,uint8_t*tags,unsigned capacity);
+extern int qup_i2c_build_tags_bam(
+	i2c_msg*msg,unsigned block_pos,unsigned block_count,bool last,
+	uint8_t*tags,unsigned capacity,unsigned*data_len
+);
 extern unsigned qup_i2c_block_limit(i2c_msg*msg);
 extern int qup_i2c_select_mode(qup_i2c*d,i2c_msg*msgs,int count);
 extern int qup_i2c_validate(i2c_msg*msgs,int count);
@@ -176,5 +225,15 @@ extern int qup_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done);
 extern bool qup_i2c_irq_handler(unsigned irq,void*arg);
 extern int qup_i2c_probe(device*dev);
 extern int qup_i2c_remove(device*dev);
+extern int qup_i2c_bam_init(qup_i2c*d);
+extern void qup_i2c_bam_release(qup_i2c*d);
+extern bool qup_i2c_bam_should_use(qup_i2c*d,i2c_msg*msgs,int count);
+extern int qup_i2c_bam_plan_build(
+	qup_i2c*d,i2c_msg*msgs,int count,qup_i2c_bam_plan*plan
+);
+extern void qup_i2c_bam_plan_free(
+	qup_i2c*d,qup_i2c_bam_plan*plan,bool unmap
+);
+extern int qup_i2c_bam_xfer(qup_i2c*d,i2c_msg*msgs,int count);
 
 #endif

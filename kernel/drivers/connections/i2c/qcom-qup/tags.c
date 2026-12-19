@@ -17,14 +17,14 @@ static unsigned qup_i2c_block_data_len(
 	return MIN(remaining,limit);
 }
 
-int qup_i2c_build_tags(
+static int qup_i2c_build_tags_limit(
 	i2c_msg*msg,unsigned block_pos,unsigned block_count,bool last,
-	bool smbus_second,uint8_t*tags,unsigned capacity,unsigned*data_len
+	bool smbus_second,uint8_t*tags,unsigned capacity,unsigned*data_len,
+	unsigned limit
 ){
 	uint16_t addr;
-	unsigned len=0,limit,length;
+	unsigned len=0,length;
 	if(!msg||!tags||!data_len||!msg->len)return EINVAL;
-	limit=qup_i2c_block_limit(msg);
 	if(!limit||block_pos>=block_count)return EINVAL;
 	length=qup_i2c_block_data_len(msg,block_pos,limit);
 	if(!length)return EINVAL;
@@ -53,6 +53,26 @@ int qup_i2c_build_tags(
 	tags[len++]=(uint8_t)((length==QUP_I2C_READ_LIMIT)?0U:length);
 	*data_len=length;
 	return (int)len;
+}
+
+int qup_i2c_build_tags(
+	i2c_msg*msg,unsigned block_pos,unsigned block_count,bool last,
+	bool smbus_second,uint8_t*tags,unsigned capacity,unsigned*data_len
+){
+	return qup_i2c_build_tags_limit(
+		msg,block_pos,block_count,last,smbus_second,tags,capacity,
+		data_len,msg?qup_i2c_block_limit(msg):0
+	);
+}
+
+int qup_i2c_build_tags_bam(
+	i2c_msg*msg,unsigned block_pos,unsigned block_count,bool last,
+	uint8_t*tags,unsigned capacity,unsigned*data_len
+){
+	return qup_i2c_build_tags_limit(
+		msg,block_pos,block_count,last,false,tags,capacity,data_len,
+		QUP_I2C_BAM_READ_LIMIT
+	);
 }
 
 int qup_i2c_build_smbus_tags(i2c_msg*msg,uint8_t*tags,unsigned capacity){

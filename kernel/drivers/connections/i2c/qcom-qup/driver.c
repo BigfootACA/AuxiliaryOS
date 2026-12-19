@@ -46,6 +46,7 @@ static int qup_i2c_release(qup_i2c*d){
 			r!=ENOENT&&!first)first=r;
 		d->irq_claimed=d->irq_armed=false;
 	}
+	qup_i2c_bam_release(d);
 	qup_resources_put(&d->qup);
 	return first;
 }
@@ -75,6 +76,7 @@ int qup_i2c_probe(device*dev){
 	if((r=qup_resources_get(&d->qup))!=0)return r;
 	if((r=qup_enable(&d->qup))!=0)goto fail;
 	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)goto fail;
+	if((r=qup_i2c_bam_init(d))!=0)goto fail;
 	r=of_read_u32(&dev->of,"clock-frequency",&bus_hz);
 	if(r==-FDT_ERR_NOTFOUND)bus_hz=QUP_I2C_DEFAULT_HZ;
 	else if(r){

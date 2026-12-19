@@ -284,10 +284,183 @@ static int run_read(qup_i2c*d,qup_i2c_sim*s,unsigned len){
 	return 0;
 }
 
+typedef struct qup_i2c_dma_sim{
+	dma_async_tx_descriptor tx_desc;
+	dma_async_tx_descriptor rx_desc;
+	uint8_t tx_stream[4096];
+	unsigned tx_len;
+	unsigned rx_offset;
+	unsigned maps;
+	unsigned unmaps;
+	unsigned tx_terminate;
+	unsigned rx_terminate;
+	unsigned submit_order[2];
+	unsigned issue_order[2];
+	unsigned submits;
+	unsigned issues;
+	dma_cookie_t cookie;
+	bool rx_prepared;
+	bool tx_prepared;
+	bool rx_issued;
+	bool tx_issued;
+	bool defer_callbacks;
+	bool nack;
+	bool fail_rx_submit;
+	bool fail_tx_submit;
+}qup_i2c_dma_sim;
+
+static dma_addr_t fake_map(
+	qup_i2c*d,void*cpu,size_t len,dma_direction dir
+){
+	qup_i2c_dma_sim*f=d->dma_data;
+	(void)len;
+	(void)dir;
+	f->maps++;
+	return (dma_addr_t)(uintptr_t)cpu;
+}
+
+static void fake_unmap(
+	qup_i2c*d,dma_addr_t addr,size_t len,dma_direction dir
+){
+	qup_i2c_dma_sim*f=d->dma_data;
+	(void)addr;
+	(void)len;
+	(void)dir;
+	f->unmaps++;
+}
+
+static dma_async_tx_descriptor*fake_prep(
+	qup_i2c*d,dma_chan*chan,const dma_sg*sg,unsigned count,
+	dma_transfer_direction direction,unsigned flags
+){
+	qup_i2c_dma_sim*f=d->dma_data;
+	(void)chan;
+	(void)flags;
+	if(direction==DMA_DEV_TO_MEM){
+		bool scratch=true;
+		f->rx_prepared=true;
+		for(unsigned i=0;i<count;i++){
+			uint8_t*buf=(uint8_t*)(uintptr_t)sg[i].addr;
+			if(scratch)memzero(buf,sg[i].len);
+			else for(size_t j=0;j<sg[i].len;j++)
+				buf[j]=(uint8_t)(0x20+f->rx_offset++);
+			scratch=!scratch;
+		}
+		return &f->rx_desc;
+	}
+	f->tx_prepared=true;
+	for(unsigned i=0;i<count;i++){
+		const uint8_t*buf=(const uint8_t*)(uintptr_t)sg[i].addr;
+		for(size_t j=0;j<sg[i].len;j++){
+			if(f->tx_len<sizeof(f->tx_stream))
+				f->tx_stream[f->tx_len++]=buf[j];
+		}
+	}
+	return &f->tx_desc;
+}
+
+static dma_cookie_t fake_submit(
+	qup_i2c*d,dma_async_tx_descriptor*desc
+){
+	qup_i2c_dma_sim*f=d->dma_data;
+	bool rx=desc==&f->rx_desc;
+	f->submit_order[f->submits++]=rx?1:2;
+	if(rx?f->fail_rx_submit:f->fail_tx_submit)return DMA_COOKIE_INVALID;
+	f->cookie++;
+	return f->cookie;
+}
+
+static void fake_issue(qup_i2c*d,dma_chan*chan){
+	qup_i2c_dma_sim*f=d->dma_data;
+	bool rx=chan==d->rx_channel;
+	(void)chan;
+	f->issue_order[f->issues++]=rx?1:2;
+	if(rx)f->rx_issued=true;
+	else f->tx_issued=true;
+	if(f->defer_callbacks)return;
+	if(f->rx_prepared&&!f->rx_issued)return;
+	if(!f->tx_issued)return;
+	if(f->nack)d->bus_err=QUP_I2C_STATUS_NACK;
+	if(f->rx_desc.callback)f->rx_desc.callback(f->rx_desc.callback_param);
+	else if(f->tx_desc.callback)
+		f->tx_desc.callback(f->tx_desc.callback_param);
+}
+
+static int fake_terminate(qup_i2c*d,dma_chan*chan){
+	qup_i2c_dma_sim*f=d->dma_data;
+	if(chan==d->rx_channel)f->rx_terminate++;
+	else f->tx_terminate++;
+	return 0;
+}
+
+static const qup_i2c_dma_ops fake_dma_ops={
+	.map=fake_map,
+	.unmap=fake_unmap,
+	.prep=fake_prep,
+	.submit=fake_submit,
+	.issue=fake_issue,
+	.terminate=fake_terminate,
+};
+
+static void fake_init(qup_i2c*d,qup_i2c_dma_sim*f){
+	static dma_chan tx, rx;
+	memzero(f,sizeof(*f));
+	d->dma_ops=&fake_dma_ops;
+	d->dma_data=f;
+	d->tx_channel=&tx;
+	d->rx_channel=&rx;
+	d->dma_enabled=true;
+}
+
+static int extract_write(const qup_i2c_dma_sim*f,uint8_t*out,unsigned capacity){
+	unsigned i=0,len=0;
+	while(i<f->tx_len){
+		uint8_t tag=f->tx_stream[i];
+		if(tag==QUP_I2C_TAG_V2_START){
+			i+=2;
+			if(i<f->tx_len&&f->tx_stream[i]!=QUP_I2C_TAG_V2_DATAWR&&
+				f->tx_stream[i]!=QUP_I2C_TAG_V2_DATAWR_STOP&&
+				f->tx_stream[i]!=QUP_I2C_TAG_V2_DATARD&&
+				f->tx_stream[i]!=QUP_I2C_TAG_V2_DATARD_NACK&&
+				f->tx_stream[i]!=QUP_I2C_TAG_V2_DATARD_STOP)i++;
+			continue;
+		}
+		if(
+			tag==QUP_I2C_TAG_V2_DATAWR||
+			tag==QUP_I2C_TAG_V2_DATAWR_STOP||
+			tag==QUP_I2C_TAG_V2_DATARD||
+			tag==QUP_I2C_TAG_V2_DATARD_NACK||
+			tag==QUP_I2C_TAG_V2_DATARD_STOP
+		){
+			unsigned count;
+			if(i+1>=f->tx_len)return -1;
+			count=f->tx_stream[i+1];
+			if(tag==QUP_I2C_TAG_V2_DATAWR||
+				tag==QUP_I2C_TAG_V2_DATAWR_STOP){
+				if(!count)count=256;
+				if(i+2+count>f->tx_len||len+count>capacity)return -1;
+				memcpy(out+len,f->tx_stream+i+2,count);
+				len+=count;
+				i+=2+count;
+			}else i+=2;
+			continue;
+		}
+		if(tag==QUP_I2C_BAM_INPUT_EOT||tag==QUP_I2C_BAM_FLUSH_STOP){
+			i++;
+			continue;
+		}
+		return -1;
+	}
+	return (int)len;
+}
+
 static int qcom_qup_i2c_selftest(void){
 	static qup_i2c_sim sim;
 	static qup_i2c d;
 	static uint8_t buf[300],tags[8];
+	static qup_i2c_dma_sim fake;
+	static qup_i2c_bam_plan plan;
+	static uint8_t dma_tx[400],dma_rx[400],dma_out[400];
 	unsigned passed=0,failed=0;
 	uint32_t value=0;
 	i2c_msg msg={0};
@@ -410,6 +583,114 @@ static int qcom_qup_i2c_selftest(void){
 			"read an SMBus length byte followed by its payload");
 		sim.smbus_mode=false;
 	}
+
+	fake_init(&d,&fake);
+	msg=(i2c_msg){.addr=0x50,.flags=0,.len=60,.buf=buf};
+	check(!qup_i2c_bam_should_use(&d,&msg,1),
+		"keep a transfer at the FIFO size out of BAM mode");
+	msg.len=65;
+	check(qup_i2c_bam_should_use(&d,&msg,1),
+		"select BAM above the FIFO size");
+	msg.flags=I2C_M_RD|I2C_M_RECV_LEN;
+	check(!qup_i2c_bam_should_use(&d,&msg,1),
+		"leave SMBus receive-length transfers to PIO");
+
+	for(unsigned i=0;i<300;i++)dma_tx[i]=(uint8_t)(0x30+i);
+	msg=(i2c_msg){.addr=0x50,.flags=0,.len=300,.buf=dma_tx};
+	r=qup_i2c_bam_plan_build(&d,&msg,1,&plan);
+	check(!r&&plan.tx_count==5&&plan.rx_count==0&&
+		plan.tx[plan.tx_count-1].cpu==plan.tail&&
+		plan.tail[0]==QUP_I2C_BAM_FLUSH_STOP,
+		"plan two write blocks and a flush tag");
+	check(fake.maps==5&&fake.unmaps==0,
+		"map every write descriptor");
+	qup_i2c_bam_plan_free(&d,&plan,true);
+	check(fake.maps==fake.unmaps,"unmap every write descriptor");
+
+	memset(dma_rx,0,sizeof(dma_rx));
+	msg=(i2c_msg){.addr=0x50,.flags=I2C_M_RD,.len=300,.buf=dma_rx};
+	r=qup_i2c_bam_plan_build(&d,&msg,1,&plan);
+	check(!r&&plan.tx_count==3&&plan.rx_count==5&&
+		plan.tail[0]==QUP_I2C_BAM_INPUT_EOT&&
+		plan.tail[1]==QUP_I2C_BAM_FLUSH_STOP&&
+		plan.rx[plan.rx_count-1].len==1,
+		"plan read tags, scratch buffers, EOT and flush");
+	qup_i2c_bam_plan_free(&d,&plan,true);
+
+	fake_init(&d,&fake);
+	msg=(i2c_msg){.addr=0x50,.flags=0,.len=300,.buf=dma_tx};
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(!r&&fake.submits==1&&fake.submit_order[0]==2&&
+		fake.tx_terminate==0&&fake.rx_terminate==0,
+		"execute a write-only BAM transfer");
+	check(extract_write(&fake,dma_out,sizeof(dma_out))==300&&
+		!memcmp(dma_out,dma_tx,300),
+		"deliver the same write payload through BAM");
+	check(fake.maps==fake.unmaps,"unmap a completed write transfer");
+	fake_init(&d,&fake);
+	done=-1;
+	r=qup_i2c_xfer(&d.adapter,&msg,1,&done);
+	check(!r&&done==1&&extract_write(&fake,dma_out,sizeof(dma_out))==300,
+		"route a large I2C write through BAM");
+
+	memset(dma_rx,0,sizeof(dma_rx));
+	fake_init(&d,&fake);
+	msg=(i2c_msg){.addr=0x50,.flags=I2C_M_RD,.len=300,.buf=dma_rx};
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(!r&&fake.submit_order[0]==1&&fake.submit_order[1]==2&&
+		fake.issue_order[0]==1&&fake.issue_order[1]==2,
+		"arm RX before submitting TX");
+	for(unsigned i=0;i<300;i++)if(dma_rx[i]!=(uint8_t)(0x20+i))r=-1;
+	check(!r,"read the same payload through BAM");
+	check(fake.maps==fake.unmaps,"unmap a completed read transfer");
+
+	{
+		uint8_t wr[260],rd[300]={0};
+		i2c_msg msgs[2]={
+			{.addr=0x50,.flags=0,.len=260,.buf=wr},
+			{.addr=0x50,.flags=I2C_M_RD,.len=300,.buf=rd},
+		};
+		for(unsigned i=0;i<sizeof(wr);i++)wr[i]=(uint8_t)(0x60+i);
+		fake_init(&d,&fake);
+		r=qup_i2c_bam_xfer(&d,msgs,2);
+		check(!r&&extract_write(&fake,dma_out,sizeof(dma_out))==260&&
+			!memcmp(dma_out,wr,260),
+			"combine write and read BAM messages");
+		for(unsigned i=0;i<sizeof(rd);i++)if(rd[i]!=(uint8_t)(0x20+i))r=-1;
+		check(!r,"read the combined BAM payload");
+	}
+
+	fake_init(&d,&fake);
+	fake.fail_rx_submit=true;
+	msg=(i2c_msg){.addr=0x50,.flags=I2C_M_RD,.len=300,.buf=dma_rx};
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==EIO&&fake.tx_terminate==1&&fake.rx_terminate==1,
+		"stop both channels after an RX submit failure");
+	check(fake.maps==fake.unmaps,"unmap after an RX submit failure");
+
+	fake_init(&d,&fake);
+	fake.fail_tx_submit=true;
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==EIO&&fake.tx_terminate==1&&fake.rx_terminate==1,
+		"stop both channels after a TX submit failure");
+	check(fake.maps==fake.unmaps,"unmap after a TX submit failure");
+
+	fake_init(&d,&fake);
+	fake.nack=true;
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==ENXIO&&fake.tx_terminate==1&&fake.rx_terminate==1,
+		"report a BAM NACK as ENXIO and stop both channels");
+
+	fake_init(&d,&fake);
+	fake.defer_callbacks=true;
+	d.adapter.timeout_ms=10;
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==ETIMEDOUT&&fake.tx_terminate==1&&fake.rx_terminate==1,
+		"time out and stop both BAM channels");
+	if(fake.rx_desc.callback)
+		fake.rx_desc.callback(fake.rx_desc.callback_param);
+	check(fake.maps==fake.unmaps,"unmap after a BAM timeout");
+	d.adapter.timeout_ms=100;
 
 	d.adapter.timeout_ms=10;
 	sim.bus_status=QUP_I2C_STATUS_NACK;
