@@ -2283,6 +2283,9 @@ static int streaming_collision_case(struct coherent_test *test)
 	collide_reset((void *)round_up((uintptr_t)target, PAGE_SIZE));
 	collide.collisions = 1;
 	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	if(collide.calls!=2||collide.taken_count!=1||collide.mapping_result)
+		log_error("DMA map collision hook calls=%u mapped=%u map errno=%d",
+			  collide.calls,collide.taken_count,collide.mapping_result);
 	require(test, collide.taken_count == 1 && collide.mapping_result == 0,
 		"inject one competing IOMMU mapping after the search");
 	require(test, collide.observed == collide.target,
