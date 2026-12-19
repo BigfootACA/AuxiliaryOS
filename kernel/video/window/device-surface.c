@@ -133,17 +133,11 @@ int window_client_fill_info(window_client*client,window_info*info,uint32_t*deskt
 }
 
 int window_client_create_retry(
-	window_desktop*desktop,const window_config*config,window**result,unsigned retry_limit
-){
-	unsigned retries=0;
-	int r,sleep_result;
-	do{
-		r=window_create_on_desktop(desktop,config,result);
-		if(r!=EBUSY||!sched_is_enabled()||retries>=retry_limit)break;
-		if((sleep_result=task_msleep_interruptible(1))!=0)return sleep_result;
-		retries++;
-	}while(r==EBUSY);
-	return r;
+	window_desktop *desktop, const window_config *config,
+	window **result, unsigned int retry_limit
+)
+{
+	return window_create_on_desktop_retry(desktop, config, result, retry_limit);
 }
 
 static int window_find_desktop(window_device*windowdev,uint32_t id,window_desktop**desktop){

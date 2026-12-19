@@ -118,9 +118,38 @@ extern int window_hit_test_locked(
 	window_compositor*compositor,int64_t x,int64_t y,
 	window**target,window_hit_info*info
 );
+typedef struct window_surface_prepared {
+	void *buffer;
+	gfx_bo *bo;
+	size_t width;
+	size_t height;
+	size_t stride;
+	size_t size;
+	size_t allocation_size;
+	size_t content_offset;
+	size_t bytes;
+	size_t border_width;
+	color_format format;
+	color border_color;
+} window_surface_prepared;
+
+extern int window_surface_alloc_prepared(
+	const window_config *config, window_surface_prepared *prepared
+);
+extern void window_surface_release_prepared(window_surface_prepared *prepared);
+extern int window_surface_attach(
+	window *win, const window_config *config,
+	const display_layer_state *state, window_surface_prepared *prepared
+);
 extern int window_surface_create(window*win,const window_config*config,const display_layer_state*state);
 extern screen*window_surface_screen(window*win);
+extern int window_surface_destroy_detach(window *win, void **old_buffer, gfx_bo **old_bo);
+extern void window_surface_free_detached(void *buffer, gfx_bo *bo);
 extern int window_surface_destroy(window*win);
+extern int window_create_on_desktop_retry(
+	window_desktop *desktop, const window_config *config,
+	window **result, unsigned int retry_limit
+);
 extern bool window_surface_has_transparent_corners(size_t border,color_format format);
 extern size_t window_surface_corner_radius(
 	size_t width,size_t height,size_t border,color_format format

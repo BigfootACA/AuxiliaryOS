@@ -592,94 +592,133 @@ size_t window_compositor_count(window_compositor*compositor){
 	return count;
 }
 
-static int window_create_internal(
-	window_compositor*compositor,window_desktop*requested,
-	const window_config*config,window**result
-){
-	int r=0;
-	uint32_t id=0;
-	uint64_t sequence=0;
-	int32_t z=0;
+static int window_create_prepared(window_compositor *compositor,
+				  window_desktop *requested,
+				  const window_config *config,
+				  window_surface_prepared *prepared,
+				  window **result)
+{
+	int r = 0;
+	uint32_t id = 0;
+	uint64_t sequence = 0;
+	int32_t z = 0;
 	uintn_t flags;
-	window*win;
-	window_desktop*desktop;
+	window *win;
+	window_desktop *desktop = NULL;
 	display_layer_state state;
-	bool active;
-	bool invalid;
-	if(result)*result=NULL;
-	invalid=!config||!result||!window_compositor_valid(compositor);
-	if(!invalid)invalid=!config->width||!config->height;
-#if WORD_SIZE==8
-	if(!invalid)invalid=config->width>INT64_MAX||config->height>INT64_MAX;
-#endif
-	if(unlikely(invalid))RET(EINVAL);
-	if(unlikely(!(win=zalloc(sizeof(*win)))))RET(ENOMEM);
-	win->compositor=compositor;
-	flags=spinlock_lock_irqsave(&compositor->lock);
-	if(unlikely(!compositor->registered))r=ENODEV;
-	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
-	else if(unlikely(!window_desktop_valid_locked(requested?:compositor->active_desktop,compositor)))r=ENODEV;
-	else r=window_allocate_id_locked(compositor,config->id,&id);
-	if(!r){
-		desktop=requested?:compositor->active_desktop;
-		active=desktop==compositor->active_desktop;
-		compositor->updating=true;
+	bool active = false;
+
+	win = zalloc(sizeof(*win));
+	if (unlikely(!win))
+		RET(ENOMEM);
+	win->compositor = compositor;
+	flags = spinlock_lock_irqsave(&compositor->lock);
+	if (unlikely(!compositor->registered))
+		r = ENODEV;
+	else if (unlikely(compositor->updating || compositor->committing))
+		r = EBUSY;
+	else if (unlikely(!window_desktop_valid_locked(
+			requested ?: compositor->active_desktop, compositor)))
+		r = ENODEV;
+	else
+		r = window_allocate_id_locked(compositor, config->id, &id);
+	if (!r) {
+		desktop = requested ?: compositor->active_desktop;
+		active = desktop == compositor->active_desktop;
+		compositor->updating = true;
 	}
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	if(r)goto fail;
-	if((r=window_order_reserve(compositor,true,true,&z,&sequence))!=0){
+	spinlock_unlock_irqrestore(&compositor->lock, flags);
+	if (r)
+		goto fail;
+	r = window_order_reserve(compositor, true, true, &z, &sequence);
+	if (r) {
 		window_end_update(compositor);
 		goto fail;
 	}
-	state=(display_layer_state){
-		.x=config->x,
-		.y=config->y,
-		.z=z,
-		.opacity=config->opacity,
-		.visible=config->visible&&active,
-		.opaque=config->opacity==255&&!config->input_ignore,
-		.overlay=false,
-		.corner_radius=(uint32_t)window_surface_corner_radius(
-			config->width+config->border_width*2,
-			config->height+config->border_width*2,
-			config->border_width,config->format
+	state = (display_layer_state){
+		.x = config->x,
+		.y = config->y,
+		.z = z,
+		.opacity = config->opacity,
+		.visible = config->visible && active,
+		.opaque = config->opacity == 255 && !config->input_ignore,
+		.overlay = false,
+		.corner_radius = (uint32_t)window_surface_corner_radius(
+			config->width + config->border_width * 2,
+			config->height + config->border_width * 2,
+			config->border_width, config->format
 		),
 	};
-	r=window_surface_create(win,config,&state);
-	if(r){
+	r = window_surface_attach(win, config, &state, prepared);
+	if (r) {
 		window_end_update(compositor);
 		goto fail;
 	}
-	flags=spinlock_lock_irqsave(&compositor->lock);
-	win->id=id;
-	win->desktop=desktop;
-	win->sequence=sequence;
-	win->visible=config->visible;
-	win->input_ignore=config->input_ignore;
-	win->keyboard_focus_ignore=config->keyboard_focus_ignore;
-	win->role=config->role;
-	win->secure_input=config->secure_input;
-	win->registered=true;
-	win->next=compositor->windows;
-	compositor->windows=win;
+	flags = spinlock_lock_irqsave(&compositor->lock);
+	win->id = id;
+	win->desktop = desktop;
+	win->sequence = sequence;
+	win->visible = config->visible;
+	win->input_ignore = config->input_ignore;
+	win->keyboard_focus_ignore = config->keyboard_focus_ignore;
+	win->role = config->role;
+	win->secure_input = config->secure_input;
+	win->registered = true;
+	win->next = compositor->windows;
+	compositor->windows = win;
 	compositor->count++;
-	compositor->next_top_z=(int64_t)z+1;
-	compositor->next_sequence=sequence+1U;
+	compositor->next_top_z = (int64_t)z + 1;
+	compositor->next_sequence = sequence + 1U;
 	desktop->window_count++;
 	desktop->generation++;
-	*result=win;
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	*result = win;
+	spinlock_unlock_irqrestore(&compositor->lock, flags);
 	window_end_update(compositor);
 	log_verb(
 		"window-create: id=%u vis=%d ignore=%d no-kbd-focus=%d opaque=%d %zux%zu @%lld,%lld z=%d",
-		id,config->visible?1:0,config->input_ignore?1:0,
-		config->keyboard_focus_ignore?1:0,state.opaque?1:0,
-		config->width,config->height,
-		(long long)config->x,(long long)config->y,z
+		id, config->visible ? 1 : 0, config->input_ignore ? 1 : 0,
+		config->keyboard_focus_ignore ? 1 : 0, state.opaque ? 1 : 0,
+		config->width, config->height,
+		(long long)config->x, (long long)config->y, z
 	);
 	RET(0);
 fail:
 	free(win);
+	return r;
+}
+
+static bool window_create_args_valid(window_compositor *compositor,
+				     const window_config *config,
+				     window **result)
+{
+	if (!config || !result || !window_compositor_valid(compositor))
+		return false;
+	if (!config->width || !config->height)
+		return false;
+#if WORD_SIZE == 8
+	if (config->width > INT64_MAX || config->height > INT64_MAX)
+		return false;
+#endif
+	return true;
+}
+
+static int window_create_internal(window_compositor *compositor,
+				  window_desktop *requested,
+				  const window_config *config,
+				  window **result)
+{
+	window_surface_prepared prepared = { 0 };
+	int r;
+
+	if (result)
+		*result = NULL;
+	if (unlikely(!window_create_args_valid(compositor, config, result)))
+		RET(EINVAL);
+	/* Allocate and prepare surface storage before taking compositor->updating. */
+	CHKRET(window_surface_alloc_prepared(config, &prepared));
+	r = window_create_prepared(compositor, requested, config, &prepared, result);
+	if (r)
+		window_surface_release_prepared(&prepared);
 	return r;
 }
 
@@ -695,22 +734,60 @@ int window_create_on_desktop(
 	return window_create_internal(desktop?desktop->compositor:NULL,desktop,config,result);
 }
 
-int window_destroy(window*win){
+int window_create_on_desktop_retry(
+	window_desktop *desktop, const window_config *config,
+	window **result, unsigned int retry_limit
+)
+{
+	window_compositor *compositor = desktop ? desktop->compositor : NULL;
+	window_surface_prepared prepared = { 0 };
+	unsigned int retries = 0;
+	int r, sleep_result;
+
+	if (result)
+		*result = NULL;
+	if (unlikely(!window_create_args_valid(compositor, config, result)))
+		RET(EINVAL);
+	CHKRET(window_surface_alloc_prepared(config, &prepared));
+	do {
+		r = window_create_prepared(compositor, desktop, config, &prepared, result);
+		if (r != EBUSY || !sched_is_enabled() || retries >= retry_limit)
+			break;
+		sleep_result = task_msleep_interruptible(1);
+		if (sleep_result != 0) {
+			r = sleep_result;
+			break;
+		}
+		retries++;
+	} while (r == EBUSY);
+	if (r)
+		window_surface_release_prepared(&prepared);
+	return r;
+}
+
+int window_destroy(window *win)
+{
 	int r;
 	uintn_t flags;
-	window**entry;
-	window_compositor*compositor;
-	if((r=window_begin_update(win,&compositor))!=0)return r;
-	flags=spinlock_lock_irqsave(&compositor->lock);
-	for(entry=&compositor->windows;*entry&&*entry!=win;entry=&(*entry)->next);
-	if(unlikely(!*entry)){
-		spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window **entry;
+	window_compositor *compositor;
+	void *old_buffer = NULL;
+	gfx_bo *old_bo = NULL;
+
+	r = window_begin_update(win, &compositor);
+	if (r)
+		return r;
+	flags = spinlock_lock_irqsave(&compositor->lock);
+	for (entry = &compositor->windows; *entry && *entry != win; entry = &(*entry)->next)
+		;
+	if (unlikely(!*entry)) {
+		spinlock_unlock_irqrestore(&compositor->lock, flags);
 		window_end_update(compositor);
 		RET(EFAULT);
 	}
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	r=window_surface_destroy(win);
-	if(r){
+	spinlock_unlock_irqrestore(&compositor->lock, flags);
+	r = window_surface_destroy_detach(win, &old_buffer, &old_bo);
+	if (r) {
 		window_end_update(compositor);
 		return r;
 	}
@@ -722,12 +799,15 @@ int window_destroy(window*win){
 		compositor->count--;
 		win->desktop->window_count--;
 		win->desktop->generation++;
-	}else WARN_ON(true);
-	win->registered=false;
-	if(compositor->modal==win)compositor->modal=NULL;
-	win->next=NULL;
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	} else
+		WARN_ON(true);
+	win->registered = false;
+	if (compositor->modal == win)
+		compositor->modal = NULL;
+	win->next = NULL;
+	spinlock_unlock_irqrestore(&compositor->lock, flags);
 	window_end_scene_update(compositor);
+	window_surface_free_detached(old_buffer, old_bo);
 	free(win);
 	return 0;
 }
