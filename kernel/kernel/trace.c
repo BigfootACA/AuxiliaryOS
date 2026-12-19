@@ -15,7 +15,7 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
-#if CONFIG_SELFTEST
+#ifdef CONFIG_SELFTEST
 #include<kernel/tests/selftest.h>
 #endif
 
@@ -94,7 +94,7 @@ static int trace_start(ipcbus_kcall*call,void*priv){
 	return r;
 }
 
-#if CONFIG_SELFTEST
+#ifdef CONFIG_SELFTEST
 static int trace_capture_limit_selftest(void){
 	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
 	if(system_trace_enabled()){
