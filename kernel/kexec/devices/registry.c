@@ -56,7 +56,10 @@ static bool valid_participant(const device_handoff_participant*participant){
 	const device_handoff_ops*ops=participant->ops;
 	if(!ops->prepare||!ops->drain||!ops->rollback||!ops->release||!ops->stop)return false;
 	if(participant->supplier_count>DEVICE_HANDOFF_SUPPLIER_LIMIT)return false;
-	if((unsigned)participant->phase>DEVICE_HANDOFF_INTERRUPT_TRANSLATOR)return false;
+	if((unsigned)participant->phase>DEVICE_HANDOFF_CLOCK_POWER)return false;
+	/* A clock/power checker runs last only while it depends on nobody. */
+	if(participant->phase==DEVICE_HANDOFF_CLOCK_POWER&&participant->supplier_count)
+		return false;
 	return !participant->supplier_count||participant->suppliers;
 }
 
@@ -73,6 +76,9 @@ int device_handoff_register(device_handoff_participant*participant){
 			for(device_handoff_participant*p=participants;p;p=p->registry_next)if(p==supplier)found=true;
 			if(supplier==participant)error=ELOOP;
 			else if(!found)error=ENODEV;
+			/* Nobody may depend on a clock/power checker, or it would not run last. */
+			else if(supplier->phase==DEVICE_HANDOFF_CLOCK_POWER)
+				error=EINVAL;
 		}
 		for(device_handoff_participant*p=participants;p;p=p->registry_next){
 			if(p==participant||!strcmp(p->name,participant->name)){

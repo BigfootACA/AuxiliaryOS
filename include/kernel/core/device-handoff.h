@@ -27,6 +27,11 @@ typedef enum device_handoff_phase{
 	/* After every producer, whether or not it declared the IOMMU it uses. */
 	DEVICE_HANDOFF_IOMMU,
 	DEVICE_HANDOFF_INTERRUPT_TRANSLATOR,
+	/*
+	 * Clock and power providers that check the state they hand over. Nothing
+	 * may name one as a supplier, so it drains and stops after every other.
+	 */
+	DEVICE_HANDOFF_CLOCK_POWER,
 }device_handoff_phase;
 
 typedef struct device_handoff_ops{
