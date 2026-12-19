@@ -32,6 +32,7 @@ struct mount_manager_ui{
 	lv_obj_t*list;
 	lv_obj_t*status;
 	lv_obj_t*show_all;
+	lv_obj_t *unmount_button;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_error;
 	lv_obj_t*pin;

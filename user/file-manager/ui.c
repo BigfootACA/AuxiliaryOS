@@ -896,8 +896,8 @@ static void files_sync(void*unused){
 	(void)unused;
 	files_main.sync_pending=false;
 	if(!files_main.screen)return;
-	name=strrchr(manager->current_path,'/');
-	lv_label_set_text(files_main.title,name&&name[1]?name+1:manager->current_path);
+	name = strrchr(manager->current_path, '/');
+	lv_label_set_text(files_main.title, name && name[1] ? name + 1 : _("Files"));
 	files_set_enabled(files_main.back,manager->history.current>0);
 	files_set_enabled(files_main.forward,manager->history.current+1U<manager->history.count);
 	files_set_enabled(files_main.up,strcmp(manager->current_path,"/")!=0);
@@ -1055,14 +1055,18 @@ void files_build(lv_obj_t*screen,void*opaque){
 
 	files_main.strips_collapsed=false;
 
-	files_main.content=aux_m3_page(screen);
-	lv_obj_set_style_pad_top(files_main.content,aux_m3_dp(4),0);
-	lv_obj_add_event_cb(files_main.content,files_content_scrolled,LV_EVENT_SCROLL,NULL);
+	files_main.content = aux_m3_page(screen);
+	lv_obj_set_style_pad_top(files_main.content, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_bottom(files_main.content, aux_m3_dp(16), 0);
+	lv_obj_add_event_cb(files_main.content, files_content_scrolled, LV_EVENT_SCROLL, NULL);
 
-	files_main.bar=lv_obj_create(screen);
-	lv_obj_set_size(files_main.bar,LV_PCT(100),aux_m3_dp(56));
-	lv_obj_set_style_bg_color(files_main.bar,scheme->surface_container,0);
-	lv_obj_set_style_bg_opa(files_main.bar,LV_OPA_COVER,0);
+	files_main.bar = lv_obj_create(screen);
+	lv_obj_set_size(files_main.bar, LV_PCT(100), aux_m3_dp(56));
+	lv_obj_set_style_bg_color(files_main.bar, scheme->surface_container, 0);
+	lv_obj_set_style_bg_opa(files_main.bar, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(files_main.bar, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(files_main.bar, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(files_main.bar, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_pad_hor(files_main.bar,aux_m3_dp(8),0);
 	lv_obj_set_style_pad_column(files_main.bar,aux_m3_dp(4),0);
 	lv_obj_set_flex_flow(files_main.bar,LV_FLEX_FLOW_ROW);

@@ -35,6 +35,8 @@ typedef struct viewer_ctx{
 	lv_obj_t*info;
 	lv_obj_t*zoom;
 	lv_obj_t*previous;
+	lv_obj_t *zoom_out;
+	lv_obj_t *zoom_in;
 	lv_obj_t*next;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_input;
@@ -289,8 +291,10 @@ static void viewer_sync(void*unused){
 		aux_m3_button_label(viewer_main.fit),
 		viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT?VIEWER_ICON_ACTUAL:VIEWER_ICON_FIT
 	);
-	viewer_set_enabled(viewer_main.previous,viewer->path_count>1U);
-	viewer_set_enabled(viewer_main.next,viewer->path_count>1U);
+	viewer_set_enabled(viewer_main.previous, viewer->path_count > 1U);
+	viewer_set_enabled(viewer_main.next, viewer->path_count > 1U);
+	viewer_set_enabled(viewer_main.zoom_out, loaded);
+	viewer_set_enabled(viewer_main.zoom_in, loaded);
 	if(viewer->status[0]&&viewer->status_code){
 		lv_label_set_text(viewer_main.info,viewer->status);
 		lv_obj_set_style_text_color(viewer_main.info,scheme->error,0);
@@ -392,30 +396,40 @@ void viewer_build(lv_obj_t*screen,void*opaque){
 	lv_group_remove_obj(viewer_main.content);
 	viewer_build_empty();
 
-	bottom=lv_obj_create(screen);
-	lv_obj_set_size(bottom,LV_PCT(100),aux_m3_dp(56));
-	lv_obj_set_style_bg_color(bottom,scheme->surface_container,0);
-	lv_obj_set_style_bg_opa(bottom,LV_OPA_COVER,0);
-	lv_obj_set_style_pad_hor(bottom,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_column(bottom,aux_m3_dp(4),0);
-	lv_obj_set_flex_flow(bottom,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(bottom,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_remove_flag(bottom,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_remove_flag(bottom,LV_OBJ_FLAG_CLICKABLE);
-	viewer_main.info=aux_m3_text(bottom,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_label_set_long_mode(viewer_main.info,LV_LABEL_LONG_DOT);
-	lv_obj_set_flex_grow(viewer_main.info,1);
-	viewer_main.previous=viewer_button(
-		bottom,LV_SYMBOL_LEFT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS,N_("Previous image")
+	bottom = lv_obj_create(screen);
+	lv_obj_set_size(bottom, LV_PCT(100), aux_m3_dp(56));
+	lv_obj_set_style_bg_color(bottom, scheme->surface_container, 0);
+	lv_obj_set_style_bg_opa(bottom, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(bottom, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(bottom, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(bottom, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(bottom, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_column(bottom, aux_m3_dp(4), 0);
+	lv_obj_set_flex_flow(bottom, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(bottom, LV_FLEX_ALIGN_START,
+			      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_remove_flag(bottom, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(bottom, LV_OBJ_FLAG_CLICKABLE);
+	viewer_main.info = aux_m3_text(bottom, AUX_M3_TEXT_BODY_SMALL, "");
+	lv_label_set_long_mode(viewer_main.info, LV_LABEL_LONG_DOT);
+	lv_obj_set_flex_grow(viewer_main.info, 1);
+	viewer_main.previous = viewer_button(
+		bottom, LV_SYMBOL_LEFT, viewer_action_clicked,
+		(void *)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS,
+		N_("Previous image")
 	);
-	(void)viewer_button(
-		bottom,VIEWER_ICON_ZOOM_OUT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,N_("Zoom out")
+	viewer_main.zoom_out = viewer_button(
+		bottom, VIEWER_ICON_ZOOM_OUT, viewer_action_clicked,
+		(void *)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,
+		N_("Zoom out")
 	);
-	viewer_main.zoom=aux_m3_text(bottom,AUX_M3_TEXT_LABEL,"");
-	lv_obj_set_style_min_width(viewer_main.zoom,aux_m3_dp(56),0);
-	lv_obj_set_style_text_align(viewer_main.zoom,LV_TEXT_ALIGN_CENTER,0);
-	(void)viewer_button(
-		bottom,VIEWER_ICON_ZOOM_IN,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,N_("Zoom in")
+	viewer_main.zoom = aux_m3_text(bottom, AUX_M3_TEXT_LABEL, "");
+	lv_obj_set_style_min_width(viewer_main.zoom, aux_m3_dp(56), 0);
+	lv_obj_set_style_text_align(viewer_main.zoom, LV_TEXT_ALIGN_CENTER, 0);
+	viewer_main.zoom_in = viewer_button(
+		bottom, VIEWER_ICON_ZOOM_IN, viewer_action_clicked,
+		(void *)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,
+		N_("Zoom in")
 	);
 	viewer_main.next=viewer_button(
 		bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,N_("Next image")

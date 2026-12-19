@@ -24,10 +24,21 @@ static void mount_manager_set_status(mount_manager_ui*ui,const char*text){
 	if(ui->status)lv_label_set_text(ui->status,text);
 }
 
+static void mount_manager_sync_unmount(mount_manager_ui *ui)
+{
+	if (!ui || !ui->unmount_button)
+		return;
+	if (mount_manager_selected_entry(ui))
+		lv_obj_remove_state(ui->unmount_button, LV_STATE_DISABLED);
+	else
+		lv_obj_add_state(ui->unmount_button, LV_STATE_DISABLED);
+}
+
 static void mount_manager_clear_rows(mount_manager_ui*ui){
 	if(ui->list)lv_obj_clean(ui->list);
 	free(ui->items);
 	ui->items=NULL,ui->item_count=0,ui->item_capacity=0,ui->selected=MOUNT_MANAGER_SELECTED_NONE;
+	mount_manager_sync_unmount(ui);
 }
 
 static void mount_manager_select(mount_manager_ui*ui,size_t entry_index){
@@ -40,6 +51,7 @@ static void mount_manager_select(mount_manager_ui*ui,size_t entry_index){
 			aux_m3_list_item_set_selected(ui->items[visible],index==entry_index);
 		visible++;
 	}
+	mount_manager_sync_unmount(ui);
 }
 
 static void mount_manager_row_clicked(lv_event_t*event){
@@ -451,29 +463,40 @@ void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,mount_manager_refresh_clicked,LV_EVENT_CLICKED,ui);
-	footer=lv_obj_create(screen);
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
-	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	ui->show_all=aux_m3_chip(footer,NULL,_("Show all"),true);
-	lv_obj_add_event_cb(ui->show_all,mount_manager_show_all_changed,LV_EVENT_VALUE_CHANGED,ui);
+	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(12), 0);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
+	ui->show_all = aux_m3_chip(footer, NULL, _("Show all"), true);
+	lv_obj_add_event_cb(ui->show_all, mount_manager_show_all_changed,
+			    LV_EVENT_VALUE_CHANGED, ui);
 	ui->unlock=aux_m3_button(footer,AUX_M3_BUTTON_TONAL,NULL,_("Unlock Android data"));
 	lv_obj_add_event_cb(ui->unlock,ce_clicked,LV_EVENT_CLICKED,ui);
 	bool locked=ce_refresh(ui);
-	ui->status=aux_m3_text(footer,AUX_M3_TEXT_LABEL,"");
+	ui->status = aux_m3_text(footer, AUX_M3_TEXT_BODY_SMALL, "");
 	aux_m3_text_set_variant(ui->status);
-	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
-	lv_obj_set_flex_grow(ui->status,1);
-	lv_obj_set_style_text_align(ui->status,LV_TEXT_ALIGN_RIGHT,0);
-	page=aux_m3_page(screen);
-	ui->list=aux_m3_list(page);
-	lv_obj_set_width(ui->list,LV_PCT(100));
-	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Unmount"),NULL);
-	lv_obj_add_event_cb(button,mount_manager_unmount_clicked,LV_EVENT_CLICKED,ui);
+	lv_label_set_long_mode(ui->status, LV_LABEL_LONG_DOT);
+	lv_obj_set_flex_grow(ui->status, 1);
+	lv_obj_set_style_text_align(ui->status, LV_TEXT_ALIGN_RIGHT, 0);
+	page = aux_m3_page(screen);
+	ui->list = aux_m3_list(page);
+	lv_obj_set_width(ui->list, LV_PCT(100));
+	button = aux_m3_button(footer, AUX_M3_BUTTON_TONAL, _("Unmount"), NULL);
+	ui->unmount_button = button;
+	lv_obj_add_event_cb(button, mount_manager_unmount_clicked, LV_EVENT_CLICKED, ui);
+	mount_manager_sync_unmount(ui);
 	mount_manager_reload(ui);
 	if(ui->ramdisk_prefill)mount_manager_ramdisk_dialog(ui);
 	else if(ui->mount_prefill)mount_manager_mount_dialog(ui,ui->initial_source);

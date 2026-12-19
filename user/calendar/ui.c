@@ -182,18 +182,37 @@ void calendar_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_size(lv_obj_get_child(header,-1),aux_m3_dp(CALENDAR_ARROW_DP),aux_m3_dp(CALENDAR_ARROW_DP));
 	lv_group_add_obj(lv_group_get_default(), lv_obj_get_child(header, 0));
 	lv_group_add_obj(lv_group_get_default(), lv_obj_get_child(header, -1));
-	matrix=lv_calendar_get_btnmatrix(ui->calendar);
-	lv_obj_set_height(matrix,aux_m3_dp(CALENDAR_GRID_MIN_DP));
-	lv_obj_set_style_bg_opa(matrix,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(matrix,0,0);
-	lv_obj_set_style_text_color(matrix,scheme->on_surface,LV_PART_ITEMS);
-	lv_obj_set_style_radius(matrix,LV_RADIUS_CIRCLE,LV_PART_ITEMS);
-	lv_obj_add_event_cb(ui->calendar,calendar_day_chosen,LV_EVENT_VALUE_CHANGED,ui);
+	matrix = lv_calendar_get_btnmatrix(ui->calendar);
+	lv_obj_set_height(matrix, aux_m3_dp(CALENDAR_GRID_MIN_DP));
+	lv_obj_set_style_bg_opa(matrix, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(matrix, 0, 0);
+	lv_obj_set_style_pad_column(matrix, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_row(matrix, aux_m3_dp(4), 0);
+	lv_obj_set_style_text_color(matrix, scheme->on_surface, LV_PART_ITEMS);
+	lv_obj_set_style_radius(matrix, LV_RADIUS_CIRCLE, LV_PART_ITEMS);
+	lv_obj_add_event_cb(ui->calendar, calendar_day_chosen, LV_EVENT_VALUE_CHANGED, ui);
 	lv_group_add_obj(lv_group_get_default(), matrix);
-	lv_calendar_set_today_date(ui->calendar,ui->today.year,ui->today.month,ui->today.day);
-	lv_calendar_set_showed_date(ui->calendar,ui->selected.year,ui->selected.month);
-	ui->detail=aux_m3_text(page,AUX_M3_TEXT_TITLE,"");
-	lv_obj_set_style_pad_top(ui->detail,aux_m3_dp(16),0);
+	lv_calendar_set_today_date(ui->calendar, ui->today.year, ui->today.month, ui->today.day);
+	lv_calendar_set_showed_date(ui->calendar, ui->selected.year, ui->selected.month);
+	{
+		lv_obj_t *summary = aux_m3_card(page, AUX_M3_CARD_FILLED);
+		lv_obj_t *btn;
+
+		lv_obj_set_width(summary, LV_PCT(100));
+		lv_obj_set_style_max_width(summary, aux_m3_dp(CALENDAR_GRID_MAX_DP), 0);
+		lv_obj_set_height(summary, LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(summary, LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(summary, LV_FLEX_ALIGN_SPACE_BETWEEN,
+				      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_hor(summary, aux_m3_dp(16), 0);
+		lv_obj_set_style_pad_ver(summary, aux_m3_dp(14), 0);
+		lv_obj_set_style_pad_column(summary, aux_m3_dp(12), 0);
+		ui->detail = aux_m3_text(summary, AUX_M3_TEXT_TITLE_MEDIUM, "");
+		lv_obj_set_flex_grow(ui->detail, 1);
+		lv_label_set_long_mode(ui->detail, LV_LABEL_LONG_WRAP);
+		btn = aux_m3_button(summary, AUX_M3_BUTTON_TONAL, NULL, _("Today"));
+		lv_obj_add_event_cb(btn, calendar_today_clicked, LV_EVENT_CLICKED, ui);
+	}
 	calendar_ui_sync(ui);
 	if(!ui->clock_timer)
 		ui->clock_timer=lv_timer_create(calendar_ui_clock_tick,CALENDAR_CLOCK_REFRESH_MS,ui);

@@ -112,8 +112,12 @@ static void clipboard_actions(clipboard_ui*ui){
 		if(selected)lv_obj_remove_state(actions[index],LV_STATE_DISABLED);
 		else lv_obj_add_state(actions[index],LV_STATE_DISABLED);
 	}
-	if(ui->clear)
-		lv_obj_set_style_opa(ui->clear,ui->history.count?LV_OPA_COVER:LV_OPA_50,0);
+	if (ui->clear) {
+		if (ui->history.count)
+			lv_obj_remove_state(ui->clear, LV_STATE_DISABLED);
+		else
+			lv_obj_add_state(ui->clear, LV_STATE_DISABLED);
+	}
 }
 
 static void clipboard_select(clipboard_ui*ui,size_t index){
@@ -134,11 +138,15 @@ static void clipboard_rebuild(clipboard_ui*ui){
 	char summary[64];
 	size_t visible=ui->history.count;
 	clipboard_clear_rows(ui);
-	if(!visible){
-		aux_m3_list_item(ui->list,LV_SYMBOL_COPY,_("(none)"),
-			_("Add a selection or copy it from another application"));
-		clipboard_select(ui,CLIPBOARD_SELECTED_NONE);
-		clipboard_set_status(ui,_("The history is empty"),false);
+	if (!visible) {
+		lv_obj_t *empty = aux_m3_list_item(ui->list, LV_SYMBOL_COPY,
+			_("No clipboard items"),
+			_("Add a selection or copy text from another application"));
+
+		if (empty)
+			lv_obj_remove_flag(empty, LV_OBJ_FLAG_CLICKABLE);
+		clipboard_select(ui, CLIPBOARD_SELECTED_NONE);
+		clipboard_set_status(ui, _("0 items"), false);
 		return;
 	}
 	if(visible>ui->item_capacity){
@@ -352,24 +360,36 @@ void clipboard_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Reload"));
 	lv_obj_add_event_cb(button,clipboard_reload_clicked,LV_EVENT_CLICKED,ui);
-	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	ui->status = aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL, "");
 	aux_m3_text_set_variant(ui->status);
-	lv_obj_set_width(ui->status,LV_PCT(100));
-	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
-	page=aux_m3_page(screen);
-	lv_obj_set_flex_grow(page,1);
-	ui->list=aux_m3_list(page);
-	lv_obj_set_width(ui->list,LV_PCT(100));
-	footer=lv_obj_create(screen);
+	lv_obj_set_width(ui->status, LV_PCT(100));
+	lv_obj_set_style_bg_color(ui->status, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(ui->status, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(ui->status, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(ui->status, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(ui->status, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(ui->status, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(ui->status, aux_m3_dp(8), 0);
+	page = aux_m3_page(screen);
+	lv_obj_set_flex_grow(page, 1);
+	ui->list = aux_m3_list(page);
+	lv_obj_set_width(ui->list, LV_PCT(100));
+	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
-	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,
-		LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(8), 0);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
 	ui->use=aux_m3_button(footer,AUX_M3_BUTTON_TEXT,_("Use"),NULL);
 	lv_obj_add_event_cb(ui->use,clipboard_use_clicked,LV_EVENT_CLICKED,ui);
 	ui->edit=aux_m3_button(footer,AUX_M3_BUTTON_TEXT,_("Edit"),NULL);

@@ -218,8 +218,8 @@ static void sysmon_table_draw(lv_event_t*event){
 
 /* Name takes what the fixed columns leave; hide State on narrow portrait screens. */
 static void sysmon_columns(lv_obj_t*table){
-	static const int32_t wide[SYSMON_COLUMN_COUNT]={0,80,104,112,80};
-	static const int32_t compact[SYSMON_COLUMN_COUNT]={0,62,82,96,0};
+	static const int32_t wide[SYSMON_COLUMN_COUNT] = { 0, 80, 104, 112, 80 };
+	static const int32_t compact[SYSMON_COLUMN_COUNT] = { 0, 52, 74, 86, 0 };
 	int32_t fixed=0,width=lv_obj_get_content_width(table);
 	const int32_t*widths=width>0&&width<aux_m3_dp(520)?compact:wide;
 	uint32_t cols=widths==compact?SYSMON_COLUMN_COUNT-1U:SYSMON_COLUMN_COUNT;
@@ -793,10 +793,13 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_border_width(sysmon_main.table,0,LV_PART_ITEMS);
 	lv_obj_add_event_cb(sysmon_main.table,sysmon_table_scrolled,LV_EVENT_SCROLL,NULL);
 
-	sysmon_main.details=lv_obj_create(screen);
-	lv_obj_set_size(sysmon_main.details,LV_PCT(100),aux_m3_dp(56));
-	lv_obj_set_style_bg_color(sysmon_main.details,scheme->surface_container,0);
-	lv_obj_set_style_bg_opa(sysmon_main.details,LV_OPA_COVER,0);
+	sysmon_main.details = lv_obj_create(screen);
+	lv_obj_set_size(sysmon_main.details, LV_PCT(100), aux_m3_dp(56));
+	lv_obj_set_style_bg_color(sysmon_main.details, scheme->surface_container, 0);
+	lv_obj_set_style_bg_opa(sysmon_main.details, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(sysmon_main.details, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(sysmon_main.details, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(sysmon_main.details, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_pad_hor(sysmon_main.details,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_column(sysmon_main.details,aux_m3_dp(8),0);
 	lv_obj_set_flex_flow(sysmon_main.details,LV_FLEX_FLOW_ROW);

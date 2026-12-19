@@ -339,14 +339,19 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,log_viewer_reload_clicked,LV_EVENT_CLICKED,ui);
-	row=lv_obj_create(screen);
+	row = lv_obj_create(screen);
 	lv_obj_remove_style_all(row);
-	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(row,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(row,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(row,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(row, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(row, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(row, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(row, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(row, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_column(row, aux_m3_dp(8), 0);
+	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 	for(unsigned index=0;index<LOG_VIEWER_FILTER_COUNT;index++){
 		ui->chips[index]=aux_m3_chip(row,NULL,_(log_viewer_filter_names[index]),true);
 		lv_obj_add_event_cb(ui->chips[index],log_viewer_chip_clicked,LV_EVENT_CLICKED,ui);
@@ -361,6 +366,9 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_grow(ui->table,1);
 	lv_obj_set_style_bg_color(ui->table,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_opa(ui->table,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(ui->table,0,0);
+	lv_obj_set_style_radius(ui->table,0,0);
+	lv_obj_set_style_pad_bottom(ui->table,aux_m3_dp(6),0);
 	lv_obj_set_style_pad_all(ui->table,0,0);
 	{
 		aux_m3_recycler_model recycler_model;
@@ -369,9 +377,14 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	}
 	ui->pager=lv_obj_create(screen);
 	lv_obj_remove_style_all(ui->pager);
-	lv_obj_set_size(ui->pager,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(ui->pager,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_ver(ui->pager,aux_m3_dp(8),0);
+	lv_obj_set_size(ui->pager, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(ui->pager, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(ui->pager, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(ui->pager, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(ui->pager, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(ui->pager, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(ui->pager, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_ver(ui->pager, aux_m3_dp(8), 0);
 	lv_obj_set_style_pad_column(ui->pager,aux_m3_dp(6),0);
 	lv_obj_set_flex_flow(ui->pager,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(ui->pager,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);

@@ -398,12 +398,42 @@ static void page_begin(lv_obj_t*screen){
 		text=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,confmgr.status);
 		lv_obj_set_width(text,LV_PCT(100));
 	}
-	confmgr.search=aux_m3_text_field_input(aux_m3_text_field(page,
-		_("Search"),_("Path or value, then Enter")));
-	lv_textarea_set_text(confmgr.search,confmgr.model.search);
-	lv_obj_add_event_cb(confmgr.search,search_ready,LV_EVENT_READY,NULL);
-	lv_obj_add_event_cb(confmgr.search,focus_changed,LV_EVENT_FOCUSED,NULL);
-	lv_obj_add_event_cb(confmgr.search,focus_changed,LV_EVENT_DEFOCUSED,NULL);
+	{
+		const aux_m3_scheme *scheme = aux_m3_scheme_current();
+		lv_obj_t *pill = lv_obj_create(page), *icon;
+
+		lv_obj_set_size(pill, LV_PCT(100), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+				      LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
+		lv_obj_set_style_bg_color(pill, scheme->surface_container_high, 0);
+		lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_width(pill, 0, 0);
+		lv_obj_set_style_pad_hor(pill, aux_m3_dp(16), 0);
+		lv_obj_set_style_pad_ver(pill, aux_m3_dp(2), 0);
+		lv_obj_set_style_pad_column(pill, aux_m3_dp(10), 0);
+		lv_obj_remove_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+		icon = aux_m3_text(pill, AUX_M3_TEXT_BODY, "\xEF\x80\x82");
+		aux_m3_text_set_variant(icon);
+		confmgr.search = lv_textarea_create(pill);
+		lv_textarea_set_one_line(confmgr.search, true);
+		lv_textarea_set_placeholder_text(confmgr.search, _("Path or value, then Enter"));
+		lv_textarea_set_text(confmgr.search, confmgr.model.search);
+		lv_obj_set_flex_grow(confmgr.search, 1);
+		lv_obj_set_style_bg_opa(confmgr.search, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_border_width(confmgr.search, 0, 0);
+		lv_obj_set_style_border_width(confmgr.search, 0, LV_STATE_FOCUSED);
+		lv_obj_set_style_outline_width(confmgr.search, 0, LV_STATE_FOCUSED);
+		lv_obj_set_style_outline_width(confmgr.search, 0, LV_STATE_FOCUS_KEY);
+		lv_obj_set_style_pad_hor(confmgr.search, 0, 0);
+		lv_obj_set_style_pad_ver(confmgr.search, aux_m3_dp(8), 0);
+		(void)aux_lv_set_accessible_name(confmgr.search, _("Search"));
+	}
+	lv_obj_add_event_cb(confmgr.search, search_ready, LV_EVENT_READY, NULL);
+	lv_obj_add_event_cb(confmgr.search, focus_changed, LV_EVENT_FOCUSED, NULL);
+	lv_obj_add_event_cb(confmgr.search, focus_changed, LV_EVENT_DEFOCUSED, NULL);
 	draw_rows(page);
 }
 
