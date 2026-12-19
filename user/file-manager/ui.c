@@ -532,6 +532,8 @@ static void files_draw_rows(void){
 		holder=aux_m3_list(files_main.content);
 		lv_obj_set_height(holder,LV_PCT(100));
 		lv_obj_set_flex_grow(holder,1);
+		lv_obj_update_layout(files_main.content);
+		lv_obj_update_layout(holder);
 		recycler_model=files_recycler_model();
 		files_main.recycler=aux_m3_recycler_create(holder,&recycler_model);
 		if(files_main.recycler){
@@ -795,6 +797,7 @@ static void files_draw_chooser_rows(lv_obj_t*content){
 		lv_group_remove_obj(row);
 		lv_obj_add_event_cb(row,files_chooser_row_clicked,LV_EVENT_SHORT_CLICKED,
 			(void*)(uintptr_t)index);
+		(void)aux_lv_set_accessible_name(row,entry->name);
 	}
 }
 
@@ -1066,6 +1069,7 @@ void files_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_align(files_main.bar,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_remove_flag(files_main.bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(files_main.bar,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_update_layout(screen);
 	files_sync(NULL);
 	/* The first build happens before flex layout; size the viewport before
 	 * asking the recycler for its initial visible holders. */
