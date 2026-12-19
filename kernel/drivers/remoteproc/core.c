@@ -327,10 +327,7 @@ static int remoteproc_sysfs_write_recovery(void*context,const void*buffer,size_t
 	if(!strcmp(value,"enabled"))rproc->recovery_disabled=false;
 	state=remoteproc_get_state(rproc);
 	mutex_unlock(&rproc->operation_lock);
-	if(state==REMOTEPROC_CRASHED){
-		if((r=remoteproc_shutdown(rproc))!=0)return r;
-		return remoteproc_boot(rproc);
-	}
+	if(state==REMOTEPROC_CRASHED)return remoteproc_recover(rproc);
 	return 0;
 }
 
@@ -896,7 +893,8 @@ int remoteproc_recover(remoteproc*rproc){
 		return ENODEV;
 	}
 	state=remoteproc_get_state(rproc);
-	if(state!=REMOTEPROC_CRASHED)result=EINVAL;
+	if(state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_STOPPING&&
+	   !(state==REMOTEPROC_FAILED&&rproc->resources_retained))result=EINVAL;
 	else if(!(result=remoteproc_shutdown(rproc)))result=remoteproc_boot(rproc);
 	remoteproc_put(held);
 	return result;
