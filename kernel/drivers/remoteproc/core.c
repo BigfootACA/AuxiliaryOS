@@ -593,21 +593,21 @@ static int remoteproc_prepare_subdevices(remoteproc*rproc){
 
 static int remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
 	list*entry=list_last(rproc->subdevices);
-	int first_error=0;
 	for(;entry;entry=entry->prev){
 		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
 		int r;
 		if(!subdevice->started)continue;
 		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0){
-			if(!first_error)first_error=r;
 			dev_error(
 				rproc->dev,
 				"remoteproc %s subdevice stop failed: %s",
 				rproc->name,strerror(r)
 			);
-		}else subdevice->started=false;
+			return r;
+		}
+		subdevice->started=false;
 	}
-	return first_error;
+	return 0;
 }
 
 static void remoteproc_unprepare_subdevices(remoteproc*rproc){
@@ -622,12 +622,19 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 
 static int remoteproc_boot_rollback(remoteproc*rproc){
 	int error=remoteproc_stop_subdevices(rproc,true);
-	int processor_error=rproc->ops->stop(rproc);
-	if(!error)error=processor_error;
-	if(!processor_error){
+	if(error){
+		rproc->power=1;
+		rproc->started=true;
+		rproc->resources_retained=true;
+		remoteproc_set_result(rproc,REMOTEPROC_FAILED,error);
+		return error;
+	}
+	error=rproc->ops->stop(rproc);
+	if(!error){
 		rproc->started=false;
 		return 0;
 	}
+	rproc->started=true;
 	rproc->power=1;
 	rproc->resources_retained=true;
 	remoteproc_set_result(rproc,REMOTEPROC_FAILED,error);
@@ -836,7 +843,11 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		rproc->stop_crashed=state==REMOTEPROC_CRASHED;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
-	(void)remoteproc_stop_subdevices(rproc,rproc->stop_crashed);
+	if((r=remoteproc_stop_subdevices(rproc,rproc->stop_crashed))!=0){
+		rproc->power=1;
+		remoteproc_set_result(rproc,REMOTEPROC_STOPPING,r);
+		goto out;
+	}
 	if((r=rproc->ops->stop(rproc))!=0)
 		dev_error(
 			rproc->dev,

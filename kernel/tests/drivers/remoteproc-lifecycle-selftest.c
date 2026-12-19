@@ -210,12 +210,20 @@ static void stop_cases(void){
 	fixture->child_busy=true;
 	clear_trace(fixture);
 	check(remoteproc_shutdown(&fixture->rproc)==EBUSY&&sequence(fixture,"yx")&&
-		fixture->resources&&fixture->processor,
-		"a failed subdevice stop prevents hardware and resource teardown");
+		remoteproc_get_state(&fixture->rproc)==REMOTEPROC_STOPPING&&
+		fixture->resources&&fixture->processor&&
+		fixture->children[0].subdev.started,
+		"a failed child stop retains the processor and its resources");
 	fixture->child_busy=false;
 	clear_trace(fixture);
-	check(!remoteproc_shutdown(&fixture->rproc)&&sequence(fixture,"xTdcU"),
-		"subdevice stop retry skips peers that already stopped");
+	check(!remoteproc_shutdown(&fixture->rproc)&&sequence(fixture,"xTdcU")&&
+		remoteproc_get_state(&fixture->rproc)==REMOTEPROC_OFFLINE&&
+		!fixture->resources&&!fixture->processor,
+		"retry stops the child before stopping and unpreparing the processor");
+	clear_trace(fixture);
+	check(!remoteproc_shutdown(&fixture->rproc)&&sequence(fixture,"")&&
+		remoteproc_get_state(&fixture->rproc)==REMOTEPROC_OFFLINE,
+		"an offline processor ignores a redundant shutdown");
 	clear_trace(fixture);
 	check(!remoteproc_boot(&fixture->rproc),"restart for explicit crash recovery");
 	check(remoteproc_recover(&fixture->rproc)==EINVAL,
@@ -238,12 +246,30 @@ static void rollback_busy_cases(void){
 		fixture->fail='B';
 		fixture->stop_busy=!index,fixture->child_busy=index!=0;
 		if(check(!remoteproc_register(&fixture->rproc),"register a failed rollback fixture")){
-			check(remoteproc_boot(&fixture->rproc)==EIO&&fixture->resources&&
-				fixture->processor&&remoteproc_get_state(&fixture->rproc)==REMOTEPROC_STOPPING,
-				"failed startup rollback retains a processor whose stop failed");
-			fixture->fail=0,fixture->stop_busy=false,fixture->child_busy=false;
-			check(!remoteproc_shutdown(&fixture->rproc)&&!fixture->resources,
-				"a later shutdown completes the failed startup rollback");
+			int expected=EBUSY;
+			int result=remoteproc_boot(&fixture->rproc);
+			if(!index){
+				check(result==expected&&fixture->resources&&fixture->processor&&
+					fixture->rproc.resources_retained&&
+					remoteproc_get_state(&fixture->rproc)==REMOTEPROC_FAILED,
+					"a failed processor stop retains rollback resources");
+				fixture->fail=0,fixture->stop_busy=false,fixture->child_busy=false;
+				check(!remoteproc_shutdown(&fixture->rproc)&&!fixture->resources,
+					"a later shutdown completes the failed startup rollback");
+			}else{
+				check(result==expected&&fixture->resources&&fixture->processor&&
+					fixture->rproc.resources_retained&&
+					remoteproc_get_state(&fixture->rproc)==REMOTEPROC_FAILED&&
+					fixture->children[0].subdev.started&&
+					fixture->children[0].subdev.prepared&&fixture->rproc.started&&
+					fixture->trace[fixture->length-1]!='T',
+					"a child rollback stop failure retains every live resource");
+				fixture->fail=0,fixture->stop_busy=false,fixture->child_busy=false;
+				clear_trace(fixture);
+				check(!remoteproc_shutdown(&fixture->rproc)&&sequence(fixture,"xTdcU")&&
+					!fixture->processor&&!fixture->resources,
+					"a retry completes child rollback before stopping the processor");
+			}
 		}
 		fixture_destroy(fixture);
 	}

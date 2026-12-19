@@ -370,6 +370,7 @@ static int rollback_subdev_stop(remoteproc_subdev*subdevice,bool crashed){
 
 static void rollback_subdev_unprepare(remoteproc_subdev*subdevice){
 	rollback_subdev*fixture=rollback_from_subdev(subdevice);
+	fixture->started=false;
 	fixture->unprepared=true;
 }
 
@@ -970,11 +971,19 @@ static int remoteproc_reference_selftest(void){
 			remoteproc_sysfs_text(&rproc,"state","crashed\n"),
 			"stop drops one crashed processor power reference");
 		test_subdev_stop_error=EIO;
+		check(sysfs_write_text(path,"stop\n")==EIO&&
+			remoteproc_get_state(&rproc)==REMOTEPROC_STOPPING&&
+			remoteproc_sysfs_text(&rproc,"state","running\n")&&
+			rproc.power==1U&&rproc.started&&test_stop_count==0&&
+			test_subdev_stop_count==1&&test_subdev.started&&
+			test_subdev_last_crashed,
+			"failed subdevice stop retains the running processor state");
+		test_subdev_stop_error=0;
 		check(!sysfs_write_text(path,"stop\n")&&
 			remoteproc_sysfs_text(&rproc,"state","offline\n")&&
-			test_stop_count==1&&test_subdev_stop_count==1&&
+			test_stop_count==1&&test_subdev_stop_count==2&&
 			!test_subdev.started&&test_subdev_last_crashed,
-			"stop continues after a failed subdevice callback");
+			"retry stops the subdevice before stopping the processor");
 		check(sysfs_write_text(path,"stop\n")==EINVAL,
 			"stopping an offline processor is rejected");
 	}
