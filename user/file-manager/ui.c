@@ -791,8 +791,9 @@ static void files_draw_chooser_rows(lv_obj_t*content){
 		const gui_file_manager_entry*entry=&chooser->model.entries[index];
 		if(entry->type!=GUI_FILE_MANAGER_ENTRY_DIRECTORY)continue;
 		row=aux_m3_list_item(list,LV_SYMBOL_DIRECTORY,entry->name,NULL);
+		lv_obj_add_flag(row,LV_OBJ_FLAG_CLICKABLE);
 		lv_group_remove_obj(row);
-		lv_obj_add_event_cb(row,files_chooser_row_clicked,LV_EVENT_CLICKED,
+		lv_obj_add_event_cb(row,files_chooser_row_clicked,LV_EVENT_SHORT_CLICKED,
 			(void*)(uintptr_t)index);
 	}
 }
