@@ -553,7 +553,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
-VALID_GROUPS="$VALID_GROUPS battstats trace"
+VALID_GROUPS="$VALID_GROUPS battstats trace pdeath"
 
 validate_group_registry(){
 	local name base
@@ -3731,6 +3731,18 @@ for cpus in 1 4;do
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'media buffer self test: [1-9][0-9]* passed, 0 failed' "shared media buffer lifetime and DMA retirement pass"
 done
+
+run_case "battstats-help" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=ktools"
+expect_in "battstats-help" "$LOGDIR/battstats-help.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"battstats accepts help after an ignored operand"
+
+run_case "pdeath" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=procctl"
+expect_in "pdeath" "$LOGDIR/pdeath.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"parent death notification survives a zombie child and reparenting"
 if group_selected ufs-write;then
 	run_case "ufs-write-smp1" 2 yes \
 		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=write poweroff_after_test ktest_only=ufs-write-image" ufs-write
