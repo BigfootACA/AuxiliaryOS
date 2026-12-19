@@ -52,33 +52,41 @@ out:
 	return r;
 }
 
-static int evacuate_segment(f2fs_tx*tx,uint32_t seg,const f2fs_sit_entry*entry){
-	uint32_t base=tx->v->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
-	for(unsigned offset=0;offset<F2FS_BLOCKS_PER_SEG;offset++){
-		f2fs_block_owner owner;
-		if(!f2fs_test_bit(offset,entry->valid))continue;
-		int error=f2fs_tx_owner(tx,base+offset,&owner);
+static int evacuate_section(optical_super*super,f2fs_tx*tx,uint32_t first){
+	f2fs_volume*volume=f2fs_volume_of(super);
+	uint32_t end=first+volume->segs_per_sec;
+	for(uint32_t seg=first;seg<end;seg++){
+		f2fs_sit_entry entry;
+		int error=f2fs_sit_lookup(super,seg,&entry);
 		if(error)return error;
-		error=f2fs_tx_relocate_raw(tx,base+offset,&owner);
-		if(error)return error;
+		if(!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))continue;
+		uint32_t base=volume->main_blkaddr+seg*F2FS_BLOCKS_PER_SEG;
+		for(unsigned offset=0;offset<F2FS_BLOCKS_PER_SEG;offset++){
+			f2fs_block_owner owner;
+			if(!f2fs_test_bit(offset,entry.valid))continue;
+			uint32_t block=base+offset;
+			error=f2fs_tx_owner(tx,block,&owner);
+			/* Moving data can already have moved a node in this section. */
+			if(error==ENOENT)continue;
+			if(error)return error;
+			if((unsigned)owner.log>=F2FS_LOG_COUNT)return EUCLEAN;
+			/* Preserve ciphertext without requiring the file key. */
+			error=f2fs_tx_relocate_raw(tx,block,&owner);
+			if(error)return error;
+		}
 	}
 	return 0;
 }
 
 static int evacuate_tail(optical_super*super,const f2fs_resize_layout*plan){
 	f2fs_volume*volume=f2fs_volume_of(super);
-	bool rotate=true;
-	for(uint32_t seg=plan->main_segments;seg<volume->segment_count_main;seg++){
-		f2fs_sit_entry entry;
-		int error=f2fs_sit_lookup(super,seg,&entry);
-		if(error)return error;
-		if(!rotate&&!(entry.vblocks&F2FS_SIT_VBLOCKS_MASK))continue;
+	for(uint32_t first=plan->main_segments;first<volume->segment_count_main;
+		first+=volume->segs_per_sec){
 		f2fs_tx*tx;
-		error=f2fs_tx_begin(super,plan->main_end,&tx);
+		int error=f2fs_tx_begin(super,plan->main_end,&tx);
 		if(error)return error;
 		error=f2fs_tx_rotate_logs(tx);
-		if(!error)error=evacuate_segment(tx,seg,&entry);
-		rotate=false;
+		if(!error)error=evacuate_section(super,tx,first);
 		if(error)f2fs_tx_abort(tx);
 		else error=f2fs_tx_commit(tx);
 		if(error)return error;

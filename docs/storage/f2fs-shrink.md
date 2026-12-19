@@ -31,12 +31,12 @@ still refers to the original blocks and selected SIT and NAT copies. The
 transaction only writes SSA for logs that the preceding checkpoint reads
 from its own summaries or for previously free segments.
 
-Encrypted file data is copied as the block bytes returned by the decrypted
-filesystem view. The inode number and logical page stay unchanged, so the
-FBE v2 file IV remains unchanged. R2 never asks for a CE file key. Metadata
-encryption belongs to the block-device view and therefore re-encrypts each
-read and write at its DUN. Casefold directory data and encrypted names are
-ordinary node or data blocks and follow the same path.
+Encrypted file data is copied through the raw block view as ciphertext. The
+inode number and logical page stay unchanged, so the FBE v2 file IV remains
+unchanged and R2 never asks for a CE file key. Metadata and casefold directory
+blocks use the ordinary view; raw relocation preserves the bytes at the new
+DUN without decrypting or re-encrypting them. Encrypted names are ordinary
+encrypted node data and follow the raw path as well.
 
 FBE data relocation uses an explicit raw block view. The block contract marks
 these reads and writes `BIO_CRYPT_RAW_VIEW`; a default-key target forwards

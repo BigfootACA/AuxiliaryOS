@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "shrink-guard.h"
 
+#define F2FS_SHRINK_BITMAP_MAX_BYTES (64U*1024U*1024U)
+
 typedef struct shrink_guard{
 	shrink_log log;
 	blk_write_fence fence[2];
@@ -9,6 +11,15 @@ typedef struct shrink_guard{
 	uint32_t kept_segments;
 	bool tail_only;
 }shrink_guard;
+
+static int shrink_bitmap_bytes(uint64_t blocks,size_t*out){
+	uint64_t bytes;
+	if(!out||blocks>UINT64_MAX-7U)return EOVERFLOW;
+	bytes=(blocks+7U)/8U;
+	if(bytes>SIZE_MAX||bytes>F2FS_SHRINK_BITMAP_MAX_BYTES)return E2BIG;
+	*out=(size_t)bytes;
+	return 0;
+}
 
 static void permit(uint8_t*map,uint32_t block){
 	map[block/8]|=0x80U>>(block%8);
@@ -187,8 +198,11 @@ static int shrink_guarded(
 	}
 	g.log.segments=malloc(SHRINK_MAX_SEGMENTS*sizeof(*g.log.segments));
 	if(run){
-		g.old_live=zalloc((id->new_blocks+7)/8);
-		for(unsigned i=0;i<2;i++)g.allowed[i]=zalloc((id->old_blocks+7)/8);
+		size_t old_bytes,new_bytes;
+		if((r=shrink_bitmap_bytes(id->old_blocks,&old_bytes))||
+			(r=shrink_bitmap_bytes(id->new_blocks,&new_bytes)))goto out;
+		g.old_live=zalloc(new_bytes);
+		for(unsigned i=0;i<2;i++)g.allowed[i]=zalloc(old_bytes);
 	}
 	if(!g.log.segments||(run&&(!g.old_live||!g.allowed[0]||!g.allowed[1]))){r=ENOMEM;goto out;}
 	f2fs_resize_layout plan={.reserve_root=reserve_root};
