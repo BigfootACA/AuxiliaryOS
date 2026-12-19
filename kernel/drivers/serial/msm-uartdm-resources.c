@@ -9,12 +9,16 @@ void uartdm_port_init(uartdm_port*port){
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
+	mutex_init(&port->tx_write_lock,"msm-uartdm-write");
 	mutex_init(&port->configuration_lock,"msm-uartdm-configuration");
+	mutex_init(&port->dma_tx_lock,"msm-uartdm-dma-tx");
 	port->rx_event=(wait_queue)wait_queue_initiator("msm-uartdm-rx");
 	port->desc=&uartdm_v1_4;
 	port->rx_fifo_depth=UARTDM_FIFO_BYTES;
 	port->irq=IRQ_SPURIOUS;
 	port->irq_type=IRQ_TYPE_NONE;
+	port->dma_timeout_ms=UARTDM_DMA_TIMEOUT_MS;
+	uartdm_dma_port_init(port);
 }
 
 static int uartdm_clock_error(int error){

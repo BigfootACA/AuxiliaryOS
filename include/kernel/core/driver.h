@@ -10,6 +10,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/sysfs.h>
 

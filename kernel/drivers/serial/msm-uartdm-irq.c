@@ -157,8 +157,12 @@ bool uartdm_irq(unsigned irq,void*arg){
 			port->break_detected=true;
 			uartdm_write(port,UARTDM_CR,UARTDM_CR_CMD_RESET_RXBREAK_START);
 		}
-		if(misr&(UARTDM_IMR_RXLEV|UARTDM_IMR_RXSTALE))
+	if(misr&(UARTDM_IMR_RXLEV|UARTDM_IMR_RXSTALE)){
+		if(port->rx_dma_active&&(misr&UARTDM_IMR_RXSTALE))
+			uartdm_dma_rx_stale(port);
+		else if(!port->rx_dma_active)
 			uartdm_rx_service(port,misr);
+	}
 		if(misr&UARTDM_IMR_TXLEV)uartdm_tx_service(port);
 		if(misr&UARTDM_IMR_DELTA_CTS){
 			port->cts_changes++;

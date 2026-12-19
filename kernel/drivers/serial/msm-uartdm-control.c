@@ -216,7 +216,9 @@ int uartdm_set_configuration(
 	baud=requested->baud_rate?requested->baud_rate:port->baud_rate;
 	if(baud<300||baud>4000000)return ERANGE;
 	if((r=mutex_lock(&port->configuration_lock)))return r;
+	uartdm_dma_rx_stop(port,false);
 	if((r=uartdm_set_baud(port,baud))==0)r=uartdm_apply_line(port,mr2);
+	if(!r)r=uartdm_dma_rx_start(port)?0:r;
 	mutex_unlock(&port->configuration_lock);
 	if(r)return r;
 	return uartdm_get_configuration(dev,actual);

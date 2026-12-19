@@ -41,6 +41,19 @@ static const uartdm_desc uartdm_legacy={.name="Qualcomm MSM UART",.version=UARTD
 
 static void uartdm_try_irq(uartdm_port*port);
 static int uartdm_rx_wait(device*dev,bool nonblock);
+static int uartdm_putc_poll(uartdm_port*port,bool nonblock,uint8_t value);
+
+static int uartdm_pio_char(uartdm_port*port,bool nonblock,uint8_t value){
+	if(port->console_owned||port->early_configured||!port->irq_running)
+		return uartdm_putc_poll(port,nonblock,value);
+	for(unsigned i=0;i<UARTDM_WAIT_LOOPS&&!serial_ring_has_space(&port->tx);i++){
+		if(nonblock)return EAGAIN;
+		cpu_relax();
+	}
+	if(!serial_ring_put(&port->tx,value))return EAGAIN;
+	uartdm_tx_kick(port);
+	return 0;
+}
 
 static bool uartdm_chosen_console(device*dev){
 	const char*value;
@@ -98,7 +111,7 @@ static int uartdm_putc_poll(uartdm_port*port,bool nonblock,uint8_t value){
 	return 0;
 }
 
-int uartdm_putc(device*dev,bool nonblock,uint8_t value){
+static int uartdm_putc_inner(device*dev,bool nonblock,uint8_t value){
 	uartdm_port*port;
 	int r;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
@@ -124,6 +137,91 @@ int uartdm_putc(device*dev,bool nonblock,uint8_t value){
 	uartdm_tx_kick(port);
 	errno=0;
 	return 1;
+}
+
+int uartdm_putc(device*dev,bool nonblock,uint8_t value){
+	uartdm_port*port;
+	bool task_writer;
+	int result;
+	if(unlikely(!dev||!dev->driver||dev->driver->type!=DRIVER_SERIAL||
+		!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
+	task_writer=((serial_driver*)dev->driver)->task_write!=NULL;
+	if(task_writer&&mutex_trylock(&port->tx_write_lock))ERET(EAGAIN);
+	result=uartdm_putc_inner(dev,nonblock,value);
+	if(task_writer)mutex_unlock(&port->tx_write_lock);
+	return result;
+}
+
+static ssize_t uartdm_write_data_inner(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+){
+	uartdm_port*port;
+	size_t done=0;
+	int r;
+	if(unlikely(!dev||!(port=dev->data)||!port->io.ptr||!str))ERET(EINVAL);
+	uartdm_try_irq(port);
+	while(done<len){
+		size_t run=0;
+		bool onlcr=has_bit(flags,SERIAL_WRITE_ONLCR);
+		while(done+run<len){
+			uint8_t value=str[done+run];
+			if(onlcr&&value=='\n'&&(done+run==0||str[done+run-1]!='\r'))break;
+			run++;
+		}
+		if(run){
+			size_t offset=0;
+			while(offset<run){
+				size_t chunk=run-offset;
+				size_t moved=0;
+				if(chunk>=UARTDM_TX_DMA_MIN&&port->dma_enabled){
+					r=uartdm_tx_drain(dev);
+					if(r)return done?(ssize_t)done:-r;
+					r=uartdm_dma_tx(port,str+done+offset,chunk,&moved);
+					if(r==0&&moved){
+						offset+=moved;
+						continue;
+					}
+					if(moved)offset+=moved;
+					if(port->tx_dma_submitted){
+						if(!r)r=EIO;
+						done+=offset;
+						return done?(ssize_t)done:-r;
+					}
+				}
+				if((r=uartdm_pio_char(port,nonblock,str[done+offset]))!=0){
+					if(done+offset)done+=offset;
+					return done? (ssize_t)done : -r;
+				}
+				port->tx_pio_bytes++;
+				offset++;
+			}
+			done+=run;
+			continue;
+		}
+		if((r=uartdm_pio_char(port,nonblock,'\r'))!=0)return done?(ssize_t)done:-r;
+		port->tx_pio_bytes++;
+		if((r=uartdm_pio_char(port,nonblock,str[done]))!=0)
+			return done?(ssize_t)done:-r;
+		port->tx_pio_bytes++;
+		done++;
+	}
+	errno=0;
+	return (ssize_t)done;
+}
+
+ssize_t uartdm_write_data(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+){
+	uartdm_port*port;
+	ssize_t result;
+	int r;
+	if(unlikely(!dev||!(port=dev->data)||!port->io.ptr||!str))ERET(EINVAL);
+	r=nonblock?mutex_trylock(&port->tx_write_lock):
+		mutex_lock(&port->tx_write_lock);
+	if(r)ERET(nonblock?EAGAIN:r);
+	result=uartdm_write_data_inner(dev,nonblock,str,len,flags);
+	mutex_unlock(&port->tx_write_lock);
+	return result;
 }
 
 int uartdm_getc(device*dev,bool nonblock,uint8_t*value){
@@ -272,6 +370,12 @@ int uartdm_startup(uartdm_port*port){
 		port->imr=0;
 		uartdm_write(port,UARTDM_IMR,0);
 	}
+	if((r=uartdm_dma_init(port))==EPROBE_DEFER){
+		uartdm_irq_stop(port);
+		uartdm_release_resources(port);
+		return r;
+	}
+	(void)uartdm_dma_rx_start(port);
 	port->started=true;
 	return 0;
 }
@@ -294,6 +398,7 @@ void uartdm_shutdown(uartdm_port*port){
 	if(!port)return;
 	uartdm_irq_stop(port);
 	if(port->dev&&!serial_ring_empty(&port->tx))(void)uartdm_tx_drain(port->dev);
+	uartdm_dma_release(port);
 	__atomic_store_n(&port->started,false,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&port->rx_event);
 }
@@ -326,9 +431,13 @@ static int uartdm_probe(device*dev){
 
 static int uartdm_remove(device*dev){
 	uartdm_port*port;
+	int r;
 	if(!dev||!(port=dev->data))return EINVAL;
+	if((r=mutex_lock(&port->tx_write_lock)))return r;
 	uartdm_shutdown(port);
-	return uartdm_release_resources(port);
+	r=uartdm_release_resources(port);
+	mutex_unlock(&port->tx_write_lock);
+	return r;
 }
 
 static of_match msm_uartdm_of_match[]={
@@ -365,6 +474,7 @@ static serial_driver msm_uartdm={
 		.count = 1,
 	},
 	.putc = uartdm_putc,
+	.task_write = uartdm_write_data,
 	.getc = uartdm_getc,
 	.tx_wait = uartdm_tx_wait,
 	.tx_drain = uartdm_tx_drain,

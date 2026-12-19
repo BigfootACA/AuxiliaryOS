@@ -9,6 +9,10 @@
 
 static serial_driver uartdm_test_driver={
 	.driver={.id="msm-uartdm-test",.type=DRIVER_SERIAL},
+	.write=uartdm_write_data,
+#ifdef SERIAL_TASK_WRITE_CONTEXT
+	.task_write=uartdm_write_data,
+#endif
 };
 
 static device*uartdm_test_device(device*dev,uartdm_port*port){
@@ -18,6 +22,7 @@ static device*uartdm_test_device(device*dev,uartdm_port*port){
 	dev->status=DEVICE_STARTED;
 	dev->data=port;
 	port->dev=dev;
+	port->resources_on=true;
 	return dev;
 }
 
@@ -463,6 +468,369 @@ out:
 	#undef rcheck
 }
 
+typedef struct uartdm_dma_sim{
+	device_mem mem;
+	dma_async_tx_descriptor rx_desc,tx_desc;
+	dma_chan*rx_chan,*tx_chan;
+	uint8_t tx[256];
+	uint8_t emitted[256];
+	size_t tx_len,emitted_len,residue,partial_tx;
+	unsigned allocs,frees,maps,unmaps,preps,submits,issues,terminations;
+	unsigned configs,desc_frees,status;
+	dma_status timeout_status;
+	bool fail_alloc,fail_config,fail_prep,fail_map,defer_tx;
+}uartdm_dma_sim;
+
+static void*uartdm_fake_alloc(
+	uartdm_port*port,size_t size,dma_addr_t*addr
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	void*cpu;
+	sim->allocs++;
+	if(sim->fail_alloc)return NULL;
+	if(!(cpu=zalloc(size)))return NULL;
+	*addr=0x100000U+sim->allocs*0x1000U;
+	return cpu;
+}
+
+static void uartdm_fake_free(
+	uartdm_port*port,size_t size,void*cpu,dma_addr_t addr
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)size;
+	(void)addr;
+	sim->frees++;
+	free(cpu);
+}
+
+static dma_addr_t uartdm_fake_map(
+	uartdm_port*port,void*cpu,size_t len,dma_direction dir
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)len;
+	(void)dir;
+	sim->maps++;
+	if(sim->fail_map)return UINT64_MAX;
+	return (dma_addr_t)(uintptr_t)cpu;
+}
+
+static void uartdm_fake_unmap(
+	uartdm_port*port,dma_addr_t addr,size_t len,dma_direction dir
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)addr;
+	(void)len;
+	(void)dir;
+	sim->unmaps++;
+}
+
+static dma_async_tx_descriptor*uartdm_fake_prep(
+	uartdm_port*port,dma_chan*chan,const dma_sg*sg,unsigned count,
+	dma_transfer_direction direction,unsigned flags
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)chan;
+	(void)flags;
+	sim->preps++;
+	if(sim->fail_prep)return NULL;
+	if(direction==DMA_DEV_TO_MEM)return &sim->rx_desc;
+	for(unsigned i=0;i<count;i++){
+		const uint8_t*buf=(const uint8_t*)(uintptr_t)sg[i].addr;
+		for(size_t j=0;j<sg[i].len;j++)
+			if(sim->tx_len<sizeof(sim->tx))
+				sim->tx[sim->tx_len++]=buf[j];
+	}
+	return &sim->tx_desc;
+}
+
+static dma_cookie_t uartdm_fake_submit(
+	uartdm_port*port,dma_async_tx_descriptor*desc
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)desc;
+	return ++sim->submits;
+}
+
+static void uartdm_fake_issue(uartdm_port*port,dma_chan*chan){
+	uartdm_dma_sim*sim=port->dma_data;
+	sim->issues++;
+	if(chan!=port->tx_channel)return;
+	if(sim->defer_tx){
+		size_t count=MIN(sim->partial_tx,sim->tx_len);
+		memcpy(sim->emitted,sim->tx,count);
+		sim->emitted_len=count;
+		return;
+	}
+	if(sim->tx_desc.callback)
+		sim->tx_desc.callback(sim->tx_desc.callback_param);
+}
+
+static int uartdm_fake_terminate(uartdm_port*port,dma_chan*chan){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)chan;
+	sim->terminations++;
+	return 0;
+}
+
+static int uartdm_fake_config(
+	uartdm_port*port,dma_chan*chan,const dma_slave_config*configuration
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)chan;
+	(void)configuration;
+	sim->configs++;
+	return sim->fail_config?EIO:0;
+}
+
+static int uartdm_fake_free_desc(
+	uartdm_port*port,dma_async_tx_descriptor*desc
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)desc;
+	sim->desc_frees++;
+	return 0;
+}
+
+static int uartdm_fake_status(
+	uartdm_port*port,dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state
+){
+	uartdm_dma_sim*sim=port->dma_data;
+	(void)chan;
+	(void)cookie;
+	sim->status++;
+	state->residue=sim->residue;
+	if(sim->defer_tx&&sim->terminations)return sim->timeout_status;
+	return DMA_TX_COMPLETE;
+}
+
+static const uartdm_dma_ops uartdm_fake_ops={
+	.alloc=uartdm_fake_alloc,
+	.free=uartdm_fake_free,
+	.map=uartdm_fake_map,
+	.unmap=uartdm_fake_unmap,
+	.prep=uartdm_fake_prep,
+	.submit=uartdm_fake_submit,
+	.issue=uartdm_fake_issue,
+	.terminate=uartdm_fake_terminate,
+	.config=uartdm_fake_config,
+	.free_desc=uartdm_fake_free_desc,
+	.status=uartdm_fake_status,
+};
+
+static void uartdm_fake_init(
+	uartdm_port*port,device*dev,uartdm_dma_sim*sim
+){
+	static dma_chan tx_chan,rx_chan;
+	memzero(sim,sizeof(*sim));
+	memzero(dev,sizeof(*dev));
+	strlcpy(dev->id,"msm-uartdm-dma-test",sizeof(dev->id));
+	dev->driver=&uartdm_test_driver.driver;
+	dev->status=DEVICE_STARTED;
+	dev->data=port;
+	dev->res=&sim->mem;
+	spinlock_init(&dev->lock);
+	spinlock_init(&dev->tx_lock);
+	sim->mem=(device_mem){.base=0x1000,.real=0x1000,.length=0x1000};
+	sim->tx_chan=&tx_chan;
+	sim->rx_chan=&rx_chan;
+	port->dev=dev;
+	port->resources_on=true;
+	port->length=0x1000;
+	port->dma_ops=&uartdm_fake_ops;
+	port->dma_data=sim;
+	port->tx_channel=sim->tx_chan;
+	port->rx_channel=sim->rx_chan;
+	port->irq_claimed=true;
+	port->irq_running=true;
+	port->dma_timeout_ms=5;
+	sim->timeout_status=DMA_TX_UNKNOWN;
+}
+
+static bool uartdm_dma_wait_for(uartdm_port*port,uint64_t bytes){
+	uintn_t flags;
+	uint64_t stored;
+	bool active;
+	for(unsigned i=0;i<2000;i++){
+		flags=spinlock_lock_irqsave(&port->rx_lock);
+		stored=port->rx_dma_bytes;
+		active=port->rx_dma_active;
+		spinlock_unlock_irqrestore(&port->rx_lock,flags);
+		if(stored>=bytes&&active)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static void uartdm_dma_fill(uartdm_port*port,uint8_t first,size_t count){
+	for(size_t i=0;i<count;i++)port->rx_dma_cpu[i]=(uint8_t)(first+i);
+}
+
+static int uartdm_dma_selftest(unsigned*passed,unsigned*failed){
+	uartdm_port *port,*bad,*console;
+	static uartdm_dma_sim sim,bad_sim,console_sim;
+	device dev,bad_dev,console_dev;
+	uint8_t*mmio,*bad_mmio,*console_mmio;
+	uint8_t data[80],text[200];
+	size_t completed=0;
+	bool good;
+	int r;
+	#define dcheck(expr,message) do{ \
+		if(expr)(*passed)++; \
+		else{(*failed)++;log_error("UARTDM DMA self test: %s",message);} \
+	}while(0)
+	port=uartdm_test_port(&mmio);
+	if(!port||!mmio)return ENOMEM;
+	uartdm_fake_init(port,&dev,&sim);
+	dcheck(uartdm_dma_setup(port)==0&&port->dma_enabled&&sim.allocs==1&&
+		sim.configs==2&&port->rx_dma_cpu,
+		"allocate an RX buffer and configure both DMA channels");
+	dcheck(uartdm_dma_rx_start(port)&&port->rx_dma_active&&sim.submits==1&&
+		(uartdm_read(port,UARTDM_DMEN)&UARTDM_DMEN_RX_BAM_ENABLE),
+		"start a continuous RX transfer and enable the RX BAM path");
+	uartdm_dma_fill(port,1,128);
+	uartdm_write(port,UARTDM_RX_TOTAL_SNAP,128);
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_RX_READY);
+	uartdm_dma_rx_stale(port);
+	dcheck(uartdm_dma_wait_for(port,128),
+		"a full RX descriptor completes and restarts");
+	uartdm_dma_fill(port,129,128);
+	uartdm_write(port,UARTDM_RX_TOTAL_SNAP,128);
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_RX_READY);
+	uartdm_dma_rx_stale(port);
+	dcheck(uartdm_dma_wait_for(port,256)&&port->rx_dma_bytes==256,
+		"a second descriptor extends the byte count without duplication");
+	good=true;
+	for(unsigned i=0;i<256;i++)
+		if(uartdm_test_pop(port)!=
+			(uint8_t)((i<128?1U:129U)+(i<128?i:i-128)))
+			good=false;
+	dcheck(good&&serial_ring_empty(&port->rx),
+		"RX data crosses the ring wrap boundary in order");
+	uartdm_dma_fill(port,0xa0,128);
+	uartdm_write(port,UARTDM_RX_TOTAL_SNAP,5);
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_RX_READY);
+	uartdm_dma_rx_stale(port);
+	dcheck(uartdm_dma_wait_for(port,261),
+		"a stale short transfer completes and restarts RX");
+	good=uartdm_test_pop(port)==0xa0;
+	for(unsigned i=1;i<5;i++)if(uartdm_test_pop(port)!=0xa0+i)good=false;
+	dcheck(good&&serial_ring_empty(&port->rx)&&port->rx_dma_bytes==261,
+		"a stale partial transfer delivers exactly its snapshot bytes");
+	uartdm_dma_fill(port,0x77,128);
+	uartdm_write(port,UARTDM_MISR,UARTDM_IMR_RXLEV);
+	dcheck(uartdm_irq(0,port)&&port->rx_dma_bytes==261&&
+		serial_ring_empty(&port->rx),"a DMA RX level IRQ never drains the FIFO");
+	memzero(&port->rx,sizeof(port->rx));
+	uartdm_dma_fill(port,0x30,20);
+	uartdm_write(port,UARTDM_RX_TOTAL_SNAP,20);
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_RX_READY);
+	uartdm_dma_rx_stop(port,false);
+	good=uartdm_test_pop(port)==0x30;
+	for(unsigned i=1;i<20;i++)if(uartdm_test_pop(port)!=0x30+i)good=false;
+	dcheck(good&&serial_ring_empty(&port->rx)&&!port->rx_dma_active,
+		"a configuration stop reconciles pending RX bytes");
+	dcheck(uartdm_dma_rx_start(port),"RX restarts after a configuration change");
+	uartdm_write(port,UARTDM_RX_TOTAL_SNAP,0);
+	uartdm_write(port,UARTDM_SR,0);
+	if(sim.rx_desc.callback)
+		sim.rx_desc.callback(sim.rx_desc.callback_param);
+	uartdm_dma_rx_stop(port,false);
+	dcheck(!port->rx_dma_active,
+		"an RX completion racing a configuration stop leaves RX idle");
+	dcheck(port->rx_dma_bytes==281,
+		"an RX completion racing a configuration stop delivers no duplicate");
+	dcheck(uartdm_dma_rx_start(port),"RX restarts after the race");
+	sim.tx_len=0;
+	sim.residue=6;
+	for(unsigned i=0;i<70;i++)data[i]=(uint8_t)i;
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_TX_EMPTY|UARTDM_SR_TX_READY);
+	r=(int)serial_call_write_flags(&dev,false,data,70,0);
+	dcheck(r==70&&sim.tx_len==70&&port->tx_dma_bytes==64&&
+		port->tx_pio_bytes==6,
+		"serial task-context writes use BAM and send residue through PIO");
+	good=true;
+		good=serial_ring_empty(&port->tx)&&
+			uartdm_read(port,UARTDM_NCF_TX)==1U&&
+			uartdm_read(port,UARTDM_TF)==69U&&
+			port->tx_dma_bytes==64&&port->tx_pio_bytes==6;
+		dcheck(good,
+		"the PIO tail carries the bytes after the DMA residue");
+	sim.defer_tx=true;
+	sim.partial_tx=16;
+	sim.timeout_status=DMA_TX_IN_PROGRESS;
+	sim.residue=48;
+	sim.emitted_len=0;
+	memzero(&port->tx,sizeof(port->tx));
+	port->tx_pio_bytes=0;
+	uartdm_write(port,UARTDM_SR,UARTDM_SR_TX_EMPTY);
+	r=(int)uartdm_write_data(&dev,false,data,64,0);
+	good=r==16&&sim.emitted_len==16&&serial_ring_empty(&port->tx)&&
+		!port->tx_pio_bytes;
+	for(size_t i=0;i<sim.emitted_len;i++)if(sim.emitted[i]!=data[i])good=false;
+	dcheck(good,
+		"a partial DMA timeout reports progress without replaying emitted bytes");
+	while(!serial_ring_empty(&port->tx)){
+		uint16_t value;
+		if(!serial_ring_get(&port->tx,&value))break;
+		if(sim.emitted_len<sizeof(sim.emitted))
+			sim.emitted[sim.emitted_len++]=(uint8_t)value;
+	}
+	good=sim.emitted_len==16;
+	for(size_t i=0;i<sim.emitted_len;i++)
+		for(size_t j=0;j<i;j++)if(sim.emitted[i]==sim.emitted[j])good=false;
+	dcheck(good,"the serial caller never emits a byte twice after a DMA timeout");
+	sim.defer_tx=true;
+	sim.partial_tx=0;
+	sim.timeout_status=DMA_TX_UNKNOWN;
+	sim.residue=0;
+	memzero(data,64);
+	r=uartdm_dma_tx(port,data,64,&completed);
+	dcheck(r==ETIMEDOUT&&completed==0&&sim.terminations>0,
+		"a TX timeout terminates the channel and reports no progress");
+	for(unsigned i=0;i<8;i++){
+		r=uartdm_dma_tx(port,data,64,&completed);
+		if(r!=ETIMEDOUT||completed)break;
+	}
+	dcheck(!port->tx_waits,"repeated TX failures retain no wait objects");
+	sim.defer_tx=false;
+	uartdm_dma_release(port);
+	dcheck(!port->dma_enabled&&!port->rx_dma_cpu&&sim.frees==1,
+		"release stops DMA, frees retired waits and the RX buffer");
+	free(mmio);
+	free(port);
+	bad=uartdm_test_port(&bad_mmio);
+	if(!bad||!bad_mmio)return ENOMEM;
+	uartdm_fake_init(bad,&bad_dev,&bad_sim);
+	bad_sim.fail_config=true;
+	dcheck(uartdm_dma_setup(bad)==EIO&&!bad->dma_enabled&&
+		!bad->rx_dma_cpu&&bad_sim.frees==1,
+		"a slave configuration failure rolls back the RX allocation");
+	free(bad_mmio);
+	free(bad);
+	bad=uartdm_test_port(&bad_mmio);
+	if(!bad||!bad_mmio)return ENOMEM;
+	uartdm_fake_init(bad,&bad_dev,&bad_sim);
+	bad_sim.fail_alloc=true;
+	dcheck(uartdm_dma_setup(bad)==ENOMEM&&!bad->dma_enabled&&!bad->rx_dma_cpu,
+		"an RX allocation failure leaves the port on the FIFO path");
+	free(bad_mmio);
+	free(bad);
+	console=uartdm_test_port(&console_mmio);
+	if(!console||!console_mmio)return ENOMEM;
+	uartdm_fake_init(console,&console_dev,&console_sim);
+	console->console_owned=true;
+	console->dma_enabled=true;
+	uartdm_write(console,UARTDM_SR,UARTDM_SR_TX_EMPTY|UARTDM_SR_TX_READY);
+	memset(text,'x',sizeof(text));
+	r=uartdm_write_data(&console_dev,true,text,sizeof(text),0);
+	dcheck(r==(int)sizeof(text)&&console_sim.preps==0,
+		"the console write path never prepares a DMA transfer");
+	free(console_mmio);
+	free(console);
+	return 0;
+	#undef dcheck
+}
+
 static int qcom_uartdm_selftest(void){
 	unsigned passed=0,failed=0;
 	int r=0,ret;
@@ -474,6 +842,7 @@ static int qcom_uartdm_selftest(void){
 	run(uartdm_control_selftest);
 	run(uartdm_console_selftest);
 	run(uartdm_resource_selftest);
+	run(uartdm_dma_selftest);
 	log_info("=== Qualcomm UARTDM self test: %u passed, %u failed ===",passed,failed);
 	#undef run
 	return failed?EIO:r;

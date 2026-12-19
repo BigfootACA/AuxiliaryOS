@@ -261,12 +261,13 @@ int serial_call_putc_locked(device*dev,bool nonblock,uint8_t c){
 }
 
 static int serial_call_putc_raw(device*dev,bool nonblock,uint8_t c){
+	serial_driver*drv;
 	if(unlikely(!dev||!dev->driver))ERET(EINVAL);
 	if(unlikely(dev->status!=DEVICE_STARTED))ERET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))ERET(EBADF);
-	serial_driver*drv=(serial_driver*)dev->driver;
+	drv=(serial_driver*)dev->driver;
 	if(likely(drv->putc))return drv->putc(dev,nonblock,c);
-	if(likely(drv->write))return serial_call_write_raw(dev,nonblock,&c,1,0);
+	if(likely(drv->write))return (int)serial_call_write_raw(dev,nonblock,&c,1,0);
 	ERET(ENOTSUP);
 }
 spinlock_lock_func(
@@ -312,12 +313,35 @@ ssize_t serial_call_write_flags_locked(
 	spinlock_unlock(&dev->tx_lock);
 	return ret;
 }
-spinlock_lock_func(
-	serial_call_write_flags,ssize_t,
-	(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags),
-	(dev,nonblock,str,len,flags),
-	&dev->lock,dev&&dev->driver,ENUM(EINVAL)
-)
+
+ssize_t serial_call_write_flags(
+	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
+){
+	serial_write task_write=NULL;
+	ssize_t ret;
+	if(unlikely(!dev))ERET(EINVAL);
+	spinlock_lock(&dev->lock);
+	if(!dev->driver){
+		spinlock_unlock(&dev->lock);
+		ERET(EINVAL);
+	}
+	if(dev->status!=DEVICE_STARTED){
+		spinlock_unlock(&dev->lock);
+		ERET(ESRCH);
+	}
+	if(dev->driver->type!=DRIVER_SERIAL){
+		spinlock_unlock(&dev->lock);
+		ERET(EBADF);
+	}
+	task_write=((serial_driver*)dev->driver)->task_write;
+	if(!task_write){
+		ret=serial_call_write_flags_locked(dev,nonblock,str,len,flags);
+		spinlock_unlock(&dev->lock);
+		return ret;
+	}
+	spinlock_unlock(&dev->lock);
+	return task_write(dev,nonblock,str,len,flags);
+}
 
 static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags

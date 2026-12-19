@@ -40,6 +40,7 @@ typedef int(*serial_lent_active)(device*dev,bool active);
 
 /* Expanded by the serial core before a driver write() is called. */
 #define SERIAL_WRITE_ONLCR BIT(0)
+#define SERIAL_TASK_WRITE_CONTEXT 1
 
 #if defined(HAVE_driver)
 struct serial_tty{
@@ -57,6 +58,8 @@ struct serial_driver{
 	serial_putc putc;
 	serial_read read;
 	serial_write write;
+	/* Task-context writer serializes its own port and may sleep. */
+	serial_write task_write;
 	/* A panic-safe writer may only try locks and hardware progress. */
 	serial_log_write log_write;
 	bool log_write_panic_safe;
@@ -121,6 +124,7 @@ extern ssize_t serial_call_read(device*dev,bool nonblock,uint8_t*str,size_t len)
 extern ssize_t serial_call_read_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
 extern ssize_t serial_call_write(device*dev,bool nonblock,uint8_t*str,size_t len);
 extern ssize_t serial_call_write_locked(device*dev,bool nonblock,uint8_t*str,size_t len);
+/* Caller pins device backing; task_write executes without serial spinlocks. */
 extern ssize_t serial_call_write_flags(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 );
