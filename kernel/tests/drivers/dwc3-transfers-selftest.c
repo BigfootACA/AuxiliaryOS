@@ -840,6 +840,54 @@ static void end_settling(struct transfer_fixture *fixture, bool classic)
 	      "EndTransfer uses the owned resource without asynchronous CMDIOC");
 }
 
+static void control_mapping_failure(struct transfer_fixture *fixture)
+{
+	static const size_t lengths[] = {1, 8, 64};
+	static const int errors[] = {ESHUTDOWN, EINVAL, EOVERFLOW};
+	dwc3_gadget *g = &fixture->gadget;
+	dwc3_request *request = &fixture->request;
+	uint8_t data[68] = {0};
+
+	g->dma_dev = &fixture->dev;
+	g->ep0_trbs = fixture->trbs;
+	g->ep0_state = DWC3_EP0_DATA;
+	g->running = g->connected = true;
+	for (unsigned int i = 0; i < 2; i++) {
+		g->eps[i].gadget = g;
+		g->eps[i].physical = i;
+	}
+	for (unsigned int in = 0; in < 2; in++)
+		for (unsigned int error = 0; error < ARRAY_SIZE(errors); error++)
+			for (unsigned int l = 0; l < ARRAY_SIZE(lengths); l++) {
+				case_number++;
+				memzero(request, sizeof(*request));
+				request->dep = &g->eps[0];
+				request->request.buf = error == 1 ? NULL : data + 3;
+				request->request.length = lengths[l];
+				g->ep0_expect_in = in;
+				fixture->dev.dma_stopped = error == 0;
+				fixture->dev.dma_mask = error == 2 ? 1 : UINT64_MAX;
+				fixture->trbs[0].ctrl = fixture->trbs[1].ctrl = TEST_COMMAND_SENTINEL;
+				dwc3_writel(g, DWC3_DEPCMD(0), TEST_COMMAND_SENTINEL);
+				dwc3_writel(g, DWC3_DEPCMD(1), TEST_COMMAND_SENTINEL);
+				check(dwc3_ep0_ops.queue(&g->eps[0].ep, &request->request) == errors[error],
+				      "EP0 propagates the DMA mapping errno to the control request");
+				check(!g->ep0_request && !request->request.dma_mapped &&
+				      !request->mapped_owned && !request->started,
+				      "failed control mapping creates no request or DMA ownership");
+				check(fixture->trbs[0].ctrl == TEST_COMMAND_SENTINEL &&
+				      fixture->trbs[1].ctrl == TEST_COMMAND_SENTINEL &&
+				      dwc3_readl(g, DWC3_DEPCMD(0)) == TEST_COMMAND_SENTINEL &&
+				      dwc3_readl(g, DWC3_DEPCMD(1)) == TEST_COMMAND_SENTINEL,
+				      "failed EP0 mapping submits no TRB or endpoint command");
+			}
+	fixture->dev.dma_stopped = false;
+	fixture->dev.dma_mask = 0;
+	g->dma_dev = NULL;
+	g->running = g->connected = false;
+	g->ep0_state = DWC3_EP0_UNCONNECTED;
+}
+
 static int dwc3_transfers_selftest(void)
 {
 	static const size_t lengths[] = { 0, 1, 24, 511, 512, 513, 4096, 16384,
@@ -874,6 +922,7 @@ static int dwc3_transfers_selftest(void)
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");
 	command_phy_policy(fixture);
+	control_mapping_failure(fixture);
 	allocation_requests(fixture);
 	spinlock_init(&g->gadget.state_lock);
 	for (unsigned int resume = 0; resume < 2; resume++) {

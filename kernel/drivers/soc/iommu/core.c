@@ -597,7 +597,6 @@ static int iommu_address_invalid(device*consumer,of_node*region){
 	dev_error(consumer,"invalid iommu-addresses in %s",name?name:"<unknown>");
 	return EINVAL;
 }
-
 /*
  * As Linux of_iommu_get_resv_regions(): a memory-region whose
  * iommu-addresses names this consumer at its own physical address is a

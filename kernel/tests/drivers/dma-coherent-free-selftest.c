@@ -421,7 +421,8 @@ static int coherent_fixture(struct coherent_test *test)
 	fdt32_t spec[] = {cpu_to_fdt32(1), cpu_to_fdt32(7),
 			 cpu_to_fdt32(2), cpu_to_fdt32(7)};
 	device *dev;
-	const char *consumer_path = test->windowed ? "/usb/consumer" : "/consumer";
+	const char *consumer_path = test->windowed || test->streaming >= 3 ?
+		"/usb/consumer" : "/consumer";
 	int r, node, consumer_parent = 0;
 
 	test->tree = test->storage;
@@ -432,7 +433,7 @@ static int coherent_fixture(struct coherent_test *test)
 	    fdt_setprop_u32(test->tree, 0, "#size-cells", 1) ||
 	    fdt_add_subnode(test->tree, 0, "provider") < 0)
 		return EINVAL;
-	if (test->windowed) {
+	if (test->windowed || test->streaming >= 3) {
 		consumer_parent = fdt_add_subnode(test->tree, 0, "usb");
 		if (consumer_parent < 0 ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells", 2) ||
@@ -463,14 +464,24 @@ static int coherent_fixture(struct coherent_test *test)
 			test->streaming == 2 ? 0x40000000 : 0x90000000;
 		uint64_t end = test->streaming == 1 ? 0x200000 :
 			test->streaming == 2 ? 0x50000000 : 0xf0000000;
-		uint64_t limit = test->streaming == 3 ? UINT64_MAX : UINT64_C(0xffffffff);
+		uint64_t limit = test->streaming >= 3 ? UINT64_MAX : UINT64_C(0xffffffff);
 		uint64_t upper = limit - end + 1;
-		fdt32_t reserved[] = {
+		fdt32_t reserved64[] = {
 			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(base),
 			cpu_to_fdt32(2), 0, cpu_to_fdt32(end),
 			cpu_to_fdt32(upper >> 32), cpu_to_fdt32(upper),
-			cpu_to_fdt32(2), 0, cpu_to_fdt32(base + 4 * PAGE_SIZE),
-			0, cpu_to_fdt32(2 * PAGE_SIZE),
+		};
+		fdt32_t reserved32[] = {
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(base),
+			cpu_to_fdt32(2), cpu_to_fdt32(end), cpu_to_fdt32(upper),
+			cpu_to_fdt32(2), cpu_to_fdt32(base + 4 * PAGE_SIZE),
+			cpu_to_fdt32(2 * PAGE_SIZE),
+		};
+		fdt32_t mixed[] = {
+			cpu_to_fdt32(1), cpu_to_fdt32(0x10000), cpu_to_fdt32(PAGE_SIZE),
+			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(base),
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(end),
+			cpu_to_fdt32(upper >> 32), cpu_to_fdt32(upper),
 		};
 		int parent, region;
 
@@ -478,12 +489,15 @@ static int coherent_fixture(struct coherent_test *test)
 		    fdt_setprop_u32(test->tree, node, "memory-region", 3))
 			return EINVAL;
 		parent = fdt_add_subnode(test->tree, 0, "reserved-memory");
-		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 2) ||
-		    fdt_setprop_u32(test->tree, parent, "#size-cells", 2))
+		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 1) ||
+		    fdt_setprop_u32(test->tree, parent, "#size-cells", 1))
 			return EINVAL;
 		region = fdt_add_subnode(test->tree, parent, "dma-window");
 		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
-		    fdt_setprop(test->tree, region, "iommu-addresses", reserved, sizeof(reserved)))
+		    fdt_setprop(test->tree, region, "iommu-addresses",
+				test->streaming == 4 ? mixed : test->streaming == 3 ? reserved64 : reserved32,
+				test->streaming == 4 ? sizeof(mixed) :
+				test->streaming == 3 ? sizeof(reserved64) : sizeof(reserved32)))
 			return EINVAL;
 	} else if (test->scattered || test->windowed) {
 		fdt32_t reserved[] = { cpu_to_fdt32(2), 0, cpu_to_fdt32(0x60000) };
@@ -1297,6 +1311,81 @@ static int streaming_concurrent(struct coherent_test *test, bool stop)
 	return r ? r : joined;
 }
 
+static int streaming_small_ranges(struct coherent_test *test, uint64_t physical)
+{
+	static const size_t lengths[] = {1, 8, 64};
+	static const size_t offsets[] = {0, 3, PAGE_SIZE - 4};
+	device *dev = test->consumer_dev;
+	dma_addr_t address = UINT64_MAX;
+	dma_direction direction = DMA_TO_DEVICE;
+	dma_sg sg[3] = {0};
+	size_t length = 0;
+	unsigned int mapped = 0;
+	int r = EIO;
+
+	for (unsigned int d = 0; d <= DMA_BIDIRECTIONAL; d++) {
+		direction = (dma_direction)d;
+		for (unsigned int o = 0; o < ARRAY_SIZE(offsets); o++)
+			for (unsigned int l = 0; l < ARRAY_SIZE(lengths); l++) {
+				size_t offset = offsets[o];
+				unsigned int maps = test->maps, unmaps = test->unmaps;
+				size_t span;
+				uint64_t first;
+
+				length = lengths[l];
+				span = round_up(offset + length, PAGE_SIZE);
+				address = dma_map_single(dev, (uint8_t *)test->stream + offset,
+							length, direction);
+				require(test, address != UINT64_MAX &&
+					(address & (PAGE_SIZE - 1)) == offset,
+					"sub-page streaming map preserves its physical byte offset");
+				first = round_down(address, PAGE_SIZE);
+				require(test, test->maps - maps == span / PAGE_SIZE &&
+					iommu_iova_to_phys_device(dev, address) == physical + offset &&
+					iommu_iova_to_phys_device(dev, address + length - 1) ==
+					physical + offset + length - 1 &&
+					iommu_iova_to_phys_device(dev, first + span) == UINT64_MAX,
+					"map only the containing granules including a crossing buffer");
+				dma_sync_single_for_cpu(dev, address, length, direction);
+				dma_sync_single_for_device(dev, address, length, direction);
+				dma_sync_single_for_cpu(dev, address + length - 1, 1, direction);
+				dma_sync_single_for_device(dev, address + length - 1, 1, direction);
+				dma_unmap_single(dev, address, length, direction);
+				address = UINT64_MAX;
+				require(test, test->unmaps == unmaps + 1 &&
+					!dma_device_has_mappings(dev) &&
+					iommu_iova_to_phys_device(dev, first) == UINT64_MAX &&
+					iommu_iova_to_phys_device(dev, first + span - 1) == UINT64_MAX,
+					"exact sub-page unmap retires the original rounded span");
+			}
+		for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+			sg[i] = (dma_sg) {.cpu = (uint8_t *)test->stream + offsets[i],
+				.len = lengths[i], .addr = UINT64_MAX};
+		mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), direction);
+		require(test, mapped == ARRAY_SIZE(sg), "map unaligned sub-page and crossing SG entries");
+		for (unsigned int i = 0; i < mapped; i++) {
+			require(test, iommu_iova_to_phys_device(dev, sg[i].addr) == physical + offsets[i] &&
+				iommu_iova_to_phys_device(dev, sg[i].addr + sg[i].len - 1) ==
+				physical + offsets[i] + lengths[i] - 1,
+				"every unaligned SG entry retains both boundary translations");
+			dma_sync_single_for_cpu(dev, sg[i].addr, sg[i].len, direction);
+			dma_sync_single_for_device(dev, sg[i].addr, sg[i].len, direction);
+		}
+		dma_sync_sg_for_cpu(dev, sg, mapped, direction);
+		dma_sync_sg_for_device(dev, sg, mapped, direction);
+		dma_unmap_sg(dev, sg, mapped, direction);
+		mapped = 0;
+		require(test, !dma_device_has_mappings(dev), "unaligned SG unmap releases every entry");
+	}
+	r = 0;
+out:
+	if (address != UINT64_MAX)
+		dma_unmap_single(dev, address, length, direction);
+	if (mapped)
+		dma_unmap_sg(dev, sg, mapped, direction);
+	return r;
+}
+
 static int streaming_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -1314,6 +1403,8 @@ static int streaming_case(struct coherent_test *test)
 	require(test, test->stream, "allocate contiguous streaming backing");
 	physical = mm_virt_to_phys((uintn_t)test->stream);
 	require(test, !dma_set_mask(dev, end - 1), "use the finite streaming DMA mask");
+	r = streaming_small_ranges(test, physical);
+	require(test, !r, "sub-page mappings and sync/unmap complete before larger transfers");
 	first = dma_map_single(dev, (uint8_t *)test->stream + 31,
 			       2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
 	require(test, first == base + 31 && first != physical + 31 &&
@@ -1324,8 +1415,8 @@ static int streaming_case(struct coherent_test *test)
 		require(test, physical > dev->dma_mask,
 			"a physical address above the DMA mask succeeds through a low IOVA");
 	second = dma_map_single(dev, test->stream, 3 * PAGE_SIZE, DMA_TO_DEVICE);
-	require(test, second == base + 6 * PAGE_SIZE,
-		"overlapping buffers get independent IOVAs beyond the reserved middle hole");
+	require(test, second == base + (test->streaming >= 3 ? 3 : 6) * PAGE_SIZE,
+		"overlapping buffers get independent IOVAs outside reserved holes");
 	before = test->unmaps;
 	dma_unmap_single(dev, first, PAGE_SIZE, DMA_BIDIRECTIONAL);
 	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_TO_DEVICE);
@@ -2003,7 +2094,7 @@ static int coherent_run(unsigned int mode)
 	test->mixed = mode == 12 || mode == 17;
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
-	test->streaming = mode >= 23 && mode <= 25 ? mode - 22 : 0;
+	test->streaming = mode >= 23 && mode <= 26 ? mode - 22 : 0;
 	test->probe_dma = UINT64_MAX;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
@@ -2327,7 +2418,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 25; mode++) {
+	for (unsigned int mode = 0; mode <= 26; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
