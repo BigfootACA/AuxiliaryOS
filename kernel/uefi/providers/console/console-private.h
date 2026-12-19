@@ -163,8 +163,10 @@ extern efi_status efi_console_register_key(efi_console_device*device,const uint6
 extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
 extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);
 extern void efi_console_notifications_clear(efi_console_device*device);
+#ifdef CONFIG_SELFTEST
 typedef void(*efi_console_route_test_hook)(efi_domain*domain,efi_console_device*device);
 extern efi_console_route_test_hook efi_console_test_route_hook;
+#endif
 /*
  * Console redirection helpers for trusted core callers; EFI images reach them only
  * through the provider EFI_CONSOLE_SELECT and EFI_CONSOLE_BOUND methods, which

@@ -6,7 +6,9 @@
 #include<kernel/task/poll.h>
 #include<kernel/tty/tty.h>
 
+#ifdef CONFIG_SELFTEST
 efi_console_route_test_hook efi_console_test_route_hook;
+#endif
 
 int efi_console_bind_input(efi_execution*image){
 	efi_domain*domain=image->domain;
@@ -129,7 +131,10 @@ void efi_console_route_key(efi_domain*domain,const efi_key_data*key){
 				mutex_lock_uninterruptible(&state->devices_lock);
 				efi_console_device*device=state->standard_input;
 				if(device&&device->bound_endpoint&&efi_event_live(target)){
-					if(efi_console_test_route_hook)efi_console_test_route_hook(target,device);
+#ifdef CONFIG_SELFTEST
+					if(efi_console_test_route_hook)
+						efi_console_test_route_hook(target,device);
+#endif
 					mutex_lock_uninterruptible(&device->input_lock);
 					if(device->present&&efi_event_live(target))publish_keys(device,key,1);
 					mutex_unlock(&device->input_lock);
