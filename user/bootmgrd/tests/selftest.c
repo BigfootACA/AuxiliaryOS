@@ -1174,8 +1174,20 @@ static void test_efi_api(void){
 	write.data_len=sizeof(load_option);
 	write.attributes=0;
 	rejected(&write,-EINVAL,"zero attributes with nonempty data are refused");
+	write.attributes=EFI_VARIABLE_APPEND_WRITE;
+	rejected(&write,-EINVAL,"append does not bypass variable attributes");
 	write.attributes=7|EFI_VARIABLE_APPEND_WRITE;
-	rejected(&write,-EINVAL,"append writes bypassing payload validation are refused");
+	write.data="x";
+	write.data_len=1;
+	set_calls=0;
+	set_data_len=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_attributes==(7|EFI_VARIABLE_APPEND_WRITE)&&
+		set_data_len==1&&set_data[0]=='x',
+		"append fragments are forwarded for complete firmware validation");
+	write.data=load_option;
+	write.data_len=sizeof(load_option);
 	write.attributes=7;
 
 	write.name="ChosenVar";

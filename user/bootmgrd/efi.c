@@ -215,7 +215,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	const void*guid_data,*data_bytes=NULL;
 	size_t length,guid_len,data_len=0;
 	int64_t attributes;
-	bool deleting;
+	bool deleting,append;
 	unsigned seen=0;
 	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	for(size_t i=0;i<ipcbus_view_count(value);i++){
@@ -243,23 +243,24 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if((uint32_t)attributes&EFI_VARIABLE_HARDWARE_ERROR_RECORD)return -EACCES;
 	if((uint32_t)attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|
 		EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))return -EACCES;
-	if((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)return -EINVAL;
+	append=((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)!=0;
 	data=ipcbus_view_get(value,"Data");
 	if(ipcbus_view_type(data)==IPCBUS_TYPE_BLOB)
 		data_bytes=ipcbus_view_blob(data,&data_len);
 	else if(ipcbus_view_type(data)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	if(data_len>EFI_WRITE_DATA_MAX)return -EINVAL;
 	if(!attributes&&data_len)return -EINVAL;
-	deleting=!data_len;
-	if(!payload_valid(name,length,data_bytes,data_len,(uint32_t)attributes,deleting))
+	deleting=!data_len&&!append;
+	/* The kernel validates append against the merged value under its lock. */
+	if(!deleting&&!append&&
+	   !payload_valid(name,length,data_bytes,data_len,(uint32_t)attributes,deleting))
 		return -EINVAL;
 	if(((uint32_t)attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&
 	   !((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	int policy=efi_boot_variable_policy(name,guid_data,(uint32_t)attributes,data_len);
 	if(policy)return policy;
-	/* Firmware validates append against the existing value while holding its lock. */
-	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)&&
+	if(!deleting&&!append&&
 		(policy=efi_boot_variable_payload(name,data_bytes,data_len)))return policy;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
@@ -547,18 +548,22 @@ static int efi_request_info(ipcbus_writer*writer,const char**name,
 ){
 	ipcbus_view value=ipcbus_view_root(writer->buf,writer->len,NULL);
 	ipcbus_view data;
+	int64_t attributes;
 	const void*bytes;
 	size_t size=0;
+	bool append=false;
 	*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),length);
 	if(!*name)return -EPROTO;
+	if(ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&attributes)&&
+	   ((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))append=true;
 	data=ipcbus_view_get(value,"Data");
 	if(ipcbus_view_type(data)==IPCBUS_TYPE_NULL){
-		*deleting=true;
+		*deleting=!append;
 		return 0;
 	}
 	bytes=ipcbus_view_blob(data,&size);
 	if(!bytes)return -EPROTO;
-	*deleting=!size;
+	*deleting=!size&&!append;
 	return 0;
 }
 

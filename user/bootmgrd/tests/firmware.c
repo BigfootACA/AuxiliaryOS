@@ -128,6 +128,15 @@ int bootmgrd_firmware_test(void){
 		goto denied;
 	}
 	if(r!=-ENOENT)goto done;
+	static const uint8_t truncated[]={1,0,0,0};
+	static const uint8_t malformed[]={1,0,0,0,4,0,0,0,0x7f,0xfe,4,0};
+	check(daemon_set(bus,"BootF1A7",7|0x40,truncated,sizeof(truncated))==-EINVAL,
+		"daemon append rejects a truncated boot load option");
+	check(daemon_set(bus,"BootF1A7",7|0x40,malformed,sizeof(malformed))==-EINVAL,
+		"daemon append rejects a malformed boot load option");
+	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
+	ipcbus_result_release(bus,&result);
+	check(r==-ENOENT,"rejected boot option append writes nothing");
 	r=operation(bus,"Set","BootF1A7",7,option,sizeof(option),&result);
 	check(!r,"real firmware write");
 	ipcbus_result_release(bus,&result);
@@ -180,6 +189,8 @@ int bootmgrd_firmware_test(void){
 	check(set(bus,"BootF1A7",3,option,sizeof(option))==-EINVAL,"invalid attributes rejected");
 	check(set(bus,"BootOrder",7|0x40,"\1",1)==-EINVAL,
 		"append cannot make a boot order odd length");
+	check(set(bus,"BootNext",7|0x40,"\1\0\0",3)==-EINVAL,
+		"append cannot make BootNext longer than two bytes");
 	uint8_t optional=0x6d;
 	check(!daemon_set(bus,"BootF1A7",7|0x40,&optional,1),"append validates the complete value");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
