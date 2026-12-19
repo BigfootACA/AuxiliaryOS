@@ -245,8 +245,11 @@ def restart_without_assistive(guest):
     previous = guest.command("pidof desktop-session || true").split()
     supervisor = next((pid for pid in previous if pid.isdigit()), None)
     guest.command("esysctl stop desktop-session")
+    wait_unit(guest, "desktop-session", "stopped")
     if supervisor:
-        guest.command(f"kill -TERM {supervisor} 2>/dev/null || true")
+        live = guest.command("pidof desktop-session || true").split()
+        if supervisor in live:
+            guest.command(f"kill -TERM {supervisor} 2>/dev/null || true")
         stopped = False
         for _ in Wait("old desktop-session exits", timeout=30).poll(
                 guest.wait_diagnostics):
@@ -268,6 +271,20 @@ def restart_without_assistive(guest):
                     break
         if not stopped:
             raise AssertionError("old desktop-session could not be stopped")
+    shells = guest.command("pidof desktop-shell || true").split()
+    for pid in shells:
+        if pid.isdigit():
+            guest.command(f"kill -TERM {pid} 2>/dev/null || true")
+    if shells:
+        stopped = False
+        for _ in Wait("old desktop-shell exits", timeout=10).poll(
+                guest.wait_diagnostics):
+            if not guest.command("pidof desktop-shell || true").split():
+                stopped = True
+                break
+            time.sleep(0.05)
+        if not stopped:
+            raise AssertionError("old desktop-shell could not be stopped")
     guest.command("desktop-session --no-assistive &")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
         if guest.command("pidof desktop-shell || true").strip():
