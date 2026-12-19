@@ -278,6 +278,157 @@ out:
 	return error;
 }
 
+static uint64_t assigned_rate_at_probe;
+static unsigned assigned_probes;
+static uint64_t*assigned_rate_source;
+
+static int assigned_clock_probe(device*dev){
+	(void)dev;
+	assigned_probes++;
+	assigned_rate_at_probe=assigned_rate_source?*assigned_rate_source:0;
+	return 0;
+}
+
+static int assigned_clock_remove(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static const driver assigned_clock_driver={
+	.id="driver-selftest-assigned-probe",
+	.type=DRIVER_GENERIC,
+	.probe=assigned_clock_probe,
+	.remove=assigned_clock_remove,
+};
+
+static const clk_ops fixed_rate_only_ops={.recalc_rate=early_clock_rate};
+
+/*
+ * As Linux of_clk_set_defaults: rates and parents apply before probe, a lookup
+ * failure fails the probe, and a clock that refuses a rate does not.
+ */
+static __attribute__((noinline)) int assigned_clock_probe_selftest(void){
+	/* Not on the stack: an earlier fixture's tree at the same address must not alias. */
+	static uint64_t storage[256];
+	fdt tree=storage;
+	fdt32_t settable[]={cpu_to_fdt32(1U),0U};
+	fdt32_t fixed[]={cpu_to_fdt32(1U),cpu_to_fdt32(1U)};
+	fdt32_t missing[]={cpu_to_fdt32(2U),0U};
+	device*dev=NULL;
+	device*supplier=NULL;
+	uint64_t rate=6000000U;
+	uint64_t fixed_rate=19200000U;
+	clk_hw hw={.name="driver-selftest-assigned-probe-clk",.ops=&early_clock_ops,.private=&rate};
+	clk_hw fixed_hw={.name="driver-selftest-assigned-fixed-clk",.ops=&fixed_rate_only_ops,.private=&fixed_rate};
+	clk_hw*slots[]={&hw,&fixed_hw};
+	clk_provider provider={.clocks=slots,.num_clocks=2,.clock_cells=1};
+	bool hw_registered=false,fixed_registered=false;
+	int clock,consumer,unprovided,refused,error=EIO;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EIO;
+	clock=fdt_add_subnode(tree,0,"clock");
+	if(clock<0||fdt_setprop_u32(tree,clock,"phandle",1U)||
+		fdt_setprop_u32(tree,clock,"#clock-cells",1U))return EIO;
+	unprovided=fdt_add_subnode(tree,0,"unprovided");
+	if(unprovided<0||fdt_setprop_u32(tree,unprovided,"phandle",2U)||
+		fdt_setprop_u32(tree,unprovided,"#clock-cells",1U))return EIO;
+	consumer=fdt_add_subnode(tree,0,"consumer");
+	if(consumer<0||fdt_setprop(tree,consumer,"assigned-clocks",settable,sizeof(settable))||
+		fdt_setprop_u32(tree,consumer,"assigned-clock-rates",24000000U))return EIO;
+	refused=fdt_add_subnode(tree,0,"refused");
+	if(refused<0||fdt_setprop(tree,refused,"assigned-clocks",fixed,sizeof(fixed))||
+		fdt_setprop_u32(tree,refused,"assigned-clock-rates",24000000U))return EIO;
+	/* A new subnode goes before its siblings, so look every node up again. */
+	clock=fdt_path_offset(tree,"/clock");
+	consumer=fdt_path_offset(tree,"/consumer");
+	supplier=device_create_by_driver(&early_clock_supplier_driver);
+	if(!supplier)return ENOMEM;
+	strlcpy(supplier->id,"driver-selftest-assigned-supplier",sizeof(supplier->id));
+	supplier->of=(of_node){.fdt=&tree,.node=clock};
+	int registered=device_register(drv_system,supplier);
+	int probed=registered?0:driver_call_probe(supplier);
+	if(registered||probed){
+		log_error("FAIL: register the assigned clock supplier: %d %d",registered,probed);
+		goto out;
+	}
+	provider.dev=supplier;
+	provider.of_node_valid=true;
+	provider.of_fdt=tree;
+	provider.of_node=clock;
+	hw_registered=!clk_hw_register(&hw);
+	fixed_registered=hw_registered&&!clk_hw_register(&fixed_hw);
+	if(!fixed_registered||clk_provider_register(&provider)){
+		log_error("FAIL: register the assigned clock provider");
+		goto out;
+	}
+	assigned_rate_source=&rate;
+	assigned_probes=0;
+	dev=device_create_by_driver(&assigned_clock_driver);
+	if(!dev){
+		log_error("FAIL: create the assigned clock consumer");
+		goto out;
+	}
+	strlcpy(dev->id,"driver-selftest-assigned-probe",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&tree,.node=consumer};
+	if(device_register(drv_system,dev)||driver_call_probe(dev)||assigned_probes!=1U||
+		assigned_rate_at_probe!=24000000U){
+		log_error("FAIL: assigned clock rate set before probe");
+		goto out;
+	}
+	(void)device_unregister(dev);
+	free(dev->data);
+	free(dev);
+	dev=NULL;
+	if(fdt_setprop(tree,consumer,"assigned-clocks",missing,sizeof(missing))){
+		log_error("FAIL: point the consumer at a missing provider");
+		goto out;
+	}
+	assigned_probes=0;
+	dev=device_create_by_driver(&assigned_clock_driver);
+	if(!dev)goto out;
+	strlcpy(dev->id,"driver-selftest-assigned-missing",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/consumer")};
+	if(device_register(drv_system,dev)||driver_call_probe(dev)!=EPROBE_DEFER||assigned_probes){
+		log_error("FAIL: an assigned clock without a provider defers the probe");
+		goto out;
+	}
+	(void)device_unregister(dev);
+	free(dev->data);
+	free(dev);
+	dev=NULL;
+	assigned_probes=0;
+	dev=device_create_by_driver(&assigned_clock_driver);
+	if(!dev)goto out;
+	strlcpy(dev->id,"driver-selftest-assigned-refused",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/refused")};
+	if(device_register(drv_system,dev)||driver_call_probe(dev)||assigned_probes!=1U||fixed_rate!=19200000U){
+		log_error("FAIL: a clock that refuses an assigned rate still lets the device probe");
+		goto out;
+	}
+	error=0;
+out:
+	assigned_rate_source=NULL;
+	if(dev){
+		if(dev->parent||dev->unregistering)(void)device_unregister(dev);
+		if(!(dev->parent||dev->unregistering)){
+			free(dev->data);
+			free(dev);
+		}
+	}
+	if(provider.registered)(void)clk_provider_unregister(&provider);
+	if(fixed_registered)(void)clk_hw_unregister(&fixed_hw);
+	if(hw_registered)(void)clk_hw_unregister(&hw);
+	if(supplier){
+		if(supplier->parent||supplier->unregistering)(void)device_unregister(supplier);
+		if(!(supplier->parent||supplier->unregistering)){
+			device_mem_free_all(supplier);
+			free(supplier->data);
+			free(supplier);
+		}
+	}
+	if(error)log_error("assigned clock probe self-test failed");
+	return error;
+}
+
 static int manual_power_selftest(void){
 	uint64_t storage[128];
 	fdt tree=storage;
@@ -579,7 +730,7 @@ static int fdt_selftest(void){
 	)
 		goto bad;
 	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
-	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0||
+	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0||assigned_clock_probe_selftest()!=0||
 	   deferred_condition_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
