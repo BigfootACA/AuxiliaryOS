@@ -135,10 +135,81 @@ static int64_t int_of(ipcbus_view map,const char*key){
 	return v;
 }
 
-static void print_answer(ipcbus_view v){
-	if(ipcbus_view_type(v)==IPCBUS_TYPE_INVALID)return;
-	value_print(stdout,v,json?-1:2);
-	putchar('\n');
+static int print_answer(ipcbus_view v){
+	char*text;
+	if(ipcbus_view_type(v)==IPCBUS_TYPE_INVALID)return 0;
+	text=value_string(v,json?-1:2);
+	if(!text){
+		fprintf(stderr,"busctl: formatting value: %s\n",strerror(errno));
+		return 1;
+	}
+	printf("%s\n",text);
+	free(text);
+	return 0;
+}
+
+static unsigned record_writes;
+
+static int write_record(const void*data,size_t size){
+	const unsigned char*at=data;
+	while(size){
+		ssize_t sent=write(STDOUT_FILENO,at,size);
+		record_writes++;
+		if(sent>0){at+=(size_t)sent,size-=(size_t)sent;continue;}
+		if(sent<0&&errno==EINTR)continue;
+		return -1;
+	}
+	return 0;
+}
+
+
+static int print_json_answer(const char*prefix,ipcbus_view value,const char*suffix){
+	char*text=NULL,*record=NULL;
+	size_t prefix_len=strlen(prefix),suffix_len=strlen(suffix),value_len;
+	int r=1;
+	if(ipcbus_view_type(value)==IPCBUS_TYPE_INVALID){
+		text=malloc(5);
+		if(text){
+			value_len=4;
+			memcpy(text,"null",5);
+		}
+	}else{
+		text=value_string(value,-1);
+		value_len=text?strlen(text):0;
+	}
+	if(!text)goto done;
+	if(prefix_len>SIZE_MAX-suffix_len-value_len-2){errno=ENOMEM;goto done;}
+	if(!(record=malloc(prefix_len+value_len+suffix_len+2)))goto done;
+	memcpy(record,prefix,prefix_len);
+	memcpy(record+prefix_len,text,value_len);
+	memcpy(record+prefix_len+value_len,suffix,suffix_len);
+	record[prefix_len+value_len+suffix_len]='\n';
+	if(write_record(record,prefix_len+value_len+suffix_len+1))
+		goto done;
+	r=0;
+done:
+	free(record);
+	free(text);
+	return r;
+}
+
+void busctl_test_record_writes_reset(void){record_writes=0;}
+unsigned busctl_test_record_writes(void){return record_writes;}
+int busctl_test_json_answer(void){
+	ipcbus_writer writer;
+	const void*data=NULL;
+	size_t length=0;
+	ipcbus_view view;
+	char error[64]={0};
+	int r=-1;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(value_parse(&writer,"{\"record\":\"kept beside logs\"}",true,error,sizeof(error)))goto out;
+	if(ipcbus_writer_finish(&writer,&data,&length))goto out;
+	view=ipcbus_view_root(data,length,NULL);
+	r=print_json_answer("{\"value\":",view,"}");
+out:
+	ipcbus_writer_fini(&writer);
+	return r;
 }
 
 /* ------------------------------------------------------------- listings */
@@ -315,11 +386,11 @@ static int do_call(const char*path,const char*name,const char*value,bool oneway)
 	if(oneway)return 0;
 	if(res.status<0||(res.flags&IPCBUS_MSGF_ERROR))r=bad_answer(name,res.value,res.flags,res.status);
 	else{
-		if(json)printf("{\"status\":%d,\"value\":",(int)res.status);
-		if(ipcbus_view_type(res.value)==IPCBUS_TYPE_INVALID&&json)fputs("null",stdout);
-		else if(json)value_print(stdout,res.value,-1);
-		if(json)puts("}");
-		else print_answer(res.value);
+		if(json){
+			char prefix[96];
+			snprintf(prefix,sizeof(prefix),"{\"status\":%d,\"value\":",(int)res.status);
+			if(print_json_answer(prefix,res.value,"}"))r=failed(name,errno);
+		}else r=print_answer(res.value);
 	}
 	ipcbus_result_release(bus,&res);
 	return r;
@@ -327,22 +398,25 @@ static int do_call(const char*path,const char*name,const char*value,bool oneway)
 
 static int do_get(const char*path,const char*name){
 	ipcbus_result res={.timeout_ms=timeout_ms};
+	int r=0;
 	if(ipcbus_read_property(bus,path,name,&res)<0)return failed(name,errno);
 	if(json){
-		printf("{\"version\":%llu,\"pid\":%d,\"value\":",(unsigned long long)res.version,(int)res.pid);
-		value_print(stdout,res.value,-1);
-		puts("}");
-	}else print_answer(res.value);
+		char prefix[96];
+		snprintf(prefix,sizeof(prefix),"{\"version\":%llu,\"pid\":%d,\"value\":",
+			(unsigned long long)res.version,(int)res.pid);
+		if(print_json_answer(prefix,res.value,"}"))r=failed(name,errno);
+	}else r=print_answer(res.value);
 	ipcbus_result_release(bus,&res);
-	return 0;
+	return r;
 }
 
 static int do_props(const char*path){
 	ipcbus_result res={.timeout_ms=timeout_ms};
+	int r;
 	if(ipcbus_read_properties(bus,path,&res)<0)return failed(path,errno);
-	print_answer(res.value);
+	r=print_answer(res.value);
 	ipcbus_result_release(bus,&res);
-	return 0;
+	return r;
 }
 
 static int do_set(const char*path,const char*name,const char*value){
@@ -522,15 +596,16 @@ static int do_wait(const char*path,const char*name){
 
 static int do_stats(void){
 	ipcbus_result res={.timeout_ms=timeout_ms};
+	int r=0;
 	if(ipcbus_call_method(bus,KERNEL_PATH,"Stats",NULL,&res)<0)return failed("Stats",errno);
-	if(json)print_answer(res.value);
+	if(json)r=print_answer(res.value);
 	else for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
 		int64_t v=0;
 		(void)ipcbus_view_int(ipcbus_view_at(res.value,i),&v);
 		printf("%-12s %lld\n",ipcbus_view_key_at(res.value,i,NULL),(long long)v);
 	}
 	ipcbus_result_release(bus,&res);
-	return 0;
+	return r;
 }
 
 static int do_ping(long count){
@@ -564,10 +639,11 @@ static bool number(const char*s,long long*out){
 static int do_policy(int argc,char**argv){
 	ipcbus_result res={.timeout_ms=timeout_ms};
 	long long uid,gid=-1;
+	int ret=0;
 	if(!argc||!strcmp(argv[0],"list")){
 		if(argc>1)return 2;
 		if(ipcbus_call_method(bus,KERNEL_PATH,"Policy",NULL,&res)<0)return failed("Policy",errno);
-		if(json)print_answer(res.value);
+		if(json)ret=print_answer(res.value);
 		else for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
 			ipcbus_view r=ipcbus_view_at(res.value,i);
 			ipcbus_view g=ipcbus_view_get(r,"gid");
@@ -576,7 +652,7 @@ static int do_policy(int argc,char**argv){
 			putchar('\n');
 		}
 		ipcbus_result_release(bus,&res);
-		return 0;
+		return ret;
 	}
 	if(!strcmp(argv[0],"set")&&(argc==3||argc==4)){
 		if(!number(argv[2],&uid)||uid<0||(argc==4&&(!number(argv[3],&gid)||gid<0))){

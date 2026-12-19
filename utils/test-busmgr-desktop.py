@@ -22,6 +22,8 @@ TRACE = "/tmp/busmgr-ui.trace"
 KERNEL_CMDLINE = "loglevel=6 usb_gadget_functions=adb"
 SUN_PATH_MAX = 108
 REQUESTED_CPU = capture_guest_cpu()
+CONSOLE_RECORD = re.compile(
+    r"\[\s*\d+\.\d+\]\s+[A-Z]+:\s*[^\r\n]*(?:\r?\n)?")
 
 
 class Desktop(GuestWaitMixin):
@@ -146,11 +148,26 @@ class Desktop(GuestWaitMixin):
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + shlex.quote(json.dumps(value))
-        output = self.command(f"busctl --json --timeout 300000 call {path} {method}{args}")
-        for line in output.splitlines():
-            if line.startswith('{"status":'):
-                return json.loads(line)["value"]
-        raise RuntimeError(output)
+        sequence = self.sequence + 1
+        begin = f"__{self.COMMAND_PREFIX}_JSON_{sequence}_BEGIN__"
+        end = f"__{self.COMMAND_PREFIX}_JSON_{sequence}_END__"
+        output = self.command(
+            f"printf '%s\\n' {begin}; busctl --json --timeout 300000 "
+            f"call {path} {method}{args}; printf '%s\\n' {end}")
+        stop = output.rfind(end)
+        start = output.rfind(begin, 0, stop) if stop >= 0 else -1
+        if start < 0 or stop < 0:
+            raise RuntimeError(output)
+        payload = output[start + len(begin):stop]
+        payload = CONSOLE_RECORD.sub("", payload)
+        payload = payload.strip("\r\n")
+        reply = re.search(r"\{\"status\":.*", payload, re.S)
+        if not reply:
+            raise RuntimeError(output)
+        try:
+            return json.loads(reply[0])["value"]
+        except json.JSONDecodeError as error:
+            raise RuntimeError(output) from error
 
     def click(self, x, y):
         self.control("input-send-event", {"events": [
@@ -362,6 +379,22 @@ def harness_selftest(output):
         assert "sun_path" in str(error), error
     else:
         raise AssertionError("an overlong UNIX socket name was accepted")
+    framed = (
+        "command echo __BUSMGR_JSON_1_BEGIN__; "
+        "[    1.0] INFO: bootlogo: interrupt\n"
+        "__BUSMGR_JSON_1_BEGIN__\n"
+        "{\"status\":0,\"value\":null}\n"
+        "__BUSMGR_JSON_1_END__\n"
+        "__BUSMGR_1__:0"
+    )
+    begin = "__BUSMGR_JSON_1_BEGIN__"
+    end = "__BUSMGR_JSON_1_END__"
+    match = re.search(
+        r"(?m)^" + re.escape(begin) + r"\r?\n(.*?)\r?\n" +
+        re.escape(end) + r"\r?$", framed, re.S)
+    assert match and json.loads(CONSOLE_RECORD.sub("", match[1])) == {
+        "status": 0, "value": None
+    }, framed
     print("PASS: a failed startup stops QEMU and removes its scratch files", flush=True)
 
 
