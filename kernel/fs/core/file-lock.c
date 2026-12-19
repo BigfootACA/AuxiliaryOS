@@ -27,7 +27,7 @@ static void flock_changed(void)
 void file_flock_release(file *owner)
 {
 	flock_entry **cursor, *removed = NULL;
-	if (__atomic_load_n(&owner->flock_hook_used, __ATOMIC_ACQUIRE)) {
+	if (__atomic_exchange_n(&owner->flock_hook_used, false, __ATOMIC_ACQ_REL)) {
 		if (owner->ops && owner->ops->flock)
 			(void)owner->ops->flock(owner, FILE_LOCK_UN);
 		else if (owner->fs && owner->fs->drv && owner->fs->drv->fs_flock)

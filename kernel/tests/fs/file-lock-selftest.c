@@ -188,6 +188,37 @@ static int selftest(void)
 		failed++;
 		log_error("FAIL: flock hook fixture");
 	}
+	struct fd_snapshot hook_snapshot = {0};
+	int hook_fd = -1;
+	bool hook_snapshot_held = false;
+	hook_file = file_new();
+	if (hook_file) {
+		hook_file->flags = FILE_READ;
+		hook_file->ops = &test_flock_ops;
+		hook_fd = fd_install(hook_file, 0, 0);
+		if (hook_fd >= 0)
+			hook_file = NULL;
+	}
+	hook_unlocks = 0;
+	CHECK(hook_fd >= 0, "install flock hook description");
+	if (hook_fd >= 0) {
+		CHECK(lock_call(hook_fd, LOCK_EX | LOCK_NB) == 0,
+		      "acquire flock through hook description");
+		hook_snapshot_held = fd_snapshot_get(hook_fd, &hook_snapshot) == 0;
+	}
+	CHECK(hook_snapshot_held, "pin flock hook description across final close");
+	if (hook_fd >= 0) {
+		CHECK(fd_close(hook_fd) == 0, "close last flock hook descriptor");
+		hook_fd = -1;
+	}
+	CHECK(hook_unlocks == 1, "last descriptor close unlocks hook once");
+	if (hook_snapshot_held) {
+		fd_snapshot_put(&hook_snapshot);
+		hook_snapshot_held = false;
+	}
+	CHECK(hook_unlocks == 1, "final object release does not unlock hook twice");
+	if (hook_file)
+		file_unref(hook_file);
 	mm = mm_new();
 	if (mm && !mm_map_area(mm, 0x53000000, PAGE_SIZE, PROT_READ | PROT_WRITE,
 			       MAP_PRIVATE | MAP_ANONYMOUS, NULL, 0)) {
