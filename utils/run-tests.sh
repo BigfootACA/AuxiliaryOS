@@ -3649,15 +3649,15 @@ if [ "${ARCH:-arm64}" = arm64 ]&&
 			if [ "$cpus" = 1 ];then
 				expect_in "irq-action-race-smp1" \
 					"$LOGDIR/irq-action-race-smp1.log" \
-					'selftest summary: 0 passed, 0 failed' \
+					'selftest summary: 0 passed, 0 failed[[:space:]]*$' \
 					"the uniprocessor guest reports no cross-CPU race failure"
 				expect_in "irq-action-race-smp1" \
 					"$LOGDIR/irq-action-race-smp1.log" \
-					'selftests skipped: 1' \
+					'selftests skipped: 1[[:space:]]*$' \
 					"the uniprocessor guest skips exactly one cross-CPU probe"
 				expect_in "irq-action-race-smp1" \
 					"$LOGDIR/irq-action-race-smp1.log" \
-					'SKIP: IRQ action reader/reaper ordering: Operation not supported' \
+					'SKIP: IRQ action reader/reaper ordering: Operation not supported[[:space:]]*$' \
 					"the unavailable cross-CPU race is reported as a skip"
 			else
 				expect_in "irq-action-race-smp4" \

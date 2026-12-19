@@ -611,10 +611,30 @@ elif 'driver_selftest=riscv-task-irq' in cmdline:
 elif 'driver_selftest=smccc' in cmdline:
     text += 'SMCCC SOC ID conduit probing passed\nselftest summary: 1 passed, 0 failed\n'
 elif 'driver_selftest=irq-action-race' in cmdline:
-    text += ('IRQ action reader/reaper ordering skipped: uniprocessor\n'
-             if cpus == 1 else
-             'IRQ action reader/reaper ordering passed\n')
-    text += 'selftest summary: 1 passed, 0 failed\n'
+    if cpus == 1:
+        mode = os.environ.get('FAKE_IRQ_ACTION_RACE_MODE')
+        if mode == 'extra-skip':
+            text += ('SKIP: IRQ action reader/reaper ordering: '
+                     'Operation not supported\n')
+            extra_skip = ('SKIP: unrelated optional selftest: '
+                          'Operation not supported\n')
+            text += extra_skip * 9
+            text += ('selftest summary: 0 passed, 0 failed\n'
+                     'selftests skipped: 10\n')
+        elif mode == 'wrong-reason':
+            text += ('SKIP: IRQ action reader/reaper ordering: No such device\n'
+                     'selftest summary: 0 passed, 0 failed\n'
+                     'selftests skipped: 1\n')
+        elif mode == 'failed':
+            text += ('FAIL: IRQ action reader/reaper ordering: Input/output error\n'
+                     'selftest summary: 0 passed, 1 failed\n')
+        else:
+            text += ('SKIP: IRQ action reader/reaper ordering: Operation not supported\n'
+                     'selftest summary: 0 passed, 0 failed\n'
+                     'selftests skipped: 1\n')
+    else:
+        text += ('IRQ action reader/reaper ordering passed\n'
+                 'selftest summary: 1 passed, 0 failed\n')
 elif 'memtest=512K' in cmdline:
     text += ('kernel memory test done: 1 passed, 0 failed, 0 bad words\n'
              'testing 524288 bytes\n')
@@ -655,7 +675,12 @@ else:
         text += ('interrupt controller: gic-v3\n'
                  'clockevent: arch_sys_timer irq 27 at 100 Hz\n'
                  'pass: the cpu comes back from a task that never yields\n')
-output.write_text(text + 'Powering off\n')
+if os.environ.get('FAKE_IRQ_ACTION_RACE_MODE') == 'crlf':
+    text = text.replace('\n', '\r\n')
+    text += 'Powering off\r\n'
+else:
+    text += 'Powering off\n'
+output.write_text(text)
 if os.environ.get('FAKE_OMIT_LOG'):
     output.unlink()
 ''')
@@ -858,10 +883,41 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def test_real_runner_exact_irq_action_cases_run_their_producers(self):
         for case in ('irq-action-race-smp1', 'irq-action-race-smp4'):
             with self.subTest(case=case):
-                result = self.run_runner(case)
+                overrides = ({'FAKE_IRQ_ACTION_RACE_MODE': 'crlf'}
+                             if case == 'irq-action-race-smp1' else {})
+                result = self.run_runner(case, **overrides)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                logs = list(self.output.glob('kernel-tests.*'))[-1]
-                self.assertTrue((logs / f'{case}.log').is_file())
+                logs = list(self.output.glob('kernel-tests.*'))
+                self.assertTrue(logs)
+                logs = max(logs, key=lambda path: path.stat().st_mtime_ns)
+                log = logs / f'{case}.log'
+                self.assertTrue(log.is_file())
+                text = log.read_text()
+                if case == 'irq-action-race-smp1':
+                    self.assertIn(
+                        'SKIP: IRQ action reader/reaper ordering: Operation not supported', text)
+                    self.assertIn('selftest summary: 0 passed, 0 failed', text)
+                    self.assertIn('selftests skipped: 1', text)
+                else:
+                    self.assertIn('selftest summary: 1 passed, 0 failed', text)
+
+    def test_real_runner_rejects_invalid_irq_action_smp1_results(self):
+        cases = (
+            ('extra-skip',
+             'the uniprocessor guest skips exactly one cross-CPU probe'),
+            ('wrong-reason',
+             'the unavailable cross-CPU race is reported as a skip'),
+            ('failed',
+             'the uniprocessor guest reports no cross-CPU race failure'),
+        )
+        for mode, expected_failure in cases:
+            with self.subTest(mode=mode):
+                result = self.run_runner(
+                    'irq-action-race-smp1', FAKE_IRQ_ACTION_RACE_MODE=mode)
+                self.assertNotEqual(result.returncode, 0,
+                                    result.stdout + result.stderr)
+                self.assertIn(f'FAIL irq-action-race-smp1: {expected_failure}',
+                              result.stdout)
 
     def test_real_runner_exact_gunyah_cases_run_their_producer(self):
         for case, marker in (('gunyah-rpc-smp4', 'Gunyah RM RPC'),
