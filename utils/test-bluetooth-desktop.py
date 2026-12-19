@@ -474,6 +474,8 @@ def main():
             assert re.search(rf"^Cap{cap}:\s+0{{16}}\s*$", status, re.M)
         cgroup = guest.command(f"cat /proc/{settings_pid}/cgroup")
         assert re.search(r"^0::/system/desktop-session/0/apps/[1-9]\d*\r?$", cgroup, re.M)
+        windows = guest.call("/desktop/wm/0", "List")
+        assert any(window.get("pid") == settings_pid for window in windows), windows
         screenshot("home.ppm")
         tab_to(lambda line: 'button focused "Bluetooth' in line)
         key("ret")
