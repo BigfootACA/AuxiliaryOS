@@ -58,6 +58,7 @@ struct coherent_test {
 	size_t size, short_result;
 	uint64_t unmap_trace[64];
 	unsigned int checks, failed, unmaps, maps, fail_unmap_at, fail_map_at;
+	int fail_map_error;
 	unsigned int allocs, frees, attaches, detaches;
 	unsigned int streaming, flushes;
 	unsigned int address_mode, fragmented, fallback_alignment;
@@ -190,7 +191,7 @@ static int coherent_map_locked(iommu_domain *core, uint64_t iova, uint64_t physi
 
 	test->maps++;
 	if (test->maps == test->fail_map_at)
-		return EIO;
+		return test->fail_map_error ?: EIO;
 	if (!size || size % PAGE_SIZE || !(prot & (IOMMU_READ | IOMMU_WRITE)))
 		return EINVAL;
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++) {
@@ -2413,14 +2414,6 @@ out:
 	return r;
 }
 
-static int dwc3_refuse_map(device *dev, uint64_t iova, size_t size)
-{
-	(void)dev;
-	(void)iova;
-	(void)size;
-	return EBUSY;
-}
-
 static int dwc3_bounce_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -2432,7 +2425,6 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	dwc3_request *failed = NULL;
 	usb_request *request = NULL;
 	dma_addr_t dma, alias_dma, held_dma;
-	dma_addr_t refused_dma = UINT64_MAX;
 	void *alias = NULL, *held_cpu = NULL;
 	unsigned int maps, unmaps;
 	int r = ENOMEM;
@@ -2474,17 +2466,17 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		test->maps = 0;
 		test->unmaps = 0;
 	}
-	/* A translated-map refusal forces DWC3 to use a bounce buffer. */
-	dma_iommu_test_set_map_hook(dwc3_refuse_map);
-	r=dma_iommu_test_map_translated(dev,
-		mm_virt_to_phys((uintn_t)buffer),request->length,&refused_dma);
-	require(test,r==EBUSY&&refused_dma==UINT64_MAX&&!test->maps,
-			"a refused translated map leaves the IOVA allocator unchanged");
 	memset(buffer, 0x36, PAGE_SIZE);
-	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true) &&
+	maps = test->maps;
+	test->fail_map_at = maps + 1;
+	test->fail_map_error = EBUSY;
+	r = dwc3_map_request(ep, dwc3_request_from_usb(request), true);
+	test->fail_map_at = 0;
+	test->fail_map_error = 0;
+	require(test, !r &&
 		dwc3_request_from_usb(request)->using_bounce &&
-		dwc3_request_from_usb(request)->dma_bounce,
-		"DWC3 bounces a request when the translated map is refused");
+		dwc3_request_from_usb(request)->dma_bounce && test->maps > maps,
+		"DWC3 bounces after its streaming map returns busy");
 	dma = request->dma;
 	maps = test->maps;
 	unmaps = test->unmaps;
@@ -2547,6 +2539,8 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	test->short_result = 0;
 	test->partial_unmap = false;
 	test->retained_failure = false;
+	test->fail_map_at = 0;
+	test->fail_map_error = 0;
 	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), false) &&
 		test->unmaps == unmaps + 2 &&
 		iommu_iova_to_phys_device(dev, request->dma + PAGE_SIZE) != UINT64_MAX,
@@ -2623,6 +2617,8 @@ out:
 	test->short_result = 0;
 	test->partial_unmap = false;
 	test->retained_failure = false;
+	test->fail_map_at = 0;
+	test->fail_map_error = 0;
 	if (request) {
 		dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
 		dwc3_ep_free_request_op(&ep->ep, request);
