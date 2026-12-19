@@ -1684,6 +1684,10 @@ static int dma_noncontiguous_reserve(dma_coherent_mapping *mapping, size_t requi
 	if (preserve_order) {
 		alignment = MAX(BIT(21), required);
 		offset = page_to_phys(mapping->pages[0]) & (alignment - 1);
+		if (offset & (required - 1)) {
+			alignment = required;
+			offset = 0;
+		}
 	}
 	mapping->domain = iommu_device_domain(mapping->dev);
 	r = dma_iommu_reserve(mapping->dev, dma_coherent_mask(mapping->dev),
