@@ -3,7 +3,7 @@
 export PATH=/bin:/usr/bin
 mountpoint=/run/android-image-fixtures
 mkdir -p "$mountpoint" || exit 1
-mount -t ext2 /dev/vda "$mountpoint" || exit 1
+mount -t ext2 -o rw /dev/vda "$mountpoint" || exit 1
 status=0
 negative=
 grep -q 'lp_test_negative=1' /proc/cmdline && negative=negative

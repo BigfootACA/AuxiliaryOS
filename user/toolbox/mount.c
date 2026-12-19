@@ -110,15 +110,25 @@ static bool operation_option(const char*option){
 
 static int parse_mount_options(
 	const char*text,unsigned long*flags,char**data,bool*make_directory,
-	char**mkdir_mode,bool*unsupported_operation
+	char**mkdir_mode,bool*unsupported_operation,bool*explicit_rw,
+	bool*defaults_seen
 ){
 	char*copy=strdup(text),*save=NULL;
 	if(!copy)return -1;
 	for(char*option=strtok_r(copy,",",&save);option;
 	    option=strtok_r(NULL,",",&save)){
-		if(!strcmp(option,"defaults"))continue;
-		if(!strcmp(option,"ro"))*flags|=MS_RDONLY;
-		else if(!strcmp(option,"rw"))*flags&=~MS_RDONLY;
+		if(!strcmp(option,"defaults")){
+			if(defaults_seen)*defaults_seen=true;
+			continue;
+		}
+		if(!strcmp(option,"ro")){
+			*flags|=MS_RDONLY;
+			if(explicit_rw)*explicit_rw=false;
+		}
+		else if(!strcmp(option,"rw")){
+			*flags&=~MS_RDONLY;
+			if(explicit_rw)*explicit_rw=true;
+		}
 		else if(!strcmp(option,"nosuid"))*flags|=MS_NOSUID;
 		else if(!strcmp(option,"suid"))*flags&=~MS_NOSUID;
 		else if(!strcmp(option,"nodev"))*flags|=MS_NODEV;
@@ -155,6 +165,11 @@ static int parse_mount_options(
 	}
 	free(copy);
 	return 0;
+}
+
+static bool mount_type_write_gated(const char*type){
+	return type&&(!strcmp(type,"fat")||!strcmp(type,"f2fs")||
+		!strcmp(type,"ext2")||!strcmp(type,"ext3")||!strcmp(type,"ext4"));
 }
 
 static bool special_source(const char*source){
@@ -369,13 +384,13 @@ static int perform_mount(
 ){
 	unsigned long flags=0;
 	char*data=NULL,*prefixed=NULL,*mkdir_mode=command_mkdir_mode?strdup(command_mkdir_mode):NULL;
-	bool unsupported_operation=false;
+	bool unsupported_operation=false,explicit_rw=false,defaults_seen=false;
 	int status=1;
 	if(command_mkdir_mode&&!mkdir_mode){perror_msg(NULL);return 1;}
 	if(fstab_options&&parse_mount_options(fstab_options,&flags,&data,&make_directory,
-	   &mkdir_mode,&unsupported_operation)<0){perror_msg(NULL);goto done;}
+	   &mkdir_mode,&unsupported_operation,&explicit_rw,&defaults_seen)<0){perror_msg(NULL);goto done;}
 	if(command_options&&parse_mount_options(command_options,&flags,&data,&make_directory,
-	   &mkdir_mode,&unsupported_operation)<0){perror_msg(NULL);goto done;}
+	   &mkdir_mode,&unsupported_operation,&explicit_rw,&defaults_seen)<0){perror_msg(NULL);goto done;}
 	if(unsupported_operation){status=unsupported("requested mount operation");goto done;}
 	if(!source||special_source(source)){
 		status=unsupported("filesystem label or UUID lookup");goto done;
@@ -389,6 +404,12 @@ static int perform_mount(
 		type=probed;
 	}
 	if(!strcmp(type,"vfat")||!strcmp(type,"msdos"))type="fat";
+	if(defaults_seen&&mount_type_write_gated(type)&&!explicit_rw)
+		fprintf(stderr,"mount: defaults leaves gated filesystem %s read-only; use rw\n",type);
+	/* The kernel carries write consent in mount data for gated filesystems. */
+	if(explicit_rw&&mount_type_write_gated(type)&&append_mount_data(&data,"rw")<0){
+		perror_msg(NULL);goto done;
+	}
 	if(prefixed_mount_target(target_prefix,target,&prefixed)<0){perror_msg(NULL);goto done;}
 	if(prefixed)target=prefixed;
 	if(onlyonce){

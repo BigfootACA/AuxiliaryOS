@@ -33,22 +33,33 @@ static char*value(const char*line,const char*name,const char*fallback){
 	return fallback?strdup(fallback):NULL;
 }
 
-static int run(const char*filesystem,const char*drive,const char*mountpoint,const char*offset){
+static int run(const char*filesystem,const char*drive,const char*mountpoint,
+	const char*offset,const char*metadata_files){
 	if(mkdir(mountpoint,0755)<0&&errno!=EEXIST)return 1;
 	char mount_options[64];
 	unsigned long flags=0;
-	if(offset)snprintf(mount_options,sizeof(mount_options),"offset=%s",offset);
-	else mount_options[0]=0;
-	if(!strcmp(filesystem,"erofs"))flags=MS_RDONLY;
-	if(mount(drive,mountpoint,filesystem,flags,offset?mount_options:NULL)<0){
+	if(!strcmp(filesystem,"erofs")){
+		flags=MS_RDONLY;
+		/* EROFS is an optionless optical driver; read-only is a flag. */
+		mount_options[0]=0;
+	}else if(offset)snprintf(mount_options,sizeof(mount_options),"rw,offset=%s",offset);
+	else strlcpy(mount_options,"rw",sizeof(mount_options));
+	if(mount(drive,mountpoint,filesystem,flags,
+		!strcmp(filesystem,"erofs")?NULL:mount_options)<0){
 		fprintf(stderr,"fsbench: mount %s on %s failed: %s\n",
 			drive,mountpoint,strerror(errno));
 		return 1;
 	}
 	char*fsbench[]={"fsbench","--filesystem",(char*)filesystem,
 		!strcmp(filesystem,"erofs")?(char*)"--read-only":(char*)mountpoint,
-		!strcmp(filesystem,"erofs")?(char*)mountpoint:NULL,NULL};
-	int status=fsbench_main(!strcmp(filesystem,"erofs")?5:4,fsbench);
+		!strcmp(filesystem,"erofs")?(char*)mountpoint:NULL,
+		NULL,NULL,NULL};
+	int argc=!strcmp(filesystem,"erofs")?5:4;
+	if(metadata_files){
+		fsbench[argc++]=(char*)"--metadata-files";
+		fsbench[argc++]=(char*)metadata_files;
+	}
+	int status=fsbench_main(argc,fsbench);
 	(void)umount(mountpoint);
 	return status;
 }
@@ -66,10 +77,12 @@ int main(void){
 	char*drive=line?value(line,"fsbench_drive","/dev/vda1"):NULL;
 	char*mountpoint=line?value(line,"fsbench_mount","/mnt"):NULL;
 	char*offset=line?value(line,"fsbench_offset",NULL):NULL;
+	char*metadata_files=line?value(line,"fsbench_metadata_files",NULL):NULL;
 	ipcbus_result_release(bus,&reply);
 	ipcbus_destroy(bus);
 	int status=filesystem&&drive&&mountpoint?
-		run(filesystem,drive,mountpoint,offset):1;
+		run(filesystem,drive,mountpoint,offset,metadata_files):1;
 	free(filesystem);free(drive);free(mountpoint);free(offset);
+	free(metadata_files);
 	return status;
 }
