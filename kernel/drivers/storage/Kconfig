@@ -29,6 +29,12 @@ config ZRAM
 	select COMPRESS_ZLIB
 	default y if FULL || QEMU
 
+config VDISK
+	bool "Virtual disk images"
+	select COMPRESS_ZLIB
+	select COMPRESS_ZSTD
+	default y if FULL || QEMU
+
 config UFS
 	bool "UFS controllers"
 	depends on ARM || ARM64 || RISCV

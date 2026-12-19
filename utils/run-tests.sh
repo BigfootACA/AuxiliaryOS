@@ -507,6 +507,7 @@ validate_of_selection(){
 	done
 }
 VALID_GROUPS="$VALID_GROUPS partmgr ktz8866"
+VALID_GROUPS="$VALID_GROUPS vdisk"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
@@ -1370,7 +1371,7 @@ run_case(){
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
 		charger-mode-policy|fuse)memory=256;;
-		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
+		partmgr-live|partmgr-flock|partmgr-rescan|vdisk)memory=512;;
 		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
 		efi-configaccess)memory=512;;
@@ -1439,7 +1440,7 @@ run_case(){
 	ktools-sensor-native|sensor-credential-drop)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	case "$args" in
-		*driver_selftest=all*|*efi-block*)extra="-initrd $DRIVER_INITRAMFS";;
+		*driver_selftest=all*|*driver_selftest=vdisk*|*efi-block*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
 	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru|efi-configaccess)extra="-initrd $DRIVER_INITRAMFS";;esac
@@ -2565,7 +2566,7 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_selected efi-el1||group_selected efi-storage-passthru||
 	group_selected efi-configaccess||group_selected display-present||
 	group_selected qcom-bam||group_selected qcom-serial-dt||
-	group_selected efi-block-teardown;then
+	group_selected efi-block-teardown||group_selected vdisk;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -5356,6 +5357,10 @@ if group_selected sched-joiner;then
 		'task remote join wakeup selftest passed' \
 		"a remote CPU wakes the task joining its zombie child"
 fi
+run_case "vdisk" 1 yes "loglevel=6 driver_selftest=vdisk kernel_only_test"
+expect_in "vdisk" "$LOGDIR/vdisk.log" \
+	'vdisk self test: [1-9][0-9]* passed, 0 failed' \
+	"the virtual disk framework and qcow2 backend pass"
 
 run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
 expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \

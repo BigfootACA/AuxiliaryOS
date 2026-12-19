@@ -70,6 +70,9 @@ for source in "$TOPDIR"/utils/fixtures/qcom-power/*.dts;do
 	name="${source##*/}"
 	dtc -I dts -O dtb -o "$root/qcom-power/${name%.dts}.dtb" "$source"
 done
+if [ "${VDISK_FIXTURES:-0}" = 1 ];then
+	python3 "$TOPDIR/utils/vdisk-fixtures.py" "$root/vdisk-fixtures"
+fi
 # The DT fixtures are several megabytes and only the targeted USB run
 # consumes them; keep them out of the memory-tight full-suite boot.
 if [ -n "${USB_DT_FIXTURES:-}" ]&&[ -d "$BUILD_DIR/usb-fixtures" ];then
