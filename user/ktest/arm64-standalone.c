@@ -57,6 +57,11 @@ static int snapshot_selftest(void){
 int main(int argc,char**argv){
 	ktest_arm64_context_executable=argv[0];
 	ktest_arm64_context_external=true;
+	if(argc==2&&!strcmp(argv[1],"--test")){
+		char*args[]={argv[0],"--qemu",NULL};
+		execve(args[0],args,environ);
+		return 111;
+	}
 	if(argc==3&&!strcmp(argv[1],"--test")){
 		if(!strcmp(argv[2],"snapshot"))return snapshot_selftest();
 		if(!strcmp(argv[2],"block")){
