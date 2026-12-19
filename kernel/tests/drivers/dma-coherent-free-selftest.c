@@ -2587,7 +2587,13 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		failed = dwc3_request_from_usb(failed_usb);
 		failed_usb->buf = buffer;
 		failed_usb->length = 24;
-		require(test, !dwc3_map_request(ep, failed, true),
+		maps = test->maps;
+		test->fail_map_at = maps + 1;
+		test->fail_map_error = EBUSY;
+		r = dwc3_map_request(ep, failed, true);
+		test->fail_map_at = 0;
+		test->fail_map_error = 0;
+		require(test, !r && failed->using_bounce && failed->dma_bounce,
 			"allocate a second bounce request for free retry coverage");
 		dwc3_unmap_request(gadget, failed);
 		failed->request.length = 2 * PAGE_SIZE;
