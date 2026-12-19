@@ -142,6 +142,8 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-lmh-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-i2c-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-serial-dt-selftest.c.o
+include $(TOPDIR)/kernel/tests/drivers/qcom-serial-fixtures/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-touch-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/downstream-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/smb1355-selftest.c.o
