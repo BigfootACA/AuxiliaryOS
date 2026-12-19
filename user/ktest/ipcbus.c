@@ -100,6 +100,12 @@ static int32_t srv_creds(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	return msg->tgid==getppid()&&msg->pid>0;
 }
 
+static int32_t srv_authorized(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)msg;(void)ud;
+	if(ipcbus_call_authorized(call)<0)return -errno;
+	return 0;
+}
+
 static int32_t srv_big(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	static uint8_t big[BIG];
 	ipcbus_value*v;
@@ -296,7 +302,8 @@ static bool serve_properties(int bus){
 
 static int serve(void){
 	static const struct{const char*name;ipcbus_method_cb cb;}methods[]={
-		{"Echo",srv_echo},{"Creds",srv_creds},{"Big",srv_big},{"Silent",srv_silent},
+		{"Echo",srv_echo},{"Creds",srv_creds},{"Authorized",srv_authorized},
+		{"Big",srv_big},{"Silent",srv_silent},
 		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
 		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
 		{"Fail",srv_fail},{"BadFail",srv_bad_fail},{"Count",srv_count},{"Counted",srv_counted},
@@ -873,6 +880,9 @@ static void test_calls(int bus){
 		"a method in another process answers");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(v);
+	check(!ipcbus_call_method(bus,PATH,"Authorized",NULL,&res)&&!res.status,
+		"the server can recheck an authorized call");
+	ipcbus_result_release(bus,&res);
 	check(!ipcbus_call_method(bus,PATH,"Creds",NULL,&res)&&res.status==1&&ipcbus_view_is_null(res.value),
 		"the server sees who called, and a status alone answers NULL");
 	ipcbus_result_release(bus,&res);
@@ -1214,6 +1224,29 @@ static void test_property_batch_ends(int bus){
 	ipcbus_close(props[0]);
 	ipcbus_close(props[1]);
 	ipcbus_destroy(watcher);
+}
+
+static void test_owner_bus(int bus){
+	static const char path[]=PATH "/owner-bus";
+	ipcbus_result res={0};
+	ipcbus_value*value=ipcbus_value_int(7);
+	int other=new_bus();
+	int prop=ipcbus_create_property(bus,path,"Value",0,value,NULL,NULL);
+	bool set=prop>=0&&!ipcbus_set_owner_bus(prop,ipcbus_bus_id(bus));
+	check(set,"a property accepts its owner bus");
+	if(set){
+		int64_t got=0;
+		check(!ipcbus_read_property(bus,path,"Value",&res)&&ipcbus_view_int(res.value,&got)&&got==7,
+			"the owner bus can still read its property");
+		ipcbus_result_release(bus,&res);
+		errno=0;
+		check(ipcbus_read_property(other,path,"Value",&res)<0&&errno==EACCES,
+			"another bus cannot read an owner-bus property");
+		ipcbus_result_release(other,&res);
+	}
+	if(prop>=0)ipcbus_close(prop);
+	if(value)ipcbus_value_free(value);
+	if(other>=0)ipcbus_destroy(other);
 }
 
 static void test_property_many(int bus){
@@ -2618,6 +2651,7 @@ void test_ipcbus(void){
 	check(bus>=0,"create the client bus");
 	sub=ipcbus_subscribe(bus,PATH,"Ready",on_ready,NULL);
 	check(sub>=0&&poll_until(bus,&ready,5000),"the server's Ready channel comes up");
+	test_owner_bus(bus);
 	test_kernel_method(bus);
 	if(ready)test_calls(bus);
 	if(ready)test_call_copyout_spill();
