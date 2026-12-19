@@ -63,11 +63,13 @@ static int stop_call(ipcbus_kcall*call,void*priv){
 	return -hci_stop_discovery_sync(priv);
 }
 
-static int property(struct hci_dev*hdev,const char*name,ipcbus_writer*w,ipcbus_kproperty**out){
+static int property(struct hci_dev*hdev,const char*name,uint32_t mode,
+	ipcbus_writer*w,ipcbus_kproperty**out){
 	const void*data;
 	size_t length;
 	int r=ipcbus_writer_finish(w,&data,&length);
-	if(!r)r=ipcbus_kproperty_create(hdev->path,name,IPCBUS_PROP_READONLY,data,length,NULL,NULL,out);
+	if(!r)r=ipcbus_kproperty_create_mode(hdev->path,name,IPCBUS_PROP_READONLY,
+		mode,data,length,NULL,NULL,out);
 	return r;
 }
 
@@ -123,16 +125,16 @@ int hci_bus_register(struct hci_dev*hdev){
 	hdev->bus=bus;
 	ipcbus_writer_init(&w,buffer,sizeof(buffer));
 	ipcbus_write_bool(&w,false);
-	if((r=property(hdev,"Powered",&w,&bus->powered)))goto fail;
-	if((r=property(hdev,"Discovering",&w,&bus->discovering)))goto fail;
-	if((r=property(hdev,"Blocked",&w,&bus->blocked)))goto fail;
-	if((r=property(hdev,"Connectable",&w,&bus->connectable)))goto fail;
+	if((r=property(hdev,"Powered",0444,&w,&bus->powered)))goto fail;
+	if((r=property(hdev,"Discovering",0444,&w,&bus->discovering)))goto fail;
+	if((r=property(hdev,"Blocked",0444,&w,&bus->blocked)))goto fail;
+	if((r=property(hdev,"Connectable",0444,&w,&bus->connectable)))goto fail;
 	ipcbus_writer_reset(&w);
 	ipcbus_write_string(&w,"00:00:00:00:00:00");
-	if((r=property(hdev,"Address",&w,&bus->address)))goto fail;
+	if((r=property(hdev,"Address",IPCBUS_SYSTEM_ONLY|0444,&w,&bus->address)))goto fail;
 	ipcbus_writer_reset(&w);
 	ipcbus_write_blob(&w,snoop_header,sizeof(snoop_header));
-	if((r=property(hdev,"MonitorHeader",&w,&bus->monitor_header)))goto fail;
+	if((r=property(hdev,"MonitorHeader",0444,&w,&bus->monitor_header)))goto fail;
 	if((r=link_property(hdev,"Device",hci_device_read,&bus->device_prop)))
 		goto fail;
 	if((r=link_property(hdev,"Instance",hci_instance_read,
@@ -142,7 +144,8 @@ int hci_bus_register(struct hci_dev*hdev){
 		goto fail;
 	if((r=link_property(hdev,"DefaultAddress",hci_default_address_read,
 	   &bus->default_address)))goto fail;
-	if((r=ipcbus_kchannel_create(hdev->path,"DeviceFound",&bus->found)))goto fail;
+	if((r=ipcbus_kchannel_create_mode(hdev->path,"DeviceFound",
+		IPCBUS_SYSTEM_ONLY|0444,&bus->found)))goto fail;
 	if((r=ipcbus_kchannel_create(hdev->path,"Monitor",&bus->monitor)))goto fail;
 	if((r=ipcbus_kchannel_set_perm(bus->monitor,0,0,0600,NULL,0)))goto fail;
 	if((r=method(hdev,"SetPowered",power_call,&bus->set_powered)))goto fail;
