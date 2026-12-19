@@ -33,3 +33,4 @@ int image_emit(struct image_output *o, const uint8_t *data, size_t length)
 }
 EOF
 "$out/sparse"
+python3 utils/test-fastboot-image.py --selftest-log-probe

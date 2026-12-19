@@ -16,6 +16,7 @@ typedef struct test_daemon {
 	int error;
 	int64_t last_activity;
 	bool test_authorization;
+	bool session_reset_checked;
 	int active_slot;
 } test_daemon;
 
@@ -109,6 +110,19 @@ static int daemon_bridge_abi(test_daemon *daemon)
 	return 0;
 }
 
+static int daemon_usb_disconnect(test_daemon *daemon)
+{
+	ipcbus_result result = {0};
+	int error = ipcbus_call_method(daemon->client.bus,
+				       "/test/usb/fastboot-wire",
+				       "Disconnect", NULL, &result);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(daemon->client.bus, &result);
+	return error;
+}
+
 static int daemon_event(void *private, const fastboot_bridge_event *event)
 {
 	test_daemon *daemon = private;
@@ -120,8 +134,47 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 	if (download_event)
 		daemon->last_activity = monotonic_ms();
 	if (event->kind && !strcmp(event->kind, "session-reset")) {
+		fastboot_bridge_event erase = {
+			.kind = "erase",
+			.text = "small",
+		};
+		const char *ignored;
+		bool was_authorized = daemon->state.authorization_verified;
 		install_reset_session(&daemon->state);
+		daemon->session_reset_checked = was_authorized &&
+			!daemon->state.authorization_verified &&
+			install_handle_event(&daemon->state, &erase, &ignored) ==
+				EACCES;
 		daemon->last_activity = 0;
+		return 0;
+	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-disconnect")) {
+		if (!event->id)
+			return EINVAL;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id, 0,
+						    "OKAY", "");
+		if (reply_error && reply_error != ESTALE) {
+			daemon->error = reply_error;
+			return reply_error;
+		}
+		usleep(100000);
+		int error = daemon_usb_disconnect(daemon);
+		if (error)
+			daemon->error = error;
+		return 0;
+	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-session-reset")) {
+		int error = daemon->session_reset_checked ? 0 : EACCES;
+		if (!event->id)
+			return error;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						    error ? -error : 0,
+						    error ? "FAIL" : "OKAY",
+						    error ? "session reset did not revoke erase authorization" : "");
+		if (reply_error && reply_error != ESTALE)
+			daemon->error = reply_error;
 		return 0;
 	}
 	if (event->kind && !strcmp(event->kind, "oem") && event->text &&

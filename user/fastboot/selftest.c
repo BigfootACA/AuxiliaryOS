@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <ipcbus.h>
+#include "bridge.h"
 #include "install.h"
 #include "testd.h"
 
@@ -181,6 +182,37 @@ static int run_formal(void)
 	return error ? 1 : 0;
 }
 
+static int run_uid0_claim(void)
+{
+	ipcbus_result result = {0};
+	int bus, error;
+	if (getuid() != 0) {
+		printf("fastboot-selftest: UID 0 claim test did not run as root\n");
+		return 1;
+	}
+	if ((bus = ipcbus_create()) < 0)
+		return 1;
+	error = ipcbus_call_method(bus, FASTBOOT_BRIDGE_PATH, "Claim", NULL,
+				   &result);
+	if (error < 0)
+		error = errno;
+	else {
+		error = result.status < 0 ? -result.status : 0;
+		ipcbus_result_release(bus, &result);
+	}
+	ipcbus_destroy(bus);
+	if (error == EACCES) {
+		printf("fastboot-selftest: unauthorized UID 0 Claim rejected: EACCES\n");
+		return 0;
+	}
+	if (!error)
+		printf("fastboot-selftest: unauthorized UID 0 Claim accepted\n");
+	else
+		printf("fastboot-selftest: unauthorized UID 0 Claim returned %s\n",
+		       strerror(error));
+	return 1;
+}
+
 static int run_wire_daemon(void)
 {
 	char ready[256];
@@ -236,12 +268,19 @@ static int run_wire_daemon(void)
 int main(void)
 {
 	char mode[16];
-	bool formal, wire_daemon;
+	bool formal, wire_daemon, uid0_claim;
 	int error;
 	formal = cmdline_value(mode, sizeof(mode), "fastboot_selftest_mode") &&
 		!strcmp(mode, "formal");
 	wire_daemon = cmdline_value(mode, sizeof(mode), "fastboot_selftest_mode") &&
 		!strcmp(mode, "wire-daemon");
+	uid0_claim = cmdline_value(mode, sizeof(mode), "fastboot_selftest_mode") &&
+		!strcmp(mode, "uid0-claim");
+	if (uid0_claim) {
+		error = run_uid0_claim();
+		poweroff();
+		return error;
+	}
 	for (unsigned i = 0; i < 300 && !if_nametoindex("eth0"); i++)
 		usleep(100000);
 	if (!set_address("eth0", TEST_ADDRESS)) {

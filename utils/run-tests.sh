@@ -2664,7 +2664,11 @@ if group_selected fastboot;then
 	EXECUTED_CASES+=("fastboot")
 	record_case_log fastboot "$LOGDIR/fastboot.log"
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-image.py" \
+	if
+		O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-production.py" \
+			--build "$BUILD_DIR" --work "$LOGDIR/fastboot-production" \
+			>"$LOGDIR/fastboot-production.log" 2>&1 &&
+		O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-image.py" \
 			--build "$BUILD_DIR" --work "$LOGDIR/fastboot" \
 			--qemu "$QEMU" --machine "$QEMU_MACHINE" \
 			--accel "$QEMU_ACCEL" --cpu "$GUEST_QEMU_CPU" \

@@ -32,6 +32,9 @@ def require_clean_selftest_log(text, context):
     counts = re.findall(r"(\d+)\s+passed,\s*(\d+)\s+failed", text)
     if not counts:
         raise RuntimeError(f"{context} did not report a selftest failure count")
+    if re.search(r"(?m)^.*\bFAIL:", text):
+        raise RuntimeError(f"{context} reported an explicit FAIL line:\n"
+                           f"{text[-4000:]}")
     failures = sum(int(failed) for _, failed in counts)
     if failures:
         raise RuntimeError(f"{context} reported {failures} selftest failures:\n"
@@ -152,7 +155,21 @@ def wire_trace(connection, event, **fields):
           f"conn={connection} {event}{text}", file=sys.stderr, flush=True)
 
 
-def qemu_command(args, disk, log, port, formal=False, extra_append=""):
+def selftest_log_probe():
+    require_clean_selftest_log("selftest summary: 1 passed, 0 failed", "probe")
+    for text in (
+            "selftest summary: 0 passed, 0 failed\nERROR: wire FAIL: rejected",
+            "selftest summary: 1 passed, 0 failed\nFAIL: relay mismatch"):
+        try:
+            require_clean_selftest_log(text, "probe")
+        except RuntimeError:
+            continue
+        raise RuntimeError("explicit FAIL line was accepted")
+    print("fastboot selftest log parser rejects explicit FAIL lines")
+
+
+def qemu_command(args, disk, log, port, formal=False, extra_append="",
+                 bridge_timeout=5000):
     accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
     cpu = args.cpu or os.environ.get("QEMU_CPU")
     if not cpu:
@@ -162,7 +179,8 @@ def qemu_command(args, disk, log, port, formal=False, extra_append=""):
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
               "fastboot_loopback_test=1 fastboot_test_authorization=1 "
               "install_mode=fastboot "
-              "fastboot_bridge_timeout_ms=1500 fastboot_active_slot=a")
+              f"fastboot_bridge_timeout_ms={bridge_timeout} "
+              "fastboot_active_slot=a")
     if os.environ.get("FASTBOOT_TCP_TRACE") == "1":
         append += " fastboot_tcp_trace=1"
     if formal:
@@ -181,6 +199,48 @@ def qemu_command(args, disk, log, port, formal=False, extra_append=""):
         "-device", "virtio-net-pci,netdev=net0",
         "-serial", f"file:{log}",
     ]
+
+
+def run_uid0_claim(args, work):
+    disk = work / "uid0-claim.img"
+    log = work / "uid0-claim.log"
+    create_disk(disk)
+    accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
+    cpu = args.cpu or os.environ.get("QEMU_CPU")
+    if not cpu:
+        cpu = "host" if accel == "kvm" else "cortex-a710"
+    machine = args.machine or os.environ.get("QEMU_MACHINE") or \
+        "virt,virtualization=off"
+    append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
+              "fastboot_selftest_mode=uid0-claim install_mode=fastboot")
+    command = [
+        args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
+        "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
+        "-device", "virtio-rng-pci",
+        "-kernel", args.build / "kernel.kern",
+        "-initrd", args.build / "test-initramfs.cpio",
+        "-append", append,
+        "-drive", f"file={disk},format=raw,if=virtio",
+        "-serial", f"file:{log}",
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    try:
+        process.wait(timeout=180)
+        text = log.read_text(errors="replace")
+        if "fastboot-selftest: unauthorized UID 0 Claim rejected: EACCES" \
+                not in text:
+            raise RuntimeError(
+                "unauthorized UID 0 Claim was not rejected:\n" + text[-4000:])
+        print("fastboot unauthorized UID 0 Claim: rejected with EACCES")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def wait_ready(process, log, timeout=180):
@@ -602,7 +662,7 @@ def command_plan(args, images, port):
         raise RuntimeError(f"sparse holes flash failed: {holes_reply}")
     holes_sock.close()
     flashes = int(getvar(args, port, "install-flashes"))
-    fastboot(args, port, "oem", "test-delay", "3000")
+    fastboot(args, port, "oem", "test-delay", "8000")
     fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
     holes_sock = wire_stage_open(port, images["holes_base"])
     wire_command_sock(holes_sock, "oem image-sha256 " +
@@ -612,7 +672,7 @@ def command_plan(args, images, port):
     if not timed_out.startswith("FAIL") or \
             "target state unknown" not in timed_out:
         raise RuntimeError(f"flash timeout did not report FAIL state: {timed_out}")
-    time.sleep(4)
+    time.sleep(10)
     if int(getvar(args, port, "install-flashes")) != flashes + 1:
         raise RuntimeError("slow flash did not finish after the bridge timeout")
     fastboot(args, port, "getvar", "version")
@@ -661,6 +721,11 @@ def command_plan(args, images, port):
     fastboot(args, port, "flash", "persist", images["system"], expect=1)
     fastboot(args, port, "flash", "small", images["too_large"], expect=1)
     fastboot(args, port, "flash", "system", images["malformed"], expect=1)
+    verify_unsupported(args, port)
+    fastboot_done(args, port)
+
+
+def verify_unsupported(args, port):
     fastboot(args, port, "reboot", expect=1)
     fastboot(args, port, "oem", "install-commit", expect=1)
     if getvar(args, port, "install-committed") != "0":
@@ -672,7 +737,32 @@ def command_plan(args, images, port):
                  "install-flashes=", "install-failed=", "install-error="):
         if line not in status:
             raise RuntimeError(f"oem status INFO missing {line!r}: {status}")
-    fastboot_done(args, port)
+
+
+def run_unsupported(args, work):
+    disk = work / "unsupported.img"
+    log = work / "unsupported.log"
+    create_disk(disk)
+    port = free_port()
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port), stdout=subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        wait_ready(process, log)
+        wait_listener(port)
+        initial_install_sequence(args, port)
+        verify_unsupported(args, port)
+        fastboot_done(args, port)
+        print("fastboot reboot and install-commit: rejected with ENOTSUP")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def run_formal(args, work):
@@ -984,6 +1074,74 @@ def run_limits(args, work):
                 process.wait()
 
 
+def run_kernel_stage_timeout(args, work):
+    disk = work / "kernel-stage.img"
+    log = work / "kernel-stage.log"
+    create_disk(disk)
+    images = make_images(work)
+    port = free_port()
+    append = ("fastboot_bridge_stage_timeout_ms=1000 "
+              "fastboot_tcp_session_timeout_ms=20000 "
+              "fastboot_tcp_download_timeout_ms=10000 "
+              "fastboot_tcp_staged_timeout_ms=10000")
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port, extra_append=append,
+                     bridge_timeout=5000),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
+    try:
+        wait_ready(process, log)
+        wait_listener(port)
+        initial_install_sequence(args, port)
+
+        active = wire_open(port)
+        wire_send(active, f"download:{len(images['system'].read_bytes()):08x}")
+        if not wire_recv(active).startswith("DATA"):
+            raise RuntimeError("activity download was not accepted")
+        data = images["system"].read_bytes()
+        for start in range(0, len(data), 32768):
+            wire_send(active, data[start:start + 32768])
+            if start + 32768 < len(data):
+                time.sleep(0.6)
+        if not wire_recv(active).startswith("OKAY"):
+            raise RuntimeError("download activity did not extend kernel staging")
+        reply = wire_command_sock(active, "oem image-sha256 " +
+                                  digest(images["system"]))
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"activity digest failed: {reply}")
+        reply = wire_flash_sock(active)
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"activity-extended staging did not flash: {reply}")
+        active.close()
+
+        fastboot(args, port, "oem", "test-download-delay", "2500")
+        pending = wire_stage_open(port, images["system"])
+        reply = wire_command_sock(pending, "oem image-sha256 " +
+                                  digest(images["system"]))
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"pending-request digest failed: {reply}")
+        reply = wire_flash_sock(pending)
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"pending-deferred staging did not flash: {reply}")
+        pending.close()
+
+        idle = wire_stage_open(port, images["system"])
+        time.sleep(1.3)
+        reply = wire_command_sock(idle, "flash:system")
+        require_fail(reply, "kernel idle staging expiry")
+        idle.close()
+        fastboot_done(args, port)
+        print("fastboot kernel staging: activity extends, pending defers, idle expires")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def wire_fnv(data):
     value = 2166136261
     for byte in data:
@@ -1149,7 +1307,7 @@ def run_usb_wire_daemon(args, work):
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
               "fastboot_selftest_mode=wire-daemon "
               "fastboot_test_authorization=1 install_mode=fastboot "
-              "fastboot_active_slot=a fastboot_bridge_timeout_ms=1500")
+              "fastboot_active_slot=a fastboot_bridge_timeout_ms=5000")
     command = [
         args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
         "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
@@ -1204,6 +1362,12 @@ def run_usb_wire_daemon(args, work):
                      "USB daemon aborted staging")
         aborted.close()
         verify_partition(disk, 51200, images["userdata"].read_bytes())
+        wire_manifest(proxy.port, manifest, False)
+        fastboot(args, port, "oem", "test-disconnect")
+        time.sleep(0.5)
+        fastboot(args, port, "oem", "test-session-reset")
+        fastboot(args, port, "erase", "small", expect=1)
+        verify_partition(disk, 100352, pattern(128 * 512, 77))
         wire_manifest(proxy.port, manifest, False)
         fastboot(args, port, "erase", "small")
         verify_partition_zero(disk, 100352, 128 * 512)
@@ -1308,8 +1472,8 @@ def run_handshake_stress(args, work):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--build", type=Path, required=True)
-    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--build", type=Path)
+    parser.add_argument("--work", type=Path)
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--fastboot", default="fastboot")
     parser.add_argument("--machine")
@@ -1319,15 +1483,28 @@ def main():
     parser.add_argument("--skip-abort", action="store_true")
     parser.add_argument("--skip-usb-wire", action="store_true")
     parser.add_argument("--usb-wire-only", action="store_true")
+    parser.add_argument("--usb-wire-daemon-only", action="store_true")
     parser.add_argument("--cleanup-fault-only", action="store_true")
     parser.add_argument("--cleanup-fault-mode", choices=("discard", "abort"))
     parser.add_argument("--handshake-only", action="store_true")
+    parser.add_argument("--uid0-claim-only", action="store_true")
+    parser.add_argument("--unsupported-only", action="store_true")
+    parser.add_argument("--kernel-stage-timeout-only", action="store_true")
+    parser.add_argument("--selftest-log-probe", action="store_true")
     parser.add_argument("--handshake-count", type=int, default=100)
     args = parser.parse_args()
+    if args.selftest_log_probe:
+        selftest_log_probe()
+        return
+    if not args.build or not args.work:
+        parser.error("--build and --work are required for QEMU tests")
     args.build = args.build.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
     if args.usb_wire_only:
         run_usb_wire(args, args.work)
+        return
+    if args.usb_wire_daemon_only:
+        run_usb_wire_daemon(args, args.work)
         return
     if args.cleanup_fault_only:
         for mode in ([args.cleanup_fault_mode]
@@ -1342,6 +1519,16 @@ def main():
     for name in ("kernel.kern", "test-initramfs.cpio"):
         if not (args.build / name).is_file():
             raise RuntimeError(f"missing build artifact {args.build / name}")
+    if args.uid0_claim_only:
+        run_uid0_claim(args, args.work)
+        return
+    if args.unsupported_only:
+        run_unsupported(args, args.work)
+        return
+    if args.kernel_stage_timeout_only:
+        run_kernel_stage_timeout(args, args.work)
+        return
+    run_uid0_claim(args, args.work)
     disk = args.work / "disk.img"
     log = args.work / "serial.log"
     create_disk(disk)
@@ -1373,6 +1560,7 @@ def main():
             run_usb_wire(args, args.work)
             run_usb_wire_daemon(args, args.work)
         run_limits(args, args.work)
+        run_kernel_stage_timeout(args, args.work)
         run_cleanup_fault(args, args.work, "discard")
         run_cleanup_fault(args, args.work, "abort")
         usb_result = ("USB model E2E skipped" if args.skip_usb_wire else

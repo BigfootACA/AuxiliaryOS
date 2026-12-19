@@ -2245,6 +2245,7 @@ static bool wire_daemon_mode;
 static file *wire_listener, *wire_stream;
 static task *wire_task;
 static spinlock wire_lock = spinlock_initiator;
+static composition_model *wire_model;
 
 static const fastboot_backend wire_backend_ops = {
 	.getvar = wire_backend_getvar,
@@ -2685,6 +2686,9 @@ static int fastboot_usb_wire_selftest(void)
 		r = EIO;
 		goto stop;
 	}
+	spinlock_lock(&wire_lock);
+	wire_model = m;
+	spinlock_unlock(&wire_lock);
 	if (!wire_daemon_mode) {
 		static const char *const allow[] = { "system" };
 		fastboot_bridge_test_authorize(allow, 1);
@@ -2728,6 +2732,8 @@ stop:
 	(void)usb_composite_set_functions(previous);
 	fastboot_bridge_test_set_backend(NULL);
 	spinlock_lock(&wire_lock);
+	if (wire_model == m)
+		wire_model = NULL;
 	wire_listener = NULL;
 	spinlock_unlock(&wire_lock);
 	if (wire_stop_requested &&
@@ -2813,11 +2819,39 @@ static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
 	return code ? -code : 0;
 }
 
+static int fastboot_wire_disconnect(ipcbus_kcall *call, void *private)
+{
+	composition_model *m;
+	usb_function *function;
+	uid_t uid;
+	gid_t gid;
+	int error;
+	(void)private;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	spinlock_lock(&wire_lock);
+	m = wire_model;
+	function = m ? model_function(m, "fastboot") : NULL;
+	spinlock_unlock(&wire_lock);
+	if (!function || !function->driver ||
+	    !function->driver->set_configuration)
+		return -ENOTCONN;
+	error = function->driver->set_configuration(function, 0);
+	if (!error)
+		error = function->driver->set_configuration(function, 1);
+	return error ? -error : 0;
+}
+
 static void fastboot_wire_user_init(void)
 {
-	static ipcbus_kmethod *start, *stop;
+	static ipcbus_kmethod *start, *disconnect, *stop;
 	if (ipcbus_kmethod_create("/test/usb/fastboot-wire", "Start",
 				  fastboot_wire_start, NULL, &start))
+		return;
+	if (ipcbus_kmethod_create("/test/usb/fastboot-wire", "Disconnect",
+				  fastboot_wire_disconnect, NULL, &disconnect))
 		return;
 	(void)ipcbus_kmethod_create("/test/usb/fastboot-wire", "Stop",
 				    fastboot_wire_stop, NULL, &stop);
