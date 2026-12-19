@@ -797,9 +797,97 @@ if os.environ.get('FAKE_OMIT_LOG'):
             self.assertEqual(args[args.index('-cpu') + 1], 'host')
 
     def test_real_runner_reaps_parallel_children(self):
-        source = self.runner.read_text()
-        self.assertNotIn('CASE_EVENT_FD', source)
-        self.assertIn('wait "${CASE_PIDS[$id]}"', source)
+        definitions = []
+        for name in ('remove_pending_case', 'abort_cases', 'reap_case'):
+            match = re.search(r'^' + name + r'\(\)\{\n.*?^\}',
+                              SOURCE, re.M | re.S)
+            self.assertIsNotNone(match)
+            definitions.append(match[0])
+        wait_log = self.directory / 'waits.log'
+        pid_log = self.directory / 'pids.log'
+        status_dir = self.directory / 'status'
+        script = '\n'.join([
+            '#!/bin/bash',
+            'set -u',
+            *definitions,
+            'LOGDIR="$1"',
+            'WAIT_LOG="$2"',
+            'PID_LOG="$3"',
+            'mkdir -p "$LOGDIR"',
+            'declare -A CASE_PIDS=() CASE_STATUS=() CASE_NAMES=()',
+            'declare -A CASE_STATUS_FILE=()',
+            'CASE_PENDING=()',
+            'wait(){ printf "wait:%s\\n" "$1" >>"$WAIT_LOG"; builtin wait "$@"; }',
+            'set -m',
+            '( printf "0\\n" >"$LOGDIR/status-1-valid"; sleep 0.2 ) & pid1=$!',
+            '( sleep 0.01; printf "malformed\\n" >"$LOGDIR/status-2-malformed"; sleep 5 ) & pid2=$!',
+            '( sleep 5 ) & pid3=$!',
+            'set +m',
+            'printf "%s,%s,%s\\n" "$pid1" "$pid2" "$pid3" >"$PID_LOG"',
+            'CASE_PIDS[1]="$pid1"; CASE_PIDS[2]="$pid2"; CASE_PIDS[3]="$pid3"',
+            'CASE_NAMES[1]=valid; CASE_NAMES[2]=malformed; CASE_NAMES[3]=missing',
+            'CASE_STATUS_FILE[1]="$LOGDIR/status-1-valid"',
+            'CASE_STATUS_FILE[2]="$LOGDIR/status-2-malformed"',
+            'CASE_STATUS_FILE[3]="$LOGDIR/status-3-missing"',
+            'CASE_PENDING=(1 2 3)',
+            'RUN_TESTS_REAP_LIMIT=2',
+            'while [ "${#CASE_PENDING[@]}" -gt 0 ];do reap_case;done',
+        ])
+        script_path = self.directory / 'reap-regression.sh'
+        script_path.write_text(script)
+        script_path.chmod(0o755)
+        result = subprocess.run(
+            [str(script_path), str(status_dir), str(wait_log), str(pid_log)],
+            capture_output=True, text=True, timeout=host_scaled_timeout(10))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        waits = [line.removeprefix('wait:')
+                 for line in wait_log.read_text().splitlines()
+                 if line.startswith('wait:')]
+        pids = pid_log.read_text().strip().split(',')
+        self.assertEqual(len(waits), 3, wait_log.read_text())
+        self.assertEqual(sorted(waits), sorted(pids), wait_log.read_text())
+        self.assertEqual(len(set(waits)), 3, wait_log.read_text())
+
+
+    def test_real_runner_refills_slot_on_first_completion(self):
+        definitions = []
+        for name in ('remove_pending_case', 'abort_cases', 'reap_case'):
+            match = re.search(r'^' + name + r'\(\)\{\n.*?^\}',
+                              SOURCE, re.M | re.S)
+            self.assertIsNotNone(match)
+            definitions.append(match[0])
+        status_dir = self.directory / 'refill-status'
+        script = '\n'.join([
+            '#!/bin/bash',
+            'set -u',
+            *definitions,
+            'LOGDIR="$1"',
+            'mkdir -p "$LOGDIR"',
+            'declare -A CASE_PIDS=() CASE_STATUS=() CASE_NAMES=()',
+            'declare -A CASE_STATUS_FILE=()',
+            'CASE_PENDING=()',
+            'set -m',
+            '( printf "0\n" >"$LOGDIR/status-1-short" ) & pid1=$!',
+            '( sleep 30 ) & pid2=$!',
+            'set +m',
+            'trap "kill -KILL -- -$pid2 2>/dev/null || true; wait $pid2 2>/dev/null || true" EXIT',
+            'CASE_PIDS[1]="$pid1"; CASE_PIDS[2]="$pid2"',
+            'CASE_NAMES[1]=short; CASE_NAMES[2]=long',
+            'CASE_STATUS_FILE[1]="$LOGDIR/status-1-short"',
+            'CASE_STATUS_FILE[2]="$LOGDIR/status-2-long"',
+            'CASE_PENDING=(1 2)',
+            'RUN_TESTS_REAP_LIMIT=5',
+            'reap_case',
+            'printf "pending=%s alive=%s\n" "${CASE_PENDING[*]}" "$(kill -0 "$pid2" 2>/dev/null && echo yes || echo no)"',
+        ])
+        script_path = self.directory / 'refill-regression.sh'
+        script_path.write_text(script)
+        script_path.chmod(0o755)
+        result = subprocess.run(
+            [str(script_path), str(status_dir)],
+            capture_output=True, text=True, timeout=host_scaled_timeout(10))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('pending=2 alive=yes', result.stdout)
 
     def test_real_runner_keeps_status_written_while_reaping(self):
         definitions = []
