@@ -34,14 +34,17 @@ static void abootimg_dialog_close(abootimg_ui*ui){
 	ui->dialog=NULL,ui->dialog_error=NULL;
 }
 
-static lv_obj_t*abootimg_group(lv_obj_t*page,const char*title){
-	lv_obj_t*box;
-	aux_m3_section(page,title);
-	box=lv_obj_create(page);
-	lv_obj_remove_style_all(box);
-	lv_obj_set_size(box,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(box,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(box,aux_m3_dp(12),0);
+static lv_obj_t *abootimg_group(lv_obj_t *page, const char *title)
+{
+	lv_obj_t *section = aux_m3_section(page, title);
+	lv_obj_t *box;
+
+	lv_obj_set_style_pad_left(section, 0, 0);
+	box = aux_m3_card(page, AUX_M3_CARD_FILLED);
+	lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(box, aux_m3_dp(14), 0);
+	lv_obj_set_style_pad_row(box, aux_m3_dp(12), 0);
 	return box;
 }
 
@@ -225,13 +228,21 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_PLUS,NULL);
 	(void)aux_lv_set_accessible_name(button,_("New boot image"));
 	lv_obj_add_event_cb(button,abootimg_new_clicked,LV_EVENT_CLICKED,ui);
-	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	ui->status = aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL, "");
 	aux_m3_text_set_variant(ui->status);
-	lv_obj_set_width(ui->status,LV_PCT(100));
-	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
-	page=aux_m3_page(screen);
-	lv_obj_set_flex_grow(page,1);
+	lv_obj_set_width(ui->status, LV_PCT(100));
+	lv_obj_set_style_bg_color(ui->status, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(ui->status, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(ui->status, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(ui->status, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(ui->status, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(ui->status, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(ui->status, aux_m3_dp(8), 0);
+	page = aux_m3_page(screen);
+	lv_obj_set_flex_grow(page, 1);
+	lv_obj_set_style_pad_bottom(page, aux_m3_dp(16), 0);
 	area=abootimg_group(page,_("Image"));
 	ui->image_path=abootimg_form_field(area,_("Android Boot Image"),
 		"/boot/boot.img");
@@ -276,15 +287,20 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 	ui->second_path=abootimg_form_field(area,_("Second stage"),"");
 	ui->dtbo_path=abootimg_form_field(area,_("Recovery DTBO"),"");
 	ui->dtb_path=abootimg_form_field(area,_("DTB"),"");
-	footer=lv_obj_create(screen);
+	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
-	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,
-		LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(8), 0);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
 	button=aux_m3_button(footer,AUX_M3_BUTTON_TEXT,_("Extract"),NULL);
 	lv_obj_add_event_cb(button,abootimg_extract_clicked,LV_EVENT_CLICKED,ui);
 	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Create"),NULL);

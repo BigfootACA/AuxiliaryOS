@@ -481,49 +481,73 @@ void uefi_dxe_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,uefi_dxe_refresh_clicked,LV_EVENT_CLICKED,ui);
-	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	lv_obj_t *section, *card;
+
+	ui->status = aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL, "");
 	aux_m3_text_set_variant(ui->status);
-	lv_obj_set_width(ui->status,LV_PCT(100));
-	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
-	page=aux_m3_page(screen);
-	lv_obj_set_flex_grow(page,1);
-	aux_m3_section(page,_("Runtime"));
-	ui->list=aux_m3_list(page);
-	lv_obj_set_width(ui->list,LV_PCT(100));
-	aux_m3_section(page,_("EFI image"));
-	field=aux_m3_text_field(page,_("Image path"),"/efi/app.efi");
-	ui->path=aux_m3_text_field_input(field);
-	lv_obj_set_width(ui->path,LV_PCT(100));
-	if(ui->initial_path[0])lv_textarea_set_text(ui->path,ui->initial_path);
-	(void)aux_lv_set_accessible_name(ui->path,_("EFI image"));
+	lv_obj_set_width(ui->status, LV_PCT(100));
+	lv_obj_set_style_bg_color(ui->status, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(ui->status, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(ui->status, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(ui->status, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(ui->status, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(ui->status, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(ui->status, aux_m3_dp(8), 0);
+	page = aux_m3_page(screen);
+	lv_obj_set_flex_grow(page, 1);
+	lv_obj_set_style_pad_bottom(page, aux_m3_dp(16), 0);
+	section = aux_m3_section(page, _("Runtime"));
+	lv_obj_set_style_pad_left(section, 0, 0);
+	ui->list = aux_m3_list(page);
+	lv_obj_set_width(ui->list, LV_PCT(100));
+	section = aux_m3_section(page, _("EFI image"));
+	lv_obj_set_style_pad_left(section, 0, 0);
+	card = aux_m3_card(page, AUX_M3_CARD_FILLED);
+	lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(card, aux_m3_dp(14), 0);
+	lv_obj_set_style_pad_row(card, aux_m3_dp(12), 0);
+	field = aux_m3_text_field(card, _("Image path"), "/efi/app.efi");
+	ui->path = aux_m3_text_field_input(field);
+	lv_obj_set_width(ui->path, LV_PCT(100));
+	if (ui->initial_path[0])
+		lv_textarea_set_text(ui->path, ui->initial_path);
+	(void)aux_lv_set_accessible_name(ui->path, _("EFI image"));
 	{
-		lv_obj_t*actions=lv_obj_create(page);
+		lv_obj_t *actions = lv_obj_create(card);
+
 		lv_obj_remove_style_all(actions);
-		lv_obj_set_size(actions,LV_PCT(100),LV_SIZE_CONTENT);
-		lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW_WRAP);
-		lv_obj_set_style_pad_gap(actions,aux_m3_dp(8),0);
-		button=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,_("Browse"),NULL);
-		lv_obj_add_event_cb(button,uefi_dxe_browse_clicked,LV_EVENT_CLICKED,ui);
-		ui->browse_button=button;
-		button=aux_m3_button(actions,AUX_M3_BUTTON_OUTLINED,_("UEFI Shell"),NULL);
-		lv_obj_add_event_cb(button,uefi_dxe_shell_clicked,LV_EVENT_CLICKED,ui);
+		lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_style_pad_gap(actions, aux_m3_dp(8), 0);
+		button = aux_m3_button(actions, AUX_M3_BUTTON_OUTLINED, _("Browse"), NULL);
+		lv_obj_add_event_cb(button, uefi_dxe_browse_clicked, LV_EVENT_CLICKED, ui);
+		ui->browse_button = button;
+		button = aux_m3_button(actions, AUX_M3_BUTTON_OUTLINED, _("UEFI Shell"), NULL);
+		lv_obj_add_event_cb(button, uefi_dxe_shell_clicked, LV_EVENT_CLICKED, ui);
 	}
 	{
-		lv_obj_t*hint=aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
-			_("Choose an EFI image or open the UEFI Shell."));
+		lv_obj_t *hint = aux_m3_text(card, AUX_M3_TEXT_BODY_SMALL,
+					     _("Choose an EFI image or open the UEFI Shell."));
+
 		aux_m3_text_set_variant(hint);
-		lv_obj_set_width(hint,LV_PCT(100));
+		lv_obj_set_width(hint, LV_PCT(100));
 	}
-	footer=lv_obj_create(screen);
+	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
-	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,
-		LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(8), 0);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
 	button=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,_("Unload"),NULL);
 	lv_obj_add_event_cb(button,uefi_dxe_unload_clicked,LV_EVENT_CLICKED,ui);
 	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Load"),NULL);

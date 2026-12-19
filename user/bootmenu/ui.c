@@ -645,14 +645,24 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(ui->entries,bootmenu_ui_entries_resized,LV_EVENT_SIZE_CHANGED,ui);
 
-	footer=bootmenu_ui_column(column);
-	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_hor(footer,aux_m3_dp(ui->app?16:0),0);
-	lv_obj_set_style_pad_ver(footer,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(16),0);
-	lv_obj_remove_flag(footer,LV_OBJ_FLAG_CLICKABLE);
+	footer = bootmenu_ui_column(column);
+	lv_obj_set_size(footer, LV_PCT(100), LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END,
+			      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	if (ui->app) {
+		const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+		lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+		lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+		lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+		lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+	}
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(ui->app ? 16 : 0), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(ui->app ? 10 : 16), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(12), 0);
+	lv_obj_remove_flag(footer, LV_OBJ_FLAG_CLICKABLE);
 
 	ui->status=aux_m3_text(footer,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(ui->status);
