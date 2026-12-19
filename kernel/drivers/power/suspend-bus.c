@@ -264,10 +264,10 @@ int suspend_bus_init(void){
 	static ipcbus_kmethod*get_lease,*put_lease,*start,*stop;
 	int r=ipcbus_kproperty_create_lazy(SUSPEND_PATH,"Status",IPCBUS_PROP_READONLY,0444,NULL,read_status,NULL,&status_prop);
 	if(!r)r=ipcbus_kchannel_create_mode(SUSPEND_PATH,"Transitions",0444,&transitions);
-	if(!r)r=ipcbus_kmethod_create_mode(SUSPEND_PATH,"Acquire",0,0111,acquire,NULL,&get_lease);
-	if(!r)r=ipcbus_kmethod_create_mode(SUSPEND_PATH,"Release",0,0111,release,NULL,&put_lease);
-	if(!r)r=ipcbus_kmethod_create_mode(SUSPEND_PATH,"StartAutosleep",0,0100,policy,&start,&start);
-	if(!r)r=ipcbus_kmethod_create_mode(SUSPEND_PATH,"StopAutosleep",0,0100,policy,NULL,&stop);
+	if(!r)r=ipcbus_kmethod_create_group(SUSPEND_PATH,"Acquire",0,0,0111,acquire,NULL,&get_lease);
+	if(!r)r=ipcbus_kmethod_create_group(SUSPEND_PATH,"Release",0,0,0111,release,NULL,&put_lease);
+	if(!r)r=ipcbus_kmethod_create_group(SUSPEND_PATH,"StartAutosleep",0,0,0100,policy,&start,&start);
+	if(!r)r=ipcbus_kmethod_create_group(SUSPEND_PATH,"StopAutosleep",0,0,0100,policy,NULL,&stop);
 	if(r){
 		ipcbus_kmethod_destroy(start);
 		ipcbus_kmethod_destroy(put_lease);

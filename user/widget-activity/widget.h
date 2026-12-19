@@ -36,6 +36,8 @@ typedef struct widget_service{
 	void*opaque;
 }widget_service;
 
+#define WIDGET_QUEUE_PER_UID_MAX 4U
+
 extern int widget_open(widget_service*s,int bus,gui_widget_kind kind,const char*path);
 extern void widget_close(widget_service*s);
 extern int widget_step(widget_service*s,int timeout);

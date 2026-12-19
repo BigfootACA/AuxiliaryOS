@@ -649,7 +649,7 @@ void sensor_ipcbus_register(struct sensor_device *sensor)
 		}
 	if (r)
 		goto fail;
-	r = ipcbus_kmethod_create_mode(object->path, "Read", 0, 0100,
+	r = ipcbus_kmethod_create_group(object->path, "Read", 0, 0, 0100,
 				       sensor_read_call, object, &object->read);
 	if (r)
 		goto fail;

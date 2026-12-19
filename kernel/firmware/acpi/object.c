@@ -324,8 +324,8 @@ static const kobject_bus_property acpi_properties[]={
 	PROP("Tables",ACPI_PROP_TABLES),PROP("Capabilities",ACPI_PROP_CAPABILITIES),
 };
 static const kobject_bus_method acpi_methods[]={
-	{.name="Snapshot",.call=acpi_snapshot_method,.mode=0550,.gid=AUX_ACPI_GID},
-	{.name="ReadTable",.call=acpi_read_table,.mode=0510,.gid=AUX_ACPI_GID},
+	{.name="Snapshot",.call=acpi_snapshot_method,.mode=0550,.group=AUX_ACPI_GID},
+	{.name="ReadTable",.call=acpi_read_table,.mode=0510,.group=AUX_ACPI_GID},
 };
 static const kobject_bus_desc acpi_desc={
 	.properties=acpi_properties,.nproperties=ARRAY_SIZE(acpi_properties),

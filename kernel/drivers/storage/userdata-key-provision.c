@@ -298,7 +298,7 @@ out:
 
 static void userdata_keys_init(void){
 	ipcbus_kmethod*method=NULL;
-	int r=ipcbus_kmethod_create_mode("/kernel/userdata","Provision",0,0600,
+	int r=ipcbus_kmethod_create_group("/kernel/userdata","Provision",0,0,0600,
 		provision_call,NULL,&method);
 	if(r)log_error("userdata Provision method: %s",strerror(r));
 }

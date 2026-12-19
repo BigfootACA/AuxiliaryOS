@@ -29,6 +29,12 @@ static int32_t start(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaq
 	(void)bus;
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(s->count==sizeof(s->queue)/sizeof(s->queue[0]))return -ENOSPC;
+	{
+		unsigned owned=0;
+		for(size_t i=0;i<s->count;i++)
+			if(s->queue[i]->uid==msg->uid)owned++;
+		if(owned>=WIDGET_QUEUE_PER_UID_MAX)return -EAGAIN;
+	}
 	if(!(r=calloc(1,sizeof(*r))))return -ENOMEM;
 	if((status=widget_read(r,s->kind,msg->value))<0)goto fail;
 	for(size_t i=0;i<s->count;i++)if(msg->bus==s->queue[i]->bus&&r->id==s->queue[i]->id){
@@ -66,6 +72,9 @@ int widget_open(widget_service*s,int bus,gui_widget_kind kind,const char*path){
 	int method;
 	s->kind=kind;s->tick=widget_now();
 	if((s->bus=bus)<0)return -1;
+	if(ipcbus_set_mode(s->bus,0555)<0){
+		int saved=errno;ipcbus_destroy(s->bus);s->bus=-1;errno=saved;return -1;
+	}
 	if((method=ipcbus_create_method_ex(s->bus,path,"Start",IPCBUS_REG_CANCEL|IPCBUS_REG_SECRET,start,s))<0||
 		ipcbus_method_on_cancel(method,withdrawn)<0||
 		ipcbus_create_method(s->bus,path,"Cancel",cancel,s)<0){

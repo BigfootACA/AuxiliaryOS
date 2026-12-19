@@ -218,11 +218,9 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 	for(size_t i=0;i<desc->nmethods&&!r;i++){
 		bus_method*m=&bus->methods[i];
 		*m=(bus_method){.bus=bus,.desc=&desc->methods[i]};
-			r=ipcbus_kmethod_create_mode(path,m->desc->name,m->desc->flags,
-				m->desc->mode?:0600,call_method,m,&m->method);
-		if(!r)r=ipcbus_kmethod_set_perm(m->method,0,
-			m->desc->gid?:m->desc->group,
-			m->desc->mode?:0600,NULL,0);
+		r=ipcbus_kmethod_create_group(path,m->desc->name,m->desc->flags,
+			m->desc->gid?:m->desc->group,m->desc->mode?:0700,
+			call_method,m,&m->method);
 	}
 	if(r)kobject_bus_unregister(bus);
 	else *out=bus;

@@ -1626,6 +1626,13 @@ static void block_object_tests(void){
 		ipcbus_writer range_writer;
 		const void*range_data;
 		size_t range_len;
+		static const char*const owner_methods[]={
+			"ClaimRange","ReleaseRange","DowngradeRange","UpgradeRange"
+		};
+		for(size_t i=0;i<ARRAY_SIZE(owner_methods);i++)
+			check(identity_method_lookup_caps(0,0,path,owner_methods[i],NULL,0,
+				NULL,0,NULL,&rlen)==EACCES,
+				"block range methods require CAP_IPC_OWNER");
 		ipcbus_writer_init(&range_writer,NULL,0);
 		ipcbus_write_map_begin(&range_writer);
 		ipcbus_write_key(&range_writer,"instance");ipcbus_write_int(&range_writer,instance);

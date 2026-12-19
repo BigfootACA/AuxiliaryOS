@@ -376,6 +376,13 @@ int desktop_activity_bus_open(
 		activity->method=-1;
 		return -1;
 	}
+	if(ipcbus_chmod(activity->method,0555)<0){
+		int saved=errno;
+		(void)ipcbus_close(activity->method);
+		activity->method=-1;
+		errno=saved;
+		return -1;
+	}
 	return 0;
 }
 

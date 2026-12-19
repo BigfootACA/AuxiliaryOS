@@ -54,8 +54,8 @@ static int stats_bus_init(void){
 	int r=0;
 	mutex_lock_uninterruptible(&stats_bus_lock);
 	if(!stats_method){
-		r=ipcbus_kmethod_create("/kernel/block","GetStats",get_stats,NULL,&stats_method);
-		if(!r)r=ipcbus_kmethod_set_perm(stats_method,0,0,0555,NULL,0);
+		r=ipcbus_kmethod_create_group("/kernel/block","GetStats",0,0,0555,
+			get_stats,NULL,&stats_method);
 		if(r){ipcbus_kmethod_destroy(stats_method);stats_method=NULL;}
 	}
 	mutex_unlock(&stats_bus_lock);

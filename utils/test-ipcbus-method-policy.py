@@ -10,9 +10,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IMPLICIT = re.compile(r"\bipcbus_kmethod_create(?:_ex|_mode(?:_bus)?)?\s*\(")
 USER_METHOD = re.compile(r'\bipcbus_create_method(?:_ex)?\s*\(')
-USER_POLICY = re.compile(r'\bipcbus_(?:set_mode|chmod)\s*\(')
+USER_POLICY = re.compile(r'\b(?:ipcbus_(?:set_mode|chmod)|vmmgr_private_acl)\s*\(')
 # Generic caller-controlled wrapper, and a component of server.c's declared bus.
 INHERITED_POLICY = {'user/libcoro/bus.c', 'user/confd/secret.c'}
+# A 0600 method is deliberately callable only through CAP_IPC_OWNER, which
+# bypasses the permission bits after ordinary execution permission is denied.
+CAPABILITY_ONLY_MODE = 0o600
 
 
 def sources(revision):
@@ -85,7 +88,8 @@ def main():
             mode = re.search(r'\.mode\s*=\s*(0[0-7]*|[1-9][0-9]*)\s*[,}]', entry)
             group = re.search(r'\.group\s*=', entry)
             value = int(mode[1], 8 if mode[1].startswith('0') else 10) if mode else 0
-            if not group or not mode or not value & 0o111:
+            if not group or not mode or (not value & 0o111 and
+                                         value != CAPABILITY_ONLY_MODE):
                 invalid.append(f"{path}:{line}: declare an executable mode and a group")
     for failure in failures + invalid:
         print(failure)

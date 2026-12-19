@@ -361,7 +361,7 @@ int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 	if((r=ipcbus_kproperty_create_lazy(tpm->path,"State",IPCBUS_PROP_READONLY,
 		0000,NULL,tpm_tis_state_read,tpm,&tpm->state))!=0)goto fail;
 	if((r=ipcbus_kproperty_bind_devfs_acl(tpm->state,acl))!=0)goto fail;
-	r=ipcbus_kmethod_create_mode(tpm->path,"Command",0,0000,tpm_tis_command_method,tpm,&tpm->command);
+	r=ipcbus_kmethod_create_group(tpm->path,"Command",0,0,0000,tpm_tis_command_method,tpm,&tpm->command);
 	if(r!=0)goto fail;
 	if((r=ipcbus_kmethod_bind_devfs_acl(tpm->command,acl,PERM_READ|PERM_WRITE))!=0)goto fail;
 	devfs_acl_put(acl);

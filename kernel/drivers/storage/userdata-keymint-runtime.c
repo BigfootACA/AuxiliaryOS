@@ -295,8 +295,8 @@ int userdata_metadata_register(userdata_metadata_runtime*runtime){
 	int r;
 	if(!runtime||metadata_bus.runtime)return EBUSY;
 	metadata_bus.runtime=runtime;
-	r=ipcbus_kmethod_create_mode(USERDATA_METADATA_PATH,"Open",0,0600,method_open,runtime,&metadata_bus.open);
-	if(!r)r=ipcbus_kmethod_create_mode(USERDATA_METADATA_PATH,"Close",0,0600,method_close,runtime,&metadata_bus.close);
+	r=ipcbus_kmethod_create_group(USERDATA_METADATA_PATH,"Open",0,0,0600,method_open,runtime,&metadata_bus.open);
+	if(!r)r=ipcbus_kmethod_create_group(USERDATA_METADATA_PATH,"Close",0,0,0600,method_close,runtime,&metadata_bus.close);
 	if(!r)r=ipcbus_kproperty_create_lazy(USERDATA_METADATA_PATH,"State",IPCBUS_PROP_READONLY,0400,NULL,property_state,runtime,&metadata_bus.state);
 	if(r)userdata_metadata_unregister(runtime);
 	return r;

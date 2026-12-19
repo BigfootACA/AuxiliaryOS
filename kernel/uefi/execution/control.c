@@ -336,9 +336,8 @@ done:
 }
 
 static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ipcbus_kmethod**out){
-	int r=ipcbus_kmethod_create(EFI_BUS_PATH,name,handler,priv,out);
-	if(!r)r=ipcbus_kmethod_set_perm(*out,0,AUX_EFI_EXEC_GID,0610,NULL,0);
-	return r;
+	return ipcbus_kmethod_create_group(EFI_BUS_PATH,name,0,AUX_EFI_EXEC_GID,
+		0610,handler,priv,out);
 }
 
 static int set_dma_handoff(ipcbus_kproperty*property,ipcbus_view value,

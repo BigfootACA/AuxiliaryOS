@@ -163,7 +163,7 @@ int ipcbus_collection_init_checked(ipcbus_collection*c,const char*path,
 	   ipcbus_kproperty_create_lazy(c->path,"Generation",0,read_mode,
 	   NULL,collection_generation_read,c,&c->generation_prop)))
 		goto fail_count;
-	if((r=ipcbus_kmethod_create_mode(c->path,"ListPage",0,method_mode,
+	if((r=ipcbus_kmethod_create_group(c->path,"ListPage",0,0,method_mode,
 	   collection_list_page,c,&c->list_page)))goto fail_generation;
 	if((r=ipcbus_kchannel_create_mode(c->path,"Changed",read_mode,&c->changed)))
 		goto fail_list;

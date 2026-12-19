@@ -443,12 +443,12 @@ static const kobject_bus_property log_properties[]={
 		.lazy=true,.get_cred=log_property_read},
 };
 static const kobject_bus_method log_methods[]={
-	{.name="Read",.call=log_read_method,.mode=0500},
-	{.name="Follow",.call=log_follow_method,.mode=0500},
-	{.name="Write",.call=log_write_method,.mode=0500},
-	{.name="Clear",.call=log_clear_method,.mode=0500},
-	{.name="ReadDynamicDebug",.call=log_dyndbg_read_method,.mode=0500},
-	{.name="SetDynamicDebug",.call=log_dyndbg_write_method,.mode=0500},
+	{.name="Read",.call=log_read_method,.mode=0500,.group=0},
+	{.name="Follow",.call=log_follow_method,.mode=0500,.group=0},
+	{.name="Write",.call=log_write_method,.mode=0500,.group=0},
+	{.name="Clear",.call=log_clear_method,.mode=0500,.group=0},
+	{.name="ReadDynamicDebug",.call=log_dyndbg_read_method,.mode=0500,.group=0},
+	{.name="SetDynamicDebug",.call=log_dyndbg_write_method,.mode=0500,.group=0},
 };
 static const kobject_bus_desc log_desc={
 	.properties=log_properties,.nproperties=ARRAY_SIZE(log_properties),

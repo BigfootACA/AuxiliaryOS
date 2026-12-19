@@ -481,11 +481,11 @@ static const kobject_bus_property system_properties[]={
 	PROP("RebootTimeout",INTEGER,SYS_PROP_REBOOT_TIMEOUT),
 };
 static const kobject_bus_method system_methods[]={
-	{.name="Snapshot",.call=system_snapshot,.mode=0555},
-	{.name="Sysrq",.call=system_sysrq,.mode=0500},
-	{.name="CancelRebootTimeout",.call=system_cancel_reboot_timeout,.mode=0500},
-	{.name="SetRebootTimeout",.call=system_set_reboot_timeout,.mode=0500},
-	{.name="Suspend",.call=system_suspend,.mode=0500},
+	{.name="Snapshot",.call=system_snapshot,.mode=0555,.group=0},
+	{.name="Sysrq",.call=system_sysrq,.mode=0500,.group=0},
+	{.name="CancelRebootTimeout",.call=system_cancel_reboot_timeout,.mode=0500,.group=0},
+	{.name="SetRebootTimeout",.call=system_set_reboot_timeout,.mode=0500,.group=0},
+	{.name="Suspend",.call=system_suspend,.mode=0500,.group=0},
 };
 static const kobject_bus_desc system_desc={
 	.properties=system_properties,.nproperties=ARRAY_SIZE(system_properties),

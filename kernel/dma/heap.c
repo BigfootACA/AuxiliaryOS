@@ -116,8 +116,8 @@ static int heap_prepare(void){
 		int r=0;
 		if(!h->info)r=ipcbus_kproperty_create_lazy(h->path,"Info",IPCBUS_PROP_READONLY,
 			0444,NULL,heap_info,h,&h->info);
-		if(!r&&!h->allocate)r=ipcbus_kmethod_create_mode(h->path,"Allocate",
-			0,0666,heap_allocate,h,&h->allocate);
+		if(!r&&!h->allocate)r=ipcbus_kmethod_create_group(h->path,"Allocate",
+			0,0,0666,heap_allocate,h,&h->allocate);
 		if(r)return r;
 	}
 	return 0;

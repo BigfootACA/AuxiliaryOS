@@ -1707,9 +1707,8 @@ static int input_object_create(const input_record*record){
 		&object->changed);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"Snapshot",0,0,0500,
 		input_object_snapshot_call,object,&object->snapshot);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0610,
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Open",0,AUX_INPUT_GID,0610,
 		input_object_open_call,object,&object->open);
-	if(!r)r=ipcbus_kmethod_set_perm(object->open,0,AUX_INPUT_GID,0610,NULL,0);
 	if(r)goto fail;
 	object->handler=(input_handler){
 		.match=input_object_match,

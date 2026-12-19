@@ -28,7 +28,7 @@ class Declarations(unittest.TestCase):
                                   '{.name="Act",.call=act,' + fields + '}};', True)
 
     def test_descriptor_requires_execution(self):
-        for mode in ['0', '0444', '0600']:
+        for mode in ['0', '0444']:
             with self.subTest(mode=mode):
                 self.check_source('static const kobject_bus_method methods[]={'
                                   '{.name="Act",.call=act,.mode=' + mode + ',.group=0}};', True)
@@ -36,6 +36,10 @@ class Declarations(unittest.TestCase):
     def test_declared_descriptor(self):
         self.check_source('static const kobject_bus_method methods[]={'
                           '{.name="Act",.call=act,.mode=0750,.group=IPCBUS_GROUP_NETADMIN}};', False)
+
+    def test_capability_only_descriptor(self):
+        self.check_source('static const kobject_bus_method methods[]={'
+                          '{.name="Act",.call=act,.mode=0600,.group=0}};', False)
 
     def test_implicit_direct_publisher(self):
         self.check_source('ipcbus_kmethod_create("/kernel/test","Act",act,0,&method);', True)

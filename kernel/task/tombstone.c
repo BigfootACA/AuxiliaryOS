@@ -915,10 +915,10 @@ void tombstone_init(void){
 		&tombstone_events);
 	(void)ipcbus_kchannel_create_mode(DROPBOX_KERNEL_PATH,DROPBOX_READY_CHANNEL,0440,
 		&tombstone_ready_events);
-	(void)ipcbus_kmethod_create_mode(DROPBOX_KERNEL_PATH,DROPBOX_STORAGE_METHOD,0,0600,
+	(void)ipcbus_kmethod_create_group(DROPBOX_KERNEL_PATH,DROPBOX_STORAGE_METHOD,0,0,0600,
 		tombstone_storage_ready_call,NULL,&tombstone_storage_method);
-	(void)ipcbus_kmethod_create_mode(DROPBOX_KERNEL_PATH,
-		DROPBOX_STORAGE_RELEASE_METHOD,0,0600,
+	(void)ipcbus_kmethod_create_group(DROPBOX_KERNEL_PATH,
+		DROPBOX_STORAGE_RELEASE_METHOD,0,0,0600,
 		tombstone_storage_release_call,NULL,&tombstone_storage_release_method);
 #if defined(CONFIG_SELFTEST)
 	tombstone_directory=tombstone_open_directory(TOMBSTONE_DIRECTORY,

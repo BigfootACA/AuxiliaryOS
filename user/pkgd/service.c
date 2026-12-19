@@ -2811,9 +2811,11 @@ int pkgd_service(volatile int*stop){
 	if(events<0||snapshot<0||ipcbus_chmod(events,0400)<0||ipcbus_chmod(snapshot,0500)<0){
 		ipcbus_destroy(bus);return -1;
 	}
+	int query_identity_handle;
 	if(republish_grants(bus)<0||mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
-	   ipcbus_create_method(bus,PKGD_PATH,"QueryIdentity",query_identity,NULL)<0||
+	   (query_identity_handle=ipcbus_create_method(bus,PKGD_PATH,"QueryIdentity",query_identity,NULL))<0||
+	   ipcbus_chmod(query_identity_handle,0500)<0||
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||

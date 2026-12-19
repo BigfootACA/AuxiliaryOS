@@ -352,12 +352,12 @@ static const kobject_bus_property dm_properties[]={
 	{.name="State",.type=IPCBUS_TYPE_ARRAY,.id=0,.mode=0400,.lazy=true,.get=dm_write_states},
 };
 static const kobject_bus_method dm_methods[]={
-	{.name="Inspect",.call=dm_inspect_method,.mode=0500},
-	{.name="Create",.call=dm_create_method,.mode=0500,.flags=IPCBUS_REG_SECRET},
-	{.name="Detach",.call=dm_detach_method,.mode=0500},
-	{.name="Rebind",.call=dm_rebind_method,.mode=0500},
-	{.name="Close",.call=dm_close_method,.mode=0500},
-	{.name="Resize",.call=dm_resize_method,.mode=0500},
+	{.name="Inspect",.call=dm_inspect_method,.mode=0500,.group=0},
+	{.name="Create",.call=dm_create_method,.mode=0500,.group=0,.flags=IPCBUS_REG_SECRET},
+	{.name="Detach",.call=dm_detach_method,.mode=0500,.group=0},
+	{.name="Rebind",.call=dm_rebind_method,.mode=0500,.group=0},
+	{.name="Close",.call=dm_close_method,.mode=0500,.group=0},
+	{.name="Resize",.call=dm_resize_method,.mode=0500,.group=0},
 };
 static const kobject_bus_desc dm_desc={
 	.properties=dm_properties,.nproperties=ARRAY_SIZE(dm_properties),

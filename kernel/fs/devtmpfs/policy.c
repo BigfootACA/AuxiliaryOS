@@ -334,7 +334,7 @@ int devfs_policy_bus_init(void){
 		ipcbus_kproperty_destroy(rules);
 		return r;
 	}
-	r=ipcbus_kmethod_create_mode(POLICY_PATH,"Load",0,0700,load_call,NULL,&load);
+	r=ipcbus_kmethod_create_group(POLICY_PATH,"Load",0,0,0700,load_call,NULL,&load);
 	if(r){
 		ipcbus_kproperty_destroy(devices);
 		ipcbus_kproperty_destroy(rules);

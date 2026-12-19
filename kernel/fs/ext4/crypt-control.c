@@ -139,9 +139,9 @@ static int set_policy(ipcbus_kcall*call,void*unused){
 }
 
 static const kobject_bus_method methods[]={
-	{.name="AddKey",.call=add_key,.mode=0500},
-	{.name="RemoveKey",.call=remove_key,.mode=0500},
-	{.name="SetPolicy",.call=set_policy,.mode=0500},
+	{.name="AddKey",.call=add_key,.mode=0500,.group=0},
+	{.name="RemoveKey",.call=remove_key,.mode=0500,.group=0},
+	{.name="SetPolicy",.call=set_policy,.mode=0500,.group=0},
 };
 
 static const kobject_bus_desc desc={.methods=methods,.nmethods=ARRAY_SIZE(methods)};

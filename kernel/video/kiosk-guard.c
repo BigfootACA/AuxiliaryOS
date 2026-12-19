@@ -197,11 +197,11 @@ static int kiosk_status_call(ipcbus_kcall*call,void*data){
 
 static void kiosk_guard_init(void){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(KIOSK_GUARD_PATH,"Status",0,0444,
+	if((r=ipcbus_kmethod_create_group(KIOSK_GUARD_PATH,"Status",0,0,0444,
 		kiosk_status_call,NULL,&kiosk_status_method))||
-		(r=ipcbus_kmethod_create_mode(KIOSK_GUARD_PATH,"Activate",0,0600,
+		(r=ipcbus_kmethod_create_group(KIOSK_GUARD_PATH,"Activate",0,0,0600,
 		kiosk_activate_call,NULL,&kiosk_activate_method))||
-		(r=ipcbus_kmethod_create_mode(KIOSK_GUARD_PATH,"Recover",0,0600,
+		(r=ipcbus_kmethod_create_group(KIOSK_GUARD_PATH,"Recover",0,0,0600,
 		kiosk_recover_call,NULL,&kiosk_recover_method))){
 		log_error("kiosk guard IPC: %s",strerror(r));
 		ipcbus_kmethod_destroy(kiosk_recover_method);

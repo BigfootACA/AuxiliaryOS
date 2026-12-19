@@ -316,7 +316,7 @@ int media_device_register(const media_device_desc*desc,
 		IPCBUS_PROP_READONLY,0444,NULL,state_read,dev,&dev->state_prop);
 	if(!r)r=ipcbus_kchannel_create_mode(dev->path,"Events",0444,
 		&dev->events);
-	if(!r)r=ipcbus_kmethod_create_mode(dev->path,"CreateSession",0,0777,
+	if(!r)r=ipcbus_kmethod_create_group(dev->path,"CreateSession",0,0,0777,
 		create_session_call,dev,&dev->create_m);
 	if(r){device_release(dev);return r;}
 	mutex_lock_uninterruptible(&media_lock);

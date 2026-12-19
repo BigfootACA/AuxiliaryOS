@@ -562,14 +562,14 @@ int window_bus_register(window_device*windowdev){
 	}
 	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++){
 		ipcbus_kmethod*method;
-		if((r=ipcbus_kmethod_create_mode(
-			windowdev->path,window_methods[index].name,0,WINDOW_BUS_OWNER_MODE,
+		bool owner=window_methods[index].flags&WINDOW_METHOD_OWNER;
+		gid_t gid=owner?0:WINDOW_GUI_CLIENT_GID;
+		uint32_t mode=owner?WINDOW_BUS_OWNER_MODE:WINDOW_BUS_MODE;
+		if((r=ipcbus_kmethod_create_group(windowdev->path,
+			window_methods[index].name,0,gid,mode,
 			window_bus_call,&bindings[index],&method
 		))!=0)break;
 		windowdev->methods[windowdev->method_count++]=method;
-		if(!(window_methods[index].flags&WINDOW_METHOD_OWNER)&&
-			(r=ipcbus_kmethod_set_perm(method,0,WINDOW_GUI_CLIENT_GID,
-				WINDOW_BUS_MODE,NULL,0))!=0)break;
 	}
 	if(!r)r=window_gfx2d_register(windowdev);
 	if(r){
@@ -627,8 +627,8 @@ int window_bus_init(void){
 		window_outputs_changed=NULL;
 		return r;
 	}
-	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
-	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,WINDOW_BUS_ROOT_MODE,NULL,0);
+	r=ipcbus_kmethod_create_group(WINDOW_BUS_ROOT,"Outputs",0,0,
+		WINDOW_BUS_ROOT_MODE,window_bus_outputs,NULL,&method);
 	if(r){
 		if(method)ipcbus_kmethod_destroy(method);
 		ipcbus_kchannel_destroy(window_outputs_changed);

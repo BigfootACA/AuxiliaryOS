@@ -110,8 +110,8 @@ static int end_cpu(ipcbus_kcall*call,void*priv){
 static int cpu_prepare(void){
 	const char*path="/kernel/memory/buffers";
 	int r=0;
-	if(!begin_method)r=ipcbus_kmethod_create_mode(path,"BeginCpu",0,0666,begin_cpu,NULL,&begin_method);
-	if(!r&&!end_method)r=ipcbus_kmethod_create_mode(path,"EndCpu",0,0666,end_cpu,NULL,&end_method);
+	if(!begin_method)r=ipcbus_kmethod_create_group(path,"BeginCpu",0,0,0666,begin_cpu,NULL,&begin_method);
+	if(!r&&!end_method)r=ipcbus_kmethod_create_group(path,"EndCpu",0,0,0666,end_cpu,NULL,&end_method);
 	return r;
 }
 REGISTER_IPCBUS_NAMESPACE(dma_cpu_access,"/kernel/memory/buffers",cpu_prepare);

@@ -470,10 +470,10 @@ static int operate_instance(ipcbus_kcall*call,void*data){
 	return -EINVAL;
 }
 static const kobject_bus_method methods[]={
-	{.name="Unbind",.call=unbind,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
-	{.name="Bind",.call=bind,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
-	{.name="Reprobe",.call=reprobe,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
-	{.name="Operate",.call=operate_instance,.mode=0610,.gid=AUX_BUS_CONTROL_GID},
+	{.name="Unbind",.call=unbind,.mode=0610,.group=AUX_BUS_CONTROL_GID},
+	{.name="Bind",.call=bind,.mode=0610,.group=AUX_BUS_CONTROL_GID},
+	{.name="Reprobe",.call=reprobe,.mode=0610,.group=AUX_BUS_CONTROL_GID},
+	{.name="Operate",.call=operate_instance,.mode=0610,.group=AUX_BUS_CONTROL_GID},
 };
 static const kobject_bus_desc device_desc={
 	.properties=properties,.nproperties=ARRAY_SIZE(properties),
