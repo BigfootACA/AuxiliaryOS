@@ -2508,9 +2508,11 @@ static int dwc3_bounce_case(struct coherent_test *test)
 			request->actual = 1;
 		}
 		dwc3_unmap_request(gadget, dwc3);
-		require(test, !request->dma_mapped && !dwc3->mapped_owned &&
-			(in || (buffer[0] == 0x52 && buffer[1] == 0x36)),
-			"completion clears transfer ownership and copies only received bytes");
+		require(test, !request->dma_mapped && !dwc3->mapped_owned,
+			"completion clears DWC3 transfer ownership");
+		if(!in)
+			require(test, buffer[0] == 0x52 && buffer[1] == 0x36,
+				"completion copies only the received DWC3 bytes");
 	}
 	require(test, test->maps == maps && test->unmaps == unmaps,
 		"requeue leaves the allocator and provider mappings unchanged");
