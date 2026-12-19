@@ -41,7 +41,8 @@ static int describe_pl01x(device*dev,const acpi_description_context*context,acpi
 	irq_type type;
 	int error=acpi_driver_gsi(&dev->of,0,&object.uart.gsi,&type);
 	if(error)return error;
-	if(type!=IRQ_TYPE_LEVEL_HIGH&&type!=IRQ_TYPE_NONE)return ENOTSUP;
+	if(type==IRQ_TYPE_EDGE_RISING)object.uart.edge=true;
+	else if(type!=IRQ_TYPE_LEVEL_HIGH&&type!=IRQ_TYPE_NONE)return ENOTSUP;
 	serial_configuration configuration;
 	if(!pl01x_get_configuration(dev,&configuration)&&configuration.baud_rate<=UINT32_MAX)object.uart.baud=configuration.baud_rate;
 	(void)of_read_u32(&dev->of,"clock-frequency",&object.uart.clock);

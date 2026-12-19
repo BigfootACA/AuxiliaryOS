@@ -3,6 +3,8 @@
 #define TAG "acpi-arm-test"
 #include<libfdt.h>
 #include"acpi-generation-selftest/test-private.h"
+#include"../../drivers/base/acpi/description-private.h"
+#include"../../drivers/serial/pl01x-private.h"
 #include"../../firmware/acpi/arm/table-layouts.h"
 #include<kernel/firmware/acpi-generate.h>
 #include<kernel/core/of-irq-spec.h>
@@ -200,6 +202,21 @@ done:
 	acpi_snapshot_unref(snapshot);
 }
 
+static bool uart_irq_flags(const acpi_header*dsdt,uint32_t gsi,uint8_t*flags){
+	const uint8_t*bytes=(const void*)dsdt;
+	for(size_t i=0;i+4<=dsdt->length;i++)if(!memcmp(bytes+i,"_CRS",4)){
+		for(size_t j=i+4;j+9<=dsdt->length;j++)if(
+			bytes[j]==0x89&&bytes[j+1]==6&&!bytes[j+2]&&
+			bytes[j+5]==(gsi&0xff)&&bytes[j+6]==((gsi>>8)&0xff)&&
+			bytes[j+7]==((gsi>>16)&0xff)&&bytes[j+8]==((gsi>>24)&0xff)
+		){
+			*flags=bytes[j+3];
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
 static bool bytes_contain(const void*data,size_t size,const char*text){
 	size_t length=strlen(text);
 	if(length>size)return false;
@@ -502,6 +519,123 @@ static acpi_description_builder*runtime_fixture(const acpi_description_context*c
 	return builder;
 }
 
+static uint64_t pl01x_reg_base(fdt tree,int node){
+	int parent=fdt_parent_offset(tree,node),length=0;
+	if(parent<0)return 0;
+	int cells=fdt_address_cells(tree,parent);
+	const fdt32_t*reg=fdt_getprop(tree,node,"reg",&length);
+	if(!reg||(cells!=1&&cells!=2)||length<cells*(int)sizeof(*reg))return 0;
+	if(cells==1)return fdt32_to_cpu(reg[0]);
+	return (uint64_t)fdt32_to_cpu(reg[0])<<32|fdt32_to_cpu(reg[1]);
+}
+
+static void pl01x_trigger_case(uint32_t trigger,bool edge){
+	int length=0;
+	size_t tree_size=fdt_totalsize(fdt_address);
+	fdt tree=zalloc(tree_size);
+	bool allocated=tree&&tree_size;
+	check(allocated,"copy the live PL011 device tree");
+	if(!allocated){
+		free(tree);
+		return;
+	}
+	memcpy(tree,fdt_address,tree_size);
+	int node=fdt_node_offset_by_compatible(tree,-1,"arm,pl011");
+	const fdt32_t*interrupts=node>=0?fdt_getprop(tree,node,"interrupts",&length):NULL;
+	fdt32_t saved[3],changed[3];
+	acpi_description_builder*builder=NULL;
+	device*dev=NULL;
+	uint8_t*regs=NULL;
+	uint32_t gsi=0;
+	irq_type type=IRQ_TYPE_NONE;
+	bool described=false,mapped=false;
+	bool found=interrupts&&length==sizeof(saved);
+	check(found,"find the PL011 DT interrupt cells");
+	if(!found){
+		free(tree);
+		return;
+	}
+	memcpy(saved,interrupts,sizeof(saved));
+	memcpy(changed,saved,sizeof(changed));
+	changed[2]=cpu_to_fdt32(trigger);
+	bool patched=!fdt_setprop_inplace(tree,node,"interrupts",changed,sizeof(changed));
+	check(patched,"override the PL011 DT interrupt trigger");
+	if(!patched){
+		free(tree);
+		return;
+	}
+	acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=9,.major=6,.minor=6};
+	const driver*driver=driver_find_by_id("arm-pl01x");
+	irq_domain*domain=irq_get_primary_domain();
+	void*domain_fdt=domain?domain->fdt:NULL;
+	dev=driver?device_create_by_driver(driver):NULL;
+	context.device_allowed=own_device;
+	context.policy=dev;
+	builder=runtime_fixture(&context);
+	regs=zalloc(0x1000);
+	uint64_t base=pl01x_reg_base(tree,node);
+	of_node source={.fdt=&tree,.node=node};
+	bool registered=false;
+	if(domain)domain->fdt=tree;
+	mapped=driver&&builder&&dev&&regs&&base&&!acpi_driver_gsi(&source,0,&gsi,&type);
+	check(mapped&&type==trigger,"map the PL011 DT interrupt to the primary domain");
+	if(mapped){
+		device_mem res={.base=(uintn_t)regs,.real=base,.length=0x1000};
+		strlcpy(dev->id,"acpi-pl01x-selftest",sizeof(dev->id));
+		dev->of=source;
+		dev->res=&res;
+		dev->features.early=true;
+		struct pl01x_port*port=dev->data;
+		*port=(struct pl01x_port){
+			.base=(uintn_t)regs,.length=0x1000,.fifo_depth=32,.mem32=true,.pl011=true,
+		};
+		registered=!device_register(drv_system,dev);
+		check(registered,"register the PL011 ACPI test device");
+		if(registered){
+			dev->status=DEVICE_STARTED;
+			int error=acpi_description_collect_drivers(builder);
+			if(error)log_error("PL01x %s description failed: %d",edge?"edge":"level",error);
+			described=!error;
+		}
+		dev->res=NULL;
+	}
+	if(domain)domain->fdt=domain_fdt;
+	if(registered){
+		dev->status=DEVICE_STOPPED;
+		check(!device_unregister(dev),"unregister the PL011 ACPI test device");
+	}
+	if(dev){
+		free(dev->data);
+		free(dev);
+	}
+	free(regs);
+	free(tree);
+	check(described,edge?"describe a DT edge-rising PL011":"describe a DT level-high PL011");
+	if(!described||!builder){
+		acpi_description_destroy(builder);
+		return;
+	}
+	check(!acpi_description_seal(builder),"seal the PL011 description");
+	acpi_snapshot*snapshot=acpi_arm_generate(builder);
+	check(snapshot!=NULL,"generate the PL011 table set");
+	acpi_description_destroy(builder);
+	if(!snapshot)return;
+	acpi_region regions[ACPI_REGION_COUNT]={0};
+	check(!acpi_test_materialize(snapshot,0x64000000+(edge?0:0x10000),regions),"materialize the PL011 table set");
+	acpi_header*dsdt=find_table(regions,"DSDT");
+	uint8_t flags=0;
+	check(dsdt&&uart_irq_flags(dsdt,gsi,&flags),"find the generated PL011 interrupt descriptor");
+	check(dsdt&&!!(flags&2)==edge,edge?"generate an edge-triggered PL011 interrupt":"generate a level-high PL011 interrupt");
+	free(regions[ACPI_REGION_RECLAIM].data);
+	free(regions[ACPI_REGION_NVS].data);
+	acpi_snapshot_unref(snapshot);
+}
+
+static void pl01x_trigger_tests(void){
+	pl01x_trigger_case(IRQ_TYPE_EDGE_RISING,true);
+	pl01x_trigger_case(IRQ_TYPE_LEVEL_HIGH,false);
+}
+
 static void runtime_tests(void){
 	device*dev=device_create_by_driver(&runtime_device_driver);
 	check(dev!=NULL,"create a device with an ACPI description callback");
@@ -619,6 +753,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, false, false);
 	generated_tests(true, true, false);
 	generated_tests(true, false, true);
+	pl01x_trigger_tests();
 	console_tests();
 	guest_view_tests();
 	walker_failure_tests();

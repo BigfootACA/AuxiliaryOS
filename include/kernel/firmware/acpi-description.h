@@ -124,6 +124,8 @@ typedef struct acpi_object_description{
 			uint32_t baud;
 			uint32_t clock;
 			bool console;
+			/* Some platforms wire the PL011 as a rising-edge SPI. */
+			bool edge;
 		}uart;
 		/* described: a provider's AML holds the device; this root only feeds MCFG. */
 		struct{uint64_t ecam;uint64_t size;uint16_t segment;uint8_t first_bus;uint8_t last_bus;bool coherent;bool described;}pci_root;

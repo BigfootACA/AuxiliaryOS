@@ -36,7 +36,9 @@ static int uart_device(aml_node*scope,const acpi_object_description*object){
 	else error=acpi_resources_address(
 		resources,ACPI_RESOURCE_MEMORY,false,object->uart.base,object->uart.base+object->uart.size-1,0,object->uart.size,1
 	);
-	if(!error)error=acpi_resources_interrupt(resources,object->uart.gsi,ACPI_RESOURCE_IRQ_LEVEL,ACPI_RESOURCE_IRQ_HIGH,false);
+	if(!error)error=acpi_resources_interrupt(
+		resources,object->uart.gsi,object->uart.edge?ACPI_RESOURCE_IRQ_EDGE:ACPI_RESOURCE_IRQ_LEVEL,ACPI_RESOURCE_IRQ_HIGH,false
+	);
 	if(!error)error=acpi_arm_aml_resources(dev,resources);
 	acpi_resources_destroy(resources);
 	return error;
