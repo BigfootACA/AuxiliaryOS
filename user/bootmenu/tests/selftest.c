@@ -356,6 +356,26 @@ static void test_fallback_policy(void){
 	bootmenu_list_clear(&list);
 }
 
+static void test_policy_merge_keeps_explicit_next(void){
+	bootmenu_view_policy target={.next_id="cli",.next_once=true};
+	bootmenu_view_policy source={.next_id="conf",.next_once=true};
+	bootmenu_view_policy defaults={.next_id="default"};
+	bootmenu_view_policy_merge(&target,&source,&defaults);
+	check(target.next_id&&!strcmp(target.next_id,"conf")&&target.next_once,
+		"confd one-shot selection overrides the CLI when data arrives");
+	target=(bootmenu_view_policy){.next_id="cli",.next_once=true};
+	source=(bootmenu_view_policy){.order="conf",.hidden="hidden"};
+	defaults=(bootmenu_view_policy){.next_id="default"};
+	bootmenu_view_policy_merge(&target,&source,&defaults);
+	check(target.next_id&&!strcmp(target.next_id,"cli")&&target.next_once,
+		"an explicit one-shot survives a data update without next_id");
+	target=(bootmenu_view_policy){.order="cli-order",.hidden="cli-hidden"};
+	source=(bootmenu_view_policy){.order="conf-order",.hidden="conf-hidden"};
+	bootmenu_view_policy_merge(&target,&source,NULL);
+	check(!strcmp(target.order,"cli-order")&&!strcmp(target.hidden,"cli-hidden"),
+		"explicit command-line order and hidden policy stay highest priority");
+}
+
 static void test_bls_conf(void){
 	static const char text[]=
 		"\xef\xbb\xbf# comment\n"
@@ -627,6 +647,7 @@ int main(void){
 	test_countdown_starts_after_entries();
 	test_card_input_focus();
 	test_fallback_policy();
+	test_policy_merge_keeps_explicit_next();
 	test_bls_conf();
 	test_os_release();
 	test_pe_section();
