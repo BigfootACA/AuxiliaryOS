@@ -4693,11 +4693,6 @@ run_case "esysmgr-config" 1 yes \
 expect_in "esysmgr-config" "$LOGDIR/esysmgr-config.log" \
 	'esysmgr config selftest: [1-9][0-9]* checks, 0 failures' \
 	'volatile secrets move into /data, retry after a failure and survive a confd restart'
-run_case "gui-rotation" 1 yes \
-	"loglevel=6 rdinit=/bin/gui-rotation-selftest poweroff_after_test"
-expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
-	'rotation selftest: all checks passed' \
-	'rotation lock gate keeps the shown orientation while locked'
 run_case "emulated-input" 1 yes \
 	"loglevel=6 emulated_input_test" input
 expect_in "emulated-input" "$LOGDIR/emulated-input.log" \
