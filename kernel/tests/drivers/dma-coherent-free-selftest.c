@@ -442,17 +442,22 @@ static int coherent_fixture(struct coherent_test *test)
 		};
 
 		consumer_parent = fdt_add_subnode(test->tree, 0, "soc");
-		node = fdt_add_subnode(test->tree, 0, "dma-parent");
-		if (consumer_parent < 0 || node < 0 ||
+		if (consumer_parent < 0 ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#address-cells",
 				    test->address_mode == 2 ? 1 : 2) ||
 		    fdt_setprop_u32(test->tree, consumer_parent, "#size-cells",
-				    test->address_mode == 2 ? 1 : 2) ||
+				    test->address_mode == 2 ? 1 : 2))
+			return EINVAL;
+		node = fdt_add_subnode(test->tree, 0, "dma-parent");
+		if (node < 0 ||
 		    fdt_setprop_u32(test->tree, node, "phandle", 4) ||
 		    fdt_setprop_u32(test->tree, node, "#address-cells", 1) ||
 		    fdt_setprop_u32(test->tree, node, "#size-cells", 1) ||
 		    fdt_setprop_u32(test->tree, node, "#interconnect-cells", 1) ||
 		    fdt_setprop(test->tree, node, "dma-ranges", ranges, sizeof(ranges)))
+			return EINVAL;
+		consumer_parent = fdt_path_offset(test->tree, "/soc");
+		if (consumer_parent < 0)
 			return EINVAL;
 	} else if (test->windowed || test->streaming >= 3) {
 		consumer_parent = fdt_add_subnode(test->tree, 0, "usb");
