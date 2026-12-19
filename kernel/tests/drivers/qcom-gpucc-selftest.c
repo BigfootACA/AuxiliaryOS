@@ -215,6 +215,8 @@ static __attribute__((noinline)) int optional_domain_supply_test(void){
 	fdt tree=blob;
 	const driver*drv=NULL;
 	int node,r=EIO;
+	/* The controller registers its handoff check under its device name. */
+	strlcpy(dev.id,"gpucc-optional-domain",sizeof(dev.id));
 	if(fdt_create_empty_tree(tree,sizeof(blob))||
 		fdt_setprop_string(tree,0,"compatible","qcom,sc8280xp-gpucc"))goto out;
 	dev.of.fdt=&tree,dev.of.node=0;

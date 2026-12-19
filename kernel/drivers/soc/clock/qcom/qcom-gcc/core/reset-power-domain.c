@@ -362,6 +362,7 @@ static int qcom_gdsc_power_on(power_domain*domain){
 	bool reset_pulsed=false,retain_set=false;
 	int on,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
+	gdsc->touched=true;
 	if(desc->dummy_on)
 		return qcom_gdsc_claim_boot_handoff(gdsc,qcom_gdsc_supply_enable(gdsc));
 	on=qcom_gdsc_status(gdsc,true);
@@ -423,6 +424,7 @@ static int qcom_gdsc_power_off(power_domain*domain){
 	const uint32_t boot_mask=QCOM_GDSC_RETAIN_FF_ENABLE|QCOM_GDSC_HW_CONTROL;
 	int cleanup,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
+	gdsc->touched=true;
 	if(desc->flags&QCOM_GDSC_ALWAYS_ON)return 0;
 	/* Keep a domain the bootloader left on until a consumer powers it. */
 	if(gdsc->owner->profile->hold_boot_handoff&&gdsc->handoff_hold)return 0;

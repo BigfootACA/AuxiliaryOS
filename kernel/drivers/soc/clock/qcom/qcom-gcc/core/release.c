@@ -72,12 +72,231 @@ static void qcom_gcc_restore_owned_supplies(qcom_gcc_data*data,uint64_t disabled
 			(void)qcom_gdsc_supply_enable(&data->domains[id]);
 }
 
+/*
+ * The checks only judge and fill in what they saw. A stop must not allocate, and every formatted log line does, so
+ * only a drain turns the result into text; a stop returns the error and leaves the values in data->handoff_fault.
+ */
+static void qcom_gcc_handoff_report(qcom_gcc_data*data,const qcom_gcc_handoff_fault*fault){
+	switch(fault->kind){
+	case QCOM_GCC_HANDOFF_GDSC_UNREADABLE:
+		dev_err(data->dev,"%s state unreadable at handoff: %s",fault->name,strerror(fault->error));
+		break;
+	case QCOM_GCC_HANDOFF_GDSC_PWR_ON_CHANGED:
+		dev_err(data->dev,"%s PWR_ON changed at handoff: status %#x then %#x",fault->name,fault->first,fault->second);
+		break;
+	case QCOM_GCC_HANDOFF_GDSC_MIDWAY:
+		dev_err(data->dev,"%s is neither on nor off at handoff: GDSCR %#x CFG %#x",fault->name,fault->first,fault->second);
+		break;
+	case QCOM_GCC_HANDOFF_RCG_UNREADABLE:
+		dev_err(data->dev,"%s RCG state unreadable at handoff: %s",fault->name,strerror(fault->error));
+		break;
+	case QCOM_GCC_HANDOFF_RCG_UPDATE_PENDING:
+		dev_err(data->dev,"%s RCG UPDATE pending at handoff: CMD %#x CFG %#x",fault->name,fault->first,fault->second);
+		break;
+	case QCOM_GCC_HANDOFF_RCG_HW_CONTROL:
+		dev_err(data->dev,"%s RCG hardware control set at handoff: CMD %#x CFG %#x",fault->name,fault->first,fault->second);
+		break;
+	case QCOM_GCC_HANDOFF_NONE:
+		/* GDSCR is only logged, so a bring-up can compare it with the status register that decides. */
+		if(!fault->own_read)
+			break;
+		if(fault->own_error)
+			dev_dbg(data->dev,"%s GDSCR unreadable at handoff, status %#x",fault->name,fault->first);
+		else
+			dev_dbg(data->dev,"%s at handoff: GDSCR %#x status %#x",fault->name,fault->own,fault->first);
+		break;
+	}
+}
+
+/* A domain AuxOS switched must be in a state the next owner can finish. */
+static int qcom_gcc_handoff_check_gdsc(qcom_gcc_data*data,qcom_gcc_domain*gdsc,bool report,qcom_gcc_handoff_fault*fault){
+	const qcom_gcc_gdsc_desc*desc=gdsc->desc;
+	uint32_t gdscr=0;
+	uint32_t cfg=0;
+	uint32_t status;
+	bool on;
+	bool off;
+	int r;
+	if(!desc||!gdsc->touched||desc->dummy_on)
+		return 0;
+	fault->name=desc->name;
+	/* A domain without CFG completion bits reports PWR_ON where qcom_gdsc_status() reads it. */
+	status=(desc->flags&QCOM_GDSC_POLL_CFG)?desc->gdscr:(desc->hw_ctrl?:desc->gdscr);
+	r=qcom_gcc_read(data,desc->bank,status,&gdscr);
+	if(r){
+		fault->kind=QCOM_GCC_HANDOFF_GDSC_UNREADABLE;
+		fault->error=r;
+		return r;
+	}
+	fault->first=gdscr;
+	if(!(desc->flags&QCOM_GDSC_POLL_CFG)){
+		on=!!(gdscr&QCOM_GDSC_POWER_ON);
+		usleep(1);
+		r=qcom_gcc_read(data,desc->bank,status,&cfg);
+		if(r){
+			fault->kind=QCOM_GCC_HANDOFF_GDSC_UNREADABLE;
+			fault->error=r;
+			return r;
+		}
+		if(on!=!!(cfg&QCOM_GDSC_POWER_ON)){
+			fault->kind=QCOM_GCC_HANDOFF_GDSC_PWR_ON_CHANGED;
+			fault->error=ENOTRECOVERABLE;
+			fault->second=cfg;
+			return ENOTRECOVERABLE;
+		}
+		if(report&&status!=desc->gdscr){
+			fault->own_read=true;
+			fault->own_error=qcom_gcc_read(data,desc->bank,desc->gdscr,&fault->own);
+		}
+		return 0;
+	}
+	r=qcom_gcc_read(data,desc->bank,desc->gdscr+QCOM_GDSC_CFG_OFFSET,&cfg);
+	if(r){
+		fault->kind=QCOM_GCC_HANDOFF_GDSC_UNREADABLE;
+		fault->error=r;
+		return r;
+	}
+	on=(gdscr&QCOM_GDSC_POWER_ON)&&(cfg&QCOM_GDSC_POWER_UP_COMPLETE);
+	off=!!(cfg&QCOM_GDSC_POWER_DOWN_COMPLETE);
+	if(on||off)
+		return 0;
+	fault->kind=QCOM_GCC_HANDOFF_GDSC_MIDWAY;
+	fault->error=ENOTRECOVERABLE;
+	fault->second=cfg;
+	return ENOTRECOVERABLE;
+}
+
+/* No RCG may hand over with a command in flight or hardware control enabled. */
+static int qcom_gcc_handoff_check_rcg(qcom_gcc_data*data,qcom_gcc_clock*clock,qcom_gcc_handoff_fault*fault){
+	const qcom_gcc_clock_desc*desc=clock->desc;
+	uint32_t command=0;
+	uint32_t cfg=0;
+	int r;
+	if(!desc||!qcom_is_rcg(desc->type))
+		return 0;
+	fault->name=desc->name;
+	r=qcom_gcc_read(data,desc->bank,desc->reg,&command);
+	if(!r)
+		r=qcom_gcc_read(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg);
+	if(r){
+		fault->kind=QCOM_GCC_HANDOFF_RCG_UNREADABLE;
+		fault->error=r;
+		return r;
+	}
+	fault->first=command;
+	fault->second=cfg;
+	if(command&QCOM_RCG_CMD_UPDATE){
+		fault->kind=QCOM_GCC_HANDOFF_RCG_UPDATE_PENDING;
+		fault->error=ENOTRECOVERABLE;
+		return ENOTRECOVERABLE;
+	}
+	if(cfg&QCOM_RCG_CFG_HW_CLK_CTRL){
+		fault->kind=QCOM_GCC_HANDOFF_RCG_HW_CONTROL;
+		fault->error=ENOTRECOVERABLE;
+		return ENOTRECOVERABLE;
+	}
+	return 0;
+}
+
+/* Keep the first fault of this check for whoever has to say why it failed. */
+static void qcom_gcc_handoff_note(qcom_gcc_data*data,bool report,int r,const qcom_gcc_handoff_fault*fault,int*result){
+	if(report)
+		qcom_gcc_handoff_report(data,fault);
+	if(!r||*result)
+		return;
+	*result=r;
+	data->handoff_fault=*fault;
+}
+
+/* Check every touched domain and every RCG before the next owner takes over. */
+static int qcom_gcc_handoff_check(qcom_gcc_data*data,bool report){
+	int result=0;
+	data->handoff_fault=(qcom_gcc_handoff_fault){0};
+	for(unsigned id=0;data->domains&&data->profile&&id<data->profile->num_gdscs;id++){
+		qcom_gcc_handoff_fault fault={0};
+		int r=qcom_gcc_handoff_check_gdsc(data,&data->domains[id],report,&fault);
+		qcom_gcc_handoff_note(data,report,r,&fault,&result);
+	}
+	for(unsigned id=0;data->clocks&&data->profile&&id<data->profile->num_clocks;id++){
+		qcom_gcc_handoff_fault fault={0};
+		int r=qcom_gcc_handoff_check_rcg(data,&data->clocks[id],&fault);
+		qcom_gcc_handoff_note(data,report,r,&fault,&result);
+	}
+	return result;
+}
+
+static int qcom_gcc_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	*prepared=participant->context;
+	return 0;
+}
+
+/* After every other drain: fails the handoff while it can still be undone. */
+static int qcom_gcc_handoff_drain(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	return qcom_gcc_handoff_check(prepared,true);
+}
+
+static void qcom_gcc_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static void qcom_gcc_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+/* After every other stop, so a domain a consumer switched while stopping is seen. Allocation-free: nothing is logged. */
+static int qcom_gcc_handoff_stop(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	return qcom_gcc_handoff_check(prepared,false);
+}
+
+static const device_handoff_ops qcom_gcc_handoff_ops={
+	.prepare=qcom_gcc_handoff_prepare,
+	.drain=qcom_gcc_handoff_drain,
+	.rollback=qcom_gcc_handoff_rollback,
+	.release=qcom_gcc_handoff_release,
+	.stop=qcom_gcc_handoff_stop,
+};
+
+/* A controller with a domain or a root has hardware state to check at handoff. */
+static bool qcom_gcc_handoff_needed(const qcom_gcc_profile*profile){
+	if(!profile)
+		return false;
+	if(profile->num_gdscs)
+		return true;
+	for(unsigned id=0;profile->clocks&&id<profile->num_clocks;id++)
+		if(qcom_is_rcg(profile->clocks[id].type))
+			return true;
+	return false;
+}
+
+int qcom_gcc_handoff_register(qcom_gcc_data*data){
+	if(!qcom_gcc_handoff_needed(data->profile))
+		return 0;
+	data->handoff=(device_handoff_participant){
+		.name=data->dev->id,
+		.ops=&qcom_gcc_handoff_ops,
+		.context=data,
+		.phase=DEVICE_HANDOFF_CLOCK_POWER,
+	};
+	return device_handoff_register(&data->handoff);
+}
+
 int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_registered,bool domains_registered){
 	uint64_t disabled;
 	int r;
 	if((r=qcom_gcc_disable_owned_supplies(data,&disabled)))return r;
+	if(data->handoff.registered&&(r=device_handoff_unregister(&data->handoff))){
+		qcom_gcc_restore_owned_supplies(data,disabled);
+		return r;
+	}
 	if((r=qcom_gcc_unpublish(data,provider_registered,reset_registered,domains_registered))){
 		qcom_gcc_restore_owned_supplies(data,disabled);
+		/* The controller stays published, so its handoff check stays too. */
+		if(data->handoff.ops)
+			(void)device_handoff_register(&data->handoff);
 		return r;
 	}
 	while(data->num_supplies){

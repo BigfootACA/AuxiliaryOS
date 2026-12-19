@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
+#include"../../kexec/devices/device-handoff-private.h"
 #include<stdio.h>
 #include<string.h>
 #include<kernel/core/driver.h>
@@ -1122,14 +1123,508 @@ done:
 	return failed?EIO:0;
 }
 
+#define HANDOFF_TEST_GDSC_A 0x10U
+#define HANDOFF_TEST_GDSC_B 0x20U
+#define HANDOFF_TEST_GDSC_C 0x30U
+#define HANDOFF_TEST_RCG 0x40U
+/* A votable domain reports PWR_ON in its hw_ctrl register, not in GDSCR. */
+#define HANDOFF_TEST_GDSC_D 0x60U
+#define HANDOFF_TEST_GDSC_D_STATUS 0x68U
+/* The register values left behind by a video GDSC whose root had no clock. */
+#define HANDOFF_TEST_MID_GDSCR 0x6a226800U
+#define HANDOFF_TEST_MID_CFG 0x050e0000U
+
+typedef struct qcom_gcc_handoff_fake{
+	uint32_t*regs;
+	unsigned drained;
+	unsigned stopped;
+	bool switch_in_drain;
+	bool switch_in_stop;
+}qcom_gcc_handoff_fake;
+
+typedef struct qcom_gcc_handoff_regs{
+	uint32_t*regs;
+	uint32_t toggle_reg;
+	unsigned toggle_reads;
+	uint32_t error_reg;
+}qcom_gcc_handoff_regs;
+
+static unsigned handoff_sequence;
+static unsigned handoff_errors;
+static char handoff_error_text[160];
+static unsigned handoff_debug_lines;
+static char handoff_debug_text[160];
+/* Every record of the controller under test, whatever its level. */
+static unsigned handoff_records;
+
+static int qcom_gcc_handoff_read(void*context,uint32_t reg,uint32_t*value){
+	qcom_gcc_handoff_regs*fixture=context;
+	if(fixture->error_reg&&reg==fixture->error_reg)
+		return EIO;
+	*value=fixture->regs[reg/4U];
+	if(fixture->toggle_reg&&reg==fixture->toggle_reg&&fixture->toggle_reads++==1U)
+		*value&=~QCOM_GDSC_POWER_ON;
+	return 0;
+}
+
+static bool qcom_gcc_handoff_log(log_level level,const char*text,size_t length,void*data){
+	(void)data;
+	if(strstr(text,"gcc-handoff-test:"))
+		handoff_records++;
+	if(!strstr(text,"at handoff"))
+		return true;
+	length=MIN(length,sizeof(handoff_error_text)-1);
+	if(level==LOG_DEBUG){
+		handoff_debug_lines++;
+		memcpy(handoff_debug_text,text,length);
+		handoff_debug_text[length]=0;
+	}else if(level==LOG_ERROR){
+		handoff_errors++;
+		memcpy(handoff_error_text,text,length);
+		handoff_error_text[length]=0;
+	}
+	return true;
+}
+
+static void qcom_gcc_handoff_set(uint32_t*regs,uint32_t gdscr,uint32_t value,uint32_t cfg){
+	regs[gdscr/4U]=value;
+	regs[(gdscr+QCOM_GDSC_CFG_OFFSET)/4U]=cfg;
+}
+
+/*
+ * A stop must fail with the right error and leave the reason in the controller without writing a log line: a line is
+ * formatted into an allocation, which a stop must never make, and it is recorded at any level once DEBUG is on.
+ */
+static bool qcom_gcc_handoff_stop_fails(qcom_gcc_data*data,int error,qcom_gcc_handoff_fault_kind kind,const char*name,
+	uint32_t first,uint32_t second){
+	const qcom_gcc_handoff_fault*fault=&data->handoff_fault;
+	int r;
+	handoff_records=handoff_errors=0;
+	r=data->handoff.ops->stop(&data->handoff,data);
+	return r==error&&!handoff_records&&!handoff_errors&&fault->kind==kind&&fault->error==error&&
+		fault->name&&!strcmp(fault->name,name)&&fault->first==first&&fault->second==second;
+}
+
+static int qcom_gcc_handoff_fake_prepare(device_handoff_participant*participant,void**prepared){
+	*prepared=participant->context;
+	return 0;
+}
+
+static int qcom_gcc_handoff_fake_drain(device_handoff_participant*participant,void*prepared){
+	qcom_gcc_handoff_fake*fake=prepared;
+	(void)participant;
+	fake->drained=++handoff_sequence;
+	if(fake->switch_in_drain)
+		qcom_gcc_handoff_set(fake->regs,HANDOFF_TEST_GDSC_A,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);
+	return 0;
+}
+
+static void qcom_gcc_handoff_fake_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static void qcom_gcc_handoff_fake_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+/* A consumer that switches a domain while it stops, after the drain checks ran. */
+static int qcom_gcc_handoff_fake_stop(device_handoff_participant*participant,void*prepared){
+	qcom_gcc_handoff_fake*fake=prepared;
+	(void)participant;
+	fake->stopped=++handoff_sequence;
+	if(fake->switch_in_stop)
+		qcom_gcc_handoff_set(fake->regs,HANDOFF_TEST_GDSC_A,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);
+	return 0;
+}
+
+static const device_handoff_ops qcom_gcc_handoff_fake_ops={
+	.prepare=qcom_gcc_handoff_fake_prepare,
+	.drain=qcom_gcc_handoff_fake_drain,
+	.rollback=qcom_gcc_handoff_fake_rollback,
+	.release=qcom_gcc_handoff_fake_release,
+	.stop=qcom_gcc_handoff_fake_stop,
+};
+
+/* The SM8750 display domains as the tables define them: mdss_gdsc completes through CFG, mdss_int2_gdsc is hardware controlled. */
+static __attribute__((noinline)) bool qcom_gcc_display_handoff_test(void){
+	const qcom_gcc_profile*profile=qcom_gcc_find_compatible_profile(&qcom_gcc_display_profiles,"qcom,sm8750-dispcc");
+	const qcom_gcc_gdsc_desc*mdss=NULL,*int2=NULL;
+	qcom_gcc_domain domains[2]={0};
+	qcom_gcc_data data={0};
+	qcom_gcc_bank bank={0};
+	device dev={0};
+	uint32_t*regs=zalloc(0x10000U);
+	bool registered=false,ok=false;
+	for(unsigned id=0;profile&&id<profile->num_gdscs;id++){
+		if(!strcmp(profile->gdscs[id].name,"mdss_gdsc"))
+			mdss=&profile->gdscs[id];
+		if(!strcmp(profile->gdscs[id].name,"mdss_int2_gdsc"))
+			int2=&profile->gdscs[id];
+	}
+	if(!regs||!mdss||!int2||profile->num_gdscs!=ARRAY_SIZE(domains))
+		goto out;
+	if(!(mdss->flags&QCOM_GDSC_POLL_CFG)||!(int2->flags&QCOM_GDSC_HW_CTRL)||
+	   !(int2->flags&QCOM_GDSC_POLL_CFG))
+		goto out;
+	strlcpy(dev.id,"gcc-display-handoff-test",sizeof(dev.id));
+	bank=(qcom_gcc_bank){.base=(uint8_t*)regs,.size=0x10000U};
+	data=(qcom_gcc_data){.dev=&dev,.profile=profile,.banks=&bank,.num_banks=1,.domains=domains};
+	spinlock_init(&data.lock);
+	for(unsigned id=0;id<ARRAY_SIZE(domains);id++)
+		domains[id]=(qcom_gcc_domain){.owner=&data,.desc=&profile->gdscs[id],.touched=true};
+	if(qcom_gcc_handoff_register(&data))
+		goto out;
+	registered=true;
+	qcom_gcc_handoff_set(regs,mdss->gdscr,QCOM_GDSC_POWER_ON,0);
+	qcom_gcc_handoff_set(regs,int2->gdscr,QCOM_GDSC_SW_COLLAPSE,QCOM_GDSC_POWER_DOWN_COMPLETE);
+	if(data.handoff.ops->drain(&data.handoff,&data)!=ENOTRECOVERABLE)
+		goto out;
+	qcom_gcc_handoff_set(regs,mdss->gdscr,QCOM_GDSC_POWER_ON,QCOM_GDSC_POWER_UP_COMPLETE);
+	if(data.handoff.ops->drain(&data.handoff,&data))
+		goto out;
+	ok=true;
+out:
+	if(registered&&device_handoff_unregister(&data.handoff))
+		ok=false;
+	free(regs);
+	return ok;
+}
+
+/* A controller whose only hardware state is a root still registers the handoff check that samples it. */
+static __attribute__((noinline)) bool qcom_gcc_root_handoff_probe_test(void){
+	static const qcom_gcc_clock_desc root={.name="gcc-root-handoff-rcg",.type=QCOM_CLK_RCG2,.width=5};
+	const qcom_gcc_profile profile={.compatible="qcom,root-handoff-test",.num_banks=1,
+		.clocks=&root,.num_clocks=1};
+	const qcom_gcc_profile*profiles[]={&profile};
+	const qcom_gcc_profile_group group={.profiles=profiles,.count=1};
+	of_match match={profile.compatible,&group},*found=NULL;
+	qcom_gcc_data data={0};
+	uint32_t regs[16]={0};
+	device_mem resource={.base=(uintptr_t)regs,.length=sizeof(regs)};
+	device dev={.data=&data,.res=&resource,.of={.match=&match}};
+	char blob[512];
+	fdt tree=blob;
+	const driver*drv=NULL;
+	bool probed=false,ok=false;
+	strlcpy(dev.id,"gcc-root-handoff-probe",sizeof(dev.id));
+	if(fdt_create_empty_tree(tree,sizeof(blob))||
+	   fdt_setprop_string(tree,0,"compatible","qcom,sc8280xp-gpucc"))
+		goto out;
+	dev.of.fdt=&tree,dev.of.node=0;
+	drv=driver_find_by_node(tree,0,&found);
+	if(!drv||drv->probe(&dev))
+		goto out;
+	probed=true;
+	if(profile.num_gdscs||!data.handoff.registered)
+		goto out;
+	if(data.handoff.ops->drain(&data.handoff,&data))
+		goto out;
+	regs[0]=QCOM_RCG_CMD_UPDATE;
+	if(data.handoff.ops->drain(&data.handoff,&data)!=ENOTRECOVERABLE)
+		goto out;
+	regs[0]=0;
+	ok=true;
+out:
+	if(probed&&drv->remove(&dev))
+		ok=false;
+	if(data.handoff.registered)
+		ok=false;
+	return ok;
+}
+
+/* The domains AuxOS touched are checked after every other participant, at drain and at stop. */
+static int qcom_gcc_handoff_selftest(void){
+	static const qcom_gcc_gdsc_desc gdscs[]={
+		{.name="handoff-test-a",.gdscr=HANDOFF_TEST_GDSC_A,.flags=QCOM_GDSC_POLL_CFG,
+			.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON},
+		{.name="handoff-test-b",.gdscr=HANDOFF_TEST_GDSC_B,.flags=QCOM_GDSC_POLL_CFG,
+			.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON},
+		{.name="handoff-test-c",.gdscr=HANDOFF_TEST_GDSC_C,
+			.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON},
+		{.name="handoff-test-d",.gdscr=HANDOFF_TEST_GDSC_D,.hw_ctrl=HANDOFF_TEST_GDSC_D_STATUS,
+			.flags=QCOM_GDSC_VOTABLE|QCOM_GDSC_HW_CTRL,.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON},
+	};
+	static const qcom_gcc_clock_desc clocks[]={
+		{.name="handoff-test-rcg",.type=QCOM_CLK_RCG2,.reg=HANDOFF_TEST_RCG},
+	};
+	static const qcom_gcc_profile profile={
+		.compatible="test,handoff-gdsc",.clocks=clocks,.num_clocks=ARRAY_SIZE(clocks),
+		.gdscs=gdscs,.num_gdscs=ARRAY_SIZE(gdscs),
+	};
+	uint32_t*regs=zalloc(0x100U);
+	device dev={0};
+	qcom_gcc_bank bank={0};
+	qcom_gcc_data data={0};
+	qcom_gcc_domain domains[ARRAY_SIZE(gdscs)]={0};
+	qcom_gcc_clock clock={0};
+	qcom_gcc_handoff_regs handoff_regs={0};
+	qcom_gcc_handoff_fake consumer_state={0},translator_state={0},iommu_state={0};
+	device_handoff_participant*consumer_link[1];
+	device_handoff_participant consumer={.name="gcc-handoff-consumer",.ops=&qcom_gcc_handoff_fake_ops,
+		.context=&consumer_state};
+	device_handoff_participant translator={.name="gcc-handoff-translator",.ops=&qcom_gcc_handoff_fake_ops,
+		.context=&translator_state,.phase=DEVICE_HANDOFF_INTERRUPT_TRANSLATOR,
+		.suppliers=consumer_link,.supplier_count=1};
+	device_handoff_participant iommu={.name="gcc-handoff-iommu",.ops=&qcom_gcc_handoff_fake_ops,
+		.context=&iommu_state,.phase=DEVICE_HANDOFF_IOMMU};
+	device_handoff_participant*dependent_link[1];
+	device_handoff_participant dependent={.name="gcc-handoff-dependent",.ops=&qcom_gcc_handoff_fake_ops,
+		.context=&iommu_state,.suppliers=dependent_link,.supplier_count=1};
+	const device_handoff_ops*ops;
+	log_backend*backend=NULL;
+	device_handoff_plan*plan=NULL;
+	log_level saved_level=LOG_INFO;
+	char expected[96];
+	bool level_raised=false;
+	bool gcc_registered=false,consumer_registered=false,translator_registered=false,iommu_registered=false;
+	unsigned passed=0,failed=0;
+	int r;
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	check(regs!=NULL,"allocate the handoff GDSC fixture");
+	if(!regs)goto done;
+	strlcpy(dev.id,"gcc-handoff-test",sizeof(dev.id));
+	bank=(qcom_gcc_bank){.base=(uint8_t*)regs,.size=0x100U};
+	handoff_regs.regs=regs;
+	bank.read=qcom_gcc_handoff_read;
+	bank.context=&handoff_regs;
+	data=(qcom_gcc_data){.dev=&dev,.profile=&profile,.banks=&bank,.num_banks=1,.clocks=&clock,
+		.domains=domains};
+	spinlock_init(&data.lock);
+	clock=(qcom_gcc_clock){.owner=&data,.desc=&clocks[0]};
+	for(unsigned id=0;id<ARRAY_SIZE(gdscs);id++)
+		domains[id]=(qcom_gcc_domain){.owner=&data,.desc=&gdscs[id]};
+	consumer_state.regs=translator_state.regs=iommu_state.regs=regs;
+	backend=log_register_flush_cb_no_replay("gcc-handoff-model",LOG_DEBUG,qcom_gcc_handoff_log,NULL);
+	check(backend!=NULL,"capture handoff errors");
+	r=qcom_gcc_handoff_register(&data);
+	gcc_registered=!r;
+	check(gcc_registered&&data.handoff.phase==DEVICE_HANDOFF_CLOCK_POWER,
+		"register the GDSC check in the clock/power handoff phase");
+	if(!gcc_registered||!backend)goto done;
+	ops=data.handoff.ops;
+	dependent_link[0]=&data.handoff;
+	check(device_handoff_register(&dependent)==EINVAL,"refuse a participant that depends on a clock/power checker");
+	handoff_errors=0;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_C,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);
+	check(!ops->drain(&data.handoff,&data)&&!ops->stop(&data.handoff,&data)&&!handoff_errors,
+		"leave a domain AuxOS never touched unchecked");
+	for(unsigned id=0;id<ARRAY_SIZE(domains);id++)
+		domains[id].touched=true;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,QCOM_GDSC_POWER_ON,QCOM_GDSC_POWER_UP_COMPLETE);
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_B,QCOM_GDSC_SW_COLLAPSE,QCOM_GDSC_POWER_DOWN_COMPLETE);
+	regs[HANDOFF_TEST_GDSC_C/4U]=QCOM_GDSC_POWER_ON;
+	regs[HANDOFF_TEST_GDSC_D/4U]=QCOM_GDSC_SW_COLLAPSE;
+	regs[HANDOFF_TEST_GDSC_D_STATUS/4U]=QCOM_GDSC_POWER_ON;
+	check(!ops->drain(&data.handoff,&data)&&!ops->stop(&data.handoff,&data)&&!handoff_errors,
+		"pass touched domains with completion bits or a stable PWR_ON");
+	handoff_errors=0;
+	handoff_regs.toggle_reg=HANDOFF_TEST_GDSC_C;
+	handoff_regs.toggle_reads=0;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_C,QCOM_GDSC_POWER_ON,0);
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors>=1U&&strstr(handoff_error_text,"PWR_ON changed"),
+		"reject a non-POLL_CFG domain whose PWR_ON changes while sampled");
+	handoff_errors=0;
+	handoff_regs.toggle_reg=HANDOFF_TEST_GDSC_D_STATUS;
+	handoff_regs.toggle_reads=0;
+	regs[HANDOFF_TEST_GDSC_C/4U]=QCOM_GDSC_POWER_ON;
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-d")&&
+		strstr(handoff_error_text,"PWR_ON changed"),
+		"sample the hw_ctrl status register of a domain that reports PWR_ON there");
+	handoff_regs.toggle_reg=0;
+	/* The domain's own GDSCR is only recorded: the status register alone decides. */
+	saved_level=log_level_get();
+	level_raised=!log_level_set(LOG_DEBUG);
+	check(level_raised,"raise the log level so the debug record of a domain can be captured");
+	handoff_errors=handoff_debug_lines=0;
+	handoff_debug_text[0]=0;
+	snprintf(expected,sizeof(expected),"handoff-test-d at handoff: GDSCR %#x status %#x",
+		(uint32_t)QCOM_GDSC_SW_COLLAPSE,(uint32_t)QCOM_GDSC_POWER_ON);
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&!handoff_errors&&handoff_debug_lines==1U&&strstr(handoff_debug_text,expected),
+		"record both registers of a domain whose GDSCR and status register differ without failing it");
+	regs[HANDOFF_TEST_GDSC_D/4U]=QCOM_GDSC_POWER_ON;
+	handoff_debug_lines=0;
+	handoff_debug_text[0]=0;
+	snprintf(expected,sizeof(expected),"handoff-test-d at handoff: GDSCR %#x status %#x",
+		(uint32_t)QCOM_GDSC_POWER_ON,(uint32_t)QCOM_GDSC_POWER_ON);
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&!handoff_errors&&handoff_debug_lines==1U&&strstr(handoff_debug_text,expected),
+		"record both registers of a domain that reports PWR_ON in both");
+	regs[HANDOFF_TEST_GDSC_D/4U]=QCOM_GDSC_SW_COLLAPSE;
+	regs[HANDOFF_TEST_GDSC_D_STATUS/4U]=QCOM_GDSC_SW_COLLAPSE;
+	handoff_debug_lines=0;
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&!handoff_errors&&handoff_debug_lines==1U,"pass a domain that reports PWR_ON in neither register");
+	regs[HANDOFF_TEST_GDSC_D_STATUS/4U]=QCOM_GDSC_POWER_ON;
+	/* With DEBUG on, a drain of the same state is seen in the record count, so silence from a stop is meaningful. */
+	handoff_records=0;
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&handoff_records>=1U,"count the records a drain writes at DEBUG, as the reference for a silent stop");
+	handoff_records=handoff_errors=0;
+	r=ops->stop(&data.handoff,&data);
+	check(!r&&!handoff_records&&!handoff_errors&&data.handoff_fault.kind==QCOM_GCC_HANDOFF_NONE,
+		"stop a healthy handoff at DEBUG without writing any log record");
+	handoff_regs.toggle_reg=HANDOFF_TEST_GDSC_D_STATUS;
+	handoff_regs.toggle_reads=0;
+	check(qcom_gcc_handoff_stop_fails(&data,ENOTRECOVERABLE,QCOM_GCC_HANDOFF_GDSC_PWR_ON_CHANGED,"handoff-test-d",
+		QCOM_GDSC_POWER_ON,0),"fail a stop on a changing hw_ctrl PWR_ON and keep both samples without logging");
+	handoff_regs.toggle_reg=0;
+	handoff_regs.error_reg=HANDOFF_TEST_GDSC_D_STATUS;
+	check(qcom_gcc_handoff_stop_fails(&data,EIO,QCOM_GCC_HANDOFF_GDSC_UNREADABLE,"handoff-test-d",0,0),
+		"fail a stop on an unreadable status register and keep the error without logging");
+	handoff_regs.error_reg=0;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);
+	check(qcom_gcc_handoff_stop_fails(&data,ENOTRECOVERABLE,QCOM_GCC_HANDOFF_GDSC_MIDWAY,"handoff-test-a",
+		HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG),
+		"fail a stop on a domain left mid power-up and keep its GDSCR and CFG without logging");
+	regs[HANDOFF_TEST_RCG/4U]=QCOM_RCG_CMD_UPDATE;
+	check(qcom_gcc_handoff_stop_fails(&data,ENOTRECOVERABLE,QCOM_GCC_HANDOFF_GDSC_MIDWAY,"handoff-test-a",
+		HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG),"keep the first of two faults in a stop");
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,QCOM_GDSC_POWER_ON,QCOM_GDSC_POWER_UP_COMPLETE);
+	check(qcom_gcc_handoff_stop_fails(&data,ENOTRECOVERABLE,QCOM_GCC_HANDOFF_RCG_UPDATE_PENDING,"handoff-test-rcg",
+		QCOM_RCG_CMD_UPDATE,0),"fail a stop on a pending RCG update and keep CMD and CFG without logging");
+	regs[HANDOFF_TEST_RCG/4U]=0;
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL;
+	check(qcom_gcc_handoff_stop_fails(&data,ENOTRECOVERABLE,QCOM_GCC_HANDOFF_RCG_HW_CONTROL,"handoff-test-rcg",0,
+		QCOM_RCG_CFG_HW_CLK_CTRL),"fail a stop on RCG hardware control and keep CMD and CFG without logging");
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=0;
+	handoff_regs.error_reg=HANDOFF_TEST_RCG;
+	check(qcom_gcc_handoff_stop_fails(&data,EIO,QCOM_GCC_HANDOFF_RCG_UNREADABLE,"handoff-test-rcg",0,0),
+		"fail a stop on an unreadable RCG and keep the error without logging");
+	handoff_regs.error_reg=0;
+	if(level_raised)
+		(void)log_level_set(saved_level);
+	regs[HANDOFF_TEST_RCG/4U]=QCOM_RCG_CMD_UPDATE;
+	handoff_errors=0;
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg"),
+		"reject a clock handoff while an RCG update is pending");
+	regs[HANDOFF_TEST_RCG/4U]=0;
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL;
+	handoff_errors=0;
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg"),
+		"reject a clock handoff while RCG hardware control is enabled");
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=0;
+	handoff_errors=0;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-a")&&
+		strstr(handoff_error_text,"0x6a226800")&&strstr(handoff_error_text,"0x50e0000"),
+		"fail the drain with the name, GDSCR and CFG of a touched domain left mid power-up");
+	consumer_link[0]=&consumer;
+	consumer_registered=!device_handoff_register(&consumer);
+	translator_registered=consumer_registered&&!device_handoff_register(&translator);
+	iommu_registered=!device_handoff_register(&iommu);
+	check(consumer_registered&&translator_registered&&iommu_registered,"register fake handoff participants");
+	if(!consumer_registered||!translator_registered||!iommu_registered)goto done;
+	/* A consumer that leaves the domain mid power-up while it drains. */
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,QCOM_GDSC_POWER_ON,QCOM_GDSC_POWER_UP_COMPLETE);
+	consumer_state.switch_in_drain=true;
+	handoff_sequence=handoff_errors=0;
+	plan=device_handoff_prepare();
+	check(plan!=NULL,"prepare a handoff with the GDSC check and fake participants");
+	if(!plan)goto done;
+	r=device_handoff_drain(plan);
+	check(r==ENOTRECOVERABLE&&consumer_state.drained&&handoff_errors==1U&&
+		device_handoff_get_state(plan)==DEVICE_HANDOFF_CANCELLED,
+		"cancel the handoff when a consumer's drain leaves a domain mid power-up");
+	(void)device_handoff_destroy(plan);
+	plan=NULL;
+	consumer_state.switch_in_drain=false;
+	consumer_state.switch_in_stop=true;
+	consumer_state.drained=consumer_state.stopped=0;
+	translator_state.drained=translator_state.stopped=0;
+	iommu_state.drained=iommu_state.stopped=0;
+	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,QCOM_GDSC_POWER_ON,QCOM_GDSC_POWER_UP_COMPLETE);
+	handoff_sequence=handoff_errors=0;
+	plan=device_handoff_prepare();
+	check(plan!=NULL,"prepare the handoff again");
+	if(!plan)goto done;
+	{
+		size_t gcc_at=SIZE_MAX;
+		bool last=true;
+		int stop_result=0;
+		for(size_t i=0;i<plan->count;i++)
+			if(plan->records[i].participant==&data.handoff)
+				gcc_at=i;
+		for(size_t i=0;i<plan->count;i++)
+			if(plan->records[i].participant->phase!=DEVICE_HANDOFF_CLOCK_POWER&&i>gcc_at)
+				last=false;
+		check(gcc_at!=SIZE_MAX&&last,
+			"order the GDSC check after every other participant, including a translator that holds a producer");
+		/* Drain and stop walk this same order; run the fake participants' share of both. */
+		for(size_t i=0;i<plan->count;i++){
+			device_handoff_participant*participant=plan->records[i].participant;
+			if(participant->ops!=&qcom_gcc_handoff_fake_ops&&participant!=&data.handoff)
+				continue;
+			r=participant->ops->drain(participant,participant->context);
+			if(participant==&data.handoff)
+				check(!r&&consumer_state.drained&&translator_state.drained&&iommu_state.drained,
+					"drain the GDSC check after the fake participants drained");
+		}
+		for(size_t i=0;i<plan->count;i++){
+			device_handoff_participant*participant=plan->records[i].participant;
+			if(participant->ops!=&qcom_gcc_handoff_fake_ops&&participant!=&data.handoff)
+				continue;
+			r=participant->ops->stop(participant,participant->context);
+			if(participant!=&data.handoff)
+				continue;
+			stop_result=r;
+			check(consumer_state.stopped&&translator_state.stopped&&iommu_state.stopped,
+				"stop the GDSC check after every fake participant stopped");
+		}
+		check(stop_result==ENOTRECOVERABLE&&!handoff_errors&&data.handoff_fault.kind==QCOM_GCC_HANDOFF_GDSC_MIDWAY&&
+			data.handoff_fault.name&&!strcmp(data.handoff_fault.name,"handoff-test-a")&&
+			data.handoff_fault.first==HANDOFF_TEST_MID_GDSCR&&data.handoff_fault.second==HANDOFF_TEST_MID_CFG,
+			"catch a domain a consumer left mid power-up in its own stop and keep why without logging");
+	}
+	(void)device_handoff_destroy(plan);
+	plan=NULL;
+	check(qcom_gcc_display_handoff_test(),"check the display domains with the completion rule their table gives them");
+	check(qcom_gcc_root_handoff_probe_test(),"register the handoff check for a controller that has roots and no domains");
+done:
+	if(plan)
+		(void)device_handoff_destroy(plan);
+	if(translator_registered&&device_handoff_unregister(&translator))
+		failed++;
+	if(consumer_registered&&device_handoff_unregister(&consumer))
+		failed++;
+	if(iommu_registered&&device_handoff_unregister(&iommu))
+		failed++;
+	if(gcc_registered&&device_handoff_unregister(&data.handoff))
+		failed++;
+	if(backend)
+		(void)log_unregister_flush_cb(backend);
+	free(regs);
+	log_info("=== Qualcomm GCC handoff GDSC self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
 static int qcom_gcc_selftest(void){
 	if(!qcom_gcc_gdsc_handoff_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
 	int sm8650=qcom_gcc_sm8650_selftest();
 	int park=qcom_gcc_shared_park_selftest();
+	int handoff=qcom_gcc_handoff_selftest();
 	if(park)
 		return park;
+	if(handoff)
+		return handoff;
 	return sdm660?sdm660:dispcc?dispcc:sm8650;
 }
 

@@ -25,6 +25,7 @@
 #include <kernel/power/regulator.h>
 #include <kernel/soc/reset.h>
 #include <kernel/power/power_domain.h>
+#include <kernel/core/device-handoff.h>
 #include <platform.h>
 #include "../qcom-gcc-types.h"
 
@@ -69,7 +70,33 @@ typedef struct qcom_gcc_domain {
 	bool supply_enabled;
 	bool configured;
 	bool handoff_hold;
+	/* AuxOS asked to power this domain on or off; checked at handoff. */
+	bool touched;
 } qcom_gcc_domain;
+
+typedef enum qcom_gcc_handoff_fault_kind{
+	QCOM_GCC_HANDOFF_NONE,
+	QCOM_GCC_HANDOFF_GDSC_UNREADABLE,
+	QCOM_GCC_HANDOFF_GDSC_PWR_ON_CHANGED,
+	QCOM_GCC_HANDOFF_GDSC_MIDWAY,
+	QCOM_GCC_HANDOFF_RCG_UNREADABLE,
+	QCOM_GCC_HANDOFF_RCG_UPDATE_PENDING,
+	QCOM_GCC_HANDOFF_RCG_HW_CONTROL,
+}qcom_gcc_handoff_fault_kind;
+
+/* What a handoff check saw, kept as plain values so a stop can report it without formatting a string. */
+typedef struct qcom_gcc_handoff_fault{
+	qcom_gcc_handoff_fault_kind kind;
+	/* The descriptor's name, which outlives the controller. */
+	const char*name;
+	int error;
+	uint32_t first;
+	uint32_t second;
+	/* A domain's own GDSCR next to its hw_ctrl status, read only by a check that logs. */
+	bool own_read;
+	int own_error;
+	uint32_t own;
+}qcom_gcc_handoff_fault;
 
 typedef struct qcom_gcc_regulator{
 	regulator*reg;
@@ -99,6 +126,10 @@ struct qcom_gcc_data {
 	qcom_gcc_regulator*supplies;
 	unsigned num_supplies;
 	bool probe_cleanup_pending;
+	/* Checks the domains AuxOS touched after every other handoff participant. */
+	device_handoff_participant handoff;
+	/* The first fault of the latest handoff check, for a stop that must not allocate to say why it failed. */
+	qcom_gcc_handoff_fault handoff_fault;
 };
 
 typedef struct qcom_pll_layout {
@@ -203,5 +234,6 @@ extern int qcom_gcc_configure_pll(qcom_gcc_data *data,const qcom_gcc_pll_config 
 extern int qcom_gcc_validate(qcom_gcc_data *data);
 extern int qcom_gcc_initialize(qcom_gcc_data *data);
 extern int qcom_gcc_release(qcom_gcc_data *data, bool provider_registered,bool reset_registered, bool domains_registered);
+extern int qcom_gcc_handoff_register(qcom_gcc_data *data);
 
 #endif

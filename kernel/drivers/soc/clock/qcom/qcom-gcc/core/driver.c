@@ -208,6 +208,10 @@ static int qcom_gcc_probe(device*dev){
 		};
 		if((r=power_domain_provider_register(&data->domain_provider))!=0)goto fail;
 	}
+	/* Roots need the check too, with or without domains. */
+	r=qcom_gcc_handoff_register(data);
+	if(r)
+		goto fail;
 	dev_info(
 		dev,"%s: %u clocks, %u resets, %u power domains",
 		profile->compatible,profile->num_clocks,profile->num_resets,
