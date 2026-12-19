@@ -249,7 +249,8 @@ def main():
     try:
         status = wait_for_dhcp(guest)
         connection = status["default4"]
-        links = guest.command("nettools netctl --json link list")
+        reply = guest.command("nettools netctl --json link list")
+        links = reply.get("Items", reply) if isinstance(reply, dict) else reply
         link = next(item["id"] for item in links if item["name"] == "eth0")
         path = f"/system/network/Dhcp/Clients/{link}"
         generation = guest.property("/system/network", "Generation")

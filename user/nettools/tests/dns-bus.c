@@ -1005,6 +1005,7 @@ static __attribute__((noinline)) int test_udp_limits(void){
 		struct pollfd ready={.fd=peer,.events=POLLOUT};
 		size_t length=0;
 		ssize_t got=-1;
+		uint64_t deadline;
 		dnsd_tcp_client*revoked=NULL;
 		int alias=loopback_alias(source,true);
 		inet_pton(AF_INET,source,&local.sin_addr);
@@ -1016,19 +1017,28 @@ static __attribute__((noinline)) int test_udp_limits(void){
 		   bind(peer,(struct sockaddr*)&local,sizeof(local))==0&&
 		   (connect(peer,(struct sockaddr*)&target,sizeof(target))==0||
 		    errno==EINPROGRESS)&&poll(&ready,1,200)==1){
-			(void)dnsd_listener_data(&d,tcp,POLLIN,net_now_ms());
-			revoked=tcp_client_ipv4(&d,source);
+			deadline=net_now_ms()+200;
+			do{
+				(void)dnsd_listener_data(&d,tcp,POLLIN,net_now_ms());
+				revoked=tcp_client_ipv4(&d,source);
+				if(!revoked)usleep(1000);
+			}while(!revoked&&net_now_ms()<deadline);
 			if(revoked){
 				d.links[0].nsubnets=0;
 				(void)dns_wire_query("large.test",DNS_TYPE_TXT,DNS_CLASS_IN,
 					0x1234,query+2,sizeof(query)-2,&length);
 				query[0]=(uint8_t)(length>>8);query[1]=(uint8_t)length;
 				if(write(peer,query,length+2)==(ssize_t)(length+2)){
-					(void)dnsd_listener_data(&d,revoked->fd,POLLIN|POLLOUT,
-						net_now_ms());
-					ready.events=POLLIN;
-					if(poll(&ready,1,200)==1)
-						got=recv(peer,answer,sizeof(answer),0);
+					deadline=net_now_ms()+200;
+					do{
+						(void)dnsd_listener_data(&d,revoked->fd,
+							POLLIN|POLLOUT,net_now_ms());
+						ready.events=POLLIN;
+						if(poll(&ready,1,10)==1){
+							got=recv(peer,answer,sizeof(answer),0);
+							break;
+						}
+					}while(net_now_ms()<deadline);
 				}
 			}
 		}

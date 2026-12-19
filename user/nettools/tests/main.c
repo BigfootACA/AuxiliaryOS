@@ -7,7 +7,7 @@ struct suite{
 	int(*run)(void);
 };
 
-int main(void){
+int main(int argc,char**argv){
 	static const struct suite suites[]={
 		{"values",test_values},
 		{"profile",test_profile},
@@ -31,12 +31,21 @@ int main(void){
 	};
 	unsigned passed=0,failed=0;
 	const char*only=getenv("NETTOOLS_TEST_ONLY");
+	bool selected=false;
 	for(size_t i=0;i<sizeof(suites)/sizeof(suites[0]);i++){
 		if(only&&strcmp(only,suites[i].name))continue;
+		if(argc==3&&!strcmp(argv[1],"--only")&&strcmp(argv[2],suites[i].name))
+			continue;
+		selected=true;
 		int result=suites[i].run();
 		if(result<0)result=-result;
 		if(result)failed+=(unsigned)result;
 		else passed++;
+	}
+	if((only||(argc==3&&!strcmp(argv[1],"--only")))&&!selected){
+		fprintf(stderr,"nettools self test: no suite named %s\n",
+			argc==3&&!strcmp(argv[1],"--only")?argv[2]:only);
+		return 2;
 	}
 	printf("nettools self test done: %u suites passed, %u failed\n",
 		passed,failed);
