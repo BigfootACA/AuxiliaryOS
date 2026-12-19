@@ -1011,8 +1011,9 @@ static int bio_validate(bio*b){
 static int blk_flush_disk(gendisk*d){
 	if(unlikely(!d))RET(EINVAL);
 	if(d->ops&&d->ops->flush)return d->ops->flush(d);
-	/* A write-through device has nothing to flush; a cached one cannot. */
-	return d->write_caching?ENOTSUP:0;
+	/* A write-through device without a flush callback has nothing to flush. */
+	if(!d->write_caching)return 0;
+	return ENOTSUP;
 }
 
 static void blk_finish_request(request*r,bool wake){

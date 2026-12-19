@@ -56,6 +56,12 @@ static int fat_option_mask(const char*option,const char*name,uint32_t*out){
 static int fat_option_apply(fat_super*sb,const char*option){
 	uint32_t number=0;
 	int r;
+	if(!strncmp(option,"mbuf_dirty_limit=",17)){
+		const char*p=option+17;
+		if(!*p)return EINVAL;
+		for(;*p;p++)if(*p<'0'||*p>'9')return EINVAL;
+		return 0;
+	}
 	if((r=fat_option_number(option,"uid",&number))!=0){
 		if(r<0)return EINVAL;
 		sb->uid=(uid_t)number;
@@ -115,7 +121,7 @@ static int fat_parse_options(fat_super*sb,const char*options){
 
 static void fat_release_claim(fat_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
-	if(sb->claim_count)blk_release_range(sb->disk,sb,sb->claim_start,sb->claim_count);
+	if(sb->claim_count)blk_release_holder(sb->disk,sb);
 	else if(sb->shared_claim)blk_release_shared(sb->disk);
 	else blk_release(sb->disk,fs);
 	sb->claimed=false;
@@ -130,6 +136,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	uint8_t spc,fats;
 	fat_super*sb;
 	gendisk*disk;
+	char mount_options[sizeof(fs->mount_options)];
+	unsigned dirty_limit;
 	int r;
 	if(unlikely(!fs||!root))RET(EINVAL);
 	if((sb=fs->userdata)){
@@ -140,10 +148,12 @@ int fat_mount_cb(filesystem*fs,file*root){
 	}
 	if(unlikely(!(disk=fs->source)))RET(ENODEV);
 	fs->dev=disk->dev;
+	if((r=buffer_parse_mount_options(fs->mount_options,mount_options,
+		sizeof(mount_options),&dirty_limit)))return r;
 	if(unlikely(disk->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	/* The options are read before the media is touched at all. */
-	if(unlikely((r=fat_parse_options(sb,fs->mount_options))!=0))goto fail;
+	if(unlikely((r=fat_parse_options(sb,mount_options))!=0))goto fail;
 	sb->disk=disk;
 	sb->media_generation=blk_disk_media_generation(disk);
 	bool media_read_only=blk_disk_read_only(disk);
@@ -158,7 +168,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	mutex_init(&sb->lock,"fat");
-	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation,fs->mount_options)))goto fail;
+	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,
+		sb->media_generation,dirty_limit)))goto fail;
 	sb->buffers.read_only=&sb->read_only;
 	sb->buffers.synchronous=true;
 	sb->buffers.release_event=fat_release_retry_event;
@@ -383,7 +394,6 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)was_read_only=false;
 	if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
-		if(!r)r=blk_flush(sb->disk);
 	}else r=fat_flush_media(sb);
 	if(!r&&!sb->read_only&&sb->kind==FAT_KIND_32){
 		r=fat_fsinfo_sync(sb);
@@ -397,8 +407,8 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	}
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
-	if(sb->read_only&&!was_read_only&&!sb->intrinsic_read_only)sb->error_seen=true;
-	if(r&&!was_read_only&&!sb->read_only&&!sb->error_seen&&!sb->intrinsic_read_only)
+	/* A transient I/O error may recover; earlier read-only state is damage. */
+	if(r==EIO&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)
 		sb->clean_retry=true;
 	if(*finished||sb->buffers.closing)sb->read_only=true;
 	if(!*finished&&sb->buffers.closing)fs->mount_flags|=MS_RDONLY;

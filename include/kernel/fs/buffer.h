@@ -52,9 +52,14 @@ extern int sync_dirty_buffer(struct mbuf*b,void*holder);
 extern int mbuf_read(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,size_t*done);
 extern int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t len,
 	void*holder,struct buffer_writeback*wb,size_t*done);
+extern int buffer_parse_mount_options(const char*options,char*out,
+	size_t capacity,unsigned*dirty_limit);
+extern int buffer_writeback_init_limit(struct buffer_writeback*wb,gendisk*d,
+	mutex*lock,void*holder,uint64_t generation,unsigned limit);
 extern int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options);
 extern int sync_mapping_buffers(struct buffer_writeback*wb);
 extern int buffer_invalidate_buffers(struct buffer_writeback*wb);
+extern int sync_mapping_buffers_final(struct buffer_writeback*wb);
 extern int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished);
 extern void buffer_writeback_destroy(struct buffer_writeback*wb);
 #endif

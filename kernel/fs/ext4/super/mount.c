@@ -6,7 +6,7 @@ static void ext_release_retry_event(void*context){
 
 static void ext_release_claim(ext_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
-	if(sb->claim_count)blk_release_range(sb->disk,sb,sb->claim_start,sb->claim_count);
+	if(sb->claim_count)blk_release_holder(sb->disk,sb);
 	else if(sb->shared_claim)blk_release_shared(sb->disk);
 	else blk_release(sb->disk,fs);
 	sb->claimed=false;
@@ -95,8 +95,8 @@ static int ext_validate_super(ext_super*sb){
 	return 0;
 }
 
-static int ext_validate_mount_options(const filesystem*fs){
-	const char*at=fs?fs->mount_options:NULL;
+static int ext_validate_mount_options(const char*options){
+	const char*at=options;
 	while(at&&*at){
 		const char*end=strchr(at,',');
 		size_t length=end?(size_t)(end-at):strlen(at);
@@ -111,10 +111,14 @@ static int ext_validate_mount_options(const filesystem*fs){
 static int ext_mount_initial(filesystem*fs,file*root){
 	ext_super*sb;
 	gendisk*disk=fs?fs->source:NULL;
+	char mount_options[sizeof(fs->mount_options)];
+	unsigned dirty_limit;
 	uint16_t state;
 	int r;
 	if(unlikely(!fs||!root||!disk))RET(EINVAL);
-	if((r=ext_validate_mount_options(fs)))return r;
+	if((r=buffer_parse_mount_options(fs->mount_options,mount_options,
+		sizeof(mount_options),&dirty_limit)))return r;
+	if((r=ext_validate_mount_options(mount_options)))return r;
 	fs->dev=disk->dev;
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk,sb->fs=fs;
@@ -138,7 +142,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		r=EROFS;
 		goto fail;
 	}
-	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation,fs->mount_options)))goto fail;
+	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,
+		sb->media_generation,dirty_limit)))goto fail;
 	sb->buffers.read_only=&sb->read_only;
 	sb->buffers.synchronous=true;
 	sb->buffers.release_event=ext_release_retry_event;
@@ -225,7 +230,6 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)was_read_only=false;
 	if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
-		if(!r)r=blk_flush(sb->disk);
 	}else r=ext_flush_media(sb);
 	if(!r&&!sb->read_only){
 		sb->buffers.closing=true;
@@ -234,7 +238,6 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	}
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
-	if(sb->read_only&&!was_read_only&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(sb->read_only&&sb->error_seen&&!sb->intrinsic_read_only&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
@@ -245,7 +248,8 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 			*finished=false;
 		}
 	}
-	if(r&&!was_read_only&&!sb->read_only&&!sb->error_seen&&!sb->intrinsic_read_only)
+	/* A transient I/O error may recover; earlier read-only state is damage. */
+	if(r==EIO&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)
 		sb->clean_retry=true;
 	if(*finished||sb->buffers.closing)sb->read_only=true;
 	if(!*finished&&sb->buffers.closing)fs->mount_flags|=MS_RDONLY;

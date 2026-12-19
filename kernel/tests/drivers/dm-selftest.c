@@ -1587,6 +1587,101 @@ out:
 	#undef verify
 }
 
+typedef struct dm_flush_fixture{
+	gendisk disk;
+	request_queue queue;
+	unsigned submits,flushes;
+}dm_flush_fixture;
+
+static int dm_flush_fixture_submit(gendisk*disk,bio*b){
+	dm_flush_fixture*fixture=disk?disk->private:NULL;
+	if(!fixture||!b)return EINVAL;
+	fixture->submits++;
+	bio_endio(b,0);
+	return 0;
+}
+
+static int dm_flush_fixture_flush(gendisk*disk){
+	dm_flush_fixture*fixture=disk?disk->private:NULL;
+	if(!fixture)return EINVAL;
+	fixture->flushes++;
+	return 0;
+}
+
+static const block_device_operations dm_flush_fixture_ops={
+	.submit=dm_flush_fixture_submit,
+	.flush=dm_flush_fixture_flush,
+};
+
+static void dm_flush_propagation_test(unsigned*passed,unsigned*failed){
+	dm_flush_fixture*fixture=zalloc(sizeof(*fixture));
+	gendisk*reference=NULL,*mapped=NULL;
+	dm_target target;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	int r;
+	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	if(!fixture){
+		verify(false,"allocate a lower disk for DM flush propagation");
+		goto out;
+	}
+	blk_queue_init(&fixture->queue);
+	fixture->disk.dev=makedev(243,238);
+	fixture->disk.capacity=64;
+	fixture->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	fixture->disk.physical_block_size=BLOCK_SECTOR_SIZE;
+	fixture->disk.queue=&fixture->queue;
+	fixture->disk.ops=&dm_flush_fixture_ops;
+	fixture->disk.private=fixture;
+	fixture->disk.write_caching=true;
+	fixture->disk.no_partition_scan=true;
+	strlcpy(fixture->disk.name,"dm-flush-source",sizeof(fixture->disk.name));
+	if((r=add_disk(&fixture->disk))!=0){
+		verify(false,"publish a lower disk for DM flush propagation");
+		goto out;
+	}
+	blk_disk_probe_stop(&fixture->disk);
+	reference=blk_disk_get_by_name(fixture->disk.name);
+	if(!reference){
+		verify(false,"reference the lower disk for DM flush propagation");
+		goto out;
+	}
+	if((r=dm_target_linear(&target,0,64,reference,0))!=0){
+		verify(false,"construct a linear mapping for DM flush propagation");
+		goto out;
+	}
+	reference=NULL;
+	if((r=dm_create("dm-flush-selftest",&target,1,false,&mapped))!=0){
+		verify(false,"create a linear mapping for DM flush propagation");
+		dm_target_destroy(&target);
+		goto out;
+	}
+	verify(!blk_flush(mapped)&&fixture->flushes==1,
+		"plain DM flush reaches the lower disk");
+	verify(!blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_PREFLUSH)&&
+		fixture->flushes==2&&fixture->submits==1,
+		"DM PREFLUSH reaches the lower disk before its write");
+	verify(!blk_write_flags(mapped,0,data,sizeof(data),REQ_SYNC|REQ_FUA)&&
+		fixture->flushes==3&&fixture->submits==2,
+		"DM emulated FUA reaches the lower disk after its write");
+out:
+	if(mapped)dm_remove(mapped);
+	if(reference)blk_disk_put(reference);
+	if(fixture&&fixture->disk.registered)del_disk(&fixture->disk);
+	free(fixture);
+	#undef verify
+}
+
+static int dm_flush_selftest(void){
+	unsigned passed=0,failed=0;
+	dm_flush_propagation_test(&passed,&failed);
+	log_info("=== dm flush self test: %u passed, %u failed ===",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	dm_flush,"dm-flush","DM flush and FUA propagation",dm_flush_selftest,SELFTEST_DEFAULT
+);
+
 static int dm_selftest(void){
 	sector_t sectors=(sector_t)1U<<55;
 	size_t chunk=dm_target_chunk_bytes(sectors,BLOCK_SECTOR_SIZE);

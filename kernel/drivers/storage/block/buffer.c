@@ -5,6 +5,7 @@
 
 #define SECTORS_PER_PAGE (PAGE_SIZE/BLOCK_SECTOR_SIZE)
 #define BUFFER_RETRY_MS 2000U
+#define BUFFER_RETRY_MAX_MS 60000U
 _Static_assert(SECTORS_PER_PAGE<=32,"sector bitmap fits in a folio");
 
 struct bdev_mapping{
@@ -274,7 +275,7 @@ int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b){
 	return get_buffer(d,generation,sector,false,b);
 }
 
-static int write_mapping_buffers(struct buffer_writeback*wb);
+static int write_mapping_buffers(struct buffer_writeback*wb,bool final);
 
 static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,
 	void*holder,bool write,struct buffer_writeback*wb,size_t*done){
@@ -302,7 +303,7 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		if(write&&blk_write_protected_range_owner(d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
 		/* Drain under the mount mutex, before allocating or locking a folio. */
 		if(wb&&wb->dirtied>=wb->dirty_limit){
-			r=write_mapping_buffers(wb);
+			r=write_mapping_buffers(wb,false);
 			if(r){errseq_set(&wb->error,-r);break;}
 		}
 		r=write&&chunk==block?sb_getblk(d,generation,sector,&b):sb_bread(d,generation,sector,&b);
@@ -484,10 +485,10 @@ static int sync_range(struct buffer_writeback*wb,sector_t start,sector_t end,uns
 	return r;
 }
 
-static int write_mapping_buffers(struct buffer_writeback*wb){
+static int write_mapping_buffers(struct buffer_writeback*wb,bool final){
 	if(!wb->pending)return 0;
 	if(wb->diskseq!=blk_disk_sequence(wb->disk))return ESTALE;
-	if(wb->read_only&&*wb->read_only)return EROFS;
+	if(!final&&wb->read_only&&*wb->read_only)return EROFS;
 	bool barrier=whole_disk(wb->disk)->write_caching;
 	int r=barrier?blk_flush(wb->disk):0;
 	if(r)return r;
@@ -500,8 +501,25 @@ static int write_mapping_buffers(struct buffer_writeback*wb){
 }
 
 int sync_mapping_buffers(struct buffer_writeback*wb){
-	int r=write_mapping_buffers(wb);
+	int r=write_mapping_buffers(wb,false);
 	int previous=-errseq_check_and_advance(&wb->error,&wb->since);
+	return r?:previous;
+}
+
+int sync_mapping_buffers_final(struct buffer_writeback*wb){
+	int r=write_mapping_buffers(wb,true);
+	int previous=-errseq_check_and_advance(&wb->error,&wb->since);
+	return r?:previous;
+}
+
+int sync_mapping_buffers_final(struct buffer_writeback*wb){
+	const bool*read_only=wb?wb->read_only:NULL;
+	int r;
+	if(!wb)return EINVAL;
+	if(wb)wb->read_only=NULL;
+	r=write_mapping_buffers(wb);
+	if(wb)wb->read_only=read_only;
+	int previous=wb?-errseq_check_and_advance(&wb->error,&wb->since):0;
 	return r?:previous;
 }
 
@@ -516,7 +534,7 @@ int buffer_invalidate_buffers(struct buffer_writeback*wb){
 static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
 	mutex_lock_uninterruptible(wb->lock);
-	int r=write_mapping_buffers(wb);
+	int r=write_mapping_buffers(wb,false);
 	if(r){
 		bool read_only=wb->read_only&&*wb->read_only;
 		if(!(r==EROFS&&read_only))errseq_set(&wb->error,-r);
@@ -528,19 +546,48 @@ static void writeback_work(work_struct*work){
 	if(wb->release_event)wb->release_event(wb->release_context);
 }
 
-int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options){
-	unsigned limit=1024;
-	if(options&&*options){
-		static const char prefix[]="mbuf_dirty_limit=";
-		if(strncmp(options,prefix,sizeof(prefix)-1))return EINVAL;
-		const char*p=options+sizeof(prefix)-1;
-		limit=0;
-		for(;*p;p++){
-			if(*p<'0'||*p>'9'||limit>(65536U-(*p-'0'))/10)return EINVAL;
-			limit=limit*10+(*p-'0');
+int buffer_parse_mount_options(const char*options,char*out,size_t capacity,
+	unsigned*dirty_limit){
+	static const char prefix[]="mbuf_dirty_limit=";
+	unsigned limit=0;
+	size_t used=0;
+	bool have=false,found=false;
+	if(!out||!capacity)return EINVAL;
+	out[0]=0;
+	if(dirty_limit)*dirty_limit=0;
+	if(!options||!options[0])return 0;
+	for(const char*at=options;;){
+		const char*end=strchr(at,',');
+		size_t length=end?(size_t)(end-at):strlen(at);
+		if(!length)return EINVAL;
+		if(length>=sizeof(prefix)-1&&!strncmp(at,prefix,sizeof(prefix)-1)){
+			const char*p=at+sizeof(prefix)-1,*stop=at+length;
+			if(found||p==stop)return EINVAL;
+			found=true;
+			for(;p<stop;p++){
+				if(*p<'0'||*p>'9'||limit>(65536U-(*p-'0'))/10)return EINVAL;
+				limit=limit*10+(*p-'0');
+			}
+			if(!limit)return EINVAL;
+		}else{
+			size_t needed=used+(have?1U:0U)+length+1U;
+			if(needed>capacity)return EINVAL;
+			if(have)out[used++]=',';
+			memcpy(out+used,at,length);
+			used+=length;
+			have=true;
 		}
-		if(!limit)return EINVAL;
+		if(!end)break;
+		at=end+1;
 	}
+	out[used]=0;
+	if(dirty_limit)*dirty_limit=limit;
+	return 0;
+}
+
+int buffer_writeback_init_limit(struct buffer_writeback*wb,gendisk*d,mutex*lock,
+	void*holder,uint64_t generation,unsigned limit){
+	if(!limit)limit=1024;
 	mutex_lock_uninterruptible(&workers_lock);
 	if(!writeback_wq)writeback_wq=alloc_workqueue("writeback",0,2);
 	mutex_unlock(&workers_lock);
@@ -552,6 +599,16 @@ int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*h
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
 	buffer_writeback_register(wb,d);
 	return 0;
+}
+
+int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,
+	void*holder,uint64_t generation,const char*options){
+	char rest[64];
+	unsigned limit=0;
+	int r=buffer_parse_mount_options(options,rest,sizeof(rest),&limit);
+	if(r)return r;
+	if(rest[0])return EINVAL;
+	return buffer_writeback_init_limit(wb,d,lock,holder,generation,limit);
 }
 
 /* Called under the mount mutex. Only a lost medium authorizes discard. */
