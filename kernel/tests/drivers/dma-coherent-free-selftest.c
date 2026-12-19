@@ -2432,6 +2432,7 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	dwc3_request *failed = NULL;
 	usb_request *request = NULL;
 	dma_addr_t dma, alias_dma, held_dma;
+	dma_addr_t refused_dma = UINT64_MAX;
 	void *alias = NULL, *held_cpu = NULL;
 	unsigned int maps, unmaps;
 	int r = ENOMEM;
@@ -2477,8 +2478,9 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	}
 	/* a reservation holds the streaming IOVA, as firmware's does on hardware */
 	dma_iommu_test_set_map_hook(dwc3_refuse_map);
-	require(test, dma_map_single(dev, buffer, request->length, DMA_TO_DEVICE) ==
-		UINT64_MAX && errno == EBUSY && !test->maps,
+	r=dma_iommu_test_map_translated(dev,
+		mm_virt_to_phys((uintn_t)buffer),request->length,&refused_dma);
+	require(test,r==EBUSY&&refused_dma==UINT64_MAX&&!test->maps,
 		"a held streaming IOVA fails the map without exhausting IOVA");
 	memset(buffer, 0x36, PAGE_SIZE);
 	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true),
