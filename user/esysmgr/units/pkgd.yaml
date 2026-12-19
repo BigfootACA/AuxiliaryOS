@@ -2,7 +2,7 @@ name: pkgd
 type: service
 description: Signed extension package management
 requires: [confd, desktop-tasks]
-after: [desktop-tasks]
+after: [confd, desktop-tasks]
 require-by: [core]
 restart:
   mode: always
