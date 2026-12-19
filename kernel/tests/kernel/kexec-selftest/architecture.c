@@ -294,11 +294,19 @@ void kexec_test_architecture(void){
 	kexec_arm64_handoff*handoff=architecture.handoff;
 	kexec_check(kexec_arm64_memory(handoff)==handoff->memory,"borrow the retained transition island for final mapping validation");
 	kexec_arm64_mmu pending={.apply=true,.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF,.ttbr0=UINT64_C(0x1234000)};
+	uint64_t vectors=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
 	uint64_t host=arm_read_sctlr_el1().value;
 	kexec_check(
-		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.ttbr0==pending.ttbr0&&arm_read_sctlr_el1().value==host,
-		"saving deferred MMU state cannot modify hardware before machine commit"
+		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.ttbr0==pending.ttbr0&&handoff->mmu.vbar==vectors&&
+		arm_read_sctlr_el1().value==host,
+		"saving deferred MMU state defaults VBAR and cannot modify hardware before machine commit"
 	);
+	pending.vbar=UINT64_C(0x98765000);
+	kexec_check(
+		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.vbar==pending.vbar,
+		"an explicit handoff VBAR is preserved"
+	);
+	pending.vbar=0;
 	kexec_check(
 		kexec_arm64_set_mmu(NULL,&pending)==EINVAL&&kexec_arm64_set_mmu(handoff,NULL)==EINVAL,
 		"reject incomplete architecture MMU snapshots"
