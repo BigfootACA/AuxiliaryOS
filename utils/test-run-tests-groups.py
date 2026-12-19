@@ -540,12 +540,12 @@ if '-append' not in args:
         text += 'secondary handoff isolated=1 published=1 online=4\n'
     if 'driver_selftest=uefi-fdt-loader' in cmdline:
         text += 'UEFI FDT loader self test done: 1 passed, 0 failed\n'
-        if 'ktest_only=applet:bootmgrd-firmware-test' in cmdline:
-            text += ('firmware variables acceptance: passed\n'
-                     'firmware variables: PASS real firmware readback\n'
-                     'firmware variables: PASS real firmware deletion\n'
-                     'firmware SetVariable returned 0x0000000000000000\n'
-                     'PCI DMA stopped after EBS: 1 functions, 1 masters disabled\n')
+    if 'ktest_only=applet:bootmgrd-firmware-test' in cmdline:
+        text += ('firmware variables acceptance: passed\n'
+                 'firmware variables: PASS real firmware readback\n'
+                 'firmware variables: PASS real firmware deletion\n'
+                 'firmware SetVariable returned 0x0000000000000000\n'
+                 'PCI DMA stopped after EBS: 1 functions, 1 masters disabled\n')
     text += 'kernel-only tests finished, powering off\nPowering off\n'
     output.write_text(text)
     sys.exit(0)
