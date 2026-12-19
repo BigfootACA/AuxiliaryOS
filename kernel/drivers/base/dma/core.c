@@ -150,7 +150,8 @@ static int dma_coherent_retire(dma_coherent_mapping *mapping);
 static int dma_noncontiguous_unmap(dma_coherent_mapping *mapping);
 static int dma_noncontiguous_shutdown(device *dev);
 static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_t *dma,
-					   unsigned attrs, size_t alignment);
+					   unsigned int attrs, size_t alignment,
+					   bool preserve_order);
 
 bool dma_device_has_mappings(device*dev){
 	dma_coherent_mapping*mapping;
@@ -1458,7 +1459,7 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	 */
 	if (!backing && translated) {
 		free(mapping);
-		return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment);
+		return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment, true);
 	}
 	if (!backing)
 		goto fail_mapping;
@@ -1524,7 +1525,7 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 alloc_iova:
 	mm_mem_free(backing);
 	free(mapping);
-	return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment);
+	return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment, true);
 
 fail_backing:
 	mm_mem_free(backing);
@@ -1672,17 +1673,17 @@ retry_space:
 	return 0;
 }
 
-static int dma_noncontiguous_reserve(dma_coherent_mapping *mapping, size_t required)
+static int dma_noncontiguous_reserve(dma_coherent_mapping *mapping, size_t required,
+				     bool preserve_order)
 {
 	dma_iommu_batch *batch;
-	uint64_t address, offset = page_to_phys(mapping->pages[0]) & (BIT(21) - 1);
-	uint64_t alignment = BIT(21);
+	uint64_t address, alignment = required, offset = 0;
 	uintn_t flags;
 	int r;
 
-	if (required > alignment || (offset & (required - 1))) {
-		alignment = required;
-		offset = 0;
+	if (preserve_order) {
+		alignment = MAX(BIT(21), required);
+		offset = page_to_phys(mapping->pages[0]) & (alignment - 1);
 	}
 	mapping->domain = iommu_device_domain(mapping->dev);
 	r = dma_iommu_reserve(mapping->dev, dma_coherent_mask(mapping->dev),
@@ -1797,7 +1798,8 @@ static void dma_sort_pages(page **pages, size_t count)
 }
 
 static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_t *dma,
-					   unsigned attrs, size_t alignment)
+					   unsigned int attrs, size_t alignment,
+					   bool preserve_order)
 {
 	dma_coherent_mapping *mapping;
 	dma_sg *sg;
@@ -1887,7 +1889,7 @@ static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_
 	mapping->next = dma_coherent_mappings;
 	dma_coherent_mappings = mapping;
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
-	r = dma_noncontiguous_reserve(mapping, alignment);
+	r = dma_noncontiguous_reserve(mapping, alignment, preserve_order);
 	reserved = timer_read_tick();
 	if (!r)
 		r = iommu_map_sg_device(dev, mapping->dma, sg, entries, prot, &mapped,
@@ -1926,7 +1928,7 @@ private_fail:
 
 void *dma_alloc_noncontiguous_attrs(device *dev, size_t size, dma_addr_t *dma, unsigned attrs)
 {
-	return dma_alloc_noncontiguous_aligned(dev, size, dma, attrs, PAGE_SIZE);
+	return dma_alloc_noncontiguous_aligned(dev, size, dma, attrs, PAGE_SIZE, false);
 }
 
 void *dma_alloc_noncontiguous(device *dev, size_t size, dma_addr_t *dma)
