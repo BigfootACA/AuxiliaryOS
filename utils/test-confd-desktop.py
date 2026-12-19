@@ -205,6 +205,16 @@ class Desktop(GuestWaitMixin):
              "key": {"type": "qcode", "data": code}}}]})
         time.sleep(0.25)
 
+    def click(self, x, y):
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // 1023}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}},
+            {"type": "btn", "data": {"down": True, "button": "left"}}]})
+        time.sleep(0.1)
+        self.control("input-send-event", {"events": [
+            {"type": "btn", "data": {"down": False, "button": "left"}}]})
+        time.sleep(0.5)
+
     def focus(self):
         lines = [line for line in self.accessibility_lines()
                  if re.search(r' focused(?: [a-z]+)* "', line)]
