@@ -1036,7 +1036,7 @@ static __attribute__((noinline)) int test_udp_limits(void){
 						ready.events=POLLIN;
 						if(poll(&ready,1,10)==1){
 							got=recv(peer,answer,sizeof(answer),0);
-							break;
+							if(got<=0)break;
 						}
 					}while(net_now_ms()<deadline);
 				}
