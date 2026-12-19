@@ -102,6 +102,7 @@ include $(TOPDIR)/user/smbiosctl/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
 include $(TOPDIR)/user/mediactl/Makefile
+include $(TOPDIR)/user/audiod/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile
 include $(TOPDIR)/user/kvm-test/Makefile
 include $(TOPDIR)/user/kvm-linux-test/Makefile

@@ -1,0 +1,252 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Mixing, linear resampling, clock publication and capture distribution. */
+
+static bool usage_high(const char*usage){
+	return !strcmp(usage,"voice")||!strcmp(usage,"alarm")||
+		!strcmp(usage,"notification");
+}
+
+static bool mix_active(audiod*a){
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*c=&a->clients[i];
+		if(c->used&&!c->closing&&c->started&&!c->paused&&
+		   !c->exclusive&&!c->capture)return true;
+	}
+	return false;
+}
+
+static bool any_high_running(audiod*a){
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
+		if(a->clients[i].used&&a->clients[i].started&&
+		   !a->clients[i].closing&&usage_high(a->clients[i].usage))
+			return true;
+	return false;
+}
+
+static int client_gain(audiod*a,audiod_client*c){
+	int64_t gain=(int64_t)c->volume*65536/100;
+	gain=gain*a->master/100;
+	if(usage_high(c->usage))return (int)gain;
+	if(any_high_running(a))gain=gain*(int64_t)a->duck_percent/100;
+	return (int)MAX(gain,0);
+}
+
+static void client_status_publish(audiod_client*c,uint64_t frames,
+	uint64_t nano){
+	aux_audio_status*status=c->status;
+	uint32_t seq;
+	if(!status||c->exclusive)return;
+	seq=c->status_seq+1;
+	if(!(seq&1))seq++;
+	__atomic_store_n(&status->seq,seq,__ATOMIC_RELEASE);
+	__atomic_store_n(&status->hw_frames,frames,__ATOMIC_RELAXED);
+	__atomic_store_n(&status->hw_mono_ns,nano,__ATOMIC_RELAXED);
+	__atomic_store_n(&status->link_frames,frames,__ATOMIC_RELAXED);
+	__atomic_store_n(&status->link_mono_ns,nano,__ATOMIC_RELAXED);
+	__atomic_store_n(&status->xruns,c->ring?c->ring->xruns:0,
+		__ATOMIC_RELAXED);
+	__atomic_store_n(&status->seq,seq+1,__ATOMIC_RELEASE);
+	c->status_seq=seq+1;
+}
+
+static int16_t ring_sample(audiod_client*c,uint64_t frame,unsigned channel){
+	uint64_t index;
+	if(!c->ring||!c->data||c->channels<=channel)return 0;
+	index=(frame%c->capacity)*c->channels+channel;
+	return ((const int16_t*)c->data)[index];
+}
+
+static int client_read_frame(audiod_client*c,int16_t out[2]){
+	uint64_t read,write,capacity,position,index,next,step;
+	uint32_t frac;
+	int32_t left,right,next_left,next_right;
+	out[0]=out[1]=0;
+	if(!c||!c->ring||!c->started||c->paused)return 0;
+	read=__atomic_load_n(&c->ring->read_index,__ATOMIC_ACQUIRE);
+	write=__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE);
+	capacity=c->capacity;
+	if(write-read>capacity){
+		read=write-capacity;
+		__atomic_store_n(&c->ring->read_index,(uint32_t)read,
+			__ATOMIC_RELEASE);
+		c->ring->dropped+=write-read;
+	}
+	if(c->mix_pos<(read<<32))c->mix_pos=read<<32;
+	position=c->mix_pos;
+	index=position>>32;
+	frac=(uint32_t)position;
+	if(index>=write)return 0;
+	next=index+1<write?index+1:index;
+	left=ring_sample(c,index,0);
+	right=c->channels>1?ring_sample(c,index,1):left;
+	next_left=ring_sample(c,next,0);
+	next_right=c->channels>1?ring_sample(c,next,1):next_left;
+	out[0]=(int16_t)(((int64_t)left*((1LL<<32)-frac)+
+		(int64_t)next_left*frac)>>32);
+	out[1]=(int16_t)(((int64_t)right*((1LL<<32)-frac)+
+		(int64_t)next_right*frac)>>32);
+	step=((uint64_t)c->rate<<32)/AUDIOD_HW_RATE;
+	c->mix_pos=position+step;
+	if(index>read&&index<write)
+		__atomic_store_n(&c->ring->read_index,(uint32_t)index,
+			__ATOMIC_RELEASE);
+	return 1;
+}
+
+static void sink_write_frame(audiod_hw*hw,uint64_t frame,int16_t left,
+	int16_t right){
+	uint64_t offset=(frame%hw->frames)*hw->channels;
+	int16_t*samples=(int16_t*)hw->buffer;
+	if(hw->channels==1)samples[offset]=(int16_t)(((int32_t)left+right)/2);
+	else{
+		samples[offset]=left;
+		samples[offset+1]=right;
+	}
+}
+
+static void mix_output(audiod*a,uint64_t now,uint64_t target){
+	uint64_t frames,room,used;
+	uint64_t hw=__atomic_load_n(&a->sink.status->hw_frames,
+		__ATOMIC_ACQUIRE);
+	if(a->exclusive_active||!a->sink.open)return;
+	if(target<a->sink_mixed)target=a->sink_mixed;
+	frames=target-a->sink_mixed;
+	if(frames>a->sink.frames)frames=a->sink.frames;
+	used=a->sink.appl>hw?a->sink.appl-hw:0;
+	room=used>=a->sink.frames?0:a->sink.frames-used;
+	uint64_t produce=MIN(frames,room);
+	for(uint64_t i=0;i<produce;i++){
+		int32_t left=0,right=0;
+		for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++){
+			audiod_client*c=&a->clients[n];
+			int16_t frame[2];
+			int gain;
+			if(!c->used||c->closing||!c->started||c->paused||
+			   c->exclusive||c->capture)continue;
+			if(!client_read_frame(c,frame))continue;
+			gain=client_gain(a,c);
+			left+=((int32_t)frame[0]*gain)>>16;
+			right+=((int32_t)frame[1]*gain)>>16;
+		}
+		if(left>INT16_MAX)left=INT16_MAX;
+		if(left<INT16_MIN)left=INT16_MIN;
+		if(right>INT16_MAX)right=INT16_MAX;
+		if(right<INT16_MIN)right=INT16_MIN;
+		sink_write_frame(&a->sink,a->sink.appl+i,(int16_t)left,
+			(int16_t)right);
+	}
+	a->sink.appl+=produce;
+	a->sink_mixed+=frames;
+	if(produce<frames){
+		for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++)
+			if(a->clients[n].used&&a->clients[n].ring)
+				a->clients[n].ring->xruns++;
+	}
+	__atomic_store_n(&a->sink.status->appl_frames,a->sink.appl,
+		__ATOMIC_RELEASE);
+	for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++){
+		audiod_client*c=&a->clients[n];
+		if(!c->used||c->closing||c->exclusive)continue;
+		if(c->started)c->mixed_frames+=produce;
+		client_status_publish(c,c->mixed_frames,now);
+	}
+}
+
+static int16_t source_sample(audiod_hw*hw,uint64_t frame,unsigned channel){
+	uint64_t offset;
+	if(!hw->open||!hw->buffer||hw->channels<=channel)return 0;
+	offset=(frame%hw->frames)*hw->channels+channel;
+	return ((const int16_t*)hw->buffer)[offset];
+}
+
+static void capture_client(audiod*a,audiod_client*c,uint64_t hw,uint64_t now){
+	uint64_t step=((uint64_t)AUDIOD_HW_RATE<<32)/c->rate;
+	if(c->cap_pos+ (a->source.frames<<32) < (hw<<32))
+		c->cap_pos=hw>a->source.frames?(hw-a->source.frames)<<32:0;
+	while((c->cap_pos>>32)<hw){
+		uint32_t read,write;
+		uint32_t frac=(uint32_t)c->cap_pos;
+		uint64_t index=c->cap_pos>>32;
+		uint64_t next=index+1<hw?index+1:index;
+		int32_t left=source_sample(&a->source,index,0);
+		int32_t right=a->source.channels>1?
+			source_sample(&a->source,index,1):left;
+		int32_t nl=source_sample(&a->source,next,0);
+		int32_t nr=a->source.channels>1?
+			source_sample(&a->source,next,1):nl;
+		int16_t frame[2]={(int16_t)(((int64_t)left*((1LL<<32)-frac)+
+			(int64_t)nl*frac)>>32),(int16_t)(((int64_t)right*
+			((1LL<<32)-frac)+(int64_t)nr*frac)>>32)};
+		read=__atomic_load_n(&c->ring->read_index,__ATOMIC_ACQUIRE);
+		write=__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE);
+		if(write-read>=c->capacity){
+			c->ring->dropped++;
+			break;
+		}
+		for(unsigned channel=0;channel<c->channels;channel++){
+			uint64_t offset=(write%c->capacity)*c->channels+channel;
+			((int16_t*)c->data)[offset]=frame[channel>1?1:channel];
+		}
+		__atomic_store_n(&c->ring->write_index,write+1,__ATOMIC_RELEASE);
+		c->captured_frames++;
+		c->cap_pos+=step;
+	}
+	client_status_publish(c,c->captured_frames,now);
+}
+
+static void capture_tick(audiod*a,uint64_t now){
+	uint64_t hw;
+	if(!a->source.open)return;
+	hw=__atomic_load_n(&a->source.status->hw_frames,__ATOMIC_ACQUIRE);
+	if(hw>a->source_read+a->source.frames)a->source_read=hw-a->source.frames;
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*c=&a->clients[i];
+		if(!c->used||c->closing||c->exclusive||!c->capture||!c->ring||
+		   !c->started||c->paused)continue;
+		capture_client(a,c,hw,now);
+	}
+	a->source.appl=hw;
+	__atomic_store_n(&a->source.status->appl_frames,a->source.appl,
+		__ATOMIC_RELEASE);
+}
+
+void audiod_state(audiod*a){
+	ipcbus_writer w;
+	unsigned used=0;
+	if(!a||a->state_prop<0)return;
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
+		if(a->clients[i].used&&!a->clients[i].closing)used++;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"sink");ipcbus_write_string(&w,
+		a->sink.open?a->sink.card:"");
+	ipcbus_write_key(&w,"source");ipcbus_write_string(&w,
+		a->source.open?a->source.card:"");
+	ipcbus_write_key(&w,"clients");ipcbus_write_int(&w,used);
+	ipcbus_write_key(&w,"exclusive");ipcbus_write_bool(&w,
+		a->exclusive_active);
+	ipcbus_write_map_end(&w);
+	ipcbus_property_set_writer(a->state_prop,&w);
+	ipcbus_writer_fini(&w);
+}
+
+void audiod_tick(audiod*a,uint64_t now){
+	uint64_t target;
+	if(!a)return;
+	if(now<a->next_tick_ns)return;
+	a->next_tick_ns+=AUDIOD_PERIOD_MS*1000000ULL;
+	if(a->next_tick_ns<now)a->next_tick_ns=now+
+		AUDIOD_PERIOD_MS*1000000ULL;
+	if(a->sink.open&&!a->exclusive_active){
+		if(!mix_active(a)){
+			a->sink.started_ns=now;
+			a->sink_mixed=0;
+		}else{
+			if(!a->sink.started_ns)a->sink.started_ns=now;
+			target=(now-a->sink.started_ns)*AUDIOD_HW_RATE/
+				1000000000ULL;
+			mix_output(a,now,target);
+		}
+	}
+	capture_tick(a,now);
+}

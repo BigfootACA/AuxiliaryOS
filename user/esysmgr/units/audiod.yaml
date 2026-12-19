@@ -1,0 +1,23 @@
+name: audiod
+type: service
+description: Audio mixing, routing and ALSA compatibility service
+wanted-by:
+  - base
+after:
+  - logd
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/audio
+  actions:
+    start:
+      user: root
+      command: /bin/audiod
