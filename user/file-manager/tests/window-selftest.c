@@ -294,6 +294,7 @@ void file_manager_window_selftest(void){
 			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the copy prompt can browse for a folder");
 	file_manager_test_check(window_press(window,"Browse")&&
+		aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0&&
 		window_fake_accessibility_find(&window_mock,"Choose",
 			WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"docs",
