@@ -48,11 +48,7 @@ void msm_geni_uart_release_resources(geni_port*port){
 		clk_put(port->extra_clocks[i]);
 		port->extra_clocks[i]=NULL;
 	}
-	if(port->se.clock){
-		clk_put(port->se.clock);
-		port->se.clock=NULL;
-	}
-	port->se.wrapper=NULL;
+	geni_se_resources_put(&port->se);
 	port->pinctrl_ready=false;
 }
 

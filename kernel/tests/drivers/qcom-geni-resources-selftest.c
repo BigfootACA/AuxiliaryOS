@@ -1,0 +1,306 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../../drivers/serial/msm-geni-private.h"
+#include<kernel/soc/qcom/geni-se.h>
+#include<kernel/tests/selftest.h>
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<libfdt.h>
+
+typedef struct geni_resource_fixture{
+	fdt tree;
+	device supplier,wrapper_dev,ports[2];
+	driver wrapper_driver;
+	geni_wrapper wrapper;
+	geni_port ports_data[2];
+	clk_hw clocks[3];
+	clk_hw*clock_slots[3];
+	bool clock_registered[3];
+	clk_provider clock_provider;
+	icc_provider icc_provider;
+	void*icc_nodes[6];
+	uint32_t icc_average[6],icc_peak[6];
+	unsigned clock_fail;
+	unsigned icc_fail_after,icc_votes,clock_enables;
+	bool clock_was_failed;
+}geni_resource_fixture;
+
+static int resource_clock_enable(clk_hw*hw){
+	geni_resource_fixture*test=hw->private;
+	unsigned index=(unsigned)(hw-test->clocks);
+	if(index==test->clock_fail){
+		test->clock_was_failed=true;
+		return EIO;
+	}
+	test->clock_enables++;
+	return 0;
+}
+
+static void resource_clock_disable(clk_hw*hw){
+	geni_resource_fixture*test=hw->private;
+	if(test->clock_enables)test->clock_enables--;
+}
+
+static int resource_clock_is_enabled(clk_hw*hw){
+	return hw->enable_count!=0;
+}
+
+static uint64_t resource_clock_rate(clk_hw*hw,uint64_t parent){
+	(void)hw;
+	(void)parent;
+	return 19200000;
+}
+
+static int resource_clock_set_rate(clk_hw*hw,uint64_t rate,uint64_t parent){
+	(void)hw;
+	(void)parent;
+	return rate==19200000?0:EINVAL;
+}
+
+static const clk_ops resource_clock_ops={
+	.enable=resource_clock_enable,
+	.disable=resource_clock_disable,
+	.is_enabled=resource_clock_is_enabled,
+	.recalc_rate=resource_clock_rate,
+	.set_rate=resource_clock_set_rate,
+};
+
+static int resource_icc_set(
+	icc_provider*provider,const icc_path*path,const icc_endpoint*source,
+	const icc_endpoint*destination,uint32_t average,uint32_t peak,bool releasing
+){
+	geni_resource_fixture*test=provider->data;
+	(void)path;
+	(void)destination;
+	(void)releasing;
+	if((average||peak)&&test->icc_fail_after&&++test->icc_votes==test->icc_fail_after)
+		return EIO;
+	if(source->args[0]<ARRAY_SIZE(test->icc_average)){
+		test->icc_average[source->args[0]]=average;
+		test->icc_peak[source->args[0]]=peak;
+	}
+	return 0;
+}
+
+static int resource_property(
+	fdt tree,const char*path,const char*name,const void*value,int length
+){
+	int node=fdt_path_offset(tree,path);
+	return node<0?node:fdt_setprop(tree,node,name,value,length);
+}
+
+static int resource_property_u32(fdt tree,const char*path,const char*name,uint32_t value){
+	fdt32_t encoded=cpu_to_fdt32(value);
+	return resource_property(tree,path,name,&encoded,sizeof(encoded));
+}
+
+static device*resource_device(geni_resource_fixture*test,const char*path,device*dev){
+	int node=fdt_path_offset(test->tree,path);
+	if(node<0)return NULL;
+	dev->of=(of_node){.fdt=&test->tree,.node=node};
+	strlcpy(dev->id,path+1,sizeof(dev->id));
+	dev->status=DEVICE_STARTED;
+	return dev;
+}
+
+static int resource_refresh_devices(geni_resource_fixture*test){
+	static const char*paths[]={"/clocks","/wrapper","/wrapper/uart0","/wrapper/uart1"};
+	device*devices[]={&test->supplier,&test->wrapper_dev,&test->ports[0],&test->ports[1]};
+	for(unsigned i=0;i<ARRAY_SIZE(devices);i++){
+		int node=fdt_path_offset(test->tree,paths[i]);
+		if(node<0)return node;
+		devices[i]->of.node=node;
+	}
+	return 0;
+}
+
+static int resource_clock_properties(fdt tree,const char*path,bool generic){
+	static const char names[]="m-ahb\0s-ahb\0se";
+	fdt32_t clocks[6];
+	for(unsigned i=0;i<3;i++){
+		clocks[i*2]=cpu_to_fdt32(1);
+		clocks[i*2+1]=cpu_to_fdt32(i);
+	}
+	int r=resource_property(tree,path,"clocks",clocks,sizeof(clocks));
+	if(!r)r=resource_property(tree,path,"clock-names",names,sizeof(names));
+	if(!r&&generic)return resource_property(tree,path,"operating-points-v2",NULL,0);
+	return r;
+}
+
+static int resource_interconnects(fdt tree,const char*path,unsigned paths){
+	fdt32_t links[24]={0};
+	static const char names[]="qup-core\0qup-config\0qup-memory";
+	static const char two_names[]="qup-core\0qup-config";
+	if(paths>ARRAY_SIZE(links)/6)return EINVAL;
+	for(unsigned i=0;i<paths;i++){
+		unsigned at=i*6;
+		links[at]=cpu_to_fdt32(2),links[at+1]=cpu_to_fdt32(i*2);
+		links[at+2]=0,links[at+3]=cpu_to_fdt32(2);
+		links[at+4]=cpu_to_fdt32(i*2+1),links[at+5]=0;
+	}
+	int r=resource_property(tree,path,"interconnects",links,paths*6*sizeof(*links));
+	if(!r){
+		unsigned length=paths==1?sizeof("qup-core"):paths==2?sizeof(two_names):sizeof(names);
+		r=resource_property(tree,path,"interconnect-names",names,length);
+	}
+	return r;
+}
+
+static void resource_free(geni_resource_fixture*test){
+	for(unsigned i=0;i<2;i++)msm_geni_uart_release_resources(&test->ports_data[i]);
+	for(unsigned i=0;i<ARRAY_SIZE(test->wrapper.clocks);i++)clk_put(test->wrapper.clocks[i]);
+	if(test->clock_provider.registered)(void)clk_provider_unregister(&test->clock_provider);
+	if(test->icc_provider.registered)(void)icc_provider_unregister(&test->icc_provider);
+	for(unsigned i=0;i<ARRAY_SIZE(test->clocks);i++)if(test->clock_registered[i])
+		(void)clk_hw_unregister(&test->clocks[i]);
+	free(test->tree);
+}
+
+static int resource_init(geni_resource_fixture*test){
+	static const char*nodes[]={"clocks","icc","wrapper"};
+	int wrapper;
+	memzero(test,sizeof(*test));
+	if(!(test->tree=malloc(8192)))return ENOMEM;
+	if(fdt_create_empty_tree(test->tree,8192)){log_error("tree");return EINVAL;}
+	for(unsigned i=0;i<ARRAY_SIZE(nodes);i++)
+		if(fdt_add_subnode(test->tree,0,nodes[i])<0){log_error("node");return EINVAL;}
+	wrapper=fdt_path_offset(test->tree,"/wrapper");
+	if(wrapper<0||fdt_add_subnode(test->tree,wrapper,"uart0")<0||
+		fdt_add_subnode(test->tree,wrapper,"uart1")<0){log_error("child");return EINVAL;}
+	if(resource_property_u32(test->tree,"/clocks","phandle",1)||
+		resource_property_u32(test->tree,"/clocks","#clock-cells",1)||
+		resource_property_u32(test->tree,"/icc","phandle",2)||
+		resource_property_u32(test->tree,"/icc","#interconnect-cells",2)||
+		resource_property_u32(test->tree,"/wrapper","phandle",3)){log_error("props");return EINVAL;}
+	if(!resource_device(test,"/clocks",&test->supplier)){log_error("supplier");return EINVAL;}
+	if(!resource_device(test,"/wrapper",&test->wrapper_dev)){log_error("wrapper");return EINVAL;}
+	for(unsigned i=0;i<2;i++){
+		char path[32];
+		snprintf(path,sizeof(path),"/wrapper/uart%u",i);
+		if(!resource_device(test,path,&test->ports[i])){log_error("port");return EINVAL;}
+		if(resource_clock_properties(test->tree,path,false)||
+			resource_interconnects(test->tree,path,2)){log_error("port props");return EINVAL;}
+		test->ports[i].parent=&test->wrapper_dev;
+		test->ports_data[i].se.dev=&test->ports[i];
+	}
+	if(resource_clock_properties(test->tree,"/wrapper",false)){log_error("wrapper props");return EINVAL;}
+	static const char*clock_names[]={"m-ahb","s-ahb","se"};
+	for(unsigned i=0;i<ARRAY_SIZE(test->clocks);i++){
+		test->clocks[i]=(clk_hw){
+			.name=clock_names[i],.ops=&resource_clock_ops,.private=test,
+		};
+		test->clock_slots[i]=&test->clocks[i];
+		if(clk_hw_register(&test->clocks[i])){log_error("hw");return EINVAL;}
+		test->clock_registered[i]=true;
+	}
+	test->clock_provider=(clk_provider){
+		.dev=&test->supplier,.of_fdt=test->tree,.of_node=fdt_path_offset(test->tree,"/clocks"),
+		.clocks=test->clock_slots,.num_clocks=ARRAY_SIZE(test->clock_slots),.clock_cells=1,
+		.xlate=clk_provider_simple_xlate,.of_node_valid=true,
+	};
+	if(clk_provider_register(&test->clock_provider)){log_error("clock provider");return EINVAL;}
+	for(unsigned i=0;i<ARRAY_SIZE(test->icc_nodes);i++)test->icc_nodes[i]=(void*)(uintptr_t)(i+1);
+	test->icc_provider=(icc_provider){
+		.dev=&test->wrapper_dev,.of_fdt=test->tree,.of_node=fdt_path_offset(test->tree,"/icc"),
+		.cells=2,.xlate=icc_provider_onecell_xlate,.set=resource_icc_set,
+		.nodes=test->icc_nodes,.num_nodes=ARRAY_SIZE(test->icc_nodes),.data=test,
+		.of_node_valid=true,
+	};
+	if(icc_provider_register(&test->icc_provider)){log_error("icc provider");return EINVAL;}
+	strlcpy(test->wrapper_driver.id,"qcom-geni-se",sizeof(test->wrapper_driver.id));
+	test->wrapper_dev.driver=&test->wrapper_driver;
+	test->wrapper.dev=&test->wrapper_dev;
+	for(unsigned i=0;i<2;i++)if(!(test->wrapper.clocks[i]=clk_get(&test->wrapper_dev,i?"s-ahb":"m-ahb"))){log_error("wrapper clock %u",i);return EINVAL;}
+	test->wrapper.num_clocks=2;
+	test->wrapper_dev.data=&test->wrapper;
+	test->clock_fail=UINT_MAX;
+	return resource_refresh_devices(test);
+}
+
+static int qcom_geni_resources_selftest(void){
+	geni_resource_fixture*test;
+	geni_se generic;
+	unsigned passed=0,failed=0;
+	int r=0;
+	#define check(test_expr,message) do{ \
+		if(test_expr)passed++; \
+		else{failed++;log_error("GENI resource self test: %s",message);} \
+	}while(0)
+	#define require(test_expr,message) do{ \
+		if(!(test_expr)){failed++;log_error("GENI resource self test: %s",message);r=EIO;goto out;} \
+	}while(0)
+	if(!(test=zalloc(sizeof(*test))))return ENOMEM;
+	r=resource_init(test);
+	if(r){
+		failed++;
+		log_error("GENI resource self test: fixture initialization failed");
+		goto out;
+	}
+	r=msm_geni_uart_prepare_resources(&test->ports_data[0]);
+	require(!r,"prepare UART resources");
+	check(test->ports_data[0].se.icc_paths[0]&&test->ports_data[0].se.icc_paths[1]&&
+		!test->ports_data[0].se.icc_paths[2],"two-cell UART keeps qup-memory optional");
+	check(test->ports_data[0].se.icc_refs==1&&test->clocks[2].enable_count==1,
+		"enable ICC and the serial-engine clock as one runtime resource");
+	msm_geni_uart_release_resources(&test->ports_data[0]);
+	check(!test->ports_data[0].se.icc_paths[0]&&!test->ports_data[0].se.clock&&
+		!test->clocks[2].enable_count,"release ICC paths and clock references");
+	msm_geni_uart_release_resources(&test->ports_data[0]);
+	check(test->clock_enables==0,"repeated release does not underflow a shared clock");
+
+	require(!msm_geni_uart_prepare_resources(&test->ports_data[0])&&
+		!msm_geni_uart_prepare_resources(&test->ports_data[1]),"prepare two engines sharing a wrapper");
+	msm_geni_uart_release_resources(&test->ports_data[0]);
+	check(test->clocks[0].enable_count&&test->clocks[1].enable_count,
+		"releasing one engine preserves wrapper clocks for the peer");
+	msm_geni_uart_release_resources(&test->ports_data[1]);
+	check(!test->clocks[0].enable_count&&!test->clocks[1].enable_count,
+		"the last engine releases shared wrapper clocks");
+
+	for(unsigned fail=0;fail<3;fail++){
+		test->clock_fail=fail,test->clock_was_failed=false;
+		check(msm_geni_uart_prepare_resources(&test->ports_data[0])==EIO&&test->clock_was_failed,
+			"propagate each clock enable failure");
+		check(!test->ports_data[0].se.icc_paths[0]&&!test->ports_data[0].se.clock&&
+			test->clock_enables==0,"roll back ICC and clocks after an enable failure");
+	}
+	test->clock_fail=UINT_MAX;
+	test->icc_fail_after=2;
+	check(msm_geni_uart_prepare_resources(&test->ports_data[0])==EIO,
+		"propagate a failed second ICC vote");
+	check(!test->ports_data[0].se.icc_paths[0]&&!test->ports_data[0].se.icc_paths[1]&&
+		!test->ports_data[0].se.icc_refs,"roll back every ICC path after a vote failure");
+	test->icc_fail_after=0;
+
+	require(!resource_interconnects(test->tree,"/wrapper/uart0",1),"shrink to two ICC names");
+	test->ports_data[0].se.wrapper=&test->wrapper;
+	check(geni_se_icc_get(&test->ports_data[0].se)==EINVAL&&
+		!test->ports_data[0].se.icc_paths[0],"a native binding with one path is invalid");
+	test->ports_data[0].se.wrapper=NULL;
+	require(!resource_interconnects(test->tree,"/wrapper/uart0",2),"restore two ICC names");
+
+	require(!resource_interconnects(test->tree,"/wrapper/uart0",3),"expose three ICC names");
+	generic=(geni_se){.dev=&test->ports[0],.wrapper=&test->wrapper};
+	require(!geni_se_icc_get(&generic),"acquire three interconnect paths");
+	check(generic.icc_paths[0]&&generic.icc_paths[1]&&generic.icc_paths[2],
+		"resolve core, config and memory paths from the shared helper");
+	require(!geni_se_icc_set_bw(&generic,1,115,115),"vote a generic interconnect path");
+	require(!geni_se_icc_enable(&generic),"enable generic interconnect resources");
+	check(generic.icc_refs==1,"retain the generic interconnect request");
+	check(!geni_se_icc_disable(&generic),"disable generic interconnect resources");
+	geni_se_resources_put(&generic);
+	check(!generic.icc_paths[0]&&!generic.wrapper,"generic put releases all references");
+	require(!resource_interconnects(test->tree,"/wrapper/uart0",2),"restore two ICC names");
+
+out:
+	resource_free(test);
+	free(test);
+	log_info("=== Qualcomm GENI resource self test: %u passed, %u failed ===",passed,failed);
+	#undef require
+	#undef check
+	return failed?EIO:r;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_geni_resources,"qcom-geni-resources",
+	"Qualcomm GENI resource lifetime self test",qcom_geni_resources_selftest,
+	SELFTEST_DEFAULT);

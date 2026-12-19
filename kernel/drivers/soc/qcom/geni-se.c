@@ -121,13 +121,15 @@ int geni_se_icc_enable(geni_se*se){
 }
 
 int geni_se_icc_get(geni_se*se){
+	fdt tree;
+	int names;
+	int r;
 	if(!se||!se->dev||!se->wrapper||!se->wrapper->dev)return EINVAL;
 	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++)if(se->icc_paths[i])return EBUSY;
 	se->icc_legacy=false;
-	fdt tree=of_node_get_fdt(&se->dev->of);
+	tree=of_node_get_fdt(&se->dev->of);
 	device*wrapper=se->wrapper->dev;
 	uint32_t master,slave;
-	int r;
 	bool native=tree&&fdt_getprop(tree,se->dev->of.node,"interconnects",NULL);
 	if(!native){
 		r=of_read_u32(&se->dev->of,"qcom,bus-mas-id",&master);
@@ -138,15 +140,30 @@ int geni_se_icc_get(geni_se*se){
 		if(r==-FDT_ERR_NOTFOUND)r=of_read_u32(&wrapper->of,"qcom,bus-slv-id",&slave);
 		if(r)return EINVAL;
 		se->icc_legacy=true;
+	}else{
+		names=fdt_stringlist_count(tree,se->dev->of.node,"interconnect-names");
+		if(names<0)return EINVAL;
+		if(names<2)return EINVAL;
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++){
 		errno=0;
-		se->icc_paths[i]=native?icc_get_optional(se->dev,geni_se_icc_names[i]):
+		se->icc_paths[i]=native?(i<2?icc_get(se->dev,geni_se_icc_names[i]):
+			icc_get_optional(se->dev,geni_se_icc_names[i])):
 			qcom_icc_get_legacy(se->dev,master,slave,geni_se_icc_names[i]);
-		if(!se->icc_paths[i]&&errno)return errno;
+		if(!se->icc_paths[i]&&errno){
+			r=errno;
+			goto fail;
+		}
 		se->icc_average[i]=se->icc_peak[i]=1;
 	}
 	return 0;
+fail:
+	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++){
+		icc_put(se->icc_paths[i]);
+		se->icc_paths[i]=NULL;
+	}
+	se->icc_legacy=false;
+	return r;
 }
 
 static inline uint32_t geni_read(geni_se*se,unsigned reg){

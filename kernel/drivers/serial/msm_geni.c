@@ -130,6 +130,10 @@ static int geni_config_baud(geni_port*port,unsigned baud){
 	if((uint64_t)(baud-actual)*100U>(uint64_t)baud*2U)return ERANGE;
 	r=clk_set_rate(port->se.clock,source);
 	if(r&&(r!=ENOTSUP||clk_get_rate(port->se.clock)!=source))return r;
+	r=geni_se_icc_set_bw(&port->se,0,baud>115200U?25000U:9600U,baud>115200U?25000U:9600U);
+	if(r)return r;
+	r=geni_se_icc_set_bw(&port->se,1,(baud+999U)/1000U,(baud+999U)/1000U);
+	if(r)return r;
 	port->clock_config=((uint32_t)divider<<CLK_DIV_SHFT)|SER_CLK_EN;
 	port->clock_index=index;
 	port->baud_rate=actual;
