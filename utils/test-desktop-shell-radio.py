@@ -330,7 +330,8 @@ def restart_without_assistive(guest):
             f"if [ -e /proc/{session_pid} ]; then "
             "echo RADIO_SESSION_LIVE; else echo RADIO_SESSION_GONE; fi"
         )
-        if "RADIO_SESSION_GONE" in state:
+        state_lines = {line.strip() for line in state.splitlines()}
+        if "RADIO_SESSION_GONE" in state_lines:
             output = guest.command(
                 "cat /run/desktop-radio-session.log 2>/dev/null || true"
             )
