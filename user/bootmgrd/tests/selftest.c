@@ -1124,6 +1124,9 @@ static void test_malformed_runtime(void){
 
 static void test_efi_api(void){
 	test_malformed_runtime();
+	bootmgrd_close(&server);
+	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,
+		"restart the daemon for firmware mapping");
 	static const uint8_t load_option[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,
 		'X',0,0,0,
