@@ -134,10 +134,13 @@ int main(void){
 	check(preview&&cache.count==1&&mock.releases==2&&preview->id==8&&preview->width==81&&
 		preview->height==144,"cache pruning removes previews for closed windows");
 	desktop_shell_task_preview_cache_begin(&cache);
-	preview=desktop_shell_task_preview_cache_get(&cache,&portrait,1200,2000,preview_fetch,&mock);
+	preview = desktop_shell_task_preview_cache_get(&cache, &portrait,
+						       2000, 2400,
+						       preview_fetch, &mock);
 	desktop_shell_task_preview_cache_finish(&cache);
-	check(preview&&preview->width==288&&preview->height==WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT,
-		"a card larger than the manager's limit captures at that limit");
+	check(preview && preview->width == 900 &&
+	      preview->height == WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT,
+	      "a card larger than the manager's limit captures at that limit");
 	desktop_shell_task_preview_cache_destroy(&cache);
 	check(!cache.entries&&!cache.count&&mock.releases==4,
 		"preview cache destruction releases all entries");

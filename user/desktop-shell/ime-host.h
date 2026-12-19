@@ -33,6 +33,9 @@ extern int shell_ime_status_fetch(
 
 struct shell_ime{
 	aux_lv_window*window;
+	lv_obj_t *extra_bar;
+	lv_obj_t *ctrl_btn;
+	lv_obj_t *alt_btn;
 	lv_obj_t*keyboard;
 	lv_obj_t*textarea;
 	const char*wm_path;
@@ -48,6 +51,8 @@ struct shell_ime{
 	bool controller;
 	bool upper;
 	bool symbols;
+	bool mod_ctrl;
+	bool mod_alt;
 	size_t selected;
 	lv_obj_t*keys[SHELL_IME_CONTROLLER_KEYS];
 	lv_obj_t*test_screen;
