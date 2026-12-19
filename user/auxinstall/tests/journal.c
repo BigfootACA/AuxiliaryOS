@@ -348,8 +348,8 @@ static void test_recover(void)
 		!auxinstall_journal_state(&journal, AUXINSTALL_TX_RUNNING), "start a transaction at version 5");
 	auxinstall_journal_close(&journal);
 	check(!auxinstall_journal_view(&view) && !auxinstall_floor_recover(&view) &&
-		!auxinstall_floor_read(&floor) && !floor,
-		"an unfinished transaction raises nothing");
+		auxinstall_floor_read(&floor) == ENOENT,
+		"an unfinished transaction leaves the missing floor rejected");
 	check(!auxinstall_floor_provision() && !auxinstall_floor_read(&floor) && !floor,
 		"the recovery test provisions its isolated initial floor");
 	check(!auxinstall_journal_open(&journal) &&
