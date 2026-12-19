@@ -702,6 +702,11 @@ void test_pdeath_many(void){
 		"parent-death stress exits when a child fork fails");
 }
 
+void test_pdeath_zombie(void){
+	report(in_child(pdeath_zombie_status),
+		"an orphaned zombie keeps its normal exit status");
+}
+
 void test_procctl(void){
 	char name[16]={0};
 	printf("ktest: process control\n");
@@ -726,8 +731,6 @@ void test_procctl(void){
 	prctl(PR_SET_NAME,"ktest");
 	report(in_child(subreaper),"a subreaper takes in the orphans below it");
 	report(in_child(pdeath),"a process hears of its parent ending");
-	report(in_child(pdeath_zombie_status),
-		"an orphaned zombie keeps its normal exit status");
 	report(in_child(orphan_to_init),"an orphan goes to init otherwise");
 	report(in_child(no_new_privs),"no new privileges is set for good, and inherited");
 	report(in_child(limits),"resource limits are kept, and the descriptor one holds");

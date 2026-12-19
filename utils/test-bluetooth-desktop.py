@@ -311,7 +311,7 @@ def main():
             if not any(re.fullmatch(r"[0-9 ]+", line.strip())
                        for line in guest.command("pidof assistive || true").splitlines()):
                 break
-        guest.command("desktop-session --no-assistive &")
+        guest.command("esysctl start desktop-session")
         for _ in Wait("replacement desktop shown", 30).poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break

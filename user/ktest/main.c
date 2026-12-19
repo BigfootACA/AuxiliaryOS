@@ -306,6 +306,7 @@ extern void test_vfs_parity(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
 extern void test_procctl(void);
+extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
@@ -18092,6 +18093,7 @@ int main(int argc,char**argv){
 			{"ext",test_ext_filesystems},
 			{"vfs-symlink",test_vfs_symlink_compat},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
+			{"pdeath-zombie",test_pdeath_zombie},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},

@@ -553,7 +553,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
-VALID_GROUPS="$VALID_GROUPS battstats trace pdeath"
+VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie"
 
 validate_group_registry(){
 	local name base
@@ -3738,9 +3738,9 @@ expect_in "battstats-help" "$LOGDIR/battstats-help.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"battstats accepts help after an ignored operand"
 
-run_case "pdeath" 1 yes \
-	"loglevel=6 poweroff_after_test ktest_only=procctl"
-expect_in "pdeath" "$LOGDIR/pdeath.log" \
+run_case "pdeath-zombie" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=pdeath-zombie"
+expect_in "pdeath-zombie" "$LOGDIR/pdeath-zombie.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"parent death notification survives a zombie child and reparenting"
 if group_selected ufs-write;then

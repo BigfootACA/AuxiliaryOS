@@ -116,18 +116,22 @@ static int capture(char*const argv[],char*out,size_t cap){
 }
 
 static void test_cli(void(*check)(bool,const char*)){
-	char out[512];
+	char out[512]={0};
 	unsigned long long ms=0,battery=0,cpu=0,backlight=0,other=0;
+	int status;
 	char*good[]={"/bin/battstats","-b","battstats-gauge","-c","battstats-offline","-s","1",
 		"-p","100","-l","battstats-fixture","-m","500","100000",NULL};
 	char*plugged[]={"/bin/battstats","-b","battstats-gauge","-c","battstats-offline",
 		"-c","battstats-online","-p","100","100000",NULL};
 	char*missing[]={"/bin/battstats","-b","battstats-missing","-c","battstats-offline",
 		"-p","100",NULL};
-	check(capture(good,out,sizeof(out))==0&&sscanf(out,
+	status=capture(good,out,sizeof(out));
+	bool balanced=status==0&&sscanf(out,
 		"window_ms %llu\nbattery_uj %llu\ncpu_uj %llu\nbacklight_uj %llu\nunattributed_uj %llu",
 		&ms,&battery,&cpu,&backlight,&other)==5&&ms>=1000&&
-		battery==2000*ms&&backlight==200*ms&&battery==cpu+backlight+other&&strstr(out,"app_uid 100000 "),
+		battery==2000*ms&&backlight==200*ms&&battery==cpu+backlight+other&&strstr(out,"app_uid 100000 ");
+	if(!balanced)fprintf(stderr,"battstats fixture exit=%d output=[%s]\n",status,out);
+	check(balanced,
 		"battstats applet reads real ipcbus fixture properties and reports a balanced window");
 	check(capture(plugged,out,sizeof(out))==1&&strstr(out,"external power is online")&&!strstr(out,"battery_uj"),
 		"battstats applet refuses mixed offline and online inputs without a report");
