@@ -8,7 +8,7 @@ import struct
 from contextlib import ExitStack
 from types import SimpleNamespace
 
-from auxinstall_provider import Catalog, MANIFEST, Provider, ProviderEOF, compact, frame
+from auxinstall_provider import Catalog, HEADER, MANIFEST, Provider, ProviderEOF, compact, frame
 
 
 def conversation():
@@ -61,17 +61,41 @@ def check_large_manifest_limit(state):
     return True
 
 
+def frame_count(data):
+    offset = 0
+    count = 0
+    while offset < len(data):
+        if len(data) - offset < HEADER.size:
+            raise ValueError("truncated expected AUXP frame")
+        _, _, _, _, size = HEADER.unpack_from(data, offset)
+        offset += HEADER.size + size
+        if offset > len(data):
+            raise ValueError("truncated expected AUXP payload")
+        count += 1
+    return count
+
+
 async def replay(adb, _reconnect):
     large_manifest_ok = check_large_manifest_limit(adb.state)
     catalog, exchanges = conversation()
     request_file = adb.state / "requests"
     request_file.write_bytes(b"".join(request for request, _ in exchanges))
     await asyncio.to_thread(adb.client, "-s", adb.serial, "push", str(request_file), "/tmp/requests")
-    commands = [": >/tmp/replies"]
+    commands = [": >/tmp/replies", """read_frames() {
+	frames=$1
+	while [ "$frames" -gt 0 ]; do
+		dd bs=1 count=16 of=/tmp/reply-header 2>/dev/null
+		[ "$(wc -c </tmp/reply-header)" -eq 16 ] || return 1
+		size=$(od -An -tu4 -j12 -N4 /tmp/reply-header | tr -d '[:space:]')
+		cat /tmp/reply-header >>/tmp/replies
+		dd bs=1 count="$size" >>/tmp/replies 2>/dev/null
+		frames=$((frames - 1))
+	done
+}"""]
     offset = 0
     for request, reply in exchanges:
         commands.append(f"dd if=/tmp/requests bs=1 skip={offset} count={len(request)} 2>/dev/null")
-        commands.append(f"dd bs=1 count={len(reply)} >>/tmp/replies 2>/dev/null")
+        commands.append(f"read_frames {frame_count(reply)}")
         offset += len(request)
     async with asyncio.timeout(90), adb.stream("exec:" + "; ".join(commands)) as (reader, writer):
         try:
