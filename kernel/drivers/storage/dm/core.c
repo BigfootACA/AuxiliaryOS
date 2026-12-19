@@ -245,16 +245,11 @@ static void dm_disarm_targets(dm_target*targets,size_t count){
 	}
 }
 
-static void __attribute__((unused)) dm_consume_targets(dm_target*targets,size_t count){
-	dm_release_targets(targets,count);
-	dm_disarm_targets(targets,count);
-}
-
 static bool dm_identifier_reserved(const char*value){
 	return !strcmp(value,".")||!strcmp(value,"..")||!strcmp(value,"control");
 }
 
-static bool __attribute__((unused)) dm_name_reserved(const char*name){
+static bool dm_name_reserved(const char*name){
 	if(dm_identifier_reserved(name))return true;
 	for(const char*cursor=name;*cursor;cursor++)
 		if(*cursor=='/'||*cursor=='\\'||*cursor==' '||*cursor=='\t')return true;
