@@ -48,15 +48,21 @@ def check_large_manifest_limit(state):
     envelope = (b"AUXINSTALL1\n0123456789abcdef\n1\n" + str(len(body)).encode()
                 + b"\n64\n" + body + bytes(64))
     (root / MANIFEST).write_bytes(envelope)
-    with ExitStack() as stack:
-        catalog = Catalog(root, stack)
-        if catalog.manifest != envelope:
-            raise ValueError("large manifest changed while cataloging")
+    try:
+        with ExitStack() as stack:
+            catalog = Catalog(root, stack)
+            if catalog.manifest != envelope:
+                raise ValueError("large manifest changed while cataloging")
+    except ValueError as error:
+        print(f"FAIL provider catalog accepts a manifest larger than 64 KiB: {error}",
+              flush=True)
+        return False
     print("PASS provider catalog accepts a manifest larger than 64 KiB", flush=True)
+    return True
 
 
 async def replay(adb, _reconnect):
-    check_large_manifest_limit(adb.state)
+    large_manifest_ok = check_large_manifest_limit(adb.state)
     catalog, exchanges = conversation()
     request_file = adb.state / "requests"
     request_file.write_bytes(b"".join(request for request, _ in exchanges))
@@ -74,5 +80,9 @@ async def replay(adb, _reconnect):
             pass
     result = await asyncio.to_thread(adb.client, "-s", adb.serial, "exec-out", "cat /tmp/replies")
     if result.stdout != b"".join(reply for _, reply in exchanges):
+        print("FAIL provider rejects READ ranges crossing EOF", flush=True)
         raise ValueError("QEMU provider replay does not match the expected replies")
+    print("PASS provider rejects READ ranges crossing EOF", flush=True)
+    if not large_manifest_ok:
+        raise ValueError("provider catalog rejected a manifest larger than 64 KiB")
     print("PASS QEMU provider handshake, fragmented READ, file EOF, ERROR and transport EOF", flush=True)
