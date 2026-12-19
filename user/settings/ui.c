@@ -122,11 +122,21 @@ typedef struct settings_ctx{
 	bool render_pending;
 	bool log_console_level;
 	settings_bluetooth bluetooth;
-	struct{const char*method;char adapter[64],key[192];ipcbus_value*args;lv_obj_t*item,*entry;}bt_actions[320];
+	struct{
+		const char*method;
+		char adapter[64],key[192];
+		int64_t connection;
+		ipcbus_value*args;
+		lv_obj_t*item,*entry;
+	}bt_actions[320];
 	unsigned bt_count;
 	struct{char key[192],text[7];bool used;}bt_drafts[64];
 	char bt_focus[192];
+	int64_t bt_focus_connection;
 	bool bt_focus_entry;
+	bool bt_focus_pair;
+	lv_obj_t*bt_back;
+	lv_obj_t*bt_refresh;
 	const ipcbus_value*bt_device;
 }settings_ctx;
 
@@ -185,6 +195,7 @@ static void settings_sync_ime(void){
 static void settings_render_async(void*unused);
 static settings_view_id settings_parent_page(settings_view_id page);
 static void settings_save_focus(settings_view_id page);
+static void settings_focus_without_scroll(lv_obj_t*obj);
 
 static void settings_password_clear(void){
 	explicit_bzero(settings_main.password,sizeof(settings_main.password));
@@ -310,6 +321,8 @@ static lv_obj_t*settings_page_begin(lv_obj_t*root,const char*title,settings_view
 	lv_obj_t*bar=aux_m3_app_bar(root,home?NULL:LV_SYMBOL_LEFT,title);
 	lv_obj_t*navigation=aux_m3_app_bar_navigation(bar);
 	settings_main.back=back;
+	if(settings_main.page==SETTINGS_VIEW_BLUETOOTH)
+		settings_main.bt_back=navigation;
 	if(navigation)lv_obj_add_event_cb(navigation,settings_back_clicked,LV_EVENT_CLICKED,NULL);
 	settings_main.content=aux_m3_page(root);
 	if(settings_main.status[0]){
@@ -1487,8 +1500,21 @@ static unsigned settings_bt_draft(const char*key){
 }
 
 static void settings_bt_remember(void){
+	lv_group_t*group;
+	lv_obj_t*focus;
 	if(settings_main.shown!=SETTINGS_VIEW_BLUETOOTH)return;
 	settings_main.bt_focus[0]=0;
+	settings_main.bt_focus_connection=0;
+	settings_main.bt_focus_pair=false;
+	group=lv_group_get_default();
+	focus=group?lv_group_get_focused(group):NULL;
+	if(focus==settings_main.bt_back){
+		strlcpy(settings_main.bt_focus,"toolbar|back",sizeof(settings_main.bt_focus));
+		settings_main.bt_focus_entry=false;
+	}else if(focus==settings_main.bt_refresh){
+		strlcpy(settings_main.bt_focus,"toolbar|refresh",sizeof(settings_main.bt_focus));
+		settings_main.bt_focus_entry=false;
+	}
 	for(unsigned i=0;i<settings_main.bt_count;i++){
 		lv_obj_t*item=settings_main.bt_actions[i].item,*entry=settings_main.bt_actions[i].entry;
 		if(entry){
@@ -1500,26 +1526,45 @@ static void settings_bt_remember(void){
 		if(focus&&(focus==item||focus==entry)){
 			strlcpy(settings_main.bt_focus,settings_main.bt_actions[i].key,sizeof(settings_main.bt_focus));
 			settings_main.bt_focus_entry=focus==entry;
+			settings_main.bt_focus_connection=settings_main.bt_actions[i].connection;
+			settings_main.bt_focus_pair=!strcmp(settings_main.bt_actions[i].method,"Pair");
 		}
 	}
 }
 
-static void settings_bt_restore(void){
-	if(settings_main.page!=SETTINGS_VIEW_BLUETOOTH)return;
-	for(unsigned i=0;i<settings_main.bt_count;i++)if(!strcmp(settings_main.bt_focus,settings_main.bt_actions[i].key)){
-		lv_obj_t*item=settings_main.bt_focus_entry?settings_main.bt_actions[i].entry:settings_main.bt_actions[i].item;
-		if(item)lv_group_focus_obj(item);
-		break;
-	}
+static lv_obj_t*settings_bt_find_focus(void){
+	if(settings_main.page!=SETTINGS_VIEW_BLUETOOTH||!settings_main.bt_focus[0])return NULL;
+	if(!strcmp(settings_main.bt_focus,"toolbar|back"))return settings_main.bt_back;
+	if(!strcmp(settings_main.bt_focus,"toolbar|refresh"))return settings_main.bt_refresh;
+	if(settings_main.bt_focus_pair&&settings_main.bt_focus_connection)
+		for(unsigned i=0;i<settings_main.bt_count;i++)
+			if(settings_main.bt_actions[i].connection==settings_main.bt_focus_connection&&
+				!strcmp(settings_main.bt_actions[i].method,"UserConfirmReply")&&
+				settings_main.bt_actions[i].args&&
+				bt_bool(settings_main.bt_actions[i].args,"Accept"))
+				return settings_main.bt_actions[i].entry?:settings_main.bt_actions[i].item;
+	for(unsigned i=0;i<settings_main.bt_count;i++)if(!strcmp(settings_main.bt_focus,settings_main.bt_actions[i].key))
+		return settings_main.bt_focus_entry?settings_main.bt_actions[i].entry:settings_main.bt_actions[i].item;
+	return NULL;
 }
 
 static void settings_bt_clear(void){
 	for(unsigned i=0;i<settings_main.bt_count;i++)ipcbus_value_free(settings_main.bt_actions[i].args);
 	settings_main.bt_count=0;
+	settings_main.bt_back=NULL;
+	settings_main.bt_refresh=NULL;
 }
 
 static void settings_bt_clicked(lv_event_t*event){
-	unsigned i=(uintptr_t)lv_event_get_user_data(event);
+	lv_obj_t*item=lv_event_get_current_target(event);
+	unsigned i;
+	for(i=0;i<settings_main.bt_count;i++)
+		if(settings_main.bt_actions[i].item==item)break;
+	if(i>=settings_main.bt_count){
+		item=lv_event_get_user_data(event);
+		for(i=0;i<settings_main.bt_count;i++)
+			if(settings_main.bt_actions[i].item==item)break;
+	}
 	if(i>=settings_main.bt_count)return;
 	if(settings_main.bt_actions[i].entry){
 		const char*text=lv_textarea_get_text(settings_main.bt_actions[i].entry);
@@ -1542,13 +1587,14 @@ static unsigned settings_bt_action(lv_obj_t*list,const char*label,const char*sup
 	strlcpy(settings_main.bt_actions[i].adapter,adapter,sizeof(settings_main.bt_actions[i].adapter));
 	const ipcbus_value*d=settings_main.bt_device;int64_t connection=0;
 	if(d)ipcbus_value_as_int(ipcbus_value_get(d,"Connection"),&connection);
+	settings_main.bt_actions[i].connection=connection;
 	snprintf(settings_main.bt_actions[i].key,sizeof(settings_main.bt_actions[i].key),"%s|%s|%s|%u|%u|%lld|%u",
 		adapter,method,d&&!connection?(bt_string(d,"Identity")?:bt_string(d,"Address")?:""):"",
 		d&&!connection?bt_int(d,"IdentityAddressType"):0,d?bt_bool(d,"LE"):0,
 		(long long)connection,args&&ipcbus_value_type(args)==IPCBUS_TYPE_MAP?bt_bool(args,"Accept"):0);
 	lv_obj_t*item=aux_m3_list_item(list,NULL,label,supporting);
 	settings_main.bt_actions[i].item=item;
-	lv_obj_add_event_cb(item,settings_bt_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)i);
+	lv_obj_add_event_cb(item,settings_bt_clicked,LV_EVENT_CLICKED,item);
 	return i;
 }
 
@@ -1565,6 +1611,7 @@ static void settings_page_bluetooth(lv_obj_t*root){
 	for(unsigned i=0;i<ARRAY_SIZE(settings_main.bt_drafts);i++)settings_main.bt_drafts[i].used=false;
 	lv_obj_t*page=settings_page_begin(root,_("Bluetooth"),SETTINGS_VIEW_HOME);
 	lv_obj_t*bar=lv_obj_get_child(root,0),*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
+	settings_main.bt_refresh=action;
 	lv_obj_add_event_cb(action,settings_redraw_clicked,LV_EVENT_CLICKED,NULL);
 	if(settings_bluetooth_refresh(bt)<0){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,_("Bluetooth is unavailable"));return;}
 	if(bt_int(bt->state,"StoreError"))
@@ -1589,25 +1636,33 @@ static void settings_page_bluetooth(lv_obj_t*root){
 		const ipcbus_value*d=ipcbus_value_at(devices,i);
 		settings_main.bt_device=d;
 		const char*path=bt_string(d,"Adapter"),*address=bt_string(d,"Address"),*prompt=bt_string(d,"Prompt");
+		char action_label[96];
 		if(!path||!address)continue;
 		(void)aux_m3_section(page,address);lv_obj_t*list=aux_m3_list(page);
 		ipcbus_value*args;
 		if(bt_bool(d,"Connected")){
-			settings_bt_action(list,_("Disconnect"),bt_bool(d,"Ready")?_("Input device ready"):_("Connected"),path,"Disconnect",settings_bt_connection(d));
+			snprintf(action_label,sizeof(action_label),"%s (%s)",_("Disconnect"),address);
+			settings_bt_action(list,action_label,bt_bool(d,"Ready")?_("Input device ready"):_("Connected"),path,"Disconnect",settings_bt_connection(d));
 			args=settings_bt_connection(d);ipcbus_value_set(args,"MITM",ipcbus_value_bool(true));
-			settings_bt_action(list,_("Pair"),bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Pair",args);
+			snprintf(action_label,sizeof(action_label),"%s (%s)",_("Pair"),address);
+			settings_bt_action(list,action_label,bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Pair",args);
 		}else{
 			args=ipcbus_value_map();ipcbus_value_set(args,"Address",ipcbus_value_string(address));
 			ipcbus_value_set(args,"LE",ipcbus_value_bool(bt_bool(d,"LE")));ipcbus_value_set(args,"AddressType",ipcbus_value_int(bt_int(d,"AddressType")));
-			settings_bt_action(list,_("Connect"),bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Connect",args);
+			snprintf(action_label,sizeof(action_label),"%s (%s)",_("Connect"),address);
+			settings_bt_action(list,action_label,bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Connect",args);
 		}
 		if(!prompt||!*prompt)continue;
-		char number[80];snprintf(number,sizeof(number),_("Pairing code: %06u"),bt_int(d,"Value"));
+		char number[80],confirm[96];snprintf(number,sizeof(number),_("Pairing code: %06u"),bt_int(d,"Value"));
 		if(!strcmp(prompt,"PasskeyNotify")){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,number);continue;}
+		snprintf(confirm,sizeof(confirm),"%s (%s)",_("Confirm pairing"),address);
 		args=settings_bt_connection(d);ipcbus_value_set(args,"Accept",ipcbus_value_bool(true));
-		unsigned index=settings_bt_action(list,_("Confirm pairing"),!strcmp(prompt,"UserConfirmRequest")?number:_("Enter the code shown on the device"),path,"UserConfirmReply",args);
+		unsigned index=settings_bt_action(list,confirm,!strcmp(prompt,"UserConfirmRequest")?number:_("Enter the code shown on the device"),path,"UserConfirmReply",args);
 		if(!strcmp(prompt,"UserPasskeyRequest")&&index!=UINT_MAX){
 			lv_obj_t*entry=lv_textarea_create(page);lv_textarea_set_one_line(entry,true);lv_textarea_set_accepted_chars(entry,"0123456789");lv_textarea_set_max_length(entry,6);
+			lv_group_t*group=lv_obj_get_group(settings_main.bt_actions[index].item);
+			if(!group)group=lv_group_get_default();
+			if(group){lv_obj_add_flag(entry,LV_OBJ_FLAG_SCROLL_ON_FOCUS);lv_group_add_obj(group,entry);}
 			settings_main.bt_actions[index].entry=entry;
 			unsigned draft=settings_bt_draft(settings_main.bt_actions[index].key);
 			if(draft!=UINT_MAX){settings_main.bt_drafts[draft].used=true;lv_textarea_set_text(entry,settings_main.bt_drafts[draft].text);}
@@ -2121,7 +2176,6 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	settings_main.choose=NULL;
 	settings_pages[settings_main.page](screen);
 	settings_main.shown=settings_main.page;
-	settings_bt_restore();
 	settings_sync_ime();
 	/* LVGL's keypad handler only moves focus once a control has it. */
 	if(!group){
@@ -2129,11 +2183,21 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		return;
 	}
 	if(settings_main.restore_focus){
-		restore=settings_focus_find(group,settings_main.focus_name);
-		if(!restore&&settings_main.focus_index>=0)
-			restore=lv_group_get_obj_by_index(group,(uint32_t)settings_main.focus_index);
+		/* Bluetooth rows have a stable model key; text and list indexes do not. */
+		if(settings_main.page==SETTINGS_VIEW_BLUETOOTH)
+			restore=settings_bt_find_focus();
+		else{
+			restore=settings_focus_find(group,settings_main.focus_name);
+			if(!restore&&settings_main.focus_index>=0)
+				restore=lv_group_get_obj_by_index(group,(uint32_t)settings_main.focus_index);
+		}
 		settings_main.restore_focus=false;
 	}
+	if(!restore&&settings_main.page==SETTINGS_VIEW_BLUETOOTH)
+		restore=settings_bt_find_focus();
+	/* A removed Bluetooth action must not leave the keypad on a stale row. */
+	if(!restore&&settings_main.page==SETTINGS_VIEW_BLUETOOTH)
+		restore=settings_main.bt_back?:settings_main.bt_refresh;
 	if(restore){
 		settings_focus_without_scroll(restore);
 		if(lv_obj_check_type(restore,&lv_textarea_class))
@@ -2200,6 +2264,8 @@ void settings_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
 	if(!settings_main.window)settings_main.window=
 		aux_lv_window_for_display(lv_obj_get_display(screen));
+	if(settings_main.window&&settings_main.focused)
+		aux_lv_window_become_default(settings_main.window);
 	settings_main.screen=screen;
 	if(settings_main.window)(void)aux_lv_window_set_secure_input(
 		settings_main.window,settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD||
@@ -2274,6 +2340,12 @@ int settings_event(const struct window_event*event,void*opaque){
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		settings_main.focused=true;
+		if(settings_main.window)
+			aux_lv_window_become_default(settings_main.window);
+		if(settings_main.screen&&!settings_main.render_pending){
+			settings_main.render_pending=true;
+			lv_async_call(settings_render_async,NULL);
+		}
 		settings_sync_ime();
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
