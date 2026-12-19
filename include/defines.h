@@ -11,10 +11,18 @@
 #ifndef _DEFINES_H
 #define _DEFINES_H
 #ifndef MIN
-#define MIN(a,b)((b)>(a)?(a):(b))
+#define MIN(a, b) ({ \
+	__typeof__(a) _min_a = (a); \
+	__typeof__(b) _min_b = (b); \
+	_min_b > _min_a ? _min_a : _min_b; \
+})
 #endif
 #ifndef MAX
-#define MAX(a,b)((b)<(a)?(a):(b))
+#define MAX(a, b) ({ \
+	__typeof__(a) _max_a = (a); \
+	__typeof__(b) _max_b = (b); \
+	_max_b < _max_a ? _max_a : _max_b; \
+})
 #endif
 #define EGO(expr,tag)do{expr;goto tag;}while(0)
 #define EDONE(expr) EGO(expr,done)

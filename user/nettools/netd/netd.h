@@ -71,8 +71,8 @@ typedef struct netd_validator{
 	uint16_t dns_id;
 	unsigned char tx[NETD_VALIDATE_PACKET_MAX];
 	size_t tx_len,tx_done;
-	unsigned char rx[MAX(NETD_VALIDATE_HEADER_MAX,
-		NETD_VALIDATE_PACKET_MAX)+1];
+	unsigned char rx[(NETD_VALIDATE_HEADER_MAX>NETD_VALIDATE_PACKET_MAX?
+		NETD_VALIDATE_HEADER_MAX:NETD_VALIDATE_PACKET_MAX)+1];
 	size_t rx_len;
 }netd_validator;
 
