@@ -23,6 +23,21 @@
 extern spinlock dma_devices_lock;
 extern dma_device*dma_devices;
 
+typedef struct dma_iommu_batch dma_iommu_batch;
+extern int dma_iommu_reserve(device*dev,uint64_t limit,size_t size,
+	uint64_t alignment,uint64_t offset,uint64_t required,
+	dma_iommu_batch**out,uint64_t*address);
+extern void dma_iommu_unreserve(dma_iommu_batch*batch);
+extern dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,
+	size_t size,dma_direction direction);
+extern bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction direction);
+extern bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,
+	dma_direction direction,bool for_cpu);
+extern bool dma_stream_has_mappings(device*dev);
+extern int dma_stream_shutdown(device*dev);
+extern int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context);
+extern void dma_for_device(device*dev,void*cpu,size_t size,dma_direction dir);
+extern void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir);
 typedef enum dma_iommu_test_event{
 	DMA_IOMMU_TEST_DOMAIN_PINNED,
 }dma_iommu_test_event;

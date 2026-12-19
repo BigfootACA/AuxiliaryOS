@@ -118,10 +118,14 @@ int dma_heap_alloc_accounted(size_t size,bool contiguous,cgroup*owner,
 			cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE);
 		if(r){free_storage(b);file_unref(fo);return r;}
 		memset(page_to_virt(p),0,PAGE_SIZE);
-		if(!contiguous)b->sg[i]=(dma_sg){page_to_phys(p),PAGE_SIZE};
+		if(!contiguous)b->sg[i]=(dma_sg){
+			.addr=page_to_phys(p),.len=PAGE_SIZE,
+		};
 	}
 	b->nsg=contiguous?1:count;
-	if(contiguous)b->sg[0]=(dma_sg){page_to_phys(b->pages[0]),size};
+	if(contiguous)b->sg[0]=(dma_sg){
+		.addr=page_to_phys(b->pages[0]),.len=size,
+	};
 	mutex_init(&b->lock,"dma-buf");
 	b->fo=fo;
 	fo->ops=&buffer_ops;

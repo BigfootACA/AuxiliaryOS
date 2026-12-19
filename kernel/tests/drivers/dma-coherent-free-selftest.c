@@ -13,6 +13,7 @@
 #include <kernel/core/log.h>
 #include <kernel/mm/memory.h>
 #include <kernel/mm/cache.h>
+#include <kernel/mm/page.h>
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-buffer.h>
 #include <kernel/soc/iommu.h>
@@ -20,6 +21,7 @@
 #include <kernel/tests/selftest.h>
 #include <kernel/task/task-api.h>
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
+#include <kernel/task/sync.h>
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
@@ -35,6 +37,7 @@ struct coherent_domain {
 	struct coherent_test *test;
 	device *consumer;
 	struct coherent_page pages[COHERENT_TEST_PAGES];
+	spinlock lock;
 	bool attached;
 };
 
@@ -53,6 +56,12 @@ struct coherent_test {
 	uint64_t unmap_trace[64];
 	unsigned int checks, failed, unmaps, maps, fail_unmap_at, fail_map_at;
 	unsigned int allocs, frees, attaches, detaches;
+	unsigned int streaming, flushes;
+	bool flush_probe;
+	void *stream;
+	dma_addr_t probe_dma;
+	bool hold_map;
+	completion map_entered, map_release;
 	int provider_node, consumer_node;
 	bool reenter, reentered, alias_live, duplicate_live, nested_live, deny_unmap, uncached;
 	bool partial_unmap, retained_failure, batch_unmap;
@@ -60,7 +69,7 @@ struct coherent_test {
 	bool scattered;
 	bool race;
 	bool windowed, mixed, truncated, payload_ownership;
-	bool pause_map, map_entered, release_map;
+	bool pause_map, pending_map_entered, release_pending_map;
 	bool pause_translate, translate_entered, release_translate;
 	uint64_t pending_iova;
 };
@@ -109,8 +118,13 @@ static iommu_domain *coherent_domain_alloc(iommu_provider *provider, device *con
 		return NULL;
 	domain->core.private = domain;
 	domain->core.aperture_end = UINT64_MAX;
+	if (test->streaming == 2) {
+		domain->core.aperture_start = 0x40000000;
+		domain->core.aperture_end = 0x4fffffff;
+	}
 	domain->consumer = consumer;
 	domain->test = test;
+	spinlock_init(&domain->lock);
 	test->domain = domain;
 	test->allocs++;
 	return &domain->core;
@@ -156,7 +170,7 @@ static int coherent_detach(iommu_domain *core, device *consumer)
 	return 0;
 }
 
-static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
+static int coherent_map_locked(iommu_domain *core, uint64_t iova, uint64_t physical,
 			size_t size, unsigned int prot)
 {
 	struct coherent_domain *domain = core->private;
@@ -166,14 +180,8 @@ static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
 	test->maps++;
 	if (test->maps == test->fail_map_at)
 		return EIO;
-	if (!size || size % PAGE_SIZE || !(prot & IOMMU_READ))
+	if (!size || size % PAGE_SIZE || !(prot & (IOMMU_READ | IOMMU_WRITE)))
 		return EINVAL;
-	if (test->pause_map) {
-		test->pending_iova = iova;
-		__atomic_store_n(&test->map_entered, true, __ATOMIC_RELEASE);
-		while (!__atomic_load_n(&test->release_map, __ATOMIC_ACQUIRE))
-			task_msleep(1);
-	}
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++) {
 		if (!domain->pages[i].mapped)
 			free_slots++;
@@ -194,7 +202,32 @@ static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
 	return 0;
 }
 
-static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
+static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
+			size_t size, unsigned int prot)
+{
+	struct coherent_domain *domain = core->private;
+	struct coherent_test *test = domain->test;
+	int r;
+
+	if (test->pause_map) {
+		test->pending_iova = iova;
+		__atomic_store_n(&test->pending_map_entered, true, __ATOMIC_RELEASE);
+		while (!__atomic_load_n(&test->release_pending_map, __ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
+	if (__atomic_exchange_n(&test->hold_map, false, __ATOMIC_ACQ_REL)) {
+		complete(&test->map_entered);
+		r = wait_for_completion_timeout(&test->map_release, 2000);
+		if (r)
+			return r;
+	}
+	uintn_t flags = spinlock_lock_irqsave(&domain->lock);
+	r = coherent_map_locked(core, iova, physical, size, prot);
+	spinlock_unlock_irqrestore(&domain->lock, flags);
+	return r;
+}
+
+static size_t coherent_unmap_locked(iommu_domain *core, uint64_t iova, size_t size)
 {
 	struct coherent_domain *domain = core->private;
 	struct coherent_test *test = domain->test;
@@ -217,7 +250,7 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	if (test->failed_cleanup_reentry)
 		coherent_check(test, dma_cleanup_failed_coherent(test->consumer_dev) == EBUSY,
 			       "failed-allocation provider reentry keeps the reserved record");
-	if (test->scattered) {
+	if (test->scattered || test->streaming) {
 		size_t limit = test->deny_unmap || test->unmaps == test->fail_unmap_at ?
 			       test->short_result : size;
 		if(test->partial_unmap&&test->unmaps!=test->fail_unmap_at&&
@@ -277,28 +310,55 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	return 0;
 }
 
+static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
+{
+	struct coherent_domain *domain = core->private;
+	uintn_t flags = spinlock_lock_irqsave(&domain->lock);
+	size_t done = coherent_unmap_locked(core, iova, size);
+
+	spinlock_unlock_irqrestore(&domain->lock, flags);
+	return done;
+}
+
 static uint64_t coherent_translate(iommu_domain *core, uint64_t iova)
 {
 	struct coherent_domain *domain = core->private;
 	struct coherent_test *test = domain->test;
+	uint64_t physical = UINT64_MAX;
+	uintn_t flags;
 
 	if (test->pause_translate && iova == 0x65000) {
 		__atomic_store_n(&test->translate_entered, true, __ATOMIC_RELEASE);
 		while (!__atomic_load_n(&test->release_translate, __ATOMIC_ACQUIRE))
 			task_msleep(1);
 	}
+	flags = spinlock_lock_irqsave(&domain->lock);
 
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
 		if (domain->pages[i].mapped && iova >= domain->pages[i].iova &&
-		    iova - domain->pages[i].iova < PAGE_SIZE)
-			return domain->pages[i].physical + iova - domain->pages[i].iova;
-	return UINT64_MAX;
+		    iova - domain->pages[i].iova < PAGE_SIZE) {
+			physical = domain->pages[i].physical + iova - domain->pages[i].iova;
+			break;
+		}
+	spinlock_unlock_irqrestore(&domain->lock, flags);
+	return physical;
+}
+
+static void coherent_flush(iommu_domain *core)
+{
+	struct coherent_test *test = ((struct coherent_domain *)core->private)->test;
+
+	__atomic_add_fetch(&test->flushes, 1, __ATOMIC_RELAXED);
+	if (__atomic_exchange_n(&test->flush_probe, false, __ATOMIC_ACQ_REL))
+		test->probe_dma = dma_map_single(test->consumer_dev, test->stream,
+					       PAGE_SIZE, DMA_TO_DEVICE);
 }
 
 static const iommu_ops coherent_ops = {
 	.domain_alloc = coherent_domain_alloc, .domain_free = coherent_domain_free,
 	.attach_dev = coherent_attach, .detach_dev = coherent_detach,
 	.map = coherent_map, .unmap = coherent_unmap, .iova_to_phys = coherent_translate,
+	.flush_all = coherent_flush,
 };
 
 static int coherent_provider_probe(device *dev)
@@ -398,7 +458,34 @@ static int coherent_fixture(struct coherent_test *test)
 			test->peer ? sizeof(spec) : 2 * sizeof(*spec)) ||
 	    (!test->uncached && fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
 		return EINVAL;
-	if (test->scattered || test->windowed) {
+	if (test->streaming) {
+		uint64_t base = test->streaming == 1 ? 0x100000 :
+			test->streaming == 2 ? 0x40000000 : 0x90000000;
+		uint64_t end = test->streaming == 1 ? 0x200000 :
+			test->streaming == 2 ? 0x50000000 : 0xf0000000;
+		uint64_t limit = test->streaming == 3 ? UINT64_MAX : UINT64_C(0xffffffff);
+		uint64_t upper = limit - end + 1;
+		fdt32_t reserved[] = {
+			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(base),
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(end),
+			cpu_to_fdt32(upper >> 32), cpu_to_fdt32(upper),
+			cpu_to_fdt32(2), 0, cpu_to_fdt32(base + 4 * PAGE_SIZE),
+			0, cpu_to_fdt32(2 * PAGE_SIZE),
+		};
+		int parent, region;
+
+		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
+		    fdt_setprop_u32(test->tree, node, "memory-region", 3))
+			return EINVAL;
+		parent = fdt_add_subnode(test->tree, 0, "reserved-memory");
+		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 2) ||
+		    fdt_setprop_u32(test->tree, parent, "#size-cells", 2))
+			return EINVAL;
+		region = fdt_add_subnode(test->tree, parent, "dma-window");
+		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
+		    fdt_setprop(test->tree, region, "iommu-addresses", reserved, sizeof(reserved)))
+			return EINVAL;
+	} else if (test->scattered || test->windowed) {
 		fdt32_t reserved[] = { cpu_to_fdt32(2), 0, cpu_to_fdt32(0x60000) };
 		fdt32_t wide[] = {
 			cpu_to_fdt32(2), 0, 0, 0, cpu_to_fdt32(0x10000),
@@ -836,7 +923,7 @@ static int pending_reservation_race(struct coherent_test *test)
 		return r;
 	}
 	for (unsigned int i = 0; i < 2000; i++) {
-		if (__atomic_load_n(&test->map_entered, __ATOMIC_ACQUIRE)) {
+			if (__atomic_load_n(&test->pending_map_entered, __ATOMIC_ACQUIRE)) {
 			entered = true;
 			break;
 		}
@@ -860,7 +947,7 @@ static int pending_reservation_race(struct coherent_test *test)
 		if (detach_started && task_join(detacher, &detach_status))
 			detach_status = EIO;
 	}
-	__atomic_store_n(&test->release_map, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->release_pending_map, true, __ATOMIC_RELEASE);
 	joined = task_join(worker, &status);
 	test->pause_map = false;
 	if (joined)
@@ -890,8 +977,8 @@ static int direct_reservation_race(struct coherent_test *test)
 	bool entered = false, rejected = false;
 
 	test->pause_map = true;
-	__atomic_store_n(&test->map_entered, false, __ATOMIC_RELEASE);
-	__atomic_store_n(&test->release_map, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->pending_map_entered, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->release_pending_map, false, __ATOMIC_RELEASE);
 	worker = task_create_kernel_ex("iommu-pending-map", pending_direct_mapper, test,
 				       TASK_PRIORITY_DEFAULT, false);
 	if (!worker)
@@ -902,7 +989,7 @@ static int direct_reservation_race(struct coherent_test *test)
 		return r;
 	}
 	for (unsigned int i = 0; i < 2000; i++) {
-		if (__atomic_load_n(&test->map_entered, __ATOMIC_ACQUIRE)) {
+		if (__atomic_load_n(&test->pending_map_entered, __ATOMIC_ACQUIRE)) {
 			entered = true;
 			break;
 		}
@@ -912,7 +999,7 @@ static int direct_reservation_race(struct coherent_test *test)
 		rejected = iommu_iova_to_phys_device(test->consumer_dev, 0x64000) ==
 			   UINT64_MAX && iommu_reserve_iova_device(test->consumer_dev,
 							     0x64000, PAGE_SIZE) == EBUSY;
-	__atomic_store_n(&test->release_map, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->release_pending_map, true, __ATOMIC_RELEASE);
 	joined = task_join(worker, &status);
 	test->pause_map = false;
 	if (joined)
@@ -1137,6 +1224,195 @@ static int reserved_iova_case(struct coherent_test *test)
 out:
 	if (fixed_mapped)
 		(void)iommu_unmap_device(dev, 0x1000000, PAGE_SIZE);
+	return r;
+}
+
+struct streaming_race {
+	device *dev;
+	void *cpu;
+	dma_addr_t address;
+	completion done, release;
+};
+
+static int streaming_mapper(void *argument)
+{
+	struct streaming_race *race = argument;
+
+	race->address = dma_map_single(race->dev, race->cpu, PAGE_SIZE, DMA_TO_DEVICE);
+	complete(&race->done);
+	(void)wait_for_completion_uninterruptible(&race->release);
+	if (race->address != UINT64_MAX)
+		dma_unmap_single(race->dev, race->address, PAGE_SIZE, DMA_TO_DEVICE);
+	return 0;
+}
+
+static int streaming_concurrent(struct coherent_test *test, bool stop)
+{
+	struct streaming_race race = {.dev = test->consumer_dev, .cpu = test->stream,
+		.address = UINT64_MAX};
+	dma_addr_t address = UINT64_MAX;
+	task *worker;
+	bool entered;
+	int joined, r;
+
+	completion_init(&race.done, "streaming-map-done");
+	completion_init(&race.release, "streaming-map-release");
+	completion_init(&test->map_entered, "streaming-provider-entered");
+	completion_init(&test->map_release, "streaming-provider-release");
+	test->hold_map = true;
+	worker = task_create_kernel_ex("streaming-mapper", streaming_mapper, &race,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker)
+		return ENOMEM;
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		return r;
+	}
+	entered = !wait_for_completion_timeout(&test->map_entered, 1000);
+	if (entered && stop) {
+		__atomic_store_n(&test->consumer_dev->dma_stopped, true, __ATOMIC_RELEASE);
+		coherent_check(test, dma_shutdown_unmap(test->consumer_dev) == EBUSY &&
+			iommu_detach_device(test->consumer_dev) == EBUSY,
+			"an in-flight provider map blocks shutdown and domain retirement");
+	} else if (entered)
+		address = dma_map_single(test->consumer_dev, (uint8_t *)test->stream + PAGE_SIZE,
+					 PAGE_SIZE, DMA_TO_DEVICE);
+	complete_all(&test->map_release);
+	r = wait_for_completion_timeout(&race.done, 2000);
+	if (stop)
+		coherent_check(test, entered && !r && race.address == UINT64_MAX &&
+			!dma_device_has_mappings(test->consumer_dev),
+			"a concurrent stop rolls back the map before returning a DMA address");
+	else
+		coherent_check(test, entered && !r && address != UINT64_MAX &&
+			race.address != UINT64_MAX && address != race.address,
+			"a second mapper skips the reservation before the first provider map completes");
+	if (address != UINT64_MAX)
+		dma_unmap_single(test->consumer_dev, address, PAGE_SIZE, DMA_TO_DEVICE);
+	complete_all(&race.release);
+	joined = task_join(worker, NULL);
+	if (stop)
+		__atomic_store_n(&test->consumer_dev->dma_stopped, false, __ATOMIC_RELEASE);
+	return r ? r : joined;
+}
+
+static int streaming_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	uint64_t base = test->streaming == 1 ? 0x100000 :
+		test->streaming == 2 ? 0x40000000 : 0x90000000;
+	uint64_t end = test->streaming == 1 ? 0x200000 :
+		test->streaming == 2 ? 0x50000000 : 0xf0000000;
+	dma_addr_t first = UINT64_MAX, second = UINT64_MAX;
+	dma_sg sg[3] = {0};
+	unsigned int mapped = 0, before;
+	uint64_t physical;
+	int r = EIO;
+
+	test->stream = mm_mem_alloc_align(PAGE_SIZE, 4 * PAGE_SIZE);
+	require(test, test->stream, "allocate contiguous streaming backing");
+	physical = mm_virt_to_phys((uintn_t)test->stream);
+	require(test, !dma_set_mask(dev, end - 1), "use the finite streaming DMA mask");
+	first = dma_map_single(dev, (uint8_t *)test->stream + 31,
+			       2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	require(test, first == base + 31 && first != physical + 31 &&
+		iommu_iova_to_phys_device(dev, first) == physical + 31 &&
+		iommu_iova_to_phys_device(dev, first + PAGE_SIZE) == physical + 31 + PAGE_SIZE,
+		"backing outside the IOVA window maps inside it with the original byte offset");
+	if (test->streaming == 1)
+		require(test, physical > dev->dma_mask,
+			"a physical address above the DMA mask succeeds through a low IOVA");
+	second = dma_map_single(dev, test->stream, 3 * PAGE_SIZE, DMA_TO_DEVICE);
+	require(test, second == base + 6 * PAGE_SIZE,
+		"overlapping buffers get independent IOVAs beyond the reserved middle hole");
+	before = test->unmaps;
+	dma_unmap_single(dev, first, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_TO_DEVICE);
+	require(test, test->unmaps == before && iommu_detach_device(dev) == EBUSY,
+		"wrong size or direction cannot release a streaming reservation or its domain");
+	dma_sync_single_for_cpu(dev, first + 1, 16, DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(dev, first + 1, 16, DMA_BIDIRECTIONAL);
+	test->fail_unmap_at = test->unmaps + 1;
+	test->short_result = PAGE_SIZE;
+	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	require(test, dma_device_has_mappings(dev) &&
+		iommu_iova_to_phys_device(dev, first) == UINT64_MAX &&
+		iommu_iova_to_phys_device(dev, first + PAGE_SIZE) == physical + 31 + PAGE_SIZE,
+		"short unmap preserves the remaining translation and full IOVA reservation");
+	test->fail_unmap_at = 0;
+	before = test->unmaps;
+	test->flush_probe = true;
+	dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	require(test, test->unmap_trace[before] == base + PAGE_SIZE &&
+		test->probe_dma != UINT64_MAX && test->probe_dma != base,
+		"retry starts at the remaining prefix and nested flush cannot reuse retiring IOVA");
+	first = UINT64_MAX;
+	dma_unmap_single(dev, test->probe_dma, PAGE_SIZE, DMA_TO_DEVICE);
+	test->probe_dma = UINT64_MAX;
+	dma_unmap_single(dev, second, 3 * PAGE_SIZE, DMA_TO_DEVICE);
+	second = UINT64_MAX;
+	require(test, !dma_device_has_mappings(dev), "successful unmaps balance all streaming ownership");
+	first = dma_map_page(dev, virt_to_page(test->stream), 7, PAGE_SIZE, DMA_FROM_DEVICE);
+	require(test, first == base + 7 && iommu_iova_to_phys_device(dev, first) == physical + 7,
+		"page mapping reuses retired IOVA and preserves the page offset");
+	dma_unmap_page(dev, first, PAGE_SIZE, DMA_FROM_DEVICE);
+	first = UINT64_MAX;
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		sg[i] = (dma_sg) {.cpu = (uint8_t *)test->stream + i * PAGE_SIZE + i,
+			.len = 32, .addr = UINT64_MAX};
+	mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+	require(test, mapped == ARRAY_SIZE(sg), "map a scatterlist of CPU ranges");
+	for (unsigned int i = 0; i < mapped; i++)
+		require(test, iommu_iova_to_phys_device(dev, sg[i].addr) == physical + i * PAGE_SIZE + i,
+			"each scatterlist entry translates to its original CPU range");
+	dma_sync_sg_for_cpu(dev, sg, mapped, DMA_FROM_DEVICE);
+	dma_sync_sg_for_device(dev, sg, mapped, DMA_FROM_DEVICE);
+	dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	mapped = 0;
+	test->fail_map_at = test->maps + 2;
+	require(test, !dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_TO_DEVICE) &&
+		!dma_device_has_mappings(dev), "scatterlist failure rolls back all earlier entries");
+	test->fail_map_at = 0;
+	test->fail_map_at = test->maps + 2;
+	test->deny_unmap = true;
+	test->short_result = 0;
+	require(test, dma_map_single(dev, test->stream, 3 * PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX &&
+		dma_device_has_mappings(dev) && iommu_detach_device(dev) == EBUSY,
+		"failed-map rollback with live translations remains quarantined");
+	test->deny_unmap = false;
+	test->fail_map_at = 0;
+	__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+	require(test, !dma_shutdown_unmap(dev) && !dma_device_has_mappings(dev),
+		"quiesced shutdown retires failed streaming allocations");
+	__atomic_store_n(&dev->dma_stopped, false, __ATOMIC_RELEASE);
+	require(test, !dma_set_mask(dev, base + 2 * PAGE_SIZE - 1), "constrain allocation to two pages");
+	before = test->maps;
+	require(test, dma_map_single(dev, test->stream, 3 * PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX &&
+		test->maps == before && !dma_device_has_mappings(dev),
+		"aperture exhaustion leaves no reservation or provider mapping");
+	(void)dma_set_mask(dev, end - 1);
+	r = streaming_concurrent(test, false);
+	require(test, !r && !dma_device_has_mappings(dev), "concurrent streaming map lifetimes balance");
+	r = streaming_concurrent(test, true);
+	require(test, !r && !dma_device_has_mappings(dev), "map versus shutdown lifetimes balance");
+	r = 0;
+out:
+	test->fail_map_at = test->fail_unmap_at = 0;
+	test->deny_unmap = test->flush_probe = false;
+	if (first != UINT64_MAX)
+		dma_unmap_single(dev, first, 2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	if (second != UINT64_MAX)
+		dma_unmap_single(dev, second, 3 * PAGE_SIZE, DMA_TO_DEVICE);
+	if (mapped)
+		dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	if (dma_device_has_mappings(dev)) {
+		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
+		if (dma_shutdown_unmap(dev))
+			return EIO;
+	}
+	mm_mem_free(test->stream);
+	test->stream = NULL;
 	return r;
 }
 
@@ -1720,13 +1996,15 @@ static int coherent_run(unsigned int mode)
 		return ENOMEM;
 	test->next = coherent_tests;
 	coherent_tests = test;
-	test->uncached = mode == 6 || mode == 8 || mode == 14;
+	test->uncached = mode == 6 || mode == 8 || mode == 14 || mode == 25;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
 	test->windowed = (mode >= 11 && mode <= 13) || mode == 17 || mode == 20;
 	test->mixed = mode == 12 || mode == 17;
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
+	test->streaming = mode >= 23 && mode <= 25 ? mode - 22 : 0;
+	test->probe_dma = UINT64_MAX;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
 		if (!test->peer)
@@ -1830,6 +2108,10 @@ static int coherent_run(unsigned int mode)
 		r = streaming_batch_case(test, false);
 		if (!r)
 			r = streaming_batch_case(test, true);
+		goto out;
+	}
+	if (test->streaming) {
+		r = streaming_case(test);
 		goto out;
 	}
 	if (mode == 6) {
@@ -2014,6 +2296,29 @@ retained:
 	return r ? r : test->failed ? EIO : 0;
 }
 
+static int streaming_direct(void)
+{
+	device dev = {.dma_mask = UINT64_MAX};
+	void *cpu = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
+	dma_addr_t address;
+	uint64_t physical;
+	bool good;
+
+	if (!cpu)
+		return ENOMEM;
+	physical = mm_virt_to_phys((uintn_t)cpu);
+	address = dma_map_single(&dev, (uint8_t *)cpu + 31, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	good = address == physical + 31 && !dma_device_has_mappings(&dev);
+	dma_unmap_single(&dev, address, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	dev.dma_mask = physical - 1;
+	good = good && dma_map_single(&dev, cpu, PAGE_SIZE, DMA_TO_DEVICE) == UINT64_MAX &&
+		errno == EOVERFLOW;
+	mm_mem_free(cpu);
+	if (!good)
+		log_error("FAIL: direct streaming DMA must retain physical addresses and mask checks");
+	return good ? 0 : EIO;
+}
+
 static int dma_coherent_free_selftest(void)
 {
 	bool expected = false;
@@ -2022,11 +2327,13 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 22; mode++) {
+	for (unsigned int mode = 0; mode <= 25; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
 	}
+	if (!r)
+		r = streaming_direct();
 	__atomic_store_n(&coherent_running, false, __ATOMIC_RELEASE);
 	return r;
 }

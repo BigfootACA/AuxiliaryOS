@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
  * SPDX-License-Identifier: LGPL-3.0-or-later
- * Direct-mapped DMA support
+ * Direct and translated DMA support
  */
 
 #ifndef _KERNEL_DMA_H
@@ -32,6 +32,7 @@ typedef int(*dma_iova_visitor)(void*context,uint64_t start,uint64_t end);
 
 extern int dma_iommu_visit_iova(const iommu_domain*domain,device*consumer,
 	dma_iova_visitor visit,void*context,uint64_t*pages);
+struct page;
 typedef dma_chan*(*dma_of_xlate_fn)(
 	dma_device*engine,const uint32_t*args,unsigned count
 );
@@ -109,6 +110,13 @@ extern int dma_cleanup_failed_coherent(device *dev);
 extern void dma_free_coherent(device*dev,size_t size,void*cpu,dma_addr_t dma);
 extern dma_addr_t dma_map_single(device*dev,void*cpu,size_t size,dma_direction dir);
 extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
+extern dma_addr_t dma_map_page(device*dev,struct page*page,size_t offset,size_t size,dma_direction dir);
+extern void dma_unmap_page(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
+/* Map every cpu/len pair to addr; return count or zero, without merging. */
+extern unsigned dma_map_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
+extern void dma_unmap_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
+extern void dma_sync_sg_for_cpu(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
+extern void dma_sync_sg_for_device(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
 extern void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern void dma_sync_single_for_device(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern bool dma_device_has_mappings(device*dev);
@@ -134,6 +142,8 @@ struct dma_async_tx_descriptor{
 struct dma_sg{
 	dma_addr_t addr;
 	size_t len;
+	/* Streaming map input; DMAengine consumers use addr after mapping. */
+	void*cpu;
 };
 struct dma_slave_config{
 	dma_transfer_direction direction;
