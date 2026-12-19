@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"network-private.h"
+#include <kernel/time/timer.h>
 
 typedef struct child_handle_output{
 	efi_domain*domain;
@@ -22,7 +23,13 @@ static const efi_guid*child_guid(efi_net_child_kind kind){
 		case EFI_NET_CHILD_UDP4:return &gEfiUdp4ProtocolGuid;
 		case EFI_NET_CHILD_TCP4:return &gEfiTcp4ProtocolGuid;
 		case EFI_NET_CHILD_ARP:return &gEfiArpProtocolGuid;
-	}
+		case EFI_NET_CHILD_DNS4:
+			return &gEfiDns4ProtocolGuid;
+		case EFI_NET_CHILD_MNP:
+			return &gEfiManagedNetworkProtocolGuid;
+		case EFI_NET_CHILD_DHCP4:
+			return &gEfiDhcp4ProtocolGuid;
+		}
 	return NULL;
 }
 
@@ -32,54 +39,154 @@ static const efi_guid*child_binding_guid(efi_net_child_kind kind){
 		case EFI_NET_CHILD_UDP4:return &gEfiUdp4ServiceBindingProtocolGuid;
 		case EFI_NET_CHILD_TCP4:return &gEfiTcp4ServiceBindingProtocolGuid;
 		case EFI_NET_CHILD_ARP:return &gEfiArpServiceBindingProtocolGuid;
-	}
+		case EFI_NET_CHILD_DNS4:
+			return &gEfiDns4ServiceBindingProtocolGuid;
+		case EFI_NET_CHILD_MNP:
+			return &gEfiManagedNetworkServiceBindingProtocolGuid;
+		case EFI_NET_CHILD_DHCP4:
+			return &gEfiDhcp4ServiceBindingProtocolGuid;
+		}
 	return NULL;
 }
 
 
 static void fill_child_protocol(efi_net_state*state,efi_net_child_kind kind,efi_net_child_pool*pool){
 	switch(kind){
-		case EFI_NET_CHILD_IP4:pool->ip4=(efi_ip4_protocol){
-			.get_mode_data=(void*)efi_net_stub(state,EFI_NET_IP4_GET_MODE_DATA),
-			.configure=(void*)efi_net_stub(state,EFI_NET_IP4_CONFIGURE),
-			.groups=(void*)efi_net_stub(state,EFI_NET_IP4_GROUPS),
-			.routes=(void*)efi_net_stub(state,EFI_NET_IP4_ROUTES),
-			.transmit=(void*)efi_net_stub(state,EFI_NET_IP4_TRANSMIT),
-			.receive=(void*)efi_net_stub(state,EFI_NET_IP4_RECEIVE),
-			.cancel=(void*)efi_net_stub(state,EFI_NET_IP4_CANCEL),
-			.poll=(void*)efi_net_stub(state,EFI_NET_IP4_POLL),
-		};break;
-		case EFI_NET_CHILD_UDP4:pool->udp4=(efi_udp4_protocol){
-			.get_mode_data=(void*)efi_net_stub(state,EFI_NET_UDP4_GET_MODE_DATA),
-			.configure=(void*)efi_net_stub(state,EFI_NET_UDP4_CONFIGURE),
-			.groups=(void*)efi_net_stub(state,EFI_NET_UDP4_GROUPS),
-			.routes=(void*)efi_net_stub(state,EFI_NET_UDP4_ROUTES),
-			.transmit=(void*)efi_net_stub(state,EFI_NET_UDP4_TRANSMIT),
-			.receive=(void*)efi_net_stub(state,EFI_NET_UDP4_RECEIVE),
-			.cancel=(void*)efi_net_stub(state,EFI_NET_UDP4_CANCEL),
-			.poll=(void*)efi_net_stub(state,EFI_NET_UDP4_POLL),
-		};break;
-		case EFI_NET_CHILD_TCP4:pool->tcp4=(efi_tcp4_protocol){
-			.get_mode_data=(void*)efi_net_stub(state,EFI_NET_TCP4_GET_MODE_DATA),
-			.configure=(void*)efi_net_stub(state,EFI_NET_TCP4_CONFIGURE),
-			.routes=(void*)efi_net_stub(state,EFI_NET_TCP4_ROUTES),
-			.connect=(void*)efi_net_stub(state,EFI_NET_TCP4_CONNECT),
-			.accept=(void*)efi_net_stub(state,EFI_NET_TCP4_ACCEPT),
-			.transmit=(void*)efi_net_stub(state,EFI_NET_TCP4_TRANSMIT),
-			.receive=(void*)efi_net_stub(state,EFI_NET_TCP4_RECEIVE),
-			.close=(void*)efi_net_stub(state,EFI_NET_TCP4_CLOSE),
-			.cancel=(void*)efi_net_stub(state,EFI_NET_TCP4_CANCEL),
-			.poll=(void*)efi_net_stub(state,EFI_NET_TCP4_POLL),
-		};break;
-		case EFI_NET_CHILD_ARP:pool->arp=(efi_arp_protocol){
-			.configure=(void*)efi_net_stub(state,EFI_NET_ARP_CONFIGURE),
-			.add=(void*)efi_net_stub(state,EFI_NET_ARP_ADD),
-			.find=(void*)efi_net_stub(state,EFI_NET_ARP_FIND),
-			.delete=(void*)efi_net_stub(state,EFI_NET_ARP_DELETE),
-			.flush=(void*)efi_net_stub(state,EFI_NET_ARP_FLUSH),
-			.request=(void*)efi_net_stub(state,EFI_NET_ARP_REQUEST),
-			.cancel=(void*)efi_net_stub(state,EFI_NET_ARP_CANCEL),
-		};break;
+	case EFI_NET_CHILD_DHCP4:
+		pool->dhcp4 = (efi_dhcp4_protocol){
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_DHCP4_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_DHCP4_CONFIGURE),
+			.start = (void *)efi_net_stub(state,
+						      EFI_NET_DHCP4_START),
+			.renew_rebind = (void *)efi_net_stub(
+				state, EFI_NET_DHCP4_RENEW_REBIND),
+			.release = (void *)efi_net_stub(state,
+							EFI_NET_DHCP4_RELEASE),
+			.stop = (void *)efi_net_stub(state, EFI_NET_DHCP4_STOP),
+			.build = (void *)efi_net_stub(state,
+						      EFI_NET_DHCP4_BUILD),
+			.transmit_receive = (void *)efi_net_stub(
+				state, EFI_NET_DHCP4_TRANSMIT_RECEIVE),
+			.parse = (void *)efi_net_stub(state,
+						      EFI_NET_DHCP4_PARSE),
+		};
+		break;
+	case EFI_NET_CHILD_MNP:
+		pool->mnp = (efi_managed_network_protocol){
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_MNP_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_MNP_CONFIGURE),
+			.mcast_ip_to_mac = (void *)efi_net_stub(
+				state, EFI_NET_MNP_MCAST_IP_TO_MAC),
+			.groups =
+				(void *)efi_net_stub(state, EFI_NET_MNP_GROUPS),
+			.transmit = (void *)efi_net_stub(state,
+							 EFI_NET_MNP_TRANSMIT),
+			.receive = (void *)efi_net_stub(state,
+							EFI_NET_MNP_RECEIVE),
+			.cancel =
+				(void *)efi_net_stub(state, EFI_NET_MNP_CANCEL),
+			.poll = (void *)efi_net_stub(state, EFI_NET_MNP_POLL),
+		};
+		break;
+	case EFI_NET_CHILD_DNS4:
+		pool->dns4 = (efi_dns4_protocol){
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_CONFIGURE),
+			.host_name_to_ip = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_HOST_NAME_TO_IP),
+			.ip_to_host_name = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_IP_TO_HOST_NAME),
+			.general_lookup = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_GENERAL_LOOKUP),
+			.update_dns_cache = (void *)efi_net_stub(
+				state, EFI_NET_DNS4_UPDATE_CACHE),
+			.poll = (void *)efi_net_stub(state, EFI_NET_DNS4_POLL),
+			.cancel = (void *)efi_net_stub(state,
+						       EFI_NET_DNS4_CANCEL),
+		};
+		break;
+	case EFI_NET_CHILD_IP4:
+		pool->ip4 = (efi_ip4_protocol) {
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_IP4_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_IP4_CONFIGURE),
+			.groups =
+				(void *)efi_net_stub(state, EFI_NET_IP4_GROUPS),
+			.routes =
+				(void *)efi_net_stub(state, EFI_NET_IP4_ROUTES),
+			.transmit = (void *)efi_net_stub(state,
+							 EFI_NET_IP4_TRANSMIT),
+			.receive = (void *)efi_net_stub(state,
+							EFI_NET_IP4_RECEIVE),
+			.cancel =
+				(void *)efi_net_stub(state, EFI_NET_IP4_CANCEL),
+			.poll = (void *)efi_net_stub(state, EFI_NET_IP4_POLL),
+		};
+		break;
+	case EFI_NET_CHILD_UDP4:
+		pool->udp4 = (efi_udp4_protocol){
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_UDP4_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_UDP4_CONFIGURE),
+			.groups = (void *)efi_net_stub(state,
+						       EFI_NET_UDP4_GROUPS),
+			.routes = (void *)efi_net_stub(state,
+						       EFI_NET_UDP4_ROUTES),
+			.transmit = (void *)efi_net_stub(state,
+							 EFI_NET_UDP4_TRANSMIT),
+			.receive = (void *)efi_net_stub(state,
+							EFI_NET_UDP4_RECEIVE),
+			.cancel = (void *)efi_net_stub(state,
+						       EFI_NET_UDP4_CANCEL),
+			.poll = (void *)efi_net_stub(state, EFI_NET_UDP4_POLL),
+		};
+		break;
+	case EFI_NET_CHILD_TCP4:
+		pool->tcp4 = (efi_tcp4_protocol){
+			.get_mode_data = (void *)efi_net_stub(
+				state, EFI_NET_TCP4_GET_MODE_DATA),
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_TCP4_CONFIGURE),
+			.routes = (void *)efi_net_stub(state,
+						       EFI_NET_TCP4_ROUTES),
+			.connect = (void *)efi_net_stub(state,
+							EFI_NET_TCP4_CONNECT),
+			.accept = (void *)efi_net_stub(state,
+						       EFI_NET_TCP4_ACCEPT),
+			.transmit = (void *)efi_net_stub(state,
+							 EFI_NET_TCP4_TRANSMIT),
+			.receive = (void *)efi_net_stub(state,
+							EFI_NET_TCP4_RECEIVE),
+			.close =
+				(void *)efi_net_stub(state, EFI_NET_TCP4_CLOSE),
+			.cancel = (void *)efi_net_stub(state,
+						       EFI_NET_TCP4_CANCEL),
+			.poll = (void *)efi_net_stub(state, EFI_NET_TCP4_POLL),
+		};
+		break;
+	case EFI_NET_CHILD_ARP:
+		pool->arp = (efi_arp_protocol){
+			.configure = (void *)efi_net_stub(
+				state, EFI_NET_ARP_CONFIGURE),
+			.add = (void *)efi_net_stub(state, EFI_NET_ARP_ADD),
+			.find = (void *)efi_net_stub(state, EFI_NET_ARP_FIND),
+			.delete =
+				(void *)efi_net_stub(state, EFI_NET_ARP_DELETE),
+			.flush = (void *)efi_net_stub(state, EFI_NET_ARP_FLUSH),
+			.request = (void *)efi_net_stub(state,
+							EFI_NET_ARP_REQUEST),
+			.cancel =
+				(void *)efi_net_stub(state, EFI_NET_ARP_CANCEL),
+		};
+		break;
 	}
 }
 
@@ -164,9 +271,11 @@ void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_stat
 	efi_net_request_queue*queue=request->queue;
 	uintn_t token=request->token;
 	efi_domain_event*event=request->event;
-	if(queue)list_obj_strip(&queue->pending,&request->node);
+	if(request->published&&queue)
+		list_obj_strip(&queue->pending,&request->node);
 	request->queue=NULL;
 	request->active=false;
+	request->published=false;
 	free(request->scratch);
 	request->scratch=NULL;
 	if(event){
@@ -211,10 +320,17 @@ efi_status efi_net_request_begin(
 	request->event=event;
 	request->event_handle=handle;
 	request->queue=queue;
-	list_obj_add(&queue->pending,&request->node);
 	if(created)*created=request;
-	efi_net_wake(queue->state);
+	efi_net_request_hook hook=__atomic_load_n(&efi_net_request_begin_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(request);
 	return EFI_SUCCESS;
+}
+
+void efi_net_request_publish(efi_net_request*request){
+	if(!request||request->published||!request->queue)return;
+	request->published=true;
+	list_obj_add(&request->queue->pending,&request->node);
+	efi_net_wake(request->queue->state);
 }
 
 bool efi_net_request_retry(efi_net_request_queue*queue){
@@ -253,6 +369,10 @@ efi_status efi_net_rx_alloc(
 	status=efi_domain_allocate_pool(domain,efi_bs_data,size,&buffer->pool);
 	if(status!=EFI_SUCCESS)goto fail;
 	list_obj_add(&child->rx_buffers,&buffer->node);
+	if (child->kind == EFI_NET_CHILD_MNP) {
+		child->nic->state->mnp_rx_count++;
+		efi_net_wake(child->nic->state);
+	}
 	*pool=buffer->pool;
 	*signal=buffer->event;
 	return EFI_SUCCESS;
@@ -270,6 +390,8 @@ void efi_net_rx_recycle(efi_domain*domain,efi_net_child*child){
 		if(!buffer->signal||!__atomic_load_n(&buffer->signal->signaled,__ATOMIC_ACQUIRE))
 			continue;
 		list_obj_strip(&child->rx_buffers,&buffer->node);
+		if (child->kind == EFI_NET_CHILD_MNP)
+			child->nic->state->mnp_rx_count--;
 		(void)efi_domain_free_pool(domain,buffer->pool);
 		(void)efi_event_close(domain,buffer->event);
 		efi_event_release(domain,buffer->signal);
@@ -282,6 +404,8 @@ void efi_net_rx_discard(efi_domain*domain,efi_net_child*child,uintn_t pool){
 		container_val(buffer,l,efi_net_rx_buffer,node);
 		if(buffer->pool!=pool)continue;
 		list_obj_strip(&child->rx_buffers,&buffer->node);
+		if (child->kind == EFI_NET_CHILD_MNP)
+			child->nic->state->mnp_rx_count--;
 		(void)efi_domain_free_pool(domain,buffer->pool);
 		(void)efi_event_close(domain,buffer->event);
 		efi_event_release(domain,buffer->signal);
@@ -294,11 +418,44 @@ void efi_net_rx_clear(efi_domain*domain,efi_net_child*child){
 	while(child->rx_buffers){
 		container_val(buffer,list_first(child->rx_buffers),efi_net_rx_buffer,node);
 		list_obj_strip(&child->rx_buffers,&buffer->node);
+		if (child->kind == EFI_NET_CHILD_MNP)
+			child->nic->state->mnp_rx_count--;
 		(void)efi_domain_free_pool(domain,buffer->pool);
 		(void)efi_event_close(domain,buffer->event);
 		efi_event_release(domain,buffer->signal);
 		free(buffer);
 	}
+}
+
+void efi_net_mnp_orphans_recycle(efi_domain *domain, efi_net_state *state,
+				 bool force)
+{
+	for (list *entry = list_first(state->mnp_orphans); entry;) {
+		container_val(buffer, entry, efi_net_rx_buffer, node);
+		entry = list_next(entry);
+		if (!force && !__atomic_load_n(&buffer->signal->signaled,
+					      __ATOMIC_ACQUIRE))
+			continue;
+		list_obj_strip(&state->mnp_orphans, &buffer->node);
+		state->mnp_rx_count--;
+		(void)efi_domain_free_pool(domain, buffer->pool);
+		(void)efi_event_close(domain, buffer->event);
+		efi_event_release(domain, buffer->signal);
+		free(buffer);
+	}
+}
+
+size_t efi_net_mnp_delivered_count(efi_net_state*state){
+	return state?state->mnp_rx_count:0;
+}
+
+efi_status efi_net_mnp_deliver(
+	efi_domain*domain,efi_net_child*child,size_t size,uintn_t*pool,
+	uintn_t*event
+){
+	if(efi_net_mnp_delivered_count(child->nic->state)>=EFI_NET_RX_SLOTS)
+		return EFI_NOT_READY;
+	return efi_net_rx_alloc(domain,child,size,pool,event);
 }
 
 void efi_net_config_cleanup(efi_domain*domain,efi_net_nic*nic){
@@ -457,6 +614,8 @@ efi_net_child*efi_net_child_get(efi_net_state*state,uintn_t address){
 }
 
 static void child_abort(efi_domain*domain,efi_net_child*child){
+	if (child->kind == EFI_NET_CHILD_DHCP4)
+		efi_net_dhcp4_abort(domain, child);
 	efi_net_request_abort_all(domain,&child->rx_queue,EFI_ABORTED);
 	efi_net_request_abort_all(domain,&child->tx_queue,EFI_ABORTED);
 	efi_net_request_abort_all(domain,&child->connect_queue,EFI_ABORTED);
@@ -521,6 +680,15 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 	while(nic->children){
 		container_val(child,list_first(nic->children),efi_net_child,node);
 		child_abort(domain,child);
+		if (child->kind == EFI_NET_CHILD_MNP) {
+			while (child->rx_buffers) {
+				list *entry = list_first(child->rx_buffers);
+				list_obj_strip(&child->rx_buffers, entry);
+				list_obj_add(&nic->state->mnp_orphans, entry);
+			}
+			if (!nic->state->quiescing)
+				efi_net_wake(nic->state);
+		}
 		list_obj_strip(&nic->children,&child->node);
 		efi_protocol_remove_handle(domain,child->handle);
 		efi_net_child_put(domain,nic->state,child);
@@ -531,6 +699,11 @@ efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t hand
 	for(list*l=list_first(nic->children);l;l=list_next(l)){
 		container_val(child,l,efi_net_child,node);
 		if(child->handle!=(uintn_t)handle)continue;
+		if (child->kind == EFI_NET_CHILD_MNP) {
+			efi_net_rx_recycle(domain, child);
+			if (child->rx_buffers)
+				return EFI_ACCESS_DENIED;
+		}
 		efi_protocol_binding binding={*child_guid(child->kind),child->backing};
 		efi_status status=efi_protocol_uninstall_many(domain,child->handle,&binding,1);
 		if(status!=EFI_SUCCESS)return status;
@@ -699,7 +872,9 @@ int efi_net_nic_create(
 		.create_child=(void*)efi_net_stub(state,EFI_NET_BINDING_CREATE_CHILD),
 		.destroy_child=(void*)efi_net_stub(state,EFI_NET_BINDING_DESTROY_CHILD),
 	};
-	pool.udp4_binding=pool.tcp4_binding=pool.arp_binding=pool.ip4_binding;
+	pool.udp4_binding = pool.tcp4_binding = pool.arp_binding =
+		pool.dns4_binding = pool.mnp_binding = pool.dhcp4_binding =
+			pool.ip4_binding;
 	pool.vlan=(efi_vlan_config_protocol){
 		.set=(void*)efi_net_stub(state,EFI_NET_VLAN_SET),
 		.find=(void*)efi_net_stub(state,EFI_NET_VLAN_FIND),
@@ -733,6 +908,9 @@ int efi_net_nic_create(
 		{gEfiUdp4ServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,udp4_binding)},
 		{gEfiTcp4ServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,tcp4_binding)},
 		{gEfiArpServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,arp_binding)},
+		{gEfiDns4ServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,dns4_binding)},
+		{gEfiManagedNetworkServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,mnp_binding)},
+		{gEfiDhcp4ServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,dhcp4_binding)},
 		{gEfiVlanConfigProtocolGuid,nic->vlan_interface},
 		{gEfiDevicePathProtocolGuid,nic->path_interface},
 		{gEfiIp6ConfigProtocolGuid,nic->ip6_config_interface},
@@ -830,24 +1008,57 @@ static void child_pump_one(efi_net_child*child){
 		case EFI_NET_CHILD_UDP4:efi_net_udp4_pump(child);break;
 		case EFI_NET_CHILD_TCP4:efi_net_tcp4_pump(child);break;
 		case EFI_NET_CHILD_ARP:efi_net_arp_pump(child);break;
-	}
+		case EFI_NET_CHILD_DNS4:
+			efi_net_dns4_pump(child);
+			break;
+		case EFI_NET_CHILD_MNP:
+			efi_net_mnp_pump(child);
+			break;
+		case EFI_NET_CHILD_DHCP4:
+			efi_net_dhcp4_pump(child);
+			break;
+		}
 }
 
-bool efi_net_process(efi_net_state*state){
-	bool retry=false;
+uint32_t efi_net_process(efi_net_state *state)
+{
+	uint32_t retry = 0;
 	if(!state)return false;
 	mutex_lock_uninterruptible(&state->lock);
+	if (!state->quiescing) {
+		efi_net_mnp_orphans_recycle(state->domain, state, false);
+	}
 	if(!state->quiescing)for(list*l=list_first(state->nics);l;l=list_next(l)){
 		container_val(nic,l,efi_net_nic,node);
 		efi_net_ip6_config_refresh(state->domain,nic);
 		for(list*c=list_first(nic->children);c;c=list_next(c)){
 			container_val(child,c,efi_net_child,node);
-			child_pump_one(child);
-			if(efi_net_request_retry(&child->rx_queue)||
-				efi_net_request_retry(&child->tx_queue)||
-				efi_net_request_retry(&child->connect_queue)||
-				efi_net_request_retry(&child->accept_queue)||
-				efi_net_request_retry(&child->close_queue)||child->arp_pending)retry=true;
+			if (child->kind == EFI_NET_CHILD_MNP) {
+				efi_net_rx_recycle(state->domain, child);
+			}
+			if (!(child->kind == EFI_NET_CHILD_DHCP4 &&
+			      child->dhcp4_sync))
+				child_pump_one(child);
+			if (efi_net_request_retry(&child->rx_queue) ||
+			    efi_net_request_retry(&child->tx_queue) ||
+			    efi_net_request_retry(&child->connect_queue) ||
+			    efi_net_request_retry(&child->accept_queue) ||
+			    efi_net_request_retry(&child->close_queue) ||
+			    child->arp_pending || child->dhcp4_event ||
+			    child->dhcp4_tx_token ||
+			    (child->kind == EFI_NET_CHILD_DHCP4 && child->sock))
+				retry = EFI_NET_WORKER_IDLE_MS;
+			else if (child->dhcp4_expiry) {
+				uint64_t now = timer_read_milliseconds();
+				uint64_t deadline = child->dhcp4_renew_at ?: child->dhcp4_expiry;
+				if (deadline > child->dhcp4_expiry)
+					deadline = child->dhcp4_expiry;
+				uint64_t remaining=deadline<=now?1:deadline-now;
+				uint32_t delay=remaining>UINT32_MAX?UINT32_MAX:
+					(uint32_t)remaining;
+				if (!retry || delay < retry)
+					retry = delay;
+			}
 		}
 	}
 	mutex_unlock(&state->lock);
@@ -867,15 +1078,15 @@ void efi_net_wake(efi_net_state*state){
 static int network_worker(void*context){
 	efi_net_state*state=context;
 	efi_domain*domain=state->domain;
-	bool retry=false;
+	uint32_t retry = 0;
 	for(;;){
 		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 		while(!state->worker_stopping&&!state->worker_pending&&efi_event_live(domain)){
-			unsigned idle=retry?EFI_NET_WORKER_IDLE_MS:
-				(__atomic_load_n(&state->ip6_notify_count,__ATOMIC_ACQUIRE)?EFI_NET_IP6_NOTIFY_MS:0);
+			uint32_t idle=retry;
+			if(__atomic_load_n(&state->ip6_notify_count,__ATOMIC_ACQUIRE)&&
+				(!idle||idle>EFI_NET_IP6_NOTIFY_MS))idle=EFI_NET_IP6_NOTIFY_MS;
 			int r=sched_handoff_wait(
-				&state->worker_wait,&state->worker_lock,&flags,
-				idle
+				&state->worker_wait,&state->worker_lock,&flags,idle
 			);
 			if(r==ETIMEDOUT)break;
 			if(r){
@@ -997,7 +1208,15 @@ efi_status efi_net_protocol(efi_domain*domain,efi_net_child*child,unsigned metho
 			case EFI_NET_CHILD_UDP4:return efi_net_udp4(domain,child,method,args);
 			case EFI_NET_CHILD_TCP4:return efi_net_tcp4(domain,child,method,args);
 			case EFI_NET_CHILD_ARP:return efi_net_arp(domain,child,method,args);
-		}
+			case EFI_NET_CHILD_DNS4:
+				return efi_net_dns4(domain, child, method,
+						    args);
+			case EFI_NET_CHILD_MNP:
+				return efi_net_mnp(domain, child, method, args);
+			case EFI_NET_CHILD_DHCP4:
+				return efi_net_dhcp4(domain, child, method,
+						     args);
+			}
 		return EFI_UNSUPPORTED;
 	}
 	efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);

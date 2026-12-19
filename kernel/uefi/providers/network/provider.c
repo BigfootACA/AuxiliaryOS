@@ -4,33 +4,94 @@
 #include"../discovery.h"
 #include<kernel/net/event.h>
 
-static const uint8_t argument_counts[EFI_NET_METHOD_COUNT]={
-	[EFI_NET_SNP_START]=1,[EFI_NET_SNP_STOP]=1,[EFI_NET_SNP_INITIALIZE]=3,
-	[EFI_NET_SNP_RESET]=2,[EFI_NET_SNP_SHUTDOWN]=1,[EFI_NET_SNP_RECEIVE_FILTERS]=6,
-	[EFI_NET_SNP_STATION_ADDRESS]=3,[EFI_NET_SNP_STATISTICS]=4,
-	[EFI_NET_SNP_MCAST_IP_TO_MAC]=4,[EFI_NET_SNP_NVDATA]=5,
-	[EFI_NET_SNP_GET_STATUS]=3,[EFI_NET_SNP_TRANSMIT]=7,[EFI_NET_SNP_RECEIVE]=7,
-	[EFI_NET_ADAPTER_GET_INFORMATION]=4,[EFI_NET_ADAPTER_SET_INFORMATION]=4,
-	[EFI_NET_ADAPTER_GET_SUPPORTED_TYPES]=3,
-	[EFI_NET_CONFIG_SET_DATA]=4,[EFI_NET_CONFIG_GET_DATA]=4,
-	[EFI_NET_CONFIG_REGISTER_NOTIFY]=3,[EFI_NET_CONFIG_UNREGISTER_NOTIFY]=3,
-	[EFI_NET_BINDING_CREATE_CHILD]=2,[EFI_NET_BINDING_DESTROY_CHILD]=2,
-	[EFI_NET_IP4_GET_MODE_DATA]=4,[EFI_NET_IP4_CONFIGURE]=2,
-	[EFI_NET_IP4_GROUPS]=3,[EFI_NET_IP4_ROUTES]=5,[EFI_NET_IP4_TRANSMIT]=2,
-	[EFI_NET_IP4_RECEIVE]=2,[EFI_NET_IP4_CANCEL]=2,[EFI_NET_IP4_POLL]=1,
-	[EFI_NET_UDP4_GET_MODE_DATA]=5,[EFI_NET_UDP4_CONFIGURE]=2,
-	[EFI_NET_UDP4_GROUPS]=3,[EFI_NET_UDP4_ROUTES]=5,[EFI_NET_UDP4_TRANSMIT]=2,
-	[EFI_NET_UDP4_RECEIVE]=2,[EFI_NET_UDP4_CANCEL]=2,[EFI_NET_UDP4_POLL]=1,
-	[EFI_NET_TCP4_GET_MODE_DATA]=6,[EFI_NET_TCP4_CONFIGURE]=2,
-	[EFI_NET_TCP4_ROUTES]=5,[EFI_NET_TCP4_CONNECT]=2,[EFI_NET_TCP4_ACCEPT]=2,
-	[EFI_NET_TCP4_TRANSMIT]=2,[EFI_NET_TCP4_RECEIVE]=2,[EFI_NET_TCP4_CLOSE]=2,
-	[EFI_NET_TCP4_CANCEL]=2,[EFI_NET_TCP4_POLL]=1,
-	[EFI_NET_ARP_CONFIGURE]=2,[EFI_NET_ARP_ADD]=6,[EFI_NET_ARP_FIND]=7,
-	[EFI_NET_ARP_DELETE]=3,[EFI_NET_ARP_FLUSH]=1,[EFI_NET_ARP_REQUEST]=4,
-	[EFI_NET_ARP_CANCEL]=3,[EFI_NET_VLAN_SET]=3,[EFI_NET_VLAN_FIND]=4,
-	[EFI_NET_VLAN_REMOVE]=2,
-	[EFI_NET_IP6_CONFIG_SET]=4,[EFI_NET_IP6_CONFIG_GET]=4,
-	[EFI_NET_IP6_CONFIG_REGISTER]=3,[EFI_NET_IP6_CONFIG_UNREGISTER]=3,
+static const uint8_t argument_counts[EFI_NET_METHOD_COUNT] = {
+	[EFI_NET_SNP_START] = 1,
+	[EFI_NET_SNP_STOP] = 1,
+	[EFI_NET_SNP_INITIALIZE] = 3,
+	[EFI_NET_SNP_RESET] = 2,
+	[EFI_NET_SNP_SHUTDOWN] = 1,
+	[EFI_NET_SNP_RECEIVE_FILTERS] = 6,
+	[EFI_NET_SNP_STATION_ADDRESS] = 3,
+	[EFI_NET_SNP_STATISTICS] = 4,
+	[EFI_NET_SNP_MCAST_IP_TO_MAC] = 4,
+	[EFI_NET_SNP_NVDATA] = 5,
+	[EFI_NET_SNP_GET_STATUS] = 3,
+	[EFI_NET_SNP_TRANSMIT] = 7,
+	[EFI_NET_SNP_RECEIVE] = 7,
+	[EFI_NET_ADAPTER_GET_INFORMATION] = 4,
+	[EFI_NET_ADAPTER_SET_INFORMATION] = 4,
+	[EFI_NET_ADAPTER_GET_SUPPORTED_TYPES] = 3,
+	[EFI_NET_CONFIG_SET_DATA] = 4,
+	[EFI_NET_CONFIG_GET_DATA] = 4,
+	[EFI_NET_CONFIG_REGISTER_NOTIFY] = 3,
+	[EFI_NET_CONFIG_UNREGISTER_NOTIFY] = 3,
+	[EFI_NET_BINDING_CREATE_CHILD] = 2,
+	[EFI_NET_BINDING_DESTROY_CHILD] = 2,
+	[EFI_NET_IP4_GET_MODE_DATA] = 4,
+	[EFI_NET_IP4_CONFIGURE] = 2,
+	[EFI_NET_IP4_GROUPS] = 3,
+	[EFI_NET_IP4_ROUTES] = 5,
+	[EFI_NET_IP4_TRANSMIT] = 2,
+	[EFI_NET_IP4_RECEIVE] = 2,
+	[EFI_NET_IP4_CANCEL] = 2,
+	[EFI_NET_IP4_POLL] = 1,
+	[EFI_NET_UDP4_GET_MODE_DATA] = 5,
+	[EFI_NET_UDP4_CONFIGURE] = 2,
+	[EFI_NET_UDP4_GROUPS] = 3,
+	[EFI_NET_UDP4_ROUTES] = 5,
+	[EFI_NET_UDP4_TRANSMIT] = 2,
+	[EFI_NET_UDP4_RECEIVE] = 2,
+	[EFI_NET_UDP4_CANCEL] = 2,
+	[EFI_NET_UDP4_POLL] = 1,
+	[EFI_NET_TCP4_GET_MODE_DATA] = 6,
+	[EFI_NET_TCP4_CONFIGURE] = 2,
+	[EFI_NET_TCP4_ROUTES] = 5,
+	[EFI_NET_TCP4_CONNECT] = 2,
+	[EFI_NET_TCP4_ACCEPT] = 2,
+	[EFI_NET_TCP4_TRANSMIT] = 2,
+	[EFI_NET_TCP4_RECEIVE] = 2,
+	[EFI_NET_TCP4_CLOSE] = 2,
+	[EFI_NET_TCP4_CANCEL] = 2,
+	[EFI_NET_TCP4_POLL] = 1,
+	[EFI_NET_ARP_CONFIGURE] = 2,
+	[EFI_NET_ARP_ADD] = 6,
+	[EFI_NET_ARP_FIND] = 7,
+	[EFI_NET_ARP_DELETE] = 3,
+	[EFI_NET_ARP_FLUSH] = 1,
+	[EFI_NET_ARP_REQUEST] = 4,
+	[EFI_NET_ARP_CANCEL] = 3,
+	[EFI_NET_VLAN_SET] = 3,
+	[EFI_NET_VLAN_FIND] = 4,
+	[EFI_NET_VLAN_REMOVE] = 2,
+	[EFI_NET_DNS4_GET_MODE_DATA] = 2,
+	[EFI_NET_DNS4_CONFIGURE] = 2,
+	[EFI_NET_DNS4_HOST_NAME_TO_IP] = 3,
+	[EFI_NET_DNS4_IP_TO_HOST_NAME] = 3,
+	[EFI_NET_DNS4_GENERAL_LOOKUP] = 5,
+	[EFI_NET_DNS4_UPDATE_CACHE] = 4,
+	[EFI_NET_DNS4_POLL] = 1,
+	[EFI_NET_DNS4_CANCEL] = 2,
+	[EFI_NET_MNP_GET_MODE_DATA] = 3,
+	[EFI_NET_MNP_CONFIGURE] = 2,
+	[EFI_NET_MNP_MCAST_IP_TO_MAC] = 4,
+	[EFI_NET_MNP_GROUPS] = 3,
+	[EFI_NET_MNP_TRANSMIT] = 2,
+	[EFI_NET_MNP_RECEIVE] = 2,
+	[EFI_NET_MNP_CANCEL] = 2,
+	[EFI_NET_MNP_POLL] = 1,
+	[EFI_NET_DHCP4_GET_MODE_DATA] = 2,
+	[EFI_NET_DHCP4_CONFIGURE] = 2,
+	[EFI_NET_DHCP4_START] = 2,
+	[EFI_NET_DHCP4_RENEW_REBIND] = 3,
+	[EFI_NET_DHCP4_RELEASE] = 1,
+	[EFI_NET_DHCP4_STOP] = 1,
+	[EFI_NET_DHCP4_BUILD] = 7,
+	[EFI_NET_DHCP4_TRANSMIT_RECEIVE] = 2,
+	[EFI_NET_DHCP4_PARSE] = 4,
+	[EFI_NET_IP6_CONFIG_SET] = 4,
+	[EFI_NET_IP6_CONFIG_GET] = 4,
+	[EFI_NET_IP6_CONFIG_REGISTER] = 3,
+	[EFI_NET_IP6_CONFIG_UNREGISTER] = 3,
 };
 
 static unsigned network_argument_count(unsigned method){
@@ -39,10 +100,17 @@ static unsigned network_argument_count(unsigned method){
 
 static efi_net_child_call_hook child_call_hook;
 static void*child_call_hook_data;
+efi_net_request_hook efi_net_request_begin_hook;
+void *efi_net_request_begin_hook_data;
 
 void efi_net_test_set_child_call_hook(efi_net_child_call_hook hook,void*data){
 	__atomic_store_n(&child_call_hook_data,data,__ATOMIC_RELAXED);
 	__atomic_store_n(&child_call_hook,hook,__ATOMIC_RELEASE);
+}
+
+void efi_net_test_set_request_begin_hook(efi_net_request_hook hook,void *data){
+	__atomic_store_n(&efi_net_request_begin_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&efi_net_request_begin_hook,hook,__ATOMIC_RELEASE);
 }
 
 static efi_net_nic*find_interface(efi_net_state*state,unsigned method,uintn_t address){
@@ -68,7 +136,8 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 	if(method>=EFI_NET_METHOD_COUNT)return EFI_UNSUPPORTED;
 	if(!args[0]||args[0]>UINTN_MAX)return ip6_config?EFI_INVALID_PARAMETER:EFI_UNSUPPORTED;
 	efi_status status=EFI_INVALID_PARAMETER;
-	if(method>=EFI_NET_IP4_GET_MODE_DATA&&method<=EFI_NET_ARP_CANCEL){
+	if (method >= EFI_NET_IP4_GET_MODE_DATA &&
+	    method <= EFI_NET_DHCP4_PARSE) {
 		efi_net_child*child=efi_net_child_get(state,(uintn_t)args[0]);
 		if(child){
 			efi_net_child_call_hook hook=__atomic_load_n(
@@ -95,6 +164,27 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 					status=efi_net_create_child(domain,nic,EFI_NET_CHILD_TCP4,args[1]);
 				}else if(args[0]==nic->backing+offsetof(efi_net_nic_pool,arp_binding)){
 					status=efi_net_create_child(domain,nic,EFI_NET_CHILD_ARP,args[1]);
+				} else if (args[0] ==
+					   nic->backing +
+						   offsetof(efi_net_nic_pool,
+							    dns4_binding)) {
+					status = efi_net_create_child(
+						domain, nic, EFI_NET_CHILD_DNS4,
+						args[1]);
+				} else if (args[0] ==
+					   nic->backing +
+						   offsetof(efi_net_nic_pool,
+							    mnp_binding)) {
+					status = efi_net_create_child(
+						domain, nic, EFI_NET_CHILD_MNP,
+						args[1]);
+				} else if (args[0] ==
+					   nic->backing +
+						   offsetof(efi_net_nic_pool,
+							    dhcp4_binding)) {
+					status = efi_net_create_child(
+						domain, nic,
+						EFI_NET_CHILD_DHCP4, args[1]);
 				}
 			}
 		}else if(method==EFI_NET_BINDING_DESTROY_CHILD){
@@ -117,7 +207,22 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 							binding+=offsetof(efi_net_nic_pool,tcp4_binding);break;
 						case EFI_NET_CHILD_ARP:
 							binding+=offsetof(efi_net_nic_pool,arp_binding);break;
-					}
+						case EFI_NET_CHILD_DNS4:
+							binding += offsetof(
+								efi_net_nic_pool,
+								dns4_binding);
+							break;
+						case EFI_NET_CHILD_MNP:
+							binding += offsetof(
+								efi_net_nic_pool,
+								mnp_binding);
+							break;
+						case EFI_NET_CHILD_DHCP4:
+							binding += offsetof(
+								efi_net_nic_pool,
+								dhcp4_binding);
+							break;
+						}
 					if(args[0]==binding)status=efi_net_destroy_child(domain,nic,args[1]);
 					break;
 				}
@@ -245,6 +350,7 @@ static void quiesce_network(efi_domain*domain,void*data){
 		spinlock_unlock_irqrestore(&state->nic_lock,flags);
 		efi_net_nic_destroy(domain,state,nic);
 	}
+	efi_net_mnp_orphans_recycle(domain, state, true);
 	mutex_unlock(&state->lock);
 }
 

@@ -230,8 +230,10 @@ static efi_status tcp4_connect(efi_domain*domain,efi_net_child*child,const uint6
 	efi_status status=tcp4_read(domain,&token,args[1],sizeof(token));
 	if(status!=EFI_SUCCESS||!token.completion_token.event)return EFI_INVALID_PARAMETER;
 	if(!child->remote_address||!child->remote_port)return EFI_INVALID_PARAMETER;
+	efi_net_request*request=NULL;
 	if((status=efi_net_request_begin(domain,&child->connect_queue,EFI_NET_REQUEST_CONNECT,
-		args[1],0,0,0,NULL))!=EFI_SUCCESS)return status;
+		args[1],0,0,0,&request))!=EFI_SUCCESS)return status;
+	efi_net_request_publish(request);
 	socket_address address;
 	tcp4_sockaddr(child->remote_address,child->remote_port,&address);
 	child->connecting=true;
@@ -284,8 +286,10 @@ static efi_status tcp4_accept(efi_domain*domain,efi_net_child*child,const uint64
 	efi_tcp4_listen_token token;
 	efi_status status=tcp4_read(domain,&token,args[1],sizeof(token));
 	if(status!=EFI_SUCCESS||!token.completion_token.event)return EFI_INVALID_PARAMETER;
+	efi_net_request*request=NULL;
 	if((status=efi_net_request_begin(domain,&child->accept_queue,EFI_NET_REQUEST_ACCEPT,
-		args[1],0,0,0,NULL))!=EFI_SUCCESS)return status;
+		args[1],0,0,0,&request))!=EFI_SUCCESS)return status;
+	efi_net_request_publish(request);
 	status=tcp4_accept_try(domain,child);
 	return status==EFI_NOT_READY?EFI_SUCCESS:status;
 }
@@ -377,6 +381,7 @@ static efi_status tcp4_transmit(efi_domain*domain,efi_net_child*child,const uint
 	request->scratch=buffer;
 	request->scratch_length=tx.data_length;
 	request->flags=tx.push?0:MSG_MORE;
+	efi_net_request_publish(request);
 	status=tcp4_tx_try(domain,child);
 	return status==EFI_NOT_READY?EFI_SUCCESS:status;
 }
@@ -472,8 +477,10 @@ static efi_status tcp4_receive(efi_domain*domain,efi_net_child*child,const uint6
 	efi_status status=tcp4_read(domain,&token,args[1],sizeof(token));
 	if(status!=EFI_SUCCESS||!token.completion_token.event||!token.packet.rx_data)
 		return EFI_INVALID_PARAMETER;
+	efi_net_request*request=NULL;
 	if((status=efi_net_request_begin(domain,&child->rx_queue,EFI_NET_REQUEST_RECEIVE,
-		args[1],(uintn_t)token.packet.rx_data,0,0,NULL))!=EFI_SUCCESS)return status;
+		args[1],(uintn_t)token.packet.rx_data,0,0,&request))!=EFI_SUCCESS)return status;
+	efi_net_request_publish(request);
 	status=tcp4_rx_try(domain,child);
 	return status==EFI_NOT_READY?EFI_SUCCESS:status;
 }
@@ -505,8 +512,10 @@ static efi_status tcp4_close(efi_domain*domain,efi_net_child*child,const uint64_
 	efi_status status=tcp4_read(domain,&token,args[1],sizeof(token));
 	if(status!=EFI_SUCCESS||!token.completion_token.event)return EFI_INVALID_PARAMETER;
 	tcp4_abort(domain,child);
+	efi_net_request*request=NULL;
 	if((status=efi_net_request_begin(domain,&child->close_queue,EFI_NET_REQUEST_CLOSE,
-		args[1],0,0,0,NULL))!=EFI_SUCCESS)return status;
+		args[1],0,0,0,&request))!=EFI_SUCCESS)return status;
+	efi_net_request_publish(request);
 	child->connecting=false;
 	child->closed=true;
 	if(child->sock)(void)socket_shutdown(child->sock,SHUT_RDWR);

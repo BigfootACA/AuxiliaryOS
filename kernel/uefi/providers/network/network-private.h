@@ -23,6 +23,9 @@
 #include<efi/protocols/ip6_config.h>
 #include<efi/protocols/ip4.h>
 #include<efi/protocols/udp4.h>
+#include <efi/protocols/dns4.h>
+#include <efi/protocols/dhcp4.h>
+#include "packet.h"
 #include<efi/protocols/tcp4.h>
 #include<efi/protocols/arp.h>
 #include<efi/protocols/vlan_config.h>
@@ -40,7 +43,7 @@
 #define EFI_NET_WORKER_IDLE_MS 10U
 #define EFI_NET_IP6_NOTIFY_MS 100U
 
-typedef enum efi_net_method{
+typedef enum efi_net_method {
 	EFI_NET_SNP_START,
 	EFI_NET_SNP_STOP,
 	EFI_NET_SNP_INITIALIZE,
@@ -96,6 +99,31 @@ typedef enum efi_net_method{
 	EFI_NET_ARP_FLUSH,
 	EFI_NET_ARP_REQUEST,
 	EFI_NET_ARP_CANCEL,
+	EFI_NET_DNS4_GET_MODE_DATA,
+	EFI_NET_DNS4_CONFIGURE,
+	EFI_NET_DNS4_HOST_NAME_TO_IP,
+	EFI_NET_DNS4_IP_TO_HOST_NAME,
+	EFI_NET_DNS4_GENERAL_LOOKUP,
+	EFI_NET_DNS4_UPDATE_CACHE,
+	EFI_NET_DNS4_POLL,
+	EFI_NET_DNS4_CANCEL,
+	EFI_NET_MNP_GET_MODE_DATA,
+	EFI_NET_MNP_CONFIGURE,
+	EFI_NET_MNP_MCAST_IP_TO_MAC,
+	EFI_NET_MNP_GROUPS,
+	EFI_NET_MNP_TRANSMIT,
+	EFI_NET_MNP_RECEIVE,
+	EFI_NET_MNP_CANCEL,
+	EFI_NET_MNP_POLL,
+	EFI_NET_DHCP4_GET_MODE_DATA,
+	EFI_NET_DHCP4_CONFIGURE,
+	EFI_NET_DHCP4_START,
+	EFI_NET_DHCP4_RENEW_REBIND,
+	EFI_NET_DHCP4_RELEASE,
+	EFI_NET_DHCP4_STOP,
+	EFI_NET_DHCP4_BUILD,
+	EFI_NET_DHCP4_TRANSMIT_RECEIVE,
+	EFI_NET_DHCP4_PARSE,
 	EFI_NET_VLAN_SET,
 	EFI_NET_VLAN_FIND,
 	EFI_NET_VLAN_REMOVE,
@@ -104,14 +132,17 @@ typedef enum efi_net_method{
 	EFI_NET_IP6_CONFIG_REGISTER,
 	EFI_NET_IP6_CONFIG_UNREGISTER,
 	EFI_NET_METHOD_COUNT,
-}efi_net_method;
+} efi_net_method;
 
-typedef enum efi_net_child_kind{
+typedef enum efi_net_child_kind {
 	EFI_NET_CHILD_IP4,
 	EFI_NET_CHILD_UDP4,
 	EFI_NET_CHILD_TCP4,
 	EFI_NET_CHILD_ARP,
-}efi_net_child_kind;
+	EFI_NET_CHILD_DNS4,
+	EFI_NET_CHILD_MNP,
+	EFI_NET_CHILD_DHCP4,
+} efi_net_child_kind;
 
 typedef enum efi_net_request_kind{
 	EFI_NET_REQUEST_NONE,
@@ -142,6 +173,7 @@ typedef struct efi_net_request{
 	efi_domain_event*event;
 	uintn_t event_handle;
 	bool active;
+	bool published;
 	bool retry;
 	int error;
 }efi_net_request;
@@ -173,6 +205,9 @@ typedef struct efi_net_nic_pool{
 	efi_service_binding_protocol udp4_binding;
 	efi_service_binding_protocol tcp4_binding;
 	efi_service_binding_protocol arp_binding;
+	efi_service_binding_protocol dns4_binding;
+	efi_service_binding_protocol mnp_binding;
+	efi_service_binding_protocol dhcp4_binding;
 	efi_vlan_config_protocol vlan;
 	efi_device_path_protocol path[32];
 }efi_net_nic_pool;
@@ -183,6 +218,9 @@ typedef struct efi_net_child_pool{
 		efi_udp4_protocol udp4;
 		efi_tcp4_protocol tcp4;
 		efi_arp_protocol arp;
+		efi_dns4_protocol dns4;
+		efi_managed_network_protocol mnp;
+		efi_dhcp4_protocol dhcp4;
 	};
 }efi_net_child_pool;
 
@@ -211,6 +249,29 @@ typedef struct efi_net_child{
 	efi_tcp4_config_data tcp4_config;
 	efi_tcp4_option tcp4_option;
 	efi_arp_config_data arp_config;
+	efi_dns4_config_data dns4_config;
+	uint32_t dns4_server;
+	efi_managed_network_config_data mnp_config;
+	efi_dhcp4_config_data dhcp4_config;
+	efi_net_dhcp_reply dhcp4_lease;
+	uint32_t dhcp4_state;
+	uint32_t dhcp4_xid;
+	uint32_t dhcp4_attempts;
+	uint64_t dhcp4_retry_at;
+	uint64_t dhcp4_expiry;
+	uint64_t dhcp4_renew_at;
+	uint64_t dhcp4_rebind_at;
+	bool dhcp4_sync;
+	uint8_t dhcp4_server_mac[ETH_ALEN];
+	bool dhcp4_server_mac_valid;
+	efi_status dhcp4_result;
+	efi_domain_event *dhcp4_event;
+	efi_domain_event *dhcp4_tx_event;
+	uintn_t dhcp4_tx_token;
+	uint64_t dhcp4_tx_deadline;
+	uintn_t dhcp4_tx_reply;
+	uint8_t dhcp4_reply_packet[1024];
+	size_t dhcp4_reply_length;
 	efi_ip4_route_table route[IPV4_ROUTE_MAX];
 	size_t route_count;
 	uint32_t arp_pending_address;
@@ -222,6 +283,7 @@ typedef struct efi_net_child{
 	uint64_t arp_retry_at;
 #ifdef CONFIG_SELFTEST
 	unsigned test_rx_failure;
+	socket *test_dhcp4_socket;
 #endif
 	efi_net_request_queue rx_queue;
 	efi_net_request_queue tx_queue;
@@ -236,6 +298,16 @@ typedef void(*efi_net_child_call_hook)(void*);
 extern void efi_net_test_set_child_call_hook(efi_net_child_call_hook hook,void*data);
 typedef void(*efi_net_nic_removal_hook)(void*,struct efi_net_nic*);
 extern void efi_net_test_set_nic_removal_hook(efi_net_nic_removal_hook hook,void*data);
+typedef void(*efi_net_request_hook)(efi_net_request*);
+extern efi_net_request_hook efi_net_request_begin_hook;
+extern void*efi_net_request_begin_hook_data;
+extern void efi_net_test_set_request_begin_hook(efi_net_request_hook hook,void*data);
+extern void efi_net_test_set_dhcp4_sync_wait_hook(
+	void(*hook)(efi_net_child *child)
+);
+extern void efi_net_test_set_dhcp4_packet_hook(
+	void *(*alloc_hook)(size_t), void (*free_hook)(void *)
+);
 
 typedef struct efi_net_notify{
 	efi_domain_event*event;
@@ -321,6 +393,8 @@ typedef struct efi_net_state{
 	task*owner;
 	uintn_t stubs;
 	list*nics;
+	list *mnp_orphans;
+	size_t mnp_rx_count;
 	mutex lock;
 	spinlock nic_lock;
 	net_packet_handler handler;
@@ -358,6 +432,14 @@ extern efi_status efi_net_ip6_config(efi_domain*domain,efi_net_nic*nic,unsigned 
 extern void efi_net_ip6_config_refresh(efi_domain*domain,efi_net_nic*nic);
 extern efi_status efi_net_ip4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_udp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
+extern efi_status efi_net_dns4(efi_domain *domain, efi_net_child *child,
+			       unsigned method, const uint64_t *args);
+extern bool efi_net_dhcp4_dns(efi_net_nic *nic, efi_ipv4_address *server);
+extern efi_status efi_net_mnp(efi_domain *domain, efi_net_child *child,
+			      unsigned method, const uint64_t *args);
+extern efi_status efi_net_dhcp4(efi_domain *domain, efi_net_child *child,
+				unsigned method, const uint64_t *args);
+extern void efi_net_dhcp4_abort(efi_domain *domain, efi_net_child *child);
 extern efi_status efi_net_tcp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_arp(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_vlan(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
@@ -371,10 +453,13 @@ extern efi_status efi_net_protocol(efi_domain*domain,efi_net_child*child,unsigne
 extern int efi_net_worker_start(efi_net_state*state);
 extern void efi_net_worker_stop(efi_net_state*state);
 extern void efi_net_wake(efi_net_state*state);
-extern bool efi_net_process(efi_net_state*state);
+extern uint32_t efi_net_process(efi_net_state *state);
 extern void efi_net_child_pump(efi_net_child*child);
 extern void efi_net_ip4_pump(efi_net_child*child);
 extern void efi_net_udp4_pump(efi_net_child*child);
+extern void efi_net_dns4_pump(efi_net_child *child);
+extern void efi_net_mnp_pump(efi_net_child *child);
+extern void efi_net_dhcp4_pump(efi_net_child *child);
 extern void efi_net_tcp4_pump(efi_net_child*child);
 extern void efi_net_arp_pump(efi_net_child*child);
 extern efi_net_request*efi_net_request_head(efi_net_request_queue*queue);
@@ -388,10 +473,16 @@ extern efi_status efi_net_request_begin(
 	efi_domain*domain,efi_net_request_queue*queue,efi_net_request_kind kind,
 	uintn_t token,uintn_t data,uintn_t buffer,size_t length,efi_net_request**created
 );
+extern void efi_net_request_publish(efi_net_request*request);
 extern bool efi_net_request_retry(efi_net_request_queue*queue);
 extern efi_status efi_net_rx_alloc(
 	efi_domain*domain,efi_net_child*child,size_t size,
 	uintn_t*pool,uintn_t*signal
+);
+extern size_t efi_net_mnp_delivered_count(efi_net_state*state);
+extern efi_status efi_net_mnp_deliver(
+	efi_domain*domain,efi_net_child*child,size_t size,uintn_t*pool,
+	uintn_t*event
 );
 extern efi_status efi_net_test_ip4_rx_build(
 	efi_domain*domain,efi_net_child*child,uintn_t token,const uint8_t*packet,size_t length
@@ -399,6 +490,8 @@ extern efi_status efi_net_test_ip4_rx_build(
 extern void efi_net_rx_recycle(efi_domain*domain,efi_net_child*child);
 extern void efi_net_rx_discard(efi_domain*domain,efi_net_child*child,uintn_t pool);
 extern void efi_net_rx_clear(efi_domain*domain,efi_net_child*child);
+extern void efi_net_mnp_orphans_recycle(efi_domain *domain,
+					  efi_net_state *state, bool force);
 extern efi_status efi_net_tcp_add_child(
 	efi_domain*domain,efi_net_nic*nic,struct file*file,task*owner,
 	uint32_t remote_address,uint16_t remote_port,uintn_t*handle

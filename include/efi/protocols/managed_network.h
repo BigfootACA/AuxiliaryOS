@@ -20,7 +20,71 @@ typedef struct efi_managed_network_config_data{
 	uint8_t disable_background_polling;
 }efi_managed_network_config_data;
 
+typedef struct efi_managed_network_protocol efi_managed_network_protocol;
+
+typedef struct efi_managed_network_receive_data {
+	efi_time timestamp;
+	efi_event recycle_event;
+	uint32_t packet_length;
+	uint32_t header_length;
+	uint32_t address_length;
+	uint32_t data_length;
+	uint8_t broadcast_flag;
+	uint8_t multicast_flag;
+	uint8_t promiscuous_flag;
+	uint16_t protocol_type;
+	void *destination_address;
+	void *source_address;
+	void *media_header;
+	void *packet_data;
+} efi_managed_network_receive_data;
+
+typedef struct efi_managed_network_fragment_data {
+	uint32_t fragment_length;
+	void *fragment_buffer;
+} efi_managed_network_fragment_data;
+
+typedef struct efi_managed_network_transmit_data {
+	efi_mac_address *destination_address;
+	efi_mac_address *source_address;
+	uint16_t protocol_type;
+	uint32_t data_length;
+	uint16_t header_length;
+	uint16_t fragment_count;
+	efi_managed_network_fragment_data fragment_table[1];
+} efi_managed_network_transmit_data;
+
+typedef struct efi_managed_network_completion_token {
+	efi_event event;
+	efi_status status;
+	union {
+		efi_managed_network_receive_data *rx_data;
+		efi_managed_network_transmit_data *tx_data;
+	} packet;
+} efi_managed_network_completion_token;
+
+struct efi_managed_network_protocol {
+	efiapi efi_status (*get_mode_data)(efi_managed_network_protocol *,
+					  efi_managed_network_config_data *,
+					  efi_simple_network_mode *);
+	efiapi efi_status (*configure)(efi_managed_network_protocol *,
+				      efi_managed_network_config_data *);
+	efiapi efi_status (*mcast_ip_to_mac)(efi_managed_network_protocol *,
+					    uint8_t, efi_ip_address *,
+					    efi_mac_address *);
+	efiapi efi_status (*groups)(efi_managed_network_protocol *, uint8_t,
+				   efi_mac_address *);
+	efiapi efi_status (*transmit)(efi_managed_network_protocol *,
+				     efi_managed_network_completion_token *);
+	efiapi efi_status (*receive)(efi_managed_network_protocol *,
+				    efi_managed_network_completion_token *);
+	efiapi efi_status (*cancel)(efi_managed_network_protocol *,
+				   efi_managed_network_completion_token *);
+	efiapi efi_status (*poll)(efi_managed_network_protocol *);
+};
+
 EFI_ABI_ASSERT(efi_managed_network_config_data,20,20);
+EFI_ABI_ASSERT(efi_managed_network_protocol, 32, 64);
 extern const efi_guid gEfiManagedNetworkServiceBindingProtocolGuid;
 extern const efi_guid gEfiManagedNetworkProtocolGuid;
 #endif

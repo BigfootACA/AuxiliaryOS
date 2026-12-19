@@ -8,6 +8,8 @@
 #include<efi/protocols/ip6_config.h>
 #include<efi/protocols/ip4.h>
 #include<efi/protocols/udp4.h>
+#include <efi/protocols/dns4.h>
+#include <efi/protocols/dhcp4.h>
 #include<efi/protocols/tcp4.h>
 #include<efi/protocols/arp.h>
 #include<efi/protocols/vlan_config.h>
@@ -31,6 +33,9 @@ typedef struct net_interface{
 	efi_service_binding_protocol*udp4_binding;
 	efi_service_binding_protocol*tcp4_binding;
 	efi_service_binding_protocol*arp_binding;
+	efi_service_binding_protocol *mnp_binding;
+	efi_service_binding_protocol *dhcp4_binding;
+	efi_service_binding_protocol *dns4_binding;
 	efi_vlan_config_protocol*vlan;
 }net_interface;
 
@@ -125,24 +130,50 @@ static bool locate_interface(net_interface*nic){
 	efi_guid udp4_guid=EFI_UDP4_SERVICE_BINDING_PROTOCOL_GUID;
 	efi_guid tcp4_guid=EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID;
 	efi_guid arp_guid=EFI_ARP_SERVICE_BINDING_PROTOCOL_GUID;
+	efi_guid mnp_guid = EFI_MANAGED_NETWORK_SERVICE_BINDING_PROTOCOL_GUID;
+	efi_guid dhcp_guid = EFI_DHCP4_SERVICE_BINDING_PROTOCOL_GUID;
+	efi_guid dns_guid = EFI_DNS4_SERVICE_BINDING_PROTOCOL_GUID;
 	efi_guid vlan_guid=EFI_VLAN_CONFIG_PROTOCOL_GUID;
-	return
-		require(bs->handle_proto(nic->handle,&snp_guid,(void**)&nic->snp)==EFI_SUCCESS,
-			"open Simple Network Protocol on its handle")&&
-		require(bs->handle_proto(nic->handle,&adapter_guid,(void**)&nic->adapter)==EFI_SUCCESS,
-			"open Adapter Information Protocol")&&
-		require(bs->handle_proto(nic->handle,&config_guid,(void**)&nic->config)==EFI_SUCCESS,
-			"open Ip4Config2 Protocol")&&
-		require(bs->handle_proto(nic->handle,&ip4_guid,(void**)&nic->ip4_binding)==EFI_SUCCESS,
-			"open Ip4 service binding")&&
-		require(bs->handle_proto(nic->handle,&udp4_guid,(void**)&nic->udp4_binding)==EFI_SUCCESS,
-			"open Udp4 service binding")&&
-		require(bs->handle_proto(nic->handle,&tcp4_guid,(void**)&nic->tcp4_binding)==EFI_SUCCESS,
-			"open Tcp4 service binding")&&
-		require(bs->handle_proto(nic->handle,&arp_guid,(void**)&nic->arp_binding)==EFI_SUCCESS,
-			"open Arp service binding")&&
-		require(bs->handle_proto(nic->handle,&vlan_guid,(void**)&nic->vlan)==EFI_SUCCESS,
-			"open VlanConfig Protocol");
+	return require(bs->handle_proto(nic->handle, &snp_guid,
+					(void **)&nic->snp) == EFI_SUCCESS,
+		       "open Simple Network Protocol on its handle") &&
+	       require(bs->handle_proto(nic->handle, &adapter_guid,
+					(void **)&nic->adapter) == EFI_SUCCESS,
+		       "open Adapter Information Protocol") &&
+	       require(bs->handle_proto(nic->handle, &config_guid,
+					(void **)&nic->config) == EFI_SUCCESS,
+		       "open Ip4Config2 Protocol") &&
+	       require(bs->handle_proto(nic->handle, &ip4_guid,
+					(void **)&nic->ip4_binding) ==
+			       EFI_SUCCESS,
+		       "open Ip4 service binding") &&
+	       require(bs->handle_proto(nic->handle, &udp4_guid,
+					(void **)&nic->udp4_binding) ==
+			       EFI_SUCCESS,
+		       "open Udp4 service binding") &&
+	       require(bs->handle_proto(nic->handle, &tcp4_guid,
+					(void **)&nic->tcp4_binding) ==
+			       EFI_SUCCESS,
+		       "open Tcp4 service binding") &&
+	       require(bs->handle_proto(nic->handle, &arp_guid,
+					(void **)&nic->arp_binding) ==
+			       EFI_SUCCESS,
+		       "open Arp service binding") &&
+	       require(bs->handle_proto(nic->handle, &mnp_guid,
+					(void **)&nic->mnp_binding) ==
+			       EFI_SUCCESS,
+		       "open Managed Network service binding") &&
+	       require(bs->handle_proto(nic->handle, &dhcp_guid,
+					(void **)&nic->dhcp4_binding) ==
+			       EFI_SUCCESS,
+		       "open Dhcp4 service binding") &&
+	       require(bs->handle_proto(nic->handle, &dns_guid,
+					(void **)&nic->dns4_binding) ==
+			       EFI_SUCCESS,
+		       "open Dns4 service binding") &&
+	       require(bs->handle_proto(nic->handle, &vlan_guid,
+					(void **)&nic->vlan) == EFI_SUCCESS,
+		       "open VlanConfig Protocol");
 }
 
 static bool check_device_path(net_interface*nic){
@@ -595,6 +626,414 @@ static bool create_child(efi_service_binding_protocol*binding,const efi_guid*pro
 
 static bool destroy_child(efi_service_binding_protocol*binding,efi_handle handle,const char*message){
 	return require(binding->destroy_child(binding,handle)==EFI_SUCCESS,message);
+}
+
+static bool test_dhcp4(net_interface *nic)
+{
+	efi_handle handle = NULL;
+	efi_dhcp4_protocol *dhcp = NULL;
+	efi_guid guid = EFI_DHCP4_PROTOCOL_GUID;
+	if (!create_child(nic->dhcp4_binding, &guid, &handle, (void **)&dhcp,
+			  "create a Dhcp4 child"))
+		return false;
+	efi_dhcp4_config_data config = { 0 };
+	if (!require(dhcp->configure(dhcp, &config) == EFI_SUCCESS,
+		     "configure Dhcp4"))
+		return false;
+	uint8_t seed_storage[sizeof(efi_dhcp4_packet) + 250] = { 0 };
+	efi_dhcp4_packet *seed = (void *)seed_storage;
+	seed->size = sizeof(seed_storage);
+	seed->length = 244;
+	seed->packet[0] = 1;
+	seed->packet[1] = 1;
+	seed->packet[2] = 6;
+	seed->packet[4] = 0x12;
+	seed->packet[5] = 0x34;
+	seed->packet[6] = 0x56;
+	seed->packet[7] = 0x78;
+	seed->packet[10] = 0x80;
+	memcpy(seed->packet + 28, nic->snp->mode->cur_addr.Addr, 6);
+	seed->packet[236] = 99;
+	seed->packet[237] = 130;
+	seed->packet[238] = 83;
+	seed->packet[239] = 99;
+	seed->packet[240] = 53;
+	seed->packet[241] = 1;
+	seed->packet[242] = 1;
+	seed->packet[243] = 255;
+	efi_dhcp4_packet *built = NULL;
+	if (!require(dhcp->build(dhcp, seed, 0, NULL, 0, NULL, &built) ==
+				     EFI_SUCCESS &&
+			     built && built->length == 244,
+		     "Dhcp4 builds a discover packet"))
+		return false;
+	efi_event tx_event = NULL;
+	if (!create_event(&tx_event, "create Dhcp4 transmit-receive event"))
+		return false;
+	efi_dhcp4_transmit_receive_token tx = {
+		.completion_event = tx_event,
+		.remote_address = { .Addr = { 255, 255, 255, 255 } },
+		.timeout_value = 2,
+		.packet = built
+	};
+	efi_dhcp4_transmit_receive_token sync_tx = tx;
+	sync_tx.completion_event = NULL;
+	efi_status sync_tx_status = dhcp->transmit_receive(dhcp, &sync_tx);
+	bool sync_tx_ok = require(sync_tx_status == EFI_SUCCESS &&
+				  sync_tx.status == EFI_SUCCESS &&
+				  sync_tx.response_count == 1 && sync_tx.response_list,
+				  "Dhcp4 synchronous transmit-receive completes");
+	if (sync_tx.response_list)
+		(void)bs->free_pool(sync_tx.response_list);
+	built->packet[242] = 7;
+	efi_dhcp4_transmit_receive_token timeout_tx = tx;
+	timeout_tx.completion_event = NULL;
+	timeout_tx.timeout_value = 1;
+	efi_status timeout_status = dhcp->transmit_receive(dhcp, &timeout_tx);
+	bool timeout_ok = require(timeout_status == EFI_TIMEOUT &&
+				  timeout_tx.status == EFI_TIMEOUT &&
+				  !timeout_tx.response_count && !timeout_tx.response_list,
+				  "Dhcp4 synchronous transmit-receive reports timeout");
+	built->packet[242] = 1;
+	if (!require(dhcp->transmit_receive(dhcp, &tx) == EFI_SUCCESS &&
+			     wait_event(tx_event,
+					"Dhcp4 transmit-receive completion") &&
+			     tx.status == EFI_SUCCESS &&
+			     tx.response_count == 1 && tx.response_list,
+		     "Dhcp4 collects a DHCP offer"))
+		return false;
+	if (!require(bs->free_pool(tx.response_list) == EFI_SUCCESS &&
+			     bs->free_pool(built) == EFI_SUCCESS &&
+			     close_event(tx_event) == EFI_SUCCESS,
+		     "free Dhcp4 exchange buffers"))
+		return false;
+	efi_event event = NULL;
+	if (!create_event(&event, "create Dhcp4 completion event"))
+		return false;
+	if (!require(dhcp->start(dhcp, event) == EFI_SUCCESS &&
+			     wait_event(event, "Dhcp4 completion"),
+		     "Dhcp4 completes discovery"))
+		return false;
+	efi_dhcp4_mode_data mode = { 0 };
+	if (!require(dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+			     mode.state == 4 &&
+			     !memcmp(mode.client_address.Addr,
+				     "\x0a\x00\x02\x0f", 4) &&
+			     mode.reply_packet,
+		     "Dhcp4 receives an ACK and exposes its lease"))
+		return false;
+	efi_handle dns_handle = NULL;
+	efi_dns4_protocol *dns = NULL;
+	efi_guid dns_guid = EFI_DNS4_PROTOCOL_GUID;
+	if (!create_child(nic->dns4_binding, &dns_guid, &dns_handle,
+			  (void **)&dns,
+			  "create Dns4 child using DHCP settings"))
+		return false;
+	efi_dns4_config_data dns_config = { .use_default_setting = 1,
+					    .protocol = 17 };
+	if (!require(dns->configure(dns, &dns_config) == EFI_SUCCESS,
+		     "Dns4 obtains the DNS server from the DHCP lease"))
+		return false;
+	if (!require(dns->configure(dns, NULL) == EFI_SUCCESS &&
+			     destroy_child(nic->dns4_binding, dns_handle,
+					   "destroy DHCP Dns4 child"),
+		     "reset the DHCP Dns4 child"))
+		return false;
+	if (!require(bs->free_pool(mode.reply_packet) == EFI_SUCCESS &&
+			     dhcp->configure(dhcp, &config) == EFI_SUCCESS,
+		     "reconfigure bound Dhcp4"))
+		return false;
+	memset(&mode, 0, sizeof(mode));
+	if (!require(dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+			     mode.state == 1 &&
+			     !memcmp(mode.client_address.Addr, "\0\0\0\0", 4) &&
+			     !mode.reply_packet,
+		     "reconfigured Dhcp4 discards its old lease"))
+		return false;
+	if (!require(close_event(event) == EFI_SUCCESS &&
+			     dhcp->stop(dhcp) == EFI_SUCCESS,
+		     "stop Dhcp4 and release the cached reply"))
+		return false;
+	efi_status sync_start_status = dhcp->configure(dhcp, &config);
+	if (sync_start_status == EFI_SUCCESS)
+		sync_start_status = dhcp->start(dhcp, NULL);
+	memset(&mode, 0, sizeof(mode));
+	bool sync_start_ok = require(sync_start_status == EFI_SUCCESS &&
+				     dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+				     mode.state == 4 && mode.reply_packet,
+				     "Dhcp4 synchronous start completes");
+	if (mode.reply_packet)
+		(void)bs->free_pool(mode.reply_packet);
+	if (sync_start_status == EFI_SUCCESS)
+		(void)dhcp->stop(dhcp);
+	bool already_started_ok = require(dhcp->configure(dhcp, &config) ==
+					      EFI_SUCCESS &&
+					  dhcp->start(dhcp, NULL) == EFI_SUCCESS &&
+					  dhcp->start(dhcp, NULL) ==
+						  EFI_ALREADY_STARTED,
+					  "Dhcp4 reports already-started state");
+	(void)dhcp->stop(dhcp);
+	if (!sync_tx_ok || !sync_start_ok || !timeout_ok || !already_started_ok)
+		return false;
+	memset(&mode, 0, sizeof(mode));
+	if (!require(dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+			     mode.state == 0 &&
+			     !memcmp(mode.client_address.Addr, "\0\0\0\0", 4) &&
+			     !mode.reply_packet,
+		     "stopped Dhcp4 no longer exposes the previous lease"))
+		return false;
+	return destroy_child(nic->dhcp4_binding, handle, "destroy Dhcp4 child");
+}
+
+static bool test_dhcp4_renew(net_interface *nic)
+{
+	efi_handle handle = NULL;
+	efi_dhcp4_protocol *dhcp = NULL;
+	efi_guid guid = EFI_DHCP4_PROTOCOL_GUID;
+	if (!create_child(nic->dhcp4_binding, &guid, &handle, (void **)&dhcp,
+			  "create Dhcp4 renewal child"))
+		return false;
+	efi_dhcp4_config_data config = { 0 };
+	efi_event event = NULL;
+	if (!create_event(&event, "create Dhcp4 renewal event") ||
+	    !require(dhcp->configure(dhcp, &config) == EFI_SUCCESS &&
+			     dhcp->start(dhcp, event) == EFI_SUCCESS &&
+			     wait_event(event, "Dhcp4 renewal acquisition"),
+		     "acquire Dhcp4 renewal lease"))
+		return false;
+	if (!require(dhcp->renew_rebind(dhcp, 1, event) == EFI_SUCCESS &&
+			     wait_event(event, "Dhcp4 rebind completion"),
+		     "Dhcp4 rebinds the lease"))
+		return false;
+	if (!require(dhcp->renew_rebind(dhcp, 0, NULL) == EFI_SUCCESS,
+		     "Dhcp4 supports synchronous lease renewal"))
+		return false;
+	efi_dhcp4_mode_data mode = { 0 };
+	if (!require(dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+			     mode.state == 4 && mode.reply_packet,
+		     "Dhcp4 retains a renewed lease"))
+		return false;
+	if (!require(bs->free_pool(mode.reply_packet) == EFI_SUCCESS &&
+			     dhcp->release(dhcp) == EFI_SUCCESS,
+		     "Dhcp4 releases the lease"))
+		return false;
+	memset(&mode, 0, sizeof(mode));
+	if (!require(dhcp->get_mode_data(dhcp, &mode) == EFI_SUCCESS &&
+			     mode.state == 1 && !mode.reply_packet,
+		     "Dhcp4 release clears the lease"))
+		return false;
+	return close_event(event) == EFI_SUCCESS &&
+	       destroy_child(nic->dhcp4_binding, handle,
+			     "destroy Dhcp4 renewal child");
+}
+
+static bool test_mnp(net_interface *nic)
+{
+	efi_handle handle = NULL;
+	efi_managed_network_protocol *mnp = NULL;
+	efi_guid guid = EFI_MANAGED_NETWORK_PROTOCOL_GUID;
+	if (!create_child(nic->mnp_binding, &guid, &handle, (void **)&mnp,
+			  "create Managed Network child"))
+		return false;
+	efi_managed_network_config_data config = {
+		.protocol_type_filter = 0x0806,
+		.enable_unicast_receive = 1,
+		.enable_broadcast_receive = 1
+	};
+	if (!require(mnp->configure(mnp, &config) == EFI_SUCCESS,
+		     "configure Managed Network"))
+		return false;
+	efi_event receive_event = NULL, send_event = NULL;
+	if (!create_event(&receive_event,
+			  "create Managed Network receive event") ||
+	    !create_event(&send_event, "create Managed Network send event"))
+		return false;
+	efi_managed_network_completion_token rx = { .event = receive_event };
+	if (!require(mnp->receive(mnp, &rx) == EFI_SUCCESS,
+		     "queue Managed Network receive"))
+		return false;
+	efi_managed_network_completion_token duplicate = {
+		.event = receive_event
+	};
+	if (!require(mnp->receive(mnp, &rx) == EFI_ACCESS_DENIED &&
+			     mnp->receive(mnp, &duplicate) == EFI_ACCESS_DENIED,
+		     "Managed Network rejects duplicate tokens and events"))
+		return false;
+	uint8_t arp[28] = { 0, 1, 8, 0, 6, 4, 0, 1 };
+	memcpy(arp + 8, nic->snp->mode->cur_addr.Addr, 6);
+	memcpy(arp + 14, "\x0a\x00\x02\x0f", 4);
+	memcpy(arp + 24, "\x0a\x00\x02\x02", 4);
+	efi_mac_address destination = { { 255, 255, 255, 255, 255, 255 } };
+	efi_managed_network_transmit_data data = {
+		.destination_address = &destination,
+		.protocol_type = 0x0806,
+		.data_length = sizeof(arp),
+		.fragment_count = 1,
+		.fragment_table = { { .fragment_length = sizeof(arp),
+				      .fragment_buffer = arp } }
+	};
+	efi_managed_network_completion_token tx = { .event = send_event,
+						    .packet.tx_data = &data };
+	if (!require(mnp->transmit(mnp, &tx) == EFI_SUCCESS &&
+			     wait_event(send_event,
+					"Managed Network transmit") &&
+			     tx.status == EFI_SUCCESS &&
+			     wait_event(receive_event,
+					"Managed Network ARP receive") &&
+			     rx.status == EFI_SUCCESS && rx.packet.rx_data &&
+			     rx.packet.rx_data->protocol_type == 0x0806,
+		     "Managed Network transmits ARP and receives a reply"))
+		return false;
+	efi_managed_network_receive_data *delivered = rx.packet.rx_data;
+	efi_event recycle = delivered->recycle_event;
+	if (!require(mnp->configure(mnp, NULL) == EFI_SUCCESS &&
+			     delivered->protocol_type == 0x0806 &&
+			     bs->signal_event(recycle) == EFI_SUCCESS &&
+			     mnp->configure(mnp, &config) == EFI_SUCCESS,
+		     "Managed Network delivered data survives reset until recycle"))
+		return false;
+	uint8_t frame[42];
+	memset(frame, 255, 6);
+	memcpy(frame + 6, nic->snp->mode->cur_addr.Addr, 6);
+	frame[12] = 8;
+	frame[13] = 6;
+	memcpy(frame + 14, arp, sizeof(arp));
+	data.destination_address = NULL;
+	data.header_length = 14;
+	data.data_length = sizeof(arp);
+	data.fragment_table[0].fragment_length = sizeof(frame);
+	data.fragment_table[0].fragment_buffer = frame;
+	if (!require(
+		    mnp->transmit(mnp, &tx) == EFI_SUCCESS &&
+			    wait_event(send_event,
+				       "Managed Network raw transmit") &&
+			    tx.status == EFI_SUCCESS,
+		    "Managed Network accepts a caller-supplied Ethernet header"))
+		return false;
+	uint8_t partial[40];
+	memcpy(partial, frame, 12);
+	memcpy(partial + 12, arp, sizeof(arp));
+	data.header_length = 12;
+	data.fragment_table[0].fragment_length = sizeof(partial);
+	data.fragment_table[0].fragment_buffer = partial;
+	if (!require(mnp->transmit(mnp, &tx) == EFI_SUCCESS &&
+			     wait_event(
+				     send_event,
+				     "Managed Network partial header transmit") &&
+			     tx.status == EFI_SUCCESS,
+		     "Managed Network accepts a partial Ethernet header"))
+		return false;
+	if (!require(mnp->configure(mnp, NULL) == EFI_SUCCESS &&
+			     mnp->configure(mnp, &config) == EFI_SUCCESS,
+		     "reset Managed Network before outgoing frame test"))
+		return false;
+	memset(&rx, 0, sizeof(rx));
+	rx.event = receive_event;
+	if (!require(mnp->receive(mnp, &rx) == EFI_SUCCESS,
+		     "queue Managed Network outgoing frame test"))
+		return false;
+	efi_handle arp_handle = NULL;
+	efi_arp_protocol *arp_protocol = NULL;
+	efi_guid arp_guid = EFI_ARP_PROTOCOL_GUID;
+	if (!create_child(nic->arp_binding, &arp_guid, &arp_handle,
+			  (void **)&arp_protocol,
+			  "create ARP child for outgoing frame test"))
+		return false;
+	uint8_t station[4] = { 10, 0, 2, 15 }, target[4] = { 10, 0, 2, 222 },
+		hardware[6] = { 0 };
+	efi_arp_config_data arp_config = { .sw_address_type = 0x0800,
+					   .sw_address_length = 4,
+					   .station_address = station };
+	if (!require(arp_protocol->configure(arp_protocol, &arp_config) ==
+				     EFI_SUCCESS &&
+			     arp_protocol->request(arp_protocol, target, NULL,
+						   hardware) == EFI_NOT_READY,
+		     "send ARP request for outgoing frame test"))
+		return false;
+	bs->stall(100000);
+	(void)mnp->poll(mnp);
+	if (!require(bs->check_event(receive_event) == EFI_NOT_READY,
+		     "Managed Network ignores outgoing ARP frames"))
+		return false;
+	if (!require(mnp->cancel(mnp, &rx) == EFI_SUCCESS &&
+			     destroy_child(nic->arp_binding, arp_handle,
+					   "destroy outgoing frame ARP child"),
+		     "cancel outgoing frame test"))
+		return false;
+	if (!require(close_event(receive_event) == EFI_SUCCESS &&
+			     close_event(send_event) == EFI_SUCCESS &&
+			     mnp->configure(mnp, NULL) == EFI_SUCCESS,
+		     "reset Managed Network"))
+		return false;
+	return destroy_child(nic->mnp_binding, handle,
+			     "destroy Managed Network child");
+}
+
+static bool test_dns4(net_interface *nic)
+{
+	efi_handle handle = NULL;
+	efi_dns4_protocol *dns = NULL;
+	efi_guid guid = EFI_DNS4_PROTOCOL_GUID;
+	if (!create_child(nic->dns4_binding, &guid, &handle, (void **)&dns,
+			  "create Dns4 child"))
+		return false;
+	efi_dns4_config_data config = { .use_default_setting = 1,
+					.protocol = 17,
+					.retry_count = 2,
+					.retry_interval = 2 };
+	if (!require(dns->configure(dns, &config) == EFI_SUCCESS,
+		     "configure Dns4"))
+		return false;
+	efi_dns4_completion_token invalid = { .event = (void *)(uintn_t)1,
+					      .status = EFI_DEVICE_ERROR };
+	char16 invalid_name[] = u"example.com";
+	if (!require(dns->host_name_to_ip(dns, invalid_name, &invalid) !=
+				     EFI_SUCCESS &&
+			     invalid.status == EFI_DEVICE_ERROR,
+		     "Dns4 preserves token on invalid event"))
+		return false;
+	efi_event event = NULL;
+	if (!create_event(&event, "create Dns4 completion event"))
+		return false;
+	efi_dns4_completion_token token = { .event = event };
+	char16 name[] = u"example.com";
+	if (!require(dns->host_name_to_ip(dns, name, &token) == EFI_SUCCESS &&
+			     wait_event(event, "Dns4 query completion") &&
+			     token.status == EFI_SUCCESS &&
+			     token.response.host_to_addr &&
+			     token.response.host_to_addr->ip_count &&
+			     token.response.host_to_addr->ip_list,
+		     "Dns4 resolves an A record"))
+		return false;
+	if (!require(bs->free_pool(token.response.host_to_addr->ip_list) ==
+				     EFI_SUCCESS &&
+			     bs->free_pool(token.response.host_to_addr) ==
+				     EFI_SUCCESS,
+		     "free Dns4 query result"))
+		return false;
+	char16 absent[] = u"nonexistent.invalid";
+	memset(&token, 0, sizeof(token));
+	token.event = event;
+	if (!require(dns->host_name_to_ip(dns, absent, &token) == EFI_SUCCESS &&
+			     wait_event(event,
+					"Dns4 missing name completion") &&
+			     token.status == EFI_NOT_FOUND &&
+			     !token.response.host_to_addr,
+		     "Dns4 completes NXDOMAIN as not found"))
+		return false;
+	memset(&token, 0, sizeof(token));
+	token.event = event;
+	if (!require(dns->host_name_to_ip(dns, absent, &token) == EFI_SUCCESS &&
+			     dns->cancel(dns, &token) == EFI_SUCCESS &&
+			     wait_event(event, "Dns4 cancel completion") &&
+			     token.status == EFI_ABORTED,
+		     "Dns4 cancels a pending query"))
+		return false;
+	if (!require(close_event(event) == EFI_SUCCESS &&
+			     dns->configure(dns, NULL) == EFI_SUCCESS,
+		     "reset Dns4"))
+		return false;
+	return destroy_child(nic->dns4_binding, handle, "destroy Dns4 child");
 }
 
 static bool check_route(const efi_ip4_mode_data*mode,bool expected,
@@ -1352,7 +1791,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		return EFI_SUCCESS;
 	}
 	if(!snp_start(&nic))return EFI_DEVICE_ERROR;
+	if (!test_dhcp4(&nic))
+		return EFI_DEVICE_ERROR;
+	if (!test_dhcp4_renew(&nic))
+		return EFI_DEVICE_ERROR;
 	if(!configure_ipv4(&nic))return EFI_DEVICE_ERROR;
+	if (!test_mnp(&nic))
+		return EFI_DEVICE_ERROR;
+	if (!test_dns4(&nic))
+		return EFI_DEVICE_ERROR;
 	efi_handle low_udp_handle=0,low_tcp_handle=0;
 	efi_udp4_protocol*low_udp=NULL;
 	efi_tcp4_protocol*low_tcp=NULL;

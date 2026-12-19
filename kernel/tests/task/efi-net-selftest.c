@@ -239,6 +239,7 @@ static void test_nic_removal(bool fail_tables){
 	efi_domain*domain=NULL;
 	efi_net_state*state=NULL;
 	efi_net_child*held=NULL;
+	efi_net_request*request=NULL;
 	uintn_t token=0,event=0;
 	bool removed=false;
 	if(!check(dev!=NULL,"create a removable EFI network test NIC"))return;
@@ -281,7 +282,9 @@ static void test_nic_removal(bool fail_tables){
 	*completion=(efi_udp4_completion_token){.event=(void*)event,.status=EFI_NOT_READY};
 	mutex_lock_uninterruptible(&state->lock);
 	efi_status status=efi_net_request_begin(domain,&held->rx_queue,
-		EFI_NET_REQUEST_RECEIVE,token,0,0,0,NULL);
+		EFI_NET_REQUEST_RECEIVE,token,0,0,0,&request);
+	if (!status)
+		efi_net_request_publish(request);
 	bool pending=efi_net_request_pending(&held->rx_queue);
 	mutex_unlock(&state->lock);
 	if(!check(!status&&pending,"removal starts with a genuinely pending event token"))goto unregister;

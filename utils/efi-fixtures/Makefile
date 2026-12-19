@@ -6,6 +6,16 @@ efi-basetools-stamp := $(efi-basetools)/stamp
 $(efi-basetools-stamp): efi-basetools-force
 	@HOSTCC="$(HOSTCC)" HOSTCXX="$(HOSTCXX)" bash $(TOPDIR)/utils/build-edk2-basetools.sh \
 		"$(O)" "$(EDK2_DIR)" >/dev/null
+
+$(O)/utils/efi-fixtures/network-packet-host-test: $(TOPDIR)/utils/efi-fixtures/network-packet-host-test.c \
+	$(TOPDIR)/kernel/uefi/providers/network/packet.c $(TOPDIR)/kernel/uefi/providers/network/packet.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-omit-frame-pointer $(filter %.c,$^) -o $@
+
+.PHONY: efi-network-packet-host-test
+efi-network-packet-host-test: $(O)/utils/efi-fixtures/network-packet-host-test
+	$<
 EFI_GENFW ?= $(EDK2_DIR)/BaseTools/Source/C/bin/GenFw
 efi-fixture-flags = -std=gnu23 -ffreestanding -fshort-wchar -nostdinc $(lto-compile-flags) -O2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \

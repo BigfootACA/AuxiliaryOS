@@ -195,7 +195,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
@@ -3641,6 +3641,10 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	"EFI IPv6 configuration uses scoped native state"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
+
+run_case "efi-net-bootstrap" 1 no "loglevel=6 driver_selftest=network kernel_only_test"
+expect_in "efi-net-bootstrap" "$LOGDIR/efi-net-bootstrap.log" \
+	'network framework self test passed' "IPv4 bootstrap routing and socket regressions pass"
 
 for cpus in 1 4;do
 	run_case "efi-wifi-smp$cpus" "$cpus" no \

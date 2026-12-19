@@ -218,6 +218,7 @@ static efi_status ip4_transmit(efi_domain*domain,efi_net_child*child,const uint6
 	request->scratch=buffer;
 	request->scratch_length=tx.total_data_length;
 	request->address=destination;
+	efi_net_request_publish(request);
 	status=ip4_tx_try(domain,child);
 	if(status==EFI_NOT_READY)status=EFI_SUCCESS;
 	return status;
@@ -310,8 +311,10 @@ static efi_status ip4_receive(efi_domain*domain,efi_net_child*child,const uint64
 	efi_ip4_completion_token token;
 	efi_status status=ip4_read(domain,&token,args[1],sizeof(token));
 	if(status!=EFI_SUCCESS||!token.event)return EFI_INVALID_PARAMETER;
+	efi_net_request*request=NULL;
 	if((status=efi_net_request_begin(domain,&child->rx_queue,EFI_NET_REQUEST_RECEIVE,
-		args[1],0,0,0,NULL))!=EFI_SUCCESS)return status;
+		args[1],0,0,0,&request))!=EFI_SUCCESS)return status;
+	efi_net_request_publish(request);
 	status=ip4_rx_try(domain,child);
 	if(status==EFI_NOT_READY)status=EFI_SUCCESS;
 	return status;
