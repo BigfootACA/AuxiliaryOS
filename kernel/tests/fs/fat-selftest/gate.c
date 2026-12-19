@@ -49,22 +49,51 @@ static bool fat_gate_check(bool ok,const char*what){
 	return ok;
 }
 
+typedef enum fat_gate_loop_operation{
+	FAT_GATE_LOOP_CONFIGURE_SLOT,
+	FAT_GATE_LOOP_CONFIGURE_DIRECT,
+	FAT_GATE_LOOP_DETACH,
+}fat_gate_loop_operation;
+
 typedef struct fat_gate_loop_copy{
 	file*backing;
 	char name[LO_NAME_SIZE];
 	int result;
 	completion done;
+	fat_gate_loop_operation operation;
 }fat_gate_loop_copy;
 
 static int fat_gate_loop_copy_worker(void*arg){
 	fat_gate_loop_copy*copy=arg;
-	struct loop_device_config config={
-		.backing=copy->backing,
-		.private_copy=true,
-	};
-	copy->result=loop_configure_slot(1,&config,copy->name,sizeof(copy->name));
+	if(copy->operation==FAT_GATE_LOOP_DETACH)
+		copy->result=loop_detach(copy->name);
+	else{
+		struct loop_device_config config={
+			.backing=copy->backing,
+			.private_copy=true,
+		};
+		if(copy->operation==FAT_GATE_LOOP_CONFIGURE_SLOT)
+			copy->result=loop_configure_slot(
+				1,&config,copy->name,sizeof(copy->name)
+			);
+		else copy->result=loop_configure(
+			&config,copy->name,sizeof(copy->name)
+		);
+	}
 	complete(&copy->done);
 	return 0;
+}
+
+static int fat_gate_loop_run_worker(fat_gate_loop_copy*copy,const char*name){
+	task*worker;
+	int r;
+	completion_init(&copy->done,name);
+	if(!(worker=task_create_kernel_ex(
+		"fat-loop-private-operation",fat_gate_loop_copy_worker,copy,
+		TASK_PRIORITY_DEFAULT,false
+	)))return ENOMEM;
+	if((r=task_start(worker)))return r;
+	return wait_for_completion_timeout(&copy->done,5000);
 }
 
 static int fat_gate_loop_backed_private_copy(void){
@@ -72,19 +101,19 @@ static int fat_gate_loop_backed_private_copy(void){
 	static uint8_t chunk[4096];
 	fat_test_disk*td=NULL;
 	fat_test_mount mount={0};
-	fat_gate_loop_copy copy={0};
+	static fat_gate_loop_copy copy;
 	struct loop_device_config raw_config={0};
 	struct loop_backing_info info;
 	file*source_file=NULL,*image=NULL,*folder=NULL;
 	filesystem*fs=NULL;
 	gendisk*disk=NULL;
-	task*worker=NULL;
 	char raw_loop[LO_NAME_SIZE]={0};
 	size_t done;
 	uint64_t image_bytes;
 	bool raw_loop_configured=false,private_loop_configured=false;
 	bool ok=true;
 	int r=ENOMEM;
+	memset(&copy,0,sizeof(copy));
 	if(!(td=zalloc(sizeof(*td))))return ENOMEM;
 	if(loop_backing_info("loop0",&info)||info.configured||
 		loop_backing_info("loop1",&info)||info.configured){
@@ -132,28 +161,72 @@ static int fat_gate_loop_backed_private_copy(void){
 	if(r)goto out;
 	r=file_open(folder,&source_file,"loop-page.bin",FILE_READ);
 	if(r)goto out;
-	completion_init(&copy.done,"fat-loop-private-copy");
 	copy.backing=source_file;
-	worker=task_create_kernel_ex("fat-loop-private-copy",
-		fat_gate_loop_copy_worker,&copy,TASK_PRIORITY_DEFAULT,false);
-	if(!worker){r=ENOMEM;goto out;}
-	if((r=task_start(worker)))goto out;
-	if(!wait_for_completion_timeout(&copy.done,5000)){
-		ok&=fat_gate_check(!copy.result,
-			"loop1 private copy reads an uncached file from the loop0 filesystem");
-		if(copy.result){r=copy.result;goto out;}
-		private_loop_configured=true;
-		ok&=fat_gate_check(!strcmp(copy.name,"loop1"),
-			"configure loop1 from the loop0-backed source file");
-		r=loop_detach("loop1");
-		ok&=fat_gate_check(!r,"detach the private loop after nested source reads");
-		if(!r)private_loop_configured=false;
-	}else{
+	copy.operation=FAT_GATE_LOOP_CONFIGURE_SLOT;
+	r=fat_gate_loop_run_worker(&copy,"fat-loop-private-copy");
+	if(r==ETIMEDOUT){
 		fat_gate_check(false,
 			"loop1 private copy completes without a loop-lock self-deadlock");
 		/* The blocked worker owns loop_lock; let this isolated guest shut down. */
 		return ETIMEDOUT;
 	}
+	if(r){ok&=fat_gate_check(false,"start the loop1 private-copy worker");goto out;}
+	r=copy.result;
+	ok&=fat_gate_check(!r,
+		"loop1 private copy reads an uncached file from the loop0 filesystem");
+	if(r)goto out;
+	private_loop_configured=true;
+	ok&=fat_gate_check(!strcmp(copy.name,"loop1"),
+		"configure loop1 from the loop0-backed source file");
+	/* Make detach release the last source-file reference held by this test. */
+	file_unref(source_file),source_file=NULL;
+	copy.operation=FAT_GATE_LOOP_DETACH;
+	strlcpy(copy.name,"loop1",sizeof(copy.name));
+	r=fat_gate_loop_run_worker(&copy,"fat-loop-private-detach");
+	if(r==ETIMEDOUT){
+		fat_gate_check(false,
+			"detach releases the final loop source guard without deadlocking");
+		return ETIMEDOUT;
+	}
+	if(r){ok&=fat_gate_check(false,"start detach of the private loop");goto out;}
+	r=copy.result;
+	ok&=fat_gate_check(!r,"detach the private loop after nested source reads");
+	if(r)goto out;
+	private_loop_configured=false;
+
+	r=file_open(folder,&source_file,"loop-page.bin",FILE_READ);
+	ok&=fat_gate_check(!r,"open a source file for non-slot loop configuration");
+	if(r)goto out;
+	copy.backing=source_file;
+	copy.name[0]=0;
+	copy.operation=FAT_GATE_LOOP_CONFIGURE_DIRECT;
+	r=fat_gate_loop_run_worker(&copy,"fat-loop-private-configure-direct");
+	if(r==ETIMEDOUT){
+		fat_gate_check(false,
+			"non-slot loop_configure completes without a loop-lock deadlock");
+		return ETIMEDOUT;
+	}
+	if(r){ok&=fat_gate_check(false,"start non-slot loop configuration");goto out;}
+	r=copy.result;
+	if(!r)private_loop_configured=true;
+	ok&=fat_gate_check(!r&&!strcmp(copy.name,"loop1"),
+		"configure a private loop copy through the non-slot path");
+	if(r)goto out;
+	file_unref(source_file),source_file=NULL;
+	copy.operation=FAT_GATE_LOOP_DETACH;
+	strlcpy(copy.name,"loop1",sizeof(copy.name));
+	r=fat_gate_loop_run_worker(&copy,"fat-loop-private-detach-direct");
+	if(r==ETIMEDOUT){
+		fat_gate_check(false,
+			"non-slot detach releases the final source guard without deadlocking");
+		return ETIMEDOUT;
+	}
+	if(r){ok&=fat_gate_check(false,"start detach of the non-slot private loop");goto out;}
+	r=copy.result;
+	ok&=fat_gate_check(!r,
+		"detach the non-slot private loop after its final source unref");
+	if(r)goto out;
+	private_loop_configured=false;
 	r=ok?0:EIO;
 out:
 	if(disk)blk_disk_put(disk);

@@ -1531,12 +1531,14 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
+		# QEMU enumerates these virtio-blk functions from the highest address
+		# down: keep Dropbox at vda, the empty middle disk at vdb and FAT at vdc.
 		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=esysmgr-data"
-		extra="$extra -device virtio-blk-pci,drive=esysmgr-data,addr=0x03"
+		extra="$extra -device virtio-blk-pci,drive=esysmgr-data,addr=0x05"
 		extra="$extra -drive if=none,file=$esysmgr_gap_disk,format=raw,readonly=on,id=esysmgr-middle"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-middle,addr=0x04"
 		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=esysmgr-fat"
-		extra="$extra -device virtio-blk-pci,drive=esysmgr-fat,addr=0x05"
+		extra="$extra -device virtio-blk-pci,drive=esysmgr-fat,addr=0x03"
 	fi
 	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
@@ -2297,7 +2299,7 @@ expect_in(){
 	record_group_case "$name"
 	TESTS=$((TESTS+1))
 	if [ ! -s "$log" ];then
-		echo "FAIL $name: missing log"
+		echo "FAIL $name: missing log $log"
 		FAILURES=$((FAILURES+1))
 	elif grep -qE "$pattern" "$log";then
 		say "  ok   $name: $what"
@@ -4935,7 +4937,7 @@ expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [1-9][0-9]* passed, 0 failed' \
 	"configuration calls and watches handle service lifetime and bounded waits"
 
-run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test" esysmgr
+run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test tombstone_test_allow_tmpfs" esysmgr
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'ktest esysmgr: [1-9][0-9]* passed, 0 failed' \
 	"service manager and boot gate regressions pass"
@@ -6221,7 +6223,7 @@ for pair in "${CASE_LOGS[@]}";do
 	name=${pair%%:*}
 	log=${pair#*:}
 	if [ ! -s "$log" ];then
-		echo "FAIL $name: selected case produced no log"
+		echo "FAIL $name: selected case produced no log $log"
 		FAILURES=$((FAILURES+1))
 	fi
 done

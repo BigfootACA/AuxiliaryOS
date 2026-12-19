@@ -54,6 +54,18 @@ static void test_options(void){
 	)==0&&(flags&(MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC))==
 		(MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC)&&!data[0],
 		"read-only and permission flags are parsed together");
+	check(mount_manager_parse_options(
+		&flags,data,sizeof(data),"ext4","rw,ro"
+	)==0&&(flags&MS_RDONLY)&&!data[0],
+		"a later ro clears earlier writable consent");
+	check(mount_manager_parse_options(
+		&flags,data,sizeof(data),"ext4","ro,rw"
+	)==0&&!(flags&MS_RDONLY)&&!strcmp(data,"rw"),
+		"a later rw restores writable consent");
+	check(mount_manager_parse_options(
+		&flags,data,sizeof(data),"ext4","defaults"
+	)==0&&!(flags&MS_RDONLY)&&!data[0],
+		"defaults leaves gated mounts explicitly read-only by policy");
 }
 
 static void test_validation(void){

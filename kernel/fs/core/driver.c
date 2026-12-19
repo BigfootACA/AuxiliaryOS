@@ -2502,12 +2502,6 @@ static int filesystem_mount_ex_ns(
 			else r=filesystem_write_fallback_driver(fs);
 		}else{
 			r=filesystem_write_gate_check(fs);
-			if(r){
-				const fs_write_gate*gate=drv->write_gate;
-				if(r==EROFS&&!explicit_rw&&gate&&gate->fallback){
-					r=filesystem_write_fallback_driver(fs);
-				}
-			}
 		}
 	}
 	if(unlikely(r!=0)){

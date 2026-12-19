@@ -179,6 +179,7 @@ int mount_manager_parse_options(
 	unsigned long*flags,char*data,size_t size,const char*type,const char*text
 ){
 	char*copy,*save=NULL;
+	bool explicit_rw=false,defaults_seen=false;
 	if(!flags||!data||!size){errno=EINVAL;return -1;}
 	*flags=0;
 	data[0]=0;
@@ -192,16 +193,25 @@ int mount_manager_parse_options(
 		if(mount_manager_option_forbidden(option)){
 			free(copy);errno=EACCES;return -1;
 		}
-		if(!strcmp(option,"defaults"))continue;
+		if(!strcmp(option,"defaults")){
+			defaults_seen=true;
+			continue;
+		}
 		if(!strcmp(option,"rw")){
-			if(mount_manager_write_gated_type(type)&&!data[0]){
+			if(mount_manager_write_gated_type(type)){
+				*flags&=~MS_RDONLY;
+				explicit_rw=true;
 				if(strlcpy(data,"rw",size)>=size){
 					free(copy);errno=EOVERFLOW;return -1;
 				}
 			}
 			continue;
 		}
-		if(!strcmp(option,"ro"))*flags|=MS_RDONLY;
+		if(!strcmp(option,"ro")){
+			*flags|=MS_RDONLY;
+			data[0]=0;
+			explicit_rw=false;
+		}
 		else if(!strcmp(option,"nosuid"))*flags|=MS_NOSUID;
 		else if(!strcmp(option,"nodev"))*flags|=MS_NODEV;
 		else if(!strcmp(option,"noexec"))*flags|=MS_NOEXEC;
@@ -223,6 +233,8 @@ int mount_manager_parse_options(
 	}
 	free(copy);
 	*flags|=MS_NOSUID|MS_NODEV|MS_NOEXEC;
+	if(defaults_seen&&mount_manager_write_gated_type(type)&&!explicit_rw)
+		fprintf(stderr,"mount-manager: defaults leaves gated filesystem %s read-only; use rw\n",type);
 	return 0;
 }
 

@@ -62,6 +62,7 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 		 * can still deny RW (for example, journal replay without JBD2). */
 		r=efi_file_open_block(volume->driver,volume->disk_id,false,root);
 		if(r!=EROFS)return r;
+		log_warn("EFI filesystem: gated volume fell back to read-only after rw admission was refused");
 		return efi_file_open_block(volume->driver,volume->disk_id,true,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);

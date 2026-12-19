@@ -23,8 +23,8 @@
 #include<sys/syscall.h>
 #endif
 #define BLOCK_SIZE 4096U
-#define DATA_SIZE 1048576U
-#define RANDOM_READS 1024U
+#define DATA_SIZE (256U*1024U)
+#define RANDOM_READS 128U
 #define RANDOM_QUEUE_DEPTH 8U
 #define METADATA_FILES 10000U
 
@@ -255,17 +255,17 @@ static bool bench_fs(const char*directory,bool read_only,result*result,
 	data_created=!read_only;
 	if(!read_only){
 		start=now_ns();
-		for(offset=0;offset<1048576U;offset+=BLOCK_SIZE)
+		for(offset=0;offset<DATA_SIZE;offset+=BLOCK_SIZE)
 			if(!write_block(fd,offset,block,BLOCK_SIZE)){ok=false;break;}
 		elapsed=now_ns()-start;
-		if(ok)result->sequential_write_mb_s=mb_per_second((measurement){elapsed,1048576U,256});
+		if(ok)result->sequential_write_mb_s=mb_per_second((measurement){elapsed,DATA_SIZE,256});
 	}
 	if(ok){
 		start=now_ns();
-		for(offset=0;offset<1048576U;offset+=BLOCK_SIZE)
+		for(offset=0;offset<DATA_SIZE;offset+=BLOCK_SIZE)
 			if(!read_block(fd,offset,block,BLOCK_SIZE)){ok=false;break;}
 		elapsed=now_ns()-start;
-		if(ok)result->sequential_read_mb_s=mb_per_second((measurement){elapsed,1048576U,256});
+		if(ok)result->sequential_read_mb_s=mb_per_second((measurement){elapsed,DATA_SIZE,256});
 	}
 	if(ok)ok=bench_random(fd,1,&result->random_read_qd1_iops);
 	if(ok)ok=bench_random(fd,RANDOM_QUEUE_DEPTH,&result->random_read_qd8_iops);

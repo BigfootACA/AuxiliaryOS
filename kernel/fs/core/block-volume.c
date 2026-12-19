@@ -73,12 +73,6 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
 	if(!r&&!(fs->request_flags&MS_RDONLY)&&!(fs->mount_flags&MS_RDONLY)){
 		if(creator){
 			r=filesystem_write_gate_check(fs);
-			if(r&&!fs->explicit_rw&&fs->drv->write_gate&&
-				fs->drv->write_gate->fallback){
-				int fallback=filesystem_write_fallback_driver(fs);
-				if(!fallback)r=0;
-				else r=fallback;
-			}
 		}else if(!__atomic_load_n(&fs->write_admitted,__ATOMIC_ACQUIRE))
 			r=EROFS;
 	}else if(!r&&!(fs->request_flags&MS_RDONLY)&&(fs->mount_flags&MS_RDONLY)){

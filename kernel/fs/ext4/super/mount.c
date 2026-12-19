@@ -97,7 +97,8 @@ static int ext_validate_mount_options(const filesystem*fs){
 		const char*end=strchr(at,',');
 		size_t length=end?(size_t)(end-at):strlen(at);
 		if(!((length==2&&!memcmp(at,"rw",2))||
-			(length==2&&!memcmp(at,"ro",2))))return EOPNOTSUPP;
+			(length==2&&!memcmp(at,"ro",2))||
+			(length==8&&!memcmp(at,"volatile",8))))return EOPNOTSUPP;
 		at=end?end+1:NULL;
 	}
 	return 0;

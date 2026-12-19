@@ -5769,7 +5769,19 @@ static int loop_object_create_loop(file*backing,char*out_path,size_t out_size,
 	return 0;
 }
 
-static void loop_private_guard_detach_test(file*backing){
+static int loop_object_set_flags(const char*path,int64_t instance,
+	bool autoclear,bool direct_io){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r=loop_object_request(&w,instance,LOOP_REQ_AC|LOOP_REQ_DIO,
+		0,0,0,false,autoclear,direct_io);
+	if(!r)r=loop_object_finish(&w,&data,&len);
+	if(!r)r=loop_object_call(path,"SetFlags",data,len,NULL,0,&len);
+	return r;
+}
+
+static void loop_backing_release_detach_test(file*backing){
 	char parent_path[64]={0},parent_device[64]={0};
 	char child_name[FILE_NAME_MAX]={0},child_path[64]={0};
 	int64_t parent_instance=0;
@@ -5781,6 +5793,9 @@ static void loop_private_guard_detach_test(file*backing){
 		&parent_instance);
 	check(!r,"create a loop-backed source for the private guard release test");
 	if(r)goto out;
+	r=loop_object_set_flags(parent_path,parent_instance,false,false);
+	check(!r,"disable parent autoclear for deterministic nested loop cleanup");
+	if(r)goto out;
 	if(snprintf(parent_device,sizeof(parent_device),"/dev/%s",
 		parent_path+strlen(loop_object_root)+1)>=(int)sizeof(parent_device)){
 		check(false,"name the loop-backed private source");
@@ -5790,10 +5805,10 @@ static void loop_private_guard_detach_test(file*backing){
 	check(!r&&parent_file,"open the loop-backed private source");
 	if(r)goto out;
 	config.backing=parent_file;
-	config.private_copy=true;
+	config.read_only=true;
 	r=loop_configure(&config,child_name,sizeof(child_name));
 	check(!r&&child_name[0],
-		"loop_configure without a slot configures a private copy");
+		"loop_configure without a slot configures a nested loop backing");
 	if(r)goto out;
 	if(snprintf(child_path,sizeof(child_path),"%s/%s",loop_object_root,
 		child_name)>=(int)sizeof(child_path)){
@@ -5801,14 +5816,14 @@ static void loop_private_guard_detach_test(file*backing){
 		goto out;
 	}
 	check(loop_object_configured(child_path),
-		"direct loop_configure publishes its private loop leaf");
-	/* The child guard now owns the only reference to the parent loop file. */
+		"direct loop_configure publishes its nested loop leaf");
+	/* The child now owns the only reference to the parent loop block file. */
 	file_unref(parent_file),parent_file=NULL;
 	r=loop_detach(child_name);
-	check(!r,"detach releases the final private guard outside loop_lock");
+	check(!r,"detach releases the final backing reference outside loop_lock");
 	if(!r){
 		r=loop_detach(parent_path+strlen(loop_object_root)+1);
-		check(!r,"final guard unref closes the loop-backed source file");
+		check(!r,"final backing unref closes the loop-backed source file");
 	}
 	check(!loop_object_configured(parent_path),
 		"the loop-backed source detaches after its final guard unref");
@@ -7991,6 +8006,7 @@ static void ipcbus_loop_object_tests(void){
 	if(r)goto out;
 	check(!file_pwrite(backing,0,pattern,sizeof(pattern)),
 		"fill the loop backing file");
+	loop_backing_release_detach_test(backing);
 	loop_linux_ioctl_tests(backing);
 	check(!shmem_file_create("loop-private-source",sizeof(pattern),
 		FILE_READ|FILE_WRITE,&private_source),
@@ -8455,8 +8471,6 @@ static void ipcbus_loop_object_tests(void){
 	loop_hook_atomic_test(backing);
 	if(!loop_remove_open_failed)loop_open_detach_test(race_backing);
 	loop_detach_rescan_test(race_backing);
-	loop_private_guard_detach_test(backing);
-
 	if(unaligned_source){
 		files[0]=unaligned_source;
 		r=loop_object_request(&w,0,LOOP_REQ_BACKING|LOOP_REQ_PRIVATE,

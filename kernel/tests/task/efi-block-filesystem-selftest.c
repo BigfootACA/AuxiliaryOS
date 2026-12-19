@@ -190,6 +190,45 @@ done:
 	file_unref(folder);
 }
 
+static void efi_rw_fallback_test(void){
+	fat_test_disk*disk=zalloc(sizeof(*disk));
+	efi_domain*domain=NULL;
+	efi_file_volume volume={0};
+	file*root=NULL;
+	int r;
+	if(!efi_block_test_check(disk&&!fat_test_disk_init(disk,FAT_KIND_12),
+		"create a FAT12 medium for EFI rw fallback"))goto done;
+	disk->disk.private_copy=true;
+	disk->disk.registered=false;
+	strlcpy(disk->disk.name,"efi-fat12-fallback",sizeof(disk->disk.name));
+	disk->disk.dev=makedev(247,1);
+	if(!efi_block_test_check(!add_disk(&disk->disk),
+		"publish the FAT12 fallback medium"))goto done;
+	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),
+		"initialize EFI state for the FAT12 fallback"))goto done;
+	volume.kind=EFI_FILE_VOLUME_BLOCK;
+	volume.driver=&fat_driver;
+	volume.disk_id=disk->disk.registry_id;
+	volume.media_generation=blk_disk_media_generation(&disk->disk);
+	volume.present=true;
+	r=efi_file_volume_root(domain,&volume,&root);
+	efi_block_test_check(!r&&root&&root->fs&&
+		(root->fs->mount_flags&MS_RDONLY),
+		"EFI retries a gated FAT12 volume read-only after rw admission is refused");
+done:
+	if(root)file_unref(root);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	if(disk){
+		if(disk->disk.registry_registered)(void)remove_disk(&disk->disk);
+		fat_test_disk_destroy(disk);
+		free(disk);
+	}
+}
+
 static void anonymous_tests(fat_test_disk*disk,efi_domain*domain){
 	efi_media_test_interfaces interfaces;
 	uintn_t filesystem=0,scratch=0,root=0,second=0,file=0;
@@ -278,6 +317,7 @@ void efi_block_filesystem_tests(void){
 	))goto done;
 	anonymous_tests(disk,domain);
 	mounted_tests(disk,domain);
+	efi_rw_fallback_test();
 	uintn_t old=0;
 	efi_media_test_interfaces old_interfaces;
 	if(efi_block_test_interfaces(domain,disk->disk.registry_id,&old_interfaces))old=old_interfaces.block;

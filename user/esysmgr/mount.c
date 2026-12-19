@@ -41,7 +41,7 @@ typedef struct mnt{
 	char*options;
 	char*data;
 	unsigned long flags;
-	bool explicit_rw;
+	bool explicit_rw,defaults_seen;
 	// mounted by it and not let go, as one that was busy when it stopped
 	bool left;
 	/*
@@ -159,6 +159,8 @@ static int sort_options(unit*u,mnt*m,const char*text,char*error,size_t len){
 			if(flag_names[k].clear)m->flags&=~flag_names[k].flag;
 			else m->flags|=flag_names[k].flag;
 			if(!strcmp(o,"rw"))m->explicit_rw=true;
+			else if(!strcmp(o,"ro"))m->explicit_rw=false;
+			else if(!strcmp(o,"defaults"))m->defaults_seen=true;
 			continue;
 		}
 		used+=(size_t)snprintf(m->data+used,size-used,"%s%s",used?",":"",o);
@@ -247,6 +249,9 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(!m->source)FAIL("%s: a mount needs a source",u->name);
 	if(!m->target)FAIL("%s: a mount needs a target",u->name);
 	if(!m->fstype&&!(m->flags&MS_BIND))FAIL("%s: a mount needs an fstype, unless it binds",u->name);
+	if(m->defaults_seen&&mount_type_write_gated(m->fstype)&&!m->explicit_rw)
+		mgr_log(LOG_WARN,"%s: defaults leaves gated filesystem %s read-only; use rw",
+			u->name,m->fstype);
 	if(m->explicit_rw&&mount_type_write_gated(m->fstype)&&
 		(r=mount_data_add(m,"rw")))return r;
 	return 0;
@@ -347,6 +352,9 @@ static void shown_options(const char*options,char*out,size_t len);
 static void mount_done(unit*u,int r){
 	mnt*m=MNT(u);
 	if(r){
+		if(m->explicit_rw&&(r==EROFS||r==EUCLEAN))
+			mgr_log(LOG_ERR,"%s: explicit rw mount failed closed with %s",
+				u->name,strerror(r));
 		// which of what it asked for the kernel does not do, it does not say
 		const char*why=r==EOPNOTSUPP?"the kernel does not do some of its options":strerror(r);
 		char reason[640],options[256];

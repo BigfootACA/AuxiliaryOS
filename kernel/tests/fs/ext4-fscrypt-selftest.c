@@ -538,6 +538,47 @@ out:
 	return r;
 }
 
+static int ext_gate_volatile_media(void){
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL;
+	filesystem*fs=NULL;
+	struct statfs st;
+	bool ok=true,published=false;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	test->disk.registered=false;
+	test->disk.private_copy=true;
+	strlcpy(test->disk.name,"ext-gate-private",sizeof(test->disk.name));
+	if((r=blk_disk_test_publish(&test->disk)))goto out;
+	published=true;
+	blk_disk_probe_stop(&test->disk);
+	r=ext_gate_mount(test,"ext-gate-private-volatile","rw",&folder,&fs);
+	if(r)goto out;
+	ok&=ext_gate_check(fs->volatile_media&&fs->write_admitted&&
+		filesystem_mount_has_option(fs,"volatile"),
+		"private volatile ext4 accepts the kernel volatile mount option");
+	ok&=ext_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_VOLATILE),
+		"private volatile ext4 is reported through statfs");
+	ok&=ext_gate_check(!filesystem_umount(folder),
+		"unmount private volatile ext4");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	r=ok?0:EIO;
+out:
+	if(folder){
+		if(fs)(void)filesystem_umount(folder);
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	if(published){
+		blk_disk_probe_stop(&test->disk);
+		int unpublish=blk_disk_test_unpublish(&test->disk);
+		if(unpublish)r=unpublish;
+	}
+	ext_gate_disk_free(test);
+	return r;
+}
+
 static int ext_gate_selftest(void){
 	int r=0,e;
 	if((e=ext_gate_default_readonly())&&!r)r=e;
@@ -545,6 +586,7 @@ static int ext_gate_selftest(void){
 	if((e=ext_gate_forced_write())&&!r)r=e;
 	if((e=ext_gate_poison())&&!r)r=e;
 	if((e=ext_gate_remount_readonly())&&!r)r=e;
+	if((e=ext_gate_volatile_media())&&!r)r=e;
 	log_info("ext4 write gate self test: %s",r?"failed":"passed");
 	return r;
 }

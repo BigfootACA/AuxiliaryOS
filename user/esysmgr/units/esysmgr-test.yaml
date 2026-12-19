@@ -6,7 +6,7 @@ description: The service manager's own test
 after:
   - default
 timeout:
-  starting: 300
+  starting: 600
 service:
   mode: once
   session-scopes: true

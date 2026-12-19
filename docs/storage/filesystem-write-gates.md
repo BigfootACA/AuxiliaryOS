@@ -11,8 +11,15 @@ the mount option data. Omitting `rw` mounts the filesystem read-only, even when
 the volume is clean. `ro` or `MS_RDONLY` keeps it read-only. The mount manager
 and eSysMgr preserve `rw` in mount data for FAT, F2FS and ext.
 
+Option order follows Linux: a later `ro` clears an earlier `rw`, and a later
+`rw` restores it. `defaults` does not grant write consent for a gated type; the
+toolbox, mount manager and eSysMgr warn when it therefore remains read-only.
+
 Ext volumes with `has_journal` remain read-only while JBD2 support is absent.
 An explicit `rw` request fails with `EROFS` and a warning naming that reason.
+An eSysMgr unit that explicitly requested `rw` fails closed on `EROFS` or
+`EUCLEAN`; it never retries that unit as a read-only mount. A unit without
+explicit `rw` follows the normal gate and may mount read-only.
 
 Writes go to the selected block device. A private loop copy is an optional
 disposable backing source. `statfs()` reports `ST_VOLATILE` when the mounted
@@ -37,3 +44,10 @@ For gated block filesystems, an RW-to-RO remount flushes the write session and
 lets the driver persist its clean state before the exclusive claim becomes
 shared. An RO-to-RW remount is not implemented; unmount and make a new
 explicitly writable mount after the medium passes admission.
+
+EFI SimpleFileSystem OpenVolume is an intentional exception to the caller
+consent rule: a non-VM EFI volume requests `rw` so firmware applications can
+use the normal writable file contract. If the filesystem gate refuses that
+request with `EROFS` (for example FAT12 or journaled ext without JBD2), the
+provider logs a warning and reopens the same volume read-only. Other errors
+are returned to the EFI application.

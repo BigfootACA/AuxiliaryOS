@@ -7448,9 +7448,9 @@ static void test_ext_filesystems(void){
 	char source[32],target[64],work[96],from[128],to[128],link[96];
 	char buffer[320];
 	char capability[20], shared_capability[20];
-	ssize_t duplicate_size, duplicate_after;
+	ssize_t duplicate_size, duplicate_after, duplicate_get;
 	int duplicate_error;
-	struct stat owner_before, owner_after;
+	struct stat owner_before={0}, owner_after={0};
 	int before_passed=passed,before_failed=failed;
 	int fd;
 
@@ -7469,16 +7469,19 @@ static void test_ext_filesystems(void){
 
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
 		int mount_error=0;
+		bool read_only_mount=false;
 		if(mount_retry(source,target,types[index],"rw")!=0){
 			mount_error=errno;
 			if(index>0&&mount_error==EROFS){
-				check(true,
-					"journaled ext explicit rw is rejected while JBD2 is unavailable");
-				rmdir(target);
+				int read_only_error=mount_retry(source,target,types[index],"ro");
+				check(read_only_error==0,
+					"journaled ext falls back to a readable read-only mount");
+				read_only_mount=read_only_error==0;
+			}
+			if(!read_only_mount){
+				check(false,"mount an ext2/ext3/ext4 partition");
 				continue;
 			}
-			check(false,"mount an ext2/ext3/ext4 partition");
-			continue;
 		}
 		check(statfs(target,&fsinfo)==0&&fsinfo.f_type==0xef53&&
 			fsinfo.f_blocks>=fsinfo.f_bfree&&fsinfo.f_files>=fsinfo.f_ffree,
@@ -7517,6 +7520,36 @@ static void test_ext_filesystems(void){
 			close(fd);
 		}else if(fd>=0){
 			close(fd);
+		}
+		if(read_only_mount){
+			check(access(from,R_OK)==0,
+				"journaled ext read-only fallback keeps the fixture readable");
+			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+				"journaled ext fallback remains read-only");
+			if(index==3){
+				memset(buffer,0,sizeof(buffer));
+				check(getxattr(from,"security.auxlabel",buffer,sizeof(buffer))==
+						(ssize_t)(sizeof("system_u:object_r:file_t:s0")-1)&&
+					!memcmp(buffer,"system_u:object_r:file_t:s0",
+						sizeof("system_u:object_r:file_t:s0")-1),
+					"journaled ext read-only fallback reads stored xattrs");
+				snprintf(from,sizeof(from),"%s/external.txt",target);
+				memset(buffer,0,sizeof(buffer));
+				check(getxattr(from,"security.external",buffer,sizeof(buffer))==300&&
+					strspn(buffer,"0")==300&&
+					listxattr(from,buffer,sizeof(buffer))==
+						(ssize_t)sizeof("security.external")&&
+					!strcmp(buffer,"security.external"),
+					"journaled ext read-only fallback reads and lists xattrs");
+				snprintf(from,sizeof(from),"%s/caps-exec",target);
+				check(getxattr(from,"security.capability",buffer,sizeof(buffer))==20&&
+					ktest_execute_file_caps(from,false)==0&&
+					ktest_execute_file_caps(from,true)==1,
+					"journaled ext read-only fallback executes file capabilities");
+			}
+			check(umount(target)==0,"unmount the journaled ext read-only fallback");
+			check(rmdir(target)==0,"remove the journaled ext read-only mount point");
+			continue;
 		}
 		if (index != 2) {
 			check(getxattr(from, "security.external", buffer,
@@ -7585,13 +7618,26 @@ static void test_ext_filesystems(void){
 		      "writing ext4 clears capabilities and preserves other xattrs");
 		if (fd >= 0) close(fd);
 		snprintf(from, sizeof(from), "%s/caps-chown", target);
-		check(stat(from, &owner_before) == 0 &&
-		      getxattr(from, "security.capability", capability, sizeof(capability)) == sizeof(capability) &&
-		      chown(from, 1000, 1000) == 0 &&
-		      stat(from, &owner_after) == 0 &&
-		      owner_after.st_uid == 1000 && owner_after.st_gid == 1000 &&
-		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA,
-		      "ext4 chown clears file capabilities and changes ownership");
+		int chown_before_stat=stat(from,&owner_before),chown_before_stat_errno=errno;
+		ssize_t chown_cap_before=getxattr(from,"security.capability",
+			capability,sizeof(capability));
+		int chown_cap_before_errno=errno;
+		int chown_result=chown(from,1000,1000),chown_errno=errno;
+		int chown_after_stat=stat(from,&owner_after),chown_after_stat_errno=errno;
+		ssize_t chown_cap_after=getxattr(from,"security.capability",NULL,0);
+		int chown_cap_after_errno=errno;
+		bool chown_caps_ok=chown_before_stat==0&&
+			chown_cap_before==(ssize_t)sizeof(capability)&&chown_result==0&&
+			chown_after_stat==0&&owner_after.st_uid==1000&&
+			owner_after.st_gid==1000&&chown_cap_after<0&&
+			chown_cap_after_errno==ENODATA;
+		if(!chown_caps_ok)
+			fprintf(stderr,"ext4 chown diagnostic: stat-before=%d/%d cap-before=%zd/%d chown=%d/%d stat-after=%d/%d owner=%u:%u cap-after=%zd/%d\n",
+				chown_before_stat,chown_before_stat_errno,chown_cap_before,
+				chown_cap_before_errno,chown_result,chown_errno,
+				chown_after_stat,chown_after_stat_errno,(unsigned)owner_after.st_uid,
+				(unsigned)owner_after.st_gid,chown_cap_after,chown_cap_after_errno);
+		check(chown_caps_ok,"ext4 chown clears file capabilities and changes ownership");
 		check(chown(from, -1, -1) == 0 &&
 		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA,
 		      "ext4 no-change chown clears capabilities");
@@ -7616,23 +7662,51 @@ static void test_ext_filesystems(void){
 		snprintf(from, sizeof(from), "%s/caps-duplicate", target);
 		duplicate_size = getxattr(from, "security.capability", capability, sizeof(capability));
 		duplicate_error = errno;
-		check(getxattr(from, "security.capability", buffer, sizeof(buffer)) < 0 && errno == EIO,
+		duplicate_get=getxattr(from,"security.capability",buffer,sizeof(buffer));
+		int duplicate_get_errno=errno;
+		bool duplicate_exec_ok=exec_rejects_file_caps_with(from,EIO);
+		if(duplicate_get>=0||duplicate_get_errno!=EIO||!duplicate_exec_ok)
+			fprintf(stderr,"ext4 duplicate diagnostic: first=%zd/%d second=%zd/%d exec=%d\n",
+				duplicate_size,duplicate_error,duplicate_get,duplicate_get_errno,
+				duplicate_exec_ok);
+		check(duplicate_get < 0 && duplicate_get_errno == EIO,
 		      "ext4 rejects duplicate inode and external capability on get");
-		check(exec_rejects_file_caps_with(from, EIO),
+		check(duplicate_exec_ok,
 		      "ext4 rejects duplicate inode and external capability on exec");
 		fd = open(from, O_RDWR);
-		check(fd >= 0 && write(fd, "x", 1) < 0 && errno == EIO &&
-		      lseek(fd, 0, SEEK_SET) == 0 &&
-		      read(fd, buffer, sizeof(buffer)) == (ssize_t)sizeof(fixture) - 1 &&
-		      !memcmp(buffer, fixture, sizeof(fixture) - 1) &&
-		      (duplicate_after = getxattr(from, "security.capability", shared_capability,
-						 sizeof(shared_capability))) == duplicate_size &&
-		      (duplicate_after < 0 ? errno == duplicate_error :
-		       !memcmp(capability, shared_capability, (size_t)duplicate_size)) &&
-		      getxattr(from, "security.external", NULL, 0) == 300,
+		int duplicate_open_errno=errno;
+		ssize_t duplicate_write=fd>=0?write(fd,"x",1):-1;
+		int duplicate_write_errno=errno;
+		off_t duplicate_seek=fd>=0?lseek(fd,0,SEEK_SET):-1;
+		ssize_t duplicate_read=fd>=0?read(fd,buffer,sizeof(buffer)):-1;
+		int duplicate_read_errno=errno;
+		duplicate_after=getxattr(from,"security.capability",shared_capability,
+			sizeof(shared_capability));
+		int duplicate_after_errno=errno;
+		ssize_t duplicate_external=getxattr(from,"security.external",NULL,0);
+		int duplicate_external_errno=errno;
+		bool duplicate_write_ok=fd>=0&&duplicate_write<0&&
+			duplicate_write_errno==EIO&&duplicate_seek==0&&
+			duplicate_read==(ssize_t)sizeof(fixture)-1&&
+			!memcmp(buffer,fixture,sizeof(fixture)-1)&&
+			duplicate_after==duplicate_size&&
+			(duplicate_after<0?duplicate_after_errno==duplicate_error:
+			 !memcmp(capability,shared_capability,(size_t)duplicate_size))&&
+			duplicate_external==300;
+		if(!duplicate_write_ok)
+			fprintf(stderr,"ext4 duplicate write diagnostic: open=%d/%d write=%zd/%d seek=%lld read=%zd/%d cap=%zd/%d expected-cap=%zd/%d external=%zd/%d\n",
+				fd,duplicate_open_errno,duplicate_write,duplicate_write_errno,
+				(long long)duplicate_seek,duplicate_read,duplicate_read_errno,
+				duplicate_after,duplicate_after_errno,duplicate_size,
+				duplicate_error,duplicate_external,duplicate_external_errno);
+		check(duplicate_write_ok,
 		      "ext4 duplicate capability rejects write without changing content or other xattrs");
 		if (fd >= 0) close(fd);
-		check(unlink(from) == 0, "remove corrupt ext4 duplicate capability fixture");
+		int duplicate_unlink=unlink(from);
+		if(duplicate_unlink)
+			fprintf(stderr,"ext4 duplicate unlink diagnostic: %d/%d\n",
+				duplicate_unlink,errno);
+		check(duplicate_unlink == 0, "remove corrupt ext4 duplicate capability fixture");
 		snprintf(to, sizeof(to), "%s/caps-shared", target);
 		check(getxattr(to, "security.capability", shared_capability, sizeof(shared_capability)) == sizeof(shared_capability),
 		      "shared ext4 xattr block initially contains capabilities");
@@ -17294,8 +17368,8 @@ static void test_toolbox_dropbox(void){
 	static const char *const spaced[] = {" leading", "bad source", "trailing "};
 	struct stat st;
 	int status;
-	bool ext4_mounted=false;
-		int mount_error=0;
+	bool ext4_mounted=false,ext4_read_only=false;
+	int mount_error=0;
 	const char *ext4_source=access("/dev/vda3",F_OK)==0?
 		"/dev/vda3":"/dev/vda";
 	if(access(ext4_source,F_OK)==0&&
@@ -17303,10 +17377,21 @@ static void test_toolbox_dropbox(void){
 		ext4_mounted=true;
 		(void)mkdir("/var/log",0755);
 	}else if(access(ext4_source,F_OK)==0){
-			mount_error=errno;
+		mount_error=errno;
 	}
 	if(!ext4_mounted&&mount_error==EROFS){
-		printf("skip: Dropbox persistent ext4 needs explicit rw and available JBD2\n");
+		if(mount_retry(ext4_source,"/var","ext4","ro")==0){
+			ext4_mounted=true;
+			ext4_read_only=true;
+			check(access("/var",R_OK)==0,
+				"Dropbox persistent ext4 remains readable after rw refusal");
+			check(access("/var/log",R_OK)==0||errno==ENOENT,
+				"Dropbox read-only ext4 leaves its log directory readable or absent");
+		}
+	}
+	if(ext4_read_only){
+		check(umount("/var")==0,
+			"unmount Dropbox persistent ext4 read-only fallback");
 		return;
 	}
 	dropbox_diagnostic();
