@@ -850,6 +850,7 @@ static int noncontiguous_race(struct coherent_test *test)
 static int noncontiguous_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
+	uint64_t probe = UINT64_MAX;
 	unsigned int before;
 	int r = EIO;
 
@@ -860,6 +861,10 @@ static int noncontiguous_case(struct coherent_test *test)
 	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
 	require(test, !test->cpu && test->dma == UINT64_MAX && !dma_device_has_mappings(dev),
 		"coherent allocation cannot relax its order to fit an unaligned aperture");
+	r = iommu_find_iova_device(dev, PAGE_SIZE, dev->dma_mask,
+				   test->size, &probe);
+	require(test, !r && probe == 0x61000,
+		"the complete scattered allocation is available in the page-aligned aperture");
 	test->cpu = dma_alloc_noncontiguous(dev, test->size, &test->dma);
 	require(test, test->cpu && test->dma == 0x61000 &&
 		      test->dma + test->size - 1 <= 0xfffff,

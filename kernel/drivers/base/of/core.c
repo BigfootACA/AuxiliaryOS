@@ -294,12 +294,12 @@ static int of_translate_dma_bus_address(of_node*bus,uint64_t*address){
 	of_node parent_node;
 	int ac,pc,sc,item,len,count;
 
-	if(of_get_parent(bus,&parent_node))return EINVAL;
 	ranges=of_get_property(bus,"dma-ranges",&len);
 	/* Linux treats a missing DMA ranges property as an identity mapping. */
 	if(!ranges)return len==-FDT_ERR_NOTFOUND?0:EINVAL;
 	if(!len)return 0;
 	if(len<0)return EINVAL;
+	if(of_get_parent(bus,&parent_node))return EINVAL;
 	ac=of_get_address_cells(bus);
 	pc=of_get_address_cells(&parent_node);
 	sc=of_get_size_cells(bus);
