@@ -54,7 +54,7 @@ filtered sample does not advance it. Injection uses a deterministic monotonic
 | --- | --- | --- |
 | display | `preset`: `phone-watch` or `watch-eink`; exactly two outputs | Bounded geometry, shape and refresh caps; `present` and `tick` distinguish submitted and completed model updates; E-ink requires periodic full refresh. |
 | topology | Initial unknown angle and connected sensor | `angle` (-1 or 0..180), `connected`, `dock`; hysteresis and angle filtering, 200 ms dock debounce, tabletop regions, immediate detach. |
-| policy | Unknown driving state and initial power limits | `driving`, `battery`, `thermal`, `requestedProfile`/`requestedMode`, `requestedHz`, `connected`; each profile publishes a TDP, Linux DVFS strategy and refresh cap, while unknown/missing driving restricts activity and connection or thermal/battery limits clamp the complete combination. |
+| policy | Unknown driving state and initial power limits | `driving`, `battery`, `thermal`, `requestedProfile`, `requestedHz`, `connected`; unknown/missing driving restricts policy, power requests are clamped, limits have their own revision. |
 | input | A leased seat and outputs; all touch slots unassigned | Numeric evdev events, trigger axes, hats/buttons, CEC focus, slots and unique tracking IDs, terminal SYN_REPORT, focus/lease cancellation. |
 
 Input mutation enters through `/desktop/wm/test-ff-provider-input/Inject`.

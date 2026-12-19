@@ -3742,6 +3742,12 @@ run_case "pdeath-zombie" 1 yes \
 expect_in "pdeath-zombie" "$LOGDIR/pdeath-zombie.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"parent death notification survives a zombie child and reparenting"
+
+run_case "pdeath-many" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=procctl"
+expect_in "pdeath-many" "$LOGDIR/pdeath-many.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"parent death batching covers multiple children"
 if group_selected ufs-write;then
 	run_case "ufs-write-smp1" 2 yes \
 		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=write poweroff_after_test ktest_only=ufs-write-image" ufs-write
