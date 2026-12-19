@@ -99,8 +99,9 @@ static int task_remote_join_self_test(void){
 	cpu*current_cpu=cpu_get_current(),*remote=NULL;
 	task*child=NULL,*releaser=NULL;
 	remote_join_state state={.waiter=waiter};
-	int old_binding=-1,child_code=-1,releaser_code=-1,result=EIO;
-	bool waiter_bound=false,child_started=false,releaser_started=false;
+	cpumask_t old_affinity,current_mask,remote_mask;
+	int child_code=-1,releaser_code=-1,result=EIO;
+	bool waiter_pinned=false,child_started=false,releaser_started=false;
 	if(!waiter||!current_cpu)return ENODEV;
 	for(unsigned int index=0;index<CPU_MAX_COUNT;index++){
 		cpu*c=cpus_virt_map[index];
@@ -113,17 +114,21 @@ static int task_remote_join_self_test(void){
 		log_debug("task remote join wakeup selftest skipped without SMP");
 		return 0;
 	}
-	if(task_get_cpu_binding(waiter,&old_binding)||
-		task_bind_cpu(waiter,(int)current_cpu->index))return EIO;
-	waiter_bound=true;
+	if(sched_task_get_affinity(waiter,&old_affinity))return EIO;
+	cpumask_zero(&current_mask);
+	cpumask_set(&current_mask,(unsigned)current_cpu->index);
+	cpumask_zero(&remote_mask);
+	cpumask_set(&remote_mask,(unsigned)remote->index);
+	if(sched_task_set_affinity(waiter,&current_mask))return EIO;
+	waiter_pinned=true;
 	child=task_create_kernel_ex("remote-join-child",remote_join_child,
 		&state,TASK_PRIORITY_DEFAULT,false);
 	releaser=task_create_kernel_ex("remote-join-releaser",remote_join_releaser,
 		&state,TASK_PRIORITY_DEFAULT,false);
 	if(!child||!releaser)goto out;
 	state.child=child;
-	if(task_bind_cpu(child,(int)remote->index)||
-		task_bind_cpu(releaser,(int)remote->index))goto out;
+	if(sched_task_set_affinity(child,&remote_mask)||
+		sched_task_set_affinity(releaser,&remote_mask))goto out;
 	if(task_start(child))goto out;
 	child_started=true;
 	if(task_start(releaser))goto out;
@@ -146,7 +151,7 @@ out:
 	else if(child&&!child_started)task_free(child);
 	if(releaser_started&&task_join(releaser,NULL))task_free(releaser);
 	else if(releaser&&!releaser_started)task_free(releaser);
-	if(waiter_bound)(void)task_bind_cpu(waiter,old_binding);
+	if(waiter_pinned)(void)sched_task_set_affinity(waiter,&old_affinity);
 	return result;
 }
 
