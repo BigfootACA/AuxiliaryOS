@@ -195,7 +195,7 @@ out:
 	return r;
 }
 
-static int optional_domain_supply_test(void){
+static __attribute__((noinline)) int optional_domain_supply_test(void){
 	const qcom_gcc_gdsc_desc gdsc={.name="gpucc-optional-gx",
 		.supply="gpucc-optional",.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON,
 		.parent=-1};

@@ -918,6 +918,69 @@ done:
 	#undef check
 }
 
+/* A voted PLL used for a park keeps our vote afterwards. */
+static __attribute__((noinline)) void qcom_gcc_park_voted_pll_test(clk_hw*xo,unsigned*passed,unsigned*failed){
+	static const qcom_gcc_parent_desc parents[]={
+		{.name="park-test-xo",.internal=-1,.input=-1,.config=0},
+		{.internal=0,.input=-1,.config=1},
+		{.name="park-test-xo",.internal=-1,.input=-1,.config=0},
+	};
+	static const qcom_gcc_clock_desc clocks[]={
+		{.name="park-test-voted-pll",.type=QCOM_CLK_PLL,.reg=PARK_TEST_KEPT_PLL_A,
+			.mask=BIT(0),.vote_reg=PARK_TEST_KEPT_PLL_B,
+			.shift=QCOM_PLL_TYPE_LUCID_OLE,.width=16,.parent_start=2,.parent_count=1},
+		{.name="park-test-gcc-root",.type=QCOM_CLK_RCG2,.flags=QCOM_CLK_RCG_SHARED,
+			.reg=PARK_TEST_RCG,.width=5,.parent_start=0,.parent_count=2},
+	};
+	static const qcom_gcc_profile profile={
+		.compatible="test,park-voted-pll",.clocks=clocks,.num_clocks=ARRAY_SIZE(clocks),
+		.parents=parents,.num_parents=ARRAY_SIZE(parents),
+	};
+	qcom_gcc_park_fixture*f=zalloc(sizeof(*f));
+	device dev={0};
+	qcom_gcc_bank bank={0};
+	qcom_gcc_data data={0};
+	qcom_gcc_clock owned[ARRAY_SIZE(clocks)]={0};
+	clk_hw*hws[ARRAY_SIZE(clocks)]={NULL};
+	clk_hw*parent_hws[ARRAY_SIZE(clocks)][2]={{NULL}};
+	clk*parent_handles[ARRAY_SIZE(clocks)][2]={{NULL}};
+	int r;
+	#define check(c,w) do{ \
+		if(c){ \
+			(*passed)++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			(*failed)++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	check(f&&xo,"allocate the voted PLL fixture");
+	if(!f||!xo)goto done;
+	bank=(qcom_gcc_bank){.base=(uint8_t*)f->regs,.size=sizeof(f->regs),.read=qcom_gcc_park_read,.context=f};
+	data=(qcom_gcc_data){.dev=&dev,.profile=&profile,.banks=&bank,.num_banks=1,.clocks=owned,.hws=hws};
+	spinlock_init(&data.lock);
+	for(unsigned id=0;id<ARRAY_SIZE(clocks);id++){
+		owned[id]=(qcom_gcc_clock){.owner=&data,.desc=&clocks[id],
+			.parent_hws=parent_hws[id],.parent_handles=parent_handles[id]};
+		owned[id].hw=(clk_hw){.name=clocks[id].name,.ops=qcom_clock_ops(clocks[id].type),
+			.parents=parent_hws[id],.num_parents=clocks[id].parent_count,.private=&owned[id]};
+		hws[id]=&owned[id].hw;
+	}
+	/* Another master already keeps the PLL active; our vote bit starts clear. */
+	f->regs[PARK_TEST_KEPT_PLL_A/4U]=QCOM_PLL_VOTE_FSM_ENA|QCOM_PLL_ACTIVE_FLAG;
+	r=qcom_rcg_initialize(&owned[1]);
+	check(!r&&owned[1].parked&&!f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U],
+		"park a shared root that can select a voted PLL");
+	check((f->regs[PARK_TEST_KEPT_PLL_B/4U]&BIT(0))&&owned[0].park_vote.hw==&owned[0].hw&&
+		owned[0].hw.enable_count==1U,
+		"keep our vote on a voted PLL after the park");
+	if(owned[0].park_vote.hw)
+		clk_disable_unprepare(&owned[0].park_vote);
+done:
+	free(f);
+	#undef check
+}
+
 /* A video-like controller whose firmware left the root on a PLL it turned off. */
 static int qcom_gcc_shared_park_selftest(void){
 	static const qcom_gcc_parent_desc parents[]={
@@ -1045,6 +1108,7 @@ static int qcom_gcc_shared_park_selftest(void){
 	check(r==ENOTRECOVERABLE&&(f->regs[PARK_TEST_GDSCR/4U]&QCOM_GDSC_SW_COLLAPSE)&&!f->power_down_seen,
 		"report an unrecoverable domain when power-down does not complete after a failed power-up");
 	qcom_gcc_park_kept_pll_test(xo_hw,&passed,&failed);
+	qcom_gcc_park_voted_pll_test(xo_hw,&passed,&failed);
 done:
 	if(rcg_registered&&clk_hw_unregister(&rcg.hw)!=0)
 		failed++;

@@ -7,6 +7,16 @@ static void qcom_gcc_republish(qcom_gcc_data*data,bool clocks,bool resets,bool d
 	if(domains)(void)power_domain_provider_register(&data->domain_provider);
 }
 
+static void qcom_gcc_drop_park_votes(qcom_gcc_data*data){
+	for(unsigned id=0;data->clocks&&data->profile&&id<data->profile->num_clocks;id++){
+		qcom_gcc_clock*clock=&data->clocks[id];
+		if(!clock->park_vote.hw)
+			continue;
+		clk_disable_unprepare(&clock->park_vote);
+		clock->park_vote.hw=NULL;
+	}
+}
+
 static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool domains){
 	bool clocks_removed=false,resets_removed=false,domains_removed=false;
 	int r;
@@ -22,6 +32,7 @@ static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool do
 		if((r=clk_provider_unregister(&data->clock_provider)))goto rollback;
 		clocks_removed=true;
 	}
+	qcom_gcc_drop_park_votes(data);
 	if (data->registered_count) {
 		r = clk_hw_bulk_unregister(data->registered_hws, data->registered_count);
 		if (r)

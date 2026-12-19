@@ -57,6 +57,8 @@ typedef struct qcom_gcc_clock {
 	bool pll_configured;
 	/* Left running by the bootloader; cleared when a consumer takes it over. */
 	bool handoff_hold;
+	/* Our vote on a voted PLL taken to park a root; held until unbind. */
+	clk park_vote;
 } qcom_gcc_clock;
 
 typedef struct qcom_gcc_domain {

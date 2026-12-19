@@ -636,6 +636,39 @@ static bool qcom_rcg_source_kept(qcom_gcc_clock*clock,clk_hw*source){
 	return false;
 }
 
+/* The voted PLL of our table a source is or derives from, if any. */
+static qcom_gcc_clock*qcom_source_voted_pll(qcom_gcc_data*data,clk_hw*source){
+	uintptr_t first;
+	uintptr_t end;
+	clk_hw*hw=source;
+	if(!data->clocks)
+		return NULL;
+	first=(uintptr_t)data->clocks;
+	end=(uintptr_t)(data->clocks+data->profile->num_clocks);
+	for(unsigned i=0;hw&&i<8U;i++){
+		uintptr_t at=(uintptr_t)hw->private;
+		qcom_gcc_clock*owned=hw->private;
+		if(at>=first&&at<end&&&owned->hw==hw&&owned->desc&&
+		   owned->desc->type==QCOM_CLK_PLL&&owned->desc->vote_reg)
+			return owned;
+		hw=qcom_table_parent(data,hw);
+	}
+	return NULL;
+}
+
+/*
+ * Other masters vote for a voted PLL too, so dropping ours could stop it under
+ * a firmware user: the vote taken for the park stays until the driver unbinds.
+ */
+static void qcom_rcg_keep_park_vote(qcom_gcc_clock*clock,clk_hw*source){
+	qcom_gcc_clock*pll=qcom_source_voted_pll(clock->owner,source);
+	if(!pll||pll->park_vote.hw)
+		return;
+	pll->park_vote.hw=&pll->hw;
+	if(clk_prepare_enable(&pll->park_vote)!=0)
+		pll->park_vote.hw=NULL;
+}
+
 /*
  * An RCG switches only while its old and new sources both run, and nothing
  * says which source firmware left selected, so run every source of our table.
@@ -653,6 +686,7 @@ static int qcom_rcg_park_at_registration(qcom_gcc_clock*clock){
 			continue;
 		if(qcom_rcg_source_kept(clock,parent))
 			continue;
+		qcom_rcg_keep_park_vote(clock,parent);
 		sources[index].hw=parent;
 		if(clk_prepare_enable(&sources[index])!=0)
 			sources[index].hw=NULL;
