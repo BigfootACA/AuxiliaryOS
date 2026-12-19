@@ -559,6 +559,11 @@ static int coherent_fixture(struct coherent_test *test)
 				test->streaming == 4 ? sizeof(mixed) :
 				test->streaming == 3 ? sizeof(reserved64) : sizeof(reserved32)))
 			return EINVAL;
+		if (test->streaming == 4) {
+			node = fdt_path_offset(test->tree, "/provider");
+			if (node < 0 || fdt_setprop_u32(test->tree, node, "memory-region", 3))
+				return EINVAL;
+		}
 	} else if (test->scattered || test->windowed) {
 		fdt32_t reserved[] = { cpu_to_fdt32(2), 0, cpu_to_fdt32(0x60000) };
 		fdt32_t wide[] = {
@@ -1861,6 +1866,22 @@ static int streaming_case(struct coherent_test *test)
 	uint64_t aperture_start, aperture_end;
 	int r = EIO;
 
+	if (test->streaming == 4) {
+		uint64_t before, inside, after;
+		int node = dev->of.node;
+		bool decoded;
+
+		dev->of.node = test->provider_node;
+		decoded = !iommu_find_iova_device(dev, 0xf000, 0x1ffff, PAGE_SIZE, &before) &&
+			before == 0xf000 &&
+			!iommu_find_iova_device(dev, 0x10000, 0x1ffff, PAGE_SIZE, &inside) &&
+			inside == 0x10000 + PAGE_SIZE &&
+			!iommu_find_iova_device(dev, 0x10000 + PAGE_SIZE, 0x1ffff,
+					PAGE_SIZE, &after) && after == 0x10000 + PAGE_SIZE;
+		dev->of.node = node;
+		require(test, decoded,
+			"mixed-owner reservations decode the foreign 1/1 address and length");
+	}
 	test->stream = mm_mem_alloc_align(PAGE_SIZE, 4 * PAGE_SIZE);
 	require(test, test->stream, "allocate contiguous streaming backing");
 	physical = mm_virt_to_phys((uintn_t)test->stream);

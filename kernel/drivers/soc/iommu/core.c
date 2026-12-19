@@ -578,18 +578,18 @@ fail:
 }
 
 static int iommu_address_read(
-	fdt tree,of_node*consumer,const fdt32_t**cursor,const fdt32_t*end,
+	fdt tree,const fdt32_t**cursor,const fdt32_t*end,
 	uint32_t*owner,uint64_t*address,uint64_t*size
 ){
 	const fdt32_t*prop=*cursor,*next;
-	int offset;
+	of_node node={.fdt=&tree};
 
 	if(prop>=end)return EINVAL;
 	*owner=fdt32_to_cpu(*prop);
-	offset=fdt_node_offset_by_phandle(tree,*owner);
-	if(offset<0)return EINVAL;
-	/* iommu-addresses tuples use the consumer node's DMA parent. */
-	next=of_translate_dma_region(consumer,prop+1,end,address,size);
+	node.node=fdt_node_offset_by_phandle(tree,*owner);
+	if(node.node<0)return EINVAL;
+	/* Each tuple uses its referenced owner's DMA parent. */
+	next=of_translate_dma_region(&node,prop+1,end,address,size);
 	if(!next||next>end)return EINVAL;
 	*cursor=next;
 	return 0;
@@ -655,8 +655,8 @@ static int map_of_direct_regions(iommu_attachment*attachment){
 		while(prop<end){
 			uint64_t iova,length;
 			uint32_t owner;
-			int r=iommu_address_read(region,&consumer->of,&prop,end,
-					 &owner,&iova,&length);
+			int r=iommu_address_read(region,&prop,end,
+						 &owner,&iova,&length);
 			if(r)return iommu_address_invalid(consumer,&args.node);
 			if(owner!=self||!length)continue;
 			if(iova!=base||length>size||(iova&(PAGE_SIZE-1))){
@@ -727,8 +727,8 @@ static int consumer_reserved_iova_load(device*consumer,iommu_attachment*attachme
 		while(prop<end){
 			uint64_t base,length,last;
 			uint32_t owner;
-			int r=iommu_address_read(region,&consumer->of,&prop,end,
-					 &owner,&base,&length);
+			int r=iommu_address_read(region,&prop,end,
+						 &owner,&base,&length);
 			if(r)return iommu_address_invalid(consumer,&args.node);
 			if(owner!=self||!length)continue;
 			if(base>UINT64_MAX-(length-1))
