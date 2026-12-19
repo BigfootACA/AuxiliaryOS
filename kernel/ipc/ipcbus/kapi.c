@@ -1073,14 +1073,14 @@ int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 }
 
 /* The answer's descriptors, as a client's table takes them. */
-static int kcall_reply_handles(const ipcbus_kcall*kc,ipcbus_khandle*out,size_t cap,
-	size_t*count){
-	ipcbus_value_check_info info={.nfds=kc->reply_nfiles};
+static int reply_handles(const void*value,size_t len,file*const*files,
+	uint16_t nfiles,ipcbus_khandle*out,size_t cap,size_t*count){
+	ipcbus_value_check_info info={.nfds=nfiles};
 	size_t got=0;
 	int r;
 	*count=0;
-	if((r=ipcbus_value_check(kc->kreply,kc->reply_len,&info)))return r;
-	for(uint16_t i=0;i<kc->reply_nfiles;i++){
+	if((r=ipcbus_value_check(value,len,&info)))return r;
+	for(uint16_t i=0;i<nfiles;i++){
 		const uint8_t*at;
 		uint64_t offset,size,start;
 		file*backing;
@@ -1088,15 +1088,15 @@ static int kcall_reply_handles(const ipcbus_kcall*kc,ipcbus_khandle*out,size_t c
 		bool writable;
 		if(got>=cap){r=EMSGSIZE;goto out;}
 		if(!(info.shm&(UINT32_C(1)<<i))){
-			out[got++]=(ipcbus_khandle){.file=file_ref(kc->reply_files[i])};
+			out[got++]=(ipcbus_khandle){.file=file_ref(files[i])};
 			continue;
 		}
-		at=kc->kreply+info.shm_at[i];
+		at=(const uint8_t*)value+info.shm_at[i];
 		memcpy(&tag,at,sizeof(tag));
 		memcpy(&offset,at+8,sizeof(offset));
 		memcpy(&size,at+16,sizeof(size));
 		writable=(tag>>8)&IPCBUS_VALUE_WRITE;
-		if((r=ipcbus_shm_resolve(kc->reply_files[i],offset,size,writable,&backing,&start)))
+		if((r=ipcbus_shm_resolve(files[i],offset,size,writable,&backing,&start)))
 			goto out;
 		out[got++]=(ipcbus_khandle){.file=file_ref(backing),.offset=start,.size=size,
 			.writable=writable,.shared=true};
@@ -1106,6 +1106,12 @@ static int kcall_reply_handles(const ipcbus_kcall*kc,ipcbus_khandle*out,size_t c
 out:
 	while(got)file_unref(out[--got].file);
 	return r;
+}
+
+static int kcall_reply_handles(const ipcbus_kcall*kc,ipcbus_khandle*out,
+	size_t cap,size_t*count){
+	return reply_handles(kc->kreply,kc->reply_len,kc->reply_files,
+		kc->reply_nfiles,out,cap,count);
 }
 
 static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_khandle*handles,size_t handle_cap,size_t*handle_count){
@@ -1169,6 +1175,9 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 		*reply_len=p->reply_len;
 		*status=p->status;
 	}
+	if(!r&&!*status&&handles&&p->nfiles)
+		r=reply_handles(reply,p->reply_len,p->files,p->nfiles,
+			handles,handle_cap,handle_count);
 	ipcbus_pending_put(p);
 	return r;
 }

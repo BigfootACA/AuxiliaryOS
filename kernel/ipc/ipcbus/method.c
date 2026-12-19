@@ -803,12 +803,9 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 	p->reply_flags=(msg->flags&IPCBUS_MSGF_ERROR)|(p->secret?IPCBUS_MSGF_SECRET:0);
 	monitor_answer(p,status,msg,at);
 	if(!msg->nfiles)return 0;
-	// a kernel caller has no table to take them into
-	if(!caller||caller->kernel)ipcbus_files_put(files,msg->nfiles);
-	else{
-		memcpy(p->files,files,sizeof(*files)*msg->nfiles);
-		p->nfiles=msg->nfiles;
-	}
+	/* A kernel caller has no table; its call takes the files as handles. */
+	memcpy(p->files,files,sizeof(*files)*msg->nfiles);
+	p->nfiles=msg->nfiles;
 	return 0;
 }
 
