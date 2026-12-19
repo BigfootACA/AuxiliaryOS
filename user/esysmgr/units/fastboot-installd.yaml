@@ -1,0 +1,17 @@
+name: fastboot-installd
+type: service
+description: USB fastboot image installation, only in explicit install mode
+wanted-by:
+  - system
+after: [logd]
+restart:
+  mode: none
+service:
+  mode: foreground
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      command: /bin/fastboot-installd
+      user: root

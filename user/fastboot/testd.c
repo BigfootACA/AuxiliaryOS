@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -118,6 +119,11 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 	int reply_error;
 	if (download_event)
 		daemon->last_activity = monotonic_ms();
+	if (event->kind && !strcmp(event->kind, "session-reset")) {
+		install_reset_session(&daemon->state);
+		daemon->last_activity = 0;
+		return 0;
+	}
 	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
 	    !strcmp(event->text, "test-bridge-abi")) {
 		int error = daemon_bridge_abi(daemon);
@@ -239,8 +245,8 @@ int fastboot_test_daemon(const char *manifest, const char *status_path)
 			else if (!strcmp(slot, "b")) daemon.active_slot = 1;
 		}
 		daemon.test_authorization =
-			!cmdline_word(enabled, sizeof(enabled),
-				      "fastboot_test_authorization") ||
+			cmdline_word(enabled, sizeof(enabled),
+				     "fastboot_test_authorization") &&
 			strcmp(enabled, "0");
 	}
 	if ((error = install_init(&daemon.state, manifest, true, true)))
@@ -263,7 +269,17 @@ int fastboot_test_daemon(const char *manifest, const char *status_path)
 	write_ready(status_path);
 	daemon.last_activity = monotonic_ms();
 	while (!daemon.state.done && !daemon.error) {
-		error = fastboot_bridge_poll(&daemon.client, 1000);
+		int timeout = -1;
+		int64_t remaining;
+		if (daemon.state.downloading || daemon.state.downloaded) {
+			remaining = (daemon.state.downloading ? 30000 : 60000) -
+				(monotonic_ms() - daemon.last_activity);
+			if (remaining <= 0)
+				timeout = 0;
+			else
+				timeout = remaining > INT_MAX ? INT_MAX : (int)remaining;
+		}
+		error = fastboot_bridge_poll(&daemon.client, timeout);
 		if (error && error != EINTR) {
 			daemon.error = error;
 			break;

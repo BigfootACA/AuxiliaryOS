@@ -8,7 +8,9 @@
 #include <kernel/core/log.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/ipc/ipcbus.h>
+#include <kernel/task/task.h>
 #include <kernel/task/task-api.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/time/timer.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +23,7 @@
 #define FASTBOOT_BRIDGE_FLASH_PER_MIB_MS 60000U
 #define FASTBOOT_BRIDGE_FLASH_MAX_MS 1800000U
 #define FASTBOOT_BRIDGE_ERASE_TIMEOUT_MS 600000U
+#define FASTBOOT_BRIDGE_STAGE_TIMEOUT_MS 60000U
 #define FASTBOOT_BRIDGE_DATA_MAX 65536U
 #define FASTBOOT_BRIDGE_PARTITION_MAX 32U
 #define FASTBOOT_BRIDGE_NAME_MAX 64U
@@ -32,8 +35,9 @@ typedef struct fastboot_bridge {
 	ipcbus_kchannel *events;
 	ipcbus_kmethod *claim, *recover, *release, *reply, *authorize, *progress, *abort;
 	ipcbus_kwatch *watch;
+	delayed_work stage_expiry_work;
 	uint64_t owner_bus, owner_generation, next_id, pending_id;
-	uint64_t stage_token, stage_generation;
+	uint64_t stage_token, stage_generation, stage_deadline;
 	fastboot_session *session;
 	char allow_names[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_NAME_MAX];
 	char allow_guids[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_GUID_MAX];
@@ -44,7 +48,7 @@ typedef struct fastboot_bridge {
 	int pending_status;
 	char pending_code[8], pending_value[512], last_error[512];
 	char pending_kind[16];
-	bool pending, pending_cancelled;
+	bool pending, pending_cancelled, stage_expiry_deferred;
 } fastboot_bridge;
 
 static fastboot_bridge bridge = {
@@ -62,16 +66,51 @@ static void bridge_owner_gone(uint64_t bus, void *private)
 {
 	fastboot_bridge *b = private;
 	uint64_t retired_bus = 0, generation = 0;
+	ipcbus_kwatch *watch = NULL;
 	bool active = false;
 	spinlock_lock(&b->lock);
-	if (b->owner_bus == bus)
+	if (b->owner_bus == bus) {
 		active = bridge_retire_locked(b, &retired_bus, &generation,
 					      false);
+		watch = b->watch;
+		b->watch = NULL;
+	}
 	spinlock_unlock(&b->lock);
+	if (watch)
+		ipcbus_kwatch_cancel(watch);
 	if (active && retired_bus)
 		(void)bridge_deliver_to(b, retired_bus, generation,
 					"download-abort", NULL, NULL, 0, 0, 0, 0);
 	wait_queue_wake_all(&b->wait);
+}
+
+static bool bridge_authorized_caller(ipcbus_kcall *call)
+{
+	uint64_t bus = ipcbus_kcall_bus(call);
+	const char *unit = ipcbus_kcall_role_unit(call);
+	if (!bus)
+		return false;
+	if (ipcbus_kcall_role(call) == AUX_ROLE_SERVICE && unit &&
+		!strcmp(unit, "fastboot-installd"))
+		return true;
+#ifdef CONFIG_SELFTEST
+	{
+		uid_t uid;
+		gid_t gid;
+		char mode[32];
+		ipcbus_kcall_creds(call, &uid, &gid);
+		(void)gid;
+		if (!uid && cmdline_get_value(mode, sizeof(mode),
+					     "fastboot_loopback_test") &&
+			!strcmp(mode, "1"))
+			return true;
+		if (!uid && cmdline_get_value(mode, sizeof(mode),
+					     "fastboot_selftest_mode") &&
+			(!strcmp(mode, "wire-daemon") || !strcmp(mode, "formal")))
+			return true;
+	}
+#endif
+	return false;
 }
 
 static int bridge_answer(ipcbus_kcall *call, int status, const char *text,
@@ -139,15 +178,11 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 	char names[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_NAME_MAX];
 	char guids[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_GUID_MAX];
 	uint64_t bus = ipcbus_kcall_bus(call);
-	uid_t uid;
-	gid_t gid;
 	char mode[16];
 	int64_t version;
 	int64_t request_generation;
 	size_t count;
-	ipcbus_kcall_creds(call, &uid, &gid);
-	(void)gid;
-	if (uid || !bus || bus != b->owner_bus)
+	if (!bridge_authorized_caller(call) || bus != b->owner_bus)
 		return -EACCES;
 	if (!cmdline_get_value(mode, sizeof(mode), "install_mode") ||
 	    strcmp(mode, "fastboot"))
@@ -208,14 +243,10 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 static int bridge_claim(ipcbus_kcall *call, void *private)
 {
 	fastboot_bridge *b = private;
-	uid_t uid;
-	gid_t gid;
 	uint64_t bus = ipcbus_kcall_bus(call);
 	uint64_t generation;
 	char mode[16];
-	ipcbus_kcall_creds(call, &uid, &gid);
-	(void)gid;
-	if (uid || !bus)
+	if (!bridge_authorized_caller(call) || !bus)
 		return -EACCES;
 	if (!cmdline_get_value(mode, sizeof(mode), "install_mode") ||
 	    strcmp(mode, "fastboot"))
@@ -274,6 +305,8 @@ static int bridge_release(ipcbus_kcall *call, void *private)
 	bool active = false;
 	uint64_t bus = ipcbus_kcall_bus(call);
 	int64_t generation;
+	if (!bridge_authorized_caller(call))
+		return -EACCES;
 	if (!ipcbus_view_int(
 		    ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
 		    &generation))
@@ -305,11 +338,7 @@ static int bridge_recover(ipcbus_kcall *call, void *private)
 	fastboot_bridge *b = private;
 	uint64_t bus = ipcbus_kcall_bus(call);
 	uint64_t generation;
-	uid_t uid;
-	gid_t gid;
-	ipcbus_kcall_creds(call, &uid, &gid);
-	(void)gid;
-	if (uid)
+	if (!bridge_authorized_caller(call))
 		return -EACCES;
 	spinlock_lock(&b->lock);
 	if (!bus || b->owner_bus != bus) {
@@ -334,6 +363,8 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 	int64_t generation;
 	size_t length;
 	const char *code, *value;
+	if (!bridge_authorized_caller(call))
+		return -EACCES;
 	if (bus != b->owner_bus || !ipcbus_view_int(id_view, &id) || id < 0 ||
 		!ipcbus_view_int(status_view, &status) ||
 		!(code = ipcbus_view_string(code_view, &length)) || length >= 8)
@@ -381,11 +412,7 @@ static int bridge_progress(ipcbus_kcall *call, void *private)
 	fastboot_bridge *b = private;
 	uint64_t bus = ipcbus_kcall_bus(call);
 	int64_t generation;
-	uid_t uid;
-	gid_t gid;
-	ipcbus_kcall_creds(call, &uid, &gid);
-	(void)gid;
-	if (uid || bus != b->owner_bus)
+	if (!bridge_authorized_caller(call) || bus != b->owner_bus)
 		return -EACCES;
 	if (!ipcbus_view_int(
 		    ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
@@ -413,11 +440,7 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 	uint64_t owner, generation_out;
 	bool active = false;
 	int64_t generation;
-	uid_t uid;
-	gid_t gid;
-	ipcbus_kcall_creds(call, &uid, &gid);
-	(void)gid;
-	if (uid)
+	if (!bridge_authorized_caller(call))
 		return -EACCES;
 	if (!ipcbus_view_int(
 		    ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
@@ -513,6 +536,83 @@ static int bridge_deliver_request(fastboot_bridge *b, uint64_t owner,
 				 event_size, id, token);
 }
 
+static uint64_t bridge_stage_timeout_ms(void)
+{
+	uint64_t timeout = FASTBOOT_BRIDGE_STAGE_TIMEOUT_MS;
+#ifdef CONFIG_SELFTEST
+	char text[16], *end;
+	unsigned long override;
+	if (cmdline_get_value(text, sizeof(text),
+			      "fastboot_bridge_stage_timeout_ms") &&
+	    (override = strtoul(text, &end, 10)) >= 100 && !*end &&
+	    override <= 60000)
+		timeout = override;
+#endif
+	return timeout;
+}
+
+static void bridge_stage_after_request(fastboot_bridge *b)
+{
+	bool arm = false;
+	spinlock_lock(&b->lock);
+	if (b->stage_expiry_deferred) {
+		b->stage_expiry_deferred = false;
+		if (b->stage_token) {
+			b->stage_deadline = timer_read_milliseconds() +
+				bridge_stage_timeout_ms();
+			arm = true;
+		}
+	}
+	spinlock_unlock(&b->lock);
+	if (arm)
+		(void)mod_delayed_work(system_wq, &b->stage_expiry_work,
+				       bridge_stage_timeout_ms());
+}
+
+static void bridge_stage_touch(fastboot_bridge *b, uint64_t token,
+			       uint64_t generation)
+{
+	bool arm = false;
+	spinlock_lock(&b->lock);
+	if (b->stage_token == token && b->stage_generation == generation) {
+		b->stage_expiry_deferred = false;
+		b->stage_deadline = timer_read_milliseconds() +
+			bridge_stage_timeout_ms();
+		arm = true;
+	}
+	spinlock_unlock(&b->lock);
+	if (arm)
+		(void)mod_delayed_work(system_wq, &b->stage_expiry_work,
+				       bridge_stage_timeout_ms());
+}
+
+static void bridge_stage_expire_work(work_struct *work)
+{
+	fastboot_bridge *b = container_of(to_delayed_work(work), fastboot_bridge,
+					 stage_expiry_work);
+	uint64_t owner = 0, generation = 0, token = 0;
+	spinlock_lock(&b->lock);
+	if (b->stage_token && b->stage_deadline &&
+	    timer_read_milliseconds() >= b->stage_deadline) {
+		if (b->pending_id) {
+			b->stage_expiry_deferred = true;
+		} else {
+			owner = b->owner_bus;
+			generation = b->stage_generation;
+			token = b->stage_token;
+			b->stage_token = 0;
+			b->stage_generation = 0;
+			b->stage_deadline = 0;
+			b->stage_expiry_deferred = false;
+		}
+	}
+	spinlock_unlock(&b->lock);
+	if (owner && token)
+		(void)bridge_deliver_to(b, owner, generation, "download-abort",
+				NULL, NULL, 0, 0, 0, token);
+	wait_queue_wake_all(&b->wait);
+}
+
 static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
 				 uint64_t *generation, bool keep_reply)
 {
@@ -535,6 +635,8 @@ static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
 	b->progress_ms = 0;
 	b->stage_token = 0;
 	b->stage_generation = 0;
+	b->stage_deadline = 0;
+	b->stage_expiry_deferred = false;
 	if (session)
 		fastboot_session_clear(session);
 	return active;
@@ -625,7 +727,9 @@ static int bridge_request(fastboot_bridge *b, uint64_t token, uint64_t want_gene
 		spinlock_unlock(&b->lock);
 		return error;
 	}
-	return bridge_wait(b, id, kind, event_size, generation, value, capacity);
+	error = bridge_wait(b, id, kind, event_size, generation, value, capacity);
+	bridge_stage_after_request(b);
+	return error;
 }
 
 static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
@@ -704,7 +808,14 @@ static int bridge_stage_generation(fastboot_bridge *b, uint64_t token,
 		error = ENOTCONN;
 	else if (!b->stage_token || b->stage_token != token)
 		error = ESTALE;
-	else
+	else if (b->stage_deadline && !b->pending_id &&
+		 timer_read_milliseconds() >= b->stage_deadline) {
+		b->stage_token = 0;
+		b->stage_generation = 0;
+		b->stage_deadline = 0;
+		b->stage_expiry_deferred = false;
+		error = ESTALE;
+	} else
 		*generation = b->stage_generation;
 	spinlock_unlock(&b->lock);
 	return error;
@@ -716,6 +827,8 @@ static void bridge_clear_stage(fastboot_bridge *b, uint64_t token)
 	if (!token || b->stage_token == token) {
 		b->stage_token = 0;
 		b->stage_generation = 0;
+		b->stage_deadline = 0;
+		b->stage_expiry_deferred = false;
 	}
 	spinlock_unlock(&b->lock);
 }
@@ -739,6 +852,8 @@ static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 	} else {
 		b->stage_token = token;
 		b->stage_generation = generation;
+		b->stage_deadline = 0;
+		b->stage_expiry_deferred = false;
 	}
 	spinlock_unlock(&b->lock);
 	if (stale_token) {
@@ -765,16 +880,11 @@ static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 		if (b->stage_token == token) {
 			b->stage_token = 0;
 			b->stage_generation = 0;
+			b->stage_deadline = 0;
 		}
 		spinlock_unlock(&b->lock);
-	} else if (!error) {
-		/* Keep the identity captured before delivery; a lost reply can
-		 * still be revoked by the following abort. */
-		spinlock_lock(&b->lock);
-		b->stage_token = token;
-		b->stage_generation = generation;
-		spinlock_unlock(&b->lock);
-	}
+	} else if (!error)
+		bridge_stage_touch(b, token, generation);
 	return error;
 }
 
@@ -789,8 +899,11 @@ static int bridge_download_data(void *private, const void *data, size_t length,
 	error = bridge_stage_generation(b, token, &generation);
 	if (error)
 		return error;
-	return bridge_request(b, token, generation, "download-data", NULL,
-			      data, length, length, NULL, 0, NULL);
+	error = bridge_request(b, token, generation, "download-data", NULL,
+			       data, length, length, NULL, 0, NULL);
+	if (!error)
+		bridge_stage_touch(b, token, generation);
+	return error;
 }
 
 static int bridge_download_end(void *private, uint64_t token, uint64_t size)
@@ -800,8 +913,11 @@ static int bridge_download_end(void *private, uint64_t token, uint64_t size)
 	int error = bridge_stage_generation(b, token, &generation);
 	if (error)
 		return error;
-	return bridge_request(b, token, generation, "download-end", NULL,
-			      NULL, 0, size, NULL, 0, NULL);
+	error = bridge_request(b, token, generation, "download-end", NULL,
+			       NULL, 0, size, NULL, 0, NULL);
+	if (!error)
+		bridge_stage_touch(b, token, generation);
+	return error;
 }
 
 static int bridge_download_abort(void *private, uint64_t token)
@@ -939,28 +1055,39 @@ int fastboot_bridge_bind_session(fastboot_session *session)
 	session->lock = bridge_session_lock;
 	session->unlock = bridge_session_unlock;
 	session->lock_private = &bridge;
-	if (bridge.allow_set)
-		fastboot_session_authorize(session, bridge.allow_ptrs,
-					   bridge.allow_count);
 	spinlock_unlock(&bridge.lock);
 	return 0;
 }
 
 void fastboot_bridge_unbind_session(fastboot_session *session)
 {
+	uint64_t owner = 0, generation = 0;
 	spinlock_lock(&bridge.lock);
 	if (bridge.session == session) {
+		owner = bridge.owner_bus;
+		generation = bridge.owner_generation;
 		bridge.session = NULL;
 		session->lock = NULL;
 		session->unlock = NULL;
 		session->lock_private = NULL;
+		fastboot_session_clear(session);
+		bridge.allow_set = false;
+		bridge.allow_count = 0;
+		bridge.stage_token = 0;
+		bridge.stage_generation = 0;
+		bridge.stage_deadline = 0;
+		bridge.stage_expiry_deferred = false;
 	}
 	spinlock_unlock(&bridge.lock);
+	if (owner)
+		(void)bridge_deliver_to(&bridge, owner, generation, "session-reset",
+				NULL, NULL, 0, 0, 0, 0);
 }
 
 static void fastboot_bridge_init(void)
 {
 	int error;
+	delayed_work_init(&bridge.stage_expiry_work, bridge_stage_expire_work);
 	error = ipcbus_kchannel_create_mode(FASTBOOT_BRIDGE_PATH, "Events", 0400,
 						    &bridge.events);
 	if (error) goto fail;

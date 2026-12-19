@@ -113,12 +113,6 @@ static void tcp_trace(uint64_t connection, const char *event,
 		      (unsigned long long)timestamp,
 		      (unsigned long long)connection, event,
 		      detail[0] ? " " : "", detail);
-	fprintf(stderr, "fastboot-tcp DEBUG mono_us=%llu conn=%llu %s%s%s",
-		(unsigned long long)timestamp,
-		(unsigned long long)connection, event,
-		detail[0] ? " " : "", detail);
-	fputc('\n', stderr);
-	fflush(stderr);
 }
 
 static uint64_t cmdline_u64(const char *key, uint64_t fallback)

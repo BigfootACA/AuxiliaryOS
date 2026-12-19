@@ -276,7 +276,7 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		{
 			uint64_t token = s->staged_token;
 		error = s->backend->flash ? s->backend->flash(s->backend->private,
-							     arg, s->staged_token,
+							     arg, token,
 							     s->expected) :
 			ENOTSUP;
 		s->ready = false;

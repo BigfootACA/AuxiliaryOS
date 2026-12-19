@@ -71,6 +71,7 @@ typedef struct install_state {
 
 int install_init(install_state *, const char *, bool, bool);
 int install_authorize_session(install_state *, int);
+void install_reset_session(install_state *);
 void install_cleanup(install_state *);
 void install_drop_download(install_state *);
 void install_abort_download(install_state *, int);

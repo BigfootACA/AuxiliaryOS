@@ -161,7 +161,7 @@ static int run_normal(void)
 	commit_failed = status_value(STATUS_PATH, "commit_failed");
 	committed = status_value(STATUS_PATH, "committed");
 	passed = !error && WIFEXITED(status) && !WEXITSTATUS(status) &&
-		committed && downloads_failed >= 1 && flashes_ok >= 4 &&
+		!committed && downloads_failed >= 1 && flashes_ok >= 4 &&
 		flashes_failed >= 2 && erases_ok >= 1 && commit_failed >= 1;
 	printf("fastboot-selftest: %s downloads=%u failed=%u flashes=%u "
 	       "failed=%u erases=%u commits=%u committed=%u\n",

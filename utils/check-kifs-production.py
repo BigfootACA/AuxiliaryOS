@@ -26,4 +26,10 @@ for raw in Path(sys.argv[1]).read_text().splitlines():
 confd = entries.get("/bin/confd")
 if not confd or confd[0] != "F" or Path(confd[1]).name != "confd.stripped.elf":
     raise SystemExit("production KIFS must contain the production confd")
-print(f"production KIFS: {len(entries)} unique paths, production confd, no test fixtures")
+for path, source in (
+        ("/bin/fastboot-installd", "fastboot-installd.stripped.elf"),
+        ("/etc/esysmgr/units/fastboot-installd.yaml", "fastboot-installd.yaml")):
+    entry = entries.get(path)
+    if not entry or entry[0] != "F" or Path(entry[1]).name != source:
+        raise SystemExit("production KIFS is missing the installer: " + path)
+print(f"production KIFS: {len(entries)} unique paths, production confd and installer, no test fixtures")

@@ -24,6 +24,11 @@ $(O)/user/fastboot/kernel-secure.c.o: \
 		-c $< -o $@"; \
 	$${CMD} && echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
+target-user-fastboot-installd += $(O)/user/fastboot/main.c.o
+target-user-fastboot-installd += $(fastboot-install-objects) $(fastboot-libs)
+$(O)/user/fastboot-installd.elf: $(target-user-fastboot-installd)
+target-user += $(O)/user/fastboot-installd.stripped.elf
+
 target-user-fastboot-selftest += $(O)/user/fastboot/selftest.c.o
 target-user-fastboot-selftest += $(O)/user/fastboot/testd.c.o
 target-user-fastboot-selftest += $(fastboot-install-objects) $(fastboot-libs)

@@ -902,7 +902,7 @@ static int reboot(void *private, const char *target)
 {
 	(void)private;
 	(void)target;
-	return 0;
+	return ENOTSUP;
 }
 
 static int manifest_from_download(install_state *state)
@@ -1050,15 +1050,9 @@ static int oem(void *private, const char *command, char *value, size_t length)
 		return error;
 	}
 	if (!strcmp(word, "install-commit") && !argument) {
-		if (!state->selftest_backend || state->downloading ||
-		    !state->flashes_ok) {
-			state->commit_failed++;
-			record_error(state, "install-commit", ENOTSUP);
-			return ENOTSUP;
-		}
-		state->committed = true;
-		state->last_error[0] = 0;
-		return 0;
+		state->commit_failed++;
+		record_error(state, "install-commit", ENOTSUP);
+		return ENOTSUP;
 	}
 	if (!strcmp(word, "status") && !argument) {
 		snprintf(value, length,
@@ -1183,6 +1177,17 @@ int install_authorize_session(install_state *state, int active_slot)
 	state->authorization_verified = true;
 	state->active_slot = active_slot;
 	return 0;
+}
+
+void install_reset_session(install_state *state)
+{
+	if (!state)
+		return;
+	install_drop_download(state);
+	manifest_reset(state);
+	state->authorize_pending = false;
+	state->committed = false;
+	state->last_error[0] = 0;
 }
 
 void install_cleanup(install_state *state)

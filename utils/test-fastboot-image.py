@@ -649,14 +649,14 @@ def command_plan(args, images, port):
     fastboot(args, port, "flash", "persist", images["system"], expect=1)
     fastboot(args, port, "flash", "small", images["too_large"], expect=1)
     fastboot(args, port, "flash", "system", images["malformed"], expect=1)
-    fastboot(args, port, "oem", "install-commit")
-    if getvar(args, port, "install-state") != "committed" or \
-            getvar(args, port, "install-committed") != "1":
-        raise RuntimeError("getvar did not publish the committed state")
-    if getvar(args, port, "install-error"):
-        raise RuntimeError("install-error survived a successful commit")
+    fastboot(args, port, "reboot", expect=1)
+    fastboot(args, port, "oem", "install-commit", expect=1)
+    if getvar(args, port, "install-committed") != "0":
+        raise RuntimeError("unsupported install-commit changed committed state")
+    if not getvar(args, port, "install-error"):
+        raise RuntimeError("unsupported install-commit did not retain an error")
     status = fastboot(args, port, "oem", "status")
-    for line in ("install-state=committed", "install-committed=1",
+    for line in ("install-state=", "install-committed=0",
                  "install-flashes=", "install-failed=", "install-error="):
         if line not in status:
             raise RuntimeError(f"oem status INFO missing {line!r}: {status}")
