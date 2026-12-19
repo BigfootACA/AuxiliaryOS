@@ -305,9 +305,16 @@ def restart_without_assistive(guest):
             raise AssertionError("old desktop-shell could not be stopped")
     output = guest.command(
         "desktop-session --display 0 --mode mobile --no-assistive "
-        "> /run/desktop-radio-session.log 2>&1 & echo $!"
+        "> /run/desktop-radio-session.log 2>&1 & "
+        "echo RADIO_SESSION_PID:$!"
     )
-    session_pid = next((pid for pid in output.split() if pid.isdigit()), None)
+    session_pid = None
+    for token in output.split():
+        if token.startswith("RADIO_SESSION_PID:"):
+            pid = token.rsplit(":", 1)[1]
+            if pid.isdigit():
+                session_pid = pid
+                break
     if not session_pid:
         raise AssertionError("replacement desktop-session did not start")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
