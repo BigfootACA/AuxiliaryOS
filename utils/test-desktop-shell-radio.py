@@ -271,18 +271,36 @@ def restart_without_assistive(guest):
                     break
         if not stopped:
             raise AssertionError("old desktop-session could not be stopped")
-    shells = guest.command("pidof desktop-shell || true").split()
+    shells = {
+        pid for pid in guest.command("pidof desktop-shell || true").split()
+        if pid.isdigit()
+    }
     for pid in shells:
-        if pid.isdigit():
-            guest.command(f"kill -TERM {pid} 2>/dev/null || true")
+        guest.command(f"kill -TERM {pid} 2>/dev/null || true")
     if shells:
         stopped = False
-        for _ in Wait("old desktop-shell exits", timeout=10).poll(
+        for _ in Wait("old desktop-shell exits", timeout=2).poll(
                 guest.wait_diagnostics):
-            if not guest.command("pidof desktop-shell || true").split():
+            live = set(guest.command("pidof desktop-shell || true").split())
+            if not shells & live:
                 stopped = True
                 break
             time.sleep(0.05)
+        if not stopped:
+            live = shells & set(
+                guest.command("pidof desktop-shell || true").split()
+            )
+            for pid in live:
+                guest.command(f"kill -KILL {pid} 2>/dev/null || true")
+            for _ in Wait("old desktop-shell is reaped", timeout=10).poll(
+                    guest.wait_diagnostics):
+                live = shells & set(
+                    guest.command("pidof desktop-shell || true").split()
+                )
+                if not live:
+                    stopped = True
+                    break
+                time.sleep(0.05)
         if not stopped:
             raise AssertionError("old desktop-shell could not be stopped")
     guest.command("desktop-session --no-assistive &")
