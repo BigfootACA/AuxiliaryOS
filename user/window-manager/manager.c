@@ -3232,10 +3232,10 @@ static bool wm_transition_start_close_to(
 		.end_opacity=0U,
 		.last_opacity=start_opa,
 		.start_ms=now>=8U?now-8U:0,
-		.next_frame_ms=now+24U,
+		.next_frame_ms = 0,
 		.duration_ms=duration_ms,
 	};
-	wm_transition_request_frame(state);
+	wm_transition_step(state);
 	return true;
 }
 
@@ -3275,6 +3275,7 @@ static void wm_transition_step(wm_state*state){
 		/* Advance immediately so no vsync is skipped if Frame 1 already scanned out. */
 		tr->waiting_first_frame=false;
 		tr->start_ms = now >= 10U ? now - 10U : 0;
+		wm_transition_request_frame(state);
 		state->scene_dirty = true;
 		(void)wm_scene_publish(state);
 	}
@@ -3315,23 +3316,36 @@ static void wm_transition_step(wm_state*state){
 	geom_changed=next_x!=tr->last_x||next_y!=tr->last_y||
 		next_w!=tr->last_w||next_h!=tr->last_h||next_radius!=tr->last_radius;
 	opa_changed=next_opa!=tr->last_opacity;
+	if (!geom_changed && !opa_changed) {
+		tr->next_frame_ms = now + 2U;
+		return;
+	}
+	bool finish_after = !tr->closing && next_x == tr->end_x && next_y == tr->end_y &&
+		next_w == tr->end_w && next_h == tr->end_h &&
+		next_radius == tr->end_radius && next_opa == tr->end_opacity;
+	if (!finish_after)
+		wm_transition_request_frame(state);
 	if(wm_transition_apply(
 		state,tr->target,next_x,next_y,next_w,next_h,next_opa,next_radius,
 		geom_changed,opa_changed,false
 	)){
+		if (!state->transition.active) {
+			if (state->manager.frame_pending && state->manager.frame_request_cookie)
+				(void)gui_window_client_cancel_frame(
+					&state->manager, state->manager.frame_request_cookie
+				);
+			return;
+		}
 		tr->last_x=next_x;
 		tr->last_y=next_y;
 		tr->last_w=next_w;
 		tr->last_h=next_h;
 		tr->last_radius=next_radius;
 		tr->last_opacity=next_opa;
-		if(!tr->closing&&next_x==tr->end_x&&next_y==tr->end_y&&
-			next_w==tr->end_w&&next_h==tr->end_h&&
-			next_radius==tr->end_radius&&next_opa==tr->end_opacity){
-			wm_transition_finish(state,false);
+		if (finish_after) {
+			wm_transition_finish(state, false);
 			return;
 		}
-		wm_transition_request_frame(state);
 	}else{
 		tr->next_frame_ms=now+2U;
 	}

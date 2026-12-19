@@ -4404,7 +4404,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 		shell_refresh_mobile_workspace(state);
 	}
 	if(from_app&&shell_motion_enabled(state))
-		state->wm_transition_quiet_until_ms=shell_now_ms()+220U;
+		state->wm_transition_quiet_until_ms = shell_now_ms() + 260U;
 	if(defer_present){
 		state->accessibility_dirty=true;
 		state->accessibility_due_ms=shell_now_ms()+180U;
@@ -6692,6 +6692,8 @@ static void shell_nav_tasks(lv_event_t*event){
 	}
 	shell_main.mobile_tasks_enter_anim=true;
 	shell_refresh_mobile_workspace(&shell_main);
+	if (from_app && shell_motion_enabled(&shell_main))
+		shell_main.wm_transition_quiet_until_ms = shell_now_ms() + 260U;
 	if(from_app||!lv_anim_count_running())
 		(void)shell_present_blit(shell_main.window);
 	if(from_app&&shell_main.mobile_tasks_active_w&&shell_main.mobile_tasks_active_h){
@@ -14583,8 +14585,9 @@ int desktop_shell_main(int argc,char**argv){
 				shell_refresh_tasks(&shell_main))
 				changed=true;
 			bool app_gone=false;
-			if(shell_main.mobile_view==SHELL_MOBILE_APP&&tasks_changed&&
-				!shell_main.mobile_app_recovery_pending)
+			if (shell_main.mobile_view == SHELL_MOBILE_APP && tasks_changed &&
+			    !shell_main.launch_waiting &&
+			    !shell_main.mobile_app_recovery_pending)
 				app_gone=shell_mobile_app_gone(&shell_main);
 			if(shell_main.mobile_view==SHELL_MOBILE_APP&&
 				desktop_shell_mobile_navigation_app_gone(
