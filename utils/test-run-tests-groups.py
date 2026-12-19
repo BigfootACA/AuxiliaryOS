@@ -3,6 +3,7 @@
 """Exercise the suite's actual Bash selection and alias functions without booting."""
 import hashlib
 from pathlib import Path
+import json
 import os
 import re
 import signal
@@ -577,8 +578,9 @@ elif ('kernel_only_test' in cmdline and 'driver_selftest=' not in cmdline
     text += ('iov_iter self test done: 1 passed, 0 failed\n'
              'cache sync self test done: 1 passed, 0 failed (rwsem loops=20)\n'
              'xarray self test done: 1 passed, 0 failed\n'
-             'filemap self test done: 1 passed, 0 failed\n'
-             'mounted kifs (kifs) on /kifs\n')
+             'filemap self test done: 1 passed, 0 failed\n')
+    if not os.environ.get('FAKE_MISSING_SUITE'):
+        text += 'mounted kifs (kifs) on /kifs\n'
 elif 'rdinit=/bin/wallpaperd-selftest' in cmdline:
     text += 'wallpaperd selftest: all checks passed\n'
 elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
@@ -1552,6 +1554,20 @@ while True:
         self.assertEqual(len(p0_logs), 1)
         self.assertIn('Ran 4 tests', p0_logs[0].read_text())
 
+
+    def test_real_runner_runs_bare_boot_assertions(self):
+        result = self.run_runner('bare')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('ok   bare-smp1: the built in programs are mounted without an archive',
+                      result.stdout)
+        self.assertIn('PASS: 13 checks, 0 failures', result.stdout)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots),
+                         [1, 4])
+        result = self.run_runner('bare', missing=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL bare-smp1: the built in programs are mounted without an archive',
+                      result.stdout)
 
 if __name__ == '__main__':
     unittest.main()
