@@ -47,6 +47,13 @@ static int test_tether_config(void){
 	cJSON_ReplaceItemInObjectCaseSensitive(server,"uplink",cJSON_CreateString("lan0"));
 	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
 		"reject using a downstream link as its own uplink");
+	cJSON_ReplaceItemInObjectCaseSensitive(server,"uplink",cJSON_CreateString("l7_13"));
+	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
+		"resolve the downstream ID before rejecting a self-uplink");
+	cJSON_ReplaceItemInObjectCaseSensitive(server,"interface",cJSON_CreateString("l7_13"));
+	cJSON_ReplaceItemInObjectCaseSensitive(server,"uplink",cJSON_CreateString("lan0"));
+	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
+		"resolve the downstream name before rejecting a self-uplink");
 	cJSON_Delete(n.config);
 	n.config=NULL;
 	return (int)r.failed;

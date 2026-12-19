@@ -280,6 +280,16 @@ netd_link*netd_link_find(netd*n,const char*id){
 	return NULL;
 }
 
+netd_link*netd_link_resolve(netd*n,const char*id_or_name){
+	netd_link*link;
+	if(!n||!id_or_name||!*id_or_name)return NULL;
+	if((link=netd_link_find(n,id_or_name))&&link->present)return link;
+	for(size_t i=0;i<n->nlinks;i++)
+		if(n->links[i].present&&!strcmp(n->links[i].name,id_or_name))
+			return &n->links[i];
+	return NULL;
+}
+
 netd_link*netd_link_find_kernel(netd*n,unsigned ifindex,unsigned incarnation){
 	for(size_t i=0;i<n->nlinks;i++)
 		if(n->links[i].kernel.ifindex==ifindex&&

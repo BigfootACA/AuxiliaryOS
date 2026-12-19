@@ -33,13 +33,6 @@ static int set_masquerade(netd*n,const netd_link*lan,const netd_link*wan,const c
 	return r;
 }
 
-static const netd_link*find_link(netd*n,const char*name){
-	if(name)for(size_t i=0;i<n->nlinks;i++)
-		if(n->links[i].present&&!strcmp(n->links[i].name,name))
-			return &n->links[i];
-	return NULL;
-}
-
 static bool server_running(netd*n,const char*id,const netd_link*lan){
 	char path[NETD_PATH_MAX];
 	ipcbus_result result={0};
@@ -69,10 +62,13 @@ void netd_tether_reconcile(netd*n){
 		}
 	}
 	if(server&&n->dhcpd.ready&&n->dhcpd.available){
-		const netd_link*lan=find_link(n,net_json_string(server,"interface",NULL));
-		const netd_link*wan=find_link(n,uplink);
+		const netd_link*lan=netd_link_resolve(n,
+			net_json_string(server,"interface",NULL));
+		const netd_link*wan=netd_link_resolve(n,uplink);
 		const char*id=net_json_string(server,"id","");
-		if(!lan||!wan||!lan->admin_up||!wan->admin_up||!wan->carrier||!lan->carrier)
+		if(netd_dhcp_server_self_uplink(n,server))r=EINVAL;
+		else if(!lan||!wan||!lan->admin_up||!wan->admin_up||
+		   !wan->carrier||!lan->carrier)
 			r=ENETDOWN;
 		else{
 			int64_t now=net_now_ms();

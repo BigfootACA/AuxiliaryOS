@@ -371,7 +371,6 @@ static int validate_dhcp_server(const cJSON*server){
 	if(pool_end-pool_start+1>256)return EINVAL;
 	text=net_json_string(server,"uplink",NULL);
 	if(text&&(!valid_interface(text)||strchr(text,'*')||
-	   !strcmp(text,net_json_string(server,"interface",""))||
 	   (address>=pool_start&&address<=pool_end)||
 	   net_json_string(server,"router",NULL)))return EINVAL;
 	text=net_json_string(server,"router",NULL);
@@ -510,6 +509,14 @@ int netd_config_default(cJSON**out){
 	return 0;
 }
 
+bool netd_dhcp_server_self_uplink(netd*n,const cJSON*server){
+	netd_link*lan,*wan;
+	if(!n||!server)return false;
+	lan=netd_link_resolve(n,net_json_string(server,"interface",NULL));
+	wan=netd_link_resolve(n,net_json_string(server,"uplink",NULL));
+	return lan&&wan&&lan==wan;
+}
+
 int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	static const char*const root_keys[]={"schema","revision","policy",
 		"profiles","dns","dhcp_servers","validation"};
@@ -520,7 +527,6 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 		"static_records"};
 	const cJSON*profiles,*policy,*dns,*servers;
 	unsigned shares=0;
-	(void)n;
 	if(!object_keys(value,root_keys,ARRAY_SIZE(root_keys))||
 	   !valid_int(value,"schema",false,1,1)||
 	   !valid_int(value,"revision",false,1,INT_MAX))CONFIG_FAIL("invalid root");
@@ -568,6 +574,8 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 		const char*id=net_json_string(server,"id",NULL);
 		bool found=false;
 		if(validate_dhcp_server(server))CONFIG_FAIL("invalid dhcp server");
+		if(netd_dhcp_server_self_uplink(n,server))
+			CONFIG_FAIL("uplink must differ from DHCP server interface");
 		if(net_json_string(server,"uplink",NULL)&&net_json_bool(server,"enabled",true)&&++shares>1)
 			CONFIG_FAIL("only one tethered DHCP server can be enabled");
 		for(const cJSON*item=profiles->child;item;item=item->next)

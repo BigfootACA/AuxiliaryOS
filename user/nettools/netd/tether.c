@@ -7,16 +7,6 @@
 #include"../nettools.h"
 #include"netd.h"
 
-static netd_link*server_link(netd*n,const char*interface){
-	netd_link*link;
-	if(!interface)return NULL;
-	if((link=netd_link_find(n,interface)))return link;
-	for(size_t i=0;i<n->nlinks;i++)
-		if(n->links[i].present&&!strcmp(n->links[i].name,interface))
-			return &n->links[i];
-	return NULL;
-}
-
 static void write_strings(ipcbus_writer*w,const char*key,const cJSON*array){
 	ipcbus_write_key(w,key);ipcbus_write_array_begin(w);
 	if(cJSON_IsArray(array))
@@ -86,7 +76,7 @@ int netd_dhcp_server_write(netd*n,ipcbus_writer*w){
 		const char*uplink=net_json_string(server,"uplink",NULL);
 		const char*domain=net_json_string(server,"domain",NULL);
 		char gateway[INET_ADDRSTRLEN];
-		netd_link*link=server_link(n,interface);
+		netd_link*link=netd_link_resolve(n,interface);
 		if(!id||!link||!link->present||
 		   !net_json_bool(server,"enabled",true))continue;
 		ipcbus_write_map_begin(w);

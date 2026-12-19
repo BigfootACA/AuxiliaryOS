@@ -328,6 +328,7 @@ extern cJSON*netd_link_state_json(netd*n,netd_link*link);
 extern cJSON*netd_connection_state_json(netd*n,netd_connection*connection);
 extern cJSON*netd_profile_summary_json(netd*n,netd_profile*profile);
 extern netd_link*netd_link_find(netd*n,const char*id);
+extern netd_link*netd_link_resolve(netd*n,const char*id_or_name);
 extern netd_link*netd_link_find_kernel(netd*n,unsigned ifindex,
 	unsigned incarnation);
 extern netd_connection*netd_connection_find(netd*n,const char*id);
@@ -437,6 +438,7 @@ extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
 extern int netd_subscribe_dhcp(netd*n);
 extern int netd_dhcp_server_write(netd*n,ipcbus_writer*w);
 extern void netd_tether_reconcile(netd*n);
+extern bool netd_dhcp_server_self_uplink(netd*n,const cJSON*server);
 extern cJSON*netd_dhcp_servers_json(netd*n);
 extern int netd_dhcp_configure_server(netd*n,const cJSON*value,int expected,
 	char*error,size_t size);
