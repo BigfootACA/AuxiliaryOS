@@ -2103,6 +2103,7 @@ CASE_PENDING=()
 CASE_ORDER=()
 CASE_SEQUENCE=0
 declare -A CASE_PIDS=() CASE_RESULTS=() CASE_STATUS=() CASE_NAMES=()
+declare -A CASE_STATUS_FILE=()
 abort_cases(){
 	local id pid live
 	live=$'\n'"$(jobs -pr;jobs -ps)"$'\n'
@@ -2116,12 +2117,17 @@ abort_cases(){
 	CASE_PENDING=()
 	exit 1
 }
+case_status_file(){
+	local id=$1 name=${CASE_NAMES[$1]}
+	printf '%s/status-%s-%s\n' "$LOGDIR" "$id" "$name"
+}
 reap_case(){
 	local deadline=$((SECONDS+${RUN_TESTS_REAP_LIMIT:-1800})) status id status_file
 	while [ "${#CASE_PENDING[@]}" -gt 0 ];do
 		local remaining=() reaped=0
 		for id in "${CASE_PENDING[@]}";do
-			status_file="$LOGDIR/status-$id-${CASE_NAMES[$id]}"
+			status_file="${CASE_STATUS_FILE[$id]}"
+			status_file=$(readlink -f "$status_file")
 			if [ -s "$status_file" ];then
 				status=$(cat "$status_file")
 				case "$status" in ''|*[!0-9]*)abort_cases;; esac
@@ -2129,7 +2135,13 @@ reap_case(){
 				CASE_STATUS[$id]="$status"
 				reaped=1
 			else
-				remaining+=("$id")
+				if ! kill -0 "${CASE_PIDS[$id]}" 2>/dev/null;then
+					status=1
+					printf '%s\n' "$status" >"$status_file"
+					CASE_STATUS[$id]="$status"
+				else
+					remaining+=("$id")
+				fi
 			fi
 		done
 		CASE_PENDING=("${remaining[@]}")
@@ -2152,6 +2164,7 @@ flush_cases(){
 	done
 	CASE_ORDER=()
 	CASE_PIDS=()
+	CASE_STATUS_FILE=()
 	CASE_RESULTS=()
 	CASE_STATUS=()
 	CASE_NAMES=()
@@ -2165,7 +2178,7 @@ finish_queued_case(){
 }
 
 queue_case(){
-	local name="$1" result status pid id watchdog
+	local name="$1" result output pid id status_file status watchdog
 	local case_pid runner_pid=$$
 	register_case "$name"
 	group_runs_case "$name"||return 0
@@ -2176,7 +2189,8 @@ queue_case(){
 	CASE_SEQUENCE=$((CASE_SEQUENCE+1))
 	id="$CASE_SEQUENCE"
 	result="$LOGDIR/result-$id-$name"
-	status="$LOGDIR/status-$id-$name"
+	output="$LOGDIR/output-$id-$name"
+	status_file="$LOGDIR/status-$id-$name"
 	# Each child owns a process group, including its timeout/QEMU descendants.
 	set -m
 	(
@@ -2186,12 +2200,15 @@ queue_case(){
 			"$runner_pid" "$case_pid" &
 		watchdog=$!
 		trap 'finish_queued_case "$watchdog"' EXIT
-		run_case "$@" >"$result" 2>&1
-		printf '%s\n' "$?" >"$status"
+		run_case "$@" >"$output" 2>&1
+		status=$?
+		cp "$output" "$result"
+		printf '%s\n' "$status" >"$status_file"
 	)&
 	pid=$!
 	set +m
 	CASE_PIDS[$id]="$pid"
+	CASE_STATUS_FILE[$id]="$status_file"
 	CASE_PENDING+=("$id")
 	CASE_ORDER+=("$id")
 	CASE_RESULTS[$id]="$result"
