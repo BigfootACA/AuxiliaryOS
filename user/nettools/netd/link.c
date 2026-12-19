@@ -95,10 +95,20 @@ static void write_info(ipcbus_writer*w,netd*n,netd_link*link){
 	ipcbus_write_map_end(w);
 	ipcbus_write_key(w,"name");ipcbus_write_string(w,link->name);
 	ipcbus_write_key(w,"kind");ipcbus_write_string(w,link->kind);
-	ipcbus_write_key(w,"hardware");ipcbus_write_blob(w,link->hardware,
-		link->hardware_len);
 	ipcbus_write_map_end(w);
 	(void)n;
+}
+
+static cJSON*public_neighbours(const cJSON*source){
+	cJSON*empty=NULL;
+	cJSON*copy;
+	if(!source&&!(empty=cJSON_CreateArray()))return NULL;
+	copy=cJSON_Duplicate(source?source:empty,1);
+	cJSON_Delete(empty);
+	if(!copy)return NULL;
+	for(cJSON*item=copy->child;item;item=item->next)
+		if(cJSON_IsObject(item))cJSON_DeleteItemFromObjectCaseSensitive(item,"hardware");
+	return copy;
 }
 
 cJSON*netd_link_state_json(netd*n,netd_link*link){
@@ -125,8 +135,11 @@ cJSON*netd_link_state_json(netd*n,netd_link*link){
 		cJSON_Duplicate(link->addresses,1):cJSON_CreateArray());
 	cJSON_AddItemToObject(state,"routes",link->routes?
 		cJSON_Duplicate(link->routes,1):cJSON_CreateArray());
-	cJSON_AddItemToObject(state,"neighbours",link->neighbours?
-		cJSON_Duplicate(link->neighbours,1):cJSON_CreateArray());
+	{
+		cJSON*neighbours=public_neighbours(link->neighbours);
+		if(!neighbours){cJSON_Delete(state);return NULL;}
+		cJSON_AddItemToObject(state,"neighbours",neighbours);
+	}
 	cJSON_AddItemToObject(state,"ra_dns",link->ra_dns?
 		cJSON_Duplicate(link->ra_dns,1):cJSON_CreateObject());
 	{

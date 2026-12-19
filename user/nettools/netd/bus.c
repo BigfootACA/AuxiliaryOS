@@ -705,8 +705,11 @@ int netd_link_method(netd*netd,netd_link*link,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg){
 	int r;
 	if(!link||!link->present)return netd_call_error(call,ENOENT,"link not found");
-	if(!strcmp(name,"Neighbours"))
+	if(!strcmp(name,"Neighbours")){
+		if(!netd_admin(msg))return netd_call_error(call,EACCES,
+			"network administration required");
 		return link_neighbours(netd,call,link,msg->value);
+	}
 	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
 	if(!strcmp(name,"SetLink"))r=link_set(netd,call,link,msg->value);
 	else if(!strcmp(name,"SetNeighbour"))
