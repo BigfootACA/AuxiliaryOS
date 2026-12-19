@@ -183,6 +183,16 @@ class Groups(unittest.TestCase):
         self.run_shell('RUN_GROUP_LIST=(gunyah-rpc-smp4); group_runs_case gunyah-smp4')
         self.run_shell('RUN_GROUP_LIST=(gunyah-backend-smp4); group_runs_case gunyah-smp4')
 
+    def test_bootmgrd_firmware_result_selects_only_firmware_case(self):
+        selected = self.run_shell(
+            'RUN_GROUP_LIST=(bootmgrd-firmware-result); '
+            'for name in bootmgrd-ovmf-firmware bootmgrd-ovmf-mock '
+            'bootmgrd-selftest; do '
+            'group_runs_case "$name" && echo "$name"; done; true')
+        self.assertEqual(selected.splitlines(), ['bootmgrd-ovmf-firmware'])
+        groups = self.run_shell('case_groups bootmgrd-ovmf-firmware')
+        self.assertIn('bootmgrd-firmware-result', groups.splitlines())
+
     def test_bootmem_group_pulls_kernel_producers(self):
         self.run_shell('RUN_TEST_GROUPS=bootmem; select_groups; '
                        'group_runs_case all-kernel-smp1 && group_runs_case all-smp1')

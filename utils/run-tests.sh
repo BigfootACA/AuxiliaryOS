@@ -313,6 +313,7 @@ case_group(){
 		pkgd) echo grant;;
 		role-exec) echo security;;
 		ktools-sensor-native|sensor-credential-drop) echo sensor;;
+		bootmgrd-ovmf-firmware) echo bootmgrd-firmware-result;;
 		*) echo "$name";;
 	esac
 }
@@ -737,9 +738,10 @@ group_runs_case(){
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
-		bootmgrd-*)
+		bootmgrd-ovmf-firmware)
 			group_matches_case bootmgrd&&return 0
 			group_selected bootmgrd-firmware-result&&return 0;;
+		bootmgrd-*)group_matches_case bootmgrd;;
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
@@ -2102,6 +2104,9 @@ run_uefi_bootmgr_case(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	EXECUTED_CASES+=("$name")
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
 		say "  skip $name: no uefi firmware installed"
 		TESTS=$((TESTS-1))
