@@ -2452,6 +2452,11 @@ static void test_script_timeout_close(int bus,pid_t httpd){
 		}
 		if(!responded||response_a.status!=504)dump_response("timeout close",&response_a);
 	}
+	if(!(configured&&armed&&sent&&running&&stopped&&released&&closed&&responded&&
+		response_a.status==504))
+		printf("httpd selftest: timeout close state configured=%d armed=%d sent=%d running=%d "
+			"stopped=%d released=%d closed=%d responded=%d status=%d\n",
+			configured,armed,sent,running,stopped,released,closed,responded,response_a.status);
 	check(configured&&armed&&sent&&running&&stopped&&released&&closed&&responded&&
 		response_a.status==504,"script timeout wins when the worker closes after the deadline");
 	if(fd>=0)close(fd);
@@ -2487,10 +2492,10 @@ static void test_script_timeout_large(int bus,pid_t httpd){
 			}
 		}
 		if(ready&&stopped){
-			while(now_ms()<ready_at+HTTPD_TEST_TIMEOUT_CLOSE_MS)usleep(10000);
 			released=conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,
 				ipcbus_value_string("go"))==0;
 			finished=released&&wait_timeout_log(bus,&logs,"large-done",20000);
+			while(now_ms()<ready_at+HTTPD_TEST_TIMEOUT_CLOSE_MS)usleep(10000);
 		}
 		if(stopped)kill(httpd,SIGCONT);
 		if(sent){
