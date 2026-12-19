@@ -66,6 +66,10 @@ SECTIONS {
 }
 
 DECL_SECTION_INFO(kernel);
+#if CONFIG_KERNEL_IMAGE_SIZE_MAX > 0
+ASSERT(_kernel_size <= (CONFIG_KERNEL_IMAGE_SIZE_MAX * 0x100000),
+	"arm64 boot image exceeds CONFIG_KERNEL_IMAGE_SIZE_MAX (MiB)");
+#endif
 DECL_SECTION_INFO(setuphead);
 DECL_SECTION_INFO(setupstack);
 DECL_SECTION_INFO(setupheap);

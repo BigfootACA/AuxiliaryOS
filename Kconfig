@@ -33,6 +33,17 @@ config ARM
 config ARM64
 	def_bool "$(ARCH)" = "arm64"
 
+config KERNEL_IMAGE_SIZE_MAX
+	int "Maximum arm64 boot image size in MiB (0 for unlimited)"
+	depends on ARM64
+	range 0 4095
+	default 0
+	help
+	  Reject the link if the page-aligned in-memory image exceeds this
+	  budget. This is the extent advertised in the Linux Image header
+	  and the PE SizeOfImage field, including BSS and early boot storage.
+	  Set the budget to zero for configurations without a loader limit.
+
 config RISCV
 	def_bool "$(ARCH)" = "riscv32" || "$(ARCH)" = "riscv64"
 

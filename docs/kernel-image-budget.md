@@ -1,5 +1,11 @@
 # Uncompressed boot image budget
 
+`CONFIG_KERNEL_IMAGE_SIZE_MAX` limits the in-memory extent from the kernel
+image load address through the last loadable section. The arm64 linker checks
+this extent directly, including zero-filled gaps; it is independent of the
+compressed file size. The SM8750 and QCS8750 configurations set the limit to
+36 MiB to fit the bootloader's reserved kernel region.
+
 `CONFIG_KERNEL_IMAGE_MAX_SIZE` limits the raw `kernel.kern`, including zero
 filled gaps before later loadable sections. The build subtracts
 `CONFIG_KERNEL_IMAGE_HEADROOM` before accepting an image. It checks both

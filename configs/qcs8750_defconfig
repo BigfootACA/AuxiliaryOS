@@ -1,5 +1,6 @@
 # CONFIG_FULL is not set
 # CONFIG_QEMU is not set
+CONFIG_KIFS_COMPRESS_ZSTD=y
 # CONFIG_SELFTEST is not set
 # CONFIG_FULL_SELFTEST is not set
 CONFIG_FAT_FS=y
