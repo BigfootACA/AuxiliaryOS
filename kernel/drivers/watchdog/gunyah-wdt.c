@@ -11,8 +11,11 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
+#include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 #include<kernel/soc/watchdog.h>
 #include<smccc.h>
 #include"gunyah-wdt-internal.h"
@@ -30,6 +33,7 @@
 #define GUNYAH_WDT_TIMEOUT      15U
 
 static watchdog_device gunyah_wdt;
+static bool gunyah_early_armed;
 static gunyah_watchdog_effective_state gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
 
 static const char*gunyah_wdt_call_name(uint32_t func,uint32_t arg1){
@@ -43,22 +47,34 @@ static const char*gunyah_wdt_call_name(uint32_t func,uint32_t arg1){
 	return "unknown";
 }
 
-static int gunyah_wdt_call(uint32_t func,uint32_t arg1,uint32_t arg2,arm_smccc_res*res){
-	arm_smccc_res local;
+static int gunyah_wdt_smc_real(uint32_t func,uint32_t arg1,uint32_t arg2,uint64_t*elapsed_ms){
+	arm_smccc_res res;
 	int result;
-	if(!res)res=&local;
-	arm_smccc_smc(func,arg1,arg2,0,0,0,0,0,res);
-	if(!res->a0){
+	arm_smccc_smc(func,arg1,arg2,0,0,0,0,0,&res);
+	if(elapsed_ms)*elapsed_ms=res.a2;
+	if(!res.a0){
 		if(func==GUNYAH_WDT_PING)return 0;
 		log_debug("Gunyah watchdog SMC %s %#x(%#x,%#x) returned a0=0",
 			gunyah_wdt_call_name(func,arg1),func,arg1,arg2);
 		return 0;
 	}
-	result=(int32_t)res->a0==SMCCC_RET_NOT_SUPPORTED?ENOTSUP:EINVAL;
+	result=(int32_t)res.a0==SMCCC_RET_NOT_SUPPORTED?ENOTSUP:EINVAL;
 	log_warn("Gunyah watchdog SMC %s %#x(%#x,%#x) returned a0=%#x (%s)",
 		gunyah_wdt_call_name(func,arg1),func,arg1,arg2,
-		(uint32_t)res->a0,strerror(result));
+		(uint32_t)res.a0,strerror(result));
 	return result;
+}
+
+static gunyah_watchdog_smc gunyah_smc=gunyah_wdt_smc_real;
+
+gunyah_watchdog_smc gunyah_watchdog_set_smc(gunyah_watchdog_smc smc){
+	gunyah_watchdog_smc previous=gunyah_smc;
+	gunyah_smc=smc?:gunyah_wdt_smc_real;
+	return previous;
+}
+
+static int gunyah_wdt_call(uint32_t func,uint32_t arg1,uint32_t arg2,uint64_t*elapsed_ms){
+	return gunyah_smc(func,arg1,arg2,elapsed_ms);
 }
 
 static const char*gunyah_watchdog_state_name(gunyah_watchdog_effective_state state){
@@ -136,16 +152,16 @@ static int gunyah_wdt_set_timeout(watchdog_device*wd,uint32_t seconds){
 }
 
 static int gunyah_wdt_get_timeleft(watchdog_device*wd,uint32_t*seconds){
-	arm_smccc_res res;
+	uint64_t elapsed_ms=0;
 	uint32_t elapsed;
 	int r;
-	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&res))!=0){
+	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&elapsed_ms))!=0){
 		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
 		gunyah_watchdog_report("status",r,gunyah_wdt_state);
 		return r;
 	}
 	gunyah_watchdog_report("status",0,gunyah_wdt_state);
-	elapsed=(uint32_t)(res.a2/1000U);
+	elapsed=(uint32_t)(elapsed_ms/1000U);
 	*seconds=elapsed<wd->timeout?wd->timeout-elapsed:0;
 	return 0;
 }
@@ -159,18 +175,22 @@ static const watchdog_ops gunyah_wdt_ops={
 };
 
 int gunyah_watchdog_register(device*dev){
-	arm_smccc_res res;
+	uint64_t elapsed_ms=0;
 	int r;
-	if(gunyah_wdt.registered)return 0;
+	if(gunyah_wdt.registered){
+		if(dev&&!gunyah_wdt.dev)gunyah_wdt.dev=dev;
+		log_debug("Gunyah watchdog already registered");
+		return 0;
+	}
 	/* As Linux gunyah_wdt_probe(): an unimplemented STATUS means no watchdog. */
-	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&res))!=0){
+	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&elapsed_ms))!=0){
 		gunyah_wdt_state=GUNYAH_WATCHDOG_STATE_UNKNOWN;
 		gunyah_watchdog_report("status",r,gunyah_wdt_state);
 		return r==ENOTSUP?ENODEV:r;
 	}
 	gunyah_watchdog_report("status",0,gunyah_wdt_state);
 	log_debug("Gunyah watchdog found, %"FMT_U64" ms since the last ping; effective state %s",
-		(uint64_t)res.a2,gunyah_watchdog_state_name(gunyah_wdt_state));
+		elapsed_ms,gunyah_watchdog_state_name(gunyah_wdt_state));
 	gunyah_wdt=(watchdog_device){
 		.name="gunyah-wdt",
 		.dev=dev,
@@ -182,37 +202,129 @@ int gunyah_watchdog_register(device*dev){
 	return watchdog_register(&gunyah_wdt);
 }
 
-bool gunyah_watchdog_dt_present(const void*tree){
-	(void)tree;
-	return false;
-}
+static const char*const gunyah_dt_compatibles[]={
+	"qcom,gunyah-hypervisor",
+	"qcom,haven-hypervisor",
+	"gunyah-hypervisor",
+	"qcom,scm",
+};
 
-gunyah_watchdog_smc gunyah_watchdog_set_smc(gunyah_watchdog_smc smc){
-	(void)smc;
-	return NULL;
+bool gunyah_watchdog_dt_present(const void*tree){
+	int psci;
+	if(!tree||fdt_check_header(tree))return false;
+	if((psci=fdt_path_offset(tree,"/psci"))<0)return false;
+	if(fdt_stringlist_search(tree,psci,"method","smc")<0)return false;
+	for(size_t i=0;i<ARRAY_SIZE(gunyah_dt_compatibles);i++)
+		if(fdt_node_offset_by_compatible(tree,-1,gunyah_dt_compatibles[i])>=0)return true;
+	return false;
 }
 
 int gunyah_watchdog_early_arm_with(const void*tree,gunyah_watchdog_smc smc){
-	(void)tree;
-	(void)smc;
-	return ENOSYS;
+	watchdog_device early={.timeout=GUNYAH_WDT_MAX_TIMEOUT};
+	uint64_t elapsed_ms=0;
+	int r;
+	if(gunyah_early_armed)return 0;
+	if(!gunyah_watchdog_dt_present(tree)){
+		log_debug("Gunyah watchdog not selected by the device tree");
+		return ENODEV;
+	}
+	if(smc)(void)gunyah_watchdog_set_smc(smc);
+	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&elapsed_ms))!=0)return r==ENOTSUP?ENODEV:r;
+	if((r=gunyah_watchdog_start_service(&early,gunyah_wdt_invoke,&gunyah_wdt_state))!=0){
+		log_debug("Gunyah watchdog early arm failed: %d",r);
+		return r;
+	}
+	gunyah_early_armed=true;
+	log_debug("Gunyah watchdog armed early for %u s, %"FMT_U64" ms since the last ping",
+		early.timeout,elapsed_ms);
+	return 0;
+}
+
+int gunyah_watchdog_early_arm(const void*tree){
+	return gunyah_watchdog_early_arm_with(tree,NULL);
 }
 
 bool gunyah_watchdog_early_armed(void){
-	return false;
+	return gunyah_early_armed;
 }
 
-int gunyah_watchdog_early_hand_over(void){
-	return ENOSYS;
+static int gunyah_early_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	(void)participant;
+	*prepared=NULL;
+	return 0;
 }
 
-void gunyah_watchdog_early_reset(void){
+static int gunyah_early_handoff_drain(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+	return 0;
 }
+
+static void gunyah_early_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static void gunyah_early_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static int gunyah_early_handoff_stop(device_handoff_participant*participant,void*prepared){
+	int r;
+	(void)participant;
+	(void)prepared;
+	if(!gunyah_early_armed)return 0;
+	if((r=gunyah_wdt_call(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_DISABLE,0,NULL))!=0)return r;
+	gunyah_early_armed=false;
+	return 0;
+}
+
+static const device_handoff_ops gunyah_early_handoff_ops={
+	.prepare=gunyah_early_handoff_prepare,
+	.drain=gunyah_early_handoff_drain,
+	.rollback=gunyah_early_handoff_rollback,
+	.release=gunyah_early_handoff_release,
+	.stop=gunyah_early_handoff_stop,
+};
+
+static device_handoff_participant gunyah_early_handoff={
+	.name="gunyah-wdt-early",
+	.ops=&gunyah_early_handoff_ops,
+	.phase=DEVICE_HANDOFF_PRODUCER,
+};
 
 device_handoff_participant*gunyah_watchdog_early_handoff(void){
-	return NULL;
+	return &gunyah_early_handoff;
 }
 
 int gunyah_watchdog_early_handoff_register(void){
-	return ENOSYS;
+	if(gunyah_early_handoff.registered)return 0;
+	return device_handoff_register(&gunyah_early_handoff);
 }
+
+int gunyah_watchdog_early_hand_over(void){
+	int r;
+	if(!gunyah_early_armed)return ENODEV;
+	if((r=gunyah_watchdog_early_handoff_register())!=0)
+		log_debug("Gunyah watchdog early handoff participant failed: %d",r);
+	if((r=gunyah_watchdog_register(NULL))!=0){
+		(void)gunyah_wdt_call(GUNYAH_WDT_CONTROL,GUNYAH_WDT_CTRL_DISABLE,0,NULL);
+		gunyah_early_armed=false;
+		log_debug("Gunyah watchdog hand-over failed: %d, disarmed",r);
+		return r;
+	}
+	log_debug("Gunyah watchdog handed to the supervisor");
+	return 0;
+}
+
+void gunyah_watchdog_early_reset(void){
+	if(gunyah_early_handoff.registered)(void)device_handoff_unregister(&gunyah_early_handoff);
+	gunyah_early_armed=false;
+}
+
+static void gunyah_watchdog_task_init(void){
+	if(gunyah_early_armed)(void)gunyah_watchdog_early_hand_over();
+}
+
+REGISTER_TASK_INIT(gunyah_watchdog_task_init);

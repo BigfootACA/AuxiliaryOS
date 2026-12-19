@@ -76,5 +76,13 @@ extern int watchdog_pretimeout_unregister(watchdog_pretimeout*entry);
 extern int watchdog_pretimeout_notify(void);
 /* Gunyah hypervisor watchdog behind SMCCC; ENODEV when the hypervisor lacks it. */
 extern int gunyah_watchdog_register(device*dev);
+#ifdef CONFIG_WATCHDOG_QCOM
+extern int gunyah_watchdog_early_arm(const void*tree);
+#else
+static inline int gunyah_watchdog_early_arm(const void*tree){
+	(void)tree;
+	return ENODEV;
+}
+#endif
 
 #endif

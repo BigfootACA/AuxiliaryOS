@@ -35,6 +35,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/dyndbg.h>
+#include<kernel/soc/watchdog.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/firmware/acpi-input.h>
@@ -333,6 +334,7 @@ void kernel_main(void){
 
 	// validate device tree
 	kernel_check_fdt();
+	(void)gunyah_watchdog_early_arm(fdt_virt_address);
 	charger_mode = cmdline_charger_mode();
 	/* Apply only the immutable boot policy captured before userspace exists. */
 	PANIC_IF(kiosk_guard_boot_init()!=0,"initialize kiosk boot policy failed: %s",strerr);

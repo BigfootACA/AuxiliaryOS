@@ -150,7 +150,7 @@ static int watchdog_force_lockup(void*arg){
 
 static void watchdog_start_lockup_test(watchdog_device*wd){
 	int r;
-	if(!watchdog_lockup_test||!wd->dev||
+	if(!watchdog_lockup_test||
 		__atomic_exchange_n(&watchdog_lockup_started,true,__ATOMIC_ACQ_REL))return;
 	task*worker=task_create_kernel_ex("watchdog-lockup-test",watchdog_force_lockup,NULL,TASK_PRIORITY_DEFAULT,true);
 	if(!worker){r=errno?:ENOMEM;goto fail;}
