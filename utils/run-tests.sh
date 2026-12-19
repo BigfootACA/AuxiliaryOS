@@ -2103,10 +2103,6 @@ CASE_PENDING=()
 CASE_ORDER=()
 CASE_SEQUENCE=0
 declare -A CASE_PIDS=() CASE_RESULTS=() CASE_STATUS=() CASE_NAMES=()
-CASE_PIPE="$LOGDIR/case-events-$$"
-mkfifo "$CASE_PIPE"||exit 2
-exec {CASE_EVENT_FD}<>"$CASE_PIPE"
-rm "$CASE_PIPE"
 abort_cases(){
 	local id pid live
 	live=$'\n'"$(jobs -pr;jobs -ps)"$'\n'
@@ -2121,21 +2117,24 @@ abort_cases(){
 	exit 1
 }
 reap_case(){
-	local id pid status pending remaining=()
-	# Longest measured boot was1002s. This is a missing-event guard.
-	if ! read -r -t "${RUN_TESTS_REAP_LIMIT:-1800}" -u "$CASE_EVENT_FD" id pid status;then
-		abort_cases
-	fi
-	if [[ ! "$id" =~ ^[0-9]+$ || ! "$pid" =~ ^[0-9]+$ || ! "$status" =~ ^[0-9]+$ ]]||
-		[ "${CASE_PIDS[$id]:-}" != "$pid" ]||[ -n "${CASE_STATUS[$id]+set}" ]||[ "$status" -gt 255 ];then
-		echo "FAIL case completion event: last id=$id pid=$pid status=$status (unknown or duplicate)"
-		abort_cases
-	fi
-	CASE_STATUS[$id]="$status"
-	for pending in "${CASE_PENDING[@]}";do
-		[ "$pending" = "$id" ]||remaining+=("$pending")
+	local deadline=$((SECONDS+${RUN_TESTS_REAP_LIMIT:-1800})) status
+	while [ "${#CASE_PENDING[@]}" -gt 0 ];do
+		local remaining=() id status_file reaped=0
+		for id in "${CASE_PENDING[@]}";do
+			status_file="$LOGDIR/status-$id-${CASE_NAMES[$id]}"
+			if [ -s "$status_file" ];then
+				status=$(cat "$status_file")
+				CASE_STATUS[$id]="$status"
+				reaped=1
+			else
+				remaining+=("$id")
+			fi
+		done
+		CASE_PENDING=("${remaining[@]}")
+		[ "$reaped" -eq 0 ]||return 0
+		[ "$SECONDS" -lt "$deadline" ]||abort_cases
+		sleep 0.1
 	done
-	CASE_PENDING=("${remaining[@]}")
 }
 
 flush_cases(){
@@ -2157,15 +2156,15 @@ flush_cases(){
 }
 
 finish_queued_case(){
-	local status=$? watchdog="$1" id="$2" case_pid="$3"
+	local status=$? watchdog="$1"
 	kill "$watchdog" 2>/dev/null||true
 	wait "$watchdog" 2>/dev/null||true
-	printf "%s %s %s\n" "$id" "$case_pid" "$status" >&"$CASE_EVENT_FD"
 	return "$status"
 }
 
 queue_case(){
-	local name="$1" result pid id watchdog case_pid runner_pid=$$
+	local name="$1" result status pid id watchdog
+	local case_pid runner_pid=$$
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	if [ "$JOBS" = 1 ];then
@@ -2175,6 +2174,7 @@ queue_case(){
 	CASE_SEQUENCE=$((CASE_SEQUENCE+1))
 	id="$CASE_SEQUENCE"
 	result="$LOGDIR/result-$id-$name"
+	status="$LOGDIR/status-$id-$name"
 	# Each child owns a process group, including its timeout/QEMU descendants.
 	set -m
 	(
@@ -2183,8 +2183,9 @@ queue_case(){
 		python3 "$TOPDIR/utils/run-tests-isolate.py" --watch-parent \
 			"$runner_pid" "$case_pid" &
 		watchdog=$!
-		trap 'finish_queued_case "$watchdog" "$id" "$case_pid"' EXIT
+		trap 'finish_queued_case "$watchdog"' EXIT
 		run_case "$@" >"$result" 2>&1
+		printf '%s\n' "$?" >"$status"
 	)&
 	pid=$!
 	set +m
@@ -2192,6 +2193,7 @@ queue_case(){
 	CASE_PENDING+=("$id")
 	CASE_ORDER+=("$id")
 	CASE_RESULTS[$id]="$result"
+	CASE_STATUS[$id]=""
 	CASE_NAMES[$id]="$name"
 	[ "${#CASE_PENDING[@]}" -lt "$JOBS" ]||reap_case
 }
