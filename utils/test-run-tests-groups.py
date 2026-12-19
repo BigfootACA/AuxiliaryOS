@@ -436,6 +436,9 @@ class Runner(unittest.TestCase):
                      'test-ipcbus-session-policy.py',
                      'test-ipcbus-vm-policy.py',
                      'test-ipcbus-method-policy.py',
+                     'test-confd-desktop.py',
+                     'test-confd-desktop-harness.py',
+                     'test-account-tables.py',
                      'atomic-warning-check.py', 'fat-test-image.py',
                      'klog-logfs-test.py', 'test-userdata-rw-fixture.py',
                      'rofs-fixture.py', 'rofs-faketime.c'):
