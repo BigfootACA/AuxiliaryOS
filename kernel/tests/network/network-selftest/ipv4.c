@@ -39,6 +39,7 @@ typedef struct ipv4_test_state{
 	unsigned fragments;
 	bool saw_last;
 	bool invalid;
+	uint32_t source;
 }ipv4_test_state;
 
 static int ipv4_test_xmit(net_device*dev,const void*packet,size_t length){
@@ -52,6 +53,7 @@ static int ipv4_test_xmit(net_device*dev,const void*packet,size_t length){
 		return 0;
 	}
 	memcpy(&header,packet,sizeof(header));
+	state->source = header.saddr;
 	header_length=(size_t)header.ihl*4U;
 	fragments=ntohs(header.frag_off);
 	offset=(size_t)(fragments&IP_OFFMASK)*8U;
@@ -182,6 +184,80 @@ int network_selftest_ipv4(void){
 		netdev_set_mtu(dev,IPV4_TEST_MTU)==0&&netdev_set_up(dev,true)==0,
 		"configure a minimum-MTU IPv4 test interface"
 	);
+	{
+		file *bootstrap = NULL;
+		int enabled = 1, ifindex = (int)dev->ifindex;
+		socket_buffer option = { .address = (uintn_t)&enabled,
+					 .length = sizeof(enabled) };
+		struct sockaddr_in local_address = { .sin_family = AF_INET,
+						     .sin_port = htons(41236) };
+		struct sockaddr_in remote_address = {
+			.sin_family = AF_INET,
+			.sin_port = htons(67),
+			.sin_addr = { .s_addr = htonl(INADDR_BROADCAST) }
+		};
+		socket_address bind_address = { .length =
+							sizeof(local_address) };
+		socket_iovec iov = { .base = (uintn_t)input_payload,
+				     .length = sizeof(input_payload) };
+		socket_message message = { .iov = &iov,
+					   .iov_count = 1,
+					   .length = sizeof(input_payload),
+					   .has_name = true,
+					   .flags = MSG_DONTWAIT };
+		size_t sent = 0;
+		memcpy(bind_address.data, &local_address,
+		       sizeof(local_address));
+		message.name.length = sizeof(remote_address);
+		memcpy(message.name.data, &remote_address,
+		       sizeof(remote_address));
+		check(socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0,
+					 &bootstrap) == 0,
+		      "create an unconfigured IPv4 bootstrap socket");
+		if (bootstrap) {
+			socket *sock = socket_from_file(bootstrap);
+			option.address = (uintn_t)&ifindex;
+			check(socket_setsockopt(sock, SOL_SOCKET,
+						SO_BINDTOIFINDEX,
+						&option) == 0 &&
+				      socket_bind(sock, &bind_address) == 0,
+			      "bind IPv4 bootstrap interface and port");
+			check(socket_sendmsg(sock, &message, &sent) == EACCES &&
+				      state->fragments == 0,
+			      "reject IPv4 bootstrap broadcast without permission");
+			option.address = (uintn_t)&enabled;
+			check(socket_setsockopt(sock, SOL_SOCKET, SO_BROADCAST,
+						&option) == 0,
+			      "enable IPv4 bootstrap broadcasts");
+			check(ipv4_output(
+				      IPPROTO_TCP, 0, htonl(INADDR_BROADCAST),
+				      input_payload, sizeof(input_payload), 64,
+				      dev->ifindex, true) == EADDRNOTAVAIL &&
+				      state->fragments == 0,
+			      "reject non-UDP bootstrap traffic with source zero");
+			struct udphdr dhcp_header={
+				.source=htons(68),.dest=htons(67),
+				.len=htons(sizeof(dhcp_header)),
+			};
+			check(ipv4_output(
+				      IPPROTO_UDP,0,htonl(INADDR_BROADCAST),
+				      &dhcp_header,sizeof(dhcp_header),64,
+				      dev->ifindex,true)==0&&state->fragments==1&&
+				      state->source==0,
+				      "allow a zero-source DHCP bootstrap broadcast on its bound interface");
+			memzero(state,sizeof(*state));
+			check(socket_sendmsg(sock, &message, &sent) ==
+					      EADDRNOTAVAIL &&
+				      state->fragments == 0,
+			      "reject non-DHCP UDP broadcast with source zero");
+			check(socket_sendmsg(sock, &message, &sent) ==
+					      EADDRNOTAVAIL &&
+				      state->fragments == 0,
+				      "reject another zero-source UDP broadcast");
+			file_unref(bootstrap);
+		}
+		memzero(state, sizeof(*state));
+	}
 	address_added=ipv4_address_add(dev,local,mask,broadcast)==0;
 	check(address_added,"configure the IPv4 fragmentation test address");
 	if(!address_added)goto done;

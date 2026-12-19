@@ -19,6 +19,7 @@
 #include<net/route.h>
 #include<netinet/in.h>
 #include<netinet/ip.h>
+#include<netinet/udp.h>
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
 #include<kernel/net/ethernet.h>
@@ -303,8 +304,13 @@ int ipv4_route_lookup(
 	}
 	spinlock_unlock(&ipv4_config_lock);
 	if(loopback)netdev_put(loopback);
+	if (!result->device && limited_broadcast && bound_ifindex) {
+		result->device = netdev_get_by_index(bound_ifindex);
+		result->next_hop = destination;
+		result->flags = RTF_UP;
+	}
 	if(!result->device)RET(ENETUNREACH);
-	if(!result->source){
+	if (!result->source && !(limited_broadcast && bound_ifindex)) {
 		netdev_put(result->device);
 		result->device=NULL;
 		RET(EADDRNOTAVAIL);
@@ -456,6 +462,7 @@ static int ipv4_output_parameters(
 	size_t total,mtu,fragment_payload,offset;
 	uint16_t identification;
 	bool fragmentation_allowed,dont_fragment;
+	bool dhcp_bootstrap;
 	int r;
 	if(unlikely((!payload&&length)||!destination))RET(EDESTADDRREQ);
 	if(unlikely(length>UINT16_MAX-IPV4_HEADER_LENGTH))RET(EMSGSIZE);
@@ -465,8 +472,12 @@ static int ipv4_output_parameters(
 		r=EACCES;
 		goto done;
 	}
+	dhcp_bootstrap=!source&&destination==htonl(INADDR_BROADCAST)&&
+		bound_ifindex&&protocol==IPPROTO_UDP&&length>=sizeof(struct udphdr)&&
+		ntohs(((const struct udphdr*)payload)->source)==68&&
+		ntohs(((const struct udphdr*)payload)->dest)==67;
 	if(!source)source=route.source;
-	if(!ipv4_source_on_device(dev,source)){
+	if(!ipv4_source_on_device(dev,source)&&!dhcp_bootstrap){
 		r=EADDRNOTAVAIL;
 		goto done;
 	}
