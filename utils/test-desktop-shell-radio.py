@@ -212,6 +212,25 @@ def accessibility(guest):
     raise RuntimeError("assistive snapshot remained busy")
 
 
+def pull_down_status_bar(guest):
+    x = 512 * 32767 // 1023
+    guest.control("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": x}},
+        {"type": "abs", "data": {"axis": "y", "value": 15 * 32767 // 767}},
+        {"type": "btn", "data": {"down": True, "button": "left"}},
+    ]})
+    time.sleep(0.1)
+    for y in (140, 280, 420, 500):
+        guest.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}}
+        ]})
+        time.sleep(0.1)
+    guest.control("input-send-event", {"events": [
+        {"type": "btn", "data": {"down": False, "button": "left"}}
+    ]})
+    time.sleep(0.5)
+
+
 def tile_line(tree, name):
     return next((line for line in tree.splitlines()
                  if f'checkbox "{name}"' in line), None)
@@ -329,7 +348,7 @@ def open_mobile_shade(guest):
     else:
         raise AssertionError("configuration mode update returned malformed JSON")
     time.sleep(0.5)
-    guest.click(512, 15)
+    pull_down_status_bar(guest)
     tree = ""
     for _ in Wait("desktop-shell quick settings tree").poll(
             guest.wait_diagnostics):
