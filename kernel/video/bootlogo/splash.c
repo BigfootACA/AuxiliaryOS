@@ -466,7 +466,7 @@ static void splash_planes_release_locked(void){
 	}else if(pending){
 		splash.planes_release_pending=true;
 		if(!splash.planes_release_warned){
-			log_warn("deferred bootlogo layer release: %s",strerror(failure));
+			log_debug("deferred bootlogo layer release: %s", strerror(failure));
 			splash.planes_release_warned=true;
 		}
 	}else if(failure){
@@ -911,7 +911,6 @@ static void splash_finish_locked(bool console){
 	screen*scr;
 	if(splash.state==BOOTLOGO_DONE)return;
 	splash.state=BOOTLOGO_DONE;
-	splash_release_overlays_locked();
 	/* An interface that took over has drawn its own screen already; the console gets a black one. */
 	if(console&&!splash.console_deferred&&splash.display&&(scr=display_get_screen(splash.display))){
 		if(screen_fill_screen(scr,bootlogo_color(0xFF000000U))==0)(void)screen_flush(scr);
@@ -924,6 +923,7 @@ static void splash_finish_locked(bool console){
 	}
 	splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
 	splash_planes_release_locked();
+	splash_release_overlays_locked();
 	bootlogo_masks_free(&splash.logo);
 	bootlogo_masks_free(&splash.wordmark);
 	free(splash.frame);
