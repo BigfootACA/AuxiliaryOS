@@ -1,5 +1,6 @@
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -19,25 +20,35 @@ static int write_report(const char *path, const char *line){
 }
 
 int main(int argc, char **argv){
-	char text[256], *line;
+	char *text = calloc(1, 8192), *line;
 	int fd, n;
 
-	if (argc != 3)
+	if (argc != 3 || !text) {
+		free(text);
 		return 1;
+	}
 	fd = open(argv[1], O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
+	if (fd < 0) {
+		free(text);
 		return 1;
-	n = read(fd, text, sizeof(text) - 1);
+	}
+	n = read(fd, text, 8191);
 	close(fd);
-	if (n <= 0)
+	if (n <= 0) {
+		free(text);
 		return 1;
+	}
 	text[n] = 0;
 	line = strstr(text, "AuxRole:");
-	if (!line)
+	if (!line) {
+		free(text);
 		return 1;
+	}
 	n = 0;
 	while (line[n] && line[n] != '\n')
 		n++;
 	line[n] = 0;
-	return write_report(argv[2], line);
+	n = write_report(argv[2], line);
+	free(text);
+	return n;
 }
