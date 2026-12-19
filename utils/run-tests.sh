@@ -530,6 +530,7 @@ VALID_GROUPS="$VALID_GROUPS s2idle"
 
 VALID_GROUPS="$VALID_GROUPS kexec-unusable"
 VALID_GROUPS="$VALID_GROUPS backlight"
+VALID_GROUPS="$VALID_GROUPS standby"
 
 validate_group_registry(){
 	local name base
@@ -4597,6 +4598,11 @@ run_case "efi-block" 1 yes "loglevel=6 driver_selftest=efi-block kernel_only_tes
 expect_in "efi-block" "$LOGDIR/efi-block.log" \
 	'EFI block self test done: [1-9][0-9]* passed, 0 failed' \
 	"EFI read-write admission falls back to read-only when refused"
+
+run_case "standby" 2 yes "loglevel=6 poweroff_after_test ktest_only=standby"
+expect_in "standby" "$LOGDIR/standby.log" \
+	'standby selftest: [1-9][0-9]* passed, 0 failed' \
+	"screen standby defers background commands until a window, wake or exemption"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \

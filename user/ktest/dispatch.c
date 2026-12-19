@@ -119,6 +119,7 @@ int screen_test_selftest_main(int argc,char**argv);
 int settings_selftest_main(int argc,char**argv);
 int sh_selftest_main(int argc,char**argv);
 int sshd_session_test_main(int argc,char**argv);
+int standby_selftest_main(int argc,char**argv);
 int sve_selftest_main(int argc,char**argv);
 int system_monitor_selftest_main(int argc,char**argv);
 int tcp_mass_stress_main(int argc,char**argv);
@@ -265,6 +266,7 @@ static const multicall_applet applets[]={
 	{"settings-selftest",settings_selftest_main},
 	{"sh-selftest",sh_selftest_main},
 	{"sshd-session-test",sshd_session_test_main},
+	{"standby-selftest",standby_selftest_main},
 #if defined(__aarch64__)
 	{"sve-selftest",sve_selftest_main},
 #endif

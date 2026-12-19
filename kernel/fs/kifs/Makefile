@@ -5,7 +5,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	terminal mount-manager storaged settings confmgr bootmenu \
 	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
-	ldso scriptd confctl mediactl vmmgrd
+	ldso scriptd confctl mediactl vmmgrd standbyd standbyctl
 USERDATA_RESIZE ?=
 ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize
@@ -14,7 +14,7 @@ endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
-	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager
+	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager standbyd
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \

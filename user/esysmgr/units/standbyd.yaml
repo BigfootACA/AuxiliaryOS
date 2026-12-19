@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+name: standbyd
+type: service
+description: Background work admission during screen standby
+wanted-by: [base]
+before: [base]
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  console: log
+  startup-pipe: true
+  bus-own: [/system/standby]
+  security:
+    role: service
+  actions:
+    start:
+      command: /kifs/bin/standbyd
+      user: root

@@ -27,6 +27,13 @@ endif
 target-flags-user-ktests-obj-user-bootmenu-tests-ui-selftest.c.o += \
 	$(target-flags-user-bootmenu) -I$(TOPDIR)/user/gui/tests
 
+$(O)/user/ktests/standby-selftest.o: $(O)/user/ktests/obj/user/standby/selftest.c.o $(O)/user/ktests/obj/user/standby/policy.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,standby_selftest_main)
+ktests-aggregates += $(O)/user/ktests/standby-selftest.o
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\

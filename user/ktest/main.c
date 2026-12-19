@@ -17704,6 +17704,11 @@ static int cap_no_new_privs_probe(void)
 	       caps[1].permitted || caps[1].effective || caps[1].inheritable;
 }
 
+static void test_standby(void){
+	extern int standby_selftest_main(int argc,char**argv);
+	check(standby_selftest_main(0,NULL)==0,"background work obeys standby policy");
+}
+
 int main(int argc,char**argv){
 	extern int ktest_file_caps_probe(void);
 	extern int ktest_root_caps_probe(int mode);
@@ -17948,6 +17953,7 @@ int main(int argc,char**argv){
 			{"file-io",test_positional_io_race},
 			{"procfs",test_procfs},{"dns-resolv-conf",test_dns_resolv_conf_only},
 				{"fd",test_fd},{"linux_devices",test_linux_devices},
+			{"standby",test_standby},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
 #endif
