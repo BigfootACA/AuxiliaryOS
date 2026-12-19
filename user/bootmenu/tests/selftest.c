@@ -191,6 +191,9 @@ static void test_wire_bounds(void){
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);
+	ipcbus_write_key(&writer,"order");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"hidden");ipcbus_write_string(&writer,"");
+	ipcbus_write_key(&writer,"next_id");ipcbus_write_string(&writer,"");
 	ipcbus_write_map_end(&writer);
 	value=ipcbus_view_root(writer.buf,writer.len,NULL);
 	check(bootmenu_wire_read(value,NULL,&list)==0&&list.count==BOOTMENU_ENTRY_MAX,
@@ -245,6 +248,7 @@ static void test_wire_rejects_duplicate_ids(void){
 		entry->boot_number=(uint16_t)at;
 		entry->boot_number_valid=true;
 	}
+	ipcbus_writer_init(&writer,NULL,0);
 	bootmenu_wire_write(&writer,1,&list);
 	value=ipcbus_view_root(writer.buf,writer.len,NULL);
 	check(bootmenu_wire_read(value,NULL,&copy)==0&&copy.count==1,
