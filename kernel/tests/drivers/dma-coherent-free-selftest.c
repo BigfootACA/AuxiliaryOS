@@ -2070,6 +2070,8 @@ static int reserved_identity_backing_case(struct coherent_test *test)
 		4 * PAGE_SIZE, __func__, &address),
 		"map reserved physical backing through an alternate IOVA");
 	mapped = true;
+	require(test, !iommu_reserved_iova_warn_once(dev),
+		"reserved backing warning is emitted once per device");
 	require(test, address != physical && !(address & (4 * PAGE_SIZE - 1U)),
 		"alternate IOVA preserves the coherent allocation alignment");
 	for (size_t offset = 0; offset < test->size; offset += PAGE_SIZE)

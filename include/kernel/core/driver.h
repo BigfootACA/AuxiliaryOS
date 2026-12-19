@@ -210,6 +210,7 @@ struct device{
 	bool numa_sysfs;
 	unsigned dma_map_traces;
 	bool dma_requester_valid;
+	bool dma_iova_reserved_warned;
 	bool unregistering;
 	bool mfd_closing;
 	bool remove_pending;

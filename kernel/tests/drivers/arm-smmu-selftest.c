@@ -1589,29 +1589,49 @@ out:
 }
 
 static __attribute__((noinline)) int arm_smmu_qcom_count_selftest(void){
-	device dev={0};
-	/* static: the hw state outgrows a 4 KiB selftest stack frame */
-	static arm_smmu_hw hw;
-	memzero(&hw,sizeof(hw));
-	hw.dev=&dev;
-	hw.profile=&arm_smmu_profile_msm8998_v2;
-	strlcpy(dev.id,"smmu-count-test",sizeof(dev.id));
+	device *dev = zalloc(sizeof(*dev));
+	arm_smmu_hw hw = {0};
+	int r = ENOMEM;
+
+	if (!dev)
+		goto out;
+	hw.dev = dev;
+	hw.profile = &arm_smmu_profile_msm8998_v2;
+	memcpy(dev->id, "smmu-count-test", sizeof("smmu-count-test"));
 	hw.num_context_banks=13U;
 	hw.num_s2_context_banks=3U;
-	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=12U||
-		hw.num_s2_context_banks!=3U)return EIO;
-	hw.profile=&arm_smmu_profile_sdm630_v2;
+	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 12U ||
+	    hw.num_s2_context_banks != 3U) {
+		r = EIO;
+		goto out;
+	}
+	hw.profile = &arm_smmu_profile_sdm630_v2;
 	hw.num_context_banks=21U;
-	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=7U)return EIO;
+	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 7U) {
+		r = EIO;
+		goto out;
+	}
 	hw.num_context_banks=14U;
-	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=13U)return EIO;
+	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 13U) {
+		r = EIO;
+		goto out;
+	}
 	hw.num_context_banks=5U;
-	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=2U)return EIO;
+	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 2U) {
+		r = EIO;
+		goto out;
+	}
 	hw.num_context_banks=20U;
-	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=20U)return EIO;
-	hw.profile=&arm_smmu_profile_qcom_v2;
+	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 20U) {
+		r = EIO;
+		goto out;
+	}
+	hw.profile = &arm_smmu_profile_qcom_v2;
 	hw.num_context_banks=13U;
-	return smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=13U?EIO:0;
+	r = smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 13U ? EIO : 0;
+out:
+	free(dev);
+	return r;
 }
 
 typedef struct arm_smmu_bypass_fixture{

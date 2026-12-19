@@ -95,7 +95,6 @@ struct iommu_attachment{
 	bool detaching;
 	bool rollback_failed;
 	bool streams_detached;
-	bool dma_reserved_warned;
 	iommu_attachment*next;
 };
 

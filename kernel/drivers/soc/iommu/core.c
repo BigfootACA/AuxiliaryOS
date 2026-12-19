@@ -961,13 +961,11 @@ out:
 bool iommu_reserved_iova_warn_once(device*consumer){
 	uintn_t flags;
 	bool report=false;
+	if (!consumer)
+		return false;
 	flags=spinlock_lock_irqsave(&iommu_lock);
-	for(iommu_attachment*a=iommu_attachments;a;a=a->next)
-		if(a->consumer==consumer){
-			report=!a->dma_reserved_warned;
-			a->dma_reserved_warned=true;
-			break;
-		}
+	report = !consumer->dma_iova_reserved_warned;
+	consumer->dma_iova_reserved_warned = true;
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 	return report;
 }
