@@ -2,6 +2,7 @@
 #define TAG "pci-stream-alias-test"
 #include "../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include "../../drivers/pci/pci-internal.h"
+#include <kernel/mm/memory.h>
 #include <kernel/tests/selftest.h>
 #include <stdio.h>
 
@@ -79,6 +80,69 @@ static int alias_tree(alias_fixture*t,bool masked){
 	return 0;
 }
 
+static int alias_dma_share(alias_fixture *t, device *a, device *b,
+			   bool reverse, bool same_buffer)
+{
+	void *cpu = NULL;
+	uintn_t physical, page;
+	dma_addr_t dma_a = UINT64_MAX, dma_b = UINT64_MAX;
+	size_t offset_a = 0x40, offset_b = same_buffer ? 0x40 : 0x180;
+	bool mapped_a = false, mapped_b = false;
+	int r = 0;
+
+	cpu = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+	check(t, cpu, "allocate one physical page for alias DMA");
+	physical = mm_virt_to_phys((uintn_t)cpu);
+	page = round_down(physical, PAGE_SIZE);
+	check(t, physical != UINTN_MAX, "translate alias DMA backing page");
+
+	dma_a = dma_map_single(a, (uint8_t *)cpu + offset_a, 128,
+			       DMA_TO_DEVICE);
+	check(t, dma_a == physical + offset_a, "map first alias DMA range");
+	mapped_a = true;
+	dma_b = dma_map_single(b, (uint8_t *)cpu + offset_b, 128,
+			       DMA_BIDIRECTIONAL);
+	check(t, dma_b == physical + offset_b, "map second alias DMA range");
+	mapped_b = true;
+	check(t, iommu_iova_to_phys_device(a, dma_b + 17) ==
+		page + offset_b + 17 &&
+		iommu_iova_to_phys_device(b, dma_a + 17) ==
+		page + offset_a + 17,
+		"both aliases translate every live page owner");
+
+	if (reverse) {
+		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+		mapped_b = false;
+		check(t, dma_device_has_mappings(a) &&
+			!dma_device_has_mappings(b) &&
+			iommu_iova_to_phys_device(a, dma_a + 17) ==
+			page + offset_a + 17,
+			"reverse unmap preserves the first alias translation");
+		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+		mapped_a = false;
+	} else {
+		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+		mapped_a = false;
+		check(t, !dma_device_has_mappings(a) &&
+			dma_device_has_mappings(b) &&
+			iommu_iova_to_phys_device(b, dma_b + 17) ==
+			page + offset_b + 17,
+			"forward unmap preserves the second alias translation");
+		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+		mapped_b = false;
+	}
+	check(t, iommu_iova_to_phys_device(a, dma_a) == UINT64_MAX,
+		"last alias unmap retires the shared translation");
+out:
+	if (mapped_a)
+		dma_unmap_single(a, dma_a, 128, DMA_TO_DEVICE);
+	if (mapped_b)
+		dma_unmap_single(b, dma_b, 128, DMA_BIDIRECTIONAL);
+	if (cpu)
+		mm_mem_free(cpu);
+	return r;
+}
+
 static int alias_run(alias_fixture*t,bool masked){
 	device*a=NULL,*b=NULL,*c=NULL;
 	const iommu_domain*domain=NULL;
@@ -152,6 +216,10 @@ static int alias_run(alias_fixture*t,bool masked){
 		"reattach rejoins the surviving default domain");
 	check(t,iommu_unmap_device(b,0x200000,PAGE_SIZE)==PAGE_SIZE,"retire peer mapping");
 	mapped=false;
+	check(t,!alias_dma_share(t,a,b,false,false)&&
+		!alias_dma_share(t,a,b,true,false)&&
+		!alias_dma_share(t,a,b,false,true),
+		"real DMA mappings share one physical page across alias peers");
 	check(t,!iommu_detach_device(b)&&iommu_iova_to_phys_device(a,msi)==0x400040,
 		"reverse detach order retains MSI until the last alias");
 	unsigned bank=((arm_smmu_domain*)domain->private)->context_bank;
