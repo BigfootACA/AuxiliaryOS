@@ -28,6 +28,7 @@ include $(TOPDIR)/kernel/drivers/thermal/Makefile
 include $(TOPDIR)/kernel/drivers/usb/Makefile
 include $(TOPDIR)/kernel/drivers/virtio/Makefile
 include $(TOPDIR)/kernel/drivers/media/Makefile
+include $(TOPDIR)/kernel/drivers/sound/Makefile
 include $(TOPDIR)/kernel/drivers/pci/Makefile
 include $(TOPDIR)/kernel/drivers/ipack/Makefile
 include $(TOPDIR)/kernel/drivers/serial/Makefile

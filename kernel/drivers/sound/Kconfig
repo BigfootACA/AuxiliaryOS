@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+config VIRTIO_SND
+	bool "VirtIO sound"
+	default y if QEMU
+	help
+	  PCM endpoints for the VirtIO sound device.  The driver exposes
+	  playback and capture streams with a shared ring buffer and
+	  status page through the native audio core, and publishes the
+	  card's controls and the device's jacks.

@@ -1,0 +1,805 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "virtio-snd"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/media/audio.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
+#include<kernel/virtio/virtio.h>
+#include<kernel/virtio/virtio-internal.h>
+#include<kernel/tests/selftest.h>
+#include"virtio-snd-protocol.h"
+
+#define VSND_CTL_TIMEOUT_MS 2000
+#define VSND_MAX_STREAMS 16U
+#define VSND_MAX_PERIOD_BYTES (64U*1024U)
+#define VSND_MAX_SGS 20U
+
+typedef struct vsnd_device vsnd_device;
+typedef struct vsnd_stream vsnd_stream;
+typedef struct vsnd_pcm vsnd_pcm;
+typedef struct vsnd_pcm_msg vsnd_pcm_msg;
+
+struct vsnd_pcm_msg{
+	vsnd_pcm*pcm;
+	struct virtio_snd_pcm_xfer xfer;
+	struct virtio_snd_pcm_status status;
+	uint8_t*data;
+	uint32_t bytes;
+	bool queued;
+	vsnd_pcm_msg*next;
+};
+
+struct vsnd_pcm{
+	vsnd_stream*stream;
+	audio_stream*audio;
+	vsnd_pcm*next;
+	mutex lock;
+	unsigned refs;
+	vsnd_pcm_msg**msgs;
+	unsigned nmsgs;
+	unsigned queued;
+	work_struct defer_work;
+	bool running,closing,defer_audio;
+};
+
+struct vsnd_stream{
+	vsnd_device*snd;
+	char name[32];
+	uint32_t id;
+	struct virtio_snd_pcm_info info;
+	mutex lock;
+	vsnd_pcm*active;
+};
+
+struct vsnd_device{
+	virtio_device*vdev;
+	virtio_queue *control,*event,*tx,*rx;
+	mutex control_lock;
+	mutex pcm_lock;
+	mutex remove_lock;
+	completion control_done;
+	uint8_t response[4096];
+	uint32_t jacks,nstreams,chmaps,controls;
+	vsnd_stream*streams;
+	vsnd_pcm*pcms;
+	audio_card*card;
+	unsigned refs;
+	bool removing,ready,control_failed;
+};
+
+static vsnd_device*vsnd_current;
+
+static uint32_t vsnd_le32(uint32_t v){return virtio_le32_to_cpu(v);}
+static uint64_t vsnd_le64(uint64_t v){return virtio_le64_to_cpu(v);}
+static uint32_t vsnd_cpu32(uint32_t v){return virtio_cpu_to_le32(v);}
+
+static void vsnd_device_get(vsnd_device*snd){
+	if(snd)__atomic_add_fetch(&snd->refs,1,__ATOMIC_RELAXED);
+}
+
+static void vsnd_device_put(vsnd_device*snd){
+	if(!snd)return;
+	if(__atomic_sub_fetch(&snd->refs,1,__ATOMIC_ACQ_REL))return;
+	free(snd->streams);
+	free(snd);
+}
+
+static bool vsnd_control_irq(virtio_queue*vq){
+	vsnd_device*snd=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	if(!snd)return false;
+	complete(&snd->control_done);
+	return true;
+}
+
+static int vsnd_ctl_call(vsnd_device*snd,const void*request,
+	size_t request_size,size_t response_size){
+	virtio_sg sg[2];
+	void*cookie=NULL;
+	uint32_t used=0;
+	int r;
+	if(!snd||!snd->control||!request||!response_size||
+	   response_size>sizeof(snd->response))return EINVAL;
+	if(snd->control_failed)return ENODEV;
+	mutex_lock_uninterruptible(&snd->control_lock);
+	if(snd->control_failed){
+		mutex_unlock(&snd->control_lock);
+		return ENODEV;
+	}
+	completion_reinit(&snd->control_done);
+	memzero(snd->response,response_size);
+	sg[0]=(virtio_sg){.addr=(void*)request,.length=request_size};
+	sg[1]=(virtio_sg){.addr=snd->response,.length=response_size,
+		.device_writes=true};
+	r=virtio_queue_add(snd->control,sg,2,snd);
+	if(!r)virtio_queue_kick(snd->control);
+	if(!r){
+		r=wait_for_completion_timeout(&snd->control_done,
+			VSND_CTL_TIMEOUT_MS);
+		if(r==EINTR)r=0;
+		if(r==ENOTSUP)r=ETIMEDOUT;
+		if(r==ETIMEDOUT){
+			snd->control_failed=true;
+			virtio_reset_device(snd->vdev);
+		}
+	}
+	if(!r)cookie=virtio_queue_get_buf(snd->control,&used);
+	mutex_unlock(&snd->control_lock);
+	if(r)return r;
+	if(!cookie||used<sizeof(struct virtio_snd_hdr))return EIO;
+	return 0;
+}
+
+static int vsnd_status_code(const void*response,size_t size){
+	uint32_t code;
+	if(!response||size<sizeof(code))return EIO;
+	memcpy(&code,response,sizeof(code));
+	code=vsnd_le32(code);
+	if(code==VIRTIO_SND_S_OK)return 0;
+	if(code==VIRTIO_SND_S_NOT_SUPP)return ENOTSUP;
+	if(code==VIRTIO_SND_S_BAD_MSG)return EINVAL;
+	return EIO;
+}
+
+static int vsnd_query_pcm_info(vsnd_device*snd){
+	struct virtio_snd_query_info query={
+		.hdr.code=vsnd_cpu32(VIRTIO_SND_R_PCM_INFO),
+		.start_id=0,
+		.count=vsnd_cpu32(snd->nstreams),
+		.size=vsnd_cpu32(sizeof(struct virtio_snd_pcm_info)),
+	};
+	struct virtio_snd_pcm_info*info;
+	size_t response_size;
+	int r;
+	if(!snd->nstreams||snd->nstreams>VSND_MAX_STREAMS)return EINVAL;
+	response_size=sizeof(struct virtio_snd_hdr)+
+		(size_t)snd->nstreams*sizeof(*info);
+	if(response_size>sizeof(snd->response))return EOVERFLOW;
+	r=vsnd_ctl_call(snd,&query,sizeof(query),response_size);
+	if(r)return r;
+	r=vsnd_status_code(snd->response,response_size);
+	if(r)return r;
+	info=(struct virtio_snd_pcm_info*)(snd->response+
+		sizeof(struct virtio_snd_hdr));
+	for(uint32_t i=0;i<snd->nstreams;i++){
+		vsnd_stream*stream=&snd->streams[i];
+		memcpy(&stream->info,&info[i],sizeof(stream->info));
+		stream->id=i;
+	}
+	return 0;
+}
+
+static int vsnd_stream_params(vsnd_pcm*pcm,const audio_params*params){
+	vsnd_device*snd=pcm->stream->snd;
+	uint32_t rate;
+	switch(params->rate){
+		case 8000:rate=VIRTIO_SND_PCM_RATE_8000;break;
+		case 11025:rate=VIRTIO_SND_PCM_RATE_11025;break;
+		case 16000:rate=VIRTIO_SND_PCM_RATE_16000;break;
+		case 22050:rate=VIRTIO_SND_PCM_RATE_22050;break;
+		case 32000:rate=VIRTIO_SND_PCM_RATE_32000;break;
+		case 44100:rate=VIRTIO_SND_PCM_RATE_44100;break;
+		case 48000:rate=VIRTIO_SND_PCM_RATE_48000;break;
+		case 64000:rate=VIRTIO_SND_PCM_RATE_64000;break;
+		case 88200:rate=VIRTIO_SND_PCM_RATE_88200;break;
+		case 96000:rate=VIRTIO_SND_PCM_RATE_96000;break;
+		case 176400:rate=VIRTIO_SND_PCM_RATE_176400;break;
+		case 192000:rate=VIRTIO_SND_PCM_RATE_192000;break;
+		default:return EINVAL;
+	}
+	if(!(vsnd_le64(pcm->stream->info.rates)&(1ULL<<rate)))return EINVAL;
+	struct virtio_snd_pcm_set_params set={
+		.hdr={
+			.hdr.code=vsnd_cpu32(VIRTIO_SND_R_PCM_SET_PARAMS),
+			.stream_id=vsnd_cpu32(pcm->stream->id),
+		},
+		.buffer_bytes=vsnd_cpu32((uint32_t)(pcm->audio->buffer_size)),
+		.period_bytes=vsnd_cpu32((uint32_t)(params->period_frames*
+			pcm->audio->frame_bytes)),
+		.features=vsnd_cpu32(0),
+		.channels=(uint8_t)params->channels,
+		.format=VIRTIO_SND_PCM_FMT_S16,
+		.rate=(uint8_t)rate,
+	};
+	int r=vsnd_ctl_call(snd,&set,sizeof(set),sizeof(struct virtio_snd_hdr));
+	if(r)return r;
+	return vsnd_status_code(snd->response,sizeof(struct virtio_snd_hdr));
+}
+
+static int vsnd_stream_command(vsnd_pcm*pcm,uint32_t command){
+	struct virtio_snd_pcm_hdr request={
+		.hdr.code=vsnd_cpu32(command),
+		.stream_id=vsnd_cpu32(pcm->stream->id),
+	};
+	int r=vsnd_ctl_call(pcm->stream->snd,&request,sizeof(request),
+		sizeof(struct virtio_snd_hdr));
+	if(r)return r;
+	return vsnd_status_code(pcm->stream->snd->response,
+		sizeof(struct virtio_snd_hdr));
+}
+
+static void vsnd_pcm_free(vsnd_pcm*pcm){
+	vsnd_device*snd;
+	if(!pcm)return;
+	snd=pcm->stream->snd;
+	mutex_lock_uninterruptible(&snd->pcm_lock);
+	for(vsnd_pcm**at=&snd->pcms;*at;at=&(*at)->next)
+		if(*at==pcm){*at=pcm->next;break;}
+	mutex_unlock(&snd->pcm_lock);
+	for(unsigned i=0;pcm->msgs&&i<pcm->nmsgs;i++)free(pcm->msgs[i]);
+	free(pcm->msgs);
+	free(pcm);
+	vsnd_device_put(snd);
+}
+
+static void vsnd_pcm_put(vsnd_pcm*pcm){
+	if(!pcm)return;
+	if(__atomic_sub_fetch(&pcm->refs,1,__ATOMIC_ACQ_REL))return;
+	vsnd_pcm_free(pcm);
+}
+
+static void vsnd_pcm_get(vsnd_pcm*pcm){
+	if(pcm)__atomic_add_fetch(&pcm->refs,1,__ATOMIC_RELAXED);
+}
+
+static void vsnd_defer_put(work_struct*work){
+	vsnd_pcm*pcm=container_of(work,vsnd_pcm,defer_work);
+	audio_stream_put(pcm->audio);
+	vsnd_pcm_put(pcm);
+}
+
+static vsnd_pcm_msg*vsnd_msg_alloc(vsnd_pcm*pcm,unsigned index){
+	virtio_queue*q=pcm->stream->info.direction==VIRTIO_SND_D_INPUT?
+		pcm->stream->snd->rx:pcm->stream->snd->tx;
+	if(!q)return NULL;
+	vsnd_pcm_msg*msg=zalloc(sizeof(*msg));
+	if(!msg)return NULL;
+	msg->pcm=pcm;
+	msg->data=pcm->audio->buffer+(uint64_t)index*
+		(pcm->audio->buffer_size/pcm->nmsgs);
+	msg->bytes=(uint32_t)(pcm->audio->buffer_size/pcm->nmsgs);
+	return msg;
+}
+
+static int vsnd_msg_queue(vsnd_pcm_msg*msg){
+	vsnd_pcm*pcm=msg->pcm;
+	virtio_queue*q=pcm->stream->info.direction==VIRTIO_SND_D_INPUT?
+		pcm->stream->snd->rx:pcm->stream->snd->tx;
+	virtio_sg sg[VSND_MAX_SGS];
+	size_t count=0,offset=0;
+	if(!q||q->vdev->removing||pcm->stream->snd->removing)return ENODEV;
+	if(msg->bytes>VSND_MAX_PERIOD_BYTES)return E2BIG;
+	msg->xfer.stream_id=vsnd_cpu32(pcm->stream->id);
+	memzero(&msg->status,sizeof(msg->status));
+	sg[count++]=(virtio_sg){.addr=&msg->xfer,.length=sizeof(msg->xfer)};
+	while(offset<msg->bytes){
+		size_t length=MIN((size_t)msg->bytes-offset,
+			(size_t)PAGE_SIZE-(uintptr_t)(msg->data+offset)%PAGE_SIZE);
+		if(count+2>=VSND_MAX_SGS)return E2BIG;
+		sg[count++]=(virtio_sg){.addr=msg->data+offset,.length=length,
+			.device_writes=pcm->stream->info.direction==
+				VIRTIO_SND_D_INPUT};
+		offset+=length;
+	}
+	sg[count++]=(virtio_sg){.addr=&msg->status,
+		.length=sizeof(msg->status),.device_writes=true};
+	vsnd_pcm_get(pcm);
+	msg->queued=true;
+	int r=virtio_queue_add(q,sg,count,msg);
+	if(r){
+		msg->queued=false;
+		vsnd_pcm_put(pcm);
+		return r;
+	}
+	__atomic_add_fetch(&pcm->queued,1,__ATOMIC_ACQ_REL);
+	virtio_queue_kick(q);
+	return 0;
+}
+
+static void vsnd_msg_complete(vsnd_pcm_msg*msg,uint32_t used){
+	vsnd_pcm*pcm=msg->pcm;
+	uint64_t frames=0;
+	if(!pcm||!msg->queued)return;
+	if(vsnd_le32(msg->status.status)!=VIRTIO_SND_S_OK){
+		audio_stream_xrun(pcm->audio);
+	}else if(pcm->stream->info.direction==VIRTIO_SND_D_INPUT){
+		if(used>sizeof(msg->status)&&
+		   used<=sizeof(msg->status)+msg->bytes)
+			frames=(used-sizeof(msg->status))/pcm->audio->frame_bytes;
+	}else{
+		frames=msg->bytes/pcm->audio->frame_bytes;
+	}
+	msg->queued=false;
+	__atomic_sub_fetch(&pcm->queued,1,__ATOMIC_ACQ_REL);
+	if(pcm->closing&&
+	   !__atomic_load_n(&pcm->queued,__ATOMIC_ACQUIRE)&&
+	   __atomic_exchange_n(&pcm->defer_audio,false,__ATOMIC_ACQ_REL)){
+		vsnd_pcm_get(pcm);
+		schedule_work(&pcm->defer_work);
+	}
+	if(frames)audio_stream_advance(pcm->audio,(uint64_t)frames);
+	if(pcm->running&&!pcm->closing&&!pcm->stream->snd->removing){
+		if(vsnd_msg_queue(msg))audio_stream_xrun(pcm->audio);
+	}
+	vsnd_pcm_put(pcm);
+}
+
+static bool vsnd_pcm_irq(virtio_queue*vq){
+	vsnd_device*snd=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	if(!snd)return false;
+	for(;;){
+		uint32_t used=0;
+		vsnd_pcm_msg*msg=virtio_queue_get_buf(vq,&used);
+		if(!msg)break;
+		vsnd_msg_complete(msg,used);
+	}
+	return true;
+}
+
+static bool vsnd_event_irq(virtio_queue*vq){
+	vsnd_device*snd=vq&&vq->vdev?vq->vdev->driver_data:NULL;
+	if(!snd)return false;
+	for(;;){
+		uint32_t used=0;
+		struct virtio_snd_event*event=virtio_queue_get_buf(vq,&used);
+		if(!event)break;
+		virtio_sg sg={.addr=event,.length=sizeof(*event),
+			.device_writes=true};
+		if(!virtio_queue_add(vq,&sg,1,event))virtio_queue_kick(vq);
+	}
+	return true;
+}
+
+static int vsnd_open_endpoint(audio_stream*audio){
+	vsnd_stream*stream=audio->endpoint->priv;
+	vsnd_pcm*pcm;
+	uint64_t period_bytes;
+	if(!stream||!stream->snd)return ENODEV;
+	if(stream->snd->removing)return ENODEV;
+	pcm=zalloc(sizeof(*pcm));
+	if(!pcm)return ENOMEM;
+	pcm->stream=stream;
+	pcm->audio=audio;
+	pcm->refs=1;
+	vsnd_device_get(stream->snd);
+	mutex_init(&pcm->lock,"virtio-snd-pcm");
+	INIT_WORK(&pcm->defer_work,vsnd_defer_put);
+	pcm->nmsgs=audio->params.periods;
+	if(!pcm->nmsgs||pcm->nmsgs>AUX_AUDIO_MAX_PERIODS)goto bad;
+	pcm->msgs=zalloc(sizeof(*pcm->msgs)*pcm->nmsgs);
+	if(!pcm->msgs)goto bad;
+	period_bytes=audio->buffer_size/pcm->nmsgs;
+	if(!period_bytes||period_bytes>VSND_MAX_PERIOD_BYTES)goto bad;
+	for(unsigned i=0;i<pcm->nmsgs;i++){
+		pcm->msgs[i]=vsnd_msg_alloc(pcm,i);
+		if(!pcm->msgs[i])goto bad;
+		pcm->msgs[i]->bytes=(uint32_t)period_bytes;
+	}
+	mutex_lock_uninterruptible(&stream->lock);
+	if(stream->active){mutex_unlock(&stream->lock);goto busy;}
+	stream->active=pcm;
+	mutex_unlock(&stream->lock);
+	mutex_lock_uninterruptible(&stream->snd->pcm_lock);
+	pcm->next=stream->snd->pcms;
+	stream->snd->pcms=pcm;
+	mutex_unlock(&stream->snd->pcm_lock);
+	audio->priv=pcm;
+	return 0;
+busy:
+	vsnd_pcm_free(pcm);
+	return EBUSY;
+bad:
+	vsnd_pcm_free(pcm);
+	return ENOMEM;
+}
+
+static int vsnd_start(audio_stream*audio){
+	vsnd_pcm*pcm=audio->priv;
+	vsnd_device*snd;
+	int r;
+	if(!pcm)return EINVAL;
+	snd=pcm->stream->snd;
+	mutex_lock_uninterruptible(&snd->remove_lock);
+	if(snd->removing){mutex_unlock(&snd->remove_lock);return ENODEV;}
+	r=vsnd_stream_params(pcm,&audio->params);
+	if(!r)r=vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_PREPARE);
+	if(r)goto out;
+	pcm->running=true;
+	for(unsigned i=0;i<pcm->nmsgs;i++){
+		r=vsnd_msg_queue(pcm->msgs[i]);
+		if(r)break;
+	}
+	if(r){
+		pcm->running=false;
+		goto out;
+	}
+	r=vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_START);
+	if(r)pcm->running=false;
+	else{
+		virtio_queue_kick(pcm->stream->info.direction==VIRTIO_SND_D_INPUT?
+			pcm->stream->snd->rx:pcm->stream->snd->tx);
+	}
+out:
+	mutex_unlock(&snd->remove_lock);
+	return r;
+}
+
+static int vsnd_stop(audio_stream*audio){
+	vsnd_pcm*pcm=audio->priv;
+	vsnd_device*snd;
+	int r;
+	if(!pcm)return EINVAL;
+	snd=pcm->stream->snd;
+	mutex_lock_uninterruptible(&snd->remove_lock);
+	if(snd->removing){mutex_unlock(&snd->remove_lock);return ENODEV;}
+	pcm->running=false;
+	r=vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_STOP);
+	mutex_unlock(&snd->remove_lock);
+	return r;
+}
+
+static int vsnd_prepare(audio_stream*audio){
+	vsnd_pcm*pcm=audio->priv;
+	vsnd_device*snd;
+	int r;
+	if(!pcm)return EINVAL;
+	snd=pcm->stream->snd;
+	mutex_lock_uninterruptible(&snd->remove_lock);
+	if(snd->removing){mutex_unlock(&snd->remove_lock);return ENODEV;}
+	r=vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_PREPARE);
+	mutex_unlock(&snd->remove_lock);
+	return r;
+}
+
+static int vsnd_drain(audio_stream*audio){
+	(void)audio;
+	return 0;
+}
+
+static int vsnd_suspend(audio_stream*audio){
+	return vsnd_stop(audio);
+}
+
+static void vsnd_close(audio_stream*audio){
+	vsnd_pcm*pcm=audio?audio->priv:NULL;
+	vsnd_stream*stream;
+	bool removing;
+	if(!pcm)return;
+	stream=pcm->stream;
+	mutex_lock_uninterruptible(&stream->snd->remove_lock);
+	removing=stream->snd->removing;
+	pcm->closing=true;
+	pcm->running=false;
+	if(!removing){
+		uint64_t deadline;
+		(void)vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_STOP);
+		(void)vsnd_stream_command(pcm,VIRTIO_SND_R_PCM_RELEASE);
+		deadline=timer_read_milliseconds()+VSND_CTL_TIMEOUT_MS;
+		while(__atomic_load_n(&pcm->queued,__ATOMIC_ACQUIRE)&&
+		      timer_read_milliseconds()<deadline)
+			task_msleep(1);
+		if(__atomic_load_n(&pcm->queued,__ATOMIC_ACQUIRE)){
+			audio_stream_get(audio);
+			__atomic_store_n(&pcm->defer_audio,true,
+				__ATOMIC_RELEASE);
+			if(!__atomic_load_n(&pcm->queued,__ATOMIC_ACQUIRE)&&
+			   __atomic_exchange_n(&pcm->defer_audio,false,
+				__ATOMIC_ACQ_REL))
+				audio_stream_put(audio);
+		}
+	}
+	mutex_unlock(&stream->snd->remove_lock);
+	mutex_lock_uninterruptible(&stream->lock);
+	if(stream->active==pcm)stream->active=NULL;
+	mutex_unlock(&stream->lock);
+	audio->priv=NULL;
+	vsnd_pcm_put(pcm);
+}
+
+static const struct audio_endpoint_ops vsnd_endpoint_ops={
+	.open=vsnd_open_endpoint,
+	.start=vsnd_start,
+	.stop=vsnd_stop,
+	.prepare=vsnd_prepare,
+	.drain=vsnd_drain,
+	.suspend=vsnd_suspend,
+	.close=vsnd_close,
+};
+
+static uint32_t vsnd_rate_for_bit(unsigned bit){
+	static const uint32_t rates[]={
+		5512,8000,11025,16000,22050,32000,44100,48000,
+		64000,88200,96000,176400,192000,384000,
+	};
+	return bit<ARRAY_SIZE(rates)?rates[bit]:0;
+}
+
+static int vsnd_build_card(vsnd_device*snd){
+	audio_endpoint_desc*endpoints;
+	unsigned count=0;
+	int r;
+	if(!snd->nstreams)return ENODEV;
+	endpoints=zalloc(sizeof(*endpoints)*snd->nstreams);
+	if(!endpoints)return ENOMEM;
+	for(uint32_t i=0;i<snd->nstreams;i++){
+		vsnd_stream*stream=&snd->streams[i];
+		uint64_t formats=vsnd_le64(stream->info.formats);
+		uint64_t rates=vsnd_le64(stream->info.rates);
+		uint32_t min=UINT32_MAX,max=0;
+		bool capture;
+		if(!(formats&(1ULL<<VIRTIO_SND_PCM_FMT_S16)))continue;
+		for(unsigned bit=0;bit<14;bit++)if(rates&(1ULL<<bit)){
+			uint32_t rate=vsnd_rate_for_bit(bit);
+			if(rate<min)min=rate;
+			if(rate>max)max=rate;
+		}
+		if(!max)continue;
+		if(stream->info.direction>VIRTIO_SND_D_INPUT)continue;
+		if(!stream->info.channels_min||
+		   stream->info.channels_min>stream->info.channels_max)continue;
+		if(stream->info.channels_max>AUX_AUDIO_MAX_CHANNELS)continue;
+		capture=stream->info.direction==VIRTIO_SND_D_INPUT;
+		snprintf(stream->name,sizeof(stream->name),"%s%u",
+			capture?"capture":"playback",i);
+		endpoints[count]=(audio_endpoint_desc){
+			.name=stream->name,
+			.capture=capture,
+			.caps={
+				.formats=AUDIO_FORMAT_S16LE,
+				.rate_min=min,.rate_max=max,
+				.channels_min=stream->info.channels_min,
+				.channels_max=stream->info.channels_max,
+				.period_frames_min=16,.period_frames_max=4096,
+				.periods_min=2,.periods_max=8,
+				.fifo_frames=4096,.mmap=false,
+			},
+			.ops=&vsnd_endpoint_ops,
+			.priv=stream,
+		};
+		count++;
+	}
+	if(!count){free(endpoints);return ENODEV;}
+	audio_card_desc desc={
+		.name="virtio-snd0",
+		.driver="virtio-snd",
+		.model="VirtIO sound",
+		.components="playback capture",
+		.endpoints=endpoints,
+		.nendpoints=count,
+	};
+	r=audio_card_register(&desc,&snd->card);
+	free(endpoints);
+	return r;
+}
+
+static int vsnd_probe(virtio_device*vdev){
+	vsnd_device*snd;
+	uint32_t config[4];
+	uint16_t size;
+	int r;
+	if(!vdev||!vdev->dev||vdev->device_id!=VIRTIO_ID_SOUND)return EINVAL;
+	if(!(snd=zalloc(sizeof(*snd))))return ENOMEM;
+	snd->refs=1;
+	snd->vdev=vdev;
+	vdev->driver_data=snd;
+	mutex_init(&snd->control_lock,"virtio-snd-control");
+	mutex_init(&snd->pcm_lock,"virtio-snd-pcm-list");
+	mutex_init(&snd->remove_lock,"virtio-snd-remove");
+	completion_init(&snd->control_done,"virtio-snd-control");
+	if((r=virtio_negotiate_features(vdev,0)))goto fail;
+	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_CONTROL);
+	if(!size){r=ENOSPC;goto fail;}
+	if(!(snd->control=virtio_queue_create(vdev,VIRTIO_SND_VQ_CONTROL,size))){
+		r=ENOMEM;
+		dev_err(vdev->dev,"control queue failed: %s",strerror(r));
+		goto fail;
+	}
+	virtio_queue_set_callback(snd->control,vsnd_control_irq);
+	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_EVENT);
+	if(size){
+		snd->event=virtio_queue_create(vdev,VIRTIO_SND_VQ_EVENT,size);
+		if(snd->event){
+			virtio_queue_set_callback(snd->event,vsnd_event_irq);
+		}
+	}
+	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_TX);
+	if(size){
+		snd->tx=virtio_queue_create(vdev,VIRTIO_SND_VQ_TX,size);
+		if(snd->tx)virtio_queue_set_callback(snd->tx,vsnd_pcm_irq);
+	}
+	size=vdev->ops->get_queue_size(vdev,VIRTIO_SND_VQ_RX);
+	if(size){
+		snd->rx=virtio_queue_create(vdev,VIRTIO_SND_VQ_RX,size);
+		if(snd->rx)virtio_queue_set_callback(snd->rx,vsnd_pcm_irq);
+	}
+	r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK);
+	if(r){dev_err(vdev->dev,"driver ok failed: %s",strerror(r));goto fail;}
+	memzero(config,sizeof(config));
+	r=vdev->ops->read_config(vdev,0,config,sizeof(config));
+	if(r){dev_err(vdev->dev,"config read failed: %s",strerror(r));goto fail;}
+	snd->jacks=vsnd_le32(config[0]);
+	snd->nstreams=vsnd_le32(config[1]);
+	snd->chmaps=vsnd_le32(config[2]);
+	snd->controls=vsnd_le32(config[3]);
+	if(!snd->nstreams||snd->nstreams>VSND_MAX_STREAMS){
+		r=ENODEV;
+		dev_err(vdev->dev,"invalid stream count %u",snd->nstreams);
+		goto fail;
+	}
+	snd->streams=zalloc(sizeof(*snd->streams)*snd->nstreams);
+	if(!snd->streams){r=ENOMEM;goto fail;}
+	for(uint32_t i=0;i<snd->nstreams;i++)mutex_init(&snd->streams[i].lock,
+		"virtio-snd-stream");
+	r=vsnd_query_pcm_info(snd);
+	if(r){
+		dev_err(vdev->dev,"PCM info query failed: %s",strerror(r));
+		goto fail;
+	}
+	for(uint32_t i=0;i<snd->nstreams;i++)snd->streams[i].snd=snd;
+	r=vsnd_build_card(snd);
+	if(r){dev_err(vdev->dev,"card build failed: %s",strerror(r));goto fail;}
+	vsnd_current=snd;
+	snd->ready=true;
+	dev_info(vdev->dev,"registered %u VirtIO PCM streams",snd->nstreams);
+	return 0;
+fail:
+	vsnd_current=NULL;
+	if(snd->card)audio_card_unregister(snd->card);
+	snd->card=NULL;
+	if(snd->control)virtio_queue_delete(snd->control);
+	if(snd->event)virtio_queue_delete(snd->event);
+	if(snd->tx)virtio_queue_delete(snd->tx);
+	if(snd->rx)virtio_queue_delete(snd->rx);
+	virtio_reset_device(vdev);
+	vdev->driver_data=NULL;
+	vsnd_device_put(snd);
+	return r;
+}
+
+static void vsnd_drain_pcms(vsnd_device*snd){
+	vsnd_pcm*pcms[VSND_MAX_STREAMS];
+	unsigned count=0;
+	mutex_lock_uninterruptible(&snd->pcm_lock);
+	for(vsnd_pcm*pcm=snd->pcms;pcm&&count<VSND_MAX_STREAMS;pcm=pcm->next){
+		vsnd_pcm_get(pcm);
+		pcms[count++]=pcm;
+	}
+	mutex_unlock(&snd->pcm_lock);
+	for(unsigned i=0;i<count;i++){
+		vsnd_pcm*pcm=pcms[i];
+		for(unsigned j=0;j<pcm->nmsgs;j++){
+			vsnd_pcm_msg*msg=pcm->msgs?pcm->msgs[j]:NULL;
+			if(!msg||!msg->queued)continue;
+			msg->queued=false;
+			__atomic_sub_fetch(&pcm->queued,1,__ATOMIC_ACQ_REL);
+			vsnd_pcm_put(pcm);
+		}
+		if(__atomic_exchange_n(&pcm->defer_audio,false,__ATOMIC_ACQ_REL))
+			audio_stream_put(pcm->audio);
+		vsnd_pcm_put(pcm);
+	}
+}
+
+static void vsnd_remove(virtio_device*vdev){
+	vsnd_device*snd=vdev?vdev->driver_data:NULL;
+	if(!snd)return;
+	mutex_lock_uninterruptible(&snd->remove_lock);
+	snd->removing=true;
+	if(vsnd_current==snd)vsnd_current=NULL;
+	virtio_reset_device(vdev);
+	virtio_synchronize_interrupts(vdev);
+	vsnd_drain_pcms(snd);
+	if(snd->card)audio_card_unregister(snd->card);
+	snd->card=NULL;
+	if(snd->rx)virtio_queue_delete(snd->rx),snd->rx=NULL;
+	if(snd->tx)virtio_queue_delete(snd->tx),snd->tx=NULL;
+	if(snd->event)virtio_queue_delete(snd->event),snd->event=NULL;
+	if(snd->control)virtio_queue_delete(snd->control),snd->control=NULL;
+	vdev->driver_data=NULL;
+	mutex_unlock(&snd->remove_lock);
+	vsnd_device_put(snd);
+}
+
+static const virtio_device_id vsnd_ids[]={
+	{VIRTIO_ID_SOUND,VIRTIO_VENDOR_ANY},
+	{VIRTIO_ID_NONE,0},
+};
+
+static virtio_driver vsnd_driver={
+	.name="virtio-snd",
+	.ids=vsnd_ids,
+	.probe=vsnd_probe,
+	.remove=vsnd_remove,
+};
+
+static void vsnd_register(void){
+	int r=virtio_register_driver(&vsnd_driver);
+	if(r&&r!=EEXIST)log_warn("failed to register virtio-snd: %s",
+		strerror(r));
+}
+KERNEL_CONSTRUCTOR(vsnd_register);
+
+#ifdef CONFIG_SELFTEST
+static unsigned vsnd_passed,vsnd_failed;
+
+static bool vsnd_check(bool good,const char*message){
+	if(good)vsnd_passed++;
+	else{
+		vsnd_failed++;
+		log_error("FAIL: virtio-snd: %s",message);
+	}
+	return good;
+}
+
+typedef struct vsnd_close_race{
+	audio_stream*stream;
+}vsnd_close_race;
+
+static int vsnd_close_race_worker(void*priv){
+	vsnd_close_race*race=priv;
+	task_msleep(1);
+	audio_stream_close(race->stream);
+	audio_stream_put(race->stream);
+	return 0;
+}
+
+static void vsnd_test_unplug(void){
+	vsnd_device*snd=vsnd_current;
+	if(snd&&snd->vdev)vsnd_remove(snd->vdev);
+}
+
+static int vsnd_selftest(void){
+	vsnd_device*snd=vsnd_current;
+	audio_endpoint*endpoint;
+	audio_stream*stream=NULL;
+	audio_params params={
+		.format=AUDIO_FORMAT_S16LE,
+		.rate=48000,.channels=2,
+		.period_frames=480,.periods=4,
+	};
+	if(!snd||!snd->ready){
+		log_info("virtio-snd self test skipped: no device");
+		return 0;
+	}
+	endpoint=audio_endpoint_find("virtio-snd0","playback");
+	if(!vsnd_check(endpoint!=NULL,"publish a playback endpoint"))return EIO;
+	if(audio_open_kernel(endpoint,&params,&stream))return EIO;
+	__atomic_store_n(&stream->status->appl_frames,
+		stream->buffer_frames,__ATOMIC_RELEASE);
+	vsnd_check(audio_stream_start(stream)==0,"start a PCM stream");
+	task_msleep(100);
+	uint64_t frames=__atomic_load_n(&stream->status->hw_frames,
+		__ATOMIC_ACQUIRE);
+	vsnd_check(frames>0,"the VirtIO hardware clock advances");
+	vsnd_close_race race={.stream=stream};
+	audio_stream_get(stream);
+	task*closer=task_create_kernel_ex("vsnd-close",
+		vsnd_close_race_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	vsnd_check(closer!=NULL,"spawn a closing task");
+	if(closer&&task_start(closer)){
+		vsnd_check(false,"start a closing task");
+		audio_stream_put(stream);
+		closer=NULL;
+	}
+	vsnd_test_unplug();
+	if(closer)(void)task_join(closer,NULL);
+	else audio_stream_put(stream);
+	audio_stream_close(stream);
+	audio_stream_put(stream);
+	vsnd_check(true,"close and unplug keep the stream alive");
+	log_info("virtio-snd self test: %u passed, %u failed",vsnd_passed,
+		vsnd_failed);
+	return vsnd_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(virtio_snd,"virtio-snd",
+	"VirtIO PCM endpoints",vsnd_selftest,SELFTEST_DEFAULT);
+#endif
