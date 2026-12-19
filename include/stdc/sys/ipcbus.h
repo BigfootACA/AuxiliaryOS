@@ -526,7 +526,33 @@ struct ipcbus_property_reader_args{
 	int32_t pidfd;
 	int32_t tgid;
 };
-#define IPCBUS_CTL_CALL_AUTHORIZED 11
+#define IPCBUS_CTL_CALL_AUTHORIZED 14
+
+#define IPCBUS_CTL_OPCODE_LIST(_op) \
+	_op(IPCBUS_CTL_INFO) \
+	_op(IPCBUS_CTL_PROPERTY_FLAGS) \
+	_op(IPCBUS_CTL_DESCRIBE) \
+	_op(IPCBUS_CTL_METHOD_OWNER) \
+	_op(IPCBUS_CTL_ACTIVATE_FAILED) \
+	_op(IPCBUS_CTL_GET_PERM) \
+	_op(IPCBUS_CTL_SET_PERM) \
+	_op(IPCBUS_CTL_OWNER_BUS) \
+	_op(IPCBUS_CTL_PEER_BUS) \
+	_op(IPCBUS_CTL_PATH_RESERVE) \
+	_op(IPCBUS_CTL_PATH_BIND) \
+	_op(IPCBUS_CTL_PATH_RELEASE) \
+	_op(IPCBUS_CTL_PROPERTY_READER) \
+	_op(IPCBUS_CTL_CALL_AUTHORIZED)
+#define IPCBUS_CTL_OPCODE_SUM(_op) + (1ULL << (_op))
+#define IPCBUS_CTL_OPCODE_OR(_op) | (1ULL << (_op))
+_Static_assert(
+	(0 IPCBUS_CTL_OPCODE_LIST(IPCBUS_CTL_OPCODE_SUM))==
+	(0 IPCBUS_CTL_OPCODE_LIST(IPCBUS_CTL_OPCODE_OR)),
+	"IPCBUS_CTL opcodes must be unique"
+);
+#undef IPCBUS_CTL_OPCODE_OR
+#undef IPCBUS_CTL_OPCODE_SUM
+#undef IPCBUS_CTL_OPCODE_LIST
 
 struct ipcbus_path_reserve_args{
 	uint64_t path;
