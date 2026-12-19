@@ -21,6 +21,7 @@ static const dma_device_ops bam_ops={
 	.free_chan_resources=bam_free_chan,
 	.config=bam_config,
 	.prep_slave_sg=bam_prep_slave_sg,
+	.free_descriptor=bam_free_descriptor,
 	.tx_submit=bam_submit,
 	.issue_pending=bam_issue_pending,
 	.terminate_all=bam_terminate,
@@ -50,6 +51,11 @@ static void bam_release(bam_device*bam){
 	}
 }
 
+/* A BAM another execution environment owns must keep its global state. */
+bool bam_owns_global_reset(const bam_device*bam){
+	return bam&&!bam->controlled_remotely&&!bam->powered_remotely;
+}
+
 static int bam_read_configuration(bam_device*bam){
 	uint32_t value;
 	bool missing_global_register;
@@ -70,7 +76,7 @@ static int bam_read_configuration(bam_device*bam){
 	/* A remotely controlled BAM may map only the pipes this EE uses; those are checked on allocation. */
 	missing_channel_register=!bam_register_valid(bam,bam->channel_count-1U,BAM_P_EVNT_DEST_ADDR);
 	if(missing_channel_register&&!bam->controlled_remotely)return ERANGE;
-	if(!bam->controlled_remotely&&!bam->powered_remotely)bam_reset(bam);
+	if(bam_owns_global_reset(bam))bam_reset(bam);
 	return 0;
 }
 
@@ -183,6 +189,7 @@ static const of_match bam_of_match[]={
 	OF_MATCH("qcom,bam-v1.4.0",bam_v1_4),
 	OF_MATCH("qcom,bam-v1.7.0",bam_v1_7),
 	OF_MATCH("qcom,bam-v1.7.4",bam_v1_7),
+	OF_MATCH("qcom,bam-v2.0.0",bam_v2_0),
 	{NULL,NULL},
 };
 

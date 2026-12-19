@@ -168,6 +168,7 @@ struct bam_channel{
 	bool configured;
 	bool config_dirty;
 	bool paused;
+	bool terminating;
 	dma_transfer_direction hw_direction;
 };
 
@@ -194,9 +195,12 @@ struct bam_device{
 extern const bam_reg_offset bam_v1_3[BAM_REG_COUNT];
 extern const bam_reg_offset bam_v1_4[BAM_REG_COUNT];
 extern const bam_reg_offset bam_v1_7[BAM_REG_COUNT];
+extern const bam_reg_offset bam_v2_0[BAM_REG_COUNT];
 
 extern uint16_t bam_le16(uint16_t value);
 extern uint32_t bam_le32(uint32_t value);
+extern size_t bam_register_offset(const bam_device*bam,unsigned pipe,bam_reg reg);
+extern bool bam_owns_global_reset(const bam_device*bam);
 extern uint32_t bam_read(const bam_device*bam,unsigned pipe,bam_reg reg);
 extern void bam_write(const bam_device*bam,unsigned pipe,bam_reg reg,uint32_t value);
 extern bool bam_register_valid(const bam_device*bam,unsigned pipe,bam_reg reg);
@@ -205,6 +209,7 @@ extern void bam_reset_channel(bam_channel*channel);
 extern void bam_init_channel(bam_channel*channel,dma_transfer_direction direction);
 
 extern void bam_free_list(bam_desc*head,bool callbacks);
+extern void bam_retire_locked(bam_channel*channel,bam_desc*head);
 extern void bam_retire(bam_channel*channel,bam_desc*head);
 extern void bam_retire_work(work_struct*work);
 extern void bam_start_locked(bam_channel*channel);
@@ -212,6 +217,7 @@ extern int bam_alloc_chan(dma_chan*chan);
 extern void bam_free_chan(dma_chan*chan);
 extern int bam_config(dma_chan*chan,const dma_slave_config*config);
 extern dma_async_tx_descriptor*bam_prep_slave_sg(dma_chan*chan,const dma_sg*sg,unsigned sg_len,dma_transfer_direction direction,unsigned flags);
+extern int bam_free_descriptor(dma_async_tx_descriptor*tx);
 extern dma_cookie_t bam_submit(dma_async_tx_descriptor*tx);
 extern void bam_issue_pending(dma_chan*chan);
 extern int bam_terminate(dma_chan*chan);

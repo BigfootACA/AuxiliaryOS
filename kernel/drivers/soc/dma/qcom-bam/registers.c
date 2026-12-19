@@ -96,6 +96,35 @@ const bam_reg_offset bam_v1_7[BAM_REG_COUNT]={
 	[BAM_P_FIFO_SIZES]=BAM_REG_OFFSET(0x13820,0,0x1000,0),
 };
 
+const bam_reg_offset bam_v2_0[BAM_REG_COUNT]={
+	[BAM_CTRL]=BAM_REG_OFFSET(0x00000,0,0,0),
+	[BAM_REVISION]=BAM_REG_OFFSET(0x01000,0,0,0),
+	[BAM_NUM_PIPES]=BAM_REG_OFFSET(0x01008,0,0,0),
+	[BAM_DESC_CNT_TRSHLD]=BAM_REG_OFFSET(0x00008,0,0,0),
+	[BAM_IRQ_SRCS]=BAM_REG_OFFSET(0x03010,0,0,0),
+	[BAM_IRQ_SRCS_MSK]=BAM_REG_OFFSET(0x03014,0,0,0),
+	[BAM_IRQ_SRCS_UNMASKED]=BAM_REG_OFFSET(0x03018,0,0,0),
+	[BAM_IRQ_STTS]=BAM_REG_OFFSET(0x00014,0,0,0),
+	[BAM_IRQ_CLR]=BAM_REG_OFFSET(0x00018,0,0,0),
+	[BAM_IRQ_EN]=BAM_REG_OFFSET(0x0001c,0,0,0),
+	[BAM_CNFG_BITS]=BAM_REG_OFFSET(0x0007c,0,0,0),
+	[BAM_IRQ_SRCS_EE]=BAM_REG_OFFSET(0x03000,0,0,0x1000),
+	[BAM_IRQ_SRCS_MSK_EE]=BAM_REG_OFFSET(0x03004,0,0,0x1000),
+	[BAM_P_CTRL]=BAM_REG_OFFSET(0x0c000,0x1000,0,0),
+	[BAM_P_RST]=BAM_REG_OFFSET(0x0c004,0x1000,0,0),
+	[BAM_P_HALT]=BAM_REG_OFFSET(0x0c008,0x1000,0,0),
+	[BAM_P_IRQ_STTS]=BAM_REG_OFFSET(0x0c010,0x1000,0,0),
+	[BAM_P_IRQ_CLR]=BAM_REG_OFFSET(0x0c014,0x1000,0,0),
+	[BAM_P_IRQ_EN]=BAM_REG_OFFSET(0x0c018,0x1000,0,0),
+	[BAM_P_EVNT_DEST_ADDR]=BAM_REG_OFFSET(0x0c82c,0,0x1000,0),
+	[BAM_P_EVNT_REG]=BAM_REG_OFFSET(0x0c818,0,0x1000,0),
+	[BAM_P_SW_OFSTS]=BAM_REG_OFFSET(0x0c800,0,0x1000,0),
+	[BAM_P_DATA_FIFO_ADDR]=BAM_REG_OFFSET(0x0c824,0,0x1000,0),
+	[BAM_P_DESC_FIFO_ADDR]=BAM_REG_OFFSET(0x0c81c,0,0x1000,0),
+	[BAM_P_EVNT_GEN_TRSHLD]=BAM_REG_OFFSET(0x0c828,0,0x1000,0),
+	[BAM_P_FIFO_SIZES]=BAM_REG_OFFSET(0x0c820,0,0x1000,0),
+};
+
 #undef BAM_REG_OFFSET
 
 uint16_t bam_le16(uint16_t value){
@@ -114,21 +143,22 @@ uint32_t bam_le32(uint32_t value){
 #endif
 }
 
-static size_t bam_offset(const bam_device*bam,unsigned pipe,bam_reg reg){
+size_t bam_register_offset(const bam_device*bam,unsigned pipe,bam_reg reg){
 	const bam_reg_offset*offset=&bam->layout[reg];
-	return (size_t)offset->base+(size_t)offset->pipe_mult*pipe+(size_t)offset->event_mult*pipe+(size_t)offset->ee_mult*bam->ee;
+	return (size_t)offset->base+(size_t)offset->pipe_mult*pipe+
+		(size_t)offset->event_mult*pipe+(size_t)offset->ee_mult*bam->ee;
 }
 
 uint32_t bam_read(const bam_device*bam,unsigned pipe,bam_reg reg){
-	return mmio_read32(bam->base+bam_offset(bam,pipe,reg));
+	return mmio_read32(bam->base+bam_register_offset(bam,pipe,reg));
 }
 
 void bam_write(const bam_device*bam,unsigned pipe,bam_reg reg,uint32_t value){
-	mmio_write32(bam->base+bam_offset(bam,pipe,reg),value);
+	mmio_write32(bam->base+bam_register_offset(bam,pipe,reg),value);
 }
 
 bool bam_register_valid(const bam_device*bam,unsigned pipe,bam_reg reg){
-	size_t offset=bam_offset(bam,pipe,reg);
+	size_t offset=bam_register_offset(bam,pipe,reg);
 	return offset<=bam->size&&bam->size-offset>=sizeof(uint32_t);
 }
 

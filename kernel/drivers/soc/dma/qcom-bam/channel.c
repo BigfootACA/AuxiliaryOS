@@ -33,17 +33,22 @@ void bam_free_list(bam_desc*head,bool callbacks){
 }
 
 /* As Linux's vchan: an interrupt only queues finished descriptors, a worker calls back and frees them. */
-void bam_retire(bam_channel*channel,bam_desc*head){
+void bam_retire_locked(bam_channel*channel,bam_desc*head){
 	bam_desc*tail;
-	uintn_t flags;
 	if(!head)return;
 	for(tail=head;tail->next;tail=tail->next);
-	flags=spinlock_lock_irqsave(&channel->lock);
 	if(channel->retired_tail)channel->retired_tail->next=head;
 	else channel->retired_head=head;
 	channel->retired_tail=tail;
-	spinlock_unlock_irqrestore(&channel->lock,flags);
 	(void)queue_work(system_highpri_wq,&channel->retire_work);
+}
+
+void bam_retire(bam_channel*channel,bam_desc*head){
+	uintn_t flags;
+	if(!head)return;
+	flags=spinlock_lock_irqsave(&channel->lock);
+	bam_retire_locked(channel,head);
+	spinlock_unlock_irqrestore(&channel->lock,flags);
 }
 
 static bam_desc*bam_retired_take_locked(bam_channel*channel){
@@ -78,7 +83,7 @@ static unsigned bam_ring_space(const bam_channel*channel){
 void bam_start_locked(bam_channel*channel){
 	bam_device*bam=channel->bam;
 	bool kicked=false;
-	if(channel->paused||!channel->fifo)return;
+	if(channel->terminating||channel->paused||!channel->fifo)return;
 	while(channel->pending_head&&bam_ring_space(channel)){
 		bam_desc*desc=channel->pending_head;
 		unsigned space;
@@ -138,11 +143,12 @@ int bam_terminate(dma_chan*chan){
 	bam_desc*pending;
 	bam_desc*active;
 	bam_desc*retired;
+	bam_desc*late_retired;
 	uintn_t flags;
 	if(!channel)return EINVAL;
-	/* As a Linux terminate, finished descriptors not yet called back are dropped with the rest. */
-	(void)cancel_work(&channel->retire_work);
+	/* Stop new completions and make every queued callback finish before return. */
 	flags=spinlock_lock_irqsave(&channel->lock);
+	channel->terminating=true;
 	retired=bam_retired_take_locked(channel);
 	pending=channel->pending_head;
 	active=channel->active_head;
@@ -151,9 +157,16 @@ int bam_terminate(dma_chan*chan){
 	channel->active_head=NULL;
 	channel->active_tail=NULL;
 	if(channel->initialized)bam_reset_channel(channel);
+	bam_write(channel->bam,channel->id,BAM_P_IRQ_CLR,UINT32_MAX);
 	channel->paused=false;
 	spinlock_unlock_irqrestore(&channel->lock,flags);
+	(void)cancel_work_sync(&channel->retire_work);
+	flags=spinlock_lock_irqsave(&channel->lock);
+	late_retired=bam_retired_take_locked(channel);
+	channel->terminating=false;
+	spinlock_unlock_irqrestore(&channel->lock,flags);
 	bam_free_list(retired,false);
+	bam_free_list(late_retired,false);
 	bam_free_list(active,false);
 	bam_free_list(pending,false);
 	return 0;
@@ -254,15 +267,27 @@ dma_cookie_t bam_submit(dma_async_tx_descriptor*tx){
 	dma_cookie_t cookie;
 	uintn_t flags;
 	if(!channel||(bam=channel->bam)==NULL||tx->cookie)return DMA_COOKIE_INVALID;
+	flags=spinlock_lock_irqsave(&channel->lock);
+	if(channel->terminating){
+		spinlock_unlock_irqrestore(&channel->lock,flags);
+		return DMA_COOKIE_INVALID;
+	}
 	spinlock_lock(&bam->engine.lock);
 	cookie=bam->engine.next_cookie++;
 	if(!cookie)cookie=bam->engine.next_cookie++;
 	spinlock_unlock(&bam->engine.lock);
 	tx->cookie=cookie;
-	flags=spinlock_lock_irqsave(&channel->lock);
 	bam_append(&channel->pending_head,&channel->pending_tail,desc);
 	spinlock_unlock_irqrestore(&channel->lock,flags);
 	return cookie;
+}
+
+int bam_free_descriptor(dma_async_tx_descriptor*tx){
+	bam_channel*channel=tx&&tx->chan?tx->chan->private:NULL;
+	if(!channel||!channel->bam)return EINVAL;
+	if(tx->cookie!=DMA_COOKIE_INVALID)return EBUSY;
+	free((bam_desc*)tx);
+	return 0;
 }
 
 void bam_issue_pending(dma_chan*chan){
