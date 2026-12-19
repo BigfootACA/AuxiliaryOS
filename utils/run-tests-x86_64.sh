@@ -117,6 +117,10 @@ run_case(){
 		grep -aqE 'scheduler self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 		return 0
 	fi
+	if [ "$name" = audio ];then
+		grep -aqE 'audio-alsa self test: [1-9][0-9]* passed, 0 failed' "$log"||return 1
+		return 0
+	fi
 	if [ "$name" = rtc ];then
 		if grep -aqE 'INFO: selftest: (starting|finished) x86-rtc([[:space:]]|$)|INFO: selftest: CLOCK_REALTIME matches the CMOS RTC after task init (passed|skipped)|INFO: x86-rtc-test: x86 RTC realtime self test passed' "$log";then
 			return 1
@@ -162,6 +166,7 @@ for test_case in ${X86_TEST_CASES:-kernel user desktop bootlogo-off tlb-timeout 
 		tlb-timeout)run_case tlb-timeout "loglevel=6 panic=0 console=ttyS0 x86_tlb_timeout_test mm_selftest kernel_only_test";;
 		late-ap)run_case late-ap "loglevel=6 panic=0 console=ttyS0 x86_smp_late_test kernel_only_test";;
 		scheduler)run_case scheduler "loglevel=6 bootlogo=0 console=ttyS0 sched_selftest kernel_only_test";;
+		audio)run_case audio "loglevel=6 console=ttyS0 driver_selftest=audio-alsa kernel_only_test";;
 		rtc)run_case rtc "loglevel=6 console=ttyS0 driver_selftest=x86-rtc kernel_only_test";;
 		*)echo "unknown x86 case: $test_case" >&2;exit 2;;
 	esac

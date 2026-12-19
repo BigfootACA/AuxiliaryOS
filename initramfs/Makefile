@@ -72,6 +72,7 @@ test-programs += auxslot-selftest
 test-programs += android-images-selftest
 test-programs += libinstall-writer-selftest
 test-programs += android-images-fixtures-test
+test-programs += audiod-selftest
 test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
@@ -198,6 +199,11 @@ linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
 linux-static-sync-file := $(O)/tests/linux-static/sync-file-probe
 linux-static-media-buffers := $(O)/tests/linux-static/media-buffers-probe
+linux-static-aplay := $(O)/tests/linux-static/aplay
+linux-static-arecord := $(O)/tests/linux-static/arecord
+linux-static-amixer := $(O)/tests/linux-static/amixer
+test-initramfs-deps += $(linux-static-aplay) $(linux-static-arecord) \
+	$(linux-static-amixer)
 endif
 ifneq ($(tcc-target),)
 include $(TOPDIR)/libs/tinycc/sdk.mk
@@ -387,6 +393,9 @@ endif
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls
+	@cp $(linux-static-aplay) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-aplay
+	@cp $(linux-static-arecord) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-arecord
+	@cp $(linux-static-amixer) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-amixer
 endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
@@ -436,6 +445,21 @@ $(O)/tests/linux-static/sync-file-probe: $(TOPDIR)/tests/linux-static/sync-file-
 	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
 
 $(O)/tests/linux-static/media-buffers-probe: $(TOPDIR)/tests/linux-static/media-buffers-probe.c
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
+
+$(O)/tests/linux-static/aplay: $(TOPDIR)/tests/linux-static/aplay.c
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
+
+$(O)/tests/linux-static/arecord: $(TOPDIR)/tests/linux-static/arecord.c
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<
+
+$(O)/tests/linux-static/amixer: $(TOPDIR)/tests/linux-static/amixer.c
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -O2 -g -Wall -Wextra -Werror -static -o $@ $<

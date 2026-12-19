@@ -232,7 +232,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
 VALID_GROUPS="$VALID_GROUPS desktop-motion-panel"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
-VALID_GROUPS="$VALID_GROUPS media"
+VALID_GROUPS="$VALID_GROUPS media audio"
 VALID_GROUPS="$VALID_GROUPS camera"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
@@ -315,6 +315,7 @@ bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-s
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer bootmgrd-shutdown bootmgrd-warm bootmgrd-cold ff-fold-session'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
@@ -361,6 +362,7 @@ case_group(){
 		bluetooth|bluetooth-backend) echo bluetooth;;
 		media-gst) echo media;;
 		nanosic-keyboard) echo nanosic;;
+		audio) echo audio;;
 		crypto-user) echo crypto;;
 		userdata-qemu-fixtures) echo userdata;;
 		gesture-seat-ownership) echo gesture;;
@@ -1468,6 +1470,7 @@ run_case(){
 				-numa node,nodeid=0,memdev=ram0,cpus=0
 				-numa node,nodeid=1,memdev=ram1,cpus=1);;
 		of-api-high-*)memory=2048;;
+		audio)memory=512;;
 		of-api-*|gunyah-*)memory=512;;
 		mac-services-live|mac-adb-shell)memory=512;;
 		ff-stopped-draw)memory=384;;
@@ -1767,6 +1770,9 @@ run_case(){
 		extra="$extra -device virtio-keyboard-pci -device virtio-tablet-pci"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
+	elif [ "$storage" = audio ];then
+		extra="$extra -audiodev none,id=audio0"
+		extra="$extra -device virtio-sound-pci,audiodev=audio0"
 	elif [ "$storage" = ufs-write ];then
 		extra="$extra -drive if=none,file=$UFS_LU0_DISK,format=raw,id=ufslu0"
 		extra="$extra -drive if=none,file=$UFS_LU1_DISK,format=raw,id=ufslu1"
@@ -4590,6 +4596,22 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'registered /dev/fb0 \(800x600, 32 bpp\)' \
 	'the RAM framebuffer received a Linux framebuffer device'
+
+# Exercise native audio, VirtIO sound, audiod and Linux ALSA clients.
+run_case "audio" 1 yes "loglevel=6 driver_selftest=mtaudio,virtio-snd,audio-alsa \
+	poweroff_after_test ktest_only=audio" audio
+expect_in "audio" "$LOGDIR/audio.log" \
+	'mtaudio self test: [1-9][0-9]* passed, 0 failed' \
+	'the loopback card and its drift clock pass'
+expect_in "audio" "$LOGDIR/audio.log" \
+	'virtio-snd self test: [1-9][0-9]* passed, 0 failed' \
+	'the VirtIO PCM stream advances its hardware clock'
+expect_in "audio" "$LOGDIR/audio.log" \
+	'audio-alsa self test: [1-9][0-9]* passed, 0 failed' \
+	'the ALSA compatibility ring and parameter checks pass'
+expect_in "audio" "$LOGDIR/audio.log" \
+	'audiod self test: [1-9][0-9]* passed, 0 failed' \
+	'audiod mixing, policy, reclaim and ALSA pass'
 
 run_case "backlight" 1 yes "loglevel=6 driver_selftest=ipcbus-backlight kernel_only_test"
 expect_in "backlight" "$LOGDIR/backlight.log" \

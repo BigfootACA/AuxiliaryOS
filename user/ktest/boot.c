@@ -621,6 +621,10 @@ int ktest_boot(void){
 			char*const confmgr_argv[]={"/bin/confmgr-selftest","--bus",NULL};
 			return run(confmgr_argv[0],confmgr_argv);
 		}
+		if(arg&&!strcmp(arg,"audio")){
+			char*const audio_argv[]={"/bin/audiod-selftest",NULL};
+			return run(audio_argv[0],audio_argv);
+		}
 		// some groups alone, when the kernel was told which
 		char*const test_argv[]={"/bin/ktest",arg?"--only":NULL,(char*)arg,NULL};
 		return run("/bin/ktest",test_argv);
