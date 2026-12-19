@@ -10,6 +10,7 @@ include $(TOPDIR)/kernel/drivers/soc/qcom/smd-rpm/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-smd-rpm)
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/geni-se.c.o
 target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/geni-se-wrapper.c.o
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/qup.c.o
 include $(TOPDIR)/kernel/drivers/soc/qcom/ice/Makefile
 target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-ice)
 include $(TOPDIR)/kernel/drivers/soc/qcom/llcc/Makefile
