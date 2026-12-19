@@ -6,9 +6,11 @@ wanted-by:
 after:
   - system
   - confd
+  - pkgd
   - portald
   - live-wallpaperd
 requires:
+  - pkgd
   - confd
   - portald
   - live-wallpaperd
