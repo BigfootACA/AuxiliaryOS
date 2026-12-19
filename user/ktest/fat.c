@@ -527,6 +527,26 @@ static uint64_t fat_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
+static uint64_t fat_read_sectors(const char*name){
+	char buffer[8192],*line,*next;
+	uint64_t sectors=UINT64_MAX;
+	int fd=open("/proc/diskstats",O_RDONLY);
+	ssize_t length=fd>=0?read(fd,buffer,sizeof(buffer)-1):-1;
+	if(fd>=0)close(fd);
+	if(length<=0)return sectors;
+	buffer[length]=0;
+	for(line=buffer;line&&*line;line=next){
+		char disk[64];
+		unsigned long long reads,merges,read_sectors;
+		next=strchr(line,'\n');
+		if(next)*next++=0;
+		if(sscanf(line,"%*u %*u %63s %llu %llu %llu",disk,
+			&reads,&merges,&read_sectors)==6&&!strcmp(disk,name))
+			return (uint64_t)read_sectors;
+	}
+	return UINT64_MAX;
+}
+
 static bool fat_mount_disk(const fat_disk*disk,const char*options){
 	uint64_t started=fat_now_ms(),elapsed;
 	int r;
@@ -765,7 +785,10 @@ void test_fat_recover(void){
 	uint8_t*data=malloc(4096);
 	size_t done=0;
 	/* Dirty recovery requires the caller's explicit writable consent. */
-	if(!fat_mount_disk(&fat_crash_disk,"rw")){
+	fat_mount_timing_enabled=false;
+	bool mounted=fat_mount_disk(&fat_crash_disk,"rw");
+	fat_mount_timing_enabled=true;
+	if(!mounted){
 		printf("FAT crash recovery: 0 passed, 1 failed\n");
 		return;
 	}
@@ -796,6 +819,7 @@ void test_fat_mount_recover(void){
 	};
 	int before_passed=ktest_passed_count();
 	int before_failed=ktest_failed_count();
+	uint64_t sectors_before=fat_read_sectors("vdc3");
 	/* Dirty recovery is a full filesystem scan, not the clean mount path. */
 	bool mounted;
 	fat_mount_timing_enabled=false;
@@ -805,6 +829,11 @@ void test_fat_mount_recover(void){
 		printf("FAT dirty mount recovery: 0 passed, 1 failed\n");
 		return;
 	}
+	uint64_t sectors_after=fat_read_sectors("vdc3");
+	check(sectors_before!=UINT64_MAX&&sectors_after!=UINT64_MAX&&
+		sectors_after>=sectors_before&&
+		sectors_after-sectors_before<=4U*81920U,
+		"dirty FAT recovery stays within a bounded sector-read budget");
 	check(umount(disk.target)==0,"cleanly unmount the recovered dirty FAT volume");
 	printf(
 		"FAT dirty mount recovery: %d passed, %d failed\n",

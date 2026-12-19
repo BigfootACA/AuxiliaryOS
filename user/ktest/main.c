@@ -7079,10 +7079,10 @@ static void test_mount_statfs(void){
 	rmdir(target);
 }
 
-static int mount_retry(const char*source,const char*target,const char*type){
+static int mount_retry(const char*source,const char*target,const char*type,const char*options){
 	int r;
 	/* A background filesystem probe can briefly hold a read-only block claim. */
-	test_wait_while((r=mount(source,target,type,0,NULL))!=0&&errno==EBUSY)usleep(10000);
+	test_wait_while((r=mount(source,target,type,0,options))!=0&&errno==EBUSY)usleep(10000);
 	return r;
 }
 
@@ -7467,7 +7467,7 @@ static void test_ext_filesystems(void){
 		snprintf(link,sizeof(link),"%s/fixture-link",target);
 
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
-		if(mount_retry(source,target,types[index])!=0){
+		if(mount_retry(source,target,types[index],"rw")!=0){
 			check(false,"mount an ext2/ext3/ext4 partition");
 			continue;
 		}
@@ -7700,7 +7700,7 @@ security_xattr_done:
 			check(false,"cleanly unmount an ext partition before remount");
 			continue;
 		}
-		if(mount_retry(source,target,types[index])!=0){
+		if(mount_retry(source,target,types[index],"rw")!=0){
 			check(false,"remount an ext2/ext3/ext4 partition");
 			continue;
 		}
@@ -17289,7 +17289,7 @@ static void test_toolbox_dropbox(void){
 	const char *ext4_source=access("/dev/vda3",F_OK)==0?
 		"/dev/vda3":"/dev/vda";
 	if(access(ext4_source,F_OK)==0&&
-	   mount_retry(ext4_source,"/var","ext4")==0){
+	   mount_retry(ext4_source,"/var","ext4","rw")==0){
 		ext4_mounted=true;
 		(void)mkdir("/var/log",0755);
 	}

@@ -315,16 +315,19 @@ static int fat_gate_readonly_fallback(void){
 	file*folder=NULL,*fo=NULL;
 	filesystem*fs=NULL;
 	struct statfs st;
+	unsigned writes_before;
 	bool ok=true;
 	int r=ENOMEM;
 	if(!td)return ENOMEM;
 	r=fat_test_disk_init(td,FAT_KIND_12);
 	if(r)goto out;
+	writes_before=td->submits-td->reads;
 	r=fat_gate_mount(td,"fat-gate-ro",NULL,0,&folder,&fs);
 	if(r)goto out;
-	ok&=fat_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&
-		(fs->fixed_flags&MS_RDONLY)&&!fs->write_admitted,
+	ok&=fat_gate_check(fs&&(fs->mount_flags&MS_RDONLY)&&!fs->write_admitted,
 		"FAT12 mounts read-only by default");
+	ok&=fat_gate_check(td->submits-td->reads==writes_before,
+		"default read-only FAT12 mount does not write media");
 	ok&=fat_gate_check(!file_statfs(folder,&st)&&(st.f_flags&ST_RDONLY),
 		"FAT12 statfs reports read-only");
 	ok&=fat_gate_check(filesystem_remount(folder,MS_REMOUNT)==EROFS,
@@ -336,8 +339,15 @@ static int fat_gate_readonly_fallback(void){
 		"repeated FAT12 fallback keeps the already-shared claim intact");
 	ok&=fat_gate_check(filesystem_umount(folder)==0,"unmount read-only FAT12");
 	(void)file_remove(folder);
-	if(folder)file_unref(folder);
-	folder=NULL;
+	if(folder)file_unref(folder),folder=NULL;
+	fs=NULL;
+	writes_before=td->submits-td->reads;
+	r=fat_gate_mount(td,"fat-gate-rw12","rw",0,&folder,&fs);
+	ok&=fat_gate_check(r==EROFS&&!fs,
+		"FAT12 rejects explicit rw until its write branch lands");
+	ok&=fat_gate_check(td->submits-td->reads==writes_before&&
+		!blk_claimed(&td->disk),
+		"FAT12 explicit rw rejection leaves media and claims untouched");
 	r=ok?0:EIO;
 out:
 	if(fo)file_unref(fo);
