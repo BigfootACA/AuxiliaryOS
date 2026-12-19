@@ -176,7 +176,9 @@ VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS libinstall"
-VALID_GROUPS="$VALID_GROUPS file-lock-kernel"
+VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
+VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
+VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -735,7 +737,7 @@ group_runs_case(){
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
-		bootmgrd-*)group_matches_case bootmgrd;;
+		bootmgrd-*)group_matches_case bootmgrd||group_selected bootmgrd-firmware-result;;
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
@@ -4928,6 +4930,31 @@ if group_selected file-lock-kernel;then
 	expect_in "file-lock-kernel" "$LOGDIR/file-lock-kernel.log" \
 		'file lock self test: [1-9][0-9]* passed, 0 failed' \
 		"file locks release when the last descriptor closes"
+fi
+if group_selected filemap-selftest;then
+	run_case "filemap-selftest" 1 yes "loglevel=6 fs_selftest kernel_only_test"
+	expect_in "filemap-selftest" "$LOGDIR/filemap-selftest.log" \
+		'filemap self test done: [1-9][0-9]* passed, 0 failed' \
+		"file mapping selftest passes"
+fi
+if group_selected i2c-selftest;then
+	run_case "i2c-selftest" 1 yes \
+		"loglevel=6 driver_selftest=i2c kernel_only_test"
+	expect_in "i2c-selftest" "$LOGDIR/i2c-selftest.log" \
+		'I2C_PCA954X PASS' "I2C mux teardown rollback assertions pass"
+fi
+if group_selected kreview-mm-selftest;then
+	run_case "kreview-mm-selftest" 1 yes \
+		"loglevel=6 driver_selftest=kreview-mm kernel_only_test"
+	expect_in "kreview-mm-selftest" "$LOGDIR/kreview-mm-selftest.log" \
+		'=== kreview mm regression self test done: [1-9][0-9]* passed, 0 failed ===' \
+		"clone and truncate memory regressions pass"
+fi
+if group_selected sched-joiner;then
+	run_case "sched-joiner" 4 yes \
+		"loglevel=7 sched_selftest kernel_only_test"
+	expect_in "sched-joiner" "$LOGDIR/sched-joiner.log" \
+		'task orphan join selftest passed' "SMP joiners wake after their child exits"
 fi
 
 run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
