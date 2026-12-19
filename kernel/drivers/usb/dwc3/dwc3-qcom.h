@@ -80,6 +80,22 @@ typedef struct qcom_dwc3_binding{
 	bool vbus_override_valid;
 }qcom_dwc3_binding;
 
+/* The controller states the downstream core clock rates apply to. */
+typedef enum qcom_dwc3_core_state{
+	QCOM_DWC3_CORE_CONNECTED,
+	QCOM_DWC3_CORE_HIGH_SPEED,
+	QCOM_DWC3_CORE_DISCONNECTED,
+}qcom_dwc3_core_state;
+
+/* qcom,core-clk-rate and its -hs and -disconnected variants, set before enable. */
+typedef struct qcom_dwc3_core_clock{
+	struct clk*clock;
+	uint32_t rate;
+	uint32_t rate_hs;
+	uint32_t rate_disconnected;
+	uint32_t applied;
+}qcom_dwc3_core_clock;
+
 typedef struct qcom_dwc3_interconnect{
 	icc_path*ddr;
 	icc_path*apps;
@@ -109,5 +125,12 @@ extern void qcom_dwc3_interconnect_release(qcom_dwc3_interconnect*interconnect);
 extern int qcom_dwc3_legacy_set_vbus_override(device*child,bool enabled);
 extern bool qcom_dwc3_child_of_wrapper(device*child);
 extern int qcom_dwc3_legacy_child_device_mode(device*dev,bool*device_mode);
+extern qcom_dwc3_core_state qcom_dwc3_probe_core_state(bool device_mode,bool high_speed_only_host);
+extern int qcom_dwc3_core_clock_prepare(device*dev,qcom_dwc3_core_clock*core,qcom_dwc3_core_state state);
+extern int qcom_dwc3_core_clock_state(qcom_dwc3_core_clock*core,qcom_dwc3_core_state state);
+extern void qcom_dwc3_core_clock_release(qcom_dwc3_core_clock*core);
+extern int qcom_dwc3_legacy_core_clock_state(device*child,qcom_dwc3_core_state state);
+extern qcom_dwc3_core_clock*qcom_dwc3_wrapper_core_clock(device*wrapper);
+extern bool qcom_dwc3_speed_high_only(const char*speed);
 
 #endif

@@ -135,6 +135,7 @@ extern int dwc3_get_initial_role(
 extern phy_mode dwc3_role_phy_mode(usb_role role);
 extern unsigned dwc3_phy_orientation_submode(int orientation);
 extern int dwc3_apply_role(dwc3_host*host,usb_role requested);
+extern void dwc3_host_core_clock(dwc3_host*host,usb_role role);
 extern int dwc3_host_debug_yield_register(dwc3_host*host);
 extern int dwc3_host_debug_yield_unregister(dwc3_host*host);
 extern int dwc3_refresh_orientation(dwc3_host*host);

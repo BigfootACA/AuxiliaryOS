@@ -517,6 +517,7 @@ extern void dwc3_setup_event_moderation(dwc3_gadget*g);
 extern bool dwc3_revision_at_least(const dwc3_gadget*g,uint32_t revision);
 extern bool dwc3_gadget_of_bool(device*dev,const char*name);
 extern bool dwc3_gadget_qcom_glue(device*dev);
+extern void dwc3_gadget_core_clock(dwc3_gadget*g,unsigned state);
 extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);
 extern int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc);
 extern void dwc3_state_trace(dwc3_gadget*g,const char*why);

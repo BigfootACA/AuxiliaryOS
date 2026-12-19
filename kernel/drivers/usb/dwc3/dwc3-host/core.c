@@ -405,6 +405,28 @@ phy_mode dwc3_role_phy_mode(usb_role role){
 		(role==USB_ROLE_DEVICE?PHY_MODE_USB_DEVICE:PHY_MODE_USB_OTG);
 }
 
+/*
+ * A legacy wrapper's core clock: the -hs rate for a high-speed-only host, as dwc3-msm.
+ * Legacy children bind as Qualcomm controllers too, so only a node without a wrapper is skipped.
+ */
+void dwc3_host_core_clock(dwc3_host*host,usb_role role){
+	qcom_dwc3_core_state state=QCOM_DWC3_CORE_CONNECTED;
+	const char*speed=NULL;
+	fdt tree;
+	int length=0;
+	int r;
+	tree=of_node_get_fdt(&host->dev->of);
+	if(tree&&host->dev->of.node>=0)
+		speed=fdt_getprop(tree,host->dev->of.node,"maximum-speed",&length);
+	if(speed&&(length<=0||strnlen(speed,(size_t)length)>=(size_t)length))
+		speed=NULL;
+	if(role==USB_ROLE_HOST&&qcom_dwc3_speed_high_only(speed))
+		state=QCOM_DWC3_CORE_HIGH_SPEED;
+	r=qcom_dwc3_legacy_core_clock_state(host->dev,state);
+	if(r&&r!=ENODEV)
+		dev_dbg(host->dev,"core clock for %s role: %s",usb_role_string(role),strerror(r));
+}
+
 static int dwc3_quiesce_sides(dwc3_host*host){
 	int first=0,r;
 	if(host->xhci_active&&(r=dwc3_stop_host(host))!=0)first=r;
@@ -624,6 +646,7 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 		host->role_dirty=false;
 		host->role_initialized=true;
 		if(host->qcom)dwc3_qcom_update_ports(host);
+		dwc3_host_core_clock(host,requested);
 		if(old==requested&&dwc3_has_orientation_phy(host))
 			dev_info(host->dev,"DWC3 reconfigured in %s role",usb_role_string(requested));
 		else dev_info(host->dev,"DWC3 role changed to %s",usb_role_string(requested));

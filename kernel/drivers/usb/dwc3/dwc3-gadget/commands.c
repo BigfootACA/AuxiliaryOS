@@ -56,6 +56,13 @@ bool dwc3_gadget_qcom_glue(device*dev){
 	return !qcom_dwc3_node_classify(tree,parent,&kind)&&kind==QCOM_DWC3_NODE_WRAPPER;
 }
 
+/* A wrapper's downstream core clock follows the link, as dwc3-msm does. */
+void dwc3_gadget_core_clock(dwc3_gadget*g,unsigned state){
+	int r=qcom_dwc3_legacy_core_clock_state(g->dev,(qcom_dwc3_core_state)state);
+	if(r&&r!=ENODEV)
+		dev_dbg(g->dev,"core clock for link state %u: %s",state,strerror(r));
+}
+
 bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size){
 	uint64_t end,limit;
 	if(!size||dma==UINT64_MAX||dma>UINT64_MAX-(uint64_t)(size-1U))return false;

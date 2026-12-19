@@ -45,6 +45,7 @@ typedef struct qcom_dwc3_wrapper{
 	qcom_dwc3_binding binding;
 	regulator*gdsc;
 	bool gdsc_enabled;
+	qcom_dwc3_core_clock core_clock;
 }qcom_dwc3_wrapper;
 
 static const char*qcom_dwc3_maximum_speed(device*dev){
@@ -63,10 +64,14 @@ static const char*qcom_dwc3_maximum_speed(device*dev){
 	return NULL;
 }
 
-static bool qcom_dwc3_high_speed_only(device*dev){
-	const char*speed=qcom_dwc3_maximum_speed(dev);
+/* Linux usb_get_maximum_speed() names these as speeds below SuperSpeed. */
+bool qcom_dwc3_speed_high_only(const char*speed){
 	return speed&&(!strcmp(speed,"low-speed")||!strcmp(speed,"full-speed")||
 		!strcmp(speed,"high-speed")||!strcmp(speed,"wireless"));
+}
+
+static bool qcom_dwc3_high_speed_only(device*dev){
+	return qcom_dwc3_speed_high_only(qcom_dwc3_maximum_speed(dev));
 }
 
 void qcom_dwc3_interconnect_release(qcom_dwc3_interconnect*interconnect){
@@ -121,6 +126,100 @@ int qcom_dwc3_legacy_set_vbus_override(device*child,bool enabled){
 	if(wrapper->binding.layout!=QCOM_DWC3_LAYOUT_LEGACY&&
 	   wrapper->binding.layout!=QCOM_DWC3_LAYOUT_VENDOR)return ENODEV;
 	return qcom_dwc3_set_vbus_override(&wrapper->binding,enabled);
+}
+
+/*
+ * As dwc3-msm does: a device starts at the -disconnected rate until the link
+ * connects, and a high-speed-only host runs at the -hs rate.
+ */
+qcom_dwc3_core_state qcom_dwc3_probe_core_state(bool device_mode,bool high_speed_only_host){
+	if(device_mode)
+		return QCOM_DWC3_CORE_DISCONNECTED;
+	if(high_speed_only_host)
+		return QCOM_DWC3_CORE_HIGH_SPEED;
+	return QCOM_DWC3_CORE_CONNECTED;
+}
+
+static uint32_t qcom_dwc3_core_clock_rate(const qcom_dwc3_core_clock*core,qcom_dwc3_core_state state){
+	if(state==QCOM_DWC3_CORE_HIGH_SPEED)
+		return core->rate_hs;
+	if(state==QCOM_DWC3_CORE_DISCONNECTED)
+		return core->rate_disconnected;
+	return core->rate;
+}
+
+/*
+ * Firmware may hand over the core clock root parked on XO, so set the rate the
+ * downstream binding names before the clock is enabled, as dwc3-msm does.
+ */
+int qcom_dwc3_core_clock_prepare(device*dev,qcom_dwc3_core_clock*core,qcom_dwc3_core_state state){
+	uint32_t rate;
+	int r;
+	if(unlikely(!dev||!core))
+		return EINVAL;
+	memzero(core,sizeof(*core));
+	if(of_read_u32(&dev->of,"qcom,core-clk-rate",&rate)!=0)
+		return 0;
+	core->rate=rate;
+	if(of_read_u32(&dev->of,"qcom,core-clk-rate-hs",&core->rate_hs)!=0)
+		core->rate_hs=rate;
+	if(of_read_u32(&dev->of,"qcom,core-clk-rate-disconnected",&core->rate_disconnected)!=0)
+		core->rate_disconnected=rate;
+	core->clock=clk_get(dev,"core_clk");
+	if(!core->clock&&(errno==ENOENT||errno==ENODEV))
+		core->clock=clk_get(dev,"core");
+	if(!core->clock){
+		r=errno?:ENOENT;
+		errno=0;
+		return r;
+	}
+	r=qcom_dwc3_core_clock_state(core,state);
+	if(r)
+		qcom_dwc3_core_clock_release(core);
+	return r;
+}
+
+int qcom_dwc3_core_clock_state(qcom_dwc3_core_clock*core,qcom_dwc3_core_state state){
+	uint32_t rate;
+	int r;
+	if(unlikely(!core))
+		return EINVAL;
+	if(!core->clock)
+		return 0;
+	rate=qcom_dwc3_core_clock_rate(core,state);
+	if(!rate||rate==core->applied)
+		return 0;
+	r=clk_set_rate(core->clock,rate);
+	if(!r)
+		core->applied=rate;
+	return r;
+}
+
+void qcom_dwc3_core_clock_release(qcom_dwc3_core_clock*core){
+	if(!core)
+		return;
+	if(core->clock)
+		clk_put(core->clock);
+	memzero(core,sizeof(*core));
+}
+
+qcom_dwc3_core_clock*qcom_dwc3_wrapper_core_clock(device*wrapper){
+	qcom_dwc3_wrapper*data;
+	if(unlikely(!wrapper||(data=wrapper->data)==NULL))
+		return NULL;
+	return &data->core_clock;
+}
+
+int qcom_dwc3_legacy_core_clock_state(device*child,qcom_dwc3_core_state state){
+	qcom_dwc3_core_clock*core;
+	if(unlikely(!child||!child->parent))
+		return ENODEV;
+	if(!qcom_dwc3_child_of_wrapper(child))
+		return ENODEV;
+	core=qcom_dwc3_wrapper_core_clock(child->parent);
+	if(unlikely(!core))
+		return ENODEV;
+	return qcom_dwc3_core_clock_state(core,state);
 }
 
 bool qcom_dwc3_child_of_wrapper(device*child){
@@ -180,6 +279,7 @@ static int qcom_dwc3_cleanup(qcom_dwc3_wrapper *wrapper)
 	r = usb_hcd_resources_release_checked(&wrapper->resources);
 	if (r)
 		return r;
+	qcom_dwc3_core_clock_release(&wrapper->core_clock);
 	if (wrapper->gdsc_enabled) {
 		r = regulator_disable(wrapper->gdsc);
 		if (r)
@@ -212,6 +312,7 @@ static int qcom_dwc3_eud_ready(device*dev){
 
 static int qcom_dwc3_probe(device*dev){
 	qcom_dwc3_wrapper*wrapper;
+	qcom_dwc3_core_state core_state;
 	bool device_mode;
 	int r;
 	if(unlikely(!dev||!(wrapper=dev->data)||!dev->res))RET(EINVAL);
@@ -247,6 +348,10 @@ static int qcom_dwc3_probe(device*dev){
 		dev_verbose(dev,"DWC3 wrapper enable legacy GDSC complete");
 	}else errno=0;
 	dev_verbose(dev,"DWC3 wrapper clock and reset preparation begin");
+	core_state=qcom_dwc3_probe_core_state(device_mode,!device_mode&&qcom_dwc3_high_speed_only(dev));
+	r=qcom_dwc3_core_clock_prepare(dev,&wrapper->core_clock,core_state);
+	if(r)
+		goto fail;
 	if((r=usb_hcd_resources_prepare(dev,&wrapper->resources,NULL,0))!=0)goto fail;
 	dev_verbose(dev,"DWC3 wrapper clock and reset preparation complete");
 	dev_verbose(dev,"DWC3 wrapper reset sequence begin");

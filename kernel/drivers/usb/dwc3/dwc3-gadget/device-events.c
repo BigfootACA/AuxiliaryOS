@@ -1,10 +1,12 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
+#include"../dwc3-qcom.h"
 
 #define DWC3_CALLBACK_DISCONNECT BIT(0)
 #define DWC3_CALLBACK_RESET      BIT(1)
 #define DWC3_CALLBACK_SUSPEND    BIT(2)
 #define DWC3_CALLBACK_RESUME     BIT(3)
+#define DWC3_CALLBACK_CONNECT    BIT(4)
 
 static usb_speed dwc3_speed_from_dsts(uint32_t dsts){
 	switch(DWC3_DSTS_CONNECTSPD(dsts)){
@@ -86,6 +88,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			r=dwc3_ep0_reset_locked(g,preserve_setup,&done,&tail);
 			if(!r){
 				callbacks|=DWC3_CALLBACK_RESET;
+				callbacks|=DWC3_CALLBACK_CONNECT;
 				g->connected=true;
 				dwc3_setup_watch_reset_locked(g);
 			}
@@ -118,6 +121,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			descriptor.bEndpointAddress=USB_DIR_IN;
 			if(!r)r=dwc3_hw_enable_ep_locked(&g->eps[1],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY);
 			if(!r){
+				callbacks|=DWC3_CALLBACK_CONNECT;
 				g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
 				g->connected=true;
 				g->ss_training_started=0;
@@ -197,6 +201,10 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	if(hibernation&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"hibernation request is not enabled");
 	if(unknown&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"unknown device event %u",event);
 	dwc3_finish_requests(g,done);
+	if(callbacks&DWC3_CALLBACK_DISCONNECT)
+		dwc3_gadget_core_clock(g,QCOM_DWC3_CORE_DISCONNECTED);
+	if(callbacks&DWC3_CALLBACK_CONNECT)
+		dwc3_gadget_core_clock(g,QCOM_DWC3_CORE_CONNECTED);
 	if(callbacks&DWC3_CALLBACK_DISCONNECT){
 		usb_gadget_udc_disconnect(&g->gadget);
 		if((deferred=dwc3_retry_deferred_dma(g)))

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "dwc3-qcom-test"
 #include"../../drivers/usb/dwc3/dwc3-qcom.h"
+#include"../../drivers/usb/dwc3/dwc3-host/dwc3-host.h"
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/clock.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/misc/qcom-eud.h"
 
@@ -417,6 +420,227 @@ out:
 	free(blob);
 }
 
+typedef struct dwc3_core_clock_fake{
+	uint64_t rate;
+	uint64_t rate_at_enable;
+	unsigned set_rates;
+}dwc3_core_clock_fake;
+
+static uint64_t core_clock_recalc(clk_hw*hw,uint64_t parent_rate){
+	dwc3_core_clock_fake*fake=hw->private;
+	(void)parent_rate;
+	return fake->rate;
+}
+
+static int core_clock_set_rate(clk_hw*hw,uint64_t rate,uint64_t parent_rate){
+	dwc3_core_clock_fake*fake=hw->private;
+	(void)parent_rate;
+	fake->rate=rate;
+	fake->set_rates++;
+	return 0;
+}
+
+static int64_t core_clock_round(clk_hw*hw,uint64_t rate,uint64_t*parent_rate){
+	(void)hw;
+	(void)parent_rate;
+	return (int64_t)rate;
+}
+
+static int core_clock_enable(clk_hw*hw){
+	dwc3_core_clock_fake*fake=hw->private;
+	fake->rate_at_enable=fake->rate;
+	return 0;
+}
+
+static void core_clock_disable(clk_hw*hw){
+	(void)hw;
+}
+
+static const clk_ops core_clock_ops={
+	.enable=core_clock_enable,.disable=core_clock_disable,.recalc_rate=core_clock_recalc,
+	.round_rate=core_clock_round,.set_rate=core_clock_set_rate,
+};
+
+static int core_clock_consumer(fdt tree,const char*name,const char*clock_name,uint32_t rate,bool variants){
+	fdt32_t cells[]={cpu_to_fdt32(1),0};
+	int node=fdt_add_subnode(tree,0,name);
+	if(node<0||fdt_setprop(tree,node,"clocks",cells,sizeof(cells))||
+	   fdt_setprop_string(tree,node,"clock-names",clock_name))return -1;
+	if(rate&&fdt_setprop_u32(tree,node,"qcom,core-clk-rate",rate))return -1;
+	if(variants&&(fdt_setprop_u32(tree,node,"qcom,core-clk-rate-hs",66666667U)||
+	   fdt_setprop_u32(tree,node,"qcom,core-clk-rate-disconnected",133333333U)))return -1;
+	return node;
+}
+
+/* The downstream core clock rate is set before the clock is enabled, per state. */
+static void test_core_clock(dwc3_qcom_test*test){
+	uint8_t*blob=zalloc(2048);
+	fdt tree=blob;
+	dwc3_core_clock_fake fake={.rate=19200000U};
+	clk_hw hw={.name="dwc3-test-core-clk",.ops=&core_clock_ops,.private=&fake};
+	clk_hw*slot=&hw;
+	clk_provider provider={.clocks=&slot,.num_clocks=1,.clock_cells=1};
+	device supplier={.status=DEVICE_STARTED};
+	device consumer={.status=DEVICE_STARTED};
+	qcom_dwc3_core_clock core={0};
+	clk*handle=NULL;
+	bool hw_registered=false;
+	int provider_node,full,plain,upstream,r;
+	if(!blob||fdt_create_empty_tree(tree,2048))goto fail;
+	provider_node=fdt_add_subnode(tree,0,"gcc");
+	if(provider_node<0||fdt_setprop_u32(tree,provider_node,"phandle",1)||
+	   fdt_setprop_u32(tree,provider_node,"#clock-cells",1))goto fail;
+	full=core_clock_consumer(tree,"usb-full","core_clk",200000000U,true);
+	plain=core_clock_consumer(tree,"usb-plain","core_clk",0,false);
+	upstream=core_clock_consumer(tree,"usb-upstream","core",150000000U,false);
+	if(full<0||plain<0||upstream<0)goto fail;
+	/* A new subnode goes before its siblings, so look every node up again. */
+	provider_node=fdt_path_offset(tree,"/gcc");
+	full=fdt_path_offset(tree,"/usb-full");
+	plain=fdt_path_offset(tree,"/usb-plain");
+	upstream=fdt_path_offset(tree,"/usb-upstream");
+	strlcpy(supplier.id,"dwc3-test-gcc",sizeof(supplier.id));
+	provider.dev=&supplier;
+	provider.of_fdt=tree;
+	provider.of_node=provider_node;
+	provider.of_node_valid=true;
+	if(clk_hw_register(&hw))goto fail;
+	hw_registered=true;
+	if(clk_provider_register(&provider))goto fail;
+	consumer.of=(of_node){.fdt=&tree,.node=full};
+	r=qcom_dwc3_core_clock_prepare(&consumer,&core,QCOM_DWC3_CORE_CONNECTED);
+	if(r)
+		log_error("core clock preparation: %s",strerror(r));
+	check(test,!r&&core.clock&&fake.rate==200000000U,"set the core clock from qcom,core-clk-rate");
+	handle=clk_get_index(&consumer,0);
+	check(test,handle&&!clk_prepare_enable(handle)&&fake.rate_at_enable==200000000U,
+		"run the core clock at the DT rate from its first enable");
+	check(test,!qcom_dwc3_core_clock_state(&core,QCOM_DWC3_CORE_DISCONNECTED)&&fake.rate==133333333U,
+		"apply qcom,core-clk-rate-disconnected while disconnected");
+	check(test,!qcom_dwc3_core_clock_state(&core,QCOM_DWC3_CORE_HIGH_SPEED)&&fake.rate==66666667U,
+		"apply qcom,core-clk-rate-hs for a high-speed-only host");
+	check(test,!qcom_dwc3_core_clock_state(&core,QCOM_DWC3_CORE_CONNECTED)&&fake.rate==200000000U,
+		"return to qcom,core-clk-rate when connected");
+	check(test,qcom_dwc3_probe_core_state(true,false)==QCOM_DWC3_CORE_DISCONNECTED&&
+		qcom_dwc3_probe_core_state(false,true)==QCOM_DWC3_CORE_HIGH_SPEED&&
+		qcom_dwc3_probe_core_state(false,false)==QCOM_DWC3_CORE_CONNECTED,
+		"start a device at qcom,core-clk-rate-disconnected until its link connects");
+	if(handle){
+		clk_disable_unprepare(handle);
+		clk_put(handle);
+		handle=NULL;
+	}
+	qcom_dwc3_core_clock_release(&core);
+	fake.rate=19200000U;
+	fake.set_rates=0;
+	consumer.of=(of_node){.fdt=&tree,.node=plain};
+	check(test,!qcom_dwc3_core_clock_prepare(&consumer,&core,QCOM_DWC3_CORE_CONNECTED)&&
+		!core.clock&&!qcom_dwc3_core_clock_state(&core,QCOM_DWC3_CORE_DISCONNECTED)&&
+		!fake.set_rates,"leave a core clock without qcom,core-clk-rate as it was");
+	consumer.of=(of_node){.fdt=&tree,.node=upstream};
+	check(test,!qcom_dwc3_core_clock_prepare(&consumer,&core,QCOM_DWC3_CORE_CONNECTED)&&
+		fake.rate==150000000U&&!qcom_dwc3_core_clock_state(&core,QCOM_DWC3_CORE_DISCONNECTED)&&
+		fake.rate==150000000U,"use the core rate for every state when only qcom,core-clk-rate is given");
+	qcom_dwc3_core_clock_release(&core);
+	check(test,qcom_dwc3_legacy_core_clock_state(&consumer,QCOM_DWC3_CORE_CONNECTED)==ENODEV,
+		"ignore the link state of a core that has no wrapper");
+	goto out;
+fail:
+	check(test,false,"prepare the DWC3 core clock fixture");
+out:
+	if(handle){
+		clk_disable_unprepare(handle);
+		clk_put(handle);
+	}
+	qcom_dwc3_core_clock_release(&core);
+	if(provider.registered&&clk_provider_unregister(&provider))
+		check(test,false,"unregister the DWC3 core clock provider");
+	if(hw_registered&&clk_hw_unregister(&hw))
+		check(test,false,"unregister the DWC3 core clock");
+	free(blob);
+}
+
+typedef struct dwc3_legacy_host_case{
+	const char*name;
+	const char*speed;
+	uint64_t host_rate;
+}dwc3_legacy_host_case;
+
+/* A legacy child is bound as a Qualcomm controller too: its role changes still move the wrapper's core clock. */
+static void test_legacy_host_core_clock(dwc3_qcom_test*test){
+	static const dwc3_legacy_host_case cases[]={
+		{"usb-hs","high-speed",66666667U},
+		{"usb-wireless","wireless",66666667U},
+		{"usb-ss","super-speed",200000000U},
+		{"usb-any",NULL,200000000U},
+	};
+	const driver*drv=driver_find_by_id("qcom-dwc3");
+	uint8_t*blob=zalloc(4096);
+	fdt tree=blob;
+	dwc3_core_clock_fake fake={.rate=19200000U};
+	clk_hw hw={.name="dwc3-test-host-core-clk",.ops=&core_clock_ops,.private=&fake};
+	clk_hw*slot=&hw;
+	clk_provider provider={.clocks=&slot,.num_clocks=1,.clock_cells=1};
+	device supplier={.status=DEVICE_STARTED};
+	device wrapper={.status=DEVICE_STARTED},child={.status=DEVICE_STARTED};
+	dwc3_host*host=zalloc(sizeof(*host));
+	bool hw_registered=false;
+	int node;
+	if(!blob||!host||!drv||fdt_create_empty_tree(tree,4096))goto fail;
+	node=fdt_add_subnode(tree,0,"gcc");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||fdt_setprop_u32(tree,node,"#clock-cells",1))goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		int usb=core_clock_consumer(tree,cases[i].name,"core_clk",200000000U,true);
+		if(usb<0||fdt_setprop_string(tree,usb,"compatible","qcom,dwc-usb3-msm"))goto fail;
+		node=fdt_add_subnode(tree,usb,"usb@1000");
+		if(node<0||fdt_setprop_string(tree,node,"compatible","snps,dwc3"))goto fail;
+		if(cases[i].speed&&fdt_setprop_string(tree,node,"maximum-speed",cases[i].speed))goto fail;
+	}
+	/* A new subnode goes before its siblings, so every node is looked up again by path. */
+	strlcpy(supplier.id,"dwc3-test-host-gcc",sizeof(supplier.id));
+	provider.dev=&supplier;
+	provider.of_fdt=tree;
+	provider.of_node=fdt_path_offset(tree,"/gcc");
+	provider.of_node_valid=true;
+	if(clk_hw_register(&hw))goto fail;
+	hw_registered=true;
+	if(clk_provider_register(&provider))goto fail;
+	if(!(wrapper.data=zalloc(drv->data_size)))goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		char path[40];
+		qcom_dwc3_core_clock*core=qcom_dwc3_wrapper_core_clock(&wrapper);
+		snprintf(path,sizeof(path),"/%s",cases[i].name);
+		wrapper.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
+		snprintf(path,sizeof(path),"/%s/usb@1000",cases[i].name);
+		child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
+		child.parent=&wrapper;
+		host->dev=&child;
+		host->qcom=true;
+		fake.rate=19200000U;
+		check(test,wrapper.of.node>=0&&child.of.node>=0&&qcom_dwc3_child_of_wrapper(&child)&&
+			!qcom_dwc3_core_clock_prepare(&wrapper,core,QCOM_DWC3_CORE_DISCONNECTED)&&fake.rate==133333333U,
+			"start a legacy device at the disconnected core clock rate");
+		dwc3_host_core_clock(host,USB_ROLE_HOST);
+		check(test,fake.rate==cases[i].host_rate,"move a legacy child's wrapper clock to the host rate of its speed");
+		dwc3_host_core_clock(host,USB_ROLE_DEVICE);
+		check(test,fake.rate==200000000U,"return the wrapper clock to the connected rate in the device role");
+		qcom_dwc3_core_clock_release(core);
+	}
+	goto out;
+fail:
+	check(test,false,"prepare the legacy host core clock fixture");
+out:
+	if(wrapper.data)
+		qcom_dwc3_core_clock_release(qcom_dwc3_wrapper_core_clock(&wrapper));
+	if(provider.registered&&clk_provider_unregister(&provider))
+		check(test,false,"unregister the legacy host core clock provider");
+	if(hw_registered&&clk_hw_unregister(&hw))
+		check(test,false,"unregister the legacy host core clock");
+	free(wrapper.data);
+	free(host);
+	free(blob);
+}
+
 static int dwc3_qcom_selftest(void){
 	static bool ran;
 	static int result;
@@ -448,6 +672,8 @@ static int dwc3_qcom_selftest(void){
 	test_qscratch_cases(test);
 	test_wrapper_parent(test);
 	test_eud_dependency(test);
+	test_core_clock(test);
+	test_legacy_host_core_clock(test);
 	log_info("=== Qualcomm DWC3 resource self test: %u passed, %u failed ===",
 		test->passed,test->failed);
 	result=test->failed?EIO:0;
