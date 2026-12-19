@@ -143,6 +143,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-i2c-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-spi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-bam-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-geni-i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-serial-dt-selftest.c.o

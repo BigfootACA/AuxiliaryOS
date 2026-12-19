@@ -72,6 +72,10 @@ config SPI_QCOM_GENI
 	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
+config SPI_QCOM_QUP
+	bool "Qualcomm QUP SPI"
+	select QCOM_SOC
+	default y if FULL
 config SPI_QCOM_QSPI
 	bool "Qualcomm QSPI"
 	default y if FULL
