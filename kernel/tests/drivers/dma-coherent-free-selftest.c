@@ -2471,20 +2471,20 @@ static int dwc3_bounce_case(struct coherent_test *test)
 			"a buffer outside the aperture maps at an IOVA inside it");
 		if (translated != UINT64_MAX)
 			dma_unmap_single(dev, translated, request->length, DMA_TO_DEVICE);
-		test->domain->core.aperture_end =
-			round_up(physical + 2 * PAGE_SIZE, PAGE_SIZE) - 1;
 		test->maps = 0;
 		test->unmaps = 0;
 	}
-	/* a reservation holds the streaming IOVA, as firmware's does on hardware */
+	/* A translated-map refusal forces DWC3 to use a bounce buffer. */
 	dma_iommu_test_set_map_hook(dwc3_refuse_map);
 	r=dma_iommu_test_map_translated(dev,
 		mm_virt_to_phys((uintn_t)buffer),request->length,&refused_dma);
 	require(test,r==EBUSY&&refused_dma==UINT64_MAX&&!test->maps,
-		"a held streaming IOVA fails the map without exhausting IOVA");
+			"a refused translated map leaves the IOVA allocator unchanged");
 	memset(buffer, 0x36, PAGE_SIZE);
-	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true),
-		"DWC3 backs a reserved identity alias with a translated buffer");
+	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true) &&
+		dwc3_request_from_usb(request)->using_bounce &&
+		dwc3_request_from_usb(request)->dma_bounce,
+		"DWC3 bounces a request when the translated map is refused");
 	dma = request->dma;
 	maps = test->maps;
 	unmaps = test->unmaps;
@@ -2498,12 +2498,13 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		request->actual = 0;
 		buffer[0] = marker;
 		buffer[1] = 0x36;
-		require(test, !dwc3_map_request(ep, dwc3, in) && request->dma == dma,
-			"requeue reuses the same IOVA across transfer lengths");
-		if (in)
+		require(test, !dwc3_map_request(ep, dwc3, in) && request->dma == dma &&
+			dwc3->using_bounce && dwc3->dma_bounce,
+			"requeue reuses the same bounce IOVA across transfer lengths");
+		if (in && dwc3->dma_bounce)
 			require(test, *(uint8_t *)dwc3->dma_bounce == marker,
 				"IN submits the current payload from the retained buffer");
-		else {
+		else if (!in && dwc3->dma_bounce) {
 			memset(dwc3->dma_bounce, 0x52, 2);
 			request->actual = 1;
 		}
