@@ -298,6 +298,8 @@ typedef struct qup_i2c_dma_sim{
 	unsigned issue_order[2];
 	unsigned submits;
 	unsigned issues;
+	unsigned rx_frees,tx_frees;
+	bool rx_submitted,tx_submitted,bad_free;
 	dma_cookie_t cookie;
 	bool rx_prepared;
 	bool tx_prepared;
@@ -307,6 +309,7 @@ typedef struct qup_i2c_dma_sim{
 	bool nack;
 	bool fail_rx_submit;
 	bool fail_tx_submit;
+	bool fail_tx_prep;
 }qup_i2c_dma_sim;
 
 static dma_addr_t fake_map(
@@ -348,6 +351,7 @@ static dma_async_tx_descriptor*fake_prep(
 		}
 		return &f->rx_desc;
 	}
+	if(f->fail_tx_prep)return NULL;
 	f->tx_prepared=true;
 	for(unsigned i=0;i<count;i++){
 		const uint8_t*buf=(const uint8_t*)(uintptr_t)sg[i].addr;
@@ -366,6 +370,8 @@ static dma_cookie_t fake_submit(
 	bool rx=desc==&f->rx_desc;
 	f->submit_order[f->submits++]=rx?1:2;
 	if(rx?f->fail_rx_submit:f->fail_tx_submit)return DMA_COOKIE_INVALID;
+	if(rx)f->rx_submitted=true;
+	else f->tx_submitted=true;
 	f->cookie++;
 	return f->cookie;
 }
@@ -393,6 +399,19 @@ static int fake_terminate(qup_i2c*d,dma_chan*chan){
 	return 0;
 }
 
+static int fake_free_desc(qup_i2c*controller,dma_async_tx_descriptor*desc){
+	qup_i2c_dma_sim*fake=controller->dma_data;
+	if(desc==&fake->rx_desc){
+		if(fake->rx_submitted||fake->rx_frees)fake->bad_free=true;
+		fake->rx_frees++;
+	}else{
+		if(desc!=&fake->tx_desc||fake->tx_submitted||fake->tx_frees)
+			fake->bad_free=true;
+		fake->tx_frees++;
+	}
+	return 0;
+}
+
 static const qup_i2c_dma_ops fake_dma_ops={
 	.map=fake_map,
 	.unmap=fake_unmap,
@@ -400,6 +419,7 @@ static const qup_i2c_dma_ops fake_dma_ops={
 	.submit=fake_submit,
 	.issue=fake_issue,
 	.terminate=fake_terminate,
+	.free_desc=fake_free_desc,
 };
 
 static void fake_init(qup_i2c*d,qup_i2c_dma_sim*f){
@@ -643,6 +663,8 @@ static int qcom_qup_i2c_selftest(void){
 	for(unsigned i=0;i<300;i++)if(dma_rx[i]!=(uint8_t)(0x20+i))r=-1;
 	check(!r,"read the same payload through BAM");
 	check(fake.maps==fake.unmaps,"unmap a completed read transfer");
+	check(!fake.rx_frees&&!fake.tx_frees&&!fake.bad_free,
+		"completed descriptors remain owned by the DMA provider");
 
 	{
 		uint8_t wr[260],rd[300]={0};
@@ -667,6 +689,8 @@ static int qcom_qup_i2c_selftest(void){
 	check(r==EIO&&fake.tx_terminate==1&&fake.rx_terminate==1,
 		"stop both channels after an RX submit failure");
 	check(fake.maps==fake.unmaps,"unmap after an RX submit failure");
+	check(fake.rx_frees==1&&!fake.tx_frees&&!fake.bad_free,
+		"free the unsubmitted RX descriptor exactly once");
 
 	fake_init(&d,&fake);
 	fake.fail_tx_submit=true;
@@ -674,6 +698,24 @@ static int qcom_qup_i2c_selftest(void){
 	check(r==EIO&&fake.tx_terminate==1&&fake.rx_terminate==1,
 		"stop both channels after a TX submit failure");
 	check(fake.maps==fake.unmaps,"unmap after a TX submit failure");
+	check(fake.tx_frees==1&&!fake.rx_frees&&!fake.bad_free,
+		"free unsubmitted TX without freeing the submitted RX descriptor");
+
+	fake_init(&d,&fake);
+	fake.fail_tx_prep=true;
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==EIO&&fake.rx_terminate==1&&!fake.rx_frees&&!fake.tx_frees&&
+		!fake.bad_free&&fake.maps==fake.unmaps,
+		"TX preparation failure terminates submitted RX without freeing it twice");
+
+	fake_init(&d,&fake);
+	fake.fail_tx_submit=true;
+	msg=(i2c_msg){.addr=0x50,.len=300,.buf=dma_tx};
+	r=qup_i2c_bam_xfer(&d,&msg,1);
+	check(r==EIO&&fake.tx_frees==1&&!fake.rx_frees&&!fake.bad_free&&
+		fake.maps==fake.unmaps,
+		"a TX-only submit failure frees its descriptor and mappings");
+	msg=(i2c_msg){.addr=0x50,.flags=I2C_M_RD,.len=300,.buf=dma_rx};
 
 	fake_init(&d,&fake);
 	fake.nack=true;

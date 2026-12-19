@@ -38,6 +38,11 @@ static int qup_i2c_dma_terminate(qup_i2c*d,dma_chan*chan){
 	return dmaengine_terminate_all(chan);
 }
 
+static int qup_i2c_dma_free_desc(qup_i2c*controller,dma_async_tx_descriptor*desc){
+	(void)controller;
+	return dmaengine_desc_free(desc);
+}
+
 static const qup_i2c_dma_ops qup_i2c_dma_default={
 	.map=qup_i2c_dma_map,
 	.unmap=qup_i2c_dma_unmap,
@@ -45,6 +50,7 @@ static const qup_i2c_dma_ops qup_i2c_dma_default={
 	.submit=qup_i2c_dma_submit,
 	.issue=qup_i2c_dma_issue,
 	.terminate=qup_i2c_dma_terminate,
+	.free_desc=qup_i2c_dma_free_desc,
 };
 
 static const qup_i2c_dma_ops*qup_i2c_dma_ops_get(qup_i2c*d){
@@ -253,8 +259,10 @@ int qup_i2c_bam_xfer(qup_i2c*d,i2c_msg*msgs,int count){
 	dma_cookie_t cookie;
 	uint64_t deadline;
 	bool rx_armed=false;
+	bool rx_submitted=false,tx_submitted=false;
 	int r;
-	if(!d||!msgs||count<=0||!ops||!ops->prep||!ops->submit||!ops->issue)
+	if(!d||!msgs||count<=0||!ops||!ops->prep||!ops->submit||!ops->issue||
+		!ops->free_desc)
 		return EINVAL;
 	if((r=qup_i2c_bam_plan_build(d,msgs,count,&plan))!=0)return r;
 	d->use_dma=true;
@@ -284,6 +292,7 @@ int qup_i2c_bam_xfer(qup_i2c*d,i2c_msg*msgs,int count){
 			r=EIO;
 			goto stop;
 		}
+		rx_submitted=true;
 		ops->issue(d,d->rx_channel);
 		rx_armed=true;
 	}
@@ -302,6 +311,7 @@ int qup_i2c_bam_xfer(qup_i2c*d,i2c_msg*msgs,int count){
 		r=EIO;
 		goto stop;
 	}
+	tx_submitted=true;
 	ops->issue(d,d->tx_channel);
 	do{
 		r=wait_for_completion_timeout(&d->complete,d->adapter.timeout_ms);
@@ -319,6 +329,8 @@ stop:
 	else if(d->bus_err&QUP_I2C_STATUS_NACK)r=ENXIO;
 	else if(!r)r=EIO;
 out:
+	if(rxd&&!rx_submitted)(void)ops->free_desc(d,rxd);
+	if(txd&&!tx_submitted)(void)ops->free_desc(d,txd);
 	d->msg=NULL;
 	d->msg_count=0;
 	d->use_dma=false;

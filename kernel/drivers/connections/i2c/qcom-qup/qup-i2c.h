@@ -160,6 +160,7 @@ typedef struct qup_i2c_dma_ops{
 	dma_cookie_t(*submit)(qup_i2c*d,dma_async_tx_descriptor*desc);
 	void(*issue)(qup_i2c*d,dma_chan*chan);
 	int(*terminate)(qup_i2c*d,dma_chan*chan);
+	int(*free_desc)(qup_i2c*d,dma_async_tx_descriptor*desc);
 }qup_i2c_dma_ops;
 
 struct qup_i2c{
