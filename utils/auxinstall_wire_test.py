@@ -8,7 +8,7 @@ import struct
 from contextlib import ExitStack
 from types import SimpleNamespace
 
-from auxinstall_provider import Catalog, HEADER, MANIFEST, Provider, ProviderEOF, compact, frame
+from auxinstall_provider import Catalog, MANIFEST, Provider, ProviderEOF, RequestError, compact, frame
 
 
 def conversation():
@@ -31,8 +31,6 @@ def conversation():
     exchange(6, 7, struct.pack("<QQI", 1, 13, 1025),
              [(7, 3, content[13:525]), (7, 3, content[525:1037]), (7, 1, content[1037:1038])])
     exchange(6, 4, struct.pack("<QQI", 1, len(content), 99), [(7, 1, b"")])
-    exchange(6, 8, struct.pack("<QQI", 1, len(content) - 1, 2),
-             [(0x7fff, 1, struct.pack("<I", 11) + b"read range past EOF")])
     exchange(10, 3, handle, [(11, 1, b"")])
     exchange(8, 5, handle, [(0x7fff, 1, struct.pack("<I", 9) + b"unknown handle")])
     exchange(4, 6, struct.pack("<I", 1) + b"../missing",
@@ -61,41 +59,52 @@ def check_large_manifest_limit(state):
     return True
 
 
-def frame_count(data):
-    offset = 0
-    count = 0
-    while offset < len(data):
-        if len(data) - offset < HEADER.size:
-            raise ValueError("truncated expected AUXP frame")
-        _, _, _, _, size = HEADER.unpack_from(data, offset)
-        offset += HEADER.size + size
-        if offset > len(data):
-            raise ValueError("truncated expected AUXP payload")
-        count += 1
-    return count
+class CaptureWriter:
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, data):
+        self.data.extend(data)
+
+    async def drain(self):
+        return None
+
+
+async def check_read_eof(catalog):
+    provider = Provider(catalog)
+    writer = CaptureWriter()
+    size = catalog.files[MANIFEST][1]
+    await provider.operation(4, 1, struct.pack("<I", 1) + MANIFEST.encode(), writer)
+    writer.data.clear()
+    await provider.operation(6, 2, struct.pack("<QQI", 1, size, 99), writer)
+    if bytes(writer.data) != frame(7, 1, 2, b""):
+        print("FAIL provider returns an empty final READ exactly at EOF", flush=True)
+        return False
+    writer.data.clear()
+    try:
+        await provider.operation(6, 3,
+                                 struct.pack("<QQI", 1, size - 1, 2),
+                                 writer)
+    except RequestError as error:
+        if error.code == 11:
+            print("PASS provider rejects READ ranges crossing EOF", flush=True)
+            return True
+    print("FAIL provider rejects READ ranges crossing EOF", flush=True)
+    return False
 
 
 async def replay(adb, _reconnect):
     large_manifest_ok = check_large_manifest_limit(adb.state)
     catalog, exchanges = conversation()
+    eof_ok = await check_read_eof(catalog)
     request_file = adb.state / "requests"
     request_file.write_bytes(b"".join(request for request, _ in exchanges))
     await asyncio.to_thread(adb.client, "-s", adb.serial, "push", str(request_file), "/tmp/requests")
-    commands = [": >/tmp/replies", """read_frames() {
-	frames=$1
-	while [ "$frames" -gt 0 ]; do
-		dd bs=1 count=16 of=/tmp/reply-header 2>/dev/null
-		[ "$(wc -c </tmp/reply-header)" -eq 16 ] || return 1
-		size=$(od -An -tu4 -j12 -N4 /tmp/reply-header | tr -d '[:space:]')
-		cat /tmp/reply-header >>/tmp/replies
-		dd bs=1 count="$size" >>/tmp/replies 2>/dev/null
-		frames=$((frames - 1))
-	done
-}"""]
+    commands = [": >/tmp/replies"]
     offset = 0
     for request, reply in exchanges:
         commands.append(f"dd if=/tmp/requests bs=1 skip={offset} count={len(request)} 2>/dev/null")
-        commands.append(f"read_frames {frame_count(reply)}")
+        commands.append(f"dd bs=1 count={len(reply)} >>/tmp/replies 2>/dev/null")
         offset += len(request)
     async with asyncio.timeout(90), adb.stream("exec:" + "; ".join(commands)) as (reader, writer):
         try:
@@ -104,9 +113,9 @@ async def replay(adb, _reconnect):
             pass
     result = await asyncio.to_thread(adb.client, "-s", adb.serial, "exec-out", "cat /tmp/replies")
     if result.stdout != b"".join(reply for _, reply in exchanges):
-        print("FAIL provider rejects READ ranges crossing EOF", flush=True)
         raise ValueError("QEMU provider replay does not match the expected replies")
-    print("PASS provider rejects READ ranges crossing EOF", flush=True)
+    if not eof_ok:
+        raise ValueError("provider accepted a READ range crossing EOF")
     if not large_manifest_ok:
         raise ValueError("provider catalog rejected a manifest larger than 64 KiB")
     print("PASS QEMU provider handshake, fragmented READ, file EOF, ERROR and transport EOF", flush=True)
