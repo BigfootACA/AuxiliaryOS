@@ -12,6 +12,8 @@ typedef struct sdhci_test_dma{
 	device consumer,*provider_dev;
 	fdt tree;
 	uint32_t storage[256];
+	uint64_t iova,physical;
+	size_t span;
 	unsigned maps,unmaps,live;
 	bool atomic,fail_map;
 }sdhci_test_dma;
@@ -39,10 +41,11 @@ static int sdhci_test_detach(iommu_domain*domain,device*consumer){
 
 static int sdhci_test_map(iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,unsigned prot){
 	sdhci_test_dma*test=domain->private;
-	(void)iova,(void)physical,(void)size,(void)prot;
+	(void)prot;
 	test->maps++;
 	test->atomic|=cpu_get_current()->atomic_depth!=0;
 	if(test->fail_map)return EIO;
+	test->iova=iova,test->physical=physical,test->span=size;
 	test->live++;
 	return 0;
 }
@@ -57,10 +60,16 @@ static size_t sdhci_test_unmap(iommu_domain*domain,uint64_t iova,size_t size){
 	return size;
 }
 
+static uint64_t sdhci_test_translate(iommu_domain*domain,uint64_t iova){
+	sdhci_test_dma*test=domain->private;
+	return test->live&&iova>=test->iova&&iova-test->iova<test->span?
+		test->physical+iova-test->iova:UINT64_MAX;
+}
+
 static const iommu_ops sdhci_test_iommu={
 	.domain_alloc=sdhci_test_domain,.domain_free=sdhci_test_domain_free,
 	.attach_dev=sdhci_test_attach,.detach_dev=sdhci_test_detach,
-	.map=sdhci_test_map,.unmap=sdhci_test_unmap,
+	.map=sdhci_test_map,.unmap=sdhci_test_unmap,.iova_to_phys=sdhci_test_translate,
 };
 
 static int sdhci_test_probe(device*dev){
