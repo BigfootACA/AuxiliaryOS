@@ -228,6 +228,7 @@ extern int power_supply_unregister(power_supply*psy);
 extern power_supply*power_supply_find_by_name(const char*name);
 extern power_supply*power_supply_get_by_node(const of_node*node);
 extern void power_supply_put(power_supply*psy);
+extern void power_supply_for_each(void (*visit)(power_supply *, void *), void *data);
 extern int power_supply_set_current_split(
 	power_supply*main,power_supply*parallel,int total_ua,int parallel_ua
 );

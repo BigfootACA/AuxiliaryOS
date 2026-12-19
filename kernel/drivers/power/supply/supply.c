@@ -157,6 +157,25 @@ int power_supply_unregister(power_supply*psy){
 	return 0;
 }
 
+/* Property reads may sleep; keep the list cursor pinned across the callback. */
+void power_supply_for_each(void (*visit)(power_supply *, void *), void *data)
+{
+	uintn_t flags = spinlock_lock_irqsave(&power_supply_lock);
+	power_supply *psy = power_supplies;
+
+	while (psy) {
+		if (!psy->removing) {
+			psy->users++;
+			spinlock_unlock_irqrestore(&power_supply_lock, flags);
+			visit(psy, data);
+			flags = spinlock_lock_irqsave(&power_supply_lock);
+			psy->users--;
+		}
+		psy = psy->next;
+	}
+	spinlock_unlock_irqrestore(&power_supply_lock, flags);
+}
+
 power_supply*power_supply_find_by_name(const char*name){
 	power_supply*psy=NULL;
 	uintn_t flags;

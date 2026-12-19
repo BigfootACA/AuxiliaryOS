@@ -32,6 +32,7 @@ extern int cmdline_get_board(char*buff,size_t len,size_t*length);
 extern ssize_t cmdline_lookup(const char*key);
 #endif
 extern const char*cmdline_get(void);
+extern bool cmdline_charger_mode(void);
 #if defined(HAVE_initdata_type)
 extern void cmdline_call_setup(initdata_type type);
 extern void cmdline_apply_lines(const char*text,size_t len,const char*prefix,initdata_type type);

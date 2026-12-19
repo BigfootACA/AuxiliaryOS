@@ -71,6 +71,14 @@ const char*cmdline_get(void){
 	return cmdline_buffer;
 }
 
+bool cmdline_charger_mode(void)
+{
+	char value[sizeof("charger") + 1];
+
+	return cmdline_get_value(value, sizeof(value), "androidboot.mode") &&
+		!strcmp(value, "charger");
+}
+
 size_t cmdline_get_length(void){
 	return strnlen(cmdline_buffer,sizeof(cmdline_buffer));
 }

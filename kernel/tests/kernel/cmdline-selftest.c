@@ -216,7 +216,7 @@ static int cmdline_fdt_selftest(void){
 	char storage[512],original[sizeof(storage)];
 	fdt tree=storage;
 	const char*options="init=/usr/bin/esysmgr usb_gadget_functions=adb loglevel=6";
-	const char*stale="init=/init usb_gadget_functions=rndis loglevel=8";
+	const char *stale = "init=/init androidboot.mode=charger";
 	int chosen;
 	if(fdt_create_empty_tree(tree,sizeof(storage)))return EINVAL;
 	chosen=fdt_add_subnode(tree,0,"chosen");
@@ -225,9 +225,13 @@ static int cmdline_fdt_selftest(void){
 	cmdline_set(options,0);
 	kernel_fdt_import_cmdline(tree);
 	if(strcmp(cmdline_get(),options)||memcmp(original,storage,sizeof(storage)))return EIO;
+	if (cmdline_charger_mode())
+		return EIO;
 	cmdline_set(NULL,0);
 	kernel_fdt_import_cmdline(tree);
 	if(strcmp(cmdline_get(),stale))return EIO;
+	if (!cmdline_charger_mode())
+		return EIO;
 	cmdline_set("",0);
 	kernel_fdt_import_cmdline(tree);
 	if(strcmp(cmdline_get(),stale))return EIO;
@@ -245,6 +249,12 @@ static int cmdline_selftest(void){
 	static char argument[sizeof(prefix)+CMDLINE_VALUE_MAX];
 	int r=0;
 	cmdline_copy(saved,sizeof(saved));
+	cmdline_set("xandroidboot.mode=charger androidboot.mode=charger-only", 0);
+	if (cmdline_charger_mode())
+		r = EIO;
+	cmdline_set("androidboot.mode==charger", 0);
+	if (cmdline_charger_mode())
+		r = EIO;
 	captured_number=7,captured_flag=true;
 	cmdline_set("cmdline_selftest_number=invalid nocmdline_selftest_flag",0);
 	cmdline_call_setup(INITDATA_CMDLINE);
