@@ -303,7 +303,13 @@ def restart_without_assistive(guest):
                 time.sleep(0.05)
         if not stopped:
             raise AssertionError("old desktop-shell could not be stopped")
-    guest.command("desktop-session --no-assistive &")
+    output = guest.command(
+        "desktop-session --display 0 --mode mobile --no-assistive "
+        "> /run/desktop-radio-session.log 2>&1 & echo $!"
+    )
+    session_pid = next((pid for pid in output.split() if pid.isdigit()), None)
+    if not session_pid:
+        raise AssertionError("replacement desktop-session did not start")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
         shells = [
             pid for pid in guest.command(
@@ -312,6 +318,16 @@ def restart_without_assistive(guest):
         ]
         if shells:
             return
+        state = guest.command(
+            f"if [ -e /proc/{session_pid} ]; then echo LIVE; else echo GONE; fi"
+        )
+        if "GONE" in state:
+            output = guest.command(
+                "cat /run/desktop-radio-session.log 2>/dev/null || true"
+            )
+            raise AssertionError(
+                f"replacement desktop-session exited before shell: {output}"
+            )
         time.sleep(0.1)
     raise TimeoutError("replacement desktop did not appear")
 

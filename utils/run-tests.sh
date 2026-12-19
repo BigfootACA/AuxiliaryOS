@@ -5871,6 +5871,7 @@ TESTS=$((TESTS+1))
 if ! group_selected desktop-radio;then
 	TESTS=$((TESTS-1))
 else
+	record_group_check "desktop-radio"
 	register_case "desktop-radio"
 	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 		python3 "$TOPDIR/utils/test-desktop-shell-radio.py" --build "$BUILD_DIR" \
