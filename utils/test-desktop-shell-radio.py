@@ -349,6 +349,9 @@ def open_mobile_shade(guest):
         raise AssertionError("configuration mode update returned malformed JSON")
     time.sleep(0.5)
     pull_down_status_bar(guest)
+    guest.control("screendump", {
+        "filename": str(guest.output / "radio-shade.ppm")
+    })
     tree = ""
     for _ in Wait("desktop-shell quick settings tree").poll(
             guest.wait_diagnostics):
