@@ -124,11 +124,15 @@ static int alias_dma_share(alias_fixture *t, device *a, device *b,
 
 	dma_a = dma_map_single(a, (uint8_t *)cpu + offset_a, 128,
 			       DMA_TO_DEVICE);
-	check(t, dma_a == physical + offset_a, "map first alias DMA range");
+	check(t, dma_a != UINT64_MAX &&
+		iommu_iova_to_phys_device(a, dma_a) == physical + offset_a,
+		"map first alias DMA range");
 	mapped_a = true;
 	dma_b = dma_map_single(b, (uint8_t *)cpu + offset_b, 128,
 			       DMA_BIDIRECTIONAL);
-	check(t, dma_b == physical + offset_b, "map second alias DMA range");
+	check(t, dma_b != UINT64_MAX &&
+		iommu_iova_to_phys_device(b, dma_b) == physical + offset_b,
+		"map second alias DMA range");
 	mapped_b = true;
 	check(t, iommu_iova_to_phys_device(a, dma_b + 17) ==
 		page + offset_b + 17 &&
@@ -177,12 +181,18 @@ typedef struct alias_map_race{
 	completion entered,resume;
 	dma_addr_t dma;
 	int map_result,detach_result;
+	dma_addr_t initial_dma;
+	dma_direction direction;
 	bool paused;
+	dma_iommu_batch*reservation;
+	uint64_t reserved;
+	dma_iommu_test_event pause_event;
+	completion detach_done;
 }alias_map_race;
 
 static void alias_map_pause(device*dev,dma_iommu_test_event event,void*data){
 	alias_map_race*race=data;
-	if(event!=DMA_IOMMU_TEST_DOMAIN_PINNED||dev!=race->dev||race->paused)return;
+	if(event!=race->pause_event||dev!=race->dev||race->paused)return;
 	race->paused=true;
 	complete_all(&race->entered);
 	(void)wait_for_completion_timeout(&race->resume,2000);
@@ -191,7 +201,7 @@ static void alias_map_pause(device*dev,dma_iommu_test_event event,void*data){
 static int alias_map_worker(void*data){
 	alias_map_race*race=data;
 	race->dma=dma_map_single(race->dev,(uint8_t*)race->cpu+race->offset,
-		128,DMA_BIDIRECTIONAL);
+		128,race->direction);
 	race->map_result=race->dma==UINT64_MAX?(errno?:EIO):0;
 	return 0;
 }
@@ -199,6 +209,7 @@ static int alias_map_worker(void*data){
 static int alias_detach_worker(void*data){
 	alias_map_race*race=data;
 	race->detach_result=iommu_detach_device(race->dev);
+	complete_all(&race->detach_done);
 	return 0;
 }
 
@@ -207,8 +218,7 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 	dma_addr_t dma_a=UINT64_MAX;
 	task*mapper=NULL,*detacher=NULL;
 	uintn_t physical,page;
-	uint64_t started;
-	bool detached=false,mapped_a=false;
+	bool mapped_a=false;
 	int r=0,status;
 
 	race.cpu=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE);
@@ -217,10 +227,12 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 	page=round_down(physical,PAGE_SIZE);
 	check(t,physical!=UINTN_MAX,"translate detach race DMA page");
 	dma_a=dma_map_single(a,(uint8_t*)race.cpu+0x40,128,DMA_TO_DEVICE);
-	check(t,dma_a==physical+0x40,"map live peer before detach race");
+	check(t,dma_a!=UINT64_MAX&&iommu_iova_to_phys_device(a,dma_a)==physical+0x40,
+		"map live peer before detach race");
 	mapped_a=true;
 	completion_init(&race.entered,"alias-map-entered");
 	completion_init(&race.resume,"alias-map-resume");
+	completion_init(&race.detach_done,"alias-detach-done");
 	dma_iommu_test_set_hook(alias_map_pause,&race);
 	mapper=task_create_kernel_ex("alias-map-paused",alias_map_worker,&race,
 		TASK_PRIORITY_DEFAULT,false);
@@ -232,11 +244,8 @@ static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
 		TASK_PRIORITY_DEFAULT,false);
 	check(t,detacher,"create alias detach worker");
 	check(t,!task_start(detacher),"start alias detach worker");
-	started=timer_read_milliseconds();
-	while(iommu_device_domain(b)&&timer_read_milliseconds()-started<2000)
-		task_msleep(1);
-	detached=!iommu_device_domain(b);
-	check(t,detached,"detach drains the pinned in-flight map");
+	check(t,wait_for_completion_timeout(&race.detach_done,50)==ETIMEDOUT,
+		"detach remains blocked while the mapper holds its pin");
 	complete_all(&race.resume);
 	check(t,!task_join(mapper,&status)&&!status,"join paused alias mapper");
 	mapper=NULL;
@@ -260,6 +269,106 @@ out:
 	if(race.map_result==0&&race.dma!=UINT64_MAX)
 		dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
 	if(mapped_a)dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	if(race.cpu)mm_mem_free(race.cpu);
+	return r;
+}
+
+static int alias_unreserve_worker(void*data){
+	alias_map_race*race=data;
+
+	dma_iommu_unreserve(race->reservation);
+	race->reservation=NULL;
+	return 0;
+}
+
+static int alias_reservation_remap_detach(alias_fixture*t,device*a){
+	alias_map_race race={.fixture=t,.dma=UINT64_MAX,
+		.pause_event=DMA_IOMMU_TEST_RESERVATION_UNLINKED};
+	task*releaser=NULL,*detacher=NULL;
+	device*b=NULL;
+	uintn_t physical;
+	bool live=false,registered=false,attached=false;
+	uint64_t started;
+	int r=0,status;
+
+	completion_init(&race.entered,"reservation-unlinked");
+	completion_init(&race.resume,"reservation-release-pin");
+	completion_init(&race.detach_done,"reservation-detach-done");
+	b=device_create_by_driver(&alias_driver);
+	check(t,b,"allocate coherent reservation peer");
+	b->of=(of_node){.fdt=&t->tree,.node=t->coherent_node};
+	b->dma_requester_id=0x100;
+	b->dma_requester_valid=true;
+	snprintf(b->id,sizeof(b->id),"pci-alias-reserve-peer-%u",t==&fixtures[1]);
+	check(t,!device_register(drv_system,b),"register coherent reservation peer");
+	registered=true;
+	check(t,!driver_call_probe(b)&&!iommu_attach_device(b),"attach reservation peer");
+	attached=true;
+	race.dev=b;
+	race.cpu=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE);
+	check(t,race.cpu,"allocate reservation-ordering DMA page");
+	physical=mm_virt_to_phys((uintn_t)race.cpu);
+	check(t,physical!=UINTN_MAX,"translate reservation-ordering DMA page");
+	t->remap_calls=0,t->remap_live=true,t->remap_fail=false;
+	race.initial_dma=dma_map_single(a,race.cpu,128,DMA_TO_DEVICE);
+	check(t,race.initial_dma!=UINT64_MAX&&
+		iommu_iova_to_phys_device(a,race.initial_dma)==physical,
+		"publish a live shared translation before reservation ordering");
+	live=true;
+	check(t,!dma_iommu_reserve(b,UINT32_MAX,PAGE_SIZE,PAGE_SIZE,0,PAGE_SIZE,
+				   &race.reservation,&race.reserved),
+		"publish an IOVA reservation before the shared map");
+	check(t,iommu_detach_device(b)==EBUSY,
+		"a published reservation rejects detach");
+	t->remap_fail=true;
+	race.dma=dma_map_single(b,race.cpu,128,DMA_BIDIRECTIONAL);
+	check(t,race.dma==UINT64_MAX&&errno==EIO&&t->remap_calls==1&&t->remap_live,
+		"failed shared remap preserves the live peer and reservation");
+	t->remap_fail=false;
+	check(t,dma_device_has_mappings(b)&&iommu_detach_device(b)==EBUSY,
+		"failed map rollback leaves the independent reservation published");
+	check(t,iommu_iova_to_phys_device(a,race.reserved)==UINT64_MAX,
+		"failed remap cannot publish over the reserved interval");
+	dma_iommu_test_set_hook(alias_map_pause,&race);
+	releaser=task_create_kernel_ex("reservation-release-paused",alias_unreserve_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	check(t,releaser,"create reservation release worker");
+	check(t,!task_start(releaser),"start reservation release worker");
+	check(t,!wait_for_completion_timeout(&race.entered,2000)&&!dma_device_has_mappings(b),
+		"pause after unpublishing the reservation with its pin still held");
+	detacher=task_create_kernel_ex("reservation-detach-drain",alias_detach_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	check(t,detacher,"create reservation detacher");
+	check(t,!task_start(detacher),"start reservation detacher");
+	started=timer_read_milliseconds();
+	while(iommu_device_domain(b)&&timer_read_milliseconds()-started<2000)
+		task_msleep(1);
+	check(t,!iommu_device_domain(b),"detach unpublishes the attachment before draining");
+	check(t,wait_for_completion_timeout(&race.detach_done,50)==ETIMEDOUT,
+		"detach drains the pin after the last reservation page disappears");
+	complete_all(&race.resume);
+	check(t,!task_join(releaser,&status)&&!status,"join reservation release worker");
+	releaser=NULL;
+	check(t,!task_join(detacher,&status)&&!status,
+		"detach completes only after reservation release");
+	detacher=NULL;
+	attached=false;
+	check(t,race.detach_result==0,"detach succeeds after reservation release");
+	check(t,iommu_iova_to_phys_device(a,race.initial_dma)==physical,
+		"peer translation survives failed remap and reservation detach");
+	dma_unmap_single(a,race.initial_dma,128,DMA_TO_DEVICE);
+	live=false;
+out:
+	t->remap_fail=false;
+	dma_iommu_test_set_hook(NULL,NULL);
+	complete_all(&race.resume);
+	if(releaser)(void)task_join(releaser,NULL);
+	if(detacher)(void)task_join(detacher,NULL);
+	dma_iommu_unreserve(race.reservation);
+	if(race.dma!=UINT64_MAX)dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
+	if(live)dma_unmap_single(a,race.initial_dma,128,DMA_TO_DEVICE);
+	if(attached&&iommu_detach_device(b))r=EIO;
+	if(registered&&device_unregister(b))r=EIO;
 	if(race.cpu)mm_mem_free(race.cpu);
 	return r;
 }
@@ -291,7 +400,8 @@ static int alias_dma_remap(alias_fixture*t,device*a){
 	check(t,physical!=UINTN_MAX,"translate attribute remap page");
 	t->remap_calls=0,t->remap_live=true,t->remap_fail=false;
 	dma_a=dma_map_single(a,(uint8_t*)cpu+0x40,128,DMA_TO_DEVICE);
-	check(t,dma_a==physical+0x40,"map noncoherent first peer");
+	check(t,dma_a!=UINT64_MAX&&iommu_iova_to_phys_device(a,dma_a)==physical+0x40,
+		"map noncoherent first peer");
 	mapped_a=true;
 	t->remap_fail=true;
 	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
@@ -301,7 +411,8 @@ static int alias_dma_remap(alias_fixture*t,device*a){
 		"failed union remap preserves the live translation");
 	t->remap_fail=false;
 	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
-	check(t,dma_b==physical+0x180&&t->remap_calls==2&&t->remap_live&&
+	check(t,dma_b!=UINT64_MAX&&iommu_iova_to_phys_device(b,dma_b)==physical+0x180&&
+		t->remap_calls==2&&t->remap_live&&
 		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
 		"cached peer joins without removing the live translation");
 	mapped_b=true;
@@ -404,6 +515,8 @@ static int alias_run(alias_fixture*t,bool masked){
 		"real DMA mappings share one physical page across alias peers");
 	check(t,!alias_detach_during_map(t,a,b),
 		"deterministically detach an alias during a peer map");
+	check(t,!alias_reservation_remap_detach(t,a),
+		"reservation, failed remap, rollback and detach release in order");
 	check(t,!alias_dma_remap(t,a),
 		"deterministically fail and retry a live shared remap");
 	check(t,!iommu_detach_device(b)&&iommu_iova_to_phys_device(a,msi)==0x400040,

@@ -23,6 +23,8 @@
 #include <kernel/task/task-api.h>
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include <kernel/task/sync.h>
+#include <kernel/time/timer.h>
+#include "../../drivers/base/dma/dma-private.h"
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
@@ -58,11 +60,18 @@ struct coherent_test {
 	unsigned int checks, failed, unmaps, maps, fail_unmap_at, fail_map_at;
 	unsigned int allocs, frees, attaches, detaches;
 	unsigned int streaming, flushes;
-	unsigned int address_mode;
+	unsigned int address_mode, fragmented, fallback_alignment;
+	bool top_boundary;
+
 	bool flush_probe;
 	void *stream;
 	dma_addr_t probe_dma;
 	bool hold_map;
+	dma_addr_t fragmented_blocks[8];
+	void *fragmented_cpus[8];
+	unsigned int fragmented_successes;
+	unsigned int fragmented_reuses, fragmented_reservations;
+
 	completion map_entered, map_release;
 	int provider_node, consumer_node;
 	bool reenter, reentered, alias_live, duplicate_live, nested_live, deny_unmap, uncached;
@@ -847,6 +856,214 @@ static int noncontiguous_race(struct coherent_test *test)
 	return r;
 }
 
+static int top_boundary_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_iommu_batch *batch = NULL;
+	void *cpu = NULL;
+	dma_addr_t first = UINT64_MAX;
+	uint64_t address = UINT64_MAX;
+	int r = EIO;
+
+	require(test, !dma_set_mask_and_coherent(dev, UINT32_MAX),
+		"32-bit master accepts its full mask");
+	test->domain->core.aperture_start = UINT32_MAX - PAGE_SIZE + 1;
+	test->domain->core.aperture_end = UINT32_MAX;
+	cpu = dma_alloc_noncontiguous(dev, PAGE_SIZE, &first);
+	require(test, cpu && first == UINT32_MAX - PAGE_SIZE + 1 &&
+		first + PAGE_SIZE - 1 == UINT32_MAX,
+		"allocation ending exactly at the 32-bit boundary succeeds");
+	require(test, dma_iommu_reserve(dev, UINT32_MAX, PAGE_SIZE, PAGE_SIZE, 0,
+				       PAGE_SIZE, &batch, &address) == ENOSPC,
+		"an occupied top page is never reused by wraparound");
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, first),
+		"retire the successful boundary allocation");
+	cpu = NULL;
+	require(test, !dma_iommu_reserve(dev, UINT32_MAX, PAGE_SIZE, PAGE_SIZE, 0,
+					PAGE_SIZE, &batch, &address) && address == first,
+		"the freed top page is reusable without wraparound");
+	dma_iommu_unreserve(batch);
+	batch = NULL;
+	test->domain->core.aperture_end = (uint64_t)UINT32_MAX + PAGE_SIZE;
+	cpu = dma_alloc_noncontiguous(dev, PAGE_SIZE + 1, &address);
+	require(test, !cpu && address == UINT64_MAX && errno == ENOSPC &&
+		!dma_device_has_mappings(dev),
+		"one byte beyond the 32-bit master mask returns ENOSPC");
+	r = 0;
+out:
+	dma_iommu_unreserve(batch);
+	if (cpu)
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, cpu, first);
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	(void)dma_set_mask_and_coherent(dev, UINT64_MAX);
+	return r;
+}
+
+static int fragmented_progress_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dma_iommu_batch *reservation = NULL;
+	dma_iommu_batch *fragments[16] = {0};
+	uint64_t seen[64] = {0};
+	uint64_t reserved = UINT64_MAX;
+	unsigned int seen_count = 0;
+	uint64_t started;
+	int r = EIO;
+
+	require(test, !dma_set_mask_and_coherent(dev, 0xfffff),
+		"fragmented search accepts a small coherent mask");
+	test->domain->core.aperture_start = 0x10000;
+	test->domain->core.aperture_end = 0x1ffff;
+	for (unsigned int i = 0; i < ARRAY_SIZE(fragments); i++)
+		require(test, !dma_iommu_reserve(dev, 0xfffff, PAGE_SIZE, PAGE_SIZE, 0,
+			PAGE_SIZE, &fragments[i], &reserved) && reserved == 0x10000 + i * PAGE_SIZE,
+			"fill the small aperture with individual reservations");
+	for (unsigned int i = 1; i < ARRAY_SIZE(fragments); i += 2) {
+		dma_iommu_unreserve(fragments[i]);
+		fragments[i] = NULL;
+	}
+	require(test, dma_iommu_reserve(dev, 0xfffff, 2 * PAGE_SIZE, PAGE_SIZE, 0,
+		PAGE_SIZE, &reservation, &reserved) == ENOSPC,
+		"alternating holes cannot satisfy a two-page allocation");
+	started = timer_read_milliseconds();
+	for (unsigned int iteration = 0; iteration < 128; iteration++) {
+		unsigned int slot = iteration % ARRAY_SIZE(test->fragmented_blocks);
+		uint64_t reserved_address = UINT64_MAX;
+		int error;
+
+		if (reservation) {
+			dma_iommu_unreserve(reservation);
+			reservation = NULL;
+		}
+		if (!(iteration & 1U)) {
+			error = dma_iommu_reserve(dev, 0xfffff, PAGE_SIZE, PAGE_SIZE, 0,
+						  PAGE_SIZE, &reservation, &reserved_address);
+			require(test, error == ENOSPC ||
+				(error == 0 && reserved_address >= 0x10000 &&
+				 reserved_address <= 0x1f000),
+				"alternating fragment reservation stays inside the small aperture");
+			if (!error)
+				test->fragmented_reservations++;
+		}
+		if (test->fragmented_blocks[slot]) {
+			void *cpu = test->fragmented_cpus[slot];
+			dma_addr_t address = test->fragmented_blocks[slot];
+
+			require(test, cpu && !dma_free_coherent_checked(dev, PAGE_SIZE,
+								       cpu, address),
+				"fragmented allocation retires deterministically");
+			test->fragmented_cpus[slot] = NULL;
+			test->fragmented_blocks[slot] = 0;
+		}
+		test->fragmented_cpus[slot] = dma_alloc_coherent(
+			dev, PAGE_SIZE, &test->fragmented_blocks[slot]);
+		if (!test->fragmented_cpus[slot]) {
+			require(test, errno == ENOSPC,
+				"fragmented allocation reports bounded exhaustion");
+			continue;
+		}
+		test->fragmented_successes++;
+		require(test, !(test->fragmented_blocks[slot] & (PAGE_SIZE - 1)) &&
+			test->fragmented_blocks[slot] >= 0x10000 &&
+			test->fragmented_blocks[slot] <= 0x20000 - PAGE_SIZE,
+			"every fragmented allocation stays inside the aperture");
+		for (unsigned int i = 0; i < ARRAY_SIZE(test->fragmented_blocks); i++)
+			require(test, i == slot || !test->fragmented_cpus[i] ||
+				test->fragmented_blocks[i] != test->fragmented_blocks[slot],
+				"fragmented allocations never overlap another live owner");
+		for (unsigned int i = 0; i < seen_count; i++)
+			if (seen[i] == test->fragmented_blocks[slot]) {
+				test->fragmented_reuses++;
+				break;
+			}
+		if (seen_count < ARRAY_SIZE(seen))
+			seen[seen_count++] = test->fragmented_blocks[slot];
+		task_yield();
+	}
+	if (reservation) {
+		dma_iommu_unreserve(reservation);
+		reservation = NULL;
+	}
+	require(test, test->fragmented_successes >= 32 &&
+		test->fragmented_reuses && test->fragmented_reservations &&
+		timer_read_milliseconds() - started < 5000,
+		"fragmented reservations make bounded progress and reuse holes");
+	for (unsigned int i = 0; i < ARRAY_SIZE(test->fragmented_blocks); i++) {
+		void *cpu = test->fragmented_cpus[i];
+		dma_addr_t address = test->fragmented_blocks[i];
+
+		if (cpu && address && address != UINT64_MAX)
+			require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, address),
+				"fragmented fixture frees every remaining allocation");
+		test->fragmented_cpus[i] = NULL;
+		test->fragmented_blocks[i] = 0;
+	}
+	r = 0;
+out:
+	if (reservation)
+		dma_iommu_unreserve(reservation);
+	for (unsigned int i = 0; i < ARRAY_SIZE(fragments); i++)
+		dma_iommu_unreserve(fragments[i]);
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	(void)dma_set_mask_and_coherent(dev, UINT64_MAX);
+	return r;
+}
+
+static int fallback_alignment_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	uint64_t alignment, offset;
+	dma_iommu_batch *reservation = NULL;
+	void *mapped;
+	dma_addr_t address = UINT64_MAX;
+	int r = EIO;
+
+	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX),
+		"fallback order probe accepts the full aperture");
+	test->domain->core.aperture_start = 0x10000;
+	test->domain->core.aperture_end = 0x3fffff;
+	if (test->fallback_alignment == 1) {
+		dma_noncontiguous_reserve_policy(PAGE_SIZE, 0x3000, false, &alignment, &offset);
+		require(test, !dma_iommu_reserve(dev, UINT64_MAX, PAGE_SIZE, alignment, offset,
+			PAGE_SIZE, &reservation, &address) && address == 0x10000,
+			"explicit noncontiguous IOVA uses the first free page regardless of color");
+	} else {
+		dma_noncontiguous_reserve_policy(4 * PAGE_SIZE, 0x3000, true, &alignment, &offset);
+		require(test, !dma_iommu_reserve(dev, UINT64_MAX, 3 * PAGE_SIZE, alignment, offset,
+			4 * PAGE_SIZE, &reservation, &address) && !(address & (4 * PAGE_SIZE - 1)),
+			"coherent fallback drops a color that violates allocation order");
+		dma_iommu_unreserve(reservation);
+		reservation = NULL;
+		dma_noncontiguous_reserve_policy(PAGE_SIZE, 0x3000, true, &alignment, &offset);
+		require(test, !dma_iommu_reserve(dev, UINT64_MAX, PAGE_SIZE, alignment, offset,
+			PAGE_SIZE, &reservation, &address) && address == 0x203000,
+			"coherent fallback preserves a color compatible with allocation order");
+	}
+	dma_iommu_unreserve(reservation);
+	reservation = NULL;
+	test->size = PAGE_SIZE;
+	mapped = dma_alloc_coherent(dev, test->size, &address);
+	require(test, mapped && address >= 0x10000 &&
+		      address <= 0x3fffff - (PAGE_SIZE - 1),
+		"coherent fallback receives an in-aperture IOVA");
+	test->cpu = mapped;
+	test->dma = address;
+	require(test, !dma_free_coherent_checked(dev, test->size, mapped, address),
+		"retire the coherent fallback probe");
+	test->cpu = NULL;
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	r = 0;
+out:
+	dma_iommu_unreserve(reservation);
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	(void)dma_set_mask_and_coherent(dev, UINT64_MAX);
+	return r;
+}
+
 static int noncontiguous_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -854,6 +1071,8 @@ static int noncontiguous_case(struct coherent_test *test)
 	unsigned int before;
 	int r = EIO;
 
+	if (test->fallback_alignment)
+		return fallback_alignment_case(test);
 	test->size = 3 * PAGE_SIZE;
 	require(test, !dma_set_mask_and_coherent(dev, 0xfffff), "accept a small IOVA aperture");
 	test->domain->core.aperture_start = 0x61000;
@@ -1419,6 +1638,9 @@ static int streaming_small_ranges(struct coherent_test *test, uint64_t physical)
 				.len = lengths[i], .addr = UINT64_MAX};
 		mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), direction);
 		require(test, mapped == ARRAY_SIZE(sg), "map unaligned sub-page and crossing SG entries");
+		for (unsigned int i = 0; i < mapped; i++)
+			require(test, sg[i].mapped && sg[i].addr != UINT64_MAX,
+				"successful SG map marks every mapped entry");
 		for (unsigned int i = 0; i < mapped; i++) {
 			require(test, iommu_iova_to_phys_device(dev, sg[i].addr) == physical + offsets[i] &&
 				iommu_iova_to_phys_device(dev, sg[i].addr + sg[i].len - 1) ==
@@ -1508,6 +1730,9 @@ static int streaming_cache_ranges(struct coherent_test *test, device *dev,
 		sg[i] = (dma_sg) {.cpu = (void *)(cpu + offsets[i]), .len = lengths[i]};
 	mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
 	require(test, mapped == ARRAY_SIZE(sg), "map disjoint receive entries sharing a page");
+	for (unsigned int i = 0; i < mapped; i++)
+		require(test, sg[i].mapped && sg[i].addr != UINT64_MAX,
+			"mixed-length SG entries record their mapped state");
 	for (unsigned int i = 0; i < mapped; i++) {
 		require(test, cpu[offsets[i]] == 0x22, "seed each SG receive cache line");
 		require(test, !streaming_write(dev, sg[i].addr, sg[i].len, physical, alias, 0x77),
@@ -1696,22 +1921,67 @@ static int streaming_case(struct coherent_test *test)
 		"page mapping reuses retired IOVA and preserves the page offset");
 	dma_unmap_page(dev, first, PAGE_SIZE, DMA_FROM_DEVICE);
 	first = UINT64_MAX;
+	static const size_t sg_lengths[] = {17, 64, 3};
+
 	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
 		sg[i] = (dma_sg) {.cpu = (uint8_t *)test->stream + i * PAGE_SIZE + i,
-			.len = 32, .addr = UINT64_MAX};
+			.len = sg_lengths[i], .addr = UINT64_MAX};
 	mapped = dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
 	require(test, mapped == ARRAY_SIZE(sg), "map a scatterlist of CPU ranges");
+	for (unsigned int i = 0; i < mapped; i++)
+		require(test, sg[i].mapped && sg[i].addr != UINT64_MAX,
+			"scatterlist mapping state is explicit per entry");
 	for (unsigned int i = 0; i < mapped; i++)
 		require(test, iommu_iova_to_phys_device(dev, sg[i].addr) == physical + i * PAGE_SIZE + i,
 			"each scatterlist entry translates to its original CPU range");
 	dma_sync_sg_for_cpu(dev, sg, mapped, DMA_FROM_DEVICE);
 	dma_sync_sg_for_device(dev, sg, mapped, DMA_FROM_DEVICE);
-	dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	dma_unmap_sg(dev, sg, 2, DMA_FROM_DEVICE);
+	for (unsigned int i = 0; i < 2; i++)
+		require(test, !sg[i].mapped && sg[i].addr == UINT64_MAX,
+			"partial unmap normalizes the selected mixed-length entries");
+	require(test, sg[2].mapped && sg[2].addr != UINT64_MAX &&
+		iommu_iova_to_phys_device(dev, sg[2].addr) == physical + 2 * PAGE_SIZE + 2,
+		"partial unmap leaves the unselected entry mapped");
+	/* Unselected and stale entries are ignored by synchronization too. */
+	dma_sync_sg_for_cpu(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+	dma_sync_sg_for_device(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+	dma_unmap_sg(dev, &sg[2], 1, DMA_FROM_DEVICE);
+	require(test, !sg[2].mapped && sg[2].addr == UINT64_MAX,
+		"unmapping the remaining entry by pointer balances the SG");
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		require(test, !sg[i].mapped && sg[i].addr == UINT64_MAX,
+			"successful unmap normalizes every SG entry");
 	mapped = 0;
 	test->fail_map_at = test->maps + 2;
 	require(test, !dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_TO_DEVICE) &&
 		!dma_device_has_mappings(dev), "scatterlist failure rolls back all earlier entries");
+	before = test->unmaps;
+	dma_unmap_sg(dev, sg, ARRAY_SIZE(sg), DMA_TO_DEVICE);
+	require(test, test->unmaps == before && !dma_device_has_mappings(dev),
+		"stale count after a failed map cannot retire normalized entries");
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		require(test, !sg[i].mapped && sg[i].addr == UINT64_MAX,
+			"failed SG map leaves no entry marked or addressable");
 	test->fail_map_at = 0;
+	first = dma_map_single(dev, test->stream, PAGE_SIZE, DMA_FROM_DEVICE);
+	require(test, first != UINT64_MAX, "map an independent owner for stale SG addresses");
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		sg[i].addr = first;
+	before = test->unmaps;
+	dma_unmap_sg(dev, sg, ARRAY_SIZE(sg), DMA_FROM_DEVICE);
+	require(test, test->unmaps == before &&
+		iommu_iova_to_phys_device(dev, first) == physical,
+		"stale unmapped SG entries cannot retire an independent live owner");
+	sg[1].len = 0;
+	require(test, !dma_map_sg(dev, sg, ARRAY_SIZE(sg), DMA_TO_DEVICE) && errno == EINVAL,
+		"invalid mixed-length SG input fails before mapping");
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		require(test, !sg[i].mapped && sg[i].addr == UINT64_MAX,
+			"invalid SG input clears all stale addresses including later entries");
+	sg[1].len = sg_lengths[1];
+	dma_unmap_single(dev, first, PAGE_SIZE, DMA_FROM_DEVICE);
+	first = UINT64_MAX;
 	test->fail_map_at = test->maps + 2;
 	test->deny_unmap = true;
 	test->short_result = 0;
@@ -1744,6 +2014,9 @@ out:
 		dma_unmap_single(dev, second, 3 * PAGE_SIZE, DMA_TO_DEVICE);
 	if (mapped)
 		dma_unmap_sg(dev, sg, mapped, DMA_FROM_DEVICE);
+	for (unsigned int i = 0; i < ARRAY_SIZE(sg); i++)
+		if (sg[i].mapped)
+			dma_unmap_sg(dev, &sg[i], 1, DMA_FROM_DEVICE);
 	if (dma_device_has_mappings(dev)) {
 		__atomic_store_n(&dev->dma_stopped, true, __ATOMIC_RELEASE);
 		if (dma_shutdown_unmap(dev))
@@ -2381,8 +2654,13 @@ static int coherent_run(unsigned int mode)
 	test->payload_ownership = mode == 14;
 	test->streaming = mode >= 23 && mode <= 26 ? mode - 22 : 0;
 	test->address_mode = mode >= 27 && mode <= 29 ? mode - 26 : 0;
+	test->fragmented = mode == 30;
+	test->fallback_alignment = mode >= 31 && mode <= 32 ? mode - 30 : 0;
+	test->top_boundary = mode == 33;
 	if (test->address_mode)
 		test->streaming = 0;
+	if (test->fallback_alignment)
+		test->scattered = false;
 	test->probe_dma = UINT64_MAX;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
@@ -2457,6 +2735,10 @@ static int coherent_run(unsigned int mode)
 		r = coherent_payload_ownership(test);
 		goto out;
 	}
+	if (test->top_boundary) {
+		r = top_boundary_case(test);
+		goto out;
+	}
 	if (mode == 15) {
 		r = reserved_iova_case(test);
 		goto out;
@@ -2483,8 +2765,8 @@ static int coherent_run(unsigned int mode)
 		r = buffer_view_case(test);
 		goto out;
 	}
-	if (test->scattered) {
-		r = noncontiguous_case(test);
+	if (test->fragmented) {
+		r = fragmented_progress_case(test);
 		goto out;
 	}
 	if (mode == 10) {
@@ -2495,6 +2777,10 @@ static int coherent_run(unsigned int mode)
 	}
 	if (test->streaming) {
 		r = streaming_case(test);
+		goto out;
+	}
+	if (test->scattered || test->fallback_alignment) {
+		r = noncontiguous_case(test);
 		goto out;
 	}
 	if (mode == 6) {
@@ -2631,6 +2917,16 @@ out:
 		free(test->streaming_cpu);
 		test->streaming_cpu = NULL;
 	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(test->fragmented_blocks); i++) {
+		void *cpu = __atomic_exchange_n(&test->fragmented_cpus[i], NULL,
+						__ATOMIC_ACQ_REL);
+		dma_addr_t address = __atomic_exchange_n(
+			&test->fragmented_blocks[i], 0, __ATOMIC_ACQ_REL);
+
+		if (cpu && address && address != UINT64_MAX)
+			(void)dma_free_coherent_checked(test->consumer_dev, PAGE_SIZE,
+							cpu, address);
+	}
 	if (test->cpu) {
 		cleanup = dma_free_coherent_checked(test->consumer_dev, test->size,
 						    test->cpu, test->dma);
@@ -2710,7 +3006,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 29; mode++) {
+	for (unsigned int mode = 0; mode <= 33; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

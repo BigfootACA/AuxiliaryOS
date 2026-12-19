@@ -207,31 +207,50 @@ void dma_unmap_page(device*dev,dma_addr_t address,size_t size,dma_direction dir)
 
 unsigned dma_map_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir){
 	if(!sg||!count||(unsigned)dir>DMA_BIDIRECTIONAL){SETERR(EINVAL);return 0;}
+	for(unsigned i=0;i<count;i++){
+		sg[i].mapped=false;
+		sg[i].addr=UINT64_MAX;
+	}
 	for(unsigned i=0;i<count;i++)
 		if(!sg[i].cpu||!sg[i].len){SETERR(EINVAL);return 0;}
 	for(unsigned i=0;i<count;i++){
 		sg[i].addr=dma_map_single(dev,sg[i].cpu,sg[i].len,dir);
 		if(sg[i].addr==UINT64_MAX){
 			int r=errno;
-			while(i){i--;dma_unmap_single(dev,sg[i].addr,sg[i].len,dir);}
+			while(i){
+				i--;
+				if(sg[i].mapped){
+					dma_unmap_single(dev,sg[i].addr,sg[i].len,dir);
+					sg[i].mapped=false;
+					sg[i].addr=UINT64_MAX;
+				}
+			}
 			SETERR(r);
 			return 0;
 		}
+		sg[i].mapped=true;
 	}
 	return count;
 }
 
 void dma_unmap_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir){
 	if(!sg)return;
-	for(unsigned i=0;i<count;i++)dma_unmap_single(dev,sg[i].addr,sg[i].len,dir);
+	for(unsigned i=0;i<count;i++){
+		if(!sg[i].mapped)continue;
+		sg[i].mapped=false;
+		dma_unmap_single(dev,sg[i].addr,sg[i].len,dir);
+		sg[i].addr=UINT64_MAX;
+	}
 }
 
 void dma_sync_sg_for_cpu(device*dev,dma_sg*sg,unsigned count,dma_direction dir){
 	if(!sg)return;
-	for(unsigned i=0;i<count;i++)dma_sync_single_for_cpu(dev,sg[i].addr,sg[i].len,dir);
+	for(unsigned i=0;i<count;i++)
+		if(sg[i].mapped)dma_sync_single_for_cpu(dev,sg[i].addr,sg[i].len,dir);
 }
 
 void dma_sync_sg_for_device(device*dev,dma_sg*sg,unsigned count,dma_direction dir){
 	if(!sg)return;
-	for(unsigned i=0;i<count;i++)dma_sync_single_for_device(dev,sg[i].addr,sg[i].len,dir);
+	for(unsigned i=0;i<count;i++)
+		if(sg[i].mapped)dma_sync_single_for_device(dev,sg[i].addr,sg[i].len,dir);
 }

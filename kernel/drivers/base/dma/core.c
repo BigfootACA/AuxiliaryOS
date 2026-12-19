@@ -80,6 +80,9 @@ struct dma_iommu_page{
 };
 
 struct dma_iommu_batch{
+	/* Pin before dma_iommu_lock; unpublish and unlock before dropping the pin.
+	 * Provider callbacks run outside the DMA ledger lock. */
+	iommu_domain_pin*domain_pin;
 	bool unmapping;
 	/* A streaming buffer remapped into the aperture: its IOVA is private to the domain. */
 	bool streaming;
@@ -151,7 +154,7 @@ static int dma_noncontiguous_unmap(dma_coherent_mapping *mapping);
 static int dma_noncontiguous_shutdown(device *dev);
 static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_t *dma,
 					   unsigned int attrs, size_t alignment,
-					   bool preserve_order);
+						   bool preserve_order);
 
 bool dma_device_has_mappings(device*dev){
 	dma_coherent_mapping*mapping;
@@ -1549,17 +1552,20 @@ void dma_iommu_unreserve(dma_iommu_batch *batch)
 			at = &(*at)->next;
 	}
 	spinlock_unlock_irqrestore(&dma_iommu_lock, flags);
+	dma_iommu_test_notify(batch->pages[0].dev, DMA_IOMMU_TEST_RESERVATION_UNLINKED);
+	if (batch->domain_pin) {
+		iommu_domain_pin_put(batch->domain_pin);
+		batch->domain_pin = NULL;
+	}
 	free(batch);
 }
 
 static void dma_noncontiguous_unreserve(dma_coherent_mapping *mapping)
 {
-	uintn_t flags;
+	dma_iommu_batch *batch = mapping->batch;
 
-	dma_iommu_unreserve(mapping->batch);
-	flags = spinlock_lock_irqsave(&dma_coherent_lock);
 	mapping->batch = NULL;
-	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	dma_iommu_unreserve(batch);
 }
 
 static int dma_iommu_next(const iommu_domain *domain, size_t span,
@@ -1588,6 +1594,7 @@ int dma_iommu_reserve(device *dev, uint64_t limit, size_t size,
 	uint64_t minimum = PAGE_SIZE, iova, next;
 	size_t count = size / PAGE_SIZE;
 	uintn_t flags;
+	iommu_domain_pin *domain_pin;
 	int r;
 
 	if (!size || size % PAGE_SIZE || alignment < PAGE_SIZE ||
@@ -1596,11 +1603,18 @@ int dma_iommu_reserve(device *dev, uint64_t limit, size_t size,
 		return EINVAL;
 	if (!domain)
 		return ENOTSUP;
-	if (count > (SIZE_MAX - sizeof(*batch)) / sizeof(batch->pages[0]))
+	if ((r = iommu_device_domain_pin(dev, &domain, &domain_pin)) != 0)
+		return r;
+	if (count > (SIZE_MAX - sizeof(*batch)) / sizeof(batch->pages[0])) {
+		iommu_domain_pin_put(domain_pin);
 		return EOVERFLOW;
+	}
 	batch = zalloc(sizeof(*batch) + count * sizeof(batch->pages[0]));
-	if (!batch)
+	if (!batch) {
+		iommu_domain_pin_put(domain_pin);
 		return ENOMEM;
+	}
+	batch->domain_pin = domain_pin;
 	for (;;) {
 		iova = round_down(minimum, alignment);
 		if (iova > UINT64_MAX - offset) {
@@ -1665,6 +1679,7 @@ retry_space:
 			minimum = PAGE_SIZE;
 			continue;
 		}
+		iommu_domain_pin_put(domain_pin);
 		free(batch);
 		return r;
 	}
@@ -1673,27 +1688,36 @@ retry_space:
 	return 0;
 }
 
+void dma_noncontiguous_reserve_policy(size_t required, uint64_t physical_color,
+	bool preserve_order, uint64_t *alignment, uint64_t *offset)
+{
+	*alignment = required;
+	*offset = 0;
+	if (!preserve_order)
+		return;
+	*alignment = MAX(BIT(21), required);
+	*offset = physical_color & (*alignment - 1);
+	if (*offset & (required - 1)) {
+		*alignment = required;
+		*offset = 0;
+	}
+}
+
 static int dma_noncontiguous_reserve(dma_coherent_mapping *mapping, size_t required,
 				     bool preserve_order)
 {
 	dma_iommu_batch *batch;
-	uint64_t address, alignment = required, offset = 0;
+	uint64_t address, alignment, offset;
 	uintn_t flags;
 	int r;
 
-	if (preserve_order) {
-		alignment = MAX(BIT(21), required);
-		offset = page_to_phys(mapping->pages[0]) & (alignment - 1);
-		if (offset & (required - 1)) {
-			alignment = required;
-			offset = 0;
-		}
-	}
-	mapping->domain = iommu_device_domain(mapping->dev);
+	dma_noncontiguous_reserve_policy(required, page_to_phys(mapping->pages[0]),
+		preserve_order, &alignment, &offset);
 	r = dma_iommu_reserve(mapping->dev, dma_coherent_mask(mapping->dev),
 			      mapping->size, alignment, offset, required, &batch, &address);
 	if (r)
 		return r;
+	mapping->domain = batch->pages[0].domain;
 	flags = spinlock_lock_irqsave(&dma_iommu_lock);
 	for (size_t i = 0; i < mapping->page_count; i++)
 		batch->pages[i].paddr = page_to_phys(mapping->pages[i]);
@@ -1803,7 +1827,7 @@ static void dma_sort_pages(page **pages, size_t count)
 
 static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_t *dma,
 					   unsigned int attrs, size_t alignment,
-					   bool preserve_order)
+						   bool preserve_order)
 {
 	dma_coherent_mapping *mapping;
 	dma_sg *sg;

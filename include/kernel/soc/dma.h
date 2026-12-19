@@ -113,8 +113,10 @@ extern dma_addr_t dma_map_single(device*dev,void*cpu,size_t size,dma_direction d
 extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern dma_addr_t dma_map_page(device*dev,struct page*page,size_t offset,size_t size,dma_direction dir);
 extern void dma_unmap_page(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
-/* Map every cpu/len pair to addr; return count or zero, without merging. */
+/* Input entries must be unmapped. Map all cpu/len pairs or return zero after
+ * rollback; mapped tracks ownership and retired addr values are UINT64_MAX. */
 extern unsigned dma_map_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
+/* Unmap only entries marked mapped; count bounds the caller's array. */
 extern void dma_unmap_sg(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
 extern void dma_sync_sg_for_cpu(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
 extern void dma_sync_sg_for_device(device*dev,dma_sg*sg,unsigned count,dma_direction dir);
@@ -145,6 +147,7 @@ struct dma_sg{
 	size_t len;
 	/* Streaming map input; DMAengine consumers use addr after mapping. */
 	void*cpu;
+	bool mapped;
 };
 struct dma_slave_config{
 	dma_transfer_direction direction;

@@ -28,6 +28,9 @@ extern int dma_iommu_reserve(device*dev,uint64_t limit,size_t size,
 	uint64_t alignment,uint64_t offset,uint64_t required,
 	dma_iommu_batch**out,uint64_t*address);
 extern void dma_iommu_unreserve(dma_iommu_batch*batch);
+/* Select explicit or coherent-fallback IOVA alignment and offset. */
+extern void dma_noncontiguous_reserve_policy(size_t required,uint64_t physical_color,
+	bool preserve_order,uint64_t*alignment,uint64_t*offset);
 extern dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,
 	size_t size,dma_direction direction);
 extern bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction direction);
@@ -40,6 +43,7 @@ extern void dma_for_device(device*dev,void*cpu,size_t size,dma_direction dir);
 extern void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir);
 typedef enum dma_iommu_test_event{
 	DMA_IOMMU_TEST_DOMAIN_PINNED,
+	DMA_IOMMU_TEST_RESERVATION_UNLINKED,
 }dma_iommu_test_event;
 typedef void(*dma_iommu_test_hook)(device*dev,dma_iommu_test_event event,void*data);
 extern void dma_iommu_test_set_hook(dma_iommu_test_hook hook,void*data);
