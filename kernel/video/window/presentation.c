@@ -46,9 +46,18 @@ static int window_upload_int(
 	unsigned retries=0;
 	int r,wait;
 	for(;;){
+		void *old_buffer = NULL;
+		gfx_bo *old_bo = NULL;
+
 		if((r=window_begin_update(win,&compositor))==0){
-			r=window_surface_upload(win,buffer,buffer_size,stride,dirty,bo,swap);
+			r = window_surface_upload(
+				win, buffer, buffer_size, stride, dirty,
+				bo, swap, &old_buffer, &old_bo
+			);
 			window_end_update(compositor);
+			/* Release detached storage outside compositor->updating. */
+			if (old_bo || old_buffer)
+				window_surface_free_detached(old_buffer, old_bo);
 		}
 		if(r!=EBUSY)return r;
 		if((wait=window_present_retry_wait(&retries))!=0)return wait;

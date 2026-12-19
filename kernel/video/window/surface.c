@@ -434,8 +434,9 @@ int window_surface_destroy(window *win)
 }
 
 int window_surface_upload(
-	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty,gfx_bo*bo,bool swap
+	struct window *win, const void *buffer, size_t buffer_size,
+	size_t stride, const area *dirty, gfx_bo *bo, bool swap,
+	void **old_buffer_out, gfx_bo **old_bo_out
 ){
 	area clipped,frame;
 	window_surface_layout layout;
@@ -443,6 +444,10 @@ int window_surface_upload(
 	uintn_t flags,layer_flags;
 	screen*layer_screen;
 	int r=0;
+	if (old_buffer_out)
+		*old_buffer_out = NULL;
+	if (old_bo_out)
+		*old_bo_out = NULL;
 	if(unlikely(!win||!buffer||!dirty))RET(EINVAL);
 	bytes=color_format_bytes(win->content.format);
 	if(unlikely(!bytes||win->content.width>SIZE_MAX/bytes||stride<win->content.width*bytes))RET(EINVAL);
@@ -489,7 +494,14 @@ int window_surface_upload(
 		r=screen_mark_dirty_locked(&win->content,&clipped);
 		screen_set_changing_locked(&win->content,false);
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
-		if(old_bo||old_buffer)window_surface_free(old_buffer,old_bo);
+		if (old_bo || old_buffer) {
+			if (old_buffer_out && old_bo_out) {
+				*old_buffer_out = old_buffer;
+				*old_bo_out = old_bo;
+			} else {
+				window_surface_free(old_buffer, old_bo);
+			}
+		}
 		return r;
 	}
 	if(unlikely(!(layer_screen=display_layer_get_screen(win->layer))))RET(ENODEV);
