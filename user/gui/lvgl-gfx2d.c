@@ -165,12 +165,13 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 		unsigned op=list->ops[i].op;
 		if(op<GFX2D_OP_COUNT)t->commands[op]++;
 	}
-	if(t->automatic){
-		if(gui_gfx2d_check(t->client,list)<0)goto fail;
-		if(t->profile)t->check_us+=now_us()-start;
+	if (t->automatic) {
+		if (gui_gfx2d_submit_checked(t->client, list, NULL, 0, &seq) < 0)
+			goto fail;
+	} else {
+		if (gui_gfx2d_submit(t->client, list, NULL, 0, &seq) < 0)
+			goto fail;
 	}
-	if(t->profile)start=now_us();
-	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
 	if(t->profile){
 		if(!t->batches)t->first_seq=seq;
 		t->last_seq=seq,t->batches++;

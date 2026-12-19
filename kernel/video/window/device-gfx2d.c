@@ -162,12 +162,18 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	uint64_t release;
 	uint64_t start=cmdline_lookup("gfx2d_ipc_profile")>=0?timer_read_tick():0,copied=0,resolved=0;
 	int64_t seq=0;
+	bool preflight = false;
 	int r;
 	if(client->activity&&!window_activity_draws(client->activity))return EAGAIN;
 	r=window_arg_u32(request,"version",&version);
 	if(r&&r!=ENOENT)return r;
 	if(version!=1&&version!=GFX2D_ABI_VERSION)return ENOTSUP;
 	packet=version==1?GFX2D_V1_SIZE:sizeof(struct gfx2d_cmd);
+	if (!check_only) {
+		r = window_arg_bool(request, "check", &preflight);
+		if (r && r != ENOENT)
+			return r;
+	}
 	r=window_arg_u32(request,"acquire_client",&id);
 	if(r&&r!=ENOENT)return r;
 	r=window_arg_int(request,"acquire",&seq);
@@ -222,7 +228,11 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 		}
 	}
 	if(start)resolved=timer_read_tick();
-	if(check_only){r=gfx2d_check_batch(ops,count);goto free_ops;}
+	if (check_only || preflight) {
+		r = gfx2d_check_batch(ops, count);
+		if (check_only || r)
+			goto free_ops;
+	}
 	queue=window_gfx2d_queue_ref(client);
 	if(!queue){
 		if(!(queue=gfx2d_queue_create())){r=ENOMEM;goto free_ops;}

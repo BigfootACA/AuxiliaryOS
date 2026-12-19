@@ -201,7 +201,15 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		size_t length;
 		const struct gfx2d_cmd*ops;
 		int64_t version;
+		bool preflight = false;
 		if(!window_fake_arg_int(args,"version",&version)||version!=GFX2D_ABI_VERSION){errno=EINVAL;return -1;}
+		if (ipcbus_view_bool(ipcbus_view_get(args, "check"), &preflight) && preflight) {
+			state->checks++;
+			if (state->reject_check) {
+				errno = ENOTSUP;
+				return -1;
+			}
+		}
 		data=ipcbus_view_blob(ipcbus_view_get(args,"ops"),&length);
 		if(!data&&window_fake_arg_shm(args,"ops_shm",&ref,&shared)){
 			data=shared,length=ref.size,state->shared++;

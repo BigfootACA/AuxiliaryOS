@@ -161,8 +161,10 @@ int gui_gfx2d_available(gui_window_client*client,bool*available){
 	return r;
 }
 
-static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
-	gui_window_client*acquire,uint64_t point,uint64_t*release,bool check_only){
+static int gfx2d_commands(gui_window_client *client, const gui_gfx2d_list *list,
+	gui_window_client *acquire, uint64_t point, uint64_t *release,
+	bool check_only, bool preflight)
+{
 	ipcbus_writer w;
 	gui_window_answer answer={0};
 	int64_t seq;
@@ -195,6 +197,10 @@ static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
 		ipcbus_write_blob(&w,list->ops,size);
 	}
 	gfx2d_arg(&w,"version",GFX2D_ABI_VERSION);
+	if (!check_only && preflight) {
+		ipcbus_write_key(&w, "check");
+		ipcbus_write_bool(&w, true);
+	}
 	if(acquire){
 		gfx2d_arg(&w,"acquire_client",acquire->id);
 		gfx2d_arg(&w,"acquire",(int64_t)point);
@@ -216,10 +222,16 @@ fail:
 
 int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	gui_window_client*acquire,uint64_t point,uint64_t*release){
-	return gfx2d_commands(client,list,acquire,point,release,false);
+	return gfx2d_commands(client, list, acquire, point, release, false, false);
+}
+int gui_gfx2d_submit_checked(gui_window_client *client,
+	const gui_gfx2d_list *list, gui_window_client *acquire,
+	uint64_t point, uint64_t *release)
+{
+	return gfx2d_commands(client, list, acquire, point, release, false, true);
 }
 int gui_gfx2d_check(gui_window_client*client,const gui_gfx2d_list*list){
-	return gfx2d_commands(client,list,NULL,0,NULL,true);
+	return gfx2d_commands(client, list, NULL, 0, NULL, true, false);
 }
 
 int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,
