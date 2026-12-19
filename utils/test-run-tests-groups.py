@@ -796,6 +796,65 @@ if os.environ.get('FAKE_OMIT_LOG'):
         for args in boots:
             self.assertEqual(args[args.index('-cpu') + 1], 'host')
 
+    def test_real_runner_reaps_parallel_children(self):
+        source = self.runner.read_text()
+        self.assertNotIn('CASE_EVENT_FD', source)
+        self.assertIn('wait "${CASE_PIDS[$id]}"', source)
+
+    def test_real_runner_keeps_status_written_while_reaping(self):
+        definitions = []
+        match = re.search(r'^remove_pending_case\(\)\{\n.*?^\}',
+                          SOURCE, re.M | re.S)
+        if match:
+            definitions.append(match[0])
+        else:
+            definitions.append('\n'.join([
+                'remove_pending_case(){',
+                'local target="$1" id pending=()',
+                'for id in "${CASE_PENDING[@]}";do',
+                '[ "$id" = "$target" ]||pending+=("$id")',
+                'done',
+                'CASE_PENDING=("${pending[@]}")',
+                '}',
+            ]))
+        for name in ('abort_cases', 'reap_case'):
+            match = re.search(r'^' + name + r'\(\)\{\n.*?^\}',
+                              SOURCE, re.M | re.S)
+            self.assertIsNotNone(match)
+            definitions.append(match[0])
+        status_dir = self.directory / 'late-status'
+        script = '\n'.join([
+            '#!/bin/bash',
+            'set -u',
+            *definitions,
+            'LOGDIR="$1"',
+            'mkdir -p "$LOGDIR"',
+            'STATUS_FILE="$LOGDIR/status-late"',
+            'declare -A CASE_PIDS=() CASE_STATUS=() CASE_NAMES=()',
+            'declare -A CASE_STATUS_FILE=()',
+            'CASE_PENDING=()',
+            'jobs(){ [ "${1-}" = "-pr" ] && return 0; builtin jobs "$@"; }',
+            'kill(){ [ "${1-}" = "-0" ] && return 1; builtin kill "$@"; }',
+            'set -m',
+            '( sleep 0.05 ) & pid=$!',
+            'set +m',
+            '( sleep 0.01; printf "0\\n" >"$STATUS_FILE" ) & writer=$!',
+            'CASE_PIDS[1]="$pid"; CASE_NAMES[1]=late-status',
+            'CASE_STATUS_FILE[1]="$STATUS_FILE"; CASE_PENDING=(1)',
+            'RUN_TESTS_REAP_LIMIT=2',
+            'reap_case',
+            'wait "$writer"',
+            'printf "case=%s file=%s\\n" "${CASE_STATUS[1]}" "$(cat "$STATUS_FILE")"',
+        ])
+        script_path = self.directory / 'late-status-regression.sh'
+        script_path.write_text(script)
+        script_path.chmod(0o755)
+        result = subprocess.run(
+            [str(script_path), str(status_dir)], capture_output=True, text=True,
+            timeout=host_scaled_timeout(10))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('case=0 file=0', result.stdout)
+
     def test_real_runner_rejects_unknown_group(self):
         result = self.run_runner('unknown-group')
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)

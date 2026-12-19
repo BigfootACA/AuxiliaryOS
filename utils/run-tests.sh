@@ -2113,32 +2113,46 @@ abort_cases(){
 		case "$live" in
 			*$'\n'"$pid"$'\n'*)kill -KILL -- "-$pid" 2>/dev/null||true;;
 		esac
+		wait "$pid" 2>/dev/null||true
 	done
 	CASE_PENDING=()
 	exit 1
 }
-case_status_file(){
-	local id=$1 name=${CASE_NAMES[$1]}
-	printf '%s/status-%s-%s\n' "$LOGDIR" "$id" "$name"
-}
 reap_case(){
 	local deadline=$((SECONDS+${RUN_TESTS_REAP_LIMIT:-1800})) status id status_file
 	while [ "${#CASE_PENDING[@]}" -gt 0 ];do
-		local remaining=() reaped=0
+		local remaining=() reaped=0 live wait_status
+		live=$'\n'"$(jobs -pr;jobs -ps)"$'\n'
 		for id in "${CASE_PENDING[@]}";do
 			status_file="${CASE_STATUS_FILE[$id]}"
 			status_file=$(readlink -f "$status_file")
 			if [ -s "$status_file" ];then
+				while case "$live" in *$'\n'"${CASE_PIDS[$id]}"$'\n'*)true;; *)false;; esac;do
+					[ "$SECONDS" -lt "$deadline" ]||abort_cases
+					sleep 0.1
+					live=$'\n'"$(jobs -pr;jobs -ps)"$'\n'
+				done
 				status=$(cat "$status_file")
 				case "$status" in ''|*[!0-9]*)abort_cases;; esac
 				[ "$status" -le 255 ]||abort_cases
+				wait "${CASE_PIDS[$id]}" 2>/dev/null||status=1
 				CASE_STATUS[$id]="$status"
 				reaped=1
 			else
-				if ! kill -0 "${CASE_PIDS[$id]}" 2>/dev/null;then
-					status=1
-					printf '%s\n' "$status" >"$status_file"
+				if ! case "$live" in *$'\n'"${CASE_PIDS[$id]}"$'\n'*)true;; *)false;; esac;then
+					wait_status=0
+					wait "${CASE_PIDS[$id]}" 2>/dev/null||wait_status=$?
+					if [ -s "$status_file" ];then
+						status=$(cat "$status_file")
+						case "$status" in ''|*[!0-9]*)abort_cases;; esac
+						[ "$status" -le 255 ]||abort_cases
+						[ "$wait_status" -eq 0 ]||status=1
+					else
+						status=1
+						printf '%s\n' "$status" >"$status_file"
+					fi
 					CASE_STATUS[$id]="$status"
+					reaped=1
 				else
 					remaining+=("$id")
 				fi
