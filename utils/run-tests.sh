@@ -203,6 +203,7 @@ VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS libinstall"
+VALID_GROUPS="$VALID_GROUPS auxfs-floor"
 VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
 VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
 VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
@@ -752,6 +753,7 @@ group_runs_case(){
 	case "$name" in
 		android-images-*)group_runs_case android-images;;
 		libinstall-writer)group_runs_case libinstall;;
+		auxfs-floor)group_selected auxinstall;return;;
 		pkgd)group_matches_case grant;;
 		ktools-sensor-native|sensor-credential-drop)group_matches_case sensor;;
 		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
@@ -2569,7 +2571,7 @@ else
 	AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
 	AUXINSTALL_GOAL_DIR="$(realpath -ms "$BUILD_DIR")/user"
 	if group_selected auxinstall;then
-		BUILD_TARGETS="$BUILD_TARGETS $AUXINSTALL_GOAL_DIR/auxinstall-selftest.stripped.elf"
+		BUILD_TARGETS="$BUILD_TARGETS $AUXINSTALL_GOAL_DIR/auxinstall-selftest.stripped.elf $AUXINSTALL_GOAL_DIR/auxfs-floor-selftest.stripped.elf"
 	fi
 	for selftest in $AUXINSTALL_SELFTESTS;do
 		group_matches_case "auxinstall-$selftest"||continue
@@ -3684,7 +3686,7 @@ if group_selected ufs-write;then
 	run_case "ufs-write-bench-smp1" 1 yes \
 		"loglevel=6 poweroff_after_test ktest_only=ufs-io-bench" ufs-write
 	run_case "ufs-write-lun-smp1" 1 yes \
-		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly kernel_only_test" ufs-write
+		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
 	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition write, error and concurrency checks execute"
@@ -4830,11 +4832,15 @@ run_case "auxinstall" 1 auxinstall "loglevel=6 rdinit=/bin/auxinstall-selftest p
 expect_in "auxinstall" "$LOGDIR/auxinstall.log" \
 	'auxinstall: [1-9][0-9]* checks, 0 failures' \
 	"installer verifies signed records and authenticated file encodings"
+run_case "auxfs-floor" 1 yes "loglevel=6 rdinit=/bin/auxfs-floor-selftest poweroff_after_test"
+expect_in "auxfs-floor" "$LOGDIR/auxfs-floor.log" \
+	'auxfs floor: [1-9][0-9]* checks, 0 failures' \
+	"auxfs rejects missing, damaged and overlong floor records"
 for selftest in $AUXINSTALL_SELFTESTS;do
 	run_case "auxinstall-$selftest" 1 auxinstall-service \
 		"loglevel=6 rdinit=/bin/auxinstall-$selftest-selftest poweroff_after_test"
 	case "$selftest" in
-		journal)description="the version floor recovers from a stale temporary file";;
+		journal)description="the version floor recovers safely and never resets after loss";;
 		trust)description="manifest trust keys must be root-owned and not writable";;
 		mount)description="the FUSE mount broker serves only root peers";;
 		sessions)description="an idle flood from the shell user leaves sessions for root";;

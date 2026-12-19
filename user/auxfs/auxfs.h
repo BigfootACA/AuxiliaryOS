@@ -106,6 +106,7 @@ int auxfs_provider_prepare_file(struct auxfs_provider *provider,
 int auxfs_provider_close(struct auxfs_provider *provider, uint64_t handle);
 int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 	uint64_t floor, aux_install_key_lookup lookup, void *context);
+int auxfs_read_floor(uint64_t *floor);
 int auxfs_provider_set_cek_wrap_key(struct auxfs_provider *provider,
 	const uint8_t key[AUX_INSTALL_KEY_SIZE]);
 int auxfs_provider_set_stage2_key(struct auxfs_provider *provider,

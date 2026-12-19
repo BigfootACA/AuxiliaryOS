@@ -297,9 +297,7 @@ int aux_install_meta_update_floor(int dirfd, uint64_t floor)
 	int error;
 
 	error = aux_install_meta_read_floor(dirfd, &current);
-	if (error == -ENOENT)
-		current = 0;
-	else if (error)
+	if (error)
 		return error;
 	if (floor < current)
 		return AUX_INSTALL_E_ROLLBACK;

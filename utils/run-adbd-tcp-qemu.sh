@@ -131,6 +131,8 @@ if [ -n "$journal" ];then
 	chmod 0755 "$scratch/var" "$scratch/var/lib"
 	chmod 0700 "$scratch/var/lib/auxinstall"
 fi
+mkdir -p "$scratch/auxos_meta/auxinstall"
+chmod 0700 "$scratch/auxos_meta" "$scratch/auxos_meta/auxinstall"
 image="$state/adbd-tcp-initramfs.cpio"
 cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
 (cd "$scratch"&&{
@@ -141,6 +143,7 @@ cat "$build_dir/initramfs.cpio" >"$scratch/initramfs.cpio"
 	[ -z "$fixture_wrap" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/wrap
 	[ -z "$fixture_stage" ]||printf '%s\n' etc/auxinstall-fixture etc/auxinstall-fixture/stage
 	[ -z "$journal" ]||printf '%s\n' var var/lib var/lib/auxinstall var/lib/auxinstall/transaction.auxj
+	printf '%s\n' auxos_meta auxos_meta/auxinstall
 }|
 	cpio --create --quiet --format=newc --owner=0:0) >>"$scratch/initramfs.cpio"
 mv "$scratch/initramfs.cpio" "$image"
@@ -154,5 +157,5 @@ printf 'ADB test initramfs: %s\nADB TCP endpoint: 127.0.0.1:%s\n' "$image" "$por
 exec "$qemu" "${machine[@]}" -no-reboot -dtb "$dtb" \
 	-kernel "$build_dir/kernel.kern" -initrd "$image" \
 	-netdev "user,id=adb,hostfwd=tcp:127.0.0.1:$port-10.0.2.15:5555" \
-	-append "loglevel=6 adb_tcp_port=5555 adb_tcp_interface=eth0 usb_gadget_functions=adb${slot_suffix:+ androidboot.slot_suffix=$slot_suffix}" \
+	-append "loglevel=6 androidboot.bootdevice=pci-0000:00:04.0 adb_tcp_port=5555 adb_tcp_interface=eth0 usb_gadget_functions=adb${slot_suffix:+ androidboot.slot_suffix=$slot_suffix}" \
 	-serial mon:stdio

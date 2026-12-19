@@ -60,6 +60,7 @@ test-programs += partmgr-selftest
 test-programs += libinstall-selftest
 test-programs += install-signing-selftest
 test-programs += auxinstall-selftest
+test-programs += auxfs-floor-selftest
 test-programs += bootctrl-selftest
 test-programs += auxslot-selftest
 test-programs += android-images-selftest

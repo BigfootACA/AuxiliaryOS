@@ -282,6 +282,11 @@ static int parse_conditions(unit*u,const cfg*c,loading*ld){
 				FAIL("%s: conditions retry is 0 or 0.1 seconds or more",u->name);
 			continue;
 		}
+		if(!strcmp(key,"retry-on-block-event")){
+			if(!cfg_bool(c->items[i],&u->condition_block_event))
+				FAIL("%s: conditions retry-on-block-event is a bool",u->name);
+			continue;
+		}
 		if(!slot)FAIL("%s: condition %s is not one there is",u->name,key);
 		if(!(*slot=cfg_strings(c->items[i])))FAIL("%s: condition %s is a path or a list of them",u->name,key);
 	}

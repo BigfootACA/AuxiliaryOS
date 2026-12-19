@@ -77,6 +77,12 @@ static const struct aux_install_bind_floor lagging_meta_floor = {
 	.slot_manifest_install_id_index = 10,
 };
 
+static const struct aux_install_bind_floor failed_meta_floor = {
+	.auxos_meta_state = AUX_INSTALL_BIND_FLOOR_ERROR,
+	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.slot_manifest_install_id_index = 4,
+};
+
 #define VERIFY(data, size, floor) \
 	aux_install_manifest_verify(data, size, floor, lookup, (void *)v_manifest_public, &manifest)
 #define BIND(data, size, now) \
@@ -225,6 +231,14 @@ static void signatures(void)
 				     v_serial, sizeof(v_serial), 0, &lagging_meta_floor, lookup,
 				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
 	      "the higher slot floor wins when metadata is behind");
+	check(aux_install_bind_verify(v_persistent_record, sizeof(v_persistent_record),
+				     v_serial, sizeof(v_serial), 0, &failed_meta_floor, lookup,
+				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
+	      "a floor read failure rejects even when the other source is valid");
+	check(aux_install_bind_verify(v_persistent_record, sizeof(v_persistent_record),
+				     v_serial, sizeof(v_serial), 0, &absent_floors, lookup,
+				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
+	      "an absent floor requires an explicit zero floor record");
 #if SIZE_MAX > UINT32_MAX
 	{
 		uint32_t offset;

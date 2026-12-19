@@ -7,10 +7,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <auxinstall/meta.h>
 #include <auxinstall/manifest.h>
 
 #define TEST_INSTALL_ID "00112233-4455-6677-8899-aabbccddeeff"
@@ -80,21 +82,6 @@ static int write_journal(const uint8_t *bytes, size_t size)
 	return written == (ssize_t)size;
 }
 
-static int write_floor_record(uint64_t floor)
-{
-	uint8_t record[AUXINSTALL_FLOOR_SIZE];
-	int fd;
-	ssize_t written;
-
-	aux_install_version_floor_encode(record, floor);
-	fd = open(AUXINSTALL_FLOOR_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0)
-		return 0;
-	written = write(fd, record, sizeof(record));
-	close(fd);
-	return written == (ssize_t)sizeof(record);
-}
-
 static int start_journal(struct auxinstall_journal *journal)
 {
 	(void)unlink(AUXINSTALL_JOURNAL_PATH);
@@ -105,29 +92,113 @@ static int start_journal(struct auxinstall_journal *journal)
 
 static void test_floor(void)
 {
+	static const char *const stale_temporary[] = {
+		".version-floor.1", ".version-floor.27"
+	};
 	uint64_t floor = 0;
-	int fd, error;
+	int fd, directory, error;
 
 	(void)unlink(AUXINSTALL_FLOOR_PATH);
 	(void)unlink(AUXINSTALL_FLOOR_PATH ".tmp");
+	(void)unlink(AUXINSTALL_FLOOR_INIT_PATH);
+	if (mkdir("/auxos_meta", 0755) && errno != EEXIST) {
+		check(false, "create the metadata mount point");
+		return;
+	}
+	check(auxinstall_floor_provision() == ENOENT,
+		"an unmounted metadata directory cannot be provisioned");
+	check(access(AUXINSTALL_FLOOR_PATH, F_OK) < 0 && errno == ENOENT &&
+		access(AUXINSTALL_FLOOR_INIT_PATH, F_OK) < 0 && errno == ENOENT,
+		"an absent metadata partition creates neither the floor nor its marker");
+	if (mount("tmpfs", "/auxos_meta", "tmpfs", 0, NULL)) {
+		check(false, "mount isolated metadata for floor tests");
+		(void)rmdir("/auxos_meta");
+		return;
+	}
 	error = auxinstall_floor_read(&floor);
 	check(error == ENOENT, "a missing version floor is rejected");
-	check(write_floor_record(0) && !auxinstall_floor_read(&floor) && !floor,
-		"an explicit zero floor record marks first install");
-	(void)unlink(AUXINSTALL_FLOOR_PATH);
-	fd = open(AUXINSTALL_FLOOR_PATH ".tmp", O_WRONLY | O_CREAT | O_EXCL, 0600);
-	check(fd >= 0, "leave a stale temporary floor behind");
-	if (fd >= 0)
-		close(fd);
+	check(!auxinstall_floor_provision() && !auxinstall_floor_read(&floor) && !floor,
+		"the trusted service provisions a zero floor on first install");
+	directory = open("/auxos_meta/auxinstall", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	check(directory >= 0, "open the provisioned floor directory");
+	for (size_t index = 0; index < sizeof(stale_temporary) /
+		sizeof(*stale_temporary); index++) {
+		fd = directory < 0 ? -1 : openat(directory, stale_temporary[index],
+			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		check(fd >= 0, "leave a library temporary floor behind");
+		if (fd >= 0)
+			close(fd);
+	}
+	if (directory >= 0)
+		close(directory);
 	error = auxinstall_floor_write(7);
 	if (error)
 		printf("auxinstall journal: floor write failed with error %d\n", error);
-	check(!error, "a stale temporary floor does not block a new floor");
+	check(!error, "the next change recovers a stale library temporary floor");
 	check(!auxinstall_floor_read(&floor) && floor == 7, "the new floor is durable");
 	check(!auxinstall_floor_write(9) && !auxinstall_floor_read(&floor) && floor == 9,
 		"the floor can rise again");
-	check(access(AUXINSTALL_FLOOR_PATH ".tmp", F_OK) < 0, "no temporary floor remains");
+	check(!auxinstall_floor_provision() && !auxinstall_floor_read(&floor) && floor == 9,
+		"first-install provisioning never lowers an existing floor");
+	for (size_t index = 0; index < sizeof(stale_temporary) /
+		sizeof(*stale_temporary); index++) {
+		char path[128];
+
+		snprintf(path, sizeof(path), "/auxos_meta/auxinstall/%s",
+			stale_temporary[index]);
+		errno = 0;
+		check(access(path, F_OK) < 0 && errno == ENOENT,
+			"stale library temporary floors are cleared");
+	}
 	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	error = auxinstall_floor_provision();
+	check(error == EEXIST && auxinstall_floor_read(&floor) == ENOENT,
+		"a deleted version floor is not re-provisioned as zero");
+	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	fd = open(AUXINSTALL_FLOOR_PATH, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	check(fd >= 0, "create a damaged version floor record");
+	if (fd >= 0) {
+		uint8_t damaged[AUXINSTALL_FLOOR_SIZE] = {0};
+		ssize_t written = write(fd, damaged, sizeof(damaged));
+
+		close(fd);
+		check(written == (ssize_t)sizeof(damaged),
+			"write the damaged version floor record");
+	}
+	check(auxinstall_floor_provision() == EINVAL &&
+		auxinstall_floor_read(&floor) == EINVAL,
+		"a damaged version floor remains fail-closed and is not reset to zero");
+	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	(void)unlink(AUXINSTALL_FLOOR_INIT_PATH);
+}
+
+static void test_metadata_floor(void)
+{
+	uint8_t record[AUX_INSTALL_VERSION_FLOOR_SIZE];
+	uint64_t floor = 0;
+	int directory;
+
+	if (mkdir("/tmp/auxinstall-meta-selftest", 0700) && errno != EEXIST) {
+		check(false, "create metadata test directory");
+		return;
+	}
+	directory = open("/tmp/auxinstall-meta-selftest", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	check(directory >= 0, "open metadata test directory");
+	if (directory < 0)
+		return;
+	unlinkat(directory, AUX_INSTALL_META_FLOOR_NAME, 0);
+	check(aux_install_meta_update_floor(directory, 1) == -ENOENT,
+		"metadata floor update refuses an unprovisioned directory");
+	aux_install_version_floor_encode(record, 0);
+	check(!aux_install_meta_write(directory, AUX_INSTALL_META_FLOOR_NAME,
+			record, sizeof(record)) &&
+	      !aux_install_meta_update_floor(directory, 7) &&
+	      !aux_install_meta_read_floor(directory, &floor) && floor == 7,
+		"metadata floor update advances a provisioned record");
+	check(aux_install_meta_update_floor(directory, 6) == AUX_INSTALL_E_ROLLBACK &&
+	      !aux_install_meta_read_floor(directory, &floor) && floor == 7,
+		"metadata floor update never lowers the record");
+	close(directory);
 }
 
 /* A status reader must not repair a record that a worker is still appending. */
@@ -270,13 +341,17 @@ static void test_recover(void)
 	uint64_t floor = 0;
 
 	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	(void)unlink(AUXINSTALL_FLOOR_INIT_PATH);
 	(void)unlink(AUXINSTALL_JOURNAL_PATH);
 	check(!auxinstall_journal_open(&journal) &&
 		!auxinstall_journal_binding(&journal, TEST_INSTALL_ID, 5, TEST_SHA256, 'a', 'b', "vda:254:0") &&
 		!auxinstall_journal_state(&journal, AUXINSTALL_TX_RUNNING), "start a transaction at version 5");
 	auxinstall_journal_close(&journal);
 	check(!auxinstall_journal_view(&view) && !auxinstall_floor_recover(&view) &&
-		!auxinstall_floor_read(&floor) && !floor, "an unfinished transaction raises nothing");
+		!auxinstall_floor_read(&floor) && !floor,
+		"an unfinished transaction raises nothing");
+	check(!auxinstall_floor_provision() && !auxinstall_floor_read(&floor) && !floor,
+		"the recovery test provisions its isolated initial floor");
 	check(!auxinstall_journal_open(&journal) &&
 		!auxinstall_journal_finish(&journal, AUXINSTALL_TX_COMPLETED, 0), "complete it");
 	auxinstall_journal_close(&journal);
@@ -292,6 +367,7 @@ static void test_recover(void)
 	check(!auxinstall_journal_view(&view) && !auxinstall_floor_recover(&view) &&
 		!auxinstall_floor_read(&floor) && floor == 9, "an aborted transaction leaves the floor alone");
 	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	(void)unlink(AUXINSTALL_FLOOR_INIT_PATH);
 	(void)unlink(AUXINSTALL_JOURNAL_PATH);
 }
 
@@ -385,10 +461,11 @@ static void test_stop(void)
 
 int main(void)
 {
-	check(make_directory("/auxos_meta") && make_directory("/auxos_meta/auxinstall") &&
+	check(make_directory("/auxos_meta") &&
 		make_directory("/var") && make_directory("/var/lib") &&
 		make_directory("/var/lib/auxinstall"), "create the state directory");
 	test_floor();
+	test_metadata_floor();
 	test_view();
 	test_terminal();
 	test_restart();
@@ -396,6 +473,10 @@ int main(void)
 	test_create();
 	test_lock();
 	test_stop();
+	(void)unlink(AUXINSTALL_FLOOR_PATH);
+	(void)unlink(AUXINSTALL_FLOOR_PATH ".tmp");
+	check(!umount2("/auxos_meta", 0), "unmount isolated metadata after journal tests");
+	check(!rmdir("/auxos_meta"), "remove the isolated metadata mount point");
 	printf("auxinstall journal: %u checks, %u failures\n", checks, failures);
 	return failures != 0;
 }

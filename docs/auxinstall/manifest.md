@@ -35,13 +35,30 @@ The service also checks the exact signed envelope's digest against that
 journal. Without the matching VERSION and install id, the comparison
 requires VERSION to exceed the floor.
 
-The service stores the floor in `/var/lib/auxinstall/version-floor` on
-durable, root-owned storage outside any region the plan can modify.
-Provision the record with a floor of zero on first initialization. Its
-format is eight ASCII bytes `AUXFLOOR`, the u64 big-endian floor and the
-32-byte SHA-256 of those 16 bytes. A bad length, magic or digest, or an
-unexpectedly missing record, rejects new installations with the service
-journal error (exit 9) and a diagnostic identifying the version floor.
+The shared floor is stored at `/auxos_meta/auxinstall/version-floor` on
+durable storage outside any region the plan can modify. The `auxos-meta`
+mount unit selects the `auxos_meta` GPT partition under the selected boot disk
+through `/dev/block/by-name/auxos_meta`. It verifies the custom GPT type and
+rejects removable devices. A same-label USB or SD partition is not selected.
+The unit waits for block add events without polling. The root `auxinstall`
+status service starts even when metadata is absent; it logs the unavailable
+floor and keeps the status endpoint available. Preflight rejects a missing
+floor. Provisioning also runs when the service next loads a manifest, so a
+partition mounted after service startup can be initialized on the next
+preflight without a periodic retry. It creates an explicit zero-valued record
+only when `/auxos_meta/auxinstall` is empty and its initialization marker is
+absent.
+Afterward it preserves a valid floor and a durable marker. A missing floor
+with a marker, any other existing metadata, or a malformed floor fails closed;
+the service never restores a deleted or damaged record to zero. If the GPT
+partition is absent, the mount is unavailable and provisioning does not write
+to the device. GPT partition creation is deferred to a later installer batch.
+The floor format is eight
+ASCII bytes `AUXFLOOR`, the u64 big-endian floor and the 32-byte SHA-256 of
+those 16 bytes. A bad length, magic or digest, or a missing or unreadable
+record rejects new installations; a missing or unreadable record maps to the
+service I/O error (exit 6), while a malformed record maps to `EINVAL` (exit 2).
+Missing state is never treated as a zero floor.
 
 After the transaction succeeds, the service advances the floor to the
 maximum of the current floor and the completed VERSION. It first makes
@@ -50,6 +67,11 @@ atomically, syncing the file and its parent directory before returning
 success. If interrupted between those writes, service recovery reapplies
 the update using the durable successful journal before admitting a new
 install. Failed or aborted transactions leave the floor unchanged.
+
+The signed binding `rollback_index` and manifest `VERSION` use this same
+monotonic sequence and durable floor. A successful manifest install advances
+the shared floor with its VERSION, and a persistent binding must meet the
+resulting floor; neither value has an independent reset path.
 
 The service trust store is `/etc/trust.d`. Each trusted manifest key is a
 rootfs file named with its 16 lowercase hexadecimal key id and containing
@@ -101,12 +123,15 @@ the closing brace without LF.
 - `image_sha256` is the lowercase hex SHA-256 of the complete plaintext
   image, exactly `plain_size` bytes after decryption or decoding.
 - `partition_bytes` and `partition_sha256` follow `target_partition`
-  immediately and are parsed in that order. A raw write (`boot-image` or
-  `partition-image` with a target) records the device partition's exact byte
-  size and the SHA-256 of the image followed by zero bytes up to that size.
-  Preflight reads the local partition size, requires the signed value to be
-  at least `plain_size` and exactly equal to the local size, and rejects the
-  plan with both sizes in the error detail when they differ. Other roles
+  immediately and are parsed in that order. For a raw write (`boot-image` or
+  `partition-image` with a target), the intended values are the device
+  partition's exact byte size and the SHA-256 of the image followed by zero
+  bytes up to that size. The current service preflight resolves the target
+  and checks the plaintext size, but does not compare the local partition size
+  with `partition_bytes` or verify the signed partition and image hashes.
+  Those preflight and target-write checks are not implemented yet, so a
+  successful preflight does not confirm that the signed partition metadata
+  matches the target. Other roles
   (`windows-image`, `driver-pack`, `module`, `local-file` and `hash-tree`)
   use `partition_bytes == plain_size` and
   `partition_sha256 == image_sha256`.

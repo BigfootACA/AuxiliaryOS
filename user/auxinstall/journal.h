@@ -6,15 +6,20 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <auxinstall/manifest.h>
 
 #define AUXINSTALL_STATE_DIRECTORY "/var/lib/auxinstall"
 #define AUXINSTALL_JOURNAL_PATH "/var/lib/auxinstall/transaction.auxj"
 #define AUXINSTALL_JOURNAL_NEXT_PATH "/var/lib/auxinstall/transaction.auxj.new"
 #define AUXINSTALL_WORKER_LOCK_PATH "/var/lib/auxinstall/worker.lock"
 #define AUXINSTALL_JOURNAL_MAX (8U * 1024U * 1024U)
-#define AUXINSTALL_FLOOR_PATH "/var/lib/auxinstall/version-floor"
-#define AUXINSTALL_FLOOR_MAGIC "AUXFLOOR"
-#define AUXINSTALL_FLOOR_SIZE 48U
+#define AUXINSTALL_FLOOR_PATH AUX_INSTALL_VERSION_FLOOR_PATH
+#define AUXINSTALL_FLOOR_MAGIC AUX_INSTALL_VERSION_FLOOR_MAGIC
+#define AUXINSTALL_FLOOR_SIZE AUX_INSTALL_VERSION_FLOOR_SIZE
+#define AUXINSTALL_FLOOR_INIT_NAME "version-floor.initialized"
+#define AUXINSTALL_FLOOR_INIT_MAGIC "AUXINIT1"
+#define AUXINSTALL_FLOOR_INIT_PATH \
+	"/auxos_meta/auxinstall/" AUXINSTALL_FLOOR_INIT_NAME
 
 enum auxinstall_journal_type {
 	AUXINSTALL_JOURNAL_BINDING = 1,
@@ -78,6 +83,7 @@ int auxinstall_journal_finish(struct auxinstall_journal *journal,
 int auxinstall_journal_recover(struct auxinstall_journal *journal);
 const char *auxinstall_state_name(enum auxinstall_transaction_state state);
 int auxinstall_floor_read(uint64_t *value);
+int auxinstall_floor_provision(void);
 int auxinstall_floor_write(uint64_t value);
 int auxinstall_floor_recover(const struct auxinstall_journal *journal);
 

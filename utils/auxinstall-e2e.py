@@ -129,9 +129,9 @@ class Adb:
                         ADB_VENDOR_KEYS=str(state / ".android" / "adbkey"),
                         ADB_SERVER_SOCKET=f"localfilesystem:{self.socket}", ADB_MDNS_AUTO_CONNECT="0")
 
-    def client(self, *args, check=True):
+    def client(self, *args, check=True, timeout=15):
         return subprocess.run([self.exe, *args], cwd=self.state, env=self.env, check=check,
-                              capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
     async def connect(self, guest, server):
         async with asyncio.timeout(90):
@@ -302,7 +302,8 @@ class Adb:
 
 
 @asynccontextmanager
-async def providing(adb, catalog, before_read=None, *, expected_eof=None, tamper=None):
+async def providing(adb, catalog, before_read=None, *, expected_eof=None, tamper=None,
+                    wait_ready=True):
     async with adb.stream(AUXFS) as (reader, writer):
         provider = Provider(catalog, before_read, tamper)
         closing = False
@@ -323,10 +324,11 @@ async def providing(adb, catalog, before_read=None, *, expected_eof=None, tamper
         async with asyncio.TaskGroup() as group:
             task = group.create_task(serve())
             try:
-                async with asyncio.timeout(30):
-                    await provider.ready.wait()
-                    await adb.wait_manifest(catalog.manifest)
-                yield
+                if wait_ready:
+                    async with asyncio.timeout(30):
+                        await provider.ready.wait()
+                        await adb.wait_manifest(catalog.manifest)
+                yield provider
             finally:
                 closing = True
                 task.cancel()
@@ -357,7 +359,7 @@ async def transaction(adb, catalog, target, reconnect, abort, newer=None):
                 finally:
                     trigger.cancel()
                     await asyncio.gather(trigger, return_exceptions=True)
-                for verb in ("resume", "install"):
+                for verb in ("resume", "install", "preflight"):
                     await adb.busy(verb)
                 await asyncio.to_thread(adb.client, "disconnect", adb.serial)
                 try:
@@ -462,7 +464,7 @@ def child(stack, args, log, state, env):
 
 async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
                     fixture_wrap=None, fixture_stage=None, board_serial=None, slot_suffix=None,
-                    journal=None):
+                    journal=None, removable_disk=None):
     with ExitStack() as stack:
         with closing(socket.socket()) as probe:
             probe.bind(("127.0.0.1", 0))
@@ -496,6 +498,8 @@ async def run_guest(args, state, disk, test, trust_key=None, report_key=None,
             env.update(AUXINSTALL_QEMU=env.get("QEMU", "qemu-system-aarch64"),
                        AUXINSTALL_DISK=str(disk).replace(",", ",,"),
                        QEMU=str(UTILS / "fixtures/auxinstall/qemu-with-disk.sh"))
+        if removable_disk is not None:
+            env["AUXINSTALL_REMOVABLE_DISK"] = str(removable_disk).replace(",", ",,")
         guest = child(stack, [args.launcher, "--no-build", "--port", str(port)],
                       state / "serial.log", state, env)
         server = child(stack, [adb.exe, "--one-device", adb.serial, "-L",
@@ -569,15 +573,135 @@ async def refuse_other_slot(args, root, case, catalog, seed):
 async def require_serial(args, root, catalog):
     # A board without a provisioned serial must refuse the transaction instead of attesting a default one.
     state = Path(tempfile.mkdtemp(prefix="serial-", dir=args.output))
+    case = json.loads((root / "case.json").read_text())
+    disk = state / "disk.raw"
+    shutil.copyfile(root / file_name(case["disk"]), disk)
 
     async def test(adb, reconnect):
         async with providing(adb, catalog):
             await adb.command("preflight", catalog.install_id, (2,))
     try:
-        await run_guest(args, state, None, test, root / "manifest.pub", root / "report.key",
+        await run_guest(args, state, disk, test, root / "manifest.pub", root / "report.key",
                         root / "wrap", root / "stage")
     finally:
+        disk.unlink(missing_ok=True)
         (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def reject_missing_metadata(args, root, catalog, *, removable):
+    case = json.loads((root / "case.json").read_text())
+    label = "removable metadata" if removable else "missing metadata"
+    state = Path(tempfile.mkdtemp(prefix="missing-meta-", dir=args.output))
+    disk = state / "disk.raw"
+    removable_disk = state / "removable.raw" if removable else None
+    if removable_disk is not None:
+        shutil.copyfile(root / case["removable_metadata_disk"], removable_disk)
+        removable_digest = hashlib.sha256(removable_disk.read_bytes()).digest()
+
+    async def process_ticks(adb):
+        script = "sleep 30; cat /proc/1/stat; sleep 30; cat /proc/1/stat"
+        result = await asyncio.to_thread(
+            adb.client, "-s", adb.serial, "shell", "-T", "sh", "-c", script,
+            timeout=70)
+        stat_lines = result.stdout.decode(errors="replace").splitlines()
+        check(len(stat_lines) == 2, "esysmgr idle tick samples are incomplete")
+
+        def sample(stat_line):
+            closing = stat_line.rfind(")")
+            check(closing >= 0, "esysmgr stat sample has no command name")
+            fields = stat_line[closing + 1:].split()
+            check(len(fields) >= 13, "esysmgr stat sample is incomplete")
+            try:
+                return int(fields[11]) + int(fields[12])
+            except ValueError as error:
+                raise ValueError("esysmgr stat sample has invalid CPU ticks") from error
+
+        before, after = (sample(line) for line in stat_lines)
+        return after - before
+
+    failures = []
+
+    async def test(adb, reconnect):
+        install_id = "00000000-0000-0000-0000-000000000000"
+        try:
+            status = await adb.status(install_id)
+            if status["state"] != "new":
+                failures.append("status daemon did not serve the missing metadata device")
+        except Exception as error:
+            failures.append(f"status daemon connection failed: {error}")
+        if not removable:
+            try:
+                ticks = await process_ticks(adb)
+                # Other services may retry their own conditions in this test guest.
+                if ticks > 20:
+                    failures.append(f"idle esysmgr used {ticks} CPU ticks during a 30-second window")
+            except Exception as error:
+                failures.append(f"cannot check idle esysmgr CPU ticks: {error}")
+        try:
+            # Let preflight request the fixture manifest before it rejects the absent floor.
+            expected_eof = asyncio.Event()
+            expected_eof.set()
+            async with providing(adb, catalog, expected_eof=expected_eof,
+                                 wait_ready=False):
+                async with asyncio.timeout(30):
+                    result = await adb.command("preflight", catalog.install_id, (3, 6))
+            if result not in (3, 6):
+                failures.append(f"preflight returned {result} for unavailable metadata")
+        except Exception as error:
+            failures.append(f"preflight could not report unavailable metadata: {error}")
+
+    run_error = None
+    try:
+        shutil.copyfile(root / case["missing_metadata_disk"], disk)
+        try:
+            await run_guest(args, state, disk, test, root / "manifest.pub", root / "report.key",
+                            root / "wrap", root / "stage", case.get("board_serial"), "_a",
+                            removable_disk=removable_disk)
+        except Exception as error:
+            run_error = error
+        try:
+            serial_log = (state / "serial.log").read_text(errors="replace")
+            diagnostic = ("auxinstall: metadata provisioning disabled; "
+                          "durable version floor unavailable")
+            if diagnostic not in serial_log:
+                failures.append("serial log lacks the unavailable durable floor diagnostic")
+        except OSError as error:
+            failures.append(f"could not read provisioning serial log: {error}")
+        if removable_disk is not None:
+            if hashlib.sha256(removable_disk.read_bytes()).digest() != removable_digest:
+                failures.append("same-label removable metadata media was written")
+        if run_error is not None:
+            failures.append(f"guest run failed: {run_error}")
+        if failures:
+            for failure in failures:
+                print(f"FAIL {label}: {failure}", flush=True)
+            raise ValueError(f"{label}: " + "; ".join(failures))
+        print("PASS missing metadata starts status service and rejects preflight" +
+              (" with same-label removable media" if removable else ""), flush=True)
+    finally:
+        disk.unlink(missing_ok=True)
+        if removable_disk is not None:
+            removable_disk.unlink(missing_ok=True)
+        (state / "adbd-tcp-initramfs.cpio").unlink(missing_ok=True)
+
+
+async def metadata_cases(args, root, case, catalog):
+    metadata_case = os.environ.get("AUXINSTALL_E2E_METADATA_CASE", "all")
+    if metadata_case not in ("all", "missing", "removable"):
+        raise ValueError(f"unknown metadata test case: {metadata_case}")
+    metadata_failures = []
+    if metadata_case in ("all", "missing"):
+        try:
+            await reject_missing_metadata(args, root, catalog, removable=False)
+        except Exception as error:
+            metadata_failures.append(str(error))
+    if metadata_case in ("all", "removable"):
+        try:
+            await reject_missing_metadata(args, root, catalog, removable=True)
+        except Exception as error:
+            metadata_failures.append(str(error))
+    if metadata_failures:
+        raise ValueError("metadata e2e failed: " + "; ".join(metadata_failures))
 
 
 async def main(args):
@@ -608,6 +732,11 @@ async def main(args):
             print("FAIL prepared module partition metadata: "
                   f"partition_bytes={module['partition_bytes']} "
                   f"plain_size={module['plain_size']}", flush=True)
+        if os.environ.get("AUXINSTALL_E2E_METADATA_ONLY") == "1":
+            if not module_metadata_ok:
+                raise ValueError("prepared module partition metadata does not match plaintext")
+            await metadata_cases(args, root, case, catalog)
+            return
         # The same plan at the next version, when the bundle has one.
         newer = Catalog(root, stack, root / "newer.manifest") if (root / "newer.manifest").is_file() else None
         item = file_name(case["interrupt_file"])
@@ -646,6 +775,9 @@ async def main(args):
         await refuse_tampered(args, root, case, catalog, item, seed)
         await refuse_other_slot(args, root, case, catalog, seed)
         await require_serial(args, root, catalog)
+        await metadata_cases(args, root, case, catalog)
+        if not module_metadata_ok:
+            raise ValueError("prepared module partition metadata does not match plaintext")
 
 
 if __name__ == "__main__":

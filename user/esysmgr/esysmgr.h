@@ -253,6 +253,7 @@ struct unit{
 	char**cond_directory;
 	char**cond_bus_object;
 	uint64_t condition_retry;
+	bool condition_block_event;
 	// what enable links it into
 	char**install_wanted_by;
 	char**install_required_by;

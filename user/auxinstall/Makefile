@@ -48,7 +48,7 @@ auxinstall-events-selftest: $(O)/user/auxinstall-events-selftest.elf
 
 target-user-auxinstall-journal-selftest := \
 	$(O)/user/auxinstall/tests/journal.c.o \
-	$(O)/user/auxinstall/journal.c.o
+	$(O)/user/auxinstall/tests/journal-test-impl.c.o
 $(O)/user/auxinstall-journal-selftest.elf: \
 	$(target-user-auxinstall-journal-selftest) $(O)/user/libauxinstall.a \
 	$(O)/libs/monocypher/builtin.a

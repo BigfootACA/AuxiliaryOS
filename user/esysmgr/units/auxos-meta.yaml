@@ -1,0 +1,15 @@
+name: auxos-meta
+type: mount
+description: Durable AuxiliaryOS installer metadata
+wanted-by:
+  - base
+after:
+  - kernel-boot
+conditions:
+  path-exists: /dev/block/by-name/auxos_meta
+  retry-on-block-event: true
+mount:
+  source: /dev/block/by-name/auxos_meta
+  target: /auxos_meta
+  fstype: ext4
+  options: nosuid,nodev,noexec

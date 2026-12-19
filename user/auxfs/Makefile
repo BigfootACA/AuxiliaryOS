@@ -1,4 +1,5 @@
 target-user-auxfs += $(O)/user/auxfs/main.c.o
+target-user-auxfs += $(O)/user/auxfs/floor.c.o
 target-user-auxfs += $(O)/user/auxfs/catalog.c.o
 target-user-auxfs += $(O)/user/auxfs/files.c.o
 target-user-auxfs += $(O)/user/auxfs/provider.c.o
@@ -11,6 +12,27 @@ target-flags-user-libauxinstall-manifest.c.o += -fno-lto
 $(O)/user/auxfs.elf: $(target-user-auxfs) $(O)/user/libc.so \
 	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
 target-user += $(O)/user/auxfs.stripped.elf
+
+target-user-auxfs-floor-selftest := $(O)/user/auxfs/tests/floor.c.o
+ifneq ($(wildcard $(TOPDIR)/user/auxfs/floor.c),)
+target-user-auxfs-floor-selftest += $(O)/user/auxfs/floor.c.o
+target-flags-user-auxfs-tests-floor.c.o += -DAUXFS_FLOOR_TEST_SPLIT_READER
+else
+target-user-auxfs-floor-selftest += \
+	$(O)/user/auxfs/catalog.c.o \
+	$(O)/user/auxfs/files.c.o \
+	$(O)/user/auxfs/provider.c.o \
+	$(O)/user/auxfs/transport.c.o \
+	$(O)/user/auxfs/fuse.c.o \
+	$(O)/user/auxfs/reply.c.o \
+	$(O)/user/auxfs/mount-proxy.c.o
+endif
+target-user-auxfs-floor-selftest += \
+	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
+$(O)/user/auxfs-floor-selftest.elf: $(target-user-auxfs-floor-selftest) \
+	$(O)/user/libc.so
+target-user += $(O)/user/auxfs-floor-selftest.elf
+target-user += $(O)/user/auxfs-floor-selftest.stripped.elf
 
 target-user-auxfs-fuse-selftest += $(O)/user/auxfs/tests/fuse-reply.c.o
 target-user-auxfs-fuse-selftest += $(O)/user/auxfs/reply.c.o

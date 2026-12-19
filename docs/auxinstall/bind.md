@@ -34,12 +34,18 @@ earlier than 2020-01-01 00:00:00 UTC. Stage1 runs offline and the user
 can adjust its RTC. The expiry check raises the cost of using an old
 installer record and does not establish trusted time.
 
-For persistent records, stage1 also reads the recorded rollback index from
-`/auxos_meta/auxinstall/rollback-index`. If `auxos_meta` is unavailable, it
-uses the monotonic install-id sequence from the signed slot manifest. It
-rejects a binding whose signed index is below the selected recorded value.
-Equality is allowed for a resumed or already installed image. This state is
-ordinary durable filesystem metadata and is not written to RPMB.
+For persistent records, the shared floor record is stored at
+`/auxos_meta/auxinstall/version-floor` (`AUX_INSTALL_BIND_META_PATH`). Each
+floor source has one of three states: a validated value, absent by design, or
+a read or validation failure. A failure rejects verification. When both the
+metadata floor and the signed slot-manifest sequence are valid, stage1 uses
+the greater value; it may use one valid source when the other is absent by
+design. Absence must never stand for an unavailable or unreadable source. A
+first install is identified by an explicitly provisioned, valid `AUXFLOOR`
+record whose value is zero. With no valid source, verification fails closed.
+The signed rollback index must be at least the selected floor; equality is
+allowed for a resumed or already installed image. This state is ordinary
+durable filesystem metadata and is not written to RPMB.
 
 Ram-installer records do not consult either persistent floor source. They still
 require a positive rollback index and enforce their expiry time, so a new device

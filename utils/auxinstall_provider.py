@@ -12,6 +12,8 @@ HEADER = struct.Struct("<4sHHII")
 HELLO = struct.Struct("<HHIQ")
 MANIFEST = "AUXINSTALL1.manifest"
 FRAME_LIMIT = 64 * 1024
+MANIFEST_LIMIT = 256 * 1024
+MANIFEST_ENVELOPE_LIMIT = MANIFEST_LIMIT + 128
 FILE_MODE = 0x301  # regular, readable, seekable
 CHUNK = 1024 * 1024
 
@@ -36,13 +38,13 @@ class Catalog:
     def __init__(self, root, stack, manifest=None):
         # A different signed manifest for the same files, such as a newer version.
         path = manifest or root / MANIFEST
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 66000:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MANIFEST_ENVELOPE_LIMIT:
             raise ValueError("expected a bounded regular manifest envelope")
         data = path.read_bytes()
         magic, key, version, size, siglen, tail = data.split(b"\n", 5)
         if (magic != b"AUXINSTALL1" or not re.fullmatch(b"[a-f0-9]{16}", key)
                 or not re.fullmatch(b"[1-9][0-9]*", version) or siglen != b"64"
-                or not size.isdigit() or not 0 < int(size) <= 65536
+                or not size.isdigit() or not 0 < int(size) <= MANIFEST_LIMIT
                 or len(tail) != int(size) + 64):
             raise ValueError("invalid manifest envelope")
         plan = json.loads(tail[:-64].decode())
@@ -180,11 +182,11 @@ class Provider:
             stream, size = self.catalog.files[name]
             if kind == 6:
                 _, offset, count = fields
-                if offset > size:
-                    raise RequestError(11, "offset past EOF")
+                if offset > size or (offset < size and count > size - offset):
+                    raise RequestError(11, "read range past EOF")
                 if self.before_read:
                     await self.before_read(name, offset, count)
-                remaining = min(count, size - offset)
+                remaining = 0 if offset == size else count
                 stream.seek(offset)
                 position = offset
                 while True:

@@ -93,8 +93,10 @@ def prepare(output, vectors, include, serial=None):
     nonce, artifact = os.urandom(12), os.urandom(16)
     sealed = nonce + ChaCha20Poly1305(stage_key).encrypt(nonce, plain, b"AUXSEAL1\x02" + artifact)
     (output / module["name"]).write_bytes(sealed)
-    module.update(artifact_id=artifact.hex(), plain_size=len(plain), cipher_size=len(sealed),
-                  cipher_sha256=hashlib.sha256(sealed).hexdigest())
+    image_sha256 = hashlib.sha256(plain).hexdigest()
+    module.update(artifact_id=artifact.hex(), plain_size=len(plain), image_sha256=image_sha256,
+                  partition_bytes=len(plain), partition_sha256=image_sha256,
+                  cipher_size=len(sealed), cipher_sha256=hashlib.sha256(sealed).hexdigest())
     body = json.dumps(plan, separators=(",", ":")).encode()
     key = crypto["test_keys"]["manifest"]
     version = crypto["manifest"]["version"] + 1
@@ -122,13 +124,42 @@ def prepare(output, vectors, include, serial=None):
               'start=10240,size=8192,name=boot_b,attrs="49 54"\n'
               'start=18432,size=2048,name=misc\n'
               'start=20480,size=2048,name=metadata\n'
-              'start=22528,size=16384,name=userdata\n')
+              'start=22528,size=16384,name=userdata\n'
+              'start=40960,size=8192,name=auxos_meta,'
+              'type=79d566d7-2ee7-4eeb-b3f8-3c6f404417a0\n')
     subprocess.run(["sfdisk", "--quiet", "--no-reread", str(disk)], input=layout.encode(), check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-O",
+                    "^has_journal,^metadata_csum,^dir_nlink,^orphan_file",
+                    "-E", "offset=20971520", str(disk), "1024"], check=True)
+    missing_disk = output / "missing-meta.raw"
+    with missing_disk.open("xb") as stream:
+        stream.truncate(32 * MIB)
+    missing_layout = ('label: gpt\nunit: sectors\n'
+                      'start=2048,size=8192,name=boot_a,attrs="48 49 50 54"\n'
+                      'start=10240,size=8192,name=boot_b,attrs="49 54"\n'
+                      'start=18432,size=2048,name=misc\n'
+                      'start=20480,size=2048,name=metadata\n'
+                      'start=22528,size=16384,name=userdata\n')
+    subprocess.run(["sfdisk", "--quiet", "--no-reread", str(missing_disk)],
+                   input=missing_layout.encode(), check=True)
+    removable_disk = output / "removable-meta.raw"
+    with removable_disk.open("xb") as stream:
+        stream.truncate(8 * MIB)
+    removable_layout = ('label: gpt\nunit: sectors\n'
+                        'start=2048,size=8192,name=auxos_meta,'
+                        'type=79d566d7-2ee7-4eeb-b3f8-3c6f404417a0\n')
+    subprocess.run(["sfdisk", "--quiet", "--no-reread", str(removable_disk)],
+                   input=removable_layout.encode(), check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-O",
+                    "^has_journal,^metadata_csum,^dir_nlink,^orphan_file",
+                    "-E", "offset=1048576", str(removable_disk), "1024"], check=True)
     digest = hashlib.sha256()
     for index, length in enumerate(chunk["plain_sizes"]):
         block = bytes((i + index) % 251 for i in range(251))
         digest.update((block * ((length + 250) // 251))[:length])
     case = dict(disk=disk.name, interrupt_file=image["name"],
+                missing_metadata_disk=missing_disk.name,
+                removable_metadata_disk=removable_disk.name,
                 offsets=dict(a=2048 * 512, b=10240 * 512),
                 size=image["plain_size"], sha256=digest.hexdigest(),
                 board_serial=serial.decode(), journal="bound-journal.auxj")

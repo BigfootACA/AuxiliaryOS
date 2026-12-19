@@ -710,6 +710,7 @@ static bool try_start(unit*u){
 			if(!u->condition_timer.armed)timer_arm_in(&u->condition_timer,u->condition_retry);
 			return false;
 		}
+		if(u->condition_block_event)return false;
 		unit_set_reason(u,"its conditions do not hold");
 		unit_set_stopped(u,RES_SKIPPED,NULL);
 		return true;

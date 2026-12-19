@@ -18,22 +18,6 @@ struct auxfs_trust_store {
 	const char *directory;
 };
 
-static int read_floor(uint64_t *floor)
-{
-	uint8_t record[AUX_INSTALL_VERSION_FLOOR_SIZE];
-	int fd = open(AUX_INSTALL_VERSION_FLOOR_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	ssize_t size;
-
-	if (fd < 0)
-		return errno == ENOENT ? 0 : -errno;
-	size = read(fd, record, sizeof(record));
-	close(fd);
-	if (size != (ssize_t)sizeof(record) ||
-		aux_install_version_floor_decode(record, sizeof(record), floor) != AUX_INSTALL_OK)
-		return -EINVAL;
-	return 0;
-}
-
 static int read_key(const char *path, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
 	uint8_t key[AUX_INSTALL_PUBLIC_KEY_SIZE])
 {
@@ -203,7 +187,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	result = read_floor(&floor);
+	result = auxfs_read_floor(&floor);
 	if (!result)
 		result = auxfs_provider_verify_manifest(&fuse.provider, floor,
 			trust_lookup, &trust_store);

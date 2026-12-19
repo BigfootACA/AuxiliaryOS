@@ -244,6 +244,13 @@ int auxinstall_load_manifest(struct auxinstall_service *service, const char *nam
 		&service->manifest_size, AUX_INSTALL_MANIFEST_ENVELOPE_MAX);
 	if (error)
 		return error;
+	/* The status service can start before esysmgr mounts the metadata device. */
+	error = auxinstall_floor_provision();
+	if (error) {
+		free(service->manifest_bytes);
+		service->manifest_bytes = NULL;
+		return error;
+	}
 	error = auxinstall_floor_read(&floor);
 	if (error) {
 		free(service->manifest_bytes);

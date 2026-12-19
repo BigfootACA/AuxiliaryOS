@@ -514,6 +514,7 @@ static __attribute__((noinline)) int execute_request(
 	bool mutating = request->command == AUX_INSTALL_COMMAND_INSTALL ||
 		request->command == AUX_INSTALL_COMMAND_RESUME ||
 		request->command == AUX_INSTALL_COMMAND_ABORT;
+	bool serialized = mutating || request->command == AUX_INSTALL_COMMAND_PREFLIGHT;
 	bool no_final = false;
 	uint64_t records;
 	int error, result, lock_fd;
@@ -523,18 +524,20 @@ static __attribute__((noinline)) int execute_request(
 		return AUX_INSTALL_EXIT_INTERNAL;
 	auxinstall_service_init(service, output_fd);
 	service->command = request->command;
-	if (mutating) {
-		/* One process at a time may change the transaction, whoever started it. */
+	if (serialized) {
+		/* Preflight can provision the floor, so serialize it with transaction writes. */
 		error = auxinstall_journal_lock(&lock_fd);
 		if (error == EBUSY) {
 			(void)send_all(output_fd, AUXINSTALL_BUSY_LINE, sizeof(AUXINSTALL_BUSY_LINE) - 1);
 			free(service);
 			return AUX_INSTALL_EXIT_BUSY;
 		}
-		if (!error)
+		if (!error && mutating)
 			error = auxinstall_journal_open(&service->journal);
+		else if (!error)
+			error = auxinstall_journal_view(&service->journal);
 		/* A completed transaction whose floor update was cut short is finished first. */
-		if (!error)
+		if (!error && mutating)
 			error = auxinstall_floor_recover(&service->journal);
 	} else {
 		error = auxinstall_journal_view(&service->journal);
@@ -777,6 +780,13 @@ static __attribute__((noinline)) int status_daemon(void)
 
 	/* A client that closes early must not end the service, nor a worker mid-record. */
 	(void)signal(SIGPIPE, SIG_IGN);
+	/* The trusted metadata mount owns first-install provisioning. */
+	error = auxinstall_floor_provision();
+	if (error)
+		fprintf(stderr,
+			"auxinstall: metadata provisioning disabled; "
+			"durable version floor unavailable: %s\n",
+			strerror(error));
 	status_listener = open_abstract_listener(AUXINSTALL_STATUS_ENDPOINT);
 	if (status_listener < 0)
 		return -status_listener;

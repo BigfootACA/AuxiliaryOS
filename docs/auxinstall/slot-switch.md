@@ -171,8 +171,9 @@ entry length rather than the string length:
 
 The shared `slot-manifest.json`, default-boot value, completion record, and
 rollback floor are stored under `/auxos_meta/auxinstall/` in a new GPT
-partition named `auxos_meta`. The floor path is the shared
-`AUX_INSTALL_BIND_META_PATH` macro. They are never stored in Android
+partition named `auxos_meta`. The floor is the shared
+`/auxos_meta/auxinstall/version-floor` record named by
+`AUX_INSTALL_BIND_META_PATH`. They are never stored in Android
 `/metadata`, whose encrypted metadata keys must remain untouched, and they
 are never stored in `misc`. Files use a unique temporary file opened with
 `openat(O_EXCL)`, complete `write()` calls, file `fsync()`, `renameat()`, and
@@ -183,13 +184,35 @@ manifest version and manifest digest; its own SHA-256 covers the preceding
 fields. Missing or malformed completion, default-boot, manifest, or floor
 data fails closed.
 
-The install flow creates `auxos_meta` only when a wipe or userdata shrink has
-created space. It is 4 MiB, with a 1 MiB-aligned start and size, placed after
+GPT creation is not part of this batch. A later installer batch must create
+`auxos_meta` only when a wipe or userdata shrink has created space. The
+partition is 4 MiB, with a 1 MiB-aligned start and size, placed after
 `userdata` and before any other newly-created partition. Its GPT name is
 exactly `auxos_meta`; its custom type GUID is
 `79d566d7-2ee7-4eeb-b3f8-3c6f404417a0`, defined in
 `include/auxinstall/partition.h`. Only LUN0 may be changed; no GPT on another
 LUN is modified.
+
+At boot, the `auxos-meta` mount unit selects
+`/dev/block/by-name/auxos_meta`, which is published only for the selected boot
+disk. The unit waits for that path through block add events without polling.
+Before it mounts the filesystem, the service verifies the custom GPT type,
+the boot disk parent, and the non-removable device flag. A removable disk with
+the same partition label cannot become metadata or receive a zero floor.
+
+The root `auxinstall` status service starts even when the metadata partition
+is absent. Provisioning then makes no writes, logs the unavailable floor
+through logd, and leaves the status endpoint available. Preflight rejects the
+missing floor. Manifest loading attempts provisioning again, so a partition
+mounted after service startup can be initialized on the next preflight without
+a periodic retry. After the partition has been created and mounted, the service
+creates a zero-valued
+`version-floor` only when `/auxos_meta/auxinstall` is empty and has no
+initialization marker. It writes the floor with `O_EXCL`, syncs it, then
+durably writes `version-floor.initialized`. A valid existing floor is kept
+unchanged and gains a marker if needed. If the floor is missing after the
+marker exists, or the floor is damaged, the service fails closed instead of
+resetting it. The later installer batch owns partition creation.
 
 For AuxiliaryOS-only installation where `userdata` remains at disk end,
 `auxos_meta` is not created. The root module then supports one-shot switch,

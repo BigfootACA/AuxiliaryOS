@@ -3,6 +3,7 @@ type: service
 description: Privileged installation transaction status service
 wanted-by:
   - base
+after: [logd]
 restart:
   mode: always
   delay: 1
@@ -11,7 +12,7 @@ service:
   mode: foreground
   security:
     role: service
-  console: null
+  console: log
   actions:
     start:
       command: /bin/auxinstall --status-daemon

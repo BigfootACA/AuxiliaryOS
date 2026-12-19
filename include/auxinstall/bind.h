@@ -13,7 +13,7 @@
 #define AUX_INSTALL_BIND_RTC_MIN UINT64_C(1577836800)
 #define AUX_INSTALL_BIND_PATH "/auxinstall/AUXBIND1"
 #define AUX_INSTALL_STAGE2_PATH "/auxinstall/stage2.sealed"
-#define AUX_INSTALL_BIND_META_PATH "/auxos_meta/auxinstall/rollback-index"
+#define AUX_INSTALL_BIND_META_PATH AUX_INSTALL_VERSION_FLOOR_PATH
 #define AUX_INSTALL_REPORT_KEY_PATH "/etc/auxinstall/report.key"
 #define AUX_INSTALL_REPORT_KEY_SIZE 32U
 

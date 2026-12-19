@@ -89,6 +89,7 @@ typedef struct activation{
 static int bus=-1;
 static int changed=-1;
 static int client_deaths=-1;
+static mgr_timer block_event_retry={.fn=NULL};
 static list_queue activators=list_queue_initiator;
 static list_queue activations=list_queue_initiator;
 
@@ -104,6 +105,27 @@ typedef struct client_link{
 static list_queue client_links=list_queue_initiator;
 static size_t client_link_count;
 static void client_gone(void*userdata);
+
+static void block_event_retry_fire(mgr_timer*t){
+	(void)t;
+	unit_dispatch();
+}
+
+static void on_block_event(int handle,int sub,const ipcbus_message*message,void*opaque){
+	const char*action,*subsystem;
+	(void)handle;(void)sub;(void)opaque;
+	if(message->type==IPCBUS_MSG_LOST){
+		timer_arm_in(&block_event_retry,100);
+		return;
+	}
+	if(message->type!=IPCBUS_MSG_EVENT)return;
+	action=ipcbus_view_string(ipcbus_view_get(message->value,"ACTION"),NULL);
+	subsystem=ipcbus_view_string(ipcbus_view_get(message->value,"SUBSYSTEM"),NULL);
+	if(!action||!subsystem||strcmp(subsystem,"block")||
+		(strcmp(action,"add")&&strcmp(action,"change")))return;
+	/* Let block-links publish the matching by-name symlink before dispatch. */
+	timer_arm_in(&block_event_retry,100);
+}
 
 static client_link*find_client_link(uint64_t owner){
 	for(list*l=client_links.head;l;l=list_next(l)){
@@ -1063,6 +1085,12 @@ int bus_init(void){
 		if(e)goto fail;
 	}
 	if((e=sessions_init(bus)))goto fail;
+	block_event_retry.fn=block_event_retry_fire;
+	if(ipcbus_subscribe(bus,"/kernel/uevent","Events",on_block_event,NULL)<0){
+		e=errno;
+		mgr_log(LOG_ERR,"cannot watch block events for conditional units: %s",strerror(e));
+		goto fail;
+	}
 	if(!watch_fd(bus,EPOLLIN,on_bus,NULL)){
 		e=ENOMEM;
 		goto fail;

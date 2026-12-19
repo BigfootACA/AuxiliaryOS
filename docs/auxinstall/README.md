@@ -32,10 +32,13 @@ same selftest for the guest, which runs in the `auxinstall` suite group.
 
 ## Durable version floor
 
-`libauxinstall` does not read `auxos_meta` or decide whether durable state is
-available. The installation service or boot-stage caller must read the
-`AUXFLOOR` record from `auxos_meta`, validate its 8-byte magic, big-endian
-u64 floor and SHA-256 digest, and fail closed on a missing, malformed or
-unreadable record. A zero floor is accepted only for an explicitly identified
-first-install transaction; it must never be inferred from a read failure.
-The validated floor is passed into the manifest or binding verification API.
+`libauxinstall` does not read durable state. The installation service or
+boot-stage caller reads the shared `AUXFLOOR` record at
+`/auxos_meta/auxinstall/version-floor`, validates its 8-byte magic, big-endian
+u64 value and SHA-256 digest, and fails closed on a missing, malformed or
+unreadable record. A zero value marks first install only when it is present in
+an explicitly provisioned, valid record. Binding verification represents
+each metadata and slot-manifest floor as valid, absent by design, or failed;
+any failed source rejects verification, and valid sources are combined using
+their maximum. The validated floor is passed into the manifest or binding
+verification API.

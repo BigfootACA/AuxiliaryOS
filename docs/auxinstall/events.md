@@ -172,10 +172,11 @@ every mutation. One transaction may mutate a device at a time. The journal must
 live on durable storage outside the regions the plan can alter; if this cannot
 be guaranteed, installation fails before the first mutation. It contains no
 keys, tokens, signed URLs, or serial numbers. The completed manifest version
-floor is stored in the same durable directory as `version.floor`, as a single
-decimal u64 followed by LF. A missing floor means zero. A malformed,
-truncated, non-canonical, or non-durable floor fails closed and rejects a new
-transaction.
+floor is stored at `/auxos_meta/auxinstall/version-floor` as a 48-byte
+`AUXFLOOR` record: eight magic bytes, a big-endian u64, and the SHA-256 of the
+first 16 bytes. A missing, malformed, truncated or unreadable floor fails
+closed and rejects a new transaction. First install requires an explicitly
+provisioned valid record containing zero.
 
 Version 1 is an append-only sequence of records. All integers are unsigned
 little-endian. Each record is a 24-byte header followed by UTF-8 JSON payload:
@@ -211,7 +212,7 @@ durable floor before it writes type 1. Preflight and an in-progress install do
 not update the floor. Resume accepts exactly the version in its type-1 record
 when the install id matches; a different transaction must again be greater
 than the floor. After the type 5 `completed` record with its result is durable,
-the service writes the version to `version.floor`, fsyncs it, then fsyncs its
+the service writes the version to `version-floor`, syncs it, then syncs its
 containing directory. The floor is never lowered by abort, failure, or resume.
 A new install is admitted only when the journal is empty or its transaction is
 terminal; otherwise it fails with the transaction exit code 9 and the

@@ -1,14 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "journal.h"
 #include <auxinstall/crypto-params.h>
+#include <auxinstall/meta.h>
+#include <auxinstall/partition.h>
+#include <install/block-target.h>
+#include <install/protected-partition.h>
+#include <kernel/storage/block-partition.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ipcbus.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/ioctl.h>
 #include <sys/pidfd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -61,12 +69,6 @@ static void store64(uint8_t *bytes, uint64_t value)
 {
 	for (unsigned index = 0; index < 8; index++)
 		bytes[index] = (uint8_t)(value >> (index * 8));
-}
-
-static void store_be64(uint8_t *bytes, uint64_t value)
-{
-	for (unsigned index = 0; index < 8; index++)
-		bytes[7 - index] = (uint8_t)(value >> (index * 8));
 }
 
 static uint32_t crc32c(const void *data, size_t size, uint32_t crc)
@@ -471,7 +473,7 @@ int auxinstall_journal_view(struct auxinstall_journal *journal)
 }
 
 /*
- * Take the lock that marks the one process allowed to mutate the transaction.
+ * Take the lock that serializes transaction changes and floor provisioning.
  * The kernel drops it when that process ends, so it also holds across a restart
  * of the service. The descriptor stays open until the process exits. Call it
  * once per process: closing any descriptor of the file releases the lock.
@@ -747,32 +749,265 @@ int auxinstall_journal_finish(struct auxinstall_journal *journal,
 	return 0;
 }
 
-static int open_state_directory(void)
-{
-	int fd;
+#define AUXINSTALL_STATMOUNT_BUFFER_SIZE 4096U
+#define AUXINSTALL_META_DEVICE_PATH "/dev/block/by-name/auxos_meta"
 
-	fd = open("/var/lib/auxinstall", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	return fd;
+static int verify_metadata_mount(int parent);
+
+static int open_metadata_root(void)
+{
+	int parent, error;
+
+	parent = open("/auxos_meta", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (parent < 0)
+		return -1;
+	error = verify_metadata_mount(parent);
+	if (error) {
+		close(parent);
+		errno = error;
+		return -1;
+	}
+	return parent;
 }
 
-int auxinstall_floor_read(uint64_t *value)
+static int validate_meta_directory(int directory)
+{
+	struct stat info;
+
+	if (fstat(directory, &info) < 0)
+		return errno;
+	if (!S_ISDIR(info.st_mode) || info.st_uid != 0 || (info.st_mode & 0022))
+		return EACCES;
+	return 0;
+}
+
+static int open_floor_directory(void)
+{
+	int parent, directory, error;
+
+	parent = open_metadata_root();
+	if (parent < 0)
+		return -1;
+	directory = openat(parent, "auxinstall",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	error = errno;
+	close(parent);
+	if (directory < 0) {
+		errno = error;
+		return -1;
+	}
+	error = validate_meta_directory(directory);
+	if (error) {
+		close(directory);
+		errno = error;
+		return -1;
+	}
+	return directory;
+}
+
+static const char *statmount_string(
+	const struct statmount *mount_info, uint32_t offset
+)
+{
+	size_t strings, available;
+	const char *value;
+
+	if (!mount_info || mount_info->size < sizeof(*mount_info) ||
+	    mount_info->size > AUXINSTALL_STATMOUNT_BUFFER_SIZE)
+		return NULL;
+	strings = mount_info->size - sizeof(*mount_info);
+	if (offset >= strings)
+		return NULL;
+	value = mount_info->str + offset;
+	available = strings - offset;
+	if (strnlen(value, available) >= available)
+		return NULL;
+	return value;
+}
+
+static int verify_metadata_device(dev_t mounted_device)
+{
+	install_block_target_info target = {0};
+	ipcbus_result result = {0};
+	struct stat partition_info, parent_info;
+	char type_guid[INSTALL_PARTITION_GUID_TEXT_SIZE];
+	char parent_path[sizeof("/dev/") + INSTALL_BLOCK_PARENT_MAX];
+	char bus_path[sizeof("/kernel/block/") + INSTALL_BLOCK_PARENT_MAX];
+	bool removable;
+	int fd = -1, bus = -1, error = ENODEV;
+
+	fd = open(AUXINSTALL_META_DEVICE_PATH, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+	if (fstat(fd, &partition_info) < 0) {
+		error = errno;
+		goto done;
+	}
+	if (!S_ISBLK(partition_info.st_mode) || partition_info.st_rdev != mounted_device ||
+		ioctl(fd, INSTALL_BLOCK_QUERY, &target) < 0 ||
+		target.version != INSTALL_BLOCK_QUERY_VERSION ||
+		target.scheme != BLK_PARTITION_GPT ||
+		!(target.flags & INSTALL_BLOCK_TARGET_HAS_PARENT) ||
+		strcmp(target.label, AUX_INSTALL_AUXOS_META_PARTITION_NAME) ||
+		!install_protected_partition_guid_format(target.type_guid, type_guid) ||
+		strcmp(type_guid, AUX_INSTALL_AUXOS_META_PARTITION_TYPE_GUID) ||
+		!target.parent[0] || strchr(target.parent, '/') ||
+		strnlen(target.parent, sizeof(target.parent)) == sizeof(target.parent))
+		goto done;
+	/* /dev/block/by-name is the boot disk's label namespace, not by-partlabel. */
+	if (snprintf(parent_path, sizeof(parent_path), "/dev/%s", target.parent) >=
+			(int)sizeof(parent_path) || stat(parent_path, &parent_info) < 0 ||
+		!S_ISBLK(parent_info.st_mode))
+		goto done;
+	bus = ipcbus_create();
+	if (bus < 0) {
+		error = errno;
+		goto done;
+	}
+	if (snprintf(bus_path, sizeof(bus_path), "/kernel/block/%s", target.parent) >=
+		(int)sizeof(bus_path))
+		goto done;
+	if (ipcbus_read_property(bus, bus_path, "Info", &result) < 0) {
+		error = errno;
+		goto done;
+	}
+	if (result.status < 0) {
+		error = -result.status;
+		goto done;
+	}
+	if (!ipcbus_view_bool(ipcbus_view_get(result.value, "removable"), &removable) ||
+		!ipcbus_view_is_null(ipcbus_view_get(result.value, "parent")) || removable)
+		goto done;
+	error = 0;
+done:
+	if (bus >= 0) {
+		ipcbus_result_release(bus, &result);
+		ipcbus_destroy(bus);
+	}
+	if (fd >= 0)
+		close(fd);
+	return error;
+}
+
+static int verify_metadata_mount(int parent)
+{
+	static const uint64_t statmount_fields = STATMOUNT_SB_BASIC |
+		STATMOUNT_MNT_BASIC | STATMOUNT_MNT_ROOT | STATMOUNT_MNT_POINT |
+		STATMOUNT_FS_TYPE | STATMOUNT_SB_SOURCE;
+	uint64_t mount_ids[32], cursor = 0;
+	struct mnt_id_req request = {
+		.size = MNT_ID_REQ_SIZE_VER1,
+		.mnt_id = LSMT_ROOT,
+	};
+	struct stat parent_info;
+	struct statmount *mount_info;
+	int error = ENOENT;
+
+	if (fstat(parent, &parent_info) < 0)
+		return errno;
+	if (!(mount_info = calloc(1, AUXINSTALL_STATMOUNT_BUFFER_SIZE)))
+		return ENOMEM;
+	for (;;) {
+		ssize_t count;
+
+		request.mnt_id = LSMT_ROOT;
+		request.param = cursor;
+		errno = 0;
+		count = listmount(&request, mount_ids,
+			sizeof(mount_ids) / sizeof(mount_ids[0]), 0);
+		if (count < 0) {
+			error = errno ?: EIO;
+			break;
+		}
+		if (!count)
+			break;
+		if ((size_t)count > sizeof(mount_ids) / sizeof(mount_ids[0])) {
+			error = EIO;
+			break;
+		}
+		for (ssize_t index = 0; index < count; index++) {
+			const char *target, *root, *filesystem, *source;
+
+			memset(mount_info, 0, AUXINSTALL_STATMOUNT_BUFFER_SIZE);
+			request.mnt_id = mount_ids[index];
+			request.param = statmount_fields;
+			errno = 0;
+			if (statmount(&request, mount_info,
+				AUXINSTALL_STATMOUNT_BUFFER_SIZE, 0) < 0) {
+				error = errno ?: EIO;
+				goto done;
+			}
+			if (mount_info->size < sizeof(*mount_info) ||
+			    mount_info->size > AUXINSTALL_STATMOUNT_BUFFER_SIZE ||
+			    (mount_info->mask & statmount_fields) != statmount_fields) {
+				error = EIO;
+				goto done;
+			}
+			target = statmount_string(mount_info, mount_info->mnt_point);
+			if (!target) {
+				error = EIO;
+				goto done;
+			}
+			if (strcmp(target, "/auxos_meta"))
+				continue;
+			root = statmount_string(mount_info, mount_info->mnt_root);
+			filesystem = statmount_string(mount_info, mount_info->fs_type);
+			source = statmount_string(mount_info, mount_info->sb_source);
+			if (!root || !filesystem || !source || strcmp(root, "/") ||
+			    makedev(mount_info->sb_dev_major, mount_info->sb_dev_minor) !=
+				parent_info.st_dev) {
+				error = ENODEV;
+				goto done;
+			}
+			if (!strcmp(filesystem, "tmpfs") && !strcmp(source, "tmpfs")) {
+#ifdef AUXINSTALL_TEST_ALLOW_TMPFS
+				error = 0;
+#else
+				error = ENODEV;
+#endif
+				goto done;
+			}
+			if (strcmp(filesystem, "ext4") ||
+				strcmp(source, AUXINSTALL_META_DEVICE_PATH)) {
+				error = ENODEV;
+				goto done;
+			}
+			error = verify_metadata_device(makedev(mount_info->sb_dev_major,
+				mount_info->sb_dev_minor));
+			goto done;
+		}
+		if ((size_t)count < sizeof(mount_ids) / sizeof(mount_ids[0]))
+			break;
+		if (mount_ids[count - 1] <= cursor) {
+			error = EIO;
+			break;
+		}
+		cursor = mount_ids[count - 1];
+	}
+done:
+	free(mount_info);
+	return error;
+}
+
+static int read_floor_at(int directory, uint64_t *value)
 {
 	uint8_t record[AUXINSTALL_FLOOR_SIZE], digest[AUX_INSTALL_SHA256_SIZE];
+	struct stat info;
 	int fd, error = 0;
-	ssize_t size;
 
 	if (!value)
 		return EINVAL;
-	*value = 0;
-	fd = open(AUXINSTALL_FLOOR_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	fd = openat(directory, AUX_INSTALL_META_FLOOR_NAME,
+		O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (fd < 0)
-		return errno == ENOENT ? 0 : errno;
-	size = read(fd, record, sizeof(record));
-	if (size < 0)
+		return errno;
+	if (fstat(fd, &info))
 		error = errno;
-	else if (size != (ssize_t)sizeof(record))
+	else if (!S_ISREG(info.st_mode) || info.st_size != sizeof(record))
 		error = EINVAL;
-	else {
+	else
+		error = read_all(fd, record, sizeof(record), 0);
+	if (!error) {
 		struct aux_install_sha256 sha;
 
 		if (memcmp(record, AUXINSTALL_FLOOR_MAGIC, 8))
@@ -788,6 +1023,254 @@ int auxinstall_floor_read(uint64_t *value)
 		}
 	}
 	close(fd);
+	return error;
+}
+
+int auxinstall_floor_read(uint64_t *value)
+{
+	int directory, error;
+
+	if (!value)
+		return EINVAL;
+	directory = open_floor_directory();
+	if (directory < 0)
+		return errno;
+	error = read_floor_at(directory, value);
+	close(directory);
+	return error;
+}
+
+static int read_floor_init_marker(int directory)
+{
+	uint8_t marker[sizeof(AUXINSTALL_FLOOR_INIT_MAGIC) - 1];
+	struct stat info;
+	int fd, error = 0;
+
+	fd = openat(directory, AUXINSTALL_FLOOR_INIT_NAME,
+		O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return errno;
+	if (fstat(fd, &info) < 0)
+		error = errno;
+	else if (!S_ISREG(info.st_mode) || info.st_uid != 0 ||
+		(info.st_mode & 0022) || info.st_size != sizeof(marker))
+		error = EINVAL;
+	else
+		error = read_all(fd, marker, sizeof(marker), 0);
+	if (!error && memcmp(marker, AUXINSTALL_FLOOR_INIT_MAGIC, sizeof(marker)))
+		error = EINVAL;
+	close(fd);
+	return error;
+}
+
+static int write_floor_init_marker(int directory)
+{
+	int fd, error;
+
+	fd = openat(directory, AUXINSTALL_FLOOR_INIT_NAME,
+		O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return errno == EEXIST ? read_floor_init_marker(directory) : errno;
+	error = write_all(fd, (const uint8_t *)AUXINSTALL_FLOOR_INIT_MAGIC,
+		sizeof(AUXINSTALL_FLOOR_INIT_MAGIC) - 1);
+	if (!error && fdatasync(fd))
+		error = errno;
+	if (close(fd) && !error)
+		error = errno;
+	if (!error && fsync(directory))
+		error = errno;
+	return error;
+}
+
+#define AUXINSTALL_DIRECTORY_BUFFER_SIZE 1024U
+
+struct auxinstall_linux_dirent64 {
+	uint64_t ino;
+	int64_t offset;
+	unsigned short record_length;
+	unsigned char type;
+	char name[];
+};
+
+_Static_assert(offsetof(struct auxinstall_linux_dirent64, name) == 19,
+	"Linux directory entry name offset mismatch");
+
+static int meta_directory_is_empty(int directory)
+{
+	uint8_t buffer[AUXINSTALL_DIRECTORY_BUFFER_SIZE];
+	ssize_t length;
+	int fd, error = 0;
+
+	fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return errno;
+	while ((length = getdents64(fd, buffer, sizeof(buffer))) > 0) {
+		for (size_t offset = 0; offset < (size_t)length;) {
+			struct auxinstall_linux_dirent64 *entry =
+				(void *)(buffer + offset);
+			size_t header = offsetof(struct auxinstall_linux_dirent64, name);
+			size_t name_size;
+
+			if ((size_t)length - offset < header + 1 ||
+			    entry->record_length < header + 1 ||
+			    entry->record_length > (size_t)length - offset) {
+				error = EIO;
+				break;
+			}
+			name_size = entry->record_length - header;
+			if (strnlen(entry->name, name_size) == name_size) {
+				error = EIO;
+				break;
+			}
+			if (strcmp(entry->name, ".") && strcmp(entry->name, "..")) {
+				error = EEXIST;
+				break;
+			}
+			offset += entry->record_length;
+		}
+		if (error)
+			break;
+	}
+	if (!error && length < 0)
+		error = errno;
+	close(fd);
+	return error;
+}
+
+static bool floor_temporary_name(const char *name)
+{
+	char prefix[sizeof(AUX_INSTALL_META_FLOOR_NAME) + 2];
+	const char *suffix;
+
+	if (snprintf(prefix, sizeof(prefix), ".%s.",
+		AUX_INSTALL_META_FLOOR_NAME) >= (int)sizeof(prefix) ||
+		strncmp(name, prefix, strlen(prefix)))
+		return false;
+	suffix = name + strlen(prefix);
+	if (!*suffix)
+		return false;
+	for (const char *at = suffix; *at; at++)
+		if (*at < '0' || *at > '9')
+			return false;
+	return true;
+}
+
+static int clear_floor_temporaries(int directory)
+{
+	uint8_t buffer[AUXINSTALL_DIRECTORY_BUFFER_SIZE];
+	ssize_t length;
+	int fd, error = 0;
+
+	fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return errno;
+	while ((length = getdents64(fd, buffer, sizeof(buffer))) > 0) {
+		for (size_t offset = 0; offset < (size_t)length;) {
+			struct auxinstall_linux_dirent64 *entry =
+				(void *)(buffer + offset);
+			size_t header = offsetof(struct auxinstall_linux_dirent64, name);
+			size_t name_size;
+
+			if ((size_t)length - offset < header + 1 ||
+				entry->record_length < header + 1 ||
+				entry->record_length > (size_t)length - offset) {
+				error = EIO;
+				break;
+			}
+			name_size = entry->record_length - header;
+			if (strnlen(entry->name, name_size) == name_size) {
+				error = EIO;
+				break;
+			}
+			if (floor_temporary_name(entry->name) &&
+				unlinkat(directory, entry->name, 0) && errno != ENOENT) {
+				error = errno;
+				break;
+			}
+			offset += entry->record_length;
+		}
+		if (error)
+			break;
+	}
+	if (!error && length < 0)
+		error = errno;
+	close(fd);
+	return error;
+}
+
+int auxinstall_floor_provision(void)
+{
+	uint8_t record[AUXINSTALL_FLOOR_SIZE];
+	uint64_t floor;
+	int parent, directory, fd, error, floor_error, marker_error;
+
+	parent = open_metadata_root();
+	if (parent < 0)
+		return errno;
+	directory = openat(parent, "auxinstall",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (directory < 0 && errno == ENOENT) {
+		if (mkdirat(parent, "auxinstall", 0700) && errno != EEXIST) {
+			error = errno;
+			close(parent);
+			return error;
+		}
+		directory = openat(parent, "auxinstall",
+			O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	}
+	close(parent);
+	if (directory < 0)
+		return errno;
+	error = validate_meta_directory(directory);
+	if (error) {
+		close(directory);
+		return error;
+	}
+	floor_error = read_floor_at(directory, &floor);
+	if (floor_error && floor_error != ENOENT) {
+		close(directory);
+		return floor_error;
+	}
+	marker_error = read_floor_init_marker(directory);
+	if (marker_error != ENOENT && marker_error) {
+		close(directory);
+		return marker_error;
+	}
+	if (!floor_error) {
+		error = marker_error ? write_floor_init_marker(directory) : 0;
+		close(directory);
+		return error;
+	}
+	if (!marker_error) {
+		close(directory);
+		return EEXIST;
+	}
+	error = meta_directory_is_empty(directory);
+	if (error) {
+		close(directory);
+		return error;
+	}
+	aux_install_version_floor_encode(record, 0);
+	fd = openat(directory, AUX_INSTALL_META_FLOOR_NAME,
+		O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0) {
+		error = errno;
+		if (error == EEXIST)
+			error = read_floor_at(directory, &floor);
+	} else {
+		error = write_all(fd, record, sizeof(record));
+		if (!error && fdatasync(fd))
+			error = errno;
+		if (close(fd) && !error)
+			error = errno;
+		if (!error && fsync(directory))
+			error = errno;
+		if (error)
+			(void)unlinkat(directory, AUX_INSTALL_META_FLOOR_NAME, 0);
+	}
+	if (!error)
+		error = write_floor_init_marker(directory);
+	close(directory);
 	return error;
 }
 
@@ -812,44 +1295,18 @@ int auxinstall_floor_recover(const struct auxinstall_journal *journal)
 
 int auxinstall_floor_write(uint64_t value)
 {
-	uint8_t record[AUXINSTALL_FLOOR_SIZE], digest[AUX_INSTALL_SHA256_SIZE];
-	char temp[sizeof(AUXINSTALL_FLOOR_PATH) + 8];
-	int fd, directory, error;
-	struct aux_install_sha256 sha;
+	int directory, error;
 
 	if (!value)
 		return EINVAL;
-	memset(record, 0, sizeof(record));
-	memcpy(record, AUXINSTALL_FLOOR_MAGIC, 8);
-	store_be64(record + 8, value);
-	aux_install_sha256_init(&sha);
-	aux_install_sha256_update(&sha, record, 16);
-	aux_install_sha256_final(&sha, digest);
-	memcpy(record + 16, digest, sizeof(digest));
-	if (snprintf(temp, sizeof(temp), "%s.tmp", AUXINSTALL_FLOOR_PATH) < 0)
-		return EOVERFLOW;
-	(void)unlink(temp);
-	fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-	if (fd < 0)
-		return errno;
-	error = write_all(fd, record, sizeof(record));
-	if (!error && fdatasync(fd))
-		error = errno;
-	if (close(fd) && !error)
-		error = errno;
-	if (error) {
-		(void)unlink(temp);
-		return error;
-	}
-	if (rename(temp, AUXINSTALL_FLOOR_PATH)) {
-		error = errno;
-		(void)unlink(temp);
-		return error;
-	}
-	directory = open_state_directory();
+	directory = open_floor_directory();
 	if (directory < 0)
 		return errno;
-	error = fsync(directory) ? errno : 0;
+	error = clear_floor_temporaries(directory);
+	if (!error)
+		error = aux_install_meta_update_floor(directory, value);
+	if (error < 0)
+		error = -error;
 	close(directory);
 	return error;
 }
