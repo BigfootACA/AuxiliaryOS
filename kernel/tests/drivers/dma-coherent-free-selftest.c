@@ -2282,7 +2282,9 @@ static int streaming_collision_case(struct coherent_test *test)
 
 	collide_reset((void *)round_up((uintptr_t)target, PAGE_SIZE));
 	collide.collisions = 1;
-	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
+	test->streaming_dma = UINT64_MAX;
+	r = dma_iommu_test_map_translated(dev, physical, test->size,
+					  &test->streaming_dma);
 	if(collide.calls!=2||collide.taken_count!=1||collide.mapping_result)
 		log_error("DMA map collision hook calls=%u mapped=%u map errno=%d",
 			  collide.calls,collide.taken_count,collide.mapping_result);
@@ -2290,7 +2292,7 @@ static int streaming_collision_case(struct coherent_test *test)
 		"inject one competing IOMMU mapping after the search");
 	require(test, collide.observed == collide.target,
 		"the competing IOMMU mapping remains visible");
-	require(test, test->streaming_dma != UINT64_MAX && collide.calls == 2,
+	require(test, !r && test->streaming_dma != UINT64_MAX && collide.calls == 2,
 		"retry the DMA map after one range collision");
 	require(test, round_down(test->streaming_dma, PAGE_SIZE) >=
 		      collide.taken[0] + PAGE_SIZE,
@@ -2299,22 +2301,26 @@ static int streaming_collision_case(struct coherent_test *test)
 		"the retried DMA mapping reaches its physical buffer");
 	require(test, iommu_iova_to_phys_device(dev, collide.taken[0]) == collide.target,
 		"the range taken meanwhile keeps its own mapping");
-	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+	dma_iommu_unmap_range(dev, test->streaming_dma, test->size);
 	test->streaming_dma = UINT64_MAX;
 	collide_release(dev);
 
 	collide.calls = 0;
 	collide.refusal = EBUSY;
-	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
-	require(test, test->streaming_dma == UINT64_MAX && collide.calls == 1 &&
+	test->streaming_dma = UINT64_MAX;
+	r = dma_iommu_test_map_translated(dev, physical, test->size,
+					  &test->streaming_dma);
+	require(test, r == EBUSY && test->streaming_dma == UINT64_MAX && collide.calls == 1 &&
 		      !dma_device_has_mappings(dev),
 		"a refusal the range still looks free for fails without a retry");
 
 	collide.calls = 0;
 	collide.refusal = 0;
 	collide.collisions = COLLIDE_MAX;
-	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_TO_DEVICE);
-	require(test, test->streaming_dma == UINT64_MAX && collide.calls == 16 &&
+	test->streaming_dma = UINT64_MAX;
+	r = dma_iommu_test_map_translated(dev, physical, test->size,
+					  &test->streaming_dma);
+	require(test, r == EBUSY && test->streaming_dma == UINT64_MAX && collide.calls == 16 &&
 		      !dma_device_has_mappings(dev),
 		"a range that keeps being taken fails after a bounded number of tries");
 	collide_release(dev);
@@ -2323,7 +2329,7 @@ out:
 	dma_iommu_test_set_map_hook(NULL);
 	collide_release(dev);
 	if (test->streaming_dma != UINT64_MAX)
-		dma_unmap_single(dev, test->streaming_dma, test->size, DMA_TO_DEVICE);
+		dma_iommu_unmap_range(dev, test->streaming_dma, test->size);
 	free(test->streaming_cpu);
 	test->streaming_cpu = NULL;
 	free(target);

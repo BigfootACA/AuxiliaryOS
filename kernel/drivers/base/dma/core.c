@@ -1468,6 +1468,12 @@ failed:
 	return 0;
 }
 
+#ifdef CONFIG_SELFTEST
+int dma_iommu_test_map_translated(device*dev,uint64_t paddr,size_t size,dma_addr_t*dma){
+	return dma_iommu_map_translated(dev,paddr,size,dma);
+}
+#endif
+
 static int dma_coherent_unmap_checked(dma_coherent_mapping *mapping)
 {
 	dma_iommu_page *page;

@@ -30,6 +30,9 @@ extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t li
 extern void dma_iommu_test_fail_batch_alloc(device*dev);
 extern int dma_iommu_map_test_range(device*dev,uint64_t paddr,size_t size,
 	uint64_t limit,size_t alignment,const char*caller,dma_addr_t*dma);
+extern int dma_iommu_test_map_translated(
+	device*dev,uint64_t paddr,size_t size,dma_addr_t*dma
+);
 extern int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch);
 #endif
 extern void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
