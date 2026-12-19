@@ -380,16 +380,14 @@ static void user_fault_mapping(mm_struct*mm,uintn_t address,const char*kind){
 		kind,start,end,prot,flags,name,offset);
 }
 
-static bool proc_user_fault(exception_type type,cpu_context*ctx){
+bool arm64_report_user_fault(cpu_context*ctx){
 	char buff[256];
 	const char*str;
-	task*t;
+	task*t=task_current();
 	int sig,code;
 	uint64_t address;
 	cpu_context_aarch64*cpu=&ctx->arm64;
-	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
-	if(!(t=task_current())||!t->mm)return false;
-	if(exec_task_fault(t,ctx))return true;
+	if(!t||!t->mm)return false;
 	arm64_user_fault_signal_info(cpu,t->mm,&sig,&code,&address);
 	address_stringify(cpu->elr,buff,sizeof(buff));
 	log_error(
@@ -413,6 +411,14 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	 */
 	signal_raise(sig,code,address);
 	return true;
+}
+
+static bool proc_user_fault(exception_type type,cpu_context*ctx){
+	task*t;
+	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
+	if(!(t=task_current())||!t->mm)return false;
+	if(exec_task_fault(t,ctx))return true;
+	return arm64_report_user_fault(ctx);
 }
 
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST

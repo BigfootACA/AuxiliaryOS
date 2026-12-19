@@ -64,6 +64,7 @@ extern uintn_t*stack_backtrace_context_alloc(cpu_context*ctx,int skip,int*cnt);
 extern void stack_backtrace_context_print(log_level level,cpu_context*ctx,int skip);
 #if defined(__aarch64__)
 extern void arm64_exception_backtrace(log_level level,cpu_context*ctx);
+extern bool arm64_report_user_fault(cpu_context*ctx);
 #endif
 #endif
 #endif

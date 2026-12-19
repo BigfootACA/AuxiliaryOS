@@ -63,6 +63,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/arm64-mitigation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/execmem-selftest.c.o \
 	$(O)/kernel/tests/task/execmem-selftest.S.o
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-backtrace-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/arm64-user-fault-report-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-vm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-vm-ram-selftest.c.o
