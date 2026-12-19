@@ -1202,6 +1202,7 @@ static int wm_mock_window_answer(
 	}while(0)
 	WM_MOCK_INT("index",0);
 	WM_MOCK_INT("id",window->id);
+	WM_MOCK_INT("client",window->client_id?:window->id);
 	WM_MOCK_INT("desktop",window->desktop_id);
 	WM_MOCK_INT("pid",window->owner_pid);
 	WM_MOCK_INT("ownerTgid",window->owner_tgid);
@@ -1229,6 +1230,8 @@ static int wm_mock_window_answer(
 	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_FOCUSED)!=0);
 	ipcbus_write_key(writer,"manager");
 	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+	ipcbus_write_key(writer,"noKeyboardFocus");
+	ipcbus_write_bool(writer,window->no_keyboard_focus);
 	wm_mock_window_gestures(writer,window,NULL,0);
 	#undef WM_MOCK_INT
 	return gui_window_answer_finish(answer);
@@ -1462,6 +1465,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"index");ipcbus_write_int(writer,index);
 		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,window->id);
+		wm_test_put_int(writer,"client",window->client_id?:window->id);
 		ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,window->desktop_id);
 		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
 		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
@@ -1487,6 +1491,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
 		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+		wm_test_put_bool(writer,"noKeyboardFocus",window->no_keyboard_focus);
 		wm_mock_window_gestures(writer,window,wm_test_exclusions,wm_test_exclusion_count);
 		return gui_window_answer_finish(answer);
 	}
@@ -1500,6 +1505,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		writer=gui_window_answer_begin(answer);
 		wm_test_put_int(writer,"index",window->index);
 		wm_test_put_int(writer,"id",window->id);
+		wm_test_put_int(writer,"client",window->client_id?:window->id);
 		wm_test_put_int(writer,"desktop",window->desktop_id);
 		wm_test_put_int(writer,"pid",window->owner_pid);
 		wm_test_put_int(writer,"ownerTgid",window->owner_tgid);
@@ -1527,6 +1533,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_bool(writer,"visible",visible);
 		wm_test_put_bool(writer,"focused",focused);
 		wm_test_put_bool(writer,"manager",manager);
+		wm_test_put_bool(writer,"noKeyboardFocus",window->no_keyboard_focus);
 		wm_mock_window_gestures(writer,window,NULL,0);
 		return gui_window_answer_finish(answer);
 	}
