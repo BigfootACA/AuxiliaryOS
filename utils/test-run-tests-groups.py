@@ -540,6 +540,12 @@ if '-append' not in args:
         text += 'secondary handoff isolated=1 published=1 online=4\n'
     if 'driver_selftest=uefi-fdt-loader' in cmdline:
         text += 'UEFI FDT loader self test done: 1 passed, 0 failed\n'
+        if 'ktest_only=applet:bootmgrd-firmware-test' in cmdline:
+            text += ('firmware variables acceptance: passed\n'
+                     'firmware variables: PASS real firmware readback\n'
+                     'firmware variables: PASS real firmware deletion\n'
+                     'firmware SetVariable returned 0x0000000000000000\n'
+                     'PCI DMA stopped after EBS: 1 functions, 1 masters disabled\n')
     text += 'kernel-only tests finished, powering off\nPowering off\n'
     output.write_text(text)
     sys.exit(0)
@@ -820,6 +826,24 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertNotIn('selected case produced no log', result.stdout)
         self.assertNotIn('produced no log', result.stdout)
         self.assertFalse(self.boots.exists())
+
+    def test_real_runner_bootmgrd_missing_firmware_is_a_clean_skip(self):
+        self.env['UEFI_CODE'] = str(self.directory / 'missing-code.fd')
+        self.env['UEFI_VARS'] = str(self.directory / 'missing-vars.fd')
+        result = self.run_runner('bootmgrd-firmware-result')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('no uefi firmware installed', result.stdout)
+        self.assertNotIn('selected case produced no log', result.stdout)
+        self.assertFalse(self.boots.exists())
+
+    def test_real_runner_bootmgrd_firmware_executes_and_passes(self):
+        result = self.run_runner('bootmgrd-firmware-result')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('bootmgrd-ovmf-firmware: OVMF acceptance passed', result.stdout)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'bootmgrd-ovmf-firmware.log').is_file())
+        self.assertFalse(list(logs[0].glob('bootmgrd-ovmf-mock.log')))
 
     def test_real_runner_exact_of_case_selects_one_case(self):
         self.env['QEMU_ACCEL'] = 'kvm'

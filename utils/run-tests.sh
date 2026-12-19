@@ -2104,7 +2104,6 @@ run_uefi_bootmgr_case(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	TESTS=$((TESTS+1))
-	record_case_log "$name" "$log"
 	record_group_case "$name"
 	EXECUTED_CASES+=("$name")
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
@@ -2112,6 +2111,7 @@ run_uefi_bootmgr_case(){
 		TESTS=$((TESTS-1))
 		return
 	fi
+	record_case_log "$name" "$log"
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
