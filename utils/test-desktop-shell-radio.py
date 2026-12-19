@@ -327,10 +327,12 @@ def restart_without_assistive(guest):
                 time.sleep(0.05)
         if not stopped:
             raise AssertionError("old desktop-shell could not be stopped")
+    unit_lines = " ".join(
+        shlex.quote(line) for line in RADIO_SESSION_UNIT.splitlines()
+    )
     guest.command(
-        "mkdir -p /etc/esysmgr/units && printf '%s' "
-        f"{shlex.quote(RADIO_SESSION_UNIT)} "
-        "> /etc/esysmgr/units/desktop-session-radio.yaml"
+        "mkdir -p /etc/esysmgr/units && printf '%s\\n' "
+        f"{unit_lines} > /etc/esysmgr/units/desktop-session-radio.yaml"
     )
     guest.command("esysctl daemon-reload")
     guest.command("esysctl start desktop-session-radio")
