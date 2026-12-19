@@ -5870,15 +5870,18 @@ fi
 TESTS=$((TESTS+1))
 if ! group_selected desktop-radio;then
 	TESTS=$((TESTS-1))
-elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
-	python3 "$TOPDIR/utils/test-desktop-shell-radio.py" --build "$BUILD_DIR" \
-	--output "$LOGDIR/desktop-shell-radio" \
-	>"$LOGDIR/desktop-shell-radio.log" 2>&1;then
-	say "  ok   desktop-shell-radio: no-net, virtio-net and Bluetooth fixtures"
 else
-	echo "FAIL desktop-shell-radio: radio tiles and service-backed toggles"
-	tail -30 "$LOGDIR/desktop-shell-radio.log"
-	FAILURES=$((FAILURES+1))
+	register_case "desktop-radio"
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		python3 "$TOPDIR/utils/test-desktop-shell-radio.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/desktop-shell-radio" \
+		>"$LOGDIR/desktop-shell-radio.log" 2>&1;then
+		say "  ok   desktop-shell-radio: no-net, virtio-net and Bluetooth fixtures"
+	else
+		echo "FAIL desktop-shell-radio: radio tiles and service-backed toggles"
+		tail -30 "$LOGDIR/desktop-shell-radio.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after_test"
