@@ -1039,6 +1039,8 @@ static void auth_test(efi_domain*domain,efi_domain*other,uint64_t console){
 		"keep the fake serial port node root's alone");
 	self->euid=REDIR_AUTH_UID;
 	self->egid=REDIR_AUTH_UID;
+	self->cap_effective &= ~((1ULL << NS_CAP_DAC_OVERRIDE) |
+		(1ULL << NS_CAP_DAC_READ_SEARCH));
 	redir_auth_call delegated={.domain=domain,.endpoint=id,.uid=0,.gid=0,.caps=saved_caps};
 	int delegated_result=redir_auth_call_from_task(&delegated);
 	check(delegated_result==EACCES&&efi_console_bound(domain,input)==0,
