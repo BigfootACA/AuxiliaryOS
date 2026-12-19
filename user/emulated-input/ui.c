@@ -85,55 +85,99 @@ static void exit_clicked(lv_event_t*event){
 	aux_lv_app_request_quit();
 }
 
-static lv_obj_t*action_row(lv_obj_t*parent){
-	lv_obj_t*row=lv_obj_create(parent);
+static lv_obj_t *key_row(lv_obj_t *parent)
+{
+	lv_obj_t *row = lv_obj_create(parent);
+
 	lv_obj_remove_style_all(row);
-	lv_obj_set_width(row,LV_PCT(100));
-	lv_obj_set_height(row,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,
-		LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(row,aux_m3_dp(8),0);
-	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_width(row, LV_PCT(100));
+	lv_obj_set_height(row, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(row, aux_m3_dp(6), 0);
+	lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
 	return row;
 }
 
-static int add_key(emulated_input_ui*ui,lv_obj_t*parent,
-	const struct key_spec*spec){
-	emulated_input_ui_button*button;
-	lv_obj_t*object;
-	if(ui->key_count>=EMULATED_INPUT_UI_KEY_MAX){
-		errno=ENOSPC;
+static lv_obj_t *add_section(lv_obj_t *parent, const char *title)
+{
+	lv_obj_t *label = aux_m3_section(parent, title);
+
+	lv_obj_set_style_pad_left(label, 0, 0);
+	return label;
+}
+
+static int add_key(emulated_input_ui *ui, lv_obj_t *parent,
+		   const struct key_spec *spec)
+{
+	emulated_input_ui_button *button;
+	lv_obj_t *object;
+
+	if (ui->key_count >= EMULATED_INPUT_UI_KEY_MAX) {
+		errno = ENOSPC;
 		return -1;
 	}
-	button=&ui->keys[ui->key_count++];
-	*button=(emulated_input_ui_button){.ui=ui,.label=_(spec->label),
-		.code=spec->code};
-	object=button->object=aux_m3_button(parent,AUX_M3_BUTTON_TONAL,NULL,
-		button->label);
-	lv_obj_set_height(object,aux_m3_dp(44));
-	(void)aux_lv_set_accessible_name(object,button->label);
-	lv_obj_add_event_cb(object,key_clicked,LV_EVENT_CLICKED,button);
-	if(!ui->ready)lv_obj_add_state(object,LV_STATE_DISABLED);
+	button = &ui->keys[ui->key_count++];
+	*button = (emulated_input_ui_button){
+		.ui = ui,
+		.label = _(spec->label),
+		.code = spec->code,
+	};
+	object = button->object = aux_m3_button(parent, AUX_M3_BUTTON_TONAL, NULL,
+						button->label);
+	lv_obj_set_height(object, aux_m3_dp(42));
+	lv_obj_set_flex_grow(object, 1);
+	lv_obj_set_style_radius(object, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_hor(object, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_ver(object, aux_m3_dp(4), 0);
+	(void)aux_lv_set_accessible_name(object, button->label);
+	lv_obj_add_event_cb(object, key_clicked, LV_EVENT_CLICKED, button);
+	if (!ui->ready)
+		lv_obj_add_state(object, LV_STATE_DISABLED);
 	return 0;
 }
 
-static int add_modifier(emulated_input_ui*ui,lv_obj_t*parent,
-	const struct modifier_spec*spec){
-	emulated_input_ui_button*button;
-	lv_obj_t*object;
-	if(ui->modifier_count>=EMULATED_INPUT_UI_MODIFIER_MAX){
-		errno=ENOSPC;
+static void add_key_rows(emulated_input_ui *ui, lv_obj_t *parent,
+			 size_t start, size_t count, size_t per_row)
+{
+	for (size_t offset = 0; offset < count; offset += per_row) {
+		lv_obj_t *row = key_row(parent);
+		size_t chunk = count - offset;
+
+		if (chunk > per_row)
+			chunk = per_row;
+		for (size_t i = 0; i < chunk; i++) {
+			if (add_key(ui, row, &key_specs[start + offset + i]) < 0)
+				return;
+		}
+	}
+}
+
+static int add_modifier(emulated_input_ui *ui, lv_obj_t *parent,
+			const struct modifier_spec *spec)
+{
+	emulated_input_ui_button *button;
+	lv_obj_t *object;
+
+	if (ui->modifier_count >= EMULATED_INPUT_UI_MODIFIER_MAX) {
+		errno = ENOSPC;
 		return -1;
 	}
-	button=&ui->modifiers[ui->modifier_count++];
-	*button=(emulated_input_ui_button){.ui=ui,.label=_(spec->label),
-		.modifier=spec->modifier,.is_modifier=true};
-	object=button->object=aux_m3_chip(parent,NULL,button->label,true);
-	(void)aux_lv_set_accessible_name(object,button->label);
-	lv_obj_add_event_cb(object,modifier_value_changed,LV_EVENT_VALUE_CHANGED,
-		button);
-	if(!ui->ready)lv_obj_add_state(object,LV_STATE_DISABLED);
+	button = &ui->modifiers[ui->modifier_count++];
+	*button = (emulated_input_ui_button){
+		.ui = ui,
+		.label = _(spec->label),
+		.modifier = spec->modifier,
+		.is_modifier = true,
+	};
+	object = button->object = aux_m3_chip(parent, NULL, button->label, true);
+	lv_obj_set_flex_grow(object, 1);
+	(void)aux_lv_set_accessible_name(object, button->label);
+	lv_obj_add_event_cb(object, modifier_value_changed, LV_EVENT_VALUE_CHANGED,
+			    button);
+	if (!ui->ready)
+		lv_obj_add_state(object, LV_STATE_DISABLED);
 	return 0;
 }
 
@@ -147,63 +191,97 @@ void emulated_input_ui_init(emulated_input_ui*ui,
 	if(device)snprintf(ui->device_name,sizeof(ui->device_name),"%s",device);
 }
 
-void emulated_input_ui_build(lv_obj_t*screen,void*opaque){
-	emulated_input_ui*ui=opaque;
-	const aux_m3_scheme*scheme=aux_m3_scheme_current();
-	lv_obj_t*page,*card,*row;
-	char text[EMULATED_INPUT_NAME_MAX+64];
-	if(!ui||!screen||!ui->model)return;
-	ui->screen=screen;
-	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_all(screen,0,0);
-	lv_obj_set_style_bg_color(screen,scheme->surface_container_lowest,0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	page=aux_m3_page(screen);
-	lv_obj_set_style_pad_top(page,aux_m3_dp(16),0);
+void emulated_input_ui_build(lv_obj_t *screen, void *opaque)
+{
+	emulated_input_ui *ui = opaque;
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	lv_obj_t *page, *card, *row, *footer;
+	char text[EMULATED_INPUT_NAME_MAX + 64];
 
-	card=aux_m3_card(page,AUX_M3_CARD_FILLED);
-	lv_obj_set_width(card,LV_PCT(100));
-	lv_obj_set_height(card,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(card,aux_m3_dp(6),0);
-	ui->device=aux_m3_text(card,AUX_M3_TEXT_TITLE,ui->ready?
-		_("Keyboard input is ready"):_("No keyboard input device"));
-	lv_obj_set_width(ui->device,LV_PCT(100));
-	if(ui->ready){
-		snprintf(text,sizeof(text),_("Device: %s"),ui->device_name);
-		ui->hint=aux_m3_text(card,AUX_M3_TEXT_BODY,
+	if (!ui || !screen || !ui->model)
+		return;
+	ui->screen = screen;
+	lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(screen, 0, 0);
+	lv_obj_set_style_pad_row(screen, 0, 0);
+	lv_obj_set_style_bg_color(screen, scheme->surface_container_lowest, 0);
+	lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+	(void)aux_m3_app_bar(screen, NULL, _("Emulated Input"));
+	page = aux_m3_page(screen);
+	lv_obj_set_style_pad_hor(page, aux_m3_dp(14), 0);
+	lv_obj_set_style_pad_ver(page, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_row(page, aux_m3_dp(8), 0);
+
+	card = aux_m3_card(page, AUX_M3_CARD_FILLED);
+	lv_obj_set_width(card, LV_PCT(100));
+	lv_obj_set_height(card, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(card, aux_m3_dp(4), 0);
+	ui->device = aux_m3_text(card, AUX_M3_TEXT_TITLE, ui->ready ?
+		_("Keyboard input is ready") : _("No keyboard input device"));
+	lv_obj_set_width(ui->device, LV_PCT(100));
+	if (ui->ready) {
+		snprintf(text, sizeof(text), _("Device: %s"), ui->device_name);
+		ui->hint = aux_m3_text(card, AUX_M3_TEXT_BODY,
 			_("Keys go through the input service; no device node is opened."));
-	}else{
-		snprintf(text,sizeof(text),"%s",strerror(ui->error));
-		ui->hint=aux_m3_text(card,AUX_M3_TEXT_BODY,
+	} else {
+		snprintf(text, sizeof(text), "%s", strerror(ui->error));
+		ui->hint = aux_m3_text(card, AUX_M3_TEXT_BODY,
 			_("Start the input service and allow this user to open a keyboard."));
 	}
-	lv_obj_set_width(ui->hint,LV_PCT(100));
-	ui->status=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,text);
-	lv_obj_set_width(ui->status,LV_PCT(100));
+	lv_obj_set_width(ui->hint, LV_PCT(100));
+	ui->status = aux_m3_text(card, AUX_M3_TEXT_BODY_SMALL, text);
+	lv_obj_set_width(ui->status, LV_PCT(100));
 	aux_m3_text_set_variant(ui->hint);
-	if(!ui->ready)lv_obj_set_style_text_color(ui->status,scheme->error,0);
+	if (!ui->ready)
+		lv_obj_set_style_text_color(ui->status, scheme->error, 0);
 
-	aux_m3_section(page,_("Modifiers"));
-	row=action_row(page);
-	for(size_t index=0;index<sizeof(modifier_specs)/sizeof(modifier_specs[0]);index++)
-		if(add_modifier(ui,row,&modifier_specs[index])<0)break;
+	add_section(page, _("Modifiers"));
+	row = key_row(page);
+	for (size_t index = 0; index < sizeof(modifier_specs) / sizeof(modifier_specs[0]); index++)
+		if (add_modifier(ui, row, &modifier_specs[index]) < 0)
+			break;
 
-	aux_m3_section(page,_("Keys"));
-	row=action_row(page);
-	for(size_t index=0;index<sizeof(key_specs)/sizeof(key_specs[0]);index++)
-		if(add_key(ui,row,&key_specs[index])<0)break;
+	add_section(page, _("Function keys"));
+	add_key_rows(ui, page, 0, 12, 6);
 
-	row=action_row(page);
-	lv_obj_set_style_pad_top(row,aux_m3_dp(8),0);
-	ui->release=aux_m3_button(row,AUX_M3_BUTTON_TEXT,LV_SYMBOL_REFRESH,
-		_("Release modifiers"));
-	lv_obj_add_event_cb(ui->release,release_clicked,LV_EVENT_CLICKED,ui);
-	if(!ui->ready)lv_obj_add_state(ui->release,LV_STATE_DISABLED);
-	ui->exit=aux_m3_button(row,AUX_M3_BUTTON_TEXT,LV_SYMBOL_CLOSE,_("Exit"));
-	(void)aux_lv_set_accessible_name(ui->exit,_("Exit"));
-	lv_obj_add_event_cb(ui->exit,exit_clicked,LV_EVENT_CLICKED,ui);
+	add_section(page, _("Control & navigation"));
+	add_key_rows(ui, page, 12, 4, 4);
+	add_key_rows(ui, page, 16, 4, 4);
+	add_key_rows(ui, page, 20, 6, 6);
+	add_key_rows(ui, page, 26, 1, 1);
+
+	add_section(page, _("Digits"));
+	add_key_rows(ui, page, 27, 10, 5);
+
+	add_section(page, _("Letters"));
+	add_key_rows(ui, page, 37, 26, 7);
+
+	footer = lv_obj_create(screen);
+	lv_obj_remove_style_all(footer);
+	lv_obj_set_width(footer, LV_PCT(100));
+	lv_obj_set_height(footer, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(14), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(8), 0);
+	lv_obj_remove_flag(footer, LV_OBJ_FLAG_SCROLLABLE);
+	ui->release = aux_m3_button(footer, AUX_M3_BUTTON_TEXT, LV_SYMBOL_REFRESH,
+				    _("Release modifiers"));
+	lv_obj_add_event_cb(ui->release, release_clicked, LV_EVENT_CLICKED, ui);
+	if (!ui->ready)
+		lv_obj_add_state(ui->release, LV_STATE_DISABLED);
+	ui->exit = aux_m3_button(footer, AUX_M3_BUTTON_OUTLINED, LV_SYMBOL_CLOSE, _("Exit"));
+	(void)aux_lv_set_accessible_name(ui->exit, _("Exit"));
+	lv_obj_add_event_cb(ui->exit, exit_clicked, LV_EVENT_CLICKED, ui);
 }
 
 void emulated_input_ui_destroy(emulated_input_ui*ui){

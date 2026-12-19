@@ -199,7 +199,7 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host={
 		.domain="emulated-input",
 		.title=N_("Emulated Input"),
-		.fullscreen=true,
+		.fullscreen = false,
 		.no_keyboard_focus = true,
 		.build=emulated_input_ui_build,
 		.event=emulated_input_ui_event,
@@ -256,14 +256,21 @@ int main(int argc,char**argv){
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	host.dpi=prefs.dpi;
-	(void)aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+	uint32_t dpi = aux_lv_app_output_dpi(host.output, host.dpi, &caps);
+
 	if(!caps.width||!caps.height){
 		fprintf(stderr,"emulated-input: output %u: %s\n",host.output,
 			strerror(errno?errno:ENODEV));
 		return 1;
 	}
-	host.width=caps.width;
-	host.height=caps.height;
+	host.width = shell_prefs_scale(540U, dpi);
+	host.height = shell_prefs_scale(680U, dpi);
+	if (host.width > caps.width)
+		host.width = caps.width;
+	if (host.height > caps.height)
+		host.height = caps.height;
+	host.x = (int64_t)(caps.width - host.width) / 2;
+	host.y = (int64_t)(caps.height - host.height) / 2;
 	emulated_input_main.bus=-1;
 	(void)emulated_input_client_open(&emulated_input_main,device);
 	emulated_input_model_init(&emulated_input_keys,

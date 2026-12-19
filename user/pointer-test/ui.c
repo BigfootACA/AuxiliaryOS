@@ -10,11 +10,71 @@
 
 #define POINTER_TEST_STROKE_DP 3
 
-static void pointer_test_status_update(pointer_test_ui*ui){
+static void pointer_test_status_update(pointer_test_ui *ui)
+{
 	char text[POINTER_TEST_TEXT_MAX];
-	if(!ui->status)return;
-	pointer_test_status(&ui->model,text,sizeof(text));
-	lv_label_set_text(ui->status,text);
+
+	if (!ui->status)
+		return;
+	if (!ui->model.known) {
+		snprintf(text, sizeof(text), "%s",
+			 _("Touch or move pointer anywhere to draw trails"));
+	} else if (ui->model.source_known) {
+		snprintf(text, sizeof(text),
+			 _("%s  |  X: %d  Y: %d  |  %u/%04x:%04x:%04x"),
+			 ui->model.down ? _("Pressed") : _("Released"),
+			 (int)ui->model.x, (int)ui->model.y,
+			 (unsigned int)ui->model.source_kind,
+			 (unsigned int)ui->model.source_bus,
+			 (unsigned int)ui->model.source_vendor,
+			 (unsigned int)ui->model.source_product);
+	} else {
+		snprintf(text, sizeof(text), _("%s  |  X: %d  Y: %d"),
+			 ui->model.down ? _("Pressed") : _("Released"),
+			 (int)ui->model.x, (int)ui->model.y);
+	}
+	lv_label_set_text(ui->status, text);
+}
+
+static void pointer_test_draw_grid(lv_event_t *event)
+{
+	lv_obj_t *obj = lv_event_get_target(event);
+	lv_layer_t *layer = lv_event_get_layer(event);
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	lv_area_t coords;
+	lv_draw_line_dsc_t line;
+	int32_t step = aux_m3_dp(48);
+	int32_t cx, cy;
+
+	if (!obj || !layer || step < 8)
+		return;
+	lv_obj_get_coords(obj, &coords);
+	cx = (coords.x1 + coords.x2) / 2;
+	cy = (coords.y1 + coords.y2) / 2;
+
+	lv_draw_line_dsc_init(&line);
+	line.color = scheme->outline_variant;
+	line.opa = LV_OPA_40;
+	line.width = 1;
+	for (int32_t x = coords.x1 + step; x < coords.x2; x += step) {
+		line.p1 = (lv_point_precise_t){ x, coords.y1 };
+		line.p2 = (lv_point_precise_t){ x, coords.y2 };
+		lv_draw_line(layer, &line);
+	}
+	for (int32_t y = coords.y1 + step; y < coords.y2; y += step) {
+		line.p1 = (lv_point_precise_t){ coords.x1, y };
+		line.p2 = (lv_point_precise_t){ coords.x2, y };
+		lv_draw_line(layer, &line);
+	}
+	line.color = scheme->primary;
+	line.opa = LV_OPA_50;
+	line.width = aux_m3_dp(1) ?: 1;
+	line.p1 = (lv_point_precise_t){ cx, coords.y1 };
+	line.p2 = (lv_point_precise_t){ cx, coords.y2 };
+	lv_draw_line(layer, &line);
+	line.p1 = (lv_point_precise_t){ coords.x1, cy };
+	line.p2 = (lv_point_precise_t){ coords.x2, cy };
+	lv_draw_line(layer, &line);
 }
 
 static void pointer_test_dirty(
@@ -127,43 +187,68 @@ void pointer_test_ui_destroy(pointer_test_ui*ui){
 	ui->trail=NULL;
 }
 
-void pointer_test_ui_build(lv_obj_t*screen,void*opaque){
-	pointer_test_ui*ui=opaque;
-	lv_obj_t*footer,*button,*note;
-	ui->screen=screen;
-	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
-	ui->area=lv_canvas_create(screen);
-	lv_obj_set_pos(ui->area,0,0);
-	lv_obj_set_size(ui->area,LV_PCT(100),LV_PCT(100));
-	lv_obj_add_event_cb(ui->area,pointer_test_canvas_size,
-		LV_EVENT_SIZE_CHANGED,ui);
-	lv_obj_add_event_cb(ui->area,pointer_test_canvas_size,LV_EVENT_DELETE,ui);
-	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
-	lv_obj_set_pos(ui->status,aux_m3_dp(16),aux_m3_dp(16));
-	lv_obj_set_style_bg_color(ui->status,aux_m3_scheme_current()->surface_container,0);
-	lv_obj_set_style_bg_opa(ui->status,LV_OPA_90,0);
-	lv_obj_set_style_radius(ui->status,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(8),0);
-	note=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,_(pointer_test_identity_note()));
+void pointer_test_ui_build(lv_obj_t *screen, void *opaque)
+{
+	pointer_test_ui *ui = opaque;
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	lv_obj_t *hud, *title, *footer, *button, *note;
+
+	ui->screen = screen;
+	lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_style_bg_color(screen, scheme->surface_container_lowest, 0);
+	lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+	lv_obj_add_event_cb(screen, pointer_test_draw_grid, LV_EVENT_DRAW_MAIN_END, ui);
+
+	ui->area = lv_canvas_create(screen);
+	lv_obj_set_pos(ui->area, 0, 0);
+	lv_obj_set_size(ui->area, LV_PCT(100), LV_PCT(100));
+	lv_obj_add_event_cb(ui->area, pointer_test_canvas_size,
+			    LV_EVENT_SIZE_CHANGED, ui);
+	lv_obj_add_event_cb(ui->area, pointer_test_canvas_size, LV_EVENT_DELETE, ui);
+
+	hud = lv_obj_create(screen);
+	lv_obj_remove_style_all(hud);
+	lv_obj_set_width(hud, LV_PCT(92));
+	lv_obj_set_height(hud, LV_SIZE_CONTENT);
+	lv_obj_align(hud, LV_ALIGN_TOP_MID, 0, aux_m3_dp(16));
+	lv_obj_set_flex_flow(hud, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_hor(hud, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(hud, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_row(hud, aux_m3_dp(4), 0);
+	lv_obj_set_style_bg_color(hud, scheme->surface_container, 0);
+	lv_obj_set_style_bg_opa(hud, LV_OPA_90, 0);
+	lv_obj_set_style_border_color(hud, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(hud, aux_m3_dp(1), 0);
+	lv_obj_set_style_radius(hud, aux_m3_dp(14), 0);
+	lv_obj_remove_flag(hud, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(hud, LV_OBJ_FLAG_CLICKABLE);
+
+	title = aux_m3_text(hud, AUX_M3_TEXT_TITLE, _("Pointer Test"));
+	lv_obj_set_width(title, LV_PCT(100));
+	ui->status = aux_m3_text(hud, AUX_M3_TEXT_BODY, "");
+	lv_obj_set_width(ui->status, LV_PCT(100));
+	lv_obj_set_style_text_color(ui->status, scheme->primary, 0);
+	note = aux_m3_text(hud, AUX_M3_TEXT_BODY_SMALL, _(pointer_test_identity_note()));
 	aux_m3_text_set_variant(note);
-	lv_obj_set_width(note,LV_PCT(85));
-	lv_obj_align(note,LV_ALIGN_TOP_LEFT,aux_m3_dp(16),aux_m3_dp(68));
-	lv_obj_set_style_bg_color(note,aux_m3_scheme_current()->surface_container,0);
-	lv_obj_set_style_bg_opa(note,LV_OPA_80,0);
-	lv_obj_set_style_radius(note,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_hor(note,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_ver(note,aux_m3_dp(6),0);
-	footer=lv_obj_create(screen);
+	lv_obj_set_width(note, LV_PCT(100));
+
+	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
-	lv_obj_set_size(footer,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
-	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
-	lv_obj_align(footer,LV_ALIGN_BOTTOM_RIGHT,-aux_m3_dp(16),-aux_m3_dp(16));
-	button=aux_m3_button(footer,AUX_M3_BUTTON_TEXT,_("Clear"),NULL);
-	lv_obj_add_event_cb(button,pointer_test_clear_clicked,LV_EVENT_CLICKED,ui);
-	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Close"),NULL);
-	lv_obj_add_event_cb(button,pointer_test_close_clicked,LV_EVENT_CLICKED,ui);
+	lv_obj_set_size(footer, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_color(footer, scheme->surface_container, 0);
+	lv_obj_set_style_bg_opa(footer, LV_OPA_90, 0);
+	lv_obj_set_style_border_color(footer, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(footer, aux_m3_dp(1), 0);
+	lv_obj_set_style_radius(footer, LV_RADIUS_CIRCLE, 0);
+	lv_obj_set_style_pad_hor(footer, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_ver(footer, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_column(footer, aux_m3_dp(6), 0);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+	lv_obj_align(footer, LV_ALIGN_BOTTOM_RIGHT, -aux_m3_dp(16), -aux_m3_dp(16));
+	button = aux_m3_button(footer, AUX_M3_BUTTON_TEXT, _("Clear"), NULL);
+	lv_obj_add_event_cb(button, pointer_test_clear_clicked, LV_EVENT_CLICKED, ui);
+	button = aux_m3_button(footer, AUX_M3_BUTTON_FILLED, _("Close"), NULL);
+	lv_obj_add_event_cb(button, pointer_test_close_clicked, LV_EVENT_CLICKED, ui);
 	lv_obj_update_layout(screen);
 	pointer_test_canvas_ensure(ui);
 	pointer_test_status_update(ui);
