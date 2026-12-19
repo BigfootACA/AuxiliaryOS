@@ -26,6 +26,7 @@ code=r'''
 typedef struct {uint32_t uid,tgid;uint64_t bus;int value;} ipcbus_message;
 typedef int ipcbus_call;
 typedef int ipcbus_writer;
+typedef struct {uint32_t id;uint64_t birth;} wm_window_ref;
 typedef struct {uint32_t id;uint64_t birth;uint32_t owner_uid,owner_pid,flags,desktop_id;} gui_window_manager_window;
 typedef struct {uint32_t id;uint64_t birth,bus;uint32_t uid,tgid;ipcbus_call*call;} wm_show_request;
 typedef struct {bool active;uint32_t window_id;} wm_kiosk;
@@ -71,8 +72,8 @@ static bool wm_scene_task_window(wm_state*s,const gui_window_manager_window*w){(
 static int wm_require_shell_authority(wm_state*s,const ipcbus_message*m){
  (void)s;if(!m->uid)return 0;errno=EACCES;return -1;
 }
-static bool wm_minimized_remove(wm_state*s,uint32_t id){(void)s;(void)id;return false;}
-static int wm_minimized_add(wm_state*s,uint32_t id){(void)s;(void)id;return 0;}
+static bool wm_minimized_remove(wm_state*s,wm_window_ref ref){(void)s;(void)ref;return false;}
+static int wm_minimized_add(wm_state*s,wm_window_ref ref){(void)s;(void)ref;return 0;}
 static void wm_bus_ime_update(wm_state*s){(void)s;}
 static void wm_set_ime(wm_state*s,bool visible,uint32_t id,uint64_t birth){
  edits++;s->ime_visible=visible;s->ime_target=id;s->ime_target_birth=birth;

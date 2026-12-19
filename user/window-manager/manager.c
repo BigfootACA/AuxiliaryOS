@@ -718,6 +718,89 @@ static bool wm_window_list_has_ref(
 	return false;
 }
 
+static int wm_minimized_index(const wm_state*state,wm_window_ref ref){
+	for(size_t index=0;state&&index<state->minimized_count;index++)
+		if(wm_ref_equal(state->minimized_refs[index],ref))return (int)index;
+	return -1;
+}
+
+static bool wm_minimized_contains(const wm_state*state,wm_window_ref ref){
+	return wm_minimized_index(state,ref)>=0;
+}
+
+static int wm_minimized_add(wm_state*state,wm_window_ref ref){
+	if(!state){errno=EINVAL;return -1;}
+	if(!ref.id||!ref.birth){errno=EINVAL;return -1;}
+	if(wm_minimized_contains(state,ref))return 0;
+	if(state->minimized_count>=WM_MINIMIZED_MAX){errno=ENOSPC;return -1;}
+	state->minimized_refs[state->minimized_count++]=ref;
+	return 0;
+}
+
+static bool wm_minimized_remove(wm_state*state,wm_window_ref ref){
+	int index=wm_minimized_index(state,ref);
+	if(index<0)return false;
+	state->minimized_refs[index]=state->minimized_refs[--state->minimized_count];
+	return true;
+}
+
+static int wm_minimize_window(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	if(!state){errno=EINVAL;return -1;}
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return -1;
+	wm_window_ref ref={id,window.birth};
+	if(wm_minimized_contains(state,ref))
+		return wm_manager_set_visible(state,id,false);
+	if(wm_minimized_add(state,ref)<0)return -1;
+	if(wm_manager_set_visible(state,id,false)<0){
+		int saved=errno;
+		(void)wm_minimized_remove(state,ref);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
+static int wm_restore_or_minimize_window(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	bool was_visible;
+	if(!state){errno=EINVAL;return -1;}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)<0)return -1;
+	wm_window_ref ref={id,window.birth};
+	if(wm_minimized_contains(state,ref)){
+		if(wm_manager_set_visible(state,id,true)<0)return -1;
+		if(wm_manager_activate(state,id,true)<0){
+			int saved=errno;
+			(void)wm_manager_set_visible(state,id,false);
+			errno=saved;
+			return -1;
+		}
+		(void)wm_minimized_remove(state,ref);
+		return WM_RESTORE_RESULT_RESTORED;
+	}
+	was_visible=(window.flags&WINDOW_STATE_VISIBLE)!=0;
+	if(window.flags&WINDOW_STATE_FOCUSED){
+		if(wm_minimized_add(state,ref)<0)return -1;
+		if(wm_manager_set_visible(state,id,false)<0){
+			int saved=errno;
+			(void)wm_minimized_remove(state,ref);
+			errno=saved;
+			return -1;
+		}
+		return WM_RESTORE_RESULT_MINIMIZED;
+	}
+	if(!was_visible&&wm_manager_set_visible(state,id,true)<0)return -1;
+	if(wm_manager_activate(state,id,true)<0){
+		int saved=errno;
+		if(!was_visible)(void)wm_manager_set_visible(state,id,false);
+		errno=saved;
+		return -1;
+	}
+	return WM_RESTORE_RESULT_RESTORED;
+}
+
 int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	wm_frame*frame;
 	if(!state){errno=EINVAL;return -1;}
@@ -726,8 +809,9 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 		return -1;
 	}
 	if(!(frame=wm_find_frame(state,id))){
-		/* A phone's windows have no frame: one minimized only stops showing until it is activated. */
-		if(type==WM_FRAME_REQUEST_MINIMIZE&&state->mobile_layout)return wm_manager_set_visible(state,id,false);
+		if(type==WM_FRAME_REQUEST_MINIMIZE)return wm_minimize_window(state,id);
+		if(type==WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)
+			return wm_restore_or_minimize_window(state,id);
 		errno=ENOENT;
 		return -1;
 	}
@@ -1289,6 +1373,7 @@ void wm_state_transient_remove(wm_state*state,uint32_t id){
 
 void wm_state_forget_window(wm_state*state,wm_window_ref target){
 	if(!state||!target.id)return;
+	(void)wm_minimized_remove(state,target);
 	wm_state_transient_remove_ref(state,target);
 	for(size_t index=0;index<state->fullscreen_count;)
 		if(wm_ref_removed(state->fullscreen_refs[index],target))
@@ -1480,6 +1565,27 @@ static bool wm_should_decorate(
 	minimum.width=WM_MIN_CLIENT_WIDTH;
 	minimum.height=WM_MIN_CLIENT_HEIGHT;
 	return wm_frame_decoration_fits(state,&minimum);
+}
+
+bool wm_list_window(
+	wm_state*state,const gui_window_manager_window*window,bool system,
+	uint32_t*flags
+){
+	const wm_frame*owner;
+	uint32_t result;
+	if(!state||!window)return false;
+	if(!system&&wm_transient_index(state,(wm_window_ref){window->id,window->birth})>=0)return false;
+	if(window->flags&WINDOW_STATE_MANAGER)return false;
+	if(wm_is_frame_window(state,window->id))return false;
+	if(!system&&wm_is_shell_chrome(window))return false;
+	result=window->flags;
+	owner=wm_find_frame(state,window->id);
+	if(owner&&owner->maximized)result|=WM_WINDOW_FLAG_MAXIMIZED;
+	if(owner&&owner->snap!=WM_FRAME_SNAP_NONE)result|=WM_WINDOW_FLAG_SNAPPED;
+	if((owner&&owner->minimized)||wm_minimized_contains(state,(wm_window_ref){window->id,window->birth}))
+		result|=WM_WINDOW_FLAG_MINIMIZED;
+	if(flags)*flags=result;
+	return true;
 }
 
 static int wm_manager_set_border(
@@ -2995,7 +3101,10 @@ static int wm_update_frame(wm_state*state,const gui_window_manager_window*client
 
 static int wm_remove_client(wm_state*state,uint32_t client_id){
 	wm_frame*frame=wm_find_client(state,client_id);
-	if(frame)wm_destroy_frame(state,frame);
+	if(frame){
+		if(frame->minimized)(void)wm_minimized_add(state,(wm_window_ref){frame->client_id,frame->client_birth});
+		wm_destroy_frame(state,frame);
+	}
 	return 0;
 }
 
@@ -3768,21 +3877,33 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(wm_user_target(state,message,id,shell,&window)<0)return wm_bus_error(call,errno);
 	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
+	wm_window_ref target={id,window.birth};
 	frame=wm_find_frame(state,id);
 	if(frame){
 		if(frame->client_birth!=window.birth)return wm_bus_error(call,ESTALE);
 		bool was_visible=frame->visible;
 		bool was_minimized=frame->minimized;
 		if(wm_frame_restore(state,frame)<0)return wm_bus_error(call,errno);
-		if(wm_manager_activate(state,id,true)<0){
+		if(wm_manager_activate(state,frame->client_id,true)<0){
 			int saved=errno;
 			if(!was_visible)(void)wm_frame_set_visible(state,frame,false);
 			frame->minimized=was_minimized;
 			return wm_bus_error(call,saved);
 		}
 	}else{
-		if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
-		if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
+		bool was_minimized=wm_minimized_remove(state,target);
+		if(wm_manager_set_visible(state,id,true)<0){
+			if(was_minimized)(void)wm_minimized_add(state,target);
+			return wm_bus_error(call,errno);
+		}
+		if(wm_manager_activate(state,id,true)<0){
+			int saved=errno;
+			if(was_minimized){
+				(void)wm_manager_set_visible(state,id,false);
+				(void)wm_minimized_add(state,target);
+			}
+			return wm_bus_error(call,saved);
+		}
 	}
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
@@ -3943,6 +4064,7 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id){
 		wm_manager_set_visible(state,id,true)<0||wm_manager_activate(state,id,true)<0)
 		return -1;
 	if(wm_manager_restack(state,id)==0)state->raised_focus_id=id;
+	(void)wm_minimized_remove(state,target);
 	(void)wm_restack_cursor(state);
 	return 0;
 }

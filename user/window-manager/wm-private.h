@@ -51,6 +51,7 @@ enum wm_frame_request{
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
 #define WM_CUTOUT_EXTEND_MAX 16U
+#define WM_MINIMIZED_MAX 64U
 #define WM_TRANSIENT_MAX 64U
 #define WM_ICON_POOL_ENTRIES 24U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
@@ -392,6 +393,8 @@ struct wm_state{
 	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
 	wm_window_ref fullscreen_refs[WM_FULLSCREEN_MAX];
 	size_t fullscreen_count;
+	wm_window_ref minimized_refs[WM_MINIMIZED_MAX];
+	size_t minimized_count;
 	uint32_t cutout_extend_ids[WM_CUTOUT_EXTEND_MAX];
 	size_t cutout_extend_count;
 	struct wm_transient transients[WM_TRANSIENT_MAX];
@@ -672,8 +675,9 @@ extern int wm_manager_resize(
 extern int wm_manager_set_opacity(wm_state*state,uint32_t id,uint8_t opacity);
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
-/* The shell's own surfaces and overlays, which the manager neither frames nor moves. */
+/* The shell.s own surfaces and overlays, which the manager neither frames nor moves. */
 extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
+extern bool wm_list_window(wm_state*state,const gui_window_manager_window*window,bool system,uint32_t*flags);
 extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window);
 extern int wm_scene_open(wm_state*state);
 extern int wm_scene_publish(wm_state*state);

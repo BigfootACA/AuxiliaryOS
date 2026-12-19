@@ -104,6 +104,8 @@
  */
 #define WM_WINDOW_FLAG_MAXIMIZED UINT32_C(0x00010000)
 #define WM_WINDOW_FLAG_SNAPPED   UINT32_C(0x00020000)
+/* Hidden by Minimize or RestoreOrMinimize, but still an open task window. */
+#define WM_WINDOW_FLAG_MINIMIZED UINT32_C(0x00040000)
 
 struct wm_window_info{
 	uint32_t id;
