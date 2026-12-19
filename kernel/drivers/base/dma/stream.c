@@ -46,16 +46,16 @@ int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context){
 
 static int stream_retire(dma_stream_mapping*m){
 	dma_stream_mapping**at;
-	size_t remaining=m->mapped-m->unmapped,done;
+	size_t remaining,done;
 	int r=0;
 	uintn_t flags;
-	if(remaining){
+	while(m->unmapped<m->mapped){
+		remaining=m->mapped-m->unmapped;
 		done=iommu_unmap_device(m->dev,m->iova+m->unmapped,remaining);
 		if(done>remaining||done%PAGE_SIZE)r=EIO;
-		else{
-			m->unmapped+=done;
-			if(done!=remaining)r=EIO;
-		}
+		else if(!done)r=EIO;
+		if(r)break;
+		m->unmapped+=done;
 	}
 	if(r){
 		flags=spinlock_lock_irqsave(&stream_lock);

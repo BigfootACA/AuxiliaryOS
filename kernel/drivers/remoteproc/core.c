@@ -298,7 +298,12 @@ static int remoteproc_sysfs_write_state(void*context,const void*buffer,size_t si
 	if(!rproc)return EINVAL;
 	if((r=remoteproc_sysfs_write_text(buffer,size,value,sizeof(value),NULL)))return r;
 	if(!strcmp(value,"start"))return remoteproc_boot(rproc);
-	if(!strcmp(value,"stop"))return remoteproc_shutdown(rproc);
+	if(!strcmp(value,"stop")){
+		remoteproc_state state=remoteproc_get_state(rproc);
+		if(state==REMOTEPROC_OFFLINE||
+		   (state==REMOTEPROC_FAILED&&!rproc->resources_retained))return EINVAL;
+		return remoteproc_shutdown(rproc);
+	}
 	return EINVAL;
 }
 
@@ -586,20 +591,23 @@ static int remoteproc_prepare_subdevices(remoteproc*rproc){
 	return 0;
 }
 
-static void remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
+static int remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
 	list*entry=list_last(rproc->subdevices);
+	int first_error=0;
 	for(;entry;entry=entry->prev){
 		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
 		int r;
 		if(!subdevice->started)continue;
-		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0)
+		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0){
+			if(!first_error)first_error=r;
 			dev_error(
 				rproc->dev,
 				"remoteproc %s subdevice stop failed: %s",
 				rproc->name,strerror(r)
 			);
-		subdevice->started=false;
+		}else subdevice->started=false;
 	}
+	return first_error;
 }
 
 static void remoteproc_unprepare_subdevices(remoteproc*rproc){
@@ -613,10 +621,10 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 }
 
 static int remoteproc_boot_rollback(remoteproc*rproc){
-	int error;
-	remoteproc_stop_subdevices(rproc,true);
-	error=rproc->ops->stop(rproc);
-	if(!error){
+	int error=remoteproc_stop_subdevices(rproc,true);
+	int processor_error=rproc->ops->stop(rproc);
+	if(!error)error=processor_error;
+	if(!processor_error){
 		rproc->started=false;
 		return 0;
 	}
@@ -687,14 +695,15 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		goto out;
 	}
 	state=remoteproc_get_state(rproc);
+	if(state==REMOTEPROC_STOPPING||
+	   (state==REMOTEPROC_FAILED&&rproc->resources_retained)){
+		r=EBUSY;
+		goto out;
+	}
 	/* Linux treats every already-powered state as an idempotent boot. */
 	if(rproc->power){
 		if(rproc->power==UINT_MAX)r=EOVERFLOW;
 		else rproc->power++;
-		goto out;
-	}
-	if(state==REMOTEPROC_FAILED&&rproc->resources_retained){
-		r=EBUSY;
 		goto out;
 	}
 	if(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED){
@@ -725,8 +734,10 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		goto failed;
 	}
 	rproc->stop_crashed=false;
-	if(rproc->ops->prepare&&(r=rproc->ops->prepare(rproc))!=0)goto failed;
-	rproc->prepared=true;
+	if(rproc->ops->prepare){
+		if((r=rproc->ops->prepare(rproc))!=0)goto failed;
+		rproc->prepared=true;
+	}
 	rproc->firmware_defer_count=0;
 	device_trace_probe(rproc->dev,"remoteproc-load");
 	if((r=rproc->ops->load(rproc,fw))!=0){
@@ -747,6 +758,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 			rproc->name,strerror(r)
 		);
 		if(reported)*reported=true;
+		if(remoteproc_boot_rollback(rproc))goto retained;
 		goto failed;
 	}
 	rproc->started=true;
@@ -788,8 +800,8 @@ retained:
 	return rproc->last_error;
 failed:
 	device_trace_probe(rproc->dev,"remoteproc-unprepare");
-	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
+	if(rproc->prepared&&rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	rproc->prepared=false,rproc->started=false;
 	remoteproc_set_result(rproc,REMOTEPROC_FAILED,r);
 	release_firmware(fw);
@@ -824,7 +836,7 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		rproc->stop_crashed=state==REMOTEPROC_CRASHED;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
-	remoteproc_stop_subdevices(rproc,rproc->stop_crashed);
+	(void)remoteproc_stop_subdevices(rproc,rproc->stop_crashed);
 	if((r=rproc->ops->stop(rproc))!=0)
 		dev_error(
 			rproc->dev,
@@ -848,8 +860,8 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		if(rproc->dump_error)dev_warn(rproc->dev,"remoteproc %s dump failed: %s",
 			rproc->name,strerror(rproc->dump_error));
 	}
-	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
+	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	rproc->prepared=false;
 	rproc->stop_fail_count=0;
 	rproc->resources_retained=false;
