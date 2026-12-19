@@ -1054,13 +1054,18 @@ static void boot_timeout_clicked(lv_event_t*event){
 		_("Seconds"),text);
 }
 
-static lv_obj_t*boot_toolbar_button(
-	lv_obj_t*parent,const char*icon,const char*text,const char*accessible,
-	lv_event_cb_t callback,void*opaque
-){
-	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_TEXT,icon,text);
-	aux_lv_set_accessible_name(button,accessible);
-	if(callback)lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,opaque);
+static lv_obj_t *boot_toolbar_button(
+	lv_obj_t *parent, const char *icon, const char *text, const char *accessible,
+	lv_event_cb_t callback, void *opaque
+)
+{
+	lv_obj_t *button = aux_m3_button(parent, AUX_M3_BUTTON_TEXT, icon, text);
+
+	lv_obj_set_style_pad_hor(button, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_ver(button, aux_m3_dp(6), 0);
+	aux_lv_set_accessible_name(button, accessible);
+	if (callback)
+		lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, opaque);
 	return button;
 }
 
@@ -1080,15 +1085,22 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	bar=aux_m3_app_bar(screen,NULL,_("Boot Configuration"));
 	item=aux_m3_app_bar_action(bar,LV_SYMBOL_DIRECTORY,_("Open"));
 	lv_obj_add_event_cb(item,boot_open_clicked,LV_EVENT_CLICKED,app);
-	toolbar=lv_obj_create(screen);
-	lv_obj_set_width(toolbar,LV_PCT(100));
-	lv_obj_set_height(toolbar,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_hor(toolbar,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_ver(toolbar,aux_m3_dp(6),0);
-	lv_obj_set_style_pad_column(toolbar,aux_m3_dp(4),0);
-	lv_obj_set_scroll_dir(toolbar,LV_DIR_HOR);
-	lv_obj_set_scrollbar_mode(toolbar,LV_SCROLLBAR_MODE_OFF);
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	toolbar = lv_obj_create(screen);
+	lv_obj_set_width(toolbar, LV_PCT(100));
+	lv_obj_set_height(toolbar, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(toolbar, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_bg_color(toolbar, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(toolbar, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(toolbar, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(toolbar, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(toolbar, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(toolbar, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_ver(toolbar, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_column(toolbar, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_row(toolbar, aux_m3_dp(4), 0);
+	lv_obj_remove_flag(toolbar, LV_OBJ_FLAG_SCROLLABLE);
 	boot_toolbar_button(toolbar,LV_SYMBOL_PLUS,_("Add"),_("New boot entry"),
 		boot_add_clicked,app);
 	boot_toolbar_button(toolbar,LV_SYMBOL_COPY,_("Copy"),_("Copy boot entry"),
@@ -1111,12 +1123,13 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 		boot_data_clicked,app);
 	if(!app->open)for(uint32_t index=0;index<lv_obj_get_child_count(toolbar);index++)
 		lv_obj_add_state(lv_obj_get_child(toolbar,(int32_t)index),LV_STATE_DISABLED);
-	panes=lv_obj_create(screen);
-	lv_obj_set_width(panes,LV_PCT(100));
-	lv_obj_set_flex_grow(panes,1);
-	lv_obj_set_flex_flow(panes,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_hor(panes,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_gap(panes,aux_m3_dp(8),0);
+	panes = lv_obj_create(screen);
+	lv_obj_set_width(panes, LV_PCT(100));
+	lv_obj_set_flex_grow(panes, 1);
+	lv_obj_set_flex_flow(panes, LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(panes, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_top(panes, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_gap(panes, aux_m3_dp(8), 0);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_CLICKABLE);
 	list=aux_m3_list(panes);
@@ -1182,12 +1195,17 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 		aux_lv_set_accessible_name(item,_("Edit device"));
 		lv_obj_add_event_cb(item,boot_edit_device_clicked,LV_EVENT_CLICKED,app);
 	}
-	item=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,
-		app->status[0]?app->status:
-		(app->selected[0]?app->selected:_("Open a BCD store to begin")));
+	item = aux_m3_text(screen, AUX_M3_TEXT_BODY_SMALL,
+		app->status[0] ? app->status :
+		(app->selected[0] ? app->selected : _("Open a BCD store to begin")));
 	aux_m3_text_set_variant(item);
-	lv_obj_set_width(item,LV_PCT(100));
-	lv_obj_set_style_pad_hor(item,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(item,aux_m3_dp(8),0);
-	lv_label_set_long_mode(item,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(item, LV_PCT(100));
+	lv_obj_set_style_bg_color(item, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(item, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(item, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(item, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(item, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(item, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(item, aux_m3_dp(10), 0);
+	lv_label_set_long_mode(item, LV_LABEL_LONG_DOT);
 }

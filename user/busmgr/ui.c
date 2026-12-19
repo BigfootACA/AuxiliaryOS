@@ -263,12 +263,6 @@ static void tree_target_pressed(lv_event_t*event){
 	(void)index;
 }
 
-static unsigned path_depth(const char*path){
-	unsigned depth=0;
-	for(;path&&*path;path++)if(*path=='/')depth++;
-	return depth?depth-1U:0;
-}
-
 static lv_obj_t*tree_row_create(lv_obj_t*parent,void*opaque){
 	lv_obj_t*item=aux_m3_list_item(parent,LV_SYMBOL_FILE,"","");
 	(void)opaque;
@@ -284,12 +278,18 @@ static void tree_row_labels(
 	lv_obj_t*item,const char*icon,const char*headline,const char*supporting,
 	const char*path,const char*name,bool selected
 ){
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	bool member=name&&*name,header=!member&&path&&path[0];
 	lv_obj_t*icon_label=lv_obj_get_child(item,0);
 	if(icon_label)lv_label_set_text(icon_label,icon?icon:LV_SYMBOL_FILE);
 	aux_m3_list_item_set_headline(item,headline);
 	aux_m3_list_item_set_supporting(item,supporting);
-	lv_obj_set_style_pad_left(item,aux_m3_dp(12+(int32_t)path_depth(path)*
-		(name&&*name?20:12)),0);
+	lv_obj_set_style_pad_left(item,aux_m3_dp(member?32:14),0);
+	lv_obj_set_style_radius(item,aux_m3_dp(12),0);
+	if(header&&!selected){
+		lv_obj_set_style_bg_color(item,scheme->surface_container,0);
+		lv_obj_set_style_bg_opa(item,LV_OPA_60,0);
+	}
 	aux_m3_list_item_set_selected(item,selected);
 }
 
@@ -919,10 +919,13 @@ static lv_obj_t*build_tree_pane(lv_obj_t*parent){
 	});
 	busmgr_main.tree_status=aux_m3_text(pane,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(busmgr_main.tree_status);
-	lv_obj_set_width(busmgr_main.tree_status,LV_PCT(100));
-	lv_obj_set_style_pad_hor(busmgr_main.tree_status,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_ver(busmgr_main.tree_status,aux_m3_dp(4),0);
-	lv_label_set_long_mode(busmgr_main.tree_status,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(busmgr_main.tree_status, LV_PCT(100));
+	lv_obj_set_style_border_color(busmgr_main.tree_status, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(busmgr_main.tree_status, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(busmgr_main.tree_status, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(busmgr_main.tree_status, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_ver(busmgr_main.tree_status, aux_m3_dp(8), 0);
+	lv_label_set_long_mode(busmgr_main.tree_status, LV_LABEL_LONG_DOT);
 	return pane;
 }
 

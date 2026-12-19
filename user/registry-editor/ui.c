@@ -1209,14 +1209,19 @@ static void registry_delete_value_clicked(lv_event_t*event){
 	registry_schedule(app);
 }
 
-static lv_obj_t*registry_toolbar_button(
-	lv_obj_t*parent,const char*icon,const char*text,const char*accessible,
-	lv_event_cb_t callback,registry_editor_app*app
-){
-	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_TEXT,icon,text);
-	aux_lv_set_accessible_name(button,accessible);
-	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,app);
-	if(!app->open)lv_obj_add_state(button,LV_STATE_DISABLED);
+static lv_obj_t *registry_toolbar_button(
+	lv_obj_t *parent, const char *icon, const char *text, const char *accessible,
+	lv_event_cb_t callback, struct registry_editor_app *app
+)
+{
+	lv_obj_t *button = aux_m3_button(parent, AUX_M3_BUTTON_TEXT, icon, text);
+
+	lv_obj_set_style_pad_hor(button, aux_m3_dp(10), 0);
+	lv_obj_set_style_pad_ver(button, aux_m3_dp(6), 0);
+	aux_lv_set_accessible_name(button, accessible);
+	lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, app);
+	if (!app->open)
+		lv_obj_add_state(button, LV_STATE_DISABLED);
 	return button;
 }
 
@@ -1262,15 +1267,22 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	bar=aux_m3_app_bar(screen,NULL,_("Registry Editor"));
 	open=aux_m3_app_bar_action(bar,LV_SYMBOL_DIRECTORY,_("Open"));
 	lv_obj_add_event_cb(open,registry_open_clicked,LV_EVENT_CLICKED,app);
-	toolbar=lv_obj_create(screen);
-	lv_obj_set_width(toolbar,LV_PCT(100));
-	lv_obj_set_height(toolbar,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(toolbar,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_hor(toolbar,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_ver(toolbar,aux_m3_dp(6),0);
-	lv_obj_set_style_pad_column(toolbar,aux_m3_dp(4),0);
-	lv_obj_set_scroll_dir(toolbar,LV_DIR_HOR);
-	lv_obj_set_scrollbar_mode(toolbar,LV_SCROLLBAR_MODE_OFF);
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	toolbar = lv_obj_create(screen);
+	lv_obj_set_width(toolbar, LV_PCT(100));
+	lv_obj_set_height(toolbar, LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(toolbar, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_bg_color(toolbar, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(toolbar, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(toolbar, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(toolbar, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(toolbar, LV_BORDER_SIDE_BOTTOM, 0);
+	lv_obj_set_style_pad_hor(toolbar, aux_m3_dp(8), 0);
+	lv_obj_set_style_pad_ver(toolbar, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_column(toolbar, aux_m3_dp(4), 0);
+	lv_obj_set_style_pad_row(toolbar, aux_m3_dp(4), 0);
+	lv_obj_remove_flag(toolbar, LV_OBJ_FLAG_SCROLLABLE);
 	registry_toolbar_button(toolbar,LV_SYMBOL_DOWNLOAD,_("Import"),
 		_("Import registry file"),registry_import_clicked,app);
 	registry_toolbar_button(toolbar,LV_SYMBOL_UPLOAD,_("Export"),
@@ -1290,12 +1302,13 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	registry_toolbar_button(toolbar,LV_SYMBOL_RIGHT,_("Next keys"),
 		_("Next keys"),registry_next,app);
 	registry_update_edit_action(app);
-	panes=lv_obj_create(screen);
-	lv_obj_set_width(panes,LV_PCT(100));
-	lv_obj_set_flex_grow(panes,1);
-	lv_obj_set_flex_flow(panes,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_hor(panes,aux_m3_dp(12),0);
-	lv_obj_set_style_pad_gap(panes,aux_m3_dp(8),0);
+	panes = lv_obj_create(screen);
+	lv_obj_set_width(panes, LV_PCT(100));
+	lv_obj_set_flex_grow(panes, 1);
+	lv_obj_set_flex_flow(panes, LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_hor(panes, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_top(panes, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_gap(panes, aux_m3_dp(8), 0);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_CLICKABLE);
 	tree=aux_m3_list(panes);
@@ -1334,10 +1347,15 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	});
 	status=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(status);
-	lv_obj_set_width(status,LV_PCT(100));
-	lv_obj_set_style_pad_hor(status,aux_m3_dp(16),0);
-	lv_obj_set_style_pad_ver(status,aux_m3_dp(8),0);
-	lv_label_set_long_mode(status,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(status, LV_PCT(100));
+	lv_obj_set_style_bg_color(status, scheme->surface_container_low, 0);
+	lv_obj_set_style_bg_opa(status, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_color(status, scheme->outline_variant, 0);
+	lv_obj_set_style_border_width(status, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_side(status, LV_BORDER_SIDE_TOP, 0);
+	lv_obj_set_style_pad_hor(status, aux_m3_dp(16), 0);
+	lv_obj_set_style_pad_ver(status, aux_m3_dp(10), 0);
+	lv_label_set_long_mode(status, LV_LABEL_LONG_DOT);
 	app->status_label=status;
 	registry_update_status(app);
 }
