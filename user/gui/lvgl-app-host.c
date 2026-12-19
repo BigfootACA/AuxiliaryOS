@@ -309,10 +309,13 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(bottom<safe.bottom)bottom=safe.bottom;
 			}
 		}
-		if(!have_work){
-			shell_prefs_safe_area(&prefs,caps.width,caps.height,0,&top,&bottom);
-			if(top<safe.top)top=safe.top;
-			if(bottom<safe.bottom)bottom=safe.bottom;
+		if (!have_work) {
+			prefs.dpi = dpi;
+			shell_prefs_safe_area(&prefs, caps.width, caps.height, 0, &top, &bottom);
+			if (top < safe.top)
+				top = safe.top;
+			if (bottom < safe.bottom)
+				bottom = safe.bottom;
 		}
 		if(right>left&&caps.height>top+bottom){
 			win_x=(int64_t)left;

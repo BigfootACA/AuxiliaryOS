@@ -85,6 +85,9 @@ typedef struct aux_gfx_target{
 	bool double_buffered,swap_disabled,swapped_once,prev_dirty_valid,cur_dirty_valid;
 	lv_area_t prev_dirty[DIRTY_RECT_MAX],cur_dirty[DIRTY_RECT_MAX];
 	unsigned prev_dirty_count,cur_dirty_count;
+	bool scroll_pending, scroll_damage_valid;
+	lv_area_t scroll_rect, scroll_damage;
+	int32_t scroll_dy;
 	uint8_t*atlas_shadow;
 	aux_gfx_layer*layers;
 	aux_gfx_layer*layer_buckets[LAYER_BUCKETS];
@@ -529,6 +532,8 @@ static void dest_release(aux_gfx_target*t){
 	t->cur_dirty_valid=false;
 	t->prev_dirty_count=0;
 	t->cur_dirty_count=0;
+	t->scroll_pending = false;
+	t->scroll_damage_valid = false;
 }
 
 static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
@@ -1573,6 +1578,8 @@ static void render_begin(lv_event_t*event){
 		rcount=1U;
 	}
 	gui_window_client*c=t->client;
+	bool scroll_used = false;
+
 	if(c->mapping&&display->buf_act&&!t->swap_disabled&&
 		!(c->eink_output&&c->eink_output->enabled)&&
 		c->mapped_info.width==(uint32_t)lv_display_get_horizontal_resolution(display)&&
@@ -1600,6 +1607,14 @@ static void render_begin(lv_event_t*event){
 				t->double_buffered=true;
 				display->buf_act->data=pixels;
 				display->buf_act->unaligned_data=pixels;
+				lv_area_t cover[DIRTY_RECT_MAX + 1];
+				unsigned cover_count = rcount;
+
+				memcpy(cover, rects, rcount * sizeof(*rects));
+				if (t->scroll_pending && t->swapped_once) {
+					cover[cover_count++] = t->scroll_rect;
+					scroll_used = true;
+				}
 				if(t->prev_dirty_valid&&t->prev_dirty_count){
 					int32_t w=(int32_t)c->mapped_info.width;
 					int32_t h=(int32_t)c->mapped_info.height;
@@ -1612,11 +1627,11 @@ static void render_begin(lv_event_t*event){
 						bool covered=false;
 						int best=-1;
 						uint64_t best_ov=0;
-						for(unsigned k=0;k<rcount;k++){
-							int32_t cx1=LV_CLAMP(0,rects[k].x1,w-1);
-							int32_t cy1=LV_CLAMP(0,rects[k].y1,h-1);
-							int32_t cx2=LV_CLAMP(0,rects[k].x2,w-1);
-							int32_t cy2=LV_CLAMP(0,rects[k].y2,h-1);
+						for (unsigned k = 0; k < cover_count; k++) {
+							int32_t cx1 = LV_CLAMP(0, cover[k].x1, w - 1);
+							int32_t cy1 = LV_CLAMP(0, cover[k].y1, h - 1);
+							int32_t cx2 = LV_CLAMP(0, cover[k].x2, w - 1);
+							int32_t cy2 = LV_CLAMP(0, cover[k].y2, h - 1);
 							if(cx1<=px1&&cy1<=py1&&cx2>=px2&&cy2>=py2){
 								covered=true;
 								break;
@@ -1634,10 +1649,10 @@ static void render_begin(lv_event_t*event){
 						if(best<0){
 							strips[nstrips++]=(lv_area_t){px1,py1,px2,py2};
 						}else{
-							int32_t bx1=LV_CLAMP(0,rects[best].x1,w-1);
-							int32_t by1=LV_CLAMP(0,rects[best].y1,h-1);
-							int32_t bx2=LV_CLAMP(0,rects[best].x2,w-1);
-							int32_t by2=LV_CLAMP(0,rects[best].y2,h-1);
+							int32_t bx1 = LV_CLAMP(0, cover[best].x1, w - 1);
+							int32_t by1 = LV_CLAMP(0, cover[best].y1, h - 1);
+							int32_t bx2 = LV_CLAMP(0, cover[best].x2, w - 1);
+							int32_t by2 = LV_CLAMP(0, cover[best].y2, h - 1);
 							int32_t my1=LV_MAX(py1,by1),my2=LV_MIN(py2,by2);
 							if(py1<by1)strips[nstrips++]=(lv_area_t){px1,py1,px2,by1-1};
 							if(py2>by2)strips[nstrips++]=(lv_area_t){px1,by2+1,px2,py2};
@@ -1646,11 +1661,11 @@ static void render_begin(lv_event_t*event){
 						}
 						for(unsigned s=0;s<nstrips;s++){
 							bool strip_covered=false;
-							for(unsigned k=0;k<rcount;k++){
-								int32_t cx1=LV_CLAMP(0,rects[k].x1,w-1);
-								int32_t cy1=LV_CLAMP(0,rects[k].y1,h-1);
-								int32_t cx2=LV_CLAMP(0,rects[k].x2,w-1);
-								int32_t cy2=LV_CLAMP(0,rects[k].y2,h-1);
+							for (unsigned k = 0; k < cover_count; k++) {
+								int32_t cx1 = LV_CLAMP(0, cover[k].x1, w - 1);
+								int32_t cy1 = LV_CLAMP(0, cover[k].y1, h - 1);
+								int32_t cx2 = LV_CLAMP(0, cover[k].x2, w - 1);
+								int32_t cy2 = LV_CLAMP(0, cover[k].y2, h - 1);
 								if(cx1<=strips[s].x1&&cy1<=strips[s].y1&&
 									cx2>=strips[s].x2&&cy2>=strips[s].y2){
 									strip_covered=true;
@@ -1673,11 +1688,50 @@ static void render_begin(lv_event_t*event){
 						}
 					}
 				}
+				if (scroll_used) {
+					uint32_t sx = (uint32_t)t->scroll_rect.x1;
+					uint32_t sy = (uint32_t)t->scroll_rect.y1;
+					uint32_t sw = (uint32_t)(t->scroll_rect.x2 -
+								 t->scroll_rect.x1 + 1);
+					uint32_t sh = (uint32_t)(t->scroll_rect.y2 -
+								 t->scroll_rect.y1 + 1);
+					uint32_t shift = (uint32_t)(t->scroll_dy > 0 ?
+								    t->scroll_dy : -t->scroll_dy);
+
+					if (shift > 0 && shift < sh) {
+						struct gfx2d_cmd copy = {
+							.op = GFX2D_COPY,
+							.src = t->dest[1U - t->back].id,
+							.dst = t->dest[t->back].id,
+							.from = {
+								sx,
+								t->scroll_dy > 0 ? sy : sy + shift,
+								sw, sh - shift,
+							},
+							.to = {
+								sx,
+								t->scroll_dy > 0 ? sy + shift : sy,
+								sw, sh - shift,
+							},
+						};
+						(void)gui_gfx2d_record(&t->pending, &copy);
+					}
+					t->scroll_damage = t->scroll_rect;
+					t->scroll_damage_valid = true;
+				}
 			}
 		}
 	}
+	t->scroll_pending = false;
 	memcpy(t->cur_dirty,rects,rcount*sizeof(*rects));
 	t->cur_dirty_count=rcount;
+	if (scroll_used) {
+		if (t->cur_dirty_count < DIRTY_RECT_MAX)
+			t->cur_dirty[t->cur_dirty_count++] = t->scroll_damage;
+		else
+			lv_area_join(&t->cur_dirty[0], &t->cur_dirty[0],
+				     &t->scroll_damage);
+	}
 	t->cur_dirty_valid=true;
 	if(!t->generating)lv_draw_dispatch_suspend(display);
 	t->generating=true;
@@ -1853,6 +1907,8 @@ void aux_lv_gfx2d_swap_bo(void*display,bool ok){
 			t->cur_dirty_valid=false;
 			t->prev_dirty_count=0;
 			t->cur_dirty_count=0;
+			t->scroll_pending = false;
+			t->scroll_damage_valid = false;
 			void*pixels=gui_window_client_pixels(t->client);
 			if(pixels&&t->display->buf_act){
 				t->display->buf_act->data=pixels;
@@ -2019,6 +2075,70 @@ int aux_lv_gfx2d_sync_back_buffer(void*display){
 	}
 	errno=ENOENT;
 	return -1;
+}
+
+int aux_lv_gfx2d_scroll_rect(
+	void *display, int32_t x, int32_t y,
+	uint32_t width, uint32_t height, int32_t dy
+)
+{
+	if (!unit || !display || !width || !height || !dy) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (aux_gfx_target *t = unit->targets; t; t = t->next) {
+		if (t->display != display)
+			continue;
+		if (!t->double_buffered || !t->swapped_once || t->failed ||
+		    t->frame_software || !t->dest[0].id || !t->dest[1].id ||
+		    lv_display_get_rotation(t->display) != LV_DISPLAY_ROTATION_0) {
+			t->scroll_pending = false;
+			errno = ENOTSUP;
+			return -1;
+		}
+		if (t->scroll_pending) {
+			t->scroll_pending = false;
+			errno = EBUSY;
+			return -1;
+		}
+		uint32_t mw = t->client->mapped_info.width;
+		uint32_t mh = t->client->mapped_info.height;
+		uint32_t shift = (uint32_t)(dy > 0 ? dy : -dy);
+		if (x < 0 || y < 0 || shift >= height ||
+		    (uint64_t)x + width > mw || (uint64_t)y + height > mh) {
+			errno = EINVAL;
+			return -1;
+		}
+		t->scroll_rect = (lv_area_t){
+			x, y, x + (int32_t)width - 1, y + (int32_t)height - 1
+		};
+		t->scroll_dy = dy;
+		t->scroll_pending = true;
+		return 0;
+	}
+	errno = ENOENT;
+	return -1;
+}
+
+void aux_lv_gfx2d_expand_damage(void *display, gui_rect *damage)
+{
+	if (!unit || !display || !damage)
+		return;
+	for (aux_gfx_target *t = unit->targets; t; t = t->next) {
+		if (t->display != display)
+			continue;
+		if (!t->scroll_damage_valid)
+			return;
+		gui_rect sr = {
+			.x = t->scroll_damage.x1,
+			.y = t->scroll_damage.y1,
+			.width = (uint32_t)(t->scroll_damage.x2 - t->scroll_damage.x1 + 1),
+			.height = (uint32_t)(t->scroll_damage.y2 - t->scroll_damage.y1 + 1),
+		};
+		*damage = gui_rect_union(damage, &sr);
+		t->scroll_damage_valid = false;
+		return;
+	}
 }
 
 void aux_lv_gfx2d_release_image(void*display,const void*data){

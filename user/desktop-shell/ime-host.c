@@ -552,10 +552,10 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	need_present=!ime->rendered||ime->controller;
 	if(target_window&&!ime->controller)
 		(void)gui_wm_client_activate(ime->wm_path,target_window,birth);
-	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
-	(void)gui_window_client_restack(
-		aux_lv_window_client(ime->window),WINDOW_RESTACK_RAISE,13
-	);
+	(void)gui_window_client_restack(aux_lv_window_client(ime->window),
+					WINDOW_RESTACK_RAISE, 13);
+	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),
+					    true, 12);
 	aux_lv_window_set_refresh(ime->window,true);
 	if(need_present){
 		aux_lv_window_become_default(ime->window);

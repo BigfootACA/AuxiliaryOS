@@ -134,7 +134,13 @@ extern void aux_lv_window_consume_input(aux_lv_window *window);
 /* The same destroyed result as aux_lv_window_poll() is returned here. */
 extern int aux_lv_window_dispatch_transients(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
+extern bool aux_lv_window_needs_present(const aux_lv_window *window);
 extern int aux_lv_window_schedule_frame(aux_lv_window*window);
+extern void aux_lv_window_set_continuous_frame(aux_lv_window *window, bool enabled);
+extern int aux_lv_window_scroll_rect(
+	aux_lv_window *window, int32_t x, int32_t y,
+	uint32_t width, uint32_t height, int32_t dy
+);
 extern int aux_lv_window_present_full(aux_lv_window*window);
 /* Ambient owner present: ordinary application frame authority stays revoked. */
 extern int aux_lv_window_present_ambient(aux_lv_window*window);
