@@ -188,8 +188,8 @@ static bool test_prepare_with_wm(const terminal_config*config,const char*path){
 	memset(&ui,0,sizeof(ui));
 	if(terminal_app_init_model(&ui.app,config)<0||
 		terminal_ui_open(&ui,0,&output,SHELL_PREFS_THEME_DARK)<0)return false;
-	strlcpy(ui.wm_socket,path,sizeof(ui.wm_socket));
-	return true;
+	return strlcpy(ui.wm_socket, path, sizeof(ui.wm_socket)) <
+		sizeof(ui.wm_socket);
 }
 
 static void test_wm_show_policy(void){
@@ -201,8 +201,8 @@ static void test_wm_show_policy(void){
 	int result;
 
 	mock_reset();
-	snprintf(path,sizeof(path),"/system/terminal-wm-test-%ld-%u",
-		(long)getpid(),sequence++);
+	snprintf(path, sizeof(path), "/system/twm-%ld-%u",
+		 (long)getpid(), sequence++);
 	named_check(terminal_wm_start(path,(terminal_wm_reply){.error=EBUSY},&child),
 		"terminal policy fixture starts a rejecting WM");
 	if(child){
@@ -217,11 +217,11 @@ static void test_wm_show_policy(void){
 	}
 
 	mock_reset();
-	snprintf(path,sizeof(path),"/system/terminal-wm-test-%ld-%u",
-		(long)getpid(),sequence++);
-	named_check(terminal_wm_start(path,(terminal_wm_reply){
-		.delay_ms=12000U,
-	},&child),
+	snprintf(path, sizeof(path), "/system/twm-%ld-%u",
+		 (long)getpid(), sequence++);
+	terminal_wm_reply slow_reply = { .delay_ms = 10500U };
+
+	named_check(terminal_wm_start(path, slow_reply, &child),
 		"terminal timeout fixture starts a slow-result WM");
 	if(child){
 		errno=0;
@@ -1472,10 +1472,22 @@ static void test_touch_scrollback(void){
 	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,1,9,9)==0&&!app.selection_valid&&
 		test_touch(WINDOW_EVENT_TOUCH_MOTION,1,9,57)==0&&app.view_offset==3&&!app.selecting&&
 		!app.selection_valid,"one finger drags content down into scrollback without selecting");
-	size_t offset=app.view_offset;
-	check(test_touch(WINDOW_EVENT_TOUCH_UP,1,9,57)==0&&app.velocity>0&&
-		terminal_app_touch_tick(&app,app.touch_tick+32)==0&&app.view_offset>offset,
-		"a released drag continues scrolling with inertia");
+	size_t offset = app.view_offset;
+
+	check(test_touch(WINDOW_EVENT_TOUCH_UP, 1, 9, 57) == 0 && app.velocity > 0 &&
+	      terminal_app_touch_tick(&app, app.touch_tick + 15) == 0 &&
+	      (app.view_offset > offset || app.scroll_pixels > 0),
+	      "a released drag advances on a 15 ms vsync tick without skipping");
+	offset = app.view_offset;
+	check(terminal_app_touch_tick(&app, app.touch_tick + 32) == 0 &&
+	      app.view_offset > offset,
+	      "a released drag continues scrolling with inertia");
+	terminal_app_input_lost(&app);
+	offset = app.view_offset;
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN, 1, 9, 9) == 0 &&
+	      test_touch(WINDOW_EVENT_TOUCH_MOTION, 1, 9, 35) == 0 &&
+	      app.view_offset == offset + 1 && app.scroll_pixels == 10 && app.dirty,
+	      "one finger drag preserves sub-row pixel offset between rows");
 	terminal_app_input_lost(&app);
 	offset=app.view_offset;
 	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,1,9,9)==0&&
