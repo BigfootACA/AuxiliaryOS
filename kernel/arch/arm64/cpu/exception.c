@@ -404,6 +404,7 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	user_fault_mapping(t->mm,cpu->far,"FAR");
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
 		log_error("  %s",str);
+	print_reg(cpu);
 	print_iss(cpu);
 	/*
 	 * Post it rather than killing outright. exception_exit_to_user() runs
