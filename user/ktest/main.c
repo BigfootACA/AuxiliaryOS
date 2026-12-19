@@ -257,6 +257,11 @@ static void tcp_sigpipe_handler(int sig){
 static int passed=0,failed=0,skipped=0;
 static intn_t do_open(const char*path,int flags);
 extern bool ktest_tls_schedule_preserves_errno(void);
+#if defined(__aarch64__)
+extern bool ktest_arm64_context_stress(void);
+extern int ktest_arm64_context_worker(void);
+extern bool ktest_arm64_context_tlb;
+#endif
 #if defined(__x86_64__)
 extern bool ktest_x86_fork_signal(void);
 extern bool ktest_x86_tls_limits(void);
@@ -281,7 +286,6 @@ static void test_battstats(void){
 void ktest_check(bool ok,const char*what){
 	check(ok,what);
 }
-
 // for checks an architecture does not provide: reported, never counted as pass
 void ktest_skip(const char*what){
 	skipped++;
@@ -297,6 +301,16 @@ extern void test_fat_crash_write(void);
 extern void test_fat_recover(void);
 extern void test_fat_mount_recover(void);
 extern void test_fat_mount_timing(void);
+#if defined(__aarch64__)
+static void test_arm64_context(void){
+	check(ktest_arm64_context_stress(),"arm64 user registers survive IRQs, syscalls, fork and signals");
+}
+static void test_arm64_context_tlb(void){
+	ktest_arm64_context_tlb=true;
+	check(ktest_arm64_context_stress(),"arm64 user registers survive shared mapping shootdowns");
+	ktest_arm64_context_tlb=false;
+}
+#endif
 extern void test_ipcbus(void);
 extern void test_links(void);
 extern void test_shell_cmdsubst(void);
@@ -19140,6 +19154,23 @@ int main(int argc,char**argv){
 		return ktest_pid_orphan_probe();
 	if(argc==2&&!strcmp(argv[1],"--pid-ppid-probe"))
 		return ktest_pid_ppid_probe();
+#if defined(__aarch64__)
+	if(argc==2&&!strcmp(argv[1],"--arm64-context-worker"))return ktest_arm64_context_worker();
+	if(argc==2&&!strcmp(argv[1],"--arm64-context-tlb-worker")){
+		ktest_arm64_context_tlb=true;
+		return ktest_arm64_context_worker();
+	}
+	if(argc==3&&!strcmp(argv[1],"--test")&&!strcmp(argv[2],"arm64-context-tlb")){
+		test_arm64_context_tlb();
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed?1:0;
+	}
+	if(argc==3&&!strcmp(argv[1],"--test")&&!strcmp(argv[2],"arm64-context")){
+		test_arm64_context();
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed?1:0;
+	}
+#endif
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--setgroups-atomic"))return setgroups(0,NULL)?1:0;
@@ -19292,6 +19323,10 @@ int main(int argc,char**argv){
 			{"seccomp",test_seccomp},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
+#if defined(__aarch64__)
+			{"arm64-context",test_arm64_context},
+			{"arm64-context-tlb",test_arm64_context_tlb},
+#endif
 			{"file-io",test_positional_io},
 			{"file-io",test_positional_io_race},
 			{"procfs",test_procfs},{"dns-resolv-conf",test_dns_resolv_conf_only},

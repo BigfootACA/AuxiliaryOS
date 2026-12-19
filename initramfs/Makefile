@@ -129,6 +129,7 @@ endif
 ifeq ($(ARCH),arm64)
 	test-applets += virt-vmm
 	test-programs += vm-host-selftest
+	test-programs += arm64-state-stress
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\
 	$(addsuffix .yaml,$(kifs-units) $(kifs-test-units))),\
