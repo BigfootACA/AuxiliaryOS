@@ -33,12 +33,13 @@ static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool do
 		clocks_removed=true;
 	}
 	qcom_gcc_drop_park_votes(data);
+	/* A clock firmware consumers still hold is boot protected and cannot unregister: drop the holds first. */
+	clk_provider_boot_handoff_abort(&data->clock_provider);
 	if (data->registered_count) {
 		r = clk_hw_bulk_unregister(data->registered_hws, data->registered_count);
 		if (r)
 			goto rollback;
 	}
-	clk_provider_boot_handoff_abort(&data->clock_provider);
 	data->registered_count=0;
 	return 0;
 rollback:

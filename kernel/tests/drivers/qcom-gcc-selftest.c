@@ -1087,6 +1087,101 @@ done:
 	#undef check
 }
 
+static int release_handoff_count(of_node*node){
+	return of_is_compatible(node,"test,gcc-release-handoff")?1:-ENOENT;
+}
+
+static int release_handoff_resolve(of_node*node,const char*name,unsigned int index,of_phandle_args*args){
+	if(name||index)
+		return ENOENT;
+	return of_parse_phandle_with_args(node,"test,clocks","#clock-cells",0,args);
+}
+
+static struct clk_firmware_binding release_handoff_binding={
+	.count=release_handoff_count,.resolve=release_handoff_resolve,
+};
+
+/*
+ * A probe that defers after registering a clock a firmware consumer still holds
+ * (fastboot: the bootloader's USB) must unwind, or the controller never retries.
+ */
+static __attribute__((noinline)) bool qcom_gcc_release_handoff_test(void){
+	const fdt32_t spec[]={cpu_to_fdt32(1),cpu_to_fdt32(0)};
+	fdt tree=malloc(2048);
+	device supplier={0};
+	device consumer={0};
+	clk_fixed_rate fixed={0};
+	qcom_gcc_data*data=zalloc(sizeof(*data));
+	clk_hw**slots=zalloc(sizeof(*slots));
+	clk_hw**registered=zalloc(sizeof(*registered));
+	clk_hw*hw=NULL;
+	bool hw_registered=false;
+	bool ok=false;
+	int node;
+	int r;
+	if(!tree||!data||!slots||!registered)
+		goto out;
+	if(fdt_create_empty_tree(tree,2048)||(node=fdt_add_subnode(tree,0,"clock-provider"))<0||
+	   fdt_setprop_u32(tree,node,"#clock-cells",1)||fdt_setprop_u32(tree,node,"phandle",1))
+		goto out;
+	if((node=fdt_add_subnode(tree,0,"usb"))<0||fdt_setprop(tree,node,"test,clocks",spec,sizeof(spec))||
+	   fdt_setprop_string(tree,node,"compatible","test,gcc-release-handoff"))
+		goto out;
+	r=clk_firmware_binding_register(&release_handoff_binding);
+	if(r&&r!=EEXIST)
+		goto out;
+	strlcpy(supplier.id,"gcc-release-supplier",sizeof(supplier.id));
+	supplier.status=DEVICE_STARTED;
+	supplier.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-provider")};
+	consumer.status=DEVICE_STARTED;
+	consumer.features.early=true;
+	consumer.features.logger=true;
+	consumer.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb")};
+	hw=clk_fixed_rate_init(&fixed,"gcc-release-held",19200000U);
+	if(!hw||clk_hw_register(hw))
+		goto out;
+	hw_registered=true;
+	slots[0]=hw;
+	registered[0]=hw;
+	data->dev=&supplier;
+	data->clock_provider=(clk_provider){.dev=&supplier,.of_fdt=tree,.of_node=supplier.of.node,.of_node_valid=true,
+		.clocks=slots,.num_clocks=1,.clock_cells=1};
+	data->registered_hws=registered;
+	data->registered_count=1;
+	if((r=clk_boot_handoff_register(&consumer))!=0){
+		log_error("release handoff: consumer handoff registration failed: %s",strerror(r));
+		goto out;
+	}
+	if((r=clk_provider_boot_handoff(&data->clock_provider))!=0){
+		log_error("release handoff: provider handoff failed: %s",strerror(r));
+		goto out;
+	}
+	if(!clk_hw_boot_protected(hw)){
+		log_error("release handoff: the held clock is not boot protected");
+		goto out;
+	}
+	r=qcom_gcc_release(data,false,false,false);
+	ok=!r&&!data->registered_count&&!clk_hw_boot_protected(hw);
+	if(!ok)
+		log_error("release handoff: release returned %s, %u left, protected %d",strerror(r),data->registered_count,
+			clk_hw_boot_protected(hw));
+	if(!r){
+		registered=NULL;
+		hw_registered=false;
+	}
+out:
+	clk_boot_handoff_cancel(&consumer);
+	if(data&&hw_registered)
+		clk_provider_boot_handoff_abort(&data->clock_provider);
+	if(hw_registered&&clk_hw_unregister(hw)!=0)
+		ok=false;
+	free(registered);
+	free(slots);
+	free(data);
+	free(tree);
+	return ok;
+}
+
 /* A video-like controller whose firmware left the root on a PLL it turned off. */
 static int qcom_gcc_shared_park_selftest(void){
 	static const qcom_gcc_parent_desc parents[]={
@@ -1311,6 +1406,8 @@ static int qcom_gcc_shared_park_selftest(void){
 		check(qcom_gcc_registration_unvote_retry_test(),
 			"keep a registration rail whose disable fails so the cleanup can retry it");
 	}
+	check(qcom_gcc_release_handoff_test(),
+		"unwind a probe that defers while a firmware consumer still holds one of its clocks");
 	qcom_gcc_park_kept_pll_test(xo_hw,&passed,&failed);
 	qcom_gcc_park_voted_pll_test(xo_hw,&passed,&failed);
 done:
