@@ -219,6 +219,7 @@ struct efi_domain{
 	uint64_t variable_generation;
 	bool variables_read_only;
 	bool variables_frozen;
+	bool reset_to_runner;
 	bool reset_requested;
 	uint32_t reset_type;
 	uint64_t reset_status;

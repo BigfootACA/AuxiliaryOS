@@ -263,6 +263,9 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
 	if((r=check_map_limit(domain,path,map_limit)))goto done;
+	mutex_lock_uninterruptible(&domain->lock);
+	domain->reset_to_runner=true;
+	mutex_unlock(&domain->lock);
 	child=user_task_create_format_args_with_flags(
 		"efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),
 		domain_context_release,file_path_is_url(path)?FILE_URL:0,mode

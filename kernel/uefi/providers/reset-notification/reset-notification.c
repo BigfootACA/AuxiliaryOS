@@ -194,6 +194,15 @@ static noreturn void execute_reset(efi_execution *image, cpu_context *context, u
 	task_exit(0);
 }
 
+static noreturn void finish_reset(efi_execution *image, cpu_context *context, uintn_t type)
+{
+	if (image->domain->reset_to_runner) {
+		efi_execution_abort(image, reset_pc(context), "ResetSystem");
+		task_exit(0);
+	}
+	execute_reset(image, context, type);
+}
+
 static void dispatch_done(efi_execution *image, task *owner, cpu_context *context, void *data,
 			  efi_status status);
 
@@ -224,7 +233,7 @@ static void dispatch_done(efi_execution *image, task *owner, cpu_context *contex
 	}
 	uintn_t type = dispatch->reset_type;
 	dispatch_release(dispatch);
-	execute_reset(image, context, type);
+	finish_reset(image, context, type);
 }
 
 bool efi_reset_notification_begin(efi_execution *image, task *owner, cpu_context *context,
@@ -242,20 +251,20 @@ bool efi_reset_notification_begin(efi_execution *image, task *owner, cpu_context
 			state->resetting = true;
 		if (instance)
 			efi_provider_call_put(image->domain, instance);
-		execute_reset(image, context, args[0]);
+		finish_reset(image, context, args[0]);
 	}
 	state->resetting = true;
 	efi_reset_dispatch *dispatch = zalloc(sizeof(*dispatch));
 	if (!dispatch) {
 		efi_provider_call_put(image->domain, instance);
-		execute_reset(image, context, args[0]);
+		finish_reset(image, context, args[0]);
 	}
 	dispatch->count = list_count(state->callbacks);
 	dispatch->targets = calloc(dispatch->count, sizeof(*dispatch->targets));
 	if (!dispatch->targets) {
 		efi_provider_call_put(image->domain, instance);
 		free(dispatch);
-		execute_reset(image, context, args[0]);
+		finish_reset(image, context, args[0]);
 	}
 	{
 		size_t index = 0;
