@@ -24,9 +24,11 @@
 #define DESKTOP_SESSION_ERROR "org.auxiliaryos.session.Error."
 
 static volatile sig_atomic_t desktop_session_received_signal;
-static desktop_saved_state_store desktop_session_saved_state={.bus=-1};
 static desktop_activity_wm_cache desktop_session_wm_cache={
 	.bus=-1,.activity_watch=-1,.scene_watch=-1
+};
+static desktop_saved_state_store desktop_session_saved_state={
+	.bus=-1,.methods={-1,-1,-1,-1}
 };
 
 static void desktop_session_signal_handler(int signal_number){

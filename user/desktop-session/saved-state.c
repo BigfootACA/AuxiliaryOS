@@ -127,5 +127,5 @@ void desktop_saved_state_close(desktop_saved_state_store*store){
 	if(!store)return;
 	for(size_t i=0;i<sizeof(store->methods)/sizeof(*store->methods);i++)
 		if(store->methods[i]>=0)ipcbus_close(store->methods[i]);
-	*store=(desktop_saved_state_store){.bus=-1};
+	*store=(desktop_saved_state_store){.bus=-1,.methods={-1,-1,-1,-1}};
 }
