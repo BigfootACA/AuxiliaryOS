@@ -57,6 +57,8 @@ struct aux_lv_app_host{
 	bool once;
 	/* The whole output with no frame, as a test pattern takes it; width and height give its size. */
 	bool fullscreen;
+	/* Alpha-blended borderless surface, e.g. modal choosers over another app. */
+	bool transparent;
 	/* Kernel-validated placement declaration; zero uses the normal app default. */
 	uint32_t capabilities;
 	/* Optional window transport override; NULL uses the normal IPC transport. */

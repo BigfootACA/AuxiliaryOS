@@ -1274,12 +1274,20 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	aux_lv_fonts_apply(window->display);
 
 	if(!options->no_input){
+		uint32_t slop = shell_prefs_scale(10U, options->dpi ? options->dpi :
+						  shell_prefs_ui_dpi());
+
+		if (slop < 10U)
+			slop = 10U;
+		if (slop > 48U)
+			slop = 48U;
 		window->pointer=lv_indev_create();
 		if(!window->pointer){errno=ENOMEM;goto fail;}
 		lv_indev_set_type(window->pointer,LV_INDEV_TYPE_POINTER);
 		lv_indev_set_read_cb(window->pointer,aux_lv_pointer_read);
 		lv_indev_set_display(window->pointer,window->display);
 		lv_indev_set_user_data(window->pointer,window);
+		lv_indev_set_scroll_limit(window->pointer, (uint8_t)slop);
 		{
 			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
 			if(timer)lv_timer_pause(timer);

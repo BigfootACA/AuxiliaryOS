@@ -352,6 +352,16 @@ int aux_lv_set_accessible_name(void*object,const char*name){
 	return 0;
 }
 
+const char *aux_lv_get_accessible_name(void *object)
+{
+	aux_lv_accessible_metadata *metadata;
+
+	if (!object)
+		return NULL;
+	metadata = aux_lv_accessible_metadata_get(object);
+	return metadata ? metadata->name : NULL;
+}
+
 static bool aux_lv_role_compatible(lv_obj_t*object,gui_accessibility_role native,gui_accessibility_role role){
 	if(role==native)return true;
 	if((native==GUI_ACCESSIBILITY_ROLE_GROUP||native==GUI_ACCESSIBILITY_ROLE_LIST)&&

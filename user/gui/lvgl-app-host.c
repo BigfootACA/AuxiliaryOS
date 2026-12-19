@@ -104,6 +104,8 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 ){
 	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
 	char path[GUI_WINDOW_PATH_MAX];
+	if (aux_m3_handle_back(aux_lv_window_display(window)))
+		return AUX_LV_APP_BACK_HANDLED;
 	switch(host->back?host->back(host->opaque):AUX_LV_APP_BACK_UNHANDLED){
 	case AUX_LV_APP_BACK_HANDLED:return AUX_LV_APP_BACK_HANDLED;
 	case AUX_LV_APP_BACK_QUIT:return AUX_LV_APP_BACK_QUIT;
@@ -310,12 +312,14 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			}
 		}
 		if (!have_work) {
+			uint32_t gap = shell_prefs_scale(4U, dpi);
+
 			prefs.dpi = dpi;
 			shell_prefs_safe_area(&prefs, caps.width, caps.height, 0, &top, &bottom);
-			if (top < safe.top)
-				top = safe.top;
-			if (bottom < safe.bottom)
-				bottom = safe.bottom;
+			if (safe.top && top < safe.top + gap)
+				top = safe.top + gap;
+			if (safe.bottom && bottom < safe.bottom + gap)
+				bottom = safe.bottom + gap;
 		}
 		if(right>left&&caps.height>top+bottom){
 			win_x=(int64_t)left;
@@ -336,8 +340,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.dpi=dpi,
 		.title=_(host->title),
 		.application=application,
-		.decorated=decorated,
-		.fullscreen=host->fullscreen,
+		.decorated = decorated && !host->transparent,
+		.fullscreen = host->fullscreen,
+		.transparent = host->transparent,
 		.capabilities=host->capabilities?host->capabilities:
 			(host->fullscreen?0U:WINDOW_WINDOW_CAPABILITY_RESIZE|
 			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT),
@@ -436,7 +441,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
 			}
 			if(observer.error){errno=observer.error;result=-1;break;}
-			if(observer.quit||(host->once&&observer.presented)){result=0;break;}
+			if (observer.quit || aux_lv_app_stopping ||
+			    (host->once && observer.presented)) {
+				result = 0;
+				break;
+			}
 			if(!client->mapping)continue;
 			if (observer.presented_generation == client->mapped_info.generation)
 				rendered_generation = client->mapped_info.generation;
@@ -452,7 +461,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(aux_lv_app_redrawing){
 				aux_lv_app_redrawing=0;observer.redraw=true;
 			}
-			if(observer.quit){result=0;break;}
+			if (observer.quit || aux_lv_app_stopping) {
+				result = 0;
+				break;
+			}
 			if(observer.back){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)==AUX_LV_APP_BACK_QUIT){result=0;break;}

@@ -205,6 +205,7 @@ extern bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y);
  * shows: an operator key showing a sign says what it does. NULL takes it back.
  */
 extern int aux_lv_set_accessible_name(void*object,const char*name);
+extern const char *aux_lv_get_accessible_name(void *object);
 extern int aux_lv_set_accessible_role(void*object,gui_accessibility_role role);
 extern int aux_lv_clear_accessible_role(void*object);
 

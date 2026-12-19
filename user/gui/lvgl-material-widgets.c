@@ -17,6 +17,7 @@ typedef struct aux_m3_app_bar_state{
 	lv_obj_t*title;
 	lv_obj_t*actions;
 	lv_obj_t*header;
+	lv_obj_t *backdrop;
 	lv_obj_t*panel;
 	lv_obj_t*overflow;
 	lv_display_t*display;
@@ -146,6 +147,129 @@ static void aux_m3_app_bar_apply_pad(aux_m3_app_bar_state*state,bool enable){
 	}
 }
 
+static void aux_m3_overflow_title_marker(lv_event_t *event)
+{
+	(void)event;
+}
+
+static bool aux_m3_is_overflow_title(lv_obj_t *obj)
+{
+	uint32_t count;
+
+	if (!obj)
+		return false;
+	count = lv_obj_get_event_count(obj);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_event_dsc_t *dsc = lv_obj_get_event_dsc(obj, i);
+
+		if (dsc && lv_event_dsc_get_cb(dsc) == aux_m3_overflow_title_marker)
+			return true;
+	}
+	return false;
+}
+
+static lv_obj_t *aux_m3_find_overflow_title(lv_obj_t *button)
+{
+	uint32_t count = button ? lv_obj_get_child_count(button) : 0;
+
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(button, (int32_t)i);
+
+		if (aux_m3_is_overflow_title(child))
+			return child;
+	}
+	return NULL;
+}
+
+static void aux_m3_app_bar_style_item(lv_obj_t *obj, bool menu)
+{
+	uint32_t count;
+	lv_obj_t *title_label;
+
+	if (!obj || !lv_obj_check_type(obj, &lv_button_class))
+		return;
+	title_label = aux_m3_find_overflow_title(obj);
+	if (!menu) {
+		if (title_label)
+			lv_obj_delete(title_label);
+		lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+		lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_CENTER,
+				      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_LEFT, 0);
+		lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_RIGHT, 0);
+		lv_obj_remove_local_style_prop(obj, LV_STYLE_PAD_COLUMN, 0);
+		lv_obj_remove_local_style_prop(obj, LV_STYLE_RADIUS, 0);
+		lv_obj_remove_local_style_prop(obj, LV_STYLE_MIN_WIDTH, 0);
+		return;
+	}
+	lv_obj_set_width(obj, LV_PCT(100));
+	lv_obj_set_height(obj, aux_m3_dp(48));
+	lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_START,
+			      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_hor(obj, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_column(obj, aux_m3_dp(12), 0);
+	lv_obj_set_style_radius(obj, aux_m3_dp(8), 0);
+	count = lv_obj_get_child_count(obj);
+	if (title_label) {
+		const char *name = aux_lv_get_accessible_name(obj);
+
+		if (name && name[0])
+			lv_label_set_text(title_label, name);
+		return;
+	}
+	/* Add a visible action title for icon-only buttons from accessible name. */
+	if (count == 1U) {
+		const char *name = aux_lv_get_accessible_name(obj);
+
+		if (name && name[0]) {
+			lv_obj_t *lbl = lv_label_create(obj);
+
+			if (lbl) {
+				lv_label_set_text(lbl, name);
+				lv_obj_set_style_text_font(lbl, aux_lv_font_px(15), 0);
+				lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+				lv_obj_set_flex_grow(lbl, 1);
+				lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+				lv_obj_add_event_cb(lbl, aux_m3_overflow_title_marker,
+						    LV_EVENT_DELETE, NULL);
+			}
+		}
+	}
+}
+
+static void aux_m3_app_bar_style_panel_items(aux_m3_app_bar_state *state, bool menu)
+{
+	uint32_t count;
+
+	if (!state || !state->panel)
+		return;
+	if (state->actions) {
+		if (menu) {
+			lv_obj_set_width(state->actions, LV_PCT(100));
+			lv_obj_set_flex_flow(state->actions, LV_FLEX_FLOW_COLUMN);
+			lv_obj_set_flex_align(state->actions, LV_FLEX_ALIGN_START,
+					      LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+			lv_obj_set_style_pad_row(state->actions, aux_m3_dp(2), 0);
+		} else {
+			lv_obj_set_size(state->actions, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+			lv_obj_set_flex_flow(state->actions, LV_FLEX_FLOW_ROW);
+			lv_obj_set_flex_align(state->actions, LV_FLEX_ALIGN_START,
+					      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+			lv_obj_set_style_pad_column(state->actions, aux_m3_dp(4), 0);
+		}
+		count = lv_obj_get_child_count(state->actions);
+		for (uint32_t i = 0; i < count; i++)
+			aux_m3_app_bar_style_item(lv_obj_get_child(state->actions, (int32_t)i), menu);
+	}
+	count = lv_obj_get_child_count(state->panel);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(state->panel, (int32_t)i);
+
+		if (child != state->actions)
+			aux_m3_app_bar_style_item(child, menu);
+	}
+}
+
 static void aux_m3_app_bar_deleted(lv_event_t*event){
 	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
 	if(!state)return;
@@ -159,6 +283,8 @@ static void aux_m3_app_bar_deleted(lv_event_t*event){
 	if(state->display&&state->layer&&
 		lv_display_get_layer_top(state->display)==state->layer){
 		if(state->header)lv_obj_delete(state->header);
+		if (state->backdrop)
+			lv_obj_delete(state->backdrop);
 		if(state->panel)lv_obj_delete(state->panel);
 		if(state->overflow)lv_obj_delete(state->overflow);
 	}
@@ -166,22 +292,47 @@ static void aux_m3_app_bar_deleted(lv_event_t*event){
 	free(state);
 }
 
+static void aux_m3_app_bar_panel_close(aux_m3_app_bar_state *state);
+
+static void aux_m3_app_bar_backdrop_clicked(lv_event_t *event)
+{
+	aux_m3_app_bar_state *state = lv_event_get_user_data(event);
+
+	aux_m3_app_bar_panel_close(state);
+}
+
 static void aux_m3_app_bar_overflow(lv_event_t*event){
 	aux_m3_app_bar_state*state=lv_event_get_user_data(event);
 	if(!state||!state->panel)return;
-	if(lv_obj_has_flag(state->panel,LV_OBJ_FLAG_HIDDEN))
-		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
-	else lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
-	if (lv_obj_has_flag(state->panel, LV_OBJ_FLAG_HIDDEN))
-		aux_m3_app_bar_hidden_focus(state, state->panel);
-	else
+	if (lv_obj_has_flag(state->panel, LV_OBJ_FLAG_HIDDEN)) {
+		aux_m3_app_bar_style_panel_items(state, true);
+		if (state->backdrop) {
+			lv_obj_clear_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
+			lv_obj_move_foreground(state->backdrop);
+		}
+		lv_obj_clear_flag(state->panel, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_move_foreground(state->panel);
+		if (state->overflow)
+			lv_obj_move_foreground(state->overflow);
+		lv_obj_update_layout(state->panel);
 		aux_m3_app_bar_restore_hidden_focus(state);
+	} else {
+		aux_m3_app_bar_panel_close(state);
+	}
 }
 
 static void aux_m3_app_bar_panel_close(aux_m3_app_bar_state*state){
 	if(!state||!state->panel||lv_obj_has_flag(state->panel,LV_OBJ_FLAG_HIDDEN))return;
 	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
+	if (state->backdrop)
+		lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
 	aux_m3_app_bar_hidden_focus(state,state->panel);
+	if (state->display) {
+		lv_obj_t *scr = lv_display_get_screen_active(state->display);
+
+		if (scr)
+			lv_obj_invalidate(scr);
+	}
 }
 
 static void aux_m3_app_bar_item_clicked(lv_event_t*event){
@@ -239,12 +390,17 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 		aux_m3_app_bar_apply_pad(state,false);
 	}
 	if(controls){
+		aux_m3_app_bar_style_panel_items(state, true);
 		lv_obj_clear_flag(state->overflow,LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, true);
+		if (state->backdrop)
+			lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
 		lv_obj_clear_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->panel,LV_OBJ_FLAG_HIDDEN);
 		aux_m3_app_bar_hidden_focus(state, state->panel);
 	}else{
+		if (state->backdrop)
+			lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->overflow, LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
 	}
@@ -254,6 +410,9 @@ static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
 	lv_obj_t*child;
 	int32_t target;
 	if(!state||!state->bar||!state->panel)return;
+	aux_m3_app_bar_style_panel_items(state, false);
+	if (state->backdrop)
+		lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
 	if(state->header){
 		if(state->title&&lv_obj_get_parent(state->title)==state->header){
 			lv_obj_set_parent(state->title,state->bar);
@@ -426,8 +585,15 @@ lv_obj_t*aux_m3_button(
 
 lv_obj_t*aux_m3_button_label(lv_obj_t*button){
 	int32_t count=button?(int32_t)lv_obj_get_child_count(button):0;
-	lv_obj_t*last=count?lv_obj_get_child(button,count-1):NULL;
-	return last&&lv_obj_check_type(last,&lv_label_class)?last:NULL;
+
+	for (int32_t i = count - 1; i >= 0; i--) {
+		lv_obj_t *child = lv_obj_get_child(button, i);
+
+		if (child && lv_obj_check_type(child, &lv_label_class) &&
+		    !aux_m3_is_overflow_title(child))
+			return child;
+	}
+	return NULL;
 }
 
 lv_obj_t*aux_m3_card(lv_obj_t*parent,aux_m3_card_kind kind){
@@ -438,6 +604,7 @@ lv_obj_t*aux_m3_card(lv_obj_t*parent,aux_m3_card_kind kind){
 	else if(kind==AUX_M3_CARD_ELEVATED)style=&s->card_elevated;
 	lv_obj_add_style(card,style,0);
 	lv_obj_remove_flag(card,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_flag(card, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
 	lv_obj_set_size(card,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(card,aux_m3_dp(8),0);
@@ -487,25 +654,56 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	lv_obj_remove_flag(state->header,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(state->header,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
 	lv_obj_align(state->header,LV_ALIGN_TOP_MID,0,0);
-	state->panel=lv_obj_create(state->layer);
-	if(!state->panel){
+	state->backdrop = lv_obj_create(state->layer);
+	if (state->backdrop) {
+		lv_obj_remove_style_all(state->backdrop);
+		lv_obj_set_size(state->backdrop, LV_PCT(100), LV_PCT(100));
+		lv_obj_set_style_bg_color(state->backdrop, lv_color_black(), 0);
+		lv_obj_set_style_bg_opa(state->backdrop, LV_OPA_20, 0);
+		lv_obj_remove_flag(state->backdrop, LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_add_flag(state->backdrop,
+				LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_IGNORE_LAYOUT |
+				LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_event_cb(state->backdrop, aux_m3_app_bar_backdrop_clicked,
+				    LV_EVENT_CLICKED, state);
+	}
+	state->panel = lv_obj_create(state->layer);
+	if (!state->panel) {
+		if (state->backdrop)
+			lv_obj_delete(state->backdrop);
 		lv_obj_delete(state->header);
 		free(state);
 		return bar;
 	}
-	lv_obj_add_style(state->panel,&aux_m3_styles_get()->menu_surface,0);
-	lv_obj_set_width(state->panel,LV_PCT(100));
-	lv_obj_set_height(state->panel,LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(state->panel,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_add_style(state->panel, &aux_m3_styles_get()->menu_surface, 0);
+	{
+		int32_t disp_w = state->display ?
+			lv_display_get_horizontal_resolution(state->display) : 0;
+		int32_t panel_w = aux_m3_dp(240);
+
+		if (disp_w > aux_m3_dp(16) && panel_w > disp_w - aux_m3_dp(16))
+			panel_w = disp_w - aux_m3_dp(16);
+		lv_obj_set_width(state->panel, panel_w);
+	}
+	lv_obj_set_height(state->panel, LV_SIZE_CONTENT);
+	lv_obj_set_style_max_height(state->panel, LV_PCT(75), 0);
+	lv_obj_set_flex_flow(state->panel, LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(
-		state->panel,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+		state->panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START
 	);
-	lv_obj_set_style_pad_all(state->panel,aux_m3_dp(8),0);
-	lv_obj_set_style_pad_column(state->panel,aux_m3_dp(4),0);
-	lv_obj_add_flag(state->panel,LV_OBJ_FLAG_IGNORE_LAYOUT|LV_OBJ_FLAG_HIDDEN);
-	lv_obj_align(state->panel,LV_ALIGN_TOP_MID,0,aux_m3_dp(56));
+	lv_obj_set_style_pad_all(state->panel, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_row(state->panel, aux_m3_dp(2), 0);
+	lv_obj_set_style_radius(state->panel, aux_m3_dp(12), 0);
+	lv_obj_set_style_border_width(state->panel, aux_m3_dp(1), 0);
+	lv_obj_set_style_border_color(state->panel, aux_m3_scheme_current()->outline_variant, 0);
+	lv_obj_set_scroll_dir(state->panel, LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(state->panel, LV_SCROLLBAR_MODE_AUTO);
+	lv_obj_add_flag(state->panel, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+	lv_obj_align(state->panel, LV_ALIGN_TOP_RIGHT, -aux_m3_dp(8), aux_m3_dp(56));
 	state->overflow=aux_m3_button(state->layer,AUX_M3_BUTTON_ICON,LV_SYMBOL_BARS,NULL);
 	if(!state->overflow){
+		if (state->backdrop)
+			lv_obj_delete(state->backdrop);
 		lv_obj_delete(state->header);
 		lv_obj_delete(state->panel);
 		free(state);
@@ -564,7 +762,6 @@ lv_obj_t*aux_m3_page(lv_obj_t*parent){
 	lv_obj_set_style_pad_row(page,aux_m3_dp(8),0);
 	lv_obj_set_scroll_dir(page,LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(page,LV_SCROLLBAR_MODE_ACTIVE);
-	lv_obj_remove_flag(page,LV_OBJ_FLAG_CLICKABLE);
 	return page;
 }
 
@@ -1701,42 +1898,240 @@ lv_obj_t*aux_m3_tabs(lv_obj_t*parent){
 	return tabs;
 }
 
-lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text){
-	lv_obj_t*dialog=lv_msgbox_create(parent);
-	lv_obj_t*label,*content=lv_msgbox_get_content(dialog);
-	lv_obj_set_width(dialog,LV_PCT(90));
-	lv_obj_set_style_max_width(dialog,aux_m3_dp(400),0);
-	lv_obj_set_style_max_height(dialog,LV_PCT(85),0);
-	if(content){
-		lv_obj_set_scroll_dir(content,LV_DIR_VER);
-		lv_obj_set_scrollbar_mode(content,LV_SCROLLBAR_MODE_AUTO);
+static lv_obj_t *aux_m3_dialog_dismiss_button(lv_obj_t *dialog)
+{
+	lv_obj_t *footer = dialog ? lv_msgbox_get_footer(dialog) : NULL;
+	const char *cancel = _("Cancel");
+	const char *close_lbl = _("Close");
+	uint32_t count;
+
+	if (!footer)
+		return NULL;
+	count = lv_obj_get_child_count(footer);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *btn = lv_obj_get_child(footer, (int32_t)i);
+		lv_obj_t *lbl = aux_m3_button_label(btn);
+		const char *txt = lbl ? lv_label_get_text(lbl) : NULL;
+
+		if (!txt)
+			continue;
+		if (!strcmp(txt, cancel) || !strcmp(txt, close_lbl) ||
+		    !strcmp(txt, "Cancel") || !strcmp(txt, "Close"))
+			return btn;
 	}
-	if(title){
-		label=lv_msgbox_add_title(dialog,title);
-		aux_m3_text_set_role(label,AUX_M3_TEXT_TITLE);
-		lv_obj_set_height(lv_msgbox_get_header(dialog),LV_SIZE_CONTENT);
+	return NULL;
+}
+
+static void aux_m3_dialog_dismiss(lv_obj_t *dialog)
+{
+	lv_obj_t *btn;
+
+	if (!dialog || !lv_obj_is_valid(dialog))
+		return;
+	btn = aux_m3_dialog_dismiss_button(dialog);
+	if (btn)
+		lv_obj_send_event(btn, LV_EVENT_CLICKED, NULL);
+	else
+		lv_msgbox_close(dialog);
+}
+
+static void aux_m3_dialog_backdrop_clicked(lv_event_t *event)
+{
+	lv_obj_t *backdrop = lv_event_get_current_target(event);
+	lv_obj_t *dialog = lv_event_get_user_data(event);
+
+	if (lv_event_get_target(event) != backdrop)
+		return;
+	aux_m3_dialog_dismiss(dialog);
+}
+
+lv_obj_t *aux_m3_dialog(lv_obj_t *parent, const char *title, const char *text)
+{
+	lv_display_t *saved_disp = lv_display_get_default();
+	lv_display_t *target_disp = parent ? lv_obj_get_display(parent) : saved_disp;
+	lv_obj_t *dialog, *backdrop, *label, *content;
+
+	if (target_disp && target_disp != saved_disp)
+		lv_display_set_default(target_disp);
+	/* Always create modal dialogs on layer_top with a full-screen scrim. */
+	dialog = lv_msgbox_create(NULL);
+	if (target_disp && target_disp != saved_disp)
+		lv_display_set_default(saved_disp);
+	if (!dialog)
+		return NULL;
+	backdrop = lv_obj_get_parent(dialog);
+	if (backdrop) {
+		lv_obj_set_style_bg_opa(backdrop, LV_OPA_50, 0);
+		lv_obj_add_flag(backdrop, LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(backdrop, aux_m3_dialog_backdrop_clicked,
+				    LV_EVENT_CLICKED, dialog);
 	}
-	if(text){
-		label=lv_msgbox_add_text(dialog,text);
-		aux_m3_text_set_role(label,AUX_M3_TEXT_BODY_SMALL);
+	lv_obj_set_width(dialog, LV_PCT(90));
+	lv_obj_set_height(dialog, LV_SIZE_CONTENT);
+	lv_obj_set_style_max_width(dialog, aux_m3_dp(420), 0);
+	lv_obj_set_style_max_height(dialog, LV_PCT(85), 0);
+	lv_obj_center(dialog);
+	content = lv_msgbox_get_content(dialog);
+	if (content) {
+		lv_obj_set_width(content, LV_PCT(100));
+		lv_obj_set_height(content, LV_SIZE_CONTENT);
+		lv_obj_set_flex_grow(content, 0);
+		lv_obj_set_style_max_height(content, LV_PCT(65), 0);
+		lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_style_pad_row(content, aux_m3_dp(8), 0);
+		lv_obj_set_scroll_dir(content, LV_DIR_VER);
+		lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_AUTO);
+	}
+	if (title) {
+		lv_obj_t *header;
+
+		label = lv_msgbox_add_title(dialog, title);
+		aux_m3_text_set_role(label, AUX_M3_TEXT_TITLE);
+		lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+		header = lv_msgbox_get_header(dialog);
+		if (header) {
+			lv_obj_set_width(header, LV_PCT(100));
+			lv_obj_set_height(header, LV_SIZE_CONTENT);
+		}
+	}
+	if (text) {
+		label = lv_msgbox_add_text(dialog, text);
+		aux_m3_text_set_role(label, AUX_M3_TEXT_BODY_SMALL);
+		lv_obj_set_width(label, LV_PCT(100));
+		lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
 	}
 	return dialog;
 }
 
-lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label){
-	lv_obj_t*footer;
-	lv_obj_t*button=dialog?lv_msgbox_add_footer_button(dialog,label):NULL;
-	if(!button)return NULL;
-	footer=lv_msgbox_get_footer(dialog);
-	if(footer){
-		lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-		lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
-		lv_obj_set_height(footer,LV_SIZE_CONTENT);
+static void aux_m3_dialog_adopt_children(lv_obj_t *dialog)
+{
+	lv_obj_t *header = lv_msgbox_get_header(dialog);
+	lv_obj_t *content = lv_msgbox_get_content(dialog);
+	lv_obj_t *footer = lv_msgbox_get_footer(dialog);
+	int32_t i = 0;
+
+	if (!content)
+		return;
+	while (i < (int32_t)lv_obj_get_child_count(dialog)) {
+		lv_obj_t *child = lv_obj_get_child(dialog, i);
+
+		if (child == header || child == content || child == footer) {
+			i++;
+			continue;
+		}
+		lv_obj_set_parent(child, content);
 	}
-	lv_obj_set_size(button,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+}
+
+lv_obj_t *aux_m3_dialog_action(lv_obj_t *dialog, const char *label)
+{
+	lv_obj_t *footer;
+	lv_obj_t *button = dialog ? lv_msgbox_add_footer_button(dialog, label) : NULL;
+
+	if (!button)
+		return NULL;
+	aux_m3_dialog_adopt_children(dialog);
+	footer = lv_msgbox_get_footer(dialog);
+	if (footer) {
+		lv_obj_set_width(footer, LV_PCT(100));
+		lv_obj_set_height(footer, LV_SIZE_CONTENT);
+		lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_END,
+				      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_column(footer, aux_m3_dp(8), 0);
+		lv_obj_set_style_pad_row(footer, aux_m3_dp(6), 0);
+	}
+	lv_obj_set_size(button, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
 	return button;
 }
 
-void aux_m3_dialog_close(lv_obj_t*dialog){
-	if(dialog)lv_msgbox_close(dialog);
+void aux_m3_dialog_close(lv_obj_t *dialog)
+{
+	if (dialog)
+		lv_msgbox_close(dialog);
+}
+
+bool aux_m3_overlay_open(lv_display_t *display)
+{
+	lv_obj_t *top;
+	uint32_t count;
+
+	if (!display)
+		display = lv_display_get_default();
+	if (!display)
+		return false;
+	for (aux_m3_app_bar_state *s = aux_m3_app_bar_states; s; s = s->next) {
+		if (s->display == display && s->panel &&
+		    !lv_obj_has_flag(s->panel, LV_OBJ_FLAG_HIDDEN))
+			return true;
+	}
+	top = lv_display_get_layer_top(display);
+	if (!top)
+		return false;
+	count = lv_obj_get_child_count(top);
+	for (int32_t i = (int32_t)count - 1; i >= 0; i--) {
+		lv_obj_t *child = lv_obj_get_child(top, i);
+
+		if (!child || lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN))
+			continue;
+#if LV_USE_DROPDOWN
+		if (lv_obj_check_type(child, &lv_dropdownlist_class))
+			return true;
+#endif
+#if LV_USE_MSGBOX
+		if (lv_obj_check_type(child, &lv_msgbox_backdrop_class) ||
+		    lv_obj_check_type(child, &lv_msgbox_class))
+			return true;
+#endif
+	}
+	return false;
+}
+
+bool aux_m3_handle_back(lv_display_t *display)
+{
+	lv_obj_t *top;
+	uint32_t count;
+
+	if (!display)
+		display = lv_display_get_default();
+	if (!display)
+		return false;
+	for (aux_m3_app_bar_state *s = aux_m3_app_bar_states; s; s = s->next) {
+		if (s->display == display && s->panel &&
+		    !lv_obj_has_flag(s->panel, LV_OBJ_FLAG_HIDDEN)) {
+			aux_m3_app_bar_panel_close(s);
+			return true;
+		}
+	}
+	top = lv_display_get_layer_top(display);
+	if (!top)
+		return false;
+	count = lv_obj_get_child_count(top);
+	for (int32_t i = (int32_t)count - 1; i >= 0; i--) {
+		lv_obj_t *child = lv_obj_get_child(top, i);
+
+		if (!child || lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN))
+			continue;
+#if LV_USE_DROPDOWN
+		if (lv_obj_check_type(child, &lv_dropdownlist_class)) {
+			lv_obj_delete(child);
+			return true;
+		}
+#endif
+#if LV_USE_MSGBOX
+		if (lv_obj_check_type(child, &lv_msgbox_backdrop_class)) {
+			lv_obj_t *box = lv_obj_get_child(child, 0);
+
+			if (box && lv_obj_check_type(box, &lv_msgbox_class)) {
+				aux_m3_dialog_dismiss(box);
+				return true;
+			}
+		}
+		if (lv_obj_check_type(child, &lv_msgbox_class)) {
+			aux_m3_dialog_dismiss(child);
+			return true;
+		}
+#endif
+	}
+	return false;
 }

@@ -262,6 +262,9 @@ extern lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text);
 /* A text button at the end of the dialog's action row. */
 extern lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label);
 extern void aux_m3_dialog_close(lv_obj_t*dialog);
+/* Dismisses the topmost open overflow menu, dropdown, or modal dialog. */
+extern bool aux_m3_handle_back(lv_display_t *display);
+extern bool aux_m3_overlay_open(lv_display_t *display);
 
 #ifdef __cplusplus
 }

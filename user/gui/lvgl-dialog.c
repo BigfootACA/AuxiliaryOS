@@ -137,7 +137,7 @@ static void aux_lv_dialog_finish(
 static void aux_lv_dialog_action_clicked(lv_event_t*event){
 	aux_lv_dialog*dialog=lv_event_get_user_data(event);
 	aux_lv_dialog_response response=(aux_lv_dialog_response)(uintptr_t)
-		lv_obj_get_user_data(lv_event_get_target(event));
+		lv_obj_get_user_data(lv_event_get_current_target(event));
 	aux_lv_dialog_finish(dialog,response);
 }
 
@@ -151,15 +151,35 @@ static void aux_lv_dialog_observe(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
 	aux_lv_dialog*dialog=opaque;
-	(void)window;
 	if(!dialog||!event)return;
 	if(event->type==WINDOW_EVENT_DESTROYED){
 		aux_lv_dialog_finish(dialog,AUX_LV_DIALOG_CANCEL);
 		return;
 	}
+	if (event->type == WINDOW_EVENT_GESTURE &&
+	    event->gesture.action == WINDOW_GESTURE_ACTION_BACK_COMMIT) {
+		gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
+
+		if (client)
+			(void)gui_window_client_complete_back(
+				client, client->info.navigation_epoch,
+				event->gesture.gesture, event->gesture.revision, true
+			);
+		aux_lv_dialog_finish(dialog, AUX_LV_DIALOG_CANCEL);
+		return;
+	}
 	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY||event->input.input_value!=1)return;
 	if(event->input.input_code==KEY_ESC||event->input.input_code==KEY_BACK)
 		aux_lv_dialog_finish(dialog,AUX_LV_DIALOG_CANCEL);
+}
+
+static void aux_lv_dialog_scrim_clicked(lv_event_t *event)
+{
+	aux_lv_dialog *dialog = lv_event_get_user_data(event);
+
+	if (lv_event_get_target(event) != lv_event_get_current_target(event))
+		return;
+	aux_lv_dialog_finish(dialog, AUX_LV_DIALOG_CANCEL);
 }
 
 lv_obj_t*aux_lv_dialog_content(aux_lv_dialog*dialog){
@@ -281,9 +301,14 @@ aux_lv_dialog*aux_lv_dialog_show(
 	scrim=lv_obj_create(screen);
 	lv_obj_set_size(scrim,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_color(scrim,lv_color_black(),0);
-	lv_obj_set_style_bg_opa(scrim,LV_OPA_30,0);
+	lv_obj_set_style_bg_opa(scrim, LV_OPA_50, 0);
 	lv_obj_set_style_border_width(scrim,0,0);
 	lv_obj_remove_flag(scrim,LV_OBJ_FLAG_SCROLLABLE);
+	if (options->cancellable || options->cancel_label ||
+	    options->kind == AUX_LV_DIALOG_CONFIRM ||
+	    options->kind == AUX_LV_DIALOG_INPUT)
+		lv_obj_add_event_cb(scrim, aux_lv_dialog_scrim_clicked,
+				    LV_EVENT_CLICKED, dialog);
 	panel=aux_m3_card(screen,AUX_M3_CARD_ELEVATED);
 	width=options->width?options->width:(uint32_t)aux_m3_dp(400);
 	if(width>info->width-(info->width>32U?32U:0U))
@@ -334,9 +359,10 @@ aux_lv_dialog*aux_lv_dialog_show(
 		options->build(dialog->content,options->build_opaque);
 	footer=lv_obj_create(panel);
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(footer,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(footer, aux_m3_dp(6), 0);
 	lv_obj_set_style_pad_all(footer,0,0);
 	lv_obj_set_style_border_width(footer,0,0);
 	lv_obj_set_style_bg_opa(footer,LV_OPA_TRANSP,0);

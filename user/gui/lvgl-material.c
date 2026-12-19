@@ -2,9 +2,11 @@
 
 #include"lvgl-material-private.h"
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/theme.h>
 #include<gui/theme-pack.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<math.h>
 #include<string.h>
@@ -642,6 +644,22 @@ static bool aux_m3_apply_buttons(lv_obj_t*obj,lv_obj_t*parent){
 	return false;
 }
 
+#if LV_USE_TEXTAREA
+static void aux_m3_textarea_ime_cb(lv_event_t *event)
+{
+	lv_obj_t *obj = lv_event_get_current_target(event);
+	lv_display_t *display = obj ? lv_obj_get_display(obj) : NULL;
+	aux_lv_window *window = display ? aux_lv_window_for_display(display) : NULL;
+	gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
+	char wm_path[GUI_WINDOW_PATH_MAX];
+
+	if (!client || gui_window_client_poll_fd(client) < 0)
+		return;
+	if (gui_wm_client_path(client->caps.output_index, wm_path, sizeof(wm_path)) == 0)
+		(void)gui_wm_client_ime_show(wm_path, aux_lv_window_id(window));
+}
+#endif
+
 static bool aux_m3_apply_controls(lv_obj_t*obj){
 	const aux_m3_styles*s=&aux_m3_style;
 #if LV_USE_SWITCH
@@ -689,6 +707,8 @@ static bool aux_m3_apply_controls(lv_obj_t*obj){
 		aux_m3_add(obj,&s->field_placeholder,LV_PART_TEXTAREA_PLACEHOLDER);
 		aux_m3_add(obj,&s->field_cursor,LV_PART_CURSOR);
 		aux_m3_add(obj,&s->text_selected,LV_PART_SELECTED);
+		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_CLICKED, NULL);
+		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_FOCUSED, NULL);
 		return true;
 	}
 #endif
