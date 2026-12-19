@@ -208,6 +208,7 @@ struct device{
 	sysfs_attribute numa_attribute;
 	char numa_path[96];
 	bool numa_sysfs;
+	unsigned dma_map_traces;
 	bool dma_requester_valid;
 	bool unregistering;
 	bool mfd_closing;

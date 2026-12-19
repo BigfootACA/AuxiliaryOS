@@ -33,7 +33,7 @@ static int supply_disable(regulator_dev*rdev){
 	return 0;
 }
 
-static int supply_rollback_test(void){
+static __attribute__((noinline)) int supply_rollback_test(void){
 	static const regulator_ops ops={.get_voltage_sel=supply_get,.set_voltage_sel=supply_set,
 		.enable=supply_enable,.disable=supply_disable};
 	regulator_desc desc[]={{.name="gpucc-floor-first",.ops=&ops,.n_voltages=512,.min_uV=1,.uV_step=1},
@@ -141,7 +141,7 @@ static int rcg_hardware_read(void*arg,uint32_t reg,uint32_t*value){
 	return 0;
 }
 
-static int rcg_running_parent_test(void){
+static __attribute__((noinline)) int rcg_running_parent_test(void){
 	static const qcom_gcc_parent_desc parents[]={
 		{.internal=1,.input=-1,.config=0},
 		{.internal=2,.input=-1,.config=1},

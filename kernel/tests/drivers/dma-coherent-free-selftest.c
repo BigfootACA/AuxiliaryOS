@@ -1397,6 +1397,7 @@ static int streaming_case(struct coherent_test *test)
 	dma_sg sg[3] = {0};
 	unsigned int mapped = 0, before;
 	uint64_t physical;
+	uint64_t aperture_start, aperture_end;
 	int r = EIO;
 
 	test->stream = mm_mem_alloc_align(PAGE_SIZE, 4 * PAGE_SIZE);
@@ -1407,6 +1408,9 @@ static int streaming_case(struct coherent_test *test)
 	require(test, !r, "sub-page mappings and sync/unmap complete before larger transfers");
 	first = dma_map_single(dev, (uint8_t *)test->stream + 31,
 			       2 * PAGE_SIZE, DMA_BIDIRECTIONAL);
+	require(test, !iommu_device_aperture(dev, &aperture_start, &aperture_end) &&
+		first >= aperture_start && first <= aperture_end - (2 * PAGE_SIZE - 1),
+		"the diagnostic aperture contains the complete streaming mapping");
 	require(test, first == base + 31 && first != physical + 31 &&
 		iommu_iova_to_phys_device(dev, first) == physical + 31 &&
 		iommu_iova_to_phys_device(dev, first + PAGE_SIZE) == physical + 31 + PAGE_SIZE,

@@ -121,6 +121,7 @@ extern int iommu_firmware_translates(device*consumer,bool*translates);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);
+extern int iommu_device_aperture(device*consumer,uint64_t*start,uint64_t*end);
 /* An attachment remains published until the returned pin is released. */
 extern int iommu_device_domain_pin(
 	device*consumer,const iommu_domain**domain,iommu_domain_pin**pin

@@ -12,6 +12,12 @@
 #include <kernel/soc/dma-buffer.h>
 
 static uint32_t dma_alloc_timing;
+static uint32_t dma_map_trace;
+REGISTER_CMDLINE(dma_map_trace){
+	.key="dma_map_trace=",.type=cmd_cb_unsigned,
+	.target.uint32=&dma_map_trace,.val_len=sizeof(dma_map_trace),
+	.max.uint32=1,
+};
 REGISTER_CMDLINE(dma_alloc_timing){
 	.key="dma_alloc_timing=",.type=cmd_cb_unsigned,
 	.target.uint32=&dma_alloc_timing,.val_len=sizeof(dma_alloc_timing),
@@ -2066,7 +2072,7 @@ static dma_addr_t dma_map_rejected(device*dev,void*cpu,size_t size,dma_direction
 	return UINT64_MAX;
 }
 
-dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir)
+static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, dma_direction dir)
 {
 	dma_coherent_mapping *cpu_pin, *physical_pin;
 	dma_coherent_alias *alias = NULL;
@@ -2154,6 +2160,47 @@ physical_out:
 out:
 	dma_coherent_map_end(cpu_pin);
 	if(r)return dma_map_rejected(dev,cpu,size,dir,reason,r);
+	return address;
+}
+
+static void dma_trace_map(device *dev, void *cpu, size_t size, dma_addr_t address, int error)
+{
+	static unsigned anonymous;
+	unsigned *counter = dev ? &dev->dma_map_traces : &anonymous;
+	unsigned count = __atomic_load_n(counter, __ATOMIC_RELAXED);
+	uint64_t first = 0, last = UINT64_MAX, mask, physical;
+	int window_error;
+
+	if (!error) {
+		for (;;) {
+			if (count >= 8)
+				return;
+			if (__atomic_compare_exchange_n(counter, &count, count + 1, false,
+						__ATOMIC_RELAXED, __ATOMIC_RELAXED))
+				break;
+		}
+	}
+	mask = dma_streaming_mask(dev);
+	physical = cpu ? mm_virt_to_phys((uintn_t)cpu) : UINTN_MAX;
+	window_error = iommu_device_aperture(dev, &first, &last);
+	if (window_error)
+		first = 0, last = mask;
+	log_debug("stream map dev=%s PA=%#llx IOVA=%#llx size=%zu aperture=%#llx-%#llx mask=%#llx window_errno=%d errno=%d",
+		 dev ? dev->id : "none", (unsigned long long)physical,
+		 (unsigned long long)address, size, (unsigned long long)first,
+		 (unsigned long long)last, (unsigned long long)mask, window_error, error);
+}
+
+dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir)
+{
+	dma_addr_t address = dma_map_single_internal(dev, cpu, size, dir);
+
+	if (dma_map_trace) {
+		int saved = errno;
+
+		dma_trace_map(dev, cpu, size, address, address == UINT64_MAX ? saved : 0);
+		SETERR(saved);
+	}
 	return address;
 }
 

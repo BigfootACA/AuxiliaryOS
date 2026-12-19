@@ -366,6 +366,22 @@ const iommu_domain*iommu_device_domain(device*consumer){
 	return domain;
 }
 
+int iommu_device_aperture(device*consumer,uint64_t*start,uint64_t*end){
+	const iommu_domain*domain=NULL;
+	uintn_t flags;
+	int r=ENODEV;
+	if(!consumer||!start||!end)return EINVAL;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next)if(a->consumer==consumer){
+		if(a->detaching||(domain&&domain!=a->domain)){r=EBUSY;break;}
+		domain=a->domain;
+		*start=domain->aperture_start,*end=domain->aperture_end;
+		r=0;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return r;
+}
+
 int iommu_device_domain_pin(
 	device*consumer,const iommu_domain**domain,iommu_domain_pin**out
 ){
