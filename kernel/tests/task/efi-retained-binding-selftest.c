@@ -278,6 +278,33 @@ static int binding_selftest(void){
 		"a map proposal cannot change firmware cacheability"
 	);
 	free(virtual_map);
+	virtual_map=calloc(state->memory_count+1,sizeof(*virtual_map));
+	if(!check(virtual_map!=NULL,"build a virtual map with a runtime MMIO window"))goto done;
+	memcpy(virtual_map,state->memory,state->memory_count*sizeof(*virtual_map));
+	for(size_t i=0;i<state->memory_count;i++)virtual_map[i].virtual_start.uintn=virtual_map[i].physical_start.uintn;
+	virtual_map[state->memory_count]=(efi_memory_descriptor){
+		.physical_start.uintn=UINT64_C(0xfe000000),
+		.virtual_start.uintn=UINT64_C(0xfe000000),
+		.pages=1,
+		.type=efi_rs_data,
+		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_UC,
+	};
+	check(
+		efi_retained_invoke(
+			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,(state->memory_count+1)*sizeof(*virtual_map),
+			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+		)==EFI_NOT_FOUND&&state->phase==EFI_RETAINED_PHYSICAL,
+		"a runtime data window outside the firmware snapshot still rejects the map"
+	);
+	virtual_map[state->memory_count].type=efi_mmio;
+	check(
+		efi_retained_invoke(
+			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,(state->memory_count+1)*sizeof(*virtual_map),
+			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+		)!=EFI_NOT_FOUND,
+		"a runtime MMIO window outside the firmware snapshot is skipped"
+	);
+	free(virtual_map);
 	mm=mm_ref(domain->mm);
 done:
 	if(binding)efi_execution_retained_release(binding);

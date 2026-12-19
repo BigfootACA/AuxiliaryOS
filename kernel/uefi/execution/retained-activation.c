@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"retained-binding-private.h"
+#include<kernel/core/log.h>
 
 static bool runtime_span(const efi_retained_state*state,uintn_t address,size_t bytes,bool write,bool execute){
 	if(!address||!bytes||address>UINTN_MAX-bytes)return false;
@@ -66,6 +67,7 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 	binding->system_alias=(void*)mm_phys_to_virt(domain->tables);
 	binding->runtime_alias=(void*)mm_phys_to_virt(runtime_address);
 	binding->stubs_alias=(void*)mm_phys_to_virt(stubs);
+	log_debug("conversion covers %zu firmware descriptors; runtime MMIO outside the snapshot is skipped",state->memory_count);
 	return EFI_SUCCESS;
 }
 
