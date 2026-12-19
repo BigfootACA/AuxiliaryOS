@@ -11,7 +11,8 @@ efi_status efi_retained_dispatch(
 	if(method==EFI_RETAINED_RESET_SYSTEM)return efi_retained_reset(state,(efi_reset_type)a0);
 	efi_retained_lock(state);
 	efi_status status=EFI_UNSUPPORTED;
-	if(state->phase<EFI_RETAINED_PHYSICAL)goto done;
+	if (state->phase < EFI_RETAINED_PHYSICAL)
+		goto done;
 	/* Only ConvertPointer is legal while the virtual-address notification
 	 * callbacks run.  Other CPUs must not observe or execute a half-converted
 	 * service table. */

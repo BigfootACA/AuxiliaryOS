@@ -123,7 +123,7 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	mutex_lock_uninterruptible(&domain->lock);
 	state->high_monotonic=(uint32_t)(domain->monotonic_count>>32);
 	mutex_unlock(&domain->lock);
-	state->phase=EFI_RETAINED_EXITING;
+	state->phase = EFI_RETAINED_EXITING;
 	binding->phase=EFI_RETAINED_BINDING_ARMED;
 done:
 	mutex_unlock(&domain->lifecycle_lock);

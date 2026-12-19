@@ -287,6 +287,13 @@ static void gpi_test_callback(void*arg){
 	complete(&test->done);
 }
 
+static void gpi_test_cleanup(device *dev, gpi_device *gpi, gpi_instance *instance)
+{
+	free(instance);
+	free(gpi);
+	free(dev);
+}
+
 static int qcom_gpi_selftest(void){
 	unsigned passed=0,failed=0;
 	device*dev=zalloc(sizeof(*dev));
@@ -296,7 +303,10 @@ static int qcom_gpi_selftest(void){
 	gpi_ring ring={.dma=0x120000000ULL,.length=1024,.elements=64};
 	unsigned index=0;
 	int r=0;
-	if(!dev||!gpi||!instance)return ENOMEM;
+	if (!dev || !gpi || !instance) {
+		gpi_test_cleanup(dev, gpi, instance);
+		return ENOMEM;
+	}
 	gpi->dev=dev;
 	instance->gpi=gpi;
 	instance->id=1;
@@ -486,7 +496,11 @@ static int qcom_gpi_selftest(void){
 	for(unsigned variant=0;variant<2;variant++){
 		gpi->ee_offset=variant?0x10000U:0;
 		gpi->size=0x28000U-gpi->ee_offset;
-		if(!(gpi->base=zalloc(gpi->size)))return ENOMEM;
+		gpi->base = zalloc(gpi->size);
+		if (!gpi->base) {
+			gpi_test_cleanup(dev, gpi, instance);
+			return ENOMEM;
+		}
 		check(gpi_offset_valid(gpi,GPI_CH_CONTEXT(1,0))&&
 			!gpi_offset_valid(gpi,gpi->ee_offset+(unsigned)gpi->size),
 			"validate both EE register windows");
@@ -520,7 +534,9 @@ static int qcom_gpi_selftest(void){
 			check(instance->command_observed==(state!=GPI_STATE_STOPPING),
 				"wake on final or error state, wait on STOP_IN_PROC");
 			/* RAM leaves W1C status asserted, exercising the stuck IRQ limit. */
-			check(!gpi_read(gpi,GPI_IRQ_TYPE_MASK(1))& (instance->state==GPI_SW_FAULTED),
+			check(
+				(!gpi_read(gpi, GPI_IRQ_TYPE_MASK(1))) &
+					(instance->state == GPI_SW_FAULTED),
 				"mask a stuck cause before returning from the interrupt");
 		}
 		gpi_write(gpi,GPI_GLOBAL_IRQ_STATUS(1),1);
@@ -539,7 +555,11 @@ static int qcom_gpi_selftest(void){
 		if(!variant)check(!instance->trace_irq_count,"boot command IRQs cannot consume a transfer trace budget");
 		gpi_ring submitted={.length=1024,.elements=64};
 		submitted.base=dma_alloc_coherent(dev,submitted.length,&submitted.dma);
-		if(!submitted.base){free(gpi->base);return ENOMEM;}
+		if (!submitted.base) {
+			free(gpi->base);
+			gpi_test_cleanup(dev, gpi, instance);
+			return ENOMEM;
+		}
 		channel->ring=submitted;
 		channel->ring.configured=true;
 		gpi_program_channel(channel);
@@ -554,7 +574,14 @@ static int qcom_gpi_selftest(void){
 			instance->probe_armed=!!transfer;
 			gpi_desc*issued=transfer?(gpi_desc*)gpi_probe_prep_nop(channel):
 				zalloc(sizeof(*issued)+sizeof(gpi_tre));
-			if(!issued){dma_free_coherent(dev,submitted.length,submitted.base,submitted.dma);free(gpi->base);return ENOMEM;}
+			if (!issued) {
+				dma_free_coherent(
+					dev, submitted.length, submitted.base, submitted.dma
+				);
+				free(gpi->base);
+				gpi_test_cleanup(dev, gpi, instance);
+				return ENOMEM;
+			}
 			if(transfer){
 				const uint32_t nop[]={0,0,0,0x00010100U};
 				check(issued->tx.chan==&core&&issued->tre_count==1&&!issued->length&&
@@ -577,7 +604,10 @@ static int qcom_gpi_selftest(void){
 			check(instance->transfer_sequence==sequence+transfer+1&&!instance->trace_irq_count&&!instance->trace_poll_count,
 				"each submitted ring batch opens a fresh IRQ trace budget");
 			(void)gpi_irq(0,instance);
-			check(instance->trace_irq_count==transfer&&!spinlock_locked(&instance->irq_lock) & (instance->irq_lock.cpu==UINTN_MAX),
+			check(
+				instance->trace_irq_count == transfer &&
+					(!spinlock_locked(&instance->irq_lock)) &
+						(instance->irq_lock.cpu == UINTN_MAX),
 				"trace the transfer IRQ and release its lock and owner");
 			(void)gpi_poll_irq(instance);
 			check((instance->trace_irq_count==transfer) & (instance->trace_poll_count==transfer),
@@ -652,6 +682,7 @@ static int qcom_gpi_selftest(void){
 			if(events->base)dma_free_coherent(dev,events->length,events->base,events->dma);
 			free(desc);
 			free(gpi->base);
+			gpi_test_cleanup(dev, gpi, instance);
 			return ENOMEM;
 		}
 		events->configured=true,events->read=0,events->write=3;
@@ -702,7 +733,11 @@ static int qcom_gpi_selftest(void){
 		instance->probe_armed=false;
 		instance->trace_irq_count=instance->trace_poll_count=0;
 		desc=zalloc(sizeof(*desc));
-		if(!desc)return ENOMEM;
+		if (!desc) {
+			free(gpi->base);
+			gpi_test_cleanup(dev, gpi, instance);
+			return ENOMEM;
+		}
 		desc->tx.cookie=124,desc->tx.callback=gpi_test_callback,desc->tx.callback_param=&callback;
 		desc->tre_count=1;
 		channel->active_head=channel->active_tail=desc;
@@ -751,7 +786,13 @@ static int qcom_gpi_selftest(void){
 		log_debug("GPI NACK recovery: %"FMT_U64" ms, diagnostics off",nack_ms);
 		gpi_desc*later=zalloc(sizeof(*later));
 		desc=zalloc(sizeof(*desc));
-		if(!desc||!later){free(desc);free(later);return ENOMEM;}
+		if (!desc || !later) {
+			free(desc);
+			free(later);
+			free(gpi->base);
+			gpi_test_cleanup(dev, gpi, instance);
+			return ENOMEM;
+		}
 		desc->tx.cookie=125,desc->tre_count=1,desc->next=later;
 		later->tx.cookie=126,later->tre_count=1;
 		channel->active_head=desc,channel->active_tail=later;
@@ -791,6 +832,7 @@ static int qcom_gpi_selftest(void){
 	gpi_leftover_test(&passed,&failed);
 	r=failed?EIO:0;
 	log_info("=== Qualcomm GPI self test: %u passed, %u failed ===",passed,failed);
+	gpi_test_cleanup(dev, gpi, instance);
 	#undef check
 	return r;
 }

@@ -212,7 +212,8 @@ static int binding_selftest(void){
 		efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,
 		"capture real tables and retained variables without replacing live service entries"
 	);
-	check(binding->runtime->state->phase==EFI_RETAINED_EXITING,"a successful arm enters the EXITING phase");
+	check(binding->runtime->state->phase==EFI_RETAINED_EXITING,
+		"a successful arm enters the EXITING phase");
 	check(binding->runtime->state->clock.counter_source==EFI_CLOCK_VIRTUAL_COUNTER,"EL1 handoff retains its existing virtual counter domain");
 	check(
 		!mm_copy_from_user(domain->mm,after,original_stub,sizeof(after))&&!memcmp(instructions,after,sizeof(after)),

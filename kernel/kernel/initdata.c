@@ -73,6 +73,8 @@ void initdata_run_probe_init(void){
 size_t initdata_get_count(void){
 	uintn_t end=(uintn_t)&initdata_end;
 	uintn_t start=(uintn_t)&initdata_start;
+	if ((end - start) % sizeof(initdata_item))
+		return 0;
 	return (size_t)((end-start)/sizeof(initdata_item));
 }
 
