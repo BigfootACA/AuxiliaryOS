@@ -195,7 +195,8 @@ VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
-VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
+VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
 VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
@@ -307,6 +308,7 @@ of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
 arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash writeback-smp1"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES shmem-uncached-smp1 shmem-uncached-smp4"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES dcache tmpfs zipfs"
 OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
 of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
 of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
@@ -4973,6 +4975,10 @@ if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; }
 fi
 
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then
+	run_case "fuse-dcache" 4 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=fuse-dcache"
+	expect_in "fuse-dcache" "$LOGDIR/fuse-dcache.log" \
+		'selftest summary: [1-9][0-9]* passed, 0 failed' \
+		"FUSE entry cache and invalidation selftest passes"
 	run_case "fuse" 2 yes "loglevel=6 poweroff_after_test driver_selftest=fuse ktest_only=fuse"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
 		'(fuse self test done:|ktest:)[[:space:]]*[1-9][0-9]* passed, 0 failed' \
@@ -4982,6 +4988,27 @@ if [ "${CONFIG_FUSE_FS:-n}" = y ];then
 		"FUSE daemon mounts, POSIX operations, busy unmount and pending I/O abort work"
 else
 	say "  skip fuse: CONFIG_FUSE_FS is not enabled"
+fi
+
+if group_selected dcache;then
+	run_case "dcache" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=dcache"
+	expect_in "dcache" "$LOGDIR/dcache.log" \
+		'dcache-test: dcache self test done: [1-9][0-9]* passed, 0 failed' \
+		"positive, negative, and namespace mutation cache checks pass"
+fi
+
+if group_selected tmpfs;then
+	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime"
+	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
+		'tmpfs lifetime self test done: [1-9][0-9]* lookups, [1-9][0-9]* mounts, 0 failures' \
+		"concurrent tmpfs inode references are safe"
+fi
+
+if group_selected zipfs;then
+	run_case "zipfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test fs_selftest"
+	expect_in "zipfs" "$LOGDIR/zipfs.log" \
+		'filesystem self test done: [1-9][0-9]* passed, 0 failed' \
+		"filesystem regressions including long zipfs symlinks pass"
 fi
 
 run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
