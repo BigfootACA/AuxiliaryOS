@@ -15,6 +15,7 @@ obj-$(CONFIG_SERIAL_QCOM) += msm_uartdm.c.o msm-uartdm-resources.c.o msm-uartdm-
 	msm-uartdm-control.c.o msm_geni.c.o msm-geni-resources.c.o msm-geni-fifo-irq.c.o \
 	msm-geni-serdev.c.o msm-geni-control.c.o
 obj-$(CONFIG_SERIAL_QCOM) += msm-uartdm-dma.c.o
+obj-$(CONFIG_SERIAL_QCOM) += msm-geni-dma.c.o
 target-kernel-drivers-serial += $(addprefix $(O)/kernel/drivers/serial/,$(obj-y))
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ramoops.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ramoops-params.c.o

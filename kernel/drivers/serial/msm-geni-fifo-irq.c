@@ -15,6 +15,11 @@
 #define MSM_GENI_RX_POLL_MS   5U
 
 static void msm_geni_uart_rx_restart_locked(geni_port*port){
+	if(port->dma_mode){
+		port->rx_dma_active=false;
+		(void)msm_geni_uart_dma_start_rx(port);
+		return;
+	}
 	uint32_t status=mmio_read32(port->se.base+SE_GENI_STATUS);
 	if(status&S_GENI_CMD_ACTIVE)return;
 	if(port->rx_recovering){
@@ -48,6 +53,8 @@ static bool msm_geni_uart_drain_rx_locked(geni_port*port,bool*received){
 
 static bool msm_geni_uart_service_rx_locked(geni_port*port,bool*wake){
 	if(port->lent||port->changing)return false;
+	if(port->dma_mode)
+		return msm_geni_uart_dma_service_rx_locked(port,wake);
 	uint32_t master=mmio_read32(port->se.base+SE_GENI_M_IRQ_STATUS)&MSM_GENI_M_RX_STATUS;
 	uint32_t secondary=mmio_read32(port->se.base+SE_GENI_S_IRQ_STATUS)&MSM_GENI_S_RX_IRQS;
 	uint32_t engine=mmio_read32(port->se.base+SE_GENI_STATUS);
@@ -81,6 +88,10 @@ static void msm_geni_uart_irq_mask(geni_port*port,bool enable){
 
 static void msm_geni_uart_rx_events_enable_locked(geni_port*port){
 	if(port->rx_events_enabled||port->lent)return;
+	if(port->dma_mode){
+		port->rx_events_enabled=true;
+		return;
+	}
 	msm_geni_uart_irq_mask(port,true);
 	port->rx_events_enabled=true;
 }
@@ -120,6 +131,7 @@ static bool msm_geni_uart_irq_handler(unsigned irq,void*arg){
 	for(unsigned pass=0;pass<16U;pass++){
 		bool pass_wake=false;
 		bool pass_handled=msm_geni_uart_service_tx_locked(port,&tx_wake);
+		pass_handled|=msm_geni_uart_dma_service_tx_locked(port,&tx_wake);
 		pass_handled|=msm_geni_uart_service_rx_locked(port,&pass_wake);
 		if(!pass_handled)break;
 		wake|=pass_wake;
@@ -235,6 +247,7 @@ void msm_geni_uart_runtime_init(geni_port*port){
 	if(!port)return;
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
+	mutex_init(&port->tx_write_lock,"msm-geni-write");
 	mutex_init(&port->configuration_lock,"msm-geni-configuration");
 	port->baud_rate=115200;
 	port->rts=true;

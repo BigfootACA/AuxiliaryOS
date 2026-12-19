@@ -21,13 +21,20 @@
 #define MSM_GENI_UART_FIFO_BYTES     4U
 #define MSM_GENI_UART_FIFO_DEPTH     16U
 #define MSM_GENI_UART_FIFO_MAX_DEPTH 256U
+#define MSM_GENI_RX_DMA_SIZE         2048U
+#define MSM_GENI_TX_DMA_MIN          64U
+#define MSM_GENI_DMA_TIMEOUT_MS      20U
 
 typedef struct geni_uart_desc{
 	const char*name;
 	bool debug;
 	bool console;
 	bool rfr_open;
+	bool se_dma;
 }geni_uart_desc;
+
+typedef struct geni_port geni_port;
+typedef struct geni_uart_dma_ops geni_uart_dma_ops;
 
 typedef struct geni_buffer{
 	uint8_t*data;
@@ -46,7 +53,7 @@ static inline uint8_t geni_buffer_get(geni_buffer*b){
 	return b->data[b->tail++&(b->size-1)];
 }
 
-typedef struct geni_port{
+struct geni_port{
 	geni_se se;
 	clk*extra_clocks[GENI_MAX_WRAPPER_CLOCKS];
 	bool extra_clock_on[GENI_MAX_WRAPPER_CLOCKS];
@@ -55,12 +62,26 @@ typedef struct geni_port{
 	spinlock rx_lock;
 	wait_queue rx_event;
 	serial_ring rx;
+	mutex tx_write_lock;
 	mutex configuration_lock;
 	struct serdev_controller*serdev;
 	delayed_work receive_work;
 	geni_buffer rx_buffer,tx_buffer;
 	unsigned baud_rate,tx_remaining;
 	unsigned rx_overruns;
+	unsigned rx_parity_errors;
+	unsigned rx_breaks;
+	uint8_t*rx_dma_buf;
+	dma_addr_t rx_dma_addr;
+	size_t rx_dma_size;
+	unsigned tx_dma_generation;
+	uint32_t tx_dma_status;
+	const geni_uart_dma_ops*dma_ops;
+	void*dma_data;
+	bool dma_mode;
+	bool dma_capable;
+	bool rx_dma_active;
+	bool tx_dma_active;
 	int io_error;
 	bool io_active,tx_active,flow,rts,rx_throttled,changing;
 	uint64_t runtime_retry_at;
@@ -96,9 +117,31 @@ typedef struct geni_port{
 	size_t held_length;
 	size_t held_dropped;
 	uint32_t lent_clock[3];
-}geni_port;
+};
 
+struct geni_uart_dma_ops{
+	int(*alloc_rx)(geni_port*port,size_t size,uint8_t**cpu,dma_addr_t*address);
+	void(*free_rx)(geni_port*port,size_t size,void*cpu,dma_addr_t address);
+	void(*sync_rx)(geni_port*port,dma_addr_t address,size_t size,dma_direction dir);
+	int(*map_tx)(geni_port*port,void*buffer,size_t length,dma_addr_t*address);
+	void(*unmap_tx)(geni_port*port,dma_addr_t address,size_t length);
+};
+
+extern bool msm_geni_uart_dma_enabled(
+	const geni_uart_desc*desc,bool early,bool console
+);
+extern bool msm_geni_uart_setup_tx(geni_port*port,uint32_t length);
+extern bool msm_geni_uart_cancel_tx(geni_port*port);
 extern int msm_geni_uart_prepare_runtime(device*dev,geni_port*port);
+extern int msm_geni_uart_dma_init(geni_port*port);
+extern void msm_geni_uart_dma_release(geni_port*port);
+extern int msm_geni_uart_dma_start_rx(geni_port*port);
+extern void msm_geni_uart_dma_stop_rx(geni_port*port,bool flush);
+extern bool msm_geni_uart_dma_service_rx_locked(geni_port*port,bool*wake);
+extern bool msm_geni_uart_dma_service_tx_locked(geni_port*port,bool*wake);
+extern int msm_geni_uart_dma_tx(
+	geni_port*port,uint8_t*buffer,size_t length,size_t*completed
+);
 extern int msm_geni_uart_prepare_resources(geni_port*port);
 extern void msm_geni_uart_release_resources(geni_port*port);
 extern bool msm_geni_uart_abort_rx(geni_port*port);

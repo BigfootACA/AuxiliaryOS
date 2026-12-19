@@ -37,6 +37,7 @@ void msm_geni_uart_release_resources(geni_port*port){
 	__atomic_store_n(&port->runtime_ready,false,__ATOMIC_RELEASE);
 	if (dev)
 		spinlock_unlock(&dev->lock);
+	msm_geni_uart_dma_release(port);
 	if(port->pinctrl_ready&&port->se.dev)(void)pinctrl_select_state(port->se.dev,"sleep");
 	geni_disable_resources(port);
 	for(unsigned i=0;i<ARRAY_SIZE(port->se.icc_paths);i++)if(port->se.icc_paths[i]){
