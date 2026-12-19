@@ -16,9 +16,12 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/notifier.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/context.h>
 #include<kernel/tests/selftest.h>
 
 extern void mm_clone_test_set_hook(void(*hook)(mm_struct*));
@@ -34,6 +37,47 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static int reject_clone_notifier(mm_notifier*subscription,const mm_invalidation*range){
+	(void)subscription;
+	return range->event==MM_INVALIDATE_CLONE?EAGAIN:0;
+}
+
+static const mm_notifier_ops reject_clone_ops={
+	.start=reject_clone_notifier,
+};
+
+static void test_task_clone_retry_error(void){
+	task*current=task_current();
+	mm_struct*mm=mm_new(),*old_mm=NULL;
+	cpu_context fake_context={0},*old_context=NULL;
+	mm_notifier notifier={
+		.ops=&reject_clone_ops,
+		.start=VIRT_USER_START,
+		.end=VIRT_USER_END,
+	};
+	bool registered=false,swapped=false;
+	intn_t result=-EINVAL;
+	if(!check(current&&mm,"allocate an address space for task_clone EAGAIN"))goto out;
+	old_mm=current->mm;
+	old_context=current->trap_ctx;
+	current->mm=mm;
+	current->trap_ctx=&fake_context;
+	swapped=true;
+	if(!check(!mm_notifier_register(mm,&notifier),
+		"register a notifier that rejects the clone invalidation"))goto out;
+	registered=true;
+	result=task_clone(0,0,0,0,0,0,0);
+	check(result==-EAGAIN,
+		"task_clone preserves EAGAIN from a refused production mm_clone");
+out:
+	if(registered)mm_notifier_unregister(&notifier);
+	if(swapped){
+		current->mm=old_mm;
+		current->trap_ctx=old_context;
+	}
+	if(mm)mm_unref(mm);
 }
 
 static bool child_reads_value(mm_struct*mm,uintn_t addr,uint8_t expected){
@@ -747,6 +791,7 @@ out:
 static int kreview_mm_selftest(void){
 	passed=failed=0;
 	log_info("=== kreview mm regression self test start ===");
+	test_task_clone_retry_error();
 	test_deferred_vma_release();
 	test_pinned_merge_final_release();
 	test_shmem_kmap_first_failure();
