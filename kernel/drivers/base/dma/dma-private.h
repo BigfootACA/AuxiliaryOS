@@ -23,4 +23,10 @@
 extern spinlock dma_devices_lock;
 extern dma_device*dma_devices;
 
+typedef enum dma_iommu_test_event{
+	DMA_IOMMU_TEST_DOMAIN_PINNED,
+}dma_iommu_test_event;
+typedef void(*dma_iommu_test_hook)(device*dev,dma_iommu_test_event event,void*data);
+extern void dma_iommu_test_set_hook(dma_iommu_test_hook hook,void*data);
+
 #endif

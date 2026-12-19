@@ -68,6 +68,10 @@ extern int arm_lpae_pgtable_init_format(
 );
 extern void arm_lpae_pgtable_destroy(arm_lpae_pgtable *table);
 extern int arm_lpae_map(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
+extern int arm_lpae_remap(
+	arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
+);
 /* The returned prefix ends before an absent mapping or a partial block. */
 extern size_t arm_lpae_unmap(arm_lpae_pgtable *table,uint64_t iova,size_t size);
 extern uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable *table,uint64_t iova);

@@ -491,7 +491,7 @@ void smmu_domain_free(iommu_domain*core){
 		mutex_unlock(&hw->lock);
 		return;
 	}
-	if (domain->attach_refs || domain->unmap_done) {
+	if (domain->attach_refs || domain->unmap_done || smmu_remap_recover(domain)) {
 		mutex_unlock(&hw->lock);
 		return;
 	}

@@ -12,6 +12,7 @@ extern "C"{
 #endif
 
 typedef struct device device;
+typedef struct iommu_domain_pin iommu_domain_pin;
 typedef struct iommu_provider iommu_provider;
 typedef struct iommu_domain iommu_domain;
 typedef struct iommu_ops iommu_ops;
@@ -120,6 +121,16 @@ extern int iommu_firmware_translates(device*consumer,bool*translates);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);
+/* An attachment remains published until the returned pin is released. */
+extern int iommu_device_domain_pin(
+	device*consumer,const iommu_domain**domain,iommu_domain_pin**pin
+);
+extern void iommu_domain_pin_put(iommu_domain_pin*pin);
+extern int iommu_mapping_guard_lock(iommu_domain_pin*pin);
+extern void iommu_mapping_guard_unlock(iommu_domain_pin*pin);
+extern int iommu_remap_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr,
+	size_t size,unsigned old_prot,unsigned new_prot);
+extern int iommu_owned_get_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr);
 extern bool iommu_device_dma_direct(device*consumer);
 /*
  * 0 when the consumer's domain maps [iova, iova + size) to paddr with exactly
@@ -132,6 +143,10 @@ extern int iommu_mapping_matches_device(device*consumer,uint64_t iova,uint64_t p
 extern int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address);
 extern int iommu_map_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot
+);
+extern int iommu_remap_device(
+	device*consumer,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
 );
 struct dma_sg;
 typedef struct iommu_map_stats{

@@ -222,6 +222,38 @@ rollback:
 	return iommu_map_rejected(consumer,iova,paddr,size,prot,reason,r);
 }
 
+int iommu_remap_device(
+	device*consumer,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
+){
+	const iommu_domain*domain;
+	iommu_domain_pin*pin;
+	int r;
+	if(unlikely(!consumer||!size||!(old_prot&(IOMMU_READ|IOMMU_WRITE))||
+		!(new_prot&(IOMMU_READ|IOMMU_WRITE))))
+		return iommu_map_rejected(consumer,iova,paddr,size,new_prot,
+			"remap arguments",EINVAL);
+	if((r=iommu_device_domain_pin(consumer,&domain,&pin))!=0)
+		return iommu_map_rejected(consumer,iova,paddr,size,new_prot,
+			"remap attachment",r);
+	if(!mapping_valid((iommu_domain*)domain,iova,size)){
+		iommu_domain_pin_put(pin);
+		return iommu_map_rejected(consumer,iova,paddr,size,new_prot,
+			"remap aperture",ERANGE);
+	}
+	if(!domain->provider->ops->remap){
+		iommu_domain_pin_put(pin);
+		return iommu_map_rejected(consumer,iova,paddr,size,new_prot,
+			"remap provider",ENOTSUP);
+	}
+	r=domain->provider->ops->remap((iommu_domain*)domain,iova,paddr,size,
+		old_prot,new_prot);
+	iommu_domain_pin_put(pin);
+	if(r)return iommu_map_rejected(consumer,iova,paddr,size,new_prot,
+		"remap provider",r);
+	return 0;
+}
+
 size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size){
 	iommu_attachment**attachments;
 	size_t count=0;

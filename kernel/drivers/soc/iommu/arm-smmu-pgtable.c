@@ -345,6 +345,54 @@ retry_level:
 	return r;
 }
 
+int arm_lpae_remap(
+	arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
+){
+	arm_lpae_page*leaf;
+	uint64_t expected,replacement;
+	unsigned index,level;
+	int r=0;
+	if(unlikely(!table||!arm_lpae_get(table)))
+		return arm_lpae_rejected(table,iova,paddr,size,new_prot,
+			"remap lifecycle",EINVAL);
+	if(unlikely(size!=ARM_LPAE_PAGE_SIZE||
+		(iova&(ARM_LPAE_PAGE_SIZE-1U))||(paddr&(ARM_LPAE_PAGE_SIZE-1U))||
+		!(old_prot&(IOMMU_READ|IOMMU_WRITE))||
+		!(new_prot&(IOMMU_READ|IOMMU_WRITE)))){
+		r=arm_lpae_rejected(table,iova,paddr,size,new_prot,
+			"remap alignment/permissions",EINVAL);
+		goto out;
+	}
+	spinlock_lock(&table->lock);
+	r=table->root?arm_lpae_lookup(table,iova,&leaf,&index,&level):ENOENT;
+	if(r){
+		spinlock_unlock(&table->lock);
+		r=arm_lpae_rejected(table,iova,paddr,size,new_prot,
+			"remap lookup",r);
+		goto out;
+	}
+	expected=arm_lpae_pte(table,paddr,old_prot,level);
+	if(level!=3U||!(leaf->entries[index]&ARM_LPAE_VALID)||
+		!(leaf->entries[index]&ARM_LPAE_TABLE)||
+		leaf->entries[index]!=expected){
+		spinlock_unlock(&table->lock);
+		r=arm_lpae_rejected(table,iova,paddr,size,new_prot,
+			"remap live entry mismatch",EINVAL);
+		goto out;
+	}
+	replacement=arm_lpae_pte(table,paddr,new_prot,level);
+	leaf->entries[index]=replacement;
+	dma_sync_single_for_device(table->dev,
+		leaf->dma+(dma_addr_t)index*sizeof(uint64_t),
+		sizeof(uint64_t),DMA_TO_DEVICE);
+	table->last_leaf=NULL,table->last_base=UINT64_MAX;
+	spinlock_unlock(&table->lock);
+out:
+	arm_lpae_put(table);
+	return r;
+}
+
 size_t arm_lpae_unmap(arm_lpae_pgtable*table,uint64_t iova,size_t size){
 	size_t done;
 	if(unlikely(!table||!arm_lpae_get(table)))return 0;

@@ -2,6 +2,7 @@
 #define TAG "pci-stream-alias-test"
 #include "../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include "../../drivers/pci/pci-internal.h"
+#include "../../drivers/base/dma/dma-private.h"
 #include <kernel/mm/memory.h>
 #include <kernel/tests/selftest.h>
 #include <stdio.h>
@@ -17,14 +18,33 @@ typedef struct alias_fixture{
 	uint32_t registers[0x10000/4];
 	uint8_t config[5][PCI_CFG_SPACE_SIZE];
 	pci_dev*endpoints[4];
+	int coherent_node,noncoherent_node;
+	unsigned remap_calls;
 	unsigned checks,failed;
+	bool remap_fail,remap_live;
 	bool registered;
 }alias_fixture;
 
 static alias_fixture fixtures[2];
+static alias_fixture*remap_fixture;
+static iommu_ops alias_ops;
 static bool running;
 static const arm_smmu_profile alias_profile={.version=ARM_SMMU_V2};
 static const driver alias_driver={.id="pci-alias-ram",.name="PCI alias RAM fixture",.type=DRIVER_GENERIC};
+
+static int alias_remap(
+	iommu_domain*domain,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
+){
+	alias_fixture*t=remap_fixture;
+	if(t){
+		t->remap_calls++;
+		if(!smmu_ops.iova_to_phys||
+			smmu_ops.iova_to_phys(domain,iova)!=paddr)t->remap_live=false;
+		if(t->remap_fail)return EIO;
+	}
+	return smmu_ops.remap(domain,iova,paddr,size,old_prot,new_prot);
+}
 
 #define check(t,condition,message) do{ \
 	(t)->checks++; \
@@ -75,6 +95,12 @@ static int alias_tree(alias_fixture*t,bool masked){
 	}
 	node=fdt_add_subnode(t->tree,0,"host");
 	if(node<0||fdt_setprop(t->tree,node,"iommu-map",map,sizeof(map)))return EIO;
+	t->coherent_node=fdt_add_subnode(t->tree,node,"coherent");
+	t->noncoherent_node=fdt_add_subnode(t->tree,node,"noncoherent");
+	if(t->noncoherent_node<0)return EIO;
+	if(fdt_setprop(t->tree,t->coherent_node,"iommu-map",map,sizeof(map))||
+		fdt_setprop_u32(t->tree,t->coherent_node,"dma-coherent",1))
+		return EIO;
 	t->owner->of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/host")};
 	t->smmu->of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/iommu")};
 	return 0;
@@ -143,6 +169,159 @@ out:
 	return r;
 }
 
+typedef struct alias_map_race{
+	alias_fixture*fixture;
+	device*dev;
+	void*cpu;
+	size_t offset;
+	completion entered,resume;
+	dma_addr_t dma;
+	int map_result,detach_result;
+	bool paused;
+}alias_map_race;
+
+static void alias_map_pause(device*dev,dma_iommu_test_event event,void*data){
+	alias_map_race*race=data;
+	if(event!=DMA_IOMMU_TEST_DOMAIN_PINNED||dev!=race->dev||race->paused)return;
+	race->paused=true;
+	complete_all(&race->entered);
+	(void)wait_for_completion_timeout(&race->resume,2000);
+}
+
+static int alias_map_worker(void*data){
+	alias_map_race*race=data;
+	race->dma=dma_map_single(race->dev,(uint8_t*)race->cpu+race->offset,
+		128,DMA_BIDIRECTIONAL);
+	race->map_result=race->dma==UINT64_MAX?(errno?:EIO):0;
+	return 0;
+}
+
+static int alias_detach_worker(void*data){
+	alias_map_race*race=data;
+	race->detach_result=iommu_detach_device(race->dev);
+	return 0;
+}
+
+static int alias_detach_during_map(alias_fixture*t,device*a,device*b){
+	alias_map_race race={.fixture=t,.dev=b,.offset=0x180};
+	dma_addr_t dma_a=UINT64_MAX;
+	task*mapper=NULL,*detacher=NULL;
+	uintn_t physical,page;
+	uint64_t started;
+	bool detached=false,mapped_a=false;
+	int r=0,status;
+
+	race.cpu=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE);
+	check(t,race.cpu,"allocate DMA page for detach race");
+	physical=mm_virt_to_phys((uintn_t)race.cpu);
+	page=round_down(physical,PAGE_SIZE);
+	check(t,physical!=UINTN_MAX,"translate detach race DMA page");
+	dma_a=dma_map_single(a,(uint8_t*)race.cpu+0x40,128,DMA_TO_DEVICE);
+	check(t,dma_a==physical+0x40,"map live peer before detach race");
+	mapped_a=true;
+	completion_init(&race.entered,"alias-map-entered");
+	completion_init(&race.resume,"alias-map-resume");
+	dma_iommu_test_set_hook(alias_map_pause,&race);
+	mapper=task_create_kernel_ex("alias-map-paused",alias_map_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	check(t,mapper,"create paused alias mapper");
+	check(t,!task_start(mapper),"start paused alias mapper");
+	check(t,!wait_for_completion_timeout(&race.entered,2000),
+		"pause alias map after its domain pin");
+	detacher=task_create_kernel_ex("alias-detach-drain",alias_detach_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	check(t,detacher,"create alias detach worker");
+	check(t,!task_start(detacher),"start alias detach worker");
+	started=timer_read_milliseconds();
+	while(iommu_device_domain(b)&&timer_read_milliseconds()-started<2000)
+		task_msleep(1);
+	detached=!iommu_device_domain(b);
+	check(t,detached,"detach drains the pinned in-flight map");
+	complete_all(&race.resume);
+	check(t,!task_join(mapper,&status)&&!status,"join paused alias mapper");
+	mapper=NULL;
+	check(t,!task_join(detacher,&status)&&!status,"join alias detach worker");
+	detacher=NULL;
+	check(t,!race.map_result&&race.detach_result==EBUSY&&
+		iommu_device_domain(b)==iommu_device_domain(a)&&
+		dma_device_has_mappings(a)&&dma_device_has_mappings(b)&&
+		iommu_iova_to_phys_device(a,race.dma+17)==page+0x180+17,
+		"detach waits for an in-flight peer publication");
+	dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
+	race.map_result=EIO;
+	race.dma=UINT64_MAX;
+	dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	mapped_a=false;
+out:
+	dma_iommu_test_set_hook(NULL,NULL);
+	complete_all(&race.resume);
+	if(mapper)(void)task_join(mapper,NULL);
+	if(detacher)(void)task_join(detacher,NULL);
+	if(race.map_result==0&&race.dma!=UINT64_MAX)
+		dma_unmap_single(b,race.dma,128,DMA_BIDIRECTIONAL);
+	if(mapped_a)dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	if(race.cpu)mm_mem_free(race.cpu);
+	return r;
+}
+
+static int alias_dma_remap(alias_fixture*t,device*a){
+	device*b=NULL;
+	void*cpu=NULL;
+	uintn_t physical,page;
+	dma_addr_t dma_a=UINT64_MAX,dma_b=UINT64_MAX;
+	bool mapped_a=false,mapped_b=false,attached_b=false,registered_b=false;
+	int r=0;
+
+	b=device_create_by_driver(&alias_driver);
+	check(t,b,"allocate coherent remap peer");
+	b->of=(of_node){.fdt=&t->tree,.node=t->coherent_node};
+	b->dma_requester_id=0x100;
+	b->dma_requester_valid=true;
+	snprintf(b->id,sizeof(b->id),"pci-alias-remap-peer-%u",t==&fixtures[1]);
+	check(t,!device_register(drv_system,b),"register coherent remap peer");
+	registered_b=true;
+	check(t,!driver_call_probe(b)&&!iommu_attach_device(b),"attach coherent remap peer");
+	attached_b=true;
+	check(t,iommu_device_domain(a)==iommu_device_domain(b),
+		"remap peer shares the alias stream domain");
+	cpu=mm_mem_alloc_align(PAGE_SIZE,PAGE_SIZE);
+	check(t,cpu,"allocate one page for attribute remap");
+	physical=mm_virt_to_phys((uintn_t)cpu);
+	page=round_down(physical,PAGE_SIZE);
+	check(t,physical!=UINTN_MAX,"translate attribute remap page");
+	t->remap_calls=0,t->remap_live=true,t->remap_fail=false;
+	dma_a=dma_map_single(a,(uint8_t*)cpu+0x40,128,DMA_TO_DEVICE);
+	check(t,dma_a==physical+0x40,"map noncoherent first peer");
+	mapped_a=true;
+	t->remap_fail=true;
+	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
+	check(t,dma_b==UINT64_MAX&&!dma_device_has_mappings(b)&&
+		t->remap_calls==1&&t->remap_live&&
+		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
+		"failed union remap preserves the live translation");
+	t->remap_fail=false;
+	dma_b=dma_map_single(b,(uint8_t*)cpu+0x180,128,DMA_BIDIRECTIONAL);
+	check(t,dma_b==physical+0x180&&t->remap_calls==2&&t->remap_live&&
+		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
+		"cached peer joins without removing the live translation");
+	mapped_b=true;
+	dma_unmap_single(b,dma_b,128,DMA_BIDIRECTIONAL);
+	mapped_b=false;
+	check(t,t->remap_calls==3&&t->remap_live&&
+		iommu_iova_to_phys_device(a,dma_a+17)==page+0x40+17,
+		"cached peer leaves without removing the live translation");
+	dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	mapped_a=false;
+out:
+	t->remap_fail=false;
+	if(mapped_b)dma_unmap_single(b,dma_b,128,DMA_BIDIRECTIONAL);
+	if(mapped_a)dma_unmap_single(a,dma_a,128,DMA_TO_DEVICE);
+	if(attached_b&&iommu_detach_device(b))r=EIO;
+	if(registered_b&&device_unregister(b))r=EIO;
+	if(cpu)mm_mem_free(cpu);
+	return r;
+}
+
 static int alias_run(alias_fixture*t,bool masked){
 	device*a=NULL,*b=NULL,*c=NULL;
 	const iommu_domain*domain=NULL;
@@ -163,7 +342,10 @@ static int alias_run(alias_fixture*t,bool masked){
 		.num_mapping_groups=8,.streamid_mask=0x7fff,.smr_mask_mask=0x7fff,
 		.stream_match=true,.streams=t->streams};
 	mutex_init(&t->hw.lock,"pci-alias-smmu");
-	t->provider=(iommu_provider){.dev=t->smmu,.ops=&smmu_ops,.iommu_cells=2,.private=&t->hw};
+	memcpy(&alias_ops,&smmu_ops,sizeof(alias_ops));
+	alias_ops.remap=alias_remap;
+	remap_fixture=t;
+	t->provider=(iommu_provider){.dev=t->smmu,.ops=&alias_ops,.iommu_cells=2,.private=&t->hw};
 	check(t,!iommu_provider_register(&t->provider),"register native SMMU RAM backend");
 	for(unsigned i=0;i<5;i++){
 		uint32_t id=0x7410fffe,class=i?0xff000001:0x06040001;
@@ -220,11 +402,17 @@ static int alias_run(alias_fixture*t,bool masked){
 		!alias_dma_share(t,a,b,true,false)&&
 		!alias_dma_share(t,a,b,false,true),
 		"real DMA mappings share one physical page across alias peers");
+	check(t,!alias_detach_during_map(t,a,b),
+		"deterministically detach an alias during a peer map");
+	check(t,!alias_dma_remap(t,a),
+		"deterministically fail and retry a live shared remap");
 	check(t,!iommu_detach_device(b)&&iommu_iova_to_phys_device(a,msi)==0x400040,
 		"reverse detach order retains MSI until the last alias");
 	unsigned bank=((arm_smmu_domain*)domain->private)->context_bank;
 	check(t,!iommu_detach_device(a)&&!t->hw.context_owned[bank],"last alias releases context and page table");
 out:
+	if(remap_fixture==t)remap_fixture=NULL;
+	dma_iommu_test_set_hook(NULL,NULL);
 	if(domain&&a&&iommu_device_is_attached(a))((arm_smmu_domain*)domain->private)->unmap_done=0;
 	if(mapped&&b)iommu_unmap_device(b,0x200000,PAGE_SIZE);
 	if(t->registered){cleanup=pci_unregister_host_bridge(&t->host);if(cleanup)r=cleanup;else t->registered=false;}

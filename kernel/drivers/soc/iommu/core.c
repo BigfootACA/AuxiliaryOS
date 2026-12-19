@@ -366,6 +366,50 @@ const iommu_domain*iommu_device_domain(device*consumer){
 	return domain;
 }
 
+int iommu_device_domain_pin(
+	device*consumer,const iommu_domain**domain,iommu_domain_pin**out
+){
+	iommu_attachment*attachment=NULL,*found=NULL;
+	iommu_domain_pin*pin;
+	uintn_t flags;
+	int r=0;
+	if(!consumer||!domain||!out)return EINVAL;
+	*domain=NULL;
+	*out=NULL;
+	if(!(pin=zalloc(sizeof(*pin))))return ENOMEM;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(attachment=iommu_attachments;attachment;attachment=attachment->next){
+		if(attachment->consumer!=consumer)continue;
+		if(found||attachment->detaching||attachment->rollback_failed||
+			(found&&found->domain!=attachment->domain)){
+			r=found?ENOTSUP:EBUSY;
+			break;
+		}
+		found=attachment;
+	}
+	if(!r&&!found)r=ENODEV;
+	if(!r&&found->active==UINT_MAX)r=EOVERFLOW;
+	if(!r){
+		found->active++;
+		pin->attachment=found;
+		*domain=found->domain;
+		*out=pin;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	if(r)free(pin);
+	return r;
+}
+
+void iommu_domain_pin_put(iommu_domain_pin*pin){
+	uintn_t flags;
+	if(!pin)return;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	WARN_ON(!pin->attachment->active);
+	if(pin->attachment->active)pin->attachment->active--;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	free(pin);
+}
+
 int iommu_mapping_guard_lock_attachment(iommu_attachment*attachment){
 	int r;
 	if(!attachment||!attachment->group)return EINVAL;
@@ -380,6 +424,30 @@ int iommu_mapping_guard_lock_attachment(iommu_attachment*attachment){
 
 void iommu_mapping_guard_unlock_attachment(iommu_attachment*attachment){
 	if(attachment&&attachment->group)mutex_unlock(&attachment->group->mapping_lock);
+}
+
+int iommu_mapping_guard_lock(iommu_domain_pin*pin){
+	if(!pin)return EINVAL;
+	return iommu_mapping_guard_lock_attachment(pin->attachment);
+}
+
+void iommu_mapping_guard_unlock(iommu_domain_pin*pin){
+	if(pin)iommu_mapping_guard_unlock_attachment(pin->attachment);
+}
+
+int iommu_remap_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr,
+	size_t size,unsigned old_prot,unsigned new_prot){
+	iommu_attachment*attachment=pin?pin->attachment:NULL;
+	iommu_domain*domain=attachment?attachment->domain:NULL;
+	if(!domain||!size||iova<domain->aperture_start||
+		iova>domain->aperture_end||size-1>domain->aperture_end-iova)
+		return ERANGE;
+	if(!attachment->provider->ops->remap)return ENOTSUP;
+	return attachment->provider->ops->remap(domain,iova,paddr,size,old_prot,new_prot);
+}
+
+int iommu_owned_get_guarded(iommu_domain_pin*pin,uint64_t iova,uint64_t paddr){
+	return pin?iommu_owned_get(pin->attachment,iova,paddr):EINVAL;
 }
 
 bool iommu_device_dma_direct(device*consumer){

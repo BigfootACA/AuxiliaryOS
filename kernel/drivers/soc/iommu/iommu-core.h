@@ -27,6 +27,10 @@
 typedef struct iommu_attachment iommu_attachment;
 typedef struct iommu_group iommu_group;
 
+struct iommu_domain_pin{
+	iommu_attachment*attachment;
+};
+
 typedef struct iommu_map_owner{
 	iommu_attachment*attachment;
 	unsigned refs,direct;

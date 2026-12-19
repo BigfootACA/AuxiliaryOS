@@ -57,6 +57,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 		r=EIO;
 		goto out;
 	}
+	if((r=smmu_remap_recover(domain)))goto out;
 	if(!domain->core.dma_direct&&domain->shared&&hw->shared_domain!=domain){
 		r=EINVAL;
 		goto out;
@@ -283,7 +284,7 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
 	if(unlikely((r=smmu_lock(hw))!=0))return r;
-	if (domain->unmap_done) {
+	if (domain->unmap_done || smmu_remap_recover(domain)) {
 		mutex_unlock(&hw->lock);
 		return EBUSY;
 	}
@@ -354,7 +355,7 @@ static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,u
 	r = smmu_lock(hw);
 	if (r)
 		return smmu_map_rejected(core,"hardware lock",r);
-	if (domain->unmap_done) {
+	if (domain->unmap_done || smmu_remap_recover(domain)) {
 		r = EBUSY;
 		smmu_fault_check_global(hw, "map failure", false);
 		mutex_unlock(&hw->lock);
@@ -366,6 +367,88 @@ static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,u
 	}
 	mutex_unlock(&hw->lock);
 	return r;
+}
+
+static int smmu_remap_sync(arm_smmu_domain*domain){
+#ifdef CONFIG_SELFTEST
+	if(domain->test_remap_sync_failures){
+		domain->test_remap_sync_failures--;
+		return EIO;
+	}
+#endif
+	return smmu_context_flush(domain);
+}
+
+static int smmu_unmap_sync(arm_smmu_domain*domain){
+#ifdef CONFIG_SELFTEST
+	if(domain->test_unmap_sync_failures){
+		domain->test_unmap_sync_failures--;
+		return EIO;
+	}
+#endif
+	return smmu_context_flush(domain);
+}
+
+int smmu_remap_recover(arm_smmu_domain*domain){
+	int r;
+	if(!domain||!domain->remap_pending)return 0;
+	if(!domain->remap_restored){
+#ifdef CONFIG_SELFTEST
+		if(domain->test_remap_rollback_failures){
+			domain->test_remap_rollback_failures--;
+			return EBUSY;
+		}
+#endif
+		r=arm_lpae_remap(&domain->table,domain->remap_iova,domain->remap_physical,
+			domain->remap_size,domain->remap_new_prot,domain->remap_old_prot);
+		if(r)return EBUSY;
+		domain->remap_restored=true;
+	}
+	if(smmu_remap_sync(domain))return EBUSY;
+	domain->remap_pending=false;
+	return 0;
+}
+
+static int smmu_recover(iommu_domain*core){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	int r;
+	if(!domain||!domain->hw)return EINVAL;
+	if((r=smmu_lock(domain->hw))!=0)return r;
+	r=smmu_remap_recover(domain);
+	mutex_unlock(&domain->hw->lock);
+	return r;
+}
+
+static int smmu_remap(
+	iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned old_prot,unsigned new_prot
+){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_hw*hw;
+	int r;
+
+	if(domain&&domain->core.dma_direct)
+		return iova==paddr?0:EINVAL;
+	if(!domain||!(hw=domain->hw))
+		return smmu_map_rejected(core,"remap missing domain",EINVAL);
+	if((r=smmu_lock(hw)))
+		return smmu_map_rejected(core,"remap hardware lock",r);
+	if(domain->unmap_done||smmu_remap_recover(domain)){
+		r=EBUSY;
+		goto out;
+	}
+	r=arm_lpae_remap(&domain->table,iova,paddr,size,old_prot,new_prot);
+	if(!r&&smmu_remap_sync(domain)){
+		domain->remap_iova=iova,domain->remap_physical=paddr;
+		domain->remap_size=size;
+		domain->remap_old_prot=old_prot,domain->remap_new_prot=new_prot;
+		domain->remap_pending=true,domain->remap_restored=false;
+		(void)smmu_remap_recover(domain);
+		r=EIO;
+	}
+out:
+	mutex_unlock(&hw->lock);
+	return r?smmu_map_rejected(core,"remap",r):0;
 }
 
 static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
@@ -381,6 +464,7 @@ static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	hw = domain->hw;
 	if (!hw || smmu_lock(hw))
 		return 0;
+	if(smmu_remap_recover(domain))goto out;
 	if (domain->unmap_done) {
 		start=domain->unmap_iova;
 		requested=domain->unmap_size;
@@ -392,7 +476,7 @@ static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	}
 	if(retained){
 		/* Retired ranges must reach the TLB before further progress. */
-		if(smmu_context_flush(domain))goto out;
+		if(smmu_unmap_sync(domain))goto out;
 		done=retained;
 		domain->unmap_iova=0;
 		domain->unmap_size=0;
@@ -413,7 +497,7 @@ static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	}
 
 	/* Retain deleted PTE progress until its TLB invalidation succeeds. */
-	if(smmu_context_flush(domain))done=0;
+	if(smmu_unmap_sync(domain))done=0;
 	else{
 		domain->unmap_iova=0;
 		domain->unmap_size=0;
@@ -433,6 +517,11 @@ static uint64_t smmu_iova_to_phys(iommu_domain*core,uint64_t iova){
 	if(domain&&domain->core.dma_direct)return iova;
 	if(domain)return arm_lpae_iova_to_phys(&domain->table,iova);
 	return UINT64_MAX;
+}
+
+static bool smmu_unmap_retained(iommu_domain*core){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	return domain&&domain->unmap_done;
 }
 
 static int smmu_mapping_matches(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
@@ -583,9 +672,12 @@ const iommu_ops smmu_ops={
 	.handoff_release=smmu_handoff_release,
 	.handoff_restore=smmu_handoff_restore,
 	.map=smmu_map,
+	.remap=smmu_remap,
 	.unmap=smmu_unmap,
+	.unmap_retained=smmu_unmap_retained,
 	.iova_to_phys=smmu_iova_to_phys,
 	.mapping_matches=smmu_mapping_matches,
+	.recover=smmu_recover,
 	.flush_all=smmu_flush_all,
 	.get_resv_regions=smmu_get_resv_regions,
 	.context_bank=smmu_context_bank,

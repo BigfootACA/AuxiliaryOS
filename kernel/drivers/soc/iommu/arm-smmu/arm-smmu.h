@@ -270,6 +270,14 @@ typedef struct arm_smmu_domain{
 	uint64_t unmap_iova;
 	size_t unmap_size;
 	size_t unmap_done;
+	uint64_t remap_iova,remap_physical;
+	size_t remap_size;
+	unsigned remap_old_prot,remap_new_prot;
+	bool remap_pending,remap_restored;
+#ifdef CONFIG_SELFTEST
+	unsigned test_remap_sync_failures,test_remap_rollback_failures;
+	unsigned test_unmap_sync_failures;
+#endif
 	bool owns_context;
 	bool reclaimed;
 	bool handoff_context;
@@ -413,6 +421,7 @@ extern int smmu_qcom_select_actlr(arm_smmu_domain*domain,device*consumer,
 extern int smmu_prepare_regulators(arm_smmu_hw*hw);
 extern int smmu_release_regulators(arm_smmu_hw*hw);
 extern int smmu_global_flush(arm_smmu_hw*hw);
+extern int smmu_remap_recover(arm_smmu_domain*domain);
 extern void smmu_global_invalidate(arm_smmu_hw *hw);
 extern int smmu_global_sync(arm_smmu_hw *hw);
 int smmu_context_flush(arm_smmu_domain *domain);
