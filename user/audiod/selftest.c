@@ -12,6 +12,7 @@
 #include<sys/ioctl.h>
 #include<sys/mman.h>
 #include<sys/wait.h>
+#include<time.h>
 #include<unistd.h>
 
 #define AUDIO_PATH "/system/audio"
@@ -402,6 +403,307 @@ static int run_wait(const char*const argv[]){
 	return WIFEXITED(status)?WEXITSTATUS(status):1;
 }
 
+static bool focus_is(test_stream*s,const char*expected){
+	ipcbus_result result={0};
+	const char*value;
+	bool matches=false;
+	if(ipcbus_read_property(s->bus,s->path,"Focus",&result)<0)return false;
+	value=ipcbus_view_string(result.value,NULL);
+	if(value)matches=!strcmp(value,expected);
+	ipcbus_result_release(s->bus,&result);
+	return matches;
+}
+
+static void test_focus(void){
+	test_stream media,notice,alarm,voice;
+	bool have_notice=false,have_alarm=false,have_voice=false;
+	if(open_stream(&media,"media","playback",48000,1,false)){
+		check(false,"open media for focus arbitration");
+		return;
+	}
+	if(open_stream(&notice,"notification","playback",48000,1,false))
+		goto out;
+	have_notice=true;
+	if(open_stream(&alarm,"alarm","playback",48000,1,false))goto out;
+	have_alarm=true;
+	check(!stream_call(&media,"Start")&&focus_is(&media,"active"),
+		"media acquires focus");
+	check(!stream_call(&notice,"Start")&&focus_is(&notice,"active")&&
+		focus_is(&media,"ducked"),"notification temporarily ducks media");
+	check(!stream_call(&alarm,"Start")&&focus_is(&alarm,"active")&&
+		focus_is(&media,"suspended")&&focus_is(&notice,"suspended"),
+		"alarm temporarily preempts earlier focus owners");
+	check(!stream_call(&alarm,"Stop")&&focus_is(&notice,"active")&&
+		focus_is(&media,"ducked"),"releasing alarm restores notification");
+	check(!stream_call(&notice,"Stop")&&focus_is(&media,"active"),
+		"releasing notification restores media");
+	if(open_stream(&voice,"voice","playback",48000,1,false))goto out;
+	have_voice=true;
+	check(!stream_call(&voice,"Start")&&focus_is(&media,"inactive"),
+		"permanent focus preemption revokes the earlier claim");
+	check(!stream_call(&voice,"Stop")&&focus_is(&media,"inactive")&&
+		!stream_call(&media,"AcquireFocus")&&focus_is(&media,"active"),
+		"a revoked claim can be explicitly reacquired");
+out:
+	if(!have_notice||!have_alarm||!have_voice)
+		check(false,"open focus test streams");
+	if(have_voice)close_test_stream(&voice);
+	if(have_alarm)close_test_stream(&alarm);
+	if(have_notice)close_test_stream(&notice);
+	close_test_stream(&media);
+}
+
+static int check_policy_process(const char*path){
+	char*const argv[]={"/bin/audiod","--check-policy",(char*)path,NULL};
+	pid_t child=fork();
+	int status;
+	if(child<0)return -1;
+	if(!child){
+		execve(argv[0],argv,environ);
+		_exit(127);
+	}
+	if(waitpid(child,&status,0)!=child)return -1;
+	return WIFEXITED(status)?WEXITSTATUS(status):-1;
+}
+
+static void test_policy_file(void){
+	const char*invalid="/tmp/audiod-policy-invalid";
+	const char text[]="master_volume=not-a-number\n";
+	int fd=open(invalid,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(check_policy_process("/etc/audio/policy.conf")==0,
+		"accept a valid audio policy file");
+	if(fd<0){check(false,"create invalid policy fixture");return;}
+	if(write(fd,text,sizeof(text)-1)!=(ssize_t)(sizeof(text)-1)){
+		close(fd);unlink(invalid);
+		check(false,"write invalid policy fixture");return;
+	}
+	close(fd);
+	check(check_policy_process(invalid)>0,"reject a malformed audio policy file");
+	unlink(invalid);
+}
+
+static void route_notice(int bus,int sub,const ipcbus_message*msg,void*data){
+	bool*changed=data;
+	const char*name;
+	(void)bus;(void)sub;
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	name=ipcbus_view_string(ipcbus_view_get(msg->value,"event"),NULL);
+	if(name&&!strcmp(name,"RouteChanged"))*changed=true;
+}
+
+static int fixture_jack(int bus,bool connected){
+	ipcbus_writer writer;
+	ipcbus_result result={.timeout_ms=5000};
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"connected");
+	ipcbus_write_bool(&writer,connected);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(bus,"/kernel/audio/fixture","SetJack",
+		&writer,&result);
+	ipcbus_writer_fini(&writer);
+	if(r<0)return -errno;
+	r=result.status;
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
+static bool route_wait(int bus,bool*changed,const char*card,const char*type){
+	struct timespec start,now;
+	ipcbus_result result={.timeout_ms=5000};
+	const char*sink,*route;
+	bool good;
+	if(clock_gettime(CLOCK_MONOTONIC,&start))return false;
+	while(!*changed){
+		if(clock_gettime(CLOCK_MONOTONIC,&now)||now.tv_sec-start.tv_sec>=5)
+			return false;
+		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)return false;
+	}
+	*changed=false;
+	if(ipcbus_read_property(bus,AUDIO_PATH,"State",&result)<0)return false;
+	sink=ipcbus_view_string(ipcbus_view_get(result.value,"sink"),NULL);
+	route=ipcbus_view_string(ipcbus_view_get(result.value,"route_type"),NULL);
+	good=sink&&route&&!strcmp(sink,card)&&!strcmp(route,type);
+	ipcbus_result_release(bus,&result);
+	return good;
+}
+
+static void test_route(void){
+	bool changed=false;
+	int bus=ipcbus_create(),watch=-1;
+	if(bus>=0)watch=ipcbus_subscribe(bus,AUDIO_PATH,"Events",route_notice,&changed);
+	if(bus<0||watch<0){check(false,"subscribe to route changes");goto out;}
+	if(fixture_jack(bus,true)){
+		check(false,"connect the jack fixture");goto out;
+	}
+	check(route_wait(bus,&changed,"vsnd-jack-test","headphone"),
+		"a connected jack selects the higher priority endpoint");
+	if(fixture_jack(bus,false)){
+		check(false,"disconnect the jack fixture");goto out;
+	}
+	check(route_wait(bus,&changed,"mtaudio0","unclassified"),
+		"disconnecting the jack restores the previous route");
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
+static void test_reclaim_focus(void){
+	test_stream voice,media;
+	if(open_stream(&voice,"voice","playback",48000,2,true)){
+		check(false,"open exclusive voice for reclaim focus");return;
+	}
+	if(stream_call(&voice,"Start")||
+	   open_stream(&media,"media","playback",48000,1,false)){
+		check(false,"prepare reclaim focus streams");goto voice_out;
+	}
+	check(!stream_call(&media,"Start")&&focus_is(&media,"suspended"),
+		"exclusive voice suspends a later media focus claim");
+	check(!stream_call(&voice,"Reclaim")&&focus_is(&voice,"inactive")&&
+		focus_is(&media,"active"),"reclaim releases exclusive focus");
+	check(__atomic_load_n(&voice.status->state,__ATOMIC_ACQUIRE)==
+		AUX_AUDIO_SUSPENDED,"reclaim leaves the old status suspended");
+	check(stream_call(&voice,"Start")<0&&stream_call(&voice,"Prepare")<0&&
+		stream_call(&voice,"AcquireFocus")<0&&focus_is(&media,"active"),
+		"a reclaimed stream cannot restart or regain focus");
+	close_test_stream(&media);
+voice_out:
+	close_test_stream(&voice);
+}
+
+static void test_exclusive_requires_lease(void){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	int bus=ipcbus_create(),r;
+	if(bus<0){check(false,"create the missing lease client");return;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"exclusive");ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(bus,AUDIO_PATH,"OpenStream",&writer,&result);
+	ipcbus_writer_fini(&writer);
+	check(!r&&result.status==-EINVAL,"exclusive clients require a lease");
+	if(!r&&!result.status){
+		const char*path=ipcbus_view_string(ipcbus_view_get(result.value,"path"),NULL);
+		if(path)(void)call_path(bus,path,"CloseStream",NULL);
+	}
+	ipcbus_result_release(bus,&result);
+	ipcbus_destroy(bus);
+}
+
+static void test_removed_exclusive(void){
+	test_stream voice,media;
+	bool changed=false;
+	int bus=ipcbus_create(),watch=-1;
+	if(bus>=0)watch=ipcbus_subscribe(bus,AUDIO_PATH,"Events",route_notice,&changed);
+	if(bus<0||watch<0){check(false,"subscribe for card removal");goto out;}
+	if(fixture_jack(bus,true)||
+	   !route_wait(bus,&changed,"vsnd-jack-test","headphone")){
+		check(false,"select the removable fixture");goto out;
+	}
+	if(open_stream(&voice,"voice","playback",48000,2,true)){
+		check(false,"open the removable exclusive sink");goto out;
+	}
+	if(stream_call(&voice,"Start")||
+	   open_stream(&media,"media","playback",48000,1,false)){
+		check(false,"prepare streams for card removal");goto voice_out;
+	}
+	check(!stream_call(&media,"Start")&&focus_is(&media,"suspended"),
+		"removable exclusive sink has focus");
+	check(!call_path(bus,"/kernel/audio/fixture","RemoveCard",NULL),
+		"remove the active exclusive sink card");
+	check(route_wait(bus,&changed,"mtaudio0","unclassified"),
+		"card removal restores an available sink");
+	check(focus_is(&voice,"inactive")&&focus_is(&media,"active")&&
+		__atomic_load_n(&voice.status->state,__ATOMIC_ACQUIRE)==
+		AUX_AUDIO_SUSPENDED,"card removal reclaims status and focus");
+	check(stream_call(&voice,"Start")<0&&stream_call(&voice,"Prepare")<0,
+		"removed sink cannot reuse the old stream mappings");
+	close_test_stream(&media);
+voice_out:
+	close_test_stream(&voice);
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
+typedef struct test_audio_events{
+	bool focus,route;
+}test_audio_events;
+
+static void focus_notice(int bus,int sub,const ipcbus_message*msg,void*data){
+	test_audio_events*events=data;
+	const char*name;
+	(void)bus;(void)sub;
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	name=ipcbus_view_string(ipcbus_view_get(msg->value,"event"),NULL);
+	if(name&&!strcmp(name,"FocusChanged"))events->focus=true;
+	if(name&&!strcmp(name,"RouteChanged"))events->route=true;
+}
+
+static void test_exclusive_lease(void){
+	test_stream media,other;
+	int ready[2],release[2],status,bus=-1,watch=-1;
+	pid_t child;
+	test_audio_events events={0};
+	bool restored=false;
+	char byte;
+	if(pipe(ready)||pipe(release)){check(false,"create lease test pipes");return;}
+	child=fork();
+	if(child<0){check(false,"fork exclusive lease client");goto pipes_out;}
+	if(!child){
+		test_stream voice;
+		close(ready[0]);close(release[1]);
+		byte=open_stream(&voice,"voice","playback",48000,2,true)||
+			stream_call(&voice,"Start")?'E':'R';
+		(void)write(ready[1],&byte,1);
+		if(byte=='R')(void)read(release[0],&byte,1);
+		_exit(byte=='E');
+	}
+	close(ready[1]);ready[1]=-1;
+	close(release[0]);release[0]=-1;
+	if(read(ready[0],&byte,1)!=1||byte!='R'){
+		check(false,"start the short-lived exclusive client");goto child_out;
+	}
+	bus=ipcbus_create();
+	if(bus>=0)watch=ipcbus_subscribe(bus,AUDIO_PATH,"Events",focus_notice,&events);
+	if(bus<0||watch<0||open_stream(&media,"media","playback",48000,1,false)){
+		check(false,"prepare lease focus observer");goto child_out;
+	}
+	check(!stream_call(&media,"Start")&&focus_is(&media,"suspended"),
+		"live exclusive client holds focus");
+	events.focus=false;
+	(void)write(release[1],"X",1);
+	close(release[1]);release[1]=-1;
+	(void)waitpid(child,&status,0);child=-1;
+	struct timespec start,now;
+	clock_gettime(CLOCK_MONOTONIC,&start);
+	do{
+		if(events.focus&&focus_is(&media,"active")){restored=true;break;}
+		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
+		if(clock_gettime(CLOCK_MONOTONIC,&now))break;
+	}while(now.tv_sec-start.tv_sec<5);
+	check(restored,"exclusive client exit restores media focus");
+	check(route_wait(bus,&events.route,"mtaudio0","unclassified"),
+		"exclusive client exit restores the sink route");
+	close_test_stream(&media);
+	if(!open_stream(&other,"media","playback",48000,2,true)){
+		check(true,"exclusive client exit releases the sink");
+		close_test_stream(&other);
+	}else check(false,"exclusive client exit releases the sink");
+child_out:
+	if(release[1]>=0){close(release[1]);release[1]=-1;}
+	if(child>0)(void)waitpid(child,&status,0);
+	if(watch>=0)ipcbus_close(watch);
+	if(bus>=0)ipcbus_destroy(bus);
+pipes_out:
+	for(unsigned i=0;i<2;i++){
+		if(ready[i]>=0)close(ready[i]);
+		if(release[i]>=0)close(release[i]);
+	}
+}
+
 static int test_invalid(void){
 	static const struct{int rate,channels,period,periods;const char*format;}
 	bad[]={
@@ -449,7 +751,7 @@ static int test_permissions(void){
 	if(open_stream(&parent,"media","playback",48000,1,false))return -1;
 	if((child=fork())<0){close_test_stream(&parent);return -1;}
 	if(child==0){
-		test_stream own;
+		test_stream own,privileged;
 		int bus=ipcbus_create();
 		if(bus<0)_exit(1);
 		if(setgid(65534)||setuid(65534))_exit(1);
@@ -458,15 +760,20 @@ static int test_permissions(void){
 		if(!open_stream(&own,"media","playback",48000,1,false)){
 			bits|=4;
 			if(!stream_call(&own,"Start"))bits|=8;
+			if(stream_call(&own,"AcquireFocus")<0)bits|=32;
 			close_test_stream(&own);
 		}
 		if(call_path(bus,parent.path,"Start",NULL)<0)bits|=16;
+		if(open_stream(&privileged,"notification","playback",48000,1,false))
+			bits|=64;
+		else close_test_stream(&privileged);
+		if(fixture_jack(bus,true)<0)bits|=128;
 		ipcbus_destroy(bus);
 		_exit(bits);
 	}
 	if(waitpid(child,&status,0)!=child){close_test_stream(&parent);return -1;}
 	close_test_stream(&parent);
-	check(WIFEXITED(status)&&WEXITSTATUS(status)==31,
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==255,
 		"audiod enforces declared access and stream ownership");
 	return 0;
 }
@@ -710,6 +1017,8 @@ int main(void){
 		return 1;
 	}
 	test_invalid();
+	test_policy_file();
+	test_route();
 	test_permissions();
 	if(open_capture(&capture))check(false,"open the mtaudio capture endpoint");
 	else{
@@ -723,6 +1032,11 @@ int main(void){
 	test_double_close();
 	if(select_sink()==0)test_alsa();
 	else check(false,"select a sink after reclaim");
+	test_focus();
+	test_exclusive_requires_lease();
+	test_reclaim_focus();
+	test_removed_exclusive();
+	test_exclusive_lease();
 	printf("audiod self test: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

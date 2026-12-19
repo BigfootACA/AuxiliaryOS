@@ -1,9 +1,64 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Mixing, linear resampling, clock publication and capture distribution. */
 
-static bool usage_high(const char*usage){
-	return !strcmp(usage,"voice")||!strcmp(usage,"alarm")||
-		!strcmp(usage,"notification");
+void audiod_focus_claim(audiod*a,audiod_client*client){
+	const audiod_class*class=policy_class(&a->policy,client->usage);
+	if(!class||class->mode!=AUDIOD_FOCUS_PERMANENT)return;
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*other=&a->clients[i];
+		const audiod_class*other_class;
+		if(other==client||!other->used||!other->started||other->paused||
+		   other->capture||!other->focus_requested)continue;
+		other_class=policy_class(&a->policy,other->usage);
+		if(other_class&&other_class->priority>class->priority)return;
+	}
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*other=&a->clients[i];
+		const audiod_class*other_class;
+		if(other==client||!other->used||other->capture)continue;
+		other_class=policy_class(&a->policy,other->usage);
+		if(other_class&&other_class->priority<class->priority)
+			other->focus_requested=false;
+	}
+}
+
+void audiod_focus_update(audiod*a){
+	const audiod_class*winner=NULL;
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*c=&a->clients[i];
+		const audiod_class*class;
+		if(!c->used||c->closing||!c->started||c->paused||c->capture||
+		   !c->focus_requested)continue;
+		class=policy_class(&a->policy,c->usage);
+		if(class&&(!winner||class->priority>winner->priority))winner=class;
+	}
+	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
+		audiod_client*c=&a->clients[i];
+		const audiod_class*class;
+		enum audiod_focus_state state=AUDIOD_FOCUS_INACTIVE;
+		const char*name="inactive";
+		ipcbus_writer w;
+		if(!c->used||c->closing)continue;
+		class=policy_class(&a->policy,c->usage);
+		if(c->started&&!c->paused&&!c->capture&&c->focus_requested&&class){
+			if(winner&&class->priority<winner->priority)
+				state=winner->mode==AUDIOD_FOCUS_DUCK?
+					AUDIOD_FOCUS_DUCKED:AUDIOD_FOCUS_SUSPENDED;
+			else state=AUDIOD_FOCUS_ACTIVE;
+		}
+		if(c->focus==state)continue;
+		c->focus=state;
+		if(state==AUDIOD_FOCUS_ACTIVE)name="active";
+		else if(state==AUDIOD_FOCUS_DUCKED)name="ducked";
+		else if(state==AUDIOD_FOCUS_SUSPENDED)name="suspended";
+		if(c->focus_prop>=0){
+			ipcbus_writer_init(&w,NULL,0);
+			ipcbus_write_string(&w,name);
+			ipcbus_property_set_writer(c->focus_prop,&w);
+			ipcbus_writer_fini(&w);
+		}
+		audiod_event(a,"FocusChanged",c->path);
+	}
 }
 
 static bool mix_active(audiod*a){
@@ -15,19 +70,11 @@ static bool mix_active(audiod*a){
 	return false;
 }
 
-static bool any_high_running(audiod*a){
-	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
-		if(a->clients[i].used&&a->clients[i].started&&
-		   !a->clients[i].closing&&usage_high(a->clients[i].usage))
-			return true;
-	return false;
-}
-
 static int client_gain(audiod*a,audiod_client*c){
 	int64_t gain=(int64_t)c->volume*65536/100;
 	gain=gain*a->master/100;
-	if(usage_high(c->usage))return (int)gain;
-	if(any_high_running(a))gain=gain*(int64_t)a->duck_percent/100;
+	if(c->focus==AUDIOD_FOCUS_DUCKED)
+		gain=gain*(int64_t)a->duck_percent/100;
 	return (int)MAX(gain,0);
 }
 
@@ -122,7 +169,9 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 			int16_t frame[2];
 			int gain;
 			if(!c->used||c->closing||!c->started||c->paused||
-			   c->exclusive||c->capture)continue;
+			   c->exclusive||c->capture||
+			   c->focus==AUDIOD_FOCUS_SUSPENDED||
+			   c->focus==AUDIOD_FOCUS_INACTIVE)continue;
 			if(!client_read_frame(c,frame))continue;
 			gain=client_gain(a,c);
 			left+=((int32_t)frame[0]*gain)>>16;
@@ -146,8 +195,9 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 		__ATOMIC_RELEASE);
 	for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++){
 		audiod_client*c=&a->clients[n];
-		if(!c->used||c->closing||c->exclusive)continue;
-		if(c->started)c->mixed_frames+=produce;
+		if(!c->used||c->closing||c->exclusive||c->capture)continue;
+		if(c->started&&(c->focus==AUDIOD_FOCUS_ACTIVE||
+		   c->focus==AUDIOD_FOCUS_DUCKED))c->mixed_frames+=produce;
 		client_status_publish(c,c->mixed_frames,now);
 	}
 }
@@ -220,6 +270,9 @@ void audiod_state(audiod*a){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"sink");ipcbus_write_string(&w,
 		a->sink.open?a->sink.card:"");
+	ipcbus_write_key(&w,"endpoint");ipcbus_write_string(&w,
+		a->sink.open?a->sink.endpoint:"");
+	ipcbus_write_key(&w,"route_type");ipcbus_write_string(&w,a->route_type);
 	ipcbus_write_key(&w,"source");ipcbus_write_string(&w,
 		a->source.open?a->source.card:"");
 	ipcbus_write_key(&w,"clients");ipcbus_write_int(&w,used);

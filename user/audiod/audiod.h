@@ -16,6 +16,36 @@
 #define AUDIOD_HW_RATE 48000U
 #define AUDIOD_HW_CHANNELS 2U
 #define AUDIOD_PAGE_SIZE 4096U
+#define AUDIOD_MAX_CLASSES 16U
+#define AUDIOD_MAX_ROUTES 16U
+
+enum audiod_focus_mode{
+	AUDIOD_FOCUS_PERMANENT,
+	AUDIOD_FOCUS_TRANSIENT,
+	AUDIOD_FOCUS_DUCK,
+};
+
+enum audiod_focus_state{
+	AUDIOD_FOCUS_INACTIVE,
+	AUDIOD_FOCUS_ACTIVE,
+	AUDIOD_FOCUS_DUCKED,
+	AUDIOD_FOCUS_SUSPENDED,
+};
+
+typedef struct audiod_class{
+	char name[16];
+	unsigned priority;
+	enum audiod_focus_mode mode;
+	bool privileged;
+}audiod_class;
+
+typedef struct audiod_policy{
+	int master,duck_percent;
+	audiod_class classes[AUDIOD_MAX_CLASSES];
+	unsigned nclasses;
+	char routes[AUDIOD_MAX_ROUTES][32];
+	unsigned nroutes;
+}audiod_policy;
 
 typedef struct audiod_hw audiod_hw;
 typedef struct audiod_client audiod_client;
@@ -58,8 +88,10 @@ struct audiod_client{
 	uint64_t mixed_frames,captured_frames;
 	uint32_t status_seq;
 	int volume;
-	int state_prop,volume_prop;
-	int methods[6];
+	int state_prop,volume_prop,focus_prop;
+	int methods[8];
+	bool focus_requested;
+	enum audiod_focus_state focus;
 };
 
 struct audiod{
@@ -68,6 +100,10 @@ struct audiod{
 	int methods[5];
 	int master;
 	uint32_t duck_percent;
+	audiod_policy policy;
+	int device_events,device_names;
+	bool route_dirty;
+	char route_type[32];
 	audiod_hw sink,source;
 	audiod_client clients[AUX_AUDIO_MAX_CLIENTS];
 	bool exclusive_active;
@@ -89,5 +125,7 @@ extern void audiod_client_state(audiod*audio,audiod_client*client,
 	const char*state);
 extern void audiod_reclaim(audiod*audio,audiod_client*client);
 extern void audiod_event(audiod*audio,const char*name,const char*text);
+extern void audiod_focus_update(audiod*audio);
+extern void audiod_focus_claim(audiod*audio,audiod_client*client);
 
 #endif

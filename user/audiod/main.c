@@ -12,6 +12,7 @@
 #include<time.h>
 #include<unistd.h>
 
+#include"policy.c"
 #include"mixer.c"
 
 audiod audio;
@@ -192,14 +193,17 @@ static int validate_card_endpoint(const char*card,const char*endpoint){
 }
 
 int audiod_open_sink(audiod*a,const char*card,const char*endpoint){
+	audiod_hw replacement={.buffer_fd=-1,.status_fd=-1};
 	int r;
 	if(!a||validate_card_endpoint(card,endpoint))return EINVAL;
 	if(a->exclusive_active)return EBUSY;
-	audiod_close_sink(a);
-	a->sink_mixed=0;
-	a->source_read=0;
-	r=hw_open(&a->sink,card,endpoint,false);
+	if(a->sink.open&&!strcmp(a->sink.card,card)&&
+	   !strcmp(a->sink.endpoint,endpoint))return 0;
+	r=hw_open(&replacement,card,endpoint,false);
 	if(r)return r;
+	hw_close_one(&a->sink);
+	a->sink=replacement;
+	a->sink_mixed=0;
 	audiod_state(a);
 	return 0;
 }
@@ -262,11 +266,16 @@ void audiod_reclaim(audiod*a,audiod_client*c){
 	hw_release(&a->sink);
 	hw_close_one(&a->source);
 	a->exclusive_active=false;
+	a->route_dirty=true;
 	c->exclusive=false;
 	c->ring=NULL;
 	c->status=NULL;
 	c->data=NULL;
+	c->started=false;
+	c->focus_requested=false;
+	c->paused=false;
 	audiod_client_state(a,c,"suspended");
+	audiod_focus_update(a);
 	audiod_event(a,"Suspended",c->path);
 }
 
@@ -279,6 +288,7 @@ void audiod_client_close(audiod*a,audiod_client*c){
 		if(c->methods[i]>=0)ipcbus_close(c->methods[i]);
 	if(c->state_prop>=0)ipcbus_close(c->state_prop);
 	if(c->volume_prop>=0)ipcbus_close(c->volume_prop);
+	if(c->focus_prop>=0)ipcbus_close(c->focus_prop);
 	if(c->ring_map)munmap(c->ring_map,c->ring_size);
 	if(c->status_map)munmap(c->status_map,AUDIOD_PAGE_SIZE);
 	if(c->ring_fd>=0)close(c->ring_fd);
@@ -286,9 +296,10 @@ void audiod_client_close(audiod*a,audiod_client*c){
 	if(c->lease_fd>=0)close(c->lease_fd);
 	memset(c,0,sizeof(*c));
 	c->ring_fd=c->status_fd=c->lease_fd=-1;
-	c->state_prop=c->volume_prop=-1;
+	c->state_prop=c->volume_prop=c->focus_prop=-1;
 	for(i=0;i<(int)(sizeof(c->methods)/sizeof(c->methods[0]));i++)
 		c->methods[i]=-1;
+	audiod_focus_update(a);
 	audiod_state(a);
 }
 
@@ -303,8 +314,12 @@ static int client_method_start(int bus,ipcbus_call*call,
 	audiod_client*c=private;
 	(void)bus;(void)call;
 	if(!client_owns(msg,c))return -EACCES;
+	if(!c->ring||!c->status)return -ENODEV;
 	c->started=true;
 	c->paused=false;
+	c->focus_requested=true;
+	if(!c->capture)audiod_focus_claim(&audio,c);
+	audiod_focus_update(&audio);
 	audiod_client_state(&audio,c,"running");
 	return 0;
 }
@@ -314,7 +329,10 @@ static int client_method_stop(int bus,ipcbus_call*call,
 	audiod_client*c=private;
 	(void)bus;(void)call;
 	if(!client_owns(msg,c))return -EACCES;
+	if(!c->ring||!c->status)return -ENODEV;
 	c->started=false;
+	c->focus_requested=false;
+	audiod_focus_update(&audio);
 	audiod_client_state(&audio,c,"prepared");
 	return 0;
 }
@@ -324,6 +342,7 @@ static int client_method_prepare(int bus,ipcbus_call*call,
 	audiod_client*c=private;
 	(void)bus;(void)call;
 	if(!client_owns(msg,c))return -EACCES;
+	if(!c->ring||!c->status)return -ENODEV;
 	if(!c->exclusive){
 		__atomic_store_n(&c->ring->read_index,0,__ATOMIC_RELEASE);
 		__atomic_store_n(&c->ring->write_index,0,__ATOMIC_RELEASE);
@@ -332,6 +351,8 @@ static int client_method_prepare(int bus,ipcbus_call*call,
 		c->captured_frames=0;
 	}
 	c->started=false;
+	c->focus_requested=false;
+	audiod_focus_update(&audio);
 	audiod_client_state(&audio,c,"prepared");
 	return 0;
 }
@@ -341,6 +362,7 @@ static int client_method_drain(int bus,ipcbus_call*call,
 	audiod_client*c=private;
 	(void)bus;(void)call;
 	if(!client_owns(msg,c))return -EACCES;
+	if(!c->ring||!c->status)return -ENODEV;
 	audiod_client_state(&audio,c,"draining");
 	return 0;
 }
@@ -361,7 +383,31 @@ static int client_method_close(int bus,ipcbus_call*call,
 	if(!client_owns(msg,c))return -EACCES;
 	c->closing=true;
 	c->started=false;
+	c->focus_requested=false;
+	audiod_focus_update(&audio);
 	audiod_client_state(&audio,c,"closed");
+	return 0;
+}
+
+static int client_focus_acquire(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*private){
+	audiod_client*c=private;
+	(void)bus;(void)call;
+	if(msg->uid)return -EACCES;
+	if(!c->started||c->capture)return -EINVAL;
+	c->focus_requested=true;
+	audiod_focus_claim(&audio,c);
+	audiod_focus_update(&audio);
+	return 0;
+}
+
+static int client_focus_release(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*private){
+	audiod_client*c=private;
+	(void)bus;(void)call;
+	if(msg->uid)return -EACCES;
+	c->focus_requested=false;
+	audiod_focus_update(&audio);
 	return 0;
 }
 
@@ -408,7 +454,7 @@ static int create_client_ring(audiod_client*c){
 
 static int client_create_objects(audiod_client*c){
 	ipcbus_writer w;
-	c->state_prop=c->volume_prop=-1;
+	c->state_prop=c->volume_prop=c->focus_prop=-1;
 	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
 		c->methods[i]=-1;
 	snprintf(c->path,sizeof(c->path),AUDIOD_STREAM_PREFIX "%llu",
@@ -426,9 +472,15 @@ static int client_create_objects(audiod_client*c){
 	c->volume_prop=ipcbus_create_property_writer(audio.bus,c->path,"Volume",
 		IPCBUS_PROP_REVIEW,&w,client_volume_review,c);
 	ipcbus_writer_fini(&w);
-	if(c->state_prop<0||c->volume_prop<0)return errno;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_string(&w,"inactive");
+	c->focus_prop=ipcbus_create_property_writer(audio.bus,c->path,"Focus",
+		IPCBUS_PROP_READONLY,&w,NULL,NULL);
+	ipcbus_writer_fini(&w);
+	if(c->state_prop<0||c->volume_prop<0||c->focus_prop<0)return errno;
 	if(ipcbus_chmod(c->state_prop,0444)<0)return errno;
 	if(ipcbus_chmod(c->volume_prop,0666)<0)return errno;
+	if(ipcbus_chmod(c->focus_prop,0444)<0)return errno;
 	c->methods[0]=ipcbus_create_method(audio.bus,c->path,"Start",
 		client_method_start,c);
 	c->methods[1]=ipcbus_create_method(audio.bus,c->path,"Stop",
@@ -441,10 +493,14 @@ static int client_create_objects(audiod_client*c){
 		client_method_reclaim,c);
 	c->methods[5]=ipcbus_create_method(audio.bus,c->path,"CloseStream",
 		client_method_close,c);
+	c->methods[6]=ipcbus_create_method(audio.bus,c->path,"AcquireFocus",
+		client_focus_acquire,c);
+	c->methods[7]=ipcbus_create_method(audio.bus,c->path,"ReleaseFocus",
+		client_focus_release,c);
 	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
 		if(c->methods[i]<0)return errno;
 	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
-		if(ipcbus_chmod(c->methods[i],0555)<0)return errno;
+		if(ipcbus_chmod(c->methods[i],i<6?0555:0700)<0)return errno;
 	return 0;
 }
 
@@ -473,16 +529,11 @@ static int open_stream(int bus,ipcbus_call*call,
 		return -EINVAL;
 	ipcbus_view_bool(ipcbus_view_get(request,"exclusive"),&exclusive);
 	if(!usage)usage="media";
-	if(strcmp(usage,"media")&&strcmp(usage,"game")&&strcmp(usage,"voice")&&
-	   strcmp(usage,"alarm")&&strcmp(usage,"notification")&&
-	   strcmp(usage,"assistant"))return -EINVAL;
+	if(!policy_class(&a->policy,usage))return -EINVAL;
+	if(msg->uid&&policy_class(&a->policy,usage)->privileged)return -EACCES;
 	if(!content)content="music";
 	if(direction&&strcmp(direction,"playback")&&strcmp(direction,"capture"))
 		return -EINVAL;
-	if(!exclusive){
-		lease=ipcbus_view_take_fd(ipcbus_view_get(request,"lease"));
-		if(lease<0&&msg->pid!=0)return -EINVAL;
-	}
 	if(exclusive&&(!a->sink.open||a->exclusive_active))return -EBUSY;
 	if(exclusive){
 		for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
@@ -499,8 +550,13 @@ static int open_stream(int bus,ipcbus_call*call,
 	}
 	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
 		if(!a->clients[i].used){c=&a->clients[i];break;}
-	if(!c){if(lease>=0)close(lease);return -ENOSPC;}
+	if(!c)return -ENOSPC;
+	lease=ipcbus_view_take_fd(ipcbus_view_get(request,"lease"));
+	if(lease<0&&msg->pid!=0)return -EINVAL;
 	memset(c,0,sizeof(*c));
+	c->state_prop=c->volume_prop=c->focus_prop=-1;
+	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
+		c->methods[i]=-1;
 	c->used=true;
 	c->id=++a->next_id;
 	c->owner_bus=msg->bus;
@@ -533,7 +589,7 @@ static int open_stream(int bus,ipcbus_call*call,
 		r=create_client_ring(c);
 		if(r)goto fail;
 	}
-	c->state_prop=c->volume_prop=-1;
+	c->state_prop=c->volume_prop=c->focus_prop=-1;
 	r=client_create_objects(c);
 	if(r)goto fail;
 	audiod_client_state(a,c,"prepared");
@@ -586,6 +642,11 @@ static int select_sink(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	if(!card)return -EINVAL;
 	if(!endpoint)endpoint="playback0";
 	r=audiod_open_sink(a,card,endpoint);
+	if(!r){
+		strlcpy(a->route_type,"manual",sizeof(a->route_type));
+		audiod_state(a);
+		audiod_event(a,"RouteChanged",a->sink.path);
+	}
 	return r?-r:0;
 }
 
@@ -695,9 +756,8 @@ static int setup_properties(void){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"usage");
 	ipcbus_write_array_begin(&w);
-	for(const char**u=(const char*[]){"media","game","voice","alarm",
-	    "notification","assistant",NULL};*u;u++)
-		ipcbus_write_string(&w,*u);
+	for(unsigned i=0;i<audio.policy.nclasses;i++)
+		ipcbus_write_string(&w,audio.policy.classes[i].name);
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"duck_percent");ipcbus_write_int(&w,
 		audio.duck_percent);
@@ -716,63 +776,203 @@ static int setup_properties(void){
 	return ipcbus_chmod(audio.master_prop,0444)<0?errno:0;
 }
 
-static void load_policy(void){
-	FILE*f=fopen("/etc/audio/policy.conf","r");
-	char line[128];
-	if(!f)return;
-	while(fgets(line,sizeof(line),f)){
-		char*key=line,*value=strchr(line,'=');
-		long number;
-		if(!value)continue;
-		*value++=0;
-		while(*key==' '||*key=='\t')key++;
-		value[strcspn(value," \t\r\n")]=0;
-		number=strtol(value,NULL,10);
-		if(!strcmp(key,"master_volume")&&number>=0&&number<=100)
-			audio.master=(int)number;
-		else if(!strcmp(key,"duck_percent")&&number>=0&&number<=100)
-			audio.duck_percent=(uint32_t)number;
-	}
-	fclose(f);
+static unsigned route_priority(const audiod_policy*policy,const char*type){
+	for(unsigned i=0;i<policy->nroutes;i++)
+		if(!strcmp(policy->routes[i],type))return i;
+	return AUDIOD_MAX_ROUTES;
 }
 
-static void default_sink(void){
-	ipcbus_result result={.timeout_ms=2000};
-	ipcbus_view list;
-	if(ipcbus_read_property(audio.kbus,"/kernel/audio","Cards",&result)<0)
+static void route_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	audiod*a=data;
+	const char*type;
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_LOST){a->route_dirty=true;return;}
+	if(msg->pid||!msg->name)return;
+	if(msg->type==IPCBUS_MSG_EVENT&&!strcmp(msg->name,"Events")){
+		type=ipcbus_view_string(ipcbus_view_get(msg->value,"type"),NULL);
+		if(type&&(!strcmp(type,"JackChanged")||!strcmp(type,"CardAdded")||
+		   !strcmp(type,"CardRemoved")))a->route_dirty=true;
+	}else if((msg->type==IPCBUS_MSG_UP||msg->type==IPCBUS_MSG_HANGUP)&&
+		 (!strcmp(msg->name,"Topology")||!strcmp(msg->name,"Jacks")))
+		a->route_dirty=true;
+}
+
+static int route_sink_present(audiod*a){
+	ipcbus_result cards={.timeout_ms=2000},topology={.timeout_ms=2000};
+	int present=0;
+	if(!a->sink.open)return 0;
+	if(ipcbus_read_property(a->kbus,"/kernel/audio","Cards",&cards)<0)
+		return -1;
+	if(ipcbus_view_type(cards.value)!=IPCBUS_TYPE_ARRAY){present=-1;goto out;}
+	for(size_t i=0;i<ipcbus_view_count(cards.value);i++){
+		const char*path=ipcbus_view_string(ipcbus_view_at(cards.value,i),NULL);
+		const char*card;
+		if(!path||strncmp(path,"/kernel/audio/",14)||!path[14]||
+		   strchr(path+14,'/')){present=-1;continue;}
+		card=path+14;
+		if(strcmp(card,a->sink.card))continue;
+		present=-1;
+		if(ipcbus_read_property(a->kbus,path,"Topology",&topology)<0)
+			goto out;
+		if(ipcbus_view_type(topology.value)!=IPCBUS_TYPE_ARRAY)goto out_topology;
+		present=0;
+		for(size_t j=0;j<ipcbus_view_count(topology.value);j++){
+			ipcbus_view endpoint=ipcbus_view_at(topology.value,j);
+			const char*name=view_string(endpoint,"name",32);
+			const char*direction=view_string(endpoint,"direction",16);
+			if(!name||!direction){present=-1;continue;}
+			if(!strcmp(name,a->sink.endpoint)&&!strcmp(direction,"playback")){
+				present=1;
+				break;
+			}
+		}
+out_topology:
+		ipcbus_result_release(a->kbus,&topology);
+		break;
+	}
+out:
+	ipcbus_result_release(a->kbus,&cards);
+	return present;
+}
+
+static void route_select(audiod*a){
+	static struct route_candidate{
+		char card[32],endpoint[32],type[32];
+		unsigned rank;
+	}candidates[64];
+	ipcbus_result cards={.timeout_ms=2000};
+	unsigned count=0;
+	a->route_dirty=false;
+	if(a->exclusive_active){
+		int present=route_sink_present(a);
+		if(present<0){a->route_dirty=true;return;}
+		if(present)return;
+		for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
+			if(a->clients[i].used&&a->clients[i].exclusive){
+				audiod_reclaim(a,&a->clients[i]);
+				break;
+			}
+	}
+	if(ipcbus_read_property(a->kbus,"/kernel/audio","Cards",&cards)<0){
+		a->route_dirty=true;
 		return;
-	list=result.value;
-	if(ipcbus_view_type(list)==IPCBUS_TYPE_ARRAY&&ipcbus_view_count(list)){
-		const char*path=ipcbus_view_string(ipcbus_view_at(list,0),NULL);
-		if(path){
-			const char*card=strrchr(path,'/');
-			if(card&&card[1])audiod_open_sink(&audio,card+1,"playback0");
+	}
+	if(ipcbus_view_type(cards.value)!=IPCBUS_TYPE_ARRAY){
+		a->route_dirty=true;
+		ipcbus_result_release(a->kbus,&cards);
+		return;
+	}
+	for(size_t i=0;i<ipcbus_view_count(cards.value);i++){
+		const char*path=ipcbus_view_string(ipcbus_view_at(cards.value,i),NULL);
+		const char*card=path?strrchr(path,'/'):NULL;
+		ipcbus_result topology={.timeout_ms=2000},jacks={.timeout_ms=2000};
+		if(!card||!card[1]||strlen(card+1)>=sizeof(candidates[0].card))continue;
+		if(ipcbus_read_property(a->kbus,path,"Topology",&topology)<0){
+			a->route_dirty=true;
+			continue;
+		}
+		if(ipcbus_read_property(a->kbus,path,"Jacks",&jacks)<0){
+			a->route_dirty=true;
+			ipcbus_result_release(a->kbus,&topology);
+			continue;
+		}
+		for(size_t j=0;j<ipcbus_view_count(topology.value);j++){
+			ipcbus_view endpoint=ipcbus_view_at(topology.value,j);
+			const char*name=view_string(endpoint,"name",32);
+			const char*direction=view_string(endpoint,"direction",16);
+			const char*type="unclassified";
+			unsigned rank=route_priority(&a->policy,type);
+			bool mapped=false;
+			if(!name||!direction||strcmp(direction,"playback"))continue;
+			for(size_t k=0;k<ipcbus_view_count(jacks.value);k++){
+				ipcbus_view jack=ipcbus_view_at(jacks.value,k);
+				const char*associated=view_string(jack,"endpoint",32);
+				const char*jack_type=view_string(jack,"type",32);
+				bool connected=false;
+				if(!associated||strcmp(associated,name))continue;
+				if(!mapped){mapped=true;rank=AUDIOD_MAX_ROUTES;}
+				if(!jack_type||!ipcbus_view_bool(ipcbus_view_get(jack,
+				   "connected"),&connected)||!connected)continue;
+				unsigned candidate=route_priority(&a->policy,jack_type);
+				if(candidate<rank){rank=candidate;type=jack_type;}
+			}
+			if(rank<AUDIOD_MAX_ROUTES&&
+			   count<sizeof(candidates)/sizeof(candidates[0])){
+				unsigned pos=count++;
+				while(pos&&candidates[pos-1].rank>rank){
+					candidates[pos]=candidates[pos-1];
+					pos--;
+				}
+				candidates[pos].rank=rank;
+				strlcpy(candidates[pos].card,card+1,sizeof(candidates[pos].card));
+				strlcpy(candidates[pos].endpoint,name,
+					sizeof(candidates[pos].endpoint));
+				strlcpy(candidates[pos].type,type,sizeof(candidates[pos].type));
+			}
+		}
+		ipcbus_result_release(a->kbus,&jacks);
+		ipcbus_result_release(a->kbus,&topology);
+	}
+	ipcbus_result_release(a->kbus,&cards);
+	for(unsigned i=0;i<count;i++){
+		struct route_candidate*candidate=&candidates[i];
+		bool changed=!a->sink.open||strcmp(a->sink.card,candidate->card)||
+			strcmp(a->sink.endpoint,candidate->endpoint)||
+			strcmp(a->route_type,candidate->type);
+		if(!changed)return;
+		if(!audiod_open_sink(a,candidate->card,candidate->endpoint)){
+			strlcpy(a->route_type,candidate->type,sizeof(a->route_type));
+			audiod_state(a);
+			audiod_event(a,"RouteChanged",a->sink.path);
+			return;
 		}
 	}
-	ipcbus_result_release(audio.kbus,&result);
+	if(!a->route_dirty&&(a->sink.open||a->route_type[0])){
+		if(a->sink.open)hw_close_one(&a->sink);
+		a->route_type[0]=0;
+		audiod_state(a);
+		audiod_event(a,"RouteChanged","");
+	}
 }
 
-int main(void){
+int main(int argc,char**argv){
 	struct sigaction action={.sa_handler=stop_signal};
+	const char*policy_path="/etc/audio/policy.conf";
+	bool check_only=false;
+	int policy_error;
+	if(argc==3&&!strcmp(argv[1],"--check-policy")){
+		policy_path=argv[2];
+		check_only=true;
+	}else if(argc!=1){
+		fprintf(stderr,"usage: audiod [--check-policy path]\n");
+		return 1;
+	}
 	memset(&audio,0,sizeof(audio));
 	audio.bus=audio.kbus=audio.events=-1;
+	audio.device_events=audio.device_names=-1;
 	audio.state_prop=audio.policy_prop=audio.master_prop=-1;
 	for(unsigned i=0;i<sizeof(audio.methods)/sizeof(audio.methods[0]);i++)
 		audio.methods[i]=-1;
 	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
 		audio.clients[i].ring_fd=audio.clients[i].status_fd=-1;
 		audio.clients[i].lease_fd=audio.clients[i].state_prop=-1;
-		audio.clients[i].volume_prop=-1;
+		audio.clients[i].volume_prop=audio.clients[i].focus_prop=-1;
 		for(unsigned j=0;j<sizeof(audio.clients[i].methods)/
 		   sizeof(audio.clients[i].methods[0]);j++)
 			audio.clients[i].methods[j]=-1;
 	}
 	audio.sink.buffer_fd=audio.sink.status_fd=-1;
 	audio.source.buffer_fd=audio.source.status_fd=-1;
-	audio.master=80;
-	audio.duck_percent=25;
 	audio.next_id=0;
-	load_policy();
+	policy_error=policy_load(&audio.policy,policy_path);
+	if(policy_error){
+		fprintf(stderr,"audiod: cannot load policy %s: %s\n",policy_path,
+			strerror(policy_error));
+		return 1;
+	}
+	if(check_only)return 0;
+	audio.master=audio.policy.master;
+	audio.duck_percent=(uint32_t)audio.policy.duck_percent;
 	if(geteuid()){
 		fprintf(stderr,"audiod: root is required\n");
 		return 1;
@@ -784,11 +984,20 @@ int main(void){
 		fprintf(stderr,"audiod: cannot publish service: %s\n",strerror(errno));
 		return 1;
 	}
+	audio.device_events=ipcbus_subscribe_prefix(audio.bus,"/kernel/audio",
+		route_event,&audio);
+	audio.device_names=ipcbus_watch_names(audio.bus,"/kernel/audio",
+		route_event,&audio);
+	if(audio.device_events<0||audio.device_names<0){
+		fprintf(stderr,"audiod: cannot watch audio devices: %s\n",strerror(errno));
+		return 1;
+	}
 	if(getenv("ESYSMGR_STARTUP_FD")){
 		int fd=atoi(getenv("ESYSMGR_STARTUP_FD"));
 		(void)write(fd,"OK\n",3);
 	}
-	default_sink();
+	audio.route_dirty=true;
+	route_select(&audio);
 	audio.next_tick_ns=now_ns()+AUDIOD_PERIOD_MS*1000000ULL;
 	while(!stopping){
 		struct pollfd fds[1+AUX_AUDIO_MAX_CLIENTS];
@@ -805,6 +1014,7 @@ int main(void){
 		if(r>0&&(fds[0].revents&POLLIN)){
 			(void)ipcbus_poll(audio.bus,0);
 		}
+		if(audio.route_dirty)route_select(&audio);
 		for(size_t i=1;i<count;i++)
 			if(fds[i].revents&(POLLHUP|POLLERR)){
 				for(unsigned j=0;j<AUX_AUDIO_MAX_CLIENTS;j++)

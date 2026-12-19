@@ -882,6 +882,7 @@ KERNEL_CONSTRUCTOR(vsnd_register);
 static unsigned vsnd_passed,vsnd_failed;
 static vsnd_device vsnd_fixture;
 static ipcbus_kmethod*vsnd_fixture_method;
+static ipcbus_kmethod*vsnd_fixture_remove_method;
 
 static int vsnd_fixture_set_jack(ipcbus_kcall*call,void*private){
 	vsnd_device*fixture=private;
@@ -891,11 +892,24 @@ static int vsnd_fixture_set_jack(ipcbus_kcall*call,void*private){
 	uid_t uid;
 	ipcbus_kcall_creds(call,&uid,NULL);
 	if(uid)return -EACCES;
+	if(!fixture->card)return -ENODEV;
 	if(!ipcbus_view_bool(ipcbus_view_get(request,"connected"),&connected))
 		return -EINVAL;
 	event.hdr.code=vsnd_cpu32(connected?VIRTIO_SND_EVT_JACK_CONNECTED:
 		VIRTIO_SND_EVT_JACK_DISCONNECTED);
 	vsnd_handle_event(fixture,&event,sizeof(event));
+	return 0;
+}
+
+static int vsnd_fixture_remove(ipcbus_kcall*call,void*private){
+	vsnd_device*fixture=private;
+	audio_card*card=fixture->card;
+	uid_t uid;
+	ipcbus_kcall_creds(call,&uid,NULL);
+	if(uid)return -EACCES;
+	if(!card)return -ENODEV;
+	fixture->card=NULL;
+	audio_card_unregister(card);
 	return 0;
 }
 
@@ -1014,9 +1028,14 @@ static void vsnd_jack_test(void){
 	if(!vsnd_check(!r,"publish the jack test control")){
 		goto fail;
 	}
+	r=ipcbus_kmethod_create_mode("/kernel/audio/fixture","RemoveCard",0,0700,
+		vsnd_fixture_remove,&vsnd_fixture,&vsnd_fixture_remove_method);
+	if(!vsnd_check(!r,"publish the card removal test control"))goto fail;
 	return;
 fail:
 	if(bus)ipcbus_kconn_destroy(bus);
+	if(vsnd_fixture_method)ipcbus_kmethod_destroy(vsnd_fixture_method);
+	vsnd_fixture_method=NULL;
 	vsnd_fixture.card=NULL;
 	audio_card_unregister(card);
 }
