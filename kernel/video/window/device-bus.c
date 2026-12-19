@@ -366,6 +366,8 @@ static bool window_manager_caller_matches(ipcbus_kcall*call,const window_client*
 	pid_t tgid,sid;
 	uid_t uid;
 	gid_t gid;
+	/* The kernel caller is already confined to the bus that opened the client. */
+	if(!ipcbus_kcall_mm(call))return true;
 	ipcbus_kcall_sender(call,NULL,&tgid,&sid);
 	ipcbus_kcall_creds(call,&uid,&gid);
 	return tgid==client->owner_tgid&&sid==client->owner_sid&&
