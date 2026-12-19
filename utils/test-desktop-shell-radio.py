@@ -11,30 +11,6 @@ import time
 
 from test_wait import Wait
 
-RADIO_SESSION_UNIT = """name: desktop-session-radio
-type: service
-restart: none
-after: [system, confd, portald, live-wallpaperd]
-requires: [confd, portald, live-wallpaperd]
-conditions:
-  bus-object: /kernel/window/0
-  retry: 1
-service:
-  bus-activate: [/desktop/wm]
-  mode: foreground
-  session-scopes: true
-  environs:
-    AUX_DESKTOP_SESSION_UNIT: desktop-session-radio
-  security:
-    role: service
-    grants: [accessibility, app-events]
-  console: log
-  actions:
-    start:
-      command: /bin/desktopd desktop-session --display 0 --mode mobile --no-assistive --no-image-daemon
-      user: root
-"""
-
 
 def load_desktop():
     path = Path(__file__).with_name("test-confd-desktop.py")
@@ -327,14 +303,6 @@ def restart_without_assistive(guest):
                 time.sleep(0.05)
         if not stopped:
             raise AssertionError("old desktop-shell could not be stopped")
-    unit_lines = " ".join(
-        shlex.quote(line) for line in RADIO_SESSION_UNIT.splitlines()
-    )
-    guest.command(
-        "mkdir -p /etc/esysmgr/units && printf '%s\\n' "
-        f"{unit_lines} > /etc/esysmgr/units/desktop-session-radio.yaml"
-    )
-    guest.command("esysctl daemon-reload")
     guest.command("esysctl start desktop-session-radio")
     wait_unit(guest, "desktop-session-radio", "running")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
