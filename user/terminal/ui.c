@@ -92,9 +92,73 @@ static void terminal_cell_colors(
 	*foreground=terminal_lv(fore),*background=terminal_lv(back);
 }
 
+static lv_color_t terminal_cell_bg_color(const gui_terminal *view,
+					 const gui_terminal_cell *cell)
+{
+	if (((cell->attributes & GUI_TERMINAL_INVERSE) != 0) ^ view->reverse_video) {
+		lv_color_t fg, bg;
+
+		terminal_cell_colors(view, cell, &fg, &bg);
+		return bg;
+	}
+	return terminal_lv(cell->background_indexed ?
+			   view->palette[cell->background_index] : cell->background);
+}
+
+static lv_color_t terminal_cell_fg_color(const gui_terminal *view,
+					 const gui_terminal_cell *cell)
+{
+	if (!(cell->attributes & (GUI_TERMINAL_DIM | GUI_TERMINAL_INVERSE)) &&
+	    !view->reverse_video) {
+		if (cell->foreground_indexed) {
+			uint8_t index = cell->foreground_index;
+
+			if ((cell->attributes & GUI_TERMINAL_BOLD) && index < 8U)
+				index = (uint8_t)(index + 8U);
+			return terminal_lv(view->palette[index]);
+		}
+		return terminal_lv(cell->foreground);
+	}
+	{
+		lv_color_t fg, bg;
+
+		terminal_cell_colors(view, cell, &fg, &bg);
+		return fg;
+	}
+}
+
 static bool terminal_cell_plain(const gui_terminal_cell*cell){
 	return !cell->continuation&&!cell->combining_count&&
 		(!cell->code||(cell->code>=0x20&&cell->code<0x7f));
+}
+
+static void terminal_ui_refr_ready(lv_event_t *event)
+{
+	terminal_ui *ui = lv_event_get_user_data(event);
+
+	if (ui)
+		ui->text_arena_used = 0;
+}
+
+static void terminal_ui_ensure_text_arena(terminal_ui *ui, size_t rows, size_t cols)
+{
+	size_t need;
+	char *buf;
+
+	if (!ui || ui->text_arena_used)
+		return;
+	need = (rows + 2U) * (cols * 2U + 16U);
+	if (need < 16384U)
+		need = 16384U;
+	if (need > 262144U)
+		need = 262144U;
+	if (ui->text_arena && ui->text_arena_cap >= need)
+		return;
+	buf = realloc(ui->text_arena, need);
+	if (!buf)
+		return;
+	ui->text_arena = buf;
+	ui->text_arena_cap = need;
 }
 
 static void terminal_fill(
@@ -111,18 +175,34 @@ static void terminal_fill(
 }
 
 static void terminal_text(
-	terminal_ui*ui,lv_layer_t*layer,int32_t x,int32_t y,const char*text,size_t cells,lv_color_t color
-){
+	terminal_ui *ui, lv_layer_t *layer, int32_t x, int32_t y,
+	const char *text, size_t cells, lv_color_t color
+)
+{
 	lv_draw_label_dsc_t label;
-	lv_area_t area={x,y,x+(int32_t)(cells*ui->app.cell_width)-1,y+(int32_t)ui->app.cell_height-1};
+	lv_area_t area = {
+		x, y,
+		x + (int32_t)(cells * ui->app.cell_width) - 1,
+		y + (int32_t)ui->app.cell_height - 1
+	};
+	size_t len = strlen(text);
+
 	lv_draw_label_dsc_init(&label);
-	label.font=ui->font;
-	label.color=color;
-	label.text=text;
-	/* The run buffer is reused before the task draws. */
-	label.text_local=1;
-	label.flag=LV_TEXT_FLAG_EXPAND;
-	lv_draw_label(layer,&label,&area);
+	label.font = ui->font;
+	label.color = color;
+	if (ui->text_arena && ui->text_arena_used + len + 1U <= ui->text_arena_cap) {
+		char *dst = ui->text_arena + ui->text_arena_used;
+
+		memcpy(dst, text, len + 1U);
+		ui->text_arena_used += len + 1U;
+		label.text = dst;
+		label.text_local = 0;
+	} else {
+		label.text = text;
+		label.text_local = 1;
+	}
+	label.flag = LV_TEXT_FLAG_EXPAND;
+	lv_draw_label(layer, &label, &area);
 }
 
 enum terminal_line_segment{
@@ -183,13 +263,12 @@ static void terminal_draw_cells(terminal_ui *ui, lv_layer_t *layer,
 	bool has_decor = false;
 
 	while (column < view->columns) {
-		lv_color_t foreground, background, next_foreground, next_background;
+		lv_color_t background, next_background;
 		size_t start = column;
 
-		terminal_cell_colors(view, &cells[column], &foreground, &background);
+		background = terminal_cell_bg_color(view, &cells[column]);
 		while (++column < view->columns) {
-			terminal_cell_colors(view, &cells[column],
-					     &next_foreground, &next_background);
+			next_background = terminal_cell_bg_color(view, &cells[column]);
 			if (!lv_color_eq(next_background, background))
 				break;
 		}
@@ -201,7 +280,7 @@ static void terminal_draw_cells(terminal_ui *ui, lv_layer_t *layer,
 	column = 0;
 	while (column < view->columns) {
 		const gui_terminal_cell *cell = &cells[column];
-		lv_color_t foreground, background;
+		lv_color_t foreground;
 		size_t start, used = 0;
 
 		if (cell->attributes & (GUI_TERMINAL_UNDERLINE | GUI_TERMINAL_STRIKETHROUGH))
@@ -212,11 +291,11 @@ static void terminal_draw_cells(terminal_ui *ui, lv_layer_t *layer,
 			continue;
 		}
 		start = column;
-		terminal_cell_colors(view, cell, &foreground, &background);
+		foreground = terminal_cell_fg_color(view, cell);
 		if (terminal_cell_plain(cell)) {
 			while (column < view->columns && used + 1U < sizeof(ui->run)) {
 				const gui_terminal_cell *next = &cells[column];
-				lv_color_t next_foreground, next_background;
+				lv_color_t next_foreground;
 
 				if (next->attributes &
 				    (GUI_TERMINAL_UNDERLINE | GUI_TERMINAL_STRIKETHROUGH))
@@ -229,8 +308,7 @@ static void terminal_draw_cells(terminal_ui *ui, lv_layer_t *layer,
 					column++;
 					continue;
 				}
-				terminal_cell_colors(view, next,
-						     &next_foreground, &next_background);
+				next_foreground = terminal_cell_fg_color(view, next);
 				if (!lv_color_eq(next_foreground, foreground))
 					break;
 				ui->run[used++] = (char)next->code;
@@ -1005,24 +1083,36 @@ static void terminal_ui_sync(terminal_ui *ui)
 				lv_obj_invalidate_area(ui->view, &full);
 			memset(app->damage, 0, app->screen.rows * sizeof(*app->damage));
 		} else {
-			for (size_t row = 0; row < app->screen.rows; row++) {
-				if (!app->damage[row])
-					continue;
+			size_t row = 0;
+
+			while (row < app->screen.rows) {
+				size_t end;
 				lv_area_t damage = area;
 
+				if (!app->damage[row]) {
+					row++;
+					continue;
+				}
+				end = row;
+				while (end < app->screen.rows && app->damage[end]) {
+					app->damage[end] = false;
+					end++;
+				}
 				damage.y1 = y0 + (int32_t)app->scroll_pixels +
 					    (int32_t)(row * app->cell_height);
-				damage.y2 = damage.y1 + (int32_t)app->cell_height - 1;
+				damage.y2 = y0 + (int32_t)app->scroll_pixels +
+					    (int32_t)(end * app->cell_height) - 1;
 				if (damage.y1 < y0)
 					damage.y1 = y0;
 				if (damage.y2 > y0 + grid_h - 1)
 					damage.y2 = y0 + grid_h - 1;
 				if (damage.y2 >= damage.y1)
 					lv_obj_invalidate_area(ui->view, &damage);
-				app->damage[row] = false;
+				row = end;
 			}
 		}
 	}
+	terminal_ui_ensure_text_arena(ui, app->screen.rows, app->screen.columns);
 	if (app->history_count || ui->drawn_had_history) {
 		lv_area_t scrollbar = area;
 
@@ -1040,7 +1130,7 @@ static void terminal_ui_sync(terminal_ui *ui)
 		ui->drawn_cursor_row = app->screen.cursor_row;
 		ui->drawn_had_history = app->history_count != 0;
 		ui->drawn_valid = ui->view_valid && !app->search_active && !ui->serial_dialog;
-		if (ui->drawn_valid)
+		if (ui->drawn_valid && !app->screen.alternate_active)
 			terminal_ui_snapshot_cells(ui);
 	}
 	if (!app->window_ops && (dy != 0 || app->content_mutated))
@@ -1278,6 +1368,7 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	aux_lv_window_set_refresh(ui->window,false);
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
 	display = lv_obj_get_display(ui->screen);
+	lv_display_add_event_cb(display, terminal_ui_refr_ready, LV_EVENT_REFR_READY, ui);
 	pack = terminal_ui_pack(ui, theme);
 	if (pack ? aux_m3_theme_init_pack(display, pack) :
 		   aux_m3_theme_init(display, theme)) {
@@ -1353,13 +1444,12 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
 	now = terminal_now_ms();
 	scrolling = draw && active && terminal_ui_continuous(ui, now);
-	aux_lv_window_set_continuous_frame(ui->window, scrolling);
 	if(gui_window_client_has_events(app->client))ui->again=true;
 	if(ui->again)timeout_ms=0;
 	if(draw&&active){
 		uint32_t next=lv_timer_get_time_until_next();
 		if((uint32_t)timeout_ms>next)timeout_ms=(int)next;
-		if (scrolling) {
+		if (terminal_ui_scrolling(ui) || (scrolling && app->client->frame_pending)) {
 			int cap = app->client->frame_pending ? 24 : 16;
 
 			if (timeout_ms < 0 || timeout_ms > cap)
@@ -1396,14 +1486,20 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	}
 	now = terminal_now_ms();
 	scrolling = active && terminal_ui_continuous(ui, now);
-	aux_lv_window_set_continuous_frame(ui->window, scrolling);
+	bool synced_frame = false;
 	if (!(scrolling && app->client->frame_pending)) {
 		if (active && terminal_app_touch_tick(app, now) < 0)
 			return -1;
-		scrolling = active && terminal_ui_continuous(ui, now);
-		aux_lv_window_set_continuous_frame(ui->window, scrolling);
+		synced_frame = app->dirty;
 		terminal_ui_sync(ui);
 	}
+	/* Arm continuous pacing only when touch-scrolling or presenting a frame. */
+	aux_lv_window_set_continuous_frame(
+		ui->window,
+		active && (terminal_ui_scrolling(ui) ||
+			   (terminal_ui_continuous(ui, terminal_now_ms()) &&
+			    (synced_frame || aux_lv_window_needs_present(ui->window))))
+	);
 	if (!terminal_ui_continuous(ui, terminal_now_ms()) &&
 	    ui->accessibility_dirty &&
 	    terminal_now_ms() >= ui->accessibility_due_ms)
@@ -1493,6 +1589,10 @@ int terminal_ui_close(terminal_ui*ui){
 	ui->prev_cell_count = 0;
 	if(ui->window)aux_lv_window_destroy(ui->window);
 	ui->window = NULL;
+	free(ui->text_arena);
+	ui->text_arena = NULL;
+	ui->text_arena_cap = 0;
+	ui->text_arena_used = 0;
 	ui->view_valid = false;
 	ui->started = false;
 	ui->drawn_valid = false;

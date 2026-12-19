@@ -46,6 +46,9 @@ struct terminal_ui{
 	unsigned handle_count;
 	int32_t pad;
 	char run[TERMINAL_RUN_BYTES];
+	char *text_arena;
+	size_t text_arena_cap;
+	size_t text_arena_used;
 	char wm_socket[sizeof(WM_BUS_PREFIX)+16];
 	shell_prefs_theme theme;
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
