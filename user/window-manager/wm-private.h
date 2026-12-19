@@ -657,6 +657,7 @@ extern int wm_bus_open(wm_state*state);
 extern void wm_bus_ime_update(wm_state*state);
 extern void wm_ime_status_test_hook(bool touch);
 extern void wm_ime_request_test_hook(bool requested);
+extern bool wm_dismiss_ime_if_visible(wm_state *state);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_test_show_window(wm_state*state,uint32_t id);

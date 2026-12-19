@@ -832,6 +832,10 @@ static int wm_gesture_back(
 		if(extra->back_opacity_valid&&extra->back_id==id&&
 			wm_manager_set_opacity(state,id,extra->back_opacity)<0)
 			return wm_gesture_race(state);
+		if (wm_dismiss_ime_if_visible(state)) {
+			wm_gesture_finish(state);
+			return 0;
+		}
 		if(extra->back_waiting) return 0;
 		if(state->manager.manager_claimed&&extra->back_wait_gesture){
 			int back_error=gui_window_client_manager_back(

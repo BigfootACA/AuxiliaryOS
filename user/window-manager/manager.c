@@ -1387,8 +1387,11 @@ static void wm_recompute_layout(wm_state*state){
 		state->status_chrome_h=status;
 		state->nav_chrome_h=nav;
 		if(state->safe_area_published){
-			state->status_h=status+(state->safe_top?state->safe_top+gap:0);
-			state->nav_h=nav+(state->safe_bottom?state->safe_bottom+gap:0);
+			uint32_t safe_status = state->safe_top ? state->safe_top + gap : 0;
+			uint32_t safe_nav = state->safe_bottom ? state->safe_bottom + gap : 0;
+
+			state->status_h = status > safe_status ? status : safe_status;
+			state->nav_h = nav > safe_nav ? nav : safe_nav;
 		}else{
 			shell_prefs_safe_area(
 				&prefs,state->output_width,state->output_height,
@@ -1399,9 +1402,11 @@ static void wm_recompute_layout(wm_state*state){
 			state->status_h=state->output_height/5;
 			state->nav_h=state->output_height/6;
 		}
-		if(wm_ime_wanted(state))
-			state->ime_h=shell_prefs_scale(220,prefs.dpi);
-		else state->ime_h=0;
+		if(wm_ime_wanted(state)){
+			state->ime_h=shell_prefs_scale(308,prefs.dpi);
+			if(state->output_height&&state->ime_h>state->output_height/2U)
+				state->ime_h=state->output_height/2U;
+		}else state->ime_h=0;
 	}else{
 		state->status_h=0;
 		state->nav_h=0;
@@ -1517,6 +1522,7 @@ void wm_ime_sync_focus(
 ){
 	if(!state||!state->ime_target_active||!state->ime_visible||
 		focused_id==state->ime_target||focused_ime_window||
+		(state->ime_target == state->shell_window_id && !focused_id) ||
 		(previous_ime_window_id&&focused_id==previous_ime_window_id))return;
 	wm_ime_clear_target(state);
 }
@@ -1953,7 +1959,9 @@ static bool wm_window_presized_for_ime(const wm_state *state,
 		return false;
 	if (state->ime_visible || state->keyboards)
 		return false;
-	ime_h = shell_prefs_scale(220U, state->prefs.dpi);
+	ime_h = shell_prefs_scale(308U, state->prefs.dpi);
+	if (state->output_height && ime_h > state->output_height / 2U)
+		ime_h = state->output_height / 2U;
 	if (!ime_h || target->height <= ime_h)
 		return false;
 	return window->x == target->x && window->y == target->y &&
@@ -2859,6 +2867,8 @@ static bool wm_transition_eligible_window(
 	if(wm_is_shell_chrome(window)||(window->flags&(WINDOW_STATE_MANAGER|WINDOW_STATE_NO_INPUT)))
 		return false;
 	if(wm_is_frame_window(state,window->id)||wm_find_frame(state,window->id))return false;
+	if (!(window->flags & WINDOW_STATE_OPAQUE))
+		return false;
 	return true;
 }
 
@@ -4197,17 +4207,27 @@ int wm_sync_all(wm_state*state){
 	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
-	focused_ime_window=false;
-	for(uint32_t index=0;index<count;index++)
-		if(windows[index].id==before.focused_id&&
-			windows[index].role==WINDOW_ROLE_IME&&
-			(windows[index].flags&WINDOW_STATE_VISIBLE)){
-			focused_ime_window=true;
+	focused_ime_window = false;
+	{
+		bool focused_other_app = false;
+		uint32_t effective_focus = before.focused_id;
+
+		for (uint32_t index = 0; index < count; index++) {
+			if (windows[index].id != before.focused_id)
+				continue;
+			if (windows[index].role == WINDOW_ROLE_IME &&
+			    (windows[index].flags & WINDOW_STATE_VISIBLE))
+				focused_ime_window = true;
+			else if ((windows[index].flags & WINDOW_STATE_VISIBLE) &&
+				 windows[index].role != WINDOW_ROLE_SHELL)
+				focused_other_app = true;
 			break;
 		}
-	{
+		if (state->ime_target && state->ime_target == state->shell_window_id &&
+		    !focused_other_app)
+			effective_focus = state->ime_target;
 		wm_ime_sync_focus(
-			state,previous_ime_window_id,before.focused_id,focused_ime_window
+			state, previous_ime_window_id, effective_focus, focused_ime_window
 		);
 		uint32_t fps_overlay_id=0;
 		uint32_t fps_overlay_z=0;
@@ -6263,6 +6283,15 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birt
 		(void)wm_manager_activate(state,restore,false);
 }
 
+bool wm_dismiss_ime_if_visible(wm_state *state)
+{
+	if (!state || !wm_ime_visible_now(state))
+		return false;
+	state->ime_requested = false;
+	wm_set_ime(state, false, 0, 0);
+	return true;
+}
+
 static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
@@ -6270,6 +6299,16 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	(void)bus;
 	if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
 		return wm_bus_error(call,errno);
+	if (id == state->shell_window_id && state->shell_window_shown &&
+	    (wm_trust_shell(state, message) || wm_require_shell_authority(state, message) == 0)) {
+		(void)wm_manager_focus(state, id, false, false);
+		state->ime_target_active = true;
+		state->ime_last_target = id;
+		state->ime_last_birth = state->shell_window_birth;
+		state->ime_requested = true;
+		wm_set_ime(state, true, id, state->shell_window_birth);
+		return 0;
+	}
 	if(wm_bus_window(message,&id)<0||wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
 	state->ime_target_active=true;
