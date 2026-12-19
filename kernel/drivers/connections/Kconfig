@@ -48,6 +48,10 @@ config I2C_QCOM_GENI
 	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
+config I2C_QCOM_QUP
+	bool "Qualcomm QUP I2C"
+	select QCOM_SOC
+	default y if FULL
 config I2C_VIRTIO
 	bool "Virtio I2C"
 	default y if FULL || QEMU

@@ -91,6 +91,7 @@ int qup_i2c_probe(device*dev){
 		r=EPROBE_DEFER;
 		goto fail;
 	}
+	if((r=qup_set_bandwidth(&d->qup,d->src_hz,8U))!=0)goto fail;
 	if((r=qup_i2c_clock_control(d->src_hz,bus_hz,&d->clk_ctl))!=0)goto fail;
 	if((r=qup_fifo_decode(&d->qup,&geometry))!=0)goto fail;
 	d->out_block=geometry.out_block;

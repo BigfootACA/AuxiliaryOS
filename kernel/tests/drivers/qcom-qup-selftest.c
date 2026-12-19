@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<kernel/soc/qcom/qup.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/connections/i2c/qcom-qup/qup-i2c.h"
 #include<kernel/task/workqueue.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
@@ -21,8 +22,11 @@ typedef struct qup_fixture{
 	icc_provider icc_provider;
 	void*icc_nodes[3];
 	uint32_t icc_average[3],icc_peak[3];
+	uint32_t icc_max_peak[3];
+	unsigned icc_vote_calls[3];
 	unsigned clock_enables,clock_disables;
 	const char*fail_clock,*last_enabled,*last_disabled;
+	bool fail_bandwidth;
 }qup_fixture;
 
 typedef struct qup_model{
@@ -78,10 +82,16 @@ static int qup_icc_set(
 	qup_fixture*test=provider->data;
 	(void)path;
 	(void)destination;
-	(void)releasing;
 	if(source->args[0]<ARRAY_SIZE(test->icc_average)){
-		test->icc_average[source->args[0]]=average;
-		test->icc_peak[source->args[0]]=peak;
+		unsigned index=source->args[0];
+		test->icc_average[index]=average;
+		test->icc_peak[index]=peak;
+		if(!releasing&&(average||peak)){
+			test->icc_vote_calls[index]++;
+			if(peak>test->icc_max_peak[index])
+				test->icc_max_peak[index]=peak;
+			if(test->fail_bandwidth)return EIO;
+		}
 	}
 	return 0;
 }
@@ -171,7 +181,9 @@ static void qup_fixture_free(qup_fixture*test){
 
 static int qup_fixture_init(qup_fixture*test){
 	static const char*nodes[]={"clocks","icc","badprovider","qup"};
-	static const char*children[]={"both","core-only","iface-only","no-icc","bad-icc"};
+	static const char*children[]={
+		"both","core-only","iface-only","no-icc","bad-icc","i2c-probe"
+	};
 	int qup_node;
 	static const char*clock_names[]={"core","iface"};
 	memzero(test,sizeof(*test));
@@ -197,7 +209,10 @@ static int qup_fixture_init(qup_fixture*test){
 		qup_clock_property(test->tree,"/qup/iface-only",1)||
 		qup_clock_property(test->tree,"/qup/no-icc",2)||
 		qup_clock_property(test->tree,"/qup/bad-icc",2)||
+		qup_clock_property(test->tree,"/qup/i2c-probe",2)||
+		qup_property_u32(test->tree,"/qup/i2c-probe","clock-frequency",100000U)||
 		qup_interconnect_property(test->tree,"/qup/bad-icc",false))return EINVAL;
+	if(qup_interconnect_property(test->tree,"/qup/i2c-probe",true))return EINVAL;
 	for(unsigned i=0;i<ARRAY_SIZE(test->clocks);i++){
 		test->clocks[i]=(clk_hw){
 			.name=clock_names[i],.ops=&qup_clock_ops,.private=test,
@@ -368,6 +383,33 @@ static int qcom_qup_selftest(void){
 	test->qup_dev.of.node=fdt_path_offset(test->tree,"/qup/bad-icc");
 	check(qup_resources_get(&qup)==EINVAL&&!qup.resources&&!qup.core_clk&&
 		!qup.iface_clk,"propagate a malformed interconnect binding");
+	{
+		qup_i2c controller={0};
+		device probe_dev={0};
+		unsigned votes_before=test->icc_vote_calls[0];
+		uint32_t expected_peak=(19200000U*8U+999U)/1000U;
+		if(!qup_node_device(test,"/qup/i2c-probe",&probe_dev)){
+			check(false,"construct the QUP I2C probe fixture");
+		}else{
+			probe_dev.res=&res;
+			probe_dev.data=&controller;
+			test->fail_bandwidth=true;
+			r=qup_i2c_probe(&probe_dev);
+			test->fail_bandwidth=false;
+				bool probe_vote_ok=r==EIO&&test->icc_vote_calls[0]==votes_before+1&&
+				test->icc_max_peak[0]==expected_peak&&
+				test->clocks[0].enable_count==0&&
+					test->clocks[1].enable_count==0;
+				if(!probe_vote_ok)log_error(
+					"QUP I2C probe fixture: result=%d votes=%u/%u peak=%u/%u clocks=%u/%u",
+					r,test->icc_vote_calls[0],votes_before+1,
+					test->icc_max_peak[0],expected_peak,
+					test->clocks[0].enable_count,test->clocks[1].enable_count
+				);
+				check(probe_vote_ok,
+				"QUP I2C probe votes its source-clock bandwidth and releases resources on failure");
+		}
+	}
 	r=failed?EIO:0;
 out:
 	if(test){
