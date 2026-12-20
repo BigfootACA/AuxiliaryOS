@@ -11,6 +11,7 @@
 #include<gui/theme-pack.h>
 #include<gui/bus.h>
 #include<gui/wm-client.h>
+#include<display/lv_display_private.h>
 #include<conf.h>
 #include<errno.h>
 #include<unistd.h>
@@ -29,6 +30,7 @@ struct aux_lv_app_observer_state{
 	const struct aux_lv_app_host*host;
 	int error;
 	bool redraw;
+	bool redraw_full;
 	bool quit;
 	bool back;
 	bool presented;
@@ -160,20 +162,25 @@ static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*windo
 	return r;
 }
 
-static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
-	gui_window_client*client;
-	lv_display_t*display;
-	if(!window||!screen){
-		errno=EINVAL;
+static int aux_lv_app_present_now(aux_lv_window *window, lv_obj_t *screen,
+				  bool force_full)
+{
+	gui_window_client *client;
+	lv_display_t *display;
+
+	if (!window || !screen) {
+		errno = EINVAL;
 		return -1;
 	}
-	client=aux_lv_window_client(window);
-	if(!client||!client->mapping){
-		errno=EINVAL;
+	client = aux_lv_window_client(window);
+	if (!client || !client->mapping) {
+		errno = EINVAL;
 		return -1;
 	}
-	if((display=lv_obj_get_display(screen))){
-		lv_obj_invalidate(screen);
+	display = lv_obj_get_display(screen);
+	if (display) {
+		if (force_full || !display->inv_p)
+			lv_obj_invalidate(screen);
 		lv_refr_now(display);
 	}
 	return aux_lv_window_present(window);
@@ -315,7 +322,7 @@ static aux_theme_pack*aux_lv_app_rebuild(
 	lv_obj_clean(screen);
 	aux_lv_app_apply_theme(screen,pack,prefs.theme);
 	aux_lv_app_build(host,screen,pack);
-	(void)aux_lv_app_present_now(window,screen);
+	(void)aux_lv_app_present_now(window, screen, true);
 	aux_theme_pack_release(old);
 	return pack;
 }
@@ -472,7 +479,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	client=aux_lv_window_client(window);
 	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
 	if(client->mapping){
-		int present=aux_lv_app_present_now(window,screen);
+		int present = aux_lv_app_present_now(window, screen, true);
 		if(present<0){
 			int saved=errno;
 			aux_lv_app_cleanup(host);
@@ -537,8 +544,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(!client->mapping)continue;
 			if (observer.presented_generation == client->mapped_info.generation)
 				rendered_generation = client->mapped_info.generation;
-			if(client->mapped_info.generation!=rendered_generation)
-				observer.redraw=true;
+			if (client->mapped_info.generation != rendered_generation) {
+				observer.redraw = true;
+				observer.redraw_full = true;
+			}
 			if ((!client->activity || client->activity == WINDOW_ACTIVITY_RESUMED) &&
 				host->tick && host->tick(host->opaque) < 0) {
 				errno=errno?errno:EIO;
@@ -557,11 +566,14 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)==AUX_LV_APP_BACK_QUIT){result=0;break;}
 			}
-			if(observer.redraw){
-				observer.redraw=false;
+			if (observer.redraw) {
+				bool full = observer.redraw_full;
+
+				observer.redraw = false;
+				observer.redraw_full = false;
 				/* The window may go before its destroyed event is read. */
 				{
-					int present=aux_lv_app_present_now(window,screen);
+					int present = aux_lv_app_present_now(window, screen, full);
 					if(present<0){result=errno==ENODEV?0:-1;break;}
 					if(present==AUX_LV_WINDOW_DESTROYED){
 						window_live=false;

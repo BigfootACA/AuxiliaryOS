@@ -295,7 +295,8 @@ static void aux_m3_styles_buttons(aux_m3_styles*s,const aux_m3_scheme*c){
 
 	lv_style_set_bg_color(&s->button_elevated, c->surface_container_high);
 	lv_style_set_text_color(&s->button_elevated, c->primary);
-	aux_m3_style_elevated_edge(&s->button_elevated, c->outline_variant);
+	lv_style_set_border_width(&s->button_elevated, 0);
+	lv_style_set_shadow_width(&s->button_elevated, 0);
 
 	lv_style_set_bg_opa(&s->button_icon,LV_OPA_TRANSP);
 	lv_style_set_text_color(&s->button_icon,c->on_surface_variant);
