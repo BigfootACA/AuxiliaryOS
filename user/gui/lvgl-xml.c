@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"lvgl-xml-private.h"
+#include<gui/lvgl-material.h>
 #include<ctype.h>
 #include<errno.h>
 #include<limits.h>
@@ -28,6 +29,24 @@ enum xml_widget_kind{
 	XML_WIDGET_BAR,
 	XML_WIDGET_ARC,
 	XML_WIDGET_CHECKBOX,
+	XML_WIDGET_TEXTAREA,
+	XML_WIDGET_SWITCH,
+	XML_WIDGET_DROPDOWN,
+	XML_WIDGET_ROLLER,
+	XML_WIDGET_SPINNER,
+	XML_WIDGET_M3_APP_BAR,
+	XML_WIDGET_M3_PAGE,
+	XML_WIDGET_M3_CARD,
+	XML_WIDGET_M3_LIST,
+	XML_WIDGET_M3_LIST_ITEM,
+	XML_WIDGET_M3_BUTTON,
+	XML_WIDGET_M3_TEXT_FIELD,
+	XML_WIDGET_M3_CHIP,
+	XML_WIDGET_M3_SECTION,
+	XML_WIDGET_M3_DIVIDER,
+	XML_WIDGET_M3_FAB,
+	XML_WIDGET_M3_PROGRESS_LINEAR,
+	XML_WIDGET_M3_PROGRESS_CIRCULAR,
 };
 
 typedef struct xml_parser_state{
@@ -565,11 +584,83 @@ static int xml_parse_kind(const char*name,enum xml_widget_kind*kind){
 	else if(!strcmp(name,"lv_bar"))*kind=XML_WIDGET_BAR;
 	else if(!strcmp(name,"lv_arc"))*kind=XML_WIDGET_ARC;
 	else if(!strcmp(name,"lv_checkbox"))*kind=XML_WIDGET_CHECKBOX;
+	else if (!strcmp(name, "lv_textarea"))
+		*kind = XML_WIDGET_TEXTAREA;
+	else if (!strcmp(name, "lv_switch"))
+		*kind = XML_WIDGET_SWITCH;
+	else if (!strcmp(name, "lv_dropdown"))
+		*kind = XML_WIDGET_DROPDOWN;
+	else if (!strcmp(name, "lv_roller"))
+		*kind = XML_WIDGET_ROLLER;
+	else if (!strcmp(name, "lv_spinner"))
+		*kind = XML_WIDGET_SPINNER;
+	else if (!strcmp(name, "m3_app_bar"))
+		*kind = XML_WIDGET_M3_APP_BAR;
+	else if (!strcmp(name, "m3_page"))
+		*kind = XML_WIDGET_M3_PAGE;
+	else if (!strcmp(name, "m3_card"))
+		*kind = XML_WIDGET_M3_CARD;
+	else if (!strcmp(name, "m3_list"))
+		*kind = XML_WIDGET_M3_LIST;
+	else if (!strcmp(name, "m3_list_item"))
+		*kind = XML_WIDGET_M3_LIST_ITEM;
+	else if (!strcmp(name, "m3_button"))
+		*kind = XML_WIDGET_M3_BUTTON;
+	else if (!strcmp(name, "m3_text_field"))
+		*kind = XML_WIDGET_M3_TEXT_FIELD;
+	else if (!strcmp(name, "m3_chip"))
+		*kind = XML_WIDGET_M3_CHIP;
+	else if (!strcmp(name, "m3_section"))
+		*kind = XML_WIDGET_M3_SECTION;
+	else if (!strcmp(name, "m3_divider"))
+		*kind = XML_WIDGET_M3_DIVIDER;
+	else if (!strcmp(name, "m3_fab"))
+		*kind = XML_WIDGET_M3_FAB;
+	else if (!strcmp(name, "m3_progress_linear"))
+		*kind = XML_WIDGET_M3_PROGRESS_LINEAR;
+	else if (!strcmp(name, "m3_progress_circular"))
+		*kind = XML_WIDGET_M3_PROGRESS_CIRCULAR;
 	else{ errno=ENOTSUP;return -1; }
 	return 0;
 }
 
-static lv_obj_t*xml_widget_create(enum xml_widget_kind kind,lv_obj_t*parent){
+static aux_m3_button_kind xml_parse_m3_button_kind(const char *kind)
+{
+	if (!kind || !strcmp(kind, "filled"))
+		return AUX_M3_BUTTON_FILLED;
+	if (!strcmp(kind, "tonal"))
+		return AUX_M3_BUTTON_TONAL;
+	if (!strcmp(kind, "outlined"))
+		return AUX_M3_BUTTON_OUTLINED;
+	if (!strcmp(kind, "text"))
+		return AUX_M3_BUTTON_TEXT;
+	if (!strcmp(kind, "elevated"))
+		return AUX_M3_BUTTON_ELEVATED;
+	if (!strcmp(kind, "icon"))
+		return AUX_M3_BUTTON_ICON;
+	if (!strcmp(kind, "error"))
+		return AUX_M3_BUTTON_ERROR;
+	return AUX_M3_BUTTON_FILLED;
+}
+
+static aux_m3_card_kind xml_parse_m3_card_kind(const char *kind)
+{
+	if (!kind || !strcmp(kind, "filled"))
+		return AUX_M3_CARD_FILLED;
+	if (!strcmp(kind, "outlined"))
+		return AUX_M3_CARD_OUTLINED;
+	if (!strcmp(kind, "elevated"))
+		return AUX_M3_CARD_ELEVATED;
+	return AUX_M3_CARD_FILLED;
+}
+
+static lv_obj_t *xml_widget_create_node(
+	enum xml_widget_kind kind, lv_obj_t *parent,
+	const aux_lv_xml_doc *doc, mxml_node_t *node
+)
+{
+	const char *a = NULL, *b = NULL, *c = NULL;
+
 	switch(kind){
 	case XML_WIDGET_OBJ:return lv_obj_create(parent);
 	case XML_WIDGET_BUTTON:return lv_button_create(parent);
@@ -578,13 +669,113 @@ static lv_obj_t*xml_widget_create(enum xml_widget_kind kind,lv_obj_t*parent){
 	case XML_WIDGET_BAR:return lv_bar_create(parent);
 	case XML_WIDGET_ARC:return lv_arc_create(parent);
 	case XML_WIDGET_CHECKBOX:return lv_checkbox_create(parent);
+	case XML_WIDGET_TEXTAREA: return lv_textarea_create(parent);
+	case XML_WIDGET_SWITCH: return lv_switch_create(parent);
+	case XML_WIDGET_DROPDOWN: return lv_dropdown_create(parent);
+	case XML_WIDGET_ROLLER: return lv_roller_create(parent);
+	case XML_WIDGET_SPINNER: return lv_spinner_create(parent);
+	case XML_WIDGET_M3_APP_BAR:
+		if (node) {
+			a = mxmlElementGetAttr(node, "navigation_icon");
+			b = mxmlElementGetAttr(node, "title");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+		}
+		return aux_m3_app_bar(parent, a, b ? b : "");
+	case XML_WIDGET_M3_PAGE:
+		return aux_m3_page(parent);
+	case XML_WIDGET_M3_CARD:
+		if (node) {
+			a = mxmlElementGetAttr(node, "kind");
+			if (a && doc)
+				a = xml_value(doc, a);
+		}
+		return aux_m3_card(parent, xml_parse_m3_card_kind(a));
+	case XML_WIDGET_M3_LIST:
+		return aux_m3_list(parent);
+	case XML_WIDGET_M3_LIST_ITEM:
+		if (node) {
+			a = mxmlElementGetAttr(node, "icon");
+			b = mxmlElementGetAttr(node, "headline");
+			c = mxmlElementGetAttr(node, "supporting");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+			if (c && doc)
+				c = xml_value(doc, c);
+		}
+		return aux_m3_list_item(parent, a, b ? b : "", c);
+	case XML_WIDGET_M3_BUTTON:
+		if (node) {
+			a = mxmlElementGetAttr(node, "kind");
+			b = mxmlElementGetAttr(node, "icon");
+			c = mxmlElementGetAttr(node, "label");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+			if (c && doc)
+				c = xml_value(doc, c);
+		}
+		return aux_m3_button(parent, xml_parse_m3_button_kind(a),
+				     b, c);
+	case XML_WIDGET_M3_TEXT_FIELD:
+		if (node) {
+			a = mxmlElementGetAttr(node, "label");
+			b = mxmlElementGetAttr(node, "placeholder");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+		}
+		return aux_m3_text_field(parent, a ? a : "", b ? b : "");
+	case XML_WIDGET_M3_CHIP:
+		if (node) {
+			a = mxmlElementGetAttr(node, "icon");
+			b = mxmlElementGetAttr(node, "label");
+			c = mxmlElementGetAttr(node, "checkable");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+			if (c && doc)
+				c = xml_value(doc, c);
+		}
+		return aux_m3_chip(parent, a, b ? b : "",
+				   c && !strcmp(c, "true"));
+	case XML_WIDGET_M3_SECTION:
+		if (node) {
+			a = mxmlElementGetAttr(node, "title");
+			if (a && doc)
+				a = xml_value(doc, a);
+		}
+		return aux_m3_section(parent, a ? a : "");
+	case XML_WIDGET_M3_DIVIDER:
+		return aux_m3_divider(parent);
+	case XML_WIDGET_M3_FAB:
+		if (node) {
+			a = mxmlElementGetAttr(node, "icon");
+			b = mxmlElementGetAttr(node, "label");
+			if (a && doc)
+				a = xml_value(doc, a);
+			if (b && doc)
+				b = xml_value(doc, b);
+		}
+		return aux_m3_fab(parent, a ? a : LV_SYMBOL_PLUS, b);
+	case XML_WIDGET_M3_PROGRESS_LINEAR:
+		return aux_m3_progress_linear(parent, 0, 100);
+	case XML_WIDGET_M3_PROGRESS_CIRCULAR:
+		return aux_m3_progress_circular(parent, 0);
 	default:errno=EINVAL;return NULL;
 	}
 }
 
 static int xml_create_object(
 	xml_parser_state*state,lv_obj_t*parent,bool view,const char*name,
-	enum xml_widget_kind kind,xml_object**result
+	enum xml_widget_kind kind, mxml_node_t *node, struct xml_object **result
 ){
 	aux_lv_xml_doc*doc=state->doc;
 	xml_object*item;
@@ -597,7 +788,8 @@ static int xml_create_object(
 		return xml_fail(doc,state->path,0,EINVAL,"duplicate object name \"%s\"",name);
 	if(name&&xml_name_dup(name,&copy)<0)
 		return xml_fail(doc,state->path,0,errno,"invalid object name \"%s\"",name);
-	if(!(object=xml_widget_create(kind,parent))){
+	object = xml_widget_create_node(kind, parent, doc, node);
+	if (!object) {
 		int error=errno?errno:ENOMEM;
 		free(copy);
 		return xml_fail(doc,state->path,0,error,"cannot create XML object");
@@ -677,6 +869,44 @@ static bool xml_attr_is_widget(const char*name,enum xml_widget_kind kind){
 			!strcmp(name,"mode")||!strcmp(name,"bind_value");
 	case XML_WIDGET_CHECKBOX:
 		return !strcmp(name,"text");
+	case XML_WIDGET_TEXTAREA:
+		return !strcmp(name, "text") || !strcmp(name, "placeholder") ||
+			!strcmp(name, "one_line") ||
+			!strcmp(name, "password_mode") ||
+			!strcmp(name, "max_length");
+	case XML_WIDGET_DROPDOWN:
+		return !strcmp(name, "options") || !strcmp(name, "selected");
+	case XML_WIDGET_ROLLER:
+		return !strcmp(name, "options") || !strcmp(name, "selected") ||
+			!strcmp(name, "visible_row_count");
+	case XML_WIDGET_SPINNER:
+		return !strcmp(name, "anim_time") || !strcmp(name, "arc_length");
+	case XML_WIDGET_M3_APP_BAR:
+		return !strcmp(name, "title") ||
+			!strcmp(name, "navigation_icon");
+	case XML_WIDGET_M3_CARD:
+		return !strcmp(name, "kind");
+	case XML_WIDGET_M3_LIST_ITEM:
+		return !strcmp(name, "icon") || !strcmp(name, "headline") ||
+			!strcmp(name, "supporting") || !strcmp(name, "chevron");
+	case XML_WIDGET_M3_BUTTON:
+		return !strcmp(name, "kind") || !strcmp(name, "icon") ||
+			!strcmp(name, "label");
+	case XML_WIDGET_M3_TEXT_FIELD:
+		return !strcmp(name, "label") || !strcmp(name, "placeholder") ||
+			!strcmp(name, "text") || !strcmp(name, "one_line") ||
+			!strcmp(name, "password_mode");
+	case XML_WIDGET_M3_CHIP:
+		return !strcmp(name, "icon") || !strcmp(name, "label") ||
+			!strcmp(name, "checkable");
+	case XML_WIDGET_M3_SECTION:
+		return !strcmp(name, "title");
+	case XML_WIDGET_M3_FAB:
+		return !strcmp(name, "icon") || !strcmp(name, "label");
+	case XML_WIDGET_M3_PROGRESS_LINEAR:
+		return !strcmp(name, "value") || !strcmp(name, "max");
+	case XML_WIDGET_M3_PROGRESS_CIRCULAR:
+		return !strcmp(name, "size");
 	default:
 		return false;
 	}
@@ -1137,6 +1367,133 @@ static int xml_apply_widget_attr(
 			lv_arc_set_mode(obj,mode);return 0;
 		}
 		if(!strcmp(name,"bind_value"))return xml_bind_value(state,obj,value,false);
+	}
+	if (kind == XML_WIDGET_TEXTAREA) {
+		bool flag = false;
+
+		if (!strcmp(name, "text")) {
+			lv_textarea_set_text(obj, value);
+			return 0;
+		}
+		if (!strcmp(name, "placeholder")) {
+			lv_textarea_set_placeholder_text(obj, value);
+			return 0;
+		}
+		if (!strcmp(name, "one_line")) {
+			if (xml_parse_bool(value, &flag) < 0)
+				return xml_fail(doc, state->path, 0, errno,
+						"invalid textarea one_line");
+			lv_textarea_set_one_line(obj, flag);
+			return 0;
+		}
+		if (!strcmp(name, "password_mode")) {
+			if (xml_parse_bool(value, &flag) < 0)
+				return xml_fail(doc, state->path, 0, errno,
+						"invalid textarea password_mode");
+			lv_textarea_set_password_mode(obj, flag);
+			return 0;
+		}
+		if (!strcmp(name, "max_length")) {
+			if (xml_parse_int(value, &first) < 0 || first < 0)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid textarea max_length");
+			lv_textarea_set_max_length(obj, (uint32_t)first);
+			return 0;
+		}
+	}
+	if (kind == XML_WIDGET_DROPDOWN) {
+		if (!strcmp(name, "options")) {
+			lv_dropdown_set_options(obj, value);
+			return 0;
+		}
+		if (!strcmp(name, "selected")) {
+			if (xml_parse_int(value, &first) < 0 || first < 0)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid dropdown selected");
+			lv_dropdown_set_selected(obj, (uint32_t)first);
+			return 0;
+		}
+	}
+	if (kind == XML_WIDGET_ROLLER) {
+		if (!strcmp(name, "options")) {
+			lv_roller_set_options(obj, value,
+					      LV_ROLLER_MODE_NORMAL);
+			return 0;
+		}
+		if (!strcmp(name, "selected")) {
+			if (xml_parse_int(value, &first) < 0 || first < 0)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid roller selected");
+			lv_roller_set_selected(obj, (uint32_t)first,
+					       LV_ANIM_OFF);
+			return 0;
+		}
+		if (!strcmp(name, "visible_row_count")) {
+			if (xml_parse_int(value, &first) < 0 || first < 1)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid visible_row_count");
+			lv_roller_set_visible_row_count(obj, (uint32_t)first);
+			return 0;
+		}
+	}
+	if (kind == XML_WIDGET_M3_LIST_ITEM && !strcmp(name, "chevron")) {
+		bool flag = false;
+
+		if (xml_parse_bool(value, &flag) < 0)
+			return xml_fail(doc, state->path, 0, errno,
+					"invalid m3_list_item chevron");
+		if (flag)
+			(void)aux_m3_list_item_chevron(obj);
+		return 0;
+	}
+	if (kind == XML_WIDGET_M3_TEXT_FIELD) {
+		lv_obj_t *input = aux_m3_text_field_input(obj);
+		bool flag = false;
+
+		if (!input)
+			return 0;
+		if (!strcmp(name, "text")) {
+			lv_textarea_set_text(input, value);
+			return 0;
+		}
+		if (!strcmp(name, "one_line")) {
+			if (xml_parse_bool(value, &flag) < 0)
+				return xml_fail(doc, state->path, 0, errno,
+						"invalid text_field one_line");
+			lv_textarea_set_one_line(input, flag);
+			return 0;
+		}
+		if (!strcmp(name, "password_mode")) {
+			if (xml_parse_bool(value, &flag) < 0)
+				return xml_fail(doc, state->path, 0, errno,
+						"invalid text_field password_mode");
+			lv_textarea_set_password_mode(input, flag);
+			return 0;
+		}
+	}
+	if (kind == XML_WIDGET_M3_PROGRESS_LINEAR) {
+		if (!strcmp(name, "max")) {
+			if (xml_parse_int(value, &first) < 0 || first < 1)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid progress max");
+			lv_bar_set_range(obj, 0, first);
+			return 0;
+		}
+		if (!strcmp(name, "value")) {
+			if (xml_parse_int(value, &first) < 0)
+				return xml_fail(doc, state->path, 0, EINVAL,
+						"invalid progress value");
+			lv_bar_set_value(obj, first, LV_ANIM_OFF);
+			return 0;
+		}
+	}
+	if (kind == XML_WIDGET_M3_PROGRESS_CIRCULAR && !strcmp(name, "size")) {
+		if (xml_parse_int(value, &first) < 0 || first < 8)
+			return xml_fail(doc, state->path, 0, EINVAL,
+					"invalid progress size");
+		first = aux_m3_dp(first);
+		lv_obj_set_size(obj, first, first);
+		return 0;
 	}
 	return 0;
 }
@@ -1617,7 +1974,9 @@ static int xml_parse_widget_node(
 		return xml_fail(doc,state->path,0,ENOTSUP,
 			"component parameter object names are unsupported");
 	if(xml_validate_attrs(state,node,kind,is_view)<0)return -1;
-	if(xml_create_object(state,parent,is_view,name,kind,&record)<0)return -1;
+	if (xml_create_object(state, parent, is_view, name,
+			      kind, node, &record) < 0)
+		return -1;
 	object=record->obj;
 	if(xml_apply_attrs(state,node,object,kind)<0)return -1;
 	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
@@ -2015,4 +2374,132 @@ void aux_lv_xml_close(aux_lv_xml_doc*doc){
 	doc->is_closing=true;
 	if(doc->closing)doc->closing(doc->closing_opaque);
 	if(!doc->callback_depth)xml_doc_finalize(doc);
+}
+
+lv_obj_t *aux_lv_xml_create_child(
+	aux_lv_xml_doc *doc, lv_obj_t *parent,
+	const char *tag, const char *name
+)
+{
+	enum xml_widget_kind kind;
+	xml_parser_state state = {.doc = doc, .path = "<dynamic>"};
+	xml_object *record = NULL;
+
+	if (!doc || doc->is_closing || !parent || !tag) {
+		errno = EINVAL;
+		return NULL;
+	}
+	if (!aux_lv_xml_contains(doc, parent)) {
+		errno = ENOENT;
+		return NULL;
+	}
+	if (xml_parse_kind(tag, &kind) < 0)
+		return NULL;
+	if (name && !name[0])
+		name = NULL;
+	if (xml_create_object(&state, parent, false, name,
+			      kind, NULL, &record) < 0)
+		return NULL;
+	return record ? record->obj : NULL;
+}
+
+int aux_lv_xml_remove(aux_lv_xml_doc *doc, lv_obj_t *obj)
+{
+	if (!doc || doc->is_closing || !obj) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (obj == doc->root) {
+		errno = EPERM;
+		return -1;
+	}
+	if (!aux_lv_xml_contains(doc, obj)) {
+		errno = ENOENT;
+		return -1;
+	}
+	lv_obj_delete(obj);
+	return 0;
+}
+
+int aux_lv_xml_clear(aux_lv_xml_doc *doc, lv_obj_t *parent)
+{
+	if (!doc || doc->is_closing || !parent) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!aux_lv_xml_contains(doc, parent)) {
+		errno = ENOENT;
+		return -1;
+	}
+	lv_obj_clean(parent);
+	return 0;
+}
+
+int aux_lv_xml_attach_event(
+	aux_lv_xml_doc *doc, lv_obj_t *obj, const char *trigger,
+	const char *callback, const char *user_data
+)
+{
+	xml_object *target;
+	xml_event *item;
+	lv_event_code_t code;
+	char *cb_copy = NULL, *tr_copy = NULL, *ud_copy = NULL;
+
+	if (!doc || doc->is_closing || !obj || !trigger || !callback ||
+	    !callback[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	target = xml_object_find_obj(doc, obj);
+	if (!target) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (xml_event_count(doc) >= XML_EVENT_MAX) {
+		errno = E2BIG;
+		return -1;
+	}
+	code = xml_event_code(trigger);
+	if (code == LV_EVENT_LAST) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (xml_text_dup(callback, &cb_copy, XML_STRING_MAX) < 0 ||
+	    xml_text_dup(trigger, &tr_copy, XML_STRING_MAX) < 0 ||
+	    (user_data && user_data[0] &&
+	     xml_text_dup(user_data, &ud_copy, XML_TEXT_MAX) < 0)) {
+		int saved = errno;
+
+		free(cb_copy);
+		free(tr_copy);
+		free(ud_copy);
+		errno = saved;
+		return -1;
+	}
+	item = calloc(1, sizeof(*item));
+	if (!item) {
+		free(cb_copy);
+		free(tr_copy);
+		free(ud_copy);
+		errno = ENOMEM;
+		return -1;
+	}
+	*item = (xml_event){
+		.target = target,
+		.callback = cb_copy,
+		.trigger = tr_copy,
+		.user_data = ud_copy,
+		.code = code,
+	};
+	if (!lv_obj_add_event_cb(target->obj, xml_event_dispatch, code, item)) {
+		free(cb_copy);
+		free(tr_copy);
+		free(ud_copy);
+		free(item);
+		errno = ENOMEM;
+		return -1;
+	}
+	item->next = doc->events;
+	doc->events = item;
+	return 0;
 }

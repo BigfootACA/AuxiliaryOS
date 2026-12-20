@@ -101,4 +101,16 @@ extern bool aux_lv_xml_object_display_attached(
 	const aux_lv_xml_doc*doc,const lv_obj_t*obj
 );
 
+/* Dynamic child creation/removal within the document's object cap. */
+extern lv_obj_t *aux_lv_xml_create_child(
+	aux_lv_xml_doc *doc, lv_obj_t *parent,
+	const char *tag, const char *name
+);
+extern int aux_lv_xml_remove(aux_lv_xml_doc *doc, lv_obj_t *obj);
+extern int aux_lv_xml_clear(aux_lv_xml_doc *doc, lv_obj_t *parent);
+extern int aux_lv_xml_attach_event(
+	aux_lv_xml_doc *doc, lv_obj_t *obj, const char *trigger,
+	const char *callback, const char *user_data
+);
+
 #endif

@@ -107,6 +107,10 @@ extern void script_object_ref(script_object*o);
 extern void script_object_unref(script_object*o);
 extern script_object*script_object_native(script*s,void*data,void(*release)(void*));
 extern void*script_object_native_data(script_object*o);
+extern script_object *script_timer_create(
+	script *s, int64_t ms, script_callback *cb
+);
+extern void script_timer_cancel(script_object *o);
 extern void script_set_app_apis(
 	script*s,const script_api*apis,size_t count,void*data
 );

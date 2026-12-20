@@ -355,14 +355,46 @@ static int process_wait(script*s,script_value*a,size_t argc,script_value*r){
 static int timer_start(script*s,script_value*a,size_t argc,script_value*r){
 	int64_t ms=integer(a);
 	(void)argc;
-	if(ms<0||ms>INT_MAX){ errno=EINVAL;return -1; }
-	if(!(r->object=object_new(s,OBJECT_TIMER,-1)))return -1;
-	r->object->due=now_ms()+ms;
-	r->object->active=true;
-	r->object->callback=a[1].callback;
-	script_callback_ref(r->object->callback);
-	r->object->held=true;script_object_ref(r->object);
-	return 0;
+	r->object = script_timer_create(s, ms, a[1].callback);
+	return r->object ? 0 : -1;
+}
+
+script_object *script_timer_create(script *s, int64_t ms, script_callback *cb)
+{
+	script_object *o;
+	unsigned active = 0;
+
+	if (!s || !cb || ms < 0 || ms > INT_MAX) {
+		errno = EINVAL;
+		return NULL;
+	}
+	if (s->restricted) {
+		for (script_object *it = s->objects; it; it = it->next) {
+			if (it->kind == OBJECT_TIMER && it->active)
+				active++;
+		}
+		if (active >= 32U) {
+			errno = E2BIG;
+			return NULL;
+		}
+	}
+	o = object_new(s, OBJECT_TIMER, -1);
+	if (!o)
+		return NULL;
+	o->due = now_ms() + ms;
+	o->active = true;
+	o->callback = cb;
+	script_callback_ref(o->callback);
+	o->held = true;
+	script_object_ref(o);
+	return o;
+}
+
+void script_timer_cancel(script_object *o)
+{
+	if (!o || o->kind != OBJECT_TIMER)
+		return;
+	object_close(o);
 }
 
 static int log_write(script*s,script_value*a,size_t argc,script_value*r){

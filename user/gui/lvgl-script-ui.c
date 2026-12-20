@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-script-ui.h>
+#include<gui/lvgl-material.h>
 #include"../script/script.h"
 #include<errno.h>
 #include<stdint.h>
@@ -748,7 +749,7 @@ static int ui_bind_property(struct script*script,script_value*args,
 
 static int ui_text(struct script*script,script_value*args,size_t count,script_value*result){
 	aux_lv_script_ui*ui=script_app_data(script);
-	lv_obj_t*obj;
+	lv_obj_t *obj, *inner;
 	const char*text;
 	if(handle_object(args,&obj)<0)return -1;
 	if(count==2&&!(text=value_string(args+1,NULL)))return -1;
@@ -756,14 +757,44 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 		if(aux_lv_xml_object_display_attached(ui->doc,obj)){
 			errno=EACCES;return -1;
 		}
-		if(lv_obj_check_type(obj,&lv_label_class))lv_label_set_text(obj,text);
-		else if(lv_obj_check_type(obj,&lv_checkbox_class))lv_checkbox_set_text(obj,text);
-		else{ errno=ENOTSUP;return -1; }
+		inner = aux_m3_text_field_input(obj);
+		if (lv_obj_check_type(obj, &lv_label_class)) {
+			lv_label_set_text(obj, text);
+		} else if (lv_obj_check_type(obj, &lv_checkbox_class)) {
+			lv_checkbox_set_text(obj, text);
+		} else if (lv_obj_check_type(obj, &lv_textarea_class)) {
+			lv_textarea_set_text(obj, text);
+		} else if (inner) {
+			lv_textarea_set_text(inner, text);
+		} else {
+			inner = aux_m3_button_label(obj);
+			if (inner)
+				lv_label_set_text(inner, text);
+			else {
+				errno = ENOTSUP;
+				return -1;
+			}
+		}
 		ui->redraw=true;
 	}
-	if(lv_obj_check_type(obj,&lv_label_class))text=lv_label_get_text(obj);
-	else if(lv_obj_check_type(obj,&lv_checkbox_class))text=lv_checkbox_get_text(obj);
-	else{ errno=ENOTSUP;return -1; }
+	inner = aux_m3_text_field_input(obj);
+	if (lv_obj_check_type(obj, &lv_label_class)) {
+		text = lv_label_get_text(obj);
+	} else if (lv_obj_check_type(obj, &lv_checkbox_class)) {
+		text = lv_checkbox_get_text(obj);
+	} else if (lv_obj_check_type(obj, &lv_textarea_class)) {
+		text = lv_textarea_get_text(obj);
+	} else if (inner) {
+		text = lv_textarea_get_text(inner);
+	} else {
+		inner = aux_m3_button_label(obj);
+		if (inner)
+			text = lv_label_get_text(inner);
+		else {
+			errno = ENOTSUP;
+			return -1;
+		}
+	}
 	result->value=ipcbus_value_string(text?text:"");
 	return result->value?0:-1;
 }
@@ -771,7 +802,7 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 static int ui_value(struct script*script,script_value*args,size_t count,script_value*result){
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t*obj;
-	int32_t number;
+	int32_t number = 0;
 	if(handle_object(args,&obj)<0)return -1;
 	if(count==2&&value_int(args+1,&number)<0)return -1;
 	if(lv_obj_check_type(obj,&lv_slider_class)){
@@ -792,6 +823,27 @@ static int ui_value(struct script*script,script_value*args,size_t count,script_v
 			ui->redraw=true;
 		}
 		number=lv_arc_get_value(obj);
+	} else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
+		if (count == 2) {
+			if (number < 0) {
+				errno = EINVAL;
+				return -1;
+			}
+			lv_dropdown_set_selected(obj, (uint32_t)number);
+			ui->redraw = true;
+		}
+		number = (int32_t)lv_dropdown_get_selected(obj);
+	} else if (lv_obj_check_type(obj, &lv_roller_class)) {
+		if (count == 2) {
+			if (number < 0) {
+				errno = EINVAL;
+				return -1;
+			}
+			lv_roller_set_selected(obj, (uint32_t)number,
+					       LV_ANIM_OFF);
+			ui->redraw = true;
+		}
+		number = (int32_t)lv_roller_get_selected(obj);
 	}else{ errno=ENOTSUP;return -1; }
 	result->value=ipcbus_value_int(number);
 	return result->value?0:-1;
@@ -908,6 +960,233 @@ static int ui_close(struct script*script,script_value*args,size_t count,script_v
 	return aux_lv_script_ui_close(ui);
 }
 
+static int ui_create(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *parent, *obj;
+	const char *tag, *name = NULL;
+	ui_handle *handle;
+
+	if (!ui || ui->closed || !ui->doc) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (handle_object(args, &parent) < 0)
+		return -1;
+	tag = value_string(args + 1, NULL);
+	if (!tag)
+		return -1;
+	if (count >= 3 && args[2].value &&
+	    ipcbus_value_type(args[2].value) != IPCBUS_TYPE_NULL) {
+		name = value_string(args + 2, NULL);
+		if (!name)
+			return -1;
+	}
+	obj = aux_lv_xml_create_child(ui->doc, parent, tag, name);
+	if (!obj)
+		return -1;
+	if (ui->css)
+		(void)aux_css_apply_object(ui->css, obj);
+	ui->redraw = true;
+	handle = handle_new(ui, obj, NULL, UI_HANDLE_WIDGET);
+	if (!handle)
+		return -1;
+	result->object = script_object_native(script, handle, handle_release);
+	if (!result->object) {
+		handle_release(handle);
+		return -1;
+	}
+	return 0;
+}
+
+static int ui_remove(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *obj;
+
+	(void)count;
+	(void)result;
+	if (!ui || ui->closed || !ui->doc) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (handle_object(args, &obj) < 0)
+		return -1;
+	if (aux_lv_xml_remove(ui->doc, obj) < 0)
+		return -1;
+	ui->redraw = true;
+	return 0;
+}
+
+static int ui_clear(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *parent;
+
+	(void)count;
+	(void)result;
+	if (!ui || ui->closed || !ui->doc) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (handle_object(args, &parent) < 0)
+		return -1;
+	if (aux_lv_xml_clear(ui->doc, parent) < 0)
+		return -1;
+	ui->redraw = true;
+	return 0;
+}
+
+static int ui_placeholder(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *obj, *inner;
+	const char *text = NULL;
+
+	if (handle_object(args, &obj) < 0)
+		return -1;
+	inner = lv_obj_check_type(obj, &lv_textarea_class) ? obj :
+		aux_m3_text_field_input(obj);
+	if (!inner) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	if (count == 2) {
+		text = value_string(args + 1, NULL);
+		if (!text)
+			return -1;
+		lv_textarea_set_placeholder_text(inner, text);
+		ui->redraw = true;
+	}
+	text = lv_textarea_get_placeholder_text(inner);
+	result->value = ipcbus_value_string(text ? text : "");
+	return result->value ? 0 : -1;
+}
+
+static int ui_options(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *obj;
+	const char *opts;
+
+	(void)count;
+	(void)result;
+	if (handle_object(args, &obj) < 0)
+		return -1;
+	opts = value_string(args + 1, NULL);
+	if (!opts)
+		return -1;
+	if (lv_obj_check_type(obj, &lv_dropdown_class))
+		lv_dropdown_set_options(obj, opts);
+	else if (lv_obj_check_type(obj, &lv_roller_class))
+		lv_roller_set_options(obj, opts, LV_ROLLER_MODE_NORMAL);
+	else {
+		errno = ENOTSUP;
+		return -1;
+	}
+	ui->redraw = true;
+	return 0;
+}
+
+static int ui_listen(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	lv_obj_t *obj;
+	const char *trigger, *callback, *user_data = NULL;
+
+	(void)result;
+	if (!ui || ui->closed || !ui->doc) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (handle_object(args, &obj) < 0)
+		return -1;
+	trigger = value_string(args + 1, NULL);
+	callback = value_string(args + 2, NULL);
+	if (!trigger || !callback)
+		return -1;
+	if (count >= 4 && args[3].value &&
+	    ipcbus_value_type(args[3].value) != IPCBUS_TYPE_NULL) {
+		user_data = value_string(args + 3, NULL);
+		if (!user_data)
+			return -1;
+	}
+	return aux_lv_xml_attach_event(ui->doc, obj, trigger,
+				       callback, user_data);
+}
+
+static int ui_snackbar(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_script_ui *ui = script_app_data(script);
+	const char *msg;
+	int32_t duration = 3000;
+	lv_obj_t *root;
+	lv_display_t *disp;
+
+	(void)result;
+	if (!ui || ui->closed || !ui->doc) {
+		errno = ENOENT;
+		return -1;
+	}
+	msg = value_string(args, NULL);
+	if (!msg || !msg[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (count >= 2 && args[1].value &&
+	    ipcbus_value_type(args[1].value) != IPCBUS_TYPE_NULL) {
+		if (value_int(args + 1, &duration) < 0 || duration < 0) {
+			errno = EINVAL;
+			return -1;
+		}
+	}
+	root = aux_lv_xml_root(ui->doc);
+	disp = root ? lv_obj_get_display(root) : lv_display_get_default();
+	if (!aux_m3_snackbar_show(disp, msg, NULL, NULL, NULL,
+				  (uint32_t)duration)) {
+		errno = ENOMEM;
+		return -1;
+	}
+	ui->redraw = true;
+	return 0;
+}
+
+static int ui_theme(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	(void)script;
+	(void)args;
+	(void)count;
+	result->value = ipcbus_value_string(scheme && scheme->dark ?
+					    "dark" : "light");
+	return result->value ? 0 : -1;
+}
+
 static const script_api ui_apis[]={
 	{"ui.find","s",'o',ui_find},
 	{"ui.bind_property","ss",'-',ui_bind_property},
@@ -920,6 +1199,14 @@ static const script_api ui_apis[]={
 	{"ui.focus","o",'-',ui_focus},
 	{"ui.on","sc",'o',ui_on},
 	{"ui.close","",'-',ui_close},
+	{"ui.create", "oss?", 'o', ui_create},
+	{"ui.remove", "o", '-', ui_remove},
+	{"ui.clear", "o", '-', ui_clear},
+	{"ui.placeholder", "os?", 'v', ui_placeholder},
+	{"ui.options", "os", '-', ui_options},
+	{"ui.listen", "osss?", '-', ui_listen},
+	{"ui.snackbar", "sv?", '-', ui_snackbar},
+	{"ui.theme", "", 'v', ui_theme},
 };
 
 /* Installs the ui.* table, and the host table behind it, on the script. */

@@ -46,6 +46,7 @@ typedef struct apphost_runtime{
 	pkgd_activity activity;
 	aux_lv_script_ui*ui;
 	struct pkgd_app*app;
+	const script_engine *script_eng;
 	script engine;
 	char allowed[1024];
 	bool network,failed,first_present,input_seen,close_logged;
@@ -189,7 +190,8 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 	}
 	if(runtime->engine.engine){
 		script_shutdown(&runtime->engine);
-		script_lua.destroy(&runtime->engine);
+		if (runtime->script_eng)
+			runtime->script_eng->destroy(&runtime->engine);
 	}
 	runtime->engine=(script){.bus=-1};
 	runtime->first_present=false;
@@ -220,7 +222,12 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	rebuilding=runtime->ui!=NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->engine=(script){.bus=-1,.restricted=true};
-	if(script_lua.init(&runtime->engine)<0){runtime->failed=true;return;}
+	if (!runtime->script_eng)
+		runtime->script_eng = &script_lua;
+	if (runtime->script_eng->init(&runtime->engine) < 0) {
+		runtime->failed = true;
+		return;
+	}
 	apis=pkgd_app_api_table(&api_count);
 	host=(aux_lv_script_ui_apis){.apis=apis,.count=api_count,.data=runtime->app};
 	runtime->ui=aux_lv_script_ui_load_with_apis(&runtime->engine,screen,
@@ -239,14 +246,17 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	}
 	if(runtime->script_count){
 		for(size_t index=0;index<runtime->script_count;index++){
-			if(script_lua.eval(&runtime->engine,runtime->scripts[index].source,
-				runtime->scripts[index].length,runtime->scripts[index].name,false)<0){
+			if (runtime->script_eng->eval(&runtime->engine,
+				runtime->scripts[index].source,
+				runtime->scripts[index].length,
+				runtime->scripts[index].name, false) < 0) {
 				runtime->failed=true;apphost_runtime_reset(runtime);return;
 			}
 		}
 		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
-	}else if(script_lua.eval(&runtime->engine,runtime->script_source,
-		runtime->script_length,runtime->script_name,false)<0){
+	} else if (runtime->script_eng->eval(&runtime->engine,
+		runtime->script_source, runtime->script_length,
+		runtime->script_name, false) < 0) {
 		runtime->failed=true;apphost_runtime_reset(runtime);
 	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 }
@@ -260,7 +270,7 @@ static int apphost_tick(void*opaque){
 	dispatched=aux_lv_script_ui_dispatch(runtime->ui,8);
 	if(dispatched<0&&!aux_lv_script_ui_closed(runtime->ui))return -1;
 	if(!aux_lv_script_ui_closed(runtime->ui)&&
-		script_step(&runtime->engine,&script_lua,0,8)<0){
+		script_step(&runtime->engine, runtime->script_eng, 0, 8) < 0) {
 		return -1;
 	}
 	if(aux_lv_script_ui_closed(runtime->ui)){
@@ -456,8 +466,19 @@ static int load_activity(int root,const char*activity_id,apphost_runtime*runtime
 	if(read_bundle(archive,"/manifest.json",APPHOST_MANIFEST_MAX,&manifest_text,
 		&manifest_length)<0||pkgd_manifest_parse(&runtime->manifest,manifest_text,
 		manifest_length)<0)goto done;
-	if(strcmp(runtime->manifest.runtime_kind,"script")||
-	   strcmp(runtime->manifest.runtime_engine,"lua")){errno=ENOTSUP;goto done;}
+	if (strcmp(runtime->manifest.runtime_kind, "script")) {
+		errno = ENOTSUP;
+		goto done;
+	}
+	if (!strcmp(runtime->manifest.runtime_engine, "lua")) {
+		runtime->script_eng = &script_lua;
+	} else if (!strcmp(runtime->manifest.runtime_engine, "js") ||
+		   !strcmp(runtime->manifest.runtime_engine, "javascript")) {
+		runtime->script_eng = &script_js;
+	} else {
+		errno = ENOTSUP;
+		goto done;
+	}
 	for(size_t i=0;i<runtime->manifest.activity_count;i++)
 		if(!strcmp(runtime->manifest.activities[i].id,activity_id)){
 			runtime->activity=runtime->manifest.activities[i];break;

@@ -1358,6 +1358,62 @@ static void test_engine_api(
 	engine->destroy(&state);
 }
 
+static void test_m3_and_dynamic_ui(lv_obj_t *parent)
+{
+	static const char xml[] =
+		"<component><view extends=\"lv_obj\" name=\"root\" "
+		"flex_flow=\"column\">"
+		"<m3_card name=\"card\" kind=\"outlined\">"
+		"<m3_section title=\"Settings\"/>"
+		"<lv_textarea name=\"input\" placeholder=\"Type\" "
+		"one_line=\"true\"/>"
+		"<lv_switch name=\"toggle\"/>"
+		"<lv_dropdown name=\"picker\" options=\"A\nB\nC\" "
+		"selected=\"1\"/>"
+		"<m3_button name=\"btn\" kind=\"tonal\" label=\"Go\"/>"
+		"<m3_progress_linear name=\"prog\" max=\"100\" value=\"50\"/>"
+		"</m3_card>"
+		"<lv_obj name=\"dyn\" flex_flow=\"column\"/>"
+		"</view></component>";
+	static const char js[] =
+		"const input = sys.call('ui.find', 'input');\n"
+		"sys.call('ui.text', input, 'hello');\n"
+		"if (sys.call('ui.text', input) !== 'hello') throw 'bad text';\n"
+		"sys.call('ui.placeholder', input, 'Name');\n"
+		"if (sys.call('ui.placeholder', input) !== 'Name') throw 'bad ph';\n"
+		"const picker = sys.call('ui.find', 'picker');\n"
+		"if (sys.call('ui.value', picker) !== 1) throw 'bad sel';\n"
+		"sys.call('ui.value', picker, 2);\n"
+		"if (sys.call('ui.value', picker) !== 2) throw 'bad sel2';\n"
+		"const dyn = sys.call('ui.find', 'dyn');\n"
+		"const item = sys.call('ui.create', dyn, 'lv_label', 'row1');\n"
+		"sys.call('ui.text', item, 'Dynamic');\n"
+		"if (sys.call('ui.text', item) !== 'Dynamic') throw 'bad dyn';\n"
+		"const theme = sys.call('ui.theme');\n"
+		"if (theme !== 'dark' && theme !== 'light') throw 'bad theme';\n"
+		"sys.call('ui.snackbar', 'Updated', 1000);\n"
+		"sys.call('ui.remove', item);\n"
+		"sys.call('ui.clear', dyn);\n";
+	script state = {.bus = -1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui *ui;
+
+	if (script_js.init(&state) < 0) {
+		check(false, "JS engine init for dynamic M3 UI");
+		return;
+	}
+	ui = load_bridge(&state, parent, xml, "", &diag);
+	check(ui != NULL, "M3 and interactive LVGL XML widgets load cleanly");
+	if (ui) {
+		(void)eval_script(&state, &script_js, js, "<dynamic.js>",
+				  "JS exercises textarea, dropdown, dynamic "
+				  "create/remove/clear, theme, and snackbar");
+		aux_lv_script_ui_destroy(ui);
+	}
+	script_shutdown(&state);
+	script_js.destroy(&state);
+}
+
 int main(void){
 	lv_display_t*display;
 	lv_obj_t*screen;
@@ -1397,6 +1453,10 @@ int main(void){
 	test_engine_api(screen,&script_lua,
 		"sys.call('ui.text', sys.call('ui.find', 'label'), 'lua');",
 		"lua","Lua binds the same native UI API");
+	test_engine_api(screen, &script_js,
+		"sys.call('ui.text', sys.call('ui.find', 'label'), 'js');",
+		"js", "JavaScript binds the same native UI API");
+	test_m3_and_dynamic_ui(screen);
 	lv_display_delete(display);
 	lv_deinit();
 	printf("gui-xml-selftest: %u passed, %u failed\n",checks-failures,failures);

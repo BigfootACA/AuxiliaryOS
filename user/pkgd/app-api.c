@@ -9,15 +9,31 @@
 
 #include"pkgd.h"
 #include<gui/lvgl-script-ui.h>
+#include<gui/lvgl-window.h>
+#include<gui/saved-state.h>
 #include<script/script.h>
 #include<conf.h>
 #include<http.h>
 #include<ipcbus.h>
 #include<errno.h>
+#include<fcntl.h>
+#include<limits.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
+
+struct app_dirent64 {
+	uint64_t inode;
+	int64_t offset;
+	uint16_t reclen;
+	uint8_t type;
+	char name[];
+};
 
 #define PKGD_APP_KEY_MAX 64U
 #define PKGD_APP_HEADER_MAX 8U
@@ -26,10 +42,18 @@
 #define PKGD_APP_RESPONSE_MAX (1024U*1024U)
 #define PKGD_APP_TIMEOUT_MAX 30000U
 #define PKGD_APP_ALLOWED_MAX PKGD_ADDRESS_COUNT_MAX
+#define PKGD_APP_STORAGE_FILE_MAX (256U * 1024U)
+#define PKGD_APP_STORAGE_LIST_MAX 64U
+#define PKGD_APP_NOTIFY_PATH "/desktop/notifications"
+#define PKGD_APP_NOTIFY_TITLE_MAX 128U
+#define PKGD_APP_NOTIFY_BODY_MAX 512U
 
 struct pkgd_app{
 	int bus;
+	char id[PKGD_APP_ID_MAX + 1];
 	char namespace[CONF_PATH_MAX];
+	char data_dir[PKGD_PATH_MAX];
+	uint64_t state_revision;
 	/* The manifest asked for the network and the system granted it. */
 	bool network;
 	const char*allowed[PKGD_APP_ALLOWED_MAX];
@@ -266,11 +290,578 @@ done:
 	return rc;
 }
 
+static int app_info(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	ipcbus_value *map;
+
+	(void)args;
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	map = ipcbus_value_map();
+	if (!map)
+		return -1;
+	if (ipcbus_value_set(map, "id", ipcbus_value_string(app->id)) < 0 ||
+	    ipcbus_value_set(map, "namespace",
+			     ipcbus_value_string(app->namespace)) < 0 ||
+	    ipcbus_value_set(map, "network",
+			     ipcbus_value_bool(app->network)) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
+}
+
+static int app_timer_after(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	int64_t ms = 0;
+
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &ms) || ms < 0 || ms > 86400000) {
+		errno = EINVAL;
+		return -1;
+	}
+	result->object = script_timer_create(script, ms, args[1].callback);
+	return result->object ? 0 : -1;
+}
+
+static int app_timer_cancel(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	(void)script;
+	(void)count;
+	(void)result;
+	script_timer_cancel(args[0].object);
+	return 0;
+}
+
+static int app_storage_open_dir(const pkgd_app *app, bool create)
+{
+	int fd;
+
+	if (!app || !app->data_dir[0]) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (create)
+		(void)mkdir(app->data_dir, 0700);
+	fd = open(app->data_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	return fd;
+}
+
+static int app_storage_read(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	const char *name;
+	int dirfd = -1, fd = -1, saved;
+	struct stat st;
+	char *buf = NULL;
+	size_t used = 0, len;
+
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	name = value_string(args, NULL);
+	if (!name || app_key_check(name) < 0)
+		return -1;
+	dirfd = app_storage_open_dir(app, false);
+	if (dirfd < 0)
+		return -1;
+	fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		goto fail;
+	if (fstat(fd, &st) < 0)
+		goto fail;
+	if (!S_ISREG(st.st_mode)) {
+		errno = EINVAL;
+		goto fail;
+	}
+	if ((uint64_t)st.st_size > PKGD_APP_STORAGE_FILE_MAX) {
+		errno = EFBIG;
+		goto fail;
+	}
+	len = (size_t)st.st_size;
+	buf = malloc(len + 1U);
+	if (!buf)
+		goto fail;
+	while (used < len) {
+		ssize_t n = read(fd, buf + used, len - used);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			if (!n)
+				break;
+			goto fail;
+		}
+		used += (size_t)n;
+	}
+	buf[used] = '\0';
+	result->value = ipcbus_value_stringn(buf, used);
+	if (!result->value)
+		goto fail;
+	free(buf);
+	close(fd);
+	close(dirfd);
+	return 0;
+fail:
+	saved = errno;
+	free(buf);
+	if (fd >= 0)
+		close(fd);
+	if (dirfd >= 0)
+		close(dirfd);
+	errno = saved;
+	return -1;
+}
+
+static int app_storage_write(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	const char *name;
+	const void *data;
+	size_t len = 0, done = 0;
+	int dirfd = -1, fd = -1, saved;
+
+	(void)count;
+	(void)result;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	name = value_string(args, NULL);
+	if (!name || app_key_check(name) < 0)
+		return -1;
+	data = ipcbus_value_as_string(args[1].value, &len);
+	if (!data)
+		data = ipcbus_value_as_blob(args[1].value, &len);
+	if (!data) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (len > PKGD_APP_STORAGE_FILE_MAX) {
+		errno = EFBIG;
+		return -1;
+	}
+	dirfd = app_storage_open_dir(app, true);
+	if (dirfd < 0)
+		return -1;
+	fd = openat(dirfd, name,
+		    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+		    0600);
+	if (fd < 0)
+		goto fail;
+	while (done < len) {
+		ssize_t n = write(fd, (const char *)data + done, len - done);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			if (!n)
+				errno = EIO;
+			goto fail;
+		}
+		done += (size_t)n;
+	}
+	close(fd);
+	close(dirfd);
+	return 0;
+fail:
+	saved = errno;
+	if (fd >= 0)
+		close(fd);
+	if (dirfd >= 0)
+		close(dirfd);
+	errno = saved;
+	return -1;
+}
+
+static int app_storage_delete(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	const char *name;
+	int dirfd, rc, saved;
+
+	(void)count;
+	(void)result;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	name = value_string(args, NULL);
+	if (!name || app_key_check(name) < 0)
+		return -1;
+	dirfd = app_storage_open_dir(app, false);
+	if (dirfd < 0)
+		return -1;
+	rc = unlinkat(dirfd, name, 0);
+	saved = errno;
+	close(dirfd);
+	if (rc < 0)
+		errno = saved;
+	return rc;
+}
+
+static int app_storage_list(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	ipcbus_value *list;
+	int dirfd;
+	uint8_t *buf;
+	size_t n = 0;
+
+	(void)args;
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	list = ipcbus_value_array();
+	if (!list)
+		return -1;
+	dirfd = app_storage_open_dir(app, false);
+	if (dirfd < 0) {
+		if (errno == ENOENT) {
+			result->value = list;
+			return 0;
+		}
+		ipcbus_value_free(list);
+		return -1;
+	}
+	buf = malloc(4096);
+	if (!buf) {
+		close(dirfd);
+		ipcbus_value_free(list);
+		return -1;
+	}
+	for (;;) {
+		ssize_t got = getdents64(dirfd, buf, 4096);
+		size_t off = 0;
+
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			break;
+		while (off + offsetof(struct app_dirent64, name) < (size_t)got &&
+		       n < PKGD_APP_STORAGE_LIST_MAX) {
+			struct app_dirent64 *ent =
+				(struct app_dirent64 *)(buf + off);
+
+			if (ent->reclen < offsetof(struct app_dirent64, name) ||
+			    off + ent->reclen > (size_t)got)
+				break;
+			if (strcmp(ent->name, ".") && strcmp(ent->name, "..")) {
+				if (ipcbus_value_append(
+					list,
+					ipcbus_value_string(ent->name)) < 0) {
+					free(buf);
+					close(dirfd);
+					ipcbus_value_free(list);
+					return -1;
+				}
+				n++;
+			}
+			off += ent->reclen;
+		}
+		if (n >= PKGD_APP_STORAGE_LIST_MAX)
+			break;
+	}
+	free(buf);
+	close(dirfd);
+	result->value = list;
+	return 0;
+}
+
+static int app_notify_send(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	const char *title, *body = "";
+	size_t tlen = 0, blen = 0;
+	ipcbus_value *req = NULL;
+	ipcbus_result reply = {0};
+	int64_t id = 0;
+	int rc = -1, saved;
+
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	title = value_string(args, &tlen);
+	if (!title || !tlen || tlen >= PKGD_APP_NOTIFY_TITLE_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (count >= 2 && args[1].value &&
+	    ipcbus_value_type(args[1].value) != IPCBUS_TYPE_NULL) {
+		body = value_string(args + 1, &blen);
+		if (!body || blen >= PKGD_APP_NOTIFY_BODY_MAX) {
+			errno = EINVAL;
+			return -1;
+		}
+	}
+	req = ipcbus_value_map();
+	if (!req)
+		return -1;
+	if (ipcbus_value_set(req, "title", ipcbus_value_string(title)) < 0 ||
+	    ipcbus_value_set(req, "body", ipcbus_value_string(body)) < 0 ||
+	    ipcbus_value_set(req, "app", ipcbus_value_string(app->id)) < 0)
+		goto out;
+	if (ipcbus_call_method(app->bus, PKGD_APP_NOTIFY_PATH,
+			       "Submit", req, &reply) < 0)
+		goto out;
+	if (reply.status < 0) {
+		errno = (int)-reply.status;
+		goto out;
+	}
+	if (!ipcbus_view_int(ipcbus_view_get(reply.value, "id"), &id))
+		id = 0;
+	result->value = ipcbus_value_int(id);
+	rc = result->value ? 0 : -1;
+out:
+	saved = errno;
+	ipcbus_result_release(app->bus, &reply);
+	ipcbus_value_free(req);
+	if (rc < 0)
+		errno = saved;
+	return rc;
+}
+
+static int app_notify_dismiss(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	int64_t id = 0;
+	ipcbus_value *req = NULL;
+	ipcbus_result reply = {0};
+	int rc = -1, saved;
+
+	(void)count;
+	(void)result;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (!ipcbus_value_as_int(args[0].value, &id) || id <= 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	req = ipcbus_value_map();
+	if (!req)
+		return -1;
+	if (ipcbus_value_set(req, "id", ipcbus_value_int(id)) < 0)
+		goto out;
+	if (ipcbus_call_method(app->bus, PKGD_APP_NOTIFY_PATH,
+			       "Dismiss", req, &reply) < 0)
+		goto out;
+	if (reply.status < 0) {
+		errno = (int)-reply.status;
+		goto out;
+	}
+	rc = 0;
+out:
+	saved = errno;
+	ipcbus_result_release(app->bus, &reply);
+	ipcbus_value_free(req);
+	if (rc < 0)
+		errno = saved;
+	return rc;
+}
+
+static int app_state_save(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	uint64_t rev;
+
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (!args[0].value ||
+	    ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
+		errno = EINVAL;
+		return -1;
+	}
+	rev = app->state_revision;
+	if (gui_saved_state_save(app->id, 1, 1, 1, rev,
+				 args[0].value, &rev) < 0)
+		return -1;
+	app->state_revision = rev;
+	result->value = ipcbus_value_int((int64_t)rev);
+	return result->value ? 0 : -1;
+}
+
+static int app_state_restore(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	ipcbus_value *state = NULL;
+	uint64_t rev = 0;
+	bool found = false;
+
+	(void)args;
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (gui_saved_state_restore(app->id, 1, 1, 1,
+				    &state, &rev, &found) < 0)
+		return -1;
+	app->state_revision = rev;
+	result->value = found && state ? state : ipcbus_value_null();
+	return result->value ? 0 : -1;
+}
+
+static int app_state_clear(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (gui_saved_state_clear(app->id, 1, 1, app->state_revision) < 0)
+		return -1;
+	app->state_revision = 0;
+	return 0;
+}
+
+static int app_clipboard_get(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_window *win = aux_lv_window_for_display(NULL);
+	gui_window_client *client = win ? aux_lv_window_client(win) : NULL;
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read rd;
+	char *buf;
+
+	(void)script;
+	(void)args;
+	(void)count;
+	if (!client || !(client->caps.features & WINDOW_FEATURE_CLIPBOARD)) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	if (gui_window_client_clipboard_query(client, &status) < 0)
+		return -1;
+	if (status.format == WINDOW_CLIPBOARD_FORMAT_NONE || !status.length) {
+		result->value = ipcbus_value_string("");
+		return result->value ? 0 : -1;
+	}
+	if (status.length > PKGD_APP_BODY_MAX) {
+		errno = EFBIG;
+		return -1;
+	}
+	buf = malloc((size_t)status.length + 1U);
+	if (!buf)
+		return -1;
+	if (gui_window_client_clipboard_read_text(client, status.generation,
+						  buf, (size_t)status.length,
+						  false, &rd) < 0) {
+		int saved = errno;
+
+		free(buf);
+		errno = saved;
+		return -1;
+	}
+	buf[rd.copied] = '\0';
+	result->value = ipcbus_value_stringn(buf, (size_t)rd.copied);
+	free(buf);
+	return result->value ? 0 : -1;
+}
+
+static int app_clipboard_set(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	aux_lv_window *win = aux_lv_window_for_display(NULL);
+	gui_window_client *client = win ? aux_lv_window_client(win) : NULL;
+	const char *text;
+	size_t len = 0;
+	uint64_t gen = 0;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	if (!client || !(client->caps.features & WINDOW_FEATURE_CLIPBOARD)) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	text = value_string(args, &len);
+	if (!text)
+		return -1;
+	if (len > PKGD_APP_BODY_MAX) {
+		errno = E2BIG;
+		return -1;
+	}
+	return gui_window_client_clipboard_set_text(client, text, len, &gen);
+}
+
 static const script_api app_apis[]={
 	{"conf.get","s",'v',app_conf_get},
 	{"conf.set","sv",'-',app_conf_set},
 	{"conf.delete","s",'-',app_conf_delete},
 	{"net.http","svv?",'v',app_net_http},
+	{"app.info", "", 'v', app_info},
+	{"timer.after", "ic", 'o', app_timer_after},
+	{"timer.cancel", "o", '-', app_timer_cancel},
+	{"storage.read", "s", 'v', app_storage_read},
+	{"storage.write", "sv", '-', app_storage_write},
+	{"storage.delete", "s", '-', app_storage_delete},
+	{"storage.list", "", 'v', app_storage_list},
+	{"notify.send", "ss?", 'v', app_notify_send},
+	{"notify.dismiss", "i", '-', app_notify_dismiss},
+	{"state.save", "v", 'v', app_state_save},
+	{"state.restore", "", 'v', app_state_restore},
+	{"state.clear", "", '-', app_state_clear},
+	{"clipboard.get", "", 'v', app_clipboard_get},
+	{"clipboard.set", "s", '-', app_clipboard_set},
 };
 
 /*
@@ -328,6 +919,14 @@ int pkgd_app_open(const char*id,bool network,const char*allowed,pkgd_app**app){
 		ipcbus_destroy(created->bus);
 		free(created);
 		errno=ENAMETOOLONG;
+		return -1;
+	}
+	memcpy(created->id, id, length + 1);
+	if (snprintf(created->data_dir, sizeof(created->data_dir),
+		     "%s/%s", PKGD_DATA, id) >= (int)sizeof(created->data_dir)) {
+		ipcbus_destroy(created->bus);
+		free(created);
+		errno = ENAMETOOLONG;
 		return -1;
 	}
 	created->network=network;
