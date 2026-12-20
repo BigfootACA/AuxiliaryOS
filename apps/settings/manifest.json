@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.settings",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Settings",
+    "localized": { "zh_CN": "配置", "zh_TW": "設定" }
+  },
+  "icon": "/icons/settings.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-settings.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.settings.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 640, "height": 720 },
+        "minimumDp": { "width": 320, "height": 460 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

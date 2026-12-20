@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Settings"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="display_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Display &amp; Appearance"/>
+        <lv_obj name="theme_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_dark" kind="tonal" label="Dark Theme" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_theme" user_data="dark"/>
+          </m3_button>
+          <m3_button name="btn_light" kind="tonal" label="Light Theme" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_theme" user_data="light"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="fps_row" width="100%" height="content" flex_flow="row" scrollable="false" class="opt-row">
+          <lv_label name="fps_lbl" text="Show FPS Meter" flex_grow="1"/>
+          <lv_switch name="fps_switch">
+            <lv_event-call_function trigger="value_changed" callback="on_fps"/>
+          </lv_switch>
+        </lv_obj>
+        <lv_label name="bl_lbl" text="Brightness: --" width="100%"/>
+        <lv_slider name="bl_slider" width="100%" range="10 100" value="80">
+          <lv_event-call_function trigger="value_changed" callback="on_brightness"/>
+        </lv_slider>
+      </m3_card>
+      <m3_card name="net_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Network Interfaces"/>
+        <lv_label name="net_lbl" text="Loading network..." width="100%" class="mono"/>
+      </m3_card>
+      <m3_card name="about_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <m3_section title="About System"/>
+        <lv_label name="about_lbl" text="Loading system info..." width="100%" class="mono"/>
+        <m3_button name="btn_refresh" kind="outlined" label="Refresh Info">
+          <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+        </m3_button>
+      </m3_card>
+    </m3_page>
+  </view>
+</component>

@@ -1,0 +1,23 @@
+.panel {
+  padding: 14px;
+  padding-row: 10px;
+}
+
+.btn-row {
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.opt-row {
+  padding: 4px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.mono {
+  font-family: monospace;
+  font-size: 13px;
+}

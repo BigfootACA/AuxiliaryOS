@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.confmgr",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Config Manager",
+    "localized": { "zh_CN": "配置管理器", "zh_TW": "設定管理員" }
+  },
+  "icon": "/icons/confmgr.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-confmgr.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.confmgr.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 640, "height": 680 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

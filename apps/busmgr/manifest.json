@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.busmgr",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Bus Manager",
+    "localized": { "zh_CN": "总线管理器", "zh_TW": "匯流排管理器" }
+  },
+  "icon": "/icons/busmgr.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-busmgr.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.busmgr.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 680, "height": 680 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

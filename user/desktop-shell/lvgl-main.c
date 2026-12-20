@@ -947,6 +947,7 @@ static const char*const shell_dock_programs[]={
 	"/bin/terminal",
 	"/bin/pkgd pkg launch org.auxiliaryos.file-manager org.auxiliaryos.file-manager.Main",
 	"/bin/file-manager",
+	"/bin/pkgd pkg launch org.auxiliaryos.settings org.auxiliaryos.settings.Main",
 	"/bin/settings",
 	"/bin/pkgd pkg launch org.auxiliaryos.system-monitor org.auxiliaryos.system-monitor.Main",
 	"/bin/system-monitor",

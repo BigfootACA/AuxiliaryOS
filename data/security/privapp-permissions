@@ -5,3 +5,9 @@ aux.permission.system org.auxiliaryos.text-editor
 aux.permission.system org.auxiliaryos.system-monitor
 aux.permission.system org.auxiliaryos.file-manager
 aux.permission.system org.auxiliaryos.image-viewer
+aux.permission.system org.auxiliaryos.acpi
+aux.permission.system org.auxiliaryos.emulated-input
+aux.permission.system org.auxiliaryos.mount-manager
+aux.permission.system org.auxiliaryos.confmgr
+aux.permission.system org.auxiliaryos.busmgr
+aux.permission.system org.auxiliaryos.settings

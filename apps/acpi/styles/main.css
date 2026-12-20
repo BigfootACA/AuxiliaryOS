@@ -1,0 +1,9 @@
+.panel {
+  padding: 12px;
+  padding-row: 8px;
+}
+
+.mono {
+  font-family: monospace;
+  font-size: 13px;
+}

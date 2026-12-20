@@ -5,7 +5,8 @@
 # and verified via /kifs/share/auxiliaryos/security/system-packages.
 
 system-apps := calculator calendar clipboard \
-	log-viewer text-editor system-monitor file-manager image-viewer
+	log-viewer text-editor system-monitor file-manager image-viewer \
+	acpi emulated-input mount-manager confmgr busmgr settings
 
 # Native extension shared libraries for migrated system apps.
 # Each libaux-<name>.so links against libscript.so, libgui.so, liblvgl.so, libc.so
@@ -45,6 +46,12 @@ $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
 $(eval $(call system-app-native-rule,file-manager,,))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
+$(eval $(call system-app-native-rule,acpi,,))
+$(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o,-I$(TOPDIR)/user/emulated-input))
+$(eval $(call system-app-native-rule,mount-manager,,))
+$(eval $(call system-app-native-rule,confmgr,$(O)/user/libconf.so,))
+$(eval $(call system-app-native-rule,busmgr,,))
+$(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so,))
 
 # Pack rule: $(1) = app directory name (e.g. calculator)
 define system-app-rule

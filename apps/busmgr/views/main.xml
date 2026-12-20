@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Bus Manager"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="prefix_lbl" text="/" width="100%"/>
+        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_up"/>
+          </m3_button>
+          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_section title="Bus Nodes"/>
+      <m3_list name="node_list"/>
+      <m3_card name="detail_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Details"/>
+        <lv_label name="detail_lbl" text="Select a node to inspect" width="100%" class="mono"/>
+      </m3_card>
+    </m3_page>
+  </view>
+</component>

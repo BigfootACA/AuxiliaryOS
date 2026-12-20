@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=配置
+Name[zh_TW]=設定
+Exec=/bin/pkgd pkg launch org.auxiliaryos.settings org.auxiliaryos.settings.Main
+Icon=settings

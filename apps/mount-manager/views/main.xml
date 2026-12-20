@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Mounts"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="form_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Mount Filesystem"/>
+        <m3_text_field name="src_input" label="Source" placeholder="tmpfs or /dev/..." one_line="true"/>
+        <m3_text_field name="tgt_input" label="Target" placeholder="/mnt/point" one_line="true"/>
+        <m3_text_field name="fs_input" label="Filesystem" placeholder="tmpfs / ext4 / vfat" one_line="true"/>
+        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_mount" kind="filled" label="Mount" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_mount"/>
+          </m3_button>
+          <m3_button name="btn_umount" kind="outlined" label="Unmount" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_umount"/>
+          </m3_button>
+          <m3_button name="btn_refresh" kind="tonal" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
+        </lv_obj>
+        <lv_label name="status_lbl" text="Loading mounts..." width="100%"/>
+      </m3_card>
+      <m3_section title="Active Mounts"/>
+      <m3_list name="mount_list"/>
+    </m3_page>
+  </view>
+</component>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Config Manager"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="path_lbl" text="system : /" width="100%"/>
+        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_up"/>
+          </m3_button>
+          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_card name="edit_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <m3_text_field name="key_input" label="Key Path" placeholder="/desktop/shell/theme" one_line="true"/>
+        <m3_text_field name="val_input" label="Value (string)" placeholder="dark" one_line="true"/>
+        <lv_obj name="edit_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_set" kind="filled" label="Set" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_set"/>
+          </m3_button>
+          <m3_button name="btn_del" kind="outlined" label="Delete" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_section title="Entries"/>
+      <m3_list name="tree_list"/>
+    </m3_page>
+  </view>
+</component>
