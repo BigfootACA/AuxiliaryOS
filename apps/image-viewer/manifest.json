@@ -36,7 +36,9 @@
         },
         {
           "actions": ["org.auxiliaryos.intent.action.VIEW"],
-          "mimeTypes": ["image/*"]
+          "data": [
+            { "mime": "image/*" }
+          ]
         }
       ]
     }

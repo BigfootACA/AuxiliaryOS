@@ -251,6 +251,14 @@ def validate_manifest_dict(manifest, has_file):
             bad_keys = set(win.keys()) - allowed_win
             if bad_keys:
                 errors.append(f"activity {aid!r} invalid window keys: {sorted(bad_keys)}")
+        for flt in act.get("filters", []):
+            bad_f = set(flt.keys()) - {"actions", "categories", "data"}
+            if bad_f:
+                errors.append(f"activity {aid!r} invalid filter keys: {sorted(bad_f)}")
+            for d in flt.get("data", []):
+                bad_d = set(d.keys()) - {"mime", "scheme", "host", "port", "pathPrefix"}
+                if bad_d:
+                    errors.append(f"activity {aid!r} invalid filter data keys: {sorted(bad_d)}")
     for svc in manifest.get("services", []):
         sid = svc.get("id", "")
         if not sid.startswith(prefix):

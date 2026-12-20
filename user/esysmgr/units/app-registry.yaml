@@ -5,6 +5,7 @@ wanted-by:
   - user
 after:
   - system
+  - pkgd
 before:
   - desktop-session
 restart:

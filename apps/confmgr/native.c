@@ -79,27 +79,25 @@ static int cfg_list(
 		errno = ENOMEM;
 		return -1;
 	}
-	if (names && ipcbus_value_type(names) == IPCBUS_TYPE_ARRAY) {
+	if (names && ipcbus_value_type(names) == IPCBUS_TYPE_MAP) {
 		size_t n = ipcbus_value_count(names);
 
 		for (size_t i = 0; i < n; i++) {
-			const ipcbus_value *el = ipcbus_value_at(names, i);
-			const char *name = ipcbus_value_as_string(el, NULL);
+			const char *name = ipcbus_value_key_at(names, i);
+			const ipcbus_value *listed = name ?
+				ipcbus_value_get(names, name) : NULL;
 			char full[256], preview[80];
-			ipcbus_value *sub = NULL, *val = NULL, *item;
+			ipcbus_value *val = NULL, *item;
 			bool branch = false;
 
 			if (!name || !name[0])
 				continue;
+			(void)ipcbus_value_as_bool(listed, &branch);
 			if (!strcmp(path, "/"))
 				snprintf(full, sizeof(full), "/%s", name);
 			else
 				snprintf(full, sizeof(full), "%s/%s",
 					 path, name);
-			if (conf_list(bus, ns, full, &sub) == 0 && sub &&
-			    ipcbus_value_count(sub) > 0)
-				branch = true;
-			ipcbus_value_free(sub);
 			item = ipcbus_value_map();
 			if (!item)
 				continue;

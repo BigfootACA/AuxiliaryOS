@@ -75,7 +75,7 @@ kifs-units += test-provider-display test-provider-topology test-provider-policy 
 kifs-units += test-reservation-conflict
 target-flags-kernel-fs-kifs += -DKIFS_TEST_PROVIDERS
 endif
-kifs-desktop-files := $(foreach program,$(kifs-programs),\
+kifs-desktop-files := $(foreach program,$(filter-out $(system-apps),$(kifs-programs)),\
 	$(wildcard $(TOPDIR)/user/$(program)/$(program).desktop))
 kifs-icon-files := $(filter-out $(TOPDIR)/data/icons/touch-test.svg \
 	$(TOPDIR)/data/icons/screen-test.svg $(TOPDIR)/data/icons/lvgl-benchmark.svg,\

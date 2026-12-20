@@ -13,16 +13,17 @@ initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
 	$(user-mo-files))
 test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
+initramfs-desktops := $(sort $(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
+	$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/% \
+	$(foreach app,$(system-apps),$(TOPDIR)/user/$(app)/%),\
+	$(wildcard $(TOPDIR)/user/*/*.desktop)))
 initramfs-deps := $(initramfs-icons) \
 	$(wildcard $(TOPDIR)/data/httpd/api/*) \
 	$(wildcard $(TOPDIR)/data/httpd/www/*) \
 	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
 	$(TOPDIR)/data/security/permissions \
 	$(TOPDIR)/data/security/privapp-permissions \
-	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
-		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/% \
-		$(foreach app,$(system-apps),$(TOPDIR)/user/$(app)/%),\
-		$(wildcard $(TOPDIR)/user/*/*.desktop)) \
+	$(initramfs-desktops) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 initramfs-deps += $(kifs-userspace-deps)
 ifeq ($(TEST_FIXTURES),1)
@@ -298,8 +299,9 @@ ifneq ($(script-wasm),)
 	@cp $(TOPDIR)/libs/wamr/upstream/LICENSE \
 		$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md $(INITRAMFS_DIR)/usr/share/licenses/wamr/
 endif
-	@cp $(sort $(filter $(TOPDIR)/user/%,$(filter %.desktop,$(initramfs-deps)))) \
-		$(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+ifneq ($(strip $(initramfs-desktops)),)
+	@cp $(initramfs-desktops) $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+endif
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 ifeq ($(CONFIG_MODULES),y)
 	@mkdir -p $(INITRAMFS_DIR)/usr/lib/modules

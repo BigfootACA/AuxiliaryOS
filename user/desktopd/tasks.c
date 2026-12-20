@@ -78,7 +78,12 @@ static int32_t admit(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaq
 		desktop_task*t=&s->tasks[i];
 		if(!t->pid){if(!slot)slot=t;continue;}
 		if(t->pid==pid)return -EEXIST;
-		if(t->uid==uid)count++;
+		if (uid == 0) {
+			if (!strcmp(t->package, package))
+				count++;
+		} else if (t->uid == uid) {
+			count++;
+		}
 	}
 	if(!slot||count>=GUI_TASKS_PER_UID)return -ENOSPC;
 	int fd=pidfd_open((pid_t)pid,0);

@@ -19,7 +19,7 @@
         <lv_label name="status_lbl" text="Untitled | 0 chars, 1 line" width="100%"/>
       </m3_card>
       <m3_card name="editor_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <lv_textarea name="editor_area" width="100%" placeholder="Start typing..." class="editor-area">
+        <lv_textarea name="editor_area" width="100%" height="420" placeholder="Start typing..." class="editor-area">
           <lv_event-call_function trigger="value_changed" callback="on_edit"/>
         </lv_textarea>
       </m3_card>

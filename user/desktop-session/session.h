@@ -22,7 +22,7 @@
 #define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
 #define DESKTOP_SESSION_POLL_MS 50U
 #define DESKTOP_SESSION_STOP_GRACE_MS 1000U
-#define DESKTOP_SESSION_BOOTMENU_APP "/usr/share/auxiliaryos/apps/bootmenu.desktop"
+#define DESKTOP_SESSION_BOOTMENU_APP "/bin/bootmenu"
 /* How long the rest wait for imaged to serve before starting without it. */
 #define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
 /*

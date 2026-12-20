@@ -4,7 +4,7 @@
     <m3_app_bar name="bar" title="Terminal"/>
     <m3_page name="page" flex_grow="1">
       <m3_card name="term_card" kind="filled" width="100%" flex_flow="column" class="term-card">
-        <aux_terminal name="term_view" width="100%" class="term-view"/>
+        <aux_terminal name="term_view" width="100%" height="460" class="term-view"/>
       </m3_card>
       <m3_card name="input_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_obj name="cmd_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">

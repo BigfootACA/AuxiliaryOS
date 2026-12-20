@@ -9,7 +9,14 @@ let selectedId = '';
 
 function refresh() {
   try {
-    entries = sys.call('bootm.list') || [];
+    const raw = sys.call('bootm.list');
+    if (Array.isArray(raw)) {
+      entries = raw;
+    } else if (raw && Array.isArray(raw.items)) {
+      entries = raw.items;
+    } else {
+      entries = [];
+    }
   } catch (e) {
     entries = [];
   }
