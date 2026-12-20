@@ -6327,6 +6327,7 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	uint32_t id;
+	bool terminal;
 	(void)bus;
 	if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
 		return wm_bus_error(call,errno);
@@ -6343,8 +6344,15 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	}
 	if(wm_bus_window(message,&id)<0||wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
-	state->ime_target_active=true;
-	state->ime_terminal = wm_window_is_terminal(&window);
+	terminal = wm_window_is_terminal(&window);
+	if (state->ime_visible && state->ime_target == id &&
+	    state->ime_target_birth == window.birth &&
+	    state->ime_target_active &&
+	    state->ime_terminal == terminal &&
+	    state->ime_shown_visible == wm_ime_visible_now(state))
+		return 0;
+	state->ime_target_active = true;
+	state->ime_terminal = terminal;
 	wm_set_ime(state,true,id,window.birth);
 	return 0;
 }

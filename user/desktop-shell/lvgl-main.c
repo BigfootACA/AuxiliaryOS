@@ -8690,6 +8690,7 @@ static void shell_shade_animate_to(shell_state*state,int32_t target_y,bool closi
 	lv_anim_set_values(&anim,cur_y,target_y);
 	lv_anim_set_duration(&anim,duration);
 	lv_anim_set_path_cb(&anim,shell_anim_path_quad_out);
+	lv_anim_set_early_apply(&anim, false);
 	if(closing){
 		lv_anim_set_user_data(&anim,state);
 		lv_anim_set_completed_cb(&anim,shell_shade_close_completed);

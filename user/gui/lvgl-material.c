@@ -351,8 +351,11 @@ static void aux_m3_styles_controls(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_text_color(&s->field,c->on_surface);
 	lv_style_set_shadow_width(&s->field,0);
 	lv_style_set_outline_width(&s->field,0);
-	lv_style_set_border_width(&s->field_focused,aux_m3_dp(2));
-	lv_style_set_border_color(&s->field_focused,c->primary);
+	lv_style_set_border_color(&s->field_focused, c->primary);
+	lv_style_set_outline_width(&s->field_focused, aux_m3_dp(2));
+	lv_style_set_outline_pad(&s->field_focused, -aux_m3_dp(2));
+	lv_style_set_outline_color(&s->field_focused, c->primary);
+	lv_style_set_outline_opa(&s->field_focused, LV_OPA_COVER);
 	lv_style_set_text_color(&s->field_placeholder,c->on_surface_variant);
 	lv_style_set_border_color(&s->field_cursor,c->primary);
 	lv_style_set_bg_color(&s->text_selected,c->primary_container);
@@ -651,14 +654,23 @@ static bool aux_m3_apply_buttons(lv_obj_t*obj,lv_obj_t*parent){
 #if LV_USE_TEXTAREA
 static void aux_m3_textarea_ime_cb(lv_event_t *event)
 {
+	static lv_obj_t *last_obj;
+	static uint32_t last_tick;
 	lv_obj_t *obj = lv_event_get_current_target(event);
 	lv_display_t *display = obj ? lv_obj_get_display(obj) : NULL;
 	aux_lv_window *window = display ? aux_lv_window_for_display(display) : NULL;
 	gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
 	char wm_path[GUI_WINDOW_PATH_MAX];
+	uint32_t now;
 
 	if (!client || gui_window_client_poll_fd(client) < 0)
 		return;
+	now = lv_tick_get();
+	if (lv_event_get_code(event) == LV_EVENT_CLICKED &&
+	    obj == last_obj && lv_tick_elaps(last_tick) < 80U)
+		return;
+	last_obj = obj;
+	last_tick = now;
 	if (gui_wm_client_path(client->caps.output_index, wm_path, sizeof(wm_path)) == 0)
 		(void)gui_wm_client_ime_show(wm_path, aux_lv_window_id(window));
 }
