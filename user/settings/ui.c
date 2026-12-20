@@ -1407,7 +1407,7 @@ static void settings_page_display(lv_obj_t*root){
 	item=settings_static_item(list,NULL,line,NULL);
 	(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_dpi_step,NULL);
 	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_dpi_step,(void*)1);
-	(void)aux_m3_section(page,_("Configure cutout"));
+	(void)aux_m3_section(page, _("Display cutout"));
 	list=aux_m3_list(page);
 	if(settings_main.prefs.cutout_w&&settings_main.prefs.cutout_h)snprintf(
 		line,sizeof(line),"%d, %d  %ux%u",(int)settings_main.prefs.cutout_x,
@@ -1738,6 +1738,7 @@ static void settings_page_information(lv_obj_t*root,const char*title,settings_me
 	page=settings_page_begin(root,title,SETTINGS_VIEW_HOME);
 	bar=lv_obj_get_child(root,0);
 	action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
+	(void)aux_lv_set_accessible_name(action, _("Refresh"));
 	lv_obj_add_event_cb(action,settings_redraw_clicked,LV_EVENT_CLICKED,NULL);
 	list=aux_m3_list(page);
 	supporting[0]=0;
@@ -2058,6 +2059,7 @@ static void settings_page_bluetooth(lv_obj_t*root){
 	lv_obj_t*page=settings_page_begin(root,_("Bluetooth"),SETTINGS_VIEW_HOME);
 	lv_obj_t*bar=lv_obj_get_child(root,0),*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	settings_main.bt_refresh=action;
+	(void)aux_lv_set_accessible_name(action, _("Refresh"));
 	lv_obj_add_event_cb(action,settings_redraw_clicked,LV_EVENT_CLICKED,NULL);
 	if (settings_bluetooth_refresh(bt) < 0) {
 		lv_obj_t *list = aux_m3_list(page);
