@@ -2625,12 +2625,12 @@ lv_obj_t *aux_m3_sheet_create(
 	lv_obj_set_style_radius(sheet, aux_m3_dp(24), 0);
 	lv_obj_set_style_border_width(sheet, 0, 0);
 	lv_obj_set_style_pad_top(sheet, aux_m3_dp(12), 0);
-	lv_obj_set_style_pad_bottom(sheet, aux_m3_dp(20), 0);
+	lv_obj_set_style_pad_bottom(sheet, aux_m3_dp(44), 0);
 	lv_obj_set_style_pad_hor(sheet, aux_m3_dp(16), 0);
 	lv_obj_set_style_pad_row(sheet, aux_m3_dp(10), 0);
 	lv_obj_set_flex_flow(sheet, LV_FLEX_FLOW_COLUMN);
 	lv_obj_clear_flag(sheet, LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_align(sheet, LV_ALIGN_BOTTOM_MID, 0, 0);
+	lv_obj_align(sheet, LV_ALIGN_BOTTOM_MID, 0, aux_m3_dp(24));
 
 	handle_row = lv_obj_create(sheet);
 	lv_obj_set_size(handle_row, LV_PCT(100), aux_m3_dp(12));
