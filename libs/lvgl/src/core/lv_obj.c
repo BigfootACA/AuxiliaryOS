@@ -904,12 +904,22 @@ static void update_obj_state(lv_obj_t * obj, lv_state_t new_state)
         return;
     }
 
-    /*Invalidate the object in their current state*/
-    lv_obj_invalidate(obj);
+    if(cmp_res == LV_STYLE_STATE_CMP_DIFF_SCROLLBAR) {
+        lv_area_t hor_area, ver_area;
+        lv_obj_get_scrollbar_area(obj, &hor_area, &ver_area);
+        if(hor_area.x2 >= hor_area.x1 && hor_area.y2 >= hor_area.y1) lv_obj_invalidate_area(obj, &hor_area);
+        if(ver_area.x2 >= ver_area.x1 && ver_area.y2 >= ver_area.y1) lv_obj_invalidate_area(obj, &ver_area);
+    }
+    else {
+        /*Invalidate the object in their current state*/
+        lv_obj_invalidate(obj);
+    }
 
     obj->state = new_state;
-    lv_obj_update_layer_type(obj);
-    lv_obj_style_transition_dsc_t * ts = lv_malloc_zeroed(sizeof(lv_obj_style_transition_dsc_t) * STYLE_TRANSITION_MAX);
+    if(cmp_res != LV_STYLE_STATE_CMP_DIFF_SCROLLBAR) {
+        lv_obj_update_layer_type(obj);
+    }
+    lv_obj_style_transition_dsc_t * ts = NULL;
     uint32_t tsi = 0;
     uint32_t i;
     for(i = 0; i < obj->style_cnt && tsi < STYLE_TRANSITION_MAX; i++) {
@@ -922,6 +932,10 @@ static void update_obj_state(lv_obj_t * obj, lv_state_t new_state)
         lv_style_value_t v;
         if(lv_style_get_prop_inlined(obj_style->style, LV_STYLE_TRANSITION, &v) != LV_STYLE_RES_FOUND) continue;
         const lv_style_transition_dsc_t * tr = v.ptr;
+        if(ts == NULL) {
+            ts = lv_malloc_zeroed(sizeof(lv_obj_style_transition_dsc_t) * STYLE_TRANSITION_MAX);
+            if(ts == NULL) break;
+        }
 
         /*Add the props to the set if not added yet or added but with smaller weight*/
         uint32_t j;
@@ -954,16 +968,21 @@ static void update_obj_state(lv_obj_t * obj, lv_state_t new_state)
 
     lv_free(ts);
 
-    if(cmp_res == LV_STYLE_STATE_CMP_DIFF_REDRAW) {
-        /*Invalidation is not enough, e.g. layer type needs to be updated too*/
-        lv_obj_refresh_style(obj, LV_PART_ANY, LV_STYLE_PROP_ANY);
+    if(cmp_res == LV_STYLE_STATE_CMP_DIFF_SCROLLBAR) {
+        lv_area_t hor_area, ver_area;
+        lv_obj_get_scrollbar_area(obj, &hor_area, &ver_area);
+        if(hor_area.x2 >= hor_area.x1 && hor_area.y2 >= hor_area.y1) lv_obj_invalidate_area(obj, &hor_area);
+        if(ver_area.x2 >= ver_area.x1 && ver_area.y2 >= ver_area.y1) lv_obj_invalidate_area(obj, &ver_area);
+    }
+    else if(cmp_res == LV_STYLE_STATE_CMP_DIFF_REDRAW) {
+        lv_obj_invalidate(obj);
     }
     else if(cmp_res == LV_STYLE_STATE_CMP_DIFF_LAYOUT) {
         lv_obj_refresh_style(obj, LV_PART_ANY, LV_STYLE_PROP_ANY);
     }
     else if(cmp_res == LV_STYLE_STATE_CMP_DIFF_DRAW_PAD) {
-        lv_obj_invalidate(obj);
         lv_obj_refresh_ext_draw_size(obj);
+        lv_obj_invalidate(obj);
     }
 }
 

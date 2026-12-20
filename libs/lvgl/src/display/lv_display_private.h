@@ -114,6 +114,7 @@ struct lv_display_t {
     lv_layer_t * layer_head;
     void (*layer_init)(lv_display_t * disp, lv_layer_t * layer);
     void (*layer_deinit)(lv_display_t * disp, lv_layer_t * layer);
+    bool (*scroll_blit)(lv_display_t * disp, lv_obj_t * obj, int32_t dx, int32_t dy);
 
     /*---------------------
      * Screens

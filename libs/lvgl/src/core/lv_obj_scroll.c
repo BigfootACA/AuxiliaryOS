@@ -12,6 +12,7 @@
 #include "../indev/lv_indev.h"
 #include "../indev/lv_indev_scroll.h"
 #include "../display/lv_display.h"
+#include "../display/lv_display_private.h"
 #include "../misc/lv_area.h"
 
 /*********************
@@ -425,9 +426,14 @@ lv_result_t lv_obj_scroll_by_raw(lv_obj_t * obj, int32_t x, int32_t y)
     obj->spec_attr->scroll.y += y;
 
     lv_obj_move_children_by(obj, x, y, true);
+    lv_display_t * disp = lv_obj_get_display(obj);
+    bool blitted = disp && disp->scroll_blit && disp->scroll_blit(disp, obj, x, y);
     lv_result_t res = lv_obj_send_event(obj, LV_EVENT_SCROLL, NULL);
-    if(res != LV_RESULT_OK) return res;
-    lv_obj_invalidate(obj);
+    if(res != LV_RESULT_OK) {
+        if(blitted && disp->scroll_blit) disp->scroll_blit(disp, NULL, 0, 0);
+        return res;
+    }
+    if(!blitted) lv_obj_invalidate(obj);
     return LV_RESULT_OK;
 }
 
