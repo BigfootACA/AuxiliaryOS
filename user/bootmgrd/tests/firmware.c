@@ -11,7 +11,7 @@
 #include<efi/boot-variable.h>
 
 #define PATH "/kernel/efi/firmware/variables"
-static const uint8_t guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
+static const uint8_t test_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0,0xe0,0x98,3,0x2b,0x8c};
 static unsigned failures;
 
@@ -24,7 +24,7 @@ static void request(ipcbus_writer*w,const char*name,int64_t attrs,const void*byt
 	ipcbus_writer_init(w,NULL,0);
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"Name");ipcbus_write_string(w,name);
-	ipcbus_write_key(w,"Guid");ipcbus_write_blob(w,guid,16);
+	ipcbus_write_key(w,"Guid");ipcbus_write_blob(w,test_guid,16);
 	ipcbus_write_key(w,"Attributes");ipcbus_write_int(w,attrs);
 	ipcbus_write_key(w,"Data");
 	if(bytes)ipcbus_write_blob(w,bytes,size);else ipcbus_write_null(w);
@@ -130,10 +130,20 @@ int bootmgrd_firmware_test(void){
 	if(r!=-ENOENT)goto done;
 	static const uint8_t truncated[]={1,0,0,0};
 	static const uint8_t malformed[]={1,0,0,0,4,0,0,0,0x7f,0xfe,4,0};
+	static const uint8_t invalid_node[]={
+		1,0,0,0,12,0,'x',0,0,0,6,1,8,0,0,0,0,0,0x7f,0xff,4,0,
+	};
 	check(daemon_set(bus,"BootF1A7",7|0x40,truncated,sizeof(truncated))==-EINVAL,
 		"daemon append rejects a truncated boot load option");
 	check(daemon_set(bus,"BootF1A7",7|0x40,malformed,sizeof(malformed))==-EINVAL,
 		"daemon append rejects a malformed boot load option");
+	check(daemon_set(bus,"Boot0099",7,invalid_node,sizeof(invalid_node))==-EINVAL,
+		"daemon rejects an unsupported device path node");
+	check(daemon_set(bus,"Boot0099",7|0x40,invalid_node,sizeof(invalid_node))==-EINVAL,
+		"daemon append applies the same device path policy");
+	r=operation(bus,"Get","Boot0099",0,NULL,0,&result);
+	ipcbus_result_release(bus,&result);
+	check(r==-ENOENT,"rejected device path append writes nothing");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
 	ipcbus_result_release(bus,&result);
 	check(r==-ENOENT,"rejected boot option append writes nothing");
@@ -190,7 +200,7 @@ int bootmgrd_firmware_test(void){
 	check(set(bus,"BootOrder",7|0x40,"\1",1)==-EINVAL,
 		"append cannot make a boot order odd length");
 	check(set(bus,"BootNext",7|0x40,"\1\0\0",3)==-EINVAL,
-		"append cannot make BootNext longer than two bytes");
+		"creating BootNext with an append-sized value is rejected");
 	uint8_t optional=0x6d;
 	check(!daemon_set(bus,"BootF1A7",7|0x40,&optional,1),"append validates the complete value");
 	r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);

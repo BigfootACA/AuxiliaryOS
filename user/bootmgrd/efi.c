@@ -6,7 +6,6 @@
 #include"bootmgrd.h"
 #include<efi/efi_types.h>
 #include<efi/boot-variable.h>
-#include<efi/protocols/device_path.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -16,7 +15,6 @@
 #define EFI_VARIABLES_PATH "/kernel/efi/firmware/variables"
 #define EFI_WRITE_NAME_MAX 256U
 #define EFI_WRITE_DATA_MAX (64U*1024U)
-#define EFI_LOAD_OPTION_HEADER 6U
 #define EFI_BATCH_MAX 32U
 
 /* The boot manager's variables, in their firmware namespace. */
@@ -90,98 +88,6 @@ static bool allowed_name(const char*name,size_t length){
 		indexed(name,length,"Driver");
 }
 
-static bool device_path_node_valid(const uint8_t*node,size_t length){
-	if(!node[0]||node[0]>5||!node[1])return false;
-	if(node[0]==1&&node[1]==1&&length!=6)return false;
-	if(node[0]==2&&node[1]==1&&length!=12)return false;
-	if(node[0]==1&&node[1]==3&&length!=sizeof(memmap_device_path))return false;
-	if(node[0]==1&&node[1]==5&&length!=sizeof(controller_device_path))return false;
-	if(((node[0]==1&&node[1]==4)||(node[0]==3&&node[1]==10)||
-	    (node[0]==4&&node[1]==3))&&length<sizeof(vendor_device_path))return false;
-	if(node[0]==3&&node[1]==MSG_MAC_ADDR_DP&&length!=sizeof(mac_addr_device_path))return false;
-	if(node[0]==3&&node[1]==MSG_VLAN_DP&&length!=sizeof(vlan_device_path))return false;
-	if(node[0]==3&&node[1]==MSG_IPv4_DP&&length!=sizeof(ipv4_device_path))return false;
-	if(node[0]==3&&node[1]==MSG_IPv6_DP&&length!=sizeof(ipv6_device_path))return false;
-	if(node[0]==4&&node[1]==MEDIA_HARDDRIVE_DP&&length!=sizeof(harddrive_device_path))return false;
-	if(node[0]==4&&node[1]==MEDIA_CDROM_DP&&length!=sizeof(cdrom_device_path))return false;
-	if(node[0]==4&&(node[1]==MEDIA_PROTOCOL_DP||node[1]==MEDIA_PIWG_FW_FILE_DP||
-	   node[1]==MEDIA_PIWG_FW_VOL_DP)&&length!=sizeof(media_protocol_device_path))return false;
-	if(node[0]==4&&node[1]==MEDIA_RELATIVE_OFFSET_RANGE_DP&&
-	   length!=sizeof(media_relative_offset_range_device_path))return false;
-	if(node[0]==4&&node[1]==MEDIA_RAM_DISK_DP&&length!=sizeof(media_ram_disk_device_path))return false;
-	if(node[0]==3&&node[1]==MSG_URI_DP&&length<=sizeof(uri_device_path))return false;
-	if(node[0]==BBS_DEVICE_PATH&&node[1]==BBS_BBS_DP){
-		if(length<=sizeof(bbs_bbs_device_path)||node[length-1])return false;
-		if(memchr(node+sizeof(bbs_bbs_device_path),0,
-		   length-sizeof(bbs_bbs_device_path))!=node+length-1)return false;
-	}
-	if(node[0]==4&&node[1]==4){
-		if(length<6||(length&1U))return false;
-		for(size_t offset=4;offset<length;offset+=2){
-			uint16_t unit=(uint16_t)node[offset]|((uint16_t)node[offset+1]<<8);
-			if(!unit)return offset+2==length;
-			if(unit>=0xdc00U&&unit<=0xdfffU)return false;
-			if(unit>=0xd800U&&unit<=0xdbffU){
-				uint16_t next;
-				if(offset+4>length)return false;
-				next=(uint16_t)node[offset+2]|((uint16_t)node[offset+3]<<8);
-				if(next<0xdc00U||next>0xdfffU)return false;
-				offset+=2;
-			}
-		}
-		return false;
-	}
-	return true;
-}
-
-static bool load_option_valid(const char*name,const void*data,size_t length){
-	const uint8_t*bytes=data;
-	size_t position,description_end,paths_end;
-	uint32_t attributes;
-	uint16_t path_length,node_length;
-	bool instance=false;
-	if(!bytes||length<EFI_LOAD_OPTION_HEADER)return false;
-	attributes=(uint32_t)bytes[0]|((uint32_t)bytes[1]<<8)|
-		((uint32_t)bytes[2]<<16)|((uint32_t)bytes[3]<<24);
-	if(attributes&~EFI_LOAD_OPTION_MASK)return false;
-	if(indexed(name,strlen(name),"Boot")&&(attributes&EFI_LOAD_OPTION_CATEGORY)&&
-	   (attributes&EFI_LOAD_OPTION_CATEGORY)!=EFI_LOAD_OPTION_CATEGORY_APP)
-		return false;
-	path_length=(uint16_t)bytes[4]|((uint16_t)bytes[5]<<8);
-	description_end=0;
-	for(position=6;position+2<=length;position+=2){
-		uint16_t unit=(uint16_t)bytes[position]|((uint16_t)bytes[position+1]<<8);
-		if(!unit){description_end=position+2;break;}
-		if(unit>=0xdc00U&&unit<=0xdfffU)return false;
-		if(unit>=0xd800U&&unit<=0xdbffU){
-			uint16_t next;
-			if(position+4U>length)return false;
-			next=(uint16_t)bytes[position+2]|((uint16_t)bytes[position+3]<<8);
-			if(next<0xdc00U||next>0xdfffU)return false;
-			position+=2;
-		}
-	}
-	if(!description_end||description_end+path_length>length)return false;
-	paths_end=description_end+path_length;
-	for(position=description_end;position<paths_end;){
-		if(position+4U>paths_end)return false;
-		node_length=(uint16_t)bytes[position+2]|((uint16_t)bytes[position+3]<<8);
-		if(node_length<4U||node_length>paths_end-position)return false;
-		if(bytes[position]==0x7f){
-			if(node_length!=4U)return false;
-			if(bytes[position+1]==0xff)
-				return position+4U==paths_end&&(instance||position==description_end);
-			if(bytes[position+1]!=0x01||!instance)return false;
-			instance=false;
-		}else{
-			if(!device_path_node_valid(bytes+position,node_length))return false;
-			instance=true;
-		}
-		position+=node_length;
-	}
-	return false;
-}
-
 static bool order_valid(const void*data,size_t length){
 	const uint16_t*order=data;
 	return data&&!(length%sizeof(*order));
@@ -191,13 +97,9 @@ static bool scalar_valid(const void*data,size_t length){
 	return data&&length==2U;
 }
 
-static bool payload_valid(const char*name,size_t name_len,const void*data,
-	size_t length,uint32_t attributes,bool deleting
-){
-	(void)attributes;
-	if(deleting)return true;
+static bool payload_valid(const char*name,size_t name_len,const void*data,size_t length){
 	if(indexed(name,name_len,"Boot")||indexed(name,name_len,"Driver"))
-		return load_option_valid(name,data,length);
+		return efi_load_option_valid(name,data,length);
 	if(same(name,name_len,"BootOrder")||same(name,name_len,"DriverOrder"))
 		return order_valid(data,length);
 	if(same(name,name_len,"BootNext")||same(name,name_len,"Timeout"))
@@ -253,8 +155,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(!attributes&&data_len)return -EINVAL;
 	deleting=!data_len&&!append;
 	/* The kernel validates append against the merged value under its lock. */
-	if(!deleting&&!append&&
-	   !payload_valid(name,length,data_bytes,data_len,(uint32_t)attributes,deleting))
+	if(!deleting&&!append&&!payload_valid(name,length,data_bytes,data_len))
 		return -EINVAL;
 	if(((uint32_t)attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&
 	   !((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
@@ -390,19 +291,42 @@ int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer){
 	return 0;
 }
 
-static int staged_option(ipcbus_view staged,const char*name,bool*found){
+static ipcbus_view efi_snapshot_find(ipcbus_view snapshot,const char*name);
+
+static int staged_option(ipcbus_view staged,ipcbus_view snapshot,const char*name,bool*found){
 	*found=false;
 	for(size_t index=ipcbus_view_count(staged);index>0;index--){
 		ipcbus_view item=ipcbus_view_at(staged,index-1U);
 		const char*item_name;
 		const void*data;
-		size_t name_len,data_len;
+		size_t name_len,data_len=0;
+		int64_t attributes;
 		item_name=ipcbus_view_string(ipcbus_view_get(item,"Name"),&name_len);
 		if(!item_name||!same(item_name,name_len,name))continue;
 		*found=true;
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
+		if(ipcbus_view_int(ipcbus_view_get(item,"Attributes"),&attributes)&&
+		   ((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)){
+			if(!snapshot.at)return -EAGAIN;
+			ipcbus_view old=efi_snapshot_find(snapshot,name);
+			const uint8_t*old_data=NULL;
+			size_t old_len=0;
+			uint8_t*combined=NULL;
+			if(ipcbus_view_type(old)==IPCBUS_TYPE_MAP)
+				old_data=ipcbus_view_blob(ipcbus_view_get(old,"Data"),&old_len);
+			if(data_len>EFI_WRITE_DATA_MAX||old_len>EFI_WRITE_DATA_MAX-data_len)
+				return -EINVAL;
+			if(old_len+data_len){
+				if(!(combined=malloc(old_len+data_len)))return -ENOMEM;
+				if(old_len)memcpy(combined,old_data,old_len);
+				if(data_len)memcpy(combined+old_len,data,data_len);
+			}
+			bool valid=efi_load_option_valid(name,combined,old_len+data_len);
+			free(combined);
+			return valid?0:-EINVAL;
+		}
 		if(!data||!data_len)return -ENOENT;
-		return load_option_valid(name,data,data_len)?0:-EINVAL;
+		return efi_load_option_valid(name,data,data_len)?0:-EINVAL;
 	}
 	return 0;
 }
@@ -423,20 +347,19 @@ static int snapshot_option(ipcbus_view snapshot,const char*name){
 		if(!item_name||!same(item_name,name_len,name)||!guid||
 		   guid_len!=sizeof(boot_guid)||memcmp(guid,boot_guid,sizeof(boot_guid)))continue;
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
-		return data&&load_option_valid(name,data,data_len)?0:-EINVAL;
+		return data&&efi_load_option_valid(name,data,data_len)?0:-EINVAL;
 	}
 	return -ENOENT;
 }
 
 int bootmgrd_efi_check_references(
-	const bootmgrd_ops*ops,int bus,ipcbus_view request,ipcbus_view staged
+	ipcbus_view request,ipcbus_view staged,ipcbus_view snapshot
 ){
-	ipcbus_writer snapshot;
 	ipcbus_view value;
 	const uint8_t*order;
 	const char*name,*prefix;
 	size_t name_len,length;
-	bool have_snapshot=false;
+	uint8_t*seen;
 	int result=0;
 	name=ipcbus_view_string(ipcbus_view_get(request,"Name"),&name_len);
 	if(!name)return -EINVAL;
@@ -448,26 +371,21 @@ int bootmgrd_efi_check_references(
 	if(!order||!length)return 0;
 	if((length%2U)||length>EFI_WRITE_DATA_MAX||
 	   (same(name,name_len,"BootNext")&&length!=2U))return -EINVAL;
+	if(!(seen=calloc((UINT16_MAX+1U)/8U,1)))return -ENOMEM;
 	for(size_t offset=0;offset<length;offset+=2U){
 		char option[16];
 		bool found;
 		unsigned number=(unsigned)order[offset]|((unsigned)order[offset+1U]<<8);
+		if(seen[number/8U]&(1U<<(number%8U)))continue;
+		seen[number/8U]|=1U<<(number%8U);
 		snprintf(option,sizeof(option),"%s%04X",prefix,number);
-		result=staged_option(staged,option,&found);
+		result=staged_option(staged,snapshot,option,&found);
 		if(result<0)break;
 		if(found)continue;
-		if(!have_snapshot){
-			if(!ops||!ops->efi_variables){result=-EOPNOTSUPP;break;}
-			ipcbus_writer_init(&snapshot,NULL,0);
-			have_snapshot=true;
-			result=ops->efi_variables(bus,&snapshot);
-			if(!result&&snapshot.error)result=-snapshot.error;
-			if(result<0)break;
-		}
-		result=snapshot_option(ipcbus_view_root(snapshot.buf,snapshot.len,NULL),option);
+		result=snapshot_option(snapshot,option);
 		if(result<0)break;
 	}
-	if(have_snapshot)ipcbus_writer_fini(&snapshot);
+	free(seen);
 	return result;
 }
 
@@ -584,13 +502,13 @@ static int efi_batch_has_delete(efi_batch_entry*entries,size_t count){
 
 static int efi_order_update(efi_batch_entry*entries,size_t*count,
 	const char*order,const uint16_t*removed,size_t removed_count,
-	ipcbus_view snapshot
+	ipcbus_view snapshot,efi_batch_entry*staged
 ){
 	ipcbus_view item=efi_snapshot_find(snapshot,order);
 	ipcbus_writer*writer;
-	const uint8_t*data;
+	const uint8_t*data,*append_data=NULL;
 	uint8_t*replacement=NULL;
-	size_t length,offset,new_length=0;
+	size_t length,append_length=0,offset,new_length=0;
 	int64_t attributes;
 	bool changed=false;
 	int result=0;
@@ -600,19 +518,38 @@ static int efi_order_update(efi_batch_entry*entries,size_t*count,
 	data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&length);
 	if(!data||!length)return 0;
 	if((length%2U)||length>EFI_WRITE_DATA_MAX)return -EINVAL;
-	if(!(replacement=malloc(length)))return -ENOMEM;
-	for(offset=0;offset<length;offset+=2U){
-		uint16_t number=(uint16_t)data[offset]|((uint16_t)data[offset+1U]<<8);
+	if(staged){
+		ipcbus_view request=ipcbus_view_root(staged->request.buf,staged->request.len,NULL);
+		int64_t staged_attributes;
+		if(!ipcbus_view_int(ipcbus_view_get(request,"Attributes"),&staged_attributes)||
+		   !((uint32_t)staged_attributes&EFI_VARIABLE_APPEND_WRITE))return 0;
+		if(staged_attributes<0||(uint64_t)staged_attributes>UINT32_MAX)return -EPROTO;
+		if(((uint32_t)staged_attributes&~EFI_VARIABLE_APPEND_WRITE)!=(uint32_t)attributes)
+			return -EINVAL;
+		attributes=(uint32_t)staged_attributes&~EFI_VARIABLE_APPEND_WRITE;
+		append_data=ipcbus_view_blob(ipcbus_view_get(request,"Data"),&append_length);
+		if(append_length&&(append_length%2U))return -EINVAL;
+		if(append_length>EFI_WRITE_DATA_MAX-length)return -EINVAL;
+	}
+	if(!(replacement=malloc(length+append_length)))return -ENOMEM;
+	memcpy(replacement,data,length);
+	if(append_length)memcpy(replacement+length,append_data,append_length);
+	for(offset=0;offset<length+append_length;offset+=2U){
+		uint16_t number=(uint16_t)replacement[offset]|((uint16_t)replacement[offset+1U]<<8);
 		bool drop=false;
 		for(size_t index=0;index<removed_count;index++)
 			if(removed[index]==number){drop=true;break;}
 		if(drop){changed=true;continue;}
-		replacement[new_length++]=data[offset];
-		replacement[new_length++]=data[offset+1U];
+		replacement[new_length++]=replacement[offset];
+		replacement[new_length++]=replacement[offset+1U];
 	}
 	if(!changed){free(replacement);return 0;}
-	if(*count>=EFI_BATCH_MAX){free(replacement);return -E2BIG;}
-	writer=&entries[*count].request;
+	if(staged)ipcbus_writer_fini(&staged->request);
+	else{
+		if(*count>=EFI_BATCH_MAX){free(replacement);return -E2BIG;}
+		staged=&entries[(*count)++];
+	}
+	writer=&staged->request;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
@@ -627,8 +564,7 @@ static int efi_order_update(efi_batch_entry*entries,size_t*count,
 	ipcbus_write_map_end(writer);
 	if(writer->error){
 		result=-writer->error;
-		ipcbus_writer_fini(writer);
-	}else (*count)++;
+	}
 	free(replacement);
 	return result;
 }
@@ -638,7 +574,7 @@ static int efi_batch_expand_orders(efi_batch_entry*entries,size_t*count,
 ){
 	uint16_t boot_removed[EFI_BATCH_MAX],driver_removed[EFI_BATCH_MAX];
 	size_t boot_count=0,driver_count=0;
-	bool have_boot_order=false,have_driver_order=false;
+	efi_batch_entry*boot_order=NULL,*driver_order=NULL;
 	int result;
 	for(size_t index=0;index<*count;index++){
 		const char*name;
@@ -647,17 +583,17 @@ static int efi_batch_expand_orders(efi_batch_entry*entries,size_t*count,
 		uint16_t number;
 		if((result=efi_request_info(&entries[index].request,&name,&length,&deleting))<0)
 			return result;
-		if(same(name,length,"BootOrder"))have_boot_order=true;
-		else if(same(name,length,"DriverOrder"))have_driver_order=true;
+		if(same(name,length,"BootOrder"))boot_order=&entries[index];
+		else if(same(name,length,"DriverOrder"))driver_order=&entries[index];
 		if(!deleting)continue;
 		if(indexed_number(name,length,"Boot",&number))boot_removed[boot_count++]=number;
 		else if(indexed_number(name,length,"Driver",&number))driver_removed[driver_count++]=number;
 	}
-	if(!have_boot_order&&boot_count)
-		result=efi_order_update(entries,count,"BootOrder",boot_removed,boot_count,snapshot);
+	if(boot_count)
+		result=efi_order_update(entries,count,"BootOrder",boot_removed,boot_count,snapshot,boot_order);
 	else result=0;
-	if(!result&&!have_driver_order&&driver_count)
-		result=efi_order_update(entries,count,"DriverOrder",driver_removed,driver_count,snapshot);
+	if(!result&&driver_count)
+		result=efi_order_update(entries,count,"DriverOrder",driver_removed,driver_count,snapshot,driver_order);
 	return result;
 }
 
@@ -725,23 +661,47 @@ int bootmgrd_efi_set_variables_from_view(
 	size_t count=ipcbus_view_count(values);
 	bool have_snapshot=false;
 	bool has_delete=false;
+	bool need_snapshot=false;
 	int result;
 	if(ipcbus_view_type(values)!=IPCBUS_TYPE_ARRAY||!count||count>EFI_BATCH_MAX)
 		return -(errno=EINVAL);
 	result=efi_batch_prepare(values,count,&entries);
-	for(size_t index=0;!result&&index<count;index++)
-		result=bootmgrd_efi_check_references(ops,bus,ipcbus_view_at(values,index),values);
+	for(size_t index=0;!result&&index<count;index++){
+		ipcbus_view request=ipcbus_view_at(values,index);
+		const char*name;
+		size_t length;
+		int64_t attributes;
+		name=ipcbus_view_string(ipcbus_view_get(request,"Name"),&length);
+		if(!name){result=-EPROTO;break;}
+		if(ipcbus_view_int(ipcbus_view_get(request,"Attributes"),&attributes)&&
+		   ((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))need_snapshot=true;
+		if(same(name,length,"BootOrder")||same(name,length,"BootNext")||
+		   same(name,length,"DriverOrder"))need_snapshot=true;
+	}
 	if(!result){
 		int deleted=efi_batch_has_delete(entries,count);
 		if(deleted<0)result=deleted;
 		else has_delete=deleted;
 	}
-	if(!result&&(count>1||has_delete)){
+	if(!result&&(count>1||has_delete||need_snapshot)){
 		result=efi_batch_snapshot(ops,bus,&snapshot);
 		if(!result){
 			have_snapshot=true;
 			old=ipcbus_view_root(snapshot.buf,snapshot.len,NULL);
 		}
+	}
+	for(size_t index=0;!result&&index<count;index++){
+		ipcbus_view request=ipcbus_view_at(values,index);
+		const char*name;
+		size_t length;
+		int64_t attributes;
+		name=ipcbus_view_string(ipcbus_view_get(request,"Name"),&length);
+		if(indexed(name,length,"Boot")||indexed(name,length,"Driver")){
+			bool found;
+			if(ipcbus_view_int(ipcbus_view_get(request,"Attributes"),&attributes)&&
+			   ((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))
+				result=staged_option(values,old,name,&found);
+		}else result=bootmgrd_efi_check_references(request,values,old);
 	}
 	if(!result&&has_delete)
 		result=efi_batch_expand_orders(entries,&count,old);

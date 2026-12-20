@@ -39,9 +39,11 @@ static int64_t set_attributes;
 static char set_data[268];
 static size_t set_data_len;
 static unsigned set_calls;
+static unsigned variable_calls;
 static unsigned item_calls;
 static unsigned item_reads;
 static unsigned set_failure;
+static int64_t fake_order_attributes=7;
 static bool fake_bad_option;
 static bool fake_many_options;
 static bool fake_same_loader;
@@ -230,6 +232,7 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	memset(valid_option,0,sizeof(valid_option));
 	valid_option[0]=1;valid_option[4]=4;valid_option[6]='X';
 	valid_option[10]=0x7f;valid_option[11]=0xff;valid_option[12]=4;
+	variable_calls++;
 	if(fake_variable_read_failure)return -EIO;
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Variables");
@@ -283,7 +286,7 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_key(writer,"Guid");
 	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
 	ipcbus_write_key(writer,"Attributes");
-	ipcbus_write_int(writer,7);
+	ipcbus_write_int(writer,fake_order_attributes);
 	ipcbus_write_key(writer,"Data");
 	ipcbus_write_blob(writer,boot_order,sizeof(boot_order));
 	ipcbus_write_map_end(writer);
@@ -392,8 +395,8 @@ static int fake_set_variable(int bus,ipcbus_writer*writer){
 	const char*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),NULL);
 	(void)bus;(void)writer;
 	set_calls++;
-	if(set_calls==set_failure||(fake_rollback_failure&&set_calls==set_failure+1U))
-		return -EIO;
+	if(set_calls==set_failure)return -EIO;
+	if(fake_rollback_failure&&set_calls==set_failure+1U)return -EINVAL;
 	if(!name)return -EINVAL;
 	if(set_names_count<32U)
 		snprintf(set_names[set_names_count++],sizeof(set_names[0]),"%s",name);
@@ -878,7 +881,8 @@ static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
 		ipcbus_write_key(&writer,"Attributes");
 		ipcbus_write_int(&writer,write->attributes);
 		ipcbus_write_key(&writer,"Data");
-		ipcbus_write_blob(&writer,write->data,write->data_len);
+		if(write->data_null)ipcbus_write_null(&writer);
+		else ipcbus_write_blob(&writer,write->data,write->data_len);
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);
@@ -1451,7 +1455,7 @@ static void test_efi_api(void){
 		reply=set_efi_batch(&write,&second);
 		check(reply.done&&reply.status==-ENOTRECOVERABLE&&reply.partial_write&&
 			set_calls==3&&set_names_count==1&&!strcmp(set_names[0],"Boot0003"),
-			"a failed rollback is reported as a partial write");
+			"a rollback rejected by strict validation is reported as a partial write");
 		fake_rollback_failure=false;
 		set_failure=0;
 	}
@@ -1543,6 +1547,41 @@ static void test_efi_api(void){
 		reply=set_efi_batch(&option,&order);
 		check(reply.done&&reply.status==-ENOENT&&!set_calls,
 			"a batch cannot order an option it deletes");
+		static const uint8_t optional=0x6d;
+		efi_write append={.name="Boot0000",.guid=global_guid,
+			.guid_len=sizeof(global_guid),.data=&optional,.data_len=1,
+			.attributes=7|EFI_VARIABLE_APPEND_WRITE,.has_attributes=true};
+		order.data=existing;
+		order.data_len=sizeof(existing);
+		set_calls=0;
+		set_names_count=0;
+		reply=set_efi_batch(&append,&order);
+		check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+			!strcmp(set_names[0],"Boot0000")&&!strcmp(set_names[1],"BootOrder"),
+			"BootOrder validates the complete value of a staged append");
+		append.data=NULL;
+		append.data_len=0;
+		append.data_null=true;
+		set_calls=0;
+		variable_calls=0;
+		reply=set_efi_batch(&append,&order);
+		check(reply.done&&reply.status==0&&set_calls==2,
+			"a null staged append validates the existing option");
+		check(variable_calls==1,"a null staged append reuses one snapshot");
+		append.data=&optional;
+		append.data_len=1;
+		append.data_null=false;
+		static uint16_t repeated[128];
+		order.data=repeated;
+		order.data_len=sizeof(repeated);
+		set_calls=0;
+		variable_calls=0;
+		reply=set_efi_batch(&append,&order);
+		check(reply.done&&reply.status==0&&set_calls==2&&variable_calls==1,
+			"duplicate BootOrder references reuse one snapshot and validate once");
+		order.data=existing;
+		order.data_len=sizeof(existing);
+		set_calls=0;
 		for(size_t index=0;index<33U;index++)long_order[index*2U]=(uint8_t)index;
 		order.data=long_order;
 		order.data_len=sizeof(long_order);
@@ -1574,6 +1613,46 @@ static void test_efi_api(void){
 				!set_data_len,
 				"deleting a driver option removes it from DriverOrder");
 		}
+		{
+			static const uint8_t appended[]={1,0};
+			static const uint8_t expected[]={1,0,1,0};
+			efi_write remove={.name="Boot0000",.guid=global_guid,
+				.guid_len=sizeof(global_guid),.attributes=0,.has_attributes=true,
+				.data_null=true};
+			efi_write order={.name="BootOrder",.guid=global_guid,
+				.guid_len=sizeof(global_guid),.data=appended,.data_len=sizeof(appended),
+				.attributes=7|EFI_VARIABLE_APPEND_WRITE,.has_attributes=true};
+			set_calls=0;
+			set_names_count=0;
+			fake_many_options=true;
+			reply=set_efi_batch(&remove,&order);
+			fake_many_options=false;
+			check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+				!strcmp(set_names[0],"Boot0000")&&!strcmp(set_names[1],"BootOrder")&&
+				set_attributes==7&&set_data_len==sizeof(expected)&&
+				!memcmp(set_data,expected,sizeof(expected)),
+				"an appended BootOrder drops an option deleted by the same batch");
+			set_calls=0;
+			fake_order_attributes=6;
+			fake_many_options=true;
+			reply=set_efi_batch(&remove,&order);
+			fake_order_attributes=7;
+			fake_many_options=false;
+			check(reply.done&&reply.status==-EINVAL&&!set_calls,
+				"an appended BootOrder rejects attributes that differ from the snapshot");
+		}
+		{
+			efi_write remove={.name="Boot0001",.guid=global_guid,
+				.guid_len=sizeof(global_guid),.attributes=0,.has_attributes=true,
+				.data_null=true};
+			efi_write append={.name="Boot0099",.guid=global_guid,
+				.guid_len=sizeof(global_guid),.data="bad",.data_len=3,
+				.attributes=7|EFI_VARIABLE_APPEND_WRITE,.has_attributes=true};
+			set_calls=0;
+			reply=set_efi_batch(&remove,&append);
+			check(reply.done&&reply.status==-EINVAL&&!set_calls,
+				"an invalid unreferenced append is rejected before any batch write");
+		}
 	write.data="bad";
 	write.data_len=3;
 	write.name="BootOrder";
@@ -1593,6 +1672,7 @@ static void test_efi_api(void){
 	rejected(&write,-EINVAL,"zero attributes with nonempty data are refused");
 	write.attributes=EFI_VARIABLE_APPEND_WRITE;
 	rejected(&write,-EINVAL,"append does not bypass variable attributes");
+	write.name="Boot0000";
 	write.attributes=7|EFI_VARIABLE_APPEND_WRITE;
 	write.data="x";
 	write.data_len=1;
@@ -1603,6 +1683,7 @@ static void test_efi_api(void){
 		set_attributes==(7|EFI_VARIABLE_APPEND_WRITE)&&
 		set_data_len==1&&set_data[0]=='x',
 		"append fragments are forwarded for complete firmware validation");
+	write.name="Boot0001";
 	write.data=load_option;
 	write.data_len=sizeof(load_option);
 	write.attributes=7;

@@ -73,7 +73,7 @@ extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer
 /* Apply the EFI write policy and serialize exactly what a backend may receive. */
 extern int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer);
 extern int bootmgrd_efi_check_references(
-	const bootmgrd_ops*ops,int bus,ipcbus_view request,ipcbus_view staged
+	ipcbus_view request,ipcbus_view staged,ipcbus_view snapshot
 );
 extern int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer);
 extern int bootmgrd_efi_set_variables_from_view(
