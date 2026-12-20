@@ -3744,7 +3744,7 @@ expect_in "pdeath-zombie" "$LOGDIR/pdeath-zombie.log" \
 	"parent death notification survives a zombie child and reparenting"
 
 run_case "pdeath-many" 1 yes \
-	"loglevel=6 poweroff_after_test ktest_only=procctl"
+	"loglevel=6 poweroff_after_test ktest_only=pdeath-many"
 expect_in "pdeath-many" "$LOGDIR/pdeath-many.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"parent death batching covers multiple children"
