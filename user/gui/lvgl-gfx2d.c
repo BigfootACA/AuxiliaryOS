@@ -707,7 +707,7 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 			if(r>0&&2*r<=w&&2*r<=h){
 				uint64_t interior=(uint64_t)(w-2*r)*(uint64_t)h+
 					(uint64_t)(h-2*r)*(uint64_t)(2*r);
-				if(interior>=4096U){
+				if (interior >= 2048U) {
 					lv_area_t p;
 					if(h>2*r){
 						p=(lv_area_t){area->x1,area->y1+r,area->x2,area->y2-r};
@@ -734,7 +734,8 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 					if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 					return 0;
 				}
-			}else if(r>0&&2*r<w&&(uint64_t)(w-2*r)*(uint64_t)h>=4096U){
+			} else if (r > 0 && 2 * r < w &&
+				   (uint64_t)(w - 2 * r) * (uint64_t)h >= 2048U) {
 				lv_area_t p={area->x1+r,area->y1,area->x2-r,area->y2};
 				if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 				p=(lv_area_t){area->x1,area->y1,area->x1+r-1,area->y2};
@@ -742,7 +743,8 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 				p=(lv_area_t){area->x2-r+1,area->y1,area->x2,area->y2};
 				if(fill_piece(u,d,area,&p,false,opa)<0)return -1;
 				return 0;
-			}else if(r>0&&2*r<h&&(uint64_t)(h-2*r)*(uint64_t)w>=4096U){
+			} else if (r > 0 && 2 * r < h &&
+				   (uint64_t)(h - 2 * r) * (uint64_t)w >= 2048U) {
 				lv_area_t p={area->x1,area->y1+r,area->x2,area->y2-r};
 				if(fill_piece(u,d,area,&p,true,opa)<0)return -1;
 				p=(lv_area_t){area->x1,area->y1,area->x2,area->y1+r-1};
@@ -1196,6 +1198,64 @@ static int border_piece(
 	return record(u,&c);
 }
 
+static int border_pill(aux_gfx_unit *u, const struct gfx2d_cmd *c,
+	const lv_draw_task_t *task, int32_t band, int32_t bw,
+	bool solid, bool horizontal)
+{
+	const lv_area_t *a = &task->area;
+	uint32_t sides = c->paint.sides;
+	lv_area_t piece;
+
+	if (horizontal) {
+		if (sides & (GFX2D_BORDER_TOP | GFX2D_BORDER_BOTTOM |
+			     GFX2D_BORDER_LEFT)) {
+			piece = (lv_area_t){a->x1, a->y1, a->x1 + band - 1, a->y2};
+			if (border_piece(u, c, &task->_real_area, &piece, false) < 0)
+				return -1;
+		}
+		if (sides & (GFX2D_BORDER_TOP | GFX2D_BORDER_BOTTOM |
+			     GFX2D_BORDER_RIGHT)) {
+			piece = (lv_area_t){a->x2 - band + 1, a->y1, a->x2, a->y2};
+			if (border_piece(u, c, &task->_real_area, &piece, false) < 0)
+				return -1;
+		}
+		if (sides & GFX2D_BORDER_TOP) {
+			piece = (lv_area_t){a->x1 + band, a->y1, a->x2 - band, a->y1 + bw - 1};
+			if (border_piece(u, c, &task->_real_area, &piece, solid) < 0)
+				return -1;
+		}
+		if (sides & GFX2D_BORDER_BOTTOM) {
+			piece = (lv_area_t){a->x1 + band, a->y2 - bw + 1, a->x2 - band, a->y2};
+			if (border_piece(u, c, &task->_real_area, &piece, solid) < 0)
+				return -1;
+		}
+		return 0;
+	}
+	if (sides & (GFX2D_BORDER_LEFT | GFX2D_BORDER_RIGHT |
+		     GFX2D_BORDER_TOP)) {
+		piece = (lv_area_t){a->x1, a->y1, a->x2, a->y1 + band - 1};
+		if (border_piece(u, c, &task->_real_area, &piece, false) < 0)
+			return -1;
+	}
+	if (sides & (GFX2D_BORDER_LEFT | GFX2D_BORDER_RIGHT |
+		     GFX2D_BORDER_BOTTOM)) {
+		piece = (lv_area_t){a->x1, a->y2 - band + 1, a->x2, a->y2};
+		if (border_piece(u, c, &task->_real_area, &piece, false) < 0)
+			return -1;
+	}
+	if (sides & GFX2D_BORDER_LEFT) {
+		piece = (lv_area_t){a->x1, a->y1 + band, a->x1 + bw - 1, a->y2 - band};
+		if (border_piece(u, c, &task->_real_area, &piece, solid) < 0)
+			return -1;
+	}
+	if (sides & GFX2D_BORDER_RIGHT) {
+		piece = (lv_area_t){a->x2 - bw + 1, a->y1 + band, a->x2, a->y2 - band};
+		if (border_piece(u, c, &task->_real_area, &piece, solid) < 0)
+			return -1;
+	}
+	return 0;
+}
+
 static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 	struct gfx2d_cmd c={0};
 	if(!command(u,&c,&task->_real_area))return 0;
@@ -1221,7 +1281,8 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 				int32_t r_fp=d->radius>=LV_RADIUS_CIRCLE?limit:LV_MIN(d->radius*FP,limit);
 				int32_t r=(r_fp+FP-1)/FP;
 				int32_t band=LV_MAX(r,bw)+1;
-				if(w>2*band&&h>2*band&&(uint64_t)(w-2*band)*(uint64_t)(h-2*band)>=4096U){
+				if (w > 2 * band && h > 2 * band &&
+				    (uint64_t)(w - 2 * band) * (uint64_t)(h - 2 * band) >= 2048U) {
 					const lv_area_t*a=&task->area;
 					bool solid=opa==255U;
 					lv_area_t piece;
@@ -1258,6 +1319,18 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 						if(border_piece(u,&c,&task->_real_area,&piece,solid)<0)return -1;
 					}
 					return 0;
+				} else if (w > 2 * band && h > 2 * bw &&
+					   (uint64_t)(w - 2 * band) *
+					   (uint64_t)(h - 2 * bw) >= 2048U) {
+					return border_pill(u, &c, task, band,
+							   bw, opa == 255U,
+							   true);
+				} else if (h > 2 * band && w > 2 * bw &&
+					   (uint64_t)(h - 2 * band) *
+					   (uint64_t)(w - 2 * bw) >= 2048U) {
+					return border_pill(u, &c, task, band,
+							   bw, opa == 255U,
+							   false);
 				}
 			}
 			break;

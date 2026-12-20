@@ -249,11 +249,12 @@ static void aux_m3_style_round(lv_style_t*style,int32_t radius,lv_color_t backgr
 	lv_style_set_shadow_width(style,0);
 }
 
-static void aux_m3_style_shadow(lv_style_t*style,int32_t elevation){
-	lv_style_set_shadow_width(style,aux_m3_dp(elevation*3));
-	lv_style_set_shadow_offset_y(style,aux_m3_dp(elevation));
-	lv_style_set_shadow_color(style,lv_color_black());
-	lv_style_set_shadow_opa(style,aux_m3_current.dark?LV_OPA_50:LV_OPA_20);
+static void aux_m3_style_elevated_edge(lv_style_t *style, lv_color_t border)
+{
+	/* Use tonal surface elevation + crisp edge instead of multi-pass blur shadows. */
+	lv_style_set_shadow_width(style, 0);
+	lv_style_set_border_width(style, aux_m3_dp(1));
+	lv_style_set_border_color(style, border);
 }
 
 static void aux_m3_styles_buttons(aux_m3_styles*s,const aux_m3_scheme*c){
@@ -292,9 +293,9 @@ static void aux_m3_styles_buttons(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_pad_hor(&s->button_text,aux_m3_dp(12));
 	lv_style_set_text_color(&s->button_text,c->primary);
 
-	lv_style_set_bg_color(&s->button_elevated,c->surface_container_low);
-	lv_style_set_text_color(&s->button_elevated,c->primary);
-	aux_m3_style_shadow(&s->button_elevated,1);
+	lv_style_set_bg_color(&s->button_elevated, c->surface_container_high);
+	lv_style_set_text_color(&s->button_elevated, c->primary);
+	aux_m3_style_elevated_edge(&s->button_elevated, c->outline_variant);
 
 	lv_style_set_bg_opa(&s->button_icon,LV_OPA_TRANSP);
 	lv_style_set_text_color(&s->button_icon,c->on_surface_variant);
@@ -356,8 +357,9 @@ static void aux_m3_styles_controls(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_bg_color(&s->text_selected,c->primary_container);
 	lv_style_set_text_color(&s->text_selected,c->on_primary_container);
 
-	aux_m3_style_round(&s->menu_surface,aux_m3_dp(4),c->surface_container,c->on_surface);
-	aux_m3_style_shadow(&s->menu_surface,2);
+	aux_m3_style_round(&s->menu_surface, aux_m3_dp(4),
+			   c->surface_container_high, c->on_surface);
+	aux_m3_style_elevated_edge(&s->menu_surface, c->outline_variant);
 	lv_style_set_bg_color(&s->menu_selected,c->secondary_container);
 	lv_style_set_bg_opa(&s->menu_selected,LV_OPA_COVER);
 	lv_style_set_text_color(&s->menu_selected,c->on_secondary_container);
@@ -370,9 +372,10 @@ static void aux_m3_styles_containers(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_pad_all(&s->card_outlined,aux_m3_dp(16));
 	lv_style_set_border_width(&s->card_outlined,aux_m3_dp(1));
 	lv_style_set_border_color(&s->card_outlined,c->outline_variant);
-	aux_m3_style_round(&s->card_elevated,aux_m3_dp(12),c->surface_container_low,c->on_surface);
-	lv_style_set_pad_all(&s->card_elevated,aux_m3_dp(16));
-	aux_m3_style_shadow(&s->card_elevated,1);
+	aux_m3_style_round(&s->card_elevated, aux_m3_dp(12),
+			   c->surface_container_high, c->on_surface);
+	lv_style_set_pad_all(&s->card_elevated, aux_m3_dp(16));
+	aux_m3_style_elevated_edge(&s->card_elevated, c->outline_variant);
 
 	aux_m3_style_round(&s->tab_bar,0,c->surface,c->on_surface);
 	lv_style_set_border_side(&s->tab_bar,LV_BORDER_SIDE_BOTTOM);
@@ -407,10 +410,10 @@ static void aux_m3_styles_containers(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_pad_hor(&s->list_text,aux_m3_dp(16));
 	lv_style_set_pad_ver(&s->list_text,aux_m3_dp(8));
 
-	aux_m3_style_round(&s->dialog,aux_m3_dp(28),c->surface_container_high,c->on_surface);
-	lv_style_set_pad_all(&s->dialog,aux_m3_dp(24));
-	lv_style_set_pad_row(&s->dialog,aux_m3_dp(16));
-	aux_m3_style_shadow(&s->dialog,3);
+	aux_m3_style_round(&s->dialog, aux_m3_dp(28), c->surface_container_high, c->on_surface);
+	lv_style_set_pad_all(&s->dialog, aux_m3_dp(24));
+	lv_style_set_pad_row(&s->dialog, aux_m3_dp(16));
+	aux_m3_style_elevated_edge(&s->dialog, c->outline);
 	lv_style_set_text_color(&s->dialog_content,c->on_surface_variant);
 	lv_style_set_bg_color(&s->scrim,c->scrim);
 	lv_style_set_bg_opa(&s->scrim,LV_OPA_40);

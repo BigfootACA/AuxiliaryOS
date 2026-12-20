@@ -5892,14 +5892,14 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 	}
 	lv_obj_set_size(panel,(int32_t)width,(int32_t)height);
 	lv_obj_set_pos(panel,shell_launcher_offset_x,shell_launcher_offset_y);
-	lv_obj_set_style_bg_color(panel,scheme.surface_container,0);
-	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
-	lv_obj_set_style_border_width(panel,0,0);
-	lv_obj_set_style_radius(panel,(int32_t)shell_prefs_scale(28U,state->prefs.dpi),0);
-	lv_obj_set_style_shadow_width(panel,margin>48?48:margin,0);
-	lv_obj_set_style_shadow_offset_y(panel,margin/4,0);
-	lv_obj_set_style_shadow_color(panel,lv_color_black(),0);
-	lv_obj_set_style_shadow_opa(panel,LV_OPA_40,0);
+	lv_obj_set_style_bg_color(panel, scheme.surface_container, 0);
+	lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_width(panel,
+		(int32_t)shell_prefs_scale(1U, state->prefs.dpi), 0);
+	lv_obj_set_style_border_color(panel, scheme.outline_variant, 0);
+	lv_obj_set_style_radius(panel,
+		(int32_t)shell_prefs_scale(28U, state->prefs.dpi), 0);
+	lv_obj_set_style_shadow_width(panel, 0, 0);
 	lv_obj_set_style_pad_all(panel,0,0);
 	lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);
 	shell_harden_chrome(panel);
@@ -11963,14 +11963,12 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_style_pad_column(dock,(int32_t)layout.horizontal_gap,0);
 		lv_obj_set_flex_flow(dock,LV_FLEX_FLOW_ROW);
 		/* A raised Material surface floating over the wallpaper, rounded like a sheet. */
-		lv_obj_set_style_bg_color(dock,state->m3.surface_container_high,0);
-		lv_obj_set_style_bg_opa(dock,LV_OPA_COVER,0);
-		lv_obj_set_style_border_width(dock,0,0);
-		lv_obj_set_style_radius(dock,SHELL_PX(24U),0);
-		lv_obj_set_style_shadow_width(dock,SHELL_PX(16U),0);
-		lv_obj_set_style_shadow_offset_y(dock,SHELL_PX(4U),0);
-		lv_obj_set_style_shadow_color(dock,lv_color_black(),0);
-		lv_obj_set_style_shadow_opa(dock,LV_OPA_30,0);
+		lv_obj_set_style_bg_color(dock, state->m3.surface_container_high, 0);
+		lv_obj_set_style_bg_opa(dock, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_width(dock, SHELL_PX(1U), 0);
+		lv_obj_set_style_border_color(dock, state->m3.outline_variant, 0);
+		lv_obj_set_style_radius(dock, SHELL_PX(24U), 0);
+		lv_obj_set_style_shadow_width(dock, 0, 0);
 	}else{
 		lv_obj_set_pos(dock,0,0);
 		lv_obj_set_size(

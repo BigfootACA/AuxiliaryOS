@@ -30,6 +30,8 @@
 #define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
 #define AUX_LV_PRESENT_LOG_MS 1000U
 /* The longest a live window sleeps with no LVGL timer due; input and the caller's timeout cut it short. */
+/* Defer accessibility tree republish while rapid input is still streaming. */
+#define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
 #define AUX_LV_IDLE_WAIT_MS 1000U
 #define AUX_LV_GAMEPAD_SOURCES 8U
 #define AUX_LV_GAMEPAD_BUTTONS 16U
@@ -163,6 +165,8 @@ struct aux_lv_window{
 	unsigned present_interval_ms;
 	uint64_t present_at_ms;
 	bool present_at_valid;
+	uint64_t last_input_ms;
+	bool last_input_valid;
 	uint64_t render_start_ms;
 	bool render_start_valid;
 	struct timespec last_tick_at;
@@ -220,6 +224,14 @@ static uint64_t aux_lv_now_us(void){
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC,&ts);
 	return (uint64_t)ts.tv_sec*1000000U+ts.tv_nsec/1000U;
+}
+
+static uint64_t aux_lv_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
 
 static void aux_lv_render_start(lv_event_t*event){
@@ -1527,8 +1539,13 @@ static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 	lv_obj_t*screen;
 	int saved=errno;
 	if(!window->accessibility||!window->display||window->accessibility_suspended)return;
-	if(window->present_cookie>1U&&(lv_anim_count_running()>0||
-		(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)))))
+	if (window->present_cookie > 1U &&
+	    (lv_anim_count_running() > 0 ||
+	     (window->pointer && (window->pointer_pressed ||
+				  lv_indev_get_scroll_obj(window->pointer))) ||
+	     (window->last_input_valid &&
+	      aux_lv_now_ms() - window->last_input_ms <
+		AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS)))
 		return;
 	aux_lv_accessibility_set_focus_available(window->accessibility,window->group!=NULL);
 	if((screen=lv_display_get_screen_active(window->display)))
@@ -2606,6 +2623,11 @@ static int aux_lv_dispatch_input_event(
 	if(window->secure_input&&(event->flags&WINDOW_EVENT_SYNTHETIC))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
+	if (aux_lv_event_is_input(event->type) ||
+	    event->type == WINDOW_EVENT_ACCESSIBILITY_ACTION) {
+		window->last_input_ms = aux_lv_now_ms();
+		window->last_input_valid = true;
+	}
 	if(!window->input_enabled&&(aux_lv_event_is_input(event->type)||
 		event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)&&!aux_lv_event_is_reset(event->type)){
 		if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_code<=KEY_MAX)
@@ -2902,9 +2924,24 @@ int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 		}
 		if(timeout_ms<0||timeout_ms>limit)timeout_ms=limit;
 	}
-	if(aux_lv_accessibility_pending(window->accessibility)&&
-		(timeout_ms<0||timeout_ms>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS))
-		timeout_ms=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
+	if (aux_lv_accessibility_pending(window->accessibility)) {
+		int a11y_limit = (int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
+
+		if (window->last_input_valid) {
+			uint64_t now_ms = aux_lv_now_ms();
+			uint64_t quiet = now_ms >= window->last_input_ms ?
+				now_ms - window->last_input_ms : 0;
+
+			if (quiet < AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS) {
+				int rem = (int)(AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS - quiet) + 1;
+
+				if (rem < a11y_limit)
+					a11y_limit = rem;
+			}
+		}
+		if (timeout_ms < 0 || timeout_ms > a11y_limit)
+			timeout_ms = a11y_limit;
+	}
 	return timeout_ms;
 }
 void aux_lv_window_consume_input(aux_lv_window *window)

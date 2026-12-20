@@ -1147,46 +1147,86 @@ static void aux_lv_accessibility_read(
 			accessibility->tree.focused_id=accessibility->nodes[index].id;
 }
 
-static void aux_lv_accessibility_save_published(aux_lv_accessibility*accessibility){
-	if(!accessibility->published)return;
-	memcpy(accessibility->saved_nodes,accessibility->nodes,sizeof(accessibility->nodes));
-	memcpy(accessibility->saved_objects,accessibility->objects,sizeof(accessibility->objects));
-	memcpy(accessibility->saved_rows,accessibility->rows,sizeof(accessibility->rows));
-	memcpy(accessibility->saved_row_generations,accessibility->row_generations,
-		sizeof(accessibility->row_generations));
-	memcpy(accessibility->saved_row_signatures,accessibility->row_signatures,
-		sizeof(accessibility->row_signatures));
-	memcpy(accessibility->saved_text,accessibility->text,sizeof(accessibility->text));
-	accessibility->saved_tree=accessibility->tree;
-	accessibility->saved_text_used=accessibility->text_used;
-	accessibility->saved_tree_text=accessibility->tree_text;
-	accessibility->saved_hash=accessibility->hash;
+static void aux_lv_accessibility_save_published(aux_lv_accessibility *accessibility)
+{
+	size_t count;
+
+	if (!accessibility->published)
+		return;
+	count = accessibility->tree.count;
+	if (count > AUX_LV_ACCESSIBILITY_NODE_LIMIT)
+		count = AUX_LV_ACCESSIBILITY_NODE_LIMIT;
+	if (count) {
+		memcpy(accessibility->saved_nodes, accessibility->nodes,
+		       count * sizeof(*accessibility->nodes));
+		memcpy(accessibility->saved_objects, accessibility->objects,
+		       count * sizeof(*accessibility->objects));
+		memcpy(accessibility->saved_rows, accessibility->rows,
+		       count * sizeof(*accessibility->rows));
+		memcpy(accessibility->saved_row_generations,
+		       accessibility->row_generations,
+		       count * sizeof(*accessibility->row_generations));
+		memcpy(accessibility->saved_row_signatures,
+		       accessibility->row_signatures,
+		       count * sizeof(*accessibility->row_signatures));
+	}
+	if (accessibility->text_used) {
+		size_t used = accessibility->text_used;
+
+		if (used > sizeof(accessibility->text))
+			used = sizeof(accessibility->text);
+		memcpy(accessibility->saved_text, accessibility->text, used);
+	}
+	accessibility->saved_tree = accessibility->tree;
+	accessibility->saved_text_used = accessibility->text_used;
+	accessibility->saved_tree_text = accessibility->tree_text;
+	accessibility->saved_hash = accessibility->hash;
 }
 
-static void aux_lv_accessibility_restore_published(aux_lv_accessibility*accessibility){
-	if(!accessibility->published){
+static void aux_lv_accessibility_restore_published(aux_lv_accessibility *accessibility)
+{
+	size_t count;
+
+	if (!accessibility->published) {
 		(void)gui_accessibility_tree_init(
-			&accessibility->tree,accessibility->nodes,AUX_LV_ACCESSIBILITY_NODE_LIMIT
+			&accessibility->tree, accessibility->nodes,
+			AUX_LV_ACCESSIBILITY_NODE_LIMIT
 		);
-		accessibility->tree.count=0;
-		accessibility->text_used=accessibility->tree_text=0;
-		accessibility->tree_matches_published=false;
+		accessibility->tree.count = 0;
+		accessibility->text_used = accessibility->tree_text = 0;
+		accessibility->tree_matches_published = false;
 		return;
 	}
-	memcpy(accessibility->nodes,accessibility->saved_nodes,sizeof(accessibility->nodes));
-	memcpy(accessibility->objects,accessibility->saved_objects,sizeof(accessibility->objects));
-	memcpy(accessibility->rows,accessibility->saved_rows,sizeof(accessibility->rows));
-	memcpy(accessibility->row_generations,accessibility->saved_row_generations,
-		sizeof(accessibility->row_generations));
-	memcpy(accessibility->row_signatures,accessibility->saved_row_signatures,
-		sizeof(accessibility->row_signatures));
-	memcpy(accessibility->text,accessibility->saved_text,sizeof(accessibility->text));
-	accessibility->tree=accessibility->saved_tree;
-	accessibility->tree.nodes=accessibility->nodes;
-	accessibility->text_used=accessibility->saved_text_used;
-	accessibility->tree_text=accessibility->saved_tree_text;
-	accessibility->hash=accessibility->saved_hash;
-	accessibility->tree_matches_published=true;
+	count = accessibility->saved_tree.count;
+	if (count > AUX_LV_ACCESSIBILITY_NODE_LIMIT)
+		count = AUX_LV_ACCESSIBILITY_NODE_LIMIT;
+	if (count) {
+		memcpy(accessibility->nodes, accessibility->saved_nodes,
+		       count * sizeof(*accessibility->nodes));
+		memcpy(accessibility->objects, accessibility->saved_objects,
+		       count * sizeof(*accessibility->objects));
+		memcpy(accessibility->rows, accessibility->saved_rows,
+		       count * sizeof(*accessibility->rows));
+		memcpy(accessibility->row_generations,
+		       accessibility->saved_row_generations,
+		       count * sizeof(*accessibility->row_generations));
+		memcpy(accessibility->row_signatures,
+		       accessibility->saved_row_signatures,
+		       count * sizeof(*accessibility->row_signatures));
+	}
+	if (accessibility->saved_text_used) {
+		size_t used = accessibility->saved_text_used;
+
+		if (used > sizeof(accessibility->text))
+			used = sizeof(accessibility->text);
+		memcpy(accessibility->text, accessibility->saved_text, used);
+	}
+	accessibility->tree = accessibility->saved_tree;
+	accessibility->tree.nodes = accessibility->nodes;
+	accessibility->text_used = accessibility->saved_text_used;
+	accessibility->tree_text = accessibility->saved_tree_text;
+	accessibility->hash = accessibility->saved_hash;
+	accessibility->tree_matches_published = true;
 }
 
 int aux_lv_accessibility_sync(
