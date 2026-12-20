@@ -7,6 +7,8 @@
 #include<font/lv_font_fmt_txt.h>
 #include<display/lv_display_private.h>
 #include<misc/lv_area_private.h>
+#include<core/lv_obj_private.h>
+#include<core/lv_obj_draw_private.h>
 #include<core/lv_refr_private.h>
 #include<gui/gfx2d-client.h>
 #include<errno.h>
@@ -88,10 +90,13 @@ typedef struct aux_gfx_target{
 	bool scroll_pending, scroll_damage_valid;
 	lv_area_t scroll_rect, scroll_damage;
 	int32_t scroll_dy;
+	uint64_t scroll_hits, scroll_misses;
 	uint8_t*atlas_shadow;
 	aux_gfx_layer*layers;
 	aux_gfx_layer*layer_buckets[LAYER_BUCKETS];
 	void(*layer_deinit)(lv_display_t*display,lv_layer_t*layer);
+	bool (*scroll_blit)(lv_display_t *disp, lv_obj_t *obj,
+			    int32_t dx, int32_t dy);
 	aux_gfx_image images[CACHE_SIZE];
 	aux_gfx_glyph*glyphs;
 	aux_gfx_glyph*glyph_buckets[GLYPH_BUCKETS];
@@ -1610,6 +1615,317 @@ static void generation_done(lv_event_t*event){
 	if(lv_event_get_target(event)==lv_display_get_layer_sys(t->display))generation_end(t);
 }
 
+static void scroll_fallback(aux_gfx_target *t, lv_display_t *display,
+			    lv_area_t *rects, unsigned int *rcount,
+			    unsigned int last)
+{
+	lv_area_t sr;
+
+	if (!t->scroll_pending)
+		return;
+	sr = t->scroll_rect;
+	t->scroll_pending = false;
+	if (display->inv_p < LV_INV_BUF_SIZE) {
+		display->inv_areas[display->inv_p] = sr;
+		display->inv_area_joined[display->inv_p] = 0;
+		display->inv_p++;
+	} else {
+		lv_area_join(&display->inv_areas[last],
+			     &display->inv_areas[last], &sr);
+		display->inv_area_joined[last] = 0;
+	}
+	if (rects && rcount) {
+		if (*rcount < DIRTY_RECT_MAX)
+			rects[(*rcount)++] = sr;
+		else
+			lv_area_join(&rects[0], &rects[0], &sr);
+	}
+}
+
+static bool obj_has_bg_pattern(const lv_obj_t *obj)
+{
+	const lv_grad_dsc_t *grad;
+
+	if (lv_obj_get_style_bg_grad_dir(obj, LV_PART_MAIN) != LV_GRAD_DIR_NONE)
+		return true;
+	grad = lv_obj_get_style_bg_grad(obj, LV_PART_MAIN);
+	if (grad && grad->dir != LV_GRAD_DIR_NONE)
+		return true;
+	return lv_obj_get_style_bg_image_src(obj, LV_PART_MAIN) != NULL;
+}
+
+static void area_inset_border(const lv_obj_t *obj, lv_area_t *area)
+{
+	int32_t bw = lv_obj_get_style_border_width(obj, LV_PART_MAIN);
+	lv_border_side_t side;
+
+	if (bw <= 0 || lv_obj_get_style_border_opa(obj, LV_PART_MAIN) <= LV_OPA_MIN)
+		return;
+	side = lv_obj_get_style_border_side(obj, LV_PART_MAIN);
+	if (side & LV_BORDER_SIDE_LEFT)
+		area->x1 += bw;
+	if (side & LV_BORDER_SIDE_RIGHT)
+		area->x2 -= bw;
+	if (side & LV_BORDER_SIDE_TOP)
+		area->y1 += bw;
+	if (side & LV_BORDER_SIDE_BOTTOM)
+		area->y2 -= bw;
+}
+
+static bool layer_children_overlap(lv_obj_t *layer_obj, const lv_area_t *clip)
+{
+	uint32_t count;
+
+	if (!layer_obj)
+		return false;
+	count = lv_obj_get_child_count(layer_obj);
+	for (uint32_t i = 0; i < count; i++) {
+		lv_obj_t *child = lv_obj_get_child(layer_obj, (int32_t)i);
+
+		if (!child || lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN))
+			continue;
+		if (lv_area_is_on(&child->coords, clip))
+			return true;
+	}
+	return false;
+}
+
+static bool scroll_blit(lv_display_t *display, lv_obj_t *obj,
+			int32_t dx, int32_t dy)
+{
+	aux_gfx_target *t = NULL;
+	lv_obj_t *screen, *cur, *parent;
+	lv_area_t clip, hor_sb, ver_sb, ver_strip, hor_strip;
+	lv_area_t extra_invs[LV_INV_BUF_SIZE];
+	unsigned int extra_count = 0;
+	bool opaque_bg, has_ver_sb = false, has_hor_sb = false;
+	int32_t w, h, mw, mh;
+	uint32_t shift;
+
+	if (!unit || !display)
+		return false;
+	for (aux_gfx_target *cand = unit->targets; cand; cand = cand->next) {
+		if (cand->display == display) {
+			t = cand;
+			break;
+		}
+	}
+	if (!t)
+		return false;
+	if (!obj || (dx == 0 && dy == 0)) {
+		if (t->scroll_pending) {
+			lv_area_t prev = t->scroll_rect;
+
+			t->scroll_pending = false;
+			lv_inv_area(display, &prev);
+		}
+		return false;
+	}
+	if (dx != 0)
+		goto cancel_pending;
+	if (!t->double_buffered || !t->swapped_once || t->failed ||
+	    t->frame_software || !t->dest[0].id || !t->dest[1].id ||
+	    display->render_mode != LV_DISPLAY_RENDER_MODE_DIRECT ||
+	    lv_display_get_rotation(display) != LV_DISPLAY_ROTATION_0 ||
+	    !lv_display_is_invalidation_enabled(display))
+		goto cancel_pending;
+	screen = lv_display_get_screen_active(display);
+	if (!screen || lv_obj_get_screen(obj) != screen)
+		goto cancel_pending;
+	if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) ||
+	    lv_obj_get_layer_type(obj) != LV_LAYER_TYPE_NONE ||
+	    lv_obj_get_style_opa(obj, LV_PART_MAIN) < LV_OPA_COVER ||
+	    lv_obj_get_style_radius(obj, LV_PART_MAIN) > 0 ||
+	    obj_has_bg_pattern(obj))
+		goto cancel_pending;
+
+	clip = obj->coords;
+	area_inset_border(obj, &clip);
+	opaque_bg = lv_obj_get_style_bg_opa(obj, LV_PART_MAIN) >= LV_OPA_COVER;
+	for (cur = obj; (parent = lv_obj_get_parent(cur)) != NULL; cur = parent) {
+		lv_area_t pbox;
+
+		if (lv_obj_has_flag(parent, LV_OBJ_FLAG_HIDDEN) ||
+		    lv_obj_get_layer_type(parent) != LV_LAYER_TYPE_NONE ||
+		    lv_obj_get_style_opa(parent, LV_PART_MAIN) < LV_OPA_COVER ||
+		    lv_obj_get_style_radius(parent, LV_PART_MAIN) > 0)
+			goto cancel_pending;
+		if (!opaque_bg) {
+			if (obj_has_bg_pattern(parent))
+				goto cancel_pending;
+			if (lv_obj_get_style_bg_opa(parent, LV_PART_MAIN) >= LV_OPA_COVER)
+				opaque_bg = true;
+		}
+		pbox = parent->coords;
+		area_inset_border(parent, &pbox);
+		if (!lv_area_intersect(&clip, &clip, &pbox))
+			goto cancel_pending;
+	}
+	if (!opaque_bg)
+		goto cancel_pending;
+	mw = (int32_t)t->client->mapped_info.width;
+	mh = (int32_t)t->client->mapped_info.height;
+	if (mw <= 0 || mh <= 0)
+		goto cancel_pending;
+	{
+		lv_area_t bounds = {0, 0, mw - 1, mh - 1};
+
+		if (!lv_area_intersect(&clip, &clip, &bounds))
+			goto cancel_pending;
+	}
+
+	lv_obj_get_scrollbar_area(obj, &hor_sb, &ver_sb);
+	if (ver_sb.x2 >= ver_sb.x1 && ver_sb.y2 >= ver_sb.y1) {
+		if (ver_sb.x1 > clip.x1 && ver_sb.x1 <= clip.x2) {
+			ver_strip = (lv_area_t){ver_sb.x1, clip.y1, clip.x2, clip.y2};
+			clip.x2 = ver_sb.x1 - 1;
+			has_ver_sb = true;
+		} else if (ver_sb.x2 >= clip.x1 && ver_sb.x2 < clip.x2) {
+			ver_strip = (lv_area_t){clip.x1, clip.y1, ver_sb.x2, clip.y2};
+			clip.x1 = ver_sb.x2 + 1;
+			has_ver_sb = true;
+		}
+	}
+	if (hor_sb.x2 >= hor_sb.x1 && hor_sb.y2 >= hor_sb.y1 &&
+	    hor_sb.y1 > clip.y1 && hor_sb.y1 <= clip.y2) {
+		hor_strip = (lv_area_t){clip.x1, hor_sb.y1, clip.x2, clip.y2};
+		clip.y2 = hor_sb.y1 - 1;
+		has_hor_sb = true;
+	}
+
+	w = lv_area_get_width(&clip);
+	h = lv_area_get_height(&clip);
+	shift = (uint32_t)(dy > 0 ? dy : -dy);
+	if (w < 64 || h < 64 || shift == 0 || shift * 4U >= (uint32_t)h * 3U)
+		goto cancel_pending;
+
+	{
+		uint32_t ccount = lv_obj_get_child_count(obj);
+
+		for (uint32_t i = 0; i < ccount; i++) {
+			lv_obj_t *c = lv_obj_get_child(obj, (int32_t)i);
+
+			if (c && !lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN) &&
+			    lv_obj_has_flag(c, LV_OBJ_FLAG_FLOATING))
+				goto cancel_pending;
+		}
+	}
+	for (cur = obj; (parent = lv_obj_get_parent(cur)) != NULL; cur = parent) {
+		uint32_t pcount = lv_obj_get_child_count(parent);
+		bool after = false;
+
+		for (uint32_t i = 0; i < pcount; i++) {
+			lv_obj_t *sib = lv_obj_get_child(parent, (int32_t)i);
+
+			if (!after) {
+				if (sib == cur)
+					after = true;
+				continue;
+			}
+			if (sib && !lv_obj_has_flag(sib, LV_OBJ_FLAG_HIDDEN) &&
+			    lv_area_is_on(&sib->coords, &clip))
+				goto cancel_pending;
+		}
+	}
+	if (layer_children_overlap(lv_display_get_layer_top(display), &clip) ||
+	    layer_children_overlap(lv_display_get_layer_sys(display), &clip))
+		goto cancel_pending;
+
+	for (uint32_t i = 0; i < display->inv_p; i++) {
+		if (!display->inv_area_joined[i] &&
+		    lv_area_is_in(&clip, &display->inv_areas[i], 0))
+			goto cancel_pending;
+	}
+
+	if (t->scroll_pending) {
+		bool same_rect = t->scroll_rect.x1 == clip.x1 &&
+			t->scroll_rect.y1 == clip.y1 &&
+			t->scroll_rect.x2 == clip.x2 &&
+			t->scroll_rect.y2 == clip.y2;
+
+		if (same_rect && ((t->scroll_dy > 0) == (dy > 0))) {
+			int64_t total_dy = (int64_t)t->scroll_dy + (int64_t)dy;
+			uint64_t total_shift = total_dy > 0 ?
+				(uint64_t)total_dy : (uint64_t)-total_dy;
+
+			if (total_shift * 4ULL >= (uint64_t)h * 3ULL)
+				goto cancel_pending;
+			t->scroll_dy = (int32_t)total_dy;
+		} else {
+			goto cancel_pending;
+		}
+	} else {
+		t->scroll_rect = clip;
+		t->scroll_dy = dy;
+		t->scroll_pending = true;
+	}
+
+	for (uint32_t i = 0; i < display->inv_p; ) {
+		lv_area_t *a, ov, shifted;
+		bool has_shifted;
+
+		if (display->inv_area_joined[i]) {
+			i++;
+			continue;
+		}
+		a = &display->inv_areas[i];
+		if (!lv_area_intersect(&ov, a, &clip)) {
+			i++;
+			continue;
+		}
+		shifted = (lv_area_t){ov.x1, ov.y1 + dy, ov.x2, ov.y2 + dy};
+		has_shifted = lv_area_intersect(&shifted, &shifted, &clip);
+		if (lv_area_is_in(a, &clip, 0)) {
+			if (has_shifted) {
+				*a = shifted;
+				i++;
+			} else {
+				uint32_t last_idx = --display->inv_p;
+
+				if (i < last_idx) {
+					display->inv_areas[i] =
+						display->inv_areas[last_idx];
+					display->inv_area_joined[i] =
+						display->inv_area_joined[last_idx];
+				}
+				display->inv_area_joined[last_idx] = 0;
+			}
+		} else {
+			if (has_shifted && extra_count < LV_INV_BUF_SIZE)
+				extra_invs[extra_count++] = shifted;
+			i++;
+		}
+	}
+	for (unsigned int k = 0; k < extra_count; k++)
+		lv_inv_area(display, &extra_invs[k]);
+
+	{
+		lv_area_t strip = clip;
+
+		if (dy < 0)
+			strip.y1 = clip.y2 - (int32_t)shift + 1;
+		else
+			strip.y2 = clip.y1 + (int32_t)shift - 1;
+		lv_inv_area(display, &strip);
+	}
+	if (has_ver_sb)
+		lv_inv_area(display, &ver_strip);
+	if (has_hor_sb)
+		lv_inv_area(display, &hor_strip);
+	t->scroll_hits++;
+	return true;
+
+cancel_pending:
+	t->scroll_misses++;
+	if (t->scroll_pending) {
+		lv_area_t prev = t->scroll_rect;
+
+		t->scroll_pending = false;
+		lv_inv_area(display, &prev);
+	}
+	return false;
+}
+
 static void render_begin(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
 	lv_display_t*display=t->display;
@@ -1626,11 +1942,20 @@ static void render_begin(lv_event_t*event){
 			if(t->profile)t->available_us+=now_us()-start;
 		}
 		t->frame_software=!t->available;
-		if(!t->available)return;
+		if (!t->available) {
+			scroll_fallback(t, display, NULL, NULL, 0);
+			return;
+		}
 	}
-	if(!t->enabled||t->failed||display->render_mode!=LV_DISPLAY_RENDER_MODE_DIRECT||
-		t->client->info.format!=WINDOW_FORMAT_BGRA8888||
-		lv_obj_has_flag(lv_display_get_layer_sys(display),LV_OBJ_FLAG_HIDDEN))return;
+	if (t->failed || display->render_mode != LV_DISPLAY_RENDER_MODE_DIRECT ||
+	    t->client->info.format != WINDOW_FORMAT_BGRA8888 ||
+	    lv_obj_has_flag(lv_display_get_layer_sys(display),
+			    LV_OBJ_FLAG_HIDDEN)) {
+		scroll_fallback(t, display, NULL, NULL, 0);
+		return;
+	}
+	if (!t->enabled)
+		return;
 	for(unsigned i=0;i<display->inv_p;i++)if(!display->inv_area_joined[i]){
 		const lv_area_t*a=&display->inv_areas[i];
 		if(!found)bounds=*a;
@@ -1796,6 +2121,8 @@ static void render_begin(lv_event_t*event){
 			}
 		}
 	}
+	if (t->scroll_pending && !scroll_used)
+		scroll_fallback(t, display, rects, &rcount, last);
 	t->scroll_pending = false;
 	memcpy(t->cur_dirty,rects,rcount*sizeof(*rects));
 	t->cur_dirty_count=rcount;
@@ -1816,6 +2143,8 @@ static void target_release(aux_gfx_target*t){
 	(void)lv_display_remove_event_cb_with_user_data(t->display,render_begin,t);
 	(void)lv_obj_remove_event_cb_with_user_data(lv_display_get_layer_sys(t->display),generation_done,t);
 	if(t->display->layer_deinit==layer_deinit)t->display->layer_deinit=t->layer_deinit;
+	if (t->display->scroll_blit == scroll_blit)
+		t->display->scroll_blit = t->scroll_blit;
 	(void)flush_target(t);
 	if(t->inventory){
 		for(unsigned i=0;i<ARRAY_SIZE(t->commands);i++)if(t->commands[i])
@@ -1900,6 +2229,13 @@ static void frame(lv_event_t*event){
 			(unsigned long long)t->profile_ops,(unsigned long long)t->replay_us,(unsigned long long)t->cache_wait_us,
 			(unsigned long long)t->profile_cpu,(unsigned long long)t->profile_software,(unsigned long long)t->profile_unknown);
 		cache_profile("image",&t->image_profile),cache_profile("glyph",&t->glyph_profile);
+		if (t->scroll_hits || t->scroll_misses) {
+			fprintf(stderr, "gfx2d scroll: hits=%llu misses=%llu\n",
+				(unsigned long long)t->scroll_hits,
+				(unsigned long long)t->scroll_misses);
+			t->scroll_hits = 0;
+			t->scroll_misses = 0;
+		}
 		t->dispatch_us=t->record_us=t->available_us=t->check_us=t->submit_us=t->wait_us=t->scan_steps=0;
 		t->layer_us=t->upload_us=t->copyback_us=t->upload_bytes=t->copyback_bytes=0;
 		t->layer_hits=t->layer_misses=t->layer_evictions=0;
@@ -2272,6 +2608,8 @@ void aux_lv_gfx2d_display_suspend(void *display)
 		t->cursor = NULL;
 		t->pending_tasks = 0;
 		t->pending_checkpoint = 0;
+		t->scroll_pending = false;
+		t->scroll_damage_valid = false;
 		t->failed = false;
 		t->frame_software = false;
 		break;
@@ -2308,6 +2646,8 @@ void aux_lv_gfx2d_display_attach(void*display,void*client){
 	const char*inventory=getenv("AUX_LV_GFX2D_INVENTORY");
 	t->inventory=inventory&&strcmp(inventory,"0");
 	t->layer_deinit=t->display->layer_deinit,t->display->layer_deinit=layer_deinit;
+	t->scroll_blit = t->display->scroll_blit;
+	t->display->scroll_blit = scroll_blit;
 	lv_display_add_event_cb(display,render_begin,LV_EVENT_RENDER_START,t);
 	lv_obj_add_event_cb(lv_display_get_layer_sys(display),generation_done,LV_EVENT_DRAW_POST_END,t);
 	lv_display_add_event_cb(display,frame,LV_EVENT_REFR_READY,t);
