@@ -543,9 +543,14 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 	}
 	if(!(seen&(1U<<14)))
 		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
-	bool pending=false;
-	if(conf_secret_migration_pending(bus,&pending)<0)goto done;
-	if(pending){parsed.lock_enabled=true;strcpy(parsed.lock_pin_hash,"stored");}
+	bool pending = false;
+	if (conf_secret_migration_pending(bus, &pending) < 0 &&
+	    errno != EACCES && errno != EPERM)
+		goto done;
+	if (pending) {
+		parsed.lock_enabled = true;
+		strcpy(parsed.lock_pin_hash, "stored");
+	}
 	*prefs=parsed;
 	r=0;
 done:

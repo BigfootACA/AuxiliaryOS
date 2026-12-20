@@ -3,6 +3,7 @@
 #include"confd.h"
 #include"secret.h"
 #include<aux/permissions.h>
+#include<sys/window.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -92,10 +93,15 @@ int confd_insert(confd_node*parent,confd_node*n){
 bool confd_access(const confd_store*s,const confd_node*n,int access){
 	bool group=s->gid==n->gid;
 	bool read_group=n->read_gid&&s->gid==n->read_gid;
+	bool gui_read = n->gui_readable && (access & 2) == 0 &&
+		s->gid == WINDOW_GUI_CLIENT_GID;
 	for(size_t i=0;!group&&i<s->ngroups;i++)group=s->groups[i]==n->gid;
 	if(n->read_gid)for(size_t i=0;!read_group&&i<s->ngroups;i++)
 		read_group=s->groups[i]==n->read_gid;
-	if(read_group&&(access&2)==0)
+	if (n->gui_readable && (access & 2) == 0)
+		for (size_t i = 0; !gui_read && i < s->ngroups; i++)
+			gui_read = s->groups[i] == WINDOW_GUI_CLIENT_GID;
+	if ((read_group || gui_read) && (access & 2) == 0)
 		return ((n->mode>>3)&access)==(unsigned)access;
 	unsigned shift=s->uid==n->uid?6:group?3:0;
 	return !s->uid||(((n->mode>>shift)&access)==(unsigned)access);
@@ -151,6 +157,7 @@ static confd_node*clone_node(const confd_node*old){
 	confd_node*n=confd_node_new(old->name,old->directory);
 	if(!n)return NULL;
 	n->uid=old->uid;n->gid=old->gid;n->read_gid=old->read_gid;
+	n->gui_readable = old->gui_readable;
 	n->mode=old->mode;n->schema=old->schema;
 	n->save=old->save;n->include=old->include;n->deleted=old->deleted;n->runtime=old->runtime;
 	n->attributes=old->attributes;
@@ -736,10 +743,14 @@ static int config_read_node(confd_node*node,gid_t gid,char*path,size_t size){
 	size_t length=strlen(path);
 	bool allowed=!strcmp(path,"/")||config_read_allowed(path);
 	node->read_gid=0;
+	node->gui_readable = false;
 	if(allowed&&strcmp(path,"/desktop/shell/lock_pin_hash")){
 		node->read_gid=gid;
 		node->mode|=node->directory?050:040;
 		node->attributes=true;
+		if (!strcmp(path, "/") || !strcmp(path, "/desktop") ||
+		    confd_contains("/desktop/shell", path))
+			node->gui_readable = true;
 	}
 	for(size_t i=0;i<node->count;i++){
 		int written=snprintf(path+length,size-length,"%s%s",length>1?"/":"",
@@ -789,7 +800,9 @@ int confd_app_permissions(confd_store*store){
 			goto done;
 		}
 		node->gid=paths[i].gid;node->mode=paths[i].mode;
-		node->read_gid=0;node->attributes=true;
+		node->read_gid = 0;
+		node->gui_readable = false;
+		node->attributes = true;
 	}
 	result=confd_commit(store,&next);
 done:

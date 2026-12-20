@@ -25,6 +25,7 @@ typedef struct confd_node{
 	mode_t mode;
 	int schema;
 	bool directory,save,include,deleted,runtime,attributes;
+	bool gui_readable;
 }confd_node;
 
 typedef struct confd_store{
