@@ -552,7 +552,10 @@ static install_writer_status process(const install_writer_options*options,
 	if(options->source_fd<0)return INSTALL_WRITER_INVALID;
 #endif
 	memset(result,0,sizeof(*result));
-	if((status=open_target(options,&target,&info,&block))!=INSTALL_WRITER_OK)return status;
+	if((status=open_target(options,&target,&info,&block))!=INSTALL_WRITER_OK){
+		result->status=status;
+		return status;
+	}
 	target_offset=options->offset;
 #ifdef INSTALL_WRITER_TEST_UNALLOCATED
 	if(test){
