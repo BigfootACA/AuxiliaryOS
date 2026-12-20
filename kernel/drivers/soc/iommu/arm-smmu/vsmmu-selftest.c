@@ -29,9 +29,7 @@ struct vsmmu{
 	uint32_t reject_restore_reg;
 	uint32_t readonly_cbs;
 	uint32_t restore_smr_attempted,restore_s2cr_attempted;
-	uint32_t read_s2cr,read_smr;
-	bool read_scr0,changed_before_save,unknown_slot_access;
-	bool wrote_firmware_cb,unexpected_handoff_read,clientpd;
+	bool unknown_slot_access,unexpected_handoff_read,clientpd;
 	bool wrote_handoff_ttbr,wrote_incoming_scr0;
 	unsigned sequence,route_write,invalidate,sync,sync_count,gfsr_reads,gfsr_sequence;
 };
@@ -124,11 +122,6 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 			f->unexpected_handoff_read=true;
 	}
 	if(read_reg(f,offset,&value))return UINT32_MAX;
-	if(slot>=0&&slot<(int)ARRAY_SIZE(incoming_smr)){
-		if(s2cr_offset(offset)&&value==incoming_s2cr[slot])f->read_s2cr|=BIT(slot);
-		if(!s2cr_offset(offset)&&value==incoming_smr[slot])f->read_smr|=BIT(slot);
-	}
-	if(offset==SMMU_GR0_SCR0&&value==incoming_scr0)f->read_scr0=true;
 	if(offset==SMMU_GR0_GFSR){
 		f->gfsr_reads++;
 		f->gfsr_sequence=f->sequence;
