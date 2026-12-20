@@ -24,7 +24,6 @@
 #define SCOPES_PER_OWNER ESYSMGR_SCOPES_PER_OWNER
 #define SCOPES_PER_SERVICE ESYSMGR_SCOPES_PER_SERVICE
 #define SCOPES_TOTAL 1024
-#define SCOPE_CLOSE_MAX_ATTEMPTS 8U
 #define SCOPE_CLOSE_MAX_MS 10000U
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
@@ -42,7 +41,6 @@ typedef struct session_scope{
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
 	bool closing;
-	unsigned close_attempts;
 	uint64_t close_deadline_ms;
 }session_scope;
 
@@ -50,18 +48,23 @@ static list_queue scopes=list_queue_initiator;
 static uint64_t next_scope=1;
 static size_t scope_count;
 static int changed=-1;
+static mgr_timer scope_cleanup_timer;
 
 static void scope_close(session_scope*scope);
 static bool scope_task_gone(int pidfd);
+static void scope_arm_cleanup_timer(void);
 
 static void scope_check_all(void){
 	char service[SCOPE_CGROUP_MAX];
 	for(list*l=scopes.head;l;){
 		list*next=list_next(l);
 		session_scope*scope=container_of(l,session_scope,node);
-		if(!scope->closing&&(scope_task_gone(scope->owner_pidfd)||
+		if(scope->closing){
+			if(!cgroup_populated(scope->cg))scope_close(scope);
+		}
+		else if(scope_task_gone(scope->owner_pidfd)||
 			service_cgroup_of_pid(scope->owner,service,sizeof(service))||
-			strcmp(service,scope->service)))scope_close(scope);
+			strcmp(service,scope->service))scope_close(scope);
 		l=next;
 	}
 }
@@ -69,6 +72,18 @@ static void scope_check_all(void){
 static void scope_cgroup_event(int bus,int sub,const ipcbus_message*message,void*data){
 	(void)bus;(void)sub;(void)message;(void)data;
 	scope_check_all();
+}
+
+static void scope_cleanup_fire(mgr_timer*timer){
+	uint64_t now=now_ms();
+	(void)timer;
+	for(list*l=scopes.head,*next;l;l=next){
+		session_scope*scope;
+		next=list_next(l);
+		scope=container_of(l,session_scope,node);
+		if(scope->closing&&scope->close_deadline_ms<=now)scope_close(scope);
+	}
+	scope_arm_cleanup_timer();
 }
 
 static void owner_gone(void*data,uint32_t events){
@@ -82,16 +97,18 @@ static void owner_gone(void*data,uint32_t events){
 static void scope_changed(void*data){
 	session_scope*scope=data;
 	ipcbus_writer writer;
+	bool populated;
 	if(scope->closing){
-		scope_close(scope);
+		if(!cgroup_populated(scope->cg))scope_close(scope);
 		return;
 	}
+	populated=cgroup_populated(scope->cg);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"scope");
 	ipcbus_write_int(&writer,(int64_t)scope->id);
 	ipcbus_write_key(&writer,"populated");
-	ipcbus_write_bool(&writer,cgroup_populated(scope->cg));
+	ipcbus_write_bool(&writer,populated);
 	ipcbus_write_map_end(&writer);
 	if(ipcbus_send_channel_writer(changed,&writer)<0)
 		mgr_log(LOG_WARN,"cannot announce session state: %s",strerror(errno));
@@ -194,6 +211,20 @@ static void scope_drop(session_scope*scope){
 	if(scope->owner_pidfd>=0)close(scope->owner_pidfd);
 	free(scope);
 	scope_count--;
+	scope_arm_cleanup_timer();
+}
+
+static void scope_arm_cleanup_timer(void){
+	uint64_t due=0;
+	for(list*l=scopes.head;l;l=list_next(l)){
+		session_scope*scope=container_of(l,session_scope,node);
+		uint64_t deadline=scope->closing?scope->close_deadline_ms:0;
+		if(deadline&&(!due||deadline<due))due=deadline;
+	}
+	if(due){
+		scope_cleanup_timer.fn=scope_cleanup_fire;
+		timer_arm(&scope_cleanup_timer,due);
+	}else timer_cancel(&scope_cleanup_timer);
 }
 
 // Kill what is left and remove the scope once its group is empty.
@@ -204,28 +235,31 @@ static void scope_close(session_scope*scope){
 	now=now_ms();
 	if(!scope->closing){
 		scope->closing=true;
-		scope->close_attempts=0;
 		scope->close_deadline_ms=now+SCOPE_CLOSE_MAX_MS;
 	}
-	if(scope->close_attempts>=SCOPE_CLOSE_MAX_ATTEMPTS||now>=scope->close_deadline_ms){
-		mgr_log(LOG_ERR,"session %llu: giving up cgroup cleanup after %u attempts",
-			(unsigned long long)scope->id,scope->close_attempts);
+	if(now>=scope->close_deadline_ms){
+		mgr_log(LOG_ERR,"session %llu: giving up cgroup cleanup after %u ms",
+			(unsigned long long)scope->id,SCOPE_CLOSE_MAX_MS);
 		scope_drop(scope);
 		return;
 	}
-	scope->close_attempts++;
 	if(cgroup_populated(scope->cg)){
 		(void)cgroup_kill_all(scope->cg);
-		if(cgroup_populated(scope->cg))return;
+		if(cgroup_populated(scope->cg)){
+			scope_arm_cleanup_timer();
+			return;
+		}
 	}
 	if((error=cgroup_remove_empty_children(scope->cg))&&error!=ENOENT){
 		mgr_log(LOG_WARN,"session %llu: cannot remove empty child groups: %s",
 			(unsigned long long)scope->id,strerror(error));
+		scope_arm_cleanup_timer();
 		return;
 	}
 	if((error=cgroup_remove(scope->cg))&&error!=ENOENT){
 		mgr_log(LOG_WARN,"session %llu: cannot remove its control group: %s",
 			(unsigned long long)scope->id,strerror(error));
+		scope_arm_cleanup_timer();
 		return;
 	}
 	scope_drop(scope);
@@ -243,6 +277,9 @@ static session_scope*request_scope(ipcbus_call*call,const ipcbus_message*msg,
 		(void)reply_error(call,ENOENT,"no such session scope");
 	else if(strcmp(scope->service,service)){
 		(void)reply_error(call,EACCES,"the scope belongs to another service");
+		scope=NULL;
+	}else if(scope->closing){
+		(void)reply_error(call,EBUSY,"the session scope is closing");
 		scope=NULL;
 	}
 	return scope;
@@ -364,8 +401,10 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	}
 	list_queue_push(&scopes,&scope->node);
 	scope_count++;
-	if(scope->leader)scope_changed(scope);
-	if((r=write_scope(call,scope))<0)scope_close(scope);
+	scope_arm_cleanup_timer();
+	r=write_scope(call,scope);
+	if(r<0)scope_close(scope);
+	else if(scope->leader)scope_changed(scope);
 	return r;
 }
 

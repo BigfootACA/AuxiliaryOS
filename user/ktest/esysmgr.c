@@ -50,6 +50,10 @@ static int call(const char *method, const char *name);
 static int write_file(const char *path, const char *text);
 static void get_field(const char *name,const char *field,char *out,size_t len);
 static bool reaches(const char *name,const char *status,int timeout_ms);
+static char *read_file(const char *path);
+static bool status_field(pid_t pid,const char *field,char *out,size_t len);
+static bool pid1_has_periodic_switches(unsigned duration_ms,unsigned period_ms,
+	unsigned tolerance_ms,unsigned minimum);
 
 static int role_probe(void)
 {
@@ -826,19 +830,39 @@ static __attribute__((noinline)) void test_session_owner_not_service(void){
 	ipcbus_value*args;
 	ipcbus_result res={0};
 	char group[320]={0},service_group[320];
-	int pipefd[2];
-	pid_t sibling,owner;
+	int pipefd[2],keeper_pipe[2];
+	pid_t sibling,owner,blockers[16]={0},joiner=-1;
+	int64_t scope=0;
 	bool gone=false;
 	check(!call("Start","test-sessions")&&reaches("test-sessions","running",2000),
 		"a service that outlives a session's owner");
 	get_field("test-sessions","cgroup",service_group,sizeof(service_group));
-	if(pipe(pipefd)<0){
+	if(pipe(pipefd)<0||pipe(keeper_pipe)<0){
 		check(false,"a pipe from the scope owner");
 		return;
 	}
 	sibling=fork();
 	if(!sibling){
+		ipcbus_value*keeper_args;
+		ipcbus_result keeper_res={0};
+		int keeper_bus;
+		char ready='k';
+		close(keeper_pipe[0]);
 		if(!service_group[0]||!move_to_group(service_group,getpid()))_exit(2);
+		keeper_args=ipcbus_value_map();
+		if(!keeper_args)_exit(3);
+		ipcbus_value_set(keeper_args,"user",ipcbus_value_int(getuid()));
+		ipcbus_value_set(keeper_args,"leader",ipcbus_value_int(0));
+		keeper_bus=ipcbus_create();
+		if(keeper_bus<0||ipcbus_call_method(keeper_bus,SESSIONS,"CreateScope",keeper_args,&keeper_res)<0||
+			keeper_res.status){
+			ipcbus_value_free(keeper_args);
+			_exit(4);
+		}
+		ipcbus_result_release(keeper_bus,&keeper_res);
+		ipcbus_value_free(keeper_args);
+		ipcbus_destroy(keeper_bus);
+		if(write(keeper_pipe[1],&ready,1)!=1)_exit(5);
 		for(;;)pause();
 	}
 	owner=fork();
@@ -860,25 +884,131 @@ static __attribute__((noinline)) void test_session_owner_not_service(void){
 		for(;;)pause();
 	}
 	close(pipefd[1]);
+	close(keeper_pipe[1]);
+	{
+		char ready=0;
+		check(sibling>0&&read(keeper_pipe[0],&ready,1)==1&&ready=='k',
+			"an active session scope keeps the service owner alive");
+	}
+	close(keeper_pipe[0]);
 	check(sibling>0&&owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
 		"a scope owned by a process that leaves its service");
 	close(pipefd[0]);
+	if(group[0]){
+		const char*id=strrchr(group,'/');
+		if(id)scope=strtoll(id+1,NULL,10);
+	}
+	for(size_t i=0;i<sizeof(blockers)/sizeof(*blockers);i++){
+		int status=0;
+		blockers[i]=fork();
+		if(!blockers[i]){
+			if(!move_to_group(group,getpid()))_exit(2);
+			(void)raise(SIGSTOP);
+			for(;;)pause();
+		}
+		if(blockers[i]<0||waitpid(blockers[i],&status,WUNTRACED)!=blockers[i]||
+		   !WIFSTOPPED(status))break;
+	}
+	check(blockers[0]>0&&scope>0,"stopped tasks keep the scope populated during cleanup");
 	check(owner>0&&move_to_group("/sys/fs/cgroup",owner),
 		"owner cgroup changes are observed while its service remains populated");
+	check(sibling>0&&!kill(sibling,0),
+		"the service and its other active scope survive owner departure");
+	joiner=fork();
+	if(!joiner){
+		ipcbus_value*join=ipcbus_value_map();
+		int result;
+		if(!join||!move_to_group(service_group,getpid()))_exit(2);
+		ipcbus_value_set(join,"scope",ipcbus_value_int(scope));
+		result=session_call_new_bus("Join",join);
+		ipcbus_value_free(join);
+		_exit(result<0?0:1);
+	}
+	if(joiner>0){
+		int join_status=0;
+		bool rejected=waitpid(joiner,&join_status,0)==joiner&&WIFEXITED(join_status)&&
+			!WEXITSTATUS(join_status);
+		check(rejected,"owner departure begins killing a still-populated scope");
+		check(rejected,"a closing scope rejects a new same-service join");
+	}
 	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
 		sleep_ms(20);
 	}
-	check(gone&&!kill(sibling,0),"its scope is removed while the service still runs");
+	check(gone&&!kill(sibling,0),"the closing scope is removed while its service and another scope stay active");
 	(void)call("Stop","test-sessions");
 	if(owner>0){
 		kill(owner,SIGKILL);
 		while(waitpid(owner,NULL,0)<0&&errno==EINTR);
 	}
+	for(size_t i=0;i<sizeof(blockers)/sizeof(*blockers);i++)if(blockers[i]>0){
+		(void)kill(blockers[i],SIGCONT);
+		kill(blockers[i],SIGKILL);
+		while(waitpid(blockers[i],NULL,0)<0&&errno==EINTR);
+	}
 	if(sibling>0){
 		kill(sibling,SIGKILL);
 		while(waitpid(sibling,NULL,0)<0&&errno==EINTR);
 	}
+}
+
+static bool session_task_in_scope(pid_t pid){
+	char path[64];
+	char*text;
+	bool found;
+	if(pid<=0)return false;
+	snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid);
+	if(!(text=read_file(path)))return false;
+	found=strstr(text,"/sessions/")!=NULL;
+	free(text);
+	return found;
+}
+
+static __attribute__((noinline)) void test_session_create_exit_race(void){
+	char service_group[320];
+	unsigned moved=0;
+	check(!call("Start","test-sessions")&&reaches("test-sessions","running",2000),
+		"a service for concurrent scope creation");
+	get_field("test-sessions","cgroup",service_group,sizeof(service_group));
+	for(unsigned attempt=0;attempt<128&&service_group[0];attempt++){
+		int ready[2];
+		pid_t owner;
+		if(pipe(ready)<0)break;
+		owner=fork();
+		if(!owner){
+			ipcbus_value*args;
+			close(ready[0]);
+			if(!move_to_group(service_group,getpid())||write(ready[1],"r",1)!=1)_exit(2);
+			args=ipcbus_value_map();
+			if(!args)_exit(3);
+			ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+			ipcbus_value_set(args,"leader",ipcbus_value_int(getpid()));
+			(void)session_call_new_bus("CreateScope",args);
+			ipcbus_value_free(args);
+			_exit(0);
+		}
+		close(ready[1]);
+		if(owner>0){
+			char started=0;
+			uint64_t deadline=now_ms()+1000;
+			bool joined=false;
+			if(read(ready[0],&started,1)==1&&started=='r'){
+				while(now_ms()<deadline&&!(joined=session_task_in_scope(owner))){
+					if(kill(owner,0)<0&&errno==ESRCH)break;
+					sleep_ms(1);
+				}
+			}
+			if(joined){
+				moved++;
+				(void)kill(owner,SIGKILL);
+			}
+			while(waitpid(owner,NULL,0)<0&&errno==EINTR);
+		}
+		close(ready[0]);
+	}
+	check(moved>0&&reaches("test-sessions","running",1000),
+		"CreateScope stays safe when its owner exits just after joining its scope");
+	(void)call("Stop","test-sessions");
 }
 
 static __attribute__((noinline)) void test_session_name(void){
@@ -942,6 +1072,8 @@ static void test_sessions(void){
 	if(!r){
 		session_state((uint64_t)scope,&ok,&populated,&tasks);
 		check(ok&&populated&&tasks,"the scope reports its leader");
+		check(!pid1_has_periodic_switches(10000,100,25,6),
+			"PID 1 has no periodic wakeup while an active session scope exists");
 	}
 	if(!r)ipcbus_result_release(bus,res);
 	kill(child,SIGKILL);
@@ -963,7 +1095,10 @@ static void test_sessions(void){
 	test_session_leader();
 	test_session_wide_service();
 	test_session_owner_not_service();
+	test_session_create_exit_race();
 	test_session_name();
+	check(!pid1_has_periodic_switches(1500,100,25,6),
+		"esysmgr has no periodic wakeup while it owns no session scopes");
 }
 
 // esysctl with args, as uid; its exit status
@@ -1041,8 +1176,6 @@ static void test_requires(void){
 		field_is("test-no-exec","result","failed")&&field_has("test-no-exec","reason","could not run /nonexistent/test-no-exec"),
 		"a command that is not there fails, and the call that asked for it says so");
 }
-
-static char*read_file(const char*path);
 
 static void test_timer(void){
 	unlink("/run/test-timed");
@@ -1919,6 +2052,30 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len){
 	}
 	free(text);
 	return found;
+}
+
+static bool pid1_has_periodic_switches(unsigned duration_ms,unsigned period_ms,
+	unsigned tolerance_ms,unsigned minimum){
+	char text[32];
+	uint64_t previous,last_change=now_ms(),deadline=last_change+duration_ms;
+	unsigned matches=0;
+	/* Ignore unrelated wakes; detect the repeated deadline cadence itself. */
+	if(!status_field(1,"AuxCtxSwitches",text,sizeof(text)))return true;
+	previous=strtoull(text,NULL,10);
+	while(now_ms()<deadline){
+		uint64_t current,now;
+		sleep_ms(20);
+		if(!status_field(1,"AuxCtxSwitches",text,sizeof(text)))return true;
+		current=strtoull(text,NULL,10);
+		if(current==previous)continue;
+		now=now_ms();
+		if(now-last_change>=period_ms-tolerance_ms&&
+		   now-last_change<=period_ms+tolerance_ms)matches++;
+		last_change=now;
+		previous=current;
+	}
+	printf("esysmgr: PID 1 observed %u %u-ms wake intervals\n",matches,period_ms);
+	return matches>=minimum;
 }
 
 /*

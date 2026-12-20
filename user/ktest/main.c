@@ -6608,7 +6608,7 @@ static void test_procfs(void){
 	struct statfs st;
 	struct stat self,numeric;
 	char*text=malloc(8192);
-	char target[64],path[64],pid_line[64],tiny;
+	char target[64],path[64],pid_line[64],tiny,*switches;
 	ssize_t n;
 	pid_t pid=getpid();
 	int fd;
@@ -6663,6 +6663,10 @@ static void test_procfs(void){
 		strstr(text,pid_line)&&strstr(text,"Name:\tktest\n"),
 		"procfs exports coherent process status metadata"
 	);
+	switches=strstr(text,"AuxCtxSwitches:\t");
+	check(switches&&switches[sizeof("AuxCtxSwitches:\t")-1]>='0'&&
+		switches[sizeof("AuxCtxSwitches:\t")-1]<='9',
+		"procfs reports a numeric process context switch count");
 	check(
 		read_test_path("/proc/self/stat",text,8192)>0&&
 		strstr(text," (ktest) "),
