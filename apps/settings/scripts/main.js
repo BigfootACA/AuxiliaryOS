@@ -20,14 +20,18 @@ function refresh() {
   sys.call('ui.value', blSlider, pct);
   sys.call('ui.text', blLbl, 'Brightness: ' + pct + '%');
   sys.call('ui.text', netLbl, info.network || 'No active interfaces');
+  const pkgs = typeof info.packages === 'number' && info.packages >= 0
+    ? ('' + info.packages)
+    : 'N/A';
   sys.call(
     'ui.text',
     aboutLbl,
     'OS: ' + (info.sysname || 'AuxiliaryOS') + ' ' + (info.release || '') +
       '\nArch: ' + (info.machine || '') +
       '\nHost: ' + (info.nodename || '') +
-      '\nTheme: ' + (info.theme || 'dark') +
-      '\nMemory: ' + (info.mem_mib || 0) + ' MiB'
+      '\nTheme: ' + (info.theme || 'dark') + ' | Nav: ' + (info.nav_mode || 'buttons') +
+      '\nDisplay DPI: ' + (info.dpi || 320) + ' | Apps: ' + pkgs +
+      '\nMemory: ' + (info.mem_mib || 0) + ' MiB | Uptime: ' + (info.uptime_s || 0) + 's'
   );
 }
 
@@ -39,6 +43,27 @@ subs.push(sys.call('ui.on', 'on_theme', function (ev) {
     sys.call('ui.snackbar', 'Switched to ' + mode + ' theme', 1500);
   } catch (e) {
     sys.call('ui.snackbar', 'Theme update failed', 1800);
+  }
+}));
+subs.push(sys.call('ui.on', 'on_nav', function (ev) {
+  const mode = ev && ev.user_data ? ev.user_data : 'buttons';
+  try {
+    sys.call('settings.set_nav', mode);
+    refresh();
+    sys.call('ui.snackbar', 'Navigation: ' + mode, 1500);
+  } catch (e) {
+    sys.call('ui.snackbar', 'Navigation update failed', 1800);
+  }
+}));
+subs.push(sys.call('ui.on', 'on_dpi', function (ev) {
+  const dpi = parseInt(ev && ev.user_data ? ev.user_data : '320', 10);
+  if (isNaN(dpi)) return;
+  try {
+    sys.call('settings.set_dpi', dpi);
+    refresh();
+    sys.call('ui.snackbar', 'DPI set to ' + dpi, 1500);
+  } catch (e) {
+    sys.call('ui.snackbar', 'DPI update failed', 1800);
   }
 }));
 subs.push(sys.call('ui.on', 'on_fps', function () {

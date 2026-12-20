@@ -7,9 +7,15 @@
         <lv_label name="mem_lbl" text="Memory: --" width="100%"/>
         <m3_progress_linear name="mem_bar" width="100%"/>
         <lv_label name="meta_lbl" text="Uptime: -- | Processes: --" width="100%"/>
+        <m3_text_field name="filter_input" label="Filter" placeholder="Process name or PID..." one_line="true">
+          <lv_event-call_function trigger="value_changed" callback="on_filter"/>
+        </m3_text_field>
         <lv_obj name="ctrl_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_refresh" kind="tonal" label="Refresh" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
+          <m3_button name="btn_sort" kind="outlined" label="Sort: Mem" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_sort"/>
           </m3_button>
           <m3_button name="btn_kill" kind="outlined" label="End Selected" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_kill"/>

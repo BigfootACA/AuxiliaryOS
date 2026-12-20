@@ -27,6 +27,16 @@ function parentDir(dir) {
   return clean.slice(0, idx);
 }
 
+function targetAppForPath(p) {
+  const lower = p.toLowerCase();
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg') || lower.endsWith('.svg') ||
+      lower.endsWith('.bmp') || lower.endsWith('.gif')) {
+    return 'org.auxiliaryos.image-viewer';
+  }
+  return 'org.auxiliaryos.text-editor';
+}
+
 function loadDir(dir) {
   let items;
   try {
@@ -61,10 +71,25 @@ try {
 } catch (e) {}
 
 const subs = [];
+subs.push(sys.call('ui.on', 'on_bookmark', function (ev) {
+  const target = ev && ev.user_data ? ev.user_data : '/';
+  loadDir(target);
+}));
 subs.push(sys.call('ui.on', 'on_up', function () {
   loadDir(parentDir(cwd));
 }));
 subs.push(sys.call('ui.on', 'on_go', function () {
+  if (selectedPath) {
+    const pkg = targetAppForPath(selectedPath);
+    try {
+      sys.call('fm.open_with', pkg, selectedPath);
+      sys.call('ui.snackbar', 'Opening in ' + pkg, 1600);
+      return;
+    } catch (e) {
+      sys.call('ui.snackbar', 'Open failed', 1800);
+      return;
+    }
+  }
   const p = sys.call('ui.text', pathInput) || '/';
   loadDir(p);
 }));
@@ -101,7 +126,7 @@ subs.push(sys.call('ui.on', 'on_entry', function (ev) {
     try { sys.call('state.save', { cwd: cwd }); } catch (e) {}
   } else {
     selectedPath = full;
-    sys.call('ui.text', statusLbl, 'Selected: ' + full);
+    sys.call('ui.text', statusLbl, 'Selected: ' + full + ' (tap Open)');
   }
 }));
 

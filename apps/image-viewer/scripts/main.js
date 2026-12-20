@@ -41,4 +41,9 @@ subs.push(sys.call('ui.on', 'on_rotate', function () {
   sys.call('ui.text', infoLbl, currentPath + ' | Zoom ' + zoomPct + '% | ' + angleDeg + ' deg');
 }));
 
+try {
+  const handoff = sys.call('imgv.take_open');
+  if (handoff) currentPath = handoff;
+} catch (e) {}
+
 openImage(currentPath);

@@ -11,8 +11,10 @@
 #include <ipcbus.h>
 #include <lvgl.h>
 #include <script/script.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct imgv_state {
 	struct aux_app_native_host host;
@@ -145,9 +147,34 @@ static int imgv_transform(
 	return 0;
 }
 
+static int imgv_take_open(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	FILE *f;
+	char buf[512] = {0};
+	size_t n;
+
+	(void)s;
+	(void)args;
+	(void)count;
+	f = fopen("/tmp/.aux-open-path", "r");
+	if (f) {
+		n = fread(buf, 1, sizeof(buf) - 1, f);
+		fclose(f);
+		while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+			buf[--n] = '\0';
+		(void)unlink("/tmp/.aux-open-path");
+	}
+	result->value = ipcbus_value_string(buf);
+	return result->value ? 0 : -1;
+}
+
 static const script_api imgv_apis[] = {
 	{"imgv.open", "s", 'v', imgv_open},
 	{"imgv.transform", "ii", '-', imgv_transform},
+	{"imgv.take_open", "", 's', imgv_take_open},
 };
 
 static void imgv_fini(void *opaque)

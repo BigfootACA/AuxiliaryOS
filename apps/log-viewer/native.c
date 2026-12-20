@@ -84,7 +84,12 @@ static int logv_read(
 
 	bus = ipcbus_create();
 	if (bus >= 0) {
-		(void)aux_log_read(bus, &q, logv_append, &col, NULL);
+		for (unsigned int page = 0; page < 64; page++) {
+			int n = aux_log_read(bus, &q, logv_append, &col, NULL);
+
+			if (n < 16)
+				break;
+		}
 		ipcbus_destroy(bus);
 	}
 	map = ipcbus_value_map();

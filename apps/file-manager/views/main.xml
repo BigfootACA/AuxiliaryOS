@@ -5,6 +5,20 @@
     <m3_page name="page" flex_grow="1">
       <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_text_field name="path_input" label="Directory" placeholder="/" one_line="true"/>
+        <lv_obj name="bm_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="bm_root" kind="outlined" label="/" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/"/>
+          </m3_button>
+          <m3_button name="bm_tmp" kind="outlined" label="/tmp" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/tmp"/>
+          </m3_button>
+          <m3_button name="bm_kifs" kind="outlined" label="/kifs" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/kifs"/>
+          </m3_button>
+          <m3_button name="bm_var" kind="outlined" label="/var" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/var"/>
+          </m3_button>
+        </lv_obj>
         <lv_obj name="nav_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_up"/>

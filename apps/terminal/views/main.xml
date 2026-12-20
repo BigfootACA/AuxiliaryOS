@@ -8,20 +8,39 @@
       </m3_card>
       <m3_card name="input_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_obj name="cmd_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="cmd_input" label="Command" placeholder="Enter command..." one_line="true" flex_grow="1"/>
+          <m3_text_field name="cmd_input" label="Command" placeholder="Enter command..." one_line="true" flex_grow="1">
+            <lv_event-call_function trigger="ready" callback="on_send"/>
+          </m3_text_field>
           <m3_button name="btn_send" kind="filled" label="Run">
             <lv_event-call_function trigger="clicked" callback="on_send"/>
           </m3_button>
         </lv_obj>
-        <lv_obj name="key_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <lv_obj name="key_row1" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="k_ctrlc" kind="tonal" label="Ctrl+C" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_ctrl" user_data="3"/>
+          </m3_button>
+          <m3_button name="k_ctrld" kind="tonal" label="Ctrl+D" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_ctrl" user_data="4"/>
           </m3_button>
           <m3_button name="k_tab" kind="tonal" label="Tab" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_ctrl" user_data="9"/>
           </m3_button>
           <m3_button name="k_esc" kind="tonal" label="Esc" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_ctrl" user_data="27"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="key_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="k_up" kind="outlined" label="Up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_seq" user_data="up"/>
+          </m3_button>
+          <m3_button name="k_down" kind="outlined" label="Down" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_seq" user_data="down"/>
+          </m3_button>
+          <m3_button name="k_fminus" kind="outlined" label="A-" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_font" user_data="-2"/>
+          </m3_button>
+          <m3_button name="k_fplus" kind="outlined" label="A+" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_font" user_data="2"/>
           </m3_button>
           <m3_button name="k_clear" kind="outlined" label="Clear" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_clear"/>

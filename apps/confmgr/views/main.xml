@@ -5,6 +5,14 @@
     <m3_page name="page" flex_grow="1">
       <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_label name="path_lbl" text="system : /" width="100%"/>
+        <lv_obj name="ns_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_ns_sys" kind="tonal" label="system" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_ns" user_data="system"/>
+          </m3_button>
+          <m3_button name="btn_ns_sec" kind="outlined" label="security/pkgd" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_ns" user_data="security/pkgd"/>
+          </m3_button>
+        </lv_obj>
         <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_up"/>

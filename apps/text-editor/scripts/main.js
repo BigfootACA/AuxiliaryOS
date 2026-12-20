@@ -23,12 +23,22 @@ function updateStatus() {
 }
 
 try {
-  const saved = sys.call('state.restore');
-  if (saved && typeof saved === 'object') {
-    if (typeof saved.path === 'string' && saved.path) currentPath = saved.path;
-    if (typeof saved.text === 'string') sys.call('ui.text', editorArea, saved.text);
+  const handoff = sys.call('txted.read', '/tmp/.aux-open-path').trim();
+  if (handoff) {
+    const content = sys.call('txted.read', handoff);
+    currentPath = handoff;
+    sys.call('ui.text', editorArea, content);
+    try { sys.call('txted.write', '/tmp/.aux-open-path', ''); } catch (e) {}
   }
-} catch (e) {}
+} catch (e) {
+  try {
+    const saved = sys.call('state.restore');
+    if (saved && typeof saved === 'object') {
+      if (typeof saved.path === 'string' && saved.path) currentPath = saved.path;
+      if (typeof saved.text === 'string') sys.call('ui.text', editorArea, saved.text);
+    }
+  } catch (e2) {}
+}
 
 sys.call('ui.text', pathInput, currentPath);
 updateStatus();

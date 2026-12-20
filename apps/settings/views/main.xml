@@ -13,6 +13,25 @@
             <lv_event-call_function trigger="clicked" callback="on_theme" user_data="light"/>
           </m3_button>
         </lv_obj>
+        <lv_obj name="nav_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_nav_btn" kind="outlined" label="3-Button Nav" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_nav" user_data="buttons"/>
+          </m3_button>
+          <m3_button name="btn_nav_gest" kind="outlined" label="Gesture Nav" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_nav" user_data="gestures"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="dpi_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_dpi240" kind="outlined" label="240 DPI" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_dpi" user_data="240"/>
+          </m3_button>
+          <m3_button name="btn_dpi320" kind="outlined" label="320 DPI" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_dpi" user_data="320"/>
+          </m3_button>
+          <m3_button name="btn_dpi420" kind="outlined" label="420 DPI" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_dpi" user_data="420"/>
+          </m3_button>
+        </lv_obj>
         <lv_obj name="fps_row" width="100%" height="content" flex_flow="row" scrollable="false" class="opt-row">
           <lv_label name="fps_lbl" text="Show FPS Meter" flex_grow="1"/>
           <lv_switch name="fps_switch">

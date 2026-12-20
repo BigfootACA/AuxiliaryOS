@@ -4,10 +4,13 @@
 const memLbl = sys.call('ui.find', 'mem_lbl');
 const memBar = sys.call('ui.find', 'mem_bar');
 const metaLbl = sys.call('ui.find', 'meta_lbl');
+const filterInput = sys.call('ui.find', 'filter_input');
+const sortBtn = sys.call('ui.find', 'btn_sort');
 const procList = sys.call('ui.find', 'proc_list');
 
 let selectedPid = -1;
 let selectedName = '';
+let sortByMem = true;
 let timerHandle = null;
 
 function fmtKiB(kib) {
@@ -34,12 +37,26 @@ function refresh() {
     'Memory: ' + fmtKiB(used) + ' / ' + fmtKiB(total) + ' (' + pct + '%)'
   );
   sys.call('ui.value', memBar, pct);
-  const procs = snap.procs || [];
+  const allProcs = snap.procs || [];
+  const q = (sys.call('ui.text', filterInput) || '').toLowerCase();
+  const procs = allProcs.filter(function (p) {
+    if (!q) return true;
+    return ('' + p.pid).indexOf(q) >= 0 ||
+      (p.name || '').toLowerCase().indexOf(q) >= 0;
+  });
+  procs.sort(function (a, b) {
+    if (sortByMem) {
+      const diff = (b.rss_kib || 0) - (a.rss_kib || 0);
+      if (diff !== 0) return diff;
+    }
+    return (a.pid || 0) - (b.pid || 0);
+  });
   sys.call(
     'ui.text',
     metaLbl,
-    'Uptime: ' + (snap.uptime_s || 0) + 's | Tasks: ' + procs.length +
-      (selectedPid > 0 ? (' | Selected: ' + selectedPid + ' ' + selectedName) : '')
+    'Uptime: ' + (snap.uptime_s || 0) + 's | Tasks: ' + procs.length + '/' + allProcs.length +
+      ' | Sort: ' + (sortByMem ? 'Mem' : 'PID') +
+      (selectedPid > 0 ? (' | Sel: ' + selectedPid + ' ' + selectedName) : '')
   );
 
   sys.call('ui.clear', procList);
@@ -69,7 +86,14 @@ subs.push(sys.call('ui.on', 'on_refresh', function () {
   refresh();
   sys.call('ui.snackbar', 'Updated process list', 1200);
 }));
-
+subs.push(sys.call('ui.on', 'on_filter', function () {
+  refresh();
+}));
+subs.push(sys.call('ui.on', 'on_sort', function () {
+  sortByMem = !sortByMem;
+  sys.call('ui.text', sortBtn, sortByMem ? 'Sort: Mem' : 'Sort: PID');
+  refresh();
+}));
 subs.push(sys.call('ui.on', 'on_select', function (ev) {
   const ud = ev && ev.user_data ? ev.user_data : '';
   const sep = ud.indexOf(':');
@@ -79,7 +103,6 @@ subs.push(sys.call('ui.on', 'on_select', function (ev) {
     refresh();
   }
 }));
-
 subs.push(sys.call('ui.on', 'on_kill', function () {
   if (selectedPid <= 1) {
     sys.call('ui.snackbar', 'Select a non-init process first', 1800);

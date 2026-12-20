@@ -44,6 +44,12 @@ function loadNode(p) {
 }
 
 const subs = [];
+subs.push(sys.call('ui.on', 'on_ns', function (ev) {
+  const target = ev && ev.user_data ? ev.user_data : 'system';
+  ns = target;
+  loadNode('/');
+  sys.call('ui.snackbar', 'Namespace: ' + ns, 1400);
+}));
 subs.push(sys.call('ui.on', 'on_up', function () {
   loadNode(parentPath(curPath));
 }));

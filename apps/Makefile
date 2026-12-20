@@ -61,7 +61,7 @@ $(eval $(call system-app-native-rule,pointer-test,,))
 $(eval $(call system-app-native-rule,boot-linux,,))
 $(eval $(call system-app-native-rule,uefi-dxe-load,,))
 $(eval $(call system-app-native-rule,bootmenu,,))
-$(eval $(call system-app-native-rule,terminal,,))
+$(eval $(call system-app-native-rule,terminal,$(O)/user/libtsm.so,-I$(TOPDIR)/libs/libtsm/src/tsm -isystem$(TOPDIR)/libs/libtsm/src/shared -I$(TOPDIR)/libs/libtsm/external))
 
 system-app-icon-name-boot-config := bootmenu
 system-app-icon-name-registry-editor := settings

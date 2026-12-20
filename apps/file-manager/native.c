@@ -127,10 +127,60 @@ static int fm_remove(
 	return S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path);
 }
 
+static int fm_open_with(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	const char *pkg, *path;
+	int fd, bus, rc;
+	ipcbus_writer w;
+	ipcbus_result reply = {.timeout_ms = 3000};
+
+	(void)s;
+	(void)count;
+	(void)result;
+	pkg = ipcbus_value_as_string(args[0].value, NULL);
+	path = ipcbus_value_as_string(args[1].value, NULL);
+	if (!pkg || !pkg[0] || !path || !path[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	fd = open("/tmp/.aux-open-path",
+		  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd >= 0) {
+		(void)write(fd, path, strlen(path));
+		close(fd);
+	}
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	ipcbus_writer_init(&w, NULL, 0);
+	rc = ipcbus_write_map_begin(&w);
+	if (!rc)
+		rc = ipcbus_write_key(&w, "id");
+	if (!rc)
+		rc = ipcbus_write_string(&w, pkg);
+	if (!rc)
+		rc = ipcbus_write_map_end(&w);
+	if (!rc)
+		rc = ipcbus_call_method_writer(bus, "/system/pkgd", "Launch",
+					       &w, &reply);
+	ipcbus_writer_fini(&w);
+	if (rc == 0 && reply.status < 0) {
+		errno = -reply.status;
+		rc = -1;
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_destroy(bus);
+	return rc;
+}
+
 static const script_api fm_apis[] = {
 	{"fm.list", "s", 'v', fm_list},
 	{"fm.mkdir", "s", '-', fm_mkdir},
 	{"fm.remove", "s", '-', fm_remove},
+	{"fm.open_with", "ss", '-', fm_open_with},
 };
 
 int aux_app_native_init(

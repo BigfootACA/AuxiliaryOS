@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Native extension library for org.auxiliaryos.settings. */
 
+#include <arpa/inet.h>
 #include <conf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <net/if.h>
+#include <netinet/in.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +34,36 @@ static uint64_t read_mem_mib(void)
 	return kib / 1024ULL;
 }
 
+static uint64_t read_uptime_sec(void)
+{
+	FILE *f = fopen("/proc/uptime", "r");
+	char line[64];
+	double up = 0.0;
+
+	if (!f)
+		return 0;
+	if (fgets(line, sizeof(line), f))
+		up = strtod(line, NULL);
+	fclose(f);
+	return up > 0.0 ? (uint64_t)up : 0;
+}
+
+static int64_t count_installed_packages(int bus)
+{
+	ipcbus_result reply = {.timeout_ms = 1500};
+	int64_t n = -1;
+
+	if (bus < 0)
+		return -1;
+	if (ipcbus_call_method(bus, "/system/pkgd", "List", NULL, &reply) == 0 &&
+	    reply.status >= 0) {
+		if (ipcbus_view_type(reply.value) == IPCBUS_TYPE_ARRAY)
+			n = (int64_t)ipcbus_view_count(reply.value);
+		ipcbus_result_release(bus, &reply);
+	}
+	return n;
+}
+
 static void collect_network_summary(char *out, size_t cap)
 {
 	struct if_nameindex *ifs = if_nameindex();
@@ -45,9 +77,10 @@ static void collect_network_summary(char *out, size_t cap)
 		snprintf(out, cap, "No interfaces");
 		return;
 	}
-	for (size_t i = 0; ifs[i].if_name && used + 32 < cap; i++) {
+	for (size_t i = 0; ifs[i].if_name && used + 48 < cap; i++) {
 		struct ifreq ifr;
 		const char *state = "DOWN";
+		char ipbuf[INET_ADDRSTRLEN] = "";
 
 		if (sock >= 0) {
 			memset(&ifr, 0, sizeof(ifr));
@@ -56,10 +89,21 @@ static void collect_network_summary(char *out, size_t cap)
 			if (ioctl(sock, SIOCGIFFLAGS, &ifr) == 0 &&
 			    (ifr.ifr_flags & IFF_UP))
 				state = "UP";
+			memset(&ifr, 0, sizeof(ifr));
+			snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s",
+				 ifs[i].if_name);
+			if (ioctl(sock, SIOCGIFADDR, &ifr) == 0) {
+				struct sockaddr_in *sin =
+					(struct sockaddr_in *)&ifr.ifr_addr;
+				(void)inet_ntop(AF_INET, &sin->sin_addr,
+						ipbuf, sizeof(ipbuf));
+			}
 		}
-		used += (size_t)snprintf(out + used, cap - used, "%s%s (%s)",
+		used += (size_t)snprintf(out + used, cap - used,
+					 "%s%s (%s)%s%s",
 					 used ? "\n" : "",
-					 ifs[i].if_name, state);
+					 ifs[i].if_name, state,
+					 ipbuf[0] ? "  " : "", ipbuf);
 	}
 	if (!used)
 		snprintf(out, cap, "No interfaces");
@@ -76,9 +120,9 @@ static int settings_info(
 	struct utsname uts;
 	ipcbus_value *map, *v = NULL;
 	char netbuf[512];
-	const char *theme = "dark";
+	const char *theme = "dark", *nav = "buttons";
 	bool fps = false;
-	int64_t bright = 80;
+	int64_t bright = 80, dpi = 320, pkg_count = -1;
 	int bus;
 
 	(void)s;
@@ -100,6 +144,21 @@ static int settings_info(
 			v = NULL;
 		}
 		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
+			     "/desktop/shell/nav_mode", &v) == 0 && v) {
+			const char *nv = ipcbus_value_as_string(v, NULL);
+
+			if (nv && !strcmp(nv, "gestures"))
+				nav = "gestures";
+			ipcbus_value_free(v);
+			v = NULL;
+		}
+		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
+			     "/desktop/shell/dpi", &v) == 0 && v) {
+			(void)ipcbus_value_as_int(v, &dpi);
+			ipcbus_value_free(v);
+			v = NULL;
+		}
+		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
 			     "/desktop/shell/fps_meter", &v) == 0 && v) {
 			(void)ipcbus_value_as_bool(v, &fps);
 			ipcbus_value_free(v);
@@ -111,6 +170,7 @@ static int settings_info(
 			ipcbus_value_free(v);
 			v = NULL;
 		}
+		pkg_count = count_installed_packages(bus);
 		ipcbus_destroy(bus);
 	}
 
@@ -128,10 +188,15 @@ static int settings_info(
 	(void)ipcbus_value_set(map, "nodename",
 			       ipcbus_value_string(uts.nodename));
 	(void)ipcbus_value_set(map, "theme", ipcbus_value_string(theme));
+	(void)ipcbus_value_set(map, "nav_mode", ipcbus_value_string(nav));
+	(void)ipcbus_value_set(map, "dpi", ipcbus_value_int(dpi));
 	(void)ipcbus_value_set(map, "fps_meter", ipcbus_value_bool(fps));
 	(void)ipcbus_value_set(map, "brightness_pct", ipcbus_value_int(bright));
 	(void)ipcbus_value_set(map, "mem_mib",
 			       ipcbus_value_int((int64_t)read_mem_mib()));
+	(void)ipcbus_value_set(map, "uptime_s",
+			       ipcbus_value_int((int64_t)read_uptime_sec()));
+	(void)ipcbus_value_set(map, "packages", ipcbus_value_int(pkg_count));
 	(void)ipcbus_value_set(map, "network", ipcbus_value_string(netbuf));
 	result->value = map;
 	return 0;
@@ -167,6 +232,61 @@ static int settings_set_theme(
 	if (rc == 0)
 		rc = conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			      "/desktop/shell/theme_pack", val);
+	ipcbus_value_free(val);
+	ipcbus_destroy(bus);
+	return rc;
+}
+
+static int settings_set_nav(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	const char *mode;
+	ipcbus_value *val;
+	int bus, rc;
+
+	(void)s;
+	(void)count;
+	(void)result;
+	mode = ipcbus_value_as_string(args[0].value, NULL);
+	if (!mode || (strcmp(mode, "buttons") && strcmp(mode, "gestures"))) {
+		errno = EINVAL;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	val = ipcbus_value_string(mode);
+	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
+			    "/desktop/shell/nav_mode", val) : -1;
+	ipcbus_value_free(val);
+	ipcbus_destroy(bus);
+	return rc;
+}
+
+static int settings_set_dpi(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	int64_t dpi = 320;
+	ipcbus_value *val;
+	int bus, rc;
+
+	(void)s;
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_int(args[0].value, &dpi) || dpi < 120 || dpi > 640) {
+		errno = EINVAL;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	val = ipcbus_value_int(dpi);
+	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
+			    "/desktop/shell/dpi", val) : -1;
 	ipcbus_value_free(val);
 	ipcbus_destroy(bus);
 	return rc;
@@ -227,6 +347,8 @@ static int settings_set_brightness(
 static const script_api settings_apis[] = {
 	{"settings.info", "", 'v', settings_info},
 	{"settings.set_theme", "s", '-', settings_set_theme},
+	{"settings.set_nav", "s", '-', settings_set_nav},
+	{"settings.set_dpi", "i", '-', settings_set_dpi},
 	{"settings.set_fps_meter", "b", '-', settings_set_fps},
 	{"settings.set_brightness", "i", '-', settings_set_brightness},
 };
@@ -245,6 +367,6 @@ int aux_app_native_init(
 		return -1;
 	}
 	return host->register_apis(host->ctx, settings_apis,
-				   sizeof(settings_apis) /
-				   sizeof(*settings_apis), NULL);
+				   sizeof(settings_apis) / sizeof(*settings_apis),
+				   NULL);
 }
