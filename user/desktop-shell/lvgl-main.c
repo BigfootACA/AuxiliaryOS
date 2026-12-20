@@ -4675,11 +4675,14 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	if(state->watch_mode&&window_id&&gui_wm_client_activate(
 		state->wm_path,window_id,birth
 	)<0)return -1;
+	bool had_shade = state->shade_open;
 	shell_close_shade_immediate(state);
 	/* Keep Recents painted behind the zoom; Home restores when leaving the app. */
-	if(from_recents&&window_id&&state->window&&shell_motion_enabled(state)){
-		state->recents_cleanup_due_ms=0;
-		state->mobile_app_bars_due_ms=0;
+	if (from_recents && window_id && state->window && shell_motion_enabled(state)) {
+		state->recents_cleanup_due_ms = 0;
+		state->mobile_app_bars_due_ms = 0;
+		if (had_shade)
+			(void)shell_present_blit(state->window);
 		return 0;
 	}
 	/* Paint solid status/nav bars once before zoom so shell stays quiet during transition. */
@@ -4704,7 +4707,7 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	state->recents_cleanup_due_ms=0;
 	state->mobile_app_bars_due_ms=0;
 	shell_refresh_mobile_workspace(state);
-	if(!window_id&&!lv_anim_count_running())
+	if ((!window_id || had_shade) && !lv_anim_count_running() && state->window)
 		(void)shell_present_blit(state->window);
 	return 0;
 }
