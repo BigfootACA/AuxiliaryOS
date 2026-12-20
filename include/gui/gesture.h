@@ -120,4 +120,45 @@ extern int wm_gesture_feed(
 	wm_gesture_result*result
 );
 
+/* Reusable two-finger pinch-to-zoom and pan recognizer for applications. */
+typedef enum gui_pinch_phase {
+	GUI_PINCH_NONE,
+	GUI_PINCH_BEGIN,
+	GUI_PINCH_UPDATE,
+	GUI_PINCH_END,
+} gui_pinch_phase;
+
+typedef struct gui_pinch_contact {
+	bool active;
+	uint32_t slot;
+	int64_t x;
+	int64_t y;
+} gui_pinch_contact;
+
+typedef struct gui_pinch_state {
+	gui_pinch_contact contacts[2];
+	bool active;
+	double start_distance;
+	double last_distance;
+	int64_t last_center_x;
+	int64_t last_center_y;
+} gui_pinch_state;
+
+typedef struct gui_pinch_result {
+	gui_pinch_phase phase;
+	double scale;
+	double delta_scale;
+	int64_t center_x;
+	int64_t center_y;
+	int64_t delta_x;
+	int64_t delta_y;
+} gui_pinch_result;
+
+extern void gui_pinch_init(gui_pinch_state *state);
+extern void gui_pinch_reset(gui_pinch_state *state);
+extern bool gui_pinch_feed(
+	struct gui_pinch_state *state, const struct window_event *event,
+	struct gui_pinch_result *result
+);
+
 #endif

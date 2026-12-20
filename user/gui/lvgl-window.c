@@ -1389,6 +1389,8 @@ gui_window_client*aux_lv_window_client(aux_lv_window*window){
 }
 
 aux_lv_window*aux_lv_window_for_display(void*display){
+	if (!display)
+		display = lv_display_get_default();
 	for(aux_lv_window*window=aux_lv_windows;window;window=window->next)
 		if(window->display==display&&window->alive)return window;
 	return NULL;

@@ -240,6 +240,8 @@ static void clipboard_dialog_save(lv_event_t*event){
 	if(clipboard_system_set(ui,text,length)<0)goto failed;
 	clipboard_dialog_close(ui);
 	clipboard_rebuild(ui);
+	aux_m3_snackbar_show(ui->screen ? lv_obj_get_display(ui->screen) : NULL,
+			     _("Saved to clipboard"), NULL, NULL, NULL, 2500);
 	return;
 failed:
 	{
@@ -289,6 +291,9 @@ static void clipboard_use_clicked(lv_event_t*event){
 		clipboard_system_replace(ui,saved,strlen(text));
 	}
 	clipboard_set_status(ui,_("Copied to the clipboard"),false);
+	aux_m3_snackbar_show(ui->screen ? lv_obj_get_display(ui->screen) : NULL,
+			     _("Copied to the clipboard"),
+			     NULL, NULL, NULL, 2500);
 }
 
 
@@ -310,6 +315,9 @@ static void clipboard_delete_clicked(lv_event_t*event){
 	}
 	ui->selected=CLIPBOARD_SELECTED_NONE;
 	clipboard_rebuild(ui);
+	aux_m3_snackbar_show(ui->screen ? lv_obj_get_display(ui->screen) : NULL,
+			     _("Clipboard item removed"),
+			     NULL, NULL, NULL, 2500);
 }
 
 static void clipboard_clear_clicked(lv_event_t*event){
@@ -331,6 +339,8 @@ static void clipboard_clear_clicked(lv_event_t*event){
 	ui->selected=CLIPBOARD_SELECTED_NONE;
 	clipboard_rebuild(ui);
 	clipboard_set_status(ui,_("Clipboard cleared"),false);
+	aux_m3_snackbar_show(ui->screen ? lv_obj_get_display(ui->screen) : NULL,
+			     _("Clipboard cleared"), NULL, NULL, NULL, 2500);
 }
 
 static void clipboard_reload(clipboard_ui*ui){

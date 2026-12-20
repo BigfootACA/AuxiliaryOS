@@ -462,3 +462,159 @@ int wm_gesture_feed(
 	gesture_release_contacts(state);
 	return result->action!=WM_GESTURE_NONE;
 }
+
+static double pinch_sqrt(double v)
+{
+	double x;
+
+	if (v <= 0.0)
+		return 0.0;
+	x = v;
+	for (unsigned i = 0; i < 16; i++)
+		x = 0.5 * (x + v / x);
+	return x;
+}
+
+static double pinch_distance(const gui_pinch_state *s)
+{
+	double dx = (double)(s->contacts[1].x - s->contacts[0].x);
+	double dy = (double)(s->contacts[1].y - s->contacts[0].y);
+
+	return pinch_sqrt(dx * dx + dy * dy);
+}
+
+void gui_pinch_init(gui_pinch_state *state)
+{
+	if (state)
+		memset(state, 0, sizeof(*state));
+}
+
+void gui_pinch_reset(gui_pinch_state *state)
+{
+	gui_pinch_init(state);
+}
+
+bool gui_pinch_feed(
+	struct gui_pinch_state *state, const struct window_event *event,
+	struct gui_pinch_result *result
+)
+{
+	gui_pinch_contact *slot = NULL;
+	bool two_down;
+
+	if (result)
+		*result = (struct gui_pinch_result) {
+			.phase = GUI_PINCH_NONE,
+			.scale = 1.0,
+			.delta_scale = 1.0,
+		};
+	if (!state || !event)
+		return false;
+	if (event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+		bool was_active = state->active;
+
+		gui_pinch_reset(state);
+		if (was_active && result)
+			result->phase = GUI_PINCH_END;
+		return was_active;
+	}
+	if (event->type != WINDOW_EVENT_TOUCH_DOWN &&
+	    event->type != WINDOW_EVENT_TOUCH_MOTION &&
+	    event->type != WINDOW_EVENT_TOUCH_UP)
+		return false;
+
+	for (size_t i = 0; i < 2; i++) {
+		if (state->contacts[i].active &&
+		    state->contacts[i].slot == event->input.slot) {
+			slot = &state->contacts[i];
+			break;
+		}
+	}
+	if (event->type == WINDOW_EVENT_TOUCH_DOWN) {
+		if (!slot) {
+			for (size_t i = 0; i < 2; i++) {
+				if (!state->contacts[i].active) {
+					slot = &state->contacts[i];
+					break;
+				}
+			}
+		}
+		if (!slot)
+			return state->active;
+		slot->active = true;
+		slot->slot = event->input.slot;
+		slot->x = event->input.local_x;
+		slot->y = event->input.local_y;
+		if (state->contacts[0].active && state->contacts[1].active) {
+			double dist = pinch_distance(state);
+			int64_t cx = (state->contacts[0].x +
+				      state->contacts[1].x) / 2;
+			int64_t cy = (state->contacts[0].y +
+				      state->contacts[1].y) / 2;
+
+			if (dist < 1.0)
+				dist = 1.0;
+			state->active = true;
+			state->start_distance = dist;
+			state->last_distance = dist;
+			state->last_center_x = cx;
+			state->last_center_y = cy;
+			if (result) {
+				result->phase = GUI_PINCH_BEGIN;
+				result->scale = 1.0;
+				result->delta_scale = 1.0;
+				result->center_x = cx;
+				result->center_y = cy;
+			}
+			return true;
+		}
+		return false;
+	}
+	if (event->type == WINDOW_EVENT_TOUCH_UP) {
+		bool was_active = state->active;
+
+		if (slot)
+			slot->active = false;
+		if (was_active) {
+			state->active = false;
+			if (result) {
+				result->phase = GUI_PINCH_END;
+				result->center_x = state->last_center_x;
+				result->center_y = state->last_center_y;
+			}
+			return true;
+		}
+		return false;
+	}
+	if (!slot)
+		return state->active;
+	slot->x = event->input.local_x;
+	slot->y = event->input.local_y;
+	two_down = state->contacts[0].active && state->contacts[1].active;
+	if (!state->active || !two_down)
+		return false;
+	{
+		double dist = pinch_distance(state);
+		int64_t cx = (state->contacts[0].x + state->contacts[1].x) / 2;
+		int64_t cy = (state->contacts[0].y + state->contacts[1].y) / 2;
+		double scale, dscale;
+
+		if (dist < 1.0)
+			dist = 1.0;
+		scale = dist / state->start_distance;
+		dscale = dist / state->last_distance;
+		if (result) {
+			result->phase = GUI_PINCH_UPDATE;
+			result->scale = scale;
+			result->delta_scale = dscale;
+			result->center_x = cx;
+			result->center_y = cy;
+			result->delta_x = cx - state->last_center_x;
+			result->delta_y = cy - state->last_center_y;
+		}
+		state->last_distance = dist;
+		state->last_center_x = cx;
+		state->last_center_y = cy;
+	}
+	return true;
+}

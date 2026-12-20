@@ -4,6 +4,8 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/lvgl-nav.h>
+#include<gui/saved-state.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
 #include<gui/theme-pack.h>
@@ -33,6 +35,7 @@ struct aux_lv_app_observer_state{
 	bool back_commit;
 	uint64_t back_gesture;
 	uint64_t back_revision;
+	bool save_due;
 };
 
 static void aux_lv_app_signal(int signal_number){
@@ -55,6 +58,14 @@ static void aux_lv_app_observe(
 	int result;
 	(void)window;
 	if(!state||!state->host)return;
+	if (event->type == WINDOW_EVENT_ACTIVITY) {
+		if (state->host->activity_changed)
+			state->host->activity_changed(event->activity.state,
+						      state->host->opaque);
+		if (event->activity.state == WINDOW_ACTIVITY_PAUSED ||
+		    event->activity.state == WINDOW_ACTIVITY_STOPPED)
+			state->save_due = true;
+	}
 	if(event->type!=WINDOW_EVENT_ACTIVITY&&(state->error||state->quit))return;
 	/* Back is the host's to answer, after the input that came with it. */
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
@@ -103,8 +114,11 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 	const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs
 ){
 	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
+	lv_display_t *display = aux_lv_window_display(window);
 	char path[GUI_WINDOW_PATH_MAX];
-	if (aux_m3_handle_back(aux_lv_window_display(window)))
+	if (aux_m3_handle_back(display))
+		return AUX_LV_APP_BACK_HANDLED;
+	if (aux_m3_nav_handle_back(display))
 		return AUX_LV_APP_BACK_HANDLED;
 	switch(host->back?host->back(host->opaque):AUX_LV_APP_BACK_UNHANDLED){
 	case AUX_LV_APP_BACK_HANDLED:return AUX_LV_APP_BACK_HANDLED;
@@ -138,7 +152,9 @@ static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*windo
 	}
 	if(r==0&&gui_window_client_get_info(client,&info)==0)
 		(void)gui_window_client_set_navigation(client,host->fullscreen,
-			info.navigation_handle_visible,host->back!=NULL,
+			info.navigation_handle_visible,
+			host->back != NULL ||
+			aux_m3_nav_active(aux_lv_window_display(window)),
 			info.navigation_epoch,info.navigation_revision);
 	return r;
 }
@@ -205,6 +221,65 @@ static void aux_lv_app_cleanup(const struct aux_lv_app_host*host){
 	if(host->cleanup)host->cleanup(host->opaque);
 }
 
+static uint64_t aux_lv_app_env_u64(const char *name, uint64_t fallback)
+{
+	const char *text = getenv(name);
+	char *end = NULL;
+	unsigned long long value;
+
+	if (!text || !text[0])
+		return fallback;
+	errno = 0;
+	value = strtoull(text, &end, 10);
+	if (errno || !end || *end || !value)
+		return fallback;
+	return (uint64_t)value;
+}
+
+static void aux_lv_app_state_restore(
+	const struct aux_lv_app_host *host, const char *app_key,
+	uint64_t task_id, uint64_t activity_id, uint64_t *revision
+)
+{
+	ipcbus_value *state = NULL;
+	bool found = false;
+
+	if (!host || host->state_schema <= 0 || !host->restore_state ||
+	    host->window_ops || !app_key || !app_key[0])
+		return;
+	if (gui_saved_state_restore(app_key, task_id, activity_id,
+				    host->state_schema, &state,
+				    revision, &found) == 0 &&
+	    found && state) {
+		host->restore_state(state, host->opaque);
+		ipcbus_value_free(state);
+	}
+}
+
+static void aux_lv_app_state_save(
+	const struct aux_lv_app_host *host, const char *app_key,
+	uint64_t task_id, uint64_t activity_id, uint64_t *revision
+)
+{
+	ipcbus_value *map;
+	uint64_t next_rev = revision ? *revision : 0;
+
+	if (!host || host->state_schema <= 0 || !host->save_state ||
+	    host->window_ops || !app_key || !app_key[0])
+		return;
+	map = ipcbus_value_map();
+	if (!map)
+		return;
+	if (host->save_state(map, host->opaque) == 0 &&
+	    ipcbus_value_count(map) > 0) {
+		if (gui_saved_state_save(app_key, task_id, activity_id,
+					 host->state_schema, next_rev,
+					 map, &next_rev) == 0 && revision)
+			*revision = next_rev;
+	}
+	ipcbus_value_free(map);
+}
+
 /* Reload outside the callback, after the current frame. */
 static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	bool*due=userdata;
@@ -260,6 +335,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	int64_t win_x,win_y;
 	bool decorated,have_caps=false;
 	const char*application;
+	const char *state_app;
+	uint64_t state_task, state_activity, state_revision = 0;
 	int result=1;
 	bool window_live=false;
 	if(!host||!host->title||!host->width||!host->height||!host->build){
@@ -331,6 +408,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	application=host->application;
 	if(!application||!application[0])application=getenv("AUXILIARYOS_APPLICATION_ID");
+	state_app = (application && application[0]) ? application : host->title;
+	state_task = aux_lv_app_env_u64("AUXILIARYOS_TASK_ID", 1);
+	state_activity = aux_lv_app_env_u64("AUXILIARYOS_ACTIVITY_ID", 1);
+	aux_lv_app_state_restore(host, state_app, state_task, state_activity,
+				 &state_revision);
 	create=(struct aux_lv_window_create){
 		.output=host->output,
 		.x=win_x,
@@ -483,15 +565,30 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				}
 				rendered_generation=client->mapped_info.generation;
 			}
+			if (observer.save_due) {
+				observer.save_due = false;
+				aux_lv_app_state_save(host, state_app,
+						      state_task,
+						      state_activity,
+						      &state_revision);
+			}
 			if(prefs_watch<0||prefs_due){
 				prefs_due=false;
 				if(gui_i18n_sync_prefs(NULL)){
 					if(gui_window_client_set_title(
 						aux_lv_window_client(window),_(host->title)
 					)<0)break;
+					aux_lv_app_state_save(host, state_app,
+							      state_task,
+							      state_activity,
+							      &state_revision);
 					pack=aux_lv_app_rebuild(host,window,screen,pack);
 				}else if(aux_lv_app_theme_changed(&prefs)){
 					if(host->theme_changed)host->theme_changed(prefs.theme,host->opaque);
+					aux_lv_app_state_save(host, state_app,
+							      state_task,
+							      state_activity,
+							      &state_revision);
 					pack=aux_lv_app_rebuild(host,window,screen,pack);
 				}
 			}
@@ -506,6 +603,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 done:
 	{
 		int saved=errno;
+		aux_lv_app_state_save(host, state_app, state_task,
+				      state_activity, &state_revision);
 		if(window_live&&aux_lv_window_alive(window)&&aux_lv_window_client(window)->created&&
 			gui_window_client_destroy(aux_lv_window_client(window))==0)
 			(void)aux_lv_window_dispatch_input(window);

@@ -8,6 +8,7 @@
 
 #include<gui/i18n.h>
 #include<gui/lvgl-window.h>
+#include<gui/saved-state.h>
 #include<gui/shell-prefs.h>
 #include<lvgl.h>
 #include<stdbool.h>
@@ -34,6 +35,14 @@ enum aux_lv_app_back_result{
 typedef enum aux_lv_app_back_result(*aux_lv_app_back_fn)(void*opaque);
 /* Called once per event-loop turn; a negative result ends the run. */
 typedef int(*aux_lv_app_tick_fn)(void*opaque);
+/* Called when the window activity lifecycle changes (WINDOW_ACTIVITY_*). */
+typedef void (*aux_lv_app_activity_fn)(uint32_t state, void *opaque);
+/* Populates state_map for durable checkpointing; return 0 to persist. */
+typedef int (*aux_lv_app_save_state_fn)(ipcbus_value *state_map, void *opaque);
+/* Restores persisted state before the initial build(). */
+typedef void (*aux_lv_app_restore_state_fn)(
+	const ipcbus_value *state_map, void *opaque
+);
 
 enum aux_lv_app_event_result{
 	AUX_LV_APP_EVENT_NONE,
@@ -79,6 +88,11 @@ struct aux_lv_app_host{
 	aux_lv_app_back_fn back;
 	void*opaque;
 	aux_lv_app_tick_fn tick;
+	aux_lv_app_activity_fn activity_changed;
+	/* Positive schema enables automatic gui_saved_state checkpointing. */
+	int64_t state_schema;
+	aux_lv_app_save_state_fn save_state;
+	aux_lv_app_restore_state_fn restore_state;
 };
 
 extern int aux_lv_app_run(const struct aux_lv_app_host*host);

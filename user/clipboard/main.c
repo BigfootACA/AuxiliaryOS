@@ -58,6 +58,28 @@ static void clipboard_cleanup(void*opaque){
 	clipboard_ui_destroy(opaque);
 }
 
+static int clipboard_save_state(ipcbus_value *map, void *opaque)
+{
+	clipboard_ui *ui = opaque;
+
+	if (!ui || ui->selected == CLIPBOARD_SELECTED_NONE)
+		return 0;
+	return ipcbus_value_set(map, "selected",
+				ipcbus_value_int((int64_t)ui->selected));
+}
+
+static void clipboard_restore_state(const ipcbus_value *map, void *opaque)
+{
+	clipboard_ui *ui = opaque;
+	int64_t selected = 0;
+
+	if (!ui || !map)
+		return;
+	if (ipcbus_value_as_int(ipcbus_value_get(map, "selected"), &selected) &&
+	    selected >= 0)
+		ui->selected = (size_t)selected;
+}
+
 static void clipboard_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
@@ -97,6 +119,9 @@ int main(int argc,char**argv){
 		.build=clipboard_ui_build,
 		.event=clipboard_ui_event,
 		.cleanup=clipboard_cleanup,
+		.state_schema = 1,
+		.save_state = clipboard_save_state,
+		.restore_state = clipboard_restore_state,
 		.opaque=&clipboard_main,
 	};
 	gui_window_caps caps;
