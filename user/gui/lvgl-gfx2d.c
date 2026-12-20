@@ -82,7 +82,7 @@ typedef struct aux_gfx_target{
 	struct aux_gfx_target*next;
 	lv_display_t*display;
 	gui_window_client*client;
-	gui_gfx_bo dest[2],atlas,solid_mask,snapshot;
+	gui_gfx_bo dest[2], dest_spare, atlas, solid_mask, snapshot;
 	unsigned back;
 	bool double_buffered,swap_disabled,swapped_once,prev_dirty_valid,cur_dirty_valid;
 	lv_area_t prev_dirty[DIRTY_RECT_MAX],cur_dirty[DIRTY_RECT_MAX];
@@ -198,7 +198,9 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 fail:
 	r=errno;
 	if(diagnostics())fprintf(stderr,"gfx2d submit: %s\n",strerror(errno));
-	t->failed=true,t->stats.unknown_tasks+=tasks;
+	if (r != EINVAL && r != ENOTSUP && r != E2BIG && r != EAGAIN)
+		t->failed = true;
+	t->stats.unknown_tasks += tasks;
 	errno=r;
 	return -1;
 }
@@ -528,9 +530,21 @@ static void*dest_cpu(aux_gfx_target*t,unsigned slot){
 	return slot==0?gui_window_client_pixels(t->client):t->dest[1].cpu;
 }
 
-static void dest_release(aux_gfx_target*t){
-	if(t->dest[0].id)(void)gui_gfx2d_bo_release(t->client,&t->dest[0]);
-	if(t->dest[1].id)(void)gui_gfx2d_bo_release(t->client,&t->dest[1]);
+static void dest_release(aux_gfx_target *t, bool keep_spare)
+{
+	if (t->dest[0].id)
+		(void)gui_gfx2d_bo_release(t->client, &t->dest[0]);
+	if (keep_spare && t->dest[1].id) {
+		if (t->dest_spare.id)
+			(void)gui_gfx2d_bo_release(t->client, &t->dest_spare);
+		t->dest_spare = t->dest[1];
+		memset(&t->dest[1], 0, sizeof(t->dest[1]));
+	} else {
+		if (t->dest[1].id)
+			(void)gui_gfx2d_bo_release(t->client, &t->dest[1]);
+		if (t->dest_spare.id)
+			(void)gui_gfx2d_bo_release(t->client, &t->dest_spare);
+	}
 	t->back=0;
 	t->double_buffered=false;
 	t->swapped_once=false;
@@ -555,7 +569,7 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 		c->info.format==WINDOW_FORMAT_BGRA8888){
 		if(t->dest[0].id&&(t->pixels!=c->mapping||t->generation!=c->mapped_info.generation)){
 			if(flush_target(t)<0)return NULL;
-			dest_release(t);
+			dest_release(t, true);
 			slot=0U;
 		}
 		if(!t->dest[0].id){
@@ -601,6 +615,70 @@ static bool target_dst_opaque(const aux_gfx_unit*u){
 		(!u->layer->parent&&u->active&&u->active->opaque);
 }
 
+static bool paint_set_box(aux_gfx_unit *u, struct gfx2d_cmd *c,
+			  const lv_area_t *area, int32_t r_px,
+			  int32_t pad_px, bool has_grad)
+{
+	const int64_t limit_px = 16383;
+	int64_t bx1 = (int64_t)area->x1 - (int64_t)u->layer->buf_area.x1;
+	int64_t by1 = (int64_t)area->y1 - (int64_t)u->layer->buf_area.y1;
+	int64_t bw = (int64_t)area->x2 - (int64_t)area->x1 + 1;
+	int64_t bh = (int64_t)area->y2 - (int64_t)area->y1 + 1;
+	int64_t r_fp = 0;
+
+	if (bw < 0 || bh < 0)
+		return false;
+	if (r_px > 0) {
+		int64_t r_limit = (LV_MIN(bw, bh) * (int64_t)FP) / 2;
+
+		r_fp = r_px >= LV_RADIUS_CIRCLE ? r_limit :
+			LV_MIN((int64_t)r_px * FP, r_limit);
+		if (r_fp > limit_px * FP)
+			r_fp = limit_px * FP;
+	}
+	if (bx1 < -limit_px || bx1 > limit_px || bw > limit_px ||
+	    by1 < -limit_px || by1 > limit_px || bh > limit_px) {
+		int64_t margin = (r_fp + FP - 1) / FP + (int64_t)pad_px + 4;
+		int64_t tx1 = (int64_t)c->to.x;
+		int64_t ty1 = (int64_t)c->to.y;
+		int64_t tx2 = tx1 + (int64_t)c->to.w;
+		int64_t ty2 = ty1 + (int64_t)c->to.h;
+
+		if (has_grad)
+			return false;
+		if (bx1 < -limit_px || bx1 > limit_px || bw > limit_px) {
+			int64_t bx2 = bx1 + bw;
+
+			if (bx1 < tx1 - margin)
+				bx1 = tx1 - margin;
+			if (bx2 > tx2 + margin)
+				bx2 = tx2 + margin;
+			bw = bx2 - bx1;
+		}
+		if (by1 < -limit_px || by1 > limit_px || bh > limit_px) {
+			int64_t by2 = by1 + bh;
+
+			if (by1 < ty1 - margin)
+				by1 = ty1 - margin;
+			if (by2 > ty2 + margin)
+				by2 = ty2 + margin;
+			bh = by2 - by1;
+		}
+		if (bx1 < -limit_px || bx1 > limit_px || bw < 0 || bw > limit_px ||
+		    by1 < -limit_px || by1 > limit_px || bh < 0 || bh > limit_px)
+			return false;
+		if (2 * r_fp > LV_MIN(bw, bh) * (int64_t)FP)
+			return false;
+	}
+	c->paint.box[0] = (int32_t)(bx1 * FP);
+	c->paint.box[1] = (int32_t)(by1 * FP);
+	c->paint.box[2] = (int32_t)(bw * FP);
+	c->paint.box[3] = (int32_t)(bh * FP);
+	for (unsigned int i = 0; i < 4; i++)
+		c->paint.radius[i] = (int32_t)r_fp;
+	return true;
+}
+
 static bool command(aux_gfx_unit*u,struct gfx2d_cmd*c,const lv_area_t*area){
 	lv_area_t clip;
 	if(!lv_area_intersect(&clip,&u->task->clip_area,area)||
@@ -610,16 +688,7 @@ static bool command(aux_gfx_unit*u,struct gfx2d_cmd*c,const lv_area_t*area){
 	c->flags=target_dst_opaque(u)?0U:GFX2D_DST_STRAIGHT;
 	c->to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
 		lv_area_get_width(&clip),lv_area_get_height(&clip)};
-	c->paint.box[0]=(area->x1-u->layer->buf_area.x1)*FP;
-	c->paint.box[1]=(area->y1-u->layer->buf_area.y1)*FP;
-	c->paint.box[2]=lv_area_get_width(area)*FP,c->paint.box[3]=lv_area_get_height(area)*FP;
 	return true;
-}
-
-static void radius(struct gfx2d_cmd*c,int32_t r){
-	int32_t limit=LV_MIN(c->paint.box[2],c->paint.box[3])/2;
-	int32_t value=r>=LV_RADIUS_CIRCLE?limit:LV_MIN(r*FP,limit);
-	for(unsigned i=0;i<4;i++)c->paint.radius[i]=value;
 }
 
 static void gradient(struct gfx2d_cmd*c,const lv_grad_dsc_t*g){
@@ -690,11 +759,10 @@ static int fill_piece(
 	}else{
 		c.op=GFX2D_ROUND_RECT;
 		c.flags=target_dst_opaque(u)?0U:GFX2D_DST_STRAIGHT;
-		c.paint.box[0]=(box->x1-u->layer->buf_area.x1)*FP;
-		c.paint.box[1]=(box->y1-u->layer->buf_area.y1)*FP;
-		c.paint.box[2]=lv_area_get_width(box)*FP;
-		c.paint.box[3]=lv_area_get_height(box)*FP;
-		radius(&c,d->radius);
+		if (!paint_set_box(u, &c, box, d->radius, 0, false)) {
+			errno = ERANGE;
+			return -1;
+		}
 	}
 	return record(u,&c);
 }
@@ -769,9 +837,17 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 	}
 	if(!command(u,&c,area))return 0;
 	c.argb=argb(d->color),c.alpha=opa;
-	radius(&c,d->radius),gradient(&c,&d->grad);
-	if(!d->radius&&opa==255U&&d->grad.dir==LV_GRAD_DIR_NONE)
-		c.op=GFX2D_FILL,c.flags=0;
+	if (!d->radius && opa == 255U && d->grad.dir == LV_GRAD_DIR_NONE) {
+		c.op = GFX2D_FILL;
+		c.flags = 0;
+		return record(u, &c);
+	}
+	if (!paint_set_box(u, &c, area, d->radius, 0,
+			   d->grad.dir != LV_GRAD_DIR_NONE)) {
+		errno = ERANGE;
+		return -1;
+	}
+	gradient(&c, &d->grad);
 	return record(u,&c);
 }
 
@@ -1265,9 +1341,6 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 	struct gfx2d_cmd c={0};
 	if(!command(u,&c,&task->_real_area))return 0;
 	struct gfx2d_paint*p=&c.paint;
-	p->box[0]=(task->area.x1-u->layer->buf_area.x1)*FP;
-	p->box[1]=(task->area.y1-u->layer->buf_area.y1)*FP;
-	p->box[2]=lv_area_get_width(&task->area)*FP,p->box[3]=lv_area_get_height(&task->area)*FP;
 	switch(task->type){
 		case LV_DRAW_TASK_TYPE_BORDER:{
 			lv_draw_border_dsc_t*d=task->draw_dsc;
@@ -1278,7 +1351,11 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 			if(d->side&LV_BORDER_SIDE_RIGHT)p->sides|=GFX2D_BORDER_RIGHT;
 			if(d->side&LV_BORDER_SIDE_BOTTOM)p->sides|=GFX2D_BORDER_BOTTOM;
 			if(d->side&LV_BORDER_SIDE_LEFT)p->sides|=GFX2D_BORDER_LEFT;
-			radius(&c,d->radius);
+			if (!paint_set_box(u, &c, &task->area, d->radius,
+					   d->width, false)) {
+				errno = ERANGE;
+				return -1;
+			}
 			int32_t w=lv_area_get_width(&task->area),h=lv_area_get_height(&task->area);
 			int32_t bw=d->width;
 			if(bw>0&&w>0&&h>0&&p->sides){
@@ -1342,10 +1419,19 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 		}
 		case LV_DRAW_TASK_TYPE_BOX_SHADOW:{
 			lv_draw_box_shadow_dsc_t*d=task->draw_dsc;
+			int32_t pad = (d->width + 1) / 2 +
+				LV_ABS(d->spread) +
+				LV_MAX(LV_ABS(d->ofs_x), LV_ABS(d->ofs_y));
+
 			c.op=GFX2D_SHADOW,c.argb=argb(d->color),c.alpha=d->opa;
 			p->blur=d->width*FP/2,p->spread=d->spread*FP,p->offset[0]=d->ofs_x*FP,p->offset[1]=d->ofs_y*FP;
 			if(!d->bg_cover)c.flags|=GFX2D_SHADOW_KNOCKOUT;
-			radius(&c,d->radius);break;
+			if (!paint_set_box(u, &c, &task->area, d->radius,
+					   pad, false)) {
+				errno = ERANGE;
+				return -1;
+			}
+			break;
 		}
 		case LV_DRAW_TASK_TYPE_LINE:{
 			lv_draw_line_dsc_t*d=task->draw_dsc;
@@ -1369,10 +1455,10 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 		case LV_DRAW_TASK_TYPE_MASK_RECTANGLE:{
 			lv_draw_mask_rect_dsc_t*d=task->draw_dsc;
 			c.op=GFX2D_ROUND_RECT,c.flags|=GFX2D_DESTINATION_IN;
-			p->box[0]=(d->area.x1-u->layer->buf_area.x1)*FP;
-			p->box[1]=(d->area.y1-u->layer->buf_area.y1)*FP;
-			p->box[2]=lv_area_get_width(&d->area)*FP,p->box[3]=lv_area_get_height(&d->area)*FP;
-			radius(&c,d->radius);
+			if (!paint_set_box(u, &c, &d->area, d->radius, 0, false)) {
+				errno = ERANGE;
+				return -1;
+			}
 			if(task->_real_area.x1>=d->area.x1&&task->_real_area.y1>=d->area.y1&&
 				task->_real_area.x2<=d->area.x2&&task->_real_area.y2<=d->area.y2){
 				int32_t w=lv_area_get_width(&d->area),h=lv_area_get_height(&d->area);
@@ -1985,7 +2071,7 @@ static void render_begin(lv_event_t*event){
 		c->mapped_info.height==(uint32_t)lv_display_get_vertical_resolution(display)){
 		if(t->dest[0].id&&(t->pixels!=c->mapping||t->generation!=c->mapped_info.generation)){
 			(void)flush_target(t);
-			dest_release(t);
+			dest_release(t, true);
 		}
 		if(!t->dest[0].id&&
 			gui_gfx2d_bo_import(c,&c->mapped,c->mapped_info.width,c->mapped_info.height,
@@ -1993,11 +2079,23 @@ static void render_begin(lv_event_t*event){
 			t->pixels=c->mapping,t->generation=c->mapped_info.generation;
 		}
 		if(t->dest[0].id&&!t->dest[1].id){
-			if(gui_gfx2d_bo_create(c,c->mapped_info.width,c->mapped_info.height,
-				c->mapped_info.stride,FORMAT_BGRA8888,&t->dest[1])<0||
-				t->dest[1].stride!=c->mapped_info.stride||!t->dest[1].cpu){
-				if(t->dest[1].id)(void)gui_gfx2d_bo_release(c,&t->dest[1]);
-				t->swap_disabled=true;
+			if (t->dest_spare.id &&
+			    t->dest_spare.width == c->mapped_info.width &&
+			    t->dest_spare.height == c->mapped_info.height &&
+			    t->dest_spare.stride == c->mapped_info.stride &&
+			    t->dest_spare.cpu) {
+				t->dest[1] = t->dest_spare;
+				memset(&t->dest_spare, 0, sizeof(t->dest_spare));
+			} else if (gui_gfx2d_bo_create(
+					c, c->mapped_info.width,
+					c->mapped_info.height,
+					c->mapped_info.stride,
+					FORMAT_BGRA8888, &t->dest[1]) < 0 ||
+				   t->dest[1].stride != c->mapped_info.stride ||
+				   !t->dest[1].cpu) {
+				if (t->dest[1].id)
+					(void)gui_gfx2d_bo_release(c, &t->dest[1]);
+				t->swap_disabled = true;
 			}
 		}
 		if(t->dest[0].id&&t->dest[1].id&&!t->swap_disabled){
@@ -2155,7 +2253,7 @@ static void target_release(aux_gfx_target*t){
 				(unsigned long long)t->tasks[i],(unsigned long long)t->fallbacks[i]);
 	}
 	gui_gfx2d_fini(&t->pending);
-	dest_release(t);
+	dest_release(t, false);
 	while(t->layers){
 		aux_gfx_layer*entry=t->layers;t->layers=entry->next;
 		if(entry->bo.id)(void)gui_gfx2d_bo_release(t->client,&entry->bo);
@@ -2593,7 +2691,7 @@ void aux_lv_gfx2d_display_suspend(void *display)
 			continue;
 		generation_end(t);
 		(void)flush_target(t);
-		dest_release(t);
+		dest_release(t, false);
 		while (t->layers) {
 			aux_gfx_layer *entry = t->layers;
 
