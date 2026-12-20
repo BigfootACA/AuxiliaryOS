@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Boot Configuration
+Name[zh_CN]=启动配置
+Name[zh_TW]=開機設定
+Exec=/bin/pkgd pkg launch org.auxiliaryos.boot-config org.auxiliaryos.boot-config.Main
+Icon=bootmenu

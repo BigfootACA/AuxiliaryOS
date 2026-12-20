@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.abootimg",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Android Boot Image",
+    "localized": { "zh_CN": "安卓启动镜像", "zh_TW": "安卓啟動鏡像" }
+  },
+  "icon": "/icons/abootimg.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-abootimg.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.abootimg.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 640, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Boot Manager
+Name[zh_CN]=启动管理器
+Name[zh_TW]=開機管理程式
+Exec=/bin/pkgd pkg launch org.auxiliaryos.bootmenu org.auxiliaryos.bootmenu.Main
+Icon=bootmenu

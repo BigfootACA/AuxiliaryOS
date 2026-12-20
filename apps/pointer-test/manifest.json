@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.pointer-test",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Pointer Test",
+    "localized": { "zh_CN": "光标测试", "zh_TW": "游標測試" }
+  },
+  "icon": "/icons/pointer-test.svg",
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-pointer-test.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.pointer-test.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 640, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

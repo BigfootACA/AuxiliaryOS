@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Boot Linux
+Name[zh_CN]=启动Linux
+Name[zh_TW]=啟動Linux
+Exec=/bin/pkgd pkg launch org.auxiliaryos.boot-linux org.auxiliaryos.boot-linux.Main
+Icon=boot-linux

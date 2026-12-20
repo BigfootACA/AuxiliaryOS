@@ -11,3 +11,10 @@ aux.permission.system org.auxiliaryos.mount-manager
 aux.permission.system org.auxiliaryos.confmgr
 aux.permission.system org.auxiliaryos.busmgr
 aux.permission.system org.auxiliaryos.settings
+aux.permission.system org.auxiliaryos.abootimg
+aux.permission.system org.auxiliaryos.boot-config
+aux.permission.system org.auxiliaryos.registry-editor
+aux.permission.system org.auxiliaryos.boot-linux
+aux.permission.system org.auxiliaryos.uefi-dxe-load
+aux.permission.system org.auxiliaryos.bootmenu
+aux.permission.system org.auxiliaryos.terminal

@@ -6,7 +6,9 @@
 
 system-apps := calculator calendar clipboard \
 	log-viewer text-editor system-monitor file-manager image-viewer \
-	acpi emulated-input mount-manager confmgr busmgr settings
+	acpi emulated-input mount-manager confmgr busmgr settings \
+	abootimg boot-config registry-editor pointer-test \
+	boot-linux uefi-dxe-load bootmenu terminal
 
 # Native extension shared libraries for migrated system apps.
 # Each libaux-<name>.so links against libscript.so, libgui.so, liblvgl.so, libc.so
@@ -52,17 +54,29 @@ $(eval $(call system-app-native-rule,mount-manager,,))
 $(eval $(call system-app-native-rule,confmgr,$(O)/user/libconf.so,))
 $(eval $(call system-app-native-rule,busmgr,,))
 $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so,))
+$(eval $(call system-app-native-rule,abootimg,$(O)/user/abootimg/image.c.o $(O)/user/atomic-write.c.o,-I$(TOPDIR)/user/abootimg))
+$(eval $(call system-app-native-rule,boot-config,$(O)/user/libbcdedit.so $(O)/user/libhivex.so,-I$(TOPDIR)/user/libbcdedit -I$(TOPDIR)/libs/hivex/include))
+$(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core) $(O)/user/libhivex.so,-I$(TOPDIR)/user/regedit -I$(TOPDIR)/libs/hivex/include))
+$(eval $(call system-app-native-rule,pointer-test,,))
+$(eval $(call system-app-native-rule,boot-linux,,))
+$(eval $(call system-app-native-rule,uefi-dxe-load,,))
+$(eval $(call system-app-native-rule,bootmenu,,))
+$(eval $(call system-app-native-rule,terminal,,))
+
+system-app-icon-name-boot-config := bootmenu
+system-app-icon-name-registry-editor := settings
 
 # Pack rule: $(1) = app directory name (e.g. calculator)
 define system-app-rule
 system-app-srcs-$(1) := $$(shell find $(TOPDIR)/apps/$(1) -type f \
 	! -name '*.c' ! -name '*.h' 2>/dev/null | sort)
-system-app-icon-$(1) := $(TOPDIR)/data/icons/$(1).svg
+system-app-icon-name-$(1) ?= $(1)
+system-app-icon-$(1) := $(TOPDIR)/data/icons/$$(system-app-icon-name-$(1)).svg
 system-app-extra-deps-$(1) := $$(system-app-native-$(1)) \
 	$$(if $$(wildcard $$(system-app-icon-$(1))),$$(system-app-icon-$(1)))
 system-app-extra-args-$(1) := \
 	$$(if $$(system-app-native-$(1)),--add-file /lib/libaux-$(1).so=$$(system-app-native-$(1))) \
-	$$(if $$(wildcard $$(system-app-icon-$(1))),--add-file /icons/$(1).svg=$$(system-app-icon-$(1)))
+	$$(if $$(wildcard $$(system-app-icon-$(1))),--add-file /icons/$$(system-app-icon-name-$(1)).svg=$$(system-app-icon-$(1)))
 
 $(O)/apps/$(1).zip: $$(system-app-srcs-$(1)) \
 		$$(system-app-extra-deps-$(1)) $(TOPDIR)/utils/aux-app.py

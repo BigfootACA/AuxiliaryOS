@@ -1,0 +1,22 @@
+.panel {
+  padding: 10px;
+  padding-row: 8px;
+}
+
+.term-card {
+  padding: 10px;
+  min-height: 360px;
+}
+
+.term-view {
+  min-height: 340px;
+  font-family: monospace;
+  font-size: 13px;
+}
+
+.btn-row {
+  padding: 0px;
+  padding-column: 6px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
