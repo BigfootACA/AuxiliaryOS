@@ -494,8 +494,9 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 }
 
-static int apphost_tick(void*opaque){
-	apphost_runtime*runtime=opaque;lv_obj_t*root;
+static int apphost_tick(void *opaque)
+{
+	apphost_runtime *runtime = opaque;
 	int dispatched;
 	if(!runtime||runtime->failed||!runtime->ui||!runtime->engine.engine){
 		errno=EIO;return -1;
@@ -510,12 +511,8 @@ static int apphost_tick(void*opaque){
 		apphost_report_close(runtime);
 		aux_lv_app_request_quit();return 0;
 	}
-	if (aux_lv_script_ui_take_redraw(runtime->ui)) {
-		root = aux_lv_script_ui_root(runtime->ui);
-		if (root)
-			lv_obj_invalidate(root);
+	if (aux_lv_script_ui_take_redraw(runtime->ui))
 		aux_lv_app_request_redraw();
-	}
 	return 0;
 }
 
