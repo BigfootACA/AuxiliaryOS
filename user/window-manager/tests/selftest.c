@@ -1223,7 +1223,7 @@ static int wm_mock_window_answer(
 	WM_MOCK_INT("capabilities",window->capabilities);
 	WM_MOCK_INT("frame",window->frame);
 	ipcbus_write_key(writer,"title");
-	ipcbus_write_string(writer,window->title);
+	ipcbus_write_string(writer,window->title?window->title:"mock");
 	ipcbus_write_key(writer,"visible");
 	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 	ipcbus_write_key(writer,"focused");
@@ -1487,7 +1487,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"capabilities");
 		ipcbus_write_int(writer,wm_test_capabilities[index]?:7);
 		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
-		ipcbus_write_key(writer,"title");ipcbus_write_string(writer,window->title);
+		ipcbus_write_key(writer,"title");
+		ipcbus_write_string(writer,window->title?window->title:"mock");
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
 		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
@@ -1526,7 +1527,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"capabilities",window->capabilities);
 		wm_test_put_int(writer,"frame",(int64_t)window->frame);
 		ipcbus_write_key(writer,"title");
-		ipcbus_write_string(writer,window->title);
+		ipcbus_write_string(writer,window->title?window->title:"mock");
 		visible=(window->flags&WINDOW_STATE_VISIBLE)!=0;
 		focused=(window->flags&WINDOW_STATE_FOCUSED)!=0;
 		manager=(window->flags&WINDOW_STATE_MANAGER)!=0;
