@@ -120,11 +120,14 @@ void settings_live_information_show_network(void*opaque){
 		);
 		settings_live_information_add(information,line,NULL,NULL);
 		snprintf(
-			line,sizeof(line),"  IPv4 %s%s%s, MAC %s",item->address_valid?item->ipv4:"--",
-			item->address_valid&&item->netmask[0]?" / ":"",
-			item->address_valid&&item->netmask[0]?item->netmask:"",mac
+			line, sizeof(line), "  IPv4 %s%s%s",
+			item->address_valid ? item->ipv4 : "--",
+			item->address_valid && item->netmask[0] ? " / " : "",
+			item->address_valid && item->netmask[0] ? item->netmask : ""
 		);
-		settings_live_information_add(information,line,NULL,NULL);
+		settings_live_information_add(information, line, NULL, NULL);
+		snprintf(line, sizeof(line), "  MAC %s", mac);
+		settings_live_information_add(information, line, NULL, NULL);
 	}
 }
 

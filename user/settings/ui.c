@@ -364,6 +364,7 @@ static void settings_go(settings_view_id page){
 static settings_view_id settings_parent_page(settings_view_id page){
 	switch(page){
 	case SETTINGS_VIEW_TIMEZONE:return SETTINGS_VIEW_DATETIME;
+	case SETTINGS_VIEW_LOCK:return SETTINGS_VIEW_SECURITY;
 	case SETTINGS_VIEW_PIN:return SETTINGS_VIEW_LOCK;
 	case SETTINGS_VIEW_CUTOUT:return SETTINGS_VIEW_DISPLAY;
 	case SETTINGS_VIEW_WIFI_PASSWORD:return SETTINGS_VIEW_WIFI;
@@ -477,8 +478,8 @@ static lv_obj_t*settings_action_item(
 	const char*action,lv_event_cb_t callback,void*user
 ){
 	lv_obj_t*item=settings_static_item(list,icon,headline,supporting);
-	lv_obj_t*button=aux_m3_button(
-		aux_m3_list_item_trailing(item),AUX_M3_BUTTON_TEXT,NULL,action
+	lv_obj_t *button = aux_m3_button(
+		aux_m3_list_item_trailing(item), AUX_M3_BUTTON_TONAL, NULL, action
 	);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
 	return item;
@@ -519,6 +520,8 @@ static const char*settings_wifi_state_label(const char*state){
 }
 
 static const char*settings_wifi_auth_label(const char*authentication){
+	if (!strcmp(authentication, "idle"))
+		return _("Not connected");
 	if(!strcmp(authentication,"scanning"))return _("Scanning");
 	if(!strcmp(authentication,"authenticating"))return _("Authenticating");
 	if(!strcmp(authentication,"associating"))return _("Associating");
@@ -636,6 +639,11 @@ static void settings_choose_nav(uintptr_t value){
 	settings_commit(&previous);
 }
 
+static void settings_nav_choice_clicked(lv_event_t *event)
+{
+	settings_choose_nav((uintptr_t)lv_event_get_user_data(event));
+}
+
 static const char*settings_gesture_sensitivity_label(uint32_t value){
 	switch(value){
 	case 0:return _("Low");
@@ -665,6 +673,11 @@ static void settings_shift_gesture_edge(lv_event_t*event){
 	if(value==previous.gesture_edge_width_dp)return;
 	settings_main.prefs.gesture_edge_width_dp=value;
 	settings_commit(&previous);
+}
+
+static void settings_gesture_sensitivity_choice_clicked(lv_event_t *event)
+{
+	settings_choose_gesture_sensitivity((uintptr_t)lv_event_get_user_data(event));
 }
 
 static void settings_gesture_handle_toggled(lv_event_t*event){
@@ -1337,7 +1350,7 @@ static void settings_page_home(lv_obj_t *root)
 	(void)settings_link(list, LV_SYMBOL_LIST, _("Logging"), NULL, SETTINGS_VIEW_LOGGING);
 	(void)settings_link(list, LV_SYMBOL_DRIVE, _("Boot entries"), NULL, SETTINGS_VIEW_BOOT);
 	(void)settings_link(list, SETTINGS_ICON_DESKTOP, _("Firmware"), NULL, SETTINGS_VIEW_FIRMWARE);
-	(void)settings_link(list, LV_SYMBOL_SETTINGS, _("System"), NULL, SETTINGS_VIEW_SYSTEM);
+	(void)settings_link(list, LV_SYMBOL_SETTINGS, _("System info"), NULL, SETTINGS_VIEW_SYSTEM);
 
 	(void)aux_m3_section(page, _("About device"));
 	list = aux_m3_list(page);
@@ -1376,8 +1389,11 @@ static void settings_page_display(lv_obj_t*root){
 	};
 	char line[96];
 	lv_obj_t*page=settings_page_begin(root,_("Display"),SETTINGS_VIEW_HOME);
-	lv_obj_t*list=aux_m3_list(page);
-	lv_obj_t*item;
+	lv_obj_t *list;
+	lv_obj_t *item;
+
+	(void)aux_m3_section(page, _("Display mode"));
+	list = aux_m3_list(page);
 	settings_main.choose=settings_choose_mode;
 	for(size_t index=0;index<sizeof(modes)/sizeof(modes[0]);index++)(void)settings_choice(
 		list,settings_mode_label(modes[index]),modes[index],settings_main.prefs.mode==modes[index]
@@ -1435,22 +1451,34 @@ static void settings_page_pointer(lv_obj_t*root){
 	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_pointer_speed_step,(void*)1);
 }
 
-static void settings_page_nav(lv_obj_t*root){
-	static const shell_prefs_nav navs[]={SHELL_PREFS_NAV_BUTTONS,SHELL_PREFS_NAV_GESTURES};
-	lv_obj_t*page=settings_page_begin(root,_("Navigation"),SETTINGS_VIEW_HOME);
-	lv_obj_t*list=aux_m3_list(page);
-	lv_obj_t*item,*control;
-	settings_main.choose=settings_choose_nav;
-	for(size_t index=0;index<sizeof(navs)/sizeof(navs[0]);index++)(void)settings_choice(
-		list,settings_nav_label(navs[index]),navs[index],settings_main.prefs.nav==navs[index]
-	);
-	(void)aux_m3_section(page,_("Gesture navigation"));
-	list=aux_m3_list(page);
-	settings_main.choose=settings_choose_gesture_sensitivity;
-	for(uint32_t index=0;index<3;index++)(void)settings_choice(
-		list,settings_gesture_sensitivity_label(index),index,
-		settings_main.prefs.gesture_sensitivity==index
-	);
+static void settings_page_nav(lv_obj_t *root)
+{
+	static const shell_prefs_nav navs[] = {
+		SHELL_PREFS_NAV_BUTTONS,
+		SHELL_PREFS_NAV_GESTURES,
+	};
+	lv_obj_t *page = settings_page_begin(root, _("Navigation"), SETTINGS_VIEW_HOME);
+	lv_obj_t *list;
+	lv_obj_t *item, *control;
+
+	(void)aux_m3_section(page, _("Navigation mode"));
+	list = aux_m3_list(page);
+	for (size_t index = 0; index < sizeof(navs) / sizeof(navs[0]); index++)
+		(void)settings_choice_with_cb(
+			list, settings_nav_label(navs[index]), navs[index],
+			settings_main.prefs.nav == navs[index],
+			settings_nav_choice_clicked
+		);
+	(void)aux_m3_section(page, _("Gesture sensitivity"));
+	list = aux_m3_list(page);
+	for (uint32_t index = 0; index < 3; index++)
+		(void)settings_choice_with_cb(
+			list, settings_gesture_sensitivity_label(index), index,
+			settings_main.prefs.gesture_sensitivity == index,
+			settings_gesture_sensitivity_choice_clicked
+		);
+	(void)aux_m3_section(page, _("Gesture options"));
+	list = aux_m3_list(page);
 	{
 		char edge[32];
 		lv_obj_t*edge_item;
@@ -1459,12 +1487,16 @@ static void settings_page_nav(lv_obj_t*root){
 		(void)settings_step_button(edge_item,LV_SYMBOL_MINUS,settings_shift_gesture_edge,NULL);
 		(void)settings_step_button(edge_item,LV_SYMBOL_PLUS,settings_shift_gesture_edge,(void*)1);
 	}
-	item=aux_m3_list_item(list,NULL,_("Gesture bar"),NULL);
-	control=aux_m3_list_item_switch(item,settings_main.prefs.gesture_handle_visible);
-	lv_obj_add_event_cb(control,settings_gesture_handle_toggled,LV_EVENT_VALUE_CHANGED,NULL);
-	item=aux_m3_list_item(list,NULL,_("Immersive gestures"),NULL);
-	control=aux_m3_list_item_switch(item,settings_main.prefs.gesture_immersive);
-	lv_obj_add_event_cb(control,settings_gesture_immersive_toggled,LV_EVENT_VALUE_CHANGED,NULL);
+	item = aux_m3_list_item(list, NULL, _("Gesture bar"),
+				_("Show home indicator at bottom"));
+	control = aux_m3_list_item_switch(item, settings_main.prefs.gesture_handle_visible);
+	lv_obj_add_event_cb(control, settings_gesture_handle_toggled,
+			    LV_EVENT_VALUE_CHANGED, NULL);
+	item = aux_m3_list_item(list, NULL, _("Immersive gestures"),
+				_("Hide system bars in apps"));
+	control = aux_m3_list_item_switch(item, settings_main.prefs.gesture_immersive);
+	lv_obj_add_event_cb(control, settings_gesture_immersive_toggled,
+			    LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 static void settings_page_language(lv_obj_t*root){
@@ -1600,7 +1632,8 @@ static void settings_page_timezone(lv_obj_t*root){
 static void settings_page_lock(lv_obj_t*root){
 	const settings_idle_lock_option*current,*option;
 	bool has_pin=settings_main.prefs.lock_pin_hash[0]!=0;
-	lv_obj_t*page=settings_page_begin(root,_("Lock"),SETTINGS_VIEW_HOME);
+	lv_obj_t *page = settings_page_begin(root, _("Lock"),
+					     SETTINGS_VIEW_SECURITY);
 	lv_obj_t*list=aux_m3_list(page);
 	lv_obj_t*item=aux_m3_list_item(list,SETTINGS_ICON_LOCK,_("Lock"),NULL);
 	lv_obj_t*control=aux_m3_list_item_switch(item,settings_main.prefs.lock_enabled);
@@ -2026,22 +2059,59 @@ static void settings_page_bluetooth(lv_obj_t*root){
 	lv_obj_t*bar=lv_obj_get_child(root,0),*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	settings_main.bt_refresh=action;
 	lv_obj_add_event_cb(action,settings_redraw_clicked,LV_EVENT_CLICKED,NULL);
-	if(settings_bluetooth_refresh(bt)<0){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,_("Bluetooth is unavailable"));return;}
-	if(bt_int(bt->state,"StoreError"))
-		(void)aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,_("Bonds are kept until restart while secure storage is unavailable."));
-	ipcbus_value*adapters=ipcbus_value_get(bt->state,"Adapters");
-	if(!ipcbus_value_count(adapters))(void)aux_m3_text(page,AUX_M3_TEXT_BODY,_("No Bluetooth adapter"));
-	for(size_t i=0;i<ipcbus_value_count(adapters);i++){
-		const ipcbus_value*a=ipcbus_value_at(adapters,i);const char*path=bt_string(a,"Path");
-		if(!path)continue;
-		(void)aux_m3_section(page,bt_string(a,"Address")?:_("Bluetooth adapter"));
-		lv_obj_t*list=aux_m3_list(page);
-		settings_bt_action(list,bt_bool(a,"Powered")?_("Turn off"):_("Turn on"),NULL,path,"SetPowered",ipcbus_value_bool(!bt_bool(a,"Powered")));
-		settings_bt_action(list,bt_bool(a,"Blocked")?_("Unblock radio"):_("Block radio"),NULL,path,"SetBlocked",ipcbus_value_bool(!bt_bool(a,"Blocked")));
-		if(bt_bool(a,"Powered")){
-			settings_bt_action(list,_("Find devices"),NULL,path,"StartDiscovery",NULL);
-			settings_bt_action(list,_("Stop discovery"),NULL,path,"StopDiscovery",NULL);
-			settings_bt_action(list,bt_bool(a,"Connectable")?_("Stop accepting connections"):_("Allow incoming connections"),NULL,path,"SetConnectable",ipcbus_value_bool(!bt_bool(a,"Connectable")));
+	if (settings_bluetooth_refresh(bt) < 0) {
+		lv_obj_t *list = aux_m3_list(page);
+
+		(void)settings_static_item(list, LV_SYMBOL_BLUETOOTH,
+					   _("Bluetooth is unavailable"),
+					   _("No Bluetooth service is published over ipcbus."));
+		return;
+	}
+	if (bt_int(bt->state, "StoreError")) {
+		lv_obj_t *list = aux_m3_list(page);
+
+		(void)settings_static_item(
+			list, LV_SYMBOL_WARNING, _("Temporary pairing storage"),
+			_("Bonds are kept until restart while secure storage is unavailable.")
+		);
+	}
+	{
+		ipcbus_value *adapters = ipcbus_value_get(bt->state, "Adapters");
+
+		if (!ipcbus_value_count(adapters)) {
+			lv_obj_t *list = aux_m3_list(page);
+
+			(void)settings_static_item(list, LV_SYMBOL_BLUETOOTH,
+						   _("No Bluetooth adapter"),
+						   _("No Bluetooth radio was detected."));
+		}
+		for (size_t i = 0; i < ipcbus_value_count(adapters); i++) {
+			const ipcbus_value *a = ipcbus_value_at(adapters, i);
+			const char *path = bt_string(a, "Path");
+
+			if (!path)
+				continue;
+			(void)aux_m3_section(page, bt_string(a, "Address") ?: _("Bluetooth adapter"));
+			lv_obj_t *list = aux_m3_list(page);
+
+			settings_bt_action(list, bt_bool(a, "Powered") ? _("Turn off") : _("Turn on"),
+					   NULL, path, "SetPowered",
+					   ipcbus_value_bool(!bt_bool(a, "Powered")));
+			settings_bt_action(list, bt_bool(a, "Blocked") ? _("Unblock radio") : _("Block radio"),
+					   NULL, path, "SetBlocked",
+					   ipcbus_value_bool(!bt_bool(a, "Blocked")));
+			if (bt_bool(a, "Powered")) {
+				settings_bt_action(list, _("Find devices"), NULL, path,
+						   "StartDiscovery", NULL);
+				settings_bt_action(list, _("Stop discovery"), NULL, path,
+						   "StopDiscovery", NULL);
+				settings_bt_action(list,
+						   bt_bool(a, "Connectable") ?
+						   _("Stop accepting connections") :
+						   _("Allow incoming connections"),
+						   NULL, path, "SetConnectable",
+						   ipcbus_value_bool(!bt_bool(a, "Connectable")));
+			}
 		}
 	}
 	const ipcbus_value*devices=ipcbus_value_get(bt->state,"Devices");
@@ -2090,13 +2160,28 @@ static void settings_page_bluetooth(lv_obj_t*root){
 		explicit_bzero(&settings_main.bt_drafts[i],sizeof(settings_main.bt_drafts[i]));
 }
 
-static void settings_page_about(lv_obj_t*root){
-	lv_obj_t*page=settings_page_begin(root,_("About"),SETTINGS_VIEW_HOME);
-	lv_obj_t*card=aux_m3_card(page,AUX_M3_CARD_FILLED);
-	lv_obj_t*text;
-	(void)aux_m3_text(card,AUX_M3_TEXT_TITLE,_("AuxiliaryOS Settings"));
-	text=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,_("Mobile + desktop shell prefs"));
+static void settings_page_about(lv_obj_t *root)
+{
+	lv_obj_t *page = settings_page_begin(root, _("About"), SETTINGS_VIEW_HOME);
+	lv_obj_t *card = aux_m3_card(page, AUX_M3_CARD_FILLED);
+	lv_obj_t *list, *text;
+	const settings_system_info *info;
+	char line[160];
+
+	(void)settings_model_refresh(&settings_main.information.model, SETTINGS_PAGE_SYSTEM);
+	info = &settings_main.information.model.system;
+	(void)aux_m3_text(card, AUX_M3_TEXT_TITLE, _("AuxiliaryOS"));
+	snprintf(line, sizeof(line), "%s %s",
+		 info->sysname[0] ? info->sysname : "AuxiliaryOS",
+		 info->release[0] ? info->release : "");
+	text = aux_m3_text(card, AUX_M3_TEXT_BODY_SMALL, line);
+	lv_obj_set_width(text, LV_PCT(100));
+	lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
 	aux_m3_text_set_variant(text);
+	list = aux_m3_list(page);
+	settings_fact(list, _("Architecture"), info->machine[0] ? info->machine : "--");
+	settings_fact(list, _("Hostname"), info->nodename[0] ? info->nodename : "--");
+	settings_fact(list, _("Processor"), info->cpu_name[0] ? info->cpu_name : "--");
 }
 
 static void settings_page_wifi(lv_obj_t*root){
@@ -2318,9 +2403,10 @@ static void settings_page_boot(lv_obj_t*root){
 			_("No boot manager is published over ipcbus."));
 		return;
 	}
-	snprintf(line,sizeof(line),"%llu",(unsigned long long)services->boot_generation);
-	(void)settings_action_item(list,LV_SYMBOL_REFRESH,_("Rescan boot entries"),line,
-		_("Rescan"),settings_boot_rescan_clicked,NULL);
+	snprintf(line, sizeof(line), _("Generation %llu"),
+		 (unsigned long long)services->boot_generation);
+	(void)settings_action_item(list, LV_SYMBOL_REFRESH, _("Rescan boot entries"), line,
+		_("Rescan"), settings_boot_rescan_clicked, NULL);
 	for(size_t index=0;index<services->boot_count;index++){
 		const settings_boot_entry*entry=&services->boot[index];
 		const char*detail=entry->detail[0]?entry->detail:entry->version;
@@ -2371,8 +2457,9 @@ static void settings_page_security(lv_obj_t*root){
 	lv_obj_t*list=aux_m3_list(page);
 	(void)settings_link(list,SETTINGS_ICON_LOCK,_("Lock screen"),
 		settings_main.prefs.lock_enabled?_("Enabled"):_("Disabled"),SETTINGS_VIEW_LOCK);
-	(void)settings_static_item(list,SETTINGS_ICON_LOCK,_("PIN"),
-		settings_main.prefs.lock_pin_hash[0]?_("Configured"):_("Not configured"));
+	(void)settings_link(list, SETTINGS_ICON_LOCK, _("PIN"),
+		settings_main.prefs.lock_pin_hash[0] ? _("Configured") : _("Not configured"),
+		SETTINGS_VIEW_LOCK);
 	(void)aux_m3_section(page,_("Secrets"));
 	list=aux_m3_list(page);
 	(void)settings_static_item(list,LV_SYMBOL_KEYBOARD,_("Secret service"),
@@ -2422,9 +2509,15 @@ static void settings_page_notifications(lv_obj_t*root){
 	(void)settings_choice(list,_("Off"),0,mode==0);
 	(void)settings_choice(list,_("Priority only"),1,mode==1);
 	(void)settings_choice(list,_("Total silence"),2,mode==2);
-	snprintf(mode_text,sizeof(mode_text),"%s: %s",_("Do not disturb"),
-		!policy->dnd?_("Off"):policy->dnd_allow_critical?_("Priority only"):_("Total silence"));
-	(void)settings_static_item(list,NULL,mode_text,NULL);
+	snprintf(mode_text, sizeof(mode_text), "%s: %s", _("Do not disturb"),
+		 !policy->dnd ? _("Off") :
+		 policy->dnd_allow_critical ? _("Priority only") : _("Total silence"));
+	{
+		lv_obj_t *caption = aux_m3_text(page, AUX_M3_TEXT_BODY_SMALL, mode_text);
+
+		lv_obj_set_style_pad_left(caption, aux_m3_dp(16), 0);
+		aux_m3_text_set_variant(caption);
+	}
 	(void)aux_m3_section(page,_("Channels"));
 	list=aux_m3_list(page);
 	if(!policy->count){
@@ -2856,11 +2949,19 @@ static void settings_render_async(void*unused){
 }
 
 void settings_build(lv_obj_t*screen,void*opaque){
+	shell_prefs fresh;
 	(void)opaque;
 	if(!settings_main.window)settings_main.window=
 		aux_lv_window_for_display(lv_obj_get_display(screen));
 	if(settings_main.window&&settings_main.focused)
 		aux_lv_window_become_default(settings_main.window);
+	shell_prefs_init(&fresh);
+	if (shell_prefs_load(&fresh, NULL) == 0) {
+		settings_main.prefs.theme = fresh.theme;
+		snprintf(settings_main.prefs.theme_pack,
+			 sizeof(settings_main.prefs.theme_pack), "%s",
+			 fresh.theme_pack);
+	}
 	settings_main.screen=screen;
 	if(settings_main.window)(void)aux_lv_window_set_secure_input(
 		settings_main.window,settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD||
