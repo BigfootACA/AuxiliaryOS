@@ -647,6 +647,8 @@ typedef struct shell_state{
 	uint64_t accessibility_due_ms;
 	uint64_t wm_transition_quiet_until_ms;
 	uint64_t mobile_app_bars_due_ms;
+	bool theme_cycle_pending;
+	bool mobile_foreground_app;
 	desktop_shell_input_specs pending_inputs;
 	pid_t supervisor_pid;
 	struct{
@@ -3179,6 +3181,13 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	const lv_image_dsc_t*src;
 	lv_obj_t*img;
 	if(!state||!screen)return;
+	if (state->wallpaper_object && state->window) {
+		const lv_image_dsc_t *old = (const lv_image_dsc_t *)
+			lv_image_get_src(state->wallpaper_object);
+
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
+					   old ? old->data : NULL);
+	}
 	state->wallpaper_object=NULL;
 	shell_wallpaper_runtime_reset(&state->wallpaper_runtime);
 	shell_wallpaper_release();
@@ -3645,8 +3654,9 @@ static int shell_refresh_output_caps(shell_state*state){
 }
 
 static uint32_t shell_ime_height(const shell_state*state){
-	uint32_t h=shell_prefs_scale(308,state->prefs.dpi);
-	if(state->height&&h>state->height/2U)h=state->height/2U;
+	uint32_t dp=state&&state->ime.show_extra_bar?266U:228U;
+	uint32_t h=shell_prefs_scale(dp,state->prefs.dpi);
+	if(state->height&&h>(state->height*42U)/100U)h=(state->height*42U)/100U;
 	return h;
 }
 
@@ -3964,6 +3974,32 @@ static bool shell_poll_notifications(shell_state*state){
 	)<0)return false;
 	return changed;
 }
+
+static void shell_refresh_mobile_workspace(shell_state*state);
+static void shell_refresh_desktop_launcher(shell_state*state);
+static lv_obj_t*shell_create_icon_tile(
+	shell_state*state,lv_obj_t*parent,const char*program,
+	uint32_t size,uint32_t image_size
+);
+static void shell_show_launch_overlay(shell_state*state);
+static void shell_hide_launch_overlay(shell_state*state);
+static void shell_abort_launch(shell_state*state,const char*reason);
+static void shell_clear_children(lv_obj_t*obj);
+static void shell_refresh_mobile_nav_opts(shell_state *state, bool animate);
+static void shell_refresh_mobile_nav(shell_state*state);
+static lv_color_t shell_mobile_overlay_color(const shell_state*state);
+static void shell_set_shade_open(shell_state*state,bool open);
+static void shell_close_shade_immediate(shell_state*state);
+static int32_t shell_shade_closed_y(const shell_state*state);
+static void shell_shade_apply_progress(shell_state*state,int32_t y);
+static void shell_shade_animate_to(shell_state*state,int32_t target_y,bool closing);
+static bool shell_refresh_shade(shell_state*state);
+static void shell_refresh_status_bar(shell_state*state);
+static void shell_build_mobile_nav_buttons(shell_state*state);
+static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
+static int shell_build_ui(shell_state*state);
+static int shell_save_prefs(const shell_state*state);
+static int shell_toggle_rotation_lock(shell_state*state);
 
 static int shell_ambient_get_brightness(void*opaque,uint32_t*level){
 	shell_state*state=opaque;
@@ -4470,7 +4506,7 @@ static void shell_go_home_apply(shell_state*state,bool defer_present){
 		  !lv_obj_has_flag(state->mobile_home_snapshot_img,LV_OBJ_FLAG_HIDDEN)))&&
 		!state->mobile_task_grid&&!state->mobile_task_empty&&
 		!state->search_query_length){
-		shell_refresh_mobile_nav(state);
+		shell_refresh_mobile_nav_opts(state, false);
 		shell_refresh_status_bar(state);
 	}else{
 		shell_refresh_mobile_workspace(state);
@@ -4646,19 +4682,22 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		state->mobile_app_bars_due_ms=0;
 		return 0;
 	}
-	/* Smoothly transition the status and navigation bars right as the app opens. */
+	/* Paint solid status/nav bars once before zoom so shell stays quiet during transition. */
 	if(from_home&&window_id&&state->window&&shell_motion_enabled(state)){
 		state->recents_cleanup_due_ms=0;
 		state->mobile_app_bars_due_ms = 0;
-		shell_refresh_mobile_nav(state);
+		shell_refresh_mobile_nav_opts(state, false);
+		(void)shell_present_blit(state->window);
+		state->wm_transition_quiet_until_ms = shell_now_ms() + 260U;
 		return 0;
 	}
-	/* Keep Home's wallpaper bars across a cold-open expand; switch on cleanup. */
+	/* Paint solid bars before cold launch overlay so they never race the zoom. */
 	if (from_home && !window_id && state->launch_waiting &&
 	    state->window && shell_motion_enabled(state)) {
 		state->recents_cleanup_due_ms = 0;
 		state->mobile_app_bars_due_ms = 0;
 		state->mobile_tasks_signature_valid = false;
+		shell_refresh_mobile_nav_opts(state, false);
 		shell_show_launch_overlay(state);
 		return 0;
 	}
@@ -7677,6 +7716,8 @@ static void shell_search_focus(lv_event_t *event)
 	    shell_ensure_ime(&shell_main) == 0) {
 		now = shell_now_ms();
 		shell_main.ime_poll_after_ms = 0;
+		shell_ime_set_terminal(&shell_main.ime, false);
+		shell_place_ime(&shell_main);
 		shell_ime_show(&shell_main.ime, aux_lv_window_id(shell_main.window), 0);
 		(void)now;
 	}
@@ -8853,31 +8894,54 @@ static int shell_save_prefs(const shell_state*state){
 	return 0;
 }
 
-static void shell_cycle_theme(lv_event_t*event){
-	shell_mobile_view view;
-	size_t depth;
-	if(event&&(!shell_main.shade_open||shell_main.shade_dragging))return;
-	if(shell_main.prefs.theme==SHELL_PREFS_THEME_LIGHT)
-		shell_main.prefs.theme=SHELL_PREFS_THEME_DARK;
-	else shell_main.prefs.theme=SHELL_PREFS_THEME_LIGHT;
+/*
+ * Defer rebuilding the shell UI until after LVGL finishes dispatching the click
+ * on the shade tile; destroying shade_window mid-event frees the active indev target.
+ */
+static void shell_cycle_theme(lv_event_t *event)
+{
+	(void)event;
+	if (shell_main.prefs.theme == SHELL_PREFS_THEME_LIGHT)
+		shell_main.prefs.theme = SHELL_PREFS_THEME_DARK;
+	else
+		shell_main.prefs.theme = SHELL_PREFS_THEME_LIGHT;
+	snprintf(shell_main.prefs.theme_pack, sizeof(shell_main.prefs.theme_pack),
+		 "%s", shell_prefs_theme_pack_default(shell_main.prefs.theme));
 	shell_sync_from_prefs(&shell_main);
 	(void)shell_save_prefs(&shell_main);
-	view=shell_main.mobile_view;
-	depth=shell_main.mobile_history.count;
-	shell_apply_theme(&shell_main);
-	if(shell_main.window)aux_lv_window_set_dpi(shell_main.window,shell_main.prefs.dpi);
-	if(shell_build_ui(&shell_main)<0){
-		shell_main.mobile_view=view;
-		shell_main.mobile_history.count=depth;
+	shell_main.theme_cycle_pending = true;
+}
+
+static void shell_apply_pending_theme_cycle(shell_state *state)
+{
+	shell_mobile_view view;
+	size_t depth;
+	bool shade_open;
+
+	if (!state || !state->theme_cycle_pending)
+		return;
+	state->theme_cycle_pending = false;
+	view = state->mobile_view;
+	depth = state->mobile_history.count;
+	shade_open = state->shade_open;
+	shell_apply_theme(state);
+	if (state->window)
+		aux_lv_window_set_dpi(state->window, state->prefs.dpi);
+	if (shell_build_ui(state) < 0) {
+		state->mobile_view = view;
+		state->mobile_history.count = depth;
 		return;
 	}
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
-		shell_main.mobile_view=view;
-		shell_main.mobile_history.count=depth;
-		shell_refresh_mobile_workspace(&shell_main);
+	if (state->ui_mode == SHELL_MODE_MOBILE) {
+		state->mobile_view = view;
+		state->mobile_history.count = depth;
+		shell_refresh_mobile_workspace(state);
+		shell_set_shade_open(state, shade_open);
 	}
-	shell_place_ime(&shell_main);
-	(void)shell_present_blit(shell_main.window);
+	shell_ime_sync_theme(&state->ime);
+	shell_place_ime(state);
+	shell_destroy_fps_overlay(state);
+	(void)shell_present_blit(state->window);
 }
 
 static void shell_clear_notifs(lv_event_t*event){
@@ -10690,9 +10754,38 @@ static bool shell_build_mobile_tasks(shell_state*state){
 			state->recents_origin_window_birth=0;
 		}
 	}
-	state->active_task=desktop_shell_task_active_index(
-		windows,count,previous_active
-	);
+	{
+		size_t selected = SIZE_MAX;
+
+		for (size_t index = 0; index < count; index++) {
+			if (windows[index].flags & WINDOW_STATE_FOCUSED) {
+				selected = index;
+				break;
+			}
+		}
+		if (selected == SIZE_MAX && previous_active) {
+			for (size_t index = 0; index < count; index++) {
+				if (windows[index].id == previous_active) {
+					selected = index;
+					break;
+				}
+			}
+		}
+		if (selected == SIZE_MAX) {
+			for (size_t m = 0; m < state->mobile_mru.count && selected == SIZE_MAX; m++) {
+				for (size_t index = 0; index < count; index++) {
+					if (windows[index].id == state->mobile_mru.items[m].id &&
+					    windows[index].birth == state->mobile_mru.items[m].birth) {
+						selected = index;
+						break;
+					}
+				}
+			}
+		}
+		if (selected == SIZE_MAX && count)
+			selected = count - 1U;
+		state->active_task = selected;
+	}
 	if(state->active_task<count){
 		const struct wm_window_info*active=&windows[state->active_task];
 		strncpy(
@@ -10737,10 +10830,20 @@ static bool shell_build_mobile_tasks(shell_state*state){
 				if(index==state->active_task)active_snap=snap;
 			}
 		}
-		/* Recents open on the application that was in front, snapped to center. */
-		if(active_snap){
-			lv_obj_scroll_to_view(active_snap,LV_ANIM_OFF);
-			lv_obj_update_snap(grid,LV_ANIM_OFF);
+		/* Recents open centered on the most recently active/opened task. */
+		lv_obj_update_layout(grid);
+		if (active_snap) {
+			lv_area_t grid_area, snap_area;
+			int32_t target_x;
+
+			lv_obj_get_coords(grid, &grid_area);
+			lv_obj_get_coords(active_snap, &snap_area);
+			target_x = ((snap_area.x1 + snap_area.x2) -
+				    (grid_area.x1 + grid_area.x2)) / 2;
+			if (target_x < 0)
+				target_x = 0;
+			lv_obj_scroll_to_x(grid, target_x, LV_ANIM_OFF);
+			lv_obj_update_snap(grid, LV_ANIM_OFF);
 			lv_obj_update_layout(grid);
 		}
 		if(content&&state->active_task<count){
@@ -10968,10 +11071,13 @@ static void shell_show_launch_overlay(shell_state*state){
 	}
 }
 
-/* Text and marks drawn straight on the wallpaper: dark on a light theme's, light elsewhere. */
-static lv_color_t shell_mobile_overlay_color(const shell_state*state){
-	if(state->prefs.theme==SHELL_PREFS_THEME_HIGH_CONTRAST)return state->theme.foreground;
-	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)return lv_color_hex(0x1c1c1e);
+/* Text and marks drawn straight on the wallpaper: dark on light wallpapers, white elsewhere. */
+static lv_color_t shell_mobile_overlay_color(const shell_state *state)
+{
+	if (state->prefs.theme == SHELL_PREFS_THEME_HIGH_CONTRAST)
+		return state->theme.foreground;
+	if (shell_wallpaper_is_light(state->prefs.wallpaper, state->prefs.theme))
+		return lv_color_hex(0x1c1c1e);
 	return lv_color_white();
 }
 
@@ -10979,12 +11085,16 @@ static lv_color_t shell_mobile_overlay_color(const shell_state*state){
  * Over home and recents the bars are clear so the wallpaper runs edge to edge;
  * behind an application they take the theme's surface, as a phone's do.
  */
-static void shell_refresh_mobile_nav(shell_state*state){
-	bool solid=state->mobile_view==SHELL_MOBILE_APP;
+static void shell_refresh_mobile_nav_opts(shell_state *state, bool animate)
+{
+	bool solid = state->mobile_view == SHELL_MOBILE_APP ||
+		(state->mobile_view == SHELL_MOBILE_HOME &&
+		 state->mobile_foreground_app);
 	bool recents=state->mobile_view==SHELL_MOBILE_TASKS;
 	bool anim_scrim=recents&&state->mobile_tasks_scrim_anim&&shell_motion_enabled(state);
 	bool scrim_running=recents&&!anim_scrim&&lv_anim_get(state,shell_anim_recents_scrim)!=NULL;
-	lv_color_t ink=solid?state->theme.foreground:shell_mobile_overlay_color(state);
+	lv_color_t ink = solid ? state->theme.foreground :
+		(recents ? lv_color_white() : shell_mobile_overlay_color(state));
 	lv_color_t bar_bg=(recents&&!state->wallpaper_object)?lv_color_black():state->theme.surface;
 	lv_opa_t bar_opa=solid?LV_OPA_COVER:
 		((recents&&!state->wallpaper_object)?(anim_scrim?LV_OPA_TRANSP:LV_OPA_50):LV_OPA_TRANSP);
@@ -10998,7 +11108,8 @@ static void shell_refresh_mobile_nav(shell_state*state){
 		lv_obj_set_style_bg_color(bars[bar], bar_bg, 0);
 	}
 	if (!scrim_running) {
-		if (shell_motion_enabled(state) && bar_opa != state->mobile_bars_opa) {
+		if (animate && shell_motion_enabled(state) &&
+		    bar_opa != state->mobile_bars_opa) {
 			lv_anim_t anim;
 
 			lv_anim_init(&anim);
@@ -11037,6 +11148,11 @@ static void shell_refresh_mobile_nav(shell_state*state){
 		lv_obj_set_style_border_color(mark,ink,0);
 	}
 	shell_refresh_gesture_chrome(state);
+}
+
+static void shell_refresh_mobile_nav(shell_state *state)
+{
+	shell_refresh_mobile_nav_opts(state, true);
 }
 
 static void shell_refresh_gesture_chrome(shell_state*state){
@@ -11448,6 +11564,25 @@ static bool shell_refresh_tasks(shell_state*state){
 				shell_hide_launch_overlay(state);
 			}
 			break;
+		}
+	}
+	{
+		bool has_visible = false;
+
+		for (size_t index = 0; index < count; index++) {
+			if (windows[index].flags & WINDOW_STATE_VISIBLE) {
+				has_visible = true;
+				break;
+			}
+		}
+		if (state->ui_mode == SHELL_MODE_MOBILE &&
+		    state->mobile_foreground_app != has_visible) {
+			state->mobile_foreground_app = has_visible;
+			if (state->mobile_view == SHELL_MOBILE_HOME &&
+			    !state->launch_waiting) {
+				shell_refresh_mobile_nav_opts(state, false);
+				shell_chrome_dirty = true;
+			}
 		}
 	}
 	shell_mobile_mru_update(state,windows,count);
@@ -12090,6 +12225,21 @@ static int shell_build_ui(shell_state*state){
 	state->desktop_apps=NULL;
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
+	/* Release GFX2D cached textures before lv_obj_clean destroys their owners. */
+	if (state->wallpaper_object && state->window) {
+		const lv_image_dsc_t *old = (const lv_image_dsc_t *)
+			lv_image_get_src(state->wallpaper_object);
+
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
+					   old ? old->data : NULL);
+		state->wallpaper_object = NULL;
+	}
+	shell_invalidate_mobile_home_snapshot(state);
+	if (state->mobile_home_snapshot_dsc.data && state->window)
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),
+					   state->mobile_home_snapshot_dsc.data);
+	state->mobile_bars_opa = LV_OPA_TRANSP;
+	state->shade_signature_valid = false;
 	/* The shade's window was drawn for the old theme and size; the next opening makes a new one. */
 	shell_destroy_shade_window(state);
 	state->shade_open=retain_handheld?previous_shade_open:false;
@@ -14208,6 +14358,8 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 		bool was_visible = state->ime.visible;
 
 		if(shell_ensure_ime(state)<0)return;
+		shell_ime_set_terminal(&state->ime, status.terminal);
+		shell_place_ime(state);
 		shell_ime_show(&state->ime,status.window_id,status.birth);
 		if (!was_visible && state->launch_overlay_cleanup_pending &&
 		    state->launch_overlay_cleanup_due_ms < now + 380U)
@@ -14322,6 +14474,7 @@ static void shell_check_prefs_reload(shell_state*state){
 		if(state->locked)shell_lock_refresh_i18n(&state->lock);
 		if(state->session_menu.window)
 			shell_session_menu_refresh_i18n(&state->session_menu);
+		shell_ime_sync_theme(&state->ime);
 		shell_place_ime(state);
 		shell_destroy_fps_overlay(state);
 	}
@@ -14892,6 +15045,7 @@ int desktop_shell_main(int argc,char**argv){
 		shell_update_dock_occlusion(&shell_main,ms);
 		shell_poll_launcher_requests(&shell_main,ms);
 		shell_apply_pending_launcher(&shell_main);
+		shell_apply_pending_theme_cycle(&shell_main);
 		shell_update_ime(&shell_main,ms);
 		if(shell_main.prefs_due||shell_wm_due(
 			&shell_main,SHELL_WM_WATCH_PREFS,ms,

@@ -42,6 +42,9 @@ extern const lv_image_dsc_t *shell_wallpaper_image_at(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,
 	uint32_t width,uint32_t height,uint64_t now_ms,bool power_save
 );
+extern bool shell_wallpaper_is_light(
+	shell_prefs_wallpaper wallpaper, shell_prefs_theme theme
+);
 
 extern bool shell_wallpaper_power_save(
 	bool battery_present,bool charging,uint32_t percent

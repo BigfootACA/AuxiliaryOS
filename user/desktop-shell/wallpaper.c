@@ -396,6 +396,19 @@ const lv_image_dsc_t *shell_wallpaper_image(
 	return shell_wallpaper_image_at(wallpaper,theme,width,height,0,false);
 }
 
+bool shell_wallpaper_is_light(
+	shell_prefs_wallpaper wallpaper, shell_prefs_theme theme
+)
+{
+	shell_prefs_wallpaper kind = wallpaper_resolve(wallpaper, theme);
+
+	if (kind == SHELL_PREFS_WALLPAPER_MIST)
+		return true;
+	if (kind == SHELL_PREFS_WALLPAPER_SOLID)
+		return theme == SHELL_PREFS_THEME_LIGHT;
+	return false;
+}
+
 const lv_image_dsc_t *shell_wallpaper_image_at(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,
 	uint32_t width,uint32_t height,uint64_t now_ms,bool power_save
