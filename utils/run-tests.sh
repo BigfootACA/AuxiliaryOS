@@ -3140,8 +3140,7 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "vsmmu-model" 1 yes "loglevel=6 driver_selftest=vsmmu-model kernel_only_test"
 	expect_in "vsmmu-model" "$LOGDIR/vsmmu-model.log" \
 		'Virtual SMMU model: [1-9][0-9]* passed, 0 failed' "the virtual SMMU model passes"
-	# The contract is opt-in until the provider implements reversible handoff.
-	if [[ " ${RUN_GROUP_LIST[*]} " == *" vsmmu-contract "* ]];then
+	if group_selected vsmmu-contract;then
 		run_case "vsmmu-contract" 1 yes "loglevel=6 driver_selftest=vsmmu-contract kernel_only_test"
 		expect_in "vsmmu-contract" "$LOGDIR/vsmmu-contract.log" \
 			'Virtual SMMU handoff contract: [1-9][0-9]* passed, 0 failed' "the provider meets the handoff contract"

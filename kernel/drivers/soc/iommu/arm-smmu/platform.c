@@ -926,15 +926,20 @@ static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 	uint32_t gr1 = smmu_gr1_base(hw);
 
 	for (unsigned int slot = 0; slot < hw->num_mapping_groups; slot++) {
-		uint32_t s2cr;
+		arm_smmu_stream *stream = &hw->streams[slot];
 		unsigned int cb;
 
-		if (!hw->streams[slot].valid || !hw->streams[slot].handed_over)
+		if (!stream->valid || !stream->handed_over)
 			continue;
-		s2cr = smmu_read(hw, SMMU_GR0_S2CR(slot));
-		if (s2cr & SMMU_S2CR_TYPE_MASK)
-			continue;
-		cb = s2cr & SMMU_S2CR_CBNDX_MASK;
+		/* Handoff state is already recorded in the stream table.  Do not
+		 * reread a route that may belong to the outgoing guest. */
+		if (stream->handoff_context_valid)
+			cb = stream->handoff_context;
+		else {
+			if (!stream->firmware || (stream->saved_s2cr & SMMU_S2CR_TYPE_MASK))
+				continue;
+			cb = stream->context_bank;
+		}
 		if (cb < SMMU_MAX_CONTEXTS)
 			kept[cb] = true;
 	}
