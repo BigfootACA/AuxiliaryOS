@@ -2835,6 +2835,172 @@ void aux_m3_pull_refresh_finish(lv_obj_t *scrollable)
 	s->header = NULL;
 }
 
+/* ---- Long-Press Text Context Sheet (Copy / Cut / Paste / Clear) ---- */
+
+#if LV_USE_TEXTAREA
+typedef struct aux_m3_text_ctx {
+	lv_obj_t *textarea;
+	lv_obj_t *sheet;
+} aux_m3_text_ctx;
+
+static void aux_m3_text_ctx_close(void *opaque)
+{
+	free(opaque);
+}
+
+static gui_window_client *aux_m3_text_ctx_client(lv_obj_t *obj)
+{
+	lv_display_t *disp = obj ? lv_obj_get_display(obj) : NULL;
+	aux_lv_window *win = aux_lv_window_for_display(disp);
+
+	return win ? aux_lv_window_client(win) : NULL;
+}
+
+static void aux_m3_text_ctx_copy(lv_event_t *event)
+{
+	aux_m3_text_ctx *ctx = lv_event_get_user_data(event);
+	gui_window_client *client;
+	const char *txt;
+	uint64_t gen = 0;
+
+	if (!ctx || !ctx->textarea || !lv_obj_is_valid(ctx->textarea))
+		return;
+	client = aux_m3_text_ctx_client(ctx->textarea);
+	txt = lv_textarea_get_text(ctx->textarea);
+	if (client && (client->caps.features & WINDOW_FEATURE_CLIPBOARD) &&
+	    txt && txt[0]) {
+		(void)gui_window_client_clipboard_set_text(client, txt,
+							   strlen(txt), &gen);
+		aux_m3_snackbar_show(lv_obj_get_display(ctx->textarea),
+				     _("Copied"), NULL, NULL, NULL, 2000);
+	}
+	aux_m3_sheet_close(ctx->sheet);
+}
+
+static void aux_m3_text_ctx_cut(lv_event_t *event)
+{
+	aux_m3_text_ctx *ctx = lv_event_get_user_data(event);
+	gui_window_client *client;
+	const char *txt;
+	uint64_t gen = 0;
+
+	if (!ctx || !ctx->textarea || !lv_obj_is_valid(ctx->textarea))
+		return;
+	client = aux_m3_text_ctx_client(ctx->textarea);
+	txt = lv_textarea_get_text(ctx->textarea);
+	if (client && (client->caps.features & WINDOW_FEATURE_CLIPBOARD) &&
+	    txt && txt[0])
+		(void)gui_window_client_clipboard_set_text(client, txt,
+							   strlen(txt), &gen);
+	lv_textarea_set_text(ctx->textarea, "");
+	aux_m3_snackbar_show(lv_obj_get_display(ctx->textarea),
+			     _("Cut"), NULL, NULL, NULL, 2000);
+	aux_m3_sheet_close(ctx->sheet);
+}
+
+static void aux_m3_text_ctx_paste(lv_event_t *event)
+{
+	aux_m3_text_ctx *ctx = lv_event_get_user_data(event);
+	gui_window_client *client;
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read rd;
+	char *buf;
+
+	if (!ctx || !ctx->textarea || !lv_obj_is_valid(ctx->textarea))
+		return;
+	client = aux_m3_text_ctx_client(ctx->textarea);
+	if (client && (client->caps.features & WINDOW_FEATURE_CLIPBOARD) &&
+	    gui_window_client_clipboard_query(client, &status) == 0 &&
+	    status.format != WINDOW_CLIPBOARD_FORMAT_NONE &&
+	    status.length > 0 && status.length <= 65536U) {
+		buf = malloc((size_t)status.length + 1U);
+		if (buf) {
+			if (gui_window_client_clipboard_read_text(
+				client, status.generation, buf,
+				(size_t)status.length, false, &rd) == 0) {
+				buf[rd.copied] = '\0';
+				lv_textarea_add_text(ctx->textarea, buf);
+			}
+			free(buf);
+		}
+	}
+	aux_m3_sheet_close(ctx->sheet);
+}
+
+static void aux_m3_text_ctx_clear(lv_event_t *event)
+{
+	aux_m3_text_ctx *ctx = lv_event_get_user_data(event);
+
+	if (!ctx || !ctx->textarea || !lv_obj_is_valid(ctx->textarea))
+		return;
+	lv_textarea_set_text(ctx->textarea, "");
+	aux_m3_sheet_close(ctx->sheet);
+}
+
+static void aux_m3_text_long_press_cb(lv_event_t *event)
+{
+	lv_obj_t *ta = lv_event_get_current_target(event);
+	aux_m3_text_ctx *ctx;
+	lv_obj_t *sheet, *content, *item;
+	const char *txt;
+	bool has_text;
+
+	if (!ta || !lv_obj_is_valid(ta) ||
+	    aux_m3_overlay_open(lv_obj_get_display(ta)))
+		return;
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx)
+		return;
+	sheet = aux_m3_sheet_create(ta, _("Text actions"),
+				    aux_m3_text_ctx_close, ctx);
+	if (!sheet) {
+		free(ctx);
+		return;
+	}
+	ctx->textarea = ta;
+	ctx->sheet = sheet;
+	content = aux_m3_sheet_content(sheet);
+	txt = lv_textarea_get_text(ta);
+	has_text = txt && txt[0];
+
+	if (has_text && !lv_textarea_get_password_mode(ta)) {
+		item = aux_m3_list_item(content, LV_SYMBOL_COPY,
+					_("Copy"), NULL);
+		if (item)
+			lv_obj_add_event_cb(item, aux_m3_text_ctx_copy,
+					    LV_EVENT_CLICKED, ctx);
+		item = aux_m3_list_item(content, LV_SYMBOL_CUT,
+					_("Cut"), NULL);
+		if (item)
+			lv_obj_add_event_cb(item, aux_m3_text_ctx_cut,
+					    LV_EVENT_CLICKED, ctx);
+	}
+	item = aux_m3_list_item(content, LV_SYMBOL_PASTE, _("Paste"), NULL);
+	if (item)
+		lv_obj_add_event_cb(item, aux_m3_text_ctx_paste,
+				    LV_EVENT_CLICKED, ctx);
+	if (has_text) {
+		item = aux_m3_list_item(content, LV_SYMBOL_TRASH,
+					_("Clear"), NULL);
+		if (item)
+			lv_obj_add_event_cb(item, aux_m3_text_ctx_clear,
+					    LV_EVENT_CLICKED, ctx);
+	}
+}
+#endif
+
+void aux_m3_text_context_attach(lv_obj_t *textarea)
+{
+#if LV_USE_TEXTAREA
+	if (!textarea || !lv_obj_check_type(textarea, &lv_textarea_class))
+		return;
+	lv_obj_add_event_cb(textarea, aux_m3_text_long_press_cb,
+			    LV_EVENT_LONG_PRESSED, NULL);
+#else
+	(void)textarea;
+#endif
+}
+
 void aux_m3_overlays_refresh_theme(void)
 {
 	for (aux_m3_snackbar_state *s = aux_m3_snackbars; s; s = s->next)

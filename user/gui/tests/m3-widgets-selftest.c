@@ -111,6 +111,19 @@ static void test_m3_widgets(void)
 	check(!aux_m3_overlay_open(disp) && sheet_closes == 1,
 	      "bottom sheet closed cleanly and invoked on_close once");
 
+	/* Long-pressing a textarea opens the Copy/Cut/Paste/Clear sheet. */
+	{
+		lv_obj_t *field = aux_m3_text_field(page, "Memo", "Type");
+		lv_obj_t *ta = aux_m3_text_field_input(field);
+
+		lv_textarea_set_text(ta, "hello");
+		lv_obj_send_event(ta, LV_EVENT_LONG_PRESSED, NULL);
+		check(aux_m3_overlay_open(disp),
+		      "long-pressing textarea opens text context sheet");
+		check(aux_m3_handle_back(disp) && !aux_m3_overlay_open(disp),
+		      "Back closes text context sheet");
+	}
+
 	aux_lv_window_destroy(window);
 	window_fake_fini(&fake);
 }

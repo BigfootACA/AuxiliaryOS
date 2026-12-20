@@ -709,6 +709,7 @@ static bool aux_m3_apply_controls(lv_obj_t*obj){
 		aux_m3_add(obj,&s->text_selected,LV_PART_SELECTED);
 		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_CLICKED, NULL);
 		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_FOCUSED, NULL);
+		aux_m3_text_context_attach(obj);
 		return true;
 	}
 #endif

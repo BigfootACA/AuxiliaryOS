@@ -302,6 +302,9 @@ extern int aux_m3_pull_refresh_attach(
 );
 extern void aux_m3_pull_refresh_finish(lv_obj_t *scrollable);
 
+/* Attaches a long-press Copy/Cut/Paste/Clear bottom sheet to a textarea. */
+extern void aux_m3_text_context_attach(lv_obj_t *textarea);
+
 #ifdef __cplusplus
 }
 #endif
