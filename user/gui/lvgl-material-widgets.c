@@ -201,6 +201,56 @@ static lv_obj_t *aux_m3_find_overflow_title(lv_obj_t *button)
 	return NULL;
 }
 
+static const char *aux_m3_symbol_fallback_title(const char *icon)
+{
+	if (!icon || !icon[0])
+		return NULL;
+	if (!strcmp(icon, LV_SYMBOL_REFRESH))
+		return _("Refresh");
+	if (!strcmp(icon, LV_SYMBOL_PAUSE))
+		return _("Pause");
+	if (!strcmp(icon, LV_SYMBOL_PLAY))
+		return _("Play");
+	if (!strcmp(icon, LV_SYMBOL_PLUS))
+		return _("Add");
+	if (!strcmp(icon, LV_SYMBOL_LIST))
+		return _("More");
+	if (!strcmp(icon, LV_SYMBOL_SETTINGS))
+		return _("Settings");
+	if (!strcmp(icon, LV_SYMBOL_DIRECTORY))
+		return _("Open");
+	if (!strcmp(icon, LV_SYMBOL_HOME))
+		return _("Home");
+	if (!strcmp(icon, LV_SYMBOL_DRIVE))
+		return _("Device");
+	if (!strcmp(icon, LV_SYMBOL_DOWN))
+		return _("Bottom");
+	if (!strcmp(icon, LV_SYMBOL_UP))
+		return _("Up");
+	if (!strcmp(icon, LV_SYMBOL_EDIT))
+		return _("Edit");
+	if (!strcmp(icon, LV_SYMBOL_TRASH))
+		return _("Delete");
+	if (!strcmp(icon, LV_SYMBOL_SAVE))
+		return _("Save");
+	if (!strcmp(icon, LV_SYMBOL_COPY))
+		return _("Copy");
+	return NULL;
+}
+
+static const char *aux_m3_overflow_action_title(lv_obj_t *obj)
+{
+	const char *name = aux_lv_get_accessible_name(obj);
+	lv_obj_t *first;
+
+	if (name && name[0])
+		return name;
+	first = lv_obj_get_child(obj, 0);
+	if (first && lv_obj_check_type(first, &lv_label_class))
+		return aux_m3_symbol_fallback_title(lv_label_get_text(first));
+	return NULL;
+}
+
 static void aux_m3_app_bar_style_item(lv_obj_t *obj, bool menu)
 {
 	uint32_t count;
@@ -231,15 +281,15 @@ static void aux_m3_app_bar_style_item(lv_obj_t *obj, bool menu)
 	lv_obj_set_style_radius(obj, aux_m3_dp(8), 0);
 	count = lv_obj_get_child_count(obj);
 	if (title_label) {
-		const char *name = aux_lv_get_accessible_name(obj);
+		const char *name = aux_m3_overflow_action_title(obj);
 
 		if (name && name[0])
 			lv_label_set_text(title_label, name);
 		return;
 	}
-	/* Add a visible action title for icon-only buttons from accessible name. */
+	/* Add a visible action title for icon-only buttons. */
 	if (count == 1U) {
-		const char *name = aux_lv_get_accessible_name(obj);
+		const char *name = aux_m3_overflow_action_title(obj);
 
 		if (name && name[0]) {
 			lv_obj_t *lbl = lv_label_create(obj);
@@ -821,6 +871,7 @@ lv_obj_t*aux_m3_page(lv_obj_t*parent){
 	lv_obj_set_flex_grow(page,1);
 	lv_obj_set_flex_flow(page,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_hor(page,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_top(page, aux_m3_dp(12), 0);
 	lv_obj_set_style_pad_bottom(page,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_row(page,aux_m3_dp(8),0);
 	lv_obj_set_scroll_dir(page,LV_DIR_VER);
@@ -2029,19 +2080,25 @@ lv_obj_t *aux_m3_dialog(lv_obj_t *parent, const char *title, const char *text)
 		lv_obj_add_event_cb(backdrop, aux_m3_dialog_backdrop_clicked,
 				    LV_EVENT_CLICKED, dialog);
 	}
+	int32_t disp_h = target_disp ?
+		lv_display_get_vertical_resolution(target_disp) : 0;
+	int32_t dialog_max_h = disp_h > 0 ? disp_h * 84 / 100 : aux_m3_dp(600);
+	int32_t content_max_h = disp_h > 0 ? disp_h * 58 / 100 : aux_m3_dp(420);
+
 	lv_obj_set_width(dialog, LV_PCT(90));
 	lv_obj_set_height(dialog, LV_SIZE_CONTENT);
 	lv_obj_set_style_max_width(dialog, aux_m3_dp(420), 0);
-	lv_obj_set_style_max_height(dialog, LV_PCT(85), 0);
+	lv_obj_set_style_max_height(dialog, dialog_max_h, 0);
 	lv_obj_center(dialog);
 	content = lv_msgbox_get_content(dialog);
 	if (content) {
 		lv_obj_set_width(content, LV_PCT(100));
 		lv_obj_set_height(content, LV_SIZE_CONTENT);
 		lv_obj_set_flex_grow(content, 0);
-		lv_obj_set_style_max_height(content, LV_PCT(65), 0);
+		lv_obj_set_style_max_height(content, content_max_h, 0);
 		lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_style_pad_row(content, aux_m3_dp(8), 0);
+		lv_obj_set_style_pad_bottom(content, aux_m3_dp(4), 0);
 		lv_obj_set_scroll_dir(content, LV_DIR_VER);
 		lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_AUTO);
 	}
@@ -2057,7 +2114,7 @@ lv_obj_t *aux_m3_dialog(lv_obj_t *parent, const char *title, const char *text)
 			lv_obj_set_height(header, LV_SIZE_CONTENT);
 		}
 	}
-	if (text) {
+	if (text && text[0]) {
 		label = lv_msgbox_add_text(dialog, text);
 		aux_m3_text_set_role(label, AUX_M3_TEXT_BODY_SMALL);
 		lv_obj_set_width(label, LV_PCT(100));
