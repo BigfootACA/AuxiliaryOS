@@ -11,7 +11,7 @@ import time
 
 
 PR_SET_PDEATHSIG = 1
-SLOT_DIRECTORY = '/tmp'
+SLOT_DIRECTORY = os.environ.get('RUNNER_SLOT_DIRECTORY', '/tmp')
 SLOT_PREFIX = 'aux-slot.'
 
 

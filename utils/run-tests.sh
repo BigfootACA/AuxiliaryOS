@@ -65,11 +65,12 @@ while getopts "qkbj:" opt;do
 	esac
 done
 
+RUNNER_SLOT_DIRECTORY="${RUNNER_SLOT_DIRECTORY:-/tmp}"
 RUNNER_SLOT_FDS=()
 for fd_path in /proc/$$/fd/*;do
 	fd_target=$(readlink "$fd_path" 2>/dev/null)||continue
 	case "$fd_target" in
-		/tmp/aux-slot.*)RUNNER_SLOT_FDS+=("${fd_path##*/}");;
+		"$RUNNER_SLOT_DIRECTORY"/aux-slot.*)RUNNER_SLOT_FDS+=("${fd_path##*/}");;
 	esac
 done
 if [ "${#RUNNER_SLOT_FDS[@]}" -gt 0 ];then
@@ -132,10 +133,15 @@ FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 SOURCE_STATUS_BEFORE="$LOGDIR/source-status.before"
-git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
-	-- . ':(exclude)agents' >"$SOURCE_STATUS_BEFORE"
+SOURCE_STATUS_TRACKED=0
+if git -C "$TOPDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1;then
+	SOURCE_STATUS_TRACKED=1
+	git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
+		-- . ':(exclude)agents' >"$SOURCE_STATUS_BEFORE"
+fi
 check_source_tree_clean(){
 	local after="$LOGDIR/source-status.after"
+	[ "$SOURCE_STATUS_TRACKED" = 1 ]||return 0
 	git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
 		-- . ':(exclude)agents' >"$after"
 	if ! cmp -s "$SOURCE_STATUS_BEFORE" "$after";then
