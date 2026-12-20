@@ -60,6 +60,28 @@ static int load_module(const char*name){
 	return WIFEXITED(status)&&WEXITSTATUS(status)==0?0:-1;
 }
 
+static ssize_t read_upto(const char*path,char*buffer,size_t size){
+	int fd=open(path,O_RDONLY);
+	ssize_t count;
+	if(fd<0)return -1;
+	count=read(fd,buffer,size-1);
+	close(fd);
+	if(count<0)return -1;
+	buffer[count]='\0';
+	return count;
+}
+
+static int load_modules(const char*path){
+	char buffer[512],*line,*next;
+	if(read_upto(path,buffer,sizeof(buffer))<0)return -1;
+	for(line=buffer;line&&*line;line=next){
+		next=strchr(line,'\n');
+		if(next)*next++='\0';
+		if(*line&&load_module(line)!=0)return -1;
+	}
+	return 0;
+}
+
 static int read_file(const char*path,void*buffer,size_t size){
 	int fd=open(path,O_RDONLY);
 	size_t offset=0;
@@ -128,7 +150,6 @@ int main(void){
 	uint8_t key[KEY_SIZE];
 	char filesystem[16]={0};
 	struct stat info;
-	const char*module;
 	if(mount_optional("proc","/proc","proc",0,NULL)!=0)
 		fail("mount proc");
 	if(mount_optional("sysfs","/sys","sysfs",0,NULL)!=0)
@@ -141,9 +162,8 @@ int main(void){
 		fail("read filesystem selector");
 	if(strcmp(filesystem,"ext4")&&strcmp(filesystem,"f2fs"))
 		fail("unsupported filesystem selector");
-	module="f2fs";
-	if(!strcmp(filesystem,"f2fs")&&load_module(module)!=0)
-		fail("load filesystem module");
+	if(load_modules("/userdata-test.modules")!=0)
+		fail("load test modules");
 	for(unsigned attempt=0;attempt<200;attempt++){
 		if(stat("/dev/vda",&info)==0)break;
 		usleep(50000);

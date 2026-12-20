@@ -37,11 +37,10 @@ def install_root_file(source, destination):
 def kernel_release():
     release = platform.release()
     module_root = MODULES_ROOT / release
+    if not module_root.is_dir():
+        raise RuntimeError(f"no module tree for host release {release}")
     if not (module_root / "vmlinuz").is_file():
         raise RuntimeError(f"no matching kernel image for host release {release}")
-    if not (module_root / "kernel/fs/f2fs/f2fs.ko").is_file() and \
-            not (module_root / "kernel/fs/f2fs/f2fs.ko.zst").is_file():
-        raise RuntimeError(f"no F2FS module for host release {release}")
     return release
 
 
@@ -50,35 +49,58 @@ def build_base_initramfs(release, path):
     run(["sudo", "-n", "chown", f"{os.getuid()}:{os.getgid()}", str(path)])
 
 
-def copy_f2fs_modules(release, initramfs_root):
-    result = subprocess.run(
-        ["modprobe", "--show-depends", "--set-version", release, "f2fs"],
-        check=True, capture_output=True, text=True)
-    module_root = Path("/usr/lib/modules") / release
-    copied = []
-    for line in result.stdout.splitlines():
-        fields = line.split()
-        if len(fields) != 2 or fields[0] != "insmod":
-            continue
-        source = Path(fields[1]).resolve()
-        try:
-            relative = source.relative_to(module_root.resolve())
-        except ValueError as error:
-            raise RuntimeError(f"module path is outside {module_root}") from error
-        destination = initramfs_root / "usr/lib/modules" / release / relative
-        run(["sudo", "-n", "install", "-D", "-m", "0644", str(source),
-             str(destination)])
-        copied.append(relative.as_posix())
-    if not any(Path(path).name.startswith("f2fs.ko") for path in copied):
-        raise RuntimeError("modprobe did not identify an F2FS module")
+def copy_kernel_modules(release, initramfs_root, modules):
+    module_root = MODULES_ROOT / release
+    copied_modules = []
+    for module in modules:
+        result = subprocess.run(
+            ["modprobe", "--show-depends", "--set-version", release, module],
+            check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"cannot resolve kernel module {module}: "
+                f"{result.stderr.strip()}")
+        found = False
+        copied_any = False
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) != 2:
+                continue
+            if fields[0] == "builtin":
+                found = True
+                continue
+            if fields[0] != "insmod":
+                continue
+            found = True
+            source = Path(fields[1]).resolve()
+            try:
+                relative = source.relative_to(module_root.resolve())
+            except ValueError as error:
+                raise RuntimeError(
+                    f"module path is outside {module_root}") from error
+            destination = initramfs_root / "usr/lib/modules" / release / relative
+            run(["sudo", "-n", "install", "-D", "-m", "0644", str(source),
+                 str(destination)])
+            copied_any = True
+        if not found:
+            raise RuntimeError(f"modprobe did not identify kernel module {module}")
+        if copied_any:
+            copied_modules.append(module)
     run(["sudo", "-n", "depmod", "-b", str(initramfs_root), release])
-    run(["modprobe", "--show-depends", "--dirname", str(initramfs_root),
-         "--set-version", release, "f2fs"], capture_output=True, text=True)
-    return copied
+    for module in copied_modules:
+        result = subprocess.run(
+            ["modprobe", "--show-depends", "--dirname", str(initramfs_root),
+             "--set-version", release, module],
+            check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"kernel module {module} is missing from the guest initramfs: "
+                f"{result.stderr.strip()}")
+    return copied_modules
 
 
 def build_guest_initramfs(filesystem, master_key, release, base_initramfs,
-                          directory, helper):
+                          directory, helper, modules):
     root = directory / f"initramfs-root-{filesystem}"
     root.mkdir()
     run(["sudo", "-n", "lsinitcpio", "-x", str(base_initramfs)], cwd=root)
@@ -94,8 +116,11 @@ def build_guest_initramfs(filesystem, master_key, release, base_initramfs,
     fs_file.write_bytes(filesystem.encode().ljust(15, b"\0"))
     run(["sudo", "-n", "install", "-D", "-m", "0400", str(fs_file),
          str(root / "userdata-test.fs")])
-    if filesystem == "f2fs":
-        copy_f2fs_modules(release, root)
+    loaded = copy_kernel_modules(release, root, modules)
+    modules_file = directory / f"userdata-modules-{filesystem}.txt"
+    modules_file.write_text("".join(f"{module}\n" for module in loaded))
+    run(["sudo", "-n", "install", "-D", "-m", "0400", str(modules_file),
+         str(root / "userdata-test.modules")])
     run(["sudo", "-n", "chown", "-R", f"{os.getuid()}:{os.getgid()}",
          str(root)])
     archive = directory / f"overlay-{filesystem}.cpio"
@@ -108,8 +133,32 @@ def build_guest_initramfs(filesystem, master_key, release, base_initramfs,
     return archive
 
 
+def host_config():
+    machine = platform.machine()
+    if machine == "x86_64":
+        return {
+            "qemu_env": "QEMU_X86_64",
+            "qemu_default": "qemu-system-x86_64",
+            "machine": "q35,accel=kvm",
+            "console": "ttyS0,115200n8",
+            "block_device": "virtio-blk-pci,drive=userdata",
+            "modules": ("virtio_pci", "virtio_blk", "xts", "cts"),
+        }
+    if machine in ("aarch64", "arm64"):
+        return {
+            "qemu_env": "QEMU_AARCH64",
+            "qemu_default": "qemu-system-aarch64",
+            "machine": "virt,accel=kvm,gic-version=host",
+            "console": "ttyAMA0,115200n8",
+            "block_device": "virtio-blk-device,drive=userdata",
+            "modules": ("virtio_mmio", "virtio_blk", "xts", "cts"),
+        }
+    raise RuntimeError(
+        f"unsupported Linux reference guest host architecture: {machine}")
+
+
 def test_initramfs(image_dir, run_dir, filesystem, manifest, image_tool,
-                   kernel_source, release, base_initramfs):
+                   kernel_source, release, base_initramfs, guest):
     image_path = image_dir / manifest["image"]
     master_key = bytes.fromhex(manifest["master_key_hex"])
     working_image = run_dir / f"guest-{filesystem}.img"
@@ -124,19 +173,19 @@ def test_initramfs(image_dir, run_dir, filesystem, manifest, image_tool,
         run(["cc", "-static", "-O2", "-Wall", "-Wextra", "-Werror",
              str(GUEST_SOURCE), "-o", str(helper)])
         combined = build_guest_initramfs(filesystem, master_key, release,
-                                         base_initramfs, work, helper)
-        cmdline = ("console=ttyS0,115200n8 loglevel=6 panic=-1 "
-                   f"rdinit=/userdata-init usb_gadget_functions=adb")
+                                         base_initramfs, work, helper,
+                                         guest["modules"] + (filesystem,))
+        cmdline = (f"console={guest['console']} loglevel=6 panic=-1 "
+                   "rdinit=/userdata-init usb_gadget_functions=adb")
         if cmdline.count("usb_gadget_functions=") != 1:
             raise RuntimeError("guest command line must select ADB exactly once")
-        command = [os.environ.get("QEMU_X86_64", "qemu-system-x86_64"),
-                   "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "1",
-                   "-m", "512", "-display", "none", "-monitor", "none",
+        qemu = os.environ.get(guest["qemu_env"], guest["qemu_default"])
+        command = [qemu, "-machine", guest["machine"], "-cpu", "host",
+                   "-smp", "1", "-m", "512", "-display", "none", "-monitor", "none",
                    "-no-reboot", "-kernel", str(kernel), "-initrd", str(combined),
                    "-append", cmdline, "-drive",
                    f"if=none,file={working_image},format=raw,id=userdata,cache=none",
-                   "-device", "virtio-blk-pci,drive=userdata", "-serial",
-                   f"file:{log}"]
+                   "-device", guest["block_device"], "-serial", f"file:{log}"]
         try:
             with open(stderr_log, "w") as stderr:
                 result = subprocess.run(command, check=False, timeout=180,
@@ -203,8 +252,7 @@ def main(argv):
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--filesystems", default="ext4,f2fs")
     args = parser.parse_args(argv)
-    if platform.machine() != "x86_64":
-        raise RuntimeError("the Linux reference guest runner requires x86_64")
+    guest = host_config()
     args.run_dir.mkdir(parents=True, exist_ok=True)
     image_tool = load_image_tool()
     release = kernel_release()
@@ -220,7 +268,7 @@ def main(argv):
             manifest = json.loads(manifest_path.read_text())
             image_tool.verify_plain_image(args.images / manifest["image"], manifest)
             test_initramfs(args.images, args.run_dir, filesystem, manifest,
-                           image_tool, kernel, release, base_initramfs)
+                           image_tool, kernel, release, base_initramfs, guest)
     return 0
 
 

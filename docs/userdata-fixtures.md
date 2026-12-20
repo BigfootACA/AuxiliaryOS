@@ -48,9 +48,12 @@ read/write checks cover the raw ext4 and F2FS fscrypt images.
 The `userdata` group is host-only; it does not build or boot an AuxiliaryOS
 kernel. The Linux reference guest uses the running host release's kernel and
 module tree. On Arch hosts, `mkinitcpio` generates a matching initramfs, and
-the harness adds the F2FS module dependencies and rebuilds its module index.
-The host needs `qemu-system-x86_64` with KVM, `mkinitcpio`, `lsinitcpio`,
-`depmod`, and passwordless `sudo -n` for initramfs extraction and loop mounts.
+the harness copies the selected filesystem module plus the virtio block and
+transport modules, then rebuilds its module index. The host needs
+`qemu-system-x86_64` on x86_64 or `qemu-system-aarch64` on aarch64/arm64 with
+KVM, `mkinitcpio`, `lsinitcpio`, `depmod`, and passwordless `sudo -n` for
+initramfs extraction and loop mounts. `QEMU_X86_64` or `QEMU_AARCH64` can
+override the selected QEMU binary.
 
 ```sh
 aux-slot env \
