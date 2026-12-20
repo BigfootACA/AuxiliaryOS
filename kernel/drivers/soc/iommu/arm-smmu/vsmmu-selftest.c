@@ -10,11 +10,18 @@
 #define PAGE 0x1000U
 #define CB(n) ((2U+(n))*PAGE)
 #define REG(f,offset) ((f)->regs[(offset)/sizeof(uint32_t)])
+#define CONSUMER_STREAMS 3U
+#define HANDOFF_CB_SCTLR 1U
+#define HANDOFF_CB_FSR 2U
+#define HANDOFF_CB_CBAR 4U
+#define HANDOFF_FAULT_S2CR(f) (SMMU_S2CR_TYPE_FAULT|((f)->hw.profile->s2cr_shcfg?SMMU_S2CR_SHCFG_NSH:0U))
 
 /* Indexed HLOS routes captured before the GPU SMMU was used. */
-static const uint32_t incoming_smr[]={SMMU_SMR_VALID|5U,SMMU_SMR_VALID,SMMU_SMR_VALID|1U};
-static const uint32_t incoming_s2cr[]={4U,2U,3U};
+static const uint32_t incoming_smr[CONSUMER_STREAMS]={SMMU_SMR_VALID|5U,SMMU_SMR_VALID,SMMU_SMR_VALID|1U};
+static const uint32_t incoming_s2cr[CONSUMER_STREAMS]={4U,2U,3U};
 static const uint32_t incoming_scr0=SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE;
+static const uint16_t consumer_ids[CONSUMER_STREAMS]={5U,0U,1U};
+static const uint16_t consumer_masks[CONSUMER_STREAMS]={0U,0U,0U};
 
 struct vsmmu{
 	arm_smmu_hw hw;
@@ -25,12 +32,14 @@ struct vsmmu{
 	int slots[SLOTS],banks[CBS];
 	bool table_mode,handoff,sync_stuck;
 	bool deny_smr1,deny_s2cr1;
-	bool restore_rejected;
+	bool restore_rejected,handoff_rejected;
 	uint32_t reject_restore_reg;
+	uint32_t handoff_rejected_reg,handoff_rejected_value;
 	uint32_t readonly_cbs;
 	uint32_t restore_smr_attempted,restore_s2cr_attempted;
 	bool unknown_slot_access,unexpected_handoff_read,clientpd;
 	bool wrote_handoff_ttbr,wrote_incoming_scr0;
+	uint8_t handoff_cb_writes[SMMU_MAX_CONTEXTS];
 	unsigned sequence,route_write,invalidate,sync,sync_count,gfsr_reads,gfsr_sequence;
 };
 
@@ -102,9 +111,20 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 		value=(value&~SMMU_S2CR_CBNDX_MASK)|(unsigned)f->banks[bank];
 	}
 	/* The firmware policy is independent of index and CB resolution. */
-	if((offset==SMMU_GR0_SMR(1)&&value==(SMMU_SMR_VALID|2U)&&f->deny_smr1)||
-	   (offset==SMMU_GR0_S2CR(1)&&value!=REG(f,physical)&&f->deny_s2cr1)||
-	   (cb>=0&&(f->readonly_cbs&BIT(cb))))return EACCES;
+	if((offset==SMMU_GR0_SMR(1)&&f->deny_smr1&&
+	    (value==(SMMU_SMR_VALID|2U)||(f->handoff&&value==0U)))||
+	   (offset==SMMU_GR0_S2CR(1)&&f->deny_s2cr1&&
+	    ((f->handoff&&value==HANDOFF_FAULT_S2CR(f))||
+	     (!f->handoff&&value!=REG(f,physical))))||
+	   (cb>=0&&(f->readonly_cbs&BIT(cb)))){
+		if(f->handoff&&((offset==SMMU_GR0_SMR(1)&&f->deny_smr1)||
+		   (offset==SMMU_GR0_S2CR(1)&&f->deny_s2cr1))){
+			f->handoff_rejected=true;
+			f->handoff_rejected_reg=offset;
+			f->handoff_rejected_value=value;
+		}
+		return EACCES;
+	}
 	REG(f,physical)=value;
 	return 0;
 }
@@ -141,6 +161,14 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	if(f->handoff&&cb>=0&&
 	   (offset==CB((unsigned)cb)+SMMU_CB_TTBR0||
 	    offset==CB((unsigned)cb)+SMMU_CB_TTBR1))f->wrote_handoff_ttbr=true;
+	if(f->handoff&&cb>=0&&cb<SMMU_MAX_CONTEXTS){
+		if(offset==CB((unsigned)cb)+SMMU_CB_SCTLR)
+			f->handoff_cb_writes[cb]|=HANDOFF_CB_SCTLR;
+		else if(offset==CB((unsigned)cb)+SMMU_CB_FSR)
+			f->handoff_cb_writes[cb]|=HANDOFF_CB_FSR;
+		else if(offset==PAGE+SMMU_GR1_CBAR((unsigned)cb))
+			f->handoff_cb_writes[cb]|=HANDOFF_CB_CBAR;
+	}
 	if(offset==SMMU_GR0_SCR0&&f->handoff){
 		if(value==incoming_scr0)f->wrote_incoming_scr0=true;
 		if(value&SMMU_SCR0_CLIENTPD)f->clientpd=true;
@@ -162,7 +190,6 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 		f->sync=f->sequence;
 		f->sync_count++;
 	}
-	if(offset==SMMU_GR0_SCR0&&f->handoff&&(value&SMMU_SCR0_CLIENTPD))f->clientpd=true;
 }
 
 static void mmio_write(void*data,uint32_t offset,uint64_t value,size_t size){
@@ -381,19 +408,50 @@ static int model_selftest(void){
 static bool constructed_streams(struct vsmmu*f,unsigned gpu_cb,unsigned gmu_cb){
 	const unsigned contexts[]={gmu_cb,gpu_cb,gpu_cb};
 
-	for(unsigned i=0;i<ARRAY_SIZE(contexts);i++){
+	for(unsigned i=0;i<CONSUMER_STREAMS;i++){
 		arm_smmu_stream*stream=&f->hw.streams[i];
+		uint32_t expected_smr=((uint32_t)consumer_masks[i]<<16)|consumer_ids[i];
+		uint32_t expected_s2cr=contexts[i];
+
+		if(!f->hw.extended_ids)expected_smr|=SMMU_SMR_VALID;
+		if(f->hw.profile->s2cr_shcfg)expected_s2cr|=SMMU_S2CR_SHCFG_NSH;
+		if(f->hw.extended_ids)expected_s2cr|=SMMU_S2CR_EXIDVALID;
 		if(!stream->valid||stream->firmware||stream->refs!=1U||
-			stream->id!=(incoming_smr[i]&~SMMU_SMR_VALID)||
+			stream->id!=consumer_ids[i]||stream->mask!=consumer_masks[i]||
 			stream->context_bank!=contexts[i]||
-			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)||
-			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_CBNDX_MASK)!=contexts[i])return false;
+			REG(f,SMMU_GR0_SMR(i))!=expected_smr||
+			(REG(f,SMMU_GR0_S2CR(i))&
+			 (SMMU_S2CR_TYPE_MASK|SMMU_S2CR_SHCFG_NSH|
+			  SMMU_S2CR_EXIDVALID|SMMU_S2CR_CBNDX_MASK))!=expected_s2cr)return false;
 	}
 	return true;
 }
 
+static bool handoff_context_writes(struct vsmmu*f,unsigned gpu_cb,unsigned gmu_cb){
+	bool allowed[SMMU_MAX_CONTEXTS]={0};
+
+	if(gpu_cb>=SMMU_MAX_CONTEXTS||gmu_cb>=SMMU_MAX_CONTEXTS)return false;
+	for(unsigned cb=0;cb<SMMU_MAX_CONTEXTS;cb++)
+		allowed[cb]=f->hw.context_owned[cb];
+	for(unsigned i=0;i<CONSUMER_STREAMS;i++)
+		if(f->hw.streams[i].handoff_context_valid){
+			unsigned cb=f->hw.streams[i].handoff_context;
+
+			if(cb>=SMMU_MAX_CONTEXTS)return false;
+			allowed[cb]=true;
+		}
+	for(unsigned cb=0;cb<SMMU_MAX_CONTEXTS;cb++)
+		if(f->handoff_cb_writes[cb]&&!allowed[cb])return false;
+	return (f->handoff_cb_writes[gpu_cb]&
+		(HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR))==
+		(HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR)&&
+		(f->handoff_cb_writes[gmu_cb]&
+		 (HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR))==
+		(HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR);
+}
+
 static bool constructed_handoff(struct vsmmu*f){
-	for(unsigned i=0;i<ARRAY_SIZE(incoming_smr);i++){
+	for(unsigned i=0;i<CONSUMER_STREAMS;i++){
 		arm_smmu_stream*stream=&f->hw.streams[i];
 		unsigned cb;
 
@@ -405,13 +463,18 @@ static bool constructed_handoff(struct vsmmu*f){
 			continue;
 		}
 		cb=stream->handoff_context;
-		if((REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)||
+		if(cb>=f->hw.num_context_banks||
+			cb==stream->context_bank||
+			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)||
 			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_CBNDX_MASK)!=cb||
+			(f->handoff_cb_writes[cb]&
+			 (HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR))!=
+			 (HANDOFF_CB_SCTLR|HANDOFF_CB_FSR|HANDOFF_CB_CBAR)||
 			(REG(f,CB(cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)||
 			(REG(f,PAGE+SMMU_GR1_CBAR(cb))&SMMU_CBAR_TYPE_MASK)!=
 			SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS)return false;
 	}
-	for(unsigned i=ARRAY_SIZE(incoming_smr);i<guest_slot_count(f);i++)
+	for(unsigned i=CONSUMER_STREAMS;i<guest_slot_count(f);i++)
 		if(REG(f,SMMU_GR0_SMR(i))||
 			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)!=SMMU_S2CR_TYPE_FAULT)return false;
 	return true;
@@ -625,8 +688,19 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	error=smmu_test_probe_config(&f->hw);
 	if(fault==STOP_OK){
 		check(r,f->hw.configured&&f->hw.streams&&
-			!f->hw.streams[0].firmware&&!f->hw.streams[1].firmware&&
-			!f->hw.streams[2].firmware&&
+			!f->hw.streams[0].valid&&!f->hw.streams[1].valid&&
+			!f->hw.streams[2].valid&&
+			REG(f,SMMU_GR0_SMR(0))==0&&REG(f,SMMU_GR0_SMR(1))==0&&
+			REG(f,SMMU_GR0_SMR(2))==0&&
+			REG(f,SMMU_GR0_SMR(0))!=incoming_smr[0]&&
+			REG(f,SMMU_GR0_SMR(1))!=incoming_smr[1]&&
+			REG(f,SMMU_GR0_SMR(2))!=incoming_smr[2]&&
+			(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+			(REG(f,SMMU_GR0_S2CR(1))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+			(REG(f,SMMU_GR0_S2CR(2))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+			REG(f,SMMU_GR0_S2CR(0))!=incoming_s2cr[0]&&
+			REG(f,SMMU_GR0_S2CR(1))!=incoming_s2cr[1]&&
+			REG(f,SMMU_GR0_S2CR(2))!=incoming_s2cr[2]&&
 			(REG(f,SMMU_GR0_SCR0)&
 			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE))==
 			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE)&&
@@ -664,6 +738,8 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	}
 	/* The producer phase has drained both DMA masters before the translator runs. */
 	f->gmu.dma_stopped=f->gpu.dma_stopped=true;
+	/* Keep GMU active so the contract exercises the constructed bypass form. */
+	f->gmu.dma_handoff_retained=true;
 	f->handoff=true;
 	f->sync_stuck=fault==STOP_SYNC_TIMEOUT;
 	if(fault==STOP_SYNC_TIMEOUT){
@@ -673,8 +749,18 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		f->gfsr_sequence=0;
 		f->sync_count=0;
 	}
-	if(fault==STOP_REJECT_SMR1)f->reject_restore_reg=SMMU_GR0_SMR(1);
-	if(fault==STOP_REJECT_S2CR1)f->reject_restore_reg=SMMU_GR0_S2CR(1);
+	if(fault==STOP_REJECT_SMR1){
+		f->deny_smr1=true;
+	}
+	if(fault==STOP_REJECT_S2CR1){
+		f->deny_s2cr1=true;
+	}
+	if(fault==STOP_REJECT_SMR1||fault==STOP_REJECT_S2CR1){
+		smmu_fault_init(&f->hw);
+		f->hw.fault_stopping=true;
+		f->gfsr_reads=0;
+		f->gfsr_sequence=0;
+	}
 	f->sync=0;
 	stop_error=smmu_test_handoff_stop(&f->hw);
 	check_handoff_access(r,f,"handoff only accesses guest slots and permitted readbacks");
@@ -683,23 +769,41 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		      f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
 		      "handoff propagates failed TLB sync after the forced GFRE sample");
 	}else if(fault==STOP_REJECT_SMR1){
-		check(r,!f->restore_rejected&&!f->restore_smr_attempted&&!stop_error&&
-			constructed_handoff(f),
-		      "handoff ignores a legacy SMR1 restore and keeps constructed state");
+		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_SMR(1)&&
+			f->handoff_rejected_value==0&&!f->restore_smr_attempted&&
+			!stop_error&&f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&
+			f->deny_smr1;
+		if(!rejected)log_error("SMR1 reject: attempted %u/%#x/%#x GFRE %u at %u sync %u stop %d",
+			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
+			f->gfsr_reads,f->gfsr_sequence,f->sync,stop_error);
+		check(r,rejected,"virtual SMMU rejects the constructed SMR1 route write");
 	}else if(fault==STOP_REJECT_S2CR1){
-		check(r,!f->restore_rejected&&!f->restore_s2cr_attempted&&!stop_error&&
-			constructed_handoff(f),
-		      "handoff ignores a legacy S2CR1 restore and keeps constructed state");
+		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_S2CR(1)&&
+			f->handoff_rejected_value==HANDOFF_FAULT_S2CR(f)&&
+			!f->restore_s2cr_attempted&&!stop_error&&
+			f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&f->deny_s2cr1;
+		if(!rejected)log_error("S2CR1 reject: attempted %u/%#x/%#x S2CR %#x GFRE %u at %u sync %u stop %d",
+			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
+			REG(f,SMMU_GR0_S2CR(1)),f->gfsr_reads,f->gfsr_sequence,f->sync,stop_error);
+		check(r,rejected,"virtual SMMU rejects the constructed S2CR1 route write");
 	}else{
 		check(r,!stop_error&&constructed_handoff(f),
-		      "handoff installs bypass contexts from the active stream table");
+		      "handoff installs constructed routes from the active stream table");
 		check(r,!f->restore_smr_attempted&&!f->restore_s2cr_attempted&&
 			!f->wrote_handoff_ttbr&&!f->wrote_incoming_scr0,
 		      "handoff does not replay firmware routes, TTBRs or SCR0");
-		check(r,f->clientpd&&REG(f,SMMU_GR0_SCR0)==SMMU_SCR0_CLIENTPD,
+		check(r,f->clientpd&&(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
 		      "handoff closes the client port with the constructed policy");
-		check(r,f->route_write<f->invalidate&&f->invalidate<f->sync,
-		      "handoff installs routes before invalidating and syncing");
+		check(r,handoff_context_writes(f,gpu_cb,gmu_cb),
+		      "handoff resets only owned contexts and programs inherited contexts");
+		check(r,!(REG(f,CB(gpu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+			!(REG(f,CB(gmu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+			(REG(f,PAGE+SMMU_GR1_CBAR(gpu_cb))&SMMU_CBAR_TYPE_MASK)==
+			 SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS&&
+			(REG(f,PAGE+SMMU_GR1_CBAR(gmu_cb))&SMMU_CBAR_TYPE_MASK)==
+			 SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS&&
+			f->route_write<f->invalidate&&f->invalidate<f->sync,
+		      "handoff retires OS contexts and invalidates before syncing");
 	}
 out:
 	f->sync_stuck=false;

@@ -931,14 +931,14 @@ static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 
 		if (!stream->valid || !stream->handed_over)
 			continue;
-		/* Handoff state is already recorded in the stream table.  Do not
-		 * reread a route that may belong to the outgoing guest. */
-		if (stream->handoff_context_valid)
+		/* Handoff state is recorded in the stream table for kept routes.  The
+		 * idle GPU-bank probe above may still sample live S2CR/SMR state. */
+		if (stream->handoff_context_valid) {
 			cb = stream->handoff_context;
-		else {
+		} else {
 			if (!stream->firmware || (stream->saved_s2cr & SMMU_S2CR_TYPE_MASK))
 				continue;
-			cb = stream->context_bank;
+			cb = stream->saved_s2cr & SMMU_S2CR_CBNDX_MASK;
 		}
 		if (cb < SMMU_MAX_CONTEXTS)
 			kept[cb] = true;
@@ -1401,6 +1401,7 @@ static int smmu_handoff_test_qcom_skip_init_unmap(void)
 	hw->num_context_banks = 4;
 	hw->num_mapping_groups = ARRAY_SIZE(streams);
 	hw->context_firmware[0] = BIT(2);
+	hw->context_programmed[0] = true;
 	hw->context_owned[1] = true;
 	hw->context_programmed[1] = true;
 	smmu_write(hw, SMMU_GR0_S2CR(0), firmware_s2cr);
@@ -1410,6 +1411,8 @@ static int smmu_handoff_test_qcom_skip_init_unmap(void)
 	smmu_write_smr(hw, 1, 0, 0, false);
 	smmu_write(hw, SMMU_GR0_S2CR(2), 1U);
 	smmu_write_smr(hw, 2, streams[2].id, 0, true);
+	smmu_write(hw, smmu_context_base(hw, 0) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+	smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(0), nested_hlos_cbar);
 	smmu_write(hw, smmu_context_base(hw, 1) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
 	smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(1), nested_hlos_cbar);
 
@@ -1430,6 +1433,12 @@ static int smmu_handoff_test_qcom_skip_init_unmap(void)
 			log_error("qcom skip-init: unhanded slot %u SMR %#x S2CR %#x", i, smr, s2cr);
 			error = EIO;
 		}
+	}
+	if (smmu_read(hw, smmu_context_base(hw, 0) + SMMU_CB_SCTLR) != 0 ||
+	    smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(0)) !=
+		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) {
+		log_error("qcom skip-init: non-stream CB 0 was not reset");
+		error = EIO;
 	}
 	if (smmu_read(hw, smmu_context_base(hw, 1) + SMMU_CB_SCTLR) != 0 ||
 	    smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(1)) != SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS) {
