@@ -3216,7 +3216,7 @@ if group_selected ufs-write;then
 	run_case "ufs-write-bench-smp1" 1 yes \
 		"loglevel=6 poweroff_after_test ktest_only=ufs-io-bench" ufs-write
 	run_case "ufs-write-lun-smp1" 1 yes \
-		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
+		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly kernel_only_test" ufs-write
 	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition write, error and concurrency checks execute"
