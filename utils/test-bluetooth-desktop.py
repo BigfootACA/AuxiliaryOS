@@ -102,14 +102,21 @@ def main():
         return re.sub(r"\[\s*\d+\.\d+\]\s+[A-Z]+: [^\r\n]*\r?\n", "", output)
 
     def state(budget=None):
-        timeout = budget.check(guest.wait_diagnostics()) if budget else None
-        output = clean_guest_output(
-            guest.command("busctl --json get /system/bluetooth State || true", timeout))
-        for line in output.splitlines():
-            if line.startswith('{"version":'):
-                return json.loads(line)["value"]
-        if "nothing by that name" in output:
-            return {}
+        output = ""
+        for attempt in range(3):
+            timeout = budget.check(guest.wait_diagnostics()) if budget else None
+            output = clean_guest_output(
+                guest.command("busctl --json get /system/bluetooth State || true", timeout))
+            for line in output.splitlines():
+                if line.startswith('{"version":'):
+                    try:
+                        return json.loads(line)["value"]
+                    except (json.JSONDecodeError, KeyError):
+                        break
+            if "nothing by that name" in output:
+                return {}
+            if attempt < 2:
+                time.sleep(0.05)
         raise RuntimeError(output)
 
     def await_state(predicate, budget=None):

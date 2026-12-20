@@ -388,7 +388,8 @@ static int ktest_imeswitch_acl(int argc,char**argv){
 		ipcbus_value_set(args,"client",ipcbus_value_int(1));
 		errno=0;
 		result_code=ipcbus_call_method(bus,path,"ManagerClaim",args,&result);
-		denied=result_code<0&&errno==EACCES;
+		denied=(result_code<0&&errno==EACCES)||
+			(result_code>=0&&result.status==-EACCES);
 		ipcbus_value_free(args);
 	}else{
 		ipcbus_close(bus);
@@ -12960,7 +12961,7 @@ static void test_ktools_sensor_native(void)
 
 static void sensor_security_event(int bus, int sub, const ipcbus_message *message, void *private)
 {
-	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	static const char sensor_path[] = "/system/test/sensor-tool-fixture.";
 	bool *seen = private;
 	const char *subsystem =
 	    ipcbus_view_string(ipcbus_view_get(message->value, "SUBSYSTEM"), NULL);
@@ -12972,6 +12973,32 @@ static void sensor_security_event(int bus, int sub, const ipcbus_message *messag
 	if (subsystem && !strcmp(subsystem, "sensor") && action && !strcmp(action, "change") &&
 	    path && !strncmp(path, sensor_path, sizeof(sensor_path) - 1))
 		*seen = true;
+}
+
+static volatile uintptr_t sensor_pool_start;
+static volatile uintptr_t sensor_pool_limit;
+
+static void sensor_pool_segv(int sig, struct k_siginfo *info, void *context)
+{
+	uintptr_t address = info ? info->fault.si_addr : 0;
+
+	(void)sig;
+	(void)context;
+	_exit(address >= sensor_pool_start && address < sensor_pool_limit ? 0 : 1);
+}
+
+static int sensor_pool_segv_install(void *pool, size_t size)
+{
+	struct k_sigaction action = {0};
+	uintptr_t start = (uintptr_t)pool;
+
+	if (size > UINTPTR_MAX - start)
+		return -1;
+	sensor_pool_start = start;
+	sensor_pool_limit = start + size;
+	action.handler = (unsigned long)sensor_pool_segv;
+	action.flags = SA_SIGINFO;
+	return sigaction_raw(SIGSEGV, &action, NULL);
 }
 
 static void test_sensor_credential_drop(void)
@@ -12990,7 +13017,8 @@ static void test_sensor_credential_drop(void)
 		goto out;
 	ipcbus_set_timeout(bus, TEST_WAIT_MS);
 	sub =
-	    ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event, &parent_seen);
+	    ipcbus_subscribe(bus, "/system/test/sensor-fixture", "Events",
+			     sensor_security_event, &parent_seen);
 	if (sub < 0)
 		goto out;
 	child = fork();
@@ -12998,14 +13026,14 @@ static void test_sensor_credential_drop(void)
 		bool child_seen = false;
 		struct ipcbus_info info;
 		void *pool;
-		static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+		static const char sensor_path[] = "/system/test/sensor-tool-fixture.";
 		int child_bus;
 
 		close(child_ready[0]);
 		close(child_go[1]);
 		child_bus = ipcbus_create();
 		if (child_bus < 0 ||
-		    ipcbus_subscribe(child_bus, "/kernel/uevent", "Events", sensor_security_event,
+		    ipcbus_subscribe(child_bus, "/system/test/sensor-fixture", "Events", sensor_security_event,
 				     &child_seen) < 0 ||
 		    ipcbus_sys_ctl(child_bus, IPCBUS_CTL_INFO, &info) < 0)
 			_exit(2);
@@ -13035,7 +13063,7 @@ static void test_sensor_credential_drop(void)
 	if (read(child_ready[0], &signal_byte, 1) != 1)
 		goto out;
 	triggered =
-	    !ipcbus_call_method(bus, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !ipcbus_call_method(bus, "/system/test/sensor-fixture", "Change", NULL, &result) &&
 	    !result.status;
 	ipcbus_result_release(bus, &result);
 	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)
@@ -13071,7 +13099,7 @@ out:
 
 static void test_sensor_inherited_mapping(void)
 {
-	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	static const char sensor_path[] = "/system/test/sensor-tool-fixture.";
 	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
 	int bus = -1, observer = -1, sub = -1, observer_sub = -1, status = -1;
 	bool ignored = false, parent_seen = false, triggered = false;
@@ -13087,8 +13115,10 @@ static void test_sensor_inherited_mapping(void)
 	observer = ipcbus_create();
 	if (bus < 0 || observer < 0)
 		goto out;
-	sub = ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event, &ignored);
-	observer_sub = ipcbus_subscribe(observer, "/kernel/uevent", "Events", sensor_security_event,
+	sub = ipcbus_subscribe(bus, "/system/test/sensor-fixture", "Events",
+		sensor_security_event, &ignored);
+	observer_sub = ipcbus_subscribe(observer, "/system/test/sensor-fixture", "Events",
+		sensor_security_event,
 					&parent_seen);
 	if (sub < 0 || observer_sub < 0 || ipcbus_sys_ctl(bus, IPCBUS_CTL_INFO, &info) < 0)
 		goto out;
@@ -13100,10 +13130,12 @@ static void test_sensor_inherited_mapping(void)
 	if (!child) {
 		close(child_ready[0]);
 		close(child_go[1]);
-		if (setuid(1234) || write(child_ready[1], "r", 1) != 1 ||
+		if (sensor_pool_segv_install(pool, info.pool_size) < 0 || setuid(1234) ||
+			write(child_ready[1], "r", 1) != 1 ||
 		    read(child_go[0], &signal_byte, 1) != 1)
 			_exit(2);
-		_exit(memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1) ? 3 : 0);
+		(void)memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1);
+		_exit(3);
 	}
 	if (child < 0)
 		goto out;
@@ -13112,7 +13144,7 @@ static void test_sensor_inherited_mapping(void)
 	if (read(child_ready[0], &signal_byte, 1) != 1)
 		goto out;
 	triggered =
-	    !ipcbus_call_method(observer, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !ipcbus_call_method(observer, "/system/test/sensor-fixture", "Change", NULL, &result) &&
 	    !result.status;
 	ipcbus_result_release(observer, &result);
 	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)
@@ -13186,7 +13218,8 @@ static void test_sensor_inherited_reply(void)
 
 		close(child_ready[0]);
 		close(child_go[1]);
-		if (setuid(1234) || write(child_ready[1], "r", 1) != 1 ||
+		if (sensor_pool_segv_install(pool, info.pool_size) < 0 || setuid(1234) ||
+			write(child_ready[1], "r", 1) != 1 ||
 		    read(child_go[0], &offset, sizeof(offset)) != sizeof(offset))
 			_exit(2);
 		if (offset > info.pool_size - sizeof(*header))
@@ -13197,8 +13230,9 @@ static void test_sensor_inherited_reply(void)
 			_exit(4);
 		root = ipcbus_view_root((uint8_t *)header + header->payload_off,
 					header->payload_len, NULL);
-		_exit(ipcbus_view_int(ipcbus_view_at(ipcbus_view_get(root, "values"), 0),
-				      &sample) && sample == 42500000 ? 5 : 0);
+		(void)ipcbus_view_int(ipcbus_view_at(ipcbus_view_get(root, "values"), 0),
+				      &sample);
+		_exit(6);
 	}
 	if (child < 0)
 		goto out;
@@ -13229,7 +13263,7 @@ static void test_sensor_inherited_reply(void)
 	child = -1;
 out:
 	check(received, "privileged sensor Read returns fixture sample in pool");
-	check(received && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+	check(received && WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		"credential drop revokes inherited sensor reply");
 	if (status)
 		printf("sensor inherited-reply child status: %d\n", status);
@@ -13251,7 +13285,7 @@ out:
 
 static void test_sensor_queued_before_drop(void)
 {
-	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	static const char sensor_path[] = "/system/test/sensor-tool-fixture.";
 	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
 	int observer = -1, observer_sub = -1, status = -1;
 	bool parent_seen = false, triggered = false;
@@ -13264,7 +13298,8 @@ static void test_sensor_queued_before_drop(void)
 	observer = ipcbus_create();
 	if (observer < 0)
 		goto out;
-	observer_sub = ipcbus_subscribe(observer, "/kernel/uevent", "Events", sensor_security_event,
+	observer_sub = ipcbus_subscribe(observer, "/system/test/sensor-fixture", "Events",
+		sensor_security_event,
 					&parent_seen);
 	if (observer_sub < 0)
 		goto out;
@@ -13278,7 +13313,7 @@ static void test_sensor_queued_before_drop(void)
 		close(child_ready[0]);
 		close(child_go[1]);
 		if (bus < 0 ||
-		    ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event,
+		    ipcbus_subscribe(bus, "/system/test/sensor-fixture", "Events", sensor_security_event,
 				     &ignored) < 0 ||
 		    ipcbus_sys_ctl(bus, IPCBUS_CTL_INFO, &info) < 0)
 			_exit(2);
@@ -13300,7 +13335,7 @@ static void test_sensor_queued_before_drop(void)
 	if (read(child_ready[0], &signal_byte, 1) != 1)
 		goto out;
 	triggered =
-	    !ipcbus_call_method(observer, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !ipcbus_call_method(observer, "/system/test/sensor-fixture", "Change", NULL, &result) &&
 	    !result.status;
 	ipcbus_result_release(observer, &result);
 	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)

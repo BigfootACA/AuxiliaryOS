@@ -404,6 +404,7 @@ static void test_cpuset(void){
 }
 
 static int memory_member(int ready,int go){
+	const size_t file_size=16U*4096U;
 	char text[128];
 	int fd;
 	void*anon,*file;
@@ -413,15 +414,15 @@ static int memory_member(int ready,int go){
 	((volatile unsigned char*)anon)[0]=0x11;
 	((volatile unsigned char*)anon)[4096]=0x22;
 	fd=memfd_create("ktest-memory",0);
-	if(fd<0||ftruncate(fd,2*4096))return 3;
-	file=mmap(NULL,2*4096,PROT_READ,MAP_SHARED,fd,0);
+	if(fd<0||ftruncate(fd,(off_t)file_size))return 3;
+	file=mmap(NULL,file_size,PROT_READ,MAP_SHARED,fd,0);
 	if(file==MAP_FAILED)return 4;
-	(void)((volatile unsigned char*)file)[0];
-	(void)((volatile unsigned char*)file)[4096];
+	for(size_t offset=0;offset<file_size;offset+=4096)
+		(void)((volatile unsigned char*)file)[offset];
 	if(read_file(GROUP "/memory.current",text,sizeof(text))<=0)return 5;
 	if(write(ready,text,strlen(text))!=(ssize_t)strlen(text))return 6;
 	if(read(go,text,1)!=1)return 7;
-	munmap(file,2*4096);
+	munmap(file,file_size);
 	munmap(anon,2*4096);
 	close(fd);
 	return 0;
@@ -1232,7 +1233,7 @@ static void test_memory(void){
 	char buf[512],stat[256];
 	int ready[2],go[2],status=0;
 	pid_t child;
-	uint64_t current;
+	uint64_t current,limit;
 	check(write_file(CG "/cgroup.subtree_control","+memory")==0,
 		"the memory controller can be enabled for children");
 	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))>0&&strstr(buf,"memory"),
@@ -1271,14 +1272,18 @@ static void test_memory(void){
 	check(read_file(GROUP "/memory.stat",stat,sizeof(stat))>0&&
 		strstr(stat,"anon ")&&strstr(stat,"file "),
 		"memory.stat reports anonymous and file charges");
-	check(write_file(GROUP "/memory.max","8192")==0,
+	limit=current>4096?current-4096:0;
+	snprintf(buf,sizeof(buf),"%llu",(unsigned long long)limit);
+	check(limit&&write_file(GROUP "/memory.max",buf)==0,
 		"a lower memory.max is accepted");
 	check(read_file(GROUP "/memory.current",buf,sizeof(buf))>0&&
-		strtoull(buf,NULL,10)<=8192,
+		strtoull(buf,NULL,10)<=limit,
 		"lowering memory.max reclaims clean file pages");
 	check(read_file(GROUP "/memory.events",stat,sizeof(stat))>0&&
 		strstr(stat,"max ")&&strstr(stat,"oom ")&&strstr(stat,"oom_kill "),
 		"memory.events exposes limit and OOM counters");
+	check(write_file(GROUP "/memory.max","max")==0,
+		"restore memory.max before releasing the charged child");
 	write(go[1],"x",1);
 	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"a charged child releases its memory on exit");

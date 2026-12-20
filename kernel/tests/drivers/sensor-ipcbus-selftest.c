@@ -1198,12 +1198,30 @@ REGISTER_DRIVER_SELFTEST(sensor_ipcbus, "sensor-ipcbus",
 			 "Native sensor ipcbus objects", sensor_ipcbus_test,
 			 SELFTEST_DEFAULT);
 
+static ipcbus_kchannel *sensor_fixture_events;
+
 static int sensor_fixture_change(ipcbus_kcall *call, void *private)
 {
 	struct sensor_sim *sim = private;
+	ipcbus_writer writer;
+	const void *data;
+	size_t length;
 
 	(void)call;
 	sensor_scale_changed(&sim->sensor, 0, (struct sensor_scale){ 1, 1 });
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "SUBSYSTEM");
+	ipcbus_write_string(&writer, "sensor");
+	ipcbus_write_key(&writer, "ACTION");
+	ipcbus_write_string(&writer, "change");
+	ipcbus_write_key(&writer, "DEVPATH");
+	ipcbus_write_string(&writer, "/system/test/sensor-tool-fixture.0");
+	ipcbus_write_map_end(&writer);
+	if (!writer.error &&
+	    !ipcbus_writer_finish(&writer, &data, &length) && sensor_fixture_events)
+		(void)ipcbus_kchannel_send(sensor_fixture_events, data, length);
+	ipcbus_writer_fini(&writer);
 	kernel_uevent_flush();
 	return 0;
 }
@@ -1230,12 +1248,20 @@ static int sensor_tool_fixture(void)
 	sim.raw[1] = 321;
 	r = sensor_sim_register(&sim);
 	if (!r)
-		r = ipcbus_kmethod_create_mode("/kernel/test/sensor-fixture",
+		r = ipcbus_kchannel_create_mode("/system/test/sensor-fixture",
+						"Events", 0444,
+						&sensor_fixture_events);
+	if (!r)
+		r = ipcbus_kmethod_create_mode("/system/test/sensor-fixture",
 					       "Change", 0, 0100,
 					       sensor_fixture_change, &sim,
 					       &change);
-	if (r)
+	if (r) {
+		if (sensor_fixture_events)
+			ipcbus_kchannel_destroy(sensor_fixture_events);
+		sensor_fixture_events = NULL;
 		sensor_sim_destroy(&sim, NULL);
+	}
 	return r;
 }
 
