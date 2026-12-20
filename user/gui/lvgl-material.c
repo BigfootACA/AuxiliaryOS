@@ -863,6 +863,7 @@ static lv_theme_t*aux_m3_theme_finish(
 	aux_m3_theme.flags=aux_m3_current.dark?1U:0U;
 	lv_display_set_theme(display,&aux_m3_theme);
 	aux_m3_app_bar_refresh_theme();
+	aux_m3_overlays_refresh_theme();
 	lv_obj_report_style_change(NULL);
 	return &aux_m3_theme;
 }

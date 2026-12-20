@@ -262,9 +262,45 @@ extern lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text);
 /* A text button at the end of the dialog's action row. */
 extern lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label);
 extern void aux_m3_dialog_close(lv_obj_t*dialog);
-/* Dismisses the topmost open overflow menu, dropdown, or modal dialog. */
+/* Dismisses the topmost open overflow menu, dropdown, modal sheet, or dialog. */
 extern bool aux_m3_handle_back(lv_display_t *display);
 extern bool aux_m3_overlay_open(lv_display_t *display);
+
+/* Floating action button (standard icon FAB or extended icon + label FAB). */
+extern lv_obj_t *aux_m3_fab(
+	lv_obj_t *parent, const char *icon, const char *label
+);
+
+/* Determinate (max_value > 0) or indeterminate (max_value <= 0) progress bar. */
+extern lv_obj_t *aux_m3_progress_linear(
+	lv_obj_t *parent, int32_t value, int32_t max_value
+);
+/* Indeterminate circular spinner; size_dp <= 0 uses the 36dp default. */
+extern lv_obj_t *aux_m3_progress_circular(lv_obj_t *parent, int32_t size_dp);
+
+/* Transient bottom feedback banner on layer_top with optional action button. */
+typedef void (*aux_m3_snackbar_action_fn)(void *opaque);
+extern lv_obj_t *aux_m3_snackbar_show(
+	lv_display_t *display, const char *message, const char *action_label,
+	aux_m3_snackbar_action_fn action_cb, void *opaque, uint32_t duration_ms
+);
+extern void aux_m3_snackbar_dismiss(lv_display_t *display);
+
+/* Modal bottom sheet on layer_top with scrim, drag handle, and Back support. */
+typedef void (*aux_m3_sheet_close_fn)(void *opaque);
+extern lv_obj_t *aux_m3_sheet_create(
+	lv_obj_t *parent, const char *title,
+	aux_m3_sheet_close_fn on_close, void *opaque
+);
+extern lv_obj_t *aux_m3_sheet_content(lv_obj_t *sheet);
+extern void aux_m3_sheet_close(lv_obj_t *sheet);
+
+/* Pull-to-refresh overscroll gesture attached to any vertical scrollable box. */
+typedef void (*aux_m3_pull_refresh_fn)(lv_obj_t *scrollable, void *opaque);
+extern int aux_m3_pull_refresh_attach(
+	lv_obj_t *scrollable, aux_m3_pull_refresh_fn on_refresh, void *opaque
+);
+extern void aux_m3_pull_refresh_finish(lv_obj_t *scrollable);
 
 #ifdef __cplusplus
 }

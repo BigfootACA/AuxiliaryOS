@@ -41,6 +41,7 @@ target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material-widgets.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-nav.c.o
 target-user-gui-lvgl += $(O)/user/gui/css-parse.c.o
 target-user-gui-lvgl += $(O)/user/gui/css-style.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme-pack.c.o
@@ -114,6 +115,11 @@ target-flags-user-gui-lvgl-material.c.o += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-user-gui-lvgl-material-widgets.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-nav.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
@@ -459,6 +465,36 @@ $(O)/user/gui-xml-selftest.elf: \
 
 gui-xml-selftest: $(O)/user/gui-xml-selftest.elf
 .PHONY: gui-xml-selftest
+
+target-flags-user-gui-tests-nav-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+$(O)/user/gui-nav-selftest.elf: \
+	$(O)/user/gui/tests/nav-selftest.c.o \
+	$(O)/user/gui/tests/window-fake.c.o \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
+gui-nav-selftest: $(O)/user/gui-nav-selftest.elf
+.PHONY: gui-nav-selftest
+
+target-flags-user-gui-tests-m3-widgets-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+$(O)/user/gui-m3-widgets-selftest.elf: \
+	$(O)/user/gui/tests/m3-widgets-selftest.c.o \
+	$(O)/user/gui/tests/window-fake.c.o \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
+gui-m3-widgets-selftest: $(O)/user/gui-m3-widgets-selftest.elf
+.PHONY: gui-m3-widgets-selftest
+
+$(O)/user/gui-pinch-selftest.elf: \
+	$(O)/user/gui/tests/pinch-selftest.c.o \
+	$(O)/user/libgui.so
+gui-pinch-selftest: $(O)/user/gui-pinch-selftest.elf
+.PHONY: gui-pinch-selftest
 
 host-css-selftest := $(O)/user/gui/tests/css-host-selftest
 gui-css-host-selftest: $(host-css-selftest)

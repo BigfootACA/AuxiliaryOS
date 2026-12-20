@@ -86,6 +86,7 @@ typedef struct aux_m3_styles{
 
 extern const aux_m3_styles*aux_m3_styles_get(void);
 extern void aux_m3_app_bar_refresh_theme(void);
+extern void aux_m3_overlays_refresh_theme(void);
 extern void aux_m3_styles_rebuild_fonts(void);
 
 #endif
