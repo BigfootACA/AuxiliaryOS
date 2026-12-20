@@ -949,6 +949,7 @@ static const char*const shell_dock_programs[]={
 	"/bin/settings",
 	"/bin/system-monitor",
 	"/bin/text-editor",
+	"/bin/pkgd pkg launch org.auxiliaryos.calculator org.auxiliaryos.calculator.Main",
 	"/bin/calculator",
 	"/bin/image-viewer",
 	"/bin/bootmenu",

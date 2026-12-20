@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.clipboard",
+  "version": {
+    "code": 1,
+    "name": "1.0.0"
+  },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Clipboard",
+    "localized": {
+      "zh_CN": "剪贴板",
+      "zh_TW": "剪貼簿"
+    }
+  },
+  "icon": "/icons/clipboard.svg",
+  "permissions": {
+    "uses": [
+      "aux.permission.clipboard",
+      "aux.permission.system"
+    ]
+  },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": [
+      "/lib/libaux-clipboard.so"
+    ]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.clipboard.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 480, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

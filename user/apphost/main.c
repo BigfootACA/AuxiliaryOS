@@ -700,9 +700,11 @@ static int load_activity(int root,const char*activity_id,apphost_runtime*runtime
 	const char*legacy_path;
 	zip_t*archive=open_bundle(root);
 	if(!archive)return -1;
-	if(read_bundle(archive,"/manifest.json",APPHOST_MANIFEST_MAX,&manifest_text,
-		&manifest_length)<0||pkgd_manifest_parse(&runtime->manifest,manifest_text,
-		manifest_length)<0)goto done;
+	if (read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX,
+			&manifest_text, &manifest_length) < 0 ||
+	    pkgd_manifest_parse_stored(&runtime->manifest, manifest_text,
+				       manifest_length) < 0)
+		goto done;
 	if (strcmp(runtime->manifest.runtime_kind, "script")) {
 		errno = ENOTSUP;
 		goto done;
@@ -808,8 +810,8 @@ static int apphost_run_headless(
 		return -1;
 	if (read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX,
 			&manifest_text, &manifest_len) < 0 ||
-	    pkgd_manifest_parse(&runtime->manifest, manifest_text,
-				manifest_len) < 0)
+	    pkgd_manifest_parse_stored(&runtime->manifest, manifest_text,
+				       manifest_len) < 0)
 		goto out;
 	if (package_id && strcmp(package_id, runtime->manifest.id)) {
 		errno = EACCES;

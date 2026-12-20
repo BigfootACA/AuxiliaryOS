@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Name[zh_CN]=日历
+Name[zh_TW]=行事曆
+Exec=/bin/pkgd pkg launch org.auxiliaryos.calendar org.auxiliaryos.calendar.Main
+Icon=calendar

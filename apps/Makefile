@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+# System applications packaged as XML + JS + CSS (+ optional native .so)
+# archives, installed automatically into /kifs/share/auxiliaryos/packages/
+# and verified via /kifs/share/auxiliaryos/security/system-packages.
+
+system-apps := calculator calendar clipboard
+
+# Native extension shared libraries for migrated system apps.
+# Each libaux-<name>.so links against libscript.so, libgui.so, liblvgl.so, libc.so
+# and any domain-specific C model objects.
+
+target-user-libaux-clipboard += $(O)/apps/clipboard/native.c.o
+target-user-libaux-clipboard += $(O)/user/clipboard/model.c.o
+target-user-libaux-clipboard += $(O)/user/libscript.so $(O)/user/libgui.so
+target-user-libaux-clipboard += $(O)/user/liblvgl.so $(O)/user/libconf.so
+target-user-libaux-clipboard += $(O)/user/libc.so
+target-flags-apps-clipboard += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
+	-I$(TOPDIR)/user/clipboard -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+	-DUSER -fPIC $(stack-warning-only)
+$(O)/user/libaux-clipboard.so: $(target-user-libaux-clipboard)
+target-user += $(O)/user/libaux-clipboard.stripped.so
+
+system-app-native-clipboard := $(O)/user/libaux-clipboard.stripped.so
+
+# Pack rule: $(1) = app directory name (e.g. calculator)
+define system-app-rule
+system-app-srcs-$(1) := $$(shell find $(TOPDIR)/apps/$(1) -type f \
+	! -name '*.c' ! -name '*.h' 2>/dev/null | sort)
+system-app-icon-$(1) := $(TOPDIR)/data/icons/$(1).svg
+system-app-extra-deps-$(1) := $$(system-app-native-$(1)) \
+	$$(if $$(wildcard $$(system-app-icon-$(1))),$$(system-app-icon-$(1)))
+system-app-extra-args-$(1) := \
+	$$(if $$(system-app-native-$(1)),--add-file /lib/libaux-$(1).so=$$(system-app-native-$(1))) \
+	$$(if $$(wildcard $$(system-app-icon-$(1))),--add-file /icons/$(1).svg=$$(system-app-icon-$(1)))
+
+$(O)/apps/$(1).zip: $$(system-app-srcs-$(1)) \
+		$$(system-app-extra-deps-$(1)) $(TOPDIR)/utils/aux-app.py
+	@mkdir -p $$(dir $$@)
+	@echo "  APP     apps/$(1).zip"
+	@python3 $(TOPDIR)/utils/aux-app.py pack --quiet \
+		$$(system-app-extra-args-$(1)) \
+		--sha256-out $(O)/apps/$(1).sha256 \
+		$(TOPDIR)/apps/$(1) $(O)/apps/$(1).zip
+
+$(O)/apps/$(1).sha256: $(O)/apps/$(1).zip
+	@sha256sum $$< | awk '{print $$$$1}' > $$@
+endef
+
+$(foreach app,$(system-apps),$(eval $(call system-app-rule,$(app))))
+
+system-app-zips := $(foreach app,$(system-apps),$(O)/apps/$(app).zip)
+system-app-hashes := $(foreach app,$(system-apps),$(O)/apps/$(app).sha256)
+
+$(O)/system-packages: $(TOPDIR)/data/security/system-packages $(system-app-hashes)
+	@mkdir -p $(dir $@)
+	@echo "  GEN     $$(realpath --relative-to=$(O) $@)"
+	@{ cat $(TOPDIR)/data/security/system-packages; \
+	   for h in $(system-app-hashes); do cat "$$h"; done; } > $@.tmp
+	@mv -f $@.tmp $@
+
+apps: $(system-app-zips) $(O)/system-packages
+.PHONY: apps

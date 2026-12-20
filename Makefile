@@ -267,6 +267,7 @@ include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile
 include $(TOPDIR)/utils/Makefile
 include $(TOPDIR)/user/Makefile
+include $(TOPDIR)/apps/Makefile
 include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \

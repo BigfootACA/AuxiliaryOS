@@ -20,7 +20,8 @@ initramfs-deps := $(initramfs-icons) \
 	$(TOPDIR)/data/security/permissions \
 	$(TOPDIR)/data/security/privapp-permissions \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
-		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
+		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/% \
+		$(foreach app,$(system-apps),$(TOPDIR)/user/$(app)/%),\
 		$(wildcard $(TOPDIR)/user/*/*.desktop)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 initramfs-deps += $(kifs-userspace-deps)

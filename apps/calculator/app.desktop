@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Name[zh_CN]=计算器
+Name[zh_TW]=計算機
+Exec=/bin/pkgd pkg launch org.auxiliaryos.calculator org.auxiliaryos.calculator.Main
+Icon=calculator

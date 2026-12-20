@@ -1,1 +1,2 @@
 # System permission and package identifiers admitted from the system image.
+aux.permission.system org.auxiliaryos.clipboard

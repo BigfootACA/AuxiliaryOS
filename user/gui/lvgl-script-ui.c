@@ -747,6 +747,31 @@ static int ui_bind_property(struct script*script,script_value*args,
 	return aux_lv_script_ui_bind_property(ui,subject,alias);
 }
 
+static lv_obj_t *ui_find_text_label(lv_obj_t *obj)
+{
+	lv_obj_t *lbl = aux_m3_button_label(obj);
+	uint32_t cnt;
+
+	if (lbl)
+		return lbl;
+	cnt = obj ? lv_obj_get_child_count(obj) : 0;
+	for (uint32_t i = 0; i < cnt; i++) {
+		lv_obj_t *child = lv_obj_get_child(obj, i);
+
+		if (!child)
+			continue;
+		if (lv_obj_check_type(child, &lv_label_class))
+			return child;
+		if (lv_obj_get_child_count(child) > 0) {
+			lv_obj_t *sub = lv_obj_get_child(child, 0);
+
+			if (sub && lv_obj_check_type(sub, &lv_label_class))
+				return sub;
+		}
+	}
+	return NULL;
+}
+
 static int ui_text(struct script*script,script_value*args,size_t count,script_value*result){
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t *obj, *inner;
@@ -767,7 +792,7 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 		} else if (inner) {
 			lv_textarea_set_text(inner, text);
 		} else {
-			inner = aux_m3_button_label(obj);
+			inner = ui_find_text_label(obj);
 			if (inner)
 				lv_label_set_text(inner, text);
 			else {
@@ -787,7 +812,7 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 	} else if (inner) {
 		text = lv_textarea_get_text(inner);
 	} else {
-		inner = aux_m3_button_label(obj);
+		inner = ui_find_text_label(obj);
 		if (inner)
 			text = lv_label_get_text(inner);
 		else {

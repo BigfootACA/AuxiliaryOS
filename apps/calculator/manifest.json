@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.calculator",
+  "version": {
+    "code": 1,
+    "name": "1.0.0"
+  },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Calculator",
+    "localized": {
+      "zh_CN": "计算器",
+      "zh_TW": "計算機"
+    }
+  },
+  "icon": "/icons/calculator.svg",
+  "runtime": {
+    "kind": "script",
+    "engine": "js"
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.calculator.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 380, "height": 620 },
+        "minimumDp": { "width": 300, "height": 460 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

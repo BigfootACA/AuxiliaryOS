@@ -918,10 +918,17 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
 	text=NULL;errno=EINVAL;
 	if(!cJSON_IsObject(canonical)||!(text=cJSON_PrintUnformatted(canonical)))goto done;
-	context.signer=record->signer;
-	if(pkgd_manifest_parse_context(parsed,text,strlen(text),&context)<0||
-	   strcmp(parsed->id,record->manifest.id)||
-	   parsed->code!=code||pkgd_manifest_validate_paths(parsed)<0)goto done;
+	context = (pkgd_manifest_context) {
+		.signer = record->signer,
+		.permission_table = permission_table_path(),
+		.privapp_permissions = privapp_permissions_path(),
+		.permission_groups = permission_groups_path(),
+		.system_package = record->system_package,
+	};
+	if (pkgd_manifest_parse_context(parsed, text, strlen(text), &context) < 0 ||
+	    strcmp(parsed->id, record->manifest.id) ||
+	    parsed->code != code || pkgd_manifest_validate_paths(parsed) < 0)
+		goto done;
 	type=json_string(object,"type");
 	if(!parsed->config_count&&type){
 		pkgd_config*config=&parsed->configs[0];
@@ -3799,30 +3806,63 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
 	}
 	if(admit_desktop_task(bus,child,uid,id)<0){
-		int saved=errno;(void)app_cgroup_stop(cgroup,true);(void)child_stop(child,true);errno=saved;goto done;
-	}
-	if(conf_namespace_register_client(bus,child,uid,appns)<0){
-		int saved=errno;(void)app_cgroup_stop(cgroup,true);(void)child_stop(child,true);errno=saved;goto done;
-	}
-	if(write(ready[1],"x",1)!=1){
-		int saved=errno;(void)child_stop(child,true);
+		int saved=errno;
+
 		(void)app_cgroup_stop(cgroup,true);
-		(void)conf_namespace_unregister_client(bus,child,uid);errno=saved;goto done;
+		(void)child_stop(child,true);
+		errno=saved;
+		goto done;
 	}
-	close(ready[1]);ready[1]=-1;
-	struct pollfd execution={.fd=executed[0],.events=POLLIN};
-	int exec_error=0;ssize_t exec_read;
-	if(poll(&execution,1,15000)<=0||(exec_read=read(executed[0],&exec_error,
-		sizeof(exec_error)))<0){
-		(void)app_cgroup_stop(cgroup,true);(void)child_stop(child,true);
-		(void)conf_namespace_unregister_client(bus,child,uid);
-		errno=EACCES;goto done;
+	if (!is_system_priv &&
+	    conf_namespace_register_client(bus, child, uid, appns) < 0) {
+		int saved = errno;
+
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child, true);
+		errno = saved;
+		goto done;
 	}
-	if(exec_read!=sizeof(exec_error)||exec_error){
-		int saved=exec_read==sizeof(exec_error)?exec_error:EIO;
-		(void)app_cgroup_stop(cgroup,true);(void)child_stop(child,true);
-		(void)conf_namespace_unregister_client(bus,child,uid);
-		errno=saved;goto done;
+	if (write(ready[1], "x", 1) != 1) {
+		int saved = errno;
+
+		(void)child_stop(child, true);
+		(void)app_cgroup_stop(cgroup,true);
+		if (!is_system_priv)
+			(void)conf_namespace_unregister_client(bus, child, uid);
+		errno = saved;
+		goto done;
+	}
+	close(ready[1]);
+	ready[1] = -1;
+	struct pollfd execution = {.fd = executed[0], .events = POLLIN};
+	int exec_error = 0;
+	ssize_t exec_read;
+	if (poll(&execution, 1, 15000) <= 0) {
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child, true);
+		if (!is_system_priv)
+			(void)conf_namespace_unregister_client(bus, child, uid);
+		errno = EACCES;
+		goto done;
+	}
+	exec_read = read(executed[0], &exec_error, sizeof(exec_error));
+	if (exec_read < 0) {
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child, true);
+		if (!is_system_priv)
+			(void)conf_namespace_unregister_client(bus, child, uid);
+		errno = EACCES;
+		goto done;
+	}
+	if (exec_read != sizeof(exec_error) || exec_error) {
+		int saved = exec_read == sizeof(exec_error) ? exec_error : EIO;
+
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child, true);
+		if (!is_system_priv)
+			(void)conf_namespace_unregister_client(bus, child, uid);
+		errno = saved;
+		goto done;
 	}
 	close(executed[0]);executed[0]=-1;
 	app_child_track(child,uid);

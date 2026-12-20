@@ -1,0 +1,52 @@
+.cal-card {
+  padding: 14px;
+  padding-row: 8px;
+}
+
+.nav-row {
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.month-label {
+  text-align: center;
+  font-size: 20px;
+  padding-top: 8px;
+}
+
+.dow-row {
+  padding: 4px;
+  padding-column: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.dow-label {
+  text-align: center;
+  font-size: 13px;
+}
+
+.cal-grid {
+  padding: 0px;
+  padding-row: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.cal-week {
+  padding: 0px;
+  padding-column: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.cal-day {
+  min-height: 40px;
+  padding: 4px;
+}
+
+.selected-label {
+  font-size: 18px;
+}

@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.calendar",
+  "version": {
+    "code": 1,
+    "name": "1.0.0"
+  },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Calendar",
+    "localized": {
+      "zh_CN": "日历",
+      "zh_TW": "行事曆"
+    }
+  },
+  "icon": "/icons/calendar.svg",
+  "runtime": {
+    "kind": "script",
+    "engine": "js"
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.calendar.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 460, "height": 620 },
+        "minimumDp": { "width": 320, "height": 460 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

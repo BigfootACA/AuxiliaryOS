@@ -242,6 +242,15 @@ def validate_manifest_dict(manifest, has_file):
                     errors.append(f"invalid activity entry.{key}: {path!r}")
                 elif not has_file(path.lstrip("/")):
                     errors.append(f"missing activity {key} file: {path}")
+        win = act.get("window")
+        if win is not None:
+            allowed_win = {
+                "minimumDp", "preferredDp", "resizable",
+                "supportedTypes", "compatibility",
+            }
+            bad_keys = set(win.keys()) - allowed_win
+            if bad_keys:
+                errors.append(f"activity {aid!r} invalid window keys: {sorted(bad_keys)}")
     for svc in manifest.get("services", []):
         sid = svc.get("id", "")
         if not sid.startswith(prefix):
@@ -341,6 +350,8 @@ def cmd_pack(args):
         written = set()
         for path in sorted(src.rglob("*")):
             if not path.is_file():
+                continue
+            if path.suffix in (".c", ".h"):
                 continue
             rel = path.relative_to(src).as_posix()
             if rel in extra_files:
