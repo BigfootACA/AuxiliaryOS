@@ -264,8 +264,10 @@ static void term_draw_post_cb(lv_event_t *e)
 		const struct term_cell *row = &st->cells[r * TERM_MAX_COLS];
 		unsigned int c = 0;
 
-		if (y0 > box.y2)
+		if (y0 > box.y2 || y0 > layer->_clip_area.y2)
 			break;
+		if (y1 < layer->_clip_area.y1)
+			continue;
 		/* Pass 1: batched non-default background rectangles. */
 		while (c < st->cols) {
 			lv_color_t bg;

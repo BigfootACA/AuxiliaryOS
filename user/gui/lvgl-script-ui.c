@@ -784,23 +784,47 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 		}
 		inner = aux_m3_text_field_input(obj);
 		if (lv_obj_check_type(obj, &lv_label_class)) {
-			lv_label_set_text(obj, text);
+			const char *cur = lv_label_get_text(obj);
+
+			if (!cur || strcmp(cur, text)) {
+				lv_label_set_text(obj, text);
+				ui->redraw = true;
+			}
 		} else if (lv_obj_check_type(obj, &lv_checkbox_class)) {
-			lv_checkbox_set_text(obj, text);
+			const char *cur = lv_checkbox_get_text(obj);
+
+			if (!cur || strcmp(cur, text)) {
+				lv_checkbox_set_text(obj, text);
+				ui->redraw = true;
+			}
 		} else if (lv_obj_check_type(obj, &lv_textarea_class)) {
-			lv_textarea_set_text(obj, text);
+			const char *cur = lv_textarea_get_text(obj);
+
+			if (!cur || strcmp(cur, text)) {
+				lv_textarea_set_text(obj, text);
+				ui->redraw = true;
+			}
 		} else if (inner) {
-			lv_textarea_set_text(inner, text);
+			const char *cur = lv_textarea_get_text(inner);
+
+			if (!cur || strcmp(cur, text)) {
+				lv_textarea_set_text(inner, text);
+				ui->redraw = true;
+			}
 		} else {
 			inner = ui_find_text_label(obj);
-			if (inner)
-				lv_label_set_text(inner, text);
-			else {
+			if (inner) {
+				const char *cur = lv_label_get_text(inner);
+
+				if (!cur || strcmp(cur, text)) {
+					lv_label_set_text(inner, text);
+					ui->redraw = true;
+				}
+			} else {
 				errno = ENOTSUP;
 				return -1;
 			}
 		}
-		ui->redraw=true;
 	}
 	inner = aux_m3_text_field_input(obj);
 	if (lv_obj_check_type(obj, &lv_label_class)) {
@@ -830,32 +854,34 @@ static int ui_value(struct script*script,script_value*args,size_t count,script_v
 	int32_t number = 0;
 	if(handle_object(args,&obj)<0)return -1;
 	if(count==2&&value_int(args+1,&number)<0)return -1;
-	if(lv_obj_check_type(obj,&lv_slider_class)){
-		if(count==2){
-			lv_slider_set_value(obj,number,LV_ANIM_OFF);
-			ui->redraw=true;
+	if (lv_obj_check_type(obj, &lv_slider_class)) {
+		if (count == 2 && lv_slider_get_value(obj) != number) {
+			lv_slider_set_value(obj, number, LV_ANIM_OFF);
+			ui->redraw = true;
 		}
-		number=lv_slider_get_value(obj);
-	}else if(lv_obj_check_type(obj,&lv_bar_class)){
-		if(count==2){
-			lv_bar_set_value(obj,number,LV_ANIM_OFF);
-			ui->redraw=true;
+		number = lv_slider_get_value(obj);
+	} else if (lv_obj_check_type(obj, &lv_bar_class)) {
+		if (count == 2 && lv_bar_get_value(obj) != number) {
+			lv_bar_set_value(obj, number, LV_ANIM_OFF);
+			ui->redraw = true;
 		}
-		number=lv_bar_get_value(obj);
-	}else if(lv_obj_check_type(obj,&lv_arc_class)){
-		if(count==2){
-			lv_arc_set_value(obj,number);
-			ui->redraw=true;
+		number = lv_bar_get_value(obj);
+	} else if (lv_obj_check_type(obj, &lv_arc_class)) {
+		if (count == 2 && lv_arc_get_value(obj) != number) {
+			lv_arc_set_value(obj, number);
+			ui->redraw = true;
 		}
-		number=lv_arc_get_value(obj);
+		number = lv_arc_get_value(obj);
 	} else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
 		if (count == 2) {
 			if (number < 0) {
 				errno = EINVAL;
 				return -1;
 			}
-			lv_dropdown_set_selected(obj, (uint32_t)number);
-			ui->redraw = true;
+			if (lv_dropdown_get_selected(obj) != (uint32_t)number) {
+				lv_dropdown_set_selected(obj, (uint32_t)number);
+				ui->redraw = true;
+			}
 		}
 		number = (int32_t)lv_dropdown_get_selected(obj);
 	} else if (lv_obj_check_type(obj, &lv_roller_class)) {
