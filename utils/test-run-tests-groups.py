@@ -709,6 +709,8 @@ if os.environ.get('FAKE_OMIT_LOG'):
         qemu.chmod(0o755)
         self.boots = self.directory / 'boots.jsonl'
         self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}', RUN_TEST_GROUPS='',
+                        RUNNER_SLOT_DIRECTORY=os.environ.get(
+                            'RUNNER_TEST_TMPDIR', str(self.directory)),
                         O=str(self.output), ARCH='arm64', QEMU=str(qemu),
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
                         PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots),
@@ -1036,7 +1038,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertIn('FAIL early-panic', result.stdout)
 
     def test_real_runner_runs_host_group(self):
-        result = self.run_runner('runner-groups')
+        result = self.run_runner('runner-groups', timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   runner-groups:', result.stdout)
         self.assertIn('esysmgr leaves network ownership to netd', result.stdout)
@@ -1143,7 +1145,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
                                  result.stdout + result.stderr)
 
     def test_runner_sigkill_releases_slot_and_helpers(self):
-        lock = (Path('/tmp') /
+        lock = (Path(os.environ.get('RUNNER_TEST_TMPDIR', '/tmp')) /
                 f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
         wrapper = self.directory / 'locked-runner.sh'
         wrapper.write_text('#!/bin/sh\n'
@@ -1242,7 +1244,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
                 runner.stdout.close()
 
     def test_runner_sigterm_keeps_slot_until_qemu_teardown(self):
-        lock = (Path('/tmp') /
+        lock = (Path(os.environ.get('RUNNER_TEST_TMPDIR', '/tmp')) /
                 f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
         pidfile = self.directory / 'slow-qemu.pid'
         slow_qemu = self.directory / 'slow-qemu'
