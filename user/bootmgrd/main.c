@@ -103,6 +103,12 @@ int bootmgrd_main(int argc,char**argv){
 		if(!test)_exit(bootmgrd_firmware_test());
 		/* Keep the official callbacks and default backend running as a service. */
 	}
+	if(!access("/run/bootmgrd-reset-selftest",F_OK)){
+		extern int bootmgrd_shutdown_test(void);
+		pid_t test=fork();
+		if(test<0){bootmgrd_close(&state);return 1;}
+		if(!test)_exit(bootmgrd_shutdown_test());
+	}
 #endif
 	bootmgrd_ready();
 	result=bootmgrd_run(&state,&bootmgrd_stopping);

@@ -33,7 +33,8 @@ static inline int efi_boot_variable_name(const char*name,const void*guid,bool wr
 	if(!name||!guid)return -EINVAL;
 	if(memcmp(guid,global,sizeof(global)))return -EACCES;
 	if(strcmp(name,"BootOrder")&&strcmp(name,"DriverOrder")&&strcmp(name,"BootNext")&&
-		strcmp(name,"Timeout")&&strcmp(name,"OsIndications")&&(writing||strcmp(name,"BootCurrent"))&&
+		strcmp(name,"Timeout")&&strcmp(name,"OsIndications")&&
+		(writing||strcmp(name,"BootCurrent"))&&
 		!efi_boot_indexed(name,"Boot")&&!efi_boot_indexed(name,"Driver"))return -EACCES;
 	return 0;
 }

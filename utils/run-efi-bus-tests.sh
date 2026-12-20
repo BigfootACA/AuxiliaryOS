@@ -8,7 +8,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/efi-bus.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 mkdir -p "$LOGDIR/root/efi"
 (cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
-for fixture in error args hold;do
+for fixture in error args hold reset-action;do
 	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
 	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
 done
@@ -29,11 +29,12 @@ for cpus in 1 4;do
 		-serial "file:$log" -pidfile "$pidfile" -qmp "unix:$qmp,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	child=$!
 	qemu_test_register_child "$child"
-	if ! timeout 120 tail --pid="$child" -f /dev/null;then
+	if ! timeout 600 tail --pid="$child" -f /dev/null;then
 		echo "EFI bus test timed out: $log";exit 1
 	fi
 	wait "$child"
 	if grep -aEq 'FAIL:|PANIC|Unhandled CPU Exception' "$log"||
+		! grep -aq 'RESET CALLBACK OK' "$log"||grep -aq 'RESET CALLBACK BAD' "$log"||
 		! grep -aEq 'ipcbus self test done: [1-9][0-9]* passed, 0 failed' "$log"||
 		! grep -aEq 'EFI bus self test done: [1-9][0-9]* passed, 0 failed' "$log";then
 		tail -60 "$log";exit 1

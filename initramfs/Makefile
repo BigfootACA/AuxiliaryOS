@@ -57,7 +57,7 @@ test-programs += window-ime-target-selftest
 test-programs += activity-lifecycle-selftest
 test-programs += activity-compat-selftest
 test-programs += watch-ambient-shell-selftest
-test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
+test-programs += bootmgrd-startup-test bootmgrd-efi-error-test bootmgrd-shutdown-test
 test-programs += uefi-shell-selftest
 test-programs += bootmgrd-firmware-test
 test-programs += image-selftest
@@ -297,7 +297,8 @@ ifeq ($(TEST_FIXTURES),1)
 ifeq ($(ARCH),arm64)
 test-initramfs-deps += $(O)/utils/efi-fixtures/device-path-probe.efi \
 	$(O)/utils/efi-fixtures/globals.efi $(O)/utils/efi-fixtures/reset.efi \
-	$(O)/utils/efi-fixtures/shutdown.efi
+	$(O)/utils/efi-fixtures/cold.efi $(O)/utils/efi-fixtures/shutdown.efi \
+	$(O)/utils/efi-fixtures/reset-action.efi
 endif
 # Keep the immutable test inventory in sync with the test archive.
 $(O)/test-initramfs.cpio: $(O)/kernel.kern
@@ -342,11 +343,13 @@ ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
 	@cp $(O)/utils/efi-fixtures/device-path-probe.efi \
 		$(O)/utils/efi-fixtures/globals.efi $(O)/utils/efi-fixtures/reset.efi \
-		$(O)/utils/efi-fixtures/shutdown.efi \
+		$(O)/utils/efi-fixtures/cold.efi $(O)/utils/efi-fixtures/shutdown.efi \
+		$(O)/utils/efi-fixtures/reset-action.efi \
 		$(TEST_INITRAMFS_DIR)/efi/
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/efi/device-path-probe.efi \
 		$(TEST_INITRAMFS_DIR)/efi/globals.efi $(TEST_INITRAMFS_DIR)/efi/reset.efi \
-		$(TEST_INITRAMFS_DIR)/efi/shutdown.efi
+		$(TEST_INITRAMFS_DIR)/efi/cold.efi $(TEST_INITRAMFS_DIR)/efi/shutdown.efi \
+		$(TEST_INITRAMFS_DIR)/efi/reset-action.efi
 endif
 ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
@@ -355,6 +358,7 @@ endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@cp $(TOPDIR)/user/libauxinstall/tests/chunks.aead $(TEST_INITRAMFS_DIR)/auxinstall-chunks.aead
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@for type in warm cold;do ln -sfn bootmgrd-shutdown-test $(TEST_INITRAMFS_DIR)/usr/bin/bootmgrd-$$type-test;done
 	@cp $(O)/user/coro-selftest.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/coro-selftest-child
 	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \

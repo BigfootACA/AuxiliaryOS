@@ -13,7 +13,7 @@ int main(void){
 	pid_t pid=fork();
 	if(pid<0)return 1;
 	if(!pid){
-		char*argv[]={"esysctl","start","bootmgrd",NULL};
+		char*argv[]={"esysctl","restart","bootmgrd",NULL};
 		execv("/bin/esysctl",argv);_exit(127);
 	}
 	int status=0;

@@ -57,7 +57,8 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	image->binding.ops=&efi_execution_ops;
 	result->binding=&image->binding;
 	image->tpl=TPL_APPLICATION;
-	image->dma_handoff=request->format_flags;
+	image->dma_handoff=request->format_flags&~EFI_EXECUTION_RESET_TO_RUNNER;
+	image->reset_to_runner=(request->format_flags&EFI_EXECUTION_RESET_TO_RUNNER)!=0;
 	image->explicit_domain=request->context!=NULL;
 	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
 	if(!image->domain)return errno?:ENOMEM;

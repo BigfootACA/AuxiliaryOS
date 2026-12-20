@@ -232,13 +232,16 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
 	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
 	ipcbus_view yield=ipcbus_view_get(request,"debug_yield");
+	ipcbus_view runner_reset=ipcbus_view_get(request,"reset_to_runner");
 	bool debug_yield=false,yielded=false;
+	bool reset_to_runner=false;
 	device_dma_handoff_mode mode=DEVICE_DMA_HANDOFF_DEFAULT;
 	ipcbus_view initrd=ipcbus_view_get(request,"initrd");
 	char*argv[65]={0};
 	char*envp[]={"PATH=/bin:/sbin","TERM=linux",NULL};
 	uint64_t id,generation;
 	uint64_t map_limit=0;
+	uint32_t format_flags;
 	size_t length=0,bytes=0,argc=ipcbus_view_count(arguments);
 	const char*path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
 	efi_domain*domain=NULL;
@@ -254,6 +257,11 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(!integer(request,"memory_map_limit",0,&map_limit))return -EINVAL;
 	if(dma.at&&(r=parse_dma_handoff(dma,&mode)))return -r;
 	if(yield.at&&!ipcbus_view_bool(yield,&debug_yield))return -EINVAL;
+	if(runner_reset.at){
+		bool requested;
+		if(!ipcbus_view_bool(runner_reset,&requested))return -EINVAL;
+		reset_to_runner=requested;
+	}
 	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
 	argv[0]=(char*)path;
 	for(size_t i=0;i<argc;i++){
@@ -275,12 +283,11 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
 	if((r=check_map_limit(domain,path,map_limit)))goto done;
-	mutex_lock_uninterruptible(&domain->lock);
-	domain->reset_to_runner=true;
-	mutex_unlock(&domain->lock);
+	format_flags=(uint32_t)mode;
+	if(reset_to_runner)format_flags|=EFI_EXECUTION_RESET_TO_RUNNER;
 	child=user_task_create_format_args_with_flags(
 		"efi",path,argv,envp,"efi-arm64",efi_domain_ref(domain),
-		domain_context_release,file_path_is_url(path)?FILE_URL:0,mode
+		domain_context_release,file_path_is_url(path)?FILE_URL:0,format_flags
 	);
 	if(!child){r=errno?:ENOMEM;goto done;}
 	ipcbus_view streams=ipcbus_view_get(request,"stdio");

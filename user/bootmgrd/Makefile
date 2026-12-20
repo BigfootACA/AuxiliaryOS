@@ -19,6 +19,7 @@ target-user-bootmgrd += $(O)/user/bootmgrd/main.c.o
 target-user-bootmgrd += $(target-user-bootmgrd-core)
 ifeq ($(TEST_FIXTURES),1)
 target-user-bootmgrd += $(O)/user/bootmgrd/tests/firmware.c.o
+target-user-bootmgrd += $(O)/user/bootmgrd/tests/shutdown.c.o
 target-flags-user-bootmgrd += -DBOOTMGRD_TEST_FIXTURES
 endif
 
@@ -31,6 +32,10 @@ $(O)/user/bootmgrd-selftest.elf: $(target-user-bootmgrd-selftest)
 
 bootmgrd-selftest: $(O)/user/bootmgrd-selftest.elf
 .PHONY: bootmgrd-selftest
+
+target-user-bootmgrd-shutdown-test += $(O)/user/bootmgrd/tests/reset-run.c.o
+
+$(O)/user/bootmgrd-shutdown-test.elf: $(target-user-bootmgrd-shutdown-test)
 
 target-user-bootmgrd-startup-test += $(O)/user/bootmgrd/tests/startup.c.o
 target-user-bootmgrd-startup-test += $(target-user-bootmgrd-core)

@@ -27,6 +27,8 @@
 
 static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
+static const uint8_t reset_guid[16]={0x21,0x94,0x69,0xb3,0x19,0x45,0x67,0x45,
+	0xa8,0x3e,0x75,0x73,0xcb,0xcb,0xe5,0x5d};
 static const uint8_t load_option[]={1,0,0,0,4,0,0,0,0x7f,0xff,4,0};
 
 static unsigned failures;
@@ -1118,27 +1120,32 @@ static void test_reset(void){
 	ssize_t length=0;
 	int result=-1,error=0;
 	strlcpy(entry.path,"/efi/reset.efi",sizeof(entry.path));
-	if(pipe(output)<0||(saved=dup(STDERR_FILENO))<0)goto done;
-	if(dup2(output[1],STDERR_FILENO)<0)goto done;
-	close(output[1]);output[1]=-1;
-	errno=0;
-	result=bootmgrd_boot_efi(&entry,NULL,NULL);
-	error=errno;
-	fflush(stderr);
-	if(dup2(saved,STDERR_FILENO)<0)goto done;
-	close(saved);saved=-1;
-	length=read(output[0],log,sizeof(log)-1);
-	done:
-	if(saved>=0){(void)dup2(saved,STDERR_FILENO);close(saved);}
-	if(output[1]>=0)close(output[1]);
-	if(output[0]>=0)close(output[0]);
-	if(length>0)log[length]=0;
-	errno=error;
-	unsigned created=0,restarted=0;
-	for(char*at=log;(at=strstr(at,"bootmgrd: created "));at+=8)created++;
-	for(char*at=log;(at=strstr(at,"restarting domain"));at+=8)restarted++;
-	check(result<0&&error==ELOOP&&created==8&&restarted==7,
-		"ResetSystem creates eight domains and restarts seven times before its bound");
+	for(unsigned again=0;again<2;again++){
+		output[0]=output[1]=-1;saved=-1;
+		memset(log,0,sizeof(log));length=0;result=-1;error=0;
+		if(pipe(output)<0||(saved=dup(STDERR_FILENO))<0)goto done;
+		if(dup2(output[1],STDERR_FILENO)<0)goto done;
+		close(output[1]);output[1]=-1;
+		errno=0;
+		result=bootmgrd_boot_efi_test(&entry,NULL,NULL);
+		error=errno;
+		fflush(stderr);
+		if(dup2(saved,STDERR_FILENO)<0)goto done;
+		close(saved);saved=-1;
+		length=read(output[0],log,sizeof(log)-1);
+done:
+		if(saved>=0){(void)dup2(saved,STDERR_FILENO);close(saved);}
+		if(output[1]>=0)close(output[1]);
+		if(output[0]>=0)close(output[0]);
+		if(length>0)log[length]=0;
+		errno=error;
+		unsigned created=0,restarted=0;
+		for(char*at=log;(at=strstr(at,"bootmgrd: created "));at+=8)created++;
+		for(char*at=log;(at=strstr(at,"restarting domain"));at+=8)restarted++;
+		check(result<0&&error==ELOOP&&created==(again?0U:8U)&&restarted==(again?0U:7U),
+			again?"a persisted reset limit stops a later boot before creating a domain":
+			"ResetSystem creates eight domains and restarts seven times before its bound");
+	}
 }
 
 static void test_shutdown(void){
@@ -1152,13 +1159,13 @@ static void test_shutdown(void){
 	if(dup2(output[1],STDERR_FILENO)<0)goto done;
 	close(output[1]);output[1]=-1;
 	errno=0;
-	result=bootmgrd_boot_efi(&entry,NULL,NULL);
+	result=bootmgrd_boot_efi_test(&entry,NULL,NULL);
 	error=errno;
 	fflush(stderr);
 	if(dup2(saved,STDERR_FILENO)<0)goto done;
 	close(saved);saved=-1;
 	length=read(output[0],log,sizeof(log)-1);
-	done:
+done:
 	if(saved>=0){(void)dup2(saved,STDERR_FILENO);close(saved);}
 	if(output[1]>=0)close(output[1]);
 	if(output[0]>=0)close(output[0]);
@@ -1166,6 +1173,15 @@ static void test_shutdown(void){
 	errno=error;
 	check(result==0&&strstr(log,"shutting down domain")&&!strstr(log,"restarting domain"),
 		"ResetSystem shutdown stops the EFI domain without restarting it");
+}
+
+static void test_handoff(void){
+	static bootmenu_entry entry={.action=BOOTMENU_ACTION_EFI};
+	bool passed=true;
+	strlcpy(entry.path,"/efi/globals.efi",sizeof(entry.path));
+	for(unsigned attempt=0;attempt<9;attempt++)
+		if(bootmgrd_boot_efi_test(&entry,NULL,NULL)<0)passed=false;
+	check(passed,"nine normal EFI handoffs do not exhaust the reset budget");
 }
 
 static void test_malformed_runtime(void){
@@ -1900,6 +1916,15 @@ static void test_payloads(void){
 			else rejected(&write,-EINVAL,"the variable's invalid payload length is refused");
 		}
 	}
+	write.name="ResetCount";
+	write.guid=reset_guid;
+	write.guid_len=sizeof(reset_guid);
+	write.data=bytes;
+	write.data_len=sizeof(uint32_t);
+	memset(bytes,0,write.data_len);
+	rejected(&write,-EACCES,"bootadmin cannot write the internal reset budget");
+	write.guid=global_guid;
+	write.guid_len=sizeof(global_guid);
 	write.name="Boot1234";
 	write.data_len=0;
 	write.data_null=true;
@@ -2406,6 +2431,7 @@ int main(void){
 	test_windows_debug_yield();
 	test_reset();
 	test_shutdown();
+	test_handoff();
 	bootmgrd_close(&server);
 	fake_conf_end();
 	(void)ipcbus_destroy(client);

@@ -28,7 +28,33 @@
  * A runtime keeps the screen once an image has drawn to it, until the
  * runtime is destroyed. Each entry runs in a runtime of its own, so an image
  * that returns hands the display back to the desktop.
+ *
+ * ResetSystem normally resets the platform. A reset budget belongs to the
+ * selected entry and its current boot chain; only the internal test entry
+ * point returns to a runner.
  */
+
+static char bootmgrd_reset_entry[AUX_EFI_PATH_MAX];
+static unsigned bootmgrd_reset_count;
+
+static int bootmgrd_reset_begin(const char*path,unsigned limit){
+	if(!path||!*path||!limit)return -EINVAL;
+	if(strcmp(bootmgrd_reset_entry,path)){
+		strlcpy(bootmgrd_reset_entry,path,sizeof(bootmgrd_reset_entry));
+		bootmgrd_reset_count=0;
+	}
+	if(bootmgrd_reset_count>=limit)return -ELOOP;
+	bootmgrd_reset_count++;
+	return 0;
+}
+
+static void bootmgrd_reset_clear(const char*path){
+	if(path&&!strcmp(bootmgrd_reset_entry,path)){
+		bootmgrd_reset_entry[0]=0;
+		bootmgrd_reset_count=0;
+	}
+}
+
 static bool bootmgrd_efi_create(int fd,aux_efi_domain_request*domain){
 	static const struct{
 		const char*name;
@@ -67,7 +93,9 @@ static void bootmgrd_efi_destroy(int fd,const aux_efi_domain_request*domain){
  * takes the machine over and this never returns; one that exits comes back
  * with its status.
  */
-int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+static int bootmgrd_boot_efi_run(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status,
+	bool reset_to_runner
+){
 	aux_efi_domain_request domain;
 	aux_efi_run_request*request;
 	bool owned;
@@ -79,6 +107,7 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 		return -1;
 	}
 	if(!(request=calloc(1,sizeof(*request))))return -1;
+	request->reset_to_runner=reset_to_runner;
 	if((fd=ipcbus_create())<0){
 		saved=errno;
 		free(request);
@@ -92,6 +121,9 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	request->debug_yield=bootmgrd_windows_debug_yield(request->path);
 	request->memory_map_limit=BOOTMGRD_EFI_MAP_LIMIT;
 	for(;;){
+		if((r=bootmgrd_reset_begin(request->path,BOOTMGRD_EFI_RESET_LIMIT))<0){
+			saved=-r;r=-1;break;
+		}
 		owned=bootmgrd_efi_create(fd,&domain);
 		request->id=owned?domain.info.id:BOOTMGRD_EFI_RUNTIME;
 		request->generation=owned?domain.info.generation:0;
@@ -116,6 +148,7 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 			request->reset_type,(unsigned long long)request->reset_status,
 			request->reset_type==3?" (platform-specific request)":"");
 	}
+	if(!r||saved!=ELOOP)bootmgrd_reset_clear(request->path);
 	ipcbus_destroy(fd);
 	if(!r){
 		if(exit_code)*exit_code=request->exit_code;
@@ -124,6 +157,14 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	free(request);
 	errno=saved;
 	return r<0?-1:0;
+}
+
+int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	return bootmgrd_boot_efi_run(entry,exit_code,status,false);
+}
+
+int bootmgrd_boot_efi_test(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	return bootmgrd_boot_efi_run(entry,exit_code,status,true);
 }
 
 int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){

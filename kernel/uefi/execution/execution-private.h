@@ -139,6 +139,8 @@ typedef enum efi_execution_kind{
 	EFI_EXECUTION_AP,
 }efi_execution_kind;
 
+#define EFI_EXECUTION_RESET_TO_RUNNER UINT32_C(0x80000000)
+
 typedef struct efi_execution{
 	exec_binding binding;
 	list node;
@@ -176,6 +178,7 @@ typedef struct efi_execution{
 	bool nt_errata;
 	/* The image was started through an explicit EFI boot entry. */
 	bool explicit_domain;
+	bool reset_to_runner;
 	/* This execution, task and image may take over the physical machine. */
 	bool handoff_authorized;
 }efi_execution;

@@ -196,7 +196,7 @@ static noreturn void execute_reset(efi_execution *image, cpu_context *context, u
 
 static noreturn void finish_reset(efi_execution *image, cpu_context *context, uintn_t type)
 {
-	if (image->domain->reset_to_runner) {
+	if (image->reset_to_runner) {
 		efi_execution_abort(image, reset_pc(context), "ResetSystem");
 		task_exit(0);
 	}

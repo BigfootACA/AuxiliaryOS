@@ -122,10 +122,6 @@ static bool dispatch_service(
 			break;
 		case EFI_SVC_RESET_SYSTEM:
 			efi_domain_record_reset(image->domain,image->domain->mm,cpu->gregs);
-			if(image->domain->handoff==EFI_HANDOFF_VM){
-				efi_execution_abort(image,cpu->elr,"ResetSystem");
-				task_exit(0);
-			}
 			return efi_reset_notification_begin(image, owner, context, cpu->gregs);
 		case EFI_SVC_CREATE_EVENT:
 		case EFI_SVC_SET_TIMER:

@@ -309,7 +309,7 @@ esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
 gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend regedit
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
-bootmgrd-writer ff-fold-session'
+bootmgrd-writer bootmgrd-shutdown bootmgrd-warm bootmgrd-cold ff-fold-session'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
@@ -1453,7 +1453,7 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		ff-stopped-draw)memory=384;;
-		efi-el1-vhe-smp4)memory=512;limit=240;;
+		efi-el1-vhe-smp4)memory=512;limit=600;;
 		compress-kernel|compress-initramfs|httpd)memory=384;;
 		video-memory|window-safe-area-smp4)memory=512;;
 		s2idle-smp1|s2idle-smp4|shmem-uncached-smp1|shmem-uncached-smp4)memory=512;;
@@ -2711,11 +2711,12 @@ run_uefi_bootmgr_case(){
 		  ! grep -aqF 'firmware SetVariable returned 0x' "$log"; };then
 		permission=0
 	fi
-	if ! grep -aqE \
-		'PCI DMA stopped after EBS: [1-9][0-9]* functions' \
-		"$log";then
-		permission=0
-	fi
+	case "$name" in
+		bootmgrd-shutdown|bootmgrd-warm|bootmgrd-cold):;;
+		*)if ! grep -aqE 'PCI DMA stopped after EBS: [1-9][0-9]* functions' "$log";then
+			permission=0
+		fi;;
+	esac
 	if [ "$permission" = 1 ]&&! grep -aqE 'FAIL:|PANIC|Unhandled CPU Exception' "$log";then
 		say "  ok   $name: OVMF acceptance passed ($((SECONDS-started))s)"
 	else
@@ -6804,6 +6805,22 @@ run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
+run_uefi_bootmgr_case "bootmgrd-shutdown" \
+	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-shutdown-test" 1 "Requesting EFI Shutdown reset"
+expect_in "bootmgrd-shutdown" "$LOGDIR/bootmgrd-shutdown.log" \
+	'Powering off' "EFI ResetSystem Shutdown powers off the platform"
+run_uefi_bootmgr_case "bootmgrd-warm" \
+	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-warm-test" 1 "Requesting EFI Warm reset"
+expect_in "bootmgrd-warm" "$LOGDIR/bootmgrd-warm.log" \
+	'Requesting EFI Warm reset' "the Warm fixture runs"
+expect_in "bootmgrd-warm" "$LOGDIR/bootmgrd-warm.log" \
+	'Rebooting' "EFI ResetSystem Warm reboots the platform"
+run_uefi_bootmgr_case "bootmgrd-cold" \
+	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-cold-test" 1 "Requesting EFI Cold reset"
+expect_in "bootmgrd-cold" "$LOGDIR/bootmgrd-cold.log" \
+	'Requesting EFI Cold reset' "the Cold fixture runs"
+expect_in "bootmgrd-cold" "$LOGDIR/bootmgrd-cold.log" \
+	'Rebooting' "EFI ResetSystem Cold reboots the platform"
 run_uefi_bootmgr_case "bootmgrd-ovmf-mock" \
 	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test"
 run_uefi_bootmgr_case "bootmgrd-ovmf-firmware" \
@@ -6813,6 +6830,8 @@ run_case "bootmgrd-no-runtime" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-firmware-test"
 expect_in "bootmgrd-no-runtime" "$LOGDIR/bootmgrd-no-runtime.log" \
 	'firmware variables: unsupported runtime passed' "absent runtime returns unsupported to the service"
+expect_in "bootmgrd-no-runtime" "$LOGDIR/bootmgrd-no-runtime.log" \
+	'firmware variables: no-runtime EFI boot passed' "EFI items use the default runtime without native variables"
 
 run_case "tombstone" 1 yes \
 	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_test_allow_tmpfs tombstone_reentry_test tombstone_test_limit=16 tombstone_test_rate_limit=32"

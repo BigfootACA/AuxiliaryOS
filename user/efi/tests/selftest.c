@@ -140,6 +140,17 @@ int main(void){
 	static const char arguments[]="one\0two words\0名称\0";
 	memcpy(run.arguments,arguments,sizeof(arguments));run.arguments_size=sizeof(arguments);
 	check(!aux_efi_run(bus,&run)&&run.status_valid&&!run.status&&!run.exit_code,"preserve LoadOptions words");
+	strcpy(run.path,"/efi/reset-action.efi");
+	run.arguments_size=0;
+	run.reset_to_runner=1;
+	check(!aux_efi_run(bus,&run)&&run.reset_requested&&run.reset_type==2&&
+		!run.reset_status&&run.reset_data_size==4&&run.reset_data[0]=='X'&&
+		!run.reset_data[1]&&!run.reset_data[2]&&!run.reset_data[3],
+		"EL0 ResetSystem returns to its runner after reset notifications");
+	check(!aux_efi_create(bus,&domain)&&domain.info.state==AUX_EFI_DOMAIN_LIVE,
+		"recreate an EFI runtime after its reset");
+	memset(&run,0,sizeof(run));
+	run.id=domain.id;run.generation=domain.generation;
 	strcpy(run.path,"/efi/absent.efi");
 	check(aux_efi_run(bus,&run)<0&&errno==ENOENT,"report image loading failures");
 	strcpy(run.path,"/efi/globals.efi");
@@ -150,17 +161,21 @@ int main(void){
 	aux_efi_domain_request vm={
 		.reserve_order=10,.execution=AUX_EFI_EXECUTION_EL1,.handoff=AUX_EFI_HANDOFF_VM,
 	};
-	check(!aux_efi_create(bus,&vm)&&vm.info.handoff==AUX_EFI_HANDOFF_VM,
-		"create an EFI VM handoff domain");
-	static aux_efi_run_request vm_run;
-	memset(&vm_run,0,sizeof(vm_run));
-	vm_run.id=vm.id;vm_run.generation=vm.generation;
-	strcpy(vm_run.path,"/efi/reset.efi");
-	check(!aux_efi_run(bus,&vm_run)&&vm_run.reset_requested&&vm_run.reset_type==1,
-		"ResetSystem before EBS records a VM handoff reset");
-	errno=0;
-	check(aux_efi_destroy(bus,&vm)<0&&errno==ENOENT,
-		"ResetSystem removes the aborted EFI VM handoff domain");
+	if(aux_efi_create(bus,&vm)){
+		check(errno==ENOTSUP,"VM handoff reports unsupported without an EL2 engine");
+	}else{
+		check(vm.info.handoff==AUX_EFI_HANDOFF_VM,"create an EFI VM handoff domain");
+		static aux_efi_run_request vm_run;
+		memset(&vm_run,0,sizeof(vm_run));
+		vm_run.id=vm.id;vm_run.generation=vm.generation;
+		strcpy(vm_run.path,"/efi/reset.efi");
+		vm_run.reset_to_runner=1;
+		check(!aux_efi_run(bus,&vm_run)&&vm_run.reset_requested&&vm_run.reset_type==1,
+			"ResetSystem before EBS records a VM handoff reset");
+		errno=0;
+		check(aux_efi_destroy(bus,&vm)<0&&errno==ENOENT,
+			"ResetSystem removes the aborted EFI VM handoff domain");
+	}
 	static aux_efi_domain_request many[66];
 	size_t count=0;
 	for(;count<66;count++)if(aux_efi_create(bus,&many[count])<0)break;

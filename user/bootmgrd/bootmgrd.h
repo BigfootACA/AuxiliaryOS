@@ -51,6 +51,8 @@ typedef struct bootmgrd_ops{
 
 extern const bootmgrd_ops bootmgrd_default_ops;
 extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+/* Exercise runner return handling without changing production reset semantics. */
+extern int bootmgrd_boot_efi_test(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
 extern int bootmgrd_dma_survey_partition(
 	const char*name,const bootmgrd_dma_disk_ops*ops,bootmgrd_dma_survey*survey

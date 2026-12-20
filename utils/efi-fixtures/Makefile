@@ -84,6 +84,10 @@ $(O)/utils/efi-fixtures/reset-action.c.o: $(TOPDIR)/utils/efi-fixtures/reset-act
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/cold.c.o: $(TOPDIR)/utils/efi-fixtures/reset.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_TEST_RESET_TYPE=RESET_COLD -c $< -o $@
+
 $(O)/utils/efi-fixtures/mp-probe-1.c.o: $(TOPDIR)/utils/efi-fixtures/mp-probe.c $(TOPDIR)/include/efi/protocols/mp_services.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -mno-outline-atomics -DEFI_MP_EXPECTED_CPUS=1 -c $< -o $@

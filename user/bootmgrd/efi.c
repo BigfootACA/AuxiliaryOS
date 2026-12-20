@@ -16,6 +16,7 @@
 #define EFI_WRITE_NAME_MAX 256U
 #define EFI_WRITE_DATA_MAX (64U*1024U)
 #define EFI_BATCH_MAX 32U
+#define EFI_VARIABLE_CALL_TIMEOUT_MS 1000
 
 /* The boot manager's variables, in their firmware namespace. */
 static const uint8_t boot_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
@@ -24,6 +25,10 @@ static const uint8_t boot_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 static int efi_result_error(const ipcbus_result*result){
 	if(result->status<0)return (int)-result->status;
 	return result->status>0?result->status:EIO;
+}
+
+static int efi_variable_call_error(int error){
+	return error==ENOENT||error==ENOTCONN||error==ETIMEDOUT?EOPNOTSUPP:error;
 }
 
 static bool same(const char*text,size_t length,const char*want){
@@ -84,7 +89,8 @@ static const char*variable_name(ipcbus_view value,char*buffer,size_t capacity,si
 static bool allowed_name(const char*name,size_t length){
 	return same(name,length,"BootOrder")||same(name,length,"BootNext")||
 		same(name,length,"Timeout")||same(name,length,"DriverOrder")||
-		same(name,length,"OsIndications")||indexed(name,length,"Boot")||
+		same(name,length,"OsIndications")||
+		indexed(name,length,"Boot")||
 		indexed(name,length,"Driver");
 }
 
@@ -227,8 +233,13 @@ done:
 int bootmgrd_efi_variables(int bus,ipcbus_writer*writer){
 	ipcbus_result result={0};
 	int r;
-	if(ipcbus_call_method(bus,EFI_VARIABLES_PATH,"List",NULL,&result)<0)
-		return errno?-errno:-EIO;
+	ipcbus_set_timeout(bus,EFI_VARIABLE_CALL_TIMEOUT_MS);
+	if(ipcbus_call_method(bus,EFI_VARIABLES_PATH,"List",NULL,&result)<0){
+		int error=efi_variable_call_error(errno?:EIO);
+		ipcbus_set_timeout(bus,0);
+		return -error;
+	}
+	ipcbus_set_timeout(bus,0);
 	if(result.status)r=-efi_result_error(&result);
 	else{
 		ipcbus_write_view(writer,result.value);
@@ -279,9 +290,12 @@ int bootmgrd_efi_runtimes(int bus,ipcbus_writer*writer){
 
 int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer){
 	ipcbus_result result={0};
-	int r;
+	int r,error;
+	ipcbus_set_timeout(bus,EFI_VARIABLE_CALL_TIMEOUT_MS);
 	r=ipcbus_call_method_writer(bus,EFI_VARIABLES_PATH,"Set",writer,&result);
-	if(r<0)return errno?-errno:-EIO;
+	error=r<0?efi_variable_call_error(errno?:EIO):0;
+	ipcbus_set_timeout(bus,0);
+	if(r<0)return -error;
 	if(result.status){
 		r=-efi_result_error(&result);
 		ipcbus_result_release(bus,&result);
@@ -602,13 +616,16 @@ static int efi_restore_variable(
 ){
 	ipcbus_view item=efi_snapshot_find(snapshot,name);
 	ipcbus_writer writer;
+	const void*guid=boot_guid;
 	const void*data=NULL;
-	size_t data_len=0;
+	size_t data_len=0,guid_len=sizeof(boot_guid);
 	int64_t attributes=0;
 	int result;
 	if(ipcbus_view_type(item)==IPCBUS_TYPE_MAP){
 		if(!ipcbus_view_int(ipcbus_view_get(item,"Attributes"),&attributes)||
 		   attributes<0||(uint64_t)attributes>UINT32_MAX)return -EPROTO;
+		guid=ipcbus_view_blob(ipcbus_view_get(item,"Guid"),&guid_len);
+		if(!guid||guid_len!=sizeof(boot_guid))return -EPROTO;
 		data=ipcbus_view_blob(ipcbus_view_get(item,"Data"),&data_len);
 		if(!data&&data_len)return -EPROTO;
 	}
@@ -617,7 +634,7 @@ static int efi_restore_variable(
 	ipcbus_write_key(&writer,"Name");
 	ipcbus_write_string(&writer,name);
 	ipcbus_write_key(&writer,"Guid");
-	ipcbus_write_blob(&writer,boot_guid,sizeof(boot_guid));
+	ipcbus_write_blob(&writer,guid,guid_len);
 	ipcbus_write_key(&writer,"Attributes");
 	ipcbus_write_int(&writer,attributes);
 	ipcbus_write_key(&writer,"Data");

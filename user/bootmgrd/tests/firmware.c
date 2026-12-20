@@ -13,6 +13,7 @@
 #define PATH "/kernel/efi/firmware/variables"
 static const uint8_t test_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0,0xe0,0x98,3,0x2b,0x8c};
+static bootmenu_entry no_runtime_entry={.action=BOOTMENU_ACTION_EFI};
 static unsigned failures;
 
 static void check(bool ok,const char*text){
@@ -115,6 +116,7 @@ int bootmgrd_firmware_test(void){
 	if(console>=0){dup2(console,1);close(console);}
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
+	ipcbus_set_timeout(bus,1000);
 	int listed=daemon_call(1,"EfiVariables","",0,NULL,0);
 	check(!listed||listed==-EOPNOTSUPP,"official daemon serves primary bootadmin");
 	int r=operation(bus,"Get","BootF1A7",0,NULL,0,&result);
@@ -124,7 +126,11 @@ int bootmgrd_firmware_test(void){
 	if(r==-EOPNOTSUPP){
 		check(daemon_set(bus,"BootF1A7",7,option,sizeof(option))==-EOPNOTSUPP,
 			"official daemon reports unsupported runtime");
+		strlcpy(no_runtime_entry.path,"/efi/globals.efi",sizeof(no_runtime_entry.path));
+		check(!bootmgrd_boot_efi(&no_runtime_entry,NULL,NULL),
+			"an EFI item uses the default runtime without firmware variables");
 		puts("firmware variables: unsupported runtime passed");
+		puts("firmware variables: no-runtime EFI boot passed");
 		goto denied;
 	}
 	if(r!=-ENOENT)goto done;
