@@ -33,7 +33,10 @@ void efi_boot_exit_release(efi_execution*image){
 	image->boot_exit=NULL;
 	efi_variables_thaw(image->domain);
 	spinlock_lock(&image->domain->event_lock);
-	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
+	if(image->domain->boot_exit_owner==(uintn_t)image){
+		image->domain->boot_exit_owner=0;
+		image->domain->boot_exit_exit_notifications_sent=false;
+	}
 	spinlock_unlock(&image->domain->event_lock);
 	(void)efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_EXITING,EFI_DOMAIN_BOOT_SERVICES);
 	if(exit->architecture_held)efi_arm64_cpu_unseal(image->domain);

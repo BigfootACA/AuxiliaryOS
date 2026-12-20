@@ -244,6 +244,75 @@ done:
 	efi_domain_unref(domain);
 }
 
+static void exit_release_state_tests(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	efi_execution*image=NULL;
+	efi_boot_exit*exit=NULL;
+	check(domain!=NULL,"create a domain for ExitBootServices release state");
+	if(!domain)return;
+	image=calloc(1,sizeof(*image));
+	exit=calloc(1,sizeof(*exit));
+	check(image&&exit,"allocate handoff state for the ExitBootServices owner");
+	if(!image||!exit){free(image);free(exit);image=NULL;goto done;}
+	image->domain=domain;
+	image->boot_exit=exit;
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=(uintn_t)image;
+	domain->boot_exit_notifications_sent=true;
+	domain->boot_exit_exit_notifications_sent=true;
+	spinlock_unlock(&domain->event_lock);
+	check(efi_domain_runtime_phase_enter(domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING),
+		"enter EXITING before releasing the owning image");
+	efi_boot_exit_release(image);
+	spinlock_lock(&domain->event_lock);
+	check(domain->boot_exit_owner==0&&domain->boot_exit_notifications_sent&&
+		!domain->boot_exit_exit_notifications_sent,
+		"release clears only the owning image's Exit notification flag");
+	spinlock_unlock(&domain->event_lock);
+done:
+	if(image&&image->boot_exit)efi_boot_exit_release(image);
+	free(image);
+	check(!efi_domain_destroy(domain),"release the ExitBootServices owner domain");
+	efi_domain_unref(domain);
+}
+
+static void exit_release_foreign_state_tests(void){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	efi_execution*image=NULL;
+	efi_boot_exit*exit=NULL;
+	uintn_t owner=(uintn_t)&domain;
+	check(domain!=NULL,"create a domain for foreign ExitBootServices release state");
+	if(!domain)return;
+	image=calloc(1,sizeof(*image));
+	exit=calloc(1,sizeof(*exit));
+	check(image&&exit,"allocate handoff state for a non-owning image");
+	if(!image||!exit){free(image);free(exit);image=NULL;goto done;}
+	image->domain=domain;
+	image->boot_exit=exit;
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=owner;
+	domain->boot_exit_notifications_sent=true;
+	domain->boot_exit_exit_notifications_sent=true;
+	spinlock_unlock(&domain->event_lock);
+	check(efi_domain_runtime_phase_enter(domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING),
+		"enter EXITING before releasing a non-owning image");
+	efi_boot_exit_release(image);
+	spinlock_lock(&domain->event_lock);
+	check(domain->boot_exit_owner==owner&&domain->boot_exit_notifications_sent&&
+		domain->boot_exit_exit_notifications_sent,
+		"a non-owner release preserves ExitBootServices state");
+	domain->boot_exit_owner=0;
+	spinlock_unlock(&domain->event_lock);
+done:
+	if(image&&image->boot_exit)efi_boot_exit_release(image);
+	free(image);
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=0;
+	spinlock_unlock(&domain->event_lock);
+	check(!efi_domain_destroy(domain),"release the non-owner ExitBootServices domain");
+	efi_domain_unref(domain);
+}
+
 static bool execute(const char*path,int expected_code,bool success){
 	task*child=user_task_create("efi-callback-test",path);
 	check(child!=NULL,"create a native EFI callback regression fixture");
@@ -311,6 +380,8 @@ static int efi_callback_selftest(void){
 	backend_tests();
 	exit_order_tests();
 	before_exit_group_tests();
+	exit_release_state_tests();
+	exit_release_foreign_state_tests();
 	execute("/efi/callback.efi",0,true);
 	fault_tests();
 	log_info("EFI callback self test done: %u passed, %u failed",passed,failed);
