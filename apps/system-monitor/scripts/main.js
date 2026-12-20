@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// System Monitor — XML + JS + CSS + libaux-system-monitor.so
+// System Monitor — XML + JS + CSS + libaux-system-monitor.so (in-place row recycling)
 
 const memLbl = sys.call('ui.find', 'mem_lbl');
 const memBar = sys.call('ui.find', 'mem_bar');
@@ -12,6 +12,7 @@ let selectedPid = -1;
 let selectedName = '';
 let sortByMem = true;
 let timerHandle = null;
+const rows = [];
 
 function fmtKiB(kib) {
   if (kib >= 1048576) return (kib / 1048576).toFixed(2) + ' GiB';
@@ -59,18 +60,28 @@ function refresh() {
       (selectedPid > 0 ? (' | Sel: ' + selectedPid + ' ' + selectedName) : '')
   );
 
-  sys.call('ui.clear', procList);
   const show = procs.length > 60 ? 60 : procs.length;
   for (let i = 0; i < show; i++) {
     const p = procs[i];
-    const row = sys.call('ui.create', procList, 'm3_list_item', 'p_' + p.pid);
     const mark = (p.pid === selectedPid) ? '* ' : '';
-    sys.call(
-      'ui.text',
-      row,
-      mark + p.pid + '  ' + p.name + '  [' + p.state + ']  ' + fmtKiB(p.rss_kib || 0)
-    );
-    sys.call('ui.listen', row, 'clicked', 'on_select', p.pid + ':' + p.name);
+    const text = mark + p.pid + '  ' + p.name + '  [' + p.state + ']  ' + fmtKiB(p.rss_kib || 0);
+    if (i < rows.length) {
+      rows[i].pid = p.pid;
+      rows[i].name = p.name;
+      if (rows[i].text !== text) {
+        rows[i].text = text;
+        sys.call('ui.text', rows[i].obj, text);
+      }
+    } else {
+      const obj = sys.call('ui.create', procList, 'm3_list_item', 'p_' + i);
+      sys.call('ui.text', obj, text);
+      sys.call('ui.listen', obj, 'clicked', 'on_select', '' + i);
+      rows.push({ obj: obj, text: text, pid: p.pid, name: p.name });
+    }
+  }
+  while (rows.length > show) {
+    const dropped = rows.pop();
+    try { sys.call('ui.remove', dropped.obj); } catch (e) {}
   }
 }
 
@@ -95,11 +106,10 @@ subs.push(sys.call('ui.on', 'on_sort', function () {
   refresh();
 }));
 subs.push(sys.call('ui.on', 'on_select', function (ev) {
-  const ud = ev && ev.user_data ? ev.user_data : '';
-  const sep = ud.indexOf(':');
-  if (sep > 0) {
-    selectedPid = parseInt(ud.slice(0, sep), 10);
-    selectedName = ud.slice(sep + 1);
+  const idx = parseInt(ev && ev.user_data ? ev.user_data : '-1', 10);
+  if (!isNaN(idx) && idx >= 0 && idx < rows.length) {
+    selectedPid = rows[idx].pid;
+    selectedName = rows[idx].name;
     refresh();
   }
 }));

@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Native extension library for org.auxiliaryos.terminal (libtsm VT100 + PTY). */
+/*
+ * Native extension library for org.auxiliaryos.terminal.
+ * Direct ANSI-color + cursor LVGL canvas renderer backed by libtsm + PTY.
+ */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -17,32 +20,38 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define TERM_COLS 72U
-#define TERM_ROWS 24U
+#define TERM_MAX_COLS 120U
+#define TERM_MAX_ROWS 48U
 #define TERM_SB_LINES 500U
+#define TERM_ARENA_SZ 16384U
+
+#define CELL_FLAG_HAS_FG  (1U << 0)
+#define CELL_FLAG_HAS_BG  (1U << 1)
+#define CELL_FLAG_INVERSE (1U << 2)
+#define CELL_FLAG_UNDER   (1U << 3)
+
+struct term_cell {
+	uint32_t cp;
+	uint8_t fr, fg, fb;
+	uint8_t br, bg, bb;
+	uint8_t flags;
+};
 
 struct term_state {
 	struct aux_app_native_host host;
 	int master_fd;
 	pid_t child;
-	lv_obj_t *label;
+	lv_obj_t *canvas;
 	lv_timer_t *timer;
 	struct tsm_screen *screen;
 	struct tsm_vte *vte;
 	int font_px;
-	char *render_buf;
-	size_t render_cap;
-};
-
-struct term_draw_ctx {
-	char *buf;
-	size_t cap;
-	size_t used;
-	unsigned int rows;
 	unsigned int cols;
-	unsigned int last_row;
-	unsigned int row_len[TERM_ROWS];
-	char grid[TERM_ROWS][TERM_COLS * 4 + 1];
+	unsigned int rows;
+	unsigned int cursor_x;
+	unsigned int cursor_y;
+	struct term_cell *cells;
+	char *text_arena;
 };
 
 static size_t encode_utf8(uint32_t cp, char out[4])
@@ -88,79 +97,287 @@ static void term_vte_write_cb(
 		(void)write(st->master_fd, u8, len);
 }
 
-static int term_draw_cell_cb(
+static int term_sync_cell_cb(
 	struct tsm_screen *con, uint64_t id, const uint32_t *ch, size_t len,
 	unsigned int width, unsigned int posx, unsigned int posy,
 	const struct tsm_screen_attr *attr, tsm_age_t age, void *opaque
 )
 {
-	struct term_draw_ctx *ctx = opaque;
-	uint32_t cp = (len > 0 && ch) ? ch[0] : ' ';
-	char utf[4];
-	size_t ulen;
+	struct term_state *st = opaque;
+	struct term_cell *c;
 
 	(void)con;
 	(void)id;
 	(void)width;
-	(void)attr;
 	(void)age;
-	if (!ctx || posy >= ctx->rows || posx >= ctx->cols)
+	if (!st || !st->cells || posy >= st->rows || posx >= st->cols)
 		return 0;
-	ulen = encode_utf8(cp, utf);
-	if (ctx->row_len[posy] + ulen < sizeof(ctx->grid[posy]) - 1) {
-		memcpy(ctx->grid[posy] + ctx->row_len[posy], utf, ulen);
-		ctx->row_len[posy] += (unsigned int)ulen;
-		ctx->grid[posy][ctx->row_len[posy]] = '\0';
+	c = &st->cells[posy * TERM_MAX_COLS + posx];
+	c->cp = (len > 0 && ch) ? ch[0] : ' ';
+	c->flags = 0;
+	if (attr) {
+		if (attr->fccode != TSM_COLOR_FOREGROUND) {
+			c->fr = attr->fr;
+			c->fg = attr->fg;
+			c->fb = attr->fb;
+			c->flags |= CELL_FLAG_HAS_FG;
+		}
+		if (attr->bccode != TSM_COLOR_BACKGROUND) {
+			c->br = attr->br;
+			c->bg = attr->bg;
+			c->bb = attr->bb;
+			c->flags |= CELL_FLAG_HAS_BG;
+		}
+		if (attr->inverse)
+			c->flags |= CELL_FLAG_INVERSE;
+		if (attr->underline)
+			c->flags |= CELL_FLAG_UNDER;
 	}
-	if (cp != ' ' && cp != 0 && posy > ctx->last_row)
-		ctx->last_row = posy;
 	return 0;
 }
 
-static void term_refresh_label(struct term_state *st)
+static void term_sync_screen(struct term_state *st)
 {
-	struct term_draw_ctx *ctx;
-	unsigned int cy;
-	size_t pos = 0;
-
-	if (!st || !st->label || !st->screen)
+	if (!st || !st->screen || !st->cells)
 		return;
-	ctx = calloc(1, sizeof(*ctx));
-	if (!ctx)
-		return;
-	ctx->rows = TERM_ROWS;
-	ctx->cols = TERM_COLS;
-	(void)tsm_screen_draw(st->screen, term_draw_cell_cb, ctx);
-	cy = tsm_screen_get_cursor_y(st->screen);
-	if (cy >= TERM_ROWS)
-		cy = TERM_ROWS - 1;
-	if (cy > ctx->last_row)
-		ctx->last_row = cy;
-	for (unsigned int r = 0; r <= ctx->last_row && r < TERM_ROWS; r++) {
-		unsigned int len = ctx->row_len[r];
-
-		while (len > 0 && ctx->grid[r][len - 1] == ' ')
-			len--;
-		if (pos + len + 2 >= st->render_cap)
-			break;
-		if (len > 0) {
-			memcpy(st->render_buf + pos, ctx->grid[r], len);
-			pos += len;
-		}
-		if (r < ctx->last_row)
-			st->render_buf[pos++] = '\n';
-	}
-	st->render_buf[pos] = '\0';
-	free(ctx);
-	lv_label_set_text(st->label, pos ? st->render_buf : "$ ");
+	(void)tsm_screen_draw(st->screen, term_sync_cell_cb, st);
+	st->cursor_x = tsm_screen_get_cursor_x(st->screen);
+	st->cursor_y = tsm_screen_get_cursor_y(st->screen);
+	if (st->canvas)
+		lv_obj_invalidate(st->canvas);
 	if (st->host.request_redraw)
 		st->host.request_redraw(st->host.ctx);
+}
+
+static void term_resize_grid(
+	struct term_state *st, unsigned int cols, unsigned int rows
+)
+{
+	if (cols < 20)
+		cols = 20;
+	if (cols > TERM_MAX_COLS)
+		cols = TERM_MAX_COLS;
+	if (rows < 6)
+		rows = 6;
+	if (rows > TERM_MAX_ROWS)
+		rows = TERM_MAX_ROWS;
+	if (cols == st->cols && rows == st->rows)
+		return;
+	st->cols = cols;
+	st->rows = rows;
+	if (st->screen)
+		(void)tsm_screen_resize(st->screen, cols, rows);
+	if (st->master_fd >= 0) {
+		struct winsize ws = {
+			.ws_row = (unsigned short)rows,
+			.ws_col = (unsigned short)cols,
+		};
+		(void)ioctl(st->master_fd, TIOCSWINSZ, &ws);
+	}
+	term_sync_screen(st);
+}
+
+static lv_color_t cell_fg_color(
+	const struct term_cell *c, lv_color_t def_fg, lv_color_t def_bg
+)
+{
+	lv_color_t fg = (c->flags & CELL_FLAG_HAS_FG) ?
+		lv_color_make(c->fr, c->fg, c->fb) : def_fg;
+	lv_color_t bg = (c->flags & CELL_FLAG_HAS_BG) ?
+		lv_color_make(c->br, c->bg, c->bb) : def_bg;
+
+	return (c->flags & CELL_FLAG_INVERSE) ? bg : fg;
+}
+
+static bool cell_has_bg(
+	const struct term_cell *c, lv_color_t def_fg, lv_color_t *out
+)
+{
+	if (c->flags & CELL_FLAG_INVERSE) {
+		*out = (c->flags & CELL_FLAG_HAS_FG) ?
+			lv_color_make(c->fr, c->fg, c->fb) : def_fg;
+		return true;
+	}
+	if (c->flags & CELL_FLAG_HAS_BG) {
+		*out = lv_color_make(c->br, c->bg, c->bb);
+		return true;
+	}
+	return false;
+}
+
+static bool color_eq(lv_color_t a, lv_color_t b)
+{
+	return a.red == b.red && a.green == b.green && a.blue == b.blue;
+}
+
+static void term_draw_post_cb(lv_event_t *e)
+{
+	struct term_state *st = lv_event_get_user_data(e);
+	lv_obj_t *obj = lv_event_get_target(e);
+	lv_layer_t *layer = lv_event_get_layer(e);
+	lv_area_t box;
+	const lv_font_t *font;
+	int32_t cell_w, cell_h, w, h;
+	unsigned int vis_cols, vis_rows;
+	lv_color_t def_fg, def_bg;
+	size_t arena_used = 0;
+
+	if (!st || !st->cells || !layer)
+		return;
+	lv_obj_get_content_coords(obj, &box);
+	w = lv_area_get_width(&box);
+	h = lv_area_get_height(&box);
+	if (w <= 8 || h <= 8)
+		return;
+	font = aux_lv_font_mono_px(st->font_px);
+	if (!font)
+		font = LV_FONT_DEFAULT;
+	cell_h = lv_font_get_line_height(font) + 2;
+	cell_w = lv_font_get_glyph_width(font, 'M', 0);
+	if (cell_w < 6)
+		cell_w = (int32_t)(st->font_px * 6 / 10);
+	if (cell_h < 10)
+		cell_h = 14;
+	vis_cols = (unsigned int)(w / cell_w);
+	vis_rows = (unsigned int)(h / cell_h);
+	if (vis_cols != st->cols || vis_rows != st->rows)
+		term_resize_grid(st, vis_cols, vis_rows);
+
+	def_fg = lv_obj_get_style_text_color(obj, 0);
+	def_bg = lv_obj_get_style_bg_color(obj, 0);
+
+	for (unsigned int r = 0; r < st->rows; r++) {
+		int32_t y0 = box.y1 + (int32_t)(r * (unsigned int)cell_h);
+		int32_t y1 = y0 + cell_h - 1;
+		const struct term_cell *row = &st->cells[r * TERM_MAX_COLS];
+		unsigned int c = 0;
+
+		if (y0 > box.y2)
+			break;
+		/* Pass 1: batched non-default background rectangles. */
+		while (c < st->cols) {
+			lv_color_t bg;
+
+			if (!cell_has_bg(&row[c], def_fg, &bg)) {
+				c++;
+				continue;
+			}
+			unsigned int end = c + 1;
+
+			while (end < st->cols) {
+				lv_color_t nbg;
+
+				if (!cell_has_bg(&row[end], def_fg, &nbg) ||
+				    !color_eq(bg, nbg))
+					break;
+				end++;
+			}
+			lv_draw_rect_dsc_t rd;
+			lv_area_t ra = {
+				box.x1 + (int32_t)(c * (unsigned int)cell_w),
+				y0,
+				box.x1 + (int32_t)(end * (unsigned int)cell_w) - 1,
+				y1,
+			};
+			lv_draw_rect_dsc_init(&rd);
+			rd.bg_color = bg;
+			rd.bg_opa = LV_OPA_COVER;
+			lv_draw_rect(layer, &rd, &ra);
+			c = end;
+		}
+		/* Pass 2: batched same-color UTF-8 text runs. */
+		c = 0;
+		while (c < st->cols) {
+			lv_color_t fg;
+			unsigned int start, end;
+			size_t run_start = arena_used;
+
+			if (row[c].cp == ' ' || row[c].cp == 0) {
+				c++;
+				continue;
+			}
+			start = c;
+			fg = cell_fg_color(&row[c], def_fg, def_bg);
+			end = c;
+			while (end < st->cols) {
+				lv_color_t nfg;
+				char utf[4];
+				size_t ulen;
+
+				if (row[end].cp == ' ' || row[end].cp == 0) {
+					/* Absorb single space inside same-color run. */
+					if (end + 1 < st->cols &&
+					    row[end + 1].cp != ' ' &&
+					    row[end + 1].cp != 0 &&
+					    color_eq(fg, cell_fg_color(
+						&row[end + 1], def_fg, def_bg))) {
+						if (arena_used + 2 >= TERM_ARENA_SZ)
+							break;
+						st->text_arena[arena_used++] = ' ';
+						end++;
+						continue;
+					}
+					break;
+				}
+				nfg = cell_fg_color(&row[end], def_fg, def_bg);
+				if (!color_eq(fg, nfg))
+					break;
+				ulen = encode_utf8(row[end].cp, utf);
+				if (arena_used + ulen + 1 >= TERM_ARENA_SZ)
+					break;
+				memcpy(st->text_arena + arena_used, utf, ulen);
+				arena_used += ulen;
+				end++;
+			}
+			if (arena_used > run_start) {
+				lv_draw_label_dsc_t ld;
+				lv_area_t la = {
+					box.x1 + (int32_t)(start * (unsigned int)cell_w),
+					y0,
+					box.x2,
+					y1,
+				};
+
+				st->text_arena[arena_used++] = '\0';
+				lv_draw_label_dsc_init(&ld);
+				ld.font = font;
+				ld.color = fg;
+				ld.text = st->text_arena + run_start;
+				ld.text_local = 0;
+				ld.flag = LV_TEXT_FLAG_EXPAND;
+				lv_draw_label(layer, &ld, &la);
+			}
+			c = end > start ? end : start + 1;
+		}
+	}
+
+	/* Pass 3: solid block cursor. */
+	if (st->cursor_x < st->cols && st->cursor_y < st->rows) {
+		lv_draw_rect_dsc_t cd;
+		lv_area_t ca = {
+			box.x1 + (int32_t)(st->cursor_x * (unsigned int)cell_w),
+			box.y1 + (int32_t)(st->cursor_y * (unsigned int)cell_h),
+			box.x1 + (int32_t)((st->cursor_x + 1U) * (unsigned int)cell_w) - 1,
+			box.y1 + (int32_t)((st->cursor_y + 1U) * (unsigned int)cell_h) - 1,
+		};
+
+		if (ca.y2 <= box.y2) {
+			lv_draw_rect_dsc_init(&cd);
+			cd.bg_color = def_fg;
+			cd.bg_opa = LV_OPA_50;
+			cd.radius = 2;
+			lv_draw_rect(layer, &cd, &ca);
+		}
+	}
 }
 
 static int term_start_shell(struct term_state *st)
 {
 	int mfd = -1, sfd = -1, flags;
-	struct winsize ws = {.ws_row = TERM_ROWS, .ws_col = TERM_COLS};
+	struct winsize ws = {
+		.ws_row = (unsigned short)st->rows,
+		.ws_col = (unsigned short)st->cols,
+	};
 	pid_t pid;
 
 	if (st->master_fd >= 0)
@@ -174,7 +391,7 @@ static int term_start_shell(struct term_state *st)
 		return -1;
 	}
 	if (pid == 0) {
-		char *argv[] = {"/bin/sh", NULL};
+		static char *const argv[] = {"/bin/sh", NULL};
 
 		close(mfd);
 		setsid();
@@ -201,7 +418,7 @@ static int term_start_shell(struct term_state *st)
 static void term_poll_cb(lv_timer_t *timer)
 {
 	struct term_state *st = lv_timer_get_user_data(timer);
-	char chunk[1024];
+	char chunk[2048];
 	ssize_t n;
 	bool dirty = false;
 
@@ -215,7 +432,7 @@ static void term_poll_cb(lv_timer_t *timer)
 		dirty = true;
 	}
 	if (dirty)
-		term_refresh_label(st);
+		term_sync_screen(st);
 }
 
 static void term_widget_deleted(lv_event_t *e)
@@ -223,7 +440,7 @@ static void term_widget_deleted(lv_event_t *e)
 	struct term_state *st = lv_event_get_user_data(e);
 
 	if (st)
-		st->label = NULL;
+		st->canvas = NULL;
 }
 
 static lv_obj_t *term_create_widget(
@@ -241,21 +458,13 @@ static lv_obj_t *term_create_widget(
 	lv_obj_set_style_pad_all(box, 8, 0);
 	lv_obj_set_style_border_width(box, 0, 0);
 	lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
-	lv_obj_set_scroll_dir(box, LV_DIR_VER);
-	st->label = lv_label_create(box);
-	if (st->label) {
-		const lv_font_t *mono = aux_lv_font_mono_px(st->font_px);
-
-		lv_obj_set_width(st->label, LV_PCT(100));
-		lv_label_set_long_mode(st->label, LV_LABEL_LONG_WRAP);
-		if (mono)
-			lv_obj_set_style_text_font(st->label, mono, 0);
-		lv_obj_add_event_cb(st->label, term_widget_deleted,
-				    LV_EVENT_DELETE, st);
-		term_refresh_label(st);
-	}
+	lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(box, term_draw_post_cb, LV_EVENT_DRAW_POST, st);
+	lv_obj_add_event_cb(box, term_widget_deleted, LV_EVENT_DELETE, st);
+	st->canvas = box;
 	if (!st->timer)
-		st->timer = lv_timer_create(term_poll_cb, 30, st);
+		st->timer = lv_timer_create(term_poll_cb, 16, st);
+	term_sync_screen(st);
 	return box;
 }
 
@@ -327,7 +536,7 @@ static int term_clear(
 	tsm_screen_move_to(st->screen, 0, 0);
 	if (st->master_fd >= 0)
 		(void)write(st->master_fd, "\x0c", 1);
-	term_refresh_label(st);
+	term_sync_screen(st);
 	return 0;
 }
 
@@ -350,7 +559,7 @@ static int term_scroll(
 		tsm_screen_sb_down(st->screen, (unsigned int)lines);
 	else
 		tsm_screen_sb_reset(st->screen);
-	term_refresh_label(st);
+	term_sync_screen(st);
 	return 0;
 }
 
@@ -371,12 +580,8 @@ static int term_font_size(
 		st->font_px = 10;
 	if (st->font_px > 24)
 		st->font_px = 24;
-	if (st->label) {
-		const lv_font_t *mono = aux_lv_font_mono_px(st->font_px);
-
-		if (mono)
-			lv_obj_set_style_text_font(st->label, mono, 0);
-	}
+	if (st->canvas)
+		lv_obj_invalidate(st->canvas);
 	if (st->host.request_redraw)
 		st->host.request_redraw(st->host.ctx);
 	result->value = ipcbus_value_int(st->font_px);
@@ -409,7 +614,8 @@ static void term_fini(void *opaque)
 		tsm_vte_unref(st->vte);
 	if (st->screen)
 		tsm_screen_unref(st->screen);
-	free(st->render_buf);
+	free(st->cells);
+	free(st->text_arena);
 	free(st);
 }
 
@@ -434,11 +640,13 @@ int aux_app_native_init(
 	st->host = *host;
 	st->master_fd = -1;
 	st->font_px = 14;
-	st->render_cap = TERM_ROWS * (TERM_COLS * 4 + 2) + 16;
-	st->render_buf = calloc(1, st->render_cap);
-	if (!st->render_buf ||
+	st->cols = 64;
+	st->rows = 20;
+	st->cells = calloc(TERM_MAX_ROWS * TERM_MAX_COLS, sizeof(*st->cells));
+	st->text_arena = malloc(TERM_ARENA_SZ);
+	if (!st->cells || !st->text_arena ||
 	    tsm_screen_new(&st->screen, NULL, NULL) < 0 ||
-	    tsm_screen_resize(st->screen, TERM_COLS, TERM_ROWS) < 0 ||
+	    tsm_screen_resize(st->screen, st->cols, st->rows) < 0 ||
 	    tsm_vte_new(&st->vte, st->screen, term_vte_write_cb, st,
 			NULL, NULL) < 0) {
 		term_fini(st);

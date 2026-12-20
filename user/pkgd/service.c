@@ -1319,12 +1319,32 @@ static void app_namespaces_kick(int bus){
 	(void)app_namespaces_settle(bus);
 }
 
-static int write_stage_file(int dirfd,const char*name,const void*data,size_t length,mode_t mode){
-	int fd=openat(dirfd,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,mode),result=-1;
-	if(fd<0)return -1;
-	if(write_all(fd,data,length)==0&&fchmod(fd,mode)==0&&fsync(fd)==0)result=0;
-	if(close(fd)<0)result=-1;
+static int write_stage_file_opt(
+	int dirfd, const char *name, const void *data, size_t length,
+	mode_t mode, bool sync_file
+)
+{
+	int fd = openat(dirfd, name,
+			O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+			mode);
+	int result = -1;
+
+	if (fd < 0)
+		return -1;
+	if (write_all(fd, data, length) == 0 && fchmod(fd, mode) == 0 &&
+	    (!sync_file || fsync(fd) == 0))
+		result = 0;
+	if (close(fd) < 0)
+		result = -1;
 	return result;
+}
+
+static int write_stage_file(
+	int dirfd, const char *name, const void *data, size_t length,
+	mode_t mode
+)
+{
+	return write_stage_file_opt(dirfd, name, data, length, mode, true);
 }
 
 static int transient_name(char*name,size_t size,const char*prefix){
@@ -2117,7 +2137,7 @@ static int confirm(int bus,const char*action,const char*subject){
 
 static int stage_native_libs(
 	int dirfd, const void *data, size_t length,
-	const pkgd_manifest *manifest
+	const pkgd_manifest *manifest, bool sync_dir
 )
 {
 	int libsfd;
@@ -2144,7 +2164,7 @@ static int stage_native_libs(
 			return -1;
 		}
 	}
-	if (fchmod(libsfd, 0555) < 0 || fsync(libsfd) < 0) {
+	if (fchmod(libsfd, 0555) < 0 || (sync_dir && fsync(libsfd) < 0)) {
 		int saved = errno;
 
 		close(libsfd);
@@ -2253,7 +2273,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	STAGE("stage-write");
 	if(FAULT(PKGD_FAULT_STAGE_WRITE)||write_stage_file(dirfd,"archive.zip",data,length,0444)<0||
 	   mkdirat(dirfd, "zipfs", 0555) < 0 ||
-	   stage_native_libs(dirfd, data, length, &record->manifest) < 0)
+	   stage_native_libs(dirfd, data, length, &record->manifest, true) < 0)
 		goto done;
 	cJSON*object=record_to_json(record);if(!object){errno=ENOMEM;goto done;}
 	json=cJSON_PrintUnformatted(object);cJSON_Delete(object);if(!json){errno=ENOMEM;goto done;}
@@ -4963,10 +4983,37 @@ struct sys_reconcile_batch {
 	pkgd_record *records;
 	size_t count;
 	cJSON *history_root;
+	char *inventory_data;
 	size_t *updated_idx;
 	size_t updated_count;
 	size_t updated_cap;
 };
+
+static bool batch_inventory_contains(
+	const struct sys_reconcile_batch *batch, const char *hash
+)
+{
+	const char *p;
+	size_t hlen;
+
+	if (!batch->inventory_data)
+		return pkgd_system_image_contains(system_image_inventory,
+						  hash) == 1;
+	hlen = strlen(hash);
+	if (hlen != 64U)
+		return false;
+	for (p = batch->inventory_data; *p;) {
+		const char *nl = strchr(p, '\n');
+		size_t len = nl ? (size_t)(nl - p) : strlen(p);
+
+		if (len > 0 && p[len - 1] == '\r')
+			len--;
+		if (len == hlen && memcmp(p, hash, hlen) == 0)
+			return true;
+		p = nl ? nl + 1 : p + strlen(p);
+	}
+	return false;
+}
 
 static int batch_assign_runtime(
 	struct sys_reconcile_batch *batch, pkgd_record *record
@@ -5015,8 +5062,7 @@ static int install_system_archive(
 		goto done;
 	if (pkgd_archive_hash(data, length, record->hash) < 0)
 		goto done;
-	if (pkgd_system_image_contains(system_image_inventory,
-				       record->hash) != 1) {
+	if (!batch_inventory_contains(batch, record->hash)) {
 		result = 0;
 		goto done;
 	}
@@ -5060,9 +5106,11 @@ static int install_system_archive(
 	    transient_name(stage_name, sizeof(stage_name), ".sys-") < 0 ||
 	    stage_make(stage_name, &dirfd) < 0)
 		goto done;
-	if (write_stage_file(dirfd, "archive.zip", data, length, 0444) < 0 ||
+	if (write_stage_file_opt(dirfd, "archive.zip", data, length,
+				 0444, false) < 0 ||
 	    mkdirat(dirfd, "zipfs", 0555) < 0 ||
-	    stage_native_libs(dirfd, data, length, &record->manifest) < 0)
+	    stage_native_libs(dirfd, data, length, &record->manifest,
+			      false) < 0)
 		goto done;
 	{
 		cJSON *object = record_to_json(record);
@@ -5078,18 +5126,19 @@ static int install_system_archive(
 			goto done;
 		}
 	}
-	if (write_stage_file(dirfd, "record.json", json, strlen(json), 0444) < 0)
+	if (write_stage_file_opt(dirfd, "record.json", json, strlen(json),
+				 0444, false) < 0)
 		goto done;
 	{
 		const pkgd_config *app = record_app(record);
 
 		if (app && (descriptor_text(record, app, &descriptor) < 0 ||
-			    write_stage_file(dirfd, "application.desktop",
-					     descriptor, strlen(descriptor),
-					     0444) < 0))
+			    write_stage_file_opt(dirfd, "application.desktop",
+						 descriptor, strlen(descriptor),
+						 0444, false) < 0))
 			goto done;
 	}
-	if (fchmod(dirfd, 0555) < 0 || fsync(dirfd) < 0)
+	if (fchmod(dirfd, 0555) < 0)
 		goto done;
 	close(dirfd);
 	dirfd = -1;
@@ -5174,6 +5223,22 @@ static void system_packages_reconcile(int bus)
 			return;
 		}
 	}
+	{
+		void *inv = NULL;
+		size_t inv_len = 0;
+
+		if (read_small_file(system_image_inventory, &inv, &inv_len,
+				    65536U) == 0 && inv) {
+			char *s = malloc(inv_len + 1U);
+
+			if (s) {
+				memcpy(s, inv, inv_len);
+				s[inv_len] = '\0';
+				batch.inventory_data = s;
+			}
+			free(inv);
+		}
+	}
 	while ((length = getdents64(dirfd, buffer, sizeof(buffer))) > 0) {
 		for (size_t at = 0; at < (size_t)length;) {
 			pkgd_dir_entry *entry = (pkgd_dir_entry *)(buffer + at);
@@ -5210,6 +5275,7 @@ static void system_packages_reconcile(int bus)
 			free(updates);
 		}
 	}
+	free(batch.inventory_data);
 	free(batch.updated_idx);
 	free(batch.records);
 	cJSON_Delete(batch.history_root);
