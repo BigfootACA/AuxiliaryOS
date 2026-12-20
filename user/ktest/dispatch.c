@@ -35,6 +35,7 @@ int confmgr_drop_main(int argc,char**argv);
 int confmgr_selftest_main(int argc,char**argv);
 int crypto_test_main(int argc,char**argv);
 int desktop_session_selftest_main(int argc,char**argv);
+int ff_launch_entry_main(int argc,char**argv);
 int desktop_shell_backoff_selftest_main(int argc,char**argv);
 int desktop_shell_battery_selftest_main(int argc,char**argv);
 int desktop_shell_mobile_history_selftest_main(int argc,char**argv);
@@ -173,6 +174,7 @@ static const multicall_applet applets[]={
 	{"desktop-shell-task-preview-selftest",desktop_shell_task_preview_selftest_main},
 	{"desktop-shell-taskbar-selftest",desktop_shell_taskbar_selftest_main},
 	{"desktop-shell-wallpaper-selftest",desktop_shell_wallpaper_selftest_main},
+	{"ff-launch-entry",ff_launch_entry_main},
 	{"wallpaperd-selftest",wallpaperd_selftest_main},
 	{"devctl-selftest",devctl_selftest_main},
 	{"dlopen-selftest",dlopen_selftest_main},

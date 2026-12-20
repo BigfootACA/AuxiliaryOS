@@ -207,7 +207,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-principal"
 VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
-VALID_GROUPS="$VALID_GROUPS ipcbus"
+VALID_GROUPS="$VALID_GROUPS ipcbus ipcbus-device"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS role-exec"
 VALID_GROUPS="$VALID_GROUPS sensor grant"
@@ -231,7 +231,7 @@ VALID_GROUPS="$VALID_GROUPS efi-block-teardown"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
-VALID_GROUPS="$VALID_GROUPS nomap fs-review"
+VALID_GROUPS="$VALID_GROUPS nomap fs-review vfs-perm"
 VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS activity-widgets"
 VALID_GROUPS="$VALID_GROUPS device-cache"
@@ -271,6 +271,7 @@ gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
@@ -299,6 +300,7 @@ of-api-high-blob-smp1 of-api-high-blob-smp4'
 case_group(){
 	local name="$1"
 	case "$name" in
+		desktopd-wm-state) echo desktop-session;;
 		all-kernel-smp1) echo all-kernel;;
 		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
@@ -4208,6 +4210,15 @@ run_case "ipcbus" 1 yes "loglevel=6 poweroff_after_test ktest_only=ipcbus"
 expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"ipcbus syscalls release objects only after copy-out succeeds"
+if group_selected ipcbus-device;then
+	run_case "ipcbus-device" 1 yes "loglevel=6 driver_selftest=ipcbus-device,ipcbus-default kernel_only_test"
+	expect_in "ipcbus-device" "$LOGDIR/ipcbus-device.log" \
+		'IPCBUS device identity self test done: [1-9][0-9]* passed, 0 failed' \
+		"block range holders and second writable handles pass"
+	expect_in "ipcbus-device" "$LOGDIR/ipcbus-device.log" \
+		'ipcbus default self test: [1-9][0-9]* passed, 0 failed' \
+		"root and SYS_ADMIN IPCBUS publication checks pass"
+fi
 run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
 	'devtmpfs snapshot self test: PASS' \
@@ -4315,10 +4326,12 @@ REVIEW_B1_ARGS="loglevel=6 driver_selftest=$REVIEW_B1_TESTS kernel_only_test"
 TASK_MISC_DEFAULT="review-misc-task-mm,review-misc-exec-unshare"
 TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-exec-files,review-misc-exec-sighand"
 TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-futex-timeout"
+TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-setgroups-atomic"
 TASK_MISC_KNOWN="review-misc-task-mm review-misc-exec-unshare"
 TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-exec-files"
 TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-exec-sighand"
 TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-futex-timeout"
+TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-setgroups-atomic"
 if [ "${ARCH:-arm64}" = arm64 ];then
 	TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-clock-nanosleep"
 	TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-clock-nanosleep"
@@ -4355,6 +4368,12 @@ if group_selected task-misc;then
 		TESTS=$((TESTS+1))
 		FAILURES=$((FAILURES+1))
 	fi
+fi
+if group_selected vfs-perm;then
+	run_case "vfs-perm" 1 yes "loglevel=6 driver_selftest=vfs-perm kernel_only_test"
+	expect_in "vfs-perm" "$LOGDIR/vfs-perm.log" \
+		'vfs permission self test done: [1-9][0-9]* passed, 0 failed' \
+		"read-only non-ACL xattr changes preserve mount writer counts"
 fi
 case ",${RUN_TEST_GROUPS:-all}," in
 	*,all,*) ;;
@@ -5331,6 +5350,12 @@ run_case "desktop-session" 1 yes \
 expect_in "desktop-session" "$LOGDIR/desktop-session.log" \
 	'desktop-session selftest: all checks passed' \
 	'desktop-session forwards startup menu configuration'
+
+run_case "desktopd-wm-state" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-launch-entry poweroff_after_test"
+expect_in "desktopd-wm-state" "$LOGDIR/desktopd-wm-state.log" \
+	'ff-launch-entry: [1-9][0-9]* checks, 0 failures' \
+	'desktopd derives foreground launch policy from the scene'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.
