@@ -127,6 +127,10 @@ static int manifest_check(const pkgd_manifest*manifest,const archive_entries*ent
 	for(size_t i=0;i<manifest->receiver_count;i++)
 		if((manifest->receivers[i].script[0]&&entry_find(entries,manifest->receivers[i].script,true)<0)||
 		   (manifest->receivers[i].entry[0]&&entry_find(entries,manifest->receivers[i].entry,true)<0))return -1;
+	for (size_t i = 0; i < manifest->native_lib_count; i++) {
+		if (entry_find(entries, manifest->native_libs[i], true) < 0)
+			return -1;
+	}
 	for(size_t i=0;i<manifest->config_count;i++){
 		const pkgd_config*config=manifest->configs+i;
 		if(config->type==PKGD_CONFIG_TZDATA){
@@ -360,5 +364,118 @@ done:
 	if(source)zip_source_free(source);
 	zip_error_fini(&error);
 	if(result<0)errno=failure;
+	return result;
+}
+
+int pkgd_archive_extract_file(
+	const void *data, size_t length, const char *entry,
+	int directory, const char *dest_name, mode_t mode, bool require_elf
+)
+{
+	zip_t *archive = NULL;
+	zip_source_t *source = NULL;
+	zip_file_t *file = NULL;
+	zip_stat_t status;
+	zip_uint8_t opsys = 0;
+	zip_uint32_t attributes = 0;
+	zip_error_t error;
+	unsigned char buffer[4096];
+	int fd = -1, result = -1, failure = 0;
+	bool created = false;
+	size_t total = 0;
+
+	if (!data || !length || !entry || entry[0] != '/' || !entry[1] ||
+	    !dest_name || !dest_name[0] || strchr(dest_name, '/')) {
+		errno = EINVAL;
+		return -1;
+	}
+	zip_error_init(&error);
+	source = zip_source_buffer_create(data, length, 0, &error);
+	if (!source) {
+		errno = EINVAL;
+		goto done;
+	}
+	archive = zip_open_from_source(source, ZIP_RDONLY | ZIP_CHECKCONS, &error);
+	if (!archive) {
+		zip_source_free(source);
+		source = NULL;
+		errno = EINVAL;
+		goto done;
+	}
+	source = NULL;
+	if (zip_stat(archive, entry + 1, ZIP_FL_ENC_RAW | ZIP_FL_UNCHANGED,
+		     &status) < 0 ||
+	    !(status.valid & (ZIP_STAT_SIZE | ZIP_STAT_INDEX)) ||
+	    status.size == 0 || status.size > PKGD_ENTRY_MAX ||
+	    zip_file_get_external_attributes(archive, status.index,
+					     ZIP_FL_UNCHANGED,
+					     &opsys, &attributes) < 0 ||
+	    linked_entry(archive, status.index) ||
+	    check_type(opsys, attributes, false) < 0) {
+		errno = EINVAL;
+		goto done;
+	}
+	fd = openat(directory, dest_name,
+		    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		    mode);
+	if (fd < 0)
+		goto done;
+	created = true;
+	file = zip_fopen_index(archive, status.index, 0);
+	if (!file) {
+		failure = errno ? errno : EIO;
+		goto done;
+	}
+	for (;;) {
+		zip_int64_t got = zip_fread(file, buffer, sizeof(buffer));
+
+		if (got < 0) {
+			failure = errno ? errno : EIO;
+			goto done;
+		}
+		if (got == 0)
+			break;
+		if (total == 0 && require_elf) {
+			if (got < 4 || buffer[0] != 0x7f ||
+			    buffer[1] != 'E' || buffer[2] != 'L' ||
+			    buffer[3] != 'F') {
+				failure = ENOEXEC;
+				goto done;
+			}
+		}
+		if (archive_write(fd, buffer, (size_t)got) < 0) {
+			failure = errno ? errno : EIO;
+			goto done;
+		}
+		total += (size_t)got;
+	}
+	if (zip_fclose(file) != 0) {
+		file = NULL;
+		failure = EIO;
+		goto done;
+	}
+	file = NULL;
+	if (total != (size_t)status.size || fchmod(fd, mode) < 0 ||
+	    fsync(fd) < 0) {
+		failure = errno ? errno : EIO;
+		goto done;
+	}
+	result = 0;
+done:
+	if (result < 0 && !failure)
+		failure = errno ? errno : EIO;
+	if (file)
+		zip_fclose(file);
+	if (fd >= 0)
+		close(fd);
+	if (result < 0 && created)
+		unlinkat(directory, dest_name, 0);
+	if (archive)
+		zip_discard(archive);
+	if (source)
+		zip_source_free(source);
+	zip_error_fini(&error);
+	if (result < 0)
+		errno = failure;
 	return result;
 }

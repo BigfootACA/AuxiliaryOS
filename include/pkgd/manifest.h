@@ -27,6 +27,7 @@
 #define PKGD_DISPLAY_TYPE_MAX 9
 #define PKGD_RUNTIME_KIND_MAX 16
 #define PKGD_RUNTIME_ENGINE_MAX 32
+#define PKGD_NATIVE_LIB_MAX 16U
 #define PKGD_FILTER_ACTION_MAX 160
 #define PKGD_FILTER_CATEGORY_MAX 160
 #define PKGD_FILTER_MIME_MAX 128
@@ -123,6 +124,8 @@ typedef struct pkgd_manifest{
 	char desktop_entry[PKGD_PATH_MAX];
 	char runtime_kind[PKGD_RUNTIME_KIND_MAX];
 	char runtime_engine[PKGD_RUNTIME_ENGINE_MAX];
+	char native_libs[PKGD_NATIVE_LIB_MAX][PKGD_PATH_MAX];
+	size_t native_lib_count;
 	gui_desktop_entry desktop;
 	gui_desktop_entry_name localized_labels[GUI_DESKTOP_ENTRY_NAMES_MAX];
 	size_t localized_label_count;

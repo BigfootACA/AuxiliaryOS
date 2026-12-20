@@ -15,6 +15,7 @@ service:
   console: log
   bus-activate:
     - /system/pkgd
+    - /system/apps
   actions:
     start:
       command: /bin/pkgd service

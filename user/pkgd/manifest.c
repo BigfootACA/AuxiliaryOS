@@ -430,16 +430,73 @@ static int parse_label(pkgd_manifest*out,const cJSON*object){
 	return 0;
 }
 
+static bool native_lib_path_valid(const char *path)
+{
+	size_t len;
+	const char *base;
+
+	if (!pkgd_path_valid(path))
+		return false;
+	if (strncmp(path, "/lib/", 5))
+		return false;
+	len = strlen(path);
+	if (len < 9U || strcmp(path + len - 3U, ".so"))
+		return false;
+	base = strrchr(path, '/');
+	if (!base || !base[1] || !strcmp(base + 1, ".so"))
+		return false;
+	return true;
+}
+
 static int parse_runtime(pkgd_manifest*out,const cJSON*object){
-	static const char*const keys[]={"kind","engine"};
+	static const char *const keys[] = {"kind", "engine", "nativeLibs"};
+	const cJSON *libs;
+
 	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
 	   optional_string(out->runtime_kind,sizeof(out->runtime_kind),object,"kind",true)<0||
 	   optional_string(out->runtime_engine,sizeof(out->runtime_engine),object,"engine",false)<0)
 		{errno=EINVAL;return -1;}
+	libs = cJSON_GetObjectItem(object, "nativeLibs");
 	if(!strcmp(out->runtime_kind,"native")){
-		if(out->runtime_engine[0]){errno=EINVAL;return -1;}
+		if (out->runtime_engine[0] || libs) {
+			errno = EINVAL;
+			return -1;
+		}
 	}else if(!strcmp(out->runtime_kind,"script")){
 		if(!out->runtime_engine[0]){errno=EINVAL;return -1;}
+		if (libs) {
+			const cJSON *item;
+
+			if (!cJSON_IsArray(libs)) {
+				errno = EINVAL;
+				return -1;
+			}
+			for (item = libs->child; item; item = item->next) {
+				const char *base_a, *base_b;
+
+				if (!cJSON_IsString(item) ||
+				    !item->valuestring ||
+				    !native_lib_path_valid(item->valuestring) ||
+				    strlen(item->valuestring) >= PKGD_PATH_MAX) {
+					errno = EINVAL;
+					return -1;
+				}
+				if (out->native_lib_count >= PKGD_NATIVE_LIB_MAX) {
+					errno = E2BIG;
+					return -1;
+				}
+				base_a = strrchr(item->valuestring, '/');
+				for (size_t i = 0; i < out->native_lib_count; i++) {
+					base_b = strrchr(out->native_libs[i], '/');
+					if (!strcmp(base_a + 1, base_b + 1)) {
+						errno = EEXIST;
+						return -1;
+					}
+				}
+				strcpy(out->native_libs[out->native_lib_count++],
+				       item->valuestring);
+			}
+		}
 	}else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -993,6 +1050,12 @@ int pkgd_manifest_validate_paths(const pkgd_manifest*manifest){
 	for(size_t i=0;i<manifest->receiver_count;i++)
 		if((manifest->receivers[i].script[0]&&!pkgd_path_valid(manifest->receivers[i].script))||
 		   (manifest->receivers[i].entry[0]&&!pkgd_path_valid(manifest->receivers[i].entry))){errno=EINVAL;return -1;}
+	for (size_t i = 0; i < manifest->native_lib_count; i++) {
+		if (!native_lib_path_valid(manifest->native_libs[i])) {
+			errno = EINVAL;
+			return -1;
+		}
+	}
 	for(size_t i=0;i<manifest->config_count;i++){
 		const pkgd_config*config=manifest->configs+i;
 		if(config->entry[0]&&!pkgd_path_valid(config->entry)){errno=EINVAL;return -1;}

@@ -698,13 +698,32 @@ static int api_invoke(
 
 int script_call(script*s,const char*name,size_t n,script_value*a,script_value*r){
 	const script_api*api;
+	void *saved_data;
+	int rc;
 	*r=(script_value){0};
 	if(!s->restricted){
 		api=api_find(name);
 		if(api)return api_invoke(s,api,n,a,r);
 	}
 	for(size_t i=0;i<s->app_api_count;i++)if(!strcmp(s->app_apis[i].name,name)){
-		return api_invoke(s,&s->app_apis[i],n,a,r);
+		saved_data = s->call_data;
+		s->call_data = s->app_data;
+		rc = api_invoke(s, &s->app_apis[i], n, a, r);
+		s->call_data = saved_data;
+		return rc;
+	}
+	for (size_t g = 0; g < s->extra_api_count; g++) {
+		const script_api_group *grp = &s->extra_apis[g];
+
+		for (size_t i = 0; i < grp->count; i++) {
+			if (!strcmp(grp->apis[i].name, name)) {
+				saved_data = s->call_data;
+				s->call_data = grp->data;
+				rc = api_invoke(s, &grp->apis[i], n, a, r);
+				s->call_data = saved_data;
+				return rc;
+			}
+		}
 	}
 	if(s->restricted&&api_find(name)){errno=EPERM;return -1;}
 	errno=ENOSYS;
@@ -715,10 +734,44 @@ void script_set_app_apis(script*s,const script_api*apis,size_t count,void*data){
 	s->app_apis=apis;
 	s->app_api_count=apis?count:0;
 	s->app_data=data;
+	if (!apis)
+		s->extra_api_count = 0;
+}
+
+int script_add_app_apis(
+	script *s, const script_api *apis, size_t count, void *data
+)
+{
+	if (!s || !apis || !count) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (s->extra_api_count >= SCRIPT_API_GROUPS_MAX) {
+		errno = ENOSPC;
+		return -1;
+	}
+	s->extra_apis[s->extra_api_count++] = (script_api_group) {
+		.apis = apis,
+		.count = count,
+		.data = data,
+	};
+	return 0;
+}
+
+void script_clear_extra_apis(script *s)
+{
+	if (s)
+		s->extra_api_count = 0;
 }
 
 void script_set_restricted(script*s,bool restricted){ s->restricted=restricted; }
 void*script_app_data(script*s){ return s->app_data; }
+void *script_call_data(script *s)
+{
+	if (!s)
+		return NULL;
+	return s->call_data ? s->call_data : s->app_data;
+}
 
 const script_backend*script_backend_find(const char*name){
 	if(!name)return NULL;

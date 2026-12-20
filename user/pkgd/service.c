@@ -750,9 +750,21 @@ static cJSON* manifest_json(const pkgd_manifest*manifest){
 	if(manifest->icon[0]&&!cJSON_AddStringToObject(root,"icon",manifest->icon))goto fail;
 	if(manifest->runtime_kind[0]){
 		object=cJSON_CreateObject();
-		if(!object||!cJSON_AddStringToObject(object,"kind",manifest->runtime_kind)||
-		   (manifest->runtime_engine[0]&&!cJSON_AddStringToObject(object,"engine",manifest->runtime_engine))||
-		   !cJSON_AddItemToObject(root,"runtime",object)){cJSON_Delete(object);goto fail;}
+		if (!object ||
+		    !cJSON_AddStringToObject(object, "kind",
+					     manifest->runtime_kind) ||
+		    (manifest->runtime_engine[0] &&
+		     !cJSON_AddStringToObject(object, "engine",
+					      manifest->runtime_engine)) ||
+		    (manifest->native_lib_count &&
+		     !add_string_array(object, "nativeLibs",
+				       manifest->native_libs[0],
+				       sizeof(manifest->native_libs[0]),
+				       manifest->native_lib_count)) ||
+		    !cJSON_AddItemToObject(root, "runtime", object)) {
+			cJSON_Delete(object);
+			goto fail;
+		}
 	}
 	object=cJSON_CreateObject();
 	if(!object||!cJSON_AddBoolToObject(object,"supportsMultiple",manifest->supports_multiple)||
@@ -1258,7 +1270,11 @@ static int remove_tree_at(int dirfd){
 			if(fstatat(dirfd,entry->name,&st,AT_SYMLINK_NOFOLLOW)<0)return -1;
 			if(S_ISDIR(st.st_mode)){
 				int child=openat(dirfd,entry->name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-				if(child<0||remove_tree_at(child)<0||close(child)<0)return -1;
+				if (child < 0)
+					return -1;
+				(void)fchmod(child, 0700);
+				if (remove_tree_at(child) < 0 || close(child) < 0)
+					return -1;
 				if(unlinkat(dirfd,entry->name,AT_REMOVEDIR)<0)return -1;
 			}else if(unlinkat(dirfd,entry->name,0)<0)return -1;
 		}
@@ -1921,8 +1937,10 @@ static int descriptor_text(const pkgd_record*record,const pkgd_config*config,cha
 	char buffer[8192],name[PKGD_LABEL_MAX*2],icon[PKGD_PATH_MAX*2];
 	size_t used=0;const char*title=record->manifest.desktop.name[0]?
 		record->manifest.desktop.name:record->manifest.name;
+	const char *icon_src = record->manifest.desktop.icon[0] ?
+		record->manifest.desktop.icon : record->manifest.icon;
 	if(!title[0]||desktop_escape(name,sizeof(name),title)<0||
-	   desktop_escape(icon,sizeof(icon),record->manifest.icon)<0||
+	   desktop_escape(icon, sizeof(icon), icon_src) < 0 ||
 	   descriptor_append(buffer,sizeof(buffer),&used,"[Desktop Entry]\nType=Application\nName=%s\n",name)<0)
 		return -1;
 	for(size_t i=0;i<record->manifest.desktop.localized_count;i++){
@@ -1933,10 +1951,23 @@ static int descriptor_text(const pkgd_record*record,const pkgd_config*config,cha
 	}
 	if(descriptor_append(buffer,sizeof(buffer),&used,
 	   "Exec=/bin/pkgd pkg launch %s %s\n",record->manifest.id,config->launcher)<0)return -1;
-	if(record->manifest.icon[0]&&descriptor_append(buffer,sizeof(buffer),&used,
-	   "Icon=%s\n",icon)<0)return -1;
-	if(descriptor_append(buffer,sizeof(buffer),&used,
-	   "MimeType=application/x-auxiliaryos-package;\n")<0)return -1;
+	if (icon[0] && descriptor_append(buffer, sizeof(buffer), &used,
+					 "Icon=%s\n", icon) < 0)
+		return -1;
+	if (descriptor_append(buffer, sizeof(buffer), &used,
+			      "MimeType=application/x-auxiliaryos-package;") < 0)
+		return -1;
+	for (size_t i = 0; i < record->manifest.desktop.mime_type_count; i++) {
+		char mime[128];
+
+		if (desktop_escape(mime, sizeof(mime),
+				   record->manifest.desktop.mime_types[i]) < 0 ||
+		    descriptor_append(buffer, sizeof(buffer), &used,
+				      "%s;", mime) < 0)
+			return -1;
+	}
+	if (descriptor_append(buffer, sizeof(buffer), &used, "\n") < 0)
+		return -1;
 	if(!(*text=strdup(buffer)))return -1;
 	return 0;
 }
@@ -1995,6 +2026,58 @@ static int confirm(int bus,const char*action,const char*subject){
 	prompt_pending=true;
 	int result=confirm_at(bus,"/system/portal",action,subject,PKGD_PROMPT_TIMEOUT);
 	prompt_pending=false;return result;
+}
+
+static int stage_native_libs(
+	int dirfd, const void *data, size_t length,
+	const pkgd_manifest *manifest
+)
+{
+	int libsfd;
+
+	if (!manifest || !manifest->native_lib_count)
+		return 0;
+	if (mkdirat(dirfd, "libs", 0755) < 0)
+		return -1;
+	libsfd = openat(dirfd, "libs",
+			O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (libsfd < 0)
+		return -1;
+	for (size_t i = 0; i < manifest->native_lib_count; i++) {
+		const char *path = manifest->native_libs[i];
+		const char *base = strrchr(path, '/');
+
+		if (!base || !base[1] ||
+		    pkgd_archive_extract_file(data, length, path, libsfd,
+					      base + 1, 0555, true) < 0) {
+			int saved = errno;
+
+			close(libsfd);
+			errno = saved;
+			return -1;
+		}
+	}
+	if (fchmod(libsfd, 0555) < 0 || fsync(libsfd) < 0) {
+		int saved = errno;
+
+		close(libsfd);
+		errno = saved;
+		return -1;
+	}
+	return close(libsfd);
+}
+
+static bool manifest_uses_permission(
+	const pkgd_manifest *manifest, const char *permission
+)
+{
+	if (!manifest || !permission)
+		return false;
+	for (size_t i = 0; i < manifest->permission_use_count; i++) {
+		if (!strcmp(manifest->permission_uses[i], permission))
+			return true;
+	}
+	return false;
 }
 
 static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
@@ -2082,7 +2165,9 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(stage_make(transaction.stage,&dirfd)<0)goto done;
 	STAGE("stage-write");
 	if(FAULT(PKGD_FAULT_STAGE_WRITE)||write_stage_file(dirfd,"archive.zip",data,length,0444)<0||
-	   mkdirat(dirfd,"zipfs",0555)<0)goto done;
+	   mkdirat(dirfd, "zipfs", 0555) < 0 ||
+	   stage_native_libs(dirfd, data, length, &record->manifest) < 0)
+		goto done;
 	cJSON*object=record_to_json(record);if(!object){errno=ENOMEM;goto done;}
 	json=cJSON_PrintUnformatted(object);cJSON_Delete(object);if(!json){errno=ENOMEM;goto done;}
 	if(write_stage_file(dirfd,"record.json",json,strlen(json),0444)<0)goto done;
@@ -3026,16 +3111,29 @@ static pkgd_manifest*verified_manifest(int bus,const pkgd_record*record){
 	char path[PKGD_PATH_MAX],signer[65],hash[65];
 	void*data=NULL;size_t length=0;
 	pkgd_manifest*verified=calloc(1,sizeof(*verified));
+	bool auth_ok = false;
 	if(!verified)return NULL;
+	memset(signer, 0, sizeof(signer));
 	pkgd_manifest_context context={.signer=signer,
 		.permission_table=permission_table_path(),.privapp_permissions=privapp_permissions_path(),
 		.permission_groups=permission_groups_path(),.system_package=record->system_package};
 	bus=policy_bus(bus);
-	bool valid=record_path(record,"archive.zip",path,sizeof(path))==0&&
-		read_small_file(path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
-		pkgd_archive_authenticate(bus,data,length,signer)==0&&
+	if (record_path(record, "archive.zip", path, sizeof(path)) == 0 &&
+	    read_small_file(path, &data, &length, PKGD_ARCHIVE_MAX) == 0) {
+		if (record->system_package && !record->signer[0]) {
+			auth_ok = pkgd_archive_hash(data, length, hash) == 0 &&
+				!strcmp(hash, record->hash) &&
+				pkgd_system_image_contains(system_image_inventory,
+							   hash) == 1;
+		} else {
+			auth_ok = pkgd_archive_authenticate(bus, data, length,
+							    signer) == 0 &&
+				!strcmp(signer, record->signer);
+		}
+	}
+	bool valid = auth_ok &&
 		pkgd_archive_validate_context(data,length,verified,hash,&context)==0&&
-		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash)&&
+		!strcmp(hash, record->hash) &&
 		!strcmp(verified->id,record->manifest.id);
 	free(data);
 	if(!valid){free(verified);errno=EKEYREJECTED;return NULL;}
@@ -3550,11 +3648,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	uid_t owner;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX],cgroup[PKGD_PATH_MAX];
-	char allowed[1024];char*args[9];
+	char allowed[1024];char *args[11];
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1}, native_fd=-1;
 	const bool delegated=attach_fd>=0;
-	bool is_native=false;
+	bool is_native=false, is_system_priv=false;
 	char app_env[PKGD_ACTIVITY_ID_MAX+32];
 	pid_t child;
 	launch_reap();
@@ -3578,9 +3676,15 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	pkgd_manifest*verified=verified_manifest(bus,record);
 	if(!verified)goto done;
 	is_native = !strcmp(verified->runtime_kind, "native");
+	is_system_priv = record->system_package && !is_native &&
+		manifest_uses_permission(verified, PKGD_PERMISSION_SYSTEM);
 	free(verified);
+	if (is_system_priv) {
+		uid = 0;
+		gid = 0;
+	}
 	if (is_native) {
-		if (!record->signer[0]) {
+		if (!record->signer[0] && !record->system_package) {
 			errno = EACCES;
 			goto done;
 		}
@@ -3597,6 +3701,17 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		args[1] = NULL;
 		snprintf(app_env, sizeof(app_env),
 			 "AUXILIARYOS_APPLICATION_ID=%s", record->manifest.id);
+	} else if (is_system_priv) {
+		args[0] = "/bin/apphost";
+		args[1] = "--system";
+		args[2] = fd_text;
+		args[3] = activity_path;
+		args[4] = (char *)record->manifest.id;
+		args[5] = (char *)selected->id;
+		args[6] = uid_text;
+		args[7] = gid_text;
+		args[8] = allowed;
+		args[9] = NULL;
 	} else {
 		args[0] = "/bin/apphost";
 		args[1] = fd_text;
@@ -3625,10 +3740,17 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			if(write(attach_fd,"0",1)!=1)launch_fail(executed[1]);
 			close(attach_fd);
 		}
-		if((error=package_drop_privileges(uid,gid,gui_gid))){
-			errno=error;launch_fail(executed[1]);
+		if (is_system_priv) {
+			if (setgroups(1, &gui_gid) < 0 ||
+			    signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+				launch_fail(executed[1]);
+		} else {
+			if((error=package_drop_privileges(uid,gid,gui_gid))){
+				errno=error;launch_fail(executed[1]);
+			}
+			if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)
+				launch_fail(executed[1]);
 		}
-		if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)launch_fail(executed[1]);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
@@ -4592,6 +4714,8 @@ static int republish_grants(int bus){
 	return handle;
 }
 
+static void system_packages_reconcile(int bus);
+
 /* Reads what the store holds, after finishing the change a crash cut short, and the policy over it. */
 static int store_open(int bus){
 	pkgd_record*records=NULL;size_t count=0;
@@ -4614,6 +4738,7 @@ static bool store_start(int bus){
 	if(!store_open(bus)){
 		if(store_error)fprintf(stderr,"pkgd: package store available again\n");
 		store_error=0;
+		system_packages_reconcile(bus);
 		namespace_reconcile_pending=tzdata_reconcile_pending=true;
 		return true;
 	}
@@ -4714,6 +4839,180 @@ void pkgd_service_wake(void){
 	errno=saved;
 }
 
+static int install_system_archive(int bus, const char *path)
+{
+	pkgd_record *records = NULL, *record = NULL, *existing = NULL;
+	size_t count = 0, next_count, replace = 0, length = 0;
+	void *data = NULL;
+	int dirfd = -1, result = -1;
+	bool replacing = false;
+	char stage_name[PKGD_ROOT_MAX], stage_path[PKGD_PATH_MAX];
+	char root_path[PKGD_PATH_MAX], old_path[PKGD_PATH_MAX];
+	char old_root[PKGD_ROOT_MAX] = {0};
+	char *json = NULL, *descriptor = NULL;
+	pkgd_manifest_context context = {0};
+
+	(void)bus;
+	record = calloc(1, sizeof(*record));
+	if (!record)
+		return -1;
+	if (read_small_file(path, &data, &length, PKGD_ARCHIVE_MAX) < 0)
+		goto done;
+	if (pkgd_archive_hash(data, length, record->hash) < 0)
+		goto done;
+	if (pkgd_system_image_contains(system_image_inventory,
+				       record->hash) != 1) {
+		result = 0;
+		goto done;
+	}
+	record->system_package = true;
+	context = (pkgd_manifest_context) {
+		.signer = record->signer,
+		.permission_table = permission_table_path(),
+		.privapp_permissions = privapp_permissions_path(),
+		.permission_groups = permission_groups_path(),
+		.system_package = true,
+	};
+	if (pkgd_archive_validate_context(data, length, &record->manifest,
+					  record->hash, &context) < 0)
+		goto done;
+	record->owner = 0;
+	record->group = 0;
+	if (index_load(&records, &count) < 0)
+		goto done;
+	if (record_find(records, count, record->manifest.id, &existing) == 0) {
+		if (!strcmp(existing->hash, record->hash)) {
+			result = 0;
+			goto done;
+		}
+		replacing = true;
+		replace = (size_t)(existing - records);
+		strcpy(old_root, existing->root);
+	}
+	if (history_check(record, true) < 0)
+		goto done;
+	if (format(record->root, sizeof(record->root), "pkg-%.16s",
+		   record->hash) < 0)
+		goto done;
+	record->registered = record_app(record) != NULL;
+	next_count = replacing ? count : count + 1U;
+	{
+		pkgd_record *grown = replacing ? records :
+			realloc(records, next_count * sizeof(*records));
+		if (!grown) {
+			errno = ENOMEM;
+			goto done;
+		}
+		records = grown;
+		if (replacing)
+			records[replace] = *record;
+		else
+			records[count] = *record;
+	}
+	if (store_ready() < 0 ||
+	    transient_name(stage_name, sizeof(stage_name), ".sys-") < 0 ||
+	    stage_make(stage_name, &dirfd) < 0)
+		goto done;
+	if (write_stage_file(dirfd, "archive.zip", data, length, 0444) < 0 ||
+	    mkdirat(dirfd, "zipfs", 0555) < 0 ||
+	    stage_native_libs(dirfd, data, length, &record->manifest) < 0)
+		goto done;
+	{
+		cJSON *object = record_to_json(record);
+
+		if (!object) {
+			errno = ENOMEM;
+			goto done;
+		}
+		json = cJSON_PrintUnformatted(object);
+		cJSON_Delete(object);
+		if (!json) {
+			errno = ENOMEM;
+			goto done;
+		}
+	}
+	if (write_stage_file(dirfd, "record.json", json, strlen(json), 0444) < 0)
+		goto done;
+	{
+		const pkgd_config *app = record_app(record);
+
+		if (app && (descriptor_text(record, app, &descriptor) < 0 ||
+			    write_stage_file(dirfd, "application.desktop",
+					     descriptor, strlen(descriptor),
+					     0444) < 0))
+			goto done;
+	}
+	if (fchmod(dirfd, 0555) < 0 || fsync(dirfd) < 0)
+		goto done;
+	close(dirfd);
+	dirfd = -1;
+	if (format(stage_path, sizeof(stage_path), "%s/%s",
+		   PKGD_STORE, stage_name) < 0 ||
+	    format(root_path, sizeof(root_path), "%s/%s",
+		   PKGD_STORE, record->root) < 0)
+		goto done;
+	if (remove_tree_path(root_path) < 0 ||
+	    rename(stage_path, root_path) < 0 ||
+	    mount_root(record) < 0) {
+		(void)remove_tree_path(stage_path);
+		goto done;
+	}
+	if (old_root[0] &&
+	    format(old_path, sizeof(old_path), "%s/%s",
+		   PKGD_STORE, old_root) == 0) {
+		(void)unmount_root_name(old_root);
+		(void)remove_tree_path(old_path);
+	}
+	if (index_store(records, next_count, record) < 0)
+		goto done;
+	result = 0;
+done:
+	if (dirfd >= 0)
+		close(dirfd);
+	free(descriptor);
+	free(json);
+	free(data);
+	free(record);
+	free(records);
+	return result;
+}
+
+static void system_packages_reconcile(int bus)
+{
+	int dirfd;
+	char buffer[4096];
+	ssize_t length;
+
+	dirfd = open(PKGD_SYSTEM_PACKAGES_DIR,
+		     O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
+		return;
+	while ((length = getdents64(dirfd, buffer, sizeof(buffer))) > 0) {
+		for (size_t at = 0; at < (size_t)length;) {
+			pkgd_dir_entry *entry = (pkgd_dir_entry *)(buffer + at);
+			size_t nlen;
+			char full[PKGD_PATH_MAX];
+
+			if (!entry->record_length ||
+			    at + entry->record_length > (size_t)length)
+				break;
+			at += entry->record_length;
+			if (!strcmp(entry->name, ".") ||
+			    !strcmp(entry->name, ".."))
+				continue;
+			nlen = strlen(entry->name);
+			if (nlen < 5U || strcmp(entry->name + nlen - 4U, ".zip"))
+				continue;
+			if (format(full, sizeof(full), "%s/%s",
+				   PKGD_SYSTEM_PACKAGES_DIR, entry->name) < 0)
+				continue;
+			if (install_system_archive(bus, full) < 0)
+				report_error(entry->name, errno);
+		}
+	}
+	close(dirfd);
+}
+
 /* Children may only interrupt this wait, never a request in progress. */
 static int service_wait(int bus,int timeout_ms,const sigset_t*unblocked){
 	struct pollfd items[2]={{.fd=bus,.events=POLLIN},{.fd=service_wake,.events=POLLIN}};
@@ -4725,6 +5024,7 @@ static int service_wait(int bus,int timeout_ms,const sigset_t*unblocked){
 }
 
 static int service_run(volatile int*stop,const sigset_t*unblocked){
+
 	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
 	STAGE("startup");

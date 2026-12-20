@@ -47,7 +47,78 @@ enum xml_widget_kind{
 	XML_WIDGET_M3_FAB,
 	XML_WIDGET_M3_PROGRESS_LINEAR,
 	XML_WIDGET_M3_PROGRESS_CIRCULAR,
+	XML_WIDGET_CUSTOM,
 };
+
+#define XML_CUSTOM_WIDGET_MAX 32U
+typedef struct xml_custom_widget {
+	char tag[AUX_LV_XML_NAME_MAX];
+	aux_lv_xml_widget_factory factory;
+	void *opaque;
+	bool used;
+} xml_custom_widget;
+
+static xml_custom_widget xml_custom_widgets[XML_CUSTOM_WIDGET_MAX];
+
+static const xml_custom_widget *xml_custom_find(const char *tag)
+{
+	if (!tag || !tag[0])
+		return NULL;
+	for (size_t i = 0; i < XML_CUSTOM_WIDGET_MAX; i++) {
+		if (xml_custom_widgets[i].used &&
+		    !strcmp(xml_custom_widgets[i].tag, tag))
+			return &xml_custom_widgets[i];
+	}
+	return NULL;
+}
+
+int aux_lv_xml_register_widget(
+	const char *tag, aux_lv_xml_widget_factory factory, void *opaque
+)
+{
+	size_t free_idx = XML_CUSTOM_WIDGET_MAX;
+
+	if (!tag || !tag[0] || !factory ||
+	    strlen(tag) >= AUX_LV_XML_NAME_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < XML_CUSTOM_WIDGET_MAX; i++) {
+		if (xml_custom_widgets[i].used &&
+		    !strcmp(xml_custom_widgets[i].tag, tag)) {
+			xml_custom_widgets[i].factory = factory;
+			xml_custom_widgets[i].opaque = opaque;
+			return 0;
+		}
+		if (!xml_custom_widgets[i].used &&
+		    free_idx == XML_CUSTOM_WIDGET_MAX)
+			free_idx = i;
+	}
+	if (free_idx >= XML_CUSTOM_WIDGET_MAX) {
+		errno = ENOSPC;
+		return -1;
+	}
+	snprintf(xml_custom_widgets[free_idx].tag,
+		 sizeof(xml_custom_widgets[free_idx].tag), "%s", tag);
+	xml_custom_widgets[free_idx].factory = factory;
+	xml_custom_widgets[free_idx].opaque = opaque;
+	xml_custom_widgets[free_idx].used = true;
+	return 0;
+}
+
+void aux_lv_xml_unregister_widget(const char *tag)
+{
+	if (!tag || !tag[0])
+		return;
+	for (size_t i = 0; i < XML_CUSTOM_WIDGET_MAX; i++) {
+		if (xml_custom_widgets[i].used &&
+		    !strcmp(xml_custom_widgets[i].tag, tag)) {
+			memset(&xml_custom_widgets[i], 0,
+			       sizeof(xml_custom_widgets[i]));
+			return;
+		}
+	}
+}
 
 typedef struct xml_parser_state{
 	aux_lv_xml_doc*doc;
@@ -620,6 +691,8 @@ static int xml_parse_kind(const char*name,enum xml_widget_kind*kind){
 		*kind = XML_WIDGET_M3_PROGRESS_LINEAR;
 	else if (!strcmp(name, "m3_progress_circular"))
 		*kind = XML_WIDGET_M3_PROGRESS_CIRCULAR;
+	else if (xml_custom_find(name))
+		*kind = XML_WIDGET_CUSTOM;
 	else{ errno=ENOTSUP;return -1; }
 	return 0;
 }
@@ -655,7 +728,7 @@ static aux_m3_card_kind xml_parse_m3_card_kind(const char *kind)
 }
 
 static lv_obj_t *xml_widget_create_node(
-	enum xml_widget_kind kind, lv_obj_t *parent,
+	enum xml_widget_kind kind, const char *tag, lv_obj_t *parent,
 	const aux_lv_xml_doc *doc, mxml_node_t *node
 )
 {
@@ -769,13 +842,23 @@ static lv_obj_t *xml_widget_create_node(
 		return aux_m3_progress_linear(parent, 0, 100);
 	case XML_WIDGET_M3_PROGRESS_CIRCULAR:
 		return aux_m3_progress_circular(parent, 0);
+	case XML_WIDGET_CUSTOM: {
+		const xml_custom_widget *cw = xml_custom_find(tag);
+
+		if (!cw || !cw->factory) {
+			errno = ENOTSUP;
+			return NULL;
+		}
+		return cw->factory(parent, tag, cw->opaque);
+	}
 	default:errno=EINVAL;return NULL;
 	}
 }
 
 static int xml_create_object(
 	xml_parser_state*state,lv_obj_t*parent,bool view,const char*name,
-	enum xml_widget_kind kind, mxml_node_t *node, struct xml_object **result
+	enum xml_widget_kind kind, const char *tag, mxml_node_t *node,
+	struct xml_object **result
 ){
 	aux_lv_xml_doc*doc=state->doc;
 	xml_object*item;
@@ -788,7 +871,7 @@ static int xml_create_object(
 		return xml_fail(doc,state->path,0,EINVAL,"duplicate object name \"%s\"",name);
 	if(name&&xml_name_dup(name,&copy)<0)
 		return xml_fail(doc,state->path,0,errno,"invalid object name \"%s\"",name);
-	object = xml_widget_create_node(kind, parent, doc, node);
+	object = xml_widget_create_node(kind, tag, parent, doc, node);
 	if (!object) {
 		int error=errno?errno:ENOMEM;
 		free(copy);
@@ -1975,7 +2058,7 @@ static int xml_parse_widget_node(
 			"component parameter object names are unsupported");
 	if(xml_validate_attrs(state,node,kind,is_view)<0)return -1;
 	if (xml_create_object(state, parent, is_view, name,
-			      kind, node, &record) < 0)
+			      kind, is_view ? NULL : tag, node, &record) < 0)
 		return -1;
 	object=record->obj;
 	if(xml_apply_attrs(state,node,object,kind)<0)return -1;
@@ -2398,7 +2481,7 @@ lv_obj_t *aux_lv_xml_create_child(
 	if (name && !name[0])
 		name = NULL;
 	if (xml_create_object(&state, parent, false, name,
-			      kind, NULL, &record) < 0)
+			      kind, tag, NULL, &record) < 0)
 		return NULL;
 	return record ? record->obj : NULL;
 }

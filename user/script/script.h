@@ -7,11 +7,17 @@
 
 #define SCRIPT_ARGS 8
 #define SCRIPT_DEPTH 32
+#define SCRIPT_API_GROUPS_MAX 32U
 typedef struct script script;
 typedef struct script_object script_object;
 typedef struct script_callback script_callback;
 typedef struct script_event script_event;
 typedef struct script_api script_api;
+typedef struct script_api_group {
+	const script_api *apis;
+	size_t count;
+	void *data;
+} script_api_group;
 typedef struct script_value{
 	ipcbus_value*value;
 	script_object*object;
@@ -57,6 +63,9 @@ struct script{
 	const script_api*app_apis;
 	size_t app_api_count;
 	void*app_data;
+	script_api_group extra_apis[SCRIPT_API_GROUPS_MAX];
+	size_t extra_api_count;
+	void *call_data;
 	void*engine;
 };
 typedef struct script_engine{
@@ -114,8 +123,13 @@ extern void script_timer_cancel(script_object *o);
 extern void script_set_app_apis(
 	script*s,const script_api*apis,size_t count,void*data
 );
+extern int script_add_app_apis(
+	script *s, const script_api *apis, size_t count, void *data
+);
+extern void script_clear_extra_apis(script *s);
 extern void script_set_restricted(script*s,bool restricted);
 extern void*script_app_data(script*s);
+extern void *script_call_data(script *s);
 extern void script_callback_ref(script_callback*c);
 extern void script_callback_unref(script_callback*c);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);

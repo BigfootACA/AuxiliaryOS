@@ -15,7 +15,7 @@
 #define AUX_LV_XML_PATH_MAX 256U
 #define AUX_LV_XML_MESSAGE_MAX 192U
 #define AUX_LV_XML_SOURCE_MAX (1024U*1024U)
-#define AUX_LV_XML_OBJECT_MAX 256U
+#define AUX_LV_XML_OBJECT_MAX 1024U
 #define AUX_LV_XML_DEPTH_MAX 32U
 #define AUX_LV_XML_NAME_MAX 64U
 
@@ -112,5 +112,14 @@ extern int aux_lv_xml_attach_event(
 	aux_lv_xml_doc *doc, lv_obj_t *obj, const char *trigger,
 	const char *callback, const char *user_data
 );
+
+/* Custom widget factories registered by native apphost libraries. */
+typedef lv_obj_t *(*aux_lv_xml_widget_factory)(
+	lv_obj_t *parent, const char *tag, void *opaque
+);
+extern int aux_lv_xml_register_widget(
+	const char *tag, aux_lv_xml_widget_factory factory, void *opaque
+);
+extern void aux_lv_xml_unregister_widget(const char *tag);
 
 #endif

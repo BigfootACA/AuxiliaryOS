@@ -118,5 +118,15 @@ extern unsigned aux_lv_script_ui_overflows(const aux_lv_script_ui*ui);
 extern unsigned aux_lv_script_ui_property_bindings(const aux_lv_script_ui*ui);
 /* True once a script changed the view; reading it clears the request. */
 extern bool aux_lv_script_ui_take_redraw(aux_lv_script_ui*ui);
+/* Helpers for apphost native extension libraries. */
+extern aux_lv_xml_doc *aux_lv_script_ui_doc(const aux_lv_script_ui *ui);
+extern lv_obj_t *aux_lv_script_ui_find_widget(
+	const aux_lv_script_ui *ui, const char *name
+);
+extern void aux_lv_script_ui_request_redraw(aux_lv_script_ui *ui);
+extern int aux_lv_script_ui_emit(
+	aux_lv_script_ui *ui, const char *callback,
+	const char *target_name, const char *trigger, const char *user_data
+);
 
 #endif

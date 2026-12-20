@@ -1389,3 +1389,45 @@ bool aux_lv_script_ui_take_redraw(aux_lv_script_ui*ui){
 	ui->redraw=false;
 	return redraw;
 }
+
+aux_lv_xml_doc *aux_lv_script_ui_doc(const aux_lv_script_ui *ui)
+{
+	if (!ui || ui->closed)
+		return NULL;
+	return ui->doc;
+}
+
+lv_obj_t *aux_lv_script_ui_find_widget(
+	const aux_lv_script_ui *ui, const char *name
+)
+{
+	if (!ui || ui->closed || !ui->doc || !name || !name[0])
+		return NULL;
+	return aux_lv_xml_find(ui->doc, name);
+}
+
+void aux_lv_script_ui_request_redraw(aux_lv_script_ui *ui)
+{
+	if (ui && !ui->closed)
+		ui->redraw = true;
+}
+
+int aux_lv_script_ui_emit(
+	aux_lv_script_ui *ui, const char *callback,
+	const char *target_name, const char *trigger, const char *user_data
+)
+{
+	lv_obj_t *target = NULL;
+
+	if (!ui || ui->closed || !callback || !callback[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (target_name && target_name[0] && ui->doc)
+		target = aux_lv_xml_find(ui->doc, target_name);
+	if (!target && ui->doc)
+		target = aux_lv_xml_root(ui->doc);
+	return event_queue(ui, callback, target,
+			   trigger && trigger[0] ? trigger : "native",
+			   user_data);
+}

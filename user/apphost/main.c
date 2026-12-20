@@ -3,6 +3,8 @@
 #include<pkgd/pkgd.h>
 #include"window.h"
 #include<aux-log.h>
+#include<dlfcn.h>
+#include<gui/apphost-native.h>
 #include<gui/css.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-script-ui.h>
@@ -25,6 +27,14 @@
 #define APPHOST_SCRIPT_MAX (256U*1024U)
 #define APPHOST_MANIFEST_MAX (1024U*1024U)
 #define APPHOST_SCRIPT_NAME_MAX 128U
+#define APPHOST_NATIVE_API_GROUPS_MAX 32U
+#define APPHOST_NATIVE_WIDGETS_MAX 32U
+
+typedef struct apphost_native_mod {
+	void *handle;
+	aux_app_native_fini_fn fini;
+	void *opaque;
+} apphost_native_mod;
 
 typedef struct apphost_script{
 	char*source;
@@ -46,11 +56,19 @@ typedef struct apphost_runtime{
 	pkgd_manifest manifest;
 	pkgd_activity activity;
 	aux_lv_script_ui*ui;
+	lv_obj_t *screen;
 	struct pkgd_app*app;
 	const script_engine *script_eng;
 	script engine;
+	apphost_native_mod native_mods[PKGD_NATIVE_LIB_MAX];
+	size_t native_mod_count;
+	script_api_group native_apis[APPHOST_NATIVE_API_GROUPS_MAX];
+	size_t native_api_count;
+	char native_widgets[APPHOST_NATIVE_WIDGETS_MAX][AUX_LV_XML_NAME_MAX];
+	size_t native_widget_count;
 	char allowed[1024];
-	bool network,failed,first_present,input_seen,close_logged;
+	bool network, failed, first_present, input_seen, close_logged;
+	bool system_mode;
 }apphost_runtime;
 
 static void apphost_report_close(apphost_runtime*runtime);
@@ -200,11 +218,214 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 	runtime->close_logged=false;
 }
 
+static void apphost_native_unload(apphost_runtime *runtime)
+{
+	if (!runtime)
+		return;
+	for (size_t i = runtime->native_mod_count; i > 0; i--) {
+		apphost_native_mod *m = &runtime->native_mods[i - 1];
+
+		if (m->fini)
+			m->fini(m->opaque);
+	}
+	for (size_t i = 0; i < runtime->native_widget_count; i++)
+		aux_lv_xml_unregister_widget(runtime->native_widgets[i]);
+	runtime->native_widget_count = 0;
+	runtime->native_api_count = 0;
+	for (size_t i = runtime->native_mod_count; i > 0; i--) {
+		if (runtime->native_mods[i - 1].handle)
+			dlclose(runtime->native_mods[i - 1].handle);
+	}
+	memset(runtime->native_mods, 0, sizeof(runtime->native_mods));
+	runtime->native_mod_count = 0;
+}
+
+static int native_host_register_apis(
+	void *ctx, const struct script_api *apis, size_t count, void *opaque
+)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (!runtime || !apis || !count) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (runtime->native_api_count >= APPHOST_NATIVE_API_GROUPS_MAX) {
+		errno = ENOSPC;
+		return -1;
+	}
+	runtime->native_apis[runtime->native_api_count++] = (script_api_group) {
+		.apis = apis,
+		.count = count,
+		.data = opaque,
+	};
+	if (runtime->engine.engine)
+		return script_add_app_apis(&runtime->engine, apis, count, opaque);
+	return 0;
+}
+
+static int native_host_register_widget(
+	void *ctx, const char *tag, aux_lv_xml_widget_factory factory,
+	void *opaque
+)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (!runtime || !tag || !tag[0] || !factory) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (aux_lv_xml_register_widget(tag, factory, opaque) < 0)
+		return -1;
+	for (size_t i = 0; i < runtime->native_widget_count; i++) {
+		if (!strcmp(runtime->native_widgets[i], tag))
+			return 0;
+	}
+	if (runtime->native_widget_count < APPHOST_NATIVE_WIDGETS_MAX) {
+		snprintf(runtime->native_widgets[runtime->native_widget_count++],
+			 AUX_LV_XML_NAME_MAX, "%s", tag);
+	}
+	return 0;
+}
+
+static lv_obj_t *native_host_find_widget(void *ctx, const char *name)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (!runtime || !runtime->ui)
+		return NULL;
+	return aux_lv_script_ui_find_widget(runtime->ui, name);
+}
+
+static lv_obj_t *native_host_screen(void *ctx)
+{
+	apphost_runtime *runtime = ctx;
+
+	return runtime ? runtime->screen : NULL;
+}
+
+static void native_host_request_redraw(void *ctx)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (runtime && runtime->ui)
+		aux_lv_script_ui_request_redraw(runtime->ui);
+	aux_lv_app_request_redraw();
+}
+
+static int native_host_emit_event(
+	void *ctx, const char *callback, const char *target_name,
+	const char *trigger, const char *user_data
+)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (!runtime || !runtime->ui) {
+		errno = ENOENT;
+		return -1;
+	}
+	return aux_lv_script_ui_emit(runtime->ui, callback, target_name,
+				     trigger, user_data);
+}
+
+static bool native_host_has_permission(void *ctx, const char *permission)
+{
+	apphost_runtime *runtime = ctx;
+
+	if (!runtime || !permission || !permission[0])
+		return false;
+	if (runtime->system_mode)
+		return true;
+	return pkgd_apphost_has_permission(runtime->manifest.id, permission);
+}
+
+static int apphost_load_native_libs(int root, apphost_runtime *runtime)
+{
+	int saved_cwd;
+	aux_app_native_host host;
+
+	if (!runtime || !runtime->manifest.native_lib_count)
+		return 0;
+	saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (saved_cwd < 0)
+		return -1;
+	host = (aux_app_native_host) {
+		.abi_version = AUX_APP_NATIVE_ABI_VERSION,
+		.package_id = runtime->manifest.id,
+		.activity_id = runtime->activity.id,
+		.system_package = runtime->system_mode,
+		.ctx = runtime,
+		.register_apis = native_host_register_apis,
+		.register_widget = native_host_register_widget,
+		.find_widget = native_host_find_widget,
+		.screen = native_host_screen,
+		.request_redraw = native_host_request_redraw,
+		.emit_event = native_host_emit_event,
+		.has_permission = native_host_has_permission,
+	};
+	for (size_t i = 0; i < runtime->manifest.native_lib_count; i++) {
+		const char *path = runtime->manifest.native_libs[i];
+		const char *base = strrchr(path, '/');
+		char rel[PKGD_PATH_MAX];
+		struct stat st;
+		void *handle;
+		aux_app_native_init_fn init_fn;
+		apphost_native_mod *mod;
+
+		if (!base || !base[1] ||
+		    snprintf(rel, sizeof(rel), "libs/%s", base + 1) >=
+		    (int)sizeof(rel)) {
+			errno = EINVAL;
+			goto fail;
+		}
+		if (fstatat(root, rel, &st, AT_SYMLINK_NOFOLLOW) < 0 ||
+		    !S_ISREG(st.st_mode) || st.st_uid != 0) {
+			errno = EACCES;
+			goto fail;
+		}
+		if (fchdir(root) < 0)
+			goto fail;
+		snprintf(rel, sizeof(rel), "./libs/%s", base + 1);
+		handle = dlopen(rel, RTLD_NOW | RTLD_LOCAL);
+		(void)fchdir(saved_cwd);
+		if (!handle) {
+			fprintf(stderr, "apphost: dlopen %s failed: %s\n",
+				base + 1, dlerror() ?: "unknown");
+			errno = ENOEXEC;
+			goto fail;
+		}
+		mod = &runtime->native_mods[runtime->native_mod_count++];
+		mod->handle = handle;
+		init_fn = (aux_app_native_init_fn)dlsym(
+			handle, AUX_APP_NATIVE_INIT_SYMBOL);
+		if (init_fn) {
+			if (init_fn(&host, &mod->fini, &mod->opaque) < 0) {
+				if (!errno)
+					errno = EIO;
+				goto fail;
+			}
+		}
+	}
+	close(saved_cwd);
+	return 0;
+fail:
+	{
+		int saved = errno;
+
+		(void)fchdir(saved_cwd);
+		close(saved_cwd);
+		apphost_native_unload(runtime);
+		errno = saved;
+		return -1;
+	}
+}
+
 static void apphost_cleanup(void*opaque){
 	apphost_runtime*runtime=opaque;
 	if(!runtime)return;
 	if(runtime->ui&&aux_lv_script_ui_closed(runtime->ui))apphost_report_close(runtime);
 	apphost_runtime_reset(runtime);
+	apphost_native_unload(runtime);
 	if(runtime->app){pkgd_app_close(runtime->app);runtime->app=NULL;}
 	free(runtime->xml);free(runtime->css);free(runtime->script_source);
 	for(size_t index=0;index<runtime->script_count;index++)
@@ -222,6 +443,7 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	if(!runtime||!screen){errno=EINVAL;return;}
 	rebuilding=runtime->ui!=NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
+	runtime->screen = screen;
 	runtime->engine=(script){.bus=-1,.restricted=true};
 	if (!runtime->script_eng)
 		runtime->script_eng = &script_lua;
@@ -235,6 +457,16 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 		runtime->xml,runtime->xml_length,"<package.xml>",runtime->css,
 		runtime->css_length,"<package.css>",&host,&diag);
 	if(!runtime->ui){runtime->failed=true;apphost_runtime_reset(runtime);return;}
+	for (size_t i = 0; i < runtime->native_api_count; i++) {
+		if (script_add_app_apis(&runtime->engine,
+					runtime->native_apis[i].apis,
+					runtime->native_apis[i].count,
+					runtime->native_apis[i].data) < 0) {
+			runtime->failed = true;
+			apphost_runtime_reset(runtime);
+			return;
+		}
+	}
 	{
 		const aux_lv_script_ui_property_source source={
 			.alias="frameworkVersion",.path=PKGD_PATH,
@@ -614,6 +846,8 @@ static int apphost_run_headless(
 						 &diag);
 	if (!runtime->ui)
 		goto out;
+	if (apphost_load_native_libs(root, runtime) < 0)
+		goto out;
 	if (runtime->script_eng->eval(&runtime->engine, runtime->script_source,
 				      runtime->script_length, entry_path,
 				      false) < 0)
@@ -648,6 +882,9 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host;int result;
 	bool headless_service = argc == 10 && !strcmp(argv[1], "--service");
 	bool headless_receiver = argc == 10 && !strcmp(argv[1], "--receiver");
+	bool system_launch = argc == 9 && !strcmp(argv[1], "--system");
+	int arg_off = system_launch ? 1 : 0;
+	int eff_argc = argc - arg_off;
 
 	if (headless_service || headless_receiver) {
 		char *end;
@@ -691,42 +928,67 @@ int main(int argc,char**argv){
 		);
 		return result < 0 ? 1 : 0;
 	}
-	if(argc!=3&&argc!=8){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
-	if(parse_fd(argv[1],&root)<0)return 2;
-	activity_id=argc==8?argv[4]:argv[2];
-	if(!pkgd_identifier_valid(activity_id))return 2;
-	if(argc==8){
-		char*end;
-		errno=0;supplied_uid=strtoul(argv[5],&end,10);
-		if(errno||*end||supplied_uid>UINT_MAX)return 2;
-		errno=0;supplied_gid=strtoul(argv[6],&end,10);
-		if(errno||*end||supplied_gid>UINT_MAX)return 2;
-		if(!pkgd_identifier_valid(argv[3]))return 2;
-		package_id=argv[3];
-		allowed=argv[7];
+	if (eff_argc != 3 && eff_argc != 8) {
+		fprintf(stderr, "Usage: apphost ROOT_FD ACTIVITY_ID\n");
+		return 2;
 	}
-	uid=getuid();gid=getgid();
-	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||geteuid()!=uid||getegid()!=gid||
-		(argc==8&&(supplied_uid!=uid||supplied_gid!=gid))||!apphost_gui_group()){
-		fprintf(stderr,"apphost: identity rejected\n");
+	if (parse_fd(argv[1 + arg_off], &root) < 0)
+		return 2;
+	activity_id = eff_argc == 8 ? argv[4 + arg_off] : argv[2 + arg_off];
+	if (!pkgd_identifier_valid(activity_id))
+		return 2;
+	if (eff_argc == 8) {
+		char *end;
+
+		errno = 0;
+		supplied_uid = strtoul(argv[5 + arg_off], &end, 10);
+		if (errno || *end || supplied_uid > UINT_MAX)
+			return 2;
+		errno = 0;
+		supplied_gid = strtoul(argv[6 + arg_off], &end, 10);
+		if (errno || *end || supplied_gid > UINT_MAX)
+			return 2;
+		if (!pkgd_identifier_valid(argv[3 + arg_off]))
+			return 2;
+		package_id = argv[3 + arg_off];
+		allowed = argv[7 + arg_off];
+	}
+	uid = getuid();
+	gid = getgid();
+	if (system_launch) {
+		if (uid != 0 || geteuid() != 0 || gid != 0 || getegid() != 0 ||
+		    supplied_uid != 0 || supplied_gid != 0 ||
+		    !apphost_gui_group()) {
+			fprintf(stderr, "apphost: system identity rejected\n");
+			return 1;
+		}
+		runtime.system_mode = true;
+	} else if (uid < PKGD_APP_UID_BASE || uid >= PKGD_APP_UID_END ||
+		   geteuid() != uid || getegid() != gid ||
+		   (eff_argc == 8 && (supplied_uid != uid ||
+				      supplied_gid != gid)) ||
+		   !apphost_gui_group()) {
+		fprintf(stderr, "apphost: identity rejected\n");
 		return 1;
 	}
 	if(fstat(root,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=0){
 		fprintf(stderr,"apphost: bundle root rejected: %s\n",strerror(errno));
 		return 1;
 	}
-	if(argc==8&&!apphost_exec_ready())return 1;
+	if (eff_argc == 8 && !apphost_exec_ready())
+		return 1;
 	if(load_activity(root,activity_id,&runtime)<0){
 		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
 		return 1;
 	}
-	if(argc==8){
+	if (eff_argc == 8) {
 		if(strcmp(package_id,runtime.manifest.id)){
 			fprintf(stderr,"apphost: package identity mismatch\n");
 			apphost_cleanup(&runtime);
 			return 1;
 		}
-		runtime.network=pkgd_apphost_network_grant(runtime.manifest.id);
+		runtime.network = runtime.system_mode ? true :
+			pkgd_apphost_network_grant(runtime.manifest.id);
 		if(strlen(allowed)>=sizeof(runtime.allowed)){
 			apphost_cleanup(&runtime);errno=E2BIG;
 			fprintf(stderr,"apphost: allowed address list is too long\n");
@@ -739,16 +1001,22 @@ int main(int argc,char**argv){
 		apphost_cleanup(&runtime);
 		return 1;
 	}
-	if (argc == 8) {
+	if (eff_argc == 8) {
 		pkgd_app_set_permissions(
 			runtime.app,
-			pkgd_apphost_has_permission(
+			runtime.system_mode || pkgd_apphost_has_permission(
 				runtime.manifest.id,
 				PKGD_PERMISSION_NOTIFICATIONS),
-			pkgd_apphost_has_permission(
+			runtime.system_mode || pkgd_apphost_has_permission(
 				runtime.manifest.id,
 				PKGD_PERMISSION_CLIPBOARD)
 		);
+	}
+	if (apphost_load_native_libs(root, &runtime) < 0) {
+		fprintf(stderr, "apphost: native libs load failed: %s\n",
+			strerror(errno));
+		apphost_cleanup(&runtime);
+		return 1;
 	}
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,

@@ -33,6 +33,8 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_PERMISSION_NOTIFICATIONS "aux.permission.notifications"
 #define PKGD_PERMISSION_CLIPBOARD "aux.permission.clipboard"
 #define PKGD_PERMISSION_FILES "aux.permission.portal.files"
+#define PKGD_PERMISSION_SYSTEM "aux.permission.system"
+#define PKGD_SYSTEM_PACKAGES_DIR "/kifs/share/auxiliaryos/packages"
 #define PKGD_APP_ID_MAX (CONF_NAMESPACE_NAME_MAX - sizeof("app/"))
 #define PKGD_CALL_TIMEOUT 150000
 #define PKGD_PROMPT_TIMEOUT 120000
@@ -129,6 +131,10 @@ extern int pkgd_archive_validate_context(const void*data,size_t length,pkgd_mani
 extern int pkgd_system_image_contains(const char*path,const char*hash);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_archive_extract(const void*data,size_t length,const char*entry,int directory);
+extern int pkgd_archive_extract_file(
+	const void *data, size_t length, const char *entry,
+	int directory, const char *dest_name, mode_t mode, bool require_elf
+);
 extern int pkgd_security_init(int bus);
 extern bool pkgd_policy_valid(int bus);
 extern bool pkgd_installer(int bus,uid_t uid);

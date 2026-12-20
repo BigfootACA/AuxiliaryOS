@@ -195,12 +195,34 @@ def validate_manifest_dict(manifest, has_file):
     rt = manifest.get("runtime", {})
     kind = rt.get("kind")
     engine = rt.get("engine", "")
+    native_libs = rt.get("nativeLibs", [])
     if kind == "script":
         if engine not in ("lua", "js", "javascript"):
             errors.append(f"unsupported script runtime engine: {engine!r}")
+        if not isinstance(native_libs, list):
+            errors.append("runtime.nativeLibs must be an array")
+        else:
+            seen_bases = set()
+            for lib in native_libs:
+                if (
+                    not isinstance(lib, str)
+                    or not lib.startswith("/lib/")
+                    or not lib.endswith(".so")
+                    or not lib.isascii()
+                ):
+                    errors.append(f"invalid runtime.nativeLibs entry: {lib!r}")
+                    continue
+                base = lib.rsplit("/", 1)[-1]
+                if base in seen_bases:
+                    errors.append(f"duplicate nativeLib basename: {base!r}")
+                seen_bases.add(base)
+                if not has_file(lib.lstrip("/")):
+                    errors.append(f"missing nativeLib file: {lib}")
     elif kind == "native":
         if engine:
             errors.append("native runtime must not set engine")
+        if native_libs:
+            errors.append("native runtime must not set nativeLibs")
     else:
         errors.append(f"invalid runtime.kind: {kind!r}")
 
@@ -292,8 +314,23 @@ def cmd_pack(args):
     out = pathlib.Path(args.output)
     if not (src / "manifest.json").is_file():
         sys.exit(f"error: {src}/manifest.json not found")
+    extra_files = {}
+    for spec in args.add_file or []:
+        if "=" not in spec:
+            sys.exit(f"error: --add-file expects ARCHIVE_PATH=HOST_PATH, got {spec!r}")
+        arc_path, host_path = spec.split("=", 1)
+        rel = arc_path.lstrip("/")
+        hp = pathlib.Path(host_path)
+        if not hp.is_file():
+            sys.exit(f"error: extra file not found: {host_path}")
+        if not rel or not rel.isascii():
+            sys.exit(f"error: invalid archive path: {arc_path!r}")
+        extra_files[rel] = hp
+
     manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
-    errors = validate_manifest_dict(manifest, lambda p: (src / p).is_file())
+    errors = validate_manifest_dict(
+        manifest, lambda p: (src / p).is_file() or p in extra_files
+    )
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
@@ -301,10 +338,13 @@ def cmd_pack(args):
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        written = set()
         for path in sorted(src.rglob("*")):
             if not path.is_file():
                 continue
             rel = path.relative_to(src).as_posix()
+            if rel in extra_files:
+                continue
             if not rel.isascii():
                 sys.exit(f"error: non-ASCII path: {rel}")
             info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
@@ -312,6 +352,14 @@ def cmd_pack(args):
             mode = 0o100755 if (path.stat().st_mode & 0o111) else 0o100644
             info.external_attr = mode << 16
             zf.writestr(info, path.read_bytes())
+            written.add(rel)
+        for rel in sorted(extra_files):
+            hp = extra_files[rel]
+            info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            mode = 0o100755 if (rel.endswith(".so") or (hp.stat().st_mode & 0o111)) else 0o100644
+            info.external_attr = mode << 16
+            zf.writestr(info, hp.read_bytes())
 
     if args.sign:
         key_path, key_id = args.sign
@@ -320,7 +368,12 @@ def cmd_pack(args):
             [sys.executable, str(signer), str(out), key_path, key_id],
             check=True,
         )
-    print(f"Packed {out} ({out.stat().st_size} bytes)")
+    if args.sha256_out:
+        import hashlib
+        digest = hashlib.sha256(out.read_bytes()).hexdigest()
+        pathlib.Path(args.sha256_out).write_text(digest + "\n", encoding="utf-8")
+    if not args.quiet:
+        print(f"Packed {out} ({out.stat().st_size} bytes)")
 
 
 def main():
@@ -341,6 +394,15 @@ def main():
     p_pack = sub.add_parser("pack", help="Pack a pkgd-compliant ZIP archive")
     p_pack.add_argument("dir", help="Source project directory")
     p_pack.add_argument("output", help="Output .zip path")
+    p_pack.add_argument(
+        "--add-file", action="append", metavar="ARCHIVE_PATH=HOST_PATH",
+        help="Inject an extra file (e.g. /lib/libfoo.so=/path/to/libfoo.so)",
+    )
+    p_pack.add_argument(
+        "--sha256-out", metavar="PATH",
+        help="Write the archive SHA-256 hex digest to PATH",
+    )
+    p_pack.add_argument("--quiet", action="store_true")
     p_pack.add_argument(
         "--sign", nargs=2, metavar=("PRIVATE_PEM", "KEY_ID"),
         help="Sign archive with an ECDSA P-256 private key",
