@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.image-viewer",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Image Viewer",
+    "localized": { "zh_CN": "影像查看", "zh_TW": "影像檢視器" }
+  },
+  "icon": "/icons/image-viewer.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-image-viewer.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.image-viewer.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 720, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        },
+        {
+          "actions": ["org.auxiliaryos.intent.action.VIEW"],
+          "mimeTypes": ["image/*"]
+        }
+      ]
+    }
+  ]
+}

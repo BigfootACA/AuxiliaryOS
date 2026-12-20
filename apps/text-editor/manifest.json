@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.text-editor",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Text Editor",
+    "localized": { "zh_CN": "文本修改", "zh_TW": "文字編輯器" }
+  },
+  "icon": "/icons/text-editor.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-text-editor.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.text-editor.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 720, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        },
+        {
+          "actions": ["org.auxiliaryos.intent.action.VIEW"],
+          "mimeTypes": ["text/*", "application/json", "application/xml"]
+        }
+      ]
+    }
+  ]
+}

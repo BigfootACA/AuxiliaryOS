@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Name[zh_CN]=系统查看
+Name[zh_TW]=系統監視器
+Exec=/bin/pkgd pkg launch org.auxiliaryos.system-monitor org.auxiliaryos.system-monitor.Main
+Icon=system-monitor

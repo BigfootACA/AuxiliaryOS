@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.file-manager",
+  "version": { "code": 1, "name": "1.0.0" },
+  "minimumFramework": 1,
+  "desktopEntry": "/app.desktop",
+  "label": {
+    "default": "Files",
+    "localized": { "zh_CN": "文件", "zh_TW": "檔案" }
+  },
+  "icon": "/icons/file-manager.svg",
+  "permissions": { "uses": ["aux.permission.system"] },
+  "runtime": {
+    "kind": "script",
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-file-manager.so"]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.file-manager.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "window": {
+        "preferredDp": { "width": 720, "height": 640 },
+        "minimumDp": { "width": 320, "height": 420 },
+        "resizable": true
+      },
+      "filters": [
+        {
+          "actions": ["org.auxiliaryos.intent.action.MAIN"],
+          "categories": ["org.auxiliaryos.intent.category.LAUNCHER"]
+        }
+      ]
+    }
+  ]
+}

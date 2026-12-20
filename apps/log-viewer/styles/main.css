@@ -1,0 +1,16 @@
+.panel {
+  padding: 12px;
+  padding-row: 8px;
+}
+
+.btn-row {
+  padding: 0px;
+  padding-column: 6px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.log-mono {
+  font-family: monospace;
+  font-size: 13px;
+}

@@ -1,2 +1,7 @@
 # System permission and package identifiers admitted from the system image.
 aux.permission.system org.auxiliaryos.clipboard
+aux.permission.system org.auxiliaryos.log-viewer
+aux.permission.system org.auxiliaryos.text-editor
+aux.permission.system org.auxiliaryos.system-monitor
+aux.permission.system org.auxiliaryos.file-manager
+aux.permission.system org.auxiliaryos.image-viewer

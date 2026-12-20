@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+Name[zh_TW]=檔案
+Exec=/bin/pkgd pkg launch org.auxiliaryos.file-manager org.auxiliaryos.file-manager.Main
+Icon=file-manager
+MimeType=inode/directory;

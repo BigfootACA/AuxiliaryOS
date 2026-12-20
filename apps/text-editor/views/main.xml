@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Text Editor"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="toolbar_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_text_field name="path_input" label="File Path" placeholder="/tmp/untitled.txt" one_line="true"/>
+        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_open" kind="tonal" label="Open" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_open"/>
+          </m3_button>
+          <m3_button name="btn_save" kind="filled" label="Save" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_save"/>
+          </m3_button>
+          <m3_button name="btn_new" kind="outlined" label="New" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_new"/>
+          </m3_button>
+        </lv_obj>
+        <lv_label name="status_lbl" text="Untitled | 0 chars, 1 line" width="100%"/>
+      </m3_card>
+      <m3_card name="editor_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_textarea name="editor_area" width="100%" placeholder="Start typing..." class="editor-area">
+          <lv_event-call_function trigger="value_changed" callback="on_edit"/>
+        </lv_textarea>
+      </m3_card>
+    </m3_page>
+  </view>
+</component>

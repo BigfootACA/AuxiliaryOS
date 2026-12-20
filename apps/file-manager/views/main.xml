@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+    <m3_app_bar name="bar" title="Files"/>
+    <m3_page name="page" flex_grow="1">
+      <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_text_field name="path_input" label="Directory" placeholder="/" one_line="true"/>
+        <lv_obj name="nav_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_up"/>
+          </m3_button>
+          <m3_button name="btn_go" kind="filled" label="Open" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_go"/>
+          </m3_button>
+          <m3_button name="btn_mkdir" kind="outlined" label="New Dir" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_mkdir"/>
+          </m3_button>
+          <m3_button name="btn_del" kind="outlined" label="Delete" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete"/>
+          </m3_button>
+        </lv_obj>
+        <lv_label name="status_lbl" text="/" width="100%"/>
+      </m3_card>
+      <m3_list name="entries_list"/>
+    </m3_page>
+  </view>
+</component>

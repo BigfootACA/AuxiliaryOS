@@ -4,7 +4,8 @@
 # archives, installed automatically into /kifs/share/auxiliaryos/packages/
 # and verified via /kifs/share/auxiliaryos/security/system-packages.
 
-system-apps := calculator calendar clipboard
+system-apps := calculator calendar clipboard \
+	log-viewer text-editor system-monitor file-manager image-viewer
 
 # Native extension shared libraries for migrated system apps.
 # Each libaux-<name>.so links against libscript.so, libgui.so, liblvgl.so, libc.so
@@ -23,6 +24,27 @@ $(O)/user/libaux-clipboard.so: $(target-user-libaux-clipboard)
 target-user += $(O)/user/libaux-clipboard.stripped.so
 
 system-app-native-clipboard := $(O)/user/libaux-clipboard.stripped.so
+
+# Common flags for app native shared libraries
+apps-native-flags := -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
+	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+	-DUSER -fPIC $(stack-warning-only)
+
+define system-app-native-rule
+target-user-libaux-$(1) += $(O)/apps/$(1)/native.c.o $(2) \
+	$(O)/user/libscript.so $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libc.so
+target-flags-apps-$(1) += $$(apps-native-flags) $(3)
+$(O)/user/libaux-$(1).so: $$(target-user-libaux-$(1))
+target-user += $(O)/user/libaux-$(1).stripped.so
+system-app-native-$(1) := $(O)/user/libaux-$(1).stripped.so
+endef
+
+$(eval $(call system-app-native-rule,log-viewer,,))
+$(eval $(call system-app-native-rule,text-editor,,))
+$(eval $(call system-app-native-rule,system-monitor,,))
+$(eval $(call system-app-native-rule,file-manager,,))
+$(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 
 # Pack rule: $(1) = app directory name (e.g. calculator)
 define system-app-rule

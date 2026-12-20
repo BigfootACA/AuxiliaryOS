@@ -945,12 +945,16 @@ static int shell_ambient_draw(
 /* The applications pinned to the desktop's dock, in its order; the rest are found in Apps. */
 static const char*const shell_dock_programs[]={
 	"/bin/terminal",
+	"/bin/pkgd pkg launch org.auxiliaryos.file-manager org.auxiliaryos.file-manager.Main",
 	"/bin/file-manager",
 	"/bin/settings",
+	"/bin/pkgd pkg launch org.auxiliaryos.system-monitor org.auxiliaryos.system-monitor.Main",
 	"/bin/system-monitor",
+	"/bin/pkgd pkg launch org.auxiliaryos.text-editor org.auxiliaryos.text-editor.Main",
 	"/bin/text-editor",
 	"/bin/pkgd pkg launch org.auxiliaryos.calculator org.auxiliaryos.calculator.Main",
 	"/bin/calculator",
+	"/bin/pkgd pkg launch org.auxiliaryos.image-viewer org.auxiliaryos.image-viewer.Main",
 	"/bin/image-viewer",
 	"/bin/bootmenu",
 };

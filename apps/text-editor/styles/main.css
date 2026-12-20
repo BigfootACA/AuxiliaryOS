@@ -1,0 +1,17 @@
+.panel {
+  padding: 12px;
+  padding-row: 8px;
+}
+
+.btn-row {
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.editor-area {
+  min-height: 360px;
+  font-family: monospace;
+  font-size: 14px;
+}
