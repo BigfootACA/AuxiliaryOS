@@ -687,7 +687,7 @@ int ktest_boot(void){
 			return run(confd_argv[0],confd_argv);
 		}
 		if(arg&&!strcmp(arg,"confmgr")){
-			char*const confmgr_argv[]={"/bin/confmgr-selftest",NULL};
+			char*const confmgr_argv[]={"/bin/confmgr-selftest","--bus",NULL};
 			return run(confmgr_argv[0],confmgr_argv);
 		}
 		// some groups alone, when the kernel was told which

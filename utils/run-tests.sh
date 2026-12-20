@@ -179,7 +179,7 @@ VALID_GROUPS="$VALID_GROUPS ff-service-idle-race"
 VALID_GROUPS="$VALID_GROUPS virt-clients"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
-VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
+VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd confmgr savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
@@ -5241,6 +5241,10 @@ expect_in "jobsched" "$LOGDIR/jobsched.log" \
 	'jobsched selftest: [1-9][0-9]* passed, 0 failed' \
 	"policy, ticket lifetime, and bounded quota accounting pass"
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+run_case "confmgr" 1 yes "loglevel=6 ktest_only=confmgr poweroff_after_test"
+expect_in "confmgr" "$LOGDIR/confmgr.log" \
+	'confmgr selftest: all checks passed' \
+	"configuration model saves path and directory-fd files completely"
 run_case "savedstate" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "storage" 1 yes "loglevel=6 rdinit=/bin/storaged-selftest poweroff_after_test"
 expect_in "storage" "$LOGDIR/storage.log" \

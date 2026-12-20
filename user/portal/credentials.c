@@ -79,6 +79,8 @@ static int portal_credential_harden(void){
 	return prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)<0?-1:0;
 }
 
+/* Credential changes zero revoked IPCBUS pool mappings. Every pool pointer
+ * passed to a child action must be copied into private memory before this fork. */
 static int portal_credential_run_stage(
 	const portal_user_credential*credential,portal_credential_action action,
 	void*opaque,uint32_t*stage,bool expect_fd
@@ -237,12 +239,32 @@ fail:
 	{int saved=errno;if(next>=0)close(next);if(dir>=0)close(dir);errno=saved;return -1;}
 }
 
+static int portal_credential_copy_string(const char*source,size_t capacity,
+	char**copy){
+	size_t length;
+	char*buffer;
+	if(!source||!copy){errno=EINVAL;return -1;}
+	length=strnlen(source,capacity);
+	if(length>=capacity){errno=ENAMETOOLONG;return -1;}
+	if(!(buffer=malloc(length+1U))){errno=ENOMEM;return -1;}
+	memcpy(buffer,source,length+1U);
+	*copy=buffer;
+	return 0;
+}
+
 int portal_credential_open(
 	const portal_user_credential*credential,const char*path,int flags,mode_t mode
 ){
-	portal_credential_path request={.path=path,.flags=flags,.mode=mode};
+	char*path_copy;
+	portal_credential_path request;
+	int r,saved;
 	if(!path||!path[0]){errno=EINVAL;return -1;}
-	return portal_credential_run(credential,portal_credential_path_open,&request);
+	if(portal_credential_copy_string(path,GUI_FILE_CHOOSER_PATH_MAX,&path_copy)<0)
+		return -1;
+	request=(portal_credential_path){.path=path_copy,.flags=flags,.mode=mode};
+	r=portal_credential_run(credential,portal_credential_path_open,&request);
+	saved=errno;free(path_copy);errno=saved;
+	return r;
 }
 
 typedef struct portal_credential_at{
@@ -269,10 +291,17 @@ int portal_credential_openat(
 	const portal_user_credential*credential,int dirfd,const char*name,
 	int flags,mode_t mode
 ){
-	portal_credential_at request={
-		.dirfd=dirfd,.name=name,.flags=flags,.mode=mode,
+	char*name_copy;
+	portal_credential_at request;
+	int r,saved;
+	if(portal_credential_copy_string(name,GUI_FILE_CHOOSER_NAME_MAX,
+		&name_copy)<0)return -1;
+	request=(portal_credential_at){
+		.dirfd=dirfd,.name=name_copy,.flags=flags,.mode=mode,
 	};
-	return portal_credential_run(credential,portal_credential_open_at,&request);
+	r=portal_credential_run(credential,portal_credential_open_at,&request);
+	saved=errno;free(name_copy);errno=saved;
+	return r;
 }
 
 static bool portal_save_fsync_dir_failed;
@@ -391,13 +420,44 @@ static int portal_credential_save_common(
 	const portal_user_credential*credential,portal_credential_save*request,
 	bool*committed
 ){
-	int r;
+	portal_credential_save private_request=*request;
+	char*path_copy=NULL,*name_copy=NULL;
+	void*data_copy=NULL;
+	int r,saved;
 	uint32_t stage=0;
 	if(committed)*committed=false;
+	if(request->by_dirfd){
+		if(portal_credential_copy_string(request->name,GUI_FILE_CHOOSER_NAME_MAX,
+			&name_copy)<0)return -1;
+		private_request.name=name_copy;
+	}else{
+		if(portal_credential_copy_string(request->path,GUI_FILE_CHOOSER_PATH_MAX,
+			&path_copy)<0)return -1;
+		private_request.path=path_copy;
+	}
+	if(request->size>GUI_FILE_CHOOSER_SAVE_MAX){
+		saved=EFBIG;goto fail;
+	}
+	if(request->size&&!request->data){
+		saved=EINVAL;goto fail;
+	}
+	if(!(data_copy=malloc(request->size?request->size:1U))){
+		saved=ENOMEM;goto fail;
+	}
+	if(request->size)memcpy(data_copy,request->data,request->size);
+	private_request.data=data_copy;
 	r=portal_credential_run_stage(credential,portal_credential_save_action,
-		request,&stage,false);
+		&private_request,&stage,false);
 	if(committed&&(stage&1U))*committed=true;
+	saved=errno;
+	free(data_copy);free(name_copy);free(path_copy);
+	errno=saved;
 	return r;
+
+fail:
+	free(data_copy);free(name_copy);free(path_copy);
+	errno=saved;
+	return -1;
 }
 
 int portal_credential_save_path(const portal_user_credential*credential,

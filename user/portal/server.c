@@ -158,13 +158,15 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 
 static bool open_path_allowed(const char*path,size_t length){
 	static const char*const roots[]={"/run","/tmp","/data","/home","/mnt","/media"};
-	const char*component,*slash;
+	const char*component,*slash,*end;
 	bool allowed=false;
 	size_t part;
 	if(!length||length>=GUI_FILE_CHOOSER_PATH_MAX||path[0]!='/')return false;
+	end=path+length;
 	for(component=path+1;;component=slash+1){
-		slash=strchr(component,'/');
-		part=slash?(size_t)(slash-component):strlen(component);
+		if(component>=end)return false;
+		slash=memchr(component,'/',(size_t)(end-component));
+		part=slash?(size_t)(slash-component):(size_t)(end-component);
 		if(!part||(part==1U&&component[0]=='.')||
 			(part==2U&&component[0]=='.'&&component[1]=='.'))return false;
 		if(part>=GUI_FILE_CHOOSER_NAME_MAX)return false;
@@ -172,16 +174,26 @@ static bool open_path_allowed(const char*path,size_t length){
 	}
 	for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);i++){
 		part=strlen(roots[i]);
-		if(!strncmp(path,roots[i],part)&&(path[part]==0||path[part]=='/')){
+		if(length>=part&&!memcmp(path,roots[i],part)&&
+			(length==part||path[part]=='/')){
 			allowed=true;break;
 		}
 	}
 	return allowed;
 }
 
+static char*portal_copy_field(const char*text,size_t length){
+	char*copy=malloc(length+1U);
+	if(!copy)return NULL;
+	memcpy(copy,text,length);
+	copy[length]=0;
+	return copy;
+}
+
 static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	portal_user_credential*credential=NULL;
 	const char*path;
+	char*path_copy=NULL;
 	struct stat status;
 	ipcbus_writer writer;
 	size_t length;
@@ -191,17 +203,17 @@ static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
 	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
-	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(!(path_copy=portal_copy_field(path,length)))return -ENOMEM;
+	if(!(credential=malloc(sizeof(*credential)))){free(path_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
-		saved=errno;free(credential);return -saved;
+		saved=errno;free(path_copy);free(credential);return -saved;
 	}
-	fd=portal_credential_open(credential,path,O_RDONLY|O_NONBLOCK,0);
-	free(credential);
+	fd=portal_credential_open(credential,path_copy,O_RDONLY|O_NONBLOCK,0);
+	saved=errno;free(path_copy);free(credential);errno=saved;
 	if(fd<0)return -errno;
-	if(fstat(fd,&status)<0||!S_ISREG(status.st_mode)){
-		saved=errno?:EINVAL;close(fd);return -saved;
-	}
+	if(fstat(fd,&status)<0){saved=errno;close(fd);return -saved;}
+	if(!S_ISREG(status.st_mode)){close(fd);return -EINVAL;}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
@@ -233,6 +245,7 @@ static int32_t save_reply(ipcbus_call*call,int error,bool committed,bool durable
 static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	portal_user_credential*credential=NULL;
 	const char*path,*data;
+	char*path_copy=NULL;
 	size_t length,data_length;
 	bool committed=false;
 	int error,saved;
@@ -244,21 +257,25 @@ static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
-	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(!(path_copy=portal_copy_field(path,length)))return -ENOMEM;
+	if(!(credential=malloc(sizeof(*credential)))){free(path_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
-		saved=errno;free(credential);return -saved;
+		saved=errno;free(path_copy);free(credential);return -saved;
 	}
-	if(portal_credential_save_path(credential,path,data,data_length,&committed)<0)
+	if(portal_credential_save_path(credential,path_copy,data,data_length,&committed)<0)
 		error=errno;
 	else error=0;
+	saved=errno;free(path_copy);
 	free(credential);
+	errno=saved;
 	return save_reply(call,error,committed,!error);
 }
 
 static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	portal_user_credential*credential=NULL;
 	const char*name,*data;
+	char*name_copy=NULL;
 	size_t length,data_length;
 	bool committed=false;
 	int dirfd,error,saved;
@@ -268,20 +285,24 @@ static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*op
 	dirfd=ipcbus_view_fd(ipcbus_view_get(msg->value,"dirfd"));
 	name=ipcbus_view_string(ipcbus_view_get(msg->value,"name"),&length);
 	if(dirfd<0||!name||!length||length>=GUI_FILE_CHOOSER_NAME_MAX||
-		memchr(name,0,length)||strchr(name,'/')||!strcmp(name,".")||
-		!strcmp(name,".."))return -EINVAL;
+		memchr(name,0,length)||memchr(name,'/',length)||
+		(length==1U&&name[0]=='.')||
+		(length==2U&&name[0]=='.'&&name[1]=='.'))return -EINVAL;
 	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;
-	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(!(name_copy=portal_copy_field(name,length)))return -ENOMEM;
+	if(!(credential=malloc(sizeof(*credential)))){free(name_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,credential)<0){
-		saved=errno;free(credential);return -saved;
+		saved=errno;free(name_copy);free(credential);return -saved;
 	}
-	if(portal_credential_save_at(credential,dirfd,name,data,data_length,&committed)<0)
+	if(portal_credential_save_at(credential,dirfd,name_copy,data,data_length,&committed)<0)
 		error=errno;
 	else error=0;
+	saved=errno;free(name_copy);
 	free(credential);
+	errno=saved;
 	return save_reply(call,error,committed,!error);
 }
 

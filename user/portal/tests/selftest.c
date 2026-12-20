@@ -68,7 +68,27 @@ static void chooser_fd_check(int before,const char*message){
 
 static void pump(int bus);
 
-typedef struct open_path_answer{bool opened;int error;}open_path_answer;
+typedef struct open_path_answer{
+	bool opened;
+	int error;
+	size_t length;
+	char contents[64];
+}open_path_answer;
+
+static bool portal_file_matches(const char*path,const char*expected,size_t length,
+	uid_t owner){
+	struct stat status;
+	char contents[64];
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	ssize_t count;
+	bool matches=false;
+	if(fd<0)return false;
+	if(fstat(fd,&status)==0&&(count=read(fd,contents,sizeof(contents)))>=0&&
+		(size_t)count==length&&status.st_uid==owner&&
+		!memcmp(contents,expected,length))matches=true;
+	close(fd);
+	return matches;
+}
 
 static bool portal_test_account(uid_t*uid,gid_t*gid){
 	FILE*file=fopen("/etc/passwd","r");
@@ -120,7 +140,12 @@ static open_path_answer chooser_open_path_peer(int bus,const char*path,
 		ipcbus_set_timeout(client,TEST_WAIT_MS);
 		fd=gui_file_chooser_open_path(client,path);
 		answer.opened=fd>=0,answer.error=fd<0?errno:0;
-		if(fd>=0)close(fd);
+		if(fd>=0){
+			ssize_t length=read(fd,answer.contents,sizeof(answer.contents));
+			if(length<0)answer.opened=false,answer.error=errno;
+			else answer.length=(size_t)length;
+			close(fd);
+		}
 		ipcbus_destroy(client);
 		(void)write(pipefd[1],&answer,sizeof(answer));
 		_exit(0);
@@ -190,6 +215,9 @@ static save_answer chooser_save_peer(int bus,const char*path,int dirfd,
 static void chooser_save_restricted(int bus){
 	static char directory[GUI_FILE_CHOOSER_PATH_MAX];
 	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char owned_directory[GUI_FILE_CHOOSER_PATH_MAX];
+	static char owned_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char dirfd_path[GUI_FILE_CHOOSER_PATH_MAX];
 	static char contents[16]={0};
 	uid_t uid=0;
 	gid_t gid=0;
@@ -230,6 +258,34 @@ static void chooser_save_restricted(int bus){
 		"a directory fsync failure leaves the committed data visible");
 	if(fd>=0)close(fd);
 	unlink(path);rmdir(directory);
+	if(snprintf(owned_directory,sizeof(owned_directory),
+		"/tmp/portal-save-owned-%d",getpid())>=(int)sizeof(owned_directory)||
+		mkdir(owned_directory,0700)<0||chown(owned_directory,uid,gid)<0){
+		check(false,"create a writable directory owned by the non-root caller");
+		return;
+	}
+	snprintf(owned_path,sizeof(owned_path),"%s/typed.json",owned_directory);
+	snprintf(dirfd_path,sizeof(dirfd_path),"%s/dirfd.json",owned_directory);
+	answer=chooser_save_peer(bus,owned_path,-1,NULL,"typed-caller-data",
+		true,uid,gid,false);
+	check(answer.result==0&&answer.error==0,
+		"non-root caller completes a typed SavePath");
+	check(portal_file_matches(owned_path,"typed-caller-data",
+		sizeof("typed-caller-data")-1U,uid),
+		"non-root typed SavePath preserves every byte and caller ownership");
+	dirfd=open(owned_directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	check(dirfd>=0,"open the non-root caller's save directory");
+	if(dirfd>=0){
+		answer=chooser_save_peer(bus,NULL,dirfd,"dirfd.json","dirfd-caller-data",
+			true,uid,gid,false);
+		check(answer.result==0&&answer.error==0,
+			"non-root caller completes a directory-fd SaveAt");
+		close(dirfd);
+	}
+	check(portal_file_matches(dirfd_path,"dirfd-caller-data",
+		sizeof("dirfd-caller-data")-1U,uid),
+		"non-root SaveAt preserves every byte and caller ownership");
+	unlink(owned_path);unlink(dirfd_path);rmdir(owned_directory);
 }
 
 static void chooser_open_path(int bus){
@@ -237,6 +293,7 @@ static void chooser_open_path(int bus){
 	static char link[GUI_FILE_CHOOSER_PATH_MAX];
 	static char traversal[GUI_FILE_CHOOSER_PATH_MAX];
 	static char private_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static const char private_contents[]="caller-readable";
 	open_path_answer answer;
 	uid_t uid=0;
 	gid_t gid=0;
@@ -251,7 +308,9 @@ static void chooser_open_path(int bus){
 	if(fd>=0)close(fd);
 	unlink(link);check(symlink(path,link)==0,"create the portal path symlink");
 	fd=open(private_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
-	check(fd>=0,"create the caller-private path fixture");
+	check(fd>=0&&write(fd,private_contents,sizeof(private_contents)-1U)==
+		(ssize_t)(sizeof(private_contents)-1U),
+		"create the caller-private path fixture");
 	if(fd>=0)close(fd);
 	answer=chooser_open_path_peer(bus,path,false,0,0);
 	check(answer.opened&&!answer.error,"portal opens a permitted regular file");
@@ -266,6 +325,15 @@ static void chooser_open_path(int bus){
 	if(answer.opened||answer.error!=EACCES)
 		printf("portal credential answer opened=%d error=%d\n",
 			answer.opened,answer.error);
+	check(chown(private_path,uid,gid)==0,"make a readable fixture owned by the caller");
+	answer=chooser_open_path_peer(bus,private_path,true,uid,gid);
+	check(answer.opened&&answer.error==0&&
+		answer.length==sizeof(private_contents)-1U&&
+		!memcmp(answer.contents,private_contents,sizeof(private_contents)-1U),
+		"non-root OpenPath reads the exact caller-readable file contents");
+	answer=chooser_open_path_peer(bus,chooser_directory,false,0,0);
+	check(!answer.opened&&answer.error==EINVAL,
+		"OpenPath rejects non-regular files with EINVAL");
 	unlink(path);unlink(link);unlink(private_path);
 }
 

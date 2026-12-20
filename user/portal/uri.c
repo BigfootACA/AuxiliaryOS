@@ -112,10 +112,11 @@ static void snapshot_reply(int bus,int handle,const ipcbus_message*msg,void*opaq
 
 static const ipcbus_value*snapshot_records(int bus,const char*path,const char*key,
 	size_t limit,uri_snapshot*snapshot){
-	int handle=ipcbus_call_method_async(bus,path,"Snapshot",NULL,500,snapshot_reply,snapshot);
+	/* An authoritative snapshot must not expire because its server was scheduled late. */
+	int handle=ipcbus_call_method_async(bus,path,"Snapshot",NULL,-1,snapshot_reply,snapshot);
 	if(handle<0)return NULL;
 	while(!snapshot->done){
-		if(ipcbus_poll(bus,500)>=0||errno==EINTR)continue;
+		if(ipcbus_poll(bus,-1)>=0||errno==EINTR)continue;
 		ipcbus_close(handle);
 		return NULL;
 	}
