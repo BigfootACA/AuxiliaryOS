@@ -136,6 +136,7 @@ static void interrupted_cleanup_case(ktz8866_cleanup_test_point point, const cha
 		(void)selftest_wait_completion(&call.done);
 		(void)task_join(worker, NULL);
 		started = false;
+		worker = NULL;
 	}
 	ktz8866_test_set_cleanup_hook(NULL, NULL);
 	errno = 0;
@@ -152,7 +153,7 @@ out:
 	ktz8866_test_set_cleanup_hook(NULL, NULL);
 	if (started && worker)
 		(void)task_join(worker, NULL);
-	if (worker)
+	else if (worker)
 		task_free(worker);
 	f->transfer_error[0] = 0;
 	cleanup = fixture_cleanup(f);

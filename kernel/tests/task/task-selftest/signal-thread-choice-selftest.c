@@ -298,11 +298,16 @@ static int signal_shared_exit_selftest(void){
 		goto out;
 	}
 	__atomic_store_n(&leader_gate.release,1,__ATOMIC_RELEASE);
-	if(selftest_task_join(leader,&code)||code){
+	if(selftest_task_join(leader,&code)){
 		result=EIO;
 		goto out;
 	}
 	leader_started=false;
+	leader=NULL;
+	if(code){
+		result=EIO;
+		goto out;
+	}
 	if(!signal_thread_group_pending(worker,SIGTERM)){
 		log_error("shared pending was lost with the fallback thread");
 		result=EIO;
