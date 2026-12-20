@@ -101,6 +101,9 @@ static int dma_handoff_stop(device_handoff_participant *participant, void *prepa
 	 * a translated context whose tables are now empty.
 	 */
 	error = iommu_handoff_release(handoff->dev);
+	/* DMA is stopped, but a pending translation flush cannot be handed over. */
+	if (error == ETIMEDOUT)
+		return error;
 	if (error)
 		dev_warn(handoff->dev, "cannot hand SMMU streams over untranslated: %s",
 			 strerror(error));

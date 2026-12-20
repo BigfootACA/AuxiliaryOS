@@ -37,7 +37,7 @@ struct vsmmu{
 	uint32_t restore_smr_attempted,restore_s2cr_attempted;
 	bool read_scr0,changed_before_save,unknown_slot_access;
 	bool wrote_firmware_cb,unexpected_handoff_read,clientpd;
-	unsigned sequence,route_write,invalidate,sync;
+	unsigned sequence,route_write,invalidate,sync,sync_count,gfsr_reads,gfsr_sequence;
 };
 
 static unsigned guest_slot_count(struct vsmmu*f){
@@ -139,6 +139,10 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 		if(!s2cr_offset(offset)&&value==incoming_smr[slot])f->read_smr|=BIT(slot);
 	}
 	if(offset==SMMU_GR0_SCR0&&value==incoming_scr0)f->read_scr0=true;
+	if(offset==SMMU_GR0_GFSR){
+		f->gfsr_reads++;
+		f->gfsr_sequence=f->sequence;
+	}
 	return value;
 }
 
@@ -169,7 +173,10 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 	if(write_reg(f,offset,value))return;
 	if(slot>=0)f->route_write=f->sequence;
 	if(offset==SMMU_GR0_TLBIALLNSNH)f->invalidate=f->sequence;
-	if(offset==SMMU_GR0_TLBGSYNC)f->sync=f->sequence;
+	if(offset==SMMU_GR0_TLBGSYNC){
+		f->sync=f->sequence;
+		f->sync_count++;
+	}
 	if(offset==SMMU_GR0_SCR0&&f->handoff&&(value&SMMU_SCR0_CLIENTPD))f->clientpd=true;
 }
 
@@ -394,6 +401,198 @@ static bool routes_restored(struct vsmmu*f){
 	return true;
 }
 
+static int release_provider_probe(device*dev){
+	arm_smmu_hw*hw=dev->data;
+
+	hw->provider.dev=dev;
+	hw->provider.ops=&smmu_ops;
+	return iommu_provider_register(&hw->provider);
+}
+
+static int release_provider_remove(device*dev){
+	arm_smmu_hw*hw=dev->data;
+
+	return iommu_provider_unregister(&hw->provider);
+}
+
+static const driver release_provider={
+	.id="vsmmu-provider",.name="Virtual SMMU release provider",
+	.type=DRIVER_GENERIC,.probe=release_provider_probe,.remove=release_provider_remove,
+};
+
+static int release_fixture_start(struct vsmmu*f,device**out){
+	device*provider=device_create_by_driver(&release_provider);
+	int error;
+
+	if(!provider)return ENOMEM;
+	provider->data=&f->hw;
+	provider->of=f->provider.of;
+	memcpy(provider->id,"vsmmu-provider",sizeof("vsmmu-provider"));
+	f->hw.dev=provider;
+	if((error=device_register(drv_system,provider))!=0)return error;
+	if((error=driver_call_probe(provider))!=0){
+		device_unregister(provider);
+		return error;
+	}
+	*out=provider;
+	return 0;
+}
+
+static int release_translator_stop(device*dev){
+	return smmu_test_handoff_stop(dev->data);
+}
+
+static int stop_transaction(struct results*r){
+	struct vsmmu*f=fixture();
+	device_dma_handoff translator={0};
+	device_handoff_plan*plan=NULL;
+	device*provider=NULL;
+	const char*failed;
+	int error,first_error=0;
+
+	if(!f)return ENOMEM;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	if((error=release_fixture_start(f,&provider))!=0)goto out;
+	error=device_dma_handoff_register_translator(&translator,provider,release_translator_stop);
+	if(error)goto unregister;
+	plan=device_handoff_prepare();
+	check(r,plan&&!device_handoff_drain(plan),"prepare and drain the translator transaction");
+	if(!plan){
+		error=errno;
+		goto unregister_handoff;
+	}
+	if(device_handoff_get_state(plan)!=DEVICE_HANDOFF_DRAINED){
+		error=EIO;
+		goto unregister_handoff;
+	}
+	f->sync=f->sync_count=f->gfsr_reads=f->gfsr_sequence=0;
+	f->sync_stuck=true;
+	smmu_fault_init(&f->hw);
+	f->hw.fault_stopping=true;
+	error=device_handoff_stop(plan);
+	failed=device_handoff_stop_failure(plan,&first_error);
+	check(r,error==ETIMEDOUT&&f->sync_count==1,"translator stop returns its only global sync failure");
+	check(r,failed&&!strcmp(failed,"vsmmu-provider")&&first_error==ETIMEDOUT,
+	      "translator transaction records the participant and first error");
+	check(r,device_handoff_get_state(plan)==DEVICE_HANDOFF_STOPPING,
+	      "translator timeout never reaches STOPPED");
+	check(r,f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
+	      "translator stop takes the final forced GFRE sample after flush");
+	check(r,f->hw.configured&&!(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
+	      "translator timeout leaves the configured SMMU enabled");
+	/* Terminal transactions stay registered until this test kernel exits. */
+	return 0;
+unregister_handoff:
+	if(plan)(void)device_handoff_destroy(plan);
+	(void)device_dma_handoff_unregister(&translator);
+unregister:
+	device_unregister(provider);
+out:
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int release_transaction(struct results*r){
+	struct vsmmu*f=fixture();
+	device_dma_handoff handoff={0},translator={0};
+	device_handoff_plan*plan=NULL;
+	device_dma_handoff_mode saved_mode;
+	device*provider=NULL;
+	iommu_ops optional_ops;
+	const char*failed;
+	int error,first_error=0;
+
+	if(!f)return ENOMEM;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	if((error=release_fixture_start(f,&provider))!=0)goto out;
+	error=device_dma_handoff_register_translator(&translator,provider,release_translator_stop);
+	if(error)goto unregister;
+	if((error=iommu_attach_device(&f->gmu))!=0)goto unregister_translator;
+	if((error=device_dma_handoff_register(&handoff,&f->gmu,NULL))!=0)goto detach;
+	f->gmu.dma_handoff_retained=true;
+	f->sync=f->sync_count=0;
+	error=handoff.participant.ops->stop(&handoff.participant,&handoff);
+	check(r,!error&&f->gmu.dma_stopped&&f->sync_count,
+	      "normal consumer release stops DMA and completes translation handoff");
+	saved_mode=device_dma_handoff_get_mode();
+	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_UNMAP);
+	f->gmu.dma_handoff_retained=false;
+	f->sync=f->sync_count=0;
+	error=handoff.participant.ops->stop(&handoff.participant,&handoff);
+	check(r,!error&&!f->sync_count,"UNMAP allows a nonretained consumer to exit before release");
+	device_dma_handoff_set_mode(saved_mode);
+	optional_ops=smmu_ops;
+	optional_ops.handoff_release=NULL;
+	f->hw.provider.ops=&optional_ops;
+	f->gmu.dma_stopped=false;
+	f->sync=f->sync_count=0;
+	error=handoff.participant.ops->stop(&handoff.participant,&handoff);
+	f->hw.provider.ops=&smmu_ops;
+	check(r,!error&&f->gmu.dma_stopped&&!f->sync_count,
+	      "an unsupported optional release interface remains nonfatal");
+	f->gmu.dma_handoff_retained=true;
+	f->gmu.dma_stopped=false;
+	f->sync=f->sync_count=0;
+	f->sync_stuck=true;
+	plan=device_handoff_prepare();
+	check(r,plan&&!device_handoff_drain(plan),"prepare and drain the retained consumer transaction");
+	if(!plan){
+		error=errno;
+		goto unregister_handoff;
+	}
+	if(device_handoff_get_state(plan)!=DEVICE_HANDOFF_DRAINED){
+		error=EIO;
+		goto unregister_handoff;
+	}
+	error=device_handoff_stop(plan);
+	failed=device_handoff_stop_failure(plan,&first_error);
+	check(r,error==ETIMEDOUT&&f->sync_count==1,"retained consumer release returns its sync timeout");
+	check(r,failed&&!strcmp(failed,"gmu")&&first_error==ETIMEDOUT,
+	      "consumer transaction records the participant and first error");
+	check(r,device_handoff_get_state(plan)==DEVICE_HANDOFF_STOPPING,
+	      "consumer release timeout never reaches STOPPED");
+	check(r,f->gmu.dma_stopped,"DMA stop is distinct from translation handoff completion");
+	/* Terminal transactions stay registered until this test kernel exits. */
+	return 0;
+unregister_handoff:
+	if(plan)(void)device_handoff_destroy(plan);
+	(void)device_dma_handoff_unregister(&handoff);
+detach:
+	(void)iommu_detach_device(&f->gmu);
+unregister_translator:
+	(void)device_dma_handoff_unregister(&translator);
+unregister:
+	device_unregister(provider);
+out:
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int stop_transaction_selftest(void){
+	struct results r={0};
+	int error=stop_transaction(&r);
+
+	if(error)log_error("translator transaction fixture failed: %s",strerror(error));
+	log_info("Virtual SMMU stop transaction: %u passed, %u failed",r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
+static int release_transaction_selftest(void){
+	struct results r={0};
+	int error=release_transaction(&r);
+
+	if(error)log_error("consumer transaction fixture failed: %s",strerror(error));
+	log_info("Virtual SMMU release transaction: %u passed, %u failed",r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
+REGISTER_DRIVER_SELFTEST(vsmmu_stop_transaction,"vsmmu-contract-stop","Virtual SMMU stop transaction",
+	stop_transaction_selftest,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(vsmmu_release_transaction,"vsmmu-contract-release","Virtual SMMU release transaction",
+	release_transaction_selftest,SELFTEST_EXPLICIT);
+
 enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_SMR1,STOP_REJECT_S2CR1};
 
 static int contract_run(struct results*r,enum stop_fault fault){
@@ -449,6 +648,13 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	f->gmu.dma_stopped=f->gpu.dma_stopped=true;
 	f->handoff=true;
 	f->sync_stuck=fault==STOP_SYNC_TIMEOUT;
+	if(fault==STOP_SYNC_TIMEOUT){
+		smmu_fault_init(&f->hw);
+		f->hw.fault_stopping=true;
+		f->gfsr_reads=0;
+		f->gfsr_sequence=0;
+		f->sync_count=0;
+	}
 	smr1_needs_restore=REG(f,SMMU_GR0_SMR(1))!=incoming_smr[1];
 	if(fault==STOP_REJECT_SMR1)f->reject_restore_reg=SMMU_GR0_SMR(1);
 	if(fault==STOP_REJECT_S2CR1)f->reject_restore_reg=SMMU_GR0_S2CR(1);
@@ -456,7 +662,9 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	stop_error=smmu_test_handoff_stop(&f->hw);
 	check_handoff_access(r,f,"handoff only accesses guest slots and permitted readbacks");
 	if(fault==STOP_SYNC_TIMEOUT){
-		check(r,f->sync&&stop_error==ETIMEDOUT,"handoff propagates failed TLB sync");
+		check(r,f->sync&&stop_error==ETIMEDOUT&&f->sync_count==1&&
+		      f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
+		      "handoff propagates failed TLB sync after the forced GFRE sample");
 	}else if(fault==STOP_REJECT_SMR1){
 		/* An unchanged SMR needs no write. Report any restore that was rejected. */
 		check(r,f->restore_rejected?stop_error!=0:
@@ -479,6 +687,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	}
 out:
 	f->sync_stuck=false;
+	f->hw.fault_stopping=false;
 	f->reject_restore_reg=0;
 	if(gpu_attached)(void)smmu_ops.detach_dev(gpu,&f->gpu);
 	if(gmu_attached)(void)smmu_ops.detach_dev(gmu,&f->gmu);

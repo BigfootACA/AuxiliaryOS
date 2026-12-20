@@ -961,6 +961,7 @@ static int smmu_handoff_stop(device *dev)
 	arm_smmu_hw *hw = dev->data;
 	bool next_owns_smmu = device_dma_handoff_get_mode() == DEVICE_DMA_HANDOFF_UNMAP;
 	bool qcom_smmu = hw->qcom_bypass_quirk || (hw->profile && hw->profile->qcom);
+	int flush_error;
 
 	/* Leave bypass contexts for consumers that may still master. */
 	smmu_handoff_keep_active(hw, next_owns_smmu);
@@ -983,8 +984,10 @@ static int smmu_handoff_stop(device *dev)
 	}
 	if (next_owns_smmu || qcom_smmu)
 		smmu_handoff_reset_contexts(hw);
-	(void)smmu_global_flush(hw);
+	flush_error = smmu_global_flush(hw);
 	smmu_fault_check_global(hw, "handoff stop", true);
+	if (flush_error)
+		return flush_error;
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
 			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);

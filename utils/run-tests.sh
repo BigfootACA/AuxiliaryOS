@@ -847,6 +847,24 @@ record_case_log(){
 	CASE_LOGS+=("$name:$log")
 }
 
+prepend_case_header(){
+	local log="$1" first tmp tree
+	[ -s "$log" ]||return 0
+	first=$(head -n 1 "$log")
+	case "$first" in HEAD=*)return 0;; esac
+	tree=$(git -C "$TOPDIR" rev-parse HEAD^{tree})||return 1
+	tmp="$log.header"
+	{
+		printf 'HEAD=%s\nTREE=%s\nTIME=%s\n' "$(git -C "$TOPDIR" rev-parse HEAD)" \
+			"$tree" "$(date -Is)"
+		cat "$log"
+	} >"$tmp"||{
+		rm -f "$tmp"
+		return 1
+	}
+	mv "$tmp" "$log"
+}
+
 record_group_case(){
 	local name="$1" group
 	for group in $(case_groups "$name");do
@@ -3127,6 +3145,12 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 		run_case "vsmmu-contract" 1 yes "loglevel=6 driver_selftest=vsmmu-contract kernel_only_test"
 		expect_in "vsmmu-contract" "$LOGDIR/vsmmu-contract.log" \
 			'Virtual SMMU handoff contract: [1-9][0-9]* passed, 0 failed' "the provider meets the handoff contract"
+		run_case "vsmmu-contract-stop" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-stop kernel_only_test"
+		expect_in "vsmmu-contract-stop" "$LOGDIR/vsmmu-contract-stop.log" \
+			'Virtual SMMU stop transaction: 6 passed, 0 failed' "translator stop records its sync failure"
+		run_case "vsmmu-contract-release" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-release kernel_only_test"
+		expect_in "vsmmu-contract-release" "$LOGDIR/vsmmu-contract-release.log" \
+			'Virtual SMMU release transaction: 8 passed, 0 failed' "consumer release records its sync failure"
 	fi
 fi
 
@@ -6222,6 +6246,11 @@ done
 for pair in "${CASE_LOGS[@]}";do
 	name=${pair%%:*}
 	log=${pair#*:}
+	if ! prepend_case_header "$log";then
+		echo "FAIL $name: cannot prepend HEAD/TREE to case log"
+		FAILURES=$((FAILURES+1))
+		continue
+	fi
 	if [ ! -s "$log" ];then
 		echo "FAIL $name: selected case produced no log $log"
 		FAILURES=$((FAILURES+1))
