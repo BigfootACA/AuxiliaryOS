@@ -408,10 +408,9 @@ static int writeback_mark_dirty_scope(writeback_domain*wb,writeback_entry*entry,
 			entry->write=write;
 			entry->private=private;
 			entry->scope=scope;
-			/* A second dirtying must not postpone an older expiry. */
+			/* A second dirtying must not postpone expiry or hide an I/O error. */
 			entry->retry_at=0;
 			entry->attempts=0;
-			entry->last_error=0;
 			entry->terminal=false;
 			rearm=true;
 		}
@@ -503,6 +502,8 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 				if(match(item,private)&&item->writing)writing=true;
 				else if(match(item,private)&&item->terminal&&!terminal)
 					terminal=item->last_error;
+				else if(match(item,private)&&item->last_error&&!first)
+					first=item->last_error;
 			}
 			writeback_entry*entry=!writing?pick_entry_locked(
 				wb,timer_read_milliseconds(),true,match,private):NULL;
@@ -515,6 +516,7 @@ static int writeback_sync_match(writeback_domain*wb,writeback_match_fn match,voi
 			if(entry){
 				bool terminal_error=false;
 				int error=writeback_one(wb,entry,&terminal_error);
+				if(error&&!first)first=error;
 				if(terminal_error&&!first)first=error;
 				continue;
 			}

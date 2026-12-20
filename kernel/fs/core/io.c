@@ -30,18 +30,51 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 static int file_writeback_callback(void*private){
 	file*fo=private;
 	fs_driver*drv;
+	int r;
 	if(filesystem_gone(fo->fs))return 0;
-	if(fo->ops)return fo->ops->sync?fo->ops->sync(fo):0;
-	if(unlikely(!(drv=file_driver(fo))))return EBADF;
-	if(drv->fs_writeback)return drv->fs_writeback(fo,0,INT64_MAX,0);
-	if(drv->fs_fsync)return drv->fs_fsync(fo,0,INT64_MAX,true);
-	return drv->fs_sync?drv->fs_sync(fo->fs):0;
+	if(fo->ops)r=fo->ops->sync?fo->ops->sync(fo):0;
+	else if(unlikely(!(drv=file_driver(fo))))r=EBADF;
+	else if(drv->fs_writeback)r=drv->fs_writeback(fo,0,INT64_MAX,0);
+	else if(drv->fs_fsync)r=drv->fs_fsync(fo,0,INT64_MAX,true);
+	else r=drv->fs_sync?drv->fs_sync(fo->fs):0;
+	if(r){
+		mutex_lock_uninterruptible(&fo->f_writeback_lock);
+		if(!fo->f_writeback_error)fo->f_writeback_error=r;
+		mutex_unlock(&fo->f_writeback_lock);
+	}
+	return r;
+}
+
+int file_writeback_error_take(file*fo){
+	int r;
+	mutex_lock_uninterruptible(&fo->f_writeback_lock);
+	r=fo->f_writeback_error;
+	fo->f_writeback_error=0;
+	mutex_unlock(&fo->f_writeback_lock);
+	return r;
 }
 
 static int filesystem_writeback_callback(void*private){
 	filesystem*fs=private;
+	int r;
 	if(filesystem_gone(fs))return 0;
-	return fs&&fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+	r=fs&&fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
+	if(r&&fs){
+		mutex_lock_uninterruptible(&fs->f_writeback_lock);
+		if(!fs->f_writeback_error)fs->f_writeback_error=r;
+		mutex_unlock(&fs->f_writeback_lock);
+	}
+	return r;
+}
+
+int filesystem_writeback_error_take(filesystem*fs){
+	int r;
+	if(!fs)return 0;
+	mutex_lock_uninterruptible(&fs->f_writeback_lock);
+	r=fs->f_writeback_error;
+	fs->f_writeback_error=0;
+	mutex_unlock(&fs->f_writeback_lock);
+	return r;
 }
 
 static void filesystem_writeback_release(void*private){

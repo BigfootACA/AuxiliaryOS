@@ -123,7 +123,7 @@ static int unmount_barrier_entry(void*private){
 
 typedef struct file_fixture{
 	int writeback_error;
-	unsigned writes,writebacks,fsyncs;
+	unsigned writes,writebacks,fsyncs,fail_writebacks;
 	volatile bool block_write,write_entered,write_release;
 	volatile bool block_sync,sync_entered,sync_release;
 }file_fixture;
@@ -143,13 +143,13 @@ static int fixture_write(file*fo,const void*data,size_t length,size_t*writes,off
 static int fixture_fsync(file*fo,off_t start,off_t end,bool datasync){
 	file_fixture*fixture=fo->userdata;
 	(void)start;(void)end;(void)datasync;
-	fixture->fsyncs++;
+	__atomic_add_fetch(&fixture->fsyncs,1,__ATOMIC_RELEASE);
 	return fixture->writeback_error;
 }
 
 static int switchable_entry(void*private){
 	file_fixture*fixture=private;
-	fixture->fsyncs++;
+	__atomic_add_fetch(&fixture->fsyncs,1,__ATOMIC_RELEASE);
 	return fixture->writeback_error;
 }
 
@@ -161,7 +161,11 @@ static fs_driver file_fallback_driver={
 static int fixture_sync(filesystem*fs){
 	file_fixture*fixture=fs?fs->userdata:NULL;
 	if(!fixture)return EINVAL;
-	fixture->fsyncs++;
+	__atomic_add_fetch(&fixture->fsyncs,1,__ATOMIC_RELEASE);
+	if(fixture->fail_writebacks){
+		fixture->fail_writebacks--;
+		return EIO;
+	}
 	return fixture->writeback_error;
 }
 
@@ -1402,6 +1406,9 @@ static void file_error_path_test(void){
 		if(fs)filesystem_unref(fs);
 		return;
 	}
+	check(!set_property("DirtyExpireMillis",60000)&&
+		!set_property("DirtyWritebackMillis",60000),
+		"hold the file error fixture until fsync runs");
 	fs->drv=&file_sync_driver;
 	fs->userdata=&fixture;
 	fo->fs=filesystem_ref(fs);
@@ -1426,6 +1433,8 @@ static void file_error_path_test(void){
 	check(!writeback_global_sync_scope(fs)&&
 		writeback_global_dirty_pages()==baseline+1&&other_fixture.fsyncs==0,
 		"a terminal filesystem writeback error releases its queued reference");
+	check(!file_fsync(fo,0,INT64_MAX,false),
+		"fsync does not repeat an error it already reported");
 	other_fixture.writeback_error=0;
 	check(!writeback_global_sync_scope(other_fs)&&
 		writeback_global_dirty_pages()==baseline,
@@ -1434,6 +1443,52 @@ static void file_error_path_test(void){
 	filesystem_unref(other_fs);
 	file_unref(fo);
 	filesystem_unref(fs);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
+}
+
+static void file_async_error_path_test(void){
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	file_fixture fixture={.fail_writebacks=1};
+	char data='x';
+	size_t written=0;
+	unsigned baseline;
+	uint64_t deadline;
+	check(!writeback_global_sync(),
+		"drain earlier writes before the asynchronous file error test");
+	baseline=writeback_global_dirty_pages();
+	check(!set_property("DirtyExpireMillis",1)&&
+		!set_property("DirtyWritebackMillis",1),
+		"schedule the file error fixture for background writeback");
+	check((fs=filesystem_new())!=NULL&&(fo=file_new())!=NULL,
+		"allocate an asynchronous VFS writeback fixture");
+	if(!fs||!fo)goto done;
+	fs->drv=&file_sync_driver;
+	fs->userdata=&fixture;
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
+	fo->type=FILE_NORMAL;
+	fo->flags=FILE_RW;
+	check(!file_write(fo,&data,1,&written)&&written==1,
+		"a VFS write enters background writeback");
+	deadline=timer_read_milliseconds()+selftest_wait_budget();
+	while((__atomic_load_n(&fixture.fsyncs,__ATOMIC_ACQUIRE)<2||
+		writeback_global_dirty_pages()!=baseline)&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	check(__atomic_load_n(&fixture.fsyncs,__ATOMIC_ACQUIRE)==2&&
+		writeback_global_dirty_pages()==baseline,
+		"background writeback succeeds after one failed attempt");
+	check(file_fsync(fo,0,INT64_MAX,false)==EIO,
+		"fsync reports an asynchronous error after its retry succeeds");
+	check(!file_fsync(fo,0,INT64_MAX,false),
+		"fsync consumes the asynchronous writeback error once");
+done:
+	if(fs&&fo)(void)writeback_global_sync_scope(fs);
+	if(fo)file_unref(fo);
+	if(fs)filesystem_unref(fs);
+	(void)set_property("DirtyExpireMillis",WRITEBACK_DEFAULT_EXPIRE_MSECS);
+	(void)set_property("DirtyWritebackMillis",WRITEBACK_DEFAULT_INTERVAL_MSECS);
 }
 
 static void admission_fallback_test(void){
@@ -1532,6 +1587,7 @@ static int writeback_selftest(void){
 	filesystem_sync_path_test();
 	filesystem_entry_lifetime_test();
 	file_error_path_test();
+	file_async_error_path_test();
 	admission_fallback_test();
 #ifdef CONFIG_FULL_SELFTEST
 	reboot_sync_test();

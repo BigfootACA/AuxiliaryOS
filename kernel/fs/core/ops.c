@@ -99,23 +99,30 @@ bool file_can_direct(file*fo){
 
 int file_fsync(file*fo,off_t start,off_t end,bool datasync){
 	fs_driver*drv;
-	int first;
+	int first,pending,fs_pending;
 	int r;
 	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
+	if((pending=file_writeback_error_take(fo)))return pending;
+	if((fs_pending=filesystem_writeback_error_take(fo->fs)))return fs_pending;
 	first=writeback_global_sync_scope(fo->fs);
 	/* What was not yet written is lost with the device. */
 	if(filesystem_gone(fo->fs))RET(EIO);
+	pending=file_writeback_error_take(fo);
+	fs_pending=filesystem_writeback_error_take(fo->fs);
+	if(first)return first;
+	if(pending)return pending;
+	if(fs_pending)return fs_pending;
 	if(fo->ops){
 		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
 		r=fo->ops->sync(fo);
-		return first?first:r;
+		return r;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(drv->fs_fsync)r=drv->fs_fsync(fo,start,end,datasync);
 	else if(unlikely(!drv->fs_sync))r=0;
 	else r=drv->fs_sync(fo->fs);
 	if(r)filesystem_write_failed(fo->fs,r);
-	return first?first:r;
+	return r;
 }
 
 int file_sync(file*fo){

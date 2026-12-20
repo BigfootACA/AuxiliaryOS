@@ -511,6 +511,8 @@ struct filesystem{
 	/* One delayed whole-filesystem flush shared by all open files. */
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
+	/* First asynchronous whole-filesystem writeback error not yet fsynced. */
+	int f_writeback_error;
 	bool f_writeback_ref;
 	bool f_writeback_blocked;
 	unsigned f_writeback_active;
@@ -556,6 +558,8 @@ struct file{
 	/* One delayed-writeback entry for this open file description. */
 	writeback_entry f_writeback;
 	mutex f_writeback_lock;
+	/* First asynchronous writeback error not yet reported by fsync. */
+	int f_writeback_error;
 	bool f_writeback_ref;
 	unsigned f_writeback_reservations;
 	struct file_ra_state f_ra;
