@@ -25,6 +25,8 @@ static const arm_smmu_profile profile_mmu500 = {
 	.version = ARM_SMMU_V2, .mmu500 = true, .s2cr_shcfg = true,
 };
 
+static int smmu_disable(arm_smmu_hw*hw);
+
 static bool smmu_consumer_handoff_bypass(device*consumer){
 	return smmu_consumer_dma_direct(consumer);
 }
@@ -149,6 +151,9 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	arm_smmu_hw*hw;
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
+	if(!__atomic_load_n(&consumer->dma_handoff_retained,__ATOMIC_ACQUIRE) &&
+		__atomic_load_n(&consumer->dma_stopped,__ATOMIC_ACQUIRE))
+		return 0;
 	if(device_dma_handoff_get_mode()==DEVICE_DMA_HANDOFF_UNMAP&&
 		!__atomic_load_n(&consumer->dma_handoff_retained,__ATOMIC_ACQUIRE))return 0;
 	if(unlikely((r=smmu_lock(hw))!=0))return r;
@@ -160,7 +165,11 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
 	bool coherent=dma_is_coherent(consumer);
 	for(unsigned index=0;index<attachment->count;index++){
 		int error=smmu_firmware_stream(hw,attachment->slots[index],coherent);
-		if(error)dev_warn(hw->dev,"%s keeps a plain bypass: %s",consumer->id,strerror(error));
+		if(error){
+			smmu_disable(hw);
+			mutex_unlock(&hw->lock);
+			return error;
+		}
 	}
 	r=smmu_global_flush(hw);
 	mutex_unlock(&hw->lock);
@@ -190,24 +199,45 @@ static int smmu_handoff_restore(iommu_domain*core,device*consumer){
 		}
 		stream=&hw->streams[slot];
 		if(!stream->valid||!stream->handed_over)continue;
-		if(stream->firmware)s2cr=stream->saved_s2cr;
-		else{
-			if(stream->handoff_context_valid){
-				uint32_t cb=smmu_context_base(hw,stream->handoff_context);
-				smmu_write(hw,cb+SMMU_CB_SCTLR,0);
-				smmu_write(hw,smmu_gr1_base(hw)+SMMU_GR1_CBAR(stream->handoff_context),
-					SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
-				hw->context_owned[stream->handoff_context]=false;
-				stream->handoff_context_valid=false;
-				counted=true;
+		if(stream->handoff_context_valid){
+			uint32_t cb=smmu_context_base(hw,stream->handoff_context);
+			if(smmu_write_checked(hw,cb+SMMU_CB_SCTLR,0,UINT32_MAX) ||
+				smmu_write_checked(hw,smmu_gr1_base(hw)+SMMU_GR1_CBAR(stream->handoff_context),
+					SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,SMMU_CBAR_TYPE_MASK)){
+				r=EIO;
+				break;
 			}
-			s2cr=stream->context_bank|
-				(hw->profile->s2cr_shcfg?SMMU_S2CR_SHCFG_NSH:0);
-			if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
+			hw->context_owned[stream->handoff_context]=false;
+			stream->handoff_context_valid=false;
+			counted=true;
 		}
-		smmu_write(hw,SMMU_GR0_S2CR(slot),s2cr);
-		if(hw->stream_match&&!stream->firmware)
-			smmu_write_smr(hw,slot,stream->id,stream->mask,true);
+		/* Reconstruct the owner's route; never replay a firmware S2CR snapshot. */
+		s2cr=stream->context_bank|
+			(hw->profile->s2cr_shcfg?SMMU_S2CR_SHCFG_NSH:0);
+		if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
+		if(smmu_write_checked(hw,SMMU_GR0_S2CR(slot),s2cr,
+			SMMU_S2CR_TYPE_MASK|SMMU_S2CR_SHCFG_NSH|
+			SMMU_S2CR_EXIDVALID|SMMU_S2CR_CBNDX_MASK) ||
+			(hw->stream_match&&smmu_write_smr(hw,slot,stream->id,stream->mask,true))){
+			r=EIO;
+			break;
+		}
+		stream->firmware=false;
+		stream->saved_s2cr=0;
+		if (stream->context_bank < hw->num_context_banks &&
+		    stream->context_bank < SMMU_MAX_CONTEXTS) {
+			bool firmware_held=false;
+			for (unsigned int other=0; other<hw->num_mapping_groups; other++)
+				if (&hw->streams[other]!=stream && hw->streams[other].valid &&
+				    hw->streams[other].firmware &&
+				    hw->streams[other].context_bank==stream->context_bank) {
+					firmware_held=true;
+					break;
+				}
+			if (!firmware_held)
+				hw->context_firmware[stream->context_bank/32U]&=
+					~BIT(stream->context_bank%32U);
+		}
 		stream->handed_over=false;
 		if(counted&&hw->handoff_streams)hw->handoff_streams--;
 	}
@@ -727,6 +757,11 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->num_mapping_groups = hw->stream_match ? (id0 & SMMU_ID0_NUMSMRG) :
 		(hw->extended_ids_supported ? UINT16_MAX : legacy_id_mask) + 1U;
 	if(!hw->num_mapping_groups||hw->num_mapping_groups>UINT16_MAX+1U)return ENODEV;
+	if(!hw->skip_init){
+		scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG;
+		if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
+			SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))return EIO;
+	}
 	id1=smmu_read(hw,SMMU_GR0_ID1);
 	hw->pgshift=(id1&SMMU_ID1_PAGESIZE)?16U:12U;
 	if(hw->profile->version==ARM_SMMU_V1_64K)hw->pgshift=16U;
@@ -765,10 +800,12 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
 			arm_smmu_stream *stream = &hw->streams[index];
 
-			smmu_write_default_s2cr(hw, index, stream->valid);
+			if ((r=smmu_write_default_s2cr(hw, index, stream->valid)))
+				return r;
 			if (hw->stream_match)
-				smmu_write_smr(hw, index, stream->id,
-					       stream->mask, stream->valid);
+				if ((r=smmu_write_smr(hw, index, stream->id,
+					       stream->mask, stream->valid)))
+					return r;
 		}
 	}
 	if (hw->skip_init)
@@ -782,7 +819,8 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		for (unsigned int index = 0; index < hw->num_context_banks; index++) {
 			uint32_t cb = smmu_context_base(hw, index);
 
-			smmu_write(hw, cb + SMMU_CB_SCTLR, 0);
+			if ((r=smmu_write_checked(hw, cb + SMMU_CB_SCTLR, 0, UINT32_MAX)))
+				return r;
 			smmu_write(hw, cb + SMMU_CB_FSR, UINT32_MAX);
 		}
 		smmu_global_invalidate(hw);
@@ -793,7 +831,11 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	/* GFRE only: global faults are read at events, see smmu_fault_check_global() */
 	scr0&=~SMMU_SCR0_GFIE;
 	scr0&=~SMMU_SCR0_GCFGFIE;
-	scr0&=~(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG);
+	if (!hw->skip_init) {
+		scr0&=~SMMU_SCR0_CLIENTPD;
+		/* Unmatched streams must abort instead of silently bypassing. */
+		scr0|=SMMU_SCR0_USFCFG;
+	}
 	if(hw->vmid16)scr0|=SMMU_SCR0_VMID16EN;
 	scr0 &= ~SMMU_SCR0_EXIDENABLE;
 	if (hw->extended_ids)
@@ -802,11 +844,18 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		r = smmu_global_sync(hw);
 		/* failing anyway: client port off like smmu_disable(), no global fault interrupts */
 		if (r)
-			smmu_write(hw, SMMU_GR0_SCR0, SMMU_SCR0_CLIENTPD);
+			(void)smmu_write_checked(hw, SMMU_GR0_SCR0,
+				scr0|SMMU_SCR0_CLIENTPD,SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|
+				SMMU_SCR0_EXIDENABLE);
 		if (r)
 			return r;
 	}
-	smmu_write(hw,SMMU_GR0_SCR0,scr0);
+	if ((r=smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
+		SMMU_SCR0_VMID16EN|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE|
+		SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE|SMMU_SCR0_GFIE|
+		SMMU_SCR0_GCFGFIE|SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|
+		SMMU_SCR0_CLIENTPD)))
+		return r;
 	hw->configured=true;
 	if (!hw->skip_init)
 		smmu_probe_smr_masks(hw);
@@ -816,16 +865,20 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	return r;
 }
 
-static void smmu_disable(arm_smmu_hw*hw){
-	if(!hw||!hw->configured)return;
-	/* Match Linux shutdown: reject transactions before clocks and software-owned stream state disappear. */
-	smmu_write(hw,SMMU_GR0_SCR0,SMMU_SCR0_CLIENTPD);
+static int smmu_disable(arm_smmu_hw*hw){
+	if(!hw||!hw->configured)return 0;
+	/* Preserve every policy bit while rejecting new client transactions. */
+	if(smmu_fail_closed(hw)){
+		hw->configured=false;
+		return EIO;
+	}
 	hw->configured=false;
+	return 0;
 }
 
-static void smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot);
+static int smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot);
 
-static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
+static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 {
 	for (arm_smmu_attachment *attachment = hw->attachments; attachment; attachment = attachment->next) {
 		bool coherent = dma_is_coherent(attachment->consumer);
@@ -841,48 +894,45 @@ static void smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 				continue;
 			if (stopped && !retained && !preserved) {
 				if (slot < hw->num_mapping_groups && hw->streams[slot].firmware) {
-					error = smmu_firmware_stream(hw, slot, coherent);
-					if (error)
-						dev_warn(hw->dev, "%s keeps a plain bypass: %s",
-							 attachment->consumer->id, strerror(error));
+					error = smmu_handoff_unmap_slot(hw, slot);
+					if (error)return error;
 					continue;
 				}
-				smmu_handoff_unmap_slot(hw, slot);
+				if ((error=smmu_handoff_unmap_slot(hw, slot)))return error;
 				continue;
 			}
 			error = smmu_firmware_stream(hw, slot, coherent);
-			if (error)
-				dev_warn(hw->dev, "%s keeps a plain bypass: %s", attachment->consumer->id,
-					 strerror(error));
+			if (error)return error;
 		}
 	}
+	return 0;
 }
 
-static void smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot)
+static int smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot)
 {
 	arm_smmu_stream *stream;
+	int error;
 
 	if (unlikely(!hw || slot >= hw->num_mapping_groups))
-		return;
+		return EINVAL;
 	stream = &hw->streams[slot];
-	if (stream->handed_over)
-		return;
-	if (hw->stream_match)
-		smmu_write(hw, SMMU_GR0_SMR(slot), 0);
 	/*
-	 * On Qualcomm virtual SMMUs (including qcom,skip-init where bypass
-	 * detection is skipped), leave unmapped slots faulting instead of
-	 * pointing at bypass or an HLOS context bank so a next OS can write
-	 * non-HLOS stream IDs into SMR before S2CR.
+	 * A stopped consumer must fault on every profile.  Qualcomm firmware that
+	 * ignores literal FAULT writes is handled by smmu_write_fault().
 	 */
-	if (hw->qcom_bypass_quirk || (hw->profile && hw->profile->qcom))
-		smmu_write_fault(hw, slot);
-	else
-		smmu_write_bypass(hw, slot);
+	if ((error=smmu_write_fault(hw, slot)))return error;
+	if (hw->stream_match && (error=smmu_write_smr(hw, slot, 0, 0, false)))
+		return error;
 	if (stream->valid) {
+		if (stream->handoff_context_valid && hw->handoff_streams)
+			hw->handoff_streams--;
+		stream->handoff_context_valid=false;
+		stream->firmware=false;
+		stream->saved_s2cr=0;
 		stream->handed_over = true;
 		hw->handoff_unmapped++;
 	}
+	return 0;
 }
 
 /*
@@ -891,7 +941,7 @@ static void smmu_handoff_unmap_slot(arm_smmu_hw *hw, unsigned int slot)
  * bank never entered the live-context set. Normalize only that inactive
  * configuration. Leave firmware, nested and still routed banks alone.
  */
-static void smmu_handoff_idle_gpu_bank(arm_smmu_hw *hw, unsigned int cb)
+static int smmu_handoff_idle_gpu_bank(arm_smmu_hw *hw, unsigned int cb)
 {
 	uint32_t gr1 = smmu_gr1_base(hw);
 	uint32_t base = smmu_context_base(hw, cb);
@@ -901,29 +951,31 @@ static void smmu_handoff_idle_gpu_bank(arm_smmu_hw *hw, unsigned int cb)
 	if (!mm_unusable_active() || !hw->dev || hw->skip_init || !hw->stream_match ||
 	    !of_is_compatible(&hw->dev->of, "qcom,adreno-smmu") ||
 	    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
-		return;
+		return 0;
 	if (smmu_check(hw, base + SMMU_CB_SCTLR, sizeof(uint32_t)) ||
 	    smmu_check(hw, gr1 + SMMU_GR1_CBAR(cb), sizeof(uint32_t)) ||
 	    smmu_check(hw, gr1 + SMMU_GR1_CBA2R(cb), sizeof(uint32_t)))
-		return;
+		return 0;
 	if (smmu_read(hw, base + SMMU_CB_SCTLR) ||
 	    smmu_read(hw, gr1 + SMMU_GR1_CBA2R(cb)) != SMMU_CBA2R_VA64 ||
 	    smmu_read(hw, gr1 + SMMU_GR1_CBAR(cb)) != attr)
-		return;
+		return 0;
 	for (unsigned int i = 0; i < hw->num_mapping_groups; i++) {
 		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
 		bool valid = hw->extended_ids ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
 			     (smmu_read(hw, SMMU_GR0_SMR(i)) & SMMU_SMR_VALID) != 0;
 		if (valid && !(s2cr & SMMU_S2CR_TYPE_MASK) && (s2cr & SMMU_S2CR_CBNDX_MASK) == cb)
-			return;
+			return 0;
 	}
-	smmu_write(hw, gr1 + SMMU_GR1_CBAR(cb), SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	return smmu_write_checked(hw, gr1 + SMMU_GR1_CBAR(cb),
+		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,SMMU_CBAR_TYPE_MASK);
 }
 
-static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
+static int smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 {
 	bool kept[SMMU_MAX_CONTEXTS] = {0};
 	uint32_t gr1 = smmu_gr1_base(hw);
+	int error;
 
 	for (unsigned int slot = 0; slot < hw->num_mapping_groups; slot++) {
 		arm_smmu_stream *stream = &hw->streams[slot];
@@ -935,11 +987,8 @@ static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 		 * idle GPU-bank probe above may still sample live S2CR/SMR state. */
 		if (stream->handoff_context_valid) {
 			cb = stream->handoff_context;
-		} else {
-			if (!stream->firmware || (stream->saved_s2cr & SMMU_S2CR_TYPE_MASK))
-				continue;
-			cb = stream->saved_s2cr & SMMU_S2CR_CBNDX_MASK;
-		}
+		} else
+			continue;
 		if (cb < SMMU_MAX_CONTEXTS)
 			kept[cb] = true;
 	}
@@ -947,18 +996,24 @@ static void smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 	     cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
 		uint32_t base = smmu_context_base(hw, cb);
 
-		if (!hw->context_programmed[cb] && !kept[cb])
-			smmu_handoff_idle_gpu_bank(hw, cb);
+		if (!hw->context_programmed[cb] && !kept[cb] &&
+			(error=smmu_handoff_idle_gpu_bank(hw, cb)))
+			return error;
 		if (!hw->context_programmed[cb] || kept[cb] ||
 		    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
 			continue;
 		if (smmu_check(hw, base + SMMU_CB_FSR, sizeof(uint32_t)) == 0) {
-			smmu_write(hw, base + SMMU_CB_SCTLR, 0);
+			if ((error=smmu_write_checked(hw, base + SMMU_CB_SCTLR, 0, UINT32_MAX)))
+				return error;
 			smmu_write(hw, base + SMMU_CB_FSR, UINT32_MAX);
+			if(smmu_read(hw,base+SMMU_CB_FSR)!=0)return EIO;
 		}
 		if (smmu_check(hw, gr1 + SMMU_GR1_CBAR(cb), sizeof(uint32_t)) == 0)
-			smmu_write(hw, gr1 + SMMU_GR1_CBAR(cb), SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+			if ((error=smmu_write_checked(hw, gr1 + SMMU_GR1_CBAR(cb),
+				SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,SMMU_CBAR_TYPE_MASK)))
+				return error;
 	}
+	return 0;
 }
 
 static int smmu_handoff_stop(device *dev)
@@ -966,37 +1021,57 @@ static int smmu_handoff_stop(device *dev)
 	arm_smmu_hw *hw = dev->data;
 	bool next_owns_smmu = device_dma_handoff_get_mode() == DEVICE_DMA_HANDOFF_UNMAP;
 	bool qcom_smmu = hw->qcom_bypass_quirk || (hw->profile && hw->profile->qcom);
-	int flush_error;
+	int flush_error,error;
+	uint32_t scr0;
+
+	/* Keep unmatched streams faulting even if the next owner reopens CLIENTPD. */
+	scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_USFCFG;
+	if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_USFCFG)){
+		(void)smmu_disable(hw);
+		return EIO;
+	}
 
 	/* Leave bypass contexts for consumers that may still master. */
-	smmu_handoff_keep_active(hw, next_owns_smmu);
+	if ((error=smmu_handoff_keep_active(hw, next_owns_smmu))) {
+		(void)smmu_disable(hw);
+		return error;
+	}
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
 		int error;
 
 		if (hw->streams[index].handed_over)
 			continue;
 		if ((next_owns_smmu || (qcom_smmu && !hw->streams[index].valid)) &&
-		    !hw->streams[index].firmware &&
 		    !hw->streams[index].boot_preserved) {
-			smmu_handoff_unmap_slot(hw, index);
+			if ((error=smmu_handoff_unmap_slot(hw, index))) {
+				(void)smmu_disable(hw);
+				return error;
+			}
 			continue;
 		}
 		error = smmu_firmware_stream(hw, index, false);
-
-		if (error)
-			dev_warn(hw->dev, "stream %#x keeps a plain bypass: %s",
-				 hw->streams[index].id, strerror(error));
+		if (error) {
+			(void)smmu_disable(hw);
+			return error;
+		}
 	}
-	if (next_owns_smmu || qcom_smmu)
-		smmu_handoff_reset_contexts(hw);
+	(void)qcom_smmu;
+	if ((error=smmu_handoff_reset_contexts(hw))) {
+		(void)smmu_disable(hw);
+		return error;
+	}
 	flush_error = smmu_global_flush(hw);
-	smmu_fault_check_global(hw, "handoff stop", true);
-	if (flush_error)
-		return flush_error;
+	error = smmu_fault_check_global(hw, "handoff stop", true);
+	if (flush_error || error) {
+		(void)smmu_disable(hw);
+		if (flush_error)return flush_error;
+		return error;
+	}
+	if ((error=smmu_disable(hw)))
+		return error;
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
 			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);
-	smmu_disable(hw);
 	return 0;
 }
 
@@ -1009,11 +1084,46 @@ int smmu_test_handoff_stop(arm_smmu_hw*hw){
 	return smmu_handoff_stop(hw->dev);
 }
 
+static uint32_t smmu_handoff_test_read(void*data,uint32_t offset)
+{
+	arm_smmu_hw*hw=data;
+	return mmio_read32(hw->base+offset);
+}
+
+static void smmu_handoff_test_write(void*data,uint32_t offset,uint64_t value,size_t size)
+{
+	arm_smmu_hw*hw=data;
+	uint32_t word=(uint32_t)value;
+	if(offset>=SMMU_GR0_S2CR(0)&&offset<SMMU_GR0_S2CR(hw->num_mapping_groups)&&
+		hw->qcom_bypass_quirk&&(word&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+		(word&SMMU_S2CR_CBNDX_MASK)==SMMU_S2CR_CBNDX_MASK)
+		word=(word&~SMMU_S2CR_TYPE_MASK)|SMMU_S2CR_TYPE_FAULT;
+	if(word==UINT32_MAX)
+		for(unsigned cb=0;cb<hw->num_context_banks;cb++)
+			if(offset==smmu_context_base(hw,cb)+SMMU_CB_FSR){
+				word=0;
+				break;
+			}
+	mmio_write32(hw->base+offset,word);
+	if(size==sizeof(uint64_t))mmio_write32(hw->base+offset+4U,(uint32_t)(value>>32));
+}
+
+static const struct smmu_test_mmio smmu_handoff_test_mmio={
+	.read=smmu_handoff_test_read,
+	.write=smmu_handoff_test_write,
+};
+
+static void smmu_handoff_test_mmio_init(arm_smmu_hw*hw)
+{
+	hw->test_mmio=&smmu_handoff_test_mmio;
+	hw->test_data=hw;
+}
+
 static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name)
 {
 	const uint32_t firmware_s2cr = 0;
-	const uint32_t firmware_smr = SMMU_SMR_VALID | 0x21U;
 	const uint32_t translated_s2cr = SMMU_S2CR_SHCFG_NSH;
+	const uint32_t nested_hlos_cbar = 0x00030003U;
 	arm_smmu_stream streams[] = {
 		{.valid = true, .id = 0x20},
 		{.valid = true, .id = 0x21, .firmware = true, .saved_s2cr = firmware_s2cr},
@@ -1055,10 +1165,11 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 
 	if (!hw || !dev || !retained_dev || !release_dev || !boot_dev)
 		goto out;
-	hw->size = 9U << 12;
+	hw->size = 12U << 12;
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-test");
 	dev->data = hw;
 	retained_dev->dma_stopped = true;
@@ -1079,9 +1190,10 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	hw->attachments = &attachment;
 	hw->pgshift = 12;
 	hw->numpage = 2;
-	hw->num_context_banks = 7;
+	hw->num_context_banks = 9;
 	hw->num_s2_context_banks = 1;
 	hw->context_owned[0] = true;
+	hw->context_programmed[8] = true;
 	domain.hw = hw;
 	domain.core.private = &domain;
 	domain.context_bank = 0;
@@ -1091,6 +1203,8 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	release_domain.core.private = &release_domain;
 	for (unsigned int i = 0; i < ARRAY_SIZE(streams); i++)
 		smmu_write_smr(hw, i, streams[i].id, 0, true);
+	smmu_write(hw, smmu_context_base(hw, 8) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+	smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(8), nested_hlos_cbar);
 	/* The firmware stream is still matched, but its context was repointed. */
 	smmu_write(hw, SMMU_GR0_S2CR(1), 2U);
 	device_dma_handoff_set_mode(mode);
@@ -1100,7 +1214,7 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 		if(error||streams[0].handed_over||streams[1].handed_over||
 				smmu_read(hw,SMMU_GR0_S2CR(0))!=
 					(domain.context_bank|translated_s2cr)||
-			smmu_read(hw,SMMU_GR0_S2CR(1))!=firmware_s2cr){
+				smmu_read(hw,SMMU_GR0_S2CR(1))!=translated_s2cr){
 			log_error("%s: reversible handoff did not restore translated streams",name);
 			error=EIO;
 		}
@@ -1118,17 +1232,26 @@ static int smmu_handoff_test_mode(device_dma_handoff_mode mode, const char *name
 	error = smmu_handoff_stop(dev);
 	if (error)
 		goto out;
-	if (smmu_read(hw, SMMU_GR0_SMR(1)) != firmware_smr ||
-	    smmu_read(hw, SMMU_GR0_S2CR(1)) != firmware_s2cr) {
-		log_error("%s: firmware stream was not restored smr=%#x s2cr=%#x",
-			name,smmu_read(hw,SMMU_GR0_SMR(1)),smmu_read(hw,SMMU_GR0_S2CR(1)));
+	if (unmap) {
+		if (smmu_read(hw, SMMU_GR0_SMR(1)) != 0 ||
+		    (smmu_read(hw, SMMU_GR0_S2CR(1)) & SMMU_S2CR_TYPE_MASK) !=
+			SMMU_S2CR_TYPE_FAULT) {
+			log_error("%s: firmware stream was not retired to FAULT smr=%#x s2cr=%#x",
+				name,smmu_read(hw,SMMU_GR0_SMR(1)),smmu_read(hw,SMMU_GR0_S2CR(1)));
+			error = EIO;
+		}
+	}
+	if (!error && (smmu_read(hw, smmu_context_base(hw, 8) + SMMU_CB_SCTLR) != 0 ||
+			smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(8)) !=
+			SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS)) {
+		log_error("%s: unkept non-QCOM OS context was not reset", name);
 		error = EIO;
 	}
 	for (unsigned int i = 0; i < 3U; i += 2) {
 		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(i));
 		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(i));
 		uint32_t expected = unmap ? 0 : SMMU_SMR_VALID | streams[i].id;
-		uint32_t type = unmap ? SMMU_S2CR_TYPE_BYPASS : 0;
+		uint32_t type = unmap ? SMMU_S2CR_TYPE_FAULT : 0;
 		unsigned int context = s2cr & SMMU_S2CR_CBNDX_MASK;
 
 		if (smr != expected || (s2cr & SMMU_S2CR_TYPE_MASK) != type ||
@@ -1189,6 +1312,7 @@ static int smmu_handoff_test_qcom_unmap(void)
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-qcom-test");
 	dev->data = hw;
 	hw->dev = dev;
@@ -1290,6 +1414,7 @@ static int smmu_handoff_test_boot_preserve(void)
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-boot-preserve-test");
 	dev->data = hw;
 	hw->dev = dev;
@@ -1386,6 +1511,7 @@ static int smmu_handoff_test_qcom_skip_init_unmap(void)
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-qcom-skip-init-test");
 	dev->data = hw;
 	hw->dev = dev;
@@ -1420,9 +1546,10 @@ static int smmu_handoff_test_qcom_skip_init_unmap(void)
 	error = smmu_handoff_stop(dev);
 	if (error)
 		goto out;
-	if (smmu_read(hw, SMMU_GR0_SMR(0)) != (SMMU_SMR_VALID | streams[0].id) ||
-	    smmu_read(hw, SMMU_GR0_S2CR(0)) != firmware_s2cr) {
-		log_error("qcom skip-init: firmware slot 0 not restored");
+	if (smmu_read(hw, SMMU_GR0_SMR(0)) != 0 ||
+	    (smmu_read(hw, SMMU_GR0_S2CR(0)) & SMMU_S2CR_TYPE_MASK) !=
+		SMMU_S2CR_TYPE_FAULT) {
+		log_error("qcom skip-init: firmware slot 0 was not retired to FAULT");
 		error = EIO;
 	}
 	for (unsigned int i = 1U; i < ARRAY_SIZE(streams); i++) {
@@ -1484,6 +1611,7 @@ static int smmu_handoff_test_qcom_default(void)
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-qcom-default-test");
 	dev->data = hw;
 	stopped_dev->dma_stopped = true;

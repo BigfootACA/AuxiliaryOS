@@ -239,7 +239,7 @@ VALID_GROUPS="$VALID_GROUPS storage usb"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
-VALID_GROUPS="$VALID_GROUPS nomap display-present"
+VALID_GROUPS="$VALID_GROUPS nomap display-present display-handoff"
 VALID_GROUPS="$VALID_GROUPS efi-block-teardown"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
@@ -1480,6 +1480,7 @@ run_case(){
 	esac
 	case "$args" in
 		*driver_selftest=all*|*driver_selftest=vdisk*|*efi-block*)extra="-initrd $DRIVER_INITRAMFS";;
+		*driver_selftest=display-handoff*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
 	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru|efi-configaccess)extra="-initrd $DRIVER_INITRAMFS";;esac
@@ -2635,7 +2636,8 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	group_selected efi-el1||group_selected efi-storage-passthru||
 	group_selected efi-configaccess||group_selected display-present||
 	group_selected qcom-bam||group_selected qcom-serial-dt||
-	group_selected efi-block-teardown||group_selected vdisk;then
+	group_selected efi-block-teardown||group_selected vdisk||
+	group_selected display-handoff;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -3150,6 +3152,15 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 		run_case "vsmmu-contract-release" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-release kernel_only_test"
 		expect_in "vsmmu-contract-release" "$LOGDIR/vsmmu-contract-release.log" \
 			'Virtual SMMU release transaction: 8 passed, 0 failed' "consumer release records its sync failure"
+		run_case "vsmmu-contract-producer" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-producer kernel_only_test"
+		expect_in "vsmmu-contract-producer" "$LOGDIR/vsmmu-contract-producer.log" \
+			'Virtual SMMU producer transaction: [1-9][0-9]* passed, 0 failed' "producer stop leaves consumers faulting"
+		run_case "vsmmu-contract-producer-identity" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-producer-identity kernel_only_test"
+		expect_in "vsmmu-contract-producer-identity" "$LOGDIR/vsmmu-contract-producer-identity.log" \
+			'Virtual SMMU identity producer transaction: [1-9][0-9]* passed, 0 failed' "identity producer stop leaves consumers faulting"
+		run_case "vsmmu-contract-producer-enospc" 1 yes "loglevel=6 driver_selftest=vsmmu-contract-producer-enospc kernel_only_test"
+		expect_in "vsmmu-contract-producer-enospc" "$LOGDIR/vsmmu-contract-producer-enospc.log" \
+			'Virtual SMMU ENOSPC producer transaction: [1-9][0-9]* passed, 0 failed' "retained route exhaustion fails the producer stop closed"
 	fi
 fi
 
@@ -3158,6 +3169,13 @@ if group_selected display-present;then
 	expect_in "display-present" "$LOGDIR/display-present.log" \
 		'PASS: fenced present rejects an unfinished GFX2D writer without acquire' \
 		"the production present path rejects an unfinished writer without acquire"
+fi
+
+if group_selected display-handoff;then
+	run_case "display-handoff" 1 yes "loglevel=6 driver_selftest=display-handoff kernel_only_test"
+	expect_in "display-handoff" "$LOGDIR/display-handoff.log" \
+		'display handoff self test done: 55 passed, 0 failed' \
+		"display handoff preserves its scanout context"
 fi
 
 if group_selected efi-block-teardown;then

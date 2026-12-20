@@ -37,6 +37,7 @@ struct vsmmu{
 	uint32_t handoff_rejected_reg,handoff_rejected_value;
 	uint32_t readonly_cbs;
 	uint32_t restore_smr_attempted,restore_s2cr_attempted;
+	uint32_t handoff_smr_readable,handoff_s2cr_readable;
 	bool unknown_slot_access,unexpected_handoff_read,clientpd;
 	bool wrote_handoff_ttbr,wrote_incoming_scr0;
 	uint8_t handoff_cb_writes[SMMU_MAX_CONTEXTS];
@@ -125,6 +126,15 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 		}
 		return EACCES;
 	}
+	/* Qualcomm firmware ignores literal FAULT and translates BYPASS/CBNDX=0xff. */
+	if(s2cr_offset(offset)&&f->hw.qcom_bypass_quirk){
+		if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_FAULT)return 0;
+		if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+		   (value&SMMU_S2CR_CBNDX_MASK)==SMMU_S2CR_CBNDX_MASK)
+			value=(value&~SMMU_S2CR_TYPE_MASK)|SMMU_S2CR_TYPE_FAULT;
+	}
+	if(cb>=0&&offset==CB((unsigned)cb)+SMMU_CB_FSR&&value==UINT32_MAX)
+		value=0;
 	REG(f,physical)=value;
 	return 0;
 }
@@ -137,9 +147,17 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 	if(slot>=(int)guest_slot_count(f))f->unknown_slot_access=true;
 	if(slot>=0&&f->handoff){
 		uint32_t attempted=s2cr_offset(offset)?f->restore_s2cr_attempted:f->restore_smr_attempted;
+		uint32_t readable=s2cr_offset(offset)?f->handoff_s2cr_readable:f->handoff_smr_readable;
 
-		if(slot>=(int)ARRAY_SIZE(incoming_smr)||!(attempted&BIT(slot)))
+		if(slot>=(int)guest_slot_count(f)||
+			(!(attempted&BIT(slot))&&!(readable&BIT(slot))))
 			f->unexpected_handoff_read=true;
+		else if(readable&BIT(slot)) {
+			if(s2cr_offset(offset))
+				f->handoff_s2cr_readable&=~BIT(slot);
+			else
+				f->handoff_smr_readable&=~BIT(slot);
+		}
 	}
 	if(read_reg(f,offset,&value))return UINT32_MAX;
 	if(offset==SMMU_GR0_GFSR){
@@ -182,6 +200,10 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 			f->restore_rejected=true;
 			return;
 		}
+	}
+	if(f->handoff&&slot>=0&&slot<(int)SLOTS){
+		if(s2cr)f->handoff_s2cr_readable|=BIT(slot);
+		else f->handoff_smr_readable|=BIT(slot);
 	}
 	if(write_reg(f,offset,value))return;
 	if(slot>=0)f->route_write=f->sequence;
@@ -313,6 +335,22 @@ static bool windows_scan(struct vsmmu*f){
 	return true;
 }
 
+static uint32_t stream_route(struct vsmmu*f,unsigned sid)
+{
+	for(unsigned slot=0;slot<guest_slot_count(f);slot++){
+		uint32_t smr=REG(f,SMMU_GR0_SMR(slot));
+		uint32_t s2cr=REG(f,SMMU_GR0_S2CR(slot));
+		bool valid=f->hw.extended_ids?(s2cr&SMMU_S2CR_EXIDVALID)!=0:
+			(smr&SMMU_SMR_VALID)!=0;
+		uint16_t id=(uint16_t)(smr&f->hw.streamid_mask);
+		uint16_t mask=(uint16_t)((smr>>16)&f->hw.smr_mask_mask);
+
+		if(valid&&!((sid^id)&~mask))return s2cr&SMMU_S2CR_TYPE_MASK;
+	}
+	return REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_USFCFG?
+		SMMU_S2CR_TYPE_FAULT:SMMU_S2CR_TYPE_BYPASS;
+}
+
 static void model_restore_readback(struct results*r,struct vsmmu*f){
 	const uint32_t smr1=SMMU_GR0_SMR(1),s2cr1=SMMU_GR0_S2CR(1);
 	const uint32_t changed_smr=SMMU_SMR_VALID|2U;
@@ -375,6 +413,12 @@ static int model_selftest(void){
 	check(&r,write_reg(f,SMMU_GR0_SMR(1),SMMU_SMR_VALID|2U)==EACCES&&
 	      !read_reg(f,SMMU_GR0_SMR(1),&value)&&value==incoming_smr[1],
 	      "Windows SID 2 write can fault at SMR1 after GPU use");
+	REG(f,SMMU_GR0_SCR0)&=~SMMU_SCR0_USFCFG;
+	check(&r,stream_route(f,0x7fU)==SMMU_S2CR_TYPE_BYPASS,
+		"unmatched streams bypass while USFCFG is clear");
+	REG(f,SMMU_GR0_SCR0)|=SMMU_SCR0_USFCFG;
+	check(&r,stream_route(f,0x7fU)==SMMU_S2CR_TYPE_FAULT,
+		"USFCFG makes unmatched streams fault closed");
 	model_restore_readback(&r,f);
 	f->table_mode=true;
 	f->slots[0]=3;
@@ -557,8 +601,8 @@ static int stop_transaction(struct results*r){
 	      "translator timeout never reaches STOPPED");
 	check(r,f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
 	      "translator stop takes the final forced GFRE sample after flush");
-	check(r,f->hw.configured&&!(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
-	      "translator timeout leaves the configured SMMU enabled");
+	check(r,!f->hw.configured&&(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
+	      "translator timeout closes the SMMU client port fail closed");
 	/* Terminal transactions stay registered until this test kernel exits. */
 	return 0;
 unregister_handoff:
@@ -608,8 +652,8 @@ static int release_transaction(struct results*r){
 	f->sync=f->sync_count=0;
 	error=handoff.participant.ops->stop(&handoff.participant,&handoff);
 	f->hw.provider.ops=&smmu_ops;
-	check(r,!error&&f->gmu.dma_stopped&&!f->sync_count,
-	      "an unsupported optional release interface remains nonfatal");
+	check(r,error==ENOTSUP&&f->gmu.dma_stopped&&!f->sync_count,
+	      "an unsupported optional release interface returns its error");
 	f->gmu.dma_handoff_retained=true;
 	f->gmu.dma_stopped=false;
 	f->sync=f->sync_count=0;
@@ -667,12 +711,176 @@ static int release_transaction_selftest(void){
 	return error?error:(r.failed?EIO:0);
 }
 
+static int skip_init_reuse_selftest(struct results*r)
+{
+	struct vsmmu*f=fixture();
+	iommu_fwspec gpu_specs[2];
+	iommu_domain*domain=NULL;
+	unsigned cb;
+	int error;
+	bool attached=false;
+
+	if(!f)return ENOMEM;
+	f->hw.skip_init=true;
+	REG(f,SMMU_GR0_SCR0)=SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG;
+	REG(f,SMMU_GR0_SMR(0))=SMMU_SMR_VALID;
+	REG(f,SMMU_GR0_S2CR(0))=0U;
+	REG(f,CB(0)+SMMU_CB_SCTLR)=SMMU_SCTLR_M;
+	REG(f,CB(0)+SMMU_CB_TTBR0)=0xfeed0000U;
+	for(unsigned slot=1;slot<CONSUMER_STREAMS;slot++){
+		REG(f,SMMU_GR0_SMR(slot))=0;
+		REG(f,SMMU_GR0_S2CR(slot))=SMMU_S2CR_TYPE_BYPASS;
+	}
+	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)goto out;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	check(r,(REG(f,SMMU_GR0_SCR0)&(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))==
+		(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG),
+		"skip-init probe preserves the incoming client-port and unmatched-stream policy");
+	domain=smmu_ops.domain_alloc(&f->hw.provider,&f->gpu,gpu_specs,
+		ARRAY_SIZE(gpu_specs));
+	if(!domain){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	if((error=smmu_ops.attach_dev(domain,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)
+		goto out;
+	attached=true;
+	if((error=smmu_ops.context_bank(domain,&cb))!=0)goto out;
+	check(r,cb==0&&!f->hw.streams[0].firmware&&!f->hw.streams[0].saved_s2cr&&
+		!(f->hw.context_firmware[0]&BIT(0))&&
+		(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_CBNDX_MASK)==cb&&
+		(REG(f,CB(cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M),
+		"skip-init takeover constructs an OS context instead of retaining a firmware snapshot");
+	if((error=smmu_ops.detach_dev(domain,&f->gpu))!=0)goto out;
+	attached=false;
+	check(r,(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
+		(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_CBNDX_MASK)==cb&&
+		!(REG(f,CB(cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+		(REG(f,PAGE+SMMU_GR1_CBAR(cb))&SMMU_CBAR_TYPE_MASK)==
+		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,
+		"released skip-init route cannot reach the destroyed OS page tables");
+out:
+	if(attached)(void)smmu_ops.detach_dev(domain,&f->gpu);
+	if(domain)smmu_ops.domain_free(domain);
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int producer_transaction_mode(struct results*r,device_dma_handoff_mode mode,
+	bool exhaust_context)
+{
+	struct vsmmu*f=fixture();
+	device_dma_handoff handoff={0},translator={0};
+	device_handoff_plan*plan=NULL;
+	device*provider=NULL;
+	int error;
+
+	if(!f)return ENOMEM;
+	device_dma_handoff_set_mode(mode);
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	if((error=release_fixture_start(f,&provider))!=0)goto out;
+	if((error=device_dma_handoff_register_translator(&translator,provider,
+		release_translator_stop))!=0)goto unregister;
+	if((error=iommu_attach_device(&f->gmu))!=0)goto unregister_translator;
+	if((error=device_dma_handoff_register(&handoff,&f->gmu,NULL))!=0)goto detach;
+	if(exhaust_context){
+		f->gmu.dma_handoff_retained=true;
+		for(unsigned cb=0;cb<f->hw.num_context_banks;cb++)
+			f->hw.context_owned[cb]=true;
+	}
+	plan=device_handoff_prepare();
+	check(r,plan&&!device_handoff_drain(plan),"producer transaction drains before translator stop");
+	if(!plan){
+		error=errno;
+		goto unregister_handoff;
+	}
+	if(device_handoff_get_state(plan)!=DEVICE_HANDOFF_DRAINED){
+		error=EIO;
+		goto unregister_handoff;
+	}
+	error=device_handoff_stop(plan);
+	if(exhaust_context){
+		uint32_t s2cr=REG(f,SMMU_GR0_S2CR(0));
+		uint32_t scr0=REG(f,SMMU_GR0_SCR0);
+		bool closed=error==ENOSPC&&f->gmu.dma_stopped&&!f->hw.configured&&
+			(scr0&SMMU_SCR0_CLIENTPD)&&(s2cr&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_FAULT;
+		if(!closed)log_error("ENOSPC route: stop %d dma_stopped %u configured %u SCR0 %#x S2CR %#x",
+			error,f->gmu.dma_stopped,f->hw.configured,scr0,s2cr);
+		check(r,closed,"ENOSPC for a retained route fails producer stop closed");
+		return 0;
+	}
+	check(r,!error&&f->gmu.dma_stopped&&
+		(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_FAULT&&
+		(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
+		mode==DEVICE_DMA_HANDOFF_DEFAULT?
+		"DEFAULT producer stop leaves the consumer faulting":
+		"IDENTITY producer stop leaves the consumer faulting");
+	return 0;
+unregister_handoff:
+	if(plan)(void)device_handoff_destroy(plan);
+	(void)device_dma_handoff_unregister(&handoff);
+detach:
+	(void)iommu_detach_device(&f->gmu);
+unregister_translator:
+	(void)device_dma_handoff_unregister(&translator);
+unregister:
+	device_unregister(provider);
+out:
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int producer_transaction_selftest(void)
+{
+	struct results r={0};
+	device_dma_handoff_mode saved=device_dma_handoff_get_mode();
+	int error=producer_transaction_mode(&r,DEVICE_DMA_HANDOFF_DEFAULT,false);
+
+	device_dma_handoff_set_mode(saved);
+	if(error)log_error("producer transaction fixture failed: %s",strerror(error));
+	log_info("Virtual SMMU producer transaction: %u passed, %u failed",r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
+static int producer_identity_transaction_selftest(void)
+{
+	struct results r={0};
+	device_dma_handoff_mode saved=device_dma_handoff_get_mode();
+	int error=producer_transaction_mode(&r,DEVICE_DMA_HANDOFF_IDENTITY,false);
+
+	device_dma_handoff_set_mode(saved);
+	if(error)log_error("identity producer transaction fixture failed: %s",strerror(error));
+	log_info("Virtual SMMU identity producer transaction: %u passed, %u failed",r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
+static int producer_enospc_transaction_selftest(void)
+{
+	struct results r={0};
+	device_dma_handoff_mode saved=device_dma_handoff_get_mode();
+	int error=producer_transaction_mode(&r,DEVICE_DMA_HANDOFF_DEFAULT,true);
+
+	device_dma_handoff_set_mode(saved);
+	if(error)log_error("ENOSPC producer transaction fixture failed: %s",strerror(error));
+	log_info("Virtual SMMU ENOSPC producer transaction: %u passed, %u failed",
+		r.passed,r.failed);
+	return error?error:(r.failed?EIO:0);
+}
+
 REGISTER_DRIVER_SELFTEST(vsmmu_stop_transaction,"vsmmu-contract-stop","Virtual SMMU stop transaction",
 	stop_transaction_selftest,SELFTEST_EXPLICIT);
 REGISTER_DRIVER_SELFTEST(vsmmu_release_transaction,"vsmmu-contract-release","Virtual SMMU release transaction",
 	release_transaction_selftest,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(vsmmu_producer_transaction,"vsmmu-contract-producer","Virtual SMMU producer transaction",
+	producer_transaction_selftest,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(vsmmu_identity_producer_transaction,"vsmmu-contract-producer-identity",
+	"Virtual SMMU identity producer transaction",producer_identity_transaction_selftest,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(vsmmu_enospc_producer_transaction,"vsmmu-contract-producer-enospc",
+	"Virtual SMMU ENOSPC producer transaction",producer_enospc_transaction_selftest,SELFTEST_EXPLICIT);
 
-enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_SMR1,STOP_REJECT_S2CR1};
+enum stop_fault{STOP_OK,STOP_SYNC_TIMEOUT,STOP_REJECT_SMR1,STOP_REJECT_S2CR1,STOP_GLOBAL_FAULT};
 
 static int contract_run(struct results*r,enum stop_fault fault){
 	iommu_fwspec gpu_specs[2],gmu_spec;
@@ -705,7 +913,8 @@ static int contract_run(struct results*r,enum stop_fault fault){
 			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE))==
 			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE)&&
 			!(REG(f,SMMU_GR0_SCR0)&
-			 (SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG)),
+				 (SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_CLIENTPD))&&
+				(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_USFCFG),
 		      "probe builds the stream table and SCR0 policy");
 		check_unknown_slots(r,f,"probe does not touch unknown slots");
 	}
@@ -751,6 +960,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	}
 	if(fault==STOP_REJECT_SMR1){
 		f->deny_smr1=true;
+		REG(f,SMMU_GR0_SMR(1))=SMMU_SMR_VALID|2U;
 	}
 	if(fault==STOP_REJECT_S2CR1){
 		f->deny_s2cr1=true;
@@ -761,6 +971,13 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		f->gfsr_reads=0;
 		f->gfsr_sequence=0;
 	}
+	if(fault==STOP_GLOBAL_FAULT){
+		smmu_fault_init(&f->hw);
+		f->hw.fault_stopping=true;
+		f->gfsr_reads=0;
+		f->gfsr_sequence=0;
+		REG(f,SMMU_GR0_GFSR)=1U;
+	}
 	f->sync=0;
 	stop_error=smmu_test_handoff_stop(&f->hw);
 	check_handoff_access(r,f,"handoff only accesses guest slots and permitted readbacks");
@@ -768,32 +985,45 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		check(r,f->sync&&stop_error==ETIMEDOUT&&f->sync_count==1&&
 		      f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
 		      "handoff propagates failed TLB sync after the forced GFRE sample");
+	}else if(fault==STOP_GLOBAL_FAULT){
+		check(r,stop_error==EIO&&f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&
+			!f->hw.configured&&f->clientpd,
+			"handoff global fault fails stop closed after the forced sample");
 	}else if(fault==STOP_REJECT_SMR1){
 		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_SMR(1)&&
 			f->handoff_rejected_value==0&&!f->restore_smr_attempted&&
-			!stop_error&&f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&
+			stop_error==EIO&&!f->hw.configured&&f->clientpd&&
 			f->deny_smr1;
-		if(!rejected)log_error("SMR1 reject: attempted %u/%#x/%#x GFRE %u at %u sync %u stop %d",
+		if(!rejected)log_error("SMR1 reject: attempted %u/%#x/%#x clientpd %u stop %d",
 			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
-			f->gfsr_reads,f->gfsr_sequence,f->sync,stop_error);
-		check(r,rejected,"virtual SMMU rejects the constructed SMR1 route write");
+			f->clientpd,stop_error);
+		check(r,rejected,"rejected SMR1 route fails the handoff closed");
 	}else if(fault==STOP_REJECT_S2CR1){
 		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_S2CR(1)&&
 			f->handoff_rejected_value==HANDOFF_FAULT_S2CR(f)&&
-			!f->restore_s2cr_attempted&&!stop_error&&
-			f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&f->deny_s2cr1;
-		if(!rejected)log_error("S2CR1 reject: attempted %u/%#x/%#x S2CR %#x GFRE %u at %u sync %u stop %d",
+			!f->restore_s2cr_attempted&&stop_error==EIO&&!f->hw.configured&&
+			f->clientpd&&f->deny_s2cr1;
+		if(!rejected)log_error("S2CR1 reject: attempted %u/%#x/%#x S2CR %#x clientpd %u stop %d",
 			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
-			REG(f,SMMU_GR0_S2CR(1)),f->gfsr_reads,f->gfsr_sequence,f->sync,stop_error);
-		check(r,rejected,"virtual SMMU rejects the constructed S2CR1 route write");
+			REG(f,SMMU_GR0_S2CR(1)),f->clientpd,stop_error);
+		check(r,rejected,"rejected S2CR1 route fails the handoff closed");
 	}else{
 		check(r,!stop_error&&constructed_handoff(f),
 		      "handoff installs constructed routes from the active stream table");
 		check(r,!f->restore_smr_attempted&&!f->restore_s2cr_attempted&&
 			!f->wrote_handoff_ttbr&&!f->wrote_incoming_scr0,
 		      "handoff does not replay firmware routes, TTBRs or SCR0");
-		check(r,f->clientpd&&(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
-		      "handoff closes the client port with the constructed policy");
+		check(r,f->clientpd&&
+			(REG(f,SMMU_GR0_SCR0)&(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|
+				SMMU_SCR0_EXIDENABLE))==
+			(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE),
+			"handoff closes the client port and preserves the faulting extended-ID policy");
+		REG(f,SMMU_GR0_SCR0)&=~SMMU_SCR0_CLIENTPD;
+		check(r,!(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD)&&
+			(REG(f,SMMU_GR0_SCR0)&(SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE))==
+			(SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE)&&
+			stream_route(f,0x7fU)==SMMU_S2CR_TYPE_FAULT,
+			"reopening the client port without table writes keeps unmatched streams faulting");
 		check(r,handoff_context_writes(f,gpu_cb,gmu_cb),
 		      "handoff resets only owned contexts and programs inherited contexts");
 		check(r,!(REG(f,CB(gpu_cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
@@ -826,6 +1056,8 @@ static int contract_selftest(void){
 	if(!error)error=contract_run(&r,STOP_SYNC_TIMEOUT);
 	if(!error)error=contract_run(&r,STOP_REJECT_SMR1);
 	if(!error)error=contract_run(&r,STOP_REJECT_S2CR1);
+	if(!error)error=contract_run(&r,STOP_GLOBAL_FAULT);
+	if(!error)error=skip_init_reuse_selftest(&r);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
 	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);
 	return error?error:(r.failed?EIO:0);

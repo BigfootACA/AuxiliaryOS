@@ -196,7 +196,7 @@ void smmu_fault_stop(arm_smmu_hw*hw){
  * smmu_fault_irq() does. now prints it at once together with one the worker
  * has not shown yet: after handoff stop the worker may never run.
  */
-void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
+int smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
 	const char*name;
 	uint32_t gfsr;
 	uint32_t global=0;
@@ -204,12 +204,12 @@ void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
 	char line[256];
 	uintn_t flags;
 	if(!hw||!hw->fault_queue){
-		return;
+		return 0;
 	}
 	flags=spinlock_lock_irqsave(&hw->fault_lock);
 	if(hw->fault_stopping&&!now){
 		spinlock_unlock_irqrestore(&hw->fault_lock,flags);
-		return;
+		return 0;
 	}
 	gfsr=smmu_read(hw,SMMU_GR0_GFSR);
 	if(gfsr){
@@ -238,7 +238,7 @@ void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
 		dev_debug(hw->dev,"global fault %#x read at %s",gfsr,event);
 	}
 	if(!global){
-		return;
+		return 0;
 	}
 	name=hw->dev?hw->dev->id:"arm-smmu";
 	snprintf(line,sizeof(line),"ERROR: %s: global fault %#x syndrome %#x/%#x/%#x\n",
@@ -246,6 +246,7 @@ void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now){
 	for(unsigned tries=0;tries<SMMU_FAULT_STOP_TRIES&&!smmu_fault_line(hw,line);tries++){
 		usleep(100);
 	}
+	return EIO;
 }
 
 bool smmu_fault_irq(unsigned irq,void*arg){

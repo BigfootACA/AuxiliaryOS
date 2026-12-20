@@ -378,7 +378,7 @@ extern void smmu_release_irqs(arm_smmu_hw*hw);
 extern void smmu_fault_stop(arm_smmu_hw*hw);
 extern void smmu_fault_flush(arm_smmu_hw*hw);
 extern bool smmu_fault_irq(unsigned irq,void*arg);
-extern void smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now);
+extern int smmu_fault_check_global(arm_smmu_hw*hw,const char*event,bool now);
 
 extern unsigned smmu_size_bits(unsigned value);
 extern unsigned smmu_limit_iova_bits(unsigned bits,bool three_level);
@@ -386,11 +386,13 @@ extern uint32_t smmu_fault_status(uint32_t fsr);
 extern int smmu_check(arm_smmu_hw*hw,uint32_t offset,size_t bytes);
 extern uint32_t smmu_read(arm_smmu_hw*hw,uint32_t offset);
 extern void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value);
+extern int smmu_write_checked(arm_smmu_hw*hw,uint32_t offset,uint32_t value,uint32_t mask);
+extern int smmu_fail_closed(arm_smmu_hw*hw);
 extern uint32_t smmu_context_base(arm_smmu_hw*hw,unsigned context);
-extern void smmu_write_bypass(arm_smmu_hw*hw,unsigned index);
-extern void smmu_write_fault(arm_smmu_hw *hw, unsigned int index);
-extern void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid);
-extern void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
+extern int smmu_write_bypass(arm_smmu_hw*hw,unsigned index);
+extern int smmu_write_fault(arm_smmu_hw *hw, unsigned int index);
+extern int smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid);
+extern int smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
 			   uint16_t sid, uint16_t mask, bool valid);
 extern int smmu_qcom_configure_bypass(arm_smmu_hw*hw);
 extern int smmu_qcom_bypass_probe_result(
@@ -426,7 +428,7 @@ extern int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int 
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);
-extern void smmu_put_stream(arm_smmu_hw*hw,unsigned slot);
+extern int smmu_put_stream(arm_smmu_hw*hw,unsigned slot);
 /* Writes the stream as firmware left it; the host record is kept. */
 extern int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent);
 extern void smmu_unmap_stream(arm_smmu_hw*hw,unsigned slot);
