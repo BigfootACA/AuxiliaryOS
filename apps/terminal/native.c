@@ -22,7 +22,7 @@
 #define TERM_SB_LINES 500U
 
 struct term_state {
-	const struct aux_app_native_host *host;
+	struct aux_app_native_host host;
 	int master_fd;
 	pid_t child;
 	lv_obj_t *label;
@@ -153,8 +153,8 @@ static void term_refresh_label(struct term_state *st)
 	st->render_buf[pos] = '\0';
 	free(ctx);
 	lv_label_set_text(st->label, pos ? st->render_buf : "$ ");
-	if (st->host && st->host->request_redraw)
-		st->host->request_redraw(st->host->ctx);
+	if (st->host.request_redraw)
+		st->host.request_redraw(st->host.ctx);
 }
 
 static int term_start_shell(struct term_state *st)
@@ -377,17 +377,17 @@ static int term_font_size(
 		if (mono)
 			lv_obj_set_style_text_font(st->label, mono, 0);
 	}
-	if (st->host && st->host->request_redraw)
-		st->host->request_redraw(st->host->ctx);
+	if (st->host.request_redraw)
+		st->host.request_redraw(st->host.ctx);
 	result->value = ipcbus_value_int(st->font_px);
 	return result->value ? 0 : -1;
 }
 
 static const script_api term_apis[] = {
-	{"term.write", "s", '0', term_write},
-	{"term.send_byte", "i", '0', term_send_byte},
-	{"term.clear", "", '0', term_clear},
-	{"term.scroll", "i", '0', term_scroll},
+	{"term.write", "s", '-', term_write},
+	{"term.send_byte", "i", '-', term_send_byte},
+	{"term.clear", "", '-', term_clear},
+	{"term.scroll", "i", '-', term_scroll},
 	{"term.font_size", "i", 'i', term_font_size},
 };
 
@@ -431,7 +431,7 @@ int aux_app_native_init(
 		errno = ENOMEM;
 		return -1;
 	}
-	st->host = host;
+	st->host = *host;
 	st->master_fd = -1;
 	st->font_px = 14;
 	st->render_cap = TERM_ROWS * (TERM_COLS * 4 + 2) + 16;
