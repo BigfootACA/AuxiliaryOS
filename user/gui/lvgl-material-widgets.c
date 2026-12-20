@@ -1961,8 +1961,13 @@ lv_obj_t*aux_m3_text_field(lv_obj_t*parent,const char*label,const char*placehold
 	return field;
 }
 
-lv_obj_t*aux_m3_text_field_input(lv_obj_t*field){
-	return field?lv_obj_get_child(field,1):NULL;
+lv_obj_t *aux_m3_text_field_input(lv_obj_t *field)
+{
+	lv_obj_t *child = field ? lv_obj_get_child(field, 1) : NULL;
+
+	if (!child || !lv_obj_check_type(child, &lv_textarea_class))
+		return NULL;
+	return child;
 }
 
 lv_obj_t*aux_m3_nav_drawer(lv_obj_t*parent){
