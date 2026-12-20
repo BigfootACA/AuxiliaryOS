@@ -62,9 +62,13 @@ int log_trace_errno(int r,const char*f,int l,const char*fn){
 	(void)f;(void)l;(void)fn;return r;
 }
 static inline void test_log(const char*fmt,...){(void)fmt;}
+static unsigned uefi_duplicate_debug;
+static inline void test_debug(const char*fmt,...){
+	if(strstr(fmt,"duplicate UEFI physical range"))uefi_duplicate_debug++;
+}
 #define log_verbose test_log
 #define log_verb test_log
-#define log_debug test_log
+#define log_debug test_debug
 #define log_info test_log
 #define log_warn test_log
 #define log_error test_log

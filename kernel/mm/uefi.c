@@ -97,6 +97,9 @@ static bool kernel_image_range(uint64_t*start,uint64_t*end){
 
 static int add_phy_range(memory_map*item){
 	int r=mm_add_phy_mem(item);
+	if(r==EEXIST)log_debug(
+		"duplicate UEFI physical range %.40s at 0x%"FMT_H64" size 0x%"FMT_H64,
+		item->name,item->base,item->size);
 	return r==EEXIST?0:r;
 }
 

@@ -187,8 +187,10 @@ static void import_and_allocate(void){
 	efi_runtime_fill_fdt();mm_scan_memory_uefi();mm_phy_map_sort();
 	inventory_and_allocator(false);
 }
+static void expect_panic(void(*operation)(void),const char*reason);
 static void duplicate_table_reservation(void){
 	memory_map extra,item;
+	uefi_duplicate_debug=0;
 	setup(true,1);
 	efi_runtime_fill_fdt();
 	assert(efi_rt.map_valid&&efi_rt.map.map);
@@ -212,7 +214,19 @@ static void duplicate_table_reservation(void){
 	assert(item.type==MEM_FIRMWARE&&item.flags.num==MEM_FLAG_READABLE);
 	assert(mm_lookup_phy_map_item(&item,descriptors[0].physical_start.uintn));
 	assert(item.type==MEM_AVAILABLE);
+	assert(uefi_duplicate_debug==1);
 	puts("duplicate EFI table reservation is accepted");
+	uefi_duplicate_debug=0;
+	setup(false,1);
+	efi_runtime_fill_fdt();
+	efi_capacity_extra[0]=extra;
+	efi_capacity_extra_count=1;
+	assert(!mm_add_phy_mem(&extra));
+	efi_capacity_extra[0].type=MEM_RESERVED;
+	efi_capacity_extra[0].flags.num=MEM_FLAG_READABLE;
+	expect_panic(mm_scan_memory_uefi,"cannot reserve EFI table");
+	assert(!uefi_duplicate_debug);
+	puts("conflicting EFI table reservation is rejected");
 }
 static void scan(void);
 static void trigger_unexpected_panic(void)
