@@ -185,6 +185,8 @@ user-dyn-ldflags := \
 	-pie \
 	-Wl,-dynamic-linker,/lib/ld.so \
 	-Wl,--hash-style=sysv \
+	-Wl,-z,max-page-size=4096 \
+	-Wl,-z,common-page-size=4096 \
 	$(user-exec-ldflags)
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 user-dyn-ldflags += -rdynamic
@@ -197,6 +199,8 @@ user-so-ldflags := \
 	-Wl,-Bdynamic \
 	-Wl,--hash-style=sysv \
 	-Wl,-Bsymbolic-functions \
+	-Wl,-z,max-page-size=4096 \
+	-Wl,-z,common-page-size=4096 \
 	-Wl,--no-undefined
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 user-so-ldflags += $(call clang-only,-fno-lto)
