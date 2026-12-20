@@ -278,8 +278,12 @@ static int apphost_tick(void*opaque){
 		apphost_report_close(runtime);
 		aux_lv_app_request_quit();return 0;
 	}
-	if(aux_lv_script_ui_take_redraw(runtime->ui)&&
-	   (root=aux_lv_script_ui_root(runtime->ui)))lv_obj_invalidate(root);
+	if (aux_lv_script_ui_take_redraw(runtime->ui)) {
+		root = aux_lv_script_ui_root(runtime->ui);
+		if (root)
+			lv_obj_invalidate(root);
+		aux_lv_app_request_redraw();
+	}
 	return 0;
 }
 

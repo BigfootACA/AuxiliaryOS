@@ -34,7 +34,7 @@ def cmd_init(args):
 
     app_name = args.name or app_id.rsplit(".", 1)[-1].replace("-", " ").title()
     manifest = {
-        "schemaVersion": 1,
+        "schema": 1,
         "id": app_id,
         "version": {"name": "1.0.0", "code": 1},
         "minimumFramework": 1,
@@ -48,11 +48,13 @@ def cmd_init(args):
         },
         "activities": [
             {
-                "id": "main",
+                "id": f"{app_id}.Main",
                 "exported": True,
-                "view": "/views/main.xml",
-                "css": "/styles/main.css",
-                "script": f"/scripts/main.{ext}",
+                "entry": {
+                    "view": "/views/main.xml",
+                    "css": "/styles/main.css",
+                    "script": f"/scripts/main.{ext}",
+                },
                 "filters": [
                     {
                         "actions": ["org.auxiliaryos.intent.action.MAIN"],
@@ -65,16 +67,16 @@ def cmd_init(args):
         ],
         "services": [
             {
-                "id": "sync",
+                "id": f"{app_id}.Sync",
                 "exported": False,
                 "entry": f"/scripts/service.{ext}",
-                "activation": "onDemand",
+                "activation": "explicit",
                 "idleMs": 5000,
             }
         ],
         "receivers": [
             {
-                "name": "on_event",
+                "name": f"{app_id}.OnEvent",
                 "exported": True,
                 "entry": f"/scripts/receiver.{ext}",
                 "priority": 10,
@@ -120,7 +122,7 @@ const input = sys.call('ui.find', 'input');
 const items = sys.call('ui.find', 'items');
 let count = 0;
 
-sys.call('ui.on', 'on_add', function () {
+const onAddSub = sys.call('ui.on', 'on_add', function () {
   const text = sys.call('ui.text', input);
   if (!text) {
     sys.call('ui.snackbar', 'Enter some text first', 2000);
@@ -185,6 +187,8 @@ sys.call('storage.write', 'receiver.last', info.action or 'unknown')
 
 def validate_manifest_dict(manifest, has_file):
     errors = []
+    if manifest.get("schema") != 1:
+        errors.append(f"manifest schema must be 1, got {manifest.get('schema')!r}")
     app_id = manifest.get("id", "")
     if not isinstance(app_id, str) or not ID_RE.fullmatch(app_id):
         errors.append(f"invalid manifest id: {app_id!r}")
@@ -200,19 +204,35 @@ def validate_manifest_dict(manifest, has_file):
     else:
         errors.append(f"invalid runtime.kind: {kind!r}")
 
+    prefix = app_id + "."
     for act in manifest.get("activities", []):
+        aid = act.get("id", "")
+        if not aid.startswith(prefix):
+            errors.append(f"activity id must start with {prefix!r}: {aid!r}")
+        entry = act.get("entry", {})
+        if not isinstance(entry, dict) or not entry.get("view"):
+            errors.append(f"activity {aid!r} missing entry.view")
+            continue
         for key in ("view", "css", "script"):
-            path = act.get(key)
+            path = entry.get(key)
             if path:
                 if not path.startswith("/") or not path.isascii():
-                    errors.append(f"invalid activity {key} path: {path!r}")
+                    errors.append(f"invalid activity entry.{key}: {path!r}")
                 elif not has_file(path.lstrip("/")):
                     errors.append(f"missing activity {key} file: {path}")
     for svc in manifest.get("services", []):
+        sid = svc.get("id", "")
+        if not sid.startswith(prefix):
+            errors.append(f"service id must start with {prefix!r}: {sid!r}")
+        if svc.get("activation") not in ("bound", "explicit"):
+            errors.append(f"service activation must be bound/explicit: {sid!r}")
         entry = svc.get("entry", "")
         if not entry or not has_file(entry.lstrip("/")):
             errors.append(f"missing service entry file: {entry!r}")
     for rcv in manifest.get("receivers", []):
+        rname = rcv.get("name", "")
+        if not rname.startswith(prefix):
+            errors.append(f"receiver name must start with {prefix!r}: {rname!r}")
         entry = rcv.get("entry") or rcv.get("script") or ""
         if not entry or not has_file(entry.lstrip("/")):
             errors.append(f"missing receiver entry file: {entry!r}")
