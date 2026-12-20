@@ -1088,73 +1088,153 @@ static cJSON*record_kept(const cJSON*packages,const char*id){
 	errno=ENOENT;return NULL;
 }
 
-static int index_store(const pkgd_record*records,size_t count,const pkgd_record*update){
-	cJSON*root=NULL,*packages=cJSON_CreateArray(),*previous=NULL;char*text=NULL;
-	char path[PKGD_PATH_MAX],temp[PKGD_PATH_MAX]={0};
-	void*old=NULL;size_t old_length=0;bool old_exists=false,temporary=false;
-	int dir=-1,fd=-1,result=-1,failure=0;
-	if(count>PKGD_MAX){errno=ENOSPC;goto done;}
-	if(index_read(&root)<0)goto done;
-	if(!root){
-		root=cJSON_CreateObject();
-		if(!root||!cJSON_AddNumberToObject(root,"version",2)||!cJSON_AddArrayToObject(root,"history"))goto done;
-	}
-	if(!root||!packages)goto done;
-	previous=cJSON_DetachItemFromObject(root,"packages");
-	if(!cJSON_AddItemToObject(root,"packages",packages))goto done;
-	packages=NULL;
-	if(update){
-		cJSON*item=history_find(root,update->manifest.id);
-		int code=update->manifest.code;
-		if(item){
-			if(cJSON_GetObjectItem(item,"code")->valuedouble>code)
-				code=(int)cJSON_GetObjectItem(item,"code")->valuedouble;
-			cJSON_DeleteItemFromObject(item,"code");cJSON_DeleteItemFromObject(item,"signer");
-		}else{
-			item=cJSON_CreateObject();
-			if(!item)goto done;
-			if(!cJSON_AddItemToArray(cJSON_GetObjectItem(root,"history"),item)){cJSON_Delete(item);goto done;}
-			if(!cJSON_AddStringToObject(item,"id",update->manifest.id)||
-			   !cJSON_AddNumberToObject(item,"runtime",update->runtime))goto done;
+static int history_upsert(cJSON *root, const pkgd_record *update)
+{
+	cJSON *item = history_find(root, update->manifest.id);
+	int code = update->manifest.code;
+
+	if (item) {
+		if (cJSON_GetObjectItem(item, "code")->valuedouble > code)
+			code = (int)cJSON_GetObjectItem(item, "code")->valuedouble;
+		cJSON_DeleteItemFromObject(item, "code");
+		cJSON_DeleteItemFromObject(item, "signer");
+	} else {
+		item = cJSON_CreateObject();
+		if (!item)
+			return -1;
+		if (!cJSON_AddItemToArray(cJSON_GetObjectItem(root, "history"),
+					  item)) {
+			cJSON_Delete(item);
+			return -1;
 		}
-		if(!cJSON_AddNumberToObject(item,"code",code)||!cJSON_AddStringToObject(item,"signer",update->signer))goto done;
+		if (!cJSON_AddStringToObject(item, "id", update->manifest.id) ||
+		    !cJSON_AddNumberToObject(item, "runtime", update->runtime))
+			return -1;
 	}
-	for(size_t i=0;i<count;i++){
-		cJSON*item=records[i].broken?record_kept(previous,records[i].manifest.id):record_to_json(records+i);
-		if(!item||!cJSON_AddItemToArray(cJSON_GetObjectItem(root,"packages"),item)){cJSON_Delete(item);goto done;}
-	}
-	if(!(text=cJSON_PrintUnformatted(root)))goto done;
-	if(strlen(text)>PKGD_INDEX_MAX){errno=EFBIG;goto done;}
-	if(index_path(path,sizeof(path))<0)goto done;
-	if(read_small_file(path,&old,&old_length,PKGD_INDEX_MAX)<0){
-		if(errno!=ENOENT)goto done;
-	}else old_exists=true;
-	if((dir=ensure_store())<0||format(temp,sizeof(temp),PKGD_INDEX_TMP)<0)goto done;
-	if(unlink(temp)<0&&errno!=ENOENT)goto done;
-	fd=open(temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
-	if(fd<0)goto done;
-	temporary=true;
-	if(FAULT(PKGD_FAULT_INDEX_WRITE)||write_all(fd,text,strlen(text))<0)goto done;
-	if(FAULT(PKGD_FAULT_INDEX_FSYNC_FILE)||fchmod(fd,0444)<0||fsync(fd)<0)goto done;
-	if(close(fd)<0){fd=-1;goto done;}
-	fd=-1;
-	if(FAULT(PKGD_FAULT_INDEX_RENAME)||rename(temp,path)<0)goto done;
-	temporary=false;
-	if(FAULT(PKGD_FAULT_INDEX_FSYNC_DIR)||fsync(dir)<0){
-		failure=errno?errno:EIO;
-		(void)index_restore(dir,path,temp,old_exists?old:NULL,old_length);
-		errno=failure;
+	if (!cJSON_AddNumberToObject(item, "code", code) ||
+	    !cJSON_AddStringToObject(item, "signer", update->signer))
+		return -1;
+	return 0;
+}
+
+static int index_store_batch(
+	const pkgd_record *records, size_t count,
+	const pkgd_record *const *updates, size_t update_count
+)
+{
+	cJSON *root = NULL, *packages = cJSON_CreateArray(), *previous = NULL;
+	char *text = NULL;
+	char path[PKGD_PATH_MAX], temp[PKGD_PATH_MAX] = {0};
+	void *old = NULL;
+	size_t old_length = 0;
+	bool old_exists = false, temporary = false;
+	int dir = -1, fd = -1, result = -1, failure = 0;
+
+	if (count > PKGD_MAX) {
+		errno = ENOSPC;
 		goto done;
 	}
-	result=0;
+	if (index_read(&root) < 0)
+		goto done;
+	if (!root) {
+		root = cJSON_CreateObject();
+		if (!root || !cJSON_AddNumberToObject(root, "version", 2) ||
+		    !cJSON_AddArrayToObject(root, "history"))
+			goto done;
+	}
+	if (!root || !packages)
+		goto done;
+	previous = cJSON_DetachItemFromObject(root, "packages");
+	if (!cJSON_AddItemToObject(root, "packages", packages))
+		goto done;
+	packages = NULL;
+	for (size_t u = 0; u < update_count; u++) {
+		if (updates[u] && history_upsert(root, updates[u]) < 0)
+			goto done;
+	}
+	for (size_t i = 0; i < count; i++) {
+		cJSON *item = records[i].broken ?
+			record_kept(previous, records[i].manifest.id) :
+			record_to_json(records + i);
+
+		if (!item || !cJSON_AddItemToArray(
+				cJSON_GetObjectItem(root, "packages"), item)) {
+			cJSON_Delete(item);
+			goto done;
+		}
+	}
+	text = cJSON_PrintUnformatted(root);
+	if (!text)
+		goto done;
+	if (strlen(text) > PKGD_INDEX_MAX) {
+		errno = EFBIG;
+		goto done;
+	}
+	if (index_path(path, sizeof(path)) < 0)
+		goto done;
+	if (read_small_file(path, &old, &old_length, PKGD_INDEX_MAX) < 0) {
+		if (errno != ENOENT)
+			goto done;
+	} else {
+		old_exists = true;
+	}
+	dir = ensure_store();
+	if (dir < 0 || format(temp, sizeof(temp), PKGD_INDEX_TMP) < 0)
+		goto done;
+	if (unlink(temp) < 0 && errno != ENOENT)
+		goto done;
+	fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		  0444);
+	if (fd < 0)
+		goto done;
+	temporary = true;
+	if (FAULT(PKGD_FAULT_INDEX_WRITE) ||
+	    write_all(fd, text, strlen(text)) < 0)
+		goto done;
+	if (FAULT(PKGD_FAULT_INDEX_FSYNC_FILE) || fchmod(fd, 0444) < 0 ||
+	    fsync(fd) < 0)
+		goto done;
+	if (close(fd) < 0) {
+		fd = -1;
+		goto done;
+	}
+	fd = -1;
+	if (FAULT(PKGD_FAULT_INDEX_RENAME) || rename(temp, path) < 0)
+		goto done;
+	temporary = false;
+	if (FAULT(PKGD_FAULT_INDEX_FSYNC_DIR) || fsync(dir) < 0) {
+		failure = errno ? errno : EIO;
+		(void)index_restore(dir, path, temp, old_exists ? old : NULL,
+				    old_length);
+		errno = failure;
+		goto done;
+	}
+	result = 0;
 done:
-	if(result<0&&!failure)failure=errno?errno:EIO;
-	if(fd>=0)close(fd);
-	if(dir>=0)close(dir);
-	if(temporary)unlink(temp);
-	free(old);free(text);cJSON_Delete(packages);cJSON_Delete(previous);cJSON_Delete(root);
-	if(result<0)errno=failure;
+	if (result < 0 && !failure)
+		failure = errno ? errno : EIO;
+	if (fd >= 0)
+		close(fd);
+	if (dir >= 0)
+		close(dir);
+	if (temporary)
+		unlink(temp);
+	free(old);
+	free(text);
+	cJSON_Delete(packages);
+	cJSON_Delete(previous);
+	cJSON_Delete(root);
+	if (result < 0)
+		errno = failure;
 	return result;
+}
+
+static int index_store(
+	const pkgd_record *records, size_t count, const pkgd_record *update
+)
+{
+	return index_store_batch(records, count, update ? &update : NULL,
+				 update ? 1U : 0U);
 }
 
 /* Installing, removing and stopping take a disabled record too. */
@@ -4879,10 +4959,45 @@ void pkgd_service_wake(void){
 	errno=saved;
 }
 
-static int install_system_archive(int bus, const char *path)
+struct sys_reconcile_batch {
+	pkgd_record *records;
+	size_t count;
+	cJSON *history_root;
+	size_t *updated_idx;
+	size_t updated_count;
+	size_t updated_cap;
+};
+
+static int batch_assign_runtime(
+	struct sys_reconcile_batch *batch, pkgd_record *record
+)
 {
-	pkgd_record *records = NULL, *record = NULL, *existing = NULL;
-	size_t count = 0, next_count, replace = 0, length = 0;
+	cJSON *item = history_find(batch->history_root, record->manifest.id);
+
+	if (item) {
+		record->runtime =
+			(uid_t)cJSON_GetObjectItem(item, "runtime")->valuedouble;
+		return 0;
+	}
+	{
+		cJSON *hist = cJSON_GetObjectItem(batch->history_root, "history");
+		unsigned int hcount = (unsigned int)cJSON_GetArraySize(hist);
+
+		if (hcount >= PKGD_APP_UID_END - PKGD_APP_UID_BASE) {
+			errno = ENOSPC;
+			return -1;
+		}
+		record->runtime = PKGD_APP_UID_BASE + hcount;
+		return 0;
+	}
+}
+
+static int install_system_archive(
+	int bus, const char *path, struct sys_reconcile_batch *batch
+)
+{
+	pkgd_record *record = NULL, *existing = NULL;
+	size_t replace = 0, length = 0;
 	void *data = NULL;
 	int dirfd = -1, result = -1;
 	bool replacing = false;
@@ -4905,6 +5020,13 @@ static int install_system_archive(int bus, const char *path)
 		result = 0;
 		goto done;
 	}
+	/* Fast path: if an existing record already matches this archive hash, skip. */
+	for (size_t i = 0; i < batch->count; i++) {
+		if (!strcmp(batch->records[i].hash, record->hash)) {
+			result = 0;
+			goto done;
+		}
+	}
 	record->system_package = true;
 	context = (pkgd_manifest_context) {
 		.signer = record->signer,
@@ -4918,37 +5040,22 @@ static int install_system_archive(int bus, const char *path)
 		goto done;
 	record->owner = 0;
 	record->group = 0;
-	if (index_load(&records, &count) < 0)
-		goto done;
-	if (record_find(records, count, record->manifest.id, &existing) == 0) {
+	if (record_find(batch->records, batch->count,
+			record->manifest.id, &existing) == 0) {
 		if (!strcmp(existing->hash, record->hash)) {
 			result = 0;
 			goto done;
 		}
 		replacing = true;
-		replace = (size_t)(existing - records);
+		replace = (size_t)(existing - batch->records);
 		strcpy(old_root, existing->root);
 	}
-	if (history_check(record, true) < 0)
+	if (batch_assign_runtime(batch, record) < 0)
 		goto done;
 	if (format(record->root, sizeof(record->root), "pkg-%.16s",
 		   record->hash) < 0)
 		goto done;
 	record->registered = record_app(record) != NULL;
-	next_count = replacing ? count : count + 1U;
-	{
-		pkgd_record *grown = replacing ? records :
-			realloc(records, next_count * sizeof(*records));
-		if (!grown) {
-			errno = ENOMEM;
-			goto done;
-		}
-		records = grown;
-		if (replacing)
-			records[replace] = *record;
-		else
-			records[count] = *record;
-	}
 	if (store_ready() < 0 ||
 	    transient_name(stage_name, sizeof(stage_name), ".sys-") < 0 ||
 	    stage_make(stage_name, &dirfd) < 0)
@@ -5003,8 +5110,30 @@ static int install_system_archive(int bus, const char *path)
 		(void)unmount_root_name(old_root);
 		(void)remove_tree_path(old_path);
 	}
-	if (index_store(records, next_count, record) < 0)
-		goto done;
+	if (!replacing) {
+		pkgd_record *grown = realloc(
+			batch->records,
+			(batch->count + 1U) * sizeof(*batch->records));
+		if (!grown) {
+			errno = ENOMEM;
+			goto done;
+		}
+		batch->records = grown;
+		replace = batch->count++;
+	}
+	batch->records[replace] = *record;
+	(void)history_upsert(batch->history_root, record);
+	if (batch->updated_count >= batch->updated_cap) {
+		size_t ncap = batch->updated_cap ? batch->updated_cap * 2U : 32U;
+		size_t *grown = realloc(batch->updated_idx,
+					ncap * sizeof(*grown));
+		if (grown) {
+			batch->updated_idx = grown;
+			batch->updated_cap = ncap;
+		}
+	}
+	if (batch->updated_count < batch->updated_cap)
+		batch->updated_idx[batch->updated_count++] = replace;
 	result = 0;
 done:
 	if (dirfd >= 0)
@@ -5013,7 +5142,6 @@ done:
 	free(json);
 	free(data);
 	free(record);
-	free(records);
 	return result;
 }
 
@@ -5022,11 +5150,30 @@ static void system_packages_reconcile(int bus)
 	int dirfd;
 	char buffer[4096];
 	ssize_t length;
+	struct sys_reconcile_batch batch = {0};
 
 	dirfd = open(PKGD_SYSTEM_PACKAGES_DIR,
 		     O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dirfd < 0)
 		return;
+	if (index_load(&batch.records, &batch.count) < 0 ||
+	    index_read(&batch.history_root) < 0) {
+		close(dirfd);
+		free(batch.records);
+		cJSON_Delete(batch.history_root);
+		return;
+	}
+	if (!batch.history_root) {
+		batch.history_root = cJSON_CreateObject();
+		if (!batch.history_root ||
+		    !cJSON_AddNumberToObject(batch.history_root, "version", 2) ||
+		    !cJSON_AddArrayToObject(batch.history_root, "history")) {
+			close(dirfd);
+			free(batch.records);
+			cJSON_Delete(batch.history_root);
+			return;
+		}
+	}
 	while ((length = getdents64(dirfd, buffer, sizeof(buffer))) > 0) {
 		for (size_t at = 0; at < (size_t)length;) {
 			pkgd_dir_entry *entry = (pkgd_dir_entry *)(buffer + at);
@@ -5046,11 +5193,26 @@ static void system_packages_reconcile(int bus)
 			if (format(full, sizeof(full), "%s/%s",
 				   PKGD_SYSTEM_PACKAGES_DIR, entry->name) < 0)
 				continue;
-			if (install_system_archive(bus, full) < 0)
+			if (install_system_archive(bus, full, &batch) < 0)
 				report_error(entry->name, errno);
 		}
 	}
 	close(dirfd);
+	if (batch.updated_count > 0) {
+		const pkgd_record **updates = calloc(batch.updated_count,
+						     sizeof(*updates));
+		if (updates) {
+			for (size_t i = 0; i < batch.updated_count; i++)
+				updates[i] = &batch.records[batch.updated_idx[i]];
+			if (index_store_batch(batch.records, batch.count,
+					      updates, batch.updated_count) < 0)
+				report_error("system-packages-index", errno);
+			free(updates);
+		}
+	}
+	free(batch.updated_idx);
+	free(batch.records);
+	cJSON_Delete(batch.history_root);
 }
 
 /* Children may only interrupt this wait, never a request in progress. */
