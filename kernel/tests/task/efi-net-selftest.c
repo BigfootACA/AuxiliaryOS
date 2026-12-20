@@ -463,6 +463,8 @@ done:
 	check(!efi_domain_destroy(domain),"destroy the VLAN-test EFI domain");
 	efi_domain_unref(domain);
 	int after_refs=__atomic_load_n(&caller->refs,__ATOMIC_ACQUIRE);
+	if(after_refs!=owner_refs)
+		log_error("VLAN provider owner refs: expected %d, got %d",owner_refs,after_refs);
 	check(after_refs==owner_refs,"VLAN provider owner reference is released exactly once");
 	netdev_unregister(dev);
 	(void)netdev_vlan_remove("efivl27");
