@@ -37,6 +37,36 @@ typedef struct scanout_snapshot{
 
 static unsigned passed,failed;
 
+/* Every live Runtime follows the global display inventory; stop discovery
+ * while the fixture is published, then let those Runtimes refresh after it. */
+static void pause_other_discovery(void){
+	efi_domain*domains[8];
+	uint64_t cursor=0,next=0;
+	for(;;){
+		size_t count=efi_domain_list_get(domains,ARRAY_SIZE(domains),cursor,&next);
+		for(size_t i=0;i<count;i++){
+			efi_provider_discovery_stop(domains[i]);
+			efi_domain_unref(domains[i]);
+		}
+		if(!next)break;
+		cursor=next;
+	}
+}
+
+static void resume_other_discovery(void){
+	efi_domain*domains[8];
+	uint64_t cursor=0,next=0;
+	for(;;){
+		size_t count=efi_domain_list_get(domains,ARRAY_SIZE(domains),cursor,&next);
+		for(size_t i=0;i<count;i++){
+			(void)efi_provider_discovery_start(domains[i]);
+			efi_domain_unref(domains[i]);
+		}
+		if(!next)break;
+		cursor=next;
+	}
+}
+
 static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
@@ -272,6 +302,7 @@ static int selftest(void){
 	passed=failed=0;
 	handoff_fixture*fixture=zalloc(sizeof(*fixture));
 	mm_pinned_region*memory=mm_pinned_alloc(0);
+	bool paused=false,display_registered=false;
 	if(!check(fixture&&memory,"allocate native display transaction fixtures"))goto done;
 	fixture->dev.data=&fixture->display;
 	fixture->dev.driver=&test_driver.driver;
@@ -279,15 +310,21 @@ static int selftest(void){
 	spinlock_init(&fixture->dev.lock);
 	spinlock_init(&fixture->dev.tx_lock);
 	strlcpy(fixture->dev.id,"display-handoff-test",sizeof(fixture->dev.id));
+	pause_other_discovery();
+	paused=true;
 	if(!check(!display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),modes,ARRAY_SIZE(modes),0),
 		"register the display endpoint used by the transaction"))goto done;
+	display_registered=true;
 	check(display_endpoint_handoff_supported(fixture->display.endpoint),"native framebuffer support requires a complete backend lifecycle");
 	transactions(fixture,memory);
 	provider_reservations(fixture);
 	scratch_fallback(fixture,10,ENOMEM,1,1,"a reservation error other than in-use publishes a scratch GOP");
 	scratch_fallback(fixture,11,EBUSY,~0U,8,"a GOP still in use after every retry is published as scratch");
 	check(!display_device_unregister(&fixture->display),"remove the recovered display without leaking a hardware reference");
+	display_registered=fixture->display.registered;
 done:
+	if(display_registered)(void)display_device_unregister(&fixture->display);
+	if(paused)resume_other_discovery();
 	mm_pinned_unref(memory);
 	free(fixture);
 	log_info("display handoff self test done: %u passed, %u failed",passed,failed);
