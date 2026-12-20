@@ -160,6 +160,9 @@ extern void pkgd_app_close(struct pkgd_app*app);
 extern int pkgd_network_allowlist(int bus,char*text,size_t size);
 extern bool pkgd_permission_granted(int bus,const char*id,const char*permission);
 extern bool pkgd_effective_network(int bus,const char*id,const pkgd_manifest*manifest);
+extern void pkgd_apphost_read_grants(
+	const char *id, bool *network, bool *notifications, bool *clipboard
+);
 extern bool pkgd_apphost_has_permission(const char *id, const char *permission);
 extern bool pkgd_apphost_network_grant(const char*id);
 #endif

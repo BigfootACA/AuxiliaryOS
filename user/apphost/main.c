@@ -822,17 +822,17 @@ static int apphost_run_headless(
 	if (read_bundle(archive, entry_path, APPHOST_SCRIPT_MAX,
 			&runtime->script_source, &runtime->script_length) < 0)
 		goto out;
-	runtime->network = pkgd_apphost_network_grant(runtime->manifest.id);
-	if (pkgd_app_open(runtime->manifest.id, runtime->network,
-			  runtime->allowed, &runtime->app) < 0)
-		goto out;
-	pkgd_app_set_permissions(
-		runtime->app,
-		pkgd_apphost_has_permission(runtime->manifest.id,
-					    PKGD_PERMISSION_NOTIFICATIONS),
-		pkgd_apphost_has_permission(runtime->manifest.id,
-					    PKGD_PERMISSION_CLIPBOARD)
-	);
+	{
+		bool grant_notif = false, grant_clip = false;
+
+		pkgd_apphost_read_grants(runtime->manifest.id,
+					 &runtime->network,
+					 &grant_notif, &grant_clip);
+		if (pkgd_app_open(runtime->manifest.id, runtime->network,
+				  runtime->allowed, &runtime->app) < 0)
+			goto out;
+		pkgd_app_set_permissions(runtime->app, grant_notif, grant_clip);
+	}
 	if (action && action[0])
 		pkgd_app_set_intent_action(runtime->app, action);
 	runtime->engine = (script) {.bus = -1, .restricted = true};
@@ -983,36 +983,42 @@ int main(int argc,char**argv){
 		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
 		return 1;
 	}
-	if (eff_argc == 8) {
-		if(strcmp(package_id,runtime.manifest.id)){
-			fprintf(stderr,"apphost: package identity mismatch\n");
+	{
+		bool grant_notif = runtime.system_mode;
+		bool grant_clip = runtime.system_mode;
+
+		if (eff_argc == 8) {
+			if (strcmp(package_id, runtime.manifest.id)) {
+				fprintf(stderr, "apphost: package identity mismatch\n");
+				apphost_cleanup(&runtime);
+				return 1;
+			}
+			if (runtime.system_mode) {
+				runtime.network = true;
+			} else {
+				pkgd_apphost_read_grants(runtime.manifest.id,
+							 &runtime.network,
+							 &grant_notif,
+							 &grant_clip);
+			}
+			if (strlen(allowed) >= sizeof(runtime.allowed)) {
+				apphost_cleanup(&runtime);
+				errno = E2BIG;
+				fprintf(stderr, "apphost: allowed address list is too long\n");
+				return 1;
+			}
+			strcpy(runtime.allowed, allowed);
+		}
+		if (pkgd_app_open(runtime.manifest.id, runtime.network,
+				  runtime.allowed, &runtime.app) < 0) {
+			fprintf(stderr, "apphost: package API setup failed: %s\n",
+				strerror(errno));
 			apphost_cleanup(&runtime);
 			return 1;
 		}
-		runtime.network = runtime.system_mode ? true :
-			pkgd_apphost_network_grant(runtime.manifest.id);
-		if(strlen(allowed)>=sizeof(runtime.allowed)){
-			apphost_cleanup(&runtime);errno=E2BIG;
-			fprintf(stderr,"apphost: allowed address list is too long\n");
-			return 1;
-		}
-		strcpy(runtime.allowed,allowed);
-	}
-	if(pkgd_app_open(runtime.manifest.id,runtime.network,runtime.allowed,&runtime.app)<0){
-		fprintf(stderr,"apphost: package API setup failed: %s\n",strerror(errno));
-		apphost_cleanup(&runtime);
-		return 1;
-	}
-	if (eff_argc == 8) {
-		pkgd_app_set_permissions(
-			runtime.app,
-			runtime.system_mode || pkgd_apphost_has_permission(
-				runtime.manifest.id,
-				PKGD_PERMISSION_NOTIFICATIONS),
-			runtime.system_mode || pkgd_apphost_has_permission(
-				runtime.manifest.id,
-				PKGD_PERMISSION_CLIPBOARD)
-		);
+		if (eff_argc == 8)
+			pkgd_app_set_permissions(runtime.app, grant_notif,
+						 grant_clip);
 	}
 	if (apphost_load_native_libs(root, &runtime) < 0) {
 		fprintf(stderr, "apphost: native libs load failed: %s\n",

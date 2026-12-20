@@ -1028,12 +1028,192 @@ done:
 	cJSON_Delete(root);return result;
 }
 
+struct pkgd_file_stamp {
+	bool exists;
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	mode_t mode;
+	uid_t uid;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+	int64_t ctime_sec;
+	int64_t ctime_nsec;
+};
+
+struct pkgd_index_cache {
+	bool valid;
+	pkgd_record *records;
+	struct pkgd_file_stamp *archive_stamps;
+	size_t count;
+	struct pkgd_file_stamp index_stamp;
+	struct pkgd_file_stamp inv_stamp;
+	struct pkgd_file_stamp perm_table_stamp;
+	struct pkgd_file_stamp privapp_stamp;
+	struct pkgd_file_stamp groups_stamp;
+	char inv_path[PKGD_PATH_MAX];
+	char perm_table_path[PKGD_PATH_MAX];
+	char privapp_path[PKGD_PATH_MAX];
+	char groups_path[PKGD_PATH_MAX];
+};
+
+static struct pkgd_index_cache pkgd_index_cache;
+
+static void file_stamp_read(const char *path, struct pkgd_file_stamp *stamp)
+{
+	struct stat st;
+
+	memset(stamp, 0, sizeof(*stamp));
+	if (!path || !path[0] || lstat(path, &st) < 0)
+		return;
+	stamp->exists = true;
+	stamp->dev = st.st_dev;
+	stamp->ino = st.st_ino;
+	stamp->size = st.st_size;
+	stamp->mode = st.st_mode;
+	stamp->uid = st.st_uid;
+	stamp->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+	stamp->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+	stamp->ctime_sec = (int64_t)st.st_ctim.tv_sec;
+	stamp->ctime_nsec = (int64_t)st.st_ctim.tv_nsec;
+}
+
+static bool file_stamp_equal(
+	const struct pkgd_file_stamp *a, const struct pkgd_file_stamp *b
+)
+{
+	return memcmp(a, b, sizeof(*a)) == 0;
+}
+
+static bool file_stamp_matches(
+	const char *path, const struct pkgd_file_stamp *saved
+)
+{
+	struct pkgd_file_stamp cur;
+
+	file_stamp_read(path, &cur);
+	return file_stamp_equal(&cur, saved);
+}
+
+static void index_cache_invalidate(void)
+{
+	free(pkgd_index_cache.records);
+	free(pkgd_index_cache.archive_stamps);
+	memset(&pkgd_index_cache, 0, sizeof(pkgd_index_cache));
+}
+
+static bool index_cache_valid(void)
+{
+	const char *inv = system_image_inventory ? system_image_inventory : "";
+	const char *pt = permission_table_path();
+	const char *pp = privapp_permissions_path();
+	const char *pg = permission_groups_path();
+
+	if (!pkgd_index_cache.valid)
+		return false;
+	if (!pt)
+		pt = "";
+	if (!pp)
+		pp = "";
+	if (!pg)
+		pg = "";
+	if (strcmp(pkgd_index_cache.inv_path, inv) ||
+	    strcmp(pkgd_index_cache.perm_table_path, pt) ||
+	    strcmp(pkgd_index_cache.privapp_path, pp) ||
+	    strcmp(pkgd_index_cache.groups_path, pg))
+		return false;
+	if (!file_stamp_matches(PKGD_INDEX, &pkgd_index_cache.index_stamp) ||
+	    !file_stamp_matches(inv, &pkgd_index_cache.inv_stamp) ||
+	    !file_stamp_matches(pt, &pkgd_index_cache.perm_table_stamp) ||
+	    !file_stamp_matches(pp, &pkgd_index_cache.privapp_stamp) ||
+	    !file_stamp_matches(pg, &pkgd_index_cache.groups_stamp))
+		return false;
+	for (size_t i = 0; i < pkgd_index_cache.count; i++) {
+		char archive_path[PKGD_PATH_MAX];
+
+		if (!pkgd_index_cache.records[i].system_package)
+			continue;
+		if (format(archive_path, sizeof(archive_path),
+			   "%s/%s/archive.zip", PKGD_STORE,
+			   pkgd_index_cache.records[i].root) < 0 ||
+		    !file_stamp_matches(archive_path,
+					&pkgd_index_cache.archive_stamps[i]))
+			return false;
+	}
+	return true;
+}
+
+static void index_cache_store(const pkgd_record *records, size_t count)
+{
+	pkgd_record *copy = NULL;
+	struct pkgd_file_stamp *stamps = NULL;
+	const char *inv = system_image_inventory ? system_image_inventory : "";
+	const char *pt = permission_table_path();
+	const char *pp = privapp_permissions_path();
+	const char *pg = permission_groups_path();
+
+	index_cache_invalidate();
+	if (count) {
+		copy = malloc(count * sizeof(*copy));
+		stamps = calloc(count, sizeof(*stamps));
+		if (!copy || !stamps) {
+			free(copy);
+			free(stamps);
+			return;
+		}
+		memcpy(copy, records, count * sizeof(*copy));
+		for (size_t i = 0; i < count; i++) {
+			char archive_path[PKGD_PATH_MAX];
+
+			if (!copy[i].system_package)
+				continue;
+			if (format(archive_path, sizeof(archive_path),
+				   "%s/%s/archive.zip", PKGD_STORE,
+				   copy[i].root) == 0)
+				file_stamp_read(archive_path, &stamps[i]);
+		}
+	}
+	pkgd_index_cache.records = copy;
+	pkgd_index_cache.archive_stamps = stamps;
+	pkgd_index_cache.count = count;
+	strlcpy(pkgd_index_cache.inv_path, inv,
+		sizeof(pkgd_index_cache.inv_path));
+	strlcpy(pkgd_index_cache.perm_table_path, pt ? pt : "",
+		sizeof(pkgd_index_cache.perm_table_path));
+	strlcpy(pkgd_index_cache.privapp_path, pp ? pp : "",
+		sizeof(pkgd_index_cache.privapp_path));
+	strlcpy(pkgd_index_cache.groups_path, pg ? pg : "",
+		sizeof(pkgd_index_cache.groups_path));
+	file_stamp_read(PKGD_INDEX, &pkgd_index_cache.index_stamp);
+	file_stamp_read(inv, &pkgd_index_cache.inv_stamp);
+	file_stamp_read(pt, &pkgd_index_cache.perm_table_stamp);
+	file_stamp_read(pp, &pkgd_index_cache.privapp_stamp);
+	file_stamp_read(pg, &pkgd_index_cache.groups_stamp);
+	pkgd_index_cache.valid = true;
+}
+
 static int index_load(pkgd_record**out,size_t*count){
 	cJSON*root=NULL,*packages;
 	pkgd_record*records=NULL;
 	*out=NULL;*count=0;
+	if (index_cache_valid()) {
+		if (pkgd_index_cache.count) {
+			records = malloc(pkgd_index_cache.count *
+					 sizeof(*records));
+			if (!records)
+				return -1;
+			memcpy(records, pkgd_index_cache.records,
+			       pkgd_index_cache.count * sizeof(*records));
+		}
+		*out = records;
+		*count = pkgd_index_cache.count;
+		return 0;
+	}
 	if(index_read(&root)<0)return -1;
-	if(!root)return 0;
+	if (!root) {
+		index_cache_store(NULL, 0);
+		return 0;
+	}
 	packages=cJSON_GetObjectItem(root,"packages");
 	if(!cJSON_IsArray(packages)||
 	   (size_t)cJSON_GetArraySize(packages)>PKGD_MAX){cJSON_Delete(root);errno=E2BIG;return -1;}
@@ -1057,11 +1237,15 @@ static int index_load(pkgd_record**out,size_t*count){
 			   !strcmp(records[i].root,records[*count].root)){cJSON_Delete(root);free(records);errno=EEXIST;return -1;}
 		(*count)++;
 	}
-	cJSON_Delete(root);*out=records;return 0;
+	cJSON_Delete(root);
+	index_cache_store(records, *count);
+	*out = records;
+	return 0;
 }
 
 static int index_restore(int dir,const char*path,const char*temp,const void*data,size_t length){
 	int fd=-1,result=-1;
+	index_cache_invalidate();
 	if(unlink(temp)<0&&errno!=ENOENT)return -1;
 	if(!data){
 		if(unlink(path)<0&&errno!=ENOENT)return -1;
@@ -1201,6 +1385,7 @@ static int index_store_batch(
 	fd = -1;
 	if (FAULT(PKGD_FAULT_INDEX_RENAME) || rename(temp, path) < 0)
 		goto done;
+	index_cache_invalidate();
 	temporary = false;
 	if (FAULT(PKGD_FAULT_INDEX_FSYNC_DIR) || fsync(dir) < 0) {
 		failure = errno ? errno : EIO;
@@ -3225,23 +3410,30 @@ static pkgd_manifest*verified_manifest(int bus,const pkgd_record*record){
 		.permission_table=permission_table_path(),.privapp_permissions=privapp_permissions_path(),
 		.permission_groups=permission_groups_path(),.system_package=record->system_package};
 	bus=policy_bus(bus);
+	bool valid = false;
+
 	if (record_path(record, "archive.zip", path, sizeof(path)) == 0 &&
 	    read_small_file(path, &data, &length, PKGD_ARCHIVE_MAX) == 0) {
 		if (record->system_package && !record->signer[0]) {
-			auth_ok = pkgd_archive_hash(data, length, hash) == 0 &&
+			valid = pkgd_archive_validate_context(
+					data, length, verified, hash,
+					&context) == 0 &&
 				!strcmp(hash, record->hash) &&
-				pkgd_system_image_contains(system_image_inventory,
-							   hash) == 1;
+				!strcmp(verified->id, record->manifest.id) &&
+				pkgd_system_image_contains(
+					system_image_inventory, hash) == 1;
 		} else {
 			auth_ok = pkgd_archive_authenticate(bus, data, length,
 							    signer) == 0 &&
 				!strcmp(signer, record->signer);
+			valid = auth_ok &&
+				pkgd_archive_validate_context(
+					data, length, verified, hash,
+					&context) == 0 &&
+				!strcmp(hash, record->hash) &&
+				!strcmp(verified->id, record->manifest.id);
 		}
 	}
-	bool valid = auth_ok &&
-		pkgd_archive_validate_context(data,length,verified,hash,&context)==0&&
-		!strcmp(hash, record->hash) &&
-		!strcmp(verified->id,record->manifest.id);
 	free(data);
 	if(!valid){free(verified);errno=EKEYREJECTED;return NULL;}
 	return verified;
