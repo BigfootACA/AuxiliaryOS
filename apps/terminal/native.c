@@ -149,7 +149,7 @@ static void term_sync_screen(struct term_state *st)
 		st->host.request_redraw(st->host.ctx);
 }
 
-static void term_resize_grid(
+static void term_resize_grid_nosync(
 	struct term_state *st, unsigned int cols, unsigned int rows
 )
 {
@@ -174,7 +174,11 @@ static void term_resize_grid(
 		};
 		(void)ioctl(st->master_fd, TIOCSWINSZ, &ws);
 	}
-	term_sync_screen(st);
+	if (st->screen && st->cells) {
+		(void)tsm_screen_draw(st->screen, term_sync_cell_cb, st);
+		st->cursor_x = tsm_screen_get_cursor_x(st->screen);
+		st->cursor_y = tsm_screen_get_cursor_y(st->screen);
+	}
 }
 
 static lv_color_t cell_fg_color(
@@ -240,8 +244,16 @@ static void term_draw_post_cb(lv_event_t *e)
 		cell_h = 14;
 	vis_cols = (unsigned int)(w / cell_w);
 	vis_rows = (unsigned int)(h / cell_h);
+	if (vis_cols < 20)
+		vis_cols = 20;
+	if (vis_cols > TERM_MAX_COLS)
+		vis_cols = TERM_MAX_COLS;
+	if (vis_rows < 6)
+		vis_rows = 6;
+	if (vis_rows > TERM_MAX_ROWS)
+		vis_rows = TERM_MAX_ROWS;
 	if (vis_cols != st->cols || vis_rows != st->rows)
-		term_resize_grid(st, vis_cols, vis_rows);
+		term_resize_grid_nosync(st, vis_cols, vis_rows);
 
 	def_fg = lv_obj_get_style_text_color(obj, 0);
 	def_bg = lv_obj_get_style_bg_color(obj, 0);
