@@ -1894,6 +1894,25 @@ static void test_policy(int bus){
 	check(ipcbus_remove_policy(bus,OWNED)<0&&errno==ENOENT,"a rule that is gone cannot be taken back again");
 }
 
+static void test_policy_reply_bounded(int bus){
+	char prefix[64];
+	unsigned made=0;
+	bool ok=true;
+	for(unsigned index=0;index<1024;index++){
+		snprintf(prefix,sizeof(prefix),"/ktest/policy-reply/%u",index);
+		if(ipcbus_set_policy(bus,prefix,1000,-1)<0){
+			ok=false;
+			break;
+		}
+		made++;
+	}
+	for(unsigned index=0;index<made;index++){
+		snprintf(prefix,sizeof(prefix),"/ktest/policy-reply/%u",index);
+		(void)ipcbus_remove_policy(bus,prefix);
+	}
+	check(ok&&made==1024,"policy updates stay bounded as the rule table grows");
+}
+
 /* -------------------------------------------------------- what review found */
 
 static unsigned dropped_calls;
@@ -2865,6 +2884,7 @@ void test_ipcbus(void){
 	test_perm(bus);
 	test_shared_names();
 	test_activation(bus);
+	test_policy_reply_bounded(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	keep=ipcbus_watch_property(bus,PATH,"Keep",on_keep,NULL);

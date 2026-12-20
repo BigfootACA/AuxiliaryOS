@@ -295,6 +295,20 @@ static int policy(ipcbus_kcall*call,void*priv){
 			r=ipcbus_policy_set(prefix,(uint32_t)uid,gid);
 		}
 		if(r)return -r;
+		/*
+		 * Policy updates are common while loading service units. Their reply
+		 * must stay small as the table grows; only a no-argument query lists
+		 * every rule.
+		 */
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_null(&w);
+		if((r=ipcbus_writer_finish(&w,&data,&len))){
+			ipcbus_writer_fini(&w);
+			return -r;
+		}
+		r=ipcbus_kcall_reply(call,data,len);
+		ipcbus_writer_fini(&w);
+		return r?-r:0;
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	if((n=ipcbus_policy_write(&w))>=0&&!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
