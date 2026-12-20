@@ -393,6 +393,58 @@ static int qcom_qup_selftest(void){
 		}else{
 			probe_dev.res=&res;
 			probe_dev.data=&controller;
+			qup_device probe_resources={0};
+			int resource_r=qup_init(&probe_resources,&probe_dev,&qup_v2);
+			if(!resource_r)resource_r=qup_resources_get(&probe_resources);
+			uint32_t source_hz=probe_resources.core_clk?
+				(uint32_t)clk_get_rate(probe_resources.core_clk):0;
+			bool resources_ok=!resource_r&&probe_resources.icc&&
+				probe_resources.core_clk&&probe_resources.iface_clk&&
+				source_hz==19200000U;
+			if(!resources_ok)log_error(
+				"QUP I2C probe resources: result=%d core=%u iface=%u icc=%u source=%u",
+				resource_r,probe_resources.core_clk!=NULL,
+				probe_resources.iface_clk!=NULL,probe_resources.icc!=NULL,
+				source_hz
+			);
+			check(resources_ok,
+				"QUP I2C probe fixture resolves both clocks and its interconnect");
+			if(resources_ok){
+				uint32_t bus_hz=0,clock_control=0;
+				int enable_r=qup_enable(&probe_resources);
+				if(!enable_r)qup_disable(&probe_resources);
+				check(!enable_r&&!probe_resources.clocks_on,
+					"QUP I2C probe fixture enables and releases both clocks");
+				int pinctrl_r=pinctrl_apply_default(&probe_dev);
+				check(pinctrl_r==0||pinctrl_r==ENOENT,
+					"QUP I2C probe fixture accepts its optional default pinctrl");
+				controller.dev=&probe_dev;
+				int bam_r=qup_i2c_bam_init(&controller);
+				check(!bam_r&&!controller.dma_enabled,
+					"QUP I2C probe fixture accepts an absent optional BAM binding");
+				int property_r=of_read_u32(&probe_dev.of,"clock-frequency",&bus_hz);
+				check(!property_r&&bus_hz==100000U,
+					"QUP I2C probe fixture reads its bus frequency");
+				int clock_r=qup_i2c_clock_control(source_hz,bus_hz,&clock_control);
+				check(!clock_r,
+					"QUP I2C probe fixture calculates its bus clock control");
+				unsigned direct_votes_before=test->icc_vote_calls[0];
+				test->fail_bandwidth=true;
+				int bandwidth_r=qup_set_bandwidth(&probe_resources,source_hz,8U);
+				test->fail_bandwidth=false;
+				bool direct_vote_ok=bandwidth_r==EIO&&
+					test->icc_vote_calls[0]==direct_votes_before+1&&
+					test->icc_max_peak[0]==expected_peak;
+				if(!direct_vote_ok)log_error(
+					"QUP direct bandwidth failure: result=%d votes=%u/%u peak=%u/%u",
+					bandwidth_r,test->icc_vote_calls[0],direct_votes_before+1,
+					test->icc_max_peak[0],expected_peak
+				);
+				check(direct_vote_ok,
+					"QUP I2C probe fixture injects failure at its source-clock bandwidth vote");
+			}
+			qup_resources_put(&probe_resources);
+			votes_before=test->icc_vote_calls[0];
 			test->fail_bandwidth=true;
 			r=qup_i2c_probe(&probe_dev);
 			test->fail_bandwidth=false;
