@@ -244,6 +244,7 @@ VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
 VALID_GROUPS="$VALID_GROUPS review-sched"
 VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
+VALID_GROUPS="$VALID_GROUPS task-ref-warn"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
 GROUP_CASES=()
@@ -657,6 +658,20 @@ group_matches_case(){
 
 expected_atomic_sleep_warnings(){
 	python3 "$TOPDIR/utils/atomic-warning-check.py" "$1" "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}"
+}
+
+expected_task_ref_warn_warnings(){
+	local log="$1" total put free dead
+	total=$(tr -d '\r' <"$log"|grep -c 'Unexpected kernel behavior'||true)
+	[ "$total" = 3 ]||return 1
+	put=$(tr -d '\r' <"$log"|grep -cE \
+		'WARNING: Unexpected kernel behavior: task reference error: put task=0x[0-9a-f]+ refs=0 state=new$'||true)
+	free=$(tr -d '\r' <"$log"|grep -cE \
+		'WARNING: Unexpected kernel behavior: task reference error: free task=0x[0-9a-f]+ refs=0 state=new$'||true)
+	dead=$(tr -d '\r' <"$log"|grep -cE \
+		'WARNING: Unexpected kernel behavior: task reference error: free task=0x[0-9a-f]+ refs=1 state=dead$'||true)
+	[ "$put" = 1 ]&&[ "$free" = 1 ]&&[ "$dead" = 1 ]||return 1
+	echo 3
 }
 
 group_dependency_runs_case(){
@@ -1430,6 +1445,7 @@ run_case(){
 	fi
 
 	local problems suites bad_suites zero_suites warnings expected_sleep_warnings
+	local expected_task_ref_warnings
 	# Fatal faults, kernel warnings and exhausted page-table sources fail the
 	# run outright. A warning means a kernel invariant was broken even when the
 	# boot found enough remaining state to continue.
@@ -1442,6 +1458,13 @@ run_case(){
 	else
 		# Missing, misplaced, or unexpected detector output is itself a failure.
 		warnings=$((warnings+1))
+	fi
+	if [ "$name" = task-ref-warn ];then
+		if expected_task_ref_warnings=$(expected_task_ref_warn_warnings "$log");then
+			warnings=$((warnings-expected_task_ref_warnings))
+		else
+			warnings=$((warnings+1))
+		fi
 	fi
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
@@ -3945,6 +3968,15 @@ expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
 expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
 	'shared futex wait rekeys after a post-fault remap passed' \
 	"shared futex waits rekey after faulting the word"
+
+run_case "task-ref-warn" 4 no \
+	"loglevel=6 driver_selftest=task-ref-warn poweroff_after_test kernel_only_test"
+expect_in "task-ref-warn" "$LOGDIR/task-ref-warn.log" \
+	'selftest summary: 1 passed, 0 failed' \
+	"invalid task reference releases are refused and warn once"
+expect_count "task-ref-warn" "$LOGDIR/task-ref-warn.log" 3 \
+	'task reference error' \
+	"the task reference selftest emits exactly its three expected warnings"
 
 run_case "readv" 1 yes "loglevel=6 poweroff_after_test ktest_only=readv"
 expect_in "readv" "$LOGDIR/readv.log" \

@@ -382,12 +382,32 @@ task*task_get(task*t){
 	return t;
 }
 
+enum{
+	TASK_REF_WARN_PUT_ZERO=BIT(0),
+	TASK_REF_WARN_FREE_ZERO=BIT(1),
+	TASK_REF_WARN_FREE_DEAD=BIT(2),
+};
+
+static unsigned task_ref_warned;
+
+static void task_ref_warn(unsigned reason,const char*op,task*t,int refs,
+	task_state state){
+	if(__atomic_fetch_or(&task_ref_warned,reason,__ATOMIC_RELAXED)&reason)return;
+	warning("task reference error: %s task=0x%llx refs=%d state=%s",
+		op,(unsigned long long)(uintptr_t)t,refs,
+		task_state_to_str(state,"invalid"));
+}
+
 void task_put(task*t){
 	int refs;
 	if(unlikely(!t))return;
 	for(;;){
 		refs=__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE);
-		if(unlikely(refs<=0))return;
+		if(unlikely(refs<=0)){
+			task_ref_warn(TASK_REF_WARN_PUT_ZERO,"put",t,refs,
+				__atomic_load_n(&t->state,__ATOMIC_ACQUIRE));
+			return;
+		}
 		if(__atomic_compare_exchange_n(&t->refs,&refs,refs-1,false,
 			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
 			if(refs>1)task_ref_test_notify(t);
@@ -427,9 +447,21 @@ int task_get_oom_score_adj(task*t,int*out){
 }
 
 void task_free(task*t){
+	task_state state;
+	int refs;
 	if(unlikely(!t))return;
+	refs=__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE);
+	state=__atomic_load_n(&t->state,__ATOMIC_ACQUIRE);
+	if(unlikely(refs<=0)){
+		task_ref_warn(TASK_REF_WARN_FREE_ZERO,"free",t,refs,state);
+		return;
+	}
+	if(unlikely(state==TASK_DEAD)){
+		task_ref_warn(TASK_REF_WARN_FREE_DEAD,"free",t,refs,state);
+		return;
+	}
 	if(WARN_WITH(
-		t->state==TASK_RUNNING||t->state==TASK_READY,
+		state==TASK_RUNNING||state==TASK_READY,
 		"releasing task %s while it is still schedulable",
 		t->name?:"(unnamed)"
 	))return;
@@ -456,7 +488,11 @@ void task_free(task*t){
 	 * (a pidfd, a wait snapshot) must see that it is gone rather than
 	 * mistake the retained struct for a live task.
 	 */
-	t->state=TASK_DEAD;
+	state=__atomic_exchange_n(&t->state,TASK_DEAD,__ATOMIC_ACQ_REL);
+	if(unlikely(state==TASK_DEAD)){
+		task_ref_warn(TASK_REF_WARN_FREE_DEAD,"free",t,refs,state);
+		return;
+	}
 	task_put(t);
 }
 
