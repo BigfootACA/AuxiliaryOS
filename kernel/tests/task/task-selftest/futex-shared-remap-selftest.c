@@ -142,9 +142,11 @@ static int futex_shared_remap_selftest(void){
 	waker_started=true;
 	(void)selftest_task_join(waker,&code);
 	waker_started=false;
+	waker=NULL;
 	if(!futex_shared_waiting(waiter))signal_send(waiter,SIGKILL,SI_KERNEL,0);
 	(void)selftest_task_join(waiter,&code);
 	waiter_started=false;
+	waiter=NULL;
 	if(state.remap_failed||state.remaps!=1)
 		log_error("FAIL: shared futex fixture did not remap the word");
 	if(state.wake_result!=1)
