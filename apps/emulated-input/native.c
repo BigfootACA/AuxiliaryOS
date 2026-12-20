@@ -31,7 +31,7 @@ static int emu_tap_key(
 {
 	struct emu_state *st = script_call_data(s);
 	int64_t code = 0;
-	emulated_input_event down[2], up[2];
+	emulated_input_event evs[4];
 
 	(void)count;
 	(void)result;
@@ -42,21 +42,19 @@ static int emu_tap_key(
 	}
 	if (emu_ensure_open(st) < 0)
 		return -1;
-	down[0] = (emulated_input_event) {
+	evs[0] = (emulated_input_event) {
 		.type = EV_KEY, .code = (uint16_t)code, .value = 1,
 	};
-	down[1] = (emulated_input_event) {
+	evs[1] = (emulated_input_event) {
 		.type = EV_SYN, .code = SYN_REPORT, .value = 0,
 	};
-	up[0] = (emulated_input_event) {
+	evs[2] = (emulated_input_event) {
 		.type = EV_KEY, .code = (uint16_t)code, .value = 0,
 	};
-	up[1] = (emulated_input_event) {
+	evs[3] = (emulated_input_event) {
 		.type = EV_SYN, .code = SYN_REPORT, .value = 0,
 	};
-	if (emulated_input_client_send(&st->client, down, 2) < 0)
-		return -1;
-	return emulated_input_client_send(&st->client, up, 2);
+	return emulated_input_client_send(&st->client, evs, 4);
 }
 
 static const script_api emu_apis[] = {

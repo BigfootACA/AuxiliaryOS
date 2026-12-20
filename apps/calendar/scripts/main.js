@@ -39,7 +39,16 @@ try {
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
 function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
 
-function saveState() {
+let saveTimer = null;
+let renderedYear = -1;
+let renderedMonth = -1;
+let lastSelCell = -1;
+let todayY = 0;
+let todayM = 0;
+let todayD = 0;
+
+function saveStateNow() {
+  saveTimer = null;
   try {
     sys.call('state.save', {
       viewYear: viewYear, viewMonth: viewMonth,
@@ -48,15 +57,46 @@ function saveState() {
   } catch (e) {}
 }
 
+function saveStateDeferred() {
+  if (saveTimer) {
+    try { sys.call('timer.cancel', saveTimer); } catch (e) {}
+    saveTimer = null;
+  }
+  try {
+    saveTimer = sys.call('timer.after', 400, saveStateNow);
+  } catch (e) {
+    saveStateNow();
+  }
+}
+
+function formatCellLabel(d) {
+  const isToday = (viewYear === todayY && viewMonth === todayM && d === todayD);
+  const isSel = (viewYear === selYear && viewMonth === selMonth && d === selDay);
+  if (isToday && isSel) return '[' + d + ']';
+  if (isToday) return '*' + d;
+  if (isSel) return '(' + d + ')';
+  return '' + d;
+}
+
+function updateSelectedLabel() {
+  const selDate = new Date(selYear, selMonth, selDay);
+  sys.call(
+    'ui.text',
+    selectedLbl,
+    DAYS[selDate.getDay()] + ', ' + MONTHS[selMonth] + ' ' + selDay + ', ' + selYear
+  );
+}
+
 function render() {
   const today = new Date();
-  const ty = today.getFullYear();
-  const tm = today.getMonth();
-  const td = today.getDate();
+  todayY = today.getFullYear();
+  todayM = today.getMonth();
+  todayD = today.getDate();
 
   sys.call('ui.text', monthLbl, MONTHS[viewMonth] + ' ' + viewYear);
   const firstDow = new Date(viewYear, viewMonth, 1).getDay();
   const totalDays = daysInMonth(viewYear, viewMonth);
+  lastSelCell = -1;
 
   for (let i = 0; i < 42; i++) {
     const d = i - firstDow + 1;
@@ -66,29 +106,22 @@ function render() {
       sys.call('ui.enabled', cells[i], false);
     } else {
       cellDayMap[i] = d;
-      const isToday = (viewYear === ty && viewMonth === tm && d === td);
-      const isSel = (viewYear === selYear && viewMonth === selMonth && d === selDay);
-      let label = '' + d;
-      if (isToday && isSel) label = '[' + d + ']';
-      else if (isToday) label = '*' + d;
-      else if (isSel) label = '(' + d + ')';
-      sys.call('ui.text', cells[i], label);
+      if (viewYear === selYear && viewMonth === selMonth && d === selDay)
+        lastSelCell = i;
+      sys.call('ui.text', cells[i], formatCellLabel(d));
       sys.call('ui.enabled', cells[i], true);
     }
   }
+  renderedYear = viewYear;
+  renderedMonth = viewMonth;
   const needRow5 = (firstDow + totalDays) > 35;
   sys.call('ui.visible', weekRows[5], needRow5);
 
-  const selDate = new Date(selYear, selMonth, selDay);
-  sys.call(
-    'ui.text',
-    selectedLbl,
-    DAYS[selDate.getDay()] + ', ' + MONTHS[selMonth] + ' ' + selDay + ', ' + selYear
-  );
+  updateSelectedLabel();
   sys.call(
     'ui.text',
     todayLbl,
-    'Today: ' + ty + '-' + pad2(tm + 1) + '-' + pad2(td)
+    'Today: ' + todayY + '-' + pad2(todayM + 1) + '-' + pad2(todayD)
   );
 }
 
@@ -110,17 +143,26 @@ subs.push(sys.call('ui.on', 'on_nav', function (ev) {
     selDay = t.getDate();
   }
   render();
-  saveState();
+  saveStateDeferred();
 }));
 
 subs.push(sys.call('ui.on', 'on_cell', function (ev) {
   const idx = parseInt(ev && ev.user_data ? ev.user_data : '-1', 10);
   if (idx >= 0 && idx < 42 && cellDayMap[idx] > 0) {
+    const prevIdx = lastSelCell;
     selYear = viewYear;
     selMonth = viewMonth;
     selDay = cellDayMap[idx];
-    render();
-    saveState();
+    if (renderedYear === viewYear && renderedMonth === viewMonth) {
+      if (prevIdx >= 0 && prevIdx < 42 && prevIdx !== idx && cellDayMap[prevIdx] > 0)
+        sys.call('ui.text', cells[prevIdx], formatCellLabel(cellDayMap[prevIdx]));
+      sys.call('ui.text', cells[idx], formatCellLabel(cellDayMap[idx]));
+      lastSelCell = idx;
+      updateSelectedLabel();
+    } else {
+      render();
+    }
+    saveStateDeferred();
   }
 }));
 

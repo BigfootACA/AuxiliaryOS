@@ -18,6 +18,21 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+struct settings_state {
+	int bus;
+};
+
+static int settings_bus(struct script *s)
+{
+	struct settings_state *st = script_call_data(s);
+
+	if (!st)
+		return -1;
+	if (st->bus < 0)
+		st->bus = ipcbus_create();
+	return st->bus;
+}
+
 static uint64_t read_mem_mib(void)
 {
 	FILE *f = fopen("/proc/meminfo", "r");
@@ -132,7 +147,7 @@ static int settings_info(
 	(void)uname(&uts);
 	collect_network_summary(netbuf, sizeof(netbuf));
 
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus >= 0) {
 		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
 			     "/desktop/shell/theme", &v) == 0 && v) {
@@ -171,7 +186,6 @@ static int settings_info(
 			v = NULL;
 		}
 		pkg_count = count_installed_packages(bus);
-		ipcbus_destroy(bus);
 	}
 
 	map = ipcbus_value_map();
@@ -219,12 +233,11 @@ static int settings_set_theme(
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus < 0)
 		return -1;
 	val = ipcbus_value_string(mode);
 	if (!val) {
-		ipcbus_destroy(bus);
 		errno = ENOMEM;
 		return -1;
 	}
@@ -233,7 +246,6 @@ static int settings_set_theme(
 		rc = conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			      "/desktop/shell/theme_pack", val);
 	ipcbus_value_free(val);
-	ipcbus_destroy(bus);
 	return rc;
 }
 
@@ -246,7 +258,6 @@ static int settings_set_nav(
 	ipcbus_value *val;
 	int bus, rc;
 
-	(void)s;
 	(void)count;
 	(void)result;
 	mode = ipcbus_value_as_string(args[0].value, NULL);
@@ -254,14 +265,13 @@ static int settings_set_nav(
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus < 0)
 		return -1;
 	val = ipcbus_value_string(mode);
 	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			    "/desktop/shell/nav_mode", val) : -1;
 	ipcbus_value_free(val);
-	ipcbus_destroy(bus);
 	return rc;
 }
 
@@ -274,21 +284,19 @@ static int settings_set_dpi(
 	ipcbus_value *val;
 	int bus, rc;
 
-	(void)s;
 	(void)count;
 	(void)result;
 	if (!ipcbus_value_as_int(args[0].value, &dpi) || dpi < 120 || dpi > 640) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus < 0)
 		return -1;
 	val = ipcbus_value_int(dpi);
 	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			    "/desktop/shell/dpi", val) : -1;
 	ipcbus_value_free(val);
-	ipcbus_destroy(bus);
 	return rc;
 }
 
@@ -301,18 +309,16 @@ static int settings_set_fps(
 	ipcbus_value *val;
 	int bus, rc;
 
-	(void)s;
 	(void)count;
 	(void)result;
 	(void)ipcbus_value_as_bool(args[0].value, &on);
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus < 0)
 		return -1;
 	val = ipcbus_value_bool(on);
 	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			    "/desktop/shell/fps_meter", val) : -1;
 	ipcbus_value_free(val);
-	ipcbus_destroy(bus);
 	return rc;
 }
 
@@ -325,7 +331,6 @@ static int settings_set_brightness(
 	ipcbus_value *val;
 	int bus, rc;
 
-	(void)s;
 	(void)count;
 	(void)result;
 	(void)ipcbus_value_as_int(args[0].value, &pct);
@@ -333,14 +338,13 @@ static int settings_set_brightness(
 		pct = 1;
 	if (pct > 100)
 		pct = 100;
-	bus = ipcbus_create();
+	bus = settings_bus(s);
 	if (bus < 0)
 		return -1;
 	val = ipcbus_value_int(pct);
 	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
 			    "/desktop/display/brightness", val) : -1;
 	ipcbus_value_free(val);
-	ipcbus_destroy(bus);
 	return rc;
 }
 
@@ -353,20 +357,45 @@ static const script_api settings_apis[] = {
 	{"settings.set_brightness", "i", '-', settings_set_brightness},
 };
 
+static void settings_fini(void *opaque)
+{
+	struct settings_state *st = opaque;
+
+	if (!st)
+		return;
+	if (st->bus >= 0)
+		ipcbus_destroy(st->bus);
+	free(st);
+}
+
 int aux_app_native_init(
 	const struct aux_app_native_host *host,
 	aux_app_native_fini_fn *fini_out,
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
+	struct settings_state *st;
+
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(host->ctx, settings_apis,
-				   sizeof(settings_apis) / sizeof(*settings_apis),
-				   NULL);
+	st = calloc(1, sizeof(*st));
+	if (!st) {
+		errno = ENOMEM;
+		return -1;
+	}
+	st->bus = -1;
+	if (host->register_apis(host->ctx, settings_apis,
+				sizeof(settings_apis) / sizeof(*settings_apis),
+				st) < 0) {
+		free(st);
+		return -1;
+	}
+	if (fini_out)
+		*fini_out = settings_fini;
+	if (opaque_out)
+		*opaque_out = st;
+	return 0;
 }

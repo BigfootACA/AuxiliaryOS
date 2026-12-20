@@ -75,10 +75,25 @@ function prettyExpr(raw) {
   return raw.replace(/\*/g, ' x ').replace(/\//g, ' / ').replace(/\+/g, ' + ');
 }
 
-function saveState() {
+let saveTimer = null;
+
+function saveStateNow() {
+  saveTimer = null;
   try {
     sys.call('state.save', { expr: expr, result: lastResult });
   } catch (e) {}
+}
+
+function saveStateDeferred() {
+  if (saveTimer) {
+    try { sys.call('timer.cancel', saveTimer); } catch (e) {}
+    saveTimer = null;
+  }
+  try {
+    saveTimer = sys.call('timer.after', 400, saveStateNow);
+  } catch (e) {
+    saveStateNow();
+  }
 }
 
 function refresh() {
@@ -142,7 +157,7 @@ subs.push(sys.call('ui.on', 'on_key', function (ev) {
       expr = formatted === 'Error' ? '' : formatted;
       sys.call('ui.text', resultLbl, formatted);
       justEvaluated = true;
-      saveState();
+      saveStateNow();
       return;
     } catch (e) {
       sys.call('ui.text', resultLbl, 'Error');
@@ -167,5 +182,5 @@ subs.push(sys.call('ui.on', 'on_key', function (ev) {
     }
   }
   refresh();
-  saveState();
+  saveStateDeferred();
 }));
