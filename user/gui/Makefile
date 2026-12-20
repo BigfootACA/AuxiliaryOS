@@ -192,6 +192,7 @@ gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
 target-user-gui-motion-timeline += $(O)/user/gui/tests/motion-timeline.c.o
+target-user-gui-motion-timeline += $(O)/user/gui/tests/motion-policy.c.o
 target-user-gui-motion-timeline += $(O)/user/libgui.so
 $(O)/user/gui-motion-timeline.elf: $(target-user-gui-motion-timeline)
 gui-motion-timeline: $(O)/user/gui-motion-timeline.elf
