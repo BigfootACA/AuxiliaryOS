@@ -42,7 +42,9 @@ static const char*const log_viewer_filter_names[LOG_VIEWER_FILTER_COUNT]={N_("Al
 static lv_color_t log_viewer_level_color(log_viewer_level level){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	if(level>=LOG_VIEWER_LEVEL_ERROR)return scheme->error;
-	if(level==LOG_VIEWER_LEVEL_WARNING)return lv_palette_main(LV_PALETTE_AMBER);
+	if (level == LOG_VIEWER_LEVEL_WARNING)
+		return scheme->dark ? lv_palette_main(LV_PALETTE_AMBER) :
+				      lv_color_hex(0xb45309);
 	if(level==LOG_VIEWER_LEVEL_NOTICE)return scheme->primary;
 	if(level&&level<=LOG_VIEWER_LEVEL_DEBUG)return scheme->on_surface_variant;
 	return scheme->on_surface;

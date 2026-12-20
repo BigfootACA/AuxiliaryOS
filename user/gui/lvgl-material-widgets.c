@@ -59,6 +59,26 @@ static void aux_m3_app_bar_unlink(aux_m3_app_bar_state*state){
 		}
 }
 
+void aux_m3_app_bar_refresh_theme(void)
+{
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+
+	aux_m3_app_bar_state *state;
+
+	if (!scheme)
+		return;
+	for (state = aux_m3_app_bar_states; state; state = state->next) {
+		if (state->header) {
+			lv_obj_set_style_bg_color(state->header, scheme->surface, 0);
+			lv_obj_set_style_border_color(state->header,
+						      scheme->outline_variant, 0);
+		}
+		if (state->panel)
+			lv_obj_set_style_border_color(state->panel,
+						      scheme->outline_variant, 0);
+	}
+}
+
 static bool aux_m3_app_bar_handheld(lv_obj_t*parent){
 	lv_display_t*display=parent?lv_obj_get_display(parent):NULL;
 	aux_lv_window*window=display?aux_lv_window_for_display(display):NULL;
@@ -340,16 +360,33 @@ static void aux_m3_app_bar_item_clicked(lv_event_t*event){
 	if(state&&state->handheld)aux_m3_app_bar_panel_close(state);
 }
 
+static bool aux_m3_app_bar_portrait_nav(aux_m3_app_bar_state *state)
+{
+	aux_lv_window *window;
+	gui_window_client *client;
+
+	if (!state || !state->navigation || !state->display)
+		return false;
+	window = aux_lv_window_for_display(state->display);
+	client = window ? aux_lv_window_client(window) : NULL;
+	if (!client)
+		return false;
+	return client->caps.height > client->caps.width;
+}
+
 static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 	lv_obj_t*child;
 	int32_t index;
 	bool controls=false,has_title=false;
+	bool nav_in_header;
 	const char*title_text;
 	if(!state||!state->bar||!state->panel)return;
+	nav_in_header = aux_m3_app_bar_portrait_nav(state);
 	/* Applications may add controls directly to the bar, so collect them too. */
 	for(index=0;index<(int32_t)lv_obj_get_child_count(state->bar);){
 		child=lv_obj_get_child(state->bar,index);
-		if(child==state->title||child==state->actions){
+		if (child == state->title || child == state->actions ||
+		    (nav_in_header && child == state->navigation)) {
 			index++;
 			continue;
 		}
@@ -366,12 +403,27 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 	}
 	title_text=state->title?lv_label_get_text(state->title):NULL;
 	has_title=title_text&&title_text[0];
-	if(controls||has_title){
+	if (controls || has_title || nav_in_header) {
 		if(state->header){
+			if (nav_in_header) {
+				aux_m3_app_bar_style_item(state->navigation, false);
+				if (lv_obj_get_parent(state->navigation) != state->header)
+					lv_obj_set_parent(state->navigation, state->header);
+				lv_obj_move_to_index(state->navigation, 0);
+				lv_obj_set_size(state->navigation, aux_m3_dp(48), aux_m3_dp(48));
+				lv_obj_set_style_pad_all(state->navigation, 0, 0);
+				lv_obj_set_style_pad_left(state->header, aux_m3_dp(4), 0);
+				lv_obj_set_style_pad_column(state->header, aux_m3_dp(4), 0);
+			} else {
+				lv_obj_set_style_pad_left(state->header, aux_m3_dp(16), 0);
+				lv_obj_set_style_pad_column(state->header, 0, 0);
+			}
 			if(state->title&&lv_obj_get_parent(state->title)!=state->header){
 				lv_obj_set_parent(state->title,state->header);
 				lv_obj_set_style_pad_left(state->title,0,0);
 			}
+			if (nav_in_header && state->title)
+				lv_obj_move_to_index(state->title, 1);
 			lv_obj_set_style_pad_right(
 				state->header,aux_m3_dp(controls?60:16),0
 			);
@@ -414,6 +466,11 @@ static void aux_m3_app_bar_restore_desktop(aux_m3_app_bar_state*state){
 	if (state->backdrop)
 		lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
 	if(state->header){
+		if (state->navigation &&
+		    lv_obj_get_parent(state->navigation) == state->header) {
+			lv_obj_set_parent(state->navigation, state->bar);
+			lv_obj_move_to_index(state->navigation, 0);
+		}
 		if(state->title&&lv_obj_get_parent(state->title)==state->header){
 			lv_obj_set_parent(state->title,state->bar);
 			if(!state->navigation)
@@ -617,7 +674,13 @@ lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*ti
 	aux_m3_app_bar_state*state;
 	lv_obj_add_style(bar,&aux_m3_styles_get()->app_bar,0);
 	lv_obj_set_size(bar,LV_PCT(100),aux_m3_dp(64));
-	if(navigation_icon)(void)aux_m3_button(bar,AUX_M3_BUTTON_ICON,navigation_icon,NULL);
+	if (navigation_icon) {
+		lv_obj_t *nav_btn = aux_m3_button(bar, AUX_M3_BUTTON_ICON,
+						  navigation_icon, NULL);
+
+		if (nav_btn && !strcmp(navigation_icon, LV_SYMBOL_LEFT))
+			(void)aux_lv_set_accessible_name(nav_btn, _("Back"));
+	}
 	label=aux_m3_text(bar,AUX_M3_TEXT_TITLE,title);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(label,1);
