@@ -6,7 +6,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
-#include"../../drivers/serial/msm-uartdm.h"
+#include"../../drivers/serial/msm-uartdm-private.h"
 
 #define QCOM_UARTDM_TEST_TREE_SIZE 2048U
 
@@ -74,13 +74,13 @@ static int qcom_uartdm_binding_selftest(void){
 	success=check(!resolved||strcmp(resolved->id,"msm-uartdm"),
 		"an unrelated UART compatible is not claimed")&&success;
 	const of_match*match=resolve_match(tree,"/soc/serial@1000");
-	const uartdm_layout*v14=match?match->data:NULL;
-	success=check(v14&&v14->tx_fifo==0x70U&&v14->rx_fifo==0x70U,
-		"v1.4 compatibles use the UARTDM FIFO offsets")&&success;
+	const uartdm_desc*v14=match?match->data:NULL;
+	success=check(v14&&v14->version==UARTDM_1P4,
+		"v1.4 compatibles select the UARTDM v1.4 descriptor")&&success;
 	match=resolve_match(tree,"/soc/serial@4000");
-	const uartdm_layout*v1=match?match->data:NULL;
-	success=check(v1&&v1->tx_fifo==0x70U&&v1->rx_fifo==0x70U,
-		"older UARTDM compatibles retain their FIFO offsets")&&success;
+	const uartdm_desc*v1=match?match->data:NULL;
+	success=check(v1&&v1->version==UARTDM_1P1,
+		"older UARTDM compatibles select the UARTDM v1.1 descriptor")&&success;
 	log_info("Qualcomm UARTDM binding self test: %u passed, %u failed",
 		passed,failed);
 	return failed?EIO:0;
