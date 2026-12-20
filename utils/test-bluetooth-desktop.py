@@ -99,6 +99,7 @@ def main():
     guest = fixture.Desktop.__new__(fixture.Desktop)
 
     def clean_guest_output(output):
+        output = re.sub(r"assistive: Operation not permitted\r?\n", "", output)
         return re.sub(r"\[\s*\d+\.\d+\]\s+[A-Z]+: [^\r\n]*\r?\n", "", output)
 
     def state(budget=None):
