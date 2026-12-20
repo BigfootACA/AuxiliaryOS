@@ -112,7 +112,7 @@ subs.push(sys.call('ui.on', 'on_brightness', function () {
   pendingBrightness = v;
   if (!blTimer) {
     try {
-      blTimer = sys.call('timer.after', 80, flushBrightness);
+      blTimer = sys.call('timer.after', 180, flushBrightness);
     } catch (e) {
       flushBrightness();
     }
