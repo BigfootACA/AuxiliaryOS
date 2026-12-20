@@ -1323,6 +1323,7 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
 		if(t->oncpu&&started&&now>=started)out->runtime_ms+=now-started;
+		out->switches=__atomic_load_n(&t->switches,__ATOMIC_RELAXED);
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
 		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
 		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;

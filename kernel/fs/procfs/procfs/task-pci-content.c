@@ -316,6 +316,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					info.aux_role == 3 ? "manager" :
 					info.aux_role == 4 ? "accessibility" : "none",
 					info.aux_role_unit[0] ? " " : "", info.aux_role_unit);
+			if (!r)
+				r = text_printf(b, "AuxCtxSwitches:\t%"FMT_U64"\n",
+					(unsigned long long)info.switches);
 			}
 			break;
 		case PROC_PID_MAPS:r=build_task_maps(b,n,t);break;

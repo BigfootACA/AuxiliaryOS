@@ -100,6 +100,8 @@ struct task_info_snapshot{
 	int priority;
 	/* Accumulated cpu time, including the slice currently being run. */
 	uint64_t runtime_ms;
+	/* Number of times the scheduler selected this task. */
+	uint64_t switches;
 	/* Resident pages of the user address space, zero for kernel tasks. */
 	uint64_t rss_pages;
 	uid_t uid,euid,suid;
