@@ -85,16 +85,34 @@ static void boot_linux_boot_clicked(lv_event_t*event){
 	lv_obj_add_event_cb(button,boot_linux_do_boot,LV_EVENT_CLICKED,ui);
 }
 
-static void boot_linux_use_initrd_changed(lv_event_t*event){
-	boot_linux_ui*ui=lv_event_get_user_data(event);
-	bool use=lv_obj_has_state(ui->use_initrd,LV_STATE_CHECKED);
-	lv_obj_set_style_opa(ui->initrd,use?LV_OPA_COVER:LV_OPA_50,0);
+static void boot_linux_sync_chip_icon(lv_obj_t *chip, bool checked)
+{
+	lv_obj_t *icon = chip ? lv_obj_get_child(chip, 0) : NULL;
+
+	if (!icon || lv_obj_get_child_count(chip) < 2U)
+		return;
+	if (checked)
+		lv_obj_remove_flag(icon, LV_OBJ_FLAG_HIDDEN);
+	else
+		lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void boot_linux_use_dtb_changed(lv_event_t*event){
-	boot_linux_ui*ui=lv_event_get_user_data(event);
-	bool use=lv_obj_has_state(ui->use_dtb,LV_STATE_CHECKED);
-	lv_obj_set_style_opa(ui->dtb,use?LV_OPA_COVER:LV_OPA_50,0);
+static void boot_linux_use_initrd_changed(lv_event_t *event)
+{
+	boot_linux_ui *ui = lv_event_get_user_data(event);
+	bool use = lv_obj_has_state(ui->use_initrd, LV_STATE_CHECKED);
+
+	boot_linux_sync_chip_icon(ui->use_initrd, use);
+	lv_obj_set_style_opa(ui->initrd, use ? LV_OPA_COVER : LV_OPA_50, 0);
+}
+
+static void boot_linux_use_dtb_changed(lv_event_t *event)
+{
+	boot_linux_ui *ui = lv_event_get_user_data(event);
+	bool use = lv_obj_has_state(ui->use_dtb, LV_STATE_CHECKED);
+
+	boot_linux_sync_chip_icon(ui->use_dtb, use);
+	lv_obj_set_style_opa(ui->dtb, use ? LV_OPA_COVER : LV_OPA_50, 0);
 }
 
 void boot_linux_ui_init(boot_linux_ui*ui){
@@ -170,6 +188,7 @@ void boot_linux_ui_build(lv_obj_t *screen, void *opaque)
 	lv_obj_set_width(ui->dtb, LV_PCT(100));
 	(void)aux_lv_set_accessible_name(ui->dtb, _("Device tree blob"));
 	ui->use_dtb = aux_m3_chip(card, LV_SYMBOL_OK, _("Use device tree"), true);
+	boot_linux_sync_chip_icon(ui->use_dtb, false);
 	lv_obj_add_event_cb(ui->use_dtb, boot_linux_use_dtb_changed,
 			    LV_EVENT_VALUE_CHANGED, ui);
 	lv_obj_set_style_opa(ui->dtb, LV_OPA_50, 0);

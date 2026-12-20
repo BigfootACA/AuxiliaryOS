@@ -113,6 +113,10 @@ static void item_status(item_manager *manager, const char *message, int error)
 	else
 		snprintf(text, sizeof(text), "%s", message);
 	lv_label_set_text(target, text);
+	if (text[0])
+		lv_obj_remove_flag(target, LV_OBJ_FLAG_HIDDEN);
+	else
+		lv_obj_add_flag(target, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void item_update_selection_ui(item_manager *manager)
@@ -660,6 +664,8 @@ static void item_editor_open(item_manager *manager, const boot_item *item)
 
 	manager->error = aux_m3_text(content, AUX_M3_TEXT_BODY_SMALL, "");
 	lv_obj_set_width(manager->error, LV_PCT(100));
+	lv_obj_set_style_text_color(manager->error, aux_m3_scheme_current()->error, 0);
+	lv_obj_add_flag(manager->error, LV_OBJ_FLAG_HIDDEN);
 	manager->field[FIELD_ID] = item_input(content, _("ID"), item->id);
 	manager->field[FIELD_NAME] = item_input(content, _("Name"), item->name);
 	manager->field[FIELD_DESCRIPTION] = item_input(content, _("Description"), item->description);
@@ -816,6 +822,7 @@ int boot_item_manager_open(lv_obj_t *parent, int bus)
 	manager->status = aux_m3_text(content, AUX_M3_TEXT_BODY_SMALL, "");
 	aux_m3_text_set_variant(manager->status);
 	lv_obj_set_width(manager->status, LV_PCT(100));
+	lv_obj_add_flag(manager->status, LV_OBJ_FLAG_HIDDEN);
 
 	manager->list_view = lv_obj_create(content);
 	lv_obj_remove_style_all(manager->list_view);

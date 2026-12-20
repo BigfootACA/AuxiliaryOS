@@ -299,15 +299,16 @@ static void viewer_sync(void*unused){
 		lv_label_set_text(viewer_main.info,viewer->status);
 		lv_obj_set_style_text_color(viewer_main.info,scheme->error,0);
 	}else{
-		if(loaded&&viewer->path_count>1U)snprintf(
-			text,sizeof(text),"%zu / %zu    %u x %u    %s",viewer->current+1U,viewer->path_count,
-			viewer->image.width,viewer->image.height,gui_image_viewer_format_name(viewer->image.format)
-		);
-		else if(loaded)snprintf(
-			text,sizeof(text),"%u x %u    %s",viewer->image.width,viewer->image.height,
-			gui_image_viewer_format_name(viewer->image.format)
-		);
-		else text[0]=0;
+		if (loaded && viewer->path_count > 1U)
+			snprintf(text, sizeof(text), "%zu/%zu %ux%u",
+				 viewer->current + 1U, viewer->path_count,
+				 viewer->image.width, viewer->image.height);
+		else if (loaded)
+			snprintf(text, sizeof(text), "%ux%u %s",
+				 viewer->image.width, viewer->image.height,
+				 gui_image_viewer_format_name(viewer->image.format));
+		else
+			text[0] = 0;
 		lv_label_set_text(viewer_main.info,text);
 		lv_obj_set_style_text_color(viewer_main.info,scheme->on_surface_variant,0);
 	}
@@ -424,20 +425,24 @@ void viewer_build(lv_obj_t*screen,void*opaque){
 		N_("Zoom out")
 	);
 	viewer_main.zoom = aux_m3_text(bottom, AUX_M3_TEXT_LABEL, "");
-	lv_obj_set_style_min_width(viewer_main.zoom, aux_m3_dp(56), 0);
+	lv_obj_set_style_min_width(viewer_main.zoom, aux_m3_dp(44), 0);
 	lv_obj_set_style_text_align(viewer_main.zoom, LV_TEXT_ALIGN_CENTER, 0);
 	viewer_main.zoom_in = viewer_button(
 		bottom, VIEWER_ICON_ZOOM_IN, viewer_action_clicked,
 		(void *)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,
 		N_("Zoom in")
 	);
-	viewer_main.next=viewer_button(
-		bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,N_("Next image")
+	viewer_main.next = viewer_button(
+		bottom, LV_SYMBOL_RIGHT, viewer_action_clicked,
+		(void *)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,
+		N_("Next image")
 	);
-	/* The controls sit centred under the picture, the details on the left. */
-	spacer=lv_obj_create(bottom);
-	lv_obj_set_flex_grow(spacer,1);
-	lv_obj_remove_flag(spacer,LV_OBJ_FLAG_CLICKABLE);
+	/* Centre controls on wide displays; let metadata use left width on narrow screens. */
+	spacer = lv_obj_create(bottom);
+	lv_obj_set_flex_grow(spacer, 1);
+	lv_obj_remove_flag(spacer, LV_OBJ_FLAG_CLICKABLE);
+	if (lv_display_get_horizontal_resolution(lv_obj_get_display(screen)) < aux_m3_dp(520))
+		lv_obj_add_flag(spacer, LV_OBJ_FLAG_HIDDEN);
 	lv_obj_update_layout(screen);
 	viewer_sync(NULL);
 }

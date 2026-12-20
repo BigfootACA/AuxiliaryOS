@@ -879,11 +879,11 @@ static void files_sync_ime(void)
 	bool requested = files_main.dialog_kind == FILES_DIALOG_PROMPT &&
 		files_main.window_id != WINDOW_UAPI_ID_AUTO;
 
-	if (requested) {
+	if (requested && !files_main.ime_visible) {
 		(void)gui_wm_client_ime_show(files_main.socket_path,
 					     files_main.window_id);
 		files_main.ime_visible = true;
-	} else if (files_main.ime_visible) {
+	} else if (!requested && files_main.ime_visible) {
 		(void)gui_wm_client_ime_hide(files_main.socket_path,
 					     files_main.window_id);
 		files_main.ime_visible = false;

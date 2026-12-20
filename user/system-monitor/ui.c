@@ -523,12 +523,16 @@ static void sysmon_draw_details(void){
 	/* Showing a shown bar still redraws all of it. */
 	if(lv_obj_has_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN))
 		lv_obj_remove_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
-	command=system_monitor_model_selected_command(&sysmon_main.model);
-	snprintf(
-		text,sizeof(text),"%s (%d)  %s",process->identity.name,(int)process->identity.pid,
-		command[0]?command:""
-	);
-	sysmon_set_text(sysmon_main.details_text,text);
+	command = system_monitor_model_selected_command(&sysmon_main.model);
+	if (sysmon_main.screen &&
+	    lv_obj_get_width(sysmon_main.screen) < aux_m3_dp(600))
+		snprintf(text, sizeof(text), "%s (PID %d)",
+			 process->identity.name, (int)process->identity.pid);
+	else
+		snprintf(text, sizeof(text), "%s (%d)  %s",
+			 process->identity.name, (int)process->identity.pid,
+			 command[0] ? command : "");
+	sysmon_set_text(sysmon_main.details_text, text);
 }
 
 static void sysmon_draw_snackbar(void){
@@ -607,6 +611,8 @@ static void sysmon_sync(void*unused){
 	if(!sysmon_main.screen)return;
 	/* Setting a label's text redraws it even when nothing changed; every refresh syncs. */
 	sysmon_set_text(aux_m3_button_label(sysmon_main.pause),model->paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
+	(void)aux_lv_set_accessible_name(sysmon_main.pause,
+					 model->paused ? _("Resume") : _("Pause"));
 	if(generation_changed){
 		sysmon_main.drawn_generation=model->refresh_generation;
 		sysmon_history_push(model->cpu_basis_points);
@@ -642,10 +648,16 @@ static void sysmon_tick(lv_timer_t*timer){
 	if(model->dirty)sysmon_schedule();
 }
 
-static lv_obj_t*sysmon_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback){
-	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
+static lv_obj_t *sysmon_bar_action(
+	lv_obj_t *bar, const char *icon, const char *name, lv_event_cb_t callback
+)
+{
+	lv_obj_t *button = aux_m3_app_bar_action(bar, icon, NULL);
+
 	aux_m3_app_bar_remove_focus(button);
-	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,NULL);
+	if (name && name[0])
+		(void)aux_lv_set_accessible_name(button, name);
+	lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, NULL);
 	return button;
 }
 
@@ -747,9 +759,11 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	if (!sysmon_main.table_font_px)
 		sysmon_main.table_font_px = SYSMON_TABLE_FONT_DEFAULT_PX;
 
-	bar=aux_m3_app_bar(screen,NULL,_("System Monitor"));
-	sysmon_main.pause=sysmon_bar_action(bar,LV_SYMBOL_PAUSE,sysmon_pause_clicked);
-	(void)sysmon_bar_action(bar,LV_SYMBOL_REFRESH,sysmon_refresh_clicked);
+	bar = aux_m3_app_bar(screen, NULL, _("System Monitor"));
+	sysmon_main.pause = sysmon_bar_action(bar, LV_SYMBOL_PAUSE, _("Pause"),
+					      sysmon_pause_clicked);
+	(void)sysmon_bar_action(bar, LV_SYMBOL_REFRESH, _("Refresh"),
+				sysmon_refresh_clicked);
 	sysmon_build_cards(screen);
 
 	strip=lv_obj_create(screen);

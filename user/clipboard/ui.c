@@ -190,13 +190,19 @@ static void clipboard_open_editor(
 	lv_obj_t*field,*button;
 	if(ui->dialog)return;
 	ui->edit_index=edit_index;
-	ui->dialog=aux_m3_dialog(ui->screen,title,"");
-	field=aux_m3_text_field(ui->dialog,_("Text"),"");
-	ui->dialog_text=aux_m3_text_field_input(field);
-	lv_textarea_set_one_line(ui->dialog_text,false);
-	if(initial)lv_textarea_set_text(ui->dialog_text,initial);
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	ui->dialog = aux_m3_dialog(ui->screen, title, NULL);
+	field = aux_m3_text_field(ui->dialog, _("Text"), "");
+	ui->dialog_text = aux_m3_text_field_input(field);
+	lv_textarea_set_one_line(ui->dialog_text, false);
+	lv_obj_set_height(ui->dialog_text, aux_m3_dp(96));
+	if (initial)
+		lv_textarea_set_text(ui->dialog_text, initial);
+	lv_group_focus_obj(ui->dialog_text);
+	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
+	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
+	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
+	lv_label_set_long_mode(ui->dialog_error, LV_LABEL_LONG_WRAP);
+	lv_obj_add_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,clipboard_dialog_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Save"));
@@ -209,12 +215,18 @@ static void clipboard_dialog_save(lv_event_t*event){
 	size_t length=strlen(text);
 	clipboard_history staged;
 	int result;
-	if(!length){
-		if(ui->dialog_error)lv_label_set_text(ui->dialog_error,_("Enter some text"));
+	if (!length) {
+		if (ui->dialog_error) {
+			lv_label_set_text(ui->dialog_error, _("Enter some text"));
+			lv_obj_remove_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
+		}
 		return;
 	}
-	if(length>CLIPBOARD_ITEM_MAX){
-		if(ui->dialog_error)lv_label_set_text(ui->dialog_error,strerror(E2BIG));
+	if (length > CLIPBOARD_ITEM_MAX) {
+		if (ui->dialog_error) {
+			lv_label_set_text(ui->dialog_error, strerror(E2BIG));
+			lv_obj_remove_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
+		}
 		return;
 	}
 	clipboard_history_init(&staged);
@@ -234,7 +246,10 @@ failed:
 		int saved=errno;
 		clipboard_history_destroy(&staged);
 		clipboard_rebuild(ui);
-		if(ui->dialog_error)lv_label_set_text(ui->dialog_error,strerror(saved));
+		if (ui->dialog_error) {
+			lv_label_set_text(ui->dialog_error, strerror(saved));
+			lv_obj_remove_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
+		}
 	}
 }
 

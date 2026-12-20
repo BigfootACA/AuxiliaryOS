@@ -206,8 +206,15 @@ static void mount_manager_cancel(lv_event_t*event){
 	mount_manager_dialog_close(lv_event_get_user_data(event));
 }
 
-static void mount_manager_set_dialog_error(mount_manager_ui*ui,const char*text){
-	if(ui->dialog_error)lv_label_set_text(ui->dialog_error,text);
+static void mount_manager_set_dialog_error(mount_manager_ui *ui, const char *text)
+{
+	if (!ui->dialog_error)
+		return;
+	lv_label_set_text(ui->dialog_error, text ? text : "");
+	if (text && text[0])
+		lv_obj_remove_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
+	else
+		lv_obj_add_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void ce_dialog_deleted(lv_event_t*event){
@@ -311,13 +318,12 @@ static void mount_manager_mount_dialog(
 	char(*filesystems)[MOUNT_MANAGER_FILESYSTEM_MAX];
 	char*list;
 	lv_obj_t*field,*button,*label;
-	size_t used=0;
-	int count=0;
+	size_t list_cap = MOUNT_MANAGER_FILESYSTEM_MAX * MOUNT_MANAGER_FILESYSTEM_MAX;
+	size_t used = 0;
+	int count = 0;
 	if(ui->dialog)return;
-	filesystems=malloc(
-		MOUNT_MANAGER_FILESYSTEM_MAX*MOUNT_MANAGER_FILESYSTEM_MAX
-	);
-	list=malloc(MOUNT_MANAGER_FILESYSTEM_MAX*MOUNT_MANAGER_FILESYSTEM_MAX);
+	filesystems = malloc(list_cap);
+	list = malloc(list_cap);
 	if(!filesystems||!list){
 		free(filesystems),free(list);
 		mount_manager_set_status(ui,strerror(ENOMEM));
@@ -337,12 +343,14 @@ static void mount_manager_mount_dialog(
 		"/proc/filesystems",filesystems,MOUNT_MANAGER_FILESYSTEM_MAX
 	);
 	list[0]=0;
-	for(int index=0;index<count;index++){
-		int written=snprintf(
-			list+used,sizeof(list)-used,"%s%s",used?"\n":"",filesystems[index]
+	for (int index = 0; index < count; index++) {
+		int written = snprintf(
+			list + used, list_cap - used, "%s%s",
+			used ? "\n" : "", filesystems[index]
 		);
-		if(written<0||(size_t)written>=sizeof(list)-used)break;
-		used+=(size_t)written;
+		if (written < 0 || (size_t)written >= list_cap - used)
+			break;
+		used += (size_t)written;
 	}
 	lv_dropdown_set_options(ui->type,count?list:"ext4");
 	for(int index=0;index<count;index++)
@@ -356,8 +364,11 @@ static void mount_manager_mount_dialog(
 	field=aux_m3_text_field(ui->dialog,_("Options"),"rw,noatime");
 	ui->options=aux_m3_text_field_input(field);
 	lv_textarea_set_text(ui->options,"rw,noatime");
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
+	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
+	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
+	lv_label_set_long_mode(ui->dialog_error, LV_LABEL_LONG_WRAP);
+	lv_obj_add_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Mount"));
@@ -397,8 +408,11 @@ static void mount_manager_unmount_clicked(lv_event_t*event){
 		return;
 	}
 	ui->dialog=aux_m3_dialog(ui->screen,_("Unmount"),entry->target);
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
+	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
+	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
+	lv_label_set_long_mode(ui->dialog_error, LV_LABEL_LONG_WRAP);
+	lv_obj_add_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Unmount"));
@@ -429,8 +443,11 @@ static void mount_manager_ramdisk_dialog(mount_manager_ui*ui){
 	field=aux_m3_text_field(ui->dialog,_("Target"),"/mnt/ramdisk");
 	ui->target=aux_m3_text_field_input(field);
 	lv_textarea_set_text(ui->target,"/mnt/ramdisk");
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	ui->dialog_error = aux_m3_text(ui->dialog, AUX_M3_TEXT_BODY_SMALL, "");
+	lv_obj_set_style_text_color(ui->dialog_error, aux_m3_scheme_current()->error, 0);
+	lv_obj_set_width(ui->dialog_error, LV_PCT(100));
+	lv_label_set_long_mode(ui->dialog_error, LV_LABEL_LONG_WRAP);
+	lv_obj_add_flag(ui->dialog_error, LV_OBJ_FLAG_HIDDEN);
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Create"));

@@ -24,6 +24,7 @@ typedef enum confmgr_dialog_kind{
 	CONFMGR_DIALOG_DELETE,
 	CONFMGR_DIALOG_SAVE,
 	CONFMGR_DIALOG_IMPORT,
+	CONFMGR_DIALOG_INSPECT,
 }confmgr_dialog_kind;
 
 typedef struct confmgr_ui_state{
@@ -419,14 +420,14 @@ static lv_obj_t *add_row(lv_obj_t *list, confmgr_node *node, bool searching)
 
 	(void)confmgr_node_text(node, value, sizeof(value));
 	if (node->kind == CONFMGR_DIRECTORY)
-		snprintf(supporting, sizeof(supporting), "%s  %s",
+		snprintf(supporting, sizeof(supporting), "%s · %s",
 			 _(node->unavailable ? "Unavailable" : "Folder"), value);
 	else if (node->secret)
-		snprintf(supporting, sizeof(supporting), "%s  %s", _("Secret"), _("Masked"));
+		snprintf(supporting, sizeof(supporting), "%s · %s", _("Secret"), _("Masked"));
 	else if (searching && node->path)
 		snprintf(supporting, sizeof(supporting), "%s · %s", node->path, value);
 	else
-		snprintf(supporting, sizeof(supporting), "%s  %s",
+		snprintf(supporting, sizeof(supporting), "%s · %s",
 			 _(confmgr_kind_name(node->kind)), value);
 	item = aux_m3_list_item(list, node_icon(node->kind), node->name, supporting);
 	lv_obj_set_user_data(item, node);
@@ -521,14 +522,18 @@ static void page_begin(lv_obj_t*screen){
 			lv_obj_add_event_cb(nav, confmgr_nav_up_clicked,
 					    LV_EVENT_CLICKED, NULL);
 	}
-	lv_obj_t*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
-	lv_obj_add_event_cb(action,refresh_clicked,LV_EVENT_CLICKED,NULL);
-	if(confmgr_editing_enabled()){
-		action=aux_m3_app_bar_action(bar,LV_SYMBOL_PLUS,NULL);
-		lv_obj_add_event_cb(action,action_add,LV_EVENT_CLICKED,NULL);
+	lv_obj_t *action = aux_m3_app_bar_action(bar, LV_SYMBOL_REFRESH, NULL);
+
+	(void)aux_lv_set_accessible_name(action, _("Refresh"));
+	lv_obj_add_event_cb(action, refresh_clicked, LV_EVENT_CLICKED, NULL);
+	if (confmgr_editing_enabled()) {
+		action = aux_m3_app_bar_action(bar, LV_SYMBOL_PLUS, NULL);
+		(void)aux_lv_set_accessible_name(action, _("Add key"));
+		lv_obj_add_event_cb(action, action_add, LV_EVENT_CLICKED, NULL);
 	}
-	action=aux_m3_app_bar_action(bar,LV_SYMBOL_LIST,NULL);
-	lv_obj_add_event_cb(action,action_menu,LV_EVENT_CLICKED,NULL);
+	action = aux_m3_app_bar_action(bar, LV_SYMBOL_LIST, NULL);
+	(void)aux_lv_set_accessible_name(action, _("More actions"));
+	lv_obj_add_event_cb(action, action_menu, LV_EVENT_CLICKED, NULL);
 	lv_obj_t*page=aux_m3_page(screen);
 	lv_obj_set_style_pad_top(page,aux_m3_dp(8),0);
 	if(confmgr.model.secret_error){
@@ -714,6 +719,56 @@ static void edit_open(confmgr_node*node){
 	test_render();
 }
 
+static void inspect_open(confmgr_node *node)
+{
+	char stack[512];
+	const char *value = stack;
+	char *owned = NULL;
+	lv_obj_t *content, *card, *label, *button;
+
+	if (node->kind == CONFMGR_LIST) {
+		if (confmgr_value_json(node->value, &owned) == 0 && owned)
+			value = owned;
+		else
+			(void)confmgr_node_text(node, stack, sizeof(stack));
+	} else if (node->kind == CONFMGR_STRING) {
+		size_t length = 0;
+		const char *string = ipcbus_value_as_string(node->value, &length);
+
+		if (string)
+			owned = malloc(length + 1U);
+		if (owned) {
+			memcpy(owned, string, length);
+			owned[length] = 0;
+			value = owned;
+		} else {
+			(void)confmgr_node_text(node, stack, sizeof(stack));
+		}
+	} else {
+		(void)confmgr_node_text(node, stack, sizeof(stack));
+	}
+	dialog_close();
+	confmgr.dialog_kind = CONFMGR_DIALOG_INSPECT;
+	confmgr.dialog = aux_m3_dialog(NULL, node->name, NULL);
+	content = dialog_content();
+	label = aux_m3_text(content, AUX_M3_TEXT_BODY_SMALL, node->path);
+	aux_m3_text_set_variant(label);
+	lv_obj_set_width(label, LV_PCT(100));
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+	card = aux_m3_card(content, AUX_M3_CARD_FILLED);
+	lv_obj_set_width(card, LV_PCT(100));
+	label = aux_m3_text(card, AUX_M3_TEXT_LABEL, _(confmgr_kind_name(node->kind)));
+	aux_m3_text_set_variant(label);
+	label = aux_m3_text(card, AUX_M3_TEXT_BODY, value && value[0] ? value : _("(empty)"));
+	lv_obj_set_width(label, LV_PCT(100));
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+	free(owned);
+	button = aux_m3_dialog_action(confmgr.dialog, _("Close"));
+	lv_obj_add_event_cb(button, dialog_close_clicked, LV_EVENT_CLICKED, NULL);
+	test_notify("row readonly");
+	test_render();
+}
+
 static void row_clicked(lv_event_t*event){
 	confmgr_node*node=lv_obj_get_user_data(lv_event_get_target(event));
 	if(!node)return;
@@ -736,10 +791,9 @@ static void row_clicked(lv_event_t*event){
 		set_status(_("This key is unavailable"),0);
 		test_notify("row unavailable");
 		schedule_render();
-	}else if(!confmgr_editing_enabled()){
-		set_status(_("Configuration is read-only"),0);
-		test_notify("row readonly");
-		schedule_render();
+	} else if (!confmgr_editing_enabled()) {
+		set_status(NULL, 0);
+		inspect_open(node);
 	}else if(node->kind==CONFMGR_BOOL){
 		bool value=false,next;
 		char path[CONF_PATH_MAX],text[8];

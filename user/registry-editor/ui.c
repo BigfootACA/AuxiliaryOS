@@ -1269,20 +1269,27 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_event_cb(open,registry_open_clicked,LV_EVENT_CLICKED,app);
 	const aux_m3_scheme *scheme = aux_m3_scheme_current();
 
+	lv_display_t *disp = lv_obj_get_display(screen);
+	bool portrait = disp &&
+		lv_display_get_horizontal_resolution(disp) <
+		lv_display_get_vertical_resolution(disp);
+
 	toolbar = lv_obj_create(screen);
 	lv_obj_set_width(toolbar, LV_PCT(100));
 	lv_obj_set_height(toolbar, LV_SIZE_CONTENT);
-	lv_obj_set_flex_flow(toolbar, LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_flow(toolbar, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(toolbar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+			      LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_bg_color(toolbar, scheme->surface_container_low, 0);
 	lv_obj_set_style_bg_opa(toolbar, LV_OPA_COVER, 0);
 	lv_obj_set_style_border_color(toolbar, scheme->outline_variant, 0);
 	lv_obj_set_style_border_width(toolbar, aux_m3_dp(1), 0);
 	lv_obj_set_style_border_side(toolbar, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_set_style_pad_hor(toolbar, aux_m3_dp(8), 0);
-	lv_obj_set_style_pad_ver(toolbar, aux_m3_dp(6), 0);
+	lv_obj_set_style_pad_ver(toolbar, aux_m3_dp(4), 0);
 	lv_obj_set_style_pad_column(toolbar, aux_m3_dp(4), 0);
-	lv_obj_set_style_pad_row(toolbar, aux_m3_dp(4), 0);
-	lv_obj_remove_flag(toolbar, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scroll_dir(toolbar, LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(toolbar, LV_SCROLLBAR_MODE_OFF);
 	registry_toolbar_button(toolbar,LV_SYMBOL_DOWNLOAD,_("Import"),
 		_("Import registry file"),registry_import_clicked,app);
 	registry_toolbar_button(toolbar,LV_SYMBOL_UPLOAD,_("Export"),
@@ -1305,15 +1312,23 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	panes = lv_obj_create(screen);
 	lv_obj_set_width(panes, LV_PCT(100));
 	lv_obj_set_flex_grow(panes, 1);
-	lv_obj_set_flex_flow(panes, LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_flow(panes, portrait && app->open ?
+			     LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
 	lv_obj_set_style_pad_hor(panes, aux_m3_dp(12), 0);
 	lv_obj_set_style_pad_top(panes, aux_m3_dp(12), 0);
+	lv_obj_set_style_pad_bottom(panes, aux_m3_dp(8), 0);
 	lv_obj_set_style_pad_gap(panes, aux_m3_dp(8), 0);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(panes,LV_OBJ_FLAG_CLICKABLE);
 	tree=aux_m3_list(panes);
-	lv_obj_set_width(tree,app->open?LV_PCT(46):LV_PCT(100));
-	lv_obj_set_height(tree,app->open?LV_PCT(100):LV_SIZE_CONTENT);
+	if (portrait && app->open) {
+		lv_obj_set_width(tree, LV_PCT(100));
+		lv_obj_set_height(tree, LV_PCT(42));
+		lv_obj_add_flag(tree, LV_OBJ_FLAG_SCROLLABLE);
+	} else {
+		lv_obj_set_width(tree, app->open ? LV_PCT(46) : LV_PCT(100));
+		lv_obj_set_height(tree, app->open ? LV_PCT(100) : LV_SIZE_CONTENT);
+	}
 	app->tree=tree;
 	if(!app->epoch)app->epoch=1;
 	app->tree_recycler=aux_m3_recycler_create(tree,&(aux_m3_recycler_model){
@@ -1333,7 +1348,8 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 		lv_obj_add_event_cb(empty,registry_open_clicked,LV_EVENT_CLICKED,app);
 	}
 	values=aux_m3_list(panes);
-	lv_obj_set_height(values,LV_PCT(100));
+	lv_obj_set_width(values, portrait ? LV_PCT(100) : LV_SIZE_CONTENT);
+	lv_obj_set_height(values, portrait ? LV_SIZE_CONTENT : LV_PCT(100));
 	lv_obj_set_flex_grow(values,1);
 	if(!app->open)lv_obj_add_flag(values,LV_OBJ_FLAG_HIDDEN);
 	app->value_list=values;

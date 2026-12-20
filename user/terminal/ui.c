@@ -645,6 +645,7 @@ static void terminal_serial_apply(lv_event_t*event){
 	(void)terminal_serial_settings_save(&settings);
 	if(terminal_app_open_serial(&ui->app,settings.port,settings.speed)<0){
 		lv_label_set_text(ui->serial_error,strerror(errno));
+		lv_obj_remove_flag(ui->serial_error, LV_OBJ_FLAG_HIDDEN);
 		return;
 	}
 	terminal_serial_dialog_close(ui);
@@ -678,6 +679,8 @@ static void terminal_serial_dialog_open(terminal_ui*ui){
 		label=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,"");
 		snprintf(options,sizeof(options),_("Discovered: %s"),hint);
 		lv_label_set_text(label,options);
+		lv_obj_set_width(label, LV_PCT(100));
+		lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
 		aux_m3_text_set_variant(label);
 	}
 	label=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,_("Baud rate"));
@@ -700,6 +703,9 @@ static void terminal_serial_dialog_open(terminal_ui*ui){
 	(void)aux_lv_set_accessible_name(ui->serial_baud,_("Baud rate"));
 	ui->serial_error=aux_m3_text(ui->serial_dialog,AUX_M3_TEXT_BODY_SMALL,"");
 	lv_obj_set_style_text_color(ui->serial_error,aux_m3_scheme_current()->error,0);
+	lv_obj_set_width(ui->serial_error, LV_PCT(100));
+	lv_label_set_long_mode(ui->serial_error, LV_LABEL_LONG_WRAP);
+	lv_obj_add_flag(ui->serial_error, LV_OBJ_FLAG_HIDDEN);
 	button=aux_m3_dialog_action(ui->serial_dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,terminal_serial_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->serial_dialog,_("Connect"));
