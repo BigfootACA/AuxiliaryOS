@@ -18,6 +18,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<ipcbus.h>
 #include<sys/stat.h>
 #include<sys/mman.h>
 #include<sys/mount.h>
@@ -38,6 +39,8 @@ extern char**environ;
 #define MEMORY_OWNER_RACE_PAGES 32U
 #define MEMORY_SWAP_GROUP CG "/ktest-swap"
 #define MEMORY_OWNER_GROUP CG "/ktest-owner"
+#define MOVE_SOURCE_GROUP CG "/ktest-move-source"
+#define MOVE_TARGET_GROUP CG "/ktest-move-target"
 #define MLOCK_ONFAULT 1
 #define MADV_POPULATE_READ 22
 
@@ -47,6 +50,9 @@ extern char**environ;
 #define MPOL_F_MEMS_ALLOWED (1U<<2)
 #define SYS_GET_MEMPOLICY SYS_get_mempolicy
 #define SYS_SET_MEMPOLICY SYS_set_mempolicy
+
+static void sleep_ms(unsigned ms);
+static bool wait_child_for(pid_t pid,int*status,unsigned timeout_ms);
 
 static ssize_t read_file(const char*path,char*buf,size_t len){
 	int fd=open(path,O_RDONLY);
@@ -65,6 +71,85 @@ static int write_file(const char*path,const char*text){
 	n=write(fd,text,strlen(text));
 	close(fd);
 	return n==(ssize_t)strlen(text)?0:-1;
+}
+
+static unsigned cgroup_ipcbus_event_count;
+
+static void cgroup_ipcbus_event(int bus,int sub,const ipcbus_message*message,void*data){
+	(void)bus;(void)sub;(void)data;
+	if(message&&message->type==IPCBUS_MSG_EVENT)cgroup_ipcbus_event_count++;
+}
+
+static uint64_t cgroup_now_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+static pid_t cgroup_event_member(const char*path,int ready){
+	pid_t pid=fork();
+	if(pid)return pid;
+	if(write_file(path,"0"))_exit(1);
+	if(write(ready,"r",1)!=1)_exit(2);
+	for(;;)pause();
+}
+
+static void test_cgroup_move_event(void){
+	char source_procs[96],target_procs[96],pid_text[32];
+	char ready[3];
+	int bus=-1,fds[2]={-1,-1};
+	pid_t members[3]={0};
+	unsigned before;
+	bool setup;
+	(void)rmdir(MOVE_SOURCE_GROUP);
+	(void)rmdir(MOVE_TARGET_GROUP);
+	setup=mkdir(MOVE_SOURCE_GROUP,0755)==0&&mkdir(MOVE_TARGET_GROUP,0755)==0&&
+		pipe(fds)==0;
+	if(setup){
+		bus=ipcbus_create();
+		setup=bus>=0&&ipcbus_subscribe(bus,"/kernel/cgroup","Events",
+			cgroup_ipcbus_event,NULL)>=0;
+	}
+	check(setup,"subscribe to cgroup migration events");
+	if(!setup)goto done;
+	snprintf(source_procs,sizeof(source_procs),"%s/cgroup.procs",MOVE_SOURCE_GROUP);
+	snprintf(target_procs,sizeof(target_procs),"%s/cgroup.procs",MOVE_TARGET_GROUP);
+	members[0]=cgroup_event_member(source_procs,fds[1]);
+	members[1]=cgroup_event_member(source_procs,fds[1]);
+	members[2]=cgroup_event_member(target_procs,fds[1]);
+	close(fds[1]);
+	fds[1]=-1;
+	setup=members[0]>0&&members[1]>0&&members[2]>0;
+	for(size_t i=0;i<sizeof(ready)&&setup;i++){
+		struct pollfd poller={.fd=fds[0],.events=POLLIN};
+		setup=poll(&poller,1,1000)==1&&read(fds[0],&ready[i],1)==1;
+	}
+	check(setup,"keep both cgroups populated around a task migration");
+	if(!setup)goto done;
+	while(ipcbus_poll(bus,0)>0);
+	before=cgroup_ipcbus_event_count;
+	snprintf(pid_text,sizeof(pid_text),"%d",(int)members[1]);
+	check(write_file(target_procs,pid_text)==0,
+		"move a task while both cgroups remain populated");
+	{
+		uint64_t deadline=cgroup_now_ms()+1000;
+		while(cgroup_ipcbus_event_count==before&&cgroup_now_ms()<deadline)
+			(void)ipcbus_poll(bus,20);
+	}
+	check(cgroup_ipcbus_event_count>before,
+		"a cgroup migration emits an event without a populated-state change");
+done:
+	if(fds[0]>=0)close(fds[0]);
+	if(fds[1]>=0)close(fds[1]);
+	for(size_t i=0;i<sizeof(members)/sizeof(*members);i++)if(members[i]>0){
+		kill(members[i],SIGKILL);
+		(void)wait_child_for(members[i],NULL,1000);
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	(void)write_file(MOVE_SOURCE_GROUP "/cgroup.kill","1");
+	(void)write_file(MOVE_TARGET_GROUP "/cgroup.kill","1");
+	(void)rmdir(MOVE_SOURCE_GROUP);
+	(void)rmdir(MOVE_TARGET_GROUP);
 }
 
 static int count_lines(const char*text){
@@ -1218,4 +1303,5 @@ void test_cgroup(void){
 	}
 	waitpid(stray,&status,0);
 	check(rmdir(GROUP)==0&&access(GROUP,F_OK)<0,"an empty group is removed, even with a process that ended in it");
+	test_cgroup_move_event();
 }
