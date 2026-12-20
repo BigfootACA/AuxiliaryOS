@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
+#include<time.h>
 #include<unistd.h>
 #include<script/script.h>
 #include<zip.h>
@@ -533,11 +534,159 @@ done:
 	return result;
 }
 
+static int apphost_select_engine(apphost_runtime *runtime)
+{
+	if (strcmp(runtime->manifest.runtime_kind, "script")) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	if (!strcmp(runtime->manifest.runtime_engine, "lua")) {
+		runtime->script_eng = &script_lua;
+		return 0;
+	}
+	if (!strcmp(runtime->manifest.runtime_engine, "js") ||
+	    !strcmp(runtime->manifest.runtime_engine, "javascript")) {
+		runtime->script_eng = &script_js;
+		return 0;
+	}
+	errno = ENOTSUP;
+	return -1;
+}
+
+static int apphost_run_headless(
+	int root, const char *entry_path, const char *package_id,
+	const char *action, unsigned int idle_ms, apphost_runtime *runtime
+)
+{
+	char *manifest_text = NULL;
+	size_t manifest_len = 0, api_count = 0;
+	zip_t *archive;
+	const script_api *apis;
+	aux_lv_script_ui_apis host;
+	aux_lv_script_ui_diag diag = {0};
+	struct timespec start_ts = {0}, now_ts = {0};
+	int rc = -1;
+
+	archive = open_bundle(root);
+	if (!archive)
+		return -1;
+	if (read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX,
+			&manifest_text, &manifest_len) < 0 ||
+	    pkgd_manifest_parse(&runtime->manifest, manifest_text,
+				manifest_len) < 0)
+		goto out;
+	if (package_id && strcmp(package_id, runtime->manifest.id)) {
+		errno = EACCES;
+		goto out;
+	}
+	if (apphost_select_engine(runtime) < 0)
+		goto out;
+	if (read_bundle(archive, entry_path, APPHOST_SCRIPT_MAX,
+			&runtime->script_source, &runtime->script_length) < 0)
+		goto out;
+	runtime->network = pkgd_apphost_network_grant(runtime->manifest.id);
+	if (pkgd_app_open(runtime->manifest.id, runtime->network,
+			  runtime->allowed, &runtime->app) < 0)
+		goto out;
+	pkgd_app_set_permissions(
+		runtime->app,
+		pkgd_apphost_has_permission(runtime->manifest.id,
+					    PKGD_PERMISSION_NOTIFICATIONS),
+		pkgd_apphost_has_permission(runtime->manifest.id,
+					    PKGD_PERMISSION_CLIPBOARD)
+	);
+	if (action && action[0])
+		pkgd_app_set_intent_action(runtime->app, action);
+	runtime->engine = (script) {.bus = -1, .restricted = true};
+	if (runtime->script_eng->init(&runtime->engine) < 0)
+		goto out;
+	apis = pkgd_app_api_table(&api_count);
+	host = (aux_lv_script_ui_apis) {
+		.apis = apis,
+		.count = api_count,
+		.data = runtime->app,
+	};
+	runtime->ui = aux_lv_script_ui_load_apis(&runtime->engine, &host,
+						 &diag);
+	if (!runtime->ui)
+		goto out;
+	if (runtime->script_eng->eval(&runtime->engine, runtime->script_source,
+				      runtime->script_length, entry_path,
+				      false) < 0)
+		goto out;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start_ts);
+	for (;;) {
+		uint64_t elapsed_ms;
+
+		if (script_step(&runtime->engine, runtime->script_eng,
+				50, 8) < 0)
+			goto out;
+		if (!runtime->engine.objects && !runtime->engine.head)
+			break;
+		(void)clock_gettime(CLOCK_MONOTONIC, &now_ts);
+		elapsed_ms = (uint64_t)(now_ts.tv_sec - start_ts.tv_sec) * 1000U +
+			(uint64_t)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000U;
+		if (idle_ms > 0 && elapsed_ms >= idle_ms)
+			break;
+	}
+	rc = 0;
+out:
+	free(manifest_text);
+	zip_discard(archive);
+	apphost_cleanup(runtime);
+	return rc;
+}
+
 int main(int argc,char**argv){
 	int root;struct stat st;uid_t uid,gid,supplied_uid=0,supplied_gid=0;
 	const char*activity_id,*package_id=NULL,*allowed="";
 	static apphost_runtime runtime={.engine={.bus=-1}};
 	struct aux_lv_app_host host;int result;
+	bool headless_service = argc == 10 && !strcmp(argv[1], "--service");
+	bool headless_receiver = argc == 10 && !strcmp(argv[1], "--receiver");
+
+	if (headless_service || headless_receiver) {
+		char *end;
+		unsigned long idle_ms = 5000;
+
+		if (parse_fd(argv[2], &root) < 0)
+			return 2;
+		if (!pkgd_identifier_valid(argv[4]))
+			return 2;
+		errno = 0;
+		supplied_uid = strtoul(argv[6], &end, 10);
+		if (errno || *end || supplied_uid > UINT_MAX)
+			return 2;
+		errno = 0;
+		supplied_gid = strtoul(argv[7], &end, 10);
+		if (errno || *end || supplied_gid > UINT_MAX)
+			return 2;
+		uid = getuid();
+		gid = getgid();
+		if (uid < PKGD_APP_UID_BASE || uid >= PKGD_APP_UID_END ||
+		    geteuid() != uid || getegid() != gid ||
+		    supplied_uid != uid || supplied_gid != gid)
+			return 1;
+		if (fstat(root, &st) < 0 || !S_ISDIR(st.st_mode) ||
+		    st.st_uid != 0)
+			return 1;
+		if (!apphost_exec_ready())
+			return 1;
+		if (strlen(argv[8]) >= sizeof(runtime.allowed))
+			return 1;
+		strcpy(runtime.allowed, argv[8]);
+		if (headless_service) {
+			idle_ms = strtoul(argv[9], &end, 10);
+			if (!idle_ms || idle_ms > 60000)
+				idle_ms = 5000;
+		}
+		result = apphost_run_headless(
+			root, argv[3], argv[4],
+			headless_receiver ? argv[9] : NULL,
+			(unsigned int)idle_ms, &runtime
+		);
+		return result < 0 ? 1 : 0;
+	}
 	if(argc!=3&&argc!=8){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
 	if(parse_fd(argv[1],&root)<0)return 2;
 	activity_id=argc==8?argv[4]:argv[2];
@@ -585,6 +734,17 @@ int main(int argc,char**argv){
 		fprintf(stderr,"apphost: package API setup failed: %s\n",strerror(errno));
 		apphost_cleanup(&runtime);
 		return 1;
+	}
+	if (argc == 8) {
+		pkgd_app_set_permissions(
+			runtime.app,
+			pkgd_apphost_has_permission(
+				runtime.manifest.id,
+				PKGD_PERMISSION_NOTIFICATIONS),
+			pkgd_apphost_has_permission(
+				runtime.manifest.id,
+				PKGD_PERMISSION_CLIPBOARD)
+		);
 	}
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,

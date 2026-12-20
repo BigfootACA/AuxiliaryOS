@@ -25,6 +25,7 @@
 #include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<sys/syscall.h>
 #include<sys/window.h>
 #include<sys/wait.h>
 #include<syscall.h>
@@ -33,6 +34,7 @@
 #include<time.h>
 #include<tzdata.h>
 #include<unistd.h>
+#include<zip.h>
 
 #define PKGD_INDEX_MAX (4U*1024U*1024U)
 #define PKGD_ROOT_MAX 64U
@@ -162,6 +164,9 @@ typedef enum pkgd_method{
 	PKGD_METHOD_CHECK_DRIVING,
 	PKGD_METHOD_STOP,
 	PKGD_METHOD_CLEAR,
+	PKGD_METHOD_RESOLVE_INTENT,
+	PKGD_METHOD_START_SERVICE,
+	PKGD_METHOD_BROADCAST,
 }pkgd_method;
 
 typedef struct pkgd_app_child{
@@ -3114,6 +3119,429 @@ static void launch_fail(int fd){
 	_exit(127);
 }
 
+static int native_extract_memfd(int rootfd, const char *entry_path)
+{
+	int afd = -1, mfd = -1, saved;
+	struct stat st;
+	void *buf = NULL;
+	size_t used = 0, len;
+	zip_source_t *src;
+	zip_t *archive = NULL;
+	zip_stat_t zst;
+	zip_file_t *zf = NULL;
+	uint8_t *elf = NULL;
+	size_t elf_done = 0;
+
+	if (!entry_path || entry_path[0] != '/') {
+		errno = EINVAL;
+		return -1;
+	}
+	afd = openat(rootfd, "archive.zip",
+		     O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+	if (afd < 0)
+		return -1;
+	if (fstat(afd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+	    st.st_size <= 0 || (uint64_t)st.st_size > PKGD_ARCHIVE_MAX) {
+		errno = EACCES;
+		goto fail;
+	}
+	len = (size_t)st.st_size;
+	buf = malloc(len);
+	if (!buf)
+		goto fail;
+	while (used < len) {
+		ssize_t n = read(afd, (char *)buf + used, len - used);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			errno = EIO;
+			goto fail;
+		}
+		used += (size_t)n;
+	}
+	src = zip_source_buffer_create(buf, len, 1, NULL);
+	if (!src) {
+		errno = ENOMEM;
+		goto fail;
+	}
+	buf = NULL;
+	archive = zip_open_from_source(src, ZIP_RDONLY, NULL);
+	if (!archive) {
+		zip_source_free(src);
+		errno = EINVAL;
+		goto fail;
+	}
+	if (zip_stat(archive, entry_path + 1, ZIP_FL_ENC_RAW, &zst) < 0 ||
+	    !(zst.valid & ZIP_STAT_SIZE) || zst.size < 4 ||
+	    zst.size > PKGD_ENTRY_MAX) {
+		errno = ENOENT;
+		goto fail;
+	}
+	zf = zip_fopen_index(archive, zst.index, 0);
+	if (!zf) {
+		errno = EIO;
+		goto fail;
+	}
+	elf = malloc((size_t)zst.size);
+	if (!elf)
+		goto fail;
+	while (elf_done < (size_t)zst.size) {
+		zip_int64_t n = zip_fread(zf, elf + elf_done,
+					  (zip_uint64_t)(zst.size - elf_done));
+
+		if (n <= 0)
+			break;
+		elf_done += (size_t)n;
+	}
+	if (zip_fclose(zf) != 0) {
+		zf = NULL;
+		errno = EIO;
+		goto fail;
+	}
+	zf = NULL;
+	if (elf_done != (size_t)zst.size ||
+	    memcmp(elf, "\x7f" "ELF", 4) != 0) {
+		errno = ENOEXEC;
+		goto fail;
+	}
+	mfd = memfd_create("pkg-native", MFD_CLOEXEC);
+	if (mfd < 0)
+		goto fail;
+	used = 0;
+	while (used < elf_done) {
+		ssize_t n = write(mfd, elf + used, elf_done - used);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			errno = EIO;
+			goto fail;
+		}
+		used += (size_t)n;
+	}
+	(void)lseek(mfd, 0, SEEK_SET);
+	free(elf);
+	zip_discard(archive);
+	close(afd);
+	return mfd;
+fail:
+	saved = errno;
+	free(elf);
+	if (zf)
+		(void)zip_fclose(zf);
+	if (archive)
+		zip_discard(archive);
+	free(buf);
+	if (mfd >= 0)
+		close(mfd);
+	if (afd >= 0)
+		close(afd);
+	errno = saved;
+	return -1;
+}
+
+static bool mime_matches(const char *pattern, const char *mime)
+{
+	const char *pslash, *mslash;
+
+	if (!pattern || !mime)
+		return false;
+	if (!strcmp(pattern, "*/*") || !strcmp(pattern, mime))
+		return true;
+	pslash = strchr(pattern, '/');
+	mslash = strchr(mime, '/');
+	if (!pslash || !mslash)
+		return false;
+	if (!strcmp(pslash + 1, "*")) {
+		size_t plen = (size_t)(pslash - pattern);
+
+		return plen == (size_t)(mslash - mime) &&
+		       !memcmp(pattern, mime, plen);
+	}
+	return false;
+}
+
+static bool json_array_has(const cJSON *arr, const char *needle)
+{
+	if (!arr || !cJSON_IsArray(arr) || !needle || !needle[0])
+		return false;
+	for (const cJSON *it = arr->child; it; it = it->next) {
+		if (cJSON_IsString(it) && it->valuestring &&
+		    !strcmp(it->valuestring, needle))
+			return true;
+	}
+	return false;
+}
+
+static bool filter_data_matches(
+	const cJSON *data_arr, const char *mime, const char *scheme,
+	const char *host, const char *path
+)
+{
+	bool need_data = (mime && mime[0]) || (scheme && scheme[0]) ||
+		(host && host[0]) || (path && path[0]);
+
+	if (!data_arr || !cJSON_IsArray(data_arr) || !data_arr->child)
+		return !need_data;
+	if (!need_data)
+		return true;
+	for (const cJSON *d = data_arr->child; d; d = d->next) {
+		const cJSON *v;
+		bool ok = true;
+
+		v = cJSON_GetObjectItem(d, "mime");
+		if (mime && mime[0]) {
+			if (!v || !cJSON_IsString(v) ||
+			    !mime_matches(v->valuestring, mime))
+				ok = false;
+		}
+		v = cJSON_GetObjectItem(d, "scheme");
+		if (ok && scheme && scheme[0]) {
+			if (!v || !cJSON_IsString(v) ||
+			    strcmp(v->valuestring, scheme) != 0)
+				ok = false;
+		}
+		v = cJSON_GetObjectItem(d, "host");
+		if (ok && host && host[0]) {
+			if (!v || !cJSON_IsString(v) ||
+			    strcmp(v->valuestring, host) != 0)
+				ok = false;
+		}
+		v = cJSON_GetObjectItem(d, "pathPrefix");
+		if (ok && path && path[0]) {
+			if (!v || !cJSON_IsString(v) ||
+			    strncmp(path, v->valuestring,
+				    strlen(v->valuestring)) != 0)
+				ok = false;
+		}
+		if (ok)
+			return true;
+	}
+	return false;
+}
+
+static bool intent_matches_filters(
+	const char *filters_text, const char *action, const char *category,
+	const char *mime, const char *scheme, const char *host,
+	const char *path
+)
+{
+	cJSON *arr;
+	bool matched = false;
+
+	if (!filters_text || !filters_text[0] || !action || !action[0])
+		return false;
+	arr = cJSON_Parse(filters_text);
+	if (!arr || !cJSON_IsArray(arr)) {
+		cJSON_Delete(arr);
+		return false;
+	}
+	for (const cJSON *f = arr->child; f; f = f->next) {
+		const cJSON *actions = cJSON_GetObjectItem(f, "actions");
+		const cJSON *cats = cJSON_GetObjectItem(f, "categories");
+		const cJSON *data = cJSON_GetObjectItem(f, "data");
+
+		if (!json_array_has(actions, action))
+			continue;
+		if (category && category[0] && !json_array_has(cats, category))
+			continue;
+		if (!filter_data_matches(data, mime, scheme, host, path))
+			continue;
+		matched = true;
+		break;
+	}
+	cJSON_Delete(arr);
+	return matched;
+}
+
+static int package_spawn_headless(
+	int bus, const pkgd_record *record, const char *mode_flag,
+	const char *entry_path, const char *extra_arg
+)
+{
+	uid_t uid = record->runtime;
+	gid_t gid = record->runtime;
+	char root_path[PKGD_PATH_MAX], fd_text[24], uid_text[24], gid_text[24];
+	char appns[CONF_PATH_MAX], allowed[1024];
+	char *args[11];
+	int rootfd = -1, result = -1, ready[2] = {-1, -1};
+	int dropped[2] = {-1, -1}, executed[2] = {-1, -1};
+	pid_t child;
+	struct stat st;
+	pkgd_manifest *verified;
+
+	launch_reap();
+	if (child_count >= PKGD_MAX) {
+		errno = EAGAIN;
+		return -1;
+	}
+	if (!entry_path || entry_path[0] != '/') {
+		errno = EINVAL;
+		return -1;
+	}
+	if (format(root_path, sizeof(root_path), "%s/%s",
+		   PKGD_STORE, record->root) < 0)
+		return -1;
+	rootfd = open(root_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (rootfd < 0)
+		return -1;
+	if (fstat(rootfd, &st) < 0 || st.st_uid != 0) {
+		errno = EACCES;
+		goto done;
+	}
+	verified = verified_manifest(bus, record);
+	if (!verified)
+		goto done;
+	free(verified);
+	if (format(fd_text, sizeof(fd_text), "%d", 3) < 0 ||
+	    format(uid_text, sizeof(uid_text), "%u", (unsigned int)uid) < 0 ||
+	    format(gid_text, sizeof(gid_text), "%u", (unsigned int)gid) < 0 ||
+	    app_namespace_name(record->manifest.id, appns, sizeof(appns)) < 0) {
+		errno = EINVAL;
+		goto done;
+	}
+	if (pkgd_network_allowlist(bus, allowed, sizeof(allowed)) < 0)
+		allowed[0] = '\0';
+	args[0] = "/bin/apphost";
+	args[1] = (char *)mode_flag;
+	args[2] = fd_text;
+	args[3] = (char *)entry_path;
+	args[4] = (char *)record->manifest.id;
+	args[5] = (char *)record->manifest.id;
+	args[6] = uid_text;
+	args[7] = gid_text;
+	args[8] = allowed;
+	args[9] = (char *)(extra_arg ? extra_arg : "5000");
+	args[10] = NULL;
+	if (pipe2(ready, O_CLOEXEC) < 0 || pipe2(dropped, O_CLOEXEC) < 0 ||
+	    pipe2(executed, O_CLOEXEC) < 0)
+		goto done;
+	child = fork();
+	if (child < 0)
+		goto done;
+	if (!child) {
+		char byte;
+		int error;
+		char *const empty_env[] = {NULL};
+		struct __user_cap_header_struct cap_header = {
+			.version = _LINUX_CAPABILITY_VERSION_3,
+			.pid = 0,
+		};
+		struct __user_cap_data_struct no_caps[2] = {{0}};
+
+		close(ready[1]);
+		close(dropped[0]);
+		close(executed[0]);
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ||
+		    setgroups(0, NULL) < 0 || setgid(gid) < 0 ||
+		    setuid(uid) < 0 || capset(&cap_header, no_caps) < 0 ||
+		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL,
+			  0, 0, 0) < 0 ||
+		    signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+			_exit(127);
+		if (write(dropped[1], "x", 1) != 1)
+			_exit(127);
+		close(dropped[1]);
+		struct pollfd waiting = {.fd = ready[0], .events = POLLIN};
+
+		if (poll(&waiting, 1, 15000) <= 0 ||
+		    read(ready[0], &byte, 1) != 1)
+			launch_fail(executed[1]);
+		if (dup2(rootfd, 3) < 0 || fcntl(3, F_SETFD, 0) < 0 ||
+		    dup2(executed[1], 4) < 0 || fcntl(4, F_SETFD, 0) < 0)
+			launch_fail(executed[1]);
+		if (close_range(5, ~0U, 0) < 0)
+			launch_fail(4);
+		execve(args[0], args, empty_env);
+		error = errno ? errno : EIO;
+		(void)write(4, &error, sizeof(error));
+		_exit(127);
+	}
+	close(ready[0]);
+	ready[0] = -1;
+	close(dropped[1]);
+	dropped[1] = -1;
+	close(executed[1]);
+	executed[1] = -1;
+	{
+		struct pollfd idp = {.fd = dropped[0], .events = POLLIN};
+		char byte;
+
+		if (poll(&idp, 1, 15000) <= 0 ||
+		    read(dropped[0], &byte, 1) != 1) {
+			(void)child_stop(child, true);
+			errno = EACCES;
+			goto done;
+		}
+	}
+	close(dropped[0]);
+	dropped[0] = -1;
+	if (conf_namespace_register_client(bus, child, uid, appns) < 0) {
+		int saved = errno;
+
+		(void)child_stop(child, true);
+		errno = saved;
+		goto done;
+	}
+	if (write(ready[1], "x", 1) != 1) {
+		int saved = errno;
+
+		(void)child_stop(child, true);
+		(void)conf_namespace_unregister_client(bus, child, uid);
+		errno = saved;
+		goto done;
+	}
+	close(ready[1]);
+	ready[1] = -1;
+	{
+		struct pollfd ep = {.fd = executed[0], .events = POLLIN};
+		int exec_error = 0;
+		ssize_t er;
+
+		if (poll(&ep, 1, 15000) <= 0) {
+			(void)child_stop(child, true);
+			(void)conf_namespace_unregister_client(bus, child, uid);
+			errno = EIO;
+			goto done;
+		}
+		er = read(executed[0], &exec_error, sizeof(exec_error));
+		if (er != sizeof(exec_error) || exec_error) {
+			int saved = er == sizeof(exec_error) && exec_error ?
+				exec_error : EIO;
+
+			(void)child_stop(child, true);
+			(void)conf_namespace_unregister_client(bus, child, uid);
+			errno = saved;
+			goto done;
+		}
+	}
+	if (child_count < PKGD_MAX) {
+		children[child_count].pid = child;
+		snprintf(children[child_count].id,
+			 sizeof(children[child_count].id), "%s",
+			 record->manifest.id);
+		child_count++;
+	}
+	result = 0;
+done:
+	if (rootfd >= 0)
+		close(rootfd);
+	if (ready[0] >= 0)
+		close(ready[0]);
+	if (ready[1] >= 0)
+		close(ready[1]);
+	if (dropped[0] >= 0)
+		close(dropped[0]);
+	if (dropped[1] >= 0)
+		close(dropped[1]);
+	if (executed[0] >= 0)
+		close(executed[0]);
+	if (executed[1] >= 0)
+		close(executed[1]);
+	return result;
+}
+
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,
 	int attach_fd,pid_t*out_pid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
@@ -3124,8 +3552,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX],cgroup[PKGD_PATH_MAX];
 	char allowed[1024];char*args[9];
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
-	int executed[2]={-1,-1};pid_t child;
+	int executed[2]={-1,-1}, native_fd=-1;
 	const bool delegated=attach_fd>=0;
+	bool is_native=false;
+	char app_env[PKGD_ACTIVITY_ID_MAX+32];
+	pid_t child;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
 	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
@@ -3146,14 +3577,37 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(fstat(rootfd,&st)<0||st.st_uid!=0){errno=EACCES;goto done;}
 	pkgd_manifest*verified=verified_manifest(bus,record);
 	if(!verified)goto done;
+	is_native = !strcmp(verified->runtime_kind, "native");
 	free(verified);
+	if (is_native) {
+		if (!record->signer[0]) {
+			errno = EACCES;
+			goto done;
+		}
+		native_fd = native_extract_memfd(rootfd, selected->view);
+		if (native_fd < 0)
+			goto done;
+	}
 	if(format(fd_text,sizeof(fd_text),"%d",3)<0||
 	   format(uid_text,sizeof(uid_text),"%u",(unsigned)uid)<0||
 	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
 	if(pkgd_network_allowlist(bus,allowed,sizeof(allowed))<0)allowed[0]=0;
-	args[0]="/bin/apphost";args[1]=fd_text;args[2]=activity_path;
-	args[3]=(char*)record->manifest.id;args[4]=(char*)selected->id;
-	args[5]=uid_text;args[6]=gid_text;args[7]=allowed;args[8]=NULL;
+	if (is_native) {
+		args[0] = (char *)record->manifest.id;
+		args[1] = NULL;
+		snprintf(app_env, sizeof(app_env),
+			 "AUXILIARYOS_APPLICATION_ID=%s", record->manifest.id);
+	} else {
+		args[0] = "/bin/apphost";
+		args[1] = fd_text;
+		args[2] = activity_path;
+		args[3] = (char *)record->manifest.id;
+		args[4] = (char *)selected->id;
+		args[5] = uid_text;
+		args[6] = gid_text;
+		args[7] = allowed;
+		args[8] = NULL;
+	}
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
 	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0||
 	   pipe2(executed,O_CLOEXEC)<0)goto done;
@@ -3183,6 +3637,21 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||
 		   dup2(executed[1],4)<0||fcntl(4,F_SETFD,0)<0)
 			launch_fail(executed[1]);
+		if (is_native) {
+			char *const native_env[] = {app_env, NULL};
+
+			if (dup2(native_fd, 5) < 0 || fcntl(5, F_SETFD, 0) < 0)
+				launch_fail(4);
+			if (close_range(6, ~0U, 0) < 0)
+				launch_fail(4);
+			error = 0;
+			if (write(4, &error, sizeof(error)) != sizeof(error))
+				_exit(127);
+			close(4);
+			(void)syscall(SYS_execveat, 5, "", args,
+				      native_env, AT_EMPTY_PATH);
+			_exit(127);
+		}
 		if(close_range(5,~0U,0)<0)launch_fail(4);
 #ifdef PKGD_TEST
 		if(test_hold_launch){
@@ -3259,6 +3728,8 @@ done:
 	if(executed[1]>=0)close(executed[1]);
 	if(attach_fd>=0)close(attach_fd);
 	if(rootfd>=0)close(rootfd);
+	if (native_fd >= 0)
+		close(native_fd);
 	free(records);return result;
 }
 
@@ -3377,6 +3848,208 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		pkgd_record*record=NULL;
 		if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){result=-errno;goto done;}
 		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_clear(id)<0?-errno:0;
+		goto done;
+	}
+	if (operation == PKGD_METHOD_RESOLVE_INTENT) {
+		char action[PKGD_FILTER_ACTION_MAX];
+		char category[PKGD_FILTER_CATEGORY_MAX];
+		char mime[PKGD_FILTER_MIME_MAX];
+		char scheme[PKGD_FILTER_SCHEME_MAX];
+		char host[PKGD_FILTER_HOST_MAX];
+		char path[PKGD_FILTER_PATH_MAX];
+		ipcbus_writer writer;
+
+		if (text(ipcbus_view_get(msg->value, "action"),
+			 action, sizeof(action), true) < 0 ||
+		    text(ipcbus_view_get(msg->value, "category"),
+			 category, sizeof(category), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "mime"),
+			 mime, sizeof(mime), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "scheme"),
+			 scheme, sizeof(scheme), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "host"),
+			 host, sizeof(host), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "path"),
+			 path, sizeof(path), false) < 0)
+			return -EINVAL;
+		if (index_load(&records, &count) < 0) {
+			result = -errno;
+			goto done;
+		}
+		ipcbus_writer_init(&writer, NULL, 0);
+		ipcbus_write_array_begin(&writer);
+		for (size_t i = 0; i < count; i++) {
+			const pkgd_record *rec = &records[i];
+
+			if (!rec->registered)
+				continue;
+			if (msg->uid && rec->owner != msg->uid)
+				continue;
+			for (size_t j = 0; j < rec->manifest.activity_count; j++) {
+				const pkgd_activity *act =
+					&rec->manifest.activities[j];
+
+				if (msg->uid && rec->owner != msg->uid &&
+				    !act->exported)
+					continue;
+				if (!intent_matches_filters(
+					act->filters_json, action, category,
+					mime, scheme, host, path))
+					continue;
+				ipcbus_write_map_begin(&writer);
+				ipcbus_write_key(&writer, "id");
+				ipcbus_write_string(&writer, rec->manifest.id);
+				ipcbus_write_key(&writer, "activity");
+				ipcbus_write_string(&writer, act->id);
+				ipcbus_write_key(&writer, "name");
+				ipcbus_write_string(&writer, rec->manifest.name);
+				ipcbus_write_key(&writer, "runtime");
+				ipcbus_write_string(&writer,
+						    rec->manifest.runtime_kind);
+				ipcbus_write_key(&writer, "exported");
+				ipcbus_write_bool(&writer, act->exported);
+				ipcbus_write_map_end(&writer);
+			}
+		}
+		ipcbus_write_array_end(&writer);
+		result = ipcbus_reply_writer(call, 0, &writer) < 0 ? -errno : 0;
+		ipcbus_writer_fini(&writer);
+		goto done;
+	}
+	if (operation == PKGD_METHOD_START_SERVICE) {
+		char svc_id[PKGD_ACTIVITY_ID_MAX];
+		char idle_buf[24];
+		pkgd_record *record = NULL;
+		const pkgd_service_entry *svc = NULL;
+
+		if (text(ipcbus_view_get(msg->value, "id"),
+			 id, sizeof(id), true) < 0 ||
+		    text(ipcbus_view_get(msg->value, "service"),
+			 svc_id, sizeof(svc_id), true) < 0 ||
+		    !pkgd_identifier_valid(id) ||
+		    !pkgd_identifier_valid(svc_id))
+			return -EINVAL;
+		if (index_load(&records, &count) < 0 ||
+		    record_find(records, count, id, &record) < 0) {
+			result = -errno;
+			goto done;
+		}
+		if (!record->registered) {
+			result = -ENOENT;
+			goto done;
+		}
+		for (size_t i = 0; i < record->manifest.service_count; i++) {
+			if (!strcmp(record->manifest.services[i].id, svc_id)) {
+				svc = &record->manifest.services[i];
+				break;
+			}
+		}
+		if (!svc) {
+			result = -ENOENT;
+			goto done;
+		}
+		if (msg->uid && record->owner != msg->uid && !svc->exported) {
+			result = -EACCES;
+			goto done;
+		}
+		snprintf(idle_buf, sizeof(idle_buf), "%d",
+			 svc->idle_ms > 0 ? svc->idle_ms : 5000);
+		result = package_spawn_headless(bus, record, "--service",
+						svc->entry, idle_buf) < 0 ?
+			-errno : 0;
+		goto done;
+	}
+	if (operation == PKGD_METHOD_BROADCAST) {
+		char action[PKGD_FILTER_ACTION_MAX];
+		char category[PKGD_FILTER_CATEGORY_MAX];
+		char mime[PKGD_FILTER_MIME_MAX];
+		char scheme[PKGD_FILTER_SCHEME_MAX];
+		char host[PKGD_FILTER_HOST_MAX];
+		char path[PKGD_FILTER_PATH_MAX];
+		struct {
+			const pkgd_record *rec;
+			const pkgd_receiver *rcv;
+		} targets[8];
+		size_t target_count = 0;
+		size_t dispatched = 0;
+		ipcbus_writer writer;
+
+		if (text(ipcbus_view_get(msg->value, "action"),
+			 action, sizeof(action), true) < 0 ||
+		    text(ipcbus_view_get(msg->value, "category"),
+			 category, sizeof(category), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "mime"),
+			 mime, sizeof(mime), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "scheme"),
+			 scheme, sizeof(scheme), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "host"),
+			 host, sizeof(host), false) < 0 ||
+		    text(ipcbus_view_get(msg->value, "path"),
+			 path, sizeof(path), false) < 0)
+			return -EINVAL;
+		if (index_load(&records, &count) < 0) {
+			result = -errno;
+			goto done;
+		}
+		for (size_t i = 0; i < count && target_count < 8; i++) {
+			const pkgd_record *rec = &records[i];
+
+			if (!rec->registered)
+				continue;
+			if (msg->uid && rec->owner != msg->uid)
+				continue;
+			for (size_t j = 0;
+			     j < rec->manifest.receiver_count &&
+			     target_count < 8; j++) {
+				const pkgd_receiver *rcv =
+					&rec->manifest.receivers[j];
+				const char *entry = rcv->entry[0] ?
+					rcv->entry : rcv->script;
+
+				if (!entry[0])
+					continue;
+				if (msg->uid && rec->owner != msg->uid &&
+				    !rcv->exported)
+					continue;
+				if (!intent_matches_filters(
+					rcv->filters_json, action, category,
+					mime, scheme, host, path))
+					continue;
+				targets[target_count].rec = rec;
+				targets[target_count].rcv = rcv;
+				target_count++;
+			}
+		}
+		/* Order matched receivers by descending priority. */
+		for (size_t i = 1; i < target_count; i++) {
+			for (size_t j = i;
+			     j > 0 &&
+			     targets[j].rcv->priority >
+			     targets[j - 1].rcv->priority; j--) {
+				const pkgd_record *tr = targets[j].rec;
+				const pkgd_receiver *tv = targets[j].rcv;
+
+				targets[j] = targets[j - 1];
+				targets[j - 1].rec = tr;
+				targets[j - 1].rcv = tv;
+			}
+		}
+		for (size_t i = 0; i < target_count; i++) {
+			const char *entry = targets[i].rcv->entry[0] ?
+				targets[i].rcv->entry : targets[i].rcv->script;
+
+			if (package_spawn_headless(bus, targets[i].rec,
+						   "--receiver", entry,
+						   action) == 0)
+				dispatched++;
+		}
+		ipcbus_writer_init(&writer, NULL, 0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer, "dispatched");
+		ipcbus_write_int(&writer, (int64_t)dispatched);
+		ipcbus_write_map_end(&writer);
+		result = ipcbus_reply_writer(call, 0, &writer) < 0 ? -errno : 0;
+		ipcbus_writer_fini(&writer);
 		goto done;
 	}
 done:
@@ -4104,6 +4777,12 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_create_method(bus,PKGD_PATH,"PrepareDelegated",apps_prepare_builtin,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
+	   ipcbus_create_method(bus, PKGD_PATH, "ResolveIntent", method,
+				(void *)(uintptr_t)PKGD_METHOD_RESOLVE_INTENT) < 0 ||
+	   ipcbus_create_method(bus, PKGD_PATH, "StartService", method,
+				(void *)(uintptr_t)PKGD_METHOD_START_SERVICE) < 0 ||
+	   ipcbus_create_method(bus, PKGD_PATH, "Broadcast", method,
+				(void *)(uintptr_t)PKGD_METHOD_BROADCAST) < 0 ||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Enumerate",apps_list,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Unregister",apps_unregister,NULL)<0){

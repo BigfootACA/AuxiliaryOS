@@ -56,6 +56,10 @@ struct pkgd_app{
 	uint64_t state_revision;
 	/* The manifest asked for the network and the system granted it. */
 	bool network;
+	bool enforce_permissions;
+	bool notify_granted;
+	bool clipboard_granted;
+	char intent_action[PKGD_FILTER_ACTION_MAX];
 	const char*allowed[PKGD_APP_ALLOWED_MAX];
 	size_t allowed_count;
 };
@@ -311,12 +315,52 @@ static int app_info(
 	    ipcbus_value_set(map, "namespace",
 			     ipcbus_value_string(app->namespace)) < 0 ||
 	    ipcbus_value_set(map, "network",
-			     ipcbus_value_bool(app->network)) < 0) {
+			     ipcbus_value_bool(app->network)) < 0 ||
+	    ipcbus_value_set(map, "notifications",
+			     ipcbus_value_bool(!app->enforce_permissions ||
+					       app->notify_granted)) < 0 ||
+	    ipcbus_value_set(map, "clipboard",
+			     ipcbus_value_bool(!app->enforce_permissions ||
+					       app->clipboard_granted)) < 0 ||
+	    (app->intent_action[0] &&
+	     ipcbus_value_set(map, "action",
+			      ipcbus_value_string(app->intent_action)) < 0)) {
 		ipcbus_value_free(map);
 		return -1;
 	}
 	result->value = map;
 	return 0;
+}
+
+static int app_has_permission(
+	struct script *script, script_value *args,
+	size_t count, script_value *result
+)
+{
+	pkgd_app *app = app_of(script);
+	const char *perm;
+	bool granted = false;
+
+	(void)count;
+	if (!app) {
+		errno = ENOENT;
+		return -1;
+	}
+	perm = value_string(args, NULL);
+	if (!perm || !perm[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!strcmp(perm, PKGD_PERMISSION_NETWORK))
+		granted = app->network;
+	else if (!strcmp(perm, PKGD_PERMISSION_NOTIFICATIONS))
+		granted = !app->enforce_permissions || app->notify_granted;
+	else if (!strcmp(perm, PKGD_PERMISSION_CLIPBOARD))
+		granted = !app->enforce_permissions || app->clipboard_granted;
+	else
+		granted = pkgd_apphost_has_permission(app->id, perm);
+	result->value = ipcbus_value_bool(granted);
+	return result->value ? 0 : -1;
 }
 
 static int app_timer_after(
@@ -615,6 +659,10 @@ static int app_notify_send(
 		errno = ENOENT;
 		return -1;
 	}
+	if (app->enforce_permissions && !app->notify_granted) {
+		errno = EPERM;
+		return -1;
+	}
 	title = value_string(args, &tlen);
 	if (!title || !tlen || tlen >= PKGD_APP_NOTIFY_TITLE_MAX) {
 		errno = EINVAL;
@@ -670,6 +718,10 @@ static int app_notify_dismiss(
 	(void)result;
 	if (!app) {
 		errno = ENOENT;
+		return -1;
+	}
+	if (app->enforce_permissions && !app->notify_granted) {
+		errno = EPERM;
 		return -1;
 	}
 	if (!ipcbus_value_as_int(args[0].value, &id) || id <= 0) {
@@ -774,15 +826,19 @@ static int app_clipboard_get(
 	size_t count, script_value *result
 )
 {
+	pkgd_app *app = app_of(script);
 	aux_lv_window *win = aux_lv_window_for_display(NULL);
 	gui_window_client *client = win ? aux_lv_window_client(win) : NULL;
 	gui_window_clipboard_status status;
 	gui_window_clipboard_read rd;
 	char *buf;
 
-	(void)script;
 	(void)args;
 	(void)count;
+	if (app && app->enforce_permissions && !app->clipboard_granted) {
+		errno = EPERM;
+		return -1;
+	}
 	if (!client || !(client->caps.features & WINDOW_FEATURE_CLIPBOARD)) {
 		errno = ENOTSUP;
 		return -1;
@@ -820,15 +876,19 @@ static int app_clipboard_set(
 	size_t count, script_value *result
 )
 {
+	pkgd_app *app = app_of(script);
 	aux_lv_window *win = aux_lv_window_for_display(NULL);
 	gui_window_client *client = win ? aux_lv_window_client(win) : NULL;
 	const char *text;
 	size_t len = 0;
 	uint64_t gen = 0;
 
-	(void)script;
 	(void)count;
 	(void)result;
+	if (app && app->enforce_permissions && !app->clipboard_granted) {
+		errno = EPERM;
+		return -1;
+	}
 	if (!client || !(client->caps.features & WINDOW_FEATURE_CLIPBOARD)) {
 		errno = ENOTSUP;
 		return -1;
@@ -849,6 +909,7 @@ static const script_api app_apis[]={
 	{"conf.delete","s",'-',app_conf_delete},
 	{"net.http","svv?",'v',app_net_http},
 	{"app.info", "", 'v', app_info},
+	{"app.has_permission", "s", 'v', app_has_permission},
 	{"timer.after", "ic", 'o', app_timer_after},
 	{"timer.cancel", "o", '-', app_timer_cancel},
 	{"storage.read", "s", 'v', app_storage_read},
@@ -936,6 +997,28 @@ int pkgd_app_open(const char*id,bool network,const char*allowed,pkgd_app**app){
 	}
 	*app=created;
 	return 0;
+}
+
+void pkgd_app_set_permissions(
+	pkgd_app *app, bool notifications, bool clipboard
+)
+{
+	if (!app)
+		return;
+	app->enforce_permissions = true;
+	app->notify_granted = notifications;
+	app->clipboard_granted = clipboard;
+}
+
+void pkgd_app_set_intent_action(pkgd_app *app, const char *action)
+{
+	if (!app)
+		return;
+	if (!action || !action[0]) {
+		app->intent_action[0] = '\0';
+		return;
+	}
+	snprintf(app->intent_action, sizeof(app->intent_action), "%s", action);
 }
 
 void pkgd_app_close(pkgd_app*app){

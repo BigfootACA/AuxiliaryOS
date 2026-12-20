@@ -30,6 +30,9 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_ADDRESS_MAX 64U
 #define PKGD_ADDRESS_COUNT_MAX 16U
 #define PKGD_PERMISSION_NETWORK "aux.permission.network"
+#define PKGD_PERMISSION_NOTIFICATIONS "aux.permission.notifications"
+#define PKGD_PERMISSION_CLIPBOARD "aux.permission.clipboard"
+#define PKGD_PERMISSION_FILES "aux.permission.portal.files"
 #define PKGD_APP_ID_MAX (CONF_NAMESPACE_NAME_MAX - sizeof("app/"))
 #define PKGD_CALL_TIMEOUT 150000
 #define PKGD_PROMPT_TIMEOUT 120000
@@ -141,9 +144,16 @@ struct script_api;
 struct pkgd_app;
 extern const struct script_api*pkgd_app_api_table(size_t*count);
 extern int pkgd_app_open(const char*id,bool network,const char*allowed,struct pkgd_app**app);
+extern void pkgd_app_set_permissions(
+	struct pkgd_app *app, bool notifications, bool clipboard
+);
+extern void pkgd_app_set_intent_action(
+	struct pkgd_app *app, const char *action
+);
 extern void pkgd_app_close(struct pkgd_app*app);
 extern int pkgd_network_allowlist(int bus,char*text,size_t size);
 extern bool pkgd_permission_granted(int bus,const char*id,const char*permission);
 extern bool pkgd_effective_network(int bus,const char*id,const pkgd_manifest*manifest);
+extern bool pkgd_apphost_has_permission(const char *id, const char *permission);
 extern bool pkgd_apphost_network_grant(const char*id);
 #endif

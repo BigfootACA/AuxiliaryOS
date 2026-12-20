@@ -76,12 +76,143 @@ static int launch(const char*id,const char*activity){
 	return result;
 }
 
+static int resolve_intent(const char *action, const char *mime,
+			  const char *scheme)
+{
+	int bus = ipcbus_create(), result = 1;
+	ipcbus_writer writer;
+	ipcbus_result reply = {0};
+
+	if (bus < 0) {
+		perror("pkg resolve");
+		return 1;
+	}
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "action");
+	ipcbus_write_string(&writer, action);
+	if (mime && mime[0]) {
+		ipcbus_write_key(&writer, "mime");
+		ipcbus_write_string(&writer, mime);
+	}
+	if (scheme && scheme[0]) {
+		ipcbus_write_key(&writer, "scheme");
+		ipcbus_write_string(&writer, scheme);
+	}
+	ipcbus_write_map_end(&writer);
+	if (ipcbus_call_method_writer(bus, PKGD_PATH, "ResolveIntent",
+				      &writer, &reply) >= 0 &&
+	    reply.status >= 0) {
+		size_t n = ipcbus_view_count(reply.value);
+
+		puts("id\tactivity\truntime");
+		for (size_t i = 0; i < n; i++) {
+			ipcbus_view it = ipcbus_view_at(reply.value, i);
+			const char *id = ipcbus_view_string(
+				ipcbus_view_get(it, "id"), NULL);
+			const char *act = ipcbus_view_string(
+				ipcbus_view_get(it, "activity"), NULL);
+			const char *rt = ipcbus_view_string(
+				ipcbus_view_get(it, "runtime"), NULL);
+
+			if (id && act)
+				printf("%s\t%s\t%s\n", id, act, rt ? rt : "");
+		}
+		result = 0;
+	} else {
+		fprintf(stderr, "pkg: resolve %s: %s\n", action,
+			reply.status < 0 ? strerror((int)-reply.status) :
+			strerror(errno));
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return result;
+}
+
+static int start_service(const char *id, const char *service)
+{
+	int bus = ipcbus_create(), result = 1;
+	ipcbus_writer writer;
+	ipcbus_result reply = {0};
+
+	if (bus < 0) {
+		perror("pkg start-service");
+		return 1;
+	}
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "id");
+	ipcbus_write_string(&writer, id);
+	ipcbus_write_key(&writer, "service");
+	ipcbus_write_string(&writer, service);
+	ipcbus_write_map_end(&writer);
+	if (ipcbus_call_method_writer(bus, PKGD_PATH, "StartService",
+				      &writer, &reply) >= 0 &&
+	    reply.status >= 0) {
+		result = 0;
+	} else {
+		fprintf(stderr, "pkg: start-service %s/%s: %s\n", id, service,
+			reply.status < 0 ? strerror((int)-reply.status) :
+			strerror(errno));
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return result;
+}
+
+static int send_broadcast(const char *action)
+{
+	int bus = ipcbus_create(), result = 1;
+	ipcbus_writer writer;
+	ipcbus_result reply = {0};
+
+	if (bus < 0) {
+		perror("pkg broadcast");
+		return 1;
+	}
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "action");
+	ipcbus_write_string(&writer, action);
+	ipcbus_write_map_end(&writer);
+	if (ipcbus_call_method_writer(bus, PKGD_PATH, "Broadcast",
+				      &writer, &reply) >= 0 &&
+	    reply.status >= 0) {
+		int64_t dispatched = 0;
+
+		(void)ipcbus_view_int(ipcbus_view_get(reply.value,
+						      "dispatched"),
+				      &dispatched);
+		printf("dispatched=%lld\n", (long long)dispatched);
+		result = 0;
+	} else {
+		fprintf(stderr, "pkg: broadcast %s: %s\n", action,
+			reply.status < 0 ? strerror((int)-reply.status) :
+			strerror(errno));
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return result;
+}
+
 int pkg_main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"install"))return install(argv[2],false);
 	if(argc==4&&!strcmp(argv[1],"install")&&!strcmp(argv[2],"--override"))return install(argv[3],true);
 	if(argc==2&&!strcmp(argv[1],"list"))return call_list();
 	if(argc==3&&!strcmp(argv[1],"remove"))return call_mutation("Remove","id",argv[2]);
 	if(argc>=3&&!strcmp(argv[1],"launch"))return launch(argv[2],argc>3?argv[3]:NULL);
-	fprintf(stderr,"Usage: pkg install [--override] PATH|list|remove ID|launch ID [ACTIVITY]\n");
+	if (argc >= 3 && !strcmp(argv[1], "resolve"))
+		return resolve_intent(argv[2], argc > 3 ? argv[3] : NULL,
+				      argc > 4 ? argv[4] : NULL);
+	if (argc == 4 && !strcmp(argv[1], "start-service"))
+		return start_service(argv[2], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "broadcast"))
+		return send_broadcast(argv[2]);
+	fprintf(stderr, "Usage: pkg install [--override] PATH|list|remove ID|"
+		"launch ID [ACTIVITY]|resolve ACTION [MIME] [SCHEME]|"
+		"start-service ID SERVICE|broadcast ACTION\n");
 	return 2;
 }

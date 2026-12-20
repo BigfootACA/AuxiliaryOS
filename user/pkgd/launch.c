@@ -3,36 +3,70 @@
 #include<ipcbus.h>
 #include<string.h>
 
-bool pkgd_apphost_network_grant(const char*id){
-	int bus=ipcbus_create();bool granted=false;int64_t cursor=0;
-	if(bus<0)return false;
-	for(;;){
-		ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
-		int64_t next=0;
-		ipcbus_writer_init(&writer,NULL,0);
+bool pkgd_apphost_has_permission(const char *id, const char *permission)
+{
+	int bus;
+	bool granted = false;
+	int64_t cursor = 0;
+
+	if (!id || !id[0] || !permission || !permission[0])
+		return false;
+	bus = ipcbus_create();
+	if (bus < 0)
+		return false;
+	for (;;) {
+		ipcbus_writer writer;
+		ipcbus_result reply = {.timeout_ms = PKGD_CALL_TIMEOUT};
+		int64_t next = 0;
+
+		ipcbus_writer_init(&writer, NULL, 0);
 		ipcbus_write_map_begin(&writer);
-		ipcbus_write_key(&writer,"cursor");ipcbus_write_int(&writer,cursor);
+		ipcbus_write_key(&writer, "cursor");
+		ipcbus_write_int(&writer, cursor);
 		ipcbus_write_map_end(&writer);
-		if(ipcbus_call_method_writer(bus,PKGD_PATH,"Grants",&writer,&reply)>=0&&reply.status>=0){
-			ipcbus_view entries=ipcbus_view_get(reply.value,"entries");
-			(void)ipcbus_view_int(ipcbus_view_get(reply.value,"next"),&next);
-			for(size_t i=0;entries.at&&i<ipcbus_view_count(entries);i++){
-				ipcbus_view entry=ipcbus_view_at(entries,i);
-				const char*entry_id=ipcbus_view_string(ipcbus_view_get(entry,"id"),NULL);
+		if (ipcbus_call_method_writer(bus, PKGD_PATH, "Grants",
+					      &writer, &reply) >= 0 &&
+		    reply.status >= 0) {
+			ipcbus_view entries = ipcbus_view_get(reply.value,
+							      "entries");
+			(void)ipcbus_view_int(ipcbus_view_get(reply.value,
+							      "next"), &next);
+			for (size_t i = 0;
+			     entries.at && i < ipcbus_view_count(entries);
+			     i++) {
+				ipcbus_view entry = ipcbus_view_at(entries, i);
+				const char *entry_id = ipcbus_view_string(
+					ipcbus_view_get(entry, "id"), NULL);
 				ipcbus_view grants;
-				if(!entry_id||strcmp(entry_id,id))continue;
-				grants=ipcbus_view_get(entry,"grants");
-				for(size_t j=0;grants.at&&j<ipcbus_view_count(grants);j++){
-					const char*name=ipcbus_view_string(ipcbus_view_get(
-						ipcbus_view_at(grants,j),"name"),NULL);
-					if(name&&!strcmp(name,PKGD_PERMISSION_NETWORK))granted=true;
+
+				if (!entry_id || strcmp(entry_id, id))
+					continue;
+				grants = ipcbus_view_get(entry, "grants");
+				for (size_t j = 0;
+				     grants.at && j < ipcbus_view_count(grants);
+				     j++) {
+					const char *name = ipcbus_view_string(
+						ipcbus_view_get(
+							ipcbus_view_at(grants, j),
+							"name"),
+						NULL);
+
+					if (name && !strcmp(name, permission))
+						granted = true;
 				}
 			}
 		}
-		ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);
-		if(granted||next<=cursor)break;
-		cursor=next;
+		ipcbus_result_release(bus, &reply);
+		ipcbus_writer_fini(&writer);
+		if (granted || next <= cursor)
+			break;
+		cursor = next;
 	}
 	ipcbus_destroy(bus);
 	return granted;
+}
+
+bool pkgd_apphost_network_grant(const char *id)
+{
+	return pkgd_apphost_has_permission(id, PKGD_PERMISSION_NETWORK);
 }
