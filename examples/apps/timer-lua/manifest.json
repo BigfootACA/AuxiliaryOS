@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.demo.timer",
+  "version": {
+    "name": "1.0.0",
+    "code": 1
+  },
+  "minimumFramework": 1,
+  "label": {
+    "default": "Lua Timer Demo"
+  },
+  "runtime": {
+    "kind": "script",
+    "engine": "lua"
+  },
+  "permissions": {
+    "uses": [
+      "aux.permission.notifications"
+    ]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.demo.timer.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.lua"
+      },
+      "filters": [
+        {
+          "actions": [
+            "org.auxiliaryos.intent.action.MAIN"
+          ],
+          "categories": [
+            "org.auxiliaryos.intent.category.LAUNCHER"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "id": "org.auxiliaryos.demo.notes",
+  "version": {
+    "name": "1.0.0",
+    "code": 1
+  },
+  "minimumFramework": 1,
+  "label": {
+    "default": "JS Notes Demo"
+  },
+  "runtime": {
+    "kind": "script",
+    "engine": "js"
+  },
+  "permissions": {
+    "uses": [
+      "aux.permission.notifications",
+      "aux.permission.clipboard"
+    ]
+  },
+  "activities": [
+    {
+      "id": "org.auxiliaryos.demo.notes.Main",
+      "exported": true,
+      "entry": {
+        "view": "/views/main.xml",
+        "css": "/styles/main.css",
+        "script": "/scripts/main.js"
+      },
+      "filters": [
+        {
+          "actions": [
+            "org.auxiliaryos.intent.action.MAIN"
+          ],
+          "categories": [
+            "org.auxiliaryos.intent.category.LAUNCHER"
+          ]
+        },
+        {
+          "actions": [
+            "org.auxiliaryos.intent.action.VIEW"
+          ],
+          "data": [
+            {
+              "mime": "text/*"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "org.auxiliaryos.demo.notes.Sync",
+      "exported": true,
+      "entry": "/scripts/service.js",
+      "activation": "explicit",
+      "idleMs": 3000
+    }
+  ],
+  "receivers": [
+    {
+      "name": "org.auxiliaryos.demo.notes.PingReceiver",
+      "exported": true,
+      "entry": "/scripts/receiver.js",
+      "priority": 100,
+      "filters": [
+        {
+          "actions": [
+            "org.auxiliaryos.demo.notes.action.PING"
+          ]
+        }
+      ]
+    }
+  ]
+}

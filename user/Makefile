@@ -98,6 +98,7 @@ include $(TOPDIR)/user/script/Makefile
 include $(TOPDIR)/user/pkgd/Makefile
 include $(TOPDIR)/user/apphost/Makefile
 include $(TOPDIR)/user/xml-demo/Makefile
+include $(TOPDIR)/user/framework-demo/Makefile
 include $(TOPDIR)/user/wifi-test/Makefile
 include $(TOPDIR)/user/fastrpc-hw-test/Makefile
 include $(TOPDIR)/user/smbiosctl/Makefile
