@@ -191,6 +191,20 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-user-gui-motion-timeline += $(O)/user/gui/tests/motion-timeline.c.o
+target-user-gui-motion-timeline += $(O)/user/libgui.so
+$(O)/user/gui-motion-timeline.elf: $(target-user-gui-motion-timeline)
+gui-motion-timeline: $(O)/user/gui-motion-timeline.elf
+.PHONY: gui-motion-timeline
+target-user += $(O)/user/gui-motion-timeline.stripped.elf
+
+target-user-desktop-motion-panel += $(O)/user/gui/tests/motion-adapter.c.o
+target-user-desktop-motion-panel += $(O)/user/libgui.so
+$(O)/user/desktop-motion-panel.elf: $(target-user-desktop-motion-panel)
+desktop-motion-panel: $(O)/user/desktop-motion-panel.elf
+.PHONY: desktop-motion-panel
+target-user += $(O)/user/desktop-motion-panel.stripped.elf
+
 target-user-gui-app-bar-selftest += $(O)/user/gui/tests/app-bar-selftest.c.o
 target-user-gui-app-bar-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-app-bar-selftest += $(O)/user/libgui.so

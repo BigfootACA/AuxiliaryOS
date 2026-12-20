@@ -14,6 +14,7 @@ service:
   session-scopes: true
   environs:
     AUX_DESKTOP_SESSION_UNIT: desktop-shell-input-session
+    AUX_WM_INPUT_CALLERS: desktop-shell-input-session
   security:
     role: service
     grants: [accessibility, app-events]

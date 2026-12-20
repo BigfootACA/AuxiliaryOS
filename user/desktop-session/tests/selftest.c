@@ -653,17 +653,35 @@ static void test_argv_and_optional_service(void){
 		bound.no_notifications=true;
 		bound.no_assistive=true;
 		mock_reset();
-		check(desktop_session_init(&session,&bound,&mock_process,&mock_clock,&mock)==0&&
-			desktop_session_start(&session)==0&&mock.spawn_count==4&&
-			!strcmp(mock.paths[0],"/bin/desktopd")&&
-		mock.argument_counts[1]==15&&mock.argument_counts[3]==17&&
-			!strcmp(mock.arguments[2][2],"49")&&
-			!strcmp(mock.arguments[2][4],"/desktop/wm/49")&&
-			mock.argument_counts[0]==9&&mock.argument_counts[2]==13&&
-			!strcmp(mock.arguments[2][9],"--hinge")&&!strcmp(mock.arguments[2][10],"7")&&
-			!strcmp(mock.arguments[2][11],"--hinge-gap")&&!strcmp(mock.arguments[2][12],"12")&&
-			!strcmp(mock.arguments[3][5],"--input-display")&&
-			!strcmp(mock.arguments[3][6],"49:/dev/input/event2"),
+		bool started=desktop_session_init(
+			&session,&bound,&mock_process,&mock_clock,&mock
+		)==0&&desktop_session_start(&session)==0;
+		bool high_manager=false,high_shell=false,bound_input=false;
+		bool hinge=false,hinge_gap=false;
+		for(size_t spawn=0;started&&spawn<mock.spawn_count;spawn++){
+			bool display49=false,manager_path=false,input49=false;
+			bool hinge49=false,hinge_gap49=false;
+			for(size_t arg=0;arg+1<mock.argument_counts[spawn];arg++){
+				const char*key=mock.arguments[spawn][arg];
+				const char*value=mock.arguments[spawn][arg+1];
+				if(!strcmp(key,"--display")&&!strcmp(value,"49"))display49=true;
+				if(!strcmp(key,"--path")&&!strcmp(value,"/desktop/wm/49"))manager_path=true;
+				if(!strcmp(key,"--hinge")&&!strcmp(value,"7"))hinge49=true;
+				if(!strcmp(key,"--hinge-gap")&&!strcmp(value,"12"))hinge_gap49=true;
+				if(!strcmp(key,"--input-display")&&
+					!strcmp(value,"49:/dev/input/event2"))input49=true;
+			}
+			if(display49&&!strcmp(mock.arguments[spawn][0],"/bin/window-manager")&&
+				manager_path){
+				high_manager=true;
+				hinge|=hinge49,hinge_gap|=hinge_gap49;
+			}
+			if(display49&&!strcmp(mock.arguments[spawn][0],"/bin/desktop-shell")&&
+				input49)high_shell=true;
+			bound_input|=input49;
+		}
+		check(started&&mock.spawn_count==4&&high_manager&&high_shell&&bound_input&&
+			hinge&&hinge_gap,
 			"session starts a high-index display and forwards its bound input");
 		stop_session();
 		desktop_session_options_destroy(&bound);

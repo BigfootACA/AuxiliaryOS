@@ -994,6 +994,7 @@ static void test_input_production_authorization(void){
 	int opened=wm_bus_open(&state);
 	check(opened==0,"open the real WM input bindings");
 	if(opened<0)goto out;
+	state.manager.manager_claimed=true;
 	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
 	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"focused");
 	check(mock.count==2&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
@@ -2219,6 +2220,7 @@ static void test_ime_layout_sync(void){
 	};
 	wm_test_focused_id=12;
 	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
 	state.bus=ipcbus_create();
 	if(state.bus<0)abort();
 	shell_prefs_init(&state.prefs);
@@ -2241,6 +2243,7 @@ static void test_ime_layout_sync(void){
 	ipcbus_destroy(state.bus);
 
 	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
 	state.bus=ipcbus_create();
 	if(state.bus<0)abort();
 	wm_test_window_count=1;
@@ -2271,6 +2274,7 @@ static void test_ime_layout_sync(void){
 	ipcbus_destroy(state.bus);
 
 	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
 	state.bus=ipcbus_create();
 	if(state.bus<0)abort();
 	wm_test_window_count=1;
@@ -4012,6 +4016,7 @@ static void test_tablet_split_manager(void){
 	uint32_t old_count,split_width,split_ratio;
 	wm_frame_geometry left_before,right_before;
 	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
 	state.output_width=1200;
 	state.output_height=800;
 	state.prefs.mode=SHELL_PREFS_MODE_TABLET;

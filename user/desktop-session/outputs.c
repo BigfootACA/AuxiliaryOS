@@ -23,7 +23,7 @@ int desktop_session_output_key(
 	return 0;
 }
 
-/* The kernel output transport carries the connector identity beside its
+/* The kernel output transport carries a stable connector key beside its
  * current index.  The index is never used as the saved display identity. */
 static int session_bus_output_snapshot(
 	void*opaque,desktop_session_output*outputs,size_t capacity
@@ -55,7 +55,11 @@ static int session_bus_output_snapshot(
 			int64_t output,edid=0,generation=0,width=0,height=0,dpi_x=0,dpi_y=0,physical_dpi=0;
 			if(!ipcbus_view_int(ipcbus_view_get(item,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
-			connector=ipcbus_view_string(ipcbus_view_get(item,"connector"),&length);
+			connector=ipcbus_view_string(ipcbus_view_get(item,"connectorKey"),&length);
+			if(!connector||!length)
+				connector=ipcbus_view_string(ipcbus_view_get(item,"connector"),&length);
+			if(!connector||!length)
+				connector=ipcbus_view_string(ipcbus_view_get(item,"path"),&length);
 			if(!connector||!length||length>INT_MAX){saved=EPROTO;break;}
 			if(found<capacity){
 				desktop_session_output*entry=&outputs[found];
@@ -65,7 +69,8 @@ static int session_bus_output_snapshot(
 				entry->transport_index=(unsigned)output;
 				entry->present=true;
 				entry->workspace_count=DESKTOP_MULTIMON_MAX_WORKSPACES/2U;
-				if(ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation)&&generation>0)
+				if((ipcbus_view_int(ipcbus_view_get(item,"outputGeneration"),&generation)||
+					ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation))&&generation>0)
 					entry->attach_generation=(uint64_t)generation;
 				if(ipcbus_view_int(ipcbus_view_get(item,"width"),&width)&&width>0&&width<=UINT32_MAX)
 					entry->geometry.width=(uint32_t)width;
