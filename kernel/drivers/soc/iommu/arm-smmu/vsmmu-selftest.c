@@ -404,7 +404,13 @@ static bool constructed_handoff(struct vsmmu*f){
 		arm_smmu_stream*stream=&f->hw.streams[i];
 		unsigned cb;
 
-		if(!stream->handed_over||!stream->handoff_context_valid)return false;
+		if(!stream->handed_over)return false;
+		if(!stream->handoff_context_valid){
+			if(REG(f,SMMU_GR0_SMR(i))||
+				(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)!=
+				SMMU_S2CR_TYPE_FAULT)return false;
+			continue;
+		}
 		cb=stream->handoff_context;
 		if((REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_TYPE_MASK)||
 			(REG(f,SMMU_GR0_S2CR(i))&SMMU_S2CR_CBNDX_MASK)!=cb||
