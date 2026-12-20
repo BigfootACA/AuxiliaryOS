@@ -136,16 +136,99 @@ uint rounded_samples(int64_t x,int64_t y){
 	if(radius>=32768)return 256;
 	/* Reuse one corner's geometry for the same 16 coverage samples. */
 	int r=int(radius),right=int(w)-r,bottom=int(h)-r;
+	int x_lo=int(x0),x_hi=int(x1),y_lo=int(y0),y_hi=int(y1);
+	uint rr=uint(r*r);
+	uint dx_min=uint(max(0,max(r-x_hi,x_lo-right)));
+	uint dy_min=uint(max(0,max(r-y_hi,y_lo-bottom)));
+	if(dx_min*dx_min+dy_min*dy_min>rr)return 0;
+	uint dx_max=uint(max(0,max(r-x_lo,x_hi-right)));
+	uint dy_max=uint(max(0,max(r-y_lo,y_hi-bottom)));
+	if(dx_max*dx_max+dy_max*dy_max<=rr)return 255;
 	uvec4 dx;
 	for(uint i=0;i<4;i++){
-		int sx=int(x0)+int(i)*64;
+		int sx=x_lo+int(i)*64;
 		dx[i]=uint(max(0,max(r-sx,sx-right)));
 	}
-	uint n=0,rr=uint(r*r);
+	uint n=0;
 	for(uint j=0;j<4;j++){
-		int sy=int(y0)+int(j)*64;
+		int sy=y_lo+int(j)*64;
 		uint dy=uint(max(0,max(r-sy,sy-bottom)));
-		for(uint i=0;i<4;i++)n+=uint(dx[i]*dx[i]+dy*dy<=rr);
+		uint dy2=dy*dy;
+		for(uint i=0;i<4;i++)n+=uint(dx[i]*dx[i]+dy2<=rr);
+	}
+	return (n*255+8)/16;
+}
+uint border_samples(int64_t x,int64_t y){
+	int64_t ol=P(0)/256,ot=P(1)/256,ow=P(2)/256,oh=P(3)/256;
+	int64_t ox0=x+32-ol,oy0=y+32-ot,ox1=ox0+192,oy1=oy0+192;
+	if(ow<=0||oh<=0||ox1<0||oy1<0||ox0>=ow||oy0>=oh)return 0;
+	if(ox0<0||oy0<0||ox1>=ow||oy1>=oh||ow>=0x40000000||oh>=0x40000000||
+		(ox0<ow/2)!=(ox1<ow/2)||(oy0<oh/2)!=(oy1<oh/2))return 256;
+	uint oc=oy0<oh/2?(ox0<ow/2?0:1):(ox0<ow/2?3:2);
+	int64_t r_out64=max(L(0),min(L(P(4+oc)/256),min(ow,oh)/2));
+	if(r_out64>=32768)return 256;
+	int ro=int(r_out64),oright=int(ow)-ro,obottom=int(oh)-ro;
+	uint rro=uint(ro*ro);
+	int ox_lo=int(ox0),ox_hi=int(ox1),oy_lo=int(oy0),oy_hi=int(oy1);
+	uint odx_min=uint(max(0,max(ro-ox_hi,ox_lo-oright)));
+	uint ody_min=uint(max(0,max(ro-oy_hi,oy_lo-obottom)));
+	if(odx_min*odx_min+ody_min*ody_min>rro)return 0;
+	int64_t inset=P(8)/256,il=ol,it=ot,iw=ow,ih=oh;
+	uint sides=C(63);
+	if((sides&8)!=0){il+=inset;iw-=inset;}
+	if((sides&1)!=0){it+=inset;ih-=inset;}
+	if((sides&2)!=0)iw-=inset;
+	if((sides&4)!=0)ih-=inset;
+	int64_t ix0=x+32-il,iy0=y+32-it,ix1=ix0+192,iy1=iy0+192;
+	if(iw<=0||ih<=0||ix1<0||iy1<0||ix0>=iw||iy0>=ih){
+		uint odx_max=uint(max(0,max(ro-ox_lo,ox_hi-oright)));
+		uint ody_max=uint(max(0,max(ro-oy_lo,oy_hi-obottom)));
+		if(odx_max*odx_max+ody_max*ody_max<=rro)return 255;
+		uvec4 odx;
+		for(uint i=0;i<4;i++){
+			int sx=ox_lo+int(i)*64;
+			odx[i]=uint(max(0,max(ro-sx,sx-oright)));
+		}
+		uint n=0;
+		for(uint j=0;j<4;j++){
+			int sy=oy_lo+int(j)*64;
+			uint dy=uint(max(0,max(ro-sy,sy-obottom)));
+			uint dy2=dy*dy;
+			for(uint i=0;i<4;i++)n+=uint(odx[i]*odx[i]+dy2<=rro);
+		}
+		return (n*255+8)/16;
+	}
+	if(ix0<0||iy0<0||ix1>=iw||iy1>=ih||iw>=0x40000000||ih>=0x40000000||
+		(ix0<iw/2)!=(ix1<iw/2)||(iy0<ih/2)!=(iy1<ih/2))return 256;
+	uint ic=iy0<ih/2?(ix0<iw/2?0:1):(ix0<iw/2?3:2);
+	int64_t r_in64=max(L(0),min(L(P(4+ic)/256)-inset,min(iw,ih)/2));
+	if(r_in64>=32768)return 256;
+	int ri=int(r_in64),iright=int(iw)-ri,ibottom=int(ih)-ri;
+	uint rri=uint(ri*ri);
+	int ix_lo=int(ix0),ix_hi=int(ix1),iy_lo=int(iy0),iy_hi=int(iy1);
+	uint idx_max=uint(max(0,max(ri-ix_lo,ix_hi-iright)));
+	uint idy_max=uint(max(0,max(ri-iy_lo,iy_hi-ibottom)));
+	if(idx_max*idx_max+idy_max*idy_max<=rri)return 0;
+	uint odx_max=uint(max(0,max(ro-ox_lo,ox_hi-oright)));
+	uint ody_max=uint(max(0,max(ro-oy_lo,oy_hi-obottom)));
+	uint idx_min=uint(max(0,max(ri-ix_hi,ix_lo-iright)));
+	uint idy_min=uint(max(0,max(ri-iy_hi,iy_lo-ibottom)));
+	if(odx_max*odx_max+ody_max*ody_max<=rro&&
+		idx_min*idx_min+idy_min*idy_min>rri)return 255;
+	uvec4 odx,idx;
+	for(uint i=0;i<4;i++){
+		int osx=ox_lo+int(i)*64,isx=ix_lo+int(i)*64;
+		odx[i]=uint(max(0,max(ro-osx,osx-oright)));
+		idx[i]=uint(max(0,max(ri-isx,isx-iright)));
+	}
+	uint n=0;
+	for(uint j=0;j<4;j++){
+		int osy=oy_lo+int(j)*64,isy=iy_lo+int(j)*64;
+		uint ody=uint(max(0,max(ro-osy,osy-obottom)));
+		uint idy=uint(max(0,max(ri-isy,isy-ibottom)));
+		uint ody2=ody*ody,idy2=idy*idy;
+		for(uint i=0;i<4;i++)
+			n+=uint(odx[i]*odx[i]+ody2<=rro&&idx[i]*idx[i]+idy2>rri);
 	}
 	return (n*255+8)/16;
 }
@@ -256,6 +339,7 @@ uint coverage(uint x,uint y,uint op){
 	if((op==6||op==9)&&rounded_full(L(x)*256,L(y)*256,0,false))return 255;
 	if(op==6){uint cov=rounded_samples(L(x)*256,L(y)*256);if(cov<=255)return cov;}
 	if(op==7&&rounded_full(L(x)*256,L(y)*256,P(8)/256,false))return 0;
+	if(op==7){uint cov=border_samples(L(x)*256,L(y)*256);if(cov<=255)return cov;}
 	uint n=0;
 	for(uint sy=32;sy<256;sy+=64)for(uint sx=32;sx<256;sx+=64)n+=uint(hit(L(x)*256+sx,L(y)*256+sy,op));
 	return (n*255+8)/16;
