@@ -228,12 +228,21 @@ void cpufreq_sched_update(cpu*processor){
 
 void cpufreq_sched_idle(cpu*processor){
 	cpufreq_domain*d=cpufreq_domain_acquire_cpu(processor);
+	uintn_t flags;
 	if(!d)return;
+	flags=irq_save();
 	if(__atomic_load_n(&d->policy_idle_needed,__ATOMIC_ACQUIRE)&&
-		sugov_domain_idle(d,NULL)&&
-		!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
-		(void)schedule_delayed_work(&d->policy_work,0);
+		sugov_domain_idle(d,NULL)){
+		/* Lower now; publishing to IPCBUS still needs task context. */
+		if(!mutex_trylock(&d->lock)){
+			if(d->policy_live)sugov_apply_idle(d);
+			mutex_unlock(&d->lock);
+		}
+		if(!__atomic_exchange_n(&d->policy_idle_requested,true,__ATOMIC_ACQ_REL))
+			(void)schedule_delayed_work(&d->policy_work,0);
+	}
 	cpufreq_domain_release_cpu(d);
+	irq_restore(flags);
 }
 
 static int set_governor(cpufreq_domain*d,const char*name){

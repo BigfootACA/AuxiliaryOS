@@ -11,6 +11,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/soc/devfreq.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
@@ -965,6 +966,8 @@ static void firmware_limit_tests(void){
 }
 
 static unsigned fast_index;
+static wait_queue fast_floor_wait=wait_queue_initiator("dvfs-fast-floor");
+static bool fast_floor_armed,fast_floor_reached;
 
 static int fast_get(cpufreq_domain*d,unsigned*index){
 	(void)d;
@@ -975,6 +978,31 @@ static int fast_get(cpufreq_domain*d,unsigned*index){
 static int fast_set(cpufreq_domain*d,unsigned index){
 	(void)d;
 	__atomic_store_n(&fast_index,index,__ATOMIC_RELEASE);
+	if(!index&&__atomic_load_n(&fast_floor_armed,__ATOMIC_ACQUIRE)&&
+		!__atomic_exchange_n(&fast_floor_reached,true,__ATOMIC_ACQ_REL))
+		wait_queue_wake_all(&fast_floor_wait);
+	return 0;
+}
+
+static unsigned event_index;
+static task*event_caller;
+
+static int event_get(cpufreq_domain*d,unsigned*index){
+	(void)d;
+	*index=__atomic_load_n(&event_index,__ATOMIC_ACQUIRE);
+	return 0;
+}
+
+static int event_set(cpufreq_domain*d,unsigned index){
+	(void)d;
+	__atomic_store_n(&event_index,index,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int event_fast_switch(cpufreq_domain*d,unsigned index){
+	(void)d;
+	__atomic_store_n(&event_caller,task_current(),__ATOMIC_RELEASE);
+	__atomic_store_n(&event_index,index,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -1005,14 +1033,54 @@ static void fast_idle_test(void){
 			timer_read_milliseconds()-start<250)cpu_relax();
 		check(__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)==1,
 			"busy scheduler CPU raises the fast-switch frequency");
-		task_msleep(80);
-		unsigned idle_index=__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE);
-		if(idle_index)log_error("DVFS fast-idle index remained at %u after idle",idle_index);
-		check(!idle_index,
+		int wait=0;
+		if(__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)==1){
+			__atomic_store_n(&fast_floor_reached,false,__ATOMIC_RELEASE);
+			__atomic_store_n(&fast_floor_armed,true,__ATOMIC_RELEASE);
+			wait=wait_event_timeout(
+				&fast_floor_wait,__atomic_load_n(&fast_floor_reached,__ATOMIC_ACQUIRE),
+				selftest_wait_budget());
+			__atomic_store_n(&fast_floor_armed,false,__ATOMIC_RELEASE);
+		}
+		check(!wait&&!__atomic_load_n(&fast_index,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&fast_floor_reached,__ATOMIC_ACQUIRE),
 			"fast-switch domain returns to its floor after its CPU goes idle");
 		check(!cpufreq_domain_unregister(domain),"unregister the fast-switch domain");
 	}
 	(void)sched_task_set_affinity(self,&saved);
+}
+
+static void fast_idle_event_test(void){
+	static const cpufreq_domain_ops ops={
+		.get_driver_index=event_get,.set_driver_index=event_set,.fast_switch=event_fast_switch,
+	};
+	static const cpufreq_opp table[]={
+		{.frequency_hz=LOW,.driver_index=0},
+		{.frequency_hz=MID,.driver_index=1},
+	};
+	task*self=task_current();
+	cpu*offline=&test.cpus[0];
+	cpu*offline_member=offline;
+	unsigned saved_index=offline->index;
+	cpufreq_domain*domain;
+	cpufreq_domain_config config={
+		.name="fast-idle-event-test",.dev=&test.dev,.cpus=&offline_member,.cpu_count=1,
+		.opps=table,.opp_count=ARRAY_SIZE(table),.ops=&ops,
+	};
+	event_index=0;
+	__atomic_store_n(&event_caller,NULL,__ATOMIC_RELEASE);
+	offline->index=UINTN_MAX;
+	domain=cpufreq_domain_register(&config);
+	if(check(domain!=NULL,"register fast-switch domain for an idle event")){
+		check(!cpufreq_domain_set_opp(domain,1),
+			"raise the fast-switch domain before its idle event");
+		cpufreq_sched_idle(offline);
+		check(!__atomic_load_n(&event_index,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)==self,
+			"an idle event lowers the fast-switch domain before deferred work");
+		check(!cpufreq_domain_unregister(domain),"unregister the idle event domain");
+	}
+	offline->index=saved_index;
 }
 
 static int dvfs_selftest(void){
@@ -1035,6 +1103,7 @@ static int dvfs_selftest(void){
 		ipcbus_kproperty_get(df_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT,"unregister removes IPCBUS properties");
 	task_msleep(40);
 	fast_idle_test();
+	fast_idle_event_test();
 	init_failure_tests(id+1);
 	boost_tests();
 	firmware_limit_tests();
