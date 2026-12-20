@@ -358,16 +358,24 @@ static const gfx2d_binding*reorder_waves(
 	for(size_t i=0;i<count;i++)out[i]=ops[order[i]];
 	return out;
 }
-static bool span_hazard(const gfx2d_binding*ops,unsigned n,const adreno_write_span*written,
-	unsigned count,bool overflow){
-	if(overflow)return true;
-	for(unsigned k=0;k<n;k++){
-		const gfx2d_op*op=ops[k].op;
-		for(unsigned w=0;w<count;w++){
-			if(op->src&&(op->src==written[w].bo||gfx_bo_alias(op->src,written[w].bo))&&
-				rect_overlap(&op->cmd.from,&written[w].rect))return true;
-			if((op->dst==written[w].bo||gfx_bo_alias(op->dst,written[w].bo))&&
-				rect_overlap(&op->cmd.to,&written[w].rect))return true;
+static bool span_hazard(const gfx2d_binding *ops, unsigned int n,
+	const adreno_write_span *written, unsigned int count, bool overflow)
+{
+	if (overflow)
+		return true;
+	for (unsigned int k = 0; k < n; k++) {
+		const gfx2d_op *op = ops[k].op;
+
+		for (unsigned int w = 0; w < count; w++) {
+			if (op->src &&
+			    rect_overlap(&op->cmd.from, &written[w].rect) &&
+			    (op->src == written[w].bo ||
+			     gfx_bo_alias(op->src, written[w].bo)))
+				return true;
+			if (rect_overlap(&op->cmd.to, &written[w].rect) &&
+			    (op->dst == written[w].bo ||
+			     gfx_bo_alias(op->dst, written[w].bo)))
+				return true;
 		}
 	}
 	return false;
@@ -413,15 +421,41 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			memory[0].size+=(ADRENO_PAINT_WORDS-ADRENO_COMPUTE_WORDS)*4U;
 		i+=n;
 	}
-	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].size){
-		if(memory[i].size>dma_max_coherent_size(backend.dev)){error=ENOTSUP;goto out;}
-		if(i<ARRAY_SIZE(backend.scratch)&&backend.scratch[i].cpu&&
-			memory[i].size<=backend.scratch[i].size){
-			memory[i]=backend.scratch[i];
-			backend.scratch[i]=(adreno_mem){0};
+	size_t max_coherent = dma_max_coherent_size(backend.dev);
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(memory); i++) {
+		size_t alloc_size;
+
+		if (!memory[i].size)
+			continue;
+		if (memory[i].size > max_coherent) {
+			error = ENOTSUP;
+			goto out;
+		}
+		if (i < ARRAY_SIZE(backend.scratch) && backend.scratch[i].cpu &&
+		    memory[i].size <= backend.scratch[i].size) {
+			memory[i] = backend.scratch[i];
+			backend.scratch[i] = (adreno_mem) {0};
 			continue;
 		}
-		if((error=adreno_mem_alloc(backend.dev,&memory[i],memory[i].size)))goto out;
+		alloc_size = memory[i].size;
+		if (i < ARRAY_SIZE(backend.scratch)) {
+			size_t min_size = i == 0 ? 256U * 1024U :
+					  i == 1 ? 128U * 1024U : 0U;
+			size_t grown = alloc_size;
+
+			if (grown < min_size)
+				grown = min_size;
+			else if (grown < 4U * 1024U * 1024U)
+				grown = round_up(grown + grown / 2U, PAGE_SIZE);
+			if (grown > max_coherent)
+				grown = max_coherent;
+			if (grown >= alloc_size)
+				alloc_size = grown;
+		}
+		error = adreno_mem_alloc(backend.dev, &memory[i], alloc_size);
+		if (error)
+			goto out;
 	}
 	if(profile)allocated=microseconds();
 	stage="import-map";
