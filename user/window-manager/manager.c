@@ -1345,6 +1345,32 @@ static bool wm_ime_visible_now(const wm_state*state){
 	return true;
 }
 
+static bool wm_window_is_terminal(const gui_window_manager_window *window)
+{
+	if (!window)
+		return false;
+	if (!strcmp(window->application, "terminal") ||
+	    !strcmp(window->application, "uefi-shell"))
+		return true;
+	if (strstr(window->title, "Terminal") ||
+	    strstr(window->title, "UEFI Shell"))
+		return true;
+	return false;
+}
+
+static uint32_t wm_ime_height_for(const wm_state *state, bool terminal)
+{
+	uint32_t dp = terminal ? 266U : 228U;
+	uint32_t h;
+
+	if (!state)
+		return 0;
+	h = shell_prefs_scale(dp, state->prefs.dpi);
+	if (state->output_height && h > (state->output_height * 42U) / 100U)
+		h = (state->output_height * 42U) / 100U;
+	return h;
+}
+
 static void wm_recompute_layout(wm_state*state){
 	gui_display_info info;
 	gui_watch_display watch_display;
@@ -1402,11 +1428,11 @@ static void wm_recompute_layout(wm_state*state){
 			state->status_h=state->output_height/5;
 			state->nav_h=state->output_height/6;
 		}
-		if(wm_ime_wanted(state)){
-			state->ime_h=shell_prefs_scale(308,prefs.dpi);
-			if(state->output_height&&state->ime_h>state->output_height/2U)
-				state->ime_h=state->output_height/2U;
-		}else state->ime_h=0;
+		if (wm_ime_wanted(state)) {
+			state->ime_h = wm_ime_height_for(state, state->ime_terminal);
+		} else {
+			state->ime_h = 0;
+		}
 	}else{
 		state->status_h=0;
 		state->nav_h=0;
@@ -1959,9 +1985,7 @@ static bool wm_window_presized_for_ime(const wm_state *state,
 		return false;
 	if (state->ime_visible || state->keyboards)
 		return false;
-	ime_h = shell_prefs_scale(308U, state->prefs.dpi);
-	if (state->output_height && ime_h > state->output_height / 2U)
-		ime_h = state->output_height / 2U;
+	ime_h = wm_ime_height_for(state, wm_window_is_terminal(window));
 	if (!ime_h || target->height <= ime_h)
 		return false;
 	return window->x == target->x && window->y == target->y &&
@@ -3285,7 +3309,6 @@ static void wm_transition_step(wm_state*state){
 		/* Advance immediately so no vsync is skipped if Frame 1 already scanned out. */
 		tr->waiting_first_frame=false;
 		tr->start_ms = now >= 10U ? now - 10U : 0;
-		wm_transition_request_frame(state);
 		state->scene_dirty = true;
 		(void)wm_scene_publish(state);
 	}
@@ -4997,6 +5020,7 @@ static void wm_bus_ime_status(ipcbus_writer*writer,const wm_state*state){
 	wm_bus_bool(writer,"touch",state->touch_typing||state->ime_requested);
 	wm_bus_bool(writer,"field",state->ime_visible);
 	wm_bus_bool(writer,"keyboard",state->keyboards!=0);
+	wm_bus_bool(writer, "terminal", state->ime_terminal);
 	ipcbus_write_map_end(writer);
 }
 
@@ -5010,16 +5034,21 @@ __attribute__((weak)) void wm_ime_request_test_hook(bool requested){
 
 void wm_bus_ime_update(wm_state*state){
 	ipcbus_writer writer;
-	bool visible,touch,field,keyboard;
+	bool visible, touch, field, keyboard, terminal;
 	if(!state||state->ime_property<0)return;
 	visible=wm_ime_visible_now(state);
 	touch=state->touch_typing||state->ime_requested;
 	field=state->ime_visible;
 	keyboard=state->keyboards!=0;
-	if(state->ime_shown_target==state->ime_target&&
-		state->ime_shown_birth==state->ime_target_birth&&
-		state->ime_shown_visible==visible&&state->ime_shown_touch==touch&&
-		state->ime_shown_field==field&&state->ime_shown_keyboard==keyboard)return;
+	terminal = state->ime_terminal;
+	if (state->ime_shown_target == state->ime_target &&
+	    state->ime_shown_birth == state->ime_target_birth &&
+	    state->ime_shown_visible == visible &&
+	    state->ime_shown_touch == touch &&
+	    state->ime_shown_field == field &&
+	    state->ime_shown_keyboard == keyboard &&
+	    state->ime_shown_terminal == terminal)
+		return;
 	wm_bus_ime_status(&writer,state);
 	if(ipcbus_property_set_writer(state->ime_property,&writer)==0){
 		state->ime_shown_target=state->ime_target;
@@ -5028,6 +5057,7 @@ void wm_bus_ime_update(wm_state*state){
 		state->ime_shown_touch=touch;
 		state->ime_shown_field=field;
 		state->ime_shown_keyboard=keyboard;
+		state->ime_shown_terminal = terminal;
 		wm_ime_status_test_hook(state->ime_shown_touch);
 	}
 	ipcbus_writer_fini(&writer);
@@ -6270,6 +6300,7 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birt
 	if(!visible){
 		state->ime_target_active=false;
 		state->ime_focus_active=false;
+		state->ime_terminal = false;
 	}
 	/* Called up for one window's field, the keyboard is not for the next window's. */
 	if(target&&(target!=state->ime_last_target||birth!=state->ime_last_birth))state->ime_requested=false;
@@ -6306,12 +6337,14 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 		state->ime_last_target = id;
 		state->ime_last_birth = state->shell_window_birth;
 		state->ime_requested = true;
+		state->ime_terminal = false;
 		wm_set_ime(state, true, id, state->shell_window_birth);
 		return 0;
 	}
 	if(wm_bus_window(message,&id)<0||wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
 	state->ime_target_active=true;
+	state->ime_terminal = wm_window_is_terminal(&window);
 	wm_set_ime(state,true,id,window.birth);
 	return 0;
 }
@@ -6362,6 +6395,7 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 	if(!window.birth||window.birth!=birth||!(window.flags&WINDOW_STATE_VISIBLE))
 		return wm_bus_error(call,ESTALE);
 	state->ime_requested=true;
+	state->ime_terminal = wm_window_is_terminal(&window);
 	wm_set_ime(state,true,target,birth);
 	return 0;
 }

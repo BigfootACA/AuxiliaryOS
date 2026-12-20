@@ -442,6 +442,7 @@ struct wm_state{
 	bool tablet_layout;
 	bool fullscreen_nav_override;
 	bool ime_visible;
+	bool ime_terminal;
 	uint32_t ime_target;
 	uint64_t ime_target_birth;
 	bool ime_target_active;
@@ -551,6 +552,7 @@ struct wm_state{
 	bool ime_shown_touch;
 	bool ime_shown_field;
 	bool ime_shown_keyboard;
+	bool ime_shown_terminal;
 	int navigation_property;
 	uint64_t navigation_epoch;
 	uint64_t navigation_revision;

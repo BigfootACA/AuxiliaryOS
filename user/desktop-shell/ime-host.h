@@ -49,6 +49,9 @@ struct shell_ime{
 	bool visible;
 	bool rendered;
 	bool controller;
+	bool show_extra_bar;
+	bool theme_set;
+	shell_prefs_theme theme;
 	bool upper;
 	bool symbols;
 	bool mod_ctrl;
@@ -77,6 +80,8 @@ extern int shell_ime_poll(shell_ime*ime,int timeout_ms);
 extern void shell_ime_set_geometry(
 	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
 );
+extern void shell_ime_set_terminal(shell_ime *ime, bool terminal);
+extern void shell_ime_sync_theme(shell_ime *ime);
 extern void shell_ime_controller_test_event(
 	shell_ime*ime,uint16_t code,int32_t value,uint32_t source_kind
 );

@@ -1432,8 +1432,10 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 			bool ime_unknown = gui_wm_client_ime_status(ui->wm_socket, &ime_status) < 0;
 
 			if (ime_unknown || !ime_status.keyboard) {
-				uint32_t ime_h = shell_prefs_scale(220U, dpi);
+				uint32_t ime_h = shell_prefs_scale(266U, dpi);
 
+				if (caps->height && ime_h > (caps->height * 42U) / 100U)
+					ime_h = (caps->height * 42U) / 100U;
 				if (caps->height > top + bottom + ime_h)
 					bottom += ime_h;
 			}

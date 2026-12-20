@@ -718,6 +718,7 @@ int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	(void)wm_flag(result.value,"touch",&status->touch);
 	if(!wm_flag(result.value,"field",&status->field))status->field=status->visible;
 	(void)wm_flag(result.value,"keyboard",&status->keyboard);
+	(void)wm_flag(result.value, "terminal", &status->terminal);
 	wm_release(&result);
 	status->window_id=(uint32_t)id;
 	status->birth=(uint64_t)birth;

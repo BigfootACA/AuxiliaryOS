@@ -359,12 +359,14 @@ static void shell_ime_controller_event(
 		shell_ime_send_raw(ime,event->input.input_code,pressed);
 }
 
-static void shell_ime_scheme(aux_m3_scheme *scheme)
+static void shell_ime_scheme(aux_m3_scheme *scheme, shell_prefs_theme *out_theme)
 {
 	shell_prefs prefs;
 
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs, NULL);
+	if (out_theme)
+		*out_theme = prefs.theme;
 	aux_m3_scheme_for(scheme, prefs.theme);
 }
 
@@ -374,7 +376,7 @@ static void shell_ime_sync_mod_buttons(shell_ime *ime)
 
 	if (!ime)
 		return;
-	shell_ime_scheme(&scheme);
+	shell_ime_scheme(&scheme, NULL);
 	if (ime->ctrl_btn) {
 		lv_obj_set_style_bg_color(
 			ime->ctrl_btn,
@@ -517,20 +519,24 @@ static void shell_ime_keyboard_event(lv_event_t *event)
 static void shell_ime_layout(shell_ime *ime)
 {
 	lv_obj_t *screen = (lv_obj_t *)aux_lv_window_screen(ime->window);
-	int32_t bar_h = (int32_t)shell_prefs_scale(44U, ime->dpi);
+	int32_t bar_h = 0;
 	int32_t kb_h;
 
 	if (!screen || !ime->keyboard)
 		return;
-	if (bar_h > (int32_t)ime->height / 4)
-		bar_h = (int32_t)ime->height / 4;
+	if (ime->show_extra_bar && ime->extra_bar) {
+		bar_h = (int32_t)shell_prefs_scale(38U, ime->dpi);
+		if (bar_h > (int32_t)ime->height / 4)
+			bar_h = (int32_t)ime->height / 4;
+		lv_obj_clear_flag(ime->extra_bar, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_size(ime->extra_bar, LV_PCT(100), bar_h);
+		lv_obj_align(ime->extra_bar, LV_ALIGN_TOP_MID, 0, 0);
+	} else if (ime->extra_bar) {
+		lv_obj_add_flag(ime->extra_bar, LV_OBJ_FLAG_HIDDEN);
+	}
 	kb_h = (int32_t)ime->height - bar_h;
 	if (kb_h < 0)
 		kb_h = 0;
-	if (ime->extra_bar) {
-		lv_obj_set_size(ime->extra_bar, LV_PCT(100), bar_h);
-		lv_obj_align(ime->extra_bar, LV_ALIGN_TOP_MID, 0, 0);
-	}
 	lv_obj_set_size(ime->keyboard, LV_PCT(100), kb_h);
 	lv_obj_align(ime->keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
 	lv_obj_invalidate(screen);
@@ -540,14 +546,19 @@ static int shell_ime_build_controls(shell_ime *ime)
 {
 	lv_obj_t *screen = (lv_obj_t *)aux_lv_window_screen(ime->window);
 	aux_m3_scheme scheme;
-	int32_t pad = (int32_t)shell_prefs_scale(4U, ime->dpi);
+	shell_prefs_theme theme = SHELL_PREFS_THEME_DARK;
+	int32_t pad = (int32_t)shell_prefs_scale(3U, ime->dpi);
 	lv_obj_t *scroll_row, *hide_btn, *hide_lbl;
 
 	if (!screen) {
 		errno = EINVAL;
 		return -1;
 	}
-	shell_ime_scheme(&scheme);
+	shell_ime_scheme(&scheme, &theme);
+	ime->theme = theme;
+	ime->theme_set = true;
+	lv_obj_set_style_bg_color(screen, scheme.surface_container, 0);
+	lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
 	ime->textarea = NULL;
 	ime->ctrl_btn = NULL;
 	ime->alt_btn = NULL;
@@ -595,14 +606,16 @@ static int shell_ime_build_controls(shell_ime *ime)
 		}
 		lv_obj_set_height(btn, LV_PCT(100));
 		lv_obj_set_width(btn, LV_SIZE_CONTENT);
-		lv_obj_set_style_min_width(btn, (int32_t)shell_prefs_scale(44U, ime->dpi), 0);
-		lv_obj_set_style_pad_hor(btn, (int32_t)shell_prefs_scale(10U, ime->dpi), 0);
+		lv_obj_set_style_min_width(btn, (int32_t)shell_prefs_scale(40U, ime->dpi), 0);
+		lv_obj_set_style_pad_hor(btn, (int32_t)shell_prefs_scale(9U, ime->dpi), 0);
 		lv_obj_set_style_pad_ver(btn, 0, 0);
-		lv_obj_set_style_radius(btn, (int32_t)shell_prefs_scale(8U, ime->dpi), 0);
+		lv_obj_set_style_radius(btn, (int32_t)shell_prefs_scale(6U, ime->dpi), 0);
 		lv_obj_set_style_bg_color(btn, scheme.surface_container_highest, 0);
 		lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+		lv_obj_set_style_border_width(btn, 0, 0);
+		lv_obj_set_style_shadow_width(btn, 0, 0);
 		lv_obj_set_style_text_color(btn, scheme.on_surface, 0);
-		lv_obj_set_style_text_font(btn, aux_lv_font_px(14), 0);
+		lv_obj_set_style_text_font(btn, aux_lv_font_px(13), 0);
 		lv_label_set_text(lbl, shell_ime_extra_keys[i].label);
 		lv_obj_center(lbl);
 		lv_obj_set_user_data(btn, (void *)(uintptr_t)i);
@@ -619,11 +632,13 @@ static int shell_ime_build_controls(shell_ime *ime)
 		errno = ENOMEM;
 		return -1;
 	}
-	lv_obj_set_size(hide_btn, (int32_t)shell_prefs_scale(44U, ime->dpi), LV_PCT(100));
+	lv_obj_set_size(hide_btn, (int32_t)shell_prefs_scale(40U, ime->dpi), LV_PCT(100));
 	lv_obj_set_style_pad_all(hide_btn, 0, 0);
-	lv_obj_set_style_radius(hide_btn, (int32_t)shell_prefs_scale(8U, ime->dpi), 0);
+	lv_obj_set_style_radius(hide_btn, (int32_t)shell_prefs_scale(6U, ime->dpi), 0);
 	lv_obj_set_style_bg_color(hide_btn, scheme.surface_container_high, 0);
 	lv_obj_set_style_bg_opa(hide_btn, LV_OPA_COVER, 0);
+	lv_obj_set_style_border_width(hide_btn, 0, 0);
+	lv_obj_set_style_shadow_width(hide_btn, 0, 0);
 	lv_obj_set_style_text_color(hide_btn, scheme.on_surface_variant, 0);
 	lv_label_set_text(hide_lbl, LV_SYMBOL_DOWN);
 	lv_obj_center(hide_lbl);
@@ -639,11 +654,30 @@ static int shell_ime_build_controls(shell_ime *ime)
 		errno = EINVAL;
 		return -1;
 	}
-	lv_obj_set_style_pad_all(ime->keyboard, pad, 0);
-	lv_obj_set_style_pad_gap(ime->keyboard, pad, 0);
-	lv_obj_set_style_text_font(ime->keyboard, aux_lv_font_px(20), LV_PART_ITEMS);
-	lv_obj_set_style_radius(ime->keyboard, (int32_t)shell_prefs_scale(8U, ime->dpi),
+	lv_obj_set_style_bg_color(ime->keyboard, scheme.surface_container, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(ime->keyboard, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_border_width(ime->keyboard, 0, LV_PART_MAIN);
+	lv_obj_set_style_pad_all(ime->keyboard, pad, LV_PART_MAIN);
+	lv_obj_set_style_pad_gap(ime->keyboard, pad, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(ime->keyboard,
+				  scheme.dark ? scheme.surface_container_highest :
+						lv_color_white(),
+				  LV_PART_ITEMS);
+	lv_obj_set_style_bg_opa(ime->keyboard, LV_OPA_COVER, LV_PART_ITEMS);
+	lv_obj_set_style_text_color(ime->keyboard, scheme.on_surface, LV_PART_ITEMS);
+	lv_obj_set_style_border_width(ime->keyboard, 0, LV_PART_ITEMS);
+	lv_obj_set_style_shadow_width(ime->keyboard, 0, LV_PART_ITEMS);
+	lv_obj_set_style_text_font(ime->keyboard, aux_lv_font_px(18), LV_PART_ITEMS);
+	lv_obj_set_style_radius(ime->keyboard, (int32_t)shell_prefs_scale(6U, ime->dpi),
 				LV_PART_ITEMS);
+	lv_obj_set_style_bg_color(ime->keyboard, scheme.secondary_container,
+				  LV_PART_ITEMS | LV_STATE_CHECKED);
+	lv_obj_set_style_text_color(ime->keyboard, scheme.on_secondary_container,
+				    LV_PART_ITEMS | LV_STATE_CHECKED);
+	lv_obj_set_style_bg_color(ime->keyboard, scheme.primary,
+				  LV_PART_ITEMS | LV_STATE_PRESSED);
+	lv_obj_set_style_text_color(ime->keyboard, scheme.on_primary,
+				    LV_PART_ITEMS | LV_STATE_PRESSED);
 	lv_obj_add_event_cb(
 		ime->keyboard, shell_ime_keyboard_event, LV_EVENT_VALUE_CHANGED, ime
 	);
@@ -693,7 +727,8 @@ int shell_ime_open(
 	{
 		aux_m3_scheme scheme;
 
-		shell_ime_scheme(&scheme);
+		shell_ime_scheme(&scheme, &ime->theme);
+		ime->theme_set = true;
 		lv_obj_set_style_bg_color(screen, scheme.surface_container, 0);
 	}
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
@@ -769,6 +804,67 @@ void shell_ime_set_geometry(
 	if(!ime->controller)shell_ime_layout(ime);
 }
 
+void shell_ime_set_terminal(shell_ime *ime, bool terminal)
+{
+	if (!ime || ime->controller)
+		return;
+	if (ime->show_extra_bar == terminal)
+		return;
+	ime->show_extra_bar = terminal;
+	ime->rendered = false;
+	if (!ime->window)
+		return;
+	shell_ime_layout(ime);
+	if (ime->visible) {
+		lv_display_t *prev = lv_display_get_default();
+
+		aux_lv_window_become_default(ime->window);
+		aux_lv_tick(16);
+		aux_lv_timer_handler();
+		if (aux_lv_window_present(ime->window) == 0)
+			ime->rendered = true;
+		if (prev && prev != aux_lv_window_display(ime->window))
+			lv_display_set_default(prev);
+	}
+}
+
+void shell_ime_sync_theme(shell_ime *ime)
+{
+	aux_m3_scheme scheme;
+	shell_prefs_theme theme = SHELL_PREFS_THEME_DARK;
+	lv_obj_t *screen;
+
+	if (!ime || !ime->window || ime->controller)
+		return;
+	shell_ime_scheme(&scheme, &theme);
+	if (ime->theme_set && ime->theme == theme)
+		return;
+	screen = (lv_obj_t *)aux_lv_window_screen(ime->window);
+	if (!screen)
+		return;
+	lv_obj_clean(screen);
+	ime->extra_bar = NULL;
+	ime->ctrl_btn = NULL;
+	ime->alt_btn = NULL;
+	ime->textarea = NULL;
+	ime->keyboard = NULL;
+	if (shell_ime_build_controls(ime) < 0)
+		return;
+	shell_ime_layout(ime);
+	ime->rendered = false;
+	if (ime->visible) {
+		lv_display_t *prev = lv_display_get_default();
+
+		aux_lv_window_become_default(ime->window);
+		aux_lv_tick(16);
+		aux_lv_timer_handler();
+		if (aux_lv_window_present(ime->window) == 0)
+			ime->rendered = true;
+		if (prev && prev != aux_lv_window_display(ime->window))
+			lv_display_set_default(prev);
+	}
+}
+
 void shell_ime_prewarm(shell_ime*ime){
 	lv_display_t*prev;
 	if(!ime||!ime->window||ime->controller||ime->rendered||ime->visible)return;
@@ -785,6 +881,7 @@ void shell_ime_prewarm(shell_ime*ime){
 void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	bool need_present;
 	if(!ime||!ime->window)return;
+	shell_ime_sync_theme(ime);
 	if(ime->visible&&ime->target_window==target_window&&ime->target_birth==birth)return;
 	if(ime->visible&&ime->target_window!=target_window)
 		desktop_shell_controller_session_neutralize(&ime->controller_session);

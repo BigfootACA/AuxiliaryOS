@@ -152,6 +152,8 @@ typedef struct gui_wm_ime_status{
 	bool field;
 	/* A typing keyboard is plugged in. */
 	bool keyboard;
+	/* The focused text target is a terminal that needs extra control keys. */
+	bool terminal;
 }gui_wm_ime_status;
 
 extern int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status);
