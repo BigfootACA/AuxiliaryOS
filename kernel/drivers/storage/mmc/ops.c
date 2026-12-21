@@ -18,10 +18,6 @@
 
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned mmc_request_timeout_ms=MMC_REQUEST_TIMEOUT_MS;
-
-void mmc_test_set_request_timeout_ms(unsigned timeout){
-	mmc_request_timeout_ms=timeout?:MMC_REQUEST_TIMEOUT_MS;
-}
 #else
 #define mmc_request_timeout_ms MMC_REQUEST_TIMEOUT_MS
 #endif
@@ -174,7 +170,7 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 	completion_init(&sync.done,"mmc-cmd");
 	if((r=mmc_submit_request(host,&local)))return r;
 	wait_result=wait_for_completion_handoff_timeout(
-		&sync.done,mmc_request_timeout_ms
+		&sync.done,MMC_REQUEST_TIMEOUT_MS
 	);
 	if(wait_result==ETIMEDOUT){
 		if(host->ops->cancel_request)

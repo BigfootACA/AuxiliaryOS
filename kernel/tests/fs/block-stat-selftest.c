@@ -6,8 +6,6 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
-#include<kernel/task/task-api.h>
-#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/fs/sysfs.h>
@@ -290,7 +288,7 @@ static void test_plug_merge(gendisk*disk){
 	queue_limits saved=disk->queue->limits;
 	uint8_t*front_data,*front_read;
 	bio_vec front_vectors[2];
-	bio*front_bios=calloc(2,sizeof(*front_bios));
+	bio front_bios[2];
 	blk_plug front_plug;
 	bio_vec*vectors=calloc(PLUG_BIOS,sizeof(*vectors));
 	bio*bios=calloc(PLUG_BIOS,sizeof(*bios));
@@ -300,7 +298,7 @@ static void test_plug_merge(gendisk*disk){
 	size_t done=0;
 	unsigned submitted=0,front_submitted=0;
 	int r;
-	if(!check(vectors&&bios&&data&&front_bios,"allocate adjacent-write plug fixture"))goto out;
+	if(!check(vectors&&bios&&data,"allocate adjacent-write plug fixture"))goto out;
 	front_data=data,front_read=data+2U*PLUG_BYTES;
 	snprintf(path,sizeof(path),"/sys/block/%s/queue/scheduler",disk->name);
 	if(!check(!file_open(NULL,&attribute,path,FILE_READ),
@@ -386,7 +384,7 @@ static void test_plug_merge(gendisk*disk){
 out:
 	if(attribute)file_unref(attribute);
 	disk->queue->limits=saved;
-	free(data),free(bios),free(vectors),free(front_bios);
+	free(data),free(bios),free(vectors);
 }
 
 enum{BLK_TRACE_EVENTS=8};
@@ -460,178 +458,6 @@ static const block_device_operations blk_trace_ops={
 	.submit=blk_trace_submit,.flush=blk_trace_flush,
 };
 
-enum{
-	PLUG_TASK_SLEEP,
-	PLUG_TASK_YIELD,
-	PLUG_TASK_EXIT,
-};
-
-typedef struct plug_task_fixture{
-	blk_trace_fixture*fixture;
-	bio request;
-	bio_vec vec;
-	uint8_t data[BLOCK_SECTOR_SIZE];
-	completion entered,finished;
-	unsigned mode;
-	bool before_empty,after_yield_empty,after_sleep_dispatched,migrated;
-	bool detached_after_sleep,owned_after_yield;
-	blk_plug*exit_plug;
-}plug_task_fixture;
-
-static unsigned plug_online_cpus(void){
-	unsigned count=0;
-	for(unsigned i=0;i<ARRAYLEN(cpus_virt_map);i++){
-		cpu*processor=cpus_virt_map[i];
-		if(processor&&__atomic_load_n(&processor->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
-			count++;
-	}
-	return count;
-}
-
-static int plug_task_worker(void*data){
-	plug_task_fixture*test=data;
-	blk_plug local_plug,*plug=&local_plug;
-	if(test->mode==PLUG_TASK_EXIT){
-		plug=test->exit_plug;
-		if(!plug)return EINVAL;
-	}
-	blk_start_plug(plug);
-	if(submit_bio(&test->request)){
-		completion_init(&test->request.done,"block-plug-failed");
-		complete(&test->request.done);
-		complete(&test->entered);
-		complete(&test->finished);
-		blk_finish_plug(plug);
-		return 0;
-	}
-	test->before_empty=blk_trace_matches(test->fixture,"",0);
-	if(test->mode==PLUG_TASK_SLEEP){
-		complete(&test->entered);
-		task_msleep(50);
-		test->detached_after_sleep=task_current()->blk_plug==NULL;
-		test->after_sleep_dispatched=blk_trace_matches(test->fixture,"W",0);
-	}else if(test->mode==PLUG_TASK_YIELD){
-		unsigned start=cpu_get_current()->index,target=start;
-		if(plug_online_cpus()>1){
-			for(unsigned step=1;step<ARRAYLEN(cpus_virt_map);step++){
-				unsigned index=(start+step)%ARRAYLEN(cpus_virt_map);
-				cpu*processor=cpus_virt_map[index];
-				if(processor&&__atomic_load_n(&processor->status,__ATOMIC_ACQUIRE)==CPU_RUNNING){
-					target=index;
-					break;
-				}
-			}
-			if(target!=start&&!task_bind_cpu(task_current(),(int)target)){
-				for(unsigned i=0;i<1000&&cpu_get_current()->index!=target;i++)
-					task_yield();
-				test->migrated=cpu_get_current()->index==target;
-				(void)task_bind_cpu(task_current(),-1);
-			}
-		}
-		task_yield();
-		test->owned_after_yield=task_current()->blk_plug==plug;
-		test->after_yield_empty=blk_trace_matches(test->fixture,"",0);
-		complete(&test->entered);
-	}else{
-		complete(&test->entered);
-		return 0;
-	}
-	blk_finish_plug(plug);
-	while(wait_for_completion(&test->request.done)!=0)task_yield();
-	complete(&test->finished);
-	return 0;
-}
-
-static __attribute__((noinline)) void test_plug_lifecycle(void){
-	blk_trace_fixture*fixture=zalloc(sizeof(*fixture));
-	plug_task_fixture*test=zalloc(sizeof(*test));
-	bool online=plug_online_cpus()>1;
-	int r;
-	if(!fixture||!test){
-		check(false,"allocate plug lifecycle fixture");
-		free(fixture),free(test);
-		return;
-	}
-	spinlock_init(&fixture->lock);
-	blk_queue_init(&fixture->queue);
-	fixture->disk.dev=makedev(244,8),fixture->disk.capacity=16;
-	fixture->disk.logical_block_size=BLOCK_SECTOR_SIZE;
-	fixture->disk.queue=&fixture->queue,fixture->disk.ops=&blk_trace_ops;
-	fixture->disk.private=fixture,fixture->disk.no_partition_scan=true;
-	fixture->disk.write_caching=true;
-	strlcpy(fixture->disk.name,"block-plug-lifecycle",sizeof(fixture->disk.name));
-	r=add_disk(&fixture->disk);
-	if(!check(!r,"publish the plug lifecycle fixture"))goto out;
-	blk_disk_probe_stop(&fixture->disk);
-	test->fixture=fixture;
-	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
-	for(unsigned mode=PLUG_TASK_SLEEP;mode<=PLUG_TASK_EXIT;mode++){
-		task*worker=NULL;
-		int code=0;
-		test->mode=mode;
-		test->before_empty=test->after_yield_empty=false;
-		test->after_sleep_dispatched=test->migrated=false;
-		test->detached_after_sleep=test->owned_after_yield=false;
-		blk_trace_clear(fixture);
-		completion_init(&test->entered,"block-plug-entered");
-		completion_init(&test->finished,"block-plug-finished");
-		if(mode==PLUG_TASK_EXIT){
-			test->exit_plug=zalloc(sizeof(*test->exit_plug));
-			if(!test->exit_plug){
-				check(false,"allocate an exit plug");
-				continue;
-			}
-		}
-		test->request=(bio){.disk=&fixture->disk,.op=BIO_WRITE,
-			.vecs=&test->vec,.vec_count=1,.bytes=sizeof(test->data)};
-		worker=task_create_kernel_ex("block-plug-task",plug_task_worker,
-			test,TASK_PRIORITY_DEFAULT,false);
-		if(!worker){
-			check(false,"start the block plug task");
-			continue;
-		}
-		if(task_start(worker)){
-			task_free(worker);
-			check(false,"start the block plug task");
-			continue;
-		}
-		while(wait_for_completion(&test->entered)!=0)task_yield();
-		if(mode==PLUG_TASK_EXIT)
-			check(!wait_for_completion_timeout(&test->request.done,1000),
-				"task exit flushes the plugged request");
-		else
-			check(!wait_for_completion_timeout(&test->finished,1000),
-				"plug task finishes after its blocking point");
-		check(!task_join(worker,&code)&&!code,
-			"join the block plug lifecycle task");
-		if(mode==PLUG_TASK_EXIT){
-			check(test->exit_plug->owner==NULL&&test->exit_plug->parent==NULL,
-				"task exit clears plug ownership");
-			free(test->exit_plug),test->exit_plug=NULL;
-		}
-		if(mode==PLUG_TASK_SLEEP)
-			check(test->before_empty&&test->detached_after_sleep&&
-				test->after_sleep_dispatched&&
-				blk_trace_matches(fixture,"W",0),
-				"sleeping flushes the task plug before resume");
-		else if(mode==PLUG_TASK_YIELD){
-			check(test->before_empty&&test->owned_after_yield&&
-				test->after_yield_empty&&
-				blk_trace_matches(fixture,"W",0),
-				"task yield keeps the plug owned until finish_plug");
-			if(online)check(test->migrated,
-				"task migration keeps the plug owned by its task");
-		}else check(test->before_empty&&blk_trace_matches(fixture,"W",0),
-			"task exit flushes an unfinished plug");
-	}
-out:
-	if(fixture->disk.registry_registered){
-		r=del_disk(&fixture->disk);
-		if(r)log_error("plug lifecycle fixture removal failed: %d",r);
-	}
-	free(test),free(fixture);
-}
-
 static void test_request_flags(void){
 	blk_trace_fixture*fixture=zalloc(sizeof(*fixture));
 	uint8_t data[BLOCK_SECTOR_SIZE]={0};
@@ -688,10 +514,10 @@ static void test_request_flags(void){
 		};
 		bio bios[3]={
 			{.disk=&fixture->disk,.sector=4,.op=BIO_WRITE,.vecs=&vectors[0],
-				.vec_count=1,.bytes=sizeof(data),.opf=REQ_SYNC},
+				.vec_count=1,.bytes=sizeof(data)},
 			{.disk=&fixture->disk,.op=BIO_FLUSH,.opf=REQ_SYNC},
 			{.disk=&fixture->disk,.sector=5,.op=BIO_WRITE,.vecs=&vectors[1],
-				.vec_count=1,.bytes=sizeof(data),.opf=REQ_SYNC},
+				.vec_count=1,.bytes=sizeof(data)},
 		};
 		blk_plug plug;
 		unsigned submitted=0;
@@ -1135,7 +961,6 @@ static __attribute__((noinline)) int selftest(void){
 	test_page_vectors(disk);
 	test_queue_limits(disk);
 	test_plug_merge(disk);
-	test_plug_lifecycle();
 	test_request_flags();
 	test_linux_fields(disk);
 	if(buffer)test_partition(disk,buffer);

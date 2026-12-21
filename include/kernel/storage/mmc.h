@@ -231,9 +231,6 @@ struct mmc_card{
 extern int mmc_add_host(mmc_host*host);
 extern int mmc_remove_host(mmc_host*host);
 extern int mmc_submit_request(mmc_host*host,mmc_request*mrq);
-#ifdef CONFIG_FULL_SELFTEST
-extern void mmc_test_set_request_timeout_ms(unsigned timeout);
-#endif
 extern int mmc_set_ios(mmc_host*host,unsigned clock,unsigned bus_width,bool power);
 extern int mmc_get_cd(mmc_host*host);
 extern int mmc_get_ro(mmc_host*host);

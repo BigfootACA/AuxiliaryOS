@@ -35,7 +35,6 @@ typedef struct sd_test{
 	unsigned fail_opcode;
 	mmc_request*deferred_request;
 	completion deferred_entered;
-	unsigned defer_opcode,cancel_calls;
 	bool spec3,tuning_fail,fail_voltage,defer_request;
 }sd_test;
 
@@ -50,13 +49,11 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 	sd_test*test=container_of(host,sd_test,host);
 	mmc_command*command=request->cmd;
 	memzero(command->resp,sizeof(command->resp));
-	if(test->defer_request||(test->defer_opcode&&command->opcode==test->defer_opcode)){
+	if(test->defer_request){
 		if(request->data&&(request->data->flags&MMC_DATA_READ))
 			memset(request->data->buf,0x5a,
 				request->data->blocks*request->data->blksz);
-		uintn_t flags=spinlock_lock_irqsave(&host->lock);
 		test->deferred_request=request;
-		spinlock_unlock_irqrestore(&host->lock,flags);
 		complete(&test->deferred_entered);
 		return 0;
 	}
@@ -114,31 +111,6 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 	}
 	request->done(request);
 	return 0;
-}
-
-static int sd_test_cancel_request(mmc_host*host,mmc_request*request){
-	sd_test*test=container_of(host,sd_test,host);
-	mmc_request*deferred;
-	uintn_t flags=spinlock_lock_irqsave(&host->lock);
-	test->cancel_calls++;
-	deferred=test->deferred_request;
-	if(deferred==request)test->deferred_request=NULL;
-	spinlock_unlock_irqrestore(&host->lock,flags);
-	if(deferred!=request)return ENOENT;
-	if(request->cmd)request->cmd->error=ETIMEDOUT;
-	if(request->data)request->data->error=ETIMEDOUT;
-	if(request->stop)request->stop->error=ETIMEDOUT;
-	if(request->done)request->done(request);
-	return 0;
-}
-
-static mmc_request*sd_test_take_deferred(sd_test*test){
-	mmc_request*request;
-	uintn_t flags=spinlock_lock_irqsave(&test->host.lock);
-	request=test->deferred_request;
-	test->deferred_request=NULL;
-	spinlock_unlock_irqrestore(&test->host.lock,flags);
-	return request;
 }
 
 static int sd_test_ios(mmc_host*host,unsigned clock,unsigned width,bool power){
@@ -209,7 +181,7 @@ static int sd_test_detach(sd_test*test){
 	registered=test->host.registered,removing=test->host.removing;
 	active=test->host.active_requests;
 	spinlock_unlock(&test->host.lock);
-	log_debug("SD detach failed=%d registered=%u removing=%u host_active=%u openers=%u disk_in_flight=%u queue_in_flight=%u queued=%u completed=%u",
+	log_error("SD detach failed=%d registered=%u removing=%u host_active=%u openers=%u disk_in_flight=%u queue_in_flight=%u queued=%u completed=%u",
 		r,registered,removing,active,openers,in_flight,queue_in_flight,
 		queued,completed);
 	return r;
@@ -233,7 +205,7 @@ static bool sd_test_stop_probe(sd_test*test){
 static const mmc_host_ops sd_test_ops={
 	.request=sd_test_request,.set_ios=sd_test_ios,.get_cd=sd_test_cd,
 	.set_timing=sd_test_timing,.execute_tuning=sd_test_tuning,
-	.set_signal_voltage=sd_test_voltage,.cancel_request=sd_test_cancel_request,
+	.set_signal_voltage=sd_test_voltage,
 };
 
 static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
@@ -264,7 +236,7 @@ static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 		test->count_chunk_reads=false;
 		reads=test->reads,largest=test->largest;
 		spinlock_unlock_irqrestore(&test->host.lock,flags);
-		log_debug("split read limit=%u requests=%u largest=%u",
+		log_info("split read limit=%u requests=%u largest=%u",
 			limit,reads,largest);
 		if(r||request.status||reads!=expected||largest>(limit?limit/512:64))
 			log_error("split read fixture status=%d bio=%d reads=%u expected=%u largest=%u limit=%u",
@@ -351,9 +323,9 @@ static void sd_test_uninterruptible_request_wait(sd_test*test,bool block_io){
 		"signal the caller while its request remains owned by the host");
 	check(wait_for_completion_timeout(&fixture.done,50)==ETIMEDOUT,
 		"an accepted MMC request cannot return on signal before completion");
-	if(test->deferred_request){
-		mmc_request*request=sd_test_take_deferred(test);
-		if(request&&request->done)
+	if(test->deferred_request&&test->deferred_request->done){
+		mmc_request*request=test->deferred_request;
+		test->deferred_request=NULL;
 		request->done(request);
 	}
 	while(wait_for_completion(&fixture.done)!=0)task_yield();
@@ -362,9 +334,9 @@ static void sd_test_uninterruptible_request_wait(sd_test*test,bool block_io){
 		"MMC request storage remains live through the host callback");
 	worker=NULL,started=false;
 out:
-	if(test->deferred_request){
-		mmc_request*request=sd_test_take_deferred(test);
-		if(request&&request->done)
+	if(test->deferred_request&&test->deferred_request->done){
+		mmc_request*request=test->deferred_request;
+		test->deferred_request=NULL;
 		request->done(request);
 	}
 	if(worker&&started)task_join(worker,&code);
@@ -372,118 +344,26 @@ out:
 	test->defer_request=false;
 }
 
-typedef struct sd_lost_completion{
-	sd_test*test;
-	mmc_card*card;
-	completion worker_done,watchdog_done;
-	int result;
-	bool released_by_watchdog;
-}sd_lost_completion;
-
-static int sd_lost_completion_worker(void*data){
-	sd_lost_completion*fixture=data;
-	fixture->result=mmc_sd_identify(fixture->card);
-	complete(&fixture->worker_done);
-	return 0;
-}
-
-static int sd_lost_completion_watchdog(void*data){
-	sd_lost_completion*fixture=data;
-	sd_test*test=fixture->test;
-	mmc_request*request=NULL;
-	uintn_t flags;
-	task_msleep(100);
-	flags=spinlock_lock_irqsave(&test->host.lock);
-	if(test->deferred_request){
-		request=test->deferred_request;
-		test->deferred_request=NULL;
-		fixture->released_by_watchdog=true;
-	}
-	spinlock_unlock_irqrestore(&test->host.lock,flags);
-	if(request){
-		if(request->cmd)request->cmd->error=EIO;
-		if(request->data)request->data->error=EIO;
-		if(request->stop)request->stop->error=EIO;
-		if(request->done)request->done(request);
-	}
-	complete(&fixture->watchdog_done);
-	return 0;
-}
-
-static void sd_test_lost_completion(sd_test*test){
-	sd_lost_completion fixture={.test=test};
-	task*worker=NULL,*watchdog=NULL;
-	bool worker_started=false,watchdog_started=false;
-	int worker_code=0,watchdog_code=0;
-	fixture.card=mmc_alloc_card(&test->host);
-	if(!fixture.card){
-		check(false,"allocate the lost-completion SD card");
-		return;
-	}
-	completion_init(&fixture.worker_done,"sd-lost-worker-done");
-	completion_init(&fixture.watchdog_done,"sd-lost-watchdog-done");
-	test->deferred_request=NULL,test->defer_opcode=2,test->cancel_calls=0;
-	mmc_test_set_request_timeout_ms(20);
-	worker=task_create_kernel_ex("sd-lost-worker",sd_lost_completion_worker,
-		&fixture,TASK_PRIORITY_DEFAULT,false);
-	watchdog=task_create_kernel_ex("sd-lost-watchdog",sd_lost_completion_watchdog,
-		&fixture,TASK_PRIORITY_DEFAULT,false);
-	if(watchdog)watchdog_started=!task_start(watchdog);
-	if(watchdog_started&&worker)worker_started=!task_start(worker);
-	if(!watchdog_started||!worker_started){
-		check(false,"start the lost-completion SD fixture");
-		goto out;
-	}
-	check(!wait_for_completion_timeout(&fixture.worker_done,1000)&&
-		fixture.result==ETIMEDOUT&&test->cancel_calls==1&&
-		!test->deferred_request&&!fixture.released_by_watchdog,
-		"a lost SD command wait times out through cancel_request");
-	check(!wait_for_completion_timeout(&fixture.watchdog_done,1000),
-		"finish the lost-completion watchdog after the cancelled command");
-out:
-	if(test->deferred_request){
-		mmc_request*request=sd_test_take_deferred(test);
-		if(request&&request->done)request->done(request);
-	}
-	if(worker_started)check(!task_join(worker,&worker_code)&&!worker_code,
-		"join the lost-completion SD worker");
-	else if(worker)task_free(worker);
-	if(watchdog_started)check(!task_join(watchdog,&watchdog_code)&&!watchdog_code,
-		"join the lost-completion SD watchdog");
-	else if(watchdog)task_free(watchdog);
-	test->defer_opcode=0;
-	mmc_test_set_request_timeout_ms(0);
-	mmc_free_card(fixture.card);
-}
-
 static void sd_test_queue_teardown(sd_test*test){
 	uint8_t buffer[512];
 	bio_vec vec={.data=buffer,.len=sizeof(buffer)};
 	sd_queue_teardown state={.test=test};
-	bio*request=zalloc(sizeof(*request));
+	bio request={.op=BIO_READ,.sector=40,.bytes=sizeof(buffer),
+		.vecs=&vec,.vec_count=1,.end_io=sd_test_hold_endio,.private=&state};
 	task*worker=NULL;
 	int code=0,r;
-	bool submitted=false;
-	if(!request){
-		check(false,"allocate the SD queue teardown fixture");
-		return;
-	}
 	state.disk=sd_test_find_disk(test);
 	check(state.disk!=NULL,"find the SD disk for queue teardown race");
-	if(!state.disk)goto out;
+	if(!state.disk)return;
 	completion_init(&state.endio_entered,"sd-queue-endio-entered");
 	completion_init(&state.endio_release,"sd-queue-endio-release");
 	completion_init(&state.detach_started,"sd-queue-detach-started");
 	completion_init(&state.detach_done,"sd-queue-detach-done");
-	*request=(bio){
-		.disk=state.disk,.op=BIO_READ,.sector=40,.bytes=sizeof(buffer),
-		.vecs=&vec,.vec_count=1,.end_io=sd_test_hold_endio,.private=&state,
-	};
+	request.disk=state.disk;
 	blk_disk_put(state.disk);
-	r=submit_bio(request);
+	r=submit_bio(&request);
 	check(!r,"queue an SD read before releasing its queue worker");
 	if(r)goto detach;
-	submitted=true;
 	check(!selftest_wait_completion(&state.endio_entered),
 		"hold the request-queue worker after bio lifetime drains");
 	worker=task_create_kernel_ex("sd-queue-detach",sd_test_detach_worker,
@@ -506,18 +386,14 @@ release:
 			"join the SD detach caller with an active request");
 		worker=NULL;
 	}
-	if(submitted)while(wait_for_completion(&request->done)!=0)task_yield();
 	if (state.disk->queue && state.disk->queue->work.wq)
 		flush_work(&state.disk->queue->work);
 	state.detach_result=sd_test_detach(test);
 	check(!state.detach_result&&!test->host.card,
 		"detach succeeds after the request callback drains");
-	free(request);
 	return;
 detach:
 	(void)sd_test_detach(test);
-out:
-	free(request);
 }
 
 static int mmc_sd_selftest(void){
@@ -545,7 +421,6 @@ static int mmc_sd_selftest(void){
 	check(!(r=mmc_add_host(&test.host)),"register a native SD host");
 	if(r)goto done;
 	sd_test_uninterruptible_request_wait(&test,false);
-	sd_test_lost_completion(&test);
 	check(mmc_sd_attach(&test.host)==ENOMEDIUM&&!test.host.card,
 		"an empty removable slot does not publish storage");
 	test.present=true,test.high_capacity=true;

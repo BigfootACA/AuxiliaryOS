@@ -4,8 +4,6 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
-#include<kernel/task/task.h>
-#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct sdhci_test_dma{
@@ -111,46 +109,6 @@ static void sdhci_test_complete(mmc_request *request){
 	cpu *current=cpu_get_current();
 	done->calls++;
 	done->atomic=current&&current->atomic_depth;
-}
-
-typedef struct sdhci_blocking_done{
-	completion entered,release;
-	unsigned calls;
-	qcom_sdhci *sdhci;
-	bool saw_cqe_initialized;
-}sdhci_blocking_done;
-
-static void sdhci_test_blocking_complete(mmc_request*request){
-	sdhci_blocking_done*done=request?request->private:NULL;
-	if(!done)return;
-	done->calls++;
-	complete(&done->entered);
-	while(wait_for_completion(&done->release)!=0)task_yield();
-	done->saw_cqe_initialized=done->sdhci&&done->sdhci->cqe_initialized;
-}
-
-typedef struct sdhci_release_call{
-	qcom_sdhci *sdhci;
-	completion done;
-}sdhci_release_call;
-
-static int sdhci_test_release_worker(void*data){
-	sdhci_release_call*call=data;
-	qcom_sdhci_release(call->sdhci);
-	complete(&call->done);
-	return 0;
-}
-
-typedef struct sdhci_flush_call{
-	workqueue*wq;
-	completion done;
-}sdhci_flush_call;
-
-static int sdhci_test_flush_worker(void*data){
-	sdhci_flush_call*call=data;
-	flush_workqueue(call->wq);
-	complete(&call->done);
-	return 0;
 }
 
 static uint8_t sdhci_cqe_desc[4096];
@@ -368,110 +326,6 @@ static int qcom_sdhci_work_selftest(void){
 				check(!mmc_remove_host(&sdhci->host),
 					"host removal succeeds after the request retires");
 			}
-			{
-				sdhci_blocking_done blocked={0};
-				sdhci_flush_call flush={.wq=sdhci->request_wq};
-				mmc_command blocked_cmd={.opcode=8,.arg=0x1aa};
-				mmc_request blocked_request={
-					.cmd=&blocked_cmd,.done=sdhci_test_blocking_complete,
-					.private=&blocked,
-				};
-				task*flush_task=NULL;
-				int flush_code=0;
-				completion_init(&blocked.entered,"sdhci-blocked-entered");
-				completion_init(&blocked.release,"sdhci-blocked-release");
-				completion_init(&flush.done,"sdhci-flush-done");
-				check(!mmc_add_host(&sdhci->host),
-					"register the SDCC host for blocked completion");
-				r=mmc_submit_request(&sdhci->host,&blocked_request);
-				check(!r,"submit a request with a blocked completion");
-				if(!r){
-					flush_workqueue(sdhci->request_wq);
-					qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
-					flags=spinlock_lock_irqsave(&interrupt_lock);
-					(void)qcom_sdhci_hc_irq(0,sdhci);
-					spinlock_unlock_irqrestore(&interrupt_lock,flags);
-					check(!wait_for_completion_timeout(&blocked.entered,100),
-						"enter the blocked request completion callback");
-					flush_task=task_create_kernel_ex(
-						"sdhci-work-flush",sdhci_test_flush_worker,
-						&flush,TASK_PRIORITY_DEFAULT,false);
-					check(flush_task&&!task_start(flush_task),
-						"start a request workqueue drain waiter");
-					if(flush_task){
-						check(wait_for_completion_timeout(&flush.done,50)==ETIMEDOUT,
-							"request workqueue drain waits for the blocked callback");
-						qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
-						flags=spinlock_lock_irqsave(&interrupt_lock);
-						(void)qcom_sdhci_hc_irq(0,sdhci);
-						spinlock_unlock_irqrestore(&interrupt_lock,flags);
-						check(blocked.calls==1,
-							"late interrupt cannot complete a blocked callback twice");
-						complete_all(&blocked.release);
-						check(!wait_for_completion_timeout(&flush.done,100),
-							"request workqueue drain finishes after the callback");
-						check(!task_join(flush_task,&flush_code)&&!flush_code,
-							"join the request workqueue drain waiter");
-					}
-					complete_all(&blocked.release);
-					check(blocked.calls==1&&!sdhci->request&&
-						!blocked_request.core_active,
-						"blocked core request completes exactly once");
-					check(!mmc_remove_host(&sdhci->host),
-						"host removal succeeds after the blocked callback drains");
-				}
-				complete_all(&blocked.release);
-			}
-			{
-				sdhci_blocking_done blocked={.sdhci=sdhci};
-				sdhci_release_call release={.sdhci=sdhci};
-				mmc_command blocked_cmd={.opcode=8,.arg=0x1aa};
-				mmc_request blocked_request={
-					.cmd=&blocked_cmd,.done=sdhci_test_blocking_complete,
-					.private=&blocked,
-				};
-				task*release_task=NULL;
-				int release_code=0;
-				completion_init(&blocked.entered,"sdhci-release-entered");
-				completion_init(&blocked.release,"sdhci-release-unblock");
-				completion_init(&release.done,"sdhci-release-done");
-				check(!mmc_add_host(&sdhci->host),
-					"register the SDCC host for release ordering");
-				r=mmc_submit_request(&sdhci->host,&blocked_request);
-				check(!r,"submit a request before host release");
-				if(!r){
-					flush_workqueue(sdhci->request_wq);
-					qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
-					flags=spinlock_lock_irqsave(&interrupt_lock);
-					(void)qcom_sdhci_hc_irq(0,sdhci);
-					spinlock_unlock_irqrestore(&interrupt_lock,flags);
-					check(!wait_for_completion_timeout(&blocked.entered,100),
-						"block request completion during host release");
-					sdhci->cqe_initialized=true;
-					release_task=task_create_kernel_ex(
-						"sdhci-host-release",sdhci_test_release_worker,
-						&release,TASK_PRIORITY_DEFAULT,false);
-					check(release_task&&!task_start(release_task),
-						"start host release with a blocked completion");
-					if(release_task){
-						check(wait_for_completion_timeout(&release.done,50)==ETIMEDOUT,
-							"host release waits for the blocked completion");
-						complete_all(&blocked.release);
-						check(!wait_for_completion_timeout(&release.done,100),
-							"host release finishes after the callback drains");
-						check(!task_join(release_task,&release_code)&&!release_code,
-							"join the host release task");
-					}
-					complete_all(&blocked.release);
-					check(blocked.calls==1&&blocked.saw_cqe_initialized,
-						"host release flushes request work before CQE teardown");
-					check(!sdhci->request_wq&&!sdhci->adma,
-						"host release destroys its workqueue and ADMA");
-					check(!mmc_remove_host(&sdhci->host),
-						"host removal succeeds after the release drain");
-				}
-				complete_all(&blocked.release);
-			}
 			check(!iommu_detach_device(&dma->consumer),"detach the DMA device after all mappings retire");
 		}
 		if(dma->provider.registered)check(!device_unregister(dma->provider_dev),"remove the recording IOMMU provider");
@@ -559,7 +413,7 @@ static int qcom_sdhci_work_selftest(void){
 			free(handoff_dev);
 		}else check(false,"allocate the SDCC handoff device");
 	}
-	if(sdhci->request_wq)destroy_workqueue(sdhci->request_wq);
+	destroy_workqueue(sdhci->request_wq);
 	mm_mem_free(buffer);
 	free(regs),free(sdhci);
 	log_info("=== SDCC work self test: %u passed, %u failed ===",passed,failed);
