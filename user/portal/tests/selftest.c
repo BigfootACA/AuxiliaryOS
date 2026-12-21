@@ -79,6 +79,14 @@ static void permission_catalog(void){
 	check(value&&ipcbus_value_type(value)==IPCBUS_TYPE_ARRAY&&
 		ipcbus_value_count(value)==portal_permission_catalog_count(),"catalog property exposes every entry");
 	check(value&&portal_permission_catalog_validate(value),"catalog validates against its strict schema");
+	{
+		static const char embedded_name[]="camera\0junk";
+		check(value&&ipcbus_value_at(value,0)&&
+			!ipcbus_value_set(ipcbus_value_at(value,0),"name",
+				ipcbus_value_stringn(embedded_name,sizeof(embedded_name)-1U))&&
+			!portal_permission_catalog_validate(value),
+			"a complete catalog rejects embedded NUL bytes in counted names");
+	}
 	ipcbus_value_free(value);ipcbus_writer_fini(&writer);
 	item=ipcbus_value_map();scopes=ipcbus_value_array();malformed=ipcbus_value_array();
 	if(item&&scopes&&malformed&&ipcbus_value_set(item,"name",ipcbus_value_string("camera.fake"))==0&&

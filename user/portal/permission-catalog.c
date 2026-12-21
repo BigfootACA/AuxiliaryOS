@@ -25,9 +25,8 @@ size_t portal_permission_catalog_count(void){
 	return sizeof(catalog)/sizeof(*catalog);
 }
 
-static bool catalog_text_valid(const char*text,size_t max,bool dotted){
-	size_t length;
-	if(!text||(length=strlen(text))==0||length>max)return false;
+static bool catalog_text_valid(const char*text,size_t length,size_t max,bool dotted){
+	if(!text||!length||length>max||memchr(text,0,length))return false;
 	for(size_t i=0;i<length;i++){
 		unsigned char c=(unsigned char)text[i];
 		if(dotted&&c=='.'){
@@ -42,13 +41,13 @@ static bool catalog_text_valid(const char*text,size_t max,bool dotted){
 }
 
 static bool catalog_entry_valid(const portal_permission_catalog_entry*entry){
-	if(!entry||!catalog_text_valid(entry->name,PORTAL_PERMISSION_STRING_MAX,true)||
-	   !catalog_text_valid(entry->group,PORTAL_PERMISSION_STRING_MAX,true)||
-	   !catalog_text_valid(entry->revoke,PORTAL_PERMISSION_STRING_MAX,true)||
+	if(!entry||!entry->name||!catalog_text_valid(entry->name,strlen(entry->name),PORTAL_PERMISSION_STRING_MAX,true)||
+	   !entry->group||!catalog_text_valid(entry->group,strlen(entry->group),PORTAL_PERMISSION_STRING_MAX,true)||
+	   !entry->revoke||!catalog_text_valid(entry->revoke,strlen(entry->revoke),PORTAL_PERMISSION_STRING_MAX,true)||
 	   !entry->scopes||!entry->scope_count||entry->scope_count>PORTAL_PERMISSION_SCOPE_MAX)
 		return false;
 	for(size_t i=0;i<entry->scope_count;i++){
-		if(!catalog_text_valid(entry->scopes[i],PORTAL_PERMISSION_STRING_MAX,false))return false;
+		if(!entry->scopes[i]||!catalog_text_valid(entry->scopes[i],strlen(entry->scopes[i]),PORTAL_PERMISSION_STRING_MAX,false))return false;
 		for(size_t j=0;j<i;j++)if(!strcmp(entry->scopes[i],entry->scopes[j]))return false;
 	}
 	return true;
@@ -65,10 +64,26 @@ static bool catalog_static_valid(void){
 }
 
 const portal_permission_catalog_entry*portal_permission_catalog_find(const char*name){
+	size_t length;
 	if(!name||!catalog_static_valid())return NULL;
+	length=strlen(name);
 	for(size_t i=0;i<portal_permission_catalog_count();i++)
-		if(!strcmp(catalog[i].name,name))return catalog+i;
+		if(strlen(catalog[i].name)==length&&!memcmp(catalog[i].name,name,length))return catalog+i;
 	return NULL;
+}
+
+static const portal_permission_catalog_entry*catalog_find_counted(const char*name,size_t length){
+	if(!name||!catalog_static_valid()||!catalog_text_valid(name,length,PORTAL_PERMISSION_STRING_MAX,true))return NULL;
+	for(size_t i=0;i<portal_permission_catalog_count();i++)
+		if(strlen(catalog[i].name)==length&&!memcmp(catalog[i].name,name,length))return catalog+i;
+	return NULL;
+}
+
+static bool catalog_text_equal(const char*text,size_t length,const char*expected){
+	size_t expected_length;
+	if(!text||!expected)return false;
+	expected_length=strlen(expected);
+	return length==expected_length&&!memcmp(text,expected,length);
 }
 
 int portal_permission_catalog_write(ipcbus_writer*w){
@@ -107,32 +122,31 @@ bool portal_permission_catalog_validate(const ipcbus_value*value){
 		const ipcbus_value*item=ipcbus_value_at(value,i);
 		const ipcbus_value*scopes;
 		const char*name,*group,*revoke;
-		size_t length,scope_count;
+		size_t name_length,group_length,revoke_length,scope_length,scope_count;
 		const portal_permission_catalog_entry*entry;
 		if(!item||ipcbus_value_type(item)!=IPCBUS_TYPE_MAP||ipcbus_value_count(item)!=4||
-		   !(name=ipcbus_value_as_string(ipcbus_value_get(item,"name"),&length))||
-		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(name,PORTAL_PERMISSION_STRING_MAX,true)||
-		   !(entry=portal_permission_catalog_find(name))||
-		   !(group=ipcbus_value_as_string(ipcbus_value_get(item,"group"),&length))||
-		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(group,PORTAL_PERMISSION_STRING_MAX,true)||
-		   strcmp(group,entry->group)||
-		   !(revoke=ipcbus_value_as_string(ipcbus_value_get(item,"revoke"),&length))||
-		   length>PORTAL_PERMISSION_STRING_MAX||!catalog_text_valid(revoke,PORTAL_PERMISSION_STRING_MAX,true)||
-		   strcmp(revoke,entry->revoke)||
+		   !(name=ipcbus_value_as_string(ipcbus_value_get(item,"name"),&name_length))||
+		   !(entry=catalog_find_counted(name,name_length))||
+		   !(group=ipcbus_value_as_string(ipcbus_value_get(item,"group"),&group_length))||
+		   !catalog_text_valid(group,group_length,PORTAL_PERMISSION_STRING_MAX,true)||
+		   !catalog_text_equal(group,group_length,entry->group)||
+		   !(revoke=ipcbus_value_as_string(ipcbus_value_get(item,"revoke"),&revoke_length))||
+		   !catalog_text_valid(revoke,revoke_length,PORTAL_PERMISSION_STRING_MAX,true)||
+		   !catalog_text_equal(revoke,revoke_length,entry->revoke)||
 		   !(scopes=ipcbus_value_get(item,"scopes"))||
 		   ipcbus_value_type(scopes)!=IPCBUS_TYPE_ARRAY||
 		   (scope_count=ipcbus_value_count(scopes))!=entry->scope_count||
 		   scope_count>PORTAL_PERMISSION_SCOPE_MAX)return false;
 		for(size_t j=0;j<scope_count;j++){
-			const char*scope=ipcbus_value_as_string(ipcbus_value_at(scopes,j),&length);
-			if(!scope||length>PORTAL_PERMISSION_STRING_MAX||
-			   !catalog_text_valid(scope,PORTAL_PERMISSION_STRING_MAX,false)||
-			   strcmp(scope,entry->scopes[j]))return false;
+			const char*scope=ipcbus_value_as_string(ipcbus_value_at(scopes,j),&scope_length);
+			if(!scope||!catalog_text_valid(scope,scope_length,PORTAL_PERMISSION_STRING_MAX,false)||
+			   !catalog_text_equal(scope,scope_length,entry->scopes[j]))return false;
 		}
 		for(size_t j=0;j<i;j++){
 			const ipcbus_value*previous=ipcbus_value_at(value,j);
-			const char*previous_name=ipcbus_value_as_string(ipcbus_value_get(previous,"name"),NULL);
-			if(previous_name&&!strcmp(name,previous_name))return false;
+			size_t previous_length;
+			const char*previous_name=ipcbus_value_as_string(ipcbus_value_get(previous,"name"),&previous_length);
+			if(previous_name&&previous_length==name_length&&!memcmp(name,previous_name,name_length))return false;
 		}
 	}
 	return true;
