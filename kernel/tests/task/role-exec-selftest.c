@@ -39,6 +39,61 @@ static bool role_exec_probe(uint8_t role,const char*operation,const char*output,
 	return !r&&strstr(text,expected)!=NULL;
 }
 
+static bool role_exec_manager_probe(
+	const char*operation,const char*output,const char*expected,bool nonroot
+){
+	char*argv[]={"role-probe",(char*)operation,"/proc/self/status",(char*)output,NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	task*child=user_task_create_args("role-exec-manager","/bin/role-probe",argv,envp);
+	if(!child)return false;
+	if(nonroot){
+		struct security_cred old=security_cred_read(child),cred=old;
+		if(security_cred_duplicate(&cred,&old)){
+			user_task_discard(child);
+			return false;
+		}
+		cred.uid=cred.euid=cred.suid=1000;
+		cred.gid=cred.egid=cred.sgid=1000;
+		security_cred_commit(child,&cred);
+	}
+	file*fixture=NULL;
+	if(file_open_mode(NULL,&fixture,output,
+		FILE_READ|FILE_WRITE|FILE_CREATE|FILE_EXCL,0666)){
+		user_task_discard(child);
+		return false;
+	}
+	file_unref(fixture);
+	child->aux_role_pending=AUX_ROLE_MANAGER;
+	task*pin=task_get(child);
+	int code=-1,r=task_start(child);
+	if(r){user_task_discard(child);task_put(pin);return false;}
+	r=task_join_handoff(child,&code);
+	file*fo=NULL;
+	char text[256]={0};
+	size_t length=0;
+	int read_r=file_open(NULL,&fo,output,FILE_READ);
+	if(!read_r){
+		while(length<sizeof(text)-1){
+			size_t count=0;
+			read_r=file_read(fo,text+length,sizeof(text)-1-length,&count);
+			if(read_r||!count)break;
+			length+=count;
+		}
+		file_unref(fo);
+	}
+	task_put(pin);
+	if(r||code||read_r){
+		log_error("role manager fixture: join=%d exit=%d read=%d text=%s",
+			r,code,read_r,text);
+		return false;
+	}
+	if(expected&&strstr(text,expected)==NULL){
+		log_error("role manager fixture: expected %s in %s",expected,text);
+		return false;
+	}
+	return true;
+}
+
 static bool role_exec_pending_gid_probe(void){
 	char*argv[]={"role-probe","--exit",NULL};
 	char*envp[]={"PATH=/bin",NULL};
@@ -96,6 +151,16 @@ static int role_exec_selftest(void){
 		"accessibility role survives reexec of the same immutable image");
 	CHECK(role_exec_probe(AUX_ROLE_ACCESSIBILITY,"--accessibility-other","/tmp/role-accessibility-other","AuxRole:\tnone"),
 		"accessibility role is cleared before another immutable image");
+	CHECK(role_exec_manager_probe("--service-accessibility","/tmp/role-service-accessibility",
+		"AuxRole:\taccessibility",true),
+		"a non-root service keeps its manager-granted accessibility role across exec");
+	CHECK(role_exec_manager_probe("--service-no-accessibility","/tmp/role-service-no-accessibility",
+		NULL,true),"a non-root service without the accessibility grant gets EPERM");
+	CHECK(role_exec_manager_probe("--service-admin","/tmp/role-service-admin",NULL,true),
+		"a non-root service cannot acquire the admin role");
+	CHECK(role_exec_manager_probe("--service-accessibility-uid-drop",
+		"/tmp/role-service-accessibility-uid-drop",NULL,false),
+		"changing uid after service exec clears the accessibility grant");
 	CHECK(role_exec_pending_gid_probe(),
 		"exec clears a service role when the real GID differs from its authorized identity");
 #undef CHECK

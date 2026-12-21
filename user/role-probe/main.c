@@ -282,7 +282,8 @@ static int role_ime_request(int argc,char**argv){
 
 static int role_probe(int argc, char **argv)
 {
-	char text[512], report[640], *line, *next;
+	char text[512], report[640], role_line[128];
+	size_t line_length=0;
 	int fd, out = -1, n;
 	int ime;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
@@ -306,6 +307,44 @@ static int role_probe(int argc, char **argv)
 	} else if (argc == 4) {
 		char *exec_argv[] = {"role-probe", argv[2], argv[3], NULL, NULL};
 		extern char **environ;
+		const char *service_next=NULL;
+		unsigned long service_grants=0;
+		if(!strcmp(argv[1],"--service-accessibility")){
+			service_next="--accessibility";
+			service_grants=PR_AUX_GRANT_ACCESSIBILITY;
+		}else if(!strcmp(argv[1],"--service-no-accessibility"))
+			service_next="--accessibility-denied";
+		else if(!strcmp(argv[1],"--service-admin")){
+			service_next="--admin-denied";
+			service_grants=PR_AUX_GRANT_ADMIN;
+		}else if(!strcmp(argv[1],"--service-accessibility-uid-drop")){
+			service_next="--accessibility-uid-drop";
+			service_grants=PR_AUX_GRANT_ACCESSIBILITY;
+		}
+		if(service_next){
+			char *service_argv[]={"role-probe",(char*)service_next,
+				argv[2],argv[3],NULL};
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"test-role-accessibility",
+				service_grants,0)<0)return 20;
+			execve("/bin/role-probe",service_argv,environ);
+			return 21;
+		}
+		if(!strcmp(argv[1],"--accessibility-denied")){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
+				return errno==EPERM?0:1;
+			return 1;
+		}
+		if(!strcmp(argv[1],"--admin-denied")){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0)<0)
+				return errno==EPERM?0:1;
+			return 1;
+		}
+		if(!strcmp(argv[1],"--accessibility-uid-drop")){
+			if(setresuid(1000,1000,1000)<0)return 1;
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
+				return errno==EPERM?0:1;
+			return 1;
+		}
 		if(!strcmp(argv[1],"--egid-drop")){
 			char*probe_argv[]={argv[0],argv[2],argv[3],NULL};
 			if(setegid(1)<0)return 1;
@@ -397,29 +436,27 @@ static int role_probe(int argc, char **argv)
 			close(out);
 		return 1;
 	}
-	n = read(fd, text, sizeof(text) - 1);
-	close(fd);
-	if (n <= 0) {
-		if (out >= 0)
-			close(out);
-		return 1;
-	}
-	text[n] = 0;
-	for (line = text; line; line = next ? next + 1 : NULL) {
-		next = strchr(line, '\n');
-		if (next)
-			*next = 0;
-		if (!strncmp(line, "AuxRole:", 8)) {
+	while((n=read(fd,text,sizeof(text)))>0)for(int index=0;index<n;index++){
+		if(text[index]=='\n'){
+			role_line[line_length]=0;
+			if(!strncmp(role_line,"AuxRole:",8)){
+				close(fd);
 			if (out < 0)
 				out = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
 			if (out < 0)
 				return 1;
-			n = snprintf(report, sizeof(report), "%s\nAT_SECURE:\t%lu\n", line, getauxval(23));
+			n = snprintf(report, sizeof(report),
+				"%s\nAT_SECURE:\t%lu\n",role_line,getauxval(23));
 			n = n > 0 && (size_t)n < sizeof(report) && write(out, report, (size_t)n) == n ? 0 : 1;
 			close(out);
 			return n;
 		}
+			line_length=0;
+		}else if(line_length<sizeof(role_line)-1)
+			role_line[line_length++]=text[index];
+		else line_length=0;
 	}
+	close(fd);
 	if (out >= 0)
 		close(out);
 	return 1;

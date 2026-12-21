@@ -52,7 +52,8 @@ static void exec_role_install(task *t, const exec_image *image)
 		t->aux_role_grant_admin=false;
 		if(t->aux_role_pending!=AUX_ROLE_SERVICE)
 			t->aux_role_pending_grants=0;
-		t->aux_role_grant_accessibility=false;
+		if(t->aux_role_pending!=AUX_ROLE_SERVICE)
+			t->aux_role_grant_accessibility=false;
 	}
 	role = t->aux_role_pending;
 	if (role) {
