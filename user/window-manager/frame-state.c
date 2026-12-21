@@ -5,7 +5,7 @@
 #include<stdlib.h>
 
 static uint32_t wm_state_workarea_top(const wm_state*state){
-	if(state&&state->ui_form_factor==GUI_FORM_FACTOR_TABLET&&
+	if(state&&state->form_factor==GUI_FORM_FACTOR_TABLET&&
 		!state->workarea_top&&!state->workarea_bottom&&state->status_h)
 		return state->status_h;
 	return state&&state->workarea_published?
@@ -13,7 +13,7 @@ static uint32_t wm_state_workarea_top(const wm_state*state){
 }
 
 static uint32_t wm_state_workarea_bottom(const wm_state*state){
-	if(state&&state->ui_form_factor==GUI_FORM_FACTOR_TABLET&&
+	if(state&&state->form_factor==GUI_FORM_FACTOR_TABLET&&
 		!state->workarea_top&&!state->workarea_bottom&&state->nav_h)
 		return state->nav_h;
 	return state&&state->workarea_published?
