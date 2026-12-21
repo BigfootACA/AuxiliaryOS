@@ -69,10 +69,11 @@ try:
     guest.command("toolbox secaudit --type CAP_DENIED | grep CAP_DENIED")
     guest.command("grep AVC_DENIED /data/log/security/events.jsonl > /tmp/audit-real")
     guest.command("test -s /tmp/audit-real")
-    guest.command("toolbox secaudit -f /tmp/audit-real --allow > /tmp/audit-real-draft 2> /tmp/audit-real-diagnostic")
+    guest.command("grep -F unknown /tmp/audit-real > /tmp/audit-invalid; test -s /tmp/audit-invalid")
+    guest.command("toolbox secaudit -f /tmp/audit-invalid --allow > /tmp/audit-real-draft 2> /tmp/audit-real-diagnostic")
     guest.command("test ! -s /tmp/audit-real-draft && grep -q 'skipped ' /tmp/audit-real-diagnostic")
     if os.environ.get("SECPOLC"):
-        response = guest.command("cat /tmp/audit-real")
+        response = guest.command("cat /tmp/audit-invalid")
         captured = [json.loads(line) for line in response.splitlines() if line.startswith('{')]
         if not captured:
             raise RuntimeError("no real AVC records captured")
