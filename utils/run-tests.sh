@@ -2168,12 +2168,13 @@ else
 	[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 	BUILD_TARGETS="all test-initramfs-concat.cpio"
 	AUXINSTALL_SELFTESTS="journal trust mount sessions relay wasm"
+	AUXINSTALL_GOAL_DIR="$(realpath -ms "$BUILD_DIR")/user"
 	if group_selected auxinstall;then
-		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-selftest.stripped.elf"
+		BUILD_TARGETS="$BUILD_TARGETS $AUXINSTALL_GOAL_DIR/auxinstall-selftest.stripped.elf"
 	fi
 	for selftest in $AUXINSTALL_SELFTESTS;do
 		group_matches_case "auxinstall-$selftest"||continue
-		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
+		BUILD_TARGETS="$BUILD_TARGETS $AUXINSTALL_GOAL_DIR/auxinstall-$selftest-selftest.stripped.elf"
 	done
 if [ "${PREBUILT:-0}" != 1 ]&&! env -u QEMU_CPU \
 	make O="$BUILD_DIR" -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" \
