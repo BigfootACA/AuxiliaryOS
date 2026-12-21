@@ -148,8 +148,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		if (!error && mst_edid_valid(edid)) {
 			mode_count = 0;
 			if (!dp->mst_preferred_port)
-				error = display_edid_append_timings(&dp->connector,
-						edid, true, modes,
+				error = display_edid_append_timings(edid, true, modes,
 						ARRAY_SIZE(modes), &mode_count);
 			if (error == ENOSPC && mode_count)
 				error = 0;
