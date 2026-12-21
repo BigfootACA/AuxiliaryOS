@@ -95,13 +95,20 @@ typedef struct gfx2d_batch_buffers{
 }gfx2d_batch_buffers;
 
 static size_t gfx2d_test_workers(void){
-	pid_t pids[128];
+	pid_t*pids=NULL;
 	size_t n,total,count=0;
-	if(task_pid_snapshot(pids,ARRAY_SIZE(pids),&n,&total)||n!=total)return SIZE_MAX;
+	if(task_pid_snapshot(NULL,0,&n,&total))return SIZE_MAX;
+	if(!total)return 0;
+	if(!(pids=malloc(total*sizeof(*pids))))return SIZE_MAX;
+	if(task_pid_snapshot(pids,total,&n,&total)||n!=total){
+		free(pids);
+		return SIZE_MAX;
+	}
 	for(size_t i=0;i<n;i++){
 		task_info_snapshot info;
 		if(!task_info_get(pids[i],&info)&&!strcmp(info.name,"kworker/gfx2d:0"))count++;
 	}
+	free(pids);
 	return count;
 }
 
