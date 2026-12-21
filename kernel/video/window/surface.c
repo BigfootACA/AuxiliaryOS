@@ -937,6 +937,7 @@ static int window_surface_replace_retry(
 	area old_area;
 	unsigned int spins = 0;
 	bool have_old = false;
+	bool layer_visible = false;
 	bool need_alloc = false;
 	color_format format = FORMAT_NONE;
 	int r;
@@ -970,11 +971,21 @@ static int window_surface_replace_retry(
 				return 0;
 			}
 			have_old = false;
-			r = window_layer_mapped_area(win, &old_area);
-			if (r == ERANGE)
-				r = 0;
-			else if (!r)
-				have_old = true;
+			layer_visible = false;
+			{
+				display_layer_info info;
+
+				r = display_layer_get_info(win->layer, &info);
+				if (!r)
+					layer_visible = info.state.visible;
+			}
+			if (!r) {
+				r = window_layer_mapped_area(win, &old_area);
+				if (r == ERANGE)
+					r = 0;
+				else if (!r)
+					have_old = true;
+			}
 			if (!r)
 				r = window_surface_update_locked(
 					win, width, height, border, border_color,
@@ -992,7 +1003,7 @@ static int window_surface_replace_retry(
 	}
 	window_surface_release_prepared(&prepared);
 	window_surface_free_detached(old_buffer, old_bo);
-	if (!r) {
+	if (!r && layer_visible) {
 		r = window_refresh_transition(win, have_old ? &old_area : NULL);
 		if (r) {
 			log_warn("window %u geometry refresh failed: %s", win->id, strerror(r));

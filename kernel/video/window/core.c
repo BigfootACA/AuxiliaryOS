@@ -1083,6 +1083,8 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
 		return r;
 	}
+	if (!state.visible)
+		return 0;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r){
 		log_warn("window-move: id=%u flush r=%d",win->id,r);
@@ -1153,7 +1155,8 @@ int window_transform(
 		task_msleep(1);
 		spins++;
 	}
-	if(r||!changed)return r;
+	if (r || !changed || !state.visible)
+		return r;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r==ERANGE)return 0;
 	return r;
@@ -1371,7 +1374,8 @@ int window_set_secure_input(window*win,bool secure){
 	return r;
 }
 
-int window_set_opacity(window*win,uint8_t opacity){
+int window_set_opacity_deferred(window *win, uint8_t opacity, bool defer)
+{
 	int r;
 	unsigned spins=0;
 	bool changed=false;
@@ -1395,14 +1399,20 @@ int window_set_opacity(window*win,uint8_t opacity){
 		task_msleep(1);
 		spins++;
 	}
-	if(r||!changed)return r;
-	r=window_refresh_transition(win,NULL);
+	if (r || !changed || !state.visible)
+		return r;
+	r = window_commit_transition(win, NULL, defer);
 	if(r==ERANGE)return 0;
 	if(r)log_warn(
 		"window-opacity: id=%u flush r=%d spins=%u",
 		win->id,r,spins
 	);
 	return r;
+}
+
+int window_set_opacity(window *win, uint8_t opacity)
+{
+	return window_set_opacity_deferred(win, opacity, false);
 }
 
 static int window_restack(window*win,bool raise){

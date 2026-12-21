@@ -136,6 +136,7 @@ extern int window_set_content_pending(window*win,bool pending);
 extern int window_set_secure_input(window*win,bool secure);
 extern int window_set_modal(window*win,bool modal);
 extern int window_set_cursor(window*win,bool cursor);
+extern int window_set_opacity_deferred(window *win, uint8_t opacity, bool defer);
 extern int window_set_opacity(window*win,uint8_t opacity);
 extern int window_raise(window*win);
 extern int window_lower(window*win);

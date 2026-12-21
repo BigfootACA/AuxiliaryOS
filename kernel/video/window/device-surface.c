@@ -865,11 +865,17 @@ int window_method_set_secure_input(window_request*request){
 int window_method_set_opacity(window_request*request){
 	window_client*client=request->client;
 	uint32_t opacity;
+	bool defer = false;
 	int r;
 	if((r=window_arg_require(window_arg_u32(request,"opacity",&opacity))))return r;
+	r = window_arg_bool(request, "defer", &defer);
+	if (r && r != ENOENT)
+		return r;
 	if(opacity>UINT8_MAX)RET(EINVAL);
 	if(!client->win)RET(ENODEV);
-	if((r=window_set_opacity(client->win,(uint8_t)opacity))!=0)return r;
+	r = window_set_opacity_deferred(client->win, (uint8_t)opacity, defer);
+	if (r)
+		return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;
