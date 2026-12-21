@@ -554,13 +554,12 @@ static int loop_flush(gendisk*d){
 	/* private_copy is a volatile RAM store: fsync orders the guest view but
 	 * detach or power loss intentionally discards it. */
 	if(loop->private_copy)return 0;
-	if(unlikely(!loop->backing))RET(ENODEV);
-	return file_sync(loop->backing);
+	return EOPNOTSUPP;
 }
 
 static bool loop_flush_supported(gendisk*d){
 	loop_device*loop=d?d->private:NULL;
-	return loop&&!loop->private_copy&&loop->backing;
+	return loop&&loop->private_copy;
 }
 
 static int loop_reset(gendisk*d,bool extended_verify){
