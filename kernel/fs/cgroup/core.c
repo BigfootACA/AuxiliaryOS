@@ -312,14 +312,14 @@ static bool strays_locked(pid_t pid,cgroup*cg){
 int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	task**tasks,*cur=task_current();
 	cgroup**old;
-	bool changed,strays;
+	bool population_changed,membership_changed,strays;
 	unsigned tries=0;
 	size_t n;
 	int r;
 	if(pid<=0)return ESRCH;
 	again:
 	old=NULL;
-	changed=strays=false;
+	population_changed=membership_changed=strays=false;
 	if(!(n=collect(pid,thread,NULL,&tasks,&r))){
 		free(tasks);
 		return r?:ESRCH;
@@ -335,8 +335,9 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 		task*t=tasks[i];
 		cgroup*from=of_locked(t);
 		if(t->cgroup_exited||from==cg)continue;
-		if(t->cgroup_live)changed|=account_locked(from,-1);
-		changed|=account_locked(cg,1);
+		membership_changed=true;
+		if(t->cgroup_live)population_changed|=account_locked(from,-1);
+		population_changed|=account_locked(cg,1);
 		t->cgroup_live=true;
 		old[i]=t->cgroup;
 		t->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
@@ -354,10 +355,9 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	}
 	free(old);
 	free(tasks);
-	if(changed){
-		wait_queue_wake_all(&cgroup_events_wait);
-		cgroup_ipcbus_events();
-	}
+	if(population_changed)wait_queue_wake_all(&cgroup_events_wait);
+	/* IPCBus listeners also track membership changes that leave both groups populated. */
+	if(population_changed||membership_changed)cgroup_ipcbus_events();
 	if(!r)(void)cgroup_cpuset_refresh(cg);
 	if(strays&&++tries<ATTACH_TRIES)goto again;
 	return r;
