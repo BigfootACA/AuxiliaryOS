@@ -30,7 +30,7 @@
 #define GRAPHICS_DP_FIXED_LANES 1
 #define GRAPHICS_DP_COMBO_PHY "-usb3-dp-phy"
 #define GRAPHICS_DP_CONFIG_MAX 256
-#define GRAPHICS_DEPENDENCY_MAX 4
+#define GRAPHICS_DEPENDENCY_MAX 5
 #define GRAPHICS_PEP_PATH DSDT_SYSTEM_BUS ".PEP0"
 #define GRAPHICS_MAX_RESOURCES 10
 #define GRAPHICS_AML_ZERO 0x00
@@ -201,10 +201,8 @@ static void graphics_add_rom_method(aml_bytes*device,const void*config,size_t co
 }
 
 /* The panel the bootloader lit, described from its node, else a stored configuration for a compatible panel. */
-static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss){
+static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss,char*xml,size_t length){
 	const acpi_panel_config*panel;
-	size_t length;
-	char*xml=acpi_panel_xml(fdt,&length);
 	if(xml){
 		graphics_add_rom_method(device,xml,length,"_ROM",GRAPHICS_ROM_NAME);
 		free(xml);
@@ -345,6 +343,16 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 		entries[count++]=(graphics_resource){"VIDEO_REGS","VIDEO"};
 		if(graphics_add_interrupt(&resources,fdt,iris,0))entries[count++]=(graphics_resource){"VIDEO_INTERRUPT","VIDEO"};
 	}
+	/* Keep the existing resource indices. Bind the XML to the same final
+	 * entry in _CRS and RESI only when its controller was published. */
+	acpi_panel_reset reset;
+	size_t length=0;
+	char*xml=acpi_panel_rom(fdt,&length,&context->namespace,&reset);
+	if(reset.path){
+		/* GpioIo has no polarity field. The reset tag carries the active level. */
+		aml_gen_rd_gpio_io(&resources,reset.pin,false,reset.path);
+		entries[count++]=(graphics_resource){reset.name,"DISPLAY"};
+	}
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",GRAPHICS_HID);
 	aml_gen_name_integer(&device,"_UID",0);
@@ -355,13 +363,14 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_add_iommu_dependency(context,mdss,dependencies,&dependency_count);
 	graphics_add_iommu_dependency(context,gpu,dependencies,&dependency_count);
 	graphics_add_iommu_dependency(context,iris,dependencies,&dependency_count);
+	if(reset.path)dependencies[dependency_count++]=reset.path;
 	dsdt_add_dependencies(&device,dependencies,dependency_count);
 	dsdt_add_coherency(&device,fdt,mdss);
 	aml_gen_name_integer(&device,"_STA",GRAPHICS_STA);
 	aml_gen_current_resources(&device,&resources);
 	graphics_add_resi(&device,entries,count);
 	graphics_add_child_devices(&device);
-	graphics_add_panel_rom(&device,fdt,mdss);
+	graphics_add_panel_rom(&device,fdt,mdss,xml,length);
 	graphics_add_dp_config(&device,fdt,mdss);
 	dsdt_add_tree_compatible_id(&device);
 	aml_bytes_init(&properties);

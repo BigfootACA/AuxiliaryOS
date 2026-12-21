@@ -3,6 +3,8 @@
 #include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include "../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/firmware/acpi-dt.h>
+#include <stdlib.h>
 #include <libfdt.h>
 
 extern const unsigned char _binary_sm8550_downstream_dtb_start[];
@@ -43,6 +45,110 @@ static bool phy_resources(fdt tree, int node)
 	       phy.base_length == 0xa00 && phy.lane_length == 0x800 &&
 	       phy.pll_length == 0x400 &&
 	       phy.variant->quirks == DSI_PHY_QUIRK_V5_2;
+}
+
+/* Exercise the published AML, including the link from the panel XML to
+ * the matching connection in RESI and _CRS. */
+enum reset_case { THREE_STEPS, FOUR_STEPS, CONFLICT, ZERO_INITIAL, NO_TIMING, NO_LINE };
+
+static bool panel_reset_aml(fdt tree, enum reset_case variant)
+{
+	extern const driver_acpi_ops qcom_mdss_acpi;
+	acpi_dt_context *ctx = calloc(1, sizeof(*ctx));
+	int mdss = fdt_path_offset(tree, "/soc/qcom,mdss_mdp@ae00000");
+	int gpio = fdt_path_offset(tree, "/soc/pinctrl@f100000");
+	aml_bytes aml, io, dependency;
+	bool ok = false;
+	bool connected = variant == THREE_STEPS || variant == FOUR_STEPS || variant == CONFLICT;
+
+	if (!ctx || mdss < 0 || gpio < 0) {
+		free(ctx);
+		return false;
+	}
+	ctx->fdt = tree;
+	acpi_namespace_init(&ctx->namespace);
+	if (acpi_namespace_record_verbatim(&ctx->namespace, gpio, DSDT_SYSTEM_BUS, "GIO0")) {
+		acpi_namespace_free(&ctx->namespace);
+		free(ctx);
+		return false;
+	}
+	aml_bytes_init(&aml);
+	aml_bytes_init(&io);
+	aml_bytes_init(&dependency);
+	aml_gen_name_ref(&dependency, DSDT_SYSTEM_BUS ".GIO0");
+	qcom_mdss_acpi.dt_describe(&aml, ctx, mdss, 0);
+	aml_gen_rd_gpio_io(&io, 0x85, false, DSDT_SYSTEM_BUS ".GIO0");
+#define contains(s) memmem(aml.data, aml.size, s, sizeof(s) - 1)
+	ok = !aml.error && !io.error && !dependency.error && aml.size && io.size && dependency.size &&
+	     !!memmem(aml.data, aml.size, dependency.data, dependency.size) == connected &&
+	     contains("PCFG") && contains("<PanelDescription>") &&
+	     !!memmem(aml.data, aml.size, io.data, io.size) == connected &&
+	     !!contains("PANEL_RESET_133\0\x0d" "DISPLAY\0") == connected &&
+	     !!contains("<Display1Reset1Info>") == connected &&
+	     !!contains("<Display1Reset1DelaysMs>") == connected &&
+	     !!contains("<DisplayResetGpio>133</DisplayResetGpio>") == (variant != NO_LINE) &&
+	     !!contains("<PowerOffSequence>\n 2 0 0\n") == (variant != NO_LINE) &&
+	     !!contains("<DisplayResetInfo>") == (variant != NO_LINE && variant != NO_TIMING);
+	if (variant == THREE_STEPS)
+		ok = ok && contains("<Display1Reset1Info>PANEL_RESET_133,0,10000,1</Display1Reset1Info>") &&
+		     contains("<Display1Reset1DelaysMs>0,10,40</Display1Reset1DelaysMs>");
+	if (variant == FOUR_STEPS || variant == CONFLICT)
+		ok = ok && contains("<Display1Reset1Info>PANEL_RESET_133,0,3000,1</Display1Reset1Info>") &&
+		     contains("<Display1Reset1DelaysMs>11,1,10</Display1Reset1DelaysMs>");
+#undef contains
+	aml_bytes_free(&dependency);
+	aml_bytes_free(&io);
+	aml_bytes_free(&aml);
+	acpi_namespace_free(&ctx->namespace);
+	free(ctx);
+	return ok;
+}
+
+static void test_panel_reset(fdt source, const char *selection, bool *results)
+{
+	int size = fdt_totalsize(source) + 512;
+	fdt tree = malloc(size);
+	int mdss, chosen, panel;
+	const char *prop = "qcom,mdss-dsi-reset-sequence";
+	fdt32_t seq[] = {
+		cpu_to_fdt32(0), cpu_to_fdt32(11), cpu_to_fdt32(1), cpu_to_fdt32(1),
+		cpu_to_fdt32(0), cpu_to_fdt32(3), cpu_to_fdt32(1), cpu_to_fdt32(10),
+	};
+
+	if (!tree || fdt_open_into(source, tree, size))
+		goto out;
+	mdss = fdt_path_offset(tree, "/soc/qcom,mdss_mdp@ae00000");
+	if (mdss < 0 || fdt_setprop_string(tree, mdss, "compatible", "qcom,test-mdss"))
+		goto out;
+	chosen = fdt_add_subnode(tree, 0, "chosen");
+	if (chosen < 0 || fdt_setprop_string(tree, chosen, "bootargs", selection))
+		goto out;
+	results[THREE_STEPS] = panel_reset_aml(tree, THREE_STEPS);
+	panel = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
+	if (panel < 0 || fdt_setprop(tree, panel, prop, seq, sizeof(seq)))
+		goto out;
+	results[FOUR_STEPS] = panel_reset_aml(tree, FOUR_STEPS);
+	/* A generic overlay must not redirect the GPIO used by the legacy panel. */
+	int gpio = fdt_path_offset(tree, "/soc/pinctrl@f100000");
+	if (gpio < 0)
+		goto out;
+	fdt32_t overlay[] = {cpu_to_fdt32(fdt_get_phandle(tree, gpio)), cpu_to_fdt32(31), 0};
+	if (fdt_setprop(tree, panel, "reset-gpios", overlay, sizeof(overlay)))
+		goto out;
+	results[CONFLICT] = panel_reset_aml(tree, CONFLICT);
+	if (fdt_delprop(tree, panel, "reset-gpios"))
+		goto out;
+	seq[1] = 0;
+	if (fdt_setprop(tree, panel, prop, seq, sizeof(seq)))
+		goto out;
+	results[ZERO_INITIAL] = panel_reset_aml(tree, ZERO_INITIAL);
+	if (fdt_delprop(tree, panel, prop))
+		goto out;
+	results[NO_TIMING] = panel_reset_aml(tree, NO_TIMING);
+	if (!fdt_delprop(tree, panel, "qcom,platform-reset-gpio"))
+		results[NO_LINE] = panel_reset_aml(tree, NO_LINE);
+out:
+	free(tree);
 }
 
 static int qcom_display_dt_selftest(void)
@@ -210,6 +316,17 @@ static int qcom_display_dt_selftest(void)
 		      specs[2].node.node == phy1 && specs[2].args[0] == 2 &&
 		      specs[3].args[0] == 3 && specs[4].args[0] == 0x3d,
 	      "retain selected display clocks without duplicate providers");
+	{
+		bool reset[NO_LINE + 1] = {0};
+
+		test_panel_reset(tree, selection, reset);
+		check(reset[THREE_STEPS], "link the panel reset GPIO in _CRS, RESI and the panel ROM");
+		check(reset[FOUR_STEPS], "carry the initial assertion and settling delays separately");
+		check(reset[CONFLICT], "prefer the downstream reset GPIO in both the panel ROM and _CRS");
+		check(reset[ZERO_INITIAL], "do not publish a four-step reset with zero initial delay");
+		check(reset[NO_TIMING], "retain the legacy GPIO when the sequence is absent");
+		check(reset[NO_LINE], "omit the reset connection when the panel has no reset GPIO");
+	}
 out:
 	free(specs);
 	memset(&fixture, 0, sizeof(fixture));

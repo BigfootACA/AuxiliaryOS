@@ -392,6 +392,41 @@ static void panel_reset_info(panel_buffer*buffer,const void*fdt,int panel){
 	panel_put(buffer,"<DisplayResetInfo>%u %u %u %u 0</DisplayResetInfo>\n",assert_level,assert_ms*1000,pre_ms*1000,post_ms*1000);
 }
 
+/* A display connection needs both a published GPIO controller and a
+ * pulse the consumer can represent. Keep this separate from the legacy
+ * GPIO number and power-off sequence, which need no pulse description. */
+static void panel_reset_connection(panel_buffer*buffer,const void*fdt,int panel,int controller,
+				   uint32_t pin,const acpi_namespace*ns,acpi_panel_reset*line){
+	int length;
+	const fdt32_t*sequence=fdt_getprop(fdt,panel,"qcom,mdss-dsi-reset-sequence",&length);
+	if(!ns||!line||pin>UINT16_MAX||!has(fdt,controller,"gpio-controller")||
+	   integer(fdt,controller,"#gpio-cells",0)!=2||!acpi_dt_is_enabled(fdt,controller))return;
+	if(!sequence||(length!=6*(int)sizeof(*sequence)&&length!=8*(int)sizeof(*sequence)))return;
+	size_t pairs=(size_t)length/(2*sizeof(*sequence));
+	for(size_t i=0;i<pairs;i++){
+		/* The consumer reconstructs alternating levels from a single polarity.
+		 * A repeated level would introduce an edge that the DT never requested. */
+		if(i&&sequence[2*i-2]==sequence[2*i])return;
+		if(fdt32_to_cpu(sequence[2*i])>1||fdt32_to_cpu(sequence[2*i+1])>UINT16_MAX)return;
+	}
+	/* Downstream reset levels are physical. Zero initial delay denotes
+	 * a three-step sequence with no leading assertion. */
+	uint32_t initial=pairs==4?fdt32_to_cpu(sequence[1]):0;
+	uint32_t pre=fdt32_to_cpu(sequence[2*pairs-5]);
+	uint32_t level=fdt32_to_cpu(sequence[2*pairs-4]);
+	uint32_t width=fdt32_to_cpu(sequence[2*pairs-3]);
+	uint32_t post=fdt32_to_cpu(sequence[2*pairs-1]);
+	if(!width||(pairs==4&&!initial))return;
+	line->path=acpi_namespace_lookup(ns,controller);
+	if(!line->path)return;
+	line->pin=(uint16_t)pin;
+	snprintf(line->name,sizeof(line->name),"PANEL_RESET_%u",(unsigned)pin);
+	/* Keep the standard four fields, including pulse width in microseconds. */
+	panel_put(buffer,"<Display1Reset1Info>%s,%u,%u,%u</Display1Reset1Info>\n",
+		line->name,level,width*1000,has(fdt,panel,"qcom,platform-reset-gpio-always-on")?0U:1U);
+	panel_put(buffer,"<Display1Reset1DelaysMs>%u,%u,%u</Display1Reset1DelaysMs>\n",initial,pre,post);
+}
+
 static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel){
 	const char*control=fdt_getprop(fdt,panel,"qcom,mdss-dsi-bl-pmic-control-type",NULL);
 	uint32_t type;
@@ -406,7 +441,7 @@ static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel){
 	panel_put(buffer," <LowBatteryClearScreen>True</LowBatteryClearScreen>\n <SetAfterRenderLogo>True</SetAfterRenderLogo>\n</Group>\n");
 }
 
-static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
+static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_namespace*ns,acpi_panel_reset*line){
 	panel_timing timings[PANEL_MAX_TIMINGS];
 	panel_rate rates[PANEL_MAX_RATES];
 	panel_supply supplies[PANEL_MAX_SUPPLIES];
@@ -564,9 +599,14 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 	}
 	cells=fdt_getprop(fdt,panel,"mi,mdss-dsi-panel-build-id-read-command",&length);
 	if(cells&&length>PANEL_PACKET_HEADER)panel_put(buffer,"<PanelBuildIDAddr>0x%02X</PanelBuildIDAddr>\n",((const uint8_t*)cells)[PANEL_PACKET_HEADER]);
-	if((cells=acpi_dt_gpio_cells(fdt,panel,"qcom,platform-reset-gpio",NULL))&&panel_tlmm_pin(fdt,cells,&pin)>=0){
+	/* Both consumers must drive the same pin. Only fall back to the generic
+	 * binding when the downstream property is absent, never when malformed. */
+	cells=acpi_dt_gpio_cells(fdt,panel,has(fdt,panel,"qcom,platform-reset-gpio")?
+		"qcom,platform-reset-gpio":"reset-gpios",NULL);
+	if(cells&&(controller=panel_tlmm_pin(fdt,cells,&pin))>=0){
 		panel_put(buffer,"<DisplayResetGpio>%u</DisplayResetGpio>\n",(unsigned)pin);
 		panel_reset_info(buffer,fdt,panel);
+		panel_reset_connection(buffer,fdt,panel,controller,pin,ns,line);
 		reset=true;
 	}
 	if(display>=0&&(cells=acpi_dt_gpio_cells(fdt,display,"qcom,platform-te-gpio",NULL))&&(controller=panel_tlmm_pin(fdt,cells,&pin))>=0){
@@ -590,15 +630,21 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel){
 }
 
 /* The XML of the panel the bootloader lit, NULL when there is none or it cannot be described. */
-char*acpi_panel_xml(const void*fdt,size_t*length){
+char*acpi_panel_rom(const void*fdt,size_t*length,const acpi_namespace*ns,acpi_panel_reset*line){
 	panel_buffer buffer={0};
 	int panel=panel_selected(fdt);
+	if(line)*line=(acpi_panel_reset){0};
 	if(panel<0)return NULL;
-	if(!panel_write(&buffer,fdt,panel)){
+	if(!panel_write(&buffer,fdt,panel,ns,line)){
+		if(line)line->path=NULL;
 		free(buffer.data);
 		return NULL;
 	}
 	acpi_dt_info("%s described in %zu bytes",fdt_get_name(fdt,panel,NULL),buffer.length);
 	*length=buffer.length;
 	return buffer.data;
+}
+
+char*acpi_panel_xml(const void*fdt,size_t*length){
+	return acpi_panel_rom(fdt,length,NULL,NULL);
 }
