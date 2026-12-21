@@ -3242,7 +3242,7 @@ static int block_wait_race_submit(gendisk*d,bio*b){
 	block_wait_race_fixture*test=d?d->private:NULL;
 	if(!test||!b)return EINVAL;
 	/* Only the waiter BIO is held; metadata discovery reads must return. */
-	if(b!=test->request){
+	if(b!=test->request&&(!b->request||b->request->bios!=test->request)){
 		bio_endio(b,ENOMEDIUM);
 		return 0;
 	}
