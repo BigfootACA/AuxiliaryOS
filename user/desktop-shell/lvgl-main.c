@@ -566,7 +566,6 @@ typedef struct shell_state{
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
-static shell_prefs_mode shell_output_mode(const shell_state*state);
 static aux_lv_evdev*shell_touchpad_input(
 	shell_state*state,aux_lv_evdev*preferred
 );
@@ -2059,16 +2058,8 @@ static void shell_cancel_animation(lv_obj_t*object){
 static void shell_publish_workarea(shell_state*state,bool force){
 	uint32_t top=0,bottom=0,window_id;
 	uint64_t now;
-	gui_display_info display;
 	if(!state||!state->window||(state->wm_watching&&!state->wm_available))return;
-	display=state->display_info;
-	display.width=state->width;
-	display.height=state->height;
-	if(gui_form_factor_select(shell_output_mode(state),&display)==
-		GUI_FORM_FACTOR_TABLET){
-		top=state->status_h;
-		bottom=state->nav_h;
-	}else if(state->ui_mode==SHELL_MODE_DESKTOP){
+	if(state->ui_mode==SHELL_MODE_DESKTOP){
 		int32_t workspace_y=state->desktop_shortcut_layout.workspace.y;
 		top=workspace_y>0?(uint32_t)workspace_y:SHELL_PANEL_HEIGHT;
 		if(top>state->height)top=state->height;
@@ -3331,41 +3322,39 @@ static void shell_update_safe_area(shell_state*state){
 	);
 }
 
+/* The kernel's form factor, or one derived from the output size when it reports none. */
+static uint32_t shell_output_form_factor(const gui_window_caps*caps){
+	shell_prefs_form_factor detected;
+	if(caps->form_factor!=WINDOW_FORM_FACTOR_UNKNOWN)return caps->form_factor;
+	detected=shell_prefs_form_factor_from_output(
+		caps->width,caps->height,caps->width_mm,caps->height_mm
+	);
+	if(detected==SHELL_FORM_FACTOR_DESKTOP)return WINDOW_FORM_FACTOR_DESKTOP;
+	if(detected==SHELL_FORM_FACTOR_HANDHELD)return WINDOW_FORM_FACTOR_HANDHELD;
+	if(detected==SHELL_FORM_FACTOR_TABLET)return WINDOW_FORM_FACTOR_TABLET;
+	return caps->form_factor;
+}
+
 static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps){
-	gui_display_info old_display_info;
-	uint32_t old_features,old_form_factor,old_dpi,old_ui_dpi;
-	uint32_t old_width,old_height;
+	uint32_t old_form_factor,old_dpi,old_ui_dpi,old_width,old_height;
 	shell_mode_kind old_ui_mode;
 	if(!state||!caps)return false;
-	old_features=state->output_features;
 	old_form_factor=state->form_factor;
 	old_dpi=state->output_dpi;
 	old_ui_dpi=state->prefs.dpi;
 	old_width=state->width;
 	old_height=state->height;
-	old_display_info=state->display_info;
 	old_ui_mode=state->ui_mode;
 	state->width=caps->width;
 	state->height=caps->height;
-	state->output_features=caps->features;
-	state->form_factor=caps->form_factor;
-	if(gui_form_factor_display_info(&state->display_info,caps)<0)
-		memset(&state->display_info,0,sizeof(state->display_info));
+	state->form_factor=shell_output_form_factor(caps);
 	if(gui_window_caps_dpi(caps,&state->output_dpi)<0)state->output_dpi=0;
 	shell_resolve_dpi(state);
 	if(shell_resolve_mode(state)<0)return false;
 	shell_update_safe_area(state);
-	return old_features!=state->output_features||
-		old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
+	return old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
 		old_ui_dpi!=state->prefs.dpi||old_ui_mode!=state->ui_mode||
-		old_width!=state->width||old_height!=state->height||
-		old_display_info.width_mm!=state->display_info.width_mm||
-		old_display_info.height_mm!=state->display_info.height_mm||
-		old_display_info.firmware_form_factor!=state->display_info.firmware_form_factor||
-		old_display_info.physical_size!=state->display_info.physical_size||
-		old_display_info.touch!=state->display_info.touch||
-		old_display_info.stylus!=state->display_info.stylus||
-		old_display_info.keyboard!=state->display_info.keyboard;
+		old_width!=state->width||old_height!=state->height;
 }
 
 static int shell_refresh_output_caps(shell_state*state){
@@ -11095,18 +11084,7 @@ static int shell_open(shell_state*state){
 	}
 	state->accessibility_ready=true;
 	if(gui_window_output_caps(state->output,&caps)<0)goto fail_accessibility;
-	state->form_factor=caps.form_factor;
-	if(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN){
-		shell_prefs_form_factor detected=shell_prefs_form_factor_from_output(
-			caps.width,caps.height,caps.width_mm,caps.height_mm
-		);
-		if(detected==SHELL_FORM_FACTOR_DESKTOP)
-			state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
-		else if(detected==SHELL_FORM_FACTOR_HANDHELD)
-			state->form_factor=WINDOW_FORM_FACTOR_HANDHELD;
-		else if(detected==SHELL_FORM_FACTOR_TABLET)
-			state->form_factor=WINDOW_FORM_FACTOR_TABLET;
-	}
+	state->form_factor=shell_output_form_factor(&caps);
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
