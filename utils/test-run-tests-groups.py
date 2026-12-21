@@ -459,6 +459,10 @@ class Runner(unittest.TestCase):
             image = self.runner.parent / name
             image.write_text('#!/bin/sh\nif [ "$1" = create ]; then : >"$2"; fi\nexit 0\n')
             image.chmod(0o755)
+        for name in ('reserved-memory-fixture.sh', 'reserved-memory-failure-fixture.sh'):
+            fixture = self.runner.parent / name
+            fixture.write_text('#!/bin/sh\nexit 0\n')
+            fixture.chmod(0o755)
         self.output = self.directory / 'output'
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
@@ -582,6 +586,16 @@ if '-append' not in args:
 cmdline = args[args.index('-append') + 1]
 debug_enabled = 'loglevel=7' in cmdline
 text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
+dtb = args[args.index('-dtb') + 1] if '-dtb' in args else ''
+if 'nomap-failure' in dtb:
+    text += 'PANIC: PCI DMA not stopped: earlier physical memory reservation failed\n'
+    output.write_text(text)
+    sys.exit(0)
+if 'alloc-ranges-failure' in dtb:
+    text += ('WARN: mm-fdt: no free range for dynamic reserved memory\n'
+             'kernel boot completed\n')
+    output.write_text(text)
+    sys.exit(0)
 if 'panic_early_test' in cmdline:
     text += ('PANIC: deliberate early panic test\n'
              'no clocksource, reboot in 1 seconds on the architecture counter\n')
@@ -613,6 +627,10 @@ elif 'driver_selftest=all ' in cmdline:
     text += f'Driver self test done: 1 passed, {failed} failed\n'
     text += 'memory management self test done: 1 passed, 0 failed\n'
     text += 'EFI FormBrowser2 self test done: 1 passed, 0 failed\n'
+    text += 'inode self test done: 1 passed, 0 failed\n'
+    text += 'dcache-test: dcache self test done: 1 passed, 0 failed\n'
+    text += 'dcache race self test done: 300 mutations, 1 reads, 0 reclaimed, 0 failures\n'
+    text += 'node index self test done: 1 passed, 0 failed\n'
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
     text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
