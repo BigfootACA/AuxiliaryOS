@@ -304,11 +304,14 @@ KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacer
 #ifdef KIFS_TEST_CONTENTS
 #define KIFS_TEST_PASSWD "logintest::2001:2001:Console login test:/:/bin/sh\n" \
 	"loginminus::4294967295:4294967295:Console login id test:/:/bin/sh\n"
+#define KIFS_TEST_GROUP "logintest:x:2001:\n" \
+	"loginminus:x:4294967295:\n"
 #else
 #define KIFS_TEST_PASSWD ""
+#define KIFS_TEST_GROUP ""
 #endif
 KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
-	"sshd:x:988:988:SSH pre-authentication:/:/bin/false\n"
+	"sshd:x:987:987:SSH pre-authentication:/:/bin/false\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"usbd:x:3006:3006:USB management service:/:/bin/false\n"
@@ -320,10 +323,10 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
 	"ntpd:x:994:994:Network time service:/:/bin/false\n"
 	"storaged:x:" KIFS_STR(AUX_ACCOUNT_STORAGED_UID) ":"
 	KIFS_STR(AUX_GROUP_STORAGED_GID) ":Storage service:/:/bin/false\n"
-	"deviced:x:999:999:Device service:/:/bin/false\n"
+	"deviced:x:986:986:Device service:/:/bin/false\n"
 	"thermal:x:1017:1017:Thermal status service:/:/bin/false\n")
-KIFS_TEXT(group,"/etc/group","root:x:0:\n"
-	"sshd:x:988:\n"
+KIFS_TEXT(group,"/etc/group","root:x:0:\n" KIFS_TEST_GROUP
+	"sshd:x:987:\n"
 	"gui-client:x:989:\n"
 	"boot:x:900:\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
@@ -350,8 +353,8 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"
 	"widgets:x:988:\n"
-	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\ndeviced:x:999:\n"
-	"power:x:3006:\n"
+	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\ndeviced:x:986:\n"
+	"power:x:3007:\n"
 	"storaged:x:" KIFS_STR(AUX_GROUP_STORAGED_GID) ":\n"
 	"adb:x:" KIFS_STR(AUX_GROUP_ADB_GID) ":\n"
 	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":session-app\n"

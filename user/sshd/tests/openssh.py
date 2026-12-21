@@ -87,16 +87,16 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     "other::1002:1002:Other test:/home/other:/bin/sh\n"
     # The system service accounts of kernel/fs/kifs/contents.h: this file
     # replaces it, and the boot's service units name them.
-    "deviced:x:999:999:Device service:/:/bin/false\n"
+    "deviced:x:986:986:Device service:/:/bin/false\n"
     "modemd:x:991:991:Modem service:/:/bin/false\n"
     "dnsd:x:992:992:DNS service:/:/bin/false\n"
     "dhcpd:x:993:993:DHCP service:/:/bin/false\n"
     "ntpd:x:994:994:Network time service:/:/bin/false\n"
-    "sshd:x:988:988:SSH pre-authentication:/:/bin/false\n")
+    "sshd:x:987:987:SSH pre-authentication:/:/bin/false\n")
 (fixture / "sshd-group").write_text(
     "tester:x:1001:\nstaff:x:2000:tester\n"
     "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n"
-    "deviced:x:999:\nsshd:x:988:\n")
+    "deviced:x:986:\nsshd:x:987:\n")
 (fixture / "etc").mkdir(exist_ok=True)
 shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
 shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
@@ -462,7 +462,7 @@ try:
             check(len(main) == 1 and len(workers) >= 2 and [p[b"AuxRole"] for p in readers] == [b"none"],
                   "only the child that reads an unauthenticated peer has no role")
             check(len(readers) == 1 and all(
-                      p[b"Uid"] == b"988\t988\t988\t988" and p[b"Gid"] == b"988\t988\t988\t988" and b"Groups" not in p
+                      p[b"Uid"] == b"987\t987\t987\t987" and p[b"Gid"] == b"987\t987\t987\t987" and b"Groups" not in p
                       and p[b"CapPrm"] == p[b"CapEff"] == p[b"CapBnd"] == b"0000000000000000"
                       and p[b"NoNewPrivs"] == b"1" for p in readers),
                   "the child that reads an unauthenticated peer is the sshd account with no group, "

@@ -70,7 +70,7 @@
 #define IPCBUS_PATH_DEPTH_MAX 32U
 #define IPCBUS_NAME_MAX 64
 /* Service groups shared with the initial account database. */
-#define IPCBUS_GROUP_POWER 3006U
+#define IPCBUS_GROUP_POWER 3007U
 // descriptors passed with one message, FD and SHM values together
 #define IPCBUS_MAX_FDS 16
 
