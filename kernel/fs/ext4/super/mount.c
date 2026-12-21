@@ -467,12 +467,12 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(!r&&!sb->read_only){
 		ext_node*n;
 		bool unlinked=false;
-		for(n=sb->nodes;n;n=n->next)
+		for(n=fs_node_first(&sb->nodes);n;n=fs_node_next(&sb->nodes,&n->index))
 			if(n->unlinked){unlinked=true;break;}
 		if(unlinked){
 			r=ext_txn_begin(sb);
 			if(!r){
-				for(n=sb->nodes;n;n=n->next)if(n->unlinked){
+				for(n=fs_node_first(&sb->nodes);n;n=fs_node_next(&sb->nodes,&n->index))if(n->unlinked){
 					r=ext_inode_release(n);
 					if(r){
 						log_error("ext4: cannot release inode %u during unmount: %s",

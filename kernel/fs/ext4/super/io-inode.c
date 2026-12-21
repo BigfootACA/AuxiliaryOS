@@ -520,8 +520,8 @@ int ext_orphan_del(ext_node*node){
 		tmp.csum_seed=ext_inode_csum_seed(sb,prev,ext_get_le32(raw+100));
 		ext_inode_csum_set(&tmp,raw);
 		if((r=ext_meta_write(sb,off,raw,sb->inode_size))!=0)goto out;
-		for(ext_node*n=sb->nodes;n;n=n->next)
-			if(n->ino==prev){n->dtime=node->dtime;break;}
+		ext_node*cached=fs_node_find(&sb->nodes,prev);
+		if(cached)cached->dtime=node->dtime;
 	}
 	node->dtime=0;
 	node->orphan=false;
