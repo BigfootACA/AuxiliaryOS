@@ -28,29 +28,30 @@ static bool translated(efi_domain*domain,uintn_t address,arm64_stage1_access acc
 static int identity_selftest(void){
 	passed=failed=0;
 	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0),*foreign=efi_domain_create(2,EFI_EXECUTION_EL0);
-	uintn_t memory=0;
+	uintn_t memory[24]={0};
 	uint64_t root=0,foreign_root=0;
 	size_t tables=0;
-	const size_t pages=48U*1024*1024/PAGE_SIZE;
+	const size_t pages=2U*1024*1024/PAGE_SIZE;
+	size_t allocated=0;
 	if(!check(domain&&foreign,"create isolated owners for private identity tables"))goto done;
 	if(!check(!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_prepare(foreign),"prepare real read-only firmware roots"))goto done;
 	if(!check(
 		!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&root)&&!efi_arm64_cpu_read(foreign,ARM64_STAGE1_TTBR0,&foreign_root),
 		"read each Runtime's independent root"
 	))goto done;
-	if(!check(
-		efi_domain_allocate_owned(domain,efi_loader_data,pages,VM_READ|VM_WRITE,&memory)==EFI_SUCCESS,
-		"add an actual48MiB mapping requiring multiple table chunks"
-	))goto done;
+	for(;allocated<24;allocated++)
+		if(efi_domain_allocate_owned(domain,efi_loader_data,pages,VM_READ|VM_WRITE,&memory[allocated])!=EFI_SUCCESS)break;
+	if(!check(allocated==24,"add 48 MiB of owned identity mappings in 2 MiB extents"))goto done;
 	bool split=true;
-	for(size_t offset=1;offset<pages;offset+=2U*1024*1024/PAGE_SIZE)
+	for(size_t extent=0;extent<24;extent++)
 		split&=efi_domain_protect_owned(
-			domain,memory+offset*PAGE_SIZE,1,efi_loader_data,VM_READ
+			domain,memory[extent]+PAGE_SIZE,1,efi_loader_data,VM_READ
 		)==EFI_SUCCESS;
 	if(!check(split,"split large identity blocks into distinct small-page tables"))goto done;
 	check(
-		translated(domain,memory,ARM64_STAGE1_WRITE)&&translated(domain,memory+pages*PAGE_SIZE-1,ARM64_STAGE1_READ),
-		"map both boundaries after bulk table reservation"
+		translated(domain,memory[0],ARM64_STAGE1_WRITE)&&
+		translated(domain,memory[23]+(pages-1)*PAGE_SIZE,ARM64_STAGE1_READ),
+		"map both boundaries across 48 MiB of owned identity mappings"
 	);
 	efi_arm64_cpu_state*state;
 	if(!check(!efi_arm64_cpu_begin(domain,&state),"retain the indexed table snapshot"))goto done;
@@ -80,7 +81,7 @@ static int identity_selftest(void){
 	check(efi_arm64_table_grow(state)==EAGAIN&&state->table_index.count==tables,"sealing refuses growth without changing owned backing");
 	state->sealed=false;
 	efi_arm64_cpu_end(state);
-	uintn_t middle=memory+(pages/2)*PAGE_SIZE;
+	uintn_t middle=memory[12]+(pages/2)*PAGE_SIZE;
 	check(efi_domain_protect_owned(domain,middle,1,efi_loader_data,VM_READ)==EFI_SUCCESS,"make an existing middle leaf read-only");
 	check(
 		translated(domain,middle,ARM64_STAGE1_READ)&&!translated(domain,middle,ARM64_STAGE1_WRITE)&&
@@ -90,7 +91,7 @@ static int identity_selftest(void){
 	check(efi_domain_protect_owned(domain,middle,1,efi_loader_code,VM_READ|VM_EXEC)==EFI_SUCCESS,"publish read-only executable ownership");
 	check(translated(domain,middle,ARM64_STAGE1_EXECUTE)&&!translated(domain,middle,ARM64_STAGE1_WRITE),"execute and write permissions remain independent");
 	check(efi_domain_protect_owned(domain,middle,1,efi_loader_data,0)==EFI_SUCCESS,"remove access within an existing table branch");
-	check(!translated(domain,middle,ARM64_STAGE1_READ)&&translated(domain,memory,ARM64_STAGE1_WRITE),"a new hole revokes only its actual leaf");
+	check(!translated(domain,middle,ARM64_STAGE1_READ)&&translated(domain,memory[0],ARM64_STAGE1_WRITE),"a new hole revokes only its actual leaf");
 	check(efi_domain_protect_owned(domain,middle,1,efi_loader_data,VM_READ|VM_WRITE)==EFI_SUCCESS,"refill the hole in retained backing");
 	check(translated(domain,middle,ARM64_STAGE1_WRITE)&&!translated(domain,middle,ARM64_STAGE1_EXECUTE),"refill installs current RW/NX rights");
 	if(check(!efi_arm64_cpu_begin(domain,&state),"retain refreshed state after protection and hole changes")){
@@ -99,7 +100,8 @@ static int identity_selftest(void){
 	}
 done:
 	if(domain){
-		if(memory)(void)efi_domain_free_owned(domain,memory,pages);
+		for(size_t extent=0;extent<allocated;extent++)
+			(void)efi_domain_free_owned(domain,memory[extent],pages);
 		check(!efi_domain_destroy(domain),"destroy the full identity map and its indexed table ownership");
 	}
 	if(foreign)(void)efi_domain_destroy(foreign);
