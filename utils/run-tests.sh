@@ -539,6 +539,7 @@ VALID_GROUPS="$VALID_GROUPS s2idle"
 VALID_GROUPS="$VALID_GROUPS kexec-unusable"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
+VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
 
 validate_group_registry(){
 	local name base
@@ -4276,6 +4277,11 @@ expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
 expect_in "geni-spi-dma" "$LOGDIR/geni-spi-dma.log" \
 	'kexec core self test done: [1-9][0-9]* passed, 0 failed' \
 	"the device handoff transaction selftest passes"
+
+run_case "remoteproc-reference" 1 no "loglevel=6 driver_selftest=remoteproc-reference kernel_only_test"
+expect_in "remoteproc-reference" "$LOGDIR/remoteproc-reference.log" \
+	'Remoteproc reference self test: [1-9][0-9]* passed, 0 failed' \
+	"remoteproc references and handoff selftest pass"
 
 run_case "battmgr-handoff" 1 yes "loglevel=6 driver_selftest=qcom-battmgr-handoff qcom_battmgr_handoff_test kernel_only_test"
 expect_in "battmgr-handoff" "$LOGDIR/battmgr-handoff.log" \
