@@ -907,7 +907,6 @@ static void desktop_session_bus_close(int bus){
 	(void)ipcbus_destroy(bus);
 }
 
-static int desktop_session_main_bus=-1;
 static desktop_session*desktop_session_active;
 static bool desktop_session_images_up;
 static bool desktop_session_outputs_pending;

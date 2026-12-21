@@ -81,12 +81,12 @@ static int32_t admission(int bus,ipcbus_call*call,const ipcbus_message*m,void*ct
 	char path[IPCBUS_PATH_MAX];
 	int e=usb_subject(call);
 	if(e)return -e;
-	if(!ctx)return hw_call(bus,call,root,"SetDefaultAuthorized",m->value);
+	if(!ctx)return hw_call(bus,call,m,root,"SetDefaultAuthorized",m->value);
 	size_t length;
 	const char*id=ipcbus_view_string(ipcbus_view_get(m->value,"id"),&length);
 	if(!id||!length||length>8||strspn(id,"0123456789abcdef")!=length||id[length])return -EINVAL;
 	snprintf(path,sizeof(path),"%s/%s",root,id);
-	return hw_call(bus,call,path,"SetAuthorized",ipcbus_view_get(m->value,"authorized"));
+	return hw_call(bus,call,m,path,"SetAuthorized",ipcbus_view_get(m->value,"authorized"));
 }
 
 static int32_t devices(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){

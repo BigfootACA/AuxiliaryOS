@@ -144,7 +144,7 @@ static int32_t set(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	else if(kind&&!strcmp(kind,"cpu"))src=&cpu;
 	else if(kind&&!strcmp(kind,"device"))src=&dev;
 	if(!src||!valid_id(src,id)||snprintf(path,sizeof(path),"%s/%s",src->root,id)>=(int)sizeof(path)||!v.at)return -EINVAL;
-	if(src==&cooler)return hw_call(bus,call,path,"SetCooling",v);
+	if(src==&cooler)return hw_call(bus,call,m,path,"SetCooling",v);
 	if(!field)field=!strcmp(operation,"SetGovernor")?"Governor":"Limits";
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);

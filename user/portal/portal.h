@@ -45,7 +45,6 @@ typedef struct portal_item{
 	portal_request request;
 	ipcbus_call*call;
 	uint64_t id,bus,deadline,adb_id;
-	unsigned adb_port;
 	uid_t uid;
 	pid_t pid;
 	bool file_chooser,multiple;
