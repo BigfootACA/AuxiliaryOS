@@ -1998,7 +1998,7 @@ static int window_seat_route_abs_locked(
 	if(source->stylus&&window_seat_stylus_active(source)&&!multitouch_event){
 		screen_info output;
 		if(input->code==ABS_X||input->code==ABS_Y){
-			if(window_seat_output_info(seat,&output)!=0)return 0;
+			if(window_seat_output_info(seat,&output,NULL)!=0)return 0;
 			if(input->code==ABS_X)source->stylus_x=window_seat_map_axis(
 				source->device,ABS_X,input->value,output.width
 			),source->stylus_x_valid=true;

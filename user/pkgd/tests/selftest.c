@@ -3291,7 +3291,7 @@ static void service_tests(void){
 	check(descriptor_contains(descriptor,"Name[zh_CN]=你好世界"),
 		"installed descriptor keeps the supplied localized Name");
 	check(published_policy(),"framework version and instance policy are published");
-	uid_t runtime=pkgd_test_runtime();char identity[128]={0};bool empty=false;
+	char identity[128]={0};bool empty=false;
 	check(identity_status(runtime,identity,sizeof(identity),&empty)==0&&!strcmp(identity,"hello-world")&&empty,
 		"a runtime uid resolves to its package with no grants before F18");
 	check(identity_status(PKGD_APP_UID_END-1,NULL,0,NULL)==-ENOENT,
