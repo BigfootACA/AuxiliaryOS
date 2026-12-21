@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0
 # Host checks for auxkexec-load's planning: run it in dry-run mode on a
-# fixture tree, /proc/iomem listing and CMA debugfs directory laid out like
-# an SM8750 phone's, and check what it places, reserves, refuses and writes.
+# fixture tree, /proc/iomem listing and CMA debugfs directory, and check what
+# it places, reserves, refuses and writes.
 #   native/tests/host-test.sh [LOADER]   (default: cmake-build native/ here)
 # Needs cc, cmake, dtc, fdtget, sha256sum and python3. Prints PASS/FAIL per check.
 # The command line is a thin wrapper, so this tests libauxkexec-load.
