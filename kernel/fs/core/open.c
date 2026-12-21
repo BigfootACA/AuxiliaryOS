@@ -306,15 +306,18 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  * per handle state into the result. created reports whether this call made
  * it, which then needs no permission to be opened as asked.
  */
+typedef struct resolve_buffers{
+	char*storage;
+}resolve_buffers;
+
 static int resolve(
 	file*root,file*base,file**out,const char*path,file_flag flag,mode_t mode,
-	bool*fresh,bool*created,unsigned depth,bool must_dir
+	bool*fresh,bool*created,unsigned depth,bool must_dir,resolve_buffers*buffers
 ){
 	int r;
 	size_t n;
 	const char*p=path,*sep;
 	char name[FILE_NAME_MAX];
-	char*target=NULL,*joined=NULL;
 	file*cur=file_ref(base),*next=NULL;
 	file*linkbase;
 	if(unlikely(depth>40)){
@@ -401,11 +404,10 @@ static int resolve(
 			}
 		}
 		if(next->type==FILE_SYMLINK&&(follow||must_dir)){
+			char*target,*joined;
 			size_t used=0;
-			if(unlikely(!(target=malloc(PATH_MAX))||!(joined=malloc(PATH_MAX)))){
-				r=SETERR(ENOMEM);
-				goto fail;
-			}
+			target=buffers->storage;
+			joined=buffers->storage+(1+(depth&1U))*PATH_MAX;
 			if(unlikely((r=file_readlink(next,target,PATH_MAX,&used))!=0))goto fail;
 			if(unlikely(used==0||used>=PATH_MAX)){
 				r=SETERR(used==0?ENOENT:ENAMETOOLONG);
@@ -422,9 +424,9 @@ static int resolve(
 				(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):root):cur);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
-			r=resolve(root,linkbase,out,joined,flag,mode,fresh,created,depth+1,must_dir);
+			r=resolve(root,linkbase,out,joined,flag,mode,fresh,created,depth+1,
+				must_dir,buffers);
 			file_unref(linkbase);
-			free(target),free(joined);
 			return r;
 		}
 		if(trailing&&next->type!=FILE_FOLDER){
@@ -444,8 +446,6 @@ static int resolve(
 	fail:
 	if(next)file_unref(next);
 	file_unref(cur);
-	if(target)free(target);
-	if(joined)free(joined);
 	*out=NULL;
 	*fresh=false;
 	*created=false;
@@ -458,6 +458,7 @@ int file_open_mode(
 	int r;
 	bool fresh=false,created=false,url_open;
 	file*fo=NULL,*base,*root;
+	resolve_buffers symlink={0};
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
 	url_open=has_bit(flag,FILE_URL);
@@ -480,8 +481,14 @@ int file_open_mode(
 	base=(name[0]=='/'||!parent)?file_ref(root):file_ref(parent);
 	if(unlikely(!base))RET(ENOENT);
 	if(unlikely(!root))root=file_ref(base);
+	if(unlikely(!(symlink.storage=malloc(3*PATH_MAX)))){
+		file_unref(root);
+		file_unref(base);
+		RET(ENOMEM);
+	}
 	r=resolve(root,base,&fo,name,flag,mode,&fresh,&created,0,
-		name[strlen(name)-1]=='/');
+		name[strlen(name)-1]=='/',&symlink);
+	free(symlink.storage);
 	file_unref(root);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
@@ -666,13 +673,19 @@ int file_open_from_root(
 ){
 	bool fresh=false,created=false;
 	file*base=NULL,*fo=NULL;
+	resolve_buffers symlink={0};
 	int r;
 	if(unlikely(!root||!out||!path))RET(EINVAL);
 	*out=NULL;
 	if(unlikely(!path[0]))RET(ENOENT);
 	base=file_ref(root);
+	if(unlikely(!(symlink.storage=malloc(3*PATH_MAX)))){
+		file_unref(base);
+		RET(ENOMEM);
+	}
 	r=resolve(root,base,&fo,path,flag,0,&fresh,&created,0,
-		path[strlen(path)-1]=='/');
+		path[strlen(path)-1]=='/',&symlink);
+	free(symlink.storage);
 	file_unref(base);
 	if(r)return r;
 	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){

@@ -6709,6 +6709,13 @@ static void test_vfs_symlink_compat(void){
 	static const char target_file[]="/tmp/ktest-vfs-long-targe";
 	static const char link_file[]="/tmp/ktest-vfs-long-link";
 	static const char overlong_link[]="/tmp/ktest-vfs-overlong-link";
+	static const char nested_root[]="/tmp/ktest-vfs-intermediate";
+	static const char nested_dir[]="/tmp/ktest-vfs-intermediate/d";
+	static const char nested_link[]="/tmp/ktest-vfs-intermediate/s";
+	static const char nested_mid_link[]="/tmp/ktest-vfs-intermediate/d/l";
+	static const char nested_target[]="/tmp/ktest-vfs-long-intermediate-target";
+	static const char nested_file[]="/tmp/ktest-vfs-long-intermediate-target/file";
+	static const char nested_path[]="/tmp/ktest-vfs-intermediate/s/l/file";
 	static const char payload[]="vfs symlink target\n";
 	char target[PATH_MAX],overlong[PATH_MAX+1],buffer[PATH_MAX],tiny;
 	struct stat st;
@@ -6742,6 +6749,29 @@ static void test_vfs_symlink_compat(void){
 	if(fd>=0)close(fd);
 	check(stat(link_file,&st)==0&&S_ISREG(st.st_mode),
 		"stat follows a long tmpfs symlink target");
+	unlink(nested_link);unlink(nested_mid_link);unlink(nested_file);
+	rmdir(nested_dir);rmdir(nested_root);rmdir(nested_target);
+	bool nested_ready=mkdir(nested_root,0700)==0&&mkdir(nested_dir,0700)==0&&
+		mkdir(nested_target,0700)==0;
+	check(nested_ready,"create nested intermediate-symlink directories");
+	if(nested_ready){
+		fd=open(nested_file,O_WRONLY|O_CREAT|O_TRUNC,0644);
+		check(fd>=0,"create the nested symlink target file");
+		if(fd>=0){
+			check(write(fd,payload,sizeof(payload)-1)==(ssize_t)(sizeof(payload)-1),
+				"write the nested symlink target file");
+			close(fd);
+		}
+		check(symlink("d",nested_link)==0&&
+			symlink(nested_target,nested_mid_link)==0,
+			"create two intermediate symlinks with a long second target");
+		fd=open(nested_path,O_RDONLY);
+		memset(buffer,0,sizeof(buffer));
+		check(fd>=0&&read(fd,buffer,sizeof(payload)-1)==(ssize_t)(sizeof(payload)-1)&&
+			!memcmp(buffer,payload,sizeof(payload)-1),
+			"a deep intermediate symlink uses its longer target without corrupting the suffix");
+		if(fd>=0)close(fd);
+	}
 	memset(overlong,'x',PATH_MAX);
 	overlong[PATH_MAX]=0;
 	check(syscall(SYS_SYMLINKAT,(uintn_t)overlong,(uintn_t)AT_FDCWD,
@@ -6750,6 +6780,8 @@ static void test_vfs_symlink_compat(void){
 	tiny=0;
 	check(readlink("/kifs/bin/esysctl",&tiny,1)==1&&tiny=='e',
 		"kifs readlink truncates to a short userspace buffer");
+	unlink(nested_link);unlink(nested_mid_link);unlink(nested_file);
+	rmdir(nested_dir);rmdir(nested_root);rmdir(nested_target);
 	unlink(link_file);
 	unlink(target_file);
 }
