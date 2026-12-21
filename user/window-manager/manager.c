@@ -5215,8 +5215,10 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	}
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
-	state->scene_dirty=true;
-	(void)wm_scene_publish(state);
+	if (!(state->transition.active && state->transition.waiting_first_frame)) {
+		state->scene_dirty = true;
+		(void)wm_scene_publish(state);
+	}
 	return 0;
 }
 
@@ -5454,8 +5456,10 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		(void)wm_restack_cursor(state);
 	}
 	state->raised_focus_id=0;
-	state->scene_dirty=true;
-	(void)wm_scene_publish(state);
+	if (!(state->transition.active && state->transition.waiting_first_frame)) {
+		state->scene_dirty = true;
+		(void)wm_scene_publish(state);
+	}
 	return 0;
 }
 
