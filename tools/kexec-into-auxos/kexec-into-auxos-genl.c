@@ -170,6 +170,7 @@ void kia_close(void)
 	if (sock >= 0)
 		close(sock);
 	sock = -1;
+	family = 0;
 }
 
 int kia_open(void)
@@ -177,13 +178,13 @@ int kia_open(void)
 	struct sockaddr_nl addr = { .nl_family = AF_NETLINK };
 	static struct request m;
 
-	if (sock >= 0)
-		return 0;
-	sock = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
-	if (sock < 0)
-		return -1;
-	if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0)
-		goto fail;
+	if (sock < 0) {
+		sock = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+		if (sock < 0)
+			return -1;
+		if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+			goto fail;
+	}
 	start(&m, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, 1);
 	put(&m, CTRL_ATTR_FAMILY_NAME, KEXEC_INTO_AUXOS_GENL_NAME, sizeof(KEXEC_INTO_AUXOS_GENL_NAME));
 	family = 0;
@@ -198,8 +199,7 @@ fail:
 	{
 		int err = errno;
 
-		close(sock);
-		sock = -1;
+		kia_close();
 		errno = err;
 	}
 	return -1;

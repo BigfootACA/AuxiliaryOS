@@ -15,25 +15,55 @@
 #include <libfdt.h>
 #include "akl-internal.h"
 
+static bool valid_cells(int ac, int sc)
+{
+	return ac >= 1 && ac <= 2 && sc >= 1 && sc <= 2;
+}
+
+/* 1: present and one NUL-terminated string; 0: absent; -1: malformed. */
+static int prop_string(const void *fdt, int node, const char *name, const char **out)
+{
+	int len;
+	const char *p = fdt_getprop(fdt, node, name, &len);
+
+	*out = NULL;
+	if (!p)
+		return len == -FDT_ERR_NOTFOUND ? 0 : -1;
+	if (len <= 0 || p[len - 1] || memchr(p, 0, len - 1))
+		return -1;
+	*out = p;
+	return 1;
+}
+
 /* Read a reg pair list under parent's cells. */
 static int read_regs(const void *fdt, int node, int ac, int sc,
 		     struct region *out, int max)
 {
-	int len, count = 0;
-	const fdt32_t *p = fdt_getprop(fdt, node, "reg", &len);
+	int len, cells, count;
+	const fdt32_t *p;
 
+	if (!valid_cells(ac, sc))
+		return -1;
+	p = fdt_getprop(fdt, node, "reg", &len);
 	if (!p)
-		return 0;
-	for (int i = 0; i + ac + sc <= len / 4 && count < max; i += ac + sc) {
+		return len == -FDT_ERR_NOTFOUND ? 0 : -1;
+	cells = ac + sc;
+	if (len <= 0 || len % (4 * cells))
+		return -1;
+	count = len / (4 * cells);
+	if (count > max)
+		return -1;
+	for (int i = 0; i < count; i++) {
+		const fdt32_t *q = p + i * cells;
 		uint64_t a = 0, s = 0;
 
 		for (int k = 0; k < ac; k++)
-			a = (a << 32) | fdt32_to_cpu(p[i + k]);
+			a = (a << 32) | fdt32_to_cpu(q[k]);
 		for (int k = 0; k < sc; k++)
-			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+			s = (s << 32) | fdt32_to_cpu(q[ac + k]);
 		if (s && a > UINT64_MAX - s)
 			return -1;
-		out[count++] = (struct region){ a, a + s };
+		out[i] = (struct region){ a, a + s };
 	}
 	return count;
 }
@@ -43,10 +73,15 @@ int collect_regions(struct akl *a, const void *fdt)
 	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
 	int node, rm, n;
 
+	if (!valid_cells(root_ac, root_sc))
+		return -1;
 	fdt_for_each_subnode(node, fdt, 0) {
-		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+		const char *type;
+		int present = prop_string(fdt, node, "device_type", &type);
 
-		if (type && !strcmp(type, "memory")) {
+		if (present < 0)
+			return -1;
+		if (present && !strcmp(type, "memory")) {
 			n = read_regs(fdt, node, root_ac, root_sc,
 				      a->memory + a->memory_count,
 				      MAX_REGIONS - a->memory_count);
@@ -55,23 +90,35 @@ int collect_regions(struct akl *a, const void *fdt)
 			a->memory_count += n;
 		}
 	}
-	for (int i = 0; i < fdt_num_mem_rsv(fdt) && a->reserved_count < MAX_REGIONS; i++) {
+	n = fdt_num_mem_rsv(fdt);
+	if (n < 0)
+		return -1;
+	for (int i = 0; i < n; i++) {
 		uint64_t s, z;
 
-		if (!fdt_get_mem_rsv(fdt, i, &s, &z)) {
-			if (z && s > UINT64_MAX - z)
-				return -1;
-			a->reserved[a->reserved_count++] = (struct region){ s, s + z };
-		}
+		if (a->reserved_count == MAX_REGIONS || fdt_get_mem_rsv(fdt, i, &s, &z))
+			return -1;
+		if (z && s > UINT64_MAX - z)
+			return -1;
+		a->reserved[a->reserved_count++] = (struct region){ s, s + z };
 	}
 	rm = fdt_path_offset(fdt, "/reserved-memory");
-	if (rm >= 0) {
+	if (rm == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (rm < 0)
+		return -1;
+	{
 		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
 
+		if (!valid_cells(ac, sc))
+			return -1;
 		fdt_for_each_subnode(node, fdt, rm) {
-			const char *status = fdt_getprop(fdt, node, "status", NULL);
+			const char *status;
+			int present = prop_string(fdt, node, "status", &status);
 
-			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+			if (present < 0)
+				return -1;
+			if (present && strcmp(status, "okay") && strcmp(status, "ok"))
 				continue;
 			n = read_regs(fdt, node, ac, sc,
 				      a->reserved + a->reserved_count,
@@ -177,26 +224,40 @@ int pin_dynamic_regions(struct akl *a, void *fdt, int kfd)
 		int rm = fdt_path_offset(fdt, "/reserved-memory"), node, changed = 0;
 		int ac, sc;
 
-		if (rm < 0)
+		if (rm == -FDT_ERR_NOTFOUND)
 			return pinned;
+		if (rm < 0)
+			return -1;
 		ac = fdt_address_cells(fdt, rm);
 		sc = fdt_size_cells(fdt, rm);
+		if (!valid_cells(ac, sc))
+			return -1;
 		fdt_for_each_subnode(node, fdt, rm) {
-			const char *name = fdt_get_name(fdt, node, NULL);
+			int reglen, namelen;
+			const char *name = fdt_get_name(fdt, node, &namelen);
+			const void *reg = fdt_getprop(fdt, node, "reg", &reglen);
 			uint64_t base, size;
 			fdt32_t cells[4];
 			int k = 0;
 
-			if (!name || fdt_getprop(fdt, node, "reg", NULL))
+			if (!name || namelen < 0)
+				return -1;
+			if (reg) {
+				if (reglen <= 0 || reglen % (4 * (ac + sc)))
+					return -1;
 				continue;
+			}
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
 			if (!placement(a, kfd, name, &base, &size))
 				continue;
-			if (ac == 2)
-				cells[k++] = cpu_to_fdt32(base >> 32);
-			cells[k++] = cpu_to_fdt32((uint32_t)base);
-			if (sc == 2)
-				cells[k++] = cpu_to_fdt32(size >> 32);
-			cells[k++] = cpu_to_fdt32((uint32_t)size);
+			if ((ac == 1 && base > UINT32_MAX) || (sc == 1 && size > UINT32_MAX) ||
+			    (size && base > UINT64_MAX - size))
+				return -1;
+			for (int i = ac - 1; i >= 0; i--)
+				cells[k++] = cpu_to_fdt32(base >> (32 * i));
+			for (int i = sc - 1; i >= 0; i--)
+				cells[k++] = cpu_to_fdt32(size >> (32 * i));
 			if (fdt_setprop(fdt, node, "reg", cells, k * sizeof(fdt32_t)))
 				return -1;
 			fdt_delprop(fdt, node, "alloc-ranges");
@@ -221,18 +282,44 @@ int unplaced_dynamic_regions(struct akl *a, const void *fdt)
 {
 	int rm = fdt_path_offset(fdt, "/reserved-memory"), node, count = 0;
 
-	if (rm < 0)
+	if (rm == -FDT_ERR_NOTFOUND)
 		return 0;
-	fdt_for_each_subnode(node, fdt, rm) {
-		const char *status = fdt_getprop(fdt, node, "status", NULL);
+	if (rm < 0)
+		return -1;
+	{
+		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
 
-		if (status && strcmp(status, "okay") && strcmp(status, "ok"))
-			continue;
-		if (fdt_getprop(fdt, node, "reg", NULL) || fdt_getprop(fdt, node, "no-map", NULL))
-			continue;
-		err(a, "dynamic reserved-memory node %s has no known placement",
-		    fdt_get_name(fdt, node, NULL));
-		count++;
+		if (!valid_cells(ac, sc))
+			return -1;
+		fdt_for_each_subnode(node, fdt, rm) {
+			int reglen, namelen, present;
+			const char *status, *name;
+			const void *reg;
+
+			present = prop_string(fdt, node, "status", &status);
+			if (present < 0)
+				return -1;
+			if (present && strcmp(status, "okay") && strcmp(status, "ok"))
+				continue;
+			name = fdt_get_name(fdt, node, &namelen);
+			if (!name || namelen < 0)
+				return -1;
+			reg = fdt_getprop(fdt, node, "reg", &reglen);
+			if (reg) {
+				if (reglen <= 0 || reglen % (4 * (ac + sc)))
+					return -1;
+				continue;
+			}
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
+			reg = fdt_getprop(fdt, node, "no-map", &reglen);
+			if (reg)
+				continue;
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
+			err(a, "dynamic reserved-memory node %s has no known placement", name);
+			count++;
+		}
 	}
 	return count;
 }
@@ -252,13 +339,13 @@ int read_system_ram(const char *path, struct region *out, int max)
 		close(fd);
 		return -1;
 	}
-	while (fgets(line, sizeof(line), f) && count < max) {
+	while (fgets(line, sizeof(line), f)) {
 		uint64_t s, e;
 
 		if (line[0] == ' ' || !strstr(line, ": System RAM"))
 			continue;
 		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &s, &e) == 2 && e > s) {
-			if (e == UINT64_MAX) {
+			if (e == UINT64_MAX || count == max) {
 				fclose(f);
 				return -1;
 			}
@@ -266,7 +353,7 @@ int read_system_ram(const char *path, struct region *out, int max)
 		}
 	}
 	fclose(f);
-	return count;
+	return count ? count : -1;
 }
 
 static bool covered(uint64_t a, const struct region *set, int n, uint64_t *end)
@@ -314,12 +401,15 @@ int reserve_gaps(struct akl *a, void *fdt)
 			for (int k = 0; k < a->reserved_count; k++)
 				if (a->reserved[k].start > p && a->reserved[k].start < gap_end)
 					gap_end = a->reserved[k].start;
+			if (a->reserved_count == MAX_REGIONS) {
+				free(ram);
+				return -1;
+			}
 			if (fdt_add_mem_rsv(fdt, p, gap_end - p)) {
 				free(ram);
 				return -1;
 			}
-			if (a->reserved_count < MAX_REGIONS)
-				a->reserved[a->reserved_count++] = (struct region){ p, gap_end };
+			a->reserved[a->reserved_count++] = (struct region){ p, gap_end };
 			info(a, "reserved  gap                          [%#" PRIx64 ", %#" PRIx64 ")", p, gap_end);
 			added++;
 			p = gap_end;

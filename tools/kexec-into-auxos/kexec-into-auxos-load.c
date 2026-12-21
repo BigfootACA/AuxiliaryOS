@@ -191,20 +191,31 @@ int main(int argc, char **argv)
 	/* the tree: /chosen gets this boot's command line and initramfs */
 	fdt = calloc(1, tree.len + TREE_ROOM);
 	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
-	    fdt_totalsize(tree.data) > tree.len || fdt_open_into(tree.data, fdt, tree.len + TREE_ROOM)) {
+	    fdt_totalsize(tree.data) > tree.len || fdt_check_full(tree.data, tree.len) ||
+	    fdt_open_into(tree.data, fdt, tree.len + TREE_ROOM)) {
 		fputs("the tree is not a valid FDT\n", stderr);
 		return 1;
 	}
-	if (strcmp(bufinfo, "none") && secure_buffers(bufinfo)) {
-		fprintf(stderr, "%d secure-heap buffers are live: their memory is lent away; not arming\n",
-			secure_buffers(bufinfo));
-		return 1;
+	if (strcmp(bufinfo, "none")) {
+		int buffers = secure_buffers(bufinfo);
+
+		if (buffers < 0) {
+			fputs("cannot read secure-heap buffer info\n", stderr);
+			return 1;
+		}
+		if (buffers) {
+			fprintf(stderr, "%d secure-heap buffers are live: their memory is lent away; not arming\n",
+				buffers);
+			return 1;
+		}
 	}
 	kfd = kia_open();
 	if (pin_dynamic_regions(fdt, kfd, cma_dir) < 0) {
 		fputs("cannot pin the dynamic reserved-memory nodes\n", stderr);
+		kia_close();
 		return 1;
 	}
+	kia_close();
 	if (unplaced_dynamic_regions(fdt)) {
 		fputs("not arming: AuxOS would place those nodes anew over memory Android may have lent away\n",
 		      stderr);
@@ -412,10 +423,12 @@ int main(int argc, char **argv)
 	}
 	armed = true;
 	puts("armed: run `setprop sys.powerctl reboot,kexec-into-auxos` to enter AuxOS");
+	kia_close();
 	return 0;
 
 disarm_out:
 	if (planned && !armed)
 		kia_disarm();
+	kia_close();
 	return 1;
 }

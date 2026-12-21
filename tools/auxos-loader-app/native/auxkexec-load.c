@@ -72,12 +72,16 @@ void akl_options_init(struct akl_options *o)
 
 int akl_disarm(const char *device, akl_log_fn log, void *ctx)
 {
+	int r = AKL_OK;
+
 	if (kia_open() < 0 || kia_disarm() < 0) {
 		akl_logf(log, ctx, AKL_ERROR, "disarm: %s", strerror(errno));
-		return AKL_FAIL;
+		r = AKL_FAIL;
+	} else {
+		akl_logf(log, ctx, AKL_INFO, "disarmed");
 	}
-	akl_logf(log, ctx, AKL_INFO, "disarmed");
-	return AKL_OK;
+	kia_close();
+	return r;
 }
 
 int akl_validate_cmdline(const char *cmdline)
@@ -222,7 +226,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	bufsize = tree.len + 64 * 1024 + full_room;
 	fdt = calloc(1, bufsize);
 	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
-	    fdt_totalsize(tree.data) > tree.len || fdt_open_into(tree.data, fdt, bufsize)) {
+	    fdt_totalsize(tree.data) > tree.len || fdt_check_full(tree.data, tree.len) ||
+	    fdt_open_into(tree.data, fdt, bufsize)) {
 		err(a, "the tree is not a valid FDT");
 		goto out;
 	}
@@ -487,6 +492,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 out:
 	if (armed && fd >= 0)
 		kia_disarm();
+	kia_close();
 	free(plan);
 	free(fdt);
 	free(cmdline);

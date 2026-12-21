@@ -37,7 +37,8 @@ add_library(akl_fdt STATIC
 	${FDT_DIR}/fdt_rw.c
 	${FDT_DIR}/fdt_wip.c
 	${FDT_DIR}/fdt_strerror.c
-	${FDT_DIR}/fdt_addresses.c)
+	${FDT_DIR}/fdt_addresses.c
+	${FDT_DIR}/fdt_check.c)
 target_include_directories(akl_fdt PUBLIC ${FDT_DIR})
 set_target_properties(akl_fdt PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

@@ -485,6 +485,134 @@ check "wrapped FDT /reserved-memory range is refused" fails run wrap-rsv good
 printf 'a0000000-bfffffff : System RAM\nffffffffffff0000-ffffffffffffffff : System RAM\n' \
 	> "$work/iomem-wrap"
 check "wrapped iomem UINT64_MAX end is refused" fails run base good -i "$work/iomem-wrap"
+: > "$work/iomem-empty"
+check "an iomem listing without System RAM is refused" fails run base good -i "$work/iomem-empty"
+
+# M2/M3: malformed FDTs and fixed-size tables fail closed
+python3 -I - "$work" <<'EOF'
+import sys
+
+w = sys.argv[1]
+
+def put(name, text):
+    with open(w + "/" + name + ".dts", "w") as f:
+        f.write(text)
+
+root = """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+"""
+mem = '\tmemory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000>; };\n'
+chosen = '\tchosen { bootargs = "android"; };\n'
+
+put("bad-ac", """/dts-v1/;
+/ {
+	#address-cells = <3>;
+	#size-cells = <2>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0x0 0xa0000000 0x0 0x20000000>; };
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-sc", """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <3>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x0 0x20000000>; };
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-reglen", """ /dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000 0x0>; };
+	chosen { bootargs = "android"; };
+};
+""".lstrip())
+put("empty-reg", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		dyn_empty { reg; };
+	};
+""" + chosen + "};\n")
+put("bad-devtype", """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	memory@a0000000 {
+		device_type = [6d 65 6d 6f 72 79];
+		reg = <0x0 0xa0000000 0x0 0x20000000>;
+	};
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-status", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		rsv@a1000000 {
+			status = [6f 6b 61 79];
+			reg = <0x0 0xa1000000 0x0 0x1000>;
+		};
+	};
+""" + chosen + "};\n")
+put("bad-rmem-cells", root + mem + """	reserved-memory {
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		carveout@a1000000 { reg = <0x0 0x0 0xa1000000 0x0 0x100000>; };
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x0 0x400000>;
+		};
+	};
+""" + chosen + "};\n")
+nodes = "".join('\tmem%d@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000>; };\n' % i for i in range(513))
+put("many-mem", root + nodes + chosen + "};\n")
+rsv = "/memreserve/ 0xa0000000 0x1000;\n" * 513
+put("many-rsv", "/dts-v1/;\n" + rsv + """/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+""" + mem + chosen + "};\n")
+pairs = " ".join(["0x0 0xa1000000 0x0 0x1000"] * 513)
+put("many-rmem", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		rsv@a1000000 { reg = <""" + pairs + """>; };
+	};
+""" + chosen + "};\n")
+nodes = "".join('\t\tr%d@a1000000 { reg = <0x0 0xa1000000 0x0 0x1000>; };\n' % i for i in range(512))
+put("gap-overflow", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+""" + nodes + "\t};\n" + chosen + "};\n")
+with open(w + "/iomem-many", "w") as f:
+    f.write("a0000000-bfffffff : System RAM\n" * 513)
+with open(w + "/iomem-gap", "w") as f:
+    f.write("a0000000-a0ffffff : System RAM\na3200000-bfffffff : System RAM\n")
+EOF
+for t in bad-ac bad-sc bad-reglen empty-reg bad-devtype bad-status bad-rmem-cells many-mem many-rsv many-rmem gap-overflow; do
+	dtc -q -I dts -O dtb -o "$work/$t.dtb" "$work/$t.dts" || exit 1
+done
+check "native loader refuses a root #address-cells over two" fails run bad-ac good
+check "native loader refuses a root #size-cells over two" fails run bad-sc good
+check "native loader refuses a partial reg cell pair" fails run bad-reglen good
+check "native loader refuses a present-but-empty dynamic reg" fails run empty-reg good
+check "native loader refuses an unterminated device_type" fails run bad-devtype good
+check "native loader refuses an unterminated reserved-memory status" fails run bad-status good
+check "native loader refuses reserved-memory cells over two" fails run bad-rmem-cells good
+check "native loader refuses more than 512 memory ranges" fails run many-mem good
+check "native loader refuses more than 512 memreserve entries" fails run many-rsv good
+check "native loader refuses more than 512 reserved-memory ranges" fails run many-rmem good
+check "native loader refuses more than 512 System RAM entries" \
+	fails run base good -i "$work/iomem-many"
+check "native loader refuses a gap reservation past the region table" \
+	fails run gap-overflow good -i "$work/iomem-gap"
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

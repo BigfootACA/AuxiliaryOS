@@ -27,12 +27,16 @@ int akl_verify_sha256(const void *data, size_t len, const char *expected)
 {
 	uint8_t digest[32];
 	char actual[65];
-	int r = akl_sha256(data, len, digest);
+	int r;
+
+	if (!expected)
+		return -EINVAL;
+	r = akl_sha256(data, len, digest);
 
 	if (r)
 		return r;
 	akl_hex_sha256(digest, actual);
-	if (expected && (strlen(expected) != 64 || strcasecmp(expected, actual)))
+	if (strlen(expected) != 64 || strcasecmp(expected, actual))
 		return -EBADMSG;
 	return 0;
 }

@@ -444,6 +444,27 @@ printf 'a0000000-bfffffff : System RAM\nffffffffffff0000-ffffffffffffffff : Syst
 	> "$work/iomem-wrap"
 check "standalone loader refuses wrapped iomem UINT64_MAX end" \
 	fails run base good -i "$work/iomem-wrap"
+: > "$work/iomem-empty"
+check "standalone loader refuses an iomem listing without System RAM" \
+	fails run base good -i "$work/iomem-empty"
+secure_buffer_count_is_stable() {
+	local fifo="$work/bufinfo-fifo" producer rc
+	mkfifo "$fifo"
+	(
+		printf '4096 secure\n' > "$fifo"
+		: > "$fifo"
+	) &
+	producer=$!
+	if run base good -b "$fifo"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	kill "$producer" 2>/dev/null || true
+	wait "$producer" 2>/dev/null || true
+	[ "$rc" -ne 0 ] && grep -qF '1 secure-heap buffers are live' "$work/out"
+}
+check "standalone loader reports one secure-buffer scan" secure_buffer_count_is_stable
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

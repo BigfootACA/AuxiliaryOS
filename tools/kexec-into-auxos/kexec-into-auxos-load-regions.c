@@ -253,7 +253,7 @@ int read_system_ram(const char *path, struct region *out, int max)
 		}
 	}
 	fclose(f);
-	return count;
+	return count ? count : -1;
 }
 
 static bool covered(uint64_t a, const struct region *set, int n, uint64_t *end)

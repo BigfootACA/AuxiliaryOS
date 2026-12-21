@@ -55,7 +55,7 @@ fdt=$top/libs/libfdt/upstream/libfdt
 srcs=("$here/kexec-into-auxos-load.c" "$here/kexec-into-auxos-load-regions.c" \
 	"$here/kexec-into-auxos-load-tree.c" "$here/kexec-into-auxos-load-payload.c" \
 	"$here/kexec-into-auxos-genl.c" "$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
-	"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c)
+	"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c "$fdt"/fdt_check.c)
 # no RTC reference from a clock before this build's year
 floor=-DAUXKEXEC_TIME_FLOOR=$(date -u -d "$(date -u +%Y)-01-01" +%s)LL
 aarch64-linux-gnu-gcc -O2 -static -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load" "${srcs[@]}"

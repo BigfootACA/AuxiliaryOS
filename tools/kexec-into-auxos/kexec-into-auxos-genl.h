@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include "kexec-into-auxos.h"
 
-/* Open the socket and find the family; ENOENT when the module is not loaded. */
+/* Open the socket if needed and resolve the family again; ENOENT when absent. */
 extern int kia_open(void);
 /*
  * Declare the plan; on success its auto destinations and claimed RAM are
