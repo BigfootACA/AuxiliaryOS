@@ -104,6 +104,7 @@ typedef struct klog_persist_state{
 	int last_error;
 	workqueue*queue;
 	work_struct probe_work;
+	delayed_work probe_retry;
 	delayed_work work;
 	work_struct detach_work;
 }klog_persist_state;
@@ -678,12 +679,23 @@ static void klog_probe_workfn(work_struct*work){
 		klog.enabled=true;
 		klog_schedule_flush_locked(0);
 		log_info("logfs active: %s",klog.filename);
+		}else if(r==EBUSY){
+			klog_close_locked();
+			if(!klog_stopping())(void)queue_delayed_work(
+				klog.queue,&klog.probe_retry,100
+			);
 	}else{
 		klog_fail_locked(r);
 		log_warn("disabled: %s",strerror(r));
 	}
 out:
 	mutex_unlock(&klog_persist_lock);
+}
+
+static void klog_probe_retry_workfn(work_struct*work){
+	(void)work;
+	if(!klog_panicking()&&!klog_stopping())
+		(void)queue_work(klog.queue,&klog.probe_work);
 }
 
 static void klog_persist_probe(void){
@@ -743,6 +755,7 @@ int klog_persist_detach_sync(void){
 	spinlock_unlock_irqrestore(&klog_queue_lock,flags);
 	/* All three workers take klog_persist_lock; drain them before taking it. */
 	if(klog.initialized){
+		(void)cancel_delayed_work_sync(&klog.probe_retry);
 		(void)cancel_work_sync(&klog.probe_work);
 		(void)cancel_work_sync(&klog.detach_work);
 		(void)cancel_delayed_work(&klog.work);
@@ -810,6 +823,7 @@ static void klog_persist_init(void){
 		return;
 	}
 	INIT_WORK(&klog.probe_work,klog_probe_workfn);
+	INIT_DELAYED_WORK(&klog.probe_retry,klog_probe_retry_workfn);
 	INIT_WORK(&klog.detach_work,klog_detach_workfn);
 	INIT_DELAYED_WORK(&klog.work,klog_workfn);
 	klog.initialized=true;
@@ -883,7 +897,11 @@ void klog_persist_test_status(klog_test_status*out){
 }
 
 void klog_persist_test_probe(void){
-	if(klog.initialized)(void)flush_work(&klog.probe_work);
+	if(klog.initialized){
+		(void)flush_work(&klog.probe_work);
+		(void)flush_delayed_work(&klog.probe_retry);
+		(void)flush_work(&klog.probe_work);
+	}
 }
 
 void klog_persist_test_flush(void){
