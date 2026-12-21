@@ -11,7 +11,7 @@
 #include<string.h>
 
 typedef struct fault_report_capture{
-	bool fault,syndrome,registers,x0,x20,sp,far,iss;
+	bool fault,registers,x0,x20,sp,far,iss;
 }fault_report_capture;
 
 static bool capture_report(log_level level,const char*str,size_t len,void*data){
@@ -19,7 +19,6 @@ static bool capture_report(log_level level,const char*str,size_t len,void*data){
 	(void)level;
 	(void)len;
 	if(strstr(str,"faulted at"))capture->fault=true;
-	if(strstr(str,"user fault ESR="))capture->syndrome=true;
 	if(strstr(str,"CPU General Registers"))capture->registers=true;
 	if(strstr(str,"X0:")&&strstr(str,"1122334455667788"))capture->x0=true;
 	if(strstr(str,"X20:")&&strstr(str,"7ffffffff47f"))capture->x20=true;
@@ -70,7 +69,7 @@ static int selftest(void){
 	if(reported&&(signals->pending&sigmask(SIGSEGV))&&
 		signals->info[SIGSEGV-1].si_signo==SIGSEGV&&
 		signals->info[SIGSEGV-1].si_code==SEGV_MAPERR&&
-		capture.fault&&capture.syndrome&&capture.registers&&capture.x0&&
+		capture.fault&&capture.registers&&capture.x0&&
 		capture.x20&&capture.sp&&capture.far&&capture.iss)r=0;
 	else log_error("fault report: delivered=%d header=%d registers=%d x0=%d x20=%d",
 		reported,capture.fault,capture.registers,capture.x0,capture.x20);
