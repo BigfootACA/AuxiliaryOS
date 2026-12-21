@@ -36,6 +36,9 @@ static int ipcbus_reply_error(ipcbus_call*c,int r,const char*n,const char*m){(vo
 static ipcbus_value*ipcbus_value_int(int n){static int v;v=n;return &v;}
 static int ipcbus_property_set(int p,ipcbus_value*v){(void)p;(void)v;return 0;}
 static void ipcbus_value_free(ipcbus_value*v){(void)v;}
+static int ipcbus_peer_component(int bus,const ipcbus_message*m,const char*s,const char*c){
+ (void)bus;(void)m;(void)s;(void)c;return 0;
+}
 '''
 if 'desktop_session_authorized(' in source:
     code+=function('desktop_session_authorized')
