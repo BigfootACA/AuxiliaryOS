@@ -1166,6 +1166,24 @@ static void test_ready(void){
 	check(reaches("test-ready","stopped",3000),"and stops");
 }
 
+static void test_ready_watch_failure(void){
+	const char*path="/run/esysmgr/units/test-ready-watch-fail.yaml";
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	check(!write_file(path,"name: test-ready-watch-fail\ntype: service\nservice:\n"
+		"  mode: foreground\n  startup-pipe: true\n  test-fail: ready-watch\n"
+		"  actions:\n    start:\n      command: /bin/sleep 1000\n"),
+		"a foreground service can inject a readiness watch failure");
+	check(!call("DaemonReload",NULL),"the readiness watch failure fixture loads");
+	check(!call("Start","test-ready-watch-fail")&&
+		reaches("test-ready-watch-fail","stopped",3000)&&
+		field_is("test-ready-watch-fail","result","failed")&&
+		field_has("test-ready-watch-fail","reason","cannot watch readiness"),
+		"a failed readiness watch closes its pipe and fails service startup");
+	unlink(path);
+	check(!call("DaemonReload",NULL),"the readiness watch failure fixture is removed");
+}
+
 static void test_requires(void){
 	check(!call("Start","test-needs-broken")&&reaches("test-needs-broken","stopped",3000)&&
 		field_is("test-needs-broken","result","failed")&&field_has("test-needs-broken","reason","test-broken"),
@@ -2777,6 +2795,7 @@ void test_esysmgr(void){
 	test_restart_limit();
 	test_once();
 	test_ready();
+	test_ready_watch_failure();
 	test_requires();
 	test_timer();
 	test_socket();

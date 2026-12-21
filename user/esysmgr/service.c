@@ -198,6 +198,7 @@ enum {
 	FAIL_NO_NEW_PRIVS,
 	FAIL_UID_IDENTITY,
 	FAIL_GID_IDENTITY,
+	FAIL_READY_WATCH,
 };
 
 /* A non-root unit may not regain privileges through root or set-id exec. */
@@ -508,6 +509,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 				s->test_fail = FAIL_UID_IDENTITY;
 			else if (step && !strcmp(step, "gid-identity"))
 				s->test_fail = FAIL_GID_IDENTITY;
+			else if (step && !strcmp(step, "ready-watch"))
+				s->test_fail = FAIL_READY_WATCH;
 			else
 				FAIL("%s: unknown test-fail step", u->name);
 		} else if (!strcmp(key, "capabilities")) {
@@ -1509,8 +1512,12 @@ static int start_main(unit*u){
 	if(s->mode!=MODE_FOREGROUND)return 0;
 	if(s->ready_fd>=0){
 		s->ready_len=0;
-		s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u);
-		if(!s->ready_w&&s->lease_managed){
+		if(s->test_fail==FAIL_READY_WATCH){
+			s->test_fail=FAIL_NONE;
+			errno=ENOMEM;
+		}else
+			s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u);
+		if(!s->ready_w){
 			unit_set_reason(u,"cannot watch readiness: %s",strerror(errno));
 			close_ready(s);
 			fail_start(u);
