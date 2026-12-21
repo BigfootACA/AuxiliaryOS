@@ -32,6 +32,7 @@ struct vsmmu{
 	int slots[SLOTS],banks[CBS];
 	bool table_mode,handoff,sync_stuck;
 	bool deny_smr1,deny_s2cr1;
+	bool qcom_firmware_quirk,arm_attach_flush_failure;
 	bool restore_rejected,handoff_rejected;
 	uint32_t reject_restore_reg;
 	uint32_t handoff_rejected_reg,handoff_rejected_value;
@@ -127,7 +128,7 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 		return EACCES;
 	}
 	/* Qualcomm firmware ignores literal FAULT and translates BYPASS/CBNDX=0xff. */
-	if(s2cr_offset(offset)&&f->hw.qcom_bypass_quirk){
+	if(s2cr_offset(offset)&&f->qcom_firmware_quirk){
 		if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_FAULT)return 0;
 		if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
 		   (value&SMMU_S2CR_CBNDX_MASK)==SMMU_S2CR_CBNDX_MASK)
@@ -206,6 +207,10 @@ static void mmio_write_word(struct vsmmu*f,uint32_t offset,uint32_t value){
 		else f->handoff_smr_readable|=BIT(slot);
 	}
 	if(write_reg(f,offset,value))return;
+	if(f->arm_attach_flush_failure&&offset==SMMU_GR0_S2CR(1)){
+		f->sync_stuck=true;
+		f->deny_s2cr1=true;
+	}
 	if(slot>=0)f->route_write=f->sequence;
 	if(offset==SMMU_GR0_TLBIALLNSNH)f->invalidate=f->sequence;
 	if(offset==SMMU_GR0_TLBGSYNC){
@@ -716,7 +721,7 @@ static int skip_init_reuse_selftest(struct results*r)
 	struct vsmmu*f=fixture();
 	iommu_fwspec gpu_specs[2];
 	iommu_domain*domain=NULL;
-	unsigned cb;
+	unsigned cb=0;
 	int error;
 	bool attached=false;
 
@@ -753,12 +758,150 @@ static int skip_init_reuse_selftest(struct results*r)
 		"skip-init takeover constructs an OS context instead of retaining a firmware snapshot");
 	if((error=smmu_ops.detach_dev(domain,&f->gpu))!=0)goto out;
 	attached=false;
-	check(r,(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS&&
-		(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_CBNDX_MASK)==cb&&
+	check(r,(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_FAULT&&
+		REG(f,SMMU_GR0_SMR(0))==0&&
 		!(REG(f,CB(cb)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
-		(REG(f,PAGE+SMMU_GR1_CBAR(cb))&SMMU_CBAR_TYPE_MASK)==
-		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,
-		"released skip-init route cannot reach the destroyed OS page tables");
+		!(f->hw.context_firmware[cb/32U]&BIT(cb%32U))&&
+		f->hw.context_owned[cb],
+		"released skip-init stream faults and disables its reclaimed context");
+out:
+	if(attached)(void)smmu_ops.detach_dev(domain,&f->gpu);
+	if(domain){
+		smmu_ops.domain_free(domain);
+		check(r,!f->hw.context_owned[cb],
+			"domain free releases the reclaimed context after disabling it");
+	}
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int qcom_bypass_probe_selftest(struct results*r)
+{
+	struct vsmmu*f=fixture();
+	int error;
+
+	if(!f)return ENOMEM;
+	f->qcom_firmware_quirk=true;
+	error=smmu_test_probe_config(&f->hw);
+	check(r,!error&&f->hw.configured&&f->hw.qcom_bypass_quirk&&
+		f->hw.bypass_context_bank==f->hw.num_context_banks-1U&&
+		(REG(f,SMMU_GR0_S2CR(SLOTS-1U))&SMMU_S2CR_CBNDX_MASK)==
+			f->hw.bypass_context_bank,
+		"QCOM bypass probe observes firmware FAULT conversion and enables bypass");
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int skip_init_shared_context_selftest(struct results*r)
+{
+	struct vsmmu*f=fixture();
+	iommu_fwspec gmu_spec;
+	iommu_domain*domain=NULL;
+	unsigned cb=0;
+	int error;
+	bool attached=false;
+
+	if(!f)return ENOMEM;
+	f->hw.skip_init=true;
+	REG(f,SMMU_GR0_SCR0)=SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG;
+	REG(f,SMMU_GR0_SMR(0))=SMMU_SMR_VALID|5U;
+	REG(f,SMMU_GR0_S2CR(0))=0U;
+	REG(f,SMMU_GR0_SMR(1))=0U;
+	REG(f,SMMU_GR0_S2CR(1))=SMMU_S2CR_TYPE_BYPASS;
+	REG(f,SMMU_GR0_SMR(2))=SMMU_SMR_VALID|1U;
+	REG(f,SMMU_GR0_S2CR(2))=0U;
+	REG(f,CB(0)+SMMU_CB_SCTLR)=SMMU_SCTLR_M;
+	REG(f,CB(0)+SMMU_CB_TTBR0)=0xfeed0000U;
+	if((error=fixture_specs(f,&f->gmu,&gmu_spec,1U))!=0)goto out;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	domain=smmu_ops.domain_alloc(&f->hw.provider,&f->gmu,&gmu_spec,1U);
+	if(!domain){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	if((error=smmu_ops.attach_dev(domain,&f->gmu,&gmu_spec,1U))!=0)goto out;
+	attached=true;
+	if((error=smmu_ops.context_bank(domain,&cb))!=0)goto out;
+	check(r,cb!=0&&!f->hw.streams[0].firmware&&
+		f->hw.streams[2].firmware&&f->hw.streams[0].context_bank==cb&&
+		f->hw.streams[2].context_bank==0&&
+		(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_CBNDX_MASK)==cb&&
+		(REG(f,SMMU_GR0_S2CR(2))&SMMU_S2CR_CBNDX_MASK)==0&&
+		(REG(f,CB(0)+SMMU_CB_TTBR0)==0xfeed0000U&&
+		 (REG(f,CB(0)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
+		 (f->hw.context_firmware[0]&BIT(0)),
+		"skip-init refuses a shared firmware context and allocates a private bank");
+	error=0;
+out:
+	if(attached)(void)smmu_ops.detach_dev(domain,&f->gmu);
+	if(domain)smmu_ops.domain_free(domain);
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
+static int stream_cleanup_failure_selftest(struct results*r)
+{
+	struct vsmmu*f=fixture();
+	iommu_fwspec gpu_specs[2];
+	iommu_domain*domain=NULL;
+	arm_smmu_attachment*attachment;
+	int error;
+	bool attached=false;
+
+	if(!f)return ENOMEM;
+	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)goto out;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	domain=smmu_ops.domain_alloc(&f->hw.provider,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	if(!domain){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	f->arm_attach_flush_failure=true;
+	error=smmu_ops.attach_dev(domain,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	check(r,error==EIO&&f->hw.failed&&!f->hw.configured&&
+		(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
+		"rejected attach rollback fails closed and returns its cleanup error");
+	f->arm_attach_flush_failure=false;
+	f->sync_stuck=false;
+	f->deny_s2cr1=false;
+	error=smmu_ops.attach_dev(domain,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	check(r,error==EIO,"failed rollback keeps the SMMU unavailable to later attach");
+	if(!error)(void)smmu_ops.detach_dev(domain,&f->gpu);
+	error=0;
+	if(domain)smmu_ops.domain_free(domain);
+	domain=NULL;
+	free(f->hw.streams);
+	free(f);
+
+	f=fixture();
+	if(!f)return ENOMEM;
+	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)goto out;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	domain=smmu_ops.domain_alloc(&f->hw.provider,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	if(!domain){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	if((error=smmu_ops.attach_dev(domain,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)goto out;
+	attached=true;
+	f->deny_s2cr1=true;
+	error=smmu_ops.detach_dev(domain,&f->gpu);
+	check(r,error==EIO&&f->hw.failed&&!f->hw.configured&&
+		(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD),
+		"rejected detach cleanup fails closed and returns its write error");
+	f->deny_s2cr1=false;
+	if(f->hw.attachments){
+		attachment=f->hw.attachments;
+		f->hw.attachments=NULL;
+		free(attachment->slots);
+		free(attachment);
+	}
+	if(domain)domain->attach_refs=0;
+	attached=false;
+	error=0;
 out:
 	if(attached)(void)smmu_ops.detach_dev(domain,&f->gpu);
 	if(domain)smmu_ops.domain_free(domain);
@@ -1057,6 +1200,9 @@ static int contract_selftest(void){
 	if(!error)error=contract_run(&r,STOP_REJECT_SMR1);
 	if(!error)error=contract_run(&r,STOP_REJECT_S2CR1);
 	if(!error)error=contract_run(&r,STOP_GLOBAL_FAULT);
+	if(!error)error=qcom_bypass_probe_selftest(&r);
+	if(!error)error=skip_init_shared_context_selftest(&r);
+	if(!error)error=stream_cleanup_failure_selftest(&r);
 	if(!error)error=skip_init_reuse_selftest(&r);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
 	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);

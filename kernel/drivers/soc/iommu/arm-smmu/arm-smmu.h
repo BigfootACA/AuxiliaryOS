@@ -348,6 +348,7 @@ struct arm_smmu_hw{
 	arm_smmu_domain*shared_domain;
 	mutex lock;
 	bool configured;
+	bool failed;
 	spinlock fault_lock;
 	work_struct fault_work;
 	workqueue*fault_queue;
@@ -388,6 +389,7 @@ extern uint32_t smmu_read(arm_smmu_hw*hw,uint32_t offset);
 extern void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value);
 extern int smmu_write_checked(arm_smmu_hw*hw,uint32_t offset,uint32_t value,uint32_t mask);
 extern int smmu_fail_closed(arm_smmu_hw*hw);
+extern void smmu_mark_failed(arm_smmu_hw*hw);
 extern uint32_t smmu_context_base(arm_smmu_hw*hw,unsigned context);
 extern int smmu_write_bypass(arm_smmu_hw*hw,unsigned index);
 extern int smmu_write_fault(arm_smmu_hw *hw, unsigned int index);
@@ -426,7 +428,8 @@ extern uint32_t smmu_gr1_base(arm_smmu_hw*hw);
 extern bool smmu_consumer_dma_direct(device*consumer);
 extern int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int result);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
-extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
+extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
+	const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);
 extern int smmu_put_stream(arm_smmu_hw*hw,unsigned slot);
 /* Writes the stream as firmware left it; the host record is kept. */

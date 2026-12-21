@@ -38,6 +38,8 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	unsigned processed=0,old_context;
 	int handoff;
 	bool context_published=false,started=false;
+	int rollback_error=0;
+	bool rollback_touched=false;
 	int r=0;
 	if(unlikely(!domain||(hw=domain->hw)==NULL||!consumer||!specs||!count))return EINVAL;
 	if((size_t)count>SIZE_MAX/sizeof(*attachment->slots))return EOVERFLOW;
@@ -51,6 +53,10 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	attachment->domain=core;
 	attachment->count=count;
 	if(unlikely((r=smmu_lock(hw))!=0))goto fail;
+	if(hw->failed){
+		r=EIO;
+		goto out;
+	}
 	if(!domain->core.dma_direct&&domain->shared&&hw->shared_domain!=domain){
 		r=EINVAL;
 		goto out;
@@ -65,7 +71,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	}
 	if((r=smmu_qcom_select_actlr(domain,consumer,specs,count))!=0)goto out;
 	if(!domain->attach_refs){
-		handoff=smmu_find_handoff_context(hw,specs,count);
+		handoff=smmu_find_handoff_context(hw,domain,specs,count);
 		if(handoff>=0){
 			old_context=domain->context_bank;
 			if((unsigned)handoff>=hw->num_context_banks){
@@ -77,8 +83,9 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 			domain->context_bank=(uint8_t)handoff;
 			domain->asid=(uint16_t)(handoff+1U);
 			domain->handoff_context=true;
-			/* the bank this domain already took (reclaim) stays its own to release */
-			domain->owns_context=domain->owns_context&&old_context==(unsigned)handoff;
+			domain->owns_context=true;
+			hw->context_owned[handoff]=true;
+			hw->context_firmware[handoff/32U]&=~BIT(handoff%32U);
 			if(smmu_consumer_handoff_bypass(consumer)){
 				domain->core.dma_direct=true;
 				domain->core.aperture_end=UINT64_MAX;
@@ -89,8 +96,8 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 				domain->core.dma_direct?" in stage-1 bypass mode":""
 			);
 		}
-		if((r=smmu_program_context(domain))!=0)goto out;
 		started=true;
+		if((r=smmu_program_context(domain))!=0)goto out;
 		hw->context_direct[domain->context_bank]=domain->core.dma_direct;
 		mem_barrier();
 		hw->context_active[domain->context_bank]=true;
@@ -125,15 +132,27 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	domain->attach_refs++;
 out:
 	if(r){
-		while(processed)smmu_put_stream(hw,attachment->slots[--processed]);
-		if(started&&!domain->handoff_context){
-			uint32_t cb=smmu_context_base(hw,domain->context_bank);
-			smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+		rollback_touched=started||processed;
+		while(processed){
+			if(smmu_put_stream(hw,attachment->slots[--processed])){
+				rollback_error=EIO;
+				break;
+			}
 		}
-		if(smmu_global_flush(hw)!=0)dev_error(hw->dev,"failed to flush context rollback");
+		if(started){
+			uint32_t cb=smmu_context_base(hw,domain->context_bank);
+			if(smmu_write_checked(hw,cb+SMMU_CB_SCTLR,0,UINT32_MAX))
+				rollback_error=EIO;
+		}
+		if(rollback_touched&&smmu_global_flush(hw))
+			rollback_error=EIO;
 		if(context_published){
 			hw->context_active[domain->context_bank]=false;
 			mem_barrier();
+		}
+		if(rollback_error){
+			smmu_mark_failed(hw);
+			r=rollback_error;
 		}
 	}
 	smmu_fault_check_global(hw,"attach",false);
@@ -263,19 +282,36 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 		mutex_unlock(&hw->lock);
 		return ENOENT;
 	}
-	for(unsigned index=0;index<attachment->count;index++)smmu_put_stream(hw,attachment->slots[index]);
-	*at=attachment->next;
-	if(domain->attach_refs)domain->attach_refs--;
-	if(!domain->attach_refs&&!domain->handoff_context){
+	for(unsigned index=0;index<attachment->count;index++)
+		if((r=smmu_put_stream(hw,attachment->slots[index]))!=0){
+			smmu_mark_failed(hw);
+			mutex_unlock(&hw->lock);
+			return r;
+		}
+	if(domain->attach_refs==1U){
 		cb=smmu_context_base(hw,domain->context_bank);
-		smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+		if((r=smmu_write_checked(hw,cb+SMMU_CB_SCTLR,0,UINT32_MAX))!=0){
+			smmu_mark_failed(hw);
+			mutex_unlock(&hw->lock);
+			return r;
+		}
 	}
-	if(smmu_global_flush(hw)!=0)dev_error(hw->dev,"failed to flush detached context");
-	if(!domain->attach_refs&&!domain->handoff_context){
+	if((r=smmu_global_flush(hw))!=0){
+		smmu_mark_failed(hw);
+		mutex_unlock(&hw->lock);
+		return r;
+	}
+	if(domain->attach_refs==1U){
 		hw->context_active[domain->context_bank]=false;
 		mem_barrier();
 	}
-	smmu_fault_check_global(hw,"detach",false);
+	if((r=smmu_fault_check_global(hw,"detach",false))!=0){
+		smmu_mark_failed(hw);
+		mutex_unlock(&hw->lock);
+		return r;
+	}
+	*at=attachment->next;
+	if(domain->attach_refs)domain->attach_refs--;
 	mutex_unlock(&hw->lock);
 	free(attachment->slots);
 	free(attachment);
