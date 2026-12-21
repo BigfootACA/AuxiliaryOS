@@ -112,9 +112,9 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(
                 kernels = kernels,
                 initramfses = store.list(ImageKind.Initramfs),
-                // a selection whose file is gone falls back to the default
-                kernel = s.kernel?.takeIf { k -> kernels.any { it.name == k } },
-                initramfs = s.initramfs?.takeIf { store.find(ImageKind.Initramfs, it) != null },
+                // keep a missing selection so startBoot reports the deleted image
+                kernel = s.kernel,
+                initramfs = s.initramfs,
                 lastLogTime = last,
             )
         }
@@ -210,11 +210,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun startBoot() {
         val s = _state.value
         if (bootJob?.isActive == true) return
-        val kernel = if (s.kernel == null) store.builtinKernel else store.find(ImageKind.Kernel, s.kernel)
-        if (kernel == null) {
-            _state.update { it.copy(overlay = Overlay.None, message = "找不到内核镜像") }
-            return
-        }
         // one line for the kernel, whatever the text box held
         val cmdline = s.cmdline.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
         val problem = cmdlineError(cmdline)
@@ -222,24 +217,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(overlay = Overlay.None, message = "命令行无效：$problem") }
             return
         }
-        val plan = BootRunner.Plan(
-            kernel = kernel,
-            initramfs = store.find(ImageKind.Initramfs, s.initramfs),
-            adbKeys = s.adbKeys,
-            cmdline = cmdline,
-            fullMem = true,
-            keepDisplay = s.keepDisplay,
-            device = s.device,
-            module = s.device.kmi?.let { store.module(it) },
-            moduleSrcversion = s.device.kmi?.let {
-                store.moduleSrcversion("modules/$it/kexec-into-auxos.ko")
-            },
-            kernelSha256 = if (store.verifyStored(kernel)) store.sha256(kernel) else null,
-            initramfsSha256 = store.find(ImageKind.Initramfs, s.initramfs)?.let {
-                if (store.verifyStored(it)) store.sha256(it) else null
-            },
-            outTree = store.lastTree,
-        )
         cancelled = false
         _state.update { it.copy(overlay = Overlay.None, boot = BootUi()) }
         bootJob = viewModelScope.launch {
@@ -257,6 +234,33 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
+                val plan = withContext(Dispatchers.IO) {
+                    val images = selectBootImages(s.kernel, s.initramfs, store.builtinKernel) { kind, name ->
+                        store.find(kind, name)
+                    }
+                    val (kernel, initramfs) = when (images) {
+                        is BootImageSelection.Ready -> images.kernel to images.initramfs
+                        is BootImageSelection.Missing -> throw BootRunner.Failed(images.message)
+                    }
+                    BootRunner.Plan(
+                        kernel = kernel,
+                        initramfs = initramfs,
+                        adbKeys = s.adbKeys,
+                        cmdline = cmdline,
+                        fullMem = true,
+                        keepDisplay = s.keepDisplay,
+                        device = s.device,
+                        module = s.device.kmi?.let { store.module(it) },
+                        moduleSrcversion = s.device.kmi?.let {
+                            store.moduleSrcversion("modules/$it/kexec-into-auxos.ko")
+                        },
+                        kernelSha256 = if (store.verifyStored(kernel)) store.sha256(kernel) else null,
+                        initramfsSha256 = initramfs?.let {
+                            if (store.verifyStored(it)) store.sha256(it) else null
+                        },
+                        outTree = store.lastTree,
+                    )
+                }
                 runner.run(plan, listener) { !cancelled }
             } catch (e: CancellationException) {
                 saveLog()

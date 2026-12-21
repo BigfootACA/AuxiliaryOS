@@ -34,9 +34,9 @@ class LoaderService : RootService() {
             val path = inside(module, "modules")
             val kmi = DeviceInfo.current().kmi
                 ?: throw SecurityException("running kernel has no module KMI")
-            val expectedPath = File(filesDir, "modules/$kmi/kexec-into-auxos.ko").absolutePath
+            val expectedPath = File(filesDir, "modules/$kmi/kexec-into-auxos.ko").canonicalPath
             if (path != expectedPath) throw SecurityException("module does not match the running kernel")
-            val relative = File(path).relativeTo(filesDir).invariantSeparatorsPath
+            val relative = File(path).relativeTo(filesDir.canonicalFile).invariantSeparatorsPath
             val digest = assetDigest(relative)
             return NativeLoader.insmod(path, params ?: "", digest, applicationInfo.uid, forward(sink))
         }
@@ -57,8 +57,12 @@ class LoaderService : RootService() {
             checkRootService()
             if (adbKeys != null && adbKeys != ANDROID_ADB_KEYS)
                 throw SecurityException("adb keys come only from $ANDROID_ADB_KEYS")
-            val builtinPath = File(filesDir, "builtin/kernel").absolutePath
-            val imagePath = if (image == builtinPath) inside(image, "builtin") else inside(image, "images")
+            val builtinPath = File(filesDir, "builtin/kernel").canonicalPath
+            val imagePath = if (File(image).canonicalPath == builtinPath) {
+                inside(image, "builtin")
+            } else {
+                inside(image, "images")
+            }
             val initramfsPath = initramfs?.let { inside(it, "images") }
             val expectedImageSha256 = if (imagePath == builtinPath) {
                 assetDigest("builtin/kernel")
@@ -120,16 +124,7 @@ class LoaderService : RootService() {
         assetDigests[path] ?: throw SecurityException("no signed APK digest for $path")
 
     /** Require an absolute path under the requested app-private directories. */
-    private fun inside(path: String, vararg dirs: String): String {
-        val input = File(path)
-        if (!input.isAbsolute) throw SecurityException("$path is not an absolute path")
-        val file = input.absoluteFile
-        for (dir in dirs) {
-            val root = File(filesDir, dir).absoluteFile
-            if (file.path.startsWith(root.path + File.separator)) return file.path
-        }
-        throw SecurityException("$path is outside the app's ${dirs.joinToString()} storage")
-    }
+    private fun inside(path: String, vararg dirs: String): String = insideAppStorage(filesDir, path, *dirs)
 
     private fun forward(sink: ILogSink?) = NativeLoader.Log { level, msg ->
         try {
