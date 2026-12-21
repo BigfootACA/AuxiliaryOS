@@ -1445,7 +1445,7 @@ run_case(){
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
 		emulated-input)memory=256;;
-		esysmgr|fork-stress|bugreport)memory=512;;
+		esysmgr|fork-stress|pdeath-many|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		fat-write-crash)memory=512;;
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
