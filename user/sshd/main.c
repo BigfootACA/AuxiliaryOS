@@ -490,7 +490,7 @@ done:
 }
 
 /* The account the child that reads an unauthenticated peer runs as: the sshd entry, and neither root nor -1. */
-int ssh_pre_account(sshconfig*cfg){
+__attribute__((noinline)) int ssh_pre_account(sshconfig*cfg){
 	char line[1024];
 	FILE*f=fopen(ssh_file_passwd,"r");
 	int r=-1;
@@ -514,11 +514,12 @@ int ssh_pre_account(sshconfig*cfg){
 }
 
 int sshd_main(int argc,char**argv){
-	sshconfig cfg;
-	sshkeys keys={0};
+	sshconfig*cfg=NULL;
+	sshkeys*keys=NULL;
 	sshserver*s=NULL;
 	const char*file="/etc/sshd.conf";
 	int listener=-1,bus=-1,r=1;
+	bool keys_loaded=false;
 	/* The test init runs its program with --test. */
 	if(argc==2&&(!strcmp(argv[1],"--selftest")||!strcmp(argv[1],"--test")))
 		return ssh_selftest();
@@ -536,26 +537,41 @@ int sshd_main(int argc,char**argv){
 	if(files.rlim_max>1024)files.rlim_max=1024;
 	if(setrlimit(RLIMIT_CORE,&core)<0||setrlimit(RLIMIT_NOFILE,&files)<0||
 		prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL)<0){perror("sshd: process limits");return 1;}
-	if(config(&cfg,file,argc==3)){
-		fprintf(stderr,"sshd: invalid configuration: %s\n",file);return 1;
+	if(!(cfg=calloc(1,sizeof(*cfg)))||!(keys=calloc(1,sizeof(*keys)))){
+		perror("sshd");free(keys);free(cfg);return 1;
 	}
-	memcpy(cfg.limits,login,sizeof(login));
-	if(ssh_pre_account(&cfg)){fprintf(stderr,"sshd: no unprivileged sshd account for the pre-authentication child\n");return 1;}
+	if(config(cfg,file,argc==3)){
+		fprintf(stderr,"sshd: invalid configuration: %s\n",file);
+		free(keys);free(cfg);return 1;
+	}
+	memcpy(cfg->limits,login,sizeof(login));
+	if(ssh_pre_account(cfg)){
+		fprintf(stderr,"sshd: no unprivileged sshd account for the pre-authentication child\n");
+		free(keys);free(cfg);return 1;
+	}
 	if(signal(SIGTERM,stop)==SIG_ERR||signal(SIGINT,stop)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR||
-		signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
-	if(!strcmp(cfg.keydir,"/var/lib/sshd")){
-		if((mkdir("/var",0755)<0&&errno!=EEXIST)||(mkdir("/var/lib",0755)<0&&errno!=EEXIST))return 1;
+		signal(SIGCHLD,SIG_DFL)==SIG_ERR){
+		free(keys);free(cfg);return 1;
 	}
-	if(ssh_keys(&keys,cfg.keydir)){fprintf(stderr,"sshd: cannot load or persist host keys\n");return 1;}
-	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(cfg.port)};
+	if(!strcmp(cfg->keydir,"/var/lib/sshd")){
+		if((mkdir("/var",0755)<0&&errno!=EEXIST)||(mkdir("/var/lib",0755)<0&&errno!=EEXIST)){
+			free(keys);free(cfg);return 1;
+		}
+	}
+	if(ssh_keys(keys,cfg->keydir)){
+		fprintf(stderr,"sshd: cannot load or persist host keys\n");
+		free(keys);free(cfg);return 1;
+	}
+	keys_loaded=true;
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(cfg->port)};
 	int yes=1;
-	if(inet_pton(AF_INET,cfg.address,&address.sin_addr)!=1||
+	if(inet_pton(AF_INET,cfg->address,&address.sin_addr)!=1||
 		(listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0||
 		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes))<0||
 		bind(listener,(void*)&address,sizeof(address))<0||listen(listener,32)<0||(bus=ipcbus_create())<0)goto done;
 	if(!(s=calloc(1,sizeof(*s))))goto done;
-	s->max_sessions=cfg.max_sessions;
-	s->max_user_sessions=cfg.max_user_sessions;
+	s->max_sessions=cfg->max_sessions;
+	s->max_user_sessions=cfg->max_user_sessions;
 	ipcbus_value*empty=ipcbus_value_array();
 	if(!empty)goto done;
 	s->property=ipcbus_create_property(bus,SSH_BUS,"Sessions",IPCBUS_PROP_READONLY,empty,NULL,NULL);
@@ -570,7 +586,7 @@ int sshd_main(int argc,char**argv){
 		unsigned fd;
 		if(count(ready,3,1023,&fd)||ssh_io(fd,"OK\n",3,true)||close(fd)<0)goto done;
 	}
-	printf("sshd: listening on %s:%u\n",cfg.address,cfg.port);fflush(stdout);r=0;
+	printf("sshd: listening on %s:%u\n",cfg->address,cfg->port);fflush(stdout);r=0;
 	while(!stopping){
 		pid_t pid;
 		if(reap(s)&&publish(s)<0){r=1;break;}
@@ -586,14 +602,14 @@ int sshd_main(int argc,char**argv){
 		if(reap(s)&&publish(s)<0){close(fd);r=1;break;}
 		unsigned index;
 		for(index=0;index<SSH_WORKERS;index++)if(!s->sessions[index].pid)break;
-		if(index==SSH_WORKERS||!startup(s,peer.sin_addr.s_addr,cfg.max_sessions)){close(fd);continue;}
+		if(index==SSH_WORKERS||!startup(s,peer.sin_addr.s_addr,cfg->max_sessions)){close(fd);continue;}
 		pid=fork();
 		if(!pid){
 			close(listener);
 			/* Forked buses retain descriptors but cannot use the client API. */
 			close(auth);close(method);close(s->property);close(bus);free(s);
-			int status=connection(fd,&keys,&cfg);
-			close(fd);ssh_keys_free(&keys);_exit(status);
+			int status=connection(fd,keys,cfg);
+			close(fd);ssh_keys_free(keys);_exit(status);
 		}
 		close(fd);
 		if(pid<0)continue;
@@ -611,5 +627,6 @@ done:
 		free(s);
 	}
 	if(bus>=0)ipcbus_destroy(bus);
-	ssh_keys_free(&keys);return r;
+	if(keys_loaded)ssh_keys_free(keys);
+	free(keys);free(cfg);return r;
 }
