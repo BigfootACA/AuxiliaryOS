@@ -595,6 +595,7 @@ void test_display_present_bus(void){
 	mutex_init(&portal->clipboard_update_lock, "portal-window-clipboard-update");
 	spinlock_init(&portal->clients_lock);
 	window_device_clipboard_init(portal);
+	portal->display=&f->dev;
 	memcpy(portal->path, "/system/portal", sizeof("/system/portal"));
 	portal->registered = true;
 	r = window_bus_register(portal);
