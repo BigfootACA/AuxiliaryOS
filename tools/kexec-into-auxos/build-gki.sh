@@ -113,8 +113,9 @@ mkdir -p "$out/mod"
 for part in core stage place netlink jump scan bitmap late debug; do
 	cp "$here/kexec-into-auxos-$part.c" "$out/mod/"
 done
-cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" "$here/kexec-into-auxos-tramp.S" \
-	"$here/kexec-into-auxos-classify.h" "$here/Kbuild" "$out/mod/"
+cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" \
+	"$here/kexec-into-auxos-tramp.S" "$here/kexec-into-auxos-classify.h" \
+	"$here/kexec-into-auxos-version.h" "$here/Kbuild" "$out/mod/"
 # The tree inside must be the KMI's: the image names KDIR after it.
 "$runtime" run --rm --platform linux/amd64 -e KMI="$kmi" -e KEXEC_INTO_AUXOS_VERSION="$mod_version" \
 	-v "$(cd "$out/mod" && pwd)":/work:Z "$image" \

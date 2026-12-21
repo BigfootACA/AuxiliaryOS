@@ -45,7 +45,8 @@ mkdir -p "$out/mod"
 for part in core stage place netlink jump scan bitmap late debug; do
 	cp "$here/kexec-into-auxos-$part.c" "$out/mod/"
 done
-cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" "$here/kexec-into-auxos-classify.h" \
+cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" \
+	"$here/kexec-into-auxos-classify.h" "$here/kexec-into-auxos-version.h" \
 	"$here/kexec-into-auxos-tramp.S" "$here/Kbuild" "$out/mod/"
 make -C "$KDIR" "${args[@]}" ARCH=arm64 LLVM=1 \
 	KBUILD_MODPOST_WARN=1 KEXEC_INTO_AUXOS_VERSION="$mod_version" M="$out/mod" modules
