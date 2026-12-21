@@ -17,10 +17,13 @@ printf '0-fffffffffffffffe : System RAM\n' > "$work/iomem"
 
 cc -O2 -Wall -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	-I"$kexec" -I"$fdt" -o "$work/standalone" "$here/bitmap-room-test.c" \
-	"$kexec/kexec-into-auxos-load-tree.c" "$kexec/kexec-into-auxos-load-regions.c"
+	"$kexec/kexec-into-auxos-load-tree.c" "$kexec/kexec-into-auxos-load-regions.c" \
+	"$kexec/kexec-into-auxos-load-payload.c"
 "$work/standalone" "$work/iomem"
 
 cc -O2 -Wall -DAKL_HOST_TEST -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	-I"$native" -I"$kexec" -I"$fdt" -o "$work/app" "$here/bitmap-room-test.c" \
 	"$native/tree.c" "$native/regions.c" "$native/payload.c"
 "$work/app" "$work/iomem"
+
+"$here/module-bounds-test.sh" "$top"
