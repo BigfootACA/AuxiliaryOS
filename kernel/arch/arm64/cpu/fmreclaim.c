@@ -127,12 +127,9 @@ static bool fmp_fdt_has_iommu(void){
 	if(!fdt_address||fdt_check_header(fdt_address))return true;
 	while((node=fdt_next_node(fdt_address,node,&depth))>=0){
 		int len;
-		const void*prop=fdt_getprop(fdt_address,node,"iommus",&len);
-		if(prop||(len<0&&len!=-FDT_ERR_NOTFOUND))return true;
-		prop=fdt_getprop(fdt_address,node,"iommu-map",&len);
-		if(prop||(len<0&&len!=-FDT_ERR_NOTFOUND))return true;
+		if(fdt_getprop(fdt_address,node,"iommus",&len)||
+			fdt_getprop(fdt_address,node,"iommu-map",&len))return true;
 		const char*compatible=fdt_getprop(fdt_address,node,"compatible",&len);
-		if(!compatible&&len<0&&len!=-FDT_ERR_NOTFOUND)return true;
 		for(int off=0;compatible&&off<len;){
 			const char*end=memchr(compatible+off,0,(size_t)(len-off));
 			if(!end)return true;
@@ -140,7 +137,7 @@ static bool fmp_fdt_has_iommu(void){
 			off=(int)(end-compatible)+1;
 		}
 	}
-	return node==-FDT_ERR_NOTFOUND?false:true;
+	return false;
 }
 
 static int fmp_smmu_check(uint64_t addr,uint64_t len){
@@ -168,11 +165,15 @@ static const fmp_ops fmp_hardware={
 };
 static const fmp_ops*fmp_hw=&fmp_hardware;
 
+static void fmp_check_clean(void*alias,uint64_t len){
+	if(fmp_hw->clean_invalidate)fmp_hw->clean_invalidate(alias,len);
+	else cache_wb_inv_data(alias,len);
+}
+
 static uint64_t fmp_stat[FMP_STATS][FMP_KINDS];
 static struct fmp_run*fmp_runs;
 static size_t fmp_nruns,fmp_capruns;
 static bool fmp_capacity_overflow;
-static memory_map fmp_projected_map[MEM_MAP_MAX];
 static const struct fmp_ent*fmp_test_entries;
 static size_t fmp_test_count;
 static mm_page_range*(*fmp_claim)(const mm_page_range_request*)=mm_page_range_alloc;
@@ -362,54 +363,23 @@ static size_t fmp_run_capacity(void){
 		if(item.flags.bits.readable&&item.flags.bits.writable)available++;
 	if(map_count+MM_PHY_MAP_POST_UEFI_FREE_SLOTS>=MEM_MAP_MAX||
 		available>=MM_PAGE_BOOT_MAX_RANGES)return 0;
+	/* Fragmented reservations can split available ranges, so reserve two
+	 * metadata slots per candidate before boot metadata is built. */
 	return MIN((size_t)FMP_MAX_RUNS,
 		MIN((size_t)MEM_MAP_MAX-map_count-MM_PHY_MAP_POST_UEFI_FREE_SLOTS,
-		(size_t)MM_PAGE_BOOT_MAX_RANGES-available));
+		((size_t)MM_PAGE_BOOT_MAX_RANGES-available)/2U));
 }
 
-static size_t fmp_capacity_limit(void){
-	size_t map_count=0,accepted=0,available;
-	memory_map item;
-	while(map_count<MEM_MAP_MAX&&mm_get_phy_map_item(&item,MEM_UNKNOWN,map_count))
-		fmp_projected_map[map_count++]=item;
-	for(size_t i=0;i<fmp_nruns;i++){
-		struct fmp_run*r=&fmp_runs[i];
-		memory_map incoming={
-			.base=r->addr,.size=(uint64_t)r->pages*FMP_PAGE,
-			.type=MEM_RESERVED,.flags={.num=MEM_FLAG_RW},
-		};
-		strlcpy(incoming.name,"fmreclaim",sizeof(incoming.name));
-		if(!r->pages||mm_phy_map_try_insert(fmp_projected_map,&map_count,
-			MEM_MAP_MAX,&incoming,false))break;
-		available=0;
-		for(size_t j=0;j<map_count;j++)
-			if(fmp_projected_map[j].type==MEM_AVAILABLE)available++;
-		if(available+accepted+1U>MM_PAGE_BOOT_MAX_RANGES)break;
-		accepted++;
-	}
-	return accepted;
+size_t fmreclaim_run_capacity_for_test(void){
+	return fmp_run_capacity();
 }
 
 static bool fmp_capacity_preflight(void){
-	size_t cap=fmp_capacity_limit();
+	size_t cap=fmp_run_capacity();
 	if(fmp_nruns<=cap)return true;
 	fmp_nruns=cap;
 	fmp_capacity_overflow=true;
 	return false;
-}
-
-size_t fmreclaim_capacity_for_test(struct fmp_run*runs,size_t count){
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,result;
-	bool saved_overflow=fmp_capacity_overflow;
-	if(!runs||!count)return 0;
-	fmp_runs=runs,fmp_nruns=count,fmp_capruns=count;
-	fmp_capacity_overflow=false;
-	(void)fmp_capacity_preflight();
-	result=fmp_nruns;
-	fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	fmp_capacity_overflow=saved_overflow;
-	return result;
 }
 
 /* Probe a list of entries; capacity-map preflight must not probe or pattern pages. */

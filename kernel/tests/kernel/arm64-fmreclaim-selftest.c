@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/cache.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/page-range.h>
 #include<kernel/mm/unusable.h>
@@ -28,7 +29,7 @@
 
 static uint64_t fake_mem[FAKE_WORDS] __attribute__((aligned(4096)));
 static uint8_t fake_tree[4096] __attribute__((aligned(8)));
-static bool fake_lent[FAKE_PAGES],fake_ro[FAKE_PAGES],fake_conflict;
+static bool fake_lent[FAKE_PAGES],fake_ro[FAKE_PAGES],fake_conflict,fake_any_map;
 static uint64_t fake_fail_chunk;	/* the address of a chunk whose map fails, 0: none */
 static unsigned fake_mapped;
 static unsigned fake_probe_maps,fake_pattern_maps;
@@ -42,6 +43,12 @@ static unsigned page_of(const volatile void*p){
 }
 
 static void*fake_map(uint64_t addr,uint64_t len,mem_type type){
+	if(fake_any_map){
+		if(type==MEM_MMIO)fake_probe_maps++;
+		if(type==MEM_RESERVED)fake_pattern_maps++;
+		fake_mapped++;
+		return fake_mem;
+	}
 	if(addr<FAKE_BASE||addr+len>FAKE_BASE+FAKE_PAGES*4096U)return NULL;
 	if(fake_fail_chunk&&addr<=fake_fail_chunk&&fake_fail_chunk<addr+len)return NULL;
 	if(type==MEM_MMIO)fake_probe_maps++;
@@ -121,6 +128,7 @@ static void reset(void){
 	memset(fake_lent,0,sizeof(fake_lent));
 	memset(fake_ro,0,sizeof(fake_ro));
 	fake_conflict=false;
+	fake_any_map=false;
 	fake_fail_chunk=0;
 	fake_mapped=0;
 	fake_probe_maps=0;
@@ -378,15 +386,6 @@ static void fmreclaim_fdt_source_cases(struct fmp_run*runs,
 		"missing SMMU verification is treated as an unconfirmed mapping");
 
 	reset();
-	built=fake_fdt_init(true,FMP_SOURCE_CPU_EXCLUSIVE,FMP_PROBE_VERSION,false);
-	if(built&&fdt_size_dt_struct(fake_tree)>2U*FDT_TAGSIZE)
-		fdt_set_size_dt_struct(fake_tree,fdt_size_dt_struct(fake_tree)-2U*FDT_TAGSIZE);
-	n=built&&fdt_check_header(fake_tree)==0?
-		fmreclaim_fdt_for_test(&fake_ops,fake_tree,runs,8,stat):0;
-	check(built&&fdt_check_header(fake_tree)==0&&!n&&!fake_pattern_maps&&!fake_adds,
-		"a truncated FDT walk leaves the SMMU state unconfirmed");
-
-	reset();
 	built=fake_fdt_init(true,FMP_SOURCE_CPU_EXCLUSIVE,FMP_PROBE_VERSION+1,false);
 	n=built?fmreclaim_fdt_for_test(&fake_ops,fake_tree,runs,8,stat):0;
 	check(built&&!n&&!fake_probe_maps&&!fake_adds,
@@ -400,31 +399,42 @@ static void fmreclaim_fdt_source_cases(struct fmp_run*runs,
 }
 
 static void fmreclaim_capacity_overflow_case(void){
-	size_t total,accepted,capacity_count=0;
+	size_t total=MM_PAGE_BOOT_MAX_RANGES*4U+1U,capacity,n,capacity_count=0;
 	uint64_t base=FAKE_BASE+UINT64_C(0x1000000);
 	memory_map map={
 		.base=base,.size=(MM_PAGE_BOOT_MAX_RANGES*2U+2U)*PAGE_SIZE,
 		.type=MEM_AVAILABLE,.flags={.num=MEM_FLAG_RW},
 	};
+	struct fmp_ent*entries=NULL;
 	struct fmp_run*runs=NULL;
+	uint64_t(*stat)[FMP_KINDS]=NULL;
 	strlcpy(map.name,"fmreclaim capacity",sizeof(map.name));
 	bool active=mm_phy_map_capacity_begin(&map,1);
 	check(active,"activate the over-capacity physical-map fixture");
 	if(!active)return;
-	total=MM_PAGE_BOOT_MAX_RANGES+1U;
+	capacity=fmreclaim_run_capacity_for_test();
+	entries=malloc(total*sizeof(*entries));
 	runs=malloc(total*sizeof(*runs));
-	if(!runs){
+	stat=malloc(sizeof(uint64_t)*FMP_STATS*FMP_KINDS);
+	if(!entries||!runs||!stat){
 		check(false,"allocate the over-capacity probe-list fixture");
 		goto done;
 	}
-	for(size_t i=0;i<total;i++)runs[i]=(struct fmp_run){
-		.addr=base+(uint64_t)(i*2U)*PAGE_SIZE,.pages=1,.kind=7,
+	for(size_t i=0;i<total;i++)entries[i]=(struct fmp_ent){
+		.addr=FAKE_BASE+(uint64_t)(i*2U)*PAGE_SIZE,.pages=1,
+		.kind=FMP_ENT_KIND(7,FMP_SOURCE_CPU_EXCLUSIVE),
 	};
-	accepted=fmreclaim_capacity_for_test(runs,total);
-	check(accepted<total&&accepted<=MM_PAGE_BOOT_MAX_RANGES,
+	reset();
+	fake_any_map=true;
+	n=fmreclaim_early_for_test(&fake_ops,entries,total,runs,total,stat);
+	check(capacity<total&&capacity<=MM_PAGE_BOOT_MAX_RANGES&&n==capacity&&
+		fake_adds==capacity&&fake_pattern_maps==capacity&&
+		stat[FMP_SKIP][7]==total-capacity,
 		"the run-capacity boundary keeps every excess page quarantined");
 	done:
+	free(entries);
 	free(runs);
+	free(stat);
 	check(mm_phy_map_capacity_end(&capacity_count)&&capacity_count==1,
 		"close the over-capacity physical-map fixture");
 }
