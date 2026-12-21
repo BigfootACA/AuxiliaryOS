@@ -1186,7 +1186,7 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 	raw=malloc(sb->inode_size);
 	if(!raw)return ENOMEM;
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(!r)r=ext_meta_read(sb,offset,raw,sb->inode_size);
 	if(!r){
 		ext_put_le16(raw+2,(uint16_t)perm->uid);
 		ext_put_le16(raw+24,(uint16_t)perm->gid);
@@ -1194,7 +1194,7 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 			ext_put_le16(raw+120,(uint16_t)(perm->uid>>16));
 			ext_put_le16(raw+122,(uint16_t)(perm->gid>>16));
 		}
-		r=ext_raw_write(sb,offset,raw,sb->inode_size);
+		r=ext_meta_write(sb,offset,raw,sb->inode_size);
 		if(r)sb->read_only=true;
 	}
 	free(raw);
