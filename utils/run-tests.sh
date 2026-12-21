@@ -145,8 +145,8 @@ if git -C "$TOPDIR" rev-parse --is-inside-work-tree >/dev/null 2>&1;then
 	git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
 		-- . ':(exclude)agents' >"$SOURCE_STATUS_BEFORE"
 fi
-RUN_HEAD=$(git rev-parse HEAD 2>/dev/null||echo unknown)
-RUN_TREE=$(git rev-parse HEAD^{tree} 2>/dev/null||echo unknown)
+RUN_HEAD=$(git -C "$TOPDIR" rev-parse HEAD 2>/dev/null||echo unknown)
+RUN_TREE=$(git -C "$TOPDIR" rev-parse HEAD^{tree} 2>/dev/null||echo unknown)
 {
 	echo "HEAD=$RUN_HEAD"
 	echo "TREE=$RUN_TREE"
@@ -889,15 +889,13 @@ record_case_log(){
 }
 
 prepend_case_header(){
-	local log="$1" first tmp tree
+	local log="$1" first tmp
 	[ -s "$log" ]||return 0
 	first=$(head -n 1 "$log")
 	case "$first" in HEAD=*)return 0;; esac
-	tree=$(git -C "$TOPDIR" rev-parse HEAD^{tree})||return 1
 	tmp="$log.header"
 	{
-		printf 'HEAD=%s\nTREE=%s\nTIME=%s\n' "$(git -C "$TOPDIR" rev-parse HEAD)" \
-			"$tree" "$(date -Is)"
+		printf 'HEAD=%s\nTREE=%s\nTIME=%s\n' "$RUN_HEAD" "$RUN_TREE" "$(date -Is)"
 		cat "$log"
 	} >"$tmp"||{
 		rm -f "$tmp"
