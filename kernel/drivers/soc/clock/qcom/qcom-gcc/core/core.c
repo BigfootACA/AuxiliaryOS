@@ -670,41 +670,73 @@ static qcom_gcc_clock*qcom_source_voted_pll(qcom_gcc_data*data,clk_hw*source){
  * Other masters vote for a voted PLL too, so dropping ours could stop it under
  * a firmware user: the vote taken for the park stays until the driver unbinds.
  */
-static void qcom_rcg_keep_park_vote(qcom_gcc_clock*clock,clk_hw*source){
+static int qcom_rcg_keep_park_vote(qcom_gcc_clock*clock,clk_hw*source,qcom_gcc_clock**voted){
 	qcom_gcc_clock*pll=qcom_source_voted_pll(clock->owner,source);
+	int r;
+	if(voted)
+		*voted=NULL;
 	if(!pll||pll->park_vote.hw)
-		return;
+		return 0;
 	pll->park_vote.hw=&pll->hw;
-	if(clk_prepare_enable(&pll->park_vote)!=0)
+	r=clk_prepare_enable(&pll->park_vote);
+	if(r)
 		pll->park_vote.hw=NULL;
+	else if(voted)
+		*voted=pll;
+	return r;
 }
 
 /*
  * An RCG switches only while its old and new sources both run, and nothing
  * says which source firmware left selected, so run every source of our table.
  */
+static void qcom_rcg_unwind_park_sources(const qcom_gcc_clock_desc*desc,clk*sources,
+	qcom_gcc_clock**votes){
+	for(unsigned index=desc->parent_count;index>0;index--){
+		if(sources[index-1U].hw)
+			clk_disable_unprepare(&sources[index-1U]);
+		if(votes[index-1U]&&votes[index-1U]->park_vote.hw){
+			clk_disable_unprepare(&votes[index-1U]->park_vote);
+			votes[index-1U]->park_vote.hw=NULL;
+		}
+	}
+}
+
 static int qcom_rcg_park_at_registration(qcom_gcc_clock*clock){
 	const qcom_gcc_clock_desc*desc=clock->desc;
 	clk*sources;
+	qcom_gcc_clock**votes;
 	int r;
 	sources=zalloc(sizeof(*sources)*(desc->parent_count?:1U));
 	if(!sources)
 		return ENOMEM;
+	votes=zalloc(sizeof(*votes)*(desc->parent_count?:1U));
+	if(!votes){
+		free(sources);
+		return ENOMEM;
+	}
 	for(unsigned index=0;index<desc->parent_count;index++){
 		clk_hw*parent;
 		if(qcom_parent_get(clock,index,&parent)!=0)
 			continue;
 		if(qcom_rcg_source_kept(clock,parent))
 			continue;
-		qcom_rcg_keep_park_vote(clock,parent);
+		if((r=qcom_rcg_keep_park_vote(clock,parent,&votes[index]))!=0)
+			goto fail;
 		sources[index].hw=parent;
-		if(clk_prepare_enable(&sources[index])!=0)
+		if((r=clk_prepare_enable(&sources[index]))!=0){
 			sources[index].hw=NULL;
+			goto fail;
+		}
 	}
 	r=qcom_rcg_park(clock);
-	for(unsigned index=desc->parent_count;index>0;index--)
-		if(sources[index-1U].hw)
-			clk_disable_unprepare(&sources[index-1U]);
+	if(r)
+		qcom_rcg_unwind_park_sources(desc,sources,votes);
+	else
+		for(unsigned index=desc->parent_count;index>0;index--)
+			if(sources[index-1U].hw)
+				clk_disable_unprepare(&sources[index-1U]);
+	free(votes);
 	free(sources);
 	/* A parent that is not registered yet retries the probe: expected, not a warning. */
 	if(r==EPROBE_DEFER){
@@ -716,6 +748,12 @@ static int qcom_rcg_park_at_registration(qcom_gcc_clock*clock){
 		(void)qcom_gcc_read(clock->owner,desc->bank,desc->reg,&cmd);
 		dev_warn(clock->owner->dev,"%s cannot park at registration: %s, CMD_RCGR %#x",desc->name,strerror(r),cmd);
 	}
+	return r;
+fail:
+	qcom_rcg_unwind_park_sources(desc,sources,votes);
+	free(votes);
+	free(sources);
+	dev_warn(clock->owner->dev,"%s cannot prepare a park source: %s",desc->name,strerror(r));
 	return r;
 }
 

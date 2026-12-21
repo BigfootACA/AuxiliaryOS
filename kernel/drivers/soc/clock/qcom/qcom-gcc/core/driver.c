@@ -193,7 +193,10 @@ static int qcom_gcc_probe(device*dev){
 			continue;
 		if(qcom_is_rcg(desc->type)){
 			qcom_gcc_probe_trace(data,"root",desc->name);
-			if((r=qcom_rcg_initialize(clock))!=0)goto fail;
+			if((r=qcom_rcg_initialize(clock))!=0){
+				dev_err(dev,"%s failed registration initialization: %s",desc->name,strerror(r));
+				goto fail;
+			}
 		}
 		if((desc->flags&QCOM_CLK_RATE_PARENT)&&desc->type!=QCOM_CLK_RCG2)
 			hw->flags|=CLK_SET_RATE_PARENT;

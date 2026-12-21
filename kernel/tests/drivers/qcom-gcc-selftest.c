@@ -1035,7 +1035,7 @@ static __attribute__((noinline)) void qcom_gcc_park_voted_pll_test(clk_hw*xo,uns
 	};
 	static const qcom_gcc_profile profile={
 		.compatible="test,park-voted-pll",.clocks=clocks,.num_clocks=ARRAY_SIZE(clocks),
-		.parents=parents,.num_parents=ARRAY_SIZE(parents),
+		.parents=parents,.num_parents=ARRAY_SIZE(parents),.num_banks=1,
 	};
 	qcom_gcc_park_fixture*f=zalloc(sizeof(*f));
 	device dev={0};
@@ -1082,6 +1082,39 @@ static __attribute__((noinline)) void qcom_gcc_park_voted_pll_test(clk_hw*xo,uns
 		owned[1].hw.ops->disable(&owned[1].hw);
 	if(owned[0].park_vote.hw)
 		clk_disable_unprepare(&owned[0].park_vote);
+	memset(f,0,sizeof(*f));
+	memset(&data,0,sizeof(data));
+	memset(owned,0,sizeof(owned));
+	memset(hws,0,sizeof(hws));
+	memset(parent_hws,0,sizeof(parent_hws));
+	memset(parent_handles,0,sizeof(parent_handles));
+	strlcpy(dev.id,"gcc-park-vote-failure",sizeof(dev.id));
+	data=(qcom_gcc_data){.dev=&dev,.profile=&profile,.banks=&bank,.num_banks=1,.clocks=owned,.hws=hws};
+	spinlock_init(&data.lock);
+	for(unsigned id=0;id<ARRAY_SIZE(clocks);id++){
+		owned[id]=(qcom_gcc_clock){.owner=&data,.desc=&clocks[id],
+			.parent_hws=parent_hws[id],.parent_handles=parent_handles[id]};
+		owned[id].hw=(clk_hw){.name=clocks[id].name,.ops=qcom_clock_ops(clocks[id].type),
+			.parents=parent_hws[id],.num_parents=clocks[id].parent_count,.private=&owned[id]};
+		hws[id]=&owned[id].hw;
+	}
+	/* The firmware root is on the PLL, but its ACTIVE_FLAG never asserts. */
+	f->pll_on=true;
+	f->latched_source=PARK_TEST_PLL_SOURCE;
+	f->regs[PARK_TEST_RCG/4U]=QCOM_RCG_CMD_ROOT_OFF;
+	f->regs[(PARK_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=PARK_TEST_PLL_SOURCE<<8;
+	f->regs[PARK_TEST_KEPT_PLL_A/4U]=QCOM_PLL_VOTE_FSM_ENA;
+	unsigned xo_enable_count=xo->enable_count;
+	r=qcom_rcg_initialize(&owned[1]);
+	if(!r)
+		r=qcom_gcc_handoff_register(&data);
+	check(r==ETIMEDOUT&&!data.handoff.registered&&!owned[1].parked&&
+		!owned[0].park_vote.hw&&
+		!(f->regs[PARK_TEST_KEPT_PLL_B/4U]&BIT(0))&&
+		xo->enable_count==xo_enable_count,
+		"fail root registration and unwind parents when a voted PLL never becomes active");
+	if(data.handoff.registered)
+		(void)device_handoff_unregister(&data.handoff);
 done:
 	free(f);
 	#undef check
