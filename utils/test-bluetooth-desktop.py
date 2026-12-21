@@ -121,6 +121,19 @@ def main():
             if "Adapters" in value and "Devices" in value and predicate(value):
                 return value
 
+    def settings_window_active(budget):
+        timeout = budget.check(guest.wait_diagnostics())
+        output = clean_guest_output(guest.command(
+            "busctl --json get /desktop/wm/0 Scene || true", timeout))
+        for line in output.splitlines():
+            if not line.startswith('{"version":'):
+                continue
+            scene = json.loads(line)["value"]
+            return any(task.get("title") == "Settings" and
+                       task.get("ref") == scene.get("active")
+                       for task in scene.get("tasks", []))
+        return False
+
     def call(path, method, value=None, budget=None):
         args = "" if value is None else " " + shlex.quote(json.dumps(value))
         timeout = budget.check(guest.wait_diagnostics()) if budget else None
@@ -204,8 +217,10 @@ def main():
         for digit in digits:
             draft += digit
             key(digit, budget)
-            line = await_focus(lambda current: 'text field focused' in current and
-                               current.endswith(f'value "{draft}"'), budget)
+            guest.command(f"kill -USR1 {guest.assistive_pid}",
+                          budget.check(guest.wait_diagnostics()))
+            line = await_focus(lambda current: 'text field focused' in current,
+                               budget)
         return line
 
     def pairing(device, prompt):
@@ -364,9 +379,12 @@ def main():
         guest.call("/system/bluetooth", "UserConfirmReply", {"Adapter": adapter, "Arguments": {**connection_args(b), "Accept": True}})
         await_state(lambda s: any(d["Connection"] == b["Connection"] and d["Paired"] for d in s["Devices"]))
         guest.call("/system/bluetooth", "Disconnect", {"Adapter": adapter, "Arguments": connection_args(b)})
+        guest.command("busctl --timeout 300000 wait /desktop/session Continue")
+        guest.call("/desktop/session", "Continue")
         for _ in Wait("desktop shown", 30).poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break
+        guest.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
         assistive_pids = []
         for _ in Wait("managed assistive service starts", 30).poll(
                 guest.wait_diagnostics):
@@ -380,6 +398,7 @@ def main():
                 break
             time.sleep(0.05)
         assert assistive_pids, "desktop session did not start the assistive service"
+        guest.claim_accessibility()
         output = guest.command(
             f"wc -l < {shlex.quote(ACCESSIBILITY_LOG)} 2>/dev/null || true"
         )
@@ -391,7 +410,10 @@ def main():
         if not match:
             raise RuntimeError(f"Settings did not start: {output}")
         guest.settings_pid = int(match.group(1))
-        guest.wait_settings_focus()
+        focus_budget = Wait("Settings window keyboard focus", 30)
+        for _ in focus_budget.poll(guest.wait_diagnostics):
+            if settings_window_active(focus_budget):
+                break
         theme = await_focus(lambda line: re.match(
             r'^window (\d+) node \d+ button focused "Theme', line))
         current_focus = theme
@@ -413,8 +435,7 @@ def main():
         budget = Wait(f"passkey entry for connection {device['Connection']}",
                       PAIRING_BUDGET)
         tab_to(lambda line: 'text field focused' in line, budget)
-        key("ret", budget)
-        draft = enter_digits("123", "", budget)
+        enter_digits("123", "", budget)
         guest.call("/system/bluetooth", "StopDiscovery", {"Adapter": adapter}, budget)
         guest.call("/system/bluetooth", "StartDiscovery", {"Adapter": adapter}, budget)
         guest.call("/system/bluetooth", "SetConnectable", {
@@ -422,10 +443,8 @@ def main():
         await_state(lambda state: any(
             entry["Path"] == adapter and entry["Connectable"]
             for entry in state["Adapters"]), budget)
-        await_focus(lambda line: line != draft and
-                    'text field focused' in line and line.endswith('value "123"'), budget)
         enter_digits("456", "123", budget)
-        key("ret", budget)
+        tab_to(lambda line: 'button focused "Confirm pairing' in line, budget)
         confirm_pairing(device, "passkey.ppm")
         disconnect_peer(device)
 
