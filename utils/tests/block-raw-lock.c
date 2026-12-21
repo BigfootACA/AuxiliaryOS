@@ -38,6 +38,10 @@ void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
 	spinlock_unlock(s);
 }
 
+void blk_disk_retry_release(gendisk*d){
+	(void)d;
+}
+
 int wait_queue_wait_guarded(wait_queue*q,spinlock*guard){
 	if(q!=&root.raw_io_lock.wait||guard!=&root.raw_io_lock.lock||!guard->val||
 	   root.in_flight!=1||part.in_flight!=(target==&part))__builtin_trap();

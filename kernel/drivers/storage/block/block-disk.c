@@ -63,6 +63,24 @@ void blk_disk_test_set_close_hook(blk_disk_test_hook hook,void*private){
 }
 #endif
 
+static void(*disk_release_locked(gendisk*d,bool ignore_inflight))(gendisk*){
+	if(!d||!(d->removing||d->removal_pending)||d->openers||d->retry_active||
+	   (!ignore_inflight&&d->in_flight)||!d->ops||!d->ops->release)return NULL;
+	d->removal_pending=true;
+	d->retry_active=true;
+	return d->ops->release;
+}
+
+void blk_disk_retry_release(gendisk*d){
+	void(*release)(gendisk*)=NULL;
+	uintn_t flags;
+	if(!d)return;
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	release=disk_release_locked(d,false);
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+	if(release)release(d);
+}
+
 static void disk_parent_open_put(gendisk*root){
 	void(*release)(gendisk*)=NULL;
 	uintn_t flags;
@@ -70,11 +88,7 @@ static void disk_parent_open_put(gendisk*root){
 	flags=spinlock_lock_irqsave(&root->lifetime_lock);
 	WARN_ON(!root->openers);
 	if(root->openers)root->openers--;
-	if(root->removal_pending&&!root->openers&&root->ops&&root->ops->release&&
-		!root->retry_active){
-		root->retry_active=true;
-		release=root->ops->release;
-	}
+	release=disk_release_locked(root,true);
 	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 	if(release)release(root);
 }
@@ -376,7 +390,7 @@ static int disk_ioctl(
 static int disk_close(file*fo){
 	gendisk*d=fo?fo->private:NULL;
 	disk_claim*claim=NULL;
-	bool last=false;
+	bool last=false,keep_openers=false,dropped_openers=false;
 	gendisk*retry_root=NULL;
 	int transaction_r=0;
 	if(fo&&mutex_lock(&fo->pos_lock)==0){
@@ -409,21 +423,27 @@ static int disk_close(file*fo){
 				last=!d->file_openers;
 			}
 			WARN_ON(!d->openers);
-			if(last&&d->ops&&
-				(!d->removal_pending||!d->retry_active)){
-				if(d->removal_pending)d->retry_active=true;
-				release=d->ops->release;
+			if(last&&!d->parent&&d->ops&&d->ops->release){
+				if(d->removing||d->removal_pending){
+					if(d->openers)d->openers--,dropped_openers=true;
+					release=disk_release_locked(d,true);
+				}else{
+					release=d->ops->release;
+					keep_openers=true;
+				}
 			}
-			if(!release&&d->openers)d->openers--;
+			if(!release&&!dropped_openers&&d->openers)d->openers--;
 			spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 			if(release){
 #ifdef CONFIG_FULL_SELFTEST
 				blk_test_hook_call(&disk_close_test_hook,d);
 #endif
 				release(d);
-				flags=spinlock_lock_irqsave(&d->lifetime_lock);
-				if(d->openers)d->openers--;
-				spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+				if(keep_openers){
+					flags=spinlock_lock_irqsave(&d->lifetime_lock);
+					if(d->openers)d->openers--;
+					spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+				}
 			}
 		}
 	}
@@ -584,6 +604,7 @@ int add_disk(gendisk*d){
 
 static int del_disk_internal(gendisk*d,bool notify){
 	bool unpublish=false;
+	bool remove_intent;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
 	disk_remove_test_trace(d,"begin");
@@ -592,6 +613,7 @@ static int del_disk_internal(gendisk*d,bool notify){
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		RET(EBUSY);
 	}
+	remove_intent=d->removing||d->removal_pending;
 	d->remove_active=true;
 	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	blk_disk_probe_stop(d);
@@ -611,7 +633,9 @@ static int del_disk_internal(gendisk*d,bool notify){
 		(d->parent?blk_range_claimed(d,0,d->capacity):blk_claimed(d)))){
 		d->probe_stopped=false;
 		completion_reinit(&d->probe_idle);
-		d->removing=false;
+		d->removing=remove_intent;
+		d->removal_pending=remove_intent;
+		d->retry_active=false;
 		d->remove_active=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(notify)blk_registry_removing(d);
