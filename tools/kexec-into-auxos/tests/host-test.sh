@@ -36,7 +36,7 @@ if [ -z "$loader" ]; then
 		"$here/kexec-into-auxos-load-regions.c" "$here/kexec-into-auxos-load-tree.c" \
 		"$here/kexec-into-auxos-load-payload.c" "$here/kexec-into-auxos-genl.c" \
 		"$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt"/fdt_wip.c \
-		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c || exit 1
+		"$fdt"/fdt_strerror.c "$fdt"/fdt_addresses.c "$fdt"/fdt_check.c || exit 1
 fi
 
 # image NAME TEXT_OFFSET IMAGE_SIZE FLAGS RES2 [FILE_SIZE]
@@ -116,6 +116,22 @@ run() {	# run TREE IMAGE [ARGS...]: dry run, output in $work/out, tree in $work/
 		-i "$work/iomem" -o "$work/out.dtb" -c "auxos qcom_ufs.readonly=1" "$@" \
 		"$work/$i" "$work/initramfs" >"$work/out" 2>&1
 }
+run_timed() {
+	local t=$1 i=$2
+	shift 2
+	timeout 3 env KIA_TEST_LIVE_FDT="$work/$t.dtb" "$loader" -n -m "$work/cma" -b none \
+		-i "$work/iomem" -o "$work/out.dtb" -c "auxos qcom_ufs.readonly=1" "$@" \
+		"$work/$i" "$work/initramfs" >"$work/out" 2>&1
+}
+input_path_refused_quickly() {
+	local rc
+	if run_timed "$@"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	[ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]
+}
 usage_error() {
 	local rc
 	if run "$1" "$2" -c "$3"; then
@@ -131,6 +147,8 @@ prop() { fdtget "$@" "$work/out.dtb" 2>/dev/null; }
 
 image good 0 0x400000 0x2 0
 tree base ""
+ln -s "$work/good" "$work/image-link"
+mkfifo "$work/image-fifo"
 
 # the handheld-like plan, BSS past the file included in the Image's destination
 # the scan's page decisions, built for the host
@@ -167,6 +185,22 @@ for p in kaslr-seed rng-seed linux,uefi-mmap-start linux,elfcorehdr; do
 	check "/chosen $p is dropped" sh -c "! fdtget '$work/out.dtb' /chosen $p"
 done
 check "initrd-start points at the new initramfs" sh -c "[ \"\$(fdtget -t x '$work/out.dtb' /chosen linux,initrd-start)\" = '0 b7fff000' ]"
+check "standalone loader refuses an Image symlink" fails run base image-link
+check "standalone loader refuses an Image FIFO without blocking" \
+	input_path_refused_quickly base image-fifo
+printf 'preserve this tree target\n' > "$work/protected-tree.dtb"
+ln -s "$work/protected-tree.dtb" "$work/out-link.dtb"
+output_symlink_refused() {
+	local rc
+	if run base good -o "$work/out-link.dtb"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	[ "$rc" -ne 0 ] && [ -L "$work/out-link.dtb" ] &&
+		[ "$(cat "$work/protected-tree.dtb")" = "preserve this tree target" ]
+}
+check "standalone loader refuses an output-tree symlink" output_symlink_refused
 
 # -a auto: the module places all three when arming; a dry run only sizes them
 check "-a auto plans without addresses" run base good -a auto -R
@@ -178,6 +212,10 @@ check "an unplaced plain dynamic node is refused" fails run plain good
 check "the refusal names the node" has "dyn_plain has no known placement"
 check "a CMA pool without its debugfs entry is refused" fails run base good -m none
 check "the missing CMA placement is identified" has "linux,cma has no known placement"
+mkdir -p "$work/cma-link/linux,cma"
+ln -s "$work/cma/linux,cma/base_pfn" "$work/cma-link/linux,cma/base_pfn"
+ln -s "$work/cma/linux,cma/count" "$work/cma-link/linux,cma/count"
+check "standalone loader refuses CMA placement symlinks" fails run base good -m "$work/cma-link"
 
 # the Image header, field by field
 image big 0 0x400000 0x3 0
@@ -298,6 +336,26 @@ check "-s fails when the kexec-into-auxos family is absent" \
 	fails "$loader" -s
 check "-d fails when the kexec-into-auxos family is absent" \
 	fails "$loader" -d
+
+# M5: the generic-netlink client resolves the family again after a reload
+genl_reload=$work/genl-reload-test
+if cc -O2 -Wall -I"$here" -o "$genl_reload" "$here/tests/genl-reload-test.c"; then
+	"$genl_reload" > "$work/genl-reload.out" 2>&1
+	genl_rc=$?
+	while IFS= read -r line; do
+		case "$line" in
+		PASS:*) echo "$line"; pass=$((pass + 1));;
+		FAIL:*) echo "$line"; fail=$((fail + 1));;
+		esac
+	done < "$work/genl-reload.out"
+	if [ "$genl_rc" -ne 0 ] && ! grep -q '^FAIL:' "$work/genl-reload.out"; then
+		echo "FAIL: the generic-netlink reload test exited $genl_rc"
+		fail=$((fail + 1))
+	fi
+else
+	echo "FAIL: build the generic-netlink reload checks"
+	fail=$((fail + 1))
+fi
 
 # build-gki.sh --check: KMI layout, vermagic, exact version and srcversion
 fake_module() {	# fake_module NAME STRUCT_MODULE_SIZE VERMAGIC [EXTRA_MODINFO]
@@ -448,23 +506,142 @@ check "standalone loader refuses wrapped iomem UINT64_MAX end" \
 check "standalone loader refuses an iomem listing without System RAM" \
 	fails run base good -i "$work/iomem-empty"
 secure_buffer_count_is_stable() {
-	local fifo="$work/bufinfo-fifo" producer rc
-	mkfifo "$fifo"
-	(
-		printf '4096 secure\n' > "$fifo"
-		: > "$fifo"
-	) &
-	producer=$!
-	if run base good -b "$fifo"; then
+	local bufinfo="$work/bufinfo-one" rc
+	printf '4096 secure\n' > "$bufinfo"
+	if run base good -b "$bufinfo"; then
 		rc=0
 	else
 		rc=$?
 	fi
-	kill "$producer" 2>/dev/null || true
-	wait "$producer" 2>/dev/null || true
 	[ "$rc" -ne 0 ] && grep -qF '1 secure-heap buffers are live' "$work/out"
 }
 check "standalone loader reports one secure-buffer scan" secure_buffer_count_is_stable
+
+# M2/M3: malformed FDTs and fixed-size tables fail closed
+python3 -I - "$work" <<'EOF'
+import sys
+
+w = sys.argv[1]
+
+def put(name, text):
+    with open(w + "/" + name + ".dts", "w") as f:
+        f.write(text)
+
+root = """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+"""
+mem = '\tmemory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000>; };\n'
+chosen = '\tchosen { bootargs = "android"; };\n'
+
+put("bad-ac", """/dts-v1/;
+/ {
+	#address-cells = <3>;
+	#size-cells = <2>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0x0 0xa0000000 0x0 0x20000000>; };
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-sc", """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <3>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x0 0x20000000>; };
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-reglen", """ /dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	memory@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000 0x0>; };
+	chosen { bootargs = "android"; };
+};
+""".lstrip())
+put("empty-reg", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		dyn_empty { reg; };
+	};
+""" + chosen + "};\n")
+put("bad-devtype", """/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	memory@a0000000 {
+		device_type = [6d 65 6d 6f 72 79];
+		reg = <0x0 0xa0000000 0x0 0x20000000>;
+	};
+	chosen { bootargs = "android"; };
+};
+""")
+put("bad-status", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		rsv@a1000000 {
+			status = [6f 6b 61 79];
+			reg = <0x0 0xa1000000 0x0 0x1000>;
+		};
+	};
+""" + chosen + "};\n")
+put("bad-rmem-cells", root + mem + """	reserved-memory {
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		carveout@a1000000 { reg = <0x0 0x0 0xa1000000 0x0 0x100000>; };
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x0 0x400000>;
+		};
+	};
+""" + chosen + "};\n")
+nodes = "".join('\tmem%d@a0000000 { device_type = "memory"; reg = <0x0 0xa0000000 0x0 0x20000000>; };\n' % i for i in range(513))
+put("many-mem", root + nodes + chosen + "};\n")
+rsv = "/memreserve/ 0xa0000000 0x1000;\n" * 513
+put("many-rsv", "/dts-v1/;\n" + rsv + """/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+""" + mem + chosen + "};\n")
+pairs = " ".join(["0x0 0xa1000000 0x0 0x1000"] * 513)
+put("many-rmem", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		rsv@a1000000 { reg = <""" + pairs + """>; };
+	};
+""" + chosen + "};\n")
+nodes = "".join('\t\tr%d@a1000000 { reg = <0x0 0xa1000000 0x0 0x1000>; };\n' % i for i in range(512))
+put("gap-overflow", root + mem + """	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+""" + nodes + "\t};\n" + chosen + "};\n")
+with open(w + "/iomem-many", "w") as f:
+    f.write("a0000000-bfffffff : System RAM\n" * 513)
+with open(w + "/iomem-gap", "w") as f:
+    f.write("a0000000-a0ffffff : System RAM\na3200000-bfffffff : System RAM\n")
+EOF
+for t in bad-ac bad-sc bad-reglen empty-reg bad-devtype bad-status bad-rmem-cells many-mem many-rsv many-rmem gap-overflow; do
+	dtc -q -I dts -O dtb -o "$work/$t.dtb" "$work/$t.dts" || exit 1
+done
+check "standalone loader refuses a root #address-cells over two" fails run bad-ac good
+check "standalone loader refuses a root #size-cells over two" fails run bad-sc good
+check "standalone loader refuses a partial reg cell pair" fails run bad-reglen good
+check "standalone loader refuses a present-but-empty dynamic reg" fails run empty-reg good
+check "standalone loader refuses an unterminated device_type" fails run bad-devtype good
+check "standalone loader refuses an unterminated reserved-memory status" fails run bad-status good
+check "standalone loader refuses reserved-memory cells over two" fails run bad-rmem-cells good
+check "standalone loader refuses more than 512 memory ranges" fails run many-mem good
+check "standalone loader refuses more than 512 memreserve entries" fails run many-rsv good
+check "standalone loader refuses more than 512 reserved-memory ranges" fails run many-rmem good
+check "standalone loader refuses more than 512 System RAM entries" \
+	fails run base good -i "$work/iomem-many"
+check "standalone loader refuses a gap reservation past the region table" \
+	fails run gap-overflow good -i "$work/iomem-gap"
 
 echo "host-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

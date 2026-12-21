@@ -15,25 +15,55 @@
 #include <libfdt.h>
 #include "kexec-into-auxos-load.h"
 
+static bool valid_cells(int ac, int sc)
+{
+	return ac >= 1 && ac <= 2 && sc >= 1 && sc <= 2;
+}
+
+/* 1: present and one NUL-terminated string; 0: absent; -1: malformed. */
+static int prop_string(const void *fdt, int node, const char *name, const char **out)
+{
+	int len;
+	const char *p = fdt_getprop(fdt, node, name, &len);
+
+	*out = NULL;
+	if (!p)
+		return len == -FDT_ERR_NOTFOUND ? 0 : -1;
+	if (len <= 0 || p[len - 1] || memchr(p, 0, len - 1))
+		return -1;
+	*out = p;
+	return 1;
+}
+
 /* Read a reg pair list under parent's cells. */
 static int read_regs(const void *fdt, int node, int ac, int sc,
 		     struct region *out, int max)
 {
-	int len, count = 0;
-	const fdt32_t *p = fdt_getprop(fdt, node, "reg", &len);
+	int len, cells, count;
+	const fdt32_t *p;
 
+	if (!valid_cells(ac, sc))
+		return -1;
+	p = fdt_getprop(fdt, node, "reg", &len);
 	if (!p)
-		return 0;
-	for (int i = 0; i + ac + sc <= len / 4 && count < max; i += ac + sc) {
+		return len == -FDT_ERR_NOTFOUND ? 0 : -1;
+	cells = ac + sc;
+	if (len <= 0 || len % (4 * cells))
+		return -1;
+	count = len / (4 * cells);
+	if (count > max)
+		return -1;
+	for (int i = 0; i < count; i++) {
+		const fdt32_t *q = p + i * cells;
 		uint64_t a = 0, s = 0;
 
 		for (int k = 0; k < ac; k++)
-			a = (a << 32) | fdt32_to_cpu(p[i + k]);
+			a = (a << 32) | fdt32_to_cpu(q[k]);
 		for (int k = 0; k < sc; k++)
-			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+			s = (s << 32) | fdt32_to_cpu(q[ac + k]);
 		if (s && a > UINT64_MAX - s)
 			return -1;
-		out[count++] = (struct region){ a, a + s };
+		out[i] = (struct region){ a, a + s };
 	}
 	return count;
 }
@@ -46,10 +76,15 @@ int collect_regions(const void *fdt)
 	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
 	int node, rm, n;
 
+	if (!valid_cells(root_ac, root_sc))
+		return -1;
 	fdt_for_each_subnode(node, fdt, 0) {
-		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+		const char *type;
+		int present = prop_string(fdt, node, "device_type", &type);
 
-		if (type && !strcmp(type, "memory")) {
+		if (present < 0)
+			return -1;
+		if (present && !strcmp(type, "memory")) {
 			n = read_regs(fdt, node, root_ac, root_sc,
 				      memory + memory_count,
 				      MAX_REGIONS - memory_count);
@@ -58,23 +93,35 @@ int collect_regions(const void *fdt)
 			memory_count += n;
 		}
 	}
-	for (int i = 0; i < fdt_num_mem_rsv(fdt) && reserved_count < MAX_REGIONS; i++) {
+	n = fdt_num_mem_rsv(fdt);
+	if (n < 0)
+		return -1;
+	for (int i = 0; i < n; i++) {
 		uint64_t a, s;
 
-		if (!fdt_get_mem_rsv(fdt, i, &a, &s)) {
-			if (s && a > UINT64_MAX - s)
-				return -1;
-			reserved[reserved_count++] = (struct region){ a, a + s };
-		}
+		if (reserved_count == MAX_REGIONS || fdt_get_mem_rsv(fdt, i, &a, &s))
+			return -1;
+		if (s && a > UINT64_MAX - s)
+			return -1;
+		reserved[reserved_count++] = (struct region){ a, a + s };
 	}
 	rm = fdt_path_offset(fdt, "/reserved-memory");
-	if (rm >= 0) {
+	if (rm == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (rm < 0)
+		return -1;
+	{
 		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
 
+		if (!valid_cells(ac, sc))
+			return -1;
 		fdt_for_each_subnode(node, fdt, rm) {
-			const char *status = fdt_getprop(fdt, node, "status", NULL);
+			const char *status;
+			int present = prop_string(fdt, node, "status", &status);
 
-			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+			if (present < 0)
+				return -1;
+			if (present && strcmp(status, "okay") && strcmp(status, "ok"))
 				continue;
 			n = read_regs(fdt, node, ac, sc,
 				      reserved + reserved_count,
@@ -108,14 +155,23 @@ const char *check_range(const char *what, uint64_t start, uint64_t end)
 	return NULL;
 }
 
+static bool valid_path_component(const char *part)
+{
+	return part && *part && strcmp(part, ".") && strcmp(part, "..") && !strchr(part, '/');
+}
+
 static bool read_u64_file(const char *dir, const char *node, const char *leaf, uint64_t *v)
 {
 	char path[512], buf[64];
 	ssize_t n;
-	int fd;
+	int fd, len;
 
-	snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
-	fd = open(path, O_RDONLY);
+	if (!dir || !*dir || !valid_path_component(node) || !valid_path_component(leaf))
+		return false;
+	len = snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
+	if (len < 0 || (size_t)len >= sizeof(path))
+		return false;
+	fd = open_regular(path, O_RDONLY);
 	if (fd < 0)
 		return false;
 	n = read(fd, buf, sizeof(buf) - 1);
@@ -170,26 +226,40 @@ int pin_dynamic_regions(void *fdt, int kfd, const char *cma_dir)
 		int rm = fdt_path_offset(fdt, "/reserved-memory"), node, changed = 0;
 		int ac, sc;
 
-		if (rm < 0)
+		if (rm == -FDT_ERR_NOTFOUND)
 			return pinned;
+		if (rm < 0)
+			return -1;
 		ac = fdt_address_cells(fdt, rm);
 		sc = fdt_size_cells(fdt, rm);
+		if (!valid_cells(ac, sc))
+			return -1;
 		fdt_for_each_subnode(node, fdt, rm) {
-			const char *name = fdt_get_name(fdt, node, NULL);
+			int reglen, namelen;
+			const char *name = fdt_get_name(fdt, node, &namelen);
+			const void *reg = fdt_getprop(fdt, node, "reg", &reglen);
 			uint64_t base, size;
 			fdt32_t cells[4];
 			int k = 0;
 
-			if (!name || fdt_getprop(fdt, node, "reg", NULL))
+			if (!name || namelen < 0)
+				return -1;
+			if (reg) {
+				if (reglen <= 0 || reglen % (4 * (ac + sc)))
+					return -1;
 				continue;
+			}
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
 			if (!placement(kfd, cma_dir, name, &base, &size))
 				continue;
-			if (ac == 2)
-				cells[k++] = cpu_to_fdt32(base >> 32);
-			cells[k++] = cpu_to_fdt32((uint32_t)base);
-			if (sc == 2)
-				cells[k++] = cpu_to_fdt32(size >> 32);
-			cells[k++] = cpu_to_fdt32((uint32_t)size);
+			if ((ac == 1 && base > UINT32_MAX) || (sc == 1 && size > UINT32_MAX) ||
+			    (size && base > UINT64_MAX - size))
+				return -1;
+			for (int i = ac - 1; i >= 0; i--)
+				cells[k++] = cpu_to_fdt32(base >> (32 * i));
+			for (int i = sc - 1; i >= 0; i--)
+				cells[k++] = cpu_to_fdt32(size >> (32 * i));
 			if (fdt_setprop(fdt, node, "reg", cells, k * sizeof(fdt32_t)))
 				return -1;
 			fdt_delprop(fdt, node, "alloc-ranges");
@@ -214,18 +284,44 @@ int unplaced_dynamic_regions(const void *fdt)
 {
 	int rm = fdt_path_offset(fdt, "/reserved-memory"), node, count = 0;
 
-	if (rm < 0)
+	if (rm == -FDT_ERR_NOTFOUND)
 		return 0;
-	fdt_for_each_subnode(node, fdt, rm) {
-		const char *status = fdt_getprop(fdt, node, "status", NULL);
+	if (rm < 0)
+		return -1;
+	{
+		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
 
-		if (status && strcmp(status, "okay") && strcmp(status, "ok"))
-			continue;
-		if (fdt_getprop(fdt, node, "reg", NULL) || fdt_getprop(fdt, node, "no-map", NULL))
-			continue;
-		fprintf(stderr, "dynamic reserved-memory node %s has no known placement\n",
-			fdt_get_name(fdt, node, NULL));
-		count++;
+		if (!valid_cells(ac, sc))
+			return -1;
+		fdt_for_each_subnode(node, fdt, rm) {
+			int reglen, namelen, present;
+			const char *status, *name;
+			const void *reg;
+
+			present = prop_string(fdt, node, "status", &status);
+			if (present < 0)
+				return -1;
+			if (present && strcmp(status, "okay") && strcmp(status, "ok"))
+				continue;
+			name = fdt_get_name(fdt, node, &namelen);
+			if (!name || namelen < 0)
+				return -1;
+			reg = fdt_getprop(fdt, node, "reg", &reglen);
+			if (reg) {
+				if (reglen <= 0 || reglen % (4 * (ac + sc)))
+					return -1;
+				continue;
+			}
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
+			reg = fdt_getprop(fdt, node, "no-map", &reglen);
+			if (reg)
+				continue;
+			if (reglen != -FDT_ERR_NOTFOUND)
+				return -1;
+			fprintf(stderr, "dynamic reserved-memory node %s has no known placement\n", name);
+			count++;
+		}
 	}
 	return count;
 }
@@ -233,19 +329,25 @@ int unplaced_dynamic_regions(const void *fdt)
 /* Top-level "start-end : System RAM" lines of an iomem listing. */
 int read_system_ram(const char *path, struct region *out, int max)
 {
-	FILE *f = fopen(path, "r");
+	int fd = open_regular(path, O_RDONLY);
+	FILE *f;
 	char line[256];
 	int count = 0;
 
-	if (!f)
+	if (fd < 0)
+		return fd;
+	f = fdopen(fd, "r");
+	if (!f) {
+		close(fd);
 		return -1;
-	while (fgets(line, sizeof(line), f) && count < max) {
+	}
+	while (fgets(line, sizeof(line), f)) {
 		uint64_t a, b;
 
 		if (line[0] == ' ' || !strstr(line, ": System RAM"))
 			continue;
 		if (sscanf(line, "%" SCNx64 "-%" SCNx64, &a, &b) == 2 && b > a) {
-			if (b == UINT64_MAX) {
+			if (b == UINT64_MAX || count == max) {
 				fclose(f);
 				return -1;
 			}
@@ -295,10 +397,11 @@ int reserve_gaps(void *fdt, const char *iomem)
 			for (int k = 0; k < reserved_count; k++)
 				if (reserved[k].start > a && reserved[k].start < gap_end)
 					gap_end = reserved[k].start;
+			if (reserved_count == MAX_REGIONS)
+				return -1;
 			if (fdt_add_mem_rsv(fdt, a, gap_end - a))
 				return -1;
-			if (reserved_count < MAX_REGIONS)
-				reserved[reserved_count++] = (struct region){ a, gap_end };
+			reserved[reserved_count++] = (struct region){ a, gap_end };
 			printf("reserved  gap                          [%#" PRIx64 ", %#" PRIx64 ")\n", a, gap_end);
 			added++;
 			a = gap_end;
@@ -310,12 +413,22 @@ int reserve_gaps(void *fdt, const char *iomem)
 /* A secure-heap buffer is memory lent away from this VM right now. */
 int secure_buffers(const char *bufinfo)
 {
-	FILE *f = fopen(bufinfo, "r");
+	int fd = open_regular(bufinfo, O_RDONLY);
+	FILE *f;
 	char line[512];
 	int count = 0;
 
-	if (!f)
+	if (fd == -ENOENT)
 		return 0;
+	if (fd < 0)
+		return fd;
+	f = fdopen(fd, "r");
+	if (!f) {
+		int r = -errno;
+
+		close(fd);
+		return r;
+	}
 	while (fgets(line, sizeof(line), f))
 		if (strstr(line, "secure") && line[0] >= '0' && line[0] <= '9')
 			count++;

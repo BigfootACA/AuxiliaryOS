@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build kexec-into-auxos.ko and a static aarch64 kexec-into-auxos-load.
+# Build kexec-into-auxos.ko, its loaders and the standalone kallsyms insmod.
 #   KDIR=<android15-6.6 source> KOUT=<its out dir with the device's .config
 #   and modules_prepare done> KRELEASE=<the device's uname -r> build.sh OUTDIR
 # or, for one module every kernel of the KMI loads (build-gki.sh does this):
@@ -60,10 +60,11 @@ srcs=("$here/kexec-into-auxos-load.c" "$here/kexec-into-auxos-load-regions.c" \
 floor=-DAUXKEXEC_TIME_FLOOR=$(date -u -d "$(date -u +%Y)-01-01" +%s)LL
 aarch64-linux-gnu-gcc -O2 -static -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load" "${srcs[@]}"
 cc -O2 -Wall "$floor" -I"$fdt" -I"$here" -o "$out/kexec-into-auxos-load-host" "${srcs[@]}"
+aarch64-linux-gnu-gcc -O2 -static -Wall -o "$out/ksym-insmod" "$here/ksym-insmod.c"
 # the netlink family check, run on a device with the module loaded
 aarch64-linux-gnu-gcc -O2 -static -Wall -I"$here" -o "$out/kexec-into-auxos-genl-test" \
 	"$here/tests/genl-test.c" "$here/kexec-into-auxos-genl.c"
-ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" \
+ls -l "$out/kexec-into-auxos.ko" "$out/kexec-into-auxos-load" "$out/ksym-insmod" \
 	"$out/kexec-into-auxos-genl-test"
 # the kexec test payload: waits, then PSCI SYSTEM_RESET
 clang --target=aarch64-linux-gnu -c "$here/hello-payload.S" -o "$out/hello.o"

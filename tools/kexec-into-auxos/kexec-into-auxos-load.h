@@ -61,6 +61,7 @@ extern int full_memory(void *fdt, size_t bufsize, size_t *bitmap_off);
 extern int restrict_memory(void *fdt, size_t bufsize, const struct kexec_into_auxos_plan *plan);
 
 /* kexec-into-auxos-load-payload.c */
+extern int open_regular(const char *path, int flags);
 extern int read_file(const char *path, struct blob *b, size_t extra);
 extern uint64_t le64_at(const struct blob *b, size_t off);
 extern const char *check_image(const struct blob *b, uint64_t addr, uint64_t *size);

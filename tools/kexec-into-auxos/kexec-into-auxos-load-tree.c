@@ -7,9 +7,13 @@
  * unusable-memory bitmap the module fills in at the jump.
  */
 #include <inttypes.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <libfdt.h>
 #include "kexec-into-auxos-load.h"
 
@@ -28,7 +32,14 @@ bool boot_param(const char *key, char *out, size_t size)
 	size_t klen = strlen(key);
 	FILE *f;
 
-	if ((f = fopen("/proc/cmdline", "r"))) {
+	{
+		int fd = open_regular("/proc/cmdline", O_RDONLY);
+
+		f = fd < 0 ? NULL : fdopen(fd, "r");
+		if (fd >= 0 && !f)
+			close(fd);
+	}
+	if (f) {
 		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
 
 		fclose(f);
@@ -39,7 +50,14 @@ bool boot_param(const char *key, char *out, size_t size)
 				return true;
 			}
 	}
-	if ((f = fopen("/proc/bootconfig", "r"))) {
+	{
+		int fd = open_regular("/proc/bootconfig", O_RDONLY);
+
+		f = fd < 0 ? NULL : fdopen(fd, "r");
+		if (fd >= 0 && !f)
+			close(fd);
+	}
+	if (f) {
 		while (fgets(buf, sizeof(buf), f)) {
 			char *eq = strstr(buf, " = \""), *end;
 
@@ -94,13 +112,62 @@ void sanitize_chosen(void *fdt, int chosen)
 
 int write_tree(const char *path, const void *fdt)
 {
-	FILE *f = fopen(path, "wb");
+	struct stat st;
+	size_t path_len = strlen(path), len = fdt_totalsize(fdt), written = 0;
+	char *tmp = malloc(path_len + sizeof(".tmp.XXXXXX"));
+	int fd = -1, ret = -1;
 
-	if (!f || fwrite(fdt, fdt_totalsize(fdt), 1, f) != 1 || fclose(f)) {
-		perror(path);
+	if (!tmp)
 		return -1;
+	snprintf(tmp, path_len + sizeof(".tmp.XXXXXX"), "%s.tmp.XXXXXX", path);
+	fd = mkstemp(tmp);
+	if (fd < 0)
+		goto out;
+	if (fchmod(fd, 0600) < 0)
+		goto out;
+	while (written < len) {
+		ssize_t n = write(fd, (const char *)fdt + written, len - written);
+
+		if (n > 0) {
+			written += n;
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (!n)
+			errno = EIO;
+		goto out;
 	}
-	return 0;
+	if (fsync(fd) < 0)
+		goto out;
+	if (close(fd) < 0) {
+		fd = -1;
+		goto out;
+	}
+	fd = -1;
+	if (!lstat(path, &st)) {
+		if (!S_ISREG(st.st_mode)) {
+			errno = EINVAL;
+			goto out;
+		}
+	} else if (errno != ENOENT) {
+		goto out;
+	}
+	if (rename(tmp, path) < 0)
+		goto out;
+	ret = 0;
+out:
+	if (fd >= 0)
+		close(fd);
+	if (ret) {
+		int error = errno;
+
+		unlink(tmp);
+		errno = error;
+		perror(path);
+	}
+	free(tmp);
+	return ret;
 }
 
 int set_u64(void *fdt, int node, const char *name, uint64_t v)

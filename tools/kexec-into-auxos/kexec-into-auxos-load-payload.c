@@ -14,18 +14,48 @@
 #include <unistd.h>
 #include "kexec-into-auxos-load.h"
 
+int open_regular(const char *path, int flags)
+{
+	struct stat st;
+	int fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) < 0) {
+		int r = -errno;
+
+		close(fd);
+		return r;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		close(fd);
+		return -EINVAL;
+	}
+	return fd;
+}
+
 int read_file(const char *path, struct blob *b, size_t extra)
 {
 	struct stat st;
 	size_t got = 0;
 	ssize_t n;
-	int fd = open(path, O_RDONLY);
+	int fd = open_regular(path, O_RDONLY);
 
 	if (fd < 0)
-		return -errno;
-	if (fstat(fd, &st) < 0 || !st.st_size) {
+		return fd;
+	if (fstat(fd, &st) < 0) {
+		int r = -errno;
+
+		close(fd);
+		return r;
+	}
+	if (st.st_size <= 0) {
 		/* sysfs files report no size: read until EOF */
 		st.st_size = 4 << 20;
+	}
+	if ((uintmax_t)st.st_size > SIZE_MAX - extra) {
+		close(fd);
+		return -EFBIG;
 	}
 	b->data = calloc(1, st.st_size + extra);
 	if (!b->data) {
