@@ -802,6 +802,8 @@ static void smmu_drop_firmware_stream(arm_smmu_hw*hw,arm_smmu_stream*stream)
 	if(!stream||!stream->firmware)return;
 	context=stream->context_bank;
 	stream->firmware=false;
+	/* A claimed translation no longer belongs to an unowned boot device. */
+	stream->boot_preserved=false;
 	stream->saved_s2cr=0;
 	if(context>=hw->num_context_banks||context>=SMMU_MAX_CONTEXTS)return;
 	for(unsigned index=0;index<hw->num_mapping_groups;index++)
