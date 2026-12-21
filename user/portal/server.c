@@ -495,13 +495,9 @@ int portal_open(portal*s,const char*path){
 	if(ipcbus_subscribe_prefix(s->bus,PORTAL_ADB_PATH,adb_event,s)<0||
 		ipcbus_watch_names(s->bus,PORTAL_ADB_PATH,adb_event,s)<0)goto fail;
 	if(test_enabled()){
-		if(ipcbus_set_mode(s->bus,0700)<0)goto fail;
-		if((method=ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s))<0||
-			ipcbus_chmod(method,0777)<0)goto fail;
-		if((method=ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s))<0||
-			ipcbus_chmod(method,0777)<0)goto fail;
-		if((method=ipcbus_create_method(s->bus,s->path,"TestKernelAuth",test_kernel_auth,s))<0||
-			ipcbus_chmod(method,0777)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestKernelAuth",test_kernel_auth,s)<0)goto fail;
 	}
 	s->adb_dirty=true;
 	s->last_tick=portal_now();

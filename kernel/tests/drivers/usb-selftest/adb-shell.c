@@ -10,6 +10,7 @@
 struct adb_shell_test {
 	adb_state state;
 	completion frame_ready;
+	completion worker_done;
 	completion child_started;
 	completion input_consumed;
 	completion child_woke;
@@ -53,10 +54,12 @@ static bool adb_shell_test_child_done(void *opaque);
 static int adb_shell_test_worker(void *argument)
 {
 	struct adb_shell_test *test = argument;
-
-	return adb_shell_transfer(&test->state.sessions[0], file_ref(test->input),
+	int r = adb_shell_transfer(&test->state.sessions[0], file_ref(test->input),
 				  test->output, test->error, test->v2, false, 0,
 				  test->watch_child?adb_shell_test_child_done:NULL, test);
+
+	complete(&test->worker_done);
+	return r;
 }
 
 static bool adb_shell_test_child_done(void *opaque)
@@ -86,6 +89,7 @@ static void adb_shell_test_state_init(struct adb_shell_test *test,
 	spinlock_init(&state->tx_lock);
 	state->changed = (wait_queue)wait_queue_initiator("adb-shell-wait-test");
 	completion_init(&test->frame_ready, "adb-shell-wait-frame");
+	completion_init(&test->worker_done, "adb-shell-worker-done");
 	completion_init(&test->child_started, "adb-shell-wait-child");
 	completion_init(&test->input_consumed, "adb-shell-input-consumed");
 	completion_init(&test->child_woke, "adb-shell-input-woke");
@@ -279,6 +283,7 @@ static void adb_shell_test_run(bool v2, bool stderr_output,
 	struct adb_shell_test *test = zalloc(sizeof(*test));
 	uint8_t *data = malloc(ADB_SHELL_OUTPUT_SIZE), key[6] = { 0, 1, 0, 0, 0, 'k' };
 	file *child_input = NULL, *child_output = NULL;
+	char *destination = NULL;
 	task *worker = NULL;
 	int r = ENOMEM, code = 0;
 	size_t used, payload = peer_payload < 16 ? 32 : ADB_SHELL_OUTPUT_SIZE;
@@ -319,6 +324,7 @@ static void adb_shell_test_run(bool v2, bool stderr_output,
 	spinlock_init(&state->tx_lock);
 	state->changed = (wait_queue)wait_queue_initiator("adb-shell-test");
 	completion_init(&test->frame_ready, "adb-shell-frame");
+	completion_init(&test->worker_done, "adb-shell-worker-done");
 	state->configured = state->connected = true;
 	state->peer_payload = peer_payload;
 	state->tx_notify = adb_shell_notify;
@@ -326,6 +332,13 @@ static void adb_shell_test_run(bool v2, bool stderr_output,
 	s->local_id = 3;
 	s->remote_id = 7;
 	s->active = true;
+	if (cancel == 1) {
+		if (!(destination = strdup("shell:"))) {
+			r = ENOMEM;
+			goto done;
+		}
+		s->destination = destination;
+	}
 	test->valid = true;
 	test->v2 = v2;
 	worker = task_create_kernel_ex("adb-shell-test", adb_shell_test_worker,
@@ -372,9 +385,24 @@ static void adb_shell_test_run(bool v2, bool stderr_output,
 			(void)adb_protocol_receive(state, &message, NULL, 0);
 		}
 	}
+	int wait = 0;
+	if (cancel) {
+		wait = wait_for_completion_timeout(&test->worker_done, 5000);
+		if (wait) {
+			uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+
+			s->stopped = true;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			wait_queue_wake_all(&state->changed);
+		}
+	}
 	(void)task_join(worker, &code);
 	worker = NULL;
 	if (cancel) {
+		check(!wait, "peer close or transport failure terminates the shell output transfer");
+		if (cancel == 1)
+			check(!wait && test->frames == 1,
+			      "CLSE drops pending shell output without underflow or extra frames");
 		check(!r && code == ESHUTDOWN && test->frames == 1,
 		      "cancel buffered shell output on peer close or transport failure while awaiting ACK");
 	} else {
@@ -397,6 +425,9 @@ done:
 	file_unref(child_input);
 	file_unref(child_output);
 	if (test) {
+		if (test->state.sessions[0].destination == destination)
+			test->state.sessions[0].destination = NULL;
+		free(destination);
 		free(test->state.sessions[0].input);
 		file_unref(test->input);
 		file_unref(test->output);

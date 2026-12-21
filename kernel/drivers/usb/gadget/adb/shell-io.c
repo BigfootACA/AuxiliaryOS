@@ -189,13 +189,15 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 
 			r = adb_stream_write(s, out + out_position, chunk);
 			if (r==ESHUTDOWN&&adb_session_close_requested(s)){
-				r=0;
+				out_position=0;
 				out_pending=0;
 				closing=true;
 			}else if(r)
 				goto done;
-			out_position += chunk;
-			out_pending -= chunk;
+			else{
+				out_position += chunk;
+				out_pending -= chunk;
+			}
 			progress = true;
 		}
 		child_running = child_done && !child_done(child_opaque);
@@ -221,7 +223,7 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 			if(r&&r!=EINTR)goto done;
 		}
 	}
-	r = adb_session_stopped(s) ? ESHUTDOWN : 0;
+	r = (adb_session_stopped(s) || adb_session_close_requested(s)) ? ESHUTDOWN : 0;
 done:
 	file_unref(input);
 	free(in);

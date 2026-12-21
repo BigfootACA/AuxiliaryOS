@@ -305,7 +305,7 @@ static int adb_test_authorize_as(adb_state *state, uid_t uid, uint64_t caps,
 	result = ipcbus_writer_finish(&writer, &value, &length);
 	if (!result)
 		result = ipcbus_call_lookup(state->auth_path, "Authorize",
-		                            &cred, &method);
+		                            NULL, &method);
 	if (!result) {
 		ipcbus_kcall call = {
 			.req = value,
@@ -408,7 +408,7 @@ static void adb_test_portal(adb_state *state)
 	check(!adb_auth_offer(state, key, sizeof(key)) && state->auth_id,
 	      "prepare a pending authorization for caller policy checks");
 	id = state->auth_id;
-	/* CAP_IPC_OWNER crosses the method ACL; the handler must still deny root. */
+	/* Reach the handler gate as the kernel; it must still deny root. */
 	check(adb_test_authorize_as(state, 0,
 	      (1ULL << NS_CAP_SYS_ADMIN) | (1ULL << NS_CAP_IPC_OWNER),
 	      AUX_ROLE_NONE, NULL, id, false) == -EACCES && state->auth_id == id,
