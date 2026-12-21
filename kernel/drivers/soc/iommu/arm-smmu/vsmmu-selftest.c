@@ -831,7 +831,7 @@ static int skip_init_shared_context_selftest(struct results*r)
 		(REG(f,SMMU_GR0_S2CR(2))&SMMU_S2CR_CBNDX_MASK)==0&&
 		(REG(f,CB(0)+SMMU_CB_TTBR0)==0xfeed0000U&&
 		 (REG(f,CB(0)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&
-		 (f->hw.context_firmware[0]&BIT(0)),
+		 (f->hw.context_firmware[0]&BIT(0))),
 		"skip-init refuses a shared firmware context and allocates a private bank");
 	error=0;
 out:
@@ -899,7 +899,7 @@ static int stream_cleanup_failure_selftest(struct results*r)
 		free(attachment->slots);
 		free(attachment);
 	}
-	if(domain)domain->attach_refs=0;
+	if(domain)((arm_smmu_domain*)domain->private)->attach_refs=0;
 	attached=false;
 	error=0;
 out:
