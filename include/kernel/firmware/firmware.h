@@ -73,5 +73,10 @@ extern int firmware_storage_wait(void);
 extern int firmware_wait_cancelable(
 	bool storage,completion*cancel,firmware_available_fn available,void*private
 );
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*firmware_wait_test_hook)(bool storage,void*private);
+extern void firmware_test_set_wait_hook(firmware_wait_test_hook hook,void*private);
+extern void firmware_test_reset_ready(void);
+#endif
 
 #endif

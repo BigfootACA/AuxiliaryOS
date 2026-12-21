@@ -130,6 +130,19 @@ static const remoteproc_ops resource_ops={
 	.unprepare=resource_unprepare,
 };
 
+static int processor_defer_request(remoteproc*rproc,const firmware**out,const char*name){
+	(void)rproc;
+	(void)out;
+	(void)name;
+	return EPROBE_DEFER;
+}
+
+static const remoteproc_ops deferred_processor_ops={
+	.request_firmware=processor_defer_request,
+	.prepare=processor_prepare,.load=processor_load,.start=processor_start,
+	.stop=processor_stop,.unprepare=processor_unprepare,
+};
+
 static int child_prepare(remoteproc_subdev*subdev){
 	lifecycle_subdev*child=container_of(subdev,lifecycle_subdev,subdev);
 	return trace(child->fixture,child->index?'b':'a');
@@ -379,13 +392,16 @@ static void task_cases(void){
 		if(worker&&check(!task_start(worker),"unregister while firmware is unavailable")){
 			check(!wait_for_completion_timeout(&fixture->removing,1000),
 				"the waiting unregister task starts");
-			check(!wait_for_completion_timeout(&fixture->operation_finished,100),
-				"firmware wait cancellation wakes unregister immediately");
+			for(unsigned turn=0;turn<1024U&&
+			    !__atomic_load_n(&fixture->operation_done,__ATOMIC_ACQUIRE);turn++)
+				task_yield();
 			bool cancelled=__atomic_load_n(&fixture->operation_done,__ATOMIC_ACQUIRE);
 			check(cancelled,
 				"unregister cancels the missing-firmware wait before firmware appears");
-			if(!cancelled)
+			if(!cancelled){
 				__atomic_store_n(&fixture->firmware_wait_release,true,__ATOMIC_RELEASE);
+				firmware_root_ready();
+			}
 			check(!task_join(worker,&code)&&!code&&!fixture->rproc.registered,
 				"unregister completes after the firmware wait exits");
 			worker=NULL;
@@ -587,6 +603,130 @@ out:
 	free(peer);
 }
 
+typedef struct firmware_ready_probe{
+	completion entered;
+	bool storage;
+}firmware_ready_probe;
+
+static void firmware_ready_waiter(bool storage,void*private){
+	firmware_ready_probe*probe=private;
+	probe->storage=storage;
+	complete(&probe->entered);
+}
+
+static bool firmware_file_write(const char*path){
+	file*image=NULL;
+	size_t done=0;
+	int result=file_open(NULL,&image,path,FILE_CREATE|FILE_RW);
+	if(!result)result=file_truncate(image,0);
+	if(!result)result=file_write(image,"TEST",4,&done);
+	if(image)file_unref(image);
+	return !result&&done==4;
+}
+
+static void firmware_file_remove(const char*path){
+	file*image=NULL;
+	if(!file_open(NULL,&image,path,FILE_RW)){
+		(void)file_remove(image);
+		file_close(image);
+	}
+}
+
+static void firmware_ready_cases(void){
+	firmware_ready_probe probe;
+	lifecycle_fixture*fixture;
+	completion_init(&probe.entered,"rproc-fw-root-entered");
+	firmware_test_reset_ready();
+	firmware_test_set_wait_hook(firmware_ready_waiter,&probe);
+	fixture=fixture_create(true);
+	if(check(fixture!=NULL,"allocate a root-ready firmware fixture")&&
+	   check(!remoteproc_register(&fixture->rproc),"register a root-ready autoboot fixture")&&
+	   check(!wait_for_completion_timeout(&probe.entered,1000),
+		"autoboot waits for the root firmware completion")){
+		check(!probe.storage,"root firmware wait uses the root completion");
+		check(remoteproc_get_state(&fixture->rproc)==REMOTEPROC_OFFLINE,
+			"root firmware wait keeps the processor offline");
+		firmware_root_ready();
+		check(!wait_for_completion_timeout(&fixture->rproc.autoboot_done,1000),
+			"root readiness wakes the firmware wait");
+		check(remoteproc_get_state(&fixture->rproc)==REMOTEPROC_RUNNING&&
+			fixture->resources&&fixture->processor,
+			"root readiness boots the waiting processor");
+	}
+	firmware_test_set_wait_hook(NULL,NULL);
+	firmware_root_ready();
+	firmware_storage_ready();
+	fixture_destroy(fixture);
+	completion_reinit(&probe.entered);
+	probe.storage=false;
+	firmware_test_reset_ready();
+	firmware_root_ready();
+	firmware_test_set_wait_hook(firmware_ready_waiter,&probe);
+	firmware_file_remove("/tmp/rproc-lifecycle-storage-ready.bin");
+	fixture=fixture_create_ops(true,&deferred_processor_ops);
+	if(check(fixture!=NULL,"allocate a storage-ready firmware fixture")){
+		fixture->rproc.firmware_name="/tmp/rproc-lifecycle-storage-ready.bin";
+		if(check(!remoteproc_register(&fixture->rproc),"register a storage-ready autoboot fixture")&&
+		   check(!wait_for_completion_timeout(&probe.entered,1000),
+			"autoboot waits for the storage firmware completion")){
+			check(probe.storage,"storage firmware wait uses the storage completion");
+			check(remoteproc_get_state(&fixture->rproc)==REMOTEPROC_OFFLINE,
+				"storage firmware wait keeps the processor offline");
+			check(firmware_file_write("/tmp/rproc-lifecycle-storage-ready.bin"),
+				"create the deferred processor firmware");
+			firmware_storage_ready();
+			check(!wait_for_completion_timeout(&fixture->rproc.autoboot_done,1000),
+				"storage readiness wakes the firmware wait");
+			check(remoteproc_get_state(&fixture->rproc)==REMOTEPROC_RUNNING&&
+				fixture->resources&&fixture->processor,
+				"storage readiness boots the deferred processor");
+		}
+	}
+	firmware_test_set_wait_hook(NULL,NULL);
+	firmware_root_ready();
+	firmware_storage_ready();
+	fixture_destroy(fixture);
+	firmware_file_remove("/tmp/rproc-lifecycle-storage-ready.bin");
+}
+
+static void firmware_wait_cancel_case(void){
+	firmware_ready_probe probe;
+	lifecycle_fixture*fixture=fixture_create(true);
+	task*worker=NULL;
+	int code=-1;
+	completion_init(&probe.entered,"rproc-fw-cancel-entered");
+	probe.storage=true;
+	firmware_test_reset_ready();
+	firmware_test_set_wait_hook(firmware_ready_waiter,&probe);
+	if(check(fixture!=NULL,"allocate a real firmware cancellation fixture")){
+		if(check(!remoteproc_register(&fixture->rproc),"register a real firmware wait fixture")&&
+		   check(!wait_for_completion_timeout(&probe.entered,1000),
+			"autoboot blocks on the real firmware readiness wait")){
+			check(!probe.storage,"real firmware wait blocks on the root completion");
+			worker=task_create_kernel_ex("rproc-real-cancel-test",unregister_worker,fixture,
+				TASK_PRIORITY_DEFAULT,false);
+			if(worker&&check(!task_start(worker),"unregister while the real firmware wait sleeps")){
+				check(!wait_for_completion_timeout(&fixture->removing,1000),
+					"the real firmware unregister task starts");
+				for(unsigned turn=0;turn<1024U&&
+				    !__atomic_load_n(&fixture->operation_done,__ATOMIC_ACQUIRE);turn++)
+					task_yield();
+				bool cancelled=__atomic_load_n(&fixture->operation_done,__ATOMIC_ACQUIRE);
+				check(cancelled,"unregister cancels a blocking firmware readiness wait");
+				if(!cancelled)firmware_root_ready();
+				check(!task_join(worker,&code)&&!code&&!fixture->rproc.registered&&
+					!fixture->processor&&!fixture->resources,
+					"unregister completes after cancelling the firmware wait");
+				worker=NULL;
+			}else if(worker){task_free(worker);worker=NULL;}
+		}
+	}
+	firmware_test_set_wait_hook(NULL,NULL);
+	firmware_root_ready();
+	firmware_storage_ready();
+	fixture_destroy(fixture);
+}
+
 static int remoteproc_lifecycle_selftest(void){
 	file*image=NULL;
 	size_t done=0;
@@ -608,6 +748,8 @@ static int remoteproc_lifecycle_selftest(void){
 	task_cases();
 	ssr_cases();
 	glink_cleanup_case();
+	firmware_ready_cases();
+	firmware_wait_cancel_case();
 out:
 	log_info("Remoteproc lifecycle self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

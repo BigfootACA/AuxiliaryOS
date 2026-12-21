@@ -63,6 +63,21 @@ int firmware_storage_wait(void){
 	return wait_for_completion(&firmware_storage);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static firmware_wait_test_hook firmware_wait_test_fn;
+static void*firmware_wait_test_arg;
+
+void firmware_test_set_wait_hook(firmware_wait_test_hook hook,void*private){
+	firmware_wait_test_fn=hook;
+	firmware_wait_test_arg=private;
+}
+
+void firmware_test_reset_ready(void){
+	completion_reinit(&firmware_root);
+	completion_reinit(&firmware_storage);
+}
+#endif
+
 static bool firmware_completion_ready(completion*c){
 	uintn_t flags;
 	bool ready;
@@ -96,6 +111,10 @@ int firmware_wait_cancelable(
 			wait_queue_cancel_prepared();
 			return ECANCELED;
 		}
+#ifdef CONFIG_FULL_SELFTEST
+		if(firmware_wait_test_fn)
+			firmware_wait_test_fn(storage,firmware_wait_test_arg);
+#endif
 		r=wait_queue_sleep_prepared();
 		if(r)return r;
 	}
