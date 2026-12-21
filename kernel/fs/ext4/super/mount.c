@@ -258,6 +258,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		!blk_flush_supported(disk)){
 		log_warn("ext4: block device stack lacks flush support; mounting read-only");
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="block device cannot flush the journal";
 			if(unlikely((r=ext_convert_claim(sb,true))!=0))goto fail;
 		no_flush=true;
