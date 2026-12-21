@@ -1237,8 +1237,6 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 			goto fail;
 		}
 	}
-	if (!nonroot && s->has_bounding && (e = limit_root_caps(s->bounding)))
-		goto fail;
 	if(user||a->group){
 		if (nonroot && s->capabilities &&
 		    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0) {

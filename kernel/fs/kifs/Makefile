@@ -29,12 +29,24 @@ kifs-test-units := test-firmware-access test-link-abi role-probe \
 	test-role-service-egid test-role-accessibility-egid \
 	test-role-pending-service-egid test-role-pending-accessibility-egid \
 	test-role-missing-user test-usbd-caller \
+	test-role-ipc-admin test-role-ipc-none test-role-ipc-ruid \
+	test-role-ipc-euid test-role-ipc-nocap test-role-ipc-fork \
+	test-role-ipc-userns test-role-ipc-service test-role-ipc-service-fork \
+	test-role-ipc-service-ids test-role-name-spoof \
+	test-role-grant-root test-role-grant-nogrant test-role-grant-groups \
+	test-role-grant-user test-role-grant-dropped \
+	test-role-priv-suid-user test-role-priv-drop-exec \
+	test-role-priv-drop-suid test-role-priv-nnp test-role-priv-noroot \
+	test-role-console-root test-role-console-user test-role-console-minus \
+	test-getty-pty-root test-getty-pty-user test-getty-pty-minus \
+	test-getty-login-root test-getty-login-user \
 	test-whoami-service \
 	apphost-input-test \
 	test-client-death-two test-client-death \
 	desktop-app-e2e \
 	emulated-input-test \
-	ktest-run desktop-session-test handheld-shell-smoke-wm handheld-shell-smoke-desktop \
+	ktest-run desktop-session-test desktop-session-radio-test \
+	handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	desktop-shell-input-session \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold \
