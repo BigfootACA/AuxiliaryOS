@@ -756,6 +756,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		if(reported)*reported=true;
 		goto failed;
 	}
+	rproc->prepared=true;
 	if((r=remoteproc_prepare_subdevices(rproc))!=0)goto failed;
 	device_trace_probe(rproc->dev,"remoteproc-start");
 	if((r=rproc->ops->start(rproc))!=0){

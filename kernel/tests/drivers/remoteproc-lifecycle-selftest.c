@@ -110,6 +110,26 @@ static const remoteproc_ops processor_ops={
 	.stop=processor_stop,.unprepare=processor_unprepare,
 };
 
+static int resource_load(remoteproc*rproc,const firmware*image){
+	lifecycle_fixture*fixture=rproc->private;
+	if(!image||image->size!=4||memcmp(image->data,"TEST",4))return EBADMSG;
+	if(fixture->resources)return EBUSY;
+	fixture->resources=true;
+	return trace(fixture,'L');
+}
+
+static void resource_unprepare(remoteproc*rproc){
+	lifecycle_fixture*fixture=rproc->private;
+	check(!fixture->processor,"release resources only after the processor stops");
+	(void)trace(fixture,'U');
+	fixture->resources=false;
+}
+
+static const remoteproc_ops resource_ops={
+	.load=resource_load,.start=processor_start,.stop=processor_stop,
+	.unprepare=resource_unprepare,
+};
+
 static int child_prepare(remoteproc_subdev*subdev){
 	lifecycle_subdev*child=container_of(subdev,lifecycle_subdev,subdev);
 	return trace(child->fixture,child->index?'b':'a');
@@ -134,7 +154,7 @@ static void child_unprepare(remoteproc_subdev*subdev){
 	(void)trace(child->fixture,child->index?'d':'c');
 }
 
-static lifecycle_fixture*fixture_create(bool autoboot){
+static lifecycle_fixture*fixture_create_ops(bool autoboot,const remoteproc_ops*ops){
 	lifecycle_fixture*fixture=zalloc(sizeof(*fixture));
 	int result;
 	if(!fixture)return NULL;
@@ -143,7 +163,7 @@ static lifecycle_fixture*fixture_create(bool autoboot){
 	completion_init(&fixture->removing,"rproc-test-removing");
 	completion_init(&fixture->operation_finished,"rproc-test-operation-finished");
 	result=remoteproc_init(&fixture->rproc,&fixture->dev,"rproc-lifecycle-test",
-		&processor_ops,"/tmp/rproc-lifecycle-test.bin",fixture,autoboot);
+		ops,"/tmp/rproc-lifecycle-test.bin",fixture,autoboot);
 	for(unsigned index=0;!result&&index<ARRAY_SIZE(fixture->children);index++){
 		lifecycle_subdev*child=&fixture->children[index];
 		child->fixture=fixture,child->index=index;
@@ -155,6 +175,10 @@ static lifecycle_fixture*fixture_create(bool autoboot){
 	}
 	if(result){free(fixture);return NULL;}
 	return fixture;
+}
+
+static lifecycle_fixture*fixture_create(bool autoboot){
+	return fixture_create_ops(autoboot,&processor_ops);
 }
 
 static void fixture_destroy(lifecycle_fixture*fixture){
@@ -181,6 +205,23 @@ static void boot_failure_case(char failure,const char*expected){
 		check(remoteproc_get_state(&fixture->rproc)==REMOTEPROC_FAILED&&
 			!fixture->resources&&!fixture->processor,
 			"a fully rolled back startup retains no hardware resources");
+	}
+	fixture_destroy(fixture);
+}
+
+static void subdevice_prepare_resource_case(void){
+	lifecycle_fixture*fixture=fixture_create_ops(false,&resource_ops);
+	if(!check(fixture!=NULL,"allocate a load-only rollback fixture"))return;
+	fixture->fail='a';
+	if(check(!remoteproc_register(&fixture->rproc),"register a load-only rollback fixture")){
+		check(remoteproc_boot(&fixture->rproc)==EIO&&sequence(fixture,"LaU")&&
+			!fixture->resources,
+			"failed subdevice prepare releases resources without an ops prepare callback");
+		fixture->fail=0;
+		clear_trace(fixture);
+		check(!remoteproc_boot(&fixture->rproc)&&sequence(fixture,"LabSAB")&&
+			fixture->resources&&fixture->processor,
+			"a processor starts after releasing failed subdevice prepare resources");
 	}
 	fixture_destroy(fixture);
 }
@@ -561,6 +602,7 @@ static int remoteproc_lifecycle_selftest(void){
 	boot_failure_case('S',"PLabSTdcU");
 	boot_failure_case('A',"PLabSATdcU");
 	boot_failure_case('B',"PLabSABxTdcU");
+	subdevice_prepare_resource_case();
 	stop_cases();
 	rollback_busy_cases();
 	task_cases();
