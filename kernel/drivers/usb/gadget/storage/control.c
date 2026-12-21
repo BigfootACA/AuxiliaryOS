@@ -240,7 +240,7 @@ void storage_control_init(void){
 		if(proxied)
 			r=ipcbus_kmethod_create_service(STORAGE_BUS_PATH,names[i],"usbd",methods[i],NULL,&objects[i]);
 		else
-			r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0700,methods[i],NULL,&objects[i]);
+			r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0600,methods[i],NULL,&objects[i]);
 		if(!r&&proxied)r=ipcbus_kmethod_set_perm(objects[i],IPCBUS_UID_USBD,IPCBUS_GROUP_USBD,0700,NULL,0);
 	}
 	if(!r){usb_composite_switch_notify(publish_switch);publish_switch();return;}

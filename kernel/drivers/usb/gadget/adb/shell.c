@@ -186,12 +186,13 @@ int adb_shell_service(adb_session *s)
 	file_unref(child_out);
 	file_unref(child_err);
 	child_in = child_out = child_err = NULL;
-	r=adb_shell_transfer(s,file_ref(input),file_ref(output),
+	r=adb_shell_transfer(s,input,file_ref(output),
 		error?file_ref(error):NULL,v2,pty,output_limit,
 		adb_shell_child_exited,child);
+	input=NULL;
 	/* Only unroot cancels a root reboot after it reaches userspace. */
-	if(!r)r = adb_session_stopped(s) &&
-		(!reboot || adb_session_stopped_by_unroot(s)) ? ESHUTDOWN : 0;
+	if(r==ESHUTDOWN&&adb_session_stopped(s)&&reboot&&
+		!adb_session_stopped_by_unroot(s))r=0;
 	while (child && !r) {
 		if (adb_shell_child_exited(child))
 			break;

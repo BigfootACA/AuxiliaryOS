@@ -257,6 +257,75 @@ int adb_test_authorize(adb_state *state, uint64_t id, bool allow)
 	return r ? r : -status;
 }
 
+static int adb_test_authorize_as(adb_state *state, uid_t uid, uint64_t caps,
+                                 uint8_t role, const char *role_unit,
+                                 uint64_t id, bool allow)
+{
+	perm_cred cred = {
+		.uid = uid,
+		.gid = uid,
+		.caps = caps,
+		.role = role,
+	};
+	ipcbus_kread read = {
+		.uid = uid,
+		.gid = uid,
+		.pid = 42,
+		.tgid = 42,
+		.kernel = false,
+	};
+	ipcbus_sender who = {
+		.role = role,
+		.pid = 42,
+		.tgid = 42,
+		.uid = uid,
+		.gid = uid,
+		.caps = caps,
+	};
+	ipcbus_writer writer;
+	ipcbus_method *method = NULL;
+	uint64_t data[16];
+	const void *value;
+	size_t length;
+	int result;
+
+	if (role_unit) {
+		strlcpy(cred.unit, role_unit, sizeof(cred.unit));
+		strlcpy(cred.role_unit, role_unit, sizeof(cred.role_unit));
+		strlcpy(who.role_unit, role_unit, sizeof(who.role_unit));
+	}
+	security_subject_capture(NULL, &cred.security);
+	ipcbus_writer_init(&writer, data, sizeof(data));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "id");
+	ipcbus_write_int(&writer, id);
+	ipcbus_write_key(&writer, "allow");
+	ipcbus_write_bool(&writer, allow);
+	ipcbus_write_map_end(&writer);
+	result = ipcbus_writer_finish(&writer, &value, &length);
+	if (!result)
+		result = ipcbus_call_lookup(state->auth_path, "Authorize",
+		                            &cred, &method);
+	if (!result) {
+		ipcbus_kcall call = {
+			.req = value,
+			.req_len = length,
+			.who = who,
+			.read = &read,
+			.cred = &cred,
+		};
+		int32_t status = 0;
+
+		result = ipcbus_kmethod_invoke(method, &call, &status);
+		if (!result)
+			result = status;
+	}
+	if (method)
+		ipcbus_method_put(method);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 static void adb_test_portal(adb_state *state)
 {
 	static const char alphabet[] =
@@ -281,23 +350,6 @@ static void adb_test_portal(adb_state *state)
 	key[at] = 0;
 	completion_init(&state->rx_ready, "adb-auth-test");
 	check(!adb_auth_init(state), "publish ADB authorization methods");
-	{
-		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
-		ipcbus_method *method = NULL;
-		security_subject_capture(NULL, &cred.security);
-		int result = ipcbus_call_lookup(state->auth_path, "Authorize", &cred, &method);
-
-		if (!result) {
-			ipcbus_kcall call = {.cred =  &cred};
-			int32_t status = 0;
-
-			result = ipcbus_kmethod_invoke(method, &call, &status);
-			ipcbus_method_put(method);
-			if (!result)
-				result = status;
-		}
-		check(result ==  -EACCES, "ADB authorization requires CAP_SYS_ADMIN");
-	}
 	state->connected = false;
 	check(adb_auth_offer(state, key, sizeof(key)) == EACCES,
 	      "a public key alone cannot reuse remembered host trust");
@@ -350,6 +402,25 @@ static void adb_test_portal(adb_state *state)
 	      "transport cancellation revokes the request without racing receive signature state");
 	check(adb_test_authorize(state, id, true) == ESTALE,
 	      "disconnect invalidates an outstanding host authorization");
+	adb_auth_reset(state);
+	state->configured = true;
+	state->auth_attempt_count = 1;
+	check(!adb_auth_offer(state, key, sizeof(key)) && state->auth_id,
+	      "prepare a pending authorization for caller policy checks");
+	id = state->auth_id;
+	/* CAP_IPC_OWNER crosses the method ACL; the handler must still deny root. */
+	check(adb_test_authorize_as(state, 0,
+	      (1ULL << NS_CAP_SYS_ADMIN) | (1ULL << NS_CAP_IPC_OWNER),
+	      AUX_ROLE_NONE, NULL, id, false) == -EACCES && state->auth_id == id,
+	      "ADB authorization rejects root with CAP_SYS_ADMIN");
+	check(adb_test_authorize_as(state, IPCBUS_UID_USBD, 0,
+	      AUX_ROLE_NONE, NULL, id, false) == -EACCES && state->auth_id == id,
+	      "ADB authorization rejects uid 3006 without the usbd role");
+	check(!adb_test_authorize_as(state, IPCBUS_UID_USBD, 0,
+	      AUX_ROLE_SERVICE, "usbd", id, false) &&
+	      !state->auth_id && !state->auth_allow && !state->connected &&
+	      !adb_auth_take(state),
+	      "ADB authorization accepts uid 3006 with the usbd role");
 	adb_auth_reset(state);
 	state->configured = true;
 	state->connected = true;

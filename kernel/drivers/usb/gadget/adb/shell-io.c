@@ -53,13 +53,14 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 	uint8_t channel = 0;
 	unsigned int next_output = 0;
 	int r = ENOMEM;
+	bool child_running = child_done && !child_done(child_opaque);
+	bool output_quiet_after_exit = false;
 
 	if (!in || !out)
 		goto done;
 	while (!adb_session_stopped(s) &&
-	       (!(stdout_done && stderr_done) ||
-		(child_done&&!child_done(child_opaque)) ||
-		(input&&(pending||adb_session_input_pending(s))))) {
+	       (!(stdout_done && stderr_done) || child_running ||
+		(input && (pending || adb_session_input_pending(s))))) {
 		bool closing=adb_session_close_requested(s);
 		bool progress = false;
 
@@ -197,6 +198,22 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 			out_pending -= chunk;
 			progress = true;
 		}
+		child_running = child_done && !child_done(child_opaque);
+		if (adb_session_stopped(s))
+			break;
+		if (!child_running && !progress) {
+			if (!output_quiet_after_exit) {
+				output_quiet_after_exit = true;
+				task_msleep(2);
+				continue;
+			}
+			stdout_done = stderr_done = true;
+		} else if (progress) {
+			output_quiet_after_exit = false;
+		}
+		if (stdout_done && stderr_done && !child_running &&
+		    !(input && (pending || adb_session_input_pending(s))))
+			break;
 		if (!progress) {
 			r=adb_shell_wait(s,stdout_done?NULL:output,
 				stderr_done?NULL:error,pending?input:NULL,

@@ -10,6 +10,7 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<unistd.h>
+#include<sys/capability.h>
 #include<gui/wm-client.h>
 
 void portal_announce(portal*s,const portal_item*item,const char*state){
@@ -331,7 +332,7 @@ static int32_t list(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaqu
 	(void)bus;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);
-	for(size_t i=0;i<s->count;i++)if(!msg->uid||s->items[i].bus==msg->bus){
+	for(size_t i=0;i<s->count;i++)if(ipcbus_peer_capable(msg,CAP_SYS_ADMIN)||s->items[i].bus==msg->bus){
 		ipcbus_write_map_begin(&w);
 		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,s->items[i].id);
 		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!i&&s->window);
@@ -367,7 +368,7 @@ static int32_t test_inspect(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	ipcbus_writer w;
 	uint64_t now=portal_now();
 	(void)bus;
-	if(msg->uid)return -EACCES;
+	if(!ipcbus_peer_capable(msg,CAP_SYS_ADMIN))return -EACCES;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);
 	for(size_t i=0;i<s->count;i++){
@@ -398,7 +399,7 @@ static int32_t test_answer(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 	bool remember=false;
 	ipcbus_view field=ipcbus_view_get(msg->value,"remember");
 	(void)bus;(void)call;
-	if(msg->uid)return -EACCES;
+	if(!ipcbus_peer_capable(msg,CAP_SYS_ADMIN))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||
 		!ipcbus_view_int(ipcbus_view_get(msg->value,"choice"),&choice)||choice<0||
 		(field.at&&!ipcbus_view_bool(field,&remember)))return -EINVAL;
@@ -440,7 +441,7 @@ static int32_t test_kernel_auth(int bus,ipcbus_call*call,const ipcbus_message*ms
 	int64_t port,id,pending_id=0;
 	int pending_status,authorize_status,r;
 	(void)bus;
-	if(msg->uid)return -EACCES;
+	if(!ipcbus_peer_capable(msg,CAP_SYS_ADMIN))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"port"),&port)||port<=0||
 		!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0)return -EINVAL;
 	pending_status=test_adb_kernel_call(s,port,id,false,&pending_id);
@@ -489,8 +490,8 @@ int portal_open(portal*s,const char*path){
 		(s->task_events=ipcbus_subscribe(s->bus,GUI_TASK_PATH,GUI_TASK_EVENTS,
 		portal_uri_task_event,s))<0)goto fail;
 	/* Notices from system services, which run as root. */
-	if((method=ipcbus_create_method(s->bus,s->path,PORTAL_NOTIFY_METHOD,portal_notify,s))<0||
-		ipcbus_chmod(method,0600)<0)goto fail;
+	if(ipcbus_set_mode(s->bus,0600)<0)goto fail;
+	if(ipcbus_create_method(s->bus,s->path,PORTAL_NOTIFY_METHOD,portal_notify,s)<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,PORTAL_ADB_PATH,adb_event,s)<0||
 		ipcbus_watch_names(s->bus,PORTAL_ADB_PATH,adb_event,s)<0)goto fail;
 	if(test_enabled()){
