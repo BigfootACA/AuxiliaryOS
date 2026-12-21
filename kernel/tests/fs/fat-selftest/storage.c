@@ -9,6 +9,7 @@
 #include"../../../fs/fat/fat.h"
 #include<crc.h>
 #include<stdio.h>
+#include<kernel/fs/dcache.h>
 #include"fat-selftest-private.h"
 
 size_t fat_test_passed;
@@ -453,7 +454,10 @@ int fat_test_mount_close(fat_test_mount*mount){
 	if(mount->fs->userdata)
 		r=writeback_global_sync_scope(mount->fs);
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
-	if(mount->fs->userdata&&(close_r=fat_super_umount(mount->fs))&&!r)r=close_r;
+	if(mount->fs->userdata){
+		dcache_invalidate(mount->fs);
+		if((close_r=fat_super_umount(mount->fs))&&!r)r=close_r;
+	}
 	if(r&&mount->fs->userdata){
 		fat_test_disk*td=container_of((gendisk*)mount->fs->source,fat_test_disk,disk);
 		/* A failed writable mount still has the exclusive claim on this disk. */
