@@ -327,6 +327,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		}
 	}
 	if(sb->error_pending){
+		sb->intrinsic_read_only=true;
 		if(!sb->read_only){
 			if(!has_bit(ext_get_le16(sb->raw_super+58),EXT_ERROR_FS)){
 				uint16_t error_state=ext_get_le16(sb->raw_super+58)|EXT_ERROR_FS;
