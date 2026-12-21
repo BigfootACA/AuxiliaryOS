@@ -1120,29 +1120,29 @@ static void fastboot_bridge_init(void)
 	error = ipcbus_kchannel_create_mode(FASTBOOT_BRIDGE_PATH, "Events", 0400,
 						    &bridge.events);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Claim", 0, 0600,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Claim", 0, 0, 0600,
 						   bridge_claim, &bridge, &bridge.claim);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Release", 0, 0600,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Release", 0, 0, 0600,
 						   bridge_release, &bridge, &bridge.release);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Recover", 0,
-					   0600, bridge_recover, &bridge,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Recover", 0, 0,
+					    0600, bridge_recover, &bridge,
 					   &bridge.recover);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Reply", 0, 0600,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Reply", 0, 0, 0600,
 						   bridge_reply, &bridge, &bridge.reply);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Authorize", 0,
-						   0600, bridge_authorize, &bridge,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Authorize", 0, 0,
+					    0600, bridge_authorize, &bridge,
 						   &bridge.authorize);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Progress", 0,
-						   0600, bridge_progress, &bridge,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Progress", 0, 0,
+					    0600, bridge_progress, &bridge,
 						   &bridge.progress);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Abort", 0,
-						   0600, bridge_abort, &bridge,
+	error = ipcbus_kmethod_create_group(FASTBOOT_BRIDGE_PATH, "Abort", 0, 0,
+					    0600, bridge_abort, &bridge,
 						   &bridge.abort);
 	if (error) goto fail;
 	return;

@@ -221,8 +221,8 @@ static void trace_init(void){
 	};
 	ipcbus_kmethod*registered[ARRAY_SIZE(methods)];
 	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
-		int r=ipcbus_kmethod_create_mode(AUX_TRACE_PATH,methods[i].name,
-			IPCBUS_REG_SECRET,0500,methods[i].fn,NULL,&registered[i]);
+		int r=ipcbus_kmethod_create_group(AUX_TRACE_PATH,methods[i].name,
+			IPCBUS_REG_SECRET,0,0500,methods[i].fn,NULL,&registered[i]);
 		if(!r)continue;
 		while(i)ipcbus_kmethod_destroy(registered[--i]);
 		log_error("trace methods: %s",strerror(r));

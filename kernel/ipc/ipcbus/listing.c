@@ -131,8 +131,8 @@ static void listing_init(void){
 	int r=ipcbus_kmethod_create_group("/bus","ListPage",0,0,0555,list_page,NULL,&method);
 	if(r)log_error("register ListPage failed: %s",strerror(r));
 #ifdef CONFIG_FULL_SELFTEST
-	r=ipcbus_kmethod_create_mode("/kernel/tests/ipcbus",
-		"FailNextListPage",0,0600,list_page_test_fail_next,NULL,&method);
+		r=ipcbus_kmethod_create_group("/kernel/tests/ipcbus",
+			"FailNextListPage",0,0,0600,list_page_test_fail_next,NULL,&method);
 	if(r)log_error("register ListPage test fault failed: %s",strerror(r));
 #endif
 }

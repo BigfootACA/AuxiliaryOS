@@ -141,11 +141,11 @@ static int resize_apply(ipcbus_kcall*call,void*priv){
 
 static void fs_resize_init(void){
 	ipcbus_kmethod*inspect=NULL,*check=NULL,*resize=NULL;
-	int r=ipcbus_kmethod_create_mode(FS_RESIZE_PATH,"Inspect",0,0600,
+	int r=ipcbus_kmethod_create_group(FS_RESIZE_PATH,"Inspect",0,0,0600,
 		resize_inspect,NULL,&inspect);
-	if(!r)r=ipcbus_kmethod_create_mode(FS_RESIZE_PATH,"Check",0,0600,
+	if(!r)r=ipcbus_kmethod_create_group(FS_RESIZE_PATH,"Check",0,0,0600,
 		resize_apply,(void*)(uintptr_t)1,&check);
-	if(!r)r=ipcbus_kmethod_create_mode(FS_RESIZE_PATH,"Resize",0,0600,
+	if(!r)r=ipcbus_kmethod_create_group(FS_RESIZE_PATH,"Resize",0,0,0600,
 		resize_apply,NULL,&resize);
 	if(r){
 		ipcbus_kmethod_destroy(resize);

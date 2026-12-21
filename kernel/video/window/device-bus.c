@@ -710,7 +710,8 @@ int window_bus_init(void){
 		window_outputs_changed=NULL;
 		return r;
 	}
-	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	r=ipcbus_kmethod_create_group(WINDOW_BUS_ROOT,"Outputs",0,0,0700,
+		window_bus_outputs,NULL,&method);
 	if(!r)r=ipcbus_kmethod_set_perm(method,0,WINDOW_GUI_CLIENT_GID,
 		WINDOW_BUS_ROOT_MODE,NULL,0);
 	if(r){

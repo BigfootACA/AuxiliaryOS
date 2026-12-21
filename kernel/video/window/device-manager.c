@@ -125,8 +125,8 @@ int window_method_validate_window(window_request*request){
 	if(!target->owner_lease){
 		if(snprintf(target->owner_lease_name,sizeof(target->owner_lease_name),
 			"OwnerLease-%u",target->id)<0||
-			(result=ipcbus_kmethod_create_mode_bus(
-				request->device->path,target->owner_lease_name,0,0444,
+			(result=ipcbus_kmethod_create_group_bus(
+				request->device->path,target->owner_lease_name,0,0,0444,
 				target->bus,window_owner_lease_call,NULL,&target->owner_lease
 			))!=0){
 			window_client_put(target);

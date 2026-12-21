@@ -379,12 +379,12 @@ static int vdisk_leaf_init(vdisk_leaf*leaf,unsigned slot){
 	VDISK_OBJECT_CREATE("Capabilities",ipcbus_kproperty_create_lazy(
 		leaf->path,"Capabilities",0,0444,NULL,
 		vdisk_leaf_capabilities_read,leaf,&leaf->capabilities_prop));
-	VDISK_OBJECT_CREATE("Detach",ipcbus_kmethod_create_mode(leaf->path,
-		"Detach",0,0600,vdisk_leaf_detach_call,leaf,&leaf->detach));
-	VDISK_OBJECT_CREATE("Flush",ipcbus_kmethod_create_mode(leaf->path,
-		"Flush",0,0600,vdisk_leaf_flush_call,leaf,&leaf->flush));
-	VDISK_OBJECT_CREATE("Inspect",ipcbus_kmethod_create_mode(leaf->path,
-		"Inspect",0,0600,vdisk_leaf_inspect_call,leaf,&leaf->inspect));
+	VDISK_OBJECT_CREATE("Detach",ipcbus_kmethod_create_group(leaf->path,
+		"Detach",0,0,0600,vdisk_leaf_detach_call,leaf,&leaf->detach));
+	VDISK_OBJECT_CREATE("Flush",ipcbus_kmethod_create_group(leaf->path,
+		"Flush",0,0,0600,vdisk_leaf_flush_call,leaf,&leaf->flush));
+	VDISK_OBJECT_CREATE("Inspect",ipcbus_kmethod_create_group(leaf->path,
+		"Inspect",0,0,0600,vdisk_leaf_inspect_call,leaf,&leaf->inspect));
 	VDISK_OBJECT_CREATE("Changed",ipcbus_kchannel_create_mode(leaf->path,
 		"Changed",0444,&leaf->changed));
 	return 0;
@@ -574,13 +574,13 @@ static int vdisk_objects_init(void){
 	if((r=ipcbus_kproperty_create_lazy(VDISK_OBJECT_PATH,"Capabilities",0,
 	   0444,NULL,vdisk_root_capabilities_read,NULL,
 	   &vdisk_root_capabilities)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(VDISK_OBJECT_PATH,"Create",0,0600,
+	if((r=ipcbus_kmethod_create_group(VDISK_OBJECT_PATH,"Create",0,0,0600,
 	   vdisk_create_call,NULL,&vdisk_root_create)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(VDISK_OBJECT_PATH,"Detach",0,0600,
+	if((r=ipcbus_kmethod_create_group(VDISK_OBJECT_PATH,"Detach",0,0,0600,
 	   vdisk_root_detach_call,NULL,&vdisk_root_detach)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(VDISK_OBJECT_PATH,"Flush",0,0600,
+	if((r=ipcbus_kmethod_create_group(VDISK_OBJECT_PATH,"Flush",0,0,0600,
 	   vdisk_root_flush_call,NULL,&vdisk_root_flush)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(VDISK_OBJECT_PATH,"Inspect",0,0600,
+	if((r=ipcbus_kmethod_create_group(VDISK_OBJECT_PATH,"Inspect",0,0,0600,
 	   vdisk_root_inspect_call,NULL,&vdisk_root_inspect)))goto fail;
 	if((r=ipcbus_collection_init(&vdisk_root,VDISK_OBJECT_PATH)))goto fail;
 	vdisk_objects_ready=true;

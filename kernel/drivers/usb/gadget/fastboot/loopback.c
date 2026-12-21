@@ -222,24 +222,24 @@ static void fastboot_loopback_init(void)
 	error = ipcbus_kchannel_create_mode(FASTBOOT_LOOPBACK_PATH, "Replies",
 					    0400, &loopback.replies);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Start", 0,
-					   0600, loopback_start, &loopback,
+	error = ipcbus_kmethod_create_group(FASTBOOT_LOOPBACK_PATH, "Start", 0, 0,
+					    0600, loopback_start, &loopback,
 					   &loopback.start);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Inject", 0,
-					   0600, loopback_inject, &loopback,
+	error = ipcbus_kmethod_create_group(FASTBOOT_LOOPBACK_PATH, "Inject", 0, 0,
+					    0600, loopback_inject, &loopback,
 					   &loopback.inject);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Abort", 0,
-					   0600, loopback_abort, &loopback,
+	error = ipcbus_kmethod_create_group(FASTBOOT_LOOPBACK_PATH, "Abort", 0, 0,
+					    0600, loopback_abort, &loopback,
 					   &loopback.abort);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Discard", 0,
-					   0600, loopback_discard, &loopback,
+	error = ipcbus_kmethod_create_group(FASTBOOT_LOOPBACK_PATH, "Discard", 0, 0,
+					    0600, loopback_discard, &loopback,
 					   &loopback.discard);
 	if (error) goto fail;
-	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Stop", 0,
-					   0600, loopback_stop, &loopback,
+	error = ipcbus_kmethod_create_group(FASTBOOT_LOOPBACK_PATH, "Stop", 0, 0,
+					    0600, loopback_stop, &loopback,
 					   &loopback.stop);
 	if (error) goto fail;
 	return;
