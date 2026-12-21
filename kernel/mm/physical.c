@@ -255,7 +255,7 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 		if(checked)return 0;
 		return SIZE_MAX;
 	}
-	cap=MIN(cap,MEM_MAP_MAX);
+	cap=MIN(cap,(size_t)MEM_MAP_MAX);
 	if(unlikely(n>cap)){
 		sweep_error=ENOSPC;
 		if(checked)return 0;
