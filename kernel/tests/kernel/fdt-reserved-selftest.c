@@ -478,16 +478,16 @@ static void reusable_release(void){
 
 /*
  * A kexec's free RAM as a hotplug list longer than the physical map, imported
- * into the fixture's released 16 MiB: three touching parts, then 1536 single
- * pages one page apart. All of it reaches the allocator and a handoff, the
- * touching parts share an entry, and devices registering after it still
- * find room in the map.
+ * into the fixture's released 32 MiB: three touching parts, then single pages
+ * one page apart. All of it reaches the allocator and a handoff, the touching
+ * parts share an entry, and devices registering after it still find room in
+ * the map.
  */
 #define FRAGMENTED_BASE 0x72000000U
-#define FRAGMENTED_SINGLES 1536U
+#define FRAGMENTED_SINGLES (MEM_MAP_MAX-2U)
 static void fragmented_hotplug(void){
 	const uint64_t mmio=UINT64_C(0x5000000000);
-	const uintn_t singles=FRAGMENTED_BASE+0x100000U;
+	const uintn_t singles=FRAGMENTED_BASE+4U*PAGE_SIZE;
 	mm_page_hotplug_part*parts;
 	memory_map item;
 	size_t count=3U+FRAGMENTED_SINGLES,bytes=0,managed=0,windows=0;
@@ -501,7 +501,7 @@ static void fragmented_hotplug(void){
 	for(size_t i=0;i<FRAGMENTED_SINGLES;i++)
 		parts[3+i]=(mm_page_hotplug_part){.phys=singles+i*2U*PAGE_SIZE,.len=PAGE_SIZE};
 	for(size_t i=0;i<count;i++)bytes+=parts[i].len;
-	check(mm_phy_release_reserved(FRAGMENTED_BASE,0x1000000U,"fdt-rsv-reg")==0,
+	check(mm_phy_release_reserved(FRAGMENTED_BASE,0x2000000U,"fdt-rsv-reg")==0,
 	      "release the fixture's room for the hotplug list");
 	check(mm_hotplug_add_parts(parts,count,NULL)==bytes,
 	      "a hotplug list longer than the physical map is added whole");

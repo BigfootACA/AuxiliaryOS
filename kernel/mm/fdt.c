@@ -292,7 +292,7 @@ void mm_fdt_alloc_reserved_memory(void){
 		for(int i=0;fdt_get_reserved_alloc(fdt_address,r,i,&start,&length,&size,&alignment);i++){
 			if(!mm_fdt_alloc_range(start,length,size,alignment,nomap,&base)){
 				if(!nomap){
-					log_warn("mm-fdt: no free range for dynamic reserved memory %d",r);
+					log_warn("no free range for dynamic reserved memory %d",r);
 					continue;
 				}
 				log_error("no safe range for dynamic reserved memory node %d allocation %d",r,i);
@@ -301,7 +301,7 @@ void mm_fdt_alloc_reserved_memory(void){
 			}
 			if(mm_fdt_reserve_region(i,base,size,mm_fdt_reserved_flags(fdt_address,r))!=0){
 				if(!nomap){
-					log_warn("mm-fdt: cannot reserve dynamic memory node %d",r);
+					log_warn("cannot reserve dynamic memory node %d",r);
 					continue;
 				}
 				log_error("cannot reserve dynamic memory at 0x%"FMT_H64,base);
@@ -312,7 +312,7 @@ void mm_fdt_alloc_reserved_memory(void){
 				log_debug("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
 			else{
 				if(!nomap){
-					log_warn("mm-fdt: cannot retain dynamic memory node %d",r);
+					log_warn("cannot retain dynamic memory node %d",r);
 					continue;
 				}
 				log_error("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);

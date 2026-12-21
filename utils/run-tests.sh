@@ -2126,7 +2126,7 @@ run_nomap_failure_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	boot_args=$(gadget_cmdline "loglevel=6 panic=-1")||{
+	boot_args=$(gadget_cmdline "loglevel=6 panic=-1 bootserial=serial0")||{
 		echo "FAIL $name: cannot assemble a boot command line"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -2177,7 +2177,7 @@ run_alloc_ranges_failure_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	boot_args=$(gadget_cmdline "loglevel=6 panic=-1")||{
+	boot_args=$(gadget_cmdline "loglevel=6 panic=-1 bootserial=serial0")||{
 		echo "FAIL $name: cannot assemble a boot command line"
 		FAILURES=$((FAILURES+1))
 		return 1
