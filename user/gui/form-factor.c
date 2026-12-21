@@ -90,7 +90,8 @@ static bool gui_display_is_large(const gui_display_info*display){
 gui_form_factor gui_form_factor_select(
 	shell_prefs_mode mode,const gui_display_info*display
 ){
-	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD)
+	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
+		mode==SHELL_PREFS_MODE_CAR)
 		return GUI_FORM_FACTOR_PHONE;
 	if(mode==SHELL_PREFS_MODE_TABLET)return GUI_FORM_FACTOR_TABLET;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return GUI_FORM_FACTOR_DESKTOP;
