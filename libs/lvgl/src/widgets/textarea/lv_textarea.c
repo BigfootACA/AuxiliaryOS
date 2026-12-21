@@ -523,24 +523,27 @@ void lv_textarea_set_cursor_pos(lv_obj_t * obj, int32_t pos)
     /*The text area needs to have it's final size to see if the cursor is out of the area or not*/
 
     /*Check the top*/
+    lv_display_t * disp = lv_obj_get_display(obj);
+    lv_anim_enable_t anim_en = (disp && lv_display_is_invalidation_enabled(disp)) ?
+                               LV_ANIM_ON : LV_ANIM_OFF;
     int32_t font_h = lv_font_get_line_height(font);
     if(cur_pos.y < lv_obj_get_scroll_top(obj)) {
-        lv_obj_scroll_to_y(obj, cur_pos.y, LV_ANIM_ON);
+        lv_obj_scroll_to_y(obj, cur_pos.y, anim_en);
     }
     /*Check the bottom*/
     int32_t h = lv_obj_get_content_height(obj);
-    if(cur_pos.y + font_h - lv_obj_get_scroll_top(obj) > h) {
-        lv_obj_scroll_to_y(obj, cur_pos.y - h + font_h, LV_ANIM_ON);
+    if(h > 0 && cur_pos.y + font_h - lv_obj_get_scroll_top(obj) > h) {
+        lv_obj_scroll_to_y(obj, cur_pos.y - h + font_h, anim_en);
     }
 
     /*Check the left*/
     if(cur_pos.x < lv_obj_get_scroll_left(obj)) {
-        lv_obj_scroll_to_x(obj, cur_pos.x, LV_ANIM_ON);
+        lv_obj_scroll_to_x(obj, cur_pos.x, anim_en);
     }
     /*Check the right*/
     int32_t w = lv_obj_get_content_width(obj);
-    if(cur_pos.x + font_h - lv_obj_get_scroll_left(obj) > w) {
-        lv_obj_scroll_to_x(obj, cur_pos.x - w + font_h, LV_ANIM_ON);
+    if(w > 0 && cur_pos.x + font_h - lv_obj_get_scroll_left(obj) > w) {
+        lv_obj_scroll_to_x(obj, cur_pos.x - w + font_h, anim_en);
     }
 
     ta->cursor.valid_x = cur_pos.x;
@@ -1054,6 +1057,9 @@ static void lv_textarea_event(const lv_obj_class_t * class_p, lv_event_t * e)
     if(code == LV_EVENT_FOCUSED) {
         start_cursor_blink(obj);
     }
+    else if(code == LV_EVENT_DEFOCUSED) {
+        lv_anim_delete(obj, cursor_blink_anim_cb);
+    }
     else if(code == LV_EVENT_KEY) {
         uint32_t c = *((uint32_t *)lv_event_get_param(e)); /*uint32_t because can be UTF-8*/
         if(c == LV_KEY_RIGHT)
@@ -1200,7 +1206,7 @@ static void start_cursor_blink(lv_obj_t * obj)
 {
     lv_textarea_t * ta = (lv_textarea_t *)obj;
     uint32_t blink_time = lv_obj_get_style_anim_duration(obj, LV_PART_CURSOR);
-    if(blink_time == 0) {
+    if(blink_time == 0 || !lv_obj_has_state(obj, LV_STATE_FOCUSED)) {
         lv_anim_delete(obj, cursor_blink_anim_cb);
         ta->cursor.show = 1;
     }

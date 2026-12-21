@@ -1623,14 +1623,25 @@ int gui_window_client_set_secure_input(
 	return gui_window_client_change(client,"SetSecureInput",&args,cookie);
 }
 
+int gui_window_client_set_opacity_deferred(
+	gui_window_client *client, uint8_t opacity, bool defer, uint64_t cookie
+)
+{
+	ipcbus_writer args;
+
+	if (gui_window_client_require_window(client) < 0)
+		return -1;
+	gui_window_args(client, &args);
+	gui_window_arg_int(&args, "opacity", opacity);
+	if (defer)
+		gui_window_arg_bool(&args, "defer", true);
+	return gui_window_client_change(client, "SetOpacity", &args, cookie);
+}
+
 int gui_window_client_set_opacity(
 	gui_window_client*client,uint8_t opacity,uint64_t cookie
 ){
-	ipcbus_writer args;
-	if(gui_window_client_require_window(client)<0)return -1;
-	gui_window_args(client,&args);
-	gui_window_arg_int(&args,"opacity",opacity);
-	return gui_window_client_change(client,"SetOpacity",&args,cookie);
+	return gui_window_client_set_opacity_deferred(client, opacity, false, cookie);
 }
 
 int gui_window_client_restack(

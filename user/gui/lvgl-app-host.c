@@ -179,8 +179,10 @@ static int aux_lv_app_present_now(aux_lv_window *window, lv_obj_t *screen,
 	}
 	display = lv_obj_get_display(screen);
 	if (display) {
-		if (force_full || !display->inv_p)
+		if (force_full)
 			lv_obj_invalidate(screen);
+		else if (!display->inv_p)
+			return aux_lv_window_present(window);
 		lv_refr_now(display);
 	}
 	return aux_lv_window_present(window);

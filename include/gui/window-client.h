@@ -499,6 +499,10 @@ extern int gui_window_client_set_secure_input(
 extern int gui_window_client_set_opacity(
 	gui_window_client*client,uint8_t opacity,uint64_t cookie
 );
+extern int gui_window_client_set_opacity_deferred(
+	struct gui_window_client *client, uint8_t opacity,
+	bool defer, uint64_t cookie
+);
 /*
  * Hands the kernel's boot logo over: WINDOW_BOOT_LOGO_EXIT moves it onto the
  * size x size square at (x,y) on the output, or with size 0 shrinks it away,

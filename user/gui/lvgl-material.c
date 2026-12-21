@@ -357,7 +357,8 @@ static void aux_m3_styles_controls(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_outline_color(&s->field_focused, c->primary);
 	lv_style_set_outline_opa(&s->field_focused, LV_OPA_COVER);
 	lv_style_set_text_color(&s->field_placeholder,c->on_surface_variant);
-	lv_style_set_border_color(&s->field_cursor,c->primary);
+	lv_style_set_border_color(&s->field_cursor, c->primary);
+	lv_style_set_anim_duration(&s->field_cursor, 500);
 	lv_style_set_bg_color(&s->text_selected,c->primary_container);
 	lv_style_set_text_color(&s->text_selected,c->on_primary_container);
 
@@ -721,7 +722,7 @@ static bool aux_m3_apply_controls(lv_obj_t*obj){
 		aux_m3_add(obj,&s->field_focused,LV_STATE_FOCUSED);
 		aux_m3_add(obj,&s->scrollbar,LV_PART_SCROLLBAR);
 		aux_m3_add(obj,&s->field_placeholder,LV_PART_TEXTAREA_PLACEHOLDER);
-		aux_m3_add(obj,&s->field_cursor,LV_PART_CURSOR);
+		aux_m3_add(obj, &s->field_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
 		aux_m3_add(obj,&s->text_selected,LV_PART_SELECTED);
 		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_CLICKED, NULL);
 		lv_obj_add_event_cb(obj, aux_m3_textarea_ime_cb, LV_EVENT_FOCUSED, NULL);
