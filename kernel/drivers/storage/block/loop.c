@@ -975,7 +975,6 @@ static int loop_configure_prepare_locked(unsigned index,
 		prepared->block,loop->direct_io);
 	loop->disk.read_only=config->read_only;
 	loop->disk.private_copy=config->private_copy;
-	loop->disk.write_caching=!config->read_only;
 	loop->disk.no_media=false;
 	loop->disk.no_partition_scan=!config->partscan;
 	spinlock_unlock(&loop->disk.lifetime_lock);

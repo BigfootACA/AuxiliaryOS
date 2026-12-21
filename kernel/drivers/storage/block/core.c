@@ -20,7 +20,6 @@
 #include<kernel/time/timer.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/soc/cpu.h>
-#include<kernel/task/task-api.h>
 #include<stdlib.h>
 #include<stdio.h>
 
@@ -1316,10 +1315,14 @@ int submit_bio(bio*b){
 		goto done;
 	}
 	opf=b->opf;
-	if(b->op==BIO_WRITE)
+	if(b->op==BIO_WRITE&&!b->disk->write_caching)
+		opf&=~(REQ_PREFLUSH|REQ_FUA);
+	if(b->op==BIO_WRITE&&b->disk->write_caching){
 		post_flush=!!(opf&REQ_FUA)&&!q->limits.fua_supported;
+	}
 	barrier=b->op==BIO_FLUSH||b->op==BIO_RESET||
-		(b->op==BIO_WRITE&&(opf&(REQ_PREFLUSH|REQ_FUA)));
+		(b->op==BIO_WRITE&&b->disk->write_caching&&
+		 (opf&(REQ_PREFLUSH|REQ_FUA)));
 	*req=(request){
 		.bios=b,.bio_tail=b,.queue=q,.sector=b->sector,.bytes=b->bytes,
 		.vec_count=b->vec_count,.op=b->op,.opf=opf,.post_flush=post_flush,

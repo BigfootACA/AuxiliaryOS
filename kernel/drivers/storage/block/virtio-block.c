@@ -25,7 +25,6 @@
 #include<kernel/core/initdata.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
-#include"virtio-block-private.h"
 
 #include<kernel/storage/virtio-block-test.h>
 #include"virtio-block-private.h"
@@ -36,6 +35,10 @@
 #define VIRTIO_BLK_F_RO 5
 #define VIRTIO_BLK_F_BLK_SIZE 6
 #define VIRTIO_BLK_F_FLUSH 9
+#define VIRTIO_BLK_T_IN 0
+#define VIRTIO_BLK_T_OUT 1
+#define VIRTIO_BLK_T_FLUSH 4
+#define VIRTIO_BLK_T_GET_ID 8
 #define VIRTIO_BLK_S_OK 0
 #define VIRTIO_BLK_S_IOERR 1
 #define VIRTIO_BLK_S_UNSUPP 2
@@ -151,29 +154,20 @@ static bool vblk_queue_completed_locked(virtio_blk*blk,vblk_request*request){
 	blk->completed_tail=request;
 	return true;
 }
-
-int virtio_blk_validate_used(uint32_t type,uint32_t used,size_t bytes){
-	size_t maximum;
-	if(bytes>UINT32_MAX-1U)return EOVERFLOW;
-	maximum=type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID?bytes+1U:1U;
-	if(used<1U||used>maximum||
-		(type!=VIRTIO_BLK_T_IN&&type!=VIRTIO_BLK_T_GET_ID&&used!=1U))
-		return EPROTO;
-	if(type==VIRTIO_BLK_T_IN&&used!=maximum)return EPROTO;
-	return 0;
-}
-
 static int vblk_request_status(virtio_blk*blk,vblk_request*request){
 	bio*b=request?request->bio:NULL;
+	uint32_t max_used;
 	int r;
 	if(unlikely(!b))return EINVAL;
 	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)))return ENODEV;
-	if(unlikely((r=virtio_blk_validate_used(
-		request->type,request->used,b->bytes
-	))!=0)){
-		log_debug("request type %u returned invalid used length %u",
-			request->type,request->used);
-		return r;
+	max_used=(request->type==VIRTIO_BLK_T_IN||request->type==VIRTIO_BLK_T_GET_ID)?
+		(uint32_t)b->bytes+1U:1U;
+	if(unlikely(request->used<1U||request->used>max_used||
+		(request->type!=VIRTIO_BLK_T_IN&&request->type!=VIRTIO_BLK_T_GET_ID&&
+		request->used!=1U))){
+		log_debug("request type %u returned invalid used length %u (maximum %u)",
+			request->type,request->used,max_used);
+		return EPROTO;
 	}
 	r=vblk_status(*request->status);
 	if(unlikely(r!=0))log_debug(
@@ -392,7 +386,7 @@ static int vblk_flush(gendisk*d){
 	bio b={.disk=d,.op=BIO_FLUSH};
 	if(unlikely(!blk))RET(EINVAL);
 	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
-	if(!(blk->vdev->features&BIT(VIRTIO_BLK_F_FLUSH)))RET(ENOTSUP);
+	if(!(blk->vdev->features&BIT(VIRTIO_BLK_F_FLUSH)))return 0;
 	return vblk_submit_sync(blk,&b,VIRTIO_BLK_T_FLUSH);
 }
 
@@ -732,7 +726,6 @@ static int vblk_probe(virtio_device*vdev){
 	blk->disk.capacity=capacity;
 	blk->disk.logical_block_size=block_size;
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
-	blk->disk.write_caching=!!(vdev->features&BIT(VIRTIO_BLK_F_FLUSH));
 	blk->disk.queue=&blk->queue;
 	blk->disk.ops=&vblk_ops;
 	blk->disk.private=blk;
