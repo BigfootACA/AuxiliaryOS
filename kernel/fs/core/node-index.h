@@ -18,6 +18,7 @@ typedef struct fs_node_entry{
 
 extern void*fs_node_find(fs_node_index*index,uint64_t key);
 extern void*fs_node_first(fs_node_index*index);
+extern void*fs_node_next(fs_node_index*index,fs_node_entry*entry);
 extern int fs_node_insert(fs_node_index*index,fs_node_entry*entry,uint64_t key,void*value);
 extern void fs_node_erase(fs_node_index*index,fs_node_entry*entry);
 extern void fs_node_index_destroy(fs_node_index*index);

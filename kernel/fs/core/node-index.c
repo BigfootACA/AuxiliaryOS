@@ -25,6 +25,17 @@ void*fs_node_first(fs_node_index*index){
 	return NULL;
 }
 
+void*fs_node_next(fs_node_index*index,fs_node_entry*entry){
+	list*l=list_next(&entry->hash);
+	if(l){container_val(next,l,fs_node_entry,hash);return next->value;}
+	if(!index->table.nbuckets)return NULL;
+	for(size_t i=(node_hash(entry->key)&(index->table.nbuckets-1))+1;i<index->table.nbuckets;i++){
+		l=index->table.buckets[i];
+		if(l){container_val(next,l,fs_node_entry,hash);return next->value;}
+	}
+	return NULL;
+}
+
 int fs_node_insert(fs_node_index*index,fs_node_entry*entry,uint64_t key,void*value){
 	if(!index->table.buckets){
 		index->table.buckets=mm_slab_alloc_flags(16*sizeof(list*),0);
