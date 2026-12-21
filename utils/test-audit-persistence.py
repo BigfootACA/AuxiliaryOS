@@ -47,7 +47,7 @@ def boot(name):
                          initrd="test-initramfs-concat.cpio", smp=1)
     try:
         guest.command("mkdir -p /data")
-        guest.command("mount -t ext2 /dev/vda /data")
+        guest.command("mount -w -t ext2 /dev/vda /data")
     except Exception:
         guest.close()
         raise
