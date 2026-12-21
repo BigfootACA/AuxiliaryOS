@@ -1874,27 +1874,26 @@ static void block_selftest(void){
 			check(blk_write(range_disk,4U,data,sizeof(data))==EBUSY,"reject an overlapping raw write");
 			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"allow the claim holder to write its range");
 			check(blk_write_owner(range_disk,4U,data,sizeof(data),&token)==EBUSY,"reject a foreign holder write");
-			int raw=blk_raw_write_begin(range_disk,&token);
-			check(raw==EBUSY,"whole-disk raw access refuses mounted ranges");
-			if(!raw)blk_raw_write_end(range_disk,&token);
-			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"range holder can still write");
 			blk_release_range(range_disk,&range_disk,4U,4U);
 			check(!blk_claim(range_disk,&token),"acquire a persistent whole-disk claim");
-			check(blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock)==EBUSY,
 				"owner-aware raw I/O rejects an existing persistent claim");
 			blk_release(range_disk,&token);
 			check(!blk_claim_range(range_disk,&range_disk,4U,4U),"restore the mount range claim");
-			raw=blk_raw_write_begin(range_disk,&token);
-			check(raw==EBUSY,"ordinary raw I/O refuses a partial range claim");
-			if(!raw)blk_raw_write_end(range_disk,&token);
+			check(!blk_raw_write_begin(range_disk,&range_disk),"coordinate raw I/O alongside mounted ranges");
+			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
+			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&range_disk),"raw coordination allows disjoint writes");
+			blk_raw_write_end(range_disk,&range_disk);
+			check(!blk_raw_write_begin(range_disk,&token),"ordinary raw I/O begins without a transaction");
+			blk_raw_write_end(range_disk,&token);
 			check(!blk_transaction_begin(range_disk,&token,8U,2U),"begin a block transaction");
-			check(blk_raw_write_begin_owner(range_disk,&range_disk,&range_disk,&took_lock)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&range_disk,&range_disk,&took_lock)==EBUSY,
 				"reject ordinary raw I/O while a transaction is active");
 			check(blk_raw_write_begin(range_disk,&token)==EBUSY,
 				"reject foreign raw I/O while a transaction is active");
-			check(blk_raw_write_begin_owner(range_disk,&token,NULL,&took_lock)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&token,NULL,&took_lock)==EBUSY,
 				"reject a null owner while a transaction is active");
-			check(blk_raw_write_begin_owner(range_disk,&range_disk,&token,&took_lock)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&range_disk,&token,&took_lock)==EBUSY,
 				"reject a transaction owner with the wrong raw token");
 			if(blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock)==0){
 				check(!took_lock,"transaction owner reuses its raw lock");
@@ -1923,11 +1922,11 @@ static void block_selftest(void){
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
 			check(blk_write_owner(range_disk,0,data,sizeof(data),&token)==EBUSY,"reject transaction writes outside its range");
 			check(!blk_write_owner(range_disk,9U,data,sizeof(data),&token),"allow transaction writes inside its range");
-			check(blk_transaction_end(range_disk,&token)==0&&
-				!range_disk->raw_io_lock.held&&!range_disk->transaction_owner,
-				"transaction end releases ownership after the writer drains");
-			check(blk_transaction_end(range_disk,&token)==EBUSY,
-				"second transaction end rejects stale ownership");
+				check(blk_transaction_end(range_disk,&token)==0&&
+					!range_disk->raw_io_lock.held&&!range_disk->transaction_owner,
+					"transaction end releases ownership after the writer drains");
+				check(blk_transaction_end(range_disk,&token)==EBUSY,
+					"second transaction end rejects stale ownership");
 			{
 				file*handle=NULL;
 				check(!file_open(NULL,&handle,"/dev/range-protect",FILE_RW),
@@ -1941,7 +1940,6 @@ static void block_selftest(void){
 					blk_raw_write_end(range_disk,&range_disk);
 				}
 			}
-
 			check(blk_claim_shared(range_disk)==EBUSY,"exclusive ranges reject whole-disk readers");
 			bio_vec vec={.data=data,.len=sizeof(data)};
 			bio request={.disk=range_disk,.sector=4U,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
