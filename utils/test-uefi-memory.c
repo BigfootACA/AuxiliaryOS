@@ -80,9 +80,9 @@ static uintn_t mapping_failure;
 static bool valid_st,valid_rt;
 static uint8_t tree[16384];
 #define STALE_MAP_COUNT 4097U
-#define LARGE_MAP_COUNT 2000U
-#define MEDIUM_MAP_COUNT 1023U
-#define TEST_MAP_COUNT STALE_MAP_COUNT
+#define LARGE_MAP_COUNT (MEM_MAP_MAX-MM_PHY_MAP_POST_UEFI_FREE_SLOTS+64U)
+#define MEDIUM_MAP_COUNT (MEM_MAP_MAX-MM_PHY_MAP_POST_UEFI_FREE_SLOTS+8U)
+#define TEST_MAP_COUNT ((STALE_MAP_COUNT>LARGE_MAP_COUNT)?STALE_MAP_COUNT:LARGE_MAP_COUNT)
 #define EXISTING_MAP_COUNT (MEM_MAP_MAX - 2U)
 static efi_memory_descriptor descriptors[TEST_MAP_COUNT];
 static efi_runtime_services rt;
@@ -106,6 +106,12 @@ void mm_mmu_update(memory_map*m){(void)m;}
 int kexec_reserve_physical(uint64_t base,size_t size){
 	(void)base;(void)size;
 	return 0;
+}
+void mm_fmreclaim_early(void){}
+bool mm_phy_early_alias_complete(void){return true;}
+uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len){
+	(void)base;(void)len;
+	return UINT64_MAX;
 }
 void mm_print_phy_map(void){}
 static void setup(bool stopped,unsigned count){
@@ -591,9 +597,9 @@ static void stale_map_regression(void)
 		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
 	add_memory_source();
 	expect_capacity_decline();
-	puts("1023-range EFI memory map declined with existing ranges");
+	printf("%u-range EFI memory map declined before import\n", MEDIUM_MAP_COUNT);
 
-	const unsigned counts[] = {513, 768, 1023, 1024};
+	const unsigned counts[] = {MEM_MAP_MAX/2U+1U,MEM_MAP_MAX*3U/4U,MEM_MAP_MAX-1U,MEM_MAP_MAX};
 	for (unsigned i = 0; i < ARRAY_SIZE(counts); i++) {
 		unsigned count = counts[i];
 		setup(false, count);
@@ -603,15 +609,16 @@ static void stale_map_regression(void)
 		add_existing_ranges(EXISTING_MAP_COUNT);
 		expect_panic_message("memory map exceeds physical ranges while DMA is active");
 	}
-	puts("513..1024-range EFI maps declined before strict import");
+	printf("%u..%u-range EFI maps declined before strict import\n",
+		counts[0], counts[ARRAY_SIZE(counts)-1]);
 
-	setup(false, 513);
-	for (unsigned i = 0; i < 513; i++)
+	setup(false, LARGE_MAP_COUNT);
+	for (unsigned i = 0; i < LARGE_MAP_COUNT; i++)
 		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
 	expect_panic_message("memory map exceeds physical ranges while DMA is active");
 
-	setup(true, 513);
-	for (unsigned i = 0; i < 513; i++)
+	setup(true, LARGE_MAP_COUNT);
+	for (unsigned i = 0; i < LARGE_MAP_COUNT; i++)
 		descriptors[i].physical_start.uintn = 0x1000000 + i * 4 * PAGE_SIZE;
 	add_memory_source();
 	expect_capacity_decline();
@@ -627,7 +634,8 @@ static void stale_map_regression(void)
 		add_existing_ranges(EXISTING_MAP_COUNT);
 		expect_capacity_decline();
 	}
-	puts("513..1024-range EFI maps declined with existing ranges");
+	printf("%u..%u-range EFI maps declined with existing ranges\n",
+		counts[0], counts[ARRAY_SIZE(counts)-1]);
 
 	setup(true, 1);
 	descriptors[0].physical_start.uintn = 0x70000000;
@@ -638,8 +646,8 @@ static void stale_map_regression(void)
 	expect_capacity_decline();
 	puts("EFI map declined before mandatory kernel/FDT/nullptr ranges");
 
-	setup(false, 1024);
-	for (unsigned i = 0; i < 1024; i++)
+	setup(false, MEM_MAP_MAX);
+	for (unsigned i = 0; i < MEM_MAP_MAX; i++)
 		descriptors[i].physical_start.uintn = 0x30000000 + i * 4 * PAGE_SIZE;
 	add_existing_ranges(EXISTING_MAP_COUNT);
 	expect_panic_message("memory map exceeds physical ranges while DMA is active");
@@ -910,7 +918,7 @@ int main(int argc,char**argv){
 		else if(!strcmp(argv[1],"unsorted"))unsorted_map();
 		else if(!strcmp(argv[1],"map-validation"))map_validation();
 		else if(!strcmp(argv[1],"fragmentation")){
-			setup(false, MEM_MAP_MAX + 20);
+			setup(false, LARGE_MAP_COUNT);
 			expect_panic_message("memory map exceeds physical ranges while DMA is active");
 		}
 		else if(!strcmp(argv[1],"stale-map"))
@@ -967,7 +975,7 @@ int main(int argc,char**argv){
 	setup(false,2);descriptors[1].physical_start=descriptors[0].physical_start;
 	expect_panic(scan,"memory map unavailable");
 	setup(false,1);expect_panic(mm_scan_memory_uefi,"memory map unavailable");
-	setup(false, MEM_MAP_MAX + 20);
+	setup(false, LARGE_MAP_COUNT);
 	expect_panic_message("memory map exceeds physical ranges while DMA is active");
 	setup(false,1);
 	for(unsigned i=0;i<MEM_MAP_MAX-1;i++)assert(!mm_add_phy_mem_simple("fragment",MEM_RESERVED,
@@ -980,7 +988,7 @@ int main(int argc,char**argv){
 	setup(true,1);mapping_failure=(uintptr_t)descriptors;
 	expect_panic_reason(scan,"no alternate RAM source");
 	assert(!efi_rt.map.map);
-	setup(true,MEM_MAP_MAX+20);
+	setup(true,LARGE_MAP_COUNT);
 	expect_panic_message("no alternate RAM source");
 	retained_initrd(true);retained_initrd(false);
 	fdt_reservation_failures();
