@@ -399,20 +399,14 @@ static void fmreclaim_fdt_source_cases(struct fmp_run*runs,
 }
 
 static void fmreclaim_capacity_overflow_case(void){
-	size_t total=MM_PAGE_BOOT_MAX_RANGES*4U+1U,capacity,n,capacity_count=0;
-	uint64_t base=FAKE_BASE+UINT64_C(0x1000000);
-	memory_map map={
-		.base=base,.size=(MM_PAGE_BOOT_MAX_RANGES*2U+2U)*PAGE_SIZE,
-		.type=MEM_AVAILABLE,.flags={.num=MEM_FLAG_RW},
-	};
+	size_t total=MM_PAGE_BOOT_MAX_RANGES*4U+1U,capacity,n;
 	struct fmp_ent*entries=NULL;
 	struct fmp_run*runs=NULL;
 	uint64_t(*stat)[FMP_KINDS]=NULL;
-	strlcpy(map.name,"fmreclaim capacity",sizeof(map.name));
-	bool active=mm_phy_map_capacity_begin(&map,1);
-	check(active,"activate the over-capacity physical-map fixture");
-	if(!active)return;
 	capacity=fmreclaim_run_capacity_for_test();
+	check(capacity>0&&capacity<total&&capacity<=MM_PAGE_BOOT_MAX_RANGES,
+		"the production map leaves room for a bounded probe table");
+	if(!capacity||capacity>=total||capacity>MM_PAGE_BOOT_MAX_RANGES)return;
 	entries=malloc(total*sizeof(*entries));
 	runs=malloc(total*sizeof(*runs));
 	stat=malloc(sizeof(uint64_t)*FMP_STATS*FMP_KINDS);
@@ -427,16 +421,13 @@ static void fmreclaim_capacity_overflow_case(void){
 	reset();
 	fake_any_map=true;
 	n=fmreclaim_early_for_test(&fake_ops,entries,total,runs,total,stat);
-	check(capacity<total&&capacity<=MM_PAGE_BOOT_MAX_RANGES&&n==capacity&&
-		fake_adds==capacity&&fake_pattern_maps==capacity&&
+	check(n==capacity&&fake_adds==capacity&&fake_pattern_maps==capacity&&
 		stat[FMP_SKIP][7]==total-capacity,
 		"the run-capacity boundary keeps every excess page quarantined");
 	done:
 	free(entries);
 	free(runs);
 	free(stat);
-	check(mm_phy_map_capacity_end(&capacity_count)&&capacity_count==1,
-		"close the over-capacity physical-map fixture");
 }
 
 static void fmreclaim_capacity_preflight_case(const struct fmp_ent*entry,
