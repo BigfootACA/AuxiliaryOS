@@ -545,7 +545,19 @@ for arg in args:
 with open(os.environ['FAKE_BOOTS'], 'a') as log:
     log.write(json.dumps(args) + '\n')
 cpus = int(args[args.index('-smp') + 1])
-output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
+def serial_log_path(arguments):
+    for index, arg in enumerate(arguments):
+        if arg != '-chardev':
+            continue
+        fields = arguments[index + 1].split(',')
+        if 'id=serial0' not in fields:
+            continue
+        for field in fields:
+            if field.startswith('path='):
+                return Path(field[5:])
+    serial = arguments[arguments.index('-serial') + 1]
+    return Path(serial.removeprefix('file:'))
+output = serial_log_path(args)
 if '-append' not in args:
     esp = next(Path(arg.split('file=fat:rw:', 1)[1].split(',', 1)[0])
                for arg in args if 'file=fat:rw:' in arg)
