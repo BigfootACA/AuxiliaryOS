@@ -11617,7 +11617,8 @@ static void test_sensor_inherited_mapping(void)
 	child = -1;
 out:
 	check(triggered, "privileged observer receives inherited-mapping fixture change");
-	check(triggered && status == 0, "credential drop revokes inherited sensor pool mapping");
+	check(triggered && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+		"credential drop revokes inherited sensor pool mapping");
 	if (status)
 		printf("sensor inherited-mapping child status: %d\n", status);
 	if (child_go[1] >= 0)
@@ -11718,7 +11719,8 @@ static void test_sensor_inherited_reply(void)
 	child = -1;
 out:
 	check(received, "privileged sensor Read returns fixture sample in pool");
-	check(received && status == 0, "credential drop revokes inherited sensor reply");
+	check(received && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+		"credential drop revokes inherited sensor reply");
 	if (status)
 		printf("sensor inherited-reply child status: %d\n", status);
 	if (child_go[1] >= 0)
