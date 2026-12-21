@@ -28,6 +28,16 @@ void spinlock_unlock(spinlock*s){
 	s->val=0;
 }
 
+uintn_t spinlock_lock_irqsave(spinlock*s){
+	spinlock_lock(s);
+	return 0;
+}
+
+void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
+	(void)flags;
+	spinlock_unlock(s);
+}
+
 int wait_queue_wait_guarded(wait_queue*q,spinlock*guard){
 	if(q!=&root.raw_io_lock.wait||guard!=&root.raw_io_lock.lock||!guard->val||
 	   root.in_flight!=1||part.in_flight!=(target==&part))__builtin_trap();

@@ -108,8 +108,8 @@ static int raw_begin(
 			root->raw_write_claim=false;
 			root->raw_write_unprotected=true;
 			r=0;
-		}else if(!current_nested&&
-			(root->shared_claim_count||blk_range_claim_partial_locked(root)))r=EBUSY;
+		}else if(root->shared_claim_count||
+			(!current_nested&&disk==root&&blk_range_claim_partial_locked(root)))r=EBUSY;
 		else if(!current_nested&&owner==token&&root->partition_editor==token){
 			root->raw_owner=token;
 			root->raw_claim_token=token;

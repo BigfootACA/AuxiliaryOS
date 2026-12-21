@@ -56,6 +56,16 @@ void spinlock_unlock(spinlock*s){
 	s->val=0;
 }
 
+uintn_t spinlock_lock_irqsave(spinlock*s){
+	spinlock_lock(s);
+	return 0;
+}
+
+void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
+	(void)flags;
+	spinlock_unlock(s);
+}
+
 int wait_queue_wait_guarded(wait_queue*q,spinlock*guard){
 	(void)q;
 	(void)guard;
@@ -142,6 +152,11 @@ void blk_release_range(gendisk*d,void*holder,sector_t start,sector_t count){
 }
 
 bool blk_range_claim_partition_locked(gendisk*root){
+	(void)root;
+	return claims!=releases;
+}
+
+bool blk_range_claim_partial_locked(gendisk*root){
 	(void)root;
 	return claims!=releases;
 }
