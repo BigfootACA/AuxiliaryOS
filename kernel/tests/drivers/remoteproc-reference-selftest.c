@@ -3,9 +3,11 @@
 #include<string.h>
 #include<stdlib.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/kexec.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/mm/pinned.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
@@ -14,6 +16,7 @@ static bool test_firmware_available;
 static bool test_autoboot_defer;
 static const uint8_t test_firmware_data[]="x";
 static unsigned test_start_count,test_stop_count;
+static int test_stop_error;
 static unsigned test_subdev_stop_count;
 static int test_subdev_stop_error;
 static bool test_subdev_last_crashed;
@@ -49,13 +52,161 @@ static int start_test_firmware(remoteproc*rproc){
 static int stop_test_firmware(remoteproc*rproc){
 	(void)rproc;
 	test_stop_count++;
-	return 0;
+	return test_stop_error;
 }
 
 static const remoteproc_ops ops={
 	.request_firmware=request_test_firmware,
 	.load=load,.start=start_test_firmware,.stop=stop_test_firmware,
 };
+
+typedef struct remoteproc_handoff_test_backend{
+	bool devices_offline;
+	unsigned commits;
+}remoteproc_handoff_test_backend;
+
+static int remoteproc_handoff_test_prepare(kexec_plan*plan,void*context){
+	remoteproc_handoff_test_backend*backend=context;
+	int r;
+	(void)plan;
+	if((r=device_handoff_take_offline())==0)backend->devices_offline=true;
+	return r;
+}
+
+static int remoteproc_handoff_test_quiesce(kexec_plan*plan,void*context){
+	(void)plan;(void)context;
+	return 0;
+}
+
+static void remoteproc_handoff_test_rollback(kexec_plan*plan,void*context){
+	remoteproc_handoff_test_backend*backend=context;
+	(void)plan;
+	if(backend->devices_offline)device_handoff_bring_online();
+	backend->devices_offline=false;
+}
+
+static void remoteproc_handoff_test_release(kexec_plan*plan,void*context){
+	remoteproc_handoff_test_backend*backend=context;
+	(void)plan;
+	if(backend->devices_offline)device_handoff_bring_online();
+	backend->devices_offline=false;
+}
+
+static void remoteproc_handoff_test_commit(kexec_plan*plan,void*context){
+	remoteproc_handoff_test_backend*backend=context;
+	(void)plan;
+	backend->commits++;
+}
+
+static const kexec_backend_ops remoteproc_handoff_test_ops={
+	.name="remoteproc-handoff-selftest",
+	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|
+		KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|
+		KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+	.prepare=remoteproc_handoff_test_prepare,
+	.quiesce=remoteproc_handoff_test_quiesce,
+	.rollback=remoteproc_handoff_test_rollback,
+	.release=remoteproc_handoff_test_release,
+	.commit=remoteproc_handoff_test_commit,
+};
+
+static int remoteproc_handoff_test_plan(kexec_plan**out,mm_pinned_region**memory,
+	remoteproc_handoff_test_backend*backend){
+	kexec_target target;
+	int r;
+	if(!out||!memory||!backend)return EINVAL;
+	*out=NULL,*memory=NULL;
+	if(!(*memory=mm_pinned_alloc(1)))return errno?:ENOMEM;
+	uint64_t physical=mm_pinned_phys(*memory);
+	target=(kexec_target){
+		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
+		.level=KEXEC_LEVEL_EL1,
+		.pc=physical,
+		.sp=physical+2U*PAGE_SIZE,
+	};
+	*out=kexec_plan_create(&target);
+	if(!*out){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	r=kexec_plan_preserve(*out,*memory,0,2U*PAGE_SIZE,
+		KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
+	if(r)goto fail;
+	return 0;
+fail:
+	if(*out)(void)kexec_plan_destroy(*out);
+	mm_pinned_unref(*memory);
+	*out=NULL,*memory=NULL;
+	return r;
+}
+
+static void test_remoteproc_handoff_refs(unsigned*passed,unsigned*failed){
+	device dev={0};
+	remoteproc rproc={0};
+	mm_pinned_region*memory=NULL;
+	kexec_plan*plan=NULL;
+	remoteproc_handoff_test_backend backend={0};
+	unsigned stop_before;
+	int error;
+	#define handoff_check(c,s) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",s);}}while(0)
+	test_firmware_available=true;
+	test_stop_error=0;
+	test_start_count=test_stop_count=0;
+	error=remoteproc_init(&rproc,&dev,"remoteproc-handoff-reference",&ops,"unused.mdt",NULL,false);
+	if(!error)error=remoteproc_register(&rproc);
+	handoff_check(!error,"register the handoff reference processor");
+	if(error)goto out;
+	error=remoteproc_boot(&rproc);
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&rproc.power==1U,
+		"start the handoff reference processor");
+	error=remoteproc_boot(&rproc);
+	handoff_check(!error&&rproc.power==2U,"take a second running power reference");
+	stop_before=test_stop_count;
+	error=remoteproc_handoff_test_plan(&plan,&memory,&backend);
+	if(!error)error=kexec_plan_prepare(plan,&remoteproc_handoff_test_ops,&backend);
+	handoff_check(error==EBUSY&&kexec_plan_get_state(plan)==KEXEC_PLAN_BUILDING&&
+		!backend.commits&&remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&
+		rproc.power==2U&&!rproc.handoff.offlined&&test_stop_count==stop_before,
+		"propagate a running handoff EBUSY without committing the kexec plan");
+	if(plan)(void)kexec_plan_destroy(plan),plan=NULL;
+	if(memory)mm_pinned_unref(memory),memory=NULL;
+	error=remoteproc_shutdown(&rproc);
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&rproc.power==1U,
+		"drop one ordinary running power reference");
+	error=device_handoff_take_offline();
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&rproc.power==0U&&
+		rproc.handoff.offlined&&test_stop_count==stop_before+1U,
+		"stop a single running reference for handoff");
+	device_handoff_bring_online();
+	handoff_check(remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&rproc.power==1U&&
+		!rproc.handoff.offlined&&!rproc.handoff_resume,
+		"resume a single running reference after rollback");
+	remoteproc_report_crash(&rproc,REMOTEPROC_WATCHDOG);
+	error=remoteproc_boot(&rproc);
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_CRASHED&&rproc.power==2U,
+		"take a second reference on a crashed processor");
+	stop_before=test_stop_count;
+	error=device_handoff_take_offline();
+	handoff_check(error==EBUSY&&remoteproc_get_state(&rproc)==REMOTEPROC_CRASHED&&
+		rproc.power==2U&&!rproc.handoff.offlined&&test_stop_count==stop_before,
+		"preserve crashed state when a handoff reference remains");
+	error=remoteproc_shutdown(&rproc);
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_CRASHED&&rproc.power==1U,
+		"drop one crashed power reference");
+	test_stop_error=EIO;
+	error=rproc.handoff.offline(&rproc.handoff);
+	handoff_check(error==EIO&&remoteproc_get_state(&rproc)==REMOTEPROC_CRASHED&&
+		rproc.power==1U&&!rproc.handoff_resume,
+		"restore crashed state and power after a failed handoff stop");
+	test_stop_error=0;
+	error=rproc.handoff.offline(&rproc.handoff);
+	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&rproc.power==0U&&
+		!rproc.handoff_resume,"stop a single crashed reference for handoff");
+	out:
+	if(rproc.registered)(void)remoteproc_unregister(&rproc);
+	test_stop_error=0;
+	#undef handoff_check
+}
 
 struct firmware_errors{
 	const char*name;
@@ -295,6 +446,7 @@ static int remoteproc_reference_selftest(void){
 	test_firmware_available=false;
 	test_autoboot_defer=false;
 	test_start_count=test_stop_count=0;
+	test_stop_error=0;
 	test_subdev_stop_count=0,test_subdev_stop_error=0;
 	test_subdev_last_crashed=false;
 	test_subdev=(remoteproc_subdev){.stop=stop_test_subdev};
@@ -533,6 +685,7 @@ static int remoteproc_reference_selftest(void){
 			check(!remoteproc_unregister(&rproc),"remove the at-sign identity");
 		}
 	}
+	test_remoteproc_handoff_refs(&passed,&failed);
 	log_info("Remoteproc reference self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

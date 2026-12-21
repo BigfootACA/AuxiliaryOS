@@ -740,24 +740,22 @@ int remoteproc_boot(remoteproc*rproc){
 	return remoteproc_boot_attempt(rproc,NULL);
 }
 
-int remoteproc_shutdown(remoteproc*rproc){
-	remoteproc_state state;
+static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
+	remoteproc_state state=remoteproc_get_state(rproc);
 	int r;
-	if(unlikely(!rproc))return EINVAL;
-	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
-	state=remoteproc_get_state(rproc);
 	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED){
-		r=state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?EINVAL:EBUSY;
-		goto out;
+		return state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?EINVAL:EBUSY;
 	}
-	if(!rproc->power){
-		r=EINVAL;
-		goto out;
+	if(!rproc->power)return EINVAL;
+	if(exclusive&&rproc->power>1U){
+		dev_warn(
+			rproc->dev,
+			"remote processor %s has %u power references; refusing handoff",
+			rproc->name,rproc->power
+		);
+		return EBUSY;
 	}
-	if(--rproc->power){
-		r=0;
-		goto out;
-	}
+	if(--rproc->power)return 0;
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
 	remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED);
 	if((r=rproc->ops->stop(rproc))!=0)
@@ -769,27 +767,41 @@ int remoteproc_shutdown(remoteproc*rproc){
 	if(r){
 		rproc->power=1;
 		remoteproc_set_result(rproc,state,r);
-		goto out;
+		return r;
 	}
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
-	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
-out:
+	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,0);
+	return 0;
+}
+
+int remoteproc_shutdown(remoteproc*rproc){
+	int r;
+	if(unlikely(!rproc))return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	r=remoteproc_shutdown_locked(rproc,false);
 	mutex_unlock(&rproc->operation_lock);
 	return r;
 }
 
 static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	remoteproc*rproc=container_of(hook,remoteproc,handoff);
-	remoteproc_state state=remoteproc_get_state(rproc);
+	remoteproc_state state;
 	int r;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	rproc->handoff_resume=false;
-	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_LOADING)return 0;
-	if((r=remoteproc_shutdown(rproc))!=0)return r;
-	/* A boot in progress finishes before shutdown takes the lock. */
-	rproc->handoff_resume=state!=REMOTEPROC_CRASHED;
-	dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
-	return 0;
+	state=remoteproc_get_state(rproc);
+	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_LOADING){
+		mutex_unlock(&rproc->operation_lock);
+		return 0;
+	}
+	if((r=remoteproc_shutdown_locked(rproc,true))==0){
+		/* A boot in progress finishes before shutdown takes the lock. */
+		rproc->handoff_resume=state!=REMOTEPROC_CRASHED;
+		dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
+	}
+	mutex_unlock(&rproc->operation_lock);
+	return r;
 }
 
 static int remoteproc_handoff_online(device_handoff_offline*hook){
