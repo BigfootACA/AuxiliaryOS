@@ -6,7 +6,7 @@ Status: revision 3, for review by two non-author model families. Revision 1
 (`2fb9ae26b`) recorded the first jumps on the handheld (section 7) and was
 reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendices B and C answer
 their nine and eight findings. Revision 3 describes the code through
-`45a9245ac`. Its stages ran on CM-Q87 (section 6.1) and on the handheld
+`45a9245ac`. Its stages ran on a Qualcomm development kit (section 6.1) and on the handheld
 (section 6.2), where P4 does not come up yet. DeepSeek V4 Flash reviewed
 revision 3 up to `f1fbb452b`; appendix D answers its six findings.
 Revision 4 (2026-12-02) adds the debug parameters `trigger`,
@@ -25,11 +25,8 @@ only: no partition is written, and the next power cycle is Android again.
 
 ### 1.1 What the Android side offers (measured)
 
-First target: a handheld on a QCS7790 SoC (evidence under
-`agents/qcs7790/`: `ro-android-kexec-facts-20261201.txt`,
-`ro-android-kexec-root-facts-20261201.txt`,
-`ro-android-kexec-memory-20261201.txt`,
-`ro-android-kexec-reserved-20261201.txt`).
+First target: a handheld running Android under Gunyah. Its running-kernel
+properties and memory layout determine the handoff data.
 
 - GKI `6.6.127-android15-8`, user build, SELinux enforcing, EL1 under the
   Gunyah hypervisor; 8 CPUs; 4K pages, 39-bit VA; `ARM64_SW_TTBR0_PAN`,
@@ -105,7 +102,7 @@ tools/kexec-into-auxos/
 	build-gki.sh                                        the module once per KMI, in the DDK
 	tests/host-test.sh                                  the loader's plans, on the host
 	tests/genl-test.c                                   the netlink family, on a device
-agents/qcs7790/run-kexec-80.sh, duo-ksu-load.sh         the handheld runner
+agents/device-runners/run-kexec.sh, device-ksu-load.sh  the handheld runner
 ```
 
 ### 3.1 Building against the running kernel
@@ -236,7 +233,7 @@ requires either `-r` or `-R`; an unfiltered `/memory` handover is rejected.
      kernel's own `reserved_mem` record, asked of the module
      (`RESERVED`, `of_reserved_mem_lookup()`). Without the
      module, the CMA debugfs entry `/sys/kernel/debug/cma/<node>/{base_pfn,count}`
-     is used, which covers CMA pools only. CM-Q87's `dump_mem_region` is a
+     is used, which covers CMA pools only. The development kit's `dump_mem_region` is a
      plain dynamic carve-out that only the module's record places.
    - Every part of the tree's memory that Android's `/proc/iomem` does not
      list as System RAM and no reserved-memory `reg` covers gets a memory
@@ -261,7 +258,7 @@ bootloader's initramfs block, CMA. They do not mark dynamic placements, and
 the payloads go into some of them on purpose (3.4). Dynamic placements
 come from CMA (pinned), from holes in System RAM (`no-map`), or are refused.
 
-`tests/host-test.sh` runs the loader on the host against a Duo-like fixture
+`tests/host-test.sh` runs the loader on the host against a device-like fixture
 (tree, iomem, CMA directory). It checks the placements, the hole
 reservation, the CMA pin, the refusals, the `/chosen` edits and each header
 check, and `-a auto`'s dry run and its `text_offset` rule (32 checks).
@@ -514,7 +511,7 @@ The GIC handoff contract:
 now hangs off the `.160` host; a `run-kexec-160.sh` port is needed first.
 
 1. Android must be up; KernelSU is loaded if `su` does not work
-   (`duo-ksu-load.sh`, driving the vendor setting over adb input), or the
+   (a helper that drives the vendor setting over adb input), or the
    module is loaded with `ksym-insmod`.
 2. The module, loader and payloads are streamed through `su` into
    `/tmp/kexec-into-auxos`. Before anything is loaded, `stat -f -c %T` must say
@@ -559,12 +556,12 @@ The second handheld (a 6.6.118 GKI) runs only after this, from its own
 installer session, with its own module build. The run is the same P1-P4 with
 the same record, and it waits for this revision's review.
 
-### 6.1 Revision 3 on CM-Q87 (2026-12-01)
+### 6.1 Revision 3 on a Qualcomm development kit (2026-12-01)
 
-CM-Q87 (QCS8750) runs Android's downstream `android15-6.6` kernel
+A Qualcomm development kit runs Android's downstream `android15-6.6` kernel
 (`6.6.127-android15-8-maybe-dirty-perf`, through ABL `fastboot boot`) into
 an Arch root, with a serial console. The module was built from this tree
-for that kernel. Logs are in `agents/qcs7790/q87-66-auxkexec-r3-*`.
+for that kernel. Logs are in the archived device test records.
 
 - P1:
   - The module loads; every symbol resolves.
@@ -592,7 +589,7 @@ for that kernel. Logs are in `agents/qcs7790/q87-66-auxkexec-r3-*`.
 
 AuxOS image `293b48e29`; module and loader `f1fbb452b`. Payloads were fetched
 over the handheld's own WiFi into tmpfs and checked by SHA-256. Logs:
-`agents/qcs7790/duo-kexec-r3-*`.
+the archived handheld test records.
 
 - P1:
   - The module loads, and every symbol resolves.
@@ -627,11 +624,12 @@ over the handheld's own WiFi into tmpfs and checked by SHA-256. Logs:
     (`bootlogo=0`), watched during a jump.
 - The partition and slot record matched before and after all runs.
 
-### 6.3 Revision 4 on an SM8750 Gunyah tablet (2026-12-02)
+### 6.3 Revision 4 on a Gunyah tablet (2026-12-02)
 
 The tablet runs an unlocked Android 15 GKI (`6.6.118-android15-8`) with `su`.
-The module is built for its release; ksym-insmod needs `kptr_restrict` 0 for
-the load only. Logs and tools: `agents/qcs7790/y700-kexec/`.
+The module is built for its release; ksym-insmod reads `/proc/kallsyms`
+with the caller's existing `CAP_SYSLOG` and leaves `kptr_restrict`
+unchanged. Logs and tools are in the archived tablet test records.
 
 **Log channel.**
 
@@ -666,7 +664,7 @@ read-only discovery works on the first kexec boot.
 **USB** (P20–P26, `-R`):
 
 - The kernel must be built with `CONFIG_PHY_NXP_EUSB2`, which
-  `configs/qcs8750_defconfig` now sets. The tablet's eUSB2 PHY gets its
+  the platform's defconfig now sets. The tablet's eUSB2 PHY gets its
   repeater from an NXP part on a shared GENI I2C bus. Without that driver
   the PHY, and with it dwc3, stays deferred with no other sign.
 - dwc3's `memory-region` reserves IOVA below 0x90000000 and from 0xf0000000
@@ -748,7 +746,7 @@ checkpoint stop reason: shutdown`).
   `-r` AuxOS never sees such pages (3.5); without it they stay in
   `/memory`.
 - Hardware state Android leaves inside a power domain that AuxOS turns on
-  only after resetting the block survives the reset. CM-Q87's UFS PHY was one
+  only after resetting the block survives the reset. The development kit's UFS PHY was one
   (fixed in AuxOS by `4e3e53ef0`); others may show at P4.
 - Symbols the module calls without an export (`smp_shutdown_nonboot_cpus`,
   `__usermodehelper_disable`, `migrate_to_reboot_cpu`, ...) may be inlined
@@ -780,7 +778,7 @@ checkpoint stop reason: shutdown`).
    checked (3.3); the Image's alignment follows ABL's (3.4).
 8. *RAM only.* Staging is tmpfs only, hash-checked (5.2); the earlier
    no-jump test's files on `/data/local/tmp` were removed.
-9. *Test plan.* Duo stages and no-serial observation (5, 6, 7). A second
+9. *Test plan.* Handheld stages and no-serial observation (5, 6, 7). A second
    handheld runs through its own installer session (2.1).
 
 ## Appendix B. Answers to DeepSeek V4 Flash, revision 2
@@ -804,7 +802,7 @@ checkpoint stop reason: shutdown`).
    is P1: `-f` into `linux,cma`.
 6. *Dynamic no-map reservations.* Partly disputed. A `no-map` node is taken
    out of memblock memory, so it is a hole between System RAM lines, not a
-   reserved child. `reserve_gaps()` keeps those holes; the Duo's live run
+   reserved child. `reserve_gaps()` keeps those holes; the handheld's live run
    found one (`0x9ffdff000`), and every other hole is a static `reg`.
    Reading the reserved children would reserve the kernel, its memmap and the
    initramfs block (the destinations). The real gap was a non-`no-map`
