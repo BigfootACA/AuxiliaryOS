@@ -1958,7 +1958,7 @@ run_backtrace_case(){
 	# the frames are printed. The measured guest path is about 1.2 s, so 30 s
 	# without output is a stall and 120 s is the loop's absolute backstop.
 	# timeout keeps QEMU bounded when the runner itself is interrupted.
-	timeout --foreground -k 5 "$((limit+10))" "$QEMU" "${MACHINE[@]}" -smp 1 \
+	timeout --foreground -k 5 "$((limit+10))" "$QEMU" "${MACHINE[@]}" -smp 1 -m 256 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-append "$boot_args" \
 		-serial "file:$log" >"$LOGDIR/backtrace-qemu.log" 2>&1 &
