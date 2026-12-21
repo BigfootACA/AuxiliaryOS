@@ -85,13 +85,15 @@ static int wm_manager_set_visible(wm_state*s,uint32_t id,bool v){(void)s;(void)i
 static int wm_manager_activate(wm_state*s,uint32_t id,bool v){(void)s;(void)id;(void)v;edits++;return 0;}
 static int gui_window_client_manager_close_window(int*m,uint32_t id){(void)m;(void)id;edits++;return 0;}
 static int wm_dispatch_frame_request(wm_state*s,uint32_t type,uint32_t id){(void)s;(void)type;(void)id;edits++;return 0;}
+static int wm_dispatch_frame_request_as(wm_state*s,uint32_t type,uint32_t id,const ipcbus_message*m){(void)m;return wm_dispatch_frame_request(s,type,id);}
+static bool wm_system_request_locked(wm_state*s,uint32_t id){(void)s;(void)id;return false;}
 static void ipcbus_writer_init(ipcbus_writer*w,void*p,int n){(void)w;(void)p;(void)n;}
 static void ipcbus_write_map_begin(ipcbus_writer*w){(void)w;}
 static void ipcbus_write_map_end(ipcbus_writer*w){(void)w;}
 static void wm_bus_bool(ipcbus_writer*w,const char*k,bool b){(void)w;(void)k;(void)b;}
 static int32_t wm_bus_reply(ipcbus_call*c,ipcbus_writer*w){(void)c;(void)w;return 0;}
 static ipcbus_call*ipcbus_defer(ipcbus_call*c){(void)c;edits++;return (void*)1;}
-static int wm_show_fullscreen_window(wm_state*s,uint32_t id){(void)s;(void)id;edits++;return 0;}
+static int wm_show_fullscreen_window(wm_state*s,uint32_t id,bool system_surface){(void)s;(void)id;(void)system_surface;edits++;return 0;}
 '''
 if 'wm_bus_owned(' in source:
     code+=function('wm_bus_owned')
