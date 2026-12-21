@@ -59,8 +59,8 @@
 #define FMP_SEED      UINT64_C(0x9e3779b97f4a7c15)
 #define FMP_MAX_LINES 32
 #define FMP_MAP_MAX   (UINT64_C(64)<<20)
-/* Runs live in the 2 MiB early pool until PROBE_INIT: 384 KiB at most. */
-#define FMP_MAX_RUNS  16384
+/* The boot metadata table is shared by ordinary RAM and recovered runs. */
+#define FMP_MAX_RUNS  MM_PAGE_BOOT_MAX_RANGES
 
 static const char*const fmp_kind_name[FMP_KINDS]={
 	"invalid","reserved","ref0","typed","compound","file","anon","kernel","pinned","safe",
@@ -127,9 +127,12 @@ static bool fmp_fdt_has_iommu(void){
 	if(!fdt_address||fdt_check_header(fdt_address))return true;
 	while((node=fdt_next_node(fdt_address,node,&depth))>=0){
 		int len;
-		if(fdt_getprop(fdt_address,node,"iommus",&len)||
-			fdt_getprop(fdt_address,node,"iommu-map",&len))return true;
+		const void*prop=fdt_getprop(fdt_address,node,"iommus",&len);
+		if(prop||(len<0&&len!=-FDT_ERR_NOTFOUND))return true;
+		prop=fdt_getprop(fdt_address,node,"iommu-map",&len);
+		if(prop||(len<0&&len!=-FDT_ERR_NOTFOUND))return true;
 		const char*compatible=fdt_getprop(fdt_address,node,"compatible",&len);
+		if(!compatible&&len<0&&len!=-FDT_ERR_NOTFOUND)return true;
 		for(int off=0;compatible&&off<len;){
 			const char*end=memchr(compatible+off,0,(size_t)(len-off));
 			if(!end)return true;
@@ -137,7 +140,7 @@ static bool fmp_fdt_has_iommu(void){
 			off=(int)(end-compatible)+1;
 		}
 	}
-	return false;
+	return node==-FDT_ERR_NOTFOUND?false:true;
 }
 
 static int fmp_smmu_check(uint64_t addr,uint64_t len){
@@ -168,6 +171,8 @@ static const fmp_ops*fmp_hw=&fmp_hardware;
 static uint64_t fmp_stat[FMP_STATS][FMP_KINDS];
 static struct fmp_run*fmp_runs;
 static size_t fmp_nruns,fmp_capruns;
+static bool fmp_capacity_overflow;
+static memory_map fmp_projected_map[MEM_MAP_MAX];
 static const struct fmp_ent*fmp_test_entries;
 static size_t fmp_test_count;
 static mm_page_range*(*fmp_claim)(const mm_page_range_request*)=mm_page_range_alloc;
@@ -240,18 +245,35 @@ bool fmreclaim_pattern_fill_for_test(uint64_t phys){
 	return fmp_fill(phys,1);
 }
 
+bool fmreclaim_pattern_check_for_test(uint64_t phys){
+	volatile uint64_t*w=(volatile uint64_t*)(uintn_t)(phys+VIRT_MEMORY_START);
+	fmp_check_clean((void*)w,FMP_PAGE);
+	for(size_t i=0;i<FMP_PAGE/sizeof(*w);i++)
+		if(w[i]!=fmp_word(phys+i*sizeof(*w)))return false;
+	return true;
+}
+
 /*
  * Record each accessible run without merging across a probe hole. Patterning
  * waits until the run is registered as MEM_RESERVED in mm_fmreclaim_early().
  */
 static void fmp_add_run(uint64_t addr,uint32_t pages,uint32_t kind){
+	if(fmp_nruns){
+		struct fmp_run*last=&fmp_runs[fmp_nruns-1];
+		if(last->kind==kind&&last->pages<=UINT32_MAX-pages&&
+			last->addr+(uint64_t)last->pages*FMP_PAGE==addr){
+			last->pages+=pages;
+			return;
+		}
+	}
 	if(fmp_nruns==fmp_capruns){
 		fmp_stat[FMP_SKIP][kind]+=pages;
+		fmp_capacity_overflow=true;
 		return;
 	}
 	fmp_runs[fmp_nruns++]=(struct fmp_run){
 		.addr=addr,.pages=pages,.kind=kind,.held=NULL,
-		.unverified=false,.reserved=false,
+		.unverified=false,.reserved=false,.metadata=false,
 	};
 }
 
@@ -316,6 +338,7 @@ static bool fmp_probe_begin(struct fmp_run*storage,size_t cap){
 	if(!cap)return false;
 	fmp_nruns=0;
 	fmp_capruns=cap;
+	fmp_capacity_overflow=false;
 	memset(fmp_stat,0,sizeof(fmp_stat));
 	if(storage){
 		fmp_runs=storage;
@@ -330,6 +353,63 @@ static bool fmp_probe_begin(struct fmp_run*storage,size_t cap){
 	}
 	memset(fmp_runs,0,cap*sizeof(*fmp_runs));
 	return true;
+}
+
+static size_t fmp_run_capacity(void){
+	memory_map item;
+	size_t available=0,map_count=mm_get_phy_map_count();
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)
+		if(item.flags.bits.readable&&item.flags.bits.writable)available++;
+	if(map_count+MM_PHY_MAP_POST_UEFI_FREE_SLOTS>=MEM_MAP_MAX||
+		available>=MM_PAGE_BOOT_MAX_RANGES)return 0;
+	return MIN((size_t)FMP_MAX_RUNS,
+		MIN((size_t)MEM_MAP_MAX-map_count-MM_PHY_MAP_POST_UEFI_FREE_SLOTS,
+		(size_t)MM_PAGE_BOOT_MAX_RANGES-available));
+}
+
+static size_t fmp_capacity_limit(void){
+	size_t map_count=0,accepted=0,available;
+	memory_map item;
+	while(map_count<MEM_MAP_MAX&&mm_get_phy_map_item(&item,MEM_UNKNOWN,map_count))
+		fmp_projected_map[map_count++]=item;
+	for(size_t i=0;i<fmp_nruns;i++){
+		struct fmp_run*r=&fmp_runs[i];
+		memory_map incoming={
+			.base=r->addr,.size=(uint64_t)r->pages*FMP_PAGE,
+			.type=MEM_RESERVED,.flags={.num=MEM_FLAG_RW},
+		};
+		strlcpy(incoming.name,"fmreclaim",sizeof(incoming.name));
+		if(!r->pages||mm_phy_map_try_insert(fmp_projected_map,&map_count,
+			MEM_MAP_MAX,&incoming,false))break;
+		available=0;
+		for(size_t j=0;j<map_count;j++)
+			if(fmp_projected_map[j].type==MEM_AVAILABLE)available++;
+		if(available+accepted+1U>MM_PAGE_BOOT_MAX_RANGES)break;
+		accepted++;
+	}
+	return accepted;
+}
+
+static bool fmp_capacity_preflight(void){
+	size_t cap=fmp_capacity_limit();
+	if(fmp_nruns<=cap)return true;
+	fmp_nruns=cap;
+	fmp_capacity_overflow=true;
+	return false;
+}
+
+size_t fmreclaim_capacity_for_test(struct fmp_run*runs,size_t count){
+	struct fmp_run*saved_runs=fmp_runs;
+	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,result;
+	bool saved_overflow=fmp_capacity_overflow;
+	if(!runs||!count)return 0;
+	fmp_runs=runs,fmp_nruns=count,fmp_capruns=count;
+	fmp_capacity_overflow=false;
+	(void)fmp_capacity_preflight();
+	result=fmp_nruns;
+	fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
+	fmp_capacity_overflow=saved_overflow;
+	return result;
 }
 
 /* Probe a list of entries; capacity-map preflight must not probe or pattern pages. */
@@ -367,6 +447,8 @@ static bool fmp_probe_entries(const volatile struct fmp_ent*entries,size_t count
 		fmp_probe_ent(&e,&lent_lines);
 		done+=(uint64_t)e.pages*FMP_PAGE;
 	}
+	if(fmp_capacity_overflow)
+		log_warn("run limit %zu reached; additional candidate pages stay quarantined",fmp_capruns);
 	log_debug("probed %llu MiB, %zu accessible runs patterned%s",
 		(unsigned long long)(done>>20),fmp_nruns,
 		fmp_nruns==fmp_capruns?" (run table full, the rest stays out)":"");
@@ -387,9 +469,12 @@ static bool fmp_probe_all(void){
 	volatile struct fmp_ent*list;
 	bool result;
 	int chosen,len;
-	if(fmp_test_entries)
+	if(fmp_test_entries){
+		size_t cap=fmp_run_capacity();
+		if(!cap)log_warn("no run metadata capacity; candidate pages stay quarantined");
 		return fmp_probe_entries(fmp_test_entries,fmp_test_count,NULL,
-			MIN(fmp_test_count,(size_t)FMP_MAX_RUNS),false);
+			MIN(fmp_test_count,cap),false);
+	}
 	if(!fdt_address)return false;
 	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
 	if(!(prop=fdt_getprop(fdt_address,chosen,FMP_PROBE_VERSION_PROP,&len))||len!=4||
@@ -404,12 +489,17 @@ static bool fmp_probe_all(void){
 	list_len=round_up((size_t)count*entry_size,FMP_PAGE);
 	log_debug("list %u entries at %#llx",count,(unsigned long long)list_phys);
 	if(!count||list_len>FMP_MAP_MAX)return false;
+	size_t cap=fmp_run_capacity();
+	if(!cap){
+		log_warn("no run metadata capacity; candidate pages stay quarantined");
+		return false;
+	}
 	/* The list sits outside our memory map: read it in place through Device memory. */
 	if(!(list=fmp_hw->map(list_phys,list_len,MEM_MMIO))){
 		log_error("cannot map the list");
 		return false;
 	}
-	result=fmp_probe_entries(list,count,NULL,MIN((size_t)count,(size_t)FMP_MAX_RUNS),true);
+	result=fmp_probe_entries(list,count,NULL,MIN((size_t)count,cap),true);
 	fmp_hw->unmap((void*)list,list_len);
 	__asm__ volatile("dsb sy":::"memory");
 	return result;
@@ -437,6 +527,8 @@ static void fmp_report(void){
 void mm_fmreclaim_early(void){
 	uint64_t added=0;
 	if(!fmreclaim_on||!fmp_early_ready()||!fmp_probe_all())return;
+	if(!fmp_capacity_preflight())
+		log_warn("probe metadata capacity reached; additional candidate pages stay quarantined");
 	for(size_t i=0;i<fmp_nruns;i++){
 		struct fmp_run*r=&fmp_runs[i];
 		int result=fmp_hw->add?
@@ -447,6 +539,7 @@ void mm_fmreclaim_early(void){
 			continue;
 		}
 		r->reserved=true;
+		r->metadata=false;
 		added+=r->pages;
 		(void)fmp_fill(r->addr,r->pages);
 	}
@@ -455,13 +548,28 @@ void mm_fmreclaim_early(void){
 
 size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap){
 	size_t count=0;
-	if(!ranges||!cap)return 0;
-	for(size_t i=0;i<fmp_nruns&&count<cap;i++){
+	if(!ranges||!cap){
+		for(size_t i=0;i<fmp_nruns;i++)fmp_runs[i].metadata=false;
+		return 0;
+	}
+	for(size_t i=0;i<fmp_nruns;i++){
 		struct fmp_run*r=&fmp_runs[i];
+		r->metadata=false;
 		if(!r->reserved||!r->pages)continue;
+		if(count&&ranges[count-1].base+ranges[count-1].size==r->addr){
+			ranges[count-1].size+=(size_t)r->pages*FMP_PAGE;
+			r->metadata=true;
+			continue;
+		}
+		if(count==cap){
+			fmp_capacity_overflow=true;
+			log_warn("boot metadata capacity reached; recovered pages stay quarantined");
+			continue;
+		}
 		ranges[count++]=(mm_fmreclaim_range){
 			.base=r->addr,.size=(size_t)r->pages*FMP_PAGE,
 		};
+		r->metadata=true;
 	}
 	return count;
 }
@@ -529,10 +637,11 @@ static int fmp_reclaim_check(void){
 		bool unverified=r->unverified;
 		volatile uint64_t*w;
 		if(!r->held&&!r->unverified&&!r->reserved)continue;
+		if(r->reserved&&!r->metadata)continue;
 		w=(volatile uint64_t*)(uintn_t)(r->addr+VIRT_MEMORY_START);
 		/* Claimed runs are safe to inspect as a whole. Unverified runs may
 		 * contain live boot allocations, so only inspect quarantined pages. */
-		if(r->held||r->reserved)cache_inv_data((void*)w,len);
+		if(r->held||r->reserved)fmp_check_clean((void*)w,len);
 		if(r->reserved&&(!fmp_hw->smmu_check||fmp_hw->smmu_check(r->addr,len)!=0)){
 			fmp_stat[FMP_SKIP][r->kind]+=r->pages;
 			kept+=r->pages;
@@ -551,8 +660,8 @@ static int fmp_reclaim_check(void){
 					}
 					continue;
 				}
-				/* clean lines only (nothing wrote them through the cache): see DRAM */
-				cache_inv_data((void*)(w+pg*FMP_PAGE/8),FMP_PAGE);
+				/* Preserve any dirty coherent write before reading DRAM. */
+				fmp_check_clean((void*)(w+pg*FMP_PAGE/8),FMP_PAGE);
 				quarantined++;
 			}
 			for(uint64_t j=0;j<FMP_PAGE/8;j++)if(w[pg*FMP_PAGE/8+j]!=fmp_word(phys+j*8)){

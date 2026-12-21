@@ -24,6 +24,7 @@ typedef struct mm_fmreclaim_range mm_fmreclaim_range;
  * about 1500 ranges on a 16 GiB phone (under 1 MiB of static storage).
  */
 #define MEM_MAP_MAX 4096
+#define MM_PAGE_BOOT_MAX_RANGES MEM_MAP_MAX
 /*
  * Entries a bulk RAM import leaves free for what registers after it: device
  * windows probed later, reservations and the kernel. Measured on an SM8750

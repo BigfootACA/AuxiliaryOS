@@ -47,6 +47,7 @@ struct fmp_run{
 	struct mm_page_range*held;	/* claimed until checked */
 	bool unverified;	/* a failed claim quarantined free pages for a later check */
 	bool reserved;	/* registered as MEM_RESERVED until PROBE_INIT */
+	bool metadata;	/* page metadata covers the reservation */
 };
 
 enum{FMP_TOTAL,FMP_SKIP,FMP_LENT,FMP_RO,FMP_DIRTY,FMP_CLEAN,FMP_STATS};
@@ -71,9 +72,11 @@ typedef struct fmp_ops{
 extern uint64_t fmreclaim_pattern(uint64_t phys);
 extern unsigned fmreclaim_pattern_mair_for_test(uint64_t phys);
 extern bool fmreclaim_pattern_fill_for_test(uint64_t phys);
+extern bool fmreclaim_pattern_check_for_test(uint64_t phys);
 extern int fmreclaim_add_reserved_for_test(uint64_t addr,uint64_t len);
 extern size_t fmreclaim_metadata_for_test(struct fmp_run*run,
 	mm_fmreclaim_range*ranges,size_t cap);
+extern size_t fmreclaim_capacity_for_test(struct fmp_run*runs,size_t count);
 /*
  * Probe one entry through ops into runs (cap of them), adding to stat. For
  * tests only: it swaps the boot state, so it must not run during a reclaim.

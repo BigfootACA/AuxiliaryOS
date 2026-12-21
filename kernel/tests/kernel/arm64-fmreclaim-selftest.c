@@ -2,12 +2,16 @@
 #define TAG "fmreclaim-test"
 #include<defines.h>
 #include<errno.h>
+#include<crc.h>
+#include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/page-range.h>
+#include<kernel/mm/unusable.h>
 #include"../../arch/arm64/cpu/fmreclaim-internal.h"
 #include"../../arch/arm64/cpu/mmu/mmu-private.h"
 #include"../../mm/page_alloc/page-allocator-private.h"
@@ -172,6 +176,9 @@ static void fmreclaim_real_alias_case(void){
 	cache_wb_inv_data((void*)linear,PAGE_SIZE);
 	check(written&&real_patterned(phys),
 		"the pattern survives writeback of an older linear-map alias");
+	linear[0]=SENTINEL;
+	check(!fmreclaim_pattern_check_for_test(phys),
+		"the final probe preserves a dirty coherent write instead of discarding it");
 	free_pages(owner,0);
 }
 
@@ -255,6 +262,61 @@ static void fake_put_be64(uint8_t*p,uint64_t value){
 	fake_put_be32(p+4,(uint32_t)value);
 }
 
+static void fmreclaim_released_unusable_case(void){
+	static const uint8_t zero[4];
+	uint8_t bitmap[64]={0};
+	page*block=alloc_pages(3);
+	mm_page_range*claimed=NULL;
+	void*alias=NULL;
+	uintn_t phys,at;
+	size_t run,len=MM_UNUSABLE_HEADER+16U+1U;
+	if(!block){
+		check(false,"allocate an aligned block for the released unusable fixture");
+		return;
+	}
+	phys=page_to_phys(block);
+	free_pages(block,3);
+	check(mm_page_range_quarantine(phys,8)==8,
+		"quarantine the all-unusable aligned run before release");
+	fake_put_be32(bitmap,MM_UNUSABLE_MAGIC);
+	fake_put_be32(bitmap+4,MM_UNUSABLE_VERSION);
+	fake_put_be32(bitmap+8,PAGE_SIZE);
+	fake_put_be32(bitmap+12,1);
+	fake_put_be64(bitmap+MM_UNUSABLE_HEADER,phys);
+	fake_put_be64(bitmap+MM_UNUSABLE_HEADER+8,8);
+	bitmap[MM_UNUSABLE_HEADER+16]=0xff;
+	uint32_t crc=crc32_update(0,bitmap,16);
+	crc=crc32_update(crc,zero,4);
+	crc=crc32_update(crc,bitmap+20,len-20U);
+	fake_put_be32(bitmap+16,crc);
+	if(mm_unusable_test_set(bitmap,len)){
+		check(false,"adopt the all-unusable aligned run fixture");
+		(void)mm_page_range_release_quarantine(phys,8);
+		return;
+	}
+	check(!mm_unusable_release(phys,8*PAGE_SIZE),
+		"release the verified all-unusable aligned run");
+	at=phys;
+	run=mm_usable_next(&at,phys+8*PAGE_SIZE);
+	check(!mm_page_unusable(phys>>PAGE_SIZE_BITS)&&at==phys&&run==8*PAGE_SIZE&&
+		!mm_range_marked(phys,8*PAGE_SIZE),
+		"released pages are visible to the scanner and mapping guard");
+	check(mm_page_range_release_quarantine(phys,8)==8,
+		"return released pages from quarantine to the allocator");
+	mm_page_range_request request={
+		.pages=8,.minimum=phys,.maximum=phys+8*PAGE_SIZE-1,
+		.alignment_pages=8,.policy=MM_PAGE_RANGE_EXACT,
+	};
+	claimed=mm_page_range_alloc(&request);
+	if(claimed)
+		alias=vmap_phys(phys,8*PAGE_SIZE,MEM_KERNEL,(memory_map_flags){.num=MEM_FLAG_RW});
+	check(claimed&&alias&&mm_virt_to_phys((uintn_t)alias)==phys,
+		"a released run can be allocated and mapped as normal memory");
+	if(alias)vfree(alias);
+	if(claimed)mm_page_range_unref(claimed);
+	mm_unusable_test_set(NULL,0);
+}
+
 static bool fake_fdt_init(bool list,uint32_t source,uint32_t version,bool unusable){
 	int chosen;
 	fdt64_t list_phys=cpu_to_fdt64(FAKE_BASE+(FAKE_PAGES-1U)*PAGE_SIZE);
@@ -316,6 +378,15 @@ static void fmreclaim_fdt_source_cases(struct fmp_run*runs,
 		"missing SMMU verification is treated as an unconfirmed mapping");
 
 	reset();
+	built=fake_fdt_init(true,FMP_SOURCE_CPU_EXCLUSIVE,FMP_PROBE_VERSION,false);
+	if(built&&fdt_size_dt_struct(fake_tree)>2U*FDT_TAGSIZE)
+		fdt_set_size_dt_struct(fake_tree,fdt_size_dt_struct(fake_tree)-2U*FDT_TAGSIZE);
+	n=built&&fdt_check_header(fake_tree)==0?
+		fmreclaim_fdt_for_test(&fake_ops,fake_tree,runs,8,stat):0;
+	check(built&&fdt_check_header(fake_tree)==0&&!n&&!fake_pattern_maps&&!fake_adds,
+		"a truncated FDT walk leaves the SMMU state unconfirmed");
+
+	reset();
 	built=fake_fdt_init(true,FMP_SOURCE_CPU_EXCLUSIVE,FMP_PROBE_VERSION+1,false);
 	n=built?fmreclaim_fdt_for_test(&fake_ops,fake_tree,runs,8,stat):0;
 	check(built&&!n&&!fake_probe_maps&&!fake_adds,
@@ -326,6 +397,36 @@ static void fmreclaim_fdt_source_cases(struct fmp_run*runs,
 	n=built?fmreclaim_fdt_for_test(&fake_ops,fake_tree,runs,8,stat):0;
 	check(built&&!n&&!fake_probe_maps&&!fake_pattern_maps&&!fake_adds,
 		"an unusable-memory-only handover keeps its existing no-probe behavior");
+}
+
+static void fmreclaim_capacity_overflow_case(void){
+	size_t total,accepted,capacity_count=0;
+	uint64_t base=FAKE_BASE+UINT64_C(0x1000000);
+	memory_map map={
+		.base=base,.size=(MM_PAGE_BOOT_MAX_RANGES*2U+2U)*PAGE_SIZE,
+		.type=MEM_AVAILABLE,.flags={.num=MEM_FLAG_RW},
+	};
+	struct fmp_run*runs=NULL;
+	strlcpy(map.name,"fmreclaim capacity",sizeof(map.name));
+	bool active=mm_phy_map_capacity_begin(&map,1);
+	check(active,"activate the over-capacity physical-map fixture");
+	if(!active)return;
+	total=MM_PAGE_BOOT_MAX_RANGES+1U;
+	runs=malloc(total*sizeof(*runs));
+	if(!runs){
+		check(false,"allocate the over-capacity probe-list fixture");
+		goto done;
+	}
+	for(size_t i=0;i<total;i++)runs[i]=(struct fmp_run){
+		.addr=base+(uint64_t)(i*2U)*PAGE_SIZE,.pages=1,.kind=7,
+	};
+	accepted=fmreclaim_capacity_for_test(runs,total);
+	check(accepted<total&&accepted<=MM_PAGE_BOOT_MAX_RANGES,
+		"the run-capacity boundary keeps every excess page quarantined");
+	done:
+	free(runs);
+	check(mm_phy_map_capacity_end(&capacity_count)&&capacity_count==1,
+		"close the over-capacity physical-map fixture");
 }
 
 static void fmreclaim_capacity_preflight_case(const struct fmp_ent*entry,
@@ -376,10 +477,12 @@ static int fmreclaim_selftest(void){
 	bool ok;
 	passed=failed=0;
 	fmreclaim_real_alias_case();
+	fmreclaim_released_unusable_case();
 	fmreclaim_reserved_boot_alloc_case();
 	fmreclaim_fdt_source_cases(runs,stat);
 
 	fmreclaim_capacity_preflight_case(&entry,runs,stat);
+	fmreclaim_capacity_overflow_case();
 
 	reset();
 	n=fmreclaim_probe_for_test(&fake_ops,&entry,runs,8,stat);

@@ -155,6 +155,14 @@ static bool bit_set(uint64_t bit){
 	return true;
 }
 
+static bool released_intersects(uint64_t first,uint64_t end){
+	unsigned count=__atomic_load_n(&unusable_released_count,__ATOMIC_ACQUIRE);
+	for(unsigned i=0;i<count;i++)
+		if(first<unusable_released[i].end_bit&&
+			unusable_released[i].first_bit<end)return true;
+	return false;
+}
+
 int mm_unusable_release(uintn_t base,size_t len){
 	uintn_t end;
 	uint64_t first=0,last=0;
@@ -212,7 +220,7 @@ static uintn_t scan_to(const unusable_range*r,uintn_t pfn,uintn_t end,bool want_
 		/* a whole byte at once where it cannot hold the change */
 		if(!(bit&7U)&&pfn+8U<=stop){
 			uint8_t b=unusable_bits[bit/8U];
-			if(b==(want_set?0x00U:0xffU)){
+			if(b==(want_set?0x00U:0xffU)&&!released_intersects(bit,bit+8U)){
 				pfn+=8U;
 				continue;
 			}

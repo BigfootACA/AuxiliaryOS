@@ -25,7 +25,7 @@
 
 /* a kexec's boot banks plus the ranges its hotplug list needs: a
  * page-precise /memory hand-over from Android is about 1500 of them */
-#define MM_HOTPLUG_MAX_RANGES 4096U
+#define MM_HOTPLUG_MAX_RANGES MM_PAGE_BOOT_MAX_RANGES
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
 /*
  * Descriptors for about 7.5 GiB of hotplugged span: a kexec's hotplug list
@@ -644,9 +644,8 @@ int mm_page_boot_init(void){
 		boot_ranges[count++]=(mm_page_boot_range){.base=item.base,.size=item.size};
 	}
 	size_t reclaimed=mm_fmreclaim_metadata_ranges(
-		fmreclaim_boot_ranges,ARRAYLEN(fmreclaim_boot_ranges));
+		fmreclaim_boot_ranges,ARRAYLEN(boot_ranges)-count);
 	for(size_t i=0;i<reclaimed;i++){
-		if(count>=ARRAYLEN(boot_ranges))return ENOSPC;
 		boot_ranges[count++]=(mm_page_boot_range){
 			.base=fmreclaim_boot_ranges[i].base,.size=fmreclaim_boot_ranges[i].size,
 		};
