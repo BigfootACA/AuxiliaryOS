@@ -7,7 +7,8 @@
  * One build of the module then loads on every kernel of its GKI generation.
  *
  * From utils/android-kexec/ksym-insmod.c, with the symbol table sorted and
- * searched instead of scanned, and kptr_restrict put back after the read.
+ * searched instead of scanned. Reads /proc/kallsyms with the caller's existing
+ * CAP_SYSLOG and never changes kptr_restrict.
  */
 #include <elf.h>
 #include <errno.h>
@@ -24,7 +25,16 @@
 #include "akl-internal.h"
 #include "kexec-into-auxos-policy.h"
 
-#define KPTR_RESTRICT "/proc/sys/kernel/kptr_restrict"
+static const char *live_kallsyms_path(void)
+{
+#ifdef AKL_HOST_TEST
+	const char *fixture = getenv("AKL_TEST_LIVE_KALLSYMS");
+
+	if (fixture && *fixture)
+		return fixture;
+#endif
+	return "/proc/kallsyms";
+}
 
 struct ksym {
 	char *name;
@@ -119,54 +129,6 @@ static unsigned long long lookup(const struct ksyms *s, const char *name)
 	return hit->addr;
 }
 
-/* kptr_restrict as it was before lower_kptr_restrict(), to be put back */
-struct kptr_saved {
-	char old[16];
-	bool lowered;
-};
-
-/*
- * Set kptr_restrict to "0" only when its value could be read, so that
- * restore_kptr_restrict() can always put it back.
- */
-static void lower_kptr_restrict(struct kptr_saved *s)
-{
-	ssize_t n;
-	int fd = akl_open_system_regular(KPTR_RESTRICT, O_RDONLY);
-
-	s->old[0] = 0;
-	s->lowered = false;
-	if (fd < 0)
-		return;
-	n = read(fd, s->old, sizeof(s->old) - 1);
-	close(fd);
-	if (n <= 0)
-		return;
-	s->old[n] = 0;
-	if (s->old[0] == '0')
-		return;
-	fd = akl_open_system_regular(KPTR_RESTRICT, O_WRONLY);
-	if (fd < 0)
-		return;
-	s->lowered = write(fd, "0", 1) == 1;
-	close(fd);
-}
-
-/* the cleanup of a struct kptr_saved: every way out of its scope restores */
-static void restore_kptr_restrict(struct kptr_saved *s)
-{
-	int fd;
-
-	if (!s->lowered)
-		return;
-	s->lowered = false;
-	fd = akl_open_system_regular(KPTR_RESTRICT, O_WRONLY);
-	if (fd >= 0) {
-		(void)!write(fd, s->old, strlen(s->old));
-		close(fd);
-	}
-}
-
 /* [offset, offset + size) lies inside a file of len bytes, without overflow */
 static bool in_file(uint64_t offset, uint64_t size, size_t len)
 {
@@ -197,16 +159,9 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	if (!kallsyms)
 		kallsyms = getenv("AKL_TEST_KALLSYMS");
 #endif
-	{
-		struct kptr_saved saved __attribute__((cleanup(restore_kptr_restrict)));
-
-	if (kallsyms) {
-			r = load_kallsyms(kallsyms, &syms, akl_system_owner());
-		} else {
-			lower_kptr_restrict(&saved);
-			r = load_kallsyms("/proc/kallsyms", &syms, 0);
-		}
-	}
+	if (!kallsyms)
+		kallsyms = live_kallsyms_path();
+	r = load_kallsyms(kallsyms, &syms, akl_system_owner());
 	if (r || !syms.n) {
 		akl_logf(log, ctx, AKL_ERROR, "cannot read /proc/kallsyms");
 		goto out;

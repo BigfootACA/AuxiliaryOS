@@ -91,7 +91,8 @@ extern AKL_EXPORT int akl_disarm(const char *device, akl_log_fn log, void *ctx);
  * Load a kernel module with each undefined symbol bound to its
  * /proc/kallsyms address (as KernelSU's ksud insmod does), so the kernel
  * neither resolves it nor checks its CRC. kallsyms is the path to read
- * (NULL: /proc/kallsyms); kptr_restrict is lowered for the read and put back.
+ * (NULL: /proc/kallsyms); the caller's existing CAP_SYSLOG is used and
+ * kptr_restrict is left unchanged.
  */
 extern AKL_EXPORT int akl_insmod(const char *module, const char *params, const char *kallsyms,
 				 uint32_t owner, const char *expected_sha256,
