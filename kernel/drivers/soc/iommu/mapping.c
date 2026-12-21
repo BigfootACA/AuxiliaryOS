@@ -286,7 +286,7 @@ size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size){
 	}
 	if(count){
 		iommu_attachment*attachment=attachments[0];
-		done=iommu_owned_unmap(attachment,iova,size,false);
+		done=iommu_owned_unmap(attachment,iova,size,true);
 		if(done<unmapped)unmapped=done;
 		if(done&&attachment->provider->ops->flush_all)
 			attachment->provider->ops->flush_all(attachment->domain);
