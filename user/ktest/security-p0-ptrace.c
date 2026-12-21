@@ -174,7 +174,14 @@ static bool task_registers_probe(bool self){
 	bus=ipcbus_create();
 	if(bus<0)return false;
 	bool found=false;
-	if(ipcbus_call_method(bus,"/kernel/task","ListPage",NULL,&listing)>=0&&
+	if(self&&ipcbus_call_method(bus,"/kernel/task","Self",NULL,&listing)>=0&&
+		listing.status>=0){
+		const char*candidate=ipcbus_view_string(ipcbus_view_get(listing.value,"path"),NULL);
+		if(candidate&&strlen(candidate)<sizeof(path)){
+			strcpy(path,candidate);
+			found=true;
+		}
+	}else if(!self&&ipcbus_call_method(bus,"/kernel/task","ListPage",NULL,&listing)>=0&&
 		listing.status>=0){
 		ipcbus_view entries=ipcbus_view_get(listing.value,"entries");
 		for(size_t i=0;i<ipcbus_view_count(entries);i++){
