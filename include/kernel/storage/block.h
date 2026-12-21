@@ -453,6 +453,7 @@ struct gendisk{
 	/* Serializes a partition-close retry of the parent release callback. */
 	bool retry_active;
 	bool remove_active;
+	work_struct deferred_release;
 	uint64_t registry_id;
 	spinlock stat_lock;
 	blk_cpu_stats*cpu_stats;

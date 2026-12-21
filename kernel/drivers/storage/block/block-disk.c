@@ -72,6 +72,18 @@ static void(*disk_release_locked(gendisk*d,bool ignore_inflight))(gendisk*){
 }
 
 void blk_disk_retry_release(gendisk*d){
+	bool queue=false;
+	uintn_t flags;
+	if(!d)return;
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	if((d->removing||d->removal_pending)&&!d->openers&&!d->in_flight&&
+	   !d->retry_active&&d->ops&&d->ops->release)queue=true;
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+	if(queue)(void)queue_work(system_wq,&d->deferred_release);
+}
+
+static void disk_retry_release_workfn(work_struct*work){
+	gendisk*d=container_of_work(work,gendisk,deferred_release);
 	void(*release)(gendisk*)=NULL;
 	uintn_t flags;
 	if(!d)return;
@@ -523,6 +535,7 @@ int blk_prepare_disk(gendisk*d){
 	d->hardware_read_only|=d->read_only;
 	d->openers=0,d->file_openers=0,d->in_flight=0,d->removing=false,
 		d->removal_pending=false,d->remove_active=false;
+	INIT_WORK(&d->deferred_release,disk_retry_release_workfn);
 	return 0;
 }
 
