@@ -492,6 +492,9 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 		runtime->script_name, false) < 0) {
 		runtime->failed=true;apphost_runtime_reset(runtime);
 	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
+	/* Frame 1 renders unconditionally right after build; drop stale startup redraw. */
+	if (!runtime->failed && runtime->ui)
+		(void)aux_lv_script_ui_take_redraw(runtime->ui);
 }
 
 static int apphost_tick(void *opaque)
