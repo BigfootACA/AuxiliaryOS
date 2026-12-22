@@ -24,6 +24,27 @@ void sched_dump(void){
 	sched_lock_release();
 }
 
+void sched_dump_waiters(void){
+	list*l;
+	unsigned waiting=0;
+	sched_lock_acquire();
+	log_emerg("blocked tasks:");
+	for(l=list_first(sched_tasks);l;l=list_next(l)){
+		container_val(t,l,task,all);
+		if(t->is_idle)continue;
+		if(t->waiting)waiting++;
+		log_emerg(
+			"  pid %"FMT_64" %-20s %-12s wait=%-28s wake_at=%"FMT_U64" cpu=%d",
+			(int64_t)t->pid,t->name?:"(unnamed)",
+			task_state_to_str(t->state,"unknown"),
+			t->waiting&&t->waiting->name?t->waiting->name:"-",
+			t->wake_at,t->oncpu?(int)t->oncpu->index:-1
+		);
+	}
+	sched_lock_release();
+	log_emerg("blocked tasks: %u waiting",waiting);
+}
+
 bool sched_cpu_ticks(size_t index, uint64_t *ticks)
 {
 	if (unlikely(!ticks) || index >= SCHED_MAX_CPUS ||

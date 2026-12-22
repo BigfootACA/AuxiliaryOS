@@ -62,6 +62,14 @@ int spinlock_trylock(spinlock*s){
  */
 void spinlock_unlock(spinlock*s){
 	if(!lock_enabled)return;
+	cpu*c=cpu_get_current();
+#ifdef CONFIG_SELFTEST
+	if(unlikely(c&&!c->spinlock_depth))
+		panic(
+			"spinlock %p unlocked by %s without holding one",
+			s,c->task&&c->task->name?c->task->name:"(no task)"
+		);
+#endif
 #if defined(__aarch64__)
 	arch_spin_unlock(s);
 	asm volatile("dmb osh":::"memory");
@@ -70,7 +78,6 @@ void spinlock_unlock(spinlock*s){
 	arch_spin_unlock(s);
 	mem_barrier();
 #endif
-	cpu*c=cpu_get_current();
 	if(c&&c->spinlock_depth)c->spinlock_depth--;
 	cpu_atomic_exit();
 }

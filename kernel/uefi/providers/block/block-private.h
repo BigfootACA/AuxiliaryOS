@@ -171,11 +171,16 @@ typedef struct efi_block_state{
 	list*queue;
 	size_t request_count;
 	bool worker_present;
+	bool worker_starting;
 	bool stopping;
 	wait_queue changed;
 #ifdef CONFIG_SELFTEST
 	void(*test_idle)(void*);
 	void*test_idle_data;
+	void(*test_worker_start)(void*);
+	void*test_worker_start_data;
+	unsigned test_worker_starts;
+	unsigned test_read_count;
 #endif
 }efi_block_state;
 

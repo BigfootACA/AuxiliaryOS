@@ -48,6 +48,9 @@ typedef struct selftest_wait{
 
 extern selftest_wait selftest_wait_begin(const char*,const char*,unsigned);
 extern uint32_t selftest_wait_budget(void);
+extern void selftest_watchdog_arm(uint32_t ms);
+extern void selftest_watchdog_disarm(void);
+extern bool selftest_watchdog_expired(void);
 extern bool selftest_wait_check(selftest_wait*,bool,const char*,...)
 	__attribute__((format(printf,3,4)));
 extern int selftest_completion_wait(struct completion*,const char*,const char*,unsigned);

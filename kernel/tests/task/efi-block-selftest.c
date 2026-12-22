@@ -42,7 +42,7 @@ bool efi_block_test_idle(efi_domain*domain){
 		selftest_wait _do_wait=selftest_wait_begin("loop exit when idle",__FILE__,__LINE__);
 		do{
 			spinlock_lock(&state->queue_lock);
-			bool idle=!state->worker_present&&!state->request_count;
+			bool idle=!state->worker_present&&!state->worker_starting&&!state->request_count;
 			spinlock_unlock(&state->queue_lock);
 			if(idle)return true;
 			task_msleep(1);
@@ -90,7 +90,7 @@ static void native_test(efi_block_fixture*fixture,efi_domain*domain){
 			efi_block_test_check(false,"start the native media protocol fixture");
 			user_task_discard(child);
 		}else efi_block_test_check(
-			!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+			!selftest_task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
 			"native geometry, partition, RMW, protection, token and scratch restoration checks pass"
 		);
 		task_put(pin);
@@ -260,6 +260,7 @@ static __attribute__((noinline)) void gpt_partition_identity_test(
 
 static int efi_block_selftest(void){
 	passed=failed=0;
+	selftest_watchdog_arm(selftest_wait_budget());
 	efi_domain*background=efi_domain_default_get();
 	efi_block_fixture*fixture=zalloc(sizeof(*fixture));
 	efi_domain*domain=NULL;
@@ -285,6 +286,7 @@ done:
 		free(fixture);
 	}
 	efi_block_filesystem_tests();
+	selftest_watchdog_disarm();
 	if(background){
 		(void)efi_provider_discovery_start(background);
 		efi_domain_unref(background);

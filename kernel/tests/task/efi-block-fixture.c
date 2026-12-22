@@ -6,6 +6,7 @@
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/mm/memory.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<efi/protocols/partition_info.h>
 #include<crc.h>
@@ -53,9 +54,11 @@ static const efi_block_fixture_backend_slot slot_backends[BLOCK_FIXTURE_COUNT]={
 
 static int gate_wait(efi_block_fixture_backend*backend,bio_op operation,sector_t sector){
 	int r=0;
+	task*current=task_current();
 	spinlock_lock(&backend->lock);
 	if(backend->gate_armed&&backend->delay_op==operation&&
-		(!backend->gate_sector_valid||backend->gate_sector==sector)){
+		(!backend->gate_sector_valid||backend->gate_sector==sector)&&
+		(!backend->gate_owner||(current&&current->arg==backend->gate_owner))){
 		backend->gate_armed=false;
 		backend->gate_entered=true;
 		backend->gate_waiting=true;
@@ -312,7 +315,8 @@ static efi_block_fixture_backend*slot_backend(efi_block_fixture*fixture,block_fi
 }
 
 static int gate_arm(
-	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,bool sector_valid,sector_t sector
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,
+	bool sector_valid,sector_t sector,void*owner
 ){
 	efi_block_fixture_backend*backend=slot_backend(fixture,slot);
 	if(!backend)return EINVAL;
@@ -326,6 +330,9 @@ static int gate_arm(
 	backend->delay_op=operation;
 	backend->gate_sector=sector;
 	backend->gate_sector_valid=sector_valid;
+	/* Match only the target Runtime's efi-media worker; its start argument
+	 * is the block state, while filesystem probes run in discovery tasks. */
+	backend->gate_owner=owner;
 	backend->gate_armed=true;
 	backend->gate_entered=false;
 	backend->gate_released=false;
@@ -334,13 +341,19 @@ static int gate_arm(
 }
 
 int efi_block_fixture_gate_arm(efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation){
-	return gate_arm(fixture,slot,operation,false,0);
+	return gate_arm(fixture,slot,operation,false,0,NULL);
 }
 
 int efi_block_fixture_gate_arm_sector(
 	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,sector_t sector
 ){
-	return gate_arm(fixture,slot,operation,true,sector);
+	return gate_arm(fixture,slot,operation,true,sector,NULL);
+}
+
+int efi_block_fixture_gate_arm_owner(
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,void*owner
+){
+	return gate_arm(fixture,slot,operation,false,0,owner);
 }
 
 bool efi_block_fixture_gate_entered(efi_block_fixture*fixture,block_fixture_slot slot){
@@ -359,6 +372,7 @@ void efi_block_fixture_gate_release(efi_block_fixture*fixture,block_fixture_slot
 	backend->gate_released=true;
 	backend->gate_armed=false;
 	backend->gate_sector_valid=false;
+	backend->gate_owner=NULL;
 	wait_queue_wake_all(&backend->gate_wait);
 	spinlock_unlock(&backend->lock);
 }

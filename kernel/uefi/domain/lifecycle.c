@@ -312,7 +312,7 @@ void efi_domain_begin_abort(efi_domain*domain){
 		spinlock_unlock(&registry_lock);
 	}
 	mutex_unlock(&domain->lock);
-	efi_provider_discovery_request_stop(domain);
+	efi_providers_cancel(domain);
 	wait_queue_wake_all(&domain->event_wait);
 	wait_queue_wake_all(&domain->controller_wait);
 	if(removed)efi_domain_unref(domain);

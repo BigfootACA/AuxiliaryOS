@@ -2,6 +2,9 @@
 
 #define TAG "efi-dispatcher"
 #include"execution-private.h"
+#ifdef CONFIG_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 static int dispatcher_prepare(efi_domain*domain,exec_image*prepared){
 	efi_execution*image=zalloc(sizeof(*image));
@@ -82,13 +85,28 @@ void efi_dispatcher_stop(efi_domain*domain){
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	spinlock_lock(&domain->event_lock);
+#ifdef CONFIG_SELFTEST
+	selftest_wait wait=selftest_wait_begin("EFI dispatcher stop",__FILE__,__LINE__);
+#endif
 	while(domain->dispatcher_present){
+#ifdef CONFIG_SELFTEST
+		int r=wait_queue_wait_guarded_timeout(
+			&domain->dispatcher_wait,&domain->event_lock,100
+		);
+		selftest_wait_check(&wait,true,"dispatcher still present");
+		if(r&&r!=ETIMEDOUT){
+			spinlock_unlock(&domain->event_lock);
+			task_yield();
+			spinlock_lock(&domain->event_lock);
+		}
+#else
 		int r=wait_queue_wait_guarded(&domain->dispatcher_wait,&domain->event_lock);
 		if(r){
 			spinlock_unlock(&domain->event_lock);
 			task_yield();
 			spinlock_lock(&domain->event_lock);
 		}
+#endif
 	}
 	spinlock_unlock(&domain->event_lock);
 }

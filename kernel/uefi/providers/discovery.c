@@ -8,6 +8,9 @@
 #include<kernel/fs/mount-generation.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/crypt/hwrng.h>
+#ifdef CONFIG_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 #define EFI_PROVIDER_DISCOVERY_RETRY_MS 100U
 #define EFI_PROVIDER_DISCOVERY_RETRY_MAX_MS 10000U
@@ -273,12 +276,27 @@ void efi_provider_discovery_stop(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->discovery_lifecycle_lock);
 	efi_provider_discovery_request_stop(domain);
 	uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
+#ifdef CONFIG_SELFTEST
+	selftest_wait wait=selftest_wait_begin("EFI provider discovery stop",__FILE__,__LINE__);
+#endif
 	while(domain->discovery_present){
+#ifdef CONFIG_SELFTEST
+		int r=wait_queue_wait_guarded_irqsave_timeout(
+			&domain->discovery_wait,&domain->discovery_lock,&flags,100
+		);
+		selftest_wait_check(&wait,true,"discovery still present");
+		if(r&&r!=ETIMEDOUT){
+			spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
+			task_yield();
+			flags=spinlock_lock_irqsave(&domain->discovery_lock);
+		}
+#else
 		if(wait_queue_wait_guarded_irqsave(&domain->discovery_wait,&domain->discovery_lock,&flags)){
 			spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
 			task_yield();
 			flags=spinlock_lock_irqsave(&domain->discovery_lock);
 		}
+#endif
 	}
 	spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
 	mutex_unlock(&domain->discovery_lifecycle_lock);

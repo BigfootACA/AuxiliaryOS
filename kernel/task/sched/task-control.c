@@ -9,7 +9,10 @@
 #include<kernel/storage/block.h>
 #include<kernel/task/perm.h>
 #include"handoff-private.h"
-#include"../signal/signal-group.h"
+#ifdef CONFIG_SELFTEST
+#include<kernel/core/debugging.h>
+#include<kernel/tests/selftest.h>
+#endif
 
 static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
 	memzero(out,sizeof(*out));
@@ -43,12 +46,10 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 	gid_t gid;
 	bool privileged;
 	bool ids_ok=true;
-	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
 	if(!target||!caller||!caller->valid)return false;
-	if(base!=TASK_PTRACE_FSCREDS&&base!=TASK_PTRACE_REALCREDS&&
-		base!=TASK_PTRACE_ATTACH_FSCREDS&&base!=TASK_PTRACE_ATTACH_REALCREDS)
+	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS)
 		return false;
-	if(base==TASK_PTRACE_FSCREDS||base==TASK_PTRACE_ATTACH_FSCREDS){
+	if(mode==TASK_PTRACE_FSCREDS){
 		if(caller->invalid&(PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID))
 			ids_ok=false;
 		uid=caller->euid;
@@ -77,13 +78,8 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 }
 
 static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
-	if(!ptrace_dac_as_locked(target,mode,caller))return false;
-	if(target&&caller&&target->tgid==caller->tgid&&
-		(!target->mm||target->mm->id==caller->mm_id))return true;
-	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
-	return (mode&TASK_PTRACE_NOAUDIT?
-		security_ptrace_access_check_noaudit(target,base,caller):
-		security_ptrace_access_check(target,base,caller))==0;
+	return ptrace_dac_as_locked(target,mode,caller)&&
+		security_ptrace_access_check(target,mode,caller)==0;
 }
 
 static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
@@ -116,26 +112,6 @@ int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,const task_ptrace_cr
 		result=ESRCH;
 	sched_lock_release();
 	return result;
-}
-
-int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
-	mm_struct**out,task_environment**environment){
-	task_ptrace_creds caller;
-	if(!out||!environment)return EINVAL;
-	*out=NULL,*environment=NULL;
-	task_ptrace_creds_current(&caller);
-	sched_lock_acquire();
-	if(!ptrace_access_as_locked(target,mode,&caller)){
-		sched_lock_release();
-		return EACCES;
-	}
-	if(!target->mm||target->mm_releasing||!(*out=mm_ref(target->mm))){
-		sched_lock_release();
-		return ESRCH;
-	}
-	*environment=task_environment_get(target->environ);
-	sched_lock_release();
-	return 0;
 }
 
 int task_ptrace_frame_copy(task*target,mm_struct*mm,cpu_context*out){
@@ -188,7 +164,9 @@ void schedule(void){
 			static uint64_t hog_runtime;
 			static unsigned hog_logs;
 			uint64_t now=timer_read_milliseconds();
-			uint64_t runtime=task_runtime_milliseconds(prev);
+			uint64_t runtime=__atomic_load_n(&prev->runtime_ms,__ATOMIC_RELAXED);
+			uint64_t started=__atomic_load_n(&prev->run_started_ms,__ATOMIC_RELAXED);
+			if(prev->oncpu&&started&&now>=started)runtime+=now-started;
 			if(prev->pid!=hog_pid){
 				hog_pid=prev->pid;
 				hog_since=now;
@@ -280,7 +258,6 @@ void schedule(void){
 	}
 	PANIC_IF(next->oncpu&&next->oncpu!=c,"task %"FMT_64" is owned by another CPU",(int64_t)next->pid);
 	next->oncpu=c;
-	next->last_cpu=(int)c->index;
 	next->slice=TASK_SLICE_DEFAULT;
 	next->need_resched=false;
 	next->switches++;
@@ -323,6 +300,15 @@ void sched_tick(void){
 	 * gates on; retry deferred devices when it becomes available. */
 	if(sc->ticks==1)device_schedule_deferred_probe();
 	if(unlikely(!(t=task_current())))return;
+#ifdef CONFIG_SELFTEST
+	if(unlikely(selftest_watchdog_expired())){
+		cpu*c=cpu_get_current();
+		if(!sched_lock_held())sched_dump_waiters();
+		if(c&&c->irq_frame)stack_backtrace_context_print(LOG_EMERG,c->irq_frame,0);
+		panic("selftest watchdog: %s (pid %"FMT_64") stalled",
+			t->name?t->name:"(unnamed)",(int64_t)t->pid);
+	}
+#endif
 	sched_account_busy(sc,timer_read_milliseconds(),!t->is_idle);
 	if(!t->is_idle)cpufreq_sched_update(sc->owner);
 	if(t->slice>0)t->slice--;
@@ -431,15 +417,10 @@ int task_get_nice(task*t,int*out){
 
 static uint64_t task_runtime_locked(task*t,uint64_t now){
 	uint64_t runtime,started;
-	task_state state;
-	cpu*oncpu;
-	if(!t)return 0;
-	state=__atomic_load_n(&t->state,__ATOMIC_ACQUIRE);
-	if(state==TASK_DEAD)return 0;
+	if(!t||t->state==TASK_DEAD)return 0;
 	runtime=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 	started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
-	oncpu=__atomic_load_n(&t->oncpu,__ATOMIC_ACQUIRE);
-	if(oncpu&&started&&now>=started)runtime+=now-started;
+	if(t->oncpu&&started&&now>=started)runtime+=now-started;
 	return runtime;
 }
 
@@ -453,44 +434,17 @@ uint64_t task_runtime_milliseconds(task*t){
 }
 
 uint64_t task_group_runtime_milliseconds(pid_t tgid){
-	task*target;
-	uint64_t total=0;
-	if(tgid<=0||!(target=task_find_get(tgid)))return 0;
-	if(target->group){
-		task_group*group=target->group;
-		uintn_t flags=spinlock_lock_irqsave(&group->lock);
-		uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
-		list*node;
-		total=group->runtime_ms;
-		for(node=list_first(group->members.head);node;node=list_next(node)){
-			container_val(member,node,task,group_node);
-			if(member->state!=TASK_DEAD&&!member->group_runtime_accounted)
-				total+=task_runtime_locked(member,now);
-		}
-		spinlock_unlock_irqrestore(&group->lock,flags);
-	}
-	task_put(target);
+	uint64_t total=0,now=timer_is_initialized()?timer_read_milliseconds():0;
+	list*l;
+	if(tgid<=0)return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->tgid!=tgid||t->state==TASK_DEAD)continue;
+		total+=task_runtime_locked(t,now);
+	}while((l=list_next(l)));
+	sched_lock_release();
 	return total;
-}
-
-void task_group_cputime_milliseconds(
-	task*target,uint64_t*utime_ms,uint64_t*stime_ms
-){
-	if(utime_ms)*utime_ms=0;
-	if(stime_ms)*stime_ms=0;
-	if(!target||!target->group)return;
-	task_group*group=target->group;
-	uintn_t flags=spinlock_lock_irqsave(&group->lock);
-	uint64_t now=timer_is_initialized()?timer_read_milliseconds():0;
-	uint64_t total=group->runtime_ms;
-	list*node;
-	for(node=list_first(group->members.head);node;node=list_next(node)){
-		container_val(member,node,task,group_node);
-		if(member->state!=TASK_DEAD&&!member->group_runtime_accounted)
-			total+=task_runtime_locked(member,now);
-	}
-	spinlock_unlock_irqrestore(&group->lock,flags);
-	if(utime_ms)*utime_ms=total;
 }
 
 int task_detach(task*t){
@@ -631,7 +585,6 @@ void task_yield(void){
 		return;
 	}
 	if(likely((t=task_current()))){
-		t->voluntary_switches++;
 		t->slice=TASK_SLICE_DEFAULT;
 		t->need_resched=false;
 	}

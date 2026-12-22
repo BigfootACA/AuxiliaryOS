@@ -174,7 +174,7 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 	efi_block_state*state=data;
 	uint64_t generation=blk_registry_generation();
 	spinlock_lock(&state->queue_lock);
-	if(efi_event_live(domain)&&!state->worker_present)state->stopping=false;
+	if(efi_event_live(domain)&&!state->worker_present&&!state->worker_starting)state->stopping=false;
 	spinlock_unlock(&state->queue_lock);
 	if(generation==state->generation)return 0;
 	size_t written=0,total=0;

@@ -38,6 +38,7 @@ typedef struct efi_block_fixture_backend{
 	unsigned sector_reads[EFI_FIXTURE_DISK_BLOCKS];
 	bio_op delay_op;
 	sector_t gate_sector;
+	void*gate_owner;
 	bool gate_armed;
 	bool gate_entered;
 	bool gate_waiting;
@@ -68,6 +69,9 @@ extern int efi_block_fixture_destroy(efi_block_fixture*fixture);
 extern int efi_block_fixture_gate_arm(efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation);
 extern int efi_block_fixture_gate_arm_sector(
 	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,sector_t sector
+);
+extern int efi_block_fixture_gate_arm_owner(
+	efi_block_fixture*fixture,block_fixture_slot slot,bio_op operation,void*owner
 );
 extern bool efi_block_fixture_gate_entered(efi_block_fixture*fixture,block_fixture_slot slot);
 extern void efi_block_fixture_gate_release(efi_block_fixture*fixture,block_fixture_slot slot);

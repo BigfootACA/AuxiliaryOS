@@ -9,6 +9,9 @@
 #include<kernel/task/workqueue.h>
 #include<stdio.h>
 #include<stdlib.h>
+#ifdef CONFIG_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 static list*block_disks;
 static spinlock block_disks_lock=spinlock_initiator;
@@ -194,7 +197,19 @@ void blk_disk_probe_stop(gendisk*disk){
 	disk->probe_stopped=true;
 	busy=disk->probe_users!=0;
 	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+#ifdef CONFIG_SELFTEST
+	if(busy){
+		selftest_wait wait=selftest_wait_begin("block probe stop",__FILE__,__LINE__);
+		for(;;){
+			int r=wait_for_completion_timeout(&disk->probe_idle,100U);
+			if(!r)break;
+			selftest_wait_check(&wait,true,"probe completion r=%d",r);
+			if(r!=ETIMEDOUT)task_yield();
+		}
+	}
+#else
 	if(busy)while(wait_for_completion(&disk->probe_idle)!=0)task_yield();
+#endif
 }
 
 /* Undo a stop when the disk stays; probes refused meanwhile look again at the event. */

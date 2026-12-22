@@ -57,6 +57,13 @@ efi_status efi_block_transfer(efi_block_request*request){
 		}
 		sector_t sector=(at-inside)/BLOCK_SECTOR_SIZE;
 		if(!write||inside||length<request->block_size){
+#ifdef CONFIG_SELFTEST
+			if(!write){
+				spinlock_lock(&request->owner->queue_lock);
+				request->owner->test_read_count++;
+				spinlock_unlock(&request->owner->queue_lock);
+			}
+#endif
 			r=blk_read(disk,sector,bounce,transfer);
 			if(r)break;
 		}

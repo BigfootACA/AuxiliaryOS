@@ -671,6 +671,22 @@ static int del_disk_internal(gendisk*d,bool notify){
 	remove_intent=d->removing||d->removal_pending;
 	d->remove_active=true;
 	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+	/*
+	 * Forget URL mounts first: their cached backing opener must not keep
+	 * removal busy. Fail before waiting for probes if real openers are
+	 * already present, since a probe can sit behind a request whose owner
+	 * waits for this removal. This is check-then-act: an opener arriving
+	 * after the check is caught only by the final busy check.
+	 */
+	file_url_forget_disk(d);
+	flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	if(d->registered&&d->openers>d->probe_users){
+		d->remove_active=false;
+		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+		if(notify)blk_registry_removing(d);
+		RET(EBUSY);
+	}
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 	blk_disk_probe_stop(d);
 	disk_remove_test_trace(d,"probe stopped");
 	flags=spinlock_lock_irqsave(&d->lifetime_lock);

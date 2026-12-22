@@ -182,6 +182,7 @@ extern void sched_lock_release(void);
 extern bool sched_lock_held(void);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
+extern void sched_dump_waiters(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
 extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
 extern bool sched_cpu_is_busy(size_t index);

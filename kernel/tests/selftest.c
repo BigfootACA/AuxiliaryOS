@@ -57,6 +57,45 @@ REGISTER_CMDLINE(selftest_wait_limit){
 
 uint32_t selftest_wait_budget(void){return selftest_wait_limit_ms;}
 
+static _Atomic uint64_t selftest_watchdog_deadline;
+static _Atomic uint64_t selftest_watchdog_owner;
+
+void selftest_watchdog_arm(uint32_t ms){
+	task*current=task_current();
+	uint64_t deadline=0;
+	if(ms)deadline=timer_deadline(timer_read_milliseconds(),ms);
+	__atomic_store_n(&selftest_watchdog_owner,ms&&current?task_instance(current):0,__ATOMIC_RELEASE);
+	__atomic_store_n(&selftest_watchdog_deadline,deadline,__ATOMIC_RELEASE);
+}
+
+void selftest_watchdog_disarm(void){
+	__atomic_store_n(&selftest_watchdog_deadline,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&selftest_watchdog_owner,0,__ATOMIC_RELEASE);
+}
+
+bool selftest_watchdog_expired(void){
+	uint64_t deadline=__atomic_load_n(&selftest_watchdog_deadline,__ATOMIC_ACQUIRE);
+	if(!deadline||timer_read_milliseconds()<deadline)return false;
+	if(!__atomic_compare_exchange_n(&selftest_watchdog_deadline,&deadline,0,false,
+		__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return false;
+	__atomic_store_n(&selftest_watchdog_owner,0,__ATOMIC_RELEASE);
+	return true;
+}
+
+static void selftest_watchdog_kick(void){
+	/* Only the arming selftest extends its budget; background waits must
+	 * not mask a stuck owner or resurrect a concurrent disarm. */
+	task*current=task_current();
+	uint64_t owner=__atomic_load_n(&selftest_watchdog_owner,__ATOMIC_ACQUIRE);
+	if(!current||!owner||task_instance(current)!=owner)return;
+	uint64_t deadline=__atomic_load_n(&selftest_watchdog_deadline,__ATOMIC_ACQUIRE);
+	while(deadline){
+		uint64_t next=timer_deadline(timer_read_milliseconds(),selftest_wait_limit_ms);
+		if(__atomic_compare_exchange_n(&selftest_watchdog_deadline,&deadline,next,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+	}
+}
+
 static clocksource*selftest_wait_reference(void){
 	clocksource*source=__atomic_load_n(&wait_reference,__ATOMIC_ACQUIRE);
 	if(source)return source;
@@ -83,6 +122,7 @@ selftest_wait selftest_wait_begin(const char*condition,const char*file,unsigned 
 
 bool selftest_wait_check(selftest_wait*wait,bool pending,const char*format,...){
 	if(!pending)return false;
+	selftest_watchdog_kick();
 	if(!wait->source||!wait->frequency)
 		panic("selftest wait failed: %s at %s:%u; last state=no reference clock",
 			wait->condition,wait->file,wait->line);
@@ -97,6 +137,7 @@ bool selftest_wait_check(selftest_wait*wait,bool pending,const char*format,...){
 	va_start(args,format);
 	vsnprintf(state,sizeof(state),format,args);
 	va_end(args);
+	sched_dump_waiters();
 	panic("selftest wait expired: %s at %s:%u; last state=%s; elapsed=%llu limit=%u ms",
 		wait->condition,wait->file,wait->line,state,
 		(unsigned long long)elapsed,selftest_wait_limit_ms);
@@ -108,21 +149,29 @@ int selftest_completion_wait(completion*c,const char*condition,const char*file,u
 		if(c->all||c->done){
 			if(!c->all)c->done--;
 			spinlock_unlock_irqrestore(&c->lock,flags);
+			selftest_watchdog_kick();
 			return 0;
 		}
 		spinlock_unlock_irqrestore(&c->lock,flags);
 	}
 	int result=wait_for_completion_timeout(c,selftest_wait_limit_ms);
-	if(result)panic("selftest wait failed: %s at %s:%u; last completion=%s done=%u all=%u result=%d limit=%u ms",
+	if(result){
+		sched_dump_waiters();
+		panic("selftest wait failed: %s at %s:%u; last completion=%s done=%u all=%u result=%d limit=%u ms",
 		condition,file,line,c?c->wait.name:"null",c?__atomic_load_n(&c->done,__ATOMIC_ACQUIRE):0,
 		c?__atomic_load_n(&c->all,__ATOMIC_ACQUIRE):0,result,selftest_wait_limit_ms);
+	}
+	selftest_watchdog_kick();
 	return 0;
 }
 
 int selftest_event_result(int result,bool observed,const char*condition,const char*file,unsigned line){
-	if(result||!observed)
+	if(result||!observed){
+		sched_dump_waiters();
 		panic("selftest event wait failed: %s at %s:%u; last result=%d observed=%u limit=%u ms",
 			condition,file,line,result,(unsigned)observed,selftest_wait_limit_ms);
+	}
+	selftest_watchdog_kick();
 	return 0;
 }
 
