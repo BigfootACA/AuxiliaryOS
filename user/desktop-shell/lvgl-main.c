@@ -8484,7 +8484,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	}
 	layout.columns=columns;
 	state->launcher_layout=layout;
-	(void)desktop_shell_launcher_state_transition(
+	if(state->car_mode)(void)desktop_shell_launcher_state_transition(
 		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_DESKTOP,
 		page.first,page.shown,state->apps.filtered_count,state->search_query,
 		&state->search_query_length,&state->launcher_selection
