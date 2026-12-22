@@ -111,7 +111,11 @@ static int desktop_scope_fixture(void){
 		return 1;
 	}
 	close(desktop_scope_ready);
-	for(;;)pause();
+	/* Only its launcher may signal an application, so the test asks this one to end itself. */
+	while(access("/tmp/desktop-app-scope-exit",F_OK)<0)
+		(void)usleep(20000);
+	raise(SIGKILL);
+	return 1;
 }
 
 int main(int argc,char**argv){

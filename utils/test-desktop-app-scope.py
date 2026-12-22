@@ -320,7 +320,7 @@ def run(build, output, loops):
         guest.desktop()
         baseline_scopes = guest.scope_count()
         assert baseline_scopes == 0, baseline_scopes
-        guest.command("rm -f /tmp/desktop-app-scope-pids")
+        guest.command("rm -f /tmp/desktop-app-scope-pids /tmp/desktop-app-scope-exit")
         for number in range(1, loops + 1):
             guest.tap_home()
             guest.tap_fixture()
@@ -330,8 +330,10 @@ def run(build, output, loops):
                 f"scope {scope} present",
                 flush=True,
             )
-            guest.command(f"kill -KILL {launch} 2>/dev/null || true")
+            # The console may not signal an application: have the leader kill itself.
+            guest.command("touch /tmp/desktop-app-scope-exit")
             guest.wait_scope_removed(scope)
+            guest.command("rm /tmp/desktop-app-scope-exit")
         logs = guest.command(
             "logctl -j -u desktop-session 2>/dev/null || true"
         )

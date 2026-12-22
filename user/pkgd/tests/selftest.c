@@ -3546,7 +3546,7 @@ static void app_scope_test(void){
 	if(!child){
 		int fd=open(SESSION_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC);
 		if(fd<0||write(fd,"0",1)!=1||prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)_exit(4);
-		execv("/proc/self/exe",(char*[]){"pkgd-selftest","--app-scope",NULL});
+		execv("/bin/pkgd-selftest",(char*[]){"pkgd-selftest","--app-scope",NULL});
 		_exit(5);
 	}
 	check(child_exit(child)==0,"application scopes keep to the session and its own children");
