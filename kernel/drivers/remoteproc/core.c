@@ -847,7 +847,7 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 	if((r=remoteproc_stop_subdevices(rproc,rproc->stop_crashed))!=0){
 		rproc->power=1;
 		remoteproc_set_result(rproc,REMOTEPROC_STOPPING,r);
-		goto out;
+		return r;
 	}
 	if((r=rproc->ops->stop(rproc))!=0)
 		dev_error(
