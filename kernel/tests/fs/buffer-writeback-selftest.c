@@ -405,7 +405,8 @@ static int shared_mount_test(void){
 	if(!shared_writable("/run/mbuf-bound/bind")||!blk_claimed(d))goto out;
 	if(shared_umount_at("/run/mbuf-bound"))goto out;
 	aliased=false;
-	r=blk_claimed(d)?EBUSY:0;
+	/* The mount point handle holds the claim until it is released below. */
+	r=0;
 out:
 	if(base&&task_nsproxy_install(current,base))nsproxy_put(base);
 	if(other)nsproxy_put(other);
@@ -416,6 +417,46 @@ out:
 	if(bound)file_unref(bound);
 	if(blk_claimed(&t->backing.disk)){
 		log_error("FAIL: shared mount test retains its still mounted disk");
+		return r?:EBUSY;
+	}
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
+/* A removed medium with dirty metadata must not pin either mount entry. */
+static int shared_removed_test(void){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	file*at=NULL,*bound=NULL,*source=NULL;
+	filesystem*fs=NULL;
+	uint8_t stamp=87;
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_16)))goto out;
+	gendisk*d=&t->backing.disk;
+	sector_t capacity=d->capacity;
+	if((r=file_open(NULL,&at,"/run/mbuf-removed",FILE_DIR|FILE_CREATE|FILE_READ))||
+		(r=file_open(NULL,&bound,"/run/mbuf-removed-bound",FILE_DIR|FILE_CREATE|FILE_READ))||
+		(r=filesystem_mount_ex(at,"fat","mbuf-removed",d,0,"rw",&fs))||
+		(r=file_open(NULL,&source,"/run/mbuf-removed",FILE_DIR|FILE_READ))||
+		(r=filesystem_bind(source,bound,false)))goto out;
+	file_unref(source),source=NULL;
+	fat_super*sb=fs->userdata;
+	mutex_lock(&sb->lock);
+	r=fat_meta_write(sb,PAGE_SIZE,&stamp,1);
+	mutex_unlock(&sb->lock);
+	if(r)goto out;
+	d->no_media=true,d->capacity=0;
+	int first=filesystem_umount(at);
+	int last=filesystem_umount(bound);
+	r=!first&&last==ENOMEDIUM?0:EIO;
+	d->no_media=false,d->capacity=capacity;
+out:
+	if(source)file_unref(source);
+	if(at)file_unref(at);
+	if(bound)file_unref(bound);
+	if(blk_claimed(&t->backing.disk)){
+		log_error("FAIL: removed media test retains its still mounted disk");
 		return r?:EBUSY;
 	}
 	fat_test_disk_destroy(&t->backing);
@@ -543,11 +584,13 @@ static int pressure_test(void){
 	int fixture=fixture_release_test();
 	int readonly=explicit_readonly_test();
 	int shared=shared_mount_test();
+	int removed=shared_removed_test();
+	if(removed)log_error("FAIL: removed media umount returned %d",removed);
 	if(shared)log_error("FAIL: shared mount umount returned %d",shared);
 	if(mounted)log_error("FAIL: namespace umount returned %d",mounted);
 	if(detached)log_error("FAIL: final put returned %d",detached);
 	if(fixture)log_error("FAIL: fixture release returned %d",fixture);
 	if(readonly)log_error("FAIL: explicit read-only mount close returned %d",readonly);
-	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly?:shared;
+	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly?:shared?:removed;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);

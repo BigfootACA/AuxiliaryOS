@@ -725,8 +725,75 @@ out:
 	return r;
 }
 
+static unsigned ext_gate_shutdowns;
+static int(*ext_gate_real_shutdown)(filesystem*fs,bool*finished);
+
+static int ext_gate_count_shutdown(filesystem*fs,bool*finished){
+	ext_gate_shutdowns++;
+	return ext_gate_real_shutdown(fs,finished);
+}
+
+/* The bind alias outlives the original mount, so it shuts the volume down. */
+static int ext_gate_bind_last(void){
+	static fs_driver counting;
+	test_disk*test=ext_gate_disk();
+	file*folder=NULL,*bound=NULL,*source=NULL,*fo=NULL;
+	filesystem*fs=NULL;
+	bool ok=true;
+	size_t done=0;
+	int r=ENOMEM;
+	if(!test)return ENOMEM;
+	r=ext_gate_mount(test,"ext-gate-bind","rw",&folder,&fs);
+	if(r)goto out;
+	counting=*fs->drv;
+	ext_gate_real_shutdown=counting.fs_shutdown;
+	counting.fs_shutdown=ext_gate_count_shutdown;
+	fs->drv=&counting;
+	ext_gate_shutdowns=0;
+	if((r=file_mkdir(filesystem_get_root(),&bound,"ext-gate-bound",0755))||
+		(r=file_open(NULL,&source,"/ext-gate-bind",FILE_DIR|FILE_READ))||
+		(r=filesystem_bind(source,bound,false)))goto out;
+	file_unref(source),source=NULL;
+	ok&=ext_gate_check(!filesystem_umount(folder)&&!ext_gate_shutdowns,
+		"unmount the original while its bind alias stays");
+	ok&=ext_gate_check(!file_open(NULL,&fo,"/ext-gate-bound/held",FILE_RW|FILE_CREATE)&&
+		!file_write_at(fo,0,"x",1,&done)&&done==1,"the remaining bind alias stays writable");
+	ok&=ext_gate_check(filesystem_umount(bound)==EBUSY,
+		"an open file keeps the last bind alias busy");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=ext_gate_check(!file_open(NULL,&fo,"/ext-gate-bound",FILE_DIR|FILE_READ)&&
+		filesystem_umount(bound)==EBUSY&&!ext_gate_shutdowns,
+		"an open alias root keeps the last bind alias busy");
+	if(fo)file_unref(fo),fo=NULL;
+	ok&=ext_gate_check(!filesystem_umount(bound)&&ext_gate_shutdowns==1,
+		"the last bind alias shuts the filesystem down once");
+	uint16_t state=ext_get_le16(test->data+1024+58);
+	ok&=ext_gate_check((state&EXT_VALID_FS)&&!(state&EXT_ERROR_FS),
+		"the last bind alias unmount leaves a clean volume");
+	(void)file_remove(folder);
+	file_unref(folder),folder=NULL,fs=NULL;
+	if((r=ext_gate_mount(test,"ext-gate-bind-again","rw",&folder,&fs)))goto out;
+	ok&=ext_gate_check(!(fs->mount_flags&MS_RDONLY)&&!filesystem_umount(folder),
+		"the volume remounts writable after the alias unmount");
+	r=ok?0:EIO;
+out:
+	if(fo)file_unref(fo);
+	if(source)file_unref(source);
+	if(bound){
+		(void)file_remove(bound);
+		file_unref(bound);
+	}
+	if(folder){
+		(void)file_remove(folder);
+		file_unref(folder);
+	}
+	ext_gate_disk_free(test);
+	return r;
+}
+
 static int ext_gate_selftest(void){
 	int r=0,e;
+	if((e=ext_gate_bind_last())&&!r)r=e;
 	if((e=ext_gate_default_readonly())&&!r)r=e;
 	if((e=ext_gate_readonly_fallback())&&!r)r=e;
 	if((e=ext_gate_forced_write())&&!r)r=e;

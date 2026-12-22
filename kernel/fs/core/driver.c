@@ -1063,9 +1063,34 @@ static bool mount_fs_has_other_entry_locked(mnt_namespace**namespaces,
 	return false;
 }
 
+/*
+ * Handles opened through a bind alias hold the mount edge or a file on the
+ * alias chain instead of a filesystem reference. Each file on the chain is
+ * held once by every alias of it, plus the table or fs->mount link.
+ */
+static bool mount_alias_open_locked(mount_entry*entry,file*at){
+	if(__atomic_load_n(&entry->refs,__ATOMIC_ACQUIRE)>1U+(at->mount==entry))
+		return true;
+	for(file*fo=entry->alias;fo;fo=fo->alias_of){
+		size_t held=fo->alias_users+(fo==entry->alias)+
+			(fo==entry->fs->mount)+(fo==at);
+		if((size_t)file_ref_count(fo)>held)return true;
+	}
+	return false;
+}
+
 /* The lost writes were already reported; they cannot keep the mount alive. */
 static bool filesystem_poisoned(filesystem*fs){
 	return fs&&__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE);
+}
+
+/*
+ * Another entry keeps a filesystem with a teardown mounted, so removing this
+ * one loses nothing and the last entry reports the error.
+ */
+static bool filesystem_umount_sync_optional(filesystem*fs,bool shutdown){
+	return filesystem_poisoned(fs)||
+		(!shutdown&&fs&&fs->drv&&fs->drv->fs_shutdown);
 }
 
 static bool filesystem_writeback_ref_held(filesystem*fs){
@@ -2649,7 +2674,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	id=e->id;
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
-	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown&&
+	shutdown=fs&&fs->drv&&fs->drv->fs_shutdown&&
 		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	spinlock_unlock(&mount_lock);
 	/* Stop new writeback reservations before checking handles and flushing. */
@@ -2657,9 +2682,10 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	/* Existing reservations are drained by the two scoped barriers below. */
 	spinlock_lock(&mount_lock);
 	e=mount_lookup_id_locked(ns,id,fs);
-	if(e&&!e->mounting&&e->unmounting&&!e->alias)
+	if(e&&!e->mounting&&e->unmounting&&(!e->alias||shutdown))
 		external_busy=mount_has_external_refs_locked(
-			e,at,true,true,namespaces,namespace_count);
+			e,at,true,true,namespaces,namespace_count)||
+			(e->alias&&mount_alias_open_locked(e,at));
 	if(external_busy)e->unmounting=false;
 	spinlock_unlock(&mount_lock);
 	if(external_busy){
@@ -2669,7 +2695,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	/* Flush only handles owned by this filesystem before its ref check. */
-	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&!filesystem_poisoned(fs))){
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&
+		!filesystem_umount_sync_optional(fs,shutdown))){
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -2678,20 +2705,24 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		filesystem_unref(fs);
 		goto done;
 	}
-	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0&&
-		!filesystem_poisoned(fs))){
+	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
 		filesystem_write_failed(fs,r);
-		filesystem_writeback_block(fs,false);
-		spinlock_lock(&mount_lock);
-		e=mount_lookup_id_locked(ns,id,fs);
-		if(e)e->unmounting=false;
-		spinlock_unlock(&mount_lock);
-		filesystem_unref(fs);
-		goto done;
+		if(!filesystem_umount_sync_optional(fs,shutdown)){
+			filesystem_writeback_block(fs,false);
+			spinlock_lock(&mount_lock);
+			e=mount_lookup_id_locked(ns,id,fs);
+			if(e)e->unmounting=false;
+			spinlock_unlock(&mount_lock);
+			filesystem_unref(fs);
+			goto done;
+		}
+		log_warn("%s: unmounting %s despite a failed sync: %s",
+			fs->name,path,strerror(r));
 	}
 	if(umount_sync_test_hook)umount_sync_test_hook(umount_sync_test_context);
 	filesystem_writeback_wait_idle(fs);
-	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&!filesystem_poisoned(fs))){
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&
+		!filesystem_umount_sync_optional(fs,shutdown))){
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -2710,10 +2741,14 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		r=EBUSY;
 		goto done;
 	}
+	/* Only the last entry shuts down, whether it is an alias or not. */
+	shutdown=fs&&fs->drv&&fs->drv->fs_shutdown&&
+		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	/* Opens may have raced with writeback; child insertion is rechecked too. */
 	if(unlikely(mount_has_descendant_locked(ns,e)||
-		(!e->alias&&(filesystem_writeback_busy(fs)||mount_has_external_refs_locked(
-			e,at,true,false,namespaces,namespace_count))))){
+		((!e->alias||shutdown)&&(filesystem_writeback_busy(fs)||
+			mount_has_external_refs_locked(e,at,true,false,namespaces,namespace_count)))||
+		(e->alias&&shutdown&&mount_alias_open_locked(e,at)))){
 		e->unmounting=false;
 		spinlock_unlock(&mount_lock);
 		filesystem_writeback_block(fs,false);
@@ -2721,8 +2756,6 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		r=EBUSY;
 		goto done;
 	}
-	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown&&
-		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	if(shutdown){
 		bool finished=false;
 		/* Close admission before dropping the lock for the last device writes. */
