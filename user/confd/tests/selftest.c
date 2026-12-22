@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
@@ -505,6 +506,98 @@ static void atomic_set(void){
 	confd_clear(&store);
 }
 
+#define ANDROID_DATA "/storage/android-data"
+#define ADMIN_STORE "/tmp/confd-admin-switch.json"
+
+static int store_value(confd_store*s,const char*path,ipcbus_value*value,bool tree){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	int r=value&&!ipcbus_value_write(value,&w)?confd_set(s,path,ipcbus_view_root(w.buf,w.len,NULL),tree):-1;
+	int saved=errno;
+	ipcbus_writer_fini(&w);
+	ipcbus_value_free(value);
+	errno=saved;
+	return r;
+}
+
+static bool store_on(confd_store*s,const char*path){
+	confd_node*n=confd_lookup(s,path,0);
+	bool on=false;
+	return n&&n->value&&ipcbus_value_as_bool(n->value,&on)&&on;
+}
+
+/* {name:true}, in a map called parent if there is one. */
+static ipcbus_value*switch_tree(const char*parent,const char*name){
+	ipcbus_value*inner=ipcbus_value_map(),*outer;
+	(void)ipcbus_value_set(inner,name,ipcbus_value_bool(true));
+	if(!parent)return inner;
+	outer=ipcbus_value_map();
+	(void)ipcbus_value_set(outer,parent,inner);
+	return outer;
+}
+
+/* Root alone is not enough for the settings only a full administrator may switch. */
+static void admin_switches(void){
+	static const char*const names[]={"vhdx-scan","key-handoff","next-os-write"};
+	confd_store s={0};
+	char path[CONF_PATH_MAX];
+	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++){
+		snprintf(path,sizeof(path),ANDROID_DATA "/%s",names[i]);
+		s.limited=true;errno=0;
+		check(store_value(&s,path,ipcbus_value_bool(true),false)<0&&errno==EACCES&&!store_on(&s,path),
+			"a caller short of full administrator cannot switch on an Android data setting");
+		check(!store_value(&s,path,ipcbus_value_bool(false),false),"writing the default again is no change");
+		s.limited=false;
+		check(!store_value(&s,path,ipcbus_value_bool(true),false)&&store_on(&s,path),"a full administrator can");
+		s.limited=true;errno=0;
+		check(store_value(&s,path,ipcbus_value_bool(false),false)<0&&errno==EACCES&&store_on(&s,path),
+			"nor can it switch one off");
+		errno=0;
+		check(confd_delete(&s,path)<0&&errno==EACCES&&store_on(&s,path),"nor delete one");
+		s.limited=false;
+		check(!store_value(&s,path,ipcbus_value_bool(false),false),"switch it off again");
+	}
+	s.limited=true;errno=0;
+	check(store_value(&s,"/storage",switch_tree("android-data","key-handoff"),true)<0&&errno==EACCES,
+		"a tree written to a parent does not get around it");
+	check(!store_value(&s,"/other",switch_tree(NULL,"key-handoff"),true),"other paths are not affected");
+	s.limited=false;
+	check(!confd_delete(&s,"/storage"),"remove the settings");
+	s.limited=true;errno=0;
+	check(confd_rename(&s,"/other",ANDROID_DATA)<0&&errno==EACCES,"nor does a rename");
+	s.limited=false;
+	snprintf(path,sizeof(path),ANDROID_DATA "/key-handoff");
+	check(!store_value(&s,path,ipcbus_value_bool(true),false)&&!confd_save(&s,ADMIN_STORE,NULL),"save one that is on");
+	confd_store loaded={.limited=true};
+	errno=0;
+	check(confd_load(&loaded,ADMIN_STORE,NULL,false,false)<0&&errno==EACCES&&!store_on(&loaded,path),
+		"nor does restoring a file");
+	loaded.limited=false;
+	check(!confd_load(&loaded,ADMIN_STORE,NULL,false,false)&&store_on(&loaded,path),"esysmgr restores what was saved");
+	unlink(ADMIN_STORE);
+	confd_clear(&loaded);
+	confd_clear(&s);
+}
+
+/* The same through the daemon, as root with no admin role: what adb root and a stray service are. */
+static void admin_switch_calls(int bus){
+	int status=0;
+	fflush(stdout);
+	pid_t child=fork();
+	if(!child){
+		char*const argv[]={"/bin/confctl","set",ANDROID_DATA "/key-handoff","true",NULL};
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)>=0)execv(argv[0],argv);
+		_exit(126);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)&&WEXITSTATUS(status)!=126,
+		"confctl of root without the admin role cannot switch on key-handoff");
+	ipcbus_value*v=NULL;
+	bool on=false;
+	if(!conf_get(bus,CONF_NAMESPACE_SYSTEM,ANDROID_DATA "/key-handoff",&v))(void)ipcbus_value_as_bool(v,&on);
+	ipcbus_value_free(v);
+	check(!on,"and the setting stays off");
+}
+
 int main(void){
 	ipcbus_value*v=NULL;
 	shell_prefs prefs;
@@ -532,6 +625,7 @@ int main(void){
 	confd_test_boot_item_list(bus,check);
 	confd_test_boot_item_gui(bus,check);
 	files(bus);large_tree();atomic_set();
+	admin_switches();admin_switch_calls(bus);
 	confd_test_savedstate(check);
 	confd_test_savedstate_ipc(bus,check);
 	confd_test_namespaces(bus,check);

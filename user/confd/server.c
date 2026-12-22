@@ -5,6 +5,8 @@
 #include"policy.h"
 #include<aux/permissions.h>
 #include<poll.h>
+#include<sys/capability.h>
+#include<sys/prctl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -430,6 +432,14 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 	return -ENOSYS;
 }
 
+/* Root with the admin role and every capability, or esysmgr, which restores the saved settings. */
+static bool full_admin(const ipcbus_message*m){
+	const uint64_t all=(UINT64_C(1)<<(CAP_LAST_CAP+1))-1;
+	if(m->uid||m->ruid)return false;
+	if(m->role==AUX_ROLE_MANAGER)return ipcbus_peer_capable(m,CAP_SYS_ADMIN);
+	return m->role==AUX_ROLE_ADMIN&&(m->caps&all)==all;
+}
+
 static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	confd_method*method=userdata;
 	confd_server*s=method->server;
@@ -454,6 +464,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	store=ns->store;
 	store->uid=m->uid;store->gid=m->gid;store->ngroups=m->ngroups;
 	memcpy(store->groups,m->groups,m->ngroups*sizeof(*m->groups));
+	store->limited=!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&!full_admin(m);
 	if(ns->read_only&&namespace_mutating(name))return -EROFS;
 	field=ipcbus_view_get(m->value,"tree");
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;

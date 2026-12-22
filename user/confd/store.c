@@ -205,9 +205,40 @@ static int check_node(confd_node*n,size_t*bytes,size_t quota,unsigned depth,size
 	return 0;
 }
 
+/*
+ * What the kernel lets only a full administrator switch, so its setting asks for no less than the
+ * methods of /system/storage/AndroidData. Checked on the result of every change, so that no parent,
+ * Rename, Import or Load gets around it.
+ */
+static const char*const admin_switches[]={
+	"/storage/android-data/vhdx-scan",
+	"/storage/android-data/key-handoff",
+	"/storage/android-data/next-os-write",
+};
+
+/* 0 off, 1 on until confd stops, 2 on and saved. Anything but true counts as off. */
+static int switch_state(const confd_store*s,const char*path){
+	confd_node*n=s->root;
+	bool on=false,save=true;
+	for(const char*p=path+1;n&&*p;){
+		char key[CONF_PATH_MAX];
+		const char*end=strchr(p,'/');
+		size_t length=end?(size_t)(end-p):strlen(p);
+		if(n->deleted)return 0;
+		memcpy(key,p,length);key[length]=0;
+		save=save&&n->save;
+		n=confd_child(n,key);
+		p+=length+!!end;
+	}
+	if(!n||n->deleted||n->directory||!n->value||!ipcbus_value_as_bool(n->value,&on)||!on)return 0;
+	return save&&n->save?2:1;
+}
+
 int confd_commit(confd_store*s,confd_store*next){
 	size_t bytes=0;
 	size_t quota=s->quota?s->quota:CONFD_MAX_STORE;
+	if(s->limited)for(size_t i=0;i<sizeof(admin_switches)/sizeof(*admin_switches);i++)
+		if(switch_state(s,admin_switches[i])!=switch_state(next,admin_switches[i])){errno=EACCES;return -1;}
 	if(check_node(next->root,&bytes,quota,0,0)<0)return -1;
 	if(confd_secret_migrate(s,next)<0)return -1;
 	confd_clear(s);s->root=next->root;next->root=NULL;

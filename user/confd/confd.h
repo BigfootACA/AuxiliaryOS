@@ -36,6 +36,8 @@ typedef struct confd_store{
 	size_t quota;
 	struct confd_secrets*secrets;
 	bool inherit_owner;
+	/* The caller is no full administrator: a commit refuses to change what only one may switch. */
+	bool limited;
 }confd_store;
 
 typedef struct confd_namespace confd_namespace;

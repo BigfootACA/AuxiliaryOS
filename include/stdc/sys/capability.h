@@ -41,6 +41,7 @@ struct __user_cap_data_struct{
 #define CAP_SYS_TIME 25
 #define CAP_AUDIT_READ 37
 #define CAP_BLOCK_SUSPEND 36
+#define CAP_LAST_CAP 40
 #define CAP_SYS_RESOURCE 24
 #define CAP_MKNOD 27
 
