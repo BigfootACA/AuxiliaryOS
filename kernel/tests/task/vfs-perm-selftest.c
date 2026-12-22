@@ -553,7 +553,7 @@ static void test_shared_mapping_drops_privileges(void)
 	task *current = task_current();
 	fd_table *saved_files = current ? current->files : NULL, *files = NULL;
 	mm_struct *saved_mm = current ? current->mm : NULL, *mm = NULL;
-	u32 saved_caps = current ? current->cap_effective : 0;
+	u64 saved_caps = current ? current->cap_effective : 0;
 	uid_t saved_euid = current ? current->euid : 0;
 	int mapped_fd = -1, protected_fd = -1, result;
 	bool attached = false;
@@ -652,7 +652,7 @@ static void test_shared_mapping_drops_privileges(void)
 	if (result == 0x3c110000) {
 		vm_area *area;
 		uid_t test_euid = current->euid;
-		u32 test_caps = current->cap_effective;
+		u64 test_caps = current->cap_effective;
 
 		current->euid = 0;
 		current->cap_effective = NS_CAP_FULL;
