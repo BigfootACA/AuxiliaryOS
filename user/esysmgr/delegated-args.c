@@ -43,7 +43,6 @@ static const delegated_option wm_options[]={
 	{"--cutout",DELEGATED_WORD},
 	{"--hinge",DELEGATED_WORD},
 	{"--hinge-gap",DELEGATED_WORD},
-	{"--kiosk",DELEGATED_PATH},
 	{0}
 };
 

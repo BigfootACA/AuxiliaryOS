@@ -109,7 +109,7 @@ static int call(void){
 	snprintf(other,sizeof(other),"%d",(int)getpid()+1);
 	const char*wm[]={"--path","/desktop/wm/71","--mode","mobile","--watch-shape","square",
 		"--watch-input","touch","--nav","buttons","--dpi","160","--cutout","0,0,0,0",
-		"--hinge","7","--hinge-gap","12","--kiosk","/bin/kiosk","--session-pid",session};
+		"--hinge","7","--hinge-gap","12","--session-pid",session};
 	const char*shell[]={"--wm","/desktop/wm/72","--kiosk","/bin/kiosk","--session-pid",session,
 		"--input","/dev/input/event3","--input-display","72:/dev/input/event2",
 		"--touchpad-wm","/desktop/wm/7","--mode","mobile","--watch-shape","square",

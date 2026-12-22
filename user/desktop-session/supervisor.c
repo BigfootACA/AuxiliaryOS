@@ -325,12 +325,6 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->hinge_gap);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		if(options->kiosk[0]&&service->display_index==0){
-			count=session_add_arg(arguments,capacity,count,"--kiosk");
-			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,capacity,count,options->kiosk);
-			if(count==SIZE_MAX)return SIZE_MAX;
-		}
 		/* A delegated manager is not our child, so it is told whom to watch. */
 		if(session->process->spawn_delegated&&options->supervisor_pid>0){
 			count=session_add_arg(arguments,capacity,count,"--session-pid");

@@ -677,6 +677,13 @@ static void test_argv_and_optional_service(void){
 				!strcmp(mock.arguments[shell][index+1],"/bin/kiosk-app"))found=true;
 		check(found,"primary shell receives the kiosk program");
 	}
+	size_t manager=mock_service_index(DESKTOP_SESSION_SERVICE_WINDOW_MANAGER);
+	if(manager!=SIZE_MAX){
+		bool found=false;
+		for(size_t index=0;index<mock.argument_counts[manager];index++)
+			if(!strcmp(mock.arguments[manager][index],"--kiosk"))found=true;
+		check(!found,"the window manager, which has no such option, gets no kiosk program");
+	}
 	(void)desktop_session_shutdown(&session);
 	desktop_session_destroy(&session);
 	check(start_session(false,false,false)==0&&mock.spawn_count==7,
