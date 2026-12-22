@@ -371,6 +371,21 @@ static void test_delegated_broker(void){
 	ipcbus_value_free(args);
 }
 
+/* Whether the component the fixture leaves running is still there. */
+static bool delegated_left(void){
+	static const char wanted[]="/bin/delegation-test\0--display\0""77";
+	bool found=false;
+	for(int pid=2;pid<65536&&!found;pid++){
+		char path[32],line[sizeof(wanted)+1];
+		int fd;
+		snprintf(path,sizeof(path),"/proc/%d/cmdline",pid);
+		if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)continue;
+		found=read(fd,line,sizeof(line))==(ssize_t)sizeof(wanted)&&!memcmp(line,wanted,sizeof(wanted));
+		close(fd);
+	}
+	return found;
+}
+
 /* A desktop-session whose program only asks for components and reads their command lines. */
 static void test_delegated_arguments(void){
 	static const char*const roles[]={"wm","shell","bootmenu","assistive","notification","imaged"};
@@ -398,6 +413,7 @@ static void test_delegated_arguments(void){
 	check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",30000)&&
 		field_is("desktop-session","result","success"),
 		"every role's listed options reach its component, and nothing else does");
+	check(!delegated_left(),"the session ending stops the components it asked for");
 	unlink(path);
 	if(aliased>0){
 		alias[aliased]=0;

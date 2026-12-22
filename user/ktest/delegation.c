@@ -149,6 +149,12 @@ static int call(void){
 	refused("another role's option","wm",tail,COUNT(tail),EINVAL);
 	refused("an argument too long","shell",longer,COUNT(longer),E2BIG);
 	refused("too many arguments","shell",many,COUNT(many),E2BIG);
+	/* Left running: the unit that asked for it ending takes it along. */
+	int64_t left=0,handle=0;
+	if(spawn("wm","77",NULL,0,&left,&handle)){
+		printf("delegation: FAIL a component to leave behind\n");
+		failures++;
+	}
 	(void)ipcbus_destroy(bus);
 	return failures?1:0;
 }

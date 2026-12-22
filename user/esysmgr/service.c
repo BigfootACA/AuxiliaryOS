@@ -2295,6 +2295,8 @@ static void main_exited(unit*u,int status,int exec_e){
 		(WTERMSIG(status)==a->stop_sig||WTERMSIG(status)==SIGTERM));
 	s->main_pid=0;
 	s->main_status=status;
+	/* Their groups are below the unit's own, which stopping signals: end them with their session. */
+	if(!strcmp(u->name,"desktop-session"))delegated_stop_all();
 	describe_end(how,sizeof(how),status,exec_e,a);
 	if(s->stopping){
 		if(!ok&&!s->outcome)s->outcome=RES_FAILED;
