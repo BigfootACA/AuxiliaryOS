@@ -160,7 +160,7 @@ static int console_method(int bus, ipcbus_call *call,
 {
 	ipcbus_value *value = ipcbus_value_map();
 	static const size_t payload_size = 16384;
-	char payload[16384];
+	static char payload[16384];
 	int sockets[2];
 	(void)bus;
 	(void)message;
@@ -720,7 +720,7 @@ int main(void)
 	close(input[0]);
 	close(output[1]);
 	{
-		char payload[16384];
+		static char payload[16384];
 		size_t length = 0;
 		ssize_t got;
 		while (length < sizeof(payload) &&
