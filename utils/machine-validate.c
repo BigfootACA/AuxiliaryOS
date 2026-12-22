@@ -62,7 +62,8 @@ static int check_smbios(const char*file,const void*blob,size_t size){
 		fprintf(stderr,"%s: cannot generate a baseline\n",file);
 		return 1;
 	}
-	int status=smbios_dt_build(blob,size,root,NULL,baseline,length,&result,error,sizeof(error));
+	const char*board=fdt_getprop(root,0,"board",NULL);
+	int status=smbios_dt_build(blob,size,root,board,baseline,length,&result,error,sizeof(error));
 	free(result.data);
 	free(baseline);
 	free(root);
