@@ -698,7 +698,8 @@ static int gpu_reclaim_attach(void){
 	iommu_provider provider={.private=hw,.ops=&smmu_ops};
 	for(unsigned round=0;round<3U;round++){
 		/* the previous system left bank 0 on for the GPU's one stream */
-		smmu_write(hw,smmu_context_base(hw,0)+SMMU_CB_SCTLR,SMMU_SCTLR_M);
+		uint32_t sctlr=smmu_context_base(hw,0)+SMMU_CB_SCTLR;
+		smmu_write(hw,sctlr,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
 		test->streams[0]=(arm_smmu_stream){.id=0x400U,.valid=true,.firmware=true,.context_bank=0};
 		test->streams[1]=(arm_smmu_stream){.id=0x900U,.valid=true,.firmware=true,.context_bank=1};
 		smmu_write_smr(hw,0,0x400U,0,true),smmu_write_smr(hw,1,0x900U,0,true);
@@ -706,13 +707,21 @@ static int gpu_reclaim_attach(void){
 		if(!(domain=smmu_ops.domain_alloc(&provider,&gpu,&spec,1U)))goto out;
 		arm_smmu_domain*d=domain->private;
 		if(d->context_bank!=0U||!d->owns_context||(hw->context_firmware[0]&BIT(0)))goto out;
+		if(!round){
+			/* Even after allocation, an unrelated stream prevents reuse. */
+			test->streams[1].context_bank=0;
+			int r=smmu_ops.attach_dev(domain,&gpu,&spec,1U);
+			test->streams[1].context_bank=1;
+			attached=!r;
+			if(r!=EBUSY||smmu_read(hw,sctlr)!=(SMMU_SCTLR_M|SMMU_SCTLR_CFCFG))goto out;
+		}
 		if(round==2U){
 			/* the second stream finds no mapping slot: attach rolls back */
 			if(smmu_ops.attach_dev(domain,&gpu,two,2U)==0)goto out;
 		}else{
 			if(smmu_ops.attach_dev(domain,&gpu,&spec,1U))goto out;
 			attached=true;
-			if(!d->handoff_context||d->context_bank!=0U)goto out;
+			if(!d->handoff_context||d->context_bank!=0U||!(smmu_read(hw,sctlr)&SMMU_SCTLR_CFCFG))goto out;
 		}
 		/* the domain still owns the bank it took back */
 		if(!d->owns_context||!hw->context_owned[0])goto out;
@@ -721,6 +730,13 @@ static int gpu_reclaim_attach(void){
 			if(smmu_ops.detach_dev(domain,&gpu))goto out;
 			attached=false;
 			if(!hw->context_owned[0])goto out;
+		}
+		if(d->reclaimed)goto out;
+		if(!attached){
+			/* Retry both a rolled-back attach and an explicit detach. */
+			if(smmu_ops.attach_dev(domain,&gpu,&spec,1U))goto out;
+			attached=true;
+			if(d->handoff_context||d->context_bank!=0U)goto out;
 		}
 		if(attached&&smmu_ops.detach_dev(domain,&gpu))goto out;
 		attached=false;

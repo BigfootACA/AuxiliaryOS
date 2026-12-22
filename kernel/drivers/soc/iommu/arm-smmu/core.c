@@ -666,9 +666,13 @@ int smmu_find_handoff_context(
 			(stream->saved_s2cr&SMMU_S2CR_TYPE_MASK)||
 			stream->context_bank>=hw->num_context_banks||
 			stream->context_bank>=SMMU_MAX_CONTEXTS||
-			!(hw->context_firmware[stream->context_bank/32U]&
-				BIT(stream->context_bank%32U))||
 			hw->context_active[stream->context_bank])
+			continue;
+		/* Allocation transfers the firmware bit to the reclaiming domain
+		 * before attach. Only that owner can still inherit this bank. */
+		if(!(hw->context_firmware[stream->context_bank/32U]&BIT(stream->context_bank%32U))&&
+			!(domain&&domain->reclaimed&&domain->owns_context&&
+			  domain->context_bank==stream->context_bank&&hw->context_owned[stream->context_bank]))
 			continue;
 		if((hw->context_owned[stream->context_bank]&&
 			(!domain||!domain->owns_context||

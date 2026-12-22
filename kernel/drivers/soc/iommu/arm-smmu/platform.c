@@ -72,6 +72,13 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	if((r=smmu_qcom_select_actlr(domain,consumer,specs,count))!=0)goto out;
 	if(!domain->attach_refs){
 		handoff=smmu_find_handoff_context(hw,domain,specs,count);
+		/* The allocation claimed one particular live bank. Never fall
+		 * through to programming it as a fresh bank if revalidation fails. */
+		if(domain->reclaimed&&handoff!=(int)domain->context_bank){
+			r=EBUSY;
+			goto out;
+		}
+		domain->handoff_context=false;
 		if(handoff>=0){
 			old_context=domain->context_bank;
 			if((unsigned)handoff>=hw->num_context_banks){
@@ -96,6 +103,9 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 				domain->core.dma_direct?" in stage-1 bypass mode":""
 			);
 		}
+		/* Programming or rollback replaces the previous owner's state.
+		 * A later attach must resolve its own handoff. */
+		domain->reclaimed=false;
 		started=true;
 		if((r=smmu_program_context(domain))!=0)goto out;
 		hw->context_direct[domain->context_bank]=domain->core.dma_direct;
