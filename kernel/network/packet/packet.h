@@ -30,7 +30,7 @@ typedef struct packet_record{
 	uint32_t length;
 	uint16_t network_offset;
 	uint8_t checksum_state;
-	uint8_t reserved[3];
+	uint8_t reserved;
 }packet_record;
 
 struct packet_membership{

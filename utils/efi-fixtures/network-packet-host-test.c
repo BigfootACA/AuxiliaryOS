@@ -37,6 +37,16 @@ static void frame_tests(void)
 		      payload_length == sizeof(data) && !memcmp(payload, data, sizeof(data)) &&
 		      !memcmp(peer, server, sizeof(peer)),
 	      "parse DHCP reply and source MAC");
+	frame[40] = 0;
+	frame[41] = 0;
+	check(efi_net_dhcp_frame_parse(frame, length, client, &payload,
+			       &payload_length, peer, false),
+	      "accept a DHCP reply with no UDP checksum");
+	frame[41] = 1;
+	frame[length - 1] ^= 1;
+	check(!efi_net_dhcp_frame_parse(frame, length, client, &payload,
+			       &payload_length, peer, false),
+	      "reject a damaged DHCP reply with a zero checksum high byte");
 	check(efi_net_dhcp_frame_build(frame, sizeof(frame), server, client,
 				       source, zero_octet_destination, 67, 68, data,
 				       sizeof(data), &length) &&

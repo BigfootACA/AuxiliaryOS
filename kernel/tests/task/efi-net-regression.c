@@ -47,6 +47,7 @@ typedef struct dhcp_sync_race{
 	unsigned sends;
 	bool reply;
 	bool timeout;
+	bool no_server;
 	bool lock_released;
 }dhcp_sync_race;
 
@@ -224,6 +225,9 @@ static void dhcp_sync_wait_hook(efi_net_child *child)
 		child->dhcp4_tx_deadline = timer_read_milliseconds() - 1;
 	else if (race->timeout)
 		child->dhcp4_tx_deadline = 0;
+	else if (race->no_server) {
+		/* Let the real token deadline expire without a DHCP response. */
+	}
 	else {
 		child->dhcp4_state = 4;
 		child->dhcp4_result = EFI_SUCCESS;
@@ -368,6 +372,20 @@ static void test_dhcp_sync_protocol(void){
 		 (unsigned long)f->child->dhcp4_tx_token, f->child->sock);
 	check(status==EFI_TIMEOUT&&token->status==EFI_TIMEOUT&&race.sends==1,
 	      "TransmitReceive(NULL) reaches its timeout deadline");
+	race.receives=0;
+	race.sends=0;
+	race.lock_released=false;
+	race.timeout=false;
+	race.no_server=true;
+	uint64_t no_server_start=timer_read_milliseconds();
+	mutex_lock_uninterruptible(&f->state.lock);
+	status=efi_net_protocol(
+		f->domain,f->child,EFI_NET_DHCP4_TRANSMIT_RECEIVE,tx_args);
+	mutex_unlock(&f->state.lock);
+	uint64_t no_server_elapsed=timer_read_milliseconds()-no_server_start;
+	check(status==EFI_TIMEOUT&&token->status==EFI_TIMEOUT&&
+		no_server_elapsed>=900&&no_server_elapsed<3000,
+		"TransmitReceive without a DHCP server honors its one-second token timeout");
 	f->child->test_dhcp4_socket=NULL;
 	list_obj_strip(&f->state.nics,&f->nic.node);
 	fixture_free(f);

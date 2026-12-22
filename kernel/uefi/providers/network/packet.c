@@ -118,8 +118,7 @@ bool efi_net_dhcp_frame_parse(const uint8_t *frame, size_t length,
 	total = be16(ip + 2);
 	if (total < ip_length + 8 || total != length - 14 ||
 	    checksum(ip, ip_length, 0) != 0 || ip[9] != 17 ||
-		(!dhcp_unicast(ip + 12) &&
-		 (ip[16] != 255 || ip[17] != 255 || ip[18] != 255 || ip[19] != 255)) ||
+		!dhcp_unicast(ip + 12) ||
 	    (ip[16] & 0xf0) == 0xe0 ||
 	    (!ip[16] && !ip[17] && !ip[18] && !ip[19]))
 		return false;
@@ -127,7 +126,7 @@ bool efi_net_dhcp_frame_parse(const uint8_t *frame, size_t length,
 	udp_length = be16(udp + 4);
 	if (be16(udp) != 67 || be16(udp + 2) != 68 || udp_length < 8 ||
 	    udp_length != total - ip_length ||
-		(udp[6] != 0 && !checksum_validated && checksum(udp, udp_length,
+		((udp[6] || udp[7]) && !checksum_validated && checksum(udp, udp_length,
 		     ((uint32_t)ip[12] << 8 | ip[13]) +
 		     ((uint32_t)ip[14] << 8 | ip[15]) +
 			 ((uint32_t)ip[16] << 8 | ip[17]) +

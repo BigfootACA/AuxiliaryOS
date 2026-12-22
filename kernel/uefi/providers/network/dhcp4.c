@@ -18,6 +18,33 @@
 #define DHCP4_RX_FRAME_BUDGET 32U
 
 static void dhcp4_pump_unlocked(efi_net_child *child);
+static void dhcp4_tx_finish(efi_domain *domain, efi_net_child *child,
+				    efi_status status);
+
+static efi_status dhcp4_async_wake(efi_domain *domain, efi_net_child *child)
+{
+	int result = efi_net_worker_start(child->nic->state);
+	if (!result) {
+		efi_net_wake(child->nic->state);
+		return EFI_SUCCESS;
+	}
+	if (child->dhcp4_tx_token) {
+		dhcp4_tx_finish(domain, child, efi_net_errno(result));
+		return efi_net_errno(result);
+	}
+	if (child->dhcp4_event) {
+		(void)efi_event_signal_pin(domain, child->dhcp4_event);
+		efi_event_release(domain, child->dhcp4_event);
+		child->dhcp4_event = NULL;
+	}
+	if (child->file)
+		file_unref(child->file);
+	child->file = NULL;
+	child->sock = NULL;
+	child->dhcp4_state = DHCP4_INIT;
+	child->dhcp4_sync = false;
+	return efi_net_errno(result);
+}
 
 static bool dhcp4_checksum_validated(const socket_message *message,
 					     const uint8_t *control)
@@ -430,9 +457,7 @@ static efi_status dhcp4_renew(efi_domain *domain, efi_net_child *child,
 	child->dhcp4_state = rebind ? DHCP4_REBINDING : DHCP4_RENEWING;
 	child->dhcp4_sync = !event;
 	if (event) {
-		(void)efi_net_worker_start(child->nic->state);
-		efi_net_wake(child->nic->state);
-		return EFI_SUCCESS;
+		return dhcp4_async_wake(domain, child);
 	}
 	while (child->dhcp4_state == DHCP4_RENEWING ||
 	       child->dhcp4_state == DHCP4_REBINDING) {
@@ -546,9 +571,7 @@ static efi_status dhcp4_start(efi_domain *domain, efi_net_child *child,
 	child->dhcp4_state = DHCP4_SELECTING;
 	child->dhcp4_sync = !event;
 	if (event) {
-		(void)efi_net_worker_start(child->nic->state);
-		efi_net_wake(child->nic->state);
-		return EFI_SUCCESS;
+		return dhcp4_async_wake(domain, child);
 	}
 	while (child->dhcp4_state == DHCP4_SELECTING ||
 	       child->dhcp4_state == DHCP4_REQUESTING) {
@@ -870,9 +893,7 @@ static efi_status dhcp4_transmit_receive(efi_domain *domain,
 			       (uint64_t)token.timeout_value * 1000);
 	child->dhcp4_sync = !event;
 	if (event) {
-		(void)efi_net_worker_start(child->nic->state);
-		efi_net_wake(child->nic->state);
-		status = EFI_SUCCESS;
+		status = dhcp4_async_wake(domain, child);
 	} else {
 		while (child->dhcp4_tx_token) {
 			if (!efi_event_live(domain)) {
