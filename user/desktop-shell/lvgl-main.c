@@ -563,7 +563,8 @@ typedef struct shell_state{
 	size_t app_scope_capacity;
 	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
-	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried,keyboard_focus_returned;
+	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried,keyboard_focus_returned,keyboard_view_app;
+	int keyboard_view_mode;
 	int64_t keyboard_focus_rev;
 	uint64_t keyboard_focus_input_ms;
 	uint64_t wm_attach_after;
@@ -11407,11 +11408,12 @@ static bool shell_scene_has_window(shell_state*state){
 }
 
 /*
- * Keys reach a window only while it holds focus. The shell takes it when the user comes back to its
- * screen, and otherwise only while no application window is up.
+ * Keys reach a window only while it holds focus. The shell takes it when the user leaves an
+ * application for its screen, and otherwise only while no application window is up. A change of mode
+ * puts the shell's screen up too, but the user has left nothing.
  */
 static void shell_update_keyboard_focus(shell_state*state){
-	bool wanted;
+	bool wanted,left_app;
 	if(!state->window||!state->wm_attached)return;
 	wanted=!state->locked&&!state->session_menu.active&&state->mobile_view!=SHELL_MOBILE_APP&&
 		(state->watch_mode||state->ui_mode==SHELL_MODE_MOBILE||state->ui_mode==SHELL_MODE_HANDHELD);
@@ -11424,7 +11426,15 @@ static void shell_update_keyboard_focus(shell_state*state){
 		state->keyboard_focusable=wanted;
 		state->keyboard_focused=false;
 		state->keyboard_focus_tried=false;
-		state->keyboard_focus_returned=wanted;
+		state->keyboard_focus_returned=false;
+	}
+	left_app=state->keyboard_view_app&&state->mobile_view!=SHELL_MOBILE_APP&&
+		state->keyboard_view_mode==(int)state->ui_mode;
+	state->keyboard_view_app=state->mobile_view==SHELL_MOBILE_APP;
+	state->keyboard_view_mode=(int)state->ui_mode;
+	if(left_app&&wanted){
+		state->keyboard_focus_returned=true;
+		state->keyboard_focus_tried=false;
 	}
 	/* An application being started is about to take the keys. */
 	if(!wanted||state->keyboard_focused||state->launch_waiting||state->mobile_app_recovery_pending)return;
