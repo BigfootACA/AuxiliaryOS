@@ -487,7 +487,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
-            click_at(guest, 318, 180)
+            click_at(guest, 318, 115)
             for _ in Wait("WiFi quick setting method and event", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
@@ -501,7 +501,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("WiFi quick setting did not change rfkill state")
-            click_at(guest, 318, 180)
+            click_at(guest, 318, 115)
             for _ in Wait("WiFi quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
@@ -572,7 +572,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             assert adapters, initial
             before = adapters[0]["Powered"]
             assert_tile_value(tree, "Bluetooth", bluetooth_tile_value(initial))
-            click_at(guest, 318, 180)
+            click_at(guest, 318, 115)
             for _ in Wait("Bluetooth quick setting method", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
@@ -584,7 +584,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("Bluetooth quick setting did not change Powered")
-            click_at(guest, 318, 180)
+            click_at(guest, 318, 115)
             for _ in Wait("Bluetooth quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
