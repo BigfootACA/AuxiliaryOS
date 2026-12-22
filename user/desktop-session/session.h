@@ -81,6 +81,10 @@ struct desktop_session_display{
 	bool generation_known;
 	unsigned transport_index;
 	uint64_t attach_generation;
+	/* The kernel's number for this registration: a mode keeps it, a replug does not. */
+	uint64_t attachment;
+	/* Degrees, as listed with the size: a half turn changes nothing else. */
+	uint32_t rotation;
 	desktop_multimon_rect geometry;
 	desktop_multimon_rect workarea;
 	uint32_t logical_dpi;
@@ -88,7 +92,7 @@ struct desktop_session_display{
 	uint32_t ui_scale_milli;
 	uint32_t font_scale_milli;
 	bool present;
-	/* Its services restart once to lay out a changed size. */
+	/* Its services restart once to lay out a new size, rotation or attachment. */
 	bool relayout;
 };
 
@@ -96,6 +100,8 @@ struct desktop_session_output{
 	char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];
 	unsigned transport_index;
 	uint64_t attach_generation;
+	uint64_t attachment;
+	uint32_t rotation;
 	desktop_multimon_rect geometry;
 	desktop_multimon_rect workarea;
 	uint32_t logical_dpi;

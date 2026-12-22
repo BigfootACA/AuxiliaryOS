@@ -216,6 +216,7 @@ void display_endpoint_mode_changed(display_device*display,size_t index,uint64_t 
 		spinlock_lock(&endpoint->metadata_lock);
 		if(index<endpoint->record.mode_count&&endpoint->record.mode_generation<mode_generation){
 			if(endpoint->record.output_generation!=UINT64_MAX)endpoint->record.output_generation++;
+			/* The attachment stays: it names the registration, not the mode. */
 			endpoint->record.current_mode=index;
 			endpoint->record.mode_generation=mode_generation;
 			if(endpoint->published){

@@ -547,20 +547,24 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 		ipcbus_write_key(&writer,"enabled");
 		ipcbus_write_bool(&writer,record.connected);
 		{
-			/* The output's own, not its primary layer's: each new mode or rotation advances it. */
-			uint64_t generation=0;
-			(void)display_get_generation(windowdev->display,&generation);
+			/*
+			 * The output's own generation, not its primary layer's: each new mode or
+			 * rotation advances it. The rotation and the logical size it has already
+			 * turned come from the same read; sessions lay out by them.
+			 */
+			display_geometry_snapshot geometry={0};
+			bool sized=!display_get_geometry_snapshot(windowdev->display,&geometry);
+			uint64_t generation=geometry.scanout.generation;
+			if(!sized)(void)display_get_generation(windowdev->display,&generation);
 			ipcbus_write_key(&writer,"generation");
 			ipcbus_write_int(&writer,(int64_t)MIN(generation,(uint64_t)INT64_MAX));
-		}
-		{
-			/* The logical size, already turned by the rotation; sessions lay out by it. */
-			size_t width=0,height=0;
-			if(!display_get_logical_size(windowdev->display,&width,&height)){
+			if(sized){
+				ipcbus_write_key(&writer,"rotation");
+				ipcbus_write_int(&writer,(int64_t)geometry.rotation);
 				ipcbus_write_key(&writer,"width");
-				ipcbus_write_int(&writer,(int64_t)width);
+				ipcbus_write_int(&writer,(int64_t)geometry.logical_width);
 				ipcbus_write_key(&writer,"height");
-				ipcbus_write_int(&writer,(int64_t)height);
+				ipcbus_write_int(&writer,(int64_t)geometry.logical_height);
 			}
 		}
 		ipcbus_write_map_end(&writer);

@@ -1054,10 +1054,10 @@ static int relayout_snapshot(void*opaque,desktop_session_output*outputs,size_t c
 	return 1;
 }
 
-/* A rotation keeps the attachment; only a new logical size restarts anything. */
+/* Services restart for a new size, rotation or attachment, and not for a new mode alone. */
 static void test_output_rotation_relayout(void){
 	const desktop_session_output_ops listing={.snapshot=relayout_snapshot};
-	desktop_session_output output={.key="rotated",.attach_generation=1,.present=true};
+	desktop_session_output output={.key="rotated",.attach_generation=1,.attachment=1,.present=true};
 	reset_options(&options);
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		options.display_count==1&&options.displays[0].attach_generation==1,
@@ -1066,14 +1066,27 @@ static void test_output_rotation_relayout(void){
 	output.geometry.width=1024,output.geometry.height=768;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		!options.displays[0].relayout,"the first size listed needs no relayout");
-	/* A new refresh rate or a half turn advances the generation at the same size. */
+	/* A new refresh rate advances the generation at the same size and attachment. */
+	output.attach_generation=2;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
-		!options.displays[0].relayout,"the same size needs no relayout");
-	output.geometry.width=768,output.geometry.height=1024;
+		!options.displays[0].relayout,"a new refresh rate needs no relayout");
+	options.displays[0].relayout=false;
+	output.rotation=180;
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		options.displays[0].relayout,"a half turn needs relayout at the same size");
+	options.displays[0].relayout=false;
+	output.rotation=90,output.geometry.width=768,output.geometry.height=1024;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		options.displays[0].relayout,"a turned size on the same attachment needs relayout");
 	options.displays[0].relayout=false;
-	output.attach_generation=2;
+	desktop_session_output unsized=output;
+	unsized.rotation=0,unsized.geometry.width=0,unsized.geometry.height=0;
+	check(desktop_session_refresh_displays(&options,&listing,&unsized)==0&&
+		!options.displays[0].relayout&&options.displays[0].geometry.width==768,
+		"a snapshot without a size keeps the last one");
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		!options.displays[0].relayout,"the same size coming back needs no relayout");
+	output.attachment=2;
 	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
 		options.displays[0].relayout,"a new attachment of a known output needs relayout");
 }

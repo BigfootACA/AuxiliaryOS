@@ -131,6 +131,13 @@ def main():
         print("PASS: deleting the setting returns the output to 1024x768", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the upright desktop session is shown again", timeout=30)
+        gen, wm = turn(guest, key, 180, index, generation(guest, index), wm)
+        guest.desktop()
+        half = caps(guest, index)
+        assert (half["width"], half["height"], half["rotation"]) == (1024, 768, 180), half
+        print("PASS: a half turn lays the output out again at the same size", flush=True)
+        wait_for(lambda: desktop_shown(guest), bool,
+                 "the half turned desktop session is shown again", timeout=30)
         assert "PANIC:" not in guest.history
     finally:
         if guest.process is not None:

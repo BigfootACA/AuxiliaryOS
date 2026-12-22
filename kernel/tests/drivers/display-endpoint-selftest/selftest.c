@@ -167,6 +167,8 @@ static void operations_test(void){
 		after.output_generation>before.output_generation,
 		"successful mode changes update copied current mode and inventory generation"
 	);
+	display_endpoint_test_check(after.attachment&&after.attachment==before.attachment,
+		"a mode change keeps the attachment of the registration");
 	fixture->fail_mode=true;
 	display_endpoint_test_check(display_endpoint_mode_set(endpoint,0)==EIO,"hardware mode failure propagates without a fabricated success");
 	(void)display_endpoint_record_get(endpoint,&before);

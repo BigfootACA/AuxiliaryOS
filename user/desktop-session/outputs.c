@@ -52,7 +52,8 @@ static int session_bus_output_snapshot(
 			ipcbus_view item=ipcbus_view_at(rows,index);
 			const char*connector;
 			size_t length;
-			int64_t output,edid=0,generation=0,width=0,height=0,dpi_x=0,dpi_y=0,physical_dpi=0;
+			int64_t output,edid=0,generation=0,attachment=0,rotation=0,width=0,height=0;
+			int64_t dpi_x=0,dpi_y=0,physical_dpi=0;
 			if(!ipcbus_view_int(ipcbus_view_get(item,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
 			connector=ipcbus_view_string(ipcbus_view_get(item,"connectorKey"),&length);
@@ -72,6 +73,10 @@ static int session_bus_output_snapshot(
 				if((ipcbus_view_int(ipcbus_view_get(item,"outputGeneration"),&generation)||
 					ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation))&&generation>0)
 					entry->attach_generation=(uint64_t)generation;
+				if(ipcbus_view_int(ipcbus_view_get(item,"attachment"),&attachment)&&attachment>0)
+					entry->attachment=(uint64_t)attachment;
+				if(ipcbus_view_int(ipcbus_view_get(item,"rotation"),&rotation)&&rotation>0&&rotation<360)
+					entry->rotation=(uint32_t)rotation;
 				if(ipcbus_view_int(ipcbus_view_get(item,"width"),&width)&&width>0&&width<=UINT32_MAX)
 					entry->geometry.width=(uint32_t)width;
 				if(ipcbus_view_int(ipcbus_view_get(item,"height"),&height)&&height>0&&height<=UINT32_MAX)
@@ -235,18 +240,23 @@ int desktop_session_refresh_displays(
 				display->relayout=true;
 			display->present=snapshot->present;
 			display->transport_index=snapshot->transport_index;
-			if(display->attach_generation&&snapshot->attach_generation&&
-				display->attach_generation!=snapshot->attach_generation)
-				display->relayout=true;
 			display->attach_generation=snapshot->attach_generation;
-			/* A known output with a new logical size needs its services laid out again. */
-			if(display->geometry.width&&display->geometry.height&&
-				snapshot->geometry.width&&snapshot->geometry.height&&
-				(display->geometry.width!=snapshot->geometry.width||
-					display->geometry.height!=snapshot->geometry.height))
+			/* A known output attached again, turned, or with a new logical size, is laid out again. */
+			if(display->attachment&&snapshot->attachment&&display->attachment!=snapshot->attachment)
 				display->relayout=true;
-			display->geometry=snapshot->geometry;
-			display->workarea=snapshot->workarea;
+			if(snapshot->attachment)display->attachment=snapshot->attachment;
+			bool sized=snapshot->geometry.width&&snapshot->geometry.height;
+			if(sized&&display->geometry.width&&display->geometry.height&&
+				(display->geometry.width!=snapshot->geometry.width||
+					display->geometry.height!=snapshot->geometry.height||
+					display->rotation!=snapshot->rotation))
+				display->relayout=true;
+			/* A snapshot without a size, taken during a mode switch, keeps the last one. */
+			if(sized||!display->geometry.width||!display->geometry.height){
+				display->rotation=snapshot->rotation;
+				display->geometry=snapshot->geometry;
+				display->workarea=snapshot->workarea;
+			}
 			display->logical_dpi=snapshot->logical_dpi;
 			display->physical_dpi=snapshot->physical_dpi;
 			display->ui_scale_milli=snapshot->ui_scale_milli;
