@@ -142,7 +142,6 @@
 #define SHELL_WATCH_LOW_IDLE_MS 120000U
 #define SHELL_TRANSITION_MS 220U
 #define SHELL_SHADE_SCRIM_OPA 110
-#define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
 /* A failed request for the keys is made again after 20 ms, doubling, eight times at most. */
@@ -520,7 +519,9 @@ typedef struct shell_state{
 	uint64_t touchpad_wm_watch_retry_ms;
 	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
 	size_t icon_count;
-	uint64_t workarea_retry_after_ms;
+	/* The last work area the manager did not take, and when to offer it again. */
+	uint32_t failed_workarea_top,failed_workarea_bottom;
+	desktop_shell_backoff workarea_backoff;
 	bool workarea_published;
 	bool launcher_open;
 	bool once;
@@ -574,7 +575,7 @@ typedef struct shell_state{
 	uint64_t keyboard_focus_retry_ms;
 	int64_t keyboard_focus_rev;
 	uint64_t keyboard_focus_input_ms;
-	uint64_t wm_attach_after;
+	desktop_shell_backoff attach_backoff;
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
@@ -2071,6 +2072,8 @@ static void shell_publish_workarea(shell_state*state,bool force){
 	uint32_t top=0,bottom=0,window_id;
 	uint64_t now;
 	if(!state||!state->window||(state->wm_watching&&!state->wm_available))return;
+	/* The manager takes the work area of an attached shell only; attaching publishes it. */
+	if(!state->wm_attached)return;
 	if(state->ui_mode==SHELL_MODE_DESKTOP){
 		int32_t workspace_y=state->desktop_shortcut_layout.workspace.y;
 		top=workspace_y>0?(uint32_t)workspace_y:SHELL_PANEL_HEIGHT;
@@ -2082,18 +2085,24 @@ static void shell_publish_workarea(shell_state*state,bool force){
 	if(state->workarea_published&&state->published_workarea_top==top&&
 		state->published_workarea_bottom==bottom)return;
 	now=shell_now_ms();
-	if(!force&&state->workarea_retry_after_ms&&
-		now<state->workarea_retry_after_ms)return;
+	if(top!=state->failed_workarea_top||bottom!=state->failed_workarea_bottom)
+		desktop_shell_backoff_reset(&state->workarea_backoff);
+	if(state->workarea_backoff.stopped||
+		(!force&&!desktop_shell_backoff_due(&state->workarea_backoff,now)))return;
 	window_id=aux_lv_window_id(state->window);
 	if(gui_wm_client_set_workarea(
 		state->wm_path,window_id,top,bottom
 	)<0){
-		state->workarea_retry_after_ms=now+SHELL_WORKAREA_RETRY_MS;
+		int error=errno;
+		state->failed_workarea_top=top;
+		state->failed_workarea_bottom=bottom;
+		if(desktop_shell_backoff_turn_failed(&state->workarea_backoff,now))
+			fprintf(stderr,"desktop-shell: warning: work area not taken: %s\n",strerror(error));
 		return;
 	}
 	state->published_workarea_top=top;
 	state->published_workarea_bottom=bottom;
-	state->workarea_retry_after_ms=0;
+	desktop_shell_backoff_reset(&state->workarea_backoff);
 	state->workarea_published=true;
 }
 
@@ -2110,7 +2119,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP){
 		state->wm_available=message->type==IPCBUS_MSG_UP;
 		state->wm_attached=false;
-		state->wm_attach_after=0;
+		desktop_shell_backoff_reset(&state->attach_backoff);
 		if(state->kiosk_window_id){
 			state->kiosk_window_id=0;
 			state->kiosk_pending=true;
@@ -2121,6 +2130,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		state->navigation_state_valid=false;
 		state->wm_scene_epoch=state->wm_scene_rev=0;
 		state->workarea_published=false;
+		desktop_shell_backoff_reset(&state->workarea_backoff);
 		shell_rotation_lock_changed(state);
 	}
 	if(message->type==IPCBUS_MSG_UP)shell_touchpad_retry_ungrab(state);
@@ -2395,14 +2405,23 @@ static void shell_watch_touchpad_wm(shell_state*state,uint64_t now){
 static void shell_attach_wm(shell_state*state,uint64_t now){
 	gui_window_client*client;
 	gui_window_info info;
-	if(!state->window||state->wm_attached||state->supervisor_pid<=1||now<state->wm_attach_after||
+	if(!state->window||state->wm_attached||state->supervisor_pid<=1||
+		!desktop_shell_backoff_due(&state->attach_backoff,now)||
 		(state->wm_watching&&!state->wm_available))return;
-	state->wm_attach_after=now+250;
 	client=aux_lv_window_client(state->window);
-	if(gui_window_client_get_info(client,&info)<0)return;
-	state->wm_attached=gui_wm_client_attach_shell(state->wm_path,info.id,info.birth)==0;
-	if(state->wm_attached&&state->locked&&state->lock.window)
+	if(gui_window_client_get_info(client,&info)<0||
+		gui_wm_client_attach_shell(state->wm_path,info.id,info.birth)<0){
+		int error=errno;
+		/* Refused until the supervisor has authorized this shell, which nothing announces. */
+		if(desktop_shell_backoff_turn_failed(&state->attach_backoff,now))
+			fprintf(stderr,"desktop-shell: warning: not attached to the manager: %s\n",strerror(error));
+		return;
+	}
+	state->wm_attached=true;
+	desktop_shell_backoff_reset(&state->attach_backoff);
+	if(state->locked&&state->lock.window)
 		(void)gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window));
+	shell_publish_workarea(state,true);
 }
 
 static bool shell_wm_due(
@@ -11877,8 +11896,9 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	}
 	if(!state->wm_watching)
 		shell_limit_wait(&timeout,now,state->wm_watch_retry_ms);
-	if(!state->wm_attached&&state->supervisor_pid>1&&(!state->wm_watching||state->wm_available))
-		shell_limit_wait(&timeout,now,state->wm_attach_after);
+	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
+		(!state->wm_watching||state->wm_available))
+		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
 	if(!state->locked){
 		shell_limit_wait(&timeout,now,state->prefs_watch_retry_ms);
 		shell_limit_wait(&timeout,now,state->status_watch_retry_ms);
@@ -11894,8 +11914,9 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			uint64_t retry=state->last_activity_query_ms+SHELL_ACTIVITY_RETRY_MS;
 			shell_limit_wait(&timeout,now,expiry>retry?expiry:retry);
 		}
-		if(!state->workarea_published&&(!state->wm_watching||state->wm_available))
-			shell_limit_wait(&timeout,now,state->workarea_retry_after_ms);
+		if(!state->workarea_published&&!state->workarea_backoff.stopped&&
+			(!state->wm_watching||state->wm_available))
+			shell_limit_wait(&timeout,now,state->workarea_backoff.after_ms);
 		if(state->gesture_chrome_revealed)
 			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
@@ -12551,6 +12572,9 @@ int desktop_shell_main(int argc,char**argv){
 		shell_output_caps_watch_retry(&shell_main,ms);
 		if(shell_main.output_caps_due){
 			shell_main.output_caps_due=false;
+			/* Changed outputs are worth another try at what was given up. */
+			desktop_shell_backoff_reset(&shell_main.attach_backoff);
+			desktop_shell_backoff_reset(&shell_main.workarea_backoff);
 			if(shell_refresh_output_caps(&shell_main)<0)
 				fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(errno));
 		}
@@ -12591,6 +12615,8 @@ int desktop_shell_main(int argc,char**argv){
 				}
 				shell_lock_hide(&shell_main.lock);
 				shell_main.locked=false;
+				/* The manager takes no work area while locked. */
+				desktop_shell_backoff_reset(&shell_main.workarea_backoff);
 				shell_touchpad_lock_changed(&shell_main,false);
 				shell_main.last_input_ms=ms;
 				if(shell_main.radio_ui_due){
