@@ -121,6 +121,8 @@ static void security_replay(logd*d)
 		after=next;
 	}
 	ipcbus_writer_fini(&writer);
+	/* An open file would keep /data from being unmounted. */
+	logd_security_close(d);
 }
 
 static int on_write(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque){
