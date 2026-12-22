@@ -1128,9 +1128,6 @@ static void window_client_finish_close(window_client*client,bool released,
 	}
 	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
-	/* From the bus going this does not wait, and either way frees the watch. */
-	ipcbus_kwatch_cancel(client->watch);
-	client->watch=NULL;
 	window_client_owner_unlink(client);
 	window_device_accessibility_release_owner(client);
 	window_device_clipboard_release_owner(client);
@@ -1140,6 +1137,12 @@ static void window_client_finish_close(window_client*client,bool released,
 	(void)cancel_work_sync(&client->event_work);
 	/* Let competing close paths drop any references they own. */
 	mutex_unlock(&windowdev->endpoint_lifetime_lock);
+	/*
+	 * The bus going takes the lifetime lock to close this client too, so it is
+	 * waited for without it. From the bus going itself this does not wait.
+	 */
+	ipcbus_kwatch_cancel(client->watch);
+	client->watch=NULL;
 	while(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE)>owned_users){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();

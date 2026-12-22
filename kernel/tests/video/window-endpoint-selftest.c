@@ -298,6 +298,74 @@ out:
 	ipcbus_ksub_destroy(subscription);
 }
 
+typedef struct window_endpoint_bus_task{
+	ipcbus_kconn*bus;
+	completion done;
+}window_endpoint_bus_task;
+
+static int window_endpoint_bus_worker(void*private){
+	window_endpoint_bus_task*task=private;
+	ipcbus_kconn_destroy(task->bus);
+	complete_all(&task->done);
+	return 0;
+}
+
+/*
+ * A client's owner ends: its bus going tells the client, while a worker
+ * closes the same client. Both are at the lifetime lock, the worker first,
+ * so it may not wait for the bus to finish telling with the lock held.
+ */
+static void window_endpoint_owner_exit_test(window_device*windowdev){
+	static window_endpoint_bus_task gone;
+	static window_endpoint_close_task close;
+	static ipcbus_kcall call;
+	mutex*lifetime=&windowdev->endpoint_lifetime_lock;
+	ipcbus_conn*conn;
+	task*closer=NULL,*bus=NULL;
+	size_t waiters=0;
+	memzero(&gone,sizeof(gone));
+	memzero(&close,sizeof(close));
+	memzero(&call,sizeof(call));
+	completion_init(&gone.done,"window-endpoint-bus-gone");
+	completion_init(&close.started,"window-endpoint-exit-started");
+	completion_init(&close.done,"window-endpoint-exit-done");
+	if(ipcbus_kconn_create(IPCBUS_POOL_MIN,&gone.bus)){
+		window_endpoint_check(false,"create the bus of an owner that ends");
+		return;
+	}
+	conn=(ipcbus_conn*)gone.bus;
+	call.caller=conn;
+	if(window_client_create(windowdev,conn->id,33,33,0,0,AUX_ROLE_NONE,NULL,&close.client)||
+		window_client_watch(close.client,&call)){
+		window_endpoint_check(false,"create a client that watches its owner's bus");
+		if(close.client)window_client_close_held(close.client);
+		ipcbus_kconn_destroy(gone.bus);
+		return;
+	}
+	(void)mutex_lock_uninterruptible(lifetime);
+	closer=window_endpoint_start_close(&close);
+	window_endpoint_check(closer!=NULL,"start closing the client of an owner that ends");
+	if(closer)selftest_wait_loop("the closing worker waits for the lifetime lock"){
+		waiters=__atomic_load_n(&lifetime->wait.waiters.count,__ATOMIC_ACQUIRE);
+		if(waiters)break;
+		task_yield();
+	}
+	bus=task_create_kernel_ex("window-endpoint-bus",window_endpoint_bus_worker,
+		&gone,TASK_PRIORITY_DEFAULT,false);
+	if(bus&&task_start(bus)){task_free(bus);bus=NULL;}
+	window_endpoint_check(bus!=NULL,"start closing the bus of an owner that ends");
+	if(bus)selftest_wait_loop("the bus going waits for the lifetime lock too"){
+		if(__atomic_load_n(&lifetime->wait.waiters.count,__ATOMIC_ACQUIRE)>waiters)break;
+		task_yield();
+	}
+	mutex_unlock(lifetime);
+	if(closer)window_endpoint_check(!selftest_wait_completion(&close.done)&&!selftest_task_join(closer,NULL),
+		"closing a client does not wait for its bus with the lifetime lock held");
+	if(bus)window_endpoint_check(!selftest_wait_completion(&gone.done)&&!selftest_task_join(bus,NULL),
+		"the bus of an owner that ends finishes going");
+	else ipcbus_kconn_destroy(gone.bus);
+}
+
 void test_window_endpoint_property(void){
 	display_test_state*states=endpoint_states;
 	device*devices=endpoint_devices;
@@ -686,6 +754,7 @@ void test_window_endpoint_property(void){
 			outputs[0].window->endpoint_read_hook_data=NULL;
 			owner_a=NULL;
 		}
+		window_endpoint_owner_exit_test(outputs[0].window);
 		window_endpoint_frame_path_test(&outputs[1],&devices[1],app_b_bus,app_a_bus);
 		free(output_reply);
 	}
