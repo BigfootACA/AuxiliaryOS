@@ -22,6 +22,7 @@
 void perm_cred_task(perm_cred*cred,const task*t){
 	memset(cred,0,sizeof(*cred));
 	cred->caps=t?t->cap_effective:NS_CAP_FULL;
+	cred->kernel=!t||t->scope==TASK_KERN;
 	security_subject_capture(t,&cred->security);
 	if(!t)return;
 	cred->uid=t->euid;

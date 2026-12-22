@@ -2019,6 +2019,9 @@ static int mount_method_status(const char *name, const void *request,
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
 	kc.who.uid=uid;
+	kc.who.ruid=uid;
+	kc.who.caps=caps;
+	kc.who.initial_user_namespace=true;
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup("/kernel/mounts",name,&cred,&m);
 	if(!r){
@@ -2196,6 +2199,9 @@ static int task_method_status(
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
 	kc.who.uid=uid;
+	kc.who.ruid=uid;
+	kc.who.caps=cred.caps;
+	kc.who.initial_user_namespace=true;
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
 	if(!r){
@@ -2222,6 +2228,9 @@ static int task_method_identity(const char*path,const char*name,
 	read.ptrace.security=cred.security;
 	kc.read=&read;
 	kc.who.uid=uid;
+	kc.who.ruid=uid;
+	kc.who.caps=cred.caps;
+	kc.who.initial_user_namespace=true;
 	kc.who.bus=bus;
 	kc.who.pid=kc.who.tgid=pid;
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
@@ -4992,6 +5001,9 @@ static int loop_object_call_bus(const char*path,const char*name,
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
 	kc.who.uid=uid;
+	kc.who.ruid=uid;
+	kc.who.caps=cred.caps;
+	kc.who.initial_user_namespace=true;
 	kc.who.bus=bus;
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup(path,name,&cred,&m);

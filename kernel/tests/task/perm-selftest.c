@@ -7,6 +7,7 @@
  */
 #define TAG "perm-test"
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
@@ -233,6 +234,20 @@ static void test_service_principal(void){
 	perm_acl_put(acl);
 }
 
+static void test_task_scope(void){
+	task*user=zalloc(sizeof(*user));
+	perm_cred cred={.kernel=true};
+
+	if(!user){check(false,"allocate a synthetic task for credential scope");return;}
+	user->scope=TASK_USER;
+	perm_cred_task(&cred,user);
+	check(!cred.kernel,"a user task without an mm is not a kernel credential");
+	user->scope=TASK_KERN;
+	perm_cred_task(&cred,user);
+	check(cred.kernel,"a kernel task is a kernel credential");
+	free(user);
+}
+
 static int perm_selftest(void){
 	passed=failed=0;
 	test_mode();
@@ -240,6 +255,7 @@ static int perm_selftest(void){
 	test_invalid();
 	test_inherit();
 	test_service_principal();
+	test_task_scope();
 	log_info("perm self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

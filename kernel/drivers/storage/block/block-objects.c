@@ -532,10 +532,10 @@ static const kobject_bus_method block_object_methods[]={
 	{.name="Snapshot",.call=block_object_snapshot,.mode=0555,.group=0},
 	{.name="UfsBootLunRead",.call=block_object_ufs_boot_lun_read,.mode=0500,.group=0},
 	{.name="UfsBootLunWrite",.call=block_object_ufs_boot_lun_write,.mode=0500,.group=0},
-	{.name="ClaimRange",.call=block_object_claim_range,.mode=0700,.group=0},
-	{.name="ReleaseRange",.call=block_object_release_range,.mode=0700,.group=0},
-	{.name="DowngradeRange",.call=block_object_downgrade_range,.mode=0700,.group=0},
-	{.name="UpgradeRange",.call=block_object_upgrade_range,.mode=0700,.group=0},
+	{.name="ClaimRange",.call=block_object_claim_range,.mode=0600,.group=0},
+	{.name="ReleaseRange",.call=block_object_release_range,.mode=0600,.group=0},
+	{.name="DowngradeRange",.call=block_object_downgrade_range,.mode=0600,.group=0},
+	{.name="UpgradeRange",.call=block_object_upgrade_range,.mode=0600,.group=0},
 };
 static const kobject_bus_desc block_object_desc={
 	.properties=block_object_properties,.nproperties=ARRAY_SIZE(block_object_properties),
