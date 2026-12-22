@@ -53,7 +53,8 @@ static pid_t desktop_session_posix_spawn(
 	if(!child){
 		const char*accessibility_log=getenv("AUX_ACCESSIBILITY_LOG");
 		const char*session_unit=getenv("AUX_DESKTOP_SESSION_UNIT");
-		if(setpgid(0,0)<0)_exit(127);
+		/* The session's own bus: a program that finds it named takes itself for the service. */
+		if(setpgid(0,0)<0||unsetenv("ESYSMGR_BUS_FD")<0)_exit(127);
 		if(desktop_session_service_is_accessibility(service_id)){
 			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
 				_exit(127);

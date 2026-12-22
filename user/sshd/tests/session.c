@@ -6,6 +6,7 @@
 #include<net/if.h>
 #include<poll.h>
 #include<signal.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/ioctl.h>
 #include<termios.h>
@@ -72,6 +73,10 @@ static void desktop_scope_fixture_start(void){
 	command[length]=0;
 	display=command+strnlen(command,(size_t)length)+1U;
 	if(display>=command+length||strcmp(display,"--display"))return;
+	if(getenv("ESYSMGR_BUS_FD")){
+		fputs("desktop-app-scope: the application was given the session's bus\n",stderr);
+		return;
+	}
 	if(pipe(ready)<0)return;
 	if((child=fork())<0){
 		close(ready[0]);
