@@ -20,6 +20,9 @@
 
 extern void trap_handler(exception_type type,cpu_context*ctx);
 
+/* Far above any run of preemptions, far below one resume per trapped call. */
+#define FAST_RETURN_RESUME_MAX 8
+
 typedef struct fast_return_irq_fixture{
 	wait_queue wait;
 	wait_queue resume_wait;
@@ -131,15 +134,17 @@ static int run(void){
 		if(mode==2&&immediates[i]==0x8001)result=syscall_handle(ctx);
 		else trap_handler(EXC_SYNC_AARCH64,ctx);
 		bool ok;
+		/* Preemption on the way out resumes again, so a resumed return has no exact count. */
+		bool resumed=probe.resume>=1&&probe.resume<=FAST_RETURN_RESUME_MAX;
 		if(mode<2)ok=ctx->arm64.x0==(uint64_t)-EACCES&&
 			ctx->arm64.elr==0x123400&&!probe.fast&&!probe.service&&!probe.resume;
 		else if(mode==2)ok=ctx->arm64.x0==0&&probe.fast==1&&
 			probe.service==(immediates[i]!=0x8001)&&
-			probe.resume==(immediates[i]!=0x8001)&&
+			(immediates[i]==0x8001?!probe.resume:resumed)&&
 			ctx->arm64.elr==(immediates[i]==0x8001?0x123400:0x987600)&&
 			(immediates[i]!=0x8001||result==SYSCALL_FAST);
 		else if(mode==3)ok=ctx->arm64.x0==pid&&ctx->arm64.elr==0x123400&&
-			!probe.fast&&!probe.service&&probe.resume==1;
+			!probe.fast&&!probe.service&&resumed;
 		else ok=ctx->arm64.x0==(uint64_t)-ENOSYS&&
 			ctx->arm64.elr==0x123400&&probe.fast==1&&probe.service==1&&!probe.resume;
 		if(ok)passed++;
@@ -207,9 +212,12 @@ static int fast_return_irq_test(void){
 	arch_local_irq_enable();
 	ok=masked&&fixture.triggered&&fixture.woke&&fixture.resume_woke&&
 		fixture.woke_ms-fixture.triggered_ms<=1000U/SCHED_TICK_HZ;
-	if(!ok||probe.fast!=64||probe.service||probe.resume!=2){
-		log_error("FAIL: fast syscall return mask=%u calls=%u/%u/%u",
-			masked,probe.fast,probe.service,probe.resume);
+	/* Any preemption on the way out resumes once more: at least the two handoffs, never once per trap. */
+	if(!ok||probe.fast!=64||probe.service||probe.resume<2||probe.resume>FAST_RETURN_RESUME_MAX){
+		log_error("FAIL: fast syscall return mask=%u calls=%u/%u/%u triggered=%u woke=%u resume_woke=%u latency=%"FMT_U64"ms",
+			masked,probe.fast,probe.service,probe.resume,fixture.triggered,fixture.woke,fixture.resume_woke,
+			fixture.woke?fixture.woke_ms-fixture.triggered_ms:0);
+		ok=false;
 		goto out;
 	}
 	log_info("fast syscall IRQ handoff: wake=%"FMT_U64"ms within %u ms tick",
