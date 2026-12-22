@@ -66,6 +66,9 @@
 #define EXT_RO_PROJECT            0x2000U
 #define EXT_RO_VERITY             0x8000U
 #define EXT_RO_ORPHAN_PRESENT     0x10000U
+/* The write gate refuses these, so gated mounts must not recover them either. */
+#define EXT_RO_WRITE_REFUSED      (EXT_RO_GDT_CSUM|EXT_RO_QUOTA|EXT_RO_BIGALLOC|\
+	EXT_RO_READONLY|EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT)
 #define EXT_LINK_MAX              65000U
 
 #define EXT_INCOMPAT_COMPRESSION  0x0001U

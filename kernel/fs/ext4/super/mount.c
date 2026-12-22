@@ -242,6 +242,11 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->claimed=true;
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
+	if(!sb->read_only&&fs->write_gate_required&&(sb->ro_compat&EXT_RO_WRITE_REFUSED)){
+		sb->read_only=true;
+		sb->intrinsic_read_only=true;
+		sb->read_only_reason="write support does not cover these features";
+	}
 	if(unlikely((r=ext_convert_claim(sb,sb->read_only))!=0))goto fail;
 	if(unlikely((r=ext_checksum_init(sb))!=0))goto fail;
 	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,

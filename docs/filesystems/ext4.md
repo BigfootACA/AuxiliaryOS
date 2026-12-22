@@ -84,7 +84,9 @@ allocated-to-free transition. Orphans that still have links, left by an
 interrupted truncate, are not finished; they stop writable admission too.
 
 Volumes with `quota` or `uninit_bg`, including the stock Android userdata
-layout, mount read-only: an explicit `rw` request returns `EROFS`.
+layout, mount read-only: an explicit `rw` request returns `EROFS`. The
+decision is taken from the superblock, before journal replay or orphan
+cleanup, so neither writes to such a volume.
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,

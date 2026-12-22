@@ -452,9 +452,7 @@ static int ext_write_check(filesystem*fs){
 	if(!sb||sb->read_only||sb->mounted_dirty)RET(EROFS);
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)RET(EROFS);
 	if((sb->incompat&EXT_INCOMPAT_RECOVER)&&!sb->journal_active)RET(EROFS);
-	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_QUOTA|
-		EXT_RO_BIGALLOC|EXT_RO_READONLY|
-		EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))RET(EROFS);
+	if(sb->ro_compat&EXT_RO_WRITE_REFUSED)RET(EROFS);
 	if(blk_disk_read_only(sb->disk))RET(EROFS);
 	return 0;
 }
