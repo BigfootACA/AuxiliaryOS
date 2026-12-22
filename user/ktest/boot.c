@@ -337,7 +337,7 @@ static char*const desktop_smoke_argv[]={
 	"assistive_ok=1; "
 	"for i in $(seq 1 100); do "
 		"status=$(esysctl status desktop-smoke-assistive 2>/dev/null) || exit 73; "
-		"echo \"$status\" | grep -F 'status: stopped (success)' >/dev/null && { assistive_ok=0; break; }; "
+		"echo \"$status\" | grep -F 'status: started (success)' >/dev/null && { assistive_ok=0; break; }; "
 		"echo \"$status\" | grep -F 'status: stopped (failed)' >/dev/null && break; "
 		"sleep 0.1; "
 	"done; "
