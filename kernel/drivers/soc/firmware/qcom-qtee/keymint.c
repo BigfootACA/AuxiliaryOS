@@ -628,15 +628,15 @@ static int keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_in
 		crypto_memzero(op->response,sizeof(op->response));
 		if(r)break;
 	}
-	/* Retain the BEGIN handle only for cleanup through conversion. */
-	handle=op->handle;
+	/* Only an operation that did not reach the end of FINISH is still open in the TA. */
+	handle=r?op->handle:0;
 	op->handle=0;
 	if(!r&&op->plaintext_size!=input->encrypted_size-QCOM_KEYMINT_GCM_OVERHEAD)r=EPROTO;
 	if(!r){
 		log_debug("metadata decrypt authenticated bytes=%zu; conversion probe",input->encrypted_size-QCOM_KEYMINT_GCM_OVERHEAD);
 		r=convert_probe(s,hal,input,op);
 	}
-	if(r&&input->configure&&handle&&!s->stopped&&!s->poisoned){
+	if(handle&&!s->stopped&&!s->poisoned){
 		crypto_memzero(op,sizeof(*op));
 		if(!qcom_keymint_encode_operation(QCOM_KEYMINT_ABORT,input,handle,op->request,sizeof(op->request),&used))
 			(void)send_request(s,hal,QCOM_KEYMINT_ABORT,op->request,used,op->response,&body_size);
@@ -746,6 +746,7 @@ int qcom_keymint_gcm_decrypt(qcom_qtee_session*s,uint32_t hal,const qcom_keymint
 	qcom_keymint_policy policy={0};
 	qcom_keymint_operation*op=NULL;
 	int r;
+	if(out)crypto_memzero(out,cap);
 	if(out_len)*out_len=0;
 	if(!s||!hal||!input||!out||!out_len||!input->decrypt||
 		!QCOM_KEYMINT_ENCRYPTED_VALID(input->encrypted_size))return EINVAL;
@@ -780,6 +781,7 @@ int qcom_keymint_convert_key(qcom_qtee_session*s,uint32_t hal,const uint8_t*stor
 	const uint8_t*conv=NULL;
 	size_t conv_len=0;
 	int r;
+	if(wrapped)crypto_memzero(wrapped,QCOM_KEYMINT_EPHEMERAL_SIZE);
 	if(wrapped_size)*wrapped_size=0;
 	if(!s||!hal||!storage_key||!len||len>QCOM_KEYMINT_PLAIN_MAX||!wrapped||!wrapped_size)return EINVAL;
 	if(!(op=zalloc(sizeof(*op))))return ENOMEM;

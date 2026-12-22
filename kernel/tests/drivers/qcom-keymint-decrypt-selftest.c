@@ -433,8 +433,10 @@ static int qcom_keymint_decrypt_selftest(void){
 		if(metadata_cases[i]==SUCCESS)check(mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_CONVERT,
 			"metadata continuation has no extra KeyMint call or retry");
 		if(metadata_cases[i]==SUCCESS||metadata_cases[i]==AUTH_FAIL)
-			check(mock.quarantined&&(metadata_cases[i]==AUTH_FAIL?mock.sends==3:mock.converted_private),
-				"quarantine plaintext until FINISH authenticates and wipe it before CONVERT");
+			check(mock.quarantined&&(metadata_cases[i]==AUTH_FAIL?mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_ABORT:
+				mock.converted_private),"quarantine plaintext until FINISH authenticates and wipe it before CONVERT");
+		if(metadata_cases[i]==BAD_BEGIN||metadata_cases[i]==CONVERT_BAD)
+			check(mock.commands[mock.sends-1U]!=QCOM_KEYMINT_ABORT,"no abort without an operation still open in the TA");
 		check(!qcom_qtee_session_close(&session),"close metadata continuation mock");
 	}
 	static const enum failure shared_failures[]={CONVERT_BAD_REPLY,CONVERT_REPEAT_CALLBACK,CONVERT_IO_FAIL};
@@ -495,13 +497,22 @@ static int qcom_keymint_decrypt_selftest(void){
 			      mock.releases == 4,
 			      "authenticated conversion reaches exactly one continuation");
 		else
-			check(r && !mock.continuations && mock.sends == 2,
-			      "failed UPDATE cannot issue FINISH, CONVERT, or ABORT");
+			check(r && !mock.continuations && (query_cases[i] == PARTIAL ?
+			      mock.sends == 3 && mock.commands[2] == QCOM_KEYMINT_ABORT : mock.sends == 2),
+			      "failed UPDATE issues no FINISH or CONVERT, and only an ABORT where the TA can take one");
 		if (query_cases[i] == WRITE_REQUEST)
 			check(r == EROFS && session.stopped && mock.replies == 1 && !mock.releases,
 			      "listener refusal stops all later invocations");
 		check(!qcom_qtee_session_close(&session), "close metadata query mock");
 	}
+	memset(wire,0xa5,sizeof(wire));
+	used=1;
+	check(qcom_keymint_gcm_decrypt(NULL,0,NULL,wire,64,&used)==EINVAL&&!used&&empty(wire,64)&&wire[64]==0xa5,
+		"a refused decrypt leaves nothing old in the plaintext buffer");
+	memset(wire,0xa5,sizeof(wire));
+	used=1;
+	check(qcom_keymint_convert_key(NULL,0,NULL,0,wire,&used)==EINVAL&&!used&&empty(wire,100)&&wire[100]==0xa5,
+		"a refused conversion leaves nothing old in the wrapped key");
 	if(vector)log_info("KeyMint vector %u/27: %u passed, %u failed",vector,passed,failed);
 	input(&in,0);in.convert=true;in.decrypt=false;
 	mock=(decrypt_mock){.session=&session,.input=&in};
