@@ -1,0 +1,35 @@
+type sshd_store_t;
+type service_status_t, object_type;
+allow sshd_t self:tcp_socket *;
+allow sshd_t self:alg_socket { create bind accept read write };
+allow sshd_t file_t:sock_file { read write ioctl };
+allow sshd_t self:capability { net_bind_service setuid setgid sys_chroot sys_admin dac_override dac_read_search chown fowner kill sys_resource };
+allow sshd_t self:process { setuid setgid setgroups setcap setexec };
+allow sshd_t user_t:process { dyntransition signal getattr };
+allow user_t proc_t:dir { open read search getattr };
+allow user_t proc_t:file { open read getattr };
+allow user_t file_t:lnk_file { open read getattr };
+allow user_t file_t:dir { write add_name remove_name create setattr unlink rename };
+allow user_t file_t:file { write setattr unlink rename ioctl };
+allow user_t self:process { setattr setsched };
+allow user_t sshd_t:fd use;
+allow user_t file_t:fifo_file { open read write getattr ioctl };
+allow user_t tty_device_t:chr_file { open read write getattr ioctl };
+allow sshd_t file_t:dir { write search create add_name remove_name setattr };
+allow sshd_t file_t:file { write create setattr unlink rename ioctl };
+allow sshd_t sshd_store_t:dir { open read write getattr search create setattr add_name remove_name rename unlink };
+allow sshd_t bus_t:ipcbus_name { create setattr };
+allow sshd_t service_status_t:ipcbus_name { create setattr };
+allow sshd_t service_status_t:ipcbus_property { read write };
+allow user_t service_status_t:ipcbus_property read;
+allow { user_t service_domain } service_status_t:ipcbus_method call;
+ipcbus_context "/system/esysmgr/Get" system_u:object_r:service_status_t:s0
+ipcbus_context "/system/sshd/Sessions" system_u:object_r:service_status_t:s0
+allow sshd_t sshd_store_t:file { open read write getattr create setattr unlink rename ioctl lock };
+type_transition sshd_t file_t:dir "sshd" sshd_store_t;
+file_context "/var/lib/sshd" system_u:object_r:sshd_store_t:s0
+allow kernel_t sshd_store_t:dir { search create add_name };
+allow kernel_t sshd_store_t:file { create write };
+allow { init_t sysadm_t } sshd_store_t:dir { search getattr relabelto };
+allow { init_t sysadm_t } sshd_store_t:file { getattr relabelto };
+neverallow ~{ kernel_t sshd_t } sshd_store_t:file { open read write };

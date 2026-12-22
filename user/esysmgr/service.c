@@ -49,6 +49,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/epoll.h>
+#include<sys/auxmac.h>
 #include<sys/capability.h>
 #include<sys/pidfd.h>
 #include<sys/prctl.h>
@@ -140,6 +141,7 @@ typedef struct service{
 	char*console_path;
 	char**environ;
 	char*workdir;
+	char domain[48];
 	bool has_umask;
 	mode_t umask;
 	bool no_new_privs;
@@ -691,19 +693,32 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if((r=parse_lease_allow(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "security")) {
 			const char *role;
+			const cfg *domain_cfg = cfg_get(v, "domain");
+			const cfg *role_cfg = cfg_get(v, "role");
 			char **grants;
 			const cfg *grants_cfg = cfg_get(v, "grants");
 
 			if (v->kind != CFG_MAP)
 				FAIL("%s: security is a map", u->name);
-			role = cfg_str(cfg_get(v, "role"));
-			if (!role || (strcmp(role, "none") && strcmp(role, "service")) ||
-			    (!strcmp(role, "service") &&
-			     !service_role_path_valid(u->source, u->name)))
+			role = cfg_str(role_cfg);
+			if ((role_cfg && (!role || (strcmp(role, "none") && strcmp(role, "service")))) ||
+			    (role && !strcmp(role, "service") && !service_role_path_valid(u->source, u->name)) ||
+			    (!role && !domain_cfg))
 				FAIL("%s: security role %s needs a trusted unit at %s", u->name,
 					role ?: "(missing)", u->source ?: "(none)");
-			s->role_service = !strcmp(role, "service");
-			s->role_none = !strcmp(role, "none");
+			s->role_service = role && !strcmp(role, "service");
+			s->role_none = role && !strcmp(role, "none");
+			if (domain_cfg) {
+				const char *domain = cfg_str(domain_cfg);
+				size_t n = domain ? strlen(domain) : 0;
+				if (!service_role_path_valid(u->source, u->name))
+					FAIL("%s: security domain needs a trusted unit", u->name);
+				if (n < 3 || n >= sizeof(s->domain) || strcmp(domain + n - 2, "_t") ||
+				    domain[0] < 'a' || domain[0] > 'z' ||
+				    strspn(domain, "abcdefghijklmnopqrstuvwxyz0123456789_") != n)
+					FAIL("%s: invalid security domain", u->name);
+				memcpy(s->domain, domain, n + 1);
+			}
 			if (grants_cfg) {
 				size_t grant_count = 0;
 
@@ -1318,6 +1333,12 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 	if(!nonroot&&s->has_capabilities&&s->capabilities){
 		e=EPERM;
 		goto fail;
+	}
+	if(a==s->actions[ST_START]&&s->domain[0]){
+		char context[AUXMAC_CONTEXT_MAX];
+		snprintf(context,sizeof(context),"system_u:system_r:%s:s0",s->domain);
+		e=auxmac_set_context(LSM_ATTR_EXEC,context);
+		if(e)goto fail;
 	}
 	exec_path(a->argv,env);
 	e=errno;

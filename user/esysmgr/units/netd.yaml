@@ -14,6 +14,7 @@ service:
   mode: foreground
   security:
     role: service
+    domain: netd_t
   # Bounded root capabilities; identity-changing capabilities stay dropped.
   # chown/fowner: hand /var/lib/netd/dhcp to the DHCP account, then fchmod it.
   # dac_override: reconcile state files and /etc/resolv.conf despite modes.

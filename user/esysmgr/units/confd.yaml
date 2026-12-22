@@ -11,6 +11,7 @@ service:
   mode: foreground
   security:
     role: service
+    domain: confd_t
   startup-pipe: true
   console: log
   bus-activate:

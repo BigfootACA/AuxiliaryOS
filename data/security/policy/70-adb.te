@@ -1,0 +1,20 @@
+allow adb_shell_t { file_t exec_t toolbox_exec_t nettools_exec_t }:file { open read getattr execute execute_no_trans };
+allow adb_shell_t { file_t exec_t proc_t }:dir { open read getattr search };
+allow adb_shell_t { file_t exec_t proc_t }:lnk_file { open read getattr };
+allow adb_shell_t proc_t:file { open read getattr };
+allow adb_shell_t self:process { fork signal getattr setattr setsched };
+allow adb_shell_t file_t:fifo_file { open read write getattr ioctl };
+allow adb_shell_t { null_device_t tty_device_t random_device_t }:chr_file { open read write getattr ioctl };
+allow adb_shell_t kernel_t:fd use;
+allow adb_shell_t toolbox_exec_t:file entrypoint;
+allow adb_shell_t adb_guard_exec_t:file { open read getattr execute entrypoint };
+allow adb_shell_t bus_t:ipcbus_method call;
+allow adb_shell_t bus_t:ipcbus_property read;
+neverallow adb_shell_t security_t:security *;
+neverallow ~kernel_t adb_shell_t:process { transition dyntransition };
+
+genfs kifs "/bin/toolbox" system_u:object_r:toolbox_exec_t:s0
+genfs kifs "/bin/adb-shell-guard" system_u:object_r:adb_guard_exec_t:s0
+allow user_t toolbox_exec_t:file { open read getattr execute execute_no_trans };
+allow user_t adb_guard_exec_t:file { open read getattr };
+allow service_domain toolbox_exec_t:file { open read getattr execute };

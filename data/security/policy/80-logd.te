@@ -1,0 +1,18 @@
+type logd_boot_t, object_type;
+type_transition logd_t file_t:file "logd-boot-id" logd_boot_t;
+allow logd_t file_t:dir { write add_name remove_name create setattr };
+allow logd_t file_t:file { create open read write getattr setattr unlink rename ioctl lock };
+allow logd_t security_t:ipcbus_method call;
+allow logd_t security_t:ipcbus_channel subscribe;
+allow logd_t logd_boot_t:file { create open read write getattr };
+allow logd_t file_t:sock_file { read write ioctl };
+allow logd_t logd_exec_t:file entrypoint;
+allow logd_t self:capability { syslog audit_read dac_override dac_read_search };
+allow logd_t kernel_t:system syslog;
+allow logd_t kmsg_device_t:chr_file { open read getattr ioctl };
+allow logd_t self:unix_dgram_socket { create bind read write setopt };
+allow logd_t init_t:unix_dgram_socket { read write setopt };
+allow logd_t self:unix_stream_socket { create read write setopt };
+allow logd_t init_t:unix_stream_socket { read write setopt };
+allow logd_t bus_t:ipcbus_name { create setattr };
+device_context "/dev/kmsg" system_u:object_r:kmsg_device_t:s0

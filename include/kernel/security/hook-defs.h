@@ -110,7 +110,7 @@ SECURITY_HOOK(int, ipcbus_method_call, (const struct perm_cred *sender, struct i
 SECURITY_HOOK(int, ipcbus_property_read, (const struct perm_cred *sender, struct ipcbus_entry *entry), (sender, entry))
 SECURITY_HOOK(int, ipcbus_property_write, (const struct perm_cred *sender, struct ipcbus_entry *entry), (sender, entry))
 SECURITY_HOOK(int, ipcbus_channel_subscribe, (struct ipcbus_conn *conn, struct ipcbus_entry *entry, unsigned mode), (conn, entry, mode))
-SECURITY_HOOK(int, ipcbus_channel_send, (struct ipcbus_entry *entry), (entry))
+SECURITY_HOOK(int, ipcbus_channel_send, (struct ipcbus_entry *entry, bool kernel_sender), (entry, kernel_sender))
 SECURITY_HOOK(int, ipcbus_monitor, (struct ipcbus_conn *conn, const char *prefix, unsigned mode), (conn, prefix, mode))
 SECURITY_HOOK(int, ipcbus_fd_pass, (struct file *file), (file))
 SECURITY_HOOK(int, ipcbus_shm_map, (struct file *file, uint64_t offset, uint64_t size, bool write), (file, offset, size, write))

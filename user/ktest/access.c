@@ -12,7 +12,7 @@ void ktest_access_register(access_test*test){
 bool ktest_access_run(const char*name){
 	bool found=false;
 	for(access_test*test=tests;test;test=test->next){
-		if(name&&strcmp(test->name,name))continue;
+		if(name?strcmp(test->name,name):test->explicit_only)continue;
 		test->run();
 		found=true;
 	}

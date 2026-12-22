@@ -21,8 +21,16 @@ target-kernel-security += $(O)/kernel/security/mac/ipcbus.c.o
 target-kernel-security += $(O)/kernel/security/mac/socket.c.o
 target-kernel-security += $(O)/kernel/security/mac/system.c.o
 target-kernel-security += $(O)/kernel/security/mac/object.c.o
-mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
-	$(TOPDIR)/data/security/policy/10-base.te
+production-mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
+	$(TOPDIR)/data/security/policy/10-base.te \
+	$(TOPDIR)/data/security/policy/20-service-common.te \
+	$(TOPDIR)/data/security/policy/30-confd.te \
+	$(TOPDIR)/data/security/policy/40-network.te \
+	$(TOPDIR)/data/security/policy/50-sshd.te \
+	$(TOPDIR)/data/security/policy/60-httpd.te \
+	$(TOPDIR)/data/security/policy/70-adb.te \
+	$(TOPDIR)/data/security/policy/80-logd.te
+mac-policy-sources := $(production-mac-policy-sources)
 ifeq ($(TEST_FIXTURES),1)
 mac-policy-sources += $(TOPDIR)/data/security/policy/90-test-fixtures.te
 else ifneq ($(strip $(MAC_POLICY_TEST_KEY)),)
@@ -39,8 +47,6 @@ $(O)/security/policy.bin $(O)/include/generated/mac-classes.h &: $(mac-policy-so
 	$(O)/utils/secpolc -o $(O)/security/policy.bin \
 		--header $(O)/include/generated/mac-classes.h $(mac-policy-sources)
 
-production-mac-policy-sources := $(TOPDIR)/data/security/00-classes.te \
-	$(TOPDIR)/data/security/policy/10-base.te
 $(O)/security/production-policy.bin: $(production-mac-policy-sources) $(O)/utils/secpolc
 	@mkdir -p $(@D)
 	$(O)/utils/secpolc -o $@ $(production-mac-policy-sources)
@@ -55,6 +61,7 @@ target-kernel-security += $(O)/kernel/security/mac/test.c.o
 target-kernel-security += $(O)/kernel/security/mac/update-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/object-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/avc-test.c.o
+target-kernel-security += $(O)/kernel/security/mac/service-test.c.o
 endif
 endif
 target-kernel-security += $(O)/kernel/security/seccomp/filter.c.o

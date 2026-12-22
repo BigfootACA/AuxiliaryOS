@@ -25,3 +25,4 @@ class ipcbus_channel { subscribe send }
 class fd { use }
 class system { reboot kexec syslog settime module_load lockdown namespace firmware_load }
 class security { load_policy setenforce compute_av setbool request_policy }
+class alg_socket { create bind connect listen accept read write setopt }

@@ -15,6 +15,7 @@ extern int mac_compute_av(uint32_t source,uint32_t target,uint32_t class_id,
 	struct mac_access_decision *decision);
 extern void mac_bootstrap(void);
 extern uint32_t mac_task_sid(const struct task *task);
+extern int mac_task_set_new_exec(struct task *task,const char *context);
 extern int mac_context_to_sid(const char *text,uint32_t *sid);
 extern int mac_sid_to_context(uint32_t sid,void *value,size_t *size);
 extern uint64_t mac_active_serial(void);

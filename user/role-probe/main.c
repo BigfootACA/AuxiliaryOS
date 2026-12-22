@@ -5,6 +5,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sched.h>
+#include<sys/auxmac.h>
 #include<sys/auxv.h>
 #include<sys/mman.h>
 #include<sys/ipcbus.h>
@@ -873,5 +874,12 @@ static int role_probe(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "--mac-context")) {
+		char label[AUXMAC_CONTEXT_MAX];
+		if (auxmac_get_context(label, sizeof(label)))
+			return 1;
+		size_t length = strlen(label) + 1;
+		return write(STDOUT_FILENO, label, length) == (ssize_t)length ? 0 : 1;
+	}
 	return role_probe(argc, argv);
 }

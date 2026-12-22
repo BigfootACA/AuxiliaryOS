@@ -104,9 +104,10 @@ int mac_ipcbus_channel_subscribe(struct ipcbus_conn *conn,struct ipcbus_entry *e
 	(void)conn;(void)mode;
 	return mac_check(mac_task_sid(task_current()),entry_sid(entry),"ipcbus_channel","subscribe");
 }
-int mac_ipcbus_channel_send(struct ipcbus_entry *entry)
+int mac_ipcbus_channel_send(struct ipcbus_entry *entry,bool kernel_sender)
 {
-	return mac_check(mac_task_sid(task_current()),entry_sid(entry),"ipcbus_channel","send");
+	uint32_t sid=kernel_sender?MAC_SID_KERNEL:mac_task_sid(task_current());
+	return mac_check(sid,entry_sid(entry),"ipcbus_channel","send");
 }
 int mac_ipcbus_monitor(struct ipcbus_conn *conn,const char *prefix,unsigned mode)
 {

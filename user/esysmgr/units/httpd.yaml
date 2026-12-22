@@ -11,6 +11,8 @@ restart:
   delay: 5
 service:
   mode: foreground
+  security:
+    domain: httpd_t
   startup-pipe: true
   console: log
   actions:

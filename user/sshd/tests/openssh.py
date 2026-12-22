@@ -436,6 +436,8 @@ try:
         serial.close()
         serial = None
         check(ssh("echo SERVICE_OK").strip() == b"SERVICE_OK", "default esysmgr SSH login")
+        check(ssh("/bin/role-probe --mac-context").rstrip(b"\0") == b"system_u:system_r:user_t:s0",
+              "the managed SSH session leaves the daemon MAC domain")
         cgroup = ssh("cat /proc/self/cgroup")
         check(b"/sessions/" in cgroup, "service SSH session has an esysmgr session scope")
         status = None
@@ -511,6 +513,9 @@ try:
             client.close()
             if pids:
                 ssh("kill -KILL " + " ".join(str(pid) for pid in pids) + " 2>/dev/null || true")
+        audit = (WORK / "serial.log").read_bytes()
+        check(not re.search(rb"avc: denied \{send\}[^\r\n]*tclass=ipcbus_channel", audit),
+              "kernel task events are not checked as SSH session sends")
         print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     sources = (ROOT / "user/sshd").glob("*.c")

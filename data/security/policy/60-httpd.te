@@ -1,0 +1,14 @@
+type httpd_content_t;
+allow httpd_t self:tcp_socket { create bind listen accept read write setopt };
+allow httpd_t file_t:sock_file { read write ioctl };
+allow httpd_t bus_t:ipcbus_name create;
+allow httpd_t self:capability net_bind_service;
+allow httpd_t httpd_content_t:dir { open read search getattr };
+allow httpd_t httpd_content_t:file { open read getattr };
+allow kernel_t httpd_content_t:dir { open read write search getattr create setattr add_name };
+allow kernel_t httpd_content_t:file { open read write create getattr setattr };
+allow { init_t sysadm_t } httpd_content_t:dir { open read search getattr };
+allow { init_t sysadm_t } httpd_content_t:file { open read getattr };
+file_context "/usr/share/httpd" system_u:object_r:httpd_content_t:s0
+neverallow httpd_t httpd_content_t:file { write create setattr unlink rename };
+neverallow httpd_t object_type:file execute_no_trans;

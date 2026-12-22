@@ -13,6 +13,7 @@ struct lsm_ctx{
 
 #define LSM_ID_UNDEF 0
 #define LSM_ID_CAPABILITY 100
+#define LSM_ID_AUXTE 0x4155585445ULL
 #define LSM_ATTR_UNDEF 0
 #define LSM_ATTR_CURRENT 100
 #define LSM_ATTR_EXEC 101

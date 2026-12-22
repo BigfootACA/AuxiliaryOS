@@ -1464,6 +1464,7 @@ run_case(){
 				-numa node,nodeid=1,memdev=ram1,cpus=1);;
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
+		mac-services-live|mac-adb-shell)memory=512;;
 		ff-stopped-draw)memory=384;;
 		efi-el1-vhe-smp4)memory=512;limit=600;;
 		compress-kernel|compress-initramfs|httpd)memory=384;;
@@ -4028,6 +4029,18 @@ run_case "security-core" 1 no \
 	"loglevel=6 driver_selftest=security-core security_test=yes security_blob_test=yes kernel_only_test" none
 expect_in "security-core" "$LOGDIR/security-core.log" \
 	'security core: blob and denial propagation passed' "security hook denial reaches the caller"
+run_case "mac-services" 1 no \
+	"loglevel=6 driver_selftest=mac-services kernel_only_test" none
+expect_in "mac-services" "$LOGDIR/mac-services.log" \
+	'MAC service policy passed' "boot policy separates service domains and objects"
+run_case "mac-services-live" 2 yes \
+	"loglevel=6 sec.mode=enforcing driver_selftest=mac-service-labels poweroff_after_test ktest_only=mac-services-live" none
+expect_in "mac-services-live" "$LOGDIR/mac-services-live.log" \
+	'ktest: 15 passed, 0 failed, 0 skipped' "services reach readiness in their domains under enforcement"
+run_case "mac-adb-shell" 1 yes \
+	"loglevel=6 sec.mode=enforcing driver_selftest=adb-mac-shell kernel_only_test" none
+expect_in "mac-adb-shell" "$LOGDIR/mac-adb-shell.log" \
+	'ADB shell MAC context passed' "ADB shell inherits its own domain"
 if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	run_case "security-mac-enforcing" 4 mac \
 		"loglevel=6 driver_selftest=mac-enforcement mac_test=yes kernel_only_test" none
@@ -6557,6 +6570,9 @@ expect_count "init" "$LOGDIR/plain.log" 0 \
 expect_in "user" "$LOGDIR/all-smp1.log" \
 	'userspace init exited with 0' \
 	"the userspace init exits successfully"
+expect_count "user" "$LOGDIR/all-smp1.log" 0 \
+	'^  (pass|FAIL): MAC services:' \
+	"the enforcing service probe only runs in its dedicated guest"
 expect_in "user" "$LOGDIR/plain.log" \
 	'pass: mprotect the middle page read only' \
 	"mprotect changes one page without disturbing its neighbours"

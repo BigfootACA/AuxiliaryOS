@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/auxmac.h>
 #include<sys/ioctl.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
@@ -138,6 +139,10 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 			*equal=0;
 			if(setenv(h->env[i],equal+1,1)<0)_exit(126);
 		}
+		char context[AUXMAC_CONTEXT_MAX];
+		if(auxmac_get_context(context,sizeof(context)))_exit(126);
+		if(!strcmp(context,"system_u:system_r:sshd_t:s0")&&
+			auxmac_set_context(LSM_ATTR_CURRENT,"system_u:system_r:user_t:s0"))_exit(126);
 		if(sftp)_exit(ssh_sftp(root));
 		if(command){char*args[]={c->user.shell,"-c",(char*)command,NULL};execv(args[0],args);}
 		else{

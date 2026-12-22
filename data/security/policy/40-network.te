@@ -1,0 +1,11 @@
+allow netd_t self:capability { net_admin ipc_owner dac_override fowner chown };
+allow dhcpd_t self:capability net_raw;
+allow dnsd_t self:capability net_bind_service;
+allow { netd_t dhcpd_t dnsd_t } bus_t:ipcbus_name { create setattr };
+allow { netd_t dnsd_t } self:tcp_socket *;
+allow { netd_t dnsd_t } self:udp_socket *;
+allow dnsd_t init_t:tcp_socket { listen accept read write setopt };
+allow dnsd_t init_t:udp_socket { read write setopt };
+allow dhcpd_t self:packet_socket { create bind read write setopt };
+allow { netd_t dhcpd_t } file_t:dir { write add_name remove_name create setattr };
+allow { netd_t dhcpd_t } file_t:file { write create setattr unlink rename ioctl };

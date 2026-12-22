@@ -13,6 +13,7 @@ service:
   mode: foreground
   security:
     role: service
+    domain: logd_t
   startup-pipe: true
   console: null
   actions:

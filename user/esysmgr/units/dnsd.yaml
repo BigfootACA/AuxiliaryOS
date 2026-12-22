@@ -12,6 +12,7 @@ service:
   console: log
   security:
     role: service
+    domain: dnsd_t
   bus-own: [/system/network/Dns]
   bus-activate:
     - /system/network/Dns

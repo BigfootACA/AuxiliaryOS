@@ -11,6 +11,7 @@ service:
   console: log
   security:
     role: service
+    domain: dhcpd_t
   bus-own: [/system/network/Dhcp]
   bus-activate:
     - /system/network/Dhcp

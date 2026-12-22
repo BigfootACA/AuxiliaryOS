@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <kernel/net/socket.h>
 #include <kernel/security/subject.h>
+#include <linux/if_alg.h>
 #include "mac-private.h"
 #include "../../network/unix/unix-private.h"
 
@@ -12,6 +13,7 @@ static const char *socket_class(int family,int type)
 	if(family==AF_NETLINK)return "netlink_socket";
 	if(family==AF_VSOCK)return "vsock_socket";
 	if(family==AF_BLUETOOTH)return "bluetooth_socket";
+	if(family==AF_ALG)return "alg_socket";
 	return "socket";
 }
 

@@ -10,7 +10,9 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/xattr.h>
+#include <sys/wait.h>
 #include <linux/lsm.h>
+#include <linux/if_alg.h>
 #include <ipcbus.h>
 #include "access.h"
 
@@ -217,3 +219,135 @@ static void security_abi(void)
 }
 
 KTEST_ACCESS(security_abi_test,"security-abi",security_abi);
+
+static bool context_matches(int bus,int64_t pid,const char *expected)
+{
+	ipcbus_value *arg=ipcbus_value_int(pid);
+	ipcbus_result result={0};
+	if(!arg)return false;
+	int r=ipcbus_call_method(bus,"/kernel/test/mac-services","Context",arg,&result);
+	const char *label=!r&&!result.status?ipcbus_view_string(result.value,NULL):NULL;
+	bool ok=label&&!strcmp(label,expected);
+	if(!ok)printf("MAC services: pid %lld has %s, expected %s (status %d)\n",
+		(long long)pid,label?:"no context",expected,r<0?-errno:result.status);
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(arg);
+	return ok;
+}
+
+static bool service_context(int bus,const char *unit,const char *expected)
+{
+	ipcbus_value *args=ipcbus_value_map();
+	ipcbus_result result={0};
+	bool ok=false;
+	if(!args)return false;
+	ipcbus_value_set(args,"name",ipcbus_value_string(unit));
+	if(ipcbus_call_method(bus,"/system/esysmgr","Start",args,&result)<0||result.status<0)goto out;
+	for(unsigned int i=0;i<200;i++){
+		ipcbus_result_release(bus,&result);
+		if(ipcbus_call_method(bus,"/system/esysmgr","Get",args,&result)<0)break;
+		const char *state=ipcbus_view_string(ipcbus_view_get(result.value,"status"),NULL);
+		int64_t pid;
+		if(state&&!strcmp(state,"running")&&ipcbus_view_int(ipcbus_view_get(result.value,"main-pid"),&pid)&&pid>0){
+			ok=context_matches(bus,pid,expected);
+			break;
+		}
+		usleep(50000);
+	}
+out:
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	return ok;
+}
+
+static bool enter_mac_domain(const char *context)
+{
+	int attr=open("/proc/self/attr/mac/current",O_WRONLY|O_CLOEXEC);
+	if(attr<0)return false;
+	bool ok=write(attr,context,strlen(context))==(ssize_t)strlen(context);
+	close(attr);
+	return ok;
+}
+
+static bool live_policy_probe(const char *context,bool http)
+{
+	pid_t child=fork();
+	if(!child){
+		if(!enter_mac_domain(context))_exit(2);
+		if(!http){
+			int fd=socket(AF_INET,SOCK_STREAM,0);
+			_exit(fd<0&&errno==EACCES?0:3);
+		}
+		const char *path="/usr/share/httpd/www/index.html";
+		int fd=open(path,O_RDONLY|O_CLOEXEC);
+		if(fd<0)_exit(4);
+		close(fd);
+		fd=open(path,O_WRONLY|O_CLOEXEC);
+		_exit(fd<0&&errno==EACCES?0:5);
+	}
+	int status;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
+static bool confd_crypto_probe(void)
+{
+	pid_t child=fork();
+	if(!child){
+		struct sockaddr_alg address={
+			.salg_family=AF_ALG,.salg_type="aead",.salg_name="gcm(aes)",
+		};
+		const unsigned char key[32]={0};
+		if(!enter_mac_domain("system_u:system_r:confd_t:s0"))_exit(2);
+		int fd=socket(AF_ALG,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
+		if(fd<0||bind(fd,(struct sockaddr*)&address,sizeof(address))<0||
+			setsockopt(fd,SOL_ALG,ALG_SET_KEY,key,sizeof(key))<0||
+			setsockopt(fd,SOL_ALG,ALG_SET_AEAD_AUTHSIZE,NULL,16)<0)_exit(3);
+		_exit(accept4(fd,NULL,NULL,SOCK_CLOEXEC)>=0?0:4);
+	}
+	int status;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
+static bool logd_socket_probe(int type)
+{
+	pid_t child=fork();
+	if(!child){
+		int pair[2];
+		char byte=0;
+		if(!enter_mac_domain("system_u:system_r:logd_t:s0"))_exit(2);
+		if(socketpair(AF_UNIX,type|SOCK_NONBLOCK,0,pair)<0)_exit(3);
+		ssize_t n=send(pair[0],"x",1,0);
+		if(type==SOCK_DGRAM)_exit(n<0&&errno==EACCES?0:4);
+		_exit(n==1&&recv(pair[1],&byte,1,0)==1&&byte=='x'?0:5);
+	}
+	int status;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
+static void mac_services_live(void)
+{
+	char context[64];
+	int bus=ipcbus_create();
+	ktest_check(bus>=0,"MAC services: connect to the manager");
+	if(bus>=0){
+		ktest_check(context_matches(bus,1,"system_u:system_r:init_t:s0"),"MAC services: PID 1 runs in init_t");
+		ktest_check(service_context(bus,"confd","system_u:system_r:confd_t:s0"),"MAC services: confd is ready in confd_t");
+		ktest_check(service_context(bus,"logd","system_u:system_r:logd_t:s0"),"MAC services: logd is ready in logd_t");
+		ktest_check(service_context(bus,"netd","system_u:system_r:netd_t:s0"),"MAC services: netd is ready in netd_t");
+		ktest_check(service_context(bus,"dhcpd","system_u:system_r:dhcpd_t:s0"),"MAC services: dhcpd is ready in dhcpd_t");
+		ktest_check(service_context(bus,"dnsd","system_u:system_r:dnsd_t:s0"),"MAC services: dnsd is ready in dnsd_t");
+		ktest_check(service_context(bus,"sshd","system_u:system_r:sshd_t:s0"),"MAC services: sshd is ready in sshd_t");
+		ktest_check(service_context(bus,"httpd","system_u:system_r:httpd_t:s0"),"MAC services: httpd is ready in httpd_t");
+		ipcbus_destroy(bus);
+	}
+	ktest_check(live_policy_probe("system_u:system_r:confd_t:s0",false),"MAC services: confd cannot create TCP sockets");
+	ktest_check(confd_crypto_probe(),"MAC services: confd can open an AES-GCM crypto session");
+	ktest_check(live_policy_probe("system_u:system_r:httpd_t:s0",true),"MAC services: HTTP content is readable and immutable to httpd");
+	ktest_check(logd_socket_probe(SOCK_STREAM),"MAC services: logd can send through a log stream");
+	ktest_check(logd_socket_probe(SOCK_DGRAM),"MAC services: denied logd datagrams stay denied");
+	static const char content[]="system_u:object_r:httpd_content_t:s0";
+	ktest_check(getxattr("/usr/share/httpd/www/index.html","security.auxlabel",context,sizeof(context))==sizeof(content)-1&&
+		!memcmp(context,content,sizeof(content)-1),"MAC services: the initramfs labels packaged HTTP content");
+}
+
+KTEST_ACCESS_EXPLICIT(mac_services_live_test,"mac-services-live",mac_services_live);

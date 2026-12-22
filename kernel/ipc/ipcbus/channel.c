@@ -1224,7 +1224,7 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 }
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
-	int error=security_ipcbus_channel_send(ch->entry);
+	int error=security_ipcbus_channel_send(ch->entry,!ch->bus);
 	if(error)return error;
 	send_target stack[SEND_STACK],*to;
 	ipcbus_msg copy=*msg;

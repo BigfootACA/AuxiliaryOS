@@ -67,3 +67,67 @@ static int selftest(void)
 REGISTER_DRIVER_SELFTEST(adb_reboot, "adb-reboot",
 			 "ADB reboot request session lifetime",
 			 selftest, SELFTEST_ALLOW_ENOTSUP);
+
+struct adb_mac_probe {
+	adb_state state;
+	char context[96];
+	size_t length;
+	bool overflow;
+};
+
+static void adb_mac_ack(adb_state *state)
+{
+	struct adb_mac_probe *probe = container_of(state, struct adb_mac_probe, state);
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	adb_tx_frame *frame = &state->tx_frames[state->tx_head];
+
+	if (usb_get_le32(&frame->message.command) == ADB_COMMAND_WRTE) {
+		if (frame->payload_length <= sizeof(probe->context) - probe->length) {
+			memcpy(probe->context + probe->length, frame->payload, frame->payload_length);
+			probe->length += frame->payload_length;
+		} else {
+			probe->overflow = true;
+		}
+		state->sessions[0].waiting_ack = false;
+	}
+	state->tx_head = (state->tx_head + 1) % ADB_TX_QUEUE_DEPTH;
+	state->tx_count--;
+	state->tx_active = false;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+}
+
+static int adb_mac_shell_test(void)
+{
+	char command[] = "shell,raw:exec /bin/role-probe --mac-context";
+	static const char expected[] = "system_u:system_r:adb_shell_t:s0";
+	struct adb_mac_probe *probe = zalloc(sizeof(*probe));
+	int r;
+
+	if (!probe)
+		return ENOMEM;
+	adb_state *state = &probe->state;
+	adb_session *session = &state->sessions[0];
+	spinlock_init(&state->tx_lock);
+	state->changed = (wait_queue)wait_queue_initiator("adb-mac-test");
+	state->configured = state->connected = true;
+	state->peer_payload = sizeof(probe->context);
+	state->tx_notify = adb_mac_ack;
+	session->state = state;
+	session->local_id = 3;
+	session->remote_id = 7;
+	session->active = true;
+	session->destination = command;
+	r = adb_shell_service(session);
+	if (r || probe->overflow || probe->length != sizeof(expected) ||
+	    memcmp(probe->context, expected, sizeof(expected))) {
+		log_error("ADB shell MAC context mismatch (error %d, length %zu)", r, probe->length);
+		r = EIO;
+	} else {
+		log_info("ADB shell MAC context passed");
+	}
+	free(probe);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(adb_mac_shell, "adb-mac-shell", "ADB shell MAC domain",
+			 adb_mac_shell_test, SELFTEST_EXPLICIT);

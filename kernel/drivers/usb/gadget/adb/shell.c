@@ -5,6 +5,7 @@
 #include <string.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/pipe.h>
+#include <kernel/security/mac.h>
 #include <kernel/task/exec.h>
 #include <kernel/task/poll.h>
 #include <kernel/task/signal.h>
@@ -170,7 +171,9 @@ int adb_shell_service(adb_session *s)
 			goto done;
 		}
 	}
-	r = user_task_set_stdio(child, child_in, child_out, child_err);
+	r = reboot ? 0 : mac_task_set_new_exec(child, "system_u:system_r:adb_shell_t:s0");
+	if (!r)
+		r = user_task_set_stdio(child, child_in, child_out, child_err);
 	if (!r && child->sid != child->pid)
 		r = task_set_sid(child);
 	if (!r && pty)

@@ -13,6 +13,7 @@ service:
   security:
     role: service
     grants: [admin]
+    domain: sshd_t
   startup-pipe: true
   session-scopes: true
   console: log

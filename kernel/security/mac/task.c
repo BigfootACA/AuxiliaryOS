@@ -187,3 +187,14 @@ int mac_setselfattr(struct task *task,unsigned attr,const void *value,size_t siz
 	if(!error){if(attr==LSM_ATTR_CURRENT)cred->previous=cred->sid;*slot=sid;}
 	return error;
 }
+
+int mac_task_set_new_exec(struct task *task,const char *context)
+{
+	sched_lock_acquire();
+	int error=EACCES;
+	if(task&&task->state==TASK_NEW&&mac_task_sid(task_current())==MAC_SID_KERNEL&&
+		mac_task_sid(task)==MAC_SID_KERNEL)
+		error=mac_setselfattr(task,LSM_ATTR_EXEC,context,strlen(context)+1,0);
+	sched_lock_release();
+	return error;
+}

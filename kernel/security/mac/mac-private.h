@@ -4,6 +4,7 @@
 #include <kernel/security/mac.h>
 #include <kernel/security/security.h>
 #include <kernel/security/subject.h>
+#include <linux/lsm.h>
 #include "policy-private.h"
 
 #define MAC_SID_KERNEL 1U
@@ -14,7 +15,7 @@
 #define MAC_SID_DEVICE 6U
 #define MAC_SID_BUS 7U
 #define MAC_SID_MAX 4096U
-#define MAC_MODULE_ID 0x4155585445ULL
+#define MAC_MODULE_ID LSM_ID_AUXTE
 struct mac_cred { uint32_t sid,previous,exec,fscreate,sockcreate; };
 struct mac_file { uint32_t opener,device; };
 struct mac_superblock { uint32_t context; };

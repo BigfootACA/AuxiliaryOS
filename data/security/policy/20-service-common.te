@@ -1,0 +1,28 @@
+# Shared runtime objects. Each daemon grants its own socket and exec access.
+allow service_domain { file_t exec_t nettools_exec_t confd_exec_t logd_exec_t }:file { open read getattr execute };
+allow service_domain { file_t exec_t proc_t sysfs_t }:dir { open read getattr search };
+allow service_domain { file_t exec_t proc_t }:lnk_file { open read getattr };
+allow service_domain proc_t:file { open read getattr ioctl };
+allow service_domain file_t:fifo_file { open read write getattr ioctl };
+allow service_domain { null_device_t tty_device_t random_device_t }:chr_file { open read write getattr ioctl };
+allow service_domain { init_t kernel_t service_domain }:fd use;
+allow service_domain logd_t:unix_stream_socket write;
+allow service_domain self:process { fork signal setsched setrlimit getattr setattr };
+allow service_domain bus_t:ipcbus_method call;
+allow service_domain bus_t:ipcbus_property { read write };
+allow service_domain bus_t:ipcbus_channel { subscribe send };
+
+allow init_t { netd_t dhcpd_t dnsd_t sshd_t httpd_t confd_t logd_t }:process nnp_transition;
+allow { netd_t dhcpd_t dnsd_t sshd_t httpd_t } nettools_exec_t:file entrypoint;
+allow user_t { nettools_exec_t logd_exec_t }:file { open read getattr execute execute_no_trans };
+neverallow ~{ kernel_t init_t } service_domain:process { transition dyntransition };
+
+genfs kifs "/bin/nettools" system_u:object_r:nettools_exec_t:s0
+genfs kifs "/bin/logd" system_u:object_r:logd_exec_t:s0
+device_context "/dev/ptmx" system_u:object_r:tty_device_t:s0
+device_context "/dev/pts/*" system_u:object_r:tty_device_t:s0
+device_context "/dev/tty*" system_u:object_r:tty_device_t:s0
+device_context "/dev/console" system_u:object_r:tty_device_t:s0
+device_context "/dev/zero" system_u:object_r:null_device_t:s0
+device_context "/dev/random" system_u:object_r:random_device_t:s0
+device_context "/dev/urandom" system_u:object_r:random_device_t:s0

@@ -178,7 +178,10 @@ int unix_sendmsg(
 	if((r=unix_control_import(message,&files,&file_count))!=0)goto done;
 	destination=unix_send_target(source,message,&r);
 	if(r)goto done;
-	if((r=security_unix_may_send(sock,destination)))goto done;
+	if(source->type==SOCK_DGRAM){
+		r=security_unix_may_send(sock,destination);
+		if(r)goto done;
+	}
 	nonblock=has_bit(message->flags,MSG_DONTWAIT);
 	timeout=socket_send_timeout_ms(sock);
 	if(timeout){

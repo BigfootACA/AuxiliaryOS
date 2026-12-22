@@ -1,0 +1,19 @@
+type confd_store_t;
+allow confd_t confd_exec_t:file entrypoint;
+allow confd_t self:capability { dac_override dac_read_search fowner mac_admin };
+allow confd_t file_t:dir { write add_name remove_name create setattr unlink rename };
+allow confd_t file_t:file { write create setattr ioctl unlink rename lock };
+allow confd_t confd_store_t:dir { open read write getattr search create setattr add_name remove_name rename unlink };
+allow confd_t confd_store_t:file { open read write getattr create setattr unlink rename ioctl lock };
+allow confd_t security_t:ipcbus_method call;
+allow confd_t { bus_t security_t }:ipcbus_name { create setattr };
+allow confd_t self:alg_socket { create bind accept read write setopt };
+type_transition confd_t file_t:dir "confd" confd_store_t;
+file_context "/data/auxiliaryos/confd" system_u:object_r:confd_store_t:s0
+allow kernel_t confd_store_t:dir { search create add_name };
+allow kernel_t confd_store_t:file { create write };
+allow { init_t sysadm_t } confd_store_t:dir { search getattr relabelto };
+allow { init_t sysadm_t } confd_store_t:file { getattr relabelto };
+neverallow ~{ kernel_t confd_t } confd_store_t:file { open read write };
+neverallow confd_t self:tcp_socket create;
+neverallow confd_t self:udp_socket create;

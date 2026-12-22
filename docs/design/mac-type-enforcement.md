@@ -144,10 +144,9 @@ A locked bootstrap policy overrides a disabled command line before userspace
 starts. A signed stored policy whose default is locked restores that lock
 when confd authenticates it at startup.
 
-The base policy grants development access to kernel, init and system service
-domains and keeps user_t separate. It supplies KIFS, proc, sysfs, tmpfs, ext4,
-IPCBUS and device labels. It is intended for collecting a zero-denial baseline
-before narrower service rules are introduced.
+The base policy supplies KIFS, proc, sysfs, tmpfs, ext4, IPCBUS and device
+labels. The [service policy](service-policy.md) describes the narrower
+domains and the rollout of enforcing mode.
 
 Host tests exercise the compiler and malicious loader corpus under ASan/UBSan.
 The dedicated MAC guest fixture also verifies signed confd updates, malformed
