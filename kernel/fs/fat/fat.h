@@ -124,6 +124,7 @@ struct fat_super{
 	unsigned recovery_depth;
 	bool mirror_fats;
 	bool was_dirty;
+	bool no_recovery;
 	bool free_count_valid;
 	bool free_count_recounted;
 	uint8_t rename_crash_stage;

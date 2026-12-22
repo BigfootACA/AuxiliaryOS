@@ -85,6 +85,11 @@ static int fat_option_apply(fat_super*sb,const char*option){
 	}
 	/* The names are read as UTF-8, and matched regardless of case. */
 	if(!strcmp(option,"utf8")||!strcmp(option,"utf8=1"))return 0;
+	/* A writable mount of a dirty volume fails rather than repairing it. */
+	if(!strcmp(option,"norecovery")){
+		sb->no_recovery=true;
+		return 0;
+	}
 	/* Generic mount policy; the core applies the write gate. */
 	if(!strcmp(option,"rw")||!strcmp(option,"ro")||!strcmp(option,"force")||
 		!strcmp(option,"volatile"))return 0;
@@ -287,6 +292,11 @@ int fat_mount_cb(filesystem*fs,file*root){
 		/* Refuse inconsistent allocation tables before any on-media change. */
 		if((r=fat_mirror_validate(sb))!=0)goto fail;
 	}
+	/*
+	 * Mounting repairs only a dirty volume, so the option looks at that
+	 * alone and does not read every allocation table of a large medium.
+	 */
+	if(sb->no_recovery&&!sb->read_only&&sb->was_dirty){r=EUCLEAN;goto fail;}
 	fs->userdata=sb;
 	if(!sb->read_only&&fs->write_gate_required){
 		r=filesystem_write_gate_check(fs);

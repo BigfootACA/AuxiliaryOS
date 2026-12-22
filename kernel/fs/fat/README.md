@@ -19,6 +19,10 @@ as an aborted overwrite and the victim is retained. The volume remains dirty
 while it is mounted and is marked clean only after a successful clean
 unmount.
 
+The `norecovery` mount option refuses a writable mount of a dirty volume with
+`EUCLEAN` before anything is written, so that nothing is repaired unasked. A
+read-only mount is not affected.
+
 This gives the following recovery contract:
 
 - After AuxOS mounts and cleanly unmounts a dirty volume, `fsck.fat -n` must
