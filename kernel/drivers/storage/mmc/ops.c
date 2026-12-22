@@ -133,15 +133,16 @@ static int mmc_wait_for_req_no_cancel(mmc_host*host,mmc_request*request){
 	wait_result=wait_for_completion_handoff_timeout(
 		&sync->done,mmc_request_timeout_ms
 	);
-	if(wait_result){
-		r=wait_result==ETIMEDOUT?ETIMEDOUT:wait_result;
+	if(wait_result==ETIMEDOUT){
+		r=ETIMEDOUT;
 		request->cmd->error=r;
 		if(request->data)request->data->error=r;
 		if(request->stop)request->stop->error=r;
-		if(wait_result==ETIMEDOUT)
-			log_warn("MMC host %s cannot cancel timed out request",
-				host->name?:"?");
+		log_warn("MMC host %s cannot cancel timed out request",
+			host->name?:"?");
 	}else{
+		/* The host owns an accepted request, so a signal cannot fail it. */
+		if(wait_result)while(wait_for_completion_uninterruptible(&sync->done)!=0)task_yield();
 		*request->cmd=sync->cmd;
 		if(request->data){
 			request->data->error=sync->data.error;
