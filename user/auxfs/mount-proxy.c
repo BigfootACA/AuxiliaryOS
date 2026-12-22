@@ -383,3 +383,10 @@ int auxfs_mount_proxy_relay(bool first_install)
 	close(control_fd);
 	return result;
 }
+
+int auxfs_mount_proxy_relay_request(int control_fd, bool first_install)
+{
+	if (control_fd < 0)
+		return -EINVAL;
+	return write_request(control_fd, AUXFS_MOUNTPOINT, first_install);
+}
