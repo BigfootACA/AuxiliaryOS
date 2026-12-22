@@ -210,6 +210,18 @@ struct desktop_session_output_ops{
 	int(*snapshot)(void*opaque,desktop_session_output*outputs,size_t capacity);
 };
 
+/* How often a manager that does not answer is asked, the wait doubling from 500 ms: the last
+ * after 15.5 s, while the shell still tries to attach. */
+#define DESKTOP_SESSION_AUTHORIZE_ATTEMPTS 6U
+
+/* A manager's leave for one shell. */
+typedef struct desktop_session_grant{
+	pid_t authorized,asked;
+	uint64_t after;
+	unsigned failures;
+	bool stopped;
+}desktop_session_grant;
+
 struct desktop_session_service{
 	const char*name;
 	const char*path;
@@ -220,9 +232,8 @@ struct desktop_session_service{
 	/* Storage for the shell's explicit external touchpad WM argument. */
 	char touchpad_wm_path[DESKTOP_SESSION_WM_PATH_MAX];
 	pid_t pid;
-	pid_t authorized_wm;
-	pid_t touchpad_authorized_wm;
-	uint64_t authorize_after;
+	desktop_session_grant shell_grant;
+	desktop_session_grant touchpad_grant;
 	uint64_t handle;
 	bool delegated;
 	uint64_t spawned_at;

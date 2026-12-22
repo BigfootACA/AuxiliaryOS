@@ -67,6 +67,7 @@ struct session_mock{
 	pid_t shell_authorize_pid;
 	char first_shell_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
 	pid_t first_shell_authorize_pid;
+	int shell_authorize_error;
 	char delegated_roles[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
 	char delegated_displays[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
 	char delegated_args[SESSION_MOCK_CHILDREN][512];
@@ -190,6 +191,7 @@ static int mock_authorize_shell(void*opaque,const char*path,pid_t shell){
 		strcpy(state->first_shell_authorize_path,path);
 		state->first_shell_authorize_pid=shell;
 	}
+	if(state->shell_authorize_error){errno=state->shell_authorize_error;return -1;}
 	return 0;
 }
 
@@ -689,6 +691,32 @@ static void test_launch_methods_swap(void){
 	desktop_session_launch_contexts_close();
 	check(!launch_method_served(bus,80),"closing withdraws every method");
 	(void)ipcbus_destroy(bus);
+}
+
+/* How often one shell's manager is asked over a long idle time. */
+static unsigned authorize_asks(int error){
+	reset_options(&options);
+	options.supervisor_pid=42;
+	options.no_notifications=true;
+	options.no_assistive=true;
+	options.no_images=true;
+	mock_reset();
+	mock.shell_authorize_error=error;
+	bool started=add_fixture_display(&options,"0",0)==0&&desktop_session_init(
+		&session,&options,&mock_process_touchpad,&mock_clock,&mock
+	)==0&&desktop_session_start(&session)==0;
+	for(unsigned i=0;started&&i<1200;i++,mock.now+=100)
+		if(desktop_session_step(&session)<0)started=false;
+	unsigned asks=started?mock.shell_authorize_count:0;
+	stop_session();
+	return asks;
+}
+
+static void test_authorize_retry(void){
+	check(authorize_asks(0)==1,"an authorized shell is not authorized again");
+	check(authorize_asks(EPERM)==1,"a refused authorization is not asked again");
+	check(authorize_asks(ETIMEDOUT)==DESKTOP_SESSION_AUTHORIZE_ATTEMPTS,
+		"an unanswered authorization is retried a bounded number of times");
 }
 
 static void test_argv_and_optional_service(void){
@@ -1567,6 +1595,7 @@ int main(void){
 	test_shell_settings_arguments();
 	test_transport_routes();
 	test_launch_methods_swap();
+	test_authorize_retry();
 	test_late_display();
 	test_output_removal();
 	test_output_relayout();

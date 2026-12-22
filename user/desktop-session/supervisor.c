@@ -4,6 +4,7 @@
 #include<aux-log.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
+#include<aux-log.h>
 #define DESKTOP_SESSION_WEAK __attribute__((weak))
 extern void gui_window_client_init(gui_window_client*) DESKTOP_SESSION_WEAK;
 extern int gui_window_client_open(gui_window_client*,unsigned) DESKTOP_SESSION_WEAK;
@@ -635,9 +636,8 @@ static int session_spawn(
 	service->pid=pid,service->running=true,service->next_restart=0;
 	/* A manager that is started again must say again that it holds its output. */
 	if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER)service->ready=false;
-	service->authorized_wm=0;
-	service->touchpad_authorized_wm=0;
-	service->authorize_after=0;
+	service->shell_grant=(desktop_session_grant){0};
+	service->touchpad_grant=(desktop_session_grant){0};
 	service->handle=handle;
 	if(session_now(session,&service->spawned_at)<0)service->spawned_at=0;
 	return 0;
@@ -1060,12 +1060,39 @@ static int session_start_due(desktop_session*session,uint64_t now){
 	return 0;
 }
 
+/* Ask the manager once it is ready, and again only while it has not answered. */
+static void session_authorize(
+	desktop_session*session,desktop_session_grant*grant,int(*authorize)(void*,const char*,pid_t),
+	const desktop_session_service*wm,pid_t shell,uint64_t now
+){
+	int error;
+	if(wm->pid==grant->authorized)return;
+	/* Another manager process has not been asked yet. */
+	if(wm->pid!=grant->asked){
+		grant->asked=wm->pid,grant->after=0;
+		grant->failures=0,grant->stopped=false;
+	}
+	if(grant->stopped||now<grant->after)return;
+	if(!authorize(session->backend_opaque,wm->wm_path,shell)){
+		grant->authorized=wm->pid;
+		return;
+	}
+	error=errno;
+	if(error!=EPERM&&error!=EACCES&&++grant->failures<DESKTOP_SESSION_AUTHORIZE_ATTEMPTS){
+		grant->after=now+(500U<<(grant->failures-1U));
+		return;
+	}
+	grant->stopped=true;
+	aux_log(AUX_LOG_WARN,"desktop-session","%s: shell %d not authorized: %s",
+		wm->wm_path,(int)shell,strerror(error));
+}
+
 static void session_bind_shells(desktop_session*session,uint64_t now){
 	if(!session->process->authorize_shell&&!session->process->authorize_touchpad)return;
 	for(size_t i=0;i<session->service_count;i++){
 		desktop_session_service*shell=&session->services[i];
 		unsigned shell_transport_index;
-		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired||now<shell->authorize_after)continue;
+		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired)continue;
 		shell_transport_index=session->options->displays[shell->display_index].transport_index;
 		for(size_t j=0;j<session->service_count;j++){
 			desktop_session_service*wm=&session->services[j];
@@ -1085,20 +1112,14 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 				session->options->displays[wm->display_index].transport_index==
 				session->options->touchpad_output;
 			if(same_display){
-				if(!session->process->authorize_shell||wm->pid==shell->authorized_wm)continue;
-				shell->authorize_after=now+500;
-				if(!session->process->authorize_shell(
-					session->backend_opaque,wm->wm_path,shell->pid
-				))shell->authorized_wm=wm->pid;
+				if(session->process->authorize_shell)session_authorize(
+					session,&shell->shell_grant,session->process->authorize_shell,wm,shell->pid,now
+				);
 				continue;
 			}
-			if(target_touchpad&&session->process->authorize_touchpad&&
-				wm->pid!=shell->touchpad_authorized_wm){
-				shell->authorize_after=now+500;
-				if(!session->process->authorize_touchpad(
-					session->backend_opaque,wm->wm_path,shell->pid
-				))shell->touchpad_authorized_wm=wm->pid;
-			}
+			if(target_touchpad&&session->process->authorize_touchpad)session_authorize(
+				session,&shell->touchpad_grant,session->process->authorize_touchpad,wm,shell->pid,now
+			);
 		}
 	}
 }
