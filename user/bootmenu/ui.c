@@ -512,6 +512,11 @@ static void bootmenu_ui_handle_back(bootmenu_ui *ui)
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(ui->window),0);
 }
 
+static void bootmenu_ui_back(lv_event_t *event)
+{
+	bootmenu_ui_handle_back(lv_event_get_user_data(event));
+}
+
 static void bootmenu_ui_observe(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
