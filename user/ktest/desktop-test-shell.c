@@ -7,14 +7,19 @@
  * the shell role ask: this program is that role, leaves a helper in its
  * cgroup when root made LAUNCH_MARKER, and becomes the shipped shell. Root
  * runs it with --launch APP, which the helper passes to LaunchApp.
+ *
+ * A session that is root starts the shipped shell itself, in the unit's own
+ * group. There --launch joins that group and asks as the shell would.
  */
 #include<errno.h>
+#include<fcntl.h>
 #include<ipcbus.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -22,6 +27,7 @@
 #define LAUNCH_PATH "/test/desktop-launch"
 #define LAUNCH_TIMEOUT_MS 60000
 #define SESSION_UNIT "desktop-session"
+#define SESSION_CGROUP "/sys/fs/cgroup/system/" SESSION_UNIT "/cgroup.procs"
 #define SHELL_PROGRAM "/bin/desktop-shell"
 
 typedef struct launch_request{
@@ -143,10 +149,37 @@ static int32_t on_done(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 	return 0;
 }
 
+// ask from the unit's own group; false when this session takes that only from its shell's component
+static bool launch_direct(const char*app,int32_t*status){
+	pid_t child=fork();
+	int ended=0;
+	*status=-EIO;
+	if(child<0){
+		*status=-errno;
+		return true;
+	}
+	if(!child){
+		int fd=open(SESSION_CGROUP,O_WRONLY|O_CLOEXEC),bus;
+		int32_t answer;
+		if(fd<0||write(fd,"0",1)!=1||(bus=ipcbus_create())<0)_exit(errno);
+		answer=call_with(bus,"/system/" SESSION_UNIT "/0","LaunchApp","app",ipcbus_value_string(app));
+		_exit(answer<0?-answer:0);
+	}
+	while(waitpid(child,&ended,0)<0)if(errno!=EINTR)return true;
+	if(WIFEXITED(ended))*status=-WEXITSTATUS(ended);
+	return *status!=-EACCES;
+}
+
 static int launch(const char*app){
 	launch_request request={.app=app};
 	uint64_t now=now_ms(),deadline=now+LAUNCH_TIMEOUT_MS;
-	int bus=ipcbus_create();
+	int bus;
+	if(launch_direct(app,&request.status)){
+		if(request.status>=0)return 0;
+		fprintf(stderr,"desktop-test-shell: launch %s: %s\n",app,strerror(-request.status));
+		return 1;
+	}
+	bus=ipcbus_create();
 	if(bus<0||ipcbus_set_mode(bus,0555)<0||
 		ipcbus_create_method(bus,LAUNCH_PATH,"Done",on_done,&request)<0||
 		ipcbus_create_method(bus,LAUNCH_PATH,"Next",on_next,&request)<0){

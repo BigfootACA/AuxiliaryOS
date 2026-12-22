@@ -41,8 +41,6 @@ service:
   security:
     role: service
     grants: [accessibility, app-events]
-  no-new-privileges: true
-  capabilities: [setgid, setuid]
   bus-own:
     - /desktop/session
     - /desktop/session0
@@ -105,5 +103,5 @@ service:
   actions:
     start:
       command: /bin/desktopd desktop-session --bootmenu
-      user: "950"
+      user: root
       group: "989"

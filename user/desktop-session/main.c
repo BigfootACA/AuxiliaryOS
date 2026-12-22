@@ -983,6 +983,12 @@ static int desktop_session_authorize_touchpad(void*opaque,const char*path,pid_t 
 	return desktop_session_authorize(opaque,path,child,"AuthorizeTouchpad");
 }
 
+/* The shell a root session runs is a child of it, and so in the unit's own group: no application is. */
+static bool desktop_session_from_shell(int bus,const ipcbus_message*message,const char*display){
+	if(!geteuid())return message&&!message->uid&&ipcbus_peer_in_unit(bus,message,"desktop-session");
+	return ipcbus_peer_display_component(bus,message,"desktop-session",display,"shell");
+}
+
 static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 	const ipcbus_message*message,void*userdata){
 	desktop_session_launch_context*context=userdata;
@@ -991,8 +997,7 @@ static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 	const char*app;
 	int proxy=-1,result;
 	int64_t pid,handle;
-	if(!context||!ipcbus_peer_display_component(bus,message,
-		"desktop-session",context->display,"shell"))
+	if(!context||!desktop_session_from_shell(bus,message,context->display))
 		return ipcbus_reply_error(call,-EACCES,
 			DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
 	app=ipcbus_view_string(ipcbus_view_get(message->value,"app"),NULL);
@@ -1200,8 +1205,11 @@ static const desktop_session_clock_ops desktop_session_posix_clock={
 int desktop_session_main(int argc,char**argv){
 	static desktop_session_options options;
 	static desktop_session session;
+	desktop_session_process_ops process=desktop_session_posix_process;
 	int parsed,result,bus;
 	bool automatic;
+	/* The components of a session that is root are its own children. */
+	if(!geteuid())process.spawn_delegated=NULL;
 	desktop_session_options_init(&options);
 	parsed=desktop_session_options_parse(argc,argv,&options);
 	if(parsed>0){
@@ -1259,7 +1267,7 @@ int desktop_session_main(int argc,char**argv){
 		return 1;
 	}
 	if(desktop_session_init(
-		&session,&options,&desktop_session_posix_process,
+		&session,&options,&process,
 		&desktop_session_posix_clock,NULL
 	)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
