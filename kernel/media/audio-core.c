@@ -418,6 +418,14 @@ static void audio_stream_release(audio_stream*stream){
 	file_unref(stream->status_backing);
 	file_unref(stream->buffer_file);
 	stream->status_backing=stream->buffer_file=NULL;
+	mutex_lock_uninterruptible(&audio_lock);
+	if(stream->counted){
+		stream->counted=false;
+		if(stream_count)stream_count--;
+		if(stream->endpoint&&stream->endpoint->streams)
+			stream->endpoint->streams--;
+	}
+	mutex_unlock(&audio_lock);
 	free(stream);
 	audio_card_put(card);
 }
@@ -488,12 +496,6 @@ void audio_stream_close(audio_stream*stream){
 		mutex_lock_uninterruptible(&audio_lock);
 		for(audio_stream**at=&streams;*at;at=&(*at)->next)
 			if(*at==stream){*at=stream->next;break;}
-		if(stream->counted){
-			stream->counted=false;
-			if(stream_count)stream_count--;
-			if(stream->endpoint&&stream->endpoint->streams)
-				stream->endpoint->streams--;
-		}
 		mutex_unlock(&audio_lock);
 		audio_stream_get(stream);
 		schedule=true;
@@ -693,8 +695,10 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"CloseStream",0,
 		0666,owner_bus,audio_method_close,stream,&stream->close_m);
 	if(r)goto fail;
-	if(owner_bus&&ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,
-	   &stream->watch)!=0)goto fail;
+	if(owner_bus){
+		r=ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,&stream->watch);
+		if(r)goto fail;
+	}
 	mutex_lock_uninterruptible(&audio_lock);
 	stream->next=streams;
 	streams=stream;
@@ -725,10 +729,6 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	stream->status_file=NULL;
 	return 0;
 fail:
-	if(stream->status_file){
-		file_unref(stream->status_file);
-		stream->status_file=NULL;
-	}
 	audio_stream_close(stream);
 	audio_stream_put_owner(stream);
 	return -r;
@@ -1074,7 +1074,7 @@ int audio_card_register(const audio_card_desc*desc,audio_card**out){
 			IPCBUS_PROP_READONLY,0444,NULL,audio_caps_read,endpoint,
 			&endpoint->capabilities);
 		if(!r)r=ipcbus_kmethod_create_mode(endpoint->path,"OpenStream",0,
-			0666,audio_open_stream,endpoint,&endpoint->open_m);
+			0600,audio_open_stream,endpoint,&endpoint->open_m);
 	}
 	if(r)goto fail;
 	mutex_lock_uninterruptible(&audio_lock);

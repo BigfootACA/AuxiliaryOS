@@ -74,6 +74,10 @@ struct alsa_pcm{
 	aux_audio_status*status;
 	size_t ring_size;
 	uint8_t*data;
+	mutex lock;
+	wait_queue ref_wait;
+	unsigned refs;
+	bool closing;
 };
 
 static mutex alsa_lock=mutex_initiator("audio-alsa");
@@ -103,6 +107,23 @@ static const file_operations alsa_pcm_ops={
 	.ioctl=alsa_pcm_ioctl,
 	.poll=alsa_pcm_poll,
 };
+
+static bool alsa_pcm_get(alsa_pcm*pcm){
+	bool ok=false;
+	if(!pcm)return false;
+	mutex_lock_uninterruptible(&pcm->lock);
+	if(!pcm->closing){pcm->refs++;ok=true;}
+	mutex_unlock(&pcm->lock);
+	return ok;
+}
+
+static void alsa_pcm_put(alsa_pcm*pcm){
+	if(!pcm)return;
+	mutex_lock_uninterruptible(&pcm->lock);
+	if(pcm->refs)pcm->refs--;
+	if(!pcm->refs)wait_queue_wake_all(&pcm->ref_wait);
+	mutex_unlock(&pcm->lock);
+}
 
 static int alsa_ctl_ioctl(file*fo,uint64_t action,uint64_t value,
 	mm_struct*mm,intn_t*result);
@@ -285,6 +306,7 @@ static __attribute__((noinline)) int alsa_open_virtual(alsa_pcm*pcm,
 	pcm->ring_file=handles[0].file;
 	pcm->status_file=handles[1].file;
 	handles[0].file=handles[1].file=NULL;
+	nhandles=0;
 	r=shmem_kmap(pcm->ring_file,0,(size_t)ring_size,true,&pcm->ring_map,
 		(void**)&pcm->ring);
 	if(!r)r=shmem_kmap(pcm->status_file,0,PAGE_SIZE,true,&pcm->status_map,
@@ -687,7 +709,7 @@ static int alsa_pcm_drain(alsa_pcm*pcm){
 	return alsa_pcm_drop(pcm);
 }
 
-static int alsa_pcm_ioctl(file*fo,uint64_t action,uint64_t value,
+static int alsa_pcm_ioctl_locked(file*fo,uint64_t action,uint64_t value,
 	mm_struct*mm,intn_t*result){
 	alsa_pcm*pcm=fo?fo->private:NULL;
 	int version=SNDRV_PCM_VERSION;
@@ -803,7 +825,12 @@ static int alsa_pcm_ioctl(file*fo,uint64_t action,uint64_t value,
 			if(mm_copy_from_user(mm,buffer,(uintn_t)xfer->buf,
 			   xfer->frames*frame_bytes)!=0)r=EFAULT;
 			else if((r=alsa_wait_playback(pcm,xfer->frames))){}
-			else r=alsa_pcm_write_data(pcm,buffer,xfer->frames);
+			else{
+				mutex_lock_uninterruptible(&pcm->lock);
+				r=pcm->closing?EPIPE:alsa_pcm_write_data(pcm,buffer,
+					xfer->frames);
+				mutex_unlock(&pcm->lock);
+			}
 			free(buffer);
 			xfer->result=r?0:(snd_pcm_sframes_t)xfer->frames;
 			if(mm_copy_to_user(mm,value,xfer,sizeof(*xfer))!=0&&!r)
@@ -825,9 +852,14 @@ static int alsa_pcm_ioctl(file*fo,uint64_t action,uint64_t value,
 			if(!(buffer=malloc(xfer->frames*frame_bytes)))
 				return ENOMEM;
 			if((r=alsa_wait_capture(pcm,xfer->frames))){}
-			else if(!(r=alsa_pcm_read_data(pcm,buffer,xfer->frames))&&
-				mm_copy_to_user(mm,(uintn_t)xfer->buf,buffer,
-				xfer->frames*frame_bytes)!=0)r=EFAULT;
+			else{
+				mutex_lock_uninterruptible(&pcm->lock);
+				r=pcm->closing?EPIPE:alsa_pcm_read_data(pcm,buffer,
+					xfer->frames);
+				mutex_unlock(&pcm->lock);
+				if(!r&&mm_copy_to_user(mm,(uintn_t)xfer->buf,buffer,
+					xfer->frames*frame_bytes)!=0)r=EFAULT;
+			}
 			free(buffer);
 			xfer->result=r?0:(snd_pcm_sframes_t)xfer->frames;
 			if(mm_copy_to_user(mm,value,xfer,sizeof(*xfer))!=0&&!r)
@@ -838,21 +870,42 @@ static int alsa_pcm_ioctl(file*fo,uint64_t action,uint64_t value,
 	}
 }
 
+static int alsa_pcm_ioctl(file*fo,uint64_t action,uint64_t value,
+	mm_struct*mm,intn_t*result){
+	alsa_pcm*pcm=fo?fo->private:NULL;
+	int r;
+	if(!pcm||!alsa_pcm_get(pcm))return EPIPE;
+	if(action==SNDRV_PCM_IOCTL_WRITEI_FRAMES||
+	   action==SNDRV_PCM_IOCTL_READI_FRAMES)
+		r=alsa_pcm_ioctl_locked(fo,action,value,mm,result);
+	else{
+		mutex_lock_uninterruptible(&pcm->lock);
+		r=alsa_pcm_ioctl_locked(fo,action,value,mm,result);
+		mutex_unlock(&pcm->lock);
+	}
+	alsa_pcm_put(pcm);
+	return r;
+}
+
 static int alsa_pcm_read(file*fo,void*buf,size_t len,size_t*done,off_t*pos){
 	alsa_pcm*pcm=fo?fo->private:NULL;
 	uint64_t frame_bytes;
 	size_t frames;
 	int r;
 	(void)pos;
-	if(!pcm||!done||(!buf&&len))return EINVAL;
+	if(!pcm||!done||(!buf&&len)||!alsa_pcm_get(pcm))return EINVAL;
 	*done=0;
 	frame_bytes=alsa_frame_bytes(pcm);
-	if(!frame_bytes)return EINVAL;
+	if(!frame_bytes){alsa_pcm_put(pcm);return EINVAL;}
 	frames=len/frame_bytes;
-	if(!frames)return EINVAL;
-	if((r=alsa_wait_capture(pcm,frames)))return r;
-	if((r=alsa_pcm_read_data(pcm,buf,frames)))return r;
+	if(!frames){alsa_pcm_put(pcm);return EINVAL;}
+	if((r=alsa_wait_capture(pcm,frames))){alsa_pcm_put(pcm);return r;}
+	mutex_lock_uninterruptible(&pcm->lock);
+	r=pcm->closing?EPIPE:alsa_pcm_read_data(pcm,buf,frames);
+	mutex_unlock(&pcm->lock);
+	if(r){alsa_pcm_put(pcm);return r;}
 	*done=frames*frame_bytes;
+	alsa_pcm_put(pcm);
 	return 0;
 }
 
@@ -863,25 +916,33 @@ static int alsa_pcm_write(file*fo,const void*buf,size_t len,size_t*done,
 	size_t frames;
 	int r;
 	(void)pos;
-	if(!pcm||!done||(!buf&&len))return EINVAL;
+	if(!pcm||!done||(!buf&&len)||!alsa_pcm_get(pcm))return EINVAL;
 	*done=0;
 	frame_bytes=alsa_frame_bytes(pcm);
-	if(!frame_bytes)return EINVAL;
+	if(!frame_bytes){alsa_pcm_put(pcm);return EINVAL;}
 	frames=len/frame_bytes;
-	if(!frames)return EINVAL;
-	if((r=alsa_wait_playback(pcm,frames)))return r;
-	if((r=alsa_pcm_write_data(pcm,buf,frames)))return r;
+	if(!frames){alsa_pcm_put(pcm);return EINVAL;}
+	if((r=alsa_wait_playback(pcm,frames))){alsa_pcm_put(pcm);return r;}
+	mutex_lock_uninterruptible(&pcm->lock);
+	r=pcm->closing?EPIPE:alsa_pcm_write_data(pcm,buf,frames);
+	mutex_unlock(&pcm->lock);
+	if(r){alsa_pcm_put(pcm);return r;}
 	*done=frames*frame_bytes;
+	alsa_pcm_put(pcm);
 	return 0;
 }
 
 static uint32_t alsa_pcm_poll(file*fo,poll_table*table){
 	alsa_pcm*pcm=fo?fo->private:NULL;
 	uint32_t mask=0;
-	(void)table;
-	if(!pcm)return POLLNVAL;
+	if(!pcm||!alsa_pcm_get(pcm))return POLLNVAL;
+	mutex_lock_uninterruptible(&pcm->lock);
+	if(pcm->closing){mutex_unlock(&pcm->lock);alsa_pcm_put(pcm);return POLLERR;}
+	poll_wait_key(fo,&pcm->ref_wait,table,POLLIN|POLLOUT|POLLERR|POLLHUP);
 	if(pcm->capture){if(alsa_capture_avail(pcm))mask|=POLLIN;}
 	else if(alsa_playback_avail(pcm))mask|=POLLOUT;
+	mutex_unlock(&pcm->lock);
+	alsa_pcm_put(pcm);
 	return mask;
 }
 
@@ -894,6 +955,8 @@ static int alsa_pcm_open(file*fo,void*data){
 	pcm->node=node;
 	pcm->capture=node->capture;
 	pcm->avail_min=1;
+	mutex_init(&pcm->lock,"alsa-pcm");
+	pcm->ref_wait=(wait_queue)wait_queue_initiator("alsa-pcm-ref");
 	fo->private=pcm;
 	return 0;
 }
@@ -902,6 +965,10 @@ static int alsa_pcm_close(file*fo){
 	alsa_pcm*pcm=fo?fo->private:NULL;
 	if(!pcm)return 0;
 	fo->private=NULL;
+	mutex_lock_uninterruptible(&pcm->lock);
+	pcm->closing=true;
+	while(pcm->refs)wait_queue_wait_guarded(&pcm->ref_wait,&pcm->lock);
+	mutex_unlock(&pcm->lock);
 	alsa_close_stream(pcm);
 	free(pcm);
 	return 0;
@@ -1071,6 +1138,20 @@ static int alsa_ctl_ioctl_locked(file*fo,uint64_t action,uint64_t value,
 
 static int alsa_ctl_ioctl(file*fo,uint64_t action,uint64_t value,
 	mm_struct*mm,intn_t*result){
+	if(action==SNDRV_CTL_IOCTL_ELEM_WRITE){
+		alsa_card*card=fo?fo->private:NULL;
+		struct snd_ctl_elem_value elem;
+		int index;
+		int32_t number;
+		if(!card||!mm)return EINVAL;
+		if(mm_copy_from_user(mm,&elem,value,sizeof(elem))!=0)return EFAULT;
+		mutex_lock_uninterruptible(&alsa_lock);
+		index=alsa_ctl_find(card,&elem.id);
+		mutex_unlock(&alsa_lock);
+		if(index<0)return ENOENT;
+		number=(int32_t)elem.value.integer.value[0];
+		return alsa_ctl_set(card,(unsigned)index,number);
+	}
 	int r;
 	mutex_lock_uninterruptible(&alsa_lock);
 	r=alsa_ctl_ioctl_locked(fo,action,value,mm,result);
