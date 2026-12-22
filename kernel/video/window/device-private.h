@@ -205,6 +205,8 @@ struct window_client{
 	uid_t owner_uid;
 	gid_t owner_gid;
 	uint8_t owner_role;
+	/* The opener was a full root admin, as the kernel stamped its call. */
+	bool owner_full_admin;
 	uint64_t birth;
 	uint32_t role;
 	uint32_t id;

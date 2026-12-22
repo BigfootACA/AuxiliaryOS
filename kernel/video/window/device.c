@@ -22,6 +22,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/mm/vma.h>
