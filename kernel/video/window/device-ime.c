@@ -76,15 +76,19 @@ static window_client*window_input_target_locked(window_device*device,uint32_t id
 
 static int window_inject_key_locked(
 	window_seat*seat,window_client*manager,window_client*target,
-	const window_info*info,const struct window_input_request*input
+	const window_info*info,const struct window_input_request*input,window_client**probed
 ){
 	input_event_data key={.type=EV_KEY,.code=input->code,.value=input->pressed?1:0,.synthetic=true};
 	window_seat_event source=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,NULL,&key);
 	struct window_event event;
+	bool armed,queued;
 	window_seat_fill_target(&source,info,seat->pointer_x,seat->pointer_y,0);
 	event=window_device_translate_input(&source);
 	if(target->secure_input)return 0;
-	if(!window_client_queue_input_event(target,&event,false))return EOVERFLOW;
+	queued=window_client_queue_input_event_armed(target,&event,false,&armed);
+	/* The notice takes clients_lock itself, so it waits until the caller has let go. */
+	if(armed&&window_client_get_locked(target))*probed=target;
+	if(!queued)return EOVERFLOW;
 	if(manager!=target){
 		event.flags|=WINDOW_EVENT_GLOBAL;
 		(void)window_client_queue_event_data_checked(manager,&event);
@@ -93,7 +97,8 @@ static int window_inject_key_locked(
 }
 
 static int window_input_action_locked(
-	window_seat*seat,window_client*manager,const struct window_input_request*input
+	window_seat*seat,window_client*manager,const struct window_input_request*input,
+	window_client**probed
 ){
 	window_device*device=manager->device;
 	window_compositor*compositor=seat->compositor;
@@ -131,7 +136,7 @@ static int window_input_action_locked(
 	}
 	/* Do not get ahead of focus changes already queued for delivery. */
 	if(seat->dispatching)return EAGAIN;
-	if(input->action==INJECT_KEY)return window_inject_key_locked(seat,manager,target,&info,input);
+	if(input->action==INJECT_KEY)return window_inject_key_locked(seat,manager,target,&info,input,probed);
 	if(ime->manager!=manager||ime->target!=target->win||ime->target_client!=target||
 		ime->field!=input->field||ime->generation!=input->generation||
 		!ime->overlay_client->has_window||ime->overlay_client->closing||
@@ -146,7 +151,7 @@ static int window_input_action_locked(
 }
 
 int window_manager_input_action(window_request*request,const char*action,uint32_t id){
-	window_client*manager=request->client;
+	window_client*manager=request->client,*probed=NULL;
 	window_device*device=manager->device;
 	window_compositor*compositor=device->compositor;
 	struct window_input_request input={.id=id};
@@ -160,10 +165,14 @@ int window_manager_input_action(window_request*request,const char*action,uint32_
 	if(!window_seat_valid_locked(seat)||seat->stopping)r=ENODEV;
 	else{
 		spinlock_lock(&device->clients_lock);
-		r=window_input_action_locked(seat,manager,&input);
+		r=window_input_action_locked(seat,manager,&input,&probed);
 		spinlock_unlock(&device->clients_lock);
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(probed){
+		window_client_ui_notify(probed);
+		window_client_put(probed);
+	}
 	return r;
 }
 

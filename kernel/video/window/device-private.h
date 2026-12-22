@@ -424,6 +424,9 @@ extern void window_device_gesture_owner_changed(
 extern bool window_client_queue_input_event(
 	window_client*client,const struct window_event*event,bool reset
 );
+extern bool window_client_queue_input_event_armed(
+	window_client*client,const struct window_event*event,bool reset,bool*probe_armed
+);
 extern void window_client_ui_notify(window_client*client);
 extern void window_client_ui_cancel(window_client*client);
 extern void window_client_ui_revoke(window_client*client);

@@ -466,7 +466,10 @@ static void window_client_drop_oldest_event_locked(window_client*client){
 	client->event_overflow=true;
 }
 
-bool window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
+/* Takes no lock but the client's own; a caller told it armed a probe owes window_client_ui_notify. */
+bool window_client_queue_input_event_armed(
+	window_client*client,const struct window_event*source,bool reset,bool*probe_armed
+){
 	struct window_event event,probe={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_UI_PROBE,
@@ -475,6 +478,7 @@ bool window_client_queue_input_event(window_client*client,const struct window_ev
 	bool armed=false;
 	unsigned index;
 	bool overflow=false;
+	*probe_armed=false;
 	if(unlikely(!client||!source))return false;
 	event=*source;
 	now=window_ui_now_ns();
@@ -539,8 +543,15 @@ bool window_client_queue_input_event(window_client*client,const struct window_ev
 	}
 	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
-	if(armed)window_client_ui_notify(client);
+	*probe_armed=armed;
 	return !overflow;
+}
+
+bool window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
+	bool armed;
+	bool queued=window_client_queue_input_event_armed(client,source,reset,&armed);
+	if(armed)window_client_ui_notify(client);
+	return queued;
 }
 
 void window_client_ui_cancel(window_client*client){
