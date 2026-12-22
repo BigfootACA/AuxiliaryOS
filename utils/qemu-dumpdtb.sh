@@ -17,9 +17,6 @@ while [ "$#" -gt 0 ];do
 			[ "$#" -gt 0 ]||{ echo "missing -machine value" >&2;exit 2;}
 			machine=$1
 			shift;;
-		-accel|-cpu)
-			[ "$#" -gt 0 ]||{ echo "missing $option value" >&2;exit 2;}
-			shift;;
 		*)args+=("$option");;
 	esac
 done

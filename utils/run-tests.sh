@@ -1215,7 +1215,15 @@ make_dtb(){
 		"$out" "$QEMU" "${machine[@]}" -smp "$cpus" >/dev/null 2>&1
 	# round trip through dtc to trim the padding qemu leaves
 	env -u QEMU_CPU dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
-	[ -s "$out" ]
+	# a dump made for the wrong CPU loses the PMU node without any other sign
+	case "${machine[*]}" in
+		*pmu=off*)[ -s "$out" ];;
+		*)grep -qa 'arm,armv8-pmuv3' "$out"||{
+			echo "device tree lacks arm,armv8-pmuv3: $out" >&2
+			rm -f -- "$out"
+			return 1
+		};;
+	esac
 }
 
 # ---------------------------------------------------------------- one boot

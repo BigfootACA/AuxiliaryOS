@@ -495,7 +495,8 @@ class Runner(unittest.TestCase):
                     'while [ "$#" -gt 0 ]; do\n'
                     '    if [ "$1" = -o ]; then\n'
                     '        shift\n'
-                    '        printf "\\001" >"$1"\n'
+                    '        if [ -n "${FAKE_DTB_NO_PMU:-}" ]; then printf "\\001" >"$1"\n'
+                    '        else printf "arm,armv8-pmuv3" >"$1"; fi\n'
                     '    fi\n'
                     '    shift\n'
                     'done\n'
@@ -1548,8 +1549,9 @@ while True:
         dump_machine = dumps[0][dumps[0].index('-machine') + 1]
         self.assertIn('gic-version=3', dump_machine)
         self.assertIn('dumpdtb=', dump_machine)
-        self.assertNotIn('-cpu', dumps[0])
         args = boots[0]
+        for option in ('-accel', '-cpu'):
+            self.assertEqual(dumps[0][dumps[0].index(option) + 1], args[args.index(option) + 1])
         for option, value in [('-accel', 'tcg'), ('-cpu', 'max,sve=off,sme=off'),
                               ('-smp', '1')]:
             self.assertEqual(args[args.index(option) + 1], value)
@@ -1557,6 +1559,13 @@ while True:
         self.assertEqual(args[args.index('-initrd') + 1],
                          str(self.output / 'driver-initramfs.cpio'))
         self.assertIn('virt_test_engine=nvhe', args[args.index('-append') + 1])
+
+    def test_real_runner_rejects_a_dtb_without_pmu(self):
+        self.env.update(FAKE_DTB_NO_PMU='1')
+        result = self.run_runner('efi-nv')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('cannot build a device tree', result.stdout)
+        self.assertFalse(self.boots.exists())
 
     def test_real_runner_requires_translation_after_nv(self):
         result = self.run_runner('efi-nv', missing=True)
@@ -1580,8 +1589,9 @@ while True:
         dump_machine = dumps[0][dumps[0].index('-machine') + 1]
         self.assertIn('gic-version=3', dump_machine)
         self.assertIn('dumpdtb=', dump_machine)
-        self.assertNotIn('-cpu', dumps[0])
         args = boots[0]
+        for option in ('-accel', '-cpu'):
+            self.assertEqual(dumps[0][dumps[0].index(option) + 1], args[args.index(option) + 1])
         for option, value in [('-accel', 'tcg'), ('-cpu', 'max'), ('-smp', '4')]:
             self.assertEqual(args[args.index(option) + 1], value)
         self.assertIn('virtualization=on', args[args.index('-machine') + 1])
