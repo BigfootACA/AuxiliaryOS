@@ -12,6 +12,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/usb/usb-composite.h>
+#include<kernel/ipc/ipcbus.h>
 #include"composite.h"
 #include <kernel/core/cmdline.h>
 #include <kernel/core/boot.h>
@@ -486,6 +487,49 @@ bool usb_composite_is_configured(void){
 	mutex_unlock(&composition_lock);
 	return configured;
 }
+
+static int composite_read_state(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	static const char*const speeds[]={"unknown","low-speed","full-speed","high-speed",
+		"wireless","super-speed","super-speed-plus"};
+	const usb_function_driver*drivers[USB_COMPOSITE_MAX_FUNCTIONS];
+	usb_device_state state;
+	usb_speed speed;
+	unsigned count=0;
+	int r=0;
+	(void)read;(void)priv;
+	mutex_lock_uninterruptible(&composition_lock);
+	state=usb_gadget_link_state(&composite_driver,&speed);
+	if(composition_enabled)r=composite_collect_drivers(drivers,&count);
+	if(!r){
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"speed");
+		ipcbus_write_string(w,(unsigned)speed<ARRAY_SIZE(speeds)?speeds[speed]:"unknown");
+		ipcbus_write_key(w,"functions");ipcbus_write_map_begin(w);
+		FOREACH_INITDATA(INITDATA_USB_FUNCTION,item){
+			const usb_function_driver*driver=item.data->value;
+			const char*status="disabled";
+			for(unsigned i=0;i<count;i++)if(drivers[i]==driver){
+				status=state==USB_STATE_CONFIGURED?"configured":
+					state==USB_STATE_SUSPENDED?"suspended":"selected";
+				break;
+			}
+			ipcbus_write_key(w,driver->name);ipcbus_write_string(w,status);
+		}
+		ipcbus_write_map_end(w);
+		ipcbus_write_map_end(w);
+	}
+	mutex_unlock(&composition_lock);
+	return r?:w->error;
+}
+
+static void composite_publish_state(void){
+	ipcbus_kproperty*property;
+	int r=ipcbus_kproperty_create_lazy("/kernel/usb/gadget","State",IPCBUS_PROP_READONLY,
+		IPCBUS_SYSTEM_ONLY|0444,NULL,composite_read_state,NULL,&property);
+	if(r)log_error("gadget state unavailable: %s",strerror(r));
+}
+
+REGISTER_TASK_INIT(composite_publish_state);
 
 int usb_composite_set_functions_until(const char*selection,uint64_t deadline,bool*restore_failed){
 	const usb_function_driver*drivers[USB_COMPOSITE_MAX_FUNCTIONS];

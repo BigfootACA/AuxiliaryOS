@@ -369,6 +369,24 @@ int usb_add_gadget_udc(device*parent,usb_gadget*gadget){
 	if(driver&&r)dev_warn(parent,"failed to bind gadget driver %s: %s",driver->name,strerror(r));
 	return 0;
 }
+
+usb_device_state usb_gadget_link_state(usb_gadget_driver*driver,usb_speed*speed){
+	usb_device_state state=USB_STATE_NOTATTACHED;
+	usb_gadget*gadget;
+	*speed=USB_SPEED_UNKNOWN;
+	(void)mutex_lock_uninterruptible(&gadget_registry_lock);
+	if(driver->bound&&(gadget=driver->gadget)){
+		spinlock_lock(&gadget->state_lock);
+		if(gadget->started&&!gadget->unregistering&&gadget->connected){
+			state=gadget->state;
+			if(state!=USB_STATE_NOTATTACHED)*speed=gadget->speed;
+		}
+		spinlock_unlock(&gadget->state_lock);
+	}
+	mutex_unlock(&gadget_registry_lock);
+	return state;
+}
+
 int usb_del_gadget_udc(usb_gadget*gadget){
 	usb_gadget**at;
 	usb_gadget_driver*driver;

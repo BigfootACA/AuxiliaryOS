@@ -172,6 +172,10 @@ extern int usb_add_gadget_udc(device*parent,usb_gadget*gadget);
 extern int usb_del_gadget_udc(usb_gadget*gadget);
 extern int usb_gadget_register_driver(usb_gadget_driver*driver);
 extern int usb_gadget_unregister_driver(usb_gadget_driver*driver);
+/* The link of the controller driver is bound to; NOTATTACHED without one. */
+extern usb_device_state usb_gadget_link_state(usb_gadget_driver*driver,usb_speed*speed);
+/* notify runs in the controller's event context and must not wait. */
+extern void usb_gadget_link_notify(void(*notify)(void));
 extern int usb_gadget_connect(usb_gadget*gadget);
 extern int usb_gadget_disconnect(usb_gadget*gadget);
 /*

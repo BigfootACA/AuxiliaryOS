@@ -9,7 +9,8 @@
 #define USB "/system/usb"
 #define STORAGE "/kernel/usb/storage"
 #define ADB "/kernel/usb/adb"
-static int changed;
+#define GADGET "/kernel/usb/gadget"
+static int changed,storage_changed;
 
 static int usb_subject(ipcbus_call*call){
 	struct ipcbus_call_subject subject;
@@ -22,6 +23,11 @@ static int usb_subject(ipcbus_call*call){
 static int32_t read_storage(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	(void)m;
 	return hw_read(bus,call,m,STORAGE,ctx);
+}
+
+static int32_t gadget_state(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
+	(void)ctx;
+	return hw_read(bus,call,m,GADGET,"State");
 }
 
 static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
@@ -99,6 +105,12 @@ static void notify_change(int bus,int sub,const ipcbus_message*m,void*data){
 	(void)ipcbus_send_channel(changed,NULL);
 }
 
+/* Carries no detail: listeners read what they may see through the methods. */
+static void notify_storage(int bus,int sub,const ipcbus_message*m,void*data){
+	(void)bus;(void)sub;(void)m;(void)data;
+	(void)ipcbus_send_channel(storage_changed,NULL);
+}
+
 static int32_t adb_ports(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	ipcbus_list_cursor cursor={0};
 	ipcbus_writer w;
@@ -141,11 +153,12 @@ static int32_t adb_action(int bus,ipcbus_call*call,const ipcbus_message*m,void*c
 }
 
 static int publish(hw_service*s){
-	const char*actions[]={"AddLun","RemoveLun","Eject","ConfirmComposition"};
+	const char*actions[]={"AddLun","RemoveLun","Eject","TestComposition","ConfirmComposition"};
 	int e;
 	for(size_t i=0;i<sizeof(actions)/sizeof(*actions);i++)
 		if((e=hw_method(s,USB "/storage",actions[i],0500,storage_action,(void*)actions[i])))return e;
 	if((e=hw_method(s,USB,"Functions",0555,read_storage,"Composition"))||
+	   (e=hw_method(s,USB,"State",0555,gadget_state,NULL))||
 	   (e=hw_method(s,USB,"SetComposition",0555,composition,NULL))||
 	   (e=hw_method(s,USB,"SetDefaultAuthorized",0500,admission,NULL))||
 	   (e=hw_method(s,USB,"SetAuthorized",0500,admission,s))||
@@ -158,6 +171,8 @@ static int publish(hw_service*s){
 	   (e=hw_method(s,USB "/adb","Authorize",0555,adb_action,"Authorize")))return e;
 	if(ipcbus_set_mode(s->bus,0444)<0||
 	   (changed=ipcbus_create_channel(s->bus,USB "/adb","Changed"))<0||
+	   (storage_changed=ipcbus_create_channel(s->bus,USB "/storage","Changed"))<0||
+	   ipcbus_subscribe(s->bus,STORAGE,"Changed",notify_storage,NULL)<0||
 	   ipcbus_subscribe_prefix(s->bus,ADB,notify_change,NULL)<0||
 	   ipcbus_watch_names(s->bus,ADB,notify_change,NULL)<0)return errno;
 	return 0;

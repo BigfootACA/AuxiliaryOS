@@ -76,8 +76,20 @@ static int usbd_proxy_test(int fd,const char *method,const char *key,int64_t val
 	return r;
 }
 
+static int read_gadget_state(int fd)
+{
+	ipcbus_result reply={0};
+	int r=ipcbus_call_method(fd,"/system/usb","State",NULL,&reply)<0?errno:
+		reply.status<0?-reply.status:0;
+	if(!r&&(!ipcbus_view_string(ipcbus_view_get(reply.value,"speed"),NULL)||
+	   !ipcbus_view_string(ipcbus_view_get(ipcbus_view_get(reply.value,"functions"),"adb"),NULL)))r=EPROTO;
+	ipcbus_result_release(fd,&reply);
+	return r;
+}
+
 int role_probe_usbd(const char *result,const char *backing)
 {
+	int state_error=-1,test_error=-1;
 	char original[2048],line[128];
 	int open_error=0,set_error=0,read_error=0,restore_error=0;
 	int add_error=-1,eject_error=-1,remove_error=-1,confirm_error=-1;
@@ -103,13 +115,15 @@ int role_probe_usbd(const char *result,const char *backing)
 		}
 		confirm_error=usbd_proxy_test(fd,"ConfirmComposition","generation",
 			INT64_MAX,NULL);
+		state_error=read_gadget_state(fd);
+		test_error=usbd_proxy_test(fd,"TestComposition","seconds",0,NULL);
 		ipcbus_destroy(fd);
 	}
 	out=open(result,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
 	if(out<0)return 1;
-	n=snprintf(line,sizeof(line),"%d %d %d %d %d %d %d %d\n",open_error,
+	n=snprintf(line,sizeof(line),"%d %d %d %d %d %d %d %d %d %d\n",open_error,
 		set_error,read_error,restore_error,add_error,eject_error,remove_error,
-		confirm_error);
+		confirm_error,state_error,test_error);
 	int r=write(out,line,n)==n?0:1;
 	close(out);
 	return r;

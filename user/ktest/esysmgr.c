@@ -2776,6 +2776,7 @@ static void test_usbd_proxy(void)
 		"read back the alternate Composition","restore and read back Composition",
 		"AddLun adds the backing file","Eject ejects the test LUN",
 		"RemoveLun removes the test LUN","ConfirmComposition rejects a stale generation",
+		"State reports the link and each function","TestComposition reaches its argument check",
 	};
 	char what[128],*status=NULL;
 	int errors[ARRAY_SIZE(steps)];
@@ -2794,12 +2795,12 @@ static void test_usbd_proxy(void)
 		status=NULL;
 		sleep_ms(25);
 	}
-	bool complete=status&&sscanf(status,"%d %d %d %d %d %d %d %d",
+	bool complete=status&&sscanf(status,"%d %d %d %d %d %d %d %d %d %d",
 		&errors[0],&errors[1],&errors[2],&errors[3],&errors[4],
-		&errors[5],&errors[6],&errors[7])==ARRAY_SIZE(errors);
+		&errors[5],&errors[6],&errors[7],&errors[8],&errors[9])==ARRAY_SIZE(errors);
 	check(complete,"independent usbd client records the synchronous method results");
 	for(size_t i=0;complete&&i<ARRAY_SIZE(steps);i++){
-		int expected=i==ARRAY_SIZE(steps)-1?ESTALE:0;
+		int expected=i==7?ESTALE:i==9?EINVAL:0;
 		bool ok=errors[i]==expected;
 		if(i>0&&i<4)ok=ok&&!errors[0]&&(i==1||!errors[1]);
 		if(ok)check(true,steps[i]);

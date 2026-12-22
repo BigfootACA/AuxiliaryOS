@@ -159,6 +159,17 @@ out:
 	mutex_unlock(&switch_publication_lock);
 }
 
+static void publish_link(work_struct*work){
+	(void)work;
+	storage_control_changed("link");
+}
+
+static DECLARE_WORK(link_work,publish_link);
+
+static void link_changed(void){
+	(void)schedule_work(&link_work);
+}
+
 static int test_composition(ipcbus_kcall*call,void*private){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_writer w;
@@ -223,15 +234,15 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",IPCBUS_SYSTEM_ONLY|0444,
 		&changed_channel);
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
-		bool proxied=methods[i]!=test_composition;
-
-		if(proxied)
-			r=ipcbus_kmethod_create_service(STORAGE_BUS_PATH,names[i],"usbd",methods[i],NULL,&objects[i]);
-		else
-			r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0600,methods[i],NULL,&objects[i]);
-		if(!r&&proxied)r=ipcbus_kmethod_set_perm(objects[i],IPCBUS_UID_USBD,IPCBUS_GROUP_USBD,0700,NULL,0);
+		r=ipcbus_kmethod_create_service(STORAGE_BUS_PATH,names[i],"usbd",methods[i],NULL,&objects[i]);
+		if(!r)r=ipcbus_kmethod_set_perm(objects[i],IPCBUS_UID_USBD,IPCBUS_GROUP_USBD,0700,NULL,0);
 	}
-	if(!r){usb_composite_switch_notify(publish_switch);publish_switch();return;}
+	if(!r){
+		usb_composite_switch_notify(publish_switch);
+		publish_switch();
+		usb_gadget_link_notify(link_changed);
+		return;
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++)ipcbus_kmethod_destroy(objects[i]);
 	ipcbus_kproperty_destroy(composition_property);composition_property=NULL;
 	ipcbus_kproperty_destroy(switch_property);switch_property=NULL;

@@ -241,11 +241,23 @@ static void gadget_clear_protocol_state(usb_gadget*gadget,usb_device_state state
 	spinlock_unlock(&gadget->state_lock);
 }
 
+static void(*link_notify)(void);
+
+void usb_gadget_link_notify(void(*notify)(void)){
+	__atomic_store_n(&link_notify,notify,__ATOMIC_RELEASE);
+}
+
+static void gadget_link_changed(void){
+	void(*notify)(void)=__atomic_load_n(&link_notify,__ATOMIC_ACQUIRE);
+	if(notify)notify();
+}
+
 static void gadget_disconnect_state(usb_gadget*gadget){
 	gadget_clear_protocol_state(gadget,USB_STATE_NOTATTACHED);
 	spinlock_lock(&gadget->state_lock);
 	gadget->speed=USB_SPEED_UNKNOWN;
 	spinlock_unlock(&gadget->state_lock);
+	gadget_link_changed();
 }
 
 void usb_gadget_udc_disconnect(usb_gadget*gadget){
@@ -314,6 +326,7 @@ void usb_gadget_udc_resume(usb_gadget*gadget){
 		gadget_driver_put(gadget);
 	}
 	if(configured)gadget_draw(gadget,usb_gadget_config_power(gadget));
+	else gadget_link_changed();
 }
 
 static int gadget_pullup(usb_gadget*gadget,bool connected,bool*disconnected){
@@ -481,6 +494,8 @@ unsigned usb_gadget_config_power(const usb_gadget*gadget){
 void gadget_draw(usb_gadget*gadget,unsigned milliamps){
 	if(gadget&&gadget->ops&&gadget->ops->vbus_draw)
 		(void)usb_gadget_vbus_draw(gadget,milliamps);
+	/* Every caller has already stored the new link state. */
+	gadget_link_changed();
 }
 
 int usb_gadget_frame_number(usb_gadget*gadget){

@@ -274,6 +274,17 @@ static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*da
 	return model_control_data(m,request,data,capacity,length,NULL,0);
 }
 
+static bool gadget_state_matches(const char*speed,const char*adb,const char*ums){
+	static uint64_t buf[256];
+	size_t len;
+	if(ipcbus_kproperty_get("/kernel/usb/gadget","State",buf,sizeof(buf),&len,NULL))return false;
+	ipcbus_view state=ipcbus_view_root(buf,len,NULL),functions=ipcbus_view_get(state,"functions");
+	const char*s=ipcbus_view_string(ipcbus_view_get(state,"speed"),NULL);
+	const char*a=ipcbus_view_string(ipcbus_view_get(functions,"adb"),NULL);
+	const char*u=ipcbus_view_string(ipcbus_view_get(functions,"ums"),NULL);
+	return s&&a&&u&&!strcmp(s,speed)&&!strcmp(a,adb)&&!strcmp(u,ums);
+}
+
 static bool counter_path_readable(const char*path){
 	uint64_t value[256];
 	size_t len;
@@ -2303,6 +2314,8 @@ static int composition_selftest(void){
 	check(m->disconnects==disconnects+1,
 		"rollback binds the previous composition only once");
 	check(enumerate(m,3),"the restored non-default composition accepts enumeration");
+	check(gadget_state_matches("super-speed","configured","disabled"),
+		"gadget State reports the negotiated speed and each function");
 	r=guarded_switch(conn,"ums,adb",3600,&generation);
 	check(!r&&wait_switch(conn,true)&&!usb_composite_selftest_expire(generation,false)&&
 		wait_switch(conn,false)&&!usb_composite_get_functions(selection,sizeof(selection))&&
