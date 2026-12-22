@@ -831,6 +831,9 @@ if os.environ.get('FAKE_OMIT_LOG'):
             self.assertTrue(any('ktest_only=ext' in args[args.index('-append') + 1]
                                 for args in boots), result.stdout + result.stderr)
             self.assertIn('ok   ext2/ext3/ext4 images pass e2fsck', result.stdout)
+        result = self.run_runner('ext all-smp1')
+        self.assertEqual(result.stdout.count('ok   ext2/ext3/ext4 images pass e2fsck'), 2,
+                         result.stdout + result.stderr)
         result = self.run_runner('ext', FAKE_EXT_NO_WRITE='1')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL ext: no case wrote the ext disk; not verified', result.stdout)

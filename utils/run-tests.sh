@@ -6479,19 +6479,25 @@ expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 	'buffered reads, faults and truncate share indexed folios'
 run_fat_crash_case
 
-TESTS=$((TESTS+1))
-if ! group_selected ext;then
-	TESTS=$((TESTS-1))
-elif cmp -s "${EXT_VERIFY_DISK:-$EXT_DISK}" "$EXT_PRISTINE";then
-	echo "FAIL ext: no case wrote the ext disk; not verified"
-	FAILURES=$((FAILURES+1))
-elif "$TOPDIR/utils/ext-test-image.sh" verify "${EXT_VERIFY_DISK:-$EXT_DISK}" \
-	>"$LOGDIR/ext-fsck.log" 2>&1;then
-	say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
-else
-	echo "FAIL ext: e2fsck found an inconsistent guest filesystem"
-	tail -30 "$LOGDIR/ext-fsck.log"
-	FAILURES=$((FAILURES+1))
+ext_verify_disk(){
+	TESTS=$((TESTS+1))
+	if cmp -s "$1" "$EXT_PRISTINE";then
+		echo "FAIL ext: no case wrote the ext disk; not verified"
+		FAILURES=$((FAILURES+1))
+	elif "$TOPDIR/utils/ext-test-image.sh" verify "$1" >"$2" 2>&1;then
+		say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
+	else
+		echo "FAIL ext: e2fsck found an inconsistent guest filesystem"
+		tail -30 "$2"
+		FAILURES=$((FAILURES+1))
+	fi
+}
+if group_selected ext;then
+	ext_verify_disk "${EXT_VERIFY_DISK:-$EXT_DISK}" "$LOGDIR/ext-fsck.log"
+	# other cases write the shared disk, apart from the focused case's copy
+	if [ -n "$EXT_VERIFY_DISK" ]&&! cmp -s "$EXT_DISK" "$EXT_PRISTINE";then
+		ext_verify_disk "$EXT_DISK" "$LOGDIR/ext-fsck-shared.log"
+	fi
 fi
 
 if group_selected all||group_selected all-smp1;then
