@@ -63,6 +63,15 @@ static void notify_pinned_map(gendisk*disk,file*fo,bool active){
 	if(hook&&disk&&fo)hook(disk,fo,active);
 }
 
+int dm_replay_pinned_maps(void){
+	int r=mutex_trylock(&dm_ctl_lock);
+	if(r)return r;
+	for(size_t i=0;i<DM_CTL_SLOTS_MAX;i++)
+		if(dm_slots[i].in_use)notify_pinned_map(dm_slots[i].active,dm_slots[i].active_pinned_file,true);
+	mutex_unlock(&dm_ctl_lock);
+	return 0;
+}
+
 static void release_targets(dm_target*targets,size_t count){
 	if(!targets)return;
 	for(size_t i=0;i<count;i++)

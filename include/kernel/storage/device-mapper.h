@@ -146,4 +146,6 @@ extern int dm_android_super_scan(gendisk*super);
 extern int dm_for_each_target(gendisk*disk,int(*fn)(void*arg,const dm_target*target),void*arg);
 typedef void(*dm_pinned_map_hook)(gendisk*disk,struct file*fo,bool active);
 extern void dm_register_pinned_map_hook(dm_pinned_map_hook hook);
+/* Tell the hook of every map in use again; EBUSY while one is being changed. */
+extern int dm_replay_pinned_maps(void);
 #endif

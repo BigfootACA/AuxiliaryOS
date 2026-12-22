@@ -2,18 +2,20 @@
 /*
  * Wrapped inline-crypto keys handed to the next OS on the same boot of the secure world.
  *
- * With qcom_ufs.key_handoff=1 one page below 4 GiB is reserved for the machine handoff (it is
- * EfiReservedMemoryType in the EFI memory map) and published as the second memory resource of the
- * UFS host controller's _CRS. The KeyMint read-only FBE probe records there the 100-byte ephemeral
- * wrapped keys it converted: the userdata metadata key and the DE keys, with the userdata extent.
- * They are only usable through this boot's HWKM; no raw key, sw secret or PIN is stored. The next OS
- * copies the page and clears it.
+ * With qcom_ufs.key_handoff=1, or on a boot with the FBE probe unless that is 0, one page below 4 GiB
+ * is reserved for the machine handoff (it is EfiReservedMemoryType in the EFI memory map) and published
+ * as the second memory resource of the UFS host controller's _CRS. It is zero, which means no keys,
+ * until key-handoff of /system/storage/AndroidData or that parameter is on. Then, while a handoff is
+ * prepared it gets the 100-byte ephemeral wrapped keys the read-only FBE probe converted: the userdata
+ * metadata key, the DE keys and the CE key if CE is unlocked, with the userdata extent. A handoff that
+ * does not happen clears it. They are only usable through this boot's HWKM; no raw key, sw secret or
+ * PIN is stored. The next OS copies the page and clears it.
  *
  * Version 2 makes it a 64 KiB region (the _CRS memory resource covers all of it): the first page as
  * before, then from write_offset the write_count ranges of userdata the next OS may write, in data units
- * from the partition start, sorted and disjoint. Only with qcom_ufs.key_handoff_write=1 as well does
- * AuxiliaryOS fill them, with the blocks of the pinned VHDX files it mapped on /android-data after checking
- * each with its own f2fs reader; none means userdata stays read-only.
+ * from the partition start, sorted and disjoint. Only with qcom_ufs.key_handoff_write=1 or next-os-write
+ * as well does AuxiliaryOS fill them, with the blocks of the pinned VHDX files it mapped on /android-data
+ * after checking each with its own f2fs reader; none means userdata stays read-only.
  *
  * Layout (little endian), shared with the Windows winufs miniport (src/uke_ufs_handoff.h).
  */
@@ -79,8 +81,17 @@ struct gendisk;
 
 #ifdef CONFIG_UFS
 extern bool qcom_ufs_key_handoff_enabled(void);
-/* Needs qcom_ufs.key_handoff_write=1 as well: only then may the next OS write any of userdata. */
+/* A switch of its own: only then may the next OS write any of userdata. */
 extern bool qcom_ufs_key_handoff_write_enabled(void);
+/* Switch both and clear the region; EPERM for write without keys. The caller checked who asks. */
+extern int qcom_ufs_key_handoff_select(bool keys,bool write);
+/* Wipe the region, which stays reserved. */
+extern void qcom_ufs_key_handoff_clear(void);
+/*
+ * For the ACPI tables: the page to describe, reserved and all zero if the handoff may still be
+ * switched on during this boot. ENOTSUP if not, or if the boot parameter is 0.
+ */
+extern int qcom_ufs_key_handoff_describe(uint64_t*physical);
 /* Reserve the page on first use; 0 and its physical address, or errno. */
 extern int qcom_ufs_key_handoff_page(uint64_t*physical);
 /* Record the userdata extent; must precede the first key. */
@@ -93,6 +104,9 @@ extern int qcom_ufs_key_handoff_writable(const ufs_key_handoff_range*ranges,uint
 #else
 header_func bool qcom_ufs_key_handoff_enabled(void){return false;}
 header_func bool qcom_ufs_key_handoff_write_enabled(void){return false;}
+header_func int qcom_ufs_key_handoff_select(bool keys,bool write){return keys||write?ENOTSUP:0;}
+header_func void qcom_ufs_key_handoff_clear(void){}
+header_func int qcom_ufs_key_handoff_describe(uint64_t*physical){(void)physical;return ENOTSUP;}
 header_func int qcom_ufs_key_handoff_page(uint64_t*physical){(void)physical;return ENOTSUP;}
 header_func int qcom_ufs_key_handoff_disk(const struct gendisk*userdata){(void)userdata;return ENOTSUP;}
 header_func int qcom_ufs_key_handoff_add(uint32_t role,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]){
