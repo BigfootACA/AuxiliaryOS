@@ -191,7 +191,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
-VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation"
+VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation desktop-lock"
 VALID_GROUPS="$VALID_GROUPS gui-cutout-window"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image-animation"
@@ -380,6 +380,7 @@ case_groups(){
 			printf '%s\n' all-kernel all-smp1;;
 		window-safe-area-smp4)printf '%s\n' window-safe-area;;
 		desktop-rotation)printf '%s\n' gui-rotation;;
+		desktop-lock)printf '%s\n' desktop-startup;;
 		all-smp1)printf '%s\n' $smp1_groups;;
 		all-smp4)printf '%s\n' $smp4_groups;;
 		irq)printf '%s\n' all-smp1 all-smp4;;
@@ -5688,6 +5689,24 @@ if group_runs_case "desktop-rotation";then
 	else
 		echo "FAIL desktop-rotation: rotation settings did not update Caps or restore the desktop"
 		tail -30 "$LOGDIR/desktop-rotation.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+register_case "desktop-lock"
+if group_runs_case "desktop-lock";then
+	TESTS=$((TESTS+1))
+	CASE_LOGS+=("desktop-lock:$LOGDIR/desktop-lock.log")
+	record_group_case "desktop-lock"
+	EXECUTED_CASES+=("desktop-lock")
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-desktop-lock.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/desktop-lock" \
+		>"$LOGDIR/desktop-lock.log" 2>&1;then
+		say "  ok   desktop-lock: the lock screen holds focus and input, and unlocking returns them"
+	else
+		echo "FAIL desktop-lock: an application got past the lock screen, or the desktop did not lock"
+		tail -30 "$LOGDIR/desktop-lock.log"
 		FAILURES=$((FAILURES+1))
 	fi
 fi
