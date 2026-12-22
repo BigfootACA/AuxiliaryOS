@@ -49,6 +49,17 @@ static bool fat_gate_check(bool ok,const char*what){
 	return ok;
 }
 
+/* A volume left mounted still uses the fixture, so it is kept, not freed. */
+static void fat_gate_disk_free(fat_test_disk*td){
+	if(!td)return;
+	if(blk_claimed(&td->disk)){
+		(void)fat_gate_check(false,"keep the disk of a volume that did not unmount");
+		return;
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+}
+
 typedef enum fat_gate_loop_operation{
 	FAT_GATE_LOOP_CONFIGURE_SLOT,
 	FAT_GATE_LOOP_CONFIGURE_DIRECT,
@@ -255,7 +266,7 @@ out:
 	}
 	if(image)file_unref(image);
 	if(mount.fs)(void)fat_test_mount_close(&mount);
-	if(td)fat_test_disk_destroy(td),free(td);
+	fat_gate_disk_free(td);
 	return r;
 close_seed:
 	if(source_file)file_unref(source_file),source_file=NULL;
@@ -316,8 +327,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -353,6 +363,7 @@ static int fat_gate_volatile_media(void){
 	ok&=fat_gate_check(!r,"unpublish non-private volatile fixture");
 	if(r)goto out;
 	published=false;
+	if(blk_claimed(&td->disk))goto out;
 	fat_test_disk_destroy(td);
 	r=fat_test_disk_init(td,FAT_KIND_16);
 	if(r)goto out;
@@ -393,8 +404,7 @@ out:
 			r=unpublish;
 		}
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -444,8 +454,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -468,6 +477,7 @@ static int fat_gate_forced_write(void){
 		folder=NULL;
 	}
 	/* A read-only device must also reject an explicit writable request. */
+	if(blk_claimed(&td->disk))goto out;
 	fat_test_disk_destroy(td);
 	r=fat_test_disk_init(td,FAT_KIND_16);
 	if(r)goto out;
@@ -484,8 +494,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -525,6 +534,7 @@ static int fat_gate_dirty_volume(fat_kind kind,const char*tag){
 		"unmount dirty read-only FAT volume");
 	(void)file_remove(folder);
 	file_unref(folder),folder=NULL,fs=NULL;
+	if(blk_claimed(&td->disk))goto out;
 	fat_test_disk_destroy(td);
 	r=fat_test_disk_init(td,kind);
 	if(r)goto out;
@@ -551,8 +561,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -603,8 +612,7 @@ out:
 	if(fo)file_unref(fo);
 	if(second)file_unref(second);
 	if(folder)file_unref(folder);
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -682,8 +690,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -765,8 +772,7 @@ out:
 		file_unref(folder);
 	}
 	if(claimed)blk_release_range(&td->disk,&state,0,td->disk.capacity);
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 
@@ -817,8 +823,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	fat_test_disk_destroy(td);
-	free(td);
+	fat_gate_disk_free(td);
 	return r;
 }
 

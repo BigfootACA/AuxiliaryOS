@@ -392,7 +392,11 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
 	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(retry_clean)was_read_only=false;
-	if(sb->read_only){
+	if(__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)){
+		/* A poisoned volume is never written again, so teardown must finish. */
+		sb->read_only=true;
+		r=buffer_discard_dirty(&sb->buffers);
+	}else if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
 		if(r==EROFS&&sb->fallback_read_only&&!sb->error_seen)
 			r=buffer_discard_dirty(&sb->buffers);

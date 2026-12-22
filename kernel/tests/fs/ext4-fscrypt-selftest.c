@@ -353,6 +353,11 @@ static test_disk*ext_gate_disk(void){
 
 static void ext_gate_disk_free(test_disk*test){
 	if(!test)return;
+	/* A volume left mounted still uses the fixture, so it is kept, not freed. */
+	if(blk_claimed(&test->disk)){
+		(void)ext_gate_check(false,"keep the disk of a volume that did not unmount");
+		return;
+	}
 	free(test->data);
 	free(test);
 }

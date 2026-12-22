@@ -1063,6 +1063,11 @@ static bool mount_fs_has_other_entry_locked(mnt_namespace**namespaces,
 	return false;
 }
 
+/* The lost writes were already reported; they cannot keep the mount alive. */
+static bool filesystem_poisoned(filesystem*fs){
+	return fs&&__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE);
+}
+
 static bool filesystem_writeback_ref_held(filesystem*fs){
 	if(!fs)return false;
 	return __atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE);
@@ -2664,7 +2669,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		goto done;
 	}
 	/* Flush only handles owned by this filesystem before its ref check. */
-	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&!filesystem_poisoned(fs))){
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);
@@ -2673,7 +2678,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		filesystem_unref(fs);
 		goto done;
 	}
-	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0&&
+		!filesystem_poisoned(fs))){
 		filesystem_write_failed(fs,r);
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
@@ -2685,7 +2691,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	}
 	if(umount_sync_test_hook)umount_sync_test_hook(umount_sync_test_context);
 	filesystem_writeback_wait_idle(fs);
-	if(unlikely((r=writeback_global_sync_scope(fs))!=0)){
+	if(unlikely((r=writeback_global_sync_scope(fs))!=0&&!filesystem_poisoned(fs))){
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
 		e=mount_lookup_id_locked(ns,id,fs);

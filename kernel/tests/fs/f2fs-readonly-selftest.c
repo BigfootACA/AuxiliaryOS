@@ -548,6 +548,15 @@ static bool f2fs_gate_check(bool ok,const char*what){
 	return ok;
 }
 
+/* A volume left mounted still uses the fixture, so it is kept, not freed. */
+static void f2fs_gate_disk_free(f2fs_gate_disk*g){
+	if(g&&blk_claimed(&g->disk)){
+		(void)f2fs_gate_check(false,"keep the disk of a volume that did not unmount");
+		return;
+	}
+	free(g);
+}
+
 static int f2fs_gate_mount(
 	f2fs_gate_disk*g,const char*name,const char*options,
 	file**folder_out,filesystem**fs_out
@@ -605,7 +614,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	free(g);
+	f2fs_gate_disk_free(g);
 	return r;
 }
 
@@ -643,7 +652,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	free(g);
+	f2fs_gate_disk_free(g);
 	return r;
 }
 
@@ -676,7 +685,7 @@ static int f2fs_gate_forced_write(void){
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	free(g);
+	f2fs_gate_disk_free(g);
 	return r;
 }
 
@@ -752,7 +761,7 @@ out:
 			r=unpublish;
 		}
 	}
-	free(g);
+	f2fs_gate_disk_free(g);
 	return r;
 }
 
@@ -784,7 +793,7 @@ static int f2fs_gate_poison(void){
 out:
 	if(fo)file_unref(fo);
 	if(folder)file_unref(folder);
-	free(g);
+	f2fs_gate_disk_free(g);
 	return r;
 }
 
@@ -862,7 +871,7 @@ out:
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	free(g);
+	f2fs_gate_disk_free(g);
 	log_info("F2FS CRC checkpoint roundtrip: %s",r?"failed":"passed");
 	return r;
 }

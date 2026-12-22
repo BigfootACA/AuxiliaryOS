@@ -331,7 +331,7 @@ static int namespace_umount_test(void){
 	if((r=fat_test_disk_init(&t->backing,FAT_KIND_16)))goto out;
 	gendisk*d=&t->backing.disk;
 	if((r=file_open(NULL,&at,"/run/mbuf-umount",FILE_DIR|FILE_CREATE|FILE_READ)))goto out;
-	if((r=filesystem_mount_ex(at,"fat","mbuf-umount",d,0,NULL,&fs)))goto out;
+	if((r=filesystem_mount_ex(at,"fat","mbuf-umount",d,0,"rw",&fs)))goto out;
 	completion_init(&t->write,"umount-io");
 	t->ops=d->ops,d->ops=&ops,t->reject=1,t->fail=true;
 	int error=filesystem_umount(at);
@@ -347,7 +347,8 @@ static int namespace_umount_test(void){
 	}
 out:
 	file_unref(at);
-	if(!r&&blk_claimed(&t->backing.disk))r=EIO;
+	/* A volume left mounted still uses the fixture, so it is kept, not freed. */
+	if(blk_claimed(&t->backing.disk))return r?:EIO;
 	fat_test_disk_destroy(&t->backing);
 	free(t);
 	return r;
@@ -413,7 +414,7 @@ out:
 	else if(mounted&&shared_umount_at("/run/mbuf-shared"))r=EBUSY;
 	if(at)file_unref(at);
 	if(bound)file_unref(bound);
-	if(t->backing.disk.capacity&&blk_claimed(&t->backing.disk)){
+	if(blk_claimed(&t->backing.disk)){
 		log_error("FAIL: shared mount test retains its still mounted disk");
 		return r?:EBUSY;
 	}

@@ -471,7 +471,11 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
 	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(retry_clean)was_read_only=false;
-	if(sb->txn_failed&&sb->has_journal&&
+	if(__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)){
+		/* A poisoned volume is never written again, so teardown must finish. */
+		sb->read_only=true;
+		r=buffer_discard_dirty(&sb->buffers);
+	}else if(sb->txn_failed&&sb->has_journal&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
 		/* A failed journal transaction leaves only metadata to discard. */
