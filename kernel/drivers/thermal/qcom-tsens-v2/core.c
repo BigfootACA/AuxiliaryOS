@@ -51,6 +51,7 @@ bool tsens_uplow_irq(unsigned irq,void*arg){
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	handled=tsens->variant->ops->uplow_irq(tsens);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
@@ -63,6 +64,7 @@ bool tsens_critical_irq(unsigned irq,void*arg){
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	handled=tsens->variant->ops->critical_irq(tsens);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
@@ -78,6 +80,7 @@ bool tsens_combined_irq(unsigned irq,void*arg){
 	if(tsens->variant->ops->uplow_irq)
 		handled=tsens->variant->ops->uplow_irq(tsens)||handled;
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	if(handled)thermal_device_update(&tsens->thermal);
 	return handled;
 }
 
