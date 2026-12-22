@@ -3,6 +3,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/buffer.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<stdlib.h>
 
 #define TAG "selftest"
@@ -30,10 +31,10 @@ static void released(void*source){
 	complete(&wait->done);
 }
 
-bool selftest_filesystem_release(filesystem*fs){
+static bool release_volume(filesystem*fs,bool broken){
 	gendisk*d=fs->source;
 	release_wait*wait=zalloc(sizeof(*wait));
-	bool done,no_media;
+	bool done,no_media,gone;
 	if(!wait){
 		log_error("FAIL: cannot wait for a test volume release");
 		return false;
@@ -46,17 +47,18 @@ bool selftest_filesystem_release(filesystem*fs){
 	spinlock_unlock(&waits_lock);
 	filesystem_unref(fs);
 	if(d)buffer_release_retry(d);
-	done=!wait_for_completion_timeout(&wait->done,1000);
-	if(!done&&d){
-		/* A deliberately broken volume cannot be written back any more. */
+	done=!wait_for_completion_timeout(&wait->done,broken?1000:10000);
+	if(!done&&broken&&d){
 		spinlock_lock(&d->lifetime_lock);
-		no_media=d->no_media,d->no_media=true;
+		no_media=d->no_media,gone=d->gone;
 		spinlock_unlock(&d->lifetime_lock);
-		buffer_release_retry(d);
+		blk_disk_gone(d);
 		done=!wait_for_completion_timeout(&wait->done,10000);
+		/* The test may use its private disk again. */
 		if(done){
 			spinlock_lock(&d->lifetime_lock);
 			d->no_media=no_media;
+			__atomic_store_n(&d->gone,gone,__ATOMIC_RELEASE);
 			spinlock_unlock(&d->lifetime_lock);
 		}
 	}
@@ -64,4 +66,12 @@ bool selftest_filesystem_release(filesystem*fs){
 	if(done)free(wait);
 	else log_error("FAIL: a test volume is still not released");
 	return done;
+}
+
+bool selftest_filesystem_release(filesystem*fs){
+	return release_volume(fs,false);
+}
+
+bool selftest_filesystem_release_broken(filesystem*fs){
+	return release_volume(fs,true);
 }

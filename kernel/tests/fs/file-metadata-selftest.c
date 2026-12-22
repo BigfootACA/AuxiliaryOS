@@ -224,13 +224,17 @@ const char*options){
 	return r;
 }
 
-static void mount_close(fat_test_mount*mount){
+static void mount_close_with(fat_test_mount*mount,bool(*release)(filesystem*fs)){
 	if(!mount)return;
 	if(mount->root)file_unref(mount->root);
 	if(mount->fs)
 		(void)writeback_global_sync_scope(mount->fs);
-	if(mount->fs&&!selftest_filesystem_release(mount->fs))check(false,"release a test volume");
+	if(mount->fs&&!release(mount->fs))check(false,"release a test volume");
 	memzero(mount,sizeof(*mount));
+}
+
+static void mount_close(fat_test_mount*mount){
+	mount_close_with(mount,selftest_filesystem_release);
 }
 
 /* A volume which did not release still uses its disk, so both are kept. */
@@ -959,7 +963,8 @@ static void ext_abort_suite(void){
 		"an aborted ext transaction poisons stale metadata reads");
 out:
 	if(fo)file_unref(fo);
-	if(mount)mount_close(mount);
+	/* The aborted journal refuses the final writeback. */
+	if(mount)mount_close_with(mount,selftest_filesystem_release_broken);
 	metadata_disk_free(disk);
 	free(mount);
 }
