@@ -3063,9 +3063,13 @@ static void test_dropbox_startup(void)
 	check(!call("Stop","dropbox")&&reaches("dropbox","stopped",3000),
 		"Dropbox releases its storage pin when esysmgr stops it");
 	check(!call("Stop","dropbox-storage-ready")&&
-		reaches("dropbox-storage-ready","stopped",3000)&&
-		umount("/data")==0,
-		"the esysmgr Dropbox startup fixture releases ext4 storage");
+		reaches("dropbox-storage-ready","stopped",3000),
+		"the Dropbox storage gate stops");
+	mounted=umount("/data")<0;
+	if(mounted)
+		fprintf(stderr,"esysmgr Dropbox fixture: umount failed: %s (%d)\n",
+			strerror(errno),errno);
+	check(!mounted,"the esysmgr Dropbox startup fixture releases ext4 storage");
 }
 
 static void test_capability_user(void){
