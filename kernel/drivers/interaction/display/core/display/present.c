@@ -14,7 +14,7 @@ struct display_present{
 	uint64_t id,cookie,generation,target,eligible;
 	unsigned refs;
 	int cancel_error;
-	bool submitted,missed,debt,kernel_scene;
+	bool submitted,missed,debt,kernel_scene,exhausted;
 };
 
 struct display_present_queue{
@@ -241,6 +241,7 @@ static void present_work(work_struct*work){
 		if(q->closing)error=ENODEV;
 		else if(!q->clock.connected)error=ENODEV;
 		else if(p->generation!=q->clock.generation)error=ESTALE;
+		else if(p->exhausted)error=EOVERFLOW;
 		else error=q->error;
 		if(!error&&!present_produced(p,&error)){
 			spinlock_unlock_irqrestore(&q->lock,flags);
@@ -299,10 +300,9 @@ static void present_work(work_struct*work){
 			retired=q->active,q->active=p;
 			if(retired)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
-			if(q->head&&q->head->eligible<=state.sequence){
-				int next_error=present_next_sequence(state.sequence,&q->head->eligible);
-				if(next_error)q->error=next_error;
-			}
+			/* Kept on the present: this commit's own done pulse clears q->error. */
+			if(q->head&&q->head->eligible<=state.sequence&&
+				present_next_sequence(state.sequence,&q->head->eligible))q->head->exhausted=true;
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(error&&!entered){
