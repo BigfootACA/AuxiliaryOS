@@ -554,37 +554,136 @@ out:
 	return r;
 }
 
+#define EXT_JOURNAL_BLOCK 40U
+#define EXT_JOURNAL_BLOCKS 16U
+#define EXT_ROOT_BLOCK 13U
+
+static void ext_put_be32_at(uint8_t*raw,uint32_t value){
+	ext_put_le32(raw,__builtin_bswap32(value));
+}
+
+static uint32_t ext_get_be32_at(const uint8_t*raw){
+	return __builtin_bswap32(ext_get_le32(raw));
+}
+
+// add a journal to a 256 byte inode ext_image(): blocks 40-55, indirect block 56
+static int ext_image_journal(fat_test_disk*disk){
+	uint8_t*raw=malloc(1024);
+	uint8_t*inode;
+	int r=ENOMEM;
+	if(!raw)return r;
+	if((r=blk_read(&disk->disk,2,raw,1024)))goto out;
+	ext_put_le32(raw+12,ext_get_le32(raw+12)-(EXT_JOURNAL_BLOCKS+1));
+	ext_put_le32(raw+92,EXT_COMPAT_HAS_JOURNAL);
+	ext_put_le32(raw+224,8);
+	if((r=blk_write(&disk->disk,2,raw,1024)))goto out;
+	if((r=blk_read(&disk->disk,4,raw,1024)))goto out;
+	ext_put_le16(raw+12,(uint16_t)(ext_get_le16(raw+12)-(EXT_JOURNAL_BLOCKS+1)));
+	if((r=blk_write(&disk->disk,4,raw,1024)))goto out;
+	if((r=blk_read(&disk->disk,6,raw,1024)))goto out;
+	for(unsigned i=EXT_JOURNAL_BLOCK;i<=EXT_JOURNAL_BLOCK+EXT_JOURNAL_BLOCKS;i++)
+		raw[(i-1)>>3]|=(uint8_t)(1U<<((i-1)&7));
+	if((r=blk_write(&disk->disk,6,raw,1024)))goto out;
+	if((r=blk_read(&disk->disk,12,raw,1024)))goto out;
+	inode=raw+3*256;
+	ext_put_le16(inode,S_IFREG|0600);
+	ext_put_le32(inode+4,EXT_JOURNAL_BLOCKS*1024);
+	ext_put_le16(inode+26,1);
+	ext_put_le32(inode+28,(EXT_JOURNAL_BLOCKS+1)*2);
+	for(unsigned i=0;i<12;i++)ext_put_le32(inode+40+i*4,EXT_JOURNAL_BLOCK+i);
+	ext_put_le32(inode+88,EXT_JOURNAL_BLOCK+EXT_JOURNAL_BLOCKS);
+	ext_put_le16(inode+128,32);
+	if((r=blk_write(&disk->disk,12,raw,1024)))goto out;
+	memzero(raw,1024);
+	for(unsigned i=12;i<EXT_JOURNAL_BLOCKS;i++)
+		ext_put_le32(raw+(i-12)*4,EXT_JOURNAL_BLOCK+i);
+	if((r=blk_write(&disk->disk,(EXT_JOURNAL_BLOCK+EXT_JOURNAL_BLOCKS)*2,raw,1024)))goto out;
+	memzero(raw,1024);
+	ext_put_be32_at(raw,0xc03b3998U);
+	ext_put_be32_at(raw+4,4);
+	ext_put_be32_at(raw+12,1024);
+	ext_put_be32_at(raw+16,EXT_JOURNAL_BLOCKS);
+	ext_put_be32_at(raw+20,1);
+	ext_put_be32_at(raw+24,1);
+	r=blk_write(&disk->disk,EXT_JOURNAL_BLOCK*2,raw,1024);
+out:
+	free(raw);
+	return r;
+}
+
 typedef struct ext_create_watch{
 	fat_test_disk backing;
 	const block_device_operations*backend;
-	bool published;
+	bool published,journaled,wrong;
 	uint16_t uid,gid;
 }ext_create_watch;
 
-static int ext_create_watch_submit(gendisk*disk,bio*request){
-	ext_create_watch*watch=container_of((fat_test_disk*)disk->private,ext_create_watch,backing);
-	static const char name[]="atomic-owner";
-	if(request->op==BIO_WRITE){
-		for(size_t vec=0;vec<request->vec_count;vec++){
-			uint8_t*data=request->vecs[vec].data;
-			for(size_t pos=8;pos+sizeof(name)-1<=request->vecs[vec].len;pos++){
-				uint32_t ino;
-				uint64_t offset;
-				fat_test_sector*sector;
-				if(data[pos-2]!=sizeof(name)-1||memcmp(data+pos,name,sizeof(name)-1))continue;
-				ino=ext_get_le32(data+pos-8);
-				if(!ino||ino>32)continue;
-				offset=5*1024+(uint64_t)(ino-1)*256;
-				for(sector=watch->backing.sectors;sector;sector=sector->next)
-					if(sector->sector==offset/BLOCK_SECTOR_SIZE)break;
-				if(!sector)continue;
-				watch->uid=ext_get_le16(sector->data+offset%BLOCK_SECTOR_SIZE+2);
-				watch->gid=ext_get_le16(sector->data+offset%BLOCK_SECTOR_SIZE+24);
-				watch->published=true;
-			}
+// what a crash now would leave in a block: a committed journal copy wins over home
+static bool ext_watch_recover(ext_create_watch*watch,uint32_t home,uint8_t*data,
+	uint8_t*raw,bool*journaled){
+	uint32_t pos,sequence,copy=0;
+	*journaled=false;
+	if(fat_test_image_read(&watch->backing,(uint64_t)home*1024,data,1024))return false;
+	if(fat_test_image_read(&watch->backing,EXT_JOURNAL_BLOCK*1024,raw,1024))return false;
+	sequence=ext_get_be32_at(raw+24);
+	pos=ext_get_be32_at(raw+28);
+	while(pos&&pos<EXT_JOURNAL_BLOCKS){
+		if(fat_test_image_read(&watch->backing,(uint64_t)(EXT_JOURNAL_BLOCK+pos)*1024,
+			raw,1024))return false;
+		if(ext_get_be32_at(raw)!=0xc03b3998U||ext_get_be32_at(raw+8)!=sequence)break;
+		if(ext_get_be32_at(raw+4)==2){
+			*journaled=copy!=0;
+			return !copy||!fat_test_image_read(&watch->backing,
+				(uint64_t)(EXT_JOURNAL_BLOCK+copy)*1024,data,1024);
+		}
+		if(ext_get_be32_at(raw+4)!=1)break;
+		pos++;
+		for(size_t tag=12;tag+8<=1024;tag+=8){
+			if(ext_get_be32_at(raw+tag)==home)copy=pos;
+			pos++;
+			if(raw[tag+7]&8)break;
 		}
 	}
-	return watch->backend->submit(disk,request);
+	return true;
+}
+
+static void ext_watch_check(ext_create_watch*watch){
+	static const char name[]="atomic-owner";
+	uint8_t*data=malloc(3*1024),*table,*raw;
+	bool dir_journaled,inode_journaled;
+	if(!data){watch->wrong=true;return;}
+	table=data+1024,raw=data+2048;
+	if(!ext_watch_recover(watch,EXT_ROOT_BLOCK,data,raw,&dir_journaled)){
+		watch->wrong=true;
+		goto out;
+	}
+	for(size_t at=0;at+8+sizeof(name)-1<=1024;){
+		uint32_t ino=ext_get_le32(data+at);
+		uint16_t length=ext_get_le16(data+at+4);
+		if(ino&&ino<=32&&data[at+6]==sizeof(name)-1&&
+			!memcmp(data+at+8,name,sizeof(name)-1)){
+			uint8_t*inode=table+(ino-1)%4*256;
+			watch->published=true;
+			if(!ext_watch_recover(watch,5+(ino-1)/4,table,raw,&inode_journaled)||
+				ext_get_le16(inode+2)!=watch->uid||ext_get_le16(inode+24)!=watch->gid)
+				watch->wrong=true;
+			else if(dir_journaled&&inode_journaled)watch->journaled=true;
+			break;
+		}
+		if(length<8)break;
+		at+=length;
+	}
+out:
+	free(data);
+}
+
+static int ext_create_watch_submit(gendisk*disk,bio*request){
+	ext_create_watch*watch=container_of((fat_test_disk*)disk->private,ext_create_watch,backing);
+	bool write=request->op==BIO_WRITE;
+	int r=watch->backend->submit(disk,request);
+	// after every write, a name that would survive a crash must have its owner
+	if(write)ext_watch_check(watch);
+	return r;
 }
 
 static const block_device_operations ext_create_watch_ops={.submit=ext_create_watch_submit};
@@ -605,7 +704,8 @@ static void ext_create_owner_suite(void)
 		free(watch);
 		return;
 	}
-	if (!check(!ext_image(&watch->backing, 256),
+	if (!check(!ext_image(&watch->backing, 256) &&
+			!ext_image_journal(&watch->backing),
 			"prepare ext creator fixture"))
 		goto out;
 	if (!check(!mount_open(&ext4_driver, &watch->backing.disk, &mount, "rw"),
@@ -615,55 +715,44 @@ static void ext_create_owner_suite(void)
 			"allow unprivileged ext creation"))
 		goto out;
 	watch->backend = watch->backing.disk.ops;
-	watch->backing.disk.ops = &ext_create_watch_ops;
 	saved_uid = current->euid;
 	saved_gid = current->egid;
-	current->euid = 1000;
-	current->egid = 1001;
-	r = file_create(mount.root, &fo, "atomic-owner", FILE_RW, 0644);
-	current->euid = saved_uid;
-	current->egid = saved_gid;
-	watch->backing.disk.ops = watch->backend;
-	check(!r && watch->published && watch->uid == 1000 &&
-		watch->gid == 1001,
-		"ext publishes new inode with final owner and group");
-	if (fo) {
-		check(!file_remove(fo), "remove ext creator fixture");
-		file_unref(fo);
-		fo = NULL;
-	}
-	watch->published = false;
-	watch->backing.disk.ops = &ext_create_watch_ops;
-	current->euid = 1000;
-	current->egid = 1001;
-	r = file_symlink(mount.root, &fo, "atomic-owner", "target");
-	current->euid = saved_uid;
-	current->egid = saved_gid;
-	watch->backing.disk.ops = watch->backend;
-	check(!r && watch->published && watch->uid == 1000 &&
-		watch->gid == 1001,
-		"ext publishes a symlink with final owner and group");
-	if (fo) {
-		check(!file_remove(fo), "remove ext symlink fixture");
-		file_unref(fo);
-		fo = NULL;
-	}
-	watch->published = false;
-	watch->backing.disk.ops = &ext_create_watch_ops;
-	current->euid = 1000;
-	current->egid = 1001;
-	r = file_create(mount.root, &fo, "atomic-owner",
-		FILE_DIR | FILE_READ, 0755);
-	current->euid = saved_uid;
-	current->egid = saved_gid;
-	watch->backing.disk.ops = watch->backend;
-	check(!r && watch->published && watch->uid == 1000 &&
-		watch->gid == 1001,
-		"ext publishes a directory with final owner and group");
-	if (fo) {
-		check(!file_remove(fo), "remove ext directory fixture");
-		file_unref(fo);
-		fo = NULL;
+	// a setgid parent takes the group away from the caller
+	for (unsigned i = 0; i < 6; i++) {
+		static const char *const message[] = {
+			"ext publishes new inode with final owner and group",
+			"ext publishes a symlink with final owner and group",
+			"ext publishes a directory with final owner and group",
+			"ext publishes a setgid child inode with its group",
+			"ext publishes a setgid child symlink with its group",
+			"ext publishes a setgid child directory with its group",
+		};
+		if (i == 3 && !check(!file_chown(mount.root, 0, 2000) &&
+				!file_chmod(mount.root, 02777),
+				"make the ext creator parent setgid"))
+			goto out;
+		watch->published = watch->journaled = watch->wrong = false;
+		watch->uid = 1000;
+		watch->gid = i < 3 ? 1001 : 2000;
+		watch->backing.disk.ops = &ext_create_watch_ops;
+		current->euid = 1000;
+		current->egid = 1001;
+		if (i % 3 == 1)
+			r = file_symlink(mount.root, &fo, "atomic-owner", "target");
+		else
+			r = file_create(mount.root, &fo, "atomic-owner",
+				i % 3 ? FILE_DIR | FILE_READ : FILE_RW,
+				i % 3 ? 0755 : 0644);
+		current->euid = saved_uid;
+		current->egid = saved_gid;
+		watch->backing.disk.ops = watch->backend;
+		check(!r && watch->published && watch->journaled && !watch->wrong,
+			message[i]);
+		if (fo) {
+			check(!file_remove(fo), "remove ext creator fixture");
+			file_unref(fo);
+			fo = NULL;
+		}
 	}
 	ext_put_le32(ext_file_super(mount.root)->raw_super + 72, 1);
 	current->euid = 70000;
