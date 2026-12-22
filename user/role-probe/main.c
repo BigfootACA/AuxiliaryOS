@@ -684,10 +684,12 @@ static int device_role_probe(void){
 
 static int role_probe(int argc, char **argv)
 {
-	char text[1024], report[640], role_line[128], ids[96] = "", groups[160] = "", caps[256] = "";
-	size_t line_length=0;
+	static char text[1024], report[640], role_line[128], ids[96], groups[160], caps[256];
+	static size_t line_length;
 	int fd, out = -1, n;
 	int ime;
+	ids[0]=groups[0]=caps[0]=0;
+	line_length=0;
 	if(argc>=2&&!strcmp(argv[1],"--exit"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--power"))return power_policy_probe();
 	if(argc==2&&!strcmp(argv[1],"--usb"))return usb_policy_probe();
