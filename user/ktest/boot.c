@@ -416,19 +416,25 @@ static char*const bootlogo_handoff_argv[]={
 
 static char*const desktop_shell_input_argv[]={
 	"/bin/sh","-c",
-		"esysctl start desktop-shell-input-session || exit 1; "
+		"marker=/run/desktop-session-shell-input; rm -f \"$marker\"; "
+		"touch \"$marker\" || exit 1; "
+		"esysctl start desktop-session || { rm -f \"$marker\"; exit 1; }; "
 		"for i in $(seq 1 100); do "
-			"logctl -l 7 -u desktop-shell-input-session 2>/dev/null | "
-				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && exit 0; "
-			"status=$(esysctl status desktop-shell-input-session 2>/dev/null) || exit 1; "
-			"echo \"$status\" | grep -F 'status: stopped (success)' >/dev/null && exit 0; "
+			"logctl -l 7 -u desktop-session 2>/dev/null | "
+				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && { rm -f \"$marker\"; exit 0; }; "
+			"status=$(esysctl status desktop-session 2>/dev/null) || { rm -f \"$marker\"; exit 1; }; "
+		"echo \"$status\" | grep -F 'status: stopped (success)' >/dev/null && { "
+			"logctl -l 7 -u desktop-session 2>/dev/null | "
+				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null; result=$?; "
+			"rm -f \"$marker\"; exit $result; "
+		"}; "
 		"echo \"$status\" | grep -F 'status: stopped (failed)' >/dev/null && { "
-			"logctl -l 7 -u desktop-shell-input-session 2>/dev/null | "
-				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && exit 0; "
-			"exit 1; "
+			"logctl -l 7 -u desktop-session 2>/dev/null | "
+				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && { rm -f \"$marker\"; exit 0; }; "
+			"rm -f \"$marker\"; exit 1; "
 		"}; "
 			"sleep 0.1; "
-		"done; exit 1",
+		"done; rm -f \"$marker\"; exit 1",
 	NULL,
 };
 

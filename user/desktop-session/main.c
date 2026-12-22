@@ -919,6 +919,17 @@ static void desktop_session_apply_smoke_options(
 
 	if (!options)
 		return;
+	marker = getenv("AUX_DESKTOP_SESSION_SHELL_INPUT_FILE");
+	if (marker && marker[0] && access(marker, F_OK) == 0) {
+		options->once = true;
+		options->no_notifications = true;
+		options->no_assistive = true;
+		options->no_images = true;
+		options->exercise_launcher = true;
+		options->bootmenu = false;
+		memcpy(options->mode, "mobile", sizeof("mobile"));
+		return;
+	}
 	marker = getenv("AUX_DESKTOP_SESSION_SMOKE_FILE");
 	if (!marker || !marker[0] || access(marker, F_OK) < 0)
 		return;
