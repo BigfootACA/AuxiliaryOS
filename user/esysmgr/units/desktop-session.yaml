@@ -31,8 +31,6 @@ restart:
 service:
   bus-activate:
     - /desktop/wm
-    - /desktop/images
-    - /desktop/notifications
   mode: foreground
   session-scopes: true
   environs:
