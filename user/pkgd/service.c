@@ -2876,7 +2876,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(!child){
 		char byte;int error;gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
 		char*const empty_env[]={NULL};
+		sigset_t inherited;
 		close(ready[1]);close(dropped[0]);close(executed[0]);
+		sigemptyset(&inherited);
+		sigaddset(&inherited,SIGCHLD);
+		if(sigprocmask(SIG_UNBLOCK,&inherited,NULL)<0)launch_fail(executed[1]);
 		if(attach_fd>=0){
 			if(write(attach_fd,"0",1)!=1)launch_fail(executed[1]);
 			close(attach_fd);
@@ -3616,10 +3620,17 @@ static int republish_grants(int bus){
 	return handle;
 }
 
-int pkgd_service(volatile int*stop){
+/* Children may only interrupt this wait, never a request in progress. */
+static int service_wait(int bus,const sigset_t*unblocked){
+	struct pollfd item={.fd=bus,.events=POLLIN};
+	const struct timespec timeout={.tv_sec=1};
+	if(ppoll(&item,1,&timeout,unblocked)<0)return -1;
+	return ipcbus_poll(bus,0);
+}
+
+static int service_run(volatile int*stop,const sigset_t*unblocked){
 	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
-	service_stop=stop;
 	if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return -1;
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
@@ -3682,15 +3693,29 @@ int pkgd_service(volatile int*stop){
 			if(tzdata_reconcile_pending)(void)tzdata_settle(bus);
 			release();
 		}
-		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;
+		if(service_wait(bus,unblocked)<0&&errno!=EINTR)break;
 	}
 	launch_reap();
 	pkgd_snapshot_reap(true);
 	for(size_t i=0;i<child_count;i++)(void)app_cgroup_stop(children[i].cgroup,false);
 	for(size_t i=0;i<child_count;i++)if(children[i].pid>0)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
-	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;
+	ipcbus_destroy(bus);service_bus=-1;
 	app_bus = -1;
 	memset(app_snapshots, 0, sizeof(app_snapshots));
 	return 0;
+}
+
+int pkgd_service(volatile int*stop){
+	sigset_t blocked,unblocked;
+	int result;
+	sigemptyset(&blocked);
+	sigaddset(&blocked,SIGCHLD);
+	if(sigprocmask(SIG_BLOCK,&blocked,&unblocked)<0)return -1;
+	service_stop=stop;
+	result=service_run(stop,&unblocked);
+	(void)sigprocmask(SIG_SETMASK,&unblocked,NULL);
+	/* A start that failed must not leave later requests of this process canceled. */
+	service_stop=NULL;
+	return result;
 }

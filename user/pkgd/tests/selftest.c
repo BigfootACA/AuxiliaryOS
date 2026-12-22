@@ -2167,6 +2167,31 @@ remove:
 	printf("Car admission selftest: %u checks, %u failures\n",checks-start,failures-failed);
 }
 
+/* The service forks to read an archive, so a child may exit during any later step of it. */
+static void interrupted_install_test(const char*source){
+	pid_t service=unit_main_pid("pkgd"),children=-1;
+	unsigned failed=0;
+	int first=0;
+	if(service>0)children=fork();
+	if(!children)for(;;){
+		if(kill(service,SIGCHLD)<0)_exit(1);
+		usleep(200);
+	}
+	for(unsigned i=0;children>0&&i<8;i++){
+		int fd=open(source,O_RDONLY|O_CLOEXEC),error=0;
+		if(fd<0||service_install_fd(fd)<0)error=errno;
+		if(fd>=0)close(fd);
+		if(!error)error=-package_status("Remove","hello-world");
+		if(!error)continue;
+		if(!failed++)first=error;
+	}
+	if(children>0){kill(children,SIGKILL);child_exit(children);}
+	if(failed)printf("%u of 8 package changes failed among child exits, first: %s\n",
+		failed,strerror(first));
+	check(children>0&&!failed,"child exits never interrupt a package installation or removal");
+	(void)package_status("Remove","hello-world");
+}
+
 typedef struct install_as_request{
 	uid_t uid;
 	gid_t gid;
@@ -3386,6 +3411,7 @@ static void service_tests(void){
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated publisher history before end-to-end tests");
 	running_instance_tests(install_path,hash);
 	driving_approval_tests();
+	interrupted_install_test(install_path);
 	destructive_data_negative_tests(install_path);
 }
 

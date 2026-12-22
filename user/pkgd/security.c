@@ -21,10 +21,11 @@ void pkgd_test_policy_invalid(int bus,bool invalid){
 
 static bool policy_valid(int bus){
 	ipcbus_value*info=NULL;int64_t owner=-1,mode=0777;bool valid=false;
-	if(conf_namespace_info(bus,PKGD_SECURITY_NS,&info)==0)
-		valid=ipcbus_value_as_int(ipcbus_value_get(info,"owner"),&owner)&&!owner&&
-			ipcbus_value_as_int(ipcbus_value_get(info,"mode"),&mode)&&!(mode&077)&&
-			ipcbus_value_count(ipcbus_value_get(info,"parents"))==0;
+	/* A policy that could not be read keeps its own error, and allows nothing either. */
+	if(conf_namespace_info(bus,PKGD_SECURITY_NS,&info)<0)return false;
+	valid=ipcbus_value_as_int(ipcbus_value_get(info,"owner"),&owner)&&!owner&&
+		ipcbus_value_as_int(ipcbus_value_get(info,"mode"),&mode)&&!(mode&077)&&
+		ipcbus_value_count(ipcbus_value_get(info,"parents"))==0;
 	ipcbus_value_free(info);
 	if(!valid)errno=EACCES;
 	return valid;
@@ -121,11 +122,22 @@ int pkgd_security_init(int bus){
 	return policy_valid(bus)?0:-1;
 }
 
+static int policy_lookup(int bus,const char*path,bool*allowed){
+	ipcbus_value*value=NULL;
+	*allowed=false;
+	if(!policy_valid(bus)||conf_get(bus,PKGD_SECURITY_NS,path,&value)<0)return -1;
+	(void)ipcbus_value_as_bool(value,allowed);
+	ipcbus_value_free(value);return 0;
+}
+
 static bool policy_bool(int bus,const char*path){
-	ipcbus_value*value=NULL;bool allowed=false;
-	if(policy_valid(bus)&&conf_get(bus,PKGD_SECURITY_NS,path,&value)==0)
-		(void)ipcbus_value_as_bool(value,&allowed);
-	ipcbus_value_free(value);return allowed;
+	bool allowed;
+	return policy_lookup(bus,path,&allowed)==0&&allowed;
+}
+
+/* No trust on record is a rejection; a policy that could not be read is its own failure. */
+static int policy_failure(int error){
+	return !error||error==ENOENT||error==EACCES?EKEYREJECTED:error;
 }
 
 bool pkgd_installer(int bus,uid_t uid){
@@ -195,23 +207,30 @@ done:
 int pkgd_archive_authenticate(int bus,const void*data,size_t length,char signer[65]){
 	zip_source_t*source=NULL;zip_t*archive=NULL;zip_error_t error;
 	ipcbus_value*value=NULL;mbedtls_pk_context key;unsigned char signature[80],digest[32];
-	char id[65],path[80];int result=-1,signature_length,size=0;
+	char id[65],path[80];int result=-1,signature_length,size=0,failure=EKEYREJECTED;
 	if(signer)signer[0]=0;
 	mbedtls_pk_init(&key);zip_error_init(&error);
 	if(!data||length<22||length>PKGD_ARCHIVE_MAX)goto done;
 	if(!(source=zip_source_buffer_create(data,length,0,&error)))goto done;
 	if(!(archive=zip_open_from_source(source,ZIP_RDONLY,&error)))goto done;
 	const char*comment=zip_get_archive_comment(archive,&size,ZIP_FL_ENC_RAW);
-	if(!size){result=policy_bool(bus,"/developer")?0:-1;goto done;}
+	if(!size){
+		bool allowed=false;
+		if(policy_lookup(bus,"/developer",&allowed)<0)failure=policy_failure(errno);
+		else if(allowed)result=0;
+		goto done;
+	}
 	if(!comment||size>256||size<12||memcmp(comment,"AUXPKG1\n",8))goto done;
 	const char*end=memchr(comment+8,'\n',size-8);
 	if(!end||end==comment+8||(size_t)(end-comment-8)>=sizeof(id))goto done;
 	size_t names=(size_t)(end-comment-8);memcpy(id,comment+8,names);id[names]=0;
 	if(!pkgd_identifier_valid(id)||comment[size-1]!='\n')goto done;
 	signature_length=unhex(end+1,size-(size_t)(end-comment)-2,signature,sizeof(signature));
-	if(signature_length<0||!policy_valid(bus))goto done;
+	if(signature_length<0)goto done;
 	snprintf(path,sizeof(path),"/keys/%s",id);
-	if(conf_get(bus,PKGD_SECURITY_NS,path,&value)<0)goto done;
+	if(!policy_valid(bus)||conf_get(bus,PKGD_SECURITY_NS,path,&value)<0){
+		failure=policy_failure(errno);goto done;
+	}
 	size_t pem_length=0;const char*pem=ipcbus_value_as_string(value,&pem_length);
 	if(!pem||!pem_length||pem_length>2048||memchr(pem,0,pem_length)||
 	   mbedtls_pk_parse_public_key(&key,(const unsigned char*)pem,pem_length+1)<0||
@@ -226,6 +245,6 @@ done:
 	if(archive){zip_discard(archive);source=NULL;}
 	if(source)zip_source_free(source);
 	zip_error_fini(&error);
-	if(result<0)errno=EKEYREJECTED;
+	if(result<0)errno=failure;
 	return result;
 }
