@@ -394,6 +394,7 @@ int esysmgr_applet_main(int argc,char**argv){
 	bus_hook=unit_on_change;
 	unit_on_change=on_change;
 	if(load_units(error,sizeof(error),true)){
+		fprintf(stderr, "esysmgr: cannot load units: %s\n", error);
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
 		if(test_mode)test_failed("no units");
 		else if (test_boot)

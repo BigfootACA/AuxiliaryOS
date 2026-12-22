@@ -957,7 +957,13 @@ int bus_prepare_reservations(list_queue*staged){
 		char**paths=service_bus_owned(owned);
 		for(size_t index=0;paths&&paths[index];index++){
 			reservation*entry;
-			if(find_reservation(&prepared_reservations,paths[index])){result=EEXIST;break;}
+			entry = find_reservation(&prepared_reservations, paths[index]);
+			if (entry) {
+				mgr_log(LOG_ERR, "%s: bus-own path %s already belongs to %s",
+					owned->name, paths[index], entry->unit);
+				result = EEXIST;
+				break;
+			}
 			if(!(entry=calloc(1,sizeof(*entry)))){result=ENOMEM;break;}
 			entry->path=strdup(paths[index]);
 			entry->unit=strdup(owned->name);
@@ -967,6 +973,8 @@ int bus_prepare_reservations(list_queue*staged){
 			}
 			if(ipcbus_reserve_path(bus,entry->path,entry->unit,NULL)<0){
 				result=errno;
+				mgr_log(LOG_ERR, "%s: cannot reserve bus-own path %s: %s",
+					owned->name, entry->path, strerror(result));
 				free(entry->path);free(entry->unit);free(entry);
 				break;
 			}

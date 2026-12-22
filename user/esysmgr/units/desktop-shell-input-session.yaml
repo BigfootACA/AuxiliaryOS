@@ -20,10 +20,6 @@ service:
     grants: [accessibility, app-events]
   no-new-privileges: true
   capabilities: [setgid, setuid]
-  bus-own:
-    - /desktop/session
-    - /desktop/session0
-    - /system/desktop-session
   console: log
   actions:
     start:

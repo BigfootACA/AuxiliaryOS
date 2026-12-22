@@ -332,7 +332,8 @@ static char*const desktop_smoke_argv[]={
 	"echo 'desktop smoke window-manager once passed'; "
 	"/bin/window-manager --display 0 --mode mobile --nav gestures --once || exit 76; "
 	"echo 'desktop smoke window-manager mobile once passed'; "
-	"esysctl start desktop-smoke-assistive || exit 73; "
+	"esysctl start desktop-smoke-assistive || { echo DESKTOP_SMOKE_ASSISTIVE_START_FAILED; "
+		"esysctl status desktop-smoke-assistive; exit 73; }; "
 	"assistive_ok=1; "
 	"for i in $(seq 1 100); do "
 		"status=$(esysctl status desktop-smoke-assistive 2>/dev/null) || exit 73; "
@@ -342,7 +343,8 @@ static char*const desktop_smoke_argv[]={
 	"done; "
 	"[ \"$assistive_ok\" = 0 ] || exit 73; "
 	"echo 'desktop smoke assistive once passed'; "
-	"esysctl start desktop-session || exit 87; "
+	"esysctl start desktop-session || { echo DESKTOP_SMOKE_SESSION_START_FAILED; "
+		"esysctl status desktop-session; exit 87; }; "
 	"busctl --timeout 15000 wait /desktop/session Continue || exit 87; "
 	"busctl call /desktop/session Continue || exit 87; "
 	"supervised=0; "
@@ -416,14 +418,17 @@ static char*const bootlogo_handoff_argv[]={
 
 static char*const desktop_shell_input_argv[]={
 	"/bin/sh","-c",
+		"dump_desktop_session(){ echo DESKTOP_SHELL_INPUT_START_FAILED; "
+			"esysctl status desktop-session; "
+			"logctl -l 7 -u desktop-session 2>/dev/null || true; }; "
 		"esysctl stop desktop-session >/dev/null 2>&1 || true; "
 		"marker=/run/desktop-session-shell-input; rm -f \"$marker\"; "
 		"touch \"$marker\" || exit 1; "
-		"esysctl start desktop-session || { rm -f \"$marker\"; exit 1; }; "
+		"esysctl start desktop-session || { dump_desktop_session; rm -f \"$marker\"; exit 1; }; "
 		"for i in $(seq 1 100); do "
 			"logctl -l 7 -u desktop-session 2>/dev/null | "
 				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null && { rm -f \"$marker\"; exit 0; }; "
-			"status=$(esysctl status desktop-session 2>/dev/null) || { rm -f \"$marker\"; exit 1; }; "
+			"status=$(esysctl status desktop-session 2>/dev/null) || { dump_desktop_session; rm -f \"$marker\"; exit 1; }; "
 		"echo \"$status\" | grep -F 'status: stopped (success)' >/dev/null && { "
 			"logctl -l 7 -u desktop-session 2>/dev/null | "
 				"grep -F 'DESKTOP_SHELL_INPUT_OK' >/dev/null; result=$?; "
@@ -435,7 +440,7 @@ static char*const desktop_shell_input_argv[]={
 			"rm -f \"$marker\"; exit 1; "
 		"}; "
 			"sleep 0.1; "
-		"done; rm -f \"$marker\"; exit 1",
+		"done; dump_desktop_session; rm -f \"$marker\"; exit 1",
 	NULL,
 };
 
