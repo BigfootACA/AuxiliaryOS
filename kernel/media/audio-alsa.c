@@ -20,6 +20,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 
@@ -1040,8 +1041,13 @@ static int alsa_pcm_close(file*fo){
 	mutex_lock_uninterruptible(&pcm->lock);
 	pcm->closing=true;
 	alsa_pcm_wake_data(pcm);
-	while(pcm->refs)wait_queue_wait_guarded(&pcm->ref_wait,&pcm->lock);
 	mutex_unlock(&pcm->lock);
+	wait_event(&pcm->ref_wait,({
+		mutex_lock_uninterruptible(&pcm->lock);
+		bool done=!pcm->refs;
+		mutex_unlock(&pcm->lock);
+		done;
+	}));
 	alsa_close_stream(pcm);
 	free(pcm);
 	return 0;
