@@ -19,9 +19,9 @@ FOCUS_TRACE = "/tmp/ktest-assistive-focus"
 
 
 def traced_focus(line):
-    """A trace line names the control's position first; it stays across tree redraws, the node id does not."""
-    match = re.match(r'^(\d+) window (\d+) node \d+ (\S.* focused ".*?)\r?$', line)
-    return f"window {match[2]} node {match[1]} {match[3]}" if match else None
+    """A trace line puts the control's position before the event; a redrawn control has a new node id."""
+    match = re.match(r'^\d+ (window \d+ node \d+ \S.* focused ".*?)\r?$', line)
+    return match[1] if match else None
 
 
 class EventStream:
