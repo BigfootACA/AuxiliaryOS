@@ -367,15 +367,17 @@ static int call(const char*path,const char*name,ipcbus_writer*w){
 	return r?:status<0?-status:0;
 }
 
-static int list_mode(const char*path,const char*name,unsigned*mode){
+static int list_mode(const char*path,const char*name,unsigned*mode,char service[64]){
 	ipcbus_entry*entry=NULL;
 	const ipcbus_perm*perm;
 	int r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,false,&entry);
 	if(r)return r;
 	spinlock_lock(&entry->lock);
 	perm=ipcbus_entry_perm_locked(entry);
-	if(perm)*mode=perm->mode;
-	else r=ENOENT;
+	if(perm){
+		*mode=perm->mode;
+		strlcpy(service,perm->service,64);
+	}else r=ENOENT;
 	spinlock_unlock(&entry->lock);
 	ipcbus_entry_put(entry);
 	return r;
@@ -622,6 +624,7 @@ static int thermal_bus_test(void){
 	bool published=false,cooling_published=false,writable,sensor_registered=false;
 	bool sensor_dev_registered=false,high_only_registered=false,high_only_dev_registered=false;
 	unsigned mode;
+	char service[64];
 	#define no_threshold (*no_threshold_p)
 	property_value=zalloc(8192);
 	reply_data=zalloc(1024*sizeof(*reply_data));
@@ -794,10 +797,10 @@ static int thermal_bus_test(void){
 	}
 	snprintf(cooling_path+strlen(cooling_path),
 		sizeof(cooling_path)-strlen(cooling_path),"/cooling0");
-	check(!list_mode(zone_path,"SetTrip",&mode)&&mode==0500,
+	check(!list_mode(zone_path,"SetTrip",&mode,service)&&mode==0500&&!service[0],
 		"SetTrip publishes an explicit owner-only method mode");
-	check(!list_mode(cooling_path,"SetCooling",&mode)&&mode==0500,
-		"SetCooling publishes an explicit owner-only method mode");
+	check(!list_mode(cooling_path,"SetCooling",&mode,service)&&mode==0555&&!strcmp(service,"powerd"),
+		"SetCooling is reserved to the power service");
 	if(!check(!get(zone_path,"Info",&value),"read zone Info"))goto out;
 	check(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL)&&
 		!strcmp(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL),
