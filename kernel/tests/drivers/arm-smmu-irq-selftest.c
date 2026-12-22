@@ -410,8 +410,18 @@ static int smmu_irq_domain_free_case(void){
 	domain->owns_context=true;
 	domain->allocation_refs=1U;
 	fixture->hw.context_owned[1]=true;
+	fixture->hw.base=fixture->registers;
+	fixture->hw.size=sizeof(fixture->registers);
+	fixture->hw.pgshift=12U;
+	fixture->hw.numpage=2U;
+	uint32_t sctlr=smmu_context_base(&fixture->hw,1U)+SMMU_CB_SCTLR;
+	smmu_write(&fixture->hw,sctlr,SMMU_SCTLR_M);
 	smmu_domain_free(&domain->core);
 	domain=NULL;
+	if(fixture->hw.context_owned[1]||smmu_read(&fixture->hw,sctlr)){
+		r=smmu_irq_fail("disable and release the context bank with its domain");
+		goto out;
+	}
 	if(fixture->hw.irq_count!=1U){
 		r=smmu_irq_fail("release a context IRQ with its domain");
 		goto out;

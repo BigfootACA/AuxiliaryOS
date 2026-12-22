@@ -502,6 +502,26 @@ out:
 	return error;
 }
 
+/* Domain teardown disables owned banks and synchronizes the global TLB.
+ * Start with translation enabled so that an omitted disable is visible. */
+static int domain_registers(arm_smmu_hw*hw){
+	hw->pgshift=12U;
+	hw->numpage=2U;
+	hw->size=(hw->numpage+hw->num_context_banks)<<hw->pgshift;
+	hw->base=zalloc(hw->size);
+	if(!hw->base)return ENOMEM;
+	for(unsigned i=0;i<hw->num_context_banks;i++)
+		smmu_write(hw,smmu_context_base(hw,i)+SMMU_CB_SCTLR,SMMU_SCTLR_M);
+	return 0;
+}
+
+static bool domain_banks_released(arm_smmu_hw*hw){
+	for(unsigned i=0;i<hw->num_context_banks;i++)
+		if(hw->context_owned[i]||smmu_read(hw,smmu_context_base(hw,i)+SMMU_CB_SCTLR))
+			return false;
+	return true;
+}
+
 static int private_domains(void){
 	arm_smmu_hw*hw=zalloc(sizeof(*hw));
 	driver private_driver={.features={.private_iommu=true}};
@@ -512,6 +532,7 @@ static int private_domains(void){
 	mutex_init(&hw->lock,"smmu-private-test");
 	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	if(domain_registers(hw)){error=ENOMEM;goto out;}
 	iommu_provider provider={.private=hw};
 	a=smmu_domain_alloc(&provider,&consumer,NULL,0);
 	b=smmu_domain_alloc(&provider,&consumer,NULL,0);
@@ -530,7 +551,8 @@ out:
 	if(shared)smmu_domain_free(shared);
 	if(b)smmu_domain_free(b);
 	if(a)smmu_domain_free(a);
-	for(unsigned i=0;i<3U;i++)if(hw->context_owned[i])error=EIO;
+	if(!error&&!domain_banks_released(hw))error=EIO;
+	free(hw->base);
 	free(hw);
 	return error;
 }
@@ -561,6 +583,7 @@ static int adreno_context_banks(void){
 	mutex_init(&hw->lock,"smmu-adreno-test");
 	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	if(domain_registers(hw)){error=ENOMEM;goto out;}
 	iommu_provider provider={.private=hw};
 	a=smmu_domain_alloc(&provider,&gmu,NULL,0);
 	b=smmu_domain_alloc(&provider,&gpu,NULL,0);
@@ -575,6 +598,8 @@ out:
 	if(c)smmu_domain_free(c);
 	if(b)smmu_domain_free(b);
 	if(a)smmu_domain_free(a);
+	if(!error&&!domain_banks_released(hw))error=EIO;
+	free(hw->base);
 	free(hw);
 	free(storage);
 	return error;
@@ -738,6 +763,7 @@ static int display_domains(void){
 	mutex_init(&hw->lock,"smmu-display-test");
 	hw->dev=&test->owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	if(domain_registers(hw)){error=ENOMEM;goto out;}
 	iommu_provider provider={.private=hw};
 	a=smmu_domain_alloc(&provider,&test->unsecure,NULL,0);
 	b=smmu_domain_alloc(&provider,&test->secure,NULL,0);
@@ -754,7 +780,8 @@ out:
 	if(shared)smmu_domain_free(shared);
 	if(b)smmu_domain_free(b);
 	if(a)smmu_domain_free(a);
-	for(unsigned i=0;i<3U;i++)if(hw->context_owned[i])error=EIO;
+	if(!error&&!domain_banks_released(hw))error=EIO;
+	free(hw->base);
 	free(test);
 	return error;
 }
