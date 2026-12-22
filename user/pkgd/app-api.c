@@ -184,8 +184,7 @@ static int app_request_options(
 		if(ipcbus_value_type(headers)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
 		count=ipcbus_value_count(headers);
 		if(count>PKGD_APP_HEADER_MAX){errno=E2BIG;return -1;}
-		if(!count)return 0;
-		if(!(request->headers=calloc(count,sizeof(*request->headers))))return -1;
+		if(count&&!(request->headers=calloc(count,sizeof(*request->headers))))return -1;
 		request->header_count=count;
 		for(size_t index=0;index<count;index++){
 			const char*name=ipcbus_value_key_at(headers,index);

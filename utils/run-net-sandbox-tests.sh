@@ -32,7 +32,7 @@ if [ -z "$GUEST_QEMU_CPU" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -m 512M -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
-CALLS=34
+CALLS=35
 LOGDIR="$(mktemp -d "$BUILD_DIR/net-sandbox-tests.XXXXXX")"||exit 2
 GUEST_LOG="$LOGDIR/guest.log"
 EDGE_LOG="$LOGDIR/server-edge.log"
@@ -154,7 +154,7 @@ expect toolarge errno:27
 for name in badchunk badcrlf clte;do expect "$name" errno:71;done
 # The limits of a request, and one that just fits.
 for name in bigbody manyheaders;do expect "$name" errno:7;done
-for name in toolong longname longername;do expect "$name" errno:22;done
+for name in toolong noheaders longname longername;do expect "$name" errno:22;done
 expect limitsok status:404
 # The certificate of the server.
 expect tlsname errno:13

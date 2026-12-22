@@ -53,6 +53,8 @@ local function cases(ports)
 	add("clte", edge .. "/clte")
 	-- The limits of a request, and one that just fits.
 	add("toolong", edge .. "/refused", "GET", {timeout_ms = 60000})
+	-- No headers is no reason to skip the options after them.
+	add("noheaders", edge .. "/refused", "GET", {headers = {}, timeout_ms = 60000})
 	add("bigbody", edge .. "/refused", "POST", {body = string.rep("a", 65537)})
 	local many = {}
 	for index = 1, 9 do many["X-Test-" .. index] = "a" end
