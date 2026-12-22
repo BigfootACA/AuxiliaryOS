@@ -61,19 +61,54 @@ typedef struct qcom_icc_fixture_result{
 #include"qcom-icc-fixtures/kaanapali-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
+extern const unsigned char _binary_maili_icc_posted_dtb_start[];
+extern const unsigned char _binary_maili_icc_posted_dtb_end[];
+extern const unsigned char _binary_hawi_icc_posted_dtb_start[];
+extern const unsigned char _binary_hawi_icc_posted_dtb_end[];
+
 static bool fixture_explicit(void){
 	const char*line=cmdline_get();
-	return line&&strstr(line,"driver_selftest=qcom-icc-dt");
+	const char*argument=line;
+	while(argument&&*argument){
+		if(!strncmp(argument,"driver_selftest=",16)){
+			argument+=16;
+			while(*argument&&*argument!=' '){
+				size_t length=strcspn(argument,", ");
+				if(length==strlen("qcom-icc-dt")&&
+					!strncmp(argument,"qcom-icc-dt",length))return true;
+				argument+=length;
+				if(*argument==',')argument++;
+			}
+		}
+		argument=strchr(argument,' ');
+		if(argument)argument++;
+	}
+	return false;
 }
 
 static int fixture_read(const char*path,fdt*tree,size_t*size){
 	file*source=NULL;
 	void*data=NULL;
 	int r=file_open(NULL,&source,path,FILE_READ);
-	if(r)return r;
-	r=file_read_all(source,&data,size);
-	file_unref(source);
-	if(r)return r;
+	if(r==ENOENT){
+		const unsigned char*begin,*end;
+		if(!strcmp(path,"/tests/icc/maili-mainline.dtb")){
+			begin=_binary_maili_icc_posted_dtb_start;
+			end=_binary_maili_icc_posted_dtb_end;
+		}else if(!strcmp(path,"/tests/icc/hawi-mainline.dtb")){
+			begin=_binary_hawi_icc_posted_dtb_start;
+			end=_binary_hawi_icc_posted_dtb_end;
+		}else return r;
+		if((uintptr_t)end<=(uintptr_t)begin)return EINVAL;
+		*size=(uintptr_t)end-(uintptr_t)begin;
+		if(!(data=mm_mem_alloc(*size)))return ENOMEM;
+		log_info("ICC DT: using compiled posted fixture for %s",path);
+	}else{
+		if(r)return r;
+		r=file_read_all(source,&data,size);
+		file_unref(source);
+		if(r)return r;
+	}
 	if(*size<sizeof(struct fdt_header)||fdt_check_header(data)||
 	   fdt_totalsize(data)>(int)*size){
 		mm_mem_free(data);
@@ -368,8 +403,9 @@ static int fixture_soc(const char*soc,const qcom_icc_expected_fabric*expected,si
 			return 0;
 		}
 		log_error("ICC DT: cannot load %s: %s",path,strerror(r));
+		(*failed)++;
 		free(result);
-		return 1;
+		return r;
 	}
 	errors+=fixture_validate(tree,expected,expected_count,result,true);
 	errors+=fixture_routes(routes,route_count,result);
@@ -405,7 +441,8 @@ static int fixture_l3_soc(const qcom_l3_expected_fixture*expected,
 			return 0;
 		}
 		log_error("ICC L3 DT: cannot load %s: %s",path,strerror(r));
-		return 1;
+		(*failed)++;
+		return r;
 	}
 	#define l3_check(c,...) do{ \
 		if(c)good++; \
@@ -508,7 +545,7 @@ static int qcom_icc_dt_selftest(void){
 		if(l3&&!r)r=l3;
 	}
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
-	return failed?EIO:0;
+	return r?r:failed?EIO:0;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_icc_dt,"qcom-icc-dt",
