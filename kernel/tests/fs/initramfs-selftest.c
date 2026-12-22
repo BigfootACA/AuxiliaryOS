@@ -168,7 +168,8 @@ static int policy_owner_denied(file*fo,unsigned what,const file_perm*perm){
 
 static int policy_failure(void){
 	file*root=new_root(),*fo=NULL;
-	fs_driver driver;
+	// deferred writeback may release the filesystem after this returns
+	static fs_driver driver;
 	int r;
 	if(!root)return ENOMEM;
 	driver=*root->fs->drv;
