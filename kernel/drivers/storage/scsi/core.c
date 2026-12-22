@@ -43,6 +43,20 @@ static void scsi_flush_in_use(scsi_device*d){
 	if(r&&r!=ENODEV&&r!=ENOMEDIUM)log_warn("%s: cannot write out before removal: %s",d->disk.name,strerror(r));
 }
 
+static bool scsi_disk_remove_busy(scsi_device*d){
+	bool busy;
+	uintn_t flags;
+	if(!d)return false;
+	spinlock_lock(&d->ref_lock);
+	busy=d->users>1;
+	spinlock_unlock(&d->ref_lock);
+	if(busy||(d->type!=SCSI_TYPE_DISK&&d->type!=SCSI_TYPE_ROM))return busy;
+	flags=spinlock_lock_irqsave(&d->disk.lifetime_lock);
+	busy=d->disk.openers||d->disk.in_flight;
+	spinlock_unlock_irqrestore(&d->disk.lifetime_lock,flags);
+	return busy||blk_claimed(&d->disk);
+}
+
 void scsi_flush_host(scsi_host*h){
 	scsi_device*d;
 	if(unlikely(!h)||!h->registered)return;
@@ -105,6 +119,12 @@ int scsi_remove_host(scsi_host*h){
 	if(unlikely(!h))RET(EINVAL);
 	if(!h->registered)return 0;
 	scsi_lock_for_remove(&h->scan_lock);
+	/* Check all users before taking the host offline.  A failed unbind must
+	 * leave mounted disks online so their filesystems can continue writing. */
+	for(d=h->devices;d;d=d->next)if(scsi_disk_remove_busy(d)){
+		mutex_unlock(&h->scan_lock);
+		return EBUSY;
+	}
 	if(h->online)for(d=h->devices;d;d=d->next)scsi_flush_in_use(d);
 	scsi_lock_for_remove(&h->lock);
 	h->online=false;

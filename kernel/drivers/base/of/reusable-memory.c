@@ -4,9 +4,10 @@
  * pool to the page allocator and lets a device take contiguous blocks back
  * from it (CMA). AuxOS has no CMA, so boot keeps every pool reserved; once
  * the first probe round is over, a reclaimable pool no driver claimed
- * (of_reserved_memory_claim()) and no active driver-backed consumer names in
- * memory-region goes to the allocator as ordinary RAM. Only the part of a
- * pool that is RAM this boot was given (/memory or the kexec hotplug list)
+ * (of_reserved_memory_claim()) and no active driver-backed consumer of the
+ * pool (including the reserved-memory child itself) goes to the allocator as
+ * ordinary RAM. Only the part of a pool that is RAM this boot was given
+ * (/memory or the kexec hotplug list)
  * and that no other reservation covers is released. Reusable pools drivers
  * keep count in total memory as used, as Linux counts a CMA pool.
  */
@@ -127,6 +128,22 @@ static bool pool_dynamic_flexible(fdt tree,int pool){
 static bool pool_reclaimable(fdt tree,int pool){
 	if(fdt_getprop(tree,pool,"no-map",NULL))return false;
 	return fdt_getprop(tree,pool,"reusable",NULL)||pool_dynamic_flexible(tree,pool);
+}
+
+/* A reserved-memory child can be the device that consumes its own pool. */
+static bool pool_has_consumer(fdt tree,int pool){
+	const char*compatible;
+	int length=0;
+	device*dev;
+	compatible=fdt_getprop(tree,pool,"compatible",&length);
+	for(int offset=0;compatible&&offset<length;){
+		size_t size=strnlen(compatible+offset,(size_t)(length-offset));
+		if(size==(size_t)(length-offset))break;
+		if(strcmp(compatible+offset,"shared-dma-pool"))return true;
+		offset+=(int)size+1;
+	}
+	dev=device_find_by_node(tree,pool);
+	return dev&&dev->driver;
 }
 
 static bool pool_released_locked(int pool){
@@ -386,7 +403,7 @@ static void reclaim_reusable_pools(void){
 			.reusable=fdt_getprop(tree,pool,"reusable",NULL)!=NULL,
 			.dynamic_flexible=pool_dynamic_flexible(tree,pool),
 			.transferred=pool_transferred(tree,pool),
-			.in_use=pool_claimed(pool),
+			.in_use=pool_claimed(pool)||pool_has_consumer(tree,pool),
 		};
 	}
 	mark_pools_in_use(tree,rsv,list,list_count);

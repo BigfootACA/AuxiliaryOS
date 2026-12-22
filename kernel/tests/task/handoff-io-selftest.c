@@ -289,3 +289,65 @@ out:;
 
 REGISTER_DRIVER_SELFTEST(flush_burst,"handoff-io-flush",
 	"parallel post-flushes leave their completion a worker",flush_burst_selftest,SELFTEST_DEFAULT);
+
+typedef struct completion_checkpoint_test{
+	completion started,reached,ready;
+	bool go,stop;
+	int result;
+}completion_checkpoint_test;
+
+static int completion_checkpoint_worker(void*argument){
+	completion_checkpoint_test*test=argument;
+	complete(&test->started);
+	while(!__atomic_load_n(&test->go,__ATOMIC_ACQUIRE))task_yield();
+	test->result=wait_for_completion_handoff_timeout(&test->ready,100);
+	complete(&test->reached);
+	while(!__atomic_load_n(&test->stop,__ATOMIC_ACQUIRE))task_yield();
+	return 0;
+}
+
+static int completion_checkpoint_selftest(void){
+	completion_checkpoint_test test={0};
+	sched_handoff*handoff;
+	task*worker;
+	int r,freeze=EIO,code=0;
+	completion_init(&test.started,"completion-checkpoint-started");
+	completion_init(&test.reached,"completion-checkpoint-reached");
+	completion_init(&test.ready,"completion-checkpoint-ready");
+	complete(&test.ready);
+	handoff=sched_handoff_prepare();
+	if(!handoff)return 0;
+	worker=task_create_kernel_ex("completion-checkpoint",
+		completion_checkpoint_worker,&test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){
+		(void)sched_handoff_destroy(handoff);
+		return ENOMEM;
+	}
+	if((r=task_start(worker))!=0){
+		task_free(worker);
+		(void)sched_handoff_destroy(handoff);
+		return r;
+	}
+	if((r=selftest_wait_completion(&test.started))!=0)goto out;
+	if((r=sched_handoff_begin(handoff,selftest_wait_budget()))!=0)goto out;
+	__atomic_store_n(&test.go,true,__ATOMIC_RELEASE);
+	freeze=sched_handoff_freeze(handoff,selftest_wait_budget());
+	(void)sched_handoff_cancel(handoff);
+	if(!freeze&&selftest_wait_completion(&test.reached))r=EIO;
+	__atomic_store_n(&test.stop,true,__ATOMIC_RELEASE);
+	if(!r)r=task_join(worker,&code);
+	if(!r&&code)r=code;
+	(void)sched_handoff_destroy(handoff);
+	return r?:((freeze||test.result)?EIO:0);
+out:
+	(void)sched_handoff_cancel(handoff);
+	__atomic_store_n(&test.go,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&test.stop,true,__ATOMIC_RELEASE);
+	(void)task_join(worker,&code);
+	(void)sched_handoff_destroy(handoff);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(completion_checkpoint,"completion-checkpoint",
+	"handoff checkpoints run before an already completed timeout wait",
+	completion_checkpoint_selftest,SELFTEST_DEFAULT);

@@ -320,6 +320,7 @@ int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
 	int r;
 	if(unlikely(!c||ms==0))return EINVAL;
 	might_sleep();
+	sched_handoff_checkpoint();
 	flags=spinlock_lock_irqsave(&c->lock);
 	if(c->all||c->done){
 		if(!c->all)c->done--;
@@ -328,7 +329,6 @@ int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
 	}
 	spinlock_unlock_irqrestore(&c->lock,flags);
 	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
-	sched_handoff_checkpoint();
 	start=timer_read_milliseconds();
 	for(;;){
 		wait_queue_entry entry;

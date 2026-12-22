@@ -579,10 +579,7 @@ static int vp_probe(pci_dev*pdev,const struct pci_device_id*id){
 	vp->registered=true;
 	return 0;
 unregister:
-	if((r=virtio_unregister_device(&vp->vdev))!=0){
-		log_error("virtio-pci: refusing cleanup of %s: %s",pdev->name,strerror(r));
-		return r;
-	}
+	(void)virtio_unregister_device(&vp->vdev);
 irq:
 	pci_set_drvdata(pdev,NULL);
 	irq_unregister_handler(vp->irq,vp_interrupt,vp);

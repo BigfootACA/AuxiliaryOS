@@ -47,7 +47,7 @@ static int virtio_probe_driver(virtio_device*vdev,virtio_driver*vdrv){
 	if(!id)return 0;
 	vdev->driver=vdrv;
 	if(vdrv->probe&&(r=vdrv->probe(vdev))!=0){
-		if(!vdev->probe_deferred&&(!vdev->dev||!vdev->dev->remove_pending))
+		if (!vdev->dev || !vdev->dev->remove_pending)
 			vdev->driver = NULL;
 		return r;
 	}
@@ -61,27 +61,17 @@ int virtio_set_status(virtio_device*vdev,uint8_t status){
 	return 0;
 }
 
-int virtio_reset_device(virtio_device*vdev){
-	uint8_t status;
-	if(unlikely(!vdev||!vdev->ops))RET(EINVAL);
+void virtio_reset_device(virtio_device*vdev){
+	if(!vdev||!vdev->ops)return;
 	if(vdev->ops->reset)vdev->ops->reset(vdev);
 	else if(vdev->ops->set_status)vdev->ops->set_status(vdev,0);
-	else return ENOTSUP;
-	status=vdev->ops->get_status?vdev->ops->get_status(vdev):0;
-	if(unlikely(status)){
-		vdev->status=status;
-		return EIO;
-	}
 	vdev->status=0;
-	return 0;
 }
 
 bool virtio_interrupt_begin(virtio_device*vdev){
 	if(unlikely(!vdev))return false;
 	__atomic_add_fetch(&vdev->interrupt_readers,1,__ATOMIC_SEQ_CST);
-	if(unlikely(__atomic_load_n(&vdev->interrupt_closed,__ATOMIC_SEQ_CST)||
-		__atomic_load_n(&vdev->removing,__ATOMIC_ACQUIRE)||
-		__atomic_load_n(&vdev->handoff_closed,__ATOMIC_SEQ_CST))){
+	if(unlikely(__atomic_load_n(&vdev->removing,__ATOMIC_ACQUIRE)||__atomic_load_n(&vdev->handoff_closed,__ATOMIC_SEQ_CST))){
 		__atomic_sub_fetch(&vdev->interrupt_readers,1,__ATOMIC_RELEASE);
 		return false;
 	}
@@ -95,17 +85,6 @@ void virtio_interrupt_end(virtio_device*vdev){
 void virtio_synchronize_interrupts(virtio_device*vdev){
 	if(!vdev)return;
 	while(__atomic_load_n(&vdev->interrupt_readers,__ATOMIC_ACQUIRE))cpu_relax();
-}
-
-void virtio_interrupt_close(virtio_device*vdev){
-	if(!vdev)return;
-	__atomic_store_n(&vdev->interrupt_closed,true,__ATOMIC_SEQ_CST);
-	virtio_synchronize_interrupts(vdev);
-}
-
-void virtio_interrupt_open(virtio_device*vdev){
-	if(!vdev)return;
-	__atomic_store_n(&vdev->interrupt_closed,false,__ATOMIC_RELEASE);
 }
 
 bool virtio_interrupt_queues(virtio_device*vdev){
@@ -166,38 +145,23 @@ int virtio_negotiate_features(virtio_device*vdev,uint64_t wanted){
 	return 0;
 }
 
-int virtio_begin_device(virtio_device*vdev){
-	int r;
-	if(unlikely(!vdev||!vdev->ops||!vdev->ops->get_features))RET(EINVAL);
-	vdev->device_features=vdev->ops->get_features(vdev);
-	if(unlikely(!vdev->legacy&&!(vdev->device_features&BIT(VIRTIO_F_VERSION_1)))){
-		log_warn("virtio: device %u lacks VERSION_1 (features=0x%"FMT_H64")",
-			vdev->device_id,vdev->device_features);
-		RET(ENOTSUP);
-	}
-	if((r=virtio_set_status(vdev,VIRTIO_STATUS_ACKNOWLEDGE))!=0)return r;
-	return virtio_set_status(vdev,
-		VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER);
-}
-
-static void virtio_unlink_device_locked(virtio_device*vdev){
-	virtio_device**it;
-	for(it=&virtio_devices;*it&&*it!=vdev;it=&(*it)->next);
-	if(*it)*it=vdev->next;
-	vdev->next=NULL;
-}
-
 static int virtio_register_device_impl(virtio_device*vdev){
 	virtio_driver*vdrv;
+	virtio_device**it;
 	int r=0;
 	if(unlikely(!vdev||!vdev->ops||!vdev->ops->get_features||!vdev->ops->set_features||!vdev->ops->setup_queue||!vdev->ops->notify_queue))RET(EINVAL);
 	mutex_lock_uninterruptible(&virtio_lifecycle_lock);
 	__atomic_store_n(&vdev->removing,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&vdev->interrupt_closed,false,__ATOMIC_RELEASE);
-	vdev->probe_deferred=false;
 	vdev->remove_prepared=false;
-	if((r=virtio_reset_device(vdev))!=0)goto fail_unlock;
-	if((r=virtio_begin_device(vdev))!=0)goto fail_unlock;
+	virtio_reset_device(vdev);
+	vdev->device_features=vdev->ops->get_features(vdev);
+	if(unlikely(!vdev->legacy&&!(vdev->device_features&BIT(VIRTIO_F_VERSION_1)))){
+		log_warn("virtio: device %u lacks VERSION_1 (features=0x%"FMT_H64")",vdev->device_id,vdev->device_features);
+		r=ENOTSUP;
+		goto fail_unlock;
+	}
+	if((r=virtio_set_status(vdev,VIRTIO_STATUS_ACKNOWLEDGE))!=0)goto fail_unlock;
+	if((r=virtio_set_status(vdev,VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))!=0)goto fail_unlock;
 	for(virtio_device*it=virtio_devices;it;it=it->next)if(it==vdev){
 		r=EEXIST;
 		break;
@@ -215,15 +179,14 @@ static int virtio_register_device_impl(virtio_device*vdev){
 			break;
 		}
 	}
-	if (r && (!vdev->dev || !vdev->dev->remove_pending)&&
-		!vdev->probe_deferred) {
+	if (r && (!vdev->dev || !vdev->dev->remove_pending)) {
 		vdev->driver=NULL;
-		if(vdev->queues){
-			if(virtio_reset_device(vdev)==0)
-				while(vdev->queues)virtio_queue_delete(vdev->queues);
-		}else (void)virtio_reset_device(vdev);
+		while(vdev->queues)virtio_queue_delete(vdev->queues);
+		virtio_reset_device(vdev);
+		for(it=&virtio_devices;*it&&*it!=vdev;it=&(*it)->next);
+		if(*it)*it=vdev->next;
+		vdev->next=NULL;
 	}
-	if(r)virtio_unlink_device_locked(vdev);
 	mutex_unlock(&virtio_lifecycle_lock);
 	return r;
 	fail_unlock:
@@ -268,22 +231,19 @@ int virtio_prepare_remove_device(virtio_device*vdev){
 }
 
 static int virtio_unregister_device_locked(virtio_device*vdev){
+	virtio_device**it;
 	int r;
 	if(!vdev)return EINVAL;
 	if((r=virtio_prepare_remove_locked(vdev))!=0)return r;
 	__atomic_store_n(&vdev->removing,true,__ATOMIC_RELEASE);
 	virtio_synchronize_interrupts(vdev);
 	if(vdev->driver&&vdev->driver->remove)vdev->driver->remove(vdev);
-	if(vdev->queues){
-		if((r=virtio_reset_device(vdev))!=0){
-			__atomic_store_n(&vdev->removing,false,__ATOMIC_RELEASE);
-			return r;
-		}
-		while(vdev->queues)virtio_queue_delete(vdev->queues);
-	}else (void)virtio_reset_device(vdev);
 	vdev->driver=NULL;
-	virtio_unlink_device_locked(vdev);
-	vdev->probe_deferred=false;
+	while(vdev->queues)virtio_queue_delete(vdev->queues);
+	virtio_reset_device(vdev);
+	for(it=&virtio_devices;*it&&*it!=vdev;it=&(*it)->next);
+	if(*it)*it=vdev->next;
+	vdev->next=NULL;
 	vdev->remove_prepared=false;
 	return 0;
 }

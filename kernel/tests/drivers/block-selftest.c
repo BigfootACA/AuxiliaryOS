@@ -337,6 +337,18 @@ static void block_test_nvme_event_hook(nvme_queue*q){
 		complete(block_test_nvme_event_entered);
 }
 
+static void block_test_nvme_io_complete(nvme_queue*q){
+	nvme_completion*completion;
+	uint16_t head,tail;
+	head=q->completion_head;
+	tail=(q->submission_tail+q->depth-1U)%q->depth;
+	completion=&q->completion[head];
+	completion->command_id=q->submission[tail].command_id;
+	completion->status=nvme_le16(q->completion_phase);
+	mem_barrier();
+	(void)nvme_test_irq(q->controller);
+}
+
 static int block_test_nvme_event_task(void*argument){
 	block_nvme_event_work*work=argument;
 	nvme_command command={0};
@@ -558,6 +570,24 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 		return;
 	}
 	controller.namespace_count=1,controller.namespaces[0]=ns;
+	controller.max_transfer=NVME_BOUNCE_SIZE;
+	vec=(bio_vec){.data=data,.len=sizeof(data)};
+	request=(bio){.op=BIO_WRITE,.bytes=sizeof(data),.vecs=&vec,.vec_count=1};
+	ns->disk.openers=1;
+	r=nvme_controller_stop(&controller);
+	check(r==EBUSY&&!controller.stopping&&controller.enabled&&
+		ns->disk.registered,
+		"keep an NVMe disk online when unbind finds an opener");
+	controller.io.test_before_wait=block_test_nvme_io_complete;
+	check(nvme_io_transfer(ns,&request)==0,
+		"allow an NVMe write after a busy unbind");
+	request.op=BIO_READ;
+	check(nvme_io_transfer(ns,&request)==0,
+		"allow an NVMe read after a busy unbind");
+	check(nvme_io_flush(ns)==0,
+		"allow an NVMe flush while the disk remains mounted");
+	ns->disk.openers=0;
+	controller.io.test_before_wait=NULL;
 	mmio_write32(regs+NVME_REG_CC,NVME_CC_ENABLE);
 	mmio_write32(regs+NVME_REG_CSTS,NVME_CSTS_READY);
 	driver.quiesce=nvme_quiesce;

@@ -565,12 +565,18 @@ int nvme_controller_quiesce(nvme_controller*c){
 int nvme_controller_stop(nvme_controller*c){
 	int r,disable_error=0;
 	if(unlikely(!c))return EINVAL;
+	/* Let removal flush dirty media while I/O is still admitted. */
+	if((r=nvme_controller_quiesce(c))!=0){
+		/* A busy disk remains published and must keep working. */
+		if(!mutex_lock_uninterruptible(&c->controller_lock)){
+			c->stopping=false;
+			mutex_unlock(&c->controller_lock);
+		}
+		return r;
+	}
 	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
+	/* No namespace remains published, so close command admission now. */
 	c->stopping=true;
-	mutex_unlock(&c->controller_lock);
-	/* Reject new I/O, then quiesce namespaces before stopping hardware. */
-	if((r=nvme_controller_quiesce(c))!=0)return r;
-	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
 	if(c->bar&&c->enabled){
 		disable_error=nvme_disable(c);
 		if(!nvme_controller_release_allowed(c->enabled,disable_error)){

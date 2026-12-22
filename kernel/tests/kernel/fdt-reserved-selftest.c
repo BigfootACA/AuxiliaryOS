@@ -544,6 +544,25 @@ static driver pending_consumer_driver={
 };
 REGISTER_DRIVER(pending_consumer_driver);
 
+static int driver_owned_pool_probe(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static of_match driver_owned_pool_match[]={
+	{"auxiliaryos,reserved-memory-driver-test",NULL},
+	{NULL,NULL},
+};
+
+static driver driver_owned_pool_driver={
+	.id="fdt-reserved-driver-owned-test",
+	.name="Reserved memory driver-owned test",
+	.type=DRIVER_GENERIC,
+	.of=driver_owned_pool_match,
+	.probe=driver_owned_pool_probe,
+};
+REGISTER_DRIVER(driver_owned_pool_driver);
+
 /*
  * The reclaim keeps a pool claimed before it and gives back one nobody
  * claims; a claim coming after that (a module loaded late) is refused.
@@ -563,6 +582,7 @@ static void reusable_claims(void){
 	of_node dyn_claimed={.fdt=&fdt_address};
 	of_node dyn_pending={.fdt=&fdt_address};
 	of_node fixed_alloc={.fdt=&fdt_address};
+	of_node driver_owned={.fdt=&fdt_address};
 	memory_map dyn_unused_map,dyn_claimed_map,dyn_pending_map,fixed_alloc_map;
 	if(!fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 	unused.node=fdt_path_offset(fdt_address,"/reserved-memory/reusable@70010000");
@@ -579,22 +599,29 @@ static void reusable_claims(void){
 	dyn_claimed.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-claimed");
 	dyn_pending.node=fdt_path_offset(fdt_address,"/reserved-memory/dynamic-pending");
 	fixed_alloc.node=fdt_path_offset(fdt_address,"/reserved-memory/fixed-alloc");
+	driver_owned.node=fdt_path_offset(fdt_address,"/reserved-memory/driver-owned@700b0000");
 	check(unused.node>=0&&claimed.node>=0&&fixed.node>=0&&disabled_pool.node>=0&&
 	      ancestor_disabled.node>=0&&walk_kept.node>=0&&chosen_fb.node>=0&&
 	      multi_a.node>=0&&multi_b.node>=0&&nophandle.node>=0&&
-	      dyn_unused.node>=0&&dyn_claimed.node>=0&&dyn_pending.node>=0&&fixed_alloc.node>=0,
+	      dyn_unused.node>=0&&dyn_claimed.node>=0&&dyn_pending.node>=0&&fixed_alloc.node>=0&&
+	      driver_owned.node>=0,
 	      "find the reusable pool fixtures");
 	if(unused.node<0||claimed.node<0||fixed.node<0||disabled_pool.node<0||
 	   ancestor_disabled.node<0||walk_kept.node<0||chosen_fb.node<0||
 	   multi_a.node<0||multi_b.node<0||nophandle.node<0||
-	   dyn_unused.node<0||dyn_claimed.node<0||dyn_pending.node<0||fixed_alloc.node<0)return;
+	   dyn_unused.node<0||dyn_claimed.node<0||dyn_pending.node<0||fixed_alloc.node<0||
+	   driver_owned.node<0)return;
 	of_reserved_memory_reclaim();
-	check(!mm_physical_managed(0x70020000,0x2000)&&of_reserved_memory_held_pages()==10,
+	check(!mm_physical_managed(0x70020000,0x2000)&&
+	      !mm_physical_managed(0x700b0000,0x2000)&&
+	      of_reserved_memory_held_pages()==12,
 	      "only kept reusable pools stay reserved and count as held");
 	check(mm_physical_managed(0x70010000,0x2000),
 	      "a pool nobody claims goes to the allocator");
 	check(mm_physical_managed(0x700a0000,0x2000),
 	      "a disabled-consumer reusable pool with colliding non-region prop is reclaimed");
+	check(!mm_physical_managed(0x700b0000,0x2000),
+	      "a reserved-memory child with its own compatible and driver stays reserved");
 	check(mm_physical_managed(0x70040000,0x2000),
 	      "a reusable pool under a disabled ancestor container is reclaimed");
 	check(!mm_physical_managed(0x70050000,0x2000),
