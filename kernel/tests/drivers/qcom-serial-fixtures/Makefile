@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 
-QCOM_SERIAL_DT_SOURCE ?= /mnt/remote/linux-mainline
+QCOM_SERIAL_DT_SOURCE ?= $(if $(wildcard /mnt/linux-mainline/arch/arm64/boot/dts/qcom),/mnt/linux-mainline,/mnt/remote/linux-mainline)
 QCOM_SERIAL_DT_POSTED ?=
 QCOM_SERIAL_CPP ?= cpp
 QCOM_SERIAL_DTC ?= dtc

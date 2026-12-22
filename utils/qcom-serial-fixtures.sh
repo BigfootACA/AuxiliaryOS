@@ -4,7 +4,13 @@
 set -eu
 
 out=${1:?usage: $0 OUTPUT_DIR [SOURCE_TREE] [DT_SOURCES]}
-srctree=${2:-/mnt/remote/linux-mainline}
+if [ -n "${2:-}" ];then
+	srctree=$2
+elif [ -d /mnt/linux-mainline/arch/arm64/boot/dts/qcom ];then
+	srctree=/mnt/linux-mainline
+else
+	srctree=/mnt/remote/linux-mainline
+fi
 posted=${3:-}
 dts="$srctree/arch/arm64/boot/dts/qcom"
 cpp=${CPP:-cpp}
@@ -34,7 +40,11 @@ for source do
 	fi
 	$cpp $common $inc -MMD -MP -MF "$out/$name.d" -MT "$out/PLATFORMS" \
 		"$source" -o "$out/$name.pp.dts"
-	$dtc -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts"
+	if ! $dtc -q -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts" 2>/dev/null;then
+		rm -f "$out/$name.dtb" "$out/$name.pp.dts" "$out/$name.d"
+		echo "qcom-serial-fixtures: skipping unbuildable $name" >&2
+		continue
+	fi
 	printf '/fixtures/%s.dtb\n' "$name" >>"$manifest"
 done
 
