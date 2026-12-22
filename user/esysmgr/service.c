@@ -1464,7 +1464,7 @@ static pid_t delegated_session_pid(void){
 
 /* args is the parent's validated command line of a component, unused for a builtin app. */
 static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
-	const char*display,const struct pkgd_builtin*builtin,char**args,int error_fd){
+	const char*display,const struct pkgd_builtin*builtin,char**args,int output,int error_fd){
 	char display_copy[64];
 	char*builtin_argv[4],**argv=args;
 	struct __user_cap_header_struct header={
@@ -1477,6 +1477,12 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 	strlcpy(display_copy,display,sizeof(display_copy));
 	if((error=cgroup_join(cg,0)))goto fail;
 	sigset_t unblocked;
+
+	/* The descriptor itself goes with the others below. */
+	if(output>=0&&(dup2(output,STDOUT_FILENO)<0||dup2(output,STDERR_FILENO)<0)){
+		error=errno;
+		goto fail;
+	}
 
 	sigemptyset(&unblocked);
 	for(int sig=1;sig<32;sig++){
@@ -1583,8 +1589,16 @@ static int delegated_pkgd_prepare_builtin(const char*app){
 	return error;
 }
 
+/* A file the caller opened for writing: the manager opens no path for a component. */
+static bool delegated_output_valid(int fd){
+	struct stat st;
+	int flags=fcntl(fd,F_GETFL);
+	return flags>=0&&!(flags&O_PATH)&&((flags&O_ACCMODE)==O_WRONLY||(flags&O_ACCMODE)==O_RDWR)&&
+		!fstat(fd,&st)&&S_ISREG(st.st_mode);
+}
+
 int service_spawn_delegated(const char*role_name,const char*display,
-	const char*app,ipcbus_view args,uint64_t*handle,pid_t*pid){
+	const char*app,ipcbus_view args,int output,uint64_t*handle,pid_t*pid){
 	const delegated_role*role=delegated_role_find(role_name);
 	const struct pkgd_builtin*builtin=NULL;
 	cgroup_watch*cg=NULL;
@@ -1596,6 +1610,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	char**argv=NULL;
 	if(!role||!delegated_display_identifier(display)||!handle||!pid)return EINVAL;
 	if(role->app&&args.at)return EINVAL;
+	if(output>=0&&(role->app||strcmp(role->name,"assistive")||!delegated_output_valid(output)))return EINVAL;
 	strlcpy(display_copy,display,sizeof(display_copy));
 	display=display_copy;
 	if(role->app){
@@ -1645,7 +1660,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	}
 	if(!child){
 		close(error_fd[0]);
-		delegated_child_run(role,cg,display,builtin,argv,error_fd[1]);
+		delegated_child_run(role,cg,display,builtin,argv,output,error_fd[1]);
 	}
 	delegated_argv_free(argv);
 	close(error_fd[1]);

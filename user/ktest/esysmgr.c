@@ -395,7 +395,7 @@ static void test_delegated_arguments(void){
 	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
 	char unit[4096];
 	size_t used=(size_t)snprintf(unit,sizeof(unit),
-		"name: desktop-session\ntype: service\nrestart: none\nservice:\n  mode: foreground\n  console: log\n"
+		"name: desktop-session\ntype: service\nrestart: none\nservice:\n  mode: foreground\n  console: path\n"
 		"  delegated-roles:\n");
 	for(size_t i=0;i<sizeof(roles)/sizeof(*roles)&&used<sizeof(unit);i++)
 		used+=(size_t)snprintf(unit+used,sizeof(unit)-used,
@@ -408,12 +408,19 @@ static void test_delegated_arguments(void){
 			"      user: \"950\"\n      group: \"989\"\n");
 	(void)call("Stop","desktop-session");
 	unlink(path);
+	/* The session, unprivileged, writes what the harness made for it, on a mount of its own. */
+	(void)mkdir("/run/delegation",0755);
+	check(!mount("tmpfs","/run/delegation","tmpfs",0,NULL)&&!write_file("/run/delegation/output","")&&
+		!chown("/run/delegation/output",950,989),"make the output the fixture hands on");
 	check(used<sizeof(unit)&&!write_file(path,unit)&&!call("DaemonReload",NULL),
 		"load a delegating fixture as desktop-session");
 	check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",30000)&&
 		field_is("desktop-session","result","success"),
 		"every role's listed options reach its component, and nothing else does");
 	check(!delegated_left(),"the session ending stops the components it asked for");
+	/* Busy would mean a descriptor of an output handed over, accepted or refused, was kept. */
+	check(!umount("/run/delegation"),"the manager keeps no descriptor of an output it was handed");
+	(void)rmdir("/run/delegation");
 	unlink(path);
 	if(aliased>0){
 		alias[aliased]=0;

@@ -10,6 +10,10 @@ after:
   - portald
   - app-registry
   - live-wallpaperd
+  - desktop-session-log
+# only a log: the desktop starts without it
+wants:
+  - desktop-session-log
 requires:
   - pkgd
   - confd

@@ -13,17 +13,20 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 #include<unistd.h>
+#include<sys/stat.h>
 
 #define PROGRAM "/bin/delegation-test"
+#define OUTPUT "/run/delegation/output"
 #define LINE_MAX_ARGS 2048U
 
 static int bus=-1;
 static unsigned failures;
 
 /* 0 and the pid and handle, or the errno the manager answered with. */
-static int spawn(const char*role,const char*display,const char*const*args,
-	size_t count,int64_t*pid,int64_t*handle){
+static int spawn_output(const char*role,const char*display,const char*const*args,
+	size_t count,const int*outputs,size_t output_count,int64_t*pid,int64_t*handle){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	int result;
@@ -35,6 +38,13 @@ static int spawn(const char*role,const char*display,const char*const*args,
 	ipcbus_write_array_begin(&writer);
 	for(size_t i=0;i<count;i++)ipcbus_write_string(&writer,args[i]);
 	ipcbus_write_array_end(&writer);
+	/* One descriptor as the manager takes it; more go as the array it must refuse. */
+	if(output_count){
+		ipcbus_write_key(&writer,"output");
+		if(output_count>1)ipcbus_write_array_begin(&writer);
+		for(size_t i=0;i<output_count;i++)ipcbus_write_fd(&writer,outputs[i]);
+		if(output_count>1)ipcbus_write_array_end(&writer);
+	}
 	ipcbus_write_map_end(&writer);
 	if(writer.error)result=writer.error;
 	else if(ipcbus_call_method_writer(bus,"/system/esysmgr","SpawnDelegated",&writer,&reply)<0)result=errno;
@@ -44,6 +54,11 @@ static int spawn(const char*role,const char*display,const char*const*args,
 		!ipcbus_view_int(ipcbus_view_get(reply.value,"handle"),handle)))result=EPROTO;
 	ipcbus_result_release(bus,&reply);
 	return result;
+}
+
+static int spawn(const char*role,const char*display,const char*const*args,
+	size_t count,int64_t*pid,int64_t*handle){
+	return spawn_output(role,display,args,count,NULL,0,pid,handle);
 }
 
 static void stop(int64_t handle){
@@ -100,6 +115,61 @@ static void refused(const char*what,const char*role,const char*const*args,size_t
 	}
 }
 
+static void output_refused(const char*what,const char*role,const int*fds,size_t count){
+	int64_t pid=0,handle=0;
+	int error=spawn_output(role,"80",NULL,0,fds,count,&pid,&handle);
+	if(!error)stop(handle);
+	if(error!=EINVAL){
+		printf("delegation: FAIL %s: %s\n",what,strerror(error));
+		failures++;
+	}
+}
+
+/* The session cannot create files in /run, so these are the harness's. */
+static void outputs(void){
+	int64_t pid=0,handle=0;
+	char got[64]="";
+	int fds[2],pipes[2];
+	int log=open(OUTPUT,O_WRONLY|O_TRUNC|O_CLOEXEC),readable=open(OUTPUT,O_RDONLY|O_CLOEXEC);
+	if(log<0||readable<0||pipe2(pipes,O_CLOEXEC)<0){
+		printf("delegation: FAIL open the output fixtures: %s\n",strerror(errno));
+		failures++;
+		return;
+	}
+	int error=spawn_output("assistive","78",NULL,0,&log,1,&pid,&handle);
+	/* The component says once, on its output, how many other files it holds. */
+	for(unsigned wait=0;!error&&wait<500&&!strchr(got,'\n');wait++){
+		ssize_t length=pread(readable,got,sizeof(got)-1,0);
+		got[length>0?length:0]=0;
+		if(!strchr(got,'\n'))(void)nanosleep(&(struct timespec){.tv_nsec=10000000},NULL);
+	}
+	if(error||strcmp(got,"delegated files 0\n")){
+		printf("delegation: FAIL assistive output: %s, got \"%s\"\n",strerror(error),got);
+		failures++;
+	}
+	if(!error)stop(handle);
+	output_refused("an output for another role","shell",&log,1);
+	output_refused("an output not open for writing","assistive",&readable,1);
+	output_refused("an output that is no regular file","assistive",&pipes[1],1);
+	int named=open(OUTPUT,O_PATH|O_CLOEXEC);
+	output_refused("an output opened as a path only","assistive",&named,1);
+	if(named>=0)close(named);
+	fds[0]=fds[1]=log;
+	output_refused("two outputs","assistive",fds,2);
+	close(log);close(readable);close(pipes[0]);close(pipes[1]);
+}
+
+/* A component given a file as its output reports the descriptors beyond the standard ones. */
+static void report(void){
+	struct stat st,other;
+	unsigned open_files=0;
+	if(fstat(STDOUT_FILENO,&st)<0||!S_ISREG(st.st_mode))return;
+	for(int fd=3;fd<1024;fd++)
+		if(!fstat(fd,&other)&&other.st_dev==st.st_dev&&other.st_ino==st.st_ino)open_files++;
+	printf("delegated files %u\n",open_files);
+	fflush(stdout);
+}
+
 #define COUNT(array) (sizeof(array)/sizeof(*(array)))
 
 static int call(void){
@@ -149,7 +219,8 @@ static int call(void){
 	refused("another role's option","wm",tail,COUNT(tail),EINVAL);
 	refused("an argument too long","shell",longer,COUNT(longer),E2BIG);
 	refused("too many arguments","shell",many,COUNT(many),E2BIG);
-	/* Left running: the unit that asked for it ending takes it along. */
+	outputs();
+	/* Left running:the unit that asked for it ending takes it along. */
 	int64_t left=0,handle=0;
 	if(spawn("wm","77",NULL,0,&left,&handle)){
 		printf("delegation: FAIL a component to leave behind\n");
@@ -161,5 +232,6 @@ static int call(void){
 
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--call"))return call();
+	report();
 	for(;;)pause();
 }

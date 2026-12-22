@@ -414,7 +414,7 @@ extern int service_exit_code(unit*u);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none
 extern int service_cgroup_of_pid(pid_t pid,char*out,size_t len);
 extern int service_spawn_delegated(const char*role,const char*display,
-	const char*app,ipcbus_view args,uint64_t*handle,pid_t*pid);
+	const char*app,ipcbus_view args,int output,uint64_t*handle,pid_t*pid);
 extern int service_signal_delegated(uint64_t handle,int signal_number);
 // service.c: whether that service may make session scopes for user processes
 extern bool service_session_scopes(const char*path);

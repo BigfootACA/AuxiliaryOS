@@ -1,0 +1,13 @@
+name: desktop-session-log
+type: service
+# The desktop session runs unprivileged and cannot create files in /run, only
+# write the one it hands to its assistive component.
+description: The assistive log the desktop session writes
+service:
+  mode: once
+  console: log
+  actions:
+    start:
+      # removed and made anew, so no link is followed and only our own file changes hands
+      execute: [/bin/sh, -c, "f=/run/desktop-session-assistive.log; umask 077; rm -f $f && : >$f && chown -h 950:989 $f && chmod 600 $f"]
+      user: root

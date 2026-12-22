@@ -484,6 +484,10 @@ static char*const desktop_startup_argv[]={
 	"esysctl start emulated-input || exit 91; "
 	"esysctl status emulated-input | grep -q start-waiting || { echo DESKTOP_STARTUP_EARLY_WINDOW; exit 92; }; "
 	"echo DESKTOP_STARTUP_HELD; "
+	/* The desktop starts all the same when the log it hands to assistive cannot be made. */
+	"unit=/etc/esysmgr/units/desktop-session-log.yaml; rm -f $unit; "
+	"printf 'name: desktop-session-log\\ntype: service\\nservice: {mode: once, actions: {start: {command: /bin/false, user: root}}}\\n' >$unit; "
+	"esysctl daemon-reload || exit 98; "
 	"esysctl start desktop-session || exit 93; "
 	"busctl --timeout 60000 wait /desktop/wm/0/ready State || { echo DESKTOP_STARTUP_NO_READY; exit 94; }; "
 	"wm_pid=$(pidof window-manager); "
@@ -494,6 +498,8 @@ static char*const desktop_startup_argv[]={
 	"sleep 6; "
 	"[ \"$(pidof window-manager)\" = \"$wm_pid\" ] || { echo DESKTOP_STARTUP_WM_RESTARTED; exit 96; }; "
 	"pidof emulated-input >/dev/null || { echo DESKTOP_STARTUP_SERVICE_GONE; exit 97; }; "
+	"esysctl status desktop-session-log | grep -q failed || { echo DESKTOP_STARTUP_LOG_MADE; exit 99; }; "
+	"pidof assistive >/dev/null || { echo DESKTOP_STARTUP_NO_ASSISTIVE; exit 100; }; "
 	"echo DESKTOP_STARTUP_OK",
 	"desktop-startup",NULL,
 };

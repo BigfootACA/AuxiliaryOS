@@ -2788,8 +2788,9 @@ fi
 if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	TESTS=$((TESTS+1))
 	# A mode esysmgr does not know boots as usual and only ends at the time limit.
-	missing=$(sed -n '/kernel_test_modes\[\]/,/^};/s/.*,"\(--[a-z-]*\)".*/\1/p' "$TOPDIR/kernel/kernel/test.c"|
-		while read -r mode;do grep -q "\"$mode\"" "$TOPDIR/user/esysmgr/main.c"||printf ' %s' "$mode";done)
+	modes=$(sed -n '/kernel_test_modes\[\]/,/^};/s/.*,"\(--[a-z-]*\)".*/\1/p' "$TOPDIR/kernel/kernel/test.c")
+	missing=$(for mode in $modes;do grep -q "\"$mode\"" "$TOPDIR/user/esysmgr/main.c"||printf ' %s' "$mode";done)
+	[ -n "$modes" ]||missing=" (no mode found in kernel/kernel/test.c)"
 	if [ -z "$missing" ];then
 		say "  ok   esysmgr runs every test mode the kernel passes"
 	else

@@ -483,10 +483,14 @@ static int32_t on_spawn_delegated(int bus,ipcbus_call*call,
 		if(value.at)app=ipcbus_view_string(value,NULL);
 	}
 	ipcbus_view args=ipcbus_view_get(msg->value,"args");
-	/* At most one of app and args, and nothing else. */
-	if(!role||!display||(app&&args.at)||ipcbus_view_count(msg->value)!=(app||args.at?3U:2U))
+	ipcbus_view output=ipcbus_view_get(msg->value,"output");
+	/* The message keeps the descriptor and closes it. */
+	int fd=output.at?ipcbus_view_fd(output):-1;
+	/* At most one of app and args, and nothing else but an output descriptor. */
+	if(!role||!display||(app&&args.at)||(output.at&&fd<0)||
+		ipcbus_view_count(msg->value)!=(app||args.at?3U:2U)+(output.at?1U:0U))
 		return reply_error(call,EINVAL,"role and display are required");
-	error=service_spawn_delegated(role,display,app,args,&handle,&pid);
+	error=service_spawn_delegated(role,display,app,args,fd,&handle,&pid);
 	if(error){
 		mgr_log(LOG_ERR,"delegated %s/%s: %s",role,display,strerror(error));
 		return reply_error(call,error,NULL);

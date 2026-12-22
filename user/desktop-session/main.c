@@ -1044,9 +1044,17 @@ static pid_t desktop_session_posix_spawn_delegated(
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	int64_t pid_value,handle_value;
-	int result;
+	const char*log=getenv("AUX_ACCESSIBILITY_LOG");
+	int result,output=-1;
 	(void)opaque;
 	if(desktop_session_main_bus<0||!role||!display||!handle){errno=EINVAL;return -1;}
+	/* The service manager starts it, so it is handed the log it would have been given here. */
+	if(!strcmp(role,"assistive")&&log&&log[0]&&
+		(output=open(log,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0){
+		static bool warned;
+		if(!warned)aux_log(AUX_LOG_WARN,"desktop-session","assistive log %s: %s",log,strerror(errno));
+		warned=true;
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,role);
@@ -1057,11 +1065,18 @@ static pid_t desktop_session_posix_spawn_delegated(
 		for(size_t index=0;args[index];index++)ipcbus_write_string(&writer,args[index]);
 		ipcbus_write_array_end(&writer);
 	}
+	if(output>=0){
+		ipcbus_write_key(&writer,"output");
+		ipcbus_write_fd(&writer,output);
+	}
 	ipcbus_write_map_end(&writer);
-	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);return -1;}
-	result=ipcbus_call_method_writer(desktop_session_main_bus,
+	if(writer.error){errno=writer.error;result=-1;}
+	else result=ipcbus_call_method_writer(desktop_session_main_bus,
 		"/system/esysmgr","SpawnDelegated",&writer,&reply);
+	int saved=errno;
 	ipcbus_writer_fini(&writer);
+	if(output>=0)close(output);
+	errno=saved;
 	if(result<0){return -1;}
 	if(reply.status<0){errno=-reply.status;ipcbus_result_release(desktop_session_main_bus,&reply);return -1;}
 	if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&pid_value)||
