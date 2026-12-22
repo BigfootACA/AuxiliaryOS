@@ -1180,8 +1180,16 @@ static int ext_create_owner(ext_node*node,const file_perm*perm){
 	ext_super*sb=node->sb;
 	if(perm->acl)return EOPNOTSUPP;
 	if(ext_get_le32(sb->raw_super+72)&&(perm->uid>UINT16_MAX||perm->gid>UINT16_MAX))return EOVERFLOW;
+	uid_t uid=node->uid;
+	gid_t gid=node->gid;
 	node->uid=perm->uid;
 	node->gid=perm->gid;
+	// the inode was charged to the caller, a setgid parent hands it to another group
+	int r=ext_quota_transfer(node,uid,gid);
+	if(r){
+		node->uid=uid,node->gid=gid;
+		return r;
+	}
 	return ext_inode_sync(node);
 }
 
