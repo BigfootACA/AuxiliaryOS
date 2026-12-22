@@ -171,6 +171,9 @@ struct desktop_session_process_ops{
 	int(*authorize_touchpad)(void*opaque,const char*path,pid_t shell);
 };
 
+unsigned desktop_session_display_transport(const desktop_session_display*display);
+int desktop_session_launch_path(char*path,size_t capacity,unsigned transport_index);
+
 struct desktop_session_clock_ops{
 	int(*now_ms)(void*opaque,uint64_t*value);
 	int(*sleep_ms)(void*opaque,unsigned milliseconds);

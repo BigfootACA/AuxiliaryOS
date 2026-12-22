@@ -67,6 +67,9 @@ struct session_mock{
 	pid_t shell_authorize_pid;
 	char first_shell_authorize_path[SESSION_MOCK_TEXT_CAPACITY];
 	pid_t first_shell_authorize_pid;
+	char delegated_roles[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
+	char delegated_displays[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
+	unsigned delegated_count;
 };
 
 static session_mock mock;
@@ -207,6 +210,35 @@ static const desktop_session_process_ops mock_process={
 	.signal_group=mock_signal_group,
 };
 
+static pid_t mock_spawn_delegated(
+	void*opaque,const char*role,const char*display,uint64_t*handle
+){
+	session_mock*state=opaque;
+	pid_t pid;
+	if(state->delegated_count>=SESSION_MOCK_CHILDREN||
+		strlen(role)>=SESSION_MOCK_TEXT_CAPACITY||
+		strlen(display)>=SESSION_MOCK_TEXT_CAPACITY){errno=E2BIG;return -1;}
+	pid=state->next_pid++;
+	state->children[state->child_count++]=(session_mock_child){.pid=pid};
+	strcpy(state->delegated_roles[state->delegated_count],role);
+	strcpy(state->delegated_displays[state->delegated_count],display);
+	state->delegated_count++;
+	if(handle)*handle=(uint64_t)pid+1000U;
+	return pid;
+}
+
+static int mock_signal_delegated(void*opaque,uint64_t handle,int signal_number){
+	(void)opaque;(void)handle;(void)signal_number;
+	return 0;
+}
+
+static const desktop_session_process_ops mock_process_delegated={
+	.spawn_delegated=mock_spawn_delegated,
+	.wait=mock_wait,
+	.signal_group=mock_signal_group,
+	.signal_delegated=mock_signal_delegated,
+};
+
 static bool mock_ready(void*opaque,enum desktop_session_service_id id){
 	session_mock*state=opaque;
 	state->ready_checks++;
@@ -275,7 +307,8 @@ static int add_fixture_display(
 		value->displays=displays,value->display_capacity=capacity;
 	}
 	if(strlen(text)>=sizeof(value->displays[0].text)){errno=ENAMETOOLONG;return -1;}
-	value->displays[value->display_count]=(desktop_session_display){.id=id,.present=true};
+	value->displays[value->display_count]=(desktop_session_display){
+		.id=id,.transport_index=id,.present=true};
 	strcpy(value->displays[value->display_count].text,text);
 	value->display_count++;
 	return 0;
@@ -522,6 +555,47 @@ static void test_display_modes(void){
 		!strcmp(mock.arguments[5][2],"7")&&!strcmp(mock.arguments[5][6],"auto"),
 		"shell and manager on each output receive the same local mode");
 	stop_session();
+}
+
+static void test_transport_routes(void){
+	reset_options(&options);
+	options.once=true;
+	options.no_images=true;
+	options.no_notifications=true;
+	options.no_assistive=true;
+	strcpy(options.mode,"mobile");
+	options.mode_explicit=true;
+	check(add_fixture_display(&options,"0",UINT32_C(0x12345678))==0&&
+		(desktop_session_display_transport(&options.displays[0])==0),
+		"connector identity keeps transport index zero for service routing");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.argument_counts[0]>=5&&
+		!strcmp(mock.arguments[0][2],"0")&&
+		!strcmp(mock.arguments[0][4],"/desktop/wm/0"),
+		"window manager argv uses transport zero while retaining connector identity");
+	check(stop_session()==0,"transport zero direct fixture stops");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_delegated,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.delegated_count&&
+		!strcmp(mock.delegated_displays[0],"0"),
+		"delegated component launch uses transport zero");
+	check(stop_session()==0,"transport zero delegated fixture stops");
+	options.displays[0].transport_index=1;
+	strcpy(options.displays[0].text,"1");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.argument_counts[0]>=5&&
+		!strcmp(mock.arguments[0][2],"1")&&
+		!strcmp(mock.arguments[0][4],"/desktop/wm/1"),
+		"window manager rebuild follows a replugged transport index");
+	check(stop_session()==0,"transport one direct fixture stops");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_delegated,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.delegated_count&&
+		!strcmp(mock.delegated_displays[0],"1"),
+		"delegated component launch follows transport one");
+	check(stop_session()==0,"transport one delegated fixture stops");
 }
 
 static void test_argv_and_optional_service(void){
@@ -1348,6 +1422,7 @@ int main(void){
 	failures+=desktop_session_multimon_selftest();
 	test_argv_and_optional_service();
 	test_display_modes();
+	test_transport_routes();
 	test_late_display();
 	test_output_removal();
 	test_output_relayout();

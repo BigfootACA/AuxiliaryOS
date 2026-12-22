@@ -114,8 +114,21 @@ static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
 	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index].id==display)return true;
+		if(options->displays[index].transport_index==display)return true;
 	return false;
+}
+
+unsigned desktop_session_display_transport(const desktop_session_display*display){
+	return display?display->transport_index:UINT32_MAX;
+}
+
+int desktop_session_launch_path(char*path,size_t capacity,unsigned transport_index){
+	int length;
+	if(!path||!capacity){errno=EINVAL;return -1;}
+	length=snprintf(path,capacity,"/system/desktop-session/%u",transport_index);
+	if(length<0){errno=EIO;return -1;}
+	if((size_t)length>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
 }
 
 int desktop_session_display_add(
@@ -218,6 +231,8 @@ int desktop_session_refresh_displays(
 				display=&options->displays[options->display_count-1U];
 				strncpy(display->key,snapshot->key,sizeof(display->key)-1U);
 			}
+			if(display->transport_index!=snapshot->transport_index)
+				display->relayout=true;
 			display->present=snapshot->present;
 			display->transport_index=snapshot->transport_index;
 			display->attach_generation=snapshot->attach_generation;

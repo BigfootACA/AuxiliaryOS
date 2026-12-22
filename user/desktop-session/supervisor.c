@@ -56,7 +56,7 @@ static const desktop_session_display*session_display_by_id(
 }
 
 static unsigned session_display_transport(const desktop_session_display*display){
-	return display->transport_index||display->id==0?display->transport_index:display->id;
+	return desktop_session_display_transport(display);
 }
 
 static int session_migration_path(
@@ -228,8 +228,8 @@ static unsigned session_unbound_input_display(
 	const desktop_session_options*options
 ){
 	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index].id==0)return 0;
-	return options->displays[0].id;
+		if(options->displays[index].transport_index==0)return 0;
+	return options->displays[0].transport_index;
 }
 
 static const char*session_delegated_role(const desktop_session_service*service){
@@ -264,7 +264,8 @@ static size_t session_build_argv(
 	const char*display=options->displays[service->display_index].text;
 	const char*output_mode=options->displays[service->display_index].mode;
 	const char*mode=output_mode?:options->mode;
-	unsigned display_id=options->displays[service->display_index].id;
+	unsigned transport_index=desktop_session_display_transport(
+		&options->displays[service->display_index]);
 	unsigned input_display_id=session_unbound_input_display(options);
 	size_t count=0;
 	service->touchpad_wm_path[0]='\0';
@@ -314,7 +315,7 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		if(options->hinge[0]&&options->hinge_display==display_id){
+		if(options->hinge[0]&&options->hinge_display==transport_index){
 			count=session_add_arg(arguments,capacity,count,"--hinge");
 			if(count==SIZE_MAX)return SIZE_MAX;
 			count=session_add_arg(arguments,capacity,count,options->hinge);
@@ -395,8 +396,8 @@ static size_t session_build_argv(
 		}
 		for(size_t index=0;index<options->input_count;index++){
 			const desktop_session_input*input=&options->inputs[index];
-			if(input->display_bound&&input->display_id!=display_id)continue;
-			if(!input->display_bound&&display_id!=input_display_id)continue;
+			if(input->display_bound&&input->display_id!=transport_index)continue;
+			if(!input->display_bound&&transport_index!=input_display_id)continue;
 			count=session_add_arg(
 				arguments,capacity,count,
 				input->display_bound?"--input-display":"--input"
@@ -405,7 +406,7 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,input->path);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		if(options->touchpad_output_set&&display_id==0){
+		if(options->touchpad_output_set&&transport_index==0){
 			int length=snprintf(
 				service->touchpad_wm_path,sizeof(service->touchpad_wm_path),
 				WM_BUS_PREFIX "%u",
@@ -571,7 +572,8 @@ static int session_spawn(
 	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}
 	if(role&&session->process->spawn_delegated){
 		if(snprintf(delegated_display,sizeof(delegated_display),"%u",
-			session->options->displays[service->display_index].id)>=
+			desktop_session_display_transport(
+				&session->options->displays[service->display_index]))>=
 			(int)sizeof(delegated_display)){
 			free(arguments);errno=ENAMETOOLONG;return -1;
 		}
@@ -803,8 +805,8 @@ static bool session_options_valid(const desktop_session_options*options){
 	if(options->touchpad_output_set){
 		bool primary=false,target=false;
 		for(size_t index=0;index<options->display_count;index++){
-			primary|=options->displays[index].id==0;
-			target|=options->displays[index].id==options->touchpad_output;
+			primary|=options->displays[index].transport_index==0;
+			target|=options->displays[index].transport_index==options->touchpad_output;
 		}
 		if(!primary||!target||options->touchpad_output==0)return false;
 	}
@@ -813,7 +815,7 @@ static bool session_options_valid(const desktop_session_options*options){
 		if(!options->inputs[input].path||!options->inputs[input].path[0])return false;
 		if(!options->inputs[input].display_bound)continue;
 		for(size_t display=0;display<options->display_count;display++)
-			if(options->displays[display].id==options->inputs[input].display_id)found=true;
+			if(options->displays[display].transport_index==options->inputs[input].display_id)found=true;
 		if(!found)return false;
 	}
 	return true;
@@ -1025,9 +1027,9 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 	if(!session->process->authorize_shell&&!session->process->authorize_touchpad)return;
 	for(size_t i=0;i<session->service_count;i++){
 		desktop_session_service*shell=&session->services[i];
-		unsigned shell_display_id;
+		unsigned shell_transport_index;
 		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired||now<shell->authorize_after)continue;
-		shell_display_id=session->options->displays[shell->display_index].id;
+		shell_transport_index=session->options->displays[shell->display_index].transport_index;
 		for(size_t j=0;j<session->service_count;j++){
 			const desktop_session_service*wm=&session->services[j];
 			bool same_display,target_touchpad;
@@ -1035,9 +1037,9 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 				!wm->running||wm->retired)continue;
 			same_display=wm->display_index==shell->display_index;
 			target_touchpad=session->options->touchpad_output_set&&
-				shell_display_id==0&&
+				shell_transport_index==0&&
 				wm->display_index<session->options->display_count&&
-				session->options->displays[wm->display_index].id==
+				session->options->displays[wm->display_index].transport_index==
 				session->options->touchpad_output;
 			if(same_display){
 				if(!session->process->authorize_shell||wm->pid==shell->authorized_wm)continue;

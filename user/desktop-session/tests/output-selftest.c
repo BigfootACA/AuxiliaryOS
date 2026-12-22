@@ -11,6 +11,8 @@ typedef struct session_output_mock session_output_mock;
 struct session_output_mock{
 	const unsigned*outputs;
 	size_t count;
+	const desktop_session_output*snapshots;
+	size_t snapshot_count;
 	unsigned list_count;
 	int error;
 };
@@ -31,8 +33,23 @@ static int mock_output_list(void*opaque,unsigned*outputs,size_t capacity){
 	return (int)mock->count;
 }
 
+static int mock_output_snapshot(
+	void*opaque,desktop_session_output*outputs,size_t capacity
+){
+	session_output_mock*mock=opaque;
+	if(mock->error){errno=mock->error;return -1;}
+	if(mock->snapshot_count>capacity){errno=ENOSPC;return -1;}
+	memcpy(outputs,mock->snapshots,
+		mock->snapshot_count*sizeof(*outputs));
+	return (int)mock->snapshot_count;
+}
+
 static const desktop_session_output_ops mock_outputs={
 	.list=mock_output_list,
+};
+
+static const desktop_session_output_ops mock_snapshot_outputs={
+	.snapshot=mock_output_snapshot,
 };
 
 static void reset_options(desktop_session_options*options){
@@ -46,6 +63,29 @@ unsigned desktop_session_output_selftest(void){
 	desktop_session_options options={0};
 	session_output_mock mock={.outputs=sparse,.count=sizeof(sparse)/sizeof(sparse[0])};
 	output_failures=0;
+	{
+		char path[64];
+		desktop_session_output snapshots[]={
+			{.key="connector:panel/edid:1",.transport_index=0,.present=true},
+		};
+		mock=(session_output_mock){.snapshots=snapshots,.snapshot_count=1};
+		reset_options(&options);
+		output_check(desktop_session_discover_displays(
+			&options,&mock_snapshot_outputs,&mock)==0&&
+			options.displays[0].transport_index==0&&options.displays[0].id!=0&&
+			!strcmp(options.displays[0].text,"0")&&
+			desktop_session_launch_path(path,sizeof(path),0)==0&&
+			!strcmp(path,"/system/desktop-session/0"),
+			"connector snapshots route output zero while retaining a stable display id");
+		snapshots[0].transport_index=1;
+		output_check(desktop_session_refresh_displays(
+			&options,&mock_snapshot_outputs,&mock)==0&&
+			options.displays[0].transport_index==1&&
+			!strcmp(options.displays[0].text,"1")&&options.displays[0].relayout&&
+			desktop_session_launch_path(path,sizeof(path),1)==0&&
+			!strcmp(path,"/system/desktop-session/1"),
+			"connector replug rebuilds services and LaunchApp paths for transport one");
+	}
 	{
 		struct{char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];uint32_t canary;} guarded;
 		char long_connector[DESKTOP_SESSION_DISPLAY_KEY_MAX+8];

@@ -269,7 +269,7 @@ static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
 	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index].id==display)return true;
+		if(options->displays[index].transport_index==display)return true;
 	return false;
 }
 
