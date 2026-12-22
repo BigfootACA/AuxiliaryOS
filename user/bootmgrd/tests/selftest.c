@@ -9,14 +9,14 @@
 #include"../../../libs/hivex/include/hivex.h"
 #include<conf.h>
 #include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
-#include<pthread.h>
-#include<stdatomic.h>
 #include<unistd.h>
 
 #define TEST_PATH "/test/bootmgr"
@@ -54,14 +54,14 @@ static bool fake_rollback_failure;
 static char set_names[32][16];
 static unsigned set_names_count;
 static unsigned scan_calls;
-static bool fake_conf_ready;
-static int fake_conf_changed=-1;
-static int fake_conf_bus=-1;
-static atomic_bool fake_conf_stop;
-static pthread_t fake_conf_thread;
-static bool fake_conf_thread_started;
-static char fake_conf_order[BOOTMENU_TEXT_MAX*4U];
-static char fake_conf_hidden[BOOTMENU_TEXT_MAX*4U];
+static pid_t fake_conf_pid;
+static int fake_conf_commands=-1;
+static int fake_conf_answers=-1;
+/* Shared with the fake confd process. */
+static struct{
+	char order[BOOTMENU_TEXT_MAX*4U];
+	char hidden[BOOTMENU_TEXT_MAX*4U];
+}*fake_conf;
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
@@ -423,8 +423,8 @@ static int32_t fake_conf_get(int bus,ipcbus_call*call,const ipcbus_message*messa
 	int result;
 	(void)bus,(void)message,(void)userdata;
 	if(!value)return -ENOMEM;
-	if(ipcbus_value_set(value,"order",ipcbus_value_string(fake_conf_order))||
-	   ipcbus_value_set(value,"hidden",ipcbus_value_string(fake_conf_hidden))||
+	if(ipcbus_value_set(value,"order",ipcbus_value_string(fake_conf->order))||
+	   ipcbus_value_set(value,"hidden",ipcbus_value_string(fake_conf->hidden))||
 	   ipcbus_value_set(value,"next_id",ipcbus_value_string(""))){
 		ipcbus_value_free(value);
 		return -ENOMEM;
@@ -439,26 +439,7 @@ static int32_t fake_conf_watch(int bus,ipcbus_call*call,const ipcbus_message*mes
 	return ipcbus_reply(call,0,NULL)<0?-errno:0;
 }
 
-static int fake_conf_start(void){
-	if(fake_conf_ready)return 0;
-	if((fake_conf_bus=ipcbus_create())<0||
-	   ipcbus_create_method(fake_conf_bus,CONF_BUS_PATH,"Get",fake_conf_get,NULL)<0||
-	   ipcbus_create_method(fake_conf_bus,CONF_BUS_PATH,"WatchNamespace",fake_conf_watch,NULL)<0||
-	   (fake_conf_changed=ipcbus_create_channel(
-		fake_conf_bus,TEST_CONF_CHANGED_PATH,"Changed"
-	))<0)return -1;
-	fake_conf_ready=true;
-	return 0;
-}
-
-static void*fake_conf_pump(void*userdata){
-	(void)userdata;
-	while(!atomic_load_explicit(&fake_conf_stop,memory_order_relaxed))
-		if(ipcbus_poll(fake_conf_bus,20)<0&&errno!=EINTR)break;
-	return NULL;
-}
-
-static int fake_conf_publish(const char*path){
+static int fake_conf_emit(int channel,const char*path){
 	ipcbus_value*event=ipcbus_value_map();
 	int result;
 	if(!event)return -1;
@@ -466,9 +447,62 @@ static int fake_conf_publish(const char*path){
 		ipcbus_value_free(event);
 		return -1;
 	}
-	result=ipcbus_send_channel(fake_conf_changed,event);
+	result=ipcbus_send_channel(channel,event);
 	ipcbus_value_free(event);
 	return result;
+}
+
+/* Answers calls and publishes the changes asked for until the test closes its end. */
+static void fake_conf_serve(int commands,int answers){
+	int bus=ipcbus_create(),channel=-1;
+	char answer=bus<0||
+		ipcbus_create_method(bus,CONF_BUS_PATH,"Get",fake_conf_get,NULL)<0||
+		ipcbus_create_method(bus,CONF_BUS_PATH,"WatchNamespace",fake_conf_watch,NULL)<0||
+		(channel=ipcbus_create_channel(bus,TEST_CONF_CHANGED_PATH,"Changed"))<0;
+	struct pollfd ready[2]={{.fd=commands,.events=POLLIN},{.fd=bus,.events=POLLIN}};
+	if(write(answers,&answer,1)!=1||answer)return;
+	for(;;){
+		if(poll(ready,2,-1)<0&&errno!=EINTR)return;
+		if(ipcbus_poll(bus,0)<0&&errno!=EINTR)return;
+		if(!ready[0].revents)continue;
+		char command;
+		if(read(commands,&command,1)!=1)return;
+		answer=fake_conf_emit(channel,command=='o'?"/boot/menu/order":"/boot/menu/hidden")!=0;
+		if(write(answers,&answer,1)!=1)return;
+	}
+}
+
+/*
+ * confd is another process and stays root. A thread would share the callers'
+ * credential changes, and a bus made by root cannot receive after one.
+ */
+static int fake_conf_start(void){
+	int commands[2],answers[2];
+	char answer=1;
+	if(fake_conf_pid>0)return 0;
+	fake_conf=mmap(NULL,sizeof(*fake_conf),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(fake_conf==MAP_FAILED||pipe2(commands,O_CLOEXEC)<0||pipe2(answers,O_CLOEXEC)<0)return -1;
+	if(!(fake_conf_pid=fork())){
+		close(commands[1]),close(answers[0]);
+		fake_conf_serve(commands[0],answers[1]);
+		_exit(0);
+	}
+	close(commands[0]),close(answers[1]);
+	fake_conf_commands=commands[1];
+	fake_conf_answers=answers[0];
+	return fake_conf_pid>0&&read(fake_conf_answers,&answer,1)==1&&!answer?0:-1;
+}
+
+static void fake_conf_end(void){
+	if(fake_conf_pid<=0)return;
+	close(fake_conf_commands),close(fake_conf_answers);
+	while(waitpid(fake_conf_pid,NULL,0)<0&&errno==EINTR){}
+}
+
+static int fake_conf_publish(const char*path){
+	char command=strcmp(path,"/boot/menu/order")?'h':'o',answer=1;
+	if(write(fake_conf_commands,&command,1)!=1||read(fake_conf_answers,&answer,1)!=1)return -1;
+	return answer?-1:0;
 }
 
 static const bootmgrd_ops fake_ops={
@@ -563,8 +597,8 @@ static void test_config_watch(void){
 	bootmenu_list list={0};
 	uint64_t generation=0;
 	unsigned scans=scan_calls;
-	strlcpy(fake_conf_order,"disk2,disk0",sizeof(fake_conf_order));
-	strlcpy(fake_conf_hidden,"disk1",sizeof(fake_conf_hidden));
+	strlcpy(fake_conf->order,"disk2,disk0",sizeof(fake_conf->order));
+	strlcpy(fake_conf->hidden,"disk1",sizeof(fake_conf->hidden));
 	check(server.config_watch>=0&&fake_conf_publish("/boot/menu/hidden")==0,
 		"bootmgrd subscribes to system configuration changes");
 	check(bootmgrd_step(&server,100)==0&&scan_calls>scans,
@@ -573,7 +607,7 @@ static void test_config_watch(void){
 		!strcmp(list.order,"disk2,disk0")&&!strcmp(list.hidden,"disk1"),
 		"runtime order and hidden policy reach published Entries");
 	bootmenu_list_clear(&list);
-	fake_conf_order[0]=fake_conf_hidden[0]=0;
+	fake_conf->order[0]=fake_conf->hidden[0]=0;
 	scans=scan_calls;
 	(void)fake_conf_publish("/boot/menu/order");
 	(void)bootmgrd_step(&server,100);
@@ -625,14 +659,50 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 	}
 }
 
+/*
+ * A bus pool maps only for the identity that made the bus, so another identity
+ * calls through a bus of its own and the daemon only runs as root.
+ */
+static int root_client=-1;
+
+static bool use_own_client(void){
+	int bus=ipcbus_create();
+	if(bus<0)return false;
+	root_client=client;
+	client=bus;
+	return true;
+}
+
+static bool become_root(void){
+	return !seteuid(0)&&!setgid(0)&&!setgroups(0,NULL);
+}
+
 static bool drop_to(gid_t gid,bool group_member){
 	gid_t groups[1]={gid};
 	return !setgroups(group_member?1U:0U,groups)&&
-		!setgid(group_member?gid:(gid_t)65534)&&!seteuid(65534);
+		!setgid(group_member?gid:(gid_t)65534)&&!seteuid(65534)&&use_own_client();
 }
 
 static bool restore_root(void){
-	return !seteuid(0)&&!setgid(0)&&!setgroups(0,NULL);
+	if(!become_root())return false;
+	if(root_client<0)return true;
+	(void)ipcbus_destroy(client);
+	client=root_client;
+	root_client=-1;
+	return true;
+}
+
+static void serve(int timeout_ms){
+	uid_t uid=geteuid();
+	gid_t gid=getegid(),groups[1];
+	int count=getgroups(1,groups);
+	if(!uid){
+		(void)bootmgrd_step(&server,timeout_ms);
+		return;
+	}
+	check(count>=0&&become_root(),"the daemon runs as root");
+	(void)bootmgrd_step(&server,timeout_ms);
+	check(!setgroups((size_t)count,groups)&&!setgid(gid)&&!seteuid(uid),"the caller gets its identity back");
 }
 
 static bool read_dma_handoff(const char*path,char mode[9]){
@@ -703,7 +773,7 @@ static void test_kernel_map_limit(void){
 static bool group_identity(bool primary,bool supplementary){
 	gid_t group=BOOTMGRD_BOOT_GID;
 	return !setgroups(supplementary?1U:0U,&group)&&
-		!setgid(primary?group:(gid_t)65534)&&!seteuid(65534);
+		!setgid(primary?group:(gid_t)65534)&&!seteuid(65534)&&use_own_client();
 }
 
 /* Calls a method of the daemon and runs both ends until it answers. */
@@ -725,7 +795,7 @@ static call_reply call(const char*method,const char*id){
 		return reply;
 	}
 	test_wait_while(!reply.done){
-		(void)bootmgrd_step(&server,20);
+		serve(20);
 		(void)ipcbus_poll(client,0);
 	}
 	return reply;
@@ -782,7 +852,7 @@ static call_reply set_efi(const efi_write*write){
 	ipcbus_writer_fini(&writer);
 	if(r<0)reply.done=true,reply.status=-errno;
 	test_wait_while(!reply.done){
-		(void)bootmgrd_step(&server,20);
+		serve(20);
 		(void)ipcbus_poll(client,0);
 	}
 	return reply;
@@ -817,7 +887,7 @@ static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
 	ipcbus_writer_fini(&writer);
 	if(r<0)reply.done=true,reply.status=-errno;
 	test_wait_while(!reply.done){
-		(void)bootmgrd_step(&server,20);
+		serve(20);
 		(void)ipcbus_poll(client,0);
 	}
 	return reply;
@@ -852,7 +922,7 @@ static call_reply set_efi_batch_invalid(bool missing,size_t count){
 	ipcbus_writer_fini(&writer);
 	if(r<0)reply.done=true,reply.status=-errno;
 	test_wait_while(!reply.done){
-		(void)bootmgrd_step(&server,20);
+		serve(20);
 		(void)ipcbus_poll(client,0);
 	}
 	return reply;
@@ -879,11 +949,6 @@ static void test_entries(void){
 	}
 	check(set_devices(1)==0,"the test counts its own devices");
 	check(fake_conf_start()==0,"the test provides confd's Get and WatchNamespace methods");
-	if(!fake_conf_thread_started){
-		atomic_store_explicit(&fake_conf_stop,false,memory_order_relaxed);
-		if(!pthread_create(&fake_conf_thread,NULL,fake_conf_pump,NULL))fake_conf_thread_started=true;
-	}
-	check(fake_conf_thread_started,"the fake configuration service is ready for synchronous watches");
 	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,"the daemon serves once its first scan is done");
 	{
 		ipcbus_result result={0};
@@ -2261,11 +2326,7 @@ int main(void){
 	test_reset();
 	test_shutdown();
 	bootmgrd_close(&server);
-	if(fake_conf_thread_started){
-		atomic_store_explicit(&fake_conf_stop,true,memory_order_relaxed);
-		pthread_join(fake_conf_thread,NULL);
-	}
-	if(fake_conf_bus>=0)ipcbus_destroy(fake_conf_bus);
+	fake_conf_end();
 	(void)ipcbus_destroy(client);
 	if(failures){
 		printf("bootmgrd selftest: %u failure(s)\n",failures);
