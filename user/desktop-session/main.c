@@ -915,10 +915,13 @@ static void desktop_session_apply_smoke_options(
 	desktop_session_options*options
 )
 {
+#ifdef CONFIG_SELFTEST
 	const char *marker;
+#endif
 
 	if (!options)
 		return;
+#ifdef CONFIG_SELFTEST
 	marker = getenv("AUX_DESKTOP_SESSION_SHELL_INPUT_FILE");
 	if (marker && marker[0] && access(marker, F_OK) == 0) {
 		options->once = true;
@@ -940,6 +943,7 @@ static void desktop_session_apply_smoke_options(
 	options->exercise_handheld = true;
 	options->bootmenu = false;
 	memcpy(options->mode, "handheld", sizeof("handheld"));
+#endif
 }
 
 static int desktop_session_authorize(

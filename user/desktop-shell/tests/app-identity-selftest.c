@@ -149,7 +149,7 @@ static bool signal_probe(pid_t target,unsigned who,bool allowed){
 
 static bool app_target_run(unsigned who,bool peer,int ready,int stop){
 	char byte,report='x';
-	if(setpgid(0,0)||!become_app(who)||prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL))return false;
+	if(setsid()<0||!become_app(who)||prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL))return false;
 	if(peer){
 		pid_t child=fork();
 		if(child==0)_exit(access_all(getppid(),(uintptr_t)&target_value,true,who&WHO_ROOT)&&signal_all(getppid(),true)?0:120);
