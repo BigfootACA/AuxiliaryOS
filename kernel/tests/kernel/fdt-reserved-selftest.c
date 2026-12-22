@@ -37,6 +37,7 @@ static size_t early_span[EARLY_TARGETS];
 static int reserved_tree(fdt tree,unsigned cells,size_t capacity);
 static void check(bool success,const char*description);
 #ifdef __aarch64__
+#define PL011_PHYS 0x09000000ULL
 static bool early_remap_owned,early_remap_sparse,early_remap_accounted,early_remap_released;
 static bool pl011_policy,pl011_direct;
 static bool efi_alias_mapped,efi_exact_policy,efi_fixture_ready;
