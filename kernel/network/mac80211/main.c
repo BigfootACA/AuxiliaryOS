@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"ieee80211_i.h"
 #include<net/if_arp.h>
+#include<kernel/time/timer.h>
 
 static int ieee80211_open(net_device*dev){
 	struct ieee80211_local*l=dev->private;
@@ -26,12 +27,27 @@ static int ieee80211_stop(net_device*dev){
 	ieee80211_abort_scan(l->hw.wiphy);
 	if(l->hw.wiphy->scanning){
 		mutex_unlock(&l->hw.wiphy->lock);
-		flush_delayed_work(&l->scan_work);
+		uint64_t deadline=timer_read_milliseconds()+5000;
+		do{
+			flush_delayed_work(&l->scan_work);
+			mutex_lock_uninterruptible(&l->hw.wiphy->lock);
+			bool scanning=l->hw.wiphy->scanning;
+			mutex_unlock(&l->hw.wiphy->lock);
+			if(!scanning||timer_read_milliseconds()>=deadline)break;
+			task_msleep(1);
+		}while(true);
 		mutex_lock_uninterruptible(&l->hw.wiphy->lock);
 	}
 	if(l->hw.wiphy->scanning){
-		mutex_unlock(&l->hw.wiphy->lock);
-		return EBUSY;
+		uint64_t cookie=l->scan_cookie;
+		uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
+		l->scan_cancelled=true;
+		l->scan_aborted=true;
+		l->scan_complete=true;
+		l->hw_scanning=false;
+		l->scan_cookie=0;
+		spinlock_unlock_irqrestore(&l->scan_lock,flags);
+		cfg80211_scan_done(l->hw.wiphy,cookie,true);
 	}
 	ieee80211_mgd_deauth(l->hw.wiphy,&l->wdev,3);
 	if(l->added&&l->ops->remove_interface)l->ops->remove_interface(&l->hw,&l->vif);

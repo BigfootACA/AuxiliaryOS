@@ -23,13 +23,8 @@ static efi_status append_children(efi_controller_operation*operation){
 efi_status efi_controller_job_identity_check(efi_controller_operation*operation){
 	if(!operation||operation->job_index>=operation->job_count)return EFI_INVALID_PARAMETER;
 	efi_controller_job*job=&operation->jobs[operation->job_index];
-	efi_protocol_view current;
-	efi_status status=efi_protocol_view_get(
-		operation->domain,job->controller,&job->controller_guid,&current
-	);
-	return status==EFI_SUCCESS&&current.handle==job->controller_identity.handle&&
-		current.interface==job->controller_identity.interface&&
-		current.sequence==job->controller_identity.sequence?EFI_SUCCESS:EFI_ABORTED;
+	return efi_protocol_handle_valid(operation->domain,job->controller)?
+		EFI_SUCCESS:EFI_ABORTED;
 }
 
 static efi_status call_driver(

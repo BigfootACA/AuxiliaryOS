@@ -457,8 +457,11 @@ static mm_page_range*compact_any_scan(
 			if(range)return range;
 			last_error=errno?:EBUSY;
 		}
-		if(first>UINTN_MAX-request->alignment_pages)break;
-		first+=request->alignment_pages;
+		/* A failed window may have moved pages without changing the first
+		 * aligned candidate. Skip the whole window before trying again. */
+		if(first>UINTN_MAX-request->pages)break;
+		first+=request->pages;
+		if(!aligned_first(first,request->alignment_pages,&first))break;
 	}
 	*error_out=last_error;
 	return NULL;

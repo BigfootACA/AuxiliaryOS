@@ -5,7 +5,7 @@
 
 bool efi_guest_address_valid(mm_struct*mm,uintn_t address){
 	if(!address||(address&3))return false;
-	return efi_guest_memory_range(mm,address,sizeof(uint32_t),VM_READ|VM_EXEC);
+	return efi_guest_memory_range(mm,address,sizeof(uint32_t),VM_EXEC);
 }
 
 void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame){

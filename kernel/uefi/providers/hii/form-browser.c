@@ -571,11 +571,11 @@ static efi_status browser_commit(
 
 static void callback_regions_release(efi_hii_browser_session*session){
 	if(session->callback_value){
-		(void)efi_domain_release_region(session->hii->domain,session->callback_value);
+		(void)efi_domain_release_region(session->domain,session->callback_value);
 		session->callback_value=NULL;
 	}
 	if(session->callback_request){
-		(void)efi_domain_release_region(session->hii->domain,session->callback_request);
+		(void)efi_domain_release_region(session->domain,session->callback_request);
 		session->callback_request=NULL;
 	}
 	free(session->callback_before_buffer);
@@ -1399,6 +1399,7 @@ static efi_status send_form(
 	if(!session)return EFI_OUT_OF_RESOURCES;
 	session->refs=1;
 	session->hii=hii;
+	session->domain=hii->domain;
 	mutex_init(&session->lock,"efi-form-browser");
 	session->wake=(wait_queue)wait_queue_initiator("efi-form-browser-wake");
 	efi_provider_instance*hii_instance=efi_provider_call_get(

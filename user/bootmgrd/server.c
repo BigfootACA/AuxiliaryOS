@@ -33,6 +33,7 @@ static const bootmenu_entry*bootmgrd_find(const bootmgrd*state,const char*id);
 
 #define BOOTMGRD_ERROR "org.auxiliaryos.bootmgr.Error."
 #define BOOTMGRD_EFI_PATH "/kernel/efi"
+#define BOOTMGRD_AUTOBOOT_WAIT_MS 10000U
 
 static int bootmgrd_reboot(void){
 	ipcbus_writer writer;
@@ -161,12 +162,14 @@ static int bootmgrd_autoboot_configure(bootmgrd*state){
 			"invalid bootmgr.autoboot command line: %s",strerror(r));
 		state->autoboot_pending=true;
 		state->autoboot_deadline_ms=bootmgrd_now_ms();
+		state->autoboot_wait_deadline_ms=state->autoboot_deadline_ms+BOOTMGRD_AUTOBOOT_WAIT_MS;
 		free(cmdline);
 		return 0;
 	}
 	strlcpy(state->autoboot_id,entry,sizeof(state->autoboot_id));
 	state->autoboot_pending=true;
 	state->autoboot_deadline_ms=bootmgrd_now_ms()+(uint64_t)delay*1000U;
+	state->autoboot_wait_deadline_ms=state->autoboot_deadline_ms+BOOTMGRD_AUTOBOOT_WAIT_MS;
 	aux_log(AUX_LOG_NOTICE,"bootmgrd",
 		"autoboot %s scheduled in %u seconds",state->autoboot_id,delay);
 	free(cmdline);
@@ -775,15 +778,28 @@ int bootmgrd_start(bootmgrd*state,const bootmenu_entry*entry){
 }
 
 static void bootmgrd_autoboot_fail(bootmgrd*state,int error,const char*reason){
-	int r;
 	if(!state||state->autoboot_failed)return;
 	state->autoboot_pending=false;
 	state->autoboot_failed=true;
 	aux_log(AUX_LOG_ERR,"bootmgrd","autoboot %s failed: %s",
 		state->autoboot_id[0]?state->autoboot_id:"(invalid)",
 		reason?reason:strerror(error?:EIO));
-	if(state->ops->reboot&&(r=state->ops->reboot())!=0)
-		aux_log(AUX_LOG_ERR,"bootmgrd","autoboot reboot path failed: %s",strerror(r));
+}
+
+static bool bootmgrd_autoboot_wait(bootmgrd*state,int error,const char*reason){
+	uint64_t now=bootmgrd_now_ms();
+	if(!state->autoboot_waiting){
+		state->autoboot_waiting=true;
+		state->autoboot_wait_deadline_ms=now?now+BOOTMGRD_AUTOBOOT_WAIT_MS:0;
+		state->autoboot_deadline_ms=state->autoboot_wait_deadline_ms;
+		state->rescan=true;
+		aux_log(AUX_LOG_NOTICE,"bootmgrd",
+			"autoboot waiting for device enumeration after %s",reason?reason:"failure");
+		return true;
+	}
+	if(!now||!state->autoboot_wait_deadline_ms||now<state->autoboot_wait_deadline_ms)return true;
+	bootmgrd_autoboot_fail(state,error,reason);
+	return false;
 }
 
 static int bootmgrd_autoboot_timeout(const bootmgrd*state){
@@ -803,20 +819,21 @@ static void bootmgrd_autoboot_check(bootmgrd*state){
 	if(timeout>0)return;
 	entry=bootmgrd_find(state,state->autoboot_id);
 	if(!entry){
-		bootmgrd_autoboot_fail(state,ENOENT,"entry was not found after the countdown");
+		(void)bootmgrd_autoboot_wait(state,ENOENT,"entry was not found after enumeration");
 		return;
 	}
 	if(entry->action!=BOOTMENU_ACTION_EFI){
-		bootmgrd_autoboot_fail(state,EINVAL,"entry is not an EFI boot target");
+		(void)bootmgrd_autoboot_wait(state,EINVAL,"entry is not an EFI boot target");
 		return;
 	}
 	if(bootmgrd_start(state,entry)<0){
 		int error=errno?:EIO;
-		bootmgrd_autoboot_fail(state,error,strerror(error));
+		(void)bootmgrd_autoboot_wait(state,error,strerror(error));
 		return;
 	}
 	state->autoboot_started=true;
 	state->autoboot_pending=false;
+	state->autoboot_waiting=false;
 	aux_log(AUX_LOG_NOTICE,"bootmgrd","autoboot %s started",entry->id);
 }
 
@@ -839,6 +856,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	if(!(entry=bootmgrd_find(state,id)))return bootmgrd_reply_error(call,ENOENT);
 	if(bootmgrd_start(state,entry)<0)return bootmgrd_reply_error(call,errno);
 	state->autoboot_pending=false;
+	state->autoboot_waiting=false;
 	state->boot_call=ipcbus_defer(call);
 	return 0;
 }
@@ -872,6 +890,7 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 		bootmgrd_open_client_files(message,config,files)<0||
 		linux_boot_run_fds(config,files[0],files[1],files[2],error,sizeof(error))<0)
 		result=bootmgrd_reply_error(call,errno?:EINVAL);
+	else state->autoboot_pending=false,state->autoboot_waiting=false;
 	free(config);
 	(void)bus;
 	return result;
@@ -883,8 +902,10 @@ static int32_t bootmgrd_on_cancel_autoboot(
 	bootmgrd*state=userdata;
 	(void)bus,(void)message;
 	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
+	if(state->autoboot_started)return bootmgrd_reply_error(call,EBUSY);
 	state->autoboot_pending=false;
 	state->autoboot_deadline_ms=0;
+	state->autoboot_wait_deadline_ms=0;
 	state->autoboot_cancelled=true;
 	aux_log(AUX_LOG_NOTICE,"bootmgrd","autoboot cancelled by the boot menu");
 	return 0;
@@ -1146,7 +1167,6 @@ int bootmgrd_step(bootmgrd*state,int timeout_ms){
 	autoboot_timeout=bootmgrd_autoboot_timeout(state);
 	if(autoboot_timeout>=0&&
 		(timeout_ms<0||autoboot_timeout<timeout_ms))timeout_ms=autoboot_timeout;
-	if(state->runtimes_watch<0&&(timeout_ms<0||timeout_ms>1000))timeout_ms=1000;
 	/* A signal ends the wait, and the caller sees why. */
 	if(poll(ready,count,timeout_ms)<0)return errno==EINTR?0:-1;
 	if(ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;

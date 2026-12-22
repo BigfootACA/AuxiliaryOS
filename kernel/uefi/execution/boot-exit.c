@@ -491,14 +491,14 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	int capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,kexec_arm64_memory(exit->architecture));
 	if(!capture){
 		/* The old native vectors belong to the host and die at commit. Keep the
-		 * continuation window inside the retained Runtime code instead. */
-		exit->mmu.vbar=efi_execution_retained_vectors(exit->runtime);
+		 * continuation window inside the retained Runtime code instead, but
+		 * preserve a vector base the loader explicitly supplied. */
+		if(!exit->mmu.vbar)exit->mmu.vbar=efi_execution_retained_vectors(exit->runtime);
 		if(!exit->mmu.vbar)capture=EFAULT;
-		else log_info("EFI Runtime: retained %s vectors=0x%llx state=0x%llx",
+		else log_debug("EFI Runtime: retained %s vectors=0x%llx state=0x%llx",
 			exit->target.level==KEXEC_LEVEL_EL2?"EL2":"EL1",
 			(unsigned long long)exit->mmu.vbar,
 			(unsigned long long)mm_pinned_phys(exit->runtime->runtime->data));
-		log_flush_sync();
 		if(!capture)capture=kexec_plan_update_target(exit->plan,&exit->target);
 	}
 	if(!capture)capture=efi_arm64_cpu_apply_handoff(image,exit->architecture,&exit->mmu);

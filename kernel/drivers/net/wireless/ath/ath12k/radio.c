@@ -764,12 +764,18 @@ static void radio_work(work_struct*work){
 	}
 	r->stage="runtime regulatory update";
 	if((error=update_regulatory(r)))goto fail;
+	uint64_t timed_out_scan=0;
 	mutex_lock_uninterruptible(&r->hw->wiphy->lock);
 	if(r->scan_cookie&&timer_read_milliseconds()>=r->scan_deadline){
-		if(r->scan_cancelled)error=ETIMEDOUT;
+		if(r->scan_cancelled){
+			timed_out_scan=r->scan_cookie;
+			r->scan_cookie=0;
+			dev_warn(r->ar->mhi.cntrl_dev,"ath12k scan cancellation timed out; completing it aborted");
+		}
 		else cancel_scan(r->hw);
 	}
 	mutex_unlock(&r->hw->wiphy->lock);
+	if(timed_out_scan)ieee80211_scan_completed(r->hw,timed_out_scan,true);
 	if(error)goto fail;
 again:
 	if(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))queue_delayed_work(r->queue,&r->work,10);

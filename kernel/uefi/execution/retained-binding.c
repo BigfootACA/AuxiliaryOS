@@ -73,13 +73,13 @@ static efi_status retained_prepare_locked(efi_domain*domain,bool*created){
 	mm_pinned_region*memory[]={
 		binding->runtime->code,binding->runtime->dispatch,binding->runtime->thunks,binding->runtime->data
 	};
-	const efi_memory_type types[]={efi_rs_code,efi_rs_data,efi_rs_code,efi_rs_data};
+	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_code,efi_rs_data};
 	/* Wrapper instructions and vectors are RX; SetVirtualMap updates the
 	 * wrapper's context in the adjacent RW dispatch table. */
 	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE,VM_READ|VM_EXEC,VM_READ|VM_WRITE};
 #else
 	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->dispatch,binding->runtime->data};
-	const efi_memory_type types[]={efi_rs_code,efi_rs_data,efi_rs_data};
+	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_data};
 	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE,VM_READ|VM_WRITE};
 #endif
 	for(size_t i=0;i<ARRAY_SIZE(memory);i++){
@@ -152,6 +152,12 @@ efi_status efi_execution_retained_prepare_for_exit(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
 	efi_status status=retained_prepare_locked(domain,&created);
 	mutex_unlock(&domain->lifecycle_lock);
+	if(status==EFI_SUCCESS){
+		mutex_lock_uninterruptible(&domain->lock);
+		domain->retained_prepare_failed=false;
+		domain->retained_prepare_status=EFI_SUCCESS;
+		mutex_unlock(&domain->lock);
+	}
 	return status==EFI_SUCCESS&&created?EFI_INVALID_PARAMETER:status;
 }
 

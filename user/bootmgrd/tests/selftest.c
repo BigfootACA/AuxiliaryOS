@@ -1074,9 +1074,11 @@ static void test_autoboot(void){
 	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
+	server.autoboot_wait_deadline_ms=0;
 	server.autoboot_pending=true;
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
+	server.autoboot_waiting=false;
 	{
 		reply=call("CancelAutoboot",NULL);
 		check(reply.done&&!reply.status&&!server.autoboot_pending,
@@ -1114,15 +1116,30 @@ static void test_autoboot(void){
 	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
+	server.autoboot_wait_deadline_ms=0;
 	server.autoboot_pending=true;
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
+	server.autoboot_waiting=false;
 	check(!bootmgrd_step(&server,0)&&server.autoboot_started&&server.child>0,
 		"start unattended boot from bootmgrd without a GUI");
+	reply=call("CancelAutoboot",NULL);
+	check(reply.done&&reply.status==-EBUSY&&server.autoboot_started,
+		"CancelAutoboot rejects a request after unattended boot has started");
 	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
 	check(!server.child&&server.autoboot_failed&&
-		autoboot_reboots==1,
-		"a returned unattended image logs failure and requests reboot");
+		autoboot_reboots==0,
+		"a returned unattended image logs failure and stays at the boot menu");
+	strlcpy(server.autoboot_id,"missing",sizeof(server.autoboot_id));
+	server.autoboot_deadline_ms=0;
+	server.autoboot_wait_deadline_ms=0;
+	server.autoboot_pending=true;
+	server.autoboot_started=false;
+	server.autoboot_failed=false;
+	server.autoboot_waiting=true;
+	check(!bootmgrd_step(&server,0)&&!server.autoboot_pending&&server.autoboot_failed&&
+		autoboot_reboots==0,
+		"an exhausted autoboot enumeration window stops without rebooting");
 }
 
 static void test_boot(void){

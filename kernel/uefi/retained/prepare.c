@@ -249,6 +249,7 @@ uintn_t efi_retained_vectors(efi_retained_runtime*runtime){
 		EFI_RETAINED_VECTOR_TABLE_OFFSET:0;
 }
 
+#if defined(CONFIG_SELFTEST)
 efi_status efi_retained_invoke(
 	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 ){
@@ -276,3 +277,4 @@ efi_status efi_retained_invoke(
 	);
 	return status;
 }
+#endif

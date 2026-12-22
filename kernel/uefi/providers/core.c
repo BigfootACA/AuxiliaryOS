@@ -20,7 +20,8 @@ typedef enum efi_provider_activity{
 }efi_provider_activity;
 
 static void provider_destroy(efi_domain*domain,efi_provider_instance*instance){
-	instance->ops->destroy(domain,instance->state);
+	if(instance->state&&instance->ops->destroy)
+		instance->ops->destroy(domain,instance->state);
 	free(instance);
 }
 

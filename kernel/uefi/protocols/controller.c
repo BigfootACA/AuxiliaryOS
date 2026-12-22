@@ -15,7 +15,7 @@ efi_status efi_protocol_handle_identity_get(
 ){
 	if(!domain||!handle||!guid||!view)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
-	efi_status status=EFI_ABORTED;
+	efi_status status=EFI_NOT_FOUND;
 	if(efi_protocol_live(domain)){
 		efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,NULL);
 		if(entry){

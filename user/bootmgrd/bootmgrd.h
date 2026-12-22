@@ -118,10 +118,12 @@ typedef struct bootmgrd{
 	/* The unattended boot deadline and its terminal result. */
 	char autoboot_id[BOOTMENU_ID_MAX];
 	uint64_t autoboot_deadline_ms;
+	uint64_t autoboot_wait_deadline_ms;
 	bool autoboot_pending;
 	bool autoboot_cancelled;
 	bool autoboot_started;
 	bool autoboot_failed;
+	bool autoboot_waiting;
 }bootmgrd;
 
 /* Serves at path (BOOTMGR_BUS_PATH for NULL) once a first scan is done. */

@@ -275,6 +275,10 @@ struct efi_domain{
 	unsigned cache_hint_count;
 	uintn_t last_memory_map_key;
 	efi_domain_runtime_phase runtime_phase;
+	/* Retained Runtime preparation is retried only at ExitBootServices after
+	 * a normal AllocatePages/AllocatePool path observed a failure. */
+	bool retained_prepare_failed;
+	efi_status retained_prepare_status;
 	list*images;
 	list*initrd_sources;
 	uintn_t initrd_handle;

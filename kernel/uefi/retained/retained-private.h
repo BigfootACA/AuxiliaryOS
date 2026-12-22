@@ -35,8 +35,10 @@ extern uintn_t efi_retained_wrapper(efi_retained_runtime*runtime,efi_retained_me
 extern efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_guid*guid,const char16*name,
 	const void*data,size_t size);
 extern uintn_t efi_retained_vectors(efi_retained_runtime*runtime);
+#if defined(CONFIG_SELFTEST)
 extern efi_status efi_retained_invoke(
 	efi_retained_runtime*runtime,efi_retained_method method,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 );
+#endif
 
 #endif

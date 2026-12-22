@@ -128,6 +128,10 @@ struct efi_wifi_station{
 	uint64_t seen_generation;
 	uint64_t missing_generation;
 	unsigned missing_count;
+	uintn_t*teardown_guards;
+	size_t teardown_guard_count;
+	size_t teardown_guard_limit;
+	bool teardown_guard_overflow;
 	bool removed;
 	ipcbus_kconn*bus;
 	ipcbus_ksub*events;
@@ -162,7 +166,7 @@ extern void efi_wifi_test_claimed_hook(int(*claimed)(efi_domain*domain));
 #endif
 extern void efi_wifi_destroy_stations(efi_domain*domain,efi_wifi_state*state);
 extern void efi_wifi_station_put(efi_wifi_station*station);
-extern void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child);
+extern efi_status efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child);
 extern void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station);
 extern void efi_wifi_credential_clear(efi_wifi_station*station);
 extern void efi_wifi_operation_scrub(efi_wifi_operation*operation);

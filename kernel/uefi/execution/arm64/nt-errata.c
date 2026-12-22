@@ -277,6 +277,32 @@ static const char*redirect_transfer(const winload*image){
 			}
 		}
 	}
+	/* Keep the original placement as a compatibility fallback. Some winload
+	 * images have no zero-filled executable slack after a section, while the
+	 * baseline patch placed the blob immediately before the transfer target. */
+	for(size_t i=0;i<ARRAY_SIZE(transfers);i++){
+		uint64_t function=text+transfers[i].offset;
+		uint64_t end=MIN(function+CALL_SEARCH,image->base+image->size-sizeof(uint32_t));
+		for(uint64_t call=function;call<end;call+=sizeof(uint32_t)){
+			uint32_t insn,next;
+			if(!read32(image,call,&insn)||insn!=branch_link(call,function))continue;
+			if(!read32(image,call+sizeof(insn),&next)||next!=transfers[i].next)continue;
+			if(function<image->base+blob)continue;
+			uint64_t copy=function-blob;
+			if(!span(image,copy,blob)||!branch_reachable(call,copy))continue;
+			if(!transfer(image,copy,(void*)efi_nt_errata_blob,blob,true) ||
+				!write32(image,call,branch_link(call,copy)))return NULL;
+			for(uint64_t address=copy;address<copy+blob;){
+				void*target;
+				size_t size;
+				if(!page_access(image,address,&target,&size))return NULL;
+				size=MIN(size,copy+blob-address);
+				cache_inv_ins(target,size);
+				address+=size;
+			}
+			return transfers[i].release;
+		}
+	}
 	return NULL;
 }
 

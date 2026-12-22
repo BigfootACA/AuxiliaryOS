@@ -611,10 +611,11 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 	list*l,*next;
 	list*detached=NULL;
 	efi_status status=EFI_SUCCESS;
-	efi_protocol_retired_range*ranges=calloc(EFI_PROTOCOL_LIMIT,sizeof(*ranges));
+	efi_protocol_retired_range*ranges=NULL;
 	size_t range_count=0;
+	size_t needed=0;
+	bool direct_release=false;
 	if(!domain)return EFI_INVALID_PARAMETER;
-	if(!ranges)return EFI_OUT_OF_RESOURCES;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(handle)for(l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
@@ -625,22 +626,23 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 			goto done;
 		}
 	}
-	if(!handle)for(l=list_first(domain->protocols);l;l=list_next(l)){
+	/* A domain teardown owns every handle; aliases are detached together and
+	 * must not turn the teardown into a guest-visible access denial. */
+	for(l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
-		if(!entry->owned_handle)continue;
-		if(efi_protocol_backing_alias_except_handle_locked(domain,entry->handle,1,entry->handle)){
-			status=EFI_ACCESS_DENIED;
-			goto done;
-		}
+		if(!entry->owned_handle||(handle&&entry->handle!=handle))continue;
+		if(find_retired_range_locked(domain,entry->handle,1))continue;
+		needed++;
+	}
+	if(needed){
+		ranges=calloc(needed,sizeof(*ranges));
+		direct_release=!ranges;
 	}
 	for(l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
 		if(!entry->owned_handle||(handle&&entry->handle!=handle))continue;
-		if(range_count>=EFI_PROTOCOL_LIMIT){
-			status=EFI_OUT_OF_RESOURCES;
-			goto done;
-		}
 		if(find_retired_range_locked(domain,entry->handle,1))continue;
+		if(!ranges)continue;
 		ranges[range_count].address=entry->handle;
 		ranges[range_count].pages=1;
 		list_obj_add(&domain->protocol_retired,&ranges[range_count].node);
@@ -678,6 +680,13 @@ done:
 	while((l=list_first(detached))){
 		container_val(entry,l,efi_protocol_entry,node);
 		list_obj_strip(&detached,&entry->node);
+		if(direct_release&&entry->owned_handle){
+			mutex_lock_uninterruptible(&domain->lock);
+			efi_status release=efi_protocol_live(domain)?
+				efi_release_owned_locked(domain,entry->handle,1):EFI_SUCCESS;
+			mutex_unlock(&domain->lock);
+			if(release!=EFI_SUCCESS&&status==EFI_SUCCESS)status=release;
+		}
 		efi_protocol_entry_free(entry);
 	}
 	if(removed)efi_protocol_observers_notify(domain,NULL);

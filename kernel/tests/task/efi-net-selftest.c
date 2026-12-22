@@ -493,6 +493,63 @@ done:
 	return result;
 }
 
+static bool test_network_shared_stubs_survive_nic_removal(void){
+	static const net_device_ops ops={.start_xmit=test_nic_xmit};
+	static const uint8_t first_mac[]={2,0,0,0,7,1};
+	static const uint8_t second_mac[]={2,0,0,0,7,2};
+	net_device*first=netdev_alloc(0,"efim7a",&ops);
+	net_device*second=netdev_alloc(0,"efim7b",&ops);
+	efi_domain*domain=NULL;
+	efi_net_state*state=NULL;
+	efi_net_nic*first_nic=NULL,*second_nic=NULL;
+	uintn_t alias=0;
+	bool first_registered=false,second_registered=false,result=false;
+	if(!first||!second)goto done;
+	first->type=second->type=ARPHRD_ETHER;
+	first->addr_len=second->addr_len=ETH_ALEN;
+	memcpy(first->dev_addr,first_mac,sizeof(first_mac));
+	memcpy(second->dev_addr,second_mac,sizeof(second_mac));
+	if(netdev_register(first))goto done;
+	first_registered=true;
+	if(netdev_register(second))goto done;
+	second_registered=true;
+	domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	if(!domain||efi_execution_tables_create(domain)||efi_providers_refresh(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	if(!state)goto done;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(nic,l,efi_net_nic,node);
+		if(nic->ifindex==first->ifindex)first_nic=nic;
+		if(nic->ifindex==second->ifindex)second_nic=nic;
+	}
+	mutex_unlock(&state->lock);
+	if(!first_nic||!second_nic||!second_nic->snp_interface)goto done;
+	efi_simple_network_protocol second_snp={0};
+	memcpy(&second_snp,(void*)mm_phys_to_virt(second_nic->snp_interface),sizeof(second_snp));
+	if(!second_snp.getstatus||efi_protocol_install(
+		domain,&alias,&provider_parent_alias_guid,first_nic->backing,true
+	)!=EFI_SUCCESS)goto done;
+	mutex_lock_uninterruptible(&state->lock);
+	list_obj_strip(&state->nics,&first_nic->node);
+	mutex_unlock(&state->lock);
+	efi_net_nic_destroy(domain,state,first_nic);
+	if(efi_protocol_remove_handle(domain,alias)!=EFI_SUCCESS)goto done;
+	alias=0;
+	efi_protocol_release_deferred(domain);
+	uint64_t status_args[]={second_nic->snp_interface,0,0};
+	efi_status call=invoke_protocol_stub(domain,(uintn_t)second_snp.getstatus,status_args);
+	result=call==EFI_INVALID_PARAMETER&&efi_protocol_handle_valid(domain,second_nic->handle);
+	done:
+	if(alias)efi_protocol_remove_handle(domain,alias);
+	if(domain)destroy_domain(domain);
+	if(first_registered)netdev_unregister(first);
+	if(second_registered)netdev_unregister(second);
+	if(first)netdev_put(first);
+	if(second)netdev_put(second);
+	return result;
+}
+
 static bool test_network_child_provider_destroy_alias(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
 	efi_net_state*state=NULL;
@@ -964,6 +1021,8 @@ static int net_selftest(void){
 		"Network removal retains parent backing while a child alias exists");
 	check(test_network_provider_destroy_alias(),
 		"Network provider teardown retains stubs while a NIC alias exists");
+	check(test_network_shared_stubs_survive_nic_removal(),
+		"removing one NIC and its alias leaves another NIC's shared stub callable");
 	check(test_network_child_provider_destroy_alias(),
 		"Network provider teardown retains stubs while a child alias exists");
 	check(test_network_refresh_alias(),

@@ -12,16 +12,23 @@ static bool output_pointer(mm_struct*mm,uintn_t address,uintn_t*old){
 
 #if defined(HAVE_cpu_context_aarch64)
 static efi_status prepare_retained_allocation(efi_execution*image,efi_service_id service,uintn_t address,size_t pages){
+	mutex_lock_uninterruptible(&image->domain->lock);
+	bool failed=image->domain->retained_prepare_failed;
+	mutex_unlock(&image->domain->lock);
+	if(failed)return EFI_SUCCESS;
 	efi_status status=efi_execution_retained_prepare(image->domain);
 	if(status==EFI_SUCCESS)return status;
 	log_warn("EFI allocation could not prepare retained Runtime: status %#llx",(unsigned long long)status);
-	efi_status rollback=service==EFI_SVC_ALLOCATE_PAGES?
-		efi_domain_free_pages(image->domain,address,pages):efi_domain_free_pool(image->domain,address);
-	if(rollback!=EFI_SUCCESS)
-		log_warn("EFI allocation could not roll back after retained preparation failure: status %#llx",
-			(unsigned long long)rollback);
-	efi_events_signal_group(image->domain,&gEfiEventMemoryMapChangeGuid);
-	return EFI_OUT_OF_RESOURCES;
+	mutex_lock_uninterruptible(&image->domain->lock);
+	if(!image->domain->retained_prepare_failed){
+		image->domain->retained_prepare_failed=true;
+		image->domain->retained_prepare_status=status;
+	}
+	mutex_unlock(&image->domain->lock);
+	(void)service;
+	(void)address;
+	(void)pages;
+	return EFI_SUCCESS;
 }
 #endif
 

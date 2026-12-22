@@ -124,6 +124,19 @@ void efi_wifi_credential_clear(efi_wifi_station*station){
 	if(station)crypto_memzero(&station->credential,sizeof(station->credential));
 }
 
+static void remember_wifi_guard(efi_wifi_station*station,uintn_t backing){
+	if(!station||!backing)return;
+	efi_wifi_state*state=station->state;
+	mutex_lock_uninterruptible(&state->lock);
+	for(size_t i=0;i<station->teardown_guard_count;i++)
+		if(station->teardown_guards[i]==backing)goto done;
+	if(station->teardown_guard_count<station->teardown_guard_limit)
+		station->teardown_guards[station->teardown_guard_count++]=backing;
+	else station->teardown_guard_overflow=true;
+done:
+	mutex_unlock(&state->lock);
+}
+
 #if defined(CONFIG_SELFTEST)&&CONFIG_SELFTEST
 static int(*test_claimed)(efi_domain*domain);
 
@@ -146,37 +159,36 @@ static void release_claim(efi_domain*domain,efi_wifi_station*station,bool held){
 }
 
 static void destroy_station(efi_domain*domain,efi_wifi_station*station){
-	uintn_t*child_guards=calloc(EFI_PROTOCOL_LIMIT,sizeof(*child_guards));
-	size_t child_guard_count=0;
-	bool child_teardown_blocked=false;
 	bool stub_teardown_blocked=false;
 	while(station->children){
 		container_val(child,list_first(station->children),efi_wifi_child,node);
-		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
+		efi_protocol_binding binding={gEfiSupplicantProtocolGuid,child->supplicant};
 
 		list_obj_strip(&station->children,&child->node);
 		efi_status child_status=efi_protocol_remove_binding_guarded(
 			domain,child->handle,&binding,child->backing,1
 		);
 		if(child_status!=EFI_SUCCESS){
-			child_teardown_blocked=true;
-			if(child_guards&&child_guard_count<EFI_PROTOCOL_LIMIT)
-				child_guards[child_guard_count++]=child->backing;
+			remember_wifi_guard(station,child->backing);
 			log_warn("wifi: retaining child protocol during station teardown: %s",
 				efi_status_to_string(child_status));
 		}
-		(void)efi_protocol_close(domain, station->handle,
-					 &gEfiSupplicantServiceBindingProtocolGuid,
-					 station->handle, child->handle);
-		efi_wifi_child_put(domain,station->state,child);
+		(void)efi_protocol_close(domain,station->handle,
+				&gEfiSupplicantServiceBindingProtocolGuid,
+				station->handle,child->handle);
+		uintn_t child_backing=child->backing;
+		efi_status child_free=efi_wifi_child_put(domain,station->state,child);
+		if(child_free!=EFI_SUCCESS&&child_free!=EFI_NOT_FOUND)
+			remember_wifi_guard(station,child_backing);
 	}
 	efi_status handle_status=station->handle?
 		efi_protocol_remove_handle(domain,station->handle):EFI_SUCCESS;
-	stub_teardown_blocked=handle_status!=EFI_SUCCESS;
-	if(handle_status!=EFI_SUCCESS)log_warn(
-		"wifi: retaining station handle after teardown: %s",
-		efi_status_to_string(handle_status)
-	);
+	if(handle_status!=EFI_SUCCESS){
+		stub_teardown_blocked=true;
+		remember_wifi_guard(station,station->backing);
+		log_warn("wifi: retaining station handle after teardown: %s",
+			efi_status_to_string(handle_status));
+	}
 	if(handle_status==EFI_ACCESS_DENIED)
 		efi_protocol_queue_remove_handle(domain,station->handle);
 	if(station->bus)release_claim(domain,station,true);
@@ -185,21 +197,18 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	cfg80211_scan_tracker_put(station->scan_tracker);
 	efi_status backing_free=station->backing?
 		efi_protocol_free_owned_guarded(domain,station->backing,1):EFI_SUCCESS;
+	if(station->backing&&backing_free!=EFI_SUCCESS&&backing_free!=EFI_NOT_FOUND)
+		remember_wifi_guard(station,station->backing);
 	if(station->stubs){
-		if(backing_free!=EFI_SUCCESS&&station->backing){
-			if(child_guards&&child_guard_count<EFI_PROTOCOL_LIMIT)
-				child_guards[child_guard_count++]=station->backing;
-			else if(!child_guards)child_teardown_blocked=true;
-		}
-		if(stub_teardown_blocked||child_teardown_blocked||backing_free!=EFI_SUCCESS)
+		if(station->teardown_guard_overflow)stub_teardown_blocked=true;
+		if(stub_teardown_blocked||station->teardown_guard_count||backing_free!=EFI_SUCCESS)
 			(void)efi_protocol_defer_owned_free_many(
-				domain,station->stubs,1,child_guards,
-				child_guards?child_guard_count:0
+				domain,station->stubs,1,station->teardown_guards,
+				station->teardown_guard_count
 			);
-		else if(!child_teardown_blocked&&backing_free==EFI_SUCCESS)
-			(void)efi_protocol_free_owned_guarded(domain,station->stubs,1);
+		else (void)efi_protocol_free_owned_guarded(domain,station->stubs,1);
 	}
-	free(child_guards);
+	free(station->teardown_guards);
 	efi_wifi_credential_clear(station);
 	crypto_memzero(station,sizeof(*station));
 	free(station);
@@ -214,23 +223,20 @@ void efi_wifi_station_put(efi_wifi_station*station){
 	if(destroy)destroy_station(state->domain,station);
 }
 
-void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child){
-	if(!child)return;
+efi_status efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*child){
+	if(!child)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&state->lock);
 	bool destroy=--child->refs==0;
 	mutex_unlock(&state->lock);
-	if(destroy){
-		efi_status backing_status=efi_protocol_free_owned_guarded(
-			domain,child->backing,1
-		);
-		if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND&&
-			child->station&&child->station->stubs)
-			(void)efi_protocol_defer_owned_free_many(
-				domain,child->station->stubs,1,&child->backing,1
-			);
+	if(!destroy)return EFI_SUCCESS;
+	efi_status backing_status=efi_protocol_free_owned_guarded(domain,child->backing,1);
+	if(backing_status!=EFI_SUCCESS&&backing_status!=EFI_NOT_FOUND)
+		remember_wifi_guard(child->station,child->backing);
+	{
 		crypto_memzero(child,sizeof(*child));
 		free(child);
 	}
+	return backing_status;
 }
 
 static void cancel_station_locked(efi_wifi_state*state,efi_wifi_station*station){
@@ -254,6 +260,12 @@ void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*station){
 static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,uint64_t generation,bool*foreign){
 	efi_wifi_station*station=zalloc(sizeof(*station));
 	if(!station)return ENOMEM;
+	station->teardown_guards=calloc(EFI_PROTOCOL_LIMIT,sizeof(*station->teardown_guards));
+	if(!station->teardown_guards){
+		free(station);
+		return ENOMEM;
+	}
+	station->teardown_guard_limit=EFI_PROTOCOL_LIMIT;
 	station->state=state;
 	station->refs=1;
 	station->seen_generation=generation;
@@ -307,6 +319,7 @@ fail:
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);
+	free(station->teardown_guards);
 	efi_wifi_credential_clear(station);
 	crypto_memzero(station,sizeof(*station));
 	free(station);

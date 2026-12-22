@@ -181,7 +181,11 @@ static int stop_transport(struct ath12k_pci*ar){
 	#else
 	r=stop_mhi(ar);
 	#endif
-	if(r)return r;
+	if(r){
+		int stop_error=ath12k_radio_stop(ar);
+		if(stop_error)dev_warn(ar->mhi.cntrl_dev,"ath12k radio stop after MHI failure: %s",strerror(stop_error));
+		return r;
+	}
 	if((r=pci_clear_master_checked(ar->pdev)))return r;
 	r=ath12k_radio_stop(ar);
 	if(r)return r;

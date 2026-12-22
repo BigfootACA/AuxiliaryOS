@@ -24,6 +24,7 @@ typedef enum efi_form_browser_method{
 typedef struct efi_hii_browser_session{
 	efi_hii_ifr ifr;
 	efi_hii_database*hii;
+	efi_domain*domain;
 	struct efi_hii_browser_session*parent;
 	struct efi_hii_browser_session*retry;
 	task*owner;
