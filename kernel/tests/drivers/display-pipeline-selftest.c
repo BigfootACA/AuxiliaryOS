@@ -101,6 +101,7 @@ static void rate_set_test_timeout(display_rate_transaction*transaction){
 }
 
 static display_pipeline_test_state state;
+static display_bridge pipeline_test_bridges[DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT];
 static display_driver pipeline_test_display_driver={
 	.driver={
 		.id="pipeline-selftest-display",
@@ -1284,7 +1285,6 @@ static int test_bridge_chain(void){
 	display_crtc crtc;
 	display_encoder encoder;
 	display_connector connector;
-	display_bridge bridges[DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT];
 	display_output output;
 	display_timing output_timing;
 	display_mode output_mode;
@@ -1299,7 +1299,7 @@ static int test_bridge_chain(void){
 	memzero(&crtc,sizeof(crtc));
 	memzero(&encoder,sizeof(encoder));
 	memzero(&connector,sizeof(connector));
-	memzero(bridges,sizeof(bridges));
+	memzero(pipeline_test_bridges,sizeof(pipeline_test_bridges));
 	memzero(&output,sizeof(output));
 	CHKRET(display_pipeline_init(&pipeline,&master,"pipeline-bridge-chain"));
 	plane=(display_plane){
@@ -1325,15 +1325,16 @@ static int test_bridge_chain(void){
 	};
 	CHKRET(display_encoder_register(&pipeline,&encoder));
 	CHKRET(display_pipeline_route_add(&plane,&crtc,&encoder));
-	for(size_t i=0;i<ARRAYLEN(bridges);i++){
-		bridges[i]=(display_bridge){
+	for(size_t i=0;i<ARRAYLEN(pipeline_test_bridges);i++){
+		pipeline_test_bridges[i]=(display_bridge){
 			.dev=&dev,
 			.name="chain-bridge",
 			.ops=&bridge_ops,
 		};
-		CHKRET(display_bridge_register(&pipeline,&bridges[i]));
+		CHKRET(display_bridge_register(&pipeline,&pipeline_test_bridges[i]));
 	}
-	for(size_t i=1;i<ARRAYLEN(bridges);i++)bridges[i-1U].next=&bridges[i];
+	for(size_t i=1;i<ARRAYLEN(pipeline_test_bridges);i++)
+		pipeline_test_bridges[i-1U].next=&pipeline_test_bridges[i];
 	connector=(display_connector){
 		.dev=&dev,
 		.name="chain-connector",
@@ -1341,15 +1342,17 @@ static int test_bridge_chain(void){
 		.type=DISPLAY_CONNECTOR_HDMIA,
 		.status=DISPLAY_CONNECTOR_STATUS_CONNECTED,
 		.encoder=&encoder,
-		.bridge=&bridges[0],
+		.bridge=&pipeline_test_bridges[0],
 		.private=&status,
 	};
-	bridges[ARRAYLEN(bridges)-1U].next=&bridges[0];
+	pipeline_test_bridges[ARRAYLEN(pipeline_test_bridges)-1U].next=
+		&pipeline_test_bridges[0];
 	if(display_connector_register(&pipeline,&connector)!=ELOOP)RET(EFAULT);
-	bridges[ARRAYLEN(bridges)-1U].next=NULL;
+	pipeline_test_bridges[ARRAYLEN(pipeline_test_bridges)-1U].next=NULL;
 	CHKRET(display_connector_register(&pipeline,&connector));
-	CHKRET(display_bridge_attach(&encoder,&bridges[0]));
-	for(size_t i=0;i<ARRAYLEN(bridges);i++)if(bridges[i].encoder!=&encoder)RET(EFAULT);
+	CHKRET(display_bridge_attach(&encoder,&pipeline_test_bridges[0]));
+	for(size_t i=0;i<ARRAYLEN(pipeline_test_bridges);i++)
+		if(pipeline_test_bridges[i].encoder!=&encoder)RET(EFAULT);
 	output=(display_output){
 		.pipeline=&pipeline,
 		.dev=&dev,
@@ -1376,16 +1379,18 @@ static int test_bridge_chain(void){
 	CHKRET(display_output_register(&output));
 	CHKRET(display_output_set_timing(&output,0));
 	if(
-		state.bridge_pre_enables!=pre_enables+ARRAYLEN(bridges)||
-		state.bridge_enables!=enables+ARRAYLEN(bridges)
+		state.bridge_pre_enables!=pre_enables+ARRAYLEN(pipeline_test_bridges)||
+		state.bridge_enables!=enables+ARRAYLEN(pipeline_test_bridges)
 	)RET(EFAULT);
 	CHKRET(display_output_disable(&output));
-	if(state.bridge_disables!=disables+ARRAYLEN(bridges))RET(EFAULT);
+	if(state.bridge_disables!=disables+ARRAYLEN(pipeline_test_bridges))RET(EFAULT);
 	CHKRET(display_output_unregister(&output));
-	for(size_t i=0;i<ARRAYLEN(bridges);i++)if(bridges[i].encoder)RET(EFAULT);
+	for(size_t i=0;i<ARRAYLEN(pipeline_test_bridges);i++)
+		if(pipeline_test_bridges[i].encoder)RET(EFAULT);
 	CHKRET(display_pipeline_route_remove(&plane,&crtc,&encoder));
 	CHKRET(display_connector_unregister(&connector));
-	for(size_t i=ARRAYLEN(bridges);i>0;i--)CHKRET(display_bridge_unregister(&bridges[i-1U]));
+	for(size_t i=ARRAYLEN(pipeline_test_bridges);i>0;i--)
+		CHKRET(display_bridge_unregister(&pipeline_test_bridges[i-1U]));
 	CHKRET(display_encoder_unregister(&encoder));
 	CHKRET(display_crtc_unregister(&crtc));
 	CHKRET(display_plane_unregister(&plane));
