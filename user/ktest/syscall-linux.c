@@ -61,6 +61,16 @@ static uint64_t monotonic_ms(void)
 		(uint64_t)ts.tv_nsec / 1000000;
 }
 
+#ifndef SYS_futex
+#if WORD_SIZE==4
+#define SYS_futex 240
+#elif defined(__x86_64__)
+#define SYS_futex 202
+#else
+#define SYS_futex 98
+#endif
+#endif
+
 #define NR_inotify_init1 SYS_inotify_init1
 #define NR_flock SYS_flock
 #define NR_mkdirat SYS_mkdirat
