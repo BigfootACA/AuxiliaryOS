@@ -46,10 +46,11 @@ static int spm_validate(qcom_spm*spm){
 		if(offset&&spm_range(spm,offset,sizeof(uint32_t)))return ERANGE;
 	}
 	if(!data->seq_len)return 0;
-	if(data->seq_len>sizeof(data->seq)||data->seq_len<sizeof(uint32_t))
+	if(data->seq_len>sizeof(data->seq)||!data->seq_len)
 		return ERANGE;
 	if(!data->reg_offset[SPM_REG_SEQ_ENTRY])return ERANGE;
-	if(spm_range(spm,data->reg_offset[SPM_REG_SEQ_ENTRY],data->seq_len))
+	if(spm_range(spm,data->reg_offset[SPM_REG_SEQ_ENTRY],
+		(data->seq_len+sizeof(uint32_t)-1U)&~(sizeof(uint32_t)-1U)))
 		return ERANGE;
 	for(unsigned i=0;i<PM_SLEEP_MODE_NR;i++)
 		if(data->start_index[i]>=data->seq_len)return ERANGE;
@@ -59,11 +60,11 @@ static int spm_validate(qcom_spm*spm){
 static int spm_write_sequence(qcom_spm*spm){
 	const qcom_spm_data*data=spm->data;
 	unsigned base=data->reg_offset[SPM_REG_SEQ_ENTRY];
-	for(unsigned i=0;i+sizeof(uint32_t)<=data->seq_len;i+=sizeof(uint32_t)){
-		uint32_t value=(uint32_t)data->seq[i]|
-			((uint32_t)data->seq[i+1]<<8)|
-			((uint32_t)data->seq[i+2]<<16)|
-			((uint32_t)data->seq[i+3]<<24);
+	unsigned length=(data->seq_len+sizeof(uint32_t)-1U)&~(sizeof(uint32_t)-1U);
+	for(unsigned i=0;i<length;i+=sizeof(uint32_t)){
+		uint32_t value=0;
+		for(unsigned byte=0;byte<sizeof(uint32_t)&&i+byte<data->seq_len;byte++)
+			value|=(uint32_t)data->seq[i+byte]<<(byte*8U);
 		spm_write32(spm,base+i,value);
 	}
 	return 0;
