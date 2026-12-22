@@ -2324,6 +2324,8 @@ static int app_channels_create(int bus){
 	return 0;
 }
 
+#define PKGD_APP_CGROUP "/sys/fs/cgroup/pkgd-app-"
+
 static int app_cgroup_write(const char*path,const char*value){
 	int fd,result=-1;size_t length=strlen(value),used=0;
 	if((fd=open(path,O_WRONLY|O_CLOEXEC))<0)return -1;
@@ -2340,20 +2342,44 @@ done:
 static bool app_cgroup_populated(const char*path){
 	char events[PKGD_PATH_MAX],text[128];int fd;ssize_t length;
 	if(format(events,sizeof(events),"%s/cgroup.events",path)<0)return true;
-	if((fd=open(events,O_RDONLY|O_CLOEXEC))<0)return true;
+	/* The group's owner may have removed it, which it can only do once empty. */
+	if((fd=open(events,O_RDONLY|O_CLOEXEC))<0)return errno!=ENOENT;
 	if(lseek(fd,0,SEEK_SET)<0||(length=read(fd,text,sizeof(text)-1))<0){close(fd);return true;}
 	close(fd);text[length]=0;return strstr(text,"populated 1")!=NULL;
 }
 
 static int app_cgroup_create(pid_t pid,char*out,size_t size){
 	char procs[PKGD_PATH_MAX],value[24];
-	if(format(out,size,"/sys/fs/cgroup/pkgd-app-%u",(unsigned)pid)<0)return -1;
+	if(format(out,size,PKGD_APP_CGROUP "%u",(unsigned)pid)<0)return -1;
 	if(mkdir(out,0755)<0)return -1;
 	if(format(procs,sizeof(procs),"%s/cgroup.procs",out)<0||
 	   format(value,sizeof(value),"%u",(unsigned)pid)<0||app_cgroup_write(procs,value)<0){
 		int saved=errno;(void)rmdir(out);errno=saved;return -1;
 	}
 	return 0;
+}
+
+/* A delegated application stays in the group its launcher chose: that is its identity. */
+static int app_cgroup_find(pid_t pid,char*out,size_t size){
+	char path[64],text[PKGD_PATH_MAX];
+	int fd,saved;
+	ssize_t length;
+	if(format(path,sizeof(path),"/proc/%u/cgroup",(unsigned)pid)<0)return -1;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
+	length=read(fd,text,sizeof(text)-1);
+	saved=errno;
+	close(fd);
+	if(length<0){
+		errno=saved;
+		return -1;
+	}
+	text[length]=0;
+	text[strcspn(text,"\n")]=0;
+	if(strncmp(text,"0::/",4)||!text[4]){
+		errno=EPROTO;
+		return -1;
+	}
+	return format(out,size,"/sys/fs/cgroup%s",text+3);
 }
 
 static int app_cgroup_stop(const char*path,bool force){
@@ -2372,6 +2398,8 @@ static int app_cgroup_stop(const char*path,bool force){
 		}
 		if(app_cgroup_populated(path)){errno=ETIMEDOUT;return -1;}
 	}
+	/* Only a group made here is removed here; its launcher watches a delegated one. */
+	if(strncmp(path,PKGD_APP_CGROUP,strlen(PKGD_APP_CGROUP)))return 0;
 	if(rmdir(path)<0&&errno!=ENOENT){saved=errno;return errno=saved,-1;}
 	return 0;
 }
@@ -2795,6 +2823,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	char allowed[1024];char*args[9];
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1};pid_t child;
+	const bool delegated=attach_fd>=0;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
 	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
@@ -2868,8 +2897,9 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		(void)child_stop(child,true);errno=EACCES;goto done;
 	}
 	close(dropped[0]);dropped[0]=-1;
-	if(app_cgroup_create(child,cgroup,sizeof(cgroup))<0){
-		(void)child_stop(child,true);goto done;
+	if((delegated?app_cgroup_find(child,cgroup,sizeof(cgroup)):
+		app_cgroup_create(child,cgroup,sizeof(cgroup)))<0){
+		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
 	}
 	if(admit_desktop_task(bus,child,uid,id)<0){
 		int saved=errno;(void)app_cgroup_stop(cgroup,true);(void)child_stop(child,true);errno=saved;goto done;
@@ -3252,9 +3282,13 @@ int pkgd_test_launch(void){
 	return result;
 }
 pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
+	return pkgd_test_launch_in(uid,gid,-1);
+}
+pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
 	test_hold_launch=true;
-	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,-1,NULL);
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,attach_fd,NULL);
+	else if(attach_fd>=0)close(attach_fd);
 	test_hold_launch=false;
 	if(!result){
 		launch_reap();

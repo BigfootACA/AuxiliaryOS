@@ -104,6 +104,7 @@ extern uint64_t pkgd_test_instance(const char *id);
 extern int pkgd_test_send_app_event(const char *path);
 extern int pkgd_test_stop(const char *id);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
+extern pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd);
 extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);

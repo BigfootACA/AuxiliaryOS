@@ -1741,14 +1741,16 @@ static void app_identity_tests(const char*source){
 	check(child>0&&child_exit(child)==0,"an app cannot install, remove or clear as its human owner");
 }
 
-static bool app_cgroup_attached(pid_t pid){
+#define DELEGATED_CGROUP "pkgd-test-delegated"
+
+static bool app_cgroup_in(pid_t pid,const char*prefix){
 	char path[64],text[256];int fd;ssize_t length;
 	if(snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid)>=(int)sizeof(path)||
 	   (fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
 	length=read(fd,text,sizeof(text)-1);close(fd);
 	if(length<=0)return false;
 	text[length]=0;
-	return strstr(text,"0::/pkgd-app-")!=NULL;
+	return !strncmp(text,"0::/",4)&&!strncmp(text+4,prefix,strlen(prefix));
 }
 
 static void clear_large_test(void){
@@ -2221,7 +2223,7 @@ static void running_instance_tests(const char*first,const char*hash){
 		pid=pkgd_test_launch_as(TEST_UID,TEST_GID);
 		check(pid>0&&pkgd_test_running("hello-world"),
 			"the first owner can launch while removal awaits approval");
-			if(pid>0)check(app_cgroup_attached(pid),
+			if(pid>0)check(app_cgroup_in(pid,"pkgd-app-"),
 				"launched application is contained by its private cgroup");
 		check(answer_prompt(prompt,1)==0,"approve the first owner's removal");
 	}
@@ -2256,9 +2258,15 @@ static void running_instance_tests(const char*first,const char*hash){
 	check(fd>=0&&pkgd_test_install(fd)==0,"install a package before changing its publisher");
 	if(fd>=0)close(fd);
 	fd=-1;
-	pid=pkgd_test_launch_as(0,0);
+	check(mkdir("/sys/fs/cgroup/" DELEGATED_CGROUP,0755)==0,"create a launcher's application cgroup");
+	fd=open("/sys/fs/cgroup/" DELEGATED_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC);
+	check(fd>=0,"open the launcher's application cgroup");
+	pid=pkgd_test_launch_in(0,0,fd);
+	fd=-1;
 	check(pid>0&&pkgd_test_running("hello-world"),
 		"launch an installed package before changing its publisher");
+	if(pid>0)check(app_cgroup_in(pid,DELEGATED_CGROUP),
+		"a delegated application stays in the cgroup its launcher chose");
 	fd=open(fixture("other-v2.zip"),O_RDONLY|O_CLOEXEC);
 	check(fd>=0&&pkgd_test_install(fd)==0,
 		"an explicit override changes the installed package publisher");
@@ -2268,6 +2276,8 @@ static void running_instance_tests(const char*first,const char*hash){
 		"a publisher-changing override stops the previous application instance");
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
 		"the publisher-changing override reaps the previous application process");
+	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,
+		"stopping a delegated application leaves its cgroup to the launcher");
 	check(pkgd_test_remove("hello-world")==0,"remove the override publisher test package");
 done:
 	if(fd>=0)close(fd);
