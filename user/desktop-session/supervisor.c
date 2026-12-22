@@ -1031,10 +1031,16 @@ static void session_bind_shells(desktop_session*session,uint64_t now){
 		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired||now<shell->authorize_after)continue;
 		shell_transport_index=session->options->displays[shell->display_index].transport_index;
 		for(size_t j=0;j<session->service_count;j++){
-			const desktop_session_service*wm=&session->services[j];
+			desktop_session_service*wm=&session->services[j];
 			bool same_display,target_touchpad;
 			if(wm->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||
 				!wm->running||wm->retired)continue;
+			if(session->process->wm_ready&&!wm->ready){
+				if(session->process->wm_ready(
+					session->backend_opaque,wm->wm_path,wm->pid
+				))wm->ready=true;
+				else continue;
+			}
 			same_display=wm->display_index==shell->display_index;
 			target_touchpad=session->options->touchpad_output_set&&
 				shell_transport_index==0&&

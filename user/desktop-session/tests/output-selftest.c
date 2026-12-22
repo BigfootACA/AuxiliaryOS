@@ -97,6 +97,7 @@ unsigned desktop_session_output_selftest(void){
 			errno==ENAMETOOLONG&&guarded.canary==UINT32_C(0xaaaaaaaa),
 			"connector keys with slash and excess length are rejected without overwriting the key buffer");
 	}
+	mock=(session_output_mock){.outputs=sparse,.count=sizeof(sparse)/sizeof(sparse[0])};
 	desktop_session_options_init(&options);
 	output_check(desktop_session_discover_displays(&options,&mock_outputs,&mock)==0&&
 		options.display_count==3&&

@@ -299,6 +299,8 @@ static int add_fixture_display(
 	desktop_session_options*value,const char*text,unsigned id
 ){
 	desktop_session_display*displays;
+	char*end;
+	unsigned long transport;
 	size_t capacity=value->display_capacity?:4U;
 	if(value->display_count==value->display_capacity){
 		while(capacity<=value->display_count)capacity*=2U;
@@ -307,8 +309,11 @@ static int add_fixture_display(
 		value->displays=displays,value->display_capacity=capacity;
 	}
 	if(strlen(text)>=sizeof(value->displays[0].text)){errno=ENAMETOOLONG;return -1;}
+	errno=0;
+	transport=strtoul(text,&end,10);
+	if(errno||end==text||*end||transport>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	value->displays[value->display_count]=(desktop_session_display){
-		.id=id,.transport_index=id,.present=true};
+		.id=id,.transport_index=(unsigned)transport,.present=true};
 	strcpy(value->displays[value->display_count].text,text);
 	value->display_count++;
 	return 0;
