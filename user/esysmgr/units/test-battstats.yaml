@@ -10,5 +10,5 @@ service:
     grants: [admin]
   actions:
     start:
-      command: /bin/ktests ktest --battstats-cli
+      command: /kifs/bin/ktests ktest --battstats-cli
       user: root
