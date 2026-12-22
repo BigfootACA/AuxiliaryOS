@@ -4143,14 +4143,37 @@ static int shell_push_view(shell_state*state,shell_mobile_view view){
 	return 0;
 }
 
+/*
+ * A paused app may be our child: its stop or end raises SIGCHLD, which would
+ * fail a handheld lifecycle call still waiting with EINTR.
+ */
+static int shell_hold_child_signal(sigset_t*previous){
+	sigset_t child;
+	sigemptyset(&child);
+	sigaddset(&child,SIGCHLD);
+	return sigprocmask(SIG_BLOCK,&child,previous);
+}
+
+/* Restore the mask, keeping the errno of what ran under it. */
+static void shell_release_child_signal(const sigset_t*previous){
+	int saved=errno;
+	(void)sigprocmask(SIG_SETMASK,previous,NULL);
+	errno=saved;
+}
+
 static void shell_go_home(shell_state*state){
 	if(shell_is_handheld(state)){
 		if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&
-			state->handheld.saved_focus)
-			if(gui_wm_client_handheld_lifecycle(
+			state->handheld.saved_focus){
+			sigset_t previous;
+			if(shell_hold_child_signal(&previous)<0)return;
+			int result=gui_wm_client_handheld_lifecycle(
 				state->wm_path,state->handheld.saved_focus,"Resume",
 				state->handheld.pause_generation?:1U
-			)<0)return;
+			);
+			shell_release_child_signal(&previous);
+			if(result<0)return;
+		}
 		shell_handheld_neutralize_inputs(state);
 		(void)desktop_shell_handheld_cancel_overlay(&state->handheld);
 		shell_destroy_handheld_overlay(state);
@@ -9016,28 +9039,27 @@ struct shell_handheld_pause_rollback{
 
 static int shell_handheld_resume_rollback(void*opaque,uint32_t generation){
 	struct shell_handheld_pause_rollback*rollback=opaque;
+	sigset_t previous;
+	int result;
 	if(!rollback||!rollback->state||!rollback->focus){errno=EINVAL;return -1;}
-	if(gui_wm_client_handheld_lifecycle_state(
+	if(shell_hold_child_signal(&previous)<0)return -1;
+	result=gui_wm_client_handheld_lifecycle_state(
 		rollback->state->wm_path,rollback->focus,"Resume",generation,
-		NULL,NULL,NULL)<0)return -1;
-	return gui_wm_client_handheld_lifecycle_ack(
+		NULL,NULL,NULL);
+	if(result>=0)result=gui_wm_client_handheld_lifecycle_ack(
 		rollback->state->wm_path,rollback->focus,"Resume",generation
 	);
+	shell_release_child_signal(&previous);
+	return result<0?-1:0;
 }
 
-/*
- * The app being paused may be our child: its stop raises SIGCHLD, which would
- * fail a call still waiting with EINTR. Held until the pause is acknowledged.
- */
 static int shell_handheld_pause_app(shell_state*state,uint32_t focus,uint32_t generation){
 	struct shell_handheld_pause_rollback rollback={.state=state,.focus=focus};
-	sigset_t child,previous;
+	sigset_t previous;
 	int32_t owner_pid=0;
 	bool paused=false,target_gone=false;
-	int result,saved;
-	sigemptyset(&child);
-	sigaddset(&child,SIGCHLD);
-	if(sigprocmask(SIG_BLOCK,&child,&previous)<0)return -1;
+	int result;
+	if(shell_hold_child_signal(&previous)<0)return -1;
 	result=gui_wm_client_handheld_lifecycle_state(
 		state->wm_path,focus,"Pause",generation,
 		&paused,&owner_pid,&target_gone
@@ -9050,9 +9072,7 @@ static int shell_handheld_pause_app(shell_state*state,uint32_t focus,uint32_t ge
 	if(!result)result=gui_wm_client_handheld_lifecycle_ack(
 		state->wm_path,focus,"Pause",generation
 	);
-	saved=errno;
-	(void)sigprocmask(SIG_SETMASK,&previous,NULL);
-	errno=saved;
+	shell_release_child_signal(&previous);
 	return result<0?-1:0;
 }
 
@@ -9083,13 +9103,11 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	return 0;
 }
 
-static int shell_handheld_restore(
-	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
+static int shell_handheld_restore_app(
+	shell_state*state,uint32_t generation,uint32_t focus,uint32_t view
 ){
-	shell_state*state=opaque;
 	bool view_changed;
 	bool target_gone=false;
-	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
 	if(focus&&gui_wm_client_handheld_lifecycle_state(
 		state->wm_path,focus,"Resume",generation,
 		NULL,NULL,&target_gone
@@ -9122,6 +9140,19 @@ static int shell_handheld_restore(
 		state->wm_path,focus,"Resume",generation
 	)<0)return -1;
 	return 0;
+}
+
+static int shell_handheld_restore(
+	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
+){
+	shell_state*state=opaque;
+	sigset_t previous;
+	int result;
+	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
+	if(shell_hold_child_signal(&previous)<0)return -1;
+	result=shell_handheld_restore_app(state,generation,focus,view);
+	shell_release_child_signal(&previous);
+	return result;
 }
 
 static int shell_create_handheld_overlay(shell_state*state){
