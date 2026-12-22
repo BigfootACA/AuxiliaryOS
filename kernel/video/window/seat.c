@@ -575,6 +575,47 @@ int window_seat_clear_keyboard_focus(window_seat*seat){
 	return window_seat_set_keyboard_focus(seat,NULL);
 }
 
+/* The highest window that takes keys, other than except; a modal one is the only candidate. */
+static bool window_seat_next_focus_locked(window_seat*seat,const window*except,window_info*next){
+	window_compositor*compositor=seat->compositor;
+	window_info info;
+	bool found=false;
+	for(window*win=compositor->windows;win;win=win->next){
+		if(win==except||window_seat_window_info_locked(seat,win->id,&info)!=0||
+			info.config.keyboard_focus_ignore||info.config.input_ignore)continue;
+		if(!found||info.z>next->z)*next=info,found=true;
+	}
+	return found;
+}
+
+/* Takes no focus when keys become welcome; a focused window that stops taking them hands focus on. */
+int window_seat_set_keyboard_focusable(window_seat*seat,window*win,bool focusable,bool*changed){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	window_info next;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!changed))RET(EINVAL);
+	*changed=false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!window_valid_locked(win,compositor))r=ENOENT;
+	else if(win->keyboard_focus_ignore==focusable){
+		win->keyboard_focus_ignore=!focusable;
+		*changed=true;
+		if(!focusable&&seat->keyboard_focus_valid&&seat->keyboard_focus_id==win->id)
+			window_seat_focus_locked(
+				seat,window_seat_next_focus_locked(seat,win,&next)?&next:NULL,NULL,NULL,&batch
+			);
+		window_seat_validate_targets_locked(seat,NULL,NULL,&batch);
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
 /*
  * Takes the touches now on win away from it: each gets TOUCH_CANCEL, and the
  * rest of it goes nowhere until the finger lifts. The manager does this to a

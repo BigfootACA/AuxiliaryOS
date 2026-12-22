@@ -1964,6 +1964,14 @@ static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
 	wm_window_ref target={state->ime_target,state->ime_target_birth};
 	gui_window_manager_window window;
 	uint64_t focus_serial;
+	/* With no input method target, the shell's focused surface comes before its desktop window. */
+	if(!target.id&&state->shell_window_id&&
+		gui_window_client_manager_status(&state->manager,&status)==0&&
+		status.focused_id!=WINDOW_UAPI_ID_AUTO){
+		wm_window_ref focused={status.focused_id,0};
+		if(wm_manager_query_ref(state,focused,&window)==0&&window.owner_pid==state->shell_owner_pid)
+			target.id=status.focused_id,target.birth=window.birth;
+	}
 	if(!target.id)target.id=state->shell_window_id;
 	if(target.id&&!target.birth&&wm_manager_query_ref(state,target,&window)==0)
 		target.birth=window.birth;

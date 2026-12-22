@@ -2301,6 +2301,15 @@ int gui_window_client_set_title(gui_window_client*client,const char*title){
 	return gui_window_call_plain(client,"SetTitle",&args);
 }
 
+int gui_window_client_set_keyboard_focusable(gui_window_client*client,bool focusable){
+	ipcbus_writer args;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"focusable");
+	ipcbus_write_bool(&args,focusable);
+	return gui_window_call_plain(client,"SetKeyboardFocusable",&args);
+}
+
 int gui_window_client_set_gesture_exclusion(
 	gui_window_client*client,const window_gesture_exclusion*rects,size_t count,
 	uint64_t expected_epoch,uint64_t expected_revision

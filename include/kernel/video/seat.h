@@ -160,6 +160,7 @@ extern int window_seat_get_state(window_seat*seat,window_seat_state*state);
 extern int window_seat_refresh(window_seat*seat);
 extern int window_seat_set_keyboard_focus(window_seat*seat,window*win);
 extern int window_seat_clear_keyboard_focus(window_seat*seat);
+extern int window_seat_set_keyboard_focusable(window_seat*seat,window*win,bool focusable,bool*changed);
 /* Replace the kernel-stamped output manager owner and cancel its old stream. */
 extern int window_seat_set_gesture_owner(
 	window_seat*seat,const window_seat_gesture_owner*owner

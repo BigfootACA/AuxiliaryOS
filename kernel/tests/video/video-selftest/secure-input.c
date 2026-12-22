@@ -98,6 +98,45 @@ static int window_secure_input_manager_inject_key(window_secure_input_fixture*f)
 	return r;
 }
 
+static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t caller,bool focusable){
+	ipcbus_kcall call={.who={.bus=f->client->bus,.pid=caller,.tgid=caller}};
+	window_request request={
+		.call=&call,
+		.device=&f->windowdev,
+		.client=f->client,
+	};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"focusable");
+	ipcbus_write_bool(&args,focusable);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_set_keyboard_focusable(&request);
+	}
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static void window_secure_input_focusable(window_secure_input_fixture*f){
+	pid_t owner=f->client->owner_pid;
+	uint32_t role=f->client->role;
+	check(window_secure_input_set_focusable(f,owner,false)==EPERM&&!f->win->keyboard_focus_ignore,
+		"only a shell-role window may change whether it takes keys");
+	f->client->role=WINDOW_ROLE_SHELL;
+	check(window_secure_input_set_focusable(f,owner+1,false)==EPERM&&!f->win->keyboard_focus_ignore,
+		"another process cannot change whether a shell window takes keys");
+	check(!window_secure_input_set_focusable(f,owner,false)&&f->win->keyboard_focus_ignore&&
+		!window_secure_input_set_focusable(f,owner,true)&&!f->win->keyboard_focus_ignore,
+		"the shell window's owner changes whether it takes keys");
+	f->client->role=role;
+}
+
 static void window_secure_input_close(window_secure_input_fixture*f){
 	if(!f)return;
 	if(f->input_registered){
@@ -281,6 +320,7 @@ void test_window_input_secure_tag(void){
 		"production ManagerAction injectKey is synthetic and is dropped by a secure window");
 	f->client->manager=false;
 	f->windowdev.manager=NULL;
+	window_secure_input_focusable(f);
 	{
 		input_event_data manager_input=window_secure_input_event(KEY_A,1,103,false);
 		input_id source={.bustype=BUS_VIRTUAL,.vendor=1,.product=1,.version=1};

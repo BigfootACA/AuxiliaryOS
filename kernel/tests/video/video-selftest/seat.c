@@ -992,6 +992,34 @@ void test_window_seat_routing(void){
 		"ending direct touch on a no-keyboard-focus window leaves the application focused"
 	);
 	no_focus=NULL;
+	{
+		window_seat_state before;
+		bool changed=false;
+		check(
+			window_seat_set_keyboard_focus(seat,top)==0&&window_seat_get_state(seat,&before)==0&&
+			window_seat_set_keyboard_focusable(seat,top,false,&changed)==0&&changed&&
+			window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id!=602&&
+			state.focus_serial!=before.focus_serial,
+			"a focused window that stops taking keys hands focus on"
+		);
+		check(
+			window_seat_get_state(seat,&before)==0&&
+			window_seat_set_keyboard_focusable(seat,top,false,&changed)==0&&!changed&&
+			window_seat_set_keyboard_focusable(seat,top,true,&changed)==0&&changed&&
+			window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==before.keyboard_focus_id&&
+			state.focus_serial==before.focus_serial,
+			"a repeated setting changes nothing and becoming focusable takes no focus"
+		);
+		check(
+			window_seat_set_keyboard_focusable(seat,bottom,false,&changed)==0&&
+			window_seat_set_keyboard_focus(seat,top)==0&&window_set_modal(top,true)==0&&
+			window_seat_set_keyboard_focusable(seat,bottom,true,&changed)==0&&changed&&
+			window_seat_set_keyboard_focus(seat,bottom)!=0&&
+			window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+			window_set_modal(top,false)==0,
+			"a window cannot take focus from under a modal by becoming focusable"
+		);
+	}
 	window_seat_test_reset(routed);
 	check(
 		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&

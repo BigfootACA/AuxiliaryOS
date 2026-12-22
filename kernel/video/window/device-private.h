@@ -517,6 +517,7 @@ extern bool window_eink_commit_done(
 );
 extern void window_eink_cancel_client(window_device*windowdev,window_client*client);
 extern int window_method_set_title(window_request*request);
+extern int window_method_set_keyboard_focusable(window_request*request);
 extern int window_method_set_gesture_exclusion(window_request*request);
 extern int window_method_set_navigation(window_request*request);
 extern int window_method_complete_back(window_request*request);

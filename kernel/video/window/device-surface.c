@@ -24,6 +24,7 @@
  *   Damage {x?, y?, width?, height?}: the whole window without a rectangle
  *   Present {full?, cookie?}   {frame}
  *   SetTitle {title}  SetDesktop {desktop}
+ *   SetKeyboardFocusable {focusable}: the owner of a shell-role window only
  *   DesktopCreate {id?}  DesktopGet {id? | index?}: {id, windows,
  *                              generation, active}
  *   DesktopDestroy, DesktopActivate {id? | index?}
@@ -1027,6 +1028,20 @@ int window_method_set_title(window_request*request){
 	strlcpy(client->title,title,sizeof(client->title));
 	if(client->has_window)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;
+}
+
+/* The shell takes keys only while its own screen is in front; no other window may change this. */
+int window_method_set_keyboard_focusable(window_request*request){
+	window_client*client=request->client;
+	bool focusable,changed;
+	int r;
+	if((r=window_client_require_owner(request)))return r;
+	if(client->role!=WINDOW_ROLE_SHELL)return EPERM;
+	if((r=window_arg_require(window_arg_bool(request,"focusable",&focusable))))return r;
+	if(!client->win||!client->device->seat)RET(ENODEV);
+	r=window_seat_set_keyboard_focusable(client->device->seat,client->win,focusable,&changed);
+	if(!r&&changed)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return r;
 }
 
 int window_method_set_gesture_exclusion(window_request*request){

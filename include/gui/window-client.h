@@ -564,6 +564,8 @@ extern int gui_window_client_desktop_get_index(
 extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_title(gui_window_client*client,const char*title);
+/* A shell-role window alone; losing it hands a held focus to the next window. */
+extern int gui_window_client_set_keyboard_focusable(gui_window_client*client,bool focusable);
 /* Edge-back exclusions in this window's local pixel coordinates. */
 extern int gui_window_client_set_gesture_exclusion(
 	gui_window_client*client,const window_gesture_exclusion*rects,size_t count,

@@ -319,6 +319,7 @@ static const window_method window_methods[]={
 	{"SelectWaveform",window_method_select_waveform,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
 	{"SetPowerProfile",window_method_set_power_profile,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
 	{"SetTitle",window_method_set_title,0},
+	{"SetKeyboardFocusable",window_method_set_keyboard_focusable,0},
 	{"SetGestureExclusion",window_method_set_gesture_exclusion,0},
 	{"SetNavigation",window_method_set_navigation,0},
 	{"CompleteBack",window_method_complete_back,0},

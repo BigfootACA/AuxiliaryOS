@@ -37,6 +37,19 @@ def shell_drawn(guest):
     return pixel(WIDTH // 2, HEIGHT // 2) != bytes(3) and len(dock) > 64
 
 
+def key_reaches_shell(guest, what):
+    """InjectKey succeeds only when the window it goes to holds keyboard focus."""
+    command = " && ".join(
+        "busctl call /desktop/wm/0 InjectKey '{\"code\":108,\"pressed\":%s}' >/dev/null 2>&1" % pressed
+        for pressed in ("true", "false"))
+    for _ in desktop.Wait(what, 60).poll(guest.wait_diagnostics):
+        output = guest.command(command + " && echo KEY_TAKEN; true")
+        if re.search(r"^KEY_TAKEN\r?$", output, re.MULTILINE):
+            print("PASS " + what, flush=True)
+            return
+        time.sleep(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
@@ -56,6 +69,12 @@ def main():
         if "Desktop Shell" in scene_titles(guest):
             raise RuntimeError("the desktop shell is listed as an ordinary window")
         print("PASS the desktop shell is drawn and is not an ordinary window", flush=True)
+        guest.control("send-key", {"keys": [{"type": "qcode", "data": "menu"}]})
+        key_reaches_shell(guest, "a soft keyboard key reaches the open desktop launcher")
+        guest.control("send-key", {"keys": [{"type": "qcode", "data": "esc"}]})
+        for mode in ("watch", "mobile"):
+            guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
+            key_reaches_shell(guest, f"a key reaches the shell's {mode} home screen")
     finally:
         guest.close()
 

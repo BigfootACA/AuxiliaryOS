@@ -563,6 +563,7 @@ typedef struct shell_state{
 	size_t app_scope_capacity;
 	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
+	bool keyboard_focusable;
 	uint64_t wm_attach_after;
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
@@ -11232,6 +11233,7 @@ static int shell_open(shell_state*state){
 		fprintf(stderr,"desktop-shell: main window create: %s\n",strerror(errno));
 		goto fail_accessibility;
 	}
+	state->keyboard_focusable=!options.no_keyboard_focus;
 	if(state->eink_mode)
 		aux_lv_window_set_present_interval(state->window,
 			1000U/GUI_EINK_DEFAULT_REFRESH_HZ);
@@ -11376,10 +11378,28 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	return total;
 }
 
+/* Keys reach a window only while it holds focus, so the shell asks for it when its own screen is in front. */
+static void shell_update_keyboard_focus(shell_state*state){
+	bool wanted;
+	if(!state->window||!state->wm_attached)return;
+	wanted=!state->locked&&!state->session_menu.active&&state->mobile_view!=SHELL_MOBILE_APP&&
+		(state->watch_mode||state->ui_mode==SHELL_MODE_MOBILE||state->ui_mode==SHELL_MODE_HANDHELD);
+	if(wanted==state->keyboard_focusable)return;
+	if(gui_window_client_set_keyboard_focusable(aux_lv_window_client(state->window),wanted)<0){
+		if(errno!=EBUSY&&errno!=EAGAIN)
+			fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
+		return;
+	}
+	state->keyboard_focusable=wanted;
+	/* Refused under a modal or a lock screen, which keep the keys. */
+	if(wanted)(void)gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0);
+}
+
 static int shell_dispatch(shell_state*state){
 	int count,result;
 	aux_lv_window*target=state->window;
 	if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
+	shell_update_keyboard_focus(state);
 	if(state->locked&&state->lock.window)target=state->lock.window;
 	else if(state->session_menu.active&&state->session_menu.window)
 		target=state->session_menu.window;
@@ -11442,7 +11462,8 @@ static int shell_launcher_test_key(shell_state*state,uint16_t code){
 		return -1;
 	if (shell_dispatch(state) < 0)
 		return -1;
-	if (shell_launcher_inject_key(state, code, false) < 0)
+	/* A key that opened an application leaves its release with no shell window to take it. */
+	if (shell_launcher_inject_key(state, code, false) < 0 && state->mobile_view != SHELL_MOBILE_APP)
 		return -1;
 	if (shell_dispatch(state) < 0)
 		return -1;
@@ -11468,6 +11489,8 @@ static int shell_run_launcher_exercise(shell_state*state){
 		usleep(25000);
 	}
 	if(!state->wm_attached){errno=EPERM;return -1;}
+	/* Takes the keyboard focus its home screen is due before the first key. */
+	if(shell_dispatch(state)<0)return -1;
 	if(shell_launcher_test_key(state,KEY_HOME)<0)return -1;
 	if(state->launcher_selection!=0){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=home selection=%zu\n",
