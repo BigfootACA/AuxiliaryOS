@@ -1378,7 +1378,7 @@ run_case(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
-	local extra="" limit=90 memory=256 memory_override=""
+	local extra="" limit=90 memory=384 memory_override=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK" usb_disk="$USB_DISK"
 	local erofs_disk="$EROFS_DISK"
 	local boot_args machine=("${MACHINE[@]}")
@@ -1422,14 +1422,14 @@ run_case(){
 				-numa node,nodeid=1,memdev=ram1,cpus=1);;
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
-		ff-stopped-draw)memory=256;;
+		ff-stopped-draw)memory=384;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=512;limit=240;;
-		compress-kernel|compress-initramfs|httpd)memory=256;;
+		compress-kernel|compress-initramfs|httpd)memory=384;;
 		video-memory|window-safe-area-smp4)memory=512;;
 		s2idle-smp1|s2idle-smp4|shmem-uncached-smp1|shmem-uncached-smp4)memory=512;;
 		display-handoff)memory=512;;
-		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=256;;
+		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=384;;
 		ff-handheld|ff-handheld-smoke|bootlogo-handoff|desktop-startup)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
@@ -1450,12 +1450,12 @@ run_case(){
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		fat-write-crash)memory=512;;
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
-		desktop-shell-network|desktop-shell-principal)memory=256;;
+		desktop-shell-network|desktop-shell-principal)memory=384;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
 		window-manager|window-caps|window-latency)memory=512;;
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
-		charger-mode-policy|fuse|portal)memory=256;;
+		charger-mode-policy|fuse|portal)memory=384;;
 		partmgr-live|partmgr-flock|partmgr-rescan|vdisk)memory=512;;
 		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
@@ -1480,7 +1480,7 @@ run_case(){
 		desktop-app-e2e)memory=512;;
 		desktop-shell-principal)memory=512;;
 	esac
-	[ "$storage" = uas ]&&memory=256
+	[ "$storage" = uas ]&&memory=384
 	case "$name" in
 	pkgd)memory_override=512;;
 	esac
