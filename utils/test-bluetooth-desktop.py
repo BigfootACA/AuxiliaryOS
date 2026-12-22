@@ -521,11 +521,20 @@ def main():
         guest.command("esysctl stop bluetoothd")
         guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
-        restart_start = len(guest.history)
+        def running_pid(unit):
+            status = guest.command(f"esysctl status {unit}")
+            found = re.search(r"status: running\b[\s\S]*?main-pid: (\d+)", status)
+            return int(found[1]) if found else None
+
+        # The restart goes on after esysctl returns, and bootmgrd, which
+        # requires confd, goes down and comes back with it.
+        before = {unit: running_pid(unit) for unit in ("confd", "bootmgrd")}
+        assert all(before.values()), before
         guest.command("esysctl restart confd")
-        guest.wait_log("confd: stopped", restart_start)
-        guest.wait_log("confd: running", restart_start)
-        guest.wait_log("config: persistent store attached", restart_start)
+        for _ in Wait("confd and bootmgrd to run anew").poll(guest.wait_diagnostics):
+            if all(running_pid(unit) not in (None, before[unit]) for unit in before):
+                break
+        guest.command("busctl --timeout 300000 wait /system/secrets Open")
         output = guest.command("bluetoothd-secret-selftest restore")
         assert "PASS: Bluetooth real secret restore" in output, output
         guest.command("esysctl restart bluetoothd")
