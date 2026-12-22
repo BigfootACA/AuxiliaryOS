@@ -8343,7 +8343,7 @@ static void test_ext4_casefold(void){
 
 static void test_ext_filesystems(void){
 	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
-	/* The last ext4 partition keeps a journal to test the EROFS fallback. */
+	/* The last ext4 partition keeps a journal without metadata checksums. */
 	static const char*const types[]={"ext2","ext3","ext4","ext4"};
 	static const char fixture[]="persistent ext filesystem fixture\n";
 	struct stat device,st;
@@ -8372,8 +8372,6 @@ static void test_ext_filesystems(void){
 		snprintf(link,sizeof(link),"%s/fixture-link",target);
 
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
-		int mount_error=0;
-		bool read_only_mount=false;
 		check(mount(source,target,types[index],0,NULL)==0,
 			"mount an ext partition read-only by default");
 		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
@@ -8410,18 +8408,9 @@ static void test_ext_filesystems(void){
 			"the rw option stays writable");
 		check(umount(target)==0,"unmount the rw option mount");
 		if(mount_retry(source,target,types[index],"rw")!=0){
-			mount_error=errno;
-			printf("  mount %s rw failed: errno=%d\n",types[index],mount_error);
-			if(index>0&&mount_error==EROFS){
-				int read_only_error=mount_retry(source,target,types[index],"ro");
-				check(read_only_error==0,
-					"journaled ext falls back to a readable read-only mount");
-				read_only_mount=read_only_error==0;
-			}
-			if(!read_only_mount){
-				check(false,"mount an ext2/ext3/ext4 partition");
-				continue;
-			}
+			printf("  mount %s rw failed: errno=%d\n",types[index],errno);
+			check(false,"mount an ext2/ext3/ext4 partition");
+			continue;
 		}
 		check(statfs(target,&fsinfo)==0&&fsinfo.f_type==0xef53&&
 			fsinfo.f_blocks>=fsinfo.f_bfree&&fsinfo.f_files>=fsinfo.f_ffree,
@@ -8461,35 +8450,29 @@ static void test_ext_filesystems(void){
 		}else if(fd>=0){
 			close(fd);
 		}
-		if(read_only_mount){
-			check(access(from,R_OK)==0,
-				"journaled ext read-only fallback keeps the fixture readable");
-			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
-				"journaled ext fallback remains read-only");
-			if(index==3){
-				memset(buffer,0,sizeof(buffer));
-				check(getxattr(from,"security.auxlabel",buffer,sizeof(buffer))==
-						(ssize_t)(sizeof("system_u:object_r:file_t:s0")-1)&&
-					!memcmp(buffer,"system_u:object_r:file_t:s0",
-						sizeof("system_u:object_r:file_t:s0")-1),
-					"journaled ext read-only fallback reads stored xattrs");
-				snprintf(from,sizeof(from),"%s/external.txt",target);
-				memset(buffer,0,sizeof(buffer));
-				check(getxattr(from,"security.external",buffer,sizeof(buffer))==300&&
-					strspn(buffer,"0")==300&&
-					listxattr(from,buffer,sizeof(buffer))==
-						(ssize_t)sizeof("security.external")&&
-					!strcmp(buffer,"security.external"),
-					"journaled ext read-only fallback reads and lists xattrs");
-				snprintf(from,sizeof(from),"%s/caps-exec",target);
-				check(getxattr(from,"security.capability",buffer,sizeof(buffer))==20&&
-					ktest_execute_file_caps(from,false)==0&&
-					ktest_execute_file_caps(from,true)==1,
-					"journaled ext read-only fallback executes file capabilities");
-			}
-			check(umount(target)==0,"unmount the journaled ext read-only fallback");
-			check(rmdir(target)==0,"remove the journaled ext read-only mount point");
-			continue;
+		if(index==3){
+			memset(buffer,0,sizeof(buffer));
+			check(getxattr(from,"security.auxlabel",buffer,sizeof(buffer))==
+					(ssize_t)(sizeof("system_u:object_r:file_t:s0")-1)&&
+				!memcmp(buffer,"system_u:object_r:file_t:s0",
+					sizeof("system_u:object_r:file_t:s0")-1),
+				"writable journaled ext4 reads stored xattrs");
+			check(getxattr(from,"security.external",NULL,0)<0&&errno==ENODATA,
+				"writable journaled ext4 reports an absent security xattr");
+			snprintf(from,sizeof(from),"%s/external.txt",target);
+			memset(buffer,0,sizeof(buffer));
+			check(getxattr(from,"security.external",buffer,sizeof(buffer))==300&&
+				strspn(buffer,"0")==300&&
+				listxattr(from,buffer,sizeof(buffer))==
+					(ssize_t)sizeof("security.external")&&
+				!strcmp(buffer,"security.external"),
+				"writable journaled ext4 reads and lists xattrs");
+			snprintf(from,sizeof(from),"%s/caps-exec",target);
+			check(getxattr(from,"security.capability",buffer,sizeof(buffer))==20&&
+				ktest_execute_file_caps(from,false)==0&&
+				ktest_execute_file_caps(from,true)==1,
+				"writable journaled ext4 executes file capabilities");
+			goto security_xattr_done;
 		}
 		if (index != 2) {
 			check(getxattr(from, "security.external", buffer,
