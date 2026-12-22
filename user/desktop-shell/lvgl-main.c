@@ -5178,6 +5178,16 @@ static int shell_paint_launcher(aux_lv_window*window){
 	return aux_lv_window_present(window);
 }
 
+/* The drawer gets the search keys with the focus; the manager may be busy just as the drawer shows. */
+static void shell_focus_launcher(shell_state*state){
+	for(unsigned tries=0;tries<50U;tries++){
+		if(gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->launcher_window),0)==0)return;
+		if(errno!=EBUSY&&errno!=EAGAIN&&errno!=ENOENT)break;
+		usleep(2000);
+	}
+	fprintf(stderr,"desktop-shell: launcher focus: %s\n",strerror(errno));
+}
+
 /*
  * The drawer is drawn before it shows: making a window over the whole output
  * visible composes all of it, and showing first composed it twice, once with
@@ -5211,7 +5221,7 @@ static void shell_apply_pending_launcher(shell_state*state){
 		if(toggled){
 			(void)shell_set_launcher_visible(state,true);
 			/* With the focus the drawer gets the search keys, and loses it to a tap anywhere else. */
-			(void)gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->launcher_window),0);
+			shell_focus_launcher(state);
 			shell_present_apps_button(state);
 		}
 		if(paint||toggled)(void)shell_publish_launcher_accessibility(state);
