@@ -1,0 +1,9 @@
+# What may be done with the Android userdata beyond reading it; see docs/design/android-data.md.
+storage:
+  android-data:
+    # Map the VHDX files at its top level as disks.
+    vhdx-scan: false
+    # Hand its wrapped keys to the next OS.
+    key-handoff: false
+    # Let that OS write the blocks of the mapped VHDX files; needs key-handoff.
+    next-os-write: false

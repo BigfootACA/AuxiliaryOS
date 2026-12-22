@@ -4,6 +4,7 @@
  * disks using in-tree VHDX parsing, Linux FS_IOC_FIEMAP, and Linux /dev/mapper/control.
  */
 
+#include"follow.h"
 #include"vhdx.h"
 #include<ctype.h>
 #include<errno.h>
@@ -17,6 +18,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
+#include<sys/file.h>
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 #include<time.h>
@@ -25,6 +27,7 @@
 #define SECTOR_SIZE 512ULL
 #define DM_CTL_PATH "/dev/mapper/control"
 #define SOURCE_DIR "/run/vhdmap"
+#define SCAN_LOCK "/run/vhdmap.lock"
 #define ANDROID_DATA "/android-data"
 #define BOOT_SWITCH "vhdmap.scan=1"
 #define FBE_SWITCH "qcom_qtee.query=keymint-ro-fbe"
@@ -281,6 +284,44 @@ static void record_source(const char*disk,const char*path){
 	close(fd);
 }
 
+/* Whether the record of disk names path, and that disk is still there. */
+static bool disk_maps(const char*disk,const char*path){
+	char at[320],line[640];
+	struct stat st;
+	snprintf(at,sizeof(at),"%s/%s",SOURCE_DIR,disk);
+	int fd=open(at,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	ssize_t n=read(fd,line,sizeof(line)-1U);
+	close(fd);
+	if(n<=0)return false;
+	line[n]=0;
+	line[strcspn(line,"\n")]=0;
+	const char*source=strchr(line,' ');
+	if(!source||strcmp(source+1,path))return false;
+	snprintf(at,sizeof(at),"/dev/%s",disk);
+	return !stat(at,&st)&&S_ISBLK(st.st_mode);
+}
+
+/* Whether an earlier scan already made a disk of path. */
+static bool already_mapped(const char*path){
+	int fd=open(SOURCE_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0)return false;
+	uint8_t*buf=malloc(4096U);
+	bool found=false;
+	ssize_t len;
+	while(buf&&!found&&(len=getdents64(fd,buf,4096U))>0){
+		for(ssize_t off=0;!found&&off<len;){
+			const scan_dirent64*de=(const scan_dirent64*)(buf+off);
+			if(!de->reclen)break;
+			off+=de->reclen;
+			if(de->name[0]!='.')found=disk_maps(de->name,path);
+		}
+	}
+	free(buf);
+	close(fd);
+	return found;
+}
+
 static void derive_label(const char*path,char*out,size_t out_size){
 	const char*base=strrchr(path,'/');
 	base=base?base+1:path;
@@ -369,7 +410,7 @@ static void scan_dir_tree(const char*dir,unsigned depth,const map_options*opt,
 				if(depth)scan_dir_tree(child,depth-1,opt,mapped,failed);
 			}else if(S_ISREG(st.st_mode)){
 				size_t nlen=strlen(de->name);
-				if(nlen>5&&!strncasecmp(de->name+nlen-5,".vhdx",5)){
+				if(nlen>5&&!strncasecmp(de->name+nlen-5,".vhdx",5)&&(opt->dry||!already_mapped(child))){
 					printf("vhdmap: %s\n",child);
 					if(map_one_vhdx(child,NULL,opt))(*failed)++;
 					else (*mapped)++;
@@ -407,7 +448,7 @@ static bool wait_mount_ready(const char*dir,unsigned seconds){
 	}
 }
 
-static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
+static int scan_mounts_locked(const char*dir,unsigned depth,const map_options*opt){
 	unsigned mapped=0,failed=0;
 	if(dir&&dir[0]&&strcmp(dir,"/")){
 		scan_dir_tree(dir,depth,opt,&mapped,&failed);
@@ -427,6 +468,26 @@ static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
 	fclose(fp);
 	printf("vhdmap: %u mapped, %u failed\n",mapped,failed);
 	return failed?1:0;
+}
+
+/* One scan at a time, so that two never make a disk of the same file. */
+static int scan_mounts(const char*dir,unsigned depth,const map_options*opt){
+	int lock=opt->dry?-1:open(SCAN_LOCK,O_RDWR|O_CREAT|O_CLOEXEC,0600);
+	if(!opt->dry&&(lock<0||flock(lock,LOCK_EX)<0)){
+		perror(SCAN_LOCK);
+		if(lock>=0)close(lock);
+		return 1;
+	}
+	int r=scan_mounts_locked(dir,depth,opt);
+	if(lock>=0)close(lock);
+	return r;
+}
+
+/* For the service: whatever VHDX files the userdata mounted now has. */
+static void scan_android_data(void){
+	static const map_options opt={0};
+	if(wait_mount_ready(ANDROID_DATA,0))(void)scan_mounts(ANDROID_DATA,1,&opt);
+	(void)fflush(stdout);
 }
 
 /* Whether word is one of the kernel command line's words. */
@@ -456,6 +517,7 @@ static void usage(void){
 	puts("  -n, --dry-run     parse VHDX and FIEMAP without creating dm device");
 	puts("  -l, --label NAME  dm device name (default: file basename)");
 	puts("  -b, --boot        do nothing unless the kernel command line has " BOOT_SWITCH);
+	puts("  -f, --follow      stay, apply the /storage/android-data settings and map as they say");
 #ifdef VHDMAP_SELFTEST
 	puts("  --selftest        run built-in VHDX parser validation selftests");
 #endif
@@ -470,6 +532,7 @@ int main(int argc,char**argv){
 		{"dry-run",no_argument,NULL,'n'},
 		{"label",required_argument,NULL,'l'},
 		{"boot",no_argument,NULL,'b'},
+		{"follow",no_argument,NULL,'f'},
 #ifdef VHDMAP_SELFTEST
 		{"selftest",no_argument,NULL,'T'},
 #endif
@@ -481,13 +544,15 @@ int main(int argc,char**argv){
 	unsigned depth=SCAN_DEFAULT_DEPTH,wait_sec=0;
 	bool boot=false;
 	int c;
-	while((c=getopt_long(argc,argv,"s::d:W:nl:bh",options,NULL))!=-1)switch(c){
+	while((c=getopt_long(argc,argv,"s::d:W:nl:bfh",options,NULL))!=-1)switch(c){
 		case 's':scan_dir=optarg?optarg:"/";break;
 		case 'd':depth=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'W':wait_sec=(unsigned)strtoul(optarg,NULL,0);break;
 		case 'n':opt.dry=true;break;
 		case 'l':label=optarg;break;
 		case 'b':boot=true;break;
+		/* Without the FBE view there is no userdata object to follow. */
+		case 'f':return cmdline_has(FBE_SWITCH)?follow_run(scan_android_data):0;
 #ifdef VHDMAP_SELFTEST
 		case 'T':return vhdx_selftest();
 #endif

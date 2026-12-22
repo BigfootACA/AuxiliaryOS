@@ -1,0 +1,24 @@
+# Applies the settings below /storage/android-data to /system/storage/AndroidData, and maps the
+# VHDX files of the decrypted Android userdata when vhdx-scan or a Scan asks for it. On a boot
+# without the FBE probe it returns at once. The kernel takes settings from this unit alone.
+name: android-data
+type: service
+description: Applies the saved Android userdata settings
+wanted-by:
+  - system
+requires:
+  - confd
+after:
+  - confd
+restart:
+  mode: failed
+  delay: 1
+service:
+  mode: foreground
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      command: /bin/vhdmap --follow
+      user: root

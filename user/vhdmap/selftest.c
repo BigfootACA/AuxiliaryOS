@@ -4,6 +4,7 @@
  * image and confirms all 12 malicious on-disk graph mutations are rejected.
  */
 
+#include"follow.h"
 #include"vhdx.h"
 #include<errno.h>
 #include<fcntl.h>
@@ -267,6 +268,18 @@ int vhdx_selftest(void){
 	build_valid_vhdx(img);
 	w64(img+OFF_BAT+2*8,OFF_BLK0|6ULL);
 	scheck(test_open_img(fd,img,&info)!=0,"reject two BAT entries aliasing same payload block");
+
+	/* The settings /storage/android-data holds. */
+	bool wanted[FOLLOW_OPTIONS]={[FOLLOW_NEXT_OS_WRITE]=true,[FOLLOW_VHDX_SCAN]=true};
+	scheck(!follow_resolve(wanted)&&!wanted[FOLLOW_NEXT_OS_WRITE]&&!wanted[FOLLOW_KEY_HANDOFF]&&wanted[FOLLOW_VHDX_SCAN],
+		"next-os-write without key-handoff stays off, alone");
+	wanted[FOLLOW_KEY_HANDOFF]=wanted[FOLLOW_NEXT_OS_WRITE]=true;
+	scheck(follow_resolve(wanted)&&wanted[FOLLOW_NEXT_OS_WRITE],"next-os-write with key-handoff goes on");
+	ipcbus_value*values[]={ipcbus_value_bool(true),ipcbus_value_bool(false),ipcbus_value_int(1),ipcbus_value_string("true")};
+	scheck(values[0]&&follow_value(values[0]),"true switches a setting on");
+	scheck(!follow_value(NULL)&&!follow_value(values[1]),"a missing or false setting is off");
+	scheck(values[2]&&!follow_value(values[2])&&values[3]&&!follow_value(values[3]),"a setting of another type is off");
+	for(size_t i=0;i<sizeof(values)/sizeof(*values);i++)ipcbus_value_free(values[i]);
 
 	close(fd);
 	(void)unlink(path);
