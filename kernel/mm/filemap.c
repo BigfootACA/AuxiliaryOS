@@ -216,6 +216,7 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 	folio*f;
 	if(!locked&&!filemap_get_folio(m,index,&f)){
 		if(folio_test_uptodate(f)){
+			folio_mark_accessed(f);
 			*out=f;
 			return 0;
 		}
