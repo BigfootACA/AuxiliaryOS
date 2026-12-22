@@ -2841,6 +2841,10 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
+		if group_selected vdisk&&
+			! cpio -it --quiet <"$DRIVER_INITRAMFS"|grep -x 'vdisk-fixtures/manifest.txt' >/dev/null;then
+			echo "prebuilt driver fixtures lack vdisk-fixtures; build them with VDISK_FIXTURES=1";exit 1
+		fi
 	else
 		vdisk_fixtures=0
 		if group_selected vdisk;then vdisk_fixtures=1;fi
