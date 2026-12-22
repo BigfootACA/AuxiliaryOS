@@ -290,6 +290,8 @@ static void test_detached_drain(void)
 	free(port->se.base);
 	free(dev->data);
 	free(dev);
+}
+
 static ssize_t blocker_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
 static const struct serdev_controller_ops blocker_ops={.write_buf=blocker_write};
 
