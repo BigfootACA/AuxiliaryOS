@@ -71,14 +71,6 @@ static block_object*block_object_find(uint64_t id){
 	return NULL;
 }
 
-static int block_record(block_object*object,blk_disk_record*record){
-	gendisk*disk=blk_disk_get_by_id(object->id);
-	if(!disk)return ENODEV;
-	int r=blk_disk_record_get(disk,record);
-	blk_disk_put(disk);
-	return r;
-}
-
 static const char*block_parent_name(const blk_disk_record*records,size_t count,uint64_t id){
 	for(size_t i=0;i<count;i++)if(records[i].id==id)return records[i].name;
 	return NULL;
@@ -299,7 +291,7 @@ static void block_object_capabilities(ipcbus_writer*w){
 static int block_object_read(ipcbus_writer*w,void*data,unsigned int id){
 	block_object*object=data;
 	blk_disk_record record;
-	int r=block_record(object,&record);
+	int r=blk_disk_record_get_by_id(object->id,&record);
 	if(r)return r;
 	if(id==BLK_PROP_INFO&&!record.media_present)return ENODEV;
 	blk_disk_record*records=NULL;
@@ -500,7 +492,7 @@ static int block_object_snapshot(ipcbus_kcall*call,void*data){
 	ipcbus_type type=ipcbus_view_type(ipcbus_kcall_request(call));
 	if(type!=IPCBUS_TYPE_INVALID&&type!=IPCBUS_TYPE_NULL)return -EINVAL;
 	blk_disk_record record;
-	int r=block_record(object,&record);
+	int r=blk_disk_record_get_by_id(object->id,&record);
 	if(r)return -r;
 	ipcbus_writer w;
 	const void*reply_data;

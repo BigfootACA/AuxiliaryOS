@@ -101,9 +101,11 @@ extern int blk_partlabel_slot_candidates(
 extern gendisk*blk_disk_probe_get_by_id(uint64_t id);
 extern void blk_disk_probe_put(gendisk*disk);
 extern void blk_disk_probe_stop(gendisk*disk);
+extern void blk_disk_probe_resume(gendisk*disk);
 extern gendisk*blk_disk_get_by_dev(dev_t dev);
 /* Caller holds a lookup pin or driver ownership throughout this operation. */
 extern int blk_disk_record_get(gendisk*disk,blk_disk_record*record);
+extern int blk_disk_record_get_by_id(uint64_t id,blk_disk_record*record);
 
 /*
  * Drivers change published fields under lifetime_lock, then release it before

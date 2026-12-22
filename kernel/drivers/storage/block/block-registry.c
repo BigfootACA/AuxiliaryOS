@@ -196,6 +196,15 @@ void blk_disk_probe_stop(gendisk*disk){
 	if(busy)while(wait_for_completion(&disk->probe_idle)!=0)task_yield();
 }
 
+/* Undo a stop when the disk stays; probes refused meanwhile look again at the event. */
+void blk_disk_probe_resume(gendisk*disk){
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	disk->probe_stopped=false;
+	completion_reinit(&disk->probe_idle);
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+	blk_disk_notify_policy_change(disk);
+}
+
 gendisk*blk_disk_get_by_dev(dev_t dev){
 	return get_matching(BLK_REGISTRY_DEV,NULL,(uint64_t)dev,false);
 }
@@ -410,6 +419,24 @@ int blk_disk_record_get(gendisk*disk,blk_disk_record*record){
 	spinlock_lock(&block_disks_lock);
 	if(!disk->registry_registered||!disk_available(disk))r=ENODEV;
 	else record_locked(disk,record);
+	spinlock_unlock(&block_disks_lock);
+	return r;
+}
+
+/* Copies the record without opening the disk, so it never looks busy because of it. */
+int blk_disk_record_get_by_id(uint64_t id,blk_disk_record*record){
+	int r=ENODEV;
+	if(!id||!record)RET(EINVAL);
+	spinlock_lock(&block_disks_lock);
+	for(list*entry=list_first(block_disks);entry;entry=list_next(entry)){
+		gendisk*disk=container_of(entry,gendisk,registry_node);
+		if(disk->registry_id!=id)continue;
+		if(disk->registry_registered&&disk_available(disk)){
+			record_locked(disk,record);
+			r=0;
+		}
+		break;
+	}
 	spinlock_unlock(&block_disks_lock);
 	return r;
 }

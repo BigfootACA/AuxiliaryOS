@@ -135,6 +135,20 @@ out:
 	return ok;
 }
 
+/* Keep a probe going until it is told to stop, for a second at most. */
+static int hold_probe(void*data){
+	gendisk*disk=data;
+	bool stopped=false;
+	for(unsigned i=0;i<1000&&!stopped;i++){
+		task_msleep(1);
+		spinlock_lock(&disk->lifetime_lock);
+		stopped=disk->probe_stopped;
+		spinlock_unlock(&disk->lifetime_lock);
+	}
+	blk_disk_probe_put(disk);
+	return 0;
+}
+
 static int block_rescan_selftest(void){
 	gendisk*disk=NULL,*first=NULL,*second=NULL;
 	unsigned passed=0,failed=0;
@@ -231,10 +245,28 @@ static int block_rescan_selftest(void){
 	CHECK(!write_table(disk,1)&&!blk_rescan_partitions(disk)&&!disk->partitions[1],"delete an unused partition");
 	CHECK(!write_table(disk,2)&&!blk_rescan_partitions(disk)&&disk->partitions[1],"restore a second partition");
 	second=disk->partitions[1];
+	{
+		gendisk*probed=second?blk_disk_probe_get_by_id(second->registry_id):NULL;
+		worker=probed?task_create_kernel_ex("rescan-probe",hold_probe,probed,TASK_PRIORITY_DEFAULT,false):NULL;
+		if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+		if(probed&&!worker)blk_disk_probe_put(probed);
+		CHECK(worker&&!write_table(disk,1)&&!blk_rescan_partitions(disk)&&!disk->partitions[1],
+			"a rescan waits for the probe of a partition it deletes");
+		if(worker)(void)task_join(worker,NULL);
+		CHECK(!write_table(disk,2)&&!blk_rescan_partitions(disk)&&disk->partitions[1],
+			"restore the probed partition");
+		second=disk->partitions[1];
+	}
 	CHECK(!write_table(disk,4)&&blk_rescan_partitions(disk)==EBUSY&&
 		disk->partitions[0]==first&&first->partition.size_lba==8&&disk->partitions[1]==second,
 		"reject shrinking an open partition without deleting another partition");
-	if(first){blk_disk_put(first);first=NULL;}
+	if(first){
+		gendisk*probed=blk_disk_probe_get_by_id(first->registry_id);
+		CHECK(probed==first,"a refused rescan lets the partition be probed again");
+		if(probed)blk_disk_probe_put(probed);
+		blk_disk_put(first);
+		first=NULL;
+	}
 	if(second)second=blk_disk_get_by_id(second->registry_id);
 	CHECK(second&&!write_table(disk,6)&&blk_rescan_partitions(disk)==EBUSY&&
 		disk->partitions[0]&&disk->partitions[1]==second&&second->partition.size_lba==8,

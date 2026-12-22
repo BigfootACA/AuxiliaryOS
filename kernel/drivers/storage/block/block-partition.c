@@ -432,13 +432,17 @@ int blk_rescan_partitions_owner(gendisk*disk,file*owner){
 		indices[count]=i;
 		items[count]=(devfs_unregister_item){.name=part->name,.type=FILE_BLOCK,.rdev=part->dev};
 		count++,reserved++;
+		/* The registry's own probe opens a new partition too; it is not a user. */
+		blk_disk_probe_stop(part);
 		uintn_t flags=spinlock_lock_irqsave(&part->lifetime_lock);
 		/* An editor already excludes all other claims on the disk. */
-		if(!part->registered||part->removing||part->remove_active||part->openers||part->in_flight||
+		if(!part->registered||part->removing||part->remove_active||part->openers||
 		   (!editing&&blk_range_claimed(part,0,part->capacity)))r=EBUSY;
 		else part->removing=marked[count-1]=true;
 		spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
 		if(r)goto cancel;
+		/* With no user left, only requests that already woke their waiter can remain. */
+		while(__atomic_load_n(&part->in_flight,__ATOMIC_ACQUIRE))task_msleep(1);
 		for(unsigned j=0;j<BLOCK_MAX_PARTITIONS;j++)if(part->partitions[j]){r=EBUSY;goto cancel;}
 	}
 	scan->removed_count=count;
@@ -484,6 +488,7 @@ cancel:
 			spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
 		}
 		(void)devfs_cancel_unregister(part->name,FILE_BLOCK,part->dev,scan);
+		blk_disk_probe_resume(part);
 	}
 release:
 	for(size_t i=0;i<scan->added_count;i++)free(scan->added[i]);
