@@ -32,9 +32,13 @@ int storage_lun_load(storage_lun*lun){
 	int r;
 	if(!lun->ejected)return 0;
 	lun->pending=NULL;
-	if(!fo&&lun->fd_backing)return ENOMEDIUM;
-	if(!fo&&(r=file_open(NULL,&fo,lun->path,
-	   lun->read_only?FILE_READ:FILE_RW)))return r;
+#ifdef CONFIG_SELFTEST
+	if(!fo&&!lun->fd_backing){
+		r=file_open(NULL,&fo,lun->path,(lun->read_only?FILE_READ:FILE_RW)|FILE_NOFOLLOW);
+		if(r)return r;
+	}
+#endif
+	if(!fo)return ENOMEDIUM;
 	if(fo->type==FILE_BLOCK){
 		if(!(disk=blk_disk_get_by_dev(fo->rdev))){r=ENODEV;goto fail;}
 		r=blk_claim_range(disk,lun,0,disk->capacity);
@@ -98,8 +102,7 @@ static int storage_lun_add_common(unsigned id,const char*path,file*backing,
 	bool read_only,bool removable){
 	storage_lun*lun;
 	int r;
-	if(id>=STORAGE_LUNS)return EINVAL;
-	if(!backing&&(!path||path[0]!='/'||strlen(path)>=FILE_PATH_MAX)){
+	if(id>=STORAGE_LUNS||(!backing&&(!path||path[0]!='/'||strlen(path)>=FILE_PATH_MAX))){
 		if(backing)file_unref(backing);
 		return EINVAL;
 	}
@@ -132,13 +135,23 @@ out:
 	return r;
 }
 
+#ifdef CONFIG_SELFTEST
 int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable){
 	return storage_lun_add_common(id,path,NULL,read_only,removable);
 }
+#endif
 
-int storage_lun_add_file(unsigned id,file*backing,bool read_only,
+int storage_lun_add_image(unsigned id,file*backing,bool read_only,
 	bool removable){
+	file_flag access=read_only?FILE_READ:FILE_RW;
+	int r=0;
 	if(!backing)return EINVAL;
+	if(backing->type!=FILE_NORMAL)r=EINVAL;
+	else if((backing->flags&access)!=access||(backing->flags&FILE_PATH)||
+		(!read_only&&(backing->flags&FILE_APPEND)))r=EACCES;
+	for(file*at=backing;!r&&at;at=at->parent)
+		if(at->fs&&at->fs->drv&&!strcmp(at->fs->drv->name,"devtmpfs"))r=EINVAL;
+	if(r){file_unref(backing);return r;}
 	return storage_lun_add_common(id,NULL,backing,read_only,removable);
 }
 

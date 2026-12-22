@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 #include<ipcbus.h>
 #include"ktools.h"
 
@@ -70,7 +72,7 @@ int usbctl_main(int argc,char**argv){
 	const char*method=NULL;
 	char*end;
 	long id;
-	int bus,r=-1,error,exit_status=1;
+	int bus,r=-1,error,exit_status=1,fd=-1;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--"))break;
 		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
@@ -130,12 +132,14 @@ int usbctl_main(int argc,char**argv){
 		else if(!strcmp(argv[i],"fixed"))removable=false;
 		else goto usage;
 	}
+	if(!strcmp(method,"AddLun")&&(fd=open(argv[3],
+	   (ro?O_RDONLY:O_RDWR)|O_CLOEXEC|O_NONBLOCK|O_NOCTTY))<0)goto error;
 	if((bus=ipcbus_create())<0)goto error;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"lun");ipcbus_write_int(&w,id);
 	if(!strcmp(method,"AddLun")){
-		ipcbus_write_key(&w,"path");ipcbus_write_string(&w,argv[3]);
+		ipcbus_write_key(&w,"file");ipcbus_write_fd(&w,fd);
 		ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,ro);
 		ipcbus_write_key(&w,"removable");ipcbus_write_bool(&w,removable);
 	}
@@ -147,6 +151,7 @@ finish:
 	error=errno;
 	ipcbus_result_release(bus,&result);
 	ipcbus_destroy(bus);
+	if(fd>=0)close(fd);
 	errno=error;
 	if(r>=0)return 0;
 error:

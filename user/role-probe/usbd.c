@@ -60,13 +60,20 @@ static int usbd_proxy_test(int fd,const char *method,const char *key,int64_t val
 		const char *path)
 {
 	ipcbus_value *arg=ipcbus_value_map();
+	int backing=-1,r;
 	if(!arg)return ENOMEM;
-	if(ipcbus_value_set(arg,key,ipcbus_value_int(value))<0||
-	   (path&&ipcbus_value_set(arg,"path",ipcbus_value_string(path))<0)){
+	if(path&&(backing=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC))<0){
+		r=errno;
 		ipcbus_value_free(arg);
-		return ENOMEM;
+		return r;
 	}
-	return usbd_call(fd,"/system/usb/storage",method,arg);
+	if(ipcbus_value_set(arg,key,ipcbus_value_int(value))<0||
+	   (path&&ipcbus_value_set(arg,"file",ipcbus_value_fd(backing))<0)){
+		ipcbus_value_free(arg);
+		r=ENOMEM;
+	}else r=usbd_call(fd,"/system/usb/storage",method,arg);
+	if(backing>=0)close(backing);
+	return r;
 }
 
 int role_probe_usbd(const char *result,const char *backing)

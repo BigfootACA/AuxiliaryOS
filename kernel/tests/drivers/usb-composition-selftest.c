@@ -1911,7 +1911,7 @@ static bool expect_lun_changed(ipcbus_kconn*conn){
 }
 
 static int lun_method(ipcbus_kconn*conn,const char*name,unsigned id,
-	file*backing,bool both){
+	file*backing,bool path){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
@@ -1921,7 +1921,7 @@ static int lun_method(ipcbus_kconn*conn,const char*name,unsigned id,
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"lun");ipcbus_write_int(&w,id);
-	if(!backing||both){
+	if(path){
 		ipcbus_write_key(&w,"path");
 		ipcbus_write_string(&w,"/dev/usb-storage-model");
 	}
@@ -1936,12 +1936,21 @@ static int lun_method(ipcbus_kconn*conn,const char*name,unsigned id,
 	return r?:status<0?-status:status;
 }
 
-static void test_lun_fd_control(composition_model*m,ipcbus_kconn*conn){
+static void test_lun_fd_control(ipcbus_kconn*conn){
 	file*backing=NULL;
 	ipcbus_ksub*changed=NULL;
 	int r=file_open(NULL,&backing,"/dev/usb-storage-model",FILE_READ);
-	check(!r&&backing,"open the generated source for FD-backed export");
+	check(!r&&backing,"open the block device fixture");
 	if(r||!backing)return;
+	check(lun_method(conn,"AddLun",1,backing,false)==EINVAL,
+		"AddLun rejects a block device descriptor");
+	check(lun_method(conn,"AddLun",1,NULL,true)==EOPNOTSUPP,
+		"AddLun rejects a path");
+	file_unref(backing);
+	r=file_open(NULL,&backing,"/tmp/usb-fd.img",FILE_CREATE|FILE_RW);
+	if(!r)r=file_truncate(backing,4096);
+	check(!r,"create the regular image fixture");
+	if(r)return;
 	check(!ipcbus_kconn_subscribe(conn,BUS_PATH,"Changed",0,&changed),
 		"subscribe to storage Changed events");
 	check(!lun_method(conn,"AddLun",1,backing,false),
@@ -1949,7 +1958,7 @@ static void test_lun_fd_control(composition_model*m,ipcbus_kconn*conn){
 	check(changed&&expect_lun_changed(conn),
 		"an FD-backed LUN transition publishes Changed");
 	check(storage_luns[1].used&&storage_luns[1].fd_backing&&
-		storage_luns[1].bytes==m->disk.capacity*512U,
+		storage_luns[1].bytes==4096,
 		"the FD-backed LUN uses the caller's file rights and geometry");
 	check(lun_method(conn,"AddLun",2,backing,true)==EINVAL,
 		"AddLun rejects path and file together");
@@ -1957,7 +1966,8 @@ static void test_lun_fd_control(composition_model*m,ipcbus_kconn*conn){
 		"RemoveLun releases the FD-backed LUN");
 	check(!storage_luns[1].used,"removing the FD-backed LUN clears its state");
 	if(changed)ipcbus_ksub_destroy(changed);
-	if(backing)file_unref(backing);
+	(void)file_remove(backing);
+	file_unref(backing);
 }
 
 static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
@@ -1976,7 +1986,7 @@ static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	r=add_disk(&m->disk);
 	check(!r,"register a generated block source for large single-command reads");
 	if(r)return;
-	test_lun_fd_control(m,conn);
+	test_lun_fd_control(conn);
 	r=storage_lun_add(0,"/dev/usb-storage-model",true,true);
 	check(!r,"export the generated source as a removable LUN");
 	if(r)goto out;

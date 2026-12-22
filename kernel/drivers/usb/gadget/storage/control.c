@@ -70,33 +70,21 @@ static int get_id(ipcbus_view request,unsigned*id){
 
 static int add_lun(ipcbus_kcall*call,void*private){
 	ipcbus_view request=ipcbus_kcall_request(call),value,file_value;
-	const char*path;
-	file*backing=NULL;
-	char*copy;
-	size_t length;
+	file*backing;
 	unsigned id;
 	bool ro=true,removable=true;
 	int r;
 	(void)private;
 	if((r=get_id(request,&id)))return -r;
 	file_value=ipcbus_view_get(request,"file");
-	path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
-	if(file_value.at&&ipcbus_view_get(request,"path").at)return -EINVAL;
-	if(!file_value.at&&(!path||!length||length>=FILE_PATH_MAX||
-	   memchr(path,0,length)))return -EINVAL;
+	/* The kernel opens no path: the caller's own open decides what is exported. */
+	if(ipcbus_view_get(request,"path").at)return file_value.at?-EINVAL:-EOPNOTSUPP;
 	value=ipcbus_view_get(request,"read_only");
 	if(value.at&&!ipcbus_view_is_null(value)&&!ipcbus_view_bool(value,&ro))return -EINVAL;
 	value=ipcbus_view_get(request,"removable");
 	if(value.at&&!ipcbus_view_is_null(value)&&!ipcbus_view_bool(value,&removable))return -EINVAL;
-	if(file_value.at){
-		if(!(backing=ipcbus_kcall_file(call,file_value)))return -EINVAL;
-		r=storage_lun_add_file(id,backing,ro,removable);
-	}else{
-		if(!(copy=malloc(length+1)))return -ENOMEM;
-		memcpy(copy,path,length);copy[length]=0;
-		r=storage_lun_add(id,copy,ro,removable);
-		free(copy);
-	}
+	if(!(backing=ipcbus_kcall_file(call,file_value)))return -EINVAL;
+	r=storage_lun_add_image(id,backing,ro,removable);
 	if(!r)storage_control_update();
 	return -r;
 }

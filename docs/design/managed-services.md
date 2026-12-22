@@ -26,7 +26,7 @@ kernel-captured role, unit and supplementary group membership.
 | /system/power | SetGovernor, SetLimits, SetLevel, SetThermalPolicy | System role or power group; thermal votes cannot lower kernel trips. |
 | /system/usb | Devices, Functions, SetComposition | Page host devices, inspect gadget functions or select adb; composition changes require an administrator |
 | /system/usb | Ports, SetAuthorized, SetDefaultAuthorized | Ports returns topology and admission state. Administrators, usbd, or portald may change admission |
-| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Admins, usbd, portald: paths and storage changes. |
+| /system/usb/storage | Luns, Switch, AddLun, RemoveLun, Eject, TestComposition, ConfirmComposition | Admins, usbd, portald: storage changes; AddLun takes the caller's open regular file, never a path. |
 | /system/usb/adb | Ports, Pending, Authorize | Only portald can inspect challenges or answer them; usbd alone calls the native ADB methods |
 | /system/network | SocketSnapshot, DhcpState | netd derives the client identity and manages network policy |
 | /system/network | HelperStatus | Reports which managed helpers have answered netd's control ping |

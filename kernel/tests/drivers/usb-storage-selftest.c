@@ -658,7 +658,7 @@ static void test_uas_stream_unsupported(void){
 		"UAS rejects a streamless HCD before endpoint discovery");
 }
 
-static void test_control(void){
+static void test_control(file*image){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_writer w;
 	const void*data;
@@ -670,10 +670,10 @@ static void test_control(void){
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"lun");ipcbus_write_int(&w,2);
-	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,"/tmp/usb-storage-test.img");
+	ipcbus_write_key(&w,"file");ipcbus_write_fd(&w,0);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=selftest_wait_call(conn,STORAGE_BUS_PATH,"AddLun",data,length,
+	if(!r)r=ipcbus_kconn_call_files(conn,STORAGE_BUS_PATH,"AddLun",data,length,&image,1,
 		reply,sizeof(reply),&reply_length,&status,0);
 	check(!r&&!status&&storage_luns[2].used&&storage_luns[2].read_only,
 		"ipcbus AddLun defaults to read-only");
@@ -728,7 +728,7 @@ static int storage_selftest(void){
 	test_uas();
 	test_uas_stream_unsupported();
 	test_block_claim();
-	test_control();
+	test_control(image);
 	test_storage_cleanup();
 out:
 	if(image){(void)file_remove(image);file_close(image);}
