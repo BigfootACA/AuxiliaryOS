@@ -296,6 +296,7 @@ VALID_GROUPS="$VALID_GROUPS task-ref-warn"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
 VALID_GROUPS="$VALID_GROUPS nanosic"
+VALID_GROUPS="$VALID_GROUPS libwim"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
@@ -2908,6 +2909,19 @@ if [ "$BACKTRACE_ONLY" = 1 ];then
 	echo "$TESTS checks, $FAILURES failures"
 	[ "$FAILURES" = 0 ]
 	exit $?
+fi
+
+if group_selected libwim;then
+	TESTS=$((TESTS+1))
+	record_group_check libwim
+	if make -f user/libwim/Makefile TOPDIR="$TOPDIR" O="$LOGDIR" check-libwim \
+		>"$LOGDIR/libwim.log" 2>&1;then
+		say "  ok   libwim: apply, mount and unmount API lifecycle"
+	else
+		echo "FAIL libwim: API lifecycle"
+		cat "$LOGDIR/libwim.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 if group_selected driver;then

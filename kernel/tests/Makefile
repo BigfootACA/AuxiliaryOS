@@ -13,6 +13,9 @@ ifeq ($(CONFIG_SELFTEST),y)
 target-kernel-tests += $(O)/kernel/tests/video/window-seat-ime-selftest.c.o
 target-kernel-tests += $(if $(CONFIG_KIFS_BUILTIN),$(O)/kernel/tests/fs/kifs-builtin-selftest.c.o)
 target-kernel-tests += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-resize-selftest.c.o)
+ifeq ($(TEST_FIXTURES),1)
+target-kernel-tests += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/userdata-resize-fixture.c.o)
+endif
 target-kernel-tests += $(target-kernel-tests-gunyah)
 target-kernel-tests += $(O)/kernel/tests/drivers/wakeup-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/drivers/device-pm-selftest.c.o

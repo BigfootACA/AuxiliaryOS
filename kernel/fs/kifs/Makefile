@@ -84,7 +84,7 @@ kifs-fs-config := $(TOPDIR)/data/security/fs_config
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
-		'TEST_PROVIDERS=$(TEST_PROVIDERS)' > $@.new
+		'TEST_PROVIDERS=$(TEST_PROVIDERS)' 'INSTALL_WIMLIB=$(INSTALL_WIMLIB)' > $@.new
 	@printf '%s\n' 'MAC_POLICY_PUBLIC_KEY=$(MAC_POLICY_PUBLIC_KEY)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' >> $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
@@ -172,6 +172,9 @@ target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
 
 kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
 	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
+ifeq ($(INSTALL_WIMLIB),1)
+kifs-manifest-flags += -DKIFS_INSTALL_WIMLIB
+endif
 ifneq ($(strip $(MAC_POLICY_PUBLIC_KEY)),)
 $(O)/security/policy.pub: $(MAC_POLICY_PUBLIC_KEY)
 	@mkdir -p $(@D)
