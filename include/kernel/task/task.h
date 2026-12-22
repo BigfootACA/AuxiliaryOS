@@ -125,7 +125,6 @@ struct task_info_snapshot{
 	uint64_t signal_shared_pending;
 	uint64_t signal_ignored;
 	uint64_t signal_caught;
-	uint64_t switches;
 	uint64_t voluntary_switches,involuntary_switches;
 	uint64_t fd_limit;
 	uint64_t sigpending_limit;
