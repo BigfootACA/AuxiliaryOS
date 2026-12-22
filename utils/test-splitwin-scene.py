@@ -16,6 +16,12 @@ desktop = module_from_spec(spec)
 spec.loader.exec_module(desktop)
 
 
+def output_rows(value):
+    if not isinstance(value, dict) or not isinstance(value.get("outputs"), list):
+        raise AssertionError(f"unexpected output inventory: {value!r}")
+    return value["outputs"]
+
+
 def read(guest, path, name):
     output = guest.command(f"busctl --json get {path} {name}")
     for line in output.splitlines():
@@ -65,7 +71,7 @@ def main():
                        initrd="test-initramfs.cpio", smp=args.smp,
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
-        outputs = guest.call("/kernel/window", "Outputs")
+        outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 1, outputs
         path = f'/desktop/wm/{outputs[0]["index"]}'
         if args.unbound_only:
@@ -85,7 +91,7 @@ def main():
         guest.command("touch /tmp/splitwin-scene-shell")
         guest.command("rm /bin/desktopd && ln -s /bin/desktop-output-gate /bin/desktopd")
         guest.call("/test/window-output", "Add")
-        extended = guest.call("/kernel/window", "Outputs")
+        extended = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(extended) == 2, extended
         secondary = next(item["index"] for item in extended if item not in outputs)
         marker = f"/tmp/splitwin-scene-shell-{secondary}.result"
