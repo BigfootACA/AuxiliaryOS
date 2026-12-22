@@ -463,18 +463,19 @@ static void check_cross_output(gui_window_client*manager,uint32_t target,uint64_
 }
 
 int main(void){
-	static gui_window_client manager,a,b,overlay;
+	static gui_window_client manager,a,b,overlay,secure;
 	static gui_window_manager_status status;
 	static gui_window_manager_window owner;
 	static gui_window_desktop desktop,original;
 	static struct window_event event;
-	uint32_t aid,bid,oid;
+	uint32_t aid,bid,oid,sid;
 	uint64_t first,serial;
 	gui_window_client_init(&manager);
 	if(!check(
 		gui_window_client_open(&manager,0)==0&&gui_window_client_manager_claim(&manager,&status)==0&&
 		surface(&a,0,0,WINDOW_UAPI_ID_AUTO,&aid)==0&&surface(&b,0,0,WINDOW_UAPI_ID_AUTO,&bid)==0&&
-		surface(&overlay,0,WINDOW_CREATE_NO_KEYBOARD_FOCUS,WINDOW_UAPI_ID_AUTO,&oid)==0,
+		surface(&overlay,0,WINDOW_CREATE_NO_KEYBOARD_FOCUS,WINDOW_UAPI_ID_AUTO,&oid)==0&&
+		surface(&secure,0,WINDOW_CREATE_SECURE_INPUT,WINDOW_UAPI_ID_AUTO,&sid)==0,
 		"claim the output and create two visible windows"
 	))goto out;
 	check(gui_window_client_manager_window(&manager,WINDOW_QUERY_BY_ID,0,oid,0,&owner)==0&&
@@ -510,6 +511,21 @@ int main(void){
 	check(gui_window_client_manager_inject_key(&manager,aid,first,KEY_A,true,0)<0&&errno==ESTALE&&
 		gui_window_client_manager_ime_key(&manager,aid,first,11,1,KEY_A,true)<0&&errno==ESTALE&&
 		count_input(&a,NULL)==0,"A does not receive either old key after focus leaves and returns");
+	check(gui_window_client_manager_inject_key(&manager,aid,serial,KEY_F1,true,0)==0&&
+		count_input(&a,&event)==1&&event.type==WINDOW_EVENT_KEYBOARD_KEY&&
+		event.input.input_code==KEY_F1&&count_input(&manager,&event)==1&&
+		(event.flags&WINDOW_EVENT_GLOBAL),
+		"injectKey delivers a non-text key to the focused ordinary window");
+	check(gui_window_client_manager_focus(&manager,sid,false,0)==0&&
+		gui_window_client_manager_status(&manager,&status)==0&&status.focused_id==sid,
+		"focus the secure-input window for injected-key isolation");
+	check(gui_window_client_manager_inject_key(&manager,sid,status.focus_serial,KEY_F1,true,0)==0&&
+		count_input(&secure,NULL)==0&&count_input(&manager,NULL)==0,
+		"secure-input windows receive no injected key or manager copy");
+	check(gui_window_client_manager_focus(&manager,aid,false,0)==0&&
+		gui_window_client_manager_status(&manager,&status)==0&&status.focused_id==aid,
+		"restore focus to the ordinary window after secure-input coverage");
+	serial=status.focus_serial;
 	check(gui_window_client_manager_ime_arm(&manager,aid,serial,11,1,oid)<0&&errno==ESTALE,
 		"a revoked generation cannot be armed again");
 	check(gui_window_client_manager_ime_arm(&manager,aid,serial,11,2,bid)<0&&errno==ESTALE,

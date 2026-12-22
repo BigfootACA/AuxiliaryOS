@@ -325,6 +325,8 @@ unsigned app_identity_selftest(const char*self){
 			"CAP_KILL does not let a root task without the launcher role signal an application");
 		signal_check(&target,WHO_APP|WHO_KILL,false,
 			"CAP_KILL does not let another application signal an application");
+		signal_check(&target,WHO_ROOT|WHO_LAUNCHER,false,
+			"a launcher without CAP_KILL cannot signal an application with a different uid");
 		signal_check(&target,WHO_ROOT|WHO_LAUNCHER|WHO_KILL,true,
 			"the launcher of an application may signal it");
 		check(app_target_stop(&target),"the application task outlives every refused attempt");

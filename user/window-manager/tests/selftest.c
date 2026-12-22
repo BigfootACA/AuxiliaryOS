@@ -1086,7 +1086,7 @@ static void test_screenshot_production_authorization(void){
 	if(opened<0)goto out;
 	wm_test_screenshot_caller(&state,0,0,0,"root");
 	wm_test_screenshot_caller(
-		&state,ADB_SHELL_UID,ADB_SHELL_GID,-EACCES,"ADB shell"
+		&state,ADB_SHELL_UID,ADB_SHELL_GID,0,"ADB shell"
 	);
 	wm_test_screenshot_caller(
 		&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,-EACCES,"session app"

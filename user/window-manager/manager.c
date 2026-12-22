@@ -3904,9 +3904,9 @@ static int wm_require_shell_authority(
 	return 0;
 }
 
-/* A screenshot is the administrator's to take, never the ADB shell's. */
+/* A screenshot is the ADB shell's to take, as the administrator's. */
 static bool wm_screenshot_uid_authorized(const ipcbus_message*message){
-	return message->uid==0;
+	return message->uid==0||message->uid==ADB_SHELL_UID;
 }
 
 /*
@@ -6235,15 +6235,16 @@ int wm_bus_open(wm_state*state){
 		bool show=methods[index].callback==wm_on_show;
 		bool input=methods[index].callback==wm_on_send_input||
 			methods[index].callback==wm_on_inject_key;
+		bool screenshot=methods[index].callback==wm_on_screenshot;
 		bool grouped=methods[index].app||methods[index].shell||
 			methods[index].callback==wm_on_authorize_shell||
 			methods[index].callback==wm_on_authorize_touchpad||
 			methods[index].callback==wm_on_attach_shell;
 		gid_t method_gid=input?WINDOW_GUI_CLIENT_GID:
-				methods[index].shell?WINDOW_GUI_CLIENT_GID:
+				screenshot?ADB_SHELL_GID:methods[index].shell?WINDOW_GUI_CLIENT_GID:
 			grouped?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
-		if(ipcbus_set_mode(state->bus,input?0555:methods[index].shell?0555:
+		if(ipcbus_set_mode(state->bus,input?0555:screenshot?0550:methods[index].shell?0555:
 			grouped?0510:0500)<0)return -1;
 		bindings[index]=(wm_bus_method){
 			.state=state,
