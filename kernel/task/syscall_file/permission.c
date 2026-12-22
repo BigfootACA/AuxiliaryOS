@@ -132,6 +132,7 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 		sched_lock_acquire();
 		t->euid=t->uid;
 		t->egid=t->gid;
+		/* The task's own set changes with the override, as in Linux: checks on the task must not see more. */
 		if(!(t->securebits&SECBIT_NO_SETUID_FIXUP))t->cap_effective=t->uid?0:t->cap_permitted;
 		t->perm_override=&override;
 		t->generation++;
