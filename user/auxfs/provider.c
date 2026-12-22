@@ -849,13 +849,13 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 		return 0;
 	}
 	if (file->hashtree_ready) {
+		struct auxfs_file *mutable_file = (struct auxfs_file *)file;
 		uint64_t end = offset + length;
 		uint64_t current = offset;
-		uint8_t *leaf = malloc(AUX_INSTALL_HASHTREE_LEAF_SIZE);
 		uint32_t output = 0;
 
-		if (end < offset || !leaf)
-			return -ENOMEM;
+		if (end < offset)
+			return -EINVAL;
 		while (current < end) {
 			uint64_t index = current / AUX_INSTALL_HASHTREE_LEAF_SIZE;
 			uint64_t leaf_offset = index * AUX_INSTALL_HASHTREE_LEAF_SIZE;
@@ -900,17 +900,14 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 			copy_start = current > leaf_offset ? current : leaf_offset;
 			copy_end = end < leaf_offset + leaf_size ? end :
 				leaf_offset + leaf_size;
-			memcpy((uint8_t *)buffer + output, leaf + copy_start - leaf_offset,
+			memcpy((uint8_t *)buffer + output,
+				mutable_file->hashtree_leaf + copy_start - leaf_offset,
 				copy_end - copy_start);
 			output += (uint32_t)(copy_end - copy_start);
 			current = copy_end;
 		}
-		free(leaf);
 		*received = output;
 		return 0;
-tree_fail:
-		free(leaf);
-		return provider_dead(provider);
 	}
 	if (!file->manifest_ready || !file->manifest_artifact.plain_chunk_count)
 		return provider_dead(provider);
