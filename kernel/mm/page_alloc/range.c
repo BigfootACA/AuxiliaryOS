@@ -4,6 +4,7 @@
 #include"page-range-private.h"
 #include<kernel/mm/page-range.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 

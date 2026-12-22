@@ -140,7 +140,7 @@ fail:
 	return r;
 }
 
-static void test_remoteproc_handoff_refs(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void test_remoteproc_handoff_refs(unsigned*passed,unsigned*failed){
 	device dev={0};
 	remoteproc rproc={0};
 	mm_pinned_region*memory=NULL;
@@ -240,7 +240,7 @@ static const remoteproc_ops handoff_ops={
 	.holds_resources=handoff_has_resources,
 };
 
-static void test_remoteproc_failed_handoff(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void test_remoteproc_failed_handoff(unsigned*passed,unsigned*failed){
 	device held_dev={0},empty_dev={0};
 	remoteproc held={0},empty={0};
 	bool held_ok=false,empty_ok=false;
@@ -580,7 +580,7 @@ static const remoteproc_ops defer_ops={
 	.stop=defer_noop,
 };
 
-static void firmware_defer_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void firmware_defer_test(unsigned*passed,unsigned*failed){
 	static const int errors[]={ENXIO,ENODEV,EPROBE_DEFER};
 	for(size_t index=0;index<ARRAY_SIZE(errors);index++){
 		device dev={0};
@@ -800,7 +800,7 @@ static void remoteproc_autoboot_hook(remoteproc*rproc,void*arg){
 	complete(&race->diagnostic_entered);
 }
 
-static void test_remoteproc_autoboot_lock(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void test_remoteproc_autoboot_lock(unsigned*passed,unsigned*failed){
 	device dev={0};
 	remoteproc rproc;
 	remoteproc_autoboot_race race={0};
