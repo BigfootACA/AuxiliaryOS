@@ -1178,27 +1178,11 @@ out:
 
 static int ext_create_owner(ext_node*node,const file_perm*perm){
 	ext_super*sb=node->sb;
-	uint8_t*raw;
-	uint64_t offset;
-	int r;
 	if(perm->acl)return EOPNOTSUPP;
 	if(ext_get_le32(sb->raw_super+72)&&(perm->uid>UINT16_MAX||perm->gid>UINT16_MAX))return EOVERFLOW;
-	raw=malloc(sb->inode_size);
-	if(!raw)return ENOMEM;
-	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_meta_read(sb,offset,raw,sb->inode_size);
-	if(!r){
-		ext_put_le16(raw+2,(uint16_t)perm->uid);
-		ext_put_le16(raw+24,(uint16_t)perm->gid);
-		if(!ext_get_le32(sb->raw_super+72)){
-			ext_put_le16(raw+120,(uint16_t)(perm->uid>>16));
-			ext_put_le16(raw+122,(uint16_t)(perm->gid>>16));
-		}
-		r=ext_meta_write(sb,offset,raw,sb->inode_size);
-		if(r)sb->read_only=true;
-	}
-	free(raw);
-	return r;
+	node->uid=perm->uid;
+	node->gid=perm->gid;
+	return ext_inode_sync(node);
 }
 
 int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const file_perm*perm){
