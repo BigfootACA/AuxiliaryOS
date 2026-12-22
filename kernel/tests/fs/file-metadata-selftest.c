@@ -686,7 +686,16 @@ static int ext_create_watch_submit(gendisk*disk,bio*request){
 	return r;
 }
 
-static const block_device_operations ext_create_watch_ops={.submit=ext_create_watch_submit};
+// the journal refuses to commit without the backend's flush
+static int ext_create_watch_flush(gendisk*disk){
+	ext_create_watch*watch=container_of((fat_test_disk*)disk->private,ext_create_watch,backing);
+	return watch->backend->flush(disk);
+}
+
+static const block_device_operations ext_create_watch_ops={
+	.submit=ext_create_watch_submit,
+	.flush=ext_create_watch_flush,
+};
 
 static void ext_create_owner_suite(void)
 {
