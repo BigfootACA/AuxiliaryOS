@@ -8,7 +8,10 @@
 #include<exception.h>
 #include<reference/esr.h>
 #include<kernel/security/seccomp.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
@@ -25,7 +28,7 @@ extern void trap_handler(exception_type type,cpu_context*ctx);
 
 typedef struct fast_return_irq_fixture{
 	wait_queue wait;
-	wait_queue resume_wait;
+	completion resume_done;
 	bool triggered,woke,resume_triggered,resume_woke;
 	uint64_t triggered_ms,woke_ms;
 }fast_return_irq_fixture;
@@ -54,7 +57,7 @@ static int fast_return_irq_worker(void*arg){
 	if(wait_queue_wait(&f->wait))return EIO;
 	f->woke_ms=timer_read_milliseconds();
 	f->woke=true;
-	if(wait_queue_wait(&f->resume_wait))return EIO;
+	if(selftest_wait_completion(&f->resume_done))return EIO;
 	f->resume_woke=true;
 	return 0;
 }
@@ -92,9 +95,10 @@ static void resume(exec_binding*binding,task*owner,cpu_context*ctx){
 	if(!probe->foreign)return;
 	ctx->arm64.x0=0;
 	ctx->arm64.elr=0x987600;
-	if(probe->fixture&&!probe->fixture->resume_triggered){
+	/* An earlier preemption also resumes: only one after the IRQ wakeup counts, even before the worker waits. */
+	if(probe->fixture&&probe->fixture->triggered&&!probe->fixture->resume_triggered){
 		probe->fixture->resume_triggered=true;
-		wait_queue_wake_one(&probe->fixture->resume_wait);
+		complete(&probe->fixture->resume_done);
 		sched_request_resched();
 	}
 }
@@ -173,13 +177,13 @@ static int fast_return_irq_test(void){
 		__atomic_load_n(&t->seccomp,__ATOMIC_ACQUIRE):NULL;
 	fast_return_irq_fixture fixture={
 		.wait=wait_queue_initiator("seccomp-fast-return"),
-		.resume_wait=wait_queue_initiator("seccomp-fast-resume")
+		.resume_done=completion_initiator("seccomp-fast-resume")
 	};
 	task*worker=NULL;
 	cpu_context ctx={0};
 	bool masked,ok=false,started=false;
-	int code=EIO;
-	if(!t)return ENODEV;
+	int code=EIO,binding=-1;
+	if(!t||task_get_cpu_binding(t,&binding))return ENODEV;
 	probe.binding.ops=&(const exec_binding_ops){
 		.owns_syscall=owns_syscall,.fast_trap=fast_trap,
 		.syscall=service,.resume=resume,
@@ -189,7 +193,10 @@ static int fast_return_irq_test(void){
 	worker=task_create_kernel_ex("seccomp-fast-wakeup",fast_return_irq_worker,
 		&fixture,TASK_PRIORITY_HIGHEST,false);
 	if(!worker)return ENOMEM;
-	if(task_start(worker))goto out;
+	/* One CPU for both: the woken worker runs before the return it preempts. */
+	int cpu_index=(int)cpu_get_current()->index;
+	if(task_bind_cpu(t,cpu_index)||task_bind_cpu(worker,cpu_index)||task_start(worker))goto out;
+	task_yield();
 	started=true;
 	selftest_wait_while_state(worker->state!=TASK_SLEEP,
 		"fast wake worker state=%d",worker->state){
@@ -228,9 +235,10 @@ out:
 	__atomic_store_n(&t->seccomp,saved_seccomp,__ATOMIC_RELEASE);
 	if(started){
 		if(!fixture.woke)wait_queue_wake_one(&fixture.wait);
-		if(!fixture.resume_woke)wait_queue_wake_one(&fixture.resume_wait);
+		if(!fixture.resume_woke)complete(&fixture.resume_done);
 		code=task_join(worker,NULL);
 	}else if(worker)task_free(worker);
+	(void)task_bind_cpu(t,binding);
 	return ok?code:EIO;
 }
 
