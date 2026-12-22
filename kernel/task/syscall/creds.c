@@ -360,7 +360,8 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 			t->aux_role_pending==AUX_ROLE_SERVICE||
 			t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
 			t->aux_role=AUX_ROLE_NONE;
-			t->aux_role_pending=AUX_ROLE_NONE;
+			// the admin a service already asked for with its grant is no part of the identity this ends
+			if(t->aux_role_pending!=AUX_ROLE_ADMIN)t->aux_role_pending=AUX_ROLE_NONE;
 			t->aux_role_instance=0;
 			t->aux_role_service_uid=0;
 			t->aux_role_service_gid=0;
@@ -381,21 +382,6 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 #endif
 		return -r;
 	}
-	t->generation++;
-	if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
-		t->aux_role_pending==AUX_ROLE_SERVICE||
-		t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
-		t->aux_role=AUX_ROLE_NONE;
-		// the admin a service already asked for with its grant is no part of the identity this ends
-		if(t->aux_role_pending!=AUX_ROLE_ADMIN)t->aux_role_pending=AUX_ROLE_NONE;
-		t->aux_role_instance=0;
-		t->aux_role_service_uid=0;
-		t->aux_role_service_gid=0;
-		t->aux_role_image=0;
-		t->aux_role_unit[0]=0;
-	}
-	t->aux_role_grant_admin=false;
-	t->aux_role_grant_accessibility=false;
 	task_note_change(t);
 #ifdef CONFIG_FULL_SELFTEST
 	if(observe_depth){
