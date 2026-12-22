@@ -4046,6 +4046,11 @@ if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 		'SMMU IRQs honor global, context, firmware and teardown ownership' "unpublished IRQ-owned contexts are serviced"
 fi
 
+if [ "${CONFIG_FULL_SELFTEST:-}" = y ];then
+	run_case "fat-write-crash" 1 yes \
+		"loglevel=6 driver_selftest=fat-write-crash kernel_only_test"
+fi
+
 if [ "${CONFIG_UFS:-n}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
 	run_case "ufs-policy" 2 yes "loglevel=6 driver_selftest=storage-readonly,ufs-qcom-protocol,ufs-staged-write-policy kernel_only_test"
 	for test in 'Storage read-only' 'Qualcomm UFS protocol' 'UFS staged write policy';do
