@@ -47,18 +47,14 @@ static void device_tree(void){
 	fdt_delprop(tree,child,"pinctrl-names");
 	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36536,
 		"the explicit NT36536 binding needs no vendor pin state");
-	check(novatek_acpi_gpio_irq_flags(GPIO_ACTIVE_HIGH)==AML_RD_GPIO_INT_EDGE,
-		"an active-high GPIO produces a rising-edge ACPI interrupt");
-	check(novatek_acpi_gpio_irq_flags(GPIO_ACTIVE_LOW)==
-		(AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW),
-		"an active-low GPIO produces a falling-edge ACPI interrupt");
 }
 
 #ifndef __riscv
 static void test_acpi_gpio_interrupt(void){
 	uint8_t tree[1024] __attribute__((aligned(8)));
-	const uint32_t values[]={GPIO_ACTIVE_HIGH,0x2001};
-	const uint16_t expected[]={AML_RD_GPIO_INT_EDGE,AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW};
+	const char*const properties[]={"novatek,irq-gpio","irq-gpios"};
+	const char*const compatibles[]={"novatek,nt36532","novatek,nt36536-ts"};
+	const uint32_t values[]={0,0x2001};
 	acpi_dt_context*context=zalloc(sizeof(*context));
 	if(!context||fdt_create_empty_tree(tree,sizeof(tree))){
 		check(false,"create ACPI GPIO fixture");
@@ -71,7 +67,7 @@ static void test_acpi_gpio_interrupt(void){
 	if(!rc)rc=fdt_setprop(tree,controller,"gpio-controller",NULL,0);
 	int node=fdt_add_subnode(tree,0,"touchscreen");
 	uint32_t cells[]={cpu_to_fdt32(1),cpu_to_fdt32(0xa2),cpu_to_fdt32(0)};
-	if(rc||node<0||fdt_setprop(tree,node,"novatek,irq-gpio",cells,sizeof(cells))){
+	if(rc||node<0){
 		check(false,"create ACPI GPIO fixture nodes");
 		free(context);
 		return;
@@ -87,21 +83,33 @@ static void test_acpi_gpio_interrupt(void){
 		return;
 	}
 	const char*gpio_path=acpi_namespace_lookup(&context->namespace,controller);
-	for(size_t index=0;index<ARRAY_SIZE(values);index++){
-		aml_bytes resources;
-		cells[2]=cpu_to_fdt32(values[index]);
-		rc=fdt_setprop(tree,node,"novatek,irq-gpio",cells,sizeof(cells));
-		aml_bytes_init(&resources);
-		bool generated=!rc&&novatek_add_interrupt(&resources,context,node,gpio_path);
-		bool valid=generated&&!resources.error&&resources.size>=35&&
-			resources.data[0]==0x8c&&resources.data[4]==0&&
-			resources.data[7]==expected[index]&&resources.data[8]==0&&
-			resources.data[14]==23&&resources.data[15]==0&&
-			resources.data[23]==0xa2&&resources.data[24]==0&&
-			!memcmp(resources.data+25,"\\_SB.GPIO",10);
-		check(valid,index?"active-low vendor GPIO produces a falling-edge ACPI resource":
-			"active-high vendor GPIO produces a rising-edge ACPI resource");
-		aml_bytes_free(&resources);
+	for(size_t property=0;property<ARRAY_SIZE(properties);property++){
+		for(size_t variant=0;variant<ARRAY_SIZE(compatibles);variant++){
+			uint16_t expected=variant?AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW:
+				AML_RD_GPIO_INT_EDGE;
+			(void)fdt_delprop(tree,node,properties[0]);
+			(void)fdt_delprop(tree,node,properties[1]);
+			if(fdt_setprop_string(tree,node,"compatible",compatibles[variant])){
+				check(false,"set Novatek ACPI variant fixture");
+				continue;
+			}
+			for(size_t index=0;index<ARRAY_SIZE(values);index++){
+				aml_bytes resources;
+				cells[2]=cpu_to_fdt32(values[index]);
+				rc=fdt_setprop(tree,node,properties[property],cells,sizeof(cells));
+				aml_bytes_init(&resources);
+				bool generated=!rc&&novatek_add_interrupt(&resources,context,node,gpio_path);
+				bool valid=generated&&!resources.error&&resources.size>=35&&
+					resources.data[0]==0x8c&&resources.data[4]==0&&
+					resources.data[7]==expected&&resources.data[8]==0&&
+					resources.data[14]==23&&resources.data[15]==0&&
+					resources.data[23]==0xa2&&resources.data[24]==0&&
+					!memcmp(resources.data+25,"\\_SB.GPIO",10);
+				check(valid,variant?"NT36536 GPIO bindings produce a falling edge":
+					"NT36532 GPIO bindings produce a rising edge");
+				aml_bytes_free(&resources);
+			}
+		}
 	}
 	aml_bytes resources;
 	aml_bytes_init(&resources);

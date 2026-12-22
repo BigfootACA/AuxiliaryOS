@@ -46,6 +46,7 @@ static bool novatek_add_interrupt_path(
 	const uint32_t*parent,*cells;
 	const uint32_t*line=acpi_dt_gpio_cells(context->fdt,node,"irq-gpios","novatek,irq-gpio");
 	const char*controller_path;
+	bool nt36536=acpi_dt_is_compatible(context->fdt,node,"novatek,nt36536-ts");
 	if((cells=fdt_getprop(context->fdt,node,"interrupts-extended",&length))&&
 		length==(int)(3*sizeof(uint32_t))){
 		controller_path=novatek_gpio_controller(context,cells,&pin,&type);
@@ -65,7 +66,10 @@ static bool novatek_add_interrupt_path(
 		controller_path=novatek_gpio_controller(context,line,&pin,&type);
 		if(!controller_path||(*gpio_path&&strcmp(controller_path,*gpio_path)))return false;
 		*gpio_path=controller_path;
-		acpi_flags=novatek_acpi_gpio_irq_flags(type);
+		/* Both GPIO bindings carry trigger metadata that is not GPIO polarity.
+		 * Match the native lifecycle: NT36536 falls, NT36532 rises. */
+		acpi_flags=AML_RD_GPIO_INT_EDGE|(
+			nt36536?AML_RD_GPIO_INT_ACTIVE_LOW:0);
 		aml_gen_rd_gpio_int(resources,(uint16_t)pin,acpi_flags,0,controller_path,NULL,0);
 		return true;
 	}else return false;
