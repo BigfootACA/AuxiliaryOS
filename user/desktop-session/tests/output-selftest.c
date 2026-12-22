@@ -22,7 +22,6 @@ struct session_output_mock{
 	size_t save_count;
 	unsigned list_count;
 	int error;
-	int store_error;
 };
 
 static unsigned output_failures;
@@ -65,18 +64,6 @@ static int mock_output_load(
 	return 0;
 }
 
-static int mock_output_store(
-	void*opaque,const char*key,shell_prefs_mode mode
-){
-	session_output_mock*mock=opaque;
-	if(mock->store_error){errno=mock->store_error;return -1;}
-	if(mock->save_count>=2U){errno=ENOSPC;return -1;}
-	snprintf(mock->saves[mock->save_count].key,
-		sizeof(mock->saves[mock->save_count].key),"%s",key);
-	mock->saves[mock->save_count++].mode=mode;
-	return 0;
-}
-
 static const desktop_session_output_ops mock_outputs={
 	.list=mock_output_list,
 };
@@ -84,7 +71,6 @@ static const desktop_session_output_ops mock_outputs={
 static const desktop_session_output_ops mock_snapshot_outputs={
 	.snapshot=mock_output_snapshot,
 	.load=mock_output_load,
-	.store=mock_output_store,
 };
 
 static void reset_options(desktop_session_options*options){
@@ -139,62 +125,45 @@ unsigned desktop_session_output_selftest(void){
 			{.key="connector-b",.transport_index=7,.geometry={.width=1920,.height=1080},
 				.logical_dpi=160,.keyboard=true,.present=true},
 		};
-		struct session_output_saved saved[2]={0};
+		struct session_output_saved saved[2]={
+			{.key="connector-a",.mode=SHELL_PREFS_MODE_MOBILE},
+		};
 		mock=(session_output_mock){
-			.snapshots=snapshots,.snapshot_count=2,.saves=saved,
+			.snapshots=snapshots,.snapshot_count=2,.saves=saved,.save_count=1,
 		};
 		reset_options(&options);
 		output_check(desktop_session_refresh_displays(
 			&options,&mock_snapshot_outputs,&mock)==0&&options.display_count==2&&
 			!strcmp(options.displays[0].mode,"mobile")&&
-			!strcmp(options.displays[1].mode,"desktop"),
-			"output facts select independent phone and desktop policies");
+			options.displays[0].selection==NULL&&options.displays[1].mode==NULL,
+			"stored output policy is read without guessing an automatic mode");
 		snapshots[0].transport_index=9,snapshots[1].transport_index=1;
 		output_check(desktop_session_refresh_displays(
 			&options,&mock_snapshot_outputs,&mock)==0&&
 			!strcmp(options.displays[0].mode,"mobile")&&
-			!strcmp(options.displays[1].mode,"desktop"),
+			options.displays[1].mode==NULL,
 			"hotplug reindex keeps the connector policy attached to its output");
-		output_check(desktop_session_set_output_mode(
-			&options,&mock_snapshot_outputs,&mock,9,"desktop")==0&&
-			mock.save_count==1&&!strcmp(mock.saves[0].key,"connector-a")&&
-			!strcmp(options.displays[0].selection,"desktop"),
-			"a typed output selection is persisted by connector key");
-		snapshots[0].transport_index=4;
-		mock.saves[0].mode=SHELL_PREFS_MODE_MOBILE;
-		output_check(desktop_session_refresh_displays(
-			&options,&mock_snapshot_outputs,&mock)==0&&
-			options.displays[0].transport_index==4&&
-			!strcmp(options.displays[0].mode,"mobile"),
-			"a saved connector selection overrides a changed transport index");
-		mock.save_count=0;
-		output_check(desktop_session_set_output_mode(
-			&options,&mock_snapshot_outputs,&mock,4,"auto")==0&&
-			!options.displays[0].selection&&mock.save_count==1&&
-			mock.saves[0].mode==SHELL_PREFS_MODE_AUTO,
-			"auto removes the connector override after a successful store");
-		mock.store_error=EIO;
-		options.displays[0].selection="desktop";
-		output_check(desktop_session_set_output_mode(
-			&options,&mock_snapshot_outputs,&mock,4,"mobile")<0&&
-			!strcmp(options.displays[0].selection,"desktop"),
-			"a failed persistent write keeps the prior output selection");
 		{
 			char*argv[]={"desktop-session","--display","2:desktop",NULL};
 			reset_options(&options);
-			mock.store_error=0;
-			mock.save_count=1;
-			mock.saves[0]=(struct session_output_saved){0};
-			snprintf(mock.saves[0].key,sizeof(mock.saves[0].key),"%s","connector-a");
-			mock.saves[0].mode=SHELL_PREFS_MODE_MOBILE;
+			mock.save_count=0;
 			snapshots[0].transport_index=2;
 			mock.snapshot_count=2;
 			output_check(desktop_session_options_parse(3,argv,&options)==0&&
 				desktop_session_discover_displays(&options,&mock_snapshot_outputs,&mock)==0&&
 				options.display_count==1&&options.displays[0].id==2&&
 				!strcmp(options.displays[0].key,"connector-a")&&
-				!strcmp(options.displays[0].mode,"mobile"),
-				"persistent policy wins over an explicit startup mode for its connector");
+				!strcmp(options.displays[0].mode,"desktop"),
+				"explicit display mode is passed to the selected output");
+		}
+		{
+			char*argv[]={"desktop-session","--mode","desktop",NULL};
+			reset_options(&options);
+			mock.save_count=0;
+			output_check(desktop_session_options_parse(3,argv,&options)==0&&
+				desktop_session_discover_displays(&options,&mock_snapshot_outputs,&mock)==0&&
+				!strcmp(options.displays[0].mode,"desktop"),
+				"explicit global mode is passed to an output");
 		}
 	}
 	mock=(session_output_mock){.outputs=sparse,.count=sizeof(sparse)/sizeof(sparse[0])};

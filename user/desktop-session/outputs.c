@@ -2,7 +2,6 @@
 
 #include"session.h"
 #include<conf.h>
-#include<gui/form-factor.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
@@ -74,53 +73,18 @@ static int session_mode_from_store(
 	return session_bus_load(NULL,key,mode);
 }
 
-static const char*session_store_mode_name(shell_prefs_mode mode){
-	return mode==SHELL_PREFS_MODE_MOBILE?"phone":shell_prefs_mode_name(mode);
-}
-
-static int session_bus_store(void*opaque,const char*key,shell_prefs_mode mode){
-	ipcbus_value*value=NULL;
-	char path[CONF_PATH_MAX];
-	int bus,r,saved=0;
-	(void)opaque;
-	if(session_store_path(path,sizeof(path),key)<0){errno=ENOTSUP;return -1;}
-	if((bus=ipcbus_create())<0)return -1;
-	if(mode==SHELL_PREFS_MODE_AUTO)r=conf_delete(bus,CONF_NAMESPACE_SYSTEM,path);
-	else if((value=ipcbus_value_string(session_store_mode_name(mode))))
-		r=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,value);
-	else r=-1;
-	if(r<0)saved=errno;
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-	if(saved)errno=saved;
-	return r;
-}
-
 static void session_set_auto_mode(
 	const desktop_session_options*options,desktop_session_display*display,
 	const desktop_session_output*output,const desktop_session_output_ops*ops,
 	void*opaque
 ){
-	gui_display_info facts={
-		.width=output->geometry.width,.height=output->geometry.height,
-		.dpi=output->logical_dpi,.touch=output->touch,.keyboard=output->keyboard,
-	};
 	shell_prefs_mode requested=SHELL_PREFS_MODE_AUTO;
-	gui_form_factor factor;
 	(void)session_mode_from_store(ops,opaque,output->key,&requested);
 	if(requested==SHELL_PREFS_MODE_AUTO&&display->selection)
 		(void)shell_prefs_parse_mode(display->selection,&requested);
-	if(requested==SHELL_PREFS_MODE_AUTO&&options&&options->mode[0])
+	if(requested==SHELL_PREFS_MODE_AUTO&&options&&options->mode_explicit&&options->mode[0])
 		(void)shell_prefs_parse_mode(options->mode,&requested);
-	factor=gui_form_factor_select(requested,&facts);
-	if(requested==SHELL_PREFS_MODE_AUTO){
-		switch(factor){
-		case GUI_FORM_FACTOR_DESKTOP:requested=SHELL_PREFS_MODE_DESKTOP;break;
-		case GUI_FORM_FACTOR_TABLET:requested=SHELL_PREFS_MODE_TABLET;break;
-		default:requested=SHELL_PREFS_MODE_MOBILE;break;
-		}
-	}
-	display->mode=shell_prefs_mode_name(requested);
+	display->mode=requested==SHELL_PREFS_MODE_AUTO?NULL:shell_prefs_mode_name(requested);
 }
 
 /* The kernel output transport carries a stable connector key beside its
@@ -224,7 +188,6 @@ static const desktop_session_output_ops session_bus_output_ops={
 	.list=session_bus_outputs,
 	.snapshot=session_bus_output_snapshot,
 	.load=session_bus_load,
-	.store=session_bus_store,
 };
 
 static bool session_has_display(
@@ -407,31 +370,6 @@ int desktop_session_refresh_displays(
 	}
 	if(saved){errno=saved;return -1;}
 	return 0;
-}
-
-int desktop_session_set_output_mode(
-	desktop_session_options*options,const desktop_session_output_ops*ops,
-	void*opaque,unsigned display,const char*mode
-){
-	shell_prefs_mode parsed;
-	if(!options||!mode||shell_prefs_parse_mode(mode,&parsed)<0){errno=EINVAL;return -1;}
-	for(size_t index=0;index<options->display_count;index++)
-		if(options->displays[index].id==display||
-			options->displays[index].transport_index==display){
-			desktop_session_display*entry=&options->displays[index];
-			int result=0;
-			if(strncmp(entry->key,"legacy:",7)){
-				if(ops&&ops->store)result=ops->store(opaque,entry->key,parsed);
-				else if(ops)result=-1,errno=ENOTSUP;
-				else result=session_bus_store(opaque,entry->key,parsed);
-			}
-			if(result<0)return -1;
-			entry->selection=parsed==SHELL_PREFS_MODE_AUTO?NULL:shell_prefs_mode_name(parsed);
-			entry->mode=shell_prefs_mode_name(parsed);
-			return 0;
-		}
-	errno=ENOENT;
-	return -1;
 }
 
 static int session_refresh_selected_displays(

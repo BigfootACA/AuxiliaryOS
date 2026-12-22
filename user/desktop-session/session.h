@@ -187,10 +187,6 @@ struct desktop_session_process_ops{
 
 unsigned desktop_session_display_transport(const desktop_session_display*display);
 int desktop_session_launch_path(char*path,size_t capacity,unsigned transport_index);
-int desktop_session_set_output_mode(
-	desktop_session_options*options,const desktop_session_output_ops*ops,
-	void*opaque,unsigned display,const char*mode
-);
 
 typedef struct desktop_session_launch_context{
 	char display[24];
@@ -218,8 +214,6 @@ struct desktop_session_output_ops{
 	int(*snapshot)(void*opaque,desktop_session_output*outputs,size_t capacity);
 	/* Read an output's persisted mode; AUTO means no saved override. */
 	int(*load)(void*opaque,const char*key,shell_prefs_mode*mode);
-	/* Atomically persist an output's mode; NULL means no persistent store. */
-	int(*store)(void*opaque,const char*key,shell_prefs_mode mode);
 };
 
 /* How often a manager that does not answer is asked, the wait doubling from 500 ms: the last
