@@ -151,7 +151,6 @@ int dwc3_restart_locked(dwc3_gadget*g){
 	uint32_t count;
 	uint32_t saved_phy;
 	uint32_t speed;
-	uint32_t dcfg;
 	int r;
 	speed=dwc3_restart_speed(g,dwc3_readl(g,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK);
 	saved_phy=dwc3_set_run_stop_locked(g,false);
