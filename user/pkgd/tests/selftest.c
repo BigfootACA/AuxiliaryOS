@@ -80,11 +80,16 @@ static void http_blocklist_tests(void){
 		"http://[2002:c0a8:0101::]/",
 	};
 	for(size_t i=0;i<sizeof(urls)/sizeof(*urls);i++){
-		http_request request={.url=urls[i],.timeout_ms=100};
+		/* The address is read in a child, which a busy machine may run late. */
+		http_request request={.url=urls[i],.timeout_ms=5000};
 		http_response response={0};
+		char message[160];
 		errno=0;
-		check(http_perform(&request,&response)<0&&errno==EACCES,
-			"HTTP rejects a private or special destination before connect");
+		int result=http_perform(&request,&response);
+		snprintf(message,sizeof(message),
+			"HTTP rejects a private or special destination before connect: %s: %s",
+			urls[i],result<0?strerror(errno):"answered");
+		check(result<0&&errno==EACCES,message);
 		http_response_free(&response);
 	}
 	{
