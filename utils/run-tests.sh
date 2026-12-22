@@ -1434,7 +1434,6 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		ff-stopped-draw)memory=384;;
-		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=512;limit=240;;
 		compress-kernel|compress-initramfs|httpd)memory=384;;
 		video-memory|window-safe-area-smp4)memory=512;;
@@ -1443,7 +1442,6 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=384;;
 		ff-handheld|ff-handheld-smoke|bootlogo-handoff|desktop-startup)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		dvfs-smp1|dvfs-smp4)memory=2048;;
 		rwfs|rwfs-gates)memory=1024;;
