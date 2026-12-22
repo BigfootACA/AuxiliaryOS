@@ -498,7 +498,7 @@ int dm_default_key_detach(gendisk*disk,dm_default_key_binding*binding){
 	r=dm_default_key_detach_locked(dm,binding,NULL);
 	mutex_unlock(&dm_lock);
 	blk_disk_media_transaction_end(NULL);
-	if(r)blk_disk_notify_policy_change(disk);
+	if(r&&r!=EINVAL&&r!=ENOMEM)blk_disk_notify_policy_change(disk);
 	if(!r)dm_default_key_object_changed();
 	return r;
 }
@@ -519,7 +519,7 @@ int dm_default_key_detach_name(const char*name,dm_default_key_binding*binding,dm
 	}
 	mutex_unlock(&dm_lock);
 	blk_disk_media_transaction_end(NULL);
-	if(r&&notify_disk)blk_disk_notify_policy_change(notify_disk);
+	if(r&&r!=EINVAL&&r!=ENOMEM&&notify_disk)blk_disk_notify_policy_change(notify_disk);
 	if(!r)dm_default_key_object_changed();
 	return r;
 }
