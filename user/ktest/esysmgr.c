@@ -3318,7 +3318,7 @@ static bool thermal_test_unit_name(const char*name){
 		"desktop-app-e2e","desktop-session-test","desktop-shell-input-session",
 		"handheld-shell-smoke-wm","handheld-shell-smoke-desktop",
 		"handheld-shell-smoke-mobile","handheld-shell-smoke-handheld",
-		"emulated-input-test",
+		"desktop-smoke-assistive","emulated-input-test",
 	};
 	if(!strncmp(name,"test-",5))return true;
 	for(size_t i=0;i<sizeof(fixtures)/sizeof(*fixtures);i++)
