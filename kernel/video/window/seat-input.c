@@ -448,6 +448,8 @@ static bool window_seat_gesture_start_locked(
 		seat,source,touch,input,WINDOW_SEAT_GESTURE_BEGIN,batch
 	);
 	return true;
+}
+
 /*
  * A panel point as the scanout pixel shown there: the plane may mirror the
  * scanout onto the panel. width and height are the scanout's, never logical.
