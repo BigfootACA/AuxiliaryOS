@@ -209,7 +209,7 @@ static bool supplementary_groups(const char*user,unsigned long primary,
 			at=members+1;
 			while(at&&*at){
 				char*comma=strchr(at,',');
-				if((!comma?strcmp(at,user):strncmp(at,user,(size_t)(comma-at))==0)&&
+				if((!comma?!strcmp(at,user):!strncmp(at,user,(size_t)(comma-at)))&&
 					(!comma?strlen(at)==strlen(user):(size_t)(comma-at)==strlen(user))){
 					int n=snprintf(out+used,len-(size_t)used,"\t%lu",gid);
 					if(n<0||(size_t)n>=len-(size_t)used){free(text);return false;}
