@@ -158,8 +158,10 @@ static int window_input_rotary_output_init(
 	}
 	if((r=window_compositor_active_desktop(output->windowdev->compositor,&desktop))!=0)
 		goto fail_output;
-	if((r=window_create_on_desktop(desktop,&config,&output->window))!=0)
-		goto fail_output;
+	r=window_create_on_desktop(desktop,&config,&output->window);
+	/* A held desktop would refuse compositor teardown and pin the output. */
+	window_desktop_put(desktop);
+	if(r)goto fail_output;
 	window_input_rotary_link_client(output);
 	output->client.win=output->window;
 	if((r=window_compositor_commit(output->windowdev->compositor))!=0)goto fail_client;
@@ -173,15 +175,16 @@ fail_output:
 	window_device_release_output(output->windowdev);
 	output->windowdev=NULL;
 fail_display:
-	if(output->display.registered)(void)display_device_unregister(&output->display);
+	/* The destroy path retries the removal and releases the storage. */
+	return r;
 fail_pixels:
 	free(output->pixels);
 	output->pixels=NULL;
 	return r;
 }
 
-static void window_input_rotary_output_destroy(window_input_rotary_output*output){
-	if(!output)return;
+static bool window_input_rotary_output_destroy(window_input_rotary_output*output){
+	if(!output)return true;
 	if(output->windowdev){
 		window_input_rotary_unlink_client(output);
 		output->client.win=NULL;
@@ -195,9 +198,16 @@ static void window_input_rotary_output_destroy(window_input_rotary_output*output
 		window_device_release_output(output->windowdev);
 		output->windowdev=NULL;
 	}
-	if(output->display.registered)(void)display_device_unregister(&output->display);
+	if(output->display.registered){
+		int r;
+		for(unsigned i=0;(r=display_device_unregister(&output->display))==EBUSY&&i<5000;i++)task_msleep(1);
+		window_input_rotary_check(!r,"the output unregisters before its storage is released");
+		/* The published endpoint still points here, so keep the storage. */
+		if(r)return false;
+	}
 	free(output->pixels);
 	memzero(output,sizeof(*output));
+	return true;
 }
 
 static void window_input_rotary_report_rel(input_dev*device,unsigned code,int value){
@@ -351,10 +361,8 @@ out:
 	if(device&&device->registered)(void)input_unregister_device(device);
 	if(pointer_output&&pointer_output->windowdev)pointer_output->windowdev->events=pointer_events;
 	if(focus_output&&focus_output->windowdev)focus_output->windowdev->events=focus_events;
-	window_input_rotary_output_destroy(focus_output);
-	window_input_rotary_output_destroy(pointer_output);
-	free(focus_output);
-	free(pointer_output);
+	if(window_input_rotary_output_destroy(focus_output))free(focus_output);
+	if(window_input_rotary_output_destroy(pointer_output))free(pointer_output);
 	free(device);
 	return window_input_rotary_failures?EIO:r;
 }
