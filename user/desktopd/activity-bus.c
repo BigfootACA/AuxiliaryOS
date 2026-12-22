@@ -234,28 +234,38 @@ static void desktop_activity_wm_property_set(
 	property->size=data?size:0;
 }
 
-static void desktop_activity_wm_changed(
-	int bus,int subscription,const ipcbus_message*message,void*opaque
+/* A message of an exact watch does not name its property: each has a callback. */
+static void desktop_activity_wm_update(
+	desktop_activity_wm_cache*cache,desktop_activity_wm_property*property,const ipcbus_message*message
 ){
-	desktop_activity_wm_cache*cache=opaque;
-	desktop_activity_wm_property*property=NULL;
-	(void)bus;
-	(void)subscription;
-	if(!cache||!message)return;
 	if(message->type==IPCBUS_MSG_LOST){
 		desktop_activity_wm_property_clear(&cache->activity);
 		desktop_activity_wm_property_clear(&cache->scene);
 		cache->resubscribe=true;
 		return;
 	}
-	if(!message->path||strcmp(message->path,WM_BUS_PATH)||!message->name)return;
-	if(!strcmp(message->name,"Activity"))property=&cache->activity;
-	else if(!strcmp(message->name,"Scene"))property=&cache->scene;
-	if(!property)return;
 	if(message->type==IPCBUS_MSG_CHANGED)
 		desktop_activity_wm_property_set(property,message->value);
 	else if(message->type==IPCBUS_MSG_HANGUP)
 		desktop_activity_wm_property_clear(property);
+}
+
+static void desktop_activity_wm_activity_changed(
+	int bus,int subscription,const ipcbus_message*message,void*opaque
+){
+	desktop_activity_wm_cache*cache=opaque;
+	(void)bus;
+	(void)subscription;
+	if(cache&&message)desktop_activity_wm_update(cache,&cache->activity,message);
+}
+
+static void desktop_activity_wm_scene_changed(
+	int bus,int subscription,const ipcbus_message*message,void*opaque
+){
+	desktop_activity_wm_cache*cache=opaque;
+	(void)bus;
+	(void)subscription;
+	if(cache&&message)desktop_activity_wm_update(cache,&cache->scene,message);
 }
 
 static void desktop_activity_wm_watch(desktop_activity_wm_cache*cache){
@@ -268,10 +278,10 @@ static void desktop_activity_wm_watch(desktop_activity_wm_cache*cache){
 	if(old_activity>=0)(void)ipcbus_close(old_activity);
 	if(old_scene>=0)(void)ipcbus_close(old_scene);
 	activity=ipcbus_watch_property(
-		cache->bus,WM_BUS_PATH,"Activity",desktop_activity_wm_changed,cache
+		cache->bus,WM_BUS_PATH,"Activity",desktop_activity_wm_activity_changed,cache
 	);
 	scene=ipcbus_watch_property(
-		cache->bus,WM_BUS_PATH,"Scene",desktop_activity_wm_changed,cache
+		cache->bus,WM_BUS_PATH,"Scene",desktop_activity_wm_scene_changed,cache
 	);
 	if(activity<0||scene<0){
 		if(activity>=0)(void)ipcbus_close(activity);

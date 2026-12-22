@@ -384,15 +384,12 @@ static void test_bus_identity(void){
 	prepare("org.victim","Private",false,NULL,"standard",1);
 	filter=push_filter(GUI_INTENT_ACTION_VIEW);
 	filter->data_count=0;
-	record->user=1000;
 	expect(commit_activity()==0,"private activity for the bus test");
 	prepare("org.victim","Exported",true,NULL,"standard",1);
 	push_filter(GUI_INTENT_ACTION_VIEW)->data_count=0;
-	record->user=1001;
 	expect(commit_activity()==0,"exported activity for the other package");
 	prepare("org.attacker","Home",true,NULL,"standard",1);
 	push_filter(GUI_INTENT_ACTION_VIEW)->data_count=0;
-	record->user=1001;
 	expect(commit_activity()==0,"exported activity for the caller package");
 	if(pipe(ready)<0){expect(false,"bus pipe");return;}
 	server=fork();
