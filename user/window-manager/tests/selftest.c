@@ -5761,6 +5761,46 @@ static void test_system_windows(void){
 	check_named(!wm_system_caller(&state,&shell),"a shell that has not attached may not");
 }
 
+/* A reserved title is anyone's to set: it alone buys no system window treatment. */
+static void test_system_chrome(void){
+	static const char*const system[]={
+		"System request","Notifications","Lock Screen","Apps Launcher","Quick Settings","Session","Boot Menu",
+	};
+	static const char*const own[]={"Window Frame",WM_RESIZE_PREVIEW_TITLE,"Pointer Cursor"};
+	gui_window_manager_window window={.id=1,.birth=1,.owner_uid=1000,.owner_pid=getpid()+1};
+	for(size_t index=0;index<sizeof(system)/sizeof(*system);index++){
+		snprintf(window.title,sizeof(window.title),"%s",system[index]);
+		window.owner_uid=1000,window.role=WINDOW_ROLE_NONE;
+		check_named(!wm_is_shell_chrome(&window)&&!wm_is_global_chrome(&window),
+			"an app's system title makes no chrome");
+		window.role=WINDOW_ROLE_SHELL;
+		check_named(wm_is_shell_chrome(&window)&&wm_is_global_chrome(&window),"the shell's system window is chrome");
+		window.owner_uid=0,window.role=WINDOW_ROLE_NONE;
+		check_named(wm_is_shell_chrome(&window)&&wm_is_global_chrome(&window),"root's system window is chrome");
+	}
+	for(size_t index=0;index<sizeof(own)/sizeof(*own);index++){
+		snprintf(window.title,sizeof(window.title),"%s",own[index]);
+		window.owner_uid=1000,window.owner_pid=getpid()+1;
+		check_named(!wm_is_shell_chrome(&window),"an app's copy of a manager window title is not chrome");
+		window.owner_uid=951,window.owner_pid=getpid();
+		check_named(wm_is_shell_chrome(&window),"the manager's own window is chrome");
+	}
+	/* A kiosk target the manager cannot protect is reported, not fatal. */
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.kiosk.active=true;
+	state.kiosk.window_id=11;
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.birth=1,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_MANAGER,
+	};
+	check_named(!wm_kiosk_enforce(&state),"a protected kiosk target does not end the manager");
+	wm_test_window_fixture=false;
+}
+
 static void test_authorize_touchpad_duplicate_fd(void){
 	pid_t tgid=getpid()>1?getpid():2;
 	static wm_state state={0};
@@ -6571,6 +6611,7 @@ int main(int argc,char**argv){
 	test_output_refresh_stale_refs();
 	test_supervisor_identity();
 	test_system_windows();
+	test_system_chrome();
 	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();
 	test_chrome_layout();

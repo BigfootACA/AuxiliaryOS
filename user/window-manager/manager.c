@@ -1171,21 +1171,27 @@ bool wm_state_cutout_extended(const wm_state*state,uint32_t id){
 	return false;
 }
 
+/* This process's own windows: its frames, previews and cursor. */
+static bool wm_is_manager_window(const gui_window_manager_window*window,const char*title){
+	return (!window->owner_uid||window->owner_pid==getpid()||(window->flags&WINDOW_STATE_MANAGER))&&
+		!strcmp(window->title,title);
+}
+
+/* The titles that mark system chrome, each only from who puts up such a window. */
+static bool wm_has_chrome_title(const gui_window_manager_window*window){
+	static const char*const system[]={
+		"System request","Notifications","Lock Screen","Apps Launcher","Quick Settings","Session","Boot Menu",
+	};
+	for(size_t index=0;index<sizeof(system)/sizeof(*system);index++)
+		if(wm_is_system_window(window,system[index]))return true;
+	return wm_is_manager_window(window,WM_RESIZE_PREVIEW_TITLE)||
+		wm_is_manager_window(window,"Pointer Cursor");
+}
+
 bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
-		!strcmp(window->title,"System request")||
-		!strcmp(window->title,"Notifications")||
-		!strcmp(window->title,"Window Frame")||
-		!strcmp(window->title,"Lock Screen")||
-		!strcmp(window->title,"Apps Launcher")||
-		!strcmp(window->title,"Quick Settings")||
-		!strcmp(window->title,"Session")||
-		!strcmp(window->title,"Boot Menu")||
-		(window->role==WINDOW_ROLE_SHELL&&
-			!strcmp(window->title,"Handheld Overlay"))||
-		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
-		!strcmp(window->title,"Pointer Cursor");
+		wm_is_manager_window(window,"Window Frame")||wm_has_chrome_title(window);
 }
 
 /* The kernel grants the shell role to the session's services alone; a title by itself is anyone's. */
@@ -1225,18 +1231,7 @@ static bool wm_touchpad_input_authorized(
 
 bool wm_is_global_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
-	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
-		!strcmp(window->title,"System request")||
-		!strcmp(window->title,"Notifications")||
-		!strcmp(window->title,"Lock Screen")||
-		!strcmp(window->title,"Apps Launcher")||
-		!strcmp(window->title,"Quick Settings")||
-		!strcmp(window->title,"Session")||
-		!strcmp(window->title,"Boot Menu")||
-		(window->role==WINDOW_ROLE_SHELL&&
-			!strcmp(window->title,"Handheld Overlay"))||
-		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
-		!strcmp(window->title,"Pointer Cursor");
+	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||wm_has_chrome_title(window);
 }
 
 static bool wm_kiosk_window_allowed(
@@ -1245,7 +1240,7 @@ static bool wm_kiosk_window_allowed(
 	if(!state||!state->kiosk.active||!window)return true;
 	if(window->id==state->kiosk.window_id||(window->flags&WINDOW_STATE_MANAGER))return true;
 	/* The focused kiosk app may still use the system keyboard. */
-	if(window->role==WINDOW_ROLE_IME||!strcmp(window->title,"Pointer Cursor"))return true;
+	if(window->role==WINDOW_ROLE_IME||wm_is_manager_window(window,"Pointer Cursor"))return true;
 	return false;
 }
 
@@ -1448,7 +1443,6 @@ bool wm_watch_point_allowed(const wm_state*state,int64_t x,int64_t y){
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id);
-static int wm_kiosk_enforce(wm_state*state);
 
 static void wm_ime_clear_target(wm_state*state){
 	if(!state)return;
@@ -3886,7 +3880,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		state,window.id,window.birth,window.owner_pid,
 		(window.flags&WINDOW_STATE_VISIBLE)!=0
 	);
-	if(!strcmp(window.title,WM_APPS_LAUNCHER_TITLE)){
+	if(wm_is_system_window(&window,WM_APPS_LAUNCHER_TITLE)){
 		state->apps_launcher_id=window.id;
 		if(state->cursor_id)state->cursor_restack_pending=true;
 	}else if(window.id==state->apps_launcher_id){
@@ -4759,15 +4753,16 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surf
 }
 
 /* Reassert the protected surface after a manager event or an app race. */
-static int wm_kiosk_enforce(wm_state*state){
+int wm_kiosk_enforce(wm_state*state){
 	gui_window_manager_window window;
 	if(!state||!state->kiosk.active||!state->kiosk.window_id)return 0;
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->kiosk.window_id,0,&window
 	)<0)return errno==ENOENT?0:-1;
+	/* Left as it is: a window that became system chrome must not take the manager down. */
 	if((window.flags&WINDOW_STATE_MANAGER)||wm_is_shell_chrome(&window)){
-		errno=EPERM;
-		return -1;
+		aux_log(AUX_LOG_WARN,"window-manager","the kiosk window %u became system chrome, not enforced",window.id);
+		return 0;
 	}
 	wm_window_ref target={window.id,window.birth};
 	if(!wm_is_fullscreen(state,target)){
