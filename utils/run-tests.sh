@@ -1488,7 +1488,7 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in all-kernel-smp1)memory=576;;esac
-	# The driver image carries both fixture sets when both groups run.
+	# The vdisk image also carries the serial DT fixtures when both groups run.
 	case "$name" in qcom-serial-dt|vdisk)memory=1024;;esac
 	case "$name" in nomap-*|alloc-ranges-failure-*)memory=3072;;esac
 	case "$name" in kexec-unusable-*)memory=2048;;esac
@@ -1533,6 +1533,7 @@ run_case(){
 		*driver_selftest=display-handoff*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
+	[ "$name" != vdisk ]||extra="-initrd ${DRIVER_INITRAMFS%.cpio}.vdisk.cpio"
 	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru|efi-configaccess)extra="-initrd $DRIVER_INITRAMFS";;esac
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
@@ -2842,7 +2843,8 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
 		if group_selected vdisk&&
-			! cpio -it --quiet <"$DRIVER_INITRAMFS"|grep -x 'vdisk-fixtures/manifest.txt' >/dev/null;then
+			! cpio -it --quiet <"${DRIVER_INITRAMFS%.cpio}.vdisk.cpio"|
+				grep -x 'vdisk-fixtures/manifest.txt' >/dev/null;then
 			echo "prebuilt driver fixtures lack vdisk-fixtures; build them with VDISK_FIXTURES=1";exit 1
 		fi
 	else

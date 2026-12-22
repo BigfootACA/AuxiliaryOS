@@ -1380,4 +1380,4 @@ static int vdisk_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(vdisk,"vdisk","virtual disk framework selftest",
-	vdisk_selftest,SELFTEST_DEFAULT);
+	vdisk_selftest,SELFTEST_EXPLICIT);

@@ -70,9 +70,6 @@ for source in "$TOPDIR"/utils/fixtures/qcom-power/*.dts;do
 	name="${source##*/}"
 	dtc -I dts -O dtb -o "$root/qcom-power/${name%.dts}.dtb" "$source"
 done
-if [ "${VDISK_FIXTURES:-0}" = 1 ];then
-	python3 "$TOPDIR/utils/vdisk-fixtures.py" "$root/vdisk-fixtures"
-fi
 # The DT fixtures are several megabytes and only the targeted USB run
 # consumes them; keep them out of the memory-tight full-suite boot.
 if [ -n "${USB_DT_FIXTURES:-}" ]&&[ -d "$BUILD_DIR/usb-fixtures" ];then
@@ -87,5 +84,14 @@ if [ "${QCOM_SERIAL_DT_FIXTURES:-0}" = 1 ];then
 	}
 	(cd "$root" && cpio -idmu --quiet <"$serial_fixtures")
 fi
-(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$output"
+pack(){
+	(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$1"
+}
+pack "$output"
+# The disk images are large and unpack into RAM; only the vdisk boot gets them.
+rm -f -- "${output%.cpio}.vdisk.cpio"
+if [ "${VDISK_FIXTURES:-0}" = 1 ];then
+	python3 "$TOPDIR/utils/vdisk-fixtures.py" "$root/vdisk-fixtures"
+	pack "${output%.cpio}.vdisk.cpio"
+fi
 rm -rf "$root"
