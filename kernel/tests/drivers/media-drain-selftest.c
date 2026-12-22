@@ -23,7 +23,7 @@
 enum{UD_DECODE=0xd000,UD_DRAIN=0xd001,UD_DRAIN2=0xd002,LOG_MAX=64};
 
 typedef enum drain_path{
-	PATH_EOS,PATH_FLUSH,PATH_CLOSE,PATH_DEATH,PATH_FAIL,PATH_MAX,
+	PATH_EOS,PATH_FLUSH,PATH_CLOSE,PATH_DEATH,PATH_FAIL,PATH_COUNT,
 }drain_path;
 
 static const char*const path_names[]={"eos","flush","close","death","fail"};
@@ -373,7 +373,7 @@ static int selftest_run(void){
 	if(!check(!media_device_register(&desc_drain,&devs[0])&&
 		!media_device_register(&desc_plain,&devs[1]),"setup","-",
 		"register the drain test devices"))goto out;
-	for(unsigned d=0;d<2;d++)for(unsigned p=0;p<PATH_MAX;p++)
+	for(unsigned d=0;d<2;d++)for(unsigned p=0;p<PATH_COUNT;p++)
 		run_path(devs[d],d==0,(drain_path)p,mm,count_address);
 out:
 	for(unsigned d=0;d<2;d++)if(devs[d])media_device_unregister(devs[d]);

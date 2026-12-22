@@ -186,8 +186,7 @@ static bool dwc3_lpm_case(
 	if(disable_host&&fdt_setprop(tree,node,"snps,usb2-lpm-disable",NULL,0))goto out;
 	dev->of=(of_node){.fdt=&tree,.node=node};
 	if(dma_set_mask_and_coherent(dev,UINT64_MAX))goto out;
-	gadget=dwc3_gadget_create(dev,registers,sizeof(registers));
-	if(!gadget)goto out;
+	if(dwc3_gadget_create(dev,registers,sizeof(registers),&gadget)||!gadget)goto out;
 	dwc3_program_dcfg_locked(gadget);
 	good=gadget->usb2_lpm_disabled==expected&&
 		gadget->gadget.lpm_capable==!expected&&
