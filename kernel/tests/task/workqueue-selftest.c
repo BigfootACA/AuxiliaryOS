@@ -14,6 +14,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/task/workqueue.h>
@@ -312,6 +313,17 @@ static void test_wait_event(void){
 		timer_read_milliseconds()-start>=100,
 		"wait_event_timeout ends at its time");
 	check(!wait_event_timeout(&stop_wait,true,100),"and at once on what is true already");
+	completion done;
+	completion_init(&done,"wq-test-done");
+	start=timer_read_milliseconds();
+	check(wait_event_uninterruptible_timeout(&stop_wait,never,50)==ETIMEDOUT&&
+		wait_for_completion_uninterruptible_timeout(&done,50)==ETIMEDOUT&&
+		timer_read_milliseconds()-start>=100,
+		"the uninterruptible waits end at their times");
+	complete(&done);
+	check(!wait_event_uninterruptible(&stop_wait,true)&&
+		!wait_for_completion_uninterruptible_timeout(&done,50),
+		"and at once on what is true already");
 	t=task_create_kernel_ex("wq-test-stop",stopped_main,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(!check(t&&!task_start(t),"a task waiting in wait_event"))return;
 	bool waiting=false;

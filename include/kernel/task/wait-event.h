@@ -4,6 +4,8 @@
  *
  *   wait_event(wq, condition)
  *   wait_event_timeout(wq, condition, ms)
+ *   wait_event_uninterruptible(wq, condition)
+ *   wait_event_uninterruptible_timeout(wq, condition, ms)
  *
  * The task goes on the queue first and looks at the condition after, so a
  * wake up from whoever makes it true cannot fall between the look and the
@@ -55,6 +57,38 @@
 })
 
 #define wait_event(wq,condition) wait_event_timeout(wq,condition,0)
+
+/*
+ * The same, deaf to signals, for a wait that must not end before its
+ * condition does: whoever makes it true still uses what the caller frees next.
+ */
+#define wait_event_uninterruptible_timeout(wq,condition,ms) ({\
+	wait_queue*__we_queue=(wq);\
+	uint64_t __we_ms=(ms),__we_end=__we_ms?timer_read_milliseconds()+__we_ms:0;\
+	int __we_r=0;\
+	for(;;){\
+		wait_queue_entry __we_entry;\
+		uint64_t __we_left=0;\
+		if(condition)break;\
+		if(__we_end){\
+			uint64_t __we_now=timer_read_milliseconds();\
+			if(__we_now>=__we_end){\
+				__we_r=ETIMEDOUT;\
+				break;\
+			}\
+			__we_left=__we_end-__we_now;\
+		}\
+		if((__we_r=wait_queue_prepare_uninterruptible(&__we_entry,__we_queue,__we_left,__we_end!=0)))break;\
+		if(condition){\
+			wait_queue_cancel_prepared();\
+			break;\
+		}\
+		(void)wait_queue_sleep_prepared();\
+	}\
+	__we_r;\
+})
+
+#define wait_event_uninterruptible(wq,condition) wait_event_uninterruptible_timeout(wq,condition,0)
 
 /*
  * A kernel task's own stop request, as Linux's kthread has: whether

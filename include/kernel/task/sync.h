@@ -73,6 +73,8 @@ extern int wait_for_completion_cycle_timeout(completion*c,uint64_t ms);
 #ifdef CONFIG_FULL_SELFTEST
 extern void sync_test_set_wait_unavailable(bool unavailable);
 #endif
+/* Deaf to signals: only the completion or the deadline ends it. */
+extern int wait_for_completion_uninterruptible_timeout(completion*c,uint64_t ms);
 #endif
 
 #ifdef __cplusplus

@@ -369,6 +369,34 @@ static inline bool sync_timeout_wait_available(void){
 }
 #endif
 
+int wait_for_completion_uninterruptible_timeout(completion*c,uint64_t ms){
+	uint64_t elapsed,start;
+	uintn_t flags;
+	int r;
+	if(unlikely(!c||ms==0))return EINVAL;
+	might_sleep();
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
+	start=timer_read_milliseconds();
+	for(;;){
+		wait_queue_entry entry;
+		flags=spinlock_lock_irqsave(&c->lock);
+		if(c->all||c->done){
+			if(!c->all)c->done--;
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return 0;
+		}
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=ms){
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return ETIMEDOUT;
+		}
+		r=wait_queue_prepare_uninterruptible(&entry,&c->wait,ms-elapsed,true);
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		if(r)return r;
+		(void)wait_queue_sleep_prepared();
+	}
+}
+
 int wait_for_completion_timeout(completion*c,uint64_t ms){
 	uint64_t elapsed,start;
 	uintn_t flags;

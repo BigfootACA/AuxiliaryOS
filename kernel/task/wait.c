@@ -161,9 +161,10 @@ int wait_queue_wake_all_context(wait_queue*wq){
 	return woken;
 }
 
-int wait_queue_prepare_many_exclusive(
+static int wait_queue_prepare_many_state(
 	wait_queue_entry*entries,wait_queue*const*queues,
-	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
+	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed,
+	task_state state
 ){
 	task*t;
 	size_t i,j;
@@ -178,7 +179,7 @@ int wait_queue_prepare_many_exclusive(
 		entries[i]=wait_queue_entry_initiator;
 	}
 	sched_lock_acquire();
-	if(signal_pending(t)){
+	if(state!=TASK_UNINTERRUPT&&signal_pending(t)){
 		sched_lock_release();
 		return EINTR;
 	}
@@ -197,7 +198,7 @@ int wait_queue_prepare_many_exclusive(
 	for(i=0;i<count;i++)wait_queue_add_entry_mode_locked(
 		queues[i],&entries[i],t,exclusive&&exclusive[i]
 	);
-	if(!count)t->state=TASK_SLEEP;
+	t->state=state;
 	if(timed){
 		t->wake_at=wait_queue_deadline(timeout_ms);
 		if(unlikely(t->wake_at==0))t->wake_at=1;
@@ -207,12 +208,30 @@ int wait_queue_prepare_many_exclusive(
 	return 0;
 }
 
+int wait_queue_prepare_many_exclusive(
+	wait_queue_entry*entries,wait_queue*const*queues,
+	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
+){
+	return wait_queue_prepare_many_state(
+		entries,queues,exclusive,count,timeout_ms,timed,TASK_SLEEP
+	);
+}
+
 int wait_queue_prepare_many(
 	wait_queue_entry*entries,wait_queue*const*queues,size_t count,
 	uint64_t timeout_ms,bool timed
 ){
 	return wait_queue_prepare_many_exclusive(
 		entries,queues,NULL,count,timeout_ms,timed
+	);
+}
+
+// deaf to signals: wait_queue_sleep_prepared() still reports one that is pending
+int wait_queue_prepare_uninterruptible(
+	wait_queue_entry*entry,wait_queue*wq,uint64_t timeout_ms,bool timed
+){
+	return wait_queue_prepare_many_state(
+		entry,&wq,NULL,1,timeout_ms,timed,TASK_UNINTERRUPT
 	);
 }
 

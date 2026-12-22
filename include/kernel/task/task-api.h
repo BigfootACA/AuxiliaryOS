@@ -186,6 +186,9 @@ extern int wait_queue_prepare_many_exclusive(
 	wait_queue_entry*entries,wait_queue*const*queues,
 	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed
 );
+extern int wait_queue_prepare_uninterruptible(
+	wait_queue_entry*entry,wait_queue*wq,uint64_t timeout_ms,bool timed
+);
 extern void wait_queue_cancel_prepared(void);
 extern int wait_queue_sleep_prepared(void);
 #if defined(HAVE_spinlock)
