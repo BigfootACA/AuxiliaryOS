@@ -455,6 +455,145 @@ static int account_lookup(const char*requested,account_record*record){
 	free(file);errno=ENOENT;return -1;
 }
 
+static int group_list_add(gid_t**list,size_t*count,size_t*capacity,gid_t gid){
+	for(size_t i=0;i<*count;i++)if((*list)[i]==gid)return 0;
+	if(*count>=*capacity){
+		size_t next=*capacity?*capacity*2:8;
+		gid_t*resized=realloc(*list,next*sizeof(*resized));
+		if(!resized)return -1;
+		*list=resized,*capacity=next;
+	}
+	(*list)[(*count)++]=gid;
+	return 0;
+}
+
+static int process_groups(gid_t rgid,gid_t egid,bool all,gid_t**groups,size_t*count){
+	gid_t*raw=NULL,*list=NULL;
+	size_t n=0,capacity=0;
+	int total=getgroups(0,NULL),got;
+	if(total<0)return -1;
+	if(total){
+		raw=malloc((size_t)total*sizeof(*raw));
+		if(!raw){errno=ENOMEM;return -1;}
+	}
+	got=total?getgroups(total,raw):0;
+	if(got<0){int saved=errno;free(raw);errno=saved;return -1;}
+	if(got>total){free(raw);errno=EIO;return -1;}
+	if(all&&group_list_add(&list,&n,&capacity,rgid)<0)goto fail;
+	if(group_list_add(&list,&n,&capacity,egid)<0)goto fail;
+	for(int i=0;i<got;i++)
+		if(group_list_add(&list,&n,&capacity,raw[i])<0)goto fail;
+	free(raw);
+	*groups=list,*count=n;
+	return 0;
+fail:
+	{
+		int saved=errno;
+		free(raw);free(list);errno=saved;
+		return -1;
+	}
+}
+
+static int account_groups(const account_record*account,gid_t**groups,size_t*count){
+	char*file=read_all("/etc/group",NULL),*line,*save=NULL;
+	gid_t*list=NULL;
+	size_t n=0,capacity=0;
+	if(!file){
+		if(group_list_add(&list,&n,&capacity,(gid_t)account->gid)<0)return -1;
+		*groups=list,*count=n;
+		return 0;
+	}
+	if(group_list_add(&list,&n,&capacity,(gid_t)account->gid)<0)goto fail;
+	for(line=strtok_r(file,"\n",&save);line;line=strtok_r(NULL,"\n",&save)){
+		char*fields[4]={0},*at=line;
+		for(unsigned i=0;i<4;i++){
+			fields[i]=at;
+			if(i<3){if(!(at=strchr(at,':')))break;*at++=0;}
+		}
+		if(!fields[3])continue;
+		unsigned gid=(unsigned)strtoul(fields[2],NULL,10);
+		for(char*member=fields[3],*comma;member&&*member;member=comma?comma+1:NULL){
+			comma=strchr(member,',');
+			if(comma)*comma=0;
+			if(strcmp(member,account->name))continue;
+			if(group_list_add(&list,&n,&capacity,(gid_t)gid)<0)goto fail;
+			break;
+		}
+	}
+	free(file);
+	*groups=list,*count=n;
+	return 0;
+fail:
+	{
+		int saved=errno;
+		free(file);free(list);errno=saved;
+		return -1;
+	}
+}
+
+static int print_id(unsigned id,const char*path,bool names,bool zero){
+	int status=0;
+	if(names){
+		char*name=lookup_account_name(path,id);
+		if(name){fputs(name,stdout);free(name);}
+		else{
+			printf("%u",id);
+			error_msg("cannot find name for %s ID %u",
+				!strcmp(path,"/etc/group")?"group":"user",id);
+			status=1;
+		}
+	}else printf("%u",id);
+	putchar(zero?'\0':'\n');
+	return status;
+}
+
+static void print_id_with_name(unsigned id,const char*path){
+	char*name=lookup_account_name(path,id);
+	printf("%u",id);
+	if(name){printf("(%s)",name);free(name);}
+}
+
+static int print_group_ids(const gid_t*groups,size_t count,bool names,bool zero){
+	int status=0;
+	for(size_t i=0;i<count;i++){
+		if(names){
+			char*name=lookup_account_name("/etc/group",(unsigned)groups[i]);
+			if(name){fputs(name,stdout);free(name);}
+			else{
+				printf("%u",(unsigned)groups[i]);
+				error_msg("cannot find name for group ID %u",
+					(unsigned)groups[i]);
+				status=1;
+			}
+		}else printf("%u",(unsigned)groups[i]);
+		if(i+1<count)putchar(zero?'\0':' ');
+		else putchar(zero?'\0':'\n');
+	}
+	return status;
+}
+
+static void print_default_id(uid_t ruid,uid_t euid,gid_t rgid,gid_t egid,
+	const gid_t*groups,size_t count){
+	fputs("uid=",stdout);
+	print_id_with_name((unsigned)ruid,"/etc/passwd");
+	fputs(" gid=",stdout);
+	print_id_with_name((unsigned)rgid,"/etc/group");
+	if(euid!=ruid){
+		fputs(" euid=",stdout);
+		print_id_with_name((unsigned)euid,"/etc/passwd");
+	}
+	if(egid!=rgid){
+		fputs(" egid=",stdout);
+		print_id_with_name((unsigned)egid,"/etc/group");
+	}
+	fputs(" groups=",stdout);
+	for(size_t i=0;i<count;i++){
+		print_id_with_name((unsigned)groups[i],"/etc/group");
+		if(i+1<count)putchar(',');
+	}
+	putchar('\n');
+}
+
 int id_main(int argc,char**argv){
 	static const struct option long_options[]={
 		{"group",no_argument,NULL,'g'},
@@ -466,51 +605,64 @@ int id_main(int argc,char**argv){
 		{"zero",no_argument,NULL,'z'},
 		{NULL,0,NULL,0},
 	};
-	bool user=false,group=false,groups=false,name=false,zero=false;
+	bool user=false,group=false,groups=false,name=false,real=false,zero=false;
 	int option,status=0;
 	optind=0;
 	while((option=getopt_long(argc,argv,"aGgnruz",long_options,NULL))!=-1)switch(option){
-		case 'a':case 'r':break;
+		case 'a':break;
 		case 'G':groups=true;break;
 		case 'g':group=true;break;
 		case 'n':name=true;break;
+		case 'r':real=true;break;
 		case 'u':user=true;break;
 		case 'z':zero=true;break;
 		case 1:return toolbox_print_help("id")<0?1:0;
 		default:return 1;
 	}
 	if((user?1:0)+(group?1:0)+(groups?1:0)>1){
-		error_msg("cannot print only user and only group information together");return 1;
+		error_msg("cannot print \"only\" of more than one choice");return 1;
+	}
+	if(!user&&!group&&!groups&&(name||real)){
+		error_msg("printing only names or real IDs requires -u, -g, or -G");return 1;
 	}
 	if(zero&&!user&&!group&&!groups){error_msg("option --zero not permitted in default format");return 1;}
 	if(optind==argc){
-		account_record current;
-		if(account_lookup(NULL,&current)<0){perror_msg("/etc/passwd");return 1;}
+		uid_t ruid,euid,suid;
+		gid_t rgid,egid,sgid,*list=NULL;
+		size_t count=0;
+		if(getresuid(&ruid,&euid,&suid)<0){perror_msg("getresuid");return 1;}
+		if(getresgid(&rgid,&egid,&sgid)<0){perror_msg("getresgid");return 1;}
 		if(user){
-			if(name)printf("%s%c",current.name,zero?'\0':'\n');
-			else printf("%u%c",current.uid,zero?'\0':'\n');
-		}else if(group||groups){
-			if(name)printf("root%c",zero?'\0':'\n');
-			else printf("%u%c",current.gid,zero?'\0':'\n');
+			return print_id((unsigned)(real?ruid:euid),"/etc/passwd",name,zero);
 		}
-		else printf("uid=%u(%s) gid=%u(root) groups=%u(root)\n",
-		   current.uid,current.name,current.gid,current.gid);
-		return 0;
+		if(group){
+			return print_id((unsigned)(real?rgid:egid),"/etc/group",name,zero);
+		}
+		if(process_groups(rgid,egid,groups,&list,&count)<0){
+			perror_msg("getgroups");return 1;
+		}
+		if(groups)status=print_group_ids(list,count,name,zero);
+		else print_default_id(ruid,euid,rgid,egid,list,count);
+		free(list);
+		return status;
 	}
 	for(;optind<argc;optind++){
 		account_record found;
+		gid_t*list=NULL;
+		size_t count=0;
 		if(account_lookup(argv[optind],&found)<0){
 			error_msg("'%s': no such user",argv[optind]);status=1;continue;
 		}
-		if(user){
-			if(name)printf("%s%c",found.name,zero?'\0':'\n');
-			else printf("%u%c",found.uid,zero?'\0':'\n');
-		}else if(group||groups){
-			if(name)printf("root%c",zero?'\0':'\n');
-			else printf("%u%c",found.gid,zero?'\0':'\n');
+		if(user)status|=print_id(found.uid,"/etc/passwd",name,zero);
+		else if(group)status|=print_id(found.gid,"/etc/group",name,zero);
+		else{
+			if(account_groups(&found,&list,&count)<0){
+				perror_msg("/etc/group");status=1;continue;
+			}
+			if(groups)status|=print_group_ids(list,count,name,zero);
+			else print_default_id(found.uid,found.uid,found.gid,found.gid,list,count);
+			free(list);
 		}
-		else printf("uid=%u(%s) gid=%u(root) groups=%u(root)\n",
-		   found.uid,found.name,found.gid,found.gid);
 	}
 	return status;
 }
