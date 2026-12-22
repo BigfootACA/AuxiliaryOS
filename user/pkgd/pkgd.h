@@ -112,7 +112,7 @@ extern uid_t pkgd_test_runtime(void);
 extern int pkgd_test_tzdata_settle(int bus);
 extern int pkgd_test_tzdata_settle_with_policy(int bus,int policy_bus);
 extern int pkgd_test_rollback_data(const char*id,uid_t uid);
-extern int pkgd_test_clear_writer(const char*id,int wakeup,int ready);
+extern int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);

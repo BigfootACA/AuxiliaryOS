@@ -1918,10 +1918,10 @@ static void clear_boundary_tests(void){
 	check(!mounted||rmdir(mountpoint)==0,"remove the application data mount point");
 }
 
-static void clear_writer_test(void){
+static void clear_writer_test(const char*managed,bool at_root,const char*message){
 	uid_t runtime=pkgd_test_runtime();char path[PKGD_PATH_MAX];int wakeup[2],ready[2];
 	pid_t child;int result,status;
-	if(snprintf(path,sizeof(path),"%s/hello-world/files/late",PKGD_DATA)>=(int)sizeof(path)||
+	if(snprintf(path,sizeof(path),"%s/hello-world/%s/late",PKGD_DATA,managed)>=(int)sizeof(path)||
 	   pipe(wakeup)<0||pipe(ready)<0){check(0,"prepare the deterministic clear writer");return;}
 	child=fork();
 	if(child==0){char byte='x';int fd;
@@ -1934,11 +1934,10 @@ static void clear_writer_test(void){
 	}
 	close(wakeup[0]);close(ready[1]);
 	if(child<0){close(wakeup[1]);close(ready[0]);check(0,"start the deterministic clear writer");return;}
-	result=pkgd_test_clear_writer("hello-world",wakeup[1],ready[0]);
+	result=pkgd_test_clear_writer("hello-world",at_root,wakeup[1],ready[0]);
 	status=child_exit(child);
 	check(result<0&&!status&&
-		app_data_state("hello-world",runtime,true,true)<0,
-		"Clear refuses success when a same-uid writer adds a final entry");
+		app_data_state("hello-world",runtime,true,true)<0,message);
 	(void)unlink(path);
 	check(package_status("Clear","hello-world")==0&&
 		app_data_state("hello-world",runtime,true,true)==0,
@@ -3332,7 +3331,9 @@ static void service_tests(void){
 	clear_boundary_tests();
 	clear_large_test();
 	clear_depth_limit_test();
-	clear_writer_test();
+	clear_writer_test("files",false,"Clear refuses success when a same-uid writer adds a final entry");
+	clear_writer_test("files",true,"Clear refuses success when files gets an entry after it was verified");
+	clear_writer_test("cache",true,"Clear refuses success when cache gets an entry after it was verified");
 	rollback_boundary_test();
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");

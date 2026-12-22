@@ -186,6 +186,7 @@ static int grants_revision;
 #ifdef PKGD_TEST
 static bool test_hold_launch;
 static int test_clear_writer_wakeup=-1,test_clear_writer_ready=-1;
+static bool test_clear_writer_at_root;
 #endif
 
 static int policy_bus(int bus){return service_bus>=0?service_bus:bus;}
@@ -2484,11 +2485,11 @@ static unsigned clear_preserved(const char*name){
 }
 
 #ifdef PKGD_TEST
-/* Let the test add an entry after files has been cleared, before it is verified. */
-static int test_clear_writer_run(void){
+/* Let the test add an entry before files is verified, or before the data root is. */
+static int test_clear_writer_run(bool at_root){
 	char byte='x',ack;
 	int wakeup=test_clear_writer_wakeup,ready=test_clear_writer_ready;
-	if(wakeup<0)return 0;
+	if(wakeup<0||at_root!=test_clear_writer_at_root)return 0;
 	test_clear_writer_wakeup=test_clear_writer_ready=-1;
 	bool done=write(wakeup,&byte,1)==1&&read(ready,&ack,1)==1;
 	close(wakeup);
@@ -2520,6 +2521,26 @@ static int clear_verify_empty(int fd,unsigned retained){
 	}
 	{int saved=errno;close(scan);errno=saved;}
 	return length<0?-1:0;
+}
+
+/* The application may have written to a retained directory since it was cleared. */
+static int clear_verify_retained(const clear_frame*root,uid_t uid,dev_t device){
+	static const char*const names[]={"files","cache"};
+	for(size_t slot=0;slot<sizeof(names)/sizeof(names[0]);slot++){
+		struct stat st;
+		int fd,result=-1,saved;
+		if(!(root->preserved&clear_preserved(names[slot])))continue;
+		if((fd=openat(root->fd,names[slot],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+		if(data_dir_verify_device(fd,uid,device,&st)==0){
+			if(st.st_dev!=root->preserve_dev[slot]||st.st_ino!=root->preserve_ino[slot])errno=EACCES;
+			else result=clear_verify_empty(fd,0);
+		}
+		saved=errno;
+		close(fd);
+		errno=saved;
+		if(result<0)return -1;
+	}
+	return 0;
 }
 
 static int mountpoint_present(const char*path){
@@ -2606,15 +2627,19 @@ static int clear_tree_at(
 					   entry.st_mode!=now.st_mode||entry.st_uid!=now.st_uid||
 					   entry.st_gid!=now.st_gid||mountpoint_present(top->path)!=0)goto done;
 #ifdef PKGD_TEST
-					if(!strcmp(top->name,"files")&&test_clear_writer_run()<0)goto done;
+					if(!strcmp(top->name,"files")&&test_clear_writer_run(false)<0)goto done;
 #endif
 					if(clear_verify_empty(top->fd,0)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=parent;
 					continue;
 				}
 				if(!parent&&!remove_root){
+#ifdef PKGD_TEST
+					if(test_clear_writer_run(true)<0)goto done;
+#endif
 					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0||
-					   clear_verify_empty(top->fd,top->preserved)<0)goto done;
+					   clear_verify_empty(top->fd,top->preserved)<0||
+					   clear_verify_retained(top,uid,root_stat.st_dev)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=NULL;result=0;break;
 				}
 				struct stat self;
@@ -3384,9 +3409,10 @@ int pkgd_test_rollback_data(const char*id,uid_t uid){
 	result=app_data_rollback(&transaction);saved=errno;close(dir);errno=saved;return result;
 }
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
-int pkgd_test_clear_writer(const char*id,int wakeup,int ready){
+int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
 	int result,saved;
 	test_clear_writer_wakeup=wakeup;test_clear_writer_ready=ready;
+	test_clear_writer_at_root=at_root;
 	result=package_clear(id);
 	saved=errno;
 	if(test_clear_writer_wakeup>=0){
@@ -3707,14 +3733,17 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 }
 
 int pkgd_service(volatile int*stop){
-	sigset_t blocked,unblocked;
+	sigset_t blocked,previous,unblocked;
 	int result;
 	sigemptyset(&blocked);
 	sigaddset(&blocked,SIGCHLD);
-	if(sigprocmask(SIG_BLOCK,&blocked,&unblocked)<0)return -1;
+	if(sigprocmask(SIG_BLOCK,&blocked,&previous)<0)return -1;
+	/* The caller may have had it blocked already. */
+	unblocked=previous;
+	sigdelset(&unblocked,SIGCHLD);
 	service_stop=stop;
 	result=service_run(stop,&unblocked);
-	(void)sigprocmask(SIG_SETMASK,&unblocked,NULL);
+	(void)sigprocmask(SIG_SETMASK,&previous,NULL);
 	/* A start that failed must not leave later requests of this process canceled. */
 	service_stop=NULL;
 	return result;

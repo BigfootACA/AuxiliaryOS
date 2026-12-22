@@ -85,7 +85,12 @@ int pkgd_snapshot(int fd,void**data,size_t*length,unsigned timeout,bool(*alive)(
 	if(pipe2(pipefd,O_CLOEXEC)<0)return -1;
 	child=fork();
 	if(!child){
-		char input[24],output[24];close(pipefd[0]);
+		char input[24],output[24];sigset_t inherited;
+		close(pipefd[0]);
+		/* The service blocks it for itself, not for what it starts. */
+		sigemptyset(&inherited);
+		sigaddset(&inherited,SIGCHLD);
+		if(sigprocmask(SIG_UNBLOCK,&inherited,NULL)<0)_exit(127);
 		if(fcntl(fd,F_SETFD,0)<0||fcntl(pipefd[1],F_SETFD,0)<0)_exit(127);
 		snprintf(input,sizeof(input),"%d",fd);snprintf(output,sizeof(output),"%d",pipefd[1]);
 		char*args[]={"/bin/pkgd","snapshot",input,output,NULL};
