@@ -591,47 +591,6 @@ verify_resize_inode(){
 	return 0
 }
 
-quota_usage(){
-	local image="$1" ino="$2" id="$3" file="$4"
-	debugfs -R "dump <$ino> $file" "$image" >/dev/null 2>&1||{
-		echo missing
-		return 0
-	}
-	python3 - "$file" "$id" <<'PY'
-import struct
-import sys
-data = open(sys.argv[1], "rb").read()
-qid = int(sys.argv[2])
-block = 1
-for depth in range(4):
-    index = (qid >> ((3 - depth) * 8)) & 0xFF
-    offset = block * 1024 + index * 4
-    if offset + 4 > len(data):
-        print("missing")
-        sys.exit(0)
-    block = struct.unpack_from("<I", data, offset)[0]
-    if not block:
-        print("missing")
-        sys.exit(0)
-offset = block * 1024
-if offset + 1024 > len(data):
-    print("missing")
-    sys.exit(0)
-slots = (1024 - 16) // 72
-for index in range(slots):
-    entry = offset + 16 + index * 72
-    raw = data[entry:entry + 72]
-    if not any(raw):
-        continue
-    if struct.unpack_from("<I", raw, 0)[0] == qid:
-        inodes = struct.unpack_from("<Q", data, entry + 24)[0]
-        space = struct.unpack_from("<Q", data, entry + 48)[0]
-        print(f"{inodes} {space}")
-        sys.exit(0)
-print("missing")
-PY
-}
-
 verify_clean_e2fsck(){
 	local image="$1" label="$2" log r
 	log=$(mktemp)
@@ -647,7 +606,7 @@ verify_clean_e2fsck(){
 
 verify_disk(){
 	local disk="$1" work cleanup image index type status=0 actual expected payload
-	local orphan_head uino gino uq gq
+	local orphan_head
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
@@ -728,18 +687,8 @@ verify_disk(){
 			echo "android profile $index verification failed" >&2
 			status=1
 		fi
-		if dumpe2fs "$image" 2>/dev/null|sed -n '/^Group 1:/p'|grep -q INODE_UNINIT||
-			dumpe2fs "$image" 2>/dev/null|sed -n '/^Group 2:/p'|grep -q BLOCK_UNINIT;then
-			echo "android profile $index did not initialize lazy groups" >&2
-			status=1
-		fi
-		if ! debugfs -R "stat /android/file-000" "$image" 2>/dev/null|\
-			grep -q '^Inode:';then
-			echo "android profile $index payload verification failed" >&2
-			status=1
-		fi
-		if ! python3 "$TOPDIR/utils/ext-quota-journal-check.py" "$image";then
-			echo "android profile $index quota writes bypassed JBD2" >&2
+		if debugfs -R "stat /android" "$image" 2>/dev/null|grep -q '^Inode:';then
+			echo "android profile $index was written despite the refused rw" >&2
 			status=1
 		fi
 	done
@@ -778,56 +727,20 @@ verify_disk(){
 		skip="$OWNED_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
 	verify_clean_e2fsck "$image" "non-root quota image"||status=1
-	if ! debugfs -R 'stat /owned-write' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *0([^0-9]|$)';then
-		echo "chowned and truncated quota fixture state was lost" >&2
+	for entry in owned-write owned-del owned-victim owned-chown-uid \
+		owned-chown-gid owned-chown-both;do
+		if ! debugfs -R "stat /$entry" "$image" 2>/dev/null|\
+			grep -Eq '^User: *1000[[:space:]].*Group: *1000[[:space:]]';then
+			echo "read-only quota fixture changed /$entry" >&2
+			status=1
+		fi
+	done
+	if ! debugfs -R 'stat /owned-keep' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "read-only quota fixture lost /owned-keep" >&2
 		status=1
 	fi
-	if ! debugfs -R 'stat /owned-new' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *4096([^0-9]|$)';then
-		echo "root quota fixture was charged to the wrong entry" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /owned-chown-uid' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *1000[[:space:]]';then
-		echo "uid-only quota chown did not persist" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /owned-chown-gid' "$image" 2>/dev/null|\
-		grep -Eq '^User: *1000[[:space:]].*Group: *0[[:space:]]';then
-		echo "gid-only quota chown did not persist" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /owned-chown-both' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
-		echo "combined quota chown did not persist" >&2
-		status=1
-	fi
-	if debugfs -R 'stat /owned-del' "$image" 2>/dev/null|grep -q '^Inode:';then
-		echo "non-root quota unlink fixture was not removed" >&2
-		status=1
-	fi
-	if debugfs -R 'stat /owned-keep' "$image" 2>/dev/null|grep -q '^Inode:';then
-		echo "non-root quota rename source still exists" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /owned-victim' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
-		echo "non-root quota rename victim was not replaced" >&2
-		status=1
-	fi
-	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
-	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
-	uq=$(quota_usage "$image" "$uino" 0 "$work/uq.bin")
-	gq=$(quota_usage "$image" "$gino" 0 "$work/gq.bin")
-	if [ "$uq" != "7 36864" ]||[ "$gq" != "7 36864" ];then
-		echo "root quota usage after chown was not accounted (user=$uq group=$gq)" >&2
-		status=1
-	fi
-	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
-	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
-	if [ "$uq" != "1 4096" ]||[ "$gq" != "1 4096" ];then
-		echo "non-root quota usage was not accounted (user=$uq group=$gq)" >&2
+	if debugfs -R 'stat /owned-new' "$image" 2>/dev/null|grep -q '^Inode:';then
+		echo "read-only quota fixture gained /owned-new" >&2
 		status=1
 	fi
 	image="$work/owned-chown.img"
@@ -835,40 +748,13 @@ verify_disk(){
 		skip="$OWNED_CHOWN_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
 	verify_clean_e2fsck "$image" "chown quota image"||status=1
-	if ! debugfs -R 'stat /chown-uid' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *1000[[:space:]]';then
-		echo "uid-only chown fixture state was lost" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /chown-gid' "$image" 2>/dev/null|\
-		grep -Eq '^User: *1000[[:space:]].*Group: *0[[:space:]]';then
-		echo "gid-only chown fixture state was lost" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /chown-both' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]]';then
-		echo "combined chown fixture state was lost" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /chown-trunc' "$image" 2>/dev/null|\
-		grep -Eq '^User: *0[[:space:]].*Group: *0[[:space:]].*Size: *0([^0-9]|$)';then
-		echo "chowned quota fixture was not truncated" >&2
-		status=1
-	fi
-	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
-	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
-	uq=$(quota_usage "$image" "$uino" 0 "$work/uq.bin")
-	gq=$(quota_usage "$image" "$gino" 0 "$work/gq.bin")
-	if [ "$uq" != "5 28672" ]||[ "$gq" != "5 28672" ];then
-		echo "transferred quota usage for root was not accounted (user=$uq group=$gq)" >&2
-		status=1
-	fi
-	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
-	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
-	if [ "$uq" != "1 4096" ]||[ "$gq" != "1 4096" ];then
-		echo "old owner quota usage after chown was not debited (user=$uq group=$gq)" >&2
-		status=1
-	fi
+	for entry in chown-uid chown-gid chown-both chown-trunc;do
+		if ! debugfs -R "stat /$entry" "$image" 2>/dev/null|\
+			grep -Eq '^User: *1000[[:space:]].*Group: *1000[[:space:]]';then
+			echo "read-only quota fixture changed /$entry" >&2
+			status=1
+		fi
+	done
 	image="$work/casefold.img"
 	dd if="$disk" of="$image" bs=512 \
 		skip="$CASEFOLD_PARTITION_START" count="$CASEFOLD_SECTORS" \
@@ -985,28 +871,10 @@ verify_disk(){
 	dd if="$disk" of="$image" bs=512 \
 		skip="$ORPHAN_QUOTA_PARTITION_START" count="$SECTORS_PER_IMAGE" \
 		status=none
-	verify_clean_e2fsck "$image" "non-root orphan quota image"||status=1
-	uino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^User quota inode: *//p')
-	gino=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group quota inode: *//p')
-	uq=$(quota_usage "$image" "$uino" 1000 "$work/uq.bin")
-	gq=$(quota_usage "$image" "$gino" 1000 "$work/gq.bin")
-	if [ "$uq" != "0 0" ]||[ "$gq" != "0 0" ];then
-		echo "non-root orphan quota was not released (user=$uq group=$gq)" >&2
-		status=1
-	fi
 	orphan_head=$(dumpe2fs -h "$image" 2>/dev/null|\
 		sed -n 's/^First orphan inode: *//p')
-	if [ -n "$orphan_head" ]&&[ "$orphan_head" != 0 ];then
-		echo "non-root orphan quota cleanup left orphan $orphan_head" >&2
-		status=1
-	fi
-	if debugfs -R 'stat /orphan-uid' "$image" 2>/dev/null|grep -q '^Inode:';then
-		echo "non-root orphan quota cleanup left /orphan-uid" >&2
-		status=1
-	fi
-	if ! debugfs -R 'stat /probe' "$image" 2>/dev/null|\
-		grep -Eq 'Size: *5([^0-9]|$)';then
-		echo "non-root orphan quota cleanup did not keep /probe" >&2
+	if [ -z "$orphan_head" ]||[ "$orphan_head" = 0 ];then
+		echo "read-only quota volume had its orphan cleaned" >&2
 		status=1
 	fi
 	image="$work/orphan-quota-bad.img"

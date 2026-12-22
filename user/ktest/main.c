@@ -7762,6 +7762,26 @@ static bool ext4_refuses_rw(const char*source,const char*target){
 	return false;
 }
 
+static ssize_t ext4_read_sb_bytes(const char*device,size_t offset,void*buffer,size_t length);
+
+/* Quota layouts stay read-only: a refused rw writes nothing and ro still reads. */
+static bool ext4_mount_quota_ro(enum ext_part part,const char*target){
+	uint8_t before[1024],after[1024];
+	char path[96];
+	bool saved=ext4_read_sb_bytes(ext_dev(part),0,before,sizeof(before))==(ssize_t)sizeof(before);
+	check(ext4_refuses_rw(ext_dev(part),target),"a quota ext4 layout refuses rw with EROFS");
+	check(saved&&ext4_read_sb_bytes(ext_dev(part),0,after,sizeof(after))==(ssize_t)sizeof(after)&&
+		!memcmp(before,after,sizeof(before)),"the refused rw mount leaves the superblock untouched");
+	if(mount_retry(ext_dev(part),target,"ext4","ro")!=0){
+		check(false,"mount a quota ext4 layout read-only");
+		return false;
+	}
+	snprintf(path,sizeof(path),"%s/quota-probe",target);
+	errno=0;
+	check(mkdir(path,0755)<0&&errno==EROFS,"a quota ext4 layout refuses writes");
+	return true;
+}
+
 static bool ext4_time_newer(int64_t as,int64_t ans,int64_t bs,int64_t bns){
 	return as>bs||(as==bs&&ans>bns);
 }
@@ -8864,37 +8884,14 @@ security_xattr_done:
 			"remove the unsupported-feature mount point");
 	}
 	for(size_t index=0;index<2;index++){
-		char name[128];
-		uint8_t*data=malloc(65536);
-		strlcpy(source,ext_dev(EXT_PART_ANDROID_STOCK+index),sizeof(source));
 		snprintf(target,sizeof(target),"/tmp/ktest-android-%zu",index);
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an Android ext4 mount point");
-		if(mount_retry(source,target,"ext4","rw")!=0){
-			check(false,"mount an Android ext4 profile");
-			free(data);
-			continue;
+		if(ext4_mount_quota_ro(EXT_PART_ANDROID_STOCK+index,target)){
+			snprintf(work,sizeof(work),"%s/fill",target);
+			check(stat(work,&st)==0,"read the Android ext4 fixture");
+			check(umount(target)==0,"unmount the Android ext4 profile");
 		}
-		check(data!=NULL,"allocate the Android ext4 fixture");
-		if(data)memset(data,(int)(index+1),65536);
-		snprintf(work,sizeof(work),"%s/android",target);
-		check(mkdir(work,0755)==0,"create the Android ext4 fixture directory");
-		for(unsigned i=0;data&&i<1;i++){
-			snprintf(name,sizeof(name),"%s/file-%03u",work,i);
-			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
-			if(fd<0||write(fd,data,65536)!=65536){
-				check(false,"write an Android ext4 profile file");
-				if(fd>=0)close(fd);
-				break;
-			}
-			close(fd);
-		}
-		snprintf(name,sizeof(name),"%s/quota-last",work);
-		fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
-		check(fd>=0,"leave the quota update in the final journal transaction");
-		if(fd>=0)close(fd);
-		free(data);
-		check(umount(target)==0,"unmount the Android ext4 profile");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the Android ext4 mount point");
 	}
@@ -8956,7 +8953,7 @@ static void test_ext4_review(void){
 		EXT_PART_CORRUPT_BLOCK,EXT_PART_CORRUPT_INODE,EXT_PART_REVOKE,
 		EXT_PART_PROJECT,EXT_PART_OWNED,
 	};
-	char target[64],name[96],other[128];
+	char target[64],name[96];
 	struct stat st;
 	struct statfs fsinfo;
 	static uint8_t data[4096];
@@ -8973,7 +8970,12 @@ static void test_ext4_review(void){
 			"create an ext4 review mount point");
 		if(index==3)check(ext4_refuses_rw(ext_dev(parts[index]),target),
 			"project quota refuses rw with EROFS");
-		if(mount_retry(ext_dev(parts[index]),target,"ext4",index==3?"ro":"rw")!=0){
+		if(index==4){
+			if(!ext4_mount_quota_ro(parts[index],target)){
+				rmdir(target);
+				continue;
+			}
+		}else if(mount_retry(ext_dev(parts[index]),target,"ext4",index==3?"ro":"rw")!=0){
 			check(index<2&&errno==EIO,"the corrupt ext4 bitmap is rejected");
 			check(rmdir(target)==0||errno==ENOENT,
 				"remove the rejected ext4 review mount point");
@@ -8999,89 +9001,11 @@ static void test_ext4_review(void){
 			if(fd>=0)close(fd);
 		}else if(index==4){
 			snprintf(name,sizeof(name),"%s/owned-write",target);
-			fd=open(name,O_RDWR);
-			check(fd>=0,"open a pre-existing non-root quota file");
-			if(fd>=0){
-				check(pwrite(fd,data,sizeof(data),4096)==
-					(ssize_t)sizeof(data),
-					"extend a pre-existing non-root quota file");
-				close(fd);
-			}
-			snprintf(name,sizeof(name),"%s/owned-del",target);
-			check(unlink(name)==0,
-				"unlink a pre-existing non-root quota file");
-			snprintf(name,sizeof(name),"%s/owned-keep",target);
-			snprintf(other,sizeof(other),"%s/owned-victim",target);
-			check(rename(name,other)==0,
-				"rename over a pre-existing non-root quota victim");
-			snprintf(name,sizeof(name),"%s/owned-new",target);
-			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
-			check(fd>=0,"create a root file in a gapped quota leaf");
-			if(fd>=0){
-				check(pwrite(fd,data,sizeof(data),0)==
-					(ssize_t)sizeof(data),
-					"charge the real root quota record");
-				close(fd);
-			}
-			snprintf(name,sizeof(name),"%s/owned-chown-uid",target);
-			check(chown(name,0,-1)==0&&stat(name,&st)==0&&
-				st.st_uid==0&&st.st_gid==1000,
-				"chown transfers only the user quota identity");
-			snprintf(name,sizeof(name),"%s/owned-chown-gid",target);
-			check(chown(name,-1,0)==0&&stat(name,&st)==0&&
-				st.st_uid==1000&&st.st_gid==0,
-				"chown transfers only the group quota identity");
-			snprintf(name,sizeof(name),"%s/owned-chown-both",target);
-			check(chown(name,0,0)==0&&stat(name,&st)==0&&
-				st.st_uid==0&&st.st_gid==0,
-				"chown transfers combined user and group identities");
-			snprintf(name,sizeof(name),"%s/owned-write",target);
-			check(chown(name,0,0)==0&&stat(name,&st)==0&&
-				st.st_uid==0&&st.st_gid==0,
-				"chown moves quota bytes with the inode");
-			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
-				"non-root quota accounting keeps the filesystem writable");
-			check(umount(target)==0,
-				"unmount the non-root quota filesystem");
-			if(mount_retry(ext_dev(parts[index]),target,"ext4","rw")==0){
-				snprintf(name,sizeof(name),"%s/owned-write",target);
-				check(stat(name,&st)==0&&st.st_size==8192&&
-					st.st_uid==0&&st.st_gid==0,
-					"the chowned quota write survives remount");
-				snprintf(name,sizeof(name),"%s/owned-new",target);
-				check(stat(name,&st)==0&&st.st_size==4096&&
-					st.st_uid==0&&st.st_gid==0,
-					"the root quota create survives remount");
-				snprintf(name,sizeof(name),"%s/owned-chown-uid",target);
-				check(stat(name,&st)==0&&st.st_uid==0&&
-					st.st_gid==1000,"uid-only chown survives remount");
-				snprintf(name,sizeof(name),"%s/owned-chown-gid",target);
-				check(stat(name,&st)==0&&st.st_uid==1000&&
-					st.st_gid==0,"gid-only chown survives remount");
-				snprintf(name,sizeof(name),"%s/owned-chown-both",target);
-				check(stat(name,&st)==0&&st.st_uid==0&&
-					st.st_gid==0,"combined chown survives remount");
-				snprintf(name,sizeof(name),"%s/owned-del",target);
-				errno=0;
-				check(stat(name,&st)<0&&errno==ENOENT,
-					"the unlinked non-root quota file stays removed");
-				snprintf(name,sizeof(name),"%s/owned-victim",target);
-				check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==0,
-					"the rename destination holds the root source file");
-				snprintf(name,sizeof(name),"%s/owned-write",target);
-				fd=open(name,O_RDWR);
-				check(fd>=0,"open the chowned quota file for truncate");
-				if(fd>=0){
-					check(ftruncate(fd,0)==0,
-						"truncate the chowned quota file");
-					close(fd);
-				}
-				check(umount(target)==0,
-					"unmount the remounted non-root quota filesystem");
-			}else check(false,"remount the non-root quota filesystem");
-			check(rmdir(target)==0||errno==ENOENT,
-				"remove the non-root quota mount point");
-			continue;
+			check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==1000,
+				"read a pre-existing non-root quota file");
+			errno=0;
+			check(unlink(name)<0&&errno==EROFS,
+				"a quota ext4 layout refuses unlink");
 		}
 		check(umount(target)==0,"unmount the ext4 review filesystem");
 		check(rmdir(target)==0||errno==ENOENT,
@@ -9092,65 +9016,19 @@ static void test_ext4_review(void){
 static void test_ext4_r6_quota(void){
 	char target[64],name[96];
 	struct stat st;
-	struct statfs fsinfo;
-	int fd;
 	if(stat(ext_dev(EXT_PART_OWNED_CHOWN),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-r6-quota");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create the chown quota mount point");
-	if(mount_retry(ext_dev(EXT_PART_OWNED_CHOWN),target,"ext4","rw")!=0){
-		check(false,"mount the normal-layout chown quota filesystem");
-		rmdir(target);
-		return;
-	}
-	snprintf(name,sizeof(name),"%s/chown-uid",target);
-	errno=0;
-	check(chown(name,1001,1001)<0&&errno==EIO,
-		"quota tree rejects a dangling leaf reference");
-	check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==1000,
-		"a rejected dangling quota reference leaves ownership intact");
-	snprintf(name,sizeof(name),"%s/chown-uid",target);
-	check(chown(name,0,-1)==0&&stat(name,&st)==0&&
-		st.st_uid==0&&st.st_gid==1000,
-		"normal quota leaf uid-only chown succeeds");
-	snprintf(name,sizeof(name),"%s/chown-gid",target);
-	check(chown(name,-1,0)==0&&stat(name,&st)==0&&
-		st.st_uid==1000&&st.st_gid==0,
-		"normal quota leaf gid-only chown succeeds");
-	snprintf(name,sizeof(name),"%s/chown-both",target);
-	check(chown(name,0,0)==0&&stat(name,&st)==0&&
-		st.st_uid==0&&st.st_gid==0,
-		"normal quota leaf combined chown succeeds");
-	snprintf(name,sizeof(name),"%s/chown-trunc",target);
-	check(chown(name,0,0)==0&&stat(name,&st)==0&&
-		st.st_uid==0&&st.st_gid==0,
-		"chown the file truncated after remount");
-	check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
-		"quota chown keeps the filesystem writable");
-	check(umount(target)==0,"unmount the chown quota filesystem");
-	if(mount_retry(ext_dev(EXT_PART_OWNED_CHOWN),target,"ext4","rw")==0){
+	if(ext4_mount_quota_ro(EXT_PART_OWNED_CHOWN,target)){
 		snprintf(name,sizeof(name),"%s/chown-uid",target);
-		check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==1000&&
+		errno=0;
+		check(chown(name,0,0)<0&&errno==EROFS,"a quota ext4 layout refuses chown");
+		check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==1000&&
 			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
-			"uid-only chown fixture survives remount");
-		snprintf(name,sizeof(name),"%s/chown-gid",target);
-		check(stat(name,&st)==0&&st.st_uid==1000&&st.st_gid==0&&
-			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
-			"gid-only chown fixture survives remount");
-		snprintf(name,sizeof(name),"%s/chown-both",target);
-		check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==0&&
-			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
-			"combined chown fixture survives remount");
-		snprintf(name,sizeof(name),"%s/chown-trunc",target);
-		fd=open(name,O_RDWR);
-		check(fd>=0,"open the chowned quota file for truncate");
-		if(fd>=0){
-			check(ftruncate(fd,0)==0,
-				"truncate debits the chowned quota bytes");
-			close(fd);
-		}
+			"read a quota file with its original owner and size");
 		check(umount(target)==0,"unmount the chown quota filesystem");
-	}else check(false,"remount the chown quota filesystem");
+	}
 	check(rmdir(target)==0||errno==ENOENT,
 		"remove the chown quota mount point");
 }
@@ -9224,30 +9102,13 @@ static void test_ext4_r5_fixtures(void){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create a non-root orphan quota mount point");
-		if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA),target,"ext4","rw")==0){
-			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
-				"non-root orphan cleanup mounts writable");
-			snprintf(path,sizeof(path),"%s/orphan-uid",target);
-			errno=0;
-			check(stat(path,&st)<0&&errno==ENOENT,
-				"non-root orphan cleanup frees the orphan inode");
-			snprintf(path,sizeof(path),"%s/probe",target);
-			fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
-			check(fd>=0,"create a root file after non-root orphan cleanup");
-			if(fd>=0){
-				check(write(fd,"quota",5)==5,
-					"write a root file after non-root orphan cleanup");
-				close(fd);
-			}
-			check(umount(target)==0,
-				"unmount the non-root orphan quota filesystem");
-			if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA),target,"ext4","rw")==0){
-				check(stat(path,&st)==0&&st.st_size==5,
-					"the root file survives non-root orphan quota remount");
-				check(umount(target)==0,
-					"unmount the remounted non-root orphan quota filesystem");
-			}else check(false,"remount the non-root orphan quota filesystem");
-		}else check(false,"mount the non-root orphan quota filesystem");
+		if(ext4_mount_quota_ro(EXT_PART_ORPHAN_QUOTA,target)){
+			uint8_t head[4]={0};
+			check(ext4_read_sb_bytes(ext_dev(EXT_PART_ORPHAN_QUOTA),232,head,sizeof(head))==
+				(ssize_t)sizeof(head)&&ext4_le32(head),
+				"the pending quota orphan stays listed");
+			check(umount(target)==0,"unmount the non-root orphan quota filesystem");
+		}
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the non-root orphan quota mount point");
 	}
@@ -9255,20 +9116,8 @@ static void test_ext4_r5_fixtures(void){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota-bad");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an unsupported orphan quota mount point");
-		check(ext4_refuses_rw(ext_dev(EXT_PART_ORPHAN_QUOTA_BAD),target),
-			"an unsupported orphan quota owner refuses rw with EROFS");
-		if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA_BAD),target,"ext4","ro")==0){
-			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
-				"an unsupported orphan quota owner stays read-only");
-			snprintf(path,sizeof(path),"%s/probe",target);
-			errno=0;
-			fd=open(path,O_WRONLY|O_CREAT,0644);
-			check(fd<0&&errno==EROFS,
-				"the unsupported orphan quota mount refuses writes");
-			if(fd>=0)close(fd);
-			check(umount(target)==0,
-				"unmount the unsupported orphan quota filesystem");
-		}else check(false,"mount the unsupported orphan quota filesystem read-only");
+		if(ext4_mount_quota_ro(EXT_PART_ORPHAN_QUOTA_BAD,target))
+			check(umount(target)==0,"unmount the unsupported orphan quota filesystem");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the unsupported orphan quota mount point");
 	}

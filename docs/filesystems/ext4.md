@@ -33,12 +33,12 @@ write-through.
 | JBD2 64-bit tags and revoke records | yes | yes | 64-bit tags and big-endian u64 revoke records follow the journal feature |
 | `metadata_csum` | yes | yes | super, group, bitmap, inode, dirent-tail, htree dx, xattr, extent-root and external extent-node checksums |
 | `metadata_csum_seed` | yes | yes | explicit seed is honoured |
-| old `uninit_bg`/`gdt_csum` | yes | yes | CRC16 descriptors and lazy group initialization |
+| old `uninit_bg`/`gdt_csum` | yes | no | CRC16 descriptors are verified; the write gate refuses the volume |
 | `orphan_file` | yes | no | orphan-file recovery is not implemented |
 | `inline_data` | no | no | inode data is not decoded |
 | `bigalloc` | no | no | cluster allocation is not implemented |
 | `meta_bg` | no | no | descriptor layout differs |
-| `quota` (user/group) | yes | yes | existing user/group entries are accounted; missing owners return `EOPNOTSUPP` without remounting |
+| `quota` (user/group) | yes | no | accounting code exists, but the write gate refuses the volume |
 | `project` quota | read | no | project quota updates are not implemented |
 | `casefold` | read-only | no | accepted for Android userdata; casefold directories return `EOPNOTSUPP` until Unicode name hashing is implemented |
 | `encrypt` | no | no | encrypted names and data are provided by the fscrypt integration, not this driver |
@@ -82,6 +82,9 @@ before dirtying the volume; a stale orphan with a clear bit falls back to
 read-only with unchanged counters, data and chain, and release requires an
 allocated-to-free transition. Orphans that still have links, left by an
 interrupted truncate, are not finished; they stop writable admission too.
+
+Volumes with `quota` or `uninit_bg`, including the stock Android userdata
+layout, mount read-only: an explicit `rw` request returns `EROFS`.
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,
@@ -184,7 +187,8 @@ mke2fs does by default. The API also exports `android-stock`
 (`uninit_bg`, user/group quota, no 64-bit) and `android-metadata-csum`
 (metadata checksums, 64-bit, no `uninit_bg`). Both Android profiles keep
 their stock feature masks without `resize_inode` and use
-`rw,data=ordered` as the formatter recommendation.
+`rw,data=ordered` as the formatter recommendation. The kernel currently
+refuses `rw` on both, because they carry `quota`.
 
 `user/libext4.so` exports:
 
