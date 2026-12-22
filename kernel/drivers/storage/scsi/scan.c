@@ -108,6 +108,12 @@ static void inquiry_string(char*out,size_t out_size,const uint8_t*in,size_t leng
 	out[n]=0;
 }
 
+static uint8_t scsi_scan_level(const uint8_t*inquiry){
+	uint8_t level=inquiry[2]&0x0fU;
+	if(level>=2U||(level==1U&&(inquiry[3]&0x0fU)==1U))level++;
+	return level;
+}
+
 static void scsi_disk_update_policy(scsi_device*d,bool write_protected,bool known){
 	gendisk*disk=&d->disk;
 	bool policy_read_only=disk->readonly_policy&&disk->readonly_policy->enabled;
@@ -239,7 +245,10 @@ static int scsi_scan_target_do(scsi_scan_target_state*state){
 	d->boot_lun=state->host->allow_boot_luns&&state->lun>=SCSI_WLUN_BOOT_FIRST&&
 		state->lun<=SCSI_WLUN_BOOT_LAST;
 	spinlock_init(&d->ref_lock);
-	d->type=state->inquiry[0]&0x1f,d->removable=!!(state->inquiry[1]&0x80);
+	d->type=state->inquiry[0]&0x1f;
+	d->scsi_level=scsi_scan_level(state->inquiry);
+	d->removable=!!(state->inquiry[1]&0x80);
+	d->inquiry_protect=!!(state->inquiry[5]&1U);
 	inquiry_string(d->vendor,sizeof(d->vendor),state->inquiry+8,8);
 	inquiry_string(d->model,sizeof(d->model),state->inquiry+16,16);
 	inquiry_string(d->revision,sizeof(d->revision),state->inquiry+32,4);

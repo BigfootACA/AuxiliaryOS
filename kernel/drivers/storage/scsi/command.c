@@ -84,8 +84,16 @@ static uint32_t scsi_physical_block_size(const uint8_t*data,uint32_t sector_size
 	return physical>=sector_size&&physical<=UINT32_MAX?(uint32_t)physical:sector_size;
 }
 
+/* Match Linux sd_try_rc16_first: old devices and optical media must not see
+ * the optional command, while newer SCSI devices or protected media may use it. */
+static bool scsi_read_capacity_16_allowed(const scsi_device*d){
+	if(!d||d->type==SCSI_TYPE_ROM||d->scsi_level<=SCSI_LEVEL_2)return false;
+	return d->scsi_level>SCSI_LEVEL_SPC_2||d->inquiry_protect;
+}
+
 static int scsi_read_capacity_16(
-	scsi_device*d,uint64_t*blocks,uint32_t*sector_size,uint32_t*physical_block_size
+	scsi_device*d,uint64_t*blocks,uint32_t*sector_size,
+	uint32_t*physical_block_size,bool*lbpme
 ){
 	uint8_t cdb[16]={SCSI_OP_SERVICE_ACTION_IN,SCSI_SAI_READ_CAPACITY_16},data[32];
 	uint64_t last;
@@ -99,6 +107,7 @@ static int scsi_read_capacity_16(
 	size=scsi_get_be32(data+8);
 	*blocks=last+1,*sector_size=size;
 	if(physical_block_size)*physical_block_size=scsi_physical_block_size(data,size);
+	if(lbpme)*lbpme=!!(data[14]&0x80U);
 	return 0;
 }
 
@@ -111,22 +120,31 @@ int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size,
 	uint32_t sector16;
 	int r;
 	if(unlikely(!d||!blocks||!sector_size))RET(EINVAL);
+	d->lbpme=false;
 	if(physical_block_size)*physical_block_size=0;
 	if(unlikely((r=scsi_execute(d,cdb10,sizeof(cdb10),SCSI_DATA_FROM_DEVICE,
 		data10,sizeof(data10),NULL))!=0))return r;
 	last=scsi_get_be32(data10),size=scsi_get_be32(data10+4);
 	if(last==UINT32_MAX){
-		if(unlikely((r=scsi_read_capacity_16(d,blocks,sector_size,
-			physical_block_size))!=0))return r;
+		*blocks=(uint64_t)last+1U,*sector_size=size;
+		if(!scsi_read_capacity_16_allowed(d)){
+			if(physical_block_size)*physical_block_size=size;
+			return 0;
+		}
+		if((r=scsi_read_capacity_16(d,blocks,sector_size,
+			physical_block_size,&d->lbpme))!=0){
+			*blocks=(uint64_t)last+1U,*sector_size=size;
+			if(physical_block_size)*physical_block_size=size;
+		}
 		return 0;
 	}
 	*blocks=(uint64_t)last+1,*sector_size=size;
-	if(physical_block_size){
+	if(physical_block_size&&scsi_read_capacity_16_allowed(d)){
 		physical=size;
-		if(!scsi_read_capacity_16(d,&blocks16,&sector16,&physical)&&
+		if(!scsi_read_capacity_16(d,&blocks16,&sector16,&physical,&d->lbpme)&&
 			sector16==size)*physical_block_size=physical;
 		else *physical_block_size=size;
-	}
+	}else if(physical_block_size)*physical_block_size=size;
 	return 0;
 }
 
@@ -288,6 +306,7 @@ int scsi_probe_discard(scsi_device*d){
 	if(unlikely(!d))RET(EINVAL);
 	d->discard_supported=false;
 	d->discard_zeroes=false;
+	d->lbpme=false;
 	d->discard_max_blocks=0;
 	d->discard_granularity=0;
 	if(!scsi_inquiry_vpd(d,0xb2,lbp,sizeof(lbp),&actual)&&actual>=6U){
@@ -306,10 +325,14 @@ int scsi_probe_discard(scsi_device*d){
 				(uint32_t)d->logical_blocks;
 			granularity=1;
 		}
-		scsi_put_be32(cap16+10,sizeof(capacity));
-		if(!scsi_execute(d,cap16,sizeof(cap16),SCSI_DATA_FROM_DEVICE,
-			capacity,sizeof(capacity),NULL))
-			d->discard_zeroes=!!(capacity[14]&0x40U);
+		if(scsi_read_capacity_16_allowed(d)){
+			scsi_put_be32(cap16+10,sizeof(capacity));
+			if(!scsi_execute(d,cap16,sizeof(cap16),SCSI_DATA_FROM_DEVICE,
+				capacity,sizeof(capacity),NULL)){
+				d->lbpme=!!(capacity[14]&0x80U);
+				if(d->lbpme)d->discard_zeroes=!!(capacity[14]&0x40U);
+			}
+		}
 	}else{
 		r=scsi_execute_crypt_flags(d,cdb,sizeof(cdb),SCSI_DATA_FROM_DEVICE,
 			supported,sizeof(supported),NULL,NULL,NULL,true,&actual);

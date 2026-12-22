@@ -66,6 +66,14 @@ extern "C"{
 #define SCSI_TYPE_ROM  0x05
 #define SCSI_TYPE_NO_DEVICE 0x1f
 
+/* Linux-compatible levels derived from INQUIRY byte 2 and response format. */
+#define SCSI_LEVEL_UNKNOWN 0U
+#define SCSI_LEVEL_1       1U
+#define SCSI_LEVEL_1_CCS   2U
+#define SCSI_LEVEL_2       3U
+#define SCSI_LEVEL_3       4U
+#define SCSI_LEVEL_SPC_2   5U
+
 typedef struct scsi_host scsi_host;
 typedef struct scsi_device scsi_device;
 typedef struct scsi_command scsi_command;
@@ -159,7 +167,9 @@ struct scsi_device{
 	unsigned target;
 	unsigned lun;
 	uint8_t type;
+	uint8_t scsi_level;
 	bool removable;
+	bool inquiry_protect;
 	bool write_protected;
 	bool write_protected_known;
 	bool boot_lun;
@@ -171,6 +181,7 @@ struct scsi_device{
 	uint32_t ufs_unit_descriptor_crc;
 	bool discard_supported;
 	bool discard_zeroes;
+	bool lbpme;
 	uint32_t discard_max_blocks;
 	uint32_t discard_granularity;
 	bool online;
