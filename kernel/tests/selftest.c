@@ -21,6 +21,9 @@
 #include<kernel/core/boot.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/task.h>
+#include<kernel/task/fs.h>
+#include<kernel/ns/nsproxy.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/time/clocksource.h>
@@ -305,6 +308,63 @@ static void selftest_warn_unknown(const char*value){
 	}
 }
 
+#ifdef CONFIG_SELFTEST
+/* What a test may borrow from the thread it runs on and has to give back. */
+typedef struct selftest_identity{
+	uid_t uid,euid,suid;
+	gid_t gid,egid,sgid;
+	uint32_t ngroups,securebits;
+	gid_t groups[TASK_NGROUPS];
+	uint64_t cap_permitted,cap_effective,cap_inheritable,cap_bounding,cap_ambient;
+	bool keep_caps,no_new_privs;
+	uint8_t aux_role,aux_role_pending;
+	const void*security,*cred_security,*perm_override,*seccomp;
+	const void*namespaces[NS_INDEX_MAX],*time_for_children,*pid_for_children;
+	const void*root,*cwd;
+	mode_t umask;
+}selftest_identity;
+
+static void selftest_identity_read(selftest_identity*id){
+	task*t=task_current();
+	memzero(id,sizeof(*id));
+	if(!t)return;
+	id->uid=t->uid,id->euid=t->euid,id->suid=t->suid;
+	id->gid=t->gid,id->egid=t->egid,id->sgid=t->sgid;
+	id->ngroups=t->ngroups,id->securebits=t->securebits;
+	memcpy(id->groups,t->groups,sizeof(id->groups[0])*MIN(t->ngroups,(uint32_t)TASK_NGROUPS));
+	id->cap_permitted=t->cap_permitted,id->cap_effective=t->cap_effective;
+	id->cap_inheritable=t->cap_inheritable,id->cap_bounding=t->cap_bounding;
+	id->cap_ambient=t->cap_ambient;
+	id->keep_caps=t->keep_caps,id->no_new_privs=t->no_new_privs;
+	id->aux_role=t->aux_role,id->aux_role_pending=t->aux_role_pending;
+	id->security=t->security,id->cred_security=t->cred_security;
+	id->perm_override=t->perm_override,id->seccomp=t->seccomp;
+	if(t->nsproxy){
+		memcpy(id->namespaces,t->nsproxy->ns,sizeof(id->namespaces));
+		id->time_for_children=t->nsproxy->time_for_children;
+		id->pid_for_children=t->nsproxy->pid_for_children;
+	}
+	if(t->fs)id->root=t->fs->root,id->cwd=t->fs->cwd,id->umask=t->fs->umask;
+}
+
+static bool selftest_identity_kept(const selftest_identity*before,const char*selector){
+	selftest_identity after;
+	bool kept=true;
+	selftest_identity_read(&after);
+#define KEPT(field) do{if(memcmp(&before->field,&after.field,sizeof(after.field))){ \
+		log_error("FAIL: %s changed the test thread's %s",selector,#field);kept=false;}}while(0)
+	KEPT(uid);KEPT(euid);KEPT(suid);KEPT(gid);KEPT(egid);KEPT(sgid);
+	KEPT(ngroups);KEPT(groups);KEPT(securebits);KEPT(keep_caps);KEPT(no_new_privs);
+	KEPT(cap_permitted);KEPT(cap_effective);KEPT(cap_inheritable);KEPT(cap_bounding);KEPT(cap_ambient);
+	KEPT(aux_role);KEPT(aux_role_pending);
+	KEPT(security);KEPT(cred_security);KEPT(perm_override);KEPT(seccomp);
+	KEPT(namespaces);KEPT(time_for_children);KEPT(pid_for_children);
+	KEPT(root);KEPT(cwd);KEPT(umask);
+#undef KEPT
+	return kept;
+}
+#endif
+
 static int selftest_run_one(const selftest_entry*entry){
 	int r;
 	uint64_t start;
@@ -313,9 +373,16 @@ static int selftest_run_one(const selftest_entry*entry){
 	log_debug("starting %s",entry->selector);
 	start=timer_read_milliseconds();
 	if(!(entry->flags&SELFTEST_NO_BUS_FLUSH))device_bus_flush();
+#ifdef CONFIG_SELFTEST
+	selftest_identity identity;
+	selftest_identity_read(&identity);
+#endif
 	r=entry->run();
 	log_debug("finished %s in %llu ms",entry->selector,
 		(unsigned long long)(timer_read_milliseconds()-start));
+#ifdef CONFIG_SELFTEST
+	if(!selftest_identity_kept(&identity,entry->selector))r=EPERM;
+#endif
 	if(!r){
 		selftest_passed++;
 		log_debug("%s passed",entry->description);
