@@ -324,13 +324,9 @@ struct task{
 	uint64_t voluntary_switches,involuntary_switches;
 	/* Linux PF_* flags exported by /proc/<pid>/stat field 9. */
 	uint64_t flags;
-	/* CPU time accounting in nanoseconds, protected by sched_lock. */
-	uint64_t user_runtime_ns;
-	uint64_t system_runtime_ns;
-	uint64_t runtime_started_ns;
-	bool runtime_live;
+	uint64_t runtime_ms;
+	uint64_t run_started_ms;
 	bool group_runtime_accounted;
-	bool kernel_mode;
 	// cpu currently running this task, NULL when not running
 	struct cpu*oncpu;
 	/* Last CPU on which the scheduler dispatched this task; -1 before that. */

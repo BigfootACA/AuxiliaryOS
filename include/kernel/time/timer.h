@@ -11,7 +11,6 @@ extern "C"{
 
 extern uint64_t timer_read_freq(void);
 extern uint64_t timer_read_tick(void);
-extern uint64_t timer_read_nanoseconds(void);
 extern uint64_t timer_read_milliseconds(void);
 extern time_t timer_read_second(void);
 extern bool timer_read_timespec(timespec*ts);

@@ -40,24 +40,8 @@ void task_group_account_runtime(struct task*t){
 	}
 	flags=spinlock_lock_irqsave(&group->lock);
 	t->group_runtime_accounted=true;
-	group->user_runtime_ns+=t->user_runtime_ns;
-	group->system_runtime_ns+=t->system_runtime_ns;
+	group->runtime_ms+=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 	spinlock_unlock_irqrestore(&group->lock,flags);
-}
-
-void task_group_cputime_get(
-	task_group*group,uint64_t*user_ns,uint64_t*system_ns
-){
-	uint64_t user=0,system=0;
-	uintn_t flags;
-	if(group){
-		flags=spinlock_lock_irqsave(&group->lock);
-		user=group->user_runtime_ns;
-		system=group->system_runtime_ns;
-		spinlock_unlock_irqrestore(&group->lock,flags);
-	}
-	if(user_ns)*user_ns=user;
-	if(system_ns)*system_ns=system;
 }
 
 task_group*task_group_create(struct task*t){

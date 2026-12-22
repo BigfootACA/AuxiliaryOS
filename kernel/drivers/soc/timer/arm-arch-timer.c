@@ -83,7 +83,6 @@ void arm_timer_init(void){
 		.frequency=frequency,
 		.rating=400,
 		.mask_bits=64,
-		.raw_counter=true,
 	};
 	r=clocksource_register(&arm_clocksource);
 	if(unlikely(r!=0)){

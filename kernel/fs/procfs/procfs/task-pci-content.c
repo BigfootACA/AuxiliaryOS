@@ -224,11 +224,10 @@ typedef struct task_mm_stats{
 }task_mm_stats;
 
 /* Snapshot loader bounds and O(1) mm accounting while holding the mm lock. */
-static void task_mm_stats_get(task*t,task_mm_stats*out){
-	mm_struct*mm;
+static void task_mm_stats_get(mm_struct*mm,task_mm_stats*out){
 	if(!out)return;
 	memzero(out,sizeof(*out));
-	if(!(mm=task_mm_ref(t)))return;
+	if(!mm)return;
 	spinlock_lock(&mm->lock);
 	out->swap_pages=mm->swapped_pages;
 	out->start_code=mm->start_code;
@@ -256,7 +255,6 @@ static void task_mm_stats_get(task*t,task_mm_stats*out){
 	out->vm_exe_pages=mm->exec_vm;
 	out->vm_lib_pages=mm->lib_vm;
 	spinlock_unlock(&mm->lock);
-	mm_unref(mm);
 }
 
 static int append_task_name(text_buffer*b,const char*name,bool escape){
@@ -351,8 +349,9 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t rss_limit=info.rss_limit;
 			uint64_t start_ns;
 			task_mm_stats mmstats;
-			bool permitted=task_ptrace_may_access(t,
-				TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT);
+			mm_struct*authorized_mm=NULL;
+			bool permitted=task_ptrace_mm_get(t,
+				TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT,&authorized_mm)==0;
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
@@ -361,7 +360,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				wait_status=info.exit_signal?
 					(unsigned)(info.exit_signal&0x7f):
 					(unsigned)(info.exit_code&0xff)<<8;
-			task_mm_stats_get(t,&mmstats);
+			task_mm_stats_get(authorized_mm,&mmstats);
 			task_group_cputime_milliseconds(t,&utime_ms,&stime_ms);
 			start_ns=task_start_boottime_ns(info.start_ns);
 			fields[4]=visible_ppid,fields[5]=visible_pgid,fields[6]=visible_sid;
@@ -405,6 +404,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 					(unsigned long long)rss_limit);
 				else r=text_printf(b," %lld",(long long)fields[field]);
 			if(!r)r=text_puts(b,"\n");
+			if(authorized_mm)mm_unref(authorized_mm);
 			break;
 		case PROC_PID_STATUS:
 			{
@@ -421,11 +421,14 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t sig_qlimit=info.sigpending_limit;
 			unsigned sig_qsize=(unsigned)__builtin_popcountll(sig_pending|sig_shared);
 			task_mm_stats mmstats;
+			mm_struct*status_mm;
 			uint64_t untag_mask=UINT64_MAX;
 #if defined(__aarch64__)
 			untag_mask=UINT64_C(0x00ffffffffffffff);
 #endif
-			task_mm_stats_get(t,&mmstats);
+			status_mm=task_mm_ref(t);
+			task_mm_stats_get(status_mm,&mmstats);
+			if(status_mm)mm_unref(status_mm);
 			r=task_mems_text(t,mems_hex,sizeof(mems_hex),
 				mems_list,sizeof(mems_list));
 			if(r)break;

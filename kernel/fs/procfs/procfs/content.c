@@ -24,6 +24,7 @@ int build_interrupts(text_buffer *b)
 	system_cpu *cpus = NULL;
 	system_snapshot_info info;
 	system_snapshot_info cpu_info;
+	int result=0;
 	CHKRET(system_interrupts_get(&rows, &info));
 	if(system_cpu_topology_get(&cpus,&cpu_info)!=0||!cpu_info.count){
 		free(cpus);
@@ -31,21 +32,22 @@ int build_interrupts(text_buffer *b)
 		cpu_info.count=1;
 	}
 	cpu_info.count=MIN(cpu_info.count,(size_t)IRQ_STAT_CPU_COUNT);
-	CHKRET(text_puts(b, "            "));
+	if((result=text_puts(b, "            "))!=0)goto out;
 	for(size_t cpu=0;cpu<cpu_info.count;cpu++)
-		CHKRET(text_printf(b,"CPU%-8zu%s",cpu,cpu+1==cpu_info.count?"\n":""));
+		if((result=text_printf(b,"CPU%-8zu%s",cpu,cpu+1==cpu_info.count?"\n":""))!=0)goto out;
 	for (size_t i = 0; i < info.count; i++) {
-		CHKRET(text_printf(b, "%4u:", rows[i].irq));
+		if((result=text_printf(b, "%4u:", rows[i].irq))!=0)goto out;
 		for(size_t cpu=0;cpu<cpu_info.count;cpu++)
-			CHKRET(text_printf(b," %10llu",
-				(unsigned long long)rows[i].cpu_count[cpu]));
-		CHKRET(text_printf(b, "  %-8s %4llu %-8s-%-8s\n",rows[i].controller,
+			if((result=text_printf(b," %10llu",
+				(unsigned long long)rows[i].cpu_count[cpu]))!=0)goto out;
+		if((result=text_printf(b, "  %-8s %4llu %-8s-%-8s\n",rows[i].controller,
 			(unsigned long long)rows[i].hwirq,
-			interrupt_type_text(rows[i].type),rows[i].name));
+			interrupt_type_text(rows[i].type),rows[i].name))!=0)goto out;
 	}
+	out:
 	free(cpus);
 	free(rows);
-	return 0;
+	return result;
 }
 
 int build_uptime(text_buffer*b){

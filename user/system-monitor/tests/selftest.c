@@ -13,6 +13,7 @@
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 
 #define MOCK_WIDTH 800U
 #define MOCK_HEIGHT 600U
@@ -189,6 +190,28 @@ static const system_monitor_backend_ops mock_backend_ops={
 	.send_signal=mock_signal,
 	.now_ms=mock_now,
 };
+
+static void test_proc_backend_fields(void){
+	system_monitor_snapshot snapshot={0};
+	const system_monitor_process*self=NULL;
+	int result=system_monitor_proc_backend.snapshot(NULL,&snapshot);
+	check(result==0,"proc backend takes a live IPCBus snapshot");
+	if(result==0)for(size_t index=0;index<snapshot.process_count;index++)
+		if(snapshot.processes[index].identity.pid==getpid()){
+			self=&snapshot.processes[index];
+			break;
+		}
+	check(self!=NULL,"proc backend keeps the caller in its process list");
+	if(self){
+		check(self->identity.start_ticks>0,
+			"proc backend reports Identity.start_ns in start_ticks");
+		check(self->identity.runtime_ticks!=UINT64_MAX,
+			"proc backend reports bounded Accounting.runtime_ns ticks");
+		check(self->state!='?',"proc backend maps State to a process state");
+		check(self->rss_kib>0,"proc backend reports Accounting.rss_bytes");
+	}
+	system_monitor_snapshot_destroy(&snapshot);
+}
 
 static void test_model_refresh_and_view(void){
 	static system_monitor_model model;
@@ -594,6 +617,7 @@ static void test_handheld_app_bar_focus(void){
 }
 
 int main(void){
+	test_proc_backend_fields();
 	test_model_refresh_and_view();
 	test_dynamic_process_storage();
 	test_signal_confirmation();

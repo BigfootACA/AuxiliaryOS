@@ -1348,17 +1348,18 @@ int task_pid_ns_snapshot(
 	return 0;
 }
 
-static void task_signal_info_locked(const task*t,task_info_snapshot*out){
+static void task_signal_info(const task*t,task_info_snapshot*out){
 	signal_handlers*handlers;
+	signal_state*signals;
 	uintn_t flags;
-	if(!t->signals)return;
-	flags=spinlock_lock_irqsave(&t->signals->lock);
-	out->signal_pending=t->signals->pending;
-	out->signal_blocked=t->signals->blocked;
+	if(!t||!(signals=t->signals))return;
+	flags=spinlock_lock_irqsave(&signals->lock);
+	out->signal_pending=signals->pending;
+	out->signal_blocked=signals->blocked;
 	spinlock_unlock_irqrestore(&t->signals->lock,flags);
 	if(t->group)out->signal_shared_pending=
 		signal_group_pending_mask(t->group,~0ULL,0);
-	handlers=signal_state_handlers_get(t->signals);
+	handlers=signal_state_handlers_get(signals);
 	if(!handlers)return;
 	spinlock_lock(&handlers->lock);
 	for(unsigned sig=1;sig<=NSIG;sig++){
@@ -1372,30 +1373,29 @@ static void task_signal_info_locked(const task*t,task_info_snapshot*out){
 }
 
 static void task_info_fill_locked(task*t,task_info_snapshot*out,
-	uint64_t now_ns
+	uint64_t now_ms
 ){
-	uint64_t user_ns,system_ns;
 	memzero(out,sizeof(*out));
 	out->pid=t->pid,out->tgid=t->tgid;
 	out->ppid=t->ppid;
 	out->pgid=t->pgid,out->sid=t->sid;
 	out->state=t->state,out->scope=t->scope;
 	out->has_mm=t->mm&&!t->mm_releasing;
-	out->thread_count=task_group_member_count(t);
+	out->thread_count=0;
 	out->priority=t->priority;
 	out->nice_value=t->nice_value;
-	sched_task_runtime_ns_locked(t,now_ns,&user_ns,&system_ns);
-	out->runtime_ms=sched_runtime_ns_to_ms(user_ns+system_ns);
-	out->utime_ms=sched_runtime_ns_to_ms(user_ns);
-	out->stime_ms=sched_runtime_ns_to_ms(system_ns);
-	task_signal_info_locked(t,out);
+	out->runtime_ms=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
+	uint64_t started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
+	if(t->oncpu&&started&&now_ms>=started)out->runtime_ms+=now_ms-started;
+	out->utime_ms=out->runtime_ms;
+	out->stime_ms=0;
 	out->switches=t->switches;
 	out->voluntary_switches=t->voluntary_switches;
 	out->involuntary_switches=t->involuntary_switches;
 	/* Linux reports the allocated descriptor table, not RLIMIT_NOFILE. */
 	out->fd_limit=t->files?FD_MAX:0;
 	out->sigpending_limit=t->rlimits[TASK_RLIMIT_SIGPENDING].cur;
-	out->umask=task_get_umask(t);
+	out->umask=0;
 	out->flags=t->flags;
 	out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
 	out->rss_limit=t->rlimits[5].cur;
@@ -1428,27 +1428,45 @@ static void task_info_fill_locked(task*t,task_info_snapshot*out,
 	strlcpy(out->name,t->name?:"",sizeof(out->name));
 }
 
+static void task_info_fill_unlocked(task*t,task_info_snapshot*out){
+	fs_context*fs;
+	out->thread_count=task_group_member_count(t);
+	task_signal_info(t,out);
+	if((fs=task_fs_get(t))){
+		out->umask=fs_context_get_umask(fs);
+		fs_context_put(fs);
+	}
+}
+
 int task_info_get_task(task*t,task_info_snapshot*out){
-	uint64_t now_ns;
+	uint64_t now_ms;
 	if(unlikely(!t||!out))RET(EINVAL);
+	if(unlikely(!task_get(t)))RET(ESRCH);
 	sched_lock_acquire();
-	now_ns=sched_runtime_now_ns();
-	task_info_fill_locked(t,out,now_ns);
+	now_ms=timer_is_initialized()?timer_read_milliseconds():0;
+	task_info_fill_locked(t,out,now_ms);
 	sched_lock_release();
+	task_info_fill_unlocked(t,out);
+	task_put(t);
 	return 0;
 }
 
 int task_info_get(pid_t pid,task_info_snapshot*out){
-	uint64_t now_ns;
+	uint64_t now_ms;
+	task*ref=NULL;
 	list*l;
 	if(unlikely(pid<=0||!out))RET(EINVAL);
 	sched_lock_acquire();
-	now_ns=sched_runtime_now_ns();
+	now_ms=timer_is_initialized()?timer_read_milliseconds():0;
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t->pid!=pid||t->is_idle)continue;
-		task_info_fill_locked(t,out,now_ns);
+		ref=task_get(t);
+		if(!ref)break;
+		task_info_fill_locked(ref,out,now_ms);
 		sched_lock_release();
+		task_info_fill_unlocked(ref,out);
+		task_put(ref);
 		return 0;
 	}while((l=list_next(l)));
 	sched_lock_release();

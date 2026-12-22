@@ -77,9 +77,7 @@ void arch_task_user_vector_exit(task*t){
 }
 
 void arch_task_user_vector_return(void){
-	task*current=task_current();
-	task_runtime_set_kernel_mode(current,false);
-	arch_task_user_vector_enter(current);
+	arch_task_user_vector_enter(task_current());
 }
 
 bool arch_task_sve_trap(task*t,cpu_context*ctx){

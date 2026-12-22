@@ -15,7 +15,6 @@
 #include<task-role.h>
 
 #define SYSTEM_MONITOR_DIRECTORY_BUFFER 4096U
-#define SYSTEM_MONITOR_STAT_BUFFER 1024U
 /* MemTotal, MemFree and MemAvailable lead the file. */
 #define SYSTEM_MONITOR_MEMINFO_BUFFER 1024U
 #if PAGE_SIZE_BITS<10
@@ -96,72 +95,13 @@ static bool system_monitor_parse_pid(const char*name,pid_t*pid){
 	return true;
 }
 
-static int system_monitor_parse_stat(
-	const char*text,system_monitor_process*process
-){
-	const char*open,*close,*cursor;
-	long long value=0,rss_pages=0;
-	uint64_t user_ticks=0,system_ticks=0;
-	char*end;
-	long pid;
-	if(!text||!process){errno=EINVAL;return -1;}
-	errno=0;
-	pid=strtol(text,&end,10);
-	if(errno||pid<=0||pid>INT_MAX||end==text||*end!=' '||end[1]!='('){
-		errno=EPROTO;
-		return -1;
-	}
-	open=end+1,close=strrchr(open,')');
-	if(!close||close[1]!=' '||!close[2]||close[3]!=' '){errno=EPROTO;return -1;}
-	process->identity.pid=(pid_t)pid;
-	{
-		size_t length=(size_t)(close-open-1);
-		if(length>=sizeof(process->identity.name))length=sizeof(process->identity.name)-1;
-		memcpy(process->identity.name,open+1,length);
-		process->identity.name[length]='\0';
-	}
-	process->state=close[2],cursor=close+4;
-	for(unsigned field=4;field<=24;field++){
-		while(*cursor==' ')cursor++;
-		if(!*cursor){errno=EPROTO;return -1;}
-		errno=0;
-		value=strtoll(cursor,&end,10);
-		if(errno||end==cursor||(*end&&*end!=' '&&*end!='\n')){
-			errno=EPROTO;
-			return -1;
-		}
-		switch(field){
-		case 4:
-			if(value<0||value>INT_MAX){errno=EPROTO;return -1;}
-			process->ppid=(pid_t)value;
-			break;
-		case 14:user_ticks=value<0?0:(uint64_t)value;break;
-		case 15:system_ticks=value<0?0:(uint64_t)value;break;
-		case 22:process->identity.start_ticks=value<0?0:(uint64_t)value;break;
-		case 24:rss_pages=value;break;
-		default:break;
-		}
-		cursor=end;
-	}
-	process->identity.runtime_ticks=UINT64_MAX-user_ticks<system_ticks?
-		UINT64_MAX:user_ticks+system_ticks;
-	if(rss_pages>0){
-		uint64_t pages=(uint64_t)rss_pages;
-		process->rss_kib=pages>UINT64_MAX/SYSTEM_MONITOR_PAGE_KIB?
-			UINT64_MAX:pages*SYSTEM_MONITOR_PAGE_KIB;
-	}
-	return 0;
-}
-
-static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
+static int system_monitor_read_stat_bus(int bus,pid_t pid,system_monitor_process*process){
 	ipcbus_result identity={0},comm={0},state={0},accounting={0};
-	char path[64],text[SYSTEM_MONITOR_STAT_BUFFER],name[64];
+	char path[64],name[64];
 	const char*state_name;
-	int bus;
 	int64_t value,pid_value,ppid,start_ns=0,runtime_ns=0,rss_bytes=0;
 	char state_char='?';
 	if(pid<=0||!process){errno=EINVAL;return -1;}
-	if((bus=ipcbus_create())<0)return -1;
 	if(task_lookup_path(pid,path,sizeof(path))<0||
 		ipcbus_read_property(bus,path,"Identity",&identity)<0||
 		ipcbus_read_property(bus,path,"Comm",&comm)<0||
@@ -170,7 +110,7 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 		int saved=errno;
 		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
 		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
-		ipcbus_destroy(bus);errno=saved;return -1;
+		errno=saved;return -1;
 	}
 	if(!ipcbus_view_int(ipcbus_view_get(identity.value,"pid"),&pid_value)||
 		!ipcbus_view_int(ipcbus_view_get(identity.value,"ppid"),&ppid)||
@@ -180,7 +120,12 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 		!ipcbus_view_int(ipcbus_view_get(accounting.value,"rss_bytes"),&rss_bytes)){
 		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
 		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
-		ipcbus_destroy(bus);errno=EPROTO;return -1;
+		errno=EPROTO;return -1;
+	}
+	if(pid_value<=0||pid_value>INT_MAX||ppid<0||ppid>INT_MAX){
+		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
+		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+		errno=EPROTO;return -1;
 	}
 	if(!strcmp(state_name,"running")||!strcmp(state_name,"ready"))state_char='R';
 	else if(!strcmp(state_name,"sleeping"))state_char='S';
@@ -194,19 +139,24 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 	strlcpy(name,comm_name,sizeof(name));
 	value=rss_bytes<0?0:rss_bytes/(int64_t)(SYSTEM_MONITOR_PAGE_KIB*1024U);
 	if(value<0)value=0;
-	if(snprintf(text,sizeof(text),"%lld (%s) %c %lld 0 0 0 0 0 0 0 0 %lld 0 0 0 0 0 0 0 %lld 0 0 %lld\n",
-		(long long)pid_value,name,state_char,(long long)ppid,
-		(long long)(runtime_ns<0?0:runtime_ns/10000000LL),
-		(long long)(start_ns<0?0:start_ns/10000000LL),
-		(long long)value)>=sizeof(text)){
-		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
-		ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
-		ipcbus_destroy(bus);errno=EOVERFLOW;return -1;
-	}
 	memset(process,0,sizeof(*process));
-	int result=system_monitor_parse_stat(text,process);
+	process->identity.pid=(pid_t)pid_value;
+	process->identity.start_ticks=start_ns<0?0:(uint64_t)start_ns/10000000ULL;
+	process->identity.runtime_ticks=runtime_ns<0?0:(uint64_t)runtime_ns/10000000ULL;
+	process->ppid=(pid_t)ppid;
+	process->state=state_char;
+	strlcpy(process->identity.name,name,sizeof(process->identity.name));
+	process->rss_kib=value<0?0:(uint64_t)value;
 	ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&comm);
 	ipcbus_result_release(bus,&state);ipcbus_result_release(bus,&accounting);
+	return 0;
+}
+
+static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
+	int bus=ipcbus_create();
+	int result;
+	if(bus<0)return -1;
+	result=system_monitor_read_stat_bus(bus,pid,process);
 	ipcbus_destroy(bus);
 	return result;
 }
@@ -227,14 +177,6 @@ static void system_monitor_read_command(void*opaque,system_monitor_process*proce
 	if(!length)strlcpy(
 		process->command,process->identity.name,sizeof(process->command)
 	);
-}
-
-/* The stat line already carries the resident set; status would only repeat it, slowly. */
-static int system_monitor_read_process(
-	pid_t pid,system_monitor_process*process
-){
-	if(system_monitor_read_stat(pid,process)<0)return -1;
-	return 0;
 }
 
 /* One "Name: value kB" line of /proc/meminfo, or 0 when the file has none. */
@@ -372,11 +314,12 @@ static void system_monitor_read_cpu_ticks(system_monitor_snapshot*snapshot){
 
 static int system_monitor_read_processes(system_monitor_snapshot*snapshot){
 	uint8_t*buffer;
-	int fd,saved=0,result=0;
+	int fd,bus,saved=0,result=0;
 	if(!(buffer=malloc(SYSTEM_MONITOR_DIRECTORY_BUFFER)))return -1;
+	if((bus=ipcbus_create())<0){free(buffer);return -1;}
 	if((fd=open("/proc",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
 		int error=errno;
-		free(buffer),errno=error;
+		ipcbus_destroy(bus);free(buffer),errno=error;
 		return -1;
 	}
 	for(;;){
@@ -407,14 +350,9 @@ static int system_monitor_read_processes(system_monitor_snapshot*snapshot){
 			if(system_monitor_snapshot_reserve(
 				snapshot,snapshot->process_count+1U
 			)<0){saved=errno,result=-1;goto out;}
-			if(system_monitor_read_process(
-				pid,&snapshot->processes[snapshot->process_count]
-			)<0){
-				if(errno==ENOENT||errno==ESRCH||errno==EACCES||errno==EPROTO)
-					continue;
-				saved=errno,result=-1;
-				goto out;
-			}
+			if(system_monitor_read_stat_bus(
+				bus,pid,&snapshot->processes[snapshot->process_count]
+			)<0)continue;
 			if(snapshot->processes[snapshot->process_count].state=='R')
 				snapshot->runnable++;
 			snapshot->process_count++;
@@ -422,6 +360,7 @@ static int system_monitor_read_processes(system_monitor_snapshot*snapshot){
 	}
 out:
 	if(close(fd)<0&&result==0)saved=errno,result=-1;
+	ipcbus_destroy(bus);
 	free(buffer);
 	if(result<0)errno=saved;
 	return result;

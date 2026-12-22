@@ -228,7 +228,8 @@ bool task_may_read(const task*t,uid_t uid){
 }
 
 static uint64_t task_next_start_ns(uint64_t*instance){
-	uint64_t now=timer_read_nanoseconds();
+	uint64_t tick=timer_read_tick(),freq=timer_read_freq();
+	uint64_t now=freq?tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq:0;
 	spinlock_lock(&identity_lock);
 	if(now<=last_start_ns)now=last_start_ns+1;
 	last_start_ns=now;

@@ -129,7 +129,6 @@ void arch_timer_irq_init(void){
 			.frequency=riscv_timebase(),
 			.rating=400,
 			.mask_bits=64,
-			.raw_counter=true,
 		};
 		if(clocksource_register(&riscv_clocksource)!=0)
 			log_print(LOG_WARNING,"register RISC-V time failed");

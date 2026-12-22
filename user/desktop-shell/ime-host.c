@@ -43,8 +43,8 @@ static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 bool shell_ime_window_role_allowed(void){
 	/* The role the kernel checks on the window, whoever started the shell. */
 	char unit[64];
-	if(task_role(getppid())==TASK_ROLE_SERVICE&&
-		!task_role_unit(getppid(),unit,sizeof(unit))){
+	if(task_role(getpid())==TASK_ROLE_SERVICE&&
+		!task_role_unit(getpid(),unit,sizeof(unit))){
 		if(!strcmp(unit,"desktop-session"))return true;
 #ifdef CONFIG_SELFTEST
 		if(!strcmp(unit,"desktop-shell-input-session"))return true;

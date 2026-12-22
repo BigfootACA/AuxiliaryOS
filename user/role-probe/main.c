@@ -666,7 +666,7 @@ static int device_role_probe(void){
 
 static int role_probe(int argc, char **argv)
 {
-	char report[640],unit[64];
+	char unit[64];
 	int out=-1,n,role;
 	pid_t pid;
 	int ime;
@@ -837,13 +837,35 @@ static int role_probe(int argc, char **argv)
 	}
 	if (argc != 3)
 		return 1;
+	char *storage=malloc(4096+256+900+1400),*status,*ids,*groups,*report;
+	ssize_t length;
+	if(!storage)return 1;
+	status=storage;
+	ids=status+4096;
+	groups=ids+256;
+	report=groups+900;
+	ids[0]=groups[0]=0;
+	int status_fd=open(argv[1],O_RDONLY|O_CLOEXEC);
+	if(status_fd<0){free(storage);return 1;}
+	length=read(status_fd,status,4095);
+	close(status_fd);
+	if(length<=0){free(storage);return 1;}
+	status[length]=0;
+	for(char*line=status;line&&*line;){
+		char*end=strchr(line,'\n');
+		if(end)*end=0;
+		if(!strncmp(line,"Uid:\t",5))snprintf(ids,256,"%s\n",line);
+		else if(!strncmp(line,"Groups:\t",8))snprintf(groups,900,"%s\n",line);
+		if(!end)break;
+		line=end+1;
+	}
 	if(!strcmp(argv[1],"/proc/self/status"))pid=getpid();
-	else if(sscanf(argv[1],"/proc/%d/status",&pid)!=1||pid<=0)return 1;
+	else if(sscanf(argv[1],"/proc/%d/status",&pid)!=1||pid<=0){free(storage);return 1;}
 	role=task_role(pid);
-	if(role<0)return 1;
+	if(role<0){free(storage);return 1;}
 	if(task_role_unit(pid,unit,sizeof(unit))<0)unit[0]=0;
 	if(out<0)out=open(argv[2],O_WRONLY|O_CREAT|O_TRUNC,0600);
-	if(out<0)return 1;
+	if(out<0){free(storage);return 1;}
 	const char*role_name="none";
 	switch(role){
 		case TASK_ROLE_SERVICE:role_name="service";break;
@@ -851,12 +873,15 @@ static int role_probe(int argc, char **argv)
 		case TASK_ROLE_MANAGER:role_name="manager";break;
 		case TASK_ROLE_ACCESSIBILITY:role_name="accessibility";break;
 	}
-	n=snprintf(report,sizeof(report),"AuxRole:\t%s%s%s\nAT_SECURE:\t%lu\n",
-		role_name,role==TASK_ROLE_SERVICE?" ":"",role==TASK_ROLE_SERVICE?unit:"",getauxval(23));
-	if(n<=0||(size_t)n>=sizeof(report)||write(out,report,(size_t)n)!=n){
+	n=snprintf(report,1400,"AuxRole:\t%s%s%s\n%s%sAT_SECURE:\t%lu\n",
+		role_name,role==TASK_ROLE_SERVICE?" ":"",role==TASK_ROLE_SERVICE?unit:"",
+		ids,groups,getauxval(23));
+	if(n<=0||(size_t)n>=1400||write(out,report,(size_t)n)!=n){
+		free(storage);
 		close(out);
 		return 1;
 	}
+	free(storage);
 	close(out);
 	return 0;
 }
