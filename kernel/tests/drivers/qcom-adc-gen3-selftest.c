@@ -3,6 +3,7 @@
 #undef TAG
 #define TAG "qcom-adc-gen3-test"
 #include"qcom-pmic-fixture.h"
+#include"../../drivers/thermal/core/thermal-core.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<stdio.h>
@@ -194,6 +195,7 @@ static int gen3_test_parse(void){
 	r=failed?EIO:0;
 out:
 	free(adc.channel);
+	thermal_tree_release(tree);
 	free(tree);
 	log_info("Qualcomm PMIC ADC gen3 channels: %u passed, %u failed",passed,failed);
 	return r;
@@ -357,6 +359,7 @@ out:
 		if(fixture->registered)qcom_pmic_fixture_unregister(fixture);
 		free(fixture);
 	}
+	thermal_tree_release(tree);
 	free(tree);
 	log_info("Qualcomm PMIC ADC gen3 transport: %u passed, %u failed",passed,failed);
 	return r;
@@ -438,6 +441,7 @@ out:
 		if(fixture->registered)qcom_pmic_fixture_unregister(fixture);
 		free(fixture);
 	}
+	thermal_tree_release(tree);
 	free(tree);
 	log_info("Qualcomm PMIC ADC gen3 probe: %u passed, %u failed",passed,failed);
 	return r;

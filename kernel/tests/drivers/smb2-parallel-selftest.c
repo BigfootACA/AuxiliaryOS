@@ -13,6 +13,7 @@
 #include<kernel/power/power_supply.h>
 #include<kernel/power/regulator.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/thermal/core/thermal-core.h"
 
 typedef struct smb2_fixture{
 	device dev,bus,adcdev,secondary,pdphy;
@@ -277,6 +278,7 @@ out:
 	sensor_device_unregister(&f->adc);
 	if(provider)check(!device_unregister(&f->adcdev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
+	thermal_tree_release(f->tree);
 	free(f->dev.data);free(f);
 	log_info("SMB2 parallel self test done: %u passed, %u failed",passed,failed);
 	return r?:failed?EIO:0;

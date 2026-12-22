@@ -3,6 +3,7 @@
 #undef TAG
 #define TAG "qcom-spmi-vadc-test"
 #include"qcom-pmic-fixture.h"
+#include"../../drivers/thermal/core/thermal-core.h"
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
@@ -113,6 +114,7 @@ fail:
 
 static void vadc_test_env_free(vadc_test_env*env){
 	if(env->fixture.registered)qcom_pmic_fixture_unregister(&env->fixture);
+	thermal_tree_release(env->tree);
 	free(env->tree);
 	env->tree=NULL;
 }

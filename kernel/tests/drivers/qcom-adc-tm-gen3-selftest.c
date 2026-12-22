@@ -16,6 +16,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/irq.h>
 #include"../../drivers/thermal/qcom-spmi-adc-tm/qcom-spmi-adc-tm.h"
+#include"../../drivers/thermal/core/thermal-core.h"
 
 #define TM_HS                  0x45U
 #define TM_STATUS1             0x46U
@@ -425,6 +426,7 @@ static int qcom_adc_tm_gen3_test(void){
 out:
 	if(tm)qcom_pmic_adc_tm_remove(tm);
 	free(sim);
+	thermal_tree_release(tree);
 	free(tree);
 	log_info("Qualcomm PMIC ADC-TM gen3: %u passed, %u failed",passed,failed);
 	return r;

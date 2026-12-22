@@ -4,6 +4,7 @@
 #define TAG "qcom-pmic-adc-test"
 #include"qcom-pmic-fixture.h"
 #include"../../drivers/base/bus-private.h"
+#include"../../drivers/thermal/core/thermal-core.h"
 #include<kernel/sensors/sensor.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
@@ -135,6 +136,7 @@ fail:
 
 static void adc_test_env_free(adc_test_env*env){
 	if(env->fixture.registered)qcom_pmic_fixture_unregister(&env->fixture);
+	thermal_tree_release(env->tree);
 	free(env->tree);
 	env->tree=NULL;
 }

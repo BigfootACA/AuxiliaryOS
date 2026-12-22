@@ -2,6 +2,7 @@
 #define TAG "axp-adc-test"
 #include "../../drivers/power/regulator/axp20x/axp20x.h"
 #include "../../drivers/base/bus-private.h"
+#include "../../drivers/thermal/core/thermal-core.h"
 #include<kernel/tests/selftest.h>
 
 typedef struct axp_test_fixture{
@@ -164,6 +165,7 @@ out:
 	if(fixture->parent){free(fixture->parent->data);free(fixture->parent);}
 	if(fixture->client.registered)(void)i2c_unregister_client(&fixture->client);
 	if(fixture->adapter.registered)(void)i2c_del_adapter(&fixture->adapter);
+	thermal_tree_release(fixture->tree);
 	free(fixture);
 	#undef check
 	return r;
