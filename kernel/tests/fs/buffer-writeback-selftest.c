@@ -3,6 +3,9 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsproxy.h>
+#include<kernel/task/task.h>
 
 struct write_fixture{
 	fat_test_disk backing;
@@ -350,6 +353,75 @@ out:
 	return r;
 }
 
+static bool shared_writable(const char*path){
+	file*fo=NULL;
+	size_t done=0;
+	int r=file_open(NULL,&fo,path,FILE_RW|FILE_CREATE);
+	if(!r)r=file_write_at(fo,0,"x",1,&done);
+	if(fo)file_unref(fo);
+	return !r&&done==1;
+}
+
+static int shared_umount_at(const char*path){
+	file*fo=NULL;
+	int r=file_open(NULL,&fo,path,FILE_DIR|FILE_READ);
+	if(!r)r=filesystem_umount(fo);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+/* Only the last namespace copy or bind alias may shut the filesystem down. */
+static int shared_mount_test(void){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	task*current=task_current();
+	nsproxy*base=NULL,*other=NULL;
+	file*at=NULL,*bound=NULL,*source=NULL;
+	bool mounted=false,aliased=false;
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_16)))goto out;
+	gendisk*d=&t->backing.disk;
+	if((r=file_open(NULL,&at,"/run/mbuf-shared",FILE_DIR|FILE_CREATE|FILE_READ))||
+		(r=file_open(NULL,&bound,"/run/mbuf-bound",FILE_DIR|FILE_CREATE|FILE_READ))||
+		(r=filesystem_mount_ex(at,"fat","mbuf-shared",d,0,"rw",NULL)))goto out;
+	mounted=true;
+	if((r=file_open(NULL,&source,"/run/mbuf-shared",FILE_DIR|FILE_READ))||
+		(r=filesystem_bind(source,bound,false)))goto out;
+	aliased=true;
+	file_unref(source),source=NULL;
+	r=EIO;
+	if(!(base=task_nsproxy_get(current))||
+		nsproxy_clone(base,CLONE_NEWNS,&other)||
+		task_nsproxy_install(current,other))goto out;
+	other=NULL;
+	int cloned=shared_umount_at("/run/mbuf-shared");
+	int cloned_bind=shared_umount_at("/run/mbuf-bound");
+	if(task_nsproxy_install(current,base))goto out;
+	base=NULL;
+	if(cloned||cloned_bind||!shared_writable("/run/mbuf-shared/namespace"))goto out;
+	if(shared_umount_at("/run/mbuf-shared"))goto out;
+	mounted=false;
+	if(!shared_writable("/run/mbuf-bound/bind")||!blk_claimed(d))goto out;
+	if(shared_umount_at("/run/mbuf-bound"))goto out;
+	aliased=false;
+	r=blk_claimed(d)?EBUSY:0;
+out:
+	if(base&&task_nsproxy_install(current,base))nsproxy_put(base);
+	if(other)nsproxy_put(other);
+	if(source)file_unref(source);
+	if(aliased&&shared_umount_at("/run/mbuf-bound"))r=EBUSY;
+	else if(mounted&&shared_umount_at("/run/mbuf-shared"))r=EBUSY;
+	if(at)file_unref(at);
+	if(bound)file_unref(bound);
+	if(t->backing.disk.capacity&&blk_claimed(&t->backing.disk)){
+		log_error("FAIL: shared mount test retains its still mounted disk");
+		return r?:EBUSY;
+	}
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
 static void source_released(void*source){
 	gendisk*d=source;
 	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
@@ -469,10 +541,12 @@ static int pressure_test(void){
 	int detached=final_put_test();
 	int fixture=fixture_release_test();
 	int readonly=explicit_readonly_test();
+	int shared=shared_mount_test();
+	if(shared)log_error("FAIL: shared mount umount returned %d",shared);
 	if(mounted)log_error("FAIL: namespace umount returned %d",mounted);
 	if(detached)log_error("FAIL: final put returned %d",detached);
 	if(fixture)log_error("FAIL: fixture release returned %d",fixture);
 	if(readonly)log_error("FAIL: explicit read-only mount close returned %d",readonly);
-	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly;
+	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly?:shared;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);
