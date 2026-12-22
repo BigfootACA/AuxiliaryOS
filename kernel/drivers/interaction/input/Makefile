@@ -24,7 +24,6 @@ target-kernel-drivers-interaction-input += $(if $(CONFIG_INPUT_IR),$(target-kern
 target-kernel-drivers-interaction-input += $(if $(CONFIG_VIRTIO_INPUT),$(target-kernel-drivers-interaction-input-virtio-input))
 obj-y :=
 obj-y += ipcbus.c.o
-obj-y += qcom-hbtp.c.o
 obj-y += mcu-gamepad-proto.c.o
 obj-y += mcu-gamepad.c.o
 obj-$(CONFIG_INPUT_QCOM_HAPTICS) += qcom-spmi-haptics.c.o
