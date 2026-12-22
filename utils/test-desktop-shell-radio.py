@@ -202,32 +202,46 @@ def exercise_wifi_link_state_events(guest, snapshot):
 
 
 def accessibility(guest):
-    for _ in range(20):
-        try:
-            return guest.command("assistive --once --print")
-        except RuntimeError as error:
-            if "Resource temporarily unavailable" not in str(error):
-                raise
-            time.sleep(0.1)
-    raise RuntimeError("assistive snapshot remained busy")
+    """The tree as the session's own accessibility service reads it now."""
+    guest.claim_accessibility()
+    log = "/run/desktop-session-assistive.log"
+    seen = int(re.search(
+        r"^(\d+)\r?$", guest.command(f"wc -l < {log}"), re.MULTILINE).group(1))
+    guest.command(f"kill -USR1 {guest.assistive_pid}")
+    previous = None
+    for _ in Wait("accessibility snapshot", timeout=10).poll(
+            guest.wait_diagnostics):
+        lines = [line.strip() for line in guest.command(
+            f"tail -n +{seen + 1} {log}").splitlines()
+            if line.startswith("window ")]
+        if lines and lines == previous:
+            return "\n".join(lines)
+        previous = lines
+    raise AssertionError("accessibility snapshot did not settle")
 
 
-def check_application_refused(Desktop, build, output):
+def check_console_readers(Desktop, build, output):
     output.mkdir(parents=True, exist_ok=True)
     # Only the test image has the helper that drops to another account.
     guest = Desktop(build, output, initrd="test-initramfs.cpio")
     try:
-        reply = guest.command(
-            "confmgr-drop 1000 1000 assistive --once --print")
-    except RuntimeError as error:
-        # The window peer policy may turn the caller away before the claim.
-        assert re.search(
-            r"assistive: (window client open|accessibility claim): "
-            r"(Operation not permitted|Permission denied)", str(error)), error
-        print("PASS desktop-shell-radio: an unprivileged caller is refused the "
+        # No session has started an assistive service that would hold the claim.
+        reply = guest.command("assistive --once --print")
+        assert "claimed accessibility owner" in reply, reply
+        print("PASS desktop-shell-radio: the root console reads the "
               "accessibility tree", flush=True)
-    else:
-        raise AssertionError(f"unprivileged assistive was accepted: {reply}")
+        try:
+            reply = guest.command(
+                "confmgr-drop 1000 1000 assistive --once --print")
+        except RuntimeError as error:
+            # The window peer policy may turn the caller away before the claim.
+            assert re.search(
+                r"assistive: (window client open|accessibility claim): "
+                r"(Operation not permitted|Permission denied)", str(error)), error
+            print("PASS desktop-shell-radio: an unprivileged caller is refused "
+                  "the accessibility tree", flush=True)
+        else:
+            raise AssertionError(f"unprivileged assistive was accepted: {reply}")
     finally:
         guest.close()
 
@@ -287,82 +301,6 @@ def bluetooth_tile_value(snapshot):
     adapter = adapters[0]
     return "Enabled" if adapter.get("Powered") and not adapter.get("Blocked") \
         else "Disabled"
-
-
-def restart_without_assistive(guest):
-    previous = guest.command("pidof desktop-session || true").split()
-    supervisor = next((pid for pid in previous if pid.isdigit()), None)
-    guest.command("esysctl stop desktop-session")
-    wait_unit(guest, "desktop-session", "stopped")
-    if supervisor:
-        live = guest.command("pidof desktop-session || true").split()
-        if supervisor in live:
-            guest.command(f"kill -TERM {supervisor} 2>/dev/null || true")
-        stopped = False
-        for _ in Wait("old desktop-session exits", timeout=30).poll(
-                guest.wait_diagnostics):
-            state = guest.command(
-                f"if [ -e /proc/{supervisor} ]; "
-                "then echo LIVE; else echo GONE; fi")
-            if "GONE" in state:
-                stopped = True
-                break
-        if not stopped:
-            guest.command(f"kill -KILL {supervisor} 2>/dev/null || true")
-            for _ in Wait("old desktop-session is reaped", timeout=10).poll(
-                    guest.wait_diagnostics):
-                state = guest.command(
-                    f"if [ -e /proc/{supervisor} ]; "
-                    "then echo LIVE; else echo GONE; fi")
-                if "GONE" in state:
-                    stopped = True
-                    break
-        if not stopped:
-            raise AssertionError("old desktop-session could not be stopped")
-    shells = {
-        pid for pid in guest.command("pidof desktop-shell || true").split()
-        if pid.isdigit()
-    }
-    for pid in shells:
-        guest.command(f"kill -TERM {pid} 2>/dev/null || true")
-    if shells:
-        stopped = False
-        for _ in Wait("old desktop-shell exits", timeout=2).poll(
-                guest.wait_diagnostics):
-            live = set(guest.command("pidof desktop-shell || true").split())
-            if not shells & live:
-                stopped = True
-                break
-            time.sleep(0.05)
-        if not stopped:
-            live = shells & set(
-                guest.command("pidof desktop-shell || true").split()
-            )
-            for pid in live:
-                guest.command(f"kill -KILL {pid} 2>/dev/null || true")
-            for _ in Wait("old desktop-shell is reaped", timeout=10).poll(
-                    guest.wait_diagnostics):
-                live = shells & set(
-                    guest.command("pidof desktop-shell || true").split()
-                )
-                if not live:
-                    stopped = True
-                    break
-                time.sleep(0.05)
-        if not stopped:
-            raise AssertionError("old desktop-shell could not be stopped")
-    guest.command("esysctl start desktop-session-radio")
-    wait_unit(guest, "desktop-session-radio", "running")
-    for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
-        shells = [
-            pid for pid in guest.command(
-                "pidof desktop-shell || true"
-            ).split() if pid.isdigit()
-        ]
-        if shells:
-            return
-        time.sleep(0.1)
-    raise TimeoutError("replacement desktop did not appear")
 
 
 def open_mobile_shade(guest):
@@ -468,7 +406,6 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 raise AssertionError("WiFi link state fixture was not published")
             exercise_wifi_link_state_events(guest, snapshot)
         guest.desktop()
-        restart_without_assistive(guest)
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
@@ -630,7 +567,7 @@ def main():
     Desktop = load_desktop()
     build = args.build.resolve()
     if not args.case or args.case == "no-net":
-        check_application_refused(Desktop, build, args.output / "refused")
+        check_console_readers(Desktop, build, args.output / "console")
         run_case(Desktop, build, args.output / "no-net", "no-net")
     if not args.case or args.case == "virtio-net":
         run_case(
