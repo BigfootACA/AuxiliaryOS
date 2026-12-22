@@ -314,9 +314,8 @@ def main():
         first_shells = shell_pids(guest)
         guest.command("desktop-session-selftest")
         assert "desktop-session selftest: all checks passed" in guest.history
-        guest.command("cp /bin/desktopd /tmp/desktopd-real && chmod 755 /tmp/desktopd-real")
         guest.command(f"echo {primary} >/tmp/desktop-output-primary")
-        guest.command("rm /bin/desktopd && ln -s /bin/desktop-output-gate /bin/desktopd")
+        guest.command("rm /bin/desktopd && ln -s /kifs/bin/ktests /bin/desktopd")
         guest.call("/test/window-output", "Add")
         outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 2, outputs
@@ -336,6 +335,7 @@ def main():
         assert {path: owner_pid(guest, path) for path in shared} == shared
         guest.command("rm /tmp/desktop-output-primary")
         guest.call("/test/window-output", "Add")
+        guest.call("/test/window-output", "ReleaseManager")
         outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)

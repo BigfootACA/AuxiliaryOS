@@ -53,7 +53,6 @@ test-programs += fastboot-tcploop
 test-initramfs-deps += $(TOPDIR)/tests/fastboot/install.conf
 test-programs += backup-selftest
 test-programs += console-scrollback-input
-test-programs += desktop-output-gate
 test-programs += window-ime-target-selftest
 test-programs += activity-lifecycle-selftest
 test-programs += activity-compat-selftest

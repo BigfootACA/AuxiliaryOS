@@ -12,6 +12,7 @@ int ff_provider_input_main(int argc,char**argv);
 int ff_provider_reservation_main(int argc,char**argv);
 int apphost_input_main(int argc, char **argv);
 int desktop_test_shell_main(int argc,char**argv);
+int desktop_output_gate_main(int argc,char**argv);
 
 int app_launcher_selftest_main(int argc,char**argv);
 int abootimg_selftest_main(int argc,char**argv);
@@ -157,6 +158,10 @@ static int toolbox_rw_consent_main(int argc,char**argv){
 static const multicall_applet applets[]={
 	{"apphost-input", apphost_input_main},
 	{"desktop-test-shell",desktop_test_shell_main},
+	/* What desktop-session runs desktopd as, once a test links it here. */
+	{"window-manager",desktop_output_gate_main},
+	{"assistive",desktop_output_gate_main},
+	{"desktop-shell",desktop_output_gate_main},
 	{"adb-peer-test",adb_peer_test_main},
 	{"ff-provider-display",ff_provider_display_main},
 	{"ff-lifetime-close",ff_lifetime_close_main},

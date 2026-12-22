@@ -89,10 +89,11 @@ def main():
         else:
             raise AssertionError("an external property write was accepted")
         check_principal(guest, guest.command("window-manager-selftest --scene-ipc"))
-        guest.command("cp /bin/desktopd /tmp/desktopd-real && chmod 755 /tmp/desktopd-real")
         guest.command("touch /tmp/splitwin-scene-shell")
-        guest.command("rm /bin/desktopd && ln -s /bin/desktop-output-gate /bin/desktopd")
+        guest.command("rm /bin/desktopd && ln -s /kifs/bin/ktests /bin/desktopd")
         guest.call("/test/window-output", "Add")
+        # The fixture holds the added output's manager claim until it is handed over.
+        guest.call("/test/window-output", "ReleaseManager")
         extended = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(extended) == 2, extended
         secondary = next(item["index"] for item in extended if item not in outputs)
@@ -106,7 +107,11 @@ def main():
                 assert not re.search(r"^FAIL:", result, re.MULTILINE), result
                 time.sleep(0.2)
 
-        first = wait_shell()
+        try:
+            first = wait_shell()
+        except (AssertionError, TimeoutError):
+            print(guest.command("logctl -j | grep desktop-session; true", 120), flush=True)
+            raise
         guest.command(f"touch /tmp/splitwin-scene-shell-restart && rm {marker} && kill -TERM {first}")
         assert wait_shell() != first, "supervisor must replace the dead bound shell"
         check_root_scene(guest, f"/desktop/wm/{secondary}")
