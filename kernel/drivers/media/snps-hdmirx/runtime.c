@@ -21,6 +21,18 @@ void hdmirx_state_lock_test_probe(snps_hdmirx*rx){
 	if(hdmirx_state_lock_test_hook)
 		hdmirx_state_lock_test_hook(rx,hdmirx_state_lock_test_data);
 }
+static void(*hdmirx_copy_test_hook)(snps_hdmirx*,void*);
+static void*hdmirx_copy_test_data;
+
+void hdmirx_copy_test_set_hook(void(*hook)(snps_hdmirx*,void*),
+	void*data){
+	hdmirx_copy_test_hook=hook;
+	hdmirx_copy_test_data=data;
+}
+void hdmirx_copy_test_probe(snps_hdmirx*rx){
+	if(hdmirx_copy_test_hook)
+		hdmirx_copy_test_hook(rx,hdmirx_copy_test_data);
+}
 #endif
 
 static int hdmirx_debounce_power(snps_hdmirx*rx,bool*present){

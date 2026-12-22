@@ -141,9 +141,12 @@ static int hdmirx_media_configure(media_session*session,ipcbus_view config,
 	if(r)return r;
 	*out=(media_format){.width=timing.width,.height=timing.height,
 		.coded_min_buffers=0,.raw_min_buffers=1,.coded_format="raw",
-		.raw_fourcc="BG24"};
+		.raw_fourcc=hdmirx_fourcc(format)};
 	return 0;
 }
+
+/* How often one CAPTURE copies a frame that the receiver may write meanwhile. */
+#define HDMIRX_COPY_TRIES 3U
 
 static bool hdmirx_frame_available(snps_hdmirx*rx,uint64_t sequence){
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
@@ -183,10 +186,11 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 	unsigned index,stride,stride_uv,uv_offset,width,height,format;
 	uint64_t timestamp;
 	uint8_t*source;
-	void*destination;
+	void*destination=NULL;
 	uint64_t size;
 	size_t tight_size;
-	uint32_t dropped=0;
+	uint32_t dropped;
+	unsigned tries=0;
 	int r;
 	if(!rx||!state||!sqe||sqe->opcode!=AUX_MEDIA_OP_CAPTURE||
 		sqe->nr_slots!=1||sqe->slots[0]==AUX_MEDIA_SLOT_NONE)return EINVAL;
@@ -219,6 +223,8 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 		if(error)hdmirx_report_error(rx,session,error);
 		return r;
 	}
+again:
+	dropped=0;
 	for(;;){
 		if(media_session_closing(session))return ECANCELED;
 		flags=spinlock_lock_irqsave(&rx->state_lock);
@@ -273,19 +279,29 @@ static int hdmirx_media_submit(media_session*session,media_job*job){
 		tight_size=pitch*height+uv_pitch*uv_rows;
 	}
 	if(size<tight_size)return ENOSPC;
-	if((r=media_job_slot_map(job,sqe->slots[0],true,&destination))!=0)return r;
+	if(!destination&&(r=media_job_slot_map(job,sqe->slots[0],true,&destination))!=0)
+		return r;
 	for(unsigned row=0;row<height;row++)
 		memcpy((uint8_t*)destination+row*pitch,source+row*stride,pitch);
 	if(format!=HDMIRX_PIXEL_FORMAT_RGB888)
 		for(unsigned row=0;row<uv_rows;row++)
 			memcpy((uint8_t*)destination+pitch*height+row*uv_pitch,
 				source+uv_offset+(size_t)row*stride_uv,uv_pitch);
+	hdmirx_copy_test_probe(rx);
 	flags=spinlock_lock_irqsave(&rx->state_lock);
-	bool still_current=rx->completed_valid&&rx->streaming&&
-		rx->stream_owner==session&&rx->stream_generation==state->generation&&
-		rx->sequence==sequence&&rx->completed_buffer==index;
+	bool same_stream=rx->completed_valid&&rx->streaming&&
+		rx->stream_owner==session&&rx->stream_generation==state->generation;
+	bool still_current=same_stream&&rx->sequence==sequence&&
+		rx->completed_buffer==index;
+	if(same_stream&&!still_current)rx->dropped_frames++;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
-	if(!still_current)return EAGAIN;
+	if(!still_current){
+		if(!same_stream)return EAGAIN;
+		/* A newer frame came: the one copied may be half overwritten. */
+		media_session_event(session,MEDIA_EVENT_FRAME_DROPPED,1);
+		if(++tries<HDMIRX_COPY_TRIES)goto again;
+		return EAGAIN;
+	}
 	media_job_complete(job,0,AUX_CQE_FRAME|AUX_CQE_REQUEST_DONE,
 		timestamp,sqe->slots[0],(uint16_t)sequence,(uint32_t)tight_size);
 	return 0;

@@ -21,6 +21,7 @@ typedef struct hdmirx_test_fixture{
 	file*ring,*slot;
 	mm_struct*mm;
 	aux_media_layout layout;
+	const char*format;             /* asked for, BG24 when not set */
 }hdmirx_test_fixture;
 
 typedef struct hdmirx_state_probe{
@@ -150,7 +151,7 @@ static bool open_media_session(hdmirx_test_fixture*f,media_session**out,
 	ipcbus_khandle handles[1];
 	size_t nhandles=0;
 	if(hdmirx_media_register(&f->rx))return false;
-	int r=build_map(&writer,"BG24",f->rx.timing.width,f->rx.timing.height,
+	int r=build_map(&writer,f->format?:"BG24",f->rx.timing.width,f->rx.timing.height,
 		hdmirx_default_edid,
 		sizeof(hdmirx_default_edid),&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(NULL,f->rx.media->path,"CreateSession",
@@ -387,6 +388,61 @@ out:
 	fixture_free(&f);
 }
 
+typedef struct hdmirx_copy_race{
+	uint8_t*frame;
+	unsigned copies,newer;
+}hdmirx_copy_race;
+
+/* A newer frame lands in the buffer once this one is copied. */
+static void copy_race_hook(snps_hdmirx*rx,void*data){
+	hdmirx_copy_race*race=data;
+	if(race->copies++>=race->newer)return;
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
+	race->frame[0]++;
+	rx->sequence++;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+}
+
+static void test_copy_race(unsigned newer){
+	hdmirx_test_fixture f;
+	if(!open_fixture(&f)||configure_generation(f.session)||
+		!register_frame_slot(&f)){
+		check(false,"configure the copy race fixture");
+		goto out;
+	}
+	hdmirx_copy_race race={.frame=f.frame,.newer=newer};
+	aux_media_cqe cqe={0};
+	unsigned dropped=0;
+	hdmirx_copy_test_set_hook(copy_race_hook,&race);
+	bool good=dma_frame(&f,0x5300)&&wait_cqe(f.session,&cqe);
+	while(good&&is_event(&cqe,AUX_MEDIA_EVENT_FRAME_DROPPED)){
+		dropped++;
+		good=wait_cqe(f.session,&cqe);
+	}
+	hdmirx_copy_test_set_hook(NULL,NULL);
+	if(newer==1)check(good&&cqe.user_data==0x5300&&!cqe.result&&
+		(cqe.flags&AUX_CQE_FRAME)&&race.copies==2&&dropped==1&&
+		frame_matches(&f),"a frame replaced while copied is captured again");
+	else check(good&&cqe.user_data==0x5300&&cqe.result==-EAGAIN&&
+		race.copies==dropped&&f.rx.dropped_frames==dropped,
+		"a capture that never keeps up ends");
+out:
+	fixture_free(&f);
+}
+
+static void test_configured_fourcc(void){
+	hdmirx_test_fixture f;
+	bool good=fixture_init(&f);
+	f.rx.pixel_format=HDMIRX_PIXEL_FORMAT_YUV422;
+	f.format="NV16";
+	good=good&&open_media_session(&f,&f.session,&f.ring,&f.mm,&f.slot)&&
+		!configure_generation(f.session);
+	check(good&&f.session->format.raw_fourcc&&
+		!strcmp(f.session->format.raw_fourcc,"NV16"),
+		"Configure reports the format of the source");
+	fixture_free(&f);
+}
+
 static void test_close_signal_race(void){
 	hdmirx_test_fixture f;
 	if(!open_fixture(&f)||configure_generation(f.session)){
@@ -567,6 +623,9 @@ static void test_state_lock_irqsafe(void){
 static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_media_session();
+	test_copy_race(1);
+	test_copy_race(1000);
+	test_configured_fourcc();
 	test_close_signal_race();
 	test_no_signal_session();
 	test_yuv_layout();

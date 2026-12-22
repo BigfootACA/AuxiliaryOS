@@ -225,8 +225,12 @@ extern void hdmirx_worker_publish_test_set_hook(
 extern void hdmirx_state_lock_test_set_hook(
 	void(*hook)(snps_hdmirx*rx,void*data),void*data);
 extern void hdmirx_state_lock_test_probe(snps_hdmirx*rx);
+extern void hdmirx_copy_test_set_hook(
+	void(*hook)(snps_hdmirx*rx,void*data),void*data);
+extern void hdmirx_copy_test_probe(snps_hdmirx*rx);
 #else
 static inline void hdmirx_state_lock_test_probe(snps_hdmirx*rx){(void)rx;}
+static inline void hdmirx_copy_test_probe(snps_hdmirx*rx){(void)rx;}
 #endif
 
 #endif
