@@ -53,6 +53,13 @@ static unsigned count_input(gui_window_client*client,struct window_event*last){
 	return count;
 }
 
+/* EAGAIN means the compositor is mid-update and the request is to be repeated. */
+#define RETRY(call) ({int r_;for(unsigned i_=0;(r_=(call))<0&&errno==EAGAIN&&i_<100;i_++)usleep(10000);r_;})
+#define gui_window_client_manager_focus(...) RETRY((gui_window_client_manager_focus)(__VA_ARGS__))
+#define gui_window_client_manager_inject_key(...) RETRY((gui_window_client_manager_inject_key)(__VA_ARGS__))
+#define gui_window_client_manager_ime_arm(...) RETRY((gui_window_client_manager_ime_arm)(__VA_ARGS__))
+#define gui_window_client_manager_ime_key(...) RETRY((gui_window_client_manager_ime_key)(__VA_ARGS__))
+
 static int status_call(int bus,const gui_window_client*manager){
 	ipcbus_writer writer;
 	struct ipcbus_call_args args={
