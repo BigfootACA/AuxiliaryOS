@@ -321,7 +321,7 @@ struct ipcbus_conn{
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
-	/* A manager bound this connection to a service; adopt its first mapper as the ceiling. */
+	/* A manager bound this connection to a service, whose first mapping sets the ceiling. */
 	bool ceiling_pending;
 	// the user its pool's pinned memory is counted against, 0 for none, and how much
 	uint32_t pool_uid;

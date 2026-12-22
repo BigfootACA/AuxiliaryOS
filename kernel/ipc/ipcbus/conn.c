@@ -1231,21 +1231,28 @@ static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t leng
 	perm_cred cred;
 	perm_cred ceiling;
 	size_t size;
-	bool creator;
+	bool creator,leased;
+	int r=EACCES;
 	if(!conn)return EBADF;
 	if(!mm)return EINVAL;
 	if(conn->closed)return EPIPE;
 	/* VM_CRED_REVOKE serializes this map with credential-change revocation. */
 	spinlock_lock(&mm->cred_lock);
 	perm_cred_current(&cred);
+	/* Asked before conn->lock, which a path bind takes inside the namespace lock. */
+	leased=ipcbus_path_allows_pool(conn);
 	spinlock_lock(&conn->lock);
 	if(conn->ceiling_pending){
+		/* Only the service the path is leased to may set the ceiling. */
+		if(!leased){
+			spinlock_unlock(&conn->lock);
+			goto out;
+		}
 		conn->ceiling=cred;
 		conn->ceiling_pending=false;
 	}
 	ceiling=conn->ceiling;
 	spinlock_unlock(&conn->lock);
-	int r=EACCES;
 	if(!conn->kernel&&__atomic_load_n(&conn->sensitive,__ATOMIC_ACQUIRE)&&
 		(cred.uid!=conn->pool_uid||cred.gid!=conn->pool_gid))goto out;
 	/* A mapping needs the live caller to cover what opened the bus. */
@@ -1255,7 +1262,7 @@ static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t leng
 		perm_cred_in_group(&cred,ceiling.gid));
 	for(uint32_t i=0;creator&&i<ceiling.ngroups;i++)
 		creator=perm_cred_in_group(&cred,ceiling.groups[i]);
-	if(!creator&&!ipcbus_path_allows_pool(conn))goto out;
+	if(!creator&&!leased)goto out;
 	size=round_up(length,PAGE_SIZE);
 	r=EINVAL;
 	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))goto out;

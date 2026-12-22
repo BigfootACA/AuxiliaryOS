@@ -1092,8 +1092,12 @@ static int path_selftest(void){
 		file owner_bus={.ops=&ipcbus_bus_ops,
 			.private=lease_first_owner};
 		uintn_t address=0x56000000U;
+		caller->aux_role=AUX_ROLE_SERVICE;
+		strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
 		int map_result=owner_mm?ipcbus_bus_ops.map_user(&owner_bus,owner_mm,
 			address,0,PAGE_SIZE,VM_READ,VM_SHARED):ENOMEM;
+		caller->aux_role=AUX_ROLE_MANAGER;
+		check(!lease_first_owner->ceiling_pending,"the leased service sets the lease-first ceiling");
 		if(!map_result)mm_unmap_area(owner_mm,address,PAGE_SIZE);
 		if(owner_mm)mm_unref(owner_mm);
 	}

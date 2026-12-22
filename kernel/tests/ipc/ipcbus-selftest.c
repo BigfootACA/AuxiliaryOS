@@ -2348,6 +2348,86 @@ static size_t take_as(ipcbus_conn*c,const perm_cred*caller,
 	return count;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static ipcbus_kchannel*monitor_revoke_channel;
+static int monitor_revoke_result;
+
+/* Runs once the first target has its copy, before the next one is checked again. */
+static void monitor_revoke_hook(ipcbus_conn*conn,unsigned phase){
+	ipcbus_kchannel*channel=monitor_revoke_channel;
+	(void)conn;
+	if(phase!=2||!channel)return;
+	monitor_revoke_channel=NULL;
+	monitor_revoke_result=ipcbus_kchannel_set_perm(channel,0,0,0,NULL,0);
+}
+#endif
+
+/* A monitor that loses its right to a channel after it was selected gets nothing. */
+static void test_monitor_delivery_recheck(void){
+#ifdef CONFIG_FULL_SELFTEST
+	static const char path[]="/ktest/ipcbus-monitor-recheck";
+	task*self=task_current();
+	const perm_cred*saved_override=self->perm_override;
+	perm_cred receiver;
+	ipcbus_kconn*first=NULL;
+	ipcbus_ksub*first_sub=NULL;
+	ipcbus_conn*conn=NULL;
+	ipcbus_sub*monitor=NULL;
+	ipcbus_kchannel*channel=NULL;
+	struct ipcbus_recv_ent ent={0};
+	struct ipcbus_info info;
+	const void*data;
+	size_t len;
+	int error=0;
+	bool policy=false;
+	perm_cred_current(&receiver);
+	receiver.uid=receiver.ruid=1001;
+	receiver.gid=receiver.rgid=1001;
+	receiver.ngroups=0;
+	receiver.caps=receiver.permitted=0;
+	receiver.service_grants=0;
+	receiver.role=AUX_ROLE_NONE;
+	receiver.role_unit[0]=0;
+	receiver.kernel=false;
+	receiver.invalid=0;
+	receiver.bus=0;
+	if(!check(!ipcbus_kchannel_create_mode(path,"Event",0444,&channel)&&
+		!ipcbus_kconn_create(0,&first)&&!ipcbus_kconn_subscribe(first,path,"Event",1,&first_sub),
+		"create a channel and a subscriber that is served first"))goto out;
+	if(!check(!ipcbus_policy_set(path,receiver.uid,-1),"let the monitor see the channel"))goto out;
+	policy=true;
+	self->perm_override=&receiver;
+	conn=ipcbus_conn_new(0,false,&error);
+	if(!check(conn!=NULL,"create the monitor's connection"))goto out;
+	receiver.bus=conn->id;
+	if(!check(!ipcbus_kconn_subscribe_ex(conn,path,NULL,IPCBUS_REG_MONITOR,2,&monitor),
+		"monitor the channel without privilege"))goto out;
+	data=value_int(1,&len);
+	check(!ipcbus_kchannel_send(channel,data,len)&&take_as(conn,&receiver,&ent,1)==1&&
+		ent.type==IPCBUS_MSG_EVENT,"the monitor gets an event it may read");
+	monitor_revoke_result=-1;
+	monitor_revoke_channel=channel;
+	ipcbus_conn_reserve_test_hook=monitor_revoke_hook;
+	data=value_int(2,&len);
+	(void)ipcbus_kchannel_send(channel,data,len);
+	ipcbus_conn_reserve_test_hook=NULL;
+	/* The queue itself: a receive checks the reader again and would hide a late event. */
+	ipcbus_conn_info(conn,&info);
+	check(!monitor_revoke_channel&&!monitor_revoke_result&&!info.queued,
+		"nothing is queued for a monitor revoked between selection and delivery");
+out:
+	ipcbus_conn_reserve_test_hook=NULL;
+	monitor_revoke_channel=NULL;
+	self->perm_override=saved_override;
+	if(policy)ipcbus_policy_remove(path);
+	if(monitor)ipcbus_sub_destroy(monitor);
+	if(conn){ipcbus_conn_shutdown(conn);ipcbus_conn_put(conn);}
+	if(first_sub)ipcbus_ksub_destroy(first_sub);
+	if(first)ipcbus_kconn_destroy(first);
+	if(channel)ipcbus_kchannel_destroy(channel);
+#endif
+}
+
 // watching a method, names under a prefix, events and changes under it, monitoring it, and sending to one bus
 static void test_prefix(void){
 	struct ipcbus_recv_ent e[8];
@@ -2746,6 +2826,8 @@ static bool reap(task*thread,int*code){
 	return !selftest_task_join(thread,code);
 }
 
+#define MAP_HANDOVER_UNIT "ipcbus-map-race"
+
 typedef struct map_handover_worker{
 	struct map_handover*race;
 	unsigned index;
@@ -2769,8 +2851,8 @@ static int map_handover_thread(void*arg){
 	self->ngroups=0;
 	self->cap_effective=0;
 	self->cap_permitted=0;
-	self->aux_role=AUX_ROLE_NONE;
-	self->aux_role_unit[0]=0;
+	self->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(self->aux_role_unit,MAP_HANDOVER_UNIT,sizeof(self->aux_role_unit));
 	self->aux_service_grants=0;
 	complete(&race->ready[worker->index]);
 	if(!wait_for_completion_timeout(&race->start,selftest_wait_budget()))
@@ -2786,12 +2868,35 @@ static int map_handover_thread(void*arg){
 	return 0;
 }
 
+/* A first mapping by a task the path is not leased to: refused, with the ceiling left to the service. */
+static void map_handover_refused(map_handover*race,uint8_t role,const char*unit,const char*text){
+	task*self=task_current();
+	perm_cred before;
+	const uintn_t address=0x56000000U;
+	memcpy(&before,&race->conn->ceiling,sizeof(before));
+	self->aux_role=role;
+	strlcpy(self->aux_role_unit,unit,sizeof(self->aux_role_unit));
+	int r=ipcbus_bus_ops.map_user(&race->bus,race->mm[0],address,0,PAGE_SIZE,VM_READ,VM_SHARED);
+	if(!r)mm_unmap_area(race->mm[0],address,PAGE_SIZE);
+	check(r==EACCES&&race->conn->ceiling_pending&&
+		!memcmp(&before,&race->conn->ceiling,sizeof(before)),text);
+}
+
 static void test_first_map_handover_race(void){
+	static const char path[]="/ktest/ipcbus-map-race";
 	map_handover race={0};
 	map_handover_worker workers[2];
-	task*threads[2]={0};
+	task*threads[2]={0},*self=task_current();
+	ipcbus_conn*manager=NULL,*lease=NULL;
+	uint64_t generation=0;
+	uint8_t role=self->aux_role;
+	char unit[sizeof(self->aux_role_unit)];
 	int error=0,codes[2]={0};
 	bool started[2]={0};
+	strlcpy(unit,self->aux_role_unit,sizeof(unit));
+	manager=ipcbus_conn_new(0,true,&error);
+	lease=ipcbus_conn_new(0,true,&error);
+	if(!check(manager&&lease,"create the manager and lease of the first-map race"))goto out;
 	if(!check((race.conn=ipcbus_conn_new(0,false,&error))!=NULL,
 		"create a user bus for the first-map race"))goto out;
 	race.bus=(file){.ops=&ipcbus_bus_ops,.private=race.conn};
@@ -2802,9 +2907,12 @@ static void test_first_map_handover_race(void){
 	}
 	completion_init(&race.start,"map-race-start");
 	if(!check(race.mm[0]&&race.mm[1],"allocate address spaces for the first-map race"))goto out;
-	spinlock_lock(&race.conn->lock);
-	race.conn->ceiling_pending=true;
-	spinlock_unlock(&race.conn->lock);
+	self->aux_role=AUX_ROLE_MANAGER;
+	if(!check(!ipcbus_path_reserve(manager,path,MAP_HANDOVER_UNIT,&generation)&&
+		!ipcbus_path_bind(manager,race.conn,path,lease->id,generation)&&
+		race.conn->ceiling_pending,"lease a path to the first-map race service"))goto out;
+	map_handover_refused(&race,AUX_ROLE_NONE,"","a task without the lease cannot map the pool first");
+	map_handover_refused(&race,AUX_ROLE_SERVICE,"other","another service cannot map the pool first");
 	for(unsigned i=0;i<2;i++){
 		workers[i]=(map_handover_worker){.race=&race,.index=i};
 		threads[i]=spawn(i?"ipcbus-map-race-1":"ipcbus-map-race-0",
@@ -2834,6 +2942,11 @@ out:
 		ipcbus_conn_shutdown(race.conn);
 		ipcbus_conn_put(race.conn);
 	}
+	/* Closing the manager gives its reservation back. */
+	if(manager){ipcbus_conn_shutdown(manager);ipcbus_conn_put(manager);}
+	if(lease){ipcbus_conn_shutdown(lease);ipcbus_conn_put(lease);}
+	self->aux_role=role;
+	strlcpy(self->aux_role_unit,unit,sizeof(self->aux_role_unit));
 }
 
 typedef struct recv_release_race{
@@ -3653,6 +3766,7 @@ static int ipcbus_selftest(void){
 	test_review_nonroot_mode();
 	test_review_credential_ceiling();
 	test_monitor_credential_stamp();
+	test_monitor_delivery_recheck();
 	test_reviewed_lock_order();
 	test_recv_release_progress();
 	test_first_map_handover_race();
