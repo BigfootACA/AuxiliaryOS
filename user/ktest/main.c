@@ -7735,6 +7735,25 @@ static void test_ext4_r6_quota(void);
 
 static const char ext4_fixture_payload[]="persistent ext filesystem fixture\n";
 
+/* The GPT order written by utils/ext-test-image.sh; change both together. */
+enum ext_part{
+	EXT_PART_EXT2=1,EXT_PART_EXT3,EXT_PART_EXT4,EXT_PART_EXT4_JOURNAL,
+	EXT_PART_CRASH,EXT_PART_UNSUPPORTED,
+	EXT_PART_ANDROID_STOCK,EXT_PART_ANDROID_CSUM,
+	EXT_PART_CORRUPT_BLOCK,EXT_PART_CORRUPT_INODE,
+	EXT_PART_REVOKE,EXT_PART_PROJECT,EXT_PART_OWNED,
+	EXT_PART_CASEFOLD,EXT_PART_ORPHAN_RECOVERY,EXT_PART_INODE128,
+	EXT_PART_UUID,EXT_PART_NOLARGE,EXT_PART_REVOKE64,EXT_PART_DIRNLINK,
+	EXT_PART_ORPHAN_QUOTA,EXT_PART_ORPHAN_QUOTA_BAD,EXT_PART_OWNED_CHOWN,
+	EXT_PART_END,
+};
+
+static const char*ext_dev(enum ext_part part){
+	static char names[EXT_PART_END][16];
+	snprintf(names[part],sizeof(names[part]),"/dev/vda%u",(unsigned)part);
+	return names[part];
+}
+
 static bool ext4_time_newer(int64_t as,int64_t ans,int64_t bs,int64_t bns){
 	return as>bs||(as==bs&&ans>bns);
 }
@@ -8050,11 +8069,11 @@ static void test_ext4_abort(void){
 	uint8_t*data;
 	ssize_t r;
 	int fd;
-	if(stat("/dev/vda3",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_EXT4),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-abort");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create an ext4 abort mount point");
-	if(mount_retry("/dev/vda3",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_EXT4),target,"ext4","rw")!=0){
 		check(false,"mount the ext4 abort fixture");
 		return;
 	}
@@ -8081,7 +8100,7 @@ static void test_ext4_abort(void){
 		"a capacity preflight failure leaves the mount writable");
 	if(fd>=0)close(fd);
 	check(umount(target)==0,"unmount the capacity-checked ext4 filesystem");
-	if(mount_retry("/dev/vda3",target,"ext4","rw")==0){
+	if(mount_retry(ext_dev(EXT_PART_EXT4),target,"ext4","rw")==0){
 		check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
 			"the capacity-checked ext4 filesystem mounts writable again");
 		fd=open(path,O_RDONLY);
@@ -8111,11 +8130,11 @@ static void test_ext4_orphan_recovery(void){
 	struct statfs fsinfo;
 	struct stat st;
 	int fd;
-	if(stat("/dev/vda15",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_ORPHAN_RECOVERY),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-recovery");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create an ext4 orphan recovery mount point");
-	if(mount_retry("/dev/vda15",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_ORPHAN_RECOVERY),target,"ext4","rw")!=0){
 		check(false,"mount the ext4 orphan recovery filesystem");
 		return;
 	}
@@ -8143,7 +8162,7 @@ static void test_ext4_orphan_recovery(void){
 		"mount orphan cleanup follows dtime and frees the second orphan inode for reuse");
 	if(fd>=0)close(fd);
 	check(umount(target)==0,"unmount the ext4 orphan recovery filesystem");
-	if(mount_retry("/dev/vda14",target,"ext4","rw")==0){
+	if(mount_retry(ext_dev(EXT_PART_ORPHAN_RECOVERY),target,"ext4","rw")==0){
 		snprintf(path,sizeof(path),"%s/probe",target);
 		check(stat(path,&st)==0&&st.st_size==1,
 			"the remounted orphan recovery keeps its probe file");
@@ -8158,11 +8177,11 @@ static void test_ext4_orphan_recovery(void){
 static void test_ext4_inode128(void){
 	char target[64],path[96];
 	struct stat st;
-	if(stat("/dev/vda16",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_INODE128),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-inode128");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create a 128-byte inode mount point");
-	if(mount_retry("/dev/vda16",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_INODE128),target,"ext4","rw")!=0){
 		check(false,"mount the 128-byte inode ext4 fixture");
 		rmdir(target);
 		return;
@@ -8171,7 +8190,7 @@ static void test_ext4_inode128(void){
 	check(chown(path,70000,70001)==0,
 		"chown a 128-byte ext4 inode above 65535");
 	check(umount(target)==0,"unmount the 128-byte inode ext4 fixture");
-	if(mount_retry("/dev/vda16",target,"ext4","ro")==0){
+	if(mount_retry(ext_dev(EXT_PART_INODE128),target,"ext4","ro")==0){
 		check(stat(path,&st)==0&&st.st_uid==70000&&st.st_gid==70001,
 			"the 128-byte inode high uid and gid survive remount");
 		check(umount(target)==0,
@@ -8184,11 +8203,11 @@ static void test_ext4_uuid_change(void){
 	char target[64],path[96];
 	struct statfs fsinfo;
 	int fd;
-	if(stat("/dev/vda17",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_UUID),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-uuid");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create a tune2fs UUID mount point");
-	if(mount_retry("/dev/vda17",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_UUID),target,"ext4","rw")!=0){
 		check(false,"mount the tune2fs UUID ext4 fixture");
 		rmdir(target);
 		return;
@@ -8203,7 +8222,7 @@ static void test_ext4_uuid_change(void){
 		close(fd);
 	}
 	check(umount(target)==0,"unmount the tune2fs UUID fixture");
-	if(mount_retry("/dev/vda17",target,"ext4","ro")==0){
+	if(mount_retry(ext_dev(EXT_PART_UUID),target,"ext4","ro")==0){
 		check(ext4_read_matches(path,"uuid",4),
 			"the tune2fs UUID fixture keeps written data after remount");
 		check(umount(target)==0,
@@ -8219,11 +8238,11 @@ static void test_ext4_large_file(void){
 	uint8_t raw[4]={0};
 	uint32_t ro_compat=0;
 	int fd;
-	if(stat("/dev/vda18",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_NOLARGE),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-large");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create a no-large-file ext4 mount point");
-	if(mount_retry("/dev/vda18",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_NOLARGE),target,"ext4","rw")!=0){
 		check(false,"mount the no-large-file ext4 fixture");
 		rmdir(target);
 		return;
@@ -8236,11 +8255,11 @@ static void test_ext4_large_file(void){
 		close(fd);
 	}
 	check(umount(target)==0,"unmount the large-file ext4 fixture");
-	if(ext4_read_sb_bytes("/dev/vda18",100,raw,sizeof(raw))==
+	if(ext4_read_sb_bytes(ext_dev(EXT_PART_NOLARGE),100,raw,sizeof(raw))==
 		(ssize_t)sizeof(raw))ro_compat=ext4_le32(raw);
 	check((ro_compat&2U)!=0,
 		"a large ext4 file enables the LARGE_FILE feature");
-	if(mount_retry("/dev/vda18",target,"ext4","ro")==0){
+	if(mount_retry(ext_dev(EXT_PART_NOLARGE),target,"ext4","ro")==0){
 		check(stat(path,&st)==0&&st.st_size==(off_t)size,
 			"the 64-bit ext4 file size survives remount");
 		check(umount(target)==0,
@@ -8256,11 +8275,11 @@ static void test_ext4_casefold(void){
 	char target[64],path[128],buffer[64];
 	intn_t n;
 	int fd;
-	if(stat("/dev/vda14",&device)!=0)return;
+	if(stat(ext_dev(EXT_PART_CASEFOLD),&device)!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-casefold");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create a casefold ext4 mount point");
-	if(mount_retry("/dev/vda14",target,"ext4","ro")!=0){
+	if(mount_retry(ext_dev(EXT_PART_CASEFOLD),target,"ext4","ro")!=0){
 		check(false,"mount a casefold ext4 filesystem read-only");
 		rmdir(target);
 		return;
@@ -8340,12 +8359,12 @@ static void test_ext_filesystems(void){
 	int fd;
 
 	/* Ordinary boots do not carry the mutable regression disk. */
-	if(stat("/dev/vda1",&device)!=0){
+	if(stat(ext_dev(EXT_PART_EXT2),&device)!=0){
 		printf("  skip: no ext regression disk on this boot\n");
 		return;
 	}
 	for(size_t index=0;index<ARRAYLEN(types);index++){
-		snprintf(source,sizeof(source),"/dev/vda%u",(unsigned)index+1);
+		strlcpy(source,ext_dev(EXT_PART_EXT2+index),sizeof(source));
 		snprintf(target,sizeof(target),"/tmp/ktest-%s",types[index]);
 		snprintf(work,sizeof(work),"%s/work",target);
 		snprintf(from,sizeof(from),"%s/sparse",work);
@@ -8850,7 +8869,7 @@ security_xattr_done:
 	for(size_t index=0;index<2;index++){
 		char name[128];
 		uint8_t*data=malloc(65536);
-		snprintf(source,sizeof(source),"/dev/vda%u",(unsigned)index+7);
+		strlcpy(source,ext_dev(EXT_PART_ANDROID_STOCK+index),sizeof(source));
 		snprintf(target,sizeof(target),"/tmp/ktest-android-%zu",index);
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an Android ext4 mount point");
@@ -8898,7 +8917,6 @@ static void test_ext4_profile(void){
 	const ext4_write_profile*install=ext4_install_profile();
 	const ext4_write_profile*stock=ext4_android_profile(EXT4_ANDROID_STOCK);
 	const ext4_write_profile*meta=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);
-	static const char*const android_paths[]={"/dev/vda7","/dev/vda8"};
 	check(install&&install->compat==EXT4_PROFILE_INSTALL_COMPAT&&
 		install->incompat==EXT4_PROFILE_INSTALL_INCOMPAT&&
 		install->ro_compat==EXT4_PROFILE_INSTALL_RO_COMPAT,
@@ -8917,7 +8935,7 @@ static void test_ext4_profile(void){
 		"the public helper reports the mke2fs default GDT reservation");
 	for(unsigned index=0;index<2;index++){
 		uint8_t super[1024];
-		int fd=open(android_paths[index],O_RDONLY);
+		int fd=open(ext_dev(EXT_PART_ANDROID_STOCK+index),O_RDONLY);
 		const ext4_write_profile*profile=index?
 			ext4_android_profile(EXT4_ANDROID_METADATA_CSUM):
 			ext4_android_profile(EXT4_ANDROID_STOCK);
@@ -9076,11 +9094,11 @@ static void test_ext4_r6_quota(void){
 	struct stat st;
 	struct statfs fsinfo;
 	int fd;
-	if(stat("/dev/vda22",&(struct stat){0})!=0)return;
+	if(stat(ext_dev(EXT_PART_OWNED_CHOWN),&(struct stat){0})!=0)return;
 	snprintf(target,sizeof(target),"/tmp/ktest-ext4-r6-quota");
 	check(mkdir(target,0755)==0||errno==EEXIST,
 		"create the chown quota mount point");
-	if(mount_retry("/dev/vda22",target,"ext4","rw")!=0){
+	if(mount_retry(ext_dev(EXT_PART_OWNED_CHOWN),target,"ext4","rw")!=0){
 		check(false,"mount the normal-layout chown quota filesystem");
 		rmdir(target);
 		return;
@@ -9110,7 +9128,7 @@ static void test_ext4_r6_quota(void){
 	check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
 		"quota chown keeps the filesystem writable");
 	check(umount(target)==0,"unmount the chown quota filesystem");
-	if(mount_retry("/dev/vda22",target,"ext4","rw")==0){
+	if(mount_retry(ext_dev(EXT_PART_OWNED_CHOWN),target,"ext4","rw")==0){
 		snprintf(name,sizeof(name),"%s/chown-uid",target);
 		check(stat(name,&st)==0&&st.st_uid==0&&st.st_gid==1000&&
 			st.st_size==(off_t)(sizeof(ext4_fixture_payload)-1),
@@ -9142,12 +9160,12 @@ static void test_ext4_r5_fixtures(void){
 	struct stat st;
 	struct statfs fsinfo;
 	int fd,index;
-	if(stat("/dev/vda18",&(struct stat){0})==0){
+	if(stat(ext_dev(EXT_PART_REVOKE64),&(struct stat){0})==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-revoke64");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create a 64-bit revoke mount point");
 		for(index=0;index<2;index++){
-			if(mount_retry("/dev/vda18",target,"ext4","rw")!=0){
+			if(mount_retry(ext_dev(EXT_PART_REVOKE64),target,"ext4","rw")!=0){
 				check(false,"mount the 64-bit revoke filesystem");
 				break;
 			}
@@ -9158,11 +9176,11 @@ static void test_ext4_r5_fixtures(void){
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the 64-bit revoke mount point");
 	}
-	if(stat("/dev/vda19",&(struct stat){0})==0){
+	if(stat(ext_dev(EXT_PART_DIRNLINK),&(struct stat){0})==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-dirnlink");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create a DIR_NLINK mount point");
-		if(mount_retry("/dev/vda19",target,"ext4","rw")==0){
+		if(mount_retry(ext_dev(EXT_PART_DIRNLINK),target,"ext4","rw")==0){
 			snprintf(path,sizeof(path),"%s/overflow",target);
 			check(stat(path,&st)==0&&S_ISDIR(st.st_mode)&&st.st_nlink==1,
 				"the overflowed directory reports its sentinel link count");
@@ -9189,7 +9207,7 @@ static void test_ext4_r5_fixtures(void){
 			check(fd>=0,"writes outside the overflowed directory still work");
 			if(fd>=0)close(fd);
 			check(umount(target)==0,"unmount the DIR_NLINK filesystem");
-			if(mount_retry("/dev/vda19",target,"ext4","rw")==0){
+			if(mount_retry(ext_dev(EXT_PART_DIRNLINK),target,"ext4","rw")==0){
 				snprintf(other,sizeof(other),"%s/overflow",target);
 				check(stat(other,&st)==0&&st.st_nlink==1,
 					"the sentinel link count survives remount");
@@ -9202,11 +9220,11 @@ static void test_ext4_r5_fixtures(void){
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the DIR_NLINK mount point");
 	}
-	if(stat("/dev/vda20",&(struct stat){0})==0){
+	if(stat(ext_dev(EXT_PART_ORPHAN_QUOTA),&(struct stat){0})==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create a non-root orphan quota mount point");
-		if(mount_retry("/dev/vda20",target,"ext4","rw")==0){
+		if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA),target,"ext4","rw")==0){
 			check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
 				"non-root orphan cleanup mounts writable");
 			snprintf(path,sizeof(path),"%s/orphan-uid",target);
@@ -9223,7 +9241,7 @@ static void test_ext4_r5_fixtures(void){
 			}
 			check(umount(target)==0,
 				"unmount the non-root orphan quota filesystem");
-			if(mount_retry("/dev/vda20",target,"ext4","rw")==0){
+			if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA),target,"ext4","rw")==0){
 				check(stat(path,&st)==0&&st.st_size==5,
 					"the root file survives non-root orphan quota remount");
 				check(umount(target)==0,
@@ -9233,7 +9251,7 @@ static void test_ext4_r5_fixtures(void){
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the non-root orphan quota mount point");
 	}
-	if(stat("/dev/vda21",&(struct stat){0})==0){
+	if(stat(ext_dev(EXT_PART_ORPHAN_QUOTA_BAD),&(struct stat){0})==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota-bad");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an unsupported orphan quota mount point");
