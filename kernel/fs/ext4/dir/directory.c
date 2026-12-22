@@ -1176,10 +1176,14 @@ out:
 	return r;
 }
 
-static int ext_create_owner(ext_node*node,const file_perm*perm){
-	ext_super*sb=node->sb;
+// refuse before anything is allocated, a late failure poisons the transaction
+static int ext_check_owner(ext_super*sb,const file_perm*perm){
 	if(perm->acl)return EOPNOTSUPP;
 	if(ext_get_le32(sb->raw_super+72)&&(perm->uid>UINT16_MAX||perm->gid>UINT16_MAX))return EOVERFLOW;
+	return 0;
+}
+
+static int ext_create_owner(ext_node*node,const file_perm*perm){
 	uid_t uid=node->uid;
 	gid_t gid=node->gid;
 	node->uid=perm->uid;
@@ -1220,6 +1224,7 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		r=ENOSPC;
 		goto done;
 	}
+	if(unlikely((r=ext_check_owner(sb,perm))!=0))goto done;
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
 	tx=true;
 	r=ext_dir_find(dir,name,&found);
@@ -1394,6 +1399,7 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 		r=ENOSPC;
 		goto done;
 	}
+	if(unlikely((r=ext_check_owner(sb,perm))!=0))goto done;
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
 	tx=true;
 	r=ext_dir_find(dir,name,&found);
