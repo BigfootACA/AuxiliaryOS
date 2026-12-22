@@ -25,10 +25,10 @@ struct display_present_queue{
 	display_frame_state clock;
 	workqueue*wq;
 	work_struct work;
-	display_present*head,*tail,*active,*quarantine,*inflight,*producers;
+	display_present*head,*tail,*active,*quarantine,*quarantine_next,*inflight,*producers;
 	uint64_t next_id,quiescence,observed_quiescence,quarantine_done_count;
 	unsigned count,refs,debt;
-	int error,quarantine_error;
+	int error,quarantine_error,quarantine_next_error;
 	bool closing;
 };
 
@@ -194,19 +194,39 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 }
 
 static bool present_recover_locked(display_present_queue*q,display_frame_state*state,
-	display_present**retired_out){
+	display_present**retired_out,display_present**replaced_out,int*replaced_error){
 	display_frame_state live;
-	display_present*retired;
+	display_present*retired,*replaced;
 	if(!q->quarantine||display_frame_get(q->dev,&live))return false;
 	if(!live.connected||live.generation!=q->quarantine->generation||
 		live.done_count<=q->quarantine_done_count)return false;
-	retired=q->active;
+	retired=q->active,replaced=NULL;
+	if(q->quarantine_next){
+		uint64_t delta=live.done_count-q->quarantine_done_count;
+		if(delta==1){
+			q->active=q->quarantine;
+			q->quarantine=q->quarantine_next;
+			q->quarantine_next=NULL;
+			q->quarantine_error=q->quarantine_next_error;
+			q->quarantine_next_error=0;
+			q->quarantine_done_count=live.done_count;
+		}else{
+			replaced=q->quarantine;
+			*replaced_error=q->quarantine_error;
+			q->active=q->quarantine_next;
+			q->quarantine=NULL,q->quarantine_next=NULL;
+			q->quarantine_error=0,q->quarantine_next_error=0,q->quarantine_done_count=0;
+		}
+	}else{
+		q->active=q->quarantine;
+		q->quarantine=NULL,q->quarantine_error=0,q->quarantine_done_count=0;
+	}
 	q->clock=live;
-	q->active=q->quarantine;
-	q->quarantine=NULL,q->quarantine_error=0,q->quarantine_done_count=0;
 	q->error=0;
 	if(retired)q->count--;
+	if(replaced)q->count--;
 	*retired_out=retired;
+	*replaced_out=replaced;
 	*state=live;
 	return true;
 }
@@ -215,28 +235,45 @@ static void present_work(work_struct*work){
 	display_present_queue*q=container_of_work(work,display_present_queue,work);
 	for(;;){
 		display_present*p,*retired=NULL;
-		int error=0,retired_error=0;
+		display_present*replaced=NULL,*replaced_next=NULL;
+		int error=0,retired_error=0,replaced_error=0,replaced_next_error=0;
 		display_frame_state recovery_state={0};
 		uintn_t flags=spinlock_lock_irqsave(&q->lock);
 		if(q->observed_quiescence!=q->quiescence){
 			q->observed_quiescence=q->quiescence;
-			retired=q->active?:q->quarantine;
-			if(!q->active&&q->quarantine)retired_error=q->quarantine_error?:EIO;
-			if(q->active)q->active=NULL;
-			else q->quarantine=NULL,q->quarantine_error=0,q->quarantine_done_count=0;
+			if(q->active){
+				retired=q->active,q->active=NULL;
+			}else if(q->quarantine){
+				retired=q->quarantine,q->quarantine=NULL;
+				retired_error=q->quarantine_error?:EIO;
+				q->quarantine_error=0,q->quarantine_done_count=0;
+			}else if(q->quarantine_next){
+				retired=q->quarantine_next,q->quarantine_next=NULL;
+				retired_error=q->quarantine_next_error?:EIO;
+				q->quarantine_next_error=0;
+			}
 			if(retired)q->count--;
-			if(q->active||q->quarantine)q->observed_quiescence--;
+			if(q->active||q->quarantine||q->quarantine_next)q->observed_quiescence--;
 		}
-		if(!retired)present_recover_locked(q,&recovery_state,&retired);
+		if(!retired&&!replaced)
+			present_recover_locked(q,&recovery_state,&retired,&replaced,&replaced_error);
 		p=q->head;
-		if(retired){
+		if(retired||replaced){
 			spinlock_unlock_irqrestore(&q->lock,flags);
-			present_signal(retired,true,retired_error,
-				recovery_state.generation?&recovery_state:NULL);
-			display_present_put(retired);
+			if(retired){
+				present_signal(retired,true,retired_error,
+					recovery_state.generation?&recovery_state:NULL);
+				display_present_put(retired);
+			}
+			if(replaced){
+				present_signal(replaced,true,replaced_error,
+					recovery_state.generation?&recovery_state:NULL);
+				display_present_put(replaced);
+			}
 			continue;
 		}
-		if(q->quarantine){spinlock_unlock_irqrestore(&q->lock,flags);return;}
+		/* A second timed-out submission is still a possible scanout source. */
+		if(q->quarantine_next){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(!p){spinlock_unlock_irqrestore(&q->lock,flags);return;}
 		if(q->closing)error=ENODEV;
 		else if(!q->clock.connected)error=ENODEV;
@@ -283,22 +320,45 @@ static void present_work(work_struct*work){
 		}
 		if(error){
 			if(entered){
-				display_frame_state live={0};
-				bool completed=!display_frame_get(q->dev,&live)&&live.connected&&
-					live.generation==p->generation&&live.done_count>state.done_count;
-				if(completed){
-					retired=q->active,q->active=p,q->error=0;
-					if(retired)q->count--;
-					state=live;
+				if(q->quarantine){
+					display_frame_state live={0};
+					display_present*late_retired=NULL,*late_replaced=NULL;
+					int late_replaced_error=0;
+					if(present_recover_locked(q,&live,&late_retired,&late_replaced,
+						&late_replaced_error)){
+						retired=late_retired,replaced=late_replaced;
+						replaced_error=late_replaced_error,state=live;
+						q->quarantine=p,q->quarantine_error=error;
+						q->quarantine_done_count=live.done_count;
+					}else{
+						/* Keep both possible scanout sources until a stop or a later success. */
+						q->quarantine_next=p,q->quarantine_next_error=error;
+					}
 				}else{
-					/* Keep the old scanout until a later frame is known to replace it. */
-					q->quarantine=p,q->quarantine_error=error;
-					q->quarantine_done_count=state.done_count;
+					display_frame_state live={0};
+					bool completed=!display_frame_get(q->dev,&live)&&live.connected&&
+						live.generation==p->generation&&live.done_count>state.done_count;
+					if(completed){
+						retired=q->active,q->active=p,q->error=0;
+						if(retired)q->count--;
+						state=live;
+					}else{
+						q->quarantine=p,q->quarantine_error=error;
+						q->quarantine_done_count=state.done_count;
+					}
 				}
 			}
 		}else{
 			retired=q->active,q->active=p;
 			if(retired)q->count--;
+			replaced=q->quarantine,q->quarantine=NULL;
+			replaced_error=q->quarantine_error;
+			q->quarantine_error=0,q->quarantine_done_count=0;
+			replaced_next=q->quarantine_next,q->quarantine_next=NULL;
+			replaced_next_error=q->quarantine_next_error;
+			q->quarantine_next_error=0;
+			if(replaced)q->count--;
+			if(replaced_next)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
 			/* Kept on the present: this commit's own done pulse clears q->error. */
 			if(q->head&&q->head->eligible<=state.sequence&&
@@ -315,6 +375,14 @@ static void present_work(work_struct*work){
 			present_signal(retired,true,0,&state);
 			display_present_put(retired);
 		}
+		if(replaced){
+			present_signal(replaced,true,replaced_error,&state);
+			display_present_put(replaced);
+		}
+		if(replaced_next){
+			present_signal(replaced_next,true,replaced_next_error,&state);
+			display_present_put(replaced_next);
+		}
 	}
 }
 
@@ -324,7 +392,7 @@ static void present_frame(display_frame_listener*listener,display_frame_event ev
 	(void)cookie;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	q->clock=*state;
-	if((event==DISPLAY_FRAME_CHANGED||event==DISPLAY_FRAME_DONE)&&!q->quarantine)q->error=0;
+	if(event==DISPLAY_FRAME_CHANGED||event==DISPLAY_FRAME_DONE)q->error=0;
 	if(event==DISPLAY_FRAME_TIMING_LOST)q->error=state->error?:EIO;
 	if(!q->closing)queue_work(q->wq,&q->work);
 	spinlock_unlock_irqrestore(&q->lock,flags);
@@ -383,14 +451,10 @@ display_present_queue*display_present_queue_get(display_endpoint*endpoint){
 	return q;
 }
 
-/*
- * An error latched for lost frame timing ends with it: the clock clears its
- * own at the next pulse, but nothing tells the queue. A quarantined present
- * keeps its error until the hardware has let go of it.
- */
+/* A lost timing error belongs to the queue; timed-out scanouts keep their own errors. */
 static bool present_error_recovered_locked(display_present_queue*q){
 	display_frame_state live;
-	if(q->quarantine||display_frame_get(q->dev,&live))return false;
+	if(display_frame_get(q->dev,&live))return false;
 	if(!live.connected||live.error||live.generation!=q->clock.generation)return false;
 	q->error=0;
 	return true;
@@ -425,15 +489,17 @@ static int display_present_submit_int(display_present_queue*q,uint64_t generatio
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->closing||!q->clock.connected)r=ENODEV;
 	else if(generation!=q->clock.generation)r=ESTALE;
-	else if(q->quarantine)r=EAGAIN;
+	else if(q->quarantine_next)r=EAGAIN;
 	else if(q->error&&!present_error_recovered_locked(q))r=q->error;
-	else if(q->count+q->debt>=2)r=EAGAIN;
+	else if(q->count+q->debt>=(q->quarantine?3U:2U))r=EAGAIN;
 	else if(!q->next_id||present_next_sequence(q->clock.sequence,&eligible))r=EOVERFLOW;
 	else{
 		p->id=q->next_id++,p->target=target_sequence,p->eligible=target_sequence?:eligible;
 		for(display_present*at=q->head;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		for(display_present*at=q->producers;at;at=at->next)if(gfx_bo_alias(at->bo,bo))r=EBUSY;
 		if(q->active&&gfx_bo_alias(q->active->bo,bo))r=EBUSY;
+		if(q->quarantine&&gfx_bo_alias(q->quarantine->bo,bo))r=EBUSY;
+		if(q->quarantine_next&&gfx_bo_alias(q->quarantine_next->bo,bo))r=EBUSY;
 		if(q->inflight&&gfx_bo_alias(q->inflight->bo,bo))r=EBUSY;
 	}
 	if(!r){
@@ -514,7 +580,7 @@ void display_present_destroy(display_device*display){
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	flush_work(&q->work);
 	/* Failed stops keep the output registered and do not enter destruction. */
-	assert(!q->active&&!q->quarantine);
+	assert(!q->active&&!q->quarantine&&!q->quarantine_next);
 	destroy_workqueue(q->wq);
 	display->present_queue=NULL;
 	display_present_queue_put(q);
@@ -525,7 +591,7 @@ int display_present_stop(display_device*display){
 	if(!q)return 0;
 	flush_work(&q->work);
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
-	bool retained=q->active||q->quarantine;
+	bool retained=q->active||q->quarantine||q->quarantine_next;
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	if(!retained)return 0;
 	const display_driver*driver=(const display_driver*)display->dev->driver;

@@ -487,6 +487,185 @@ out:
 	return r;
 }
 
+/* A timed-out commit keeps its buffer until a later frame really completes. */
+static int present_commit_timeout_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[2]={0};
+	display_fence*shown[2]={0},*released[2]={0};
+	gfx_bo*buffers[2]={0};
+	display_frame_state clock;
+	display_fence_state state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<2;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	fixture.timeout_done_manual=true;
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	if(!r){
+		(void)display_fence_get_state(shown[0],&state);
+		if(state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=3,r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	if(!r)step=4,r=display_fence_wait(shown[1],3000);
+	if(!r){
+		(void)display_fence_get_state(shown[1],&state);
+		if(state.error||display_fence_wait(released[0],3000))r=EFAULT;
+	}
+	if(r)log_error("FAIL: a later completed frame does not replace a timed-out commit (step %d, r %d)",step,r);
+	fixture.timeout_next=false,fixture.timeout_done_manual=false,fixture.late_frame_pending=false;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<2;i++){
+		display_fence_put(shown[i]),display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+/* Timing loss may accompany a quarantine; recovery must still admit a successor. */
+static int present_quarantine_timing_recovery_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[2]={0};
+	display_fence*shown[2]={0},*released[2]={0};
+	gfx_bo*buffers[2]={0};
+	display_frame_state clock;
+	display_fence_state state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<2;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	fixture.timeout_done_manual=true;
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	if(!r)display_frame_done(&fixture.dev,display_frame_now_ns(),ETIMEDOUT);
+	if(!r)flush_work(&fixture.display.frame_clock->work);
+	fixture.timeout_next=false,fixture.timeout_done_manual=false;
+	if(!r)display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	if(!r)flush_work(&fixture.display.frame_clock->work);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=3,r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	if(!r)step=4,r=display_fence_wait(shown[1],3000);
+	if(!r){
+		(void)display_fence_get_state(shown[0],&state);
+		if(state.error!=ETIMEDOUT)r=EFAULT;
+		(void)display_fence_get_state(shown[1],&state);
+		if(state.error)r=EFAULT;
+		if(display_fence_wait(released[0],3000))r=EFAULT;
+	}
+	if(r)log_error("FAIL: timing recovery does not admit a quarantined successor (step %d, r %d)",step,r);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<2;i++){
+		display_fence_put(shown[i]),display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
+/* Two timed-out sources advance one and two completions through distinct recovery states. */
+static int present_quarantine_done_recovery_selftest(void){
+	static native_present_fixture fixture;
+	display_present_queue*queue=NULL;
+	display_present*presents[4]={0};
+	display_fence*shown[4]={0},*released[4]={0};
+	gfx_bo*buffers[4]={0};
+	display_frame_state clock;
+	display_fence_state state;
+	area full={{0,0},{2,2}};
+	int r=0,step=0;
+	memzero(&fixture,sizeof(fixture));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	for(unsigned i=0;!r&&i<4;i++)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&buffers[i]);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
+	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
+	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	fixture.timeout_done_manual=true;
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=3,r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
+	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	if(!r)step=4,r=display_fence_wait(shown[1],3000);
+	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=5,r=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
+	if(!r)shown[2]=display_present_fence(presents[2],false),released[2]=display_present_fence(presents[2],true);
+	if(!r)step=6,r=display_fence_wait(shown[2],3000);
+	fixture.timeout_next=false,fixture.timeout_done_manual=false;
+	if(!r){
+		uint64_t now=display_frame_now_ns();
+		display_frame_tick(&fixture.dev,DISPLAY_FRAME_TE,now);
+		display_frame_done(&fixture.dev,now,0);
+		display_frame_done(&fixture.dev,now,0);
+		flush_work(&fixture.display.frame_clock->work);
+		display_present_queue_flush(queue);
+		(void)display_fence_get_state(shown[0],&state);
+		if(state.error)r=EFAULT;
+		(void)display_fence_get_state(shown[1],&state);
+		if(state.error!=ETIMEDOUT||display_fence_wait(released[0],0))r=EFAULT;
+		(void)display_fence_get_state(shown[2],&state);
+		if(state.error!=ETIMEDOUT||display_fence_wait(released[1],0))r=EFAULT;
+		if(display_fence_wait(released[2],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)step=7,r=display_present_submit(queue,clock.generation,buffers[3],&full,NULL,0,4,&presents[3]);
+	if(!r)shown[3]=display_present_fence(presents[3],false),released[3]=display_present_fence(presents[3],true);
+	if(!r)step=8,r=display_fence_wait(shown[3],3000);
+	if(!r){
+		(void)display_fence_get_state(shown[3],&state);
+		if(state.error||display_fence_wait(released[2],3000))r=EFAULT;
+	}
+	display_present_quiesced(&fixture.dev);
+	display_present_queue_flush(queue);
+	if(!r&&display_fence_wait(released[3],0))r=EFAULT;
+	if(r)log_error("FAIL: timed-out completion recovery (step %d, r %d)",step,r);
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	for(unsigned i=0;i<4;i++){
+		display_fence_put(shown[i]),display_fence_put(released[i]);
+		display_present_put(presents[i]);
+		gfx_bo_put(buffers[i]);
+	}
+	if(queue)display_present_queue_put(queue);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
 /* A late done must release the old scanout and let a later present proceed. */
 static int present_late_completion_selftest(void){
 	static native_present_fixture fixture;
@@ -625,7 +804,7 @@ static int present_inline_completion_selftest(void){
 	return r;
 }
 
-/* A retired active source must not make a still-scanned quarantine source replaceable. */
+/* Two timed-out submissions must keep both possible scanout buffers until quiescence. */
 static int present_quarantine_admission_selftest(void){
 	static native_present_fixture fixture;
 	display_present_queue*queue=NULL;
@@ -635,7 +814,7 @@ static int present_quarantine_admission_selftest(void){
 	display_frame_state clock;
 	display_fence_state fence_state;
 	area full={{0,0},{2,2}};
-	int r=0,step=0,submit=EINVAL;
+	int r=0,step=0,submit=EINVAL,alias_submit=EINVAL;
 	memzero(&fixture,sizeof(fixture));
 	if((r=native_present_fixture_register(&fixture)))return r;
 	fixture.ticking=false;
@@ -658,15 +837,32 @@ static int present_quarantine_admission_selftest(void){
 		(void)display_fence_get_state(shown[0],&fence_state);
 		if(fence_state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
 	}
+	if(!r){
+		alias_submit=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,99,&presents[2]);
+		if(alias_submit!=EBUSY)r=EFAULT;
+	}
 	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
 	if(!r){
 		step=3;
 		submit=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
 		if(!submit)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
-		if(submit!=EAGAIN||!__atomic_load_n(&fixture.timeout_next,__ATOMIC_ACQUIRE)||
-			display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
+		if(submit)r=EFAULT;
 	}
-	if(!submit&&presents[1])native_present_pulse(&fixture,queue);
+	if(!r){
+		display_present_queue_flush(queue);
+		int wait=display_fence_wait(shown[1],3000);
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
+	if(!r){
+		(void)display_fence_get_state(shown[1],&fence_state);
+		if(fence_state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN||
+			display_fence_wait(released[1],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!r){
+		step=4;
+		submit=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
+		if(submit!=EAGAIN)r=EFAULT;
+	}
 	fixture.timeout_next=false,fixture.timeout_done_manual=false,fixture.late_frame_pending=false;
 	if(fixture.display.frame_clock){
 		uint64_t now=display_frame_now_ns();
@@ -677,13 +873,28 @@ static int present_quarantine_admission_selftest(void){
 	display_present_queue_flush(queue);
 	if(!r){
 		(void)display_fence_get_state(released[0],&fence_state);
-		if(fence_state.complete)r=EFAULT;
+		if(fence_state.complete||display_fence_wait(released[1],0)!=EAGAIN)r=EFAULT;
+	}
+	if(!r){
+		step=5;
+		submit=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
+		if(submit)r=EFAULT;
+		else shown[2]=display_present_fence(presents[2],false),released[2]=display_present_fence(presents[2],true);
+	}
+	if(!r){
+		display_present_queue_flush(queue);
+		if(display_fence_wait(shown[2],3000))r=EFAULT;
+		(void)display_fence_get_state(shown[2],&fence_state);
+		if(fence_state.error||display_fence_wait(released[0],0)||display_fence_wait(released[1],0))r=EFAULT;
 	}
 	display_present_quiesced(&fixture.dev);
 	display_present_queue_flush(queue);
 	if(!r){
 		(void)display_fence_get_state(released[0],&fence_state);
 		if(!fence_state.complete||fence_state.error)r=EFAULT;
+		(void)display_fence_get_state(released[1],&fence_state);
+		if(!fence_state.complete||fence_state.error)r=EFAULT;
+		if(display_fence_wait(released[2],0))r=EFAULT;
 	}
 	if(r)log_error("FAIL: a quarantined scanout stays protected (step %d, r %d)",step,r);
 	fixture.ticking=false;
@@ -762,6 +973,12 @@ static int display_present_runtime_selftest(void){
 	r=present_writer_reservation_selftest();
 	if(r&&!first_error)first_error=r;
 	r=present_timing_recovery_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_commit_timeout_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_quarantine_timing_recovery_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_quarantine_done_recovery_selftest();
 	if(r&&!first_error)first_error=r;
 	r=present_late_completion_selftest();
 	if(r&&!first_error)first_error=r;
