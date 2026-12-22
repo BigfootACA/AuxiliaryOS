@@ -249,6 +249,12 @@ static void entry_begin(struct cpio_parser*p){
 			fo=NULL;
 			r=EISDIR;
 		}
+		/* A mounted filesystem keeps its own root: the policy covers only what is unpacked. */
+		if(r==0&&p->use_fs_config&&fo->fs!=p->dir->fs){
+			file_unref(fo);
+			p->skip=true;
+			return;
+		}
 		if(r==0){p->cur=fo;r=0;}
 		else{
 			r=remove_existing(p->dir,p->base);
