@@ -155,6 +155,8 @@ int display_endpoint_invalidate(display_endpoint*endpoint){
 	endpoint->invalidated=true;
 	endpoint->suspended=true;
 	backing=endpoint->backing;
+	/* Retained metadata may outlive the hardware; never hand out a stale device. */
+	endpoint->backing=NULL;
 	(void)display_surfaces_detach(endpoint);
 	uintn_t flags=spinlock_lock_irqsave(&inventory_lock);
 	spinlock_lock(&endpoint->metadata_lock);
