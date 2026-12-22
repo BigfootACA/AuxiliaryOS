@@ -2191,19 +2191,15 @@ run_alloc_ranges_failure_case(){
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
 	pid=$!
 	for _ in $(seq 1 600);do
-		grep -aq 'WARN: mm-fdt: no free range for dynamic reserved memory' "$log" 2>/dev/null&&warning_seen=1
-		if grep -aq 'PANIC:' "$log" 2>/dev/null;then
-			panic_seen=1
-			break
-		fi
-		if grep -aq 'kernel boot completed' "$log" 2>/dev/null;then
-			completed=1
-			break
-		fi
+		grep -aqE 'PANIC:|kernel boot completed' "$log" 2>/dev/null&&break
 		kill -0 "$pid" 2>/dev/null||break
 		sleep 0.2
 	done
 	kill -0 "$pid" 2>/dev/null&&stop_qemu "$pid"
+	# Judge the finished log: QEMU may write its last lines between two checks.
+	grep -aq 'WARN: mm-fdt: no free range for dynamic reserved memory' "$log" 2>/dev/null&&warning_seen=1
+	grep -aq 'PANIC:' "$log" 2>/dev/null&&panic_seen=1
+	grep -aq 'kernel boot completed' "$log" 2>/dev/null&&completed=1
 	if [ "$warning_seen" != 1 ]||[ "$panic_seen" = 1 ]||[ "$completed" != 1 ];then
 		echo "FAIL $name: an ordinary alloc-ranges failure did not warn and continue"
 		tail -20 "$log" 2>/dev/null|sed 's/^/      /'
