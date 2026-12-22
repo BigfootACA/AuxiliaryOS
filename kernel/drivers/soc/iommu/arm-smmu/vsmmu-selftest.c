@@ -1129,14 +1129,14 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		      f->gfsr_reads==1&&f->gfsr_sequence>=f->sync,
 		      "handoff propagates failed TLB sync after the forced GFRE sample");
 	}else if(fault==STOP_GLOBAL_FAULT){
-		check(r,stop_error==EIO&&f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&
+		check(r,!stop_error&&f->gfsr_reads==1&&f->gfsr_sequence>=f->sync&&
 			!f->hw.configured&&f->clientpd,
-			"handoff global fault fails stop closed after the forced sample");
+			"handoff reports a latched global fault without failing a successful stop");
 	}else if(fault==STOP_REJECT_SMR1){
 		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_SMR(1)&&
 			f->handoff_rejected_value==0&&!f->restore_smr_attempted&&
 			stop_error==EIO&&!f->hw.configured&&f->clientpd&&
-			f->deny_smr1;
+			f->deny_smr1&&f->gfsr_reads==1;
 		if(!rejected)log_error("SMR1 reject: attempted %u/%#x/%#x clientpd %u stop %d",
 			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
 			f->clientpd,stop_error);
@@ -1145,7 +1145,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 		bool rejected=f->handoff_rejected&&f->handoff_rejected_reg==SMMU_GR0_S2CR(1)&&
 			f->handoff_rejected_value==HANDOFF_FAULT_S2CR(f)&&
 			!f->restore_s2cr_attempted&&stop_error==EIO&&!f->hw.configured&&
-			f->clientpd&&f->deny_s2cr1;
+			f->clientpd&&f->deny_s2cr1&&f->gfsr_reads==1;
 		if(!rejected)log_error("S2CR1 reject: attempted %u/%#x/%#x S2CR %#x clientpd %u stop %d",
 			f->handoff_rejected,f->handoff_rejected_reg,f->handoff_rejected_value,
 			REG(f,SMMU_GR0_S2CR(1)),f->clientpd,stop_error);

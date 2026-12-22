@@ -1067,54 +1067,42 @@ static int smmu_handoff_stop(device *dev)
 	arm_smmu_hw *hw = dev->data;
 	bool next_owns_smmu = device_dma_handoff_get_mode() == DEVICE_DMA_HANDOFF_UNMAP;
 	bool qcom_smmu = hw->qcom_bypass_quirk || (hw->profile && hw->profile->qcom);
-	int flush_error,error;
+	int error,disable_error;
 	uint32_t scr0;
 
 	/* Keep unmatched streams faulting even if the next owner reopens CLIENTPD. */
 	scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_USFCFG;
-	if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_USFCFG)){
-		(void)smmu_disable(hw);
-		return EIO;
-	}
+	error=smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_USFCFG);
+	if (error)
+		goto finish;
 
 	/* Leave bypass contexts for consumers that may still master. */
-	if ((error=smmu_handoff_keep_active(hw, next_owns_smmu))) {
-		(void)smmu_disable(hw);
-		return error;
-	}
+	error = smmu_handoff_keep_active(hw, next_owns_smmu);
+	if (error)
+		goto finish;
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
-		int error;
-
 		if (hw->streams[index].handed_over)
 			continue;
 		if ((next_owns_smmu || (qcom_smmu && !hw->streams[index].valid)) &&
-		    !hw->streams[index].boot_preserved) {
-			if ((error=smmu_handoff_unmap_slot(hw, index))) {
-				(void)smmu_disable(hw);
-				return error;
-			}
-			continue;
-		}
-		error = smmu_firmware_stream(hw, index, false);
-		if (error) {
-			(void)smmu_disable(hw);
-			return error;
-		}
+		    !hw->streams[index].boot_preserved)
+			error = smmu_handoff_unmap_slot(hw, index);
+		else
+			error = smmu_firmware_stream(hw, index, false);
+		if (error)
+			goto finish;
 	}
-	(void)qcom_smmu;
-	if ((error=smmu_handoff_reset_contexts(hw))) {
-		(void)smmu_disable(hw);
+	error = smmu_handoff_reset_contexts(hw);
+	if (!error)
+		error = smmu_global_flush(hw);
+finish:
+	/* Latched faults and queued reports may predate this stop. Report
+	 * both even on early failure, but return the first hardware error. */
+	disable_error = smmu_disable(hw);
+	(void)smmu_fault_check_global(hw, "handoff stop", true);
+	if (error)
 		return error;
-	}
-	flush_error = smmu_global_flush(hw);
-	error = smmu_fault_check_global(hw, "handoff stop", true);
-	if (flush_error || error) {
-		(void)smmu_disable(hw);
-		if (flush_error)return flush_error;
-		return error;
-	}
-	if ((error=smmu_disable(hw)))
-		return error;
+	if (disable_error)
+		return disable_error;
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_debug(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
 			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);

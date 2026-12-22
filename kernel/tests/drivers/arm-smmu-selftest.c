@@ -1453,8 +1453,6 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 	f->hw.fault_queue=queue;
 	f->hw.fault_write=smmu_gfsr_line;
 	INIT_WORK(&f->blocker,smmu_gfsr_blocker);
-	completion_init(&f->entered,"smmu-gfsr-enter");
-	completion_init(&f->release,"smmu-gfsr-release");
 	f->fdt=f->tree;
 	if(fdt_create_empty_tree(f->fdt,sizeof(f->tree))||fdt_add_subnode(f->fdt,0,"smmu")<0){
 		gfsr_check(false,"build the provider node");
@@ -1540,16 +1538,39 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 		attached=false;
 	}
 	gfsr_check(!error&&smmu_gfsr_reported(f,queue,0x40U),"detach reports and clears a global fault");
-	/* the worker is held: handoff stop prints the fault itself */
-	gfsr_check(queue_work(queue,&f->blocker),"hold the fault worker");
-	gfsr_check(!selftest_wait_completion(&f->entered),"the fault worker is held");
-	smmu_gfsr_arm(f,0x80U);
-	error=smmu_test_handoff_stop(&f->hw);
-	shown=smmu_gfsr_shown(f,0x80U);
-	complete(&f->release);
-	flush_workqueue(queue);
-	gfsr_check(error==EIO&&shown&&gfsr_lines==1U&&f->gfsr_clears==1U&&f->scr0==closed,
-		"handoff reports and clears a global fault once, fails stop and closes the port");
+	completion_init(&f->entered,"smmu-gfsr-enter");
+	completion_init(&f->release,"smmu-gfsr-release");
+	/* Hold the worker so stop must report both raw and cached events. */
+	static const struct{
+		bool cached,timeout;
+		const char*name;
+	}cases[]={
+		{false,false,"a latched fault does not fail stop"},
+		{true,false,"a cached fault does not fail stop"},
+		{true,true,"a cached fault does not mask a stop sync timeout"},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		f->hw.configured=true;
+		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]=closed&~SMMU_SCR0_CLIENTPD;
+		completion_reinit(&f->entered);
+		completion_reinit(&f->release);
+		gfsr_check(queue_work(queue,&f->blocker),"hold the fault worker");
+		gfsr_check(!selftest_wait_completion(&f->entered),"the fault worker is held");
+		smmu_gfsr_arm(f,0x80U);
+		if(cases[i].cached){
+			(void)smmu_fault_check_global(&f->hw,"prior event",false);
+			gfsr_check(!f->registers[SMMU_GR0_GFSR/sizeof(uint32_t)]&&
+				f->hw.global_fault==0x80U&&!gfsr_lines,"only the cached fault remains");
+		}
+		f->sync_stuck=cases[i].timeout;
+		error=smmu_test_handoff_stop(&f->hw);
+		f->sync_stuck=false;
+		shown=smmu_gfsr_shown(f,0x80U);
+		complete(&f->release);
+		flush_workqueue(queue);
+		gfsr_check(error==(cases[i].timeout?ETIMEDOUT:0)&&shown&&gfsr_lines==1U&&
+			f->gfsr_clears==1U&&f->scr0==closed&&!f->hw.configured,cases[i].name);
+	}
 out:
 	if(attached){
 		(void)smmu_ops.detach_dev(core,&f->consumer);
