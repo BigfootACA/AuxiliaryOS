@@ -72,7 +72,8 @@ static int vmctl_error_result(const char *stage, int error)
 {
 	if (error == ETIMEDOUT)
 		return vmctl_report_result(stage, VMCTL_EXIT_TIMEOUT);
-	if (error == ENOENT || error == ESTALE || error == ESRCH)
+	if (error == ENOENT || error == ESTALE || error == ESRCH ||
+	    error == ESHUTDOWN)
 		return vmctl_report_result(stage, VMCTL_EXIT_GONE);
 	fprintf(stderr, "vmctl: %s: %s\n", stage, strerror(error));
 	return VMCTL_EXIT_INTERNAL;
@@ -82,7 +83,8 @@ static int vmctl_operation_error(const char *stage, int error)
 {
 	if (error == ETIMEDOUT)
 		return vmctl_report_result(stage, VMCTL_EXIT_TIMEOUT);
-	if (error == ENOENT || error == ESTALE || error == ESRCH)
+	if (error == ENOENT || error == ESTALE || error == ESRCH ||
+	    error == ESHUTDOWN)
 		return vmctl_report_result(stage, VMCTL_EXIT_GONE);
 	if (error == EBUSY || error == EALREADY || error == ECANCELED ||
 	    error == EACCES || error == EPERM || error == EINVAL ||
@@ -373,7 +375,7 @@ static int list_command(struct vmctl_context *context, int argc, char **argv)
 	error = call_value(context, context->service, "List", arguments, &result);
 	ipcbus_value_free(arguments);
 	if (error)
-		return fail("List", error);
+		return vmctl_error_result("List", error);
 	items = ipcbus_view_get(result.value, "items");
 	if (ipcbus_view_type(items) != IPCBUS_TYPE_ARRAY) {
 		ipcbus_result_release(context->bus, &result);
@@ -569,7 +571,6 @@ static int vmctl_wait_control(struct vmctl_context *context,
 	struct vmctl_wait_state vm = { 0 }, operation = { .operation = true };
 	int vm_watch, operation_watch;
 	int error = 0;
-	uint64_t snapshot_due = 0;
 	bool reached = false;
 
 	vm.epoch = operation.epoch = epoch;
@@ -581,18 +582,32 @@ static int vmctl_wait_control(struct vmctl_context *context,
 	vm_watch = ipcbus_watch_property(context->bus, vm_path, "Status",
 					vmctl_wait_event, &vm);
 	if (vm_watch < 0)
-		return errno == ENOENT ? VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
+		return errno == ENOENT || errno == ESHUTDOWN ?
+			VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
 	operation_watch = ipcbus_watch_property(context->bus, operation_path,
 							"Status", vmctl_wait_event,
 							&operation);
 	if (operation_watch < 0) {
 		ipcbus_close(vm_watch);
-		return errno == ENOENT ? VMCTL_EXIT_FAILED : VMCTL_EXIT_INTERNAL;
+		return errno == ENOENT || errno == ESHUTDOWN ?
+			VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
 	}
 	if (ipcbus_poll(context->bus, 0) < 0 && errno != EINTR) {
 		error = VMCTL_EXIT_INTERNAL;
-		goto out;
+		goto finish;
 	}
+	error = vmctl_wait_status(context, deadline, vm_path, &vm);
+	if (error)
+		goto finish;
+	error = vmctl_wait_status(context, deadline, operation_path, &operation);
+	if (error && error != ENOENT && error != ESTALE && error != ESRCH &&
+	    error != ESHUTDOWN)
+		goto finish;
+	if (error == ENOENT || error == ESTALE || error == ESRCH ||
+	    error == ESHUTDOWN)
+		error = 0;
+	if (!strcmp(vm.state,target))
+		reached=true;
 	for (;;) {
 		uint64_t now;
 		int wait_ms;
@@ -623,7 +638,8 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			}
 			error = vmctl_wait_status(context, deadline, operation_path,
 							  &operation);
-			if (error == ENOENT || error == ESTALE || error == ESRCH) {
+			if (error == ENOENT || error == ESTALE || error == ESRCH ||
+			    error == ESHUTDOWN) {
 				if (operation.hangup && !strcmp(vm.state, target))
 					operation.committed = true;
 				else
@@ -632,24 +648,9 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			} else if (error)
 				break;
 		}
-		if (!strcmp(vm.state, target)) {
+		if (reached || !strcmp(vm.state, target)) {
 			reached = true;
 			break;
-		}
-		if (now >= snapshot_due) {
-			error = vmctl_wait_status(context, deadline, vm_path, &vm);
-			if (error)
-				break;
-			if (!strcmp(vm.state, target)) {
-				reached = true;
-				error = 0;
-				break;
-			}
-			error = vmctl_wait_status(context, deadline, operation_path,
-							  &operation);
-			if (error)
-				break;
-			snapshot_due = now + 25;
 		}
 		if (now >= deadline)
 			break;
@@ -661,10 +662,12 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			break;
 		}
 	}
+	finish:
 	if (error == ETIMEDOUT)
 		error = VMCTL_EXIT_TIMEOUT;
 	else if (error)
-		error = error == ENOENT || error == ESTALE || error == ESRCH ?
+		error = error == ENOENT || error == ESTALE || error == ESRCH ||
+			error == ESHUTDOWN ?
 			VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
 	else if (vm.gone)
 		error = VMCTL_EXIT_GONE;
@@ -864,29 +867,40 @@ release_result:
 	if (error)
 		goto out;
 	if (hold) {
+		sigset_t blocked,old_mask;
 		struct sigaction old_int, old_term, action = {
 			.sa_handler = hold_signal,
 		};
 
 		sigemptyset(&action.sa_mask);
+		sigemptyset(&blocked);
+		sigaddset(&blocked,SIGINT);
+		sigaddset(&blocked,SIGTERM);
+		sigprocmask(SIG_BLOCK,&blocked,&old_mask);
 		sigaction(SIGINT, &action, &old_int);
 		sigaction(SIGTERM, &action, &old_term);
 		fprintf(stderr, "vmctl: lease held; press Ctrl-C to release\n");
 		if (hold_ms) {
 			while (!hold_done) {
-				int wait_result = poll(NULL, 0, (int)hold_ms);
-
-				if (!wait_result || (wait_result < 0 && errno != EINTR))
+					struct timespec timeout={
+						.tv_sec=(time_t)(hold_ms/1000),
+						.tv_nsec=(long)(hold_ms%1000)*1000000L,
+					};
+					int wait_result=ppoll(NULL,0,&timeout,&old_mask);
+					if(wait_result<0&&errno!=EINTR)
 					break;
+					if(!wait_result)break;
 			}
 		} else {
 			while (!hold_done)
-				pause();
+					sigsuspend(&old_mask);
 		}
 		sigaction(SIGINT, &old_int, NULL);
 		sigaction(SIGTERM, &old_term, NULL);
+		sigprocmask(SIG_SETMASK,&old_mask,NULL);
 		hold_done = 0;
-	}
+	} else
+		fprintf(stderr,"vmctl: VM lease ends when this command exits; use --hold to keep it running\n");
 out:
 	ipcbus_value_free(arguments);
 	ipcbus_value_free(config);
@@ -897,7 +911,7 @@ out:
 		ipcbus_close(marker);
 	if (image >= 0)
 		close(image);
-	return error ? fail("Create", error) : 0;
+	return error ? vmctl_error_result("Create", error) : 0;
 }
 
 static int control_command(struct vmctl_context *context, const char *method,
@@ -935,7 +949,8 @@ static int control_command(struct vmctl_context *context, const char *method,
 		return vmctl_error_result("read vmmgrd Info", error);
 	error = read_value_until(context, deadline, path, "Status", &status);
 	if (error) {
-		if (error == ENOENT || error == ESTALE || error == ESRCH)
+		if (error == ENOENT || error == ESTALE || error == ESRCH ||
+		    error == ESHUTDOWN)
 			return vmctl_report_result("read VM Status", VMCTL_EXIT_GONE);
 		return vmctl_error_result("read VM Status", error);
 	}
@@ -1012,48 +1027,65 @@ static int control_command(struct vmctl_context *context, const char *method,
 	return 0;
 }
 
-static int relay(int stream)
-{
-	char *buffer = malloc(4096);
-	bool input_open = true, stream_open = true;
-	int error = 0;
+#define VMCTL_RELAY_BUFFER_SIZE 4096U
 
-	if (!buffer)
-		return ENOMEM;
-
-	while (stream_open) {
-		struct pollfd fds[2];
-		int count = 0;
-
-		if (input_open)
-			fds[count++] = (struct pollfd){ STDIN_FILENO, POLLIN, 0 };
-		int stream_index = count;
-		fds[count++] = (struct pollfd){ stream, POLLIN, 0 };
-		if (poll(fds, count, -1) < 0) {
-			if (errno == EINTR)
-				continue;
-			error = errno;
-			break;
+static int relay_write(int fd,const char*buffer,size_t length){
+	while(length){
+		ssize_t written=write(fd,buffer,length);
+		if(written<0){
+			if(errno==EINTR)continue;
+			return errno;
 		}
-		if (input_open && (fds[0].revents & (POLLIN | POLLHUP))) {
-			ssize_t length = read(STDIN_FILENO, buffer, sizeof(buffer));
+		if(!written)return EIO;
+		buffer+=written;
+		length-=(size_t)written;
+	}
+	return 0;
+}
 
-			if (length <= 0)
-				input_open = false;
-			else if (write(stream, buffer, (size_t)length) < 0 &&
-				 errno != EPIPE) {
-				error = errno;
-				break;
+static int relay(int stream){
+	char*buffer=malloc(VMCTL_RELAY_BUFFER_SIZE);
+	bool input_open=true,stream_open=true;
+	int error=0;
+	if(!buffer)return ENOMEM;
+	while(stream_open){
+		struct pollfd fds[2];
+		int count=0,stream_index;
+		if(input_open)fds[count++]=(struct pollfd){STDIN_FILENO,
+			POLLIN|POLLHUP|POLLERR|POLLNVAL,0};
+		stream_index=count;
+		fds[count++]=(struct pollfd){stream,POLLIN|POLLHUP|POLLERR|POLLNVAL,0};
+		if(poll(fds,count,-1)<0){
+			if(errno==EINTR)continue;
+			error=errno;break;
+		}
+		if(input_open){
+			short events=fds[0].revents;
+			if(events&POLLNVAL){error=EBADF;break;}
+			if(events&(POLLIN|POLLHUP|POLLERR)){
+				ssize_t length=read(STDIN_FILENO,buffer,VMCTL_RELAY_BUFFER_SIZE);
+				if(length<0){
+					if(errno==EINTR)continue;
+					if(errno!=EPIPE){error=errno;break;}
+					input_open=false;
+				}else if(!length)input_open=false;
+				else if((error=relay_write(stream,buffer,(size_t)length))){
+					if(error==EPIPE){input_open=false;error=0;}
+					else break;
+				}
 			}
 		}
-		if (fds[stream_index].revents & (POLLIN | POLLHUP)) {
-			ssize_t length = read(stream, buffer, sizeof(buffer));
-
-			if (length <= 0)
-				stream_open = false;
-			else if (write(STDOUT_FILENO, buffer, (size_t)length) < 0) {
-				error = errno;
-				break;
+		{
+			short events=fds[stream_index].revents;
+			if(events&POLLNVAL){error=EBADF;break;}
+			if(events&(POLLIN|POLLHUP|POLLERR)){
+				ssize_t length=read(stream,buffer,VMCTL_RELAY_BUFFER_SIZE);
+				if(length<0){
+					if(errno==EINTR)continue;
+					error=errno;break;
+				}
+				if(!length)stream_open=false;
+				else if((error=relay_write(STDOUT_FILENO,buffer,(size_t)length)))break;
 			}
 		}
 	}
@@ -1078,7 +1110,7 @@ static int console_command(struct vmctl_context *context, int argc, char **argv)
 		return invalid("invalid VM instance");
 	error = info(context, &epoch, NULL);
 	if (error)
-		return fail("read vmmgrd Info", error);
+		return vmctl_error_result("read vmmgrd Info", error);
 	error = request_name(request, sizeof(request));
 	if (error)
 		return fail("make request id", error);
@@ -1097,7 +1129,7 @@ static int console_command(struct vmctl_context *context, int argc, char **argv)
 	ipcbus_value_free(arguments);
 	if (error) {
 		free(result);
-		return fail("Console", error);
+		return vmctl_error_result("Console", error);
 	}
 	stream = ipcbus_view_take_fd(ipcbus_view_get(result->value, "stream"));
 	ipcbus_result_release(context->bus, result);

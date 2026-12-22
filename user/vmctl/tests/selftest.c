@@ -159,6 +159,8 @@ static int console_method(int bus, ipcbus_call *call,
 				  const ipcbus_message *message, void *data)
 {
 	ipcbus_value *value = ipcbus_value_map();
+	static const size_t payload_size = 16384;
+	char payload[16384];
 	int sockets[2];
 	(void)bus;
 	(void)message;
@@ -167,7 +169,14 @@ static int console_method(int bus, ipcbus_call *call,
 		ipcbus_value_free(value);
 		return -errno;
 	}
-	(void)!write(sockets[1], "console\n", 8);
+	for (size_t offset = 0; offset < payload_size; offset++)
+		payload[offset] = (char)(offset * 31U);
+	for (size_t offset = 0; offset < payload_size;) {
+		ssize_t written = write(sockets[1], payload + offset, payload_size - offset);
+		if (written <= 0)
+			break;
+		offset += (size_t)written;
+	}
 	close(sockets[1]);
 	ipcbus_value_set(value, "stream", ipcbus_value_fd(sockets[0]));
 	if (ipcbus_reply(call, 0, value) < 0) {
@@ -518,7 +527,7 @@ int main(void)
 	char *create[] = { "create", "guest", image, "--memory", "2M",
 			   "--hold-ms", "100" };
 	char *console[] = { "console", "1" };
-	int image_fd, stop_fd, server, input[2], saved_stdin, saved_stdout;
+	int image_fd, stop_fd, server, input[2], output[2], saved_stdin, saved_stdout;
 	int child_status;
 	pid_t creator;
 
@@ -696,19 +705,34 @@ int main(void)
 	check(vmctl_dispatch(&context, 4,
 			(char *[]){ "start", "1", "--timeout", "100" }) ==
 		  VMCTL_EXIT_GONE, "missing VM has a distinct exit code");
-	check(pipe(input) == 0 && write(input[1], "", 0) == 0,
+	check(pipe(input) == 0 && pipe(output) == 0 && write(input[1], "", 0) == 0,
 		  "prepare console input");
 	close(input[1]);
 	saved_stdin = dup(STDIN_FILENO);
 	saved_stdout = dup(STDOUT_FILENO);
 	dup2(input[0], STDIN_FILENO);
-	dup2(open("/dev/null", O_WRONLY), STDOUT_FILENO);
+	dup2(output[1], STDOUT_FILENO);
 	check(vmctl_dispatch(&context, 2, console) == 0, "attach console");
 	dup2(saved_stdin, STDIN_FILENO);
 	dup2(saved_stdout, STDOUT_FILENO);
 	close(saved_stdin);
 	close(saved_stdout);
 	close(input[0]);
+	close(output[1]);
+	{
+		char payload[16384];
+		size_t length = 0;
+		ssize_t got;
+		while (length < sizeof(payload) &&
+		       (got = read(output[0], payload + length,
+			       sizeof(payload) - length)) > 0)
+			length += (size_t)got;
+		check(length == sizeof(payload) && payload[0] == 0 &&
+		      payload[1] == 31 && payload[sizeof(payload) - 1] ==
+			(char)((sizeof(payload) - 1U) * 31U),
+		      "console relay preserves large short-write payloads");
+	}
+	close(output[0]);
 	context.json = true;
 	check(vmctl_dispatch(&context, 2, console) == 2,
 		  "reject JSON console output");
