@@ -179,6 +179,8 @@ static int transfer(int fd,void *data,size_t size,uint64_t offset,bool write)
 {
 	uint8_t *bytes = data;
 
+	/* Deliberately use the descriptor's normal page-cache path. The public API
+	 * does not claim raw or O_DIRECT media readback semantics. */
 	while (size) {
 		ssize_t count = write ? pwrite(fd,bytes,size,(off_t)offset) :
 			pread(fd,bytes,size,(off_t)offset);
@@ -310,6 +312,7 @@ static int compare_region(int fd,const uint8_t *expected,gpt_region region)
 	actual = malloc(region.size);
 	if (!actual)
 		return fail(ENOMEM);
+	/* This compares through transfer(), so it may read cached file pages. */
 	if (transfer(fd,actual,region.size,region.offset,false) < 0)
 		error = errno;
 	else if (memcmp(actual,expected,region.size))

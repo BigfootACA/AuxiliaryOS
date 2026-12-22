@@ -12,6 +12,16 @@
 
 struct aux_gpt_shrink_plan;
 
+/* API contract: the caller must independently establish the filesystem's
+ * durable inclusive end before planning, and must retain exclusive writer
+ * ownership from planning through commit or restore. No production caller is
+ * currently in-tree; the existing users are test fixtures. The library only
+ * changes GPT metadata and never determines filesystem size itself. Its
+ * verification reads use ordinary pread()/pwrite() through the file's normal
+ * cache. They do not promise raw or O_DIRECT cache-bypassing readback; callers
+ * needing media-level verification must arrange an appropriate raw/O_DIRECT
+ * path or cache invalidation themselves. */
+
 /* The buffers are borrowed from the plan or decoded snapshot and contain the
  * complete raw sectors captured before the entry-only transaction. fs_end_lba
  * is the inclusive filesystem end supplied by its owner; the owner must keep
@@ -72,7 +82,7 @@ struct aux_gpt_shrink_recovery {
 	bool owned[2];
 };
 
-/* Build an entry-only userdata shrink transaction.  fs_end_lba is inclusive;
+/* Build an entry-only userdata shrink transaction. fs_end_lba is inclusive;
  * no filesystem or partition contents are modified by this API. The original
  * partition map and validated GPT copies are checked before a plan is
  * published. Block devices must expose a power-of-two physical sector that
