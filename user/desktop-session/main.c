@@ -983,26 +983,6 @@ static int desktop_session_authorize_touchpad(void*opaque,const char*path,pid_t 
 	return desktop_session_authorize(opaque,path,child,"AuthorizeTouchpad");
 }
 
-typedef struct desktop_session_launch_context{
-	char display[24];
-	unsigned id;
-	int method;
-}desktop_session_launch_context;
-
-static desktop_session_launch_context**desktop_session_launch_contexts;
-static size_t desktop_session_launch_context_count;
-
-static void desktop_session_launch_contexts_close(void){
-	for(size_t index=0;index<desktop_session_launch_context_count;index++){
-		if(desktop_session_launch_contexts[index]->method>=0)
-			(void)ipcbus_close(desktop_session_launch_contexts[index]->method);
-		free(desktop_session_launch_contexts[index]);
-	}
-	free(desktop_session_launch_contexts);
-	desktop_session_launch_contexts=NULL;
-	desktop_session_launch_context_count=0;
-}
-
 static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 	const ipcbus_message*message,void*userdata){
 	desktop_session_launch_context*context=userdata;
@@ -1056,53 +1036,6 @@ static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 	result=ipcbus_reply_writer(call,0,&response)<0?-errno:0;
 	ipcbus_writer_fini(&response);
 	return result;
-}
-
-static int desktop_session_publish_launch_method(
-	const desktop_session_display*display
-){
-	desktop_session_launch_context**contexts;
-	desktop_session_launch_context*context;
-	char path[96];
-	char canonical[24];
-	unsigned transport_index=desktop_session_display_transport(display);
-	if(snprintf(canonical,sizeof(canonical),"%u",transport_index)>=
-		(int)sizeof(canonical)){errno=ENAMETOOLONG;return -1;}
-	for(size_t i=0;i<desktop_session_launch_context_count;i++)
-		if(desktop_session_launch_contexts[i]->id==display->id){
-			if(!display->present){
-				(void)ipcbus_close(desktop_session_launch_contexts[i]->method);
-				free(desktop_session_launch_contexts[i]);
-				memmove(&desktop_session_launch_contexts[i],
-					&desktop_session_launch_contexts[i+1],
-					(desktop_session_launch_context_count-i-1U)*sizeof(*desktop_session_launch_contexts));
-				--desktop_session_launch_context_count;
-				return 0;
-			}
-			if(!strcmp(desktop_session_launch_contexts[i]->display,canonical))return 0;
-			(void)ipcbus_close(desktop_session_launch_contexts[i]->method);
-			free(desktop_session_launch_contexts[i]);
-			memmove(&desktop_session_launch_contexts[i],
-				&desktop_session_launch_contexts[i+1],
-				(desktop_session_launch_context_count-i-1U)*sizeof(*desktop_session_launch_contexts));
-			--desktop_session_launch_context_count;
-			break;
-		}
-	if(!display->present)return 0;
-	if(desktop_session_launch_path(path,sizeof(path),transport_index)<0)return -1;
-	if(!(context=calloc(1,sizeof(*context))))return -1;
-	if(!(contexts=realloc(desktop_session_launch_contexts,
-		(desktop_session_launch_context_count+1U)*sizeof(*contexts)))){free(context);return -1;}
-	desktop_session_launch_contexts=contexts;
-	context->id=display->id;
-	context->method=-1;
-	strcpy(context->display,canonical);
-	context->method=ipcbus_create_method(desktop_session_main_bus,path,"LaunchApp",
-		desktop_session_on_launch_app,context);
-	if(context->method<0){free(context);return -1;}
-	desktop_session_launch_contexts[desktop_session_launch_context_count]=context;
-	desktop_session_launch_context_count++;
-	return 0;
 }
 
 static pid_t desktop_session_posix_spawn_delegated(
@@ -1333,17 +1266,18 @@ int desktop_session_main(int argc,char**argv){
 		return 1;
 	}
 	(void)desktop_session_publish_multimon(&session);
-	for(size_t index=0;index<options.display_count;index++)
-		if(bus>=0&&desktop_session_publish_launch_method(&options.displays[index])<0){
-			aux_log(AUX_LOG_ERR,"desktop-session","LaunchApp: %s",strerror(errno));
-			(void)desktop_session_shutdown(&session);
-			if(bus>=0)(void)ipcbus_destroy(bus);
-			desktop_session_active=NULL;
-			desktop_session_launch_contexts_close();
-			desktop_session_destroy(&session);
-			desktop_session_options_destroy(&options);
-			return 1;
-		}
+	if(bus>=0&&desktop_session_publish_launch_methods(
+		bus,options.displays,options.display_count,desktop_session_on_launch_app
+	)<0){
+		aux_log(AUX_LOG_ERR,"desktop-session","LaunchApp: %s",strerror(errno));
+		(void)desktop_session_shutdown(&session);
+		desktop_session_launch_contexts_close();
+		(void)ipcbus_destroy(bus);
+		desktop_session_active=NULL;
+		desktop_session_destroy(&session);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
@@ -1375,8 +1309,9 @@ int desktop_session_main(int argc,char**argv){
 			}
 			aux_log(AUX_LOG_DEBUG,"desktop-session","refreshed outputs after=%zu",
 				options.display_count);
-			for(size_t index=0;index<options.display_count;index++)
-				if(bus>=0)(void)desktop_session_publish_launch_method(&options.displays[index]);
+			if(bus>=0&&desktop_session_publish_launch_methods(
+				bus,options.displays,options.display_count,desktop_session_on_launch_app
+			)<0)aux_log(AUX_LOG_WARN,"desktop-session","LaunchApp: %s",strerror(errno));
 		}
 		if(desktop_session_step(&session)<0){
 			aux_log(AUX_LOG_ERR,"desktop-session","supervise: %s",strerror(errno));

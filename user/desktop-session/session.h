@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<ipcbus.h>
 #include"multimon.h"
 #include<sys/types.h>
 #include<gui/wm-protocol.h>
@@ -173,6 +174,18 @@ struct desktop_session_process_ops{
 
 unsigned desktop_session_display_transport(const desktop_session_display*display);
 int desktop_session_launch_path(char*path,size_t capacity,unsigned transport_index);
+
+typedef struct desktop_session_launch_context{
+	char display[24];
+	unsigned id;
+	int method;
+}desktop_session_launch_context;
+
+/* One LaunchApp method per present display, at the path of its transport index. */
+extern int desktop_session_publish_launch_methods(
+	int bus,const desktop_session_display*displays,size_t count,ipcbus_method_cb handler
+);
+extern void desktop_session_launch_contexts_close(void);
 
 struct desktop_session_clock_ops{
 	int(*now_ms)(void*opaque,uint64_t*value);

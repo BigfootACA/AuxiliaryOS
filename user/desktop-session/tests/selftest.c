@@ -564,7 +564,7 @@ static void test_display_modes(void){
 
 static void test_transport_routes(void){
 	reset_options(&options);
-	options.once=true;
+	/* Not once mode: these fixtures stop shells that ignore SIGTERM, which once mode reports. */
 	options.no_images=true;
 	options.no_notifications=true;
 	options.no_assistive=true;
@@ -601,6 +601,48 @@ static void test_transport_routes(void){
 		!strcmp(mock.delegated_displays[0],"1"),
 		"delegated component launch follows transport one");
 	check(stop_session()==0,"transport one delegated fixture stops");
+}
+
+static int32_t mock_launch_method(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call,(void)message,(void)userdata;
+	return 0;
+}
+
+static bool launch_method_served(int bus,unsigned transport_index){
+	ipcbus_result listing={0};
+	char path[96];
+	bool served;
+	if(desktop_session_launch_path(path,sizeof(path),transport_index)<0||
+		ipcbus_list(bus,path,&listing)<0)return false;
+	served=listing.status>=0&&ipcbus_view_count(listing.value)>0;
+	ipcbus_result_release(bus,&listing);
+	return served;
+}
+
+/* Two displays trading output numbers must both keep a LaunchApp method. */
+static void test_launch_methods_swap(void){
+	desktop_session_display displays[]={
+		{.id=10,.transport_index=80,.present=true},
+		{.id=11,.transport_index=81,.present=true},
+	};
+	int bus=ipcbus_create();
+	check(bus>=0,"set up a bus for the launch methods");
+	if(bus<0)return;
+	check(!desktop_session_publish_launch_methods(bus,displays,2,mock_launch_method)&&
+		launch_method_served(bus,80)&&launch_method_served(bus,81),
+		"each display serves LaunchApp at its output number");
+	displays[0].transport_index=81,displays[1].transport_index=80;
+	check(!desktop_session_publish_launch_methods(bus,displays,2,mock_launch_method)&&
+		launch_method_served(bus,80)&&launch_method_served(bus,81),
+		"two displays swap output numbers without a path conflict");
+	displays[0].present=false;
+	check(!desktop_session_publish_launch_methods(bus,displays,2,mock_launch_method)&&
+		launch_method_served(bus,80)&&!launch_method_served(bus,81),
+		"a display that went offline withdraws its method");
+	desktop_session_launch_contexts_close();
+	check(!launch_method_served(bus,80),"closing withdraws every method");
+	(void)ipcbus_destroy(bus);
 }
 
 static void test_argv_and_optional_service(void){
@@ -1428,6 +1470,7 @@ int main(void){
 	test_argv_and_optional_service();
 	test_display_modes();
 	test_transport_routes();
+	test_launch_methods_swap();
 	test_late_display();
 	test_output_removal();
 	test_output_relayout();
