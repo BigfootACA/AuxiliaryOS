@@ -9025,14 +9025,41 @@ static int shell_handheld_resume_rollback(void*opaque,uint32_t generation){
 	);
 }
 
-static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
-	shell_state*state=opaque;
-	struct shell_handheld_pause_rollback rollback;
-	uint32_t focus;
-	uint64_t focus_birth=0;
+/*
+ * The app being paused may be our child: its stop raises SIGCHLD, which would
+ * fail a call still waiting with EINTR. Held until the pause is acknowledged.
+ */
+static int shell_handheld_pause_app(shell_state*state,uint32_t focus,uint32_t generation){
+	struct shell_handheld_pause_rollback rollback={.state=state,.focus=focus};
+	sigset_t child,previous;
 	int32_t owner_pid=0;
 	bool paused=false,target_gone=false;
-	int lifecycle_result;
+	int result,saved;
+	sigemptyset(&child);
+	sigaddset(&child,SIGCHLD);
+	if(sigprocmask(SIG_BLOCK,&child,&previous)<0)return -1;
+	result=gui_wm_client_handheld_lifecycle_state(
+		state->wm_path,focus,"Pause",generation,
+		&paused,&owner_pid,&target_gone
+	);
+	result=desktop_shell_handheld_pause_validate(
+		result,target_gone,paused,owner_pid,
+		owner_pid>0&&shell_process_stopped(owner_pid),generation,
+		shell_handheld_resume_rollback,&rollback
+	);
+	if(!result)result=gui_wm_client_handheld_lifecycle_ack(
+		state->wm_path,focus,"Pause",generation
+	);
+	saved=errno;
+	(void)sigprocmask(SIG_SETMASK,&previous,NULL);
+	errno=saved;
+	return result<0?-1:0;
+}
+
+static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
+	shell_state*state=opaque;
+	uint32_t focus;
+	uint64_t focus_birth=0;
 	(void)generation;
 	if(!state){errno=EINVAL;return -1;}
 	focus=state->mobile_view==SHELL_MOBILE_APP?
@@ -9043,21 +9070,7 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	if(desktop_shell_handheld_save_context(
 		&state->handheld,focus,(uint32_t)state->mobile_view
 	)<0)return -1;
-	if(focus){
-		lifecycle_result=gui_wm_client_handheld_lifecycle_state(
-			state->wm_path,focus,"Pause",generation,
-			&paused,&owner_pid,&target_gone
-		);
-		rollback=(struct shell_handheld_pause_rollback){.state=state,.focus=focus};
-		if(desktop_shell_handheld_pause_validate(
-			lifecycle_result,target_gone,paused,owner_pid,
-			owner_pid>0&&shell_process_stopped(owner_pid),generation,
-			shell_handheld_resume_rollback,&rollback
-		)<0)return -1;
-		if(gui_wm_client_handheld_lifecycle_ack(
-			state->wm_path,focus,"Pause",generation
-		)<0)return -1;
-	}
+	if(focus&&shell_handheld_pause_app(state,focus,generation)<0)return -1;
 	if(focus)state->handheld_lifecycle_ok=true;
 	state->handheld_saved_birth=focus_birth;
 	state->handheld_saved_group=lv_group_get_default();
