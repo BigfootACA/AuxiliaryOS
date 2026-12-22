@@ -159,7 +159,8 @@ static int tsens_v2_set_high_trip(qcom_tsens*tsens,unsigned sensor,int millidegr
 	uintn_t flags;
 	int decicelsius;
 	if(unlikely(sensor>=TSENS_MAX_SENSORS))return EINVAL;
-	if(millidegrees<tsens->variant->trip_min||millidegrees>tsens->variant->trip_max)return ERANGE;
+	millidegrees=MIN(MAX(millidegrees,tsens->variant->trip_min),
+		tsens->variant->trip_max);
 	decicelsius=millidegrees/100;
 	bit=(uint32_t)BIT(sensor);
 	flags=spinlock_lock_irqsave(&tsens->lock);

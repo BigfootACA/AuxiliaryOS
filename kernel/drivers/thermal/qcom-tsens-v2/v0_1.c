@@ -108,8 +108,8 @@ static int tsens_v0_1_set_high_trip(
 	int r;
 	if(unlikely(sensor>=TSENS_MAX_SENSORS||!(tsens->sensor_mask&BIT(sensor))))
 		return EINVAL;
-	if(millidegrees<tsens->variant->trip_min||
-	   millidegrees>tsens->variant->trip_max)return ERANGE;
+	millidegrees=MIN(MAX(millidegrees,tsens->variant->trip_min),
+		tsens->variant->trip_max);
 	if((r=tsens_millidegrees_to_code(tsens,sensor,millidegrees,&code))!=0)return r;
 	flags=spinlock_lock_irqsave(&tsens->lock);
 	value=v0_1_tm_read(tsens,v0_1_threshold(tsens,sensor));

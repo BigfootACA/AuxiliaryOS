@@ -4,6 +4,11 @@
 #define TAG "qcom-tsens-v2"
 #include"tsens.h"
 
+static bool tsens_owns_channel(thermal_device*thermal,unsigned channel){
+	qcom_tsens*tsens=thermal?thermal->private:NULL;
+	return tsens&&channel<TSENS_MAX_SENSORS&&!!(tsens->sensor_mask&BIT(channel));
+}
+
 static int tsens_read_temperature(
 	thermal_device*thermal,unsigned channel,int*millidegrees
 ){
@@ -40,6 +45,7 @@ static int tsens_set_trips(
 }
 
 const thermal_ops tsens_thermal_ops={
+	.owns_channel=tsens_owns_channel,
 	.get_temp=tsens_read_temperature,
 	.set_high_trip=tsens_set_high_trip,
 	.set_trips=tsens_set_trips,

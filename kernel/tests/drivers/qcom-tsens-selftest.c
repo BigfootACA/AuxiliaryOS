@@ -260,8 +260,8 @@ static void generic_sensor_count(unsigned sensors){
 	check(!thermal->ops->get_temp(thermal,sensors-1,&value)&&value==25000);
 	check(thermal->ops->get_temp(thermal,sensors,&value)==EINVAL);
 	check(!thermal->ops->set_high_trip(thermal,0,100000));
-	check(thermal->ops->set_high_trip(thermal,0,-40001)==ERANGE);
-	check(thermal->ops->set_high_trip(thermal,0,250000)==ERANGE);
+	check(!thermal->ops->set_high_trip(thermal,0,-40001));
+	check(!thermal->ops->set_high_trip(thermal,0,250000));
 	if(sensors==16){
 		TM_REG(f,0x10)&=~1U;
 		TM_REG(f,0x8)=1U;
@@ -344,8 +344,8 @@ static void ipq_variant_case(const char*compatible,unsigned count,unsigned first
 	check(TM_REG(f,PHY_UPLOW_THRESHOLD(ids[2]))==0x352000U);
 	check(TM_REG(f,0x10)==((((uint32_t)tsens->sensor_mask<<16)&
 		~((uint32_t)BIT(ids[2])<<16))|tsens->sensor_mask));
-	check(thermal->ops->set_high_trip(thermal,ids[2],204001)==ERANGE);
-	check(thermal->ops->set_high_trip(thermal,ids[2],-1000)==ERANGE);
+	check(!thermal->ops->set_high_trip(thermal,ids[2],204001));
+	check(!thermal->ops->set_high_trip(thermal,ids[2],-1000));
 	TM_REG(f,0x8)=(uint32_t)BIT(ids[2])<<16;
 	check(irq_dispatch_domain(f->domain,TSENS_IRQ_UPLOW,TSENS_IRQ_UPLOW));
 	check(TM_REG(f,0x10)==(((uint32_t)tsens->sensor_mask<<16)|tsens->sensor_mask));
@@ -618,6 +618,8 @@ static void v01_common_check(tsens_test*f,qcom_tsens*tsens){
 	check(tsens->sensor_ids[2]==2&&tsens->sensor_ids[3]==4);
 	check(tsens->sensor_ids[4]==5&&tsens->sensor_ids[5]==UINT8_MAX);
 	check(thermal->channels==6&&thermal->channel_base==0);
+	check(thermal->ops->owns_channel&&
+		!thermal->ops->owns_channel(thermal,3));
 	check(tsens->irq_count==1&&!tsens->irq_registered[1]);
 	check(!tsens->variant->ops->critical_irq);
 	check(TM_REG(f,0x0)==1U);
@@ -729,8 +731,8 @@ static void v01_runtime_case(void){
 	check((TM_REG(f,V01_CTRL(0))>>10&0x3ffU)==319U);
 	check(!thermal->ops->set_high_trip(thermal,5,30000));
 	check((TM_REG(f,V01_CTRL(5))>>10&0x3ffU)==544U);
-	check(thermal->ops->set_high_trip(thermal,0,120001)==ERANGE);
-	check(thermal->ops->set_high_trip(thermal,0,-40001)==ERANGE);
+	check(!thermal->ops->set_high_trip(thermal,0,120001));
+	check(!thermal->ops->set_high_trip(thermal,0,-40001));
 	check(thermal->ops->set_high_trip(thermal,3,30000)==EINVAL);
 	TM_REG(f,V01_CTRL(0))=0;
 	TM_REG(f,V01_STATUS(0))=BIT(11)|BIT(12)|512;
