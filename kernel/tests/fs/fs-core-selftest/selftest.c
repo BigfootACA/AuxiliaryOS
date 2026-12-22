@@ -1,7 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "fs-core-selftest-private.h"
+#include<kernel/task/fs.h>
 
 static int fs_self_test(void){
+	/* The mount tests move root and cwd about: they get a context of their own. */
+	task*self=task_current();
+	fs_context*saved=task_fs_get(self),*scratch=saved?fs_context_clone(saved):NULL;
+	if(!scratch){
+		fs_context_put(saved);
+		return ENOMEM;
+	}
+	(void)task_fs_install(self,scratch);
 	passed=0,failed=0;
 	log_debug("=== filesystem self test start ===");
 	fs_driver_dump();
@@ -52,6 +61,7 @@ static int fs_self_test(void){
 		"=== filesystem self test done: %"FMT_S" passed, %"FMT_S" failed ===",
 		passed,failed
 	);
+	(void)task_fs_install(self,saved);
 	return failed?EIO:0;
 }
 
