@@ -65,7 +65,8 @@ static int extent_drop_all(ext_node*node){
 		return r;
 	}
 	r=extent_free_node(node,raw,sizeof(raw),depth,true);
-	if(ext_inode_sync(node)!=0&&!r)r=EIO;
+	int sync_r=ext_inode_sync(node);
+	if(!r)r=sync_r;
 	return r;
 }
 
@@ -117,7 +118,8 @@ static int extent_drop_tail(ext_node*node,uint64_t first){
 		if(r&&!first_error)first_error=r;
 		else if(!r)ext_node_del_sector(node);
 	}
-	if(ext_inode_sync(node)!=0&&!first_error)first_error=EIO;
+	r=ext_inode_sync(node);
+	if(!first_error)first_error=r;
 	return first_error;
 }
 
