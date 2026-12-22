@@ -2214,7 +2214,8 @@ static int composition_selftest(void){
 	composition_model*m=zalloc(sizeof(*m));
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*watch=NULL;
-	char previous[2048],selection[256];
+	static char previous[2048];
+	char selection[256];
 	uint64_t generation;
 	int r;
 	passed=failed=0;
@@ -2302,6 +2303,10 @@ static int composition_selftest(void){
 	check(m->disconnects==disconnects+1,
 		"rollback binds the previous composition only once");
 	check(enumerate(m,3),"the restored non-default composition accepts enumeration");
+	r=guarded_switch(conn,"ums,adb",3600,&generation);
+	check(!r&&wait_switch(conn,true)&&!usb_composite_selftest_expire(generation,false)&&
+		wait_switch(conn,false)&&!usb_composite_get_functions(selection,sizeof(selection))&&
+		!strcmp(selection,"adb,cdc-ncm"),"expiry restores the previous non-default composition");
 	m->fail_allocate=true;
 	m->fail_connect=true;
 	r=guarded_switch(conn,"uas,adb",3600,&generation);

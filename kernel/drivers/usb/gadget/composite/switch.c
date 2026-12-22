@@ -84,11 +84,11 @@ static void fallback(work_struct*work){
 		generation=++status.generation;
 		status.testing=false;status.pending=true;status.deadline=0;
 		recovering=true;expired=true;
-		strlcpy(target,"adb",sizeof(target));
+		strlcpy(target,previous_selection,sizeof(target));
 		strlcpy(fallback_selection,target,sizeof(fallback_selection));
 	}else{mutex_unlock(&switch_lock);return;}
 	mutex_unlock(&switch_lock);
-	if(expired)log_warn("unconfirmed composition expired; restoring adb");
+	if(expired)log_warn("unconfirmed composition expired; restoring '%s'",fallback_selection);
 	else log_warn("retrying composition restore '%s'",fallback_selection);
 	r=usb_composite_set_functions(fallback_selection);
 	mutex_lock_uninterruptible(&switch_lock);
