@@ -804,7 +804,7 @@ static int scsi_selftest(void){
 	backend.fail_rc16=false;
 	{
 		uint8_t saved_level=d->scsi_level;
-		backend.large_capacity=true,d->rc16_calls=0;
+		backend.large_capacity=true,backend.rc16_calls=0;
 		d->scsi_level=SCSI_LEVEL_2;
 		check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==0&&
 			blocks==(uint64_t)UINT32_MAX+17U&&backend.rc16_calls==1,
