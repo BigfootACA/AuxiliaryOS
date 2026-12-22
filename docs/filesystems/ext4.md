@@ -1,18 +1,18 @@
 # ext2/ext3/ext4 support
 
-Mount flags follow Linux semantics: without `MS_RDONLY` the filesystem is
-writable, while `MS_RDONLY` or the `ro` option forces read-only. `rw` is
-accepted and only changes the filesystem-specific option state. Ordered mode
-is the default; `data=journal`, `data=writeback` and `norecovery` keep the
-volume read-only. An unsupported write feature never falls back to writing:
-the driver mounts read-only and logs the reason. An unknown incompat bit
-rejects the mount with `ENOTSUP` because its layout cannot be safely read;
-unknown read-only compatibility bits force read-only. A filesystem carrying
-the `casefold` incompat feature is accepted only read-only; an `rw` request
-is forced to read-only because casefold name hashing is not implemented.
+Writes require the `rw` mount option; without it, or with `MS_RDONLY` or
+`ro`, the volume mounts read-only (see
+[filesystem write gates](../storage/filesystem-write-gates.md)). Ordered mode
+is the default. When the driver cannot write safely, including
+`data=journal`, `data=writeback`, `norecovery`, an unsupported write feature
+or an unknown read-only compatibility bit, it logs the reason: a mount
+without `rw` is read-only and an `rw` request fails with `EROFS`. An unknown
+incompat bit rejects the mount with `ENOTSUP` because its layout cannot be
+safely read. The `casefold` feature is accepted only read-only because
+casefold name hashing is not implemented.
 Writable journal mounts require an end-to-end flush guarantee through the
 whole stacked block-device chain; a cached device or mapping whose lower
-layer cannot flush logs a warning and falls back to read-only, while a
+layer cannot flush logs a warning and stays read-only, while a
 device that explicitly reports no volatile write cache is treated as
 write-through.
 
@@ -80,7 +80,8 @@ filesystem already marked with `ERROR_FS` is not used for orphan recovery.
 Orphan preflight verifies each inode's allocation bitmap checksum and bit
 before dirtying the volume; a stale orphan with a clear bit falls back to
 read-only with unchanged counters, data and chain, and release requires an
-allocated-to-free transition.
+allocated-to-free transition. Orphans that still have links, left by an
+interrupted truncate, are not finished; they stop writable admission too.
 
 The read-only compatibility features present on Android userdata are
 handled conservatively. `sparse_super`, `large_file`, `huge_file`,

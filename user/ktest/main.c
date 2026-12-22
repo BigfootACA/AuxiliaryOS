@@ -7754,6 +7754,14 @@ static const char*ext_dev(enum ext_part part){
 	return names[part];
 }
 
+/* An explicit rw request the driver cannot honour fails instead of degrading. */
+static bool ext4_refuses_rw(const char*source,const char*target){
+	errno=0;
+	if(mount_retry(source,target,"ext4","rw")!=0)return errno==EROFS;
+	umount(target);
+	return false;
+}
+
 static bool ext4_time_newer(int64_t as,int64_t ans,int64_t bs,int64_t bns){
 	return as>bs||(as==bs&&ans>bns);
 }
@@ -8327,17 +8335,18 @@ static void test_ext4_casefold(void){
 	}else check(errno==EOPNOTSUPP,
 		"casefold directory open reports an explicit unsupported error");
 	check(umount(target)==0,"unmount the casefold ext4 filesystem");
-	if(mount_retry("/dev/vda14",target,"ext4","rw")==0){
+	check(ext4_refuses_rw(ext_dev(EXT_PART_CASEFOLD),target),
+		"an rw mount of a casefold volume fails with EROFS");
+	if(mount_retry(ext_dev(EXT_PART_CASEFOLD),target,"ext4","ro")==0){
 		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
-			"an rw mount of a casefold volume is forced read-only");
+			"a casefold volume stays read-only after the refused rw mount");
 		snprintf(path,sizeof(path),"%s/guard",target);
 		errno=0;
 		fd=open(path,O_WRONLY|O_CREAT,0644);
-		check(fd<0&&errno==EROFS,
-			"a casefold volume refuses writes even when rw is requested");
+		check(fd<0&&errno==EROFS,"a casefold volume refuses writes");
 		if(fd>=0)close(fd);
-		check(umount(target)==0,"unmount the forced read-only casefold volume");
-	}else check(false,"mount a casefold ext4 filesystem with rw");
+		check(umount(target)==0,"unmount the read-only casefold volume");
+	}else check(false,"remount a casefold ext4 filesystem read-only");
 	rmdir(target);
 }
 
@@ -8787,11 +8796,14 @@ security_xattr_done:
 	}
 	test_ext4_abort();
 	test_ext4_orphan_recovery();
-	if(stat("/dev/vda5",&device)==0){
+	if(stat(ext_dev(EXT_PART_CRASH),&device)==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-crash");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create a journal replay mount point");
-		if(mount_retry("/dev/vda5",target,"ext4","rw")==0){
+		/* The journal is replayed, then the truncate orphan stops admission. */
+		check(ext4_refuses_rw(ext_dev(EXT_PART_CRASH),target),
+			"an orphan cleanup failure during replay refuses rw with EROFS");
+		if(mount_retry(ext_dev(EXT_PART_CRASH),target,"ext4","ro")==0){
 			snprintf(from,sizeof(from),"%s/crash.txt",target);
 			fd=open(from,O_RDONLY);
 			memset(buffer,0,sizeof(buffer));
@@ -8805,13 +8817,13 @@ security_xattr_done:
 				check(have,"stat the replayed crash fixture");
 				check(statfs(target,&fsinfo)==0&&
 					(fsinfo.f_flags&ST_RDONLY),
-					"an orphan cleanup failure during replay falls back read-only");
+					"the replayed filesystem mounts read-only");
 				if(fd>=0)close(fd);
 				check(umount(target)==0,
 					"unmount the replayed journal filesystem");
 				if(have){
 					uint8_t raw[4];
-					uint32_t orphan=ext4_read_sb_bytes("/dev/vda5",232,
+					uint32_t orphan=ext4_read_sb_bytes(ext_dev(EXT_PART_CRASH),232,
 						raw,sizeof(raw))==(ssize_t)sizeof(raw)?
 						ext4_le32(raw):0;
 					check(orphan==(uint32_t)crash_st.st_ino,
@@ -8820,7 +8832,7 @@ security_xattr_done:
 			}
 			{
 				uint8_t state[2];
-				check(ext4_read_sb_bytes("/dev/vda5",58,state,
+				check(ext4_read_sb_bytes(ext_dev(EXT_PART_CRASH),58,state,
 					sizeof(state))==(ssize_t)sizeof(state)&&
 					(state[0]&1),
 					"a replayed filesystem is marked clean after replay");
@@ -8829,11 +8841,13 @@ security_xattr_done:
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the journal replay mount point");
 	}
-	if(stat("/dev/vda6",&device)==0){
+	if(stat(ext_dev(EXT_PART_UNSUPPORTED),&device)==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-rofeature");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an unsupported-feature mount point");
-		if(mount_retry("/dev/vda6",target,"ext4","rw")==0){
+		check(ext4_refuses_rw(ext_dev(EXT_PART_UNSUPPORTED),target),
+			"an unsupported write feature refuses rw with EROFS");
+		if(mount_retry(ext_dev(EXT_PART_UNSUPPORTED),target,"ext4","ro")==0){
 			check(statfs(target,&fsinfo)==0&&
 				(fsinfo.f_flags&ST_RDONLY),
 				"an unsupported write feature stays read-only");
@@ -8938,8 +8952,9 @@ static void test_ext4_profile(void){
 }
 
 static void test_ext4_review(void){
-	static const char*const paths[]={
-		"/dev/vda9","/dev/vda10","/dev/vda11","/dev/vda12","/dev/vda13",
+	static const enum ext_part parts[]={
+		EXT_PART_CORRUPT_BLOCK,EXT_PART_CORRUPT_INODE,EXT_PART_REVOKE,
+		EXT_PART_PROJECT,EXT_PART_OWNED,
 	};
 	char target[64],name[96],other[128];
 	struct stat st;
@@ -8947,7 +8962,7 @@ static void test_ext4_review(void){
 	static uint8_t data[4096];
 	int fd,index;
 	memset(data,0x5a,sizeof(data));
-	for(index=0;index<5;index++)if(stat(paths[index],&(struct stat){0})==0)break;
+	for(index=0;index<5;index++)if(stat(ext_dev(parts[index]),&(struct stat){0})==0)break;
 	if(index==5){
 		printf("  skip: no ext4 review partitions on this boot\n");
 		return;
@@ -8956,7 +8971,9 @@ static void test_ext4_review(void){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext-review-%d",index);
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an ext4 review mount point");
-		if(mount_retry(paths[index],target,"ext4","rw")!=0){
+		if(index==3)check(ext4_refuses_rw(ext_dev(parts[index]),target),
+			"project quota refuses rw with EROFS");
+		if(mount_retry(ext_dev(parts[index]),target,"ext4",index==3?"ro":"rw")!=0){
 			check(index<2&&errno==EIO,"the corrupt ext4 bitmap is rejected");
 			check(rmdir(target)==0||errno==ENOENT,
 				"remove the rejected ext4 review mount point");
@@ -9026,7 +9043,7 @@ static void test_ext4_review(void){
 				"non-root quota accounting keeps the filesystem writable");
 			check(umount(target)==0,
 				"unmount the non-root quota filesystem");
-			if(mount_retry(paths[index],target,"ext4","rw")==0){
+			if(mount_retry(ext_dev(parts[index]),target,"ext4","rw")==0){
 				snprintf(name,sizeof(name),"%s/owned-write",target);
 				check(stat(name,&st)==0&&st.st_size==8192&&
 					st.st_uid==0&&st.st_gid==0,
@@ -9238,9 +9255,11 @@ static void test_ext4_r5_fixtures(void){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext4-orphan-quota-bad");
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create an unsupported orphan quota mount point");
-		if(mount_retry("/dev/vda21",target,"ext4","rw")==0){
+		check(ext4_refuses_rw(ext_dev(EXT_PART_ORPHAN_QUOTA_BAD),target),
+			"an unsupported orphan quota owner refuses rw with EROFS");
+		if(mount_retry(ext_dev(EXT_PART_ORPHAN_QUOTA_BAD),target,"ext4","ro")==0){
 			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
-				"an unsupported orphan quota owner falls back read-only");
+				"an unsupported orphan quota owner stays read-only");
 			snprintf(path,sizeof(path),"%s/probe",target);
 			errno=0;
 			fd=open(path,O_WRONLY|O_CREAT,0644);

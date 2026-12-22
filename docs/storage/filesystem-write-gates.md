@@ -22,8 +22,9 @@ fails with `EROFS`, `EUCLEAN` or `EIO`, it tries once more read-only, without
 `rw` and `norecovery`. A caller that passes `rw` itself gets the normal gate:
 a dirty FAT volume is repaired, and a refused write is returned as an error.
 
-Ext volumes with `has_journal` remain read-only while JBD2 support is absent.
-An explicit `rw` request fails with `EROFS` and a warning naming that reason.
+Ext volumes with an internal journal are admitted when the driver can replay
+and write it; see [ext4](../filesystems/ext4.md). An explicit `rw` request
+that cannot be honoured fails with `EROFS` and a warning naming the reason.
 An eSysMgr unit that explicitly requested `rw` fails closed on `EROFS` or
 `EUCLEAN`; it never retries that unit as a read-only mount. A unit without
 explicit `rw` follows the normal gate and may mount read-only.
@@ -55,6 +56,6 @@ explicitly writable mount after the medium passes admission.
 EFI SimpleFileSystem OpenVolume is an intentional exception to the caller
 consent rule: a non-VM EFI volume requests `rw` so firmware applications can
 use the normal writable file contract. If the filesystem gate refuses that
-request with `EROFS` (for example FAT12 or journaled ext without JBD2), the
+request with `EROFS` (for example FAT12 or a casefold ext4 volume), the
 provider logs a warning and reopens the same volume read-only. Other errors
 are returned to the EFI application.
