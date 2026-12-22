@@ -498,7 +498,6 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 	ipcbus_write_array_begin(&writer);
 	while((windowdev=window_device_acquire_next_output(&cursor))){
 		display_record record={0};
-		display_mode mode={0};
 		display_edid_snapshot snapshot={0};
 		uint32_t dpi_x=0,dpi_y=0;
 		uint64_t edid=0;
@@ -507,7 +506,6 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 			window_device_release_output(windowdev);
 			continue;
 		}
-		if(display)display_mode_current(windowdev->display,NULL,&mode);
 		if(display)display_get_dpi(windowdev->display,&dpi_x,&dpi_y);
 		if(display_endpoint_edid_get(display->endpoint,&snapshot)==0&&snapshot.active){
 			edid=UINT64_C(1469598103934665603);
@@ -536,12 +534,6 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 		ipcbus_write_bool(&writer,record.connector_key[0]);
 		ipcbus_write_key(&writer,"edid");
 		ipcbus_write_int(&writer,(int64_t)edid);
-		ipcbus_write_key(&writer,"generation");
-		ipcbus_write_int(&writer,(int64_t)(record.output_generation?:1U));
-		ipcbus_write_key(&writer,"width");
-		ipcbus_write_int(&writer,(int64_t)mode.width);
-		ipcbus_write_key(&writer,"height");
-		ipcbus_write_int(&writer,(int64_t)mode.height);
 		ipcbus_write_key(&writer,"dpi_x");
 		ipcbus_write_int(&writer,(int64_t)dpi_x);
 		ipcbus_write_key(&writer,"dpi_y");
