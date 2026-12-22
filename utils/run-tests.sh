@@ -226,7 +226,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image toolbox"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
@@ -837,6 +837,7 @@ group_runs_case(){
 		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
+		toolbox-partial)group_matches_case toolbox;;
 		usb-media-gadget|usb-media-service)group_matches_case usb-media;;
 		media-gst)group_matches_case media;;
 		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
@@ -5178,6 +5179,11 @@ expect_in "trace" "$LOGDIR/trace.log" \
 expect_in "trace" "$LOGDIR/trace.log" \
 	'trace self test done: [1-9][0-9]* passed, 0 failed' \
 	"system trace records and exports scheduler events and user markers together"
+
+run_case "toolbox-partial" 1 yes "loglevel=6 rdinit=/bin/ktests poweroff_after_test ktest_only=toolbox-selftest"
+expect_in "toolbox-partial" "$LOGDIR/toolbox-partial.log" \
+	'toolbox selftest: all checks passed' \
+	"toolbox writes retain partial progress without replaying committed bytes"
 
 run_case "compress-user" 1 yes "loglevel=6 rdinit=/bin/compress-test poweroff_after_test"
 expect_in "compress-user" "$LOGDIR/compress-user.log" \
