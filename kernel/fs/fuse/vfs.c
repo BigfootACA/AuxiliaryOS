@@ -106,7 +106,11 @@ int fuse_refresh(file*fo,fuse_attr*attr){
 		if(r)return r;
 		if(applied)fuse_inode_sync_mapping(state->node,false);
 		fuse_inode_read(state->node,&snapshot,&until,&busy);
-		if(!busy&&(applied||until))break;
+		if(!busy&&(applied||until)){
+			fuse_snapshot(fo,&snapshot);
+			if(attr)*attr=snapshot;
+			return 0;
+		}
 	}
 	return ESTALE;
 }
