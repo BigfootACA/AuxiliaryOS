@@ -1488,6 +1488,8 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in all-kernel-smp1)memory=576;;esac
+	# The driver image carries both fixture sets when both groups run.
+	case "$name" in qcom-serial-dt|vdisk)memory=1024;;esac
 	case "$name" in nomap-*|alloc-ranges-failure-*)memory=3072;;esac
 	case "$name" in kexec-unusable-*)memory=2048;;esac
 	case "$name" in display-present|display-rate)memory=512;;esac
