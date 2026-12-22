@@ -1085,7 +1085,7 @@ size_t device_probe_subtree(device*root){
 size_t device_probe_deferred_children(device*parent,const driver*drv,size_t*probing){
 	size_t total=0,cnt=0,busy=0;
 	if(!parent)return 0;
-	device**devices=device_snapshot(&total);
+	device**devices=device_probe_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
 		if(!dev||!dev->driver||dev->parent!=parent)continue;
@@ -1102,7 +1102,7 @@ size_t device_probe_deferred_children(device*parent,const driver*drv,size_t*prob
 		 */
 		else if(dev->status==DEVICE_DEFERRED&&__atomic_load_n(&dev->probe_attempts,__ATOMIC_ACQUIRE)==attempts)busy++;
 	}
-	free(devices);
+	device_probe_snapshot_put(devices,total);
 	if(probing)*probing=busy;
 	return cnt;
 }
