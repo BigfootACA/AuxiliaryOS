@@ -56,15 +56,8 @@ void efi_console_unbind_input(efi_execution*image){
 	spinlock_unlock(&image->domain->event_lock);
 	list_obj_strip(&state->inputs,&device->node);
 	mutex_unlock(&state->devices_lock);
-	mutex_lock_uninterruptible(&device->input_lock);
-	file*stream=device->stream;
-	device->stream=NULL;
-	__atomic_store_n(&device->stream_ready,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&device->present,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&device->input_error,true,__ATOMIC_RELEASE);
-	mutex_unlock(&device->input_lock);
 	efi_console_notifications_clear(device);
-	file_unref(stream);
+	file_unref(device->stream);
 	free(device);
 }
 
