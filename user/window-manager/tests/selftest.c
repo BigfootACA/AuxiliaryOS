@@ -1030,6 +1030,12 @@ static void test_input_production_authorization(void){
 		"shell without focus");
 	wm_test_input_caller(&state,WM_TEST_DELEGATED_SHELL_UID,
 		WINDOW_GUI_CLIENT_GID,shell,touch,0,-ENOENT,"delegated shell without focus");
+	/* The application's field was left behind: its id stays, its grant does not. */
+	mock.count=0;
+	wm_test_focused_id=shell;
+	wm_test_input_caller(&state,0,0,shell,touch,0,0,"desktop after an application's input field");
+	check(wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,shell,KEY_BACK),
+		"a key typed on the desktop reaches it, not the application last typed into");
 	mock.count=0;
 	wm_test_focused_id=target;
 	wm_test_input_caller(&state,0,0,shell,touch,-EACCES,0,

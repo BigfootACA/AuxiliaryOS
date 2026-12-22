@@ -563,7 +563,9 @@ typedef struct shell_state{
 	size_t app_scope_capacity;
 	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
-	bool keyboard_focusable;
+	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried;
+	int64_t keyboard_focus_rev;
+	uint64_t keyboard_focus_input_ms;
 	uint64_t wm_attach_after;
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
@@ -11113,6 +11115,9 @@ static void shell_observe_window_event(
 			shell_shade_settle(state,state->shade_open,true);
 		}
 	}
+	/* Whatever takes the keys away, a dialog for one, the shell asks again after the next change. */
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&window==state->window)
+		state->keyboard_focused=false;
 	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
 		event->type==WINDOW_EVENT_TOUCH_DOWN){
 		struct wm_window_info*windows=NULL;
@@ -11384,15 +11389,25 @@ static void shell_update_keyboard_focus(shell_state*state){
 	if(!state->window||!state->wm_attached)return;
 	wanted=!state->locked&&!state->session_menu.active&&state->mobile_view!=SHELL_MOBILE_APP&&
 		(state->watch_mode||state->ui_mode==SHELL_MODE_MOBILE||state->ui_mode==SHELL_MODE_HANDHELD);
-	if(wanted==state->keyboard_focusable)return;
-	if(gui_window_client_set_keyboard_focusable(aux_lv_window_client(state->window),wanted)<0){
-		if(errno!=EBUSY&&errno!=EAGAIN)
-			fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
-		return;
+	if(wanted!=state->keyboard_focusable){
+		if(gui_window_client_set_keyboard_focusable(aux_lv_window_client(state->window),wanted)<0){
+			if(errno!=EBUSY&&errno!=EAGAIN)
+				fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
+			return;
+		}
+		state->keyboard_focusable=wanted;
+		state->keyboard_focused=false;
+		state->keyboard_focus_tried=false;
 	}
-	state->keyboard_focusable=wanted;
-	/* Refused under a modal or a lock screen, which keep the keys. */
-	if(wanted)(void)gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0);
+	if(!wanted||state->keyboard_focused)return;
+	/* A modal or a lock screen keeps the keys; ask again only once something has changed. */
+	if(state->keyboard_focus_tried&&state->keyboard_focus_rev==state->wm_scene_rev&&
+		state->keyboard_focus_input_ms==state->last_input_ms)return;
+	state->keyboard_focus_tried=true;
+	state->keyboard_focus_rev=state->wm_scene_rev;
+	state->keyboard_focus_input_ms=state->last_input_ms;
+	state->keyboard_focused=
+		gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)==0;
 }
 
 static int shell_dispatch(shell_state*state){

@@ -1961,26 +1961,18 @@ static int wm_target_focus_serial(wm_state*state,uint32_t id,uint64_t*serial){
 
 static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
 	gui_window_manager_status status;
-	wm_window_ref target={state->ime_target,state->ime_target_birth};
+	wm_window_ref target={0};
 	gui_window_manager_window window;
 	uint64_t focus_serial;
-	/* With no input method target, the shell's focused surface comes before its desktop window. */
-	if(!target.id&&state->shell_window_id&&
-		gui_window_client_manager_status(&state->manager,&status)==0&&
-		status.focused_id!=WINDOW_UAPI_ID_AUTO){
-		wm_window_ref focused={status.focused_id,0};
-		if(wm_manager_query_ref(state,focused,&window)==0&&window.owner_pid==state->shell_owner_pid)
-			target.id=status.focused_id,target.birth=window.birth;
-	}
-	if(!target.id)target.id=state->shell_window_id;
-	if(target.id&&!target.birth&&wm_manager_query_ref(state,target,&window)==0)
-		target.birth=window.birth;
+	if(state->ime_target_active)target=(wm_window_ref){state->ime_target,state->ime_target_birth};
+	/* Only the focused window can be given a key; the shell's is the answer when nothing is. */
 	if(!target.id){
 		if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
-		target.id=status.focused_id;
-		if(target.id&&!target.birth&&wm_manager_query_ref(state,target,&window)==0)
-			target.birth=window.birth;
+		target.id=status.focused_id!=WINDOW_UAPI_ID_AUTO&&status.focused_id?status.focused_id:
+			state->shell_window_id;
 	}
+	if(target.id&&!target.birth&&wm_manager_query_ref(state,target,&window)==0)
+		target.birth=window.birth;
 	if(!target.id||!target.birth){errno=ENOENT;return -1;}
 	if(wm_target_focus_serial(state,target.id,&focus_serial)<0)return -1;
 	state->manager.manager_target_id=target.id;
