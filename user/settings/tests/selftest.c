@@ -11,6 +11,7 @@
 #include"../ui.h"
 #include"../../notification/protocol.h"
 #include"../vibration.h"
+#include"../usb-gadget.h"
 #include"../errors.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
@@ -2240,6 +2241,41 @@ static bool enter_cutout_digits(settings_cutout_entry*entry,const char*digits){
 	return true;
 }
 
+static bool gadget_open_fails(const char*path,int chosen,bool read_only,int error){
+	int fd=settings_gadget_open(path,chosen,read_only);
+	if(fd>=0){close(fd);return false;}
+	return errno==error;
+}
+
+static void test_usb_images(void){
+	static const char path[]="/tmp/settings-gadget.img",other[]="/tmp/settings-gadget-other.img";
+	static const char alias[]="/tmp/settings-gadget-link",node[]="/tmp/settings-gadget-block";
+	int ro=-1,rw=-1,dir=-1,block=-1,fd=open(path,O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC,0600);
+	if(fd<0){check(false,"create the gadget image");return;}
+	(void)close(fd);
+	fd=open(other,O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC,0600);
+	if(fd>=0)(void)close(fd);
+	ro=open(path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&ro>=0&&settings_gadget_image(ro,true)==0,"a read-only descriptor backs a read-only LUN");
+	check(settings_gadget_image(ro,false)<0&&errno==EACCES,
+		"a read-only descriptor cannot back a writable LUN");
+	rw=settings_gadget_open(path,ro,false);
+	check(rw>=0&&settings_gadget_image(rw,false)==0,"the chosen image is reopened for a writable LUN");
+	check(gadget_open_fails(other,ro,false,ESTALE),"another file at the chosen path is refused");
+	check(symlink(path,alias)==0&&gadget_open_fails(alias,ro,true,ELOOP),"a link at the chosen path is refused");
+	dir=open("/tmp",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	check(dir>=0&&settings_gadget_image(dir,true)<0&&errno==EINVAL&&
+		gadget_open_fails("/tmp",dir,true,EINVAL),"a directory cannot back a LUN");
+	if(mknod(node,S_IFBLK|0600,makedev(241,7))==0)block=open(node,O_PATH|O_CLOEXEC);
+	check(block>=0&&settings_gadget_image(block,true)<0&&errno==EINVAL&&
+		gadget_open_fails(node,block,true,EINVAL),"a block inode outside /dev cannot back a LUN");
+	if(block>=0)close(block);
+	if(dir>=0)close(dir);
+	if(rw>=0)close(rw);
+	if(ro>=0)close(ro);
+	(void)unlink(node);(void)unlink(alias);(void)unlink(other);(void)unlink(path);
+}
+
 static void test_cutout_entry(void){
 	settings_cutout_entry entry={0};
 	shell_prefs prefs,original,applied;
@@ -3603,6 +3639,18 @@ static void test_window(void){
 	check(press(window,"Priority only")&&accessible_contains("Do not disturb: Priority only"),
 		"the DND priority mode is persisted by the service");
 	check(escape_to_home(window),"the notifications page goes back home");
+	{
+		settings_gadget gadget={.bus=-1,.subscription=-1};
+		settings_gadget_refresh(&gadget);
+		bool managed=ipcbus_view_type(settings_gadget_property(&gadget,GADGET_LUNS))==IPCBUS_TYPE_ARRAY;
+		settings_gadget_close(&gadget);
+		check(press(window,"USB Gadget")&&accessible_contains("Composition")&&
+			accessible_contains("Connection speed"),"USB Gadget shows the active link");
+		check(accessible_contains("Choose image")==managed&&
+			accessible_contains("Only an administrator")!=managed,
+			"USB controls appear only for a caller that may list the images");
+		check(escape_to_home(window),"USB Gadget goes back home");
+	}
 	test_vibration_idle_page(window);
 	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,
 		"escape on the home page quits");
@@ -3912,6 +3960,7 @@ int main(int argc,char**argv){
 	test_idle_lock_preferences();
 	test_pin_entry();
 	test_cutout_entry();
+	test_usb_images();
 	test_model();
 	test_live_information();
 	test_window();

@@ -654,6 +654,7 @@ $(O)/user/ktests/settings-selftest.o: \
 	$(O)/user/ktests/obj/user/settings/bluetooth.c.o \
 	$(O)/user/ktests/obj/user/settings/errors.c.o \
 	$(O)/user/ktests/obj/user/settings/vibration.c.o \
+	$(O)/user/ktests/obj/user/settings/usb-gadget.c.o \
 	$(O)/user/ktests/obj/user/settings/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

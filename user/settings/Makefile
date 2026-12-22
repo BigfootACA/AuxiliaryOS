@@ -10,6 +10,7 @@ target-user-settings-core += $(O)/user/settings/backlight.c.o
 target-user-settings-core += $(O)/user/settings/bluetooth.c.o
 target-user-settings-core += $(O)/user/settings/errors.c.o
 target-user-settings-core += $(O)/user/settings/vibration.c.o
+target-user-settings-core += $(O)/user/settings/usb-gadget.c.o
 target-user-settings-core += $(O)/user/settings/ui.c.o
 
 target-flags-user-settings += \

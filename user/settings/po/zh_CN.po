@@ -987,6 +987,122 @@ msgstr "不支持"
 msgid "Error %d"
 msgstr "错误 %d"
 
+#: user/settings/ui.c
+msgid "USB Gadget"
+msgstr "USB 设备模式"
+
+#: user/settings/ui.c
+msgid "Only an administrator can manage USB functions and disk images."
+msgstr "只有管理员可以管理 USB 功能与磁盘映像文件。"
+
+#: user/settings/ui.c
+msgid "Choose image"
+msgstr "选择映像文件"
+
+#: user/settings/ui.c
+msgid "Choose disk image"
+msgstr "选择磁盘映像文件"
+
+#: user/settings/ui.c
+msgid "Choose writable disk image"
+msgstr "选择可写入的磁盘映像文件"
+
+#: user/settings/ui.c
+msgid "Add image"
+msgstr "添加映像文件"
+
+#: user/settings/ui.c
+msgid "Eject"
+msgstr "弹出"
+
+#: user/settings/ui.c
+msgid "Remove"
+msgstr "移除"
+
+#: user/settings/ui.c
+msgid "Test composition"
+msgstr "试用组合"
+
+#: user/settings/ui.c
+msgid "Keep composition"
+msgstr "保留组合"
+
+#: user/settings/ui.c
+msgid "Selected"
+msgstr "已选择"
+
+#: user/settings/ui.c
+msgid "Suspended"
+msgstr "已暂停"
+
+#: user/settings/ui.c
+msgid "Composition"
+msgstr "功能组合"
+
+#: user/settings/ui.c
+msgid "Connection speed"
+msgstr "连接速度"
+
+#: user/settings/ui.c
+msgid "Last composition change"
+msgstr "上次更改组合"
+
+#: user/settings/ui.c
+msgid "Reconnect and confirm within 30 seconds. Otherwise the previous composition is restored."
+msgstr "请重新连接并在 30 秒内确认，否则会恢复先前的组合。"
+
+#: user/settings/ui.c
+msgid "Testing composition"
+msgstr "正在试用组合"
+
+#: user/settings/ui.c
+msgid "Composition change in progress"
+msgstr "正在切换组合"
+
+#: user/settings/ui.c
+msgid "USB functions"
+msgstr "USB 功能"
+
+#: user/settings/ui.c
+msgid "Try selected functions"
+msgstr "试用所选功能"
+
+#: user/settings/ui.c
+msgid "Reverts in 30 seconds unless confirmed."
+msgstr "若未确认，将在 30 秒后恢复。"
+
+#: user/settings/ui.c
+msgid "Mass storage"
+msgstr "大容量存储设备"
+
+#: user/settings/ui.c
+msgid "Read-only"
+msgstr "只读"
+
+#: user/settings/ui.c
+msgid "Writable"
+msgstr "可写入"
+
+#: user/settings/ui.c
+msgid "Removable"
+msgstr "可移除"
+
+#: user/settings/ui.c
+msgid "Fixed"
+msgstr "固定式"
+
+#: user/settings/ui.c
+msgid " · Ejected"
+msgstr " · 已弹出"
+
+#: user/settings/ui.c
+msgid "Disk image"
+msgstr "磁盘映像文件"
+
+#: user/settings/ui.c
+msgid "New LUN"
+msgstr "新增逻辑单元"
+
 #~ msgid "8 to 63 characters"
 #~ msgstr "8 到 63 个字符"
 

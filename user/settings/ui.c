@@ -10,7 +10,9 @@
 #include"errors.h"
 #include"../notification/protocol.h"
 #include"vibration.h"
+#include"usb-gadget.h"
 #include<gui/form-factor.h>
+#include<gui/file-chooser.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/bus.h>
 #include<gui/lvgl-material.h>
@@ -71,6 +73,7 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_STORAGE,
 	SETTINGS_VIEW_NOTIFICATIONS,
 	SETTINGS_VIEW_NOTIFICATION_CHANNEL,
+	SETTINGS_VIEW_USB,
 	SETTINGS_VIEW_COUNT,
 }settings_view_id;
 
@@ -130,6 +133,12 @@ typedef struct settings_ctx{
 	bool vibration_page_foreground;
 	bool vibration_scanning;
 	settings_bluetooth bluetooth;
+	settings_gadget usb;
+	gui_file_chooser_call*chooser;
+	int image_fd;
+	char image_path[GUI_FILE_CHOOSER_PATH_MAX];
+	unsigned functions;
+	bool editing_functions,read_only,removable;
 	struct{
 		const char*method;
 		char adapter[64],key[192];
@@ -257,6 +266,15 @@ static settings_view_id settings_parent_page(settings_view_id page);
 static void settings_save_focus(settings_view_id page);
 static void settings_focus_without_scroll(lv_obj_t*obj);
 
+static void settings_usb_clear(void){
+	if(settings_main.chooser)gui_file_chooser_cancel(settings_main.chooser);
+	if(settings_main.image_fd>=0)close(settings_main.image_fd);
+	settings_main.image_fd=-1;
+	settings_main.image_path[0]=0;
+	settings_main.editing_functions=false;
+	settings_gadget_close(&settings_main.usb);
+}
+
 static void settings_password_clear(void){
 	explicit_bzero(settings_main.password,sizeof(settings_main.password));
 	settings_main.password_overflow=false;
@@ -308,6 +326,7 @@ static void settings_open(settings_view_id page){
 		settings_save_focus(settings_main.page);
 	}
 	settings_view_id previous=settings_main.page;
+	if(previous==SETTINGS_VIEW_USB&&page!=SETTINGS_VIEW_USB)settings_usb_clear();
 	if(settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&page!=SETTINGS_VIEW_WIFI_PASSWORD)
 		settings_password_clear();
 	if(previous==SETTINGS_VIEW_VIBRATION&&page!=SETTINGS_VIEW_VIBRATION)
@@ -1275,6 +1294,7 @@ static void settings_page_home(lv_obj_t*root){
 	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
 	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
 	(void)settings_link(list,LV_SYMBOL_BLUETOOTH,_("Bluetooth"),NULL,SETTINGS_VIEW_BLUETOOTH);
+	(void)settings_link(list,LV_SYMBOL_USB,_("USB Gadget"),NULL,SETTINGS_VIEW_USB);
 	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("System"),NULL,SETTINGS_VIEW_SYSTEM);
 	(void)settings_link(list,SETTINGS_ICON_INFO,_("About"),NULL,SETTINGS_VIEW_ABOUT);
 }
@@ -1460,6 +1480,8 @@ static void settings_service_update(lv_timer_t*timer){
 	if(vibration_changed>0&&(settings_main.page==SETTINGS_VIEW_HOME||
 	   settings_main.page==SETTINGS_VIEW_VIBRATION))
 		settings_open(settings_main.page);
+	if(settings_main.page==SETTINGS_VIEW_USB&&settings_gadget_refresh(&settings_main.usb))
+		settings_open(SETTINGS_VIEW_USB);
 	if(settings_main.page==SETTINGS_VIEW_FIRMWARE||
 		settings_main.page==SETTINGS_VIEW_SECURITY)
 		settings_refresh_page(settings_main.page);
@@ -2409,6 +2431,186 @@ static void settings_page_notification_channel(lv_obj_t*root){
 		!channel->bypass_dnd,settings_notification_bypass_clicked);
 }
 
+static void usb_done(const char*operation,int result){
+	if(result<0)settings_status_error(operation,errno);
+	else settings_main.status[0]=0;
+	settings_open(SETTINGS_VIEW_USB);
+}
+
+static void usb_chosen(void*opaque,int error,const gui_file_chooser_result*result){
+	(void)opaque;
+	settings_main.chooser=NULL;
+	if(error==ECANCELED)return;
+	if(!error&&result&&result->count==1){
+		const gui_file_chooser_file*f=&result->files[0];
+		int fd=settings_gadget_open(f->path,f->fd,settings_main.read_only);
+		if(fd<0)error=errno;
+		else{
+			if(settings_main.image_fd>=0)close(settings_main.image_fd);
+			settings_main.image_fd=fd;
+			strlcpy(settings_main.image_path,f->path,sizeof(settings_main.image_path));
+			close(f->fd);
+			usb_done(_("Choose image"),0);
+			return;
+		}
+	}
+	if(result)for(size_t i=0;i<result->count;i++)close(result->files[i].fd);
+	errno=error?:EPROTO;
+	usb_done(_("Choose image"),-1);
+}
+
+static void usb_choose(lv_event_t*event){
+	struct gui_file_chooser_options options={.mode=GUI_FILE_CHOOSER_OPEN,
+		.title=settings_main.read_only?_("Choose disk image"):_("Choose writable disk image")};
+	(void)event;
+	if(settings_main.chooser)return;
+	settings_main.chooser=gui_file_chooser_request(settings_main.usb.bus,&options,usb_chosen,NULL);
+	if(!settings_main.chooser)usb_done(_("Choose image"),-1);
+}
+
+static void usb_option(lv_event_t*event){
+	bool*option=lv_event_get_user_data(event);
+	if(settings_main.chooser)return;
+	*option=!*option;
+	if(option==&settings_main.read_only&&settings_main.image_fd>=0&&
+	   settings_gadget_image(settings_main.image_fd,*option)<0){
+		close(settings_main.image_fd);settings_main.image_fd=-1;settings_main.image_path[0]=0;
+	}
+	settings_go(SETTINGS_VIEW_USB);
+}
+
+static void usb_add(lv_event_t*event){
+	(void)event;
+	int r=settings_gadget_add(&settings_main.usb,settings_main.image_fd,
+		settings_main.read_only,settings_main.removable);
+	if(!r){
+		close(settings_main.image_fd);settings_main.image_fd=-1;settings_main.image_path[0]=0;
+	}
+	usb_done(_("Add image"),r);
+}
+
+static void usb_eject(lv_event_t*event){
+	usb_done(_("Eject"),settings_gadget_lun(&settings_main.usb,true,(uintptr_t)lv_event_get_user_data(event)));
+}
+
+static void usb_remove(lv_event_t*event){
+	usb_done(_("Remove"),settings_gadget_lun(&settings_main.usb,false,(uintptr_t)lv_event_get_user_data(event)));
+}
+
+static void usb_toggle(lv_event_t*event){
+	settings_main.functions^=1U<<(uintptr_t)lv_event_get_user_data(event);
+	settings_main.editing_functions=true;
+	settings_go(SETTINGS_VIEW_USB);
+}
+
+static void usb_test(lv_event_t*event){
+	char names[256]="";
+	ipcbus_view functions=ipcbus_view_get(settings_gadget_property(&settings_main.usb,GADGET_LINK),"functions");
+	(void)event;
+	for(size_t i=0;i<ipcbus_view_count(functions)&&i<16;i++)if(settings_main.functions&(1U<<i)){
+		const char*name=ipcbus_view_key_at(functions,i,NULL);
+		if(!name||(names[0]&&strlcat(names,",",sizeof(names))>=sizeof(names))||
+			strlcat(names,name,sizeof(names))>=sizeof(names)){
+			errno=EOVERFLOW;usb_done(_("Test composition"),-1);return;
+		}
+	}
+	int r=settings_gadget_test(&settings_main.usb,names[0]?names:"none");
+	if(!r)settings_main.editing_functions=false;
+	usb_done(_("Test composition"),r);
+}
+
+static void usb_confirm(lv_event_t*event){
+	(void)event;
+	usb_done(_("Keep composition"),settings_gadget_confirm(&settings_main.usb));
+}
+
+static bool usb_flag(ipcbus_view map,const char*key){
+	bool value=false;
+	ipcbus_view_bool(ipcbus_view_get(map,key),&value);
+	return value;
+}
+
+static void usb_choice(lv_obj_t*list,const char*name,const char*state,bool selected,lv_event_cb_t cb,void*arg){
+	lv_obj_t*item=aux_m3_list_item(list,NULL,name,state);
+	aux_m3_list_item_set_selected(item,selected);
+	if(selected)(void)aux_m3_text(aux_m3_list_item_trailing(item),AUX_M3_TEXT_BODY,LV_SYMBOL_OK);
+	lv_obj_add_event_cb(item,cb,LV_EVENT_CLICKED,arg);
+}
+
+static const char*usb_state_label(const char*state){
+	if(!strcmp(state,"selected"))return _("Selected");
+	if(!strcmp(state,"configured"))return _("Configured");
+	if(!strcmp(state,"disabled"))return _("Disabled");
+	if(!strcmp(state,"suspended"))return _("Suspended");
+	return state;
+}
+
+/* usbd lists the images to administrators only; everyone else gets a status page. */
+static void settings_page_usb(lv_obj_t*root){
+	settings_gadget*g=&settings_main.usb;
+	lv_obj_t*page=settings_page_begin(root,_("USB Gadget"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	settings_gadget_refresh(g);
+	ipcbus_view link=settings_gadget_property(g,GADGET_LINK),sw=settings_gadget_property(g,GADGET_SWITCH);
+	ipcbus_view functions=ipcbus_view_get(link,"functions"),luns=settings_gadget_property(g,GADGET_LUNS);
+	const char*composition=ipcbus_view_string(settings_gadget_property(g,GADGET_COMPOSITION),NULL);
+	const char*speed=ipcbus_view_string(ipcbus_view_get(link,"speed"),NULL);
+	bool busy=usb_flag(sw,"testing")||usb_flag(sw,"pending");
+	bool managed=ipcbus_view_type(luns)==IPCBUS_TYPE_ARRAY;
+	int64_t error=0;
+	settings_static_item(list,NULL,_("Composition"),composition?:_("Unavailable"));
+	settings_static_item(list,NULL,_("Connection speed"),speed&&strcmp(speed,"unknown")?speed:_("Unknown"));
+	if(ipcbus_view_int(ipcbus_view_get(sw,"error"),&error)&&error)
+		settings_static_item(list,LV_SYMBOL_WARNING,_("Last composition change"),strerror(error));
+	if(busy){
+		const char*hint=_("Reconnect and confirm within 30 seconds. Otherwise the previous composition is restored.");
+		if(settings_gadget_can_confirm(g))
+			settings_action_item(list,NULL,_("Testing composition"),hint,_("Keep composition"),usb_confirm,NULL);
+		else settings_static_item(list,NULL,_("Composition change in progress"),NULL);
+	}
+	(void)aux_m3_section(page,_("USB functions"));
+	list=aux_m3_list(page);
+	if(!settings_main.editing_functions)settings_main.functions=0;
+	for(size_t i=0;i<ipcbus_view_count(functions)&&i<16;i++){
+		const char*name=ipcbus_view_key_at(functions,i,NULL);
+		const char*state=ipcbus_view_string(ipcbus_view_at(functions,i),NULL);
+		if(!state||!name)continue;
+		if(!settings_main.editing_functions&&strcmp(state,"disabled"))settings_main.functions|=1U<<i;
+		if(managed&&!busy)usb_choice(list,name,usb_state_label(state),settings_main.functions&(1U<<i),
+			usb_toggle,(void*)(uintptr_t)i);
+		else settings_static_item(list,NULL,name,usb_state_label(state));
+	}
+	if(managed&&!busy&&settings_main.editing_functions)
+		settings_action_item(list,NULL,_("Try selected functions"),_("Reverts in 30 seconds unless confirmed."),
+			_("Test composition"),usb_test,NULL);
+	(void)aux_m3_section(page,_("Mass storage"));
+	list=aux_m3_list(page);
+	if(!managed){
+		settings_static_item(list,NULL,_("Only an administrator can manage USB functions and disk images."),NULL);
+		return;
+	}
+	for(size_t i=0;i<ipcbus_view_count(luns);i++){
+		ipcbus_view lun=ipcbus_view_at(luns,i);
+		int64_t id;
+		if(!ipcbus_view_int(ipcbus_view_get(lun,"lun"),&id)||id<0||id>=16)continue;
+		bool ro=usb_flag(lun,"read_only"),removable=usb_flag(lun,"removable"),ejected=usb_flag(lun,"ejected");
+		char title[96];
+		snprintf(title,sizeof(title),"LUN %lld · %s · %s%s",(long long)id,ro?_("Read-only"):_("Writable"),
+			removable?_("Removable"):_("Fixed"),ejected?_(" · Ejected"):"");
+		const char*path=ipcbus_view_string(ipcbus_view_get(lun,"path"),NULL);
+		void*arg=(void*)(uintptr_t)id;
+		lv_obj_t*item=settings_action_item(list,NULL,title,path,_("Remove"),usb_remove,arg);
+		if(removable&&!ejected){
+			lv_obj_t*button=aux_m3_button(aux_m3_list_item_trailing(item),AUX_M3_BUTTON_TEXT,NULL,_("Eject"));
+			lv_obj_add_event_cb(button,usb_eject,LV_EVENT_CLICKED,arg);
+		}
+	}
+	usb_choice(list,_("Read-only"),NULL,settings_main.read_only,usb_option,&settings_main.read_only);
+	usb_choice(list,_("Removable"),NULL,settings_main.removable,usb_option,&settings_main.removable);
+	settings_action_item(list,NULL,_("Disk image"),settings_main.image_path,_("Choose image"),usb_choose,NULL);
+	if(settings_main.image_fd>=0)settings_action_item(list,NULL,_("New LUN"),NULL,_("Add image"),usb_add,NULL);
+}
+
 static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_HOME]=settings_page_home,
 	[SETTINGS_VIEW_THEME]=settings_page_theme,
@@ -2427,6 +2629,7 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_VIBRATION]=settings_page_vibration,
 	[SETTINGS_VIEW_NETWORK]=settings_page_network,
 	[SETTINGS_VIEW_BLUETOOTH]=settings_page_bluetooth,
+	[SETTINGS_VIEW_USB]=settings_page_usb,
 	[SETTINGS_VIEW_SYSTEM]=settings_page_system,
 	[SETTINGS_VIEW_ABOUT]=settings_page_about,
 	[SETTINGS_VIEW_WIFI]=settings_page_wifi,
@@ -2744,6 +2947,8 @@ int settings_ui_init(const settings_ui_config*config){
 	__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	memset(&settings_main,0,sizeof(settings_main));
 	settings_main.bluetooth.bus=-1;
+	settings_main.usb=(settings_gadget){.bus=-1,.subscription=-1};
+	settings_main.image_fd=-1;settings_main.read_only=settings_main.removable=true;
 	settings_main.preferences=config->preferences?config->preferences:&settings_preferences;
 	settings_main.preferences_opaque=config->preferences_opaque;
 	shell_prefs_init(&settings_main.prefs);
@@ -2794,6 +2999,7 @@ void settings_ui_destroy(void){
 	settings_vibration_destroy();
 	settings_vibration_set_foreground_check(NULL);
 	settings_vibration_set_intensity_policy(NULL,NULL);
+	settings_usb_clear();
 	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
 	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
 	if(settings_main.ime_visible){
