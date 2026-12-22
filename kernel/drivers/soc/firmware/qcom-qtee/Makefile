@@ -7,6 +7,7 @@ target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/keymint-input.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/keymint-source.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/metadata.c.o
+target-kernel-drivers-soc-firmware += $(if $(CONFIG_F2FS_FS),$(O)/kernel/drivers/soc/firmware/qcom-qtee/fbe-options.c.o)
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/sqlite-ro.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/sp-crypto.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/gpese.c.o

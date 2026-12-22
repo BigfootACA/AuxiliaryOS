@@ -150,6 +150,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/userdata-keymint-runtim
 target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/userdata-keymint-oracle-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/qcom-fbe-unlock-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/fbe-ce-gate-selftest.c.o)
+target-kernel-tests-drivers += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/drivers/fbe-options-selftest.c.o)
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o

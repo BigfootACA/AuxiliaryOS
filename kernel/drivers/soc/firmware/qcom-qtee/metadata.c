@@ -29,7 +29,6 @@ struct optical_super;
 
 /* Where the read-only userdata is mounted, and the generic interface that unlocks CE. */
 #define FBE_ROOT "/android-data"
-#define FBE_IPCBUS_PATH "/system/storage/AndroidData"
 #define FBE_PIN_MAX 32U
 
 /* Program the metadata key into one ICE slot and expose userdata as a view with
@@ -98,14 +97,17 @@ static int capture_wrapped(void*data,const uint8_t*wrapped,size_t size){
 	return 0;
 }
 
-/* With qcom_ufs.key_handoff=1, keep a copy of each converted wrapped key for the next OS. A failure
- * there only loses the handoff, never the AuxOS view. */
-static void handoff_key(const char*label,const uint8_t*wrapped,size_t size,const uint8_t key_id[16]){
-	uint32_t role=!strcmp(label,"de-system")?UFS_KEY_ROLE_DE_SYSTEM:!strcmp(label,"de-user0")?UFS_KEY_ROLE_DE_USER0:
+/* What each wrapped key of the view is for, so that a handoff can name it to the next OS. */
+static struct fbe_key_name{
+	uint32_t role;
+	uint8_t key_id[16];
+}key_names[BLK_CRYPTO_READONLY_MAX_FBE_KEYS];
+
+static void name_key(unsigned idx,const char*label,const uint8_t key_id[16]){
+	if(idx>=ARRAY_SIZE(key_names))return;
+	key_names[idx].role=!strcmp(label,"de-system")?UFS_KEY_ROLE_DE_SYSTEM:!strcmp(label,"de-user0")?UFS_KEY_ROLE_DE_USER0:
 		!strcmp(label,"ce-user0")?UFS_KEY_ROLE_CE_USER0:0;
-	if(!role||!qcom_ufs_key_handoff_enabled())return;
-	int r=qcom_ufs_key_handoff_add(role,wrapped,size,key_id);
-	if(r)log_warn("key handoff %s r=%d",label,r);
+	memcpy(key_names[idx].key_id,key_id,sizeof(key_names[idx].key_id));
 }
 
 /* Common tail once the 100-byte ephemeral wrapped FBE key is in hand (from the
@@ -123,12 +125,12 @@ static int install_fbe_wrapped(qcom_keymint_metadata*m,blk_crypto_readonly*v,
 	if(r){log_error("FBE %s derive_sw_secret r=%d",label,r);goto out;}
 	r=fscrypt_key_identifier(sw_secret,sizeof(sw_secret),key_id);
 	if(r)goto out;
-	handoff_key(label,fbe_wrapped,fbe_len,key_id);
 	r=blk_crypto_readonly_init_fbe_key(v,fbe_wrapped,fbe_len,&idx,&blk_key);
 	if(!r)r=qcom_ufs_readonly_bind_fbe(m->disk,blk_key);
 	if(!r)r=blk_crypto_readonly_start_fbe_key(v,idx);
 	log_debug("FBE slot start label=%s idx=%u r=%d",label,idx,r);
 	if(!r)r=f2fs_fscrypt_key_add_hw_wrapped(super,sw_secret,sizeof(sw_secret),blk_key,NULL,NULL);
+	if(!r)name_key(idx,label,key_id);
 out:
 	crypto_memzero(sw_secret,sizeof(sw_secret));
 	crypto_memzero(key_id,sizeof(key_id));
@@ -417,6 +419,7 @@ static int fbe_unlock_locked(const char*pin){
 			__atomic_store_n(&userdata.unlocked,true,__ATOMIC_RELEASE);
 			__atomic_store_n(&userdata.last_error,0,__ATOMIC_RELEASE);
 			log_info("user 0 CE unlocked and mounted read-only on %s",FBE_ROOT);
+			qcom_fbe_state_changed();
 			return 0;
 		}
 	}
@@ -450,6 +453,10 @@ int qcom_fbe_unlock(const char*pin){
 	int r;
 	if(!pin)return EINVAL;
 	if((r=mutex_trylock(&ce_lock))!=0)return r;
+	if(qcom_fbe_frozen()){
+		mutex_unlock(&ce_lock);
+		return EBUSY;
+	}
 	if(!unlock_wq&&!(unlock_wq=alloc_ordered_workqueue("fbe-unlock",0))){
 		r=errno?:ENOMEM;
 		mutex_unlock(&ce_lock);
@@ -503,10 +510,12 @@ static int userdata_register_bus(void){
 	 */
 	if(!r&&!userdata.unlock_method)r=ipcbus_kmethod_create_mode(FBE_IPCBUS_PATH,"Unlock",IPCBUS_REG_SECRET,0555,
 		userdata_unlock_call,NULL,&userdata.unlock_method);
+	if(!r)r=qcom_fbe_options_register();
 	return r;
 }
 
 static void userdata_unregister_bus(void){
+	qcom_fbe_options_unregister();
 	if(userdata.unlock_method){ipcbus_kmethod_destroy(userdata.unlock_method);userdata.unlock_method=NULL;}
 	if(userdata.error_prop){ipcbus_kproperty_destroy(userdata.error_prop);userdata.error_prop=NULL;}
 	if(userdata.state_prop){ipcbus_kproperty_destroy(userdata.state_prop);userdata.state_prop=NULL;}
@@ -624,9 +633,9 @@ static int rebuild_writable_locked(void){
 		pos+=writable.entries[i].count;
 	}
 	uint32_t merged=total?merge_ranges(all,pos):0;
-	int r=0;
-	if(merged>UFS_KEY_HANDOFF_WRITE_MAX)r=ENOSPC;
-	else if(!(r=qcom_ufs_key_handoff_writable(all,merged))){
+	/* The end of the partition is checked when a handoff fills the page. */
+	int r=qcom_ufs_key_handoff_validate_ranges(all,merged,(uint64_t)UINT32_MAX+1U);
+	if(!r){
 		if(merged)memcpy(writable.ranges,all,merged*sizeof(*all));
 		writable.count=merged;
 	}
@@ -686,7 +695,10 @@ static void userdata_on_pinned_map(gendisk*disk,file*fo,bool active){
 		if(writable.entries[i].disk==disk){slot=&writable.entries[i];break;}
 		if(!slot&&!writable.entries[i].disk)slot=&writable.entries[i];
 	}
-	if(!slot){r=ENOSPC;free(copy);}
+	/* Switched off since the check above, and the table is empty already. */
+	bool off=!qcom_ufs_key_handoff_write_enabled();
+	if(off)free(copy);
+	else if(!slot){r=ENOSPC;free(copy);}
 	else{
 		writable_map_entry prev=*slot;
 		slot->disk=disk;slot->ranges=copy;slot->count=merged_one;
@@ -695,11 +707,56 @@ static void userdata_on_pinned_map(gendisk*disk,file*fo,bool active){
 		else free(prev.ranges);
 	}
 	mutex_unlock(&writable.lock);
-	if(!r)log_info("%s: %u ranges writable for next OS (%zu blocks, %zu holes)",
+	if(!r&&!off)log_info("%s: %u ranges writable for next OS (%zu blocks, %zu holes)",
 		disk->name,merged_one,count,holes);
 out:
 	if(r)log_warn("%s stays read-only: %s",disk->name,strerror(r));
 	free(found);free(sorted);free(map.blocks);
+}
+
+void qcom_fbe_writable_clear(void){
+	mutex_lock_uninterruptible(&writable.lock);
+	for(size_t i=0;i<ARRAY_SIZE(writable.entries);i++)free(writable.entries[i].ranges);
+	memset(writable.entries,0,sizeof(writable.entries));
+	writable.count=0;
+	mutex_unlock(&writable.lock);
+}
+
+bool qcom_fbe_mounted(void){
+	return __atomic_load_n(&userdata.mounted,__ATOMIC_ACQUIRE);
+}
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+int(*qcom_fbe_test_fill)(void);
+#endif
+
+/* With ce_lock held: the metadata key first, then every key the view decrypts with. */
+static int fill_keys_locked(void){
+	const blk_crypto_readonly*v=userdata.view;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(qcom_fbe_test_fill)return qcom_fbe_test_fill();
+#endif
+	if((!userdata.mounted&&!userdata.internal_root)||!v||!userdata.metadata.disk)return ENODEV;
+	int r=qcom_ufs_key_handoff_disk(userdata.metadata.disk);
+	if(!r)r=qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,v->key.bytes,v->key.size,NULL);
+	for(unsigned i=0;!r&&i<v->fbe_count&&i<ARRAY_SIZE(key_names);i++){
+		if(!key_names[i].role)continue;
+		if(key_names[i].role==UFS_KEY_ROLE_CE_USER0&&!userdata.unlocked)continue;
+		r=qcom_ufs_key_handoff_add(key_names[i].role,v->fbe_keys[i].bytes,v->fbe_keys[i].size,key_names[i].key_id);
+	}
+	if(r||!qcom_ufs_key_handoff_write_enabled())return r;
+	mutex_lock_uninterruptible(&writable.lock);
+	r=qcom_ufs_key_handoff_writable(writable.ranges,writable.count);
+	mutex_unlock(&writable.lock);
+	return r;
+}
+
+int qcom_fbe_fill_keys(void){
+	int r=mutex_trylock(&ce_lock);
+	if(r)return r;
+	r=fill_keys_locked();
+	mutex_unlock(&ce_lock);
+	return r;
 }
 
 /* The mount and UFS firewall stay strictly read-only; writes are always refused with EROFS. */
@@ -732,10 +789,22 @@ static void userdata_release(void*source){
 	}
 	userdata.root=NULL;
 	userdata.mounted=false;
+	/* From here on no handoff finds the keys, and one that has them already fails. */
+	blk_crypto_readonly*view=userdata.view;
+	qcom_keymint_metadata metadata=userdata.metadata;
+	userdata.view=NULL;
+	userdata.metadata.disk=NULL;
+	crypto_memzero(key_names,sizeof(key_names));
+	qcom_fbe_keys_gone();
 	mutex_unlock(&ce_lock);
-	int r=userdata.view?view_finish(&userdata.metadata,userdata.view,true,0):0;
-	if(userdata.metadata.disk&&!userdata.metadata.retained)blk_disk_put(userdata.metadata.disk);
+	int r=view?view_finish(&metadata,view,true,0):0;
+	if(metadata.disk&&!metadata.retained)blk_disk_put(metadata.disk);
 	log_debug("userdata view released r=%d",r);
+}
+
+static void join_handoffs(void){
+	int r=qcom_fbe_handoff_register();
+	if(r)log_warn("no userdata keys for the next OS: %s",strerror(r));
 }
 
 /* Stage Android userdata: when CE unlock is required (m->ce_probe), nothing is
@@ -785,6 +854,7 @@ static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metada
 			return r;
 		}
 		m->disk=NULL;
+		join_handoffs();
 		log_info("CE locked: %s kept unmounted until unlock via %s",FBE_ROOT,FBE_IPCBUS_PATH);
 		return 0;
 	}
@@ -797,6 +867,7 @@ static int publish_userdata(qcom_qtee_session*s,uint32_t hal,qcom_keymint_metada
 		/* Transfer the disk reference to the mount. */
 		m->disk=NULL;
 		(void)userdata_register_bus();
+		join_handoffs();
 		log_info("DE ready on %s",FBE_ROOT);
 	}else{
 		__atomic_store_n(&userdata.last_error,r,__ATOMIC_RELEASE);
@@ -873,11 +944,6 @@ int qcom_keymint_fbe_probe(qcom_qtee_session*s,uint32_t hal,void*data,const uint
 	blk_crypto_readonly*v=NULL;
 	bool bound=false;
 	int r=view_start(m,wrapped,size,&v,&bound);
-	if(!r&&qcom_ufs_key_handoff_enabled()){
-		int h=qcom_ufs_key_handoff_disk(m->disk);
-		if(!h)h=qcom_ufs_key_handoff_add(UFS_KEY_ROLE_METADATA,wrapped,size,NULL);
-		if(h)log_warn("key handoff metadata r=%d",h);
-	}
 	if(!r){
 		r=publish_userdata(s,hal,m,v,bound);
 		if(!r)return 0;
