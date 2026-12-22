@@ -438,7 +438,7 @@ static bool vblk_irq(virtio_queue*vq){
 	}
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
 	if(broken)virtio_reset_device(vq->vdev);
-	if(request_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
+	if(request_done&&sched_is_enabled())blk_queue_io_completion(&blk->completion_work);
 	return true;
 }
 

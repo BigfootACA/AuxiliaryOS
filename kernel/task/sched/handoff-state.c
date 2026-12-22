@@ -4,12 +4,27 @@
 
 bool sched_handoff_requested_locked(task*t){
 	sched_handoff*handoff=sched_active_handoff;
-	return handoff&&t!=handoff->owner&&handoff->state>=SCHED_HANDOFF_FREEZING;
+	return handoff&&t!=handoff->owner&&handoff->state>=SCHED_HANDOFF_FREEZING&&(!t->handoff_late||handoff->late_released);
+}
+
+/* Only late workers are left and none has an item in hand: wake them to freeze. */
+static void release_late_locked(sched_handoff*handoff){
+	handoff->late_released=true;
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t==handoff->owner||!t->handoff_late||!t->handoff_waitable)continue;
+		if(t->state!=TASK_SLEEP&&t->state!=TASK_UNINTERRUPT)continue;
+		wait_queue_remove_task_locked(t);
+		sched_enqueue_locked(t);
+	}while((l=list_next(l)));
 }
 
 bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
 	handoff->blocking_task=0;
 	handoff->blocking_reason=SCHED_HANDOFF_BLOCK_NONE;
+	bool late=false;
+	pid_t late_busy=0;
 	list*l;
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
@@ -27,13 +42,23 @@ bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
 		/* Job control stopped this task at the signal-return boundary. Its
 		 * saved context is already off CPU; keep the stop across rollback. */
 		if(t->state==TASK_STOPPED&&t->queue_kind==TASK_QUEUE_NONE&&list_queue_empty(&t->wait_entries))t->handoff_frozen=true;
+		if(t->handoff_late&&!handoff->late_released){
+			late=true;
+			bool idle=!t->handoff_busy&&t->handoff_waitable&&(t->state==TASK_SLEEP||t->state==TASK_UNINTERRUPT);
+			if(!idle)late_busy=t->pid;
+			continue;
+		}
 		if(!t->handoff_frozen){
 			handoff->blocking_task=t->pid;
 			handoff->blocking_reason=SCHED_HANDOFF_BLOCK_UNFROZEN;
 			return false;
 		}
 	}while((l=list_next(l)));
-	return true;
+	if(!late)return true;
+	handoff->blocking_task=late_busy;
+	handoff->blocking_reason=SCHED_HANDOFF_BLOCK_UNFROZEN;
+	if(!late_busy)release_late_locked(handoff);
+	return false;
 }
 
 bool sched_handoff_cpus_ready_locked(sched_handoff*handoff){

@@ -17,6 +17,8 @@ struct sched_handoff{
 	sched_cpu_stop_callback cpu_stop;
 	void*cpu_stop_context;
 	bool stop_requested;
+	/* Everything else is frozen and the late workers are idle: they freeze too. */
+	bool late_released;
 	pid_t blocking_task;
 	sched_handoff_blocking_reason blocking_reason;
 };

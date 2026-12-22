@@ -21,7 +21,9 @@
  * the highest priority. An item that blocks for long, such as a transfer
  * with no timeout, belongs on a queue of its own from alloc_workqueue().
  * An ordered queue runs one item at a time, in the order they were queued.
- * Workers stop for a handoff freeze wherever they wait.
+ * Workers stop for a handoff freeze wherever they wait. Those of a
+ * WQ_FREEZE_LATE queue, which others wait on for I/O to complete, only once
+ * everything else has stopped and none of them is running an item.
  */
 #ifndef _KERNEL_TASK_WORKQUEUE_H
 #define _KERNEL_TASK_WORKQUEUE_H
@@ -60,6 +62,7 @@ struct delayed_work{
 
 #define WQ_ORDERED 0x1
 #define WQ_HIGHPRI 0x2
+#define WQ_FREEZE_LATE 0x4
 
 #define INIT_WORK(_w,_fn) do{\
 	*(_w)=(work_struct){.func=(_fn)};\

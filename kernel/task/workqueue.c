@@ -340,6 +340,7 @@ static int worker_main(void*arg){
 		wq->running[slot.index]=work;
 		wq->running_seq[slot.index]=work->seq;
 		spinlock_unlock_irqrestore(&work_lock,flags);
+		__atomic_store_n(&task_current()->handoff_busy,true,__ATOMIC_RELEASE);
 #ifdef CONFIG_FULL_SELFTEST
 		if(unlikely(work_test_run_hook))work_test_run_hook(work,true);
 #endif
@@ -347,6 +348,7 @@ static int worker_main(void*arg){
 #ifdef CONFIG_FULL_SELFTEST
 		if(unlikely(work_test_run_hook))work_test_run_hook(work,false);
 #endif
+		__atomic_store_n(&task_current()->handoff_busy,false,__ATOMIC_RELEASE);
 		sched_handoff_checkpoint();
 		flags=spinlock_lock_irqsave(&work_lock);
 		wq->running[slot.index]=NULL;
@@ -373,6 +375,7 @@ static int workers_start(workqueue*wq,unsigned count){
 			free(slot);
 			return errno?:ENOMEM;
 		}
+		t->handoff_late=(wq->flags&WQ_FREEZE_LATE)!=0;
 		{
 			uintn_t flags=spinlock_lock_irqsave(&work_lock);
 			wq->workers[i]=t;

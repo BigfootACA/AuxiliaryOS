@@ -414,7 +414,8 @@ static void blk_ensure_workqueue(
 	}
 	*retry_after=now+BLK_WORKQUEUE_RETRY_MS;
 	spinlock_unlock_irqrestore(&blk_workqueue_retry_lock,flags);
-	if(!(wq=alloc_workqueue(name,WQ_HIGHPRI,workers))){
+	/* A handoff freeze waits for I/O in flight, which these carry to its end. */
+	if(!(wq=alloc_workqueue(name,WQ_HIGHPRI|WQ_FREEZE_LATE,workers))){
 		log_warn("block: cannot allocate %s worker: %s; retrying after %u ms",
 			name,strerror(errno),BLK_WORKQUEUE_RETRY_MS);
 		return;
@@ -446,6 +447,11 @@ static void blk_queue_schedule(request_queue*q){
 static void blk_queue_complete(request_queue*q){
 	workqueue*wq=__atomic_load_n(&blk_complete_wq,__ATOMIC_ACQUIRE);
 	queue_work(wq?:system_wq,&q->complete_work);
+}
+
+void blk_queue_io_completion(work_struct*work){
+	workqueue*wq=__atomic_load_n(&blk_complete_wq,__ATOMIC_ACQUIRE);
+	queue_work(wq?:system_wq,work);
 }
 
 static void blk_queue_progress(request_queue*q){

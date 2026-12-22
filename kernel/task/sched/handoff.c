@@ -110,7 +110,7 @@ int sched_handoff_request_freeze(sched_handoff*handoff){
 		list*l;
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
-			if(t==handoff->owner||!t->handoff_waitable)continue;
+			if(t==handoff->owner||!t->handoff_waitable||t->handoff_late)continue;
 			if(t->state!=TASK_SLEEP&&t->state!=TASK_UNINTERRUPT)continue;
 			wait_queue_remove_task_locked(t);
 			sched_enqueue_locked(t);

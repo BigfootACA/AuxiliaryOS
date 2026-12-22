@@ -306,7 +306,7 @@ int qcom_sdhci_init_work(qcom_sdhci *sdhci)
 {
 	INIT_WORK(&sdhci->prepare_work,qcom_prepare_work);
 	INIT_WORK(&sdhci->complete_work,qcom_complete_work);
-	sdhci->request_wq=alloc_ordered_workqueue("sdhci-msm",WQ_HIGHPRI);
+	sdhci->request_wq=alloc_ordered_workqueue("sdhci-msm",WQ_HIGHPRI|WQ_FREEZE_LATE);
 	return sdhci->request_wq?0:(errno?:ENOMEM);
 }
 

@@ -304,6 +304,9 @@ struct task{
 	bool handoff_frozen;
 	/* An explicitly freezable wait can be woken to reach its safe checkpoint. */
 	bool handoff_waitable;
+	/* A WQ_FREEZE_LATE worker, and whether it is running an item. */
+	bool handoff_late;
+	bool handoff_busy;
 	// first wait queue this task is blocked on, retained for diagnostics
 	wait_queue*waiting;
 	// all active wait subscriptions, including the embedded legacy entry
