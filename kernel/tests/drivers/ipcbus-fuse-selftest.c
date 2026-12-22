@@ -48,6 +48,9 @@ static int call_as(const char *path, const char *name, const void *request,
 	ipcbus_kcall kc={.req=request,.req_len=request_len,.kreply=reply,
 		.cap=sizeof(reply),.cred=&cred};
 	kc.who.uid=uid;
+	kc.who.ruid=uid;
+	kc.who.caps=caps;
+	kc.who.initial_user_namespace=true;
 	if(t)kc.who.pid=kc.who.tgid=t->pid;
 	int r=ipcbus_call_lookup(path,name,&cred,&m);
 	if(!r){
@@ -284,8 +287,13 @@ static int fuse_selftest(void){
 			if (!length)
 				check(call_as(owned_path, "Abort", data, length,
 					      9999, 1ULL << NS_CAP_SYS_ADMIN,
+					      &reply_length) == EACCES,
+				      "CAP_SYS_ADMIN alone does not pass the owner-only method");
+			if (!length)
+				check(call_as(owned_path, "Abort", data, length,
+					      9999, 1ULL << NS_CAP_SYS_ADMIN | 1ULL << NS_CAP_IPC_OWNER,
 					      &reply_length) == 0,
-				      "non-root CAP_SYS_ADMIN can abort another user's connection");
+				      "CAP_SYS_ADMIN with IPC access can abort another user's connection");
 			if (!length)
 				check(call_as(owned_path, "Abort", data, length,
 					      4321, 0, &reply_length) == 0,

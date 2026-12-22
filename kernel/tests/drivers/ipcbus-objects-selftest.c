@@ -266,8 +266,8 @@ static void trust_tests(void){
 		.methods=methods,.nmethods=ARRAY_SIZE(methods),.changed_mode=0400,
 	};
 	kobject_bus*bus=NULL;
-	ipcbus_kconn*c1=NULL,*c2=NULL,*c3=NULL,*c4=NULL;
-	ipcbus_ksub*sub1=NULL,*sub2=NULL,*prefix1=NULL,*prefix2=NULL;
+	ipcbus_kconn*c1=NULL,*c2=NULL,*c3=NULL,*c4=NULL,*c5=NULL;
+	ipcbus_ksub*sub1=NULL,*sub2=NULL,*prefix1=NULL,*prefix2=NULL,*prefix3=NULL;
 	ipcbus_entry*entry=NULL;
 	ipcbus_writer w;
 	unsigned mode=0;
@@ -300,8 +300,13 @@ static void trust_tests(void){
 		self->euid=1234;
 		self->aux_role=AUX_ROLE_NONE;
 		check(!ipcbus_policy_allows("/kernel/device/late")&&
+			!ipcbus_policy_allows("/kernel/driver/late")&&!ipcbus_policy_allows("/kernelx/late"),
+			"userspace without a grant cannot claim a name");
+		self->cap_effective|=1ULL<<NS_CAP_SYS_ADMIN;
+		check(!ipcbus_policy_allows("/kernel/device/late")&&
 			!ipcbus_policy_allows("/kernel/driver/late")&&ipcbus_policy_allows("/kernelx/late"),
 			"userspace cannot squat on reserved names before lazy publication");
+		self->cap_effective=1ULL<<NS_CAP_SYSLOG;
 		check(!ipcbus_policy_may_activate("/desktop/wm"),
 			"an ordinary caller cannot start a service under another owner's prefix");
 		self->aux_role=AUX_ROLE_MANAGER;
@@ -309,6 +314,7 @@ static void trust_tests(void){
 			!ipcbus_policy_may_activate("/kernel/device/late"),
 			"the manager can register declared user activators but not kernel prefixes");
 		self->euid=0;
+		self->cap_effective=NS_CAP_FULL;
 		check(!ipcbus_policy_allows("/kernel/device/root"),
 			"host root cannot publish under a kernel-reserved name");
 		self->mm=saved_mm;
@@ -371,26 +377,35 @@ static void trust_tests(void){
 			security_subject_capture(task_current(),&user.security);
 			check(ipcbus_perm_change(entry,&entry->prop->perm,&cred,IPCBUS_PERM_MODE,0,0,0666,NULL,0)==EPERM,
 				"userspace cannot change permissions on a kernel-owned object");
-			check(!ipcbus_policy_may_hold(entry,&user)&&ipcbus_policy_may_hold(entry,&cred),
-				"no user policy grants replacement of a kernel-owned name, root keeps it");
+			cred.caps=NS_CAP_FULL;
+			check(!ipcbus_policy_may_hold(entry,&user)&&!ipcbus_policy_may_hold(entry,&cred),
+				"no user credential grants replacement of a kernel-owned name");
 			check(!ipcbus_kconn_create(0,&c1)&&!ipcbus_kconn_create(0,&c2)&&
 				!ipcbus_kconn_watch(c1,"/kernel/test/ipcbus-trust","Owner",1,&sub1)&&
 				!ipcbus_kconn_watch(c2,"/kernel/test/ipcbus-trust","Owner",2,&sub2),
 				"watch one caller-sensitive property from two callers");
 			check(!ipcbus_kconn_create(0,&c3)&&!ipcbus_kconn_create(0,&c4)&&
+				!ipcbus_kconn_create(0,&c5)&&
+				!ipcbus_kconn_subscribe_ex(c5,"/kernel/test/ipcbus-trust",NULL,
+					IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,5,&prefix3)&&
 				!ipcbus_kconn_subscribe_ex(c3,"/kernel/test/ipcbus-trust",NULL,
 					IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,3,&prefix1)&&
 				!ipcbus_kconn_subscribe_ex(c4,"/kernel/test/ipcbus-trust",NULL,
 					IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,4,&prefix2),
 				"watch the same property through a prefix from two callers");
-			if(c1&&c2&&sub1&&sub2&&c3&&c4&&prefix1&&prefix2){
-				drain(c1);drain(c2);drain(c3);drain(c4);
+			if(c1&&c2&&sub1&&sub2&&c3&&c4&&c5&&prefix1&&prefix2&&prefix3){
+				drain(c1);drain(c2);drain(c3);drain(c4);drain(c5);
 				((ipcbus_sub*)sub1)->read_ctx.uid=1111;((ipcbus_sub*)sub1)->cred.uid=1111;
 				((ipcbus_sub*)sub2)->read_ctx.uid=2222;((ipcbus_sub*)sub2)->cred.uid=2222;
 				((ipcbus_sub*)prefix1)->read_ctx.uid=3333;((ipcbus_sub*)prefix1)->cred.uid=3333;
 				((ipcbus_sub*)prefix2)->read_ctx.uid=4444;((ipcbus_sub*)prefix2)->cred.uid=4444;
+				((ipcbus_sub*)prefix1)->cred.caps=((ipcbus_sub*)prefix2)->cred.caps=0;
+				/* A third prefix watcher keeps IPC access through the revocation below. */
+				((ipcbus_sub*)prefix3)->read_ctx.uid=5555;((ipcbus_sub*)prefix3)->cred.uid=5555;
+				((ipcbus_sub*)prefix3)->cred.caps=1ULL<<NS_CAP_IPC_OWNER;
 				check(!kobject_bus_update(bus,0),"publish a caller-sensitive change");
-				int64_t a=0,b=0,c=0,d=0;
+				int64_t a=0,b=0,c=0,d=0,e=0;
+				check(!recv_changed(c5,&e,-1)&&e==5555,"the IPC owner prefix watcher gets its own value");
 				check(!recv_changed(c1,&a,-1)&&a==1111,"first watcher gets its own value");
 				check(!recv_changed(c2,&b,-1)&&b==2222,"second watcher does not reuse the first payload");
 				check(!recv_changed(c3,&c,-1)&&c==3333,"first prefix watcher gets its own value");
@@ -401,16 +416,19 @@ static void trust_tests(void){
 					"revoked watchers receive no refreshed value");
 				check(recv_changed(c3,&c,0)==EAGAIN&&recv_changed(c4,&d,0)==EAGAIN,
 					"revoked prefix watchers receive no refreshed value");
+				check(!recv_changed(c5,&e,-1)&&e==5555,"CAP_IPC_OWNER still receives the revoked property");
 				(void)ipcbus_perm_change(entry,&entry->prop->perm,NULL,IPCBUS_PERM_MODE,0,0,0444,NULL,0);
 			}
 			if(prefix1)ipcbus_ksub_destroy(prefix1);
 			if(prefix2)ipcbus_ksub_destroy(prefix2);
+			if(prefix3)ipcbus_ksub_destroy(prefix3);
 			if(sub1)ipcbus_ksub_destroy(sub1);
 			if(sub2)ipcbus_ksub_destroy(sub2);
 			if(c1)ipcbus_kconn_destroy(c1);
 			if(c2)ipcbus_kconn_destroy(c2);
 			if(c3)ipcbus_kconn_destroy(c3);
 			if(c4)ipcbus_kconn_destroy(c4);
+			if(c5)ipcbus_kconn_destroy(c5);
 			ipcbus_entry_put(entry);entry=NULL;
 		}
 		ipcbus_kread caller={.uid=4321,.gid=5432,.pid=42,.tgid=42,.ngroups=1,.groups={6543}};
@@ -637,7 +655,6 @@ static void backend_capability_tests(void)
 		{"/kernel/efi", "Run", "EFI Run requires CAP_SYS_ADMIN"},
 		{"/kernel/uevent", "Trigger", "device Trigger requires CAP_SYS_ADMIN"},
 		{"/kernel/adb", "TcpStart", "ADB TCP requires CAP_SYS_ADMIN"},
-		{"/kernel/network", "Sockets", "socket process details require CAP_SYS_PTRACE"},
 		{"/kernel/network", "LinkCreate", "network link creation requires CAP_NET_ADMIN"},
 		{"/kernel/system", "Sysrq", "system Sysrq requires CAP_SYS_ADMIN"},
 		{"/kernel/firmware/smbios", "Load", "SMBIOS Load requires CAP_SYS_ADMIN"},
@@ -660,6 +677,19 @@ static void backend_capability_tests(void)
 			check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
 				cases[index].path, cases[index].method, request, length,
 				NULL, 0, NULL, &response_length) == EACCES, cases[index].message);
+		check(identity_method_lookup_caps(0, NS_CAP_FULL,
+			"/kernel/network", "Sockets", request, length, NULL, 0, NULL,
+			&response_length) == EACCES, "socket queries are reserved to netd");
+		perm_cred service = {.uid = 0, .caps = NS_CAP_FULL, .role = AUX_ROLE_SERVICE,
+			.unit = "thermal-status"};
+		ipcbus_method *sockets = NULL;
+		security_subject_capture(task_current(), &service.security);
+		check(ipcbus_call_lookup("/kernel/network", "Sockets", &service, &sockets) == EACCES,
+			"another service cannot query sockets");
+		strlcpy(service.unit, "netd", sizeof(service.unit));
+		if (check(!ipcbus_call_lookup("/kernel/network", "Sockets", &service, &sockets),
+			"netd can query sockets"))
+			ipcbus_method_put(sockets);
 		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_NET_ADMIN,
 			"/kernel/network", "LinkCreate", request, length, NULL, 0, NULL,
 			&response_length) == EINVAL,

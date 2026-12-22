@@ -1000,16 +1000,16 @@ static __attribute__((noinline)) void input_authorization_tests(
 	if(control&&check(open_session(control->conn,path,control_session,
 		sizeof(control_session))==0,
 		"an input-control caller opens a full session")){
-		check(grab(control->conn,control_session,true)==0&&
-			grab(control->conn,control_session,false)==0&&
-			inject(control->conn,control_session,EV_KEY,KEY_1,1)==0&&
+		check(inject(control->conn,control_session,EV_KEY,KEY_1,1)==0&&
 			inject(control->conn,control_session,EV_SYN,SYN_REPORT,0)==0&&
-			set_keycode(control->conn,control_session,0,0x1e,false,true,
-			KEY_A)==0&&
-			set_axis(control->conn,control_session,ABS_Y,100,0,200)==0&&
-			set_repeat(control->conn,control_session,300,40)==0&&
 			resync(control->conn,control_session)==0,
-			"input-control sessions retain Grab, Inject, SetKeycode and other controls");
+			"input-control sessions retain Inject and Resync on a real device");
+		check(grab(control->conn,control_session,true)==EPERM&&
+			set_keycode(control->conn,control_session,0,0x1e,false,true,
+			KEY_A)==EPERM&&
+			set_axis(control->conn,control_session,ABS_Y,100,0,200)==EPERM&&
+			set_repeat(control->conn,control_session,300,40)==EPERM,
+			"input-control sessions cannot reconfigure a real device");
 	}
 	test_users_destroy();
 }
