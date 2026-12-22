@@ -949,6 +949,50 @@ out:
 	check(!del_disk(disk),"remove the disk once nothing holds it");
 }
 
+static uint64_t holder_disk_id;
+static unsigned holder_removing_events;
+
+static void holder_block_changed(uint64_t generation,uint64_t id,blk_registry_event event){
+	(void)generation;
+	if(event==BLK_DISK_REMOVING&&id==holder_disk_id)holder_removing_events++;
+}
+REGISTER_BLOCK_OBSERVER(block_stat_holder,holder_block_changed);
+
+static void holder_release(gendisk*disk){
+	(void)del_disk(disk);
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	disk->retry_active=false;
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+}
+
+static void test_pending_removal_holder(void){
+	static block_device_operations ops;
+	gendisk*disk=NULL,*probe;
+	file*holder=NULL;
+	uintn_t flags;
+	if(!check(!ramdisk_create("ramdisk-stat-holder",makedev(240,176),2048U*BLOCK_SECTOR_SIZE,&disk),
+		"create a disk with a holder"))return;
+	ops=*disk->ops;
+	ops.release=holder_release;
+	disk->ops=&ops;
+	if(!check(!file_open(NULL,&holder,"/dev/ramdisk-stat-holder",FILE_READ),"hold the disk open"))goto out;
+	flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	disk->removal_pending=true;
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+	holder_disk_id=disk->registry_id;
+	holder_removing_events=0;
+	check(del_disk(disk)==EBUSY,"a pending removal waits for the holder");
+	probe=blk_disk_probe_get_by_id(disk->registry_id);
+	check(!probe,"a busy disk awaiting removal takes no probes");
+	if(probe)blk_disk_probe_put(probe);
+	check(holder_removing_events,"the holder is told to let go");
+out:
+	if(holder)file_unref(holder);
+	check(!blk_disk_is_registered(disk),"the removal completes once the holder closes");
+	holder_disk_id=0;
+	if(blk_disk_is_registered(disk))(void)del_disk(disk);
+}
+
 static __attribute__((noinline)) int selftest(void){
 	const char*stat_path="/sys/block/ramdisk-stat-selftest/stat";
 	const char*inflight_path="/sys/block/ramdisk-stat-selftest/inflight";
@@ -1005,6 +1049,7 @@ static __attribute__((noinline)) int selftest(void){
 	test_publication_rollback(disk);
 	test_stats_bus(disk);
 	test_failed_removal();
+	test_pending_removal_holder();
 #ifdef CONFIG_FULL_SELFTEST
 	test_diskstats_registry_growth();
 #endif

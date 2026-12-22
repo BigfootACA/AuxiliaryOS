@@ -668,6 +668,7 @@ static int del_disk_internal(gendisk*d,bool notify){
 		d->retry_active=false;
 		d->remove_active=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+		/* Tells holders to let go: a pending removal completes once they do. */
 		if(notify)blk_registry_removing(d);
 		disk_remove_test_trace(d,"busy return");
 		RET(EBUSY);

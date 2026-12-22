@@ -571,7 +571,8 @@ static void disk_notify(gendisk*disk,blk_registry_event event){
 		}
 	}
 	spinlock_lock(&block_disks_lock);
-	if(disk->registry_registered&&disk_available(disk)){
+	/* REMOVING asks holders to let go, so a removal already under way must still send it. */
+	if(disk->registry_registered&&(event==BLK_DISK_REMOVING||disk_available(disk))){
 		if(media&&!next_diskseq)goto out;
 		if(registry_generation!=UINT64_MAX)registry_generation++;
 		if(media){
