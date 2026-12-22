@@ -5693,6 +5693,67 @@ static void test_supervisor_identity(void){
 	check_named(!wm_trust_supervisor_identity(&trust,&root,false),"another root process is not the parent supervisor");
 }
 
+/* Delegated components have their own users: the shell role marks the system's windows. */
+static void test_system_windows(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t client=11,lock=40,modal=30;
+	wm_frame frame={.alive=true,.visible=true,.client_id=client,.client_birth=1};
+	wm_frame*frames[]={&frame};
+	static const char*const titles[]={"Lock Screen","Boot Menu"};
+	wm_mock_state_init(&state,&mock);
+	state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	state.bus=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.frames=frames;state.frame_count=1;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	for(size_t index=0;index<sizeof(titles)/sizeof(*titles);index++){
+		wm_test_windows[0]=(gui_window_manager_window){
+			.id=client,.birth=1,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,.owner_uid=1000,
+		};
+		wm_test_windows[1]=(gui_window_manager_window){
+			.id=lock,.birth=2,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,.owner_uid=952,
+			.role=WINDOW_ROLE_SHELL,
+		};
+		snprintf(wm_test_windows[1].title,sizeof(wm_test_windows[1].title),"%s",titles[index]);
+		check_named(!wm_focus_successor(&state),"a delegated lock screen or boot menu keeps the focus");
+		check_named(wm_gesture_navigation_blocked(&state),"a delegated lock screen blocks gestures");
+		/* Only the flag is read: without frames, the rest of the pass leaves them alone. */
+		state.frame_count=0;
+		state.locked=false;
+		(void)wm_sync_all(&state);
+		check_named(state.locked,"a delegated lock screen locks the manager");
+		state.frame_count=1;
+		state.locked=false;
+		state.modal_id=modal;state.modal_return_id=client;
+		size_t first=mock.count;
+		wm_modal_restore(&state);
+		check_named(wm_mock_action_since(&mock,first,WM_TEST_ACTIVATE,lock,0),
+			"a closed modal returns to a delegated lock screen or boot menu");
+		wm_test_windows[1].role=WINDOW_ROLE_NONE;
+		check_named(wm_focus_successor(&state)==&frame,"an app's window of that title holds nothing");
+		check_named(!wm_gesture_navigation_blocked(&state),"an app's window of that title blocks no gesture");
+		state.frame_count=0;
+		state.locked=true;
+		(void)wm_sync_all(&state);
+		check_named(!state.locked,"an app's window of that title does not lock");
+		state.frame_count=1;
+		state.locked=false;
+		state.modal_id=modal;state.modal_return_id=client;
+		first=mock.count;
+		wm_modal_restore(&state);
+		check_named(!wm_mock_action_since(&mock,first,WM_TEST_ACTIVATE,lock,0),
+			"a closed modal does not go to an app's window of that title");
+		wm_test_windows[1].owner_uid=0;
+		check_named(!wm_focus_successor(&state),"root's lock screen or boot menu keeps the focus");
+	}
+	wm_test_window_fixture=false;
+	ipcbus_message root={.uid=0},shell={.uid=952,.tgid=101,.bus=5};
+	check_named(wm_system_caller(&state,&root),"root may ask for system UI");
+	check_named(!wm_system_caller(&state,&shell),"a shell that has not attached may not");
+}
+
 static void test_authorize_touchpad_duplicate_fd(void){
 	pid_t tgid=getpid()>1?getpid():2;
 	static wm_state state={0};
@@ -6472,6 +6533,7 @@ int main(int argc,char**argv){
 	test_output_refresh_mobile_hotplug();
 	test_output_refresh_stale_refs();
 	test_supervisor_identity();
+	test_system_windows();
 	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();
 	test_chrome_layout();

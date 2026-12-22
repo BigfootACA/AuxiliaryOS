@@ -1022,7 +1022,7 @@ int window_method_set_title(window_request*request){
 	if(client->role==WINDOW_ROLE_SHELL&&strcmp(title,"Desktop Shell")&&
 		strcmp(title,"Handheld Overlay")&&strcmp(title,"Apps Launcher")&&
 		strcmp(title,"Quick Settings")&&strcmp(title,"Session")&&
-		strcmp(title,"Lock Screen"))return EACCES;
+		strcmp(title,"Lock Screen")&&strcmp(title,"Boot Menu"))return EACCES;
 	if(client->role==WINDOW_ROLE_IME&&strcmp(title,"System IME"))return EACCES;
 	strlcpy(client->title,title,sizeof(client->title));
 	if(client->has_window)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);

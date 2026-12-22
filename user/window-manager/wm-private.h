@@ -776,6 +776,13 @@ extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
 /* The shell.s own surfaces and overlays, which the manager neither frames nor moves. */
 extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
+extern bool wm_is_system_window(const gui_window_manager_window*window,const char*title);
+extern bool wm_window_holds_screen(const gui_window_manager_window*window);
+extern wm_frame*wm_focus_successor(wm_state*state);
+extern int wm_sync_all(wm_state*state);
+extern bool wm_gesture_navigation_blocked(wm_state*state);
+extern void wm_modal_restore(wm_state*state);
+extern bool wm_system_caller(wm_state*state,const ipcbus_message*message);
 extern bool wm_list_window(wm_state*state,const gui_window_manager_window*window,bool system,uint32_t*flags);
 extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window);
 extern int wm_scene_open(wm_state*state);

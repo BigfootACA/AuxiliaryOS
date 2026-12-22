@@ -168,6 +168,12 @@ bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message){
 		wm_pidfd_alive(trust->touchpad_fd)&&wm_pidfd_alive(trust->supervisor_fd);
 }
 
+/* The system UI's requests: root's, or those of the shell this manager has attached. */
+bool wm_system_caller(wm_state*state,const ipcbus_message*message){
+	if(!message)return false;
+	return !message->uid||wm_trust_shell(state,message);
+}
+
 int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window){
 	if(!message->bus||message->tgid<=0){errno=EPERM;return -1;}
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,window)<0){

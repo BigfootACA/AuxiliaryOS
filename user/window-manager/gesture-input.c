@@ -176,7 +176,7 @@ static void wm_gesture_clear_back(wm_gesture_extra*extra){
 	extra->back_wait_window=0;
 }
 
-static bool wm_gesture_navigation_blocked(wm_state*state){
+bool wm_gesture_navigation_blocked(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	if(!state)return true;
@@ -189,9 +189,7 @@ static bool wm_gesture_navigation_blocked(wm_state*state){
 			if(errno==EAGAIN)continue;
 			continue;
 		}
-		if((window.flags&WINDOW_STATE_VISIBLE)&&
-			(!strcmp(window.title,"Lock Screen")||
-			 !strcmp(window.title,"Boot Menu")))return true;
+		if(wm_window_holds_screen(&window))return true;
 	}
 	return false;
 }

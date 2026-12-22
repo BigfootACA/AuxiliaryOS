@@ -322,7 +322,6 @@ static uint32_t wm_border_argb(bool focused){
 	return UINT32_C(0xff000000)|(lv_color_to_u32(wm_chrome_surface(focused))&UINT32_C(0x00ffffff));
 }
 static int wm_present_frame_chrome(wm_frame*frame);
-static void wm_modal_restore(wm_state*state);
 static bool wm_lock_screen_visible(wm_state*state);
 
 void wm_navigation_publish_edge(
@@ -1133,6 +1132,17 @@ bool wm_is_shell_chrome(const gui_window_manager_window*window){
 		!strcmp(window->title,"Pointer Cursor");
 }
 
+/* The kernel grants the shell role to the session's services alone; a title by itself is anyone's. */
+bool wm_is_system_window(const gui_window_manager_window*window,const char*title){
+	return window&&(window->role==WINDOW_ROLE_SHELL||!window->owner_uid)&&!strcmp(window->title,title);
+}
+
+/* A shown lock screen or boot menu, which keeps the focus and input from what is behind it. */
+bool wm_window_holds_screen(const gui_window_manager_window*window){
+	return window&&(window->flags&WINDOW_STATE_VISIBLE)&&
+		(wm_is_system_window(window,"Lock Screen")||wm_is_system_window(window,"Boot Menu"));
+}
+
 bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 ){
@@ -1382,7 +1392,6 @@ bool wm_watch_point_allowed(const wm_state*state,int64_t x,int64_t y){
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id);
-static int wm_sync_all(wm_state*state);
 static int wm_kiosk_enforce(wm_state*state);
 
 static void wm_ime_clear_target(wm_state*state){
@@ -2889,7 +2898,7 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
  * window that lost focus usually changes again right after, so the list is
  * walked afresh whenever its generation moves underneath.
  */
-static wm_frame*wm_focus_successor(wm_state*state){
+wm_frame*wm_focus_successor(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	uint32_t ids[WM_DESKTOP_LIST_MAX];
@@ -2910,9 +2919,7 @@ static wm_frame*wm_focus_successor(wm_state*state){
 				break;
 			}
 			/* Nothing behind a shown lock screen or boot menu may take the focus, or rise over it. */
-			if(!window.owner_uid&&(window.flags&WINDOW_STATE_VISIBLE)&&(
-				!strcmp(window.title,"Lock Screen")||!strcmp(window.title,"Boot Menu")
-			))return NULL;
+			if(wm_window_holds_screen(&window))return NULL;
 			if(!(window.flags&WINDOW_STATE_VISIBLE)||window.desktop_id!=ids[active])continue;
 			frame=wm_find_client(state,window.id);
 			if(!frame||!frame->alive||!frame->visible||frame->minimized)continue;
@@ -3445,7 +3452,7 @@ static int wm_sync_activity(wm_state*state){
 	return r;
 }
 
-static int wm_sync_all(wm_state*state){
+int wm_sync_all(wm_state*state){
 	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	gui_window_manager_status before,after;
 	gui_window_manager_window*windows;
@@ -3491,13 +3498,11 @@ static int wm_sync_all(wm_state*state){
 				shell_owner_pid=windows[index].owner_pid;
 				shell_window_shown=(windows[index].flags&WINDOW_STATE_VISIBLE)!=0;
 			}
-			if(!windows[index].owner_uid&&!strcmp(windows[index].title,WM_APPS_LAUNCHER_TITLE))
+			if(wm_is_system_window(&windows[index],WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
 			if(windows[index].role==WINDOW_ROLE_IME)
 				wm_note_ime_window(state,&windows[index]);
-			if((windows[index].flags&WINDOW_STATE_VISIBLE)&&(
-				!strcmp(windows[index].title,"Lock Screen")||
-				!strcmp(windows[index].title,"Boot Menu")))locked=true;
+			if(wm_window_holds_screen(&windows[index]))locked=true;
 		}
 		if(state->ime_visible&&!state->ime_window_id&&previous_ime_window_id){
 			wm_ime_clear_target(state);
@@ -4724,10 +4729,6 @@ static int wm_kiosk_enforce(wm_state*state){
 	return 0;
 }
 
-static bool wm_kiosk_admin(const ipcbus_message*message){
-	return message&&message->uid==0;
-}
-
 static void wm_kiosk_hide_other_fullscreens(wm_state*state,uint32_t keep){
 	for(size_t index=0;index<state->fullscreen_count;){
 		wm_window_ref target=state->fullscreen_refs[index];
@@ -4748,7 +4749,7 @@ static int32_t wm_on_enter_kiosk(
 	gui_window_manager_window window;
 	uint32_t id;
 	(void)bus;
-	if(!wm_kiosk_admin(message))return wm_bus_error(call,EACCES);
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
 	if(state->kiosk.active)return wm_bus_error(call,EBUSY);
 	if(gui_window_client_manager_window(
@@ -4790,7 +4791,7 @@ static int32_t wm_on_exit_kiosk(
 	gui_window_manager_window window;
 	int saved;
 	(void)bus;
-	if(!wm_kiosk_admin(message))return wm_bus_error(call,EACCES);
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(!state->kiosk.active)return 0;
 	wm_window_ref target=state->kiosk_restore.target;
 	for(size_t index=0;index<state->fullscreen_count;index++)
@@ -4923,7 +4924,7 @@ static int32_t wm_on_set_transient(
 	return 0;
 }
 
-static void wm_modal_restore(wm_state*state){
+void wm_modal_restore(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	uint32_t target=state->modal_return_id;
@@ -4935,8 +4936,7 @@ static void wm_modal_restore(wm_state*state){
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	for(uint32_t i=0;i<status.window_count;i++){
 		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)continue;
-		if((window.flags&WINDOW_STATE_VISIBLE)&&
-			!window.owner_uid&&(!strcmp(window.title,"Lock Screen")||!strcmp(window.title,"Boot Menu"))){target=window.id;break;}
+		if(wm_window_holds_screen(&window)){target=window.id;break;}
 	}
 	if(target)(void)wm_manager_activate(state,target,false);
 }
@@ -4952,7 +4952,7 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	uint32_t id;
 	(void)bus;
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
-	if(message->uid)return wm_bus_error(call,EACCES);
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0||
 		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return wm_bus_error(call,errno);
@@ -5023,7 +5023,7 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	gui_window_manager_window window;
 	uint32_t id;
 	(void)bus;
-	if(message->uid)return wm_bus_error(call,EACCES);
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0||
 		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return wm_bus_error(call,errno);
@@ -5073,7 +5073,7 @@ static int32_t wm_on_lock_surface(
 	uint32_t id;
 	bool enabled;
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
-	if(message->uid)return wm_bus_error(call,EACCES);
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0||
 		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return wm_bus_error(call,errno);
@@ -6236,7 +6236,13 @@ int wm_bus_open(wm_state*state){
 		bool input=methods[index].callback==wm_on_send_input||
 			methods[index].callback==wm_on_inject_key;
 		bool screenshot=methods[index].callback==wm_on_screenshot;
+		/* The delegated shell is not this user's, so these are decided by who calls. */
 		bool grouped=methods[index].app||methods[index].shell||
+			methods[index].callback==wm_on_show_modal||
+			methods[index].callback==wm_on_hide_modal||
+			methods[index].callback==wm_on_lock_surface||
+			methods[index].callback==wm_on_enter_kiosk||
+			methods[index].callback==wm_on_exit_kiosk||
 			methods[index].callback==wm_on_authorize_shell||
 			methods[index].callback==wm_on_authorize_touchpad||
 			methods[index].callback==wm_on_attach_shell;

@@ -16,6 +16,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 /* Entries are cards side by side, as many as fit at this width, up to this many. */
 #define BOOTMENU_ENTRY_MIN_DP 360
@@ -1076,6 +1077,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.dpi=ui->dpi,
 		.title=ui->app?_("Boot Manager"):"Boot Menu",
 		.application="bootmenu",
+		/* The manager knows the boot-time menu by root's ownership, or else by the granted role. */
+		.role=ui->app||!geteuid()?WINDOW_ROLE_NONE:WINDOW_ROLE_SHELL,
 		.decorated=ui->app,
 		.disable_cursor=ui->app,
 		.map_volume_keys=true,
