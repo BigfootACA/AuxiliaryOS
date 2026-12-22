@@ -3,6 +3,7 @@
 #include"ui.h"
 #include"services.h"
 #include"backlight.h"
+#include"../powerd/client.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -23,6 +24,24 @@ static void usage(const char*name){
 }
 
 #if defined(AUXILIARYOS_APP_E2E_TEST)
+/*
+ * powerd serves native policies only, so for the fixture it answers ENOENT once
+ * it has admitted the caller. The fixture's own group then guards the write.
+ */
+static int settings_app_e2e_governor(settings_services*services){
+	const settings_dvfs_policy*policy=&services->dvfs[0];
+	ipcbus_result policies={0};
+	ipcbus_value*value;
+	int result,error=power_list(services->bus,services->power_root,false,&policies);
+	if(error){errno=error;return -1;}
+	ipcbus_result_release(services->bus,&policies);
+	if(settings_services_set_governor(0,policy->governor)<0&&errno!=ENOENT)return -1;
+	if(!(value=ipcbus_value_string(policy->governor)))return -1;
+	result=ipcbus_write_property(services->bus,policy->path,"Governor",value);
+	ipcbus_value_free(value);
+	return result;
+}
+
 static int settings_app_e2e(void){
 	settings_services*services;
 	shell_prefs prefs,loaded;
@@ -39,7 +58,7 @@ static int settings_app_e2e(void){
 		"settings app e2e: dvfs refresh: %s\n",strerror(errno));goto fail;}
 	if(!services->dvfs_count){errno=ENOENT;fprintf(stderr,
 		"settings app e2e: no DVFS fixture\n");goto fail;}
-	if(settings_services_set_governor(0,services->dvfs[0].governor)<0){
+	if(settings_app_e2e_governor(services)<0){
 		fprintf(stderr,"settings app e2e: governor: %s\n",
 		strerror(errno));goto fail;}
 	settings_services_refresh_log();
