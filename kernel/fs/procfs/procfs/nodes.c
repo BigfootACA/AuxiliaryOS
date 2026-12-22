@@ -656,7 +656,7 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 	time_offset monotonic,boottime,*m=NULL,*b=NULL;
 	time_offset value;
 	time_namespace*ns;
-	task*target;
+	task*cur=task_current(),*target;
 	char*text;
 	const char*p;
 	int parsed,offsets=0;
