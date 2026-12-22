@@ -193,6 +193,41 @@ done:
 	return ok;
 }
 
+/* Input 0 exists in the tree but its provider has not probed yet. Input 1
+ * is absent. Probing both must not turn the first error into a hard miss. */
+static bool qcom_gcc_parent_retry_test(void){
+	static const char*const names[]={"xo"};
+	static const qcom_gcc_parent_desc parents[]={
+		{.internal=-1,.input=0},{.internal=-1,.input=1},
+	};
+	const qcom_gcc_clock_desc desc={.parent_count=ARRAY_SIZE(parents)};
+	const qcom_gcc_profile profile={.parents=parents,.num_parents=ARRAY_SIZE(parents)};
+	device dev={0};
+	qcom_gcc_data data={.dev=&dev,.profile=&profile};
+	clk_hw*resolved[2]={0},*hw=NULL;
+	clk*handles[2]={0};
+	qcom_gcc_clock clock={.owner=&data,.desc=&desc,.parent_hws=resolved,.parent_handles=handles};
+	qcom_gcc_parent_fixture*f=zalloc(sizeof(*f));
+	bool ok=false;
+	if(!f)return false;
+	f->tree=f->storage;
+	if(!qcom_gcc_parent_fixture_init(f,names,ARRAY_SIZE(names)))goto done;
+	dev.of=(of_node){.fdt=&f->tree,.node=f->consumer};
+	if(clk_provider_unregister(&f->providers[0]))goto done;
+	f->provider_registered[0]=false;
+	if(qcom_parent_get(&clock,0,&hw)!=EPROBE_DEFER||
+	   qcom_parent_get(&clock,1,&hw)!=ENOENT||
+	   qcom_parent_get(&clock,0,&hw)!=EPROBE_DEFER)goto done;
+	if(clk_provider_register(&f->providers[0]))goto done;
+	f->provider_registered[0]=true;
+	ok=qcom_parent_get(&clock,0,&hw)==0&&hw==&f->hws[0];
+done:
+	for(unsigned i=0;i<ARRAY_SIZE(handles);i++)clk_put(handles[i]);
+	qcom_gcc_parent_fixture_free(f);
+	free(f);
+	return ok;
+}
+
 /* A binding that numbers the power domains its own way sees them in its order. */
 static bool qcom_gcc_domain_renumber_test(void){
 	static const uint16_t domain_ids[]={2U,65535U,0U,1U};
@@ -296,6 +331,7 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 		"preserve mainline SDM845 DISP_CC profile"
 	);
 	check(qcom_gcc_taycan_regression_test(),"preserve Taycan ELU PLL layout, vote, and rate");
+	check(qcom_gcc_parent_retry_test(),"preserve deferred GCC parents across a missing input and retry after registration");
 	check(qcom_gcc_domain_renumber_test(),"renumber power domains for a binding that numbers its own");
 	if(!profile)return EIO;
 	clocks = zalloc(ARRAY_SIZE(hws) * sizeof(*clocks));

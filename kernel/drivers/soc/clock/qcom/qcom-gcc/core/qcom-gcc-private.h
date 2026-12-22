@@ -50,8 +50,8 @@ typedef struct qcom_gcc_clock {
 	uint64_t dfs_rates[QCOM_RCG_DFS_LEVELS];
 	/* Parents that failed to resolve, and the provider generation they failed at. */
 	uint32_t parent_missed;
+	uint32_t parent_deferred;
 	unsigned int parent_missed_generation;
-	int parent_missed_error;
 	bool parked_valid;
 	bool parked;
 	bool dfs_enabled;

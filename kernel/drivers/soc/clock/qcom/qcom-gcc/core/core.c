@@ -256,21 +256,24 @@ int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
 	unsigned int generation = clk_provider_generation();
 	int r;
 
-	if (clock && index < 32 && (clock->parent_missed & BIT(index)) &&
-	    clock->parent_missed_generation == generation) {
+	/* A deferred provider and an absent input can coexist on one root. */
+	if (clock && index < 32 && clock->parent_missed_generation == generation &&
+	    ((clock->parent_missed | clock->parent_deferred) & BIT(index))) {
 		if (result)
 			*result = NULL;
-		return clock->parent_missed_error;
+		return clock->parent_deferred & BIT(index) ? EPROBE_DEFER : ENOENT;
 	}
 	r = qcom_parent_find(clock, index, result);
-	if (clock && index < 32) {
-		if (clock->parent_missed_generation != generation)
+	if (clock && index < 32 && (r == ENOENT || r == EPROBE_DEFER)) {
+		if (clock->parent_missed_generation != generation) {
 			clock->parent_missed = 0;
-		clock->parent_missed_generation = generation;
-		if (r && r != EINVAL && r != ERANGE) {
-			clock->parent_missed |= BIT(index);
-			clock->parent_missed_error = r;
+			clock->parent_deferred = 0;
+			clock->parent_missed_generation = generation;
 		}
+		if (r == EPROBE_DEFER)
+			clock->parent_deferred |= BIT(index);
+		else
+			clock->parent_missed |= BIT(index);
 	}
 	return r;
 }
