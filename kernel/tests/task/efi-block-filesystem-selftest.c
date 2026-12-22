@@ -5,6 +5,7 @@
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #include<kernel/fs/block-volume.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/task/handoff.h>
 #undef TAG
 #define TAG "efi-block-filesystem-test"
 
@@ -302,7 +303,117 @@ done:
 	(void)efi_domain_free_owned(domain,scratch,3);
 }
 
+/* No round is running and none is owed. */
+static bool discovery_settled(efi_domain*domain){
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when discovery is idle",__FILE__,__LINE__);
+		do{
+			uintn_t flags=spinlock_lock_irqsave(&domain->discovery_lock);
+			bool idle=!domain->discovery_pending&&!domain->discovery_running;
+			spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
+			if(idle)return true;
+			task_msleep(1);
+		}while(selftest_wait_check(&_do_wait,true,"exit_predicate=0"));
+	}
+	return false;
+}
+
+static bool disk_has_filesystem(efi_domain*domain,uint64_t id){
+	efi_media_test_interfaces interfaces;
+	uintn_t value=0;
+	return efi_block_test_interfaces(domain,id,&interfaces)&&
+		!efi_protocol_lookup(domain,interfaces.handle,&gEfiSimpleFileSystemProtocolGuid,&value)&&value;
+}
+
+static bool wait_disk_filesystem(efi_domain*domain,uint64_t id){
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when the disk has a filesystem",__FILE__,__LINE__);
+		do{
+			if(disk_has_filesystem(domain,id))return true;
+			task_msleep(1);
+		}while(selftest_wait_check(&_do_wait,true,"exit_predicate=0"));
+	}
+	return false;
+}
+
+static fat_test_disk*discovery_disk(const char*name,unsigned minor){
+	fat_test_disk*disk=zalloc(sizeof(*disk));
+	if(!disk||fat_test_disk_init(disk,FAT_KIND_12)){
+		free(disk);
+		return NULL;
+	}
+	disk->disk.private_copy=true;
+	disk->disk.registered=false;
+	strlcpy(disk->disk.name,name,sizeof(disk->disk.name));
+	disk->disk.dev=makedev(247,minor);
+	if(add_disk(&disk->disk)){
+		fat_test_disk_destroy(disk);
+		free(disk);
+		return NULL;
+	}
+	return disk;
+}
+
+static void discovery_disk_destroy(fat_test_disk*disk){
+	if(!disk)return;
+	if(disk->disk.registry_registered)(void)remove_disk(&disk->disk);
+	fat_test_disk_destroy(disk);
+	free(disk);
+}
+
+/* A disk that takes no probes must not keep discovery running, nor a handoff waiting. */
+static void discovery_retry_tests(void){
+	fat_test_disk*stopped=discovery_disk("efi-fat-stopped",8),*late=NULL;
+	gendisk*held=NULL;
+	efi_domain*domain=NULL;
+	sched_handoff*handoff=NULL;
+	if(!efi_block_test_check(stopped!=NULL,"publish a disk that is about to stop taking probes"))return;
+	blk_disk_probe_stop(&stopped->disk);
+	held=blk_disk_get_by_name("efi-fat-stopped");
+	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!efi_block_test_check(
+		held&&domain&&!efi_execution_tables_create(domain)&&!efi_providers_refresh(domain),
+		"discovery finishes a round with a disk it cannot probe"
+	))goto done;
+	efi_block_test_check(
+		discovery_settled(domain)&&!domain->discovery_retries,"a disk closed to probes asks for no further round"
+	);
+	efi_block_test_check(!disk_has_filesystem(domain,stopped->disk.registry_id),"the closed disk was not read");
+	efi_block_test_check(
+		del_disk(&stopped->disk)==EBUSY&&wait_disk_filesystem(domain,stopped->disk.registry_id),
+		"the disk is discovered once it takes probes again"
+	);
+	handoff=sched_handoff_prepare();
+	if(!efi_block_test_check(
+		handoff&&discovery_settled(domain)&&!sched_handoff_begin(handoff,selftest_wait_budget()),
+		"reserve a machine handoff"
+	))goto done;
+	late=discovery_disk("efi-fat-late",9);
+	task_msleep(300);
+	efi_block_test_check(
+		late&&!disk_has_filesystem(domain,late->disk.registry_id),"discovery leaves disks unread while a handoff is pending"
+	);
+	efi_block_test_check(!sched_handoff_freeze(handoff,selftest_wait_budget()),"the discovery thread parks for the handoff");
+	efi_block_test_check(!sched_handoff_cancel(handoff),"cancel the handoff");
+	efi_block_test_check(
+		late&&wait_disk_filesystem(domain,late->disk.registry_id),"the cut round runs again after the cancellation"
+	);
+done:
+	if(handoff){
+		(void)sched_handoff_cancel(handoff);
+		(void)sched_handoff_destroy(handoff);
+	}
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	if(held)blk_disk_put(held);
+	discovery_disk_destroy(late);
+	discovery_disk_destroy(stopped);
+}
+
 void efi_block_filesystem_tests(void){
+	discovery_retry_tests();
 	fat_test_disk*disk=zalloc(sizeof(*disk));
 	efi_domain*domain=NULL;
 	if(!efi_block_test_check(disk&&!fat_test_disk_init(disk,FAT_KIND_16),"create an actual sparse FAT16 disk image"))goto done;

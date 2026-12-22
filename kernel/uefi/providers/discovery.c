@@ -10,6 +10,9 @@
 #include<kernel/crypt/hwrng.h>
 
 #define EFI_PROVIDER_DISCOVERY_RETRY_MS 100U
+#define EFI_PROVIDER_DISCOVERY_RETRY_MAX_MS 10000U
+/* Seven delays that double up to the cap, then eight at the cap. */
+#define EFI_PROVIDER_DISCOVERY_RETRIES 15U
 
 /* Every listed domain has a live worker reference; observers never need temporary refs. */
 static spinlock discovery_registry_lock=spinlock_initiator;
@@ -38,6 +41,7 @@ void efi_provider_discovery_schedule(efi_domain*domain){
 	if(ready){
 		domain->discovery_pending=true;
 		domain->discovery_retry_ms=0;
+		domain->discovery_retries=0;
 	}
 	spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
 	if(ready)wait_queue_wake_all(&domain->discovery_wait);
@@ -72,6 +76,33 @@ static bool retryable(int error){
 		case EAGAIN:case EBUSY:case ENOMEM:case ESTALE:return true;
 		default:return false;
 	}
+}
+
+/*
+ * Ask for another round unless an event already has. Returns true once, when the
+ * rounds are used up: only an event starts them again.
+ */
+static bool discovery_retry_locked(efi_domain*domain,int error){
+	bool abandoned=error==EINTR,pending=sched_handoff_pending();
+	if((!abandoned&&!retryable(error))||domain->discovery_pending||domain->discovery_stopping){
+		if(!error)domain->discovery_retries=0;
+		return false;
+	}
+	uint64_t delay=EFI_PROVIDER_DISCOVERY_RETRY_MS;
+	/* A round a handoff cut short is still owed, and waiting for it parks this thread. */
+	if(!abandoned&&!pending){
+		if(domain->discovery_retries>EFI_PROVIDER_DISCOVERY_RETRIES)return false;
+		if(domain->discovery_retries==EFI_PROVIDER_DISCOVERY_RETRIES){
+			domain->discovery_retries++;
+			return true;
+		}
+		delay<<=MIN(domain->discovery_retries,7U);
+		delay=MIN(delay,EFI_PROVIDER_DISCOVERY_RETRY_MAX_MS);
+		domain->discovery_retries++;
+	}
+	domain->discovery_pending=true;
+	domain->discovery_retry_ms=delay;
+	return false;
 }
 
 static void discovery_release(efi_domain*domain){
@@ -128,16 +159,18 @@ static int discovery_worker(void*data){
 		int r=efi_providers_refresh_background(domain);
 		bool live=__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE;
 		if(live)(void)efi_dispatcher_ensure(domain);
-		if(live&&r&&r!=ECANCELED&&r!=EAGAIN&&r!=EBUSY&&r!=last_error)
+		if(live&&r&&r!=ECANCELED&&r!=EAGAIN&&r!=EBUSY&&r!=EINTR&&r!=last_error)
 			log_warn("Runtime %"FMT_U64" provider discovery failed: %s",domain->id,strerror(r));
 		last_error=r;
 		flags=spinlock_lock_irqsave(&domain->discovery_lock);
 		domain->discovery_running=false;
-		if(retryable(r)&&!domain->discovery_pending&&!domain->discovery_stopping){
-			domain->discovery_pending=true;
-			domain->discovery_retry_ms=EFI_PROVIDER_DISCOVERY_RETRY_MS;
-		}
+		bool give_up=discovery_retry_locked(domain,r);
 		spinlock_unlock_irqrestore(&domain->discovery_lock,flags);
+		if(give_up)log_warn(
+			"Runtime %"FMT_U64" provider discovery stops retrying until something changes: %s, disk %s: %s",
+			domain->id,strerror(r),domain->discovery_retry_disk[0]?domain->discovery_retry_disk:"none",
+			strerror(domain->discovery_retry_error)
+		);
 		wait_queue_wake_all(&domain->discovery_wait);
 	}
 	discovery_release(domain);

@@ -2,7 +2,9 @@
 
 #include"filesystem-private.h"
 #include<kernel/fs/block-volume.h>
+#include<kernel/task/handoff.h>
 #include"../boot-media.h"
+#include"../discovery.h"
 
 int efi_file_open_block(fs_driver*driver,uint64_t disk_id,bool probe,file**output){
 	if(!driver||!driver->fs_mount)return ENOTSUP;
@@ -20,7 +22,11 @@ static bool volume_for_disk(efi_domain*domain,efi_file_state*state,const blk_dis
 	return found;
 }
 
-static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*retry){
+/*
+ * *again is set to what stopped a disk from being identified, when that may pass
+ * by itself. No media is among them: not every driver reports the insertion.
+ */
+static int probe_volume(const blk_disk_record*record,fs_driver**matched,int*again){
 	size_t written=0,total=0;
 	int r=fs_driver_snapshot(NULL,0,&written,&total);
 	if(r)return r;
@@ -46,8 +52,8 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 		 * from being removed, the way an open handle does.
 		 */
 		gendisk*disk=blk_disk_probe_get_by_id(record->id);
+		/* Gone, or being removed: whatever changes that raises a block event. */
 		if(!disk){
-			*retry=true;
 			r=ENODEV;
 			break;
 		}
@@ -56,7 +62,7 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 		blk_disk_probe_put(disk);
 		if(r==ENOMEM)break;
 		if(r||!match){
-			if(r==ESTALE||r==ENOMEDIUM||r==ENODEV)*retry=true;
+			if(r==ESTALE||r==ENOMEDIUM)*again=r;
 			r=0;
 			continue;
 		}
@@ -74,7 +80,7 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 			break;
 		}
 		if(r==ENOMEM)break;
-		if(r==EBUSY||r==EAGAIN||r==ESTALE||r==ENOMEDIUM||r==ENODEV)*retry=true;
+		if(r==EBUSY||r==EAGAIN||r==ESTALE||r==ENOMEDIUM)*again=r;
 		r=0;
 	}
 	free(drivers);
@@ -95,14 +101,27 @@ int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_r
 		free(records);
 		return r?:EAGAIN;
 	}
+	bool background=efi_provider_discovery_current(domain);
+	if(kind==EFI_PROVIDER_REFRESH_DISCOVER)domain->discovery_retry_disk[0]=0,domain->discovery_retry_error=0;
 	for(size_t i=0;i<written;i++){
 		if(!records[i].media_present||volume_for_disk(domain,state,&records[i]))continue;
 		if(kind==EFI_PROVIDER_REFRESH_METADATA)continue;
+		/* Reading every disk takes longer than a handoff waits for this thread. */
+		if(background&&sched_handoff_pending()){
+			r=EINTR;
+			break;
+		}
 		fs_driver*driver=NULL;
-		r=probe_volume(&records[i],&driver,&retry);
+		int again=0;
+		r=probe_volume(&records[i],&driver,&again);
+		if(again){
+			retry=true;
+			strlcpy(domain->discovery_retry_disk,records[i].name,sizeof(domain->discovery_retry_disk));
+			domain->discovery_retry_error=again;
+		}
 		if(r==ENOMEM)break;
 		if(r||!driver){
-			if(r==ENODEV||r==ESTALE||r==ENOMEDIUM)retry=true;
+			if(r==ESTALE||r==ENOMEDIUM)retry=true;
 			r=0;
 			continue;
 		}

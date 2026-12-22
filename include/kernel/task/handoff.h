@@ -67,6 +67,8 @@ extern int sched_handoff_stop_cpus(sched_handoff*handoff);
 /* Explicit lock-free boundaries only. It may sleep and preserves the current
  * exception/continuation stack. Interrupt handlers must never call this. */
 extern void sched_handoff_checkpoint(void);
+/* A handoff is under way. Long loops that only park between rounds stop early. */
+extern bool sched_handoff_pending(void);
 extern void sched_handoff_task_exit(task*t);
 /* The caller holds only guard, or no lock when guard is NULL. IRQ-save callers
  * pass their flags pointer. Wake/freeze registration is atomic under sched_lock;

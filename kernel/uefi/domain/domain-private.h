@@ -195,6 +195,10 @@ struct efi_domain{
 	bool discovery_pending;
 	bool discovery_running;
 	uint64_t discovery_retry_ms;
+	/* Failed rounds since the last event, and the disk that last asked for another. */
+	unsigned discovery_retries;
+	int discovery_retry_error;
+	char discovery_retry_disk[FILE_NAME_MAX];
 	mutex variable_lock;
 	efi_variable_store*variable_store;
 	spinlock event_lock;
