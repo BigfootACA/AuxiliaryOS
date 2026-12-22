@@ -11427,6 +11427,24 @@ static bool shell_scene_has_window(shell_state*state){
 }
 
 /*
+ * A layout turned mobile starts at its home screen with the application still over it, so the shell
+ * goes to that application's view: the focused one, else the newest one that is up.
+ */
+static void shell_enter_front_app(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	size_t count=0,front=SIZE_MAX;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return;
+	for(size_t index=0;index<count;index++){
+		if(!(windows[index].flags&WINDOW_STATE_VISIBLE))continue;
+		front=index;
+		if(windows[index].flags&WINDOW_STATE_FOCUSED)break;
+	}
+	if(front!=SIZE_MAX&&shell_go_app(state,windows[front].id,windows[front].birth,windows[front].title)<0)
+		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
+	free(windows);
+}
+
+/*
  * Keys reach a window only while it holds focus. The shell takes it when the user leaves an
  * application for its screen, and otherwise only while no application window is up. A change of mode
  * puts the shell's screen up too, but the user has left nothing.
@@ -11434,6 +11452,8 @@ static bool shell_scene_has_window(shell_state*state){
 static void shell_update_keyboard_focus(shell_state*state){
 	bool wanted,left_app;
 	if(!state->window||!state->wm_attached)return;
+	if(state->ui_mode==SHELL_MODE_MOBILE&&state->keyboard_view_mode==(int)SHELL_MODE_DESKTOP&&
+		state->mobile_view==SHELL_MOBILE_HOME)shell_enter_front_app(state);
 	wanted=!state->locked&&!state->session_menu.active&&state->mobile_view!=SHELL_MOBILE_APP&&
 		(state->watch_mode||state->ui_mode==SHELL_MODE_MOBILE||state->ui_mode==SHELL_MODE_HANDHELD);
 	if(wanted!=state->keyboard_focusable){

@@ -37,7 +37,14 @@ def app_keeps_focus(guest):
     guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "desktop"})
     guest.launch("ipcbus")
     guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "mobile"})
+    for _ in desktop.Wait("the mobile layout is up", 60).poll(guest.wait_diagnostics):
+        if scene(guest)["policy"] == "mobile":
+            break
+        time.sleep(0.2)
     app_stays_active(guest, "open across a mode change")
+    # The navigation bar is the shell's window: its keyboard button must not take the keys from the application.
+    guest.click(1000, 744)
+    app_stays_active(guest, "under the navigation bar's keyboard button")
     guest.control("send-key", {"keys": [{"type": "qcode", "data": "menu"}]})
     for _ in desktop.Wait("Home takes the keys from the application", 60).poll(guest.wait_diagnostics):
         if not scene(guest)["active"]:
