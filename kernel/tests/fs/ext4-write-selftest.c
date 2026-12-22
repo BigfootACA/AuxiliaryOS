@@ -1283,12 +1283,19 @@ static int ext4_journal_selftest(void){
 						"a failed final close poisons the transaction");
 					check(sb&&sb->read_only,
 						"a failed final close marks the filesystem read-only");
+					if(sb){
+						bool finished=false;
+						sb->clean_retry=true;
+						r=ext_super_shutdown(fs,&finished);
+						check(r==EROFS&&finished&&sb->read_only,
+							"a failed teardown does not retry a poisoned transaction as writable");
+					}
 				}
 				test->fail_read_block=-1;
 			}else if(created)file_unref(created),created=NULL;
 			r=unmount_test_disk(&fs,&root);
-			check(r==EROFS&&!fs,
-				"unmount the recorded close filesystem reports the close error");
+			check(r==0&&!fs,
+				"unmount the recorded close filesystem after the failed teardown");
 		}
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);

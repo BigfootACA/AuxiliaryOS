@@ -466,7 +466,8 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	}
 	/* A detected error is never converted back into a clean writable mount. */
 	was_read_only=sb->read_only;
-	retry_clean=sb->clean_retry&&!sb->error_seen&&!sb->intrinsic_read_only;
+	retry_clean=sb->clean_retry&&!sb->error_seen&&!sb->intrinsic_read_only&&
+		!sb->txn_failed;
 	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
 	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(retry_clean)was_read_only=false;
