@@ -389,11 +389,14 @@ int ext_file_write(
 			r=EFBIG;
 			goto out;
 		}
+		/* Damage or an I/O error met here must be told apart like one met while writing. */
+		if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 		if(unlikely((r=ext_map_preflight(node,first,last-first+1U,
 			&allocated,&metadata))!=0)){
-			if(r==EIO||r==ESTALE||r==ENOMEDIUM)sb->read_only=true;
+			ext_txn_abort(sb,r);
 			goto out;
 		}
+		if(unlikely((r=ext_txn_commit(sb))!=0))goto out;
 		if(unlikely(allocated&&allocated+2U>sb->free_blocks)){
 			r=ENOSPC;
 			goto out;
