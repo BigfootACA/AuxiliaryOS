@@ -99,4 +99,4 @@ service:
     start:
       command: /bin/desktopd desktop-session --bootmenu
       user: "950"
-      group: "950"
+      group: "989"

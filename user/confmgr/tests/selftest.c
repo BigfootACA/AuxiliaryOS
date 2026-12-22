@@ -106,6 +106,12 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static void debug_failure(const char*where,int a,int b){
+	char line[192];
+	int n=snprintf(line,sizeof(line),"confmgr selftest: %s %d %d\n",where,a,b);
+	if(n>0)(void)write(STDOUT_FILENO,line,(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1));
+}
+
 static void test_paths(void){
 	char path[CONF_PATH_MAX];
 	check(confmgr_name_valid("theme")&&confmgr_name_valid("wifi.psk")&&
@@ -444,11 +450,11 @@ static void test_import_acl(int bus){
 		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0||
 			(bus_fd=ipcbus_create())<0)_exit(1);
 		confmgr_model_init(&model);
-		if(confmgr_model_load(&model,bus_fd)<0)error=2;
+		if(confmgr_model_load(&model,bus_fd)<0){error=2;debug_failure("import-load",-1,errno);}
 		else if(confmgr_model_import(&model,bus_fd,target,"json",
-			"{\"replacement\":true}")>=0||errno!=EACCES)error=3;
-		else if(confmgr_model_load_file(&model,bus_fd,fd,target)>=0||errno!=EACCES)error=4;
-		else if(confmgr_model_import(&model,bus_fd,"/","json","{}")>=0||errno!=EACCES)error=5;
+			"{\"replacement\":true}")>=0||errno!=EACCES){error=3;debug_failure("import-json",-1,errno);}
+		else if(confmgr_model_load_file(&model,bus_fd,fd,target)>=0||errno!=EACCES){error=4;debug_failure("import-file",-1,errno);}
+		else if(confmgr_model_import(&model,bus_fd,"/","json","{}")>=0||errno!=EACCES){error=5;debug_failure("import-root",-1,errno);}
 		else if(!(node=confmgr_model_node(&model,target))||
 			confmgr_node_text(node,text,sizeof(text))<=0||strcmp(text,"visible"))error=6;
 		else intact=true;
@@ -457,11 +463,13 @@ static void test_import_acl(int bus){
 		ipcbus_destroy(bus_fd);
 		_exit(intact?0:error?:7);
 	}
-	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
-		!WEXITSTATUS(status),
-		"a non-root peer cannot import into a root-owned node");
-	if(child>0&&WIFEXITED(status)&&WEXITSTATUS(status))
-		printf("confmgr selftest: import ACL child status %d\n",WEXITSTATUS(status));
+	{
+		pid_t waited=child>0?waitpid(child,&status,0):-1;
+		check(child>0&&waited==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+			"a non-root peer cannot import into a root-owned node");
+		if(child<=0||waited!=child||!WIFEXITED(status)||WEXITSTATUS(status))
+			debug_failure("import-acl",(int)waited,status);
+	}
 	close(fd);
 	text=ipcbus_value_as_string(conf_get(bus,CONF_NAMESPACE_SYSTEM,target,&value)==0?
 		value:NULL,NULL);
@@ -588,10 +596,13 @@ static void test_save_acl(int bus){
 		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
 			(bus_fd=ipcbus_create())<0)_exit(1);
 		confmgr_model_init(&model);
-		if(confmgr_model_load(&model,bus_fd)<0)error=2;
-		else if(confmgr_model_save_file(&model,bus_fd,"/",path)>=0||
-			errno!=EACCES)error=3;
-		else if(access(path,F_OK)==0)error=4;
+		if(confmgr_model_load(&model,bus_fd)<0){error=2;debug_failure("save-acl-load",-1,errno);}
+		else{
+			int r=confmgr_model_save_file(&model,bus_fd,"/",path);
+			int saved=errno;
+			if(r>=0||saved!=EACCES){error=3;debug_failure("save-acl",r,saved);}
+			else if(access(path,F_OK)==0)error=4;
+		}
 		confmgr_model_destroy(&model);ipcbus_destroy(bus_fd);
 		_exit(error);
 	}
@@ -756,8 +767,12 @@ static void test_bus(int bus){
 			"create a file beyond the one MiB loading bound");
 		if(fd>=0)close(fd);
 		fd=open(file,O_RDONLY|O_CLOEXEC);
-		check(fd>=0&&confmgr_model_load_file(&model,bus,fd,"/confmgr-selftest")<0&&
-			errno==EFBIG,"file loading enforces its one MiB bound");
+		{
+			int r=-1,e=0;
+			if(fd>=0){r=confmgr_model_load_file(&model,bus,fd,"/confmgr-selftest");e=errno;}
+			check(fd>=0&&r<0&&e==EFBIG,"file loading enforces its one MiB bound");
+			if(fd<0||r>=0||e!=EFBIG)debug_failure("load-bound",fd<0?-1:r,e);
+		}
 		if(fd>=0)close(fd);
 		unlink(file);
 	}
@@ -770,23 +785,36 @@ static void test_bus(int bus){
 		fd=fixture_writable(fd_file,"stale");
 		if(fd>=0)close(fd);
 		dir=open("/run",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-		check(dir>=0&&confmgr_model_save_at(&model,bus,"/confmgr-selftest",dir,
-			"confmgr-selftest-save-fd.json")==0,
-			"save a configuration node through a destination directory");
+		{
+			int r=dir>=0?confmgr_model_save_at(&model,bus,"/confmgr-selftest",dir,
+				"confmgr-selftest-save-fd.json"):-1;
+			int e=errno;
+			check(dir>=0&&r==0,"save a configuration node through a destination directory");
+			if(dir<0||r)debug_failure("save-at",r,e);
+		}
 		if(dir>=0)close(dir);
 		saved=fixture_read(fd_file);
 		check(saved&&expected&&!strcmp(saved,expected),
 			"file descriptor saves replace the complete JSON document");
 		free(saved);saved=NULL;
-		check(confmgr_model_save_file(&model,bus,"/confmgr-selftest",path_file)==0,
-			"save a configuration node by file path");
+		{
+			int r=confmgr_model_save_file(&model,bus,"/confmgr-selftest",path_file);
+			int e=errno;
+			check(r==0,"save a configuration node by file path");
+			if(r)debug_failure("save-file",r,e);
+		}
 		saved=fixture_read(path_file);
 		check(saved&&expected&&!strcmp(saved,expected),
 			"path saves write the complete JSON document");
 		free(saved);saved=NULL;
 		fd=open(fd_file,O_RDONLY|O_CLOEXEC);
-		check(fd>=0&&confmgr_model_save_at(&model,bus,"/confmgr-selftest",fd,
-			"unused")<0&&errno==EINVAL,"file saves require a destination directory");
+		{
+			int r=fd>=0?confmgr_model_save_at(&model,bus,"/confmgr-selftest",fd,
+				"unused"):-1;
+			int e=errno;
+			check(fd>=0&&r<0&&e==EINVAL,"file saves require a destination directory");
+			if(fd<0||r>=0||e!=EINVAL)debug_failure("save-at-nondir",r,e);
+		}
 		if(fd>=0)close(fd);
 		check(confmgr_model_save_file(&model,bus,"/confmgr-selftest/missing",
 			path_file)<0&&errno==ENOENT,"a missing node cannot be saved");

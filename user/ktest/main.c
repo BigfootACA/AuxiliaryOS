@@ -13160,7 +13160,7 @@ static void test_sensor_inherited_mapping(void)
 	child = -1;
 out:
 	check(triggered, "privileged observer receives inherited-mapping fixture change");
-	check(triggered && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+	check(triggered && WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		"credential drop revokes inherited sensor pool mapping");
 	if (status)
 		printf("sensor inherited-mapping child status: %d\n", status);

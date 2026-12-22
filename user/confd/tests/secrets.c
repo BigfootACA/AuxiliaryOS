@@ -128,6 +128,12 @@ static bool dump_denied(const char*path,off_t address){
 	return r<0&&saved==EACCES;
 }
 
+static void dump_debug(const char*where,int a,int b,int c,int d){
+	char line[192];
+	int n=snprintf(line,sizeof(line),"confd selftest: %s %d %d %d %d\n",where,a,b,c,d);
+	if(n>0)(void)write(STDOUT_FILENO,line,(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1));
+}
+
 static bool dump_guarded(void){
 	uint64_t memory=0;
 	pid_t target=getpid(),child=fork();
@@ -136,16 +142,26 @@ static bool dump_guarded(void){
 		struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
 		struct __user_cap_data_struct caps[2]={{0}};
 		char path[64];
-		if(capset(&header,caps))_exit(1);
+		if(capset(&header,caps)){
+			dump_debug("dump-capset",errno,0,0,0);
+			_exit(1);
+		}
 		snprintf(path,sizeof(path),"/proc/%d/mem",(int)target);
-		if(!dump_denied(path,(off_t)(uintptr_t)&memory))_exit(2);
+		if(!dump_denied(path,(off_t)(uintptr_t)&memory)){
+			dump_debug("dump-mem",errno,0,0,0);
+			_exit(2);
+		}
 		snprintf(path,sizeof(path),"/kernel/task/%d",(int)target);
 		int bus=ipcbus_create();
 		ipcbus_result result={0};
 		int status=bus>=0?ipcbus_read_property(bus,path,"Registers",&result):-1;
 		int error=status<0?errno:-result.status;
 		if(bus>=0){ipcbus_result_release(bus,&result);ipcbus_destroy(bus);}
-		_exit(status<0&&(error==EACCES||error==EBUSY)?0:3);
+		if(!(status<0&&(error==EACCES||error==EBUSY))){
+			dump_debug("dump-task",status,error,0,0);
+			_exit(3);
+		}
+		_exit(0);
 	}
 	return child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&!WEXITSTATUS(status);
@@ -170,15 +186,17 @@ static void*fork_dump_test(void*userdata){
 	if(read(t->input,&go,1)!=1)return NULL;
 	child=fork();
 	if(!child){
-		_exit(prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0&&
-			dump_guarded()?0:1);
+		int dumpable=prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL);
+		int guarded=dumpable==0?dump_guarded():0;
+		if(dumpable!=0||!guarded)dump_debug("fork-dump",dumpable,guarded,0,0);
+		_exit(dumpable==0&&guarded?0:1);
 	}
 	t->ok=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 	return NULL;
 }
 
 static bool fork_dump_inherited_inner(int bus){
-	int fds[2],error;
+	int fds[2],error=0;
 	pthread_t worker;
 	dump_test t={0};
 	if(pipe(fds)<0)return false;
@@ -188,7 +206,10 @@ static bool fork_dump_inherited_inner(int bus){
 	if(!r)(void)write(fds[1],"x",1);
 	close(fds[1]);
 	if(!r)pthread_join(worker,NULL);
-	close(fds[0]);return !r&&protected&&t.ok;
+	close(fds[0]);
+	if(!r&&protected&&t.ok)return true;
+	dump_debug("fork-inherited",r,protected,error,t.ok);
+	return false;
 }
 
 static bool fork_dump_inherited(int bus){

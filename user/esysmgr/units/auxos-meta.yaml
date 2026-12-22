@@ -12,4 +12,4 @@ mount:
   source: /dev/block/by-name/auxos_meta
   target: /auxos_meta
   fstype: ext4
-  options: nosuid,nodev,noexec
+  options: rw,nosuid,nodev,noexec

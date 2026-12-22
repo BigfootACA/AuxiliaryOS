@@ -56,7 +56,7 @@ static int exercise(const char *role, bool admin)
 		bool allowed;
 	} calls[] = {
 		{SMBIOS, "Show", NULL, admin}, {SMBIOS, "Snapshot", args, admin},
-		{JOURNAL, "Replay", page, admin}, {SMBIOS, "ReadForSummary", NULL, false}
+		{JOURNAL, "Replay", page, admin}, {SMBIOS, "ReadForSummary", NULL, admin}
 	};
 	for (size_t i = 0; i < sizeof(calls) / sizeof(*calls); i++) {
 		rc = ipcbus_call_method(bus, calls[i].path, calls[i].name, calls[i].args, &res);

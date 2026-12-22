@@ -114,7 +114,7 @@ static uid_charge*charge_find_locked(uint32_t uid){
 uint64_t ipcbus_files_sender(void)
 {
 	task*t=task_current();
-	return t && t->mm && !task_capable(t, NS_CAP_SYS_RESOURCE)?t->euid:UINT64_MAX;
+	return t && t->mm && !task_capable_noaudit(t, NS_CAP_SYS_RESOURCE)?t->euid:UINT64_MAX;
 }
 
 int ipcbus_files_charge(uint64_t uid, size_t n)

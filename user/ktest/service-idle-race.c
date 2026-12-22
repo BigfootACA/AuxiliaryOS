@@ -99,6 +99,14 @@ static void sleep_ms(unsigned ms)
 		continue;
 }
 
+static int grant_client_policy(int bus)
+{
+	static const gid_t group = 65533;
+	if (setgroups(1, &group) < 0)
+		return -errno;
+	return ipcbus_set_policy(bus, "/tests", 0, (int64_t)group) < 0 ? -errno : 0;
+}
+
 static bool pid1_context_switches(uint64_t *count)
 {
 	char text[4096], *line;
@@ -1675,6 +1683,7 @@ static void failed_watch_test(int observer)
 int ff_service_idle_race_main(int argc, char **argv)
 {
 	int client = -1, other = -1, observer = -1, method = -1, other_method = -1, sub = -1;
+	int policy;
 	int64_t lease = 0, second = 0;
 	unsigned starts;
 	(void)argc;
@@ -1684,6 +1693,10 @@ int ff_service_idle_race_main(int argc, char **argv)
 	observer = ipcbus_create();
 	check(client >= 0 && other >= 0 && observer >= 0, "create independent client connections");
 	if (client < 0 || other < 0 || observer < 0)
+		goto out;
+	policy = grant_client_policy(observer);
+	check(policy == 0, "grant unprivileged test clients publication under /tests");
+	if (policy < 0)
 		goto out;
 	lease_role_policy_test();
 	lease_quota_policy_test();

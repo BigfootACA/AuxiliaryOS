@@ -116,7 +116,7 @@ int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge){
 	int r=0;
 	*charge=(ipcbus_charge){0};
 	// the kernel's own, made in whichever task it runs in, are no user's
-	if (!user || !t || !t->mm || task_capable(t, NS_CAP_SYS_RESOURCE))
+	if (!user || !t || !t->mm || task_capable_noaudit(t, NS_CAP_SYS_RESOURCE))
 		return 0;
 	uid = t->euid;
 	spinlock_lock(&ipcbus_ns_lock);

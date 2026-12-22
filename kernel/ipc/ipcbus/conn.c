@@ -32,7 +32,7 @@ static int pool_charge(uint32_t size, uint32_t *uid, bool *charged)
 	int r=0;
 	*uid=t&&t->mm?t->euid:0;
 	*charged = false;
-	if (!t || !t->mm || task_capable(t, NS_CAP_SYS_RESOURCE))
+	if (!t || !t->mm || task_capable_noaudit(t, NS_CAP_SYS_RESOURCE))
 		return 0;
 	spinlock_lock(&pool_charge_lock);
 	for(size_t i=0;i<IPCBUS_ENTRY_USERS&&!slot;i++){
