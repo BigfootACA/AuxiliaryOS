@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -20,6 +22,8 @@
 #define AUXINSTALL_GPT_TABLE_OFFSET (2U * AUXINSTALL_BLOCK_SIZE)
 #define AUXINSTALL_GPT_HEADER_SIZE AUXINSTALL_BLOCK_SIZE
 #define AUXINSTALL_ESP_PARTITION "esp"
+#define AUXINSTALL_BLKROGET 0x125eU
+#define AUXINSTALL_STATMOUNT_BUFFER_SIZE 4096U
 static char result_event[AUX_INSTALL_EVENT_LINE_MAX];
 
 void auxinstall_service_init(struct auxinstall_service *service, int output_fd)
@@ -837,16 +841,88 @@ static bool transaction_bound(const struct auxinstall_service *service)
 
 static int open_device(struct auxinstall_service *service, struct stat *info)
 {
+	int read_only;
+
 	if (service->device_fd < 0) {
 		strcpy(service->device_path, "/dev/vda");
-		service->device_fd = open(service->device_path, O_RDWR | O_CLOEXEC |
+		service->device_fd = open(service->device_path, O_RDONLY | O_CLOEXEC |
 			O_NOFOLLOW);
 		if (service->device_fd < 0)
 			return errno;
 	}
 	if (fstat(service->device_fd, info) || !S_ISBLK(info->st_mode))
 		return ENOTBLK;
+	if (ioctl(service->device_fd, AUXINSTALL_BLKROGET, &read_only) < 0)
+		return errno;
+	if (read_only)
+		return EROFS;
 	return 0;
+}
+
+static int target_partition_mounted(dev_t device)
+{
+	uint64_t mount_ids[32], cursor = 0;
+	struct mnt_id_req request = {
+		.size = MNT_ID_REQ_SIZE_VER1,
+		.mnt_id = LSMT_ROOT,
+	};
+	struct statmount *mount_info;
+	int error = 0;
+
+	mount_info = calloc(1, AUXINSTALL_STATMOUNT_BUFFER_SIZE);
+	if (!mount_info)
+		return ENOMEM;
+	for (;;) {
+		ssize_t count;
+
+		request.mnt_id = LSMT_ROOT;
+		request.param = cursor;
+		errno = 0;
+		count = listmount(&request, mount_ids,
+			sizeof(mount_ids) / sizeof(mount_ids[0]), 0);
+		if (count < 0) {
+			error = errno ?: EIO;
+			break;
+		}
+		if (!count)
+			break;
+		if ((size_t)count > sizeof(mount_ids) / sizeof(mount_ids[0])) {
+			error = EIO;
+			break;
+		}
+		for (ssize_t index = 0; index < count; index++) {
+			memset(mount_info, 0, AUXINSTALL_STATMOUNT_BUFFER_SIZE);
+			request.mnt_id = mount_ids[index];
+			request.param = STATMOUNT_SB_BASIC;
+			errno = 0;
+			if (statmount(&request, mount_info,
+				AUXINSTALL_STATMOUNT_BUFFER_SIZE, 0) < 0) {
+				error = errno ?: EIO;
+				goto done;
+			}
+			if (mount_info->size < sizeof(*mount_info) ||
+				mount_info->size > AUXINSTALL_STATMOUNT_BUFFER_SIZE ||
+				!(mount_info->mask & STATMOUNT_SB_BASIC)) {
+				error = EIO;
+				goto done;
+			}
+			if (makedev(mount_info->sb_dev_major, mount_info->sb_dev_minor) ==
+				device) {
+				error = EBUSY;
+				goto done;
+			}
+		}
+		if ((size_t)count < sizeof(mount_ids) / sizeof(mount_ids[0]))
+			break;
+		if (mount_ids[count - 1] <= cursor) {
+			error = EIO;
+			break;
+		}
+		cursor = mount_ids[count - 1];
+	}
+done:
+	free(mount_info);
+	return error;
 }
 
 static int device_identity(const struct stat *info, char *identity, size_t capacity)
@@ -1014,6 +1090,25 @@ static int resolve_target(struct auxinstall_service *service,
 			return EPERM;
 	} else if (target->start <= userdata_end) {
 		return EPERM;
+	}
+	{
+		char path[32];
+		struct stat root_info;
+		struct stat partition_info;
+
+		if (fstat(service->device_fd, &root_info) < 0)
+			return errno;
+		if (snprintf(path, sizeof(path), "/dev/vda%u", target->index + 1) < 0)
+			return EOVERFLOW;
+		if (stat(path, &partition_info) < 0)
+			return errno;
+		if (!S_ISBLK(partition_info.st_mode) ||
+			major(partition_info.st_rdev) != major(root_info.st_rdev) ||
+			partition_info.st_rdev == root_info.st_rdev)
+			return ENODEV;
+		error = target_partition_mounted(partition_info.st_rdev);
+		if (error)
+			return error;
 	}
 	if (have_esp)
 		memcpy(service->esp_partition_guid, esp_guid,
