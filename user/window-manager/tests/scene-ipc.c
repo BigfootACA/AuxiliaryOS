@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -95,6 +96,19 @@ static bool scene_ipc_same_uid(const char*path,uint32_t id){
 	return waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+#define SCENE_APPS_CGROUP "/sys/fs/cgroup/system/desktop-session/%u/apps"
+#define SCENE_APP_CGROUP SCENE_APPS_CGROUP "/4000000000"
+
+/* Where esysmgr places an application it starts on this display: the window methods admit it by that. */
+static bool scene_ipc_app_join(unsigned output){
+	char procs[128];
+	(void)snprintf(procs,sizeof(procs),SCENE_APP_CGROUP "/cgroup.procs",output);
+	int fd=open(procs,O_WRONLY|O_CLOEXEC);
+	bool joined=fd>=0&&write(fd,"0",1)==1;
+	if(fd>=0)close(fd);
+	return joined;
+}
+
 static int scene_ipc_app(unsigned output,const char*path,uint32_t other,uid_t uid){
 	gui_window_client client;
 	gui_window_info first,next;
@@ -104,7 +118,8 @@ static int scene_ipc_app(unsigned output,const char*path,uint32_t other,uid_t ui
 	struct wm_snapshot_info screenshot_info;
 	const char*step="create";
 	int status=1;
-	if(setgroups(0,NULL)<0||setgid(WINDOW_GUI_CLIENT_GID)<0||setuid(uid)<0)goto fail_principal;
+	if(!scene_ipc_app_join(output)||setgroups(0,NULL)<0||setgid(WINDOW_GUI_CLIENT_GID)<0||setuid(uid)<0)
+		goto fail_principal;
 	gui_window_client_init(&client);
 	if(scene_ipc_window(&client,output,WINDOW_UAPI_ID_AUTO,"Splitwin fixture",&first)<0)goto fail;
 	if(!first.birth||(first.flags&WINDOW_CREATE_VISIBLE))goto fail;
@@ -453,14 +468,20 @@ out:
 int wm_test_scene_ipc(unsigned output){
 	gui_window_client anchor;
 	gui_window_info info;
-	char path[GUI_WINDOW_PATH_MAX];
+	char path[GUI_WINDOW_PATH_MAX],apps[96],application[112];
 	const char*step="create anchor";
 	int status=1;
+	bool made_apps=false,made_application=false;
 	if(geteuid()!=0||gui_wm_client_path(output,path,sizeof(path))<0)return 1;
+	(void)snprintf(apps,sizeof(apps),SCENE_APPS_CGROUP,output);
+	(void)snprintf(application,sizeof(application),SCENE_APP_CGROUP,output);
 	gui_window_client_init(&anchor);
 	if(scene_ipc_window(&anchor,output,WINDOW_UAPI_ID_AUTO,"Splitwin anchor",&info)<0)goto out;
 	step="show anchor";
 	if(gui_wm_client_show(path,info.id)<0)goto out;
+	step="create application cgroup";
+	made_apps=!mkdir(apps,0755);
+	if(!(made_application=!mkdir(application,0755)))goto out;
 	for(unsigned i=0;i<2;i++){
 		step="run App";
 		pid_t pid=fork();
@@ -476,6 +497,8 @@ int wm_test_scene_ipc(unsigned output){
 		WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID);
 out:
 	if(status)fprintf(stderr,"splitwin IPC: %s failed (%s)\n",step,strerror(errno));
+	if(made_application)(void)rmdir(application);
+	if(made_apps)(void)rmdir(apps);
 	(void)gui_window_client_close(&anchor);
 	return status;
 }
