@@ -525,13 +525,14 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(!r&&shutdown_error)r=shutdown_error;
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
 	if(sb->read_only&&sb->error_seen&&!sb->intrinsic_read_only&&
-		!sb->txn_failed&&
+		(sb->corruption_seen||!sb->txn_failed)&&
 		sb->claimed&&!sb->shared_claim&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
-		int marker_r=ext_super_sync(sb,false);
+		int marker_r=ext_super_error_marker(sb);
 		if(!marker_r)marker_r=blk_flush(sb->disk);
 		if(marker_r){
+			sb->buffers.shutdown=false;
 			if(!r)r=marker_r;
 			*finished=false;
 		}

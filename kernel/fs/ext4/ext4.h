@@ -227,6 +227,8 @@ struct ext_super{
 	bool mounted_dirty;
 	bool recovering;
 	bool txn_failed;
+	bool io_failed;
+	bool corruption_seen;
 	bool error_pending;
 	uint32_t csum_seed;
 	uint32_t block_size;
@@ -375,6 +377,7 @@ header_func bool ext_fixed_metadata_block(ext_super*sb,uint64_t block){
 }
 
 extern int ext_raw_read(ext_super*sb,uint64_t off,void*data,size_t len);
+extern int ext_super_error_marker(ext_super*sb);
 extern int ext_file_getxattr(file *fo, const char *name, void *value,
 			     size_t size, size_t *len);
 extern int ext_file_listxattr(file *fo, char *list, size_t size, size_t *len);

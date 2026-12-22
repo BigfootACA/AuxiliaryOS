@@ -8,6 +8,11 @@
 
 #include"../ext4.h"
 
+static int ext_io_failure(ext_super*sb,int r){
+	if(sb&&r&&(r==EIO||r==EUCLEAN||r==ESTALE||r==ENOMEDIUM))sb->io_failed=true;
+	return r;
+}
+
 int ext_check_media(ext_super*sb){
 	if(!sb||!sb->disk)RET(EINVAL);
 	if(!blk_disk_media_present(sb->disk))RET(ENOMEDIUM);
@@ -18,16 +23,17 @@ int ext_check_media(ext_super*sb){
 
 int ext_flush_media(ext_super*sb){
 	int r;
-	if((r=ext_check_media(sb)))return r;
-	if((r=sync_mapping_buffers(&sb->buffers)))return r;
-	return blk_flush(sb->disk);
+	if((r=ext_check_media(sb)))return ext_io_failure(sb,r);
+	if((r=sync_mapping_buffers(&sb->buffers)))return ext_io_failure(sb,r);
+	return ext_io_failure(sb,blk_flush(sb->disk));
 }
 
 static int ext_raw_transfer(ext_super*sb,sector_t sector,void*data,size_t bytes,bool write){
 	int r;
-	if((r=ext_check_media(sb)))return r;
-	if(write)return blk_write_owner(sb->disk,sector,data,bytes,sb);
-	return blk_read(sb->disk,sector,data,bytes);
+	if((r=ext_check_media(sb)))return ext_io_failure(sb,r);
+	if(write)r=blk_write_owner(sb->disk,sector,data,bytes,sb);
+	else r=blk_read(sb->disk,sector,data,bytes);
+	return ext_io_failure(sb,r);
 }
 
 static int ext_raw_io(ext_super*sb,uint64_t off,void*data,size_t len,bool write){
@@ -53,6 +59,7 @@ static int ext_raw_io(ext_super*sb,uint64_t off,void*data,size_t len,bool write)
 			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,(uint8_t*)data+done,block,write);
 		}else if(write&&sb->buffers.disk&&bdev_has_buffers(sb->disk)){
 			r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,NULL);
+			ext_io_failure(sb,r);
 		}else{
 			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,bounce,block,false);
 			if(!r&&write){
@@ -76,17 +83,37 @@ int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len){
 	return ext_raw_io(sb,off,(void*)data,len,true);
 }
 
+int ext_super_error_marker(ext_super*sb){
+	uint8_t raw[sizeof(sb->raw_super)];
+	uint16_t state;
+	uint32_t ro_compat;
+	int r;
+	if((r=ext_raw_read(sb,1024,raw,sizeof(raw))))return r;
+	if(ext_get_le16(raw+56)!=EXT_MAGIC)return EIO;
+	ro_compat=ext_get_le32(raw+100);
+	if((ro_compat&EXT_RO_METADATA_CSUM)&&
+		ext_get_le32(raw+EXT_SUPER_CSUM_OFF)!=
+		ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF))return EIO;
+	state=ext_get_le16(raw+58)|EXT_ERROR_FS;
+	state&=(uint16_t)~EXT_VALID_FS;
+	ext_put_le16(raw+58,state);
+	if(ro_compat&EXT_RO_METADATA_CSUM)
+		ext_put_le32(raw+EXT_SUPER_CSUM_OFF,
+			ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF));
+	return ext_raw_io(sb,1024,raw,sizeof(raw),true);
+}
+
 static int ext_buf_read(ext_super*sb,uint64_t off,void*data,size_t len){
 	int r=ext_check_media(sb);
-	if(r)return r;
+	if(r)return ext_io_failure(sb,r);
 	if(!bdev_has_buffers(sb->disk))return ext_raw_read(sb,off,data,len);
-	return mbuf_read(sb->disk,sb->media_generation,off,data,len,NULL);
+	return ext_io_failure(sb,mbuf_read(sb->disk,sb->media_generation,off,data,len,NULL));
 }
 
 static int ext_buf_write(ext_super*sb,uint64_t off,const void*data,size_t len){
 	if(sb->read_only)return EROFS;
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return ext_raw_write(sb,off,data,len);
-	return mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,NULL);
+	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,NULL));
 }
 
 int ext_block_read(ext_super*sb,uint64_t block,void*data){
@@ -190,7 +217,7 @@ int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data){
 	if(sb->journal_active&&sb->txn_depth)return ext_block_write(sb,block,data);
 	pos=block*sb->block_size;
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return ext_raw_write(sb,pos,data,sb->block_size);
-	return mbuf_write(sb->disk,sb->media_generation,pos,data,sb->block_size,sb,NULL,NULL);
+	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,pos,data,sb->block_size,sb,NULL,NULL));
 }
 
 int ext_super_sync(ext_super*sb,bool clean){

@@ -2174,6 +2174,7 @@ static int ext4_journal_selftest(void){
 		for(unsigned i=1;i<JOURNAL_BLOCKS;i++)
 			memset(test->data+(7+i)*BLOCK,(int)(0x40+i),BLOCK);
 		test->data[2*BLOCK+10/8]&=(uint8_t)~(1U<<(10&7));
+		test_enable_csum(test,false);
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
 		r=mount_test_disk(test,&fs,&root);
@@ -2194,8 +2195,16 @@ static int ext4_journal_selftest(void){
 			check(fs->userdata&&((ext_super*)fs->userdata)->read_only,
 				"a freed journal block poisons the mount read-only");
 			if(created)file_unref(created),created=NULL;
-			check(unmount_test_disk(&fs,&root)==0,
-				"unmount the protected journal filesystem");
+			check(unmount_test_disk(&fs,&root)==EROFS&&!fs,
+				"unmount the protected journal filesystem reports corruption");
+			check((ext_get_le16(test->data+1024+58)&EXT_ERROR_FS)&&
+				!(ext_get_le16(test->data+1024+58)&EXT_VALID_FS),
+				"corruption shutdown writes only the on-disk error marker");
+			fs=NULL,root=NULL;
+			r=mount_test_disk(test,&fs,&root);
+			check(r==0&&fs->userdata&&((ext_super*)fs->userdata)->read_only,
+				"corruption marker forces a read-only remount");
+			if(fs)unmount_test_disk(&fs,&root);
 		}
 		free(saved);
 	}

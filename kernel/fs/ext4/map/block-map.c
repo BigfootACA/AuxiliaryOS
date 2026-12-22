@@ -143,7 +143,9 @@ int ext_block_free(ext_super*sb,uint64_t block){
 			free(bitmap);
 			RET(r);
 		}
-		if(unlikely(!(bitmap[bit>>3]&(1U<<(bit&7)))))r=EIO,sb->read_only=true;
+		if(unlikely(!(bitmap[bit>>3]&(1U<<(bit&7))))){
+			r=EIO,sb->read_only=true;
+		}
 		else{
 			bitmap[bit>>3]&=(uint8_t)~(1U<<(bit&7));
 			r=ext_block_write(sb,sb->groups[group].block_bitmap,bitmap);

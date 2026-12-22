@@ -296,7 +296,12 @@ static int fscrypt_ext4_selftest(void){
 	if(!damage_r){
 		sb->groups[0].free_blocks=1;
 		uint64_t unexpected_block=0;
-		damage_r=ext_block_alloc(sb,&unexpected_block);
+		int tx=ext_txn_begin(sb);
+		if(!tx){
+			damage_r=ext_block_alloc(sb,&unexpected_block);
+			if(damage_r)ext_txn_abort(sb,damage_r);
+			else damage_r=ext_txn_commit(sb);
+		}
 	}
 	mutex_unlock(&sb->lock);
 	if(!damage_r)buffer_written_flush(sb->disk);
@@ -304,6 +309,8 @@ static int fscrypt_ext4_selftest(void){
 	if(!check(!sync_r,"sync ext4 metadata before damage injection"))goto out;
 	if(!check(damage_r==EIO&&sb->read_only,
 		"the ext4 allocator detects the damaged block bitmap and forces read-only"))goto out;
+	if(!check(sb->txn_failed&&sb->corruption_seen,
+		"a transactional bitmap corruption records a persistent damage reason"))goto out;
 	int shutdown_r=unmount_test_disk(&fs,&root);
 	uint16_t state=ext_get_le16(test->data+1024+58);
 	if(shutdown_r||(state&EXT_ERROR_FS)==0||(state&EXT_VALID_FS))

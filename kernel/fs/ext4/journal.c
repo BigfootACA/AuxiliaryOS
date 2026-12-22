@@ -667,6 +667,8 @@ static bool ext_txn_fatal(int error){
 
 void ext_txn_abort(ext_super*sb,int error){
 	if(unlikely(!sb||!sb->txn_depth))return;
+	if(!sb->txn_failed&&!sb->io_failed&&(error==EIO||error==EUCLEAN))
+		sb->corruption_seen=true;
 	if(ext_txn_fatal(error)||sb->tx_count){
 		sb->txn_failed=true;
 		sb->read_only=true;
