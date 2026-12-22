@@ -416,6 +416,7 @@ static char*const bootlogo_handoff_argv[]={
 
 static char*const desktop_shell_input_argv[]={
 	"/bin/sh","-c",
+		"esysctl stop desktop-session >/dev/null 2>&1 || true; "
 		"marker=/run/desktop-session-shell-input; rm -f \"$marker\"; "
 		"touch \"$marker\" || exit 1; "
 		"esysctl start desktop-session || { rm -f \"$marker\"; exit 1; }; "
