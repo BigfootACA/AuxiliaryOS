@@ -570,6 +570,12 @@ extern bool wm_handheld_pause_recovery_keep(
 );
 extern int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime);
 extern void wm_handheld_pause_recover(wm_state*state);
+/* Resume and forget every lease it can, keeping those whose resume failed. */
+extern void wm_handheld_pause_release_all(wm_state*state);
+/* Resume and forget the leases whose window or shell is gone. */
+extern void wm_handheld_pause_reconcile(
+	wm_state*state,const gui_window_manager_window*windows,uint32_t count
+);
 
 /* The shell mode of this output: the one it was started with, else the saved preference. */
 static inline shell_prefs_mode wm_effective_mode(const wm_state*state){

@@ -169,6 +169,8 @@ static int wm_handheld_pause_persist(const wm_state*state){
 	char path[96];
 	size_t size;
 	if(!state){errno=EINVAL;return -1;}
+	/* esysmgr keeps a delegated manager's pauses. */
+	if(state->trust.delegated)return 0;
 	if(wm_handheld_pause_path(state,path,sizeof(path))<0)return -1;
 	if(!state->handheld_pause_count){
 		if(unlink(path)<0&&errno!=ENOENT)return -1;
@@ -191,7 +193,8 @@ void wm_handheld_pause_recover(wm_state*state){
 	int fd,saved;
 	if(!state||wm_handheld_pause_path(state,path,sizeof(path))<0)return;
 	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
-		if(errno!=ENOENT)aux_log(AUX_LOG_WARN,"window-manager",
+		/* A delegated manager has no lease to read, and is not yet known as one here. */
+		if(errno!=ENOENT&&errno!=EACCES)aux_log(AUX_LOG_WARN,"window-manager",
 			"read handheld pause lease: %s",strerror(errno));
 		state->handheld_pause_persistence_loaded=true;
 		return;
@@ -357,11 +360,61 @@ static int wm_handheld_pause_find_id(const wm_state*state,uint32_t id){
 	return -1;
 }
 
-static void wm_handheld_pause_release_entry(
-	const struct wm_handheld_pause*entry
+/*
+ * esysmgr starts apps in sessions of their own. A delegated manager may signal
+ * none of them, and a root one only its own session's groups.
+ */
+static bool wm_handheld_pause_brokered(const wm_state*state,pid_t owner_pid){
+	return state->trust.delegated||getsid(owner_pid)!=getsid(0);
+}
+
+/*
+ * With a process_group, signal it. Without, esysmgr stops and continues the app,
+ * and resumes it should this manager end.
+ */
+static int wm_handheld_pause_signal(
+	const wm_state*state,pid_t owner_pid,uint64_t starttime,pid_t process_group,int signal_number
 ){
-	if(!entry||entry->process_group<=1)return;
-	(void)kill(-entry->process_group,SIGCONT);
+	ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=2000};
+	int bus,result;
+	if(process_group)return kill(-process_group,signal_number);
+	if((bus=ipcbus_create())<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,owner_pid);
+	ipcbus_write_key(&writer,"starttime");ipcbus_write_int(&writer,(int64_t)starttime);
+	ipcbus_write_key(&writer,"pause");ipcbus_write_bool(&writer,signal_number==SIGSTOP);
+	if(!state->trust.delegated){
+		char display[16];
+		(void)snprintf(display,sizeof(display),"%u",state->output);
+		ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
+	}
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_call_method_writer(bus,"/system/esysmgr","PauseDelegated",&writer,&reply);
+	if(result>=0&&reply.status<0)errno=-reply.status,result=-1;
+	else if(result>0)result=0;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	int saved=errno;
+	(void)ipcbus_destroy(bus);
+	errno=saved;
+	return result;
+}
+
+/*
+ * 0 once the entry can be dropped. One esysmgr paused is kept when the resume
+ * may not have happened, for a later resume to try again; ESRCH and EPERM say
+ * esysmgr holds no such app any more.
+ */
+static int wm_handheld_pause_release_entry(
+	const wm_state*state,const struct wm_handheld_pause*entry
+){
+	if(!entry||entry->process_group==1||entry->process_group<0)return 0;
+	if(!wm_handheld_pause_signal(
+		state,entry->owner_pid,entry->owner_starttime,entry->process_group,SIGCONT
+	))return 0;
+	return !entry->process_group&&errno!=ESRCH&&errno!=EPERM?-1:0;
 }
 
 static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
@@ -376,7 +429,10 @@ static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
 			aux_log(AUX_LOG_WARN,"window-manager","journal pause resume: %s",strerror(errno));
 			return;
 		}
-		wm_handheld_pause_release_entry(&entry);
+		if(wm_handheld_pause_release_entry(state,&entry)<0){
+			aux_log(AUX_LOG_WARN,"window-manager","resume paused app: %s",strerror(errno));
+			return;
+		}
 	}
 	state->handheld_pauses[index]=state->handheld_pauses[
 		--state->handheld_pause_count
@@ -396,17 +452,14 @@ static int wm_handheld_pause_begin_resume(
 	entry->generation=generation;
 	entry->acknowledged=false;
 	if(wm_handheld_pause_persist(state)<0)return -1;
-	wm_handheld_pause_release_entry(entry);
-	return 0;
+	return wm_handheld_pause_release_entry(state,entry);
 }
 
-static void wm_handheld_pause_release_all(wm_state*state){
+void wm_handheld_pause_release_all(wm_state*state){
 	if(!state)return;
-	while(state->handheld_pause_count){
-		size_t before=state->handheld_pause_count;
-		wm_handheld_pause_remove(state,before-1U,true);
-		if(state->handheld_pause_count==before)break;
-	}
+	/* From the end, so each is tried once: a removal moves an already tried one down. */
+	for(size_t index=state->handheld_pause_count;index--;)
+		wm_handheld_pause_remove(state,index,true);
 	if(state->handheld_pause_persistence_loaded&&
 		wm_handheld_pause_persist(state)<0)
 		aux_log(AUX_LOG_WARN,"window-manager","clear handheld pause lease: %s",strerror(errno));
@@ -421,7 +474,7 @@ static void wm_handheld_pause_check_window(
 		wm_handheld_pause_remove(state,(size_t)index,true);
 }
 
-static void wm_handheld_pause_reconcile(
+void wm_handheld_pause_reconcile(
 	wm_state*state,const gui_window_manager_window*windows,uint32_t count
 ){
 	if(!state)return;
@@ -440,8 +493,11 @@ static void wm_handheld_pause_reconcile(
 			pause->shell_birth!=state->shell_window_birth||
 			pause->shell_owner_pid!=state->shell_owner_pid)
 			present=false;
-		if(present)index++;
-		else wm_handheld_pause_remove(state,index,true);
+		if(present){index++;continue;}
+		size_t before=state->handheld_pause_count;
+		wm_handheld_pause_remove(state,index,true);
+		/* Kept for a later resume: go on to the next one. */
+		if(state->handheld_pause_count==before)index++;
 	}
 }
 
@@ -5717,12 +5773,19 @@ static int32_t wm_on_handheld_lifecycle(
 			!(target.flags&WINDOW_STATE_VISIBLE))return wm_bus_error(call,EPERM);
 		index=wm_handheld_pause_find(state,id,target.birth);
 		if(!strcmp(method,"Pause")){
+			/* An entry a failed resume left is not known to be stopped: pause afresh. */
+			if(index>=0&&state->handheld_pauses[index].intent!=WM_HANDHELD_PAUSE_INTENT_PAUSED){
+				wm_handheld_pause_remove(state,(size_t)index,false);
+				index=-1;
+			}
 			if(index<0){
 				pid_t process_group;
 				uint64_t owner_starttime;
 				struct wm_handheld_pause entry;
 				if(state->handheld_pause_count>=WM_HANDHELD_PAUSE_MAX){errno=EBUSY;return wm_bus_error(call,errno);}
-				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
+				/* esysmgr checks its own targets, which the pid names: no group then. */
+				if(wm_handheld_pause_brokered(state,target.owner_pid))process_group=0;
+				else if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
 					return wm_bus_error(call,errno?:EPERM);
 				if(wm_handheld_pause_process_starttime(target.owner_pid,&owner_starttime)<0)
 					return wm_bus_error(call,errno?:ESRCH);
@@ -5743,7 +5806,9 @@ static int32_t wm_on_handheld_lifecycle(
 					return wm_bus_error(call,errno);
 				}
 				state->handheld_pause_persistence_loaded=true;
-				if(kill(-process_group,SIGSTOP)<0){
+				if(wm_handheld_pause_signal(
+					state,target.owner_pid,owner_starttime,process_group,SIGSTOP
+				)<0){
 					int saved=errno;
 					wm_handheld_pause_remove(state,state->handheld_pause_count-1U,true);
 					errno=saved;
@@ -5761,10 +5826,16 @@ static int32_t wm_on_handheld_lifecycle(
 					return wm_bus_error(call,errno);
 			}
 			else{
-				pid_t process_group;
-				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
+				pid_t process_group=0;
+				uint64_t owner_starttime=0;
+				if(wm_handheld_pause_brokered(state,target.owner_pid)){
+					if(wm_handheld_pause_process_starttime(target.owner_pid,&owner_starttime)<0)
+						return wm_bus_error(call,errno?:ESRCH);
+				}else if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
 					return wm_bus_error(call,errno?:EPERM);
-				if(kill(-process_group,signal_number)<0)
+				if(wm_handheld_pause_signal(
+					state,target.owner_pid,owner_starttime,process_group,signal_number
+				)<0)
 					return wm_bus_error(call,errno);
 			}
 		}

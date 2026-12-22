@@ -369,6 +369,92 @@ static void test_delegated_broker(void){
 	check(status==-EACCES,"a caller outside desktop-session cannot signal a delegated process");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
+	args=ipcbus_value_map();
+	status=args&&!ipcbus_value_set(args,"pid",ipcbus_value_int(1))&&
+		!ipcbus_value_set(args,"starttime",ipcbus_value_int(0))&&
+		!ipcbus_value_set(args,"pause",ipcbus_value_bool(true))&&
+		!ipcbus_call_method(bus,MGR,"PauseDelegated",args,&res)?res.status:-EIO;
+	check(status==-EACCES,"a caller that is no window manager cannot pause an app, root or not");
+	ipcbus_result_release(bus,&res);
+	status=args&&!ipcbus_value_set(args,"display",ipcbus_value_string("0"))&&
+		!ipcbus_call_method(bus,MGR,"PauseDelegated",args,&res)?res.status:-EIO;
+	check(status==-EACCES,"root outside desktop-session cannot pause an app by naming a display");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+}
+
+/* The package daemon's stand-in, serving once this returns its pid. */
+static pid_t delegation_pkgd(void){
+	int ready[2];
+	char byte;
+	pid_t child;
+	if(pipe(ready)<0)return -1;
+	if(!(child=fork())){
+		dup2(ready[1],STDOUT_FILENO);
+		close(ready[0]),close(ready[1]);
+		char*const argv[]={"delegation-test","--pkgd",NULL};
+		execv("/bin/delegation-test",argv);
+		_exit(127);
+	}
+	close(ready[1]);
+	if(child>0&&read(ready[0],&byte,1)!=1){
+		(void)waitpid(child,NULL,0);
+		child=-1;
+	}
+	close(ready[0]);
+	return child;
+}
+
+/* A window manager pauses only its display's apps, and they resume when it goes. */
+static void test_delegated_pause(void){
+	const char*path="/etc/esysmgr/units/desktop-session.yaml";
+	/* A session that delegates its manager, and one that runs as root. */
+	static const char*const starts[][3]={
+		{"--pause","950","a window manager pauses its own apps only, and they resume when it goes"},
+		{"--root-pause","root","a root manager names its display, and its end resumes its apps"},
+	};
+	char unit[1024];
+	const char*format=
+		"name: desktop-session\ntype: service\nrestart: none\nservice:\n  mode: foreground\n  console: log\n"
+		"  delegated-roles:\n"
+		"    - name: wm\n      type: component\n      executable: /bin/delegation-test\n"
+		"      component: wm\n      uid: \"951\"\n      gid: \"989\"\n      capabilities: []\n"
+		"    - name: shell\n      type: component\n      executable: /bin/delegation-test\n"
+		"      component: shell\n      uid: \"952\"\n      gid: \"989\"\n      capabilities: []\n"
+		"    - name: app\n      type: app\n      executable: /bin/pkgd\n      component: apps\n"
+		"  actions:\n    start:\n      command: /bin/delegation-test %s\n"
+		"      user: \"%s\"\n      group: \"989\"\n";
+	char alias[256];
+	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
+	char state[32];
+	get_field("pkgd","status",state,sizeof(state));
+	bool packaged=!strcmp(state,"running");
+	if(packaged)(void)call("Stop","pkgd");
+	pid_t pkgd=delegation_pkgd();
+	check(pkgd>0,"the package daemon's stand-in serves");
+	for(size_t i=0;i<sizeof(starts)/sizeof(*starts);i++){
+		(void)call("Stop","desktop-session");
+		unlink(path);
+		snprintf(unit,sizeof(unit),format,starts[i][0],starts[i][1]);
+		check(!write_file(path,unit)&&!call("DaemonReload",NULL),
+			"load a pausing fixture as desktop-session");
+		check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",60000)&&
+			field_is("desktop-session","result","success"),starts[i][2]);
+	}
+	if(pkgd>0){
+		(void)kill(pkgd,SIGKILL);
+		(void)waitpid(pkgd,NULL,0);
+	}
+	unlink(path);
+	if(aliased>0){
+		alias[aliased]=0;
+		(void)symlink(alias,path);
+	}
+	check(!call("DaemonReload",NULL),"restore the reserved unit after the pause fixture");
+	/* core requires pkgd, so stopping it stopped the boot chain above. */
+	if(packaged)check(!call("Start","pkgd")&&!call("Start","default")&&
+		reaches("core","started",10000)&&reaches("kernel-boot","started",10000)&&
+		reaches("default","started",10000),"the boot chain is back after the stand-in");
 }
 
 /* Whether the component the fixture leaves running is still there. */
@@ -3518,6 +3604,7 @@ void test_esysmgr(void){
 	test_roles();
 	test_delegated_broker();
 	test_delegated_arguments();
+	test_delegated_pause();
 	test_device_service();
 	test_firmware_summary();
 	bool started = !call("Start", "test-firmware-access");

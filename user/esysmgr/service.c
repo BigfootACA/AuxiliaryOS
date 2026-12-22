@@ -50,6 +50,7 @@
 #include<unistd.h>
 #include<sys/epoll.h>
 #include<sys/capability.h>
+#include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/stat.h>
@@ -1400,6 +1401,17 @@ typedef struct delegated_process{
 	bool leader_reaped;
 	bool empty;
 	int status;
+	/* Which display's app or window manager this is; other components are neither. */
+	char display[24];
+	bool app;
+	bool manager;
+	bool paused;
+	/* The process the pause named, which may be gone before its resume. */
+	pid_t paused_pid;
+	uint64_t paused_start;
+	/* The root manager that asked for the pause, watched until it ends. */
+	watch*pauser;
+	int pauser_fd;
 }delegated_process;
 
 static list_queue delegated_processes=list_queue_initiator;
@@ -1424,8 +1436,37 @@ static uint64_t delegated_handle(void){
 	return ++delegated_next_handle;
 }
 
+static void delegated_unbind(delegated_process*process){
+	if(!process->pauser)return;
+	unwatch(process->pauser);
+	close(process->pauser_fd);
+	process->pauser=NULL;
+}
+
+static void delegated_pauser_ended(void*ctx,uint32_t events){
+	delegated_process*process=ctx;
+	(void)events;
+	delegated_unbind(process);
+	if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
+}
+
+/* A root manager is no child of this process: its pidfd says when it ended. */
+static int delegated_bind(delegated_process*process,pid_t caller){
+	watch*ended;
+	int fd=pidfd_open(caller,0);
+	if(fd<0)return errno;
+	if(!(ended=watch_fd(fd,EPOLLIN,delegated_pauser_ended,process))){
+		close(fd);
+		return ENOMEM;
+	}
+	delegated_unbind(process);
+	process->pauser=ended,process->pauser_fd=fd;
+	return 0;
+}
+
 static void delegated_finish(delegated_process*process){
 	if(!process||!process->listed)return;
+	delegated_unbind(process);
 	process->listed=false;
 	bus_delegated_changed(process->handle,process->pid,process->status);
 	list_queue_remove(&delegated_processes,&process->node);
@@ -1446,11 +1487,25 @@ static void delegated_publish_app(delegated_process*process){
 	if(!cgroup_populated(process->cg))delegated_finish(process);
 }
 
+/* The pauses are kept here, so they end with the manager that asked for them. */
+static void delegated_resume(const char*display){
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(!process->paused||strcmp(process->display,display))continue;
+		int error=cgroup_signal(process->cg,SIGCONT);
+		if(error)mgr_log(LOG_ERR,"resume %s: %s",cgroup_path(process->cg),strerror(error));
+		else process->paused=false;
+	}
+}
+
 static void delegated_child_reaped(void*ctx,pid_t pid,int status){
 	delegated_process*process=ctx;
 	(void)pid;
 	process->status=status;
 	process->leader_reaped=true;
+	if(process->manager)delegated_resume(process->display);
+	/* What an app's leader leaves behind must not stay stopped. */
+	if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
 	if(process->listed&&(process->empty||!cgroup_populated(process->cg)))delegated_finish(process);
 }
 
@@ -1644,6 +1699,9 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	if(!role->app&&delegated_path_busy(group))return EBUSY;
 	if(!(process=calloc(1,sizeof(*process))))return ENOMEM;
 	process->handle=delegated_handle();
+	strlcpy(process->display,display,sizeof(process->display));
+	process->app=role->app;
+	process->manager=!role->app&&!strcmp(role->name,"wm");
 	if(!(cg=cgroup_open(group,&error,delegated_empty,process))){
 		free(process);
 		return error?:ENOMEM;
@@ -1710,9 +1768,89 @@ int service_signal_delegated(uint64_t handle,int signal_number){
 			int error=cgroup_signal(process->cg,signal_number);
 			if(error)return error;
 		}
+		/* A stopped app would hold the signal until resumed. */
+		if(process->paused&&!cgroup_signal(process->cg,SIGCONT))process->paused=false;
 		return 0;
 	}
 	return ESRCH;
+}
+
+/* /proc's start time of pid, which tells it from a later process of that number. */
+static int delegated_starttime(pid_t pid,uint64_t*starttime){
+	char path[64],text[1024],*at,*end;
+	ssize_t length;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return ESRCH;
+	length=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(length<=0)return ESRCH;
+	text[length]=0;
+	if(!(at=strrchr(text,')')))return EPROTO;
+	/* The name ends field 2; the start time is field 22. */
+	for(unsigned field=2;field<22;field++)if(!(at=strchr(at+1,' ')))return EPROTO;
+	*starttime=strtoull(at+1,&end,10);
+	return end==at+1?EPROTO:0;
+}
+
+static bool delegated_holds(const delegated_process*process,pid_t pid){
+	char path[600],line[32];
+	bool found=false;
+	FILE*file;
+	if((size_t)snprintf(path,sizeof(path),"%s/cgroup.procs",cgroup_path(process->cg))>=sizeof(path))
+		return false;
+	if(!(file=fopen(path,"re")))return false;
+	while(!found&&fgets(line,sizeof(line),file))found=strtol(line,NULL,10)==pid;
+	fclose(file);
+	return found;
+}
+
+/*
+ * Stop or continue the app target is in, for a window manager: only an app of
+ * its display, never a component. A delegated manager is known by caller, its
+ * own process; with display, the caller is one the session runs as root.
+ */
+int service_pause_delegated(pid_t caller,const char*display,pid_t target,uint64_t starttime,bool pause){
+	const delegated_process*manager=NULL;
+	bool root=display!=NULL;
+	uint64_t started;
+	int error;
+	for(list*l=delegated_processes.head;l&&!root&&!manager;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(process->manager&&!process->leader_reaped&&process->pid==caller)manager=process;
+	}
+	if(!root&&!manager)return EACCES;
+	if(!root)display=manager->display;
+	else if(!delegated_display_identifier(display))return EINVAL;
+	if(target<=1)return EINVAL;
+	/* A resume of what was paused needs no live process: the leader may have died. */
+	for(list*l=delegated_processes.head;l&&!pause;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(!process->paused||process->paused_pid!=target||process->paused_start!=starttime||
+			strcmp(process->display,display))continue;
+		if((error=cgroup_signal(process->cg,SIGCONT)))return error;
+		process->paused=false;
+		delegated_unbind(process);
+		return 0;
+	}
+	if((error=delegated_starttime(target,&started)))return error;
+	if(started!=starttime)return ESRCH;
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(!process->app||strcmp(process->display,display)||
+			!delegated_holds(process,target))continue;
+		/* Bound first: nothing may be left stopped that nobody would continue. */
+		if(pause&&root&&(error=delegated_bind(process,caller)))return error;
+		if((error=cgroup_signal(process->cg,pause?SIGSTOP:SIGCONT))){
+			if(!process->paused)delegated_unbind(process);
+			return error;
+		}
+		process->paused=pause;
+		process->paused_pid=target,process->paused_start=starttime;
+		if(!pause||!root)delegated_unbind(process);
+		return 0;
+	}
+	return EPERM;
 }
 
 // start the action of stage, as the main process with main; 0, or an errno

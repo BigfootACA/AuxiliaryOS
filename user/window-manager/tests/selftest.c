@@ -11,6 +11,7 @@
 #include<getopt.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<poll.h>
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
 #include<signal.h>
@@ -6188,6 +6189,36 @@ static void test_handheld_pause_production_recovery(void){
 	(void)unlink(path);
 }
 
+/* A delegated resume esysmgr never confirms; the wait bounds a reconcile that spins. */
+static void test_handheld_pause_reconcile_unconfirmed(void){
+	static wm_state state;
+	int status=0;
+	pid_t child=fork();
+	if(child==0){
+		memset(&state,0,sizeof(state));
+		state.trust.delegated=true;
+		for(size_t i=0;i<2;i++)state.handheld_pauses[state.handheld_pause_count++]=
+			(struct wm_handheld_pause){
+				.window_id=(uint32_t)(7U+i),.birth=1,.owner_pid=getpid(),
+			};
+		wm_handheld_pause_reconcile(&state,NULL,0);
+		bool kept=state.handheld_pause_count==2&&
+			state.handheld_pauses[0].intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING&&
+			state.handheld_pauses[1].intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+		for(size_t i=0;i<2;i++)state.handheld_pauses[i].intent=WM_HANDHELD_PAUSE_INTENT_PAUSED;
+		wm_handheld_pause_release_all(&state);
+		/* A failed resume does not leave the leases after it untried. */
+		_exit(kept&&state.handheld_pause_count==2&&
+			state.handheld_pauses[0].intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING&&
+			state.handheld_pauses[1].intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING?0:1);
+	}
+	struct pollfd done={.fd=child>0?pidfd_open(child,0):-1,.events=POLLIN};
+	if(child>0&&(done.fd<0||poll(&done,1,3000)!=1))(void)kill(child,SIGKILL);
+	if(done.fd>=0)close(done.fd);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"an unconfirmed resume keeps its lease and ends the reconcile");
+}
+
 static void test_replayed_touch_activity(void){
 	static wm_state state={0};
 	struct window_event event={
@@ -6567,6 +6598,7 @@ int main(int argc,char**argv){
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
+	test_handheld_pause_reconcile_unconfirmed();
 	test_kernel_owned_gesture_route();
 	test_window_reference_lifetime();
 	test_resize_preview_deferred_present();

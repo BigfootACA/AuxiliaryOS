@@ -518,6 +518,30 @@ static int32_t on_signal_delegated(int bus,ipcbus_call*call,
 	return error?reply_error(call,error,NULL):0;
 }
 
+/* The delegated window manager may signal no app of another uid: init does it. */
+static int32_t on_pause_delegated(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*userdata){
+	int64_t pid,starttime;
+	const char*display=NULL;
+	bool pause;
+	int error;
+	(void)userdata;
+	/* Trusted as SpawnDelegated trusts it, and only as root: a manager the session started itself. */
+	bool root=!msg->uid&&ipcbus_peer_in_unit(bus,msg,"desktop-session");
+	if(!root&&!ipcbus_peer_component(bus,msg,"desktop-session","wm"))
+		return reply_error(call,EACCES,"only a window manager may pause an app");
+	/* Only that one names its display: a delegated manager's is on record. */
+	if(ipcbus_view_count(msg->value)!=(root?4U:3U)||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"starttime"),&starttime)||
+		!ipcbus_view_bool(ipcbus_view_get(msg->value,"pause"),&pause)||
+		(root&&!(display=ipcbus_view_string(ipcbus_view_get(msg->value,"display"),NULL)))||
+		pid<=0||pid>INT_MAX||starttime<0)
+		return reply_error(call,EINVAL,"pid, starttime, pause and a root caller's display are required");
+	error=service_pause_delegated(msg->tgid,display,(pid_t)pid,(uint64_t)starttime,pause);
+	return error?reply_error(call,error,NULL):0;
+}
+
 static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	const job*j=ud;
 	const char*name;
@@ -1175,7 +1199,8 @@ int bus_init(void){
 		goto fail;
 	}
 	if((e=method("SpawnDelegated",on_spawn_delegated,NULL))||
-		(e=method("SignalDelegated",on_signal_delegated,NULL)))goto fail;
+		(e=method("SignalDelegated",on_signal_delegated,NULL))||
+		(e=method("PauseDelegated",on_pause_delegated,NULL)))goto fail;
 	// the kernel refuses these to anyone but root
 	ipcbus_set_mode(bus,0700);
 	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;

@@ -416,6 +416,7 @@ extern int service_cgroup_of_pid(pid_t pid,char*out,size_t len);
 extern int service_spawn_delegated(const char*role,const char*display,
 	const char*app,ipcbus_view args,int output,uint64_t*handle,pid_t*pid);
 extern int service_signal_delegated(uint64_t handle,int signal_number);
+extern int service_pause_delegated(pid_t caller,const char*display,pid_t target,uint64_t starttime,bool pause);
 // service.c: whether that service may make session scopes for user processes
 extern bool service_session_scopes(const char*path);
 // service.c: whether name is an output's number as the session writes it
