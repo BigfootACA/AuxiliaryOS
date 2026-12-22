@@ -574,6 +574,7 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	audio_endpoint*endpoint=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	audio_stream*stream=NULL;
+	file*status_file=NULL;
 	audio_params params={
 		.format=AUDIO_FORMAT_S16LE,
 		.rate=48000,
@@ -661,15 +662,14 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 		if(r)goto fail;
 	}
 	stream->opened=true;
-	stream->status_file=file_new();
-	if(!stream->status_file){r=ENOMEM;goto fail;}
-	stream->status_file->ops=&audio_status_ops;
-	stream->status_file->private=stream;
-	stream->status_file->type=FILE_NORMAL;
-	stream->status_file->mode=0600;
-	stream->status_file->flags=FILE_READ|FILE_WRITE;
-	strlcpy(stream->status_file->name,"audio-status",
-		sizeof(stream->status_file->name));
+	status_file=file_new();
+	if(!status_file){r=ENOMEM;goto fail;}
+	status_file->ops=&audio_status_ops;
+	status_file->private=stream;
+	status_file->type=FILE_NORMAL;
+	status_file->mode=0600;
+	status_file->flags=FILE_READ|FILE_WRITE;
+	strlcpy(status_file->name,"audio-status",sizeof(status_file->name));
 	audio_stream_get(stream);
 	mutex_lock_uninterruptible(&audio_lock);
 	stream->id=++endpoint->next_stream;
@@ -695,14 +695,15 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	if(!r)r=ipcbus_kmethod_create_mode_bus(stream->path,"CloseStream",0,
 		0666,owner_bus,audio_method_close,stream,&stream->close_m);
 	if(r)goto fail;
-	if(owner_bus){
-		r=ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,&stream->watch);
-		if(r)goto fail;
-	}
+	/* Listed before the watch, which can close it and take it off the list. */
 	mutex_lock_uninterruptible(&audio_lock);
 	stream->next=streams;
 	streams=stream;
 	mutex_unlock(&audio_lock);
+	if(owner_bus){
+		r=ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,&stream->watch);
+		if(r)goto fail;
+	}
 	ipcbus_writer w;
 	const void*data;
 	size_t len=0;
@@ -719,16 +720,21 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&w,"channels");ipcbus_write_int(&w,params.channels);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	file*files[2]={stream->buffer_file,stream->status_file};
+	file*files[2]={stream->buffer_file,status_file};
 	if(!r)r=ipcbus_kcall_reply_stage(call,data,len,files,2);
 	ipcbus_writer_fini(&w);
 	if(r)goto fail;
 	stream->published=true;
 	ipcbus_kcall_reply_commit(call);
-	file_unref(stream->status_file);
-	stream->status_file=NULL;
+	/* From the commit on the caller may close it, and the stream go. */
+	file_unref(status_file);
 	return 0;
 fail:
+	/* The file has a reference to the stream, and closes it with its last. */
+	if(status_file){
+		file_unref(status_file);
+		return -r;
+	}
 	audio_stream_close(stream);
 	audio_stream_put_owner(stream);
 	return -r;

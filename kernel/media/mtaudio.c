@@ -501,6 +501,8 @@ static bool mtaudio_open_fail_test(void){
 		.period_frames=1024,.periods=4,
 	};
 	char reply[8];
+	unsigned streams=playback?__atomic_load_n(&playback->streams,
+		__ATOMIC_ACQUIRE):0;
 	bool good=playback&&!ipcbus_kconn_create(0,&conn);
 	for(unsigned i=0;good&&i<4;i++){
 		ipcbus_writer w;
@@ -523,6 +525,9 @@ static bool mtaudio_open_fail_test(void){
 		good=good&&(r<0||status<0);
 	}
 	if(conn)ipcbus_kconn_destroy(conn);
+	/* A failed open gives its place back once the close work has run. */
+	if(good)selftest_wait_while(__atomic_load_n(&playback->streams,
+		__ATOMIC_ACQUIRE)>streams)task_msleep(1);
 	if(good){
 		good=audio_open_kernel(playback,&params,&stream)==0&&stream;
 		if(stream){

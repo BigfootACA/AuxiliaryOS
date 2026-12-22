@@ -138,7 +138,7 @@ struct audio_stream{
 	mutex control;
 	spinlock stat_lock;
 	wait_queue wait;
-	file*buffer_file,*status_file,*status_backing;
+	file *buffer_file,*status_backing;
 	shmem_kmapping*buffer_map,*status_map;
 	uint8_t*buffer;
 	size_t buffer_size;
