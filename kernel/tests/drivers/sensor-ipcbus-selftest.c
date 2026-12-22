@@ -6,6 +6,7 @@
 #include <kernel/ipc/uevent.h>
 #include <kernel/core/driver.h>
 #include <kernel/sensors/sensor.h>
+#include <kernel/task/task.h>
 #include <errno.h>
 #include <libfdt.h>
 #include <string.h>
@@ -144,6 +145,17 @@ static bool uevent_sequence_as(uid_t uid, int64_t *sequence)
 	return ok;
 }
 
+static bool replay_denied(uid_t uid)
+{
+	perm_cred cred = { .uid = uid, .gid = uid };
+	ipcbus_method *method = NULL;
+	int r = ipcbus_call_lookup("/kernel/uevent", "Replay", &cred,
+				   &method);
+	if (method)
+		ipcbus_method_put(method);
+	return r == EACCES;
+}
+
 static bool denied_handler(const char *path, const char *name)
 {
 	perm_cred cred = { .uid = 1234, .gid = 1234 };
@@ -166,7 +178,8 @@ static bool denied_handler(const char *path, const char *name)
 static int replay_contains(uint64_t after, uid_t uid, const char *id)
 {
 	static uint64_t result[8192];
-	perm_cred cred = { .uid = uid, .gid = uid };
+	// Replay is admin only; a non-root admin still reads the public journal
+	perm_cred cred = { .uid = uid, .gid = uid, .role = AUX_ROLE_ADMIN };
 	ipcbus_kread caller = { .uid = uid, .gid = uid, .pid = 42, .tgid = 42 };
 	ipcbus_method *method = NULL;
 	ipcbus_writer writer;
@@ -681,6 +694,8 @@ static int sensor_ipcbus_test(void)
 	      "sensor registration emits a privileged uevent");
 	check(id && replay_contains(public_sequence_before, 1234, id + 1) == 0,
 	      "uevent replay hides sensor identity from unprivileged callers");
+	check(replay_denied(1234),
+	      "uevent replay denies callers without the admin role");
 	kernel_uevent_flush();
 	check(id && receive_event(events[0], id + 1, "add") == 1,
 	      "sensor registration sends a privileged live uevent");
