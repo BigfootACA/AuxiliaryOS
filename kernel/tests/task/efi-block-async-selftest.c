@@ -444,6 +444,7 @@ static bool wait_fifo_head_gate(efi_block_fixture*fixture,block_fixture_slot slo
 		if(timer_read_milliseconds()-started>=5000)return false;
 		task_msleep(1);
 	}
+}
 
 static void worker_start_test(efi_block_fixture*fixture,efi_block_check_fn check,bool abort){
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
