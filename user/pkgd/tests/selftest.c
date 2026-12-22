@@ -1842,13 +1842,14 @@ static void clear_depth_limit_test(void){
 	int current=root<0?-1:dup(root);
 	unsigned created=0;
 	bool good=runtime>=PKGD_APP_UID_BASE&&root>=0&&current>=0;
-	bool sentinel=false;
+	bool sentinel=false,removed=true;
 	struct stat st;
+	/* The names are short: a path over FILE_PATH_MAX cannot be removed again. */
 	for(;good&&created<PKGD_CLEAR_DEPTH_MAX;){
-		if(mkdirat(current,"deep",0700)<0||
-			fchownat(current,"deep",runtime,runtime,0)<0){good=false;break;}
+		if(mkdirat(current,"d",0700)<0||
+			fchownat(current,"d",runtime,runtime,0)<0){good=false;break;}
 		created++;
-		int next=openat(current,"deep",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		int next=openat(current,"d",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 		close(current);
 		current=next;
 		if(next<0){good=false;break;}
@@ -1873,14 +1874,15 @@ static void clear_depth_limit_test(void){
 		if(sentinel)(void)unlinkat(current,"sentinel",0);
 		for(unsigned index=0;index<created;index++){
 			int parent=openat(current,"..",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-			if(parent<0)break;
-			(void)unlinkat(parent,"deep",AT_REMOVEDIR);
+			if(parent<0){removed=false;break;}
+			if(unlinkat(parent,"d",AT_REMOVEDIR)<0)removed=false;
 			close(current);
 			current=parent;
 		}
 		close(current);
 	}
 	if(root>=0)close(root);
+	check(removed,"remove the over-depth fixture");
 	check(package_status("Clear","hello-world")==0,
 		"Clear succeeds after removing the over-depth fixture");
 }
