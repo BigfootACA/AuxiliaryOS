@@ -51,9 +51,13 @@ bool in_reserved_memory(u64 start, u64 end)
 		    (rmem->base > U64_MAX - rmem->size ||
 		     overlaps(start, end, rmem->base, rmem->base + rmem->size)))
 			hit = true;
-		for (int i = 0; !hit && !of_address_to_resource(np, i, &res); i++)
+		for (int i = 0; !hit && !of_address_to_resource(np, i, &res); i++) {
+			/* an empty reg ends one below its start: U64_MAX when it starts at 0 */
+			if (!resource_size(&res))
+				continue;
 			if (res.end == U64_MAX || overlaps(start, end, res.start, res.end + 1))
 				hit = true;
+		}
 		if (hit) {
 			of_node_put(np);
 			break;
@@ -99,6 +103,8 @@ void full_mem_collect_live(void)
 				full_mem_live_add(rmem->base, rmem->base + rmem->size);
 		}
 		for (int i = 0; !of_address_to_resource(np, i, &res); i++) {
+			if (!resource_size(&res))
+				continue;
 			if (res.end == U64_MAX)
 				full_mem_live_full = true;
 			else

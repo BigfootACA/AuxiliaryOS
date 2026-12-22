@@ -73,6 +73,7 @@ struct page {
 struct zone { int dummy; };
 struct folio { int dummy; };
 struct resource { u64 start, end; };
+static inline u64 resource_size(const struct resource *res) { return res->end - res->start + 1; }
 struct reserved_mem { u64 base, size; };
 struct property { struct property *next; };
 struct device_node {

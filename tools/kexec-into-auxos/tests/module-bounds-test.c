@@ -223,6 +223,32 @@ int main(void)
 	check(full_mem_live_full,
 	      "a wrapping reserved resource makes the live reservation table full");
 
+	/* what Linux returns for a reg of zero size: the end is one below the start */
+	res_node.res.start = 0;
+	res_node.res.end = UINT64_MAX;
+	check(!in_reserved_memory(0, PAGE_SIZE),
+	      "an empty reg at address 0 reserves nothing");
+	full_mem_collect_live();
+	check(!full_mem_live_full && !full_mem_live_n,
+	      "an empty reg at address 0 leaves the live reservation table alone");
+
+	res_node.res.start = 0x80001000;
+	res_node.res.end = 0x80000fff;
+	check(!in_reserved_memory(0x80000000, 0x80400000),
+	      "an empty reg inside a window reserves nothing");
+	full_mem_collect_live();
+	check(!full_mem_live_full && !full_mem_live_n,
+	      "an empty reg inside RAM leaves the live reservation table alone");
+
+	res_node.res.end = 0x80001fff;
+	check(in_reserved_memory(0x80000000, 0x80400000) &&
+	      !in_reserved_memory(0x80002000, 0x80400000),
+	      "a one-page reg still reserves its page and no more");
+	full_mem_collect_live();
+	check(!full_mem_live_full && full_mem_live_n == 1 &&
+	      full_mem_live[0].start == 0x80001000 && full_mem_live[0].end == 0x80002000,
+	      "a one-page reg is still listed in the live reservation table");
+
 	reset_ranges();
 	for (int i = 0; i < KEXEC_INTO_AUXOS_BITMAP_RANGES + 1; i++)
 		add_range(0x1000 + (unsigned long)i * 0x100, 1, false);
