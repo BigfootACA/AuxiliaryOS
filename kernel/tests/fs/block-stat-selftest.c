@@ -514,10 +514,10 @@ static void test_request_flags(void){
 		};
 		bio bios[3]={
 			{.disk=&fixture->disk,.sector=4,.op=BIO_WRITE,.vecs=&vectors[0],
-				.vec_count=1,.bytes=sizeof(data)},
+				.vec_count=1,.bytes=sizeof(data),.opf=REQ_SYNC},
 			{.disk=&fixture->disk,.op=BIO_FLUSH,.opf=REQ_SYNC},
 			{.disk=&fixture->disk,.sector=5,.op=BIO_WRITE,.vecs=&vectors[1],
-				.vec_count=1,.bytes=sizeof(data)},
+				.vec_count=1,.bytes=sizeof(data),.opf=REQ_SYNC},
 		};
 		blk_plug plug;
 		unsigned submitted=0;
