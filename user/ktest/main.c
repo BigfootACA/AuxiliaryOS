@@ -86,6 +86,7 @@
 extern int ktest_service_creds(void);
 static ssize_t read_test_path(const char*path,char*buffer,size_t capacity);
 extern void ktest_battstats(void(*check)(bool,const char*));
+extern int ktest_battstats_cli(void);
 
 extern char**environ;
 #ifndef CLOCK_MONOTONIC_RAW
@@ -19302,6 +19303,7 @@ int main(int argc,char**argv){
 	}
 	if(argc==2&&!strcmp(argv[1],"--service-creds"))
 		return ktest_service_creds();
+	if(argc==2&&!strcmp(argv[1],"--battstats-cli"))return ktest_battstats_cli();
 	if(argc==2&&!strcmp(argv[1],"--boot"))return ktest_boot();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();

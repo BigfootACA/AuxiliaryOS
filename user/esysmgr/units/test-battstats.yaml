@@ -1,0 +1,14 @@
+name: test-battstats
+type: service
+description: The battstats applet as the administrator
+after: [base]
+service:
+  mode: once
+  console: path
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      command: /bin/ktests ktest --battstats-cli
+      user: root

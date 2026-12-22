@@ -291,7 +291,7 @@ static bool role_probe_unit_uses_dedicated_binary(void)
 }
 
 /* Start a probe unit and wait until its report has marker in it. */
-static bool service_report(const char *unit, const char *output,
+bool service_report(const char *unit, const char *output,
 	const char *marker, char *text, size_t size)
 {
 	ipcbus_value *args = ipcbus_value_map();

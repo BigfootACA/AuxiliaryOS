@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../ktools/battstats-model.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
+
+#define CLI_REPORT "/run/test-battstats"
+
+extern bool service_report(const char*unit,const char*output,const char*marker,char*text,size_t size);
 
 static int read_cpu(int bus,int64_t first,int64_t second,int64_t*out){
 	ipcbus_writer w;
@@ -118,7 +123,8 @@ static int capture(char*const argv[],char*out,size_t cap){
 	return WEXITSTATUS(status);
 }
 
-static void test_cli(void(*check)(bool,const char*)){
+/* What test-battstats runs: only a unit with the admin grant may start the applet as admin. */
+int ktest_battstats_cli(void){
 	char out[512]={0};
 	unsigned long long ms=0,battery=0,cpu=0,backlight=0,other=0;
 	int status;
@@ -135,11 +141,25 @@ static void test_cli(void(*check)(bool,const char*)){
 		&ms,&battery,&cpu,&backlight,&other)==5&&ms>=1000&&
 		battery==2000*ms&&backlight==200*ms&&battery==cpu+backlight+other&&strstr(out,"app_uid 100000 ");
 	if(!balanced)fprintf(stderr,"battstats fixture exit=%d output=[%s]\n",status,out);
-	check(balanced,
+	bool refused=capture(plugged,out,sizeof(out))==1&&strstr(out,"external power is online")&&!strstr(out,"battery_uj");
+	bool absent=capture(missing,out,sizeof(out))==1&&strstr(out,"estimate unavailable")&&!strstr(out,"battery_uj");
+	int length=snprintf(out,sizeof(out),"Battstats: balanced=%d refused=%d absent=%d\n",balanced,refused,absent);
+	int fd=open(CLI_REPORT,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0)return 1;
+	bool written=write(fd,out,(size_t)length)==length;
+	close(fd);
+	return written&&balanced&&refused&&absent?0:1;
+}
+
+static void test_cli(void(*check)(bool,const char*)){
+	char text[128];
+	check(service_report("test-battstats",CLI_REPORT,"absent=",text,sizeof(text)),
+		"the battstats applet unit reports its results");
+	check(strstr(text,"balanced=1")!=NULL,
 		"battstats applet reads real ipcbus fixture properties and reports a balanced window");
-	check(capture(plugged,out,sizeof(out))==1&&strstr(out,"external power is online")&&!strstr(out,"battery_uj"),
+	check(strstr(text,"refused=1")!=NULL,
 		"battstats applet refuses mixed offline and online inputs without a report");
-	check(capture(missing,out,sizeof(out))==1&&strstr(out,"estimate unavailable")&&!strstr(out,"battery_uj"),
+	check(strstr(text,"absent=1")!=NULL,
 		"battstats applet reports a missing gauge without a fabricated zero");
 }
 
