@@ -74,8 +74,8 @@ def device_block(dsl, name):
     return match[2] if match else None
 
 
-def check(source, directory, dtb, expected, resources=None, warnings=(), verify=None, owner=None,
-          camera_pep=False):
+def check(source, directory, dtb, expected, resources=None, warnings=(), absent=(), tables=(),
+          verify=None, owner=None, camera_pep=False):
     log, dsl = generate(source, directory, dtb, owner, camera_pep)
     paths = [f"\\_SB.{name}" for name in expected]
     output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths),
