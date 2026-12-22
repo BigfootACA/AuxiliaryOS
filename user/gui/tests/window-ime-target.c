@@ -42,11 +42,14 @@ static int surface(gui_window_client*client,unsigned output,uint32_t flags,uint3
 static unsigned count_input(gui_window_client*client,struct window_event*last){
 	struct window_event event;
 	unsigned count=0;
-	for(unsigned i=0;i<256&&gui_window_client_wait_event(client,&event,50)>0;i++)
+	/* A manager also hears every display commit; those must not use up the reads. */
+	for(unsigned i=0,n=0;i<256&&n<4096&&gui_window_client_wait_event(client,&event,50)>0;n++){
+		if(event.type!=WINDOW_EVENT_COMMIT_DONE)i++;
 		if(event.type==WINDOW_EVENT_KEYBOARD_KEY||event.type==WINDOW_EVENT_IME_KEY){
 			count++;
 			if(last)*last=event;
 		}
+	}
 	return count;
 }
 
