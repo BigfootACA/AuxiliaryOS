@@ -50,7 +50,7 @@ typedef struct window_input_output{
 	uint64_t serial;
 }window_input_output;
 
-#define WINDOW_INPUT_NO_OUTPUT ((window_input_output){WINDOW_INPUT_OUTPUT_NONE,0})
+#define WINDOW_INPUT_IDENTITY_NONE ((window_input_output){WINDOW_INPUT_OUTPUT_NONE,0})
 
 typedef struct window_input_grab_edge{
 	uint64_t seq;
@@ -208,7 +208,7 @@ static void window_input_source_init(window_input_source*source,input_dev*device
 	source->keyboard=window_input_is_keyboard(device,source->direct,source->pointer);
 	source->dial=input_test_capability(device,EV_REL,REL_DIAL)||
 		input_test_capability(device,EV_ABS,ABS_RUDDER);
-	source->client=source->target=source->current=WINDOW_INPUT_NO_OUTPUT;
+	source->client=source->target=source->current=WINDOW_INPUT_IDENTITY_NONE;
 	if(source->direct){
 		/* The DT says where the device lies: on a panel, on an unresolvable one, or nowhere. */
 		if(device->panel_fdt)source->dt_kind=WINDOW_INPUT_BIND_PANEL;
@@ -323,7 +323,7 @@ static bool window_input_has_output(window_input_output output){
 }
 
 static window_input_output window_input_output_of(window_device*windowdev){
-	return windowdev?(window_input_output){windowdev->index,windowdev->serial}:WINDOW_INPUT_NO_OUTPUT;
+	return windowdev?(window_input_output){windowdev->index,windowdev->serial}:WINDOW_INPUT_IDENTITY_NONE;
 }
 
 /* The output by identity, acquired; NULL when gone or replaced. */
@@ -354,7 +354,7 @@ static uint8_t window_input_kind_locked(const window_input_source*source){
  * ends here, and the source follows its DT again.
  */
 static window_input_output window_input_compute_target_locked(window_input_source*source,unsigned excluded){
-	window_input_output found=WINDOW_INPUT_NO_OUTPUT;
+	window_input_output found=WINDOW_INPUT_IDENTITY_NONE;
 	window_device*windowdev;
 	size_t cursor=0;
 	if(source->client_bound){
@@ -363,7 +363,7 @@ static window_input_output window_input_compute_target_locked(window_input_sourc
 			return source->client;
 		}
 		source->client_bound=false;
-		source->client=WINDOW_INPUT_NO_OUTPUT;
+		source->client=WINDOW_INPUT_IDENTITY_NONE;
 	}
 	switch(source->dt_kind){
 	case WINDOW_INPUT_BIND_NONE:
@@ -1045,7 +1045,7 @@ static void window_input_observe(input_dev*device,window_device*target,const inp
  */
 static void window_input_process_resets(void){
 	for(;;){
-		window_input_output release=WINDOW_INPUT_NO_OUTPUT;
+		window_input_output release=WINDOW_INPUT_IDENTITY_NONE;
 		input_dev*device=NULL;
 		uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 		for(size_t index=0;index<window_input_source_capacity&&!device;index++){
@@ -1236,7 +1236,7 @@ int window_input_unbind_direct(input_dev*device){
 	else if(!source->client_bound)r=ENOENT;
 	else{
 		source->client_bound=false;
-		source->client=WINDOW_INPUT_NO_OUTPUT;
+		source->client=WINDOW_INPUT_IDENTITY_NONE;
 		(void)window_input_retarget_locked(source,WINDOW_INPUT_OUTPUT_NONE);
 		r=0;
 	}
@@ -1404,6 +1404,7 @@ static void window_input_unassign_output_roles(
 		input_device_put(devices[index]);
 	}
 	free(devices);
+}
 
 /* A direct source's binding after it connects, with a warning for a panel that does not resolve. */
 static void window_input_bind_connected(input_dev*device){
@@ -1557,7 +1558,7 @@ void window_input_remove_output(window_device*windowdev){
 			 * is a reset, so frames queued for it never reach the next target.
 			 */
 			if(source->current.index==windowdev->index){
-				source->current=WINDOW_INPUT_NO_OUTPUT;
+				source->current=WINDOW_INPUT_IDENTITY_NONE;
 				source->delivered_slots=0,source->report_open=false;
 				window_input_reset_locked(source);
 			}
