@@ -158,6 +158,19 @@ def patch_compressed_entry(data, layout, comp, nb_sectors):
     return coffset
 
 
+def last_compressed_stream(data):
+    comps = parse_layout(data)["compressed"]
+    if not comps:
+        raise SystemExit("fixture has no compressed cluster")
+    comp = max(comps, key=lambda c: c["coffset"])
+    inflate = zlib.decompressobj(-12)
+    inflate.decompress(data[comp["coffset"]:comp["coffset"] + comp["csize"]])
+    if not inflate.eof:
+        raise SystemExit("compressed stream does not end inside its sectors")
+    used = comp["csize"] - len(inflate.unused_data)
+    return comp["coffset"], used, comp["csize"]
+
+
 def extend_compressed_range(data, coffset, csize):
     end = coffset + csize
     if len(data) < end:
@@ -419,9 +432,8 @@ def create_raw_fixtures(qemu_img, qemu_io, out, tmp, manifest):
     csize_low = csize_comp["coffset"] & 511
     csize_sectors = (csize_layout["cluster_size"] // 512) + 1
     csize_patched = csize_sectors * 512 - csize_low
-    if not (csize_layout["cluster_size"] < csize_patched <=
-            csize_layout["cluster_size"] + 512):
-        raise SystemExit("csize-plus extent outside allowed bound")
+    if csize_patched != csize_layout["cluster_size"] + 512:
+        raise SystemExit("csize-plus extent is not the largest allowed")
     csize_offset = patch_compressed_entry(csize_data, csize_layout,
                                           csize_comp, csize_sectors)
     extend_compressed_range(csize_data, csize_offset, csize_patched)
@@ -429,6 +441,15 @@ def create_raw_fixtures(qemu_img, qemu_io, out, tmp, manifest):
                csize_offset + csize_patched] = (
         b"\0" * (csize_patched - csize_comp["csize"]))
     csize_plus.write_bytes(csize_data)
+
+    # the file ends with the last stream, inside the sectors its entry counts
+    csize_eof = convert(compressible(16384), "csize-eof.qcow2",
+                        "compat=1.1,cluster_size=4096", compress=True)
+    eof_data = csize_eof.read_bytes()
+    coffset, used, csize = last_compressed_stream(eof_data)
+    if used >= csize:
+        raise SystemExit("csize-eof fixture has no sector padding to cut")
+    csize_eof.write_bytes(eof_data[:coffset + used])
 
     sparse = good / "sparse.qcow2"
     run(["qemu-img", "create", "-f", "qcow2", "-o", "compat=1.1",
@@ -502,6 +523,7 @@ def create_raw_fixtures(qemu_img, qemu_io, out, tmp, manifest):
         (refcount4, "auto", 0, 0),
         (refcount_budget, "auto", 0, 0),
         (csize_plus, "auto", 0, 0),
+        (csize_eof, "auto", 0, 0),
         (snapshot, "auto", 0, 0),
         (base, "auto", 0, 0),
         (child, "auto", 1, 0),
@@ -645,6 +667,9 @@ def create_bad_fixtures(qemu_img, qemu_io, out, tmp, v3_template):
     d = bytearray(zdata)
     d[comp["coffset"]:comp["coffset"] + comp["csize"]] = b"\xff" * comp["csize"]
     write_bad("decompression-corrupt.qcow2", d)
+    coffset, used, _ = last_compressed_stream(zdata)
+    write_bad("compressed-cut.qcow2", zdata[:coffset + used // 2])
+    write_bad("compressed-past-eof.qcow2", zdata[:coffset])
 
     z1m_raw = tmp / "z1m.raw"
     z1m_raw.write_bytes(compressible(1024 * 1024))
@@ -788,6 +813,8 @@ def create_bad_fixtures(qemu_img, qemu_io, out, tmp, v3_template):
         ("bad/refcount-zero.qcow2", "auto", "EUCLEAN"),
         ("bad/decompression-bomb.qcow2", "auto", "EUCLEAN"),
         ("bad/decompression-corrupt.qcow2", "auto", "EUCLEAN"),
+        ("bad/compressed-cut.qcow2", "auto", "EUCLEAN"),
+        ("bad/compressed-past-eof.qcow2", "auto", "EUCLEAN"),
         ("bad/zstd-empty-frames.qcow2", "auto", "EUCLEAN"),
         ("bad/zstd-one-byte-frames.qcow2", "auto", "EUCLEAN"),
         ("bad/ranges-overflow.qcow2", "auto", "EFBIG"),

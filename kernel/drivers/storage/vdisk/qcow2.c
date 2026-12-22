@@ -492,6 +492,11 @@ static int qcow2_validate_table(QCow2State*s,uint64_t offset,
 	return 0;
 }
 
+// an entry counts whole sectors, so it can cover one sector more than a cluster
+static size_t qcow2_compressed_limit(const QCow2State*s){
+	return (size_t)s->cluster_size+QCOW2_COMPRESSED_SECTOR_SIZE;
+}
+
 static int qcow2_parse_compressed_l2_entry(QCow2State*s,uint64_t l2_entry,
 	uint64_t*coffset,uint64_t*csize){
 	uint64_t nb_csectors,bytes,low;
@@ -504,11 +509,10 @@ static int qcow2_parse_compressed_l2_entry(QCow2State*s,uint64_t l2_entry,
 	low=*coffset&(QCOW2_COMPRESSED_SECTOR_SIZE-1U);
 	if(bytes<=low)return EUCLEAN;
 	bytes-=low;
-	if(!bytes||bytes>s->cluster_size+QCOW2_COMPRESSED_SECTOR_SIZE)
-		return EUCLEAN;
-	if(*coffset>=s->source_size||bytes>s->source_size-*coffset)
-		return EUCLEAN;
-	*csize=bytes;
+	if(!bytes||bytes>qcow2_compressed_limit(s))return EUCLEAN;
+	if(*coffset>=s->source_size)return EUCLEAN;
+	// the last sectors may reach past the end of the file, as QEMU allows
+	*csize=MIN(bytes,s->source_size-*coffset);
 	return 0;
 }
 
@@ -1094,7 +1098,7 @@ static int qcow2_eager_validate(QCow2State*s,QCow2Ranges*metadata,
 				if((r=qcow2_parse_compressed_l2_entry(s,l2_entry,
 				   &coffset,&csize)))goto fail;
 				if(!compressed&&!(compressed=qcow2_memory_alloc(s,
-				   s->cluster_size,false)))
+				   qcow2_compressed_limit(s),false)))
 					{r=qcow2_memory_error(s);goto fail;}
 				if(!decompressed&&!(decompressed=qcow2_memory_alloc(s,
 				   s->cluster_size,false)))
@@ -1114,7 +1118,7 @@ static int qcow2_eager_validate(QCow2State*s,QCow2Ranges*metadata,
 fail:
 	if(l2_table)qcow2_cache_put(s->l2_table_cache,l2_table);
 out:
-	qcow2_memory_free(s,compressed,s->cluster_size);
+	qcow2_memory_free(s,compressed,qcow2_compressed_limit(s));
 	qcow2_memory_free(s,decompressed,s->cluster_size);
 	return r;
 }
