@@ -72,14 +72,6 @@ int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]){
 	return read_slots(sb,dir,index,raw,1);
 }
 
-/* Scans start at slot zero. A sector-sized batch never crosses a cluster. */
-static int next_slot(fat_node*dir,uint32_t index,uint8_t sector[BLOCK_SECTOR_SIZE],uint8_t**raw){
-	unsigned slots=BLOCK_SECTOR_SIZE/FAT_DIRENT_SIZE;
-	if(dir->root&&dir->sb->kind!=FAT_KIND_32&&index>=dir->sb->root_entries)return ENOENT;
-	*raw=sector+(index%slots)*FAT_DIRENT_SIZE;
-	return index%slots?0:read_slots(dir->sb,dir,index,sector,slots);
-}
-
 int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]){
 	uint32_t cluster,per;
 	uint64_t off;
