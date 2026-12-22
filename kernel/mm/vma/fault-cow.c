@@ -275,10 +275,9 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		}
 		/* A file page without its prepared read would be published empty. */
 		if(unlikely(!swapped&&a->backing))RET(EFAULT);
-		if(unlikely(fault_oom_test_task&&fault_oom_test_task==task_current())){
-			fault_oom_test_task=NULL;
+		/* Stays armed: a retry after reclaim has to fail too, to reach the OOM handler. */
+		if(unlikely(fault_oom_test_task&&fault_oom_test_task==task_current()))
 			RET(ENOMEM);
-		}
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy, (va - a->start) / PAGE_SIZE, true,
 			MM_ALLOC_MOVABLE | MM_ALLOC_RECLAIM
