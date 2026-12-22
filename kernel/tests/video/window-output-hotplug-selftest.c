@@ -436,8 +436,27 @@ out:
 	return -r;
 }
 
+/* Hold or resume event delivery on the first output, so a test can fill a queue. */
+static int window_output_events(ipcbus_kcall*call,void*opaque){
+	size_t cursor=0;
+	bool pause=opaque!=NULL;
+	window_device*windowdev=window_device_acquire_next_output(&cursor);
+	(void)call;
+	if(!windowdev)return -ENODEV;
+	__atomic_store_n(&windowdev->test_events_paused,pause,__ATOMIC_RELEASE);
+	if(!pause){
+		uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		for(window_client*client=windowdev->clients;client;client=client->next)
+			if(!client->closing)(void)queue_work(system_wq,&client->event_work);
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	}
+	window_device_release_output(windowdev);
+	return 0;
+}
+
 static int window_output_hotplug_selftest(void){
 	ipcbus_kmethod*add=NULL,*remove=NULL,*move=NULL;
+	ipcbus_kmethod*pause=NULL,*resume=NULL;
 	int r;
 	mutex_init(&hotplug_lock,"window-output-hotplug-test");
 	spinlock_init(&hotplug_device.lock);
@@ -448,7 +467,15 @@ static int window_output_hotplug_selftest(void){
 	if(!r)r=ipcbus_kmethod_set_perm(remove,0,0,0700,NULL,0);
 	if(!r)r=ipcbus_kmethod_create("/test/window-output","Move",window_output_move,NULL,&move);
 	if(!r)r=ipcbus_kmethod_set_perm(move,0,0,0700,NULL,0);
+	if(!r)r=ipcbus_kmethod_create("/test/window-output","PauseEvents",
+		window_output_events,&hotplug_lock,&pause);
+	if(!r)r=ipcbus_kmethod_set_perm(pause,0,0,0700,NULL,0);
+	if(!r)r=ipcbus_kmethod_create("/test/window-output","ResumeEvents",
+		window_output_events,NULL,&resume);
+	if(!r)r=ipcbus_kmethod_set_perm(resume,0,0,0700,NULL,0);
 	if(r){
+		if(resume)ipcbus_kmethod_destroy(resume);
+		if(pause)ipcbus_kmethod_destroy(pause);
 		if(move)ipcbus_kmethod_destroy(move);
 		if(remove)ipcbus_kmethod_destroy(remove);
 		if(add)ipcbus_kmethod_destroy(add);

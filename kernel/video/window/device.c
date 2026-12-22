@@ -292,6 +292,9 @@ static void window_client_event_work(work_struct*work){
 	const void*data;
 	size_t count=0,length;
 	bool property_failed=false;
+#ifdef CONFIG_SELFTEST
+	if(client->device&&__atomic_load_n(&client->device->test_events_paused,__ATOMIC_ACQUIRE))return;
+#endif
 	if((batch=malloc(sizeof(client->events)))){
 		/* Serialize the event drain and send with activity transitions. */
 		mutex_lock_uninterruptible(&client->control_lock);
