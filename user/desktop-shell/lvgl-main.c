@@ -145,6 +145,11 @@
 #define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
+/* A failed request for the keys is made again after 20 ms, doubling, eight times at most. */
+#define SHELL_FOCUS_RETRY_MS 20U
+#define SHELL_FOCUS_RETRIES 8U
+/* How long after losing the keys the shell looks whether anything still wants them. */
+#define SHELL_FOCUS_SETTLE_MS 500U
 #define SHELL_IME_POLL_MS SHELL_IME_STATUS_RETRY_MS
 #define SHELL_EMULATED_INPUT_UNIT "emulated-input"
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
@@ -565,6 +570,8 @@ typedef struct shell_state{
 	bool wm_attached;
 	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried,keyboard_focus_returned,keyboard_view_app;
 	int keyboard_view_mode;
+	unsigned keyboard_focus_retries;
+	uint64_t keyboard_focus_retry_ms;
 	int64_t keyboard_focus_rev;
 	uint64_t keyboard_focus_input_ms;
 	uint64_t wm_attach_after;
@@ -11150,6 +11157,9 @@ static void shell_observe_window_event(
 		state->keyboard_focused=state->keyboard_focus_returned=false;
 		state->keyboard_focus_tried=true;
 		state->keyboard_focus_rev=state->wm_scene_rev;
+		/* It may have gone again with no change of the scene to say so. */
+		state->keyboard_focus_retries=0;
+		state->keyboard_focus_retry_ms=shell_now_ms()+SHELL_FOCUS_SETTLE_MS;
 	}
 	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
 		event->type==WINDOW_EVENT_TOUCH_DOWN){
@@ -11416,14 +11426,23 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	return total;
 }
 
-/* A visible application window, or a dialog over one, may hold the keys. */
-static bool shell_scene_has_window(shell_state*state){
+/*
+ * A visible application window, or a dialog over one, may hold the keys: 1 with one up, 0 without, -1
+ * and errno when the scene cannot be read. The shell's own windows and the wallpaper are not tasks.
+ */
+static int shell_scene_has_window(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,index=0;
-	if(shell_list_windows(state->wm_path,&windows,&count)<0)return true;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
 	while(index<count&&!(windows[index].flags&WINDOW_STATE_VISIBLE))index++;
 	free(windows);
 	return index<count;
+}
+
+static void shell_retry_keyboard_focus(shell_state*state){
+	if(!state->keyboard_focus_retries)fprintf(stderr,"desktop-shell: keyboard focus: %s\n",strerror(errno));
+	if(state->keyboard_focus_retries<SHELL_FOCUS_RETRIES)
+		state->keyboard_focus_retry_ms=shell_now_ms()+(SHELL_FOCUS_RETRY_MS<<state->keyboard_focus_retries++);
 }
 
 /*
@@ -11450,7 +11469,11 @@ static void shell_enter_front_app(shell_state*state){
  * puts the shell's screen up too, but the user has left nothing.
  */
 static void shell_update_keyboard_focus(shell_state*state){
-	bool wanted,left_app;
+	bool wanted,left_app,due;
+	int up;
+	/* A deadline reached is spent here, whatever follows, or the loop would not sleep again. */
+	due=state->keyboard_focus_retry_ms&&shell_now_ms()>=state->keyboard_focus_retry_ms;
+	if(due)state->keyboard_focus_retry_ms=0;
 	if(!state->window||!state->wm_attached)return;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->keyboard_view_mode==(int)SHELL_MODE_DESKTOP&&
 		state->mobile_view==SHELL_MOBILE_HOME)shell_enter_front_app(state);
@@ -11477,14 +11500,22 @@ static void shell_update_keyboard_focus(shell_state*state){
 	}
 	/* An application being started is about to take the keys. */
 	if(!wanted||state->keyboard_focused||state->launch_waiting||state->mobile_app_recovery_pending)return;
-	/* A modal or a lock screen keeps the keys; ask again only once something has changed. */
-	if(state->keyboard_focus_tried&&state->keyboard_focus_rev==state->wm_scene_rev&&
-		(!state->keyboard_focus_returned||state->keyboard_focus_input_ms==state->last_input_ms))return;
+	/* A modal or a lock screen keeps the keys; past the retries, ask again only once something has changed. */
+	if(!due){
+		if(state->keyboard_focus_tried&&state->keyboard_focus_rev==state->wm_scene_rev&&
+			(!state->keyboard_focus_returned||state->keyboard_focus_input_ms==state->last_input_ms))return;
+		state->keyboard_focus_retries=0;
+		state->keyboard_focus_retry_ms=0;
+	}
 	state->keyboard_focus_tried=true;
 	state->keyboard_focus_rev=state->wm_scene_rev;
 	state->keyboard_focus_input_ms=state->last_input_ms;
-	if(!state->keyboard_focus_returned&&shell_scene_has_window(state))return;
-	if(gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)<0)return;
+	up=state->keyboard_focus_returned?0:shell_scene_has_window(state);
+	if(up>0)return;
+	if(up<0||gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)<0){
+		shell_retry_keyboard_focus(state);
+		return;
+	}
 	state->keyboard_focused=true;
 	state->keyboard_focus_returned=false;
 }
@@ -11869,6 +11900,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
 		shell_limit_wait(&timeout,now,state->ime_poll_after_ms);
 		shell_limit_wait(&timeout,now,state->app_scope_retry_after_ms);
+		shell_limit_wait(&timeout,now,state->keyboard_focus_retry_ms);
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
