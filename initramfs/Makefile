@@ -370,7 +370,9 @@ endif
 	@cp $(TOPDIR)/user/libauxinstall/tests/chunks.aead $(TEST_INITRAMFS_DIR)/auxinstall-chunks.aead
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for type in warm cold;do ln -sfn bootmgrd-shutdown-test $(TEST_INITRAMFS_DIR)/usr/bin/bootmgrd-$$type-test;done
+ifeq ($(CONFIG_SELFTEST),y)
 	@cp $(O)/user/role-probe.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/role-probe
+endif
 	@cp $(O)/user/coro-selftest.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/coro-selftest-child
 	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
