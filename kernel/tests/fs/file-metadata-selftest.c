@@ -9,6 +9,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/fixture-alloc.h>
+#include<kernel/tests/fs-release.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
@@ -207,7 +208,7 @@ const char*options){
 	if(options)strlcpy(mount->fs->mount_options,options,
 		sizeof(mount->fs->mount_options));
 	if(!(mount->root=file_new())){
-		filesystem_unref(mount->fs);
+		if(!selftest_filesystem_release(mount->fs))check(false,"release a volume without a root");
 		mount->fs=NULL;
 		RET(ENOMEM);
 	}
@@ -217,7 +218,7 @@ const char*options){
 	r=driver->fs_mount(mount->fs,mount->root);
 	if(r){
 		file_unref(mount->root);
-		filesystem_unref(mount->fs);
+		if(!selftest_filesystem_release(mount->fs))check(false,"release a volume which did not mount");
 		memzero(mount,sizeof(*mount));
 	}
 	return r;
@@ -228,8 +229,19 @@ static void mount_close(fat_test_mount*mount){
 	if(mount->root)file_unref(mount->root);
 	if(mount->fs)
 		(void)writeback_global_sync_scope(mount->fs);
-	if(mount->fs)filesystem_unref(mount->fs);
+	if(mount->fs&&!selftest_filesystem_release(mount->fs))check(false,"release a test volume");
 	memzero(mount,sizeof(*mount));
+}
+
+/* A volume which did not release still uses its disk, so both are kept. */
+static void metadata_disk_free(fat_test_disk*disk){
+	if(!disk)return;
+	if(blk_claimed(&disk->disk)){
+		check(false,"keep the disk of a volume which did not release");
+		return;
+	}
+	fat_test_disk_destroy(disk);
+	free(disk);
 }
 
 static file_metadata metadata_request(bool readonly){
@@ -477,7 +489,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 out:
 	if(fo)file_unref(fo);
 	if(mount)mount_close(mount);
-	fat_test_disk_destroy(disk);
+	metadata_disk_free(disk);
 	free(boot);
 	free(name);
 	free(label);
@@ -485,7 +497,6 @@ out:
 	free(actual);
 	free(expected);
 	free(mount);
-	free(disk);
 	return allocation_error;
 }
 
@@ -775,6 +786,10 @@ out:
 	if (fo)
 		file_unref(fo);
 	mount_close(&mount);
+	if(blk_claimed(&watch->backing.disk)){
+		check(false,"keep the disk of a volume which did not release");
+		return;
+	}
 	fat_test_disk_destroy(&watch->backing);
 	free(watch);
 }
@@ -911,13 +926,12 @@ static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail
 out:
 	if(fo)file_unref(fo);
 	if(mount)mount_close(mount);
-	fat_test_disk_destroy(disk);
+	metadata_disk_free(disk);
 	free(label);
 	free(invalid);
 	free(actual);
 	free(expected);
 	free(mount);
-	free(disk);
 	return allocation_error;
 }
 
@@ -946,9 +960,8 @@ static void ext_abort_suite(void){
 out:
 	if(fo)file_unref(fo);
 	if(mount)mount_close(mount);
-	if(disk)fat_test_disk_destroy(disk);
+	metadata_disk_free(disk);
 	free(mount);
-	free(disk);
 }
 
 static void ext_expected_error_suite(void){
@@ -988,9 +1001,8 @@ static void ext_expected_error_suite(void){
 out:
 	if(fo)file_unref(fo);
 	if(mount)mount_close(mount);
-	if(disk)fat_test_disk_destroy(disk);
+	metadata_disk_free(disk);
 	free(mount);
-	free(disk);
 }
 
 static void ext_deep_suite(void){
@@ -1185,9 +1197,8 @@ out:
 	free(dir_orig);
 	free(dir_leaf);
 	if(mount)mount_close(mount);
-	if(disk)fat_test_disk_destroy(disk);
+	metadata_disk_free(disk);
 	free(mount);
-	free(disk);
 }
 
 static int metadata_selftest(void){
@@ -1218,3 +1229,61 @@ static int metadata_selftest(void){
 	return failed?EIO:0;
 }
 REGISTER_DRIVER_SELFTEST(file_metadata,"file-metadata","persistent VFS metadata",metadata_selftest,SELFTEST_DEFAULT);
+
+static completion pending_released;
+
+static void pending_release_done(void*source){
+	(void)source;
+	complete(&pending_released);
+}
+
+/* A volume whose release is pending keeps its disk; losing the medium finishes the release. */
+static int pending_release_test(void){
+	fat_test_disk*disk=zalloc(sizeof(*disk));
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	ext_super*sb;
+	int r=ENOMEM,removed;
+	bool kept;
+	if(!disk)return r;
+	if((r=ext_image(disk,256)))goto out;
+	/* The image is usable unpublished; publish it as a real disk would be. */
+	disk->disk.registered=false;
+	if((r=add_disk(&disk->disk)))goto out;
+	if((r=mount_open(&ext4_driver,&disk->disk,&mount,"rw"))||
+		(r=file_create(mount.root,&fo,"aborted",FILE_RW,0666)))goto remove;
+	sb=mount.fs->userdata;
+	if((r=ext_txn_begin(sb)))goto remove;
+	ext_txn_abort(sb,EIO);
+	file_unref(fo),fo=NULL;
+	completion_init(&pending_released,"pending-volume-release");
+	mount.fs->source_release=pending_release_done;
+	/* The aborted journal refuses the final writeback, so the release stays pending. */
+	file_unref(mount.root);
+	filesystem_unref(mount.fs);
+	memzero(&mount,sizeof(mount));
+	kept=del_disk(&disk->disk)==EBUSY&&blk_claimed(&disk->disk);
+	spinlock_lock(&disk->disk.lifetime_lock);
+	disk->disk.no_media=true,disk->disk.capacity=0;
+	spinlock_unlock(&disk->disk.lifetime_lock);
+	removed=del_disk(&disk->disk);
+	if(wait_for_completion_timeout(&pending_released,10000)){
+		log_error("FAIL: a lost medium does not finish the pending release");
+		return EIO;
+	}
+	if(removed)removed=del_disk(&disk->disk);
+	r=kept&&!removed&&!blk_claimed(&disk->disk)?0:EIO;
+	if(r)log_error("FAIL: pending release kept=%d removed=%d",kept,removed);
+	if(!removed)goto out;
+	return r;
+remove:
+	if(fo)file_unref(fo);
+	if(mount.fs)mount_close(&mount);
+	if(blk_claimed(&disk->disk)||del_disk(&disk->disk))return r;
+out:
+	fat_test_disk_destroy(disk);
+	free(disk);
+	return r;
+}
+REGISTER_DRIVER_SELFTEST(ext_pending_release,"ext-pending-release","pending volume release keeps its disk",
+	pending_release_test,SELFTEST_DEFAULT);

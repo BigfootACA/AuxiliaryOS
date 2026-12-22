@@ -5,6 +5,7 @@
 #define TAG "fat-firmware-parity"
 #include<kernel/firmware/firmware.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/fs-release.h>
 #include<stdio.h>
 #ifdef CONFIG_QCOM_SOC
 #include<elf.h>
@@ -67,14 +68,16 @@ static int mount_image(gendisk*disk,fat_test_mount*mount){
 	mount->fs->drv=&fat_driver,mount->fs->source=disk;
 	mount->fs->anonymous=true;
 	if(!(mount->root=file_new())){
-		filesystem_unref(mount->fs),mount->fs=NULL;
+		if(!selftest_filesystem_release(mount->fs))return EBUSY;
+		mount->fs=NULL;
 		return ENOMEM;
 	}
 	mount->root->fs=filesystem_ref(mount->fs);
 	mount->root->type=FILE_FOLDER,mount->root->flags=FILE_RW;
 	if((r=fat_super_mount(mount->fs,mount->root))){
 		file_unref(mount->root),mount->root=NULL;
-		filesystem_unref(mount->fs),mount->fs=NULL;
+		if(!selftest_filesystem_release(mount->fs))return EBUSY;
+		mount->fs=NULL;
 	}
 	return r;
 }

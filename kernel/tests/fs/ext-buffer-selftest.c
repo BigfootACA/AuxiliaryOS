@@ -2,6 +2,7 @@
 #include"../../fs/ext4/ext4.h"
 #include<kernel/fs/dcache.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/fs-release.h>
 #include<kernel/mm/fault.h>
 #include<stdio.h>
 
@@ -177,7 +178,10 @@ out:
 		dcache_invalidate(fs);
 		if(ext_super_umount(fs)&&!r)r=EIO;
 	}
-	if(fs)filesystem_unref(fs);
+	if(fs&&!selftest_filesystem_release(fs)){
+		/* The volume still uses the fixture, so it is kept, not freed. */
+		r=EIO,t=NULL;
+	}
 	if(t&&t->bytes)vfree(t->bytes);
 	free(n),free(t);
 	log_info("ext metadata buffer self test: %s",r?"FAIL":"PASS");

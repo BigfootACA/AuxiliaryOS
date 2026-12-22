@@ -6,6 +6,7 @@
 #include<kernel/task/task.h>
 #include<kernel/storage/device-mapper.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/fs-release.h>
 #include<kernel/fs/dcache.h>
 
 #define BLOCK 4096U
@@ -424,7 +425,8 @@ static int unmount_test_disk(filesystem**fs,file**root){
 			r=ext_super_umount(*fs);
 			if(r&&(*fs)->userdata)return r;
 		}
-		filesystem_unref(*fs),*fs=NULL;
+		if(!selftest_filesystem_release(*fs))r=EBUSY;
+		*fs=NULL;
 	}
 	return r;
 }
@@ -2311,7 +2313,7 @@ static int ext4_journal_selftest(void){
 out:
 	if(created)file_unref(created);
 	if(unmount_test_disk(&fs,&root))failed++;
-	if(fs||root){
+	if(fs||root||blk_claimed(&test->disk)){
 		log_error("ext4 journal selftest kept the test disk referenced after unmount failure");
 		return EIO;
 	}

@@ -10,6 +10,7 @@
 #include<crc.h>
 #include<stdio.h>
 #include<kernel/fs/dcache.h>
+#include<kernel/tests/fs-release.h>
 #include"fat-selftest-private.h"
 
 size_t fat_test_passed;
@@ -132,7 +133,9 @@ void fat_test_disk_destroy(fat_test_disk*td){
 		spinlock_lock(&td->disk.lifetime_lock);
 		td->disk.no_media=true;
 		spinlock_unlock(&td->disk.lifetime_lock);
-		filesystem_unref(td->closing_fs);
+		/* The callers free the disk next, which a volume still using it must not see. */
+		if(!selftest_filesystem_release(td->closing_fs))
+			panic("fat selftest: %s is still in use",td->disk.name);
 		td->closing_fs=NULL;
 	}
 	for(item=td->sectors;item;item=next){
@@ -405,7 +408,11 @@ int fat_test_disk_logfs(fat_test_disk*td){
 static void fat_test_mount_cleanup(fat_test_mount*mount){
 	if(!mount)return;
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
-	if(mount->fs)filesystem_unref(mount->fs),mount->fs=NULL;
+	/* Nothing was mounted, so nothing can be written back and the release is immediate. */
+	if(mount->fs){
+		if(!selftest_filesystem_release(mount->fs))panic("fat selftest: a volume which did not mount is in use");
+		mount->fs=NULL;
+	}
 }
 
 static int fat_test_mount_open_internal(
@@ -422,7 +429,7 @@ static int fat_test_mount_open_internal(
 	if(options)
 		strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
 	if(unlikely(!(mount->root=file_new()))){
-		filesystem_unref(mount->fs),mount->fs=NULL;
+		fat_test_mount_cleanup(mount);
 		RET(ENOMEM);
 	}
 	mount->root->fs=filesystem_ref(mount->fs);
@@ -462,7 +469,7 @@ int fat_test_mount_close(fat_test_mount*mount){
 		fat_test_disk*td=container_of((gendisk*)mount->fs->source,fat_test_disk,disk);
 		/* A failed writable mount still has the exclusive claim on this disk. */
 		td->closing_fs=mount->fs;
-	}else filesystem_unref(mount->fs);
+	}else if(!selftest_filesystem_release(mount->fs)&&!r)r=EBUSY;
 	mount->fs=NULL;
 	return r;
 }

@@ -2,6 +2,7 @@
 #include"../../fs/ext4/ext4.h"
 #include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/fs-release.h>
 #include<sys/statfs.h>
 #include<stdio.h>
 
@@ -120,7 +121,8 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	if(*root)file_unref(*root),*root=NULL;
 	if(*fs){
 		if((*fs)->userdata)r=writeback_global_sync_scope(*fs);
-		filesystem_unref(*fs),*fs=NULL;
+		if(!selftest_filesystem_release(*fs))r=EBUSY;
+		*fs=NULL;
 	}
 	return r;
 }
@@ -324,8 +326,11 @@ out:
 	if(bulk_check)file_unref(bulk_check);
 	if(dir)file_unref(dir);
 	if(unmount_test_disk(&fs,&root))failed++;
-	free(test->data);
-	free(test);
+	/* A volume which did not release still uses the fixture, so it is kept. */
+	if(!blk_claimed(&test->disk)){
+		free(test->data);
+		free(test);
+	}
 	log_info("=== ext4 fscrypt self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
