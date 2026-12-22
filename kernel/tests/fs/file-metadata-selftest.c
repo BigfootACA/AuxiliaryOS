@@ -946,6 +946,7 @@ static void ext_abort_suite(void){
 	ext_super*sb;
 	file_metadata metadata=metadata_request(false);
 	size_t size;
+	bool aborted=false;
 	if(!disk||!mount)goto out;
 	if(!check(ext_image(disk,256)==0,"initialize ext transaction-abort fixture"))goto out;
 	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,
@@ -955,6 +956,7 @@ static void ext_abort_suite(void){
 	sb=mount->fs->userdata;
 	if(!check(sb&&ext_txn_begin(sb)==0,"begin ext transaction-abort fixture"))goto out;
 	ext_txn_abort(sb,EIO);
+	aborted=true;
 	check(file_pwrite(fo,0,"x",1)==EIO,
 		"an aborted ext transaction poisons later writes");
 	check(file_get_size(fo,&size)==EIO,
@@ -964,7 +966,8 @@ static void ext_abort_suite(void){
 out:
 	if(fo)file_unref(fo);
 	/* The aborted journal refuses the final writeback. */
-	if(mount)mount_close_with(mount,selftest_filesystem_release_broken);
+	if(mount&&aborted)mount_close_with(mount,selftest_filesystem_release_broken);
+	else if(mount)mount_close(mount);
 	metadata_disk_free(disk);
 	free(mount);
 }
