@@ -113,6 +113,12 @@ static inline uint32_t tsens_tm_read(qcom_tsens*tsens,unsigned offset){
 }
 
 static inline void tsens_tm_write(qcom_tsens*tsens,unsigned offset,uint32_t value){
+#ifdef CONFIG_FULL_SELFTEST
+	if(tsens->test_tm_write){
+		tsens->test_tm_write(tsens,offset,value);
+		return;
+	}
+#endif
 	mmio_write32(tsens->tm+offset,value);
 }
 
@@ -165,6 +171,41 @@ static int tsens_v2_set_high_trip(qcom_tsens*tsens,unsigned sensor,int millidegr
 	tsens_tm_write(tsens,TSENS_TM_UPLOW_MASK,value);
 	spinlock_unlock_irqrestore(&tsens->lock,flags);
 	return 0;
+}
+
+static void tsens_clear_uplow(qcom_tsens*tsens,uint32_t bits);
+
+static int tsens_v2_set_trips(qcom_tsens*tsens,unsigned sensor,int low,int high){
+	const qcom_tsens_layout*layout=tsens->variant->layout;
+	unsigned threshold=layout->tm_uplow_threshold+
+		sensor*layout->threshold_stride;
+	uint32_t value,mask,bit=(uint32_t)BIT(sensor);
+	uintn_t flags;
+	bool arm_low,arm_high;
+	if(unlikely(sensor>=TSENS_MAX_SENSORS))return EINVAL;
+	arm_low=low>=tsens->variant->trip_min&&low<=tsens->variant->trip_max;
+	arm_high=high>=tsens->variant->trip_min&&high<=tsens->variant->trip_max;
+	flags=spinlock_lock_irqsave(&tsens->lock);
+	value=tsens_tm_read(tsens,threshold);
+	mask=tsens_tm_read(tsens,layout->tm_uplow_mask)|
+		(bit&0xffffU)|((bit&0xffffU)<<16);
+	tsens_tm_write(tsens,layout->tm_uplow_mask,mask);
+	tsens_clear_uplow(tsens,(bit&0xffffU)|((bit&0xffffU)<<16));
+	if(arm_low){
+		int decicelsius=low/100-(low%100<0);
+		value=(value&~0x0fffU)|((uint32_t)decicelsius&0x0fffU);
+		mask&=~(bit&0xffffU);
+	}
+	if(arm_high){
+		int decicelsius=high/100+(high%100>0);
+		value=(value&~(0x0fffU<<12))|
+			(((uint32_t)decicelsius&0x0fffU)<<12);
+		mask&=~((bit&0xffffU)<<16);
+	}
+	tsens_tm_write(tsens,threshold,value);
+	tsens_tm_write(tsens,layout->tm_uplow_mask,mask);
+	spinlock_unlock_irqrestore(&tsens->lock,flags);
+	return (low!=INT_MIN&&!arm_low)||(high!=INT_MAX&&!arm_high)?EOPNOTSUPP:0;
 }
 
 static void tsens_clear_uplow(qcom_tsens*tsens,uint32_t bits){
@@ -318,6 +359,7 @@ const qcom_tsens_ops tsens_v2_ops={
 	.init=tsens_v2_init,
 	.get_temp=tsens_v2_get_temp,
 	.set_high_trip=tsens_v2_set_high_trip,
+	.set_trips=tsens_v2_set_trips,
 	.uplow_irq=tsens_handle_uplow,
 	.critical_irq=tsens_handle_critical,
 	.disable=tsens_v2_disable,
@@ -328,6 +370,7 @@ const qcom_tsens_ops tsens_v2_no_rpm_ops={
 	.calibrate=tsens_v2_calibrate,
 	.get_temp=tsens_v2_get_temp,
 	.set_high_trip=tsens_v2_set_high_trip,
+	.set_trips=tsens_v2_set_trips,
 	.uplow_irq=tsens_handle_uplow,
 	.critical_irq=tsens_handle_critical,
 	.disable=tsens_v2_disable,

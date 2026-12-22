@@ -27,9 +27,22 @@ static int tsens_set_high_trip(
 	return tsens->variant->ops->set_high_trip(tsens,sensor,millidegrees);
 }
 
+static int tsens_set_trips(
+	thermal_device*thermal,unsigned channel,int low,int high
+){
+	qcom_tsens*tsens=thermal?thermal->private:NULL;
+	unsigned sensor;
+	int r;
+	if(unlikely(!tsens))return EINVAL;
+	if((r=tsens_map_channel(tsens,channel,&sensor))!=0)return r;
+	if(!tsens->variant->ops->set_trips)return ENOTSUP;
+	return tsens->variant->ops->set_trips(tsens,sensor,low,high);
+}
+
 const thermal_ops tsens_thermal_ops={
 	.get_temp=tsens_read_temperature,
 	.set_high_trip=tsens_set_high_trip,
+	.set_trips=tsens_set_trips,
 };
 
 int tsens_map_channel(qcom_tsens*tsens,unsigned channel,unsigned*sensor){

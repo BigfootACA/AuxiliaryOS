@@ -96,6 +96,7 @@ struct qcom_tsens_ops{
 	int(*calibrate)(qcom_tsens*tsens);
 	int(*get_temp)(qcom_tsens*tsens,unsigned sensor,int*millidegrees);
 	int(*set_high_trip)(qcom_tsens*tsens,unsigned sensor,int millidegrees);
+	int(*set_trips)(qcom_tsens*tsens,unsigned sensor,int low,int high);
 	bool(*uplow_irq)(qcom_tsens*tsens);
 	bool(*critical_irq)(qcom_tsens*tsens);
 	void(*disable)(qcom_tsens*tsens);
@@ -137,6 +138,9 @@ struct qcom_tsens{
 	int offset[TSENS_MAX_SENSORS];
 	bool irq_registered[2];
 	bool watchdog;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_tm_write)(struct qcom_tsens*,unsigned,uint32_t);
+#endif
 };
 
 extern const qcom_tsens_layout tsens_v2_layout;
