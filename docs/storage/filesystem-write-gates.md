@@ -15,6 +15,13 @@ Option order follows Linux: a later `ro` clears an earlier `rw`, and a later
 `rw` restores it. `defaults` does not grant write consent for a gated type; the
 toolbox, mount manager and eSysMgr warn when it therefore remains read-only.
 
+`storaged` is an exception to the caller consent rule: it mounts removable,
+writable media with `rw` unless its caller passes `ro`. It adds `norecovery`
+to that consent, so a dirty FAT volume is not repaired unasked. If the mount
+fails with `EROFS`, `EUCLEAN` or `EIO`, it tries once more read-only, without
+`rw` and `norecovery`. A caller that passes `rw` itself gets the normal gate:
+a dirty FAT volume is repaired, and a refused write is returned as an error.
+
 Ext volumes with `has_journal` remain read-only while JBD2 support is absent.
 An explicit `rw` request fails with `EROFS` and a warning naming that reason.
 An eSysMgr unit that explicitly requested `rw` fails closed on `EROFS` or

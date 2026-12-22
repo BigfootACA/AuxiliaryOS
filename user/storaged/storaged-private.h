@@ -124,6 +124,10 @@ extern unsigned long storaged_mount_flags(void);
 extern int storaged_parse_options(
 	unsigned long*flags,char*data,size_t size,const char*text
 );
+/* The same, and whether the caller itself asked to write. */
+extern int storaged_parse_mount_options(
+	unsigned long*flags,char*data,size_t size,const char*text,bool*asked_write
+);
 /*
  * The owner the media is mounted for: the account that asked for it.
  * The caller does not name it, and may not.

@@ -346,7 +346,9 @@ static int32_t storaged_on_mount(int bus,ipcbus_call*call,const ipcbus_message*m
 	char data[STORAGED_OPTIONS_MAX];
 	unsigned long flags=0;
 	storaged_volume*volume;
-	int error;
+	size_t length;
+	bool asked_write,default_write=false;
+	int error,result;
 	(void)bus;
 	if(!device)return storaged_reply_error(call,EINVAL);
 	/*
@@ -369,7 +371,7 @@ static int32_t storaged_on_mount(int bus,ipcbus_call*call,const ipcbus_message*m
 	if(storaged_volume_filesystem(volume,asked_fs,type,sizeof(type))<0)
 		return storaged_reply_error(call,errno);
 	if(!storaged_filesystem_allowed(type))return storaged_reply_error(call,ENOTSUP);
-	if(storaged_parse_options(&flags,data,sizeof(data),options)<0)
+	if(storaged_parse_mount_options(&flags,data,sizeof(data),options,&asked_write)<0)
 		return storaged_reply_error(call,errno);
 	/*
 	 * The files on the media belong to the one who asked for the mount:
@@ -384,13 +386,38 @@ static int32_t storaged_on_mount(int bus,ipcbus_call*call,const ipcbus_message*m
 	if(storaged_mode_options(data,sizeof(data))<0)
 		return storaged_reply_error(call,errno);
 	if(volume->read_only)flags|=(unsigned long)MS_RDONLY;
+	/*
+	 * Removable media that is not read-only is mounted to be written
+	 * unless the caller says ro. The kernel wants that said. Nobody asked
+	 * for a repair, so media that needs one is not written.
+	 */
+	length=strlen(data);
+	if(!asked_write&&!(flags&(unsigned long)MS_RDONLY)){
+		if(length+sizeof(",rw,norecovery")>sizeof(data))
+			return storaged_reply_error(call,ENAMETOOLONG);
+		strlcat(data,",rw,norecovery",sizeof(data));
+		default_write=true;
+	}
 	if(storaged_volume_target(state,volume,target,sizeof(target))<0)
 		return storaged_reply_error(call,errno);
 	if(storaged_make_target(STORAGED_MEDIA_ROOT,target)<0)
 		return storaged_reply_error(call,errno);
-	if(state->ops->mount(
+	result=state->ops->mount(
 		volume->device,target,type,flags,data[0]?data:NULL
-	)<0){
+	);
+	/*
+	 * Media the kernel will not write, a dirty or a cut short one for
+	 * example, is still read, unless the caller asked to write it.
+	 */
+	if(result<0&&default_write&&(errno==EROFS||errno==EUCLEAN||errno==EIO)){
+		data[length]=0;
+		aux_log(AUX_LOG_DEBUG,STORAGED_TAG,
+			"%s cannot be written, mounting it read-only",volume->device);
+		result=state->ops->mount(
+			volume->device,target,type,flags|(unsigned long)MS_RDONLY,data
+		);
+	}
+	if(result<0){
 		/* The volume is not mounted: the directory goes away with it. */
 		error=errno;
 		storaged_drop_target(target);

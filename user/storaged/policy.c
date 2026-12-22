@@ -114,13 +114,14 @@ int storaged_mode_options(char*data,size_t size){
 	return policy_append(data,size,&used,"fmask=0077,dmask=0077");
 }
 
-int storaged_parse_options(
-	unsigned long*flags,char*data,size_t size,const char*text
+int storaged_parse_mount_options(
+	unsigned long*flags,char*data,size_t size,const char*text,bool*asked_write
 ){
 	char*copy,*save=NULL;
 	size_t used=0;
 	bool explicit_rw=false;
-	if(!flags||!data||!size){errno=EINVAL;return -1;}
+	if(!flags||!data||!size||!asked_write){errno=EINVAL;return -1;}
+	*asked_write=false;
 	*flags=0;
 	data[0]=0;
 	if(!text||!text[0])goto done;
@@ -210,7 +211,15 @@ int storaged_parse_options(
 done:
 	/* Untrusted media keeps what it needs, whatever was asked for. */
 	*flags|=storaged_mount_flags();
+	*asked_write=explicit_rw;
 	return 0;
+}
+
+int storaged_parse_options(
+	unsigned long*flags,char*data,size_t size,const char*text
+){
+	bool asked_write;
+	return storaged_parse_mount_options(flags,data,size,text,&asked_write);
 }
 
 int storaged_label_name(const char*label,char*out,size_t size){

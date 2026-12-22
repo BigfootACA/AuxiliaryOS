@@ -499,6 +499,83 @@ static void test_service_mount(int bus,const storaged_volume*volume){
 	check(stat(target,&info)<0,"the directory the service made is taken away");
 }
 
+/* A digest of everything on the device. */
+static bool device_digest(const char*device,uint64_t*digest){
+	static unsigned char buffer[65536];
+	uint64_t hash=14695981039346656037ULL;
+	ssize_t length;
+	size_t total=0;
+	int fd=open(device,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	while((length=read(fd,buffer,sizeof(buffer)))>0){
+		for(ssize_t i=0;i<length;i++)hash=(hash^buffer[i])*1099511628211ULL;
+		/* The device is read slowly: the runner is told it goes on. */
+		total+=(size_t)length;
+		if(!(total&0x7fffff))printf("storaged: read %zu MiB of the device\n",total>>20);
+	}
+	close(fd);
+	*digest=hash;
+	return length==0;
+}
+
+/*
+ * The dirty state of a FAT32 volume: the bit of FAT entry 1 is clear, in
+ * every copy of the table, when the volume was not unmounted.
+ */
+static bool set_dirty(const char*device,bool dirty){
+	unsigned char boot[512],entry[4];
+	uint32_t reserved,fats,sectors;
+	bool ok=false;
+	int fd=open(device,O_RDWR|O_CLOEXEC);
+	if(fd<0)return false;
+	if(pread(fd,boot,sizeof(boot),0)!=(ssize_t)sizeof(boot))goto out;
+	reserved=(uint32_t)boot[14]|(uint32_t)boot[15]<<8;
+	fats=boot[16];
+	sectors=(uint32_t)boot[36]|(uint32_t)boot[37]<<8|
+		(uint32_t)boot[38]<<16|(uint32_t)boot[39]<<24;
+	if(!fats||!sectors)goto out;
+	for(uint32_t copy=0;copy<fats;copy++){
+		off_t offset=(off_t)(reserved+copy*sectors)*512+4;
+		if(pread(fd,entry,sizeof(entry),offset)!=(ssize_t)sizeof(entry))goto out;
+		if(dirty)entry[3]&=(unsigned char)~0x08U;
+		else entry[3]|=0x08U;
+		if(pwrite(fd,entry,sizeof(entry),offset)!=(ssize_t)sizeof(entry))goto out;
+	}
+	ok=fsync(fd)==0;
+out:
+	close(fd);
+	return ok;
+}
+
+/*
+ * A dirty volume that nobody asked to write is mounted read-only, and not
+ * one byte of it changes: it is not repaired.
+ */
+static void test_service_dirty(int bus,const storaged_volume*volume){
+	int status=0;
+	const char*keys[]={"device"};
+	const char*values[]={volume->device};
+	uint64_t before=0,after=0;
+	struct toolbox_mount_info mount;
+	if(!set_dirty(volume->device,true)||!device_digest(volume->device,&before)){
+		check(false,"the media is left dirty");
+		return;
+	}
+	if(service_call(bus,"Mount",keys,values,1,&status)<0||status){
+		printf("storaged: mounting dirty media answered status %d\n",status);
+		check(false,"dirty media is mounted");
+		goto out;
+	}
+	check(find_mount_of(volume->device,&mount)&&(mount.flags&(unsigned long)MS_RDONLY),
+		"dirty media is mounted read-only");
+	check(service_call(bus,"Unmount",keys,values,1,&status)==0&&!status,
+		"the dirty media is unmounted");
+	check(device_digest(volume->device,&after)&&after==before,
+		"mounting dirty media leaves every byte of it alone");
+out:
+	check(set_dirty(volume->device,false),"the media is marked clean again");
+}
+
 /*
  * A volume that is mounted outside the service is in use: the service
  * believes the mount table, and it neither mounts it again nor writes
@@ -577,6 +654,7 @@ int main(int argc,char**argv){
 	else if(!wait_for_service())check(false,"the service comes up on the bus");
 	else if(volume.device[0]){
 		test_service_mount(bus,&volume);
+		test_service_dirty(bus,&volume);
 		test_service_busy(bus,&volume);
 	}
 	if(service>0)stop_service(service);

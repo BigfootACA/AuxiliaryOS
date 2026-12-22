@@ -6,6 +6,12 @@ which can call the service from a desktop session. The seat account,
 `session-app`, belongs to the `storage` group (GID 1000), so calls keep the
 seat user's credentials.
 
+Removable media that is not write protected is mounted writable by default;
+the `ro` option turns that off. Media that cannot be written without repair,
+such as a FAT volume removed without being unmounted, is mounted read-only
+and left untouched. Passing `rw` asks for the repair, and fails rather than
+falling back to read-only.
+
 `mount-manager` remains the separate privileged broker for manually selected
 filesystems and RAM disks. It does not own or proxy `storaged` mounts, and the
 two services do not share mount records.

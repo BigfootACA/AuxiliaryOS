@@ -130,6 +130,8 @@ static bool scripted_partition_mounted;
 /* Whether the kernel refuses the mount, or refuses to let it go. */
 static bool scripted_mount_fails;
 static bool scripted_unmount_fails;
+/* Whether the kernel refuses to write the media. */
+static bool scripted_write_refused;
 /* The mounts the service is said to have made. */
 static struct{
 	char source[128];
@@ -230,6 +232,10 @@ static int scripted_mount(
 	/* The kernel refuses the mount: nothing is mounted. */
 	if(scripted_mount_fails){
 		errno=EIO;
+		return -1;
+	}
+	if(scripted_write_refused&&!(flags&(unsigned long)MS_RDONLY)){
+		errno=EROFS;
 		return -1;
 	}
 	scripted_mounted_add(source);
@@ -356,6 +362,9 @@ static int server_main(const storaged_ops*ops,int command_fd,int ready_fd){
 				case 'g':scripted_mount_fails=false;break;
 				case 'n':scripted_unmount_fails=true;break;
 				case 'p':scripted_unmount_fails=false;break;
+				/* The media may not be written, or may again. */
+				case 's':scripted_write_refused=true;break;
+				case 't':scripted_write_refused=false;break;
 				/* The table of the mounts is full, or empty again. */
 				case 'q':fill_mount_table(&state);break;
 				case 'z':empty_mount_table(&state);break;
@@ -934,6 +943,50 @@ static void test_mount_failure_leaves_nothing(int command_fd){
 }
 
 /*
+ * Removable media is mounted to be written without being asked. What the
+ * kernel will not write is read, but not for a caller that asked to write.
+ */
+static void test_mount_write_refused(int command_fd){
+	ipcbus_result reply={0};
+	int status=0;
+	test_report report;
+	const char*keys[]={"device","options"};
+	const char*values[]={"/dev/sda1","rw"};
+	drain_reports();
+	if(!tell_server(command_fd,'s')){
+		check(false,"the test asks for media that cannot be written");
+		return;
+	}
+	if(call_strings(client_bus,"Mount",keys,values,2,&status,&reply)<0){
+		check(false,"a write mount that is refused is answered");
+		goto out;
+	}
+	check_status(status==-EROFS,status,
+		"a caller that asks to write is told the media cannot be written");
+	ipcbus_result_release(client_bus,&reply);
+	check(!read_report(&report)&&!strncmp(report.data,"rw,",3U)&&
+		!strstr(report.data,"norecovery"),
+		"a caller that asks to write gets the media repaired as usual");
+	drain_reports();
+	if(call_strings(client_bus,"Mount",keys,values,1,&status,&reply)<0){
+		check(false,"media that cannot be written is still mounted");
+		goto out;
+	}
+	check_status(status==0,status,"media that cannot be written is still mounted");
+	ipcbus_result_release(client_bus,&reply);
+	check(!read_report(&report)&&strstr(report.data,",rw,norecovery")!=NULL&&
+		!(report.flags&(unsigned long)MS_RDONLY),
+		"removable media is first asked to be written, without repair");
+	check(!read_report(&report)&&(report.flags&(unsigned long)MS_RDONLY)&&
+		mount_data_exact(report.data,getuid(),getgid()),
+		"and is then mounted read-only, without write consent");
+	test_unmount();
+out:
+	if(!tell_server(command_fd,'t'))
+		check(false,"the test asks for the media to be written again");
+}
+
+/*
  * A mount that cannot be remembered is taken down again: the service
  * leaves no mount behind that it cannot undo, and the directory it made
  * goes with it.
@@ -1223,6 +1276,8 @@ int storaged_service_test(void){
 	test_hotplug_unmount(command[1]);
 	/* A mount that fails leaves nothing behind. */
 	test_mount_failure_leaves_nothing(command[1]);
+	/* Media the kernel will not write. */
+	test_mount_write_refused(command[1]);
 	/* A mount that cannot be remembered is taken down again. */
 	test_record_failure_rolls_back(command[1]);
 	/* A mount that cannot be let go of is kept in the record. */
