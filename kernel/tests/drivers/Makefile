@@ -451,7 +451,7 @@ qcom_icc_posted_objects := $(addprefix $(O)/kernel/tests/drivers/qcom-icc-fixtur
 	maili-icc-posted.dtb.o hawi-icc-posted.dtb.o)
 target-kernel-tests-drivers += $(qcom_icc_posted_objects)
 $(qcom_icc_posted_objects): %.dtb.o: %.dtb
-	@cd $(@D) && $(OBJCOPY) $(BINARY_OBJCOPY_FLAGS) $(notdir $<) $(notdir $@)
+	@cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-wlfw-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-common-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath10k-transport-selftest.c.o
