@@ -1001,7 +1001,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		spinlock_lock(&e->lock);
 		const ipcbus_perm*current=ipcbus_entry_perm_locked(e);
 		bool allowed=sub->mode==IPCBUS_SUB_MONITOR?
-			property_may_read_entry(e,&cred):
+			sub_monitor_allows(sub,e,current,&cred)&&property_may_read_entry(e,&cred):
 			sub_may_read_entry(sub,e,current,&cred);
 		spinlock_unlock(&e->lock);
 		if(!allowed)continue;
@@ -1058,6 +1058,7 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 			const ipcbus_perm*current=ipcbus_entry_perm_locked(prop->entry);
 			bool allowed=prop->entry->prop==prop&&
 				(to[i].sub->mode==IPCBUS_SUB_MONITOR?
+				sub_monitor_allows(to[i].sub,prop->entry,current,&cred)&&
 				property_may_read_entry(prop->entry,&cred):
 				sub_may_read_entry(to[i].sub,prop->entry,current,&cred));
 			spinlock_unlock(&prop->entry->lock);
