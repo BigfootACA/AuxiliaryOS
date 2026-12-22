@@ -95,6 +95,7 @@ struct media_session{
 	media_format format;
 	bool global_accounted;
 	bool detached;
+	unsigned flushing;            /* Flush calls in the driver */
 
 	uint64_t owner_bus;
 	pid_t owner_pid,owner_tgid;
@@ -126,7 +127,7 @@ struct media_device{
 	mutex lock;
 	wait_queue sessions_wait;
 	uint64_t next_id;
-	unsigned nsessions;
+	unsigned nsessions;           /* until the driver has closed each */
 	unsigned refs;
 	bool removing;
 	int error;

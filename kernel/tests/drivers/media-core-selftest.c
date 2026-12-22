@@ -108,8 +108,15 @@ static void test_flush(media_session*session){
 	(void)session;
 }
 
+static bool close_held;
+static completion close_entered,close_release;
+
 static void test_close(media_session*session){
 	(void)session;
+	if(__atomic_load_n(&close_held,__ATOMIC_ACQUIRE)){
+		complete(&close_entered);
+		wait_for_completion(&close_release);
+	}
 	mutex_lock_uninterruptible(&held_lock);
 	media_job*job=held_job;
 	held_job=NULL;
@@ -771,6 +778,69 @@ static bool check_death_reclaim(media_device*device){
 		"owner bus death closes and reclaims its session");
 }
 
+static bool unregister_done;
+
+static int close_worker(void*priv){
+	media_session_close(priv);
+	return 0;
+}
+
+static int unregister_worker(void*priv){
+	media_device_unregister(priv);
+	__atomic_store_n(&unregister_done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* The driver's data goes when unregister returns: nothing may use it by then. */
+static bool check_unregister_waits(void){
+	static uint8_t value[1024];
+	static ipcbus_writer writer;
+	media_device_desc desc=test_desc;
+	media_device*device=NULL;
+	media_session*session=NULL;
+	task *closer=NULL,*remover=NULL;
+	const void*data;
+	size_t len=0;
+	bool good;
+	desc.name="mediatest1";
+	if(media_device_register(&desc,&device))
+		return check(false,"register a device to take away");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,"test");
+	ipcbus_write_map_end(&writer);
+	good=!ipcbus_writer_finish(&writer,&data,&len)&&
+		!media_session_create(device,"test","decode",data,len,0,
+			task_current()->pid,task_current()->tgid,NULL,&session);
+	ipcbus_writer_fini(&writer);
+	if(!good){
+		media_device_unregister(device);
+		return check(false,"open a session to take away");
+	}
+	completion_init(&close_entered,"media-close-entered");
+	completion_init(&close_release,"media-close-release");
+	__atomic_store_n(&unregister_done,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&close_held,true,__ATOMIC_RELEASE);
+	closer=task_create_kernel_ex("media-close",close_worker,session,
+		TASK_PRIORITY_DEFAULT,false);
+	PANIC_IF(!closer||task_start(closer),"media-core: cannot start a close");
+	wait_for_completion(&close_entered);
+	__atomic_store_n(&close_held,false,__ATOMIC_RELEASE);
+	remover=task_create_kernel_ex("media-remove",unregister_worker,device,
+		TASK_PRIORITY_DEFAULT,false);
+	PANIC_IF(!remover||task_start(remover),
+		"media-core: cannot start an unregister");
+	selftest_wait_while(!ipcbus_kproperty_get("/kernel/media/mediatest1",
+		"Info",value,sizeof(value),&len,NULL))task_msleep(1);
+	task_msleep(20);
+	good=!__atomic_load_n(&unregister_done,__ATOMIC_ACQUIRE);
+	complete(&close_release);
+	PANIC_IF(task_join(closer,NULL)||task_join(remover,NULL),
+		"media-core: cannot join the unregister test");
+	return check(good&&__atomic_load_n(&unregister_done,__ATOMIC_ACQUIRE),
+		"unregister waits for a close that is in the driver");
+}
+
 static bool check_global_session_limit(media_device*device){
 	enum{MEDIA_TEST_GLOBAL_SESSIONS=4,MEDIA_TEST_MAX_OPEN=8};
 	static ipcbus_writer writer;
@@ -1203,6 +1273,7 @@ static int selftest_run(void){
 	}
 	if(test_dev)check_global_session_limit(test_dev);
 	if(test_dev)check_death_reclaim(test_dev);
+	check_unregister_waits();
 out:
 	if(session)media_session_close(session);
 	if(ring)file_unref(ring);

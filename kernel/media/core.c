@@ -280,12 +280,18 @@ static bool media_name_valid(const char*name){
 	return true;
 }
 
+/* Each destroy waits for the calls and reads that are in its handler. */
 static void device_objects_destroy(media_device*dev){
+	ipcbus_kchannel*events;
 	ipcbus_kmethod_destroy(dev->create_m),dev->create_m=NULL;
 	ipcbus_kproperty_destroy(dev->state_prop),dev->state_prop=NULL;
 	ipcbus_kproperty_destroy(dev->caps_prop),dev->caps_prop=NULL;
 	ipcbus_kproperty_destroy(dev->info_prop),dev->info_prop=NULL;
-	ipcbus_kchannel_destroy(dev->events),dev->events=NULL;
+	mutex_lock_uninterruptible(&dev->lock);
+	events=dev->events;
+	dev->events=NULL;
+	mutex_unlock(&dev->lock);
+	ipcbus_kchannel_destroy(events);
 }
 
 static void device_release(media_device*dev){
@@ -364,6 +370,8 @@ void media_device_unregister(media_device*dev){
 	mutex_lock_uninterruptible(&dev->lock);
 	dev->removing=true;
 	mutex_unlock(&dev->lock);
+	/* They read what the driver frees, and hold the name it may register again. */
+	device_objects_destroy(dev);
 	for(;;){
 		media_session*session=NULL;
 		mutex_lock_uninterruptible(&dev->lock);
@@ -378,13 +386,9 @@ void media_device_unregister(media_device*dev){
 		media_session_close(session);
 		media_session_put(session);
 	}
-	/* A closed session detaches immediately; wait without a polling timeout. */
-	wait_event(&dev->sessions_wait,({
-		mutex_lock_uninterruptible(&dev->lock);
-		bool empty=!dev->nsessions;
-		mutex_unlock(&dev->lock);
-		empty;
-	}));
+	/* One that somebody else closes counts until the driver has let it go. */
+	(void)wait_event_uninterruptible(&dev->sessions_wait,
+		!__atomic_load_n(&dev->nsessions,__ATOMIC_ACQUIRE));
 	media_device_put(dev);
 }
 

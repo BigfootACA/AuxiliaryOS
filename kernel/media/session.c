@@ -1070,6 +1070,7 @@ static int flush_call(ipcbus_kcall*call,void*priv){
 	media_job*queue=session->queue_head;
 	session->queue_head=session->queue_tail=NULL;
 	session->queued=0;
+	if(!r)__atomic_add_fetch(&session->flushing,1,__ATOMIC_ACQ_REL);
 	mutex_unlock(&session->lock);
 	while(queue){
 		media_job*next=queue->next;
@@ -1080,6 +1081,8 @@ static int flush_call(ipcbus_kcall*call,void*priv){
 	if(r)return -r;
 	const media_device_ops*ops=session->device->desc.ops;
 	if(ops&&ops->flush)ops->flush(session);
+	__atomic_sub_fetch(&session->flushing,1,__ATOMIC_ACQ_REL);
+	wait_queue_wake_all(&session->queue_wait);
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
@@ -1220,8 +1223,6 @@ void media_session_close(media_session*session){
 		if(session->next)session->next->prev=session->prev;
 		session->prev=session->next=NULL;
 		session->detached=true;
-		if(session->device->nsessions)session->device->nsessions--;
-		wait_queue_wake_all(&session->device->sessions_wait);
 	}
 	mutex_unlock(&session->device->lock);
 	wait_queue_wake_all(&session->queue_wait);
@@ -1239,8 +1240,16 @@ void media_session_close(media_session*session){
 			AUX_MEDIA_SLOT_NONE,0,0);
 		queue=next;
 	}
+	/* A Flush that saw the session open may still be in the driver. */
+	(void)wait_event_uninterruptible(&session->queue_wait,
+		!__atomic_load_n(&session->flushing,__ATOMIC_ACQUIRE));
 	const media_device_ops*ops=session->device->desc.ops;
 	if(ops&&ops->close)ops->close(session);
+	/* Only now may the device's driver go: it is not called again. */
+	mutex_lock_uninterruptible(&session->device->lock);
+	__atomic_sub_fetch(&session->device->nsessions,1,__ATOMIC_ACQ_REL);
+	wait_queue_wake_all(&session->device->sessions_wait);
+	mutex_unlock(&session->device->lock);
 	if(session->ring_ref_held){
 		session->ring_ref_held=false;
 		file_unref(session->ring);
