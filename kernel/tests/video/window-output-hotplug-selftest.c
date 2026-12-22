@@ -436,6 +436,16 @@ out:
 	return -r;
 }
 
+/* Hand the added output's manager claim to the test. */
+static int hotplug_release_manager(ipcbus_kcall*call,void*opaque){
+	int r;
+	(void)call,(void)opaque;
+	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
+	r=hotplug_client?hotplug_call(hotplug_client,window_method_manager_release,false):ENOENT;
+	mutex_unlock(&hotplug_lock);
+	return -r;
+}
+
 /* Hold or resume event delivery on the first output, so a test can fill a queue. */
 static int window_output_events(ipcbus_kcall*call,void*opaque){
 	size_t cursor=0;
@@ -456,7 +466,7 @@ static int window_output_events(ipcbus_kcall*call,void*opaque){
 
 static int window_output_hotplug_selftest(void){
 	ipcbus_kmethod*add=NULL,*remove=NULL,*move=NULL;
-	ipcbus_kmethod*pause=NULL,*resume=NULL;
+	ipcbus_kmethod*release=NULL,*pause=NULL,*resume=NULL;
 	int r;
 	mutex_init(&hotplug_lock,"window-output-hotplug-test");
 	spinlock_init(&hotplug_device.lock);
@@ -467,6 +477,9 @@ static int window_output_hotplug_selftest(void){
 	if(!r)r=ipcbus_kmethod_set_perm(remove,0,0,0700,NULL,0);
 	if(!r)r=ipcbus_kmethod_create("/test/window-output","Move",window_output_move,NULL,&move);
 	if(!r)r=ipcbus_kmethod_set_perm(move,0,0,0700,NULL,0);
+	if(!r)r=ipcbus_kmethod_create("/test/window-output","ReleaseManager",
+		hotplug_release_manager,NULL,&release);
+	if(!r)r=ipcbus_kmethod_set_perm(release,0,0,0700,NULL,0);
 	if(!r)r=ipcbus_kmethod_create("/test/window-output","PauseEvents",
 		window_output_events,&hotplug_lock,&pause);
 	if(!r)r=ipcbus_kmethod_set_perm(pause,0,0,0700,NULL,0);
@@ -476,6 +489,7 @@ static int window_output_hotplug_selftest(void){
 	if(r){
 		if(resume)ipcbus_kmethod_destroy(resume);
 		if(pause)ipcbus_kmethod_destroy(pause);
+		if(release)ipcbus_kmethod_destroy(release);
 		if(move)ipcbus_kmethod_destroy(move);
 		if(remove)ipcbus_kmethod_destroy(remove);
 		if(add)ipcbus_kmethod_destroy(add);

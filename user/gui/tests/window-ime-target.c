@@ -451,7 +451,8 @@ static void check_cross_output(gui_window_client*manager,uint32_t target,uint64_
 	gui_window_client_init(&foreign_manager);
 	if(!check(output_fixture("Add")==0,"publish a second output"))return;
 	unsigned output=1;
-	if(!check(surface(&other,output,WINDOW_CREATE_NO_KEYBOARD_FOCUS,501,&id)==0&&
+	if(!check(output_fixture("ReleaseManager")==0&&
+		surface(&other,output,WINDOW_CREATE_NO_KEYBOARD_FOCUS,501,&id)==0&&
 		gui_window_client_open(&foreign_manager,output)==0&&
 		gui_window_client_manager_claim(&foreign_manager,&status)==0,"make a surface and separate claim on the second output"))return;
 	check(gui_window_client_manager_ime_arm(manager,target,serial,11,3,id)<0&&errno==ESTALE,
