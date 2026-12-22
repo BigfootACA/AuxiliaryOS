@@ -78,6 +78,7 @@ int window_manager_main(int argc,char**argv){
 		WM_OPT_HINGE_GAP,
 		WM_OPT_WATCH_SHAPE,
 		WM_OPT_WATCH_INPUT,
+		WM_OPT_SESSION_PID,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -90,11 +91,12 @@ int window_manager_main(int argc,char**argv){
 		{"watch-input",required_argument,NULL,WM_OPT_WATCH_INPUT},
 		{"hinge",required_argument,NULL,WM_OPT_HINGE},
 		{"hinge-gap",required_argument,NULL,WM_OPT_HINGE_GAP},
+		{"session-pid",required_argument,NULL,WM_OPT_SESSION_PID},
 		{"once",no_argument,NULL,WM_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	unsigned output=0,dpi=0,hinge=0,gap=0;
+	unsigned output=0,dpi=0,hinge=0,gap=0,session=0;
 	char hinge_path[64];
 	bool have_hinge=false;
 	const char*bus_path=NULL;
@@ -153,6 +155,10 @@ int window_manager_main(int argc,char**argv){
 	case WM_OPT_HINGE_GAP:
 		if(wm_parse_unsigned(optarg,INT32_MAX,&gap)<0)return 2;
 		break;
+	case WM_OPT_SESSION_PID:
+		/* Only a delegated WM is told who supervises it; any other watches its parent. */
+		if(getppid()!=1||wm_parse_unsigned(optarg,INT32_MAX,&session)<0||session<=1){wm_usage(argv[0]);return 2;}
+		break;
 	case WM_OPT_ONCE:once=true;break;
 	case 'h':wm_usage(argv[0]);return 0;
 	default:wm_usage(argv[0]);return 2;
@@ -166,6 +172,11 @@ int window_manager_main(int argc,char**argv){
 		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(errno),errno);
 		aux_log(AUX_LOG_ERR,"window-manager","%s: %s",
 			wm_main_state.open_step?wm_main_state.open_step:"open",strerror(errno));
+		return 1;
+	}
+	if(session&&wm_trust_delegate(&wm_main_state,(pid_t)session)<0){
+		aux_log(AUX_LOG_ERR,"window-manager","watch the session: %s",strerror(errno));
+		wm_state_close(&wm_main_state);
 		return 1;
 	}
 	if(have_nav)wm_main_state.prefs.nav=nav;

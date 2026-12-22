@@ -177,6 +177,7 @@ typedef struct wm_trust{
 	gid_t shell_gid;
 	uint32_t shell_id;
 	uint64_t supervisor_bus,shell_bus,touchpad_bus,shell_birth;
+	bool delegated;
 }wm_trust;
 
 typedef enum wm_frame_snap{
@@ -780,6 +781,8 @@ extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_w
 extern int wm_scene_open(wm_state*state);
 extern int wm_scene_publish(wm_state*state);
 extern void wm_trust_init(wm_state*state);
+extern int wm_trust_delegate(wm_state*state,pid_t session);
+extern bool wm_trust_supervisor_identity(const wm_trust*trust,const ipcbus_message*message,bool in_session);
 extern void wm_trust_fini(wm_state*state);
 extern void wm_trust_check_shell(wm_state*state);
 extern bool wm_pidfd_alive(int fd);

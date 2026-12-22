@@ -5675,6 +5675,24 @@ static void test_handheld_input_authorization(void){
 	}
 }
 
+static void test_supervisor_identity(void){
+	wm_trust trust={.supervisor_tgid=100,.delegated=true};
+	ipcbus_message session={.uid=950,.tgid=100,.role=AUX_ROLE_SERVICE};
+	ipcbus_message root={.uid=0,.tgid=101,.role=AUX_ROLE_SERVICE};
+	ipcbus_message peer=session;
+	check_named(wm_trust_supervisor_identity(&trust,&session,true),"a delegated WM accepts the session it was given");
+	check_named(!wm_trust_supervisor_identity(&trust,&session,false),"a delegated WM refuses another unit's service");
+	peer.tgid=101;
+	check_named(!wm_trust_supervisor_identity(&trust,&peer,true),"a delegated WM refuses another process of the session unit");
+	check_named(!wm_trust_supervisor_identity(&trust,&root,false),"a delegated WM refuses a root process that is not its supervisor");
+	root.tgid=100;
+	check_named(!wm_trust_supervisor_identity(&trust,&root,false),"a delegated WM has no root supervisor path");
+	trust.delegated=false;
+	check_named(wm_trust_supervisor_identity(&trust,&root,false),"a parent supervisor is still accepted as root");
+	root.tgid=101;
+	check_named(!wm_trust_supervisor_identity(&trust,&root,false),"another root process is not the parent supervisor");
+}
+
 static void test_authorize_touchpad_duplicate_fd(void){
 	pid_t tgid=getpid()>1?getpid():2;
 	static wm_state state={0};
@@ -6453,6 +6471,7 @@ int main(int argc,char**argv){
 	test_output_refresh_reflow();
 	test_output_refresh_mobile_hotplug();
 	test_output_refresh_stale_refs();
+	test_supervisor_identity();
 	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();
 	test_chrome_layout();

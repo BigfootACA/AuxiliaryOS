@@ -34,6 +34,7 @@ typedef struct delegated_option{
 
 static const delegated_option wm_options[]={
 	{"--path",DELEGATED_OWN_WM},
+	{"--session-pid",DELEGATED_SESSION_PID},
 	{"--mode",DELEGATED_WORD},
 	{"--watch-shape",DELEGATED_WORD},
 	{"--watch-input",DELEGATED_WORD},

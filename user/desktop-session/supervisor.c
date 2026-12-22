@@ -331,6 +331,13 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->kiosk);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+		/* A delegated manager is not our child, so it is told whom to watch. */
+		if(session->process->spawn_delegated&&options->supervisor_pid>0){
+			count=session_add_arg(arguments,capacity,count,"--session-pid");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,session->supervisor_pid);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 	}else if(service->id==DESKTOP_SESSION_SERVICE_IMAGES){
 		count=session_add_arg(arguments,capacity,count,"/bin/imaged");
 		if(count==SIZE_MAX)return SIZE_MAX;

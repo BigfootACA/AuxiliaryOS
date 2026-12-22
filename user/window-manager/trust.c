@@ -50,16 +50,28 @@ void wm_trust_fini(wm_state*state){
 	state->trust.supervisor_fd=-1;
 }
 
+int wm_trust_delegate(wm_state*state,pid_t session){
+	if(getppid()!=1||session<=1){errno=EINVAL;return -1;}
+	if((state->trust.supervisor_fd=pidfd_open(session,0))<0)return -1;
+	state->trust.supervisor_tgid=session;
+	state->trust.delegated=true;
+	return 0;
+}
+
+/* in_session: the caller's process is in the desktop-session unit's own group. */
+bool wm_trust_supervisor_identity(const wm_trust*trust,const ipcbus_message*message,bool in_session){
+	bool session=in_session&&message->role==AUX_ROLE_SERVICE;
+	/* A delegated WM is esysmgr's child: only the session process it was given supervises it. */
+	if(trust->delegated)return session&&message->tgid==trust->supervisor_tgid;
+	return session||(message->uid==0&&message->tgid==trust->supervisor_tgid);
+}
+
 static bool wm_trust_supervisor(int bus,const wm_trust*trust,const ipcbus_message*message){
-	bool manager,session;
 	if(!message||!message->bus||
 		(trust->supervisor_bus&&message->bus!=trust->supervisor_bus)||
 		!wm_pidfd_alive(trust->supervisor_fd))return false;
-	manager=message->uid==0&&message->tgid==trust->supervisor_tgid;
-	/* Delegated WMs are esysmgr's children; trust their desktop service by unit identity. */
-	session=message->role==AUX_ROLE_SERVICE&&
-		ipcbus_peer_in_unit(bus,message,"desktop-session");
-	return manager||session;
+	return wm_trust_supervisor_identity(trust,message,
+		message->role==AUX_ROLE_SERVICE&&ipcbus_peer_in_unit(bus,message,"desktop-session"));
 }
 
 int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
