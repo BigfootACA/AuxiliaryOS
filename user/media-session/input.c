@@ -9,6 +9,17 @@
 #define INPUT_PAGE_MAX 8
 #define INPUT_OBJECT_MAX 64U
 
+void media_session_input_collection_event(int bus,int subscription,
+	const ipcbus_message*msg,void*private){
+	media_session*service=private;
+	(void)bus;(void)subscription;
+	if(!service||!msg)return;
+	if(msg->type==IPCBUS_MSG_UP||msg->type==IPCBUS_MSG_DOWN||
+	   msg->type==IPCBUS_MSG_EVENT||msg->type==IPCBUS_MSG_LOST||
+	   msg->type==IPCBUS_MSG_HANGUP)
+		service->next_input_scan=0;
+}
+
 static bool media_key(unsigned code){
 	return code==KEY_PLAYPAUSE||code==KEY_NEXTSONG||
 		code==KEY_PREVIOUSSONG||code==KEY_STOPCD;

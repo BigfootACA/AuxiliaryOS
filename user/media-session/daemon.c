@@ -3,7 +3,6 @@
 #include<poll.h>
 #include<stdio.h>
 #include<string.h>
-#include<time.h>
 #include<unistd.h>
 #include<linux/input.h>
 #include"media-session-private.h"
@@ -16,12 +15,6 @@ enum{
 	SERVICE_METHOD_TEST_INPUT,
 #endif
 };
-
-static uint64_t now_ns(void){
-	struct timespec ts;
-	if(clock_gettime(CLOCK_MONOTONIC,&ts)<0)return 0;
-	return (uint64_t)ts.tv_sec*1000000000ULL+(uint64_t)ts.tv_nsec;
-}
 
 enum{
 	SESSION_METHOD_CLOSE,
@@ -595,7 +588,8 @@ int media_session_init(media_session*service){
 	int error;
 	if(!service)return errno=EINVAL,-1;
 	memset(service,0,sizeof(*service));
-	service->bus=service->changed=service->current_prop=-1;
+	service->bus=service->changed=service->current_prop=service->input_watch=-1;
+	service->input_watch=-1;
 	for(size_t i=0;i<sizeof(service->methods)/sizeof(service->methods[0]);i++)
 		service->methods[i]=-1;
 	for(size_t i=0;i<MEDIA_SESSION_MAX;i++){
@@ -608,6 +602,9 @@ int media_session_init(media_session*service){
 		service->inputs[i].subscription=-1;
 	service->bus=ipcbus_create();
 	if(service->bus<0)goto fail;
+	service->input_watch=ipcbus_subscribe_prefix(service->bus,
+		"/kernel/input",media_session_input_collection_event,service);
+	if(service->input_watch<0)goto fail;
 	if(ipcbus_set_mode(service->bus,0)<0)goto fail;
 	service->changed=ipcbus_create_channel(service->bus,
 		AUX_MEDIASESSION_PATH,"Changed");
@@ -662,10 +659,9 @@ int media_session_poll(media_session*service,int timeout_ms){
 				leases[i]->closing=true;
 	}
 	media_session_inputs_reap(service);
-	if(!service->next_input_scan||
-	   now_ns()>=service->next_input_scan){
+	if(!service->next_input_scan){
 		(void)media_session_inputs_scan(service);
-		service->next_input_scan=now_ns()+1000000000ULL;
+		service->next_input_scan=UINT64_MAX;
 	}
 	for(size_t i=0;i<MEDIA_SESSION_MAX;i++)
 		if(service->sessions[i].used&&service->sessions[i].closing)
@@ -676,6 +672,7 @@ int media_session_poll(media_session*service,int timeout_ms){
 void media_session_fini(media_session*service){
 	if(!service)return;
 	media_session_inputs_close(service);
+	if(service->input_watch>=0)ipcbus_close(service->input_watch);
 	for(size_t i=0;i<MEDIA_SESSION_MAX;i++)
 		if(service->sessions[i].used)session_dispose(&service->sessions[i]);
 	for(size_t i=0;i<sizeof(service->methods)/sizeof(service->methods[0]);i++)
@@ -684,7 +681,7 @@ void media_session_fini(media_session*service){
 	if(service->changed>=0)ipcbus_close(service->changed);
 	if(service->bus>=0)ipcbus_destroy(service->bus);
 	memset(service,0,sizeof(*service));
-	service->bus=service->changed=service->current_prop=-1;
+	service->bus=service->changed=service->current_prop=service->input_watch=-1;
 	for(size_t i=0;i<sizeof(service->methods)/sizeof(service->methods[0]);i++)
 		service->methods[i]=-1;
 }

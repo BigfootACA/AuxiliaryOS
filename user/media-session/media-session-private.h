@@ -42,7 +42,7 @@ struct media_session_owner{
 };
 
 struct media_session{
-	int bus,changed,current_prop;
+	int bus,changed,current_prop,input_watch;
 	int methods[4];
 	unsigned test_fail;
 	media_session_owner sessions[MEDIA_SESSION_MAX];
@@ -75,5 +75,7 @@ extern int media_session_inputs_scan(media_session*service);
 extern void media_session_inputs_reap(media_session*service);
 extern void media_session_inputs_close(media_session*service);
 extern int media_session_input_object_find(int bus,char*object,size_t size);
+extern void media_session_input_collection_event(int bus,int subscription,
+	const ipcbus_message*msg,void*private);
 
 #endif
