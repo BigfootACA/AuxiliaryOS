@@ -47,17 +47,17 @@ static void q8b_metadata_plan(void){
 	))return;
 	check(plan.range_count==ARRAY_SIZE(ranges),"Q8B planner retains all four UEFI RAM extents");
 	check(plan.total_pages==4158208,"Q8B planner counts the exact UEFI RAM pages");
-	check(sizeof(page)==168,"Q8B planner uses the measured 168-byte page structure");
+	check(sizeof(page)==152,"Q8B planner uses the measured 152-byte page structure");
 	check(
-		plan.metadata_bytes==698578944,
+		plan.metadata_bytes==632047616,
 		"Q8B sparse metadata demand matches the exact UEFI-map size"
 	);
 	check(
-		plan.mapped_bytes==698580992,
+		plan.mapped_bytes==632049664,
 		"Q8B sparse metadata reservation matches its page-aligned size"
 	);
 	check(
-		plan.dense_bytes==1409286144,
+		plan.dense_bytes==1275068416,
 		"Q8B dense PFN metadata matches the exact map-span size"
 	);
 	check(
@@ -73,7 +73,7 @@ static void q8b_metadata_plan(void){
 		"Q8B sparse metadata uses less space than a dense PFN span"
 	);
 	check(
-		plan.dense_bytes-plan.metadata_bytes==710707200,
+		plan.dense_bytes-plan.metadata_bytes==643020800,
 		"Q8B sparse metadata saves the exact dense-map byte difference"
 	);
 }
@@ -103,7 +103,7 @@ static void q8b_runtime_metadata_plan(void){
 	check(plan.range_count==14,"Q8B runtime planner retains the exact fourteen RAM extents");
 	check(plan.total_pages==4032336,"Q8B runtime planner counts the exact pages");
 	check(
-		plan.metadata_bytes==677432448,
+		plan.metadata_bytes==612915072,
 		"Q8B runtime metadata demand matches the fourteen-range map"
 	);
 	check(
@@ -115,11 +115,11 @@ static void q8b_runtime_metadata_plan(void){
 		"Q8B runtime metadata fits one contiguous RAM extent"
 	);
 	check(
-		plan.dense_bytes==1408770048,
+		plan.dense_bytes==1274601472,
 		"Q8B runtime dense metadata matches the exact PFN span"
 	);
 	check(
-		plan.dense_bytes-plan.metadata_bytes==731337600,
+		plan.dense_bytes-plan.metadata_bytes==661686400,
 		"Q8B runtime sparse metadata saves the exact dense-map difference"
 	);
 }
