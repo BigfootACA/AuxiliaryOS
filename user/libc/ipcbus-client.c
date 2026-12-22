@@ -14,6 +14,7 @@
  * next receive, so a poll costs one system call however much it handles.
  * Trees are written out through one writer per bus, kept between sends.
  */
+#include<aux-log.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -222,10 +223,33 @@ static ipcbus_lib*find_bus(int fd){
 	for(lib=buses;lib&&lib->fd!=fd;lib=lib->next);
 	pthread_mutex_unlock(&table_lock);
 	if(lib&&lib->owner!=bus_owner_pid())lib=NULL;
-	/* A privileged pool stays revoked; receives filter it until it is closed. */
+	/* A privileged pool stays revoked; what arrives in it is refused. */
 	if(lib)(void)refresh_pool(lib);
 	if(!lib)errno=EBADF;
 	return lib;
+}
+
+/*
+ * The kernel puts every payload past its header, so a smaller offset means the
+ * view is gone: all zeroes after a change of ids, a sender of uid 0 included.
+ * The header is copied out and checked again, so what is used was all there.
+ */
+static bool read_header(ipcbus_lib*lib,size_t off,struct ipcbus_msg_hdr*hdr){
+	static bool warned;
+	int saved=errno;
+	for(int attempt=0;attempt<2;attempt++){
+		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+off);
+		memcpy(hdr,h,sizeof(*hdr));
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if(hdr->payload_off>=sizeof(*hdr)&&
+			__atomic_load_n(&h->payload_off,__ATOMIC_RELAXED)>=sizeof(*hdr))return true;
+		// a callback may have changed the ids since the bus was looked up
+		if(refresh_pool(lib))break;
+	}
+	if(!__atomic_exchange_n(&warned,true,__ATOMIC_RELAXED))
+		(void)aux_log(AUX_LOG_WARN,"ipcbus","pool is not readable as uid %u, messages are refused",(unsigned)geteuid());
+	errno=saved;
+	return false;
 }
 
 static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
@@ -1262,8 +1286,17 @@ static int call_payload(ipcbus_lib*lib,const char*path,const char*name,const pay
 	res->flags=a.reply_flags;
 	res->fds.count=a.reply_nfds;
 	if(a.reply_off!=IPCBUS_OFF_NONE){
-		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+a.reply_off);
-		res->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,&res->fds);
+		struct ipcbus_msg_hdr hdr;
+		if(!read_header(lib,a.reply_off,&hdr)){
+			close_untaken(&res->fds);
+			res->fds.count=0;
+			res->status=0;
+			res->flags=0;
+			queue_release(lib,a.reply_handle);
+			errno=EACCES;
+			return -1;
+		}
+		res->value=ipcbus_view_root(lib->pool+a.reply_off+hdr.payload_off,hdr.payload_len,&res->fds);
 		res->handle=a.reply_handle;
 	}else res->value=ipcbus_view_root(res->space,a.reply_len,&res->fds);
 	return 0;
@@ -1530,8 +1563,13 @@ int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*r
 	result->version=a.version;
 	result->pid=a.pid;
 	if(a.off!=IPCBUS_OFF_NONE){
-		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+a.off);
-		result->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,&result->fds);
+		struct ipcbus_msg_hdr hdr;
+		if(!read_header(lib,a.off,&hdr)){
+			queue_release(lib,a.handle);
+			errno=EACCES;
+			return -1;
+		}
+		result->value=ipcbus_view_root(lib->pool+a.off+hdr.payload_off,hdr.payload_len,&result->fds);
 		result->handle=a.handle;
 	}else result->value=ipcbus_view_root(result->space,a.value_len,&result->fds);
 	return 0;
@@ -1551,9 +1589,11 @@ int ipcbus_write_property_writer(int bus,const char*path,const char*name,ipcbus_
 	return write_payload(bus,path,name,&p,lib->timeout_ms);
 }
 
-// a record's message: its value and descriptors, read in place
-static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_message*msg,ipcbus_fdset*fds){
-	const struct ipcbus_msg_hdr*h;
+// a record's message: its value and descriptors, read in place, after h, a checked copy of its header
+static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,const struct ipcbus_msg_hdr*h,
+	ipcbus_message*msg,ipcbus_fdset*fds
+){
+	const uint8_t*at;
 	memset(msg,0,sizeof(*msg));
 	*fds=(ipcbus_fdset){0};
 	msg->type=ent->type;
@@ -1563,10 +1603,10 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 		if(ent->type==IPCBUS_MSG_CANCEL)msg->call_id=(uint64_t)ent->arg;
 		return;
 	}
-	h=(const void*)(lib->pool+ent->off);
-	fds->fds=(const int32_t*)((const uint8_t*)h+h->fds_off);
+	at=lib->pool+ent->off;
+	fds->fds=(const int32_t*)(at+h->fds_off);
 	fds->count=h->nfds;
-	msg->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,fds);
+	msg->value=ipcbus_view_root(at+h->payload_off,h->payload_len,fds);
 	msg->pid=h->pid;
 	msg->tgid=h->tgid;
 	msg->sid=h->sid;
@@ -1579,7 +1619,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->ngroups=h->ngroups;
 	memcpy(msg->groups,h->groups,sizeof(msg->groups));
 	msg->role=h->role;
-	msg->role_unit=h->role==AUX_ROLE_SERVICE?h->role_unit:NULL;
+	msg->role_unit=h->role==AUX_ROLE_SERVICE?((const struct ipcbus_msg_hdr*)at)->role_unit:NULL;
 	msg->caps=h->caps;
 	msg->handle=ent->handle;
 	msg->identity = h->identity;
@@ -1587,7 +1627,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->flags=h->flags;
 	msg->call_id=h->call_id;
 	if(h->name_len){
-		msg->path=(const char*)h+h->name_off;
+		msg->path=(const char*)at+h->name_off;
 		msg->name=msg->path+strlen(msg->path)+1;
 		msg->kind=h->kind;
 	}
@@ -1609,12 +1649,30 @@ static void flush_reply(ipcbus_lib*lib){
 	lib->reply_secret=false;
 }
 
+/*
+ * Nothing in it can be trusted, the sender least: no callback sees it. Only
+ * an asynchronous call, named by the entry itself, is told that it failed.
+ */
+static void refuse(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_rec*rec){
+	ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=EACCES};
+	queue_release(lib,ent->handle);
+	if(ent->type!=IPCBUS_MSG_REPLY||!rec||rec->dead||rec->kind!=REC_ASYNC)return;
+	kill_rec(rec);
+	close(rec->fd);
+	rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
+}
+
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	ipcbus_rec*rec=rec_of_cookie(lib,ent->cookie);
+	struct ipcbus_msg_hdr hdr;
 	ipcbus_message msg;
 	ipcbus_fdset fds;
 	flush_reply(lib);
-	message_of(lib,ent,&msg,&fds);
+	if(ent->off!=IPCBUS_OFF_NONE&&!read_header(lib,ent->off,&hdr)){
+		refuse(lib,ent,rec);
+		return;
+	}
+	message_of(lib,ent,&hdr,&msg,&fds);
 	// a monitor's copy of a call or answer is only looked at
 	if(msg.flags&IPCBUS_MSGF_MONITOR){
 		if(rec&&!rec->dead&&rec->kind==REC_SUB)rec->cb.event(lib->fd,rec->fd,&msg,rec->userdata);
@@ -1628,9 +1686,8 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 				rec->cancel(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
 		case IPCBUS_MSG_CALL:{
-			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-		ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id,
-			.secret=(h->flags&IPCBUS_MSGF_SECRET)!=0,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
+			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=msg.call_id,
+				.secret=(msg.flags&IPCBUS_MSGF_SECRET)!=0,.noreply=(msg.flags&IPCBUS_MSGF_NOREPLY)!=0};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
 				auto_reply(lib,&call,-ENOENT);
@@ -1645,8 +1702,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			if(rec&&!rec->dead&&rec->kind==REC_METHOD)(void)rec->cb.method(lib->fd,NULL,&msg,rec->userdata);
 		break;
 		case IPCBUS_MSG_SET:{
-			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id};
+			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=msg.call_id};
 			int32_t status=0;
 			if(!rec||rec->dead||rec->kind!=REC_PROPERTY){
 				auto_reply(lib,&call,-ENOENT);

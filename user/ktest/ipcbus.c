@@ -2830,6 +2830,186 @@ static void test_pool_quota(void){
 	if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status))printf("  pool quota child: %d\n",WEXITSTATUS(status));
 }
 
+#define REVOKED PATH "-revoked"
+#define REVOKED_EVENTS PATH "-revoked-events"
+#define REVOKED_BIG 4096
+#define REVOKED_CALLER 1003
+#define REVOKED_SERVER 65534
+
+typedef struct revoked_seen{
+	unsigned calls,writes,events;
+	uint32_t uid;
+}revoked_seen;
+
+static revoked_seen revoked;
+
+static int32_t revoked_method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus,(void)call,(void)ud;
+	revoked.calls++;
+	revoked.uid=msg->uid;
+	return 0;
+}
+
+static int32_t revoked_write(int bus,int property,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus,(void)property,(void)ud;
+	if(call){
+		revoked.writes++;
+		revoked.uid=msg->uid;
+	}
+	return 0;
+}
+
+static void revoked_event(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus,(void)sub,(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT)revoked.events++;
+}
+
+// serves until the test closes its end, after changing its ids for good or there and back
+static void revoked_server(bool back,int ready,int stop,int report){
+	int bus=new_bus(),closed=0;
+	ipcbus_value*value=ipcbus_value_int(0);
+	// a call takes the execute bit
+	if(bus<0||!value||ipcbus_set_mode(bus,0777)<0||
+		ipcbus_create_method(bus,REVOKED,"Call",revoked_method,NULL)<0||
+		ipcbus_create_property(bus,REVOKED,"Value",IPCBUS_PROP_REVIEW,value,revoked_write,NULL)<0||
+		ipcbus_subscribe(bus,REVOKED_EVENTS,"Changed",revoked_event,NULL)<0)_exit(1);
+	if(back?seteuid(REVOKED_SERVER)||seteuid(0):
+		setresgid(REVOKED_SERVER,REVOKED_SERVER,REVOKED_SERVER)||
+		setresuid(REVOKED_SERVER,REVOKED_SERVER,REVOKED_SERVER))_exit(2);
+	if(write(ready,"r",1)!=1)_exit(3);
+	test_wait_while(!closed){
+		struct pollfd fds[2]={{.fd=bus,.events=POLLIN},{.fd=stop,.events=POLLIN}};
+		if(poll(fds,2,-1)<0&&errno!=EINTR)_exit(4);
+		closed=fds[1].revents!=0;
+		(void)ipcbus_poll(bus,0);
+	}
+	_exit(write(report,&revoked,sizeof(revoked))!=sizeof(revoked));
+}
+
+// calls and writes as another user: 1 the call was answered, 2 the write was
+static void revoked_caller(void){
+	int bus,answered=0;
+	ipcbus_result res={0};
+	ipcbus_value*value=ipcbus_value_int(1);
+	if(setresgid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER)||
+		setresuid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER)||!value||(bus=new_bus())<0)_exit(16);
+	ipcbus_set_timeout(bus,1000);
+	if(!ipcbus_call_method(bus,REVOKED,"Call",NULL,&res)&&!res.status)answered|=1;
+	if(!ipcbus_write_property(bus,REVOKED,"Value",value))answered|=2;
+	_exit(answered);
+}
+
+static void test_revoked_server(bool back){
+	int ready[2],stop[2],report[2],status=0,answered=0,channel;
+	int bus=new_bus();
+	revoked_seen seen={0};
+	pid_t server,caller;
+	char byte;
+	if(bus<0||ipcbus_set_mode(bus,0666)<0||(channel=ipcbus_create_channel(bus,REVOKED_EVENTS,"Changed"))<0||
+		pipe2(ready,O_CLOEXEC)||pipe2(stop,O_CLOEXEC)||pipe2(report,O_CLOEXEC)){
+		check(false,"set up a server that changes its ids");
+		return;
+	}
+	server=fork();
+	if(!server){
+		close(stop[1]);
+		revoked_server(back,ready[1],stop[0],report[1]);
+	}
+	close(ready[1]);
+	close(stop[0]);
+	close(report[1]);
+	check(server>0&&read(ready[0],&byte,1)==1,"the server changes its ids after it registers");
+	check(!ipcbus_send_channel(channel,NULL),"an event is sent to it");
+	caller=fork();
+	if(!caller){
+		close(stop[1]);
+		revoked_caller();
+	}
+	if(caller>0&&waitpid(caller,&status,0)==caller&&WIFEXITED(status))answered=WEXITSTATUS(status);
+	close(stop[1]);
+	check(read(report[0],&seen,sizeof(seen))==sizeof(seen),"the server reports what reached it");
+	if(server>0)(void)waitpid(server,&status,0);
+	if(back){
+		check(answered==3,"a server that can map its pool again answers another user");
+		check(seen.calls==1&&seen.writes==1&&seen.events==1&&seen.uid==REVOKED_CALLER,
+			"and sees who called it");
+	}else{
+		check(!answered,"nothing is answered by a server that cannot read its pool");
+		check(!seen.calls&&!seen.writes&&!seen.events,"no callback of it sees a message it cannot read");
+	}
+	if(back?seen.calls!=1||seen.writes!=1||seen.events!=1:seen.calls||seen.writes||seen.events)
+		printf("  revoked server: calls %u writes %u events %u uid %u\n",seen.calls,seen.writes,seen.events,seen.uid);
+	close(ready[0]);
+	close(report[0]);
+	ipcbus_destroy(bus);
+}
+
+static int32_t revoked_big(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*value=ipcbus_value_string(ud);
+	(void)bus,(void)msg;
+	int result=value?ipcbus_reply(call,0,value):-1;
+	ipcbus_value_free(value);
+	return result<0?-ENOMEM:0;
+}
+
+typedef struct revoked_done{
+	bool done;
+	int error;
+}revoked_done;
+
+static void revoked_answer(int bus,int async,const ipcbus_message*msg,void*ud){
+	revoked_done*done=ud;
+	(void)bus,(void)async;
+	done->done=true;
+	done->error=msg->error;
+}
+
+// reads answers too long to come in line, after it can no longer map its pool
+static void revoked_reader(void){
+	int bus=new_bus(),failed=0;
+	ipcbus_result res={0};
+	revoked_done done={0};
+	if(bus<0||ipcbus_call_method(bus,REVOKED,"Big",NULL,&res)||
+		!ipcbus_view_string(res.value,NULL))_exit(16);
+	ipcbus_result_release(bus,&res);
+	if(ipcbus_call_method_async(bus,REVOKED,"Big",NULL,0,revoked_answer,&done)<0||
+		setresgid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER)||
+		setresuid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER))_exit(17);
+	if(!poll_until(bus,&done.done,TEST_WAIT_MS)||done.error!=EACCES)failed|=1;
+	errno=0;
+	if(ipcbus_call_method(bus,REVOKED,"Big",NULL,&res)!=-1||errno!=EACCES)failed|=2;
+	errno=0;
+	if(ipcbus_read_property(bus,REVOKED,"Large",&res)!=-1||errno!=EACCES)failed|=4;
+	_exit(failed);
+}
+
+static void test_revoked_reader(void){
+	static char big[REVOKED_BIG+1];
+	int status=0,failed=16;
+	int bus=new_bus();
+	ipcbus_value*value;
+	pid_t reader;
+	memset(big,'x',REVOKED_BIG);
+	value=ipcbus_value_string(big);
+	if(bus<0||!value||ipcbus_set_mode(bus,0777)<0||
+		ipcbus_create_method(bus,REVOKED,"Big",revoked_big,big)<0||
+		ipcbus_create_property(bus,REVOKED,"Large",IPCBUS_PROP_READONLY,value,NULL,NULL)<0){
+		check(false,"serve long answers");
+		return;
+	}
+	reader=fork();
+	if(!reader)revoked_reader();
+	test_wait_while(reader>0&&!waitpid(reader,&status,WNOHANG))(void)ipcbus_poll(bus,10);
+	if(reader>0&&WIFEXITED(status))failed=WEXITSTATUS(status);
+	check(!(failed&16),"long answers come through the pool");
+	check(!(failed&1),"an asynchronous answer nobody can read fails the call");
+	check(!(failed&2),"a call whose answer cannot be read fails");
+	check(!(failed&4),"a property that cannot be read fails");
+	if(failed)printf("  revoked reader: %d\n",failed);
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+}
+
 void test_ipcbus(void){
 	int bus,status=0,sub,keep;
 	ipcbus_result res={0};
@@ -2842,6 +3022,9 @@ void test_ipcbus(void){
 	test_received_snapshot();
 	test_events();
 	test_self_call();
+	test_revoked_server(false);
+	test_revoked_server(true);
+	test_revoked_reader();
 	child=fork();
 	if(!child)_exit(serve());
 	bus=new_bus();
