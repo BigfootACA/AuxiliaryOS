@@ -518,7 +518,6 @@ def main():
         tab_to(lambda line: 'button focused "Confirm pairing' in line, budget)
         confirm_pairing(device, "passkey.ppm")
         disconnect_peer(device)
-        guest.command(f"kill {settings_pid}")
         guest.command("esysctl stop bluetoothd")
         guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
