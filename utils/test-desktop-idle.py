@@ -56,7 +56,7 @@ class IdleDesktop(desktop.Desktop):
             return
         output = self.command("cat /proc/%d/cgroup" % self.calculator_pid)
         groups = [line.split("::", 1)[1].strip() for line in output.splitlines()
-                  if "::/esysmgr/sessions/" in line]
+                  if "::/system/desktop-session/0/apps/" in line]
         if not groups:
             raise RuntimeError(
                 f"Calculator pid {self.calculator_pid} is not in an esysmgr session scope: {output!r}"

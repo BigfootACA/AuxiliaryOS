@@ -201,7 +201,7 @@ class ScopeDesktop(desktop.Desktop):
             f"cat /proc/{pid}/cgroup 2>/dev/null || true"
         )
         match = re.search(
-            r"(?m)^0::/esysmgr/sessions/([0-9]+)\s*$", output
+            r"(?m)^0::/system/desktop-session/0/apps/([0-9]+)\s*$", output
         )
         if not match:
             raise AssertionError(
@@ -263,7 +263,7 @@ class ScopeDesktop(desktop.Desktop):
 
     def scope_count(self):
         output = self.command(
-            "ls -1 /sys/fs/cgroup/esysmgr/sessions >/tmp/scope-list "
+            "ls -1 /sys/fs/cgroup/system/desktop-session/0/apps >/tmp/scope-list "
             "2>/dev/null; status=$?; "
             "if test $status -eq 0 || test $status -eq 1; then "
             "count=0; while read name; do case \"$name\" in "
@@ -279,7 +279,7 @@ class ScopeDesktop(desktop.Desktop):
         return counts[-1]
 
     def wait_scope_removed(self, scope):
-        path = f"/sys/fs/cgroup/esysmgr/sessions/{scope}"
+        path = f"/sys/fs/cgroup/system/desktop-session/0/apps/{scope}"
         for wait in Wait(f"app session scope {scope} removed", timeout=20).poll(
             self.wait_diagnostics
         ):

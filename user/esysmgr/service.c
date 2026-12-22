@@ -475,7 +475,7 @@ static bool delegated_identifier(const char*name){
 	return true;
 }
 
-static bool delegated_display_identifier(const char*name){
+bool delegated_display_identifier(const char*name){
 	char*end;
 	char canonical[24];
 	unsigned long value;
@@ -1388,7 +1388,6 @@ typedef struct delegated_process{
 
 static list_queue delegated_processes=list_queue_initiator;
 static uint64_t delegated_next_handle;
-static uint64_t delegated_next_instance;
 
 static const delegated_role*delegated_role_find(const char*name){
 	unit*u=unit_find("desktop-session");
@@ -1616,8 +1615,10 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	if(role->app){
 		if(!app||!delegated_identifier(app))return EINVAL;
 		builtin=pkgd_builtin_find(app);
+		uint64_t instance=sessions_new_id();
+		if(!instance)return EAGAIN;
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/apps/%llu",display,
-			(unsigned long long)++delegated_next_instance)>=sizeof(group))return ENAMETOOLONG;
+			(unsigned long long)instance)>=sizeof(group))return ENAMETOOLONG;
 	}else{
 		if(app)return EINVAL;
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/%s",display,

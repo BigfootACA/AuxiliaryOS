@@ -4284,6 +4284,8 @@ static int shell_esysmgr_scope_call_bus(int bus,
 	ipcbus_writer writer;
 	ipcbus_result result={0};
 	ipcbus_view value;
+	const char*unit;
+	char display[16];
 	int64_t parsed;
 	int saved,status;
 	if(!method||(!scope&&!pid&&strcmp(method,"CreateScope"))||
@@ -4295,6 +4297,12 @@ static int shell_esysmgr_scope_call_bus(int bus,
 		ipcbus_write_int(&writer,WINDOW_SESSION_APP_UID);
 		ipcbus_write_key(&writer,"leader");
 		ipcbus_write_int(&writer,0);
+		/* Only the session's shell has a place for applications on a display. */
+		if((unit=getenv("ESYSMGR_UNIT"))&&!strcmp(unit,"desktop-session")){
+			snprintf(display,sizeof(display),"%u",shell_main.output);
+			ipcbus_write_key(&writer,"display");
+			ipcbus_write_string(&writer,display);
+		}
 	}else if(!strcmp(method,"Join")){
 		ipcbus_write_key(&writer,"scope");
 		ipcbus_write_int(&writer,(int64_t)scope);
@@ -4763,6 +4771,11 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	shell_chrome_dirty=true;
 }
 
+/* A package runs as the user pkgd keeps for it. */
+static bool shell_app_is_package(const desktop_shell_launcher_app*app){
+	return app&&!strncmp(app->program,"/bin/pkgd pkg ",14);
+}
+
 static void shell_start_app(const char*program){
 	char title[WINDOW_TITLE_MAX],display[16];
 	const desktop_shell_launcher_app*app=NULL;
@@ -4770,15 +4783,20 @@ static void shell_start_app(const char*program){
 	uint64_t birth;
 	int length;
 	if(!program)return;
+	for(size_t index=0;index<shell_main.apps.count;index++)
+		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
+			app=&shell_main.apps.items[index];break;
+		}
+	/* A root shell starts the image's own applications, with what their entries ask for. */
+	if(!geteuid()&&!shell_app_is_package(app)){
+		shell_start_app_mode(program,false);
+		return;
+	}
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
 		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
 	}
-	for(size_t index=0;index<shell_main.apps.count;index++)
-		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
-			app=&shell_main.apps.items[index];break;
-		}
 	if(!app||!app->id||!gui_app_registry_id_valid(app->id)){
 		errno=EACCES;
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));

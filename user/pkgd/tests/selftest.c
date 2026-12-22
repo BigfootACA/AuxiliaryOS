@@ -3449,8 +3449,10 @@ static int window_call(int bus,const char*method,uint32_t client,uint32_t*opened
 	return status;
 }
 
-#define WINDOW_APPS_CGROUP "/sys/fs/cgroup/system/desktop-session/0/apps"
+#define SESSION_CGROUP "/sys/fs/cgroup/system/desktop-session"
+#define WINDOW_APPS_CGROUP SESSION_CGROUP "/0/apps"
 #define WINDOW_APP_CGROUP WINDOW_APPS_CGROUP "/4000000000"
+#define SCOPES_PATH "/system/esysmgr/sessions"
 
 /* Where esysmgr places an application it starts on display 0. */
 static bool window_app_cgroup_join(void){
@@ -3460,23 +3462,120 @@ static bool window_app_cgroup_join(void){
 	return joined;
 }
 
+static int session_launch(int bus){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	int status=-ENOMEM;
+	if(args&&!ipcbus_value_set(args,"app",ipcbus_value_string("settings")))
+		status=ipcbus_call_method(bus,"/system/desktop-session/0","LaunchApp",args,&reply)<0?-errno:reply.status;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(args);
+	return status;
+}
+
+static int scope_call(int bus,const char*method,const char*display,int64_t scope,pid_t pid,int64_t*made){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	int status;
+	if(!args)return -ENOMEM;
+	if(display){
+		ipcbus_value_set(args,"user",ipcbus_value_int(0));
+		ipcbus_value_set(args,"leader",ipcbus_value_int(pid));
+		ipcbus_value_set(args,"display",ipcbus_value_string(display));
+	}else{
+		ipcbus_value_set(args,"scope",ipcbus_value_int(scope));
+		if(pid)ipcbus_value_set(args,"pid",ipcbus_value_int(pid));
+	}
+	status=ipcbus_call_method(bus,SCOPES_PATH,method,args,&reply)<0?-errno:reply.status;
+	if(!status&&made&&!ipcbus_view_int(ipcbus_view_get(reply.value,"scope"),made))status=-EPROTO;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(args);
+	return status;
+}
+
+static bool in_app_cgroup(pid_t pid,int64_t scope){
+	char path[64],want[96],text[256];
+	ssize_t length;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid);
+	snprintf(want,sizeof(want),"0::/system/desktop-session/0/apps/%lld\n",(long long)scope);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	length=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(length<0)return false;
+	text[length]=0;
+	return !strcmp(text,want);
+}
+
+/* Runs as the session's own shell does: root, in the unit's group, without a role. */
+static void app_scope_tests(void){
+	int bus=ipcbus_create(),ready[2];
+	int64_t scope=0;
+	pid_t child,grandchild=0;
+	check(bus>=0&&pipe2(ready,O_CLOEXEC)==0,"prepare the application scope fixture");
+	if(!(child=fork())){
+		pid_t inner=fork();
+		if(!inner)for(;;)pause();
+		(void)write(ready[1],&inner,sizeof(inner));
+		for(;;)pause();
+	}
+	check(child>0&&read(ready[0],&grandchild,sizeof(grandchild))==sizeof(grandchild)&&grandchild>0,
+		"start a child and a process of its own");
+	check(scope_call(bus,"CreateScope","061",0,0,NULL)==-EINVAL,"a display is written without leading zeros");
+	check(scope_call(bus,"CreateScope","0/shell",0,0,NULL)==-EINVAL,"a display names no other group");
+	check(scope_call(bus,"CreateScope","0",0,grandchild,NULL)==-EACCES,
+		"an application scope takes no leader its owner did not start");
+	check(!scope_call(bus,"CreateScope","0",0,0,&scope)&&scope>0,"the session makes a scope for an application");
+	check(scope_call(bus,"Join",NULL,scope,grandchild,NULL)==-EACCES,
+		"no process its owner did not start joins an application scope");
+	check(!scope_call(bus,"Join",NULL,scope,child,NULL)&&in_app_cgroup(child,scope),
+		"a child of the owner becomes an application of the display");
+	if(grandchild>0)kill(grandchild,SIGKILL);
+	if(child>0){
+		kill(child,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+	}
+	check(!scope_call(bus,"Remove",NULL,scope,0,NULL),"the empty application scope is removed");
+	close(ready[0]);
+	close(ready[1]);
+	ipcbus_destroy(bus);
+}
+
+static void app_scope_test(void){
+	pid_t child=fork();
+	if(!child){
+		int fd=open(SESSION_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC);
+		if(fd<0||write(fd,"0",1)!=1||prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)_exit(4);
+		execv("/proc/self/exe",(char*[]){"pkgd-selftest","--app-scope",NULL});
+		_exit(5);
+	}
+	check(child_exit(child)==0,"application scopes keep to the session and its own children");
+}
+
 static void window_acl_test(void){
 	static const struct window_acl_case{
+		uid_t uid;
 		bool group,app;
 		int open,create;
 		const char*open_check,*create_check;
 	}cases[]={
-		{false,false,-EACCES,-EACCES,
+		{PKGD_APP_UID_BASE,false,false,-EACCES,-EACCES,
 			"the package UID without the GUI group gets EACCES from Open",
 			"the package UID without the GUI group gets EACCES from Create"},
-		{true,false,-EACCES,-EACCES,
+		{PKGD_APP_UID_BASE,true,false,-EACCES,-EACCES,
 			"the GUI group outside an application cgroup gets EACCES from Open",
 			"the GUI group outside an application cgroup gets EACCES from Create"},
-		{true,true,0,-ENOENT,
+		{PKGD_APP_UID_BASE,true,true,0,-ENOENT,
 			"the supervised package UID can open its own window client",
 			"the GUI group gets ENOENT when naming a different bus's client"},
+		{WINDOW_SESSION_APP_UID,true,false,-EACCES,-EACCES,
+			"the session's application user outside an application cgroup gets EACCES from Open",
+			"the session's application user outside an application cgroup gets EACCES from Create"},
+		{WINDOW_SESSION_APP_UID,true,true,0,-ENOENT,
+			"the session's application user can open its own window client",
+			"the session's application user gets ENOENT when naming a different bus's client"},
 	};
-	bool made_apps;
+	bool made_apps,made_display;
 	uint32_t foreign=0;
 	int owner=ipcbus_create();
 	if(owner<0||window_call(owner,"Open",0,&foreign)){
@@ -3484,6 +3583,7 @@ static void window_acl_test(void){
 		if(owner>=0)ipcbus_destroy(owner);
 		return;
 	}
+	made_display=mkdir(SESSION_CGROUP "/0",0755)==0;
 	made_apps=mkdir(WINDOW_APPS_CGROUP,0755)==0;
 	check(mkdir(WINDOW_APP_CGROUP,0755)==0,"create the fixture application cgroup");
 	for(size_t index=0;index<ARRAY_SIZE(cases);index++){
@@ -3491,7 +3591,7 @@ static void window_acl_test(void){
 		pid_t child=fork();
 		if(!child){
 			const gid_t group=WINDOW_GUI_CLIENT_GID;
-			const uid_t uid=PKGD_APP_UID_BASE;
+			const uid_t uid=expected->uid;
 			uint32_t own=0;
 			int bus,result=0;
 			close(owner);
@@ -3500,16 +3600,22 @@ static void window_acl_test(void){
 			   setgid(uid)<0||setuid(uid)<0||(bus=ipcbus_create())<0)_exit(4);
 			if(window_call(bus,"Open",0,&own)!=expected->open)result|=1;
 			if(window_call(bus,"Create",foreign,NULL)!=expected->create)result|=2;
+			if(window_call(bus,"ManagerClaim",own,NULL)!=-EACCES)result|=8;
+			if(session_launch(bus)!=-EACCES)result|=16;
 			if(own&&window_call(bus,"Close",own,NULL))result|=4;
 			ipcbus_destroy(bus);
 			_exit(result);
 		}
 		int status=child_exit(child);
-		check(status>=0&&status<=3&&!(status&1),expected->open_check);
-		check(status>=0&&status<=3&&!(status&2),expected->create_check);
+		check(status>=0&&!(status&(1|4)),expected->open_check);
+		check(status>=0&&!(status&(2|4)),expected->create_check);
+		check(status>=0&&!(status&(8|4)),"no application manages the windows");
+		check(status>=0&&!(status&(16|4)),"no application has the session launch another");
 	}
+	app_scope_test();
 	check(rmdir(WINDOW_APP_CGROUP)==0,"remove the fixture application cgroup");
 	if(made_apps)(void)rmdir(WINDOW_APPS_CGROUP);
+	if(made_display)(void)rmdir(SESSION_CGROUP "/0");
 	check(window_call(owner,"Close",foreign,NULL)==0,"close the fixture window client");
 	ipcbus_destroy(owner);
 }
@@ -3523,6 +3629,11 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--window-acl")){
 		window_acl_test();
 		printf("apphost window ACL: %u checks, %u failures\n",checks,failures);
+		return failures?1:0;
+	}
+	if(argc==2&&!strcmp(argv[1],"--app-scope")){
+		app_scope_tests();
+		printf("application scope: %u checks, %u failures\n",checks,failures);
 		return failures?1:0;
 	}
 	if(argc==2&&!strcmp(argv[1],"--trust")){

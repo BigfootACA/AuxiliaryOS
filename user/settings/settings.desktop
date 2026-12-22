@@ -6,4 +6,4 @@ Name[zh_TW]=設定
 Exec=/kifs/bin/settings
 Icon=settings
 X-AuxiliaryOS-Capabilities=net_admin
-X-AuxiliaryOS-Groups=dvfs;backlight;settings;syslog;haptics
+X-AuxiliaryOS-Groups=dvfs;backlight;settings;syslog;haptics;bluetooth

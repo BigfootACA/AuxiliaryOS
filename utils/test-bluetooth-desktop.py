@@ -476,11 +476,17 @@ def main():
                 settings_pid = candidate
                 break
         assert settings_pid is not None, output
-        assert re.search(r"^Uid:\s+200000\s+200000\s+200000\s+200000\s*$", status, re.M)
-        assert re.search(r"^Groups:\s+10001\s*$", status, re.M)
+        assert re.search(r"^Uid:\s+989\s+989\s+989\s+989\s*$", status, re.M), status
+        groups = re.search(r"^Groups:([ \t\d]*)\r?$", status, re.M)
+        # what settings.desktop asks for: dvfs, backlight, settings, syslog, haptics, bluetooth
+        assert groups and set(map(int, groups[1].split())) == {
+            995, 996, 1005, 1007, 1016, 10001}, status
         assert re.search(r"^NoNewPrivs:\s+1\s*$", status, re.M)
-        for cap in ("Inh", "Prm", "Eff", "Bnd", "Amb"):
-            assert re.search(rf"^Cap{cap}:\s+0{{16}}\s*$", status, re.M)
+        caps = {cap: int(value, 16) for cap, value in re.findall(
+            r"^Cap(Inh|Prm|Eff|Amb):\s+([0-9a-f]{16})\s*$", status, re.M)}
+        net_admin = 1 << 12
+        assert caps["Prm"] == caps["Eff"] == net_admin, status
+        assert caps["Inh"] in (0, net_admin) and not caps["Amb"], status
         cgroup = guest.command(f"cat /proc/{settings_pid}/cgroup")
         assert re.search(r"^0::/system/desktop-session/0/apps/[1-9]\d*\r?$", cgroup, re.M)
         windows = guest.call("/desktop/wm/0", "List")

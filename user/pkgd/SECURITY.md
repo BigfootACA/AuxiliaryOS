@@ -156,3 +156,7 @@ Built-in UIDs 200000–200999 are separate from the persistent package allocator
 10001 to read State and operate the adapter and pairing UI. This group grants
 no access to bond secrets, the kernel HCI bus, or ConnectProfile. Other app
 IDs must have an installed package record to launch.
+
+A desktop session that runs as root does not use these records: its shell
+starts the image's own applications, Settings too, as the session's application
+user 989 with only the capabilities and groups their desktop entries name.

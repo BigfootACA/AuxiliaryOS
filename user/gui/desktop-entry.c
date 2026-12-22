@@ -11,6 +11,7 @@
 #include<string.h>
 #include<aux/efi.h>
 #include<aux/permissions.h>
+#include<pkgd/builtin.h>
 #include<sys/capability.h>
 #include<sys/stat.h>
 #include<unistd.h>
@@ -161,6 +162,7 @@ static const struct{const char*name;uint32_t gid;}desktop_groups[]={
 	{"terminal-config",AUX_TERMINAL_CONFIG_GID},
 	{"kexec",AUX_KEXEC_GID},
 	{"haptics",AUX_HAPTICS_GID},
+	{"bluetooth",PKGD_BLUETOOTH_GID},
 };
 
 _Static_assert(sizeof(desktop_groups)/sizeof(desktop_groups[0])<=GUI_DESKTOP_ENTRY_GROUPS_MAX,

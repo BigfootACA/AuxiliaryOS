@@ -42,7 +42,7 @@ typedef struct session_scope{
 	watch*owner_watch;
 	char service[SCOPE_CGROUP_MAX];
 	cgroup_watch*cg;
-	bool closing,admin;
+	bool closing,admin,app;
 	uint64_t close_deadline_ms;
 }session_scope;
 
@@ -181,9 +181,10 @@ static int scope_pidfd(pid_t pid){
 	return (int)syscall(SYS_pidfd_open,(long)pid,0);
 }
 
-/* /proc/<pid> reports root here, so the task's own status names its user. */
-static int scope_task_uid(pid_t pid,uid_t*uid){
+/* /proc/<pid> reports root here, so the task's own status names its user and parent. */
+static int scope_task_field(pid_t pid,const char*field,unsigned long*value){
 	char path[64],text[512],*line,*end;
+	size_t length=strlen(field);
 	ssize_t n;
 	int fd;
 	if(snprintf(path,sizeof(path),"/proc/%d/status",(int)pid)>=(int)sizeof(path))return ERANGE;
@@ -192,14 +193,21 @@ static int scope_task_uid(pid_t pid,uid_t*uid){
 	close(fd);
 	if(n<0)return errno;
 	text[n]=0;
-	if(!(line=strstr(text,"\nUid:"))){
-		if(strncmp(text,"Uid:",4))return EPROTO;
-		line=text;
-	}else line++;
-	for(line+=4;*line==' '||*line=='\t';line++);
+	for(line=text;line&&(strncmp(line,field,length)||line[length]!=':');)
+		if((line=strchr(line,'\n')))line++;
+	if(!line)return EPROTO;
+	for(line+=length+1;*line==' '||*line=='\t';line++);
 	if(*line<'0'||*line>'9')return EPROTO;
-	*uid=(uid_t)strtoul(line,&end,10);
+	*value=strtoul(line,&end,10);
 	return end==line?EPROTO:0;
+}
+
+/* The scope of an application takes only what the process that made it started. */
+static int scope_task_child(const session_scope*scope,pid_t pid){
+	unsigned long parent;
+	int error=scope_task_field(pid,"PPid",&parent);
+	if(error)return error;
+	return parent==(unsigned long)scope->owner?0:EACCES;
 }
 
 static bool scope_task_gone(int pidfd){
@@ -207,7 +215,7 @@ static bool scope_task_gone(int pidfd){
 	return pidfd<0||(poll(&ready,1,0)>0&&(ready.revents&(POLLIN|POLLHUP)));
 }
 
-static uint64_t new_scope_id(void){
+uint64_t sessions_new_id(void){
 	uint64_t first=next_scope;
 	for(;;){
 		uint64_t id=next_scope++;
@@ -323,7 +331,9 @@ static int32_t write_scope(ipcbus_call*call,const session_scope*scope){
 static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
 	session_scope*scope;
 	char name[64],service[SCOPE_CGROUP_MAX],leader_service[SCOPE_CGROUP_MAX];
-	uid_t leader_uid=0;
+	const char*display=NULL;
+	ipcbus_view place=ipcbus_view_get(msg->value,"display");
+	unsigned long leader_uid=0;
 	int64_t user,leader;
 	int error,r,owner_pidfd,leader_pidfd=-1;
 	(void)bus;(void)data;
@@ -332,6 +342,13 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	   (uint64_t)user>(uid_t)-1||!ipcbus_view_int(ipcbus_view_get(msg->value,"leader"),&leader)||
 	   leader<0||leader>INT32_MAX)
 		return reply_error(call,EINVAL,"the request is {user: uid, leader: pid}");
+	/* An application of the desktop goes where its windows are allowed. */
+	if(place.at){
+		if(msg->uid||strcmp(service,ESYSMGR_CGROUP "/desktop-session"))
+			return reply_error(call,EACCES,"only the desktop session places applications");
+		if(!(display=ipcbus_view_string(place,NULL))||!delegated_display_identifier(display))
+			return reply_error(call,EINVAL,"display is the number of an output");
+	}
 	if((owner_pidfd=scope_pidfd(msg->tgid))<0)
 		return reply_error(call,errno?errno:ESRCH,"cannot pin the scope owner");
 	if(leader){
@@ -342,7 +359,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 			if(leader_pidfd>=0)close(leader_pidfd);
 			return reply_error(call,error,"the leader is not running");
 		}
-		if((error=scope_task_uid((pid_t)leader,&leader_uid))){
+		if((error=scope_task_field((pid_t)leader,"Uid",&leader_uid))){
 			close(owner_pidfd);
 			close(leader_pidfd);
 			return reply_error(call,error,NULL);
@@ -352,7 +369,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 			close(leader_pidfd);
 			return reply_error(call,ESRCH,"the leader is not running");
 		}
-		if(leader_uid!=(uid_t)user){
+		if((uid_t)leader_uid!=(uid_t)user){
 			close(owner_pidfd);
 			close(leader_pidfd);
 			return reply_error(call,EPERM,"the leader is not the user's");
@@ -375,7 +392,7 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,ENOMEM,NULL);
 	}
-	if(!(scope->id=new_scope_id())){
+	if(!(scope->id=sessions_new_id())){
 		free(scope);
 		close(owner_pidfd);
 		if(leader_pidfd>=0)close(leader_pidfd);
@@ -385,10 +402,12 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	scope->admin=caller_admin(msg);
 	scope->leader=(pid_t)leader;
 	scope->owner=msg->tgid;
+	scope->app=display!=NULL;
 	scope->owner_pidfd=owner_pidfd;
 	scope->leader_pidfd=leader_pidfd;
 	snprintf(scope->service,sizeof(scope->service),"%s",service);
-	snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
+	if(display)snprintf(name,sizeof(name),"desktop-session/%s/apps/%llu",display,(unsigned long long)scope->id);
+	else snprintf(name,sizeof(name),"sessions/%llu",(unsigned long long)scope->id);
 	if(!(scope->cg=cgroup_open(name,&error,scope_changed,scope))){
 		if(!error)error=ENOMEM;
 		free(scope);
@@ -406,7 +425,8 @@ static int32_t on_create(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 		if(leader_pidfd>=0)close(leader_pidfd);
 		return reply_error(call,ENOMEM,"cannot watch the scope owner");
 	}
-	if(scope->leader&&(error=cgroup_join(scope->cg,scope->leader))){
+	if(scope->leader&&((scope->app&&(error=scope_task_child(scope,scope->leader)))||
+		(error=cgroup_join(scope->cg,scope->leader)))){
 		unwatch(scope->owner_watch);
 		cgroup_close(scope->cg);
 		free(scope);
@@ -437,6 +457,8 @@ static int32_t on_join(int bus,ipcbus_call*call,const ipcbus_message*msg,void*da
 	if(!caller_admin(msg)&&(service_cgroup_of_pid((pid_t)pid,target_service,sizeof(target_service))||
 	   strcmp(target_service,service)))
 		return reply_error(call,EACCES,"the process belongs to another service");
+	if(scope->app&&(error=scope_task_child(scope,(pid_t)pid)))
+		return reply_error(call,error,"the process is not a child of the scope's owner");
 	if((error=cgroup_join(scope->cg,(pid_t)pid)))return reply_error(call,error,NULL);
 	scope_changed(scope);
 	return 0;

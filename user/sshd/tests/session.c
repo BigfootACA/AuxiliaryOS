@@ -54,7 +54,7 @@ static int desktop_scope_child_in_scope(void){
 	close(fd);
 	if(length<=0)return 1;
 	text[length]=0;
-	return strstr(text,"::/esysmgr/sessions/")?0:1;
+	return strstr(text,"::/system/desktop-session/0/apps/")?0:1;
 }
 
 static void desktop_scope_fixture_start(void)__attribute__((constructor));

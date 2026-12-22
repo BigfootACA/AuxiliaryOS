@@ -418,6 +418,8 @@ extern int service_spawn_delegated(const char*role,const char*display,
 extern int service_signal_delegated(uint64_t handle,int signal_number);
 // service.c: whether that service may make session scopes for user processes
 extern bool service_session_scopes(const char*path);
+// service.c: whether name is an output's number as the session writes it
+extern bool delegated_display_identifier(const char*name);
 // timer.c and socket.c: what they start
 extern const char*timer_target(unit*u);
 extern const char*socket_target(unit*u);
@@ -475,6 +477,8 @@ extern int cgroup_remove(cgroup_watch*cg);
 
 // sessions.c: session scopes for services that start user processes
 extern int sessions_init(int bus);
+// an id no live scope has, which applications pkgd starts also take theirs from; 0 for none
+extern uint64_t sessions_new_id(void);
 
 // main.c
 extern void config_unit_changed(unit*u);

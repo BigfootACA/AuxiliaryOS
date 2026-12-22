@@ -778,6 +778,14 @@ static __attribute__((noinline)) void test_session_access(void){
 	}
 	ipcbus_result_release(bus,&res);
 
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
+	ipcbus_value_set(args,"leader",ipcbus_value_int(0));
+	ipcbus_value_set(args,"display",ipcbus_value_string("0"));
+	check(session_call_new_bus("CreateScope",args)==-EACCES,
+		"only the desktop session makes a scope among its applications");
+	ipcbus_value_free(args);
+
 	child=fork();
 	if(!child){
 		args=ipcbus_value_map();
