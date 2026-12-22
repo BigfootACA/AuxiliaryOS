@@ -22,6 +22,8 @@ inc="-I$srctree/include -I$dts -I$srctree/scripts/dtc/include-prefixes"
 scan="$out/.scan.dts"
 manifest="$out/PLATFORMS.new"
 : >"$manifest"
+rm -f "$out/PLATFORMS"
+trap 'rm -f "$scan" "$manifest"' EXIT
 
 if [ -n "$posted" ];then
 	set -- $posted
@@ -32,23 +34,27 @@ fi
 for source do
 	name=${source##*/}
 	name=${name%.dts}
-	if ! $cpp $common $inc "$source" -o "$scan" 2>/dev/null;then
-		continue
-	fi
+	$cpp $common $inc "$source" -o "$scan"
 	if ! grep -Eq '"qcom,(geni-se-qup|qupv3-geni-se|geni-se-i2c-master-hub|geni-i2c-master-hub|i2c-hub|msm-uartdm(-v1\.4)?|i2c-qup-v2\.2\.1|spi-qup-v2\.2\.1)"' "$scan";then
 		continue
 	fi
 	$cpp $common $inc -MMD -MP -MF "$out/$name.d" -MT "$out/PLATFORMS" \
 		"$source" -o "$out/$name.pp.dts"
-	if ! $dtc -q -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts" 2>/dev/null;then
-		rm -f "$out/$name.dtb" "$out/$name.pp.dts" "$out/$name.d"
-		echo "qcom-serial-fixtures: skipping unbuildable $name" >&2
-		continue
+	if $dtc -q -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts";then
+		:
+	else
+		dtc_status=$?
+		if [ "$name" = qcs8550-ayn-odin2 ];then
+			rm -f "$out/$name.dtb" "$out/$name.pp.dts" "$out/$name.d"
+			echo "qcom-serial-fixtures: skipping $name:" \
+			"reference DTS uses the missing pcieport0 label" >&2
+			continue
+		fi
+		exit "$dtc_status"
 	fi
 	printf '/fixtures/%s.dtb\n' "$name" >>"$manifest"
 done
 
-rm -f "$scan"
 count=$(wc -l <"$manifest")
 if [ "$count" -eq 0 ];then
 	echo "qcom-serial-fixtures: no matching DT sources" >&2

@@ -450,6 +450,8 @@ case_groups(){
 
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS qcom-bam qcom-serial-dt"
+# The reference tree has one known broken serial DTS, leaving 371 fixtures.
+QCOM_SERIAL_DT_EXPECTED_PLATFORMS=371
 VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS arm64-reloc"
 VALID_GROUPS="$VALID_GROUPS battmgr-handoff"
@@ -2852,6 +2854,21 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 				>"$LOGDIR/qcom-serial-dt-fixtures.log" 2>&1;then
 				echo "FAIL: Qualcomm serial DT fixture build"
 				tail -30 "$LOGDIR/qcom-serial-dt-fixtures.log"
+				exit 1
+			fi
+			qcom_serial_dt_manifest="$BUILD_DIR/kernel/tests/drivers/"\
+				"qcom-serial-fixtures/fixtures/PLATFORMS"
+			if [ ! -s "$qcom_serial_dt_manifest" ];then
+				echo "FAIL: Qualcomm serial DT fixture manifest is missing or empty"
+				exit 1
+			fi
+			qcom_serial_dt_platforms=$(wc -l <"$qcom_serial_dt_manifest")
+			if [ "$qcom_serial_dt_platforms" != \
+				"$QCOM_SERIAL_DT_EXPECTED_PLATFORMS" ];then
+				printf 'FAIL: Qualcomm serial DT fixture count (expected %s,'\
+					' found %s)\n' \
+					"$QCOM_SERIAL_DT_EXPECTED_PLATFORMS" \
+					"$qcom_serial_dt_platforms"
 				exit 1
 			fi
 			qcom_serial_dt_fixtures=1
