@@ -1930,11 +1930,9 @@ static void clear_writer_test(void){
 	}
 	close(wakeup[0]);close(ready[1]);
 	if(child<0){close(wakeup[1]);close(ready[0]);check(0,"start the deterministic clear writer");return;}
-	pkgd_test_clear_writer(wakeup[1],ready[0]);
-	result=package_status("Clear","hello-world");
-	if(waitpid(child,&status,0)!=child)status=0;
-	pkgd_test_clear_writer(-1,-1);
-	check(result<0&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&
+	result=pkgd_test_clear_writer("hello-world",wakeup[1],ready[0]);
+	status=child_exit(child);
+	check(result<0&&!status&&
 		app_data_state("hello-world",runtime,true,true)<0,
 		"Clear refuses success when a same-uid writer adds a final entry");
 	(void)unlink(path);

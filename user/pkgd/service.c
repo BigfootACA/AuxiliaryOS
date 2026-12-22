@@ -2475,16 +2475,33 @@ typedef struct clear_frame{
 	char name[256],*path,entries[16384];
 }clear_frame;
 
-static int clear_verify_empty(int fd){
+#define CLEAR_PRESERVE_FILES 1U
+#define CLEAR_PRESERVE_CACHE 2U
+
+static unsigned clear_preserved(const char*name){
+	if(!strcmp(name,"files"))return CLEAR_PRESERVE_FILES;
+	return strcmp(name,"cache")?0:CLEAR_PRESERVE_CACHE;
+}
+
+#ifdef PKGD_TEST
+/* Let the test add an entry after files has been cleared, before it is verified. */
+static int test_clear_writer_run(void){
+	char byte='x',ack;
+	int wakeup=test_clear_writer_wakeup,ready=test_clear_writer_ready;
+	if(wakeup<0)return 0;
+	test_clear_writer_wakeup=test_clear_writer_ready=-1;
+	bool done=write(wakeup,&byte,1)==1&&read(ready,&ack,1)==1;
+	close(wakeup);
+	close(ready);
+	if(done)return 0;
+	errno=EIO;
+	return -1;
+}
+#endif
+
+/* Nothing may be left but the directories Clear itself retained. */
+static int clear_verify_empty(int fd,unsigned retained){
 	char entries[4096];ssize_t length;int scan;
-	#ifdef PKGD_TEST
-	if(test_clear_writer_wakeup>=0){
-		char byte='x',ack;int wakeup=test_clear_writer_wakeup,ready=test_clear_writer_ready;
-		test_clear_writer_wakeup=test_clear_writer_ready=-1;
-		if(write(wakeup,&byte,1)!=1||read(ready,&ack,1)!=1){close(wakeup);close(ready);errno=EIO;return -1;}
-		close(wakeup);close(ready);
-	}
-	#endif
 	scan=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(scan<0)return -1;
 	while((length=getdents64(scan,entries,sizeof(entries)))>0){
@@ -2497,15 +2514,13 @@ static int clear_verify_empty(int fd){
 				 errno=EIO;close(scan);return -1;
 			}
 			offset+=entry->record_length;
-			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){errno=ENOTEMPTY;close(scan);return -1;}
+			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")&&
+			   !(clear_preserved(entry->name)&retained)){errno=ENOTEMPTY;close(scan);return -1;}
 		}
 	}
 	{int saved=errno;close(scan);errno=saved;}
 	return length<0?-1:0;
 }
-
-#define CLEAR_PRESERVE_FILES 1U
-#define CLEAR_PRESERVE_CACHE 2U
 
 static int mountpoint_present(const char*path){
 	FILE*file;char*line=NULL;size_t capacity=0;int result=0;
@@ -2590,13 +2605,16 @@ static int clear_tree_at(
 					   entry.st_dev!=now.st_dev||entry.st_ino!=now.st_ino||
 					   entry.st_mode!=now.st_mode||entry.st_uid!=now.st_uid||
 					   entry.st_gid!=now.st_gid||mountpoint_present(top->path)!=0)goto done;
-					if(clear_verify_empty(top->fd)<0)goto done;
+#ifdef PKGD_TEST
+					if(!strcmp(top->name,"files")&&test_clear_writer_run()<0)goto done;
+#endif
+					if(clear_verify_empty(top->fd,0)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=parent;
 					continue;
 				}
 				if(!parent&&!remove_root){
 					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0||
-					   clear_verify_empty(top->fd)<0)goto done;
+					   clear_verify_empty(top->fd,top->preserved)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=NULL;result=0;break;
 				}
 				struct stat self;
@@ -2624,9 +2642,7 @@ static int clear_tree_at(
 		   !memchr(entry->name,0,entry->record_length-minimum+1U)){errno=EIO;goto done;}
 		top->offset+=entry->record_length;
 		if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
-		unsigned preserve=0;
-		if(!remove_root&&!top->parent&&!strcmp(entry->name,"files"))preserve=CLEAR_PRESERVE_FILES;
-		if(!remove_root&&!top->parent&&!strcmp(entry->name,"cache"))preserve=CLEAR_PRESERVE_CACHE;
+		unsigned preserve=!remove_root&&!top->parent?clear_preserved(entry->name):0;
 		int objectfd=openat(top->fd,entry->name,O_PATH|O_NOFOLLOW|O_CLOEXEC);
 		struct stat object;
 		if(objectfd<0){if(errno==ENOENT)continue;goto done;}
@@ -3363,8 +3379,19 @@ int pkgd_test_rollback_data(const char*id,uid_t uid){
 	transaction.data_files_created=true;transaction.data_cache_created=true;
 	result=app_data_rollback(&transaction);saved=errno;close(dir);errno=saved;return result;
 }
-void pkgd_test_clear_writer(int wakeup,int ready){
+/* Runs Clear in this process, where the writer hook is set, not in the service. */
+int pkgd_test_clear_writer(const char*id,int wakeup,int ready){
+	int result,saved;
 	test_clear_writer_wakeup=wakeup;test_clear_writer_ready=ready;
+	result=package_clear(id);
+	saved=errno;
+	if(test_clear_writer_wakeup>=0){
+		close(test_clear_writer_wakeup);
+		close(test_clear_writer_ready);
+		test_clear_writer_wakeup=test_clear_writer_ready=-1;
+	}
+	errno=saved;
+	return result;
 }
 int pkgd_test_install(int fd){
 	if(!admit())return -1;
