@@ -16,3 +16,4 @@ service:
   actions:
     start:
       command: /bin/mtpd
+      user: root
